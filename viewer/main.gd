@@ -13,6 +13,7 @@ extends Node3D
 ##   --screenshot=PNG  save one frame to this file and quit
 ##   --game=DIR --d3sno=DIR --build=switch   the game folder, d3sno's folder and the build (remembered)
 ##   --load-list=1     list the game folder's actors (as the Load actor list button)
+##   --attach=hp_helm:NAME[,hp_shield:NAME]   export these game actors (when needed) and attach them
 ##   --fetch=NAME      export this actor of the game folder into the open export folder and show it
 
 const SETTINGS := "user://viewer.cfg"
@@ -48,6 +49,11 @@ var build_button: OptionButton
 var game_dialog: FileDialog
 var d3sno_dialog: FileDialog
 const BUILDS := ["switch", "ps3", "x360"]
+var attachments := Attachments.new()
+var attached: Dictionary = {}     # hardpoint name -> {"name": actor name, "node": Node3D}
+var attach_target := ""           # the hardpoint the next game actor pick attaches to ("" = show it)
+var attach_queue: Array = []      # [[hardpoint, actor name], ...] from --attach
+var attach_box: VBoxContainer
 var play_button: Button
 var speed_slider: HSlider
 var time_label: Label
@@ -90,7 +96,13 @@ func _ready() -> void:
 			player.seek(float(args["time"]), true)
 			player.pause()
 			play_button.text = "Play"
-	if args.has("load-list"):
+	if args.has("attach"):
+		for pair in String(args["attach"]).split(",", false):
+			var kv := pair.split(":")
+			if kv.size() == 2:
+				attach_queue.append([kv[0], kv[1]])
+		_next_attach.call_deferred()
+	elif args.has("load-list"):
 		mode_button.select(2)
 		_on_mode_changed(2)
 		_load_game_list()
@@ -149,7 +161,9 @@ func _on_item_selected(row: int) -> void:
 	var pick: Array = shown[row]
 	if pick[0] == "game":
 		var handle := _exported_handle(pick[1])
-		if handle >= 0:
+		if handle >= 0 and not attach_target.is_empty():
+			_attach(attach_target, handle, pick[1])
+		elif handle >= 0:
 			_show_actor(handle)
 		else:
 			_status("%s is not exported yet: double-click it, or press Export and show" % pick[1])
@@ -206,6 +220,10 @@ func _clear_model() -> void:
 	part_nodes.clear()
 	outfit = Outfit.new()
 	_fill_outfit_ui()
+	attached.clear()
+	attach_target = ""
+	attachments = Attachments.new()
+	_fill_attach_ui()
 
 
 func _load_model(app_handle: int, lines: Array) -> void:
@@ -410,17 +428,133 @@ func _fetch_done(name: String, out_dir: String, code: int, text: String) -> void
 	mode_button.select(mode)
 	_fill_list()
 	var handle := GameCatalog.exported_actor(result)
-	if handle >= 0:
+	if handle >= 0 and not attach_target.is_empty():
+		_attach(attach_target, handle, name)
+	elif handle >= 0:
 		_show_actor(handle)
 	_status("%s: %d files, %d unresolved links, %d skipped" % [name, result.get("files", []).size(),
 			int(result.get("unresolved", 0)), int(result.get("skipped", 0))])
 	if args.has("screenshot") and args.get("fetch") == name:
 		_screenshot.call_deferred(String(args["screenshot"]))
+	if args.has("attach"):
+		_next_attach.call_deferred()
 
 
 func _exit_tree() -> void:
 	if worker != null:
 		worker.wait_to_finish()
+
+
+# --- attachments: helmets, shoulder pads, weapons, shields -----------------------------------------
+
+## Pick what to attach at a hardpoint: the list switches to the game actors, filtered by a hint;
+## the next actor picked there (exported first when needed) is attached instead of shown.
+func _choose_attachment(hardpoint: String, hint: String) -> void:
+	attach_target = hardpoint
+	mode_button.select(2)
+	_on_mode_changed(2)
+	filter_edit.text = hint
+	_fill_list()
+	_status("choose what to attach at %s: click an exported actor, or double-click one to export it" % hardpoint)
+
+
+func _attach(hardpoint: String, actor_handle: int, actor_name: String) -> void:
+	attach_target = ""
+	if model == null:
+		_status("show a character first")
+		return
+	var hp := attachments.find(hardpoint)
+	if hp.is_empty():
+		_status("this appearance has no %s" % hardpoint)
+		return
+	var actor: Variant = index.read_json("acr", actor_handle)
+	var app := ExportIndex.link(actor.get("links", {}).get("appearance")) if actor is Dictionary else []
+	if app.is_empty() or not index.has("app", app[1]):
+		_status("%s has no exported appearance" % actor_name)
+		return
+	var scene := ModelLoader.load_glb(index.path_of("app", app[1]))
+	if scene == null:
+		_status("the mesh of %s could not be read" % actor_name)
+		return
+	_detach(hardpoint)
+	var holder_node := Node3D.new()
+	holder_node.name = "Attached_" + hardpoint
+	var b := Attachments.bone_of(skeleton, int(hp.get("bone", -1)))
+	if b >= 0:
+		var follow := BoneAttachment3D.new()
+		follow.bone_idx = b
+		skeleton.add_child(follow)
+		follow.add_child(holder_node)
+		holder_node.transform = Attachments.offset(skeleton, hp)
+		attached[hardpoint] = {"name": actor_name, "node": follow}
+	else:
+		model.add_child(holder_node)
+		holder_node.transform = Attachments.transform_of(hp)
+		attached[hardpoint] = {"name": actor_name, "node": holder_node}
+	holder_node.add_child(scene)
+	if hardpoint == "hp_helm" and 1 in outfit.hair_styles:
+		outfit.hair_choice = 1  # the hair as cut under a helmet
+		_apply_outfit()
+		_fill_outfit_ui()
+	_fill_attach_ui()
+	_status("attached %s at %s" % [actor_name, hardpoint])
+
+
+func _detach(hardpoint: String) -> void:
+	if attached.has(hardpoint):
+		(attached[hardpoint]["node"] as Node).queue_free()
+		attached.erase(hardpoint)
+
+
+func _next_attach() -> void:
+	if attach_queue.is_empty():
+		if args.has("screenshot") and args.has("attach"):
+			_screenshot.call_deferred(String(args["screenshot"]))
+		return
+	var job: Array = attach_queue.pop_front()
+	attach_target = job[0]
+	var handle := _exported_handle(job[1])
+	if handle >= 0:
+		_attach(job[0], handle, job[1])
+		_next_attach.call_deferred()
+	else:
+		_fetch_actor(job[1])
+
+
+func _fill_attach_ui() -> void:
+	if attach_box == null:
+		return
+	for child in attach_box.get_children():
+		child.queue_free()
+	var slots := attachments.offered()
+	if slots.is_empty():
+		return
+	var title := Label.new()
+	title.text = "Attached"
+	attach_box.add_child(title)
+	for slot: Array in slots:
+		var hardpoint: String = slot[0]
+		var row := HBoxContainer.new()
+		attach_box.add_child(row)
+		var l := Label.new()
+		l.text = slot[1]
+		l.custom_minimum_size.x = 100
+		row.add_child(l)
+		var choose := Button.new()
+		choose.text = attached[hardpoint]["name"] if attached.has(hardpoint) else "(none) choose..."
+		choose.clip_text = true
+		choose.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var hint: String = {"hp_helm": "helm_", "hp_left_shoulderpad": "shoulderpad", "hp_right_shoulderpad": "shoulderpad",
+				"hp_shield": "shield_", "hp_quiver": "quiver"}.get(hardpoint, "")
+		choose.pressed.connect(func() -> void: _choose_attachment(hardpoint, hint))
+		row.add_child(choose)
+		if attached.has(hardpoint):
+			var clear := Button.new()
+			clear.text = "x"
+			clear.pressed.connect(func() -> void:
+				_detach(hardpoint)
+				_fill_attach_ui())
+			row.add_child(clear)
 
 
 # --- outfit --------------------------------------------------------------------------------------
@@ -442,6 +576,9 @@ func _setup_outfit(app_handle: int, meshes: Array) -> void:
 	if outfit.has_choices():
 		_apply_outfit()
 	_fill_outfit_ui()
+	attachments = Attachments.new()
+	attachments.setup(index.read_json("app", app_handle))
+	_fill_attach_ui()
 
 
 ## The actor's look with the highest weight, when the export lists the actor's looks.
@@ -713,6 +850,8 @@ func _build_ui() -> void:
 	right.add_child(info_label)
 	outfit_box = VBoxContainer.new()
 	right.add_child(outfit_box)
+	attach_box = VBoxContainer.new()
+	right.add_child(attach_box)
 	var parts_row := HBoxContainer.new()
 	right.add_child(parts_row)
 	var parts_title := Label.new()

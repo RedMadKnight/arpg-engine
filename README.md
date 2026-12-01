@@ -2,7 +2,8 @@
 
 An engine for an isometric action RPG, written from scratch in [Godot 4](https://godotengine.org).
 Milestone 1 is a **model viewer**: pick any actor of your own game copy, see it with its textures,
-choose its outfit, and play every animation of its animation set.
+choose its outfit, attach a helmet, shoulder pads, weapons or a shield, and play every animation of
+its animation set.
 
 This repository holds code only. It contains no game content, and it is not affiliated with or
 endorsed by any game publisher.
@@ -18,7 +19,7 @@ repository. The tests use only a synthetic export made by `tests/make_fixture.py
 
 - [Godot 4.7](https://godotengine.org/download) (standard build, no .NET needed), on Windows or Linux.
 - For your own game content: Python 3.10 or later and [d3sno](https://github.com/RedMadKnight/D3CPKUnpack)
-  0.29 or later, with the `.cpk` archives of a game copy you own.
+  0.30 or later, with the `.cpk` archives of a game copy you own.
 
 ## Quick start
 
@@ -67,11 +68,17 @@ godot --path . -- --export=<export folder> --actor=<handle> --anim=0
   helmet itself is a separate actor, not yet attached); the viewer draws the matching parts
   with that look's textures. It starts with nothing equipped, in the actor's own look. With an
   older export every part is drawn, and the **Parts** list switches them by hand.
+- **Attached** (d3sno 0.30 or later): a helmet, shoulder pads, weapons, a shield or a quiver are
+  separate actors placed at the character's named hardpoints (`hp_helm`, `hp_left_shoulderpad`,
+  `hp_rightweapon`, `hp_shield`, ...). Press a slot's button: the list switches to the game actors
+  with a hint in the filter (for example `helm_`); pick one and it is exported when needed and
+  attached, following its bone in every animation. **x** removes it. A helmet switches the hair to
+  the style cut for helmets.
 - Mouse: left drag orbits, right or middle drag pans, the wheel zooms, **F** frames the model.
 - Options after `--`: `--export=DIR`, `--actor=HANDLE`, `--mesh=HANDLE`, `--anim=N`,
   `--time=SECONDS` (pause there), `--parts=0,3,7`, `--look=N`, `--slots=2:5,9:0,hair:1`,
   `--game=DIR`, `--d3sno=DIR`, `--build=switch`, `--load-list=1`, `--fetch=NAME` (export this game
-  actor and show it), `--screenshot=FILE.png` (save one frame and quit).
+  actor and show it), `--attach=hp_helm:NAME,hp_shield:NAME` (export when needed and attach), `--screenshot=FILE.png` (save one frame and quit).
 
 The export keeps the stored coordinates (z up, actors facing +x), as its manifest states. The
 viewer turns them to Godot's y-up with one rotation at the model's root. Animations are bound
@@ -90,14 +97,14 @@ godot --headless --path . --script res://tests/run_tests.gd
 
 | Path | What it holds |
 |---|---|
-| `core/` | Export reading, independent of the viewer: `GameCatalog` (the game folder's actor names and the d3sno commands that list and export them), `ExportIndex` (manifest), `AnimCatalog` (animations of an actor), `ModelLoader` (glTF loading, axes, binding animations to a skeleton), `Outfit` (which parts and textures a look and an equipment choice show) |
+| `core/` | Export reading, independent of the viewer: `GameCatalog` (the game folder's actor names and the d3sno commands that list and export them), `ExportIndex` (manifest), `AnimCatalog` (animations of an actor), `ModelLoader` (glTF loading, axes, binding animations to a skeleton), `Outfit` (which parts and textures a look and an equipment choice show), `Attachments` (hardpoints and where an attached appearance goes) |
 | `viewer/` | The viewer scene, UI and orbit camera |
 | `tests/` | Headless tests and the synthetic export |
 
 ## Milestones
 
-1. Model viewer: any actor shows with every animation of its animation set, its outfits and its
-   looks. (done, except attached actors such as helmets and shoulder pads)
+1. Model viewer: any actor shows with every animation of its animation set, its outfits, its looks
+   and attached actors (helmets, shoulder pads, weapons, shields). (done)
 2. A whole location (world, scenes, markers) with an isometric camera.
 3. A character on the navigation mesh with collision.
 4. Actors and monsters with animation sets.

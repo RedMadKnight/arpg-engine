@@ -34,6 +34,7 @@ func _run() -> void:
 	check(app_json is Dictionary and app_json["looks"].size() == 2, "read_json gives the appearance JSON")
 	_outfit_checks()
 	_game_catalog_checks()
+	_attachment_checks()
 	check(ExportIndex.link(null).is_empty(), "a null link is empty")
 
 	var glb := ExportIndex.read_glb_json(index.path_of("ani", 9003))
@@ -153,6 +154,27 @@ func _game_catalog_checks() -> void:
 	g.add_names(["b", "A", "c"])
 	g.add_names(["b", "d"])
 	check(g.actors == ["A", "b", "c", "d"], "names sorted, without repeats (got %s)" % [g.actors])
+
+
+## Hardpoint placement on a hand-made skeleton.
+func _attachment_checks() -> void:
+	var skel := Skeleton3D.new()
+	skel.add_bone("bone_0_0000AAAA")
+	skel.add_bone("bone_1_0000BBBB")
+	skel.set_bone_parent(1, 0)
+	skel.set_bone_rest(0, Transform3D(Basis(), Vector3(0, 0, 1)))
+	skel.set_bone_rest(1, Transform3D(Basis(Vector3.UP, PI / 2), Vector3(0, 0, 4)))
+	var a := Attachments.new()
+	a.setup({"hardpoints": [
+		{"name": "default", "bone": -1, "rotation": [0, 0, 0, 1], "position": [0, 0, 0]},
+		{"name": "hp_helm", "bone": 1, "rotation": [0, 0, 0, 1], "position": [1, 0, 5]}]})
+	check(a.offered() == [["hp_helm", "Helm"]], "offered slots: only the ones the appearance has")
+	check(Attachments.bone_of(skel, 1) == 1 and Attachments.bone_of(skel, 7) == -1, "bones found by their stored index")
+	var off := Attachments.offset(skel, a.find("hp_helm"))
+	var back := skel.get_bone_global_rest(1) * off
+	check(back.is_equal_approx(Attachments.transform_of(a.find("hp_helm"))), "bone rest x offset gives the hardpoint (bind pose)")
+	check(Attachments.offset(skel, a.find("default")).is_equal_approx(Transform3D()), "a hardpoint without a bone is used as it is")
+	skel.free()
 
 
 func _finish() -> void:

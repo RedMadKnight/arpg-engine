@@ -1,0 +1,69 @@
+# ARPG Engine (working name)
+
+An engine for an isometric action RPG, written from scratch. Milestone 1 is a **model viewer**.
+
+The engine never reads console game formats. Its only input is an **export folder** written by
+[d3sno](https://github.com/RedMadKnight/D3CPKUnpack) `export` from the user's own game copy:
+glTF 2.0 meshes and animations, PNG textures and JSON records, listed in `manifest.json`.
+That folder is game content. It stays on the user's computer and never goes into this
+repository. The tests use only a synthetic export made by `tests/make_fixture.py`
+(programmer art).
+
+## Requirements
+
+- [Godot 4.7](https://godotengine.org/download) (standard build, no .NET needed), on Windows or Linux.
+
+## Making an export
+
+```
+python -m d3sno export <folder with the .cpk files> --out <export folder> --archives 'Act1*' 'Common*'
+```
+
+Animation tag names (idle, walk, attack and so on) need d3sno 0.26 or later, which writes the
+animation sets (`data/ans/`). With an older export the viewer lists each mesh's animations by
+skeleton, without tag names.
+
+## Viewer
+
+```
+godot --path .
+godot --path . -- --export=<export folder> --actor=<handle> --anim=0
+```
+
+- Left: open an export folder, choose **Actors** or **Meshes**, filter by name or handle.
+- Right: the actor's links and mesh statistics, and its animations. Greyed-out animations are
+  in the animation set but not in the export.
+- Mouse: left drag orbits, right or middle drag pans, the wheel zooms, **F** frames the model.
+- Options after `--`: `--export=DIR`, `--actor=HANDLE`, `--mesh=HANDLE`, `--anim=N`,
+  `--time=SECONDS` (pause there), `--screenshot=FILE.png` (save one frame and quit).
+
+The export keeps the stored coordinates (z up, actors facing +x), as its manifest states. The
+viewer turns them to Godot's y-up with one rotation at the model's root. Animations are bound
+to the mesh skeleton by joint name.
+
+## Tests
+
+```
+godot --headless --path . --import
+godot --headless --path . --script res://tests/run_tests.gd
+```
+
+`python -I -B tests/make_fixture.py` rewrites the synthetic export in `tests/fixture/export/`.
+
+## Layout
+
+| Path | What it holds |
+|---|---|
+| `core/` | Export reading, independent of the viewer: `ExportIndex` (manifest), `AnimCatalog` (animations of an actor), `ModelLoader` (glTF loading, axes, binding animations to a skeleton) |
+| `viewer/` | The viewer scene, UI and orbit camera |
+| `tests/` | Headless tests and the synthetic export |
+
+## Milestones
+
+1. Model viewer: any actor shows with every animation of its animation set. (in progress)
+2. A whole location (world, scenes, markers) with an isometric camera.
+3. A character on the navigation mesh with collision.
+4. Actors and monsters with animation sets.
+5. Skills: formulas, Lua, effects and particles.
+6. Combat, AI and loot.
+7. Own content in place of the game's.

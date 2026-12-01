@@ -1,0 +1,44 @@
+{
+ "build": "fixture",
+ "coordinates": {
+  "forward": "+x",
+  "handedness": "right",
+  "up": "+z"
+ },
+ "created": "fixture",
+ "entries": [
+  {
+   "group": "acr",
+   "handle": 9101,
+   "name": "TA_Actor",
+   "path": "data/acr/9101.json"
+  },
+  {
+   "group": "ani",
+   "handle": 9003,
+   "name": "TA_Bend",
+   "path": "anims/9003.glb"
+  },
+  {
+   "group": "ans",
+   "handle": 9201,
+   "name": "TA_AnimSet",
+   "path": "data/ans/9201.json"
+  },
+  {
+   "group": "app",
+   "handle": 9001,
+   "name": "TA_Box",
+   "path": "meshes/9001.glb"
+  },
+  {
+   "group": "tex",
+   "handle": 9002,
+   "name": "TA_Checker",
+   "path": "textures/9002.png"
+  }
+ ],
+ "format": "d3sno-export",
+ "format_version": 1,
+ "library_version": "fixture"
+}

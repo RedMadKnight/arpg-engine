@@ -1,0 +1,67 @@
+{
+ "default": {
+  "records": [
+   {
+    "animation": {
+     "group": "ani",
+     "handle": 9003
+    },
+    "name": "Idle",
+    "tag": 1,
+    "type": {
+     "name": "sno",
+     "value": 2
+    },
+    "value": 9003
+   },
+   {
+    "animation": {
+     "group": "ani",
+     "handle": 9004
+    },
+    "name": null,
+    "tag": 2,
+    "type": {
+     "name": "sno",
+     "value": 2
+    },
+    "value": 9004
+   },
+   {
+    "animation": null,
+    "name": "Walk",
+    "tag": 3,
+    "type": {
+     "name": "sno",
+     "value": 2
+    },
+    "value": -1
+   }
+  ]
+ },
+ "parent": null,
+ "weapons": [
+  {
+   "index": 0,
+   "records": []
+  },
+  {
+   "index": 1,
+   "records": [
+    {
+     "animation": {
+      "group": "ani",
+      "handle": 9003
+     },
+     "name": "Idle",
+     "tag": 1,
+     "type": {
+      "name": "sno",
+      "value": 2
+     },
+     "value": 9003
+    }
+   ]
+  }
+ ]
+}

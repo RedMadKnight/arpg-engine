@@ -1,0 +1,12 @@
+# Godot
+.godot/
+*.import
+export_presets.cfg
+
+# Game content never goes into this repository: keep d3sno export folders elsewhere.
+export/
+!tests/fixture/export/
+d3_export/
+*.cpk
+
+__pycache__/

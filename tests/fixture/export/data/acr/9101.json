@@ -1,0 +1,18 @@
+{
+ "actor_type": {
+  "name": "Monster",
+  "value": 1
+ },
+ "links": {
+  "anim_set": {
+   "group": "ans",
+   "handle": 9201
+  },
+  "appearance": {
+   "group": "app",
+   "handle": 9001
+  },
+  "collision": null,
+  "monster": null
+ }
+}

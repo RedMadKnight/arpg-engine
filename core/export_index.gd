@@ -11,7 +11,8 @@ const FORMAT := "d3sno-export"
 var root := ""
 var manifest: Dictionary = {}
 var error := ""
-var _by_key: Dictionary = {}    # "group:handle" -> entry (the first one; text has one per locale)
+var _by_key: Dictionary = {}    # "group:handle" -> Array of entries (text has one per locale; an
+                                #   appearance has its mesh and, from d3sno 0.29, a JSON)
 var _by_group: Dictionary = {}  # group -> Array[Dictionary], in manifest order
 
 
@@ -36,7 +37,8 @@ func open(dir: String) -> bool:
 		if entry.get("handle") != null:
 			var key := _key(group, int(entry["handle"]))
 			if not _by_key.has(key):
-				_by_key[key] = entry
+				_by_key[key] = []
+			_by_key[key].append(entry)
 	return true
 
 
@@ -48,8 +50,21 @@ func entries(group: String) -> Array:
 	return _by_group.get(group, [])
 
 
+## The entry of a handle: its mesh, animation or texture file when it has one, else its JSON.
 func entry(group: String, handle: int) -> Dictionary:
-	return _by_key.get(_key(group, handle), {})
+	var found: Array = _by_key.get(_key(group, handle), [])
+	for e: Dictionary in found:
+		if not String(e.get("path", "")).ends_with(".json"):
+			return e
+	return found[0] if not found.is_empty() else {}
+
+
+## The JSON entry of a handle ({} when it has none).
+func json_entry(group: String, handle: int) -> Dictionary:
+	for e: Dictionary in _by_key.get(_key(group, handle), []):
+		if String(e.get("path", "")).ends_with(".json"):
+			return e
+	return {}
 
 
 func has(group: String, handle: int) -> bool:
@@ -67,10 +82,10 @@ func name_of(group: String, handle: int) -> String:
 
 
 func read_json(group: String, handle: int) -> Variant:
-	var path := path_of(group, handle)
-	if path.is_empty():
+	var e := json_entry(group, handle)
+	if e.is_empty():
 		return null
-	return JSON.parse_string(FileAccess.get_file_as_string(path))
+	return JSON.parse_string(FileAccess.get_file_as_string(root + "/" + String(e["path"])))
 
 
 ## The stored up axis, as the manifest states it ("+z" for every d3sno export so far).

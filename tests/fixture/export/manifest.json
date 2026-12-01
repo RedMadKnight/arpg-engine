@@ -29,6 +29,12 @@
    "group": "app",
    "handle": 9001,
    "name": "TA_Box",
+   "path": "data/app/9001.json"
+  },
+  {
+   "group": "app",
+   "handle": 9001,
+   "name": "TA_Box",
    "path": "meshes/9001.glb"
   },
   {

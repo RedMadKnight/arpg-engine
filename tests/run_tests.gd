@@ -29,6 +29,10 @@ func _run() -> void:
 	check(index.name_of("app", 9001) == "TA_Box", "names come from the manifest")
 	check(not ExportIndex.new().open(dir + "/missing"), "a folder without a manifest is refused")
 	check(ExportIndex.link({"group": "ani", "handle": 7}) == ["ani", 7], "a link reads as [group, handle]")
+	check(index.path_of("app", 9001).ends_with("meshes/9001.glb"), "a handle with a mesh and a JSON: path_of gives the mesh")
+	var app_json: Variant = index.read_json("app", 9001)
+	check(app_json is Dictionary and app_json["looks"].size() == 2, "read_json gives the appearance JSON")
+	_outfit_checks()
 	check(ExportIndex.link(null).is_empty(), "a null link is empty")
 
 	var glb := ExportIndex.read_glb_json(index.path_of("ani", 9003))
@@ -94,6 +98,40 @@ func _run() -> void:
 		var want := Quaternion(Vector3.RIGHT, PI / 4.0)
 		check(q.is_equal_approx(want) or q.is_equal_approx(-want), "the top bone turns 45 degrees at half time (got %s)" % q)
 	_finish()
+
+
+## Outfit rules on hand-made nodes (the fixture mesh has one part, so the rules are tested here).
+func _outfit_checks() -> void:
+	var part := func(slot: int, component: int, hair := -1, material := 1) -> Dictionary:
+		var p := {"slot": slot, "component": component, "is_slot": slot > 0, "hair": hair >= 0,
+				"hair_style": maxi(hair, 0), "material_hash": material}
+		return {"name": "p", "extras": {"d3sno_part": p}}
+	var nodes := [part.call(0, 0, -1, 9), part.call(2, 0), part.call(2, 5), part.call(9, 3), part.call(9, 1),
+			part.call(0, 0, 0), part.call(0, 0, 1)]
+	var looks := {"looks": [{"index": 0, "hash": 97}, {"index": 1, "hash": 98}],
+			"materials": [{"hash": 9, "looks": [{"visible": false, "textures": []},
+					{"visible": true, "textures": [{"type": 1, "texture": {"group": "tex", "handle": 5}}]}]}]}
+	var o := Outfit.new()
+	o.setup(nodes, looks)
+	check(o.slots == {2: [0, 5], 9: [1, 3]}, "slots and their components (got %s)" % o.slots)
+	check(o.hair_styles == [0, 1], "hair styles")
+	var drawn := func() -> Array:
+		var out: Array = []
+		for i in o.parts.size():
+			if o.is_drawn(i):
+				out.append(i)
+		return out
+	check(drawn.call() == [1, 4, 5], "default: naked where there is one, else the lowest component; hair 0; look 0 hides part 0 (got %s)" % [drawn.call()])
+	o.slot_choice[2] = 5
+	o.hair_choice = 1
+	o.look_choice = 1
+	check(drawn.call() == [0, 2, 4, 6], "chosen components, hair and look (got %s)" % [drawn.call()])
+	check(o.diffuse(0) == ["tex", 5], "the look's diffuse texture")
+	check(o.look_index(98) == 1 and o.look_index(1) == -1, "look by hash")
+	check(Outfit.name_hash("A") == 97 and Outfit.look_name(98) == "B", "look names by hash")
+	var old := Outfit.new()
+	old.setup([{"name": "x"}], null)
+	check(not old.has_choices() and old.is_drawn(0), "an older export: no choices, every part drawn")
 
 
 func _finish() -> void:

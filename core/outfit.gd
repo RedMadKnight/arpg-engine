@@ -1,0 +1,137 @@
+class_name Outfit
+extends RefCounted
+## Which parts of an appearance are drawn, and with which look.
+##
+## An appearance holds every variant of a character at once. d3sno 0.29 and later write, per mesh
+## node, `extras.d3sno_part` (body slot, armour component, hair style), and per appearance a JSON
+## with its looks and, per material and look, whether the material is drawn and its textures.
+##
+## The rules (from the export's description of these fields):
+## - a part with `is_slot` is drawn only when its `component` is the one chosen for its `slot`;
+## - a hair part is drawn only when its `hair_style` is the chosen hair style;
+## - any part is drawn only when its material is visible in the chosen look.
+## An export without these fields gives no choices, and every part stays drawn.
+
+const SLOT_NAMES := {2: "Torso", 5: "Arms", 7: "Feet", 9: "Legs"}
+const COMPONENT_NAMES := {0: "Naked", 1: "Light A", 2: "Light B", 3: "Medium A", 4: "Medium B", 5: "Heavy A", 6: "Heavy B"}
+const HAIR_NAMES := {0: "No helmet", 1: "Helmet 1", 2: "Helmet 2"}
+
+var parts: Array = []          # per mesh node, in file order: {name, part (Dictionary or {}), material_hash}
+var looks: Array = []          # [{index, hash}]
+var materials: Dictionary = {} # material hash -> Array of per-look {visible, textures}
+var slots: Dictionary = {}     # slot -> sorted Array of components
+var hair_styles: Array = []    # sorted
+
+var slot_choice: Dictionary = {}  # slot -> component
+var hair_choice := -1
+var look_choice := 0
+
+
+## `nodes`: the glb JSON's nodes with a mesh, in file order. `app_json`: the appearance JSON, or null.
+func setup(nodes: Array, app_json: Variant) -> void:
+	parts.clear()
+	slots.clear()
+	hair_styles.clear()
+	for node: Dictionary in nodes:
+		var extras: Dictionary = node.get("extras", {}) if node.get("extras") is Dictionary else {}
+		var part: Dictionary = extras.get("d3sno_part", {}) if extras.get("d3sno_part") is Dictionary else {}
+		parts.append({"name": String(node.get("name", "")), "part": part,
+				"material_hash": int(part.get("material_hash", -1))})
+		if part.get("is_slot", false):
+			var slot := int(part.get("slot", 0))
+			if not slots.has(slot):
+				slots[slot] = []
+			var component := int(part.get("component", 0))
+			if not component in slots[slot]:
+				slots[slot].append(component)
+		if part.get("hair", false):
+			var style := int(part.get("hair_style", 0))
+			if not style in hair_styles:
+				hair_styles.append(style)
+	for slot: int in slots:
+		slots[slot].sort()
+	hair_styles.sort()
+	looks = []
+	materials = {}
+	if app_json is Dictionary:
+		looks = app_json.get("looks", [])
+		for m: Dictionary in app_json.get("materials", []):
+			materials[int(m.get("hash", -1))] = m.get("looks", [])
+	reset()
+
+
+## The game's look with nothing equipped: naked in every slot that has a naked part (else the
+## lowest component), the lowest hair style, and the given look (index into `looks`).
+func reset(look := 0) -> void:
+	slot_choice.clear()
+	for slot: int in slots:
+		slot_choice[slot] = 0 if 0 in slots[slot] else slots[slot][0]
+	hair_choice = hair_styles[0] if not hair_styles.is_empty() else -1
+	look_choice = clampi(look, 0, maxi(looks.size() - 1, 0))
+
+
+## The index of the look with this hash, or -1.
+func look_index(hash: int) -> int:
+	for look: Dictionary in looks:
+		if int(look.get("hash", -1)) == hash:
+			return int(look.get("index", -1))
+	return -1
+
+
+func has_choices() -> bool:
+	return not slots.is_empty() or not hair_styles.is_empty() or looks.size() > 1
+
+
+func is_drawn(i: int) -> bool:
+	var p: Dictionary = parts[i]
+	var part: Dictionary = p["part"]
+	if part.get("is_slot", false) and int(part.get("component", 0)) != int(slot_choice.get(int(part.get("slot", 0)), -1)):
+		return false
+	if part.get("hair", false) and int(part.get("hair_style", 0)) != hair_choice:
+		return false
+	var per_look: Array = materials.get(p["material_hash"], [])
+	if look_choice < per_look.size():
+		return bool(per_look[look_choice].get("visible", true))
+	return true
+
+
+## The diffuse texture (slot type 1) of part i's material in the chosen look, as [group, handle],
+## or [] when the export does not say.
+func diffuse(i: int) -> Array:
+	var per_look: Array = materials.get(parts[i]["material_hash"], [])
+	if look_choice >= per_look.size():
+		return []
+	for t: Dictionary in per_look[look_choice].get("textures", []):
+		if int(t.get("type", -1)) == 1:
+			return ExportIndex.link(t.get("texture"))
+	return []
+
+
+## A readable name of a look: its stored hash is the x33 hash of its lower-case name, so the
+## common names (single letters, UniqueNN, a few states) can be named; others show the hash.
+static func look_name(hash: int) -> String:
+	return _known_looks().get(hash, "look %08X" % hash)
+
+
+static var _known: Dictionary = {}
+
+
+static func _known_looks() -> Dictionary:
+	if _known.is_empty():
+		var names: Array = []
+		for c in "abcdefghijklmnopqrstuvwxyz":
+			names.append(c)
+		for n in range(1, 100):
+			names.append("unique%02d" % n)
+		names.append_array(["ghost", "wrath", "invisible", "split", "skeleton", "whole", "default"])
+		for name: String in names:
+			_known[name_hash(name)] = name.capitalize() if name.length() > 1 else name.to_upper()
+	return _known
+
+
+## h = h * 33 + byte, 32 bits, over the lower-case name (the hash the look table stores).
+static func name_hash(text: String) -> int:
+	var h := 0
+	for b in text.to_lower().to_utf8_buffer():
+		h = (h * 33 + b) & 0xFFFFFFFF
+	return h

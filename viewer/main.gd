@@ -8,6 +8,8 @@ extends Node3D
 ##   --anim=N          play the N-th animation of the list (0 = first)
 ##   --time=SECONDS    stop the animation at this time
 ##   --parts=0,3,7     show only these parts (mesh nodes, in file order)
+##   --look=N          the N-th look of the appearance (d3sno 0.29 exports)
+##   --slots=2:5,9:3   armour component per body slot (d3sno 0.29 exports); hair:1 for the hair style
 ##   --screenshot=PNG  save one frame to this file and quit
 
 const SETTINGS := "user://viewer.cfg"
@@ -29,6 +31,10 @@ var item_list: ItemList
 var info_label: Label
 var anim_list: ItemList
 var parts_tree: Tree
+var outfit := Outfit.new()
+var part_nodes: Array = []   # MeshInstance3D per outfit part (null when the scene has none)
+var outfit_box: VBoxContainer
+var texture_cache: Dictionary = {}
 var play_button: Button
 var speed_slider: HSlider
 var time_label: Label
@@ -48,6 +54,18 @@ func _ready() -> void:
 		_show_actor(int(args["actor"]))
 	elif args.has("mesh"):
 		_show_mesh(int(args["mesh"]))
+	if args.has("look") or args.has("slots"):
+		if args.has("look"):
+			outfit.look_choice = clampi(int(args["look"]), 0, maxi(outfit.looks.size() - 1, 0))
+		for pair in String(args.get("slots", "")).split(",", false):
+			var kv := pair.split(":")
+			if kv.size() == 2:
+				if kv[0] == "hair":
+					outfit.hair_choice = int(kv[1])
+				else:
+					outfit.slot_choice[int(kv[0])] = int(kv[1])
+		_apply_outfit()
+		_fill_outfit_ui()
 	if args.has("parts"):
 		var wanted := String(args["parts"]).split(",")
 		_set_parts(func(i: int) -> bool: return str(i) in wanted)
@@ -91,6 +109,8 @@ func _fill_list() -> void:
 	var group := "acr" if mode_button.selected == 0 else "app"
 	var needle := filter_edit.text.strip_edges().to_lower()
 	for entry: Dictionary in index.entries(group):
+		if String(entry.get("path", "")).ends_with(".json") and group == "app":
+			continue
 		var label := "%s  (%d)" % [entry.get("name", ""), int(entry["handle"])]
 		if needle.is_empty() or label.to_lower().contains(needle):
 			item_list.add_item(label)
@@ -128,6 +148,7 @@ func _show_actor(handle: int) -> void:
 		info_label.text = "\n".join(lines)
 		return
 	_load_model(app[1], lines)
+	_default_look(actor)
 	_fill_anims(catalog.for_actor(actor))
 
 
@@ -148,6 +169,9 @@ func _clear_model() -> void:
 	anim_list.clear()
 	anim_items.clear()
 	parts_tree.clear()
+	part_nodes.clear()
+	outfit = Outfit.new()
+	_fill_outfit_ui()
 
 
 func _load_model(app_handle: int, lines: Array) -> void:
@@ -179,14 +203,15 @@ func _load_model(app_handle: int, lines: Array) -> void:
 	lines.append("Size: %.2f x %.2f x %.2f" % [box.size.x, box.size.y, box.size.z])
 	info_label.text = "\n".join(lines)
 	_fill_parts(meshes)
+	_setup_outfit(app_handle, meshes)
 	_status("loaded mesh %d" % app_handle)
 
 
 # --- parts ---------------------------------------------------------------------------------------
 
-## One row per mesh node, with its material. Which parts the game shows by default (for example
-## the gear variants of a player model) is not in the export, so every part starts visible and
-## can be switched off here.
+## One row per mesh node, with its material. With a d3sno 0.29 export the Outfit choices above set
+## these checkboxes (see Outfit); with an older one every part starts visible. Either way a part can
+## be switched on or off here by hand.
 func _fill_parts(meshes: Array) -> void:
 	parts_tree.clear()
 	var top := parts_tree.create_item()
@@ -218,6 +243,131 @@ func _set_parts(wanted: Callable) -> void:
 		row.set_checked(0, on)
 		(row.get_metadata(0) as MeshInstance3D).visible = on
 		i += 1
+
+
+# --- outfit --------------------------------------------------------------------------------------
+
+func _setup_outfit(app_handle: int, meshes: Array) -> void:
+	var glb := ExportIndex.read_glb_json(index.path_of("app", app_handle))
+	var nodes: Array = []
+	for node: Dictionary in glb.get("nodes", []):
+		if node.has("mesh"):
+			nodes.append(node)
+	outfit = Outfit.new()
+	outfit.setup(nodes, index.read_json("app", app_handle))
+	var by_name := {}
+	for mi: MeshInstance3D in meshes:
+		by_name[String(mi.name)] = mi
+	part_nodes.clear()
+	for p: Dictionary in outfit.parts:
+		part_nodes.append(by_name.get(p["name"]))
+	if outfit.has_choices():
+		_apply_outfit()
+	_fill_outfit_ui()
+
+
+## The actor's look with the highest weight, when the export lists the actor's looks.
+func _default_look(actor: Dictionary) -> void:
+	var best := -1
+	var best_weight := -1
+	for look: Variant in actor.get("looks", []):
+		if look is Dictionary and int(look.get("weight", 0)) > best_weight:
+			var i := outfit.look_index(int(look.get("hash", -1)))
+			if i >= 0:
+				best = i
+				best_weight = int(look.get("weight", 0))
+	if best >= 0:
+		outfit.look_choice = best
+		_apply_outfit()
+		_fill_outfit_ui()
+
+
+func _apply_outfit() -> void:
+	var top := parts_tree.get_root()
+	var rows: Dictionary = {}
+	if top != null:
+		for row in top.get_children():
+			rows[row.get_metadata(0)] = row
+	for i in outfit.parts.size():
+		var mi: MeshInstance3D = part_nodes[i] if i < part_nodes.size() else null
+		if mi == null:
+			continue
+		mi.visible = outfit.is_drawn(i)
+		if rows.has(mi):
+			rows[mi].set_checked(0, mi.visible)
+		_set_diffuse(mi, outfit.diffuse(i))
+
+
+func _set_diffuse(mi: MeshInstance3D, tex: Array) -> void:
+	if mi.mesh == null or tex.is_empty() or not index.has("tex", tex[1]):
+		return
+	var texture: Texture2D = texture_cache.get(tex[1])
+	if texture == null:
+		var image := Image.load_from_file(index.path_of("tex", tex[1]))
+		if image == null:
+			return
+		image.generate_mipmaps()
+		texture = ImageTexture.create_from_image(image)
+		texture_cache[tex[1]] = texture
+	for s in mi.mesh.get_surface_count():
+		var base := mi.mesh.surface_get_material(s) as BaseMaterial3D
+		if base == null:
+			continue
+		var override := mi.get_surface_override_material(s) as BaseMaterial3D
+		if override == null:
+			override = base.duplicate() as BaseMaterial3D
+			mi.set_surface_override_material(s, override)
+		override.albedo_texture = texture
+
+
+func _fill_outfit_ui() -> void:
+	if outfit_box == null:
+		return
+	for child in outfit_box.get_children():
+		child.queue_free()
+	if not outfit.has_choices():
+		return
+	var title := Label.new()
+	title.text = "Outfit"
+	outfit_box.add_child(title)
+	if outfit.looks.size() > 1:
+		var names: Array = []
+		for look: Dictionary in outfit.looks:
+			names.append("%d  %s" % [int(look["index"]), Outfit.look_name(int(look["hash"]))])
+		_outfit_option("Look", names, outfit.look_choice,
+				func(i: int) -> void: outfit.look_choice = i)
+	for slot: int in outfit.slots:
+		var choices: Array = outfit.slots[slot]
+		var names: Array = []
+		for c: int in choices:
+			names.append(Outfit.COMPONENT_NAMES.get(c, "component %d" % c))
+		_outfit_option(Outfit.SLOT_NAMES.get(slot, "slot %d" % slot), names, choices.find(outfit.slot_choice[slot]),
+				func(i: int) -> void: outfit.slot_choice[slot] = choices[i])
+	if not outfit.hair_styles.is_empty():
+		var names: Array = []
+		for h: int in outfit.hair_styles:
+			names.append(Outfit.HAIR_NAMES.get(h, "hair %d" % h))
+		_outfit_option("Hair", names, outfit.hair_styles.find(outfit.hair_choice),
+				func(i: int) -> void: outfit.hair_choice = outfit.hair_styles[i])
+
+
+func _outfit_option(label: String, names: Array, selected: int, on_pick: Callable) -> void:
+	var row := HBoxContainer.new()
+	outfit_box.add_child(row)
+	var l := Label.new()
+	l.text = label
+	l.custom_minimum_size.x = 60
+	row.add_child(l)
+	var option := OptionButton.new()
+	option.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	option.fit_to_longest_item = false
+	for n: String in names:
+		option.add_item(n)
+	option.select(selected)
+	option.item_selected.connect(func(i: int) -> void:
+		on_pick.call(i)
+		_apply_outfit())
+	row.add_child(option)
 
 
 # --- animation -----------------------------------------------------------------------------------
@@ -345,6 +495,8 @@ func _build_ui() -> void:
 	info_label = Label.new()
 	info_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	right.add_child(info_label)
+	outfit_box = VBoxContainer.new()
+	right.add_child(outfit_box)
 	var parts_row := HBoxContainer.new()
 	right.add_child(parts_row)
 	var parts_title := Label.new()

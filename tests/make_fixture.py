@@ -181,10 +181,17 @@ def main() -> None:
         "parent": None,
         "default": {"records": [record(1, "Idle", ANI), record(2, None, ANI_MISSING), record(3, "Walk", -1)]},
         "weapons": [{"index": 0, "records": []}, {"index": 1, "records": [record(1, "Idle", ANI)]}]}))
+    # d3sno 0.29: an appearance also has a JSON with its looks and per-look material visibility
+    write(f"data/app/{APP}.json", dumps({
+        "looks": [{"index": 0, "hash": 97}, {"index": 1, "hash": 98}],
+        "materials": [{"hash": 7, "looks": [
+            {"index": 0, "flags": 1, "visible": True, "textures": [{"type": 1, "texture": link("tex", TEX)}]},
+            {"index": 1, "flags": 0, "visible": False, "textures": []}]}]}))
     entries = [
         {"group": "acr", "handle": ACR, "name": "TA_Actor", "path": f"data/acr/{ACR}.json"},
         {"group": "ani", "handle": ANI, "name": "TA_Bend", "path": f"anims/{ANI}.glb"},
         {"group": "ans", "handle": ANS, "name": "TA_AnimSet", "path": f"data/ans/{ANS}.json"},
+        {"group": "app", "handle": APP, "name": "TA_Box", "path": f"data/app/{APP}.json"},
         {"group": "app", "handle": APP, "name": "TA_Box", "path": f"meshes/{APP}.glb"},
         {"group": "tex", "handle": TEX, "name": "TA_Checker", "path": f"textures/{TEX}.png"},
     ]

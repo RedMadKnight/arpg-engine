@@ -16,8 +16,13 @@ repository. The tests use only a synthetic export made by `tests/make_fixture.py
 ## Making an export
 
 ```
+python -m d3sno export <folder with the .cpk files> --out <export folder> --select acr:Barbarian_Male
 python -m d3sno export <folder with the .cpk files> --out <export folder> --archives 'Act1*' 'Common*'
 ```
+
+`--select` (d3sno 0.27 or later) exports only the named actors and what they need, from whichever
+archive holds each file, and adds them to the export folder: a monster takes under a minute.
+`--archives` exports whole archives and takes hours.
 
 Animation tag names (idle, walk, attack and so on) need d3sno 0.26 or later, which writes the
 animation sets (`data/ans/`). With an older export the viewer lists each mesh's animations by
@@ -31,11 +36,16 @@ godot --path . -- --export=<export folder> --actor=<handle> --anim=0
 ```
 
 - Left: open an export folder, choose **Actors** or **Meshes**, filter by name or handle.
-- Right: the actor's links and mesh statistics, and its animations. Greyed-out animations are
-  in the animation set but not in the export.
+- Right: the actor's links and mesh statistics, its outfit, its parts and its animations.
+  Greyed-out animations are in the animation set but not in the export.
+- **Outfit** (d3sno 0.29 or later): an appearance holds every variant of a character. Choose a
+  look, an armour style for each body slot and a hair style; the viewer draws the matching parts
+  with that look's textures. It starts with nothing equipped, in the actor's own look. With an
+  older export every part is drawn, and the **Parts** list switches them by hand.
 - Mouse: left drag orbits, right or middle drag pans, the wheel zooms, **F** frames the model.
 - Options after `--`: `--export=DIR`, `--actor=HANDLE`, `--mesh=HANDLE`, `--anim=N`,
-  `--time=SECONDS` (pause there), `--screenshot=FILE.png` (save one frame and quit).
+  `--time=SECONDS` (pause there), `--parts=0,3,7`, `--look=N`, `--slots=2:5,9:0,hair:1`,
+  `--screenshot=FILE.png` (save one frame and quit).
 
 The export keeps the stored coordinates (z up, actors facing +x), as its manifest states. The
 viewer turns them to Godot's y-up with one rotation at the model's root. Animations are bound
@@ -54,7 +64,7 @@ godot --headless --path . --script res://tests/run_tests.gd
 
 | Path | What it holds |
 |---|---|
-| `core/` | Export reading, independent of the viewer: `ExportIndex` (manifest), `AnimCatalog` (animations of an actor), `ModelLoader` (glTF loading, axes, binding animations to a skeleton) |
+| `core/` | Export reading, independent of the viewer: `ExportIndex` (manifest), `AnimCatalog` (animations of an actor), `ModelLoader` (glTF loading, axes, binding animations to a skeleton), `Outfit` (which parts and textures a look and an equipment choice show) |
 | `viewer/` | The viewer scene, UI and orbit camera |
 | `tests/` | Headless tests and the synthetic export |
 

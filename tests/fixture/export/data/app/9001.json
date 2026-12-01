@@ -1,0 +1,39 @@
+{
+ "looks": [
+  {
+   "hash": 97,
+   "index": 0
+  },
+  {
+   "hash": 98,
+   "index": 1
+  }
+ ],
+ "materials": [
+  {
+   "hash": 7,
+   "looks": [
+    {
+     "flags": 1,
+     "index": 0,
+     "textures": [
+      {
+       "texture": {
+        "group": "tex",
+        "handle": 9002
+       },
+       "type": 1
+      }
+     ],
+     "visible": true
+    },
+    {
+     "flags": 0,
+     "index": 1,
+     "textures": [],
+     "visible": false
+    }
+   ]
+  }
+ ]
+}

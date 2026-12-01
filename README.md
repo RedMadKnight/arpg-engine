@@ -1,6 +1,11 @@
 # ARPG Engine (working name)
 
-An engine for an isometric action RPG, written from scratch. Milestone 1 is a **model viewer**.
+An engine for an isometric action RPG, written from scratch in [Godot 4](https://godotengine.org).
+Milestone 1 is a **model viewer**: pick any actor of your own game copy, see it with its textures,
+choose its outfit, and play every animation of its animation set.
+
+This repository holds code only. It contains no game content, and it is not affiliated with or
+endorsed by any game publisher.
 
 The engine never reads console game formats. Its only input is an **export folder** written by
 [d3sno](https://github.com/RedMadKnight/D3CPKUnpack) `export` from the user's own game copy:
@@ -12,6 +17,18 @@ repository. The tests use only a synthetic export made by `tests/make_fixture.py
 ## Requirements
 
 - [Godot 4.7](https://godotengine.org/download) (standard build, no .NET needed), on Windows or Linux.
+- For your own game content: Python 3.10 or later and [d3sno](https://github.com/RedMadKnight/D3CPKUnpack)
+  0.29 or later, with the `.cpk` archives of a game copy you own.
+
+## Quick start
+
+1. Make an empty folder for the export, for example `~/arpg_export`.
+2. Start the viewer: `godot --path . -- --export=<that folder>`.
+3. In the list mode at the top left choose **Game actors (export on demand)**. Set the **Game
+   folder** (your `.cpk` files) and the **d3sno folder** (the folder that holds the `d3sno` package),
+   and press **Load actor list** once.
+4. Type a name in the filter and double-click an actor. The viewer exports it into your folder and
+   shows it. Choose an animation on the right and press **Play**.
 
 ## Making an export
 
@@ -79,10 +96,16 @@ godot --headless --path . --script res://tests/run_tests.gd
 
 ## Milestones
 
-1. Model viewer: any actor shows with every animation of its animation set. (in progress)
+1. Model viewer: any actor shows with every animation of its animation set, its outfits and its
+   looks. (done, except attached actors such as helmets and shoulder pads)
 2. A whole location (world, scenes, markers) with an isometric camera.
 3. A character on the navigation mesh with collision.
 4. Actors and monsters with animation sets.
 5. Skills: formulas, Lua, effects and particles.
 6. Combat, AI and loot.
 7. Own content in place of the game's.
+
+## License
+
+MIT, see [LICENSE](LICENSE). The license covers this code only, not game content you export with
+d3sno: keep that on your own computer and do not commit it here.

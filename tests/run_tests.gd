@@ -33,6 +33,7 @@ func _run() -> void:
 	var app_json: Variant = index.read_json("app", 9001)
 	check(app_json is Dictionary and app_json["looks"].size() == 2, "read_json gives the appearance JSON")
 	_outfit_checks()
+	_game_catalog_checks()
 	check(ExportIndex.link(null).is_empty(), "a null link is empty")
 
 	var glb := ExportIndex.read_glb_json(index.path_of("ani", 9003))
@@ -132,6 +133,26 @@ func _outfit_checks() -> void:
 	var old := Outfit.new()
 	old.setup([{"name": "x"}], null)
 	check(not old.has_choices() and old.is_drawn(0), "an older export: no choices, every part drawn")
+
+
+## The game list and the export command, on made-up d3sno output.
+func _game_catalog_checks() -> void:
+	var listed := "0002399EE73D2F50        665   1 Actor\\TA_Monster_A.acr\n000CAA09F6BA9445  473   1 Actor\\TA_Hero.acr\nnot a file line\n00AA  12   1 Actor\\TA Gate (Prison).acr\n"
+	check(GameCatalog.parse_list(listed) == ["TA_Monster_A", "TA_Hero", "TA Gate (Prison)"], "actor names from d3sno list, spaces kept (got %s)" % [GameCatalog.parse_list(listed)])
+	var printed := '{"selected": ["acr:TA_Hero"], "files": [{"group": "app", "handle": 3, "path": "meshes/3.glb", "state": "kept"}, {"group": "acr", "handle": 7, "path": "data/acr/7.json", "state": "written"}], "unresolved": 0, "skipped": 0}'
+	var result := GameCatalog.parse_export(printed)
+	check(GameCatalog.exported_actor(result) == 7, "the exported actor's handle")
+	check(GameCatalog.parse_export("summary line\n" + printed).size() == 4, "the JSON after other lines")
+	check(GameCatalog.parse_export("no json here").is_empty(), "no JSON: empty result")
+	var g := GameCatalog.new()
+	g.d3sno_dir = "D"
+	g.game_dir = "G"
+	var cmd := g.command(g.export_args("TA_Hero", "OUT"))
+	check(cmd[0] == "python" and cmd[1][0] == "-I" and cmd[1][4] == "D", "Python in isolated mode with d3sno's folder")
+	check(cmd[1].slice(5) == ["export", "G", "--build", "switch", "--out", "OUT", "--select", "acr:TA_Hero", "--json"], "the export arguments (got %s)" % [cmd[1].slice(5)])
+	g.add_names(["b", "A", "c"])
+	g.add_names(["b", "d"])
+	check(g.actors == ["A", "b", "c", "d"], "names sorted, without repeats (got %s)" % [g.actors])
 
 
 func _finish() -> void:

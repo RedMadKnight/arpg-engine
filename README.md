@@ -36,16 +36,25 @@ godot --path . -- --export=<export folder> --actor=<handle> --anim=0
 ```
 
 - Left: open an export folder, choose **Actors** or **Meshes**, filter by name or handle.
+- **Game actors (export on demand)**: set the **Game folder** (the `.cpk` files), the **d3sno folder**
+  (the folder that holds the `d3sno` package) and the build once, then press **Load actor list**
+  (a few minutes, once per game folder; the list is kept). Type in the filter to search, and
+  double-click an actor (or press **Export and show**): the viewer runs `d3sno export --select` into
+  the open export folder and shows the actor when it is done. A ✓ marks actors already exported.
+  This needs Python and d3sno 0.27 or later on the same computer; the viewer itself still reads only
+  the export folder.
 - Right: the actor's links and mesh statistics, its outfit, its parts and its animations.
   Greyed-out animations are in the animation set but not in the export.
 - **Outfit** (d3sno 0.29 or later): an appearance holds every variant of a character. Choose a
-  look, an armour style for each body slot and a hair style; the viewer draws the matching parts
+  look, an armour style for each body slot and a hair style (the hair as cut under a helmet: the
+  helmet itself is a separate actor, not yet attached); the viewer draws the matching parts
   with that look's textures. It starts with nothing equipped, in the actor's own look. With an
   older export every part is drawn, and the **Parts** list switches them by hand.
 - Mouse: left drag orbits, right or middle drag pans, the wheel zooms, **F** frames the model.
 - Options after `--`: `--export=DIR`, `--actor=HANDLE`, `--mesh=HANDLE`, `--anim=N`,
   `--time=SECONDS` (pause there), `--parts=0,3,7`, `--look=N`, `--slots=2:5,9:0,hair:1`,
-  `--screenshot=FILE.png` (save one frame and quit).
+  `--game=DIR`, `--d3sno=DIR`, `--build=switch`, `--load-list=1`, `--fetch=NAME` (export this game
+  actor and show it), `--screenshot=FILE.png` (save one frame and quit).
 
 The export keeps the stored coordinates (z up, actors facing +x), as its manifest states. The
 viewer turns them to Godot's y-up with one rotation at the model's root. Animations are bound
@@ -64,7 +73,7 @@ godot --headless --path . --script res://tests/run_tests.gd
 
 | Path | What it holds |
 |---|---|
-| `core/` | Export reading, independent of the viewer: `ExportIndex` (manifest), `AnimCatalog` (animations of an actor), `ModelLoader` (glTF loading, axes, binding animations to a skeleton), `Outfit` (which parts and textures a look and an equipment choice show) |
+| `core/` | Export reading, independent of the viewer: `GameCatalog` (the game folder's actor names and the d3sno commands that list and export them), `ExportIndex` (manifest), `AnimCatalog` (animations of an actor), `ModelLoader` (glTF loading, axes, binding animations to a skeleton), `Outfit` (which parts and textures a look and an equipment choice show) |
 | `viewer/` | The viewer scene, UI and orbit camera |
 | `tests/` | Headless tests and the synthetic export |
 

@@ -11,6 +11,9 @@ extends Node3D
 ##   --look=N          the N-th look of the appearance (d3sno 0.29 exports)
 ##   --slots=2:5,9:3   armour component per body slot (d3sno 0.29 exports); hair:1 for the hair style
 ##   --screenshot=PNG  save one frame to this file and quit
+##   --game=DIR --d3sno=DIR --build=switch   the game folder, d3sno's folder and the build (remembered)
+##   --load-list=1     list the game folder's actors (as the Load actor list button)
+##   --fetch=NAME      export this actor of the game folder into the open export folder and show it
 
 const SETTINGS := "user://viewer.cfg"
 
@@ -35,6 +38,16 @@ var outfit := Outfit.new()
 var part_nodes: Array = []   # MeshInstance3D per outfit part (null when the scene has none)
 var outfit_box: VBoxContainer
 var texture_cache: Dictionary = {}
+var game := GameCatalog.new()
+var worker: Thread
+var work_started := 0
+var work_label := ""
+var game_box: VBoxContainer
+var game_label: Label
+var build_button: OptionButton
+var game_dialog: FileDialog
+var d3sno_dialog: FileDialog
+const BUILDS := ["switch", "ps3", "x360"]
 var play_button: Button
 var speed_slider: HSlider
 var time_label: Label
@@ -47,6 +60,7 @@ func _ready() -> void:
 	args = _parse_args(OS.get_cmdline_user_args())
 	_build_scene()
 	_build_ui()
+	_load_game_settings()
 	var dir: String = args.get("export", _setting("export_dir", ""))
 	if not dir.is_empty():
 		_open_export(dir)
@@ -76,11 +90,21 @@ func _ready() -> void:
 			player.seek(float(args["time"]), true)
 			player.pause()
 			play_button.text = "Play"
-	if args.has("screenshot"):
+	if args.has("load-list"):
+		mode_button.select(2)
+		_on_mode_changed(2)
+		_load_game_list()
+	elif args.has("fetch"):
+		mode_button.select(2)
+		_on_mode_changed(2)
+		_fetch_actor(String(args["fetch"]))
+	elif args.has("screenshot"):
 		_screenshot.call_deferred(String(args["screenshot"]))
 
 
 func _process(_delta: float) -> void:
+	if worker != null:
+		status_label.text = "%s... %d s" % [work_label, (Time.get_ticks_msec() - work_started) / 1000]
 	if player != null and player.current_animation != "":
 		time_label.text = "%.2f / %.2f s" % [player.current_animation_position, player.current_animation_length]
 
@@ -104,6 +128,9 @@ func _open_export(dir: String) -> void:
 func _fill_list() -> void:
 	item_list.clear()
 	shown.clear()
+	if mode_button.selected == 2:
+		_fill_game_list()
+		return
 	if index == null:
 		return
 	var group := "acr" if mode_button.selected == 0 else "app"
@@ -120,6 +147,13 @@ func _fill_list() -> void:
 
 func _on_item_selected(row: int) -> void:
 	var pick: Array = shown[row]
+	if pick[0] == "game":
+		var handle := _exported_handle(pick[1])
+		if handle >= 0:
+			_show_actor(handle)
+		else:
+			_status("%s is not exported yet: double-click it, or press Export and show" % pick[1])
+		return
 	if pick[0] == "acr":
 		_show_actor(pick[1])
 	else:
@@ -243,6 +277,150 @@ func _set_parts(wanted: Callable) -> void:
 		row.set_checked(0, on)
 		(row.get_metadata(0) as MeshInstance3D).visible = on
 		i += 1
+
+
+# --- game folder: actor list and export on demand -------------------------------------------------
+
+func _load_game_settings() -> void:
+	game.python = String(args.get("python", _setting("python", "python")))
+	game.d3sno_dir = String(args.get("d3sno", _setting("d3sno_dir", "")))
+	game.game_dir = String(args.get("game", _setting("game_dir", "")))
+	game.build = String(args.get("build", _setting("build", "switch")))
+	for key: String in ["python", "d3sno", "game", "build"]:
+		if args.has(key):
+			_set_setting({"d3sno": "d3sno_dir", "game": "game_dir"}.get(key, key), args[key])
+	build_button.select(maxi(BUILDS.find(game.build), 0))
+	game.load_cache()
+	_update_game_label()
+
+
+func _update_game_label() -> void:
+	var lines := ["Game: " + (game.game_dir if not game.game_dir.is_empty() else "(choose the folder of the .cpk files)"),
+			"d3sno: " + (game.d3sno_dir if not game.d3sno_dir.is_empty() else "(choose the folder that holds d3sno)")]
+	lines.append("%d actors listed" % game.actors.size() if not game.actors.is_empty() else "Actor list not loaded yet")
+	game_label.text = "\n".join(lines)
+
+
+func _on_mode_changed(i: int) -> void:
+	game_box.visible = i == 2
+	_fill_list()
+
+
+func _fill_game_list() -> void:
+	var needle := filter_edit.text.strip_edges().to_lower()
+	var exported := {}
+	if index != null:
+		for entry: Dictionary in index.entries("acr"):
+			exported[String(entry.get("name", ""))] = true
+	for name: String in game.actors:
+		if needle.is_empty() or name.to_lower().contains(needle):
+			var row := item_list.add_item(("\u2713 " if exported.has(name) else "    ") + name)
+			if exported.has(name):
+				item_list.set_item_tooltip(row, "in the open export folder")
+			shown.append(["game", name])
+	if game.actors.is_empty():
+		_status("press Load actor list (once per game folder; a few minutes)")
+	else:
+		_status("%d of %d game actors (\u2713 = exported). Double-click one to export and show it." % [shown.size(), game.actors.size()])
+
+
+func _exported_handle(name: String) -> int:
+	if index == null:
+		return -1
+	for entry: Dictionary in index.entries("acr"):
+		if String(entry.get("name", "")) == name:
+			return int(entry["handle"])
+	return -1
+
+
+func _start_work(label: String, job: Callable) -> bool:
+	if worker != null:
+		_status("busy: " + work_label)
+		return false
+	if not game.is_ready():
+		_status("choose the game folder and the d3sno folder first")
+		return false
+	work_label = label
+	work_started = Time.get_ticks_msec()
+	worker = Thread.new()
+	worker.start(job)
+	return true
+
+
+func _load_game_list() -> void:
+	game.actors = []
+	_start_work("listing the actors of the game folder", func() -> void:
+		var archives := game.archives()
+		var names: Array = []
+		var failed: Array = []
+		for i in archives.size():
+			var cmd := game.command(game.list_args(archives[i]))
+			var out: Array = []
+			var code := OS.execute(cmd[0], cmd[1], out, false)
+			if code != 0:
+				failed.append(String(archives[i]).get_file())
+			names.append_array(GameCatalog.parse_list("".join(out)))
+		_list_done.call_deferred(names, failed))
+
+
+func _list_done(names: Array, failed: Array) -> void:
+	worker.wait_to_finish()
+	worker = null
+	game.add_names(names)
+	game.save_cache()
+	_update_game_label()
+	_fill_list()
+	if not failed.is_empty():
+		_status("listed %d actors; d3sno failed on %s" % [game.actors.size(), ", ".join(failed)])
+	if args.has("load-list") and args.has("screenshot"):
+		_screenshot.call_deferred(String(args["screenshot"]))
+
+
+func _fetch_selected() -> void:
+	var rows := item_list.get_selected_items()
+	if rows.is_empty() or shown[rows[0]][0] != "game":
+		_status("choose a game actor in the list first")
+		return
+	_fetch_actor(shown[rows[0]][1])
+
+
+func _fetch_actor(name: String) -> void:
+	var out_dir: String = index.root if index != null else String(_setting("export_dir", ""))
+	if out_dir.is_empty():
+		_status("open an export folder first (it may be an empty folder): the actor is added to it")
+		return
+	_start_work("exporting %s" % name, func() -> void:
+		var cmd := game.command(game.export_args(name, out_dir))
+		var out: Array = []
+		var code := OS.execute(cmd[0], cmd[1], out, false)
+		_fetch_done.call_deferred(name, out_dir, code, "".join(out)))
+
+
+func _fetch_done(name: String, out_dir: String, code: int, text: String) -> void:
+	worker.wait_to_finish()
+	worker = null
+	var result := GameCatalog.parse_export(text)
+	if code != 0 or result.is_empty():
+		_status("export of %s failed (d3sno exit code %d): %s" % [name, code, text.strip_edges().right(300)])
+		if args.has("screenshot") and args.get("fetch") == name:
+			_screenshot.call_deferred(String(args["screenshot"]))
+		return
+	var mode := mode_button.selected
+	_open_export(out_dir)
+	mode_button.select(mode)
+	_fill_list()
+	var handle := GameCatalog.exported_actor(result)
+	if handle >= 0:
+		_show_actor(handle)
+	_status("%s: %d files, %d unresolved links, %d skipped" % [name, result.get("files", []).size(),
+			int(result.get("unresolved", 0)), int(result.get("skipped", 0))])
+	if args.has("screenshot") and args.get("fetch") == name:
+		_screenshot.call_deferred(String(args["screenshot"]))
+
+
+func _exit_tree() -> void:
+	if worker != null:
+		worker.wait_to_finish()
 
 
 # --- outfit --------------------------------------------------------------------------------------
@@ -480,8 +658,43 @@ func _build_ui() -> void:
 	mode_button = OptionButton.new()
 	mode_button.add_item("Actors")
 	mode_button.add_item("Meshes")
-	mode_button.item_selected.connect(func(_i: int) -> void: _fill_list())
+	mode_button.add_item("Game actors (export on demand)")
+	mode_button.item_selected.connect(_on_mode_changed)
 	left.add_child(mode_button)
+	game_box = VBoxContainer.new()
+	game_box.visible = false
+	left.add_child(game_box)
+	game_label = Label.new()
+	game_label.autowrap_mode = TextServer.AUTOWRAP_ARBITRARY
+	game_box.add_child(game_label)
+	var folders := HBoxContainer.new()
+	game_box.add_child(folders)
+	for spec: Array in [["Game folder...", func() -> void: game_dialog.popup_centered_ratio(0.6)],
+			["d3sno folder...", func() -> void: d3sno_dialog.popup_centered_ratio(0.6)]]:
+		var b := Button.new()
+		b.text = spec[0]
+		b.pressed.connect(spec[1])
+		folders.add_child(b)
+	build_button = OptionButton.new()
+	for b: String in BUILDS:
+		build_button.add_item(b)
+	build_button.item_selected.connect(func(i: int) -> void:
+		game.build = BUILDS[i]
+		_set_setting("build", game.build)
+		game.load_cache()
+		_update_game_label()
+		_fill_list())
+	folders.add_child(build_button)
+	var actions := HBoxContainer.new()
+	game_box.add_child(actions)
+	var load_button := Button.new()
+	load_button.text = "Load actor list"
+	load_button.pressed.connect(_load_game_list)
+	actions.add_child(load_button)
+	var fetch_button := Button.new()
+	fetch_button.text = "Export and show"
+	fetch_button.pressed.connect(_fetch_selected)
+	actions.add_child(fetch_button)
 	filter_edit = LineEdit.new()
 	filter_edit.placeholder_text = "Filter by name or handle"
 	filter_edit.text_changed.connect(func(_t: String) -> void: _fill_list())
@@ -489,6 +702,9 @@ func _build_ui() -> void:
 	item_list = ItemList.new()
 	item_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	item_list.item_selected.connect(_on_item_selected)
+	item_list.item_activated.connect(func(row: int) -> void:
+		if shown[row][0] == "game":
+			_fetch_actor(shown[row][1]))
 	left.add_child(item_list)
 
 	var right := _panel(root, false)
@@ -550,6 +766,26 @@ func _build_ui() -> void:
 	dir_dialog.title = "Choose a d3sno export folder"
 	dir_dialog.dir_selected.connect(_open_export)
 	layer.add_child(dir_dialog)
+	game_dialog = _folder_dialog(layer, "Choose the game folder (the .cpk files)", func(dir: String) -> void:
+		game.game_dir = dir
+		_set_setting("game_dir", dir)
+		game.load_cache()
+		_update_game_label()
+		_fill_list())
+	d3sno_dialog = _folder_dialog(layer, "Choose the folder that holds the d3sno package", func(dir: String) -> void:
+		game.d3sno_dir = dir
+		_set_setting("d3sno_dir", dir)
+		_update_game_label())
+
+
+func _folder_dialog(layer: CanvasLayer, title: String, on_pick: Callable) -> FileDialog:
+	var d := FileDialog.new()
+	d.access = FileDialog.ACCESS_FILESYSTEM
+	d.file_mode = FileDialog.FILE_MODE_OPEN_DIR
+	d.title = title
+	d.dir_selected.connect(on_pick)
+	layer.add_child(d)
+	return d
 
 
 func _panel(root: Control, left: bool) -> VBoxContainer:

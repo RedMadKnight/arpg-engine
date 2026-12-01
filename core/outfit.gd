@@ -14,7 +14,9 @@ extends RefCounted
 
 const SLOT_NAMES := {2: "Torso", 5: "Arms", 7: "Feet", 9: "Legs"}
 const COMPONENT_NAMES := {0: "Naked", 1: "Light A", 2: "Light B", 3: "Medium A", 4: "Medium B", 5: "Heavy A", 6: "Heavy B"}
-const HAIR_NAMES := {0: "No helmet", 1: "Helmet 1", 2: "Helmet 2"}
+## Hair styles only: the helmet itself is a separate actor the game attaches (not in this mesh),
+## so styles 1 and 2 show the hair as it is cut under a helmet (style 1 may be almost nothing).
+const HAIR_NAMES := {0: "Full hair", 1: "Under helmet 1", 2: "Under helmet 2"}
 
 var parts: Array = []          # per mesh node, in file order: {name, part (Dictionary or {}), material_hash}
 var looks: Array = []          # [{index, hash}]

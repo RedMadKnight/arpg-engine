@@ -36,6 +36,10 @@ func _run() -> void:
 	_game_catalog_checks()
 	_attachment_checks()
 	check(ExportIndex.link(null).is_empty(), "a null link is empty")
+	check(ExportIndex.missing_data(index.read_json("acr", 9101), app_json) == "", "the fixture export has every field the viewer uses")
+	check(ExportIndex.missing_data({"looks": []}, null).contains("0.29"), "no appearance JSON: older than 0.29")
+	check(ExportIndex.missing_data({}, {"looks": [], "hardpoints": []}).contains("0.29"), "an actor without looks: older than 0.29")
+	check(ExportIndex.missing_data({"looks": []}, {"looks": []}).contains("0.30"), "no hardpoints: older than 0.30")
 
 	var glb := ExportIndex.read_glb_json(index.path_of("ani", 9003))
 	check(int(glb.get("extras", {}).get("d3sno_export", {}).get("appearance", -1)) == 9001,

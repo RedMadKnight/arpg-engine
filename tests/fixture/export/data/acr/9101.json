@@ -14,5 +14,6 @@
   },
   "collision": null,
   "monster": null
- }
+ },
+ "looks": []
 }

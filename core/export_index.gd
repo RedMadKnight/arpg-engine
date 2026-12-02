@@ -93,6 +93,21 @@ func up_axis() -> String:
 	return String(manifest.get("coordinates", {}).get("up", "+y"))
 
 
+## What an actor's export lacks because an older d3sno wrote it, or "" when nothing is missing.
+## A selected export keeps files that are already there, so an actor first exported with an old
+## d3sno stays old: the viewer exports it again when this is not empty.
+##   d3sno 0.29: the appearance JSON (data/app) with looks, and the actor's looks
+##   d3sno 0.30: the appearance's hardpoints (helm, shoulder pads, weapons)
+static func missing_data(actor: Dictionary, app_json: Variant) -> String:
+	if not (app_json is Dictionary):
+		return "no appearance JSON (d3sno before 0.29)"
+	if not app_json.has("looks") or not actor.has("looks"):
+		return "no looks (d3sno before 0.29)"
+	if not app_json.has("hardpoints"):
+		return "no hardpoints (d3sno before 0.30)"
+	return ""
+
+
 ## A link of the export's JSON forms, {"group": "...", "handle": n}, as [group, handle];
 ## [] for null or a malformed value.
 static func link(value: Variant) -> Array:

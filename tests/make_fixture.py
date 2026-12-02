@@ -174,6 +174,7 @@ def main() -> None:
     write(f"textures/{TEX}.png", png(4, 4, [sum(([light, dark][(x + y) % 2] for x in range(4)), []) for y in range(4)]))
     write(f"data/acr/{ACR}.json", dumps({
         "actor_type": {"name": "Monster", "value": 1},
+        "looks": [],  # d3sno 0.29
         "links": {"appearance": link("app", APP), "anim_set": link("ans", ANS), "collision": None, "monster": None}}))
     record = lambda tag, name, value: {"tag": tag, "name": name, "type": {"name": "sno", "value": 2},
                                        "value": value, "animation": None if value == -1 else link("ani", value)}
@@ -181,8 +182,11 @@ def main() -> None:
         "parent": None,
         "default": {"records": [record(1, "Idle", ANI), record(2, None, ANI_MISSING), record(3, "Walk", -1)]},
         "weapons": [{"index": 0, "records": []}, {"index": 1, "records": [record(1, "Idle", ANI)]}]}))
-    # d3sno 0.29: an appearance also has a JSON with its looks and per-look material visibility
+    # d3sno 0.29: an appearance also has a JSON with its looks and per-look material visibility;
+    # d3sno 0.30 adds its hardpoints
     write(f"data/app/{APP}.json", dumps({
+        "hardpoints": [{"index": 0, "hash": 1, "name": "default", "bone": -1, "flag": 0,
+                        "rotation": [0, 0, 0, 1], "position": [0, 0, 0]}],
         "looks": [{"index": 0, "hash": 97}, {"index": 1, "hash": 98}],
         "materials": [{"hash": 7, "looks": [
             {"index": 0, "flags": 1, "visible": True, "textures": [{"type": 1, "texture": link("tex", TEX)}]},

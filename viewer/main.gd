@@ -56,6 +56,7 @@ var attach_queue: Array = []      # [[hardpoint, actor name], ...] from --attach
 var attach_box: VBoxContainer
 var server: D3snoServer          # one d3sno serve process (d3sno 0.31+), started on first use
 var use_server := true           # false once the server failed: one d3sno run per request
+var refreshed: Dictionary = {}    # actor names exported again this session because an old d3sno wrote them
 var play_button: Button
 var speed_slider: HSlider
 var time_label: Label
@@ -205,6 +206,24 @@ func _show_actor(handle: int) -> void:
 	_set_setting("last_actor", handle)
 	_default_look(actor)
 	_fill_anims(catalog.for_actor(actor))
+	_refresh_if_old(handle, actor, app[1])
+
+
+## An actor exported by an older d3sno lacks data the viewer uses (looks, hardpoints): export it
+## again from the game folder, once per session, and show it again when that is done.
+func _refresh_if_old(handle: int, actor: Dictionary, app_handle: int) -> void:
+	var missing := ExportIndex.missing_data(actor, index.read_json("app", app_handle))
+	if missing.is_empty():
+		return
+	var name := index.name_of("acr", handle)
+	if refreshed.has(name) or not game.is_ready():
+		_status("%s was exported by an older d3sno: %s. %s" % [name, missing,
+				"Exporting it again did not add it." if refreshed.has(name)
+				else "Set the game folder and the d3sno folder to export it again."])
+		return
+	refreshed[name] = true
+	_status("%s was exported by an older d3sno (%s): exporting it again" % [name, missing])
+	_fetch_actor(name)
 
 
 func _show_mesh(handle: int) -> void:

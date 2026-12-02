@@ -19,7 +19,7 @@ repository. The tests use only a synthetic export made by `tests/make_fixture.py
 
 - [Godot 4.7](https://godotengine.org/download) (standard build, no .NET needed), on Windows or Linux.
 - For your own game content: Python 3.10 or later and [d3sno](https://github.com/RedMadKnight/D3CPKUnpack)
-  0.30 or later, with the `.cpk` archives of a game copy you own.
+  0.31 or later, with the `.cpk` archives of a game copy you own.
 
 ## Quick start
 
@@ -60,7 +60,9 @@ godot --path . -- --export=<export folder> --actor=<handle> --anim=0
   double-click an actor (or press **Export and show**): the viewer runs `d3sno export --select` into
   the open export folder and shows the actor when it is done. A ✓ marks actors already exported.
   This needs Python and d3sno 0.27 or later on the same computer; the viewer itself still reads only
-  the export folder.
+  the export folder. With d3sno 0.31 or later the viewer keeps one `d3sno serve` process open for the
+  whole session (with its cache in the viewer's user folder), so after the first pick an actor
+  exports in seconds; with an older d3sno it runs d3sno once per pick.
 - Right: the actor's links and mesh statistics, its outfit, its parts and its animations.
   Greyed-out animations are in the animation set but not in the export.
 - **Outfit** (d3sno 0.29 or later): an appearance holds every variant of a character. Choose a
@@ -97,7 +99,7 @@ godot --headless --path . --script res://tests/run_tests.gd
 
 | Path | What it holds |
 |---|---|
-| `core/` | Export reading, independent of the viewer: `GameCatalog` (the game folder's actor names and the d3sno commands that list and export them), `ExportIndex` (manifest), `AnimCatalog` (animations of an actor), `ModelLoader` (glTF loading, axes, binding animations to a skeleton), `Outfit` (which parts and textures a look and an equipment choice show), `Attachments` (hardpoints and where an attached appearance goes) |
+| `core/` | Export reading, independent of the viewer: `GameCatalog` (the game folder's actor names and the d3sno commands that list and export them), `ExportIndex` (manifest), `AnimCatalog` (animations of an actor), `ModelLoader` (glTF loading, axes, binding animations to a skeleton), `Outfit` (which parts and textures a look and an equipment choice show), `Attachments` (hardpoints and where an attached appearance goes), `D3snoServer` (one long-running `d3sno serve`) |
 | `viewer/` | The viewer scene, UI and orbit camera |
 | `tests/` | Headless tests and the synthetic export |
 

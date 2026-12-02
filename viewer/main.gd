@@ -54,6 +54,8 @@ var attached: Dictionary = {}     # hardpoint name -> {"name": actor name, "node
 var attach_target := ""           # the hardpoint the next game actor pick attaches to ("" = show it)
 var attach_queue: Array = []      # [[hardpoint, actor name], ...] from --attach
 var attach_box: VBoxContainer
+var server: D3snoServer          # one d3sno serve process (d3sno 0.31+), started on first use
+var use_server := true           # false once the server failed: one d3sno run per request
 var play_button: Button
 var speed_slider: HSlider
 var time_label: Label
@@ -74,6 +76,10 @@ func _ready() -> void:
 		_show_actor(int(args["actor"]))
 	elif args.has("mesh"):
 		_show_mesh(int(args["mesh"]))
+	elif index != null and index.has("acr", int(_setting("last_actor", -1))):
+		_show_actor(int(_setting("last_actor", -1)))  # where the last session left off
+	elif index != null and not index.entries("acr").is_empty():
+		_status("click an actor in the list to show it")
 	if args.has("look") or args.has("slots"):
 		if args.has("look"):
 			outfit.look_choice = clampi(int(args["look"]), 0, maxi(outfit.looks.size() - 1, 0))
@@ -196,6 +202,7 @@ func _show_actor(handle: int) -> void:
 		info_label.text = "\n".join(lines)
 		return
 	_load_model(app[1], lines)
+	_set_setting("last_actor", handle)
 	_default_look(actor)
 	_fill_anims(catalog.for_actor(actor))
 
@@ -368,6 +375,13 @@ func _start_work(label: String, job: Callable) -> bool:
 func _load_game_list() -> void:
 	game.actors = []
 	_start_work("listing the actors of the game folder", func() -> void:
+		var answer := _server_request({"cmd": "list", "pattern": "*.acr"})
+		if answer.get("ok", false):
+			var listed: Array = []
+			for n: String in answer["result"].get("names", []):
+				listed.append(n.replace("/", "\\").get_slice("\\", n.replace("/", "\\").get_slice_count("\\") - 1).trim_suffix(".acr"))
+			_list_done.call_deferred(listed, [])
+			return
 		var archives := game.archives()
 		var names: Array = []
 		var failed: Array = []
@@ -408,6 +422,13 @@ func _fetch_actor(name: String) -> void:
 		_status("open an export folder first (it may be an empty folder): the actor is added to it")
 		return
 	_start_work("exporting %s" % name, func() -> void:
+		var answer := _server_request({"cmd": "export", "out": out_dir, "select": ["acr:" + name]})
+		if answer.get("ok", false):
+			_fetch_done.call_deferred(name, out_dir, 0, JSON.stringify(answer["result"]))
+			return
+		if answer.has("error") and use_server:
+			_fetch_done.call_deferred(name, out_dir, 1, String(answer["error"]))
+			return
 		var cmd := game.command(game.export_args(name, out_dir))
 		var out: Array = []
 		var code := OS.execute(cmd[0], cmd[1], out, false)
@@ -440,9 +461,31 @@ func _fetch_done(name: String, out_dir: String, code: int, text: String) -> void
 		_next_attach.call_deferred()
 
 
+## A request to the long-running d3sno (on the worker thread). {} when the server cannot be used, so
+## the caller runs d3sno once for this request instead (d3sno before 0.31 has no serve).
+func _server_request(body: Dictionary) -> Dictionary:
+	if not use_server:
+		return {}
+	if server == null:
+		server = D3snoServer.new(game, ProjectSettings.globalize_path("user://d3sno_cache"))
+	if not server.ready and not server.start():
+		push_warning("d3sno serve unavailable, running d3sno once per request: " + server.failed)
+		use_server = false
+		return {}
+	return server.request(body)
+
+
+func _stop_server() -> void:
+	if server != null:
+		server.stop()
+		server = null
+	use_server = true
+
+
 func _exit_tree() -> void:
 	if worker != null:
 		worker.wait_to_finish()
+	_stop_server()
 
 
 # --- attachments: helmets, shoulder pads, weapons, shields -----------------------------------------
@@ -818,6 +861,7 @@ func _build_ui() -> void:
 	build_button.item_selected.connect(func(i: int) -> void:
 		game.build = BUILDS[i]
 		_set_setting("build", game.build)
+		_stop_server()
 		game.load_cache()
 		_update_game_label()
 		_fill_list())
@@ -908,12 +952,14 @@ func _build_ui() -> void:
 	game_dialog = _folder_dialog(layer, "Choose the game folder (the .cpk files)", func(dir: String) -> void:
 		game.game_dir = dir
 		_set_setting("game_dir", dir)
+		_stop_server()
 		game.load_cache()
 		_update_game_label()
 		_fill_list())
 	d3sno_dialog = _folder_dialog(layer, "Choose the folder that holds the d3sno package", func(dir: String) -> void:
 		game.d3sno_dir = dir
 		_set_setting("d3sno_dir", dir)
+		_stop_server()
 		_update_game_label())
 
 

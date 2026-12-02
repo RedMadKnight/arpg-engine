@@ -10,3 +10,6 @@ d3_export/
 *.cpk
 
 __pycache__/
+
+# d3sno caches of opened game folders
+.d3sno_cache/

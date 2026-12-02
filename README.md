@@ -27,7 +27,15 @@ repository. The tests use only a synthetic export made by `tests/make_fixture.py
 2. Start the viewer: `godot --path . -- --export=<that folder>`.
 3. In the list mode at the top left choose **Game actors (export on demand)**. Set the **Game
    folder** (your `.cpk` files) and the **d3sno folder** (the folder that holds the `d3sno` package),
-   and press **Load actor list** once.
+   and press **Load actor list** once. For example:
+
+   | Setting | Choose | Example |
+   |---|---|---|
+   | Game folder | the folder whose files are `Act1.cpk`, `Act2.cpk`, `Common.cpk` and so on | `D:\Games\Diablo III\romfs\CPKs` (a Switch copy) |
+   | d3sno folder | the folder that **contains** the `d3sno` folder, not the `d3sno` folder itself | `C:\src\D3CPKUnpack` (a clone of the d3sno repository) |
+   | Build | the console the `.cpk` files come from | `switch`, `ps3` or `x360` |
+
+   The viewer saves these settings, so you set them only once.
 4. Type a name in the filter and double-click an actor. The viewer exports it into your folder and
    shows it. Choose an animation on the right and press **Play**.
 

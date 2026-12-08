@@ -57,6 +57,26 @@ class Bits:
         return self.value.to_bytes(self.count // 8, "big") if self.count else b""
 
 
+TOC = {1: [(10, "TA_Box"), (-7, "TA Gate (Prison)")], 3: [(5, "TA_Long")]}  # group -> (handle, name)
+
+
+def core_toc(groups: dict) -> bytes:
+    """A Switch-layout CoreTOC: 70 counts, 70 block offsets, 70 counts again, the highest handle;
+    each group's block holds (group, handle, name offset) records, then the NUL-terminated names."""
+    slots = 70
+    counts, offsets, blocks = [0] * slots, [0] * slots, b""
+    for g, rows in sorted(groups.items()):
+        counts[g], offsets[g] = len(rows), len(blocks)
+        records, names = b"", b""
+        for handle, name in rows:
+            records += b"".join(v.to_bytes(4, "little", signed=True) for v in (g, handle, len(names)))
+            names += name.encode("latin-1") + b"\0"
+        blocks += records + names
+    highest = max(h for rows in groups.values() for h, _ in rows)
+    words = counts + offsets + counts
+    return b"".join(v.to_bytes(4, "little", signed=True) for v in words) + highest.to_bytes(4, "little") + blocks
+
+
 def content(i: int, size: int) -> bytes:
     text = f"synthetic file {i}: " + "".join(chr(97 + (i * 7 + k) % 26) for k in range(40)) + "\n"
     return (text.encode() * (size // len(text) + 1))[:size]
@@ -70,6 +90,7 @@ def main() -> None:
         ("Strings\\TA_Text.stl|enUS", content(4, 120)),
         ("Strings\\TA_Text.stl|deDE", content(5, 130)),
         ("Empty\\TA_Empty.dat", b""),
+        ("Toc\\CoreTOC.dat", core_toc(TOC)),
     ]
     stream = b""
     locations = []

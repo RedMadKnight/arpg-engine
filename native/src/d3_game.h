@@ -40,6 +40,13 @@ public:
 	// The texture's header: format, width, height, faces, depth, levels; {} when it cannot be read.
 	Dictionary texture_info(const String &name);
 
+	// The CoreTOC index (read on first use): the name of a SNO by (group, handle), "" when the index
+	// has none; the handle of a name (case folded), -1 when none.
+	String sno_name(int group, int handle) const;
+	int64_t sno_handle(int group, const String &name) const;
+	int index_size() const;
+	Array index_unread() const;  // [{"index": ..., "message": ...}]
+
 protected:
 	static void _bind_methods();
 

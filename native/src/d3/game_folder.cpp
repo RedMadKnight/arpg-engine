@@ -1,7 +1,10 @@
 #include "game_folder.h"
 
+#include "toc.h"
+
 #include <algorithm>
 #include <filesystem>
+#include <fstream>
 #include <set>
 
 namespace fs = std::filesystem;
@@ -53,6 +56,7 @@ bool GameFolder::open(const std::string &dir) {
 	};
 	std::vector<Found> found;
 	std::error_code ec;
+	root_ = dir;
 	fs::path root = fs::u8path(dir);
 	for (fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
 			it != end; it.increment(ec)) {
@@ -195,6 +199,110 @@ bool GameFolder::read(const std::string &name, std::vector<uint8_t> &out, std::s
 		*error = first_error.empty() ? name + ": no copy in this locale" : first_error;
 	}
 	return false;
+}
+
+void GameFolder::read_indexes() const {
+	std::vector<std::pair<std::string, fs::path>> loose;  // (sort key, path)
+	std::error_code ec;
+	fs::path root = fs::u8path(root_);
+	for (fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
+			it != end; it.increment(ec)) {
+		if (ec) {
+			break;
+		}
+		if (it->is_regular_file(ec) && is_index_name(it->path().filename().u8string())) {
+			loose.emplace_back(lower_ascii(it->path().generic_u8string()), it->path());
+		}
+	}
+	std::sort(loose.begin(), loose.end());
+	auto take = [this](const std::string &label, const std::vector<uint8_t> &data) {
+		std::vector<TocEntry> entries;
+		std::string message;
+		if (!parse_core_toc(data.data(), data.size(), build_, entries, &message)) {
+			index_unread_.push_back({ label, message });
+			return;
+		}
+		for (const TocEntry &e : entries) {
+			std::pair<uint32_t, uint32_t> key(uint32_t(e.group), uint32_t(e.handle));
+			sno_names_.emplace(key, e.name);
+			sno_handles_.emplace(std::make_pair(key.first, lower_ascii(e.name)), key.second);
+		}
+	};
+	for (const auto &l : loose) {
+		std::ifstream in(l.second, std::ios::binary);
+		std::vector<uint8_t> data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+		if (!in.good() && !in.eof()) {
+			index_unread_.push_back({ l.second.filename().u8string(), "cannot read the file" });
+			continue;
+		}
+		take(l.second.filename().u8string(), data);
+	}
+	for (size_t a = 0; a < archives_.size(); a++) {
+		CpkArchive &cpk = *archives_[a];
+		std::vector<std::pair<std::string, uint32_t>> found;  // (lowered name, file)
+		for (uint32_t i = 0; i < cpk.files().size(); i++) {
+			int32_t n = cpk.files()[i].name;
+			if (n < 0) {
+				continue;
+			}
+			const std::string &full = cpk.names()[size_t(n)];
+			size_t slash = full.find_last_of("/\\");
+			if (is_index_name(slash == std::string::npos ? full : full.substr(slash + 1))) {
+				found.emplace_back(lower_ascii(full), i);
+			}
+		}
+		std::sort(found.begin(), found.end());
+		for (const auto &f : found) {
+			std::vector<uint8_t> data;
+			std::string message;
+			const std::string &full = cpk.names()[size_t(cpk.files()[f.second].name)];
+			if (!cpk.read_file(cpk.files()[f.second], 0, data, &message)) {
+				index_unread_.push_back({ full, message });
+				continue;
+			}
+			take(full, data);
+		}
+	}
+}
+
+bool GameFolder::sno_name(uint32_t group, uint32_t handle, std::string &name) const {
+	std::call_once(indexes_once_, [this] { read_indexes(); });
+	auto it = sno_names_.find({ group, handle });
+	if (it == sno_names_.end()) {
+		return false;
+	}
+	name = it->second;
+	return true;
+}
+
+bool GameFolder::sno_handle(uint32_t group, const std::string &name, uint32_t &handle) const {
+	std::call_once(indexes_once_, [this] { read_indexes(); });
+	auto it = sno_handles_.find({ group, lower_ascii(name) });
+	if (it == sno_handles_.end()) {
+		return false;
+	}
+	handle = it->second;
+	return true;
+}
+
+size_t GameFolder::index_size() const {
+	std::call_once(indexes_once_, [this] { read_indexes(); });
+	return sno_names_.size();
+}
+
+const std::map<std::pair<uint32_t, uint32_t>, std::string> &GameFolder::sno_names() const {
+	std::call_once(indexes_once_, [this] { read_indexes(); });
+	return sno_names_;
+}
+
+const std::map<std::pair<uint32_t, std::string>, uint32_t> &GameFolder::sno_handles() const {
+	std::call_once(indexes_once_, [this] { read_indexes(); });
+	return sno_handles_;
+}
+
+std::vector<ArchiveProblem> GameFolder::index_unread() const {
+	std::call_once(indexes_once_, [this] { read_indexes(); });
+	return index_unread_;
 }
 
 }  // namespace d3

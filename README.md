@@ -103,6 +103,7 @@ native module (`native/`, C++, a Godot GDExtension) holds the readers, ported fr
 |---|---|---|
 | N1 | the archives of a game folder: tables, names, compressed and encrypted sectors, the copy each name reads (archive order, then locale) | every file of the ps3, Switch and x360 builds, byte for byte |
 | N2 | `.tex` textures: ps3 linear and Morton, Switch block-linear, x360 tiled; DXT1/3/5, ARGB8888, ARGB1555, L8, A8 | level 0 of every texture as RGBA (a sample for the d3sno side) |
+| N3 | the CoreTOC index, (group, handle) to name and back: CoreTOC.dat, or the six x360 TOC files, beside or inside the archives | the whole index of the ps3, Switch and x360 builds |
 
 Meshes, animations and actors follow; until then the viewer's actors still come from an export.
 In the viewer, **Game textures (read directly)** lists every texture of the game folder and shows
@@ -118,7 +119,8 @@ godot --headless --path . --import
 ```
 
 The library lands in `bin/` (not committed). `cmake --build native/build --config Release --target d3read`
-also builds `d3read`, the readers without Godot, which prints a SHA-256 per file for comparing
+also builds `d3read`, the readers without Godot, which prints a SHA-256 per file (or, with `toc`, the
+index) for comparing
 with other readers.
 
 ## Tests

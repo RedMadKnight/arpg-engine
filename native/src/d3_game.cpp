@@ -158,6 +158,37 @@ Dictionary D3Game::texture_info(const String &name) {
 	return out;
 }
 
+String D3Game::sno_name(int group, int handle) const {
+	std::string name;
+	if (folder_ && folder_->sno_name(uint32_t(group), uint32_t(handle), name)) {
+		return from_latin1(name);
+	}
+	return String();
+}
+
+int64_t D3Game::sno_handle(int group, const String &name) const {
+	uint32_t handle = 0;
+	if (folder_ && folder_->sno_handle(uint32_t(group), to_latin1(name), handle)) {
+		return int64_t(int32_t(handle));
+	}
+	return -1;
+}
+
+int D3Game::index_size() const { return folder_ ? int(folder_->index_size()) : 0; }
+
+Array D3Game::index_unread() const {
+	Array out;
+	if (folder_) {
+		for (const d3::ArchiveProblem &p : folder_->index_unread()) {
+			Dictionary d;
+			d["index"] = from_latin1(p.archive);
+			d["message"] = from_latin1(p.message);
+			out.push_back(d);
+		}
+	}
+	return out;
+}
+
 void D3Game::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("open", "dir"), &D3Game::open);
 	ClassDB::bind_method(D_METHOD("is_open"), &D3Game::is_open);
@@ -173,6 +204,10 @@ void D3Game::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("texture", "name", "level", "face", "z"), &D3Game::texture, DEFVAL(0), DEFVAL(0),
 			DEFVAL(0));
 	ClassDB::bind_method(D_METHOD("texture_info", "name"), &D3Game::texture_info);
+	ClassDB::bind_method(D_METHOD("sno_name", "group", "handle"), &D3Game::sno_name);
+	ClassDB::bind_method(D_METHOD("sno_handle", "group", "name"), &D3Game::sno_handle);
+	ClassDB::bind_method(D_METHOD("index_size"), &D3Game::index_size);
+	ClassDB::bind_method(D_METHOD("index_unread"), &D3Game::index_unread);
 }
 
 }  // namespace godot

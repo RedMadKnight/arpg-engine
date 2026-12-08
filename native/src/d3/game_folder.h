@@ -7,7 +7,9 @@
 
 #include "cpk.h"
 
+#include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -39,6 +41,16 @@ public:
 	bool read(const std::string &name, std::vector<uint8_t> &out, std::string *error) const;
 	bool has(const std::string &name) const;
 
+	// The CoreTOC index (d3sno's read_indexes): CoreTOC.dat (x360: CommonTOC.dat, Act1TOC.dat ..
+	// Act5TOC.dat) below the folder, in sorted path order, then inside the archives (by base name,
+	// entries by name); the first name of each (group, handle) wins. Read on first use.
+	bool sno_name(uint32_t group, uint32_t handle, std::string &name) const;
+	bool sno_handle(uint32_t group, const std::string &name, uint32_t &handle) const;  // name case folded
+	size_t index_size() const;
+	const std::map<std::pair<uint32_t, uint32_t>, std::string> &sno_names() const;
+	const std::map<std::pair<uint32_t, std::string>, uint32_t> &sno_handles() const;  // (group, lowered name)
+	std::vector<ArchiveProblem> index_unread() const;  // archive = the index file's name
+
 private:
 	struct Copy {
 		uint32_t archive;
@@ -47,12 +59,20 @@ private:
 		std::string locale;  // for the order of the others
 	};
 
+	void read_indexes() const;
+
+	std::string root_;
 	std::string error_;
 	std::string build_;
 	std::vector<std::string> stems_;
 	std::vector<std::unique_ptr<CpkArchive>> archives_;
 	std::vector<ArchiveProblem> unread_;
 	std::unordered_map<std::string, std::vector<Copy>> by_name_;  // lowered name without locale
+
+	mutable std::once_flag indexes_once_;
+	mutable std::map<std::pair<uint32_t, uint32_t>, std::string> sno_names_;
+	mutable std::map<std::pair<uint32_t, std::string>, uint32_t> sno_handles_;
+	mutable std::vector<ArchiveProblem> index_unread_;
 };
 
 std::string lower_ascii(const std::string &s);

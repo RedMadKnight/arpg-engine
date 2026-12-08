@@ -3,6 +3,8 @@
 //
 //   d3read GAME_DIR NAMES_FILE|* OUT_FILE        hash of each file's bytes
 //   d3read GAME_DIR tex:PATTERN OUT_FILE          hash of level 0 of each texture, decoded to RGBA
+//   d3read GAME_DIR toc OUT_FILE                  the CoreTOC index: "N group handle name" per name,
+//                                                 "H group handle lowered-name" per name lookup
 #include "d3/game_folder.h"
 #include "d3/texture.h"
 
@@ -115,8 +117,29 @@ int main(int argc, char **argv) {
 	for (const auto &u : game.unread()) {
 		std::cerr << "unread archive " << u.archive << ": " << u.message << "\n";
 	}
-	std::vector<std::string> names;
 	std::string mode = argv[2];
+	if (mode == "toc") {
+		auto t = std::chrono::steady_clock::now();
+		std::FILE *out = std::fopen(argv[3], "wb");
+		if (!out) {
+			std::cerr << "cannot write " << argv[3] << "\n";
+			return 1;
+		}
+		for (const auto &n : game.sno_names()) {
+			std::fprintf(out, "N %u %u %s\n", n.first.first, n.first.second, n.second.c_str());
+		}
+		for (const auto &h : game.sno_handles()) {
+			std::fprintf(out, "H %u %u %s\n", h.first.first, h.second, h.first.second.c_str());
+		}
+		for (const auto &u : game.index_unread()) {
+			std::fprintf(out, "ERROR %s\t%s\n", u.archive.c_str(), u.message.c_str());
+		}
+		std::fclose(out);
+		std::cerr << "index: " << game.sno_names().size() << " names, " << game.index_unread().size()
+				  << " unread, in " << ms(t) << " ms\n";
+		return 0;
+	}
+	std::vector<std::string> names;
 	bool textures = mode.rfind("tex:", 0) == 0;
 	if (textures) {
 		names = game.list(mode.substr(4));

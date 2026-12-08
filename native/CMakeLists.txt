@@ -17,6 +17,7 @@ add_library(d3native SHARED
     src/d3/cpk.cpp src/d3/cpk.h
     src/d3/game_folder.cpp src/d3/game_folder.h
     src/d3/texture.cpp src/d3/texture.h
+    src/d3/toc.cpp src/d3/toc.h
 )
 target_include_directories(d3native PRIVATE src)
 target_link_libraries(d3native PRIVATE godot-cpp)
@@ -41,7 +42,7 @@ set_target_properties(d3native PROPERTIES
 
 # d3read: the reader without Godot, for checks on a whole game folder (cmake --build ... --target d3read)
 add_executable(d3read EXCLUDE_FROM_ALL tools/d3read.cpp
-    src/d3/inflate.cpp src/d3/cpk.cpp src/d3/game_folder.cpp src/d3/texture.cpp)
+    src/d3/inflate.cpp src/d3/cpk.cpp src/d3/game_folder.cpp src/d3/texture.cpp src/d3/toc.cpp)
 target_include_directories(d3read PRIVATE src)
 set_target_properties(d3read PROPERTIES CXX_STANDARD 17)
 if(MSVC)

@@ -10,6 +10,7 @@ extends Node3D
 ##   --parts=0,3,7     show only these parts (mesh nodes, in file order)
 ##   --look=N          the N-th look of the appearance (d3sno 0.29 exports)
 ##   --slots=2:5,9:3   armour component per body slot (d3sno 0.29 exports); hair:1 for the hair style
+##   --texture=NAME    read this .tex straight from the game folder (native module) and show it
 ##   --screenshot=PNG  save one frame to this file and quit
 ##   --game=DIR --d3sno=DIR --build=switch   the game folder, d3sno's folder and the build (remembered)
 ##   --load-list=1     list the game folder's actors (as the Load actor list button)
@@ -56,6 +57,10 @@ var attach_queue: Array = []      # [[hardpoint, actor name], ...] from --attach
 var attach_box: VBoxContainer
 var server: D3snoServer          # one d3sno serve process (d3sno 0.31+), started on first use
 var use_server := true           # false once the server failed: one d3sno run per request
+var native: Object = null       # D3Game (the native module) on the game folder, opened on first use
+var native_dir := ""
+var native_textures: PackedStringArray = []
+var tex_view: TextureRect        # a texture read straight from the game folder
 var refreshed: Dictionary = {}    # actor names exported again this session because an old d3sno wrote them
 var play_button: Button
 var speed_slider: HSlider
@@ -72,7 +77,7 @@ func _ready() -> void:
 	_load_game_settings()
 	var dir: String = args.get("export", _setting("export_dir", ""))
 	if not dir.is_empty():
-		_open_export(dir)
+		_open_export(dir, not args.has("export"))
 	if args.has("actor"):
 		_show_actor(int(args["actor"]))
 	elif args.has("mesh"):
@@ -117,6 +122,12 @@ func _ready() -> void:
 		mode_button.select(2)
 		_on_mode_changed(2)
 		_fetch_actor(String(args["fetch"]))
+	elif args.has("texture"):
+		mode_button.select(3)
+		_on_mode_changed(3)
+		_show_native_texture(String(args["texture"]))
+		if args.has("screenshot"):
+			_screenshot.call_deferred(String(args["screenshot"]))
 	elif args.has("screenshot"):
 		_screenshot.call_deferred(String(args["screenshot"]))
 
@@ -130,14 +141,16 @@ func _process(_delta: float) -> void:
 
 # --- opening -------------------------------------------------------------------------------------
 
-func _open_export(dir: String) -> void:
+## remember: keep the folder for the next start (not for a folder given on the command line)
+func _open_export(dir: String, remember := true) -> void:
 	var opened := ExportIndex.new()
 	if not opened.open(dir):
 		_status(opened.error)
 		return
 	index = opened
 	catalog = AnimCatalog.new(index)
-	_set_setting("export_dir", dir)
+	if remember:
+		_set_setting("export_dir", dir)
 	var m := index.manifest
 	export_label.text = "%s\n%s, d3sno %s, %d files%s" % [index.root, m.get("build", "?"), m.get("library_version", "?"),
 			m.get("entries", []).size(), "" if catalog.has_anim_sets() else "\n(no anim sets: animations by skeleton)"]
@@ -149,6 +162,9 @@ func _fill_list() -> void:
 	shown.clear()
 	if mode_button.selected == 2:
 		_fill_game_list()
+		return
+	if mode_button.selected == 3:
+		_fill_native_textures()
 		return
 	if index == null:
 		return
@@ -166,6 +182,10 @@ func _fill_list() -> void:
 
 func _on_item_selected(row: int) -> void:
 	var pick: Array = shown[row]
+	if pick[0] == "tex":
+		_show_native_texture(pick[1])
+		return
+	tex_view.visible = false
 	if pick[0] == "game":
 		var handle := _exported_handle(pick[1])
 		if handle >= 0 and not attach_target.is_empty():
@@ -346,8 +366,66 @@ func _update_game_label() -> void:
 
 
 func _on_mode_changed(i: int) -> void:
-	game_box.visible = i == 2
+	game_box.visible = i == 2 or i == 3
 	_fill_list()
+
+
+# --- reading the game folder directly (the native module) ------------------------------------------
+
+## The game folder opened by the native module (no export, no Python), or null with a status line.
+func _native_game() -> Object:
+	if not ClassDB.class_exists("D3Game"):
+		_status("the native module is not built: see native/ in the README")
+		return null
+	if game.game_dir.is_empty():
+		_status("choose the game folder first")
+		return null
+	if native != null and native_dir == game.game_dir:
+		return native
+	native = ClassDB.instantiate("D3Game")
+	native_dir = game.game_dir
+	native_textures = []
+	var t0 := Time.get_ticks_msec()
+	if not native.call("open", game.game_dir):
+		_status("cannot open the game folder: " + String(native.call("get_error")))
+		native = null
+		return null
+	native_textures = native.call("list", "*.tex")
+	print("native: opened %d archives (%s) in %d ms" % [native.call("archives").size(), native.call("get_build"),
+			Time.get_ticks_msec() - t0])
+	return native
+
+
+func _fill_native_textures() -> void:
+	if _native_game() == null:
+		return
+	var needle := filter_edit.text.strip_edges().to_lower()
+	for name: String in native_textures:
+		if needle.is_empty() or name.to_lower().contains(needle):
+			item_list.add_item(name.get_file().get_basename())
+			shown.append(["tex", name])
+	_status("%d of %d textures, read straight from the game folder" % [shown.size(), native_textures.size()])
+
+
+func _show_native_texture(name: String) -> void:
+	var g := _native_game()
+	if g == null:
+		return
+	var t0 := Time.get_ticks_msec()
+	var image: Image = g.call("texture", name)
+	if image == null:
+		_status("%s: %s" % [name, g.call("get_error")])
+		return
+	var info: Dictionary = g.call("texture_info", name)
+	_clear_model()
+	tex_view.texture = ImageTexture.create_from_image(image)
+	tex_view.visible = true
+	info_label.text = "Texture %s
+%d x %d, format %d, %d levels, %d faces
+read and decoded in %d ms" % [
+			name, image.get_width(), image.get_height(), int(info.get("format", -1)), int(info.get("levels", 0)),
+			int(info.get("faces", 0)), Time.get_ticks_msec() - t0]
+	_status(name)
 
 
 func _fill_game_list() -> void:
@@ -464,7 +542,7 @@ func _fetch_done(name: String, out_dir: String, code: int, text: String) -> void
 			_screenshot.call_deferred(String(args["screenshot"]))
 		return
 	var mode := mode_button.selected
-	_open_export(out_dir)
+	_open_export(out_dir, out_dir != String(args.get("export", "")))
 	mode_button.select(mode)
 	_fill_list()
 	var handle := GameCatalog.exported_actor(result)
@@ -845,6 +923,18 @@ func _build_ui() -> void:
 	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	layer.add_child(root)
 
+	tex_view = TextureRect.new()
+	tex_view.set_anchors_preset(Control.PRESET_FULL_RECT)
+	tex_view.offset_left = 370
+	tex_view.offset_right = -370
+	tex_view.offset_top = 10
+	tex_view.offset_bottom = -40
+	tex_view.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	tex_view.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	tex_view.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	tex_view.visible = false
+	root.add_child(tex_view)
+
 	var left := _panel(root, true)
 	var open_button := Button.new()
 	open_button.text = "Open export folder…"
@@ -858,6 +948,7 @@ func _build_ui() -> void:
 	mode_button.add_item("Actors")
 	mode_button.add_item("Meshes")
 	mode_button.add_item("Game actors (export on demand)")
+	mode_button.add_item("Game textures (read directly)")
 	mode_button.item_selected.connect(_on_mode_changed)
 	left.add_child(mode_button)
 	game_box = VBoxContainer.new()

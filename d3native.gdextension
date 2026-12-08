@@ -1,0 +1,11 @@
+[configuration]
+
+entry_symbol = "d3native_init"
+compatibility_minimum = "4.5"
+
+[libraries]
+
+windows.debug.x86_64 = "res://bin/libd3native.windows.template_release.x86_64.dll"
+windows.release.x86_64 = "res://bin/libd3native.windows.template_release.x86_64.dll"
+linux.debug.x86_64 = "res://bin/libd3native.linux.template_release.x86_64.so"
+linux.release.x86_64 = "res://bin/libd3native.linux.template_release.x86_64.so"

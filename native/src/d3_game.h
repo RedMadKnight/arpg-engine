@@ -1,0 +1,51 @@
+// D3Game: a game folder for GDScript. Opens every .cpk archive below a folder and reads files by
+// name, with no export and no Python.
+//
+//   var game := D3Game.new()
+//   if game.open("D:/Games/Diablo III/romfs/CPKs"):
+//       var names := game.list("*.acr")
+//       var bytes := game.read("Actor\\Ghoul_A.acr")
+#pragma once
+
+#include "d3/game_folder.h"
+
+#include <godot_cpp/classes/image.hpp>
+#include <godot_cpp/classes/ref_counted.hpp>
+#include <godot_cpp/variant/packed_byte_array.hpp>
+#include <godot_cpp/variant/packed_string_array.hpp>
+#include <godot_cpp/variant/string.hpp>
+
+#include <memory>
+
+namespace godot {
+
+class D3Game : public RefCounted {
+	GDCLASS(D3Game, RefCounted)
+
+public:
+	bool open(const String &dir);
+	bool is_open() const { return folder_ != nullptr; }
+	String get_error() const { return error_; }
+	String get_build() const;
+	PackedStringArray archives() const;
+	Array unread_archives() const;  // [{"archive": ..., "message": ...}]
+	int file_count() const;
+	PackedStringArray list(const String &pattern) const;
+	bool has(const String &name) const;
+	// The file's bytes; empty with get_error() set when it cannot be read.
+	PackedByteArray read(const String &name);
+	String sha256(const String &name);  // of the bytes read, "" when they cannot be read
+	// A .tex decoded to RGBA8 (one level of one face, or one volume slice); null with get_error() set.
+	Ref<Image> texture(const String &name, int level = 0, int face = 0, int z = 0);
+	// The texture's header: format, width, height, faces, depth, levels; {} when it cannot be read.
+	Dictionary texture_info(const String &name);
+
+protected:
+	static void _bind_methods();
+
+private:
+	std::unique_ptr<d3::GameFolder> folder_;
+	String error_;
+};
+
+}  // namespace godot

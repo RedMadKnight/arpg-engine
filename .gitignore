@@ -13,3 +13,7 @@ __pycache__/
 
 # d3sno caches of opened game folders
 .d3sno_cache/
+
+# native module: build output and the built libraries
+native/build/
+bin/

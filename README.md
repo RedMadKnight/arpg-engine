@@ -94,6 +94,33 @@ The export keeps the stored coordinates (z up, actors facing +x), as its manifes
 viewer turns them to Godot's y-up with one rotation at the model's root. Animations are bound
 to the mesh skeleton by joint name.
 
+## Reading the game files directly (native module)
+
+The engine is moving from exports to reading the game's `.cpk` archives itself, with no Python. The
+native module (`native/`, C++, a Godot GDExtension) holds the readers, ported from d3sno:
+
+| Stage | Reads | Checked against d3sno |
+|---|---|---|
+| N1 | the archives of a game folder: tables, names, compressed and encrypted sectors, the copy each name reads (archive order, then locale) | every file of the ps3, Switch and x360 builds, byte for byte |
+| N2 | `.tex` textures: ps3 linear and Morton, Switch block-linear, x360 tiled; DXT1/3/5, ARGB8888, ARGB1555, L8, A8 | level 0 of every texture as RGBA (a sample for the d3sno side) |
+
+Meshes, animations and actors follow; until then the viewer's actors still come from an export.
+In the viewer, **Game textures (read directly)** lists every texture of the game folder and shows
+one when you click it.
+
+Building it needs CMake and a C++17 compiler (on Windows, Visual Studio 2022 or later):
+
+```
+git submodule update --init
+cmake -S native -B native/build
+cmake --build native/build --config Release
+godot --headless --path . --import
+```
+
+The library lands in `bin/` (not committed). `cmake --build native/build --config Release --target d3read`
+also builds `d3read`, the readers without Godot, which prints a SHA-256 per file for comparing
+with other readers.
+
 ## Tests
 
 ```
@@ -109,7 +136,8 @@ godot --headless --path . --script res://tests/run_tests.gd
 |---|---|
 | `core/` | Export reading, independent of the viewer: `GameCatalog` (the game folder's actor names and the d3sno commands that list and export them), `ExportIndex` (manifest), `AnimCatalog` (animations of an actor), `ModelLoader` (glTF loading, axes, binding animations to a skeleton), `Outfit` (which parts and textures a look and an equipment choice show), `Attachments` (hardpoints and where an attached appearance goes), `D3snoServer` (one long-running `d3sno serve`) |
 | `viewer/` | The viewer scene, UI and orbit camera |
-| `tests/` | Headless tests and the synthetic export |
+| `native/` | The native module: `src/d3/` the readers (plain C++), `src/d3_game.*` the `D3Game` class for GDScript, `tools/d3read.cpp`, `godot-cpp/` (submodule) |
+| `tests/` | Headless tests and the synthetic export; `native_read.gd` hashes files read by the native module |
 
 ## Milestones
 

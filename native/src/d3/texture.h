@@ -1,0 +1,37 @@
+// .tex files: the header, where each element of a level lies in the payload (ps3 linear or
+// Morton, Switch block-linear, x360 tiled), and decoding to 8-bit RGBA. A port of d3sno's
+// texture.py and x360_texture.py (D3CPKUnpack, MIT).
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace d3 {
+
+struct Texture {
+	std::string build;
+	uint32_t format = 0;
+	uint32_t width = 0, height = 0, faces = 1, depth = 1;
+	int32_t mip_min = 0, mip_max = 0;
+	const uint8_t *payload = nullptr;  // into the file's bytes
+	size_t payload_size = 0;
+	// Switch container
+	uint32_t nv_target = 0, nv_mip_count = 0, nv_slice_size = 0, nv_layout = 0;
+	uint32_t nv_mip_offsets[17] = {};
+	size_t nv_image_offset = 0, nv_image_size = 0;
+
+	int levels() const { return mip_max - mip_min + 1; }
+	uint32_t level_width(int level) const { return width >> level ? width >> level : 1; }
+	uint32_t level_height(int level) const { return height >> level ? height >> level : 1; }
+	uint32_t level_depth(int level) const { return depth >> level ? depth >> level : 1; }
+};
+
+// Parse a .tex of this build ("ps3", "switch" or "x360"); data must outlive the result.
+bool parse_texture(const uint8_t *data, size_t size, const std::string &build, Texture &tex, std::string &error);
+
+// One level of one face (or volume slice) as RGBA, width x height x 4 bytes.
+bool decode_texture(const Texture &tex, int level, int face, int z, std::vector<uint8_t> &rgba, uint32_t &width,
+		uint32_t &height, std::string &error);
+
+}  // namespace d3

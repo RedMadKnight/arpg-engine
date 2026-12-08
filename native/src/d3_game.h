@@ -7,6 +7,7 @@
 //       var bytes := game.read("Actor\\Ghoul_A.acr")
 #pragma once
 
+#include "d3/animation.h"
 #include "d3/appearance.h"
 #include "d3/game_folder.h"
 
@@ -16,7 +17,9 @@
 #include <godot_cpp/variant/packed_string_array.hpp>
 #include <godot_cpp/variant/string.hpp>
 
+#include <map>
 #include <memory>
+#include <vector>
 
 namespace godot {
 
@@ -47,6 +50,20 @@ public:
 	// "rotation": Quaternion, "position": Vector3}], "sub_objects": n}; {} when it cannot be read.
 	Dictionary appearance_info(const String &name);
 
+	// An actor's links: {"appearance": "Appearance\\<name>.app" ("" for none), "anim_set": "AnimSet\\...",
+	// "animations": [{"name": "Anim\\<name>.ani", "handle", "tag", "map": "default" | "weapon<i>",
+	// "anim_set": the set holding it}]}: every type-2 record of the set and its parents, in stored order
+	// (default map, then the weapon maps), each animation once. {} with get_error() set when unreadable.
+	Dictionary actor_info(const String &name);
+	// The actors whose appearance is this .app (names, sorted); every actor is read on the first call.
+	PackedStringArray appearance_actors(const String &name);
+	// An .ani bound to an .app's skeleton as glTF binary (d3sno's export anims/<handle>.glb layout: the
+	// bone nodes, one animation per permutation with data); on ps3 and x360 the companion .can is read.
+	// Empty with get_error() set.
+	PackedByteArray animation_glb(const String &ani_name, const String &app_name);
+	// An .ani's permutations: [{"name", "fps", "keyframes", "has_data"}]; [] with get_error() set.
+	Array animation_info(const String &ani_name);
+
 	// The CoreTOC index (read on first use): the name of a SNO by (group, handle), "" when the index
 	// has none; the handle of a name (case folded), -1 when none.
 	String sno_name(int group, int handle) const;
@@ -59,6 +76,12 @@ protected:
 
 private:
 	bool read_appearance(const String &name, d3::Appearance &app);
+	bool read_bytes(const std::string &name, std::vector<uint8_t> &out);
+	bool read_ani(const String &name, d3::AniFile &ani);
+	std::string path_of(uint32_t group, const char *folder, const char *ext, int32_t handle) const;
+
+	bool actors_read_ = false;
+	std::map<std::string, std::vector<std::string>> actors_by_app_;  // lowered .app path -> actor paths
 
 	std::unique_ptr<d3::GameFolder> folder_;
 	String error_;

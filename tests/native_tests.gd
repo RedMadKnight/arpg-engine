@@ -53,6 +53,60 @@ func _check_appearance(game: RefCounted) -> void:
 	check(not game.get_error().is_empty(), "appearance_glb of a missing file sets an error")
 
 
+## The synthetic actor, anim set and animation (make_cpk_fixture.switch_acr, switch_ans, switch_ani):
+## the links, the reverse lookup, the permutation, and the animation through Godot's import and the
+## viewer's binding to the appearance's skeleton.
+func _check_animation(game: RefCounted) -> void:
+	var info: Dictionary = game.actor_info("Actor\\TA_Rig.acr")
+	check(game.get_error().is_empty(), "actor_info: " + str(game.get_error()))
+	check(info.get("appearance") == "Appearance\\TA_Rig.app" and info.get("anim_set") == "AnimSet\\TA_Rig.ans",
+			"actor links: " + str(info))
+	var anims: Array = info.get("animations", [])
+	check(anims.size() == 1 and anims[0]["name"] == "Anim\\TA_Rig_Idle.ani" and anims[0]["tag"] == 0x10000
+			and anims[0]["map"] == "default", "one animation in the default map: " + str(anims))
+	check(game.appearance_actors("Appearance\\TA_Rig.app") == PackedStringArray(["Actor\\TA_Rig.acr"]),
+			"appearance_actors: " + str(game.appearance_actors("Appearance\\TA_Rig.app")))
+	var perms: Array = game.animation_info("Anim\\TA_Rig_Idle.ani")
+	check(perms.size() == 1 and perms[0]["name"] == "TA_Rig_Idle" and is_equal_approx(perms[0]["fps"], 30.0)
+			and perms[0]["keyframes"] == 3 and perms[0]["has_data"], "animation_info: " + str(perms))
+	var glb: PackedByteArray = game.animation_glb("Anim\\TA_Rig_Idle.ani", "Appearance\\TA_Rig.app")
+	var source := ModelLoader.load_glb_buffer(glb)
+	check(source != null, "animation_glb imports: " + str(game.get_error()))
+	if source == null:
+		return
+	var player: AnimationPlayer = ModelLoader.find_first(source, "AnimationPlayer")
+	check(player != null and player.has_animation("TA_Rig_Idle"), "the animation is named after its permutation")
+	if player != null and player.has_animation("TA_Rig_Idle"):
+		var anim := player.get_animation("TA_Rig_Idle")
+		check(is_equal_approx(anim.length, 2.0 / 30.0), "length is 2 frames at 30 fps, got %f" % anim.length)
+		var turned := false
+		for t in anim.get_track_count():
+			if anim.track_get_type(t) == Animation.TYPE_ROTATION_3D and anim.track_get_key_count(t) == 3:
+				var q: Quaternion = anim.track_get_key_value(t, 1)
+				turned = q.is_equal_approx(Quaternion(Vector3(0, 0, 1), PI / 2))
+		check(turned, "bone 1 turns 90 degrees about +z at frame 1")
+	source.free()
+	var mesh := ModelLoader.load_glb_buffer(game.appearance_glb("Appearance\\TA_Rig.app"))
+	var skeleton: Skeleton3D = ModelLoader.find_first(mesh, "Skeleton3D") if mesh != null else null
+	if skeleton != null:
+		var bound := ModelLoader.bind_animations_from(ModelLoader.load_glb_buffer(glb), mesh, skeleton)
+		# Godot's import keeps the tracks that move (bone 0 translation, bone 1 translation and
+		# rotation) and drops the constant ones the file fills in (identity rotation, unit scale)
+		var moving := 0
+		for anim: Animation in bound["animations"].values():
+			for t in anim.get_track_count():
+				moving += 1 if String(anim.track_get_path(t)).ends_with(":bone_1_00001001") \
+						and anim.track_get_type(t) == Animation.TYPE_ROTATION_3D else 0
+		check(bound["animations"].size() == 1 and bound["unbound"].is_empty() and bound["bound"] >= 3 and moving == 1,
+				"bound to the mesh skeleton (bone 1 rotation among them), got %d tracks" % bound["bound"])
+	else:
+		check(false, "appearance_glb gives a skeleton")
+	if mesh != null:
+		mesh.free()
+	game.animation_glb("Anim\\Missing.ani", "Appearance\\TA_Rig.app")
+	check(not game.get_error().is_empty(), "animation_glb of a missing file sets an error")
+
+
 func _initialize() -> void:
 	if not ClassDB.class_exists("D3Game"):
 		printerr("FAIL: the native module is not loaded (build it and run --import once)")
@@ -81,10 +135,10 @@ func _initialize() -> void:
 	# names match without regard to case, and without a locale the first copy wins (enUS)
 	check(game.has("actor\\ta_box.ACR"), "has() ignores case")
 	check(game.read("Strings\\TA_Text.stl") == game.read("Strings\\TA_Text.stl|enUS"), "enUS copy first")
-	check(game.list("Actor\\*").size() == 2, "list Actor\\* gives 2, got " + str(game.list("Actor\\*")))
-	check(game.list("actor/*.ACR").size() == 2, "list folds case and slashes")
+	check(game.list("Actor\\*").size() == 3, "list Actor\\* gives 3, got " + str(game.list("Actor\\*")))
+	check(game.list("actor/*.ACR").size() == 3, "list folds case and slashes")
 	# the CoreTOC index inside the archive (make_cpk_fixture.TOC)
-	check(game.index_size() == 3, "index has 3 names, got " + str(game.index_size()))
+	check(game.index_size() == 6, "index has 6 names, got " + str(game.index_size()))
 	check(game.index_unread().is_empty(), "index read: " + str(game.index_unread()))
 	check(game.sno_name(1, 10) == "TA_Box", "sno_name(1, 10)")
 	check(game.sno_name(1, -7) == "TA Gate (Prison)", "sno_name of a negative handle")
@@ -93,6 +147,7 @@ func _initialize() -> void:
 	check(game.sno_handle(1, "ta gate (prison)") == -7, "sno_handle folds case")
 	check(game.sno_handle(3, "TA_Box") == -1, "sno_handle in the wrong group")
 	_check_appearance(game)
+	_check_animation(game)
 	check(not game.has("Actor\\Missing.acr"), "has() of a missing file")
 	game.read("Actor\\Missing.acr")
 	check(not game.get_error().is_empty(), "reading a missing file sets an error")

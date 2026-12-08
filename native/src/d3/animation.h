@@ -1,0 +1,79 @@
+// Animations (ported from d3sno's animation.py, anims.py and the actor links of export.py):
+//
+//  - .ani: the permutation table; on Switch each permutation's tracks are in the file, on ps3 and
+//    x360 they are in the companion "Anim\<stem>\0000.can" (parse_ani with the .can bytes);
+//  - curve decoding (translation, rotation, scale per track), as d3sno decodes them;
+//  - .ans anim sets: the parent set, the default tag map and the weapon tag maps;
+//  - .acr actors: the appearance and anim set handles.
+//
+// A file d3sno refuses (a FormatError) is refused here too: the parse functions return false.
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace d3 {
+
+struct AniPermutation {
+	uint32_t flags = 0;
+	std::string name;
+	float frame_rate = 0;  // frames per tick; fps() = frame_rate * 60
+	uint32_t bone_count = 0, blend_weight_count = 0, keyframes = 0, attachment_count = 0;
+	float average_velocity[3] = { 0, 0, 0 };
+	bool has_data = false;  // false on ps3 and x360 until the .can is merged
+	std::vector<uint32_t> track_hashes;
+	// the curve blob of each track per kind; an empty blob is no curve
+	std::vector<std::vector<uint8_t>> translation, rotation, scale;
+	double fps() const { return double(frame_rate) * 60; }
+};
+
+struct AniFile {
+	std::string build;
+	uint32_t version = 0, flags = 0, playback_mode = 0;
+	int32_t appearance_handle = -1;
+	bool big = false;  // byte order of the curve blobs
+	std::vector<AniPermutation> permutations;
+};
+
+// Read an .ani of the given build. On ps3 and x360 pass the .can bytes (can == nullptr when there
+// is none: the permutations then have no data). False with *error set.
+bool parse_ani(const uint8_t *data, size_t size, const std::string &build, const uint8_t *can, size_t can_size,
+		AniFile &ani, std::string *error);
+
+struct AniCurve {
+	std::vector<uint32_t> frames;
+	std::vector<double> values;  // components per key: translation 3, rotation 4 (as stored), scale 1
+};
+
+struct DecodedPermutation {
+	std::vector<AniCurve> translation, rotation, scale;  // one per track
+};
+
+// d3sno's decode_permutation. False with *error set (also for a permutation without data).
+bool decode_permutation(const AniPermutation &perm, bool big, DecodedPermutation &out, std::string *error);
+
+struct AnimTag {
+	uint32_t type = 0;  // 2: an .ani handle
+	uint32_t tag = 0;
+	int32_t value = 0;  // 4-byte records; formulas (type 4) are read past and keep 0
+};
+
+struct AnimSetFile {
+	int32_t parent = -1;
+	std::vector<AnimTag> default_map;
+	std::vector<std::vector<AnimTag>> weapons;  // 19 maps on ps3, 28 on Switch and x360
+};
+
+bool parse_anim_set(const uint8_t *data, size_t size, const std::string &build, AnimSetFile &set, std::string *error);
+
+struct ActorLinks {
+	int32_t appearance = -1;
+	int32_t anim_set = -1;
+};
+
+// The two handles an actor links (record fields appearance_ref, anim_set_ref).
+bool parse_actor_links(const uint8_t *data, size_t size, const std::string &build, ActorLinks &links, std::string *error);
+
+}  // namespace d3

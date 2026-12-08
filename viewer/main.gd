@@ -62,6 +62,8 @@ var native: Object = null       # D3Game (the native module) on the game folder,
 var native_dir := ""
 var native_textures: PackedStringArray = []
 var native_apps: PackedStringArray = []
+var native_mesh := ""         # the .app shown when it was read directly, for its animations
+var anim_tag_names := {}      # anim set tag -> name, from d3sno's tag table when d3sno is set
 var tex_view: TextureRect        # a texture read straight from the game folder
 var refreshed: Dictionary = {}    # actor names exported again this session because an old d3sno wrote them
 var play_button: Button
@@ -103,13 +105,7 @@ func _ready() -> void:
 	if args.has("parts"):
 		var wanted := String(args["parts"]).split(",")
 		_set_parts(func(i: int) -> bool: return str(i) in wanted)
-	if args.has("anim") and anim_list.item_count > int(args["anim"]):
-		anim_list.select(int(args["anim"]))
-		_play_anim(int(args["anim"]))
-		if args.has("time") and player != null:
-			player.seek(float(args["time"]), true)
-			player.pause()
-			play_button.text = "Play"
+	_apply_anim_args()
 	if args.has("attach"):
 		for pair in String(args["attach"]).split(",", false):
 			var kv := pair.split(":")
@@ -132,10 +128,22 @@ func _ready() -> void:
 			_show_native_texture(String(args["texture"]))
 		else:
 			_show_native_mesh(String(args["app"]))
+			_apply_anim_args()
 		if args.has("screenshot"):
 			_screenshot.call_deferred(String(args["screenshot"]))
 	elif args.has("screenshot"):
 		_screenshot.call_deferred(String(args["screenshot"]))
+
+
+## --anim and --time: play (and stop at a time) the N-th animation of the list.
+func _apply_anim_args() -> void:
+	if args.has("anim") and anim_list.item_count > int(args["anim"]):
+		anim_list.select(int(args["anim"]))
+		_play_anim(int(args["anim"]))
+		if args.has("time") and player != null:
+			player.seek(float(args["time"]), true)
+			player.pause()
+			play_button.text = "Play"
 
 
 func _process(_delta: float) -> void:
@@ -272,6 +280,7 @@ func _clear_model() -> void:
 	model = null
 	skeleton = null
 	player = null
+	native_mesh = ""
 	anim_list.clear()
 	anim_items.clear()
 	parts_tree.clear()
@@ -464,6 +473,66 @@ func _show_native_mesh(name: String) -> void:
 	var textured := _texture_native_parts(g, info, 0)
 	info_label.text += "\nTextures: %d parts, decoded in %d ms" % [textured, Time.get_ticks_msec() - t1]
 	_status(name)
+	_fill_native_anims(g, name)
+
+
+## The animations of a mesh read directly come from an actor that uses it: the actor of the same
+## name when it links this mesh, else (on request, as it reads every actor) the first actor found.
+func _fill_native_anims(g: Object, app: String) -> void:
+	native_mesh = app
+	var actor := "Actor" + char(92) + app.get_file().get_basename() + ".acr"
+	var items: Array = []
+	if g.call("has", actor):
+		var info: Dictionary = g.call("actor_info", actor)
+		if String(info.get("appearance", "")).to_lower() == app.to_lower():
+			items = _native_anim_items(actor, info)
+	if items.is_empty():
+		items = [{"name": "Find the actors that use this mesh (reads every actor)", "tag": "", "map": "",
+				"exported": true, "search": true}]
+	_fill_anims(items)
+
+
+func _native_anim_items(actor: String, info: Dictionary) -> Array:
+	_load_anim_tag_names()
+	var items: Array = []
+	for a: Dictionary in info.get("animations", []):
+		var tag: int = a["tag"]
+		items.append({"name": String(a["name"]).get_file().get_basename(), "path": a["name"],
+				"tag": anim_tag_names.get(tag, "0x%X" % tag), "map": a["map"], "exported": true, "native": true,
+				"actor": actor})
+	return items
+
+
+func _load_anim_tag_names() -> void:
+	if not anim_tag_names.is_empty() or game.d3sno_dir.is_empty():
+		return
+	var file := FileAccess.open(game.d3sno_dir.path_join("d3sno/data/cov_tags.tsv"), FileAccess.READ)
+	if file == null:
+		return
+	while not file.eof_reached():
+		var row := file.get_line().split("\t")
+		if row.size() > 2 and row[0] == "anim" and row[1].begins_with("0x") and not row[2].is_empty():
+			anim_tag_names[row[1].hex_to_int()] = row[2]
+
+
+func _search_native_actors() -> void:
+	var g := _native_game()
+	if g == null or native_mesh.is_empty():
+		return
+	_status("reading every actor…")
+	await get_tree().process_frame
+	var t0 := Time.get_ticks_msec()
+	var actors: PackedStringArray = g.call("appearance_actors", native_mesh)
+	for actor in actors:
+		var info: Dictionary = g.call("actor_info", actor)
+		var items := _native_anim_items(actor, info)
+		if not items.is_empty():
+			_fill_anims(items)
+			_status("%d animations of %s (%d actors use this mesh; read in %d ms)" % [items.size(), actor, actors.size(),
+					Time.get_ticks_msec() - t0])
+			return
+	_fill_anims([])
+	_status("no actor with animations uses this mesh (%d actors use it)" % actors.size())
 
 
 ## Look `look` on a mesh read directly: each part gets its diffuse texture, decoded by the native
@@ -945,14 +1014,27 @@ func _play_anim(row: int) -> void:
 	var item: Dictionary = anim_items[row]
 	if not item["exported"]:
 		return
+	if item.get("search", false):
+		_search_native_actors()
+		return
 	if player != null:
 		player.queue_free()
 		player = null
 	skeleton.reset_bone_poses()
-	var bound := ModelLoader.bind_animations(index.path_of("ani", item["handle"]), model, skeleton)
+	var bound: Dictionary
+	var t0 := Time.get_ticks_msec()
+	if item.get("native", false):
+		var g := _native_game()
+		var glb: PackedByteArray = g.call("animation_glb", item["path"], native_mesh) if g != null else PackedByteArray()
+		if glb.is_empty():
+			_status("%s: %s" % [item["name"], g.call("get_error") if g != null else "no game folder"])
+			return
+		bound = ModelLoader.bind_animations_from(ModelLoader.load_glb_buffer(glb), model, skeleton)
+	else:
+		bound = ModelLoader.bind_animations(index.path_of("ani", item["handle"]), model, skeleton)
 	var animations: Dictionary = bound["animations"]
 	if animations.is_empty():
-		_status("animation %d has no track" % item["handle"])
+		_status("animation %s has no track" % item.get("handle", item["name"]))
 		return
 	var library := AnimationLibrary.new()
 	for anim_name: String in animations:
@@ -964,7 +1046,7 @@ func _play_anim(row: int) -> void:
 	player.speed_scale = speed_slider.value
 	player.play(library.get_animation_list()[0])
 	play_button.text = "Pause"
-	var note := "playing %s: %d tracks bound" % [item["name"], bound["bound"]]
+	var note := "playing %s: %d tracks bound in %d ms" % [item["name"], bound["bound"], Time.get_ticks_msec() - t0]
 	if not bound["unbound"].is_empty():
 		note += ", %d joints without a bone" % bound["unbound"].size()
 	_status(note)

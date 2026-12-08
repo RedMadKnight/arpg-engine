@@ -14,6 +14,21 @@ static func load_glb(path: String) -> Node3D:
 	var state := GLTFState.new()
 	if doc.append_from_file(path, state) != OK:
 		return null
+	return _scene_of(doc, state)
+
+
+## A glTF binary held in memory (the native reader's output) as a scene; null when it does not load.
+static func load_glb_buffer(bytes: PackedByteArray) -> Node3D:
+	if bytes.is_empty():
+		return null
+	var doc := GLTFDocument.new()
+	var state := GLTFState.new()
+	if doc.append_from_buffer(bytes, "", state) != OK:
+		return null
+	return _scene_of(doc, state)
+
+
+static func _scene_of(doc: GLTFDocument, state: GLTFState) -> Node3D:
 	var scene := doc.generate_scene(state)
 	if scene is Node3D:
 		return scene
@@ -68,8 +83,12 @@ static func joint_key(joint_name: String) -> String:
 ## whose root node is `player_root`. Returns {"animations": {name: Animation}, "bound": n,
 ## "unbound": [joint names without a bone]}.
 static func bind_animations(anim_path: String, player_root: Node, skeleton: Skeleton3D) -> Dictionary:
+	return bind_animations_from(load_glb(anim_path), player_root, skeleton)
+
+
+## As bind_animations, from an animation scene already loaded (freed here).
+static func bind_animations_from(source: Node, player_root: Node, skeleton: Skeleton3D) -> Dictionary:
 	var result := {"animations": {}, "bound": 0, "unbound": []}
-	var source := load_glb(anim_path)
 	if source == null:
 		return result
 	var bones := {}

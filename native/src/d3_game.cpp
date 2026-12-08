@@ -1,5 +1,7 @@
 #include "d3_game.h"
 
+#include <algorithm>
+
 #include "d3/gltf.h"
 #include "d3/texture.h"
 
@@ -41,6 +43,8 @@ bool D3Game::open(const String &dir) {
 		return false;
 	}
 	folder_ = std::move(folder);
+	actors_read_ = false;
+	actors_by_app_.clear();
 	error_ = "";
 	return true;
 }
@@ -279,6 +283,188 @@ Array D3Game::index_unread() const {
 	return out;
 }
 
+bool D3Game::read_bytes(const std::string &name, std::vector<uint8_t> &out) {
+	if (!folder_) {
+		error_ = "no game folder is open";
+		return false;
+	}
+	std::string message;
+	if (!folder_->read(name, out, &message)) {
+		error_ = from_latin1(message);
+		return false;
+	}
+	error_ = "";
+	return true;
+}
+
+std::string D3Game::path_of(uint32_t group, const char *folder, const char *ext, int32_t handle) const {
+	std::string name;
+	if (handle == -1 || !folder_ || !folder_->sno_name(group, uint32_t(handle), name)) {
+		return std::string();
+	}
+	return std::string(folder) + "\\" + name + "." + ext;
+}
+
+namespace {
+const uint32_t GROUP_ACTOR = 1, GROUP_ANIM = 6, GROUP_ANIM_SET = 8, GROUP_APPEARANCE = 9;
+}
+
+Dictionary D3Game::actor_info(const String &name) {
+	Dictionary out;
+	std::vector<uint8_t> bytes;
+	if (!read_bytes(to_latin1(name), bytes)) {
+		return out;
+	}
+	d3::ActorLinks links;
+	std::string message;
+	if (!d3::parse_actor_links(bytes.data(), bytes.size(), folder_->build(), links, &message)) {
+		error_ = from_latin1(message);
+		return out;
+	}
+	out["appearance"] = from_latin1(path_of(GROUP_APPEARANCE, "Appearance", "app", links.appearance));
+	std::string set_path = path_of(GROUP_ANIM_SET, "AnimSet", "ans", links.anim_set);
+	out["anim_set"] = from_latin1(set_path);
+	Array animations;
+	std::vector<int32_t> seen_sets, seen_anims;
+	int32_t handle = links.anim_set;
+	while (handle != -1 && std::find(seen_sets.begin(), seen_sets.end(), handle) == seen_sets.end()) {
+		seen_sets.push_back(handle);
+		std::string path = path_of(GROUP_ANIM_SET, "AnimSet", "ans", handle);
+		d3::AnimSetFile set;
+		if (path.empty() || !read_bytes(path, bytes) ||
+				!d3::parse_anim_set(bytes.data(), bytes.size(), folder_->build(), set, &message)) {
+			break;
+		}
+		auto add = [&](const std::vector<d3::AnimTag> &map, const String &map_name) {
+			for (const d3::AnimTag &t : map) {
+				if (t.type != 2 || t.value == -1 ||
+						std::find(seen_anims.begin(), seen_anims.end(), t.value) != seen_anims.end()) {
+					continue;
+				}
+				seen_anims.push_back(t.value);
+				Dictionary d;
+				d["name"] = from_latin1(path_of(GROUP_ANIM, "Anim", "ani", t.value));
+				d["handle"] = t.value;
+				d["tag"] = int64_t(t.tag);
+				d["map"] = map_name;
+				d["anim_set"] = from_latin1(path);
+				animations.push_back(d);
+			}
+		};
+		add(set.default_map, "default");
+		for (size_t i = 0; i < set.weapons.size(); i++) {
+			add(set.weapons[i], "weapon" + String::num_int64(int64_t(i)));
+		}
+		handle = set.parent;
+	}
+	out["animations"] = animations;
+	error_ = "";
+	return out;
+}
+
+PackedStringArray D3Game::appearance_actors(const String &name) {
+	PackedStringArray out;
+	if (!folder_) {
+		error_ = "no game folder is open";
+		return out;
+	}
+	if (!actors_read_) {
+		actors_read_ = true;
+		std::vector<uint8_t> bytes;
+		std::string message;
+		for (const std::string &actor : folder_->list("actor\\*.acr")) {
+			std::string bare = actor.substr(0, actor.find('|'));
+			d3::ActorLinks links;
+			if (!folder_->read(bare, bytes, &message) ||
+					!d3::parse_actor_links(bytes.data(), bytes.size(), folder_->build(), links, &message)) {
+				continue;
+			}
+			std::string app = path_of(GROUP_APPEARANCE, "Appearance", "app", links.appearance);
+			if (!app.empty()) {
+				std::vector<std::string> &list = actors_by_app_[d3::lower_ascii(app)];
+				if (std::find(list.begin(), list.end(), bare) == list.end()) {
+					list.push_back(bare);
+				}
+			}
+		}
+	}
+	auto found = actors_by_app_.find(d3::lower_ascii(to_latin1(name)));
+	if (found != actors_by_app_.end()) {
+		for (const std::string &actor : found->second) {
+			out.push_back(from_latin1(actor));
+		}
+	}
+	error_ = "";
+	return out;
+}
+
+bool D3Game::read_ani(const String &name, d3::AniFile &ani) {
+	std::string path = to_latin1(name);
+	std::vector<uint8_t> bytes, can;
+	if (!read_bytes(path, bytes)) {
+		return false;
+	}
+	bool has_can = false;
+	if (folder_->build() != "switch") {  // Anim\<stem>\0000.can beside Anim\<stem>.ani
+		size_t dot = path.rfind('.');
+		std::string can_path = path.substr(0, dot) + "\\0000.can";
+		std::string ignored;
+		has_can = folder_->read(can_path, can, &ignored);
+	}
+	std::string message;
+	if (!d3::parse_ani(bytes.data(), bytes.size(), folder_->build(), has_can ? can.data() : nullptr, can.size(), ani,
+				&message)) {
+		error_ = from_latin1(message);
+		return false;
+	}
+	error_ = "";
+	return true;
+}
+
+Array D3Game::animation_info(const String &ani_name) {
+	Array out;
+	d3::AniFile ani;
+	if (!read_ani(ani_name, ani)) {
+		return out;
+	}
+	for (const d3::AniPermutation &p : ani.permutations) {
+		Dictionary d;
+		d["name"] = from_latin1(p.name);
+		d["fps"] = p.fps();
+		d["keyframes"] = int64_t(p.keyframes);
+		d["has_data"] = p.has_data;
+		out.push_back(d);
+	}
+	return out;
+}
+
+PackedByteArray D3Game::animation_glb(const String &ani_name, const String &app_name) {
+	PackedByteArray out;
+	d3::AniFile ani;
+	d3::Appearance app;
+	if (!read_ani(ani_name, ani) || !read_appearance(app_name, app)) {
+		return out;
+	}
+	bool any = false;
+	for (const d3::AniPermutation &p : ani.permutations) {
+		any = any || p.has_data;
+	}
+	if (!any) {
+		error_ = folder_->build() == "switch" ? "no permutation holds animation data" : "the animation data (.can) is missing";
+		return out;
+	}
+	std::string message;
+	std::vector<uint8_t> glb = d3::animation_glb(app, ani, &message);
+	if (glb.empty()) {
+		error_ = from_latin1(message);
+		return out;
+	}
+	out.resize(int64_t(glb.size()));
+	memcpy(out.ptrw(), glb.data(), glb.size());
+	error_ = "";
+	return out;
+}
+
 void D3Game::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("open", "dir"), &D3Game::open);
 	ClassDB::bind_method(D_METHOD("is_open"), &D3Game::is_open);
@@ -296,6 +482,10 @@ void D3Game::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("texture_info", "name"), &D3Game::texture_info);
 	ClassDB::bind_method(D_METHOD("appearance_glb", "name", "low_poly"), &D3Game::appearance_glb, DEFVAL(true));
 	ClassDB::bind_method(D_METHOD("appearance_info", "name"), &D3Game::appearance_info);
+	ClassDB::bind_method(D_METHOD("actor_info", "name"), &D3Game::actor_info);
+	ClassDB::bind_method(D_METHOD("appearance_actors", "name"), &D3Game::appearance_actors);
+	ClassDB::bind_method(D_METHOD("animation_glb", "ani_name", "app_name"), &D3Game::animation_glb);
+	ClassDB::bind_method(D_METHOD("animation_info", "ani_name"), &D3Game::animation_info);
 	ClassDB::bind_method(D_METHOD("sno_name", "group", "handle"), &D3Game::sno_name);
 	ClassDB::bind_method(D_METHOD("sno_handle", "group", "name"), &D3Game::sno_handle);
 	ClassDB::bind_method(D_METHOD("index_size"), &D3Game::index_size);

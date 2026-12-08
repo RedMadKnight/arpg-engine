@@ -57,7 +57,10 @@ class Bits:
         return self.value.to_bytes(self.count // 8, "big") if self.count else b""
 
 
-TOC = {1: [(10, "TA_Box"), (-7, "TA Gate (Prison)")], 3: [(5, "TA_Long")]}  # group -> (handle, name)
+# group -> (handle, name); 6 Anim, 8 AnimSet, 9 Appearance for the TA_Rig actor
+TOC = {1: [(10, "TA_Box"), (-7, "TA Gate (Prison)")], 3: [(5, "TA_Long")], 6: [(40, "TA_Rig_Idle")],
+       8: [(30, "TA_Rig")], 9: [(20, "TA_Rig")]}
+ANIM_TAG = 0x10000  # the anim set's tag for TA_Rig_Idle (any value serves)
 
 
 def core_toc(groups: dict) -> bytes:
@@ -146,6 +149,76 @@ def switch_app() -> bytes:
     return bytes(out)
 
 
+def _sno(version: int, size: int) -> bytearray:
+    import struct
+
+    out = bytearray(size)
+    struct.pack_into("<2I", out, 0, 0xDEADBEEF, version)
+    return out
+
+
+def _put(out: bytearray, data: bytes) -> tuple[int, int]:
+    """Append a block (4-aligned); its pair: the offset counts from file position 0x10."""
+    out.extend(bytes(-len(out) % 4))
+    at = len(out)
+    out.extend(data)
+    return at - 0x10, len(data)
+
+
+def switch_ani() -> bytes:
+    """A Switch .ani (d3sno animation.py layout) with one permutation "TA_Rig_Idle": 3 key frames at
+    0.5 frames per tick (30 fps), two tracks on the bones of TA_Rig.app (hashes 0x1000, 0x1001).
+    Track 0: translation, 2 float keys at frames 0 and 2 from (0,0,0) to (1,0,0). Track 1: one
+    byte-coded translation key (1,0,0) and 3 rotation keys: identity, 90 degrees about +z, identity.
+    No scale table. The values are made up."""
+    import struct
+
+    out = _sno(129, 0x48)
+    struct.pack_into("<3I", out, 0x1C, 0, 2, 20)  # flags, playback mode wrap, appearance handle
+    perm = bytearray(360)
+    struct.pack_into("<2I", out, 0x28, 0x38, 360)
+    out.extend(perm)  # at file 0x48 = body 0x38
+    base = 0x48
+
+    def entry(blob: bytes) -> bytes:
+        return struct.pack("<2I", *_put(out, blob)) + bytes(8) if blob else bytes(16)
+
+    t0 = bytes((2, 4, 0, 0)) + struct.pack("<3f", 0, 0, 0) + bytes((0, 2, 0, 0)) + struct.pack("<6f", 0, 0, 0, 1, 0, 0)
+    t1 = bytes((1, 1, 0, 254, 127, 127))
+    r1 = bytes((3, 0, 1, 2)) + struct.pack("<12h", 0, 0, 0, 32767, 0, 0, 23170, 23170, 0, 0, 0, 32767)
+    translation = entry(t0) + entry(t1)
+    rotation = entry(b"") + entry(r1)
+    fields = {0x7C: struct.pack("<2I", 0x1000, 0x1001), 0xAC: translation, 0xC0: rotation, 0x138: bytes(36)}
+    for at, data in fields.items():
+        struct.pack_into("<2I", out, base + at, *_put(out, data))
+    out[base + 0x04:base + 0x04 + 11] = b"TA_Rig_Idle"
+    struct.pack_into("<f", out, base + 0x48, 0.5)
+    struct.pack_into("<I", out, base + 0x78, 2)    # bones (tracks)
+    struct.pack_into("<I", out, base + 0xA8, 3)    # key frames
+    struct.pack_into("<3f", out, base + 0x148, 0.25, 0, 0)  # average velocity
+    return bytes(out)
+
+
+def switch_ans() -> bytes:
+    """A Switch .ans: no parent, the default tag map {ANIM_TAG: animation 40}, 28 empty weapon maps."""
+    import struct
+
+    out = _sno(0, 0x30 + 16 * 28)
+    struct.pack_into("<i", out, 0x1C, -1)
+    struct.pack_into("<2I", out, 0x20, *_put(out, struct.pack("<I3i", 1, 2, ANIM_TAG, 40)))
+    return bytes(out)
+
+
+def switch_acr() -> bytes:
+    """A Switch .acr whose record (from 0x10) links appearance 20 and anim set 30."""
+    import struct
+
+    out = _sno(0, 0x10 + 448)
+    struct.pack_into("<i", out, 0x10 + 0x14, 20)
+    struct.pack_into("<i", out, 0x10 + 0x68, 30)
+    return bytes(out)
+
+
 def content(i: int, size: int) -> bytes:
     text = f"synthetic file {i}: " + "".join(chr(97 + (i * 7 + k) % 26) for k in range(40)) + "\n"
     return (text.encode() * (size // len(text) + 1))[:size]
@@ -161,6 +234,9 @@ def main() -> None:
         ("Empty\\TA_Empty.dat", b""),
         ("Toc\\CoreTOC.dat", core_toc(TOC)),
         ("Appearance\\TA_Rig.app", switch_app()),
+        ("Anim\\TA_Rig_Idle.ani", switch_ani()),
+        ("AnimSet\\TA_Rig.ans", switch_ans()),
+        ("Actor\\TA_Rig.acr", switch_acr()),
     ]
     stream = b""
     locations = []

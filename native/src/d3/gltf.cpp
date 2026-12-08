@@ -1,6 +1,7 @@
 #include "gltf.h"
 
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -206,25 +207,27 @@ std::vector<std::string> sub_object_names(const Appearance &app) {
 	return out;
 }
 
-std::vector<uint8_t> appearance_glb(const Appearance &app, bool low_poly) {
-	Buffer buf;
-	std::vector<const SubObject *> subs;
-	for (const SubObject &s : app.sub_objects) {
-		if (s.geo_set == 0 || low_poly) {
-			subs.push_back(&s);
-		}
-	}
-	bool skinned = false;
+namespace {
+
+bool any_skinned(const Appearance &app, bool low_poly) {
 	std::vector<uint16_t> cj;
 	std::vector<float> cw;
-	for (const SubObject *s : subs) {
-		for (const Draw &d : s->draws) {
-			skinned = skinned || !d.joints.empty() || cloth_skin(app, *s, d, cj, cw);
+	for (const SubObject &s : app.sub_objects) {
+		if (s.geo_set != 0 && !low_poly) {
+			continue;
+		}
+		for (const Draw &d : s.draws) {
+			if (!d.joints.empty() || cloth_skin(app, s, d, cj, cw)) {
+				return true;
+			}
 		}
 	}
+	return false;
+}
 
-	// bone nodes; node i is bone i
-	std::vector<std::string> nodes;
+// The bone nodes (node i is bone i) and, for a skinned file with several root bones, the added
+// "d3sno_skin_root" above them (its index in *skin_root, else -1). Returns the scene roots.
+std::vector<int> skeleton_nodes(const Appearance &app, bool skinned, std::vector<std::string> &nodes, int *skin_root) {
 	std::vector<std::vector<int>> children(app.bones.size());
 	std::vector<int> roots;
 	for (size_t i = 0; i < app.bones.size(); i++) {
@@ -253,76 +256,39 @@ std::vector<uint8_t> appearance_glb(const Appearance &app, bool low_poly) {
 		}
 		nodes.push_back(node + "}");
 	}
-	std::vector<int> scene_roots = roots;
-	std::string skins;
-	if (skinned) {
-		std::vector<float> matrices(16 * app.bones.size());
-		for (size_t i = 0; i < app.bones.size(); i++) {
-			matrix(app.bones[i].skin_inverse(), &matrices[16 * i]);
+	*skin_root = -1;
+	if (skinned && roots.size() >= 2) {  // one node above the root bones, the skin's skeleton
+		std::string list;
+		for (size_t k = 0; k < roots.size(); k++) {
+			list += (k ? "," : "") + std::to_string(roots[k]);
 		}
-		std::string joints;
-		for (size_t i = 0; i < app.bones.size(); i++) {
-			joints += (i ? "," : "") + std::to_string(i);
-		}
-		int ibm = buf.add(matrices.data(), 4 * matrices.size(), FLOAT, "MAT4", app.bones.size(), 0);
-		skins = "[{\"joints\":[" + joints + "],\"inverseBindMatrices\":" + std::to_string(ibm);
-		if (roots.size() >= 2) {  // one node above the root bones, the skin's skeleton
-			std::string list;
-			for (size_t k = 0; k < roots.size(); k++) {
-				list += (k ? "," : "") + std::to_string(roots[k]);
-			}
-			int added = int(nodes.size());
-			nodes.push_back("{\"name\":\"d3sno_skin_root\",\"children\":[" + list + "]}");
-			scene_roots = { added };
-			skins += ",\"skeleton\":" + std::to_string(added);
-		}
-		skins += "}]";
+		*skin_root = int(nodes.size());
+		nodes.push_back("{\"name\":\"d3sno_skin_root\",\"children\":[" + list + "]}");
+		return { *skin_root };
 	}
+	return roots;
+}
 
-	// mesh nodes
-	std::vector<std::string> names = sub_object_names(app);
-	std::string meshes;
-	int mesh_count = 0;
-	for (const SubObject *s : subs) {
-		std::string prims;
-		bool has_joints = false;
-		for (const Draw &d : s->draws) {
-			if (d.positions.empty()) {
-				continue;
-			}
-			bool cloth = cloth_skin(app, *s, d, cj, cw);
-			prims += (prims.empty() ? "" : ",") + (cloth ? primitive(buf, d, &cj, &cw) : primitive(buf, d));
-			has_joints = has_joints || !d.joints.empty() || cloth;
-		}
-		if (prims.empty()) {
-			continue;
-		}
-		const std::string &name = names[size_t(s - app.sub_objects.data())];
-		meshes += std::string(mesh_count ? "," : "") + "{\"name\":" + quote(name) + ",\"primitives\":[" + prims + "]}";
-		scene_roots.push_back(int(nodes.size()));
-		nodes.push_back("{\"name\":" + quote(name) + ",\"mesh\":" + std::to_string(mesh_count) +
-				(skinned && has_joints ? ",\"skin\":0" : "") + "}");
-		mesh_count++;
+std::string join(const std::vector<std::string> &items) {
+	std::string out;
+	for (size_t k = 0; k < items.size(); k++) {
+		out += (k ? "," : "") + items[k];
 	}
+	return out;
+}
 
+// The document (scene, nodes, then `rest`, then the buffer) as a GLB.
+std::vector<uint8_t> glb(const std::vector<int> &scene_roots, const std::vector<std::string> &nodes,
+		const std::string &rest, Buffer &buf) {
 	std::string json = "{\"asset\":{\"version\":\"2.0\",\"generator\":\"arpg-engine d3native\"},\"scene\":0,\"scenes\":[{\"nodes\":[";
 	for (size_t k = 0; k < scene_roots.size(); k++) {
 		json += (k ? "," : "") + std::to_string(scene_roots[k]);
 	}
 	json += "]}]";
 	if (!nodes.empty()) {
-		json += ",\"nodes\":[";
-		for (size_t k = 0; k < nodes.size(); k++) {
-			json += (k ? "," : "") + nodes[k];
-		}
-		json += "]";
+		json += ",\"nodes\":[" + join(nodes) + "]";
 	}
-	if (mesh_count) {
-		json += ",\"meshes\":[" + meshes + "]";
-	}
-	if (!skins.empty()) {
-		json += ",\"skins\":" + skins;
-	}
+	json += rest;
 	if (!buf.blob.empty()) {
 		json += ",\"buffers\":[{\"byteLength\":" + std::to_string(buf.blob.size()) + "}],\"bufferViews\":[" + buf.views +
 				"],\"accessors\":[" + buf.accessors + "]";
@@ -354,6 +320,220 @@ std::vector<uint8_t> appearance_glb(const Appearance &app, bool low_poly) {
 		out.insert(out.end(), buf.blob.begin(), buf.blob.end());
 	}
 	return out;
+}
+
+// --- animation channels (animation.py _add_channel, _track_channels) ---
+
+struct ChannelError {
+	std::string message;
+};
+
+const double SCALE_MIN = 0.01, SCALE_MAX = 100.0;
+
+double py_max(double a, double b) { return b > a ? b : a; }  // Python's max/min keep a NaN first argument
+double py_min(double a, double b) { return b < a ? b : a; }
+
+void add_channel(Buffer &buf, std::string &samplers, std::string &channels, int &sampler_count, int node,
+		const char *path, const std::vector<double> &times, const std::vector<double> &flat, const char *kind) {
+	for (double v : flat) {
+		if (!(std::fabs(v) <= double(FLT_MAX))) {
+			throw ChannelError{ std::string(path) + " key is outside the float32 range" };
+		}
+	}
+	std::vector<float> t, values;
+	for (double x : times) {
+		t.push_back(float(x));
+	}
+	for (double x : flat) {
+		values.push_back(float(x));
+	}
+	float lo = t[0], hi = t[0];
+	for (float x : t) {
+		lo = std::min(lo, x);
+		hi = std::max(hi, x);
+	}
+	int input = buf.add(t.data(), 4 * t.size(), FLOAT, "SCALAR", t.size(), 0,
+			",\"min\":[" + num(lo) + "],\"max\":[" + num(hi) + "]");
+	int output = buf.add(values.data(), 4 * values.size(), FLOAT, kind, t.size(), 0);
+	samplers += std::string(sampler_count ? "," : "") + "{\"input\":" + std::to_string(input) + ",\"output\":" +
+			std::to_string(output) + ",\"interpolation\":\"LINEAR\"}";
+	channels += std::string(sampler_count ? "," : "") + "{\"sampler\":" + std::to_string(sampler_count) +
+			",\"target\":{\"node\":" + std::to_string(node) + ",\"path\":\"" + path + "\"}}";
+	sampler_count++;
+}
+
+std::vector<double> key_times(const AniCurve &c, double fps) {
+	std::vector<double> times;
+	for (uint32_t f : c.frames) {
+		times.push_back(f / fps);
+	}
+	if (times.empty()) {
+		times.push_back(0.0);
+	}
+	return times;
+}
+
+void quat_normalise(const double *q, double *out) {
+	double length = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+	if (!length || !std::isfinite(length)) {
+		out[0] = out[1] = out[2] = 0;
+		out[3] = 1;
+		return;
+	}
+	for (int k = 0; k < 4; k++) {
+		out[k] = q[k] / length;
+	}
+}
+
+}  // namespace
+
+std::vector<uint8_t> appearance_glb(const Appearance &app, bool low_poly) {
+	Buffer buf;
+	std::vector<const SubObject *> subs;
+	for (const SubObject &s : app.sub_objects) {
+		if (s.geo_set == 0 || low_poly) {
+			subs.push_back(&s);
+		}
+	}
+	bool skinned = any_skinned(app, low_poly);
+	std::vector<uint16_t> cj;
+	std::vector<float> cw;
+
+	std::vector<std::string> nodes;
+	int skin_root;
+	std::vector<int> scene_roots = skeleton_nodes(app, skinned, nodes, &skin_root);
+	std::string skins;
+	if (skinned) {
+		std::vector<float> matrices(16 * app.bones.size());
+		for (size_t i = 0; i < app.bones.size(); i++) {
+			matrix(app.bones[i].skin_inverse(), &matrices[16 * i]);
+		}
+		std::string joints;
+		for (size_t i = 0; i < app.bones.size(); i++) {
+			joints += (i ? "," : "") + std::to_string(i);
+		}
+		int ibm = buf.add(matrices.data(), 4 * matrices.size(), FLOAT, "MAT4", app.bones.size(), 0);
+		skins = "[{\"joints\":[" + joints + "],\"inverseBindMatrices\":" + std::to_string(ibm);
+		if (skin_root >= 0) {
+			skins += ",\"skeleton\":" + std::to_string(skin_root);
+		}
+		skins += "}]";
+	}
+
+	// mesh nodes
+	std::vector<std::string> names = sub_object_names(app);
+	std::string meshes;
+	int mesh_count = 0;
+	for (const SubObject *s : subs) {
+		std::string prims;
+		bool has_joints = false;
+		for (const Draw &d : s->draws) {
+			if (d.positions.empty()) {
+				continue;
+			}
+			bool cloth = cloth_skin(app, *s, d, cj, cw);
+			prims += (prims.empty() ? "" : ",") + (cloth ? primitive(buf, d, &cj, &cw) : primitive(buf, d));
+			has_joints = has_joints || !d.joints.empty() || cloth;
+		}
+		if (prims.empty()) {
+			continue;
+		}
+		const std::string &name = names[size_t(s - app.sub_objects.data())];
+		meshes += std::string(mesh_count ? "," : "") + "{\"name\":" + quote(name) + ",\"primitives\":[" + prims + "]}";
+		scene_roots.push_back(int(nodes.size()));
+		nodes.push_back("{\"name\":" + quote(name) + ",\"mesh\":" + std::to_string(mesh_count) +
+				(skinned && has_joints ? ",\"skin\":0" : "") + "}");
+		mesh_count++;
+	}
+
+	std::string rest;
+	if (mesh_count) {
+		rest += ",\"meshes\":[" + meshes + "]";
+	}
+	if (!skins.empty()) {
+		rest += ",\"skins\":" + skins;
+	}
+	return glb(scene_roots, nodes, rest, buf);
+}
+
+std::vector<uint8_t> animation_glb(const Appearance &app, const AniFile &ani, std::string *error) {
+	Buffer buf;
+	std::vector<std::string> nodes;
+	int skin_root;
+	std::vector<int> scene_roots = skeleton_nodes(app, any_skinned(app, true), nodes, &skin_root);
+	std::map<uint32_t, int> by_hash;  // a track binds to the first bone with its hash
+	for (size_t i = 0; i < app.bones.size(); i++) {
+		by_hash.emplace(app.bones[i].name_hash, int(i));
+	}
+	std::vector<std::string> animations;
+	try {
+		for (const AniPermutation &perm : ani.permutations) {
+			double fps = perm.fps();
+			if (!perm.has_data || !(fps > 0)) {
+				continue;
+			}
+			DecodedPermutation curves;
+			std::string message;
+			if (!decode_permutation(perm, ani.big, curves, &message)) {
+				throw ChannelError{ perm.name + ": " + message };
+			}
+			std::string samplers, channels;
+			int count = 0;
+			std::vector<bool> used(app.bones.size(), false);
+			for (size_t track = 0; track < perm.track_hashes.size(); track++) {
+				auto found = by_hash.find(perm.track_hashes[track]);
+				if (found == by_hash.end() || used[size_t(found->second)]) {
+					continue;  // no bone, or an earlier track animates it (V26-1)
+				}
+				int node = found->second;
+				used[size_t(node)] = true;
+				static const AniCurve none;
+				const AniCurve &tc = track < curves.translation.size() ? curves.translation[track] : none;
+				const AniCurve &rc = track < curves.rotation.size() ? curves.rotation[track] : none;
+				const AniCurve &sc = track < curves.scale.size() ? curves.scale[track] : none;
+
+				std::vector<double> flat = tc.values.empty() ? std::vector<double>{ 0, 0, 0 } : tc.values;
+				add_channel(buf, samplers, channels, count, node, "translation", key_times(tc, fps), flat, "VEC3");
+
+				flat.clear();
+				for (size_t k = 0; k + 4 <= rc.values.size(); k += 4) {
+					double q[4];
+					quat_normalise(&rc.values[k], q);
+					flat.insert(flat.end(), q, q + 4);
+				}
+				if (flat.empty()) {
+					flat = { 0, 0, 0, 1 };
+				}
+				add_channel(buf, samplers, channels, count, node, "rotation", key_times(rc, fps), flat, "VEC4");
+
+				flat.clear();
+				for (double v : sc.values) {
+					if (sc.values.size() > 1) {
+						v = py_min(py_max(v, SCALE_MIN), SCALE_MAX);
+					}
+					flat.insert(flat.end(), { v, v, v });
+				}
+				if (flat.empty()) {
+					flat = { 1, 1, 1 };
+				}
+				add_channel(buf, samplers, channels, count, node, "scale", key_times(sc, fps), flat, "VEC3");
+			}
+			if (count) {
+				animations.push_back("{\"name\":" + quote(perm.name) + ",\"samplers\":[" + samplers + "],\"channels\":[" +
+						channels + "]}");
+			}
+		}
+	} catch (const ChannelError &e) {
+		if (error) {
+			*error = e.message;
+		}
+		return {};
+	}
+	std::string rest;
+	if (!animations.empty()) {
+		rest = ",\"animations\":[" + join(animations) + "]";
+	}
+	return glb(scene_roots, nodes, rest, buf);
 }
 
 }  // namespace d3

@@ -4,9 +4,13 @@
 //   d3read GAME_DIR NAMES_FILE|* OUT_FILE        hash of each file's bytes
 //   d3read GAME_DIR tex:PATTERN OUT_FILE          hash of level 0 of each texture, decoded to RGBA
 //   d3read GAME_DIR app:PATTERN OUT_FILE          hash of each appearance's canonical model dump
-//                                                 (tests/app_dump.md; D3READ_DUMP=DIR writes the dumps)
+//   d3read GAME_DIR ani:PATTERN OUT_FILE          hash of each animation's canonical curve dump (on ps3
+//                                                 and x360 with Anim\<stem>\0000.can when present)
+//                                                 (D3READ_DUMP=DIR writes the dumps; formats at app_dump
+//                                                 and ani_dump below)
 //   d3read GAME_DIR toc OUT_FILE                  the CoreTOC index: "N group handle name" per name,
 //                                                 "H group handle lowered-name" per name lookup
+#include "d3/animation.h"
 #include "d3/appearance.h"
 #include "d3/game_folder.h"
 #include "d3/texture.h"
@@ -152,7 +156,13 @@ std::string draw_line(const char *tag, const d3::Draw &d) {
 	return head + Sha256().of(b) + "\n";
 }
 
-// The canonical dump of a parsed appearance (tests/app_dump.md).
+// The canonical dump of a parsed appearance, one line per item:
+//   A build version bones hardpoints sub-objects "skipped" [index ...]
+//   B hash parent rest rest-inverse local (bind bind-inverse | -)  transforms as float32 bit patterns
+//   H hash flag bone rotation position
+//   S geo-set index material sub-hash flags cloth cloth-only cloth-vertices index-count name bias scale
+//   D|F kind skinned vertices indices sha256(positions normals uv1 uv2 colours indices joints weights)
+//   I influence-count sha256(bone, weight byte triples)
 std::string app_dump(const d3::Appearance &a) {
 	std::string out = "A " + a.build + " " + std::to_string(a.version) + " " + std::to_string(a.bones.size()) + " " +
 			std::to_string(a.hardpoints.size()) + " " + std::to_string(a.sub_objects.size()) + " skipped";
@@ -176,6 +186,51 @@ std::string app_dump(const d3::Appearance &a) {
 		for (const d3::Draw &d : s.draws) out += draw_line("D", d);
 		if (s.has_fat) out += draw_line("F", s.fat);
 		if (!s.influences.empty()) out += "I " + std::to_string(s.influences.size() / 6) + " " + Sha256().of(s.influences) + "\n";
+	}
+	return out;
+}
+
+// The canonical dump of a parsed animation:
+//   N build version flags playback-mode appearance-handle permutations
+//   P flags name frame-rate bones blend-weights keyframes attachments average-velocity has-data
+//     sha256(track hashes, u32 LE)
+//   C t|r|s sha256(per track: u32 key count, u32 frames, values as float32 LE)   one per kind
+//   X  (instead of the C lines when a curve does not decode)
+std::string ani_dump(const d3::AniFile &a) {
+	char buf[160];
+	std::snprintf(buf, sizeof buf, "N %s %u %u %u %d %zu\n", a.build.c_str(), a.version, a.flags, a.playback_mode,
+			a.appearance_handle, a.permutations.size());
+	std::string out = buf;
+	for (const d3::AniPermutation &p : a.permutations) {
+		std::vector<uint8_t> hashes;
+		for (uint32_t h : p.track_hashes) {
+			for (int k = 0; k < 4; k++) hashes.push_back(uint8_t(h >> (8 * k)));
+		}
+		std::snprintf(buf, sizeof buf, "P %08x ", p.flags);
+		out += buf + p.name + hex_f32(&p.frame_rate, 1);
+		std::snprintf(buf, sizeof buf, " %u %u %u %u", p.bone_count, p.blend_weight_count, p.keyframes, p.attachment_count);
+		out += buf + hex_f32(p.average_velocity, 3) + (p.has_data ? " 1 " : " 0 ") + Sha256().of(hashes) + "\n";
+		if (!p.has_data) continue;
+		d3::DecodedPermutation c;
+		std::string error;
+		if (!d3::decode_permutation(p, a.big, c, &error)) {
+			out += "X\n";
+			continue;
+		}
+		const std::pair<const char *, const std::vector<d3::AniCurve> *> kinds[] = { { "t", &c.translation },
+			{ "r", &c.rotation }, { "s", &c.scale } };
+		for (const auto &kind : kinds) {
+			std::vector<uint8_t> b;
+			for (const d3::AniCurve &curve : *kind.second) {
+				uint32_t n = uint32_t(curve.frames.size());
+				for (int k = 0; k < 4; k++) b.push_back(uint8_t(n >> (8 * k)));
+				for (uint32_t f : curve.frames) {
+					for (int k = 0; k < 4; k++) b.push_back(uint8_t(f >> (8 * k)));
+				}
+				for (double v : curve.values) put_f32(b, float(v));
+			}
+			out += std::string("C ") + kind.first + " " + Sha256().of(b) + "\n";
+		}
 	}
 	return out;
 }
@@ -226,8 +281,9 @@ int main(int argc, char **argv) {
 	std::vector<std::string> names;
 	bool textures = mode.rfind("tex:", 0) == 0;
 	bool apps = mode.rfind("app:", 0) == 0;
+	bool anis = mode.rfind("ani:", 0) == 0;
 	const char *dump_dir = std::getenv("D3READ_DUMP");
-	if (textures || apps) {
+	if (textures || apps || anis) {
 		names = game.list(mode.substr(4));
 	} else if (mode == "*") {
 		names = game.list("*");
@@ -280,6 +336,28 @@ int main(int argc, char **argv) {
 				continue;
 			}
 			std::string text = app_dump(app);
+			if (dump_dir) {
+				std::string base = name.substr(name.find_last_of("/\\") + 1);
+				std::ofstream(std::string(dump_dir) + "/" + base + ".txt", std::ios::binary) << text;
+			}
+			data.assign(text.begin(), text.end());
+		}
+		if (anis) {
+			std::vector<uint8_t> can;
+			bool has_can = false;
+			if (game.build() != "switch") {
+				std::string bare = name.substr(0, name.find('|'));
+				std::string ignored;
+				has_can = game.read(bare.substr(0, bare.rfind('.')) + "\\0000.can", can, &ignored);
+			}
+			d3::AniFile ani;
+			if (!d3::parse_ani(data.data(), data.size(), game.build(), has_can ? can.data() : nullptr, can.size(), ani,
+						&error)) {
+				std::fprintf(out, "ERROR %s\t%s\n", name.c_str(), error.c_str());
+				failed++;
+				continue;
+			}
+			std::string text = ani_dump(ani);
 			if (dump_dir) {
 				std::string base = name.substr(name.find_last_of("/\\") + 1);
 				std::ofstream(std::string(dump_dir) + "/" + base + ".txt", std::ios::binary) << text;

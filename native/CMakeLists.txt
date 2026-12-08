@@ -8,6 +8,8 @@ cmake_minimum_required(VERSION 3.17)
 project(d3native LANGUAGES CXX)
 
 set(GODOTCPP_TARGET "template_release" CACHE STRING "")
+# the readers report bad data with C++ exceptions; godot-cpp turns them off by default (-fno-exceptions)
+set(GODOTCPP_DISABLE_EXCEPTIONS OFF CACHE BOOL "")
 add_subdirectory(godot-cpp)
 
 add_library(d3native SHARED

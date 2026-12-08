@@ -1,5 +1,6 @@
 #include "d3_game.h"
 
+#include "d3/gltf.h"
 #include "d3/texture.h"
 
 #include <godot_cpp/classes/hashing_context.hpp>
@@ -158,6 +159,95 @@ Dictionary D3Game::texture_info(const String &name) {
 	return out;
 }
 
+bool D3Game::read_appearance(const String &name, d3::Appearance &app) {
+	PackedByteArray bytes = read(name);
+	if (!error_.is_empty()) {
+		return false;
+	}
+	std::string message;
+	if (!d3::parse_appearance(bytes.ptr(), size_t(bytes.size()), folder_->build(), app, &message)) {
+		error_ = from_latin1(message);
+		return false;
+	}
+	return true;
+}
+
+PackedByteArray D3Game::appearance_glb(const String &name, bool low_poly) {
+	PackedByteArray out;
+	d3::Appearance app;
+	if (!read_appearance(name, app)) {
+		return out;
+	}
+	std::vector<uint8_t> glb = d3::appearance_glb(app, low_poly);
+	out.resize(int64_t(glb.size()));
+	memcpy(out.ptrw(), glb.data(), glb.size());
+	return out;
+}
+
+Dictionary D3Game::appearance_info(const String &name) {
+	Dictionary out;
+	d3::Appearance app;
+	if (!read_appearance(name, app)) {
+		return out;
+	}
+	Array bones;
+	for (const d3::Bone &b : app.bones) {
+		Dictionary d;
+		d["hash"] = int64_t(b.name_hash);
+		d["parent"] = b.parent;
+		bones.push_back(d);
+	}
+	Array hardpoints;
+	for (const d3::Hardpoint &h : app.hardpoints) {
+		Dictionary d;
+		d["hash"] = int64_t(h.hash);
+		d["bone"] = h.bone;
+		d["rotation"] = Quaternion(h.rotation[0], h.rotation[1], h.rotation[2], h.rotation[3]);
+		d["position"] = Vector3(h.position[0], h.position[1], h.position[2]);
+		hardpoints.push_back(d);
+	}
+	out["bones"] = bones;
+	out["hardpoints"] = hardpoints;
+	out["sub_objects"] = int64_t(app.sub_objects.size());
+	// per sub-object: its node name in appearance_glb, its material, and the diffuse texture of each
+	// look by archive name (through the CoreTOC index; "" when there is none or no name for it)
+	Array looks;
+	for (uint32_t h : app.looks) {
+		looks.push_back(int64_t(h));
+	}
+	out["looks"] = looks;
+	std::vector<std::string> names = d3::sub_object_names(app);
+	Array parts;
+	for (size_t i = 0; i < app.sub_objects.size(); i++) {
+		const d3::SubObject &s = app.sub_objects[i];
+		Dictionary d;
+		d["node"] = from_latin1(names[i]);
+		d["geo_set"] = s.geo_set;
+		d["index"] = s.index;
+		d["material"] = int64_t(s.material_hash);
+		PackedStringArray diffuse;
+		PackedInt32Array drawn;
+		const d3::Material *m = app.material(s.material_hash);
+		size_t look_count = m ? m->per_look.size() : 0;
+		for (size_t k = 0; k < look_count; k++) {
+			int32_t handle = m->per_look[k].texture(1);
+			std::string tex;
+			if (handle != -1 && folder_->sno_name(44, uint32_t(handle), tex)) {
+				tex = "Textures\\" + tex + ".tex";
+			} else {
+				tex.clear();
+			}
+			diffuse.push_back(from_latin1(tex));
+			drawn.push_back(int32_t(m->per_look[k].flags & 1));
+		}
+		d["diffuse"] = diffuse;
+		d["drawn"] = drawn;
+		parts.push_back(d);
+	}
+	out["parts"] = parts;
+	return out;
+}
+
 String D3Game::sno_name(int group, int handle) const {
 	std::string name;
 	if (folder_ && folder_->sno_name(uint32_t(group), uint32_t(handle), name)) {
@@ -204,6 +294,8 @@ void D3Game::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("texture", "name", "level", "face", "z"), &D3Game::texture, DEFVAL(0), DEFVAL(0),
 			DEFVAL(0));
 	ClassDB::bind_method(D_METHOD("texture_info", "name"), &D3Game::texture_info);
+	ClassDB::bind_method(D_METHOD("appearance_glb", "name", "low_poly"), &D3Game::appearance_glb, DEFVAL(true));
+	ClassDB::bind_method(D_METHOD("appearance_info", "name"), &D3Game::appearance_info);
 	ClassDB::bind_method(D_METHOD("sno_name", "group", "handle"), &D3Game::sno_name);
 	ClassDB::bind_method(D_METHOD("sno_handle", "group", "name"), &D3Game::sno_handle);
 	ClassDB::bind_method(D_METHOD("index_size"), &D3Game::index_size);

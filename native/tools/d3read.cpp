@@ -3,13 +3,18 @@
 //
 //   d3read GAME_DIR NAMES_FILE|* OUT_FILE        hash of each file's bytes
 //   d3read GAME_DIR tex:PATTERN OUT_FILE          hash of level 0 of each texture, decoded to RGBA
+//   d3read GAME_DIR app:PATTERN OUT_FILE          hash of each appearance's canonical model dump
+//                                                 (tests/app_dump.md; D3READ_DUMP=DIR writes the dumps)
 //   d3read GAME_DIR toc OUT_FILE                  the CoreTOC index: "N group handle name" per name,
 //                                                 "H group handle lowered-name" per name lookup
+#include "d3/appearance.h"
 #include "d3/game_folder.h"
 #include "d3/texture.h"
 
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <iostream>
 #include <string>
@@ -96,6 +101,85 @@ struct Sha256 {
 	}
 };
 
+
+void put_u16(std::vector<uint8_t> &out, uint16_t v) {
+	out.push_back(uint8_t(v));
+	out.push_back(uint8_t(v >> 8));
+}
+
+void put_f32(std::vector<uint8_t> &out, float f) {
+	uint32_t v;
+	std::memcpy(&v, &f, 4);
+	for (int k = 0; k < 4; k++) {
+		out.push_back(uint8_t(v >> (8 * k)));
+	}
+}
+
+std::string hex_f32(const float *v, int n) {
+	std::string out;
+	char buf[16];
+	for (int i = 0; i < n; i++) {
+		uint32_t bits;
+		std::memcpy(&bits, &v[i], 4);
+		std::snprintf(buf, sizeof buf, " %08x", bits);
+		out += buf;
+	}
+	return out;
+}
+
+std::string hex_transform(const d3::Transform &t) {
+	return hex_f32(t.q, 4) + hex_f32(t.t, 3) + hex_f32(&t.s, 1);
+}
+
+const char *kind_name(d3::DrawKind k) {
+	return k == d3::DrawKind::Fat ? "fat" : k == d3::DrawKind::Ps3 ? "ps3" : "packed";
+}
+
+std::string draw_line(const char *tag, const d3::Draw &d) {
+	std::vector<uint8_t> b;
+	for (float f : d.positions) put_f32(b, f);
+	for (float f : d.normals) put_f32(b, f);
+	for (float f : d.uv1) put_f32(b, f);
+	for (uint16_t v : d.uv2_raw) put_u16(b, v);
+	b.insert(b.end(), d.colours_1.begin(), d.colours_1.end());
+	b.insert(b.end(), d.colours_2.begin(), d.colours_2.end());
+	for (uint16_t v : d.indices) put_u16(b, v);
+	for (uint16_t v : d.joints) put_u16(b, v);
+	b.insert(b.end(), d.weights.begin(), d.weights.end());
+	char head[96];
+	std::snprintf(head, sizeof head, "%s %s %d %zu %zu ", tag, kind_name(d.kind), d.skinned ? 1 : 0, d.vertex_count(),
+			d.indices.size());
+	return head + Sha256().of(b) + "\n";
+}
+
+// The canonical dump of a parsed appearance (tests/app_dump.md).
+std::string app_dump(const d3::Appearance &a) {
+	std::string out = "A " + a.build + " " + std::to_string(a.version) + " " + std::to_string(a.bones.size()) + " " +
+			std::to_string(a.hardpoints.size()) + " " + std::to_string(a.sub_objects.size()) + " skipped";
+	for (int i : a.skipped) out += " " + std::to_string(i);
+	out += "\n";
+	char buf[128];
+	for (const d3::Bone &b : a.bones) {
+		std::snprintf(buf, sizeof buf, "B %08x %d", b.name_hash, b.parent);
+		out += buf + hex_transform(b.rest) + hex_transform(b.rest_inverse) + hex_transform(b.local);
+		out += b.has_bind ? hex_transform(b.bind) + hex_transform(b.bind_inverse) : std::string(" -");
+		out += "\n";
+	}
+	for (const d3::Hardpoint &h : a.hardpoints) {
+		std::snprintf(buf, sizeof buf, "H %08x %08x %d", h.hash, h.flag, h.bone);
+		out += buf + hex_f32(h.rotation, 4) + hex_f32(h.position, 3) + "\n";
+	}
+	for (const d3::SubObject &s : a.sub_objects) {
+		std::snprintf(buf, sizeof buf, "S %d %d %08x %08x %08x %d %d %u %d ", s.geo_set, s.index, s.material_hash,
+				s.sub_hash, s.flags, s.has_cloth ? 1 : 0, s.cloth_only ? 1 : 0, s.cloth_vertex_count, s.index_count);
+		out += buf + s.name + hex_f32(s.bias, 3) + hex_f32(s.scale, 3) + "\n";
+		for (const d3::Draw &d : s.draws) out += draw_line("D", d);
+		if (s.has_fat) out += draw_line("F", s.fat);
+		if (!s.influences.empty()) out += "I " + std::to_string(s.influences.size() / 6) + " " + Sha256().of(s.influences) + "\n";
+	}
+	return out;
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -141,7 +225,9 @@ int main(int argc, char **argv) {
 	}
 	std::vector<std::string> names;
 	bool textures = mode.rfind("tex:", 0) == 0;
-	if (textures) {
+	bool apps = mode.rfind("app:", 0) == 0;
+	const char *dump_dir = std::getenv("D3READ_DUMP");
+	if (textures || apps) {
 		names = game.list(mode.substr(4));
 	} else if (mode == "*") {
 		names = game.list("*");
@@ -185,6 +271,20 @@ int main(int argc, char **argv) {
 			}
 			data.swap(rgba);
 			std::fprintf(out, "%ux%u ", w, h);
+		}
+		if (apps) {
+			d3::Appearance app;
+			if (!d3::parse_appearance(data.data(), data.size(), game.build(), app, &error)) {
+				std::fprintf(out, "ERROR %s\t%s\n", name.c_str(), error.c_str());
+				failed++;
+				continue;
+			}
+			std::string text = app_dump(app);
+			if (dump_dir) {
+				std::string base = name.substr(name.find_last_of("/\\") + 1);
+				std::ofstream(std::string(dump_dir) + "/" + base + ".txt", std::ios::binary) << text;
+			}
+			data.assign(text.begin(), text.end());
 		}
 		bytes += data.size();
 		std::fprintf(out, "%s %s\n", Sha256().of(data).c_str(), name.c_str());

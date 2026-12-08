@@ -7,6 +7,7 @@
 //       var bytes := game.read("Actor\\Ghoul_A.acr")
 #pragma once
 
+#include "d3/appearance.h"
 #include "d3/game_folder.h"
 
 #include <godot_cpp/classes/image.hpp>
@@ -39,6 +40,12 @@ public:
 	Ref<Image> texture(const String &name, int level = 0, int face = 0, int z = 0);
 	// The texture's header: format, width, height, faces, depth, levels; {} when it cannot be read.
 	Dictionary texture_info(const String &name);
+	// An .app as glTF binary (skeleton, skin, meshes; no materials yet), for GLTFDocument.append_from_buffer;
+	// empty with get_error() set when it cannot be read.
+	PackedByteArray appearance_glb(const String &name, bool low_poly = true);
+	// An .app's skeleton and hardpoints: {"bones": [{"hash", "parent"}], "hardpoints": [{"hash", "bone",
+	// "rotation": Quaternion, "position": Vector3}], "sub_objects": n}; {} when it cannot be read.
+	Dictionary appearance_info(const String &name);
 
 	// The CoreTOC index (read on first use): the name of a SNO by (group, handle), "" when the index
 	// has none; the handle of a name (case folded), -1 when none.
@@ -51,6 +58,8 @@ protected:
 	static void _bind_methods();
 
 private:
+	bool read_appearance(const String &name, d3::Appearance &app);
+
 	std::unique_ptr<d3::GameFolder> folder_;
 	String error_;
 };

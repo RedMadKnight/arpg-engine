@@ -77,6 +77,75 @@ def core_toc(groups: dict) -> bytes:
     return b"".join(v.to_bytes(4, "little", signed=True) for v in words) + highest.to_bytes(4, "little") + blocks
 
 
+def switch_app() -> bytes:
+    """A small Switch-layout .app (little-endian): two bones (the second a child of the first,
+    one unit up +z), one hardpoint on bone 1, and one sub-object with a rigid draw (one triangle,
+    fixed-point positions: raw x scale + bias) and a skinned draw (one triangle on bones 0 and 1).
+    The layout follows d3sno's appearance.py; the values are made up."""
+    import struct
+
+    out = bytearray(0x240)
+    struct.pack_into("<7I", out, 0, 0xDEADBEEF, 306, 0, 0, 0, 0, 0)
+
+    def put(data: bytes) -> tuple[int, int]:
+        """Append a block (4-aligned); its pair: the offset counts from file position 0x10."""
+        out.extend(bytes(-len(out) % 4))
+        at = len(out)
+        out.extend(data)
+        return at - 0x10, len(data)
+
+    def transform(t=(0.0, 0.0, 0.0)) -> bytes:
+        return struct.pack("<8f", 0, 0, 0, 1, *t, 1)
+
+    bones = bytearray()
+    for i, (parent, rest) in enumerate(((-1, (0, 0, 0)), (0, (0, 0, 1)))):
+        rec = bytearray(256)
+        struct.pack_into("<I", rec, 0, 0x1000 + i)
+        struct.pack_into("<i", rec, 8, parent)
+        rec[0x34:0x54] = transform(rest)
+        rec[0x54:0x74] = transform(tuple(-v for v in rest))
+        rec[0x74:0x94] = transform((0, 0, 1) if parent >= 0 else (0, 0, 0))
+        rec[0x94:0xB4] = transform(rest)
+        rec[0xB4:0xD4] = transform(tuple(-v for v in rest))
+        bones += rec
+    struct.pack_into("<i2I", out, 0x24, 2, *put(bytes(bones)))
+    hardpoint = struct.pack("<IIi4f3f", 0x2000, 0, 1, 0, 0, 0, 1, 0.5, 0, 0)
+    hp_pair = put(hardpoint)
+
+    def vertex(raw_pos, uv, stride, slots=b"", weights=b""):
+        v = struct.pack("<3hH", *raw_pos, 0) + bytes((128, 128, 255, 0)) + bytes((255, 255, 255, 255)) * 2
+        v += struct.pack("<4H", 0x8000 + uv[0], 0x8000 + uv[1], 0x8000, 0x8000)
+        return v + slots + weights if stride == 36 else v
+
+    rigid = b"".join(vertex(p, uv, 28) for p, uv in (((0, 0, 0), (0, 0)), ((100, 0, 0), (512, 0)), ((0, 100, 0), (0, 512))))
+    pool = put(struct.pack("<3H", 0, 1, 2))
+    skinned = b"".join(vertex(p, (0, 0), 36, bytes((0, 1, 0, 0)), bytes(w))
+                       for p, w in (((0, 0, 0), (255, 0, 0, 0)), ((0, 0, 100), (128, 127, 0, 0)), ((100, 0, 100), (0, 255, 0, 0))))
+    palette_pair = put(struct.pack("<2i", 0, 1))
+    skin_vertices = put(skinned)
+    skin_indices = put(struct.pack("<3H", 0, 1, 2))
+    skin = bytearray(104)
+    struct.pack_into("<i2I", skin, 0x00, 2, *palette_pair)
+    struct.pack_into("<i", skin, 0x18, 3)
+    struct.pack_into("<2I", skin, 0x28, *skin_vertices)
+    struct.pack_into("<i", skin, 0x30, 3)
+    struct.pack_into("<2I", skin, 0x40, *skin_indices)
+    skin_pair = put(bytes(skin))
+    rigid_pair = put(rigid)
+    sub = bytearray(240)
+    struct.pack_into("<I", sub, 0x00, 1 << 15 | 1 << 16)
+    struct.pack_into("<i", sub, 0x28, 3)
+    struct.pack_into("<II", sub, 0x64, 0xAAAA, 0xBBBB)
+    struct.pack_into("<i", sub, 0xA0, 3)
+    struct.pack_into("<2I", sub, 0xB0, *rigid_pair)
+    struct.pack_into("<2I", sub, 0xB8, *skin_pair)
+    struct.pack_into("<3f3f", sub, 0xD8, 1.0, 2.0, 0.0, 0.01, 0.01, 0.01)  # bias, scale
+    struct.pack_into("<i2I", out, 0x70, 1, *put(bytes(sub)))
+    struct.pack_into("<i2I", out, 0xC8, 1, *hp_pair)
+    struct.pack_into("<2I", out, 0x220, *pool)
+    return bytes(out)
+
+
 def content(i: int, size: int) -> bytes:
     text = f"synthetic file {i}: " + "".join(chr(97 + (i * 7 + k) % 26) for k in range(40)) + "\n"
     return (text.encode() * (size // len(text) + 1))[:size]
@@ -91,6 +160,7 @@ def main() -> None:
         ("Strings\\TA_Text.stl|deDE", content(5, 130)),
         ("Empty\\TA_Empty.dat", b""),
         ("Toc\\CoreTOC.dat", core_toc(TOC)),
+        ("Appearance\\TA_Rig.app", switch_app()),
     ]
     stream = b""
     locations = []

@@ -11,6 +11,7 @@ extends Node3D
 ##   --look=N          the N-th look of the appearance (d3sno 0.29 exports)
 ##   --slots=2:5,9:3   armour component per body slot (d3sno 0.29 exports); hair:1 for the hair style
 ##   --texture=NAME    read this .tex straight from the game folder (native module) and show it
+##   --app=NAME        read this .app straight from the game folder (native module) and show it
 ##   --screenshot=PNG  save one frame to this file and quit
 ##   --game=DIR --d3sno=DIR --build=switch   the game folder, d3sno's folder and the build (remembered)
 ##   --load-list=1     list the game folder's actors (as the Load actor list button)
@@ -60,6 +61,7 @@ var use_server := true           # false once the server failed: one d3sno run p
 var native: Object = null       # D3Game (the native module) on the game folder, opened on first use
 var native_dir := ""
 var native_textures: PackedStringArray = []
+var native_apps: PackedStringArray = []
 var tex_view: TextureRect        # a texture read straight from the game folder
 var refreshed: Dictionary = {}    # actor names exported again this session because an old d3sno wrote them
 var play_button: Button
@@ -122,10 +124,14 @@ func _ready() -> void:
 		mode_button.select(2)
 		_on_mode_changed(2)
 		_fetch_actor(String(args["fetch"]))
-	elif args.has("texture"):
-		mode_button.select(3)
-		_on_mode_changed(3)
-		_show_native_texture(String(args["texture"]))
+	elif args.has("texture") or args.has("app"):
+		var direct := 3 if args.has("texture") else 4
+		mode_button.select(direct)
+		_on_mode_changed(direct)
+		if args.has("texture"):
+			_show_native_texture(String(args["texture"]))
+		else:
+			_show_native_mesh(String(args["app"]))
 		if args.has("screenshot"):
 			_screenshot.call_deferred(String(args["screenshot"]))
 	elif args.has("screenshot"):
@@ -166,6 +172,9 @@ func _fill_list() -> void:
 	if mode_button.selected == 3:
 		_fill_native_textures()
 		return
+	if mode_button.selected == 4:
+		_fill_native_meshes()
+		return
 	if index == null:
 		return
 	var group := "acr" if mode_button.selected == 0 else "app"
@@ -186,6 +195,9 @@ func _on_item_selected(row: int) -> void:
 		_show_native_texture(pick[1])
 		return
 	tex_view.visible = false
+	if pick[0] == "native_app":
+		_show_native_mesh(pick[1])
+		return
 	if pick[0] == "game":
 		var handle := _exported_handle(pick[1])
 		if handle >= 0 and not attach_target.is_empty():
@@ -279,7 +291,14 @@ func _load_model(app_handle: int, lines: Array) -> void:
 		lines.append("The mesh file could not be read.")
 		info_label.text = "\n".join(lines)
 		return
-	var axes := ModelLoader.up_axis_root(index.up_axis())
+	_place_model(scene, index.up_axis(), lines)
+	_setup_outfit(app_handle, ModelLoader.find_all(model, "MeshInstance3D"))
+	_status("loaded mesh %d" % app_handle)
+
+
+## Put a loaded scene under the axes root, frame it and list its parts.
+func _place_model(scene: Node3D, up: String, lines: Array) -> void:
+	var axes := ModelLoader.up_axis_root(up)
 	holder.add_child(axes)
 	axes.add_child(scene)
 	model = scene
@@ -301,8 +320,6 @@ func _load_model(app_handle: int, lines: Array) -> void:
 	lines.append("Size: %.2f x %.2f x %.2f" % [box.size.x, box.size.y, box.size.z])
 	info_label.text = "\n".join(lines)
 	_fill_parts(meshes)
-	_setup_outfit(app_handle, meshes)
-	_status("loaded mesh %d" % app_handle)
 
 
 # --- parts ---------------------------------------------------------------------------------------
@@ -366,7 +383,7 @@ func _update_game_label() -> void:
 
 
 func _on_mode_changed(i: int) -> void:
-	game_box.visible = i == 2 or i == 3
+	game_box.visible = i >= 2
 	_fill_list()
 
 
@@ -391,6 +408,7 @@ func _native_game() -> Object:
 		native = null
 		return null
 	native_textures = native.call("list", "*.tex")
+	native_apps = native.call("list", "*.app")
 	print("native: opened %d archives (%s) in %d ms" % [native.call("archives").size(), native.call("get_build"),
 			Time.get_ticks_msec() - t0])
 	return native
@@ -405,6 +423,84 @@ func _fill_native_textures() -> void:
 			item_list.add_item(name.get_file().get_basename())
 			shown.append(["tex", name])
 	_status("%d of %d textures, read straight from the game folder" % [shown.size(), native_textures.size()])
+
+
+func _fill_native_meshes() -> void:
+	if _native_game() == null:
+		return
+	var needle := filter_edit.text.strip_edges().to_lower()
+	for name: String in native_apps:
+		if needle.is_empty() or name.to_lower().contains(needle):
+			item_list.add_item(name.get_file().get_basename())
+			shown.append(["native_app", name])
+	_status("%d of %d meshes, read straight from the game folder" % [shown.size(), native_apps.size()])
+
+
+## An .app read and turned into glTF by the native module: skeleton and geometry, no materials yet.
+func _show_native_mesh(name: String) -> void:
+	var g := _native_game()
+	if g == null:
+		return
+	var t0 := Time.get_ticks_msec()
+	var glb: PackedByteArray = g.call("appearance_glb", name, false)
+	if glb.is_empty():
+		_status("%s: %s" % [name, g.call("get_error")])
+		return
+	var doc := GLTFDocument.new()
+	var state := GLTFState.new()
+	if doc.append_from_buffer(glb, "", state) != OK:
+		_status("%s: the glTF import failed" % name)
+		return
+	var scene := doc.generate_scene(state) as Node3D
+	if scene == null:
+		_status("%s: the glTF import gave no scene" % name)
+		return
+	_clear_model()
+	var info: Dictionary = g.call("appearance_info", name)
+	var lines := ["Mesh %s" % name, "read straight from the game folder in %d ms" % (Time.get_ticks_msec() - t0),
+			"Looks: %d (showing the first; armour slots and hair not chosen yet)" % info.get("looks", []).size()]
+	_place_model(scene, "+z", lines)
+	var t1 := Time.get_ticks_msec()
+	var textured := _texture_native_parts(g, info, 0)
+	info_label.text += "\nTextures: %d parts, decoded in %d ms" % [textured, Time.get_ticks_msec() - t1]
+	_status(name)
+
+
+## Look `look` on a mesh read directly: each part gets its diffuse texture, decoded by the native
+## module; a part whose material is not drawn in that look is hidden. Returns the parts textured.
+func _texture_native_parts(g: Object, info: Dictionary, look: int) -> int:
+	var by_node := {}
+	for part: Dictionary in info.get("parts", []):
+		by_node[ModelLoader.joint_key(part["node"])] = part
+	var done := 0
+	var hidden := 0
+	for mi: MeshInstance3D in ModelLoader.find_all(model, "MeshInstance3D"):
+		var part: Dictionary = by_node.get(ModelLoader.joint_key(String(mi.name)), {})
+		var diffuse: PackedStringArray = part.get("diffuse", PackedStringArray())
+		var drawn: PackedInt32Array = part.get("drawn", PackedInt32Array())
+		if look < drawn.size() and drawn[look] == 0:
+			mi.visible = false
+			hidden += 1
+		if look >= diffuse.size() or diffuse[look].is_empty() or mi.mesh == null:
+			continue
+		var texture: Texture2D = texture_cache.get(diffuse[look])
+		if texture == null:
+			var image: Image = g.call("texture", diffuse[look])
+			if image == null:
+				continue
+			image.generate_mipmaps()
+			texture = ImageTexture.create_from_image(image)
+			texture_cache[diffuse[look]] = texture
+		var material := StandardMaterial3D.new()
+		material.albedo_texture = texture
+		material.metallic = 0.0
+		for s in mi.mesh.get_surface_count():
+			mi.set_surface_override_material(s, material)
+		done += 1
+	if hidden and parts_tree.get_root() != null:
+		for row in parts_tree.get_root().get_children():
+			row.set_checked(0, (row.get_metadata(0) as MeshInstance3D).visible)
+	return done
 
 
 func _show_native_texture(name: String) -> void:
@@ -949,6 +1045,7 @@ func _build_ui() -> void:
 	mode_button.add_item("Meshes")
 	mode_button.add_item("Game actors (export on demand)")
 	mode_button.add_item("Game textures (read directly)")
+	mode_button.add_item("Game meshes (read directly)")
 	mode_button.item_selected.connect(_on_mode_changed)
 	left.add_child(mode_button)
 	game_box = VBoxContainer.new()

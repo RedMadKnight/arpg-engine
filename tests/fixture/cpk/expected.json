@@ -1,10 +1,10 @@
 {
  "Actor\\TA Gate (Prison).acr": "58f2fda2bfc22bb9b493e0f3dcc27846039b9946beb246324c39c569e9b07b30",
  "Actor\\TA_Box.acr": "ab99b6f692e04a6b2fb936956d14cdb554a4c57ffbcc14e4794f2cc3c8394c57",
- "Actor\\TA_Rig.acr": "14db53d10bd7da336547259e072d0aefa2a00ddf96cff0247f6ed0be9a5a8b05",
+ "Actor\\TA_Rig.acr": "a99b6d5b9649254db49d371efd209410cb971e8d66afe57723b99140203aeb39",
  "AnimSet\\TA_Rig.ans": "0902fb9ce3c45bd8f5229c551a58b1be3f64971fbef5abb198ad78708f8b3203",
  "Anim\\TA_Rig_Idle.ani": "36d412cfc647caf31f348bae57e6e2c3d79ff76fef0d7be458629de2c5ce6c39",
- "Appearance\\TA_Rig.app": "868510ad96726f3b2596fd36e4fa029f2a6ed2e6bd6afc64b229fc7a9be2fe90",
+ "Appearance\\TA_Rig.app": "3321f9464257684dc44b2d1fcb155c084574de70f7d5759317571ba6176fe736",
  "Empty\\TA_Empty.dat": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
  "Strings\\TA_Text.stl|deDE": "1ed31bad95d2011afa3f738af580655e79472b6a946abab8381bd95e8f01ce7a",
  "Strings\\TA_Text.stl|enUS": "699db20ebe2eed33fd8b0232c51618286681de6f76c86de444b26374dce9ee0d",

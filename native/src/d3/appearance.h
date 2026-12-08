@@ -59,6 +59,10 @@ struct SubObject {
 	uint32_t material_hash = 0;
 	uint32_t sub_hash = 0;
 	uint32_t flags = 0;
+	// Switch and x360 (+0x5C, tNameInfo.dwNameInfo): bit 0 hair, bit 1 slot part, bit 2 component, bits 8-15
+	// hair style, 16-23 body slot, 24-31 armour component (d3sno parts_looks.py); ps3 has a name instead
+	bool has_name_info = false;
+	uint32_t name_info = 0;
 	float bias[3] = { 0, 0, 0 }, scale[3] = { 0, 0, 0 };
 	bool has_cloth = false;
 	bool cloth_only = false;

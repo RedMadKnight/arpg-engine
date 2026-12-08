@@ -61,6 +61,12 @@ func _check_animation(game: RefCounted) -> void:
 	check(game.get_error().is_empty(), "actor_info: " + str(game.get_error()))
 	check(info.get("appearance") == "Appearance\\TA_Rig.app" and info.get("anim_set") == "AnimSet\\TA_Rig.ans",
 			"actor links: " + str(info))
+	var looks: Array = info.get("looks", [])
+	check(looks.size() == 1 and looks[0]["hash"] == 0x61 and looks[0]["weight"] == 5, "actor looks: " + str(looks))
+	var parts: Array = game.appearance_info("Appearance\\TA_Rig.app").get("parts", [])
+	var part: Dictionary = parts[0].get("part", {}) if parts.size() == 1 else {}
+	check(part.get("is_slot") == true and part.get("slot") == 2 and part.get("component") == 5
+			and part.get("hair") == false and part.get("material_hash") == 0xAAAA, "part name info: " + str(part))
 	var anims: Array = info.get("animations", [])
 	check(anims.size() == 1 and anims[0]["name"] == "Anim\\TA_Rig_Idle.ani" and anims[0]["tag"] == 0x10000
 			and anims[0]["map"] == "default", "one animation in the default map: " + str(anims))

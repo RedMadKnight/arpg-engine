@@ -530,6 +530,21 @@ bool parse_actor_links(const uint8_t *data, size_t size, const std::string &buil
 		View view{ data, size, build != "switch" };
 		links.appearance = view.i32(0x10 + 0x14, "appearance_ref");
 		links.anim_set = view.i32(0x10 + 0x68, "anim_set_ref");
+		struct Row {
+			uint32_t hash, padding;
+			int32_t weight;
+		};
+		std::vector<Row> rows;
+		for (uint64_t k = 0; k < 8; k++) {
+			uint64_t at = 0x10 + 0x9C + 12 * k;
+			rows.push_back({ view.u32(at, "look_hash"), view.u32(at + 4, "look_hash_padding"), view.i32(at + 8, "look_weight") });
+		}
+		while (!rows.empty() && !rows.back().hash && !rows.back().padding && !rows.back().weight) {
+			rows.pop_back();
+		}
+		for (const Row &r : rows) {
+			links.looks.emplace_back(r.hash, r.weight);
+		}
 	});
 }
 

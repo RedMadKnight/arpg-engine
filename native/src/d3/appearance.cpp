@@ -367,6 +367,8 @@ uint64_t switch_sub_objects(const View &view, const View &raw, int32_t count, si
 		}
 		s.material_hash = r.u32(0x64);
 		s.sub_hash = r.u32(0x68);
+		s.name_info = r.u32(0x5C);
+		s.has_name_info = true;
 		s.has_cloth = r.pair(0x40).size > 0;
 		s.cloth_vertex_count = r.u32(0x04);
 		s.index_count = r.i32(0x28);

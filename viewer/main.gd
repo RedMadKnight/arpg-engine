@@ -63,6 +63,8 @@ var native_dir := ""
 var native_textures: PackedStringArray = []
 var native_apps: PackedStringArray = []
 var native_mesh := ""         # the .app shown when it was read directly, for its animations
+var native_info := {}         # its appearance_info
+var native_textured := 0      # parts textured in the chosen look
 var anim_tag_names := {}      # anim set tag -> name, from d3sno's tag table when d3sno is set
 var tex_view: TextureRect        # a texture read straight from the game folder
 var refreshed: Dictionary = {}    # actor names exported again this session because an old d3sno wrote them
@@ -90,18 +92,7 @@ func _ready() -> void:
 		_show_actor(int(_setting("last_actor", -1)))  # where the last session left off
 	elif index != null and not index.entries("acr").is_empty():
 		_status("click an actor in the list to show it")
-	if args.has("look") or args.has("slots"):
-		if args.has("look"):
-			outfit.look_choice = clampi(int(args["look"]), 0, maxi(outfit.looks.size() - 1, 0))
-		for pair in String(args.get("slots", "")).split(",", false):
-			var kv := pair.split(":")
-			if kv.size() == 2:
-				if kv[0] == "hair":
-					outfit.hair_choice = int(kv[1])
-				else:
-					outfit.slot_choice[int(kv[0])] = int(kv[1])
-		_apply_outfit()
-		_fill_outfit_ui()
+	_apply_outfit_args()
 	if args.has("parts"):
 		var wanted := String(args["parts"]).split(",")
 		_set_parts(func(i: int) -> bool: return str(i) in wanted)
@@ -128,11 +119,28 @@ func _ready() -> void:
 			_show_native_texture(String(args["texture"]))
 		else:
 			_show_native_mesh(String(args["app"]))
+			_apply_outfit_args()
 			_apply_anim_args()
 		if args.has("screenshot"):
 			_screenshot.call_deferred(String(args["screenshot"]))
 	elif args.has("screenshot"):
 		_screenshot.call_deferred(String(args["screenshot"]))
+
+
+## --look and --slots: the outfit choices.
+func _apply_outfit_args() -> void:
+	if args.has("look") or args.has("slots"):
+		if args.has("look"):
+			outfit.look_choice = clampi(int(args["look"]), 0, maxi(outfit.looks.size() - 1, 0))
+		for pair in String(args.get("slots", "")).split(",", false):
+			var kv := pair.split(":")
+			if kv.size() == 2:
+				if kv[0] == "hair":
+					outfit.hair_choice = int(kv[1])
+				else:
+					outfit.slot_choice[int(kv[0])] = int(kv[1])
+		_apply_outfit()
+		_fill_outfit_ui()
 
 
 ## --anim and --time: play (and stop at a time) the N-th animation of the list.
@@ -281,6 +289,7 @@ func _clear_model() -> void:
 	skeleton = null
 	player = null
 	native_mesh = ""
+	native_info = {}
 	anim_list.clear()
 	anim_items.clear()
 	parts_tree.clear()
@@ -467,13 +476,44 @@ func _show_native_mesh(name: String) -> void:
 	_clear_model()
 	var info: Dictionary = g.call("appearance_info", name)
 	var lines := ["Mesh %s" % name, "read straight from the game folder in %d ms" % (Time.get_ticks_msec() - t0),
-			"Looks: %d (showing the first; armour slots and hair not chosen yet)" % info.get("looks", []).size()]
+			"Looks: %d" % info.get("looks", []).size()]
 	_place_model(scene, "+z", lines)
+	native_mesh = name
+	native_info = info
 	var t1 := Time.get_ticks_msec()
-	var textured := _texture_native_parts(g, info, 0)
-	info_label.text += "\nTextures: %d parts, decoded in %d ms" % [textured, Time.get_ticks_msec() - t1]
+	_setup_native_outfit(info)
+	info_label.text += "\nTextures: %d parts, decoded in %d ms" % [native_textured, Time.get_ticks_msec() - t1]
 	_status(name)
 	_fill_native_anims(g, name)
+
+
+## The outfit of a mesh read directly: the same choices as for an export (look, armour component per
+## body slot, hair style), from the parts' name info and the materials' per-look flags.
+func _setup_native_outfit(info: Dictionary) -> void:
+	var nodes: Array = []
+	var materials := {}
+	for part: Dictionary in info.get("parts", []):
+		nodes.append({"name": part["node"], "extras": {"d3sno_part": part.get("part", {})}})
+		var looks: Array = []
+		for flag in part.get("drawn", PackedInt32Array()):
+			looks.append({"visible": flag != 0, "textures": []})
+		materials[int(part["material"])] = looks
+	var app_json := {"looks": [], "materials": []}
+	var hashes: Array = info.get("looks", [])
+	for i in hashes.size():
+		app_json["looks"].append({"index": i, "hash": hashes[i]})
+	for hash: int in materials:
+		app_json["materials"].append({"hash": hash, "looks": materials[hash]})
+	outfit = Outfit.new()
+	outfit.setup(nodes, app_json)
+	var by_name := {}
+	for mi: MeshInstance3D in ModelLoader.find_all(model, "MeshInstance3D"):
+		by_name[String(mi.name)] = mi
+	part_nodes.clear()
+	for p: Dictionary in outfit.parts:
+		part_nodes.append(by_name.get(p["name"]))
+	_apply_outfit()
+	_fill_outfit_ui()
 
 
 ## The animations of a mesh read directly come from an actor that uses it: the actor of the same
@@ -486,6 +526,7 @@ func _fill_native_anims(g: Object, app: String) -> void:
 		var info: Dictionary = g.call("actor_info", actor)
 		if String(info.get("appearance", "")).to_lower() == app.to_lower():
 			items = _native_anim_items(actor, info)
+			_default_look(info)
 	if items.is_empty():
 		items = [{"name": "Find the actors that use this mesh (reads every actor)", "tag": "", "map": "",
 				"exported": true, "search": true}]
@@ -542,15 +583,10 @@ func _texture_native_parts(g: Object, info: Dictionary, look: int) -> int:
 	for part: Dictionary in info.get("parts", []):
 		by_node[ModelLoader.joint_key(part["node"])] = part
 	var done := 0
-	var hidden := 0
 	for mi: MeshInstance3D in ModelLoader.find_all(model, "MeshInstance3D"):
 		var part: Dictionary = by_node.get(ModelLoader.joint_key(String(mi.name)), {})
 		var diffuse: PackedStringArray = part.get("diffuse", PackedStringArray())
-		var drawn: PackedInt32Array = part.get("drawn", PackedInt32Array())
-		if look < drawn.size() and drawn[look] == 0:
-			mi.visible = false
-			hidden += 1
-		if look >= diffuse.size() or diffuse[look].is_empty() or mi.mesh == null:
+		if not mi.visible or look >= diffuse.size() or diffuse[look].is_empty() or mi.mesh == null:
 			continue
 		var texture: Texture2D = texture_cache.get(diffuse[look])
 		if texture == null:
@@ -566,9 +602,6 @@ func _texture_native_parts(g: Object, info: Dictionary, look: int) -> int:
 		for s in mi.mesh.get_surface_count():
 			mi.set_surface_override_material(s, material)
 		done += 1
-	if hidden and parts_tree.get_root() != null:
-		for row in parts_tree.get_root().get_children():
-			row.set_checked(0, (row.get_metadata(0) as MeshInstance3D).visible)
 	return done
 
 
@@ -915,7 +948,10 @@ func _apply_outfit() -> void:
 		mi.visible = outfit.is_drawn(i)
 		if rows.has(mi):
 			rows[mi].set_checked(0, mi.visible)
-		_set_diffuse(mi, outfit.diffuse(i))
+		if native_mesh.is_empty():
+			_set_diffuse(mi, outfit.diffuse(i))
+	if not native_mesh.is_empty() and _native_game() != null:
+		native_textured = _texture_native_parts(_native_game(), native_info, outfit.look_choice)
 
 
 func _set_diffuse(mi: MeshInstance3D, tex: Array) -> void:

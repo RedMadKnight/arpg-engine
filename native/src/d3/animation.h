@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace d3 {
@@ -71,6 +72,8 @@ bool parse_anim_set(const uint8_t *data, size_t size, const std::string &build, 
 struct ActorLinks {
 	int32_t appearance = -1;
 	int32_t anim_set = -1;
+	// arActorLooks: (look hash, weight) in stored order, the all-zero rows after the last used one left out
+	std::vector<std::pair<uint32_t, int32_t>> looks;
 };
 
 // The two handles an actor links (record fields appearance_ref, anim_set_ref).

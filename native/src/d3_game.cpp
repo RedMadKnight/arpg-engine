@@ -229,6 +229,23 @@ Dictionary D3Game::appearance_info(const String &name) {
 		d["geo_set"] = s.geo_set;
 		d["index"] = s.index;
 		d["material"] = int64_t(s.material_hash);
+		Dictionary part;  // as the export's extras.d3sno_part (d3sno parts_looks.part_json)
+		if (s.has_name_info) {
+			uint32_t v = s.name_info;
+			part["name_info"] = int64_t(v);
+			part["hair"] = bool(v & 1);
+			part["is_slot"] = bool(v >> 1 & 1);
+			part["is_component"] = bool(v >> 2 & 1);
+			part["missed_hydra_combine"] = bool(v >> 3 & 1);
+			part["hair_style"] = int64_t(v >> 8 & 0xFF);
+			part["slot"] = int64_t(v >> 16 & 0xFF);
+			part["component"] = int64_t(v >> 24 & 0xFF);
+		} else {
+			part["name"] = from_latin1(s.name);
+		}
+		part["material_hash"] = int64_t(s.material_hash);
+		part["sub_hash"] = int64_t(s.sub_hash);
+		d["part"] = part;
 		PackedStringArray diffuse;
 		PackedInt32Array drawn;
 		const d3::Material *m = app.material(s.material_hash);
@@ -324,6 +341,14 @@ Dictionary D3Game::actor_info(const String &name) {
 	out["appearance"] = from_latin1(path_of(GROUP_APPEARANCE, "Appearance", "app", links.appearance));
 	std::string set_path = path_of(GROUP_ANIM_SET, "AnimSet", "ans", links.anim_set);
 	out["anim_set"] = from_latin1(set_path);
+	Array looks;
+	for (const auto &look : links.looks) {
+		Dictionary d;
+		d["hash"] = int64_t(look.first);
+		d["weight"] = look.second;
+		looks.push_back(d);
+	}
+	out["looks"] = looks;
 	Array animations;
 	std::vector<int32_t> seen_sets, seen_anims;
 	int32_t handle = links.anim_set;

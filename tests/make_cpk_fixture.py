@@ -139,6 +139,7 @@ def switch_app() -> bytes:
     struct.pack_into("<I", sub, 0x00, 1 << 15 | 1 << 16)
     struct.pack_into("<i", sub, 0x28, 3)
     struct.pack_into("<II", sub, 0x64, 0xAAAA, 0xBBBB)
+    struct.pack_into("<I", sub, 0x5C, 5 << 24 | 2 << 16 | 1 << 1)  # name info: slot 2, component 5
     struct.pack_into("<i", sub, 0xA0, 3)
     struct.pack_into("<2I", sub, 0xB0, *rigid_pair)
     struct.pack_into("<2I", sub, 0xB8, *skin_pair)
@@ -210,12 +211,13 @@ def switch_ans() -> bytes:
 
 
 def switch_acr() -> bytes:
-    """A Switch .acr whose record (from 0x10) links appearance 20 and anim set 30."""
+    """A Switch .acr whose record (from 0x10) links appearance 20 and anim set 30, with one look."""
     import struct
 
     out = _sno(0, 0x10 + 448)
     struct.pack_into("<i", out, 0x10 + 0x14, 20)
     struct.pack_into("<i", out, 0x10 + 0x68, 30)
+    struct.pack_into("<3i", out, 0x10 + 0x9C, 0x61, 0, 5)  # one look: hash of "a", weight 5
     return bytes(out)
 
 

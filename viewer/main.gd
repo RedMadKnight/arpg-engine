@@ -937,6 +937,7 @@ func _build_ui() -> void:
 	right.add_child(anim_title)
 	anim_list = ItemList.new()
 	anim_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	anim_list.custom_minimum_size.y = 220  # stays usable when the panel scrolls
 	anim_list.item_selected.connect(_play_anim)
 	right.add_child(anim_list)
 	var row := HBoxContainer.new()
@@ -1000,7 +1001,17 @@ func _panel(root: Control, left: bool) -> VBoxContainer:
 		panel.grow_horizontal = Control.GROW_DIRECTION_BEGIN
 	root.add_child(panel)
 	var box := VBoxContainer.new()
-	panel.add_child(box)
+	if left:
+		panel.add_child(box)
+		return box
+	# the right panel scrolls when the window is too short for all of it (outfit, attachments,
+	# parts and animations); in a tall window it fills the height and the animation list grows
+	var scroll := ScrollContainer.new()
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	panel.add_child(scroll)
+	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	box.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.add_child(box)
 	return box
 
 

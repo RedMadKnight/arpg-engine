@@ -22,6 +22,11 @@ func _initialize() -> void:
 		printerr("FAIL: the native module is not loaded (build it and run --import once)")
 		quit(1)
 		return
+	if not FileAccess.file_exists(DIR + "/TA_Test.cpk"):
+		# *.cpk stays out of git (a guard against game archives): write it with the generator
+		printerr("FAIL: no test archive; run python -I -B tests/make_cpk_fixture.py first")
+		quit(1)
+		return
 	var expected: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(DIR + "/expected.json"))
 	var game: RefCounted = ClassDB.instantiate("D3Game")
 	check(game.open(ProjectSettings.globalize_path(DIR)), "open: " + str(game.get_error()))

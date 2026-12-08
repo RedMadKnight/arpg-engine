@@ -132,7 +132,8 @@ godot --headless --path . --script res://tests/run_tests.gd
 
 With the native module built, `tests/native_tests.gd` checks it on a small synthetic archive
 (made-up names and contents, written by `python -I -B tests/make_cpk_fixture.py` into
-`tests/fixture/cpk/`):
+`tests/fixture/cpk/`; the archive itself stays out of git, like every `*.cpk`, so run the
+generator once first):
 
 ```
 godot --headless --path . --script res://tests/native_tests.gd

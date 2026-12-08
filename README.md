@@ -13,7 +13,7 @@ The engine never reads console game formats. Its only input is an **export folde
 glTF 2.0 meshes and animations, PNG textures and JSON records, listed in `manifest.json`.
 That folder is game content. It stays on the user's computer and never goes into this
 repository. The tests use only a synthetic export made by `tests/make_fixture.py`
-(programmer art).
+(programmer art) and a synthetic archive made by `tests/make_cpk_fixture.py`.
 
 ## Requirements
 
@@ -130,6 +130,17 @@ godot --headless --path . --script res://tests/run_tests.gd
 
 `python -I -B tests/make_fixture.py` rewrites the synthetic export in `tests/fixture/export/`.
 
+With the native module built, `tests/native_tests.gd` checks it on a small synthetic archive
+(made-up names and contents, written by `python -I -B tests/make_cpk_fixture.py` into
+`tests/fixture/cpk/`):
+
+```
+godot --headless --path . --script res://tests/native_tests.gd
+```
+
+CI (`.github/workflows/ci.yml`) builds the native module and `d3read` on Linux and Windows,
+checks that the fixtures are what the generators write, and runs both test scripts on Linux.
+
 ## Layout
 
 | Path | What it holds |
@@ -137,7 +148,7 @@ godot --headless --path . --script res://tests/run_tests.gd
 | `core/` | Export reading, independent of the viewer: `GameCatalog` (the game folder's actor names and the d3sno commands that list and export them), `ExportIndex` (manifest), `AnimCatalog` (animations of an actor), `ModelLoader` (glTF loading, axes, binding animations to a skeleton), `Outfit` (which parts and textures a look and an equipment choice show), `Attachments` (hardpoints and where an attached appearance goes), `D3snoServer` (one long-running `d3sno serve`) |
 | `viewer/` | The viewer scene, UI and orbit camera |
 | `native/` | The native module: `src/d3/` the readers (plain C++), `src/d3_game.*` the `D3Game` class for GDScript, `tools/d3read.cpp`, `godot-cpp/` (submodule) |
-| `tests/` | Headless tests and the synthetic export; `native_read.gd` hashes files read by the native module |
+| `tests/` | Headless tests, the synthetic export and the synthetic archive; `native_tests.gd` checks the native module, `native_read.gd` hashes files read by it from a game folder |
 
 ## Milestones
 

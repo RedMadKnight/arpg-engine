@@ -50,14 +50,6 @@ uint64_t size_of(std::FILE *f) {
 
 uint64_t ceil_div(uint64_t a, uint64_t b) { return (a + b - 1) / b; }
 
-int bit_length(uint64_t v) {
-	int n = 0;
-	while (v) {
-		n++;
-		v >>= 1;
-	}
-	return n;
-}
 
 // Whole bytes in either byte order.
 struct Bytes {

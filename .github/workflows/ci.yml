@@ -32,8 +32,8 @@ jobs:
       - name: Build the native module and d3read
         run: |
           cmake -S native -B native/build -DCMAKE_BUILD_TYPE=Release
-          cmake --build native/build --parallel
-          cmake --build native/build --target d3read --parallel
+          cmake --build native/build --parallel 2
+          cmake --build native/build --target d3read --parallel 2
           ls -l bin
 
       - name: Get Godot
@@ -76,6 +76,6 @@ jobs:
       - name: Build the native module and d3read
         run: |
           cmake -S native -B native/build
-          cmake --build native/build --config Release --parallel
-          cmake --build native/build --config Release --target d3read --parallel
+          cmake --build native/build --config Release --parallel 2
+          cmake --build native/build --config Release --target d3read --parallel 2
           dir bin

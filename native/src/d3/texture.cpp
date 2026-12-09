@@ -1,3 +1,4 @@
+#include <cstring>
 #include "texture.h"
 
 #include <algorithm>
@@ -574,6 +575,12 @@ bool parse_texture(const uint8_t *data, size_t size, const std::string &build, T
 	int levels = tex.mip_max - tex.mip_min + 1;
 	if (levels < 1 || levels > MAX_MIPS) {
 		return fail(error, "mip range " + std::to_string(tex.mip_min) + " to " + std::to_string(tex.mip_max));
+	}
+	// d3sno texture._ORDER_FIELDS: the V scale at 0x264 on ps3, 0x278 on switch (x360 as switch)
+	size_t scale_at = build == "ps3" ? 0x264 : 0x278;
+	if (size >= scale_at + 4) {
+		uint32_t bits = v.u32(scale_at);
+		std::memcpy(&tex.lightmap_v_scale, &bits, 4);
 	}
 	uint32_t offset = v.u32(PAYLOAD_AT), psize = v.u32(PAYLOAD_AT + 4);
 	uint64_t file_offset = uint64_t(offset) + 0x10;

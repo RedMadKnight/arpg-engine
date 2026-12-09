@@ -168,7 +168,13 @@ and fade where they meet the ground or come near the camera (`viewer/veil.gdshad
 hides them). The stored vertex colour's fourth byte, 0 at a river's banks and a cloud's edges and 1
 elsewhere, fades those surfaces: our reading, not described in d3sno. None of these materials names
 a texture animation (the scrolls that the native module now reads, d3sno's
-`parse_texture_animation`, sit on effects and characters), so every drift here is our own choice. The other markers (lights, particles, sounds, encounters, locations and the
+`parse_texture_animation`, sit on effects and characters), so every drift here is our own choice.
+A part with a lightmap (texture slot 2) is drawn with it, as d3sno exports it: the second texture
+coordinate is `(stored - 0x8000) / 8192`, its V times the lightmap's own V scale
+(`flConsoleLightmapVScale` of its `.tex`), and the lightmap's red channel darkens the texture (our
+reading of how it is applied; `viewer/lightmapped.gdshaderinc`; a check box turns it off). Leaves
+and grass (`scene_foliage*`, alpha-tested shaders in d3sno's shader list) are cut out sharply rather
+than blended, so they hide one another in depth order, and light shines through them from behind. The other markers (lights, particles, sounds, encounters, locations and the
 rest) can be shown as coloured dots, one check box per kind. Each light marker that names a `.lit`
 also gets a Godot light (on by default, one check box): state A, the first node of its colour,
 intensity and radius paths as colour, energy and range; point, point linear and cylindrical lights as

@@ -164,6 +164,7 @@ Dictionary D3Game::texture_info(const String &name) {
 	out["faces"] = tex.faces;
 	out["depth"] = tex.depth;
 	out["levels"] = tex.levels();
+	out["lightmap_v_scale"] = tex.lightmap_v_scale;
 	return out;
 }
 

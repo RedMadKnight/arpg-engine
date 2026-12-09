@@ -843,6 +843,15 @@ func _show_native_world(name: String) -> void:
 		conditional += int(bool(m.get("conditional", false)))
 	_place_gizmos(root, gizmos)
 	_veil_box(root)
+	if not lightmapped.is_empty():
+		var lit := CheckBox.new()
+		lit.text = "Baked light: lightmaps (%d materials)" % lightmapped.size()
+		lit.button_pressed = lightmap_strength > 0.0
+		lit.toggled.connect(func(on: bool) -> void:
+			lightmap_strength = 1.0 if on else 0.0
+			for m in lightmapped:
+				m.set_shader_parameter("lightmap_strength", lightmap_strength))
+		world_box.add_child(lit)
 	var lit := _place_game_lights(g, root, game_lights)
 	lines.append(_place_navigation(g, root, scenes))
 	_settle_wanderers()
@@ -1599,6 +1608,7 @@ func _free_world_pieces() -> void:
 		if piece != null:
 			(piece as Node).free()
 	world_pieces = {}
+	lightmapped.clear()
 
 
 ## A copy of the dressed mesh of an appearance (`key`: the actor, so each actor keeps its look), read
@@ -1648,6 +1658,9 @@ func _texture_native_parts(g: Object, info: Dictionary, look: int, root: Node = 
 		var material: Material = _location_material(g, shader, texture, look_slots) if alpha else null
 		if material == null and alpha and _is_water(diffuse[look], look_slots):
 			material = _water_shader_material(texture, false)
+		if material == null and alpha and look_slots.has(LIGHTMAP_SLOT):
+			material = _lightmapped_material(g, texture, look_slots[LIGHTMAP_SLOT], _has_alpha(diffuse[look], texture),
+					shader.to_lower().begins_with("scene_foliage"))
 		if material == null:
 			var plain := StandardMaterial3D.new()
 			plain.albedo_texture = texture
@@ -1669,6 +1682,13 @@ func _texture_native_parts(g: Object, info: Dictionary, look: int, root: Node = 
 ## a stand-in of our own (`viewer/water.gdshader`).
 const WATER_MASK_SLOT := 55
 const ALPHA_SLOT := 19  # SHADERTEX_ALPHA
+const LIGHTMAP_SLOT := 2  # SHADERTEX_LIGHTMAP
+const LIGHTMAPPED_SHADER := preload("res://viewer/lightmapped.gdshader")
+const LIGHTMAPPED_ALPHA_SHADER := preload("res://viewer/lightmapped_alpha.gdshader")
+const LIGHTMAPPED_FOLIAGE_SHADER := preload("res://viewer/lightmapped_foliage.gdshader")
+var lightmap_scales := {}         # lightmap texture name -> its V scale
+var lightmapped: Array[ShaderMaterial] = []  # the location's materials with a lightmap
+var lightmap_strength := 1.0
 const WATER_SHADER := preload("res://viewer/water.gdshader")
 const VEIL_SHADER := preload("res://viewer/veil.gdshader")
 
@@ -1735,6 +1755,27 @@ func _water_shader_material(normal_map: Texture2D, vertex_alpha: bool) -> Shader
 	water.set_shader_parameter("normal_tex", normal_map)
 	water.set_shader_parameter("vertex_alpha", vertex_alpha)
 	return water
+
+
+## A location's part with its lightmap (`viewer/lightmapped.gdshaderinc`), or null when the
+## lightmap cannot be read.
+func _lightmapped_material(g: Object, texture: Texture2D, lightmap_name: String, see_through: bool,
+		foliage := false) -> Material:
+	var lightmap := _game_texture(g, lightmap_name)
+	if lightmap == null:
+		return null
+	if not lightmap_scales.has(lightmap_name):
+		var scale := float((g.call("texture_info", lightmap_name) as Dictionary).get("lightmap_v_scale", 0.0))
+		lightmap_scales[lightmap_name] = scale if scale != 0.0 else 1.0  # d3sno Draw.uv2: 0 means 1
+	var m := ShaderMaterial.new()
+	m.shader = LIGHTMAPPED_FOLIAGE_SHADER if foliage and see_through else (
+			LIGHTMAPPED_ALPHA_SHADER if see_through else LIGHTMAPPED_SHADER)
+	m.set_shader_parameter("albedo_tex", texture)
+	m.set_shader_parameter("lightmap_tex", lightmap)
+	m.set_shader_parameter("lightmap_v_scale", lightmap_scales[lightmap_name])
+	m.set_shader_parameter("lightmap_strength", lightmap_strength)
+	lightmapped.append(m)
+	return m
 
 
 ## A texture of the game folder, decoded once.

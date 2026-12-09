@@ -14,6 +14,7 @@ struct Texture {
 	uint32_t format = 0;
 	uint32_t width = 0, height = 0, faces = 1, depth = 1;
 	int32_t mip_min = 0, mip_max = 0;
+	float lightmap_v_scale = 0;  // flConsoleLightmapVScale (d3sno texture.py): a lightmap's V scale, 0 for none
 	const uint8_t *payload = nullptr;  // into the file's bytes
 	size_t payload_size = 0;
 	// Switch container

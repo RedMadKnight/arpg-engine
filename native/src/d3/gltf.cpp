@@ -169,6 +169,15 @@ std::string primitive(Buffer &buf, const Draw &d, const std::vector<uint16_t> *s
 			std::to_string(buf.add(d.positions.data(), 4 * d.positions.size(), FLOAT, "VEC3", n, ARRAY, bounds));
 	attrs += ",\"NORMAL\":" + std::to_string(buf.add(normals.data(), 4 * normals.size(), FLOAT, "VEC3", n, ARRAY));
 	attrs += ",\"TEXCOORD_0\":" + std::to_string(buf.add(d.uv1.data(), 4 * d.uv1.size(), FLOAT, "VEC2", n, ARRAY));
+	if (d.uv2_raw.size() == 2 * n) {
+		// the lightmap coordinates (d3sno Draw.uv2): (stored - 0x8000) / 8192, V before the lightmap's
+		// own V scale, which the material applies
+		std::vector<float> uv2(2 * n);
+		for (size_t i = 0; i < 2 * n; i++) {
+			uv2[i] = (float(d.uv2_raw[i]) - 32768.0f) / 8192.0f;
+		}
+		attrs += ",\"TEXCOORD_1\":" + std::to_string(buf.add(uv2.data(), 4 * uv2.size(), FLOAT, "VEC2", n, ARRAY));
+	}
 	if (d.colours_1.size() == 4 * n) {
 		// the first stored vertex colour, its four bytes as stored (Switch byte order) over 255; what each
 		// channel means is not described (d3sno keeps them as _D3_COLOR1)

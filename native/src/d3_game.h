@@ -41,7 +41,8 @@ public:
 	String sha256(const String &name);  // of the bytes read, "" when they cannot be read
 	// A .tex decoded to RGBA8 (one level of one face, or one volume slice); null with get_error() set.
 	Ref<Image> texture(const String &name, int level = 0, int face = 0, int z = 0);
-	// The texture's header: format, width, height, faces, depth, levels; {} when it cannot be read.
+	// The texture's header: format, width, height, faces, depth, levels, lightmap_v_scale; {} when it
+	// cannot be read.
 	Dictionary texture_info(const String &name);
 	// An .app as glTF binary (skeleton, skin, meshes; no materials yet), for GLTFDocument.append_from_buffer;
 	// empty with get_error() set when it cannot be read.

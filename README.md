@@ -172,8 +172,10 @@ switches it), in its default look, playing its Neutral standing and its Run on t
 it (a class whose default map has no Neutral stands with the first weapon map's; a yellow capsule
 when nothing can be read). A left click on the ground (without dragging) walks it there
 along an A* path over the walkable squares (`viewer/walk_map.gd`: the grids of all scenes merged into
-one, diagonal steps only past open corners). The merging, the path finding and the walking speed are
-our own; d3sno describes the grids, not how the game moves on them. A generated world (scenes chosen when it
+one, diagonal steps only past open corners). The merging and the path finding are our own; d3sno
+describes the grids, not how the game moves on them. Characters move at the speed their walk or run
+animation stands for (the permutation's average velocity per tick, 60 ticks a second, as d3sno's
+export moves its travel node; scaled with the actor), so the feet keep pace with the ground. A generated world (scenes chosen when it
 is made) has no fixed layout and is only reported. The camera is isometric: drag or W/A/S/D (arrows) to move, the wheel to zoom,
 Q/E to turn by 90 degrees, F to frame the whole world. It follows the hero (closer in, smoothly);
 moving it by hand (a drag, W/A/S/D) or F frees it, and C or the Follow the hero button follows

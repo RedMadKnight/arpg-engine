@@ -476,6 +476,8 @@ Array D3Game::animation_info(const String &ani_name) {
 		d["fps"] = p.fps();
 		d["keyframes"] = int64_t(p.keyframes);
 		d["has_data"] = p.has_data;
+		// per tick (60 a second): the root motion an in-place animation stands for (d3sno export W19-5)
+		d["average_velocity"] = Vector3(p.average_velocity[0], p.average_velocity[1], p.average_velocity[2]);
 		out.push_back(d);
 	}
 	return out;

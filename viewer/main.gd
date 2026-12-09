@@ -53,7 +53,8 @@ var world_anims := {}           # "appearance|animation" -> AnimationLibrary bou
 var world_players: Array[AnimationPlayer] = []  # the animated actors of the world shown
 var world_bound := {}           # "appearance|animation" -> Animation bound to that mesh (null: none)
 var wanderers: Array = []       # [{piece, player, home, path, rest, area, scale}] (see _step_wanderers)
-const WANDER_SPEED := 7.0       # game units per second, and how far from home (our own choices)
+const WANDER_SPEED := 7.0       # game units per second when the walk names no speed, and how far
+                                # from home (our own choices)
 const WANDER_REACH := 6         # squares
 const ACTOR_MONSTER := 1        # eType values (d3sno actor_kind)
 const BODY_RADIUS := 1.1        # game units: two characters keep twice this apart (our own choice)
@@ -79,7 +80,7 @@ const ACTOR_PLAYER := 7
 const PLAYER_DEFAULT := "Barbarian_Male"  # the hero class that walks, unless --player= names another
 var player_actors: PackedStringArray = []  # the hero classes' actors (eType player), found on first use
 var player_choice := ""          # the chosen one's actor name
-const WALK_SPEED := 18.0        # game units per second (our own choice)
+const WALK_SPEED := 18.0        # game units per second when the run names no speed (our own choice)
 var texture_cache: Dictionary = {}
 var texture_alpha: Dictionary = {}  # texture name -> has transparent pixels
 var game := GameCatalog.new()
@@ -1243,7 +1244,7 @@ func _step_walker(delta: float) -> void:
 		return
 	if walker_player != null and walker_player.current_animation != &"walk":
 		walker_player.play(&"walk", BLEND_TIME)
-	var left := WALK_SPEED * delta
+	var left := _move_speed(walker_player, WALK_SPEED) * delta
 	while left > 0.0 and not walk_path.is_empty():
 		var to := walk_path[0]
 		var d := walker.position.distance_to(to)
@@ -1325,14 +1326,28 @@ func _bound_animation(g: Object, piece: Node3D, app: String, ani: String) -> Ani
 		return null
 	# A file holds its permutations (the game picks among them); the one named as the file is its main
 	# one (zombie_male_skinny_idle_neutral among two taunts), else the first.
-	var anim: Animation = animations.values()[0]
+	var chosen: String = animations.keys()[0]
 	var stem := ani.get_file().get_basename().to_lower()
 	for n: String in animations:
 		if n.to_lower() == stem:
-			anim = animations[n]
+			chosen = n
+	var anim: Animation = animations[chosen]
 	anim.loop_mode = Animation.LOOP_LINEAR
+	# How fast it moves: the permutation's average velocity per tick (60 a second), the root motion
+	# the in-place animation stands for (d3sno export W19-5); 0 when it stands still.
+	for perm: Dictionary in g.call("animation_info", ani):
+		if String(perm["name"]) == chosen:
+			anim.set_meta("speed", (perm.get("average_velocity", Vector3.ZERO) as Vector3).length() * 60.0)
 	world_bound[key] = anim
 	return anim
+
+
+## How fast a character moves: the speed its walk (or run) animation names, else `fallback`.
+static func _move_speed(player: AnimationPlayer, fallback: float) -> float:
+	if player == null or not player.has_animation(&"walk"):
+		return fallback
+	var speed := float(player.get_animation(&"walk").get_meta("speed", 0.0))
+	return speed if speed > 0.0 else fallback
 
 
 ## Each wanderer's walkable area (from its home square); those standing on no walkable ground stay.
@@ -1376,7 +1391,7 @@ func _step_wanderers(delta: float) -> void:
 				w["path"] = path
 				player.play(&"walk", BLEND_TIME)
 			continue
-		var left := WANDER_SPEED * delta
+		var left := _move_speed(player, WANDER_SPEED) * float(w["scale"]) * delta  # a bigger one strides further
 		var blocked := false
 		while left > 0.0 and not path.is_empty():
 			var to := path[0]

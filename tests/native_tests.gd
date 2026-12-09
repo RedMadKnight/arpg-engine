@@ -89,7 +89,8 @@ func _check_animation(game: RefCounted) -> void:
 			"appearance_actors: " + str(game.appearance_actors("Appearance\\TA_Rig.app")))
 	var perms: Array = game.animation_info("Anim\\TA_Rig_Idle.ani")
 	check(perms.size() == 1 and perms[0]["name"] == "TA_Rig_Idle" and is_equal_approx(perms[0]["fps"], 30.0)
-			and perms[0]["keyframes"] == 3 and perms[0]["has_data"], "animation_info: " + str(perms))
+			and perms[0]["keyframes"] == 3 and perms[0]["has_data"]
+			and perms[0].get("average_velocity") == Vector3(0.25, 0, 0), "animation_info: " + str(perms))
 	var glb: PackedByteArray = game.animation_glb("Anim\\TA_Rig_Idle.ani", "Appearance\\TA_Rig.app")
 	var source := ModelLoader.load_glb_buffer(glb)
 	check(source != null, "animation_glb imports: " + str(game.get_error()))

@@ -66,6 +66,13 @@ func _check_animation(game: RefCounted) -> void:
 	var viewer: GDScript = load("res://viewer/main.gd")
 	check(viewer._tagged_animation(info, [0x11080, 0x11000]) == "Anim\\TA_Rig_Idle.ani"
 			and viewer._tagged_animation(info, [0x11070]) == "", "the animation a placed actor plays, by tag")
+	var hero := {"animations": [
+		{"tag": 0x11060, "map": "default", "name": "Run.ani"},
+		{"tag": 0x11000, "map": "weapon9", "name": "DW_Idle.ani"},
+		{"tag": 0x11000, "map": "weapon3", "name": "2HS_Idle.ani"},
+		{"tag": 0x11000, "map": "weapon1", "name": ""}]}
+	check(viewer._hero_animation(hero, 0x11060) == "Run.ani" and viewer._hero_animation(hero, 0x11000) == "2HS_Idle.ani"
+			and viewer._hero_animation(hero, 0x11070) == "", "a hero's animation: default map, else the first weapon map")
 	var looks: Array = info.get("looks", [])
 	check(looks.size() == 1 and looks[0]["hash"] == 0x61 and looks[0]["weight"] == 5, "actor looks: " + str(looks))
 	var parts: Array = game.appearance_info("Appearance\\TA_Rig.app").get("parts", [])

@@ -73,7 +73,12 @@ const TAG_WALK := 0x11070
 const TAG_TOWN_WALK := 0x11080
 const TAG_RUN := 0x11060
 var walker: Node3D              # the stand-in that walks on it (game space, under the world root)
+var walker_player: AnimationPlayer  # its idle and run, when it is a hero class's model
 var walk_path := PackedVector3Array()
+const ACTOR_PLAYER := 7
+const PLAYER_DEFAULT := "Barbarian_Male"  # the hero class that walks, unless --player= names another
+var player_actors: PackedStringArray = []  # the hero classes' actors (eType player), found on first use
+var player_choice := ""          # the chosen one's actor name
 const WALK_SPEED := 18.0        # game units per second (our own choice)
 var texture_cache: Dictionary = {}
 var texture_alpha: Dictionary = {}  # texture name -> has transparent pixels
@@ -385,6 +390,7 @@ func _clear_model() -> void:
 	camera.iso = false
 	walk_map = null
 	walker = null
+	walker_player = null
 	world_anims = {}
 	world_players.clear()
 	world_bound = {}
@@ -535,6 +541,7 @@ func _native_game() -> Object:
 	native_textures = native.call("list", "*.tex")
 	native_apps = native.call("list", "*.app")
 	native_actors = native.call("list", "*.acr")
+	player_actors = []
 	native_worlds = native.call("list", "*.wrl")
 	_free_world_pieces()
 	light_infos = {}
@@ -1027,7 +1034,7 @@ func _place_navigation(g: Object, root: Node3D, scenes: Array) -> String:
 		root.add_child(walls)
 		_overlay_box("Collision (%d triangles)" % (collision.size() / 3), walls)
 	if not walk_map.is_empty():
-		_place_walker(root)
+		_place_walker(g, root)
 	return "Navigation: %d walkable squares in %d areas, %d scenes without navigation data; collision %d triangles (%d ms)%s" % [
 			walk_map.heights.size(), walk_map.sizes.size(), no_nav, collision.size() / 3, Time.get_ticks_msec() - t0,
 			"; click the ground to walk" if walker != null else ""]
@@ -1051,14 +1058,122 @@ func _overlay_box(text: String, node: Node3D) -> void:
 	world_box.add_child(box)
 
 
-## A capsule standing in the biggest walkable area, on its square nearest the area's middle.
-func _place_walker(root: Node3D) -> void:
+## The walker in the biggest walkable area, on its square nearest the area's middle: the chosen hero
+## class's model standing and running (`_place_hero`), or a capsule when it cannot be read.
+func _place_walker(g: Object, root: Node3D) -> void:
 	var sum := Vector2.ZERO
 	for key: Vector2i in walk_map.heights:
 		if walk_map.component[key] == walk_map.largest:
 			sum += Vector2(key)
 	var mid := (sum / walk_map.sizes[walk_map.largest] + Vector2(0.5, 0.5)) * walk_map.square
 	var start := walk_map.centre_of(walk_map.nearest_walkable(Vector3(mid.x, mid.y, 0), 400, walk_map.largest))
+	_fill_player_box(g, root)
+	if not _place_hero(g, root, start, 0.0):
+		_place_capsule(root, start)
+
+
+## The hero classes' actors: those named like one (…_Male, …_Female; not the menu's _FrontEnd copies)
+## whose actor type is player. Read once per game folder.
+func _player_actors(g: Object) -> PackedStringArray:
+	if player_actors.is_empty():
+		for name: String in native_actors:
+			var base := name.get_file().get_basename().to_lower()
+			if (base.ends_with("_male") or base.ends_with("_female")) and \
+					int((g.call("actor_info", name) as Dictionary).get("type", 0)) == ACTOR_PLAYER:
+				player_actors.append(name)
+	return player_actors
+
+
+## A choice of the hero class that walks, under the location's overlays.
+func _fill_player_box(g: Object, root: Node3D) -> void:
+	var names := _player_actors(g)
+	if names.is_empty():
+		return
+	if not names.has(player_choice):
+		var wanted := String(args.get("player", PLAYER_DEFAULT)).to_lower()
+		player_choice = names[0]
+		for n in names:
+			if n.get_file().get_basename().to_lower() == wanted:
+				player_choice = n
+	var row := HBoxContainer.new()
+	var label := Label.new()
+	label.text = "Hero"
+	row.add_child(label)
+	var pick := OptionButton.new()
+	for n in names:
+		pick.add_item(n.get_file().get_basename())
+	pick.selected = names.find(player_choice)
+	pick.item_selected.connect(func(i: int) -> void:
+		player_choice = names[i]
+		var at := walker.position
+		var turn := walker.rotation.z
+		_remove_walker()
+		if not _place_hero(g, root, at, turn):
+			_place_capsule(root, at))
+	row.add_child(pick)
+	world_box.add_child(row)
+
+
+## The anim set's animation for `tag`: from the default map, else from the first weapon map that has
+## one (some classes stand only with a weapon: their default map has no Neutral), or "".
+static func _hero_animation(info: Dictionary, tag: int) -> String:
+	var found := _tagged_animation(info, [tag])
+	if not found.is_empty():
+		return found
+	var best := 1 << 30
+	for a: Dictionary in info.get("animations", []):
+		var map := String(a["map"])
+		if int(a["tag"]) == tag and map.begins_with("weapon") and not String(a["name"]).is_empty() \
+				and map.trim_prefix("weapon").to_int() < best:
+			best = map.trim_prefix("weapon").to_int()
+			found = a["name"]
+	return found
+
+
+## The chosen hero class standing at `at` (turned `turn` about the up axis), playing its Neutral and,
+## on the way, its Run. False when the model or its animations cannot be read.
+func _place_hero(g: Object, root: Node3D, at: Vector3, turn: float) -> bool:
+	if player_choice.is_empty():
+		return false
+	var info: Dictionary = g.call("actor_info", player_choice)
+	var app := String(info.get("appearance", ""))
+	var idle := _hero_animation(info, TAG_NEUTRAL)
+	var run := _hero_animation(info, TAG_RUN)
+	var piece := _world_piece(g, app, info.get("looks", []), player_choice)
+	if piece == null or idle.is_empty():
+		return false
+	piece.name = "Walker"
+	piece.position = at
+	piece.rotation = Vector3(0, 0, turn)
+	root.add_child(piece)
+	var playing := _play_world_animation(g, piece, app, idle, run)
+	if not playing or not world_players.back().has_animation(&"walk"):
+		if playing:
+			world_players.pop_back()
+		piece.queue_free()
+		return false
+	walker = piece
+	walker_player = world_players.back()
+	_move_body(walker)
+	return true
+
+
+## Removes the walker (to place another hero class there).
+func _remove_walker() -> void:
+	var old: Variant = body_square.get(walker)
+	if old != null:
+		bodies[old].erase(walker)
+		body_square.erase(walker)
+	world_players.erase(walker_player)
+	walker.get_parent().remove_child(walker)  # its name is free for the next one at once
+	walker.queue_free()
+	walker = null
+	walker_player = null
+	walk_path = PackedVector3Array()
+
+
+## A capsule standing in for the walker.
+func _place_capsule(root: Node3D, start: Vector3) -> void:
 	var body := MeshInstance3D.new()
 	var capsule := CapsuleMesh.new()
 	capsule.radius = 1.2
@@ -1113,11 +1228,15 @@ func _on_world_click(at: Vector2) -> void:
 func _step_walker(delta: float) -> void:
 	if walker == null or walk_path.is_empty():
 		return
+	if walker_player != null and walker_player.current_animation != &"walk":
+		walker_player.play(&"walk", BLEND_TIME)
 	var left := WALK_SPEED * delta
 	while left > 0.0 and not walk_path.is_empty():
 		var to := walk_path[0]
 		var d := walker.position.distance_to(to)
 		var next := to if d <= left else walker.position + (to - walker.position) / d * left
+		if walker_player != null and Vector2(to.x - walker.position.x, to.y - walker.position.y).length() > 0.001:
+			walker.rotation.z = atan2(to.y - walker.position.y, to.x - walker.position.x)  # the model's +x forward
 		if _bumps(walker, walker.position, next):
 			walk_path = PackedVector3Array()  # someone in the way: stop there
 			_status("stopped: someone is in the way")
@@ -1130,6 +1249,8 @@ func _step_walker(delta: float) -> void:
 			walker.position = next
 			left = 0.0
 		_move_body(walker)
+	if walk_path.is_empty() and walker_player != null:
+		walker_player.play(&"idle", BLEND_TIME)
 
 
 ## The animation an actor's anim set gives the first of `tags` it has (default map; the set's own

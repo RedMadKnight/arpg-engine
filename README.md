@@ -6,9 +6,9 @@ its textures, choose its outfit, attach a helmet, shoulder pads, weapons or a sh
 animation of its animation set. It lays out **whole locations** (milestone 2): a world's scenes,
 actors, lights and other markers under an isometric camera. And it reads each location's
 **navigation and collision** (milestone 3): the walkable ground and the collision meshes as
-overlays, with a stand-in that walks to a clicked point along a path. In a location the actors
-play their animation sets (milestone 4, begun): each stands in its own idle animation, and monsters
-and critters walk around their place on the walkable ground.
+overlays, with a hero that walks to a clicked point along a path. In a location the actors
+play their animation sets (milestone 4, begun): each stands in its own idle animation, monsters
+and critters walk around their place on the walkable ground, and the hero stands and runs.
 
 This repository holds code only. It contains no game content, and it is not affiliated with or
 endorsed by any game publisher.
@@ -150,7 +150,7 @@ Unalert Neutral; the tags as d3sno's `cov_tags.tsv` names them) plays it in a lo
 point; only the actors near what the camera looks at move, the rest hold their pose. Monsters and
 critters (the actor's `eType`) with a Town Walk or Walk animation rest a few seconds, then walk along
 an A* path to a random walkable square of their area near home, turned along the way, cross-fading
-between standing and walking; characters (and the stand-in) stop rather than walk through one another.
+between standing and walking; characters (and the hero) stop rather than walk through one another.
 That behaviour is our own, not the game's AI. Meshes with a skeleton blend with a depth pre-pass, so
 hair behind a head stays behind the face. Designer symbols (`eType` 9, such as the large clear spheres
 that mark path ends) are counted, not drawn. A click on an actor picks it (a ring at its feet) and
@@ -165,8 +165,12 @@ also gets a Godot light (on by default, one check box): state A, the first node 
 intensity and radius paths as colour, energy and range; point, point linear and cylindrical lights as
 omni lights, spot lights as spot lights; directional ones left out. How the game itself uses these
 values is not described, so this is the viewer's own reading. Two more check boxes show the walkable
-squares of the scenes' navigation grids (green) and their collision meshes (red). A yellow stand-in
-stands in the biggest walkable area; a left click on the ground (without dragging) walks it there
+squares of the scenes' navigation grids (green) and their collision meshes (red). A hero stands in
+the biggest walkable area: one of the hero classes (actors of type player, named ..._Male or
+..._Female; Barbarian_Male unless `--player=` names another, and a Hero list beside the check boxes
+switches it), in its default look, playing its Neutral standing and its Run on the way, turned along
+it (a class whose default map has no Neutral stands with the first weapon map's; a yellow capsule
+when nothing can be read). A left click on the ground (without dragging) walks it there
 along an A* path over the walkable squares (`viewer/walk_map.gd`: the grids of all scenes merged into
 one, diagonal steps only past open corners). The merging, the path finding and the walking speed are
 our own; d3sno describes the grids, not how the game moves on them. A generated world (scenes chosen when it
@@ -227,9 +231,10 @@ checks that the fixtures are what the generators write, and runs both test scrip
 2. A whole location (world, scenes, markers, lights) with an isometric camera. (done for static
    worlds; generated worlds are only reported)
 3. A character on the navigation mesh with collision. (done: navigation and collision read and shown,
-   a stand-in walks along A* paths; the collision meshes are drawn, not yet used for movement)
+   a hero walks along A* paths; the collision meshes are drawn, not yet used for movement)
 4. Actors and monsters with animation sets. (begun: placed actors play their idle animation, monsters
-   and critters walk around their place, a picked actor plays any animation of its set)
+   and critters walk around their place, a picked actor plays any animation of its set, the hero
+   stands and runs)
 5. Skills: formulas, Lua, effects and particles.
 6. Combat, AI and loot.
 7. Own content in place of the game's.

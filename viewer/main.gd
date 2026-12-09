@@ -20,6 +20,8 @@ extends Node3D
 ##   --attach=hp_helm:NAME[,hp_shield:NAME]   export these game actors (when needed) and attach them
 ##   --native-actor=NAME   show this actor read straight from the game folder (with --attach: attach
 ##                         actors read the same way)
+##   --native-world=NAME   lay out this world (.wrl) read straight from the game folder: its scenes and
+##                         the actors of its markers, under the isometric camera
 ##   --fetch=NAME      export this actor of the game folder into the open export folder and show it
 
 const SETTINGS := "user://viewer.cfg"
@@ -45,6 +47,7 @@ var outfit := Outfit.new()
 var part_nodes: Array = []   # MeshInstance3D per outfit part (null when the scene has none)
 var outfit_box: VBoxContainer
 var texture_cache: Dictionary = {}
+var texture_alpha: Dictionary = {}  # texture name -> has transparent pixels
 var game := GameCatalog.new()
 var worker: Thread
 var work_started := 0
@@ -67,6 +70,8 @@ var native_dir := ""
 var native_textures: PackedStringArray = []
 var native_apps: PackedStringArray = []
 var native_actors: PackedStringArray = []
+var native_worlds: PackedStringArray = []
+var world_pieces: Dictionary = {}  # appearance or actor name -> a dressed mesh to copy, or null
 var native_mesh := ""         # the .app shown when it was read directly, for its animations
 var native_info := {}         # its appearance_info
 var native_textured := 0      # parts textured in the chosen look
@@ -103,6 +108,15 @@ func _ready() -> void:
 		_set_parts(func(i: int) -> bool: return str(i) in wanted)
 	_apply_anim_args()
 	var direct_model := args.has("app") or args.has("native-actor")
+	if args.has("native-world"):
+		mode_button.select(6)
+		_on_mode_changed(6)
+		var world := String(args["native-world"])
+		_show_native_world(world if world.contains(char(92)) else "Worlds" + char(92) + world + ".wrl")
+		_apply_view_args()
+		if args.has("screenshot"):
+			_screenshot.call_deferred(String(args["screenshot"]))
+		return
 	if args.has("attach"):
 		for pair in String(args["attach"]).split(",", false):
 			var kv := pair.split(":")
@@ -224,6 +238,9 @@ func _fill_list() -> void:
 	if mode_button.selected == 5:
 		_fill_native_actors()
 		return
+	if mode_button.selected == 6:
+		_fill_native_worlds()
+		return
 	if index == null:
 		return
 	var group := "acr" if mode_button.selected == 0 else "app"
@@ -246,6 +263,9 @@ func _on_item_selected(row: int) -> void:
 	tex_view.visible = false
 	if pick[0] == "native_app":
 		_show_native_mesh(pick[1])
+		return
+	if pick[0] == "native_wrl":
+		_show_native_world(pick[1])
 		return
 	if pick[0] == "native_acr":
 		if not attach_target.is_empty():
@@ -329,6 +349,7 @@ func _clear_model() -> void:
 	player = null
 	native_mesh = ""
 	native_info = {}
+	camera.iso = false
 	anim_list.clear()
 	anim_items.clear()
 	parts_tree.clear()
@@ -467,6 +488,8 @@ func _native_game() -> Object:
 	native_textures = native.call("list", "*.tex")
 	native_apps = native.call("list", "*.app")
 	native_actors = native.call("list", "*.acr")
+	native_worlds = native.call("list", "*.wrl")
+	_free_world_pieces()
 	print("native: opened %d archives (%s) in %d ms" % [native.call("archives").size(), native.call("get_build"),
 			Time.get_ticks_msec() - t0])
 	return native
@@ -657,9 +680,124 @@ func _search_native_actors() -> void:
 	_status("no actor with animations uses this mesh (%d actors use it)" % actors.size())
 
 
+# --- worlds (M2) --------------------------------------------------------------------------------
+
+func _fill_native_worlds() -> void:
+	if _native_game() == null:
+		return
+	var needle := filter_edit.text.strip_edges().to_lower()
+	for name: String in native_worlds:
+		if needle.is_empty() or name.to_lower().contains(needle):
+			item_list.add_item(name.get_file().get_basename())
+			shown.append(["native_wrl", name])
+	_status("%d of %d worlds, read straight from the game folder" % [shown.size(), native_worlds.size()])
+
+
+## A world laid out from the game folder: each scene's terrain mesh at its place, and the mesh of the
+## actor of each actor marker, in the actor's default look, under the isometric camera. A generated
+## world (its scenes chosen when it is made) has no fixed layout: only reported.
+func _show_native_world(name: String) -> void:
+	var g := _native_game()
+	if g == null:
+		return
+	var t0 := Time.get_ticks_msec()
+	var w: Dictionary = g.call("world_info", name)
+	if w.is_empty():
+		_status("%s: %s" % [name, g.call("get_error")])
+		return
+	_clear_model()
+	var root := Node3D.new()
+	root.name = "World"
+	var lines := ["World %s" % name]
+	var scenes: Array = w.get("scenes", [])
+	if scenes.is_empty():
+		lines.append("no scene list%s" % (" (a generated world: %d generators)" % int(w.get("generators", 0))
+				if int(w.get("generated", 0)) != 0 or int(w.get("generators", 0)) > 0 else ""))
+	var terrain := 0
+	var box := AABB()
+	var first := true
+	for s: Dictionary in scenes:
+		var piece := _world_piece(g, String(s.get("appearance", "")), [])
+		if piece == null:
+			continue
+		piece.transform = Transform3D(_basis_of(s["rotation"]), s["position"])
+		root.add_child(piece)
+		terrain += 1
+		if s.has("min"):  # the scene's bounds, moved as its mesh is
+			var b := AABB(s["min"], s["max"] - s["min"])
+			b = piece.transform * b
+			box = b if first else box.merge(b)
+			first = false
+	var placed := 0
+	var no_mesh := 0
+	var others := 0
+	var conditional := 0
+	var actor_apps := {}
+	for m: Dictionary in w.get("markers", []):
+		var actor := String(m.get("actor", ""))
+		if actor.is_empty():
+			others += 1
+			continue
+		if not actor_apps.has(actor):
+			var info: Dictionary = g.call("actor_info", actor) if g.call("has", actor) else {}
+			actor_apps[actor] = [String(info.get("appearance", "")), info.get("looks", [])]
+		var app: String = actor_apps[actor][0]
+		var piece := _world_piece(g, app, actor_apps[actor][1], actor) if not app.is_empty() else null
+		if piece == null:
+			no_mesh += 1
+			continue
+		var scale := float(m.get("scale", 1.0))
+		piece.transform = Transform3D(_basis_of(m["rotation"]).scaled(Vector3(scale, scale, scale)), m["position"])
+		root.add_child(piece)
+		placed += 1
+		conditional += int(bool(m.get("conditional", false)))
+	lines.append("Scenes: %d listed, %d meshes placed, %d not found" % [scenes.size(), terrain,
+			int(w.get("missing_scenes", 0))])
+	lines.append("Actors: %d placed (%d in conditional sets), %d without a mesh; %d other markers" % [placed,
+			conditional, no_mesh, others])
+	lines.append("Marker sets not found: %d, unreadable files: %d" % [int(w.get("missing_sets", 0)),
+			int(w.get("unread", 0))])
+	lines.append("read straight from the game folder in %d ms" % (Time.get_ticks_msec() - t0))
+	var axes := ModelLoader.up_axis_root("+z")
+	holder.add_child(axes)
+	axes.add_child(root)
+	model = root
+	camera.set_iso(axes.transform * box if not first else AABB(Vector3(-10, 0, -10), Vector3(20, 2, 20)))
+	lines.append("Isometric camera: drag or W/A/S/D to move, wheel to zoom, Q/E to turn, F to frame")
+	info_label.text = "
+".join(lines)
+	_status(name)
+
+
+## A stored rotation as a basis (normalised; a zero quaternion as none).
+static func _basis_of(q: Quaternion) -> Basis:
+	return Basis.IDENTITY if q.length_squared() < 1e-12 else Basis(q.normalized())
+
+
+## The meshes kept for copying are outside the scene tree: freed by hand.
+func _free_world_pieces() -> void:
+	for piece in world_pieces.values():
+		if piece != null:
+			(piece as Node).free()
+	world_pieces = {}
+
+
+## A copy of the dressed mesh of an appearance (`key`: the actor, so each actor keeps its look), read
+## once per world session; null when there is none or it cannot be read.
+func _world_piece(g: Object, app: String, looks: Array, key := "") -> Node3D:
+	if app.is_empty():
+		return null
+	key = app if key.is_empty() else key
+	if not world_pieces.has(key):
+		world_pieces[key] = _native_dressed(g, app, looks, true)
+	var template: Node3D = world_pieces[key]
+	return null if template == null else template.duplicate() as Node3D
+
+
 ## Look `look` on a mesh read directly: each part gets its diffuse texture, decoded by the native
 ## module; a part whose material is not drawn in that look is hidden. Returns the parts textured.
-func _texture_native_parts(g: Object, info: Dictionary, look: int, root: Node = null) -> int:
+## `alpha`: a texture with transparent pixels is drawn blended (the overlays of a location's ground).
+func _texture_native_parts(g: Object, info: Dictionary, look: int, root: Node = null, alpha := false) -> int:
 	var by_node := {}
 	for part: Dictionary in info.get("parts", []):
 		by_node[ModelLoader.joint_key(part["node"])] = part
@@ -684,10 +822,19 @@ func _texture_native_parts(g: Object, info: Dictionary, look: int, root: Node = 
 		var material := StandardMaterial3D.new()
 		material.albedo_texture = texture
 		material.metallic = 0.0
+		if alpha and _has_alpha(diffuse[look], texture):
+			material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 		for s in mi.mesh.get_surface_count():
 			mi.set_surface_override_material(s, material)
 		done += 1
 	return done
+
+
+## Whether a decoded texture has transparent pixels (kept per name).
+func _has_alpha(name: String, texture: Texture2D) -> bool:
+	if not texture_alpha.has(name):
+		texture_alpha[name] = texture.get_image().detect_alpha() != Image.ALPHA_NONE
+	return texture_alpha[name]
 
 
 func _show_native_texture(name: String) -> void:
@@ -866,6 +1013,7 @@ func _exit_tree() -> void:
 	if worker != null:
 		worker.wait_to_finish()
 	_stop_server()
+	_free_world_pieces()
 
 
 # --- attachments: helmets, shoulder pads, weapons, shields -----------------------------------------
@@ -906,6 +1054,32 @@ func _attach(hardpoint: String, actor_handle: int, actor_name: String) -> void:
 	_place_attached(hardpoint, hp, scene, actor_name)
 
 
+## An .app read directly in the look of highest weight among `looks` (an actor's [{"hash", "weight"}];
+## look 0 when none matches): parts not drawn in it hidden, the rest textured. null when unreadable.
+func _native_dressed(g: Object, app: String, looks: Array, alpha := false) -> Node3D:
+	var scene := ModelLoader.load_glb_buffer(g.call("appearance_glb", app, false))
+	if scene == null:
+		return null
+	var info: Dictionary = g.call("appearance_info", app)
+	var look := Outfit.new()
+	look.setup(_native_outfit_nodes(info), _native_outfit_json(info))
+	var best_weight := -1
+	for l: Dictionary in looks:
+		var i := look.look_index(int(l.get("hash", -1)))
+		if i >= 0 and int(l.get("weight", 0)) > best_weight:
+			look.look_choice = i
+			best_weight = int(l.get("weight", 0))
+	var by_name := {}
+	for mi: MeshInstance3D in ModelLoader.find_all(scene, "MeshInstance3D"):
+		by_name[String(mi.name)] = mi
+	for i in look.parts.size():
+		var mi: MeshInstance3D = by_name.get(look.parts[i]["name"])
+		if mi != null:
+			mi.visible = look.is_drawn(i)
+	_texture_native_parts(g, info, look.look_choice, scene, alpha)
+	return scene
+
+
 ## An actor read directly, attached at `hardpoint`: its appearance in the actor's default look.
 func _attach_native(hardpoint: String, actor: String) -> void:
 	attach_target = ""
@@ -925,27 +1099,10 @@ func _attach_native(hardpoint: String, actor: String) -> void:
 	if app.is_empty():
 		_status("%s has no appearance" % label)
 		return
-	var scene := ModelLoader.load_glb_buffer(g.call("appearance_glb", app, false))
+	var scene := _native_dressed(g, app, actor_info.get("looks", []))
 	if scene == null:
 		_status("the mesh of %s could not be read: %s" % [label, g.call("get_error")])
 		return
-	var info: Dictionary = g.call("appearance_info", app)
-	var look := Outfit.new()
-	look.setup(_native_outfit_nodes(info), _native_outfit_json(info))
-	var best_weight := -1
-	for l: Dictionary in actor_info.get("looks", []):
-		var i := look.look_index(int(l.get("hash", -1)))
-		if i >= 0 and int(l.get("weight", 0)) > best_weight:
-			look.look_choice = i
-			best_weight = int(l.get("weight", 0))
-	var by_name := {}
-	for mi: MeshInstance3D in ModelLoader.find_all(scene, "MeshInstance3D"):
-		by_name[String(mi.name)] = mi
-	for i in look.parts.size():
-		var mi: MeshInstance3D = by_name.get(look.parts[i]["name"])
-		if mi != null:
-			mi.visible = look.is_drawn(i)
-	_texture_native_parts(g, info, look.look_choice, scene)
 	_place_attached(hardpoint, hp, scene, label)
 
 
@@ -1308,6 +1465,7 @@ func _build_ui() -> void:
 	mode_button.add_item("Game textures (read directly)")
 	mode_button.add_item("Game meshes (read directly)")
 	mode_button.add_item("Game actors (read directly)")
+	mode_button.add_item("Game worlds (read directly)")
 	mode_button.item_selected.connect(_on_mode_changed)
 	left.add_child(mode_button)
 	game_box = VBoxContainer.new()

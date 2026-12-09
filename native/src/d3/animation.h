@@ -9,6 +9,8 @@
 // A file d3sno refuses (a FormatError) is refused here too: the parse functions return false.
 #pragma once
 
+#include "tags.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -55,11 +57,7 @@ struct DecodedPermutation {
 // d3sno's decode_permutation. False with *error set (also for a permutation without data).
 bool decode_permutation(const AniPermutation &perm, bool big, DecodedPermutation &out, std::string *error);
 
-struct AnimTag {
-	uint32_t type = 0;  // 2: an .ani handle
-	uint32_t tag = 0;
-	int32_t value = 0;  // 4-byte records; formulas (type 4) are read past and keep 0
-};
+using AnimTag = TagRecord;  // type 2: an .ani handle
 
 struct AnimSetFile {
 	int32_t parent = -1;

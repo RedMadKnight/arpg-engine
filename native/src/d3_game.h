@@ -63,6 +63,13 @@ public:
 	PackedByteArray animation_glb(const String &ani_name, const String &app_name);
 	// An .ani's permutations: [{"name", "fps", "keyframes", "has_data"}]; [] with get_error() set.
 	Array animation_info(const String &ani_name);
+	// A .wrl laid out (d3sno's lay_out_world, every marker set made): {"generated", "generators",
+	// "scenes": [{"scene": "Scene\<name>.scn", "appearance": "Appearance\<name>.app" ("" for none),
+	// "position": Vector3 (the minimum corner), "rotation": Quaternion, "min", "max": the scene's bounds}],
+	// "markers": [{"type", "group", "handle", "actor": "Actor\<name>.acr" (actor markers; "" otherwise),
+	// "position": Vector3, "rotation": Quaternion, "scale", "conditional", "scene" (index, -1 for the
+	// world's own sets)}], "missing_scenes", "missing_sets", "unread"}; {} with get_error() set.
+	Dictionary world_info(const String &name);
 
 	// The CoreTOC index (read on first use): the name of a SNO by (group, handle), "" when the index
 	// has none; the handle of a name (case folded), -1 when none.

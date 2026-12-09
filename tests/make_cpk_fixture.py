@@ -57,9 +57,11 @@ class Bits:
         return self.value.to_bytes(self.count // 8, "big") if self.count else b""
 
 
-# group -> (handle, name); 6 Anim, 8 AnimSet, 9 Appearance for the TA_Rig actor
-TOC = {1: [(10, "TA_Box"), (-7, "TA Gate (Prison)")], 3: [(5, "TA_Long")], 6: [(40, "TA_Rig_Idle")],
-       8: [(30, "TA_Rig")], 9: [(20, "TA_Rig")]}
+# group -> (handle, name); 6 Anim, 8 AnimSet, 9 Appearance for the TA_Rig actor; 33 Scene, 24 MarkerSet
+# for the TA_World layout (its actor marker places TA_Rig, actor 50)
+TOC = {1: [(10, "TA_Box"), (-7, "TA Gate (Prison)"), (50, "TA_Rig")], 3: [(5, "TA_Long")],
+       6: [(40, "TA_Rig_Idle")], 8: [(30, "TA_Rig")], 9: [(20, "TA_Rig")], 33: [(60, "TA_Scene")],
+       24: [(70, "TA_Set")]}
 ANIM_TAG = 0x10000  # the anim set's tag for TA_Rig_Idle (any value serves)
 
 
@@ -221,6 +223,57 @@ def switch_acr() -> bytes:
     return bytes(out)
 
 
+QUARTER_Z = (0.0, 0.0, 0.70710678, 0.70710678)  # 90 degrees about +z (x, y, z, w)
+
+
+def switch_scn() -> bytes:
+    """A Switch .scn (d3sno world.py parse_scene_info): appearance 20 (TA_Rig.app), no collision mesh,
+    bounds (0,0,0)-(4,4,2), one marker set (70)."""
+    import struct
+
+    out = _sno(0, 0x10 + 0x218)
+    struct.pack_into("<6f", out, 0x10 + 0x10, 0, 0, 0, 4, 4, 2)
+    struct.pack_into("<2I", out, 0x10 + 0x120, *_put(out, struct.pack("<I", 70)))
+    struct.pack_into("<f2i", out, 0x10 + 0x208, 1.0, 20, -1)
+    return bytes(out)
+
+
+def switch_mrk() -> bytes:
+    """A Switch .mrk (parse_marker_set), always active (label -1), two markers: actor 50 (TA_Rig) at
+    (1,2,3) turned 90 degrees about +z, scale tag 2.0; a light (type 1) at the origin with no tags."""
+    import struct
+
+    out = _sno(0, 0x10 + 0xC8)
+    markers = bytearray(2 * 88)
+    struct.pack_into("<I4x", markers, 0, 0x1234)
+    struct.pack_into("<I4f3f2i", markers, 8, 0, *QUARTER_Z, 1, 2, 3, 1, 50)
+    struct.pack_into("<I4x", markers, 88, 0x5678)
+    struct.pack_into("<I4f3f2i", markers, 88 + 8, 1, 0, 0, 0, 1, 0, 0, 0, -1, -1)
+    tags = struct.pack("<3If", 1, 1, 0x80000, 2.0)
+    struct.pack_into("<2I", markers, 0x30, *_put(out, tags))
+    struct.pack_into("<2I", out, 0x10 + 0x0C, *_put(out, bytes(markers)))
+    struct.pack_into("<i", out, 0x10 + 0xAC, -1)
+    return bytes(out)
+
+
+def switch_wrl() -> bytes:
+    """A Switch .wrl (parse_world) with a server block holding one scene list: scene 60 at (10,0,0)
+    turned 90 degrees about +z; no generators, no marker sets of its own."""
+    import struct
+
+    out = _sno(0, 0x10 + 0xC0)
+    struct.pack_into("<2i", out, 0x10 + 0x84, -1, -1)  # skybox, music
+    struct.pack_into("<3i", out, 0x10 + 0x98, -1, -1, -1)  # ambient, reverb, weather
+    entry = bytearray(256)
+    struct.pack_into("<iI4f3f", entry, 0, 33, 60, *QUARTER_Z, 10, 0, 0)
+    scene_list = struct.pack("<2Ii", *_put(out, bytes(entry)), 1) + bytes(12)
+    server = bytearray(144)
+    struct.pack_into("<2I", server, 0x10, *_put(out, scene_list))
+    struct.pack_into("<2i", server, 0x74, -1, 0)
+    struct.pack_into("<2I", out, 0x10 + 0x10, *_put(out, bytes(server)))
+    return bytes(out)
+
+
 def content(i: int, size: int) -> bytes:
     text = f"synthetic file {i}: " + "".join(chr(97 + (i * 7 + k) % 26) for k in range(40)) + "\n"
     return (text.encode() * (size // len(text) + 1))[:size]
@@ -239,6 +292,9 @@ def main() -> None:
         ("Anim\\TA_Rig_Idle.ani", switch_ani()),
         ("AnimSet\\TA_Rig.ans", switch_ans()),
         ("Actor\\TA_Rig.acr", switch_acr()),
+        ("Scene\\TA_Scene.scn", switch_scn()),
+        ("MarkerSet\\TA_Set.mrk", switch_mrk()),
+        ("Worlds\\TA_World.wrl", switch_wrl()),
     ]
     stream = b""
     locations = []

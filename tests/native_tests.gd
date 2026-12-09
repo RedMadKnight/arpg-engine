@@ -115,6 +115,34 @@ func _check_animation(game: RefCounted) -> void:
 	check(not game.get_error().is_empty(), "animation_glb of a missing file sets an error")
 
 
+## The TA_World layout (make_cpk_fixture switch_wrl, switch_scn, switch_mrk): one scene at (10,0,0)
+## turned 90 degrees about +z, its set's actor marker at (1,2,3) in it, so placed at (8,1,3) and turned
+## 180 degrees, scale 2; the light marker at the scene's corner.
+func _check_world(game: RefCounted) -> void:
+	var w: Dictionary = game.world_info("Worlds\\TA_World.wrl")
+	check(game.get_error().is_empty(), "world_info: " + str(game.get_error()))
+	var scenes: Array = w.get("scenes", [])
+	check(scenes.size() == 1 and scenes[0]["scene"] == "Scene\\TA_Scene.scn"
+			and scenes[0]["appearance"] == "Appearance\\TA_Rig.app", "world scene and its mesh: " + str(scenes))
+	if scenes.size() == 1:
+		check(scenes[0]["position"].is_equal_approx(Vector3(10, 0, 0))
+				and scenes[0]["max"].is_equal_approx(Vector3(4, 4, 2)), "scene place and bounds")
+	var markers: Array = w.get("markers", [])
+	check(markers.size() == 2, "two markers placed, got %d" % markers.size())
+	if markers.size() == 2:
+		var a: Dictionary = markers[0]
+		check(a["type"] == 0 and a["actor"] == "Actor\\TA_Rig.acr" and a["scene"] == 0 and not a["conditional"],
+				"actor marker: " + str(a))
+		check(a["position"].is_equal_approx(Vector3(8, 1, 3)), "actor marker position, got " + str(a["position"]))
+		check(a["rotation"].is_equal_approx(Quaternion(0, 0, 1, 0)), "actor marker rotation, got " + str(a["rotation"]))
+		check(is_equal_approx(a["scale"], 2.0), "actor marker scale from its tag")
+		check(markers[1]["type"] == 1 and markers[1]["actor"] == "" and is_equal_approx(markers[1]["scale"], 1.0)
+				and markers[1]["position"].is_equal_approx(Vector3(10, 0, 0)), "light marker: " + str(markers[1]))
+	check(w.get("missing_scenes") == 0 and w.get("missing_sets") == 0 and w.get("unread") == 0, "nothing missing")
+	check(game.world_info("Scene\\TA_Scene.scn").is_empty() and not game.get_error().is_empty(),
+			"a scene is not a world")
+
+
 func _initialize() -> void:
 	if not ClassDB.class_exists("D3Game"):
 		printerr("FAIL: the native module is not loaded (build it and run --import once)")
@@ -146,7 +174,7 @@ func _initialize() -> void:
 	check(game.list("Actor\\*").size() == 3, "list Actor\\* gives 3, got " + str(game.list("Actor\\*")))
 	check(game.list("actor/*.ACR").size() == 3, "list folds case and slashes")
 	# the CoreTOC index inside the archive (make_cpk_fixture.TOC)
-	check(game.index_size() == 6, "index has 6 names, got " + str(game.index_size()))
+	check(game.index_size() == 9, "index has 9 names, got " + str(game.index_size()))
 	check(game.index_unread().is_empty(), "index read: " + str(game.index_unread()))
 	check(game.sno_name(1, 10) == "TA_Box", "sno_name(1, 10)")
 	check(game.sno_name(1, -7) == "TA Gate (Prison)", "sno_name of a negative handle")
@@ -156,6 +184,7 @@ func _initialize() -> void:
 	check(game.sno_handle(3, "TA_Box") == -1, "sno_handle in the wrong group")
 	_check_appearance(game)
 	_check_animation(game)
+	_check_world(game)
 	check(not game.has("Actor\\Missing.acr"), "has() of a missing file")
 	game.read("Actor\\Missing.acr")
 	check(not game.get_error().is_empty(), "reading a missing file sets an error")

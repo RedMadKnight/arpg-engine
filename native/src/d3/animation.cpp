@@ -1,4 +1,5 @@
 #include "animation.h"
+#include "tags.h"
 #include "view.h"
 
 #include <cmath>
@@ -337,44 +338,6 @@ AniCurve decode_scale(const std::vector<uint8_t> &blob, uint32_t keyframes, bool
 
 // --- tag maps (power.py read_tag_map, type 7 accepted) ---
 
-uint64_t skip_formula(const View &view, uint64_t pos, uint64_t end) {
-	if (pos + 32 > end) {
-		raise("formula head overruns the map");
-	}
-	uint32_t head[8];
-	for (int i = 0; i < 8; i++) {
-		head[i] = view.u32(pos + 4 * i);
-	}
-	for (int i : { 0, 1, 2, 3, 4, 6 }) {
-		if (head[i] != 0) {
-			raise("formula zero word " + std::to_string(i) + " is not zero");
-		}
-	}
-	uint64_t text_length = head[5], code_length = head[7];
-	if (text_length == 0) {
-		raise("formula text length omits the NUL");
-	}
-	if (code_length % 4) {
-		raise("formula code length is not a multiple of 4");
-	}
-	uint64_t text_at = pos + 32;
-	uint64_t padded = (text_length + 3) & ~uint64_t(3);
-	uint64_t code_at = text_at + padded;
-	if (code_at + code_length > end) {
-		raise("formula overruns the map");
-	}
-	view.need(text_at, padded, "formula text");
-	if (view.data[text_at + text_length - 1] != 0) {
-		raise("formula text lacks its NUL");
-	}
-	for (uint64_t i = text_length; i < padded; i++) {
-		if (view.data[text_at + i] != 0) {
-			raise("formula text padding is not zero");
-		}
-	}
-	return code_at + code_length;
-}
-
 std::vector<AnimTag> read_tag_map(const View &view, uint64_t at, const std::string &name) {
 	std::vector<AnimTag> out;
 	Pair pair = view.pair(at, "tag map pair");
@@ -382,42 +345,7 @@ std::vector<AnimTag> read_tag_map(const View &view, uint64_t at, const std::stri
 		return out;
 	}
 	view.pair_data(pair, "tag map");
-	uint64_t pos = pair.file_offset();
-	uint64_t end = pos + pair.size;
-	if (pair.size < 4) {
-		raise("tag map " + name + " too short for its count");
-	}
-	uint32_t count = view.u32(pos);
-	pos += 4;
-	while (pos < end) {
-		if (pos + 8 > end) {
-			raise("record overruns tag map " + name);
-		}
-		AnimTag t;
-		t.type = view.u32(pos);
-		t.tag = view.u32(pos + 4);
-		pos += 8;
-		if (t.type == 4) {
-			pos = skip_formula(view, pos, end);
-		} else if (t.type <= 7) {
-			if (pos + 4 > end) {
-				raise("record overruns tag map " + name);
-			}
-			t.value = view.i32(pos);
-			pos += 4;
-		} else {
-			raise("tag type " + std::to_string(t.type) + " rejected");
-		}
-		for (const AnimTag &seen : out) {
-			if (seen.tag == t.tag) {
-				raise("a tag repeats in map " + name);
-			}
-		}
-		out.push_back(t);
-	}
-	if (out.size() != count) {
-		raise("tag map " + name + " declares " + std::to_string(count) + " records, holds " + std::to_string(out.size()));
-	}
+	read_tag_records(view, pair.file_offset(), pair.file_offset() + pair.size, name, true, out);
 	return out;
 }
 

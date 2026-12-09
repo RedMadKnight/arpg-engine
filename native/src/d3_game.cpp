@@ -4,6 +4,7 @@
 
 #include "d3/gltf.h"
 #include "d3/texture.h"
+#include "d3/world.h"
 
 #include <godot_cpp/classes/hashing_context.hpp>
 #include <godot_cpp/core/class_db.hpp>
@@ -493,6 +494,114 @@ PackedByteArray D3Game::animation_glb(const String &ani_name, const String &app_
 	return out;
 }
 
+Dictionary D3Game::world_info(const String &name) {
+	Dictionary out;
+	std::vector<uint8_t> data;
+	if (!read_bytes(to_latin1(name), data)) {
+		return out;
+	}
+	const std::string build = folder_->build();
+	d3::WorldFile world;
+	std::string message;
+	if (!d3::parse_world(data.data(), data.size(), build, world, &message)) {
+		error_ = from_latin1(message);
+		return out;
+	}
+	int64_t unread = 0;  // scenes and sets named by the index that do not parse
+	std::map<uint32_t, d3::SceneInfo> scenes;
+	std::map<uint32_t, std::string> scene_paths;
+	for (const d3::SceneEntry &e : world.scene_entries()) {
+		std::string path = path_of(d3::SCENE_GROUP, "Scene", "scn", int32_t(e.handle));
+		if (scenes.count(e.handle) || path.empty() || !folder_->read(path, data, &message)) {
+			continue;
+		}
+		d3::SceneInfo info;
+		if (d3::parse_scene_info(data.data(), data.size(), build, info, &message)) {
+			scenes[e.handle] = info;
+			scene_paths[e.handle] = path;
+		} else {
+			unread++;
+		}
+	}
+	std::vector<uint32_t> wanted(world.marker_sets);
+	for (const auto &s : scenes) {
+		wanted.insert(wanted.end(), s.second.marker_sets.begin(), s.second.marker_sets.end());
+	}
+	std::map<uint32_t, d3::MarkerSet> sets;
+	for (uint32_t h : wanted) {
+		std::string path = path_of(d3::MARKER_SET_GROUP, "MarkerSet", "mrk", int32_t(h));
+		if (sets.count(h) || path.empty() || !folder_->read(path, data, &message)) {
+			continue;
+		}
+		d3::MarkerSet set;
+		if (d3::parse_marker_set(data.data(), data.size(), build, set, &message)) {
+			sets[h] = set;
+		} else {
+			unread++;
+		}
+	}
+	d3::WorldLayout layout = d3::lay_out_world(world, scenes, sets);
+	Array scene_list;
+	std::vector<d3::SceneEntry> entries = world.scene_entries();
+	for (const d3::SceneEntry &e : entries) {
+		Dictionary d;
+		auto info = scenes.find(e.handle);
+		d["scene"] = from_latin1(scene_paths.count(e.handle) ? scene_paths[e.handle] : std::string());
+		d["appearance"] = from_latin1(info == scenes.end() ? std::string() :
+				path_of(GROUP_APPEARANCE, "Appearance", "app", info->second.appearance));
+		d["position"] = Vector3(e.position[0], e.position[1], e.position[2]);
+		d["rotation"] = Quaternion(e.rotation[0], e.rotation[1], e.rotation[2], e.rotation[3]);
+		if (info != scenes.end()) {
+			const d3::Bounds &b = info->second.bounds;
+			d["min"] = Vector3(b.min[0], b.min[1], b.min[2]);
+			d["max"] = Vector3(b.max[0], b.max[1], b.max[2]);
+		}
+		scene_list.push_back(d);
+	}
+	std::map<int32_t, std::string> actor_paths;
+	Array markers;
+	for (const d3::PlacedMarker &p : layout.markers) {
+		Dictionary d;
+		d["type"] = int64_t(p.marker.type);
+		d["group"] = p.marker.group;
+		d["handle"] = p.marker.handle;
+		std::string actor;
+		if (p.marker.type == d3::MARKER_ACTOR && p.marker.group == int32_t(GROUP_ACTOR)) {
+			auto found = actor_paths.find(p.marker.handle);
+			if (found == actor_paths.end()) {
+				found = actor_paths.emplace(p.marker.handle, path_of(GROUP_ACTOR, "Actor", "acr", p.marker.handle)).first;
+			}
+			actor = found->second;
+		}
+		d["actor"] = from_latin1(actor);
+		d["position"] = Vector3(real_t(p.position[0]), real_t(p.position[1]), real_t(p.position[2]));
+		d["rotation"] = Quaternion(real_t(p.rotation[0]), real_t(p.rotation[1]), real_t(p.rotation[2]), real_t(p.rotation[3]));
+		d["scale"] = p.marker.scale();
+		d["conditional"] = p.conditional;
+		int64_t scene_index = -1;
+		if (p.in_scene) {
+			for (size_t i = 0; i < entries.size(); i++) {
+				if (entries[i].handle == p.scene.handle && entries[i].position[0] == p.scene.position[0] &&
+						entries[i].position[1] == p.scene.position[1] && entries[i].position[2] == p.scene.position[2]) {
+					scene_index = int64_t(i);
+					break;
+				}
+			}
+		}
+		d["scene"] = scene_index;
+		markers.push_back(d);
+	}
+	out["generated"] = int64_t(world.is_generated);
+	out["generators"] = int64_t(world.generator_count);
+	out["scenes"] = scene_list;
+	out["markers"] = markers;
+	out["missing_scenes"] = int64_t(layout.missing_scenes.size());
+	out["missing_sets"] = int64_t(layout.missing_marker_sets.size());
+	out["unread"] = unread;
+	error_ = "";
+	return out;
+}
+
 void D3Game::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("open", "dir"), &D3Game::open);
 	ClassDB::bind_method(D_METHOD("is_open"), &D3Game::is_open);
@@ -512,6 +621,7 @@ void D3Game::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("appearance_info", "name"), &D3Game::appearance_info);
 	ClassDB::bind_method(D_METHOD("actor_info", "name"), &D3Game::actor_info);
 	ClassDB::bind_method(D_METHOD("appearance_actors", "name"), &D3Game::appearance_actors);
+	ClassDB::bind_method(D_METHOD("world_info", "name"), &D3Game::world_info);
 	ClassDB::bind_method(D_METHOD("animation_glb", "ani_name", "app_name"), &D3Game::animation_glb);
 	ClassDB::bind_method(D_METHOD("animation_info", "ani_name"), &D3Game::animation_info);
 	ClassDB::bind_method(D_METHOD("sno_name", "group", "handle"), &D3Game::sno_name);

@@ -8,12 +8,17 @@
 //                                                 and x360 with Anim\<stem>\0000.can when present)
 //                                                 (D3READ_DUMP=DIR writes the dumps; formats at app_dump
 //                                                 and ani_dump below)
+//   d3read GAME_DIR scn:PATTERN OUT_FILE          hash of each scene's canonical dump (scn_dump)
+//   d3read GAME_DIR mrk:PATTERN OUT_FILE          hash of each marker set's canonical dump (mrk_dump)
+//   d3read GAME_DIR wrl:PATTERN OUT_FILE          hash of each world's canonical dump with its layout
+//                                                 (wrl_dump; scenes and marker sets found by the index)
 //   d3read GAME_DIR toc OUT_FILE                  the CoreTOC index: "N group handle name" per name,
 //                                                 "H group handle lowered-name" per name lookup
 #include "d3/animation.h"
 #include "d3/appearance.h"
 #include "d3/game_folder.h"
 #include "d3/texture.h"
+#include "d3/world.h"
 
 #include <chrono>
 #include <cstdio>
@@ -21,6 +26,7 @@
 #include <cstring>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -235,6 +241,126 @@ std::string ani_dump(const d3::AniFile &a) {
 	return out;
 }
 
+std::string hex_f64(const double *v, int n) {
+	std::string out;
+	char buf[24];
+	for (int i = 0; i < n; i++) {
+		uint64_t bits;
+		std::memcpy(&bits, &v[i], 8);
+		std::snprintf(buf, sizeof buf, " %016llx", (unsigned long long)bits);
+		out += buf;
+	}
+	return out;
+}
+
+std::string u32_line(const char *tag, const std::vector<uint32_t> &values) {
+	std::string out = std::string(tag) + " " + std::to_string(values.size());
+	for (uint32_t v : values) out += " " + std::to_string(v);
+	return out + "\n";
+}
+
+// The canonical dump of a parsed scene:
+//   S appearance collision look-hash xp-density|- bounds(6) marker-bounds(6) warnings
+//   X|I|M count handles...   exclusions, inclusions, marker sets
+std::string scn_dump(const d3::SceneInfo &s) {
+	char buf[96];
+	std::snprintf(buf, sizeof buf, "S %d %d %08x", s.appearance, s.collision_mesh, s.look_hash);
+	std::string out = buf;
+	out += s.has_xp_density ? hex_f32(&s.xp_density, 1) : std::string(" -");
+	out += hex_f32(s.bounds.min, 3) + hex_f32(s.bounds.max, 3) + hex_f32(s.marker_bounds.min, 3) +
+			hex_f32(s.marker_bounds.max, 3) + " " + std::to_string(s.warnings.size()) + "\n";
+	return out + u32_line("X", s.exclusions) + u32_line("I", s.inclusions) + u32_line("M", s.marker_sets);
+}
+
+// The canonical dump of a parsed marker set:
+//   M markers flags label bounds(6) circles specials...
+//   C x y z                                                   per no-spawn circle
+//   K name-hash type group handle rotation(4) position(3) scale links a:b...   per marker
+//   T type tag value | E                                      its tag records; E when reading stopped
+std::string mrk_dump(const d3::MarkerSet &m) {
+	char buf[96];
+	std::snprintf(buf, sizeof buf, "M %zu %08x %d", m.markers.size(), m.flags, m.label);
+	std::string out = buf + hex_f32(m.bounds.min, 3) + hex_f32(m.bounds.max, 3) + " " + std::to_string(m.circles.size());
+	for (uint16_t v : m.special_indices) out += " " + std::to_string(v);
+	out += "\n";
+	for (const auto &c : m.circles) out += "C" + hex_f32(c.data(), 3) + "\n";
+	for (const d3::Marker &k : m.markers) {
+		std::snprintf(buf, sizeof buf, "K %08x %u %d %d", k.name_hash, k.type, k.group, k.handle);
+		float scale = k.scale();
+		out += buf + hex_f32(k.rotation, 4) + hex_f32(k.position, 3) + hex_f32(&scale, 1) + " " +
+				std::to_string(k.links.size());
+		for (const auto &l : k.links) out += " " + std::to_string(l.first) + ":" + std::to_string(l.second);
+		out += "\n";
+		for (const d3::TagRecord &t : k.tags) {
+			std::snprintf(buf, sizeof buf, "T %u %08x %08x\n", t.type, t.tag, uint32_t(t.value));
+			out += buf;
+		}
+		if (!k.tag_error.empty()) out += "E\n";
+	}
+	return out;
+}
+
+// The canonical dump of a parsed world and its layout:
+//   W generated has-server generators lists skybox music ambient reverb weather script seed warnings
+//   S count handles...                                         the world's own marker sets
+//   E group handle rotation(4) position(3) level-areas(4) cluster    per scene entry
+//   L set scene|-1 type group handle conditional position(3) rotation(4)   per placed marker (float64)
+//   Z sub-scene-slots, then "missing scenes" and "missing sets" lines
+std::string wrl_dump(const d3::WorldFile &w, const d3::WorldLayout &layout) {
+	char buf[160];
+	std::snprintf(buf, sizeof buf, "W %u %d %zu %zu %d %d %d %d %d %d %d %zu\n", w.is_generated, w.has_server ? 1 : 0,
+			w.generator_count, w.scene_lists.size(), w.skybox_word, w.music, w.ambient, w.reverb, w.weather, w.script,
+			w.seed, w.warnings.size());
+	std::string out = buf + u32_line("S", w.marker_sets);
+	for (const d3::SceneEntry &e : w.scene_entries()) {
+		std::snprintf(buf, sizeof buf, "E %d %u", e.group, e.handle);
+		out += buf + hex_f32(e.rotation, 4) + hex_f32(e.position, 3);
+		std::snprintf(buf, sizeof buf, " %d %d %d %d %d\n", e.level_areas[0], e.level_areas[1], e.level_areas[2],
+				e.level_areas[3], e.cluster_id);
+		out += buf;
+	}
+	for (const d3::PlacedMarker &p : layout.markers) {
+		std::snprintf(buf, sizeof buf, "L %u %lld %u %d %d %d", p.marker_set, p.in_scene ? (long long)p.scene.handle : -1LL,
+				p.marker.type, p.marker.group, p.marker.handle, p.conditional ? 1 : 0);
+		out += buf + hex_f64(p.position, 3) + hex_f64(p.rotation, 4) + "\n";
+	}
+	out += "Z " + std::to_string(layout.sub_scene_slots) + "\n" + u32_line("missing scenes", layout.missing_scenes) +
+			u32_line("missing sets", layout.missing_marker_sets);
+	return out;
+}
+
+// Reads the scenes and marker sets of a world through the index, as the engine does.
+d3::WorldLayout load_layout(const d3::GameFolder &game, const d3::WorldFile &w) {
+	std::map<uint32_t, d3::SceneInfo> scenes;
+	std::map<uint32_t, d3::MarkerSet> sets;
+	std::vector<uint8_t> data;
+	std::string name, error;
+	for (const d3::SceneEntry &e : w.scene_entries()) {
+		if (scenes.count(e.handle) || !game.sno_name(d3::SCENE_GROUP, e.handle, name) ||
+				!game.read("Scene\\" + name + ".scn", data, &error)) {
+			continue;
+		}
+		d3::SceneInfo s;
+		if (d3::parse_scene_info(data.data(), data.size(), game.build(), s, &error)) {
+			scenes[e.handle] = s;
+		}
+	}
+	std::vector<uint32_t> wanted;
+	for (const auto &s : scenes) wanted.insert(wanted.end(), s.second.marker_sets.begin(), s.second.marker_sets.end());
+	wanted.insert(wanted.end(), w.marker_sets.begin(), w.marker_sets.end());
+	for (uint32_t h : wanted) {
+		if (sets.count(h) || !game.sno_name(d3::MARKER_SET_GROUP, h, name) ||
+				!game.read("MarkerSet\\" + name + ".mrk", data, &error)) {
+			continue;
+		}
+		d3::MarkerSet m;
+		if (d3::parse_marker_set(data.data(), data.size(), game.build(), m, &error)) {
+			sets[h] = m;
+		}
+	}
+	return d3::lay_out_world(w, scenes, sets);
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -282,8 +408,11 @@ int main(int argc, char **argv) {
 	bool textures = mode.rfind("tex:", 0) == 0;
 	bool apps = mode.rfind("app:", 0) == 0;
 	bool anis = mode.rfind("ani:", 0) == 0;
+	bool scns = mode.rfind("scn:", 0) == 0;
+	bool mrks = mode.rfind("mrk:", 0) == 0;
+	bool wrls = mode.rfind("wrl:", 0) == 0;
 	const char *dump_dir = std::getenv("D3READ_DUMP");
-	if (textures || apps || anis) {
+	if (textures || apps || anis || scns || mrks || wrls) {
 		names = game.list(mode.substr(4));
 	} else if (mode == "*") {
 		names = game.list("*");
@@ -358,6 +487,33 @@ int main(int argc, char **argv) {
 				continue;
 			}
 			std::string text = ani_dump(ani);
+			if (dump_dir) {
+				std::string base = name.substr(name.find_last_of("/\\") + 1);
+				std::ofstream(std::string(dump_dir) + "/" + base + ".txt", std::ios::binary) << text;
+			}
+			data.assign(text.begin(), text.end());
+		}
+		if (scns || mrks || wrls) {
+			std::string text;
+			bool ok;
+			if (scns) {
+				d3::SceneInfo s;
+				ok = d3::parse_scene_info(data.data(), data.size(), game.build(), s, &error);
+				text = ok ? scn_dump(s) : "";
+			} else if (mrks) {
+				d3::MarkerSet m;
+				ok = d3::parse_marker_set(data.data(), data.size(), game.build(), m, &error);
+				text = ok ? mrk_dump(m) : "";
+			} else {
+				d3::WorldFile w;
+				ok = d3::parse_world(data.data(), data.size(), game.build(), w, &error);
+				text = ok ? wrl_dump(w, load_layout(game, w)) : "";
+			}
+			if (!ok) {
+				std::fprintf(out, "ERROR %s\t%s\n", name.c_str(), error.c_str());
+				failed++;
+				continue;
+			}
 			if (dump_dir) {
 				std::string base = name.substr(name.find_last_of("/\\") + 1);
 				std::ofstream(std::string(dump_dir) + "/" + base + ".txt", std::ios::binary) << text;

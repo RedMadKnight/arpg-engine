@@ -120,6 +120,7 @@ native module (`native/`, C++, a Godot GDExtension) holds the readers, ported fr
 | N4 | `.app` appearances: skeleton, hardpoints, both geo sets; ps3 draws, Switch and x360 packed rigid and skinned vertices, fat (cloth) vertices with their compact influences; the looks and materials (diffuse texture per look), each part's body slot, armour component and hair style; turned into glTF the way d3sno's export lays it out (bones, skin, cloth skinning) | a canonical dump of every parsed appearance of the three builds (a quarter for the d3sno side); after Godot's import, the 42 meshes of a Switch export, vertex for vertex |
 | N5 | animations: `.ani` permutations (Switch in the file, ps3 and x360 with their `.can`), curve decoding; `.ans` anim sets with their parents; the appearance and anim set an `.acr` actor links; each animation turned into glTF the way d3sno's export lays out `anims/<handle>.glb` | a canonical dump of the decoded curves of every animation of the three builds (half for the d3sno side); after Godot's import, the 292 animation files of a Switch export, key for key |
 | M2 | level layout: `.wrl` worlds (the scene list, generators reported), `.scn` scenes (terrain mesh, bounds, marker sets), `.mrk` marker sets (markers with their tag maps, read as leniently as d3sno reads them), and the layout of a static world (each marker of each scene's sets moved by its scene's place and rotation, in doubles) | canonical dumps of every scene, marker set and laid-out world of the three builds (all files on both sides) |
+| M2 lights | `.lit` light definitions as d3sno's layout table gives them (`effects.decode`): type, flags, duration, priority and the 13 paths of both states (header and nodes; colours as stored RGBA bytes) | a canonical dump of every light of the three builds (all files on both sides: 1486 Switch, 1178 x360, 690 ps3) |
 
 In the viewer, **Game textures (read directly)** lists every texture of the game folder and shows
 one when you click it; **Game meshes (read directly)** does the same for appearances, textured with
@@ -140,7 +141,11 @@ pose; markers of conditional sets are drawn too, and counted). Ground textures w
 (fog, overlays) are blended. Water (a material with a river mask in texture slot 55, or a water
 normal map in its diffuse slot) gets a tinted, glossy stand-in of our own, since the game's water
 shader is not described. The other markers (lights, particles, sounds, encounters, locations and the
-rest) can be shown as coloured dots, one check box per kind. A generated world (scenes chosen when it
+rest) can be shown as coloured dots, one check box per kind. Each light marker that names a `.lit`
+also gets a Godot light (on by default, one check box): state A, the first node of its colour,
+intensity and radius paths as colour, energy and range; point, point linear and cylindrical lights as
+omni lights, spot lights as spot lights; directional ones left out. How the game itself uses these
+values is not described, so this is the viewer's own reading. A generated world (scenes chosen when it
 is made) has no fixed layout and is only reported. The camera is isometric: drag or W/A/S/D (arrows) to move, the wheel to zoom,
 Q/E to turn by 90 degrees, F to frame the whole world. Option: `--native-world=NAME`.
 
@@ -157,7 +162,7 @@ The library lands in `bin/` (not committed). `cmake --build native/build --confi
 also builds `d3read`, the readers without Godot, which prints a SHA-256 per file (with `tex:PATTERN`
 of the decoded textures, with `app:PATTERN` of a canonical dump of each parsed appearance, with
 `ani:PATTERN` of each animation's decoded curves, with `scn:`, `mrk:` and `wrl:PATTERN` of each
-scene, marker set and laid-out world, with `toc` the index) for comparing with other readers. `tests/native_app_check.gd` compares an appearance read directly with the same appearance from
+scene, marker set and laid-out world, with `lit:PATTERN` of each light, with `toc` the index) for comparing with other readers. `tests/native_app_check.gd` compares an appearance read directly with the same appearance from
 an export (with its outfit data), `tests/native_anim_check.gd` every animation of an export, after Godot's glTF import.
 
 ## Tests

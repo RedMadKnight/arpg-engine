@@ -12,15 +12,18 @@
 //   d3read GAME_DIR mrk:PATTERN OUT_FILE          hash of each marker set's canonical dump (mrk_dump)
 //   d3read GAME_DIR wrl:PATTERN OUT_FILE          hash of each world's canonical dump with its layout
 //                                                 (wrl_dump; scenes and marker sets found by the index)
+//   d3read GAME_DIR lit:PATTERN OUT_FILE          hash of each light's canonical dump (lit_dump)
 //   d3read GAME_DIR toc OUT_FILE                  the CoreTOC index: "N group handle name" per name,
 //                                                 "H group handle lowered-name" per name lookup
 #include "d3/animation.h"
 #include "d3/appearance.h"
 #include "d3/game_folder.h"
+#include "d3/light.h"
 #include "d3/texture.h"
 #include "d3/world.h"
 
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -306,6 +309,45 @@ std::string mrk_dump(const d3::MarkerSet &m) {
 //   E group handle rotation(4) position(3) level-areas(4) cluster    per scene entry
 //   L set scene|-1 type group handle conditional position(3) rotation(4)   per placed marker (float64)
 //   Z sub-scene-slots, then "missing scenes" and "missing sets" lines
+// A float as d3sno's JSON gives it: non-finite values by name, else its float32 bits.
+std::string f32_or_name(float f) {
+	if (std::isnan(f)) {
+		return " nan";
+	}
+	if (std::isinf(f)) {
+		return f > 0 ? " inf" : " -inf";
+	}
+	return hex_f32(&f, 1);
+}
+
+// "L handle flags ignore type texture duration priority distance", then per state and path
+// "P state path count loop_start loop_end distribution function at_zero at_one" and a line
+// "N min max time" per node (colours as 8 hex digits of the stored bytes).
+std::string lit_dump(const d3::LightFile &l) {
+	std::string out = "L " + std::to_string(l.handle) + " " + std::to_string(l.flags) + " " +
+			std::to_string(l.ignore_flags) + " " + std::to_string(l.type) + " " + std::to_string(l.projected_texture) +
+			" " + std::to_string(l.duration) + " " + std::to_string(l.priority) + f32_or_name(l.max_player_distance) + "\n";
+	char buf[64];
+	for (int s = 0; s < 2; s++) {
+		for (int i = 0; i < d3::PATH_COUNT; i++) {
+			const d3::LightPath &p = l.states[s][i];
+			out += "P " + std::to_string(s) + " " + std::to_string(i) + " " + std::to_string(p.count) +
+					f32_or_name(p.loop_start) + f32_or_name(p.loop_end) + " " + std::to_string(p.distribution) + " " +
+					std::to_string(p.scalar_function) + f32_or_name(p.lerp_zero) + f32_or_name(p.lerp_one) + "\n";
+			for (const d3::PathNode &n : p.nodes) {
+				if (p.kind == d3::PathKind::Color) {
+					std::snprintf(buf, sizeof buf, "N %02x%02x%02x%02x %02x%02x%02x%02x", n.min_rgba[0], n.min_rgba[1],
+							n.min_rgba[2], n.min_rgba[3], n.max_rgba[0], n.max_rgba[1], n.max_rgba[2], n.max_rgba[3]);
+					out += buf + f32_or_name(n.time) + "\n";
+				} else {
+					out += "N" + f32_or_name(n.min) + f32_or_name(n.max) + f32_or_name(n.time) + "\n";
+				}
+			}
+		}
+	}
+	return out;
+}
+
 std::string wrl_dump(const d3::WorldFile &w, const d3::WorldLayout &layout) {
 	char buf[160];
 	std::snprintf(buf, sizeof buf, "W %u %d %zu %zu %d %d %d %d %d %d %d %zu\n", w.is_generated, w.has_server ? 1 : 0,
@@ -411,8 +453,9 @@ int main(int argc, char **argv) {
 	bool scns = mode.rfind("scn:", 0) == 0;
 	bool mrks = mode.rfind("mrk:", 0) == 0;
 	bool wrls = mode.rfind("wrl:", 0) == 0;
+	bool lits = mode.rfind("lit:", 0) == 0;
 	const char *dump_dir = std::getenv("D3READ_DUMP");
-	if (textures || apps || anis || scns || mrks || wrls) {
+	if (textures || apps || anis || scns || mrks || wrls || lits) {
 		names = game.list(mode.substr(4));
 	} else if (mode == "*") {
 		names = game.list("*");
@@ -493,10 +536,14 @@ int main(int argc, char **argv) {
 			}
 			data.assign(text.begin(), text.end());
 		}
-		if (scns || mrks || wrls) {
+		if (scns || mrks || wrls || lits) {
 			std::string text;
 			bool ok;
-			if (scns) {
+			if (lits) {
+				d3::LightFile l;
+				ok = d3::parse_light(data.data(), data.size(), game.build(), l, &error);
+				text = ok ? lit_dump(l) : "";
+			} else if (scns) {
 				d3::SceneInfo s;
 				ok = d3::parse_scene_info(data.data(), data.size(), game.build(), s, &error);
 				text = ok ? scn_dump(s) : "";

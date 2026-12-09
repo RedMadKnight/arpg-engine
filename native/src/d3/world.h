@@ -22,6 +22,7 @@ namespace d3 {
 const int SCENE_GROUP = 33;
 const int MARKER_SET_GROUP = 24;
 const uint32_t MARKER_ACTOR = 0;
+const uint32_t MARKER_LIGHT = 1;
 const uint32_t MARKER_SUB_SCENE = 16;
 
 // An AABB as the game stores it (d3sno Q380): its centre, then its half extent on each axis.

@@ -1,4 +1,5 @@
 #include "d3_game.h"
+#include "d3/light.h"
 
 #include <algorithm>
 
@@ -568,7 +569,7 @@ Dictionary D3Game::world_info(const String &name) {
 		}
 		scene_list.push_back(d);
 	}
-	std::map<int32_t, std::string> actor_paths;
+	std::map<int32_t, std::string> actor_paths, light_paths;
 	Array markers;
 	for (const d3::PlacedMarker &p : layout.markers) {
 		Dictionary d;
@@ -584,6 +585,13 @@ Dictionary D3Game::world_info(const String &name) {
 			actor = found->second;
 		}
 		d["actor"] = from_latin1(actor);
+		if (p.marker.type == d3::MARKER_LIGHT && p.marker.group == d3::LIGHT_GROUP) {
+			auto found = light_paths.find(p.marker.handle);
+			if (found == light_paths.end()) {
+				found = light_paths.emplace(p.marker.handle, path_of(d3::LIGHT_GROUP, "Light", "lit", p.marker.handle)).first;
+			}
+			d["light"] = from_latin1(found->second);
+		}
 		d["position"] = Vector3(real_t(p.position[0]), real_t(p.position[1]), real_t(p.position[2]));
 		d["rotation"] = Quaternion(real_t(p.rotation[0]), real_t(p.rotation[1]), real_t(p.rotation[2]), real_t(p.rotation[3]));
 		d["scale"] = p.marker.scale();
@@ -612,6 +620,59 @@ Dictionary D3Game::world_info(const String &name) {
 	return out;
 }
 
+Dictionary D3Game::light_info(const String &name) {
+	Dictionary out;
+	std::vector<uint8_t> data;
+	if (!read_bytes(to_latin1(name), data)) {
+		return out;
+	}
+	d3::LightFile light;
+	std::string message;
+	if (!d3::parse_light(data.data(), data.size(), folder_->build(), light, &message)) {
+		error_ = from_latin1(message);
+		return out;
+	}
+	out["type"] = light.type;
+	out["flags"] = int64_t(light.flags);
+	out["ignore_flags"] = int64_t(light.ignore_flags);
+	out["projected_texture"] = from_latin1(path_of(44, "Textures", "tex", light.projected_texture));
+	out["duration"] = light.duration;
+	out["priority"] = light.priority;
+	out["max_player_distance"] = light.max_player_distance;
+	Array states;
+	for (const auto &state : light.states) {
+		Dictionary paths;
+		for (int i = 0; i < d3::PATH_COUNT; i++) {
+			const d3::LightPath &p = state[size_t(i)];
+			Dictionary d;
+			d["count"] = p.count;
+			d["loop"] = Vector2(p.loop_start, p.loop_end);
+			d["distribution"] = p.distribution;
+			d["function"] = p.scalar_function;
+			d["at_zero"] = p.lerp_zero;
+			d["at_one"] = p.lerp_one;
+			Array nodes;
+			for (const d3::PathNode &n : p.nodes) {
+				Dictionary node;
+				if (p.kind == d3::PathKind::Color) {
+					node["min"] = Color::from_rgba8(n.min_rgba[0], n.min_rgba[1], n.min_rgba[2], n.min_rgba[3]);
+					node["max"] = Color::from_rgba8(n.max_rgba[0], n.max_rgba[1], n.max_rgba[2], n.max_rgba[3]);
+				} else {
+					node["min"] = n.min;
+					node["max"] = n.max;
+				}
+				node["time"] = n.time;
+				nodes.push_back(node);
+			}
+			d["nodes"] = nodes;
+			paths[d3::LIGHT_PATH_NAMES[i]] = d;
+		}
+		states.push_back(paths);
+	}
+	out["states"] = states;
+	return out;
+}
+
 void D3Game::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("open", "dir"), &D3Game::open);
 	ClassDB::bind_method(D_METHOD("is_open"), &D3Game::is_open);
@@ -632,6 +693,7 @@ void D3Game::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("actor_info", "name"), &D3Game::actor_info);
 	ClassDB::bind_method(D_METHOD("appearance_actors", "name"), &D3Game::appearance_actors);
 	ClassDB::bind_method(D_METHOD("world_info", "name"), &D3Game::world_info);
+	ClassDB::bind_method(D_METHOD("light_info", "name"), &D3Game::light_info);
 	ClassDB::bind_method(D_METHOD("animation_glb", "ani_name", "app_name"), &D3Game::animation_glb);
 	ClassDB::bind_method(D_METHOD("animation_info", "ani_name"), &D3Game::animation_info);
 	ClassDB::bind_method(D_METHOD("sno_name", "group", "handle"), &D3Game::sno_name);

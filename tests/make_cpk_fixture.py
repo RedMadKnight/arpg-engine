@@ -61,7 +61,7 @@ class Bits:
 # for the TA_World layout (its actor marker places TA_Rig, actor 50)
 TOC = {1: [(10, "TA_Box"), (-7, "TA Gate (Prison)"), (50, "TA_Rig")], 3: [(5, "TA_Long")],
        6: [(40, "TA_Rig_Idle")], 8: [(30, "TA_Rig")], 9: [(20, "TA_Rig")], 33: [(60, "TA_Scene")],
-       24: [(70, "TA_Set")]}
+       24: [(70, "TA_Set")], 23: [(80, "TA_Light")]}
 ANIM_TAG = 0x10000  # the anim set's tag for TA_Rig_Idle (any value serves)
 
 
@@ -240,7 +240,8 @@ def switch_scn() -> bytes:
 
 def switch_mrk() -> bytes:
     """A Switch .mrk (parse_marker_set), always active (label -1), two markers: actor 50 (TA_Rig) at
-    (1,2,3) turned 90 degrees about +z, scale tag 2.0; a light (type 1) at the origin with no tags."""
+    (1,2,3) turned 90 degrees about +z, scale tag 2.0; a light (type 1, light 80: TA_Light.lit) at the
+    origin with no tags."""
     import struct
 
     out = _sno(0, 0x10 + 0xC8)
@@ -248,7 +249,7 @@ def switch_mrk() -> bytes:
     struct.pack_into("<I4x", markers, 0, 0x1234)
     struct.pack_into("<I4f3f2i", markers, 8, 0, *QUARTER_Z, 1, 2, 3, 1, 50)
     struct.pack_into("<I4x", markers, 88, 0x5678)
-    struct.pack_into("<I4f3f2i", markers, 88 + 8, 1, 0, 0, 0, 1, 0, 0, 0, -1, -1)
+    struct.pack_into("<I4f3f2i", markers, 88 + 8, 1, 0, 0, 0, 1, 0, 0, 0, 23, 80)
     tags = struct.pack("<3If", 1, 1, 0x80000, 2.0)
     struct.pack_into("<2I", markers, 0x30, *_put(out, tags))
     struct.pack_into("<2I", out, 0x10 + 0x0C, *_put(out, bytes(markers)))
@@ -274,6 +275,32 @@ def switch_wrl() -> bytes:
     return bytes(out)
 
 
+def switch_lit() -> bytes:
+    """A Switch .lit (d3sno's LightDefinition rows): point linear (type 4), infinite duration (flag 1),
+    180 ticks, priority 3; state A: radius one node (12, 14) at time 0, colour one node RGBA
+    (255, 128, 0, 255) to (255, 255, 255, 255), intensity one node 0.75, with loop (0, 1); every other
+    path of both states empty. The values are made up."""
+    import struct
+
+    out = _sno(0, 0x10 + 1312)
+    r = 0x10
+    struct.pack_into("<i", out, r, 80)
+    struct.pack_into("<3I", out, r + 12, 1, 0, 4)
+    struct.pack_into("<i", out, r + 40, -1)
+    struct.pack_into("<2if", out, r + 48, 180, 3, 0.0)
+    paths = {1: struct.pack("<3f", 12, 14, 0), 9: bytes((255, 128, 0, 255, 255, 255, 255, 255)) + struct.pack("<f", 0),
+             10: struct.pack("<3f", 0.75, 0.75, 0)}
+    for state, base in ((0, 64), (1, 688)):
+        for i in range(13):
+            at = r + base + 48 * i
+            nodes = paths.get(i) if state == 0 else None
+            struct.pack_into("<i2f", out, at, 1 if nodes else 0, 0.0, 1.0)
+            struct.pack_into("<2i2f", out, at + 12, 0, 0, 0.0, 1.0)
+            if nodes:
+                struct.pack_into("<2I", out, at + 40, *_put(out, nodes))
+    return bytes(out)
+
+
 def content(i: int, size: int) -> bytes:
     text = f"synthetic file {i}: " + "".join(chr(97 + (i * 7 + k) % 26) for k in range(40)) + "\n"
     return (text.encode() * (size // len(text) + 1))[:size]
@@ -295,6 +322,7 @@ def main() -> None:
         ("Scene\\TA_Scene.scn", switch_scn()),
         ("MarkerSet\\TA_Set.mrk", switch_mrk()),
         ("Worlds\\TA_World.wrl", switch_wrl()),
+        ("Light\\TA_Light.lit", switch_lit()),
     ]
     stream = b""
     locations = []

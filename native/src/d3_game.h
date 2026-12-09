@@ -68,9 +68,17 @@ public:
 	// "scenes": [{"scene": "Scene\<name>.scn", "appearance": "Appearance\<name>.app" ("" for none),
 	// "position": Vector3 (the minimum corner), "rotation": Quaternion, "centre", "half_extent": the scene's bounds (local)}],
 	// "markers": [{"type", "group", "handle", "actor": "Actor\<name>.acr" (actor markers; "" otherwise),
+	// "light": "Light\<name>.lit" (light markers only),
 	// "position": Vector3, "rotation": Quaternion, "scale", "conditional", "scene" (index, -1 for the
 	// world's own sets)}], "missing_scenes", "missing_sets", "unread"}; {} with get_error() set.
 	Dictionary world_info(const String &name);
+	// A .lit (d3sno's LightDefinition rows): {"type" (0 directional, 1 point, 2 spot, 3 cylindrical,
+	// 4 point linear), "flags", "ignore_flags", "projected_texture" ("" for none), "duration" (ticks),
+	// "priority", "max_player_distance", "states": [state A, state B], each {path name: {"count",
+	// "loop": Vector2, "distribution", "function", "at_zero", "at_one", "nodes": [{"min", "max",
+	// "time"}]}} with min and max as Color in the colour paths (the stored bytes as RGBA), else float;
+	// path names as d3::LIGHT_PATH_NAMES}; {} with get_error() set.
+	Dictionary light_info(const String &name);
 
 	// The CoreTOC index (read on first use): the name of a SNO by (group, handle), "" when the index
 	// has none; the handle of a name (case folded), -1 when none.

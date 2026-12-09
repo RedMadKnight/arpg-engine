@@ -47,6 +47,7 @@ var outfit := Outfit.new()
 var part_nodes: Array = []   # MeshInstance3D per outfit part (null when the scene has none)
 var outfit_box: VBoxContainer
 var world_box: VBoxContainer    # the marker check boxes of a world
+var light_infos: Dictionary = {}  # .lit name -> D3Game.light_info
 var texture_cache: Dictionary = {}
 var texture_alpha: Dictionary = {}  # texture name -> has transparent pixels
 var game := GameCatalog.new()
@@ -494,6 +495,7 @@ func _native_game() -> Object:
 	native_actors = native.call("list", "*.acr")
 	native_worlds = native.call("list", "*.wrl")
 	_free_world_pieces()
+	light_infos = {}
 	print("native: opened %d archives (%s) in %d ms" % [native.call("archives").size(), native.call("get_build"),
 			Time.get_ticks_msec() - t0])
 	return native
@@ -737,6 +739,7 @@ func _show_native_world(name: String) -> void:
 	var others := 0
 	var conditional := 0
 	var gizmos := {}  # marker kind -> positions of the markers that are not actors
+	var game_lights: Array = []  # the light markers that name a .lit
 	var actor_apps := {}
 	for m: Dictionary in w.get("markers", []):
 		var actor := String(m.get("actor", ""))
@@ -746,6 +749,8 @@ func _show_native_world(name: String) -> void:
 			if not gizmos.has(kind):
 				gizmos[kind] = []
 			gizmos[kind].append(m["position"])
+			if not String(m.get("light", "")).is_empty():
+				game_lights.append(m)
 			continue
 		if not actor_apps.has(actor):
 			var info: Dictionary = g.call("actor_info", actor) if g.call("has", actor) else {}
@@ -761,6 +766,10 @@ func _show_native_world(name: String) -> void:
 		placed += 1
 		conditional += int(bool(m.get("conditional", false)))
 	_place_gizmos(root, gizmos)
+	var lit := _place_game_lights(g, root, game_lights)
+	if not game_lights.is_empty():
+		lines.append("Lights: %d of %d light markers lit (%d directional or unreadable left out)" % [lit,
+				game_lights.size(), game_lights.size() - lit])
 	lines.append("Scenes: %d listed, %d meshes placed, %d not found" % [scenes.size(), terrain,
 			int(w.get("missing_scenes", 0))])
 	lines.append("Actors: %d placed (%d in conditional sets), %d without a mesh; %d other markers" % [placed,
@@ -846,6 +855,60 @@ func _place_gizmos(root: Node3D, gizmos: Dictionary) -> void:
 		box.add_theme_color_override("font_color", MARKER_KINDS[kind][1])
 		box.toggled.connect(func(on: bool) -> void: dots.visible = on)
 		world_box.add_child(box)
+
+
+## A Godot light at each light marker, from its .lit (D3Game.light_info), and a check box for them.
+## This is the viewer's own reading of the values, which d3sno does not describe at run time: state A,
+## the first node of each path (its minimum); colour and intensity as the light's colour and energy,
+## radius as its range; point, point linear and cylindrical lights as omni lights, spot lights as spot
+## lights turned as their marker (falloff as the cone's half angle, in radians). Directional lights are
+## left out (the viewer keeps its own sun). Returns the lights placed.
+func _place_game_lights(g: Object, root: Node3D, markers: Array) -> int:
+	var made: Array[Light3D] = []
+	for m: Dictionary in markers:
+		var name := String(m["light"])
+		if not light_infos.has(name):
+			light_infos[name] = g.call("light_info", name) if g.call("has", name) else {}
+		var info: Dictionary = light_infos[name]
+		var states: Array = info.get("states", [])
+		var type := int(info.get("type", -1))
+		if states.is_empty() or type == 0 or type < 0:
+			continue
+		var state: Dictionary = states[0]
+		var light: Light3D
+		if type == 2:
+			var spot := SpotLight3D.new()
+			spot.spot_range = float(_first_node(state, "radius", 10.0))
+			var falloff := float(_first_node(state, "falloff", 0.0))
+			spot.spot_angle = rad_to_deg(falloff) if falloff > 0.0 else 45.0
+			light = spot
+		else:
+			var omni := OmniLight3D.new()
+			omni.omni_range = float(_first_node(state, "radius", 10.0))
+			light = omni
+		var colour: Variant = _first_node(state, "color", Color.WHITE)
+		light.light_color = colour if colour is Color else Color.WHITE
+		light.light_energy = maxf(float(_first_node(state, "intensity", 1.0)), 0.0)
+		light.shadow_enabled = false
+		light.name = "Light_" + name.get_file().get_basename()
+		light.transform = Transform3D(_basis_of(m["rotation"]), m["position"])
+		root.add_child(light)
+		made.append(light)
+	if not made.is_empty():
+		var box := CheckBox.new()
+		box.text = "Game lights (%d)" % made.size()
+		box.button_pressed = true
+		box.toggled.connect(func(on: bool) -> void:
+			for l in made:
+				l.visible = on)
+		world_box.add_child(box)
+	return made.size()
+
+
+## The minimum of a light path's first node, or `fallback` when the path has none.
+static func _first_node(state: Dictionary, path: String, fallback: Variant) -> Variant:
+	var nodes: Array = state.get(path, {}).get("nodes", [])
+	return nodes[0]["min"] if not nodes.is_empty() else fallback
 
 
 ## A stored rotation as a basis (normalised; a zero quaternion as none).

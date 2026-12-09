@@ -6,11 +6,12 @@
  "Anim\\TA_Rig_Idle.ani": "36d412cfc647caf31f348bae57e6e2c3d79ff76fef0d7be458629de2c5ce6c39",
  "Appearance\\TA_Rig.app": "3321f9464257684dc44b2d1fcb155c084574de70f7d5759317571ba6176fe736",
  "Empty\\TA_Empty.dat": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
- "MarkerSet\\TA_Set.mrk": "2ac304986fd4e5a352301f921a601099da6b2b083c3b70d3440072b8de0afe3b",
+ "Light\\TA_Light.lit": "6d371060771cd7e51c5139bd533ceac5dd7416aca3b6958f7ce355e728e5c6ce",
+ "MarkerSet\\TA_Set.mrk": "59f3712887d92be0541cf82999e5bed908b23bd2e94db85cad9e40193fdd53f7",
  "Scene\\TA_Scene.scn": "83f5bd8b5aa866e45f63fce2efa70db9489323afd6865ed70f8104ae72fff27b",
  "Strings\\TA_Text.stl|deDE": "1ed31bad95d2011afa3f738af580655e79472b6a946abab8381bd95e8f01ce7a",
  "Strings\\TA_Text.stl|enUS": "699db20ebe2eed33fd8b0232c51618286681de6f76c86de444b26374dce9ee0d",
  "Textures\\TA_Long.tex": "a05fcf0b5cf119773c87e7f7b3d9b8355c124c8fdd7f824ad3b531f2c5a38d06",
- "Toc\\CoreTOC.dat": "92adc6f59ae6c7b382a1f1765ba4dfd6abeff6f339c3e5f9cd3c215370a88053",
+ "Toc\\CoreTOC.dat": "aba5727aac214b26d6a19eaff68d927ca41d2252279e62283b5da2dcc43c9753",
  "Worlds\\TA_World.wrl": "fa354c194360e6d7b2ae539fca16ee37b20a21a6150e453670a59ba0928ce88a"
 }

@@ -140,10 +140,41 @@ func _check_world(game: RefCounted) -> void:
 		check(a["rotation"].is_equal_approx(Quaternion(0, 0, 1, 0)), "actor marker rotation, got " + str(a["rotation"]))
 		check(is_equal_approx(a["scale"], 2.0), "actor marker scale from its tag")
 		check(markers[1]["type"] == 1 and markers[1]["actor"] == "" and is_equal_approx(markers[1]["scale"], 1.0)
-				and markers[1]["position"].is_equal_approx(Vector3(10, 0, 0)), "light marker: " + str(markers[1]))
+				and markers[1]["position"].is_equal_approx(Vector3(10, 0, 0))
+				and markers[1].get("light") == "Light\\TA_Light.lit", "light marker: " + str(markers[1]))
+		check(not a.has("light"), "an actor marker names no light")
 	check(w.get("missing_scenes") == 0 and w.get("missing_sets") == 0 and w.get("unread") == 0, "nothing missing")
 	check(game.world_info("Scene\\TA_Scene.scn").is_empty() and not game.get_error().is_empty(),
 			"a scene is not a world")
+
+
+## The TA_Light light (make_cpk_fixture.switch_lit): type, flags and the three paths of state A that
+## have a node; every other path is empty.
+func _check_light(game: RefCounted) -> void:
+	var l: Dictionary = game.light_info("Light\\TA_Light.lit")
+	check(game.get_error().is_empty(), "light_info: " + str(game.get_error()))
+	check(l.get("type") == 4 and l.get("flags") == 1 and l.get("duration") == 180 and l.get("priority") == 3
+			and l.get("projected_texture") == "", "light fields: " + str(l))
+	var states: Array = l.get("states", [])
+	check(states.size() == 2 and states[0].size() == 13 and states[1].size() == 13, "two states of 13 paths")
+	if states.size() != 2:
+		return
+	var a: Dictionary = states[0]
+	var radius: Array = a["radius"]["nodes"]
+	check(radius.size() == 1 and is_equal_approx(radius[0]["min"], 12.0) and is_equal_approx(radius[0]["max"], 14.0)
+			and a["radius"]["count"] == 1 and a["radius"]["loop"] == Vector2(0, 1), "radius path: " + str(a["radius"]))
+	var colour: Array = a["color"]["nodes"]
+	check(colour.size() == 1 and colour[0]["min"] == Color8(255, 128, 0, 255) and colour[0]["max"] == Color.WHITE,
+			"colour path as RGBA: " + str(colour))
+	check(a["intensity"]["nodes"].size() == 1 and is_equal_approx(a["intensity"]["nodes"][0]["min"], 0.75),
+			"intensity path")
+	var empty := 0
+	for s: Dictionary in states:
+		for path: String in s:
+			empty += int(s[path]["nodes"].is_empty())
+	check(empty == 23, "23 empty paths, got %d" % empty)
+	check(game.light_info("Worlds\\TA_World.wrl").is_empty() and not game.get_error().is_empty(),
+			"a world is not a light")
 
 
 func _initialize() -> void:
@@ -177,7 +208,7 @@ func _initialize() -> void:
 	check(game.list("Actor\\*").size() == 3, "list Actor\\* gives 3, got " + str(game.list("Actor\\*")))
 	check(game.list("actor/*.ACR").size() == 3, "list folds case and slashes")
 	# the CoreTOC index inside the archive (make_cpk_fixture.TOC)
-	check(game.index_size() == 9, "index has 9 names, got " + str(game.index_size()))
+	check(game.index_size() == 10, "index has 10 names, got " + str(game.index_size()))
 	check(game.index_unread().is_empty(), "index read: " + str(game.index_unread()))
 	check(game.sno_name(1, 10) == "TA_Box", "sno_name(1, 10)")
 	check(game.sno_name(1, -7) == "TA Gate (Prison)", "sno_name of a negative handle")
@@ -188,6 +219,7 @@ func _initialize() -> void:
 	_check_appearance(game)
 	_check_animation(game)
 	_check_world(game)
+	_check_light(game)
 	check(not game.has("Actor\\Missing.acr"), "has() of a missing file")
 	game.read("Actor\\Missing.acr")
 	check(not game.get_error().is_empty(), "reading a missing file sets an error")

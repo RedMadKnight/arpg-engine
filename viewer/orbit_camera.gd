@@ -3,11 +3,12 @@ extends Camera3D
 ## Left drag: orbit. Right or middle drag: pan. Wheel: zoom. F: frame the model.
 ## Isometric (`iso`, for a location): fixed angles; any drag or W/A/S/D (arrows) pans over the ground,
 ## wheel zooms, Q/E turn by 90 degrees. A left click that does not drag is reported by `clicked`.
-## Following (`follow`): the view keeps `follow` in the middle; panning (a drag, W/A/S/D) or F stops
-## that (reported by `follow_stopped`), C starts it again. Zoom and Q/E keep it.
+## Following (`follow`): the view keeps `follow` in the middle. Only C (or `toggle_follow`, for a
+## button) pins and unpins it (reported by `follow_changed`); while pinned, a drag, W/A/S/D and F do
+## not move the view, and zoom and Q/E still work.
 
 signal clicked(at: Vector2)
-signal follow_stopped
+signal follow_changed(on: bool)
 
 const ISO_YAW := PI / 4
 const ISO_PITCH := -0.9
@@ -59,7 +60,16 @@ func follow_node(node: Node3D, close := 45.0) -> void:
 func stop_following() -> void:
 	if following:
 		following = false
-		follow_stopped.emit()
+		follow_changed.emit(false)
+
+
+## Pins the view to `follow`, or unpins it.
+func toggle_follow() -> void:
+	if following:
+		stop_following()
+	elif follow != null:
+		follow_node(follow)
+		follow_changed.emit(true)
 
 
 func _process(delta: float) -> void:
@@ -73,8 +83,7 @@ func _process(delta: float) -> void:
 			- float(Input.is_physical_key_pressed(KEY_A) or Input.is_physical_key_pressed(KEY_LEFT)),
 			float(Input.is_physical_key_pressed(KEY_S) or Input.is_physical_key_pressed(KEY_DOWN))
 			- float(Input.is_physical_key_pressed(KEY_W) or Input.is_physical_key_pressed(KEY_UP)))
-	if move != Vector2.ZERO:
-		stop_following()
+	if move != Vector2.ZERO and not following:
 		_pan_ground(move * distance * delta * 0.6)
 		_apply()
 
@@ -97,9 +106,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		var m := event as InputEventMouseMotion
 		_dragged += m.relative.length()
 		if iso:
-			if _dragged >= 5.0:  # a drag, not a click
-				stop_following()
-			_pan_ground(-m.relative * distance * 0.0015)
+			if not following:
+				_pan_ground(-m.relative * distance * 0.0015)
 		elif _drag == MOUSE_BUTTON_LEFT:
 			yaw -= m.relative.x * 0.008
 			pitch = clampf(pitch - m.relative.y * 0.008, -1.55, 1.55)
@@ -110,9 +118,8 @@ func _unhandled_input(event: InputEvent) -> void:
 	elif event is InputEventKey and event.pressed:
 		var key := (event as InputEventKey).keycode
 		if key == KEY_C and iso and get_viewport().gui_get_focus_owner() is not LineEdit and follow != null:
-			follow_node(follow)
-		elif key == KEY_F:
-			stop_following()
+			toggle_follow()
+		elif key == KEY_F and not following:
 			if iso:
 				set_iso(framed)
 			else:

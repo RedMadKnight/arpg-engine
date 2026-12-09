@@ -217,8 +217,9 @@ animation stands for (the permutation's average velocity per tick, 60 ticks a se
 export moves its travel node; scaled with the actor), so the feet keep pace with the ground. A generated world (scenes chosen when it
 is made) has no fixed layout and is only reported. The camera is isometric: drag or W/A/S/D (arrows) to move, the wheel to zoom,
 Q/E to turn by 90 degrees, F to frame the whole world. It follows the hero (closer in, smoothly);
-moving it by hand (a drag, W/A/S/D) or F frees it, and C or the Follow the hero button follows
-again, keeping the zoom and the turn. Option: `--native-world=NAME`.
+only C or the "Camera follows the hero" switch unpins and pins it again (keeping the zoom and
+the turn): while it is pinned, a drag, W/A/S/D and F leave the view where it is, and clicks walk the
+hero without unpinning it. Option: `--native-world=NAME`.
 
 Building it needs CMake and a C++17 compiler (on Windows, Visual Studio 2022 or later):
 

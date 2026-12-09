@@ -877,7 +877,7 @@ func _show_native_world(name: String) -> void:
 	camera.set_iso(axes.transform * box if not first else AABB(Vector3(-10, 0, -10), Vector3(20, 2, 20)))
 	if walker != null:
 		camera.follow_node(walker)
-		lines.append("The camera follows the hero; a drag, W/A/S/D or F frees it, C or Follow the hero follows again")
+		lines.append("The camera follows the hero; only C or its switch unpins and pins it")
 	lines.append("Isometric camera: drag or W/A/S/D to move, wheel to zoom, Q/E to turn, F to frame")
 	info_label.text = "
 ".join(lines)
@@ -1162,10 +1162,15 @@ func _fill_player_box(g: Object, root: Node3D) -> void:
 		replace.call())
 	armour_row.add_child(armour)
 	world_box.add_child(armour_row)
-	var follow := Button.new()
-	follow.text = "Follow the hero (C)"
+	var follow := CheckButton.new()
+	follow.text = "Camera follows the hero (C)"
 	follow.focus_mode = Control.FOCUS_NONE
-	follow.pressed.connect(func() -> void: camera.follow_node(walker))
+	follow.button_pressed = camera.following
+	follow.toggled.connect(func(on: bool) -> void:
+		if on != camera.following:
+			camera.follow = walker
+			camera.toggle_follow())
+	follow_button = follow
 	world_box.add_child(follow)
 
 
@@ -1185,7 +1190,8 @@ const HERO_WEAPONS := [
 	["Two swords", 9, "Sword_norm_base_01", "Sword_norm_base_02"],
 	["Hand crossbow", 17, "handXBow_norm_base_flippy_03", ""],
 ]
-var weapon_choice := 0  # a weapon class of HERO_WEAPONS
+var weapon_choice := 0
+var follow_button: CheckButton  # the location's "Camera follows the hero" switch  # a weapon class of HERO_WEAPONS
 
 
 ## The weapons the chosen hero has animations for (a Neutral or a Run in that weapon map).
@@ -2600,7 +2606,11 @@ func _build_scene() -> void:
 	camera = OrbitCamera.new()
 	add_child(camera)
 	camera.clicked.connect(_on_world_click)
-	camera.follow_stopped.connect(func() -> void: _status("camera free: C or Follow the hero follows again"))
+	camera.follow_changed.connect(func(on: bool) -> void:
+		if is_instance_valid(follow_button):
+			follow_button.set_pressed_no_signal(on)
+		_status("camera pinned to the hero (C or the button unpins it)" if on
+				else "camera free: drag or W/A/S/D to move it; C or the button pins it to the hero again"))
 	camera.current = true
 
 

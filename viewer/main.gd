@@ -59,6 +59,9 @@ const ACTOR_MONSTER := 1        # eType values (d3sno actor_kind)
 const BODY_RADIUS := 1.1        # game units: two characters keep twice this apart (our own choice)
 const BLEND_TIME := 0.25        # seconds of cross-fade between standing and walking
 var bodies := {}                # Vector2i square -> [Node3D] characters standing or walking there
+var world_actors: Array[Node3D] = []  # the placed actors with a skeleton, which a click can pick
+var picked: Node3D = null       # the actor picked in the location, whose animations the list shows
+const PICK_PIXELS := 24.0       # how near (on screen) to an actor's feet-to-head line a click picks it
 var body_square := {}           # Node3D -> its square in `bodies`
 const ACTOR_CRITTER := 6
 const ACTOR_AXE_SYMBOL := 9     # a designer's symbol (path ends and the like), not drawn in the game
@@ -102,6 +105,7 @@ var native_mesh := ""         # the .app shown when it was read directly, for it
 var native_info := {}         # its appearance_info
 var native_textured := 0      # parts textured in the chosen look
 var anim_tag_names := {}      # anim set tag -> name, from d3sno's tag table when d3sno is set
+var anim_tag_groups := {}     # anim set tag -> its group (AXETAGGROUP_ANIMATION_MOVEMENT and the like)
 var tex_view: TextureRect        # a texture read straight from the game folder
 var refreshed: Dictionary = {}    # actor names exported again this session because an old d3sno wrote them
 var play_button: Button
@@ -385,6 +389,8 @@ func _clear_model() -> void:
 	world_players.clear()
 	world_bound = {}
 	wanderers.clear()
+	world_actors.clear()
+	picked = null
 	bodies = {}
 	body_square = {}
 	walk_path = PackedVector3Array()
@@ -685,8 +691,8 @@ func _native_anim_items(actor: String, info: Dictionary) -> Array:
 	for a: Dictionary in info.get("animations", []):
 		var tag: int = a["tag"]
 		items.append({"name": String(a["name"]).get_file().get_basename(), "path": a["name"],
-				"tag": anim_tag_names.get(tag, "0x%X" % tag), "map": a["map"], "exported": true, "native": true,
-				"actor": actor})
+				"tag": anim_tag_names.get(tag, "0x%X" % tag), "tag_id": tag, "map": a["map"], "exported": true,
+				"native": true, "actor": actor})
 	return items
 
 
@@ -700,6 +706,8 @@ func _load_anim_tag_names() -> void:
 		var row := file.get_line().split("\t")
 		if row.size() > 2 and row[0] == "anim" and row[1].begins_with("0x") and not row[2].is_empty():
 			anim_tag_names[row[1].hex_to_int()] = row[2]
+			if row.size() > 10:
+				anim_tag_groups[row[1].hex_to_int()] = row[10]
 
 
 func _search_native_actors() -> void:
@@ -809,7 +817,11 @@ func _show_native_world(name: String) -> void:
 		var scale := float(m.get("scale", 1.0))
 		piece.transform = Transform3D(_basis_of(m["rotation"]).scaled(Vector3(scale, scale, scale)), m["position"])
 		piece.name = actor.get_file().get_basename()
+		piece.set_meta("actor", actor)
+		piece.set_meta("app", app)
 		root.add_child(piece)
+		if not ModelLoader.find_all(piece, "Skeleton3D").is_empty():
+			world_actors.append(piece)
 		var walk: String = actor_apps[actor][3]
 		if actor_apps[actor][4]:
 			_move_body(piece)
@@ -1070,7 +1082,14 @@ func _place_walker(root: Node3D) -> void:
 ## A click on the ground: the point under the mouse (the ray met with the walkable ground's height,
 ## refined a few times), and a path there.
 func _on_world_click(at: Vector2) -> void:
-	if walker == null or walk_map == null or model == null:
+	if model == null:
+		return
+	var hit := _pick_actor(at)
+	if hit != null:
+		_select_actor(hit)
+		return
+	_clear_pick()
+	if walker == null or walk_map == null:
 		return
 	var to_game := (walker.get_parent() as Node3D).global_transform.affine_inverse()
 	var origin := to_game * camera.project_ray_origin(at)
@@ -1170,7 +1189,13 @@ func _bound_animation(g: Object, piece: Node3D, app: String, ani: String) -> Ani
 	var animations: Dictionary = ModelLoader.bind_animations_from(source, piece, skeletons[0])["animations"]  # frees source
 	if animations.is_empty():
 		return null
+	# A file holds its permutations (the game picks among them); the one named as the file is its main
+	# one (zombie_male_skinny_idle_neutral among two taunts), else the first.
 	var anim: Animation = animations.values()[0]
+	var stem := ani.get_file().get_basename().to_lower()
+	for n: String in animations:
+		if n.to_lower() == stem:
+			anim = animations[n]
 	anim.loop_mode = Animation.LOOP_LINEAR
 	world_bound[key] = anim
 	return anim
@@ -1196,9 +1221,9 @@ func _settle_wanderers() -> void:
 func _step_wanderers(delta: float) -> void:
 	for w: Dictionary in wanderers:
 		var player: AnimationPlayer = w["player"]
-		if not player.active:
-			continue
 		var piece: Node3D = w["piece"]
+		if not player.active or piece.get_meta("acting", false):
+			continue
 		var path: PackedVector3Array = w["path"]
 		if path.is_empty():
 			w["rest"] -= delta
@@ -1275,6 +1300,123 @@ func _bumps(body: Node3D, from: Vector3, to: Vector3) -> bool:
 				if d_to < limit and d_to < o.distance_to(Vector2(from.x, from.y)):
 					return true
 	return false
+
+
+## The placed actor whose feet-to-head line passes nearest the clicked point on screen (within
+## PICK_PIXELS; what stands in front is not considered), or null.
+func _pick_actor(at: Vector2) -> Node3D:
+	var best: Node3D = null
+	var best_d := PICK_PIXELS
+	for piece in world_actors:
+		if not is_instance_valid(piece) or not piece.is_visible_in_tree():
+			continue
+		var feet := piece.global_position
+		if camera.is_position_behind(feet):
+			continue
+		var head := piece.global_transform * Vector3(0, 0, 5.0)  # game up, in the piece's own units
+		var a := camera.unproject_position(feet)
+		var b := camera.unproject_position(head)
+		var d := Geometry2D.get_closest_point_to_segment(at, a, b).distance_to(at)
+		if d < best_d:
+			best_d = d
+			best = piece
+	return best
+
+
+## Picks `piece`: a ring at its feet, its wandering stopped, and its anim set's animations (default
+## map) in the Animations list, to play on it there.
+func _select_actor(piece: Node3D) -> void:
+	_clear_pick()
+	picked = piece
+	var g := _native_game()
+	var actor: String = piece.get_meta("actor")
+	var info: Dictionary = g.call("actor_info", actor) if g != null else {}
+	var items := _native_anim_items(actor, info).filter(func(i: Dictionary) -> bool: return i["map"] == "default")
+	for i: Dictionary in items:
+		i["world"] = true
+	items.sort_custom(func(x: Dictionary, y: Dictionary) -> bool: return String(x["tag"]).naturalnocasecmp_to(y["tag"]) < 0)
+	_fill_anims(items)
+	var ring := MeshInstance3D.new()
+	ring.name = "PickRing"
+	var torus := TorusMesh.new()
+	torus.inner_radius = 1.5
+	torus.outer_radius = 1.8
+	ring.mesh = torus
+	ring.rotation = Vector3(PI / 2, 0, 0)  # the torus lies in its x-z plane: turned into the game's x-y
+	ring.position = Vector3(0, 0, 0.15)
+	var m := StandardMaterial3D.new()
+	m.albedo_color = Color(0.3, 0.9, 1.0)
+	m.emission_enabled = true
+	m.emission = Color(0.1, 0.5, 0.6)
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	ring.material_override = m
+	piece.add_child(ring)
+	for w: Dictionary in wanderers:
+		if w["piece"] == piece and not (w["path"] as PackedVector3Array).is_empty():
+			w["path"] = PackedVector3Array()
+			(w["player"] as AnimationPlayer).play(&"idle", BLEND_TIME)
+	_status("%s: %d animations; pick one under Animations to play it here" % [actor.get_file().get_basename(),
+			items.size()])
+
+
+func _clear_pick() -> void:
+	if picked != null and is_instance_valid(picked):
+		var ring := picked.get_node_or_null("PickRing")
+		if ring != null:
+			ring.queue_free()
+	picked = null
+
+
+## Plays an animation of the picked actor on it. Movement and standing animations loop; the others
+## play once and go back to standing, but a death holds its last pose (until another is picked).
+func _play_on_picked(item: Dictionary) -> void:
+	if picked == null or not is_instance_valid(picked):
+		return
+	var g := _native_game()
+	var anim := _bound_animation(g, picked, picked.get_meta("app"), item["path"]) if g != null else null
+	if anim == null or anim.length <= 0.0:
+		_status("%s: %s" % [item["name"], "cannot be bound to this mesh" if anim == null else "has no frames"])
+		return
+	var group: String = anim_tag_groups.get(int(item.get("tag_id", 0)), "")
+	var tag: String = item["tag"]
+	var loops := group == "AXETAGGROUP_ANIMATION_MOVEMENT" or tag.contains("Neutral") or tag.contains("Idle")
+	var holds := group == "AXETAGGROUP_ANIMATION_DEATH" and not tag.contains("Resurrection")
+	var player := _actor_player(picked)
+	if not player.has_animation_library(&"act"):
+		player.add_animation_library(&"act", AnimationLibrary.new())
+		player.animation_finished.connect(_on_act_finished.bind(picked))
+	var lib := player.get_animation_library(&"act")
+	var key := StringName(("%s_%d" % [String(item["name"]), int(loops)]).validate_node_name())
+	if not lib.has_animation(key):
+		var a := anim.duplicate() as Animation
+		a.loop_mode = Animation.LOOP_LINEAR if loops else Animation.LOOP_NONE
+		lib.add_animation(key, a)
+	picked.set_meta("acting", true)
+	picked.set_meta("holds", holds)
+	player.active = true
+	player.play(StringName("act/" + key), BLEND_TIME)
+	_status("%s: %s (%s, %.1f s)" % [picked.name, tag, "looped" if loops else ("held" if holds else "once"),
+			anim.length])
+
+
+## The piece's animation player (the standing one), made when it has none.
+func _actor_player(piece: Node3D) -> AnimationPlayer:
+	var player := piece.get_node_or_null("Idle") as AnimationPlayer
+	if player == null:
+		player = AnimationPlayer.new()
+		player.name = "Idle"
+		piece.add_child(player)
+		player.root_node = player.get_path_to(piece)
+	return player
+
+
+func _on_act_finished(anim_name: StringName, piece: Node3D) -> void:
+	if not String(anim_name).begins_with("act/") or not is_instance_valid(piece) or piece.get_meta("holds", false):
+		return
+	piece.set_meta("acting", false)
+	var player := _actor_player(piece)
+	if player.has_animation(&"idle"):
+		player.play(&"idle", BLEND_TIME)
 
 
 ## Only the actors near what the camera looks at are animated (the rest hold their pose), checked
@@ -1896,16 +2038,21 @@ func _fill_anims(items: Array) -> void:
 		if not String(item["map"]).is_empty() and item["map"] != "default":
 			label += "  [%s]" % item["map"]
 		var row := anim_list.add_item(label)
-		if not item["exported"] or skeleton == null:
+		if not item["exported"] or (skeleton == null and not item.get("world", false)):
 			anim_list.set_item_disabled(row, true)
-	if skeleton == null and not items.is_empty():
+	if skeleton == null and not items.is_empty() and not items[0].get("world", false):
 		_status("this mesh has no skeleton: animations cannot play")
 
 
 func _play_anim(row: int) -> void:
-	if row < 0 or row >= anim_items.size() or skeleton == null:
+	if row < 0 or row >= anim_items.size():
 		return
 	var item: Dictionary = anim_items[row]
+	if item.get("world", false):
+		_play_on_picked(item)
+		return
+	if skeleton == null:
+		return
 	if not item["exported"]:
 		return
 	if item.get("search", false):

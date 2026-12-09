@@ -153,7 +153,10 @@ an A* path to a random walkable square of their area near home, turned along the
 between standing and walking; characters (and the stand-in) stop rather than walk through one another.
 That behaviour is our own, not the game's AI. Meshes with a skeleton blend with a depth pre-pass, so
 hair behind a head stays behind the face. Designer symbols (`eType` 9, such as the large clear spheres
-that mark path ends) are counted, not drawn. Ground textures with transparent pixels
+that mark path ends) are counted, not drawn. A click on an actor picks it (a ring at its feet) and
+lists its anim set's animations, sorted by tag, under Animations; the one chosen plays on that actor in
+place: movement and standing ones loop, the others play once and go back to standing, and a death
+holds its pose. Of a file's permutations, the one named as the file is played. Ground textures with transparent pixels
 (fog, overlays) are blended. Water (a material with a river mask in texture slot 55, or a water
 normal map in its diffuse slot) gets a tinted, glossy stand-in of our own, since the game's water
 shader is not described. The other markers (lights, particles, sounds, encounters, locations and the
@@ -226,7 +229,7 @@ checks that the fixtures are what the generators write, and runs both test scrip
 3. A character on the navigation mesh with collision. (done: navigation and collision read and shown,
    a stand-in walks along A* paths; the collision meshes are drawn, not yet used for movement)
 4. Actors and monsters with animation sets. (begun: placed actors play their idle animation, monsters
-   and critters walk around their place)
+   and critters walk around their place, a picked actor plays any animation of its set)
 5. Skills: formulas, Lua, effects and particles.
 6. Combat, AI and loot.
 7. Own content in place of the game's.

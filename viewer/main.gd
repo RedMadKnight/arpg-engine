@@ -1419,11 +1419,14 @@ func _on_world_click(at: Vector2) -> void:
 
 
 ## A right click: the hero stops, turns to the ground under the pointer and swings its weapon (the
-## anim set's Normal Attack 1 of the weapon's map, else of the default map), then stands again. Only
+## anim set's Normal Attack 1 of the weapon's map, else of the default map), then stands again. A right
+## click during a swing is ignored, so a swing always plays to its end. Only
 ## the animation: nothing is hit yet (combat comes with milestone 6).
 func _on_world_right_click(at: Vector2) -> void:
 	if walker == null or walk_map == null or walker_player == null or not walker_player.has_animation(&"hero/attack"):
 		return
+	if walker_player.current_animation == &"hero/attack":
+		return  # a swing is not cut short: a press counts only once the last swing has ended
 	var p := _ground_under(at)
 	if not is_nan(p.x):
 		var d := p - walker.position
@@ -1490,6 +1493,8 @@ const FACE_RATE := 10.0  # per second, of the remaining turn
 func _face_pointer(delta: float) -> void:
 	if walker == null or walk_map == null or walker_player == null or not walk_path.is_empty() or use_target != null:
 		return
+	if walker_player.current_animation == &"hero/attack":
+		return  # a swing keeps the direction it started in
 	var mouse := get_viewport().get_mouse_position()
 	if get_viewport().gui_get_hovered_control() != null:
 		return

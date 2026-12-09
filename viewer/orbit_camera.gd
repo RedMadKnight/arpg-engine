@@ -2,7 +2,9 @@ class_name OrbitCamera
 extends Camera3D
 ## Left drag: orbit. Right or middle drag: pan. Wheel: zoom. F: frame the model.
 ## Isometric (`iso`, for a location): fixed angles; any drag or W/A/S/D (arrows) pans over the ground,
-## wheel zooms, Q/E turn by 90 degrees.
+## wheel zooms, Q/E turn by 90 degrees. A left click that does not drag is reported by `clicked`.
+
+signal clicked(at: Vector2)
 
 const ISO_YAW := PI / 4
 const ISO_PITCH := -0.9
@@ -14,6 +16,7 @@ var pitch := -0.35
 var framed := AABB(Vector3(-1, 0, -1), Vector3(2, 2, 2))
 var iso := false
 var _drag := 0
+var _dragged := 0.0  # how far the mouse moved since the button went down
 
 
 func frame(box: AABB) -> void:
@@ -58,10 +61,15 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif b.button_index == MOUSE_BUTTON_WHEEL_DOWN and b.pressed:
 			distance /= 0.9
 		elif b.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_MIDDLE]:
+			if b.pressed:
+				_dragged = 0.0
+			elif b.button_index == MOUSE_BUTTON_LEFT and _drag == MOUSE_BUTTON_LEFT and _dragged < 5.0:
+				clicked.emit(b.position)
 			_drag = b.button_index if b.pressed else 0
 		_apply()
 	elif event is InputEventMouseMotion and _drag != 0:
 		var m := event as InputEventMouseMotion
+		_dragged += m.relative.length()
 		if iso:
 			_pan_ground(-m.relative * distance * 0.0015)
 		elif _drag == MOUSE_BUTTON_LEFT:

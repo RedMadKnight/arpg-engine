@@ -1,5 +1,7 @@
 #include "d3_game.h"
+#include "d3/collision.h"
 #include "d3/light.h"
+#include "d3/navigation.h"
 
 #include <algorithm>
 
@@ -566,6 +568,7 @@ Dictionary D3Game::world_info(const String &name) {
 			const d3::Bounds &b = info->second.bounds;
 			d["centre"] = Vector3(b.centre[0], b.centre[1], b.centre[2]);
 			d["half_extent"] = Vector3(b.half_extent[0], b.half_extent[1], b.half_extent[2]);
+			d["collision"] = from_latin1(path_of(d3::COLLISION_GROUP, "PhysMesh", "phm", info->second.collision_mesh));
 		}
 		scene_list.push_back(d);
 	}
@@ -617,6 +620,94 @@ Dictionary D3Game::world_info(const String &name) {
 	out["missing_sets"] = int64_t(layout.missing_marker_sets.size());
 	out["unread"] = unread;
 	error_ = "";
+	return out;
+}
+
+Dictionary D3Game::scene_navigation(const String &name) {
+	Dictionary out;
+	std::vector<uint8_t> data, nav;
+	const std::string path = to_latin1(name);
+	if (!read_bytes(path, data)) {
+		return out;
+	}
+	bool has_nav = false;
+	if (folder_->build() != "switch") {  // Scene\<stem>\0000.nav beside Scene\<stem>.scn
+		std::string ignored;
+		has_nav = folder_->read(path.substr(0, path.rfind('.')) + "\\0000.nav", nav, &ignored);
+	}
+	d3::Navigation n;
+	std::string message;
+	if (!d3::parse_navigation(data.data(), data.size(), folder_->build(), has_nav ? nav.data() : nullptr, nav.size(), n,
+				&message)) {
+		error_ = from_latin1(message);
+		return out;
+	}
+	const d3::NavHeader &h = n.header;
+	PackedFloat32Array heights;
+	PackedInt32Array flags;
+	if (uint64_t(h.width) * h.height <= (1u << 24)) {
+		heights.resize(int64_t(h.width) * h.height);
+		flags.resize(int64_t(h.width) * h.height);
+		for (uint32_t y = 0; y < h.height; y++) {
+			for (uint32_t x = 0; x < h.width; x++) {
+				float z = 0;
+				uint32_t f = 0;
+				bool edge = false;
+				n.square(x, y, z, f, edge);
+				heights.set(int64_t(y) * h.width + x, z);
+				flags.set(int64_t(y) * h.width + x, int32_t(f));
+			}
+		}
+	}
+	PackedFloat32Array cells;
+	PackedInt32Array cell_flags;
+	for (const d3::NavCell &c : n.cells) {
+		for (int k = 0; k < 3; k++) {
+			cells.push_back(c.min[k]);
+		}
+		for (int k = 0; k < 3; k++) {
+			cells.push_back(c.max[k]);
+		}
+		cell_flags.push_back(c.flags);
+	}
+	PackedStringArray warnings;
+	for (const std::string &w : n.warnings) {
+		warnings.push_back(from_latin1(w));
+	}
+	out["width"] = int64_t(h.width);
+	out["height"] = int64_t(h.height);
+	out["square"] = d3::SQUARE_SIZE;
+	out["heights"] = heights;
+	out["flags"] = flags;
+	out["cells"] = cells;
+	out["cell_flags"] = cell_flags;
+	out["has_sections"] = n.has_sections;
+	out["warnings"] = warnings;
+	error_ = "";
+	return out;
+}
+
+PackedVector3Array D3Game::collision_triangles(const String &name) {
+	PackedVector3Array out;
+	std::vector<uint8_t> data;
+	if (!read_bytes(to_latin1(name), data)) {
+		return out;
+	}
+	d3::CollisionFile c;
+	std::string message;
+	if (!d3::parse_collision(data.data(), data.size(), folder_->build(), c, &message)) {
+		error_ = from_latin1(message);
+		return out;
+	}
+	for (const d3::CollisionMesh &m : c.meshes) {
+		for (const d3::CollisionTriangle &t : m.triangles) {
+			for (int k = 0; k < 3; k++) {
+				size_t v = size_t(t.vertices[k]);
+				out.push_back(Vector3(real_t(m.position(v, 0)), real_t(m.position(v, 1)), real_t(m.position(v, 2))));
+			}
+		}
+	}
+	error_ = out.is_empty() ? String("no triangles") : String();
 	return out;
 }
 
@@ -694,6 +785,8 @@ void D3Game::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("appearance_actors", "name"), &D3Game::appearance_actors);
 	ClassDB::bind_method(D_METHOD("world_info", "name"), &D3Game::world_info);
 	ClassDB::bind_method(D_METHOD("light_info", "name"), &D3Game::light_info);
+	ClassDB::bind_method(D_METHOD("scene_navigation", "name"), &D3Game::scene_navigation);
+	ClassDB::bind_method(D_METHOD("collision_triangles", "name"), &D3Game::collision_triangles);
 	ClassDB::bind_method(D_METHOD("animation_glb", "ani_name", "app_name"), &D3Game::animation_glb);
 	ClassDB::bind_method(D_METHOD("animation_info", "ani_name"), &D3Game::animation_info);
 	ClassDB::bind_method(D_METHOD("sno_name", "group", "handle"), &D3Game::sno_name);

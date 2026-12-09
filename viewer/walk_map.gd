@@ -1,0 +1,163 @@
+class_name WalkMap
+extends RefCounted
+## The walkable ground of a laid-out world, from each scene's navigation grid (D3Game.scene_navigation):
+## every square whose flags have the walk bit, moved by its scene's place and rotation onto one world
+## grid of the same square size. A square that any scene marks walkable is walkable (sub-scenes lie
+## over their scene); its height is that scene's. Paths are A* over the grid (AStarGrid2D, diagonal
+## steps only past open corners). Everything is in the game's space (z up). This merging and the
+## path finding are our own; d3sno describes the grids, not how the game moves on them.
+
+const WALK := 1  # navigation flag bit 0 (d3sno navigation.FLAG_NAMES)
+
+var square := 2.5
+var heights := {}  # Vector2i world square -> height of its walkable ground
+var astar := AStarGrid2D.new()
+var region := Rect2i()
+var component := {}  # Vector2i -> the number of its connected walkable area (side by side squares)
+var sizes := PackedInt32Array()  # squares per area
+var largest := -1  # the biggest area
+
+
+## scenes: [[Transform3D of the scene (game space), scene_navigation dictionary], ...]
+func build(scenes: Array) -> void:
+	heights.clear()
+	for pair: Array in scenes:
+		var xf: Transform3D = pair[0]
+		var nav: Dictionary = pair[1]
+		var w := int(nav.get("width", 0))
+		var h := int(nav.get("height", 0))
+		var flags: PackedInt32Array = nav.get("flags", PackedInt32Array())
+		var zs: PackedFloat32Array = nav.get("heights", PackedFloat32Array())
+		square = float(nav.get("square", square))
+		if flags.size() != w * h:
+			continue
+		for y in h:
+			for x in w:
+				var i := y * w + x
+				if flags[i] & WALK == 0:
+					continue
+				var p := xf * Vector3((x + 0.5) * square, (y + 0.5) * square, zs[i])
+				var key := Vector2i(floori(p.x / square), floori(p.y / square))
+				heights[key] = p.z if not heights.has(key) else maxf(heights[key], p.z)
+	if heights.is_empty():
+		return
+	var lo := Vector2i(1 << 30, 1 << 30)
+	var hi := -lo
+	for key: Vector2i in heights:
+		lo = Vector2i(mini(lo.x, key.x), mini(lo.y, key.y))
+		hi = Vector2i(maxi(hi.x, key.x), maxi(hi.y, key.y))
+	region = Rect2i(lo, hi - lo + Vector2i.ONE)
+	astar.region = region
+	astar.cell_size = Vector2(1, 1)
+	astar.diagonal_mode = AStarGrid2D.DIAGONAL_MODE_ONLY_IF_NO_OBSTACLES
+	astar.update()
+	astar.fill_solid_region(region, true)
+	for key: Vector2i in heights:
+		astar.set_point_solid(key, false)
+	_label_areas()
+
+
+## Numbers the connected walkable areas (steps to the four side neighbours, as A* can always take).
+func _label_areas() -> void:
+	component.clear()
+	sizes = PackedInt32Array()
+	largest = -1
+	var steps := [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]
+	for key: Vector2i in heights:
+		if component.has(key):
+			continue
+		var id := sizes.size()
+		var count := 0
+		var todo: Array[Vector2i] = [key]
+		component[key] = id
+		while not todo.is_empty():
+			var c: Vector2i = todo.pop_back()
+			count += 1
+			for d: Vector2i in steps:
+				var n := c + d
+				if heights.has(n) and not component.has(n):
+					component[n] = id
+					todo.append(n)
+		sizes.append(count)
+		if largest < 0 or count > sizes[largest]:
+			largest = id
+
+
+func is_empty() -> bool:
+	return heights.is_empty()
+
+
+func cell_of(p: Vector3) -> Vector2i:
+	return Vector2i(floori(p.x / square), floori(p.y / square))
+
+
+## The ground height at a point, or NAN where nothing is walkable.
+func height_at(p: Vector3) -> float:
+	var key := cell_of(p)
+	return heights[key] if heights.has(key) else NAN
+
+
+## The centre of a walkable square, on its ground.
+func centre_of(key: Vector2i) -> Vector3:
+	return Vector3((key.x + 0.5) * square, (key.y + 0.5) * square, heights.get(key, 0.0))
+
+
+## The walkable square nearest to `p` (within `reach` squares; in area `area` when it is not -1), or
+## `p`'s own square when none is.
+func nearest_walkable(p: Vector3, reach := 40, area := -1) -> Vector2i:
+	var c := cell_of(p)
+	if heights.has(c) and (area < 0 or component[c] == area):
+		return c
+	for r in range(1, reach + 1):
+		var best := c
+		var best_d := INF
+		for dy in range(-r, r + 1):
+			for dx in range(-r, r + 1):
+				if maxi(absi(dx), absi(dy)) != r:
+					continue
+				var k := c + Vector2i(dx, dy)
+				if heights.has(k) and (area < 0 or component[k] == area):
+					var d := Vector2(dx, dy).length()
+					if d < best_d:
+						best_d = d
+						best = k
+		if best_d < INF:
+			return best
+	return c
+
+
+## The way from `from` to the square nearest `to` that can be reached from it, as points on the
+## ground (the first is `from`'s square); empty when there is none.
+func find_path(from: Vector3, to: Vector3) -> PackedVector3Array:
+	var out := PackedVector3Array()
+	var a := nearest_walkable(from)
+	if not heights.has(a):
+		return out
+	var b := nearest_walkable(to, 40, component[a])
+	if not heights.has(b):
+		return out
+	for key: Vector2i in astar.get_id_path(a, b):
+		out.append(centre_of(key))
+	return out
+
+
+## A flat quad per walkable square, slightly above its ground, as one mesh (game space).
+func overlay_mesh() -> ArrayMesh:
+	var verts := PackedVector3Array()
+	var lift := 0.15
+	var s := square * 0.96
+	var m := (square - s) * 0.5
+	for key: Vector2i in heights:
+		var o := Vector3(key.x * square + m, key.y * square + m, heights[key] + lift)
+		var a := o
+		var b := o + Vector3(s, 0, 0)
+		var c := o + Vector3(s, s, 0)
+		var d := o + Vector3(0, s, 0)
+		verts.append_array([a, b, c, a, c, d])
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	var mesh := ArrayMesh.new()
+	if not verts.is_empty():
+		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	return mesh

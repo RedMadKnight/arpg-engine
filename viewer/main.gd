@@ -48,6 +48,10 @@ var part_nodes: Array = []   # MeshInstance3D per outfit part (null when the sce
 var outfit_box: VBoxContainer
 var world_box: VBoxContainer    # the marker check boxes of a world
 var light_infos: Dictionary = {}  # .lit name -> D3Game.light_info
+var walk_map: WalkMap           # the walkable ground of the world shown, or null
+var walker: Node3D              # the stand-in that walks on it (game space, under the world root)
+var walk_path := PackedVector3Array()
+const WALK_SPEED := 18.0        # game units per second (our own choice)
 var texture_cache: Dictionary = {}
 var texture_alpha: Dictionary = {}  # texture name -> has transparent pixels
 var game := GameCatalog.new()
@@ -205,6 +209,7 @@ func _process(_delta: float) -> void:
 		status_label.text = "%s... %d s" % [work_label, (Time.get_ticks_msec() - work_started) / 1000]
 	if player != null and player.current_animation != "":
 		time_label.text = "%.2f / %.2f s" % [player.current_animation_position, player.current_animation_length]
+	_step_walker(_delta)
 
 
 # --- opening -------------------------------------------------------------------------------------
@@ -352,6 +357,9 @@ func _clear_model() -> void:
 	native_mesh = ""
 	native_info = {}
 	camera.iso = false
+	walk_map = null
+	walker = null
+	walk_path = PackedVector3Array()
 	if world_box != null:
 		for child in world_box.get_children():
 			child.queue_free()
@@ -767,6 +775,7 @@ func _show_native_world(name: String) -> void:
 		conditional += int(bool(m.get("conditional", false)))
 	_place_gizmos(root, gizmos)
 	var lit := _place_game_lights(g, root, game_lights)
+	lines.append(_place_navigation(g, root, scenes))
 	if not game_lights.is_empty():
 		lines.append("Lights: %d of %d light markers lit (%d directional or unreadable left out)" % [lit,
 				game_lights.size(), game_lights.size() - lit])
@@ -903,6 +912,145 @@ func _place_game_lights(g: Object, root: Node3D, markers: Array) -> int:
 				l.visible = on)
 		world_box.add_child(box)
 	return made.size()
+
+
+## The navigation and collision of each scene: the walkable squares as one green overlay, the
+## collision triangles as a red one (both off at first, a check box each), and a stand-in that walks
+## there: a left click (without dragging) on the ground walks it along an A* path (WalkMap).
+## Returns the info line.
+func _place_navigation(g: Object, root: Node3D, scenes: Array) -> String:
+	var t0 := Time.get_ticks_msec()
+	var navs := []
+	var collision := PackedVector3Array()
+	var no_nav := 0
+	var phm_cache := {}
+	for s: Dictionary in scenes:
+		var xf := Transform3D(_basis_of(s["rotation"]), s["position"])
+		var scene := String(s.get("scene", ""))
+		var nav: Dictionary = g.call("scene_navigation", scene) if not scene.is_empty() else {}
+		if nav.is_empty() or not bool(nav.get("has_sections", false)):
+			no_nav += 1
+		if not nav.is_empty():
+			navs.append([xf, nav])
+		var phm := String(s.get("collision", ""))
+		if not phm.is_empty():
+			if not phm_cache.has(phm):
+				phm_cache[phm] = g.call("collision_triangles", phm)
+			for v: Vector3 in phm_cache[phm]:
+				collision.append(xf * v)
+	walk_map = WalkMap.new()
+	walk_map.build(navs)
+	if not walk_map.is_empty():
+		var ground := MeshInstance3D.new()
+		ground.name = "Navigation"
+		ground.mesh = walk_map.overlay_mesh()
+		ground.material_override = _overlay_material(Color(0.2, 0.95, 0.3, 0.35))
+		ground.visible = false
+		root.add_child(ground)
+		_overlay_box("Walkable squares (%d)" % walk_map.heights.size(), ground)
+	if not collision.is_empty():
+		var arrays := []
+		arrays.resize(Mesh.ARRAY_MAX)
+		arrays[Mesh.ARRAY_VERTEX] = collision
+		var mesh := ArrayMesh.new()
+		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+		var walls := MeshInstance3D.new()
+		walls.name = "Collision"
+		walls.mesh = mesh
+		walls.material_override = _overlay_material(Color(1.0, 0.2, 0.15, 0.3))
+		walls.visible = false
+		root.add_child(walls)
+		_overlay_box("Collision (%d triangles)" % (collision.size() / 3), walls)
+	if not walk_map.is_empty():
+		_place_walker(root)
+	return "Navigation: %d walkable squares in %d areas, %d scenes without navigation data; collision %d triangles (%d ms)%s" % [
+			walk_map.heights.size(), walk_map.sizes.size(), no_nav, collision.size() / 3, Time.get_ticks_msec() - t0,
+			"; click the ground to walk" if walker != null else ""]
+
+
+func _overlay_material(colour: Color) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.albedo_color = colour
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	m.render_priority = 1
+	return m
+
+
+func _overlay_box(text: String, node: Node3D) -> void:
+	var box := CheckBox.new()
+	box.text = text
+	box.button_pressed = false
+	box.toggled.connect(func(on: bool) -> void: node.visible = on)
+	world_box.add_child(box)
+
+
+## A capsule standing in the biggest walkable area, on its square nearest the area's middle.
+func _place_walker(root: Node3D) -> void:
+	var sum := Vector2.ZERO
+	for key: Vector2i in walk_map.heights:
+		if walk_map.component[key] == walk_map.largest:
+			sum += Vector2(key)
+	var mid := (sum / walk_map.sizes[walk_map.largest] + Vector2(0.5, 0.5)) * walk_map.square
+	var start := walk_map.centre_of(walk_map.nearest_walkable(Vector3(mid.x, mid.y, 0), 400, walk_map.largest))
+	var body := MeshInstance3D.new()
+	var capsule := CapsuleMesh.new()
+	capsule.radius = 1.2
+	capsule.height = 5.0
+	body.mesh = capsule
+	body.rotation = Vector3(PI / 2, 0, 0)  # the capsule's axis (y) along the game's up (z)
+	body.position = Vector3(0, 0, 2.5)
+	var m := StandardMaterial3D.new()
+	m.albedo_color = Color(0.95, 0.8, 0.2)
+	m.emission_enabled = true
+	m.emission = Color(0.5, 0.35, 0.0)
+	body.material_override = m
+	walker = Node3D.new()
+	walker.name = "Walker"
+	walker.position = start
+	walker.add_child(body)
+	root.add_child(walker)
+
+
+## A click on the ground: the point under the mouse (the ray met with the walkable ground's height,
+## refined a few times), and a path there.
+func _on_world_click(at: Vector2) -> void:
+	if walker == null or walk_map == null or model == null:
+		return
+	var to_game := (walker.get_parent() as Node3D).global_transform.affine_inverse()
+	var origin := to_game * camera.project_ray_origin(at)
+	var dir := (to_game.basis * camera.project_ray_normal(at)).normalized()
+	if absf(dir.z) < 1e-4:
+		return
+	var z := walker.position.z
+	var p := origin
+	for i in 4:
+		p = origin + dir * ((z - origin.z) / dir.z)
+		var h := walk_map.height_at(p)
+		if is_nan(h):
+			break
+		z = h
+	walk_path = walk_map.find_path(walker.position, p)
+	if walk_path.size() > 0:
+		walk_path.remove_at(0)
+	_status("walking: %d squares" % walk_path.size() if walk_path.size() > 0 else "no way there")
+
+
+func _step_walker(delta: float) -> void:
+	if walker == null or walk_path.is_empty():
+		return
+	var left := WALK_SPEED * delta
+	while left > 0.0 and not walk_path.is_empty():
+		var to := walk_path[0]
+		var d := walker.position.distance_to(to)
+		if d <= left:
+			walker.position = to
+			walk_path.remove_at(0)
+			left -= d
+		else:
+			walker.position += (to - walker.position) / d * left
+			left = 0.0
 
 
 ## The minimum of a light path's first node, or `fallback` when the path has none.
@@ -1595,6 +1743,7 @@ func _build_scene() -> void:
 	add_child(holder)
 	camera = OrbitCamera.new()
 	add_child(camera)
+	camera.clicked.connect(_on_world_click)
 	camera.current = true
 
 

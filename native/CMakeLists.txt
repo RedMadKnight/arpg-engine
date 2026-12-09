@@ -24,6 +24,7 @@ add_library(d3native SHARED
     src/d3/animation.cpp src/d3/animation.h src/d3/view.h src/d3/tags.h
     src/d3/world.cpp src/d3/world.h
     src/d3/light.cpp src/d3/light.h
+    src/d3/navigation.cpp src/d3/navigation.h src/d3/collision.cpp src/d3/collision.h
     src/d3/gltf.cpp src/d3/gltf.h
 )
 target_include_directories(d3native PRIVATE src)
@@ -50,7 +51,8 @@ set_target_properties(d3native PROPERTIES
 # d3read: the reader without Godot, for checks on a whole game folder (cmake --build ... --target d3read)
 add_executable(d3read EXCLUDE_FROM_ALL tools/d3read.cpp
     src/d3/inflate.cpp src/d3/cpk.cpp src/d3/game_folder.cpp src/d3/texture.cpp src/d3/toc.cpp src/d3/appearance.cpp
-    src/d3/animation.cpp src/d3/world.cpp src/d3/light.cpp)
+    src/d3/animation.cpp src/d3/world.cpp src/d3/light.cpp
+    src/d3/navigation.cpp src/d3/collision.cpp)
 target_include_directories(d3read PRIVATE src)
 set_target_properties(d3read PROPERTIES CXX_STANDARD 17)
 if(MSVC)

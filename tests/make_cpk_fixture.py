@@ -61,7 +61,8 @@ class Bits:
 # for the TA_World layout (its actor marker places TA_Rig, actor 50)
 TOC = {1: [(10, "TA_Box"), (-7, "TA Gate (Prison)"), (50, "TA_Rig")], 3: [(5, "TA_Long")],
        6: [(40, "TA_Rig_Idle")], 8: [(30, "TA_Rig")], 9: [(20, "TA_Rig")], 33: [(60, "TA_Scene")],
-       24: [(70, "TA_Set")], 23: [(80, "TA_Light")]}
+       24: [(70, "TA_Set")], 23: [(80, "TA_Light")],
+       61: [(90, "TA_Phys")]}
 ANIM_TAG = 0x10000  # the anim set's tag for TA_Rig_Idle (any value serves)
 
 
@@ -227,14 +228,48 @@ QUARTER_Z = (0.0, 0.0, 0.70710678, 0.70710678)  # 90 degrees about +z (x, y, z, 
 
 
 def switch_scn() -> bytes:
-    """A Switch .scn (d3sno world.py parse_scene_info): appearance 20 (TA_Rig.app), no collision mesh,
-    bounds centre (0,0,0), half extent (4,4,2), one marker set (70)."""
+    """A Switch .scn (d3sno world.py parse_scene_info): appearance 20 (TA_Rig.app), collision mesh 90
+    (TA_Phys.phm), bounds centre (0,0,0), half extent (4,4,2), one marker set (70). Its navigation
+    (d3sno navigation.py): 4 x 4 squares with an edge of 1 on each side (edge height 0, flags 0),
+    heights 0 to 10; the inner 2 x 2 grid row by row: (z 0, walk), (z 65535, walk), (z 0, flags 0),
+    (z 32768, walk); one cell (0,0,0)-(5,5,0) with the walk flag and no neighbours; a 1 x 1 coarse
+    grid with an empty square; special flags 0x21, 0x00."""
     import struct
 
     out = _sno(0, 0x10 + 0x218)
-    struct.pack_into("<6f", out, 0x10 + 0x10, 0, 0, 0, 4, 4, 2)
-    struct.pack_into("<2I", out, 0x10 + 0x120, *_put(out, struct.pack("<I", 70)))
-    struct.pack_into("<f2i", out, 0x10 + 0x208, 1.0, 20, -1)
+    b = 0x10
+    struct.pack_into("<6f", out, b + 0x10, 0, 0, 0, 4, 4, 2)
+    struct.pack_into("<8I3fI", out, b + 0x40, 4, 4, 0, 16, 1, 1, 1, 1, 0.0, 10.0, 0.0, 0)
+    struct.pack_into("<I", out, b + 0x180, 1)  # cells
+    struct.pack_into("<2f3I", out, b + 0x1B0, 2.5, 0.4, 1, 1, 1)  # coarse feet, inverse, squares, w, h
+    struct.pack_into("<2I", out, b + 0x120, *_put(out, struct.pack("<I", 70)))
+    struct.pack_into("<f2i", out, b + 0x208, 1.0, 20, 90)
+    sections = {0x80: struct.pack("<8H", 0, 1, 65535, 1, 0, 0, 32768, 1),
+                0x190: struct.pack("<6f2HI", 0, 0, 0, 5, 5, 0, 1, 0, 0),
+                0x1D0: struct.pack("<3H", 0xFFFF, 0, 0)}
+    for at, data in sections.items():
+        struct.pack_into("<2I", out, b + at, *_put(out, data))
+    struct.pack_into("<2I", out, 0xA0, *_put(out, bytes((0x21, 0x00))))
+    return bytes(out)
+
+
+def switch_phm() -> bytes:
+    """A Switch .phm (d3sno collision.py): one mesh centred at (1,2,3), half extent (1,1,1), three
+    vertices (0,0,0), (2,0,0), (0,2,0) stored relative to the centre, one triangle (0,1,2) with no
+    neighbours, material 7, flags 1; a tree of one leaf holding triangle 0."""
+    import struct
+
+    out = _sno(0, 0x30)  # mesh count at 0x20, the meshes pair at 0x24
+    mesh = bytearray(112)
+    struct.pack_into("<9f", mesh, 0x18, 1, 2, 3, 1, 1, 1, 1, 1, 1)
+    struct.pack_into("<4i", mesh, 0x3C, 1, 3, 1, 1)  # nodes, vertices, triangles, tree height
+    struct.pack_into("<2I", mesh, 0x68, 0, 0)
+    rows = struct.pack("<12f", -1, -2, -3, 0, 1, -2, -3, 0, -1, 0, -3, 0)
+    struct.pack_into("<2I", mesh, 0x50, *_put(out, rows))
+    struct.pack_into("<2I", mesh, 0x58, *_put(out, struct.pack("<6i2H", 0, 1, 2, -1, -1, -1, 7, 1)))
+    struct.pack_into("<2I", mesh, 0x60, *_put(out, struct.pack("<6hI", 0, 0, 0, 0, 0, 0, 3 | 1 << 2)))
+    struct.pack_into("<i", out, 0x20, 1)
+    struct.pack_into("<2I", out, 0x24, *_put(out, bytes(mesh)))
     return bytes(out)
 
 
@@ -323,6 +358,7 @@ def main() -> None:
         ("MarkerSet\\TA_Set.mrk", switch_mrk()),
         ("Worlds\\TA_World.wrl", switch_wrl()),
         ("Light\\TA_Light.lit", switch_lit()),
+        ("PhysMesh\\TA_Phys.phm", switch_phm()),
     ]
     stream = b""
     locations = []

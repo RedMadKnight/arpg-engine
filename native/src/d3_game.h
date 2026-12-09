@@ -66,7 +66,8 @@ public:
 	Array animation_info(const String &ani_name);
 	// A .wrl laid out (d3sno's lay_out_world, every marker set made): {"generated", "generators",
 	// "scenes": [{"scene": "Scene\<name>.scn", "appearance": "Appearance\<name>.app" ("" for none),
-	// "position": Vector3 (the minimum corner), "rotation": Quaternion, "centre", "half_extent": the scene's bounds (local)}],
+	// "position": Vector3 (the minimum corner), "rotation": Quaternion, "centre", "half_extent": the scene's bounds (local),
+	// "collision": "PhysMesh\<name>.phm" ("" for none)}],
 	// "markers": [{"type", "group", "handle", "actor": "Actor\<name>.acr" (actor markers; "" otherwise),
 	// "light": "Light\<name>.lit" (light markers only),
 	// "position": Vector3, "rotation": Quaternion, "scale", "conditional", "scene" (index, -1 for the
@@ -79,6 +80,17 @@ public:
 	// "time"}]}} with min and max as Color in the colour paths (the stored bytes as RGBA), else float;
 	// path names as d3::LIGHT_PATH_NAMES}; {} with get_error() set.
 	Dictionary light_info(const String &name);
+	// A scene's navigation (d3sno's navigation.parse_scene; on ps3 and x360 with its .nav):
+	// {"width", "height" (squares, edge included), "square" (2.5, the side in world units),
+	// "heights": PackedFloat32Array and "flags": PackedInt32Array per square, row by row (x fastest;
+	// square (x, y) covers [x, x+1) * square on x and [y, y+1) * square on y from the scene's
+	// position), "cells": PackedFloat32Array (min x y z, max x y z per cell, scene space),
+	// "cell_flags": PackedInt32Array, "has_sections" (false: ps3 or x360 without its .nav),
+	// "warnings": PackedStringArray}; {} with get_error() set.
+	Dictionary scene_navigation(const String &name);
+	// A .phm's triangles in use, three vertices each (the stored rows plus the mesh centre, scene
+	// space), every mesh of the file; [] with get_error() set (also for a file with no triangles).
+	PackedVector3Array collision_triangles(const String &name);
 
 	// The CoreTOC index (read on first use): the name of a SNO by (group, handle), "" when the index
 	// has none; the handle of a name (case folded), -1 when none.

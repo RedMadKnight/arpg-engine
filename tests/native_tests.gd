@@ -130,6 +130,7 @@ func _check_world(game: RefCounted) -> void:
 	if scenes.size() == 1:
 		check(scenes[0]["position"].is_equal_approx(Vector3(10, 0, 0))
 				and scenes[0]["half_extent"].is_equal_approx(Vector3(4, 4, 2)), "scene place and bounds")
+		check(scenes[0].get("collision") == "PhysMesh" + char(92) + "TA_Phys.phm", "scene collision mesh: " + str(scenes[0]))
 	var markers: Array = w.get("markers", [])
 	check(markers.size() == 2, "two markers placed, got %d" % markers.size())
 	if markers.size() == 2:
@@ -208,7 +209,7 @@ func _initialize() -> void:
 	check(game.list("Actor\\*").size() == 3, "list Actor\\* gives 3, got " + str(game.list("Actor\\*")))
 	check(game.list("actor/*.ACR").size() == 3, "list folds case and slashes")
 	# the CoreTOC index inside the archive (make_cpk_fixture.TOC)
-	check(game.index_size() == 10, "index has 10 names, got " + str(game.index_size()))
+	check(game.index_size() == 11, "index has 11 names, got " + str(game.index_size()))
 	check(game.index_unread().is_empty(), "index read: " + str(game.index_unread()))
 	check(game.sno_name(1, 10) == "TA_Box", "sno_name(1, 10)")
 	check(game.sno_name(1, -7) == "TA Gate (Prison)", "sno_name of a negative handle")
@@ -220,9 +221,44 @@ func _initialize() -> void:
 	_check_animation(game)
 	_check_world(game)
 	_check_light(game)
+	_check_navigation(game)
 	check(not game.has("Actor\\Missing.acr"), "has() of a missing file")
 	game.read("Actor\\Missing.acr")
 	check(not game.get_error().is_empty(), "reading a missing file sets an error")
 	check(not game.open(ProjectSettings.globalize_path("res://tests/fixture/no_such_dir")), "open of a missing folder fails")
 	print("%d checks, %d failed" % [checks, failures])
 	quit(1 if failures > 0 else 0)
+
+
+## TA_Scene's navigation and TA_Phys (make_cpk_fixture.switch_scn, switch_phm), and the walk map of
+## TA_World: the three walkable squares turned with the scene, and a path round the closed corner.
+func _check_navigation(game: RefCounted) -> void:
+	var n: Dictionary = game.scene_navigation("Scene" + char(92) + "TA_Scene.scn")
+	check(game.get_error().is_empty(), "scene_navigation: " + str(game.get_error()))
+	check(n.get("width") == 4 and n.get("height") == 4 and is_equal_approx(n.get("square", 0.0), 2.5)
+			and n.get("has_sections") == true and n.get("warnings", ["?"]).is_empty(), "navigation header: " + str(n))
+	var hs: PackedFloat32Array = n.get("heights", PackedFloat32Array())
+	var fl: PackedInt32Array = n.get("flags", PackedInt32Array())
+	if hs.size() == 16 and fl.size() == 16:
+		check(fl[5] == 1 and is_equal_approx(hs[5], 0.0) and fl[6] == 1 and is_equal_approx(hs[6], 10.0)
+				and fl[9] == 0 and fl[10] == 1 and absf(hs[10] - 5.0) < 0.001, "inner squares: %s %s" % [hs, fl])
+		check(fl[0] == 0 and is_equal_approx(hs[0], 0.0) and fl[15] == 0, "edge squares take the edge values")
+	else:
+		check(false, "a height and flags per square, got %d and %d" % [hs.size(), fl.size()])
+	check(n.get("cells") == PackedFloat32Array([0, 0, 0, 5, 5, 0]) and n.get("cell_flags") == PackedInt32Array([1]),
+			"navigation cell: " + str(n.get("cells")))
+	var t: PackedVector3Array = game.collision_triangles("PhysMesh" + char(92) + "TA_Phys.phm")
+	check(t == PackedVector3Array([Vector3(0, 0, 0), Vector3(2, 0, 0), Vector3(0, 2, 0)]),
+			"collision triangle (rows plus centre): " + str(t))
+	check(game.collision_triangles("Worlds" + char(92) + "TA_World.wrl").is_empty() and not game.get_error().is_empty(),
+			"a world is not a collision mesh")
+	var w: Dictionary = game.world_info("Worlds" + char(92) + "TA_World.wrl")
+	var s: Dictionary = w["scenes"][0]
+	var map := WalkMap.new()
+	map.build([[Transform3D(Basis(s["rotation"]), s["position"]), n]])
+	check(map.heights.size() == 3 and map.heights.has(Vector2i(2, 1)) and map.heights.has(Vector2i(2, 2))
+			and map.heights.has(Vector2i(1, 2)) and is_equal_approx(map.heights[Vector2i(2, 2)], 10.0),
+			"walkable squares turned with the scene: " + str(map.heights))
+	var path := map.find_path(map.centre_of(Vector2i(2, 1)), map.centre_of(Vector2i(1, 2)))
+	check(path.size() == 3 and path[1] == map.centre_of(Vector2i(2, 2)), "path round the closed corner: " + str(path))
+	check(map.nearest_walkable(Vector3(-20, -20, 0), 2) == Vector2i(-8, -8), "nothing walkable within reach")

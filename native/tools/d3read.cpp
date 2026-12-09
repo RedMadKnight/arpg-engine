@@ -13,12 +13,17 @@
 //   d3read GAME_DIR wrl:PATTERN OUT_FILE          hash of each world's canonical dump with its layout
 //                                                 (wrl_dump; scenes and marker sets found by the index)
 //   d3read GAME_DIR lit:PATTERN OUT_FILE          hash of each light's canonical dump (lit_dump)
+//   d3read GAME_DIR nav:PATTERN OUT_FILE          hash of each scene's navigation dump (nav_dump; on ps3
+//                                                 and x360 with Scene\<stem>\0000.nav when present)
+//   d3read GAME_DIR phm:PATTERN OUT_FILE          hash of each collision file's dump (phm_dump)
 //   d3read GAME_DIR toc OUT_FILE                  the CoreTOC index: "N group handle name" per name,
 //                                                 "H group handle lowered-name" per name lookup
 #include "d3/animation.h"
 #include "d3/appearance.h"
+#include "d3/collision.h"
 #include "d3/game_folder.h"
 #include "d3/light.h"
+#include "d3/navigation.h"
 #include "d3/texture.h"
 #include "d3/world.h"
 
@@ -320,6 +325,83 @@ std::string f32_or_name(float f) {
 	return hex_f32(&f, 1);
 }
 
+// The canonical dump of a scene's navigation (floats as their float32 bits):
+//   H width height type squares edges(top bottom left right) height_min height_max edge_height
+//     edge_flags cells neighbours coarse_feet coarse_inverse coarse_squares coarse_w coarse_h lookups
+//     borders has_sections
+//   G z flags per grid entry; C min(3) max(3) flags count first per cell; N flags cell per neighbour;
+//   Q flags count first per coarse square; K flags cell per lookup; B cell sides per border;
+//   F the special flag bytes in hex; X a warning per line.
+std::string nav_dump(const d3::Navigation &n) {
+	const d3::NavHeader &h = n.header;
+	std::string out = "H";
+	for (uint32_t u : { h.width, h.height, h.type, h.square_count, h.edge_top, h.edge_bottom, h.edge_left, h.edge_right }) {
+		out += " " + std::to_string(u);
+	}
+	out += hex_f32(&h.height_min, 1) + hex_f32(&h.height_max, 1) + hex_f32(&h.edge_height, 1) + " " +
+			std::to_string(h.edge_flags) + " " + std::to_string(h.cell_count) + " " + std::to_string(h.neighbour_count) +
+			hex_f32(&h.coarse_feet, 1) + hex_f32(&h.coarse_feet_inverse, 1);
+	for (uint32_t u : { h.coarse_squares, h.coarse_width, h.coarse_height, h.lookup_count, h.border_count }) {
+		out += " " + std::to_string(u);
+	}
+	out += n.has_sections ? " 1\n" : " 0\n";
+	auto pairs = [&](const char *tag, const std::vector<d3::NavPair16> &rows) {
+		for (const d3::NavPair16 &p : rows) {
+			out += std::string(tag) + " " + std::to_string(p.a) + " " + std::to_string(p.b) + "\n";
+		}
+	};
+	pairs("G", n.grid);
+	for (const d3::NavCell &c : n.cells) {
+		out += "C" + hex_f32(c.min, 3) + hex_f32(c.max, 3) + " " + std::to_string(c.flags) + " " +
+				std::to_string(c.neighbour_count) + " " + std::to_string(c.first_neighbour) + "\n";
+	}
+	pairs("N", n.neighbours);
+	for (const d3::CoarseSquare &q : n.coarse) {
+		out += "Q " + std::to_string(q.flags) + " " + std::to_string(q.count) + " " + std::to_string(q.first_lookup) + "\n";
+	}
+	pairs("K", n.lookups);
+	pairs("B", n.borders);
+	out += "F ";
+	char buf[4];
+	for (uint8_t b : n.special_flags) {
+		std::snprintf(buf, sizeof buf, "%02x", b);
+		out += buf;
+	}
+	out += "\n";
+	for (const std::string &w : n.warnings) {
+		out += "X " + w + "\n";
+	}
+	return out;
+}
+
+// The canonical dump of a collision file: "P flags meshes", per mesh
+// "M centre(3) half(3) scale(3) tree_height triangle_count flags material nodes table vertices",
+// "V x y z w" per stored vertex row, "T v0 v1 v2 n0 n1 n2 material flags" per triangle in use;
+// "X warning" per warning.
+std::string phm_dump(const d3::CollisionFile &c) {
+	std::string out = "P " + std::to_string(c.flags) + " " + std::to_string(c.meshes.size()) + "\n";
+	for (const d3::CollisionMesh &m : c.meshes) {
+		out += "M" + hex_f32(m.centre, 3) + hex_f32(m.half_extent, 3) + hex_f32(m.box_scale, 3) + " " +
+				std::to_string(m.tree_height) + " " + std::to_string(m.triangle_count) + " " + std::to_string(m.flags) + " " +
+				std::to_string(m.material) + " " + std::to_string(m.node_count) + " " + std::to_string(m.table_count) + " " +
+				std::to_string(m.vertex_count()) + "\n";
+		for (size_t i = 0; i < m.vertex_count(); i++) {
+			out += "V" + hex_f32(&m.rows[i * 4], 4) + "\n";
+		}
+		for (const d3::CollisionTriangle &t : m.triangles) {
+			out += "T";
+			for (int32_t v : { t.vertices[0], t.vertices[1], t.vertices[2], t.neighbours[0], t.neighbours[1], t.neighbours[2] }) {
+				out += " " + std::to_string(v);
+			}
+			out += " " + std::to_string(t.material) + " " + std::to_string(t.flags) + "\n";
+		}
+	}
+	for (const std::string &w : c.warnings) {
+		out += "X " + w + "\n";
+	}
+	return out;
+}
+
 // "L handle flags ignore type texture duration priority distance", then per state and path
 // "P state path count loop_start loop_end distribution function at_zero at_one" and a line
 // "N min max time" per node (colours as 8 hex digits of the stored bytes).
@@ -454,8 +536,10 @@ int main(int argc, char **argv) {
 	bool mrks = mode.rfind("mrk:", 0) == 0;
 	bool wrls = mode.rfind("wrl:", 0) == 0;
 	bool lits = mode.rfind("lit:", 0) == 0;
+	bool navs = mode.rfind("nav:", 0) == 0;
+	bool phms = mode.rfind("phm:", 0) == 0;
 	const char *dump_dir = std::getenv("D3READ_DUMP");
-	if (textures || apps || anis || scns || mrks || wrls || lits) {
+	if (textures || apps || anis || scns || mrks || wrls || lits || navs || phms) {
 		names = game.list(mode.substr(4));
 	} else if (mode == "*") {
 		names = game.list("*");
@@ -536,10 +620,26 @@ int main(int argc, char **argv) {
 			}
 			data.assign(text.begin(), text.end());
 		}
-		if (scns || mrks || wrls || lits) {
+		if (scns || mrks || wrls || lits || navs || phms) {
 			std::string text;
 			bool ok;
-			if (lits) {
+			if (navs) {
+				std::vector<uint8_t> nav;
+				bool has_nav = false;
+				if (game.build() != "switch") {
+					std::string bare = name.substr(0, name.find('|'));
+					std::string ignored;
+					has_nav = game.read(bare.substr(0, bare.rfind('.')) + "\\0000.nav", nav, &ignored);
+				}
+				d3::Navigation n;
+				ok = d3::parse_navigation(data.data(), data.size(), game.build(), has_nav ? nav.data() : nullptr,
+						nav.size(), n, &error);
+				text = ok ? nav_dump(n) : "";
+			} else if (phms) {
+				d3::CollisionFile c;
+				ok = d3::parse_collision(data.data(), data.size(), game.build(), c, &error);
+				text = ok ? phm_dump(c) : "";
+			} else if (lits) {
 				d3::LightFile l;
 				ok = d3::parse_light(data.data(), data.size(), game.build(), l, &error);
 				text = ok ? lit_dump(l) : "";

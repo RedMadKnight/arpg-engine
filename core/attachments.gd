@@ -71,3 +71,19 @@ static func offset(skeleton: Skeleton3D, hp: Dictionary) -> Transform3D:
 	if b < 0:
 		return t
 	return skeleton.get_bone_global_rest(b).affine_inverse() * t
+
+
+## The hardpoints of a mesh read directly (D3Game.appearance_info) in the export's form, for setup:
+## rotation and position as arrays, and the name of each SLOTS hardpoint found by its name hash.
+static func native_json(info: Dictionary) -> Dictionary:
+	var names := {}
+	for slot: Array in SLOTS:
+		names[Outfit.name_hash(slot[0])] = slot[0]
+	var out: Array = []
+	for hp: Dictionary in info.get("hardpoints", []):
+		var q: Quaternion = hp.get("rotation", Quaternion.IDENTITY)
+		var p: Vector3 = hp.get("position", Vector3.ZERO)
+		out.append({"index": hp.get("index", out.size()), "hash": int(hp.get("hash", 0)),
+				"name": names.get(int(hp.get("hash", 0))), "bone": int(hp.get("bone", -1)),
+				"flag": int(hp.get("flag", 0)), "rotation": [q.x, q.y, q.z, q.w], "position": [p.x, p.y, p.z]})
+	return {"hardpoints": out}

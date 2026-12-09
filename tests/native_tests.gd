@@ -25,6 +25,8 @@ func _check_appearance(game: RefCounted) -> void:
 	var hps: Array = info.get("hardpoints", [])
 	check(hps.size() == 1 and hps[0]["bone"] == 1 and hps[0]["position"].is_equal_approx(Vector3(0.5, 0, 0)),
 			"one hardpoint on bone 1")
+	var as_export: Array = Attachments.native_json(info)["hardpoints"]
+	check(as_export.size() == 1 and as_export[0]["index"] == 0 and as_export[0]["hash"] == 0x2000 			and as_export[0]["flag"] == 0 and as_export[0]["name"] == null and as_export[0]["position"] == [0.5, 0.0, 0.0] 			and as_export[0]["rotation"] == [0.0, 0.0, 0.0, 1.0], "the hardpoint in the export's form")
 	var glb: PackedByteArray = game.appearance_glb("Appearance\\TA_Rig.app")
 	var doc := GLTFDocument.new()
 	var state := GLTFState.new()

@@ -124,8 +124,14 @@ In the viewer, **Game textures (read directly)** lists every texture of the game
 one when you click it; **Game meshes (read directly)** does the same for appearances, textured with
 the same outfit choices as an export (look, armour component per body slot, hair style; the look the
 actor of the same name weighs highest first), and with that actor's animations (else, on request, those
-of the first actor found that uses the mesh). Attachments are not read directly yet; the actor list
-still comes from an export.
+of the first actor found that uses the mesh). **Game actors (read directly)** lists the game folder's
+actors (`Actor\*.acr`) and shows the appearance an actor links, with its animations and default look.
+On a mesh read directly the **Attached** slots take actors from that list: the attached appearance is
+read and textured the same way (in its actor's default look) and placed at the hardpoint read from the
+mesh (`Attachments.native_json` names the slot hardpoints by their name hash). Options:
+`--native-actor=NAME`, also with `--attach=hp_helm:NAME,...`. Checked: the 178 hardpoints of the 84
+appearances of a Switch export match its `data/app` JSON; a Barbarian with a helmet, shoulder pads, an axe
+and a shield looks the same from the export and read directly.
 
 Building it needs CMake and a C++17 compiler (on Windows, Visual Studio 2022 or later):
 

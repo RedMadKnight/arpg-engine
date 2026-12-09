@@ -13,9 +13,13 @@ extends Node3D
 ##   --texture=NAME    read this .tex straight from the game folder (native module) and show it
 ##   --app=NAME        read this .app straight from the game folder (native module) and show it
 ##   --screenshot=PNG  save one frame to this file and quit
+##   --view=YAW,PITCH,ZOOM,HEIGHT   camera angles (radians), distance as a fraction of the framed
+##                     one, look-at height as a fraction of the model's
 ##   --game=DIR --d3sno=DIR --build=switch   the game folder, d3sno's folder and the build (remembered)
 ##   --load-list=1     list the game folder's actors (as the Load actor list button)
 ##   --attach=hp_helm:NAME[,hp_shield:NAME]   export these game actors (when needed) and attach them
+##   --native-actor=NAME   show this actor read straight from the game folder (with --attach: attach
+##                         actors read the same way)
 ##   --fetch=NAME      export this actor of the game folder into the open export folder and show it
 
 const SETTINGS := "user://viewer.cfg"
@@ -62,6 +66,7 @@ var native: Object = null       # D3Game (the native module) on the game folder,
 var native_dir := ""
 var native_textures: PackedStringArray = []
 var native_apps: PackedStringArray = []
+var native_actors: PackedStringArray = []
 var native_mesh := ""         # the .app shown when it was read directly, for its animations
 var native_info := {}         # its appearance_info
 var native_textured := 0      # parts textured in the chosen look
@@ -97,11 +102,13 @@ func _ready() -> void:
 		var wanted := String(args["parts"]).split(",")
 		_set_parts(func(i: int) -> bool: return str(i) in wanted)
 	_apply_anim_args()
+	var direct_model := args.has("app") or args.has("native-actor")
 	if args.has("attach"):
 		for pair in String(args["attach"]).split(",", false):
 			var kv := pair.split(":")
 			if kv.size() == 2:
 				attach_queue.append([kv[0], kv[1]])
+	if args.has("attach") and not direct_model:
 		_next_attach.call_deferred()
 	elif args.has("load-list"):
 		mode_button.select(2)
@@ -111,17 +118,23 @@ func _ready() -> void:
 		mode_button.select(2)
 		_on_mode_changed(2)
 		_fetch_actor(String(args["fetch"]))
-	elif args.has("texture") or args.has("app"):
-		var direct := 3 if args.has("texture") else 4
+	elif args.has("texture") or direct_model:
+		var direct := 3 if args.has("texture") else (5 if args.has("native-actor") else 4)
 		mode_button.select(direct)
 		_on_mode_changed(direct)
 		if args.has("texture"):
 			_show_native_texture(String(args["texture"]))
 		else:
-			_show_native_mesh(String(args["app"]))
+			if args.has("native-actor"):
+				var actor := String(args["native-actor"])
+				_show_native_actor(actor if actor.contains(char(92)) else "Actor" + char(92) + actor + ".acr")
+			else:
+				_show_native_mesh(String(args["app"]))
 			_apply_outfit_args()
 			_apply_anim_args()
-		if args.has("screenshot"):
+		if args.has("attach") and direct_model:
+			_next_attach.call_deferred()
+		elif args.has("screenshot"):
 			_screenshot.call_deferred(String(args["screenshot"]))
 	elif args.has("screenshot"):
 		_screenshot.call_deferred(String(args["screenshot"]))
@@ -208,6 +221,9 @@ func _fill_list() -> void:
 	if mode_button.selected == 4:
 		_fill_native_meshes()
 		return
+	if mode_button.selected == 5:
+		_fill_native_actors()
+		return
 	if index == null:
 		return
 	var group := "acr" if mode_button.selected == 0 else "app"
@@ -230,6 +246,12 @@ func _on_item_selected(row: int) -> void:
 	tex_view.visible = false
 	if pick[0] == "native_app":
 		_show_native_mesh(pick[1])
+		return
+	if pick[0] == "native_acr":
+		if not attach_target.is_empty():
+			_attach_native(attach_target, pick[1])
+		else:
+			_show_native_actor(pick[1])
 		return
 	if pick[0] == "game":
 		var handle := _exported_handle(pick[1])
@@ -444,6 +466,7 @@ func _native_game() -> Object:
 		return null
 	native_textures = native.call("list", "*.tex")
 	native_apps = native.call("list", "*.app")
+	native_actors = native.call("list", "*.acr")
 	print("native: opened %d archives (%s) in %d ms" % [native.call("archives").size(), native.call("get_build"),
 			Time.get_ticks_msec() - t0])
 	return native
@@ -471,8 +494,33 @@ func _fill_native_meshes() -> void:
 	_status("%d of %d meshes, read straight from the game folder" % [shown.size(), native_apps.size()])
 
 
-## An .app read and turned into glTF by the native module: skeleton and geometry, no materials yet.
-func _show_native_mesh(name: String) -> void:
+func _fill_native_actors() -> void:
+	if _native_game() == null:
+		return
+	var needle := filter_edit.text.strip_edges().to_lower()
+	for name: String in native_actors:
+		if needle.is_empty() or name.to_lower().contains(needle):
+			item_list.add_item(name.get_file().get_basename())
+			shown.append(["native_acr", name])
+	_status("%d of %d actors, read straight from the game folder" % [shown.size(), native_actors.size()])
+
+
+## An actor read directly: its appearance, with the animations and the default look of this actor.
+func _show_native_actor(name: String) -> void:
+	var g := _native_game()
+	if g == null:
+		return
+	var info: Dictionary = g.call("actor_info", name)
+	var app := String(info.get("appearance", ""))
+	if app.is_empty():
+		_status("%s has no appearance" % name)
+		return
+	_show_native_mesh(app, name)
+
+
+## An .app read and turned into glTF by the native module. `actor` (optional) gives the animations
+## and the default look; without it, the actor of the same name does when it links this mesh.
+func _show_native_mesh(name: String, actor := "") -> void:
 	var g := _native_game()
 	if g == null:
 		return
@@ -500,29 +548,18 @@ func _show_native_mesh(name: String) -> void:
 	var t1 := Time.get_ticks_msec()
 	_setup_native_outfit(info)
 	info_label.text += "\nTextures: %d parts, decoded in %d ms" % [native_textured, Time.get_ticks_msec() - t1]
+	attachments = Attachments.new()
+	attachments.setup(Attachments.native_json(info))
+	_fill_attach_ui()
 	_status(name)
-	_fill_native_anims(g, name)
+	_fill_native_anims(g, name, actor)
 
 
 ## The outfit of a mesh read directly: the same choices as for an export (look, armour component per
 ## body slot, hair style), from the parts' name info and the materials' per-look flags.
 func _setup_native_outfit(info: Dictionary) -> void:
-	var nodes: Array = []
-	var materials := {}
-	for part: Dictionary in info.get("parts", []):
-		nodes.append({"name": part["node"], "extras": {"d3sno_part": part.get("part", {})}})
-		var looks: Array = []
-		for flag in part.get("drawn", PackedInt32Array()):
-			looks.append({"visible": flag != 0, "textures": []})
-		materials[int(part["material"])] = looks
-	var app_json := {"looks": [], "materials": []}
-	var hashes: Array = info.get("looks", [])
-	for i in hashes.size():
-		app_json["looks"].append({"index": i, "hash": hashes[i]})
-	for hash: int in materials:
-		app_json["materials"].append({"hash": hash, "looks": materials[hash]})
 	outfit = Outfit.new()
-	outfit.setup(nodes, app_json)
+	outfit.setup(_native_outfit_nodes(info), _native_outfit_json(info))
 	var by_name := {}
 	for mi: MeshInstance3D in ModelLoader.find_all(model, "MeshInstance3D"):
 		by_name[String(mi.name)] = mi
@@ -533,11 +570,38 @@ func _setup_native_outfit(info: Dictionary) -> void:
 	_fill_outfit_ui()
 
 
+## The nodes Outfit.setup takes, from the parts of a mesh read directly.
+static func _native_outfit_nodes(info: Dictionary) -> Array:
+	var nodes: Array = []
+	for part: Dictionary in info.get("parts", []):
+		nodes.append({"name": part["node"], "extras": {"d3sno_part": part.get("part", {})}})
+	return nodes
+
+
+## The appearance JSON Outfit.setup takes (looks, per-look material visibility), from a mesh read
+## directly.
+static func _native_outfit_json(info: Dictionary) -> Dictionary:
+	var materials := {}
+	for part: Dictionary in info.get("parts", []):
+		var looks: Array = []
+		for flag in part.get("drawn", PackedInt32Array()):
+			looks.append({"visible": flag != 0, "textures": []})
+		materials[int(part["material"])] = looks
+	var app_json := {"looks": [], "materials": []}
+	var hashes: Array = info.get("looks", [])
+	for i in hashes.size():
+		app_json["looks"].append({"index": i, "hash": hashes[i]})
+	for hash: int in materials:
+		app_json["materials"].append({"hash": hash, "looks": materials[hash]})
+	return app_json
+
+
 ## The animations of a mesh read directly come from an actor that uses it: the actor of the same
 ## name when it links this mesh, else (on request, as it reads every actor) the first actor found.
-func _fill_native_anims(g: Object, app: String) -> void:
+func _fill_native_anims(g: Object, app: String, actor := "") -> void:
 	native_mesh = app
-	var actor := "Actor" + char(92) + app.get_file().get_basename() + ".acr"
+	if actor.is_empty():
+		actor = "Actor" + char(92) + app.get_file().get_basename() + ".acr"
 	var items: Array = []
 	if g.call("has", actor):
 		var info: Dictionary = g.call("actor_info", actor)
@@ -595,12 +659,16 @@ func _search_native_actors() -> void:
 
 ## Look `look` on a mesh read directly: each part gets its diffuse texture, decoded by the native
 ## module; a part whose material is not drawn in that look is hidden. Returns the parts textured.
-func _texture_native_parts(g: Object, info: Dictionary, look: int) -> int:
+func _texture_native_parts(g: Object, info: Dictionary, look: int, root: Node = null) -> int:
 	var by_node := {}
 	for part: Dictionary in info.get("parts", []):
 		by_node[ModelLoader.joint_key(part["node"])] = part
 	var done := 0
-	for mi: MeshInstance3D in ModelLoader.find_all(model, "MeshInstance3D"):
+	# the model's own parts only: attached meshes hang under its skeleton and reuse node names
+	var meshes: Array = part_nodes if root == null else ModelLoader.find_all(root, "MeshInstance3D")
+	for mi: MeshInstance3D in meshes:
+		if mi == null:
+			continue
 		var part: Dictionary = by_node.get(ModelLoader.joint_key(String(mi.name)), {})
 		var diffuse: PackedStringArray = part.get("diffuse", PackedStringArray())
 		if not mi.visible or look >= diffuse.size() or diffuse[look].is_empty() or mi.mesh == null:
@@ -806,11 +874,15 @@ func _exit_tree() -> void:
 ## the next actor picked there (exported first when needed) is attached instead of shown.
 func _choose_attachment(hardpoint: String, hint: String) -> void:
 	attach_target = hardpoint
-	mode_button.select(2)
-	_on_mode_changed(2)
+	var mode := 2 if native_mesh.is_empty() else 5
+	mode_button.select(mode)
+	_on_mode_changed(mode)
 	filter_edit.text = hint
 	_fill_list()
-	_status("choose what to attach at %s: click an exported actor, or double-click one to export it" % hardpoint)
+	if mode == 5:
+		_status("choose what to attach at %s: click an actor" % hardpoint)
+	else:
+		_status("choose what to attach at %s: click an exported actor, or double-click one to export it" % hardpoint)
 
 
 func _attach(hardpoint: String, actor_handle: int, actor_name: String) -> void:
@@ -831,6 +903,54 @@ func _attach(hardpoint: String, actor_handle: int, actor_name: String) -> void:
 	if scene == null:
 		_status("the mesh of %s could not be read" % actor_name)
 		return
+	_place_attached(hardpoint, hp, scene, actor_name)
+
+
+## An actor read directly, attached at `hardpoint`: its appearance in the actor's default look.
+func _attach_native(hardpoint: String, actor: String) -> void:
+	attach_target = ""
+	var g := _native_game()
+	if model == null or g == null:
+		_status("show a character first")
+		return
+	var hp := attachments.find(hardpoint)
+	if hp.is_empty():
+		_status("this appearance has no %s" % hardpoint)
+		return
+	if not actor.contains(char(92)):
+		actor = "Actor" + char(92) + actor + ".acr"
+	var actor_info: Dictionary = g.call("actor_info", actor)
+	var app := String(actor_info.get("appearance", ""))
+	var label := actor.get_file().get_basename()
+	if app.is_empty():
+		_status("%s has no appearance" % label)
+		return
+	var scene := ModelLoader.load_glb_buffer(g.call("appearance_glb", app, false))
+	if scene == null:
+		_status("the mesh of %s could not be read: %s" % [label, g.call("get_error")])
+		return
+	var info: Dictionary = g.call("appearance_info", app)
+	var look := Outfit.new()
+	look.setup(_native_outfit_nodes(info), _native_outfit_json(info))
+	var best_weight := -1
+	for l: Dictionary in actor_info.get("looks", []):
+		var i := look.look_index(int(l.get("hash", -1)))
+		if i >= 0 and int(l.get("weight", 0)) > best_weight:
+			look.look_choice = i
+			best_weight = int(l.get("weight", 0))
+	var by_name := {}
+	for mi: MeshInstance3D in ModelLoader.find_all(scene, "MeshInstance3D"):
+		by_name[String(mi.name)] = mi
+	for i in look.parts.size():
+		var mi: MeshInstance3D = by_name.get(look.parts[i]["name"])
+		if mi != null:
+			mi.visible = look.is_drawn(i)
+	_texture_native_parts(g, info, look.look_choice, scene)
+	_place_attached(hardpoint, hp, scene, label)
+
+
+## Puts an attached mesh at its hardpoint: under the hardpoint's bone (following it) or the model.
+func _place_attached(hardpoint: String, hp: Dictionary, scene: Node3D, actor_name: String) -> void:
 	_detach(hardpoint)
 	var holder_node := Node3D.new()
 	holder_node.name = "Attached_" + hardpoint
@@ -868,6 +988,10 @@ func _next_attach() -> void:
 		return
 	var job: Array = attach_queue.pop_front()
 	attach_target = job[0]
+	if not native_mesh.is_empty():
+		_attach_native(job[0], job[1])
+		_next_attach.call_deferred()
+		return
 	var handle := _exported_handle(job[1])
 	if handle >= 0:
 		_attach(job[0], handle, job[1])
@@ -1183,6 +1307,7 @@ func _build_ui() -> void:
 	mode_button.add_item("Game actors (export on demand)")
 	mode_button.add_item("Game textures (read directly)")
 	mode_button.add_item("Game meshes (read directly)")
+	mode_button.add_item("Game actors (read directly)")
 	mode_button.item_selected.connect(_on_mode_changed)
 	left.add_child(mode_button)
 	game_box = VBoxContainer.new()

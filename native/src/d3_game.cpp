@@ -201,10 +201,13 @@ Dictionary D3Game::appearance_info(const String &name) {
 		d["parent"] = b.parent;
 		bones.push_back(d);
 	}
-	Array hardpoints;
-	for (const d3::Hardpoint &h : app.hardpoints) {
+	Array hardpoints;  // as d3sno hardpoints_json, without the name (the caller hashes the names it knows)
+	for (size_t i = 0; i < app.hardpoints.size(); i++) {
+		const d3::Hardpoint &h = app.hardpoints[i];
 		Dictionary d;
+		d["index"] = int64_t(i);
 		d["hash"] = int64_t(h.hash);
+		d["flag"] = int64_t(h.flag);
 		d["bone"] = h.bone;
 		d["rotation"] = Quaternion(h.rotation[0], h.rotation[1], h.rotation[2], h.rotation[3]);
 		d["position"] = Vector3(h.position[0], h.position[1], h.position[2]);

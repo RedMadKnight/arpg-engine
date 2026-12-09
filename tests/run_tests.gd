@@ -36,6 +36,7 @@ func _run() -> void:
 	_game_catalog_checks()
 	_attachment_checks()
 	_reparent_checks()
+	_native_hardpoint_checks()
 	check(ExportIndex.link(null).is_empty(), "a null link is empty")
 	check(ExportIndex.missing_data(index.read_json("acr", 9101), app_json) == "", "the fixture export has every field the viewer uses")
 	check(ExportIndex.missing_data({"looks": []}, null).contains("0.29"), "no appearance JSON: older than 0.29")
@@ -106,6 +107,21 @@ func _run() -> void:
 		check(q.is_equal_approx(want) or q.is_equal_approx(-want), "the top bone turns 45 degrees at half time (got %s)" % q)
 	_finish()
 
+
+
+
+## Hardpoints of a mesh read directly, named by their hash (Attachments.native_json).
+func _native_hardpoint_checks() -> void:
+	var info := {"hardpoints": [
+		{"index": 0, "hash": Outfit.name_hash("hp_helm"), "flag": 0, "bone": 3,
+			"rotation": Quaternion(0, 0, 0, 1), "position": Vector3(0, 0, 2)},
+		{"index": 1, "hash": 0x1234, "flag": 1, "bone": -1, "rotation": Quaternion(0, 0, 0, 1), "position": Vector3.ZERO}]}
+	var a := Attachments.new()
+	a.setup(Attachments.native_json(info))
+	check(a.find("hp_helm").get("bone") == 3, "a slot hardpoint read directly is found by name")
+	check(a.offered().size() == 1 and a.offered()[0][0] == "hp_helm", "only named slots are offered")
+	check(Attachments.transform_of(a.find("hp_helm")).origin == Vector3(0, 0, 2), "its transform is kept")
+	check(a.hardpoints[1]["name"] == null, "a hash of no slot name has no name")
 
 
 ## Tracks made for a farther parent (ModelLoader.reparent_tracks) on a hand-made skeleton:

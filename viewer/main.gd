@@ -1379,15 +1379,40 @@ func _on_world_click(at: Vector2) -> void:
 		if was_acting:  # a click on an actor playing or holding a picked animation: back to standing
 			_rest(hit)
 			_status("%s: back to its standing animation" % hit.name)
+			return
+		if walker != null and walk_map != null and not _use_item(hit).is_empty():
+			# an object the hero can use (a chest, a door, a log): the hero walks to it, then uses it
+			use_target = hit
+			walk_path = walk_map.find_path(walker.position, hit.position)
+			if walk_path.size() > 0:
+				walk_path.remove_at(0)
+			while walk_path.size() > 0 and _flat_distance(walk_path[walk_path.size() - 1], hit.position) < USE_STOP:
+				walk_path.remove_at(walk_path.size() - 1)  # stand beside it, not inside it
+			_status("walking to %s" % hit.name)
+			if walk_path.is_empty():
+				_arrive_to_use()
 		return
+	use_target = null
 	_clear_pick()
 	if walker == null or walk_map == null:
 		return
+	var p := _ground_under(at)
+	if is_nan(p.x):
+		return
+	walk_path = walk_map.find_path(walker.position, p)
+	if walk_path.size() > 0:
+		walk_path.remove_at(0)
+	_status("walking: %d squares" % walk_path.size() if walk_path.size() > 0 else "no way there")
+
+
+## The walkable ground under a screen point, in game space (the walker's parent), or NAN when the ray
+## runs along the ground.
+func _ground_under(at: Vector2) -> Vector3:
 	var to_game := (walker.get_parent() as Node3D).global_transform.affine_inverse()
 	var origin := to_game * camera.project_ray_origin(at)
 	var dir := (to_game.basis * camera.project_ray_normal(at)).normalized()
 	if absf(dir.z) < 1e-4:
-		return
+		return Vector3(NAN, NAN, NAN)
 	var z := walker.position.z
 	var p := origin
 	for i in 4:
@@ -1396,13 +1421,27 @@ func _on_world_click(at: Vector2) -> void:
 		if is_nan(h):
 			break
 		z = h
-	walk_path = walk_map.find_path(walker.position, p)
-	if walk_path.size() > 0:
-		walk_path.remove_at(0)
-	_status("walking: %d squares" % walk_path.size() if walk_path.size() > 0 else "no way there")
+	return p
+
+
+## A standing hero turns, smoothly, toward the ground under the mouse pointer (our own choice: the
+## hero looks where the player points). Not over the side panels, not while it uses something.
+const FACE_RATE := 10.0  # per second, of the remaining turn
+func _face_pointer(delta: float) -> void:
+	if walker == null or walk_map == null or walker_player == null or not walk_path.is_empty() or use_target != null:
+		return
+	var mouse := get_viewport().get_mouse_position()
+	if get_viewport().gui_get_hovered_control() != null:
+		return
+	var p := _ground_under(mouse)
+	var d := p - walker.position
+	if is_nan(p.x) or Vector2(d.x, d.y).length() < 1.0:
+		return
+	walker.rotation.z = lerp_angle(walker.rotation.z, atan2(d.y, d.x), 1.0 - exp(-delta * FACE_RATE))
 
 
 func _step_walker(delta: float) -> void:
+	_face_pointer(delta)
 	if walker == null or walk_path.is_empty():
 		return
 	if walker_player != null and walker_player.current_animation != &"walk":
@@ -1428,6 +1467,54 @@ func _step_walker(delta: float) -> void:
 		_move_body(walker)
 	if walk_path.is_empty() and walker_player != null:
 		walker_player.play(&"idle", BLEND_TIME)
+	if walk_path.is_empty() and use_target != null:
+		_arrive_to_use()
+
+
+## Using an object: the first of these tags its anim set has plays on it, and holds its last pose
+## (an object's chosen animation does); a click on it again closes it. Which tag means "use" is our
+## own reading of the tag names (an opening chest or door, a falling log or a breaking barrel).
+const USE_TAGS := ["Opening", "Open", "Death 1", "Death"]
+const USE_REACH := 14.0  # game units from the hero to the object's place, to use it from there
+const USE_STOP := 5.0    # the hero stops this far from the object's place (our own choice)
+
+
+static func _flat_distance(a: Vector3, b: Vector3) -> float:
+	return Vector2(a.x - b.x, a.y - b.y).length()
+var use_target: Node3D = null
+
+
+## The animation item an object plays when used, or {} for an actor that is not an object (a monster,
+## a critter, a hero) or has none of USE_TAGS.
+func _use_item(piece: Node3D) -> Dictionary:
+	var g := _native_game()
+	if g == null or not piece.has_meta("actor"):
+		return {}
+	var actor: String = piece.get_meta("actor")
+	var info: Dictionary = g.call("actor_info", actor)
+	if int(info.get("type", 0)) in [ACTOR_MONSTER, ACTOR_CRITTER, ACTOR_PLAYER]:
+		return {}
+	var items := _native_anim_items(actor, info).filter(func(i: Dictionary) -> bool: return i["map"] == "default")
+	for tag: String in USE_TAGS:
+		for item: Dictionary in items:
+			if String(item["tag"]).to_lower() == tag.to_lower():
+				return item
+	return {}
+
+
+## The hero has stopped on the way to `use_target`: near enough, it turns to it and uses it.
+func _arrive_to_use() -> void:
+	var piece := use_target
+	use_target = null
+	if piece == null or not is_instance_valid(piece) or walker == null:
+		return
+	var d := piece.position - walker.position
+	if Vector2(d.x, d.y).length() > USE_REACH:
+		_status("%s: cannot get close enough to use it" % piece.name)
+		return
+	walker.rotation.z = atan2(d.y, d.x)
+	_select_actor(piece)
+	_play_on_picked(_use_item(piece))
 
 
 ## The animation an actor's anim set gives the first of `tags` it has (default map; the set's own

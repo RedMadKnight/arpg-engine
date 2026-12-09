@@ -163,7 +163,12 @@ place: movement and standing ones loop, the others play once and go back to stan
 holds its pose, as does any animation of an object (an actor that is not a monster, a critter or a
 hero: an opened chest stays open, a dropped log stays down); a click on an actor playing or holding a
 chosen animation sends it back to standing (the game has no such return; it is a viewer's convenience).
-An actor playing a chosen animation keeps playing it wherever the camera is. Of a file's permutations, the one named as the file is played. Ground textures with transparent pixels
+An actor playing a chosen animation keeps playing it wherever the camera is. A click on an object the
+hero can use (an actor that is not a monster, a critter or a hero, whose anim set has Opening, Open,
+Death 1 or Death, in that order: a chest, a door, a log trap) walks the hero to it, stopping 5 units
+short, and then it plays that animation and stays so (a chest open); a second click closes it. That
+these tags mean "use" is our own reading of their names. A standing hero turns toward the ground
+under the mouse pointer (our own choice). Of a file's permutations, the one named as the file is played. Ground textures with transparent pixels
 (fog, overlays) are blended. Each part's material names its shader map (`scene_river`,
 `scene_fogPlanes` and the like), and that name picks how a location's see-through surfaces are drawn,
 since the game's own shaders for them are not described: water (`scene_river*`, `scene_large_water*`;

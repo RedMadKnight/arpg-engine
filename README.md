@@ -152,6 +152,9 @@ point; only the actors near what the camera looks at move, the rest hold their p
 critters (the actor's `eType`) with a Town Walk or Walk animation rest a few seconds, then walk along
 an A* path to a random walkable square of their area near home, turned along the way, cross-fading
 between standing and walking; characters (and the hero) stop rather than walk through one another.
+When the hero comes within 22 units, a wandering monster or critter stops, stands and slowly turns
+to face it, and wanders on a little after the hero has gone (the reach and the turn are our own; the
+game's monsters notice by their AI, which is not read yet).
 That behaviour is our own, not the game's AI. Meshes with a skeleton blend with a depth pre-pass, so
 hair behind a head stays behind the face. Designer symbols (`eType` 9, such as the large clear spheres
 that mark path ends) are counted, not drawn. A click on an actor picks it (a ring at its feet) and

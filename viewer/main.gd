@@ -1531,6 +1531,18 @@ func _step_wanderers(delta: float) -> void:
 		if not player.active or piece.get_meta("acting", false):
 			continue
 		var path: PackedVector3Array = w["path"]
+		if _notices_hero(piece):
+			# the hero is near: stop, stand and turn to face it (slowly, as a head would follow)
+			if not path.is_empty():
+				w["path"] = PackedVector3Array()
+				player.play(&"idle", BLEND_TIME)
+			var to_hero := walker.position - piece.position
+			var s: float = w["scale"]
+			var yaw := atan2(piece.basis.x.y, piece.basis.x.x)
+			yaw = lerp_angle(yaw, atan2(to_hero.y, to_hero.x), 1.0 - exp(-delta * TURN_RATE))
+			piece.basis = Basis(Vector3(0, 0, 1), yaw).scaled(Vector3(s, s, s))
+			w["rest"] = 1.0 + randf() * 2.0  # once it leaves, a short pause before wandering on
+			continue
 		if path.is_empty():
 			w["rest"] -= delta
 			if w["rest"] > 0.0:
@@ -1575,6 +1587,18 @@ func _step_wanderers(delta: float) -> void:
 		w["path"] = path
 		if path.is_empty():
 			player.play(&"idle", BLEND_TIME)
+
+
+## Whether a wandering monster or critter sees the hero: within NOTICE_REACH on the ground and not
+## far above or below (another level of the town). The reach and the turning are our own: what the
+## game's monsters notice is decided by their AI, which is not read.
+const NOTICE_REACH := 22.0  # game units
+const TURN_RATE := 4.0      # per second, of the remaining turn
+func _notices_hero(piece: Node3D) -> bool:
+	if walker == null or not is_instance_valid(walker):
+		return false
+	var d := walker.position - piece.position
+	return Vector2(d.x, d.y).length() < NOTICE_REACH and absf(d.z) < 8.0
 
 
 ## Puts `body` in the square of its position (characters only: props and the ground do not move).

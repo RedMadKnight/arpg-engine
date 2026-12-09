@@ -157,7 +157,10 @@ hair behind a head stays behind the face. Designer symbols (`eType` 9, such as t
 that mark path ends) are counted, not drawn. A click on an actor picks it (a ring at its feet) and
 lists its anim set's animations, sorted by tag, under Animations; the one chosen plays on that actor in
 place: movement and standing ones loop, the others play once and go back to standing, and a death
-holds its pose. Of a file's permutations, the one named as the file is played. Ground textures with transparent pixels
+holds its pose, as does any animation of an object (an actor that is not a monster, a critter or a
+hero: an opened chest stays open, a dropped log stays down); a click on an actor playing or holding a
+chosen animation sends it back to standing (the game has no such return; it is a viewer's convenience).
+An actor playing a chosen animation keeps playing it wherever the camera is. Of a file's permutations, the one named as the file is played. Ground textures with transparent pixels
 (fog, overlays) are blended. Each part's material names its shader map (`scene_river`,
 `scene_fogPlanes` and the like), and that name picks how a location's see-through surfaces are drawn,
 since the game's own shaders for them are not described: water (`scene_river*`, `scene_large_water*`;

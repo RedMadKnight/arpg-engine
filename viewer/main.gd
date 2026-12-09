@@ -1368,7 +1368,11 @@ func _on_world_click(at: Vector2) -> void:
 		return
 	var hit := _pick_actor(at)
 	if hit != null:
+		var was_acting: bool = hit.get_meta("acting", false)
 		_select_actor(hit)
+		if was_acting:  # a click on an actor playing or holding a picked animation: back to standing
+			_rest(hit)
+			_status("%s: back to its standing animation" % hit.name)
 		return
 	_clear_pick()
 	if walker == null or walk_map == null:
@@ -1670,7 +1674,9 @@ func _clear_pick() -> void:
 
 
 ## Plays an animation of the picked actor on it. Movement and standing animations loop; the others
-## play once and go back to standing, but a death holds its last pose (until another is picked).
+## play once and go back to standing, but a death holds its last pose, and so does any animation of
+## an object (an actor that is not a monster, a critter or a hero: a chest stays open, a log stays
+## fallen), until another is picked or the actor is clicked again, which sends it back to standing.
 func _play_on_picked(item: Dictionary) -> void:
 	if picked == null or not is_instance_valid(picked):
 		return
@@ -1683,6 +1689,9 @@ func _play_on_picked(item: Dictionary) -> void:
 	var tag: String = item["tag"]
 	var loops := group == "AXETAGGROUP_ANIMATION_MOVEMENT" or tag.contains("Neutral") or tag.contains("Idle")
 	var holds := group == "AXETAGGROUP_ANIMATION_DEATH" and not tag.contains("Resurrection")
+	var kind := int((g.call("actor_info", picked.get_meta("actor")) as Dictionary).get("type", 0))
+	if not loops and kind not in [ACTOR_MONSTER, ACTOR_CRITTER, ACTOR_PLAYER]:
+		holds = true
 	var player := _actor_player(picked)
 	if not player.has_animation_library(&"act"):
 		player.add_animation_library(&"act", AnimationLibrary.new())
@@ -1715,10 +1724,21 @@ func _actor_player(piece: Node3D) -> AnimationPlayer:
 func _on_act_finished(anim_name: StringName, piece: Node3D) -> void:
 	if not String(anim_name).begins_with("act/") or not is_instance_valid(piece) or piece.get_meta("holds", false):
 		return
+	_rest(piece)
+
+
+## Sends an actor back to its standing animation (or, with none, its bind pose).
+func _rest(piece: Node3D) -> void:
 	piece.set_meta("acting", false)
+	piece.set_meta("holds", false)
 	var player := _actor_player(piece)
 	if player.has_animation(&"idle"):
 		player.play(&"idle", BLEND_TIME)
+	else:
+		player.stop()
+		var skel := ModelLoader.find_all(piece, "Skeleton3D")
+		if not skel.is_empty():
+			(skel[0] as Skeleton3D).reset_bone_poses()
 
 
 ## Only the actors near what the camera looks at are animated (the rest hold their pose), checked
@@ -1731,7 +1751,8 @@ func _update_world_players(delta: float) -> void:
 	var reach := camera.distance * 1.2
 	for p in world_players:
 		var piece := p.get_parent() as Node3D
-		p.active = piece.global_position.distance_to(camera.target) < reach
+		# an actor playing a picked animation keeps playing it wherever the camera is
+		p.active = piece.get_meta("acting", false) or piece.global_position.distance_to(camera.target) < reach
 
 
 ## The minimum of a light path's first node, or `fallback` when the path has none.

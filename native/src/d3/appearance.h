@@ -76,14 +76,26 @@ struct SubObject {
 	std::vector<uint8_t> influences;
 };
 
+// A texture's animation (d3sno presentation.parse_texture_animation): none, a scale (12 bytes),
+// a scroll (20 bytes: scale, then speed per tick) or the full form (144 bytes: U and V translation,
+// each initial, speed, delta; and more not used here).
+struct TextureAnimation {
+	enum Kind { NONE, SCALE, SCROLL, FULL } kind = NONE;
+	float scale[2] = { 1, 1 };
+	float speed[2] = { 0, 0 };
+	float translation[6] = { 0, 0, 0, 0, 0, 0 };
+};
+
 struct TextureSlot {
 	uint32_t type = 0;  // 1 diffuse, 2 lightmap
 	int32_t handle = -1;
+	TextureAnimation animation;
 };
 
 struct MaterialLook {
 	uint32_t flags = 0;       // bit 0: the material is drawn in this look
 	int32_t material_handle = -1;
+	int32_t shader_map = -1;  // the block's first field: a shader map (.shm) handle
 	std::vector<TextureSlot> textures;
 	int32_t texture(uint32_t type) const {  // the first slot of the type; -1 when none
 		for (const TextureSlot &t : textures) {

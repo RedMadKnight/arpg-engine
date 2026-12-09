@@ -842,6 +842,7 @@ func _show_native_world(name: String) -> void:
 		placed += 1
 		conditional += int(bool(m.get("conditional", false)))
 	_place_gizmos(root, gizmos)
+	_veil_box(root)
 	var lit := _place_game_lights(g, root, game_lights)
 	lines.append(_place_navigation(g, root, scenes))
 	_settle_wanderers()
@@ -1638,16 +1639,23 @@ func _texture_native_parts(g: Object, info: Dictionary, look: int, root: Node = 
 			image.generate_mipmaps()
 			texture = ImageTexture.create_from_image(image)
 			texture_cache[diffuse[look]] = texture
-		var material := StandardMaterial3D.new()
 		var slots: Array = part.get("slots", [])
-		if alpha and _is_water(diffuse[look], slots[look] if look < slots.size() else {}):
-			_water_material(material, texture)
-		else:
-			material.albedo_texture = texture
-			material.metallic = 0.0
+		var look_slots: Dictionary = slots[look] if look < slots.size() else {}
+		var shaders: PackedStringArray = part.get("shader", PackedStringArray())
+		var shader := shaders[look] if look < shaders.size() else ""
+		mi.set_meta("shader", shader)  # the game's shader map name, for looking into a location
+		mi.set_meta("diffuse", diffuse[look])
+		var material: Material = _location_material(g, shader, texture, look_slots) if alpha else null
+		if material == null and alpha and _is_water(diffuse[look], look_slots):
+			material = _water_shader_material(texture, false)
+		if material == null:
+			var plain := StandardMaterial3D.new()
+			plain.albedo_texture = texture
+			plain.metallic = 0.0
 			if alpha and _has_alpha(diffuse[look], texture):
-				material.transparency = (BaseMaterial3D.TRANSPARENCY_ALPHA_DEPTH_PRE_PASS if depth_pre_pass
+				plain.transparency = (BaseMaterial3D.TRANSPARENCY_ALPHA_DEPTH_PRE_PASS if depth_pre_pass
 						else BaseMaterial3D.TRANSPARENCY_ALPHA)
+			material = plain
 		for s in mi.mesh.get_surface_count():
 			mi.set_surface_override_material(s, material)
 		done += 1
@@ -1656,25 +1664,93 @@ func _texture_native_parts(g: Object, info: Dictionary, look: int, root: Node = 
 
 ## Water in a location: a material with a river mask in texture slot 55 (seen on every river of
 ## Tristram), or whose diffuse slot holds a water normal map (LargeWater_NM_trOut and the like),
-## made for the game's own water shader. That shader is not described in d3sno, so this is a
-## stand-in of our own: a tinted, partly clear, glossy surface with that texture as its normal map.
+## made for the game's own water shader: the test when the part's shader map has no name we know
+## (`_location_material` goes by that name first). That shader is not described in d3sno, so this is
+## a stand-in of our own (`viewer/water.gdshader`).
 const WATER_MASK_SLOT := 55
+const ALPHA_SLOT := 19  # SHADERTEX_ALPHA
+const WATER_SHADER := preload("res://viewer/water.gdshader")
+const VEIL_SHADER := preload("res://viewer/veil.gdshader")
+
+
+## A check box for the mist, fog and cloud surfaces of a location (drawn by our own reading).
+func _veil_box(root: Node3D) -> void:
+	var veils: Array[MeshInstance3D] = []
+	for mi: MeshInstance3D in ModelLoader.find_all(root, "MeshInstance3D"):
+		var sh := String(mi.get_meta("shader", "")).to_lower()
+		if sh.begins_with("scene_mistclouds") or sh.begins_with("scene_sandstorm") or sh.contains("fogplanes"):
+			veils.append(mi)
+	if veils.is_empty():
+		return
+	var box := CheckBox.new()
+	box.text = "Mist, fog and clouds (%d)" % veils.size()
+	box.button_pressed = true
+	box.toggled.connect(func(on: bool) -> void:
+		for mi in veils:
+			mi.visible = on)
+	world_box.add_child(box)
+
+
+## The material of a location's part whose shader map (its name, as the game names it) draws water,
+## mist, clouds or edges that fade out (`viewer/water.gdshader`, `viewer/veil.gdshader`), or null
+## for the others. How the game draws them is not described: these are our own stand-ins.
+func _location_material(g: Object, shader: String, texture: Texture2D, slots: Dictionary) -> Material:
+	var name := shader.to_lower()
+	if name.begins_with("scene_river") or name.begins_with("scene_large_water"):
+		return _water_shader_material(texture, true)
+	var veil := ShaderMaterial.new()
+	veil.shader = VEIL_SHADER
+	veil.set_shader_parameter("albedo_tex", texture)
+	if name.begins_with("scene_transparent_5_layer") and slots.has(ALPHA_SLOT):
+		var mask := _game_texture(g, slots[ALPHA_SLOT])
+		if mask == null:
+			return null
+		veil.set_shader_parameter("mask_tex", mask)
+		veil.set_shader_parameter("use_mask", true)
+		veil.set_shader_parameter("opacity", 0.9)
+		veil.set_shader_parameter("drift", Vector2(0.0, -0.45))  # a waterfall's streaks fall
+		veil.set_shader_parameter("soft", 1.0)
+	elif name.begins_with("scene_fogplanes") or name.begins_with("scene_interactive_fogplanes"):
+		veil.set_shader_parameter("drift", Vector2(0.01, 0.0))
+		veil.set_shader_parameter("opacity", 0.35)  # several overlap
+		veil.set_shader_parameter("soft", 4.0)
+		veil.set_shader_parameter("near_fade", 15.0)
+	elif name.begins_with("scene_mistclouds") or name.begins_with("scene_sandstorm"):
+		# banks of cloud in the chasms, opaque in their middle: faint, so the ground shows through
+		veil.set_shader_parameter("use_texture_alpha", false)
+		veil.set_shader_parameter("opacity", 0.12 if name.begins_with("scene_sandstorm") else 0.25)
+		veil.set_shader_parameter("drift", Vector2(0.006, 0.004))
+		veil.set_shader_parameter("soft", 12.0)
+		veil.set_shader_parameter("near_fade", 20.0)
+	elif name.begins_with("scene_vertalpha"):
+		pass  # the texture's alpha and the vertex alpha only
+	else:
+		return null
+	return veil
+
+
+func _water_shader_material(normal_map: Texture2D, vertex_alpha: bool) -> ShaderMaterial:
+	var water := ShaderMaterial.new()
+	water.shader = WATER_SHADER
+	water.set_shader_parameter("normal_tex", normal_map)
+	water.set_shader_parameter("vertex_alpha", vertex_alpha)
+	return water
+
+
+## A texture of the game folder, decoded once.
+func _game_texture(g: Object, name: String) -> Texture2D:
+	if not texture_cache.has(name):
+		var image: Image = g.call("texture", name)
+		if image == null:
+			return null
+		image.generate_mipmaps()
+		texture_cache[name] = ImageTexture.create_from_image(image)
+	return texture_cache[name]
 
 
 static func _is_water(diffuse: String, slots: Dictionary) -> bool:
 	var file := diffuse.get_file().to_lower()
 	return slots.has(WATER_MASK_SLOT) or (file.contains("water") and file.contains("_nm"))
-
-
-func _water_material(material: StandardMaterial3D, normal_map: Texture2D) -> void:
-	material.albedo_color = Color(0.10, 0.20, 0.24, 0.82)
-	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	material.normal_enabled = true
-	material.normal_texture = normal_map
-	material.normal_scale = 0.6
-	material.metallic = 0.0
-	material.roughness = 0.08
-	material.metallic_specular = 0.8
 
 
 ## Whether a decoded texture has transparent pixels (kept per name).

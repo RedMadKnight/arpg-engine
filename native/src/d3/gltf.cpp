@@ -169,6 +169,15 @@ std::string primitive(Buffer &buf, const Draw &d, const std::vector<uint16_t> *s
 			std::to_string(buf.add(d.positions.data(), 4 * d.positions.size(), FLOAT, "VEC3", n, ARRAY, bounds));
 	attrs += ",\"NORMAL\":" + std::to_string(buf.add(normals.data(), 4 * normals.size(), FLOAT, "VEC3", n, ARRAY));
 	attrs += ",\"TEXCOORD_0\":" + std::to_string(buf.add(d.uv1.data(), 4 * d.uv1.size(), FLOAT, "VEC2", n, ARRAY));
+	if (d.colours_1.size() == 4 * n) {
+		// the first stored vertex colour, its four bytes as stored (Switch byte order) over 255; what each
+		// channel means is not described (d3sno keeps them as _D3_COLOR1)
+		std::vector<float> colours(4 * n);
+		for (size_t i = 0; i < 4 * n; i++) {
+			colours[i] = d.colours_1[i] / 255.0f;
+		}
+		attrs += ",\"COLOR_0\":" + std::to_string(buf.add(colours.data(), 4 * colours.size(), FLOAT, "VEC4", n, ARRAY));
+	}
 	if (!d.joints.empty()) {
 		std::vector<float> weights(4 * n);
 		for (size_t i = 0; i < n; i++) {

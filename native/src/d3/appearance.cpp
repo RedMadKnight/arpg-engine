@@ -467,10 +467,33 @@ void material_block(const View &view, uint64_t position, bool ps3, MaterialLook 
 		raise("texture list of " + std::to_string(pair.size) + " bytes");
 	}
 	view.pair_data(pair, "texture list");
+	look.shader_map = view.i32(position);
 	for (uint64_t i = 0; i < pair.size / width; i++) {
 		uint64_t at = pair.file_offset() + i * width;
-		view.pair_data(view.pair(at + animation_at), "texture animation");
-		look.textures.push_back({ view.u32(at), view.i32(at + handle_at) });
+		Pair anim_pair = view.pair(at + animation_at);
+		View blob = view.pair_data(anim_pair, "texture animation");
+		TextureSlot slot;
+		slot.type = view.u32(at);
+		slot.handle = view.i32(at + handle_at);
+		TextureAnimation &a = slot.animation;
+		if (anim_pair.size == 12) {
+			a.kind = TextureAnimation::SCALE;
+			a.scale[0] = blob.f32(4);
+			a.scale[1] = blob.f32(8);
+		} else if (anim_pair.size == 20 && blob.u32(0) == 2) {
+			a.kind = TextureAnimation::SCROLL;
+			for (int k = 0; k < 2; k++) {
+				float s = blob.f32(4 + 4 * k);
+				a.scale[k] = s > 0 ? s : 1.0f;
+				a.speed[k] = blob.f32(12 + 4 * k);
+			}
+		} else if (anim_pair.size == 144) {
+			a.kind = TextureAnimation::FULL;
+			for (int k = 0; k < 6; k++) {
+				a.translation[k] = blob.f32(68 + 4 * k);
+			}
+		}
+		look.textures.push_back(slot);
 	}
 }
 

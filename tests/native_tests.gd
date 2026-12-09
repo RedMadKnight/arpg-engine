@@ -82,6 +82,9 @@ func _check_animation(game: RefCounted) -> void:
 	if parts.size() == 1:
 		check(parts[0].get("slots", null) is Array and parts[0]["slots"].size() == parts[0]["diffuse"].size(),
 				"texture slots per look: " + str(parts[0].get("slots")))
+		check(parts[0].get("scrolling", null) is Array and parts[0]["scrolling"].size() == parts[0]["diffuse"].size()
+				and parts[0].get("shader", null) is PackedStringArray and parts[0]["shader"].size() == parts[0]["diffuse"].size(),
+				"texture animations and shader map per look: %s %s" % [parts[0].get("scrolling"), parts[0].get("shader")])
 	var anims: Array = info.get("animations", [])
 	check(anims.size() == 1 and anims[0]["name"] == "Anim\\TA_Rig_Idle.ani" and anims[0]["tag"] == 0x11000
 			and anims[0]["map"] == "default", "one animation in the default map: " + str(anims))

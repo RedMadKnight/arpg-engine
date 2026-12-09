@@ -157,9 +157,18 @@ that mark path ends) are counted, not drawn. A click on an actor picks it (a rin
 lists its anim set's animations, sorted by tag, under Animations; the one chosen plays on that actor in
 place: movement and standing ones loop, the others play once and go back to standing, and a death
 holds its pose. Of a file's permutations, the one named as the file is played. Ground textures with transparent pixels
-(fog, overlays) are blended. Water (a material with a river mask in texture slot 55, or a water
-normal map in its diffuse slot) gets a tinted, glossy stand-in of our own, since the game's water
-shader is not described. The other markers (lights, particles, sounds, encounters, locations and the
+(fog, overlays) are blended. Each part's material names its shader map (`scene_river`,
+`scene_fogPlanes` and the like), and that name picks how a location's see-through surfaces are drawn,
+since the game's own shaders for them are not described: water (`scene_river*`, `scene_large_water*`;
+else a river mask in texture slot 55 or a water normal map as diffuse) gets a tinted, glossy stand-in
+of our own whose normal map drifts and ripples (`viewer/water.gdshader`); waterfalls
+(`scene_transparent_5_layer`) take their opacity from the alpha of the mask in slot 19
+(`SHADERTEX_ALPHA`) and their streaks fall; fog planes, clouds and sand storms are faint, drift slowly
+and fade where they meet the ground or come near the camera (`viewer/veil.gdshader`; one check box
+hides them). The stored vertex colour's fourth byte, 0 at a river's banks and a cloud's edges and 1
+elsewhere, fades those surfaces: our reading, not described in d3sno. None of these materials names
+a texture animation (the scrolls that the native module now reads, d3sno's
+`parse_texture_animation`, sit on effects and characters), so every drift here is our own choice. The other markers (lights, particles, sounds, encounters, locations and the
 rest) can be shown as coloured dots, one check box per kind. Each light marker that names a `.lit`
 also gets a Godot light (on by default, one check box): state A, the first node of its colour,
 intensity and radius paths as colour, energy and range; point, point linear and cylindrical lights as

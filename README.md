@@ -1,19 +1,24 @@
 # ARPG Engine (working name)
 
 An engine for an isometric action RPG, written from scratch in [Godot 4](https://godotengine.org).
-Milestone 1 is a **model viewer**: pick any actor of your own game copy, see it with its textures,
-choose its outfit, attach a helmet, shoulder pads, weapons or a shield, and play every animation of
-its animation set.
+So far it has a **model viewer** (milestone 1): pick any actor of your own game copy, see it with
+its textures, choose its outfit, attach a helmet, shoulder pads, weapons or a shield, and play every
+animation of its animation set. It lays out **whole locations** (milestone 2): a world's scenes,
+actors, lights and other markers under an isometric camera. And it reads each location's
+**navigation and collision** (milestone 3): the walkable ground and the collision meshes as
+overlays, with a stand-in that walks to a clicked point along a path.
 
 This repository holds code only. It contains no game content, and it is not affiliated with or
 endorsed by any game publisher.
 
-The engine never reads console game formats. Its only input is an **export folder** written by
+The engine takes its input in two ways. The first is an **export folder** written by
 [d3sno](https://github.com/RedMadKnight/D3CPKUnpack) `export` from the user's own game copy:
 glTF 2.0 meshes and animations, PNG textures and JSON records, listed in `manifest.json`.
 That folder is game content. It stays on the user's computer and never goes into this
-repository. The tests use only a synthetic export made by `tests/make_fixture.py`
-(programmer art) and a synthetic archive made by `tests/make_cpk_fixture.py`.
+repository. The second is the game folder itself: the native module reads the `.cpk` archives
+directly, with readers ported from d3sno (see "Reading the game files directly" below); locations,
+navigation and collision are read only this way. The tests use only a synthetic export made by
+`tests/make_fixture.py` (programmer art) and a synthetic archive made by `tests/make_cpk_fixture.py`.
 
 ## Requirements
 
@@ -198,7 +203,7 @@ checks that the fixtures are what the generators write, and runs both test scrip
 | Path | What it holds |
 |---|---|
 | `core/` | Export reading, independent of the viewer: `GameCatalog` (the game folder's actor names and the d3sno commands that list and export them), `ExportIndex` (manifest), `AnimCatalog` (animations of an actor), `ModelLoader` (glTF loading, axes, binding animations to a skeleton), `Outfit` (which parts and textures a look and an equipment choice show), `Attachments` (hardpoints and where an attached appearance goes), `D3snoServer` (one long-running `d3sno serve`) |
-| `viewer/` | The viewer scene, UI and camera (orbit, or isometric for a location) |
+| `viewer/` | The viewer scene, UI and camera (orbit, or isometric for a location; a left click that does not drag is reported), `WalkMap` (`walk_map.gd`: the walkable squares of a location's scenes merged into one grid, its connected areas, and A* paths over it) |
 | `native/` | The native module: `src/d3/` the readers (plain C++), `src/d3_game.*` the `D3Game` class for GDScript, `tools/d3read.cpp`, `godot-cpp/` (submodule) |
 | `tests/` | Headless tests, the synthetic export and the synthetic archive; `native_tests.gd` checks the native module, `native_read.gd` hashes files read by it from a game folder |
 
@@ -206,8 +211,10 @@ checks that the fixtures are what the generators write, and runs both test scrip
 
 1. Model viewer: any actor shows with every animation of its animation set, its outfits, its looks
    and attached actors (helmets, shoulder pads, weapons, shields). (done)
-2. A whole location (world, scenes, markers) with an isometric camera. (done for static worlds)
-3. A character on the navigation mesh with collision.
+2. A whole location (world, scenes, markers, lights) with an isometric camera. (done for static
+   worlds; generated worlds are only reported)
+3. A character on the navigation mesh with collision. (done: navigation and collision read and shown,
+   a stand-in walks along A* paths; the collision meshes are drawn, not yet used for movement)
 4. Actors and monsters with animation sets.
 5. Skills: formulas, Lua, effects and particles.
 6. Combat, AI and loot.

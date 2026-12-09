@@ -239,6 +239,7 @@ func _process(_delta: float) -> void:
 		status_label.text = "%s... %d s" % [work_label, (Time.get_ticks_msec() - work_started) / 1000]
 	if player != null and player.current_animation != "":
 		time_label.text = "%.2f / %.2f s" % [player.current_animation_position, player.current_animation_length]
+	_hold_to_walk(_delta)
 	_step_walker(_delta)
 	_update_world_players(_delta)
 	_step_wanderers(_delta)
@@ -1403,6 +1404,36 @@ func _on_world_click(at: Vector2) -> void:
 	if walk_path.size() > 0:
 		walk_path.remove_at(0)
 	_status("walking: %d squares" % walk_path.size() if walk_path.size() > 0 else "no way there")
+
+
+## Holding the left button down in the view walks the hero
+## toward the pointer and keeps following it while held, as action RPGs are played: the path is found
+## again every HOLD_REPATH seconds. While the camera is free a drag pans it instead.
+const HOLD_DELAY := 0.2    # seconds held before it counts as holding, not a click
+const HOLD_REPATH := 0.15  # seconds between new paths to the pointer
+var hold_time := 0.0
+var hold_repath := 0.0
+
+
+func _hold_to_walk(delta: float) -> void:
+	if walker == null or walk_map == null or not camera.iso or not camera.following 			or camera._drag != MOUSE_BUTTON_LEFT or get_viewport().gui_get_hovered_control() != null:
+		hold_time = 0.0
+		return
+	hold_time += delta
+	if hold_time < HOLD_DELAY:
+		return
+	hold_repath -= delta
+	if hold_repath > 0.0:
+		return
+	hold_repath = HOLD_REPATH
+	var p := _ground_under(get_viewport().get_mouse_position())
+	if is_nan(p.x):
+		return
+	use_target = null
+	var path := walk_map.find_path(walker.position, p)
+	if path.size() > 0:
+		path.remove_at(0)
+	walk_path = path
 
 
 ## The walkable ground under a screen point, in game space (the walker's parent), or NAN when the ray

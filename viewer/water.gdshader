@@ -10,8 +10,10 @@ uniform sampler2D normal_tex : hint_normal, filter_linear_mipmap, repeat_enable;
 uniform vec4 tint : source_color = vec4(0.10, 0.20, 0.24, 1.0);
 uniform float opacity = 0.82;
 uniform float normal_strength = 0.6;
-uniform vec2 drift_a = vec2(0.015, 0.06);  // UV per second
-uniform vec2 drift_b = vec2(-0.03, 0.04);
+// the ripples move toward higher V (sampling at UV + drift * TIME moves them against the drift): every
+// waterfall of Tristram drops as its V grows, and the rivers that feed them are laid out the same way
+uniform vec2 drift_a = vec2(0.015, -0.06);  // UV per second
+uniform vec2 drift_b = vec2(-0.03, -0.04);
 uniform bool vertex_alpha = true;
 uniform float ripple_light = 0.35;
 

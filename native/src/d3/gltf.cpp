@@ -187,6 +187,26 @@ std::string primitive(Buffer &buf, const Draw &d, const std::vector<uint16_t> *s
 		}
 		attrs += ",\"COLOR_0\":" + std::to_string(buf.add(colours.data(), 4 * colours.size(), FLOAT, "VEC4", n, ARRAY));
 	}
+	if (d.colours_2.size() == 4 * n) {
+		// the second stored vertex colour (d3sno _D3_COLOR2), as TEXCOORD_2 (bytes 0, 1) and TEXCOORD_3
+		// (bytes 2, 3) over 255, which Godot reads as CUSTOM0; only when its first three bytes vary,
+		// as they do on the leaves of the foliage shaders (0 on trunks); what they mean is undescribed
+		bool varies = false;
+		for (size_t i = 0; i < 4 * n && !varies; i++) {
+			varies = i % 4 != 3 && d.colours_2[i] != d.colours_2[i % 4];
+		}
+		if (varies) {
+			std::vector<float> lo(2 * n), hi(2 * n);
+			for (size_t i = 0; i < n; i++) {
+				lo[2 * i] = d.colours_2[4 * i] / 255.0f;
+				lo[2 * i + 1] = d.colours_2[4 * i + 1] / 255.0f;
+				hi[2 * i] = d.colours_2[4 * i + 2] / 255.0f;
+				hi[2 * i + 1] = d.colours_2[4 * i + 3] / 255.0f;
+			}
+			attrs += ",\"TEXCOORD_2\":" + std::to_string(buf.add(lo.data(), 4 * lo.size(), FLOAT, "VEC2", n, ARRAY));
+			attrs += ",\"TEXCOORD_3\":" + std::to_string(buf.add(hi.data(), 4 * hi.size(), FLOAT, "VEC2", n, ARRAY));
+		}
+	}
 	if (!d.joints.empty()) {
 		std::vector<float> weights(4 * n);
 		for (size_t i = 0; i < n; i++) {

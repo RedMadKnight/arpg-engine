@@ -1661,6 +1661,8 @@ func _texture_native_parts(g: Object, info: Dictionary, look: int, root: Node = 
 		if material == null and alpha and look_slots.has(LIGHTMAP_SLOT):
 			material = _lightmapped_material(g, texture, look_slots[LIGHTMAP_SLOT], _has_alpha(diffuse[look], texture),
 					shader.to_lower().begins_with("scene_foliage"))
+			if material is ShaderMaterial and shader.to_lower().contains("weather_deform"):
+				material.set_shader_parameter("sway", FOLIAGE_SWAY)  # our own size, see the shader
 		if material == null:
 			var plain := StandardMaterial3D.new()
 			plain.albedo_texture = texture
@@ -1685,6 +1687,7 @@ const ALPHA_SLOT := 19  # SHADERTEX_ALPHA
 const LIGHTMAP_SLOT := 2  # SHADERTEX_LIGHTMAP
 const LIGHTMAPPED_SHADER := preload("res://viewer/lightmapped.gdshader")
 const LIGHTMAPPED_ALPHA_SHADER := preload("res://viewer/lightmapped_alpha.gdshader")
+const FOLIAGE_SWAY := 3.0  # units of sway at a full weight (leaves reach about 0.4 to 1)
 const LIGHTMAPPED_FOLIAGE_SHADER := preload("res://viewer/lightmapped_foliage.gdshader")
 var lightmap_scales := {}         # lightmap texture name -> its V scale
 var lightmapped: Array[ShaderMaterial] = []  # the location's materials with a lightmap
@@ -1731,7 +1734,9 @@ func _location_material(g: Object, shader: String, texture: Texture2D, slots: Di
 		veil.set_shader_parameter("drift", Vector2(0.0, -0.45))  # a waterfall's streaks fall
 		veil.set_shader_parameter("soft", 1.0)
 	elif name.begins_with("scene_fogplanes") or name.begins_with("scene_interactive_fogplanes"):
-		veil.set_shader_parameter("drift", Vector2(0.01, 0.0))
+		# mist and spray (at the foot of the waterfalls): two samples drifting apart, so it boils
+		veil.set_shader_parameter("drift", Vector2(0.04, 0.03))
+		veil.set_shader_parameter("churn", Vector2(-0.035, 0.05))
 		veil.set_shader_parameter("opacity", 0.35)  # several overlap
 		veil.set_shader_parameter("soft", 4.0)
 		veil.set_shader_parameter("near_fade", 15.0)

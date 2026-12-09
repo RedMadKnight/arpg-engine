@@ -16,12 +16,16 @@ uniform bool use_mask = false;          // opacity from the mask's alpha instead
 uniform bool use_texture_alpha = true;
 uniform float opacity = 1.0;
 uniform vec2 drift = vec2(0.0);         // UV per second
+uniform vec2 churn = vec2(0.0);         // a second sample drifting this way (UV per second): foam that boils
 uniform bool vertex_alpha = true;
 uniform float soft = 0.0;
 uniform float near_fade = 0.0;          // fully clear this close to the camera, full at twice that
 
 void fragment() {
 	vec4 c = texture(albedo_tex, UV + drift * TIME);
+	if (churn != vec2(0.0)) {
+		c = mix(c, texture(albedo_tex, UV * 0.83 + vec2(0.37, 0.61) + churn * TIME), 0.5);
+	}
 	float a = opacity;
 	if (use_mask) {
 		a *= texture(mask_tex, UV).a;

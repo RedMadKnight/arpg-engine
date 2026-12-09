@@ -174,7 +174,12 @@ coordinate is `(stored - 0x8000) / 8192`, its V times the lightmap's own V scale
 (`flConsoleLightmapVScale` of its `.tex`), and the lightmap's red channel darkens the texture (our
 reading of how it is applied; `viewer/lightmapped.gdshaderinc`; a check box turns it off). Leaves
 and grass (`scene_foliage*`, alpha-tested shaders in d3sno's shader list) are cut out sharply rather
-than blended, so they hide one another in depth order, and light shines through them from behind. The other markers (lights, particles, sounds, encounters, locations and the
+than blended, so they hide one another in depth order, and light shines through them from behind.
+The second stored vertex colour (d3sno's `_D3_COLOR2`) is written as TEXCOORD_2 and TEXCOORD_3 (Godot's
+CUSTOM0) where it varies: on the `*_weather_deform` foliage it is 0 on trunks and up to about 100/255
+on leaves, so we read it as how far a leaf sways in the wind; the sway itself is our own. Water flows
+toward higher V, the way every waterfall of Tristram drops, and the mist at their feet boils (two
+samples drifting apart). The other markers (lights, particles, sounds, encounters, locations and the
 rest) can be shown as coloured dots, one check box per kind. Each light marker that names a `.lit`
 also gets a Godot light (on by default, one check box): state A, the first node of its colour,
 intensity and radius paths as colour, energy and range; point, point linear and cylindrical lights as

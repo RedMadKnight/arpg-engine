@@ -16,6 +16,7 @@
 //   d3read GAME_DIR nav:PATTERN OUT_FILE          hash of each scene's navigation dump (nav_dump; on ps3
 //                                                 and x360 with Scene\<stem>\0000.nav when present)
 //   d3read GAME_DIR phm:PATTERN OUT_FILE          hash of each collision file's dump (phm_dump)
+//   d3read GAME_DIR acr:PATTERN OUT_FILE          hash of each actor's "A type appearance anim-set" line
 //   d3read GAME_DIR toc OUT_FILE                  the CoreTOC index: "N group handle name" per name,
 //                                                 "H group handle lowered-name" per name lookup
 #include "d3/animation.h"
@@ -538,8 +539,9 @@ int main(int argc, char **argv) {
 	bool lits = mode.rfind("lit:", 0) == 0;
 	bool navs = mode.rfind("nav:", 0) == 0;
 	bool phms = mode.rfind("phm:", 0) == 0;
+	bool acrs = mode.rfind("acr:", 0) == 0;
 	const char *dump_dir = std::getenv("D3READ_DUMP");
-	if (textures || apps || anis || scns || mrks || wrls || lits || navs || phms) {
+	if (textures || apps || anis || scns || mrks || wrls || lits || navs || phms || acrs) {
 		names = game.list(mode.substr(4));
 	} else if (mode == "*") {
 		names = game.list("*");
@@ -620,10 +622,16 @@ int main(int argc, char **argv) {
 			}
 			data.assign(text.begin(), text.end());
 		}
-		if (scns || mrks || wrls || lits || navs || phms) {
+		if (scns || mrks || wrls || lits || navs || phms || acrs) {
 			std::string text;
 			bool ok;
-			if (navs) {
+			if (acrs) {
+				d3::ActorLinks a;
+				ok = d3::parse_actor_links(data.data(), data.size(), game.build(), a, &error);
+				text = ok ? "A " + std::to_string(a.type) + " " + std::to_string(a.appearance) + " " +
+								std::to_string(a.anim_set) + "\n"
+						  : "";
+			} else if (navs) {
 				std::vector<uint8_t> nav;
 				bool has_nav = false;
 				if (game.build() != "switch") {

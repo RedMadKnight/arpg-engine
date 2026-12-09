@@ -73,6 +73,9 @@ func _check_animation(game: RefCounted) -> void:
 		{"tag": 0x11000, "map": "weapon1", "name": ""}]}
 	check(viewer._hero_animation(hero, 0x11060) == "Run.ani" and viewer._hero_animation(hero, 0x11000) == "2HS_Idle.ani"
 			and viewer._hero_animation(hero, 0x11070) == "", "a hero's animation: default map, else the first weapon map")
+	check(viewer._hero_animation(hero, 0x11000, 9) == "DW_Idle.ani" and viewer._hero_animation(hero, 0x11060, 9) == "Run.ani"
+			and viewer._hero_animation(hero, 0x11000, 1) == "2HS_Idle.ani",
+			"a hero's animation with a weapon: its weapon map first, else as without one")
 	var looks: Array = info.get("looks", [])
 	check(looks.size() == 1 and looks[0]["hash"] == 0x61 and looks[0]["weight"] == 5, "actor looks: " + str(looks))
 	var parts: Array = game.appearance_info("Appearance\\TA_Rig.app").get("parts", [])

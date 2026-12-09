@@ -8,7 +8,8 @@ actors, lights and other markers under an isometric camera. And it reads each lo
 **navigation and collision** (milestone 3): the walkable ground and the collision meshes as
 overlays, with a hero that walks to a clicked point along a path. In a location the actors
 play their animation sets (milestone 4, begun): each stands in its own idle animation, monsters
-and critters walk around their place on the walkable ground, and the hero stands and runs.
+and critters walk around their place on the walkable ground, and the hero stands and runs, with
+a weapon in hand if you choose one.
 
 This repository holds code only. It contains no game content, and it is not affiliated with or
 endorsed by any game publisher.
@@ -190,7 +191,14 @@ the biggest walkable area: one of the hero classes (actors of type player, named
 ..._Female; Barbarian_Male unless `--player=` names another, and a Hero list beside the check boxes
 switches it), in its default look, playing its Neutral standing and its Run on the way, turned along
 it (a class whose default map has no Neutral stands with the first weapon map's; a yellow capsule
-when nothing can be read). A left click on the ground (without dragging) walks it there
+when nothing can be read). A Weapon list (or `--weapon=<class>`) arms it: the weapon's mesh at the
+hand hardpoints (`hp_rightweapon`, `hp_leftweapon` for a bow or a second weapon), following the hand,
+and its standing and running animations from the anim set's weapon map of that class. The weapon
+map's index is the game's weapon class (`gWeaponClasses` in d3sno's enum table: 1 one-handed swing,
+3 two-handed swing, 6 bow, 9 dual wield, 17 hand crossbow, ...), as the animation names in each map
+show (`..._1HS_Run`, `..._2HS_Run`, `..._DW_Run`); only classes the hero has animations for are
+listed. Which weapon actor stands for a class (`Sword_norm_base_01` and the like) is our own pick
+until item data is read. A left click on the ground (without dragging) walks it there
 along an A* path over the walkable squares (`viewer/walk_map.gd`: the grids of all scenes merged into
 one, diagonal steps only past open corners). The merging and the path finding are our own; d3sno
 describes the grids, not how the game moves on them. Characters move at the speed their walk or run
@@ -258,7 +266,7 @@ checks that the fixtures are what the generators write, and runs both test scrip
    a hero walks along A* paths; the collision meshes are drawn, not yet used for movement)
 4. Actors and monsters with animation sets. (begun: placed actors play their idle animation, monsters
    and critters walk around their place, a picked actor plays any animation of its set, the hero
-   stands and runs)
+   stands and runs, armed with a weapon of a chosen class)
 5. Skills: formulas, Lua, effects and particles.
 6. Combat, AI and loot.
 7. Own content in place of the game's.

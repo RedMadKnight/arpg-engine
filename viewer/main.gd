@@ -1104,6 +1104,8 @@ func _fill_player_box(g: Object, root: Node3D) -> void:
 	var names := _player_actors(g)
 	if names.is_empty():
 		return
+	if args.has("weapon") and weapon_choice == 0:
+		weapon_choice = int(args["weapon"])  # --weapon=<weapon class>, see HERO_WEAPONS
 	if not names.has(player_choice):
 		var wanted := String(args.get("player", PLAYER_DEFAULT)).to_lower()
 		player_choice = names[0]
@@ -1118,8 +1120,8 @@ func _fill_player_box(g: Object, root: Node3D) -> void:
 	for n in names:
 		pick.add_item(n.get_file().get_basename())
 	pick.selected = names.find(player_choice)
-	pick.item_selected.connect(func(i: int) -> void:
-		player_choice = names[i]
+	var arms := OptionButton.new()
+	var replace := func() -> void:
 		var at := walker.position
 		var turn := walker.rotation.z
 		_remove_walker()
@@ -1128,9 +1130,23 @@ func _fill_player_box(g: Object, root: Node3D) -> void:
 		if camera.following:
 			camera.follow_node(walker)
 		else:
-			camera.follow = walker)
+			camera.follow = walker
+	pick.item_selected.connect(func(i: int) -> void:
+		player_choice = names[i]
+		_fill_weapon_pick(g, arms)
+		replace.call())
 	row.add_child(pick)
 	world_box.add_child(row)
+	var arms_row := HBoxContainer.new()
+	var arms_label := Label.new()
+	arms_label.text = "Weapon"
+	arms_row.add_child(arms_label)
+	arms.item_selected.connect(func(i: int) -> void:
+		weapon_choice = arms.get_item_id(i)
+		replace.call())
+	arms_row.add_child(arms)
+	world_box.add_child(arms_row)
+	_fill_weapon_pick(g, arms)
 	var follow := Button.new()
 	follow.text = "Follow the hero (C)"
 	follow.focus_mode = Control.FOCUS_NONE
@@ -1138,9 +1154,85 @@ func _fill_player_box(g: Object, root: Node3D) -> void:
 	world_box.add_child(follow)
 
 
+## The hero's weapons: [label, weapon class, right-hand actor, left-hand actor]. The class is the
+## index of the anim set's weapon map (they match the game's weapon class table, gWeaponClasses:
+## map 1 holds the heroes' "1HS" animations, 3 "2HS", 5 "STF", 6 "Bow", 8 "Wand", 9 "DW", 17
+## "1HXBow"); which weapon actor stands for a class is our own pick, since item data is not read yet.
+const HERO_WEAPONS := [
+	["Bare hands", 0, "", ""],
+	["Sword", 1, "Sword_norm_base_01", ""],
+	["Spear", 2, "Spear_norm_base_01", ""],
+	["Two-handed sword", 3, "twoHandedSword_norm_base_01", ""],
+	["Polearm", 4, "Polearm_norm_base_01", ""],
+	["Staff", 5, "Staff_norm_base_01", ""],
+	["Bow", 6, "", "Bow_norm_base_01"],
+	["Wand", 8, "Wand_norm_base_01", ""],
+	["Two swords", 9, "Sword_norm_base_01", "Sword_norm_base_02"],
+	["Hand crossbow", 17, "handXBow_norm_base_flippy_03", ""],
+]
+var weapon_choice := 0  # a weapon class of HERO_WEAPONS
+
+
+## The weapons the chosen hero has animations for (a Neutral or a Run in that weapon map).
+func _fill_weapon_pick(g: Object, arms: OptionButton) -> void:
+	var info: Dictionary = g.call("actor_info", player_choice)
+	var maps := {}
+	for a: Dictionary in info.get("animations", []):
+		if int(a["tag"]) in [TAG_NEUTRAL, TAG_RUN] and not String(a["name"]).is_empty():
+			maps[String(a["map"])] = true
+	arms.clear()
+	for w: Array in HERO_WEAPONS:
+		if w[1] == 0 or maps.has("weapon%d" % w[1]):
+			arms.add_item(w[0], w[1])
+	var at := arms.get_item_index(weapon_choice)
+	if at < 0:
+		weapon_choice = 0
+		at = 0
+	arms.select(at)
+
+
+## Puts the chosen weapon in the hero's hands: each weapon actor's mesh at the hand's hardpoint,
+## following its bone. Returns how many were placed.
+func _arm_hero(g: Object, piece: Node3D, app: String) -> int:
+	var weapon: Array = []
+	for w: Array in HERO_WEAPONS:
+		if w[1] == weapon_choice:
+			weapon = w
+	if weapon.is_empty():
+		return 0
+	var skel := ModelLoader.find_all(piece, "Skeleton3D")
+	if skel.is_empty():
+		return 0
+	var skeleton_node: Skeleton3D = skel[0]
+	var points := Attachments.new()
+	points.setup(Attachments.native_json(g.call("appearance_info", app)))
+	var placed := 0
+	for hand: Array in [["hp_rightweapon", weapon[2]], ["hp_leftweapon", weapon[3]]]:
+		var hp := points.find(hand[0])
+		if String(hand[1]).is_empty() or hp.is_empty():
+			continue
+		var actor := "Actor" + char(92) + String(hand[1]) + ".acr"
+		var actor_info: Dictionary = g.call("actor_info", actor)
+		var mesh := _world_piece(g, String(actor_info.get("appearance", "")), actor_info.get("looks", []), actor)
+		var b := Attachments.bone_of(skeleton_node, int(hp.get("bone", -1)))
+		if mesh == null or b < 0:
+			continue
+		var follow := BoneAttachment3D.new()
+		follow.bone_idx = b
+		skeleton_node.add_child(follow)
+		mesh.transform = Attachments.offset(skeleton_node, hp)
+		follow.add_child(mesh)
+		placed += 1
+	return placed
+
+
 ## The anim set's animation for `tag`: from the default map, else from the first weapon map that has
 ## one (some classes stand only with a weapon: their default map has no Neutral), or "".
-static func _hero_animation(info: Dictionary, tag: int) -> String:
+static func _hero_animation(info: Dictionary, tag: int, weapon := 0) -> String:
+	if weapon > 0:
+		for a: Dictionary in info.get("animations", []):
+			if int(a["tag"]) == tag and String(a["map"]) == "weapon%d" % weapon and not String(a["name"]).is_empty():
+				return a["name"]
 	var found := _tagged_animation(info, [tag])
 	if not found.is_empty():
 		return found
@@ -1161,8 +1253,8 @@ func _place_hero(g: Object, root: Node3D, at: Vector3, turn: float) -> bool:
 		return false
 	var info: Dictionary = g.call("actor_info", player_choice)
 	var app := String(info.get("appearance", ""))
-	var idle := _hero_animation(info, TAG_NEUTRAL)
-	var run := _hero_animation(info, TAG_RUN)
+	var idle := _hero_animation(info, TAG_NEUTRAL, weapon_choice)
+	var run := _hero_animation(info, TAG_RUN, weapon_choice)
 	var piece := _world_piece(g, app, info.get("looks", []), player_choice)
 	if piece == null or idle.is_empty():
 		return false
@@ -1176,6 +1268,7 @@ func _place_hero(g: Object, root: Node3D, at: Vector3, turn: float) -> bool:
 			world_players.pop_back()
 		piece.queue_free()
 		return false
+	_arm_hero(g, piece, app)
 	walker = piece
 	walker_player = world_players.back()
 	_move_body(walker)

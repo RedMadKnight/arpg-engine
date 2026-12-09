@@ -152,6 +152,23 @@ func _apply_anim_args() -> void:
 			player.seek(float(args["time"]), true)
 			player.pause()
 			play_button.text = "Play"
+	_apply_view_args()
+
+
+## --view=yaw,pitch,zoom,height: the camera angles (radians), its distance as a fraction
+## of the framed one, and the height it looks at as a fraction of the model's (1 = top).
+func _apply_view_args() -> void:
+	if not args.has("view"):
+		return
+	var v := String(args["view"]).split_floats(",")
+	if v.size() != 4:
+		return
+	camera.yaw = v[0]
+	camera.pitch = v[1]
+	camera.frame(camera.framed)
+	camera.distance *= v[2]
+	camera.target.y = camera.framed.position.y + camera.framed.size.y * v[3]
+	camera._apply()
 
 
 func _process(_delta: float) -> void:
@@ -1085,6 +1102,8 @@ func _play_anim(row: int) -> void:
 	var note := "playing %s: %d tracks bound in %d ms" % [item["name"], bound["bound"], Time.get_ticks_msec() - t0]
 	if not bound["unbound"].is_empty():
 		note += ", %d joints without a bone" % bound["unbound"].size()
+	if not bound["reparented"].is_empty():
+		note += ", re-parented: %s" % ", ".join(bound["reparented"])
 	_status(note)
 
 

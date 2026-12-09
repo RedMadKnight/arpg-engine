@@ -88,11 +88,24 @@ godot --path . -- --export=<export folder> --actor=<handle> --anim=0
 - Options after `--`: `--export=DIR`, `--actor=HANDLE`, `--mesh=HANDLE`, `--anim=N`,
   `--time=SECONDS` (pause there), `--parts=0,3,7`, `--look=N`, `--slots=2:5,9:0,hair:1`,
   `--game=DIR`, `--d3sno=DIR`, `--build=switch`, `--load-list=1`, `--fetch=NAME` (export this game
-  actor and show it), `--attach=hp_helm:NAME,hp_shield:NAME` (export when needed and attach), `--screenshot=FILE.png` (save one frame and quit).
+  actor and show it), `--attach=hp_helm:NAME,hp_shield:NAME` (export when needed and attach),
+  `--view=YAW,PITCH,ZOOM,HEIGHT` (camera angles in radians, distance as a fraction of the framed
+  one, look-at height as a fraction of the model's), `--screenshot=FILE.png` (save one frame and quit).
 
 The export keeps the stored coordinates (z up, actors facing +x), as its manifest states. The
 viewer turns them to Godot's y-up with one rotation at the model's root. Animations are bound
 to the mesh skeleton by joint name.
+
+Some animations were made for a skeleton where a bone hangs under a farther ancestor than in the
+mesh. In Barbarian_Female's animations the ponytail root is keyed from the spine in 90 of 268,
+while the mesh hangs it from the head, so played as stored the hair jumps up by the neck and head
+offsets. When binding, a translation track of a skinned bone whose mean key lies far from the
+bone's rest offset from its parent and close to its rest offset from a farther ancestor is taken
+as keyed from that ancestor: its translation and rotation keys are turned into keys from the
+parent, frame by frame, through the animated bones between (`ModelLoader.reparent_tracks`). The
+status line names such bones. Among the 14 player characters only that bone qualifies; helper
+bones without vertices (weapon mounts) are left as stored. The export and the native module keep
+the keys as stored.
 
 ## Reading the game files directly (native module)
 

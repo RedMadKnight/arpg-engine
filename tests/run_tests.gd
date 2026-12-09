@@ -35,6 +35,7 @@ func _run() -> void:
 	_outfit_checks()
 	_game_catalog_checks()
 	_attachment_checks()
+	_reparent_checks()
 	check(ExportIndex.link(null).is_empty(), "a null link is empty")
 	check(ExportIndex.missing_data(index.read_json("acr", 9101), app_json) == "", "the fixture export has every field the viewer uses")
 	check(ExportIndex.missing_data({"looks": []}, null).contains("0.29"), "no appearance JSON: older than 0.29")
@@ -104,6 +105,42 @@ func _run() -> void:
 		var want := Quaternion(Vector3.RIGHT, PI / 4.0)
 		check(q.is_equal_approx(want) or q.is_equal_approx(-want), "the top bone turns 45 degrees at half time (got %s)" % q)
 	_finish()
+
+
+
+## Tracks made for a farther parent (ModelLoader.reparent_tracks) on a hand-made skeleton:
+## spine <- head <- hair (skinned) and head <- mount (not skinned).
+func _reparent_checks() -> void:
+	var sk := Skeleton3D.new()
+	for spec in [["spine", -1, Vector3(0, 0, 1)], ["head", 0, Vector3(0, 0, 1)],
+			["hair", 1, Vector3(-0.5, 0, 0.1)], ["mount", 1, Vector3(0.2, 0, 0)]]:
+		var b := sk.add_bone(spec[0])
+		sk.set_bone_parent(b, spec[1])
+		sk.set_bone_rest(b, Transform3D(Basis.IDENTITY, spec[2]))
+	var turn := Quaternion(Vector3(0, 0, 1), PI / 2.0)
+	var anim := Animation.new()
+	anim.length = 1.0
+	var tracks := {}
+	for spec in [["head", Animation.TYPE_ROTATION_3D, turn],
+			["hair", Animation.TYPE_POSITION_3D, Vector3(-0.5, 0, 1.1)],  # the rest offset from the spine
+			["mount", Animation.TYPE_POSITION_3D, Vector3(0.2, 0, 1.0)]]:
+		var t := anim.add_track(spec[1])
+		anim.track_set_path(t, NodePath(".:" + spec[0]))
+		for time in [0.0, 1.0]:
+			anim.track_insert_key(t, time, spec[2])
+		tracks[spec[0]] = t
+	var changed := ModelLoader.reparent_tracks(anim, sk, {2: true})
+	check(changed == ["hair"], "only the skinned bone keyed from a farther parent is re-parented (got %s)" % [changed])
+	var pos: Vector3 = anim.track_get_key_value(tracks["hair"], 1)
+	check(pos.is_equal_approx(Vector3(0, 0.5, 0.1)), "its translation is taken back through the turned head (got %s)" % pos)
+	var rot := -1
+	for t in anim.get_track_count():
+		if anim.track_get_path(t) == NodePath(".:hair") and anim.track_get_type(t) == Animation.TYPE_ROTATION_3D:
+			rot = t
+	check(rot >= 0 and (anim.track_get_key_value(rot, 0) as Quaternion).is_equal_approx(turn.inverse()),
+			"it gets a rotation track undoing the head's turn")
+	check((anim.track_get_key_value(tracks["mount"], 0) as Vector3) == Vector3(0.2, 0, 1.0), "the mount keeps its keys")
+	sk.free()
 
 
 ## Outfit rules on hand-made nodes (the fixture mesh has one part, so the rules are tested here).

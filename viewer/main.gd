@@ -1104,6 +1104,8 @@ func _fill_player_box(g: Object, root: Node3D) -> void:
 	var names := _player_actors(g)
 	if names.is_empty():
 		return
+	if args.has("armour") and armour_choice == 0:
+		armour_choice = clampi(int(args["armour"]), 0, 6)  # --armour=<component>, see Outfit.COMPONENT_NAMES
 	if args.has("weapon") and weapon_choice == 0:
 		weapon_choice = int(args["weapon"])  # --weapon=<weapon class>, see HERO_WEAPONS
 	if not names.has(player_choice):
@@ -1147,6 +1149,19 @@ func _fill_player_box(g: Object, root: Node3D) -> void:
 	arms_row.add_child(arms)
 	world_box.add_child(arms_row)
 	_fill_weapon_pick(g, arms)
+	var armour_row := HBoxContainer.new()
+	var armour_label := Label.new()
+	armour_label.text = "Armour"
+	armour_row.add_child(armour_label)
+	var armour := OptionButton.new()
+	for c: int in Outfit.COMPONENT_NAMES:
+		armour.add_item(Outfit.COMPONENT_NAMES[c], c)
+	armour.select(armour.get_item_index(armour_choice))
+	armour.item_selected.connect(func(i: int) -> void:
+		armour_choice = armour.get_item_id(i)
+		replace.call())
+	armour_row.add_child(armour)
+	world_box.add_child(armour_row)
 	var follow := Button.new()
 	follow.text = "Follow the hero (C)"
 	follow.focus_mode = Control.FOCUS_NONE
@@ -1207,7 +1222,9 @@ func _arm_hero(g: Object, piece: Node3D, app: String) -> int:
 	var points := Attachments.new()
 	points.setup(Attachments.native_json(g.call("appearance_info", app)))
 	var placed := 0
-	for hand: Array in [["hp_rightweapon", weapon[2]], ["hp_leftweapon", weapon[3]]]:
+	var held: Array = [["hp_rightweapon", weapon[2]], ["hp_leftweapon", weapon[3]]]
+	held.append_array(_hero_gear())
+	for hand: Array in held:
 		var hp := points.find(hand[0])
 		if String(hand[1]).is_empty() or hp.is_empty():
 			continue
@@ -1224,6 +1241,36 @@ func _arm_hero(g: Object, piece: Node3D, app: String) -> int:
 		follow.add_child(mesh)
 		placed += 1
 	return placed
+
+
+## The hero's armour: a component for every body slot (Outfit.COMPONENT_NAMES: 0 naked to 6 heavy B;
+## each slot takes the highest it has up to this), and from light B up a helmet and shoulder pads of
+## the class, `<Helm|shoulderPad>_<class><M|F>_norm_base_0<n>` (n = 2 to 6 by the component; the
+## pairing of component and number is our own).
+var armour_choice := 0
+const HERO_GEAR_CODES := {"barbarian": "barb", "demonhunter": "DH", "witchdoctor": "WD", "wizard": "wiz", "monk": "monk"}
+
+
+## [[hardpoint, actor name], ...] of the helmet and shoulder pads that go with the armour, or [].
+func _hero_gear() -> Array:
+	var base := player_choice.get_file().get_basename()
+	var parts := base.split("_")
+	if armour_choice < 2 or parts.size() < 2:
+		return []
+	var code := String(HERO_GEAR_CODES.get(parts[0].to_lower(), ""))
+	if code.is_empty():
+		return []
+	code += "M" if parts[1].to_lower() == "male" else "F"
+	var n := "norm_base_%02d" % clampi(armour_choice, 2, 6)
+	var gear: Array = [["hp_helm", "Helm_%s_%s" % [code, n]],
+			["hp_left_shoulderpad", "shoulderPad_%s_%s_L" % [code, n]],
+			["hp_right_shoulderpad", "shoulderPad_%s_%s_R" % [code, n]]]
+	var g := _native_game()
+	var known: Array = []
+	for item: Array in gear:
+		if g != null and not (g.call("actor_info", "Actor" + char(92) + item[1] + ".acr") as Dictionary).is_empty():
+			known.append(item)
+	return known
 
 
 ## The anim set's animation for `tag`: from the default map, else from the first weapon map that has
@@ -1255,7 +1302,10 @@ func _place_hero(g: Object, root: Node3D, at: Vector3, turn: float) -> bool:
 	var app := String(info.get("appearance", ""))
 	var idle := _hero_animation(info, TAG_NEUTRAL, weapon_choice)
 	var run := _hero_animation(info, TAG_RUN, weapon_choice)
-	var piece := _world_piece(g, app, info.get("looks", []), player_choice)
+	var gear := _hero_gear()
+	var hair := 1 if armour_choice >= 2 and not gear.is_empty() else -1  # the hair as cut under a helmet
+	var piece := _world_piece(g, app, info.get("looks", []), "%s|%d" % [player_choice, armour_choice],
+			armour_choice, hair)
 	if piece == null or idle.is_empty():
 		return false
 	piece.name = "Walker"
@@ -1706,12 +1756,12 @@ func _free_world_pieces() -> void:
 
 ## A copy of the dressed mesh of an appearance (`key`: the actor, so each actor keeps its look), read
 ## once per world session; null when there is none or it cannot be read.
-func _world_piece(g: Object, app: String, looks: Array, key := "") -> Node3D:
+func _world_piece(g: Object, app: String, looks: Array, key := "", armour := -1, hair := -1) -> Node3D:
 	if app.is_empty():
 		return null
 	key = app if key.is_empty() else key
 	if not world_pieces.has(key):
-		world_pieces[key] = _native_dressed(g, app, looks, true)
+		world_pieces[key] = _native_dressed(g, app, looks, true, armour, hair)
 	var template: Node3D = world_pieces[key]
 	return null if template == null else template.duplicate() as Node3D
 
@@ -2118,7 +2168,7 @@ func _attach(hardpoint: String, actor_handle: int, actor_name: String) -> void:
 
 ## An .app read directly in the look of highest weight among `looks` (an actor's [{"hash", "weight"}];
 ## look 0 when none matches): parts not drawn in it hidden, the rest textured. null when unreadable.
-func _native_dressed(g: Object, app: String, looks: Array, alpha := false) -> Node3D:
+func _native_dressed(g: Object, app: String, looks: Array, alpha := false, armour := -1, hair := -1) -> Node3D:
 	var scene := ModelLoader.load_glb_buffer(g.call("appearance_glb", app, false))
 	if scene == null:
 		return null
@@ -2135,6 +2185,13 @@ func _native_dressed(g: Object, app: String, looks: Array, alpha := false) -> No
 		if i >= 0 and int(l.get("weight", 0)) > best_weight:
 			look.look_choice = i
 			best_weight = int(l.get("weight", 0))
+	if armour >= 0:  # each body slot in the highest component up to `armour` it has
+		for slot: int in look.slots:
+			for c: int in look.slots[slot]:
+				if c <= armour:
+					look.slot_choice[slot] = c
+	if hair >= 0 and hair in look.hair_styles:
+		look.hair_choice = hair
 	var by_name := {}
 	for mi: MeshInstance3D in ModelLoader.find_all(scene, "MeshInstance3D"):
 		by_name[String(mi.name)] = mi

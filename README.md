@@ -9,7 +9,7 @@ actors, lights and other markers under an isometric camera. And it reads each lo
 overlays, with a hero that walks to a clicked point along a path. In a location the actors
 play their animation sets (milestone 4, begun): each stands in its own idle animation, monsters
 and critters walk around their place on the walkable ground, and the hero stands and runs, with
-a weapon in hand if you choose one.
+a weapon in hand and armour on if you choose them.
 
 This repository holds code only. It contains no game content, and it is not affiliated with or
 endorsed by any game publisher.
@@ -198,7 +198,12 @@ map's index is the game's weapon class (`gWeaponClasses` in d3sno's enum table: 
 3 two-handed swing, 6 bow, 9 dual wield, 17 hand crossbow, ...), as the animation names in each map
 show (`..._1HS_Run`, `..._2HS_Run`, `..._DW_Run`); only classes the hero has animations for are
 listed. Which weapon actor stands for a class (`Sword_norm_base_01` and the like) is our own pick
-until item data is read. A left click on the ground (without dragging) walks it there
+until item data is read. An Armour list (or `--armour=<0-6>`) dresses it: every body slot (torso,
+arms, legs, feet) in the highest armour component up to the choice that the appearance has (naked,
+light, medium, heavy, as in the outfit of the model viewer), and from light B up a helmet and shoulder
+pads of the class at `hp_helm` and the shoulder hardpoints (`Helm_barbM_norm_base_03`,
+`shoulderPad_barbM_norm_base_03_L` and the like, the number rising with the armour: our own pairing),
+with the hair as cut under a helmet. A left click on the ground (without dragging) walks it there
 along an A* path over the walkable squares (`viewer/walk_map.gd`: the grids of all scenes merged into
 one, diagonal steps only past open corners). The merging and the path finding are our own; d3sno
 describes the grids, not how the game moves on them. Characters move at the speed their walk or run
@@ -266,7 +271,7 @@ checks that the fixtures are what the generators write, and runs both test scrip
    a hero walks along A* paths; the collision meshes are drawn, not yet used for movement)
 4. Actors and monsters with animation sets. (begun: placed actors play their idle animation, monsters
    and critters walk around their place, a picked actor plays any animation of its set, the hero
-   stands and runs, armed with a weapon of a chosen class)
+   stands and runs, armed with a weapon of a chosen class and dressed in a chosen armour)
 5. Skills: formulas, Lua, effects and particles.
 6. Combat, AI and loot.
 7. Own content in place of the game's.

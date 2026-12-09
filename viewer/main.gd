@@ -73,6 +73,7 @@ const TAG_UNALERT_NEUTRAL := 0x11150
 const TAG_WALK := 0x11070
 const TAG_TOWN_WALK := 0x11080
 const TAG_RUN := 0x11060
+const TAG_ATTACK := 0x11090  # Normal Attack 1 (TAG_ACTOR_ANIMATION_NORMAL_ATTACK_01)
 var walker: Node3D              # the stand-in that walks on it (game space, under the world root)
 var walker_player: AnimationPlayer  # its idle and run, when it is a hero class's model
 var walk_path := PackedVector3Array()
@@ -1328,6 +1329,17 @@ func _place_hero(g: Object, root: Node3D, at: Vector3, turn: float) -> bool:
 	_arm_hero(g, piece, app)
 	walker = piece
 	walker_player = world_players.back()
+	var attack := _hero_animation(info, TAG_ATTACK, weapon_choice)
+	var swing := _bound_animation(g, piece, app, attack) if not attack.is_empty() else null
+	if swing != null:
+		var hero_lib := AnimationLibrary.new()
+		var once := swing.duplicate() as Animation
+		once.loop_mode = Animation.LOOP_NONE
+		hero_lib.add_animation(&"attack", once)
+		walker_player.add_animation_library(&"hero", hero_lib)
+		walker_player.animation_finished.connect(func(n: StringName) -> void:
+			if n == &"hero/attack" and walk_path.is_empty():
+				walker_player.play(&"idle", BLEND_TIME))
 	_move_body(walker)
 	return true
 
@@ -1404,6 +1416,23 @@ func _on_world_click(at: Vector2) -> void:
 	if walk_path.size() > 0:
 		walk_path.remove_at(0)
 	_status("walking: %d squares" % walk_path.size() if walk_path.size() > 0 else "no way there")
+
+
+## A right click: the hero stops, turns to the ground under the pointer and swings its weapon (the
+## anim set's Normal Attack 1 of the weapon's map, else of the default map), then stands again. Only
+## the animation: nothing is hit yet (combat comes with milestone 6).
+func _on_world_right_click(at: Vector2) -> void:
+	if walker == null or walk_map == null or walker_player == null or not walker_player.has_animation(&"hero/attack"):
+		return
+	var p := _ground_under(at)
+	if not is_nan(p.x):
+		var d := p - walker.position
+		if Vector2(d.x, d.y).length() > 0.5:
+			walker.rotation.z = atan2(d.y, d.x)
+	walk_path = PackedVector3Array()
+	use_target = null
+	walker_player.stop()
+	walker_player.play(&"hero/attack", 0.1)
 
 
 ## Holding the left button down in the view walks the hero
@@ -2724,6 +2753,7 @@ func _build_scene() -> void:
 	camera = OrbitCamera.new()
 	add_child(camera)
 	camera.clicked.connect(_on_world_click)
+	camera.right_clicked.connect(_on_world_right_click)
 	camera.follow_changed.connect(func(on: bool) -> void:
 		if is_instance_valid(follow_button):
 			follow_button.set_pressed_no_signal(on)

@@ -170,7 +170,9 @@ short, and then it plays that animation and stays so (a chest open); a second cl
 these tags mean "use" is our own reading of their names. A standing hero turns toward the ground
 under the mouse pointer (our own choice). While the camera follows the hero, holding the left button down
 walks the hero toward the pointer and keeps after it as it moves (a new path every 0.15 s); letting
-go stops it there. Of a file's permutations, the one named as the file is played. Ground textures with transparent pixels
+go stops it there. A right click makes the hero stop, turn to the ground under the pointer and swing its
+weapon: the anim set's Normal Attack 1 (tag 0x11090) of the weapon's map, else of the default map,
+once, then it stands again. Only the animation: nothing is hit yet. Of a file's permutations, the one named as the file is played. Ground textures with transparent pixels
 (fog, overlays) are blended. Each part's material names its shader map (`scene_river`,
 `scene_fogPlanes` and the like), and that name picks how a location's see-through surfaces are drawn,
 since the game's own shaders for them are not described: water (`scene_river*`, `scene_large_water*`;

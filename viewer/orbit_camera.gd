@@ -8,6 +8,7 @@ extends Camera3D
 ## not move the view, and zoom and Q/E still work.
 
 signal clicked(at: Vector2)
+signal right_clicked(at: Vector2)  # a right click that does not drag
 signal follow_changed(on: bool)
 
 const ISO_YAW := PI / 4
@@ -100,6 +101,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				_dragged = 0.0
 			elif b.button_index == MOUSE_BUTTON_LEFT and _drag == MOUSE_BUTTON_LEFT and _dragged < 5.0:
 				clicked.emit(b.position)
+			elif b.button_index == MOUSE_BUTTON_RIGHT and _drag == MOUSE_BUTTON_RIGHT and _dragged < 5.0:
+				right_clicked.emit(b.position)
 			_drag = b.button_index if b.pressed else 0
 		_apply()
 	elif event is InputEventMouseMotion and _drag != 0:

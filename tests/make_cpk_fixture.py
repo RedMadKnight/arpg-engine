@@ -63,7 +63,7 @@ TOC = {1: [(10, "TA_Box"), (-7, "TA Gate (Prison)"), (50, "TA_Rig")], 3: [(5, "T
        6: [(40, "TA_Rig_Idle")], 8: [(30, "TA_Rig")], 9: [(20, "TA_Rig")], 33: [(60, "TA_Scene")],
        24: [(70, "TA_Set")], 23: [(80, "TA_Light")],
        61: [(90, "TA_Phys")]}
-ANIM_TAG = 0x10000  # the anim set's tag for TA_Rig_Idle (any value serves)
+ANIM_TAG = 0x11000  # the anim set's tag for TA_Rig_Idle: Neutral (d3sno cov_tags), what a placed actor plays
 
 
 def core_toc(groups: dict) -> bytes:
@@ -214,10 +214,12 @@ def switch_ans() -> bytes:
 
 
 def switch_acr() -> bytes:
-    """A Switch .acr whose record (from 0x10) links appearance 20 and anim set 30, with one look."""
+    """A Switch .acr whose record (from 0x10) is a monster (eType 1) linking appearance 20 and anim set 30,
+    with one look."""
     import struct
 
     out = _sno(0, 0x10 + 448)
+    struct.pack_into("<i", out, 0x10 + 16, 1)
     struct.pack_into("<i", out, 0x10 + 0x14, 20)
     struct.pack_into("<i", out, 0x10 + 0x68, 30)
     struct.pack_into("<3i", out, 0x10 + 0x9C, 0x61, 0, 5)  # one look: hash of "a", weight 5

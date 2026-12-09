@@ -51,7 +51,8 @@ public:
 	// "slots": per look {texture slot type: texture name}}]}; {} when it cannot be read.
 	Dictionary appearance_info(const String &name);
 
-	// An actor's links: {"looks": [{"hash", "weight"}] (arActorLooks), "appearance": "Appearance\\<name>.app" ("" for none), "anim_set": "AnimSet\\...",
+	// An actor's links: {"type" (eType: 1 monster, 2 gizmo, 6 critter, ... as d3sno's actor_kind),
+	// "looks": [{"hash", "weight"}] (arActorLooks), "appearance": "Appearance\\<name>.app" ("" for none), "anim_set": "AnimSet\\...",
 	// "animations": [{"name": "Anim\\<name>.ani", "handle", "tag", "map": "default" | "weapon<i>",
 	// "anim_set": the set holding it}]}: every type-2 record of the set and its parents, in stored order
 	// (default map, then the weapon maps), each animation once. {} with get_error() set when unreadable.

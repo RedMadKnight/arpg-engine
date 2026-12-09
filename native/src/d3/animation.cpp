@@ -458,6 +458,7 @@ bool parse_actor_links(const uint8_t *data, size_t size, const std::string &buil
 		View view{ data, size, build != "switch" };
 		links.appearance = view.i32(0x10 + 0x14, "appearance_ref");
 		links.anim_set = view.i32(0x10 + 0x68, "anim_set_ref");
+		links.type = view.i32(0x10 + 16, "eType");
 		struct Row {
 			uint32_t hash, padding;
 			int32_t weight;

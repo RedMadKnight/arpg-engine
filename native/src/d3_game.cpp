@@ -358,6 +358,7 @@ Dictionary D3Game::actor_info(const String &name) {
 	out["appearance"] = from_latin1(path_of(GROUP_APPEARANCE, "Appearance", "app", links.appearance));
 	std::string set_path = path_of(GROUP_ANIM_SET, "AnimSet", "ans", links.anim_set);
 	out["anim_set"] = from_latin1(set_path);
+	out["type"] = links.type;
 	Array looks;
 	for (const auto &look : links.looks) {
 		Dictionary d;

@@ -49,6 +49,26 @@ var outfit_box: VBoxContainer
 var world_box: VBoxContainer    # the marker check boxes of a world
 var light_infos: Dictionary = {}  # .lit name -> D3Game.light_info
 var walk_map: WalkMap           # the walkable ground of the world shown, or null
+var world_anims := {}           # "appearance|animation" -> AnimationLibrary bound to that mesh (null: none)
+var world_players: Array[AnimationPlayer] = []  # the animated actors of the world shown
+var world_bound := {}           # "appearance|animation" -> Animation bound to that mesh (null: none)
+var wanderers: Array = []       # [{piece, player, home, path, rest, area, scale}] (see _step_wanderers)
+const WANDER_SPEED := 7.0       # game units per second, and how far from home (our own choices)
+const WANDER_REACH := 6         # squares
+const ACTOR_MONSTER := 1        # eType values (d3sno actor_kind)
+const BODY_RADIUS := 1.1        # game units: two characters keep twice this apart (our own choice)
+const BLEND_TIME := 0.25        # seconds of cross-fade between standing and walking
+var bodies := {}                # Vector2i square -> [Node3D] characters standing or walking there
+var body_square := {}           # Node3D -> its square in `bodies`
+const ACTOR_CRITTER := 6
+const ACTOR_AXE_SYMBOL := 9     # a designer's symbol (path ends and the like), not drawn in the game
+var players_checked := 0.0      # seconds since the near players were last chosen
+## Anim set tags (d3sno data/cov_tags.tsv): what an actor in a location plays standing, and walking.
+const TAG_NEUTRAL := 0x11000
+const TAG_UNALERT_NEUTRAL := 0x11150
+const TAG_WALK := 0x11070
+const TAG_TOWN_WALK := 0x11080
+const TAG_RUN := 0x11060
 var walker: Node3D              # the stand-in that walks on it (game space, under the world root)
 var walk_path := PackedVector3Array()
 const WALK_SPEED := 18.0        # game units per second (our own choice)
@@ -210,6 +230,8 @@ func _process(_delta: float) -> void:
 	if player != null and player.current_animation != "":
 		time_label.text = "%.2f / %.2f s" % [player.current_animation_position, player.current_animation_length]
 	_step_walker(_delta)
+	_update_world_players(_delta)
+	_step_wanderers(_delta)
 
 
 # --- opening -------------------------------------------------------------------------------------
@@ -359,6 +381,12 @@ func _clear_model() -> void:
 	camera.iso = false
 	walk_map = null
 	walker = null
+	world_anims = {}
+	world_players.clear()
+	world_bound = {}
+	wanderers.clear()
+	bodies = {}
+	body_square = {}
 	walk_path = PackedVector3Array()
 	if world_box != null:
 		for child in world_box.get_children():
@@ -748,6 +776,8 @@ func _show_native_world(name: String) -> void:
 	var conditional := 0
 	var gizmos := {}  # marker kind -> positions of the markers that are not actors
 	var game_lights: Array = []  # the light markers that name a .lit
+	var animated := 0
+	var symbols := 0
 	var actor_apps := {}
 	for m: Dictionary in w.get("markers", []):
 		var actor := String(m.get("actor", ""))
@@ -762,7 +792,15 @@ func _show_native_world(name: String) -> void:
 			continue
 		if not actor_apps.has(actor):
 			var info: Dictionary = g.call("actor_info", actor) if g.call("has", actor) else {}
-			actor_apps[actor] = [String(info.get("appearance", "")), info.get("looks", [])]
+			actor_apps[actor] = [String(info.get("appearance", "")), info.get("looks", []),
+					_tagged_animation(info, [TAG_NEUTRAL, TAG_UNALERT_NEUTRAL]),
+					_tagged_animation(info, [TAG_TOWN_WALK, TAG_WALK]) if int(info.get("type", 0)) in
+							[ACTOR_MONSTER, ACTOR_CRITTER] else "",
+					int(info.get("type", 0)) in [ACTOR_MONSTER, ACTOR_CRITTER],
+					int(info.get("type", 0)) == ACTOR_AXE_SYMBOL]
+		if actor_apps[actor][5]:
+			symbols += 1  # its mesh (a large clear sphere and the like) would hide the place
+			continue
 		var app: String = actor_apps[actor][0]
 		var piece := _world_piece(g, app, actor_apps[actor][1], actor) if not app.is_empty() else null
 		if piece == null:
@@ -770,19 +808,34 @@ func _show_native_world(name: String) -> void:
 			continue
 		var scale := float(m.get("scale", 1.0))
 		piece.transform = Transform3D(_basis_of(m["rotation"]).scaled(Vector3(scale, scale, scale)), m["position"])
+		piece.name = actor.get_file().get_basename()
 		root.add_child(piece)
+		var walk: String = actor_apps[actor][3]
+		if actor_apps[actor][4]:
+			_move_body(piece)
+		if _play_world_animation(g, piece, app, actor_apps[actor][2], walk):
+			animated += 1
+			if not walk.is_empty() and world_players.back().has_animation(&"walk"):
+				wanderers.append({"piece": piece, "player": world_players.back(), "home": m["position"],
+						"path": PackedVector3Array(), "rest": randf() * 4.0, "area": -1, "scale": scale})
 		placed += 1
 		conditional += int(bool(m.get("conditional", false)))
 	_place_gizmos(root, gizmos)
 	var lit := _place_game_lights(g, root, game_lights)
 	lines.append(_place_navigation(g, root, scenes))
+	_settle_wanderers()
+	if not wanderers.is_empty():
+		lines.append("Wandering: %d monsters and critters walk around their place on the walkable ground" %
+				wanderers.size())
 	if not game_lights.is_empty():
 		lines.append("Lights: %d of %d light markers lit (%d directional or unreadable left out)" % [lit,
 				game_lights.size(), game_lights.size() - lit])
 	lines.append("Scenes: %d listed, %d meshes placed, %d not found" % [scenes.size(), terrain,
 			int(w.get("missing_scenes", 0))])
-	lines.append("Actors: %d placed (%d in conditional sets), %d without a mesh; %d other markers" % [placed,
-			conditional, no_mesh, others])
+	lines.append("Actors: %d placed (%d in conditional sets), %d without a mesh, %d designer symbols not drawn; %d other markers" % [
+			placed, conditional, no_mesh, symbols, others])
+	lines.append("Animated: %d actors play their standing animation (%d animations bound)" % [animated,
+			world_anims.values().filter(func(l: Variant) -> bool: return l != null).size()])
 	lines.append("Marker sets not found: %d, unreadable files: %d" % [int(w.get("missing_sets", 0)),
 			int(w.get("unread", 0))])
 	lines.append("read straight from the game folder in %d ms" % (Time.get_ticks_msec() - t0))
@@ -1011,6 +1064,7 @@ func _place_walker(root: Node3D) -> void:
 	walker.position = start
 	walker.add_child(body)
 	root.add_child(walker)
+	_move_body(walker)
 
 
 ## A click on the ground: the point under the mouse (the ray met with the walkable ground's height,
@@ -1044,13 +1098,196 @@ func _step_walker(delta: float) -> void:
 	while left > 0.0 and not walk_path.is_empty():
 		var to := walk_path[0]
 		var d := walker.position.distance_to(to)
+		var next := to if d <= left else walker.position + (to - walker.position) / d * left
+		if _bumps(walker, walker.position, next):
+			walk_path = PackedVector3Array()  # someone in the way: stop there
+			_status("stopped: someone is in the way")
+			break
 		if d <= left:
 			walker.position = to
 			walk_path.remove_at(0)
 			left -= d
 		else:
-			walker.position += (to - walker.position) / d * left
+			walker.position = next
 			left = 0.0
+		_move_body(walker)
+
+
+## The animation an actor's anim set gives the first of `tags` it has (default map; the set's own
+## entries before its parents', as actor_info lists them), or "".
+static func _tagged_animation(info: Dictionary, tags: Array) -> String:
+	for tag: int in tags:
+		for a: Dictionary in info.get("animations", []):
+			if int(a["tag"]) == tag and a["map"] == "default" and not String(a["name"]).is_empty():
+				return a["name"]
+	return ""
+
+
+## Plays `ani` on a placed piece, looped, from a random point so that copies do not move in step;
+## with `walk`, the library also holds that as "walk". Each animation is bound to `app`'s skeleton once
+## and shared by every copy. False when `ani` cannot be bound.
+func _play_world_animation(g: Object, piece: Node3D, app: String, ani: String, walk := "") -> bool:
+	if ani.is_empty():
+		return false
+	var key := app + "|" + ani + "|" + walk
+	if not world_anims.has(key):
+		world_anims[key] = null
+		var idle := _bound_animation(g, piece, app, ani)
+		if idle != null:
+			var library := AnimationLibrary.new()
+			library.add_animation(&"idle", idle)
+			var walking := _bound_animation(g, piece, app, walk) if not walk.is_empty() else null
+			if walking != null:
+				library.add_animation(&"walk", walking)
+			world_anims[key] = library
+	var lib: AnimationLibrary = world_anims[key]
+	if lib == null:
+		return false
+	var player := AnimationPlayer.new()
+	player.name = "Idle"
+	piece.add_child(player)
+	player.root_node = player.get_path_to(piece)
+	player.add_animation_library("", lib)
+	player.play(&"idle")
+	player.seek(randf() * lib.get_animation(&"idle").length, true)
+	world_players.append(player)
+	return true
+
+
+## `ani` bound to the skeleton of `piece` (a copy of `app`), looped; cached per mesh and animation.
+func _bound_animation(g: Object, piece: Node3D, app: String, ani: String) -> Animation:
+	var key := app + "|" + ani
+	if world_bound.has(key):
+		return world_bound[key]
+	world_bound[key] = null
+	var skeletons := ModelLoader.find_all(piece, "Skeleton3D")
+	var glb: PackedByteArray = g.call("animation_glb", ani, app) if not skeletons.is_empty() else PackedByteArray()
+	if glb.is_empty():
+		return null
+	var source := ModelLoader.load_glb_buffer(glb)
+	if source == null:
+		return null
+	var animations: Dictionary = ModelLoader.bind_animations_from(source, piece, skeletons[0])["animations"]  # frees source
+	if animations.is_empty():
+		return null
+	var anim: Animation = animations.values()[0]
+	anim.loop_mode = Animation.LOOP_LINEAR
+	world_bound[key] = anim
+	return anim
+
+
+## Each wanderer's walkable area (from its home square); those standing on no walkable ground stay.
+func _settle_wanderers() -> void:
+	if walk_map == null or walk_map.is_empty():
+		wanderers.clear()
+		return
+	var kept: Array = []
+	for w: Dictionary in wanderers:
+		var key: Vector2i = walk_map.nearest_walkable(w["home"], 2)
+		if walk_map.heights.has(key):
+			w["area"] = walk_map.component[key]
+			kept.append(w)
+	wanderers = kept
+
+
+## The wanderers near the camera rest a few seconds, then walk to a random walkable square of their
+## area within WANDER_REACH squares of home, playing their walk animation and turned along the way
+## (the model's +x forward). Our own behaviour, not the game's AI.
+func _step_wanderers(delta: float) -> void:
+	for w: Dictionary in wanderers:
+		var player: AnimationPlayer = w["player"]
+		if not player.active:
+			continue
+		var piece: Node3D = w["piece"]
+		var path: PackedVector3Array = w["path"]
+		if path.is_empty():
+			w["rest"] -= delta
+			if w["rest"] > 0.0:
+				continue
+			w["rest"] = 2.0 + randf() * 4.0
+			var home: Vector3 = w["home"]
+			for attempt in 8:
+				var to := home + Vector3(randf_range(-1, 1), randf_range(-1, 1), 0) * WANDER_REACH * walk_map.square
+				var key: Vector2i = walk_map.cell_of(to)
+				if walk_map.heights.has(key) and walk_map.component[key] == w["area"]:
+					path = walk_map.find_path(piece.position, walk_map.centre_of(key))
+					break
+			if path.size() > 1:
+				path.remove_at(0)
+				w["path"] = path
+				player.play(&"walk", BLEND_TIME)
+			continue
+		var left := WANDER_SPEED * delta
+		var blocked := false
+		while left > 0.0 and not path.is_empty():
+			var to := path[0]
+			var step := Vector3(to.x - piece.position.x, to.y - piece.position.y, 0)
+			var d := step.length()
+			if d > 0.001:
+				var s: float = w["scale"]
+				piece.basis = Basis(Vector3(0, 0, 1), atan2(step.y, step.x)).scaled(Vector3(s, s, s))
+			var next := to if d <= left else piece.position + step / d * left
+			if _bumps(piece, piece.position, next):
+				blocked = true  # someone in the way: stop, and choose again after a short rest
+				break
+			if d <= left:
+				piece.position = to
+				path.remove_at(0)
+				left -= d
+			else:
+				piece.position = next
+				left = 0.0
+			_move_body(piece)
+		if blocked:
+			path = PackedVector3Array()
+			w["rest"] = 0.5 + randf()
+		w["path"] = path
+		if path.is_empty():
+			player.play(&"idle", BLEND_TIME)
+
+
+## Puts `body` in the square of its position (characters only: props and the ground do not move).
+func _move_body(body: Node3D) -> void:
+	var sq := Vector2i(floori(body.position.x / 2.5), floori(body.position.y / 2.5))
+	var old: Variant = body_square.get(body)
+	if old == sq:
+		return
+	if old != null:
+		bodies[old].erase(body)
+	if not bodies.has(sq):
+		bodies[sq] = []
+	bodies[sq].append(body)
+	body_square[body] = sq
+
+
+## Whether `body` moving from `from` to `to` comes nearer than two body radii to another character
+## (walking away from one it already touches is allowed, so none gets stuck).
+func _bumps(body: Node3D, from: Vector3, to: Vector3) -> bool:
+	var sq := Vector2i(floori(to.x / 2.5), floori(to.y / 2.5))
+	var limit := 2.0 * BODY_RADIUS
+	for dy in range(-1, 2):
+		for dx in range(-1, 2):
+			for other: Node3D in bodies.get(sq + Vector2i(dx, dy), []):
+				if other == body:
+					continue
+				var o := Vector2(other.position.x, other.position.y)
+				var d_to := o.distance_to(Vector2(to.x, to.y))
+				if d_to < limit and d_to < o.distance_to(Vector2(from.x, from.y)):
+					return true
+	return false
+
+
+## Only the actors near what the camera looks at are animated (the rest hold their pose), checked
+## four times a second: a whole town has hundreds.
+func _update_world_players(delta: float) -> void:
+	players_checked += delta
+	if world_players.is_empty() or players_checked < 0.25:
+		return
+	players_checked = 0.0
+	var reach := camera.distance * 1.2
+	for p in world_players:
+		var piece := p.get_parent() as Node3D
+		p.active = piece.global_position.distance_to(camera.target) < reach
 
 
 ## The minimum of a light path's first node, or `fallback` when the path has none.
@@ -1087,7 +1324,8 @@ func _world_piece(g: Object, app: String, looks: Array, key := "") -> Node3D:
 ## Look `look` on a mesh read directly: each part gets its diffuse texture, decoded by the native
 ## module; a part whose material is not drawn in that look is hidden. Returns the parts textured.
 ## `alpha`: a texture with transparent pixels is drawn blended (the overlays of a location's ground).
-func _texture_native_parts(g: Object, info: Dictionary, look: int, root: Node = null, alpha := false) -> int:
+func _texture_native_parts(g: Object, info: Dictionary, look: int, root: Node = null, alpha := false,
+		depth_pre_pass := false) -> int:
 	var by_node := {}
 	for part: Dictionary in info.get("parts", []):
 		by_node[ModelLoader.joint_key(part["node"])] = part
@@ -1117,7 +1355,8 @@ func _texture_native_parts(g: Object, info: Dictionary, look: int, root: Node = 
 			material.albedo_texture = texture
 			material.metallic = 0.0
 			if alpha and _has_alpha(diffuse[look], texture):
-				material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+				material.transparency = (BaseMaterial3D.TRANSPARENCY_ALPHA_DEPTH_PRE_PASS if depth_pre_pass
+						else BaseMaterial3D.TRANSPARENCY_ALPHA)
 		for s in mi.mesh.get_surface_count():
 			mi.set_surface_override_material(s, material)
 		done += 1
@@ -1378,6 +1617,10 @@ func _native_dressed(g: Object, app: String, looks: Array, alpha := false) -> No
 	if scene == null:
 		return null
 	var info: Dictionary = g.call("appearance_info", app)
+	# A mesh with a skeleton (a character or a creature) blends with a depth pre-pass: blending one
+	# mesh's triangles unsorted drew the hair at the back of a head over the face, and drawing it
+	# opaque showed its fully clear parts (effect domes) as solid shapes.
+	var skinned: bool = info.get("bones", []).size() > 1
 	var look := Outfit.new()
 	look.setup(_native_outfit_nodes(info), _native_outfit_json(info))
 	var best_weight := -1
@@ -1393,7 +1636,7 @@ func _native_dressed(g: Object, app: String, looks: Array, alpha := false) -> No
 		var mi: MeshInstance3D = by_name.get(look.parts[i]["name"])
 		if mi != null:
 			mi.visible = look.is_drawn(i)
-	_texture_native_parts(g, info, look.look_choice, scene, alpha)
+	_texture_native_parts(g, info, look.look_choice, scene, alpha, skinned)
 	return scene
 
 

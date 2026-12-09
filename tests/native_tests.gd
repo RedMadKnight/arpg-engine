@@ -61,8 +61,11 @@ func _check_appearance(game: RefCounted) -> void:
 func _check_animation(game: RefCounted) -> void:
 	var info: Dictionary = game.actor_info("Actor\\TA_Rig.acr")
 	check(game.get_error().is_empty(), "actor_info: " + str(game.get_error()))
-	check(info.get("appearance") == "Appearance\\TA_Rig.app" and info.get("anim_set") == "AnimSet\\TA_Rig.ans",
-			"actor links: " + str(info))
+	check(info.get("appearance") == "Appearance\\TA_Rig.app" and info.get("anim_set") == "AnimSet\\TA_Rig.ans"
+			and info.get("type") == 1, "actor links and type: " + str(info))
+	var viewer: GDScript = load("res://viewer/main.gd")
+	check(viewer._tagged_animation(info, [0x11080, 0x11000]) == "Anim\\TA_Rig_Idle.ani"
+			and viewer._tagged_animation(info, [0x11070]) == "", "the animation a placed actor plays, by tag")
 	var looks: Array = info.get("looks", [])
 	check(looks.size() == 1 and looks[0]["hash"] == 0x61 and looks[0]["weight"] == 5, "actor looks: " + str(looks))
 	var parts: Array = game.appearance_info("Appearance\\TA_Rig.app").get("parts", [])
@@ -73,7 +76,7 @@ func _check_animation(game: RefCounted) -> void:
 		check(parts[0].get("slots", null) is Array and parts[0]["slots"].size() == parts[0]["diffuse"].size(),
 				"texture slots per look: " + str(parts[0].get("slots")))
 	var anims: Array = info.get("animations", [])
-	check(anims.size() == 1 and anims[0]["name"] == "Anim\\TA_Rig_Idle.ani" and anims[0]["tag"] == 0x10000
+	check(anims.size() == 1 and anims[0]["name"] == "Anim\\TA_Rig_Idle.ani" and anims[0]["tag"] == 0x11000
 			and anims[0]["map"] == "default", "one animation in the default map: " + str(anims))
 	check(game.appearance_actors("Appearance\\TA_Rig.app") == PackedStringArray(["Actor\\TA_Rig.acr"]),
 			"appearance_actors: " + str(game.appearance_actors("Appearance\\TA_Rig.app")))

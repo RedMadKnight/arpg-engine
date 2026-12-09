@@ -70,11 +70,12 @@ bool parse_anim_set(const uint8_t *data, size_t size, const std::string &build, 
 struct ActorLinks {
 	int32_t appearance = -1;
 	int32_t anim_set = -1;
+	int32_t type = 0;  // eType (d3sno cov_enums_records actor_kind: 1 monster, 2 gizmo, 6 critter, ...)
 	// arActorLooks: (look hash, weight) in stored order, the all-zero rows after the last used one left out
 	std::vector<std::pair<uint32_t, int32_t>> looks;
 };
 
-// The two handles an actor links (record fields appearance_ref, anim_set_ref).
+// The two handles an actor links (record fields appearance_ref, anim_set_ref), its type and looks.
 bool parse_actor_links(const uint8_t *data, size_t size, const std::string &build, ActorLinks &links, std::string *error);
 
 }  // namespace d3

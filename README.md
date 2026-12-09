@@ -175,7 +175,9 @@ along an A* path over the walkable squares (`viewer/walk_map.gd`: the grids of a
 one, diagonal steps only past open corners). The merging, the path finding and the walking speed are
 our own; d3sno describes the grids, not how the game moves on them. A generated world (scenes chosen when it
 is made) has no fixed layout and is only reported. The camera is isometric: drag or W/A/S/D (arrows) to move, the wheel to zoom,
-Q/E to turn by 90 degrees, F to frame the whole world. Option: `--native-world=NAME`.
+Q/E to turn by 90 degrees, F to frame the whole world. It follows the hero (closer in, smoothly);
+moving it by hand (a drag, W/A/S/D) or F frees it, and C or the Follow the hero button follows
+again, keeping the zoom and the turn. Option: `--native-world=NAME`.
 
 Building it needs CMake and a C++17 compiler (on Windows, Visual Studio 2022 or later):
 

@@ -391,6 +391,7 @@ func _clear_model() -> void:
 	walk_map = null
 	walker = null
 	walker_player = null
+	camera.follow_node(null)
 	world_anims = {}
 	world_players.clear()
 	world_bound = {}
@@ -863,6 +864,9 @@ func _show_native_world(name: String) -> void:
 	axes.add_child(root)
 	model = root
 	camera.set_iso(axes.transform * box if not first else AABB(Vector3(-10, 0, -10), Vector3(20, 2, 20)))
+	if walker != null:
+		camera.follow_node(walker)
+		lines.append("The camera follows the hero; a drag, W/A/S/D or F frees it, C or Follow the hero follows again")
 	lines.append("Isometric camera: drag or W/A/S/D to move, wheel to zoom, Q/E to turn, F to frame")
 	info_label.text = "
 ".join(lines)
@@ -1109,9 +1113,18 @@ func _fill_player_box(g: Object, root: Node3D) -> void:
 		var turn := walker.rotation.z
 		_remove_walker()
 		if not _place_hero(g, root, at, turn):
-			_place_capsule(root, at))
+			_place_capsule(root, at)
+		if camera.following:
+			camera.follow_node(walker)
+		else:
+			camera.follow = walker)
 	row.add_child(pick)
 	world_box.add_child(row)
+	var follow := Button.new()
+	follow.text = "Follow the hero (C)"
+	follow.focus_mode = Control.FOCUS_NONE
+	follow.pressed.connect(func() -> void: camera.follow_node(walker))
+	world_box.add_child(follow)
 
 
 ## The anim set's animation for `tag`: from the default map, else from the first weapon map that has
@@ -2255,6 +2268,7 @@ func _build_scene() -> void:
 	camera = OrbitCamera.new()
 	add_child(camera)
 	camera.clicked.connect(_on_world_click)
+	camera.follow_stopped.connect(func() -> void: _status("camera free: C or Follow the hero follows again"))
 	camera.current = true
 
 

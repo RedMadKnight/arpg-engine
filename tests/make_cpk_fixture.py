@@ -228,7 +228,7 @@ QUARTER_Z = (0.0, 0.0, 0.70710678, 0.70710678)  # 90 degrees about +z (x, y, z, 
 
 def switch_scn() -> bytes:
     """A Switch .scn (d3sno world.py parse_scene_info): appearance 20 (TA_Rig.app), no collision mesh,
-    bounds (0,0,0)-(4,4,2), one marker set (70)."""
+    bounds centre (0,0,0), half extent (4,4,2), one marker set (70)."""
     import struct
 
     out = _sno(0, 0x10 + 0x218)

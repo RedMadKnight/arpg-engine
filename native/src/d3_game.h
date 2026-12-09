@@ -47,7 +47,8 @@ public:
 	// empty with get_error() set when it cannot be read.
 	PackedByteArray appearance_glb(const String &name, bool low_poly = true);
 	// An .app's skeleton and hardpoints: {"bones": [{"hash", "parent"}], "hardpoints": [{"hash", "bone",
-	// "rotation": Quaternion, "position": Vector3}], "sub_objects": n}; {} when it cannot be read.
+	// "rotation": Quaternion, "position": Vector3}], "sub_objects": n, "parts": [{..., "diffuse", "drawn",
+	// "slots": per look {texture slot type: texture name}}]}; {} when it cannot be read.
 	Dictionary appearance_info(const String &name);
 
 	// An actor's links: {"looks": [{"hash", "weight"}] (arActorLooks), "appearance": "Appearance\\<name>.app" ("" for none), "anim_set": "AnimSet\\...",
@@ -65,7 +66,7 @@ public:
 	Array animation_info(const String &ani_name);
 	// A .wrl laid out (d3sno's lay_out_world, every marker set made): {"generated", "generators",
 	// "scenes": [{"scene": "Scene\<name>.scn", "appearance": "Appearance\<name>.app" ("" for none),
-	// "position": Vector3 (the minimum corner), "rotation": Quaternion, "min", "max": the scene's bounds}],
+	// "position": Vector3 (the minimum corner), "rotation": Quaternion, "centre", "half_extent": the scene's bounds (local)}],
 	// "markers": [{"type", "group", "handle", "actor": "Actor\<name>.acr" (actor markers; "" otherwise),
 	// "position": Vector3, "rotation": Quaternion, "scale", "conditional", "scene" (index, -1 for the
 	// world's own sets)}], "missing_scenes", "missing_sets", "unread"}; {} with get_error() set.

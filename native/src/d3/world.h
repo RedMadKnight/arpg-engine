@@ -24,8 +24,9 @@ const int MARKER_SET_GROUP = 24;
 const uint32_t MARKER_ACTOR = 0;
 const uint32_t MARKER_SUB_SCENE = 16;
 
+// An AABB as the game stores it (d3sno Q380): its centre, then its half extent on each axis.
 struct Bounds {
-	float min[3] = { 0, 0, 0 }, max[3] = { 0, 0, 0 };
+	float centre[3] = { 0, 0, 0 }, half_extent[3] = { 0, 0, 0 };
 };
 
 struct SceneInfo {

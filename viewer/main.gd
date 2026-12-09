@@ -46,6 +46,7 @@ var parts_tree: Tree
 var outfit := Outfit.new()
 var part_nodes: Array = []   # MeshInstance3D per outfit part (null when the scene has none)
 var outfit_box: VBoxContainer
+var world_box: VBoxContainer    # the marker check boxes of a world
 var texture_cache: Dictionary = {}
 var texture_alpha: Dictionary = {}  # texture name -> has transparent pixels
 var game := GameCatalog.new()
@@ -350,6 +351,9 @@ func _clear_model() -> void:
 	native_mesh = ""
 	native_info = {}
 	camera.iso = false
+	if world_box != null:
+		for child in world_box.get_children():
+			child.queue_free()
 	anim_list.clear()
 	anim_items.clear()
 	parts_tree.clear()
@@ -723,8 +727,8 @@ func _show_native_world(name: String) -> void:
 		piece.transform = Transform3D(_basis_of(s["rotation"]), s["position"])
 		root.add_child(piece)
 		terrain += 1
-		if s.has("min"):  # the scene's bounds, moved as its mesh is
-			var b := AABB(s["min"], s["max"] - s["min"])
+		if s.has("centre"):  # the scene's bounds (centre, half extent), moved as its mesh is
+			var b := AABB(s["centre"] - s["half_extent"], s["half_extent"] * 2.0)
 			b = piece.transform * b
 			box = b if first else box.merge(b)
 			first = false
@@ -732,11 +736,16 @@ func _show_native_world(name: String) -> void:
 	var no_mesh := 0
 	var others := 0
 	var conditional := 0
+	var gizmos := {}  # marker kind -> positions of the markers that are not actors
 	var actor_apps := {}
 	for m: Dictionary in w.get("markers", []):
 		var actor := String(m.get("actor", ""))
 		if actor.is_empty():
 			others += 1
+			var kind := _marker_kind(int(m.get("type", -1)))
+			if not gizmos.has(kind):
+				gizmos[kind] = []
+			gizmos[kind].append(m["position"])
 			continue
 		if not actor_apps.has(actor):
 			var info: Dictionary = g.call("actor_info", actor) if g.call("has", actor) else {}
@@ -751,6 +760,7 @@ func _show_native_world(name: String) -> void:
 		root.add_child(piece)
 		placed += 1
 		conditional += int(bool(m.get("conditional", false)))
+	_place_gizmos(root, gizmos)
 	lines.append("Scenes: %d listed, %d meshes placed, %d not found" % [scenes.size(), terrain,
 			int(w.get("missing_scenes", 0))])
 	lines.append("Actors: %d placed (%d in conditional sets), %d without a mesh; %d other markers" % [placed,
@@ -767,6 +777,75 @@ func _show_native_world(name: String) -> void:
 	info_label.text = "
 ".join(lines)
 	_status(name)
+
+
+## Marker kinds drawn as dots, by marker type (d3sno `world.MARKER_TYPES`): name and colour.
+const MARKER_KINDS := {
+	"light": ["Lights", Color(1.0, 0.85, 0.2)],
+	"effect": ["Particles and effects", Color(1.0, 0.45, 0.1)],
+	"sound": ["Sounds", Color(0.3, 0.6, 1.0)],
+	"encounter": ["Encounters and adventures", Color(0.95, 0.2, 0.2)],
+	"location": ["Gizmo and other locations", Color(0.3, 0.9, 0.35)],
+	"other": ["Other markers", Color(0.75, 0.75, 0.75)],
+}
+
+
+static func _marker_kind(type: int) -> String:
+	match type:
+		1:
+			return "light"
+		7, 31:  # particle, effect group
+			return "effect"
+		4, 6:  # audio volume, ambient sound
+			return "sound"
+		10, 14:  # encounter, adventure
+			return "encounter"
+	return "location" if type >= 50 and type <= 101 else "other"
+
+
+## A dot at each marker that is not an actor, one multimesh per kind, and a check box per kind
+## in the right panel to show it (hidden at first).
+func _place_gizmos(root: Node3D, gizmos: Dictionary) -> void:
+	for child in world_box.get_children():
+		child.queue_free()
+	if gizmos.is_empty():
+		return
+	var title := Label.new()
+	title.text = "Markers that are not actors"
+	world_box.add_child(title)
+	var sphere := SphereMesh.new()
+	sphere.radius = 0.006  # with fixed_size: the same size on screen at any zoom
+	sphere.height = 0.012
+	sphere.radial_segments = 8
+	sphere.rings = 4
+	for kind: String in MARKER_KINDS:
+		if not gizmos.has(kind):
+			continue
+		var at: Array = gizmos[kind]
+		var material := StandardMaterial3D.new()
+		material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		material.albedo_color = MARKER_KINDS[kind][1]
+		material.no_depth_test = true  # seen through walls and roofs: most sit inside meshes
+		material.render_priority = 1
+		material.fixed_size = true
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.mesh = sphere
+		mm.instance_count = at.size()
+		for i in at.size():
+			mm.set_instance_transform(i, Transform3D(Basis.IDENTITY, at[i]))
+		var dots := MultiMeshInstance3D.new()
+		dots.name = "Markers_" + kind
+		dots.multimesh = mm
+		dots.material_override = material
+		dots.visible = false  # shown by its check box: a whole town has thousands
+		root.add_child(dots)
+		var box := CheckBox.new()
+		box.text = "%s (%d)" % [MARKER_KINDS[kind][0], at.size()]
+		box.button_pressed = false
+		box.add_theme_color_override("font_color", MARKER_KINDS[kind][1])
+		box.toggled.connect(func(on: bool) -> void: dots.visible = on)
+		world_box.add_child(box)
 
 
 ## A stored rotation as a basis (normalised; a zero quaternion as none).
@@ -820,14 +899,41 @@ func _texture_native_parts(g: Object, info: Dictionary, look: int, root: Node = 
 			texture = ImageTexture.create_from_image(image)
 			texture_cache[diffuse[look]] = texture
 		var material := StandardMaterial3D.new()
-		material.albedo_texture = texture
-		material.metallic = 0.0
-		if alpha and _has_alpha(diffuse[look], texture):
-			material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		var slots: Array = part.get("slots", [])
+		if alpha and _is_water(diffuse[look], slots[look] if look < slots.size() else {}):
+			_water_material(material, texture)
+		else:
+			material.albedo_texture = texture
+			material.metallic = 0.0
+			if alpha and _has_alpha(diffuse[look], texture):
+				material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 		for s in mi.mesh.get_surface_count():
 			mi.set_surface_override_material(s, material)
 		done += 1
 	return done
+
+
+## Water in a location: a material with a river mask in texture slot 55 (seen on every river of
+## Tristram), or whose diffuse slot holds a water normal map (LargeWater_NM_trOut and the like),
+## made for the game's own water shader. That shader is not described in d3sno, so this is a
+## stand-in of our own: a tinted, partly clear, glossy surface with that texture as its normal map.
+const WATER_MASK_SLOT := 55
+
+
+static func _is_water(diffuse: String, slots: Dictionary) -> bool:
+	var file := diffuse.get_file().to_lower()
+	return slots.has(WATER_MASK_SLOT) or (file.contains("water") and file.contains("_nm"))
+
+
+func _water_material(material: StandardMaterial3D, normal_map: Texture2D) -> void:
+	material.albedo_color = Color(0.10, 0.20, 0.24, 0.82)
+	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	material.normal_enabled = true
+	material.normal_texture = normal_map
+	material.normal_scale = 0.6
+	material.metallic = 0.0
+	material.roughness = 0.08
+	material.metallic_specular = 0.8
 
 
 ## Whether a decoded texture has transparent pixels (kept per name).
@@ -1521,6 +1627,8 @@ func _build_ui() -> void:
 	right.add_child(info_label)
 	outfit_box = VBoxContainer.new()
 	right.add_child(outfit_box)
+	world_box = VBoxContainer.new()
+	right.add_child(world_box)
 	attach_box = VBoxContainer.new()
 	right.add_child(attach_box)
 	var parts_row := HBoxContainer.new()

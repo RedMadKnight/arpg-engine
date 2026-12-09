@@ -137,8 +137,11 @@ and a shield looks the same from the export and read directly.
 **Game worlds (read directly)** lays out a world (`Worlds\*.wrl`): each scene's terrain mesh at its
 place, and at each actor marker the mesh of its actor in the actor's default look (still in its rest
 pose; markers of conditional sets are drawn too, and counted). Ground textures with transparent pixels
-(fog, overlays) are blended. A generated world (scenes chosen when it is made) has no fixed layout
-and is only reported. The camera is isometric: drag or W/A/S/D (arrows) to move, the wheel to zoom,
+(fog, overlays) are blended. Water (a material with a river mask in texture slot 55, or a water
+normal map in its diffuse slot) gets a tinted, glossy stand-in of our own, since the game's water
+shader is not described. The other markers (lights, particles, sounds, encounters, locations and the
+rest) can be shown as coloured dots, one check box per kind. A generated world (scenes chosen when it
+is made) has no fixed layout and is only reported. The camera is isometric: drag or W/A/S/D (arrows) to move, the wheel to zoom,
 Q/E to turn by 90 degrees, F to frame the whole world. Option: `--native-world=NAME`.
 
 Building it needs CMake and a C++17 compiler (on Windows, Visual Studio 2022 or later):

@@ -252,21 +252,31 @@ Dictionary D3Game::appearance_info(const String &name) {
 		d["part"] = part;
 		PackedStringArray diffuse;
 		PackedInt32Array drawn;
+		Array slots;  // per look: {slot type: texture name} of every texture slot that names one
 		const d3::Material *m = app.material(s.material_hash);
 		size_t look_count = m ? m->per_look.size() : 0;
-		for (size_t k = 0; k < look_count; k++) {
-			int32_t handle = m->per_look[k].texture(1);
+		auto texture_name = [&](int32_t handle) {
 			std::string tex;
 			if (handle != -1 && folder_->sno_name(44, uint32_t(handle), tex)) {
-				tex = "Textures\\" + tex + ".tex";
-			} else {
-				tex.clear();
+				return "Textures\\" + tex + ".tex";
 			}
-			diffuse.push_back(from_latin1(tex));
+			return std::string();
+		};
+		for (size_t k = 0; k < look_count; k++) {
+			diffuse.push_back(from_latin1(texture_name(m->per_look[k].texture(1))));
 			drawn.push_back(int32_t(m->per_look[k].flags & 1));
+			Dictionary by_type;
+			for (const d3::TextureSlot &t : m->per_look[k].textures) {
+				std::string tex = texture_name(t.handle);
+				if (!tex.empty() && !by_type.has(int64_t(t.type))) {
+					by_type[int64_t(t.type)] = from_latin1(tex);
+				}
+			}
+			slots.push_back(by_type);
 		}
 		d["diffuse"] = diffuse;
 		d["drawn"] = drawn;
+		d["slots"] = slots;
 		parts.push_back(d);
 	}
 	out["parts"] = parts;
@@ -553,8 +563,8 @@ Dictionary D3Game::world_info(const String &name) {
 		d["rotation"] = Quaternion(e.rotation[0], e.rotation[1], e.rotation[2], e.rotation[3]);
 		if (info != scenes.end()) {
 			const d3::Bounds &b = info->second.bounds;
-			d["min"] = Vector3(b.min[0], b.min[1], b.min[2]);
-			d["max"] = Vector3(b.max[0], b.max[1], b.max[2]);
+			d["centre"] = Vector3(b.centre[0], b.centre[1], b.centre[2]);
+			d["half_extent"] = Vector3(b.half_extent[0], b.half_extent[1], b.half_extent[2]);
 		}
 		scene_list.push_back(d);
 	}

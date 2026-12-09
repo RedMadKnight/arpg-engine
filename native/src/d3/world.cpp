@@ -41,8 +41,8 @@ void read_floats(const View &v, uint64_t at, float *out, int n, const char *what
 
 Bounds read_bounds(const View &v, uint64_t at) {
 	Bounds b;
-	read_floats(v, body(at), b.min, 3, "bounds");
-	read_floats(v, body(at) + 12, b.max, 3, "bounds");
+	read_floats(v, body(at), b.centre, 3, "bounds");
+	read_floats(v, body(at) + 12, b.half_extent, 3, "bounds");
 	return b;
 }
 

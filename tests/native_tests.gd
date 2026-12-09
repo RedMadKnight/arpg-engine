@@ -69,6 +69,9 @@ func _check_animation(game: RefCounted) -> void:
 	var part: Dictionary = parts[0].get("part", {}) if parts.size() == 1 else {}
 	check(part.get("is_slot") == true and part.get("slot") == 2 and part.get("component") == 5
 			and part.get("hair") == false and part.get("material_hash") == 0xAAAA, "part name info: " + str(part))
+	if parts.size() == 1:
+		check(parts[0].get("slots", null) is Array and parts[0]["slots"].size() == parts[0]["diffuse"].size(),
+				"texture slots per look: " + str(parts[0].get("slots")))
 	var anims: Array = info.get("animations", [])
 	check(anims.size() == 1 and anims[0]["name"] == "Anim\\TA_Rig_Idle.ani" and anims[0]["tag"] == 0x10000
 			and anims[0]["map"] == "default", "one animation in the default map: " + str(anims))
@@ -126,7 +129,7 @@ func _check_world(game: RefCounted) -> void:
 			and scenes[0]["appearance"] == "Appearance\\TA_Rig.app", "world scene and its mesh: " + str(scenes))
 	if scenes.size() == 1:
 		check(scenes[0]["position"].is_equal_approx(Vector3(10, 0, 0))
-				and scenes[0]["max"].is_equal_approx(Vector3(4, 4, 2)), "scene place and bounds")
+				and scenes[0]["half_extent"].is_equal_approx(Vector3(4, 4, 2)), "scene place and bounds")
 	var markers: Array = w.get("markers", [])
 	check(markers.size() == 2, "two markers placed, got %d" % markers.size())
 	if markers.size() == 2:

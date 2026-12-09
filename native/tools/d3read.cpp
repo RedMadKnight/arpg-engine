@@ -267,8 +267,8 @@ std::string scn_dump(const d3::SceneInfo &s) {
 	std::snprintf(buf, sizeof buf, "S %d %d %08x", s.appearance, s.collision_mesh, s.look_hash);
 	std::string out = buf;
 	out += s.has_xp_density ? hex_f32(&s.xp_density, 1) : std::string(" -");
-	out += hex_f32(s.bounds.min, 3) + hex_f32(s.bounds.max, 3) + hex_f32(s.marker_bounds.min, 3) +
-			hex_f32(s.marker_bounds.max, 3) + " " + std::to_string(s.warnings.size()) + "\n";
+	out += hex_f32(s.bounds.centre, 3) + hex_f32(s.bounds.half_extent, 3) + hex_f32(s.marker_bounds.centre, 3) +
+			hex_f32(s.marker_bounds.half_extent, 3) + " " + std::to_string(s.warnings.size()) + "\n";
 	return out + u32_line("X", s.exclusions) + u32_line("I", s.inclusions) + u32_line("M", s.marker_sets);
 }
 
@@ -280,7 +280,7 @@ std::string scn_dump(const d3::SceneInfo &s) {
 std::string mrk_dump(const d3::MarkerSet &m) {
 	char buf[96];
 	std::snprintf(buf, sizeof buf, "M %zu %08x %d", m.markers.size(), m.flags, m.label);
-	std::string out = buf + hex_f32(m.bounds.min, 3) + hex_f32(m.bounds.max, 3) + " " + std::to_string(m.circles.size());
+	std::string out = buf + hex_f32(m.bounds.centre, 3) + hex_f32(m.bounds.half_extent, 3) + " " + std::to_string(m.circles.size());
 	for (uint16_t v : m.special_indices) out += " " + std::to_string(v);
 	out += "\n";
 	for (const auto &c : m.circles) out += "C" + hex_f32(c.data(), 3) + "\n";

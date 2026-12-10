@@ -197,8 +197,9 @@ the label that is the actor's name (`TownAttack_Cultist` is "Dark Evoker", the t
 "Radiant Chest"). Which list names what is not described in d3sno; we found it in the data. The
 names' language is chosen in the Names list beside the check boxes (each locale the game folder has
 `Monsters.stl` in: Deutsch, English, Polski, Русский and the others; the cultist is "Mroczny
-wywoływacz" in plPL) or with `--locale=plPL`, and kept in the settings; English (enUS) at first. An
-actor no list names shows its file name. In the scene tree every placed scene, actor and light carries its file's
+wywoływacz" in plPL) or with `--locale=plPL`, and kept in the settings; English (enUS) at first. The
+Game names switch in that row (kept in the settings; `--file-names` starts with it off) shows the
+actors' file names (`TownAttack_Cultist`) instead. An actor no list names shows its file name. In the scene tree every placed scene, actor and light carries its file's
 name (`TownAttack_Cultist`); the second and later of the same name get a number (`TownAttack_Cultist2`).
 
 Particle markers (type 7, group 27 Particle) get stand-ins of our own until d3sno describes the

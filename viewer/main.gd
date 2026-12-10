@@ -140,6 +140,7 @@ func _ready() -> void:
 	_build_ui()
 	_load_game_settings()
 	name_locale = String(args.get("locale", _setting("locale", NAME_LOCALE)))  # --locale=plPL
+	game_names = bool(_setting("game_names", true)) if not args.has("file-names") else false
 	var dir: String = args.get("export", _setting("export_dir", ""))
 	if not dir.is_empty():
 		_open_export(dir, not args.has("export"))
@@ -2103,6 +2104,7 @@ const LOCALE_NAMES := {"deDE": "Deutsch", "enUS": "English", "esES": "Español (
 		"esMX": "Español (México)", "frFR": "Français", "itIT": "Italiano", "jpJP": "日本語",
 		"plPL": "Polski", "ptBR": "Português (Brasil)", "ruRU": "Русский"}
 var name_locale := NAME_LOCALE
+var game_names := true            # the game's names under the pointer; off: the actors' file names
 const HOVER_CREATURE := Color(1.0, 0.25, 0.2)  # the outline-like glow and the name: a creature
 const HOVER_OBJECT := Color(1.0, 0.85, 0.45)   # an object the hero can use
 var name_lists: Array = []        # the texts of NAME_LISTS by label hash, read on first use
@@ -2151,9 +2153,20 @@ func _language_row(g: Object) -> void:
 	for code in locales:
 		pick.add_item("%s (%s)" % [LOCALE_NAMES.get(code, code), code])
 	pick.selected = locales.find(name_locale)
+	pick.disabled = not game_names
 	pick.item_selected.connect(func(i: int) -> void:
 		_set_name_locale(locales[i])
 		_set_setting("locale", locales[i]))
+	var shown := CheckButton.new()  # the game's names, or the file names (TownAttack_Cultist)
+	shown.text = "Game names"
+	shown.focus_mode = Control.FOCUS_NONE
+	shown.button_pressed = game_names
+	shown.toggled.connect(func(on: bool) -> void:
+		game_names = on
+		pick.disabled = not on
+		_set_hovered(null)
+		_set_setting("game_names", on))
+	row.add_child(shown)
 	row.add_child(pick)
 	world_box.add_child(row)
 
@@ -2199,8 +2212,9 @@ func _set_hovered(piece: Node3D) -> void:
 		hover_glow[colour] = glow
 	for mi: MeshInstance3D in ModelLoader.find_all(piece, "MeshInstance3D"):
 		mi.material_overlay = hover_glow[colour]
-	var name := _display_name(String(piece.get_meta("actor", "")))
-	hover_label.text = name if not name.is_empty() else String(piece.name)
+	var actor := String(piece.get_meta("actor", ""))
+	var name := _display_name(actor) if game_names else ""
+	hover_label.text = name if not name.is_empty() else actor.get_file().get_basename()
 	hover_label.add_theme_color_override("font_color", colour)
 	hover_label.reset_size()
 	hover_label.visible = true

@@ -1,4 +1,5 @@
 #include "d3_game.h"
+#include "d3/balance.h"
 #include "d3/collision.h"
 #include "d3/light.h"
 #include "d3/navigation.h"
@@ -306,6 +307,52 @@ Dictionary D3Game::appearance_info(const String &name) {
 	out["parts"] = parts;
 	return out;
 }
+
+Dictionary D3Game::balance_info(const String &name) {
+	Dictionary out;
+	std::vector<uint8_t> bytes;
+	if (!read_bytes(to_latin1(name), bytes)) {
+		return out;
+	}
+	d3::BalanceFile file;
+	std::string message;
+	if (!d3::parse_balance(bytes.data(), bytes.size(), folder_->build(), file, message)) {
+		error_ = from_latin1(message);
+		return out;
+	}
+	out["type"] = file.type;
+	if (file.type == d3::BALANCE_ITEM_TYPES) {
+		Array types;
+		for (const d3::ItemType &t : file.item_types) {
+			Dictionary d;
+			d["name"] = from_latin1(t.name);
+			d["gbid"] = t.gbid;
+			d["parent"] = t.parent;
+			d["flags"] = int64_t(t.flags);
+			Array slots;
+			for (int32_t slot : t.body_slots) {
+				slots.push_back(slot);
+			}
+			d["body_slots"] = slots;
+			types.push_back(d);
+		}
+		out["item_types"] = types;
+	} else if (file.type == d3::BALANCE_ITEMS) {
+		Array items;
+		for (const d3::Item &it : file.items) {
+			Dictionary d;
+			d["name"] = from_latin1(it.name);
+			d["gbid"] = it.gbid;
+			d["actor"] = from_latin1(path_of(1, "Actor", "acr", it.actor));
+			d["type"] = it.type;
+			items.push_back(d);
+		}
+		out["items"] = items;
+	}
+	return out;
+}
+
+int64_t D3Game::gbid(const String &name) { return d3::gbid(to_latin1(name)); }
 
 String D3Game::sno_name(int group, int handle) const {
 	std::string name;
@@ -807,6 +854,8 @@ void D3Game::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("appearance_info", "name"), &D3Game::appearance_info);
 	ClassDB::bind_method(D_METHOD("actor_info", "name"), &D3Game::actor_info);
 	ClassDB::bind_method(D_METHOD("appearance_actors", "name"), &D3Game::appearance_actors);
+	ClassDB::bind_method(D_METHOD("balance_info", "name"), &D3Game::balance_info);
+	ClassDB::bind_static_method("D3Game", D_METHOD("gbid", "name"), &D3Game::gbid);
 	ClassDB::bind_method(D_METHOD("world_info", "name"), &D3Game::world_info);
 	ClassDB::bind_method(D_METHOD("light_info", "name"), &D3Game::light_info);
 	ClassDB::bind_method(D_METHOD("scene_navigation", "name"), &D3Game::scene_navigation);

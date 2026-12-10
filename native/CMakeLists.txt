@@ -23,6 +23,7 @@ add_library(d3native SHARED
     src/d3/appearance.cpp src/d3/appearance.h
     src/d3/animation.cpp src/d3/animation.h src/d3/view.h src/d3/tags.h
     src/d3/world.cpp src/d3/world.h
+    src/d3/balance.cpp src/d3/balance.h
     src/d3/light.cpp src/d3/light.h
     src/d3/navigation.cpp src/d3/navigation.h src/d3/collision.cpp src/d3/collision.h
     src/d3/gltf.cpp src/d3/gltf.h

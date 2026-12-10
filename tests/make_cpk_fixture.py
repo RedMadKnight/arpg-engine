@@ -338,6 +338,52 @@ def switch_lit() -> bytes:
     return bytes(out)
 
 
+def gbid(name: str) -> int:
+    """d3sno's gbid: hash33 of the name with A-Z folded, bytes signed, as signed 32-bit."""
+    value = 0
+    for byte in name.encode("latin-1")[:255]:
+        byte = byte + 32 if 0x41 <= byte <= 0x5A else byte
+        value = (value * 33 + (byte - 256 if byte >= 0x80 else byte)) & 0xFFFFFFFF
+    return value - (1 << 32) if value >= 1 << 31 else value
+
+
+def _gam(kind: int, slot: int, row_size: int, rows: list) -> bytes:
+    """A Switch .gam (d3sno balance.parse_balance): type word at 0x1C, the table's pair at `slot`,
+    rows of `row_size` bytes; each row (name, fields {offset: (format, value)}) gets its name block,
+    a zero gbid field at +0x10 (as in the game's files) and the fields."""
+    import struct
+
+    out = _sno(0, 0x248)
+    struct.pack_into("<i", out, 0x1C, kind)
+    table_at = len(out) + (-len(out) % 4)
+    out.extend(bytes(-len(out) % 4) + bytes(row_size * len(rows)))
+    struct.pack_into("<2I", out, slot, table_at - 0x10, row_size * len(rows))
+    for i, (name, fields) in enumerate(rows):
+        row = table_at + i * row_size
+        struct.pack_into("<2I", out, row, *_put(out, name.encode() + bytes(1)))
+        for offset, (fmt, value) in fields.items():
+            struct.pack_into("<" + fmt, out, row + offset, value)
+    return bytes(out)
+
+
+def switch_item_types() -> bytes:
+    """Item types (type 1, 96-byte rows): TA_Weapon (no parent) and TA_Sword (parent TA_Weapon,
+    flags 0x101, body slots 4 and 5). The values are made up."""
+    return _gam(1, 0x28, 96, [
+        ("TA_Weapon", {0x18: ("i", -1)}),
+        ("TA_Sword", {0x18: ("i", gbid("TA_Weapon")), 0x28: ("I", 0x101), 0x2C: ("i", 4), 0x30: ("i", 5)}),
+    ])
+
+
+def switch_items() -> bytes:
+    """Items (type 2, 696-byte rows): TA_Sword_01 with actor TA_Box (handle 10) and type TA_Sword;
+    TA_Nothing with no actor (-1) and no type."""
+    return _gam(2, 0x38, 696, [
+        ("TA_Sword_01", {0x18: ("i", 10), 0x1C: ("i", gbid("TA_Sword"))}),
+        ("TA_Nothing", {0x18: ("i", -1), 0x1C: ("i", -1)}),
+    ])
+
+
 def content(i: int, size: int) -> bytes:
     text = f"synthetic file {i}: " + "".join(chr(97 + (i * 7 + k) % 26) for k in range(40)) + "\n"
     return (text.encode() * (size // len(text) + 1))[:size]
@@ -361,6 +407,8 @@ def main() -> None:
         ("Worlds\\TA_World.wrl", switch_wrl()),
         ("Light\\TA_Light.lit", switch_lit()),
         ("PhysMesh\\TA_Phys.phm", switch_phm()),
+        ("GameBalance\\TA_ItemTypes.gam", switch_item_types()),
+        ("GameBalance\\TA_Items.gam", switch_items()),
     ]
     stream = b""
     locations = []
@@ -381,7 +429,7 @@ def main() -> None:
         slots.append(slot + bytes(COMP_SECTOR - len(slot)))
         sector_offsets.append(at)
 
-    size_bits, copies_bits, first_bits = 16, 2, 4
+    size_bits, copies_bits, first_bits = 16, 2, 5
     location_bits = max(len(stream).bit_length(), 1)
     sector_index_bits = len(slots).bit_length()
     decomp_count = -(-len(stream) // COMP_SECTOR)

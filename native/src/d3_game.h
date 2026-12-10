@@ -93,6 +93,13 @@ public:
 	// A .phm's triangles in use, three vertices each (the stored rows plus the mesh centre, scene
 	// space), every mesh of the file; [] with get_error() set (also for a file with no triangles).
 	PackedVector3Array collision_triangles(const String &name);
+	// A .gam's item tables (d3sno's parse_balance; Switch only): {"type" (the table type word),
+	// "item_types": [{"name", "gbid", "parent" (gbid, -1 for none), "flags", "body_slots": [4]}] (type 1),
+	// "items": [{"name", "gbid", "actor": "Actor\<name>.acr" ("" for none), "type" (its item type's
+	// gbid)}] (type 2)}; other table types give their type word only. {} with get_error() set.
+	Dictionary balance_info(const String &name);
+	// d3sno's gbid: the game balance id of a name (case-insensitive hash, signed; -1 for "").
+	static int64_t gbid(const String &name);
 
 	// The CoreTOC index (read on first use): the name of a SNO by (group, handle), "" when the index
 	// has none; the handle of a name (case folded), -1 when none.

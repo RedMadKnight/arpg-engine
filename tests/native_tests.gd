@@ -239,12 +239,33 @@ func _initialize() -> void:
 	_check_world(game)
 	_check_light(game)
 	_check_navigation(game)
+	_check_balance(game)
 	check(not game.has("Actor\\Missing.acr"), "has() of a missing file")
 	game.read("Actor\\Missing.acr")
 	check(not game.get_error().is_empty(), "reading a missing file sets an error")
 	check(not game.open(ProjectSettings.globalize_path("res://tests/fixture/no_such_dir")), "open of a missing folder fails")
 	print("%d checks, %d failed" % [checks, failures])
 	quit(1 if failures > 0 else 0)
+
+
+## The item tables (make_cpk_fixture.switch_item_types, switch_items) and d3sno's gbid hash.
+func _check_balance(game: RefCounted) -> void:
+	check(D3Game.gbid("") == -1, "gbid of an empty name is -1")
+	check(D3Game.gbid("TA_Sword") == D3Game.gbid("ta_sword"), "gbid folds case")
+	check(D3Game.gbid("a") == 97 and D3Game.gbid("ab") == 97 * 33 + 98, "gbid is hash33")
+	var types: Dictionary = game.balance_info("GameBalance\\TA_ItemTypes.gam")
+	check(types.get("type") == 1 and types.get("item_types", []).size() == 2, "item types: " + str(types))
+	if types.get("item_types", []).size() == 2:
+		var sword: Dictionary = types.item_types[1]
+		check(sword.name == "TA_Sword" and sword.gbid == D3Game.gbid("TA_Sword"), "item type name and gbid")
+		check(sword.parent == types.item_types[0].gbid and types.item_types[0].parent == -1, "item type parent")
+		check(sword.flags == 0x101 and sword.body_slots == [4, 5, 0, 0], "item type flags and body slots")
+	var items: Dictionary = game.balance_info("GameBalance\\TA_Items.gam")
+	check(items.get("type") == 2 and items.get("items", []).size() == 2, "items: " + str(items))
+	if items.get("items", []).size() == 2:
+		check(items.items[0].actor == "Actor\\TA_Box.acr" and items.items[0].type == D3Game.gbid("TA_Sword"), "item actor and type")
+		check(items.items[1].actor == "" and items.items[1].type == -1, "item without an actor")
+	check(game.balance_info("Actor\\TA_Box.acr").is_empty() and not game.get_error().is_empty(), "a non-.gam file is refused")
 
 
 ## TA_Scene's navigation and TA_Phys (make_cpk_fixture.switch_scn, switch_phm), and the walk map of

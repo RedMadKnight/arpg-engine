@@ -3094,6 +3094,9 @@ func _dress_menus() -> void:
 	if native == null:
 		return
 	menus.call("skin", native)  # the game's own menu art, when the game folder has it
+	if loot == null:
+		loot = LootLib.new(native)
+	HeroesLib.use_game(native, loot.get("heroes"), Callable(loot, "level_xp"))  # heroes in the game's records
 	dev_window.theme = menus.theme_art
 	words = GameTextLib.new(native, name_locale)  # the menus in the chosen language, in the game's words
 	menus.call("localize", words)

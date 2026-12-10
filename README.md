@@ -99,8 +99,11 @@ conditional flag, quest range, a portal's way and every tag by name (d3sno's mar
 generated dungeons: the cathedral's levels, the crypts) only says so; those are not built yet.
 `--native-world` names another place. The hero's level, experience,
 gold, carried and worn items, skill bar, difficulty and place are saved every 20 seconds and on
-Leave Game (back to Select Hero) and Exit Game, one JSON file per hero under `user://heroes`; our
-own format, not the game's saves.
+Leave Game (back to Select Hero) and Exit Game, as the game keeps heroes (`viewer/heroes.gd` over
+the native save calls): one hero record per hero, `user://heroes/<16 hex>.dat`, with the last save
+point, the quests and their steps in it, `user://account.dat` beside the folder, and a small side
+file per hero for what the record has no place for (the world path, experience, gold). Heroes of
+the earlier JSON format are converted once; their old files stay as `*.json.old`.
 
 **Menus** (`viewer/menus.gd`), laid out as the game's own on the computer (its string lists
 `ConsolePause`, `GameOptions` and others give the words; only options the engine honours are

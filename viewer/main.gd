@@ -797,7 +797,8 @@ func _show_native_world(name: String) -> void:
 		if piece == null:
 			continue
 		piece.transform = Transform3D(_basis_of(s["rotation"]), s["position"])
-		root.add_child(piece)
+		piece.name = String(s.get("scene", s.get("appearance", "Scene"))).get_file().get_basename()
+		root.add_child(piece, true)  # a scene placed twice: its name and a number
 		terrain += 1
 		if s.has("centre"):  # the scene's bounds (centre, half extent), moved as its mesh is
 			var b := AABB(s["centre"] - s["half_extent"], s["half_extent"] * 2.0)
@@ -850,7 +851,7 @@ func _show_native_world(name: String) -> void:
 		piece.set_meta("actor", actor)
 		piece.set_meta("app", app)
 		piece.set_meta("creature", actor_apps[actor][4])  # a monster or a critter
-		root.add_child(piece)
+		root.add_child(piece, true)  # its actor's name; the second and later ones numbered (Name2)
 		for e: Array in actor_apps[actor][7]:
 			_attach_stand_in(g, piece, app, e)
 		for e: Array in actor_apps[actor][8]:  # lit like a light marker, at the hardpoint's place
@@ -1102,7 +1103,7 @@ func _place_game_lights(g: Object, root: Node3D, markers: Array) -> int:
 		light.shadow_enabled = false
 		light.name = "Light_" + name.get_file().get_basename()
 		light.transform = Transform3D(_basis_of(m["rotation"]), m["position"])
-		root.add_child(light)
+		root.add_child(light, true)
 		made.append(light)
 	if not made.is_empty():
 		var box := CheckBox.new()

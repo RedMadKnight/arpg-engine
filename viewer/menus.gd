@@ -74,6 +74,7 @@ var options_from: Control         # the menu Options returns to (the start scree
 var clock: Label
 var theme_art: Theme = null       # the game-art theme skin() made (main.gd gives it to its window)
 var difficulty_pick: Callable     # main.gd: called with the chosen difficulty's index
+var words: RefCounted = null      # game_text.gd: the game's words in the chosen language
 
 
 func _ready() -> void:
@@ -109,14 +110,14 @@ func _ready() -> void:
 
 	game_menu = _centred_panel(Vector2(380, 0))
 	var box := _column(game_menu, "Game Menu")
-	for spec: Array in [["Resume Game", close_all], ["Options", func() -> void: open_options(game_menu)],
+	for spec: Array in [["Resume", close_all], ["Options", func() -> void: open_options(game_menu)],
 			["Change Difficulty", func() -> void:
 				game_menu.visible = false
 				difficulty_menu.visible = true],
 			["Developer Tools", func() -> void:
 				close_all()
 				dev_tools_requested.emit()],
-			["Quit Game", func() -> void: quit_requested.emit()]]:
+			["Quit", func() -> void: quit_requested.emit()]]:
 		box.add_child(_menu_button(spec[0], spec[1]))
 
 	difficulty_menu = _centred_panel(Vector2(500, 0))
@@ -201,7 +202,7 @@ func _build_start() -> void:
 	column.add_child(start_box)
 	for spec: Array in [["Start Game", close_all], ["Options", func() -> void: open_options(start)],
 			["Developer Tools", func() -> void: dev_tools_requested.emit()],
-			["Quit Game", func() -> void: quit_requested.emit()]]:
+			["Quit", func() -> void: quit_requested.emit()]]:
 		start_box.add_child(_menu_button(spec[0], spec[1]))
 
 
@@ -365,18 +366,28 @@ func _keys_tab(box: VBoxContainer) -> void:
 		box.add_child(_row(pair[0], key))
 
 
-## The difficulties main.gd read (their names and multipliers), the current one marked.
-func set_difficulties(labels: Array, current: int, pick: Callable) -> void:
+## The difficulties main.gd read ([name, life, damage] each), the current one marked.
+func set_difficulties(levels: Array, current: int, pick: Callable) -> void:
 	difficulty_pick = pick
+	set_meta("levels", levels)
+	set_meta("level", current)
 	for child in difficulty_box.get_children():
 		buttons.erase(child)
 		child.queue_free()
+	var labels := []
+	for level: Array in levels:
+		var name := String(level[0])
+		var parts := name.split(" ", false, 1)  # Torment IV: the game's word and the number
+		name = tr_word(parts[0]) + (" " + parts[1] if parts.size() > 1 else "")
+		labels.append("%s (%s x%s, %s x%s)" % [name, tr_word("Life"), level[1], tr_word("Damage"), level[2]])
 	for i in labels.size():
 		var b := _menu_button(String(labels[i]), func() -> void:
 			difficulty_pick.call(i)
-			set_difficulties(labels, i, pick)
+			set_difficulties(levels, i, pick)
 			close_all())
 		b.disabled = i == current  # as the game shows the one in play
+		b.set_meta("en", b.text)    # already in the language
+		b.set_meta("done", true)
 		difficulty_box.add_child(b)
 	if main_game != null:
 		_dress_buttons(difficulty_box)
@@ -632,6 +643,49 @@ func skin(g: Object) -> int:
 	if back_art.texture != null:
 		found += 1
 	return found
+
+
+func tr_word(english: String) -> String:
+	return String(words.call("text", english)) if words != null else english
+
+
+## Every label, button, list item and tab of the menus in the language of `words` (game_text.gd);
+## the English stays in each control's "en" meta so a later language starts from it again.
+func localize(game_words: RefCounted) -> void:
+	words = game_words
+	_localize(self)
+	var popup := menu_button.get_popup()
+	for i in popup.item_count:
+		if not popup.has_meta("en%d" % i):
+			popup.set_meta("en%d" % i, popup.get_item_text(i))
+		var en := String(popup.get_meta("en%d" % i))
+		var key := en.get_slice(" (", 0)
+		popup.set_item_text(i, en.replace(key, tr_word(key)))
+	if difficulty_pick.is_valid() and has_meta("levels"):
+		set_difficulties(get_meta("levels"), int(get_meta("level")), difficulty_pick)
+
+
+func _localize(node: Node) -> void:
+	if node.has_meta("no_tr") or node.has_meta("done"):
+		return
+	if node is OptionButton:
+		var pick := node as OptionButton
+		for i in pick.item_count:
+			if not pick.has_meta("en%d" % i):
+				pick.set_meta("en%d" % i, pick.get_item_text(i))
+			pick.set_item_text(i, tr_word(String(pick.get_meta("en%d" % i))))
+	elif node is Button or node is Label:
+		if not node.has_meta("en"):
+			node.set_meta("en", node.get("text"))
+		node.set("text", tr_word(String(node.get_meta("en"))))
+	if node is TabContainer:
+		var tabs := node as TabContainer
+		for i in tabs.get_tab_count():
+			tabs.set_tab_title(i, tr_word(String(tabs.get_tab_control(i).name)))
+	if node == clock:
+		return
+	for child in node.get_children():
+		_localize(child)
 
 
 func _load_setting(key: String, default: Variant = null) -> Variant:

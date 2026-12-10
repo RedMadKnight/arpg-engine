@@ -269,6 +269,9 @@ func _ready() -> void:
 		_apply_view_args()
 		menus.call("skin", native)  # the game's own menu art, when the game folder has it
 		dev_window.theme = menus.theme_art
+		if native != null:  # the menus in the chosen language, in the game's own words
+			words = GameTextLib.new(native, name_locale)
+			menus.call("localize", words)
 		if args.has("screenshot"):
 			_screenshot.call_deferred(String(args["screenshot"]))
 		elif not args.has("no-start-screen"):
@@ -1484,12 +1487,11 @@ func _fill_player_box(g: Object, root: Node3D) -> void:
 		var levels := []  # the game menu's Change Difficulty
 		for i in handicaps.size():
 			var h: Dictionary = handicaps[i]
-			levels.append("%s (life x%s, damage x%s)" % [DIFFICULTY_NAMES[i] if i < DIFFICULTY_NAMES.size()
-					else "Level %d" % (i + 1), SkillsLib.number(snappedf(h["health"], 0.01)),
-					SkillsLib.number(snappedf(h["damage"], 0.01))])
+			levels.append([DIFFICULTY_NAMES[i] if i < DIFFICULTY_NAMES.size() else "Level %d" % (i + 1),
+					SkillsLib.number(snappedf(h["health"], 0.01)), SkillsLib.number(snappedf(h["damage"], 0.01))])
 		menus.call("set_difficulties", levels, difficulty, func(i: int) -> void:
 			difficulty = i
-			_status("difficulty: " + String(levels[i]))
+			_status("difficulty: " + String(levels[i][0]))
 			for piece in world_actors:  # the living foes at the new difficulty's full life
 				piece.remove_meta("life"))
 	var armour_row := HBoxContainer.new()
@@ -1540,6 +1542,8 @@ const TalkLib := preload("res://viewer/talk.gd")
 const SfxLib := preload("res://viewer/sfx.gd")
 const LootLib := preload("res://viewer/loot.gd")
 const MenusLib := preload("res://viewer/menus.gd")
+const GameTextLib := preload("res://viewer/game_text.gd")
+var words: RefCounted = null       # game_text.gd: the game's words in the chosen language
 var menus: Control = null          # the Menu button, the game menu and its options (menus.gd)
 var dev_window: Window = null      # the developer tools: the export, game folder, lists, world boxes
 var gameplay_box: VBoxContainer    # the options' Gameplay rows (the text language)
@@ -3386,6 +3390,7 @@ func _language_row(g: Object) -> void:
 	for code in locales:
 		pick.add_item("%s (%s)" % [LOCALE_NAMES.get(code, code), code])
 	pick.selected = locales.find(name_locale)
+	pick.set_meta("no_tr", true)  # the languages' own names
 	pick.disabled = not game_names
 	pick.item_selected.connect(func(i: int) -> void:
 		_set_name_locale(locales[i])
@@ -3406,6 +3411,9 @@ func _language_row(g: Object) -> void:
 
 func _set_name_locale(code: String) -> void:
 	name_locale = code
+	if words != null:
+		words.call("set_locale", code)
+		menus.call("localize", words)
 	name_lists.clear()  # read again in the new language
 	skill_texts = {}
 	_set_hovered(null)

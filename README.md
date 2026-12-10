@@ -92,6 +92,11 @@ godot --path . -- --export=<export folder> --actor=<handle> --anim=0
   description, the camera following the hero) and **Model** (outfit, attachments, parts,
   animations). It opens at the start unless a world is shown.
 
+The menus speak the language chosen as Text Language: `viewer/game_text.gd` finds each English
+label among the enUS entries of the game's string lists (`ConsolePause`, `GameOptions`, `General`
+and others) and shows the same entry of that language's list; a label the game does not have
+(Developer Tools, Display Mode) stays English.
+
 With a game folder the start screen, the menus and the developer tools wear the game's own
 interface art, read from it at run time like everything else: the start screen's background and
 logo, the escape menu's frame, menu panels, framed buttons, fields and tabs (frames of the

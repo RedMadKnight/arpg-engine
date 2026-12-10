@@ -7,9 +7,11 @@ animation of its animation set. It lays out **whole locations** (milestone 2): a
 actors, lights and other markers under an isometric camera. And it reads each location's
 **navigation and collision** (milestone 3): the walkable ground and the collision meshes as
 overlays, with a hero that walks to a clicked point along a path. In a location the actors
-play their animation sets (milestone 4, begun): each stands in its own idle animation, monsters
+play their animation sets (milestone 4): each stands in its own idle animation, monsters
 and critters walk around their place on the walkable ground, and the hero stands and runs, with
-a weapon in hand and armour on if you choose them.
+a weapon in hand and armour on if you choose them. Skills have begun (milestone 5): the engine
+reads powers, skill kits and their formulas, and lists the hero class's skills with their
+descriptions, values worked out by the formulas; the location's particle effects play.
 
 This repository holds code only. It contains no game content, and it is not affiliated with or
 endorsed by any game publisher.
@@ -340,6 +342,21 @@ at three quarters of the window's size and sharpened back up by FSR (the panels 
 the town went from 26 to 36 frames a second there. Option: `--render-scale=1` draws it at full size.
 Of what is left, the town's leaves and grass take about 6 ms a frame by the area they cover.
 
+**Skills** (milestone 5, begun). The native module reads powers (`.pow`, d3sno's `parse_power`:
+the eleven tag maps, the power bits, the live script formula slots), skill kits (`.skl`, d3sno's
+`parse_skill_kit`: a class's traits and active skills with their unlock levels and their runes')
+and runs the formulas' bytecode with d3sno's evaluator (its stack machine, functions, identifier
+classes, nested reads of another formula slot or another power's tag; a failed run gives 0 and a
+warning). `D3Game.power_info`, `power_evaluate`, `power_disassemble` and `skill_kit_info` give them
+to GDScript. On 468 formulas of eight Barbarian skills the values match d3sno's (the 6 others read
+other powers, which the comparison did not give d3sno). Under Armour, **Skill** lists the chosen
+hero's active skills (the skill kit named after the hero's class, by unlock level, with the names
+of the game's power texts in the chosen language) and shows the chosen one's description, its
+values worked out by the power's formulas (`viewer/skills.gd`): `{Script Formula N}` reads slot N,
+`{Cooldown Time}` and the like the tag of that name (d3sno's `cov_tags.tsv`; a few are built in),
+`[...]` computes with them. The formulas see skill and item level 1, random values at their
+maximum and no attributes (a formula reading one gives 0); the number format is ours.
+
 Building it needs CMake and a C++17 compiler (on Windows, Visual Studio 2022 or later):
 
 ```
@@ -395,10 +412,12 @@ checks that the fixtures are what the generators write, and runs both test scrip
    worlds; generated worlds are only reported)
 3. A character on the navigation mesh with collision. (done: navigation and collision read and shown,
    a hero walks along A* paths; the collision meshes are drawn, not yet used for movement)
-4. Actors and monsters with animation sets. (begun: placed actors play their idle animation, monsters
+4. Actors and monsters with animation sets. (done: placed actors play their idle animation, monsters
    and critters walk around their place, a picked actor plays any animation of its set, the hero
-   stands and runs, armed with a weapon of a chosen class and dressed in a chosen armour)
-5. Skills: formulas, Lua, effects and particles.
+   stands and runs with cross-fades, armed with a weapon of a chosen class and dressed in a chosen
+   armour, attacks, and opens doors and chests; monsters react to a hit)
+5. Skills: formulas, Lua, effects and particles. (begun: powers, skill kits and formulas read and
+   run, the hero's skills listed with their worked-out descriptions; particle effects play)
 6. Combat, AI and loot.
 7. Own content in place of the game's.
 

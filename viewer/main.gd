@@ -1355,9 +1355,12 @@ func _fill_player_box(g: Object, root: Node3D) -> void:
 			camera.follow_node(walker)
 		else:
 			camera.follow = walker
+	var skill_pick := OptionButton.new()
+	var skill_text := RichTextLabel.new()
 	pick.item_selected.connect(func(i: int) -> void:
 		player_choice = names[i]
 		_fill_weapon_pick(g, arms)
+		_fill_skill_pick(g, skill_pick, skill_text)
 		replace.call())
 	row.add_child(pick)
 	world_box.add_child(row)
@@ -1384,6 +1387,22 @@ func _fill_player_box(g: Object, root: Node3D) -> void:
 		replace.call())
 	armour_row.add_child(armour)
 	world_box.add_child(armour_row)
+	var skill_row := HBoxContainer.new()
+	var skill_label := Label.new()
+	skill_label.text = "Skill"
+	skill_row.add_child(skill_label)
+	skill_pick.clip_text = true
+	skill_pick.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	skill_pick.item_selected.connect(func(i: int) -> void:
+		skill_text.text = SkillsLib.describe(g, skill_pick.get_item_metadata(i), _skill_texts(g)))
+	skill_row.add_child(skill_pick)
+	world_box.add_child(skill_row)
+	skill_text.bbcode_enabled = true
+	skill_text.fit_content = true
+	skill_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	skill_text.custom_minimum_size.x = 300
+	world_box.add_child(skill_text)
+	_fill_skill_pick(g, skill_pick, skill_text)
 	var follow := CheckButton.new()
 	follow.text = "Camera follows the hero (C)"
 	follow.focus_mode = Control.FOCUS_NONE
@@ -1394,6 +1413,39 @@ func _fill_player_box(g: Object, root: Node3D) -> void:
 			camera.toggle_follow())
 	follow_button = follow
 	world_box.add_child(follow)
+
+
+const SkillsLib := preload("res://viewer/skills.gd")
+var skill_texts := {}  # the game's power texts (Powers.stl) by label hash, in name_locale, read once
+
+
+func _skill_texts(g: Object) -> Dictionary:
+	if skill_texts.is_empty():
+		var name := "StringList" + char(92) + "Powers.stl|" + name_locale
+		if not g.call("has", name):
+			name = "StringList" + char(92) + "Powers.stl|" + NAME_LOCALE
+		skill_texts = g.call("string_list", name) if g.call("has", name) else {}
+	return skill_texts
+
+
+## The chosen hero's active skills (its class's skill kit, by unlock level) and the first one's
+## description, its values worked out by the power's formulas (see skills.gd).
+func _fill_skill_pick(g: Object, pick: OptionButton, text: RichTextLabel) -> void:
+	SkillsLib.load_tag_names(game.d3sno_dir)
+	pick.clear()
+	text.text = ""
+	var kit := SkillsLib.kit_for(g, player_choice)
+	if kit.is_empty():
+		pick.add_item("(no skill kit)")
+		pick.disabled = true
+		return
+	pick.disabled = false
+	for s: Dictionary in SkillsLib.actives(g, kit, _skill_texts(g)):
+		pick.add_item("%s (level %d)" % [s["name"], s["unlock_level"]])
+		pick.set_item_metadata(pick.item_count - 1, s["power"])
+	if pick.item_count > 0:
+		pick.select(0)
+		text.text = SkillsLib.describe(g, pick.get_item_metadata(0), _skill_texts(g))
 
 
 ## The hero's weapons: [label, weapon class, item type]. The class is the index of the anim set's
@@ -2279,6 +2331,7 @@ func _language_row(g: Object) -> void:
 func _set_name_locale(code: String) -> void:
 	name_locale = code
 	name_lists.clear()  # read again in the new language
+	skill_texts = {}
 	_set_hovered(null)
 
 

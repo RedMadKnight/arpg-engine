@@ -390,6 +390,47 @@ def switch_prt() -> bytes:
     return bytes(out)
 
 
+def switch_pow() -> bytes:
+    """A Switch power (d3sno power.parse_power): the General map (pair at 0x30) with three records:
+    slot 0 (tag 0x41100) the formula "2 * 3" (PUSHF 2, PUSHF 3, MUL, END), slot 1 (0x41110)
+    "Script Formula 0 + SkillLevel" (PUSHID class 23, PUSHID1 class 1, ADD, END) and Cooldown Time
+    (0x50058) the float 1.5; two live formula slots (trailer 0x2F8 + 8). The values are made up."""
+    import struct
+
+    out = _sno(0, 0x2F8 + 0x28)
+
+    def formula(tag: int, text: str, code: bytes) -> bytes:
+        raw = text.encode("latin-1") + b"\0"
+        padded = raw + bytes(-len(raw) % 4)
+        head = struct.pack("<8I", 0, 0, 0, 0, 0, len(raw), 0, len(code))
+        return struct.pack("<iI", 4, tag) + head + padded + code
+
+    def op(code: int, *words: bytes) -> bytes:
+        return bytes([code, 0, 0, 0]) + b"".join(words)
+
+    slot0 = op(6, struct.pack("<f", 2.0)) + op(6, struct.pack("<f", 3.0)) + op(13) + op(0)
+    slot1 = op(5, struct.pack("<4I", 23, 0, 0, 0)) + op(4, struct.pack("<I", 1)) + op(11) + op(0)
+    block = struct.pack("<I", 3) + formula(0x41100, "2 * 3", slot0)
+    block += formula(0x41110, "Script Formula 0 + SkillLevel", slot1)
+    block += struct.pack("<iIf", 1, 0x50058, 1.5)
+    struct.pack_into("<2I", out, 0x30, *_put(out, block))
+    struct.pack_into("<i", out, 0x2F8 + 8, 2)
+    return bytes(out)
+
+
+def switch_skl() -> bytes:
+    """A Switch skill kit (d3sno skills.parse_skill_kit): one trait (power 777, unlock level 10;
+    16-byte record, pair at 0x28) and one active skill (power 12345, category 1, unlock level 1,
+    granted, runes unlocking at 2 to 6; 64-byte record, pair at 0x38). Made up."""
+    import struct
+
+    out = _sno(0, 0x50)
+    struct.pack_into("<2I", out, 0x28, *_put(out, struct.pack("<4i", 777, 0, 10, 0)))
+    active = struct.pack("<10i", 12345, 1, 0, 1, 1, 2, 3, 4, 5, 6) + bytes(24)
+    struct.pack_into("<2I", out, 0x38, *_put(out, active))
+    return bytes(out)
+
+
 def gbid(name: str) -> int:
     """d3sno's gbid: hash33 of the name with A-Z folded, bytes signed, as signed 32-bit."""
     value = 0
@@ -460,6 +501,8 @@ def main() -> None:
         ("Light\\TA_Light.lit", switch_lit()),
         ("StringList\\TA_Names.stl|enUS", switch_stl()),
         ("Particle\\TA_Sparks.prt", switch_prt()),
+        ("Power\\TA_Bash.pow", switch_pow()),
+        ("SkillKit\\TA_Hero.skl", switch_skl()),
         ("PhysMesh\\TA_Phys.phm", switch_phm()),
         ("GameBalance\\TA_ItemTypes.gam", switch_item_types()),
         ("GameBalance\\TA_Items.gam", switch_items()),

@@ -96,6 +96,30 @@ func _check_animation(game: RefCounted) -> void:
 			"the simulation: 30 a second living 1 s, 1 s on: " + str(alive))
 	check(load("res://viewer/particle_system.gd").blend_tokens("particle_additive_am4x") == {"blend": "additive",
 			"soft": false, "alpha_multiplier": 4, "colour_multiplier": 1}, "blend tokens of a shader map's name")
+	var pow_name := "Power" + char(92) + "TA_Bash.pow"
+	var pow: Dictionary = game.call("power_info", pow_name)
+	var general: Array = pow.get("maps", {}).get("General", [])
+	check(pow.get("formula_count") == 2 and general.size() == 3 and general[0]["value"] == "2 * 3"
+			and general[0]["code"] == true and is_equal_approx(general[2]["value"], 1.5),
+			"a power: General's records, a formula's text, live slots: " + str(pow))
+	var slot0: Dictionary = game.call("power_evaluate", pow_name, 0x41100, {}, "", 0)
+	var slot1: Dictionary = game.call("power_evaluate", pow_name, 0x41110, {1: 4}, "", 0)
+	var bare: Dictionary = game.call("power_evaluate", pow_name, 0x41110, {}, "", 0)
+	var cooldown: Dictionary = game.call("power_evaluate", pow_name, 0x50058, {}, "", 0)
+	check(is_equal_approx(slot0.get("value", 0.0), 6.0) and is_equal_approx(slot1.get("value", 0.0), 10.0)
+			and slot1["warnings"].is_empty() and is_equal_approx(bare.get("value", -1.0), 0.0)
+			and bare["warnings"].size() == 1 and is_equal_approx(cooldown.get("value", 0.0), 1.5),
+			"formulas: 2 * 3, a slot read plus the skill level, a missing value (0 and a warning), a float: "
+			+ str([slot0, slot1, bare, cooldown]))
+	check(String(game.call("power_disassemble", pow_name, 0x41100)).begins_with("0000  PUSHF 2"),
+			"a formula disassembled")
+	var kit: Dictionary = game.call("skill_kit_info", "SkillKit" + char(92) + "TA_Hero.skl")
+	check(kit.get("actives", []).size() == 1 and kit["actives"][0]["unlock_level"] == 1
+			and kit["actives"][0]["rune_unlock_levels"] == [2, 3, 4, 5, 6] and kit["traits"].size() == 1
+			and kit["traits"][0]["unlock_level"] == 10, "a skill kit: actives and traits: " + str(kit))
+	var skills: GDScript = load("res://viewer/skills.gd")
+	check(skills.formula_tag(13) == 0x41230 and skills.number(3.0) == "3" and skills.number(2.5) == "2.5",
+			"a script slot's tag, numbers as a description shows them")
 	var locales: PackedStringArray = load("res://viewer/main.gd")._name_locales(game, "TA_Names")
 	check(locales == PackedStringArray(["enUS"]), "the locales a string list comes in: " + str(locales))
 	var main_script = load("res://viewer/main.gd")

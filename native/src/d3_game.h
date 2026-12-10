@@ -10,6 +10,7 @@
 #include "d3/animation.h"
 #include "d3/appearance.h"
 #include "d3/game_folder.h"
+#include "d3/power.h"
 
 #include <godot_cpp/classes/image.hpp>
 #include <godot_cpp/classes/ref_counted.hpp>
@@ -84,6 +85,23 @@ public:
 	Dictionary light_info(const String &name);
 	Dictionary string_list(const String &name);
 	Dictionary particle_info(const String &name);
+	// A power (.pow, d3sno's parse_power): {"handle", "scripted", "uses_secondary_resource",
+	// "formula_count" (live script slots), "power_bits", "quest", "maps": {"General": [{"type", "tag",
+	// "value" (int or float; a formula's text), "code" (bool: compiled code stored)}], ...} (Effect,
+	// General, PvpGeneral, Contact0-3, PvpContact0-3; a map sharing an earlier one's block lists its
+	// records too), "shares": {map name: the earlier map's name}}; {} with get_error() set.
+	Dictionary power_info(const String &name);
+	// The value of a power's tag (General, else Contact0), formulas run by d3sno's evaluator. values:
+	// identifier class (int) or "class,a,b,c" (String) -> number, and "skill:HANDLE" -> the skill level
+	// a nested run of that power sees; random_mode "" (draws from seed), "maximum", "minimum",
+	// "draw_maximum", "draw_minimum". {"value", "warnings": PackedStringArray}; {} with get_error() set.
+	Dictionary power_evaluate(const String &name, int64_t tag, const Dictionary &values, const String &random_mode,
+			int64_t seed);
+	String power_disassemble(const String &name, int64_t tag);
+	// A class's skill kit (.skl, d3sno's parse_skill_kit): {"handle", "traits": [{"power": "Power\<name>.pow",
+	// "hidden", "unlock_level"}], "actives": [{"power", "category", "new_category", "unlock_level",
+	// "granted", "rune_unlock_levels": [5]}], "power_fallbacks": [power paths]}; {} with get_error() set.
+	Dictionary skill_kit_info(const String &name);
 	static int64_t hash33(const String &text);
 	// A scene's navigation (d3sno's navigation.parse_scene; on ps3 and x360 with its .nav):
 	// {"width", "height" (squares, edge included), "square" (2.5, the side in world units),
@@ -119,6 +137,10 @@ private:
 	bool read_bytes(const std::string &name, std::vector<uint8_t> &out);
 	bool read_ani(const String &name, d3::AniFile &ani);
 	std::string path_of(uint32_t group, const char *folder, const char *ext, int32_t handle) const;
+	const d3::Power *power_by_handle(int32_t handle);  // read once and kept, for class 22 reads
+	const d3::Power *power_named(const String &name);
+
+	std::map<int32_t, std::unique_ptr<d3::Power>> powers_;  // by handle; null: unreadable
 
 	bool actors_read_ = false;
 	std::map<std::string, std::vector<std::string>> actors_by_app_;  // lowered .app path -> actor paths

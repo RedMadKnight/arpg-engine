@@ -1,4 +1,7 @@
 #include "d3_game.h"
+
+#include <functional>
+#include <random>
 #include "d3/balance.h"
 #include "d3/collision.h"
 #include "d3/light.h"
@@ -405,6 +408,232 @@ bool D3Game::read_bytes(const std::string &name, std::vector<uint8_t> &out) {
 	}
 	error_ = "";
 	return true;
+}
+
+const d3::Power *D3Game::power_by_handle(int32_t handle) {
+	auto it = powers_.find(handle);
+	if (it != powers_.end()) {
+		return it->second.get();
+	}
+	std::unique_ptr<d3::Power> p;
+	const std::string path = path_of(d3::POWER_GROUP, "Power", "pow", handle);
+	std::vector<uint8_t> data;
+	if (!path.empty() && read_bytes(path, data)) {
+		p = std::make_unique<d3::Power>();
+		std::string message;
+		if (!d3::parse_power(data.data(), data.size(), folder_->build(), *p, &message)) {
+			error_ = from_latin1(message);
+			p.reset();
+		}
+	}
+	const d3::Power *raw = p.get();
+	powers_[handle] = std::move(p);
+	return raw;
+}
+
+const d3::Power *D3Game::power_named(const String &name) {
+	std::vector<uint8_t> data;
+	if (!read_bytes(to_latin1(name), data)) {
+		return nullptr;
+	}
+	if (data.size() < 0x14) {
+		error_ = "file too short for an SNO header";
+		return nullptr;
+	}
+	const bool big = folder_->build() != "switch";
+	const uint8_t *h = data.data() + 0x10;
+	const int32_t handle = int32_t(big ? uint32_t(h[0]) << 24 | uint32_t(h[1]) << 16 | uint32_t(h[2]) << 8 | h[3]
+									   : uint32_t(h[3]) << 24 | uint32_t(h[2]) << 16 | uint32_t(h[1]) << 8 | h[0]);
+	auto it = powers_.find(handle);
+	if (it != powers_.end() && it->second) {
+		return it->second.get();
+	}
+	auto p = std::make_unique<d3::Power>();
+	std::string message;
+	if (!d3::parse_power(data.data(), data.size(), folder_->build(), *p, &message)) {
+		error_ = from_latin1(message);
+		return nullptr;
+	}
+	const d3::Power *raw = p.get();
+	powers_[handle] = std::move(p);
+	return raw;
+}
+
+Dictionary D3Game::power_info(const String &name) {
+	Dictionary out;
+	const d3::Power *p = power_named(name);
+	if (p == nullptr) {
+		return out;
+	}
+	out["handle"] = p->handle;
+	out["scripted"] = p->scripted;
+	out["uses_secondary_resource"] = p->uses_secondary_resource;
+	out["formula_count"] = p->formula_count;
+	out["power_bits"] = int64_t(p->power_bits);
+	out["quest"] = p->quest;
+	Dictionary maps, shares;
+	for (const auto &m : p->maps) {
+		Array records;
+		for (const auto &r : m.records) {
+			Dictionary d;
+			d["type"] = r.type;
+			d["tag"] = int64_t(r.tag);
+			if (r.type == d3::POWER_TAG_FORMULA) {
+				d["value"] = from_latin1(r.text);
+			} else if (r.type == d3::POWER_TAG_FLOAT) {
+				d["value"] = r.fvalue;
+			} else {
+				d["value"] = r.ivalue;
+			}
+			d["code"] = !r.code.empty();
+			records.push_back(d);
+		}
+		maps[String(m.name.c_str())] = records;
+		if (!m.shares_with.empty()) {
+			shares[String(m.name.c_str())] = String(m.shares_with.c_str());
+		}
+	}
+	out["maps"] = maps;
+	out["shares"] = shares;
+	error_ = "";
+	return out;
+}
+
+namespace {
+
+struct DictContext : d3::FormulaContext {
+	Dictionary values;
+	std::mt19937 rng;
+	std::vector<std::unique_ptr<DictContext>> children;
+};
+
+void setup_context(DictContext &ctx, const Dictionary &values, const std::string &mode, uint32_t seed,
+		std::function<const d3::Power *(uint32_t)> powers) {
+	ctx.values = values;
+	ctx.random_mode = mode;
+	ctx.rng.seed(seed);
+	DictContext *self = &ctx;
+	ctx.identifier = [self](uint32_t cls, uint32_t a, uint32_t b, uint32_t c, double &v) {
+		const String full = String::num_int64(cls) + "," + String::num_int64(int32_t(a)) + "," +
+				String::num_int64(int32_t(b)) + "," + String::num_int64(int32_t(c));
+		if (self->values.has(full)) {
+			v = double(self->values[full]);
+			return true;
+		}
+		if (self->values.has(int64_t(cls))) {
+			v = double(self->values[int64_t(cls)]);
+			return true;
+		}
+		return false;
+	};
+	ctx.power = powers;
+	ctx.random_word = [self]() { return uint32_t(self->rng()); };
+	ctx.nested = [self, mode, powers](const d3::Power &p) -> d3::FormulaContext * {
+		// d3sno ValueContext.nested: skill and item levels do not carry over; "skill:HANDLE" is the
+		// nested power's skill level
+		Dictionary inner;
+		const Array keys = self->values.keys();
+		for (int i = 0; i < keys.size(); i++) {
+			const Variant k = keys[i];
+			if (k.get_type() == Variant::INT && (int64_t(k) == 1 || int64_t(k) == 2 || int64_t(k) == 4)) {
+				continue;
+			}
+			inner[k] = self->values[k];
+		}
+		const String skill = "skill:" + String::num_int64(p.handle);
+		if (self->values.has(skill)) {
+			inner[int64_t(1)] = self->values[skill];
+		}
+		auto child = std::make_unique<DictContext>();
+		setup_context(*child, inner, mode, self->rng(), powers);
+		child->pvp = self->pvp;
+		DictContext *raw = child.get();
+		self->children.push_back(std::move(child));
+		return raw;
+	};
+}
+
+}  // namespace
+
+Dictionary D3Game::power_evaluate(const String &name, int64_t tag, const Dictionary &values, const String &random_mode,
+		int64_t seed) {
+	Dictionary out;
+	const d3::Power *p = power_named(name);
+	if (p == nullptr) {
+		return out;
+	}
+	DictContext ctx;
+	setup_context(ctx, values, to_latin1(random_mode), uint32_t(seed),
+			[this](uint32_t h) { return power_by_handle(int32_t(h)); });
+	out["value"] = d3::evaluate_tag(*p, uint32_t(tag), ctx);
+	PackedStringArray warnings;
+	for (const auto &w : ctx.warnings) {
+		warnings.push_back(from_latin1(w));
+	}
+	out["warnings"] = warnings;
+	error_ = "";
+	return out;
+}
+
+String D3Game::power_disassemble(const String &name, int64_t tag) {
+	const d3::Power *p = power_named(name);
+	if (p == nullptr) {
+		return String();
+	}
+	for (const auto &m : p->maps) {
+		if (const d3::PowerRecord *r = m.get(uint32_t(tag))) {
+			return r->type == d3::POWER_TAG_FORMULA ? from_latin1(d3::disassemble(r->code, p->build)) : String();
+		}
+	}
+	return String();
+}
+
+Dictionary D3Game::skill_kit_info(const String &name) {
+	Dictionary out;
+	std::vector<uint8_t> data;
+	if (!read_bytes(to_latin1(name), data)) {
+		return out;
+	}
+	d3::SkillKit kit;
+	std::string message;
+	if (!d3::parse_skill_kit(data.data(), data.size(), folder_->build(), kit, &message)) {
+		error_ = from_latin1(message);
+		return out;
+	}
+	auto power_path = [this](int32_t h) {
+		return from_latin1(h == -1 || h == 0 ? std::string() : path_of(d3::POWER_GROUP, "Power", "pow", h));
+	};
+	out["handle"] = kit.handle;
+	Array traits, actives, fallbacks;
+	for (const auto &t : kit.traits) {
+		Dictionary d;
+		d["power"] = power_path(t.power);
+		d["hidden"] = t.hidden;
+		d["unlock_level"] = t.unlock_level;
+		traits.push_back(d);
+	}
+	for (const auto &a : kit.actives) {
+		Dictionary d;
+		d["power"] = power_path(a.power);
+		d["category"] = a.category;
+		d["new_category"] = a.new_category;
+		d["unlock_level"] = a.unlock_level;
+		d["granted"] = a.granted;
+		Array runes;
+		for (int r : a.rune_unlock_levels) {
+			runes.push_back(r);
+		}
+		d["rune_unlock_levels"] = runes;
+		actives.push_back(d);
+	}
+	for (int32_t h : kit.power_fallbacks) {
+		fallbacks.push_back(power_path(h));
+	}
+	out["traits"] = traits;
+	out["actives"] = actives;
+	out["power_fallbacks"] = fallbacks;
+	error_ = "";
+	return out;
 }
 
 std::string D3Game::path_of(uint32_t group, const char *folder, const char *ext, int32_t handle) const {
@@ -996,6 +1225,11 @@ void D3Game::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("world_info", "name"), &D3Game::world_info);
 	ClassDB::bind_method(D_METHOD("string_list", "name"), &D3Game::string_list);
 	ClassDB::bind_method(D_METHOD("particle_info", "name"), &D3Game::particle_info);
+	ClassDB::bind_method(D_METHOD("power_info", "name"), &D3Game::power_info);
+	ClassDB::bind_method(D_METHOD("power_evaluate", "name", "tag", "values", "random_mode", "seed"),
+			&D3Game::power_evaluate, DEFVAL(Dictionary()), DEFVAL(String()), DEFVAL(0));
+	ClassDB::bind_method(D_METHOD("power_disassemble", "name", "tag"), &D3Game::power_disassemble);
+	ClassDB::bind_method(D_METHOD("skill_kit_info", "name"), &D3Game::skill_kit_info);
 	ClassDB::bind_static_method("D3Game", D_METHOD("hash33", "text"), &D3Game::hash33);
 	ClassDB::bind_method(D_METHOD("light_info", "name"), &D3Game::light_info);
 	ClassDB::bind_method(D_METHOD("scene_navigation", "name"), &D3Game::scene_navigation);

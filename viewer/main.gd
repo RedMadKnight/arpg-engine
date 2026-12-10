@@ -139,6 +139,7 @@ func _ready() -> void:
 	_build_scene()
 	_build_ui()
 	_load_game_settings()
+	name_locale = String(args.get("locale", _setting("locale", NAME_LOCALE)))  # --locale=plPL
 	var dir: String = args.get("export", _setting("export_dir", ""))
 	if not dir.is_empty():
 		_open_export(dir, not args.has("export"))
@@ -882,6 +883,7 @@ func _show_native_world(name: String) -> void:
 		world_box.add_child(lit)
 	var lit := _place_game_lights(g, root, game_lights)
 	_add_stand_ins(g, root, particle_marks)
+	_language_row(g)
 	lines.append(_place_navigation(g, root, scenes))
 	_settle_wanderers()
 	if not wanderers.is_empty():
@@ -2094,7 +2096,12 @@ func _pick_actor(at: Vector2) -> Node3D:
 ## what): monsters, critters and people in Monsters.stl, objects in Gizmos.stl, each under the label
 ## that is its actor's name (TownAttack_Cultist "Dark Evoker", HealthWell_Global "Healing Well").
 const NAME_LISTS := ["Monsters", "Gizmos"]
-const NAME_LOCALE := "enUS"
+const NAME_LOCALE := "enUS"     # the names' language unless chosen (--locale= or the Names list)
+## The game's locale codes, named in their own language for the Names list.
+const LOCALE_NAMES := {"deDE": "Deutsch", "enUS": "English", "esES": "Español (España)",
+		"esMX": "Español (México)", "frFR": "Français", "itIT": "Italiano", "jpJP": "日本語",
+		"plPL": "Polski", "ptBR": "Português (Brasil)", "ruRU": "Русский"}
+var name_locale := NAME_LOCALE
 const HOVER_CREATURE := Color(1.0, 0.25, 0.2)  # the outline-like glow and the name: a creature
 const HOVER_OBJECT := Color(1.0, 0.85, 0.45)   # an object the hero can use
 var name_lists: Array = []        # the texts of NAME_LISTS by label hash, read on first use
@@ -2110,13 +2117,50 @@ func _display_name(actor: String) -> String:
 		return ""
 	if name_lists.is_empty():
 		for list: String in NAME_LISTS:
-			var name := "StringList" + char(92) + list + ".stl|" + NAME_LOCALE
+			var name := "StringList" + char(92) + list + ".stl|" + name_locale
 			name_lists.append(g.call("string_list", name) if g.call("has", name) else {})
 	var key: int = ClassDB.class_call_static("D3Game", "hash33", actor.get_file().get_basename())
 	for by: Dictionary in name_lists:
 		if by.has(key):
 			return by[key]
 	return ""
+
+
+## The locales the game folder has names in (those of Monsters.stl), in code order.
+static func _name_locales(g: Object, list: String = NAME_LISTS[0]) -> PackedStringArray:
+	var out := PackedStringArray()
+	for n: String in g.call("list", "StringList" + char(92) + list + ".stl*"):
+		if n.contains("|"):
+			out.append(n.get_slice("|", 1))
+	out.sort()
+	return out
+
+
+## A Names list beside the check boxes: the language of the names under the pointer, kept in
+## the settings for the next start.
+func _language_row(g: Object) -> void:
+	var locales := _name_locales(g)
+	if locales.is_empty():
+		return
+	var row := HBoxContainer.new()
+	var label := Label.new()
+	label.text = "Names"
+	row.add_child(label)
+	var pick := OptionButton.new()
+	for code in locales:
+		pick.add_item("%s (%s)" % [LOCALE_NAMES.get(code, code), code])
+	pick.selected = locales.find(name_locale)
+	pick.item_selected.connect(func(i: int) -> void:
+		_set_name_locale(locales[i])
+		_set_setting("locale", locales[i]))
+	row.add_child(pick)
+	world_box.add_child(row)
+
+
+func _set_name_locale(code: String) -> void:
+	name_locale = code
+	name_lists.clear()  # read again in the new language
+	_set_hovered(null)
 
 
 ## Lights and names the creature or usable object under the pointer (not over the panels, not while

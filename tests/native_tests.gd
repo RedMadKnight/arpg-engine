@@ -80,6 +80,8 @@ func _check_animation(game: RefCounted) -> void:
 	check(names.size() == 2 and names.get(h_rig) == "Rig of Tests" and names.get(h_turtle) == "Żółw",
 			"a string list: texts by hash33 of the label, the first of a repeat kept: " + str(names))
 	check(ClassDB.class_call_static("D3Game", "hash33", "ab") == 97 * 33 + 98, "hash33 of ab")
+	var locales: PackedStringArray = load("res://viewer/main.gd")._name_locales(game, "TA_Names")
+	check(locales == PackedStringArray(["enUS"]), "the locales a string list comes in: " + str(locales))
 	var main_script = load("res://viewer/main.gd")
 	check(main_script._designer_only({"type": 2, "gizmo_type": 28}) and main_script._designer_only({"type": 2, "gizmo_type": 44})
 			and main_script._designer_only({"type": 9}) and not main_script._designer_only({"type": 2, "gizmo_type": 1})

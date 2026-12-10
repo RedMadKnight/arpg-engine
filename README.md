@@ -195,7 +195,10 @@ come from the string lists (`.stl`, read natively as d3sno's `text.parse_string_
 `hash33`): `Monsters.stl` names monsters, critters and people and `Gizmos.stl` objects, each under
 the label that is the actor's name (`TownAttack_Cultist` is "Dark Evoker", the town's chest
 "Radiant Chest"). Which list names what is not described in d3sno; we found it in the data. The
-English (enUS) texts are used; an actor no list names shows its file name.
+names' language is chosen in the Names list beside the check boxes (each locale the game folder has
+`Monsters.stl` in: Deutsch, English, Polski, Русский and the others; the cultist is "Mroczny
+wywoływacz" in plPL) or with `--locale=plPL`, and kept in the settings; English (enUS) at first. An
+actor no list names shows its file name.
 
 Particle markers (type 7, group 27 Particle) get stand-ins of our own until d3sno describes the
 game's particle files (`.prt`, not read yet): by the particle's name only, "flame" or "fire" a fire

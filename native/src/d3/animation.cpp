@@ -467,6 +467,24 @@ bool parse_actor_links(const uint8_t *data, size_t size, const std::string &buil
 		}
 		links.cylinder_height = view.f32(0x10 + 0x28, "bound_cylinder_height");
 		links.cylinder_radius = view.f32(0x10 + 0x2C, "bound_cylinder_radius");
+		Pair events = view.pair(0x10 + 0x78, "events pair");
+		if (events.size) {
+			view.pair_data(events, "events");
+			if (events.size % 192) {
+				raise("actor events are not whole 192-byte records");
+			}
+			for (uint64_t at = events.file_offset(); at < events.file_offset() + events.size; at += 192) {
+				ActorEvent e;
+				e.message = view.i32(at, "message_key");
+				e.trigger = view.i32(at + 0x4, "trigger_kind");
+				e.attach = view.i32(at + 0x2C, "attach_kind");
+				e.group = view.i32(at + 0x30, "target group");
+				e.handle = view.i32(at + 0x34, "target handle");
+				e.hardpoint = view.u32(at + 0x48, "hardpoint_hash");
+				e.scale = view.f32(at + 0x8C, "scale");
+				links.events.push_back(e);
+			}
+		}
 		for (const AnimTag &t : read_tag_map(view, 0x10 + 0x58, "actor")) {
 			if (t.tag == 0x10301) {  // TAG_ACTOR_GIZMO_TYPE (d3sno cov_tags)
 				links.gizmo_type = t.value;

@@ -193,7 +193,14 @@ game's particle files (`.prt`, not read yet): by the particle's name only, "flam
 light, "splash", "spray", "fog" or "mist" a pale mist (`viewer/stand_ins.gd`: Godot particles on a
 soft dot drawn in code, nothing from the game). A switch, "Particles: our stand-ins", hides them; in
 `trOUT_TownAttack` 29 of its 30 particle markers get one (the campfire, the burning houses' smoke and
-embers, the waterfall's splashes). Of a file's permutations, the one named as the file is played. Ground textures with transparent pixels
+embers, the waterfall's splashes). Actors put particles on themselves too: an actor's events (d3sno
+`actor_event`, 192 bytes: message, trigger kind, attach kind, target file, hardpoint, scale) that add
+an object (trigger kind 0) of attach kind 1 (a particle system) on message 1000 get the same
+stand-ins at their hardpoint, upright. That message 1000 means "from the start" is our own reading:
+it is by far the most common one, and the burning roofs of `trOUT_TownAttack` (actors
+`trOut_TownAttack_RoofFire*`) put their flames, embers and smoke on with it (107 stand-ins there).
+The native reader also gives each bone's particle system (`snoParticleSystem`), unused so far (no
+appearance of that town has one). Of a file's permutations, the one named as the file is played. Ground textures with transparent pixels
 (fog, overlays) are blended. Each part's material names its shader map (`scene_river`,
 `scene_fogPlanes` and the like), and that name picks how a location's see-through surfaces are drawn,
 since the game's own shaders for them are not described: water (`scene_river*`, `scene_large_water*`;

@@ -2,14 +2,16 @@ class_name StandIns
 extends RefCounted
 ## Our own particle effects standing in for the game's at its particle markers (marker type 7, group
 ## 27 Particle). d3sno does not describe the particle files (.prt), so nothing of them is read: the
-## kind of stand-in is chosen from the particle's name only ("flame" or "fire" a fire, "ember"
-## rising sparks, "smoke" smoke, "glow" a warm light, "splash", "spray", "fog" or "mist" a pale
+## kind of stand-in is chosen from the particle's name only (a heat distortion, "dist", none;
+## "flame" or "fire" a fire, "ember" rising sparks, "smoke" smoke, "glow" a warm light, "splash", "spray", "fog" or "mist" a pale
 ## mist). Their look, sizes and rates are our own. Everything is in the game's space (z up, units
 ## as the game's: a man is about 7 tall).
 
 ## The stand-in kind for a particle name, or "" when none fits.
 static func kind_of(name: String) -> String:
 	var n := name.to_lower()
+	if n.contains("dist"):
+		return ""  # a heat distortion ("fire1_dist"): nothing we draw
 	if n.contains("flame") or (n.contains("fire") and not n.contains("ember") and not n.contains("smoke")
 			and not n.contains("glow")):
 		return "fire"

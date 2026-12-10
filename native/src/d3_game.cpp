@@ -205,6 +205,7 @@ Dictionary D3Game::appearance_info(const String &name) {
 		Dictionary d;
 		d["hash"] = int64_t(b.name_hash);
 		d["parent"] = b.parent;
+		d["particle"] = from_latin1(b.particle == 0 ? std::string() : path_of(27, "Particle", "prt", b.particle));
 		bones.push_back(d);
 	}
 	Array hardpoints;  // as d3sno hardpoints_json, without the name (the caller hashes the names it knows)
@@ -429,6 +430,20 @@ Dictionary D3Game::actor_info(const String &name) {
 	out["type"] = links.type;
 	out["collision"] = from_latin1(path_of(d3::COLLISION_GROUP, "PhysMesh", "phm", links.physics_mesh));
 	out["gizmo_type"] = links.gizmo_type;
+	Array events;
+	for (const d3::ActorEvent &e : links.events) {
+		Dictionary d;
+		d["message"] = e.message;
+		d["trigger"] = e.trigger;
+		d["attach"] = e.attach;
+		d["file"] = from_latin1(e.attach == 1 ? path_of(27, "Particle", "prt", e.handle) : std::string());
+		d["group"] = e.group;
+		d["handle"] = e.handle;
+		d["hardpoint"] = int64_t(e.hardpoint);
+		d["scale"] = e.scale;
+		events.push_back(d);
+	}
+	out["events"] = events;
 	out["cylinder_base"] = Vector3(links.cylinder_base[0], links.cylinder_base[1], links.cylinder_base[2]);
 	out["cylinder_height"] = links.cylinder_height;
 	out["cylinder_radius"] = links.cylinder_radius;

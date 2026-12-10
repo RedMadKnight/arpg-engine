@@ -147,6 +147,7 @@ void read_bones(const View &view, bool ps3, std::vector<Bone> &bones) {
 			b.bind_inverse = read_transform(raw, base + 0xB4);
 		}
 		b.name_hash = raw.u32(base);
+		b.particle = raw.i32(base + (ps3 ? 0xAC : 0xF8));  // d3sno cov_layouts BoneStructure snoParticleSystem
 		b.rest_inverse = read_transform(raw, base + inverse_at);
 		b.local = read_transform(raw, base + local_at);
 		bones.push_back(b);

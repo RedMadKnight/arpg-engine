@@ -22,6 +22,7 @@ struct Bone {
 	uint32_t name_hash = 0;
 	int32_t parent = -1;
 	Transform rest, rest_inverse, local;  // local: relative to the parent
+	int32_t particle = -1;  // snoParticleSystem (group 27): a particle system on the bone, -1 none
 	bool has_bind = false;                // Switch and x360
 	Transform bind, bind_inverse;
 	// the inverse bind for skinning: the bind inverse, or on ps3 (which has none) the rest inverse

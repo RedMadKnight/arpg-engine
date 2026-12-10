@@ -800,6 +800,7 @@ func _show_native_world(name: String) -> void:
 	var gizmos := {}  # marker kind -> positions of the markers that are not actors
 	var game_lights: Array = []  # the light markers that name a .lit
 	var particle_marks: Array = []  # the particle markers (type 7)
+	event_stand_ins.clear()
 	var animated := 0
 	var symbols := 0
 	var actor_apps := {}
@@ -823,7 +824,7 @@ func _show_native_world(name: String) -> void:
 					_tagged_animation(info, [TAG_TOWN_WALK, TAG_WALK]) if int(info.get("type", 0)) in
 							[ACTOR_MONSTER, ACTOR_CRITTER] else "",
 					int(info.get("type", 0)) in [ACTOR_MONSTER, ACTOR_CRITTER],
-					int(info.get("type", 0)) == ACTOR_AXE_SYMBOL, _blocking_box(info)]
+					int(info.get("type", 0)) == ACTOR_AXE_SYMBOL, _blocking_box(info), _standing_particles(info)]
 		if actor_apps[actor][5]:
 			symbols += 1  # its mesh (a large clear sphere and the like) would hide the place
 			continue
@@ -839,6 +840,8 @@ func _show_native_world(name: String) -> void:
 		piece.set_meta("app", app)
 		piece.set_meta("creature", actor_apps[actor][4])  # a monster or a critter
 		root.add_child(piece)
+		for e: Array in actor_apps[actor][7]:
+			_attach_stand_in(g, piece, app, e)
 		if not actor_apps[actor][6].is_empty():
 			blockers.append({"piece": piece, "box": actor_apps[actor][6], "keys": []})
 		if not ModelLoader.find_all(piece, "Skeleton3D").is_empty():
@@ -912,6 +915,42 @@ const MARKER_KINDS := {
 ## (StandIns: the game's particle files are not described by d3sno, so they are not read), under one
 ## switch.
 const MARKER_PARTICLE := 7
+var event_stand_ins: Array[Node3D] = []  # stand-ins an actor's events put on it
+var app_hardpoints := {}  # appearance -> its hardpoints by name hash
+
+
+## The particle systems an actor puts on itself from the start: its events that add an object
+## (trigger kind 0) of attach kind 1 (a particle system) on message 1000, as [particle file,
+## hardpoint hash, scale]. That message 1000 means "from the start" is our own reading: it is by far
+## the most common message of such events, and the burning roofs of trOUT_TownAttack (actors
+## trOut_TownAttack_RoofFire*) put their flames, embers and smoke on with it. Only particles a
+## stand-in kind exists for are kept.
+const MESSAGE_FROM_START := 1000
+static func _standing_particles(info: Dictionary) -> Array:
+	var out: Array = []
+	for e: Dictionary in info.get("events", []):
+		if int(e["message"]) == MESSAGE_FROM_START and int(e["trigger"]) == 0 and int(e["attach"]) == 1 				and not StandIns.kind_of(String(e["file"]).get_file()).is_empty():
+			out.append([String(e["file"]), int(e["hardpoint"]), float(e["scale"])])
+	return out
+
+
+## A stand-in for one of those particles, at its hardpoint's place on the actor (upright; at the
+## actor's own place when the appearance lacks the hardpoint).
+func _attach_stand_in(g: Object, piece: Node3D, app: String, e: Array) -> void:
+	var scale: float = e[2] if e[2] > 0.0 else 1.0
+	var node: Node3D = StandIns.make(StandIns.kind_of(String(e[0]).get_file()), scale)
+	if node == null:
+		return
+	if not app_hardpoints.has(app):
+		var by := {}
+		for hp: Dictionary in (g.call("appearance_info", app) as Dictionary).get("hardpoints", []):
+			by[int(hp["hash"])] = hp
+		app_hardpoints[app] = by
+	var hp: Dictionary = app_hardpoints[app].get(int(e[1]), {})
+	node.position = hp.get("position", Vector3.ZERO)
+	node.name = String(e[0]).get_file().get_basename().validate_node_name()
+	piece.add_child(node)
+	event_stand_ins.append(node)
 const StandIns := preload("res://viewer/stand_ins.gd")
 func _add_stand_ins(g: Object, root: Node3D, marks: Array) -> void:
 	var group := Node3D.new()
@@ -928,10 +967,14 @@ func _add_stand_ins(g: Object, root: Node3D, marks: Array) -> void:
 		made += 1
 	root.add_child(group)
 	var box := CheckBox.new()
-	box.text = "Particles: our stand-ins (%d of %d)" % [made, marks.size()]
+	box.text = "Particles: our stand-ins (%d of %d markers, %d on actors)" % [made, marks.size(), event_stand_ins.size()]
 	box.tooltip_text = "Our own fire, smoke and mist at the game's particle markers, chosen by name"
 	box.button_pressed = true
-	box.toggled.connect(func(on: bool) -> void: group.visible = on)
+	box.toggled.connect(func(on: bool) -> void:
+		group.visible = on
+		for n in event_stand_ins:
+			if is_instance_valid(n):
+				n.visible = on)
 	world_box.add_child(box)
 
 

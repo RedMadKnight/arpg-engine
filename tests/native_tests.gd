@@ -340,6 +340,7 @@ func _initialize() -> void:
 	_check_balance(game)
 	_check_sound(game)
 	_check_loot(game)
+	_check_saves(game)
 	check(not game.has("Actor\\Missing.acr"), "has() of a missing file")
 	game.read("Actor\\Missing.acr")
 	check(not game.get_error().is_empty(), "reading a missing file sets an error")
@@ -478,3 +479,102 @@ func _check_loot(game: Object) -> void:
 			"monster levels give an Exp per level: " + str(levels.get("monster_xp")))
 	var mon: Dictionary = game.monster_info("Monster\\TA_Foe.mon")
 	check(mon.get("treasure", []).size() == 5 and mon.get("gold", -1) is int, "monster_info treasure: " + str(mon.get("treasure")))
+
+
+## The save files (spec save_cleanroom_spec.md 13: synthetic vectors with made-up ids).
+const HERO_PLAIN := "08 89 07 12 37 08 89 07 12 0c 08 00 10 88 ef 99 ab c5 e8 8c 91 11 1a 05 54 65 73 74 61 25 0d f0 ad 0b 28 02 30 02 3a 00 48 00 50 00 6d ff ff ff ff 70 01 78 00 88 01 80 e2 cf aa 06 1a 10 0a 07 08 0e 15 ff ff ff ff 12 05 08 df 3e 10 02"
+const HERO_STORED := "13 29 ce 3c ef 9a d6 37 01 25 c6 3c ff 12 39 ae aa e0 2e b0 6e 03 23 ab fe 85 5d c4 0f 26 2e 5b 53 8e 75 c6 3f 24 14 5b 1b 8e 25 c6 52 db eb a4 e4 fe 24 be 52 53 ea 24 06 31 8e b8 48 43 e0 23 0e 3f 9b 47 b7 bc 1f 31 0b 37 44 79 a7 be"
+const ACCOUNT_PLAIN := "08 74 12 26 08 74 12 0c 08 00 10 88 ef 99 ab c5 e8 8c 91 11 1a 12 08 00 10 00 18 00 20 00 28 00 30 00 38 00 40 00 48 00 20 00 a2 01 04 08 00 12 00 aa 01 03 08 89 02"
+const ACCOUNT_STORED := "13 d4 db 08 d0 e6 4d 3c 1b d4 cb 80 3f 7f e6 f9 f3 58 5a 91 25 6d ee f9 e3 58 42 91 05 6d c6 f9 d3 58 7a 91 45 6d 8e f9 f3 58 d8 90 41 65 8e eb f3 f2 d9 93 49 ec 8c"
+
+
+static func _hex(text: String) -> PackedByteArray:
+	return text.replace(" ", "").hex_decode()
+
+
+func _check_saves(game: RefCounted) -> void:
+	# the XOR stream (spec 2 worked example)
+	check(D3Game.save_encode(_hex("08 89 07")) == _hex("13 29 ce"), "XOR stream worked example")
+	check(D3Game.save_decode(_hex(HERO_STORED)) == _hex(HERO_PLAIN), "hero: stored decodes to plain")
+	check(D3Game.save_encode(_hex(HERO_PLAIN)) == _hex(HERO_STORED), "hero: plain encodes to stored")
+	check(D3Game.save_decode(_hex(ACCOUNT_STORED)) == _hex(ACCOUNT_PLAIN), "account: stored decodes to plain")
+	check(D3Game.save_decode(_hex("11 a0")) == _hex("0a 00"), "profile: stored decodes to plain")
+	check(D3Game.save_attribute_key(80) == -4016, "Level key is -4016")
+
+	# hero: parse, fields, round-trip
+	var info: Dictionary = game.hero_save_info(_hex(HERO_STORED))
+	check(not info.is_empty() and game.get_error().is_empty(), "hero_save_info: " + str(game.get_error()))
+	var rec: Dictionary = info.get("record", {})
+	var digest: Dictionary = rec.get("digest", {})
+	check(rec.get("version") == 905 and digest.get("hero_name") == "Testa" and digest.get("gbid_class") == 0x0BADF00D
+			and digest.get("level") == 1 and digest.get("player_flags") == 2 and digest.get("last_played_quest") == -1
+			and digest.get("last_played_quest_step") == -1 and digest.get("create_time") == 1700000000
+			and digest.get("hero_id", {}).get("id_low") == 0x1122334455667788, "hero digest: " + str(digest))
+	var attrs: Dictionary = rec.get("saved_attributes", {})
+	check(attrs.get("gb_handle") == {"game_balance_type": 7, "gbid": -1}
+			and attrs.get("attributes") == [{"key": -4016, "value": 1}], "hero attributes: " + str(attrs))
+	check((info.get("missing_required", ["?"]) as PackedStringArray).is_empty(), "hero has every required field")
+	var s: Dictionary = info.get("summary", {})
+	check(s.get("file_name") == "1122334455667788.dat" and s.get("female") == true and s.get("hardcore") == false
+			and s.get("attribute_level") == 1 and s.get("is_new") == true and s.get("seasonal") == false,
+			"hero summary: " + str(s))
+	check(game.hero_save_bytes(rec, false) == _hex(HERO_PLAIN), "hero: re-encoded plain, byte for byte")
+	check(game.hero_save_bytes(rec) == _hex(HERO_STORED), "hero: re-encoded stored, byte for byte")
+	var plain_info: Dictionary = game.hero_save_info(_hex(HERO_PLAIN), false)
+	check(plain_info.get("record") == rec, "hero: plain and stored parse the same")
+
+	# a new minimal hero equals the vector
+	var made: PackedByteArray = game.hero_save_new({"name": "Testa", "class_gbid": 0x0BADF00D, "flags": 2,
+			"create_time": 1700000000, "hero_id": 0x1122334455667788})
+	check(made == _hex(HERO_STORED), "hero_save_new equals the vector: " + made.hex_encode() + " " + game.get_error())
+	check(D3Game.hero_save_file_name(0x1122334455667788) == "1122334455667788.dat", "hero file name")
+	var named: Dictionary = game.hero_save_info(game.hero_save_new({"name": "Testa", "class_gbid": 1}))
+	check(named.get("summary", {}).get("id", 0) != 0 and named.get("summary", {}).get("id_high") == 0, "a hero id from the name")
+
+	# unknown fields survive (digest 11, a deprecated field; top-level 9 as bytes)
+	var extra := _hex(HERO_PLAIN)
+	extra.append_array(_hex("4a 02 aa bb"))
+	var extra_info: Dictionary = game.hero_save_info(extra, false)
+	check(extra_info.get("record", {}).get("_unknown") == [{"field": 9, "wire": 2, "value": _hex("aa bb")}],
+			"unknown field kept: " + str(extra_info.get("record", {}).get("_unknown")))
+	check(game.hero_save_bytes(extra_info.get("record", {}), false) == extra, "unknown field written back")
+
+	# a missing required field is reported (digest.level removed: 28 02) and filled on write
+	var no_level := HERO_PLAIN.replace("12 37 ", "12 35 ").replace("28 02 ", "")
+	var gap: Dictionary = game.hero_save_info(_hex(no_level), false)
+	check(gap.get("missing_required") == PackedStringArray(["digest.level"]), "missing level: " + str(gap.get("missing_required")))
+	check(game.hero_save_bytes(gap.get("record", {}), false).size() == _hex(HERO_PLAIN).size(), "the writer adds required fields")
+	check(game.hero_save_info(_hex("08")).is_empty() and not game.get_error().is_empty(), "truncated record is an error")
+	check(game.hero_save_bytes({"versoin": 1}).is_empty() and not game.get_error().is_empty(), "unknown key is an error")
+
+	# account
+	var acc: Dictionary = game.account_save_info(_hex(ACCOUNT_STORED))
+	var arec: Dictionary = acc.get("record", {})
+	var asum: Dictionary = acc.get("summary", {})
+	check(asum.get("version") == 116 and asum.get("last_played_hero_id") == 0x1122334455667788
+			and asum.get("partitions") == [0] and asum.get("version_required") == 265 and asum.get("needs_upgrade") == false,
+			"account summary: " + str(asum) + " " + game.get_error())
+	check(arec.get("digest", {}).get("banner_configuration", {}).get("use_sigil_variant") == false, "banner read")
+	check(game.account_save_bytes(arec) == _hex(ACCOUNT_STORED), "account: re-encoded byte for byte")
+	check(game.account_save_new(0x1122334455667788) == _hex(ACCOUNT_STORED), "account_save_new equals the vector")
+
+	# profile
+	var prof: Dictionary = game.profile_save_info(_hex("11 a0"))
+	check(prof.get("record") == {"account_profile": {}}, "profile record: " + str(prof))
+	check(game.profile_save_bytes({"account_profile": {}}) == _hex("11 a0"), "profile written")
+
+	# packed repeated: objective_state is written packed; unpacked input is read too
+	var quest := {"version": 905, "saved_attributes": {}, "saved_quest": [{"sno_quest": 5, "current_step_uid": 2,
+			"objective_state": [1, -1, 3]}]}
+	var qbytes: PackedByteArray = game.hero_save_bytes(quest, false)
+	check(qbytes == _hex("08 89 07 1a 00 2a 0c 0d 05 00 00 00 18 04 22 03 02 01 06"), "packed objective_state: " + qbytes.hex_encode())
+	var unpacked: Dictionary = game.hero_save_info(_hex("08 89 07 1a 00 2a 0d 0d 05 00 00 00 18 04 20 02 20 01 20 06"), false)
+	check(unpacked.get("record", {}).get("saved_quest", [{}])[0].get("objective_state") == [1, -1, 3], "unpacked objective_state read")
+
+	# bit-packed id lists (spec 7.3)
+	var packed: Dictionary = D3Game.save_bits_pack(PackedInt32Array([40, 41, 50]))
+	check(packed["bitfield_leading_null_bytes"] == 5 and packed["bitfield"] == _hex("03 04") and packed["use_bitfield"],
+			"bits packed: " + str(packed))
+	check(D3Game.save_bits_unpack(packed["bitfield"], 5) == PackedInt32Array([40, 41, 50]), "bits unpacked")
+	check(D3Game.save_bits_pack(PackedInt32Array([3]))["bitfield_leading_null_bytes"] == 0, "no trimming below 32")
+	check(not D3Game.save_bits_pack(PackedInt32Array([0, 1000]))["use_bitfield"], "a sparse spread stays a plain list")

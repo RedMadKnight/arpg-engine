@@ -15,6 +15,7 @@
 #include <godot_cpp/classes/image.hpp>
 #include <godot_cpp/classes/ref_counted.hpp>
 #include <godot_cpp/variant/packed_byte_array.hpp>
+#include <godot_cpp/variant/packed_int32_array.hpp>
 #include <godot_cpp/variant/packed_string_array.hpp>
 #include <godot_cpp/variant/string.hpp>
 
@@ -146,6 +147,60 @@ public:
 	Array conversations_with(const String &actor);
 	// d3sno's gbid: the game balance id of a name (case-insensitive hash, signed; -1 for "").
 	static int64_t gbid(const String &name);
+
+	// ---- console save files (account.dat, profile.dat, heroes/<16 hex>.dat; d3/save.h) ----
+	// None of these needs open(). Each file is a protobuf record behind an XOR stream; "stored" bytes
+	// are the file's, "plain" bytes the protobuf. Errors: the result is empty and get_error() is set.
+	//
+	// The XOR stream alone: stored -> plain and plain -> stored.
+	static PackedByteArray save_decode(const PackedByteArray &stored);
+	static PackedByteArray save_encode(const PackedByteArray &plain);
+	// A hero file read (stored bytes; plain with obscured = false):
+	// {"record": the tree, "summary": {...}, "missing_required": PackedStringArray (paths such as
+	// "digest.level" of required fields the file left out; they are in "record" with their defaults)}.
+	// The tree: one key per field present, named as in the spec ("digest", "saved_attributes", ...);
+	// a message is a Dictionary, a repeated field an Array, integers int (uint64 as the same 64 bits,
+	// sint as signed, sfixed32 as signed), bool, float, string String (UTF-8), bytes PackedByteArray;
+	// fields the spec leaves unnamed: "_unknown": [{"field", "wire", "value": int (wire 0, 1, 5) or
+	// PackedByteArray (wire 2)}] in the message holding them.
+	// Hero summary: {"has_digest", "version", "id" (hero_id.id_low), "id_high", "name", "class_gbid",
+	// "level" (digest), "attribute_level" (the Level attribute, -1 when absent), "flags", "hardcore",
+	// "female", "deceased", "seasonal" (season_created != 0), "season", "last_played_act",
+	// "highest_unlocked_act", "time_played", "is_new" (no saved_data), "file_name" ("<16 hex>.dat",
+	// "" without a digest)}; {} when the bytes are not a protobuf record.
+	Dictionary hero_save_info(const PackedByteArray &bytes, bool obscured = true);
+	// account.dat, same shape; summary {"version", "last_played_hero_id", "flags", "season_id",
+	// "partitions": [partition ids], "version_required" (-1 when absent), "needs_upgrade" (version < 115
+	// or version_required != 265: the spec's older-release saves, to be kept read-only)}.
+	Dictionary account_save_info(const PackedByteArray &bytes, bool obscured = true);
+	// profile.dat, same shape; summary {"paragon_level", "paragon_level_hardcore", "heroes" (count),
+	// "fallen_heroes" (count)}. fallen_heroes entries are kept as PackedByteArray (not described).
+	Dictionary profile_save_info(const PackedByteArray &bytes, bool obscured = true);
+	// A record tree (as "record" above, edited or built) back to file bytes (stored; plain with
+	// obscured = false). Fields in ascending number order, required fields always written (missing ones
+	// with their defaults), unknown fields as they were; a file the game wrote comes back byte for byte.
+	// An unknown key or a value of the wrong type is an error.
+	PackedByteArray hero_save_bytes(const Dictionary &record, bool obscured = true);
+	PackedByteArray account_save_bytes(const Dictionary &record, bool obscured = true);
+	PackedByteArray profile_save_bytes(const Dictionary &record, bool obscured = true);
+	// A new level-1 hero (spec 12), stored bytes. hero: {"name" (required), "class_gbid" (required),
+	// "flags" (player_flags, default 0), "create_time" (Unix time, default now), "season_created"
+	// (default 0, left out), "version" (default 905), "hero_id" (default: FNV-1a 64 of the name's
+	// UTF-8, plus 1 while it is 0 or its low 32 bits match one of "existing_ids": Array of ints)}.
+	// The file name is hero_save_file_name(id); saved_data, quests and items are left out.
+	PackedByteArray hero_save_new(const Dictionary &hero);
+	// A default account (spec 12), stored bytes: version 116, digest {116, last_played_hero_id {0, id},
+	// zero banner, flags 0}, partition 0 with empty attributes, console_data.version_required 265.
+	PackedByteArray account_save_new(int64_t last_played_hero_id = 0);
+	static String hero_save_file_name(int64_t hero_id);  // "<16 lowercase hex>.dat"
+	// A saved attribute key (spec 7.2): saved_id | parameter << 12 as int32; -1 = no parameter
+	// (Level: save_attribute_key(80) == -4016).
+	static int64_t save_attribute_key(int64_t saved_id, int64_t parameter = -1);
+	// Bit-packed id lists (spec 7.3), by asset-list index: the set indices of a stored bitfield, and
+	// the stored form of indices: {"bitfield": PackedByteArray, "bitfield_leading_null_bytes",
+	// "use_bitfield" (bool: the bitfield is smaller than 4 bytes per id, else write the plain list)}.
+	static PackedInt32Array save_bits_unpack(const PackedByteArray &bitfield, int64_t leading_null_bytes = 0);
+	static Dictionary save_bits_pack(const PackedInt32Array &indices);
 
 	// The CoreTOC index (read on first use): the name of a SNO by (group, handle), "" when the index
 	// has none; the handle of a name (case folded), -1 when none.

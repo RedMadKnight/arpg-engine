@@ -9,9 +9,12 @@
 #include "d3/particle.h"
 #include "d3/navigation.h"
 #include "d3/sound.h"
+#include "d3/save.h"
 #include "d3/conversation.h"
 
 #include <algorithm>
+#include <cstdio>
+#include <ctime>
 
 #include "d3/gltf.h"
 #include "d3/texture.h"
@@ -1725,7 +1728,472 @@ Dictionary D3Game::light_info(const String &name) {
 	return out;
 }
 
+// ---- console save files ----
+
+namespace {
+
+namespace sv = d3::save;
+
+PackedByteArray bytes_of(const std::string &s) {
+	PackedByteArray out;
+	out.resize(int64_t(s.size()));
+	if (!s.empty()) memcpy(out.ptrw(), s.data(), s.size());
+	return out;
+}
+
+std::string string_of(const PackedByteArray &b) {
+	return b.is_empty() ? std::string() : std::string(reinterpret_cast<const char *>(b.ptr()), size_t(b.size()));
+}
+
+Variant value_of_entry(const sv::Entry &e);
+
+Dictionary node_to_dict(const sv::Node &node) {
+	Dictionary out;
+	Array unknown;
+	for (const sv::Entry &e : node.entries) {
+		if (!e.field) {
+			Dictionary u;
+			u["field"] = int64_t(e.number);
+			u["wire"] = int64_t(e.wire);
+			if (e.wire == sv::LENGTH) {
+				u["value"] = bytes_of(e.bytes);
+			} else {
+				u["value"] = int64_t(e.bits);
+			}
+			unknown.push_back(u);
+			continue;
+		}
+		Variant v = value_of_entry(e);
+		if (e.field->label == sv::Label::Repeated) {
+			if (!out.has(e.field->name)) out[e.field->name] = Array();
+			Array a = out[e.field->name];
+			a.push_back(v);
+		} else {
+			out[e.field->name] = v;
+		}
+	}
+	if (!unknown.is_empty()) out["_unknown"] = unknown;
+	return out;
+}
+
+Variant value_of_entry(const sv::Entry &e) {
+	switch (e.field->type) {
+		case sv::Type::Message: return e.sub ? node_to_dict(*e.sub) : Dictionary();
+		case sv::Type::String: return String::utf8(e.bytes.data(), int64_t(e.bytes.size()));
+		case sv::Type::Bytes: return bytes_of(e.bytes);
+		case sv::Type::Bool: return e.bits != 0;
+		case sv::Type::Float:
+		case sv::Type::Double: return sv::real_of(e.field->type, e.bits);
+		default: return sv::value_of(e.field->type, e.bits);
+	}
+}
+
+bool dict_to_node(const Dictionary &dict, const sv::Message &schema, sv::Node &node, const std::string &path,
+		std::string &error);
+
+bool make_entry(const sv::Field &f, const Variant &v, sv::Entry &e, const std::string &path, std::string &error) {
+	e.number = f.number;
+	e.wire = sv::wire_of(f.type);
+	e.field = &f;
+	Variant::Type t = v.get_type();
+	switch (f.type) {
+		case sv::Type::Message:
+			if (t != Variant::DICTIONARY) break;
+			e.sub = std::make_unique<sv::Node>();
+			return dict_to_node(v, *f.msg, *e.sub, path + ".", error);
+		case sv::Type::String:
+			if (t != Variant::STRING && t != Variant::STRING_NAME) break;
+			{
+				String text = v;
+				CharString u = text.utf8();
+				e.bytes.assign(u.get_data(), size_t(u.length()));
+			}
+			return true;
+		case sv::Type::Bytes:
+			if (t != Variant::PACKED_BYTE_ARRAY) break;
+			e.bytes = string_of(v);
+			return true;
+		case sv::Type::Float:
+		case sv::Type::Double:
+			if (t != Variant::FLOAT && t != Variant::INT) break;
+			e.bits = sv::bits_of_real(f.type, double(v));
+			return true;
+		default:
+			if (t != Variant::INT && t != Variant::BOOL) break;
+			e.bits = sv::bits_of(f.type, t == Variant::BOOL ? (bool(v) ? 1 : 0) : int64_t(v));
+			return true;
+	}
+	error = path + ": wrong value type " + std::string(Variant::get_type_name(t).utf8().get_data());
+	return false;
+}
+
+bool dict_to_node(const Dictionary &dict, const sv::Message &schema, sv::Node &node, const std::string &path,
+		std::string &error) {
+	node.schema = &schema;
+	node.entries.clear();
+	Array keys = dict.keys();
+	for (int64_t k = 0; k < keys.size(); k++) {
+		String key_text = keys[k];
+		std::string key = key_text.utf8().get_data();
+		Variant value = dict[keys[k]];
+		if (key == "_unknown") {
+			if (value.get_type() != Variant::ARRAY) {
+				error = path + "_unknown: not an Array";
+				return false;
+			}
+			Array list = value;
+			for (int64_t i = 0; i < list.size(); i++) {
+				Dictionary u = list[i];
+				sv::Entry e;
+				int64_t number = u.get("field", 0);
+				int64_t wire = u.get("wire", -1);
+				Variant raw = u.get("value", Variant());
+				if (number <= 0 || number > 0x1FFFFFFF || (wire != 0 && wire != 1 && wire != 2 && wire != 5)) {
+					error = path + "_unknown[" + std::to_string(i) + "]: bad field or wire";
+					return false;
+				}
+				e.number = uint32_t(number);
+				e.wire = sv::Wire(wire);
+				if (wire == 2) {
+					if (raw.get_type() != Variant::PACKED_BYTE_ARRAY) {
+						error = path + "_unknown[" + std::to_string(i) + "]: value must be a PackedByteArray";
+						return false;
+					}
+					e.bytes = string_of(raw);
+				} else {
+					if (raw.get_type() != Variant::INT) {
+						error = path + "_unknown[" + std::to_string(i) + "]: value must be an int";
+						return false;
+					}
+					e.bits = uint64_t(int64_t(raw));
+				}
+				node.entries.push_back(std::move(e));
+			}
+			continue;
+		}
+		const sv::Field *f = schema.by_name(key);
+		if (!f) {
+			error = path + key + ": not a field of " + schema.name;
+			return false;
+		}
+		if (f->label == sv::Label::Repeated) {
+			Array list;
+			switch (value.get_type()) {
+				case Variant::ARRAY: list = value; break;
+				case Variant::PACKED_INT32_ARRAY: {
+					PackedInt32Array a = value;
+					for (int64_t i = 0; i < a.size(); i++) list.push_back(a[i]);
+					break;
+				}
+				case Variant::PACKED_INT64_ARRAY: {
+					PackedInt64Array a = value;
+					for (int64_t i = 0; i < a.size(); i++) list.push_back(a[i]);
+					break;
+				}
+				default: error = path + key + ": a repeated field needs an Array"; return false;
+			}
+			for (int64_t i = 0; i < list.size(); i++) {
+				sv::Entry e;
+				if (!make_entry(*f, list[i], e, path + key + "[" + std::to_string(i) + "]", error)) return false;
+				node.entries.push_back(std::move(e));
+			}
+		} else {
+			sv::Entry e;
+			if (!make_entry(*f, value, e, path + key, error)) return false;
+			node.entries.push_back(std::move(e));
+		}
+	}
+	return true;
+}
+
+Dictionary sub(const Dictionary &d, const char *key) {
+	Variant v = d.get(key, Variant());
+	Dictionary out;
+	if (v.get_type() == Variant::DICTIONARY) out = v;
+	return out;
+}
+
+int64_t num(const Dictionary &d, const char *key, int64_t def) {
+	Variant v = d.get(key, Variant());
+	return v.get_type() == Variant::INT || v.get_type() == Variant::BOOL ? int64_t(v) : def;
+}
+
+Dictionary hero_summary(const Dictionary &record) {
+	Dictionary s;
+	Dictionary digest = sub(record, "digest");
+	Dictionary id = sub(digest, "hero_id");
+	int64_t flags = num(digest, "player_flags", 0);
+	s["has_digest"] = record.has("digest");
+	s["version"] = num(record, "version", 0);
+	s["id"] = num(id, "id_low", 0);
+	s["id_high"] = num(id, "id_high", 0);
+	s["name"] = digest.get("hero_name", String());
+	s["class_gbid"] = num(digest, "gbid_class", 0);
+	s["level"] = num(digest, "level", 0);
+	int64_t attribute_level = -1;
+	Array attributes = sub(record, "saved_attributes").get("attributes", Array());
+	for (int64_t i = 0; i < attributes.size(); i++) {
+		Dictionary a = attributes[i];
+		if (num(a, "key", 0) == sv::attribute_key(sv::SAVED_LEVEL)) attribute_level = num(a, "value", -1);
+	}
+	s["attribute_level"] = attribute_level;
+	s["flags"] = flags;
+	s["hardcore"] = (flags & 1) != 0;
+	s["female"] = (flags & 2) != 0;
+	s["deceased"] = (flags & 8) != 0;
+	int64_t season = num(digest, "season_created", 0);
+	s["seasonal"] = season != 0;
+	s["season"] = season;
+	s["last_played_act"] = num(digest, "last_played_act", 0);
+	s["highest_unlocked_act"] = num(digest, "highest_unlocked_act", 0);
+	s["time_played"] = num(digest, "time_played", 0);
+	s["is_new"] = !record.has("saved_data");
+	s["file_name"] = record.has("digest") ? D3Game::hero_save_file_name(num(id, "id_low", 0)) : String();
+	return s;
+}
+
+Dictionary account_summary(const Dictionary &record) {
+	Dictionary s;
+	Dictionary digest = sub(record, "digest");
+	int64_t version = num(record, "version", 0);
+	Dictionary console = sub(record, "console_data");
+	int64_t required = num(console, "version_required", -1);
+	s["version"] = version;
+	s["last_played_hero_id"] = num(sub(digest, "last_played_hero_id"), "id_low", 0);
+	s["flags"] = num(digest, "flags", 0);
+	s["season_id"] = num(digest, "season_id", 0);
+	Array ids;
+	Array partitions = record.get("partitions", Array());
+	for (int64_t i = 0; i < partitions.size(); i++) {
+		Dictionary p = partitions[i];
+		ids.push_back(num(p, "partition_id", 0));
+	}
+	s["partitions"] = ids;
+	s["version_required"] = required;
+	s["needs_upgrade"] = version < 115 || required != 265;
+	return s;
+}
+
+Dictionary profile_summary(const Dictionary &record) {
+	Dictionary s;
+	Dictionary profile = sub(record, "account_profile");
+	s["paragon_level"] = num(profile, "paragon_level", 0);
+	s["paragon_level_hardcore"] = num(profile, "paragon_level_hardcore", 0);
+	Array heroes = profile.get("heroes", Array());
+	Array fallen = record.get("fallen_heroes", Array());
+	s["heroes"] = heroes.size();
+	s["fallen_heroes"] = fallen.size();
+	return s;
+}
+
+}  // namespace
+
+PackedByteArray D3Game::save_decode(const PackedByteArray &stored) {
+	PackedByteArray out = stored;
+	if (!out.is_empty()) sv::xor_decode(out.ptrw(), size_t(out.size()));
+	return out;
+}
+
+PackedByteArray D3Game::save_encode(const PackedByteArray &plain) {
+	PackedByteArray out = plain;
+	if (!out.is_empty()) sv::xor_encode(out.ptrw(), size_t(out.size()));
+	return out;
+}
+
+namespace {
+
+Dictionary save_info(const PackedByteArray &bytes, bool obscured, const sv::Message &schema,
+		Dictionary (*summary)(const Dictionary &), String &error) {
+	error = String();
+	std::string plain = string_of(bytes);
+	if (obscured && !plain.empty()) sv::xor_decode(reinterpret_cast<uint8_t *>(&plain[0]), plain.size());
+	sv::Node node;
+	std::string message;
+	if (!sv::parse(reinterpret_cast<const uint8_t *>(plain.data()), plain.size(), schema, node, &message)) {
+		error = String(schema.name) + ": " + String(message.c_str());
+		return Dictionary();
+	}
+	std::vector<std::string> missing;
+	sv::missing_required(node, missing);
+	sv::fill_required(node);
+	PackedStringArray paths;
+	for (const std::string &p : missing) paths.push_back(String(p.c_str()));
+	Dictionary out;
+	Dictionary record = node_to_dict(node);
+	out["record"] = record;
+	out["summary"] = summary(record);
+	out["missing_required"] = paths;
+	return out;
+}
+
+PackedByteArray save_bytes(const Dictionary &record, bool obscured, const sv::Message &schema, String &error) {
+	error = String();
+	sv::Node node;
+	std::string message;
+	if (!dict_to_node(record, schema, node, "", message)) {
+		error = String(schema.name) + ": " + String::utf8(message.c_str());
+		return PackedByteArray();
+	}
+	sv::fill_required(node);
+	std::string plain = sv::encode(node);
+	if (obscured && !plain.empty()) sv::xor_encode(reinterpret_cast<uint8_t *>(&plain[0]), plain.size());
+	return bytes_of(plain);
+}
+
+}  // namespace
+
+Dictionary D3Game::hero_save_info(const PackedByteArray &bytes, bool obscured) {
+	return save_info(bytes, obscured, sv::HERO, hero_summary, error_);
+}
+
+Dictionary D3Game::account_save_info(const PackedByteArray &bytes, bool obscured) {
+	return save_info(bytes, obscured, sv::ACCOUNT, account_summary, error_);
+}
+
+Dictionary D3Game::profile_save_info(const PackedByteArray &bytes, bool obscured) {
+	return save_info(bytes, obscured, sv::PROFILE, profile_summary, error_);
+}
+
+PackedByteArray D3Game::hero_save_bytes(const Dictionary &record, bool obscured) {
+	return save_bytes(record, obscured, sv::HERO, error_);
+}
+
+PackedByteArray D3Game::account_save_bytes(const Dictionary &record, bool obscured) {
+	return save_bytes(record, obscured, sv::ACCOUNT, error_);
+}
+
+PackedByteArray D3Game::profile_save_bytes(const Dictionary &record, bool obscured) {
+	return save_bytes(record, obscured, sv::PROFILE, error_);
+}
+
+PackedByteArray D3Game::hero_save_new(const Dictionary &hero) {
+	error_ = String();
+	String name = hero.get("name", String());
+	Variant class_gbid = hero.get("class_gbid", Variant());
+	if (name.is_empty() || class_gbid.get_type() != Variant::INT) {
+		error_ = "hero_save_new needs \"name\" (String) and \"class_gbid\" (int)";
+		return PackedByteArray();
+	}
+	int64_t version = num(hero, "version", 905);
+	int64_t id;
+	if (hero.has("hero_id")) {
+		id = num(hero, "hero_id", 0);
+	} else {
+		std::vector<uint64_t> taken;
+		Array existing = hero.get("existing_ids", Array());
+		for (int64_t i = 0; i < existing.size(); i++) taken.push_back(uint64_t(int64_t(existing[i])));
+		CharString u = name.utf8();
+		id = int64_t(sv::hero_id_for_name(std::string(u.get_data(), size_t(u.length())), taken));
+	}
+	Dictionary hero_id;
+	hero_id["id_high"] = 0;
+	hero_id["id_low"] = id;
+	Dictionary digest;
+	digest["version"] = version;
+	digest["hero_id"] = hero_id;
+	digest["hero_name"] = name;
+	digest["gbid_class"] = class_gbid;
+	digest["level"] = 1;
+	digest["player_flags"] = num(hero, "flags", 0);
+	digest["visual_equipment"] = Dictionary();
+	digest["last_played_act"] = 0;
+	digest["highest_unlocked_act"] = 0;
+	digest["last_played_quest"] = -1;
+	digest["last_played_quest_step"] = -1;
+	digest["time_played"] = 0;
+	digest["create_time"] = num(hero, "create_time", int64_t(std::time(nullptr)));
+	if (num(hero, "season_created", 0) != 0) digest["season_created"] = num(hero, "season_created", 0);
+	Dictionary handle;
+	handle["game_balance_type"] = 7;
+	handle["gbid"] = -1;
+	Dictionary level;
+	level["key"] = sv::attribute_key(sv::SAVED_LEVEL);
+	level["value"] = 1;
+	Array attributes;
+	attributes.push_back(level);
+	Dictionary saved_attributes;
+	saved_attributes["gb_handle"] = handle;
+	saved_attributes["attributes"] = attributes;
+	Dictionary record;
+	record["version"] = version;
+	record["digest"] = digest;
+	record["saved_attributes"] = saved_attributes;
+	return hero_save_bytes(record, true);
+}
+
+PackedByteArray D3Game::account_save_new(int64_t last_played_hero_id) {
+	Dictionary hero_id;
+	hero_id["id_high"] = 0;
+	hero_id["id_low"] = last_played_hero_id;
+	Dictionary digest;
+	digest["version"] = 116;
+	digest["last_played_hero_id"] = hero_id;
+	digest["banner_configuration"] = Dictionary();  // every required field 0 / false
+	digest["flags"] = 0;
+	Dictionary partition;
+	partition["partition_id"] = 0;
+	partition["saved_attributes"] = Dictionary();
+	Array partitions;
+	partitions.push_back(partition);
+	Dictionary console;
+	console["version_required"] = 265;
+	Dictionary record;
+	record["version"] = 116;
+	record["digest"] = digest;
+	record["partitions"] = partitions;
+	record["console_data"] = console;
+	return account_save_bytes(record, true);
+}
+
+String D3Game::hero_save_file_name(int64_t hero_id) {
+	char buf[32];
+	snprintf(buf, sizeof(buf), "%016llx.dat", (unsigned long long)uint64_t(hero_id));
+	return String(buf);
+}
+
+int64_t D3Game::save_attribute_key(int64_t saved_id, int64_t parameter) {
+	return sv::attribute_key(int32_t(saved_id), int32_t(parameter));
+}
+
+PackedInt32Array D3Game::save_bits_unpack(const PackedByteArray &bitfield, int64_t leading_null_bytes) {
+	PackedInt32Array out;
+	if (bitfield.is_empty()) return out;
+	for (int32_t i : sv::unpack_bits(bitfield.ptr(), size_t(bitfield.size()), int32_t(leading_null_bytes)))
+		out.push_back(i);
+	return out;
+}
+
+Dictionary D3Game::save_bits_pack(const PackedInt32Array &indices) {
+	std::vector<int32_t> list(indices.ptr(), indices.ptr() + indices.size());
+	std::sort(list.begin(), list.end());
+	list.erase(std::unique(list.begin(), list.end()), list.end());
+	list.erase(std::remove_if(list.begin(), list.end(), [](int32_t i) { return i < 0; }), list.end());
+	std::string bits;
+	int32_t leading = 0;
+	sv::pack_bits(list, bits, leading);
+	Dictionary out;
+	out["bitfield"] = bytes_of(bits);
+	out["bitfield_leading_null_bytes"] = leading;
+	out["use_bitfield"] = !list.empty() && bits.size() < 4 * list.size();
+	return out;
+}
+
 void D3Game::_bind_methods() {
+	ClassDB::bind_static_method("D3Game", D_METHOD("save_decode", "stored"), &D3Game::save_decode);
+	ClassDB::bind_static_method("D3Game", D_METHOD("save_encode", "plain"), &D3Game::save_encode);
+	ClassDB::bind_method(D_METHOD("hero_save_info", "bytes", "obscured"), &D3Game::hero_save_info, DEFVAL(true));
+	ClassDB::bind_method(D_METHOD("account_save_info", "bytes", "obscured"), &D3Game::account_save_info, DEFVAL(true));
+	ClassDB::bind_method(D_METHOD("profile_save_info", "bytes", "obscured"), &D3Game::profile_save_info, DEFVAL(true));
+	ClassDB::bind_method(D_METHOD("hero_save_bytes", "record", "obscured"), &D3Game::hero_save_bytes, DEFVAL(true));
+	ClassDB::bind_method(D_METHOD("account_save_bytes", "record", "obscured"), &D3Game::account_save_bytes, DEFVAL(true));
+	ClassDB::bind_method(D_METHOD("profile_save_bytes", "record", "obscured"), &D3Game::profile_save_bytes, DEFVAL(true));
+	ClassDB::bind_method(D_METHOD("hero_save_new", "hero"), &D3Game::hero_save_new);
+	ClassDB::bind_method(D_METHOD("account_save_new", "last_played_hero_id"), &D3Game::account_save_new, DEFVAL(0));
+	ClassDB::bind_static_method("D3Game", D_METHOD("hero_save_file_name", "hero_id"), &D3Game::hero_save_file_name);
+	ClassDB::bind_static_method("D3Game", D_METHOD("save_attribute_key", "saved_id", "parameter"), &D3Game::save_attribute_key, DEFVAL(-1));
+	ClassDB::bind_static_method("D3Game", D_METHOD("save_bits_unpack", "bitfield", "leading_null_bytes"), &D3Game::save_bits_unpack, DEFVAL(0));
+	ClassDB::bind_static_method("D3Game", D_METHOD("save_bits_pack", "indices"), &D3Game::save_bits_pack);
+
 	ClassDB::bind_method(D_METHOD("open", "dir"), &D3Game::open);
 	ClassDB::bind_method(D_METHOD("is_open"), &D3Game::is_open);
 	ClassDB::bind_method(D_METHOD("get_error"), &D3Game::get_error);

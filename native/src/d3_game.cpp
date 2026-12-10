@@ -436,7 +436,9 @@ Dictionary D3Game::actor_info(const String &name) {
 		d["message"] = e.message;
 		d["trigger"] = e.trigger;
 		d["attach"] = e.attach;
-		d["file"] = from_latin1(e.attach == 1 ? path_of(27, "Particle", "prt", e.handle) : std::string());
+		// the target file by its attach kind: a particle system (1) or a light (2)
+		d["file"] = from_latin1(e.attach == 1 ? path_of(27, "Particle", "prt", e.handle)
+				: e.attach == 2 ? path_of(d3::LIGHT_GROUP, "Light", "lit", e.handle) : std::string());
 		d["group"] = e.group;
 		d["handle"] = e.handle;
 		d["hardpoint"] = int64_t(e.hardpoint);

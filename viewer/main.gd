@@ -824,7 +824,7 @@ func _show_native_world(name: String) -> void:
 					_tagged_animation(info, [TAG_TOWN_WALK, TAG_WALK]) if int(info.get("type", 0)) in
 							[ACTOR_MONSTER, ACTOR_CRITTER] else "",
 					int(info.get("type", 0)) in [ACTOR_MONSTER, ACTOR_CRITTER],
-					int(info.get("type", 0)) == ACTOR_AXE_SYMBOL, _blocking_box(info), _standing_particles(info)]
+					int(info.get("type", 0)) == ACTOR_AXE_SYMBOL, _blocking_box(info), _standing_particles(info), _standing_lights(info)]
 		if actor_apps[actor][5]:
 			symbols += 1  # its mesh (a large clear sphere and the like) would hide the place
 			continue
@@ -842,6 +842,9 @@ func _show_native_world(name: String) -> void:
 		root.add_child(piece)
 		for e: Array in actor_apps[actor][7]:
 			_attach_stand_in(g, piece, app, e)
+		for e: Array in actor_apps[actor][8]:  # lit like a light marker, at the hardpoint's place
+			game_lights.append({"light": e[0], "rotation": m["rotation"],
+					"position": piece.transform * _hardpoint_position(g, app, e[1])})
 		if not actor_apps[actor][6].is_empty():
 			blockers.append({"piece": piece, "box": actor_apps[actor][6], "keys": []})
 		if not ModelLoader.find_all(piece, "Skeleton3D").is_empty():
@@ -934,6 +937,28 @@ static func _standing_particles(info: Dictionary) -> Array:
 	return out
 
 
+## The lights an actor puts on itself from the start (its lanterns, a portal's glow): events
+## on message 1000 that add an object (trigger kind 0) of attach kind 2 (a light), as [light
+## file, hardpoint hash].
+static func _standing_lights(info: Dictionary) -> Array:
+	var out: Array = []
+	for e: Dictionary in info.get("events", []):
+		if int(e["message"]) == MESSAGE_FROM_START and int(e["trigger"]) == 0 and int(e["attach"]) == 2 				and not String(e["file"]).is_empty():
+			out.append([String(e["file"]), int(e["hardpoint"])])
+	return out
+
+
+## Where a hardpoint (by its name hash) sits in the appearance's model space: the origin when the
+## appearance lacks it.
+func _hardpoint_position(g: Object, app: String, hash: int) -> Vector3:
+	if not app_hardpoints.has(app):
+		var by := {}
+		for hp: Dictionary in (g.call("appearance_info", app) as Dictionary).get("hardpoints", []):
+			by[int(hp["hash"])] = hp
+		app_hardpoints[app] = by
+	return app_hardpoints[app].get(hash, {}).get("position", Vector3.ZERO)
+
+
 ## A stand-in for one of those particles, at its hardpoint's place on the actor (upright; at the
 ## actor's own place when the appearance lacks the hardpoint).
 func _attach_stand_in(g: Object, piece: Node3D, app: String, e: Array) -> void:
@@ -941,13 +966,7 @@ func _attach_stand_in(g: Object, piece: Node3D, app: String, e: Array) -> void:
 	var node: Node3D = StandIns.make(StandIns.kind_of(String(e[0]).get_file()), scale)
 	if node == null:
 		return
-	if not app_hardpoints.has(app):
-		var by := {}
-		for hp: Dictionary in (g.call("appearance_info", app) as Dictionary).get("hardpoints", []):
-			by[int(hp["hash"])] = hp
-		app_hardpoints[app] = by
-	var hp: Dictionary = app_hardpoints[app].get(int(e[1]), {})
-	node.position = hp.get("position", Vector3.ZERO)
+	node.position = _hardpoint_position(g, app, int(e[1]))
 	node.name = String(e[0]).get_file().get_basename().validate_node_name()
 	piece.add_child(node)
 	event_stand_ins.append(node)

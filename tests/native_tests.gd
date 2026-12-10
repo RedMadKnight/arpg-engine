@@ -74,6 +74,11 @@ func _check_animation(game: RefCounted) -> void:
 		{"message": 17, "trigger": 0, "attach": 1, "file": "Particle" + char(92) + "x_smoke.prt", "hardpoint": 0, "scale": 1.0}]})
 	check(standing == [["Particle" + char(92) + "x_fire1_flames.prt", 7, 2.0]],
 			"an actor's particles from the start: message 1000, add object, a kind we stand in for: " + str(standing))
+	var lamps: Array = load("res://viewer/main.gd")._standing_lights({"events": [
+		{"message": 1000, "trigger": 0, "attach": 2, "file": "Light" + char(92) + "x_lamp.lit", "hardpoint": 5, "scale": 1.0},
+		{"message": 1000, "trigger": 0, "attach": 1, "file": "Particle" + char(92) + "x_fire.prt", "hardpoint": 5, "scale": 1.0},
+		{"message": 1000, "trigger": 0, "attach": 2, "file": "", "hardpoint": 5, "scale": 1.0}]})
+	check(lamps == [["Light" + char(92) + "x_lamp.lit", 5]], "an actor's lights from the start: " + str(lamps))
 	var viewer_box: Array = load("res://viewer/main.gd")._blocking_box({"type": 2, "gizmo_type": 59,
 			"box_min": Vector3(1, 0, 3), "box_extent": Vector3(8, 0.5, 3)})
 	check(viewer_box == [Vector2(1, 0), Vector2(8, 0.5), 59] and load("res://viewer/main.gd")._blocking_box(

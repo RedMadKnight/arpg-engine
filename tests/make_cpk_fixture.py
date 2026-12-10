@@ -62,7 +62,8 @@ class Bits:
 TOC = {1: [(10, "TA_Box"), (-7, "TA Gate (Prison)"), (50, "TA_Rig")], 3: [(5, "TA_Long")],
        6: [(40, "TA_Rig_Idle")], 8: [(30, "TA_Rig")], 9: [(20, "TA_Rig")], 33: [(60, "TA_Scene")],
        24: [(70, "TA_Set")], 23: [(80, "TA_Light")],
-       61: [(90, "TA_Phys")]}
+       61: [(90, "TA_Phys")], 40: [(100, "TA_Bell")], 41: [(110, "TA_Bank")], 62: [(120, "TA_Tune")],
+       5: [(130, "TA_Air")], 12: [(140, "TA_Chat")]}
 ANIM_TAG = 0x11000  # the anim set's tag for TA_Rig_Idle: Neutral (d3sno cov_tags), what a placed actor plays
 
 
@@ -510,6 +511,104 @@ def switch_mon() -> bytes:
     return bytes(out)
 
 
+BELL_HASH = 0xBE11
+
+
+def switch_snd() -> bytes:
+    """A Switch sound (d3sno sound.py: permutations pair 0x54, count 0x5C, 64-byte records): one
+    permutation of bank 110 (TA_Bank), sample hash BELL_HASH, weight 100. Made up."""
+    import struct
+
+    out = _sno(0, 0x60)
+    rec = bytearray(64)
+    struct.pack_into("<iII", rec, 0, 110, BELL_HASH, 100)
+    struct.pack_into("<2I", out, 0x54, *_put(out, bytes(rec)))
+    struct.pack_into("<i", out, 0x5C, 1)
+    return bytes(out)
+
+
+def switch_sbk() -> bytes:
+    """A Switch sound bank (sample table pair 0x1C, count 0x30, 16-byte rows {hash, word,
+    decompressed size, stored size}): row 0 BELL_HASH (its file SoundBank\\TA_Bank\\0000.fsb), row 1
+    0x0A55 (no file). Made up."""
+    import struct
+
+    out = _sno(0, 0x40)
+    rows = struct.pack("<4I", BELL_HASH, 0, 512, 220) + struct.pack("<4I", 0x0A55, 0, 0, 0)
+    struct.pack_into("<2I", out, 0x1C, *_put(out, rows))
+    struct.pack_into("<i", out, 0x30, 2)
+    return bytes(out)
+
+
+def switch_fsb() -> bytes:
+    """An FSB5 file (d3sno presentation.parse_fsb5) of one mode-16 frame: 256 mono samples at rate index 8
+    (44,100 Hz). Sub-frame 0 has predictor 1 and shift 2, history (100, 0) and a first value of 1; the
+    rest is zero. Decoded (sound.h): 1 << 2 + (60 * 100) >> 6 = 97, then (60 * 97) >> 6 = 90, ...;
+    sub-frames 1 to 7 (predictor 0) give 0. Made up."""
+    import struct
+
+    frame = bytearray(140)
+    struct.pack_into("<IIhh", frame, 0, 0x1, 0x2, 100, 0)
+    frame[12] = 0x01
+    data = bytes(frame) + bytes(20)  # to a multiple of 32
+    word = (8 << 1) | (256 << 34)
+    head = b"FSB5" + struct.pack("<6I", 1, 1, 8, 0, len(data), 16) + bytes(60 - 28)
+    return head + struct.pack("<Q", word) + data
+
+
+def switch_mus() -> bytes:
+    """A Switch music file (MusicDefinition at 0x10: flags +12, volume +16, delay +20/+24, playlist
+    pair +28 and count +36 of 76-byte PlaylistEntry, random sounds +48/+64): loops, -6 dB, delay 120 + 60
+    ticks; one entry of TA_Bank's BELL_HASH at -1.5 dB, start 44,100 + 22,050, end 88,200, fade in 30
+    ticks; random sound 0 TA_Bell every 600 + 60 ticks. Made up."""
+    import struct
+
+    out = _sno(0, 0x10 + 80)
+    struct.pack_into("<If2i", out, 0x10 + 12, 1, -6.0, 120, 60)
+    entry = bytearray(76)
+    struct.pack_into("<iIf4i", entry, 0, 110, BELL_HASH, -1.5, 44100, 22050, 88200, 0)
+    struct.pack_into("<i", entry, 40, 30)
+    struct.pack_into("<2I", out, 0x10 + 28, *_put(out, bytes(entry)))
+    struct.pack_into("<i", out, 0x10 + 36, 1)
+    struct.pack_into("<4i", out, 0x10 + 48, 100, 600, 60, 0)
+    struct.pack_into("<i", out, 0x10 + 64, -1)
+    return bytes(out)
+
+
+def switch_ams() -> bytes:
+    """A Switch ambience (AmbientSoundDefinition at 0x10): background TA_Bell (+16), random sound 0
+    none with periods 180 + 120 ticks, random 1 none, no fixed-interval sound. Made up."""
+    import struct
+
+    out = _sno(0, 0x10 + 96)
+    struct.pack_into("<ii2f2i", out, 0x10 + 16, 100, -1, 0.0, 0.0, 180, 120)
+    struct.pack_into("<i", out, 0x10 + 40, -1)
+    struct.pack_into("<i", out, 0x10 + 60, -1)
+    return bytes(out)
+
+
+def switch_cnv() -> bytes:
+    """A Switch conversation (d3sno layouts nx conversation, 272-byte record at 0x10; 136-byte nodes):
+    kind 2 (ambient float), primary NPC actor 50 (TA_Rig); one root line group (kind 3, uid 7, speaker
+    1) with one line (kind 5, any class and gender) whose English display time is 120 ticks (locale 2,
+    class 7 any, gender 2 any). Made up."""
+    import struct
+
+    out = _sno(0, 0x10 + 272)
+    struct.pack_into("<i", out, 0x10 + 0xC, 2)
+    struct.pack_into("<5i", out, 0x10 + 0xA8, 50, -1, -1, -1, -1)
+    child = bytearray(136)
+    struct.pack_into("<i4x3i", child, 0, 5, 7, 1, 0)
+    struct.pack_into("<2i", child, 0x20, -1, -1)
+    struct.pack_into("<2I", child, 0x30, *_put(out, struct.pack("<I", 2 | 7 << 5 | 2 << 8 | 120 << 10)))
+    child_pair = _put(out, bytes(child))
+    group = bytearray(136)
+    struct.pack_into("<i4x3i", group, 0, 3, 7, 1, 0)
+    struct.pack_into("<2I", group, 0x80, *child_pair)
+    struct.pack_into("<2I", out, 0x10 + 0xC8, *_put(out, bytes(group)))
+    return bytes(out)
+
+
 def content(i: int, size: int) -> bytes:
     text = f"synthetic file {i}: " + "".join(chr(97 + (i * 7 + k) % 26) for k in range(40)) + "\n"
     return (text.encode() * (size // len(text) + 1))[:size]
@@ -542,6 +641,12 @@ def main() -> None:
         ("GameBalance\\TA_MonsterLevels.gam", switch_monster_levels()),
         ("GameBalance\\TA_Handicaps.gam", switch_handicaps()),
         ("Monster\\TA_Foe.mon", switch_mon()),
+        ("Sound\\TA_Bell.snd", switch_snd()),
+        ("SoundBank\\TA_Bank.sbk", switch_sbk()),
+        ("SoundBank\\TA_Bank\\0000.fsb", switch_fsb()),
+        ("Music\\TA_Tune.mus", switch_mus()),
+        ("AmbientSound\\TA_Air.ams", switch_ams()),
+        ("Conversation\\TA_Chat.cnv", switch_cnv()),
     ]
     stream = b""
     locations = []

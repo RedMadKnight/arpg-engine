@@ -92,6 +92,8 @@ struct ActorLinks {
 	float box_extent[3] = { 0, 0, 0 };
 	// arActorLooks: (look hash, weight) in stored order, the all-zero rows after the last used one left out
 	std::vector<std::pair<uint32_t, int32_t>> looks;
+	// the actor tag map's SNO records (type 2): (tag, handle), e.g. its sounds (d3sno cov_tags, group 40)
+	std::vector<std::pair<uint32_t, int32_t>> sno_tags;
 };
 
 // The two handles an actor links (record fields appearance_ref, anim_set_ref), its type and looks.

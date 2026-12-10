@@ -25,6 +25,8 @@ add_library(d3native SHARED
     src/d3/animation.cpp src/d3/animation.h src/d3/view.h src/d3/tags.h
     src/d3/world.cpp src/d3/world.h
     src/d3/balance.cpp src/d3/balance.h
+    src/d3/sound.cpp src/d3/sound.h src/d3/vorbis_headers.h
+    src/d3/conversation.cpp src/d3/conversation.h
     src/d3/light.cpp src/d3/light.h
     src/d3/text.cpp src/d3/text.h
     src/d3/particle.cpp src/d3/particle.h

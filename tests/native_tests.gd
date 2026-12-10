@@ -314,7 +314,7 @@ func _initialize() -> void:
 	check(game.list("Actor\\*").size() == 3, "list Actor\\* gives 3, got " + str(game.list("Actor\\*")))
 	check(game.list("actor/*.ACR").size() == 3, "list folds case and slashes")
 	# the CoreTOC index inside the archive (make_cpk_fixture.TOC)
-	check(game.index_size() == 11, "index has 11 names, got " + str(game.index_size()))
+	check(game.index_size() == 16, "index has 16 names, got " + str(game.index_size()))
 	check(game.index_unread().is_empty(), "index read: " + str(game.index_unread()))
 	check(game.sno_name(1, 10) == "TA_Box", "sno_name(1, 10)")
 	check(game.sno_name(1, -7) == "TA Gate (Prison)", "sno_name of a negative handle")
@@ -328,6 +328,7 @@ func _initialize() -> void:
 	_check_light(game)
 	_check_navigation(game)
 	_check_balance(game)
+	_check_sound(game)
 	check(not game.has("Actor\\Missing.acr"), "has() of a missing file")
 	game.read("Actor\\Missing.acr")
 	check(not game.get_error().is_empty(), "reading a missing file sets an error")
@@ -366,6 +367,52 @@ func _check_balance(game: RefCounted) -> void:
 		check(items.items[0].actor == "Actor\\TA_Box.acr" and items.items[0].type == D3Game.gbid("TA_Sword"), "item actor and type")
 		check(items.items[1].actor == "" and items.items[1].type == -1, "item without an actor")
 	check(game.balance_info("Actor\\TA_Box.acr").is_empty() and not game.get_error().is_empty(), "a non-.gam file is refused")
+
+
+## The sound files of make_cpk_fixture (switch_snd, switch_sbk, switch_fsb, switch_mus, switch_ams,
+## switch_cnv): a sound's permutation, its bank row's decoded frame, the music playlist, the ambience,
+## a conversation and the index of the actors' conversations.
+func _check_sound(game: RefCounted) -> void:
+	var bell: Dictionary = game.sound_info("Sound\\TA_Bell.snd")
+	var perms: Array = bell.get("permutations", [])
+	check(perms.size() == 1 and perms[0].bank == "SoundBank\\TA_Bank.sbk" and perms[0].sample_hash == 0xBE11
+			and perms[0].weight == 100, "a sound's permutation: " + str(bell))
+	var s: Dictionary = game.sound_sample("SoundBank\\TA_Bank.sbk", 0xBE11)
+	var pcm: PackedByteArray = s.get("data", PackedByteArray())
+	check(s.get("format") == "pcm" and s.get("rate") == 44100 and s.get("channels") == 1 and pcm.size() == 512,
+			"a frame-codec sample: " + str(s).left(160))
+	if pcm.size() == 512:
+		check(pcm.decode_s16(0) == 97 and pcm.decode_s16(2) == 90 and pcm.decode_s16(64) == 0,
+				"ADPCM decoding: predictor 1, shift 2: %d %d %d" % [pcm.decode_s16(0), pcm.decode_s16(2), pcm.decode_s16(64)])
+	check(game.sound_sample("SoundBank\\TA_Bank.sbk", 0x0A55).is_empty() and not game.get_error().is_empty(),
+			"a bank row without a file")
+	check(game.sound_sample("SoundBank\\TA_Bank.sbk", 0x1234).is_empty(), "a hash the bank lacks")
+	var tune: Dictionary = game.music_info("Music\\TA_Tune.mus")
+	var entries: Array = tune.get("entries", [])
+	check(tune.get("flags") == 1 and tune.get("volume_db") == -6.0 and is_equal_approx(tune.get("delay_min", 0.0), 2.0)
+			and is_equal_approx(tune.get("delay_delta", 0.0), 1.0) and entries.size() == 1, "music: " + str(tune).left(200))
+	if entries.size() == 1:
+		var e: Dictionary = entries[0]
+		check(e.bank == "SoundBank\\TA_Bank.sbk" and e.sample_hash == 0xBE11 and e.volume_db == -1.5
+				and e.start_min == 44100 and e.start_delta == 22050 and e.end == 88200 and e.fade_in_time == 30,
+				"a playlist entry: " + str(e))
+		check(tune.random[0].sound == "Sound\\TA_Bell.snd" and is_equal_approx(tune.random[0].period_min, 10.0)
+				and tune.random[1].sound == "", "music random sounds")
+	var air: Dictionary = game.ambient_info("AmbientSound\\TA_Air.ams")
+	check(air.get("background") == "Sound\\TA_Bell.snd" and air.get("random", [{}])[0].get("sound") == ""
+			and is_equal_approx(air.random[0].period_min, 3.0) and air.get("fixed") == "", "ambience: " + str(air).left(200))
+	var chat: Dictionary = game.conversation_info("Conversation\\TA_Chat.cnv")
+	var nodes: Array = chat.get("nodes", [])
+	check(chat.get("kind") == 2 and chat.get("npcs", [""])[0] == "Actor\\TA_Rig.acr" and nodes.size() == 1,
+			"a conversation: " + str(chat).left(200))
+	if nodes.size() == 1:
+		var line: Dictionary = nodes[0]
+		check(line.kind == 3 and line.uid == 7 and line.speaker == 1 and line.children.size() == 1
+				and line.children[0].kind == 5 and line.children[0].times[0] >> 10 == 120, "a line group and its line")
+	var with: Array = game.conversations_with("Actor\\TA_Rig.acr")
+	check(with.size() == 1 and with[0].name == "Conversation\\TA_Chat.cnv" and with[0].kind == 2 and with[0].role == 0,
+			"the actor's conversations: " + str(with))
+	check(game.conversations_with("Actor\\TA_Box.acr").is_empty(), "an actor without conversations")
 
 
 ## TA_Scene's navigation and TA_Phys (make_cpk_fixture.switch_scn, switch_phm), and the walk map of

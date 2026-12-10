@@ -8,6 +8,8 @@
 #include "d3/text.h"
 #include "d3/particle.h"
 #include "d3/navigation.h"
+#include "d3/sound.h"
+#include "d3/conversation.h"
 
 #include <algorithm>
 
@@ -412,6 +414,271 @@ Dictionary D3Game::monster_info(const String &name) {
 	return out;
 }
 
+Dictionary D3Game::sound_info(const String &name) {
+	Dictionary out;
+	std::vector<uint8_t> bytes;
+	if (!read_bytes(to_latin1(name), bytes)) {
+		return out;
+	}
+	std::vector<d3::SoundPermutation> perms;
+	std::string message;
+	if (!d3::parse_sound(bytes.data(), bytes.size(), folder_->build(), perms, message)) {
+		error_ = from_latin1(message);
+		return out;
+	}
+	Array list;
+	for (const d3::SoundPermutation &p : perms) {
+		Dictionary d;
+		d["bank"] = from_latin1(path_of(d3::SOUND_BANK_GROUP, "SoundBank", "sbk", p.bank));
+		d["sample_hash"] = int64_t(p.sample_hash);
+		d["weight"] = int64_t(p.weight);
+		list.push_back(d);
+	}
+	out["permutations"] = list;
+	return out;
+}
+
+Dictionary D3Game::sound_sample(const String &bank, int64_t sample_hash) {
+	Dictionary out;
+	std::string path = to_latin1(bank);
+	auto it = banks_.find(path);
+	if (it == banks_.end()) {
+		std::vector<uint8_t> bytes;
+		std::vector<uint32_t> hashes;
+		std::string message;
+		if (!read_bytes(path, bytes)) {
+			return out;
+		}
+		if (!d3::parse_sound_bank(bytes.data(), bytes.size(), folder_->build(), hashes, message)) {
+			error_ = from_latin1(message);
+			return out;
+		}
+		it = banks_.emplace(path, std::move(hashes)).first;
+	}
+	const std::vector<uint32_t> &hashes = it->second;
+	auto row = std::find(hashes.begin(), hashes.end(), uint32_t(sample_hash));
+	if (row == hashes.end()) {
+		error_ = "the bank has no sample of that hash";
+		return out;
+	}
+	char index[8];
+	snprintf(index, sizeof(index), "%04d", int(row - hashes.begin()));
+	std::string base = path.substr(0, path.size() - 4) + "\\" + index;
+	std::vector<uint8_t> bytes;
+	if (read_bytes(base + ".ogg", bytes)) {
+		PackedByteArray data;
+		data.resize(int64_t(bytes.size()));
+		std::copy(bytes.begin(), bytes.end(), data.ptrw());
+		out["format"] = "ogg";
+		out["data"] = data;
+		out["loop_start"] = -1;
+		out["loop_end"] = -1;
+		return out;
+	}
+	if (!read_bytes(base + ".fsb", bytes)) {
+		return out;
+	}
+	d3::DecodedSample sample;
+	std::string message;
+	if (!d3::decode_fsb5(bytes.data(), bytes.size(), sample, message)) {
+		error_ = from_latin1(message);
+		return out;
+	}
+	if (!sample.ogg.empty()) {
+		PackedByteArray data;
+		data.resize(int64_t(sample.ogg.size()));
+		std::copy(sample.ogg.begin(), sample.ogg.end(), data.ptrw());
+		out["format"] = "ogg";
+		out["data"] = data;
+		out["loop_start"] = -1;
+		out["loop_end"] = -1;
+		return out;
+	}
+	PackedByteArray data;
+	data.resize(int64_t(sample.pcm.size() * 2));
+	uint8_t *w = data.ptrw();
+	for (size_t i = 0; i < sample.pcm.size(); i++) {
+		uint16_t v = uint16_t(sample.pcm[i]);
+		w[2 * i] = uint8_t(v & 0xFF);
+		w[2 * i + 1] = uint8_t(v >> 8);
+	}
+	out["format"] = "pcm";
+	out["data"] = data;
+	out["rate"] = sample.rate;
+	out["channels"] = sample.channels;
+	out["loop_start"] = sample.has_loop ? int64_t(sample.loop_start) : int64_t(-1);
+	out["loop_end"] = sample.has_loop ? int64_t(sample.loop_end) : int64_t(-1);
+	return out;
+}
+
+Dictionary D3Game::music_info(const String &name) {
+	Dictionary out;
+	std::vector<uint8_t> bytes;
+	if (!read_bytes(to_latin1(name), bytes)) {
+		return out;
+	}
+	d3::Music m;
+	std::string message;
+	if (!d3::parse_music(bytes.data(), bytes.size(), folder_->build(), m, message)) {
+		error_ = from_latin1(message);
+		return out;
+	}
+	const double tick = 1.0 / 60.0;
+	out["flags"] = int64_t(m.flags);
+	out["volume_db"] = m.volume_db;
+	out["delay_min"] = m.delay_min * tick;
+	out["delay_delta"] = m.delay_delta * tick;
+	Array entries;
+	for (const d3::MusicEntry &e : m.entries) {
+		Dictionary d;
+		d["bank"] = from_latin1(path_of(d3::SOUND_BANK_GROUP, "SoundBank", "sbk", e.bank));
+		d["sample_hash"] = int64_t(e.sample_hash);
+		d["volume_db"] = e.volume_db;
+		d["start_min"] = e.start_min;
+		d["start_delta"] = e.start_delta;
+		d["end"] = e.end;
+		d["loop_count"] = e.loop_count;
+		d["loop_start"] = e.loop_start;
+		d["loop_end"] = e.loop_end;
+		d["fade_in_time"] = e.fade_in_time;
+		d["fade_out_time"] = e.fade_out_time;
+		entries.push_back(d);
+	}
+	out["entries"] = entries;
+	Array random;
+	for (const d3::RandomSound &r : m.random) {
+		Dictionary d;
+		d["sound"] = from_latin1(path_of(d3::SOUND_GROUP, "Sound", "snd", r.sound));
+		d["period_min"] = r.period_min * tick;
+		d["period_delta"] = r.period_delta * tick;
+		random.push_back(d);
+	}
+	out["random"] = random;
+	return out;
+}
+
+Dictionary D3Game::ambient_info(const String &name) {
+	Dictionary out;
+	std::vector<uint8_t> bytes;
+	if (!read_bytes(to_latin1(name), bytes)) {
+		return out;
+	}
+	d3::Ambient a;
+	std::string message;
+	if (!d3::parse_ambient(bytes.data(), bytes.size(), folder_->build(), a, message)) {
+		error_ = from_latin1(message);
+		return out;
+	}
+	const double tick = 1.0 / 60.0;
+	out["background"] = from_latin1(path_of(d3::SOUND_GROUP, "Sound", "snd", a.background));
+	Array random;
+	for (const d3::RandomSound &r : a.random) {
+		Dictionary d;
+		d["sound"] = from_latin1(path_of(d3::SOUND_GROUP, "Sound", "snd", r.sound));
+		d["radius_min"] = r.radius_min;
+		d["radius_delta"] = r.radius_delta;
+		d["period_min"] = r.period_min * tick;
+		d["period_delta"] = r.period_delta * tick;
+		random.push_back(d);
+	}
+	out["random"] = random;
+	out["fixed"] = from_latin1(path_of(d3::SOUND_GROUP, "Sound", "snd", a.fixed));
+	out["interval_offset"] = a.interval_offset * tick;
+	out["interval_length"] = a.interval_length * tick;
+	return out;
+}
+
+namespace {
+
+Array conversation_nodes(const std::vector<d3::ConversationNode> &nodes) {
+	Array out;
+	for (const d3::ConversationNode &n : nodes) {
+		Dictionary d;
+		d["kind"] = n.kind;
+		d["uid"] = n.line_uid;
+		d["speaker"] = n.speaker;
+		d["listener"] = n.listener;
+		d["anim_tag"] = n.anim_tag;
+		d["gender"] = n.gender;
+		d["class"] = n.player_class;
+		PackedInt64Array times;
+		for (uint32_t t : n.display_times) {
+			times.push_back(int64_t(t));
+		}
+		d["times"] = times;
+		d["true"] = conversation_nodes(n.true_nodes);
+		d["false"] = conversation_nodes(n.false_nodes);
+		d["children"] = conversation_nodes(n.children);
+		out.push_back(d);
+	}
+	return out;
+}
+
+}  // namespace
+
+Dictionary D3Game::conversation_info(const String &name) {
+	Dictionary out;
+	std::vector<uint8_t> bytes;
+	if (!read_bytes(to_latin1(name), bytes)) {
+		return out;
+	}
+	d3::Conversation c;
+	std::string message;
+	if (!d3::parse_conversation(bytes.data(), bytes.size(), folder_->build(), c, message)) {
+		error_ = from_latin1(message);
+		return out;
+	}
+	out["kind"] = c.kind;
+	Array npcs;
+	for (int32_t h : c.npcs) {
+		npcs.push_back(from_latin1(path_of(1, "Actor", "acr", h)));
+	}
+	out["npcs"] = npcs;
+	out["nodes"] = conversation_nodes(c.roots);
+	return out;
+}
+
+Array D3Game::conversations_with(const String &actor) {
+	Array out;
+	if (!folder_) {
+		return out;
+	}
+	if (!conversation_index_ready_) {
+		conversation_index_ready_ = true;
+		std::vector<uint8_t> bytes;
+		std::string message;
+		for (const std::string &name : folder_->list("Conversation\\*.cnv")) {
+			d3::Conversation c;
+			if (!folder_->read(name, bytes, &message) ||
+					!d3::parse_conversation_head(bytes.data(), bytes.size(), folder_->build(), c)) {
+				continue;
+			}
+			for (int role = 0; role < 5; role++) {
+				if (c.npcs[role] != -1) {
+					conversations_by_actor_[c.npcs[role]].push_back({ name, { c.kind, role } });
+				}
+			}
+		}
+	}
+	std::string path = to_latin1(actor);
+	size_t slash = path.find_last_of('\\');
+	std::string base = path.substr(slash == std::string::npos ? 0 : slash + 1);
+	base = base.substr(0, base.find_last_of('.'));
+	int64_t handle = folder_ ? sno_handle(1, from_latin1(base)) : -1;
+	auto it = conversations_by_actor_.find(int32_t(handle));
+	if (handle == -1 || it == conversations_by_actor_.end()) {
+		return out;
+	}
+	for (const auto &e : it->second) {
+		Dictionary d;
+		d["name"] = from_latin1(e.first);
+		d["kind"] = e.second.first;
+		d["role"] = e.second.second;
+		out.push_back(d);
+	}
+	return out;
+}
+
 int64_t D3Game::gbid(const String &name) { return d3::gbid(to_latin1(name)); }
 
 String D3Game::sno_name(int group, int handle) const {
@@ -746,6 +1013,11 @@ Dictionary D3Game::actor_info(const String &name) {
 	}
 	out["looks"] = looks;
 	Array animations;
+	Dictionary sno_tags;  // tag -> SNO handle (e.g. sounds, group 40)
+	for (const auto &t : links.sno_tags) {
+		sno_tags[int64_t(t.first)] = t.second;
+	}
+	out["sno_tags"] = sno_tags;
 	std::vector<int32_t> seen_sets, seen_anims;
 	int32_t handle = links.anim_set;
 	while (handle != -1 && std::find(seen_sets.begin(), seen_sets.end(), handle) == seen_sets.end()) {
@@ -997,6 +1269,8 @@ Dictionary D3Game::world_info(const String &name) {
 	out["generators"] = int64_t(world.generator_count);
 	out["scenes"] = scene_list;
 	out["markers"] = markers;
+	out["music"] = from_latin1(path_of(d3::MUSIC_GROUP, "Music", "mus", world.music));
+	out["ambient"] = from_latin1(path_of(d3::AMBIENT_GROUP, "AmbientSound", "ams", world.ambient));
 	out["missing_scenes"] = int64_t(layout.missing_scenes.size());
 	out["missing_sets"] = int64_t(layout.missing_marker_sets.size());
 	out["unread"] = unread;
@@ -1272,6 +1546,12 @@ void D3Game::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("appearance_actors", "name"), &D3Game::appearance_actors);
 	ClassDB::bind_method(D_METHOD("balance_info", "name"), &D3Game::balance_info);
 	ClassDB::bind_method(D_METHOD("monster_info", "name"), &D3Game::monster_info);
+	ClassDB::bind_method(D_METHOD("sound_info", "name"), &D3Game::sound_info);
+	ClassDB::bind_method(D_METHOD("sound_sample", "bank", "sample_hash"), &D3Game::sound_sample);
+	ClassDB::bind_method(D_METHOD("music_info", "name"), &D3Game::music_info);
+	ClassDB::bind_method(D_METHOD("ambient_info", "name"), &D3Game::ambient_info);
+	ClassDB::bind_method(D_METHOD("conversation_info", "name"), &D3Game::conversation_info);
+	ClassDB::bind_method(D_METHOD("conversations_with", "actor"), &D3Game::conversations_with);
 	ClassDB::bind_static_method("D3Game", D_METHOD("gbid", "name"), &D3Game::gbid);
 	ClassDB::bind_method(D_METHOD("world_info", "name"), &D3Game::world_info);
 	ClassDB::bind_method(D_METHOD("string_list", "name"), &D3Game::string_list);

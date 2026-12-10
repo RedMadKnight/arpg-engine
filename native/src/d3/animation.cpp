@@ -490,6 +490,9 @@ bool parse_actor_links(const uint8_t *data, size_t size, const std::string &buil
 			if (t.tag == 0x10301) {  // TAG_ACTOR_GIZMO_TYPE (d3sno cov_tags)
 				links.gizmo_type = t.value;
 			}
+			if (t.type == 2 && t.value != -1) {
+				links.sno_tags.emplace_back(t.tag, t.value);
+			}
 		}
 		struct Row {
 			uint32_t hash, padding;

@@ -415,6 +415,34 @@ foes' life and damage are multiplied by the chosen level's scalars; a change giv
 their full life at the new level. The levels' names are ours, as the game shows them (the table
 has none); gold, magic find and experience are not used yet.
 
+**Sound** (`native/src/d3/sound.*`, `viewer/audio.gd`): a world's music (`.mus`, the world's music
+link) plays its playlist entries in random order, each from a random start position in its range to
+its end, faded in and out; its ambience (`.ams`) loops its background sound and plays its random
+sounds. A sound (`.snd`) picks a permutation by weight; a permutation names a bank (`.sbk`) row by
+its sample hash, and row i's sound is `SoundBank\<bank>\<i:04d>.fsb` or `.ogg` (d3sno sound.py,
+presentation.py). Ogg files play as they are. FSB5 mode 16 (the Switch frame codec: nearly all
+effects and ambience) is decoded as 4-bit ADPCM with the five filters of the public XA ADPCM table,
+matched to the predictor indexes by fitting them to the game's data (each frame decoded from its
+stored history ends on the next frame's history; the description leaves the coefficients open): 0
+(0, 0), 1 (60, 0), 2 (122, -60), 3 (115, -52), 4 (98, -55), in 64ths; a stereo file interleaves one
+frame per channel. FSB5 mode 15 (voices) holds Vorbis packets without their setup header, named by
+its CRC-32; the 44,100 Hz mono one is libvorbis's at quality 7 (BSD; the headers, from encoding a test
+tone, are in `vorbis_headers.h`), and such a sample is rebuilt as an Ogg Vorbis file. The 22,050 Hz
+voices (a few percent) and other CRCs stay silent. M mutes and unmutes.
+
+**Talking** (`native/src/d3/conversation.*`, `viewer/talk.gd`): a left click on a friendly actor
+(townsfolk, vendors) walks the hero to it. If it has talk-menu conversations (`.cnv` kinds 10 and
+11, where it is the primary NPC) a menu opens above it, one entry per conversation (its first line's
+text) and Goodbye; otherwise it says one of its other conversations (kinds 2, 9, 12, 13). Lines
+follow each other over their speakers' heads (the hero, the actor, or a placed alternate NPC) for
+their English display time, with the hero's class and gender variant, the text from
+`StringList\Conv_<name>.stl` in the viewer's locale (labels `Line<uid>` with d3sno's suffix order),
+and the voice from the conversation's bank `D_<name>`: the bank holds one sample per spoken line in
+an order the files do not give, so each line takes the unused sample whose length is nearest its
+display time. Conditions are not evaluated (a conditional node takes its true branch). The index of
+which actors take part in which conversations is built once per session (about 4 s, while the world
+loads).
+
 Building it needs CMake and a C++17 compiler (on Windows, Visual Studio 2022 or later):
 
 ```
@@ -477,7 +505,8 @@ checks that the fixtures are what the generators write, and runs both test scrip
 5. Skills: formulas, Lua, effects and particles. (begun: powers, skill kits and formulas read and
    run, the hero's skills listed with their worked-out descriptions; particle effects play)
 6. Combat, AI and loot. (begun: foes from the monster files, their life from the game balance
-   tables; hits, deaths, the target's life bar)
+   tables; hits, deaths, the target's life bar, foes fighting back, difficulty levels; the world's
+   music and ambience, NPC conversations with voices)
 7. Own content in place of the game's.
 
 ## License

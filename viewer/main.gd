@@ -225,6 +225,11 @@ func _ready() -> void:
 	_build_scene()
 	_build_ui()
 	_load_game_settings()
+	audio = AudioLib.new()
+	add_child(audio)
+	talk = TalkLib.new()
+	talk.audio = audio
+	add_child(talk)
 	name_locale = String(args.get("locale", _setting("locale", NAME_LOCALE)))  # --locale=plPL
 	game_names = bool(_setting("game_names", true)) if not args.has("file-names") else false
 	var dir: String = args.get("export", _setting("export_dir", ""))
@@ -485,6 +490,10 @@ func _show_mesh(handle: int) -> void:
 
 
 func _clear_model() -> void:
+	if audio != null:
+		audio.call("stop")
+	if talk != null:
+		talk.call("stop")
 	if model != null:
 		model.get_parent().queue_free()
 	model = null
@@ -1012,6 +1021,7 @@ func _show_native_world(name: String) -> void:
 	lines.append("Marker sets not found: %d, unreadable files: %d" % [int(w.get("missing_sets", 0)),
 			int(w.get("unread", 0))])
 	lines.append("read straight from the game folder in %d ms" % (Time.get_ticks_msec() - t0))
+	_start_world_sound(g, w)
 	var axes := ModelLoader.up_axis_root("+z")
 	holder.add_child(axes)
 	axes.add_child(root)
@@ -1503,6 +1513,10 @@ func _fill_player_box(g: Object, root: Node3D) -> void:
 
 const SkillsLib := preload("res://viewer/skills.gd")
 const HudScript := preload("res://viewer/hud.gd")
+const AudioLib := preload("res://viewer/audio.gd")
+const TalkLib := preload("res://viewer/talk.gd")
+var audio: Node = null   # music, ambience and voices of the shown world
+var talk: Node = null    # conversations with friendly actors
 var hud: Control
 var hero_info := {}           # the walking hero's actor_info
 var hero_powers: Array = []   # its class's active skills (skills.gd actives)
@@ -1611,6 +1625,9 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 	elif k.keycode == KEY_T:
 		_open_portal()
+		get_viewport().set_input_as_handled()
+	elif k.keycode == KEY_M and audio != null:
+		_status("sound off" if audio.call("toggle_mute") else "sound on")
 		get_viewport().set_input_as_handled()
 
 
@@ -2134,7 +2151,7 @@ func _on_world_click(at: Vector2) -> void:
 				_set_passage(twin, false)  # a gate shut again blocks the way
 			_status("%s: back to its standing animation" % hit.name)
 			return
-		if walker != null and walk_map != null and not _use_item(hit).is_empty():
+		if walker != null and walk_map != null and (_talker(hit) or not _use_item(hit).is_empty()):
 			# an object the hero can use (a chest, a door, a log): the hero walks to it, then uses it
 			use_target = hit
 			walk_path = walk_map.find_path(walker.position, hit.position)
@@ -2604,6 +2621,28 @@ func _use_item(piece: Node3D) -> Dictionary:
 	return {}
 
 
+## Whether a placed actor is a living friendly creature the hero can talk to (townsfolk, vendors).
+func _talker(piece: Node3D) -> bool:
+	return piece.get_meta("creature", false) and not piece.get_meta("dead", false) and not _foe(piece) \
+			and talk != null and talk.get("g") != null
+
+
+## Turns an actor to face a point (its own z turn, as the hero's).
+func _face_actor_to(piece: Node3D, p: Vector3) -> void:
+	var d := p - piece.position
+	if Vector2(d.x, d.y).length() > 0.01:
+		piece.rotation.z = atan2(d.y, d.x)
+
+
+## The world's music and ambience start; the talk module gets the game, the text locale and its
+## conversation index (built once, here, while the world is loading).
+func _start_world_sound(g: Object, w: Dictionary) -> void:
+	audio.call("start_world", g, w)
+	talk.set("g", g)
+	talk.set("locale", name_locale)
+	g.call("conversations_with", "")
+
+
 ## The hero has stopped on the way to `use_target`: near enough, it turns to it and uses it.
 func _arrive_to_use() -> void:
 	var piece := use_target
@@ -2615,6 +2654,12 @@ func _arrive_to_use() -> void:
 		_status("%s: cannot get close enough to use it" % piece.name)
 		return
 	walker.rotation.z = atan2(d.y, d.x)
+	if _talker(piece):
+		_select_actor(piece)
+		_face_actor_to(piece, walker.position)
+		if not talk.call("talk", piece, walker, player_choice, world_actors):
+			_status("%s has nothing to say" % _creature_name(piece))
+		return
 	for twin in _twins(piece):
 		picked = twin
 		_play_on_picked(_use_item(twin))

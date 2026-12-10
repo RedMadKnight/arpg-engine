@@ -122,6 +122,25 @@ public:
 	// A monster (.mon): {flags, actor, type, race, idle_radius, combat_radius, modifiers (attribute
 	// slots)}; {} when unreadable.
 	Dictionary monster_info(const String &name);
+	// A sound (.snd): {"permutations": [{"bank": "SoundBank\<name>.sbk", "sample_hash", "weight"}]}.
+	Dictionary sound_info(const String &name);
+	// One sample of a bank by its hash: {"format": "pcm" (16-bit, interleaved) or "ogg" (the Ogg
+	// file's bytes), "data", "rate", "channels", "loop_start", "loop_end" (-1 without a loop)};
+	// {} with get_error() set when the bank has no such row or its file is not readable.
+	Dictionary sound_sample(const String &bank, int64_t sample_hash);
+	// A .mus: {flags, volume_db, delay_min, delay_delta (seconds), "entries": [{bank, sample_hash,
+	// volume_db, start_min, start_delta, end, loop_count, loop_start, loop_end, fade_in_time,
+	// fade_out_time}], "random": [{sound, period_min, period_delta}]}.
+	Dictionary music_info(const String &name);
+	// An .ams: {background, "random": [{sound, radius_min, radius_delta, period_min, period_delta}],
+	// fixed, interval_offset, interval_length} (sounds as "Sound\<name>.snd", times in seconds).
+	Dictionary ambient_info(const String &name);
+	// A conversation (.cnv): {kind, "npcs": [5 actor paths, primary first], "nodes": [{kind, uid,
+	// speaker, listener, anim_tag, gender, class, "times": [i32 words], "true", "false", "children"}]}.
+	Dictionary conversation_info(const String &name);
+	// The conversations an actor takes part in (an index over every .cnv, built on first use):
+	// [{"name": "Conversation\<name>.cnv", "kind", "role" (0 primary NPC, 1..4 alternate)}].
+	Array conversations_with(const String &actor);
 	// d3sno's gbid: the game balance id of a name (case-insensitive hash, signed; -1 for "").
 	static int64_t gbid(const String &name);
 
@@ -143,6 +162,9 @@ private:
 	const d3::Power *power_by_handle(int32_t handle);  // read once and kept, for class 22 reads
 	const d3::Power *power_named(const String &name);
 
+	std::map<std::string, std::vector<uint32_t>> banks_;
+	bool conversation_index_ready_ = false;
+	std::map<int32_t, std::vector<std::pair<std::string, std::pair<int32_t, int32_t>>>> conversations_by_actor_;  // .sbk path -> sample hashes by row
 	std::map<int32_t, std::unique_ptr<d3::Power>> powers_;  // by handle; null: unreadable
 
 	bool actors_read_ = false;

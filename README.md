@@ -360,7 +360,11 @@ maximum and no attributes (a formula reading one gives 0); the number format is 
 **The hero's bar** (`viewer/hud.gd`), at the bottom of a location as in the game: the life globe,
 five skill slots, the town portal and the class resource's globe. The slots hold the first five
 skills by unlock level: the **right mouse button**, then keys **1** to **4**; a click on a slot picks
-another of the class's skills for it. The icons are the game's: a power's Icon Normal tag
+another of the class's skills for it. The mouse, as in the game: the **left button** on the
+ground walks, on an object uses it (a chest, a door), on a monster or critter walks up to it and
+swings the weapon (Normal Attack 1); the **right button** on a monster or critter walks up to it
+and uses the right button's skill, elsewhere it uses that skill toward the pointer. The hero stops
+at three quarters of the swing's reach (our choice) and follows a creature that wanders off. The icons are the game's: a power's Icon Normal tag
 (0x50700) is the hash of a frame in the skills atlases (`Textures\2DUI_Skills*`, and
 `2DUIBottomBar` for the town portal's). Using a skill: when it is ready and its Resource Cost
 (0x50790) is paid, the hero turns to the pointer and plays the power's Animation Tag (0x40200; the

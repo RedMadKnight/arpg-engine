@@ -1522,9 +1522,77 @@ func _unhandled_key_input(event: InputEvent) -> void:
 func _face_point(at: Vector2) -> void:
 	var p := _ground_under(at)
 	if not is_nan(p.x):
-		var d := p - walker.position
-		if Vector2(d.x, d.y).length() > 0.5:
-			walker.rotation.z = atan2(d.y, d.x)
+		_face_toward(p)
+
+
+func _face_toward(p: Vector3) -> void:
+	var d := p - walker.position
+	if Vector2(d.x, d.y).length() > 0.5:
+		walker.rotation.z = atan2(d.y, d.x)
+
+
+## A click on a creature (left: the swing, right: the right button's skill, `slot` 0; -1 the swing):
+## the hero walks until it is in reach (HIT_REACH, times the creature's scale), then turns to it and
+## attacks. A creature wandering off is followed: its place is looked up again on the way.
+var attack_target: Node3D = null
+var attack_slot := -1
+const ATTACK_NEAR := 0.75  # of the reach: the hero stops this close (our own choice)
+
+
+func _attack_reach(piece: Node3D) -> float:
+	return HIT_REACH * maxf(1.0, piece.basis.x.length())
+
+
+func _go_attack(piece: Node3D, slot: int) -> void:
+	if String(walker_player.current_animation).begins_with("hero/"):
+		return
+	use_target = null
+	attack_target = piece
+	attack_slot = slot
+	if _flat_distance(walker.position, piece.position) <= _attack_reach(piece) * ATTACK_NEAR:
+		_attack_now()
+		return
+	_path_to_attack()
+	_status("walking to %s" % piece.name)
+
+
+func _path_to_attack() -> void:
+	var piece := attack_target
+	walk_path = walk_map.find_path(walker.position, piece.position)
+	if walk_path.size() > 0:
+		walk_path.remove_at(0)
+	if walk_path.is_empty():  # no way there: try from where the hero stands
+		_attack_now()
+
+
+## Each step on the way: in reach, the attack; otherwise the path's end follows the creature.
+func _step_attack() -> void:
+	var piece := attack_target
+	if piece == null:
+		return
+	if not is_instance_valid(piece) or walker == null:
+		attack_target = null
+		return
+	if _flat_distance(walker.position, piece.position) <= _attack_reach(piece) * ATTACK_NEAR:
+		walk_path = PackedVector3Array()
+		_attack_now()
+	elif walk_path.is_empty():
+		attack_target = null
+		_status("%s: cannot get close enough" % piece.name)
+	elif _flat_distance(walk_path[walk_path.size() - 1], piece.position) > _attack_reach(piece) * 0.5:
+		_path_to_attack()  # it has wandered off
+
+
+func _attack_now() -> void:
+	var piece := attack_target
+	attack_target = null
+	if piece == null or not is_instance_valid(piece):
+		return
+	walk_path = PackedVector3Array()
+	if attack_slot >= 0 and not skill_slots[attack_slot].is_empty():
+		_cast(attack_slot, Vector2.ZERO, piece)
+	else:
+		_swing(piece.position)
 
 
 ## The hero's animation for a power (its Animation Tag, else the anim set's Normal Attack 1 when
@@ -1559,7 +1627,7 @@ func _skill_animation(g: Object, power: String, swing := true) -> StringName:
 ## At the contact moment (HIT_AT of the animation, our choice) the creatures in front flinch as under a
 ## swing, and a first hit gains Resource Gained On First Hit. The formulas see skill level 1. What the
 ## skill does besides (its damage, projectiles, effects) comes later in milestones 5 and 6.
-func _cast(i: int, at: Vector2) -> void:
+func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 	var power: String = skill_slots[i]
 	var g := _native_game()
 	if power.is_empty() or g == null or walker == null or walker_player == null or walk_map == null:
@@ -1585,9 +1653,13 @@ func _cast(i: int, at: Vector2) -> void:
 	var cooldown := SkillsLib.value(g, power, SkillsLib.TAG_COOLDOWN, 1, warnings)
 	skill_cooldown[power] = cooldown
 	skill_ready[power] = now + cooldown
-	_face_point(at)
+	if target != null:
+		_face_toward(target.position)
+	else:
+		_face_point(at)
 	walk_path = PackedVector3Array()
 	use_target = null
+	attack_target = null
 	walker_player.stop()
 	walker_player.play(key, 0.1)
 	var contact := walker_player.current_animation_length * HIT_AT
@@ -1937,6 +2009,9 @@ func _on_world_click(at: Vector2) -> void:
 	if model == null:
 		return
 	var hit := _pick_actor(at)
+	if hit != null and hit.get_meta("creature", false) and walker != null and walk_map != null 			and walker_player != null:
+		_go_attack(hit, -1)  # a monster or a critter: the hero walks up to it and swings
+		return
 	if hit != null:
 		var was_acting: bool = hit.get_meta("acting", false)
 		_select_actor(hit)
@@ -1959,6 +2034,7 @@ func _on_world_click(at: Vector2) -> void:
 				_arrive_to_use()
 		return
 	use_target = null
+	attack_target = null
 	_clear_pick()
 	if walker == null or walk_map == null:
 		return
@@ -2022,20 +2098,29 @@ func _set_passage(piece: Node3D, open: bool) -> void:
 ## click during a swing is ignored, so a swing always plays to its end. Only
 ## the animation: nothing is hit yet (combat comes with milestone 6).
 func _on_world_right_click(at: Vector2) -> void:
-	if not skill_slots[0].is_empty():
+	var slot := 0 if not skill_slots[0].is_empty() else -1
+	var hit := _pick_actor(at) if model != null else null
+	if hit != null and hit.get_meta("creature", false) and walker != null and walk_map != null 			and walker_player != null:
+		_go_attack(hit, slot)  # the hero walks up to it and uses the right button's skill
+		return
+	if slot == 0:
 		_cast(0, at)
 		return
+	var p := _ground_under(at)
+	if not is_nan(p.x):
+		_swing(p)
+
+
+## The plain weapon swing (Normal Attack 1), turned toward `toward`.
+func _swing(toward: Vector3) -> void:
 	if walker == null or walk_map == null or walker_player == null or not walker_player.has_animation(&"hero/attack"):
 		return
 	if String(walker_player.current_animation).begins_with("hero/"):
 		return  # a swing is not cut short: a press counts only once the last swing has ended
-	var p := _ground_under(at)
-	if not is_nan(p.x):
-		var d := p - walker.position
-		if Vector2(d.x, d.y).length() > 0.5:
-			walker.rotation.z = atan2(d.y, d.x)
+	_face_toward(toward)
 	walk_path = PackedVector3Array()
 	use_target = null
+	attack_target = null
 	walker_player.stop()
 	walker_player.play(&"hero/attack", 0.1)
 	var contact := walker_player.current_animation_length * HIT_AT
@@ -2162,7 +2247,7 @@ func _ground_under(at: Vector2) -> Vector3:
 ## hero looks where the player points). Not over the side panels, not while it uses something.
 const FACE_RATE := 10.0  # per second, of the remaining turn
 func _face_pointer(delta: float) -> void:
-	if walker == null or walk_map == null or walker_player == null or not walk_path.is_empty() or use_target != null:
+	if walker == null or walk_map == null or walker_player == null or not walk_path.is_empty() or use_target != null 			or attack_target != null:
 		return
 	if String(walker_player.current_animation).begins_with("hero/"):
 		return  # a swing or a cast keeps the direction it started in
@@ -2178,6 +2263,8 @@ func _face_pointer(delta: float) -> void:
 
 func _step_walker(delta: float) -> void:
 	_face_pointer(delta)
+	if attack_target != null:
+		_step_attack()
 	if walker == null or walk_path.is_empty():
 		return
 	if walker_player != null and walker_player.current_animation != &"walk":
@@ -2205,6 +2292,8 @@ func _step_walker(delta: float) -> void:
 		walker_player.play(&"idle", BLEND_TIME)
 	if walk_path.is_empty() and use_target != null:
 		_arrive_to_use()
+	if walk_path.is_empty() and attack_target != null:
+		_step_attack()
 
 
 ## Using an object: the first of these tags its anim set has plays on it, and holds its last pose

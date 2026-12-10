@@ -75,7 +75,8 @@ godot --path . -- --export=<export folder> --actor=<handle> --anim=0
 actor, mesh or export) and with the game folder chosen once (Developer Tools, Browser), the viewer
 is the game: the start screen first, then **Start Game** opens **Select Hero**, the saved heroes
 at the right (name, level, class), the chosen one's name at the left and the hero itself in the
-middle, standing in the items it wears. **Create New Hero** shows the class and gender being chosen
+middle, standing in the items it wears; dragged left or right, or with the arrows under it
+held, it turns as on a pedestal. **Create New Hero** shows the class and gender being chosen
 the same way, of the seven classes the game folder has (their player actors), and takes a name
 (letters, 2 to 12); **Delete Hero** asks first. **Start Game** with a hero shows the game's Act I
 loading screen (its art, the sides for a wide screen, the act's name) while the campaign's first

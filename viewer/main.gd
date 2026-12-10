@@ -364,6 +364,7 @@ func _process(_delta: float) -> void:
 	if player != null and player.current_animation != "":
 		time_label.text = "%.2f / %.2f s" % [player.current_animation_position, player.current_animation_length]
 	_hold_to_walk(_delta)
+	_spin_preview(_delta)
 	if not current_hero.is_empty():  # the hero being played, saved now and then
 		save_clock += _delta
 		if save_clock >= SAVE_EVERY:
@@ -2195,6 +2196,13 @@ static func _hero_animation(info: Dictionary, tag: int, weapon := 0) -> String:
 	var found := _tagged_animation(info, [tag])
 	if not found.is_empty():
 		return found
+	if tag == TAG_NEUTRAL:  # the male Crusader's set files its idles under another tag: by name
+		var want := "weapon%d" % weapon if weapon > 0 else "default"
+		for map: String in [want, "default"]:
+			for a: Dictionary in info.get("animations", []):
+				var n := String(a["name"]).to_lower()
+				if String(a["map"]) == map and n.ends_with("_idle_01.ani") and not "town" in n:
+					return a["name"]
 	var best := 1 << 30
 	for a: Dictionary in info.get("animations", []):
 		var map := String(a["map"])
@@ -3145,10 +3153,31 @@ var preview_view: SubViewport = null
 var preview_stage: Node3D = null
 
 
-func _build_preview() -> SubViewportContainer:
+func _build_preview() -> Control:
+	var holder := Control.new()
+	holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var box := SubViewportContainer.new()
 	box.stretch = true
-	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	box.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	box.mouse_filter = Control.MOUSE_FILTER_STOP
+	box.gui_input.connect(_preview_input)  # dragged left or right, the stage turns
+	holder.add_child(box)
+	var row := HBoxContainer.new()  # or held turning buttons under it
+	row.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
+	row.offset_top = -70
+	row.offset_bottom = -24
+	row.offset_left = -180
+	row.offset_right = 180
+	row.add_theme_constant_override("separation", 268)  # either side of the feet
+	for way: int in [-1, 1]:
+		var b := Button.new()
+		b.text = "<" if way < 0 else ">"
+		b.custom_minimum_size = Vector2(46, 46)
+		b.focus_mode = Control.FOCUS_NONE
+		b.button_down.connect(func() -> void: preview_spin = way)
+		b.button_up.connect(func() -> void: preview_spin = 0)
+		row.add_child(b)
+	holder.add_child(row)
 	preview_view = SubViewport.new()
 	preview_view.own_world_3d = true
 	preview_view.transparent_bg = true
@@ -3179,7 +3208,22 @@ func _build_preview() -> SubViewportContainer:
 	preview_view.add_child(cam)
 	preview_stage = Node3D.new()
 	preview_view.add_child(preview_stage)
-	return box
+	return holder
+
+
+var preview_spin := 0  # -1 or 1 while a turning button is held
+
+
+func _preview_input(e: InputEvent) -> void:
+	var m := e as InputEventMouseMotion
+	if m != null and (m.button_mask & MOUSE_BUTTON_MASK_LEFT) != 0:
+		preview_stage.rotation.z += m.relative.x * 0.01
+
+
+## Turns the stage while a turning button is held (a turn in about three seconds).
+func _spin_preview(delta: float) -> void:
+	if preview_spin != 0 and preview_stage != null:
+		preview_stage.rotation.z += preview_spin * delta * TAU / 3.0
 
 
 ## Shows a hero (or a class to create) on the stage: its model in the items it wears (heroes.gd),
@@ -3190,6 +3234,7 @@ func _preview_hero(actor: String, hero: Dictionary) -> void:
 		return
 	for c in preview_stage.get_children():
 		c.queue_free()
+	preview_stage.rotation = Vector3.ZERO
 	if actor.is_empty() or not bool(g.call("has", actor)):
 		return
 	if loot == null:

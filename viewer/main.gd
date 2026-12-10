@@ -67,7 +67,7 @@ const BODY_RADIUS := 1.1        # game units: two characters keep twice this apa
 const BLEND_TIME := 0.25        # seconds of cross-fade between standing and walking
 var bodies := {}                # Vector2i square -> [Node3D] characters standing or walking there
 var world_actors: Array[Node3D] = []  # the placed actors with a skeleton, which a click can pick
-var get_hit_anims := {}  # actor file -> its Get Hit animation ("" when it has none)
+var get_hit_anims := {}  # "actor|tag" -> its animation for that tag ("" when it has none)
 var blockers: Array[Dictionary] = []  # objects that stand on the walkable ground: {piece, box, keys}
 var picked: Node3D = null       # the actor picked in the location, whose animations the list shows
 const PICK_PIXELS := 24.0       # how near (on screen) to an actor's feet-to-head line a click picks it
@@ -97,6 +97,19 @@ const TAG_TOWN_WALK := 0x11080
 const TAG_RUN := 0x11060
 const TAG_ATTACK := 0x11090  # Normal Attack 1 (TAG_ACTOR_ANIMATION_NORMAL_ATTACK_01)
 const TAG_GET_HIT := 0x11020  # Get Hit (TAG_ACTOR_ANIMATION_GETHIT)
+const TAG_DEATH := 0x11010    # Death 1
+## Combat (milestone 6, begun). A monster's life is the game's: the monster levels table's health
+## minimum at its level (GameBalance\MonsterLevels.gam, d3sno balance) times its GBA_HITPOINTS slot
+## (the .mon's attribute modifier 4). Ours: every monster at MONSTER_LEVEL (the world's own level is
+## not read yet), the hero's damage (WEAPON_DAMAGE a swing, SKILL_SCALE times it for a skill) and
+## that the monster types Ally, Team and Helper (6 to 8: the townsfolk, vendors, followers) are not
+## foes, nor actors without a monster file.
+const MONSTER_LEVEL := 1
+const FRIENDLY_TYPES := [6, 7, 8]
+const WEAPON_DAMAGE := Vector2(2.0, 3.0)
+const SKILL_SCALE := 2.0
+var monster_specs := {}       # actor -> [foe, life maximum]
+var monster_health := PackedFloat32Array()  # per level from 1
 var walker: Node3D              # the stand-in that walks on it (game space, under the world root)
 var walker_player: AnimationPlayer  # its idle and run, when it is a hero class's model
 var walk_path := PackedVector3Array()
@@ -1449,6 +1462,15 @@ func _reset_bar(g: Object) -> void:
 	skill_ready.clear()
 	for i in skill_slots.size():
 		skill_slots[i] = String(hero_powers[i]["power"]) if i < hero_powers.size() else ""
+	var load := func(n: String) -> Texture2D: return _cached_texture(g, n)
+	var life_globe := SkillsLib.globe(g, SkillsLib.LIFE_GLOBE)
+	hud.set_globe(0, load.call(life_globe[0]) if not life_globe.is_empty() else null,
+			life_globe[1] if not life_globe.is_empty() else [])
+	var res_globe := SkillsLib.globe(g, "2DUI_%sResourceGlobe" % resource_spec[4])
+	if res_globe.is_empty():
+		res_globe = SkillsLib.globe(g, SkillsLib.CLASSIC_GLOBE)
+	hud.set_globe(1, load.call(res_globe[0]) if not res_globe.is_empty() else null,
+			res_globe[1] if not res_globe.is_empty() else [])
 	var recall := SkillsLib.power_named(g, SkillsLib.RECALL)
 	hud.set_portal_icon(SkillsLib.icon(g, recall, func(n: String) -> Texture2D: return _cached_texture(g, n))
 			if not recall.is_empty() else null)
@@ -1570,7 +1592,7 @@ func _step_attack() -> void:
 	var piece := attack_target
 	if piece == null:
 		return
-	if not is_instance_valid(piece) or walker == null:
+	if not is_instance_valid(piece) or walker == null or piece.get_meta("dead", false):
 		attack_target = null
 		return
 	if _flat_distance(walker.position, piece.position) <= _attack_reach(piece) * ATTACK_NEAR:
@@ -1668,7 +1690,7 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 
 func _skill_lands(power: String, name: String) -> void:
 	var g := _native_game()
-	var hit := _strike()
+	var hit := _strike(randf_range(WEAPON_DAMAGE.x, WEAPON_DAMAGE.y) * SKILL_SCALE)
 	var gain := SkillsLib.value(g, power, SkillsLib.TAG_GAIN, 1, []) if g != null and hit > 0 else 0.0
 	resource = minf(float(resource_spec[1]), resource + gain)
 	if hit > 0:
@@ -2009,7 +2031,7 @@ func _on_world_click(at: Vector2) -> void:
 	if model == null:
 		return
 	var hit := _pick_actor(at)
-	if hit != null and hit.get_meta("creature", false) and walker != null and walk_map != null 			and walker_player != null:
+	if hit != null and _foe(hit) and walker != null and walk_map != null and walker_player != null:
 		_go_attack(hit, -1)  # a monster or a critter: the hero walks up to it and swings
 		return
 	if hit != null:
@@ -2100,7 +2122,7 @@ func _set_passage(piece: Node3D, open: bool) -> void:
 func _on_world_right_click(at: Vector2) -> void:
 	var slot := 0 if not skill_slots[0].is_empty() else -1
 	var hit := _pick_actor(at) if model != null else null
-	if hit != null and hit.get_meta("creature", false) and walker != null and walk_map != null 			and walker_player != null:
+	if hit != null and _foe(hit) and walker != null and walk_map != null and walker_player != null:
 		_go_attack(hit, slot)  # the hero walks up to it and uses the right button's skill
 		return
 	if slot == 0:
@@ -2136,36 +2158,97 @@ const HIT_REACH := 9.0
 const HIT_ARC := 60.0
 const HIT_AT := 0.45
 func _swing_lands() -> void:
-	var hit := _strike()
+	var hit := _strike(randf_range(WEAPON_DAMAGE.x, WEAPON_DAMAGE.y))
 	if hit > 0:
 		_status("the swing reaches %d %s" % [hit, "creature" if hit == 1 else "creatures"])
 
 
-## The creatures in reach in front of the hero flinch; how many.
-func _strike() -> int:
+## The foes in reach in front of the hero lose `damage` life: they flinch, or die at 0; how many.
+func _strike(damage: float) -> int:
 	if walker == null or not is_instance_valid(walker):
 		return 0
 	var g := _native_game()
 	var facing := walker.rotation.z
 	var hit := 0
 	for piece in world_actors:
-		if not piece.get_meta("creature", false) or not piece.visible:
+		if not _foe(piece) or not piece.visible:
 			continue
 		var d := piece.position - walker.position
 		var reach := HIT_REACH * maxf(1.0, piece.basis.x.length())
 		if Vector2(d.x, d.y).length() > reach or absf(rad_to_deg(angle_difference(facing, atan2(d.y, d.x)))) > HIT_ARC:
 			continue
-		if _flinch(g, piece):
-			hit += 1
+		var top: float = monster_specs[piece.get_meta("actor")][1]
+		var life := float(piece.get_meta("life", top)) - damage
+		piece.set_meta("life", life)
+		hud.set_target(_creature_name(piece), maxf(life, 0.0), top)
+		if life <= 0.0:
+			_die(g, piece)
+		else:
+			_flinch(g, piece)
+		hit += 1
 	return hit
+
+
+func _creature_name(piece: Node3D) -> String:
+	var actor := String(piece.get_meta("actor", ""))
+	var shown := _display_name(actor)
+	return shown if not shown.is_empty() else actor.get_file().get_basename()
+
+
+## Whether a placed actor is a living foe: a monster or critter whose monster file is not of the
+## friendly types (its life maximum looked up once per actor).
+func _foe(piece: Node3D) -> bool:
+	if not piece.get_meta("creature", false) or piece.get_meta("dead", false):
+		return false
+	var actor := String(piece.get_meta("actor", ""))
+	if not monster_specs.has(actor):
+		var g := _native_game()
+		if g == null:
+			return false
+		if monster_health.is_empty():
+			var levels := "GameBalance" + char(92) + "MonsterLevels.gam"
+			var b: Dictionary = g.call("balance_info", levels) if g.call("has", levels) else {}
+			monster_health = b.get("monster_health", PackedFloat32Array())
+			if monster_health.is_empty():
+				monster_health = PackedFloat32Array([1.0])
+		var info: Dictionary = g.call("actor_info", actor)
+		var mon := String(info.get("monster", ""))
+		var m: Dictionary = g.call("monster_info", mon) if not mon.is_empty() and g.call("has", mon) else {}
+		var mods: PackedFloat32Array = m.get("modifiers", PackedFloat32Array())
+		var base := monster_health[mini(MONSTER_LEVEL, monster_health.size()) - 1]
+		monster_specs[actor] = [not m.is_empty() and int(m.get("type", -1)) not in FRIENDLY_TYPES,
+				maxf(1.0, base * (mods[4] if mods.size() > 4 and mods[4] > 0.0 else 1.0))]
+	return monster_specs[actor][0]
+
+
+## A foe at 0 life: it plays Death 1 and holds its last pose (or, with none, is hidden); it no longer
+## wanders, blocks the way or can be attacked.
+func _die(g: Object, piece: Node3D) -> void:
+	piece.set_meta("dead", true)
+	for w: Dictionary in wanderers.duplicate():
+		if w["piece"] == piece:
+			wanderers.erase(w)
+	var sq: Variant = body_square.get(piece)
+	if sq != null:
+		bodies[sq].erase(piece)
+		body_square.erase(piece)
+	if not _act_once(g, piece, TAG_DEATH, true):
+		piece.visible = false
 
 
 ## Plays a creature's Get Hit once (it stops walking and turns to the hero). False when it has none.
 func _flinch(g: Object, piece: Node3D) -> bool:
+	return _act_once(g, piece, TAG_GET_HIT, false)
+
+
+## Plays an anim tag once on a creature, turned to the hero; `hold` keeps its last pose. False when
+## it has no such animation.
+func _act_once(g: Object, piece: Node3D, tag: int, hold: bool) -> bool:
 	var actor := String(piece.get_meta("actor", ""))
-	if not get_hit_anims.has(actor):
-		get_hit_anims[actor] = _tagged_animation(g.call("actor_info", actor), [TAG_GET_HIT])
-	var ani: String = get_hit_anims[actor]
+	var key_of := "%s|%x" % [actor, tag]
+	if not get_hit_anims.has(key_of):
+		get_hit_anims[key_of] = _tagged_animation(g.call("actor_info", actor), [tag])
+	var ani: String = get_hit_anims[key_of]
 	var anim := _bound_animation(g, piece, piece.get_meta("app"), ani) if not ani.is_empty() else null
 	if anim == null or anim.length <= 0.0:
 		return false
@@ -2187,7 +2270,7 @@ func _flinch(g: Object, piece: Node3D) -> bool:
 		once.loop_mode = Animation.LOOP_NONE
 		lib.add_animation(key, once)
 	piece.set_meta("acting", true)
-	piece.set_meta("holds", false)
+	piece.set_meta("holds", hold)
 	player.active = true
 	player.stop()
 	player.play(StringName("act/" + key), 0.05)
@@ -2204,7 +2287,8 @@ var hold_repath := 0.0
 
 
 func _hold_to_walk(delta: float) -> void:
-	if walker == null or walk_map == null or not camera.iso or not camera.following 			or camera._drag != MOUSE_BUTTON_LEFT or get_viewport().gui_get_hovered_control() != null:
+	if walker == null or walk_map == null or not camera.iso or not camera.following \
+			or camera._drag != MOUSE_BUTTON_LEFT or get_viewport().gui_get_hovered_control() != null:
 		hold_time = 0.0
 		return
 	hold_time += delta
@@ -2247,7 +2331,8 @@ func _ground_under(at: Vector2) -> Vector3:
 ## hero looks where the player points). Not over the side panels, not while it uses something.
 const FACE_RATE := 10.0  # per second, of the remaining turn
 func _face_pointer(delta: float) -> void:
-	if walker == null or walk_map == null or walker_player == null or not walk_path.is_empty() or use_target != null 			or attack_target != null:
+	if walker == null or walk_map == null or walker_player == null or not walk_path.is_empty() or use_target != null \
+			or attack_target != null:
 		return
 	if String(walker_player.current_animation).begins_with("hero/"):
 		return  # a swing or a cast keeps the direction it started in
@@ -2352,7 +2437,8 @@ func _arrive_to_use() -> void:
 func _twins(piece: Node3D) -> Array[Node3D]:
 	var out: Array[Node3D] = []
 	for other in world_actors:
-		if other != piece and other.get_meta("actor", "") == piece.get_meta("actor", "") 				and other.position.distance_to(piece.position) < 0.5:
+		if other != piece and other.get_meta("actor", "") == piece.get_meta("actor", "") \
+				and other.position.distance_to(piece.position) < 0.5:
 			out.append(other)
 	return out
 
@@ -2675,7 +2761,8 @@ func _set_name_locale(code: String) -> void:
 ## Lights and names the creature or usable object under the pointer (not over the panels, not while
 ## the view is dragged).
 func _hover() -> void:
-	if world_actors.is_empty() or camera == null or camera._drag != MOUSE_BUTTON_NONE 			or get_viewport().gui_get_hovered_control() != null:
+	if world_actors.is_empty() or camera == null or camera._drag != MOUSE_BUTTON_NONE \
+			or get_viewport().gui_get_hovered_control() != null:
 		_set_hovered(null)
 		return
 	var hit := _pick_actor(get_viewport().get_mouse_position())

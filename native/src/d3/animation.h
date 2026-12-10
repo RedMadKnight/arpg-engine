@@ -83,6 +83,7 @@ struct ActorLinks {
 	int32_t type = 0;  // eType (d3sno cov_enums_records actor_kind: 1 monster, 2 gizmo, 6 critter, ...)
 	int32_t physics_mesh = -1;  // physics_mesh_ref (group 61), -1 none
 	std::vector<ActorEvent> events;
+	int32_t monster = -1;     // monster_ref (group 25), -1 none
 	int32_t gizmo_type = -1;  // the actor tag map's Gizmo Type (tag 0x10301, gActorGizmoNames), -1 none
 	// the actor's bounds in its own space (d3sno layouts: bound_cylinder_*, bound_box_*)
 	float cylinder_base[3] = { 0, 0, 0 };

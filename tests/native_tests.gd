@@ -348,6 +348,13 @@ func _check_balance(game: RefCounted) -> void:
 		check(sword.name == "TA_Sword" and sword.gbid == D3Game.gbid("TA_Sword"), "item type name and gbid")
 		check(sword.parent == types.item_types[0].gbid and types.item_types[0].parent == -1, "item type parent")
 		check(sword.flags == 0x101 and sword.body_slots == [4, 5, 0, 0], "item type flags and body slots")
+	var levels: Dictionary = game.balance_info("GameBalance\\TA_MonsterLevels.gam")
+	check(levels.get("type") == 5 and levels.get("monster_health", PackedFloat32Array()) == PackedFloat32Array([3.5, 8.0]),
+			"monster levels: the health minimum per level: " + str(levels))
+	var foe: Dictionary = game.monster_info("Monster\\TA_Foe.mon")
+	var mods: PackedFloat32Array = foe.get("modifiers", PackedFloat32Array())
+	check(foe.get("flags") == 0x10 and foe.get("actor") == "Actor\\TA_Box.acr" and foe.get("type") == 1
+			and foe.get("race") == 4 and mods.size() == 146 and mods[4] == 1.25, "a monster: " + str(foe).left(200))
 	var items: Dictionary = game.balance_info("GameBalance\\TA_Items.gam")
 	check(items.get("type") == 2 and items.get("items", []).size() == 2, "items: " + str(items))
 	if items.get("items", []).size() == 2:

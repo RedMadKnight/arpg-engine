@@ -153,17 +153,28 @@ const TAG_COST := 0x50790           # Resource Cost
 const TAG_GAIN := 0x5079B           # Resource Gained On First Hit
 const RECALL := "UseStoneOfRecall"  # the town portal's power (its icon and animation)
 ## Each class's resource: name, maximum, colour, whether it fills by use (Fury, Wrath: from 0, they
-## ebb when unused) or by itself (the others: full at first, refilling). Not read from the game data
-## (its hero tables are not read yet): the values as the game shows them, our own colours and rates.
+## ebb when unused) or by itself (the others: full at first, refilling), and its globe's frames
+## (Textures\2DUI_<name>ResourceGlobe.tex). Not read from the game data (its hero tables are not
+## read yet): the values as the game shows them, our own colours (when the globe is missing) and rates.
 const RESOURCES := {
-	"barbarian": ["Fury", 100.0, Color(0.85, 0.3, 0.05), true],
-	"crusader": ["Wrath", 100.0, Color(0.95, 0.8, 0.4), true],
-	"demonhunter": ["Hatred", 125.0, Color(0.8, 0.1, 0.15), false],
-	"monk": ["Spirit", 150.0, Color(0.95, 0.9, 0.5), true],
-	"necromancer": ["Essence", 200.0, Color(0.3, 0.75, 0.7), false],
-	"witchdoctor": ["Mana", 750.0, Color(0.2, 0.35, 0.9), false],
-	"wizard": ["Arcane Power", 100.0, Color(0.6, 0.3, 0.9), false],
+	"barbarian": ["Fury", 100.0, Color(0.85, 0.3, 0.05), true, "Barbarian"],
+	"crusader": ["Wrath", 100.0, Color(0.95, 0.8, 0.4), true, "Crusader"],
+	"demonhunter": ["Hatred", 125.0, Color(0.8, 0.1, 0.15), false, "DemonHunter"],
+	"monk": ["Spirit", 150.0, Color(0.95, 0.9, 0.5), true, "Monk"],
+	"necromancer": ["Essence", 200.0, Color(0.3, 0.75, 0.7), false, "Necromancer"],
+	"witchdoctor": ["Mana", 750.0, Color(0.2, 0.35, 0.9), false, "WitchDoctor"],
+	"wizard": ["Arcane Power", 100.0, Color(0.6, 0.3, 0.9), false, "Wizard"],
 }
+const LIFE_GLOBE := "2DUI_HealthGlobe_Classic"
+const CLASSIC_GLOBE := "2DUI_ResourceGlobe_Classic"  # for a class without its own globe
+
+
+## A globe texture's name (Textures\<base>.tex) and its frames, or [] when absent.
+static func globe(g: Object, base: String) -> Array:
+	var name := "Textures" + char(92) + base + ".tex"
+	if not g.call("has", name):
+		return []
+	return [name, g.call("texture_info", name).get("frames", [])]
 
 static var infos := {}        # power path -> power_info, read once
 static var icon_frames := {}  # frame hash -> [texture name, Rect2 in 0..1], from the skills atlases
@@ -171,7 +182,7 @@ static var icon_frames := {}  # frame hash -> [texture name, Rect2 in 0..1], fro
 
 static func resource_of(hero: String) -> Array:
 	return RESOURCES.get(hero.get_file().get_basename().get_slice("_", 0).to_lower(),
-			["Resource", 100.0, Color(0.5, 0.5, 0.5), false])
+			["Resource", 100.0, Color(0.5, 0.5, 0.5), false, ""])
 
 
 static func info_of(g: Object, power: String) -> Dictionary:

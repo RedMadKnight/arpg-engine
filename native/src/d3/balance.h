@@ -19,7 +19,8 @@
 namespace d3 {
 
 const int BALANCE_GROUP = 20;
-const int32_t BALANCE_ITEM_TYPES = 1, BALANCE_ITEMS = 2;
+const int32_t BALANCE_ITEM_TYPES = 1, BALANCE_ITEMS = 2, BALANCE_MONSTER_LEVELS = 5;
+const int MONSTER_GROUP = 25;
 
 struct ItemType {
 	std::string name;
@@ -40,7 +41,24 @@ struct BalanceFile {
 	int32_t type = -1;  // the table type word
 	std::vector<ItemType> item_types;  // type 1 only
 	std::vector<Item> items;           // type 2 only
+	// type 5 (monster levels, slot 0x78, 240-byte rows, one per level from 1): each row's health
+	// minimum, the f32 at +0x14 (d3sno balance _MONSTER_HEALTH_AT, what formula class 101 reads)
+	std::vector<float> monster_health;
 };
+
+// A monster (.mon, d3sno records "monster"; record at 0x10): its flags (+0xC: bit 0 unique, 1 large,
+// 2 elite, 3 hireling or pet, 4 female, 5 boss), actor (+0x10), monster type (+0x18), race (+0x1C)
+// and its attribute modifier slots (+0x44 on Switch and x360, 146 floats; +0x54 on ps3, 142),
+// indexed as d3sno's monster_attribute_indices.tsv (4 GBA_HITPOINTS, 5 GBA_HITPOINTS_FACTOR_LEVEL).
+struct Monster {
+	uint32_t flags = 0;
+	int32_t actor = -1;
+	int32_t type = -1;
+	int32_t race = -1;
+	std::vector<float> modifiers;
+};
+
+bool parse_monster(const uint8_t *data, size_t size, const std::string &build, Monster &out, std::string &error);
 
 // d3sno's gbid: the case-insensitive hash33 of the name (cut to 255 bytes) as signed 32-bit; -1 for "".
 int32_t gbid(const std::string &name);

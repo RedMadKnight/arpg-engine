@@ -477,6 +477,27 @@ def switch_items() -> bytes:
     ])
 
 
+def switch_monster_levels() -> bytes:
+    """Monster levels (type 5, slot 0x78, 240-byte rows): health minimum 3.5 at level 1, 8 at 2
+    (the f32 at +0x14). Made up."""
+    return _gam(5, 0x78, 240, [
+        ("TA_Level1", {0x14: ("f", 3.5)}),
+        ("TA_Level2", {0x14: ("f", 8.0)}),
+    ])
+
+
+def switch_mon() -> bytes:
+    """A Switch monster (d3sno records "monster", record at 0x10, 1368 bytes): flags 0x10 (female),
+    actor handle 10, look 0, monster type 1 (Demon), race 4, attribute modifier slot 4 (GBA_HITPOINTS) 1.25.
+    Made up."""
+    import struct
+
+    out = _sno(0, 0x10 + 1368)
+    struct.pack_into("<I4i", out, 0x10 + 0xC, 0x10, 10, 0, 1, 4)  # look index 0 at +0x14
+    struct.pack_into("<f", out, 0x10 + 0x44 + 4 * 4, 1.25)
+    return bytes(out)
+
+
 def content(i: int, size: int) -> bytes:
     text = f"synthetic file {i}: " + "".join(chr(97 + (i * 7 + k) % 26) for k in range(40)) + "\n"
     return (text.encode() * (size // len(text) + 1))[:size]
@@ -506,6 +527,8 @@ def main() -> None:
         ("PhysMesh\\TA_Phys.phm", switch_phm()),
         ("GameBalance\\TA_ItemTypes.gam", switch_item_types()),
         ("GameBalance\\TA_Items.gam", switch_items()),
+        ("GameBalance\\TA_MonsterLevels.gam", switch_monster_levels()),
+        ("Monster\\TA_Foe.mon", switch_mon()),
     ]
     stream = b""
     locations = []

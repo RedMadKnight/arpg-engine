@@ -36,6 +36,15 @@ var life_globe: ColorRect
 var resource_globe: ColorRect
 var life_label: Label
 var resource_label: Label
+# the game's globes (Textures\2DUI_HealthGlobe_Classic, 2DUI_<Class>ResourceGlobe): 60 frames each,
+# played at GLOBE_FPS (our rate) and cut from the top by the fill; [clip, picture, frames, atlas size]
+var globes: Array = [[], []]
+const GLOBE_FPS := 20.0
+var target_box: VBoxContainer  # the attacked creature: its name and life, at the top
+var target_name: Label
+var target_bar: ProgressBar
+var target_until := 0.0
+const TARGET_SHOWN := 5.0      # seconds after the last update
 
 
 func _ready() -> void:
@@ -64,6 +73,30 @@ func _ready() -> void:
 	resource_globe = res[0]
 	resource_label = res[1]
 	row.add_child(res[2])
+	target_box = VBoxContainer.new()
+	target_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	target_box.visible = false
+	target_name = Label.new()
+	target_name.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	target_name.add_theme_color_override("font_outline_color", Color.BLACK)
+	target_name.add_theme_constant_override("outline_size", 4)
+	target_box.add_child(target_name)
+	target_bar = ProgressBar.new()
+	target_bar.custom_minimum_size = Vector2(320, 14)
+	target_bar.show_percentage = false
+	var fill := StyleBoxFlat.new()
+	fill.bg_color = Color(0.7, 0.06, 0.05)
+	target_bar.add_theme_stylebox_override("fill", fill)
+	var back := StyleBoxFlat.new()
+	back.bg_color = Color(0.05, 0.03, 0.03, 0.85)
+	target_bar.add_theme_stylebox_override("background", back)
+	target_box.add_child(target_bar)
+	add_child(target_box)
+	var place_target := func() -> void:
+		target_box.position = Vector2((size.x - target_box.size.x) / 2.0, 8.0)
+	target_box.resized.connect(place_target)
+	resized.connect(place_target)
+	place_target.call_deferred()
 	var place := func() -> void:  # centred at the bottom of the window, over the status line
 		row.position = Vector2((size.x - row.size.x) / 2.0, size.y - row.size.y - BOTTOM)
 	row.resized.connect(place)
@@ -84,6 +117,18 @@ func _globe(colour: Color) -> Array:
 	rect.material = m
 	rect.mouse_filter = Control.MOUSE_FILTER_PASS
 	box.add_child(rect)
+	var clip := Control.new()  # the game's globe, shown up to the fill
+	clip.clip_contents = true
+	clip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	clip.size = Vector2(GLOBE_SIZE, GLOBE_SIZE)
+	var picture := TextureRect.new()
+	picture.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	picture.stretch_mode = TextureRect.STRETCH_SCALE
+	picture.size = Vector2(GLOBE_SIZE, GLOBE_SIZE)
+	picture.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	clip.add_child(picture)
+	box.add_child(clip)
+	rect.set_meta("globe", [clip, picture])
 	var label := Label.new()
 	label.size = Vector2(GLOBE_SIZE, GLOBE_SIZE)
 	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -153,17 +198,66 @@ func set_cooldown(i: int, left: float, total: float) -> void:
 	slots[i]["time"].text = ("%.1f" % left if left < 10.0 else "%d" % int(left)) if left > 0.0 else ""
 
 
+## A globe's frames from the game (0 life, 1 resource): an atlas and its frames' rects (0..1); a null
+## atlas leaves the drawn globe.
+func set_globe(which: int, atlas: Texture2D, frames: Array) -> void:
+	var rect: ColorRect = life_globe if which == 0 else resource_globe
+	var parts: Array = rect.get_meta("globe")
+	parts[1].texture = null
+	globes[which] = []
+	if atlas == null or frames.is_empty():
+		return
+	var cut: Array = []
+	var s := Vector2(atlas.get_width(), atlas.get_height())
+	for f: Rect2 in frames:
+		var t := AtlasTexture.new()
+		t.atlas = atlas
+		t.region = Rect2(f.position * s, f.size * s)
+		cut.append(t)
+	globes[which] = [parts[0], parts[1], cut]
+	parts[1].texture = cut[0]
+
+
+func _fill_globe(rect: ColorRect, f: float) -> void:
+	var parts: Array = rect.get_meta("globe")
+	var shown: bool = parts[1].texture != null
+	rect.material.set_shader_parameter("fill", 0.0 if shown else f)
+	var clip: Control = parts[0]
+	var cut := GLOBE_SIZE * (1.0 - clampf(f, 0.0, 1.0))
+	clip.position.y = cut
+	clip.size.y = GLOBE_SIZE - cut
+	parts[1].position.y = -cut
+
+
 func set_life(value: float, maximum: float) -> void:
-	life_globe.material.set_shader_parameter("fill", value / maximum if maximum > 0.0 else 0.0)
+	_fill_globe(life_globe, value / maximum if maximum > 0.0 else 0.0)
 	life_label.text = "%d" % int(roundf(value))
 	life_globe.tooltip_text = "Life %d / %d" % [int(value), int(maximum)]
 
 
 func set_resource(name: String, value: float, maximum: float, colour: Color) -> void:
-	resource_globe.material.set_shader_parameter("fill", value / maximum if maximum > 0.0 else 0.0)
+	_fill_globe(resource_globe, value / maximum if maximum > 0.0 else 0.0)
 	resource_globe.material.set_shader_parameter("colour", colour)
 	resource_label.text = "%d" % int(roundf(value))
 	resource_globe.tooltip_text = "%s %d / %d" % [name, int(value), int(maximum)]
+
+
+## The attacked creature's name and life (shown for TARGET_SHOWN seconds; dead at 0).
+func set_target(name: String, value: float, maximum: float) -> void:
+	target_name.text = name if value > 0.0 else name + " (dead)"
+	target_bar.max_value = maximum
+	target_bar.value = value
+	target_box.visible = true
+	target_until = Time.get_ticks_msec() / 1000.0 + TARGET_SHOWN
+
+
+func _process(_delta: float) -> void:
+	var frame := int(Time.get_ticks_msec() / 1000.0 * GLOBE_FPS)
+	for g: Array in globes:
+		if not g.is_empty():
+			g[1].texture = g[2][frame % g[2].size()]
+	if target_box.visible and Time.get_ticks_msec() / 1000.0 > target_until:
+		target_box.visible = false
 
 
 func set_portal_icon(icon: Texture2D) -> void:

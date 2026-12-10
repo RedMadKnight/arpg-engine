@@ -364,7 +364,37 @@ Dictionary D3Game::balance_info(const String &name) {
 			items.push_back(d);
 		}
 		out["items"] = items;
+	} else if (file.type == d3::BALANCE_MONSTER_LEVELS) {
+		PackedFloat32Array health;
+		for (float h : file.monster_health) {
+			health.push_back(h);
+		}
+		out["monster_health"] = health;
 	}
+	return out;
+}
+
+Dictionary D3Game::monster_info(const String &name) {
+	Dictionary out;
+	std::vector<uint8_t> bytes;
+	if (!read_bytes(to_latin1(name), bytes)) {
+		return out;
+	}
+	d3::Monster m;
+	std::string message;
+	if (!d3::parse_monster(bytes.data(), bytes.size(), folder_->build(), m, message)) {
+		error_ = from_latin1(message);
+		return out;
+	}
+	out["flags"] = int64_t(m.flags);
+	out["actor"] = from_latin1(path_of(1, "Actor", "acr", m.actor));
+	out["type"] = m.type;
+	out["race"] = m.race;
+	PackedFloat32Array mods;
+	for (float f : m.modifiers) {
+		mods.push_back(f);
+	}
+	out["modifiers"] = mods;
 	return out;
 }
 
@@ -671,6 +701,7 @@ Dictionary D3Game::actor_info(const String &name) {
 	out["type"] = links.type;
 	out["collision"] = from_latin1(path_of(d3::COLLISION_GROUP, "PhysMesh", "phm", links.physics_mesh));
 	out["gizmo_type"] = links.gizmo_type;
+	out["monster"] = from_latin1(path_of(d3::MONSTER_GROUP, "Monster", "mon", links.monster));
 	Array events;
 	for (const d3::ActorEvent &e : links.events) {
 		Dictionary d;
@@ -1226,6 +1257,7 @@ void D3Game::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("actor_info", "name"), &D3Game::actor_info);
 	ClassDB::bind_method(D_METHOD("appearance_actors", "name"), &D3Game::appearance_actors);
 	ClassDB::bind_method(D_METHOD("balance_info", "name"), &D3Game::balance_info);
+	ClassDB::bind_method(D_METHOD("monster_info", "name"), &D3Game::monster_info);
 	ClassDB::bind_static_method("D3Game", D_METHOD("gbid", "name"), &D3Game::gbid);
 	ClassDB::bind_method(D_METHOD("world_info", "name"), &D3Game::world_info);
 	ClassDB::bind_method(D_METHOD("string_list", "name"), &D3Game::string_list);

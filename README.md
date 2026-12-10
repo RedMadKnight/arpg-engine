@@ -361,23 +361,37 @@ maximum and no attributes (a formula reading one gives 0); the number format is 
 five skill slots, the town portal and the class resource's globe. The slots hold the first five
 skills by unlock level: the **right mouse button**, then keys **1** to **4**; a click on a slot picks
 another of the class's skills for it. The mouse, as in the game: the **left button** on the
-ground walks, on an object uses it (a chest, a door), on a monster or critter walks up to it and
-swings the weapon (Normal Attack 1); the **right button** on a monster or critter walks up to it
-and uses the right button's skill, elsewhere it uses that skill toward the pointer. The hero stops
-at three quarters of the swing's reach (our choice) and follows a creature that wanders off. The icons are the game's: a power's Icon Normal tag
+ground walks, on an object uses it (a chest, a door), on a foe walks up to it and swings the
+weapon (Normal Attack 1); the **right button** on a foe walks up to it and uses the right button's
+skill, elsewhere it uses that skill toward the pointer. The hero stops at three quarters of the
+swing's reach (our choice) and follows a foe that wanders off. The townsfolk are not foes: a click
+on one works as on any actor. The icons are the game's: a power's Icon Normal tag
 (0x50700) is the hash of a frame in the skills atlases (`Textures\2DUI_Skills*`, and
 `2DUIBottomBar` for the town portal's). Using a skill: when it is ready and its Resource Cost
 (0x50790) is paid, the hero turns to the pointer and plays the power's Animation Tag (0x40200; the
 anim set's Normal Attack 1 when the power has none or the hero lacks it); its Cooldown Time
-(0x50058) darkens the slot with the seconds left. At the contact moment the creatures in front
-flinch as under a swing, and a first hit gains Resource Gained On First Hit (0x5079B). With no skill
+(0x50058) darkens the slot with the seconds left. At the contact moment the foes in front are hit
+as under a swing, and a first hit gains Resource Gained On First Hit (0x5079B). With no skill
 in the right button's slot it swings the weapon as before. **T** (or the portal button) plays the
 recall power's animation (`UseStoneOfRecall`) and opens a town portal (`g_Portal_TownPortal`, with
-its particles) a few steps before the hero; it leads nowhere yet. Our own, not the game data's: the
-classes' resources (Fury, Arcane Power...: names and maxima as the game shows them; Fury and
-Wrath start empty and ebb after 4 s without a skill, the others refill by 6% a second), life
-(always full: no combat yet), the contact moment and reach, and what a skill does besides its
-animation (its damage, projectiles and effects come later).
+its particles) a few steps before the hero; it leads nowhere yet. The globes are the game's too:
+`2DUI_HealthGlobe_Classic` for life and each class's `2DUI_<Class>ResourceGlobe` (orange Fury,
+blue Mana...), 60 frames each played at 20 a second (our rate) and cut from the top to the
+amount left. Our own, not the game data's: the classes' resources (Fury, Arcane Power...: names
+and maxima as the game shows them; Fury and Wrath start empty and ebb after 4 s without a skill,
+the others refill by 6% a second), the hero's life (always full: monsters do not fight back
+yet), the contact moment and reach, and what a skill does besides its animation and a hit (its
+projectiles and effects come later).
+
+**Combat** (begun). A foe is a monster or critter whose monster file (`.mon`, linked by the
+actor's monster_ref) is not of the types Ally, Team or Helper (the townsfolk, vendors and
+followers). Its life is the game's: the health minimum of the monster levels table
+(`GameBalance\MonsterLevels.gam`, type 5, the f32 at +0x14 of each level's row) times the
+monster's GBA_HITPOINTS slot (attribute modifier 4); a hit takes the hero's damage off it, it
+flinches (Get Hit), and at 0 it plays Death 1, keeps its last pose and stops wandering and blocking
+the way. The attacked foe's name and life show at the top. Our own: every monster at level 1 (the
+world's level is not read yet) and the hero's damage, 2 to 3 a swing and twice that for a skill
+(the skills' damage formulas are not matched to their effects yet).
 
 Building it needs CMake and a C++17 compiler (on Windows, Visual Studio 2022 or later):
 
@@ -440,7 +454,8 @@ checks that the fixtures are what the generators write, and runs both test scrip
    armour, attacks, and opens doors and chests; monsters react to a hit)
 5. Skills: formulas, Lua, effects and particles. (begun: powers, skill kits and formulas read and
    run, the hero's skills listed with their worked-out descriptions; particle effects play)
-6. Combat, AI and loot.
+6. Combat, AI and loot. (begun: foes from the monster files, their life from the game balance
+   tables; hits, deaths, the target's life bar)
 7. Own content in place of the game's.
 
 ## License

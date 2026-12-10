@@ -460,6 +460,7 @@ bool parse_actor_links(const uint8_t *data, size_t size, const std::string &buil
 		links.anim_set = view.i32(0x10 + 0x68, "anim_set_ref");
 		links.type = view.i32(0x10 + 16, "eType");
 		links.physics_mesh = view.i32(0x10 + 0x18, "physics_mesh_ref");
+		links.monster = view.i32(0x10 + 0x74, "monster_ref");
 		for (uint64_t k = 0; k < 3; k++) {
 			links.cylinder_base[k] = view.f32(0x10 + 0x1C + 4 * k, "bound_cylinder_base");
 			links.box_min[k] = view.f32(0x10 + 0x40 + 4 * k, "bound_box_min");

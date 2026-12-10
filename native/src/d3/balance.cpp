@@ -11,6 +11,7 @@ const size_t TYPE_AT = 0x1C;
 const size_t FIXED_END = 0x248;  // switch (d3sno balance.FIXED_END)
 const size_t ITEM_TYPES_SLOT = 0x28, ITEM_TYPE_ROW = 96;
 const size_t ITEMS_SLOT = 0x38, ITEM_ROW = 696;
+const size_t MONSTER_LEVELS_SLOT = 0x78, MONSTER_LEVEL_ROW = 240, MONSTER_HEALTH_AT = 0x14;
 
 // The row's name: the text its first pair addresses, up to the first zero (d3sno _name_text:
 // printable ASCII only, else no name).
@@ -97,6 +98,36 @@ bool parse_balance(const uint8_t *data, size_t size, const std::string &build, B
 				it.type = v.i32(row + 0x1C);
 				out.items.push_back(it);
 			}
+		} else if (out.type == BALANCE_MONSTER_LEVELS) {
+			for (uint64_t row : rows_of(v, MONSTER_LEVELS_SLOT, MONSTER_LEVEL_ROW, "monster levels")) {
+				v.need(row, MONSTER_LEVEL_ROW, "monster level row");
+				out.monster_health.push_back(v.f32(row + MONSTER_HEALTH_AT));
+			}
+		}
+	} catch (const bin::FormatError &e) {
+		error = e.what();
+		return false;
+	}
+	return true;
+}
+
+bool parse_monster(const uint8_t *data, size_t size, const std::string &build, Monster &out, std::string &error) {
+	out = Monster();
+	try {
+		bin::View v{ data, size, build != "switch" };
+		bool ps3 = build == "ps3";
+		uint64_t at = 0x10 + (ps3 ? 0x54 : 0x44);
+		int count = ps3 ? 142 : 146;
+		v.need(0, at + 4 * uint64_t(count), "monster record");
+		if (v.u32(0) != SIGNATURE) {
+			bin::raise("bad SNO signature");
+		}
+		out.flags = v.u32(0x10 + 0xC);
+		out.actor = v.i32(0x10 + 0x10);
+		out.type = v.i32(0x10 + 0x18);
+		out.race = v.i32(0x10 + 0x1C);
+		for (int i = 0; i < count; i++) {
+			out.modifiers.push_back(v.f32(at + 4 * uint64_t(i)));
 		}
 	} catch (const bin::FormatError &e) {
 		error = e.what();

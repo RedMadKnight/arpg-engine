@@ -230,6 +230,9 @@ func _ready() -> void:
 	talk = TalkLib.new()
 	talk.audio = audio
 	add_child(talk)
+	sfx = SfxLib.new()
+	sfx.audio = audio
+	add_child(sfx)
 	name_locale = String(args.get("locale", _setting("locale", NAME_LOCALE)))  # --locale=plPL
 	game_names = bool(_setting("game_names", true)) if not args.has("file-names") else false
 	var dir: String = args.get("export", _setting("export_dir", ""))
@@ -494,6 +497,8 @@ func _clear_model() -> void:
 		audio.call("stop")
 	if talk != null:
 		talk.call("stop")
+	if sfx != null:
+		sfx.call("clear")
 	if model != null:
 		model.get_parent().queue_free()
 	model = null
@@ -1515,6 +1520,8 @@ const SkillsLib := preload("res://viewer/skills.gd")
 const HudScript := preload("res://viewer/hud.gd")
 const AudioLib := preload("res://viewer/audio.gd")
 const TalkLib := preload("res://viewer/talk.gd")
+const SfxLib := preload("res://viewer/sfx.gd")
+var sfx: Node = null     # the sounds of the actors' animations
 var audio: Node = null   # music, ambience and voices of the shown world
 var talk: Node = null    # conversations with friendly actors
 var hud: Control
@@ -2075,6 +2082,7 @@ func _place_hero(g: Object, root: Node3D, at: Vector3, turn: float) -> bool:
 		return false
 	_arm_hero(g, piece, app)
 	walker = piece
+	walker.set_meta("actor", player_choice)  # its footsteps (sfx.gd)
 	walker_player = world_players.back()
 	hero_info = info
 	hero_spawn = at
@@ -2291,6 +2299,8 @@ func _strike(damage: float) -> int:
 		var life := float(piece.get_meta("life", top)) - damage
 		piece.set_meta("life", life)
 		hud.set_target(_creature_name(piece), maxf(life, 0.0), top)
+		if sfx != null:
+			sfx.call("play_hit", SfxLib.hero_blow(player_choice), piece.global_position)
 		if life <= 0.0:
 			_die(g, piece)
 		else:
@@ -2392,11 +2402,25 @@ func _lie_dead(g: Object, piece: Node3D) -> void:
 	get_tree().create_timer(maxf(lie, 0.0) + 0.05).timeout.connect(_settle_dead.bind(piece))
 
 
+## The sounds an actor's own events (actor_info "events", attach kind 3) play on a message: 25 when
+## its body hits the ground (a cultist's body fall and dropped weapon; our reading of the message,
+## from the events that use it).
+const MESSAGE_BODY_FALL := 25
+func _actor_sounds(piece: Node3D, message: int) -> void:
+	var g := _native_game()
+	if g == null or sfx == null:
+		return
+	for e: Dictionary in (g.call("actor_info", String(piece.get_meta("actor", ""))) as Dictionary).get("events", []):
+		if int(e["message"]) == message and int(e["attach"]) == 3 and String(e["file"]).ends_with(".snd"):
+			sfx.call("play_at", String(e["file"]), piece.global_position)
+
+
 ## A lying body moved down (or up) so its lowest bone is BODY_REST above the ground, then left for
 ## CORPSE_TIME, sunk and hidden.
 func _settle_dead(piece: Node3D) -> void:
 	if not is_instance_valid(piece):
 		return
+	_actor_sounds(piece, MESSAGE_BODY_FALL)
 	var low := _lowest_bone(piece)
 	if absf(low - BODY_REST) > 0.05:
 		var settle := create_tween()
@@ -2460,6 +2484,7 @@ func _act_once(g: Object, piece: Node3D, tag: int, hold: bool, blend := 0.05, tu
 func _from_current_pose(player: AnimationPlayer, pose: Animation, length: float) -> Animation:
 	var out := Animation.new()
 	out.length = length
+	out.set_meta("events", pose.get_meta("events", []))
 	var base := player.get_node(player.root_node)
 	for t in pose.get_track_count():
 		var kind := pose.track_get_type(t)
@@ -2638,6 +2663,8 @@ func _face_actor_to(piece: Node3D, p: Vector3) -> void:
 ## conversation index (built once, here, while the world is loading).
 func _start_world_sound(g: Object, w: Dictionary) -> void:
 	audio.call("start_world", g, w)
+	sfx.set("g", g)
+	sfx.set("players", world_players)
 	talk.set("g", g)
 	talk.set("locale", name_locale)
 	g.call("conversations_with", "")
@@ -2751,6 +2778,7 @@ func _bound_animation(g: Object, piece: Node3D, app: String, ani: String) -> Ani
 	for perm: Dictionary in g.call("animation_info", ani):
 		if String(perm["name"]) == chosen:
 			anim.set_meta("speed", (perm.get("average_velocity", Vector3.ZERO) as Vector3).length() * 60.0)
+			anim.set_meta("events", SfxLib.sound_events(perm))  # its sounds and footsteps (sfx.gd)
 	world_bound[key] = anim
 	return anim
 
@@ -2916,6 +2944,8 @@ func _monster_lands(piece: Node3D, reach: float) -> void:
 		return
 	life -= randf_range(MONSTER_DAMAGE.x, MONSTER_DAMAGE.y) * _scalar("damage")
 	last_hurt = _now()
+	if sfx != null:
+		sfx.call("play_hit", "blunt", walker.global_position)
 	if life <= 0.0:
 		_hero_dies()
 

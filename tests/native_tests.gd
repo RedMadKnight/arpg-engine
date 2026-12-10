@@ -4,6 +4,8 @@ extends SceneTree
 ##
 ##   godot --headless --path . --script res://tests/native_tests.gd
 
+const SfxLib := preload("res://viewer/sfx.gd")
+
 const DIR := "res://tests/fixture/cpk"
 
 var failures := 0
@@ -185,6 +187,14 @@ func _check_animation(game: RefCounted) -> void:
 	check(perms.size() == 1 and perms[0]["name"] == "TA_Rig_Idle" and is_equal_approx(perms[0]["fps"], 30.0)
 			and perms[0]["keyframes"] == 3 and perms[0]["has_data"]
 			and perms[0].get("average_velocity") == Vector3(0.25, 0, 0), "animation_info: " + str(perms))
+	var events: Array = perms[0].get("events", []) if perms.size() == 1 else []
+	check(events.size() == 2 and events[0]["trigger"] == 8 and events[0]["footstep"] == 1
+			and is_equal_approx(events[0]["time"], 1.0 / 30.0) and events[1]["attach"] == 3
+			and events[1]["file"] == "Sound\\TA_Bell.snd" and is_equal_approx(events[1]["time"], 2.0 / 30.0),
+			"animation events: " + str(events))
+	var heard: Array = SfxLib.sound_events(perms[0]) if perms.size() == 1 else []
+	check(heard.size() == 2 and heard[0][2] == 8 and heard[1][1] == "Sound\\TA_Bell.snd" and heard[1][4] == 1.0,
+			"sfx sound_events: " + str(heard))
 	var glb: PackedByteArray = game.animation_glb("Anim\\TA_Rig_Idle.ani", "Appearance\\TA_Rig.app")
 	var source := ModelLoader.load_glb_buffer(glb)
 	check(source != null, "animation_glb imports: " + str(game.get_error()))

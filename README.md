@@ -430,6 +430,20 @@ its CRC-32; the 44,100 Hz mono one is libvorbis's at quality 7 (BSD; the headers
 tone, are in `vorbis_headers.h`), and such a sample is rebuilt as an Ogg Vorbis file. The 22,050 Hz
 voices (a few percent) and other CRCs stay silent. M mutes and unmutes.
 
+**Sound effects** (`viewer/sfx.gd`): an animation's keyed attachments (`animation_info` "events":
+an actor event's 192 bytes, d3sno layouts `actor_event`, whose first word holds the key frame) play
+as the animation passes them: a sound attachment (attach kind 3) plays its `.snd` at the actor (the
+hero's swing whooshes and shouts, the monsters' idle, walk, attack, get-hit and death cries, a chest's
+or altar's opening), and a footstep (trigger kind 8) plays the actor's footstep sound from its actor
+tags (Run/Walk Dirt, then Grass, then Stone: the ground's material is not read). Most events give a
+chance of 0, and footsteps a denormal (an integer's bits): a chance below 1% is taken as always (our
+reading). When a body reaches the ground its actor's message-25 sound events play (body fall, dropped
+weapon). A blow that lands plays the generic `Combat_Impact*` / `Combat_GetHitBy_*` sound of its kind
+(blade, or a monk's fists and a demon hunter's bolts; a monster's blow on the hero is blunt): the
+actor tags for those kinds (0x16000..) are set by no actor we looked at, so the files are matched by
+name. Effects are positional (`AudioStreamPlayer3D`); an actor's same sound waits 1.5 s, and any
+actor's 0.12 s, before playing again.
+
 **Talking** (`native/src/d3/conversation.*`, `viewer/talk.gd`): a left click on a friendly actor
 (townsfolk, vendors) walks the hero to it. If it has talk-menu conversations (`.cnv` kinds 10 and
 11, where it is the primary NPC) a menu opens above it, one entry per conversation (its first line's

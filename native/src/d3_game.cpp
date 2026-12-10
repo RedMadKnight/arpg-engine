@@ -991,7 +991,8 @@ Dictionary D3Game::actor_info(const String &name) {
 		d["attach"] = e.attach;
 		// the target file by its attach kind: a particle system (1) or a light (2)
 		d["file"] = from_latin1(e.attach == 1 ? path_of(27, "Particle", "prt", e.handle)
-				: e.attach == 2 ? path_of(d3::LIGHT_GROUP, "Light", "lit", e.handle) : std::string());
+				: e.attach == 2 ? path_of(d3::LIGHT_GROUP, "Light", "lit", e.handle)
+				: e.attach == 3 && e.group == 40 ? path_of(40, "Sound", "snd", e.handle) : std::string());
 		d["group"] = e.group;
 		d["handle"] = e.handle;
 		d["hardpoint"] = int64_t(e.hardpoint);
@@ -1128,6 +1129,22 @@ Array D3Game::animation_info(const String &ani_name) {
 		d["has_data"] = p.has_data;
 		// per tick (60 a second): the root motion an in-place animation stands for (d3sno export W19-5)
 		d["average_velocity"] = Vector3(p.average_velocity[0], p.average_velocity[1], p.average_velocity[2]);
+		// the keyed attachments: {time (seconds), trigger, attach, group, file (a sound's or a particle
+		// system's path, else ""), footstep}
+		Array events;
+		for (const d3::AniEvent &e : p.events) {
+			Dictionary ev;
+			ev["time"] = p.fps() > 0 ? e.keyframe / p.fps() : 0.0;
+			ev["trigger"] = e.trigger;
+			ev["attach"] = e.attach;
+			ev["group"] = e.group;
+			ev["file"] = from_latin1(e.attach == 3 && e.group == 40 ? path_of(40, "Sound", "snd", e.handle)
+					: e.attach == 1 ? path_of(27, "Particle", "prt", e.handle) : std::string());
+			ev["footstep"] = e.footstep;
+			ev["chance"] = e.chance;
+			events.push_back(ev);
+		}
+		d["events"] = events;
 		out.push_back(d);
 	}
 	return out;

@@ -19,6 +19,14 @@
 
 namespace d3 {
 
+// A keyed attachment: an actor event's 192 bytes (d3sno layouts nx actor_event) whose first word,
+// the message key, holds the key frame (f32): trigger kind +4 (8 footstep), attachment kind +0x2C (1
+// particle system, 3 sound), chance +8, target group and handle +0x30, footstep kind +0xA4 (0 run, 1 walk, 2 slide).
+struct AniEvent {
+	float keyframe = 0, chance = 1;  // chance +0x8 (0..1)
+	int32_t trigger = -1, attach = -1, group = -1, handle = -1, footstep = 0;
+};
+
 struct AniPermutation {
 	uint32_t flags = 0;
 	std::string name;
@@ -27,6 +35,7 @@ struct AniPermutation {
 	float average_velocity[3] = { 0, 0, 0 };
 	bool has_data = false;  // false on ps3 and x360 until the .can is merged
 	std::vector<uint32_t> track_hashes;
+	std::vector<AniEvent> events;  // the keyed attachments (Switch)
 	// the curve blob of each track per kind; an empty blob is no curve
 	std::vector<std::vector<uint8_t>> translation, rotation, scale;
 	double fps() const { return double(frame_rate) * 60; }

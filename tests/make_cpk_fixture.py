@@ -175,7 +175,8 @@ def switch_ani() -> bytes:
     0.5 frames per tick (30 fps), two tracks on the bones of TA_Rig.app (hashes 0x1000, 0x1001).
     Track 0: translation, 2 float keys at frames 0 and 2 from (0,0,0) to (1,0,0). Track 1: one
     byte-coded translation key (1,0,0) and 3 rotation keys: identity, 90 degrees about +z, identity.
-    No scale table. The values are made up."""
+    No scale table. Two keyed attachments: a footstep at frame 1, the sound TA_Bell at frame 2. The
+    values are made up."""
     import struct
 
     out = _sno(129, 0x48)
@@ -193,13 +194,25 @@ def switch_ani() -> bytes:
     r1 = bytes((3, 0, 1, 2)) + struct.pack("<12h", 0, 0, 0, 32767, 0, 0, 23170, 23170, 0, 0, 0, 32767)
     translation = entry(t0) + entry(t1)
     rotation = entry(b"") + entry(r1)
-    fields = {0x7C: struct.pack("<2I", 0x1000, 0x1001), 0xAC: translation, 0xC0: rotation, 0x138: bytes(36)}
+    # two keyed attachments (an actor event's 192 bytes, the key frame in its message key): a walk footstep (trigger 8,
+    # footstep kind 1) at frame 1, and the sound TA_Bell (attach kind 3, group 40, handle 100) at frame 2
+    step = bytearray(192)
+    struct.pack_into("<f", step, 0, 1.0)
+    struct.pack_into("<i", step, 0x4, 8)
+    struct.pack_into("<i", step, 0xA4, 1)
+    bell = bytearray(192)
+    struct.pack_into("<f", bell, 0, 2.0)
+    struct.pack_into("<i", bell, 0x2C, 3)
+    struct.pack_into("<2i", bell, 0x30, 40, 100)
+    fields = {0x7C: struct.pack("<2I", 0x1000, 0x1001), 0xAC: translation, 0xC0: rotation, 0x138: bytes(36),
+              0x124: bytes(step + bell)}
     for at, data in fields.items():
         struct.pack_into("<2I", out, base + at, *_put(out, data))
     out[base + 0x04:base + 0x04 + 11] = b"TA_Rig_Idle"
     struct.pack_into("<f", out, base + 0x48, 0.5)
     struct.pack_into("<I", out, base + 0x78, 2)    # bones (tracks)
     struct.pack_into("<I", out, base + 0xA8, 3)    # key frames
+    struct.pack_into("<I", out, base + 0x12C, 2)   # attachments
     struct.pack_into("<3f", out, base + 0x148, 0.25, 0, 0)  # average velocity
     return bytes(out)
 

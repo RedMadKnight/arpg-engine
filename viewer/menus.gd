@@ -29,6 +29,10 @@ extends Control
 signal dev_tools_requested
 signal quit_requested
 signal setting_changed(key: String, value: Variant)
+signal hero_chosen(hero: Dictionary)  # Start Game with a hero of the Select Hero screen
+signal leaving                        # Leave Game or Exit Game: main.gd saves the hero first
+
+const HeroesLib := preload("res://viewer/heroes.gd")
 
 ## Sound page: the game's names for its volumes, and the audio bus each one sets.
 const VOLUMES := [["Master Volume", "Master"], ["Effects Volume", "Effects"], ["Voice Volume", "Voice"],
@@ -114,6 +118,20 @@ var difficulty_pick: Callable     # main.gd: called with the chosen difficulty's
 var chosen_level := 0             # the difficulty window's choice before OK
 var words: RefCounted = null      # game_text.gd: the game's words in the chosen language
 var building_page := ""
+var heroes_screen: Control        # Select Hero
+var create_screen: PanelContainer # Create New Hero
+var hero_list: VBoxContainer
+var hero_title: Label
+var hero_subtitle: Label
+var loading: Label
+var delete_dialog: ConfirmationDialog
+var class_grid: GridContainer
+var name_edit: LineEdit
+var create_note: Label
+var hero_classes: Array = []      # [[game word, male actor, female actor]] (main.gd)
+var chosen_hero := {}
+var pick_class := 0
+var pick_female := false
 
 
 func _ready() -> void:
@@ -145,6 +163,7 @@ func _ready() -> void:
 	clock.visible = bool(_load_setting("show_clock", false))
 	add_child(clock)
 	_build_start()
+	_build_heroes()
 	_build_game_menu()
 	_build_difficulty()
 	_build_options()
@@ -197,7 +216,7 @@ func _build_start() -> void:
 	start_box.add_theme_constant_override("separation", 6)
 	start_box.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	column.add_child(start_box)
-	start_box.add_child(_menu_button("Start Game", close_all))
+	start_box.add_child(_menu_button("Start Game", func() -> void: open_heroes()))
 	for spec: Array in [["Options", func() -> void: open_options(start)],
 			["Developer Tools", func() -> void: dev_tools_requested.emit()],
 			["Exit Game", func() -> void: quit_requested.emit()]]:
@@ -246,8 +265,12 @@ func _build_game_menu() -> void:
 			["Developer Tools", func() -> void:
 				close_all()
 				dev_tools_requested.emit()],
-			["Leave Game", func() -> void: start_screen()],
-			["Exit Game", func() -> void: quit_requested.emit()]]:
+			["Leave Game", func() -> void:
+				leaving.emit()
+				open_heroes()],
+			["Exit Game", func() -> void:
+				leaving.emit()
+				quit_requested.emit()]]:
 		var b := _small_button(spec[0], spec[1])
 		b.custom_minimum_size = Vector2(260, 44)
 		b.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
@@ -814,6 +837,231 @@ func apply_video() -> void:
 		RenderingServer.directional_shadow_atlas_set_size(4096 if shadows == 2 else 2048, true)
 
 
+## --- The hero screens: Select Hero and Create New Hero (heroes.gd keeps the heroes) ---
+
+func _build_heroes() -> void:
+	heroes_screen = Control.new()
+	heroes_screen.visible = false
+	heroes_screen.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	start.add_child(heroes_screen)
+	var left := VBoxContainer.new()
+	left.set_anchors_and_offsets_preset(Control.PRESET_LEFT_WIDE)
+	left.offset_left = 40
+	left.offset_right = 460
+	left.offset_top = 20
+	left.offset_bottom = -40
+	left.add_theme_constant_override("separation", 10)
+	heroes_screen.add_child(left)
+	var logo := TextureRect.new()
+	logo.name = "Logo"
+	logo.custom_minimum_size = Vector2(0, 220)
+	logo.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	logo.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	left.add_child(logo)
+	hero_title = _caption("", 26, GOLD)
+	hero_title.set_meta("no_tr", true)
+	left.add_child(hero_title)
+	hero_subtitle = _caption("", 17, TEXT)
+	hero_subtitle.set_meta("no_tr", true)
+	left.add_child(hero_subtitle)
+	var gap := Control.new()
+	gap.custom_minimum_size.y = 30
+	left.add_child(gap)
+	var play := _menu_button("Start Game", func() -> void:
+		if not chosen_hero.is_empty():
+			loading.visible = true  # drawn before the world is built
+			await get_tree().process_frame
+			await get_tree().process_frame
+			hero_chosen.emit(chosen_hero))
+	play.name = "Play"
+	play.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	left.add_child(play)
+	var back := _small_button("Back", func() -> void:
+		heroes_screen.visible = false
+		start.get_node("Column").visible = true)
+	back.custom_minimum_size = Vector2(260, 44)
+	back.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	left.add_child(back)
+	loading = _caption("Loading...", 20, GOLD)
+	loading.visible = false
+	left.add_child(loading)
+
+	var right := PanelContainer.new()  # the heroes, as the game's list at the right
+	right.set_anchors_and_offsets_preset(Control.PRESET_RIGHT_WIDE)
+	right.offset_left = -440
+	right.offset_right = -40
+	right.offset_top = 60
+	right.offset_bottom = -60
+	heroes_screen.add_child(right)
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 8)
+	right.add_child(box)
+	box.add_child(_title("Select Hero"))
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	box.add_child(scroll)
+	hero_list = VBoxContainer.new()
+	hero_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hero_list.add_theme_constant_override("separation", 4)
+	scroll.add_child(hero_list)
+	var create := _small_button("Create New Hero", func() -> void: open_create())
+	create.custom_minimum_size = Vector2(300, 44)
+	create.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	box.add_child(create)
+	var delete := _small_button("Delete Hero", func() -> void:
+		if chosen_hero.is_empty():
+			return
+		delete_dialog.dialog_text = "%s: %s?" % [tr_word("Delete Hero"), String(chosen_hero.get("name", ""))]
+		delete_dialog.theme = theme_art
+		delete_dialog.popup_centered())
+	delete.custom_minimum_size = Vector2(300, 44)
+	delete.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	box.add_child(delete)
+	delete_dialog = ConfirmationDialog.new()
+	delete_dialog.title = "Delete Hero"
+	delete_dialog.confirmed.connect(func() -> void:
+		HeroesLib.remove(String(chosen_hero.get("id", "")))
+		chosen_hero = {}
+		open_heroes())
+	add_child(delete_dialog)
+
+	create_screen = _centred_panel(Vector2(760, 520))
+	var cbox := VBoxContainer.new()
+	cbox.add_theme_constant_override("separation", 10)
+	create_screen.add_child(cbox)
+	cbox.add_child(_title("Create New Hero"))
+	class_grid = GridContainer.new()
+	class_grid.columns = 4
+	class_grid.add_theme_constant_override("h_separation", 6)
+	class_grid.add_theme_constant_override("v_separation", 6)
+	class_grid.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	cbox.add_child(class_grid)
+	var genders := HBoxContainer.new()
+	genders.alignment = BoxContainer.ALIGNMENT_CENTER
+	genders.add_theme_constant_override("separation", 10)
+	cbox.add_child(genders)
+	for g: Array in [["Male", false], ["Female", true]]:
+		var b := _small_button(g[0], func() -> void:
+			pick_female = g[1]
+			_show_create())
+		b.name = g[0]
+		b.toggle_mode = true
+		genders.add_child(b)
+	var name_row := HBoxContainer.new()
+	name_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	cbox.add_child(name_row)
+	var name_label := Label.new()
+	name_label.text = "Hero Name"
+	name_label.custom_minimum_size.x = 160
+	name_row.add_child(name_label)
+	name_edit = LineEdit.new()
+	name_edit.max_length = HeroesLib.NAME_LENGTH
+	name_edit.custom_minimum_size = Vector2(300, 40)
+	name_row.add_child(name_edit)
+	create_note = _caption("", 15, Color(1, 0.45, 0.35))
+	create_note.set_meta("no_tr", true)
+	cbox.add_child(create_note)
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 30)
+	cbox.add_child(row)
+	row.add_child(_small_button("Create Hero", func() -> void: _create_hero()))
+	row.add_child(_small_button("Back", func() -> void:
+		create_screen.visible = false
+		open_heroes()))
+
+
+## The hero classes main.gd found: [[game word, male actor, female actor]].
+func set_hero_classes(classes: Array) -> void:
+	hero_classes = classes
+	for c in class_grid.get_children():
+		c.queue_free()
+	for i in classes.size():
+		var b := _small_button(String(classes[i][0]), func() -> void:
+			pick_class = i
+			_show_create())
+		b.toggle_mode = true
+		b.custom_minimum_size = Vector2(176, 46)
+		class_grid.add_child(b)
+		b.set_meta("en", String(classes[i][0]))
+		b.text = tr_word(String(classes[i][0]))
+		if theme_art != null:
+			b.theme = theme_art
+
+
+func _show_create() -> void:
+	for i in class_grid.get_child_count():
+		(class_grid.get_child(i) as Button).set_pressed_no_signal(i == pick_class)
+	(create_screen.find_child("Male", true, false) as Button).set_pressed_no_signal(not pick_female)
+	(create_screen.find_child("Female", true, false) as Button).set_pressed_no_signal(pick_female)
+
+
+func open_create() -> void:
+	start.visible = true
+	heroes_screen.visible = false
+	start.get_node("Column").visible = false
+	name_edit.text = ""
+	create_note.text = ""
+	_show_create()
+	create_screen.visible = true
+
+
+func _create_hero() -> void:
+	var name := name_edit.text.strip_edges()
+	if hero_classes.is_empty():
+		create_note.text = "No hero classes in the game folder"
+		return
+	if not HeroesLib.valid_name(name):
+		create_note.text = "%s: 2-%d" % [tr_word("Hero Name"), HeroesLib.NAME_LENGTH]
+		return
+	var spec: Array = hero_classes[clampi(pick_class, 0, hero_classes.size() - 1)]
+	var actor := String(spec[2] if pick_female and not String(spec[2]).is_empty() else spec[1])
+	chosen_hero = HeroesLib.create(name.capitalize(), actor)
+	create_screen.visible = false
+	open_heroes()
+
+
+## Select Hero: the saved heroes at the right, the chosen one's name at the left. No hero yet: the
+## Create New Hero screen.
+func open_heroes() -> void:
+	close_all()
+	start.visible = true
+	start.get_node("Column").visible = false
+	loading.visible = false
+	var heroes := HeroesLib.list()
+	if heroes.is_empty():
+		open_create()
+		return
+	heroes_screen.visible = true
+	if chosen_hero.is_empty() or not heroes.any(func(h: Dictionary) -> bool: return h["id"] == chosen_hero.get("id")):
+		chosen_hero = heroes[0]
+	for c in hero_list.get_children():
+		c.queue_free()
+	for h: Dictionary in heroes:
+		var b := Button.new()
+		b.toggle_mode = true
+		b.focus_mode = Control.FOCUS_NONE
+		b.custom_minimum_size = Vector2(0, 58)
+		b.text = "%s\n%s %d  %s" % [h.get("name", ""), tr_word("Level"), int(h.get("level", 1)), _class_word(String(h.get("actor", "")))]
+		b.set_meta("done", true)
+		b.button_pressed = h["id"] == chosen_hero.get("id")
+		b.pressed.connect(func() -> void:
+			chosen_hero = HeroesLib.read(String(h["id"]))
+			open_heroes())
+		hero_list.add_child(b)
+	hero_title.text = String(chosen_hero.get("name", ""))
+	hero_subtitle.text = "%s %d  %s" % [tr_word("Level"), int(chosen_hero.get("level", 1)), _class_word(String(chosen_hero.get("actor", "")))]
+
+
+func _class_word(actor: String) -> String:
+	var base := actor.get_file().get_basename().to_lower()
+	for spec: Array in hero_classes:
+		if String(spec[1]).get_file().get_basename().to_lower() == base or String(spec[2]).get_file().get_basename().to_lower() == base:
+			return tr_word(String(spec[0]))
+	return actor.get_file().get_basename()
+
+
 ## Esc: a window goes back to the menu it came from (Options as Cancel), the game menu closes, the
 ## world opens the game menu. The start screen leaves only by its buttons.
 func toggle_game_menu() -> void:
@@ -846,6 +1094,9 @@ func start_screen() -> void:
 
 
 func close_all() -> void:
+	heroes_screen.visible = false
+	create_screen.visible = false
+	start.get_node("Column").visible = true
 	game_menu.visible = false
 	difficulty_menu.visible = false
 	options.visible = false
@@ -853,7 +1104,7 @@ func close_all() -> void:
 
 
 func is_open() -> bool:
-	return game_menu.visible or difficulty_menu.visible or options.visible or start.visible
+	return game_menu.visible or difficulty_menu.visible or options.visible or start.visible or create_screen.visible
 
 
 ## One frame of a game texture atlas, or null when the game folder does not have it.
@@ -1011,7 +1262,7 @@ func skin(g: Object) -> int:
 		found += 1
 		theme = theme_art
 	_dress_buttons(self)
-	for pair: Array in [[difficulty_menu, "options"], [options, "options"]]:
+	for pair: Array in [[difficulty_menu, "options"], [options, "options"], [create_screen, "options"]]:
 		var style := _style(g, pair[1])
 		if style != null:
 			found += 1
@@ -1026,6 +1277,7 @@ func skin(g: Object) -> int:
 	if back_art.texture != null:
 		found += 1
 	(game_menu.find_child("Logo", true, false) as TextureRect).texture = logo.texture
+	(heroes_screen.find_child("Logo", true, false) as TextureRect).texture = logo.texture
 	(game_menu.find_child("Backdrop", true, false) as TextureRect).texture = \
 			game_frame(g, SKIN["emblem_back"][0], SKIN["emblem_back"][1])
 	if difficulty_pick.is_valid() and has_meta("levels"):

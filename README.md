@@ -71,6 +71,21 @@ godot --path .
 godot --path . -- --export=<export folder> --actor=<handle> --anim=0
 ```
 
+**The game** (`viewer/heroes.gd`, `viewer/menus.gd`). Started with nothing named (no world,
+actor, mesh or export) and with the game folder chosen once (Developer Tools, Browser), the viewer
+is the game: the start screen first, then **Start Game** opens **Select Hero**, the saved heroes
+at the right (name, level, class) and the chosen one at the left. **Create New Hero** picks one of
+the seven classes the game folder has (their player actors), male or female, and a name (letters,
+2 to 12); **Delete Hero** asks first. **Start Game** with a hero builds the campaign's first place,
+`trOUT_TownAttack` (the Tristram outskirts under attack, Act I's opening: our reading of the world
+names; the whole of `trOUT_Town`, New Tristram, takes over a minute to build), and puts the hero
+at its start location (the world's `Start_Location_0` marker, the one nearest the town waypoint
+when there are several; which one the game uses for a new hero is in its quests, not read yet),
+turned as the marker is. `--native-world` names another place. The hero's level, experience,
+gold, carried and worn items, skill bar, difficulty and place are saved every 20 seconds and on
+Leave Game (back to Select Hero) and Exit Game, one JSON file per hero under `user://heroes`; our
+own format, not the game's saves.
+
 **Menus** (`viewer/menus.gd`), laid out as the game's own on the computer (its string lists
 `ConsolePause`, `GameOptions` and others give the words; only options the engine honours are
 offered):

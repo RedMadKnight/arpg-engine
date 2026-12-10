@@ -241,7 +241,7 @@ func _ready() -> void:
 		_apply_render_scale(float(args["render-scale"]))
 	talk.subtitles = bool(_setting("subtitles", true))
 	# the developer tools open at the start unless a world is shown (they are F10 or Menu away)
-	dev_window.visible = not args.has("native-world")
+	dev_window.visible = not args.has("native-world") and not _game_mode()
 	name_locale = String(args.get("locale", _setting("locale", NAME_LOCALE)))  # --locale=plPL
 	game_names = bool(_setting("game_names", true)) if not args.has("file-names") else false
 	var dir: String = args.get("export", _setting("export_dir", ""))
@@ -251,7 +251,7 @@ func _ready() -> void:
 		_show_actor(int(args["actor"]))
 	elif args.has("mesh"):
 		_show_mesh(int(args["mesh"]))
-	elif index != null and index.has("acr", int(_setting("last_actor", -1))):
+	elif index != null and not _game_mode() and index.has("acr", int(_setting("last_actor", -1))):
 		_show_actor(int(_setting("last_actor", -1)))  # where the last session left off
 	elif index != null and not index.entries("acr").is_empty():
 		_status("click an actor in the list to show it")
@@ -261,24 +261,17 @@ func _ready() -> void:
 		_set_parts(func(i: int) -> bool: return str(i) in wanted)
 	_apply_anim_args()
 	var direct_model := args.has("app") or args.has("native-actor")
+	if not args.has("native-world") and _game_mode():
+		_game_start()
+		return
 	if args.has("native-world"):
 		mode_button.select(6)
 		_on_mode_changed(6)
 		var world := String(args["native-world"])
 		_show_native_world(world if world.contains(char(92)) else "Worlds" + char(92) + world + ".wrl")
 		_apply_view_args()
-		menus.call("skin", native)  # the game's own menu art, when the game folder has it
+		_dress_menus()
 		menus.call("set_place", world.get_file().get_basename())
-		dev_window.theme = menus.theme_art
-		if native != null:  # the menus in the chosen language, in the game's own words
-			words = GameTextLib.new(native, name_locale)
-			menus.call("localize", words)
-			hud.set("word", _word)
-			var frame: StyleBox = MenusLib._style(native, "options", 0.5)
-			for panel: PanelContainer in [inventory_panel, skills_panel]:
-				panel.theme = menus.theme_art
-				if frame != null:
-					panel.add_theme_stylebox_override("panel", frame)
 		if args.has("screenshot"):
 			_screenshot.call_deferred(String(args["screenshot"]))
 		elif not args.has("no-start-screen"):
@@ -371,6 +364,11 @@ func _process(_delta: float) -> void:
 	if player != null and player.current_animation != "":
 		time_label.text = "%.2f / %.2f s" % [player.current_animation_position, player.current_animation_length]
 	_hold_to_walk(_delta)
+	if not current_hero.is_empty():  # the hero being played, saved now and then
+		save_clock += _delta
+		if save_clock >= SAVE_EVERY:
+			save_clock = 0.0
+			_save_hero()
 	_hover()
 	_step_walker(_delta)
 	_update_live()
@@ -946,6 +944,8 @@ func _show_native_world(name: String) -> void:
 	var game_lights: Array = []  # the light markers that name a .lit
 	var particle_marks: Array = []  # the particle markers (type 7)
 	event_stand_ins.clear()
+	start_points.clear()
+	town_waypoints.clear()
 	particle_counts = [0, 0]
 	var animated := 0
 	var symbols := 0
@@ -973,6 +973,11 @@ func _show_native_world(name: String) -> void:
 					_designer_only(info), _blocking_box(info), _standing_particles(info), _standing_lights(info),
 					_hilight_particles(info), _proxy_portal(g, info),
 					int(info.get("type", 0)) == ACTOR_GIZMO and int(info.get("gizmo_type", -1)) in PORTAL_GIZMOS]
+		var marker_name := actor.get_file().get_basename()
+		if marker_name == START_MARKER:
+			start_points.append(m)
+		elif marker_name.begins_with(TOWN_WAYPOINT):
+			town_waypoints.append(m["position"])
 		if actor_apps[actor][5]:
 			symbols += 1  # its mesh (a large clear sphere and the like) would hide the place
 			continue
@@ -1410,7 +1415,24 @@ func _overlay_box(text: String, node: Node3D) -> void:
 	world_box.add_child(box)
 
 
-## The walker in the biggest walkable area, on its square nearest the area's middle: the chosen hero
+## The start location the hero appears at: of the world's Start_Location_0 markers the one nearest
+## its town waypoint (the town: where the game puts a hero that comes back to the act), else the
+## first one; empty when the world has none. Which of them the game uses for a new hero is in its
+## quests, not read yet: the town one is our choice.
+func _start_marker() -> Dictionary:
+	if start_points.is_empty():
+		return {}
+	if town_waypoints.is_empty():
+		return start_points[0]
+	var best: Dictionary = start_points[0]
+	for m: Dictionary in start_points:
+		if (m["position"] as Vector3).distance_to(town_waypoints[0]) < (best["position"] as Vector3).distance_to(town_waypoints[0]):
+			best = m
+	return best
+
+
+## The walker at the world's start location (_start_marker), or in the biggest walkable area, on its
+## square nearest the area's middle: the chosen hero
 ## class's model standing and running (`_place_hero`), or a capsule when it cannot be read.
 func _place_walker(g: Object, root: Node3D) -> void:
 	var sum := Vector2.ZERO
@@ -1419,8 +1441,14 @@ func _place_walker(g: Object, root: Node3D) -> void:
 			sum += Vector2(key)
 	var mid := (sum / walk_map.sizes[walk_map.largest] + Vector2(0.5, 0.5)) * walk_map.square
 	var start := walk_map.centre_of(walk_map.nearest_walkable(Vector3(mid.x, mid.y, 0), 400, walk_map.largest))
+	var turn := 0.0
+	var mark := _start_marker()
+	if not mark.is_empty():  # the world's start location: the hero stands there, turned as it is
+		start = walk_map.centre_of(walk_map.nearest_walkable(mark["position"], 60))
+		var q: Variant = mark["rotation"]
+		turn = 2.0 * atan2(float(q.z), float(q.w)) if q is Quaternion or q is Vector4 else 0.0
 	_fill_player_box(g, root)
-	if not _place_hero(g, root, start, 0.0):
+	if not _place_hero(g, root, start, turn):
 		_place_capsule(root, start)
 
 
@@ -1551,6 +1579,18 @@ const LootLib := preload("res://viewer/loot.gd")
 const MenusLib := preload("res://viewer/menus.gd")
 const GameTextLib := preload("res://viewer/game_text.gd")
 const InventoryLib := preload("res://viewer/inventory.gd")
+const HeroesLib := preload("res://viewer/heroes.gd")
+## The campaign's first place: the Tristram outskirts under attack, Act I's opening (our reading of
+## the world names: trOUT_TownAttack has the one start location; the whole of trOUT_Town, New
+## Tristram, takes over a minute to build).
+const FIRST_WORLD := "Worlds\\trOUT_TownAttack.wrl"
+const START_MARKER := "Start_Location_0"   # a world's start locations (gizmo Portal Destination)
+const TOWN_WAYPOINT := "Waypoint_Town"
+const SAVE_EVERY := 20.0                   # seconds between saves of the hero being played
+var current_hero := {}                     # the hero being played (heroes.gd), empty in the viewer
+var start_points: Array = []               # the world's start location markers
+var town_waypoints: Array = []
+var save_clock := 0.0
 const SkillsPanelLib := preload("res://viewer/skills_panel.gd")
 var inventory_panel: PanelContainer = null  # I: the hero's items and details (inventory.gd)
 var skills_panel: PanelContainer = null     # K: the hero's skills as a tree (skills_panel.gd)
@@ -2968,6 +3008,137 @@ func _take(piece: Node3D) -> void:
 	world_actors.erase(piece)
 	piece.queue_free()
 	_show_progress()
+
+
+## --- The game: the menus first, a hero chosen or created, then its place (heroes.gd) ---
+
+## Started with nothing to show (no world, actor or mesh named) and a game folder chosen: the game,
+## not the viewer.
+func _game_mode() -> bool:
+	for key: String in ["actor", "mesh", "export", "native-actor", "app", "attach", "load-list", "fetch", "native-world"]:
+		if args.has(key):
+			return false
+	return not game.game_dir.is_empty() and ClassDB.class_exists("D3Game")
+
+
+func _game_start() -> void:
+	var g := _native_game()
+	if g == null:
+		dev_window.visible = true
+		return
+	_dress_menus()
+	menus.call("set_hero_classes", _hero_classes(g))
+	menus.call("start_screen")
+
+
+## The menus in the game's art and words (once the game folder is open).
+func _dress_menus() -> void:
+	if native == null:
+		return
+	menus.call("skin", native)  # the game's own menu art, when the game folder has it
+	dev_window.theme = menus.theme_art
+	words = GameTextLib.new(native, name_locale)  # the menus in the chosen language, in the game's words
+	menus.call("localize", words)
+	hud.set("word", _word)
+	var frame: StyleBox = MenusLib._style(native, "options", 0.5)
+	for panel: PanelContainer in [inventory_panel, skills_panel]:
+		panel.theme = menus.theme_art
+		if frame != null:
+			panel.add_theme_stylebox_override("panel", frame)
+	if menus.get("hero_classes").is_empty():
+		menus.call("set_hero_classes", _hero_classes(native))
+
+
+## The hero classes for Create New Hero: [game word, male actor, female actor], in the game's order.
+const CLASS_WORDS := [["barbarian", "Barbarian"], ["crusader", "Crusader"], ["demonhunter", "Demon Hunter"],
+		["monk", "Monk"], ["necro", "Necromancer"], ["witchdoctor", "Witch Doctor"], ["wizard", "Wizard"]]
+
+
+func _hero_classes(g: Object) -> Array:
+	var out := []
+	var actors := _player_actors(g)
+	for spec: Array in CLASS_WORDS:
+		var male := ""
+		var female := ""
+		for a: String in actors:
+			var base := a.get_file().get_basename().to_lower()
+			if base.get_slice("_", 0) == spec[0] or base.begins_with("x1_" + spec[0]) or base.begins_with("p6_" + spec[0]):
+				if base.ends_with("_female"):
+					female = a
+				else:
+					male = a
+		if not male.is_empty() or not female.is_empty():
+			out.append([spec[1], male if not male.is_empty() else female, female])
+	return out
+
+
+## Start Game with a hero: its world (the first place, or --native-world) at its start location, the
+## hero's level, items, skills and difficulty as saved.
+func _play_hero(hero: Dictionary) -> void:
+	_save_hero()
+	current_hero = hero
+	player_choice = String(hero.get("actor", ""))
+	hero_level = int(hero.get("level", 1))
+	hero_xp = int(hero.get("xp", 0))
+	gold = int(hero.get("gold", 0))
+	difficulty = int(hero.get("difficulty", 0))
+	weapon_choice = 0
+	carried.clear()
+	equipped.clear()
+	var world := FIRST_WORLD
+	if args.has("native-world"):
+		var named := String(args["native-world"])
+		world = named if named.contains(char(92)) else "Worlds" + char(92) + named + ".wrl"
+	current_hero["world"] = world
+	_show_native_world(world)
+	menus.call("set_place", world.get_file().get_basename())
+	_dress_menus()
+	var g := _native_game()
+	if g == null or loot == null:
+		menus.call("close_all")
+		return
+	var by_gbid: Dictionary = loot.get("by_gbid")
+	for e: Dictionary in hero.get("carried", []):
+		var it: Dictionary = by_gbid.get(int(e.get("gbid", 0)), {})
+		if not it.is_empty():
+			carried.append({"item": it, "x": int(e["x"]), "y": int(e["y"]), "tall": bool(e.get("tall", false))})
+	var worn: Dictionary = hero.get("equipped", {})
+	for slot: String in worn:
+		var it: Dictionary = by_gbid.get(int(worn[slot]), {})
+		if not it.is_empty():
+			equipped[int(slot)] = it
+	if not equipped.is_empty():
+		_equipment_changed()
+	var skills: Array = hero.get("skills", [])
+	for i in mini(skills.size(), skill_slots.size()):
+		if not String(skills[i]).is_empty():
+			skill_slots[i] = String(skills[i])
+	_show_slots(g)
+	_hero_progress(g, true)
+	dev_window.visible = false
+	menus.call("close_all")
+	save_clock = 0.0
+	_save_hero()
+
+
+## Writes the hero being played (nothing in the viewer).
+func _save_hero() -> void:
+	if current_hero.is_empty():
+		return
+	current_hero["actor"] = player_choice
+	current_hero["level"] = hero_level
+	current_hero["xp"] = hero_xp
+	current_hero["gold"] = gold
+	current_hero["difficulty"] = difficulty
+	current_hero["skills"] = skill_slots.duplicate()
+	current_hero["carried"] = carried.map(func(e: Dictionary) -> Dictionary:
+		return {"gbid": int(e["item"].get("gbid", 0)), "x": e["x"], "y": e["y"], "tall": e["tall"]})
+	var worn := {}
+	for slot: int in equipped:
+		worn[str(slot)] = int(equipped[slot].get("gbid", 0))
+	current_hero["equipped"] = worn
+	current_hero["played"] = int(Time.get_unix_time_from_system())
+	HeroesLib.write(current_hero)
 
 
 ## --- Inventory, equipment and skills (inventory.gd, skills_panel.gd) ---
@@ -4857,7 +5028,11 @@ func _build_ui() -> void:
 	menus = MenusLib.new()
 	menus.main = self
 	menus.dev_tools_requested.connect(_toggle_dev_tools)
-	menus.quit_requested.connect(func() -> void: get_tree().quit())
+	menus.quit_requested.connect(func() -> void:
+		_save_hero()
+		get_tree().quit())
+	menus.hero_chosen.connect(_play_hero)
+	menus.leaving.connect(_save_hero)
 	menus.setting_changed.connect(_on_setting_changed)
 	menus.env = scene_env
 	menus.sun = scene_sun

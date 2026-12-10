@@ -390,8 +390,12 @@ followers). Its life is the game's: the health minimum of the monster levels tab
 monster's GBA_HITPOINTS slot (attribute modifier 4); a hit takes the hero's damage off it, it
 flinches (Get Hit), and at 0 it dies: it stops wandering and blocking the way, falls into Death 1
 and lies in Dead 1 (when its set has it). The game's deaths are often a single frame, the pose on
-the ground (the game lets physics drop the body); the fall to it is ours: 0.7 s from the pose shown
-at that moment. A corpse lies 8 s, then sinks into the ground over 2 s and is gone (our times). The attacked foe's name and life show at the top. Our own: every monster at level 1 (the
+the ground, or with no Dead pose the start of a physics fall whose bones stand as high as alive
+(the game lets physics drop the body). Ours, in place of the physics: 0.7 s from the pose shown at
+that moment to the death's pose, and a body with no Dead pose tipped over backwards (away from the
+hero, about its feet, speeding up as it falls); then every body is set down so its lowest bone is
+0.3 units above the ground. A corpse lies 8 s, then sinks into the ground over 2 s and is gone
+(our times). The attacked foe's name and life show at the top. Our own: every monster at level 1 (the
 world's level is not read yet) and the hero's damage, 2 to 3 a swing and twice that for a skill
 (the skills' damage formulas are not matched to their effects yet).
 

@@ -103,6 +103,7 @@ const TAG_DEAD := 0x11050     # Dead 1: the pose lying on the ground after Death
 ## the body there). Ours: the body cross-fades into it over DEATH_FALL seconds; a corpse lies
 ## CORPSE_TIME seconds, then sinks SINK_DEPTH game units into the ground over SINK_TIME and is gone.
 const DEATH_FALL := 0.7
+const BODY_REST := 0.3  # game units from the ground to a lying body's lowest bone (our choice)
 const CORPSE_TIME := 8.0
 const SINK_TIME := 2.0
 const SINK_DEPTH := 6.0
@@ -2241,10 +2242,38 @@ func _die(g: Object, piece: Node3D) -> void:
 		bodies[sq].erase(piece)
 		body_square.erase(piece)
 	world_actors.erase(piece)  # no longer pointed at, picked or hit
+	piece.set_meta("posed", false)
 	var fall := _act_once(g, piece, TAG_DEATH, true, DEATH_FALL)
 	if fall < 0.0:
 		fall = 0.0
+	# A one-frame death with no Dead pose is the game's start of a physics fall (its bones stand as
+	# high as alive): ours tips the body over backwards, away from the hero, about its feet.
+	if piece.get_meta("posed", false) and _act_animation(g, piece, TAG_DEAD).is_empty():
+		var upright := piece.basis
+		var tip := create_tween()
+		tip.tween_method(func(f: float) -> void:
+			piece.basis = upright * Basis(Vector3(0, 1, 0), -PI / 2.0 * f), 0.0, 1.0, DEATH_FALL) \
+				.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
 	get_tree().create_timer(fall + 0.05).timeout.connect(_lie_dead.bind(g, piece))
+
+
+## The anim set's animation for `tag` on a placed actor ("" when none), looked up once.
+func _act_animation(g: Object, piece: Node3D, tag: int) -> String:
+	var actor := String(piece.get_meta("actor", ""))
+	var key_of := "%s|%x" % [actor, tag]
+	if not get_hit_anims.has(key_of):
+		get_hit_anims[key_of] = _tagged_animation(g.call("actor_info", actor), [tag])
+	return get_hit_anims[key_of]
+
+
+## How far a placed actor's lowest bone is above its place (game units, in its parent's space).
+func _lowest_bone(piece: Node3D) -> float:
+	var low := INF
+	var back: Transform3D = (piece.get_parent() as Node3D).global_transform.affine_inverse()
+	for sk: Skeleton3D in ModelLoader.find_all(piece, "Skeleton3D"):
+		for b in sk.get_bone_count():
+			low = minf(low, (back * (sk.global_transform * sk.get_bone_global_pose(b)).origin).z)
+	return low - piece.position.z if low < INF else 0.0
 
 
 ## After the fall: the Dead 1 pose when its set has one (else the death's last pose held), and after
@@ -2252,10 +2281,22 @@ func _die(g: Object, piece: Node3D) -> void:
 func _lie_dead(g: Object, piece: Node3D) -> void:
 	if not is_instance_valid(piece):
 		return
-	_act_once(g, piece, TAG_DEAD, true, 0.2, false)
+	var lie := _act_once(g, piece, TAG_DEAD, true, 0.2, false)
+	get_tree().create_timer(maxf(lie, 0.0) + 0.05).timeout.connect(_settle_dead.bind(piece))
+
+
+## A lying body moved down (or up) so its lowest bone is BODY_REST above the ground, then left for
+## CORPSE_TIME, sunk and hidden.
+func _settle_dead(piece: Node3D) -> void:
+	if not is_instance_valid(piece):
+		return
+	var low := _lowest_bone(piece)
+	if absf(low - BODY_REST) > 0.05:
+		var settle := create_tween()
+		settle.tween_property(piece, "position:z", piece.position.z - (low - BODY_REST), 0.15)
 	var sink := create_tween()
 	sink.tween_interval(CORPSE_TIME)
-	sink.tween_property(piece, "position:z", piece.position.z - SINK_DEPTH, SINK_TIME)
+	sink.tween_property(piece, "position:z", -SINK_DEPTH, SINK_TIME).as_relative()
 	sink.tween_callback(func() -> void:  # hidden, not freed: the lists of players and lights keep it
 		piece.visible = false
 		_actor_player(piece).active = false
@@ -2271,11 +2312,7 @@ func _flinch(g: Object, piece: Node3D) -> bool:
 ## `blend` seconds; `hold` keeps its last pose. An animation shorter than the blend (a one-frame pose)
 ## is held that long, so the cross-fade is seen whole. Its length, or -1 when it has none.
 func _act_once(g: Object, piece: Node3D, tag: int, hold: bool, blend := 0.05, turn := true) -> float:
-	var actor := String(piece.get_meta("actor", ""))
-	var key_of := "%s|%x" % [actor, tag]
-	if not get_hit_anims.has(key_of):
-		get_hit_anims[key_of] = _tagged_animation(g.call("actor_info", actor), [tag])
-	var ani: String = get_hit_anims[key_of]
+	var ani := _act_animation(g, piece, tag)
 	var anim := _bound_animation(g, piece, piece.get_meta("app"), ani) if not ani.is_empty() else null
 	if anim == null or anim.length < 0.0:
 		return -1.0
@@ -2295,6 +2332,7 @@ func _act_once(g: Object, piece: Node3D, tag: int, hold: bool, blend := 0.05, tu
 	var key := StringName(("%s_0" % ani).validate_node_name())
 	if anim.length < blend:  # a pose: reached from the pose shown now, over `blend` seconds
 		key = StringName("pose_%x" % tag)
+		piece.set_meta("posed", true)
 		if lib.has_animation(key):
 			lib.remove_animation(key)
 		lib.add_animation(key, _from_current_pose(player, anim, blend))

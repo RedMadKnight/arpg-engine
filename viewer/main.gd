@@ -2249,11 +2249,15 @@ func _texture_native_parts(g: Object, info: Dictionary, look: int, root: Node = 
 		var shader := shaders[look] if look < shaders.size() else ""
 		mi.set_meta("shader", shader)  # the game's shader map name, for looking into a location
 		mi.set_meta("diffuse", diffuse[look])
+		# a shader map named scene_opaque... is opaque whatever the diffuse's alpha holds: on the
+		# layered grounds (scene_opaque_5_layer_floor and the like) that alpha is not an opacity, and
+		# reading it as one dropped the ground of trOUT_TownAttack (our reading of the names)
+		var see_through := _has_alpha(diffuse[look], texture) and not shader.to_lower().begins_with("scene_opaque")
 		var material: Material = _location_material(g, shader, texture, look_slots) if alpha else null
 		if material == null and alpha and _is_water(diffuse[look], look_slots):
 			material = _water_shader_material(texture, false)
 		if material == null and alpha and look_slots.has(LIGHTMAP_SLOT):
-			material = _lightmapped_material(g, texture, look_slots[LIGHTMAP_SLOT], _has_alpha(diffuse[look], texture),
+			material = _lightmapped_material(g, texture, look_slots[LIGHTMAP_SLOT], see_through,
 					shader.to_lower().begins_with("scene_foliage"))
 			if material is ShaderMaterial and shader.to_lower().contains("weather_deform"):
 				material.set_shader_parameter("sway", FOLIAGE_SWAY)  # our own size, see the shader
@@ -2261,7 +2265,7 @@ func _texture_native_parts(g: Object, info: Dictionary, look: int, root: Node = 
 			var plain := StandardMaterial3D.new()
 			plain.albedo_texture = texture
 			plain.metallic = 0.0
-			if alpha and _has_alpha(diffuse[look], texture):
+			if alpha and see_through:
 				plain.transparency = (BaseMaterial3D.TRANSPARENCY_ALPHA_DEPTH_PRE_PASS if depth_pre_pass
 						else BaseMaterial3D.TRANSPARENCY_ALPHA)
 			material = plain

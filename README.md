@@ -201,7 +201,10 @@ it is by far the most common one, and the burning roofs of `trOUT_TownAttack` (a
 `trOut_TownAttack_RoofFire*`) put their flames, embers and smoke on with it (107 stand-ins there).
 The native reader also gives each bone's particle system (`snoParticleSystem`), unused so far (no
 appearance of that town has one). Of a file's permutations, the one named as the file is played. Ground textures with transparent pixels
-(fog, overlays) are blended. Each part's material names its shader map (`scene_river`,
+(fog, overlays) are blended. Parts whose shader map is named `scene_opaque...` stay opaque whatever their
+diffuse's alpha holds: on the layered grounds (`scene_opaque_5_layer_floor`,
+`scene_opaque_gloss_5_layer_lightmap_floor_sideproj`) that alpha is not an opacity, and reading it as
+one dropped the whole ground of `trOUT_TownAttack` (our reading of the names). Each part's material names its shader map (`scene_river`,
 `scene_fogPlanes` and the like), and that name picks how a location's see-through surfaces are drawn,
 since the game's own shaders for them are not described: water (`scene_river*`, `scene_large_water*`;
 else a river mask in texture slot 55 or a water normal map as diffuse) gets a tinted, glossy stand-in

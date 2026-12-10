@@ -499,6 +499,7 @@ func _clear_model() -> void:
 		talk.call("stop")
 	if sfx != null:
 		sfx.call("clear")
+	drops.clear()
 	if model != null:
 		model.get_parent().queue_free()
 	model = null
@@ -1521,6 +1522,7 @@ const HudScript := preload("res://viewer/hud.gd")
 const AudioLib := preload("res://viewer/audio.gd")
 const TalkLib := preload("res://viewer/talk.gd")
 const SfxLib := preload("res://viewer/sfx.gd")
+const LootLib := preload("res://viewer/loot.gd")
 var sfx: Node = null     # the sounds of the actors' animations
 var audio: Node = null   # music, ambience and voices of the shown world
 var talk: Node = null    # conversations with friendly actors
@@ -1531,8 +1533,25 @@ var skill_slots := ["", "", "", "", ""]  # the bar's skills: the right button, t
 var skill_ready := {}         # power -> the time (s) it can be used again
 var skill_cooldown := {}      # power -> its whole cooldown (s)
 var last_cast := -100.0       # when a skill was last used (s): Fury ebbs only after a while
-var life := 100.0             # the hero's life (our maximum)
-const LIFE_MAX := 100.0
+var life := 100.0             # the hero's life
+var life_max := 100.0         # its maximum: its hero class's at its level (loot.gd hero_stats)
+## Loot and experience (milestone 6, loot.gd): a foe the hero kills gives its experience and rolls its
+## normal treasure class; the drops fall around the body (gold as the gold item's actor, an item as its
+## actor, each with its name above it). Gold within GOLD_REACH of the hero is taken as it passes; an
+## item is taken by clicking it (the hero walks to it). A level gained refills life and plays the
+## class's level-up line. Ours: all monsters at MONSTER_LEVEL, the drop spread DROP_SPREAD, the reach,
+## and DROP_DELAY seconds after the death before the loot falls.
+var loot: RefCounted = null   # loot.gd, per game folder
+var hero_level := 1
+var hero_xp := 0              # towards the next level
+var gold := 0
+var inventory: Array = []     # the item rows taken
+var hero_stats := {}
+var drops: Array[Node3D] = []
+const GOLD_REACH := 3.0
+const DROP_SPREAD := 4.0
+const DROP_DELAY := 0.6
+const DROP_NAME_HEIGHT := 1.2
 var resource := 0.0
 var resource_spec: Array = ["Resource", 100.0, Color.GRAY, false]  # skills.gd RESOURCES
 var portal_piece: Node3D      # the town portal the hero opened (T), one at a time
@@ -1598,8 +1617,9 @@ func _step_bar(delta: float) -> void:
 	else:
 		resource = minf(top, resource + REFILL * top * delta)
 	if not hero_dead and now - last_hurt > REGEN_AFTER:
-		life = minf(LIFE_MAX, life + LIFE_REGEN * LIFE_MAX * delta)
-	hud.set_life(life, LIFE_MAX)
+		life = minf(life_max, life + LIFE_REGEN * life_max * delta)
+	hud.set_life(life, life_max)
+	_take_gold_near()
 	hud.set_resource(resource_spec[0], resource, top, resource_spec[2])
 	for i in skill_slots.size():
 		var power: String = skill_slots[i]
@@ -2087,7 +2107,8 @@ func _place_hero(g: Object, root: Node3D, at: Vector3, turn: float) -> bool:
 	hero_info = info
 	hero_spawn = at
 	hero_dead = false
-	life = LIFE_MAX
+	_hero_progress(g, false)
+	life = life_max
 	var attack := _hero_animation(info, TAG_ATTACK, weapon_choice)
 	var swing := _bound_animation(g, piece, app, attack) if not attack.is_empty() else null
 	if swing != null:
@@ -2147,6 +2168,15 @@ func _on_world_click(at: Vector2) -> void:
 	if model == null:
 		return
 	var hit := _pick_actor(at)
+	if hit != null and hit.has_meta("loot") and walker != null and walk_map != null:
+		use_target = hit  # an item on the ground: the hero walks to it and takes it
+		walk_path = walk_map.find_path(walker.position, hit.position)
+		if walk_path.size() > 0:
+			walk_path.remove_at(0)
+		_status("walking to %s" % String(hit.get_meta("loot_name", hit.name)))
+		if walk_path.is_empty():
+			_arrive_to_use()
+		return
 	if hit != null and _foe(hit) and walker != null and walk_map != null and walker_player != null:
 		_go_attack(hit, -1)  # a monster or a critter: the hero walks up to it and swings
 		return
@@ -2285,6 +2315,7 @@ func _swing_lands() -> void:
 func _strike(damage: float) -> int:
 	if walker == null or not is_instance_valid(walker):
 		return 0
+	damage *= _damage_scale()
 	var g := _native_game()
 	var facing := walker.rotation.z
 	var hit := 0
@@ -2303,6 +2334,7 @@ func _strike(damage: float) -> int:
 			sfx.call("play_hit", SfxLib.hero_blow(player_choice), piece.global_position)
 		if life <= 0.0:
 			_die(g, piece)
+			_reward(g, piece)
 		else:
 			_flinch(g, piece)
 			for w: Dictionary in wanderers:
@@ -2670,6 +2702,189 @@ func _start_world_sound(g: Object, w: Dictionary) -> void:
 	g.call("conversations_with", "")
 
 
+# --- loot, experience and levels (loot.gd) --------------------------------------------------------
+
+## The hero's attributes and life at its level (`full`: life refilled), and the bar's level, experience
+## and gold. Loot is read once per game folder.
+func _hero_progress(g: Object, full: bool) -> void:
+	if g == null:
+		return
+	if loot == null or loot.get("g") != g:
+		loot = LootLib.new(g)
+	hero_stats = loot.call("hero_stats", player_choice, hero_level)
+	var cls: Dictionary = loot.call("hero_class", player_choice)
+	loot.set("player", {"class": (loot.get("heroes") as Array).find(cls), "level": hero_level,
+			"female": player_choice.to_lower().contains("female")})
+	life_max = float(hero_stats.get("life", 100.0))
+	if full:
+		life = life_max
+	life = minf(life, life_max)
+	_show_progress()
+
+
+func _show_progress() -> void:
+	if loot == null:
+		return
+	var stats := "%s, level %d\nStrength %d\nDexterity %d\nIntelligence %d\nVitality %d\nLife %d\nDamage x%.2f (%s)" % [
+			String(hero_stats.get("class", "")), hero_level, int(hero_stats.get("strength", 0)),
+			int(hero_stats.get("dexterity", 0)), int(hero_stats.get("intelligence", 0)),
+			int(hero_stats.get("vitality", 0)), int(life_max), _damage_scale(), String(hero_stats.get("primary", ""))]
+	if not inventory.is_empty():
+		stats += "\nCarried: " + ", ".join(inventory.map(func(it: Dictionary) -> String: return _item_name(it)))
+	hud.call("set_progress", hero_level, hero_xp, int(loot.call("level_xp", hero_level)), gold, stats)
+
+
+## The hero's damage scale: one plus its primary attribute / 100 (loot.gd, our reading).
+func _damage_scale() -> float:
+	return 1.0 + float(hero_stats.get(String(hero_stats.get("primary", "")), 0)) / 100.0
+
+
+func _difficulty_row() -> Dictionary:
+	return handicaps[difficulty] if difficulty >= 0 and difficulty < handicaps.size() else {}
+
+
+## A foe the hero killed: its experience (with the difficulty's bonus), levels gained, and its loot
+## falling DROP_DELAY seconds later.
+func _reward(g: Object, piece: Node3D) -> void:
+	if loot == null:
+		_hero_progress(g, false)
+	if loot == null:
+		return
+	var hard := _difficulty_row()
+	hero_xp += int(loot.call("kill_xp", MONSTER_LEVEL, float(hard.get("xp_bonus", 0.0))))
+	var gained := 0
+	while int(loot.call("level_xp", hero_level)) > 0 and hero_xp >= int(loot.call("level_xp", hero_level)):
+		hero_xp -= int(loot.call("level_xp", hero_level))
+		hero_level += 1
+		gained += 1
+	if gained > 0:
+		_hero_progress(g, true)
+		_status("level %d: %s" % [hero_level, ", ".join(["strength %d" % int(hero_stats.get("strength", 0)),
+				"dexterity %d" % int(hero_stats.get("dexterity", 0)), "intelligence %d" % int(hero_stats.get("intelligence", 0)),
+				"vitality %d" % int(hero_stats.get("vitality", 0)), "life %d" % int(life_max)])])
+		_hero_line("D_Hero_LevelUp_")
+	else:
+		_show_progress()
+	var mon := String((g.call("actor_info", String(piece.get_meta("actor", ""))) as Dictionary).get("monster", ""))
+	var m: Dictionary = g.call("monster_info", mon) if not mon.is_empty() and g.call("has", mon) else {}
+	var treasure: Array = m.get("treasure", [])
+	if treasure.size() < 2 or String(treasure[1]).is_empty():
+		return
+	var found: Array = loot.call("roll", String(treasure[1]), MONSTER_LEVEL, float(hard.get("gold_find", 0.0)))
+	var at := piece.position
+	get_tree().create_timer(DROP_DELAY).timeout.connect(func() -> void:
+		for d: Dictionary in found:
+			_drop(g, d, at))
+
+
+## The class's own line (`stem` + class + M/F: D_Hero_LevelUp_BarbM), when the game has it.
+func _hero_line(stem: String) -> void:
+	var cls := int((loot.get("player") as Dictionary).get("class", -1))
+	if cls < 0 or sfx == null or walker == null:
+		return
+	var sound := "Sound" + char(92) + stem + String(TalkLib.CLASSES[cls]) + \
+			("F" if player_choice.to_lower().contains("female") else "M") + ".snd"
+	if _native_game().call("has", sound):
+		sfx.call("play_at", sound, walker.global_position)
+
+
+## An item row's name in the viewer's locale (Items.stl, without its leading grammar tag), else its
+## row name.
+var item_names := {}
+func _item_name(it: Dictionary) -> String:
+	var g := _native_game()
+	if item_names.is_empty() and g != null:
+		var list := "StringList" + char(92) + "Items.stl|" + name_locale
+		if not g.call("has", list):
+			list = "StringList" + char(92) + "Items.stl|" + NAME_LOCALE
+		item_names = g.call("string_list", list) if g.call("has", list) else {"": ""}
+	var key: int = ClassDB.class_call_static("D3Game", "hash33", String(it["name"]))
+	var text := String(item_names.get(key, it["name"]))
+	if text.begins_with("[") and text.contains("]"):
+		text = text.substr(text.find("]") + 1)
+	return text
+
+
+## A drop lying near `at`: the item's (or gold's) actor, with its name over it.
+func _drop(g: Object, d: Dictionary, at: Vector3) -> void:
+	if walker == null or not is_instance_valid(walker):
+		return
+	var it: Dictionary = d.get("item", {})
+	var actor := String(it.get("actor", ""))
+	var name := ""
+	if d.has("gold"):
+		var pile: Array = (loot.get("items") as Array).filter(func(r: Dictionary) -> bool: return String(r["name"]) == ("Gold3" if int(d["gold"]) < 20 else "Gold4"))
+		actor = String(pile[0]["actor"]) if not pile.is_empty() else ""
+		name = "%d %s" % [int(d["gold"]), _item_name({"name": "Gold1"})]
+	else:
+		name = _item_name(it)
+	var info: Dictionary = g.call("actor_info", actor) if not actor.is_empty() and g.call("has", actor) else {}
+	var app := String(info.get("appearance", ""))
+	var piece := _world_piece(g, app, info.get("looks", []), actor) if not app.is_empty() and g.call("has", app) else null
+	if piece == null:
+		piece = Node3D.new()
+		var box := MeshInstance3D.new()
+		var mesh := BoxMesh.new()
+		mesh.size = Vector3(0.6, 0.6, 0.3)
+		box.mesh = mesh
+		piece.add_child(box)
+	var turn := randf() * TAU
+	var spot := at + Vector3(cos(turn), sin(turn), 0.0) * randf_range(0.5, DROP_SPREAD)
+	var z := at.z
+	if walk_map != null and not walk_map.is_empty():
+		if not walk_map.is_open(walk_map.cell_of(spot)):
+			spot = walk_map.centre_of(walk_map.nearest_walkable(spot))
+		z = walk_map.height_at(spot)
+	piece.position = Vector3(spot.x, spot.y, z)
+	piece.rotation.z = randf() * TAU
+	piece.name = "Drop"
+	piece.set_meta("actor", actor)
+	piece.set_meta("app", app)
+	piece.set_meta("loot", d)
+	piece.set_meta("loot_name", name)
+	var label := Label3D.new()
+	label.text = name
+	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	label.no_depth_test = true
+	label.fixed_size = true
+	label.pixel_size = 0.0015
+	label.font_size = 28
+	label.outline_size = 8
+	label.modulate = Color(0.95, 0.85, 0.4) if d.has("gold") else Color(0.92, 0.92, 0.92)
+	label.position = Vector3(0, 0, DROP_NAME_HEIGHT)
+	piece.add_child(label)
+	walker.get_parent().add_child(piece)
+	world_actors.append(piece)
+	drops.append(piece)
+
+
+## Gold lying within GOLD_REACH of the hero is taken.
+func _take_gold_near() -> void:
+	if walker == null or hero_dead or drops.is_empty():
+		return
+	for piece: Node3D in drops.duplicate():
+		if is_instance_valid(piece) and (piece.get_meta("loot") as Dictionary).has("gold") \
+				and _flat_distance(piece.position, walker.position) < GOLD_REACH:
+			_take(piece)
+
+
+## The hero takes a drop: gold to its purse, an item to what it carries.
+func _take(piece: Node3D) -> void:
+	var d: Dictionary = piece.get_meta("loot")
+	if d.has("gold"):
+		gold += int(d["gold"])
+		if sfx != null:
+			sfx.call("play_at", "Sound" + char(92) + "INV_Gold.snd", piece.global_position)
+		_status("+%d gold (%d)" % [int(d["gold"]), gold])
+	else:
+		inventory.append(d["item"])
+		_status("taken: %s" % String(piece.get_meta("loot_name", "")))
+	drops.erase(piece)
+	world_actors.erase(piece)
+	piece.queue_free()
+	_show_progress()
+
+
 ## The hero has stopped on the way to `use_target`: near enough, it turns to it and uses it.
 func _arrive_to_use() -> void:
 	var piece := use_target
@@ -2677,6 +2892,12 @@ func _arrive_to_use() -> void:
 	if piece == null or not is_instance_valid(piece) or walker == null:
 		return
 	var d := piece.position - walker.position
+	if piece.has_meta("loot"):
+		if Vector2(d.x, d.y).length() <= USE_REACH:
+			_take(piece)
+		else:
+			_status("%s: cannot get close enough to take it" % String(piece.get_meta("loot_name", "")))
+		return
 	if Vector2(d.x, d.y).length() > USE_REACH:
 		_status("%s: cannot get close enough to use it" % piece.name)
 		return
@@ -2974,7 +3195,7 @@ func _hero_respawns() -> void:
 		w["hunting"] = false
 	walker.position = hero_spawn
 	_move_body(walker)
-	life = LIFE_MAX
+	life = life_max
 	resource = 0.0 if resource_spec[3] else float(resource_spec[1])
 	hero_dead = false
 	walker_player.play(&"idle", 0.1)

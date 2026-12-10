@@ -13,6 +13,12 @@ const size_t ITEM_TYPES_SLOT = 0x28, ITEM_TYPE_ROW = 96;
 const size_t ITEMS_SLOT = 0x38, ITEM_ROW = 696;
 const size_t MONSTER_LEVELS_SLOT = 0x78, MONSTER_LEVEL_ROW = 240, MONSTER_HEALTH_AT = 0x14;
 const size_t HANDICAPS_SLOT = 0x148, HANDICAP_ROW = 32;
+const size_t EXPERIENCE_SLOT = 0x48, EXPERIENCE_ROW = 496, MONSTER_XP_AT = 0xAC;
+const size_t LOOT_SLOT = 0xC8, LOOT_ROW = 92;
+const size_t LABELS_SLOT = 0xB8, LABEL_ROW = 32;
+const size_t HEROES_SLOT = 0x98, HERO_ROW = 264;
+const size_t CLASS_STATS_AT = 0xBC;
+const size_t TREASURE_MODIFIER = 132;
 
 // The row's name: the text its first pair addresses, up to the first zero (d3sno _name_text:
 // printable ASCII only, else no name).
@@ -87,6 +93,9 @@ bool parse_balance(const uint8_t *data, size_t size, const std::string &build, B
 				for (int i = 0; i < 4; i++) {
 					t.body_slots[i] = v.i32(row + 0x2C + 4 * i);
 				}
+				for (int i = 0; i < 5; i++) {
+					t.labels[i] = v.i32(row + 0x4C + 4 * i);
+				}
 				out.item_types.push_back(t);
 			}
 		} else if (out.type == BALANCE_ITEMS) {
@@ -97,12 +106,72 @@ bool parse_balance(const uint8_t *data, size_t size, const std::string &build, B
 				it.gbid = gbid(it.name);
 				it.actor = v.i32(row + 0x18);
 				it.type = v.i32(row + 0x1C);
+				it.flags = v.u32(row + 0x20);
+				it.level = v.i32(row + 0x28);
+				it.required_level = v.i32(row + 0x5C);
+				for (int i = 0; i < 5; i++) {
+					it.labels[i] = v.i32(row + 0xB4 + 4 * i);
+				}
+				it.damage_min = v.f32(row + 0xCC);
+				it.damage_delta = v.f32(row + 0xD0);
+				it.attacks_per_second = v.f32(row + 0xDC);
+				it.armor = v.f32(row + 0xE0);
 				out.items.push_back(it);
 			}
 		} else if (out.type == BALANCE_MONSTER_LEVELS) {
 			for (uint64_t row : rows_of(v, MONSTER_LEVELS_SLOT, MONSTER_LEVEL_ROW, "monster levels")) {
 				v.need(row, MONSTER_LEVEL_ROW, "monster level row");
 				out.monster_health.push_back(v.f32(row + MONSTER_HEALTH_AT));
+				out.monster_xp.push_back(v.f32(row + MONSTER_XP_AT));
+			}
+		} else if (out.type == BALANCE_EXPERIENCE) {
+			for (uint64_t row : rows_of(v, EXPERIENCE_SLOT, EXPERIENCE_ROW, "experience")) {
+				v.need(row, EXPERIENCE_ROW, "experience row");
+				ExperienceLevel e;
+				e.delta_xp = int64_t(uint64_t(v.u32(row)) | (uint64_t(v.u32(row + 4)) << 32));
+				e.life_per_vitality = v.f32(row + 0x14);
+				for (int c = 0; c < HERO_CLASSES; c++) {
+					for (int s = 0; s < 4; s++) {
+						e.stats[c][s] = v.i32(row + CLASS_STATS_AT + 16 * c + 4 * s);
+					}
+				}
+				out.experience.push_back(e);
+			}
+		} else if (out.type == BALANCE_HEROES) {
+			for (uint64_t row : rows_of(v, HEROES_SLOT, HERO_ROW, "heroes")) {
+				v.need(row, HERO_ROW, "hero row");
+				Hero h;
+				h.name = row_name(v, row);
+				h.male = v.i32(row + 0x18);
+				h.female = v.i32(row + 0x1C);
+				h.primary_attribute = v.i32(row + 0x48);
+				for (int i = 0; i < 4; i++) {
+					h.stats[i] = v.f32(row + 0x54 + 4 * i);
+				}
+				h.life = v.f32(row + 0x64);
+				h.life_per_level = v.f32(row + 0x68);
+				h.resource = v.f32(row + 0x78);
+				out.heroes.push_back(h);
+			}
+		} else if (out.type == BALANCE_LABELS) {
+			for (uint64_t row : rows_of(v, LABELS_SLOT, LABEL_ROW, "labels")) {
+				v.need(row, LABEL_ROW, "label row");
+				Label l;
+				l.name = row_name(v, row);
+				l.index = v.i32(row + 0x18);
+				out.labels.push_back(l);
+			}
+		} else if (out.type == BALANCE_LOOT) {
+			for (uint64_t row : rows_of(v, LOOT_SLOT, LOOT_ROW, "loot distribution")) {
+				v.need(row, LOOT_ROW, "loot row");
+				LootLevel l;
+				l.level = v.i32(row);
+				for (int i = 0; i < 3; i++) {
+					l.weight[i] = v.i32(row + 0x4 + 4 * i);
+					l.min[i] = v.i32(row + 0x10 + 4 * i);
+					l.delta[i] = v.i32(row + 0x1C + 4 * i);
+				}
+				out.loot.push_back(l);
 			}
 		} else if (out.type == BALANCE_HANDICAPS) {
 			for (uint64_t row : rows_of(v, HANDICAPS_SLOT, HANDICAP_ROW, "handicap levels")) {
@@ -142,6 +211,120 @@ bool parse_monster(const uint8_t *data, size_t size, const std::string &build, M
 		out.combat_radius = v.f32(0x10 + 0x28);
 		for (int i = 0; i < count; i++) {
 			out.modifiers.push_back(v.f32(at + 4 * uint64_t(i)));
+		}
+		if (build == "switch" && size >= 0x10 + 0x3B0) {
+			out.gold = v.i32(0x10 + 0x2A4);
+			for (int i = 0; i < 5; i++) {
+				out.treasure[i] = v.i32(0x10 + 0x39C + 4 * uint64_t(i));
+			}
+		}
+	} catch (const bin::FormatError &e) {
+		error = e.what();
+		return false;
+	}
+	return true;
+}
+
+bool parse_condition(const uint8_t *data, size_t size, const std::string &build, Condition &out, std::string &error) {
+	out = Condition();
+	if (build != "switch") {
+		error = "conditions are read on Switch only (" + build + ")";
+		return false;
+	}
+	try {
+		bin::View v{ data, size, false };
+		const uint64_t r = 0x10;
+		v.need(0, r + 0x4D8, "condition record");
+		if (v.u32(0) != SIGNATURE) {
+			bin::raise("bad SNO signature");
+		}
+		out.male = v.i32(r + 0xC) != 0;
+		out.female = v.i32(r + 0x10) != 0;
+		for (int c = 0; c < HERO_CLASSES; c++) {
+			out.classes[c] = v.i32(r + 0x14 + 4 * uint64_t(c)) != 0;
+		}
+		out.story = v.i32(r + 0x30) != 0;
+		out.adventure = v.i32(r + 0x34) != 0;
+		out.at_max_level = v.i32(r + 0x38) != 0;
+		out.below_max_level = v.i32(r + 0x3C) != 0;
+		out.level_min = v.i32(r + 0xC4);
+		out.level_max = v.i32(r + 0xC8);
+		for (int i = 0; i < 5; i++) {
+			out.ranks[i] = v.i32(r + 0x148 + 4 * uint64_t(i)) != 0;
+		}
+		// the other tests (d3sno layouts names; slots of a repeated field share its name)
+		static const struct {
+			uint32_t at, count, step;
+			const char *name;
+		} ints[] = { { 0x40, 3, 8, "lore" }, { 0x58, 3, 16, "quest" }, { 0x88, 1, 4, "reward_act" },
+			{ 0x8C, 2, 4, "reward_acts" }, { 0x94, 3, 16, "item" }, { 0xCC, 2, 4, "lootee_level" },
+			{ 0xD4, 2, 4, "difficulty_level" }, { 0xDC, 2, 4, "rift_tier" }, { 0xE8, 2, 4, "act" },
+			{ 0xF0, 2, 4, "players" }, { 0xF8, 1, 4, "world" }, { 0xFC, 1, 4, "level_area" },
+			{ 0x100, 1, 4, "quest_range" }, { 0x104, 1, 4, "follower" }, { 0x10C, 3, 8, "label" },
+			{ 0x124, 3, 12, "skill" }, { 0x15C, 4, 4, "blood_shards" }, { 0x16C, 15, 4, "monster_actor" },
+			{ 0x4A8, 3, 12, "buff_power" }, { 0x4D0, 2, 4, "recipes" } };
+		for (const auto &f : ints) {
+			for (uint32_t i = 0; i < f.count; i++) {
+				int32_t value = v.i32(r + f.at + f.step * i);
+				if (value != -1 && value != 0) {
+					out.others.push_back(f.name);
+					break;
+				}
+			}
+		}
+		for (int t = 0; t < 6; t++) {
+			if (v.data[r + 0x1A8 + 128 * uint64_t(t)] != 0) {
+				out.others.push_back(t < 3 ? "game_flag" : "player_flag");
+				break;
+			}
+		}
+	} catch (const bin::FormatError &e) {
+		error = e.what();
+		return false;
+	}
+	return true;
+}
+
+bool parse_treasure_class(const uint8_t *data, size_t size, const std::string &build, TreasureClass &out,
+		std::string &error) {
+	out = TreasureClass();
+	if (build != "switch") {
+		error = "treasure classes are read on Switch only (" + build + ")";
+		return false;
+	}
+	try {
+		bin::View v{ data, size, false };
+		v.need(0, 0x10 + 0x34, "treasure class record");
+		if (v.u32(0) != SIGNATURE) {
+			bin::raise("bad SNO signature");
+		}
+		out.no_drop_chance = v.f32(0x10 + 0xC);
+		out.choose = v.i32(0x10 + 0x10);
+		out.forced_level = v.i32(0x10 + 0x14);
+		uint32_t count = v.u32(0x10 + 0x1C);
+		bin::Pair p = v.pair(0x10 + 0x28, "modifiers");
+		if (uint64_t(p.size) != uint64_t(count) * TREASURE_MODIFIER) {
+			bin::raise("modifiers: pair size " + std::to_string(p.size) + " for " + std::to_string(count));
+		}
+		bin::View mods = v.pair_data(p, "modifiers");
+		for (uint32_t i = 0; i < count; i++) {
+			uint64_t at = uint64_t(i) * TREASURE_MODIFIER;
+			DropModifier m;
+			m.kind = mods.i32(at);
+			m.sub_treasure = mods.i32(at + 0x4);
+			m.chance = mods.f32(at + 0x8);
+			m.weight = mods.i32(at + 0xC);
+			m.quality = mods.i32(at + 0x10);
+			m.label = mods.i32(at + 0x14);
+			m.condition = mods.i32(at + 0x1C);
+			m.item = mods.i32(at + 0x20);
+			m.quantity = mods.i32(at + 0x58);
+			m.quantity_range = mods.i32(at + 0x5C);
+			m.gold_scale = mods.f32(at + 0x7C);
+			for (int k = 0; k < 5; k++) {
+				m.label_masks[k] = mods.u32(at + 0x60 + 4 * uint64_t(k));
+			}
+			out.modifiers.push_back(m);
 		}
 	} catch (const bin::FormatError &e) {
 		error = e.what();

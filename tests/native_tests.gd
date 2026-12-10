@@ -324,7 +324,7 @@ func _initialize() -> void:
 	check(game.list("Actor\\*").size() == 3, "list Actor\\* gives 3, got " + str(game.list("Actor\\*")))
 	check(game.list("actor/*.ACR").size() == 3, "list folds case and slashes")
 	# the CoreTOC index inside the archive (make_cpk_fixture.TOC)
-	check(game.index_size() == 16, "index has 16 names, got " + str(game.index_size()))
+	check(game.index_size() == 17, "index has 17 names, got " + str(game.index_size()))
 	check(game.index_unread().is_empty(), "index read: " + str(game.index_unread()))
 	check(game.sno_name(1, 10) == "TA_Box", "sno_name(1, 10)")
 	check(game.sno_name(1, -7) == "TA Gate (Prison)", "sno_name of a negative handle")
@@ -339,6 +339,7 @@ func _initialize() -> void:
 	_check_navigation(game)
 	_check_balance(game)
 	_check_sound(game)
+	_check_loot(game)
 	check(not game.has("Actor\\Missing.acr"), "has() of a missing file")
 	game.read("Actor\\Missing.acr")
 	check(not game.get_error().is_empty(), "reading a missing file sets an error")
@@ -457,3 +458,23 @@ func _check_navigation(game: RefCounted) -> void:
 	var path := map.find_path(map.centre_of(Vector2i(2, 1)), map.centre_of(Vector2i(1, 2)))
 	check(path.size() == 3 and path[1] == map.centre_of(Vector2i(2, 2)), "path round the closed corner: " + str(path))
 	check(map.nearest_walkable(Vector3(-20, -20, 0), 2) == Vector2i(-8, -8), "nothing walkable within reach")
+
+
+func _check_loot(game: Object) -> void:
+	var tc: Dictionary = game.treasure_class_info("TreasureClass\\TA_Loot.trs")
+	var mods: Array = tc.get("modifiers", [])
+	check(is_equal_approx(float(tc.get("no_drop_chance", 0)), 0.25) and tc.get("choose") == 0 and mods.size() == 2,
+			"treasure_class_info: " + str(tc) + " " + game.get_error())
+	if mods.size() == 2:
+		check(mods[0]["kind"] == 0 and mods[0]["treasure"] == "TreasureClass\\TA_Loot.trs"
+				and is_equal_approx(mods[0]["chance"], 0.5) and mods[0]["weight"] == 3 and mods[0]["condition"] == "",
+				"nested treasure modifier: " + str(mods[0]))
+		check(mods[1]["kind"] == 1 and mods[1]["label"] == 46 and mods[1]["quantity"] == 1
+				and mods[1]["quantity_range"] == 2 and mods[1]["label_masks"][1] == 1 << 14
+				and is_equal_approx(mods[1]["gold_scale"], 2.0), "label modifier: " + str(mods[1]))
+	var levels: Dictionary = game.balance_info("GameBalance\\TA_MonsterLevels.gam")
+	check((levels.get("monster_xp", PackedFloat32Array()) as PackedFloat32Array).size()
+			== (levels.get("monster_health", PackedFloat32Array()) as PackedFloat32Array).size(),
+			"monster levels give an Exp per level: " + str(levels.get("monster_xp")))
+	var mon: Dictionary = game.monster_info("Monster\\TA_Foe.mon")
+	check(mon.get("treasure", []).size() == 5 and mon.get("gold", -1) is int, "monster_info treasure: " + str(mon.get("treasure")))

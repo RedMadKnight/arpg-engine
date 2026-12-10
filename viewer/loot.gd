@@ -1,0 +1,263 @@
+## Loot, experience and hero levels from the game balance tables (D3Game.balance_info,
+## treasure_class_info, monster_info; layouts from d3sno).
+##
+## A monster's drop is its normal treasure class (.mon, d3sno layouts monster +0x3A0). A treasure
+## class drops nothing with its no-drop chance; otherwise it picks one of its modifiers by weight
+## (choose kinds 0 and 3) or rolls each by its chance (1 and 2). A modifier is a nested treasure class
+## (kind 0), a random item by label (1) or one item (2); kinds 3 and 4 (legendaries) are left out. A
+## modifier with a condition file (+0x1C) takes part only when the player meets it (passes()). The art
+## test, beta quest and placeholder item tables are left out.
+## A label is a bit number into the five 32-bit label words (our reading: the label 46 of
+## NormalGold is word 1 bit 14, the bit only the item type Gold sets; label 1 is Melee's bit): an item
+## carries the labels of its item type and the types above it. Among the items with the bit, not
+## flagged as never dropping (NEVER_DROPS), one is picked
+## whose item level is at most LEVEL_SLACK above the monster's (else the lowest). Gold is the label
+## of the Gold item type: an amount from the loot distribution row of the level (small or large gold
+## by their weights, minimum plus a random part of the range), times the modifier's gold scale and
+## the difficulty's gold find.
+##
+## Experience: a kill gives the monster levels table's Exp at the monster's level, times one plus the
+## difficulty's bonus; a hero level ends after the experience table's DeltaXP. A hero class's
+## (Characters.gam) strength, dexterity, intelligence and vitality start at its level-1 values and grow
+## each level by the experience table's row for its class; its life is its base, plus life per level
+## above 1, plus vitality times the level's life per vitality (our reading of the fields). Its damage
+## is scaled by one plus its primary attribute / 100 (our reading).
+extends RefCounted
+
+const LEVEL_SLACK := 2
+const MAX_DEPTH := 10
+const FLAG_LEGENDARY := 1 << 0
+const FLAG_UNIQUE := 1 << 2
+const FLAG_NO_RANDOM_DROP := 1 << 4
+## Never dropped here (d3sno's flag order, checked on the names of the items that set them): legendary
+## 0, unique 2, no random drop 4, test only 8, deprecated 9, hardcore only 19, torment only 21, tiered
+## loot run only 23.
+const NEVER_DROPS := FLAG_LEGENDARY | FLAG_UNIQUE | FLAG_NO_RANDOM_DROP | (1 << 8) | (1 << 9) | (1 << 19) \
+		| (1 << 21) | (1 << 23)
+## Item tables left out: the art tests, the beta quest items and the placeholders (by file name).
+const SKIPPED_TABLES := ["arttest", "quests_beta", "randomplaceholder"]
+const KIND_TREASURE := 0
+const KIND_LABEL := 1
+const KIND_ITEM := 2
+const STAT_NAMES := ["strength", "dexterity", "intelligence", "vitality"]
+
+var g: Object = null
+var items: Array = []           # item rows (all Items*.gam)
+var by_gbid := {}               # item gbid -> row
+var type_masks := {}            # item type gbid -> PackedInt64Array(5): its labels and its ancestors'
+var gold_bits: Array = []       # [word, bit] of the Gold item type's labels
+var loot_rows: Array = []
+var experience: Array = []
+var heroes: Array = []
+var monster_xp := PackedFloat32Array()
+var treasures := {}             # path -> treasure_class_info
+var by_label := {}              # label -> items
+var conditions := {}            # path -> condition_info
+## The player the conditions test: its hero class index (Characters.gam order), gender and level.
+var player := {"class": -1, "female": false, "level": 1}
+
+
+func _init(game: Object) -> void:
+	g = game
+	var bs := char(92)
+	var types: Array = []
+	for f: String in g.call("list", "GameBalance" + bs + "*.gam"):
+		var b: Dictionary = g.call("balance_info", f)
+		match int(b.get("type", -1)):
+			1: types.append_array(b.get("item_types", []))
+			2:
+				if not SKIPPED_TABLES.any(func(t: String) -> bool: return f.get_file().to_lower().contains(t)):
+					items.append_array(b.get("items", []))
+			3:
+				if experience.is_empty() or f.get_file().to_lower() == "experiencetable.gam":
+					experience = b.get("experience", [])
+			5: monster_xp = b.get("monster_xp", PackedFloat32Array())
+			7: heroes = b.get("heroes", [])
+			12: loot_rows = b.get("loot", [])
+	var by_type := {}
+	for t: Dictionary in types:
+		by_type[int(t["gbid"])] = t
+	for t: Dictionary in types:
+		var mask := PackedInt64Array([0, 0, 0, 0, 0])
+		var at: Variant = t
+		var guard := 0
+		while at != null and guard < 32:
+			for k in 5:
+				mask[k] |= int((at as Dictionary)["labels"][k]) & 0xFFFFFFFF
+			at = by_type.get(int((at as Dictionary)["parent"]))
+			guard += 1
+		type_masks[int(t["gbid"])] = mask
+		if String(t["name"]) == "Gold":
+			for k in 5:
+				for b in 32:
+					if int(t["labels"][k]) & (1 << b):
+						gold_bits.append([k, b])
+	for it: Dictionary in items:
+		by_gbid[int(it["gbid"])] = it
+
+
+## Whether `player` meets a condition file ("" for none): d3sno evaluate_condition's tests (gender,
+## class, player level), story mode (ours: always) and not adventure mode, the maximum level tests
+## (the experience table's last level), and a normal monster's rank; a condition that sets any other
+## test (lore, quest, item, act, world, flags...) is not met (ours: those are not evaluated).
+func passes(condition: String) -> bool:
+	if condition.is_empty():
+		return true
+	if not conditions.has(condition):
+		conditions[condition] = g.call("condition_info", condition) if g.call("has", condition) else {}
+	var c: Dictionary = conditions[condition]
+	if c.is_empty() or not (c["others"] as PackedStringArray).is_empty() or bool(c["adventure"]):
+		return false
+	var female := bool(player["female"])
+	if (bool(c["male"]) and female) or (bool(c["female"]) and not female):
+		return false
+	var classes: Array = c["classes"]
+	var index := int(player["class"])
+	if classes.any(func(b: bool) -> bool: return b) and not (index >= 0 and index < classes.size() and classes[index]):
+		return false
+	var level := int(player["level"])
+	if (int(c["level_min"]) > 0 and level < int(c["level_min"])) or (int(c["level_max"]) > 0 and level > int(c["level_max"])):
+		return false
+	var top := experience.size() + 1
+	if (bool(c["at_max_level"]) and level < top) or (bool(c["below_max_level"]) and level >= top):
+		return false
+	var ranks: Array = c["ranks"]
+	return not ranks.any(func(b: bool) -> bool: return b) or bool(ranks[0])
+
+
+## The drops of a treasure class for a monster of `level`: [{"gold": amount} or {"item": row}].
+func roll(treasure: String, level: int, gold_find := 0.0) -> Array:
+	var out: Array = []
+	_roll(treasure, level, gold_find, out, 0)
+	return out
+
+
+func _roll(treasure: String, level: int, gold_find: float, out: Array, depth: int) -> void:
+	if treasure.is_empty() or depth > MAX_DEPTH:
+		return
+	if not treasures.has(treasure):
+		treasures[treasure] = g.call("treasure_class_info", treasure) if g.call("has", treasure) else {}
+	var tc: Dictionary = treasures[treasure]
+	if tc.is_empty() or randf() < float(tc["no_drop_chance"]):
+		return
+	var mods: Array = (tc["modifiers"] as Array).filter(func(m: Dictionary) -> bool: return passes(String(m.get("condition", ""))))
+	var choose := int(tc["choose"])
+	if choose == 0 or choose == 3:
+		var total := 0
+		for m: Dictionary in mods:
+			total += maxi(0, int(m["weight"]))
+		if total <= 0:
+			return
+		var r := randi() % total
+		for m: Dictionary in mods:
+			r -= maxi(0, int(m["weight"]))
+			if r < 0:
+				_modifier(m, level, gold_find, out, depth)
+				return
+	elif choose == 1 or choose == 2:
+		for m: Dictionary in mods:
+			if randf() < float(m["chance"]):
+				_modifier(m, level, gold_find, out, depth)
+
+
+func _modifier(m: Dictionary, level: int, gold_find: float, out: Array, depth: int) -> void:
+	var count := maxi(1, int(m["quantity"]) + (randi() % (int(m["quantity_range"]) + 1) if int(m["quantity_range"]) > 0 else 0))
+	match int(m["kind"]):
+		KIND_TREASURE:
+			for i in count:
+				_roll(String(m["treasure"]), level, gold_find, out, depth + 1)
+		KIND_LABEL:
+			var label := int(m["label"])
+			if label < 0:
+				return
+			if [label / 32, label % 32] in gold_bits:
+				out.append({"gold": gold(level, float(m["gold_scale"]), gold_find)})
+				return
+			var pick := _item_by_label(label, level)
+			if not pick.is_empty():
+				out.append({"item": pick})
+		KIND_ITEM:
+			var it: Dictionary = by_gbid.get(int(m["item"]), {})
+			if not it.is_empty():
+				out.append({"item": it})
+
+
+func _item_by_label(label: int, level: int) -> Dictionary:
+	if not by_label.has(label):
+		var list: Array = []
+		var word := label / 32
+		var bit := 1 << (label % 32)
+		for it: Dictionary in items:
+			if int(it["flags"]) & NEVER_DROPS:
+				continue
+			var mask: Variant = type_masks.get(int(it["type"]))
+			if mask == null:
+				continue
+			if (int((mask as PackedInt64Array)[word]) | (int(it["labels"][word]) & 0xFFFFFFFF)) & bit:
+				list.append(it)
+		by_label[label] = list
+	var all: Array = by_label[label]
+	if all.is_empty():
+		return {}
+	var fit := all.filter(func(it: Dictionary) -> bool: return int(it["level"]) <= level + LEVEL_SLACK)
+	if fit.is_empty():
+		var low := 1 << 30
+		for it: Dictionary in all:
+			low = mini(low, int(it["level"]))
+		fit = all.filter(func(it: Dictionary) -> bool: return int(it["level"]) == low)
+	return fit[randi() % fit.size()]
+
+
+## A gold amount at `level`: small or large gold of the loot distribution row by their weights.
+func gold(level: int, scale := 1.0, gold_find := 0.0) -> int:
+	var row: Dictionary = {}
+	for r: Dictionary in loot_rows:
+		if int(r["level"]) <= level:
+			row = r
+	if row.is_empty():
+		return maxi(1, int(round(scale * (1.0 + gold_find))))
+	var small := int(row["weight"][1])
+	var large := int(row["weight"][2])
+	var k := 2 if small + large > 0 and randi() % (small + large) >= small else 1
+	var amount := int(row["min"][k]) + randi_range(0, maxi(0, int(row["delta"][k])))
+	return maxi(1, int(round(amount * (scale if scale > 0.0 else 1.0) * (1.0 + gold_find))))
+
+
+## The experience a kill of a monster of `level` gives.
+func kill_xp(level: int, bonus := 0.0) -> int:
+	if monster_xp.is_empty():
+		return 0
+	return int(round(monster_xp[clampi(level, 1, monster_xp.size()) - 1] * (1.0 + bonus)))
+
+
+## The experience from `level` to the next (0 at the last).
+func level_xp(level: int) -> int:
+	return int(experience[level - 1]["delta_xp"]) if level >= 1 and level <= experience.size() else 0
+
+
+## The hero class row of a hero actor (its male or female actor), else {}.
+func hero_class(actor: String) -> Dictionary:
+	for h: Dictionary in heroes:
+		if String(h["male"]).to_lower() == actor.to_lower() or String(h["female"]).to_lower() == actor.to_lower():
+			return h
+	return {}
+
+
+## A hero's attributes at `level`: {strength, dexterity, intelligence, vitality, life, primary}.
+func hero_stats(actor: String, level: int) -> Dictionary:
+	var h := hero_class(actor)
+	if h.is_empty():
+		return {}
+	var index := heroes.find(h)
+	var s: PackedFloat32Array = (h["stats"] as PackedFloat32Array).duplicate()
+	for l in range(1, mini(level, experience.size() + 1)):
+		var gain: Array = experience[l - 1]["stats"]
+		if index < gain.size():
+			for i in 4:
+				s[i] += float(gain[index][i])
+	var per_vit := float(experience[clampi(level, 1, experience.size()) - 1]["life_per_vitality"]) if not experience.is_empty() else 10.0
+	var out := {"life": float(h["life"]) + float(h["life_per_level"]) * (level - 1) + s[3] * per_vit,
+			"primary": STAT_NAMES[clampi(int(h["primary_attribute"]), 0, 2)], "class": String(h["name"])}
+	for i in 4:
+		out[STAT_NAMES[i]] = int(s[i])
+	return out

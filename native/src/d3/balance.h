@@ -19,7 +19,66 @@
 namespace d3 {
 
 const int BALANCE_GROUP = 20;
-const int32_t BALANCE_ITEM_TYPES = 1, BALANCE_ITEMS = 2, BALANCE_MONSTER_LEVELS = 5, BALANCE_HANDICAPS = 28;
+const int32_t BALANCE_ITEM_TYPES = 1, BALANCE_ITEMS = 2, BALANCE_EXPERIENCE = 3, BALANCE_MONSTER_LEVELS = 5,
+		BALANCE_HEROES = 7, BALANCE_LABELS = 11, BALANCE_LOOT = 12, BALANCE_HANDICAPS = 28;
+const int TREASURE_GROUP = 52;
+
+// A hero level (type 3, experience: slot 0x48, 496-byte rows, one per level from 1; d3sno
+// cov_gam_row_fields_switch ExperienceLevel): the experience from this level to the next (DeltaXP,
+// i64 +0), life per vitality (+0x14), and per hero class strength, dexterity, intelligence and
+// vitality (+0xBC demon hunter, +0xCC barbarian, +0xDC wizard, +0xEC witch doctor, +0xFC monk,
+// +0x10C crusader, +0x11C necromancer; 4 i32 each).
+const int HERO_CLASSES = 7;
+struct ExperienceLevel {
+	int64_t delta_xp = 0;
+	float life_per_vitality = 0;
+	int32_t stats[HERO_CLASSES][4] = {};
+};
+
+// Gold by level (type 12, loot distribution: slot 0xC8, 92-byte rows; LootDistEntry): the level
+// (+0), the weights of no, small and large gold (+4, +8, +0xC), their minimums (+0x10..) and ranges
+// (+0x1C..).
+struct LootLevel {
+	int32_t level = 0;
+	int32_t weight[3] = {}, min[3] = {}, delta[3] = {};
+};
+
+// A treasure class (.trs, group 52, d3sno layouts treasure_class; record at 0x10): the chance that
+// nothing drops (+0xC), how its modifiers are picked (+0x10: 0 one of by weight, 1 all of by chance, 2
+// all of shared, 3 one of shared), a forced item level (+0x14) and its drop modifiers (count +0x1C,
+// pair +0x28, 132 bytes each, d3sno drop_modifier): drop kind +0 (0 treasure class, 1 item label, 2
+// item, 3 legendary, 4 class-targeted legendary), sub treasure class +4, chance +8, weight +0xC,
+// quality class row +0x10, item label +0x14, condition (group 51) +0x1C, item row (gbid) +0x20, quantity +0x58, label masks +0x60 (5 words) and its random extra +0x5C, gold
+// multiplier +0x7C.
+struct DropModifier {
+	int32_t kind = -1, sub_treasure = -1, weight = 0, label = -1, condition = -1, quality = -1, item = -1, quantity = 0, quantity_range = 0;
+	float chance = 0, gold_scale = 0;
+	uint32_t label_masks[5] = { 0, 0, 0, 0, 0 };  // +0x60
+};
+struct TreasureClass {
+	float no_drop_chance = 0;
+	int32_t choose = -1, forced_level = 0;
+	std::vector<DropModifier> modifiers;
+};
+// A condition (.cnd, group 51, d3sno layouts condition; record at 0x10, 1240 bytes): the tests d3sno's
+// evaluate_condition checks (male +0xC, female +0x10, one bool per hero class +0x14 (7), player level
+// minimum and maximum +0xC4/+0xC8, 0 no limit), the mode and level tests (story +0x30, adventure +0x34,
+// at maximum level +0x38, below it +0x3C), the monster rank tests (+0x148 normal, champion, rare,
+// unique, boss), and the names of the other tests that are set (an i32 not -1 or 0, a text not empty:
+// d3sno _is_set), which are not evaluated here.
+const int CONDITION_GROUP = 51;
+struct Condition {
+	bool male = false, female = false;
+	bool classes[HERO_CLASSES] = {};
+	int32_t level_min = 0, level_max = 0;
+	bool story = false, adventure = false, at_max_level = false, below_max_level = false;
+	bool ranks[5] = {};
+	std::vector<std::string> others;
+};
+bool parse_condition(const uint8_t *data, size_t size, const std::string &build, Condition &out, std::string &error);
+
+bool parse_treasure_class(const uint8_t *data, size_t size, const std::string &build, TreasureClass &out,
+		std::string &error);
 
 // A difficulty (type 28, handicap levels: slot 0x148, 32-byte rows, d3sno cov_gam_row_fields_switch
 // HandicapLevel): the monsters' health and damage scalars, magic and gold find, experience bonus.
@@ -34,6 +93,7 @@ struct ItemType {
 	int32_t parent = -1;  // the parent type's gbid, -1 for none
 	uint32_t flags = 0;   // Usable, AlwaysMagic, Usable<class>... (bits as stored)
 	int32_t body_slots[4] = { 0, 0, 0, 0 };  // gBodySlots values
+	int32_t labels[5] = { -1, -1, -1, -1, -1 };  // +0x4C
 };
 
 struct Item {
@@ -41,6 +101,29 @@ struct Item {
 	int32_t gbid = -1;
 	int32_t actor = -1;  // SNO handle of the item's actor (group 1), -1 for none
 	int32_t type = -1;   // its item type's gbid
+	// +0x20 flags (bit 4 NoRandomDrop as d3sno lists the flags), item level +0x28, required level +0x5C,
+	// labels +0xB4 (5), damage minimum and range +0xCC/+0xD0, attacks a second +0xDC, armor +0xE0
+	uint32_t flags = 0;
+	int32_t level = 0, required_level = 0;
+	int32_t labels[5] = { -1, -1, -1, -1, -1 };
+	float damage_min = 0, damage_delta = 0, attacks_per_second = 0, armor = 0;
+};
+
+// A hero class (type 7, heroes: slot 0x98, 264-byte rows; HeroData): male and female actors (+0x18,
+// +0x1C), the attribute that drives its damage (+0x48: 0 strength, 1 dexterity, 2 intelligence, as
+// d3sno's enum lists the attributes), strength, dexterity, intelligence and vitality at level 1
+// (+0x54..+0x60), life (+0x64) and life per level (+0x68), primary resource base (+0x78).
+struct Hero {
+	std::string name;
+	int32_t male = -1, female = -1, primary_attribute = -1;
+	float stats[4] = { 0, 0, 0, 0 };
+	float life = 0, life_per_level = 0, resource = 0;
+};
+
+// A label (type 11, labels: slot 0xB8, 32-byte rows): its name and index (+0x18).
+struct Label {
+	std::string name;
+	int32_t index = -1;
 };
 
 struct BalanceFile {
@@ -51,6 +134,11 @@ struct BalanceFile {
 	// minimum, the f32 at +0x14 (d3sno balance _MONSTER_HEALTH_AT, what formula class 101 reads)
 	std::vector<float> monster_health;
 	std::vector<Handicap> handicaps;  // type 28, in the game's order (the easiest first)
+	std::vector<float> monster_xp;            // type 5: each row's Exp (+0xAC)
+	std::vector<ExperienceLevel> experience;  // type 3
+	std::vector<LootLevel> loot;              // type 12
+	std::vector<Label> labels;                // type 11
+	std::vector<Hero> heroes;                 // type 7
 };
 
 // A monster (.mon, d3sno records "monster"; record at 0x10): its flags (+0xC: bit 0 unique, 1 large,
@@ -64,6 +152,11 @@ struct Monster {
 	int32_t race = -1;
 	float idle_radius = 0, combat_radius = 0;
 	std::vector<float> modifiers;
+	// Switch (d3sno layouts nx monster, record-relative): gold granted (+0x2A4) and the treasure
+	// classes (group 52, -1 none) first kill (+0x39C), normal (+0x3A0), rare (+0x3A4), champion
+	// (+0x3A8) and champion minion (+0x3AC); left at their defaults in a shorter record.
+	int32_t gold = 0;
+	int32_t treasure[5] = { -1, -1, -1, -1, -1 };
 };
 
 bool parse_monster(const uint8_t *data, size_t size, const std::string &build, Monster &out, std::string &error);

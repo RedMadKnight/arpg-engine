@@ -45,6 +45,8 @@ var target_name: Label
 var target_bar: ProgressBar
 var target_until := 0.0
 const TARGET_SHOWN := 5.0      # seconds after the last update
+var xp_bar: ProgressBar        # the experience to the next level, under the bar of skills
+var level_label: Label         # level and gold, above the bar of skills at its left
 
 
 func _ready() -> void:
@@ -97,8 +99,26 @@ func _ready() -> void:
 	target_box.resized.connect(place_target)
 	resized.connect(place_target)
 	place_target.call_deferred()
+	xp_bar = ProgressBar.new()
+	xp_bar.show_percentage = false
+	xp_bar.mouse_filter = Control.MOUSE_FILTER_PASS
+	var xp_fill := StyleBoxFlat.new()
+	xp_fill.bg_color = Color(0.85, 0.7, 0.25)
+	xp_bar.add_theme_stylebox_override("fill", xp_fill)
+	var xp_back := StyleBoxFlat.new()
+	xp_back.bg_color = Color(0.05, 0.04, 0.02, 0.85)
+	xp_bar.add_theme_stylebox_override("background", xp_back)
+	add_child(xp_bar)
+	level_label = Label.new()
+	level_label.add_theme_color_override("font_outline_color", Color.BLACK)
+	level_label.add_theme_constant_override("outline_size", 4)
+	level_label.mouse_filter = Control.MOUSE_FILTER_PASS
+	add_child(level_label)
 	var place := func() -> void:  # centred at the bottom of the window, over the status line
 		row.position = Vector2((size.x - row.size.x) / 2.0, size.y - row.size.y - BOTTOM)
+		xp_bar.size = Vector2(row.size.x, 6)
+		xp_bar.position = Vector2(row.position.x, row.position.y + row.size.y + 2)
+		level_label.position = Vector2(row.position.x, row.position.y - level_label.size.y - 2)
 	row.resized.connect(place)
 	resized.connect(place)
 	place.call_deferred()
@@ -249,6 +269,16 @@ func set_target(name: String, value: float, maximum: float) -> void:
 	target_bar.value = value
 	target_box.visible = true
 	target_until = Time.get_ticks_msec() / 1000.0 + TARGET_SHOWN
+
+
+## The hero's level, its experience towards the next (need 0: the last level), its gold, and its
+## attributes in the level label's tooltip.
+func set_progress(level: int, xp: int, need: int, gold: int, stats: String) -> void:
+	xp_bar.max_value = maxi(1, need)
+	xp_bar.value = xp if need > 0 else need
+	xp_bar.tooltip_text = "Experience %d / %d" % [xp, need] if need > 0 else "Highest level"
+	level_label.text = "Level %d    Gold %d" % [level, gold]
+	level_label.tooltip_text = stats
 
 
 func _process(_delta: float) -> void:

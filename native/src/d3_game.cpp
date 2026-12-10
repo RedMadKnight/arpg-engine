@@ -352,6 +352,7 @@ Dictionary D3Game::balance_info(const String &name) {
 				slots.push_back(slot);
 			}
 			d["body_slots"] = slots;
+			d["labels"] = PackedInt32Array({ t.labels[0], t.labels[1], t.labels[2], t.labels[3], t.labels[4] });
 			types.push_back(d);
 		}
 		out["item_types"] = types;
@@ -363,6 +364,14 @@ Dictionary D3Game::balance_info(const String &name) {
 			d["gbid"] = it.gbid;
 			d["actor"] = from_latin1(path_of(1, "Actor", "acr", it.actor));
 			d["type"] = it.type;
+			d["flags"] = int64_t(it.flags);
+			d["level"] = it.level;
+			d["required_level"] = it.required_level;
+			d["labels"] = PackedInt32Array({ it.labels[0], it.labels[1], it.labels[2], it.labels[3], it.labels[4] });
+			d["damage_min"] = it.damage_min;
+			d["damage_delta"] = it.damage_delta;
+			d["attacks_per_second"] = it.attacks_per_second;
+			d["armor"] = it.armor;
 			items.push_back(d);
 		}
 		out["items"] = items;
@@ -372,6 +381,64 @@ Dictionary D3Game::balance_info(const String &name) {
 			health.push_back(h);
 		}
 		out["monster_health"] = health;
+		PackedFloat32Array xp;
+		for (float x : file.monster_xp) {
+			xp.push_back(x);
+		}
+		out["monster_xp"] = xp;
+	} else if (file.type == d3::BALANCE_EXPERIENCE) {
+		// per level from 1: {delta_xp, life_per_vitality, stats: per hero class (demon hunter,
+		// barbarian, wizard, witch doctor, monk, crusader, necromancer) [str, dex, int, vit]}
+		Array rows;
+		for (const d3::ExperienceLevel &e : file.experience) {
+			Dictionary d;
+			d["delta_xp"] = e.delta_xp;
+			d["life_per_vitality"] = e.life_per_vitality;
+			Array stats;
+			for (int c = 0; c < d3::HERO_CLASSES; c++) {
+				stats.push_back(PackedInt32Array({ e.stats[c][0], e.stats[c][1], e.stats[c][2], e.stats[c][3] }));
+			}
+			d["stats"] = stats;
+			rows.push_back(d);
+		}
+		out["experience"] = rows;
+	} else if (file.type == d3::BALANCE_HEROES) {
+		Array rows;
+		for (const d3::Hero &h : file.heroes) {
+			Dictionary d;
+			d["name"] = from_latin1(h.name);
+			d["male"] = from_latin1(path_of(1, "Actor", "acr", h.male));
+			d["female"] = from_latin1(path_of(1, "Actor", "acr", h.female));
+			d["primary_attribute"] = h.primary_attribute;
+			d["stats"] = PackedFloat32Array({ h.stats[0], h.stats[1], h.stats[2], h.stats[3] });
+			d["life"] = h.life;
+			d["life_per_level"] = h.life_per_level;
+			d["resource"] = h.resource;
+			rows.push_back(d);
+		}
+		out["heroes"] = rows;
+	} else if (file.type == d3::BALANCE_LABELS) {
+		Array rows;
+		for (const d3::Label &l : file.labels) {
+			Dictionary d;
+			d["name"] = from_latin1(l.name);
+			d["gbid"] = d3::gbid(l.name);
+			d["index"] = l.index;
+			rows.push_back(d);
+		}
+		out["labels"] = rows;
+	} else if (file.type == d3::BALANCE_LOOT) {
+		// per row: {level, weight, min, delta: [no gold, small gold, large gold]}
+		Array rows;
+		for (const d3::LootLevel &l : file.loot) {
+			Dictionary d;
+			d["level"] = l.level;
+			d["weight"] = PackedInt32Array({ l.weight[0], l.weight[1], l.weight[2] });
+			d["min"] = PackedInt32Array({ l.min[0], l.min[1], l.min[2] });
+			d["delta"] = PackedInt32Array({ l.delta[0], l.delta[1], l.delta[2] });
+			rows.push_back(d);
+		}
+		out["loot"] = rows;
 	} else if (file.type == d3::BALANCE_HANDICAPS) {
 		Array rows;
 		for (const d3::Handicap &h : file.handicaps) {
@@ -409,6 +476,89 @@ Dictionary D3Game::monster_info(const String &name) {
 	PackedFloat32Array mods;
 	for (float f : m.modifiers) {
 		mods.push_back(f);
+	}
+	out["modifiers"] = mods;
+	out["gold"] = m.gold;
+	// treasure classes: first kill, normal, rare, champion, champion minion ("" for none)
+	Array treasure;
+	for (int32_t t : m.treasure) {
+		treasure.push_back(from_latin1(t == -1 ? std::string() : path_of(d3::TREASURE_GROUP, "TreasureClass", "trs", t)));
+	}
+	out["treasure"] = treasure;
+	return out;
+}
+
+Dictionary D3Game::condition_info(const String &name) {
+	Dictionary out;
+	std::vector<uint8_t> bytes;
+	if (!read_bytes(to_latin1(name), bytes)) {
+		return out;
+	}
+	d3::Condition c;
+	std::string message;
+	if (!d3::parse_condition(bytes.data(), bytes.size(), folder_->build(), c, message)) {
+		error_ = from_latin1(message);
+		return out;
+	}
+	out["male"] = c.male;
+	out["female"] = c.female;
+	Array classes;
+	for (bool b : c.classes) {
+		classes.push_back(b);
+	}
+	out["classes"] = classes;  // demon hunter, barbarian, wizard, witch doctor, monk, crusader, necromancer
+	out["level_min"] = c.level_min;
+	out["level_max"] = c.level_max;
+	out["story"] = c.story;
+	out["adventure"] = c.adventure;
+	out["at_max_level"] = c.at_max_level;
+	out["below_max_level"] = c.below_max_level;
+	Array ranks;
+	for (bool b : c.ranks) {
+		ranks.push_back(b);
+	}
+	out["ranks"] = ranks;  // normal, champion, rare, unique, boss
+	PackedStringArray others;
+	for (const std::string &o : c.others) {
+		others.push_back(String(o.c_str()));
+	}
+	out["others"] = others;
+	return out;
+}
+
+Dictionary D3Game::treasure_class_info(const String &name) {
+	Dictionary out;
+	std::vector<uint8_t> bytes;
+	if (!read_bytes(to_latin1(name), bytes)) {
+		return out;
+	}
+	d3::TreasureClass tc;
+	std::string message;
+	if (!d3::parse_treasure_class(bytes.data(), bytes.size(), folder_->build(), tc, message)) {
+		error_ = from_latin1(message);
+		return out;
+	}
+	out["no_drop_chance"] = tc.no_drop_chance;
+	out["choose"] = tc.choose;
+	out["forced_level"] = tc.forced_level;
+	Array mods;
+	for (const d3::DropModifier &m : tc.modifiers) {
+		Dictionary d;
+		d["kind"] = m.kind;
+		d["treasure"] = from_latin1(m.kind == 0 && m.sub_treasure != -1
+						? path_of(d3::TREASURE_GROUP, "TreasureClass", "trs", m.sub_treasure)
+						: std::string());
+		d["chance"] = m.chance;
+		d["weight"] = m.weight;
+		d["quality"] = m.quality;
+		d["label"] = m.label;
+		d["condition"] = from_latin1(m.condition == -1 ? std::string() : path_of(d3::CONDITION_GROUP, "Condition", "cnd", m.condition));
+		d["item"] = m.item;
+		d["quantity"] = m.quantity;
+		d["quantity_range"] = m.quantity_range;
+		d["gold_scale"] = m.gold_scale;
+		d["label_masks"] = PackedInt64Array({ m.label_masks[0], m.label_masks[1], m.label_masks[2], m.label_masks[3], m.label_masks[4] });
+		mods.push_back(d);
 	}
 	out["modifiers"] = mods;
 	return out;
@@ -1563,6 +1713,8 @@ void D3Game::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("appearance_actors", "name"), &D3Game::appearance_actors);
 	ClassDB::bind_method(D_METHOD("balance_info", "name"), &D3Game::balance_info);
 	ClassDB::bind_method(D_METHOD("monster_info", "name"), &D3Game::monster_info);
+	ClassDB::bind_method(D_METHOD("treasure_class_info", "name"), &D3Game::treasure_class_info);
+	ClassDB::bind_method(D_METHOD("condition_info", "name"), &D3Game::condition_info);
 	ClassDB::bind_method(D_METHOD("sound_info", "name"), &D3Game::sound_info);
 	ClassDB::bind_method(D_METHOD("sound_sample", "bank", "sample_hash"), &D3Game::sound_sample);
 	ClassDB::bind_method(D_METHOD("music_info", "name"), &D3Game::music_info);

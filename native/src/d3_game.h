@@ -122,6 +122,8 @@ public:
 	// A monster (.mon): {flags, actor, type, race, idle_radius, combat_radius, modifiers (attribute
 	// slots)}; {} when unreadable.
 	Dictionary monster_info(const String &name);
+	Dictionary treasure_class_info(const String &name);
+	Dictionary condition_info(const String &name);
 	// A sound (.snd): {"permutations": [{"bank": "SoundBank\<name>.sbk", "sample_hash", "weight"}]}.
 	Dictionary sound_info(const String &name);
 	// One sample of a bank by its hash: {"format": "pcm" (16-bit, interleaved) or "ogg" (the Ogg

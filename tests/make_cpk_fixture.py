@@ -63,7 +63,7 @@ TOC = {1: [(10, "TA_Box"), (-7, "TA Gate (Prison)"), (50, "TA_Rig")], 3: [(5, "T
        6: [(40, "TA_Rig_Idle")], 8: [(30, "TA_Rig")], 9: [(20, "TA_Rig")], 33: [(60, "TA_Scene")],
        24: [(70, "TA_Set")], 23: [(80, "TA_Light")],
        61: [(90, "TA_Phys")], 40: [(100, "TA_Bell")], 41: [(110, "TA_Bank")], 62: [(120, "TA_Tune")],
-       5: [(130, "TA_Air")], 12: [(140, "TA_Chat")]}
+       5: [(130, "TA_Air")], 12: [(140, "TA_Chat")], 52: [(150, "TA_Loot")]}
 ANIM_TAG = 0x11000  # the anim set's tag for TA_Rig_Idle: Neutral (d3sno cov_tags), what a placed actor plays
 
 
@@ -527,6 +527,29 @@ def switch_mon() -> bytes:
 BELL_HASH = 0xBE11
 
 
+def switch_trs() -> bytes:
+    """A Switch treasure class (d3sno layouts treasure_class, record at 0x10): no-drop chance 0.25,
+    choose kind 0 (one of by weight), two 132-byte drop modifiers: itself again (kind 0, handle 150,
+    chance 0.5, weight 3) and gold by label 46 (kind 1, weight 7, quantity 1 + 2, label mask word 1
+    bit 14, gold scale 2). Made up."""
+    import struct
+
+    out = _sno(0, 0x10 + 0x34)
+    struct.pack_into("<fiii", out, 0x10 + 0xC, 0.25, 0, 0, 0)
+    struct.pack_into("<i", out, 0x10 + 0x1C, 2)
+    nest = bytearray(132)
+    struct.pack_into("<iifi", nest, 0, 0, 150, 0.5, 3)
+    struct.pack_into("<i", nest, 0x1C, -1)
+    gold = bytearray(132)
+    struct.pack_into("<iifiii", gold, 0, 1, -1, 1.0, 7, -1, 46)
+    struct.pack_into("<i", gold, 0x1C, -1)
+    struct.pack_into("<2i", gold, 0x58, 1, 2)
+    struct.pack_into("<I", gold, 0x64, 1 << 14)
+    struct.pack_into("<f", gold, 0x7C, 2.0)
+    struct.pack_into("<2I", out, 0x10 + 0x28, *_put(out, bytes(nest + gold)))
+    return bytes(out)
+
+
 def switch_snd() -> bytes:
     """A Switch sound (d3sno sound.py: permutations pair 0x54, count 0x5C, 64-byte records): one
     permutation of bank 110 (TA_Bank), sample hash BELL_HASH, weight 100. Made up."""
@@ -660,6 +683,7 @@ def main() -> None:
         ("Music\\TA_Tune.mus", switch_mus()),
         ("AmbientSound\\TA_Air.ams", switch_ams()),
         ("Conversation\\TA_Chat.cnv", switch_cnv()),
+        ("TreasureClass\\TA_Loot.trs", switch_trs()),
     ]
     stream = b""
     locations = []

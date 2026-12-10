@@ -413,7 +413,32 @@ radii are 0, the hero's 100 life regenerating 2% a second after 5 s unhurt, and 
 bonus; d3sno's HandicapLevel fields), Normal (x1) to Torment XVI (life x222220, damage x815). The
 foes' life and damage are multiplied by the chosen level's scalars; a change gives the living foes
 their full life at the new level. The levels' names are ours, as the game shows them (the table
-has none); gold, magic find and experience are not used yet.
+has none); its gold find and experience bonus scale the loot and experience below (magic find is
+not used yet).
+
+**Loot, experience and levels** (`native/src/d3/balance.*`, `viewer/loot.gd`): a foe the hero kills
+gives the monster levels table's Exp at its level (40 at level 1), times one plus the difficulty's
+bonus; a hero level ends after the experience table's DeltaXP (280 to level 2). The hero class's
+row of `Characters.gam` (heroes, type 7) gives its strength, dexterity, intelligence and vitality at
+level 1, and the experience table's row of each level adds that class's gains (a barbarian: 10, 8,
+8, 9 at level 1; strength 37 at level 10). Life is the class's base, plus its life per level above
+1, plus vitality times the level's life per vitality; damage is scaled by one plus the primary
+attribute / 100 (both our reading of the fields). The kill rolls the monster's normal treasure
+class (`.mon` +0x3A0, `TreasureClass\*.trs`, d3sno layouts `treasure_class` and `drop_modifier`):
+nothing with its no-drop chance, else one modifier by weight or each by its chance; a modifier is a
+nested class, an item or a random item by label. A label is a bit number into the five label words
+of the item types (our reading, from the data: label 46 is the bit only the Gold type sets); an item
+has the labels of its type and the types above it, and one of the items with the bit, not flagged as
+never dropping (legendary, unique, no random drop, test only, deprecated, hardcore, torment, tiered
+rift; d3sno's flag order checked on the items' names) and at most two levels above the monster, is
+picked. Gold is the amount of the loot distribution row of the level (small or large gold by their
+weights), times the modifier's gold scale and the difficulty's gold find. A modifier with a condition
+(`.cnd`) takes part when the hero meets it: d3sno's evaluate_condition tests (gender, class, player
+level), not adventure mode, the maximum level and monster rank tests; a condition that sets any other
+test (lore, quest, item, act, flags...) is not met. Drops fall around the body as their actors with
+their names (`Items.stl`) above; gold within reach is taken as the hero passes, an item by clicking
+it. The bar shows the level, the experience and the gold (its tooltip the attributes and what the
+hero carries); a level gained refills life and plays the class's level-up line.
 
 **Sound** (`native/src/d3/sound.*`, `viewer/audio.gd`): a world's music (`.mus`, the world's music
 link) plays its playlist entries in random order, each from a random start position in its range to
@@ -520,7 +545,8 @@ checks that the fixtures are what the generators write, and runs both test scrip
    run, the hero's skills listed with their worked-out descriptions; particle effects play)
 6. Combat, AI and loot. (begun: foes from the monster files, their life from the game balance
    tables; hits, deaths, the target's life bar, foes fighting back, difficulty levels; the world's
-   music and ambience, NPC conversations with voices)
+   music and ambience, NPC conversations with voices, sound effects; loot, gold, experience, hero
+   levels and attributes)
 7. Own content in place of the game's.
 
 ## License

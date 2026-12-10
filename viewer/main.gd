@@ -23,8 +23,14 @@ extends Node3D
 ##   --native-world=NAME   lay out this world (.wrl) read straight from the game folder: its scenes and
 ##                         the actors of its markers, under the isometric camera
 ##   --fetch=NAME      export this actor of the game folder into the open export folder and show it
+##   --render-scale=S  draw the 3D view at S of the window's size, sharpened back up by FSR (default
+##                     0.75; 1 draws it at full size)
 
 const SETTINGS := "user://viewer.cfg"
+## The 3D view drawn at three quarters of the window and sharpened back up (FSR 1): on an integrated
+## GPU (Intel UHD 620) the town went from 26 to 36 frames a second with little visible change; the
+## panels and text are 2D and stay sharp.
+const RENDER_SCALE := 0.75
 
 var index: ExportIndex
 var catalog: AnimCatalog
@@ -140,8 +146,16 @@ var dir_dialog: FileDialog
 var args := {}
 
 
+func _apply_render_scale(scale: float) -> void:
+	var viewport := get_viewport()
+	scale = clampf(scale, 0.25, 1.0)
+	viewport.scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR if scale < 1.0 else Viewport.SCALING_3D_MODE_BILINEAR
+	viewport.scaling_3d_scale = scale
+
+
 func _ready() -> void:
 	args = _parse_args(OS.get_cmdline_user_args())
+	_apply_render_scale(float(args.get("render-scale", RENDER_SCALE)))
 	_build_scene()
 	_build_ui()
 	_load_game_settings()

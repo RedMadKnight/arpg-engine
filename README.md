@@ -93,7 +93,7 @@ godot --path . -- --export=<export folder> --actor=<handle> --anim=0
   attached, following its bone in every animation. **x** removes it. A helmet switches the hair to
   the style cut for helmets.
 - Mouse: left drag orbits, right or middle drag pans, the wheel zooms, **F** frames the model.
-- Options after `--`: `--export=DIR`, `--actor=HANDLE`, `--mesh=HANDLE`, `--anim=N`,
+- Options after `--`: `--export=DIR`, `--render-scale=S` (3D view size, default 0.75), `--actor=HANDLE`, `--mesh=HANDLE`, `--anim=N`,
   `--time=SECONDS` (pause there), `--parts=0,3,7`, `--look=N`, `--slots=2:5,9:0,hair:1`,
   `--game=DIR`, `--d3sno=DIR`, `--build=switch`, `--load-list=1`, `--fetch=NAME` (export this game
   actor and show it), `--attach=hp_helm:NAME,hp_shield:NAME` (export when needed and attach),
@@ -335,7 +335,10 @@ only C or the "Camera follows the hero" switch unpins and pins it again (keeping
 the turn): while it is pinned, a drag, W/A/S/D and F leave the view where it is, and clicks walk the
 hero without unpinning it. Option: `--native-world=NAME`. The sun's shadow has two cascades in a
 2048-pixel map, not four in 4096: on an integrated GPU (Intel UHD 620) the town's GPU time fell from
-about 43 ms to 33 ms a frame, with no visible change from the isometric camera.
+about 43 ms to 33 ms a frame, with no visible change from the isometric camera. The 3D view is drawn
+at three quarters of the window's size and sharpened back up by FSR (the panels and text stay sharp):
+the town went from 26 to 36 frames a second there. Option: `--render-scale=1` draws it at full size.
+Of what is left, the town's leaves and grass take about 6 ms a frame by the area they cover.
 
 Building it needs CMake and a C++17 compiler (on Windows, Visual Studio 2022 or later):
 

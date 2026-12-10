@@ -237,6 +237,9 @@ func _ready() -> void:
 	menus.call("remember_bus_levels")
 	menus.call("apply_sound")
 	menus.call("apply_video")
+	if args.has("render-scale"):
+		_apply_render_scale(float(args["render-scale"]))
+	talk.subtitles = bool(_setting("subtitles", true))
 	# the developer tools open at the start unless a world is shown (they are F10 or Menu away)
 	dev_window.visible = not args.has("native-world")
 	name_locale = String(args.get("locale", _setting("locale", NAME_LOCALE)))  # --locale=plPL
@@ -265,6 +268,7 @@ func _ready() -> void:
 		_show_native_world(world if world.contains(char(92)) else "Worlds" + char(92) + world + ".wrl")
 		_apply_view_args()
 		menus.call("skin", native)  # the game's own menu art, when the game folder has it
+		dev_window.theme = menus.theme_art
 		if args.has("screenshot"):
 			_screenshot.call_deferred(String(args["screenshot"]))
 		elif not args.has("no-start-screen"):
@@ -537,6 +541,9 @@ func _clear_model() -> void:
 			child.queue_free()
 	if gameplay_box != null:
 		for child in gameplay_box.get_children():
+			child.queue_free()
+	if hero_box != null:
+		for child in hero_box.get_children():
 			child.queue_free()
 	anim_list.clear()
 	anim_items.clear()
@@ -1209,6 +1216,9 @@ func _add_stand_ins(g: Object, root: Node3D, marks: Array) -> void:
 			if is_instance_valid(n):
 				n.visible = on)
 	world_box.add_child(box)
+	particles_box = box
+	if bool(_setting("low_fx", false)):
+		box.button_pressed = false
 
 
 static func _marker_kind(type: int) -> String:
@@ -1458,7 +1468,7 @@ func _fill_player_box(g: Object, root: Node3D) -> void:
 		_fill_skill_pick(g, skill_pick, skill_text)
 		replace.call())
 	row.add_child(pick)
-	gameplay_box.add_child(row)
+	hero_box.add_child(row)
 	var arms_row := HBoxContainer.new()
 	var arms_label := Label.new()
 	arms_label.text = "Weapon"
@@ -1467,27 +1477,21 @@ func _fill_player_box(g: Object, root: Node3D) -> void:
 		weapon_choice = arms.get_item_id(i)
 		replace.call())
 	arms_row.add_child(arms)
-	gameplay_box.add_child(arms_row)
+	hero_box.add_child(arms_row)
 	_fill_weapon_pick(g, arms)
 	_load_handicaps(g)
 	if not handicaps.is_empty():
-		var level_row := HBoxContainer.new()
-		var level_label := Label.new()
-		level_label.text = "Difficulty"
-		level_row.add_child(level_label)
-		var levels := OptionButton.new()
+		var levels := []  # the game menu's Change Difficulty
 		for i in handicaps.size():
 			var h: Dictionary = handicaps[i]
-			levels.add_item("%s (life x%s, damage x%s)" % [DIFFICULTY_NAMES[i] if i < DIFFICULTY_NAMES.size()
+			levels.append("%s (life x%s, damage x%s)" % [DIFFICULTY_NAMES[i] if i < DIFFICULTY_NAMES.size()
 					else "Level %d" % (i + 1), SkillsLib.number(snappedf(h["health"], 0.01)),
 					SkillsLib.number(snappedf(h["damage"], 0.01))])
-		levels.selected = difficulty
-		levels.item_selected.connect(func(i: int) -> void:
+		menus.call("set_difficulties", levels, difficulty, func(i: int) -> void:
 			difficulty = i
+			_status("difficulty: " + String(levels[i]))
 			for piece in world_actors:  # the living foes at the new difficulty's full life
 				piece.remove_meta("life"))
-		level_row.add_child(levels)
-		gameplay_box.add_child(level_row)
 	var armour_row := HBoxContainer.new()
 	var armour_label := Label.new()
 	armour_label.text = "Armour"
@@ -1500,7 +1504,7 @@ func _fill_player_box(g: Object, root: Node3D) -> void:
 		armour_choice = armour.get_item_id(i)
 		replace.call())
 	armour_row.add_child(armour)
-	gameplay_box.add_child(armour_row)
+	hero_box.add_child(armour_row)
 	var skill_row := HBoxContainer.new()
 	var skill_label := Label.new()
 	skill_label.text = "Skill"
@@ -1510,12 +1514,12 @@ func _fill_player_box(g: Object, root: Node3D) -> void:
 	skill_pick.item_selected.connect(func(i: int) -> void:
 		skill_text.text = SkillsLib.describe(g, skill_pick.get_item_metadata(i), _skill_texts(g)))
 	skill_row.add_child(skill_pick)
-	world_box.add_child(skill_row)
+	hero_box.add_child(skill_row)
 	skill_text.bbcode_enabled = true
 	skill_text.fit_content = true
 	skill_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	skill_text.custom_minimum_size.x = 300
-	world_box.add_child(skill_text)
+	hero_box.add_child(skill_text)
 	_fill_skill_pick(g, skill_pick, skill_text)
 	var follow := CheckButton.new()
 	follow.text = "Camera follows the hero (C)"
@@ -1526,7 +1530,7 @@ func _fill_player_box(g: Object, root: Node3D) -> void:
 			camera.follow = walker
 			camera.toggle_follow())
 	follow_button = follow
-	gameplay_box.add_child(follow)
+	hero_box.add_child(follow)
 
 
 const SkillsLib := preload("res://viewer/skills.gd")
@@ -1538,7 +1542,12 @@ const LootLib := preload("res://viewer/loot.gd")
 const MenusLib := preload("res://viewer/menus.gd")
 var menus: Control = null          # the Menu button, the game menu and its options (menus.gd)
 var dev_window: Window = null      # the developer tools: the export, game folder, lists, world boxes
-var gameplay_box: VBoxContainer    # the options' Gameplay rows: hero, weapon, armour, difficulty...
+var gameplay_box: VBoxContainer    # the options' Gameplay rows (the text language)
+var dev_tabs: TabContainer         # the developer tools' tabs
+var hero_box: VBoxContainer        # its Hero tab: class, weapon, armour, skill, camera
+var scene_env: Environment         # the environment and sun, for the video options
+var scene_sun: DirectionalLight3D
+var particles_box: CheckBox        # the world's particles switch (the Low FX option turns it off)
 var sfx: Node = null     # the sounds of the actors' animations
 var audio: Node = null   # music, ambience and voices of the shown world
 var talk: Node = null    # conversations with friendly actors
@@ -1682,6 +1691,20 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	elif k.keycode == KEY_M and audio != null:
 		_status("sound off" if audio.call("toggle_mute") else "sound on")
 		get_viewport().set_input_as_handled()
+
+
+## An option of the menus that changes the scene (the rest the menus apply themselves).
+func _on_setting_changed(key: String, value: Variant) -> void:
+	match key:
+		"item_labels":
+			for piece in drops:
+				if is_instance_valid(piece) and piece.has_node("Label"):
+					piece.get_node("Label").visible = bool(value)
+		"subtitles":
+			talk.subtitles = bool(value)
+		"low_fx":
+			if particles_box != null and is_instance_valid(particles_box):
+				particles_box.button_pressed = not bool(value)
 
 
 func _toggle_dev_tools() -> void:
@@ -2884,6 +2907,8 @@ func _drop(g: Object, d: Dictionary, at: Vector3) -> void:
 	label.outline_size = 8
 	label.modulate = Color(0.95, 0.85, 0.4) if d.has("gold") else Color(0.92, 0.92, 0.92)
 	label.position = Vector3(0, 0, DROP_NAME_HEIGHT)
+	label.name = "Label"
+	label.visible = bool(_setting("item_labels", true))
 	piece.add_child(label)
 	walker.get_parent().add_child(piece)
 	world_actors.append(piece)
@@ -3351,11 +3376,13 @@ func _language_row(g: Object) -> void:
 	var locales := _name_locales(g)
 	if locales.is_empty():
 		return
-	var row := HBoxContainer.new()
+	var row := HBoxContainer.new()  # Options, Gameplay: the game's "Text Language"
 	var label := Label.new()
-	label.text = "Names"
+	label.text = "Text Language"
+	label.custom_minimum_size.x = 220
 	row.add_child(label)
 	var pick := OptionButton.new()
+	pick.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	for code in locales:
 		pick.add_item("%s (%s)" % [LOCALE_NAMES.get(code, code), code])
 	pick.selected = locales.find(name_locale)
@@ -3372,7 +3399,7 @@ func _language_row(g: Object) -> void:
 		pick.disabled = not on
 		_set_hovered(null)
 		_set_setting("game_names", on))
-	row.add_child(shown)
+	world_box.add_child(shown)  # a developer's switch: the developer tools
 	row.add_child(pick)
 	gameplay_box.add_child(row)
 
@@ -4481,7 +4508,9 @@ func _build_scene() -> void:
 	var world_env := WorldEnvironment.new()
 	world_env.environment = env
 	add_child(world_env)
+	scene_env = env
 	var sun := DirectionalLight3D.new()
+	scene_sun = sun
 	sun.rotation_degrees = Vector3(-50, 35, 0)
 	sun.light_energy = 1.2
 	sun.shadow_enabled = true
@@ -4536,6 +4565,9 @@ func _build_ui() -> void:
 	menus.main = self
 	menus.dev_tools_requested.connect(_toggle_dev_tools)
 	menus.quit_requested.connect(func() -> void: get_tree().quit())
+	menus.setting_changed.connect(_on_setting_changed)
+	menus.env = scene_env
+	menus.sun = scene_sun
 	menu_layer.add_child(menus)
 	gameplay_box = menus.gameplay_box
 
@@ -4552,16 +4584,21 @@ func _build_ui() -> void:
 	root.add_child(tex_view)
 
 	dev_window = Window.new()
-	dev_window.title = "Developer tools (F10)"
+	dev_window.title = "Developer Tools (F10)"
 	dev_window.size = Vector2i(1000, 760)
 	dev_window.position = Vector2i(40, 60)
 	dev_window.visible = false
 	dev_window.close_requested.connect(func() -> void: dev_window.visible = false)
 	layer.add_child(dev_window)
-	var dev := HBoxContainer.new()
-	dev.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	dev_window.add_child(dev)
-	var left := _panel(dev, true)
+	var dev_back := ColorRect.new()  # the window's ground under the panels
+	dev_back.color = Color(0.06, 0.045, 0.035)
+	dev_back.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	dev_window.add_child(dev_back)
+	dev_tabs = TabContainer.new()  # Browser, Info, World, Hero, Model
+	dev_tabs.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	dev_window.add_child(dev_tabs)
+	var left := _panel(dev_tabs, true)
+	left.get_parent().name = "Browser"
 	var open_button := Button.new()
 	open_button.text = "Open export folder…"
 	open_button.pressed.connect(func() -> void: dir_dialog.popup_centered_ratio(0.6))
@@ -4627,14 +4664,17 @@ func _build_ui() -> void:
 			_fetch_actor(shown[row][1]))
 	left.add_child(item_list)
 
-	var right := _panel(dev, false)
+	var info := _dev_tab("Info")
 	info_label = Label.new()
 	info_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	right.add_child(info_label)
+	info.add_child(info_label)
+	world_box = VBoxContainer.new()
+	_dev_tab("World").add_child(world_box)
+	hero_box = VBoxContainer.new()
+	_dev_tab("Hero").add_child(hero_box)
+	var right := _dev_tab("Model")
 	outfit_box = VBoxContainer.new()
 	right.add_child(outfit_box)
-	world_box = VBoxContainer.new()
-	right.add_child(world_box)
 	attach_box = VBoxContainer.new()
 	right.add_child(attach_box)
 	var parts_row := HBoxContainer.new()
@@ -4713,6 +4753,19 @@ func _folder_dialog(layer: CanvasLayer, title: String, on_pick: Callable) -> Fil
 	d.dir_selected.connect(on_pick)
 	layer.add_child(d)
 	return d
+
+
+## A scrolling tab of the developer tools window.
+func _dev_tab(title: String) -> VBoxContainer:
+	var scroll := ScrollContainer.new()
+	scroll.name = title
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	dev_tabs.add_child(scroll)
+	var box := VBoxContainer.new()
+	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	box.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.add_child(box)
+	return box
 
 
 ## A panel of the developer tools window: the left one (lists) 360 wide, the right one (the shown

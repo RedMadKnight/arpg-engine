@@ -30,6 +30,7 @@ const TOO_FAR := 40.0        # the conversation stops when the hero walks this f
 
 signal finished
 
+var subtitles := true  # the Quest Dialog Subtitles option: the words above the speaker
 var g: Object = null
 var audio: Node = null
 var locale := ""
@@ -215,7 +216,7 @@ func _next_line() -> void:
 	line_left = float(line["seconds"])
 	if audio != null:
 		audio.call("play_voice", line["voice"])
-	if String(line["text"]).is_empty() or speaker == null or not is_instance_valid(speaker):
+	if String(line["text"]).is_empty() or speaker == null or not is_instance_valid(speaker) or not subtitles:
 		return
 	bubble = Label3D.new()
 	bubble.text = line["text"]

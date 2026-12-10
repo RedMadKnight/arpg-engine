@@ -71,21 +71,33 @@ godot --path .
 godot --path . -- --export=<export folder> --actor=<handle> --anim=0
 ```
 
-**Menus** (`viewer/menus.gd`): the **Menu** button at the top left opens the game menu or the
-**Developer tools** window (F10), which holds what the viewer's side panels held: the lists on its
-left, the shown thing's boxes on its right (below, "left" and "right" are that window's sides). It
-opens at the start unless a world is shown. **Esc** opens the game menu: **Resume Game**,
-**Options** and **Quit Game**. Options has three tabs: **Gameplay** (the names' language, the
-hero, weapon, armour, difficulty and the camera following the hero), **Sound** (a volume for each
-bus: Master, Music, Ambience, Voice, Effects; mute) and **Video** (full screen, vertical sync); the
-sound and video settings are kept for the next start.
-A world opened at the start (`--native-world`) first shows the **start screen**: **Start Game**,
-**Options**, **Developer Tools**, **Quit Game** (`--no-start-screen` skips it). With a game folder
-the start screen and menus wear the game's own interface art, read from it at run time like
-everything else: the start screen's background and logo, the escape menu's frame, a menu panel
-behind Options and the framed buttons (frames of the `2DUI_Bnet_Buttons`, `2DUI_Bnet_EscapeMenu`,
-`2DUIConsoleMenu`, `Battlenet_MainScreenBackground` and `2DUIConsoleLogo_x1_1` textures, drawn as
-nine-patches); without one they keep Godot's plain look.
+**Menus** (`viewer/menus.gd`), laid out as the game's own (its string lists `ConsolePause` and
+`GameOptions` give the entries and option names; only options the engine honours are offered):
+
+- **Esc** opens the **Game Menu**: **Resume Game**, **Options**, **Change Difficulty** (the
+  difficulties read from the game, with their life and damage multipliers, in a list that
+  scrolls), **Developer Tools** (ours) and **Quit Game**.
+- **Options** has four tabs. **Gameplay**: Text Language (the names' language), Item Labels, Quest
+  Dialog Subtitles, Show Clock. **Video**: Display Mode, Resolution (the 3D scene's, with FSR),
+  Vertical Sync, Max Foreground FPS, Calibrate Gamma, Shadow Quality, Anti-Aliasing, SSAO,
+  Reflections, Low FX (hides particles). **Sound**: Master, Effects, Voice, Ambient and Music
+  Volume, Enable Sound, Enable Music. **Key Binding**: the keys (fixed for now). All are kept for
+  the next start.
+- A world opened at the start (`--native-world`) first shows the **start screen**: **Start Game**,
+  **Options**, **Developer Tools**, **Quit Game** (`--no-start-screen` skips it).
+- **Developer Tools** (F10, or the **Menu** button at the top left) is a window with tabs:
+  **Browser** (export and game folders, list mode, filter, the list), **Info** (what the shown
+  thing is and how it was read), **World** (marker groups, mist, baked and game lights, particles,
+  game or file names, walkable squares, collision), **Hero** (class, weapon, armour, skill and its
+  description, the camera following the hero) and **Model** (outfit, attachments, parts,
+  animations). It opens at the start unless a world is shown.
+
+With a game folder the start screen, the menus and the developer tools wear the game's own
+interface art, read from it at run time like everything else: the start screen's background and
+logo, the escape menu's frame, menu panels, framed buttons, fields and tabs (frames of the
+`2DUI_Bnet_Buttons`, `2DUI_Bnet_EscapeMenu`, `2DUIConsoleMenu`, `Battlenet_MainScreenBackground`
+and `2DUIConsoleLogo_x1_1` textures, drawn as nine-patches); without one they keep Godot's plain
+look. Below, "left" is the Browser tab and "right" the other tabs.
 
 - Left: open an export folder, choose **Actors** or **Meshes**, filter by name or handle.
 - **Game actors (export on demand)**: set the **Game folder** (the `.cpk` files), the **d3sno folder**

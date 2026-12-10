@@ -71,6 +71,15 @@ godot --path .
 godot --path . -- --export=<export folder> --actor=<handle> --anim=0
 ```
 
+**Menus** (`viewer/menus.gd`): the **Menu** button at the top left opens the game menu or the
+**Developer tools** window (F10), which holds what the viewer's side panels held: the lists on its
+left, the shown thing's boxes on its right (below, "left" and "right" are that window's sides). It
+opens at the start unless a world is shown. **Esc** opens the game menu: **Resume Game**,
+**Options** and **Quit Game**. Options has three tabs: **Gameplay** (the names' language, the
+hero, weapon, armour, difficulty and the camera following the hero), **Sound** (a volume for each
+bus: Master, Music, Ambience, Voice, Effects; mute) and **Video** (full screen, vertical sync); the
+sound and video settings are kept for the next start.
+
 - Left: open an export folder, choose **Actors** or **Meshes**, filter by name or handle.
 - **Game actors (export on demand)**: set the **Game folder** (the `.cpk` files), the **d3sno folder**
   (the folder that holds the `d3sno` package) and the build once, then press **Load actor list**

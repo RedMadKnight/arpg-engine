@@ -100,8 +100,9 @@ func _check_animation(game: RefCounted) -> void:
 	check(locales == PackedStringArray(["enUS"]), "the locales a string list comes in: " + str(locales))
 	var main_script = load("res://viewer/main.gd")
 	check(main_script._designer_only({"type": 2, "gizmo_type": 28}) and main_script._designer_only({"type": 2, "gizmo_type": 44})
-			and main_script._designer_only({"type": 9}) and not main_script._designer_only({"type": 2, "gizmo_type": 1})
-			and not main_script._designer_only({"type": 1}), "spawners, triggers and symbols are not drawn; chests and monsters are")
+			and main_script._designer_only({"type": 9}) and main_script._designer_only({"type": 4})
+			and not main_script._designer_only({"type": 2, "gizmo_type": 1}) and not main_script._designer_only({"type": 1}),
+			"spawners, triggers, symbols and server props are not drawn; chests and monsters are")
 	var lamps: Array = load("res://viewer/main.gd")._standing_lights({"events": [
 		{"message": 1000, "trigger": 0, "attach": 2, "file": "Light" + char(92) + "x_lamp.lit", "hardpoint": 5, "scale": 1.0},
 		{"message": 1000, "trigger": 0, "attach": 1, "file": "Particle" + char(92) + "x_fire.prt", "hardpoint": 5, "scale": 1.0},

@@ -68,15 +68,16 @@ const PICK_PIXELS := 24.0       # how near (on screen) to an actor's feet-to-hea
 var body_square := {}           # Node3D -> its square in `bodies`
 const ACTOR_CRITTER := 6
 const ACTOR_AXE_SYMBOL := 9     # a designer's symbol (path ends and the like), not drawn in the game
+const ACTOR_SERVER_PROP := 4    # ACTORTYPE_SERVER_PROP (d3sno): the server's only (MarkerLocation's arrow disc)
 const PORTAL_GIZMOS := [2, 12, 20]    # Portal, HearthPortal, Portal Destination (d3sno gActorGizmoNames)
 const MESSAGE_HILIGHT := 1001         # an actor's events when under the pointer (a portal's brighter sparks)
 const DESIGNER_GIZMOS := [28, 44]  # Spawner, Trigger: their meshes are helpers (pink.tex, coloured volumes)
 
 
-## An actor the game does not draw: a designer's symbol, or a gizmo that only spawns or triggers
-## (its mesh a pink ring or a coloured volume, our reading of their textures).
+## An actor the game does not draw: a designer's symbol, a server prop, or a gizmo that only spawns or
+## triggers (its mesh a pink ring or a coloured volume, our reading of their textures).
 static func _designer_only(info: Dictionary) -> bool:
-	return int(info.get("type", 0)) == ACTOR_AXE_SYMBOL or (int(info.get("type", 0)) == ACTOR_GIZMO
+	return int(info.get("type", 0)) in [ACTOR_AXE_SYMBOL, ACTOR_SERVER_PROP] or (int(info.get("type", 0)) == ACTOR_GIZMO
 			and int(info.get("gizmo_type", -1)) in DESIGNER_GIZMOS)
 var players_checked := 0.0      # seconds since the near players were last chosen
 ## Anim set tags (d3sno data/cov_tags.tsv): what an actor in a location plays standing, and walking.
@@ -916,7 +917,7 @@ func _show_native_world(name: String) -> void:
 				game_lights.size(), game_lights.size() - lit])
 	lines.append("Scenes: %d listed, %d meshes placed, %d not found" % [scenes.size(), terrain,
 			int(w.get("missing_scenes", 0))])
-	lines.append("Actors: %d placed (%d in conditional sets), %d without a mesh, %d designer symbols, spawners and triggers not drawn; %d other markers" % [
+	lines.append("Actors: %d placed (%d in conditional sets), %d without a mesh, %d designer symbols, server props, spawners and triggers not drawn; %d other markers" % [
 			placed, conditional, no_mesh, symbols, others])
 	lines.append("Animated: %d actors play their standing animation (%d animations bound)" % [animated,
 			world_anims.values().filter(func(l: Variant) -> bool: return l != null).size()])
@@ -2527,7 +2528,10 @@ func _texture_native_parts(g: Object, info: Dictionary, look: int, root: Node = 
 		# layered grounds (scene_opaque_5_layer_floor and the like) that alpha is not an opacity, and
 		# reading it as one dropped the ground of trOUT_TownAttack (our reading of the names)
 		var see_through := _has_alpha(diffuse[look], texture) and not shader.to_lower().begins_with("scene_opaque")
-		var material: Material = _location_material(g, shader, texture, look_slots) if alpha else null
+		var scrolls: Array = part.get("scrolling", [])
+		var material: Material = _layered_material(g, look_slots, scrolls[look] if look < scrolls.size() else {}) 				if alpha and look_slots.has(LAYER_SLOTS[0][0]) else null
+		if material == null and alpha:
+			material = _location_material(g, shader, texture, look_slots)
 		if material == null and alpha and _is_water(diffuse[look], look_slots):
 			material = _water_shader_material(texture, false)
 		if material == null and alpha and look_slots.has(LIGHTMAP_SLOT):
@@ -2554,6 +2558,69 @@ func _texture_native_parts(g: Object, info: Dictionary, look: int, root: Node = 
 ## made for the game's own water shader: the test when the part's shader map has no name we know
 ## (`_location_material` goes by that name first). That shader is not described in d3sno, so this is
 ## a stand-in of our own (`viewer/water.gdshader`).
+const LAYERED_SHADER := preload("res://viewer/layered.gdshader")
+## ShaderTex (d3sno f58_enums): DIFFUSE_LAYER_1..4 with ALPHA_LAYER_1..4.
+const LAYER_SLOTS := [[11, 12], [13, 14], [15, 16], [17, 42]]
+
+
+## A material in layers (a diffuse layer 1 in its slots: the town portal's frame and clouds), drawn by
+## our own layered shader (viewer/layered.gdshader); null when no layer's textures can be read.
+func _layered_material(g: Object, slots: Dictionary, scrolls: Dictionary) -> Material:
+	var m := ShaderMaterial.new()
+	m.shader = LAYERED_SHADER
+	var diffuse: Array[Texture2D] = []
+	var alphas: Array[Texture2D] = []
+	var duv: Array[Vector4] = []
+	var auv: Array[Vector4] = []
+	var in_red: Array[bool] = []
+	var uv_of := func(slot: int) -> Vector4:
+		var s: Dictionary = scrolls.get(slot, {})
+		var scale: Vector2 = s.get("scale", Vector2.ONE)
+		var speed: Vector2 = s.get("speed", Vector2.ZERO) * 60.0  # per tick
+		return Vector4(scale.x if scale.x != 0.0 else 1.0, scale.y if scale.y != 0.0 else 1.0, speed.x, speed.y)
+	for pair: Array in LAYER_SLOTS:
+		if not slots.has(pair[0]) or not slots.has(pair[1]):
+			continue
+		var d := _cached_texture(g, slots[pair[0]])
+		var a := _cached_texture(g, slots[pair[1]])
+		if d == null or a == null:
+			continue
+		diffuse.append(d)
+		alphas.append(a)
+		duv.append(uv_of.call(pair[0]))
+		auv.append(uv_of.call(pair[1]))
+		in_red.append(not _has_alpha(slots[pair[1]], a))
+	if diffuse.is_empty():
+		return null
+	while diffuse.size() < 4:
+		diffuse.append(diffuse[0]); alphas.append(alphas[0]); duv.append(duv[0]); auv.append(auv[0]); in_red.append(in_red[0])
+	m.set_shader_parameter("layers", LAYER_SLOTS.filter(func(p: Array) -> bool: return slots.has(p[0]) and slots.has(p[1])).size())
+	m.set_shader_parameter("diffuse_tex", diffuse)
+	m.set_shader_parameter("alpha_tex", alphas)
+	m.set_shader_parameter("diffuse_uv", duv)
+	m.set_shader_parameter("alpha_uv", auv)
+	m.set_shader_parameter("alpha_in_red", in_red)
+	if slots.has(ALPHA_SLOT):
+		var mask := _cached_texture(g, slots[ALPHA_SLOT])
+		if mask != null:
+			m.set_shader_parameter("mask_tex", mask)
+			m.set_shader_parameter("use_mask", true)
+			m.set_shader_parameter("mask_uv", uv_of.call(ALPHA_SLOT))
+			m.set_shader_parameter("mask_in_red", not _has_alpha(slots[ALPHA_SLOT], mask))
+	return m
+
+
+func _cached_texture(g: Object, name: String) -> Texture2D:
+	if not texture_cache.has(name):
+		var image: Image = g.call("texture", name) if g.call("has", name) else null
+		if image == null:
+			texture_cache[name] = null
+		else:
+			image.generate_mipmaps()
+			texture_cache[name] = ImageTexture.create_from_image(image)
+	return texture_cache[name]
+
+
 const WATER_MASK_SLOT := 55
 const ALPHA_SLOT := 19  # SHADERTEX_ALPHA
 const LIGHTMAP_SLOT := 2  # SHADERTEX_LIGHTMAP

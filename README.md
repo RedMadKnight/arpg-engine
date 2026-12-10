@@ -238,7 +238,25 @@ Those on message 1001 are shown only while the actor is under the pointer, inste
 lanterns that are on, the ferry, the portals (5 more game lights in `trOUT_TownAttack`). A portal (Gizmo
 Type Portal, HearthPortal or Portal Destination) whose mesh is only `grey.tex` (`g_Portal_ArchTall`,
 `g_Portal_Square`) is not drawn: the game shows its sparks, rays and light (our reading: grey.tex is the
-editor's placeholder grey).
+editor's placeholder grey). Cards face as `nFacing` says, by our reading of its names:
+- side of arrow: along the way the particle moves, turned to the camera (a portal's sparks drawn in,
+  its rays out);
+- poster on arrow: across that way;
+- up, ground and frisbee: flat;
+- cylinder and camera-locked-XY: upright.
+
+A card has its texture frame's proportions (a 32x128 ray four times as long as wide) and grows from
+its bottom edge when the file has flag bit 7 (bottom-aligned). Soft particles (the map's name says
+`soft`) fade within 2 units of what is behind them, so rays along the ground do not cut into it. These
+three are our own choices. The town portal's mesh (`townPortal_neverLeaveUs`, shader map
+`actor_transparent_townPortal`) has its material in layers (d3sno ShaderTex `DIFFUSE_LAYER_1..4` with
+`ALPHA_LAYER_1..4`, each with its own tiling and scroll). Our own layered shader
+(`viewer/layered.gdshader`) lays each layer over those below by its alpha, masks the result with
+`SHADERTEX_ALPHA` and draws it as added light. The diffuse slot there holds a distortion map and is
+not drawn. Server props (actor type 4, d3sno `ACTORTYPE_SERVER_PROP`) are not drawn either: in the town
+they are location markers with an arrow, a no-spawn area drawn as a chicken, a collision cylinder, the
+back gate's static copy (the gate itself is a door actor at the same place) and a vendor's cart
+(whether the game shows that cart is not known).
 
 The world runs (particles, standing animations, wanderers, flickering lanterns) only while the camera is
 pinned to the hero, and only within 120 units of it. With the camera free, it all waits where it is

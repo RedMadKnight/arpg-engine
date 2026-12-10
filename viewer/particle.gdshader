@@ -9,7 +9,12 @@ uniform sampler2D albedo_tex : source_color, filter_linear_mipmap, repeat_enable
 uniform sampler2D mask_tex : filter_linear_mipmap, repeat_enable;
 uniform bool use_mask = false;
 uniform bool mask_from_alpha = true;
-uniform int facing = 0;            // 0 camera, 1 flat (up, ground, frisbee), 2 upright around the system's z
+uniform int facing = 0;            // 0 camera, 1 flat in the card's xy, 2 upright around the card's z
+uniform bool bottom_aligned = false;  // the card grows from its bottom edge (flag bit 7)
+uniform sampler2D depth_tex : hint_depth_texture, filter_linear;
+uniform float soft_range = 0.0;    // soft particles (the map's name says soft): fade within this of what is behind
+uniform float aspect = 1.0;
+uniform bool premultiply = false;  // blend_premul_alpha: the colour times its alpha here (straight textures)        // the frame's height / width in pixels (a 32x128 ray: 4)
 uniform vec4 frames[32];           // the texture's frames: x, y, width, height in 0..1
 uniform int frame_count = 1;
 uniform vec2 uv_scale = vec2(1.0);
@@ -26,7 +31,10 @@ void vertex() {
 	// INSTANCE_CUSTOM: roll (radians), stretch (height / width), frame index, unused
 	float size = length(MODEL_MATRIX[0].xyz);
 	vec2 q = VERTEX.xy;
-	q.y *= max(INSTANCE_CUSTOM.y, 0.01);
+	if (bottom_aligned) {
+		q.y += 0.5;
+	}
+	q.y *= max(INSTANCE_CUSTOM.y, 0.01) * aspect;
 	float c = cos(INSTANCE_CUSTOM.x), s = sin(INSTANCE_CUSTOM.x);
 	q = vec2(c * q.x - s * q.y, s * q.x + c * q.y);
 	vec3 centre = MODEL_MATRIX[3].xyz;
@@ -58,5 +66,14 @@ void fragment() {
 		a *= mask_from_alpha ? m.a : m.r;
 	}
 	ALBEDO = t.rgb * COLOR.rgb * colour_multiplier;
-	ALPHA = clamp(a * COLOR.a * alpha_multiplier, 0.0, 1.0);
+	float soft = 1.0;
+	if (soft_range > 0.0) {
+		float depth = textureLod(depth_tex, SCREEN_UV, 0.0).r;
+		vec4 behind = INV_PROJECTION_MATRIX * vec4(SCREEN_UV * 2.0 - 1.0, depth, 1.0);
+		soft = clamp((-behind.z / behind.w - -VERTEX.z) / soft_range, 0.0, 1.0);
+	}
+	ALPHA = clamp(a * COLOR.a * alpha_multiplier * soft, 0.0, 1.0);
+	if (premultiply) {
+		ALBEDO *= ALPHA;
+	}
 }

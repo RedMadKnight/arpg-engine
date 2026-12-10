@@ -28,6 +28,9 @@ public:
 	// Emits from these triangles (three points each, in the system's space): the owner's mesh, for the
 	// emitter types d3sno finds naming a part of it (6, 7, 11). Picked by area.
 	void set_emitter_triangles(const PackedVector3Array &points);
+	// Cards along the particle's motion (ParticleFacing side or poster of arrow): each card's basis gets
+	// its z axis along the way it moves (else the system's axes).
+	void set_arrow(bool on) { arrow_ = on; }
 	void prepump();  // runs the file's prepump time, once (after the emitter is set)
 	PackedFloat32Array buffer();
 	int count() const { return int(parts_.size()); }
@@ -49,6 +52,7 @@ private:
 	struct Part {
 		float pos[3] = {}, vel[3] = {};
 		float age = 0, life = 1, r = 0, start = 1, roll = 0;
+		float dir[3] = { 0, 0, 1 };  // the way it last moved
 	};
 	enum Key {
 		EMITTER_RADIUS, EMITTER_HEIGHT, EMITTER_BOX, SYSTEM_SCALE, SYSTEM_COUNT, SYSTEM_ALPHA, PARTICLE_DURATION,
@@ -67,7 +71,7 @@ private:
 	std::vector<Part> parts_;
 	std::mt19937 rng_{ 12345 };
 	float duration_ = 1, time_ = 0, carry_ = 0, run_r_ = 0.5f;
-	bool infinite_ = true, burst_done_ = false;
+	bool infinite_ = true, burst_done_ = false, arrow_ = false;
 	int max_ = 200, frames_ = 1, first_ = 0, last_ = 0;
 	float frame_rate_ = 0, prepump_ = 0;
 };

@@ -230,6 +230,10 @@ void D3Particles::step(float dt) {
 			for (int k = 0; k < 3; k++) p.vel[k] += w[k] * dt;
 		}
 		for (int k = 0; k < 3; k++) p.pos[k] += v[k] * dt;
+		float speed = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+		if (speed > 1e-5f) {
+			for (int k = 0; k < 3; k++) p.dir[k] = v[k] / speed;
+		}
 		if (curves_[CYL_RADIAL_VEL].width || curves_[CYL_ANGLE_VEL].width) {  // swirl about the system's z
 			float radius = std::hypot(p.pos[0], p.pos[1]) + curves_[CYL_RADIAL_VEL].scalar(a, p.r, 0.0f) * dt;
 			float angle = std::atan2(p.pos[1], p.pos[0]) + curves_[CYL_ANGLE_VEL].scalar(a, p.r, 0.0f) * dt;
@@ -268,10 +272,21 @@ PackedFloat32Array D3Particles::buffer() {
 		if (frames > 1) {
 			frame = first_ + (frame_rate_ > 0 ? int(p.age * frame_rate_) % frames : std::min(int(a * frames), frames - 1));
 		}
+		// the basis's columns: x, y, z (z along the motion for arrow cards); rows of the 3x4 buffer
+		float x[3] = { 1, 0, 0 }, y[3] = { 0, 1, 0 }, z[3] = { 0, 0, 1 };
+		if (arrow_) {
+			for (int k = 0; k < 3; k++) z[k] = p.dir[k];
+			float a[3] = { 0, 0, 1 };
+			if (std::fabs(z[2]) > 0.9f) { a[0] = 1; a[2] = 0; }
+			x[0] = a[1] * z[2] - a[2] * z[1]; x[1] = a[2] * z[0] - a[0] * z[2]; x[2] = a[0] * z[1] - a[1] * z[0];
+			float n = std::sqrt(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]);
+			for (int k = 0; k < 3; k++) x[k] /= n;
+			y[0] = z[1] * x[2] - z[2] * x[1]; y[1] = z[2] * x[0] - z[0] * x[2]; y[2] = z[0] * x[1] - z[1] * x[0];
+		}
 		float *d = b + i * 20;
-		d[0] = size; d[1] = 0; d[2] = 0; d[3] = pos[0];
-		d[4] = 0; d[5] = size; d[6] = 0; d[7] = pos[1];
-		d[8] = 0; d[9] = 0; d[10] = size; d[11] = pos[2];
+		d[0] = x[0] * size; d[1] = y[0] * size; d[2] = z[0] * size; d[3] = pos[0];
+		d[4] = x[1] * size; d[5] = y[1] * size; d[6] = z[1] * size; d[7] = pos[1];
+		d[8] = x[2] * size; d[9] = y[2] * size; d[10] = z[2] * size; d[11] = pos[2];
 		d[12] = c[0]; d[13] = c[1]; d[14] = c[2]; d[15] = c[3];
 		d[16] = p.roll; d[17] = curves_[STRETCH].scalar(a, p.r, 1.0f); d[18] = float(frame); d[19] = 0;
 	}
@@ -285,6 +300,7 @@ void D3Particles::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_emitter_triangles", "points"), &D3Particles::set_emitter_triangles);
 	ClassDB::bind_method(D_METHOD("buffer"), &D3Particles::buffer);
 	ClassDB::bind_method(D_METHOD("prepump"), &D3Particles::prepump);
+	ClassDB::bind_method(D_METHOD("set_arrow", "on"), &D3Particles::set_arrow);
 	ClassDB::bind_method(D_METHOD("count"), &D3Particles::count);
 }
 

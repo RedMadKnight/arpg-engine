@@ -19,8 +19,11 @@ const SHADER := preload("res://viewer/particle.gdshader")
 const MAX_PARTICLES := 200
 const BLENDS := {"additive": "blend_add", "alpha": "blend_mix", "premultiplied": "blend_premul_alpha",
 		"subtractive": "blend_sub", "unknown": "blend_mix"}
-const FLAT_FACINGS := [1, 9, 10, 12]      # UP, GROUND, GROUND_PROJECTION, FRISBEE
-const UPRIGHT_FACINGS := [4, 6, 13]       # CYLINDER, CYLINDER_BILLBOARD, CAMERA_LOCKED_TO_XY
+const FLAT_FACINGS := [1, 3, 9, 10, 12]   # UP, POSTER_ON_ARROW, GROUND, GROUND_PROJECTION, FRISBEE
+const UPRIGHT_FACINGS := [2, 4, 6, 13]    # SIDE_OF_ARROW, CYLINDER, CYLINDER_BILLBOARD, CAMERA_LOCKED_TO_XY
+const ARROW_FACINGS := [2, 3]             # cards along the motion: their z the way the particle moves
+const FLAG_BOTTOM_ALIGNED := 1 << 7       # d3sno: bit 7 bottom-aligned
+const SOFT_RANGE := 2.0                   # how near what is behind a soft card fades it out (our choice)
 const SLOT_DIFFUSE := 1
 const SLOT_ALPHA := 19
 const NEAR := 120.0                       # the reach when the viewer sets none
@@ -143,12 +146,21 @@ func setup(data: Dictionary, tokens: Dictionary, albedo: Array, mask: Array) -> 
 		packed.append(Vector4(r.position.x, r.position.y, r.size.x, r.size.y))
 	material.set_shader_parameter("frames", packed)
 	material.set_shader_parameter("frame_count", frame_count)
+	# a card has its frame's proportions (our reading: a 32x128 ray is drawn four times as long as wide)
+	var size := (albedo[0] as Texture2D).get_size()
+	var first: Rect2 = rects[0] if not rects.is_empty() else Rect2(0, 0, 1, 1)
+	if size.x > 0 and first.size.x > 0:
+		material.set_shader_parameter("aspect", clampf(first.size.y * size.y / (first.size.x * size.x), 0.125, 8.0))
 	if not mask.is_empty() and mask[0] != null:
 		material.set_shader_parameter("mask_tex", mask[0])
 		material.set_shader_parameter("use_mask", true)
 		material.set_shader_parameter("mask_from_alpha", (mask[0] as Texture2D).get_image().detect_alpha() != Image.ALPHA_NONE)
 	var facing := int(data["facing"])
 	material.set_shader_parameter("facing", 1 if facing in FLAT_FACINGS else 2 if facing in UPRIGHT_FACINGS else 0)
+	# soft particles: our range, in the game's units (d3sno gives only the name's token)
+	material.set_shader_parameter("soft_range", SOFT_RANGE if tokens["soft"] else 0.0)
+	material.set_shader_parameter("premultiply", tokens["blend"] == "premultiplied")
+	material.set_shader_parameter("bottom_aligned", int(data["flags"]) & FLAG_BOTTOM_ALIGNED != 0)
 	material.set_shader_parameter("alpha_multiplier", float(tokens["alpha_multiplier"]))
 	material.set_shader_parameter("colour_multiplier", float(tokens["colour_multiplier"]))
 	var albedo_name: String = albedo[2] if albedo.size() > 2 else ""
@@ -188,6 +200,7 @@ func setup(data: Dictionary, tokens: Dictionary, albedo: Array, mask: Array) -> 
 	add_child(draw)
 	sim = ClassDB.instantiate("D3Particles")
 	sim.call("setup", data, frame_count, first_frame, last_frame, frame_rate, MAX_PARTICLES)
+	sim.call("set_arrow", facing in ARROW_FACINGS)
 
 
 ## The emitter types d3sno finds naming a part of the owner's mesh (70_particles.md PA5).

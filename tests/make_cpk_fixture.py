@@ -366,6 +366,30 @@ def switch_stl() -> bytes:
     return bytes(out)
 
 
+def switch_prt() -> bytes:
+    """A Switch particle file (d3sno particle.read_particle, the layouts.tsv nx particle offsets, from
+    file 0x10): camera cards, infinite (flag bit 0), 120 ticks long, outro 30; two curves: spawn rate
+    0.5 a tick (30 a second, 0x178) and colour bytes (255, 128, 0, 255) (0x198), one node each at
+    time 0. No textures. The values are made up."""
+    import struct
+
+    out = _sno(0, 0x10 + 704)
+    struct.pack_into("<iIiii", out, 0x10 + 0xC, 0, 1, 120, 30, 0)
+    struct.pack_into("<i", out, 0x10 + 0x38, -1)
+    struct.pack_into("<i", out, 0x10 + 0xC8, -1)
+
+    def curve(slot: int, node: bytes) -> None:
+        nodes = _put(out, node)
+        record = bytearray(0x30)
+        struct.pack_into("<iffii2f", record, 0, 1, 0.0, 1.0, 0, 0, 0.0, 1.0)
+        struct.pack_into("<2I", record, 0x28, *nodes)
+        struct.pack_into("<2I", out, 0x10 + slot, *_put(out, bytes(record)))
+
+    curve(0x178, struct.pack("<3f", 0.5, 0.5, 0.0))
+    curve(0x198, bytes([255, 128, 0, 255, 255, 128, 0, 255]) + struct.pack("<f", 0.0))
+    return bytes(out)
+
+
 def gbid(name: str) -> int:
     """d3sno's gbid: hash33 of the name with A-Z folded, bytes signed, as signed 32-bit."""
     value = 0
@@ -435,6 +459,7 @@ def main() -> None:
         ("Worlds\\TA_World.wrl", switch_wrl()),
         ("Light\\TA_Light.lit", switch_lit()),
         ("StringList\\TA_Names.stl|enUS", switch_stl()),
+        ("Particle\\TA_Sparks.prt", switch_prt()),
         ("PhysMesh\\TA_Phys.phm", switch_phm()),
         ("GameBalance\\TA_ItemTypes.gam", switch_item_types()),
         ("GameBalance\\TA_Items.gam", switch_items()),

@@ -202,21 +202,47 @@ Game names switch in that row (kept in the settings; `--file-names` starts with 
 actors' file names (`TownAttack_Cultist`) instead. An actor no list names shows its file name. In the scene tree every placed scene, actor and light carries its file's
 name (`TownAttack_Cultist`); the second and later of the same name get a number (`TownAttack_Cultist2`).
 
-Particle markers (type 7, group 27 Particle) get stand-ins of our own until d3sno describes the
-game's particle files (`.prt`, not read yet): by the particle's name only, "flame" or "fire" a fire
-(rising additive flames and a flickering warm light), "ember" sparks, "smoke" smoke, "glow" a warm
-light, "splash", "spray", "fog" or "mist" a pale mist (`viewer/stand_ins.gd`: Godot particles on a
-soft dot drawn in code, nothing from the game). A switch, "Particles: our stand-ins", hides them; in
-`trOUT_TownAttack` 29 of its 30 particle markers get one (the campfire, the burning houses' smoke and
-embers, the waterfall's splashes). Actors put particles on themselves too: an actor's events (d3sno
-`actor_event`, 192 bytes: message, trigger kind, attach kind, target file, hardpoint, scale) that add
-an object (trigger kind 0) of attach kind 1 (a particle system) on message 1000 get the same
-stand-ins at their hardpoint, upright. That message 1000 means "from the start" is our own reading:
-it is by far the most common one, and the burning roofs of `trOUT_TownAttack` (actors
-`trOut_TownAttack_RoofFire*`) put their flames, embers and smoke on with it (84 stand-ins there; heat distortions, `..._dist`, get
-none). Events of attach kind 2 (a light, a `.lit` file) on that message light the actor like a light
-marker, at the hardpoint's place: the lanterns that are on, the ferry, the portals (5 more game
-lights in `trOUT_TownAttack`).
+Particle markers (type 7, group 27 Particle) show the game's own particle systems. The native reader
+(`native/src/d3/particle.cpp`, `D3Game.particle_info`) ports d3sno's particle reader (`particle.py`, its
+render view, and the particle rows of `layouts.tsv`) for Switch and x360; PS3 files (another layout) are
+refused for now. It gives the file's kind, flags (bit 0: runs for ever), duration, outro and prepump in
+seconds, shader map, facing, emitter type, textures (with the 144-byte animation block: UV scale,
+scroll, rotation, flipbook first and last frame and rate) and its curves by d3sno's names (spawn rate,
+count, lifetime, colour, opacity, size, stretch, roll, motion), values in seconds and per second, as
+nodes of [time, min, max]. `D3Game.texture_info` gives a texture's flipbook frames (d3sno `texture.py`:
+the count at 0x220, 20-byte frames). How a system moves is our own simulation of d3sno's description
+(`70_particles.md`, much of it marked inferred there), run natively (`D3Particles`) and drawn by
+`viewer/particle_system.gd` as one MultiMesh of cards (`viewer/particle.gdshader`):
+- system curves run over the system's time and particle curves over a particle's age;
+- each value is drawn between a node's min and max once per particle;
+- the blend comes from the shader map's name (additive, alpha, premultiplied, subtractive; heat
+  distortions are not drawn);
+- the emitter types d3sno finds naming a part of the owner's mesh (6, 7, 11) emit from the owner's
+  mesh (which part the hash names is not known).
+
+Our own stand-ins (`viewer/stand_ins.gd`: Godot particles on a soft dot drawn in code, nothing from the
+game) are kept only where a file cannot be drawn (mesh particles, unreadable files), chosen by the
+particle's name: "flame" or "fire" a fire, "ember" sparks, "smoke" smoke, "glow" a warm light,
+"splash", "spray", "fog" or "mist" a pale mist. One switch, "Particles", hides them all. In
+`trOUT_TownAttack` that is 128 game systems (the campfire, the burning houses' flames, embers and
+smoke, the waterfall's splashes, the portals' sparks) and 7 stand-ins.
+
+Actors put particles on themselves too. An actor's events (d3sno `actor_event`, 192 bytes: message,
+trigger kind, attach kind, target file, hardpoint, scale) that add an object (trigger kind 0) of attach
+kind 1 (a particle system) on message 1000 get it at their hardpoint. That message 1000 means "from the
+start" is our own reading: it is by far the most common one, and the burning roofs of
+`trOUT_TownAttack` (actors `trOut_TownAttack_RoofFire*`) put their flames, embers and smoke on with it.
+Those on message 1001 are shown only while the actor is under the pointer, instead of our own glow
+(our reading: "highlight", the portals' brighter sparks and rays). Events of attach kind 2 (a light, a
+`.lit` file) on message 1000 light the actor like a light marker, at the hardpoint's place: the
+lanterns that are on, the ferry, the portals (5 more game lights in `trOUT_TownAttack`). A portal (Gizmo
+Type Portal, HearthPortal or Portal Destination) whose mesh is only `grey.tex` (`g_Portal_ArchTall`,
+`g_Portal_Square`) is not drawn: the game shows its sparks, rays and light (our reading: grey.tex is the
+editor's placeholder grey).
+
+The world runs (particles, standing animations, wanderers, flickering lanterns) only while the camera is
+pinned to the hero, and only within 120 units of it. With the camera free, it all waits where it is
+until the camera is pinned again; with no hero, it runs around the camera's target.
 The native reader also gives each bone's particle system (`snoParticleSystem`), unused so far (no
 appearance of that town has one). Of a file's permutations, the one named as the file is played. Ground textures with transparent pixels
 (fog, overlays) are blended. Parts whose shader map is named `scene_opaque...` stay opaque whatever their

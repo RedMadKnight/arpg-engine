@@ -1,4 +1,5 @@
 #include "d3_game.h"
+#include "d3_particles.h"
 
 #include <gdextension_interface.h>
 #include <godot_cpp/core/class_db.hpp>
@@ -12,6 +13,7 @@ static void initialize_d3native(ModuleInitializationLevel level) {
 		return;
 	}
 	GDREGISTER_CLASS(D3Game);
+	GDREGISTER_CLASS(D3Particles);
 }
 
 static void uninitialize_d3native(ModuleInitializationLevel level) {

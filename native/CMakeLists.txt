@@ -15,6 +15,7 @@ add_subdirectory(godot-cpp)
 add_library(d3native SHARED
     src/register_types.cpp
     src/d3_game.cpp src/d3_game.h
+    src/d3_particles.cpp src/d3_particles.h
     src/d3/inflate.cpp src/d3/inflate.h
     src/d3/cpk.cpp src/d3/cpk.h
     src/d3/game_folder.cpp src/d3/game_folder.h
@@ -26,6 +27,7 @@ add_library(d3native SHARED
     src/d3/balance.cpp src/d3/balance.h
     src/d3/light.cpp src/d3/light.h
     src/d3/text.cpp src/d3/text.h
+    src/d3/particle.cpp src/d3/particle.h
     src/d3/navigation.cpp src/d3/navigation.h src/d3/collision.cpp src/d3/collision.h
     src/d3/gltf.cpp src/d3/gltf.h
 )

@@ -582,6 +582,28 @@ bool parse_texture(const uint8_t *data, size_t size, const std::string &build, T
 		uint32_t bits = v.u32(scale_at);
 		std::memcpy(&tex.lightmap_v_scale, &bits, 4);
 	}
+	if (size >= 0x22C) {
+		int32_t frame_count = int32_t(v.u32(0x220));
+		uint32_t frames_at = v.u32(0x224), frames_size = v.u32(0x228);
+		uint64_t frames_file = uint64_t(frames_at) + 0x10;
+		if (frame_count < 0 || uint64_t(frames_size) != uint64_t(frame_count) * 20) {
+			return fail(error, "frame pair size " + std::to_string(frames_size) + " for " +
+					std::to_string(frame_count) + " frames");
+		}
+		if (frames_size && frames_file + frames_size > size) {
+			return fail(error, "frames run past the end of the file");
+		}
+		auto f32 = [&](uint64_t at) {
+			uint32_t bits = v.u32(size_t(at));
+			float f;
+			std::memcpy(&f, &bits, 4);
+			return f;
+		};
+		for (int32_t i = 0; i < frame_count; i++) {
+			uint64_t at = frames_file + uint64_t(i) * 20;
+			tex.frames.push_back({ v.u32(size_t(at)), f32(at + 4), f32(at + 8), f32(at + 12), f32(at + 16) });
+		}
+	}
 	uint32_t offset = v.u32(PAYLOAD_AT), psize = v.u32(PAYLOAD_AT + 4);
 	uint64_t file_offset = uint64_t(offset) + 0x10;
 	if (psize == 0) {

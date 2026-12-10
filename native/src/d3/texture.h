@@ -15,6 +15,12 @@ struct Texture {
 	uint32_t width = 0, height = 0, faces = 1, depth = 1;
 	int32_t mip_min = 0, mip_max = 0;
 	float lightmap_v_scale = 0;  // flConsoleLightmapVScale (d3sno texture.py): a lightmap's V scale, 0 for none
+	// d3sno texture.py frames: the count at 0x220, the pair at 0x224, 20 bytes each (hash, u0, v0, u1, v1)
+	struct Frame {
+		uint32_t hash = 0;
+		float u0 = 0, v0 = 0, u1 = 0, v1 = 0;
+	};
+	std::vector<Frame> frames;
 	const uint8_t *payload = nullptr;  // into the file's bytes
 	size_t payload_size = 0;
 	// Switch container

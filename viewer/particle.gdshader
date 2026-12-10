@@ -1,0 +1,62 @@
+// A game particle system's cards (viewer/particle_system.gd): one MultiMesh of unit quads, one card per
+// particle. Our own drawing of what
+// d3sno describes (70_particles.md): the card's size, roll and stretch, its flipbook frame, its colour and
+// opacity; the facing modes are our reading of the ParticleFacing names. blend_mix is replaced per material.
+shader_type spatial;
+render_mode unshaded, cull_disabled, depth_draw_never, skip_vertex_transform, fog_disabled, blend_mix;
+
+uniform sampler2D albedo_tex : source_color, filter_linear_mipmap, repeat_enable;
+uniform sampler2D mask_tex : filter_linear_mipmap, repeat_enable;
+uniform bool use_mask = false;
+uniform bool mask_from_alpha = true;
+uniform int facing = 0;            // 0 camera, 1 flat (up, ground, frisbee), 2 upright around the system's z
+uniform vec4 frames[32];           // the texture's frames: x, y, width, height in 0..1
+uniform int frame_count = 1;
+uniform vec2 uv_scale = vec2(1.0);
+uniform vec2 scroll = vec2(0.0);   // texture units per second
+uniform vec2 mask_uv_scale = vec2(1.0);  // the alpha texture's own tiling and scroll
+uniform vec2 mask_scroll = vec2(0.0);
+uniform float alpha_multiplier = 1.0;
+uniform float colour_multiplier = 1.0;
+
+varying vec2 frame_uv;
+varying vec2 mask_uv;
+
+void vertex() {
+	// INSTANCE_CUSTOM: roll (radians), stretch (height / width), frame index, unused
+	float size = length(MODEL_MATRIX[0].xyz);
+	vec2 q = VERTEX.xy;
+	q.y *= max(INSTANCE_CUSTOM.y, 0.01);
+	float c = cos(INSTANCE_CUSTOM.x), s = sin(INSTANCE_CUSTOM.x);
+	q = vec2(c * q.x - s * q.y, s * q.x + c * q.y);
+	vec3 centre = MODEL_MATRIX[3].xyz;
+	vec3 world;
+	if (facing == 1) {
+		world = (MODEL_MATRIX * vec4(q, 0.0, 1.0)).xyz;
+	} else if (facing == 2) {
+		vec3 up = normalize(MODEL_MATRIX[2].xyz);
+		vec3 to_camera = INV_VIEW_MATRIX[3].xyz - centre;
+		vec3 right = normalize(cross(up, to_camera));
+		world = centre + (right * q.x + up * q.y) * size;
+	} else {
+		world = centre + (INV_VIEW_MATRIX[0].xyz * q.x + INV_VIEW_MATRIX[1].xyz * q.y) * size;
+	}
+	VERTEX = (VIEW_MATRIX * vec4(world, 1.0)).xyz;
+	NORMAL = vec3(0.0, 0.0, 1.0);
+	int f = clamp(int(INSTANCE_CUSTOM.z + 0.5), 0, max(frame_count - 1, 0));
+	vec4 rect = frame_count > 0 ? frames[f] : vec4(0.0, 0.0, 1.0, 1.0);
+	vec2 uv = vec2(UV.x, UV.y);
+	frame_uv = frame_count > 1 ? rect.xy + uv * rect.zw : uv * uv_scale + scroll * TIME;
+	mask_uv = frame_count > 1 ? frame_uv : uv * mask_uv_scale + mask_scroll * TIME;
+}
+
+void fragment() {
+	vec4 t = texture(albedo_tex, frame_uv);
+	float a = t.a;
+	if (use_mask) {
+		vec4 m = texture(mask_tex, mask_uv);
+		a *= mask_from_alpha ? m.a : m.r;
+	}
+	ALBEDO = t.rgb * COLOR.rgb * colour_multiplier;
+	ALPHA = clamp(a * COLOR.a * alpha_multiplier, 0.0, 1.0);
+}

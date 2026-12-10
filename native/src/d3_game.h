@@ -83,6 +83,7 @@ public:
 	// path names as d3::LIGHT_PATH_NAMES}; {} with get_error() set.
 	Dictionary light_info(const String &name);
 	Dictionary string_list(const String &name);
+	Dictionary particle_info(const String &name);
 	static int64_t hash33(const String &text);
 	// A scene's navigation (d3sno's navigation.parse_scene; on ps3 and x360 with its .nav):
 	// {"width", "height" (squares, edge included), "square" (2.5, the side in world units),

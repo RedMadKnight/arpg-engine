@@ -68,6 +68,8 @@ const PICK_PIXELS := 24.0       # how near (on screen) to an actor's feet-to-hea
 var body_square := {}           # Node3D -> its square in `bodies`
 const ACTOR_CRITTER := 6
 const ACTOR_AXE_SYMBOL := 9     # a designer's symbol (path ends and the like), not drawn in the game
+const PORTAL_GIZMOS := [2, 12, 20]    # Portal, HearthPortal, Portal Destination (d3sno gActorGizmoNames)
+const MESSAGE_HILIGHT := 1001         # an actor's events when under the pointer (a portal's brighter sparks)
 const DESIGNER_GIZMOS := [28, 44]  # Spawner, Trigger: their meshes are helpers (pink.tex, coloured volumes)
 
 
@@ -256,6 +258,7 @@ func _process(_delta: float) -> void:
 	_hold_to_walk(_delta)
 	_hover()
 	_step_walker(_delta)
+	_update_live()
 	_update_world_players(_delta)
 	_step_wanderers(_delta)
 
@@ -814,6 +817,7 @@ func _show_native_world(name: String) -> void:
 	var game_lights: Array = []  # the light markers that name a .lit
 	var particle_marks: Array = []  # the particle markers (type 7)
 	event_stand_ins.clear()
+	particle_counts = [0, 0]
 	var animated := 0
 	var symbols := 0
 	var actor_apps := {}
@@ -837,7 +841,8 @@ func _show_native_world(name: String) -> void:
 					_tagged_animation(info, [TAG_TOWN_WALK, TAG_WALK]) if int(info.get("type", 0)) in
 							[ACTOR_MONSTER, ACTOR_CRITTER] else "",
 					int(info.get("type", 0)) in [ACTOR_MONSTER, ACTOR_CRITTER],
-					_designer_only(info), _blocking_box(info), _standing_particles(info), _standing_lights(info)]
+					_designer_only(info), _blocking_box(info), _standing_particles(info), _standing_lights(info),
+					_hilight_particles(info), _proxy_portal(g, info)]
 		if actor_apps[actor][5]:
 			symbols += 1  # its mesh (a large clear sphere and the like) would hide the place
 			continue
@@ -855,12 +860,27 @@ func _show_native_world(name: String) -> void:
 		root.add_child(piece, true)  # its actor's name; the second and later ones numbered (Name2)
 		for e: Array in actor_apps[actor][7]:
 			_attach_stand_in(g, piece, app, e)
+		if actor_apps[actor][10]:  # the slab is not drawn; the piece stays to be pointed at
+			for mi: MeshInstance3D in ModelLoader.find_all(piece, "MeshInstance3D"):
+				mi.visible = false
+			piece.set_meta("proxy", true)
+		var hilights: Array = []
+		for e: Array in actor_apps[actor][9]:
+			var node := _attach_stand_in(g, piece, app, e)
+			if node != null:
+				event_stand_ins.erase(node)  # shown only under the pointer, not by the particles switch
+				node.visible = false
+				hilights.append(node)
+		if not hilights.is_empty():
+			piece.set_meta("hilight", hilights)
+			if not world_actors.has(piece):
+				world_actors.append(piece)
 		for e: Array in actor_apps[actor][8]:  # lit like a light marker, at the hardpoint's place
 			game_lights.append({"light": e[0], "rotation": m["rotation"],
 					"position": piece.transform * _hardpoint_position(g, app, e[1])})
 		if not actor_apps[actor][6].is_empty():
 			blockers.append({"piece": piece, "box": actor_apps[actor][6], "keys": []})
-		if not ModelLoader.find_all(piece, "Skeleton3D").is_empty():
+		if not ModelLoader.find_all(piece, "Skeleton3D").is_empty() and not world_actors.has(piece):
 			world_actors.append(piece)
 		var walk: String = actor_apps[actor][3]
 		if actor_apps[actor][4]:
@@ -928,9 +948,8 @@ const MARKER_KINDS := {
 }
 
 
-## Our own fire, embers, smoke, glow and mist at the particle markers whose names call for them
-## (StandIns: the game's particle files are not described by d3sno, so they are not read), under one
-## switch.
+## The game's particle systems at the particle markers (ParticleSystem, read natively), our own fire,
+## embers, smoke, glow and mist (StandIns) where a file cannot be drawn, under one switch.
 const MARKER_PARTICLE := 7
 var event_stand_ins: Array[Node3D] = []  # stand-ins an actor's events put on it
 var app_hardpoints := {}  # appearance -> its hardpoints by name hash
@@ -940,15 +959,39 @@ var app_hardpoints := {}  # appearance -> its hardpoints by name hash
 ## (trigger kind 0) of attach kind 1 (a particle system) on message 1000, as [particle file,
 ## hardpoint hash, scale]. That message 1000 means "from the start" is our own reading: it is by far
 ## the most common message of such events, and the burning roofs of trOUT_TownAttack (actors
-## trOut_TownAttack_RoofFire*) put their flames, embers and smoke on with it. Only particles a
-## stand-in kind exists for are kept.
+## trOut_TownAttack_RoofFire*) put their flames, embers and smoke on with it.
 const MESSAGE_FROM_START := 1000
 static func _standing_particles(info: Dictionary) -> Array:
 	var out: Array = []
 	for e: Dictionary in info.get("events", []):
-		if int(e["message"]) == MESSAGE_FROM_START and int(e["trigger"]) == 0 and int(e["attach"]) == 1 				and not StandIns.kind_of(String(e["file"]).get_file()).is_empty():
+		if int(e["message"]) == MESSAGE_FROM_START and int(e["trigger"]) == 0 and int(e["attach"]) == 1 \
+				and not String(e["file"]).is_empty():
 			out.append([String(e["file"]), int(e["hardpoint"]), float(e["scale"])])
 	return out
+
+
+## The particles an actor puts on itself when highlighted (message 1001, a portal's brighter sparks and
+## rays under the pointer), as [particle file, hardpoint hash, scale].
+static func _hilight_particles(info: Dictionary) -> Array:
+	var out: Array = []
+	for e: Dictionary in info.get("events", []):
+		if int(e["message"]) == MESSAGE_HILIGHT and int(e["trigger"]) == 0 and int(e["attach"]) == 1 \
+				and not String(e["file"]).is_empty():
+			out.append([String(e["file"]), int(e["hardpoint"]), float(e["scale"])])
+	return out
+
+
+## A portal whose mesh is only a grey stand-in (grey.tex: g_Portal_ArchTall's slab): the game shows its
+## sparks, rays and light, not the slab (our reading: grey.tex is the editor's placeholder grey).
+static func _proxy_portal(g: Object, info: Dictionary) -> bool:
+	if int(info.get("type", 0)) != ACTOR_GIZMO or int(info.get("gizmo_type", -1)) not in PORTAL_GIZMOS:
+		return false
+	var app := String(info.get("appearance", ""))
+	if app.is_empty() or not g.call("has", app):
+		return false
+	var parts: Array = (g.call("appearance_info", app) as Dictionary).get("parts", [])
+	return not parts.is_empty() and parts.all(func(p: Dictionary) -> bool:
+		return Array(p.get("diffuse", [])).all(func(d: String) -> bool: return d.get_file().to_lower() == "grey.tex"))
 
 
 ## The lights an actor puts on itself from the start (its lanterns, a portal's glow): events
@@ -957,7 +1000,8 @@ static func _standing_particles(info: Dictionary) -> Array:
 static func _standing_lights(info: Dictionary) -> Array:
 	var out: Array = []
 	for e: Dictionary in info.get("events", []):
-		if int(e["message"]) == MESSAGE_FROM_START and int(e["trigger"]) == 0 and int(e["attach"]) == 2 				and not String(e["file"]).is_empty():
+		if int(e["message"]) == MESSAGE_FROM_START and int(e["trigger"]) == 0 and int(e["attach"]) == 2 \
+				and not String(e["file"]).is_empty():
 			out.append([String(e["file"]), int(e["hardpoint"])])
 	return out
 
@@ -975,33 +1019,72 @@ func _hardpoint_position(g: Object, app: String, hash: int) -> Vector3:
 
 ## A stand-in for one of those particles, at its hardpoint's place on the actor (upright; at the
 ## actor's own place when the appearance lacks the hardpoint).
-func _attach_stand_in(g: Object, piece: Node3D, app: String, e: Array) -> void:
+func _attach_stand_in(g: Object, piece: Node3D, app: String, e: Array) -> Node3D:
 	var scale: float = e[2] if e[2] > 0.0 else 1.0
-	var node: Node3D = StandIns.make(StandIns.kind_of(String(e[0]).get_file()), scale)
+	var node := _particle_node(g, String(e[0]), scale)
 	if node == null:
-		return
+		return null
 	node.position = _hardpoint_position(g, app, int(e[1]))
-	node.name = String(e[0]).get_file().get_basename().validate_node_name()
 	piece.add_child(node)
+	if node.get_script() == ParticleSystem:
+		node.emit_from(piece)
+		node.start()
 	event_stand_ins.append(node)
+	return node
 const StandIns := preload("res://viewer/stand_ins.gd")
+const ParticleSystem := preload("res://viewer/particle_system.gd")
+var particle_textures := {}  # texture name -> [Texture2D, its frames as Rect2s] (or [] unreadable)
+var particle_counts := [0, 0]  # game systems, our stand-ins: of the world shown
+
+
+## A particle file's effect: the game's own system (viewer/particle_system.gd, read natively as d3sno's
+## render view) when it can be drawn, else our stand-in chosen by its name, else null.
+func _particle_node(g: Object, file: String, scale: float) -> Node3D:
+	var node: Node3D = ParticleSystem.build(g, file, func(tex: String) -> Array: return _particle_texture(g, tex))
+	if node != null:
+		particle_counts[0] += 1
+	else:
+		node = StandIns.make(StandIns.kind_of(file.get_file()), scale)
+		if node == null:
+			return null
+		particle_counts[1] += 1
+	if node.get_script() == ParticleSystem:
+		node.scale = Vector3.ONE * scale
+	node.name = file.get_file().get_basename().validate_node_name()
+	return node
+
+
+func _particle_texture(g: Object, name: String) -> Array:
+	if not particle_textures.has(name):
+		var image: Image = g.call("texture", name) if g.call("has", name) else null
+		if image == null:
+			particle_textures[name] = []
+		else:
+			image.generate_mipmaps()
+			var info: Dictionary = g.call("texture_info", name)
+			particle_textures[name] = [ImageTexture.create_from_image(image), info.get("frames", []), name]
+	return particle_textures[name]
+
+
 func _add_stand_ins(g: Object, root: Node3D, marks: Array) -> void:
 	var group := Node3D.new()
-	group.name = "Stand-in particles"
-	var made := 0
+	group.name = "Particles"
 	for m: Dictionary in marks:
 		var name := String(g.call("sno_name", int(m["group"]), int(m["handle"])))
-		var node: Node3D = StandIns.make(StandIns.kind_of(name), float(m.get("scale", 1.0)))
+		var node := _particle_node(g, "Particle" + char(92) + name + ".prt", float(m.get("scale", 1.0)))
 		if node == null:
 			continue
-		node.name = name.validate_node_name()
 		node.position = m["position"]
-		group.add_child(node)
-		made += 1
+		if m.has("rotation"):
+			node.quaternion = _basis_of(m["rotation"]).get_rotation_quaternion()
+		group.add_child(node, true)
+		if node.get_script() == ParticleSystem:
+			node.start()
 	root.add_child(group)
 	var box := CheckBox.new()
-	box.text = "Particles: our stand-ins (%d of %d markers, %d on actors)" % [made, marks.size(), event_stand_ins.size()]
-	box.tooltip_text = "Our own fire, smoke and mist at the game's particle markers, chosen by name"
+	box.text = "Particles: %d game systems, %d our stand-ins (%d markers, %d on actors)" % [particle_counts[0],
+			particle_counts[1], marks.size(), event_stand_ins.size()]
+	box.tooltip_text = "The game's particle systems (.prt, our simulation of d3sno's description); our own fire, smoke and mist where a file cannot be drawn"
 	box.button_pressed = true
 	box.toggled.connect(func(on: bool) -> void:
 		group.visible = on
@@ -2198,6 +2281,8 @@ func _set_hovered(piece: Node3D) -> void:
 	if is_instance_valid(hovered):
 		for mi: MeshInstance3D in ModelLoader.find_all(hovered, "MeshInstance3D"):
 			mi.material_overlay = null
+		for n: Node3D in hovered.get_meta("hilight", []):
+			n.visible = false
 	hovered = piece
 	if hover_label != null:
 		hover_label.visible = false
@@ -2210,8 +2295,11 @@ func _set_hovered(piece: Node3D) -> void:
 		glow.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 		glow.albedo_color = Color(colour.r, colour.g, colour.b) * 0.35
 		hover_glow[colour] = glow
-	for mi: MeshInstance3D in ModelLoader.find_all(piece, "MeshInstance3D"):
-		mi.material_overlay = hover_glow[colour]
+	for n: Node3D in piece.get_meta("hilight", []):  # the game's own highlight (message 1001)
+		n.visible = true
+	if not piece.has_meta("hilight"):
+		for mi: MeshInstance3D in ModelLoader.find_all(piece, "MeshInstance3D"):
+			mi.material_overlay = hover_glow[colour]
 	var actor := String(piece.get_meta("actor", ""))
 	var name := _display_name(actor) if game_names else ""
 	hover_label.text = name if not name.is_empty() else actor.get_file().get_basename()
@@ -2334,16 +2422,41 @@ func _rest(piece: Node3D) -> void:
 
 ## Only the actors near what the camera looks at are animated (the rest hold their pose), checked
 ## four times a second: a whole town has hundreds.
+## The world runs (particles, standing animations, wandering, flickering lights) only while the camera is
+## pinned to the hero, and only within LIVE_REACH of it; with the camera free it all waits where it is
+## until the camera is pinned again. With no hero, it runs around the camera's target.
+const LIVE_REACH := 120.0
+var live := true
+
+
+func _update_live() -> void:
+	var now := walker == null or camera.following
+	ParticleSystem.live = now
+	ParticleSystem.centre = camera.target
+	ParticleSystem.reach = LIVE_REACH
+	if now == live:
+		return
+	live = now
+	players_checked = 1.0  # the animations follow at once
+	if model == null:
+		return
+	for n: Node in model.find_children("*", "", true, false):
+		if n is GPUParticles3D:
+			(n as GPUParticles3D).speed_scale = 1.0 if live else 0.0
+		elif n is Light3D and n.get_script() != null:  # a flickering lantern
+			n.set_process(live)
+
+
 func _update_world_players(delta: float) -> void:
 	players_checked += delta
 	if world_players.is_empty() or players_checked < 0.25:
 		return
 	players_checked = 0.0
-	var reach := camera.distance * 1.2
+	var reach := minf(camera.distance * 1.2, LIVE_REACH)
 	for p in world_players:
 		var piece := p.get_parent() as Node3D
 		# an actor playing a picked animation keeps playing it wherever the camera is
-		p.active = piece.get_meta("acting", false) or piece.global_position.distance_to(camera.target) < reach
+		p.active = piece.get_meta("acting", false) or (live and piece.global_position.distance_to(camera.target) < reach)
 
 
 ## The minimum of a light path's first node, or `fallback` when the path has none.

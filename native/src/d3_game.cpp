@@ -3,6 +3,7 @@
 #include "d3/collision.h"
 #include "d3/light.h"
 #include "d3/text.h"
+#include "d3/particle.h"
 #include "d3/navigation.h"
 
 #include <algorithm>
@@ -167,6 +168,11 @@ Dictionary D3Game::texture_info(const String &name) {
 	out["depth"] = tex.depth;
 	out["levels"] = tex.levels();
 	out["lightmap_v_scale"] = tex.lightmap_v_scale;
+	Array frames;  // each frame's rectangle in 0..1 texture space: Rect2(u0, v0, u1 - u0, v1 - v0)
+	for (const auto &f : tex.frames) {
+		frames.push_back(Rect2(f.u0, f.v0, f.u1 - f.u0, f.v1 - f.v0));
+	}
+	out["frames"] = frames;
 	return out;
 }
 
@@ -807,6 +813,86 @@ PackedVector3Array D3Game::collision_triangles(const String &name) {
 	return out;
 }
 
+// A particle file (.prt) as d3sno's render view gives it (particle.read_particle): its fields, material
+// (the shader map's name, whose tokens give the blend), textures (with the animation block's flipbook and
+// scroll) and curves (by key: loop, distribution, scalar, nodes of [time, min, max], values converted to
+// seconds and per second; vectors as Vector3, colours as Color). {} with get_error when it cannot be read.
+Dictionary D3Game::particle_info(const String &name) {
+	Dictionary out;
+	std::vector<uint8_t> data;
+	if (!read_bytes(to_latin1(name), data)) {
+		return out;
+	}
+	d3::Particle p;
+	std::string message;
+	if (!d3::parse_particle(data.data(), data.size(), folder_->build(), p, &message)) {
+		error_ = from_latin1(message);
+		return out;
+	}
+	out["handle"] = p.handle;
+	out["kind"] = p.kind;
+	out["flags"] = int64_t(p.flags);
+	out["infinite"] = bool(p.flags & 1);
+	out["duration"] = p.duration;
+	out["outro"] = p.outro;
+	out["prepump"] = p.prepump;
+	std::string shm;
+	out["shader_map"] = from_latin1(p.shader_map != -1 && p.shader_map != 0 && folder_->sno_name(36, uint32_t(p.shader_map), shm)
+			? shm : std::string());
+	out["sort_priority"] = p.sort_priority;
+	out["actor"] = from_latin1(p.actor == -1 || p.actor == 0 ? std::string() : path_of(1, "Actor", "acr", p.actor));
+	out["emitter_type"] = p.emitter_type;
+	out["emitter_sub_object_hash"] = int64_t(p.emitter_sub_object_hash);
+	out["facing"] = p.facing;
+	out["bounding_radius"] = p.bounding_radius;
+	out["events"] = p.events;
+	Array textures;
+	for (const auto &t : p.textures) {
+		Dictionary d;
+		d["slot"] = t.slot;
+		d["texture"] = from_latin1(t.texture == -1 || t.texture == 0 ? std::string() : path_of(44, "Textures", "tex", t.texture));
+		d["has_block"] = t.has_block;
+		d["mode"] = t.mode;
+		d["uv_scale"] = Vector2(t.uv_scale[0], t.uv_scale[1]);
+		d["scroll_min"] = Vector2(t.scroll_min[0], t.scroll_min[1]);
+		d["scroll_max"] = Vector2(t.scroll_max[0], t.scroll_max[1]);
+		d["rotation"] = Vector2(t.rotation[0], t.rotation[1]);
+		d["first_frame"] = t.first_frame;
+		d["last_frame"] = t.last_frame;
+		d["frame_rate"] = t.frame_rate;
+		d["frame_rate_random"] = t.frame_rate_random;
+		textures.push_back(d);
+	}
+	out["textures"] = textures;
+	Dictionary curves;
+	for (const auto &c : p.curves) {
+		Dictionary d;
+		d["particle"] = c.particle;
+		d["loop"] = Vector2(c.loop_start, c.loop_end);
+		d["distribution"] = c.distribution;
+		d["scalar_function"] = c.scalar_function;
+		d["at_zero"] = c.at_zero;
+		d["at_one"] = c.at_one;
+		Array nodes;
+		for (const auto &n : c.nodes) {
+			auto value = [&](const float *v) -> Variant {
+				if (c.width == 4) return Color(v[0], v[1], v[2], v[3]);
+				if (c.width == 3) return Vector3(v[0], v[1], v[2]);
+				return v[0];
+			};
+			Array node;
+			node.push_back(n.time);
+			node.push_back(value(n.min));
+			node.push_back(value(n.max));
+			nodes.push_back(node);
+		}
+		d["nodes"] = nodes;
+		curves[String(c.key.c_str())] = d;
+	}
+	out["curves"] = curves;
+	return out;
+}
+
 // A string list (.stl, "StringList\<name>.stl|<locale>" as list() names it): its texts by label
 // hash (hash33 of the label), {} with get_error when it cannot be read.
 Dictionary D3Game::string_list(const String &name) {
@@ -909,6 +995,7 @@ void D3Game::_bind_methods() {
 	ClassDB::bind_static_method("D3Game", D_METHOD("gbid", "name"), &D3Game::gbid);
 	ClassDB::bind_method(D_METHOD("world_info", "name"), &D3Game::world_info);
 	ClassDB::bind_method(D_METHOD("string_list", "name"), &D3Game::string_list);
+	ClassDB::bind_method(D_METHOD("particle_info", "name"), &D3Game::particle_info);
 	ClassDB::bind_static_method("D3Game", D_METHOD("hash33", "text"), &D3Game::hash33);
 	ClassDB::bind_method(D_METHOD("light_info", "name"), &D3Game::light_info);
 	ClassDB::bind_method(D_METHOD("scene_navigation", "name"), &D3Game::scene_navigation);

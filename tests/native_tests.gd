@@ -72,14 +72,30 @@ func _check_animation(game: RefCounted) -> void:
 		{"message": 1000, "trigger": 0, "attach": 1, "file": "Particle" + char(92) + "x_fire1_flames.prt", "hardpoint": 7, "scale": 2.0},
 		{"message": 1000, "trigger": 0, "attach": 1, "file": "Particle" + char(92) + "x_fire1_dist.prt", "hardpoint": 7, "scale": 1.0},
 		{"message": 17, "trigger": 0, "attach": 1, "file": "Particle" + char(92) + "x_smoke.prt", "hardpoint": 0, "scale": 1.0}]})
-	check(standing == [["Particle" + char(92) + "x_fire1_flames.prt", 7, 2.0]],
-			"an actor's particles from the start: message 1000, add object, a kind we stand in for: " + str(standing))
+	check(standing == [["Particle" + char(92) + "x_fire1_flames.prt", 7, 2.0], ["Particle" + char(92) + "x_fire1_dist.prt", 7, 1.0]],
+			"an actor's particles from the start: message 1000, add object: " + str(standing))
 	var names: Dictionary = game.call("string_list", "StringList" + char(92) + "TA_Names.stl|enUS")
 	var h_rig: int = ClassDB.class_call_static("D3Game", "hash33", "TA_Rig")
 	var h_turtle: int = ClassDB.class_call_static("D3Game", "hash33", "TA_Turtle")
 	check(names.size() == 2 and names.get(h_rig) == "Rig of Tests" and names.get(h_turtle) == "Żółw",
 			"a string list: texts by hash33 of the label, the first of a repeat kept: " + str(names))
 	check(ClassDB.class_call_static("D3Game", "hash33", "ab") == 97 * 33 + 98, "hash33 of ab")
+	var prt: Dictionary = game.call("particle_info", "Particle" + char(92) + "TA_Sparks.prt")
+	var curves: Dictionary = prt.get("curves", {})
+	check(prt.get("kind") == 0 and prt.get("infinite") == true and is_equal_approx(prt.get("duration", 0.0), 2.0)
+			and is_equal_approx(prt.get("outro", 0.0), 0.5) and curves.keys().size() == 2
+			and is_equal_approx(curves["system_spawn_rate"]["nodes"][0][1], 30.0)
+			and (curves["particle_color"]["nodes"][0][1] as Color).is_equal_approx(Color(1.0, 128.0 / 255.0, 0.0, 1.0)),
+			"a particle file: kind, infinite, ticks as seconds, spawn rate per second, colour bytes: " + str(prt))
+	var sim: Object = ClassDB.instantiate("D3Particles")
+	sim.call("setup", prt, 1, 0, 0, 0.0, 200)
+	for i in 10:
+		sim.call("step", 0.1)
+	var alive: int = sim.call("count")
+	check(alive >= 25 and alive <= 30 and (sim.call("buffer") as PackedFloat32Array).size() == 200 * 20,
+			"the simulation: 30 a second living 1 s, 1 s on: " + str(alive))
+	check(load("res://viewer/particle_system.gd").blend_tokens("particle_additive_am4x") == {"blend": "additive",
+			"soft": false, "alpha_multiplier": 4, "colour_multiplier": 1}, "blend tokens of a shader map's name")
 	var locales: PackedStringArray = load("res://viewer/main.gd")._name_locales(game, "TA_Names")
 	check(locales == PackedStringArray(["enUS"]), "the locales a string list comes in: " + str(locales))
 	var main_script = load("res://viewer/main.gd")

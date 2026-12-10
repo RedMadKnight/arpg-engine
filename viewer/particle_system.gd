@@ -1,0 +1,235 @@
+extends Node3D
+## One of the game's particle systems (a .prt read by D3Game.particle_info, d3sno's render view), run and
+## drawn by our own simulation of what d3sno describes (70_particles.md, much of it INFERRED there):
+##
+## - system curves run over the system's time / its duration (wrapping when infinite); spawn rate in
+##   particles per second, or with none a burst of system_count at the start of each run;
+## - at spawn a particle draws its lifetime, its start size and its place in the emitter (a disc of the
+##   radius curve, the height curve upward, the box curve; else the system's origin);
+## - particle curves run over its age / its lifetime: colour, opacity (x the system's), size (x start size
+##   x system scale), stretch, roll and roll speed, position offset, velocity and acceleration (world and
+##   relative to the system), swirl about the cylinder axis;
+## - each curve's value is lerp(min, max, r) with r drawn once per particle (system curves: once per run);
+## - the card faces as ParticleFacing names say (camera, flat, upright), shows its flipbook frame and blends
+##   as the shader map's name says (additive, alpha, premultiplied, subtractive; distortion is not drawn).
+##
+## Lengths are the game's units (the system node sits in the game's z-up space).
+
+const SHADER := preload("res://viewer/particle.gdshader")
+const MAX_PARTICLES := 200
+const BLENDS := {"additive": "blend_add", "alpha": "blend_mix", "premultiplied": "blend_premul_alpha",
+		"subtractive": "blend_sub", "unknown": "blend_mix"}
+const FLAT_FACINGS := [1, 9, 10, 12]      # UP, GROUND, GROUND_PROJECTION, FRISBEE
+const UPRIGHT_FACINGS := [4, 6, 13]       # CYLINDER, CYLINDER_BILLBOARD, CAMERA_LOCKED_TO_XY
+const SLOT_DIFFUSE := 1
+const SLOT_ALPHA := 19
+const NEAR := 120.0                       # the reach when the viewer sets none
+
+static var shaders := {}                  # blend render mode -> Shader
+static var live := true                   # set by the viewer: false while the camera is free (all wait)
+static var centre := Vector3.ZERO         # and where the world runs: systems farther than reach wait
+static var reach := NEAR
+
+var info: Dictionary
+var sim: Object                           # D3Particles: the simulation, native
+var multimesh: MultiMesh
+var frame_count := 1
+var frame_rate := 0.0
+var first_frame := 0
+var last_frame := 0
+
+
+## The shader map's name split into d3sno particle.blend_tokens: blend, alpha and colour multipliers.
+static func blend_tokens(name: String) -> Dictionary:
+	var out := {"blend": "unknown", "soft": false, "alpha_multiplier": 1, "colour_multiplier": 1}
+	if name.is_empty():
+		return out
+	var tokens: Array = []
+	var re := RegEx.create_from_string("[0-9a-z]+")
+	for m in re.search_all(name.to_lower()):
+		tokens.append(m.get_string())
+	var add_n := RegEx.create_from_string("^add(itive)?\\d+x$")
+	if tokens.any(func(t: String) -> bool: return t.begins_with("distortion")):
+		out["blend"] = "distortion"
+	elif "subtractive" in tokens or "subtract" in tokens:
+		out["blend"] = "subtractive"
+	elif "pma" in tokens:
+		out["blend"] = "premultiplied"
+	elif "additive" in tokens or "add" in tokens or "blendadd" in tokens \
+			or tokens.any(func(t: String) -> bool: return add_n.search(t) != null):
+		out["blend"] = "additive"
+	elif "transparent" in tokens or "trans" in tokens:
+		out["blend"] = "alpha"
+	out["soft"] = "soft" in tokens or "softparticle" in tokens
+	var mult := RegEx.create_from_string("^(am|alphamult|cm|colormult|colourmult)(\\d+)x$")
+	for t: String in tokens:
+		var m := mult.search(t)
+		if m:
+			out["alpha_multiplier" if m.get_string(1) in ["am", "alphamult"] else "colour_multiplier"] = int(m.get_string(2))
+	return out
+
+
+## The value of a curve (a D3Game.particle_info curve) at time u (0..1) for the random r: each node's min and
+## max are lerped separately between nodes, held past the last node, then lerp(min, max, r).
+static func sample(curve: Variant, u: float, r: float, default: Variant) -> Variant:
+	if curve == null:
+		return default
+	var nodes: Array = curve["nodes"]
+	if nodes.is_empty():
+		return default
+	var lo: Variant = nodes[0][1]
+	var hi: Variant = nodes[0][2]
+	if u > float(nodes[0][0]):
+		for i in range(1, nodes.size()):
+			var a: Array = nodes[i - 1]
+			var b: Array = nodes[i]
+			if u <= float(b[0]) or i == nodes.size() - 1:
+				var span := float(b[0]) - float(a[0])
+				var k := clampf((u - float(a[0])) / span, 0.0, 1.0) if span > 0.0 else 1.0
+				lo = lerp(a[1], b[1], k)
+				hi = lerp(a[2], b[2], k)
+				break
+	return lerp(lo, hi, r)
+
+
+## Runs in the native D3Particles; this script sets up its material and hands its buffer to the MultiMesh.
+## A system for a .prt, or null when it cannot be drawn (unreadable, mesh particles, distortion, no texture).
+## `texture_of` maps a texture name to a Texture2D (or null) and its frames: [Texture2D, Array of Rect2].
+static func build(g: Object, name: String, texture_of: Callable) -> Node3D:
+	var data: Dictionary = g.call("particle_info", name)
+	if data.is_empty() or int(data["kind"]) != 0:
+		return null
+	var tokens := blend_tokens(String(data["shader_map"]))
+	if tokens["blend"] == "distortion":
+		return null
+	var diffuse := ""
+	var mask := ""
+	for t: Dictionary in data["textures"]:
+		if String(t["texture"]).is_empty():
+			continue
+		if int(t["slot"]) == SLOT_DIFFUSE and diffuse.is_empty():
+			diffuse = t["texture"]
+		elif int(t["slot"]) == SLOT_ALPHA and mask.is_empty():
+			mask = t["texture"]
+	if diffuse.is_empty():
+		diffuse = mask
+		mask = ""
+	if diffuse.is_empty():
+		return null
+	var albedo: Array = texture_of.call(diffuse)
+	if albedo.is_empty() or albedo[0] == null:
+		return null
+	var system: Node3D = new()
+	system.setup(data, tokens, albedo, texture_of.call(mask) if not mask.is_empty() else [])
+	system.name = name.get_file().get_basename().validate_node_name()
+	return system
+
+
+func setup(data: Dictionary, tokens: Dictionary, albedo: Array, mask: Array) -> void:
+	info = data
+	var blend: String = BLENDS.get(tokens["blend"], "blend_mix")
+	if not shaders.has(blend):
+		var shader := Shader.new()
+		shader.code = SHADER.code.replace("blend_mix;", blend + ";")
+		shaders[blend] = shader
+	var material := ShaderMaterial.new()
+	material.shader = shaders[blend]
+	material.set_shader_parameter("albedo_tex", albedo[0])
+	var rects: Array = albedo[1] if albedo.size() > 1 else []
+	frame_count = clampi(rects.size(), 1, 32)
+	var packed: Array[Vector4] = []
+	for i in 32:
+		var r: Rect2 = rects[i] if i < rects.size() else Rect2(0, 0, 1, 1)
+		packed.append(Vector4(r.position.x, r.position.y, r.size.x, r.size.y))
+	material.set_shader_parameter("frames", packed)
+	material.set_shader_parameter("frame_count", frame_count)
+	if not mask.is_empty() and mask[0] != null:
+		material.set_shader_parameter("mask_tex", mask[0])
+		material.set_shader_parameter("use_mask", true)
+		material.set_shader_parameter("mask_from_alpha", (mask[0] as Texture2D).get_image().detect_alpha() != Image.ALPHA_NONE)
+	var facing := int(data["facing"])
+	material.set_shader_parameter("facing", 1 if facing in FLAT_FACINGS else 2 if facing in UPRIGHT_FACINGS else 0)
+	material.set_shader_parameter("alpha_multiplier", float(tokens["alpha_multiplier"]))
+	material.set_shader_parameter("colour_multiplier", float(tokens["colour_multiplier"]))
+	var albedo_name: String = albedo[2] if albedo.size() > 2 else ""
+	var mask_name: String = mask[2] if mask.size() > 2 else ""
+	for t: Dictionary in data["textures"]:
+		if not bool(t["has_block"]) or String(t["texture"]).is_empty():
+			continue
+		var scale: Vector2 = t["uv_scale"]
+		scale = Vector2(scale.x if scale.x != 0.0 else 1.0, scale.y if scale.y != 0.0 else 1.0)
+		var scroll: Vector2 = ((t["scroll_min"] as Vector2) + (t["scroll_max"] as Vector2)) / 2.0
+		if t["texture"] == albedo_name:
+			material.set_shader_parameter("uv_scale", scale)
+			material.set_shader_parameter("scroll", scroll)
+			first_frame = int(t["first_frame"])
+			last_frame = int(t["last_frame"])
+			frame_rate = float(t["frame_rate"])
+		elif t["texture"] == mask_name:
+			material.set_shader_parameter("mask_uv_scale", scale)
+			material.set_shader_parameter("mask_scroll", scroll)
+	if last_frame <= first_frame and frame_count > 1:
+		first_frame = 0
+		last_frame = frame_count - 1
+	multimesh = MultiMesh.new()
+	multimesh.transform_format = MultiMesh.TRANSFORM_3D
+	multimesh.use_colors = true
+	multimesh.use_custom_data = true
+	var quad := QuadMesh.new()
+	quad.size = Vector2.ONE
+	multimesh.mesh = quad
+	multimesh.instance_count = MAX_PARTICLES
+	multimesh.visible_instance_count = 0
+	var draw := MultiMeshInstance3D.new()
+	draw.multimesh = multimesh
+	draw.material_override = material
+	draw.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	draw.custom_aabb = AABB(Vector3.ONE * -60.0, Vector3.ONE * 120.0)  # cards move in the shader
+	add_child(draw)
+	sim = ClassDB.instantiate("D3Particles")
+	sim.call("setup", data, frame_count, first_frame, last_frame, frame_rate, MAX_PARTICLES)
+
+
+## The emitter types d3sno finds naming a part of the owner's mesh (70_particles.md PA5).
+const MESH_EMITTERS := [6, 7, 11]
+
+
+## Emits from the owner's mesh when the file says so: `owner` the actor's piece, this system its child.
+## (Which part the sub-object hash names is not known: all its meshes, hidden ones included.)
+func emit_from(owner: Node3D) -> void:
+	if int(info["emitter_type"]) in MESH_EMITTERS:
+		var points := PackedVector3Array()
+		var to_local := _relative(self, owner).affine_inverse()
+		for mi: MeshInstance3D in owner.find_children("*", "MeshInstance3D", true, false):
+			if mi.mesh == null:
+				continue
+			var xf := to_local * _relative(mi, owner)
+			for f in mi.mesh.get_faces():
+				points.append(xf * f)
+				if points.size() >= 6000:
+					break
+		sim.call("set_emitter_triangles", points)
+
+
+## `node`'s transform in `ancestor`'s space (outside the tree too).
+static func _relative(node: Node3D, ancestor: Node3D) -> Transform3D:
+	var xf := Transform3D.IDENTITY
+	var n: Node = node
+	while n != null and n != ancestor:
+		if n is Node3D:
+			xf = (n as Node3D).transform * xf
+		n = n.get_parent()
+	return xf
+
+
+## Runs the file's prepump time (once the emitter is known).
+func start() -> void:
+	sim.call("prepump")
+
+
+func _process(delta: float) -> void:
+	if not live or not is_visible_in_tree() or global_position.distance_to(centre) > reach:
+		return  # waits as it is (global space, as the camera's target)
+	sim.call("step", minf(delta, 0.1))
+	multimesh.buffer = sim.call("buffer")
+	multimesh.visible_instance_count = sim.call("count")

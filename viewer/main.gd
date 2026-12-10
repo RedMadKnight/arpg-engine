@@ -843,7 +843,8 @@ func _show_native_world(name: String) -> void:
 							[ACTOR_MONSTER, ACTOR_CRITTER] else "",
 					int(info.get("type", 0)) in [ACTOR_MONSTER, ACTOR_CRITTER],
 					_designer_only(info), _blocking_box(info), _standing_particles(info), _standing_lights(info),
-					_hilight_particles(info), _proxy_portal(g, info)]
+					_hilight_particles(info), _proxy_portal(g, info),
+					int(info.get("type", 0)) == ACTOR_GIZMO and int(info.get("gizmo_type", -1)) in PORTAL_GIZMOS]
 		if actor_apps[actor][5]:
 			symbols += 1  # its mesh (a large clear sphere and the like) would hide the place
 			continue
@@ -886,7 +887,10 @@ func _show_native_world(name: String) -> void:
 		var walk: String = actor_apps[actor][3]
 		if actor_apps[actor][4]:
 			_move_body(piece)
-		if _play_world_animation(g, piece, app, actor_apps[actor][2], walk):
+		# A portal stands as modelled, facing along its marker: the town portal's idle and open
+		# animations hold its frame turned 44 degrees and tipped 10 (our choice, against that data; its
+		# swirl is in its textures' scroll)
+		if not actor_apps[actor][11] and _play_world_animation(g, piece, app, actor_apps[actor][2], walk):
 			animated += 1
 			if not walk.is_empty() and world_players.back().has_animation(&"walk"):
 				wanderers.append({"piece": piece, "player": world_players.back(), "home": m["position"],
@@ -2529,7 +2533,7 @@ func _texture_native_parts(g: Object, info: Dictionary, look: int, root: Node = 
 		# reading it as one dropped the ground of trOUT_TownAttack (our reading of the names)
 		var see_through := _has_alpha(diffuse[look], texture) and not shader.to_lower().begins_with("scene_opaque")
 		var scrolls: Array = part.get("scrolling", [])
-		var material: Material = _layered_material(g, look_slots, scrolls[look] if look < scrolls.size() else {}) 				if alpha and look_slots.has(LAYER_SLOTS[0][0]) else null
+		var material: Material = _layered_material(g, look_slots, scrolls[look] if look < scrolls.size() else {}) 				if alpha and look_slots.has(LAYER_SLOTS[0][0]) and shader.to_lower().begins_with("actor_") else null
 		if material == null and alpha:
 			material = _location_material(g, shader, texture, look_slots)
 		if material == null and alpha and _is_water(diffuse[look], look_slots):
@@ -2563,7 +2567,8 @@ const LAYERED_SHADER := preload("res://viewer/layered.gdshader")
 const LAYER_SLOTS := [[11, 12], [13, 14], [15, 16], [17, 42]]
 
 
-## A material in layers (a diffuse layer 1 in its slots: the town portal's frame and clouds), drawn by
+## An actor's material in layers (shader map actor_..., a diffuse layer 1 in its slots: the town
+## portal's frame and clouds; the layered grounds, scene_..., keep their own path), drawn by
 ## our own layered shader (viewer/layered.gdshader); null when no layer's textures can be read.
 func _layered_material(g: Object, slots: Dictionary, scrolls: Dictionary) -> Material:
 	var m := ShaderMaterial.new()

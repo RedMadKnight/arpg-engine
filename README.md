@@ -250,13 +250,17 @@ its bottom edge when the file has flag bit 7 (bottom-aligned). Soft particles (t
 `soft`) fade within 2 units of what is behind them, so rays along the ground do not cut into it. These
 three are our own choices. The town portal's mesh (`townPortal_neverLeaveUs`, shader map
 `actor_transparent_townPortal`) has its material in layers (d3sno ShaderTex `DIFFUSE_LAYER_1..4` with
-`ALPHA_LAYER_1..4`, each with its own tiling and scroll). Our own layered shader
+`ALPHA_LAYER_1..4`, each with its own tiling and scroll). Only actors' maps (`actor_...`) are drawn so: the layered grounds
+(`scene_...`) have the same slots and keep their own path. Our own layered shader
 (`viewer/layered.gdshader`) lays each layer over those below by its alpha, masks the result with
 `SHADERTEX_ALPHA` and draws it as added light. The diffuse slot there holds a distortion map and is
 not drawn. Server props (actor type 4, d3sno `ACTORTYPE_SERVER_PROP`) are not drawn either: in the town
 they are location markers with an arrow, a no-spawn area drawn as a chicken, a collision cylinder, the
 back gate's static copy (the gate itself is a door actor at the same place) and a vendor's cart
-(whether the game shows that cart is not known).
+(whether the game shows that cart is not known). Portals (Gizmo Type Portal, HearthPortal, Portal Destination) do not
+play their standing animation: they stand as modelled, facing along their marker. The town portal's
+idle and open animations hold its frame turned 44 degrees and tipped 10; leaving that out is our
+choice, against that data. Its swirl is in its textures' scroll.
 
 The world runs (particles, standing animations, wanderers, flickering lanterns) only while the camera is
 pinned to the hero, and only within 120 units of it. With the camera free, it all waits where it is

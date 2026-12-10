@@ -1176,22 +1176,60 @@ func _fill_player_box(g: Object, root: Node3D) -> void:
 	world_box.add_child(follow)
 
 
-## The hero's weapons: [label, weapon class, right-hand actor, left-hand actor]. The class is the
-## index of the anim set's weapon map (they match the game's weapon class table, gWeaponClasses:
-## map 1 holds the heroes' "1HS" animations, 3 "2HS", 5 "STF", 6 "Bow", 8 "Wand", 9 "DW", 17
-## "1HXBow"); which weapon actor stands for a class is our own pick, since item data is not read yet.
+## The hero's weapons: [label, weapon class, item type]. The class is the index of the anim set's
+## weapon map (they match the game's weapon class table, gWeaponClasses: map 1 holds the heroes' "1HS"
+## animations, 3 "2HS", 5 "STF", 6 "Bow", 7 "XBow", 8 "Wand", 9 "DW", 17 "1HXBow"); the item tables
+## have no weapon class, so which item type stands for a class is our own pick. The actor comes from
+## the game's items (GameBalance\Items_Weapons.gam): the first item of that type with an actor; the
+## hand from the type's first body slot (3 the right hand, 4 the left: a bow's is 4). Dual wield
+## (class 9) holds the first two items of the type, one in each hand.
 const HERO_WEAPONS := [
-	["Bare hands", 0, "", ""],
-	["Sword", 1, "Sword_norm_base_01", ""],
-	["Spear", 2, "Spear_norm_base_01", ""],
-	["Two-handed sword", 3, "twoHandedSword_norm_base_01", ""],
-	["Polearm", 4, "Polearm_norm_base_01", ""],
-	["Staff", 5, "Staff_norm_base_01", ""],
-	["Bow", 6, "", "Bow_norm_base_01"],
-	["Wand", 8, "Wand_norm_base_01", ""],
-	["Two swords", 9, "Sword_norm_base_01", "Sword_norm_base_02"],
-	["Hand crossbow", 17, "handXBow_norm_base_flippy_03", ""],
+	["Bare hands", 0, ""],
+	["Sword", 1, "Sword"],
+	["Spear", 2, "Spear"],
+	["Two-handed sword", 3, "Sword2H"],
+	["Polearm", 4, "Polearm"],
+	["Staff", 5, "Staff"],
+	["Bow", 6, "Bow"],
+	["Crossbow", 7, "Crossbow"],
+	["Wand", 8, "Wand"],
+	["Two swords", 9, "Sword"],
+	["Hand crossbow", 17, "HandXbow"],
 ]
+const SLOT_RIGHT_HAND := 3
+const SLOT_LEFT_HAND := 4
+var weapon_items := {}  # item type name -> {"slot": first body slot, "actors": [actor files]}, read once
+
+
+## The weapon items of the game's balance tables, by type name (see HERO_WEAPONS).
+func _weapon_items(g: Object) -> Dictionary:
+	if not weapon_items.is_empty():
+		return weapon_items
+	var types: Dictionary = g.call("balance_info", "GameBalance" + char(92) + "ItemTypes.gam")
+	var names := {}
+	for t: Dictionary in types.get("item_types", []):
+		var slots: Array = t.get("body_slots", [])
+		names[t["gbid"]] = String(t["name"])
+		weapon_items[String(t["name"])] = {"slot": int(slots[0]) if not slots.is_empty() else -1, "actors": []}
+	var items: Dictionary = g.call("balance_info", "GameBalance" + char(92) + "Items_Weapons.gam")
+	for it: Dictionary in items.get("items", []):
+		var n: String = names.get(it["type"], "")
+		if not n.is_empty() and not String(it["actor"]).is_empty():
+			weapon_items[n]["actors"].append(String(it["actor"]))
+	return weapon_items
+
+
+## [right-hand actor, left-hand actor] for a HERO_WEAPONS row ("" for an empty hand).
+func _weapon_actors(g: Object, weapon: Array) -> Array:
+	var kind: Dictionary = _weapon_items(g).get(weapon[2], {})
+	var actors: Array = kind.get("actors", [])
+	if actors.is_empty():
+		return ["", ""]
+	if weapon[1] == 9:
+		return [actors[0], actors[1] if actors.size() > 1 else actors[0]]
+	return ["", actors[0]] if kind["slot"] == SLOT_LEFT_HAND else [actors[0], ""]
+
+
 var weapon_choice := 0
 var follow_button: CheckButton  # the location's "Camera follows the hero" switch  # a weapon class of HERO_WEAPONS
 
@@ -1230,13 +1268,15 @@ func _arm_hero(g: Object, piece: Node3D, app: String) -> int:
 	var points := Attachments.new()
 	points.setup(Attachments.native_json(g.call("appearance_info", app)))
 	var placed := 0
-	var held: Array = [["hp_rightweapon", weapon[2]], ["hp_leftweapon", weapon[3]]]
-	held.append_array(_hero_gear())
+	var hands := _weapon_actors(g, weapon)
+	var held: Array = [["hp_rightweapon", hands[0]], ["hp_leftweapon", hands[1]]]
+	for gear: Array in _hero_gear():
+		held.append([gear[0], "" if String(gear[1]).is_empty() else "Actor" + char(92) + String(gear[1]) + ".acr"])
 	for hand: Array in held:
 		var hp := points.find(hand[0])
 		if String(hand[1]).is_empty() or hp.is_empty():
 			continue
-		var actor := "Actor" + char(92) + String(hand[1]) + ".acr"
+		var actor := String(hand[1])
 		var actor_info: Dictionary = g.call("actor_info", actor)
 		var mesh := _world_piece(g, String(actor_info.get("appearance", "")), actor_info.get("looks", []), actor)
 		var b := Attachments.bone_of(skeleton_node, int(hp.get("bone", -1)))

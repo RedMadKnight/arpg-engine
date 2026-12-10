@@ -213,8 +213,11 @@ and its standing and running animations from the anim set's weapon map of that c
 map's index is the game's weapon class (`gWeaponClasses` in d3sno's enum table: 1 one-handed swing,
 3 two-handed swing, 6 bow, 9 dual wield, 17 hand crossbow, ...), as the animation names in each map
 show (`..._1HS_Run`, `..._2HS_Run`, `..._DW_Run`); only classes the hero has animations for are
-listed. Which weapon actor stands for a class (`Sword_norm_base_01` and the like) is our own pick
-until item data is read. An Armour list (or `--armour=<0-6>`) dresses it: every body slot (torso,
+listed. The weapon's actor comes from the game's items (`GameBalance\Items_Weapons.gam`): the first
+item with an actor of the item type that stands for the class (Sword for one-handed swing, Sword2H,
+Bow, Crossbow, HandXbow, ...; the item tables have no weapon class, so that pairing is our own pick),
+held in the hand of the type's first body slot (3 the right hand, 4 the left, as a bow's is); dual
+wield holds the first two swords. An Armour list (or `--armour=<0-6>`) dresses it: every body slot (torso,
 arms, legs, feet) in the highest armour component up to the choice that the appearance has (naked,
 light, medium, heavy, as in the outfit of the model viewer), and from light B up a helmet and shoulder
 pads of the class at `hp_helm` and the shoulder hardpoints (`Helm_barbM_norm_base_03`,

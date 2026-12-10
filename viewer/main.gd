@@ -98,6 +98,14 @@ const TAG_RUN := 0x11060
 const TAG_ATTACK := 0x11090  # Normal Attack 1 (TAG_ACTOR_ANIMATION_NORMAL_ATTACK_01)
 const TAG_GET_HIT := 0x11020  # Get Hit (TAG_ACTOR_ANIMATION_GETHIT)
 const TAG_DEATH := 0x11010    # Death 1
+const TAG_DEAD := 0x11050     # Dead 1: the pose lying on the ground after Death 1
+## A death in the game data is often one frame (the pose on the ground: the game lets physics drop
+## the body there). Ours: the body cross-fades into it over DEATH_FALL seconds; a corpse lies
+## CORPSE_TIME seconds, then sinks SINK_DEPTH game units into the ground over SINK_TIME and is gone.
+const DEATH_FALL := 0.7
+const CORPSE_TIME := 8.0
+const SINK_TIME := 2.0
+const SINK_DEPTH := 6.0
 ## Combat (milestone 6, begun). A monster's life is the game's: the monster levels table's health
 ## minimum at its level (GameBalance\MonsterLevels.gam, d3sno balance) times its GBA_HITPOINTS slot
 ## (the .mon's attribute modifier 4). Ours: every monster at MONSTER_LEVEL (the world's own level is
@@ -2170,7 +2178,7 @@ func _strike(damage: float) -> int:
 	var g := _native_game()
 	var facing := walker.rotation.z
 	var hit := 0
-	for piece in world_actors:
+	for piece: Node3D in world_actors.duplicate():  # a foe dying leaves the list
 		if not _foe(piece) or not piece.visible:
 			continue
 		var d := piece.position - walker.position
@@ -2232,40 +2240,65 @@ func _die(g: Object, piece: Node3D) -> void:
 	if sq != null:
 		bodies[sq].erase(piece)
 		body_square.erase(piece)
-	if not _act_once(g, piece, TAG_DEATH, true):
+	world_actors.erase(piece)  # no longer pointed at, picked or hit
+	var fall := _act_once(g, piece, TAG_DEATH, true, DEATH_FALL)
+	if fall < 0.0:
+		fall = 0.0
+	get_tree().create_timer(fall + 0.05).timeout.connect(_lie_dead.bind(g, piece))
+
+
+## After the fall: the Dead 1 pose when its set has one (else the death's last pose held), and after
+## CORPSE_TIME the corpse sinks into the ground and is gone.
+func _lie_dead(g: Object, piece: Node3D) -> void:
+	if not is_instance_valid(piece):
+		return
+	_act_once(g, piece, TAG_DEAD, true, 0.2, false)
+	var sink := create_tween()
+	sink.tween_interval(CORPSE_TIME)
+	sink.tween_property(piece, "position:z", piece.position.z - SINK_DEPTH, SINK_TIME)
+	sink.tween_callback(func() -> void:  # hidden, not freed: the lists of players and lights keep it
 		piece.visible = false
+		_actor_player(piece).active = false
+		piece.process_mode = Node.PROCESS_MODE_DISABLED)
 
 
 ## Plays a creature's Get Hit once (it stops walking and turns to the hero). False when it has none.
 func _flinch(g: Object, piece: Node3D) -> bool:
-	return _act_once(g, piece, TAG_GET_HIT, false)
+	return _act_once(g, piece, TAG_GET_HIT, false) >= 0.0
 
 
-## Plays an anim tag once on a creature, turned to the hero; `hold` keeps its last pose. False when
-## it has no such animation.
-func _act_once(g: Object, piece: Node3D, tag: int, hold: bool) -> bool:
+## Plays an anim tag once on a creature (turned to the hero when `turn`), cross-faded in over
+## `blend` seconds; `hold` keeps its last pose. An animation shorter than the blend (a one-frame pose)
+## is held that long, so the cross-fade is seen whole. Its length, or -1 when it has none.
+func _act_once(g: Object, piece: Node3D, tag: int, hold: bool, blend := 0.05, turn := true) -> float:
 	var actor := String(piece.get_meta("actor", ""))
 	var key_of := "%s|%x" % [actor, tag]
 	if not get_hit_anims.has(key_of):
 		get_hit_anims[key_of] = _tagged_animation(g.call("actor_info", actor), [tag])
 	var ani: String = get_hit_anims[key_of]
 	var anim := _bound_animation(g, piece, piece.get_meta("app"), ani) if not ani.is_empty() else null
-	if anim == null or anim.length <= 0.0:
-		return false
+	if anim == null or anim.length < 0.0:
+		return -1.0
 	for w: Dictionary in wanderers:
 		if w["piece"] == piece:
 			w["path"] = PackedVector3Array()
 			w["rest"] = 1.0 + randf()
-	var d := walker.position - piece.position
-	var s := piece.basis.x.length()
-	piece.basis = Basis(Vector3(0, 0, 1), atan2(d.y, d.x)).scaled(Vector3(s, s, s))
+	if turn:
+		var d := walker.position - piece.position
+		var s := piece.basis.x.length()
+		piece.basis = Basis(Vector3(0, 0, 1), atan2(d.y, d.x)).scaled(Vector3(s, s, s))
 	var player := _actor_player(piece)
 	if not player.has_animation_library(&"act"):
 		player.add_animation_library(&"act", AnimationLibrary.new())
 		player.animation_finished.connect(_on_act_finished.bind(piece))
 	var lib := player.get_animation_library(&"act")
 	var key := StringName(("%s_0" % ani).validate_node_name())
-	if not lib.has_animation(key):
+	if anim.length < blend:  # a pose: reached from the pose shown now, over `blend` seconds
+		key = StringName("pose_%x" % tag)
+		if lib.has_animation(key):
+			lib.remove_animation(key)
+		lib.add_animation(key, _from_current_pose(player, anim, blend))
+	elif not lib.has_animation(key):
 		var once := anim.duplicate() as Animation
 		once.loop_mode = Animation.LOOP_NONE
 		lib.add_animation(key, once)
@@ -2274,7 +2307,34 @@ func _act_once(g: Object, piece: Node3D, tag: int, hold: bool) -> bool:
 	player.active = true
 	player.stop()
 	player.play(StringName("act/" + key), 0.05)
-	return true
+	return lib.get_animation(key).length
+
+
+## An animation from the bones' pose shown now (key at 0) to `pose`'s first frame (key at `length`),
+## for the tracks of `pose` (a one-frame death, the dead pose).
+func _from_current_pose(player: AnimationPlayer, pose: Animation, length: float) -> Animation:
+	var out := Animation.new()
+	out.length = length
+	var base := player.get_node(player.root_node)
+	for t in pose.get_track_count():
+		var kind := pose.track_get_type(t)
+		if kind not in [Animation.TYPE_POSITION_3D, Animation.TYPE_ROTATION_3D, Animation.TYPE_SCALE_3D] \
+				or pose.track_get_key_count(t) == 0:
+			continue
+		var path := pose.track_get_path(t)
+		var skeleton := base.get_node_or_null(NodePath(String(path.get_concatenated_names()))) as Skeleton3D
+		var bone := skeleton.find_bone(String(path.get_concatenated_subnames())) if skeleton != null else -1
+		var end: Variant = pose.track_get_key_value(t, 0)
+		var now: Variant = end
+		if bone >= 0:
+			now = skeleton.get_bone_pose_position(bone) if kind == Animation.TYPE_POSITION_3D \
+					else skeleton.get_bone_pose_rotation(bone) if kind == Animation.TYPE_ROTATION_3D \
+					else skeleton.get_bone_pose_scale(bone)
+		var k := out.add_track(kind)
+		out.track_set_path(k, path)
+		out.track_insert_key(k, 0.0, now)
+		out.track_insert_key(k, length, end)
+	return out
 
 
 ## Holding the left button down in the view walks the hero

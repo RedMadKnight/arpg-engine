@@ -388,8 +388,10 @@ actor's monster_ref) is not of the types Ally, Team or Helper (the townsfolk, ve
 followers). Its life is the game's: the health minimum of the monster levels table
 (`GameBalance\MonsterLevels.gam`, type 5, the f32 at +0x14 of each level's row) times the
 monster's GBA_HITPOINTS slot (attribute modifier 4); a hit takes the hero's damage off it, it
-flinches (Get Hit), and at 0 it plays Death 1, keeps its last pose and stops wandering and blocking
-the way. The attacked foe's name and life show at the top. Our own: every monster at level 1 (the
+flinches (Get Hit), and at 0 it dies: it stops wandering and blocking the way, falls into Death 1
+and lies in Dead 1 (when its set has it). The game's deaths are often a single frame, the pose on
+the ground (the game lets physics drop the body); the fall to it is ours: 0.7 s from the pose shown
+at that moment. A corpse lies 8 s, then sinks into the ground over 2 s and is gone (our times). The attacked foe's name and life show at the top. Our own: every monster at level 1 (the
 world's level is not read yet) and the hero's damage, 2 to 3 a swing and twice that for a skill
 (the skills' damage formulas are not matched to their effects yet).
 

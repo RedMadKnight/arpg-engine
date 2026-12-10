@@ -61,6 +61,7 @@ const BODY_RADIUS := 1.1        # game units: two characters keep twice this apa
 const BLEND_TIME := 0.25        # seconds of cross-fade between standing and walking
 var bodies := {}                # Vector2i square -> [Node3D] characters standing or walking there
 var world_actors: Array[Node3D] = []  # the placed actors with a skeleton, which a click can pick
+var get_hit_anims := {}  # actor file -> its Get Hit animation ("" when it has none)
 var blockers: Array[Dictionary] = []  # objects that stand on the walkable ground: {piece, box, keys}
 var picked: Node3D = null       # the actor picked in the location, whose animations the list shows
 const PICK_PIXELS := 24.0       # how near (on screen) to an actor's feet-to-head line a click picks it
@@ -75,6 +76,7 @@ const TAG_WALK := 0x11070
 const TAG_TOWN_WALK := 0x11080
 const TAG_RUN := 0x11060
 const TAG_ATTACK := 0x11090  # Normal Attack 1 (TAG_ACTOR_ANIMATION_NORMAL_ATTACK_01)
+const TAG_GET_HIT := 0x11020  # Get Hit (TAG_ACTOR_ANIMATION_GETHIT)
 var walker: Node3D              # the stand-in that walks on it (game space, under the world root)
 var walker_player: AnimationPlayer  # its idle and run, when it is a hero class's model
 var walk_path := PackedVector3Array()
@@ -832,6 +834,7 @@ func _show_native_world(name: String) -> void:
 		piece.name = actor.get_file().get_basename()
 		piece.set_meta("actor", actor)
 		piece.set_meta("app", app)
+		piece.set_meta("creature", actor_apps[actor][4])  # a monster or a critter
 		root.add_child(piece)
 		if not actor_apps[actor][6].is_empty():
 			blockers.append({"piece": piece, "box": actor_apps[actor][6], "keys": []})
@@ -1529,6 +1532,69 @@ func _on_world_right_click(at: Vector2) -> void:
 	use_target = null
 	walker_player.stop()
 	walker_player.play(&"hero/attack", 0.1)
+	var contact := walker_player.current_animation_length * HIT_AT
+	get_tree().create_timer(contact).timeout.connect(_swing_lands)
+
+
+## Where a swing lands: the monsters and critters in front of the hero, within HIT_REACH game units
+## (times the creature's scale, as a big one is reached sooner) and HIT_ARC degrees either side of its
+## facing, flinch: each turns to the hero and plays its anim set's Get Hit (tag 0x11020) once, then
+## stands again. The reach, the arc and the moment (HIT_AT of the swing) are our own choices; no
+## damage is dealt yet (combat comes with milestone 6).
+const HIT_REACH := 9.0
+const HIT_ARC := 60.0
+const HIT_AT := 0.45
+func _swing_lands() -> void:
+	if walker == null or not is_instance_valid(walker):
+		return
+	var g := _native_game()
+	var facing := walker.rotation.z
+	var hit := 0
+	for piece in world_actors:
+		if not piece.get_meta("creature", false) or not piece.visible:
+			continue
+		var d := piece.position - walker.position
+		var reach := HIT_REACH * maxf(1.0, piece.basis.x.length())
+		if Vector2(d.x, d.y).length() > reach or absf(rad_to_deg(angle_difference(facing, atan2(d.y, d.x)))) > HIT_ARC:
+			continue
+		if _flinch(g, piece):
+			hit += 1
+	if hit > 0:
+		_status("the swing reaches %d %s" % [hit, "creature" if hit == 1 else "creatures"])
+
+
+## Plays a creature's Get Hit once (it stops walking and turns to the hero). False when it has none.
+func _flinch(g: Object, piece: Node3D) -> bool:
+	var actor := String(piece.get_meta("actor", ""))
+	if not get_hit_anims.has(actor):
+		get_hit_anims[actor] = _tagged_animation(g.call("actor_info", actor), [TAG_GET_HIT])
+	var ani: String = get_hit_anims[actor]
+	var anim := _bound_animation(g, piece, piece.get_meta("app"), ani) if not ani.is_empty() else null
+	if anim == null or anim.length <= 0.0:
+		return false
+	for w: Dictionary in wanderers:
+		if w["piece"] == piece:
+			w["path"] = PackedVector3Array()
+			w["rest"] = 1.0 + randf()
+	var d := walker.position - piece.position
+	var s := piece.basis.x.length()
+	piece.basis = Basis(Vector3(0, 0, 1), atan2(d.y, d.x)).scaled(Vector3(s, s, s))
+	var player := _actor_player(piece)
+	if not player.has_animation_library(&"act"):
+		player.add_animation_library(&"act", AnimationLibrary.new())
+		player.animation_finished.connect(_on_act_finished.bind(piece))
+	var lib := player.get_animation_library(&"act")
+	var key := StringName(("%s_0" % ani).validate_node_name())
+	if not lib.has_animation(key):
+		var once := anim.duplicate() as Animation
+		once.loop_mode = Animation.LOOP_NONE
+		lib.add_animation(key, once)
+	piece.set_meta("acting", true)
+	piece.set_meta("holds", false)
+	player.active = true
+	player.stop()
+	player.play(StringName("act/" + key), 0.05)
+	return true
 
 
 ## Holding the left button down in the view walks the hero

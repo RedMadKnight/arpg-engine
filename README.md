@@ -181,7 +181,11 @@ walks the hero toward the pointer and keeps after it as it moves (a new path eve
 go stops it there. A right click makes the hero stop, turn to the ground under the pointer and swing its
 weapon: the anim set's Normal Attack 1 (tag 0x11090) of the weapon's map, else of the default map,
 once, then it stands again. A swing always plays to its end: a right click during it is ignored and
-the hero does not turn after the pointer meanwhile. Only the animation: nothing is hit yet. Of a file's permutations, the one named as the file is played. Ground textures with transparent pixels
+the hero does not turn after the pointer meanwhile. Where the swing lands (45 % into it) the monsters
+and critters within 9 units (times their scale) and 60 degrees either side of the hero's facing
+flinch: each stops, turns to the hero and plays its anim set's Get Hit (tag 0x11020) once, then
+stands again (in `trOUT_TownAttack` the cultists do; the townsfolk have no Get Hit). The reach, arc
+and moment are our own choices, and no damage is dealt yet. Of a file's permutations, the one named as the file is played. Ground textures with transparent pixels
 (fog, overlays) are blended. Each part's material names its shader map (`scene_river`,
 `scene_fogPlanes` and the like), and that name picks how a location's see-through surfaces are drawn,
 since the game's own shaders for them are not described: water (`scene_river*`, `scene_large_water*`;

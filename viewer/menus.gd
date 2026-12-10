@@ -175,6 +175,8 @@ func _ready() -> void:
 
 
 func _process(_delta: float) -> void:
+	if loading_screen != null and loading_screen.visible:
+		_light_diamonds()
 	if clock.visible:
 		var t := Time.get_time_dict_from_system()
 		clock.text = "%02d:%02d" % [t["hour"], t["minute"]]
@@ -1125,6 +1127,15 @@ func _build_loading() -> void:
 	var word := _caption("Loading...", 18, TEXT)
 	word.name = "Word"
 	loading_screen.add_child(word)
+	var glow := CanvasItemMaterial.new()  # the diamonds' light, added over the art
+	glow.blend_mode = CanvasItemMaterial.BLEND_MODE_ADD
+	for i in LOADING_DIAMONDS:
+		var d := ColorRect.new()
+		d.name = "Diamond%d" % i
+		d.material = glow
+		d.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		d.rotation = PI / 4.0
+		loading_screen.add_child(d)
 	loading_screen.resized.connect(_place_loading)
 
 
@@ -1147,9 +1158,50 @@ func _place_loading() -> void:
 	var word := loading_screen.get_node("Word") as Label
 	word.position = Vector2(x0, h * 0.95)
 	word.size = Vector2(w, h * 0.03)
+	var side := h * DIAMOND_SIZE
+	for i in LOADING_DIAMONDS:  # centred on the art's five diamonds (our measure of the art)
+		var d := loading_screen.get_node("Diamond%d" % i) as ColorRect
+		d.size = Vector2(side, side)
+		d.pivot_offset = d.size / 2.0
+		var c := Vector2(x0 + w * (DIAMOND_FIRST_X + DIAMOND_STEP_X * i), h * DIAMOND_Y)
+		d.position = c - d.size / 2.0
+
+
+const LOADING_DIAMONDS := 5
+const DIAMOND_FIRST_X := 0.4333    # the art's diamonds: the first one's centre, their spacing and
+const DIAMOND_STEP_X := 0.0325     # height, as fractions of the 4:3 art
+const DIAMOND_Y := 0.931
+const DIAMOND_SIZE := 0.019
+const DIAMOND_LIT := Color(1.0, 0.5, 0.12, 1.0)
+const DIAMOND_DIM := Color(0.25, 0.08, 0.02, 0.0)
+var loading_done := 0.0
+
+
+func is_loading() -> bool:
+	return loading_screen.visible
+
+
+## How far the build got (0 to 1): the diamonds light one by one, the next one pulsing.
+func set_loading_progress(done: float) -> void:
+	loading_done = clampf(done, 0.0, 1.0)
+	_light_diamonds()
+
+
+func _light_diamonds() -> void:
+	var lit := loading_done * LOADING_DIAMONDS
+	var pulse := 0.5 + 0.5 * sin(Time.get_ticks_msec() / 160.0)
+	for i in LOADING_DIAMONDS:
+		var d := loading_screen.get_node("Diamond%d" % i) as ColorRect
+		var share := clampf(lit - i, 0.0, 1.0)
+		var c := DIAMOND_DIM.lerp(DIAMOND_LIT, share)
+		if share < 1.0 and lit >= i:  # the one being filled breathes
+			c = c.lerp(DIAMOND_LIT, 0.35 * pulse)
+		d.color = c
+
 
 
 func show_loading(place := "") -> void:
+	loading_done = 0.0
 	loading_place.text = place if not place.is_empty() else tr_word("Act I")
 	loading_screen.visible = true
 	_place_loading()

@@ -79,13 +79,14 @@ middle, standing in the items it wears; dragged left or right, or with the arrow
 held, it turns as on a pedestal. **Create New Hero** shows the class and gender being chosen
 the same way, of the seven classes the game folder has (their player actors), and takes a name
 (letters, 2 to 12); **Delete Hero** asks first. **Start Game** with a hero shows the game's Act I
-loading screen (its art, the sides for a wide screen, the act's name) while the campaign's first
+loading screen (its art, the sides for a wide screen, the act's name; its five diamonds light one by one as the world is built, a frame drawn every tenth of a second during the build) while the campaign's first
 place is built: `trOUT_Town`, the Tristram outskirts with New Tristram (half a minute to well over
-a minute). A new hero stands on the road west of the town's west gate, by the burnt cart, facing the
-barricade where the guards hold off the dead (the level area of New Tristram's attack and the
-quest ranges of its first quest are there, but no start location: which spot the game uses is in
-its act data, not read yet; our reading). A hero coming back stands where it was saved: the world
-it was in, near the town waypoint, or at the world's first start location. **Ways between
+a minute). A new hero stands at the world's `Start_Location_Team_0` marker numbered 0 (tag Entrance Name):
+in trOUT_Town on the road at New Tristram's east side. A hero coming back stands where it was saved: the world
+it was in, at the last save point it reached there, else near the town waypoint or at the
+world's first start location. **Save points**: walking over a `Savepoint` marker (tag Save point
+Number) records the world and the number in the hero's save and saves it; those tied to a quest's
+state (a quest range) wait for the quests, which do not run yet. **Ways between
 worlds**: a portal, gate, door or cellar entrance whose marker names a destination world (marker
 tags Specified World, Entrance Name To Find) takes the hero there when it steps onto it: the
 loading screen, the hero saved, the next world built, the hero standing at the start location

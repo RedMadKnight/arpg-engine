@@ -366,6 +366,7 @@ func _process(_delta: float) -> void:
 	_hold_to_walk(_delta)
 	_spin_preview(_delta)
 	_check_ways()
+	_check_save_points()
 	_refresh_marker_view(_delta)
 	if not current_hero.is_empty():  # the hero being played, saved now and then
 		save_clock += _delta
@@ -926,7 +927,10 @@ func _show_native_world(name: String) -> void:
 	var terrain := 0
 	var box := AABB()
 	var first := true
+	var built := 0
 	for s: Dictionary in scenes:
+		built += 1
+		_loading_tick(0.45 * built / maxf(scenes.size(), 1.0))
 		var piece := _world_piece(g, String(s.get("appearance", "")), [])
 		if piece == null:
 			continue
@@ -948,13 +952,19 @@ func _show_native_world(name: String) -> void:
 	var particle_marks: Array = []  # the particle markers (type 7)
 	event_stand_ins.clear()
 	start_points.clear()
+	first_start = {}
 	town_waypoints.clear()
 	ways.clear()
+	save_points.clear()
 	particle_counts = [0, 0]
 	var animated := 0
 	var symbols := 0
 	var actor_apps := {}
-	for m: Dictionary in w.get("markers", []):
+	var marks: Array = w.get("markers", [])
+	var marked := 0
+	for m: Dictionary in marks:
+		marked += 1
+		_loading_tick(0.45 + 0.45 * marked / maxf(marks.size(), 1.0))
 		var actor := String(m.get("actor", ""))
 		if actor.is_empty():
 			others += 1
@@ -980,8 +990,13 @@ func _show_native_world(name: String) -> void:
 		var marker_name := actor.get_file().get_basename()
 		if not String(m.get("dest_world", "")).is_empty():
 			_add_way(m)
+		if marker_name == "Savepoint" and (m.get("tags", {}) as Dictionary).has(0x80a80):
+			save_points.append({"position": m["position"], "number": int(m["tags"][0x80a80]),
+					"quest_range": String(m.get("quest_range", ""))})
 		if marker_name == START_MARKER:
 			start_points.append(m)
+		elif marker_name == FIRST_START_MARKER and int((m.get("tags", {}) as Dictionary).get(0x80a04, -1)) == 0:
+			first_start = m
 		elif marker_name.begins_with(TOWN_WAYPOINT):
 			town_waypoints.append(m["position"])
 		if actor_apps[actor][5]:
@@ -1051,6 +1066,7 @@ func _show_native_world(name: String) -> void:
 	var lit := _place_game_lights(g, root, game_lights)
 	_add_stand_ins(g, root, particle_marks)
 	_language_row(g)
+	_loading_tick(0.92)
 	lines.append(_place_navigation(g, root, scenes))
 	_settle_wanderers()
 	if not wanderers.is_empty():
@@ -1423,17 +1439,23 @@ func _overlay_box(text: String, node: Node3D) -> void:
 
 
 ## Where the hero appears. Come through a portal: the Start_Location_0 marker numbered as the
-## portal's entrance (marker tags Entrance Name To Find and Entrance Name). A new hero in the first
-## world: FIRST_START. Otherwise the start location nearest the town waypoint (in the town), the
-## first one in a world without a town; empty when the world has none.
+## portal's entrance (marker tags Entrance Name To Find and Entrance Name). Back in the world of its
+## last save point: that Savepoint marker (tag Save point Number). A new hero: the world's
+## Start_Location_Team_0 numbered 0 (first_start). Otherwise the start location nearest the town
+## waypoint (in the town), the first one in a world without a town; empty when it has none.
 func _start_marker() -> Dictionary:
 	if arrival_entrance >= 0:  # come through a portal: the start location that bears its number
 		for m: Dictionary in start_points:
 			if int(m.get("dest_entrance", -2)) == arrival_entrance:
 				return m
+	var saved: Dictionary = current_hero.get("save_point", {})
+	if String(saved.get("world", "")) == String(current_hero.get("world", "")):
+		for sp: Dictionary in save_points:  # the save point the hero last reached in this world
+			if int(sp["number"]) == int(saved.get("number", -1)):
+				return {"position": sp["position"], "rotation": Quaternion.IDENTITY}
 	if current_hero.has("name") and not bool(current_hero.get("started", false)) \
-			and String(current_hero.get("world", "")) == FIRST_WORLD:
-		return FIRST_START
+			and not first_start.is_empty():
+		return first_start
 	if start_points.is_empty():
 		return {}
 	if town_waypoints.is_empty():
@@ -1599,11 +1621,10 @@ const HeroesLib := preload("res://viewer/heroes.gd")
 ## The campaign's first place: Act I's Tristram outskirts, New Tristram's world (it takes over a
 ## minute to build; the loading screen shows meanwhile).
 const FIRST_WORLD := "Worlds\\trOUT_Town.wrl"
-## A new hero's place: the road west of New Tristram's west gate, by the burnt cart, facing the
-## barricade where the guards hold off the dead (the level area A1_trOUT_NewTristram_AttackArea and
-## the quest ranges of A1_FreeTristram and IntroZombieAttack stand there, but no start location
-## does: which spot the game uses is in its act data, not read yet; this one is our reading).
-const FIRST_START := {"position": Vector3(3150.0, 2290.0, 27.0), "rotation": Quaternion(0, 0, 0, 1)}
+## A new hero's place: the world's Start_Location_Team_0 marker numbered 0 (tag Entrance Name); in
+## trOUT_Town the one above New Tristram's east side.
+const FIRST_START_MARKER := "Start_Location_Team_0"
+var first_start := {}
 const START_MARKER := "Start_Location_0"   # a world's start locations (gizmo Portal Destination)
 const TOWN_WAYPOINT := "Waypoint_Town"
 const SAVE_EVERY := 20.0                   # seconds between saves of the hero being played
@@ -3255,6 +3276,50 @@ func _refresh_marker_view(delta: float) -> void:
 	me.modulate = Color(0.6, 1.0, 0.6)
 	me.position = centre + Vector3(0, 0, -1.0)
 	marker_view.add_child(me)
+
+
+## While a world is built (one long call), the loading screen's diamonds show how far it got: a
+## frame drawn at once every tenth of a second (the build gives the screen no other chance).
+var loading_drawn := 0
+func _loading_tick(done: float) -> void:
+	if not menus.call("is_loading"):
+		return
+	var now := Time.get_ticks_msec()
+	if now - loading_drawn < 100:
+		return
+	loading_drawn = now
+	menus.call("set_loading_progress", done)
+	RenderingServer.force_draw(true)
+
+
+## --- Save points: the hero's progress through a world ---
+
+var save_points: Array[Dictionary] = []  # {"position", "number" (tag 0x80a80), "quest_range"}
+const SAVE_POINT_REACH := 8.0
+
+
+## Each frame of play: a hero over a Savepoint marker it has not reached yet records it (the world and
+## the number go to the hero's save, which places it there when it comes back) and is saved. Save
+## points the game ties to a quest's state (a quest range: the end of a quest, an act's change) wait
+## for the quests, which are not run yet.
+func _check_save_points() -> void:
+	if walker == null or save_points.is_empty() or current_hero.is_empty():
+		return
+	var world := String(current_hero.get("world", ""))
+	var saved: Dictionary = current_hero.get("save_point", {})
+	for sp: Dictionary in save_points:
+		if not String(sp["quest_range"]).is_empty():
+			continue
+		var at: Vector3 = sp["position"]
+		if Vector2(at.x, at.y).distance_to(Vector2(walker.position.x, walker.position.y)) > SAVE_POINT_REACH \
+				or absf(at.z - walker.position.z) > 8.0:
+			continue
+		if String(saved.get("world", "")) == world and int(saved.get("number", -1)) == int(sp["number"]):
+			return
+		current_hero["save_point"] = {"world": world, "number": int(sp["number"])}
+		_save_hero()
+		_status("progress saved (save point %d)" % int(sp["number"]))
+		return
 
 
 ## --- Ways between worlds: portals, gates, doors and cellar entrances leading to another world ---

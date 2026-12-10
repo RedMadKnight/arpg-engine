@@ -268,6 +268,7 @@ func _ready() -> void:
 		_show_native_world(world if world.contains(char(92)) else "Worlds" + char(92) + world + ".wrl")
 		_apply_view_args()
 		menus.call("skin", native)  # the game's own menu art, when the game folder has it
+		menus.call("set_place", world.get_file().get_basename())
 		dev_window.theme = menus.theme_art
 		if native != null:  # the menus in the chosen language, in the game's own words
 			words = GameTextLib.new(native, name_locale)

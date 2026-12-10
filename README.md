@@ -71,20 +71,29 @@ godot --path .
 godot --path . -- --export=<export folder> --actor=<handle> --anim=0
 ```
 
-**Menus** (`viewer/menus.gd`), laid out as the game's own (its string lists `ConsolePause` and
-`GameOptions` give the entries and option names; only options the engine honours are offered):
+**Menus** (`viewer/menus.gd`), laid out as the game's own on the computer (its string lists
+`ConsolePause`, `GameOptions` and others give the words; only options the engine honours are
+offered):
 
-- **Esc** opens the **Game Menu**: **Resume Game**, **Options**, **Change Difficulty** (the
-  difficulties read from the game, with their life and damage multipliers, in a list that
-  scrolls), **Developer Tools** (ours) and **Quit Game**.
-- **Options** has four tabs. **Gameplay**: Text Language (the names' language), Item Labels, Quest
-  Dialog Subtitles, Show Clock. **Video**: Display Mode, Resolution (the 3D scene's, with FSR),
-  Vertical Sync, Max Foreground FPS, Calibrate Gamma, Shadow Quality, Anti-Aliasing, SSAO,
-  Reflections, Low FX (hides particles). **Sound**: Master, Effects, Voice, Ambient and Music
-  Volume, Enable Sound, Enable Music. **Key Binding**: the keys (fixed for now). All are kept for
-  the next start.
+- **Esc** opens the **Game Menu** over the darkened world: at the left the logo, "Game Menu (Esc)",
+  **Options**, **Developer Tools** (ours, where the game has its customer service), **Leave Game**
+  (back to the start screen) and **Exit Game**; at the right the **Current Settings**: the place,
+  **Lower Difficulty**, **Raise Difficulty**, **Change Difficulty** and the difficulty's emblem and
+  name; **Return to Game** at the bottom. Esc again goes back one window.
+- **Change Difficulty** opens the **Game Difficulty** window: the chosen difficulty's emblem, name
+  and life and damage multipliers at the left, a stained glass window for each difficulty read
+  from the game in a row that scrolls at the right, **OK** and **Cancel**.
+- **Options** has its pages as a column of buttons, in the game's order. **Video**: Display Mode,
+  Resolution (the 3D scene's, with FSR), Vertical Sync, Max Foreground FPS, Calibrate Gamma, Shadow
+  Quality, Anti-Aliasing, SSAO, Reflections, Low FX (hides particles). **Sound**: Master, Effects,
+  Voice, Ambient and Music Volume, Enable Sound, Enable Music. **Gameplay**: Text Language (the
+  names' language), Item Labels, Quest Dialog Subtitles, Show Clock. **Key Bindings**: a table of
+  Command, Key 1 and Key 2 (fixed for now). A change shows at once; **Cancel** (or Esc) puts back
+  what the window changed, **Apply** keeps it, **Accept** keeps it and closes, **Defaults** sets
+  the shown page's defaults. All are kept for the next start.
 - A world opened at the start (`--native-world`) first shows the **start screen**: **Start Game**,
-  **Options**, **Developer Tools**, **Quit Game** (`--no-start-screen` skips it).
+  **Options**, **Developer Tools**, **Exit Game** at the left of the game's main screen art
+  (`--no-start-screen` skips it).
 - **Developer Tools** (F10, or the **Menu** button at the top left) is a window with tabs:
   **Browser** (export and game folders, list mode, filter, the list), **Info** (what the shown
   thing is and how it was read), **World** (marker groups, mist, baked and game lights, particles,
@@ -99,9 +108,9 @@ and others) and shows the same entry of that language's list; a label the game d
 
 With a game folder the start screen, the menus and the developer tools wear the game's own
 interface art, read from it at run time like everything else: the start screen's background and
-logo, the escape menu's frame, menu panels, framed buttons, fields and tabs (frames of the
-`2DUI_Bnet_Buttons`, `2DUI_Bnet_EscapeMenu`, `2DUIConsoleMenu`, `Battlenet_MainScreenBackground`
-and `2DUIConsoleLogo_x1_1` textures, drawn as nine-patches); without one they keep Godot's plain
+logo, window frames, framed buttons, fields and tabs, the difficulties' stained glass windows and
+emblems (frames of the `2DUI_Bnet_Buttons`, `2DUIConsoleMenu`, `Battlenet_MainScreenBackground`,
+`2DUIConsoleLogo_x1_1` and `2DUI_Bnet_GameDifficulty` textures, the frames drawn as nine-patches); without one they keep Godot's plain
 look. Below, "left" is the Browser tab and "right" the other tabs.
 
 - Left: open an export folder, choose **Actors** or **Meshes**, filter by name or handle.

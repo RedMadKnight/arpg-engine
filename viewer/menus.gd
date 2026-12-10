@@ -1,15 +1,25 @@
-## The viewer's menus, laid out as the game's own: the pause menu of the game's string list
-## ConsolePause (Resume, Options, Change Difficulty, Quit; Achievements left out, there are none)
-## plus our Developer Tools, and an Options window with the tabs and option names of the string
-## list GameOptions (Gameplay, Video, Sound, Key Binding), only those the engine can honour. A
-## start screen (Start Game, Options, Developer Tools, Quit Game) shows before the world; a small
-## Menu button at the top left opens the menu or the developer tools.
+## The viewer's menus, laid out as the game's own on the computer:
+##  - the game menu (Esc) over the darkened world: the logo and "Game Menu (Esc)" at the top left
+##    with Options, Developer Tools (ours, where the game has its customer service), Leave Game and
+##    Exit Game under it; the current settings at the right (the place, the difficulty's emblem and
+##    name, Lower / Raise / Change Difficulty); Return to Game at the bottom;
+##  - the Game Difficulty window: the chosen difficulty's emblem and numbers at the left, a stained
+##    glass window for each difficulty in a row at the right, OK and Cancel;
+##  - the Options window: its pages as a column of buttons at the left (Video, Sound, Gameplay, Key
+##    Bindings), the page at the right, Defaults, Apply, Accept and Cancel at the bottom (Cancel puts
+##    back what the window changed, Defaults the shown page's defaults); Key Bindings a table of
+##    Command, Key 1 and Key 2;
+##  - a start screen (Start Game, Options, Developer Tools, Exit Game) at the left of the game's
+##    main screen art, before the world;
+##  - a small Menu button at the top left that opens the menu or the developer tools.
+## The words are the game's (string lists ConsolePause, GameOptions, General and others, see
+## localize), the options only those the engine can honour.
 ##
 ## skin(g) dresses all of it, and the developer tools window, in the game's own interface art read
 ## from the game folder at run time (nothing of it is in this repository): the start screen's
-## background and logo, the escape menu's frame, menu panels and framed buttons, each a frame of a
-## texture atlas (SKIN) drawn as a nine-patch so its ornate ends keep their size. Without a game
-## folder everything keeps Godot's plain look.
+## background and logo, the menu frames, framed buttons and the difficulty windows and emblems, each
+## a frame of a texture atlas (SKIN, DIFFICULTY_ART) drawn as a nine-patch where its ornate ends
+## must keep their size. Without a game folder everything keeps Godot's plain look.
 ##
 ## Settings are kept in the viewer's settings (main.gd _setting / _set_setting). Those that touch
 ## the scene are applied here (video: the environment, the sun, the viewport) or by main.gd on
@@ -20,19 +30,21 @@ signal dev_tools_requested
 signal quit_requested
 signal setting_changed(key: String, value: Variant)
 
-## Sound tab: the game's names for its volumes, and the audio bus each one sets.
+## Sound page: the game's names for its volumes, and the audio bus each one sets.
 const VOLUMES := [["Master Volume", "Master"], ["Effects Volume", "Effects"], ["Voice Volume", "Voice"],
 		["Ambient Volume", "Ambience"], ["Music Volume", "Music"]]
 const FPS_LIMITS := [0, 30, 60, 120, 144]
 const RESOLUTIONS := [[1.0, "100%"], [0.75, "75% (FSR)"], [0.5, "50% (FSR)"]]
-## Key Binding tab: the game's action names and our keys (fixed for now).
-const KEYS := [["Move / Primary Skill / Interact", "Left mouse button"], ["Secondary Skill", "Right mouse button"],
-		["Action Bar Skill 1", "1"], ["Action Bar Skill 2", "2"], ["Action Bar Skill 3", "3"],
-		["Action Bar Skill 4", "4"], ["Town Portal Button", "T"], ["Toggle Sound", "M"],
-		["Toggle Inventory Menu", "I"], ["Toggle Skills Menu", "K"],
-		["Game Menu", "Esc"], ["Camera follows the hero", "C"], ["Frame the scene", "F"],
-		["Turn the camera", "Q / E"], ["Move the camera", "W A S D, drag"], ["Zoom", "Mouse wheel"],
-		["Developer Tools", "F10"]]
+## Key Bindings page: the game's command names and our keys (fixed for now): [command, key 1, key 2].
+const KEYS := [["Move / Primary Skill / Interact", "Left mouse button", ""], ["Secondary Skill", "Right mouse button", ""],
+		["Action Bar Skill 1", "1", ""], ["Action Bar Skill 2", "2", ""], ["Action Bar Skill 3", "3", ""],
+		["Action Bar Skill 4", "4", ""], ["Town Portal Button", "T", ""], ["Toggle Sound", "M", ""],
+		["Toggle Inventory Menu", "I", ""], ["Toggle Skills Menu", "K", ""],
+		["Game Menu", "Esc", ""], ["Camera follows the hero", "C", ""], ["Frame the scene", "F", ""],
+		["Turn the camera", "Q", "E"], ["Move the camera", "W A S D", "Drag"], ["Zoom", "Mouse wheel", ""],
+		["Developer Tools", "F10", ""]]
+## The Options pages in the game's order (those the engine has).
+const PAGES := ["Video", "Sound", "Gameplay", "Key Bindings"]
 
 ## The game's interface art: [texture, frame index, nine-patch margins (left, top, right, bottom)
 ## in the frame's pixels].
@@ -54,28 +66,54 @@ const SKIN := {
 	"panel": ["2DUIConsoleMenu", 1, [30, 30, 30, 30]],
 	"background": ["Battlenet_MainScreenBackground", 0, []],
 	"logo": ["2DUIConsoleLogo_x1_1", 0, []],
+	"emblem_back": ["2DUI_Bnet_GameDifficulty", 0, []],
 }
+## The difficulty windows' art: for each difficulty (Normal, Hard, Expert, Master, Torment I-XVI)
+## [texture, first frame of its stained glass window (dim, lit, chosen), first frame of its emblem
+## (dim, lit)], as the game's 2DUI_Bnet_GameDifficulty atlases hold them (our reading of the frames).
+static func difficulty_art(i: int) -> Array:
+	if i < 5:
+		return ["2DUI_Bnet_GameDifficulty", 11 + 3 * i, 1 + 2 * i]
+	var j := (i - 5) % 5
+	var sheet: String = ["2DUI_Bnet_GameDifficulty2", "2DUI_Bnet_GameDifficulty3", "2DUI_Bnet_GameDifficulty4"][mini((i - 5) / 5, 2)]
+	return [sheet, 3 * j, 15 + 2 * j]
+
+
 const GOLD := Color(0.94, 0.78, 0.48)
 const TEXT := Color(0.88, 0.82, 0.7)
+const DIM := Color(0.6, 0.55, 0.47)
 
 var main: Node = null             # main.gd: its _setting and _set_setting
 var env: Environment = null       # main.gd's environment and sun, for the video options
 var sun: DirectionalLight3D = null
 var menu_button: MenuButton
-var game_menu: PanelContainer
+var game_menu: Control            # the game menu over the darkened world
 var difficulty_menu: PanelContainer
-var difficulty_box: VBoxContainer
+var cards_box: HBoxContainer      # the difficulty window's stained glass windows
+var difficulty_info: VBoxContainer
 var options: PanelContainer
-var gameplay_box: VBoxContainer   # the Gameplay tab's rows (main.gd adds the language per world)
+var pages := {}                   # Options page name -> its ScrollContainer
+var page_buttons := {}            # Options page name -> its button
+var page_keys := {}               # Options page name -> the setting keys it shows
+var setting_controls := {}        # setting key -> [control, default]
+var shown_page := ""
+var kept := {}                    # the settings as the Options window found them (Cancel)
+var gameplay_box: VBoxContainer   # the Gameplay page's rows (main.gd adds the language per world)
 var sliders := {}                 # bus -> HSlider
 var start: Control                # the start screen
 var start_box: VBoxContainer      # its buttons
 var buttons: Array[Button] = []   # the menus' big buttons, dressed by skin()
+var small_buttons: Array[Button] = []
 var options_from: Control         # the menu Options returns to (the start screen or the game menu)
 var clock: Label
+var place_label: Label            # the game menu's current settings: the place
+var level_label: Label            #   the difficulty's name
+var emblem: TextureRect           #   and its emblem
 var theme_art: Theme = null       # the game-art theme skin() made (main.gd gives it to its window)
 var difficulty_pick: Callable     # main.gd: called with the chosen difficulty's index
+var chosen_level := 0             # the difficulty window's choice before OK
 var words: RefCounted = null      # game_text.gd: the game's words in the chosen language
+var building_page := ""
 
 
 func _ready() -> void:
@@ -106,60 +144,10 @@ func _ready() -> void:
 	clock.add_theme_color_override("font_outline_color", Color.BLACK)
 	clock.visible = bool(_load_setting("show_clock", false))
 	add_child(clock)
-
 	_build_start()
-
-	game_menu = _centred_panel(Vector2(380, 0))
-	var box := _column(game_menu, "Game Menu")
-	for spec: Array in [["Resume", close_all], ["Options", func() -> void: open_options(game_menu)],
-			["Change Difficulty", func() -> void:
-				game_menu.visible = false
-				difficulty_menu.visible = true],
-			["Developer Tools", func() -> void:
-				close_all()
-				dev_tools_requested.emit()],
-			["Quit", func() -> void: quit_requested.emit()]]:
-		box.add_child(_menu_button(spec[0], spec[1]))
-
-	difficulty_menu = _centred_panel(Vector2(500, 0))
-	var levels := _column(difficulty_menu, "Change Difficulty")
-	var scroll := ScrollContainer.new()  # sixteen and more levels: a list that scrolls
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	scroll.custom_minimum_size = Vector2(440, 420)
-	levels.add_child(scroll)
-	difficulty_box = VBoxContainer.new()
-	difficulty_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	difficulty_box.add_theme_constant_override("separation", 2)
-	scroll.add_child(difficulty_box)
-	var back := _menu_button("Back", func() -> void:
-		difficulty_menu.visible = false
-		game_menu.visible = true)
-	difficulty_menu.get_child(0).add_child(back)
-
-	options = _centred_panel(Vector2(640, 560))
-	var obox := VBoxContainer.new()
-	options.add_child(obox)
-	obox.add_child(_title("Options"))
-	var tabs := TabContainer.new()
-	tabs.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	obox.add_child(tabs)
-	var gameplay := _tab(tabs, "Gameplay")
-	gameplay_box = VBoxContainer.new()  # the language row first (main.gd), then ours
-	gameplay.add_child(gameplay_box)
-	gameplay.add_child(_heading("Interface"))
-	gameplay.add_child(_check("Item Labels", "item_labels", true, "Show the names of items on the ground."))
-	gameplay.add_child(_check("Quest Dialog Subtitles", "subtitles", true, "Show what is said above the speaker."))
-	gameplay.add_child(_check("Show Clock", "show_clock", false, "Show the time at the top right.", func(on: bool) -> void:
-		clock.visible = on))
-	_video_tab(_tab(tabs, "Video"))
-	_sound_tab(_tab(tabs, "Sound"))
-	_keys_tab(_tab(tabs, "Key Binding"))
-	var oback := _menu_button("Back", func() -> void:
-		options.visible = false
-		if options_from != null:
-			options_from.visible = true)
-	oback.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-	obox.add_child(oback)
+	_build_game_menu()
+	_build_difficulty()
+	_build_options()
 
 
 func _process(_delta: float) -> void:
@@ -183,39 +171,298 @@ func _build_start() -> void:
 	back_art.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	back_art.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
 	start.add_child(back_art)
-	var column := VBoxContainer.new()
+	var column := VBoxContainer.new()  # the game's main screen: its column at the left
 	column.name = "Column"
-	column.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	column.alignment = BoxContainer.ALIGNMENT_CENTER
+	column.set_anchors_and_offsets_preset(Control.PRESET_LEFT_WIDE)
+	column.offset_left = 40
+	column.offset_right = 460
+	column.offset_top = 20
+	column.offset_bottom = -40
+	column.add_theme_constant_override("separation", 10)
 	start.add_child(column)
 	var logo := TextureRect.new()
 	logo.name = "Logo"
-	logo.custom_minimum_size = Vector2(0, 300)
+	logo.custom_minimum_size = Vector2(0, 220)
 	logo.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	logo.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	column.add_child(logo)
 	var start_title := _title("ARPG Engine")
 	start_title.name = "Title"
 	column.add_child(start_title)
+	var gap := Control.new()
+	gap.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	gap.size_flags_stretch_ratio = 0.4
+	column.add_child(gap)
 	start_box = VBoxContainer.new()
 	start_box.add_theme_constant_override("separation", 6)
 	start_box.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	column.add_child(start_box)
-	for spec: Array in [["Start Game", close_all], ["Options", func() -> void: open_options(start)],
+	start_box.add_child(_menu_button("Start Game", close_all))
+	for spec: Array in [["Options", func() -> void: open_options(start)],
 			["Developer Tools", func() -> void: dev_tools_requested.emit()],
-			["Quit", func() -> void: quit_requested.emit()]]:
-		start_box.add_child(_menu_button(spec[0], spec[1]))
+			["Exit Game", func() -> void: quit_requested.emit()]]:
+		var b := _small_button(spec[0], spec[1])
+		b.custom_minimum_size = Vector2(260, 44)
+		b.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+		start_box.add_child(b)
+	var rest := Control.new()
+	rest.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	column.add_child(rest)
 
 
-func _column(panel: PanelContainer, title: String) -> VBoxContainer:
+func _build_game_menu() -> void:
+	game_menu = Control.new()
+	game_menu.visible = false
+	game_menu.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	add_child(game_menu)
+	var shade := ColorRect.new()  # the world stays behind, darkened
+	shade.color = Color(0, 0, 0, 0.6)
+	shade.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	game_menu.add_child(shade)
+	var left := VBoxContainer.new()
+	left.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
+	left.position = Vector2(50, 30)
+	left.custom_minimum_size = Vector2(300, 0)
+	left.add_theme_constant_override("separation", 8)
+	game_menu.add_child(left)
+	var logo := TextureRect.new()
+	logo.name = "Logo"
+	logo.custom_minimum_size = Vector2(300, 190)
+	logo.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	logo.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	left.add_child(logo)
+	var caption := HBoxContainer.new()
+	caption.alignment = BoxContainer.ALIGNMENT_CENTER
+	left.add_child(caption)
+	var title := _caption("Game Menu", 18, GOLD)
+	caption.add_child(title)
+	var esc := _caption(" (Esc)", 18, GOLD)
+	esc.set_meta("no_tr", true)
+	caption.add_child(esc)
+	var gap := Control.new()
+	gap.custom_minimum_size.y = 24
+	left.add_child(gap)
+	for spec: Array in [["Options", func() -> void: open_options(game_menu)],
+			["Developer Tools", func() -> void:
+				close_all()
+				dev_tools_requested.emit()],
+			["Leave Game", func() -> void: start_screen()],
+			["Exit Game", func() -> void: quit_requested.emit()]]:
+		var b := _small_button(spec[0], spec[1])
+		b.custom_minimum_size = Vector2(260, 44)
+		b.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+		left.add_child(b)
+
+	var right := VBoxContainer.new()  # the current settings
+	right.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
+	right.offset_left = -360
+	right.offset_right = -50
+	right.offset_top = 90
+	right.add_theme_constant_override("separation", 8)
+	game_menu.add_child(right)
+	right.add_child(_caption("Current Settings", 15, DIM))
+	place_label = _caption("", 20, GOLD)
+	place_label.set_meta("no_tr", true)
+	right.add_child(place_label)
+	var gap2 := Control.new()
+	gap2.custom_minimum_size.y = 12
+	right.add_child(gap2)
+	for spec: Array in [["Lower Difficulty", func() -> void: _step_difficulty(-1)],
+			["Raise Difficulty", func() -> void: _step_difficulty(1)],
+			["Change Difficulty", func() -> void: open_difficulty()]]:
+		var b := _small_button(spec[0], spec[1])
+		b.name = String(spec[0]).replace(" ", "")
+		b.custom_minimum_size = Vector2(260, 40)
+		b.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+		right.add_child(b)
+	var back := Control.new()  # the emblem on its backdrop
+	back.custom_minimum_size = Vector2(150, 150)
+	back.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	right.add_child(back)
+	var backdrop := TextureRect.new()
+	backdrop.name = "Backdrop"
+	backdrop.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	backdrop.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	backdrop.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	back.add_child(backdrop)
+	emblem = TextureRect.new()
+	emblem.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	emblem.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	emblem.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	emblem.offset_left = 30
+	emblem.offset_right = -30
+	emblem.offset_top = 10
+	emblem.offset_bottom = -50
+	back.add_child(emblem)
+	level_label = _caption("", 18, GOLD)
+	level_label.set_meta("no_tr", true)
+	right.add_child(level_label)
+
+	var bottom := _menu_button("Return to Game", close_all)
+	bottom.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
+	bottom.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	bottom.offset_top = -170
+	bottom.offset_bottom = -110
+	game_menu.add_child(bottom)
+
+
+func _build_difficulty() -> void:
+	difficulty_menu = _centred_panel(Vector2(1120, 600))
 	var box := VBoxContainer.new()
-	box.add_theme_constant_override("separation", 6)
-	panel.add_child(box)
-	box.add_child(_title(title))
-	var items := VBoxContainer.new()
-	items.add_theme_constant_override("separation", 6)
-	box.add_child(items)
-	return items
+	box.add_theme_constant_override("separation", 8)
+	difficulty_menu.add_child(box)
+	box.add_child(_title("Game Difficulty"))
+	var split := HBoxContainer.new()
+	split.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	split.add_theme_constant_override("separation", 12)
+	box.add_child(split)
+	difficulty_info = VBoxContainer.new()  # the chosen difficulty: emblem, name, numbers
+	difficulty_info.custom_minimum_size = Vector2(260, 0)
+	difficulty_info.add_theme_constant_override("separation", 6)
+	split.add_child(difficulty_info)
+	var scroll := ScrollContainer.new()  # twenty windows: a row that scrolls
+	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	split.add_child(scroll)
+	cards_box = HBoxContainer.new()
+	cards_box.add_theme_constant_override("separation", 4)
+	scroll.add_child(cards_box)
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 30)
+	box.add_child(row)
+	row.add_child(_small_button("OK", func() -> void:
+		if difficulty_pick.is_valid() and has_meta("levels"):
+			difficulty_pick.call(chosen_level)
+			set_difficulties(get_meta("levels"), chosen_level, difficulty_pick)
+		difficulty_menu.visible = false
+		game_menu.visible = true))
+	row.add_child(_small_button("Cancel", func() -> void:
+		difficulty_menu.visible = false
+		game_menu.visible = true))
+
+
+func _build_options() -> void:
+	options = _centred_panel(Vector2(980, 640))
+	var obox := VBoxContainer.new()
+	obox.add_theme_constant_override("separation", 8)
+	options.add_child(obox)
+	obox.add_child(_title("Options"))
+	var split := HBoxContainer.new()
+	split.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	split.add_theme_constant_override("separation", 14)
+	obox.add_child(split)
+	var side := VBoxContainer.new()  # the pages, as the game's column of buttons
+	side.custom_minimum_size.x = 230
+	side.add_theme_constant_override("separation", 4)
+	split.add_child(side)
+	var body := Control.new()
+	body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	split.add_child(body)
+	for page: String in PAGES:
+		var b := Button.new()
+		b.text = page
+		b.toggle_mode = true
+		b.focus_mode = Control.FOCUS_NONE
+		b.custom_minimum_size = Vector2(230, 40)
+		b.pressed.connect(func() -> void: show_page(page))
+		side.add_child(b)
+		page_buttons[page] = b
+		var scroll := ScrollContainer.new()
+		scroll.name = page
+		scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+		scroll.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		body.add_child(scroll)
+		var box := VBoxContainer.new()
+		box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		box.add_theme_constant_override("separation", 6)
+		scroll.add_child(box)
+		pages[page] = scroll
+		page_keys[page] = []
+		building_page = page
+		match page:
+			"Video":
+				_video_tab(box)
+			"Sound":
+				_sound_tab(box)
+			"Gameplay":
+				gameplay_box = VBoxContainer.new()  # the language row first (main.gd), then ours
+				box.add_child(gameplay_box)
+				box.add_child(_heading("Interface"))
+				box.add_child(_check("Item Labels", "item_labels", true, "Show the names of items on the ground."))
+				box.add_child(_check("Quest Dialog Subtitles", "subtitles", true, "Show what is said above the speaker."))
+				box.add_child(_check("Show Clock", "show_clock", false, "Show the time at the top right.", func(on: bool) -> void:
+					clock.visible = on))
+			"Key Bindings":
+				_keys_tab(box)
+	building_page = ""
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
+	obox.add_child(row)
+	row.add_child(_small_button("Defaults", func() -> void: _restore(shown_page, true)))
+	var push := Control.new()
+	push.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(push)
+	row.add_child(_small_button("Apply", func() -> void: kept = _current_settings()))
+	row.add_child(_small_button("Accept", func() -> void: _leave_options()))
+	row.add_child(_small_button("Cancel", func() -> void:
+		for page: String in PAGES:
+			_restore(page, false)
+		_leave_options()))
+	show_page(PAGES[0])
+
+
+func show_page(page: String) -> void:
+	shown_page = page
+	for p: String in PAGES:
+		pages[p].visible = p == page
+		(page_buttons[p] as Button).set_pressed_no_signal(p == page)
+
+
+func _leave_options() -> void:
+	options.visible = false
+	if options_from != null:
+		options_from.visible = true
+
+
+func _current_settings() -> Dictionary:
+	var out := {}
+	for key: String in setting_controls:
+		out[key] = _load_setting(key, setting_controls[key][1])
+	return out
+
+
+## Puts a page's settings back: to the defaults, or to what the window found.
+func _restore(page: String, to_default: bool) -> void:
+	for key: String in page_keys.get(page, []):
+		var pair: Array = setting_controls[key]
+		var value: Variant = pair[1] if to_default else kept.get(key, pair[1])
+		var c: Control = pair[0]
+		if c is CheckBox:
+			(c as CheckBox).button_pressed = bool(value)
+		elif c is OptionButton:
+			var pick := c as OptionButton
+			pick.select(int(value))
+			pick.item_selected.emit(int(value))
+		elif c is Range:
+			(c as Range).value = float(value)
+
+
+func _register(key: String, control: Control, default: Variant) -> void:
+	setting_controls[key] = [control, default]
+	if not building_page.is_empty():
+		(page_keys[building_page] as Array).append(key)
+
+
+func _caption(text: String, font_size: int, color: Color) -> Label:
+	var l := Label.new()
+	l.text = text
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	l.add_theme_font_size_override("font_size", font_size)
+	l.add_theme_color_override("font_color", color)
+	l.add_theme_constant_override("outline_size", 4)
+	l.add_theme_color_override("font_outline_color", Color.BLACK)
+	return l
 
 
 func _menu_button(text: String, action: Callable) -> Button:
@@ -228,16 +475,15 @@ func _menu_button(text: String, action: Callable) -> Button:
 	return b
 
 
-func _tab(tabs: TabContainer, title: String) -> VBoxContainer:
-	var scroll := ScrollContainer.new()
-	scroll.name = title
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	tabs.add_child(scroll)
-	var box := VBoxContainer.new()
-	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	box.add_theme_constant_override("separation", 6)
-	scroll.add_child(box)
-	return box
+## A button of the game's smaller frame (the theme's Button).
+func _small_button(text: String, action: Callable) -> Button:
+	var b := Button.new()
+	b.text = text
+	b.custom_minimum_size = Vector2(170, 40)
+	b.focus_mode = Control.FOCUS_NONE
+	b.pressed.connect(action)
+	small_buttons.append(b)
+	return b
 
 
 func _heading(text: String) -> Label:
@@ -267,6 +513,7 @@ func _check(text: String, key: String, default: bool, tip := "", also := Callabl
 	box.tooltip_text = tip
 	box.focus_mode = Control.FOCUS_NONE
 	box.button_pressed = bool(_load_setting(key, default))
+	_register(key, box, default)
 	box.toggled.connect(func(on: bool) -> void:
 		_save_setting(key, on)
 		if also.is_valid():
@@ -281,6 +528,7 @@ func _pick(items: Array, key: String, default: int, apply: Callable) -> OptionBu
 	for text: String in items:
 		pick.add_item(text)
 	pick.selected = clampi(int(_load_setting(key, default)), 0, items.size() - 1)
+	_register(key, pick, default)
 	pick.item_selected.connect(func(i: int) -> void:
 		_save_setting(key, i)
 		apply.call(i))
@@ -309,6 +557,157 @@ func _title(text: String) -> Label:
 	return l
 
 
+## The Key Bindings page: the game's table of Command, Key 1 and Key 2.
+func _keys_tab(box: VBoxContainer) -> void:
+	var grid := GridContainer.new()
+	grid.columns = 3
+	grid.add_theme_constant_override("h_separation", 6)
+	grid.add_theme_constant_override("v_separation", 4)
+	box.add_child(grid)
+	for head: String in ["Command", "Key 1", "Key 2"]:
+		var b := Button.new()  # the column heads: framed, as the game's
+		b.text = head
+		b.disabled = true
+		b.focus_mode = Control.FOCUS_NONE
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		b.custom_minimum_size = Vector2(150, 34)
+		grid.add_child(b)
+	var general := _heading("General")
+	grid.add_child(general)
+	grid.add_child(Control.new())
+	grid.add_child(Control.new())
+	for spec: Array in KEYS:
+		var command := Label.new()
+		command.text = spec[0]
+		command.custom_minimum_size.x = 260
+		grid.add_child(command)
+		for k in [spec[1], spec[2]]:
+			var cell := Label.new()
+			cell.text = String(k)
+			cell.set_meta("no_tr", true)
+			cell.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			cell.custom_minimum_size = Vector2(150, 30)
+			cell.add_theme_color_override("font_color", GOLD)
+			var frame := StyleBoxFlat.new()
+			frame.bg_color = Color(0.12, 0.03, 0.02, 0.9)
+			frame.border_color = Color(0.4, 0.12, 0.06)
+			frame.set_border_width_all(1)
+			cell.add_theme_stylebox_override("normal", frame)
+			grid.add_child(cell)
+
+
+## The difficulties main.gd read ([name, life, damage] each) and the current one.
+func set_difficulties(levels: Array, current: int, pick: Callable) -> void:
+	difficulty_pick = pick
+	set_meta("levels", levels)
+	set_meta("level", current)
+	chosen_level = current
+	level_label.text = _level_name(levels, current)
+	emblem.texture = _emblem(current, true)
+	(game_menu.find_child("LowerDifficulty", true, false) as Button).disabled = current <= 0
+	(game_menu.find_child("RaiseDifficulty", true, false) as Button).disabled = current >= levels.size() - 1
+	_build_cards()
+
+
+func _level_name(levels: Array, i: int) -> String:
+	var name := String(levels[i][0])
+	var parts := name.split(" ", false, 1)  # Torment IV: the game's word and the number
+	return tr_word(parts[0]) + (" " + parts[1] if parts.size() > 1 else "")
+
+
+func _emblem(i: int, lit: bool) -> Texture2D:
+	if main_game == null:
+		return null
+	var art := difficulty_art(i)
+	return game_frame(main_game, art[0], int(art[2]) + (1 if lit else 0))
+
+
+## The difficulty window's row of stained glass windows, one per difficulty.
+func _build_cards() -> void:
+	if not has_meta("levels"):
+		return
+	var levels: Array = get_meta("levels")
+	for c in cards_box.get_children():
+		c.queue_free()
+	for i in levels.size():
+		var column := VBoxContainer.new()
+		column.add_theme_constant_override("separation", 2)
+		cards_box.add_child(column)
+		var name := _caption(_level_name(levels, i), 14, GOLD if i == chosen_level else DIM)
+		name.set_meta("no_tr", true)
+		column.add_child(name)
+		var art := difficulty_art(i)
+		var card := TextureButton.new()
+		card.focus_mode = Control.FOCUS_NONE
+		card.custom_minimum_size = Vector2(116, 400)
+		card.ignore_texture_size = true
+		card.stretch_mode = TextureButton.STRETCH_KEEP_ASPECT_CENTERED
+		if main_game != null:
+			var first := int(art[1])
+			card.texture_normal = game_frame(main_game, art[0], first + (2 if i == chosen_level else 0))
+			card.texture_hover = game_frame(main_game, art[0], first + (2 if i == chosen_level else 1))
+		if card.texture_normal == null:  # no game folder: a plain button
+			var plain := Button.new()
+			plain.text = String(levels[i][0])
+			plain.custom_minimum_size = Vector2(116, 400)
+			plain.disabled = i == chosen_level
+			plain.pressed.connect(_choose_level.bind(i))
+			column.add_child(plain)
+			card.queue_free()
+			continue
+		card.pressed.connect(_choose_level.bind(i))
+		column.add_child(card)
+	_show_level_info()
+
+
+func _choose_level(i: int) -> void:
+	chosen_level = i
+	_build_cards()
+
+
+func _show_level_info() -> void:
+	for c in difficulty_info.get_children():
+		c.queue_free()
+	var levels: Array = get_meta("levels")
+	var i := clampi(chosen_level, 0, levels.size() - 1)
+	var big := TextureRect.new()
+	big.custom_minimum_size = Vector2(160, 160)
+	big.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	big.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	big.texture = _emblem(i, true)
+	difficulty_info.add_child(big)
+	var name := _caption(_level_name(levels, i), 22, GOLD)
+	name.set_meta("no_tr", true)
+	difficulty_info.add_child(name)
+	for pair: Array in [["Life", levels[i][1]], ["Damage", levels[i][2]]]:
+		var l := _caption("%s x%s" % [tr_word(pair[0]), pair[1]], 17, TEXT)
+		l.set_meta("no_tr", true)
+		difficulty_info.add_child(l)
+
+
+func _step_difficulty(by: int) -> void:
+	if not difficulty_pick.is_valid() or not has_meta("levels"):
+		return
+	var levels: Array = get_meta("levels")
+	var i := clampi(int(get_meta("level")) + by, 0, levels.size() - 1)
+	difficulty_pick.call(i)
+	set_difficulties(levels, i, difficulty_pick)
+
+
+func open_difficulty() -> void:
+	if not has_meta("levels"):
+		return
+	chosen_level = int(get_meta("level"))
+	_build_cards()
+	game_menu.visible = false
+	difficulty_menu.visible = true
+
+
+## The place the game menu's current settings name.
+func set_place(text: String) -> void:
+	place_label.text = text
+
+
 func _video_tab(box: VBoxContainer) -> void:
 	box.add_child(_heading("Display"))
 	box.add_child(_row("Display Mode", _pick(["Windowed", "Windowed (Fullscreen)", "Fullscreen"], "display_mode", 0,
@@ -328,6 +727,7 @@ func _video_tab(box: VBoxContainer) -> void:
 	gamma.value_changed.connect(func(v: float) -> void:
 		_save_setting("gamma", v)
 		apply_video())
+	_register("gamma", gamma, 100)
 	box.add_child(_row("Calibrate Gamma", gamma, "Adjust brightness for optimal viewing."))
 	box.add_child(_heading("Quality"))
 	box.add_child(_row("Shadow Quality", _pick(["Off", "Low", "High"], "shadows", 1, func(_i: int) -> void: apply_video())))
@@ -352,49 +752,12 @@ func _sound_tab(box: VBoxContainer) -> void:
 			_save_setting("volume_" + bus.to_lower(), v)
 			apply_sound())
 		sliders[bus] = s
+		_register("volume_" + bus.to_lower(), s, 100)
 		box.add_child(_row(pair[0], s))
 	box.add_child(_check("Enable Sound", "sound_on", true, "Enables or disables all sound (M).",
 			func(_on: bool) -> void: apply_sound()))
 	box.add_child(_check("Enable Music", "music_on", true, "Enables or disables all music.",
 			func(_on: bool) -> void: apply_sound()))
-
-
-func _keys_tab(box: VBoxContainer) -> void:
-	for pair: Array in KEYS:
-		var key := Label.new()
-		key.text = pair[1]
-		key.add_theme_color_override("font_color", TEXT)
-		box.add_child(_row(pair[0], key))
-
-
-## The difficulties main.gd read ([name, life, damage] each), the current one marked.
-func set_difficulties(levels: Array, current: int, pick: Callable) -> void:
-	difficulty_pick = pick
-	set_meta("levels", levels)
-	set_meta("level", current)
-	for child in difficulty_box.get_children():
-		buttons.erase(child)
-		child.queue_free()
-	var labels := []
-	for level: Array in levels:
-		var name := String(level[0])
-		var parts := name.split(" ", false, 1)  # Torment IV: the game's word and the number
-		name = tr_word(parts[0]) + (" " + parts[1] if parts.size() > 1 else "")
-		labels.append("%s (%s x%s, %s x%s)" % [name, tr_word("Life"), level[1], tr_word("Damage"), level[2]])
-	for i in labels.size():
-		var b := _menu_button(String(labels[i]), func() -> void:
-			difficulty_pick.call(i)
-			set_difficulties(levels, i, pick)
-			close_all())
-		b.disabled = i == current  # as the game shows the one in play
-		b.set_meta("en", b.text)    # already in the language
-		b.set_meta("done", true)
-		difficulty_box.add_child(b)
-	if main_game != null:
-		_dress_buttons(difficulty_box)
-	for b: Button in difficulty_box.get_children():
-		b.custom_minimum_size = Vector2(400, 46)
-		b.add_theme_font_size_override("font_size", 16)
 
 
 ## The saved volumes, sound and music switches on the audio buses (a bus not made yet is skipped).
@@ -451,10 +814,19 @@ func apply_video() -> void:
 		RenderingServer.directional_shadow_atlas_set_size(4096 if shadows == 2 else 2048, true)
 
 
+## Esc: a window goes back to the menu it came from (Options as Cancel), the game menu closes, the
+## world opens the game menu. The start screen leaves only by its buttons.
 func toggle_game_menu() -> void:
-	if start.visible:
-		return  # the start screen leaves only by its buttons
-	if is_open():
+	if start.visible and not options.visible:
+		return
+	if options.visible:
+		for page: String in PAGES:
+			_restore(page, false)
+		_leave_options()
+	elif difficulty_menu.visible:
+		difficulty_menu.visible = false
+		game_menu.visible = true
+	elif game_menu.visible:
 		close_all()
 	else:
 		game_menu.visible = true
@@ -463,6 +835,8 @@ func toggle_game_menu() -> void:
 func open_options(from: Control = null) -> void:
 	options_from = from if from != null else game_menu
 	options_from.visible = false
+	kept = _current_settings()
+	show_page(PAGES[0])
 	options.visible = true
 
 
@@ -485,20 +859,28 @@ func is_open() -> bool:
 ## One frame of a game texture atlas, or null when the game folder does not have it.
 static func game_frame(g: Object, texture: String, frame: int) -> AtlasTexture:
 	var name := "Textures" + char(92) + texture + ".tex"
-	var image: Image = g.call("texture", name)
-	if image == null:
+	if not _atlases.has(name):  # each atlas read and uploaded once
+		var image: Image = g.call("texture", name)
+		if image == null:
+			_atlases[name] = []
+		else:
+			if image.is_compressed():
+				image.decompress()
+			_atlases[name] = [ImageTexture.create_from_image(image),
+					(g.call("texture_info", name) as Dictionary).get("frames", [])]
+	var entry: Array = _atlases[name]
+	if entry.is_empty() or frame >= (entry[1] as Array).size():
 		return null
-	var frames: Array = (g.call("texture_info", name) as Dictionary).get("frames", [])
-	if frame >= frames.size():
-		return null
-	var r: Rect2 = frames[frame]
-	var size := Vector2(image.get_width(), image.get_height())
-	if image.is_compressed():
-		image.decompress()
+	var tex: ImageTexture = entry[0]
+	var r: Rect2 = entry[1][frame]
+	var size := Vector2(tex.get_width(), tex.get_height())
 	var atlas := AtlasTexture.new()
-	atlas.atlas = ImageTexture.create_from_image(image)
+	atlas.atlas = tex
 	atlas.region = Rect2((r.position * size).round(), (r.size * size).round())
 	return atlas
+
+
+static var _atlases := {}  # texture name -> [ImageTexture, frames] or [] when missing
 
 
 static func _style(g: Object, key: String, content := 0.6) -> StyleBoxTexture:
@@ -629,7 +1011,7 @@ func skin(g: Object) -> int:
 		found += 1
 		theme = theme_art
 	_dress_buttons(self)
-	for pair: Array in [[game_menu, "game_menu"], [difficulty_menu, "game_menu"], [options, "options"]]:
+	for pair: Array in [[difficulty_menu, "options"], [options, "options"]]:
 		var style := _style(g, pair[1])
 		if style != null:
 			found += 1
@@ -643,6 +1025,11 @@ func skin(g: Object) -> int:
 		start.get_node("Column/Title").visible = false
 	if back_art.texture != null:
 		found += 1
+	(game_menu.find_child("Logo", true, false) as TextureRect).texture = logo.texture
+	(game_menu.find_child("Backdrop", true, false) as TextureRect).texture = \
+			game_frame(g, SKIN["emblem_back"][0], SKIN["emblem_back"][1])
+	if difficulty_pick.is_valid() and has_meta("levels"):
+		set_difficulties(get_meta("levels"), int(get_meta("level")), difficulty_pick)
 	return found
 
 

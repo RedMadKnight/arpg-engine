@@ -79,6 +79,13 @@ opens at the start unless a world is shown. **Esc** opens the game menu: **Resum
 hero, weapon, armour, difficulty and the camera following the hero), **Sound** (a volume for each
 bus: Master, Music, Ambience, Voice, Effects; mute) and **Video** (full screen, vertical sync); the
 sound and video settings are kept for the next start.
+A world opened at the start (`--native-world`) first shows the **start screen**: **Start Game**,
+**Options**, **Developer Tools**, **Quit Game** (`--no-start-screen` skips it). With a game folder
+the start screen and menus wear the game's own interface art, read from it at run time like
+everything else: the start screen's background and logo, the escape menu's frame, a menu panel
+behind Options and the framed buttons (frames of the `2DUI_Bnet_Buttons`, `2DUI_Bnet_EscapeMenu`,
+`2DUIConsoleMenu`, `Battlenet_MainScreenBackground` and `2DUIConsoleLogo_x1_1` textures, drawn as
+nine-patches); without one they keep Godot's plain look.
 
 - Left: open an export folder, choose **Actors** or **Meshes**, filter by name or handle.
 - **Game actors (export on demand)**: set the **Game folder** (the `.cpk` files), the **d3sno folder**

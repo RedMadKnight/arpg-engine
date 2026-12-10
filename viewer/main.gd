@@ -20,6 +20,7 @@ extends Node3D
 ##   --attach=hp_helm:NAME[,hp_shield:NAME]   export these game actors (when needed) and attach them
 ##   --native-actor=NAME   show this actor read straight from the game folder (with --attach: attach
 ##                         actors read the same way)
+##   --no-start-screen     go straight into the world, without the start screen
 ##   --native-world=NAME   lay out this world (.wrl) read straight from the game folder: its scenes and
 ##                         the actors of its markers, under the isometric camera
 ##   --fetch=NAME      export this actor of the game folder into the open export folder and show it
@@ -263,8 +264,11 @@ func _ready() -> void:
 		var world := String(args["native-world"])
 		_show_native_world(world if world.contains(char(92)) else "Worlds" + char(92) + world + ".wrl")
 		_apply_view_args()
+		menus.call("skin", native)  # the game's own menu art, when the game folder has it
 		if args.has("screenshot"):
 			_screenshot.call_deferred(String(args["screenshot"]))
+		elif not args.has("no-start-screen"):
+			menus.call("start_screen")
 		return
 	if args.has("attach"):
 		for pair in String(args["attach"]).split(",", false):

@@ -157,9 +157,12 @@ to face it, and wanders on a little after the hero has gone (the reach and the t
 game's monsters notice by their AI, which is not read yet).
 That behaviour is our own, not the game's AI. Meshes with a skeleton blend with a depth pre-pass, so
 hair behind a head stays behind the face. Designer symbols (`eType` 9, such as the large clear spheres
-that mark path ends) are counted, not drawn; so are gizmos that only spawn or trigger (Gizmo Type 28
-Spawner and 44 Trigger), whose meshes are pink rings and coloured volumes (our reading of their
-textures). A click on an actor picks it (a ring at its feet) and
+that mark path ends) are counted, not drawn. So are these helper gizmos:
+- Gizmo Type 28 Spawner and 44 Trigger, whose meshes are pink rings and coloured volumes;
+- 7 Checkpoint and 68 Save Point, red crayon rings;
+- 20 Portal Destination (start locations), a grey grid figure: the white figures by the ferry.
+
+That they are the editor's helpers is our reading of their textures. A click on an actor picks it (a ring at its feet) and
 lists its anim set's animations, sorted by tag, under Animations; the one chosen plays on that actor in
 place: movement and standing ones loop, the others play once and go back to standing, and a death
 holds its pose, as does any animation of an object (an actor that is not a monster, a critter or a
@@ -236,7 +239,7 @@ Those on message 1001 are shown only while the actor is under the pointer, inste
 (our reading: "highlight", the portals' brighter sparks and rays). Events of attach kind 2 (a light, a
 `.lit` file) on message 1000 light the actor like a light marker, at the hardpoint's place: the
 lanterns that are on, the ferry, the portals (5 more game lights in `trOUT_TownAttack`). A portal (Gizmo
-Type Portal, HearthPortal or Portal Destination) whose mesh is only `grey.tex` (`g_Portal_ArchTall`,
+Type Portal or HearthPortal) whose mesh is only `grey.tex` (`g_Portal_ArchTall`,
 `g_Portal_Square`) is not drawn: the game shows its sparks, rays and light (our reading: grey.tex is the
 editor's placeholder grey). Cards face as `nFacing` says, by our reading of its names:
 - side of arrow: along the way the particle moves, turned to the camera (a portal's sparks drawn in,
@@ -257,7 +260,7 @@ three are our own choices. The town portal's mesh (`townPortal_neverLeaveUs`, sh
 not drawn. Server props (actor type 4, d3sno `ACTORTYPE_SERVER_PROP`) are not drawn either: in the town
 they are location markers with an arrow, a no-spawn area drawn as a chicken, a collision cylinder, the
 back gate's static copy (the gate itself is a door actor at the same place) and a vendor's cart
-(whether the game shows that cart is not known). Portals (Gizmo Type Portal, HearthPortal, Portal Destination) do not
+(whether the game shows that cart is not known). Portals (Gizmo Type Portal, HearthPortal) do not
 play their standing animation: they stand as modelled, facing along their marker. The town portal's
 idle and open animations hold its frame turned 44 degrees and tipped 10; leaving that out is our
 choice, against that data. Its swirl is in its textures' scroll.

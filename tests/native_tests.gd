@@ -101,6 +101,8 @@ func _check_animation(game: RefCounted) -> void:
 	var main_script = load("res://viewer/main.gd")
 	check(main_script._designer_only({"type": 2, "gizmo_type": 28}) and main_script._designer_only({"type": 2, "gizmo_type": 44})
 			and main_script._designer_only({"type": 9}) and main_script._designer_only({"type": 4})
+			and main_script._designer_only({"type": 2, "gizmo_type": 20}) and main_script._designer_only({"type": 2, "gizmo_type": 68})
+			and main_script._designer_only({"type": 2, "gizmo_type": 7})
 			and not main_script._designer_only({"type": 2, "gizmo_type": 1}) and not main_script._designer_only({"type": 1}),
 			"spawners, triggers, symbols and server props are not drawn; chests and monsters are")
 	var lamps: Array = load("res://viewer/main.gd")._standing_lights({"events": [

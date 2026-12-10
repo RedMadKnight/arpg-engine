@@ -69,9 +69,12 @@ var body_square := {}           # Node3D -> its square in `bodies`
 const ACTOR_CRITTER := 6
 const ACTOR_AXE_SYMBOL := 9     # a designer's symbol (path ends and the like), not drawn in the game
 const ACTOR_SERVER_PROP := 4    # ACTORTYPE_SERVER_PROP (d3sno): the server's only (MarkerLocation's arrow disc)
-const PORTAL_GIZMOS := [2, 12, 20]    # Portal, HearthPortal, Portal Destination (d3sno gActorGizmoNames)
+const PORTAL_GIZMOS := [2, 12]        # Portal, HearthPortal (d3sno gActorGizmoNames)
 const MESSAGE_HILIGHT := 1001         # an actor's events when under the pointer (a portal's brighter sparks)
-const DESIGNER_GIZMOS := [28, 44]  # Spawner, Trigger: their meshes are helpers (pink.tex, coloured volumes)
+## Spawner, Trigger, Checkpoint, Portal Destination (a start location), Save Point (d3sno
+## gActorGizmoNames): their meshes are the editor's helpers (pink.tex rings, coloured volumes, a grey
+## grid figure, red crayon rings), not drawn in the game (our reading of those textures).
+const DESIGNER_GIZMOS := [28, 44, 7, 20, 68]
 
 
 ## An actor the game does not draw: a designer's symbol, a server prop, or a gizmo that only spawns or

@@ -256,7 +256,9 @@ three are our own choices. The town portal's mesh (`townPortal_neverLeaveUs`, sh
 `ALPHA_LAYER_1..4`, each with its own tiling and scroll). Only actors' maps (`actor_...`) are drawn so: the layered grounds
 (`scene_...`) have the same slots and keep their own path. Our own layered shader
 (`viewer/layered.gdshader`) lays each layer over those below by its alpha, masks the result with
-`SHADERTEX_ALPHA` and draws it as added light. The diffuse slot there holds a distortion map and is
+`SHADERTEX_ALPHA` and draws it as added light. A grey layer (the town portal's `frame_alpha3` band
+in a colour slot) lays its brightness in the hue of the layers below rather than white, so the rim is
+blue and the swirl shows through (our choice). The diffuse slot there holds a distortion map and is
 not drawn. Server props (actor type 4, d3sno `ACTORTYPE_SERVER_PROP`) are not drawn either: in the town
 they are location markers with an arrow, a no-spawn area drawn as a chicken, a collision cylinder, the
 back gate's static copy (the gate itself is a door actor at the same place) and a vendor's cart
@@ -331,7 +333,9 @@ is made) has no fixed layout and is only reported. The camera is isometric: drag
 Q/E to turn by 90 degrees, F to frame the whole world. It follows the hero (closer in, smoothly);
 only C or the "Camera follows the hero" switch unpins and pins it again (keeping the zoom and
 the turn): while it is pinned, a drag, W/A/S/D and F leave the view where it is, and clicks walk the
-hero without unpinning it. Option: `--native-world=NAME`.
+hero without unpinning it. Option: `--native-world=NAME`. The sun's shadow has two cascades in a
+2048-pixel map, not four in 4096: on an integrated GPU (Intel UHD 620) the town's GPU time fell from
+about 43 ms to 33 ms a frame, with no visible change from the isometric camera.
 
 Building it needs CMake and a C++17 compiler (on Windows, Visual Studio 2022 or later):
 

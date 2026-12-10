@@ -2581,6 +2581,7 @@ func _layered_material(g: Object, slots: Dictionary, scrolls: Dictionary) -> Mat
 	var duv: Array[Vector4] = []
 	var auv: Array[Vector4] = []
 	var in_red: Array[bool] = []
+	var greys: Array[bool] = []
 	var uv_of := func(slot: int) -> Vector4:
 		var s: Dictionary = scrolls.get(slot, {})
 		var scale: Vector2 = s.get("scale", Vector2.ONE)
@@ -2598,16 +2599,19 @@ func _layered_material(g: Object, slots: Dictionary, scrolls: Dictionary) -> Mat
 		duv.append(uv_of.call(pair[0]))
 		auv.append(uv_of.call(pair[1]))
 		in_red.append(not _has_alpha(slots[pair[1]], a))
+		greys.append(_is_grey(d))
 	if diffuse.is_empty():
 		return null
 	while diffuse.size() < 4:
 		diffuse.append(diffuse[0]); alphas.append(alphas[0]); duv.append(duv[0]); auv.append(auv[0]); in_red.append(in_red[0])
+		greys.append(greys[0])
 	m.set_shader_parameter("layers", LAYER_SLOTS.filter(func(p: Array) -> bool: return slots.has(p[0]) and slots.has(p[1])).size())
 	m.set_shader_parameter("diffuse_tex", diffuse)
 	m.set_shader_parameter("alpha_tex", alphas)
 	m.set_shader_parameter("diffuse_uv", duv)
 	m.set_shader_parameter("alpha_uv", auv)
 	m.set_shader_parameter("alpha_in_red", in_red)
+	m.set_shader_parameter("grey", greys)
 	if slots.has(ALPHA_SLOT):
 		var mask := _cached_texture(g, slots[ALPHA_SLOT])
 		if mask != null:
@@ -2616,6 +2620,22 @@ func _layered_material(g: Object, slots: Dictionary, scrolls: Dictionary) -> Mat
 			m.set_shader_parameter("mask_uv", uv_of.call(ALPHA_SLOT))
 			m.set_shader_parameter("mask_in_red", not _has_alpha(slots[ALPHA_SLOT], mask))
 	return m
+
+
+## A texture with no colour: red, green and blue within 0.08 of each other (block compression shifts
+## a grey by about 0.04) at 64 sampled points.
+static func _is_grey(texture: Texture2D) -> bool:
+	var image := texture.get_image()
+	if image == null:
+		return false
+	if image.is_compressed():
+		image = image.duplicate()
+		image.decompress()
+	for i in 64:
+		var c := image.get_pixel(int(i * 37) % image.get_width(), int(i * 53) % image.get_height())
+		if maxf(absf(c.r - c.g), maxf(absf(c.g - c.b), absf(c.r - c.b))) > 0.08:
+			return false
+	return true
 
 
 func _cached_texture(g: Object, name: String) -> Texture2D:
@@ -3348,6 +3368,8 @@ func _build_scene() -> void:
 	sun.rotation_degrees = Vector3(-50, 35, 0)
 	sun.light_energy = 1.2
 	sun.shadow_enabled = true
+	# two cascades, not four: on an integrated GPU (Intel UHD 620) the town took about 5 ms less a frame
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
 	add_child(sun)
 	var fill := DirectionalLight3D.new()
 	fill.rotation_degrees = Vector3(-20, -145, 0)

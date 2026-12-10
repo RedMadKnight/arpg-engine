@@ -12,6 +12,7 @@ const size_t FIXED_END = 0x248;  // switch (d3sno balance.FIXED_END)
 const size_t ITEM_TYPES_SLOT = 0x28, ITEM_TYPE_ROW = 96;
 const size_t ITEMS_SLOT = 0x38, ITEM_ROW = 696;
 const size_t MONSTER_LEVELS_SLOT = 0x78, MONSTER_LEVEL_ROW = 240, MONSTER_HEALTH_AT = 0x14;
+const size_t HANDICAPS_SLOT = 0x148, HANDICAP_ROW = 32;
 
 // The row's name: the text its first pair addresses, up to the first zero (d3sno _name_text:
 // printable ASCII only, else no name).
@@ -103,6 +104,17 @@ bool parse_balance(const uint8_t *data, size_t size, const std::string &build, B
 				v.need(row, MONSTER_LEVEL_ROW, "monster level row");
 				out.monster_health.push_back(v.f32(row + MONSTER_HEALTH_AT));
 			}
+		} else if (out.type == BALANCE_HANDICAPS) {
+			for (uint64_t row : rows_of(v, HANDICAPS_SLOT, HANDICAP_ROW, "handicap levels")) {
+				v.need(row, HANDICAP_ROW, "handicap row");
+				Handicap h;
+				h.health = v.f32(row);
+				h.damage = v.f32(row + 0x4);
+				h.magic_find = v.f32(row + 0x8);
+				h.gold_find = v.f32(row + 0xC);
+				h.xp_bonus = v.f32(row + 0x10);
+				out.handicaps.push_back(h);
+			}
 		}
 	} catch (const bin::FormatError &e) {
 		error = e.what();
@@ -126,6 +138,8 @@ bool parse_monster(const uint8_t *data, size_t size, const std::string &build, M
 		out.actor = v.i32(0x10 + 0x10);
 		out.type = v.i32(0x10 + 0x18);
 		out.race = v.i32(0x10 + 0x1C);
+		out.idle_radius = v.f32(0x10 + 0x24);
+		out.combat_radius = v.f32(0x10 + 0x28);
 		for (int i = 0; i < count; i++) {
 			out.modifiers.push_back(v.f32(at + 4 * uint64_t(i)));
 		}

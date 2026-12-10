@@ -486,14 +486,26 @@ def switch_monster_levels() -> bytes:
     ])
 
 
+def switch_handicaps() -> bytes:
+    """Handicap levels (type 28, slot 0x148, 32-byte rows of floats: health, damage, magic find, gold
+    find, experience bonus): (1, 1, 0, 0, 0) and (2.5, 1.75, 0, 1.5, 1.5). The rows have no names in
+    the game; the helper's name pair is written over by the first two floats. Made up."""
+    return _gam(28, 0x148, 32, [
+        ("TA_Normal", {0x0: ("f", 1.0), 0x4: ("f", 1.0)}),
+        ("TA_Hard", {0x0: ("f", 2.5), 0x4: ("f", 1.75), 0xC: ("f", 1.5), 0x10: ("f", 1.5)}),
+    ])
+
+
 def switch_mon() -> bytes:
     """A Switch monster (d3sno records "monster", record at 0x10, 1368 bytes): flags 0x10 (female),
-    actor handle 10, look 0, monster type 1 (Demon), race 4, attribute modifier slot 4 (GBA_HITPOINTS) 1.25.
+    actor handle 10, look 0, monster type 1 (Demon), race 4, awareness radii 30 idle and 45 in combat,
+    attribute modifier slot 4 (GBA_HITPOINTS) 1.25.
     Made up."""
     import struct
 
     out = _sno(0, 0x10 + 1368)
     struct.pack_into("<I4i", out, 0x10 + 0xC, 0x10, 10, 0, 1, 4)  # look index 0 at +0x14
+    struct.pack_into("<2f", out, 0x10 + 0x24, 30.0, 45.0)  # awareness radius idle, in combat
     struct.pack_into("<f", out, 0x10 + 0x44 + 4 * 4, 1.25)
     return bytes(out)
 
@@ -528,6 +540,7 @@ def main() -> None:
         ("GameBalance\\TA_ItemTypes.gam", switch_item_types()),
         ("GameBalance\\TA_Items.gam", switch_items()),
         ("GameBalance\\TA_MonsterLevels.gam", switch_monster_levels()),
+        ("GameBalance\\TA_Handicaps.gam", switch_handicaps()),
         ("Monster\\TA_Foe.mon", switch_mon()),
     ]
     stream = b""

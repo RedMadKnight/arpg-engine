@@ -370,6 +370,18 @@ Dictionary D3Game::balance_info(const String &name) {
 			health.push_back(h);
 		}
 		out["monster_health"] = health;
+	} else if (file.type == d3::BALANCE_HANDICAPS) {
+		Array rows;
+		for (const d3::Handicap &h : file.handicaps) {
+			Dictionary d;
+			d["health"] = h.health;
+			d["damage"] = h.damage;
+			d["magic_find"] = h.magic_find;
+			d["gold_find"] = h.gold_find;
+			d["xp_bonus"] = h.xp_bonus;
+			rows.push_back(d);
+		}
+		out["handicaps"] = rows;
 	}
 	return out;
 }
@@ -390,6 +402,8 @@ Dictionary D3Game::monster_info(const String &name) {
 	out["actor"] = from_latin1(path_of(1, "Actor", "acr", m.actor));
 	out["type"] = m.type;
 	out["race"] = m.race;
+	out["idle_radius"] = m.idle_radius;
+	out["combat_radius"] = m.combat_radius;
 	PackedFloat32Array mods;
 	for (float f : m.modifiers) {
 		mods.push_back(f);

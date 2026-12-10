@@ -399,6 +399,22 @@ hero, about its feet, speeding up as it falls); then every body is set down so i
 world's level is not read yet) and the hero's damage, 2 to 3 a swing and twice that for a skill
 (the skills' damage formulas are not matched to their effects yet).
 
+Foes fight back. A foe notices the hero within its awareness radius when idle (the .mon's +0x24,
+the cultists' 50 units) or when hit, and hunts it: it walks after the hero along the walkable
+ground (its path found again every half second) and, in reach, turns to it and plays its Normal
+Attack 1; at the contact moment the hero, if still in reach, loses life. It gives up beyond its
+awareness radius in combat (+0x28). At 0 life the hero plays its Death 1, nothing it does counts,
+and 4 s later it stands again at its start with full life. Our own: the reach (6.5), the chase at
+1.5 times the wandering pace, an attack every 1.8 s doing 3 to 6, 30 units for a monster whose
+radii are 0, the hero's 100 life regenerating 2% a second after 5 s unhurt, and the respawn.
+
+**Difficulty** (the Difficulty row): the game's 20 levels from `GameBalance\HandicapLevels.gam`
+(type 28, 32-byte rows: the monsters' health and damage scalars, magic and gold find, experience
+bonus; d3sno's HandicapLevel fields), Normal (x1) to Torment XVI (life x222220, damage x815). The
+foes' life and damage are multiplied by the chosen level's scalars; a change gives the living foes
+their full life at the new level. The levels' names are ours, as the game shows them (the table
+has none); gold, magic find and experience are not used yet.
+
 Building it needs CMake and a C++17 compiler (on Windows, Visual Studio 2022 or later):
 
 ```

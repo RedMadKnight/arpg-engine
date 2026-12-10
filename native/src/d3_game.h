@@ -119,7 +119,8 @@ public:
 	// "items": [{"name", "gbid", "actor": "Actor\<name>.acr" ("" for none), "type" (its item type's
 	// gbid)}] (type 2)}; other table types give their type word only. {} with get_error() set.
 	Dictionary balance_info(const String &name);
-	// A monster (.mon): {flags, actor, type, race, modifiers (attribute slots)}; {} when unreadable.
+	// A monster (.mon): {flags, actor, type, race, idle_radius, combat_radius, modifiers (attribute
+	// slots)}; {} when unreadable.
 	Dictionary monster_info(const String &name);
 	// d3sno's gbid: the game balance id of a name (case-insensitive hash, signed; -1 for "").
 	static int64_t gbid(const String &name);

@@ -117,8 +117,52 @@ const MONSTER_LEVEL := 1
 const FRIENDLY_TYPES := [6, 7, 8]
 const WEAPON_DAMAGE := Vector2(2.0, 3.0)
 const SKILL_SCALE := 2.0
-var monster_specs := {}       # actor -> [foe, life maximum]
+var monster_specs := {}       # actor -> [foe, life maximum, idle radius, combat radius]
+## Foes fight back. When the hero comes within a foe's awareness radius when idle (the .mon's, +0x24)
+## or hits it, the foe hunts: it walks after the hero (CHASE times its wandering pace) and, within
+## MONSTER_REACH, plays its Normal Attack 1 every MONSTER_ATTACK_EVERY seconds; at the contact moment
+## the hero, if still in reach, loses MONSTER_DAMAGE life. It gives up beyond its awareness radius in
+## combat (+0x28; the larger of the two). Ours: the reach, pace, rate and damage, AWARE_FALLBACK for a
+## monster whose radii are 0, the hero's life regenerating LIFE_REGEN of its maximum a second after
+## REGEN_AFTER seconds unhurt, and at 0 the hero's Death 1 and a return to its start RESPAWN_AFTER
+## seconds later, at full life.
+const MONSTER_REACH := 6.5
+const CHASE := 1.5
+const MONSTER_ATTACK_EVERY := 1.8
+const MONSTER_DAMAGE := Vector2(3.0, 6.0)
+const AWARE_FALLBACK := 30.0
+const LIFE_REGEN := 0.02
+const REGEN_AFTER := 5.0
+const RESPAWN_AFTER := 4.0
+var hero_dead := false
+var hero_spawn := Vector3.ZERO
+var last_hurt := -100.0
 var monster_health := PackedFloat32Array()  # per level from 1
+## The difficulty (GameBalance\HandicapLevels.gam, type 28: per level the monsters' health and damage
+## scalars, and gold find and experience bonus, not used yet). Their names are ours, as the game shows
+## them (the table has none); the first, Normal, at first.
+var handicaps: Array = []     # [{health, damage, magic_find, gold_find, xp_bonus}]
+var difficulty := 0
+const DIFFICULTY_NAMES := ["Normal", "Hard", "Expert", "Master", "Torment I", "Torment II", "Torment III",
+		"Torment IV", "Torment V", "Torment VI", "Torment VII", "Torment VIII", "Torment IX", "Torment X",
+		"Torment XI", "Torment XII", "Torment XIII", "Torment XIV", "Torment XV", "Torment XVI"]
+
+
+## The chosen difficulty's scalar ("health" or "damage"); 1 without the table.
+func _scalar(what: String) -> float:
+	return float(handicaps[difficulty].get(what, 1.0)) if difficulty < handicaps.size() else 1.0
+
+
+## The difficulties the game folder has: its table's rows up to the first empty one.
+func _load_handicaps(g: Object) -> void:
+	handicaps = []
+	var name := "GameBalance" + char(92) + "HandicapLevels.gam"
+	var b: Dictionary = g.call("balance_info", name) if g.call("has", name) else {}
+	for h: Dictionary in b.get("handicaps", []):
+		if float(h["health"]) <= 0.0:
+			break
+		handicaps.append(h)
+	difficulty = mini(difficulty, maxi(handicaps.size() - 1, 0))
 var walker: Node3D              # the stand-in that walks on it (game space, under the world root)
 var walker_player: AnimationPlayer  # its idle and run, when it is a hero class's model
 var walk_path := PackedVector3Array()
@@ -1397,6 +1441,25 @@ func _fill_player_box(g: Object, root: Node3D) -> void:
 	arms_row.add_child(arms)
 	world_box.add_child(arms_row)
 	_fill_weapon_pick(g, arms)
+	_load_handicaps(g)
+	if not handicaps.is_empty():
+		var level_row := HBoxContainer.new()
+		var level_label := Label.new()
+		level_label.text = "Difficulty"
+		level_row.add_child(level_label)
+		var levels := OptionButton.new()
+		for i in handicaps.size():
+			var h: Dictionary = handicaps[i]
+			levels.add_item("%s (life x%s, damage x%s)" % [DIFFICULTY_NAMES[i] if i < DIFFICULTY_NAMES.size()
+					else "Level %d" % (i + 1), SkillsLib.number(snappedf(h["health"], 0.01)),
+					SkillsLib.number(snappedf(h["damage"], 0.01))])
+		levels.selected = difficulty
+		levels.item_selected.connect(func(i: int) -> void:
+			difficulty = i
+			for piece in world_actors:  # the living foes at the new difficulty's full life
+				piece.remove_meta("life"))
+		level_row.add_child(levels)
+		world_box.add_child(level_row)
 	var armour_row := HBoxContainer.new()
 	var armour_label := Label.new()
 	armour_label.text = "Armour"
@@ -1447,7 +1510,7 @@ var skill_slots := ["", "", "", "", ""]  # the bar's skills: the right button, t
 var skill_ready := {}         # power -> the time (s) it can be used again
 var skill_cooldown := {}      # power -> its whole cooldown (s)
 var last_cast := -100.0       # when a skill was last used (s): Fury ebbs only after a while
-var life := 100.0             # no combat yet: always full (milestone 6)
+var life := 100.0             # the hero's life (our maximum)
 const LIFE_MAX := 100.0
 var resource := 0.0
 var resource_spec: Array = ["Resource", 100.0, Color.GRAY, false]  # skills.gd RESOURCES
@@ -1513,6 +1576,8 @@ func _step_bar(delta: float) -> void:
 			resource = maxf(0.0, resource - EBB_RATE * delta)
 	else:
 		resource = minf(top, resource + REFILL * top * delta)
+	if not hero_dead and now - last_hurt > REGEN_AFTER:
+		life = minf(LIFE_MAX, life + LIFE_REGEN * LIFE_MAX * delta)
 	hud.set_life(life, LIFE_MAX)
 	hud.set_resource(resource_spec[0], resource, top, resource_spec[2])
 	for i in skill_slots.size():
@@ -1575,6 +1640,8 @@ func _attack_reach(piece: Node3D) -> float:
 
 
 func _go_attack(piece: Node3D, slot: int) -> void:
+	if hero_dead:
+		return
 	if String(walker_player.current_animation).begins_with("hero/"):
 		return
 	use_target = null
@@ -1632,6 +1699,12 @@ func _skill_animation(g: Object, power: String, swing := true) -> StringName:
 	var tags := [SkillsLib.int_tag(g, power, SkillsLib.TAG_ANIMATION, -1)]
 	if swing:
 		tags.append(TAG_ATTACK)
+	return _hero_tagged(g, tags)
+
+
+## The first of `tags` the hero's anim set has, bound once (played once) in its library:
+## "hero/skill_<tag>", or &"" when none.
+func _hero_tagged(g: Object, tags: Array) -> StringName:
 	for tag: int in tags:
 		if tag == -1 or tag == 0:
 			continue
@@ -1659,6 +1732,8 @@ func _skill_animation(g: Object, power: String, swing := true) -> StringName:
 ## swing, and a first hit gains Resource Gained On First Hit. The formulas see skill level 1. What the
 ## skill does besides (its damage, projectiles, effects) comes later in milestones 5 and 6.
 func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
+	if hero_dead:
+		return
 	var power: String = skill_slots[i]
 	var g := _native_game()
 	if power.is_empty() or g == null or walker == null or walker_player == null or walk_map == null:
@@ -1714,6 +1789,8 @@ func _skill_lands(power: String, name: String) -> void:
 ## particles) opens PORTAL_AHEAD units before it, facing it; an earlier one closes. It leads nowhere
 ## yet (one location at a time).
 func _open_portal() -> void:
+	if hero_dead:
+		return
 	var g := _native_game()
 	if g == null or walker == null or walker_player == null:
 		return
@@ -1983,6 +2060,9 @@ func _place_hero(g: Object, root: Node3D, at: Vector3, turn: float) -> bool:
 	walker = piece
 	walker_player = world_players.back()
 	hero_info = info
+	hero_spawn = at
+	hero_dead = false
+	life = LIFE_MAX
 	var attack := _hero_animation(info, TAG_ATTACK, weapon_choice)
 	var swing := _bound_animation(g, piece, app, attack) if not attack.is_empty() else null
 	if swing != null:
@@ -1992,7 +2072,7 @@ func _place_hero(g: Object, root: Node3D, at: Vector3, turn: float) -> bool:
 		hero_lib.add_animation(&"attack", once)
 		walker_player.add_animation_library(&"hero", hero_lib)
 		walker_player.animation_finished.connect(func(n: StringName) -> void:
-			if String(n).begins_with("hero/") and walk_path.is_empty():
+			if String(n).begins_with("hero/") and walk_path.is_empty() and not hero_dead:
 				walker_player.play(&"idle", BLEND_TIME))
 	_move_body(walker)
 	return true
@@ -2037,6 +2117,8 @@ func _place_capsule(root: Node3D, start: Vector3) -> void:
 ## A click on the ground: the point under the mouse (the ray met with the walkable ground's height,
 ## refined a few times), and a path there.
 func _on_world_click(at: Vector2) -> void:
+	if hero_dead:
+		return
 	if model == null:
 		return
 	var hit := _pick_actor(at)
@@ -2129,6 +2211,8 @@ func _set_passage(piece: Node3D, open: bool) -> void:
 ## click during a swing is ignored, so a swing always plays to its end. Only
 ## the animation: nothing is hit yet (combat comes with milestone 6).
 func _on_world_right_click(at: Vector2) -> void:
+	if hero_dead:
+		return
 	var slot := 0 if not skill_slots[0].is_empty() else -1
 	var hit := _pick_actor(at) if model != null else null
 	if hit != null and _foe(hit) and walker != null and walk_map != null and walker_player != null:
@@ -2186,7 +2270,7 @@ func _strike(damage: float) -> int:
 		var reach := HIT_REACH * maxf(1.0, piece.basis.x.length())
 		if Vector2(d.x, d.y).length() > reach or absf(rad_to_deg(angle_difference(facing, atan2(d.y, d.x)))) > HIT_ARC:
 			continue
-		var top: float = monster_specs[piece.get_meta("actor")][1]
+		var top: float = monster_specs[piece.get_meta("actor")][1] * _scalar("health")
 		var life := float(piece.get_meta("life", top)) - damage
 		piece.set_meta("life", life)
 		hud.set_target(_creature_name(piece), maxf(life, 0.0), top)
@@ -2194,6 +2278,9 @@ func _strike(damage: float) -> int:
 			_die(g, piece)
 		else:
 			_flinch(g, piece)
+			for w: Dictionary in wanderers:
+				if w["piece"] == piece:
+					w["hunting"] = true
 		hit += 1
 	return hit
 
@@ -2225,8 +2312,11 @@ func _foe(piece: Node3D) -> bool:
 		var m: Dictionary = g.call("monster_info", mon) if not mon.is_empty() and g.call("has", mon) else {}
 		var mods: PackedFloat32Array = m.get("modifiers", PackedFloat32Array())
 		var base := monster_health[mini(MONSTER_LEVEL, monster_health.size()) - 1]
+		var idle := float(m.get("idle_radius", 0.0))
 		monster_specs[actor] = [not m.is_empty() and int(m.get("type", -1)) not in FRIENDLY_TYPES,
-				maxf(1.0, base * (mods[4] if mods.size() > 4 and mods[4] > 0.0 else 1.0))]
+				maxf(1.0, base * (mods[4] if mods.size() > 4 and mods[4] > 0.0 else 1.0)),
+				idle if idle > 0.0 else AWARE_FALLBACK,
+				maxf(idle if idle > 0.0 else AWARE_FALLBACK, float(m.get("combat_radius", 0.0)))]
 	return monster_specs[actor][0]
 
 
@@ -2385,6 +2475,8 @@ var hold_repath := 0.0
 
 
 func _hold_to_walk(delta: float) -> void:
+	if hero_dead:
+		return
 	if walker == null or walk_map == null or not camera.iso or not camera.following \
 			or camera._drag != MOUSE_BUTTON_LEFT or get_viewport().gui_get_hovered_control() != null:
 		hold_time = 0.0
@@ -2429,6 +2521,8 @@ func _ground_under(at: Vector2) -> Vector3:
 ## hero looks where the player points). Not over the side panels, not while it uses something.
 const FACE_RATE := 10.0  # per second, of the remaining turn
 func _face_pointer(delta: float) -> void:
+	if hero_dead:
+		return
 	if walker == null or walk_map == null or walker_player == null or not walk_path.is_empty() or use_target != null \
 			or attack_target != null:
 		return
@@ -2648,6 +2742,9 @@ func _step_wanderers(delta: float) -> void:
 		if not player.active or piece.get_meta("acting", false):
 			continue
 		var path: PackedVector3Array = w["path"]
+		if _hunts(w, piece):
+			_step_hunter(w, piece, player, delta)
+			continue
 		if _notices_hero(piece):
 			# the hero is near: stop, stand and turn to face it (slowly, as a head would follow)
 			if not path.is_empty():
@@ -2677,33 +2774,136 @@ func _step_wanderers(delta: float) -> void:
 				w["path"] = path
 				player.play(&"walk", BLEND_TIME)
 			continue
-		var left := _move_speed(player, WANDER_SPEED) * float(w["scale"]) * delta  # a bigger one strides further
-		var blocked := false
-		while left > 0.0 and not path.is_empty():
-			var to := path[0]
-			var step := Vector3(to.x - piece.position.x, to.y - piece.position.y, 0)
-			var d := step.length()
-			if d > 0.001:
-				var s: float = w["scale"]
-				piece.basis = Basis(Vector3(0, 0, 1), atan2(step.y, step.x)).scaled(Vector3(s, s, s))
-			var next := to if d <= left else piece.position + step / d * left
-			if _bumps(piece, piece.position, next):
-				blocked = true  # someone in the way: stop, and choose again after a short rest
-				break
-			if d <= left:
-				piece.position = to
-				path.remove_at(0)
-				left -= d
-			else:
-				piece.position = next
-				left = 0.0
-			_move_body(piece)
-		if blocked:
-			path = PackedVector3Array()
-			w["rest"] = 0.5 + randf()
+		_advance(w, piece, player, _move_speed(player, WANDER_SPEED) * float(w["scale"]) * delta)
+
+
+## Moves a wanderer `left` game units along its path, turned the way it goes; stops (and rests a
+## moment) when someone is in the way, and stands when the path ends.
+func _advance(w: Dictionary, piece: Node3D, player: AnimationPlayer, left: float) -> void:
+	var path: PackedVector3Array = w["path"]
+	var blocked := false
+	while left > 0.0 and not path.is_empty():
+		var to := path[0]
+		var step := Vector3(to.x - piece.position.x, to.y - piece.position.y, 0)
+		var d := step.length()
+		if d > 0.001:
+			var s: float = w["scale"]
+			piece.basis = Basis(Vector3(0, 0, 1), atan2(step.y, step.x)).scaled(Vector3(s, s, s))
+		var next := to if d <= left else piece.position + step / d * left
+		if _bumps(piece, piece.position, next):
+			blocked = true  # someone in the way: stop, and choose again after a short rest
+			break
+		if d <= left:
+			piece.position = to
+			path.remove_at(0)
+			left -= d
+		else:
+			piece.position = next
+			left = 0.0
+		_move_body(piece)
+	if blocked:
+		path = PackedVector3Array()
+		w["rest"] = 0.5 + randf()
+	w["path"] = path
+	if path.is_empty():
+		player.play(&"idle", BLEND_TIME)
+
+
+## Whether a foe hunts the hero: it starts within its idle awareness radius (or when hit) and stops
+## beyond its combat one, or when the hero is dead.
+func _hunts(w: Dictionary, piece: Node3D) -> bool:
+	if hero_dead or walker == null or not is_instance_valid(walker) or not _foe(piece):
+		w["hunting"] = false
+		return false
+	var spec: Array = monster_specs[piece.get_meta("actor")]
+	var d := walker.position - piece.position
+	var far := Vector2(d.x, d.y).length()
+	if absf(d.z) > 8.0:
+		far = INF  # another level of the place
+	if w.get("hunting", false):
+		w["hunting"] = far <= spec[3] * 1.2
+	else:
+		w["hunting"] = far <= spec[2]
+	return w["hunting"]
+
+
+## A hunting foe: in reach it turns to the hero and attacks (Normal Attack 1, every
+## MONSTER_ATTACK_EVERY seconds); otherwise it walks after it, its path to the hero found again
+## every half second.
+func _step_hunter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float) -> void:
+	var s: float = w["scale"]
+	var to_hero := walker.position - piece.position
+	var reach := MONSTER_REACH * maxf(1.0, s)
+	if Vector2(to_hero.x, to_hero.y).length() <= reach:
+		if not (w["path"] as PackedVector3Array).is_empty():
+			w["path"] = PackedVector3Array()
+			player.play(&"idle", BLEND_TIME)
+		piece.basis = Basis(Vector3(0, 0, 1), atan2(to_hero.y, to_hero.x)).scaled(Vector3(s, s, s))
+		var now := _now()
+		if now >= float(w.get("next_attack", 0.0)):
+			w["next_attack"] = now + MONSTER_ATTACK_EVERY * randf_range(0.85, 1.15)
+			var g := _native_game()
+			var length := _act_once(g, piece, TAG_ATTACK, false) if g != null else -1.0
+			if length > 0.0:
+				get_tree().create_timer(length * HIT_AT).timeout.connect(_monster_lands.bind(piece, reach))
+		return
+	w["repath"] = float(w.get("repath", 0.0)) - delta
+	var path: PackedVector3Array = w["path"]
+	if w["repath"] <= 0.0:
+		w["repath"] = 0.5
+		path = walk_map.find_path(piece.position, walker.position)
+		if path.size() > 0:
+			path.remove_at(0)
 		w["path"] = path
 		if path.is_empty():
-			player.play(&"idle", BLEND_TIME)
+			return
+		if player.current_animation != &"walk":
+			player.play(&"walk", BLEND_TIME)
+	_advance(w, piece, player, _move_speed(player, WANDER_SPEED) * s * CHASE * delta)
+
+
+## A foe's attack at its contact moment: the hero, still in reach and alive, loses life.
+func _monster_lands(piece: Node3D, reach: float) -> void:
+	if hero_dead or not is_instance_valid(piece) or piece.get_meta("dead", false) or walker == null:
+		return
+	var d := walker.position - piece.position
+	if Vector2(d.x, d.y).length() > reach * 1.3:
+		return
+	life -= randf_range(MONSTER_DAMAGE.x, MONSTER_DAMAGE.y) * _scalar("damage")
+	last_hurt = _now()
+	if life <= 0.0:
+		_hero_dies()
+
+
+## Life at 0: the hero plays Death 1 and holds it; nothing it does counts until it stands again at its
+## start, RESPAWN_AFTER seconds later, with full life (and the foes no longer hunting it).
+func _hero_dies() -> void:
+	life = 0.0
+	hero_dead = true
+	walk_path = PackedVector3Array()
+	attack_target = null
+	use_target = null
+	var g := _native_game()
+	var key := _hero_tagged(g, [TAG_DEATH]) if g != null else &""
+	if key != &"":
+		walker_player.stop()
+		walker_player.play(key, 0.1)
+	_status("the hero has died: it stands again at its start in %d s" % int(RESPAWN_AFTER))
+	get_tree().create_timer(RESPAWN_AFTER).timeout.connect(_hero_respawns)
+
+
+func _hero_respawns() -> void:
+	if walker == null or not is_instance_valid(walker):
+		return
+	for w: Dictionary in wanderers:
+		w["hunting"] = false
+	walker.position = hero_spawn
+	_move_body(walker)
+	life = LIFE_MAX
+	resource = 0.0 if resource_spec[3] else float(resource_spec[1])
+	hero_dead = false
+	walker_player.play(&"idle", 0.1)
+	_status("the hero stands again at its start")
 
 
 ## Whether a wandering monster or critter sees the hero: within NOTICE_REACH on the ground and not

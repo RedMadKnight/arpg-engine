@@ -351,10 +351,15 @@ func _check_balance(game: RefCounted) -> void:
 	var levels: Dictionary = game.balance_info("GameBalance\\TA_MonsterLevels.gam")
 	check(levels.get("type") == 5 and levels.get("monster_health", PackedFloat32Array()) == PackedFloat32Array([3.5, 8.0]),
 			"monster levels: the health minimum per level: " + str(levels))
+	var handicaps: Array = game.balance_info("GameBalance\\TA_Handicaps.gam").get("handicaps", [])
+	check(handicaps.size() == 2 and handicaps[0].health == 1.0 and handicaps[1].health == 2.5
+			and handicaps[1].damage == 1.75 and handicaps[1].gold_find == 1.5 and handicaps[1].xp_bonus == 1.5,
+			"difficulties: health and damage scalars: " + str(handicaps))
 	var foe: Dictionary = game.monster_info("Monster\\TA_Foe.mon")
 	var mods: PackedFloat32Array = foe.get("modifiers", PackedFloat32Array())
 	check(foe.get("flags") == 0x10 and foe.get("actor") == "Actor\\TA_Box.acr" and foe.get("type") == 1
-			and foe.get("race") == 4 and mods.size() == 146 and mods[4] == 1.25, "a monster: " + str(foe).left(200))
+			and foe.get("race") == 4 and mods.size() == 146 and mods[4] == 1.25 and foe.get("idle_radius") == 30.0
+			and foe.get("combat_radius") == 45.0, "a monster: " + str(foe).left(200))
 	var items: Dictionary = game.balance_info("GameBalance\\TA_Items.gam")
 	check(items.get("type") == 2 and items.get("items", []).size() == 2, "items: " + str(items))
 	if items.get("items", []).size() == 2:

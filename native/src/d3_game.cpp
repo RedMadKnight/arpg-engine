@@ -176,6 +176,11 @@ Dictionary D3Game::texture_info(const String &name) {
 		frames.push_back(Rect2(f.u0, f.v0, f.u1 - f.u0, f.v1 - f.v0));
 	}
 	out["frames"] = frames;
+	PackedInt64Array hashes;  // each frame's name hash, as stored (a power's icon tags name one)
+	for (const auto &f : tex.frames) {
+		hashes.push_back(int64_t(int32_t(f.hash)));
+	}
+	out["frame_hashes"] = hashes;
 	return out;
 }
 

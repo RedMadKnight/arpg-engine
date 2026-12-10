@@ -279,6 +279,7 @@ func _process(_delta: float) -> void:
 	_update_live()
 	_update_world_players(_delta)
 	_step_wanderers(_delta)
+	_step_bar(_delta)
 
 
 # --- opening -------------------------------------------------------------------------------------
@@ -1416,6 +1417,241 @@ func _fill_player_box(g: Object, root: Node3D) -> void:
 
 
 const SkillsLib := preload("res://viewer/skills.gd")
+const HudScript := preload("res://viewer/hud.gd")
+var hud: Control
+var hero_info := {}           # the walking hero's actor_info
+var hero_powers: Array = []   # its class's active skills (skills.gd actives)
+var skill_slots := ["", "", "", "", ""]  # the bar's skills: the right button, then keys 1 to 4
+var skill_ready := {}         # power -> the time (s) it can be used again
+var skill_cooldown := {}      # power -> its whole cooldown (s)
+var last_cast := -100.0       # when a skill was last used (s): Fury ebbs only after a while
+var life := 100.0             # no combat yet: always full (milestone 6)
+const LIFE_MAX := 100.0
+var resource := 0.0
+var resource_spec: Array = ["Resource", 100.0, Color.GRAY, false]  # skills.gd RESOURCES
+var portal_piece: Node3D      # the town portal the hero opened (T), one at a time
+const PORTAL_ACTOR := "g_Portal_TownPortal"
+const PORTAL_AHEAD := 7.0     # game units before the hero (our own choice)
+const EBB_AFTER := 4.0        # seconds without a skill before Fury and Wrath ebb (our own rates)
+const EBB_RATE := 2.0         # a second
+const REFILL := 0.06          # of the maximum a second, for the resources that refill by themselves
+
+
+func _now() -> float:
+	return Time.get_ticks_msec() / 1000.0
+
+
+## The bar for the chosen hero: the first five skills by unlock level in the right button and 1 to 4,
+## its resource (full when it refills by itself, else empty), the town portal's icon.
+func _reset_bar(g: Object) -> void:
+	resource_spec = SkillsLib.resource_of(player_choice)
+	resource = 0.0 if resource_spec[3] else float(resource_spec[1])
+	skill_ready.clear()
+	for i in skill_slots.size():
+		skill_slots[i] = String(hero_powers[i]["power"]) if i < hero_powers.size() else ""
+	var recall := SkillsLib.power_named(g, SkillsLib.RECALL)
+	hud.set_portal_icon(SkillsLib.icon(g, recall, func(n: String) -> Texture2D: return _cached_texture(g, n))
+			if not recall.is_empty() else null)
+	_show_slots(g)
+
+
+func _show_slots(g: Object) -> void:
+	for i in skill_slots.size():
+		var power: String = skill_slots[i]
+		hud.set_slot(i, SkillsLib.icon(g, power, func(n: String) -> Texture2D: return _cached_texture(g, n))
+				if not power.is_empty() else null, _skill_name(power))
+
+
+func _skill_name(power: String) -> String:
+	for s: Dictionary in hero_powers:
+		if s["power"] == power:
+			return s["name"]
+	return power.get_file().get_basename()
+
+
+## Every frame: the bar shown with a hero, the resource refilling or ebbing, the cooldowns.
+func _step_bar(delta: float) -> void:
+	var shown := walker != null and is_instance_valid(walker) and walker_player != null and not hero_powers.is_empty()
+	hud.visible = shown
+	if not shown:
+		return
+	var now := _now()
+	var top := float(resource_spec[1])
+	if resource_spec[3]:
+		if now - last_cast > EBB_AFTER:
+			resource = maxf(0.0, resource - EBB_RATE * delta)
+	else:
+		resource = minf(top, resource + REFILL * top * delta)
+	hud.set_life(life, LIFE_MAX)
+	hud.set_resource(resource_spec[0], resource, top, resource_spec[2])
+	for i in skill_slots.size():
+		var power: String = skill_slots[i]
+		hud.set_cooldown(i, maxf(0.0, float(skill_ready.get(power, 0.0)) - now), float(skill_cooldown.get(power, 0.0)))
+
+
+## A click on a slot: a menu of the hero's skills; the one picked goes in that slot.
+func _pick_slot_skill(i: int) -> void:
+	var g := _native_game()
+	if g == null or hero_powers.is_empty():
+		return
+	var menu := PopupMenu.new()
+	for k in hero_powers.size():
+		var s: Dictionary = hero_powers[k]
+		menu.add_item("%s (level %d)" % [s["name"], s["unlock_level"]], k)
+	menu.id_pressed.connect(func(k: int) -> void:
+		skill_slots[i] = String(hero_powers[k]["power"])
+		_show_slots(g))
+	menu.popup_hide.connect(menu.queue_free)
+	hud.add_child(menu)
+	menu.popup(Rect2i(Vector2i(get_viewport().get_mouse_position()) - Vector2i(0, 320), Vector2i(260, 0)))
+
+
+func _unhandled_key_input(event: InputEvent) -> void:
+	var k := event as InputEventKey
+	if k == null or not k.pressed or k.echo or not hud.visible:
+		return
+	if k.keycode >= KEY_1 and k.keycode <= KEY_4:
+		_cast(k.keycode - KEY_1 + 1, get_viewport().get_mouse_position())
+		get_viewport().set_input_as_handled()
+	elif k.keycode == KEY_T:
+		_open_portal()
+		get_viewport().set_input_as_handled()
+
+
+## Turns the hero to the ground under the pointer.
+func _face_point(at: Vector2) -> void:
+	var p := _ground_under(at)
+	if not is_nan(p.x):
+		var d := p - walker.position
+		if Vector2(d.x, d.y).length() > 0.5:
+			walker.rotation.z = atan2(d.y, d.x)
+
+
+## The hero's animation for a power (its Animation Tag, else the anim set's Normal Attack 1 when
+## `swing` is true), bound once in the hero's library: "hero/skill_<tag>", or &"" when none.
+func _skill_animation(g: Object, power: String, swing := true) -> StringName:
+	var tags := [SkillsLib.int_tag(g, power, SkillsLib.TAG_ANIMATION, -1)]
+	if swing:
+		tags.append(TAG_ATTACK)
+	for tag: int in tags:
+		if tag == -1 or tag == 0:
+			continue
+		var key := StringName("skill_%x" % tag)
+		if walker_player.has_animation(StringName("hero/" + key)):
+			return StringName("hero/" + key)
+		var ani := _hero_animation(hero_info, tag, weapon_choice)
+		if ani.is_empty():
+			continue
+		var anim := _bound_animation(g, walker, String(hero_info.get("appearance", "")), ani)
+		if anim == null:
+			continue
+		if not walker_player.has_animation_library(&"hero"):
+			walker_player.add_animation_library(&"hero", AnimationLibrary.new())
+		var once := anim.duplicate() as Animation
+		once.loop_mode = Animation.LOOP_NONE
+		walker_player.get_animation_library(&"hero").add_animation(key, once)
+		return StringName("hero/" + key)
+	return &""
+
+
+## A skill used (its slot's key, or the right button): when ready and paid for (Resource Cost), the
+## hero turns to the pointer and plays the power's animation (Animation Tag); its Cooldown Time starts.
+## At the contact moment (HIT_AT of the animation, our choice) the creatures in front flinch as under a
+## swing, and a first hit gains Resource Gained On First Hit. The formulas see skill level 1. What the
+## skill does besides (its damage, projectiles, effects) comes later in milestones 5 and 6.
+func _cast(i: int, at: Vector2) -> void:
+	var power: String = skill_slots[i]
+	var g := _native_game()
+	if power.is_empty() or g == null or walker == null or walker_player == null or walk_map == null:
+		return
+	if String(walker_player.current_animation).begins_with("hero/"):
+		return  # a cast plays to its end
+	var name := _skill_name(power)
+	var now := _now()
+	if float(skill_ready.get(power, 0.0)) > now:
+		_status("%s is not ready (%.1f s)" % [name, float(skill_ready[power]) - now])
+		return
+	var warnings := []
+	var cost := SkillsLib.value(g, power, SkillsLib.TAG_COST, 1, warnings)
+	if cost > resource + 0.001:
+		_status("%s: not enough %s (%d needed)" % [name, resource_spec[0], int(cost)])
+		return
+	var key := _skill_animation(g, power)
+	if key == &"":
+		_status("%s: the hero has no animation for it" % name)
+		return
+	resource -= cost
+	last_cast = now
+	var cooldown := SkillsLib.value(g, power, SkillsLib.TAG_COOLDOWN, 1, warnings)
+	skill_cooldown[power] = cooldown
+	skill_ready[power] = now + cooldown
+	_face_point(at)
+	walk_path = PackedVector3Array()
+	use_target = null
+	walker_player.stop()
+	walker_player.play(key, 0.1)
+	var contact := walker_player.current_animation_length * HIT_AT
+	get_tree().create_timer(contact).timeout.connect(_skill_lands.bind(power, name))
+
+
+func _skill_lands(power: String, name: String) -> void:
+	var g := _native_game()
+	var hit := _strike()
+	var gain := SkillsLib.value(g, power, SkillsLib.TAG_GAIN, 1, []) if g != null and hit > 0 else 0.0
+	resource = minf(float(resource_spec[1]), resource + gain)
+	if hit > 0:
+		_status("%s reaches %d %s%s" % [name, hit, "creature" if hit == 1 else "creatures",
+				" (+%d %s)" % [int(gain), resource_spec[0]] if gain > 0.0 else ""])
+	else:
+		_status(name)
+
+
+## T or the portal button: the hero plays the town portal power's animation (UseStoneOfRecall's
+## Animation Tag, when its anim set has it) and a town portal (the g_Portal_TownPortal actor, with its
+## particles) opens PORTAL_AHEAD units before it, facing it; an earlier one closes. It leads nowhere
+## yet (one location at a time).
+func _open_portal() -> void:
+	var g := _native_game()
+	if g == null or walker == null or walker_player == null:
+		return
+	if String(walker_player.current_animation).begins_with("hero/"):
+		return
+	var recall := SkillsLib.power_named(g, SkillsLib.RECALL)
+	var key := _skill_animation(g, recall, false) if not recall.is_empty() else &""
+	var wait := 0.3
+	if key != &"":
+		walk_path = PackedVector3Array()
+		use_target = null
+		walker_player.stop()
+		walker_player.play(key, 0.1)
+		wait = walker_player.current_animation_length * 0.8
+	get_tree().create_timer(wait).timeout.connect(_place_portal.bind(g))
+
+
+func _place_portal(g: Object) -> void:
+	if walker == null or not is_instance_valid(walker):
+		return
+	if portal_piece != null and is_instance_valid(portal_piece):
+		world_actors.erase(portal_piece)
+		portal_piece.queue_free()
+	var actor := "Actor" + char(92) + PORTAL_ACTOR + ".acr"
+	var info: Dictionary = g.call("actor_info", actor) if g.call("has", actor) else {}
+	var app := String(info.get("appearance", ""))
+	var piece := _world_piece(g, app, info.get("looks", []), actor) if not app.is_empty() else null
+	if piece == null:
+		_status("no town portal actor in this game folder")
+		return
+	var facing := walker.rotation.z
+	piece.position = walker.position + Vector3(cos(facing), sin(facing), 0.0) * PORTAL_AHEAD
+	piece.basis = Basis(Vector3(0, 0, 1), facing + PI)
+	piece.name = "HeroTownPortal"
+	piece.set_meta("actor", actor)
+	piece.set_meta("app", app)
+	walker.get_parent().add_child(piece)
+	for e: Array in _standing_particles(info):
+		_attach_stand_in(g, piece, app, e)
+	portal_piece = piece
+	_status("a town portal opens (it leads nowhere yet: one location at a time)")
 var skill_texts := {}  # the game's power texts (Powers.stl) by label hash, in name_locale, read once
 
 
@@ -1440,9 +1676,11 @@ func _fill_skill_pick(g: Object, pick: OptionButton, text: RichTextLabel) -> voi
 		pick.disabled = true
 		return
 	pick.disabled = false
-	for s: Dictionary in SkillsLib.actives(g, kit, _skill_texts(g)):
+	hero_powers = SkillsLib.actives(g, kit, _skill_texts(g))
+	for s: Dictionary in hero_powers:
 		pick.add_item("%s (level %d)" % [s["name"], s["unlock_level"]])
 		pick.set_item_metadata(pick.item_count - 1, s["power"])
+	_reset_bar(g)
 	if pick.item_count > 0:
 		pick.select(0)
 		text.text = SkillsLib.describe(g, pick.get_item_metadata(0), _skill_texts(g))
@@ -1641,6 +1879,7 @@ func _place_hero(g: Object, root: Node3D, at: Vector3, turn: float) -> bool:
 	_arm_hero(g, piece, app)
 	walker = piece
 	walker_player = world_players.back()
+	hero_info = info
 	var attack := _hero_animation(info, TAG_ATTACK, weapon_choice)
 	var swing := _bound_animation(g, piece, app, attack) if not attack.is_empty() else null
 	if swing != null:
@@ -1650,7 +1889,7 @@ func _place_hero(g: Object, root: Node3D, at: Vector3, turn: float) -> bool:
 		hero_lib.add_animation(&"attack", once)
 		walker_player.add_animation_library(&"hero", hero_lib)
 		walker_player.animation_finished.connect(func(n: StringName) -> void:
-			if n == &"hero/attack" and walk_path.is_empty():
+			if String(n).begins_with("hero/") and walk_path.is_empty():
 				walker_player.play(&"idle", BLEND_TIME))
 	_move_body(walker)
 	return true
@@ -1783,9 +2022,12 @@ func _set_passage(piece: Node3D, open: bool) -> void:
 ## click during a swing is ignored, so a swing always plays to its end. Only
 ## the animation: nothing is hit yet (combat comes with milestone 6).
 func _on_world_right_click(at: Vector2) -> void:
+	if not skill_slots[0].is_empty():
+		_cast(0, at)
+		return
 	if walker == null or walk_map == null or walker_player == null or not walker_player.has_animation(&"hero/attack"):
 		return
-	if walker_player.current_animation == &"hero/attack":
+	if String(walker_player.current_animation).begins_with("hero/"):
 		return  # a swing is not cut short: a press counts only once the last swing has ended
 	var p := _ground_under(at)
 	if not is_nan(p.x):
@@ -1809,8 +2051,15 @@ const HIT_REACH := 9.0
 const HIT_ARC := 60.0
 const HIT_AT := 0.45
 func _swing_lands() -> void:
+	var hit := _strike()
+	if hit > 0:
+		_status("the swing reaches %d %s" % [hit, "creature" if hit == 1 else "creatures"])
+
+
+## The creatures in reach in front of the hero flinch; how many.
+func _strike() -> int:
 	if walker == null or not is_instance_valid(walker):
-		return
+		return 0
 	var g := _native_game()
 	var facing := walker.rotation.z
 	var hit := 0
@@ -1823,8 +2072,7 @@ func _swing_lands() -> void:
 			continue
 		if _flinch(g, piece):
 			hit += 1
-	if hit > 0:
-		_status("the swing reaches %d %s" % [hit, "creature" if hit == 1 else "creatures"])
+	return hit
 
 
 ## Plays a creature's Get Hit once (it stops walking and turns to the hero). False when it has none.
@@ -1916,8 +2164,8 @@ const FACE_RATE := 10.0  # per second, of the remaining turn
 func _face_pointer(delta: float) -> void:
 	if walker == null or walk_map == null or walker_player == null or not walk_path.is_empty() or use_target != null:
 		return
-	if walker_player.current_animation == &"hero/attack":
-		return  # a swing keeps the direction it started in
+	if String(walker_player.current_animation).begins_with("hero/"):
+		return  # a swing or a cast keeps the direction it started in
 	var mouse := get_viewport().get_mouse_position()
 	if get_viewport().gui_get_hovered_control() != null:
 		return
@@ -3471,6 +3719,14 @@ func _build_ui() -> void:
 	root.set_anchors_preset(Control.PRESET_FULL_RECT)
 	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	layer.add_child(root)
+	var hud_layer := CanvasLayer.new()  # above the side panels
+	hud_layer.layer = 2
+	add_child(hud_layer)
+	hud = HudScript.new()
+	hud.visible = false
+	hud.slot_clicked.connect(_pick_slot_skill)
+	hud.portal_clicked.connect(_open_portal)
+	hud_layer.add_child(hud)
 
 	tex_view = TextureRect.new()
 	tex_view.set_anchors_preset(Control.PRESET_FULL_RECT)

@@ -1,0 +1,170 @@
+extends Control
+## The hero's bar at the bottom of a location, as in the game: the life globe on the left, the class
+## resource's globe on the right, between them the skill slots (the right mouse button, then keys 1
+## to 4) and the town portal (T). A click on a skill slot picks the skill it holds. Its look (sizes,
+## colours, the globes drawn by a small shader) is our own; the icons are the game's (the skills'
+## atlases, see skills.gd).
+
+signal slot_clicked(index: int)   # a skill slot was clicked: pick its skill
+signal portal_clicked()
+
+const SLOT_KEYS := ["RMB", "1", "2", "3", "4"]
+const SLOT_SIZE := 46.0
+const GLOBE_SIZE := 64.0
+const BOTTOM := 30.0  # above the status line
+const GLOBE_SHADER := """
+shader_type canvas_item;
+uniform vec4 colour : source_color = vec4(0.75, 0.08, 0.06, 1.0);
+uniform float fill = 1.0;
+void fragment() {
+	vec2 p = UV * 2.0 - 1.0;
+	float r = length(p);
+	if (r > 1.0) {
+		discard;
+	}
+	float level = 1.0 - UV.y;
+	vec3 c = level <= fill ? colour.rgb * (0.45 + 0.75 * (1.0 - r * r)) : vec3(0.04, 0.03, 0.03);
+	c += vec3(0.35) * smoothstep(0.55, 0.0, length(p - vec2(-0.35, -0.45)));  // a glint
+	c = mix(c, vec3(0.45, 0.35, 0.2), smoothstep(0.88, 0.97, r));               // the rim
+	COLOR = vec4(c, 1.0);
+}
+"""
+
+var slots: Array = []        # [{"button", "icon", "shade", "time"}] per skill slot
+var portal_button: Button
+var life_globe: ColorRect
+var resource_globe: ColorRect
+var life_label: Label
+var resource_label: Label
+
+
+func _ready() -> void:
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 4)
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	add_child(row)
+	var life := _globe(Color(0.78, 0.08, 0.06))
+	life_globe = life[0]
+	life_label = life[1]
+	row.add_child(life[2])
+	for i in SLOT_KEYS.size():
+		row.add_child(_slot(i))
+	portal_button = Button.new()
+	portal_button.custom_minimum_size = Vector2(SLOT_SIZE, SLOT_SIZE)
+	portal_button.focus_mode = Control.FOCUS_NONE
+	portal_button.expand_icon = true
+	portal_button.tooltip_text = "Town portal (T)"
+	portal_button.pressed.connect(func() -> void: portal_clicked.emit())
+	var t := _key_label("T")
+	portal_button.add_child(t)
+	row.add_child(portal_button)
+	var res := _globe(Color(0.85, 0.45, 0.05))
+	resource_globe = res[0]
+	resource_label = res[1]
+	row.add_child(res[2])
+	var place := func() -> void:  # centred at the bottom of the window, over the status line
+		row.position = Vector2((size.x - row.size.x) / 2.0, size.y - row.size.y - BOTTOM)
+	row.resized.connect(place)
+	resized.connect(place)
+	place.call_deferred()
+
+
+func _globe(colour: Color) -> Array:
+	var box := Control.new()
+	box.custom_minimum_size = Vector2(GLOBE_SIZE, GLOBE_SIZE)
+	var rect := ColorRect.new()
+	rect.size = Vector2(GLOBE_SIZE, GLOBE_SIZE)
+	var m := ShaderMaterial.new()
+	var s := Shader.new()
+	s.code = GLOBE_SHADER
+	m.shader = s
+	m.set_shader_parameter("colour", colour)
+	rect.material = m
+	rect.mouse_filter = Control.MOUSE_FILTER_PASS
+	box.add_child(rect)
+	var label := Label.new()
+	label.size = Vector2(GLOBE_SIZE, GLOBE_SIZE)
+	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	label.add_theme_font_size_override("font_size", 13)
+	label.add_theme_color_override("font_outline_color", Color.BLACK)
+	label.add_theme_constant_override("outline_size", 4)
+	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	box.add_child(label)
+	return [rect, label, box]
+
+
+func _key_label(text: String) -> Label:
+	var l := Label.new()
+	l.text = text
+	l.add_theme_font_size_override("font_size", 11)
+	l.add_theme_color_override("font_outline_color", Color.BLACK)
+	l.add_theme_constant_override("outline_size", 4)
+	l.position = Vector2(3, SLOT_SIZE - 17)
+	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return l
+
+
+func _slot(i: int) -> Control:
+	var b := Button.new()
+	b.custom_minimum_size = Vector2(SLOT_SIZE, SLOT_SIZE)
+	b.focus_mode = Control.FOCUS_NONE
+	b.pressed.connect(func() -> void: slot_clicked.emit(i))
+	var icon := TextureRect.new()
+	icon.size = Vector2(SLOT_SIZE - 4, SLOT_SIZE - 4)
+	icon.position = Vector2(2, 2)
+	icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	icon.stretch_mode = TextureRect.STRETCH_SCALE
+	icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	b.add_child(icon)
+	var shade := ColorRect.new()  # a cooldown: darkened from the top, its seconds over it
+	shade.color = Color(0, 0, 0, 0.65)
+	shade.position = Vector2(2, 2)
+	shade.size = Vector2(SLOT_SIZE - 4, 0)
+	shade.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	b.add_child(shade)
+	var time := Label.new()
+	time.size = Vector2(SLOT_SIZE, SLOT_SIZE)
+	time.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	time.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	time.add_theme_color_override("font_outline_color", Color.BLACK)
+	time.add_theme_constant_override("outline_size", 4)
+	time.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	b.add_child(time)
+	b.add_child(_key_label(SLOT_KEYS[i]))
+	slots.append({"button": b, "icon": icon, "shade": shade, "time": time})
+	return b
+
+
+## A slot's skill: its icon (null: none) and name (the tooltip).
+func set_slot(i: int, icon: Texture2D, name: String) -> void:
+	slots[i]["icon"].texture = icon
+	slots[i]["button"].tooltip_text = "%s (%s)\nclick to pick another skill" % [name, SLOT_KEYS[i]] \
+			if not name.is_empty() else "empty (%s): click to pick a skill" % SLOT_KEYS[i]
+
+
+## A slot's cooldown: `left` seconds of `total` (0: ready).
+func set_cooldown(i: int, left: float, total: float) -> void:
+	var shade: ColorRect = slots[i]["shade"]
+	var f := clampf(left / total, 0.0, 1.0) if total > 0.0 else 0.0
+	shade.size.y = (SLOT_SIZE - 4) * f
+	slots[i]["time"].text = ("%.1f" % left if left < 10.0 else "%d" % int(left)) if left > 0.0 else ""
+
+
+func set_life(value: float, maximum: float) -> void:
+	life_globe.material.set_shader_parameter("fill", value / maximum if maximum > 0.0 else 0.0)
+	life_label.text = "%d" % int(roundf(value))
+	life_globe.tooltip_text = "Life %d / %d" % [int(value), int(maximum)]
+
+
+func set_resource(name: String, value: float, maximum: float, colour: Color) -> void:
+	resource_globe.material.set_shader_parameter("fill", value / maximum if maximum > 0.0 else 0.0)
+	resource_globe.material.set_shader_parameter("colour", colour)
+	resource_label.text = "%d" % int(roundf(value))
+	resource_globe.tooltip_text = "%s %d / %d" % [name, int(value), int(maximum)]
+
+
+func set_portal_icon(icon: Texture2D) -> void:
+	portal_button.icon = icon

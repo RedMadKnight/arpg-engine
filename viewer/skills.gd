@@ -143,3 +143,77 @@ static func number(v: float) -> String:
 	if absf(v - roundf(v)) < 0.005:
 		return str(int(roundf(v)))
 	return String.num(v, 2)
+
+
+# --- for the hero's bar (hud.gd) -------------------------------------------------------------------
+
+const TAG_ICON := 0x50700           # Icon Normal (TAG_POWER_ICON_NORMAL): a frame hash in a skills atlas
+const TAG_COOLDOWN := 0x50058       # Cooldown Time
+const TAG_COST := 0x50790           # Resource Cost
+const TAG_GAIN := 0x5079B           # Resource Gained On First Hit
+const RECALL := "UseStoneOfRecall"  # the town portal's power (its icon and animation)
+## Each class's resource: name, maximum, colour, whether it fills by use (Fury, Wrath: from 0, they
+## ebb when unused) or by itself (the others: full at first, refilling). Not read from the game data
+## (its hero tables are not read yet): the values as the game shows them, our own colours and rates.
+const RESOURCES := {
+	"barbarian": ["Fury", 100.0, Color(0.85, 0.3, 0.05), true],
+	"crusader": ["Wrath", 100.0, Color(0.95, 0.8, 0.4), true],
+	"demonhunter": ["Hatred", 125.0, Color(0.8, 0.1, 0.15), false],
+	"monk": ["Spirit", 150.0, Color(0.95, 0.9, 0.5), true],
+	"necromancer": ["Essence", 200.0, Color(0.3, 0.75, 0.7), false],
+	"witchdoctor": ["Mana", 750.0, Color(0.2, 0.35, 0.9), false],
+	"wizard": ["Arcane Power", 100.0, Color(0.6, 0.3, 0.9), false],
+}
+
+static var infos := {}        # power path -> power_info, read once
+static var icon_frames := {}  # frame hash -> [texture name, Rect2 in 0..1], from the skills atlases
+
+
+static func resource_of(hero: String) -> Array:
+	return RESOURCES.get(hero.get_file().get_basename().get_slice("_", 0).to_lower(),
+			["Resource", 100.0, Color(0.5, 0.5, 0.5), false])
+
+
+static func info_of(g: Object, power: String) -> Dictionary:
+	if not infos.has(power):
+		infos[power] = g.call("power_info", power)
+	return infos[power]
+
+
+## A power's General tag stored as a number (not a formula), or `fallback`.
+static func int_tag(g: Object, power: String, tag: int, fallback := -1) -> int:
+	for r: Dictionary in info_of(g, power).get("maps", {}).get("General", []):
+		if int(r["tag"]) == tag and int(r["type"]) != 4:
+			return int(r["value"])
+	return fallback
+
+
+## A power's icon: the frame its Icon Normal hash names in the game's skills atlases
+## (Textures\2DUI_Skills*), cut out of the atlas loaded by `load_texture` (name -> Texture2D).
+static func icon(g: Object, power: String, load_texture: Callable) -> Texture2D:
+	if icon_frames.is_empty():
+		for n: String in Array(g.call("list", "Textures" + char(92) + "2DUI_Skills*")) + ["Textures" + char(92) + "2DUIBottomBar.tex"]:
+			var info: Dictionary = g.call("texture_info", n)
+			var hashes: PackedInt64Array = info.get("frame_hashes", PackedInt64Array())
+			var frames: Array = info.get("frames", [])
+			for i in mini(hashes.size(), frames.size()):
+				if not icon_frames.has(hashes[i]):
+					icon_frames[hashes[i]] = [n, frames[i]]
+	var hash := int_tag(g, power, TAG_ICON, 0)
+	if hash == 0 or not icon_frames.has(hash):
+		return null
+	var atlas: Texture2D = load_texture.call(icon_frames[hash][0])
+	if atlas == null:
+		return null
+	var uv: Rect2 = icon_frames[hash][1]
+	var t := AtlasTexture.new()
+	t.atlas = atlas
+	var s := Vector2(atlas.get_width(), atlas.get_height())
+	t.region = Rect2(uv.position * s, uv.size * s)
+	return t
+
+
+## The power named `base` ("UseStoneOfRecall" -> Power\UseStoneOfRecall.pow), "" when absent.
+static func power_named(g: Object, base: String) -> String:
+	var name := "Power" + char(92) + base + ".pow"
+	return name if g.call("has", name) else ""

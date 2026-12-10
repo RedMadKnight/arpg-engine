@@ -357,6 +357,24 @@ values worked out by the power's formulas (`viewer/skills.gd`): `{Script Formula
 `[...]` computes with them. The formulas see skill and item level 1, random values at their
 maximum and no attributes (a formula reading one gives 0); the number format is ours.
 
+**The hero's bar** (`viewer/hud.gd`), at the bottom of a location as in the game: the life globe,
+five skill slots, the town portal and the class resource's globe. The slots hold the first five
+skills by unlock level: the **right mouse button**, then keys **1** to **4**; a click on a slot picks
+another of the class's skills for it. The icons are the game's: a power's Icon Normal tag
+(0x50700) is the hash of a frame in the skills atlases (`Textures\2DUI_Skills*`, and
+`2DUIBottomBar` for the town portal's). Using a skill: when it is ready and its Resource Cost
+(0x50790) is paid, the hero turns to the pointer and plays the power's Animation Tag (0x40200; the
+anim set's Normal Attack 1 when the power has none or the hero lacks it); its Cooldown Time
+(0x50058) darkens the slot with the seconds left. At the contact moment the creatures in front
+flinch as under a swing, and a first hit gains Resource Gained On First Hit (0x5079B). With no skill
+in the right button's slot it swings the weapon as before. **T** (or the portal button) plays the
+recall power's animation (`UseStoneOfRecall`) and opens a town portal (`g_Portal_TownPortal`, with
+its particles) a few steps before the hero; it leads nowhere yet. Our own, not the game data's: the
+classes' resources (Fury, Arcane Power...: names and maxima as the game shows them; Fury and
+Wrath start empty and ebb after 4 s without a skill, the others refill by 6% a second), life
+(always full: no combat yet), the contact moment and reach, and what a skill does besides its
+animation (its damage, projectiles and effects come later).
+
 Building it needs CMake and a C++17 compiler (on Windows, Visual Studio 2022 or later):
 
 ```

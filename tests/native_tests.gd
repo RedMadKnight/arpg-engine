@@ -120,6 +120,18 @@ func _check_animation(game: RefCounted) -> void:
 	var skills: GDScript = load("res://viewer/skills.gd")
 	check(skills.formula_tag(13) == 0x41230 and skills.number(3.0) == "3" and skills.number(2.5) == "2.5",
 			"a script slot's tag, numbers as a description shows them")
+	check(skills.resource_of("Barbarian_Male")[0] == "Fury" and skills.resource_of("Wizard_Female")[3] == false
+			and skills.int_tag(game, pow_name, 0x40200, -1) == -1 and skills.icon(game, pow_name, func(_n): return null) == null,
+			"a class's resource; a missing tag and icon")
+	var bar: Control = load("res://viewer/hud.gd").new()
+	root.add_child(bar)
+	if bar.slots.is_empty():
+		bar._ready()  # the tree does not run _ready before the first frame here
+	bar.set_cooldown(0, 1.5, 3.0)
+	bar.set_resource("Fury", 25.0, 100.0, Color.ORANGE)
+	check(is_equal_approx(bar.slots[0]["shade"].size.y, (bar.SLOT_SIZE - 4) * 0.5) and bar.slots[0]["time"].text == "1.5"
+			and bar.resource_label.text == "25" and bar.slots.size() == 5, "the hero's bar: a cooldown half gone, the resource")
+	bar.queue_free()
 	var locales: PackedStringArray = load("res://viewer/main.gd")._name_locales(game, "TA_Names")
 	check(locales == PackedStringArray(["enUS"]), "the locales a string list comes in: " + str(locales))
 	var main_script = load("res://viewer/main.gd")

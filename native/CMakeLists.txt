@@ -33,6 +33,7 @@ add_library(d3native SHARED
     src/d3/power.cpp src/d3/power.h
     src/d3/navigation.cpp src/d3/navigation.h src/d3/collision.cpp src/d3/collision.h
     src/d3/gltf.cpp src/d3/gltf.h
+    src/d3/save.cpp src/d3/save.h
 )
 target_include_directories(d3native PRIVATE src)
 target_link_libraries(d3native PRIVATE godot-cpp)

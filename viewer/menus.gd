@@ -31,6 +31,7 @@ signal quit_requested
 signal setting_changed(key: String, value: Variant)
 signal hero_chosen(hero: Dictionary)  # Start Game with a hero of the Select Hero screen
 signal leaving                        # Leave Game or Exit Game: main.gd saves the hero first
+signal preview_wanted(actor: String, hero: Dictionary)  # the hero (or class) for main.gd's stage
 
 const HeroesLib := preload("res://viewer/heroes.gd")
 
@@ -132,6 +133,9 @@ var hero_classes: Array = []      # [[game word, male actor, female actor]] (mai
 var chosen_hero := {}
 var pick_class := 0
 var pick_female := false
+var preview: Control = null       # main.gd's hero stage, in the middle of the hero screens
+var loading_screen: Control       # the act's loading art while a world is built
+var loading_place: Label
 
 
 func _ready() -> void:
@@ -167,6 +171,7 @@ func _ready() -> void:
 	_build_game_menu()
 	_build_difficulty()
 	_build_options()
+	_build_loading()
 
 
 func _process(_delta: float) -> void:
@@ -869,7 +874,7 @@ func _build_heroes() -> void:
 	left.add_child(gap)
 	var play := _menu_button("Start Game", func() -> void:
 		if not chosen_hero.is_empty():
-			loading.visible = true  # drawn before the world is built
+			show_loading()  # drawn before the world is built
 			await get_tree().process_frame
 			await get_tree().process_frame
 			hero_chosen.emit(chosen_hero))
@@ -926,13 +931,20 @@ func _build_heroes() -> void:
 		open_heroes())
 	add_child(delete_dialog)
 
-	create_screen = _centred_panel(Vector2(760, 520))
+	create_screen = PanelContainer.new()  # at the left, the hero on the stage beside it
+	create_screen.visible = false
+	create_screen.set_anchors_and_offsets_preset(Control.PRESET_LEFT_WIDE)
+	create_screen.offset_left = 40
+	create_screen.offset_right = 480
+	create_screen.offset_top = 40
+	create_screen.offset_bottom = -40
+	add_child(create_screen)
 	var cbox := VBoxContainer.new()
 	cbox.add_theme_constant_override("separation", 10)
 	create_screen.add_child(cbox)
 	cbox.add_child(_title("Create New Hero"))
 	class_grid = GridContainer.new()
-	class_grid.columns = 4
+	class_grid.columns = 1
 	class_grid.add_theme_constant_override("h_separation", 6)
 	class_grid.add_theme_constant_override("v_separation", 6)
 	class_grid.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
@@ -953,11 +965,11 @@ func _build_heroes() -> void:
 	cbox.add_child(name_row)
 	var name_label := Label.new()
 	name_label.text = "Hero Name"
-	name_label.custom_minimum_size.x = 160
+	name_label.custom_minimum_size.x = 120
 	name_row.add_child(name_label)
 	name_edit = LineEdit.new()
 	name_edit.max_length = HeroesLib.NAME_LENGTH
-	name_edit.custom_minimum_size = Vector2(300, 40)
+	name_edit.custom_minimum_size = Vector2(250, 40)
 	name_row.add_child(name_edit)
 	create_note = _caption("", 15, Color(1, 0.45, 0.35))
 	create_note.set_meta("no_tr", true)
@@ -982,7 +994,7 @@ func set_hero_classes(classes: Array) -> void:
 			pick_class = i
 			_show_create())
 		b.toggle_mode = true
-		b.custom_minimum_size = Vector2(176, 46)
+		b.custom_minimum_size = Vector2(320, 46)
 		class_grid.add_child(b)
 		b.set_meta("en", String(classes[i][0]))
 		b.text = tr_word(String(classes[i][0]))
@@ -995,6 +1007,9 @@ func _show_create() -> void:
 		(class_grid.get_child(i) as Button).set_pressed_no_signal(i == pick_class)
 	(create_screen.find_child("Male", true, false) as Button).set_pressed_no_signal(not pick_female)
 	(create_screen.find_child("Female", true, false) as Button).set_pressed_no_signal(pick_female)
+	if not hero_classes.is_empty():
+		var spec: Array = hero_classes[clampi(pick_class, 0, hero_classes.size() - 1)]
+		_show_preview(String(spec[2] if pick_female and not String(spec[2]).is_empty() else spec[1]), {})
 
 
 func open_create() -> void:
@@ -1050,6 +1065,7 @@ func open_heroes() -> void:
 			chosen_hero = HeroesLib.read(String(h["id"]))
 			open_heroes())
 		hero_list.add_child(b)
+	_show_preview(String(chosen_hero.get("actor", "")), chosen_hero)
 	hero_title.text = String(chosen_hero.get("name", ""))
 	hero_subtitle.text = "%s %d  %s" % [tr_word("Level"), int(chosen_hero.get("level", 1)), _class_word(String(chosen_hero.get("actor", "")))]
 
@@ -1060,6 +1076,83 @@ func _class_word(actor: String) -> String:
 		if String(spec[1]).get_file().get_basename().to_lower() == base or String(spec[2]).get_file().get_basename().to_lower() == base:
 			return tr_word(String(spec[0]))
 	return actor.get_file().get_basename()
+
+
+## main.gd's hero stage, placed in the middle of the hero screens.
+func set_preview(box: Control) -> void:
+	preview = box
+	box.visible = false
+	box.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	box.anchor_left = 0.3
+	box.anchor_right = 0.72
+	box.offset_left = 0
+	box.offset_right = 0
+	start.add_child(box)
+	start.move_child(box, 2)  # over the background art, under the columns
+
+
+func _show_preview(actor: String, hero: Dictionary) -> void:
+	if preview != null:
+		preview.visible = true
+	preview_wanted.emit(actor, hero)
+
+
+func _build_loading() -> void:
+	loading_screen = Control.new()
+	loading_screen.visible = false
+	loading_screen.mouse_filter = Control.MOUSE_FILTER_STOP
+	loading_screen.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	add_child(loading_screen)
+	var black := ColorRect.new()
+	black.color = Color.BLACK
+	black.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	loading_screen.add_child(black)
+	for side: String in ["Left", "Right"]:  # the art's sides, for a screen wider than 4:3
+		var r := TextureRect.new()
+		r.name = side
+		r.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		r.stretch_mode = TextureRect.STRETCH_SCALE
+		r.flip_h = side == "Right"
+		loading_screen.add_child(r)
+	var art := TextureRect.new()
+	art.name = "Art"
+	art.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	art.stretch_mode = TextureRect.STRETCH_SCALE
+	loading_screen.add_child(art)
+	loading_place = _caption("", 24, GOLD)
+	loading_place.set_meta("no_tr", true)
+	loading_screen.add_child(loading_place)
+	var word := _caption("Loading...", 18, TEXT)
+	word.name = "Word"
+	loading_screen.add_child(word)
+	loading_screen.resized.connect(_place_loading)
+
+
+## The 4:3 art as tall as the screen in the middle, its sides beside it, the place's name on the
+## art's plate (four fifths down) and the word under its diamonds.
+func _place_loading() -> void:
+	var h := loading_screen.size.y
+	var w := h * 4.0 / 3.0
+	var x0 := (loading_screen.size.x - w) / 2.0
+	var art := loading_screen.get_node("Art") as TextureRect
+	art.position = Vector2(x0, 0)
+	art.size = Vector2(w, h)
+	var side_w := h * 268.0 / 1200.0
+	(loading_screen.get_node("Left") as TextureRect).position = Vector2(x0 - side_w, 0)
+	(loading_screen.get_node("Left") as TextureRect).size = Vector2(side_w, h)
+	(loading_screen.get_node("Right") as TextureRect).position = Vector2(x0 + w, 0)
+	(loading_screen.get_node("Right") as TextureRect).size = Vector2(side_w, h)
+	loading_place.position = Vector2(x0, h * 0.785)
+	loading_place.size = Vector2(w, h * 0.04)
+	var word := loading_screen.get_node("Word") as Label
+	word.position = Vector2(x0, h * 0.95)
+	word.size = Vector2(w, h * 0.03)
+
+
+func show_loading(place := "") -> void:
+	loading_place.text = place if not place.is_empty() else tr_word("Act I")
+	loading_screen.visible = true
+	_place_loading()
 
 
 ## Esc: a window goes back to the menu it came from (Options as Cancel), the game menu closes, the
@@ -1094,6 +1187,9 @@ func start_screen() -> void:
 
 
 func close_all() -> void:
+	loading_screen.visible = false
+	if preview != null:
+		preview.visible = false
 	heroes_screen.visible = false
 	create_screen.visible = false
 	start.get_node("Column").visible = true
@@ -1278,6 +1374,9 @@ func skin(g: Object) -> int:
 		found += 1
 	(game_menu.find_child("Logo", true, false) as TextureRect).texture = logo.texture
 	(heroes_screen.find_child("Logo", true, false) as TextureRect).texture = logo.texture
+	(loading_screen.get_node("Art") as TextureRect).texture = game_frame(g, "2DUI_Bnet_LoadingScreen_ActI", 0)
+	(loading_screen.get_node("Left") as TextureRect).texture = game_frame(g, "2DUI_Bnet_LoadingScreen_Sides1", 1)
+	(loading_screen.get_node("Right") as TextureRect).texture = game_frame(g, "2DUI_Bnet_LoadingScreen_Sides1", 1)
 	(game_menu.find_child("Backdrop", true, false) as TextureRect).texture = \
 			game_frame(g, SKIN["emblem_back"][0], SKIN["emblem_back"][1])
 	if difficulty_pick.is_valid() and has_meta("levels"):

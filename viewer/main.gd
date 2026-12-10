@@ -1415,20 +1415,30 @@ func _overlay_box(text: String, node: Node3D) -> void:
 	world_box.add_child(box)
 
 
-## The start location the hero appears at: of the world's Start_Location_0 markers the one nearest
-## its town waypoint (the town: where the game puts a hero that comes back to the act), else the
-## first one; empty when the world has none. Which of them the game uses for a new hero is in its
-## quests, not read yet: the town one is our choice.
+## The start location the hero appears at, of the world's Start_Location_0 markers: for a new hero
+## the lowest one within 500 units of the town waypoint and more than 10 units below it (the road
+## under the town's walls, where Act I begins), for a hero coming back the one nearest the town
+## waypoint (in the town); the first one in a world without a town; empty when the world has none.
+## Which marker the game names for each is in its act and quest data, not read yet: this is our
+## reading of their places.
 func _start_marker() -> Dictionary:
 	if start_points.is_empty():
 		return {}
 	if town_waypoints.is_empty():
 		return start_points[0]
-	var best: Dictionary = start_points[0]
+	var town: Vector3 = town_waypoints[0]
+	var new_hero := not current_hero.is_empty() and not bool(current_hero.get("started", false))
+	var best := {}
 	for m: Dictionary in start_points:
-		if (m["position"] as Vector3).distance_to(town_waypoints[0]) < (best["position"] as Vector3).distance_to(town_waypoints[0]):
+		var at: Vector3 = m["position"]
+		if new_hero:
+			if at.z > town.z - 10.0 or at.distance_to(town) > 500.0:
+				continue
+			if best.is_empty() or at.z < (best["position"] as Vector3).z:
+				best = m
+		elif best.is_empty() or at.distance_to(town) < (best["position"] as Vector3).distance_to(town):
 			best = m
-	return best
+	return best if not best.is_empty() else start_points[0]
 
 
 ## The walker at the world's start location (_start_marker), or in the biggest walkable area, on its
@@ -1580,10 +1590,9 @@ const MenusLib := preload("res://viewer/menus.gd")
 const GameTextLib := preload("res://viewer/game_text.gd")
 const InventoryLib := preload("res://viewer/inventory.gd")
 const HeroesLib := preload("res://viewer/heroes.gd")
-## The campaign's first place: the Tristram outskirts under attack, Act I's opening (our reading of
-## the world names: trOUT_TownAttack has the one start location; the whole of trOUT_Town, New
-## Tristram, takes over a minute to build).
-const FIRST_WORLD := "Worlds\\trOUT_TownAttack.wrl"
+## The campaign's first place: Act I's Tristram outskirts, New Tristram's world (it takes over a
+## minute to build; the loading screen shows meanwhile).
+const FIRST_WORLD := "Worlds\\trOUT_Town.wrl"
 const START_MARKER := "Start_Location_0"   # a world's start locations (gizmo Portal Destination)
 const TOWN_WAYPOINT := "Waypoint_Town"
 const SAVE_EVERY := 20.0                   # seconds between saves of the hero being played
@@ -3031,6 +3040,13 @@ func _game_start() -> void:
 	menus.call("start_screen")
 
 
+## The menus' hero stage, made once the game folder is open.
+func _menus_stage() -> void:
+	if preview_view == null:
+		menus.call("set_preview", _build_preview())
+		menus.preview_wanted.connect(_preview_hero)
+
+
 ## The menus in the game's art and words (once the game folder is open).
 func _dress_menus() -> void:
 	if native == null:
@@ -3047,6 +3063,7 @@ func _dress_menus() -> void:
 			panel.add_theme_stylebox_override("panel", frame)
 	if menus.get("hero_classes").is_empty():
 		menus.call("set_hero_classes", _hero_classes(native))
+	_menus_stage()
 
 
 ## The hero classes for Create New Hero: [game word, male actor, female actor], in the game's order.
@@ -3118,7 +3135,112 @@ func _play_hero(hero: Dictionary) -> void:
 	dev_window.visible = false
 	menus.call("close_all")
 	save_clock = 0.0
+	current_hero["started"] = true
 	_save_hero()
+
+
+## --- The hero on the menus: a turning stage of its own (Select Hero, Create New Hero) ---
+
+var preview_view: SubViewport = null
+var preview_stage: Node3D = null
+
+
+func _build_preview() -> SubViewportContainer:
+	var box := SubViewportContainer.new()
+	box.stretch = true
+	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	preview_view = SubViewport.new()
+	preview_view.own_world_3d = true
+	preview_view.transparent_bg = true
+	preview_view.msaa_3d = Viewport.MSAA_4X
+	box.add_child(preview_view)
+	var world := WorldEnvironment.new()
+	var env := Environment.new()
+	env.background_mode = Environment.BG_CLEAR_COLOR
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_color = Color(0.55, 0.5, 0.45)
+	env.ambient_light_energy = 0.8
+	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	world.environment = env
+	preview_view.add_child(world)
+	var key := DirectionalLight3D.new()  # warm from the front and above, cold from behind
+	key.light_energy = 1.6
+	key.light_color = Color(1.0, 0.9, 0.75)
+	key.look_at_from_position(Vector3(10, -6, 12), Vector3.ZERO, Vector3.UP)
+	preview_view.add_child(key)
+	var rim := DirectionalLight3D.new()
+	rim.light_energy = 1.2
+	rim.light_color = Color(0.5, 0.65, 1.0)
+	rim.look_at_from_position(Vector3(-10, 8, 8), Vector3.ZERO, Vector3.UP)
+	preview_view.add_child(rim)
+	var cam := Camera3D.new()
+	cam.name = "Camera"
+	cam.fov = 30
+	preview_view.add_child(cam)
+	preview_stage = Node3D.new()
+	preview_view.add_child(preview_stage)
+	return box
+
+
+## Shows a hero (or a class to create) on the stage: its model in the items it wears (heroes.gd),
+## standing and breathing.
+func _preview_hero(actor: String, hero: Dictionary) -> void:
+	var g := _native_game()
+	if g == null or preview_stage == null:
+		return
+	for c in preview_stage.get_children():
+		c.queue_free()
+	if actor.is_empty() or not bool(g.call("has", actor)):
+		return
+	if loot == null:
+		loot = LootLib.new(g)
+	var kept := [player_choice, equipped, weapon_choice, armour_choice, walker]
+	player_choice = actor
+	equipped = {}
+	var by_gbid: Dictionary = loot.get("by_gbid")
+	var worn: Dictionary = hero.get("equipped", {})
+	for slot: String in worn:
+		var it: Dictionary = by_gbid.get(int(worn[slot]), {})
+		if not it.is_empty():
+			equipped[int(slot)] = it
+	weapon_choice = 0
+	armour_choice = 0
+	_equipment_look(g)
+	var info: Dictionary = g.call("actor_info", actor)
+	var app := String(info.get("appearance", ""))
+	var idle := _hero_animation(info, TAG_NEUTRAL, weapon_choice)
+	var gear := _hero_gear()
+	var piece := _world_piece(g, app, info.get("looks", []), "%s|%d" % [actor, armour_choice], armour_choice,
+			1 if armour_choice >= 2 and not gear.is_empty() else -1)
+	if piece != null:
+		preview_stage.add_child(piece)
+		piece.rotation = Vector3(0, 0, PREVIEW_TURN)
+		if _play_world_animation(g, piece, app, idle):
+			world_players.pop_back()  # the stage's, not the world's
+		_arm_hero(g, piece, app)
+		_frame_preview(piece)
+	player_choice = kept[0]
+	equipped = kept[1]
+	weapon_choice = kept[2]
+	armour_choice = kept[3]
+
+
+const PREVIEW_TURN := -PI / 2.0  # the model turned to face the stage's camera (our reading of its axes)
+
+
+## The stage's camera on the hero: in front of it, a little above, its whole height in view.
+func _frame_preview(piece: Node3D) -> void:
+	var box := AABB()
+	var first := true
+	for mi: MeshInstance3D in ModelLoader.find_all(piece, "MeshInstance3D"):
+		var b: AABB = mi.global_transform * mi.get_aabb()
+		box = b if first else box.merge(b)
+		first = false
+	var height := maxf(box.size.z, 1.0)
+	var centre := box.get_center()
+	var cam := preview_view.get_node("Camera") as Camera3D
+	var dist := height * 2.1
+	cam.look_at_from_position(centre + Vector3(0, -dist, height * 0.12), centre, Vector3(0, 0, 1))
 
 
 ## Writes the hero being played (nothing in the viewer).
@@ -3272,7 +3394,16 @@ func drop_item(item: Dictionary) -> void:
 ## The hero's look and numbers after its equipment changed: the weapons in its hands (the weapon
 ## class's animations when the hero has them) and its details.
 func _equipment_changed() -> void:
-	var g := _native_game()
+	_equipment_look(_native_game())
+	_replace_hero()
+	_show_progress()
+
+
+## The look the equipped items give: the weapon class the hands hold (its animations when the hero
+## has them) and the armour set worn, from the chest item's required level (our rule: below 10 Light
+## A, then a set every ten levels up to Heavy B; nothing on the chest: none; the helm and shoulders
+## come with the sets from Light B up, Outfit.COMPONENT_NAMES).
+func _equipment_look(g: Object) -> void:
 	var cls := 0
 	if equipped.has(3):
 		cls = _weapon_class(equipped[3])
@@ -3283,8 +3414,8 @@ func _equipment_changed() -> void:
 	if g != null and not _has_weapon_map(g, cls):
 		cls = 1 if _has_weapon_map(g, 1) and cls != 0 else 0
 	weapon_choice = cls
-	_replace_hero()
-	_show_progress()
+	var chest: Dictionary = equipped.get(2, {})
+	armour_choice = 0 if chest.is_empty() else clampi(1 + int(chest.get("required_level", 0)) / 10, 1, 6)
 
 
 func _has_weapon_map(g: Object, cls: int) -> bool:

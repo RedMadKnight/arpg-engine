@@ -74,14 +74,16 @@ godot --path . -- --export=<export folder> --actor=<handle> --anim=0
 **The game** (`viewer/heroes.gd`, `viewer/menus.gd`). Started with nothing named (no world,
 actor, mesh or export) and with the game folder chosen once (Developer Tools, Browser), the viewer
 is the game: the start screen first, then **Start Game** opens **Select Hero**, the saved heroes
-at the right (name, level, class) and the chosen one at the left. **Create New Hero** picks one of
-the seven classes the game folder has (their player actors), male or female, and a name (letters,
-2 to 12); **Delete Hero** asks first. **Start Game** with a hero builds the campaign's first place,
-`trOUT_TownAttack` (the Tristram outskirts under attack, Act I's opening: our reading of the world
-names; the whole of `trOUT_Town`, New Tristram, takes over a minute to build), and puts the hero
-at its start location (the world's `Start_Location_0` marker, the one nearest the town waypoint
-when there are several; which one the game uses for a new hero is in its quests, not read yet),
-turned as the marker is. `--native-world` names another place. The hero's level, experience,
+at the right (name, level, class), the chosen one's name at the left and the hero itself in the
+middle, standing in the items it wears. **Create New Hero** shows the class and gender being chosen
+the same way, of the seven classes the game folder has (their player actors), and takes a name
+(letters, 2 to 12); **Delete Hero** asks first. **Start Game** with a hero shows the game's Act I
+loading screen (its art, the sides for a wide screen, the act's name) while the campaign's first
+place is built: `trOUT_Town`, the Tristram outskirts with New Tristram (half a minute to well over
+a minute). A new hero stands on the road under the town's walls, a hero coming back in the town:
+of the world's `Start_Location_0` markers the lowest one near the town waypoint, and the one
+nearest it (which marker the game names for each is in its act and quest data, not read yet: our
+reading of their places). `--native-world` names another place. The hero's level, experience,
 gold, carried and worn items, skill bar, difficulty and place are saved every 20 seconds and on
 Leave Game (back to Select Hero) and Exit Game, one JSON file per hero under `user://heroes`; our
 own format, not the game's saves.
@@ -510,7 +512,9 @@ module now reads them, `actor_info` "inv_images"). An equipped weapon is held in
 picks the hero's animations for its weapon class (dual wield for two one-handed weapons); its
 damage range replaces bare hands, and the armour of what the hero wears lessens a monster's blow
 by armour / (armour + 50 x level), the commonly quoted reading of the game's armour (ours). Worn
-armour does not change the hero's look yet. **K** opens the skills as a tree: the kit's categories
+armour sets the hero's look: the chest item's
+required level picks one of the class's armour sets (below 10 the lightest, then one set every ten
+levels; the helm and shoulders come with the heavier ones; our rule). **K** opens the skills as a tree: the kit's categories
 (Primary, Secondary, Defensive and the class's own three, in the game's words), their skills with
 icons and unlock levels (locked ones dimmed) and each skill's five runes with their unlock levels
 (the rune names are not read yet); a chosen skill shows its description and the buttons put it on

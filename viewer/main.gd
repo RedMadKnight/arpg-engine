@@ -366,6 +366,7 @@ func _process(_delta: float) -> void:
 	_hold_to_walk(_delta)
 	_spin_preview(_delta)
 	_check_ways()
+	_refresh_marker_view(_delta)
 	if not current_hero.is_empty():  # the hero being played, saved now and then
 		save_clock += _delta
 		if save_clock >= SAVE_EVERY:
@@ -1036,6 +1037,7 @@ func _show_native_world(name: String) -> void:
 		placed += 1
 		conditional += int(bool(m.get("conditional", false)))
 	_place_gizmos(root, gizmos)
+	_marker_view_row(root, w.get("markers", []))
 	_veil_box(root)
 	if not lightmapped.is_empty():
 		var lit := CheckBox.new()
@@ -1757,6 +1759,9 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	if (k.keycode == KEY_I or k.keycode == KEY_K) and hud.visible and not menus.call("is_open"):
 		(inventory_panel if k.keycode == KEY_I else skills_panel).call("toggle")
 		get_viewport().set_input_as_handled()
+		return
+	if k.keycode == KEY_F9 and marker_view != null:  # the developer view of markers
+		_show_marker_view(not marker_view.visible)
 		return
 	if k.keycode == KEY_F10:
 		_toggle_dev_tools()
@@ -3155,6 +3160,101 @@ func _play_hero(hero: Dictionary) -> void:
 	save_clock = 0.0
 	current_hero["started"] = true
 	_save_hero()
+
+
+## --- The developer view of markers: each marker near the hero named, with its tags ---
+
+const MarkerInfo := preload("res://viewer/marker_info.gd")
+var marker_list: Array = []          # the world's markers, as world_info gives them
+var marker_view: Node3D = null       # their labels, near the hero, while shown
+var marker_clock := 0.0
+const MARKER_VIEW_REACH := 45.0      # how far from the hero (or the view's centre) markers are named
+const MARKER_VIEW_MOST := 80
+
+
+## The check box (World panel) that names the markers around the hero, and F9 the same in play.
+func _marker_view_row(root: Node3D, markers: Array) -> void:
+	marker_list = markers
+	marker_view = Node3D.new()
+	marker_view.name = "MarkerView"
+	marker_view.visible = false
+	root.add_child(marker_view)
+	var box := CheckBox.new()
+	box.name = "MarkerViewBox"
+	box.text = "Marker labels: every marker near the hero, its type and tags (F9)"
+	box.toggled.connect(_show_marker_view)
+	world_box.add_child(box)
+
+
+func _show_marker_view(on: bool) -> void:
+	if marker_view == null:
+		return
+	marker_view.visible = on
+	marker_clock = 0.0
+	var box := world_box.find_child("MarkerViewBox", false, false) as CheckBox
+	if box != null:
+		box.set_pressed_no_signal(on)
+	if not on:
+		for c in marker_view.get_children():
+			c.queue_free()
+
+
+## Twice a second while shown: the labels of the markers within reach, nearest first, and the hero's
+## own place.
+func _refresh_marker_view(delta: float) -> void:
+	if marker_view == null or not marker_view.visible:
+		return
+	marker_clock -= delta
+	if marker_clock > 0.0:
+		return
+	marker_clock = 0.5
+	for c in marker_view.get_children():
+		c.queue_free()
+	var centre: Vector3 = walker.position if walker != null else Vector3.ZERO
+	var near: Array = []
+	for m: Dictionary in marker_list:
+		var p: Vector3 = m["position"]
+		var d := Vector2(p.x, p.y).distance_to(Vector2(centre.x, centre.y))
+		if d < MARKER_VIEW_REACH:
+			near.append([d, m])
+	near.sort_custom(func(a: Array, b: Array) -> bool: return a[0] < b[0])
+	var stacked := {}  # markers on one spot: their labels one above another
+	for pair: Array in near.slice(0, MARKER_VIEW_MOST):
+		var m: Dictionary = pair[1]
+		var p: Vector3 = m["position"]
+		var spot := Vector2i(roundi(p.x), roundi(p.y))
+		var level: int = stacked.get(spot, 0)
+		stacked[spot] = level + 1
+		var tag := Label3D.new()
+		tag.text = MarkerInfo.describe(m)
+		tag.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		tag.no_depth_test = true
+		tag.fixed_size = true
+		tag.pixel_size = 0.0007
+		tag.font_size = 22
+		tag.outline_size = 6
+		tag.modulate = Color(1.0, 0.85, 0.4) if bool(m.get("conditional", false)) else Color(0.75, 0.95, 1.0)
+		tag.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
+		tag.position = p + Vector3(0, 0, 1.0 + 4.0 * level)
+		marker_view.add_child(tag)
+		var dot := MeshInstance3D.new()
+		var sphere := SphereMesh.new()
+		sphere.radius = 0.4
+		sphere.height = 0.8
+		dot.mesh = sphere
+		dot.position = p
+		marker_view.add_child(dot)
+	var me := Label3D.new()
+	me.text = "hero (%.1f, %.1f, %.1f)" % [centre.x, centre.y, centre.z]
+	me.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	me.no_depth_test = true
+	me.fixed_size = true
+	me.pixel_size = 0.0008
+	me.font_size = 26
+	me.outline_size = 8
+	me.modulate = Color(0.6, 1.0, 0.6)
+	me.position = centre + Vector3(0, 0, -1.0)
+	marker_view.add_child(me)
 
 
 ## --- Ways between worlds: portals, gates, doors and cellar entrances leading to another world ---

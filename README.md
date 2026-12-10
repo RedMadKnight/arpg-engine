@@ -91,7 +91,10 @@ tags Specified World, Entrance Name To Find) takes the hero there when it steps 
 loading screen, the hero saved, the next world built, the hero standing at the start location
 numbered as the way's entrance (Entrance Name); a way into another place of the same world moves
 the hero there at once. Left out in the campaign: ways tagged Disabled in Story Mode Games and
-those of the adventure mode's quest range. A way into a world the game lays out at play (the
+those of the adventure mode's quest range. **Marker labels** (World panel, or F9 in play): every marker within 45
+units of the hero named over its place (an actor's name, else its marker type), with its
+conditional flag, quest range, a portal's way and every tag by name (d3sno's marker tag table,
+`viewer/marker_info.gd`), conditional ones in yellow; the hero's own coordinates under it. A way into a world the game lays out at play (the
 generated dungeons: the cathedral's levels, the crypts) only says so; those are not built yet.
 `--native-world` names another place. The hero's level, experience,
 gold, carried and worn items, skill bar, difficulty and place are saved every 20 seconds and on

@@ -1392,6 +1392,14 @@ Dictionary D3Game::world_info(const String &name) {
 				path_of(GROUP_APPEARANCE, "Appearance", "app", info->second.appearance));
 		d["position"] = Vector3(e.position[0], e.position[1], e.position[2]);
 		d["rotation"] = Quaternion(e.rotation[0], e.rotation[1], e.rotation[2], e.rotation[3]);
+		Array areas;  // the scene's level areas (LevelArea files), unset ones left out
+		for (int32_t area : e.level_areas) {
+			std::string path = area > 0 ? path_of(22, "LevelArea", "lvl", area) : std::string();
+			if (!path.empty()) {
+				areas.push_back(from_latin1(path));
+			}
+		}
+		d["level_areas"] = areas;
 		if (info != scenes.end()) {
 			const d3::Bounds &b = info->second.bounds;
 			d["centre"] = Vector3(b.centre[0], b.centre[1], b.centre[2]);
@@ -1427,6 +1435,23 @@ Dictionary D3Game::world_info(const String &name) {
 		d["rotation"] = Quaternion(real_t(p.rotation[0]), real_t(p.rotation[1]), real_t(p.rotation[2]), real_t(p.rotation[3]));
 		d["scale"] = p.marker.scale();
 		d["conditional"] = p.conditional;
+		Dictionary tags;  // the marker's tags, tag -> value (floats as floats)
+		for (const d3::TagRecord &t : p.marker.tags) {
+			if (t.type == 1) {
+				tags[int64_t(t.tag)] = t.as_float();
+			} else {
+				tags[int64_t(t.tag)] = int64_t(t.value);
+			}
+			switch (t.tag) {  // a portal's way: the world and level area it leads to, the entrances
+				case 0x80a02: d["dest_world"] = from_latin1(path_of(48, "Worlds", "wrl", t.value)); break;
+				case 0x80a05: d["dest_area"] = from_latin1(path_of(22, "LevelArea", "lvl", t.value)); break;
+				case 0x80a03: d["entrance"] = int64_t(t.value); break;
+				case 0x80a04: d["dest_entrance"] = int64_t(t.value); break;
+				case 0x80100: d["quest_range"] = from_latin1(path_of(58, "QuestRange", "qsr", t.value)); break;
+				default: break;
+			}
+		}
+		d["tags"] = tags;
 		int64_t scene_index = -1;
 		if (p.in_scene) {
 			for (size_t i = 0; i < entries.size(); i++) {

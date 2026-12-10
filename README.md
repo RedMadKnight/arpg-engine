@@ -81,10 +81,19 @@ the same way, of the seven classes the game folder has (their player actors), an
 (letters, 2 to 12); **Delete Hero** asks first. **Start Game** with a hero shows the game's Act I
 loading screen (its art, the sides for a wide screen, the act's name) while the campaign's first
 place is built: `trOUT_Town`, the Tristram outskirts with New Tristram (half a minute to well over
-a minute). A new hero stands on the road under the town's walls, a hero coming back in the town:
-of the world's `Start_Location_0` markers the lowest one near the town waypoint, and the one
-nearest it (which marker the game names for each is in its act and quest data, not read yet: our
-reading of their places). `--native-world` names another place. The hero's level, experience,
+a minute). A new hero stands on the road west of the town's west gate, by the burnt cart, facing the
+barricade where the guards hold off the dead (the level area of New Tristram's attack and the
+quest ranges of its first quest are there, but no start location: which spot the game uses is in
+its act data, not read yet; our reading). A hero coming back stands where it was saved: the world
+it was in, near the town waypoint, or at the world's first start location. **Ways between
+worlds**: a portal, gate, door or cellar entrance whose marker names a destination world (marker
+tags Specified World, Entrance Name To Find) takes the hero there when it steps onto it: the
+loading screen, the hero saved, the next world built, the hero standing at the start location
+numbered as the way's entrance (Entrance Name); a way into another place of the same world moves
+the hero there at once. Left out in the campaign: ways tagged Disabled in Story Mode Games and
+those of the adventure mode's quest range. A way into a world the game lays out at play (the
+generated dungeons: the cathedral's levels, the crypts) only says so; those are not built yet.
+`--native-world` names another place. The hero's level, experience,
 gold, carried and worn items, skill bar, difficulty and place are saved every 20 seconds and on
 Leave Game (back to Select Hero) and Exit Game, one JSON file per hero under `user://heroes`; our
 own format, not the game's saves.

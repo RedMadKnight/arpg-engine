@@ -365,6 +365,7 @@ func _process(_delta: float) -> void:
 		time_label.text = "%.2f / %.2f s" % [player.current_animation_position, player.current_animation_length]
 	_hold_to_walk(_delta)
 	_spin_preview(_delta)
+	_check_ways()
 	if not current_hero.is_empty():  # the hero being played, saved now and then
 		save_clock += _delta
 		if save_clock >= SAVE_EVERY:
@@ -947,6 +948,7 @@ func _show_native_world(name: String) -> void:
 	event_stand_ins.clear()
 	start_points.clear()
 	town_waypoints.clear()
+	ways.clear()
 	particle_counts = [0, 0]
 	var animated := 0
 	var symbols := 0
@@ -975,6 +977,8 @@ func _show_native_world(name: String) -> void:
 					_hilight_particles(info), _proxy_portal(g, info),
 					int(info.get("type", 0)) == ACTOR_GIZMO and int(info.get("gizmo_type", -1)) in PORTAL_GIZMOS]
 		var marker_name := actor.get_file().get_basename()
+		if not String(m.get("dest_world", "")).is_empty():
+			_add_way(m)
 		if marker_name == START_MARKER:
 			start_points.append(m)
 		elif marker_name.begins_with(TOWN_WAYPOINT):
@@ -1416,30 +1420,29 @@ func _overlay_box(text: String, node: Node3D) -> void:
 	world_box.add_child(box)
 
 
-## The start location the hero appears at, of the world's Start_Location_0 markers: for a new hero
-## the lowest one within 500 units of the town waypoint and more than 10 units below it (the road
-## under the town's walls, where Act I begins), for a hero coming back the one nearest the town
-## waypoint (in the town); the first one in a world without a town; empty when the world has none.
-## Which marker the game names for each is in its act and quest data, not read yet: this is our
-## reading of their places.
+## Where the hero appears. Come through a portal: the Start_Location_0 marker numbered as the
+## portal's entrance (marker tags Entrance Name To Find and Entrance Name). A new hero in the first
+## world: FIRST_START. Otherwise the start location nearest the town waypoint (in the town), the
+## first one in a world without a town; empty when the world has none.
 func _start_marker() -> Dictionary:
+	if arrival_entrance >= 0:  # come through a portal: the start location that bears its number
+		for m: Dictionary in start_points:
+			if int(m.get("dest_entrance", -2)) == arrival_entrance:
+				return m
+	if current_hero.has("name") and not bool(current_hero.get("started", false)) \
+			and String(current_hero.get("world", "")) == FIRST_WORLD:
+		return FIRST_START
 	if start_points.is_empty():
 		return {}
 	if town_waypoints.is_empty():
 		return start_points[0]
 	var town: Vector3 = town_waypoints[0]
-	var new_hero := not current_hero.is_empty() and not bool(current_hero.get("started", false))
 	var best := {}
 	for m: Dictionary in start_points:
 		var at: Vector3 = m["position"]
-		if new_hero:
-			if at.z > town.z - 10.0 or at.distance_to(town) > 500.0:
-				continue
-			if best.is_empty() or at.z < (best["position"] as Vector3).z:
-				best = m
-		elif best.is_empty() or at.distance_to(town) < (best["position"] as Vector3).distance_to(town):
+		if best.is_empty() or at.distance_to(town) < (best["position"] as Vector3).distance_to(town):
 			best = m
-	return best if not best.is_empty() else start_points[0]
+	return best
 
 
 ## The walker at the world's start location (_start_marker), or in the biggest walkable area, on its
@@ -1594,6 +1597,11 @@ const HeroesLib := preload("res://viewer/heroes.gd")
 ## The campaign's first place: Act I's Tristram outskirts, New Tristram's world (it takes over a
 ## minute to build; the loading screen shows meanwhile).
 const FIRST_WORLD := "Worlds\\trOUT_Town.wrl"
+## A new hero's place: the road west of New Tristram's west gate, by the burnt cart, facing the
+## barricade where the guards hold off the dead (the level area A1_trOUT_NewTristram_AttackArea and
+## the quest ranges of A1_FreeTristram and IntroZombieAttack stand there, but no start location
+## does: which spot the game uses is in its act data, not read yet; this one is our reading).
+const FIRST_START := {"position": Vector3(3150.0, 2290.0, 27.0), "rotation": Quaternion(0, 0, 0, 1)}
 const START_MARKER := "Start_Location_0"   # a world's start locations (gizmo Portal Destination)
 const TOWN_WAYPOINT := "Waypoint_Town"
 const SAVE_EVERY := 20.0                   # seconds between saves of the hero being played
@@ -3111,7 +3119,9 @@ func _play_hero(hero: Dictionary) -> void:
 	carried.clear()
 	equipped.clear()
 	var world := FIRST_WORLD
-	if args.has("native-world"):
+	if bool(hero.get("started", false)) and not String(hero.get("world", "")).is_empty():
+		world = String(hero["world"])  # where the hero was saved
+	elif args.has("native-world"):
 		var named := String(args["native-world"])
 		world = named if named.contains(char(92)) else "Worlds" + char(92) + named + ".wrl"
 	current_hero["world"] = world
@@ -3145,6 +3155,91 @@ func _play_hero(hero: Dictionary) -> void:
 	save_clock = 0.0
 	current_hero["started"] = true
 	_save_hero()
+
+
+## --- Ways between worlds: portals, gates, doors and cellar entrances leading to another world ---
+
+var ways: Array[Dictionary] = []    # {"position", "worlds" (the destinations, in marker order), "entrance"}
+var arrival_entrance := -1          # the entrance the hero comes through, while the next world is built
+var ways_armed := true              # false after arriving, until the hero steps away from every way
+var world_builds := {}              # world -> whether it has scenes to build (generated worlds have none)
+const WAY_REACH := 6.0              # how near the hero must come to a way to take it
+
+
+## A marker with a destination world (tags Specified World, Entrance Name To Find): its destination
+## added to the way at its place (some places stack several, one per quest state). Left out: those
+## tagged Disabled in Story Mode Games (0x806) and those of the adventure mode's quest range
+## (x1_OpenWorld), the campaign being what is played.
+func _add_way(m: Dictionary) -> void:
+	var tags: Dictionary = m.get("tags", {})
+	if int(tags.get(0x806, 0)) != 0 or String(m.get("quest_range", "")).contains("OpenWorld"):
+		return
+	var at: Vector3 = m["position"]
+	for w: Dictionary in ways:
+		if (w["position"] as Vector3).distance_to(at) < 1.0:
+			if not (w["worlds"] as Array).has(m["dest_world"]):
+				w["worlds"].append(m["dest_world"])
+			return
+	ways.append({"position": at, "worlds": [m["dest_world"]], "entrance": int(m.get("entrance", -1))})
+
+
+## Each frame of play: a hero at a way goes through it.
+func _check_ways() -> void:
+	if walker == null or ways.is_empty() or current_hero.is_empty() or menus.call("is_open"):
+		return
+	var near: Dictionary = {}
+	for w: Dictionary in ways:
+		var at: Vector3 = w["position"]
+		if Vector2(at.x, at.y).distance_to(Vector2(walker.position.x, walker.position.y)) < WAY_REACH \
+				and absf(at.z - walker.position.z) < 20.0:  # a ladder's way stands at its top
+			near = w
+			break
+	if near.is_empty():
+		ways_armed = true
+		return
+	if ways_armed:
+		ways_armed = false
+		_take_way(near)
+
+
+## The first destination of a way that can be built (not a generated dungeon), or "".
+func _buildable(worlds: Array) -> String:
+	var g := _native_game()
+	for w: String in worlds:
+		if not world_builds.has(w):
+			var info: Dictionary = g.call("world_info", w) if bool(g.call("has", w)) else {}
+			world_builds[w] = not (info.get("scenes", []) as Array).is_empty()
+		if world_builds[w]:
+			return w
+	return ""
+
+
+## Through a way: the loading screen, the hero saved, the next world built and the hero standing at
+## the entrance the way names. A way into a generated dungeon (its scenes laid out by the game at
+## play) only says so: those are not built yet.
+func _take_way(way: Dictionary) -> void:
+	var world := _buildable(way["worlds"])
+	if world == String(current_hero.get("world", "")):  # another place of the same world
+		for m: Dictionary in start_points:
+			if int(m.get("dest_entrance", -2)) == int(way["entrance"]):
+				walker.position = walk_map.centre_of(walk_map.nearest_walkable(m["position"], 60))
+				walk_path = PackedVector3Array()
+				ways_armed = false
+				return
+	if world.is_empty():
+		_status("this way leads to %s, laid out by the game at play: not built yet" %
+				String(way["worlds"][0]).get_file().get_basename())
+		return
+	menus.call("show_loading")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_save_hero()
+	current_hero["world"] = world
+	current_hero["started"] = true
+	arrival_entrance = int(way["entrance"])
+	_play_hero(current_hero)
+	arrival_entrance = -1
+	ways_armed = false  # the hero arrives beside the way back: taken only after stepping away
 
 
 ## --- The hero on the menus: a turning stage of its own (Select Hero, Create New Hero) ---

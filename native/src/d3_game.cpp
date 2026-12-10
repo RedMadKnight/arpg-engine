@@ -285,6 +285,7 @@ Dictionary D3Game::appearance_info(const String &name) {
 		PackedInt32Array drawn;
 		Array slots;  // per look: {slot type: texture name} of every texture slot that names one
 		Array moving;  // per look: {slot type: {"scale": Vector2, "speed": Vector2}} of the slots that scroll
+		Array tilings;  // per look: {slot type: Vector2} of the slots whose UV is scaled (their animation's scale)
 		PackedStringArray shaders;  // per look: the shader map's name
 		const d3::Material *m = app.material(s.material_hash);
 		size_t look_count = m ? m->per_look.size() : 0;
@@ -298,12 +299,15 @@ Dictionary D3Game::appearance_info(const String &name) {
 		for (size_t k = 0; k < look_count; k++) {
 			diffuse.push_back(from_latin1(texture_name(m->per_look[k].texture(1))));
 			drawn.push_back(int32_t(m->per_look[k].flags & 1));
-			Dictionary by_type, scrolls;
+			Dictionary by_type, scrolls, tiling;
 			for (const d3::TextureSlot &t : m->per_look[k].textures) {
 				std::string tex = texture_name(t.handle);
 				if (!tex.empty() && !by_type.has(int64_t(t.type))) {
 					by_type[int64_t(t.type)] = from_latin1(tex);
 					const d3::TextureAnimation &a = t.animation;
+					if (a.kind != d3::TextureAnimation::NONE && (a.scale[0] != 1.0f || a.scale[1] != 1.0f)) {
+						tiling[int64_t(t.type)] = Vector2(a.scale[0], a.scale[1]);  // a slot's UV times this
+					}
 					// per tick (60 a second); the full form's U and V speeds are its translation's
 					// second values (initial, speed, delta each)
 					Vector2 speed = a.kind == d3::TextureAnimation::SCROLL ? Vector2(a.speed[0], a.speed[1])
@@ -319,6 +323,7 @@ Dictionary D3Game::appearance_info(const String &name) {
 			}
 			slots.push_back(by_type);
 			moving.push_back(scrolls);
+			tilings.push_back(tiling);
 			std::string shm;
 			int32_t sm = m->per_look[k].shader_map;
 			shaders.push_back(sm != -1 && folder_->sno_name(36, uint32_t(sm), shm) ? from_latin1(shm) : String());
@@ -327,6 +332,7 @@ Dictionary D3Game::appearance_info(const String &name) {
 		d["drawn"] = drawn;
 		d["slots"] = slots;
 		d["scrolling"] = moving;
+		d["tiling"] = tilings;
 		d["shader"] = shaders;
 		parts.push_back(d);
 	}

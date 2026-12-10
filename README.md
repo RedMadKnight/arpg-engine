@@ -383,7 +383,13 @@ a texture animation (the scrolls that the native module now reads, d3sno's
 A part with a lightmap (texture slot 2) is drawn with it, as d3sno exports it: the second texture
 coordinate is `(stored - 0x8000) / 8192`, its V times the lightmap's own V scale
 (`flConsoleLightmapVScale` of its `.tex`), and the lightmap's red channel darkens the texture (our
-reading of how it is applied; `viewer/lightmapped.gdshaderinc`; a check box turns it off). Leaves
+reading of how it is applied; `viewer/lightmapped.gdshaderinc`; a check box turns it off). The
+layered grounds (`*5_layer*` shader maps: the base texture and diffuse layers 1-4, slots 11, 13, 15,
+17) are laid by the scene's world mask (slot 19, `*_worldMask`, one channel per layer), read at the
+first texture coordinate, which on these parts runs 0 to 1 over the scene; the second feeds only the
+lightmap (d3sno `shader_uv2.tsv`). The textures repeat 16 times over a scene, a number of our own (the
+game's shader constants are not in the data); `viewer/ground_layers.gdshader`. So a road's edge
+fades into the ground around it. Leaves
 and grass (`scene_foliage*`, alpha-tested shaders in d3sno's shader list) are cut out sharply rather
 than blended, so they hide one another in depth order, and light shines through them from behind.
 The second stored vertex colour (d3sno's `_D3_COLOR2`) is written as TEXCOORD_2 and TEXCOORD_3 (Godot's

@@ -4644,6 +4644,10 @@ func _texture_native_parts(g: Object, info: Dictionary, look: int, root: Node = 
 		var shader := shaders[look] if look < shaders.size() else ""
 		mi.set_meta("shader", shader)  # the game's shader map name, for looking into a location
 		mi.set_meta("diffuse", diffuse[look])
+		mi.set_meta("slots", look_slots)
+		var tilings: Array = part.get("tiling", [])
+		var look_tiling: Dictionary = tilings[look] if look < tilings.size() else {}
+		mi.set_meta("tiling", look_tiling)
 		# a shader map named scene_opaque... is opaque whatever the diffuse's alpha holds: on the
 		# layered grounds (scene_opaque_5_layer_floor and the like) that alpha is not an opacity, and
 		# reading it as one dropped the ground of trOUT_TownAttack (our reading of the names)
@@ -4654,6 +4658,8 @@ func _texture_native_parts(g: Object, info: Dictionary, look: int, root: Node = 
 			material = _location_material(g, shader, texture, look_slots)
 		if material == null and alpha and _is_water(diffuse[look], look_slots):
 			material = _water_shader_material(texture, false)
+		if material == null and alpha and look_slots.has(LIGHTMAP_SLOT) and _is_layered_ground(shader, look_slots):
+			material = _ground_material(g, texture, look_slots)
 		if material == null and alpha and look_slots.has(LIGHTMAP_SLOT):
 			material = _lightmapped_material(g, texture, look_slots[LIGHTMAP_SLOT], see_through,
 					shader.to_lower().begins_with("scene_foliage"))
@@ -4860,6 +4866,42 @@ func _lightmapped_material(g: Object, texture: Texture2D, lightmap_name: String,
 	m.set_shader_parameter("lightmap_v_scale", lightmap_scales[lightmap_name])
 	m.set_shader_parameter("lightmap_strength", lightmap_strength)
 	lightmapped.append(m)
+	return m
+
+
+const GROUND_LAYERS_SHADER := preload("res://viewer/ground_layers.gdshader")
+const GROUND_LAYER_SLOTS := [11, 13, 15, 17]  # SHADERTEX_DIFFUSE_LAYER_1..4
+## How often the layered ground's textures repeat over a scene (ours: the game's shader constants are
+## not in the data; 16 puts a 512 texel ground texture over about 15 units, near the texel size of the
+## props beside it).
+const GROUND_TILING := 16.0
+
+
+## A location's ground laid in layers by its world mask (the shader map's name says 5_layer and the
+## part has the mask and a layer); not a see-through one (the waterfalls' scene_transparent_5_layer).
+static func _is_layered_ground(shader: String, slots: Dictionary) -> bool:
+	var name := shader.to_lower()
+	return (name.contains("5_layer") and not name.begins_with("scene_transparent") and slots.has(ALPHA_SLOT)
+			and GROUND_LAYER_SLOTS.any(func(s: int) -> bool: return slots.has(s)))
+
+
+## The layered ground (`viewer/ground_layers.gdshader`), or null when its mask or lightmap cannot be read.
+func _ground_material(g: Object, texture: Texture2D, slots: Dictionary) -> Material:
+	var m := _lightmapped_material(g, texture, slots[LIGHTMAP_SLOT], false) as ShaderMaterial
+	var mask := _game_texture(g, slots[ALPHA_SLOT])
+	if m == null or mask == null:
+		return m
+	m.shader = GROUND_LAYERS_SHADER
+	m.set_shader_parameter("mask_tex", mask)
+	var layers: Array[Texture2D] = []
+	var has: Array[bool] = []
+	for s: int in GROUND_LAYER_SLOTS:
+		var t := _game_texture(g, slots[s]) if slots.has(s) else null
+		layers.append(t if t != null else texture)
+		has.append(t != null)
+	m.set_shader_parameter("layer_tex", layers)
+	m.set_shader_parameter("has_layer", has)
+	m.set_shader_parameter("tiling", GROUND_TILING)
 	return m
 
 

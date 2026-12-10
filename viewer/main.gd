@@ -799,6 +799,7 @@ func _show_native_world(name: String) -> void:
 	var conditional := 0
 	var gizmos := {}  # marker kind -> positions of the markers that are not actors
 	var game_lights: Array = []  # the light markers that name a .lit
+	var particle_marks: Array = []  # the particle markers (type 7)
 	var animated := 0
 	var symbols := 0
 	var actor_apps := {}
@@ -812,6 +813,8 @@ func _show_native_world(name: String) -> void:
 			gizmos[kind].append(m["position"])
 			if not String(m.get("light", "")).is_empty():
 				game_lights.append(m)
+			if int(m.get("type", -1)) == MARKER_PARTICLE:
+				particle_marks.append(m)
 			continue
 		if not actor_apps.has(actor):
 			var info: Dictionary = g.call("actor_info", actor) if g.call("has", actor) else {}
@@ -862,6 +865,7 @@ func _show_native_world(name: String) -> void:
 				m.set_shader_parameter("lightmap_strength", lightmap_strength))
 		world_box.add_child(lit)
 	var lit := _place_game_lights(g, root, game_lights)
+	_add_stand_ins(g, root, particle_marks)
 	lines.append(_place_navigation(g, root, scenes))
 	_settle_wanderers()
 	if not wanderers.is_empty():
@@ -902,6 +906,33 @@ const MARKER_KINDS := {
 	"location": ["Gizmo and other locations", Color(0.3, 0.9, 0.35)],
 	"other": ["Other markers", Color(0.75, 0.75, 0.75)],
 }
+
+
+## Our own fire, embers, smoke, glow and mist at the particle markers whose names call for them
+## (StandIns: the game's particle files are not described by d3sno, so they are not read), under one
+## switch.
+const MARKER_PARTICLE := 7
+const StandIns := preload("res://viewer/stand_ins.gd")
+func _add_stand_ins(g: Object, root: Node3D, marks: Array) -> void:
+	var group := Node3D.new()
+	group.name = "Stand-in particles"
+	var made := 0
+	for m: Dictionary in marks:
+		var name := String(g.call("sno_name", int(m["group"]), int(m["handle"])))
+		var node: Node3D = StandIns.make(StandIns.kind_of(name), float(m.get("scale", 1.0)))
+		if node == null:
+			continue
+		node.name = name.validate_node_name()
+		node.position = m["position"]
+		group.add_child(node)
+		made += 1
+	root.add_child(group)
+	var box := CheckBox.new()
+	box.text = "Particles: our stand-ins (%d of %d)" % [made, marks.size()]
+	box.tooltip_text = "Our own fire, smoke and mist at the game's particle markers, chosen by name"
+	box.button_pressed = true
+	box.toggled.connect(func(on: bool) -> void: group.visible = on)
+	world_box.add_child(box)
 
 
 static func _marker_kind(type: int) -> String:

@@ -185,7 +185,15 @@ the hero does not turn after the pointer meanwhile. Where the swing lands (45 % 
 and critters within 9 units (times their scale) and 60 degrees either side of the hero's facing
 flinch: each stops, turns to the hero and plays its anim set's Get Hit (tag 0x11020) once, then
 stands again (in `trOUT_TownAttack` the cultists do; the townsfolk have no Get Hit). The reach, arc
-and moment are our own choices, and no damage is dealt yet. Of a file's permutations, the one named as the file is played. Ground textures with transparent pixels
+and moment are our own choices, and no damage is dealt yet.
+
+Particle markers (type 7, group 27 Particle) get stand-ins of our own until d3sno describes the
+game's particle files (`.prt`, not read yet): by the particle's name only, "flame" or "fire" a fire
+(rising additive flames and a flickering warm light), "ember" sparks, "smoke" smoke, "glow" a warm
+light, "splash", "spray", "fog" or "mist" a pale mist (`viewer/stand_ins.gd`: Godot particles on a
+soft dot drawn in code, nothing from the game). A switch, "Particles: our stand-ins", hides them; in
+`trOUT_TownAttack` 29 of its 30 particle markers get one (the campfire, the burning houses' smoke and
+embers, the waterfall's splashes). Of a file's permutations, the one named as the file is played. Ground textures with transparent pixels
 (fog, overlays) are blended. Each part's material names its shader map (`scene_river`,
 `scene_fogPlanes` and the like), and that name picks how a location's see-through surfaces are drawn,
 since the game's own shaders for them are not described: water (`scene_river*`, `scene_large_water*`;

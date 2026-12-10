@@ -68,6 +68,14 @@ const PICK_PIXELS := 24.0       # how near (on screen) to an actor's feet-to-hea
 var body_square := {}           # Node3D -> its square in `bodies`
 const ACTOR_CRITTER := 6
 const ACTOR_AXE_SYMBOL := 9     # a designer's symbol (path ends and the like), not drawn in the game
+const DESIGNER_GIZMOS := [28, 44]  # Spawner, Trigger: their meshes are helpers (pink.tex, coloured volumes)
+
+
+## An actor the game does not draw: a designer's symbol, or a gizmo that only spawns or triggers
+## (its mesh a pink ring or a coloured volume, our reading of their textures).
+static func _designer_only(info: Dictionary) -> bool:
+	return int(info.get("type", 0)) == ACTOR_AXE_SYMBOL or (int(info.get("type", 0)) == ACTOR_GIZMO
+			and int(info.get("gizmo_type", -1)) in DESIGNER_GIZMOS)
 var players_checked := 0.0      # seconds since the near players were last chosen
 ## Anim set tags (d3sno data/cov_tags.tsv): what an actor in a location plays standing, and walking.
 const TAG_NEUTRAL := 0x11000
@@ -244,6 +252,7 @@ func _process(_delta: float) -> void:
 	if player != null and player.current_animation != "":
 		time_label.text = "%.2f / %.2f s" % [player.current_animation_position, player.current_animation_length]
 	_hold_to_walk(_delta)
+	_hover()
 	_step_walker(_delta)
 	_update_world_players(_delta)
 	_step_wanderers(_delta)
@@ -403,6 +412,7 @@ func _clear_model() -> void:
 	world_bound = {}
 	wanderers.clear()
 	world_actors.clear()
+	_set_hovered(null)
 	blockers.clear()
 	picked = null
 	bodies = {}
@@ -824,7 +834,7 @@ func _show_native_world(name: String) -> void:
 					_tagged_animation(info, [TAG_TOWN_WALK, TAG_WALK]) if int(info.get("type", 0)) in
 							[ACTOR_MONSTER, ACTOR_CRITTER] else "",
 					int(info.get("type", 0)) in [ACTOR_MONSTER, ACTOR_CRITTER],
-					int(info.get("type", 0)) == ACTOR_AXE_SYMBOL, _blocking_box(info), _standing_particles(info), _standing_lights(info)]
+					_designer_only(info), _blocking_box(info), _standing_particles(info), _standing_lights(info)]
 		if actor_apps[actor][5]:
 			symbols += 1  # its mesh (a large clear sphere and the like) would hide the place
 			continue
@@ -882,7 +892,7 @@ func _show_native_world(name: String) -> void:
 				game_lights.size(), game_lights.size() - lit])
 	lines.append("Scenes: %d listed, %d meshes placed, %d not found" % [scenes.size(), terrain,
 			int(w.get("missing_scenes", 0))])
-	lines.append("Actors: %d placed (%d in conditional sets), %d without a mesh, %d designer symbols not drawn; %d other markers" % [
+	lines.append("Actors: %d placed (%d in conditional sets), %d without a mesh, %d designer symbols, spawners and triggers not drawn; %d other markers" % [
 			placed, conditional, no_mesh, symbols, others])
 	lines.append("Animated: %d actors play their standing animation (%d animations bound)" % [animated,
 			world_anims.values().filter(func(l: Variant) -> bool: return l != null).size()])
@@ -2078,6 +2088,79 @@ func _pick_actor(at: Vector2) -> Node3D:
 	return best
 
 
+# --- the name under the pointer -------------------------------------------------------------------
+
+## The string lists that name actors, as found in the game data (d3sno does not say which list names
+## what): monsters, critters and people in Monsters.stl, objects in Gizmos.stl, each under the label
+## that is its actor's name (TownAttack_Cultist "Dark Evoker", HealthWell_Global "Healing Well").
+const NAME_LISTS := ["Monsters", "Gizmos"]
+const NAME_LOCALE := "enUS"
+const HOVER_CREATURE := Color(1.0, 0.25, 0.2)  # the outline-like glow and the name: a creature
+const HOVER_OBJECT := Color(1.0, 0.85, 0.45)   # an object the hero can use
+var name_lists: Array = []        # the texts of NAME_LISTS by label hash, read on first use
+var hovered: Node3D = null        # the actor under the pointer, lit and named
+var hover_label: Label
+var hover_glow := {}              # colour -> its overlay material
+
+
+## The game's name of an actor ("" when no list names it).
+func _display_name(actor: String) -> String:
+	var g := _native_game()
+	if g == null:
+		return ""
+	if name_lists.is_empty():
+		for list: String in NAME_LISTS:
+			var name := "StringList" + char(92) + list + ".stl|" + NAME_LOCALE
+			name_lists.append(g.call("string_list", name) if g.call("has", name) else {})
+	var key: int = ClassDB.class_call_static("D3Game", "hash33", actor.get_file().get_basename())
+	for by: Dictionary in name_lists:
+		if by.has(key):
+			return by[key]
+	return ""
+
+
+## Lights and names the creature or usable object under the pointer (not over the panels, not while
+## the view is dragged).
+func _hover() -> void:
+	if world_actors.is_empty() or camera == null or camera._drag != MOUSE_BUTTON_NONE 			or get_viewport().gui_get_hovered_control() != null:
+		_set_hovered(null)
+		return
+	var hit := _pick_actor(get_viewport().get_mouse_position())
+	if hit != null and not hit.get_meta("creature", false) and _use_item(hit).is_empty():
+		hit = null  # scenery: not named
+	_set_hovered(hit)
+	if hovered != null:
+		var head := hovered.global_transform * Vector3(0, 0, 7.0)
+		hover_label.position = camera.unproject_position(head) - Vector2(hover_label.size.x / 2, hover_label.size.y)
+
+
+func _set_hovered(piece: Node3D) -> void:
+	if piece == hovered:
+		return
+	if is_instance_valid(hovered):
+		for mi: MeshInstance3D in ModelLoader.find_all(hovered, "MeshInstance3D"):
+			mi.material_overlay = null
+	hovered = piece
+	if hover_label != null:
+		hover_label.visible = false
+	if piece == null:
+		return
+	var colour := HOVER_CREATURE if piece.get_meta("creature", false) else HOVER_OBJECT
+	if not hover_glow.has(colour):
+		var glow := StandardMaterial3D.new()  # added light on top of the part: our own highlight
+		glow.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		glow.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		glow.albedo_color = Color(colour.r, colour.g, colour.b) * 0.35
+		hover_glow[colour] = glow
+	for mi: MeshInstance3D in ModelLoader.find_all(piece, "MeshInstance3D"):
+		mi.material_overlay = hover_glow[colour]
+	var name := _display_name(String(piece.get_meta("actor", "")))
+	hover_label.text = name if not name.is_empty() else String(piece.name)
+	hover_label.add_theme_color_override("font_color", colour)
+	hover_label.reset_size()
+	hover_label.visible = true
+
+
 ## Picks `piece`: a ring at its feet, its wandering stopped, and its anim set's animations (default
 ## map) in the Animations list, to play on it there.
 func _select_actor(piece: Node3D) -> void:
@@ -3041,6 +3124,13 @@ func _build_scene() -> void:
 func _build_ui() -> void:
 	var layer := CanvasLayer.new()
 	add_child(layer)
+	hover_label = Label.new()
+	hover_label.visible = false
+	hover_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hover_label.add_theme_font_size_override("font_size", 18)
+	hover_label.add_theme_color_override("font_outline_color", Color.BLACK)
+	hover_label.add_theme_constant_override("outline_size", 6)
+	layer.add_child(hover_label)
 	var root := Control.new()
 	root.set_anchors_preset(Control.PRESET_FULL_RECT)
 	root.mouse_filter = Control.MOUSE_FILTER_IGNORE

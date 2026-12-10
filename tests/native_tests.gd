@@ -74,6 +74,16 @@ func _check_animation(game: RefCounted) -> void:
 		{"message": 17, "trigger": 0, "attach": 1, "file": "Particle" + char(92) + "x_smoke.prt", "hardpoint": 0, "scale": 1.0}]})
 	check(standing == [["Particle" + char(92) + "x_fire1_flames.prt", 7, 2.0]],
 			"an actor's particles from the start: message 1000, add object, a kind we stand in for: " + str(standing))
+	var names: Dictionary = game.call("string_list", "StringList" + char(92) + "TA_Names.stl|enUS")
+	var h_rig: int = ClassDB.class_call_static("D3Game", "hash33", "TA_Rig")
+	var h_turtle: int = ClassDB.class_call_static("D3Game", "hash33", "TA_Turtle")
+	check(names.size() == 2 and names.get(h_rig) == "Rig of Tests" and names.get(h_turtle) == "Żółw",
+			"a string list: texts by hash33 of the label, the first of a repeat kept: " + str(names))
+	check(ClassDB.class_call_static("D3Game", "hash33", "ab") == 97 * 33 + 98, "hash33 of ab")
+	var main_script = load("res://viewer/main.gd")
+	check(main_script._designer_only({"type": 2, "gizmo_type": 28}) and main_script._designer_only({"type": 2, "gizmo_type": 44})
+			and main_script._designer_only({"type": 9}) and not main_script._designer_only({"type": 2, "gizmo_type": 1})
+			and not main_script._designer_only({"type": 1}), "spawners, triggers and symbols are not drawn; chests and monsters are")
 	var lamps: Array = load("res://viewer/main.gd")._standing_lights({"events": [
 		{"message": 1000, "trigger": 0, "attach": 2, "file": "Light" + char(92) + "x_lamp.lit", "hardpoint": 5, "scale": 1.0},
 		{"message": 1000, "trigger": 0, "attach": 1, "file": "Particle" + char(92) + "x_fire.prt", "hardpoint": 5, "scale": 1.0},

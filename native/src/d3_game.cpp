@@ -2,6 +2,7 @@
 #include "d3/balance.h"
 #include "d3/collision.h"
 #include "d3/light.h"
+#include "d3/text.h"
 #include "d3/navigation.h"
 
 #include <algorithm>
@@ -806,6 +807,32 @@ PackedVector3Array D3Game::collision_triangles(const String &name) {
 	return out;
 }
 
+// A string list (.stl, "StringList\<name>.stl|<locale>" as list() names it): its texts by label
+// hash (hash33 of the label), {} with get_error when it cannot be read.
+Dictionary D3Game::string_list(const String &name) {
+	Dictionary out;
+	std::vector<uint8_t> data;
+	if (!read_bytes(to_latin1(name), data)) {
+		return out;
+	}
+	d3::StringList list;
+	std::string message;
+	if (!d3::parse_string_list(data.data(), data.size(), folder_->build(), list, &message)) {
+		error_ = from_latin1(message);
+		return out;
+	}
+	for (const auto &e : list.entries) {
+		if (!out.has(int64_t(e.label_hash))) {
+			out[int64_t(e.label_hash)] = String::utf8(e.text.c_str(), int64_t(e.text.size()));
+		}
+	}
+	return out;
+}
+
+int64_t D3Game::hash33(const String &text) {
+	return int64_t(d3::hash33(to_latin1(text)));
+}
+
 Dictionary D3Game::light_info(const String &name) {
 	Dictionary out;
 	std::vector<uint8_t> data;
@@ -881,6 +908,8 @@ void D3Game::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("balance_info", "name"), &D3Game::balance_info);
 	ClassDB::bind_static_method("D3Game", D_METHOD("gbid", "name"), &D3Game::gbid);
 	ClassDB::bind_method(D_METHOD("world_info", "name"), &D3Game::world_info);
+	ClassDB::bind_method(D_METHOD("string_list", "name"), &D3Game::string_list);
+	ClassDB::bind_static_method("D3Game", D_METHOD("hash33", "text"), &D3Game::hash33);
 	ClassDB::bind_method(D_METHOD("light_info", "name"), &D3Game::light_info);
 	ClassDB::bind_method(D_METHOD("scene_navigation", "name"), &D3Game::scene_navigation);
 	ClassDB::bind_method(D_METHOD("collision_triangles", "name"), &D3Game::collision_triangles);

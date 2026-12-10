@@ -157,7 +157,9 @@ to face it, and wanders on a little after the hero has gone (the reach and the t
 game's monsters notice by their AI, which is not read yet).
 That behaviour is our own, not the game's AI. Meshes with a skeleton blend with a depth pre-pass, so
 hair behind a head stays behind the face. Designer symbols (`eType` 9, such as the large clear spheres
-that mark path ends) are counted, not drawn. A click on an actor picks it (a ring at its feet) and
+that mark path ends) are counted, not drawn; so are gizmos that only spawn or trigger (Gizmo Type 28
+Spawner and 44 Trigger), whose meshes are pink rings and coloured volumes (our reading of their
+textures). A click on an actor picks it (a ring at its feet) and
 lists its anim set's animations, sorted by tag, under Animations; the one chosen plays on that actor in
 place: movement and standing ones loop, the others play once and go back to standing, and a death
 holds its pose, as does any animation of an object (an actor that is not a monster, a critter or a
@@ -186,6 +188,14 @@ and critters within 9 units (times their scale) and 60 degrees either side of th
 flinch: each stops, turns to the hero and plays its anim set's Get Hit (tag 0x11020) once, then
 stands again (in `trOUT_TownAttack` the cultists do; the townsfolk have no Get Hit). The reach, arc
 and moment are our own choices, and no damage is dealt yet.
+
+The creature or usable object under the pointer lights up (red for a creature, gold for an object:
+our own colours, an added glow over its parts) and shows its name in the game's words. The names
+come from the string lists (`.stl`, read natively as d3sno's `text.parse_string_list`, labels by its
+`hash33`): `Monsters.stl` names monsters, critters and people and `Gizmos.stl` objects, each under
+the label that is the actor's name (`TownAttack_Cultist` is "Dark Evoker", the town's chest
+"Radiant Chest"). Which list names what is not described in d3sno; we found it in the data. The
+English (enUS) texts are used; an actor no list names shows its file name.
 
 Particle markers (type 7, group 27 Particle) get stand-ins of our own until d3sno describes the
 game's particle files (`.prt`, not read yet): by the particle's name only, "flame" or "fire" a fire

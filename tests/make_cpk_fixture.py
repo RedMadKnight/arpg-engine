@@ -343,6 +343,29 @@ def switch_lit() -> bytes:
     return bytes(out)
 
 
+def hash33(text: str) -> int:
+    """d3sno sno.hash33: value * 33 + byte (signed), modulo 2^32."""
+    value = 0
+    for byte in text.encode("latin-1"):
+        value = (value * 33 + (byte - 256 if byte >= 0x80 else byte)) & 0xFFFFFFFF
+    return value
+
+
+def switch_stl() -> bytes:
+    """A Switch string list (d3sno text.parse_string_list): 24-byte entries from the pair at 0x28,
+    each the text's pair at +8 (UTF-8 with its NUL) and the label's hash33 at +16."""
+    import struct
+
+    rows = [("TA_Rig", "Rig of Tests"), ("TA_Turtle", "Żółw"), ("TA_Rig", "a repeat, not kept")]
+    out = _sno(1, 0x38)
+    texts = [_put(out, text.encode("utf-8") + bytes(1)) for _, text in rows]
+    entries = bytearray()
+    for (label, _), (off, size) in zip(rows, texts):
+        entries += bytes(8) + struct.pack("<4I", off, size, hash33(label), 0)
+    struct.pack_into("<2I", out, 0x28, *_put(out, bytes(entries)))
+    return bytes(out)
+
+
 def gbid(name: str) -> int:
     """d3sno's gbid: hash33 of the name with A-Z folded, bytes signed, as signed 32-bit."""
     value = 0
@@ -411,6 +434,7 @@ def main() -> None:
         ("MarkerSet\\TA_Set.mrk", switch_mrk()),
         ("Worlds\\TA_World.wrl", switch_wrl()),
         ("Light\\TA_Light.lit", switch_lit()),
+        ("StringList\\TA_Names.stl|enUS", switch_stl()),
         ("PhysMesh\\TA_Phys.phm", switch_phm()),
         ("GameBalance\\TA_ItemTypes.gam", switch_item_types()),
         ("GameBalance\\TA_Items.gam", switch_items()),

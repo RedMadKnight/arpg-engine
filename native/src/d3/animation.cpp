@@ -480,6 +480,10 @@ bool parse_actor_links(const uint8_t *data, size_t size, const std::string &buil
 			links.box_extent[k] = view.f32(0x10 + 0x4C + 4 * k, "bound_box_extent");
 		}
 		links.cylinder_height = view.f32(0x10 + 0x28, "bound_cylinder_height");
+		for (uint64_t k = 0; k < 7; k++) {
+			links.inv_images[k][0] = view.i32(0x10 + 0x160 + 8 * k, "inv_image");
+			links.inv_images[k][1] = view.i32(0x10 + 0x164 + 8 * k, "inv_image_female");
+		}
 		links.cylinder_radius = view.f32(0x10 + 0x2C, "bound_cylinder_radius");
 		Pair events = view.pair(0x10 + 0x78, "events pair");
 		if (events.size) {

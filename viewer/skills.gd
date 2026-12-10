@@ -53,7 +53,7 @@ static func load_tag_names(d3sno_dir: String) -> void:
 			tag_names[row[2]] = row[1].hex_to_int()
 
 
-## The kit's active skills in kit order: [{"power", "name", "unlock_level", "runes"}].
+## The kit's active skills in kit order: [{"power", "name", "unlock_level", "runes", "category"}].
 static func actives(g: Object, kit: String, texts: Dictionary) -> Array:
 	var out := []
 	var info: Dictionary = g.call("skill_kit_info", kit)
@@ -64,7 +64,7 @@ static func actives(g: Object, kit: String, texts: Dictionary) -> Array:
 		var base := power.get_file().get_basename()
 		var name := String(texts.get(label_hash(base + "_name"), base))
 		out.append({"power": power, "name": name, "unlock_level": int(a["unlock_level"]),
-				"runes": a["rune_unlock_levels"]})
+				"runes": a["rune_unlock_levels"], "category": int(a.get("new_category", a.get("category", 0)))})
 	out.sort_custom(func(x: Dictionary, y: Dictionary) -> bool: return x["unlock_level"] < y["unlock_level"])
 	return out
 

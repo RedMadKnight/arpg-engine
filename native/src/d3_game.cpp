@@ -1169,6 +1169,14 @@ Dictionary D3Game::actor_info(const String &name) {
 		sno_tags[int64_t(t.first)] = t.second;
 	}
 	out["sno_tags"] = sno_tags;
+	Array inv_images;  // per hero class: [male, female] inventory image hashes (female 0: the same)
+	for (const auto &pair : links.inv_images) {
+		Array p;
+		p.push_back(int64_t(pair[0]));
+		p.push_back(int64_t(pair[1]));
+		inv_images.push_back(p);
+	}
+	out["inv_images"] = inv_images;
 	std::vector<int32_t> seen_sets, seen_anims;
 	int32_t handle = links.anim_set;
 	while (handle != -1 && std::find(seen_sets.begin(), seen_sets.end(), handle) == seen_sets.end()) {

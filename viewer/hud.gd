@@ -273,11 +273,14 @@ func set_target(name: String, value: float, maximum: float) -> void:
 
 ## The hero's level, its experience towards the next (need 0: the last level), its gold, and its
 ## attributes in the level label's tooltip.
+var word := func(english: String) -> String: return english  # main.gd: the game's words (game_text.gd)
+
+
 func set_progress(level: int, xp: int, need: int, gold: int, stats: String) -> void:
 	xp_bar.max_value = maxi(1, need)
 	xp_bar.value = xp if need > 0 else need
-	xp_bar.tooltip_text = "Experience %d / %d" % [xp, need] if need > 0 else "Highest level"
-	level_label.text = "Level %d    Gold %d" % [level, gold]
+	xp_bar.tooltip_text = "%s %d / %d" % [word.call("Experience"), xp, need] if need > 0 else "Highest level"
+	level_label.text = "%s %d    %s %d" % [word.call("Level"), level, word.call("Gold"), gold]
 	level_label.tooltip_text = stats
 
 

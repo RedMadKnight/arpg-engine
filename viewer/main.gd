@@ -272,6 +272,12 @@ func _ready() -> void:
 		if native != null:  # the menus in the chosen language, in the game's own words
 			words = GameTextLib.new(native, name_locale)
 			menus.call("localize", words)
+			hud.set("word", _word)
+			var frame: StyleBox = MenusLib._style(native, "options", 0.5)
+			for panel: PanelContainer in [inventory_panel, skills_panel]:
+				panel.theme = menus.theme_art
+				if frame != null:
+					panel.add_theme_stylebox_override("panel", frame)
 		if args.has("screenshot"):
 			_screenshot.call_deferred(String(args["screenshot"]))
 		elif not args.has("no-start-screen"):
@@ -1543,6 +1549,10 @@ const SfxLib := preload("res://viewer/sfx.gd")
 const LootLib := preload("res://viewer/loot.gd")
 const MenusLib := preload("res://viewer/menus.gd")
 const GameTextLib := preload("res://viewer/game_text.gd")
+const InventoryLib := preload("res://viewer/inventory.gd")
+const SkillsPanelLib := preload("res://viewer/skills_panel.gd")
+var inventory_panel: PanelContainer = null  # I: the hero's items and details (inventory.gd)
+var skills_panel: PanelContainer = null     # K: the hero's skills as a tree (skills_panel.gd)
 var words: RefCounted = null       # game_text.gd: the game's words in the chosen language
 var menus: Control = null          # the Menu button, the game menu and its options (menus.gd)
 var dev_window: Window = null      # the developer tools: the export, game folder, lists, world boxes
@@ -1574,7 +1584,8 @@ var loot: RefCounted = null   # loot.gd, per game folder
 var hero_level := 1
 var hero_xp := 0              # towards the next level
 var gold := 0
-var inventory: Array = []     # the item rows taken
+var carried: Array = []       # the backpack: [{"item": row, "x", "y", "tall"}] (inventory.gd)
+var equipped := {}            # body slot -> item row (inventory.gd lists the slots)
 var hero_stats := {}
 var drops: Array[Node3D] = []
 const GOLD_REACH := 3.0
@@ -1677,7 +1688,15 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	if k == null or not k.pressed or k.echo:
 		return
 	if k.keycode == KEY_ESCAPE:
-		menus.call("toggle_game_menu")
+		if inventory_panel.visible or skills_panel.visible:  # Esc closes the panels first
+			inventory_panel.visible = false
+			skills_panel.visible = false
+		else:
+			menus.call("toggle_game_menu")
+		get_viewport().set_input_as_handled()
+		return
+	if (k.keycode == KEY_I or k.keycode == KEY_K) and hud.visible and not menus.call("is_open"):
+		(inventory_panel if k.keycode == KEY_I else skills_panel).call("toggle")
 		get_viewport().set_input_as_handled()
 		return
 	if k.keycode == KEY_F10:
@@ -1877,7 +1896,7 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 
 func _skill_lands(power: String, name: String) -> void:
 	var g := _native_game()
-	var hit := _strike(randf_range(WEAPON_DAMAGE.x, WEAPON_DAMAGE.y) * SKILL_SCALE)
+	var hit := _strike(_weapon_hit() * SKILL_SCALE)
 	var gain := SkillsLib.value(g, power, SkillsLib.TAG_GAIN, 1, []) if g != null and hit > 0 else 0.0
 	resource = minf(float(resource_spec[1]), resource + gain)
 	if hit > 0:
@@ -2062,6 +2081,8 @@ func _arm_hero(g: Object, piece: Node3D, app: String) -> int:
 	points.setup(Attachments.native_json(g.call("appearance_info", app)))
 	var placed := 0
 	var hands := _weapon_actors(g, weapon)
+	if equipped.has(3) or equipped.has(4):  # the items the hero wears, not the class's first ones
+		hands = _equipped_hands()
 	var held: Array = [["hp_rightweapon", hands[0]], ["hp_leftweapon", hands[1]]]
 	for gear: Array in _hero_gear():
 		held.append([gear[0], "" if String(gear[1]).is_empty() else "Actor" + char(92) + String(gear[1]) + ".acr"])
@@ -2365,7 +2386,7 @@ const HIT_REACH := 9.0
 const HIT_ARC := 60.0
 const HIT_AT := 0.45
 func _swing_lands() -> void:
-	var hit := _strike(randf_range(WEAPON_DAMAGE.x, WEAPON_DAMAGE.y))
+	var hit := _strike(_weapon_hit())
 	if hit > 0:
 		_status("the swing reaches %d %s" % [hit, "creature" if hit == 1 else "creatures"])
 
@@ -2788,8 +2809,8 @@ func _show_progress() -> void:
 			String(hero_stats.get("class", "")), hero_level, int(hero_stats.get("strength", 0)),
 			int(hero_stats.get("dexterity", 0)), int(hero_stats.get("intelligence", 0)),
 			int(hero_stats.get("vitality", 0)), int(life_max), _damage_scale(), String(hero_stats.get("primary", ""))]
-	if not inventory.is_empty():
-		stats += "\nCarried: " + ", ".join(inventory.map(func(it: Dictionary) -> String: return _item_name(it)))
+	if inventory_panel != null:
+		inventory_panel.call("refresh")
 	hud.call("set_progress", hero_level, hero_xp, int(loot.call("level_xp", hero_level)), gold, stats)
 
 
@@ -2938,12 +2959,274 @@ func _take(piece: Node3D) -> void:
 			sfx.call("play_at", "Sound" + char(92) + "INV_Gold.snd", piece.global_position)
 		_status("+%d gold (%d)" % [int(d["gold"]), gold])
 	else:
-		inventory.append(d["item"])
+		if not add_carried(d["item"]):
+			_status(_word("Not enough inventory space"))
+			return
 		_status("taken: %s" % String(piece.get_meta("loot_name", "")))
 	drops.erase(piece)
 	world_actors.erase(piece)
 	piece.queue_free()
 	_show_progress()
+
+
+## --- Inventory, equipment and skills (inventory.gd, skills_panel.gd) ---
+
+## Item type names that hold a weapon class (HERO_WEAPONS: the anim set's weapon maps), found up
+## an item's type and its parents. Our reading of the type names.
+const WEAPON_CLASSES := {"Sword": 1, "Axe": 1, "Mace": 1, "FistWeapon": 1, "MightyWeapon1H": 1, "Flail1H": 1,
+		"Dagger": 1, "CeremonialDagger": 1, "Scythe1H": 1, "Spear": 2, "Sword2H": 3, "Axe2H": 3, "Mace2H": 3,
+		"MightyWeapon2H": 3, "Flail2H": 3, "Scythe2H": 3, "Polearm": 4, "Staff": 5, "CombatStaff": 5,
+		"Bow": 6, "Crossbow": 7, "Wand": 8, "HandXbow": 17}
+const TWO_HANDED := [3, 4, 5, 6, 7]
+const BODY_SLOTS := [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+
+
+func _word(english: String) -> String:
+	return String(words.call("text", english)) if words != null else english
+
+
+func _item_type(item: Dictionary) -> Dictionary:
+	return (loot.get("item_types") as Dictionary).get(int(item.get("type", -1)), {}) if loot != null else {}
+
+
+## The weapon class of an item (0 when it is not a weapon), from its type and the type's parents.
+func _weapon_class(item: Dictionary) -> int:
+	var t := _item_type(item)
+	var guard := 0
+	while not t.is_empty() and guard < 16:
+		if WEAPON_CLASSES.has(String(t["name"])):
+			return WEAPON_CLASSES[String(t["name"])]
+		t = (loot.get("item_types") as Dictionary).get(int(t["parent"]), {})
+		guard += 1
+	return 0
+
+
+## The body slots an item fits, best first.
+func _slots_for(item: Dictionary) -> Array:
+	var slots: Array = (_item_type(item).get("body_slots", []) as Array).filter(func(v: int) -> bool: return v in BODY_SLOTS)
+	if slots.is_empty():
+		return []
+	var cls := _weapon_class(item)
+	if cls == 0 and slots.has(3):
+		return [4]  # shields, orbs, quivers, mojos: the off hand
+	if cls != 0:
+		return [3, 4] if slots.has(4) and not cls in TWO_HANDED else [3]
+	return slots
+
+
+## Puts an item in the backpack's first free place. False when there is none.
+func add_carried(item: Dictionary) -> bool:
+	var tall: bool = inventory_panel.call("is_tall", item)
+	for x in InventoryLib.COLUMNS:
+		for y in InventoryLib.ROWS - (1 if tall else 0):
+			if _bag_free(x, y) and (not tall or _bag_free(x, y + 1)):
+				carried.append({"item": item, "x": x, "y": y, "tall": tall})
+				if inventory_panel != null:
+					inventory_panel.call("refresh")
+				return true
+	return false
+
+
+func _bag_free(x: int, y: int) -> bool:
+	for e: Dictionary in carried:
+		if int(e["x"]) == x and (int(e["y"]) == y or (bool(e["tall"]) and int(e["y"]) + 1 == y)):
+			return false
+	return true
+
+
+func _take_from_bag(item: Dictionary) -> void:
+	for i in carried.size():
+		if carried[i]["item"] == item:
+			carried.remove_at(i)
+			return
+
+
+## Equips a carried item: its slot's old item (and, for a two-handed weapon, the other hand's)
+## goes back to the backpack.
+func equip(item: Dictionary) -> void:
+	var slots := _slots_for(item)
+	if slots.is_empty():
+		_status(_word("You cannot equip that item"))
+		return
+	if int(item.get("required_level", 0)) > hero_level:
+		_status("%s %d" % [_word("Required Level"), int(item.get("required_level", 0))])
+		return
+	var slot: int = slots[0]
+	for s: int in slots:
+		if not equipped.has(s):
+			slot = s
+			break
+	_take_from_bag(item)
+	var back: Array = []
+	if equipped.has(slot):
+		back.append(equipped[slot])
+	var cls := _weapon_class(item)
+	if slot == 3 and cls in TWO_HANDED and equipped.has(4):
+		back.append(equipped[4])
+		equipped.erase(4)
+	if slot == 4 and equipped.has(3) and _weapon_class(equipped[3]) in TWO_HANDED:
+		back.append(equipped[3])
+		equipped.erase(3)
+	equipped[slot] = item
+	for old: Dictionary in back:
+		if not add_carried(old):
+			drop_item(old)
+	_equipment_changed()
+
+
+func unequip(slot: int) -> void:
+	if not equipped.has(slot):
+		return
+	var item: Dictionary = equipped[slot]
+	if not add_carried(item):
+		_status(_word("Not enough inventory space"))
+		return
+	equipped.erase(slot)
+	_equipment_changed()
+
+
+## Drops a carried item at the hero's feet.
+func drop_carried(item: Dictionary) -> void:
+	_take_from_bag(item)
+	drop_item(item)
+
+
+func drop_item(item: Dictionary) -> void:
+	var g := _native_game()
+	if g != null and walker != null and is_instance_valid(walker):
+		_drop(g, {"item": item}, walker.position)
+
+
+## The hero's look and numbers after its equipment changed: the weapons in its hands (the weapon
+## class's animations when the hero has them) and its details.
+func _equipment_changed() -> void:
+	var g := _native_game()
+	var cls := 0
+	if equipped.has(3):
+		cls = _weapon_class(equipped[3])
+		if cls == 1 and equipped.has(4) and _weapon_class(equipped[4]) == 1:
+			cls = 9
+	elif equipped.has(4) and _weapon_class(equipped[4]) != 0:
+		cls = _weapon_class(equipped[4])
+	if g != null and not _has_weapon_map(g, cls):
+		cls = 1 if _has_weapon_map(g, 1) and cls != 0 else 0
+	weapon_choice = cls
+	_replace_hero()
+	_show_progress()
+
+
+func _has_weapon_map(g: Object, cls: int) -> bool:
+	if cls == 0:
+		return true
+	for a: Dictionary in (g.call("actor_info", player_choice) as Dictionary).get("animations", []):
+		if String(a["map"]) == "weapon%d" % cls and not String(a["name"]).is_empty():
+			return true
+	return false
+
+
+## [right-hand actor, left-hand actor] of the equipped items: a weapon whose type's first body slot
+## is the left hand (a bow) goes to the left, the off hand's item to the left.
+func _equipped_hands() -> Array:
+	var right := ""
+	var left := ""
+	if equipped.has(3):
+		var first: Array = _item_type(equipped[3]).get("body_slots", [])
+		if not first.is_empty() and int(first[0]) == 4:
+			left = String(equipped[3].get("actor", ""))
+		else:
+			right = String(equipped[3].get("actor", ""))
+	if equipped.has(4):
+		left = String(equipped[4].get("actor", ""))
+	return [right, left]
+
+
+func _replace_hero() -> void:
+	var g := _native_game()
+	if g == null or walker == null or not is_instance_valid(walker):
+		return
+	var root := walker.get_parent() as Node3D
+	var at := walker.position
+	var turn := walker.rotation.z
+	_remove_walker()
+	if not _place_hero(g, root, at, turn):
+		_place_capsule(root, at)
+	if camera.following:
+		camera.follow_node(walker)
+	else:
+		camera.follow = walker
+
+
+## A blow's damage: the equipped weapon's range (the item's damage minimum and range), or bare hands.
+func _weapon_hit() -> float:
+	var w: Dictionary = equipped.get(3, {})
+	if float(w.get("damage_min", 0.0)) > 0.0:
+		return randf_range(float(w["damage_min"]), float(w["damage_min"]) + float(w.get("damage_delta", 0.0)))
+	return randf_range(WEAPON_DAMAGE.x, WEAPON_DAMAGE.y)
+
+
+func _armour() -> float:
+	var total := 0.0
+	for it: Dictionary in equipped.values():
+		total += float(it.get("armor", 0.0))
+	return total
+
+
+## The share of a monster's blow the hero's armour takes: armour / (armour + 50 x level), the
+## commonly quoted reading of the game's armour (ours, not from the game files).
+func _armour_reduction() -> float:
+	var a := _armour()
+	return a / (a + 50.0 * maxf(1.0, hero_level)) if a > 0.0 else 0.0
+
+
+## The hero's details for the inventory, in the game's words.
+func details_text() -> String:
+	var lines := []
+	for pair: Array in [["Strength", "strength"], ["Dexterity", "dexterity"], ["Intelligence", "intelligence"],
+			["Vitality", "vitality"]]:
+		lines.append("%s: [color=#f0c87a]%d[/color]" % [_word(pair[0]), int(hero_stats.get(pair[1], 0))])
+	var w: Dictionary = equipped.get(3, {})
+	var low := float(w.get("damage_min", WEAPON_DAMAGE.x)) if float(w.get("damage_min", 0.0)) > 0.0 else WEAPON_DAMAGE.x
+	var high := low + float(w.get("damage_delta", 0.0)) if float(w.get("damage_min", 0.0)) > 0.0 else WEAPON_DAMAGE.y
+	var speed := float(w.get("attacks_per_second", 0.0)) if float(w.get("attacks_per_second", 0.0)) > 0.0 else 1.0
+	var dps := (low + high) / 2.0 * speed * _damage_scale()
+	lines.append("%s: [color=#f0c87a]%s[/color]" % [_word("Damage"), SkillsLib.number(snappedf(dps, 0.1))])
+	lines.append("%s: [color=#f0c87a]%d[/color]" % [_word("Armor"), int(_armour())])
+	lines.append("%s: [color=#f0c87a]%d[/color]" % [_word("Life"), int(life_max)])
+	lines.append("%s %d" % [_word("Level"), hero_level])
+	return "\n".join(lines)
+
+
+## An item's tooltip: its name, type, numbers and the level it needs.
+func item_text(item: Dictionary) -> String:
+	var lines := [_item_name(item), String(_item_type(item).get("name", ""))]
+	if float(item.get("damage_min", 0.0)) > 0.0:
+		lines.append("%d-%d %s" % [int(item["damage_min"]), int(float(item["damage_min"]) + float(item.get("damage_delta", 0.0))),
+				_word("Damage")])
+	if float(item.get("attacks_per_second", 0.0)) > 0.0:
+		lines.append("%s %s" % [SkillsLib.number(snappedf(float(item["attacks_per_second"]), 0.01)), _word("Attack Speed")])
+	if float(item.get("armor", 0.0)) > 0.0:
+		lines.append("%d %s" % [int(item["armor"]), _word("Armor")])
+	if int(item.get("required_level", 0)) > 0:
+		lines.append("%s %d" % [_word("Required Level"), int(item["required_level"])])
+	return "\n".join(lines)
+
+
+func assign_skill(slot: int, power: String) -> void:
+	var g := _native_game()
+	if slot < 0 or slot >= skill_slots.size() or g == null:
+		return
+	skill_slots[slot] = power
+	_show_slots(g)
+
+
+func skill_icon(power: String) -> Texture2D:
+	var g := _native_game()
+	return SkillsLib.icon(g, power, func(n: String) -> Texture2D: return _cached_texture(g, n)) if g != null else null
+
+
+func skill_text(power: String) -> String:
+	var g := _native_game()
+	return SkillsLib.describe(g, power, _skill_texts(g)) if g != null else ""
 
 
 ## The hero has stopped on the way to `use_target`: near enough, it turns to it and uses it.
@@ -3224,7 +3507,7 @@ func _monster_lands(piece: Node3D, reach: float) -> void:
 	var d := walker.position - piece.position
 	if Vector2(d.x, d.y).length() > reach * 1.3:
 		return
-	life -= randf_range(MONSTER_DAMAGE.x, MONSTER_DAMAGE.y) * _scalar("damage")
+	life -= randf_range(MONSTER_DAMAGE.x, MONSTER_DAMAGE.y) * _scalar("damage") * (1.0 - _armour_reduction())
 	last_hurt = _now()
 	if sfx != null:
 		sfx.call("play_hit", "blunt", walker.global_position)
@@ -3414,6 +3697,7 @@ func _set_name_locale(code: String) -> void:
 	if words != null:
 		words.call("set_locale", code)
 		menus.call("localize", words)
+		_show_progress()
 	name_lists.clear()  # read again in the new language
 	skill_texts = {}
 	_set_hovered(null)
@@ -4578,6 +4862,12 @@ func _build_ui() -> void:
 	menus.sun = scene_sun
 	menu_layer.add_child(menus)
 	gameplay_box = menus.gameplay_box
+	inventory_panel = InventoryLib.new()
+	inventory_panel.main = self
+	menu_layer.add_child(inventory_panel)
+	skills_panel = SkillsPanelLib.new()
+	skills_panel.main = self
+	menu_layer.add_child(skills_panel)
 
 	tex_view = TextureRect.new()
 	tex_view.set_anchors_preset(Control.PRESET_FULL_RECT)

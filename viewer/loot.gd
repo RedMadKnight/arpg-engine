@@ -44,6 +44,7 @@ const STAT_NAMES := ["strength", "dexterity", "intelligence", "vitality"]
 var g: Object = null
 var items: Array = []           # item rows (all Items*.gam)
 var by_gbid := {}               # item gbid -> row
+var item_types := {}            # item type gbid -> its row (name, parent, body_slots, labels)
 var type_masks := {}            # item type gbid -> PackedInt64Array(5): its labels and its ancestors'
 var gold_bits: Array = []       # [word, bit] of the Gold item type's labels
 var loot_rows: Array = []
@@ -77,6 +78,7 @@ func _init(game: Object) -> void:
 	var by_type := {}
 	for t: Dictionary in types:
 		by_type[int(t["gbid"])] = t
+	item_types = by_type
 	for t: Dictionary in types:
 		var mask := PackedInt64Array([0, 0, 0, 0, 0])
 		var at: Variant = t

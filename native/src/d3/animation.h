@@ -103,6 +103,9 @@ struct ActorLinks {
 	std::vector<std::pair<uint32_t, int32_t>> looks;
 	// the actor tag map's SNO records (type 2): (tag, handle), e.g. its sounds (d3sno cov_tags, group 40)
 	std::vector<std::pair<uint32_t, int32_t>> sno_tags;
+	// an item actor's inventory image per hero class (d3sno layouts inv_image, inv_image_female at
+	// +0x160 + 8 * class): frame hashes of the game's inventory atlases, the female 0 when the same
+	int32_t inv_images[7][2] = {};
 };
 
 // The two handles an actor links (record fields appearance_ref, anim_set_ref), its type and looks.

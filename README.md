@@ -473,6 +473,25 @@ their names (`Items.stl`) above; gold within reach is taken as the hero passes, 
 it. The bar shows the level, the experience and the gold (its tooltip the attributes and what the
 hero carries); a level gained refills life and plays the class's level-up line.
 
+**Inventory, equipment and skills** (`viewer/inventory.gd`, `viewer/skills_panel.gd`). **I** opens
+the inventory: a paper doll of the body slots the item types name (gBodySlots: head, chest, the
+two hands, hands, waist, feet, shoulders, legs, bracers, two fingers, neck), a backpack of 10 x 6
+cells, the gold and the hero's details (strength, dexterity, intelligence, vitality, damage per
+second, armour, life). A taken item goes to the first free place (two cells tall when its image
+is); a left click equips a carried item (the slot's old item, and for a two-handed weapon the other
+hand's, go back), a left click on an equipped item takes it off, a right click drops a carried item
+at the hero's feet. The icons are the item actors' inventory images (d3sno layouts `inv_image`: a
+frame hash in the game's `Textures\2DInventory*` atlases, per hero class and gender; the native
+module now reads them, `actor_info` "inv_images"). An equipped weapon is held in the hero's hand and
+picks the hero's animations for its weapon class (dual wield for two one-handed weapons); its
+damage range replaces bare hands, and the armour of what the hero wears lessens a monster's blow
+by armour / (armour + 50 x level), the commonly quoted reading of the game's armour (ours). Worn
+armour does not change the hero's look yet. **K** opens the skills as a tree: the kit's categories
+(Primary, Secondary, Defensive and the class's own three, in the game's words), their skills with
+icons and unlock levels (locked ones dimmed) and each skill's five runes with their unlock levels
+(the rune names are not read yet); a chosen skill shows its description and the buttons put it on
+a slot of the bar. All the words are the game's, in the chosen language.
+
 **Sound** (`native/src/d3/sound.*`, `viewer/audio.gd`): a world's music (`.mus`, the world's music
 link) plays its playlist entries in random order, each from a random start position in its range to
 its end, faded in and out; its ambience (`.ams`) loops its background sound and plays its random

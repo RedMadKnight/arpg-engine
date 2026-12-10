@@ -167,7 +167,15 @@ An actor playing a chosen animation keeps playing it wherever the camera is. A c
 hero can use (an actor that is not a monster, a critter or a hero, whose anim set has Opening, Open,
 Death 1 or Death, in that order: a chest, a door, a log trap) walks the hero to it, stopping 5 units
 short, and then it plays that animation and stays so (a chest open); a second click closes it. That
-these tags mean "use" is our own reading of their names. A standing hero turns toward the ground
+these tags mean "use" is our own reading of their names. Objects stand in the way: a gizmo (actor type 2) whose Gizmo Type
+(actor tag 0x10301, named by the game's `gActorGizmoNames`) is a door, chest, breakable chest (a log
+stack), destroyable object (a cart, a fence), breakable door, gate, shared stash, headstone, switch or
+lore chest takes the walk squares under its actor's bounding box (stored as a centre and half extents,
+grown by half a square) off the walk map, so neither the hero nor the wanderers walk through it;
+triggers, spawners, portals and waypoints do not. A door or a gate the hero opens, or a log stack or a
+cart it breaks, frees its squares until it is clicked back; a chest stays in the way when open. Copies
+of one actor at one place (the town gate is placed twice, once in a conditional set) are used
+together. Which kinds block and which let walkers through once used is our own choice. A standing hero turns toward the ground
 under the mouse pointer (our own choice). While the camera follows the hero, holding the left button down
 walks the hero toward the pointer and keeps after it as it moves (a new path every 0.15 s); letting
 go stops it there. A right click makes the hero stop, turn to the ground under the pointer and swing its

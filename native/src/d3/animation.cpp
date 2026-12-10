@@ -459,6 +459,19 @@ bool parse_actor_links(const uint8_t *data, size_t size, const std::string &buil
 		links.appearance = view.i32(0x10 + 0x14, "appearance_ref");
 		links.anim_set = view.i32(0x10 + 0x68, "anim_set_ref");
 		links.type = view.i32(0x10 + 16, "eType");
+		links.physics_mesh = view.i32(0x10 + 0x18, "physics_mesh_ref");
+		for (uint64_t k = 0; k < 3; k++) {
+			links.cylinder_base[k] = view.f32(0x10 + 0x1C + 4 * k, "bound_cylinder_base");
+			links.box_min[k] = view.f32(0x10 + 0x40 + 4 * k, "bound_box_min");
+			links.box_extent[k] = view.f32(0x10 + 0x4C + 4 * k, "bound_box_extent");
+		}
+		links.cylinder_height = view.f32(0x10 + 0x28, "bound_cylinder_height");
+		links.cylinder_radius = view.f32(0x10 + 0x2C, "bound_cylinder_radius");
+		for (const AnimTag &t : read_tag_map(view, 0x10 + 0x58, "actor")) {
+			if (t.tag == 0x10301) {  // TAG_ACTOR_GIZMO_TYPE (d3sno cov_tags)
+				links.gizmo_type = t.value;
+			}
+		}
 		struct Row {
 			uint32_t hash, padding;
 			int32_t weight;

@@ -16,6 +16,7 @@ var region := Rect2i()
 var component := {}  # Vector2i -> the number of its connected walkable area (side by side squares)
 var sizes := PackedInt32Array()  # squares per area
 var largest := -1  # the biggest area
+var blocked := {}  # Vector2i -> how many objects stand on it (a chest, a log, a closed gate)
 
 
 ## scenes: [[Transform3D of the scene (game space), scene_navigation dictionary], ...]
@@ -83,6 +84,45 @@ func _label_areas() -> void:
 			largest = id
 
 
+## The squares whose centres lie in an object's footprint: a rectangle (centre, half size) in the
+## object's own space, placed by `xf` (game space), grown by half a square so a thin gate still covers
+## a row.
+func footprint(xf: Transform3D, centre: Vector2, half: Vector2) -> Array[Vector2i]:
+	var out: Array[Vector2i] = []
+	var grown := half + Vector2.ONE * square * 0.5
+	var inv := xf.affine_inverse()
+	var lo := Vector2(INF, INF)
+	var hi := -lo
+	for c: Vector2 in [Vector2(-1, -1), Vector2(1, -1), Vector2(-1, 1), Vector2(1, 1)]:
+		var p := xf * Vector3(centre.x + c.x * grown.x, centre.y + c.y * grown.y, 0)
+		lo = Vector2(minf(lo.x, p.x), minf(lo.y, p.y))
+		hi = Vector2(maxf(hi.x, p.x), maxf(hi.y, p.y))
+	for y in range(floori(lo.y / square), floori(hi.y / square) + 1):
+		for x in range(floori(lo.x / square), floori(hi.x / square) + 1):
+			var key := Vector2i(x, y)
+			if not heights.has(key):
+				continue
+			var local := inv * centre_of(key)
+			if absf(local.x - centre.x) <= grown.x and absf(local.y - centre.y) <= grown.y:
+				out.append(key)
+	return out
+
+
+## Marks squares as stood on by an object (on) or freed again (off); A* will not step on them.
+func set_blocked(keys: Array[Vector2i], on: bool) -> void:
+	for key in keys:
+		var n: int = blocked.get(key, 0) + (1 if on else -1)
+		if n > 0:
+			blocked[key] = n
+		else:
+			blocked.erase(key)
+		astar.set_point_solid(key, n > 0)
+
+
+func is_open(key: Vector2i) -> bool:
+	return heights.has(key) and not blocked.has(key)
+
+
 func is_empty() -> bool:
 	return heights.is_empty()
 
@@ -106,7 +146,7 @@ func centre_of(key: Vector2i) -> Vector3:
 ## `p`'s own square when none is.
 func nearest_walkable(p: Vector3, reach := 40, area := -1) -> Vector2i:
 	var c := cell_of(p)
-	if heights.has(c) and (area < 0 or component[c] == area):
+	if is_open(c) and (area < 0 or component[c] == area):
 		return c
 	for r in range(1, reach + 1):
 		var best := c
@@ -116,7 +156,7 @@ func nearest_walkable(p: Vector3, reach := 40, area := -1) -> Vector2i:
 				if maxi(absi(dx), absi(dy)) != r:
 					continue
 				var k := c + Vector2i(dx, dy)
-				if heights.has(k) and (area < 0 or component[k] == area):
+				if is_open(k) and (area < 0 or component[k] == area):
 					var d := Vector2(dx, dy).length()
 					if d < best_d:
 						best_d = d
@@ -127,16 +167,17 @@ func nearest_walkable(p: Vector3, reach := 40, area := -1) -> Vector2i:
 
 
 ## The way from `from` to the square nearest `to` that can be reached from it, as points on the
-## ground (the first is `from`'s square); empty when there is none.
+## ground (the first is `from`'s square); empty when there is none. When objects close the way (a
+## shut gate), it goes as near as it can.
 func find_path(from: Vector3, to: Vector3) -> PackedVector3Array:
 	var out := PackedVector3Array()
 	var a := nearest_walkable(from)
-	if not heights.has(a):
+	if not is_open(a):
 		return out
 	var b := nearest_walkable(to, 40, component[a])
-	if not heights.has(b):
+	if not is_open(b):
 		return out
-	for key: Vector2i in astar.get_id_path(a, b):
+	for key: Vector2i in astar.get_id_path(a, b, true):
 		out.append(centre_of(key))
 	return out
 

@@ -63,6 +63,15 @@ func _check_animation(game: RefCounted) -> void:
 	check(game.get_error().is_empty(), "actor_info: " + str(game.get_error()))
 	check(info.get("appearance") == "Appearance\\TA_Rig.app" and info.get("anim_set") == "AnimSet\\TA_Rig.ans"
 			and info.get("type") == 1, "actor links and type: " + str(info))
+	check(info.get("collision") == "PhysMesh" + char(92) + "TA_Phys.phm" and info.get("gizmo_type") == 1
+			and is_equal_approx(info.get("cylinder_radius", 0.0), 1.5) and is_equal_approx(info.get("cylinder_height", 0.0), 7.0)
+			and info.get("box_min") == Vector3(0, 0, 3.5) and info.get("box_extent") == Vector3(2, 3, 3.5),
+			"actor physics mesh, gizmo type and bounds: " + str(info))
+	var viewer_box: Array = load("res://viewer/main.gd")._blocking_box({"type": 2, "gizmo_type": 59,
+			"box_min": Vector3(1, 0, 3), "box_extent": Vector3(8, 0.5, 3)})
+	check(viewer_box == [Vector2(1, 0), Vector2(8, 0.5), 59] and load("res://viewer/main.gd")._blocking_box(
+			{"type": 2, "gizmo_type": 44, "box_min": Vector3.ZERO, "box_extent": Vector3.ONE}).is_empty(),
+			"a gate blocks with its box, a trigger does not")
 	var viewer: GDScript = load("res://viewer/main.gd")
 	check(viewer._tagged_animation(info, [0x11080, 0x11000]) == "Anim\\TA_Rig_Idle.ani"
 			and viewer._tagged_animation(info, [0x11070]) == "", "the animation a placed actor plays, by tag")

@@ -71,6 +71,13 @@ struct ActorLinks {
 	int32_t appearance = -1;
 	int32_t anim_set = -1;
 	int32_t type = 0;  // eType (d3sno cov_enums_records actor_kind: 1 monster, 2 gizmo, 6 critter, ...)
+	int32_t physics_mesh = -1;  // physics_mesh_ref (group 61), -1 none
+	int32_t gizmo_type = -1;  // the actor tag map's Gizmo Type (tag 0x10301, gActorGizmoNames), -1 none
+	// the actor's bounds in its own space (d3sno layouts: bound_cylinder_*, bound_box_*)
+	float cylinder_base[3] = { 0, 0, 0 };
+	float cylinder_height = 0, cylinder_radius = 0;
+	float box_min[3] = { 0, 0, 0 };
+	float box_extent[3] = { 0, 0, 0 };
 	// arActorLooks: (look hash, weight) in stored order, the all-zero rows after the last used one left out
 	std::vector<std::pair<uint32_t, int32_t>> looks;
 };

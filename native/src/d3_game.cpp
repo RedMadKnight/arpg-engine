@@ -427,6 +427,13 @@ Dictionary D3Game::actor_info(const String &name) {
 	std::string set_path = path_of(GROUP_ANIM_SET, "AnimSet", "ans", links.anim_set);
 	out["anim_set"] = from_latin1(set_path);
 	out["type"] = links.type;
+	out["collision"] = from_latin1(path_of(d3::COLLISION_GROUP, "PhysMesh", "phm", links.physics_mesh));
+	out["gizmo_type"] = links.gizmo_type;
+	out["cylinder_base"] = Vector3(links.cylinder_base[0], links.cylinder_base[1], links.cylinder_base[2]);
+	out["cylinder_height"] = links.cylinder_height;
+	out["cylinder_radius"] = links.cylinder_radius;
+	out["box_min"] = Vector3(links.box_min[0], links.box_min[1], links.box_min[2]);
+	out["box_extent"] = Vector3(links.box_extent[0], links.box_extent[1], links.box_extent[2]);
 	Array looks;
 	for (const auto &look : links.looks) {
 		Dictionary d;

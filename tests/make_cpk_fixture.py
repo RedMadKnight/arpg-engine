@@ -214,15 +214,20 @@ def switch_ans() -> bytes:
 
 
 def switch_acr() -> bytes:
-    """A Switch .acr whose record (from 0x10) is a monster (eType 1) linking appearance 20 and anim set 30,
-    with one look."""
+    """A Switch .acr whose record (from 0x10) is a monster (eType 1) linking appearance 20, physics mesh 90
+    and anim set 30, with one look; bounds (d3sno layouts): cylinder base (0,0,0), height 7, radius 1.5,
+    box (0,0,3.5) + (2,3,3.5); its tag map holds one int record, Gizmo Type (0x10301) = 1."""
     import struct
 
     out = _sno(0, 0x10 + 448)
     struct.pack_into("<i", out, 0x10 + 16, 1)
     struct.pack_into("<i", out, 0x10 + 0x14, 20)
+    struct.pack_into("<i", out, 0x10 + 0x18, 90)
+    struct.pack_into("<5f", out, 0x10 + 0x1C, 0.0, 0.0, 0.0, 7.0, 1.5)
+    struct.pack_into("<6f", out, 0x10 + 0x40, 0.0, 0.0, 3.5, 2.0, 3.0, 3.5)
     struct.pack_into("<i", out, 0x10 + 0x68, 30)
     struct.pack_into("<3i", out, 0x10 + 0x9C, 0x61, 0, 5)  # one look: hash of "a", weight 5
+    struct.pack_into("<2I", out, 0x10 + 0x58, *_put(out, struct.pack("<I3i", 1, 0, 0x10301, 1)))
     return bytes(out)
 
 

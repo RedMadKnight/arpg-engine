@@ -61,6 +61,7 @@ const BODY_RADIUS := 1.1        # game units: two characters keep twice this apa
 const BLEND_TIME := 0.25        # seconds of cross-fade between standing and walking
 var bodies := {}                # Vector2i square -> [Node3D] characters standing or walking there
 var world_actors: Array[Node3D] = []  # the placed actors with a skeleton, which a click can pick
+var blockers: Array[Dictionary] = []  # objects that stand on the walkable ground: {piece, box, keys}
 var picked: Node3D = null       # the actor picked in the location, whose animations the list shows
 const PICK_PIXELS := 24.0       # how near (on screen) to an actor's feet-to-head line a click picks it
 var body_square := {}           # Node3D -> its square in `bodies`
@@ -400,6 +401,7 @@ func _clear_model() -> void:
 	world_bound = {}
 	wanderers.clear()
 	world_actors.clear()
+	blockers.clear()
 	picked = null
 	bodies = {}
 	body_square = {}
@@ -816,7 +818,7 @@ func _show_native_world(name: String) -> void:
 					_tagged_animation(info, [TAG_TOWN_WALK, TAG_WALK]) if int(info.get("type", 0)) in
 							[ACTOR_MONSTER, ACTOR_CRITTER] else "",
 					int(info.get("type", 0)) in [ACTOR_MONSTER, ACTOR_CRITTER],
-					int(info.get("type", 0)) == ACTOR_AXE_SYMBOL]
+					int(info.get("type", 0)) == ACTOR_AXE_SYMBOL, _blocking_box(info)]
 		if actor_apps[actor][5]:
 			symbols += 1  # its mesh (a large clear sphere and the like) would hide the place
 			continue
@@ -831,6 +833,8 @@ func _show_native_world(name: String) -> void:
 		piece.set_meta("actor", actor)
 		piece.set_meta("app", app)
 		root.add_child(piece)
+		if not actor_apps[actor][6].is_empty():
+			blockers.append({"piece": piece, "box": actor_apps[actor][6], "keys": []})
 		if not ModelLoader.find_all(piece, "Skeleton3D").is_empty():
 			world_actors.append(piece)
 		var walk: String = actor_apps[actor][3]
@@ -1029,6 +1033,7 @@ func _place_navigation(g: Object, root: Node3D, scenes: Array) -> String:
 				collision.append(xf * v)
 	walk_map = WalkMap.new()
 	walk_map.build(navs)
+	_block_objects()
 	if not walk_map.is_empty():
 		var ground := MeshInstance3D.new()
 		ground.name = "Navigation"
@@ -1430,7 +1435,9 @@ func _on_world_click(at: Vector2) -> void:
 		var was_acting: bool = hit.get_meta("acting", false)
 		_select_actor(hit)
 		if was_acting:  # a click on an actor playing or holding a picked animation: back to standing
-			_rest(hit)
+			for twin in _twins(hit) + [hit]:
+				_rest(twin)
+				_set_passage(twin, false)  # a gate shut again blocks the way
 			_status("%s: back to its standing animation" % hit.name)
 			return
 		if walker != null and walk_map != null and not _use_item(hit).is_empty():
@@ -1456,6 +1463,52 @@ func _on_world_click(at: Vector2) -> void:
 	if walk_path.size() > 0:
 		walk_path.remove_at(0)
 	_status("walking: %d squares" % walk_path.size() if walk_path.size() > 0 else "no way there")
+
+
+## The ground an object stands on, from its actor's bounding box: [centre, half size, gizmo type]
+## (centre and half size in its own space, x and y), or [] when it does not block. Gizmos (actor type
+## 2) of the kinds in BLOCKING_GIZMOS block (the actor tag Gizmo Type, 0x10301, named by the game's
+## gActorGizmoNames table): a chest, a log stack, a gate, a door; triggers, spawners, portals,
+## waypoints and the like do not. The box is stored as a centre and half extents (d3sno names the
+## fields min and extent, but the values are centred: a guard's is (0, 0, 3.5) + (2.2, 3.4, 3.5), from
+## the ground to 7 units up). Which kinds block is our own choice: d3sno does not describe the game's
+## movement code.
+const ACTOR_GIZMO := 2
+const BLOCKING_GIZMOS := {0: "Door", 1: "Chest", 18: "Headstone", 23: "Breakable Chest", 25: "Shared Stash",
+		48: "Destroyable Object", 56: "Breakable Door", 57: "Switch", 59: "Gate",
+		63: "Reforming Destroyable Object", 65: "Lore Chest"}
+## Kinds that let walkers through once used: a door or a gate open, a log stack or a cart broken (a
+## chest stays in the way when open). Our own reading of the names.
+const PASSAGE_GIZMOS := [0, 23, 48, 56, 59, 63]
+static func _blocking_box(info: Dictionary) -> Array:
+	var gizmo := int(info.get("gizmo_type", -1))
+	if int(info.get("type", 0)) != ACTOR_GIZMO or not BLOCKING_GIZMOS.has(gizmo):
+		return []
+	var c: Vector3 = info.get("box_min", Vector3.ZERO)
+	var e: Vector3 = info.get("box_extent", Vector3.ZERO)
+	if e.x <= 0.0 or e.y <= 0.0:
+		return []
+	return [Vector2(c.x, c.y), Vector2(e.x, e.y), gizmo]
+
+
+## Every blocking object's squares taken off the walk map.
+func _block_objects() -> void:
+	if walk_map == null or walk_map.is_empty():
+		return
+	for b: Dictionary in blockers:
+		var piece: Node3D = b["piece"]
+		b["keys"] = walk_map.footprint(piece.transform, b["box"][0], b["box"][1])
+		walk_map.set_blocked(b["keys"], true)
+
+
+## Used (open, broken), a passage frees its squares; set back to standing, it blocks them again.
+func _set_passage(piece: Node3D, open: bool) -> void:
+	if walk_map == null:
+		return
+	for b: Dictionary in blockers:
+		if b["piece"] == piece and b["box"][2] in PASSAGE_GIZMOS and bool(b.get("open", false)) != open:
+			b["open"] = open
+			walk_map.set_blocked(b["keys"], not open)
 
 
 ## A right click: the hero stops, turns to the ground under the pointer and swings its weapon (the
@@ -1618,8 +1671,23 @@ func _arrive_to_use() -> void:
 		_status("%s: cannot get close enough to use it" % piece.name)
 		return
 	walker.rotation.z = atan2(d.y, d.x)
+	for twin in _twins(piece):
+		picked = twin
+		_play_on_picked(_use_item(twin))
+		_set_passage(twin, true)
 	_select_actor(piece)
 	_play_on_picked(_use_item(piece))
+	_set_passage(piece, true)
+
+
+## Other copies of the same actor at the same place: a world can place one in its usual marker set and
+## again in a conditional set (the town gate is), and both are drawn, so they are used together.
+func _twins(piece: Node3D) -> Array[Node3D]:
+	var out: Array[Node3D] = []
+	for other in world_actors:
+		if other != piece and other.get_meta("actor", "") == piece.get_meta("actor", "") 				and other.position.distance_to(piece.position) < 0.5:
+			out.append(other)
+	return out
 
 
 ## The animation an actor's anim set gives the first of `tags` it has (default map; the set's own

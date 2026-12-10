@@ -97,6 +97,21 @@ units of the hero named over its place (an actor's name, else its marker type), 
 conditional flag, quest range, a portal's way and every tag by name (d3sno's marker tag table,
 `viewer/marker_info.gd`), conditional ones in yellow; the hero's own coordinates under it. A way into a world the game lays out at play (the
 generated dungeons: the cathedral's levels, the crypts) only says so; those are not built yet.
+**Quests and scripts**: the act's quests in story order (`act_info`, the Act file's quest list) with
+their steps, objectives and completion steps (`quest_info`), quest ranges (`quest_range_info`) and
+conversation lists (`conversation_list_info`), all ported from d3sno's layouts, drive the story
+(`viewer/quests.gd`): a marker's actor shows only while its quest range holds; conversations heard,
+monsters and groups killed, game flags and events move a quest from step to step, and the hero's
+save keeps each quest's step and the flags. A marker's Script 1-6 tags name `.scr` files
+(`script_info`: the message map of events and handlers, and the compiled Lua 5.1 chunk, after d3sno
+`scripts.py` and `luachunk.py`); `viewer/lua_vm.gd` is our own Lua 5.1 interpreter that runs them,
+and `viewer/scripting.gd` answers their events (a trigger or the hero in range, an actor activated,
+heart beats, conversations finished, user events, kills) and their `Hydra` calls: quests, flags and
+events, actors shown and hidden, conversations said, waits; the calls not done yet are logged once.
+Spawners whose quest range holds put out their monsters near the hero; an NPC offers first the
+conversation a quest step waits for, else its conversation list's that holds. In New Tristram: at
+the gate Rumford's talk starts the first quest, the zombie waves come, and killing them moves it on.
+Our choices where the data gives no rule are written in those files.
 `--native-world` names another place. The hero's level, experience,
 gold, carried and worn items, skill bar, difficulty and place are saved every 20 seconds and on
 Leave Game (back to Select Hero) and Exit Game, as the game keeps heroes (`viewer/heroes.gd` over

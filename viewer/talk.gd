@@ -29,6 +29,7 @@ const LABEL_PIXEL := 0.02
 const TOO_FAR := 40.0        # the conversation stops when the hero walks this far from the speaker
 
 signal finished
+signal played(conversation: String)  # a conversation ended (or was cut short): it counts as heard
 
 var subtitles := true  # the Quest Dialog Subtitles option: the words above the speaker
 var g: Object = null
@@ -44,6 +45,7 @@ var line_left := -1.0
 var menu: PopupMenu = null
 var menu_names: Array[String] = []
 var strings_cache := {}
+var current := ""  # the conversation being played
 
 
 func _class_index() -> int:
@@ -96,6 +98,7 @@ func talk(piece: Node3D, the_hero: Node3D, the_hero_name: String, all_actors: Ar
 
 
 func stop() -> void:
+	_played()
 	queue.clear()
 	line_left = -1.0
 	if bubble != null and is_instance_valid(bubble):
@@ -168,10 +171,42 @@ func _has_lines(conversation: String) -> bool:
 
 
 ## Plays a conversation's lines in turn.
+func _played() -> void:
+	if not current.is_empty():
+		var c := current
+		current = ""
+		played.emit(c)
+
+
+## A conversation a script starts: said by its primary NPC (the speaker given, else the nearest placed
+## copy of that actor to the hero, else the hero).
+func say(conversation: String, the_hero: Node3D, the_hero_name: String, all_actors: Array[Node3D],
+		speaker: Node3D = null) -> void:
+	stop()
+	hero = the_hero
+	hero_name = the_hero_name
+	actors = all_actors
+	var info: Dictionary = g.call("conversation_info", conversation)
+	var npcs: Array = info.get("npcs", [])
+	listener = speaker
+	if listener == null and not npcs.is_empty() and not String(npcs[0]).is_empty():
+		var gap := 1e9
+		for a in actors:
+			if a != null and is_instance_valid(a) and a.visible and String(a.get_meta("actor", "")) == String(npcs[0]):
+				var d := a.global_position.distance_to(hero.global_position)
+				if d < gap:
+					gap = d
+					listener = a
+	if listener == null:
+		listener = hero
+	play(conversation)
+
+
 func play(conversation: String) -> void:
 	var info: Dictionary = g.call("conversation_info", conversation)
 	if info.is_empty():
 		return
+	current = conversation
 	var npcs: Array = info.get("npcs", [])
 	var used := {}
 	queue.clear()
@@ -209,6 +244,7 @@ func _next_line() -> void:
 	bubble = null
 	if queue.is_empty():
 		line_left = -1.0
+		_played()
 		finished.emit()
 		return
 	var line: Dictionary = queue.pop_front()

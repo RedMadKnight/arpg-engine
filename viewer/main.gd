@@ -231,6 +231,12 @@ func _ready() -> void:
 	talk = TalkLib.new()
 	talk.audio = audio
 	add_child(talk)
+	quests = QuestsLib.new()
+	scripting = ScriptingLib.new()
+	add_child(scripting)
+	talk.played.connect(func(c: String) -> void:
+		if scripting.get("g") != null:
+			scripting.call("conversation_played", c))
 	sfx = SfxLib.new()
 	sfx.audio = audio
 	add_child(sfx)
@@ -917,6 +923,7 @@ func _show_native_world(name: String) -> void:
 		_status("%s: %s" % [name, g.call("get_error")])
 		return
 	_clear_model()
+	script_entries = []
 	var root := Node3D.new()
 	root.name = "World"
 	var lines := ["World %s" % name]
@@ -987,6 +994,8 @@ func _show_native_world(name: String) -> void:
 					_designer_only(info), _blocking_box(info), _standing_particles(info), _standing_lights(info),
 					_hilight_particles(info), _proxy_portal(g, info),
 					int(info.get("type", 0)) == ACTOR_GIZMO and int(info.get("gizmo_type", -1)) in PORTAL_GIZMOS]
+		var entry := {"m": m, "piece": null}  # for the scripts (scripting.gd), drawn or not
+		script_entries.append(entry)
 		var marker_name := actor.get_file().get_basename()
 		if not String(m.get("dest_world", "")).is_empty():
 			_add_way(m)
@@ -1014,6 +1023,7 @@ func _show_native_world(name: String) -> void:
 		piece.set_meta("app", app)
 		piece.set_meta("creature", actor_apps[actor][4])  # a monster or a critter
 		root.add_child(piece, true)  # its actor's name; the second and later ones numbered (Name2)
+		entry["piece"] = piece
 		for e: Array in actor_apps[actor][7]:
 			_attach_stand_in(g, piece, app, e)
 		if actor_apps[actor][10]:  # the slab is not drawn; the piece stays to be pointed at
@@ -1612,6 +1622,11 @@ const SkillsLib := preload("res://viewer/skills.gd")
 const HudScript := preload("res://viewer/hud.gd")
 const AudioLib := preload("res://viewer/audio.gd")
 const TalkLib := preload("res://viewer/talk.gd")
+const QuestsLib := preload("res://viewer/quests.gd")
+const ScriptingLib := preload("res://viewer/scripting.gd")
+var quests: RefCounted = null       # the hero's story: quests, their steps and ranges (quests.gd)
+var scripting: Node = null          # the world's scripts and spawners (scripting.gd)
+var script_entries: Array = []      # the world's markers with actors: {"m", "piece"} for scripting
 const SfxLib := preload("res://viewer/sfx.gd")
 const LootLib := preload("res://viewer/loot.gd")
 const MenusLib := preload("res://viewer/menus.gd")
@@ -2553,8 +2568,40 @@ func _foe(piece: Node3D) -> bool:
 
 ## A foe at 0 life: it plays Death 1 and holds its last pose (or, with none, is hidden); it no longer
 ## wanders, blocks the way or can be attacked.
+## A monster a spawner puts out (scripting.gd): placed, animated and moving like a placed one, and
+## hunting the hero when it is a foe.
+func spawn_monster(actor: String, at: Vector3) -> Node3D:
+	var g := _native_game()
+	if g == null or walker == null or not g.call("has", actor):
+		return null
+	var info: Dictionary = g.call("actor_info", actor)
+	var app := String(info.get("appearance", ""))
+	if app.is_empty():
+		return null
+	var piece := _world_piece(g, app, info.get("looks", []), actor)
+	if piece == null:
+		return null
+	piece.transform = Transform3D(Basis(Vector3(0, 0, 1), randf() * TAU), at)
+	piece.name = actor.get_file().get_basename()
+	piece.set_meta("actor", actor)
+	piece.set_meta("app", app)
+	piece.set_meta("creature", true)
+	walker.get_parent().add_child(piece, true)
+	if not ModelLoader.find_all(piece, "Skeleton3D").is_empty():
+		world_actors.append(piece)
+	_move_body(piece)
+	var walk := _tagged_animation(info, [TAG_TOWN_WALK, TAG_WALK])
+	if _play_world_animation(g, piece, app, _tagged_animation(info, [TAG_NEUTRAL, TAG_UNALERT_NEUTRAL]), walk) \
+			and not walk.is_empty() and world_players.back().has_animation(&"walk"):
+		wanderers.append({"piece": piece, "player": world_players.back(), "home": at,
+				"path": PackedVector3Array(), "rest": randf() * 2.0, "area": -1, "scale": 1.0})
+	return piece
+
+
 func _die(g: Object, piece: Node3D) -> void:
 	piece.set_meta("dead", true)
+	if scripting != null and scripting.get("g") != null:
+		scripting.call("killed", piece)
 	for w: Dictionary in wanderers.duplicate():
 		if w["piece"] == piece:
 			wanderers.erase(w)
@@ -2872,6 +2919,9 @@ func _start_world_sound(g: Object, w: Dictionary) -> void:
 	talk.set("g", g)
 	talk.set("locale", name_locale)
 	g.call("conversations_with", "")
+	if scripting.get("g") != g:
+		quests.call("setup", g)
+		scripting.call("setup", self, g, quests)
 
 
 # --- loot, experience and levels (loot.gd) --------------------------------------------------------
@@ -3182,6 +3232,11 @@ func _play_hero(hero: Dictionary) -> void:
 	dev_window.visible = false
 	menus.call("close_all")
 	save_clock = 0.0
+	if bool(current_hero.get("started", false)) and not (current_hero.get("quests", []) as Array).is_empty():
+		quests.call("restore", current_hero["quests"], current_hero.get("flags", []))
+	elif not bool(current_hero.get("started", false)):
+		quests.call("begin")
+	scripting.call("world_ready", script_entries)
 	current_hero["started"] = true
 	_save_hero()
 
@@ -3567,6 +3622,9 @@ func _save_hero() -> void:
 	for slot: int in equipped:
 		worn[str(slot)] = int(equipped[slot].get("gbid", 0))
 	current_hero["equipped"] = worn
+	if quests != null and not (quests.get("state") as Dictionary).is_empty():
+		current_hero["quests"] = quests.call("saved")
+		current_hero["flags"] = (quests.get("flags") as Dictionary).keys()
 	current_hero["played"] = int(Time.get_unix_time_from_system())
 	HeroesLib.write(current_hero)
 
@@ -3860,7 +3918,15 @@ func _arrive_to_use() -> void:
 	if _talker(piece):
 		_select_actor(piece)
 		_face_actor_to(piece, walker.position)
-		if not talk.call("talk", piece, walker, player_choice, world_actors):
+		var listed: Array = []
+		var list := String(scripting.call("conversation_list_of", piece)) if scripting.get("g") != null else ""
+		if scripting.get("g") != null:  # a quest waiting for this conversation comes first
+			listed = scripting.call("quest_conversations", String(piece.get_meta("actor", "")))
+		if listed.is_empty() and not list.is_empty():
+			listed = scripting.call("list_conversations", list)
+		if not listed.is_empty():  # the conversation its list holds now (a script may have set it)
+			talk.call("say", String(listed.pick_random()), walker, player_choice, world_actors, piece)
+		elif not talk.call("talk", piece, walker, player_choice, world_actors):
 			_status("%s has nothing to say" % _creature_name(piece))
 		return
 	for twin in _twins(piece):

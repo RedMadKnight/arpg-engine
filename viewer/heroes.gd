@@ -151,6 +151,7 @@ static func read(id: String) -> Dictionary:
 				quest = named
 		quests.append({"quest": quest, "step": int(q.get("current_step_uid", -1))})
 	hero["quests"] = quests
+	hero["flags"] = side.get("flags", [])  # the game flags the scripts set (ours: side file only)
 	return hero
 
 
@@ -290,6 +291,8 @@ static func _fill_record(rec: Dictionary, hero: Dictionary) -> Dictionary:
 		if saved.is_empty():
 			rec.erase("saved_quest")
 			digest.erase("quest_history")
+	if hero.has("flags"):
+		side["flags"] = (hero["flags"] as Array).map(func(f: Variant) -> String: return String(f))
 	# items: the hero's own rebuilt (an item already there with the same gbid and place keeps its
 	# record: seed, affixes), the followers' kept
 	if hero.has("carried") or hero.has("equipped"):

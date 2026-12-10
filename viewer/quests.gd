@@ -1,0 +1,349 @@
+## The hero's story: where it is in the act's quests, which quest ranges hold, and what moves a quest on
+## (the quests' objectives, from D3Game.quest_info; the act's quest order from D3Game.act_info).
+##
+## Our reading of the data (no rule of the game's own is known to us):
+## - A quest's steps follow each other from its unassigned set ("next_step") on; a set whose next step
+##   is none of its steps (one of its completion steps, or -1) ends the quest, and the act's next quest
+##   becomes the current one, waiting for its unassigned set. A next step of -2 leaves the step as it
+##   is (sets that lead there count other ways of getting on).
+## - A quest range part (start quest and step, end quest and step) holds from its start up to, not
+##   including, its end. A start without a quest is the end's quest; a step that is not one of the
+##   quest's steps or completion steps is its beginning (as -1); a completion step and -3 its end.
+## - Objectives: 0 a conversation played, 2 a monster killed, 3 an actor used, 4 a level area entered,
+##   6 a world entered, 8 a quest completed, 11 a group killed, 12 a game flag set, 13 an event, 14 a
+##   monster of a group killed, 17 any monster in a level area killed. Counts: param_2 for kills, else
+##   one. A set is done when all of its objectives are.
+extends RefCounted
+
+signal changed  # the step of some quest moved (ranges may have changed)
+
+const STORY_STEP := 1000
+const START := -1
+const DONE := -3
+const NO_STEP := -2
+
+var g: Object = null
+var story: Array = []          # quest paths in the act's order
+var infos := {}                # path -> quest_info
+var state := {}                # path -> step uid (-1 waiting for its unassigned set, -3 complete)
+var progress := {}             # "quest|step|set|objective" -> count
+var flags := {}                # game flags set (name -> true)
+var heard := {}                # conversations played (path -> true)
+var ranges := {}               # quest range path -> its parts (quest_range_info), cached
+var log: Array[String] = []
+var _orders := {}              # quest -> step_order, cached
+var _place_now := -1           # current_place, cached until the state changes
+var _active := {}              # range path -> range_active, cached until the state changes
+
+
+func _init() -> void:
+	changed.connect(_forget)
+
+
+func _forget() -> void:
+	_place_now = -1
+	_active.clear()
+
+
+func setup(game: Object, act := "Act\\A1.act") -> void:
+	g = game
+	var act_info: Dictionary = g.call("act_info", act)
+	story = (act_info.get("quests", []) as Array).filter(func(q: Variant) -> bool: return not String(q).is_empty())
+
+
+## A new hero's state: the act's first quest waits for its first conversation.
+func begin() -> void:
+	state.clear()
+	progress.clear()
+	flags.clear()
+	heard.clear()
+	if not story.is_empty():
+		state[story[0]] = START
+	changed.emit()
+
+
+## The state as the hero's save keeps it: [{quest, step}], and back.
+func saved() -> Array:
+	var out := []
+	for q: String in state:
+		out.append({"quest": q, "step": int(state[q])})
+	return out
+
+
+func restore(quests: Array, game_flags: Array = []) -> void:
+	state.clear()
+	progress.clear()
+	flags.clear()
+	for e: Dictionary in quests:
+		var q: Variant = e.get("quest", "")
+		if q is String and not String(q).is_empty():
+			state[q] = int(e.get("step", START))
+	for f: Variant in game_flags:
+		flags[String(f)] = true
+	if state.is_empty():
+		begin()
+		return
+	changed.emit()
+
+
+func info(quest: String) -> Dictionary:
+	if not infos.has(quest):
+		infos[quest] = g.call("quest_info", quest) if g != null else {}
+	return infos[quest]
+
+
+## The quest's steps in the order they follow each other.
+func step_order(quest: String) -> Array:
+	if _orders.has(quest):
+		return _orders[quest]
+	var q := info(quest)
+	var by_uid := {}
+	for st: Dictionary in q.get("steps", []):
+		by_uid[int(st["uid"])] = st
+	var order := []
+	var todo := []
+	for s: Dictionary in q.get("unassigned", []):
+		todo.append(int(s["next_step"]))
+	while not todo.is_empty():
+		var uid: int = todo.pop_front()
+		if order.has(uid) or not by_uid.has(uid):
+			continue
+		order.append(uid)
+		for s: Dictionary in by_uid[uid]["sets"]:
+			todo.append(int(s["next_step"]))
+	for uid: int in by_uid:  # steps no set leads to, last
+		if not order.has(uid):
+			order.append(uid)
+	_orders[quest] = order
+	return order
+
+
+func _step_place(quest: String, step: int) -> int:
+	if step == START:
+		return 0
+	var order := step_order(quest)
+	var at := order.find(step)
+	if at >= 0:
+		return at + 1
+	if step == DONE or step == NO_STEP or (info(quest).get("completion_steps", PackedInt32Array()) as PackedInt32Array).has(step):
+		return STORY_STEP - 1
+	return 0
+
+
+## A place in the story: the act's quests one after the other, each quest's steps in order. A quest
+## outside the act: -1.
+func place(quest: String, step: int) -> int:
+	var qi := story.find(quest)
+	if qi < 0:
+		return -1
+	return qi * STORY_STEP + _step_place(quest, step)
+
+
+## Where the hero is: the furthest act quest it has a state in.
+func current_place() -> int:
+	if _place_now >= 0:
+		return _place_now
+	var best := 0
+	for q: String in state:
+		var p := place(q, int(state[q]))
+		best = maxi(best, p)
+	_place_now = best
+	return best
+
+
+## The act quest the hero is on (the furthest one not complete), "" when none.
+func current_quest() -> String:
+	var best := ""
+	var best_at := -1
+	for q: String in state:
+		var at := story.find(q)
+		if at > best_at and int(state[q]) != DONE:
+			best_at = at
+			best = q
+	return best
+
+
+func range_parts(path: String) -> Array:
+	if not ranges.has(path):
+		ranges[path] = g.call("quest_range_info", path) if g != null else []
+	return ranges[path]
+
+
+## Whether a quest range holds now. A quest outside the act counts by its own state.
+func range_active(path: String) -> bool:
+	if path.is_empty():
+		return true
+	if not _active.has(path):
+		_active[path] = _range_active(path)
+	return _active[path]
+
+
+func _range_active(path: String) -> bool:
+	var parts := range_parts(path)
+	if parts.is_empty():
+		return false
+	var now := current_place()
+	for part: Dictionary in parts:
+		var end_q := String(part["end_quest"])
+		var start_q := String(part["start_quest"])
+		if start_q.is_empty():
+			start_q = end_q
+		var start_step := int(part["start_step"])
+		var end_step := int(part["end_step"])
+		if start_q.is_empty():
+			return true  # no quest on either side
+		if story.has(start_q) and (end_q.is_empty() or story.has(end_q)):
+			var from := place(start_q, start_step)
+			var to := place(end_q, end_step) if not end_q.is_empty() else 1 << 30
+			if now >= from and now < to:
+				return true
+			continue
+		# a quest outside the act: its own state
+		var q := start_q
+		if not state.has(q):
+			continue
+		var at := _step_place(q, int(state[q]))
+		var lo := _step_place(q, start_step)
+		var hi := _step_place(end_q, end_step) if end_q == q else STORY_STEP
+		if at >= lo and at < hi:
+			return true
+	return false
+
+
+func step_is_current(quest: String, step_name_or_uid: Variant) -> bool:
+	if not state.has(quest):
+		return false
+	var cur := int(state[quest])
+	if step_name_or_uid is String:
+		for st: Dictionary in info(quest).get("steps", []):
+			if int(st["uid"]) == cur:
+				return String(st["name"]).to_lower() == String(step_name_or_uid).to_lower()
+		return false
+	return cur == int(step_name_or_uid)
+
+
+func step_name(quest: String) -> String:
+	var cur := int(state.get(quest, START))
+	if cur == START:
+		return "(not started)"
+	if cur == DONE:
+		return "(complete)"
+	for st: Dictionary in info(quest).get("steps", []):
+		if int(st["uid"]) == cur:
+			return String(st["name"])
+	return str(cur)
+
+
+func is_complete(quest: String) -> bool:
+	return int(state.get(quest, START)) == DONE
+
+
+## Something happened: kind "conversation" (path), "monster" (actor path, killed), "actor" (actor path,
+## used), "area" (level area path), "world" (world path), "group" (group name, killed), "flag" (game flag
+## name), "event" (event name), "quest" (quest path, completed).
+func happened(kind: String, what: String) -> void:
+	if kind == "conversation":
+		heard[what] = true
+	if kind == "flag":
+		flags[what] = true
+	var moved := true
+	var guard := 0
+	while moved and guard < 8:  # a step whose objective is already met moves on at once
+		moved = false
+		guard += 1
+		for q: String in state.keys():
+			var step := int(state[q])
+			if step == DONE:
+				continue
+			var sets: Array = info(q).get("unassigned", []) if step == START else _sets_of(q, step)
+			for si in sets.size():
+				var s: Dictionary = sets[si]
+				var done_all := true
+				for o: Dictionary in s["objectives"]:
+					var key := "%s|%d|%d|%d" % [q, step, si, int(o["uid"])]
+					if _matches(o, kind, what):
+						progress[key] = int(progress.get(key, 0)) + 1
+					if int(progress.get(key, 0)) < _needed(o) and not _met(o):
+						done_all = false
+				if done_all and not (s["objectives"] as Array).is_empty():
+					var next := int(s["next_step"])
+					if next == NO_STEP:
+						continue
+					_enter(q, next)
+					moved = true
+					break
+			if moved:
+				break
+		kind = ""  # the event counts once; later rounds only check objectives already met
+
+
+func _sets_of(quest: String, step: int) -> Array:
+	for st: Dictionary in info(quest).get("steps", []):
+		if int(st["uid"]) == step:
+			return st["sets"]
+	return []
+
+
+func _needed(o: Dictionary) -> int:
+	if int(o["kind"]) in [2, 14, 17]:
+		return maxi(int(o["param_2"]), 1)
+	return 1
+
+
+## An objective met by what is already so (a flag set, a conversation heard, a quest complete).
+func _met(o: Dictionary) -> bool:
+	match int(o["kind"]):
+		0:
+			return heard.has(String(o["targets"][0]))
+		8:
+			return is_complete(String(o["targets"][0]))
+		12:
+			return flags.has(String(o["text_1"]))
+	return false
+
+
+func _matches(o: Dictionary, kind: String, what: String) -> bool:
+	var target := String(o["targets"][0])
+	var text := String(o["text_1"])
+	match int(o["kind"]):
+		0:
+			return kind == "conversation" and target == what
+		2:
+			return kind == "monster" and target == what
+		3:
+			return kind == "actor" and target == what
+		4, 17:
+			return kind == ("area" if int(o["kind"]) == 4 else "monster_in_area") and target == what
+		6:
+			return kind == "world" and target == what
+		8:
+			return kind == "quest" and target == what
+		11, 14:
+			return kind == "group" and text.to_lower() == what.to_lower()
+		12:
+			return kind == "flag" and text.to_lower() == what.to_lower()
+		13:
+			return kind == "event" and text.to_lower() == what.to_lower()
+	return false
+
+
+func _enter(quest: String, step: int) -> void:
+	var steps := step_order(quest)
+	if step == -1 or not steps.has(step):
+		state[quest] = DONE
+		log.append("%s complete" % quest.get_file().get_basename())
+		var at := story.find(quest)
+		if at >= 0 and at + 1 < story.size() and not state.has(story[at + 1]):
+			state[story[at + 1]] = START
+		changed.emit()
+		happened("quest", quest)
+		return
+	state[quest] = step
+	log.append("%s: %s" % [quest.get_file().get_basename(), step_name(quest)])
+	changed.emit()
+
+
+## Dev: the quest moves to a step by hand.
+func set_step(quest: String, step: int) -> void:
+	state[quest] = step
+	changed.emit()

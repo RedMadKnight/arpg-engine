@@ -145,6 +145,27 @@ public:
 	// The conversations an actor takes part in (an index over every .cnv, built on first use):
 	// [{"name": "Conversation\<name>.cnv", "kind", "role" (0 primary NPC, 1..4 alternate)}].
 	Array conversations_with(const String &actor);
+	// A quest (.qst): {type, uid, act, "unassigned": [sets], "steps": [{name, uid, "sets": [{next_step,
+	// "objectives": [{uid, kind, param_1, param_2, "targets": [paths], text_1, text_2, hidden}]}]}],
+	// "completion_steps": [uids]}.
+	// A target is its file path ("Actor\\X.acr"), "" when none. kind: d3sno's objective kinds (0 Had
+	// Conversation, 2 Kill Monster, 3 Interact With Actor, 4 Enter Level Area, 6 Enter World, 7 Enter
+	// Trigger, 8 Complete Quest, 12 Game Flag Set, 13 Event Received, ...).
+	PackedByteArray file_bytes(const String &name);  // a game file's bytes as stored (dev and tests)
+	Dictionary quest_info(const String &name);
+	// An act (.act): {"quests": [quest paths in story order], "start_world", "start_entrance",
+	// "start_area"} (ActDefinition: arQuests pair at record +12, 4-byte entries; tStartLocDefault at
+	// record +4032).
+	Dictionary act_info(const String &name);
+	// A script (.scr): {"messages": [{event, unique_id, handler, "filters": [{kind, value, second, text}]}],
+	// "chunk": function} with function = {upvalues, params, vararg, max_stack, "code" (instruction
+	// words), "constants" (null, bool, float or String), "protos": [functions]}; {} when unreadable.
+	Dictionary script_info(const String &name);
+	// A quest range (.qsr): [{start_quest, start_step, end_quest, end_step}], quests as paths.
+	Array quest_range_info(const String &name);
+	// A conversation list (.cnl): [{conversation, requirement, flags, label, player_flag, quest_current,
+	// quest_current_step, quest_assigned, quest_active, quest_complete, quest_range}], files as paths.
+	Array conversation_list_info(const String &name);
 	// d3sno's gbid: the game balance id of a name (case-insensitive hash, signed; -1 for "").
 	static int64_t gbid(const String &name);
 
@@ -222,6 +243,7 @@ private:
 	bool read_bytes(const std::string &name, std::vector<uint8_t> &out);
 	bool read_ani(const String &name, d3::AniFile &ani);
 	std::string path_of(uint32_t group, const char *folder, const char *ext, int32_t handle) const;
+	std::string group_path(int32_t group, int32_t handle) const;  // by d3sno's group table
 	const d3::Power *power_by_handle(int32_t handle);  // read once and kept, for class 22 reads
 	const d3::Power *power_named(const String &name);
 

@@ -11,6 +11,10 @@
 #include "d3/sound.h"
 #include "d3/save.h"
 #include "d3/conversation.h"
+#include "d3/quest.h"
+#include "d3/script.h"
+
+#include <cstring>
 
 #include <algorithm>
 #include <cstdio>
@@ -834,6 +838,241 @@ Array D3Game::conversations_with(const String &actor) {
 }
 
 int64_t D3Game::gbid(const String &name) { return d3::gbid(to_latin1(name)); }
+
+std::string D3Game::group_path(int32_t group, int32_t handle) const {
+	struct G { int32_t id; const char *folder, *ext; };
+	static const G GROUPS[] = { { 1, "Actor", "acr" }, { 2, "Adventure", "adv" }, { 12, "Conversation", "cnv" },
+		{ 13, "ConversationList", "cnl" }, { 15, "Encounter", "enc" }, { 22, "LevelArea", "lvl" },
+		{ 25, "Monster", "mon" }, { 29, "Power", "pow" }, { 31, "Quest", "qst" }, { 33, "Scene", "scn" },
+		{ 35, "Script", "scr" }, { 48, "Worlds", "wrl" }, { 52, "TreasureClass", "trs" },
+		{ 55, "TimedEvent", "tme" }, { 58, "QuestRange", "qsr" }, { 64, "BossEncounter", "bos" } };
+	for (const G &g : GROUPS) {
+		if (g.id == group) {
+			return path_of(uint32_t(group), g.folder, g.ext, handle);
+		}
+	}
+	return std::string();
+}
+
+PackedByteArray D3Game::file_bytes(const String &name) {
+	PackedByteArray out;
+	std::vector<uint8_t> bytes;
+	if (read_bytes(to_latin1(name), bytes)) {
+		out.resize(int64_t(bytes.size()));
+		if (!bytes.empty()) {
+			std::memcpy(out.ptrw(), bytes.data(), bytes.size());
+		}
+	}
+	return out;
+}
+
+Dictionary D3Game::quest_info(const String &name) {
+	Dictionary out;
+	std::vector<uint8_t> bytes;
+	if (!read_bytes(to_latin1(name), bytes)) {
+		return out;
+	}
+	d3::Quest q;
+	std::string message;
+	if (!d3::parse_quest(bytes.data(), bytes.size(), folder_->build(), q, message)) {
+		error_ = from_latin1(message);
+		return out;
+	}
+	auto sets = [this](const std::vector<d3::QuestObjectiveSet> &list) {
+		Array a;
+		for (const d3::QuestObjectiveSet &set : list) {
+			Dictionary sd;
+			sd["next_step"] = set.next_step;
+			Array obs;
+			for (const d3::QuestObjective &o : set.objectives) {
+				Dictionary od;
+				od["uid"] = o.uid;
+				od["kind"] = o.kind;
+				od["param_1"] = o.param_1;
+				od["param_2"] = o.param_2;
+				Array targets;
+				for (int k = 0; k < 2; k++) {
+					targets.push_back(from_latin1(group_path(o.target_group[k], o.target_handle[k])));
+				}
+				od["targets"] = targets;
+				od["text_1"] = from_latin1(o.text_1);
+				od["text_2"] = from_latin1(o.text_2);
+				od["hidden"] = o.hidden;
+				obs.push_back(od);
+			}
+			sd["objectives"] = obs;
+			a.push_back(sd);
+		}
+		return a;
+	};
+	out["type"] = q.type;
+	out["uid"] = q.uid;
+	out["act"] = q.act;
+	out["unassigned"] = sets(q.unassigned);
+	Array steps;
+	for (const d3::QuestStep &st : q.steps) {
+		Dictionary d;
+		d["name"] = from_latin1(st.name);
+		d["uid"] = st.uid;
+		d["sets"] = sets(st.sets);
+		steps.push_back(d);
+	}
+	out["steps"] = steps;
+	PackedInt32Array completion;
+	for (int32_t uid : q.completion_steps) {
+		completion.push_back(uid);
+	}
+	out["completion_steps"] = completion;
+	return out;
+}
+
+Dictionary D3Game::act_info(const String &name) {
+	Dictionary out;
+	std::vector<uint8_t> bytes;
+	if (!read_bytes(to_latin1(name), bytes)) {
+		return out;
+	}
+	try {
+		d3::bin::View v{ bytes.data(), bytes.size(), folder_->build() != "switch" };
+		v.need(0, 0x10 + 4044, "act record");
+		d3::bin::Pair p = v.pair(0x10 + 12, "act quests");
+		d3::bin::View q = v.pair_data(p, "act quests");
+		Array quests;
+		for (uint64_t at = 0; at + 4 <= q.size; at += 4) {
+			quests.push_back(from_latin1(group_path(31, q.i32(at))));
+		}
+		out["quests"] = quests;
+		out["start_world"] = from_latin1(group_path(48, v.i32(0x10 + 4032)));
+		out["start_entrance"] = v.i32(0x10 + 4036);
+		out["start_area"] = from_latin1(group_path(22, v.i32(0x10 + 4040)));
+	} catch (const d3::bin::FormatError &e) {
+		error_ = from_latin1(e.what());
+		return Dictionary();
+	}
+	return out;
+}
+
+static Dictionary lua_function_dict(const d3::LuaFunction &f) {
+	Dictionary d;
+	d["upvalues"] = f.upvalues;
+	d["params"] = f.params;
+	d["vararg"] = f.vararg;
+	d["max_stack"] = f.max_stack;
+	PackedInt64Array code;
+	for (uint32_t w : f.code) {
+		code.push_back(int64_t(w));
+	}
+	d["code"] = code;
+	Array constants;
+	for (const d3::LuaConstant &c : f.constants) {
+		if (c.kind == 1) {
+			constants.push_back(c.boolean);
+		} else if (c.kind == 3) {
+			constants.push_back(c.number);
+		} else if (c.kind == 4) {
+			constants.push_back(String::utf8(c.text.c_str(), int64_t(c.text.size())));
+		} else {
+			constants.push_back(Variant());
+		}
+	}
+	d["constants"] = constants;
+	Array protos;
+	for (const auto &p : f.protos) {
+		protos.push_back(lua_function_dict(*p));
+	}
+	d["protos"] = protos;
+	return d;
+}
+
+Dictionary D3Game::script_info(const String &name) {
+	Dictionary out;
+	std::vector<uint8_t> bytes;
+	if (!read_bytes(to_latin1(name), bytes)) {
+		return out;
+	}
+	d3::Script sc;
+	std::string message;
+	if (!d3::parse_script(bytes.data(), bytes.size(), folder_->build(), sc, message)) {
+		error_ = from_latin1(message);
+		return out;
+	}
+	Array messages;
+	for (const d3::ScriptMessage &m : sc.messages) {
+		Dictionary md;
+		md["event"] = m.event;
+		md["unique_id"] = m.unique_id;
+		md["handler"] = from_latin1(m.handler);
+		Array filters;
+		for (const d3::ScriptFilter &f : m.filters) {
+			Dictionary fd;
+			fd["kind"] = f.kind;
+			fd["value"] = int64_t(f.value);
+			fd["second"] = int64_t(f.second);
+			fd["text"] = from_latin1(f.text);
+			filters.push_back(fd);
+		}
+		md["filters"] = filters;
+		messages.push_back(md);
+	}
+	out["messages"] = messages;
+	if (sc.chunk) {
+		out["chunk"] = lua_function_dict(*sc.chunk);
+	}
+	return out;
+}
+
+Array D3Game::quest_range_info(const String &name) {
+	Array out;
+	std::vector<uint8_t> bytes;
+	if (!read_bytes(to_latin1(name), bytes)) {
+		return out;
+	}
+	std::vector<d3::QuestRangePart> parts;
+	std::string message;
+	if (!d3::parse_quest_range(bytes.data(), bytes.size(), folder_->build(), parts, message)) {
+		error_ = from_latin1(message);
+		return out;
+	}
+	for (const d3::QuestRangePart &r : parts) {
+		Dictionary d;
+		d["start_quest"] = from_latin1(group_path(31, r.start_quest));
+		d["start_step"] = r.start_step;
+		d["end_quest"] = from_latin1(group_path(31, r.end_quest));
+		d["end_step"] = r.end_step;
+		out.push_back(d);
+	}
+	return out;
+}
+
+Array D3Game::conversation_list_info(const String &name) {
+	Array out;
+	std::vector<uint8_t> bytes;
+	if (!read_bytes(to_latin1(name), bytes)) {
+		return out;
+	}
+	std::vector<d3::ConversationListEntry> entries;
+	std::string message;
+	if (!d3::parse_conversation_list(bytes.data(), bytes.size(), folder_->build(), entries, message)) {
+		error_ = from_latin1(message);
+		return out;
+	}
+	for (const d3::ConversationListEntry &e : entries) {
+		Dictionary d;
+		d["conversation"] = from_latin1(group_path(12, e.conversation));
+		d["requirement"] = e.requirement;
+		d["flags"] = int64_t(e.flags);
+		d["label"] = from_latin1(e.label);
+		d["player_flag"] = from_latin1(e.player_flag);
+		d["quest_current"] = from_latin1(group_path(31, e.quest_current));
+		d["quest_current_step"] = e.quest_current_step;
+		d["quest_assigned"] = from_latin1(group_path(31, e.quest_assigned));
+		d["quest_active"] = from_latin1(group_path(31, e.quest_active));
+		d["quest_complete"] = from_latin1(group_path(31, e.quest_complete));
+		d["quest_range"] = from_latin1(group_path(58, e.quest_range));
+		out.push_back(d);
+	}
+	return out;
+}
 
 String D3Game::sno_name(int group, int handle) const {
 	std::string name;
@@ -2259,6 +2498,12 @@ void D3Game::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("ambient_info", "name"), &D3Game::ambient_info);
 	ClassDB::bind_method(D_METHOD("conversation_info", "name"), &D3Game::conversation_info);
 	ClassDB::bind_method(D_METHOD("conversations_with", "actor"), &D3Game::conversations_with);
+	ClassDB::bind_method(D_METHOD("file_bytes", "name"), &D3Game::file_bytes);
+	ClassDB::bind_method(D_METHOD("quest_info", "name"), &D3Game::quest_info);
+	ClassDB::bind_method(D_METHOD("act_info", "name"), &D3Game::act_info);
+	ClassDB::bind_method(D_METHOD("script_info", "name"), &D3Game::script_info);
+	ClassDB::bind_method(D_METHOD("quest_range_info", "name"), &D3Game::quest_range_info);
+	ClassDB::bind_method(D_METHOD("conversation_list_info", "name"), &D3Game::conversation_list_info);
 	ClassDB::bind_static_method("D3Game", D_METHOD("gbid", "name"), &D3Game::gbid);
 	ClassDB::bind_method(D_METHOD("world_info", "name"), &D3Game::world_info);
 	ClassDB::bind_method(D_METHOD("string_list", "name"), &D3Game::string_list);

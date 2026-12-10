@@ -37,6 +37,7 @@ func _run() -> void:
 	_attachment_checks()
 	_reparent_checks()
 	_native_hardpoint_checks()
+	_lua_checks()
 	check(ExportIndex.link(null).is_empty(), "a null link is empty")
 	check(ExportIndex.missing_data(index.read_json("acr", 9101), app_json) == "", "the fixture export has every field the viewer uses")
 	check(ExportIndex.missing_data({"looks": []}, null).contains("0.29"), "no appearance JSON: older than 0.29")
@@ -111,6 +112,29 @@ func _run() -> void:
 
 
 ## Hardpoints of a mesh read directly, named by their hash (Attachments.native_json).
+## lua_vm.gd on a hand-built function: (a, b) -> Host(a + b), where Host answers at once or suspends.
+func _lua_checks() -> void:
+	var Lua := preload("res://viewer/lua_vm.gd")
+	var abc := func(op: int, a: int, b: int, c: int) -> int: return op | a << 6 | c << 14 | b << 23
+	var abx := func(op: int, a: int, bx: int) -> int: return op | a << 6 | bx << 14
+	var code := PackedInt64Array([abc.call(Lua.ADD, 2, 0, 1), abx.call(Lua.GETGLOBAL, 3, 0), abc.call(Lua.MOVE, 4, 2, 0),
+			abc.call(Lua.CALL, 3, 2, 2), abc.call(Lua.RETURN, 3, 2, 0)])
+	var fn := {"upvalues": 0, "params": 2, "vararg": 0, "max_stack": 6, "code": code, "constants": ["Host"], "protos": []}
+	var vm := Lua.new()
+	vm.globals.set_value("Host", func(a: Array) -> Array: return [float(a[0]) * 10.0])
+	var th = vm.start(vm.load_chunk(fn), [1.0, 2.0])
+	vm.resume(th)
+	check(th.done and th.failed == "" and th.results == [30.0], "Lua: an addition and a host call give 30: %s %s" % [th.results, th.failed])
+	vm.globals.set_value("Host", func(_a: Array) -> Variant: return Lua.Suspend.new("wait", 1.0))
+	th = vm.start(vm.load_chunk(fn), [1.0, 2.0])
+	vm.resume(th)
+	check(not th.done and th.suspended != null and is_equal_approx(th.suspended.seconds, 1.0), "Lua: a host call suspends the thread")
+	vm.resume(th, [7.0])
+	check(th.done and th.results == [7.0], "Lua: resumed, the host's answer is the result: %s" % [th.results])
+	check(Lua.to_text(3.0) == "3" and Lua.to_text(2.5) == "2.5" and not Lua.truthy(false) and Lua.truthy(0.0),
+			"Lua: numbers print as Lua's, false and nil are the only false values")
+
+
 func _native_hardpoint_checks() -> void:
 	var info := {"hardpoints": [
 		{"index": 0, "hash": Outfit.name_hash("hp_helm"), "flag": 0, "bone": 3,

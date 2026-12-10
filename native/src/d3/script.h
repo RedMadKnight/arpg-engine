@@ -1,0 +1,51 @@
+// Scripts (.scr, group 35), ported from d3sno scripts.py and luachunk.py. A script is a message map
+// (pair +0x30, count +0x40; Switch entries of 192 bytes: event id +0, unique id +4, four filters from
+// +8, 24 bytes each: value +0, second value +4, kind +16; the filters' string pairs from +0x68, 16
+// bytes apart; the handler name's pair +0xA8) and a compiled Lua 5.1 chunk (pair +0x20; header
+// "\x1BLuaQ", format 0, little-endian on Switch with 4-byte ints, 8-byte size_t, 4-byte
+// instructions and 8-byte numbers). Filter kinds with a float value: 2; a float range: 3, 22; no
+// value: -1, 0, 12, 20, 25 (d3sno _NO_VALUE_KINDS); others an integer or a handle.
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace d3 {
+
+struct ScriptFilter {
+	int32_t kind = -1;
+	uint32_t value = 0, second = 0;
+	std::string text;
+};
+
+struct ScriptMessage {
+	int32_t event = -1, unique_id = 0;
+	ScriptFilter filters[4];
+	std::string handler;
+};
+
+struct LuaConstant {
+	int kind = 0;  // 0 nil, 1 boolean, 3 number, 4 string
+	bool boolean = false;
+	double number = 0.0;
+	std::string text;
+};
+
+struct LuaFunction {
+	int upvalues = 0, params = 0, vararg = 0, max_stack = 0;
+	std::vector<uint32_t> code;
+	std::vector<LuaConstant> constants;
+	std::vector<std::unique_ptr<LuaFunction>> protos;
+};
+
+struct Script {
+	std::vector<ScriptMessage> messages;
+	std::unique_ptr<LuaFunction> chunk;  // null: no chunk
+};
+
+bool parse_script(const uint8_t *data, size_t size, const std::string &build, Script &out, std::string &error);
+
+}  // namespace d3

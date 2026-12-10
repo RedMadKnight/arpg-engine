@@ -1,21 +1,65 @@
-## The player's heroes, each kept in its own file under user://heroes (JSON): its name, class actor
-## (e.g. Barbarian_Female), level, experience, gold, the items it carries and wears (item gbids and
-## backpack places), its skill bar, the difficulty and the place it was last in. Our own format, not
-## the game's saves; one file per hero so a hero is created, saved and deleted on its own.
+## The player's heroes, kept as the game keeps them (the console save layout): one hero record per
+## hero, user://heroes/<16 hex>.dat (D3.Hero.SavedDefinition behind the save XOR stream, written and
+## read by the native D3Game save calls), and user://account.dat (its last_played_hero_id) and
+## user://profile.dat beside the folder. What the game's record has no place for goes to a small side
+## file, user://heroes/<16 hex>.json: the class actor, our world path, "started", experience, gold,
+## difficulty, which carried items are two cells tall, and the names behind the SNO handles (so a hero
+## reads back whole without the game folder).
+##
+## The hero dictionary main.gd and menus.gd use: {id (the 16 hex digits), name, actor
+## ("Actor\\Barbarian_Male.acr"), level, xp (towards the next level), gold, carried [{gbid, x, y, tall}],
+## equipped {"slot": gbid} (body slots 1-13, inventory.gd), skills [5 power paths or ""], difficulty,
+## world, started, created, played, time_played, save_point {world, number}, quests [{quest, step}]}.
+##
+## Where each key goes in the record: name, level, flags (female) and class (gbid_class of the class
+## row) to the digest, with created / played as create_time / last_played_time and the last quest as
+## last_played_quest; level (and the experience to the next level, when use_game gave a level_xp) to
+## saved_attributes; skills to saved_data.active_skills, save_point to saved_data.save_point, quests to
+## saved_quest and the digest's quest_history; items to the item list (backpack slot 272, square
+## y * 10 + x; body slots 288-480), each with a generator of {Items, gbid}. Fields of a record we did
+## not write (a game's save) are kept as they are.
+##
+## SNO handles (worlds, quests, powers) and the class row need the game folder: main.gd hands it over
+## with use_game(). Without it the handles are written as -1 and the names live in the side file only.
+## Old heroes of the earlier JSON format (user://heroes/*.json with no .dat) are converted on list(),
+## and the old file is kept as *.json.old.
 extends RefCounted
 
-const DIR := "user://heroes"
 const NAME_LENGTH := 12  # letters, as the game's hero names
+const BACKPACK := 272
+const COLUMNS := 10  # our backpack's width (the game's grid width is not known)
+## inventory.gd's body slot -> the save's item_slot
+const BODY_SLOTS := {1: 288, 2: 304, 3: 320, 4: 336, 5: 352, 6: 368, 7: 384, 8: 400, 9: 416, 10: 432,
+		11: 464, 12: 448, 13: 480}
+const SAVED_LEVEL := 80
+const SAVED_EXP_NEXT_LO := 64
+const SAVED_EXP_NEXT_HI := 65
+const GB_ITEMS := 2
+const FEMALE := 2  # player_flags bit 1
+
+static var dir := "user://heroes"  # the heroes folder; account.dat and profile.dat go beside it
+static var native: Object = null  # an opened D3Game (SNO names and handles)
+static var classes: Array = []  # the Heros rows: [{name, male, female}] (loot.gd's heroes)
+static var level_xp := Callable()  # level -> experience from it to the next (loot.gd's level_xp)
+static var _codec_instance: Object = null
 
 
-## The heroes, the last played first.
+## The game folder for SNO handles and the class rows; level_xp lets the record carry the experience.
+static func use_game(game: Object, hero_classes: Array = [], xp_to_next: Callable = Callable()) -> void:
+	native = game
+	classes = hero_classes
+	level_xp = xp_to_next
+
+
+## The heroes, the last played first. Old JSON heroes are converted first.
 static func list() -> Array:
 	var out := []
-	var d := DirAccess.open(DIR)
+	_convert_old()
+	var d := DirAccess.open(dir)
 	if d == null:
 		return out
 	for f in d.get_files():
-		if f.ends_with(".json"):
+		if f.ends_with(".dat"):
 			var hero := read(f.get_basename())
 			if not hero.is_empty():
 				out.append(hero)
@@ -23,38 +67,144 @@ static func list() -> Array:
 	return out
 
 
+## A hero by its id (the file's 16 hex digits); {} when it cannot be read.
 static func read(id: String) -> Dictionary:
-	var text := FileAccess.get_file_as_string("%s/%s.json" % [DIR, id])
-	var data: Variant = JSON.parse_string(text) if not text.is_empty() else null
-	if not data is Dictionary:
+	var codec := _codec()
+	if codec == null or id.is_empty():
 		return {}
-	(data as Dictionary)["id"] = id
-	return data
+	var bytes := FileAccess.get_file_as_bytes(_dat(id))
+	if bytes.is_empty():
+		return {}
+	var info: Dictionary = codec.call("hero_save_info", bytes)
+	var rec: Dictionary = info.get("record", {})
+	if not rec.has("digest"):
+		return {}  # the game drops a hero without a digest; we only skip it
+	var side := _read_side(id)
+	var digest: Dictionary = rec["digest"]
+	var data: Dictionary = rec.get("saved_data", {})
+	var female := (int(digest.get("player_flags", 0)) & FEMALE) != 0
+	var level := int(digest.get("level", 1))
+	var hero := {"id": id, "name": String(digest.get("hero_name", "")), "level": level,
+			"actor": String(side.get("actor", "")), "gold": int(side.get("gold", 0)),
+			"difficulty": int(side.get("difficulty", 0)), "world": String(side.get("world", "")),
+			"started": bool(side.get("started", rec.has("saved_data"))),
+			"created": int(digest.get("create_time", 0)), "time_played": int(digest.get("time_played", 0))}
+	hero["played"] = int(digest.get("last_played_time", hero["created"]))
+	if String(hero["actor"]).is_empty():
+		hero["actor"] = _actor_of(int(digest.get("gbid_class", 0)), female)
+	# experience: ours, else from the record's experience to the next level
+	if side.has("xp"):
+		hero["xp"] = int(side["xp"])
+	else:
+		var attrs: Array = rec.get("saved_attributes", {}).get("attributes", [])
+		var lo: Variant = _attr(attrs, SAVED_EXP_NEXT_LO)
+		var hi: Variant = _attr(attrs, SAVED_EXP_NEXT_HI)
+		hero["xp"] = 0
+		if level_xp.is_valid() and lo != null:
+			var next := (int(lo) & 0xFFFFFFFF) | ((int(hi) if hi != null else 0) << 32)
+			hero["xp"] = maxi(0, int(level_xp.call(level)) - next)
+	# items
+	var tall: Dictionary = side.get("tall", {})
+	var carried := []
+	var equipped := {}
+	for it: Dictionary in rec.get("items", {}).get("items", []):
+		if int(it.get("hireling_class", 0)) != 0:
+			continue
+		var gbid := int(it.get("generator", {}).get("gb_handle", {}).get("gbid", -1))
+		var slot := int(it.get("item_slot", 0))
+		if slot == BACKPACK:
+			var sq := int(it.get("square_index", 0))
+			var key := str(int(it.get("id", {}).get("id_low", 0)))
+			carried.append({"gbid": gbid, "x": sq % COLUMNS, "y": sq / COLUMNS, "tall": bool(tall.get(key, false))})
+		else:
+			for body: int in BODY_SLOTS:
+				if BODY_SLOTS[body] == slot:
+					equipped[str(body)] = gbid
+	hero["carried"] = carried
+	hero["equipped"] = equipped
+	# skills, save point, quests: names from the game folder, else from the side file
+	var skill_names: Array = side.get("skills", [])
+	var skills := []
+	var active: Array = data.get("active_skills", [])
+	for i in maxi(active.size(), skill_names.size()):
+		var h := int(active[i].get("sno_skill", -1)) if i < active.size() else -1
+		var known := String(skill_names[i]) if i < skill_names.size() else ""
+		skills.append(_path_of(h, known, "Power", "pow"))
+	hero["skills"] = skills
+	if data.has("save_point") or side.has("save_point_world"):
+		var sp: Dictionary = data.get("save_point", {})
+		hero["save_point"] = {"world": _path_of(int(sp.get("sno_world", -1)), String(side.get("save_point_world", "")),
+				"Worlds", "wrl"), "number": int(sp.get("savepoint_number", -1))}
+	var quest_names: Array = side.get("quests", [])
+	var quests := []
+	var saved: Array = rec.get("saved_quest", [])
+	for i in saved.size():
+		var q: Dictionary = saved[i]
+		var h := int(q.get("sno_quest", -1))
+		var known: Variant = quest_names[i] if i < quest_names.size() else null
+		var quest: Variant = h
+		if known is String and not String(known).is_empty():
+			quest = _path_of(h, String(known), "Quest", "qst")
+		elif native != null:
+			var named := _path_of(h, "", "Quest", "qst")
+			if not named.is_empty():
+				quest = named
+		quests.append({"quest": quest, "step": int(q.get("current_step_uid", -1))})
+	hero["quests"] = quests
+	return hero
 
 
-## Writes a hero (a new one gets its id); returns the id.
+## Writes a hero (a new one gets its id); returns the id, "" when it cannot be written.
 static func write(hero: Dictionary) -> String:
-	DirAccess.make_dir_recursive_absolute(DIR)
-	var id := String(hero.get("id", ""))
-	if id.is_empty():
-		id = "%d_%04d" % [int(Time.get_unix_time_from_system()), randi() % 10000]
-		hero["id"] = id
-	var f := FileAccess.open("%s/%s.json" % [DIR, id], FileAccess.WRITE)
-	if f == null:
+	var codec := _codec()
+	if codec == null:
+		push_error("heroes: the native module (D3Game) is needed to write heroes")
 		return ""
-	f.store_string(JSON.stringify(hero, "\t"))
+	DirAccess.make_dir_recursive_absolute(dir)
+	var id := String(hero.get("id", ""))
+	var rec := {}
+	if _is_id(id) and FileAccess.file_exists(_dat(id)):
+		rec = codec.call("hero_save_info", FileAccess.get_file_as_bytes(_dat(id))).get("record", {})
+	if rec.is_empty():
+		var made: PackedByteArray = codec.call("hero_save_new", {"name": String(hero.get("name", "Hero")),
+				"class_gbid": _class_gbid(String(hero.get("actor", ""))), "create_time": int(hero.get("created", _now())),
+				"existing_ids": _taken_ids()})
+		var info: Dictionary = codec.call("hero_save_info", made)
+		rec = info.get("record", {})
+		if not _is_id(id):
+			id = String(info.get("summary", {}).get("file_name", "")).get_basename()
+	if rec.is_empty() or not _is_id(id):
+		push_error("heroes: cannot build the record: " + String(codec.call("get_error")))
+		return ""
+	hero["id"] = id
+	var side := _fill_record(rec, hero)
+	var bytes: PackedByteArray = codec.call("hero_save_bytes", rec)
+	if bytes.is_empty():
+		push_error("heroes: cannot write %s: %s" % [id, String(codec.call("get_error"))])
+		return ""
+	if not _store(_dat(id), bytes):
+		return ""
+	var f := FileAccess.open(_side(id), FileAccess.WRITE)
+	if f != null:
+		f.store_string(JSON.stringify(side, "\t"))
+	_touch_account(rec["digest"]["hero_id"])
 	return id
 
 
+## Deletes a hero: its record and side file.
 static func remove(id: String) -> void:
-	DirAccess.remove_absolute("%s/%s.json" % [DIR, id])
+	if not _is_id(id):
+		return
+	DirAccess.remove_absolute(_dat(id))
+	DirAccess.remove_absolute(_side(id))
 
 
 ## A new hero of a class actor, at the first level with nothing on it.
 static func create(name: String, actor: String) -> Dictionary:
+	var now := _now()
 	var hero := {"name": name, "actor": actor, "level": 1, "xp": 0, "gold": 0, "carried": [], "equipped": {},
-			"skills": [], "difficulty": 0, "world": "", "created": int(Time.get_unix_time_from_system()),
-			"played": int(Time.get_unix_time_from_system())}
+			"skills": [], "difficulty": 0, "world": "", "started": false, "created": now, "played": now,
+			"quests": []}
 	write(hero)
 	return hero
 
@@ -67,3 +217,302 @@ static func valid_name(name: String) -> bool:
 		if not (c.to_upper() != c.to_lower()):
 			return false
 	return true
+
+
+# --- the record ---
+
+## Puts the hero's keys into the record (kept fields stay); returns the side file's dictionary.
+static func _fill_record(rec: Dictionary, hero: Dictionary) -> Dictionary:
+	var actor := String(hero.get("actor", ""))
+	var level := int(hero.get("level", 1))
+	var digest: Dictionary = rec["digest"]
+	digest["hero_name"] = String(hero.get("name", digest.get("hero_name", "")))
+	if not actor.is_empty():
+		digest["gbid_class"] = _class_gbid(actor)
+		var flags := int(digest.get("player_flags", 0)) & ~FEMALE
+		digest["player_flags"] = flags | (FEMALE if actor.to_lower().contains("_female") else 0)
+	digest["level"] = level
+	if hero.has("created"):
+		digest["create_time"] = int(hero["created"])
+	digest["last_played_time"] = int(hero.get("played", _now()))
+	if hero.has("time_played"):
+		digest["time_played"] = int(hero["time_played"])
+	# attributes
+	if not rec.has("saved_attributes"):
+		rec["saved_attributes"] = {"gb_handle": {"game_balance_type": 7, "gbid": -1}}
+	var sa: Dictionary = rec["saved_attributes"]
+	if not sa.has("attributes"):
+		sa["attributes"] = []
+	var attrs: Array = sa["attributes"]
+	_set_attr(attrs, SAVED_LEVEL, level)
+	if level_xp.is_valid() and int(level_xp.call(level)) > 0:
+		var next := maxi(0, int(level_xp.call(level)) - int(hero.get("xp", 0)))
+		_set_attr(attrs, SAVED_EXP_NEXT_LO, _int32(next & 0xFFFFFFFF))
+		_set_attr(attrs, SAVED_EXP_NEXT_HI, _int32((next >> 32) & 0xFFFFFFFF))
+	# saved data: skills and the save point (the game fills the rest on first entry; we write defaults)
+	var side := {"actor": actor, "world": String(hero.get("world", "")), "started": bool(hero.get("started", false)),
+			"xp": int(hero.get("xp", 0)), "gold": int(hero.get("gold", 0)), "difficulty": int(hero.get("difficulty", 0))}
+	var skills: Array = hero.get("skills", [])
+	var save_point: Dictionary = hero.get("save_point", {})
+	if bool(hero.get("started", false)) or not skills.is_empty() or not save_point.is_empty():
+		if not rec.has("saved_data"):
+			rec["saved_data"] = {}
+		var data: Dictionary = rec["saved_data"]
+		if hero.has("time_played"):
+			data["time_played"] = int(hero["time_played"])
+		var active := []
+		for s in skills:
+			active.append({"sno_skill": _handle_of(String(s)), "rune_type": -1})
+		data["active_skills"] = active
+		if not save_point.is_empty():
+			var world := String(save_point.get("world", ""))
+			data["save_point"] = {"sno_world": _handle_of(world), "savepoint_number": int(save_point.get("number", -1)),
+					"creates_portal": int(data.get("save_point", {}).get("creates_portal", 0))}
+			side["save_point_world"] = world
+	side["skills"] = skills.map(func(s: Variant) -> String: return String(s))
+	# quests: saved_quest, the digest's history and its last quest
+	if hero.has("quests"):
+		var saved := []
+		var history := []
+		var names := []
+		for q: Dictionary in hero["quests"]:
+			var quest: Variant = q.get("quest", -1)
+			var h := int(quest) if quest is int else _handle_of(String(quest))
+			var step := int(q.get("step", -1))
+			saved.append({"sno_quest": h, "current_step_uid": step})
+			history.append({"sno_quest": h, "highest_played_quest_step": step})
+			names.append(String(quest) if quest is String else "")
+		rec["saved_quest"] = saved
+		digest["quest_history"] = history
+		digest["last_played_quest"] = saved[-1]["sno_quest"] if not saved.is_empty() else -1
+		digest["last_played_quest_step"] = saved[-1]["current_step_uid"] if not saved.is_empty() else -1
+		side["quests"] = names
+		if saved.is_empty():
+			rec.erase("saved_quest")
+			digest.erase("quest_history")
+	# items: the hero's own rebuilt (an item already there with the same gbid and place keeps its
+	# record: seed, affixes), the followers' kept
+	if hero.has("carried") or hero.has("equipped"):
+		var old: Array = rec.get("items", {}).get("items", [])
+		var kept := []
+		var pool := {}
+		var used := {}
+		for it: Dictionary in old:
+			if int(it.get("hireling_class", 0)) != 0:
+				kept.append(it)
+				used[int(it.get("id", {}).get("id_low", 0))] = true
+			else:
+				var k := _item_key(it)
+				if not pool.has(k):
+					pool[k] = []
+				pool[k].append(it)
+		var tall := {}
+		var next_id := [1]
+		var place := func(gbid: int, slot: int, square: int) -> Dictionary:
+			var k := "%d|%d|%d" % [gbid, slot, square]
+			if pool.has(k) and not pool[k].is_empty():
+				var it: Dictionary = pool[k].pop_front()
+				used[int(it.get("id", {}).get("id_low", 0))] = true
+				kept.append(it)
+				return it
+			while used.has(next_id[0]):
+				next_id[0] += 1
+			used[next_id[0]] = true
+			var it := {"id": {"id_high": 0, "id_low": next_id[0]}, "hireling_class": 0, "item_slot": slot,
+					"square_index": square, "used_socket_count": 0,
+					"generator": {"seed": 0, "gb_handle": {"game_balance_type": GB_ITEMS, "gbid": gbid}, "flags": 0,
+						"durability": 0, "stack_size": 1}}
+			kept.append(it)
+			return it
+		for e: Dictionary in hero.get("carried", []):
+			var it: Dictionary = place.call(int(e.get("gbid", -1)), BACKPACK, int(e.get("y", 0)) * COLUMNS + int(e.get("x", 0)))
+			if bool(e.get("tall", false)):
+				tall[str(int(it["id"]["id_low"]))] = true
+		var worn: Dictionary = hero.get("equipped", {})
+		for slot in worn:
+			var body := int(slot)
+			if BODY_SLOTS.has(body):
+				place.call(int(worn[slot]), BODY_SLOTS[body], 0)
+		rec["items"] = {"items": kept}
+		side["tall"] = tall
+	return side
+
+
+static func _item_key(it: Dictionary) -> String:
+	return "%d|%d|%d" % [int(it.get("generator", {}).get("gb_handle", {}).get("gbid", -1)), int(it.get("item_slot", 0)),
+			int(it.get("square_index", 0))]
+
+
+static func _attr(attrs: Array, saved_id: int) -> Variant:
+	var key := int(ClassDB.class_call_static("D3Game", "save_attribute_key", saved_id, -1))
+	for a: Dictionary in attrs:
+		if int(a.get("key", 0)) == key:
+			return int(a.get("value", 0))
+	return null
+
+
+static func _set_attr(attrs: Array, saved_id: int, value: int) -> void:
+	var key := int(ClassDB.class_call_static("D3Game", "save_attribute_key", saved_id, -1))
+	for a: Dictionary in attrs:
+		if int(a.get("key", 0)) == key:
+			a["value"] = value
+			return
+	attrs.append({"key": key, "value": value})
+
+
+static func _int32(v: int) -> int:
+	return v - 0x100000000 if v >= 0x80000000 else v
+
+
+## The class row's gbid for a class actor; without the rows, the gbid of the actor's class word
+## (Barbarian_Female -> "Barbarian").
+static func _class_gbid(actor: String) -> int:
+	for row: Dictionary in classes:
+		if String(row.get("male", "")).to_lower() == actor.to_lower() or String(row.get("female", "")).to_lower() == actor.to_lower():
+			return int(ClassDB.class_call_static("D3Game", "gbid", String(row.get("name", ""))))
+	var word := _base_name(actor)
+	for suffix in ["_Female", "_Male"]:
+		if word.to_lower().ends_with(suffix.to_lower()):
+			word = word.left(word.length() - suffix.length())
+	return int(ClassDB.class_call_static("D3Game", "gbid", word))
+
+
+static func _actor_of(class_gbid: int, female: bool) -> String:
+	for row: Dictionary in classes:
+		if int(ClassDB.class_call_static("D3Game", "gbid", String(row.get("name", "")))) == class_gbid:
+			return String(row.get("female" if female else "male", ""))
+	return ""
+
+
+# --- SNO names and handles (the game folder's index) ---
+
+## "Folder\\Name.ext" -> its SNO handle, -1 when the game folder or the index does not have it.
+static func _handle_of(path: String) -> int:
+	if native == null or path.is_empty():
+		return -1
+	var cut := maxi(path.rfind(char(92)), path.rfind("/"))
+	var ext := path.get_extension()
+	if cut < 0 or ext.is_empty():
+		return -1
+	var group := int(native.call("sno_group", path.left(cut) + char(92) + "*." + ext))
+	return int(native.call("sno_handle", group, _base_name(path))) if group >= 0 else -1
+
+
+## A handle as "Folder\\Name.ext" from the game folder, else the name kept in the side file.
+static func _path_of(handle: int, known: String, folder: String, ext: String) -> String:
+	if not known.is_empty() or handle == -1 or native == null:
+		return known
+	var group := int(native.call("sno_group", folder + char(92) + "*." + ext))
+	if group < 0:
+		return known
+	var name := String(native.call("sno_name", group, handle))
+	return "" if name.is_empty() else folder + char(92) + name + "." + ext
+
+
+static func _base_name(path: String) -> String:
+	var cut := maxi(path.rfind(char(92)), path.rfind("/"))
+	return path.substr(cut + 1).get_basename()
+
+
+# --- files ---
+
+static func _codec() -> Object:
+	if native != null:
+		return native
+	if _codec_instance == null and ClassDB.class_exists("D3Game"):
+		_codec_instance = ClassDB.instantiate("D3Game")
+	return _codec_instance
+
+
+static func _dat(id: String) -> String:
+	return "%s/%s.dat" % [dir, id]
+
+
+static func _side(id: String) -> String:
+	return "%s/%s.json" % [dir, id]
+
+
+static func _is_id(id: String) -> bool:
+	return id.length() == 16 and id.is_valid_hex_number(false)
+
+
+static func _now() -> int:
+	return int(Time.get_unix_time_from_system())
+
+
+static func _read_side(id: String) -> Dictionary:
+	var text := FileAccess.get_file_as_string(_side(id))
+	var data: Variant = JSON.parse_string(text) if not text.is_empty() else null
+	return data if data is Dictionary else {}
+
+
+## The low 32 bits of every hero id in the folder (a new id must not repeat them).
+static func _taken_ids() -> Array:
+	var out := []
+	var d := DirAccess.open(dir)
+	if d != null:
+		for f in d.get_files():
+			if f.ends_with(".dat") and _is_id(f.get_basename()):
+				out.append(f.get_basename().substr(8).hex_to_int())
+	return out
+
+
+static func _store(path: String, bytes: PackedByteArray) -> bool:
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	if f == null:
+		push_error("heroes: cannot write " + path)
+		return false
+	f.store_buffer(bytes)
+	return true
+
+
+## account.dat names the last played hero (a new default account when there is none; an account of
+## an older release, or one that does not read, is left alone); profile.dat is made when missing.
+static func _touch_account(hero_id: Dictionary) -> void:
+	var codec := _codec()
+	var root := dir.get_base_dir()
+	var account := root.path_join("account.dat")
+	var id_low := int(hero_id.get("id_low", 0))
+	if FileAccess.file_exists(account):
+		var info: Dictionary = codec.call("account_save_info", FileAccess.get_file_as_bytes(account))
+		if info.is_empty() or bool(info.get("summary", {}).get("needs_upgrade", true)):
+			return
+		var rec: Dictionary = info["record"]
+		if not rec.has("digest"):
+			return
+		rec["digest"]["last_played_hero_id"] = {"id_high": 0, "id_low": id_low}
+		var bytes: PackedByteArray = codec.call("account_save_bytes", rec)
+		if not bytes.is_empty():
+			_store(account, bytes)
+	else:
+		_store(account, codec.call("account_save_new", id_low))
+	var profile := root.path_join("profile.dat")
+	if not FileAccess.file_exists(profile):
+		_store(profile, codec.call("profile_save_bytes", {"account_profile": {}}))
+
+
+## The earlier format: user://heroes/<id>.json holding the whole hero, with no .dat beside it. Each is
+## written as a record once and kept as <id>.json.old.
+static func _convert_old() -> void:
+	var d := DirAccess.open(dir)
+	if d == null or _codec() == null:
+		return
+	for f in d.get_files():
+		if not f.ends_with(".json") or _is_id(f.get_basename()):
+			continue
+		var path := dir.path_join(f)
+		var data: Variant = JSON.parse_string(FileAccess.get_file_as_string(path))
+		if not data is Dictionary:
+			continue
+		var hero: Dictionary = data
+		hero.erase("id")
+		if not hero.has("started"):
+			hero["started"] = not String(hero.get("world", "")).is_empty()
+		if write(hero).is_empty():
+			continue
+		var old := path + ".old"
+		var n := 1
+		while FileAccess.file_exists(old):
+			old = "%s.old%d" % [path, n]
+			n += 1
+		DirAccess.rename_absolute(path, old)

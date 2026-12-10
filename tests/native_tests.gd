@@ -5,6 +5,7 @@ extends SceneTree
 ##   godot --headless --path . --script res://tests/native_tests.gd
 
 const SfxLib := preload("res://viewer/sfx.gd")
+const HeroesLib := preload("res://viewer/heroes.gd")
 
 const DIR := "res://tests/fixture/cpk"
 
@@ -332,6 +333,10 @@ func _initialize() -> void:
 	check(game.sno_name(2, 10) == "", "sno_name of another group is empty")
 	check(game.sno_handle(1, "ta gate (prison)") == -7, "sno_handle folds case")
 	check(game.sno_handle(3, "TA_Box") == -1, "sno_handle in the wrong group")
+	check(game.sno_group("Actor\\*.acr") == 1 and game.sno_group("Scene\\*.scn") == 33,
+			"sno_group by the folder's names: %d %d" % [game.sno_group("Actor\\*.acr"), game.sno_group("Scene\\*.scn")])
+	check(game.sno_group("Appearance\\*.app") == -1, "sno_group of a name in three groups (TA_Rig) is not decided")
+	check(game.sno_group("Worlds\\*.wrl") == -1, "sno_group without indexed names is -1")
 	_check_appearance(game)
 	_check_animation(game)
 	_check_world(game)
@@ -341,6 +346,7 @@ func _initialize() -> void:
 	_check_sound(game)
 	_check_loot(game)
 	_check_saves(game)
+	_check_heroes(game)
 	check(not game.has("Actor\\Missing.acr"), "has() of a missing file")
 	game.read("Actor\\Missing.acr")
 	check(not game.get_error().is_empty(), "reading a missing file sets an error")
@@ -578,3 +584,116 @@ func _check_saves(game: RefCounted) -> void:
 	check(D3Game.save_bits_unpack(packed["bitfield"], 5) == PackedInt32Array([40, 41, 50]), "bits unpacked")
 	check(D3Game.save_bits_pack(PackedInt32Array([3]))["bitfield_leading_null_bytes"] == 0, "no trimming below 32")
 	check(not D3Game.save_bits_pack(PackedInt32Array([0, 1000]))["use_bitfield"], "a sparse spread stays a plain list")
+
+
+
+## viewer/heroes.gd on the game's hero records, in a test folder of its own (user://_heroes_test).
+const HERO_TEST_DIR := "user://_heroes_test/heroes"
+
+
+func _clear_hero_test_dir() -> void:
+	for d in [HERO_TEST_DIR, HERO_TEST_DIR.get_base_dir()]:
+		var da := DirAccess.open(d)
+		if da != null:
+			for f in da.get_files():
+				DirAccess.remove_absolute(d.path_join(f))
+
+
+func _check_heroes(game: RefCounted) -> void:
+	var saved_dir: String = HeroesLib.dir
+	HeroesLib.dir = HERO_TEST_DIR
+	_clear_hero_test_dir()
+	var bs := char(92)
+	var rows := [{"name": "Barbarian", "male": "Actor" + bs + "Barbarian_Male.acr", "female": "Actor" + bs + "Barbarian_Female.acr"}]
+	HeroesLib.use_game(game, rows, func(level: int) -> int: return 1000 * level)
+
+	var hero: Dictionary = HeroesLib.create("Testa", "Actor" + bs + "Barbarian_Female.acr")
+	var id := String(hero.get("id", ""))
+	check(id.length() == 16 and FileAccess.file_exists(HERO_TEST_DIR + "/" + id + ".dat"), "create writes <16 hex>.dat: " + id)
+	hero["level"] = 3
+	hero["xp"] = 250
+	hero["gold"] = 77
+	hero["difficulty"] = 2
+	hero["world"] = "Worlds" + bs + "trOUT_Town.wrl"
+	hero["started"] = true
+	hero["carried"] = [{"gbid": 111, "x": 0, "y": 0, "tall": true}, {"gbid": 222, "x": 3, "y": 2, "tall": false}]
+	hero["equipped"] = {"1": 333, "3": 444, "12": 555}
+	hero["skills"] = ["Actor" + bs + "TA_Box.acr", "", "Power" + bs + "Unknown.pow", "", ""]
+	hero["save_point"] = {"world": "Scene" + bs + "TA_Scene.scn", "number": 2}
+	hero["quests"] = [{"quest": "Actor" + bs + "TA_Box.acr", "step": 7}, {"quest": 4242, "step": 1}]
+	hero["played"] = 1700000500
+	check(HeroesLib.write(hero) == id, "write keeps the id")
+
+	var back: Dictionary = HeroesLib.read(id)
+	for key in ["name", "actor", "level", "xp", "gold", "difficulty", "world", "started", "created", "played",
+			"carried", "equipped", "skills", "save_point", "quests"]:
+		check(back.get(key) == hero.get(key), "hero %s read back: %s, wrote %s" % [key, str(back.get(key)), str(hero.get(key))])
+
+	# the record itself
+	var info: Dictionary = game.hero_save_info(FileAccess.get_file_as_bytes(HERO_TEST_DIR + "/" + id + ".dat"))
+	check((info.get("missing_required", ["?"]) as PackedStringArray).is_empty(), "record has every required field: "
+			+ str(info.get("missing_required")))
+	var rec: Dictionary = info.get("record", {})
+	var digest: Dictionary = rec.get("digest", {})
+	check(digest.get("gbid_class") == D3Game.gbid("Barbarian") and int(digest.get("player_flags", 0)) & 2 == 2
+			and digest.get("level") == 3 and digest.get("last_played_time") == 1700000500, "digest: " + str(digest))
+	check(info.get("summary", {}).get("attribute_level") == 3, "Level attribute")
+	var data: Dictionary = rec.get("saved_data", {})
+	check(data.get("save_point", {}).get("sno_world") == 60 and data.get("save_point", {}).get("savepoint_number") == 2,
+			"save point as the world's SNO handle: " + str(data.get("save_point")))
+	var active: Array = data.get("active_skills", [])
+	check(active.size() == 5 and active[0]["sno_skill"] == 10 and active[2]["sno_skill"] == -1, "active skills: " + str(active))
+	var sq: Array = rec.get("saved_quest", [])
+	check(sq.size() == 2 and sq[0]["sno_quest"] == 10 and sq[0]["current_step_uid"] == 7 and sq[1]["sno_quest"] == 4242,
+			"saved_quest: " + str(sq))
+	check((digest.get("quest_history", []) as Array).size() == 2 and digest.get("last_played_quest") == 4242, "quest history")
+	var items: Array = rec.get("items", {}).get("items", [])
+	var slots := items.map(func(it: Dictionary) -> int: return int(it["item_slot"]))
+	slots.sort()
+	check(slots == [272, 272, 288, 320, 448], "item slots: " + str(slots))
+	var in_bag := false
+	for it: Dictionary in items:
+		in_bag = in_bag or (it["item_slot"] == 272 and it["square_index"] == 23
+				and it["generator"]["gb_handle"] == {"game_balance_type": 2, "gbid": 222})
+	check(in_bag, "backpack item at y * 10 + x")
+	var acc: Dictionary = game.account_save_info(FileAccess.get_file_as_bytes(HERO_TEST_DIR.get_base_dir() + "/account.dat"))
+	check(D3Game.hero_save_file_name(int(acc.get("summary", {}).get("last_played_hero_id", 0))) == id + ".dat",
+			"account names the hero: " + str(acc.get("summary")))
+	check(acc.get("missing_required", ["?"]).is_empty() and FileAccess.file_exists(HERO_TEST_DIR.get_base_dir() + "/profile.dat"),
+			"account and profile written")
+
+	# without the side file, the names come back from the game folder's index
+	DirAccess.rename_absolute(HERO_TEST_DIR + "/" + id + ".json", HERO_TEST_DIR + "/" + id + ".side")
+	var bare: Dictionary = HeroesLib.read(id)
+	check(bare.get("actor") == hero["actor"] and bare.get("xp") == 250 and bare.get("level") == 3
+			and bare.get("save_point", {}).get("number") == 2 and bare.get("quests", [])[1]["quest"] == 4242,
+			"read without the side file: class from the rows, xp from the record: " + str(bare))
+	check(HeroesLib._path_of(60, "", "Scene", "scn") == "Scene" + bs + "TA_Scene.scn"
+			and HeroesLib._handle_of("Scene" + bs + "TA_Scene.scn") == 60, "SNO path and handle through the index")
+	DirAccess.rename_absolute(HERO_TEST_DIR + "/" + id + ".side", HERO_TEST_DIR + "/" + id + ".json")
+
+	# a second write keeps the items' records (same gbid and place) and the file's other fields
+	hero["carried"] = [{"gbid": 111, "x": 0, "y": 0, "tall": true}]
+	HeroesLib.write(hero)
+	check(HeroesLib.read(id).get("carried") == hero["carried"], "an item taken out is gone")
+
+	# an old JSON hero is converted once on list(), its file kept as .json.old
+	var old := FileAccess.open(HERO_TEST_DIR + "/1700000000_0042.json", FileAccess.WRITE)
+	old.store_string(JSON.stringify({"name": "Teo", "actor": "Actor" + bs + "Barbarian_Male.acr", "level": 5, "xp": 10,
+			"gold": 3, "carried": [], "equipped": {"2": 9}, "skills": ["", "", "", "", ""], "difficulty": 0,
+			"world": "Worlds" + bs + "trOUT_Town.wrl", "created": 1690000000, "played": 1690000100}))
+	old = null
+	var listed: Array = HeroesLib.list()
+	var teo: Array = listed.filter(func(h: Dictionary) -> bool: return h["name"] == "Teo")
+	check(listed.size() == 2 and teo.size() == 1 and teo[0]["level"] == 5 and teo[0]["equipped"] == {"2": 9}
+			and teo[0]["started"] == true, "old hero converted: " + str(teo))
+	check(FileAccess.file_exists(HERO_TEST_DIR + "/1700000000_0042.json.old")
+			and not FileAccess.file_exists(HERO_TEST_DIR + "/1700000000_0042.json"), "old file kept as .json.old")
+	check(HeroesLib.list().size() == 2, "converted once")
+	check(listed[0]["name"] == "Testa", "last played first")
+	HeroesLib.remove(id)
+	check(not FileAccess.file_exists(HERO_TEST_DIR + "/" + id + ".dat") and HeroesLib.list().size() == 1, "remove")
+
+	_clear_hero_test_dir()
+	HeroesLib.dir = saved_dir
+	HeroesLib.use_game(null)

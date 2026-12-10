@@ -206,6 +206,11 @@ public:
 	// has none; the handle of a name (case folded), -1 when none.
 	String sno_name(int group, int handle) const;
 	int64_t sno_handle(int group, const String &name) const;
+	// The SNO group of the files a pattern names (e.g. "Worlds\\*.wrl", "Quest\\*.qst", "Power\\*.pow"):
+	// the group whose index holds the most of their base names; -1 when the index holds none or two
+	// groups hold as many. Use it
+	// with sno_handle / sno_name to turn a file path into its handle and back. Kept per pattern.
+	int64_t sno_group(const String &pattern);
 	int index_size() const;
 	Array index_unread() const;  // [{"index": ..., "message": ...}]
 
@@ -221,6 +226,7 @@ private:
 	const d3::Power *power_named(const String &name);
 
 	std::map<std::string, std::vector<uint32_t>> banks_;
+	std::map<std::string, int64_t> sno_groups_;  // sno_group by lowered pattern
 	bool conversation_index_ready_ = false;
 	std::map<int32_t, std::vector<std::pair<std::string, std::pair<int32_t, int32_t>>>> conversations_by_actor_;  // .sbk path -> sample hashes by row
 	std::map<int32_t, std::unique_ptr<d3::Power>> powers_;  // by handle; null: unreadable

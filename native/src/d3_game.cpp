@@ -59,6 +59,7 @@ bool D3Game::open(const String &dir) {
 	}
 	folder_ = std::move(folder);
 	actors_read_ = false;
+	sno_groups_.clear();
 	actors_by_app_.clear();
 	error_ = "";
 	return true;
@@ -848,6 +849,42 @@ int64_t D3Game::sno_handle(int group, const String &name) const {
 		return int64_t(int32_t(handle));
 	}
 	return -1;
+}
+
+int64_t D3Game::sno_group(const String &pattern) {
+	if (!folder_) return -1;
+	std::string key = to_latin1(pattern.to_lower());
+	auto cached = sno_groups_.find(key);
+	if (cached != sno_groups_.end()) return cached->second;
+	std::map<uint32_t, int> votes;
+	PackedStringArray files = list(pattern);
+	for (int64_t i = 0; i < files.size() && i < 2000; i++) {
+		std::string name = to_latin1(files[i]);
+		size_t bar = name.find('|');
+		if (bar != std::string::npos) name.resize(bar);
+		size_t slash = name.find_last_of("\\/");
+		if (slash != std::string::npos) name = name.substr(slash + 1);
+		size_t dot = name.rfind('.');
+		if (dot != std::string::npos) name.resize(dot);
+		uint32_t handle;
+		for (uint32_t g = 0; g < 70; g++)
+			if (folder_->sno_handle(g, name, handle)) votes[g]++;
+	}
+	int64_t best = -1;
+	int most = 0;
+	bool tied = false;
+	for (const auto &v : votes) {
+		if (v.second > most) {
+			most = v.second;
+			best = v.first;
+			tied = false;
+		} else if (v.second == most) {
+			tied = true;
+		}
+	}
+	if (tied) best = -1;  // as many names in two groups: not decided
+	sno_groups_[key] = best;
+	return best;
 }
 
 int D3Game::index_size() const { return folder_ ? int(folder_->index_size()) : 0; }
@@ -2239,6 +2276,7 @@ void D3Game::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("animation_info", "ani_name"), &D3Game::animation_info);
 	ClassDB::bind_method(D_METHOD("sno_name", "group", "handle"), &D3Game::sno_name);
 	ClassDB::bind_method(D_METHOD("sno_handle", "group", "name"), &D3Game::sno_handle);
+	ClassDB::bind_method(D_METHOD("sno_group", "pattern"), &D3Game::sno_group);
 	ClassDB::bind_method(D_METHOD("index_size"), &D3Game::index_size);
 	ClassDB::bind_method(D_METHOD("index_unread"), &D3Game::index_unread);
 }

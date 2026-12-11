@@ -695,7 +695,17 @@ scenes like a fixed world (markers, lights, navigation), the exit tile's portal 
 command says (Next Portal World, Next Portal Entrance). A hero keeps one layout per world (its seed
 in the hero's side file), so a dungeon is the same on the way back. Every level of the cathedral is
 laid out with all its commands; of the 362 generated worlds of the Switch build 218 are (the others
-use commands not made yet: custom multi-cell tiles, fields, perimeters). The camera is isometric: drag or W/A/S/D (arrows) to move, the wheel to zoom,
+use commands not made yet: custom multi-cell tiles, fields, perimeters). A layout grown from its exit (a1trDun_Level04)
+puts its entrance as far from the exit as it can, like an exit from an entrance. **Encounters** (markers
+of type 10, `.enc`: after the 16-byte header a list of 16-byte options, an actor's SNO or -1 for
+nothing and its weight; our reading of the data) roll one of their options per marker, the same for a
+hero each time: book piles, doors, traps, gargoyles, chests. **Populations**: a generated level's
+level areas (`.lvl`) list their monsters in 32-byte entries (SNO group, SNO, rank: 0 normal, 4 unique,
+1 and 2 not read; fewest and most of a pack; our reading of the data); once the hero stands in the
+level, packs of the normal entries are scattered over the walkable ground and each unique has a
+chance. Ours: one pack per 3000 square units, at most 30, 45 units from the arrival and from each
+other, a 35% chance per unique, the seed; they come back when the level is built again (kills are
+not kept). The camera is isometric: drag or W/A/S/D (arrows) to move, the wheel to zoom,
 Q/E to turn by 90 degrees, F to frame the whole world. It follows the hero (closer in, smoothly);
 only C or the "Camera follows the hero" switch unpins and pins it again (keeping the zoom and
 the turn): while it is pinned, a drag, W/A/S/D and F leave the view where it is, and clicks walk the

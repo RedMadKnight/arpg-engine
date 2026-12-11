@@ -400,6 +400,7 @@ func _process(_delta: float) -> void:
 	_step_turns(_delta)
 	_spin_preview(_delta)
 	_arrive_landing()
+	_populate()
 	_check_ways()
 	_check_waypoints()
 	_check_save_points()
@@ -1046,6 +1047,13 @@ func _show_native_world(name: String) -> void:
 		return
 	_clear_model()
 	script_entries = []
+	population_due = {}
+	if w.has("dungeon"):  # a generated level: its level areas' populations once the hero stands in it
+		var areas := {}
+		for p: Dictionary in (w["dungeon"] as Dictionary).get("placed", []):
+			if int(p.get("area", -1)) > 0:
+				areas[int(p["area"])] = true
+		population_due = {"world": name, "areas": areas.keys()}
 	var root := Node3D.new()
 	root.name = "World"
 	var lines := ["World %s" % name]
@@ -1094,7 +1102,7 @@ func _show_native_world(name: String) -> void:
 	var animated := 0
 	var symbols := 0
 	var actor_apps := {}
-	var marks: Array = w.get("markers", [])
+	var marks: Array = _resolve_encounters(g, name, w.get("markers", []))
 	_find_waypoints(g, name, scenes, marks)
 	var marked := 0
 	for m: Dictionary in marks:
@@ -1418,6 +1426,73 @@ func _add_stand_ins(g: Object, root: Node3D, marks: Array) -> void:
 	particles_box = box
 	if bool(_setting("low_fx", false)):
 		box.button_pressed = false
+
+
+## An encounter (.enc, SNO group 15): after a 16-byte header, a (offset, size) pair at 0x28 (from
+## byte 16) of 16-byte options: the actor's SNO (-1: nothing), its weight, two values not read (our
+## reading of the data). Cached by handle: [[actor path or "", weight]].
+const MARKER_ENCOUNTER := 10
+var encounter_options := {}
+
+
+func _encounter_options(g: Object, handle: int) -> Array:
+	if encounter_options.has(handle):
+		return encounter_options[handle]
+	var out: Array = []
+	var name := String(g.call("sno_name", 15, handle))
+	var path := "Encounter\\" + name + ".enc"
+	if not name.is_empty() and g.call("has", path):
+		var b: PackedByteArray = g.call("read", path)
+		if b.size() >= 0x30:
+			var at := 16 + b.decode_s32(0x28)
+			var size := b.decode_s32(0x2c)
+			for k in range(0, size, 16):
+				if at + k + 8 > b.size():
+					break
+				var sno := b.decode_s32(at + k)
+				var weight := maxi(b.decode_s32(at + k + 4), 0)
+				var actor := String(g.call("sno_name", 1, sno)) if sno >= 0 else ""
+				out.append(["Actor\\" + actor + ".acr" if not actor.is_empty() else "", weight])
+	encounter_options[handle] = out
+	return out
+
+
+## The world's encounter markers (type 10) as the actors they roll (by their weights; "nothing" may
+## win): the same for a hero each time (seeded by the hero, the world and the marker). The roll per
+## marker and its seed are ours.
+func _resolve_encounters(g: Object, world: String, marks: Array) -> Array:
+	var out: Array = []
+	var base := hash(String(current_hero.get("id", "")) + world) ^ int((current_hero.get("dungeons", {}) as Dictionary).get(world, 0))
+	var rolled := 0
+	for m: Dictionary in marks:
+		if int(m.get("type", -1)) != MARKER_ENCOUNTER or int(m.get("group", -1)) != 15 or not String(m.get("actor", "")).is_empty():
+			out.append(m)
+			continue
+		var options := _encounter_options(g, int(m.get("handle", -1)))
+		var total := 0
+		for o: Array in options:
+			total += int(o[1])
+		if total <= 0:
+			out.append(m)
+			continue
+		var rng := RandomNumberGenerator.new()
+		rng.seed = base ^ int(m.get("hash", 0)) * 2654435761
+		var roll := rng.randi_range(0, total - 1)
+		var actor := ""
+		for o: Array in options:
+			roll -= int(o[1])
+			if roll < 0:
+				actor = String(o[0])
+				break
+		if actor.is_empty() or not g.call("has", actor):
+			continue  # this time, nothing
+		var a := m.duplicate()
+		a["actor"] = actor
+		a["type"] = 0
+		a["encounter"] = int(m.get("handle", -1))
+		out.append(a)
+		rolled += 1
+	return out
 
 
 static func _marker_kind(type: int) -> String:
@@ -2888,7 +2963,7 @@ static func actor_scale(info: Dictionary) -> float:
 
 ## A monster a spawner puts out (scripting.gd): placed, animated and moving like a placed one, and
 ## hunting the hero when it is a foe.
-func spawn_monster(actor: String, at: Vector3) -> Node3D:
+func spawn_monster(actor: String, at: Vector3, rise := true) -> Node3D:
 	var g := _native_game()
 	if g == null or walker == null or not g.call("has", actor):
 		return null
@@ -2914,7 +2989,7 @@ func spawn_monster(actor: String, at: Vector3) -> Node3D:
 			and not walk.is_empty() and world_players.back().has_animation(&"walk"):
 		wanderers.append({"piece": piece, "player": world_players.back(), "home": at,
 				"path": PackedVector3Array(), "rest": randf() * 2.0, "area": -1, "scale": size})
-	for tag: int in SPAWN_TAGS:  # it comes out of the ground (or climbs out) once, then stands
+	for tag: int in SPAWN_TAGS if rise else []:  # it comes out of the ground (or climbs out) once, then stands
 		if _act_once(g, piece, tag, false, 0.05, false) > 0.0:
 			break
 	return piece
@@ -4265,6 +4340,109 @@ func _check_ways() -> void:
 
 ## The hero come through a way whose start location has a Portal Taken Anim Tag: that animation of its
 ## anim set played once when the loading screen has gone (Jump Down Land: it drops into the cathedral).
+## A level area's population (LevelArea .lvl, SNO group 22): its 32-byte entries [SNO group, SNO, rank
+## (0 normal, 1 and 2 not read, 4 unique), fewest, most, two values not read, 1.0] (our reading of the
+## data), found by their shape. Kept by handle: [[actor path, rank, fewest, most]] of monsters.
+var population_cache := {}
+var population_due := {}  # {"world", "areas"} of a generated level not yet peopled
+const POPULATION_AREA := 3000.0  # ours: walkable square units per pack
+const POPULATION_PACKS := 30     # ours: at most, a level
+const POPULATION_KEEP := 45.0    # ours: no pack this near the hero's arrival, or another pack
+const POPULATION_UNIQUE := 0.35  # ours: the chance each unique of the list is there
+
+
+func _area_population(g: Object, handle: int) -> Array:
+	if population_cache.has(handle):
+		return population_cache[handle]
+	var out: Array = []
+	var name := String(g.call("sno_name", 22, handle))
+	var path := "LevelArea\\" + name + ".lvl"
+	if not name.is_empty() and g.call("has", path):
+		var b: PackedByteArray = g.call("read", path)
+		for o in range(16, b.size() - 31, 4):
+			if b.decode_s32(o) != 1 or b.decode_float(o + 28) != 1.0:
+				continue
+			var rank := b.decode_s32(o + 8)
+			var lo := b.decode_s32(o + 12)
+			var hi := b.decode_s32(o + 16)
+			if rank < 0 or rank > 4 or lo < 1 or hi < lo or hi > 30:
+				continue
+			var actor := String(g.call("sno_name", 1, b.decode_s32(o + 4)))
+			var apath := "Actor\\" + actor + ".acr"
+			if actor.is_empty() or not g.call("has", apath):
+				continue
+			if int((g.call("actor_info", apath) as Dictionary).get("type", 0)) != ACTOR_MONSTER:
+				continue
+			out.append([apath, rank, lo, hi])
+	population_cache[handle] = out
+	return out
+
+
+## A generated level's monsters: packs of its level areas' normal entries (each pack a size between
+## the entry's fewest and most) over the walkable ground, away from the hero's arrival and from each
+## other, and its uniques by chance. Ours: the number of packs, their spacing, the chances, the seed
+## (the hero, the world and its layout: the same packs each time the level is built).
+func _populate() -> void:
+	if population_due.is_empty() or walker == null or walk_map == null or menus.call("is_loading"):
+		return
+	var due := population_due
+	population_due = {}
+	var g := _native_game()
+	if g == null:
+		return
+	var normal: Array = []
+	var uniques: Array = []
+	for area: int in due["areas"]:
+		for e: Array in _area_population(g, area):
+			if int(e[1]) == 0:
+				normal.append(e)
+			elif int(e[1]) == 4:
+				uniques.append(e)
+	if normal.is_empty() and uniques.is_empty():
+		return
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash(String(current_hero.get("id", "")) + String(due["world"]) + "population") \
+			^ int((current_hero.get("dungeons", {}) as Dictionary).get(due["world"], 0))
+	var squares: Array = []
+	for key: Vector2i in walk_map.component:
+		if walk_map.component[key] == walk_map.largest:
+			squares.append(key)
+	if squares.is_empty():
+		return
+	var square := float(walk_map.square)
+	var packs := mini(int(squares.size() * square * square / POPULATION_AREA), POPULATION_PACKS)
+	var taken: Array = [walker.position]
+	var placed := [0]  # counted from the lambda below (it copies a plain number)
+	var spots := func() -> Vector3:
+		for attempt in 12:
+			var at: Vector3 = walk_map.centre_of(squares[rng.randi_range(0, squares.size() - 1)])
+			var clear := true
+			for p: Vector3 in taken:
+				if Vector2(p.x, p.y).distance_to(Vector2(at.x, at.y)) < POPULATION_KEEP:
+					clear = false
+					break
+			if clear:
+				taken.append(at)
+				return at
+		return Vector3.INF
+	var put := func(e: Array, count: int) -> void:
+		var at: Vector3 = spots.call()
+		if at == Vector3.INF:
+			return
+		for k in count:
+			var off := Vector3(rng.randf_range(-6.0, 6.0), rng.randf_range(-6.0, 6.0), 0.0)
+			var spot: Vector3 = walk_map.centre_of(walk_map.nearest_walkable(at + off, 8))
+			if spawn_monster(String(e[0]), spot, false) != null:
+				placed[0] += 1
+	for k in packs if not normal.is_empty() else 0:
+		var e: Array = normal[rng.randi_range(0, normal.size() - 1)]
+		put.call(e, rng.randi_range(int(e[2]), int(e[3])))
+	for e: Array in uniques:
+		if rng.randf() < POPULATION_UNIQUE:
+			put.call(e, 1)
+	_status("%d monsters in %d packs (the level area's population)" % [placed[0], packs])
+
+
 func _arrive_landing() -> void:
 	if arrive_tag == 0 or walker == null or walker_player == null or menus.call("is_loading"):
 		return

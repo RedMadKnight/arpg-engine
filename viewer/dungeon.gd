@@ -80,7 +80,7 @@ func _run() -> Array:
 			KIND_SELECT:
 				_select(i, commands, skipped)
 			KIND_ENTRANCE:
-				_entrance(i, tags)
+				_entrance(i, tags, _anchors(i, commands))
 			KIND_HUB:
 				_grow(i, _anchors(i, commands), 4 + 2 * int(tags.get(TAG_HUB, 1)), tags, true)
 			KIND_SPOKE:
@@ -151,7 +151,9 @@ func _pick(tiles: Array) -> Dictionary:
 	return tiles[0] if not tiles.is_empty() else {}
 
 
-func _entrance(i: int, tags: Dictionary) -> void:
+## The entrance: the first tile, or (a layout grown from its exit, a1trDun_Level04) joined to what
+## its parent made as far from the first tile as it can, like an exit.
+func _entrance(i: int, tags: Dictionary, anchors: Array) -> void:
 	var tiles := _tiles(int(tags.get(TAG_SET, MAIN_SET)), int(tags.get(TAG_TYPE, 0)), 0)
 	if tiles.is_empty():
 		return
@@ -159,7 +161,7 @@ func _entrance(i: int, tags: Dictionary) -> void:
 		_put(Vector2i.ZERO, _pick(tiles), i)
 		entrance = Vector2i.ZERO
 		return
-	_attach(i, cells.keys(), tags, false)
+	_attach(i, anchors, tags, true)
 
 
 func _fixed(at: Vector2i) -> bool:
@@ -250,7 +252,8 @@ func _weighted(options: Array, tags: Dictionary) -> Array:
 	return options[0]
 
 
-## One tile of the command's set joined to the anchors; an exit goes as far from the entrance as it can.
+## One tile of the command's set joined to the anchors; an exit (or an entrance after the first tile)
+## goes as far from the first tile as it can.
 func _attach(i: int, anchors: Array, tags: Dictionary, far: bool) -> void:
 	var tile_set := int(tags.get(TAG_SET, MAIN_SET))
 	var exits := int(tags.get(TAG_TYPE, 0))

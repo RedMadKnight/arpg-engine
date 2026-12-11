@@ -955,6 +955,7 @@ func _show_native_world(name: String) -> void:
 	var box := AABB()
 	var first := true
 	var built := 0
+	_start_ahead(scenes, w.get("markers", []))
 	for s: Dictionary in scenes:
 		built += 1
 		_loading_tick(0.45 * built / maxf(scenes.size(), 1.0))
@@ -1104,6 +1105,7 @@ func _show_native_world(name: String) -> void:
 	_add_stand_ins(g, root, particle_marks)
 	_language_row(g)
 	_loading_tick(0.92)
+	_stop_ahead()
 	lines.append(_place_navigation(g, root, scenes))
 	_settle_wanderers()
 	if not wanderers.is_empty():
@@ -1232,6 +1234,7 @@ func _attach_stand_in(g: Object, piece: Node3D, app: String, e: Array) -> Node3D
 	return node
 const StandIns := preload("res://viewer/stand_ins.gd")
 const ParticleSystem := preload("res://viewer/particle_system.gd")
+var particle_infos := {}  # particle file -> D3Game.particle_info
 var particle_textures := {}  # texture name -> [Texture2D, its frames as Rect2s] (or [] unreadable)
 var particle_counts := [0, 0]  # game systems, our stand-ins: of the world shown
 
@@ -1239,7 +1242,11 @@ var particle_counts := [0, 0]  # game systems, our stand-ins: of the world shown
 ## A particle file's effect: the game's own system (viewer/particle_system.gd, read natively as d3sno's
 ## render view) when it can be drawn, else our stand-in chosen by its name, else null.
 func _particle_node(g: Object, file: String, scale: float) -> Node3D:
-	var node: Node3D = ParticleSystem.build(g, file, func(tex: String) -> Array: return _particle_texture(g, tex))
+	if not particle_infos.has(file):  # read once per file (a torch's flame is on every torch)
+		var ready: Variant = _ahead_take("prt:" + file)
+		particle_infos[file] = ready if ready is Dictionary else g.call("particle_info", file)
+	var node: Node3D = ParticleSystem.build(g, file, func(tex: String) -> Array: return _particle_texture(g, tex),
+			particle_infos[file])
 	if node != null:
 		particle_counts[0] += 1
 	else:
@@ -3401,6 +3408,213 @@ func _loading_tick(done: float) -> void:
 	RenderingServer.force_draw(true)
 
 
+## --- Reading ahead: a world's meshes and textures prepared on other threads ---
+## While the world is built on the main thread, AHEAD_THREADS helpers (each with a D3Game of its own on
+## the game folder, so that no two threads share one) build the meshes of the scenes and actors to come
+## and decode their textures with mipmaps; the main thread takes what is ready and waits only for what
+## a helper is doing at that moment (anything not started it reads itself).
+
+const AHEAD_THREADS := 3
+var helpers: Array = []          # D3Game per helper thread, opened on the first world, kept
+var helpers_dir := ""
+var ahead := {}                  # "glb:app", "info:app", "tex:name" -> result; "busy" while a helper works
+var ahead_lock := Mutex.new()
+var ahead_threads: Array = []
+var ahead_queue: Array = []      # ["app", name] or ["actor", name]
+var ahead_next := 0
+var ahead_stop := false
+const AHEAD_BUSY := "busy"
+
+
+func _start_ahead(scenes: Array, markers: Array) -> void:
+	_stop_ahead()
+	if game.game_dir.is_empty():
+		return
+	if helpers_dir != game.game_dir:
+		helpers = []
+		helpers_dir = game.game_dir
+	var queue: Array = []
+	var seen := {}
+	for s: Dictionary in scenes:
+		var app := String(s.get("appearance", ""))
+		if not app.is_empty() and not seen.has(app) and not world_pieces.has(app):
+			seen[app] = true
+			queue.append(["app", app])
+	for m: Dictionary in markers:
+		var actor := String(m.get("actor", ""))
+		if not actor.is_empty() and not seen.has(actor):
+			seen[actor] = true
+			queue.append(["actor", actor])
+	ahead_lock.lock()
+	ahead = {}
+	ahead_queue = queue
+	ahead_next = 0
+	ahead_stop = false
+	ahead_lock.unlock()
+	while helpers.size() < AHEAD_THREADS:
+		helpers.append(ClassDB.instantiate("D3Game"))
+	for i in AHEAD_THREADS:
+		var thread := Thread.new()
+		thread.start(_ahead_work.bind(i))
+		ahead_threads.append(thread)
+
+
+func _stop_ahead() -> void:
+	ahead_lock.lock()
+	ahead_stop = true
+	ahead_lock.unlock()
+	for thread: Thread in ahead_threads:
+		thread.wait_to_finish()
+	ahead_threads = []
+	ahead_lock.lock()
+	for v: Variant in ahead.values():  # prepared and not taken: their nodes freed
+		if v is Array and not (v as Array).is_empty() and v[0] is Node:
+			v[0].free()
+		elif v is Node:
+			v.free()
+	ahead = {}
+	ahead_queue = []
+	ahead_lock.unlock()
+
+
+func _ahead_work(i: int) -> void:
+	var h: Object = helpers[i]
+	if not bool(h.get_meta("open", false)):
+		if not h.call("open", helpers_dir):
+			return
+		h.set_meta("open", true)
+	while true:
+		ahead_lock.lock()
+		if ahead_stop or ahead_next >= ahead_queue.size():
+			ahead_lock.unlock()
+			return
+		var job: Array = ahead_queue[ahead_next]
+		ahead_next += 1
+		ahead_lock.unlock()
+		var app := String(job[1])
+		var anis: Array = []
+		var actor_info: Dictionary = {}
+		if job[0] == "actor":
+			actor_info = h.call("actor_info", app) if h.call("has", app) else {}
+			app = String(actor_info.get("appearance", ""))
+			anis.append(_tagged_animation(actor_info, STANDING_TAGS))
+			if int(actor_info.get("type", 0)) in [ACTOR_MONSTER, ACTOR_CRITTER]:
+				anis.append(_tagged_animation(actor_info, MOVING_TAGS))
+		if app.is_empty():
+			continue
+		if job[0] == "actor":
+			for e: Array in _standing_particles(actor_info):
+				if _ahead_claim("prt:" + String(e[0])):
+					var prt: Dictionary = h.call("particle_info", String(e[0]))
+					ahead_lock.lock()
+					ahead["prt:" + String(e[0])] = prt
+					ahead_lock.unlock()
+		var own: Node3D = null  # the appearance as this helper read it, the animations bound on it
+		if _ahead_claim("glb:" + app):
+			own = _ahead_appearance(h, app, i)
+		for ani: String in anis:  # its standing (and walking) animation, as _bound_animation makes them
+			if ani.is_empty() or not _ahead_claim("ani:%s|%s" % [ani, app]):
+				continue
+			var source := ModelLoader.load_glb_buffer(h.call("animation_glb", ani, app))
+			var perms: Array = h.call("animation_info", ani)
+			var made: Variant = [source, perms]
+			var skeletons := ModelLoader.find_all(own, "Skeleton3D") if own != null else []
+			if source != null and not skeletons.is_empty():
+				made = _chosen_animation(ModelLoader.bind_animations_from(source, own, skeletons[0])["animations"],
+						ani, perms)  # frees source
+			ahead_lock.lock()
+			ahead["ani:%s|%s" % [ani, app]] = made
+			ahead_lock.unlock()
+		if own != null:
+			ahead_lock.lock()
+			ahead["glb:" + app] = own
+			ahead_lock.unlock()
+
+
+## A helper's reading of an appearance: its info and textures published at once, its scene returned
+## (published by the caller once its animations are bound).
+func _ahead_appearance(h: Object, app: String, _i: int) -> Node3D:
+	ahead_lock.lock()
+	ahead["info:" + app] = AHEAD_BUSY
+	ahead_lock.unlock()
+	var scene := ModelLoader.load_glb_buffer(h.call("appearance_glb", app, false))  # nodes off the tree
+	var info: Dictionary = h.call("appearance_info", app)
+	ahead_lock.lock()
+	ahead["info:" + app] = info
+	ahead_lock.unlock()
+	for name: String in _textures_of(info):
+		if not _ahead_claim("tex:" + name):
+			continue
+		var image: Image = h.call("texture", name) if h.call("has", name) else null
+		var ready: Variant = null
+		if image != null:
+			var alpha := image.detect_alpha() != Image.ALPHA_NONE
+			var grey: Variant = null if image.is_compressed() else _image_grey(image)
+			image.generate_mipmaps()
+			ready = [image, alpha, grey]
+		ahead_lock.lock()
+		ahead["tex:" + name] = ready
+		ahead_lock.unlock()
+	return scene
+
+
+## Marks a key as being prepared; false when it is ready, being prepared or not to be prepared.
+func _ahead_claim(key: String) -> bool:
+	ahead_lock.lock()
+	var free := not ahead.has(key) and not ahead_stop
+	if free:
+		ahead[key] = AHEAD_BUSY
+	ahead_lock.unlock()
+	return free
+
+
+## The textures an appearance's parts name in any look (diffuse and every slot).
+static func _textures_of(info: Dictionary) -> Array:
+	var names := {}
+	for part: Dictionary in info.get("parts", []):
+		for d: String in part.get("diffuse", PackedStringArray()):
+			if not d.is_empty():
+				names[d] = true
+		for look_slots: Variant in part.get("slots", []):
+			if look_slots is Dictionary:
+				for v: Variant in (look_slots as Dictionary).values():
+					if v is String and not String(v).is_empty():
+						names[v] = true
+	return names.keys()
+
+
+## What a helper prepared under `key`: waits while it is at work on it; null when no helper took it
+## (the caller reads it itself). The key is taken out: it is used once (the caller caches it).
+func _ahead_take(key: String) -> Variant:
+	while true:
+		ahead_lock.lock()
+		var has := ahead.has(key)
+		var v: Variant = ahead.get(key)
+		if has and not (v is String and v == AHEAD_BUSY):
+			ahead.erase(key)
+		ahead_lock.unlock()
+		if not has:
+			return null
+		if not (v is String and v == AHEAD_BUSY):
+			return v
+		OS.delay_msec(2)
+		_loading_tick(float(menus.get("loading_done")))
+	return null
+
+
+## A texture of the game folder ready to draw: as a helper prepared it, else decoded here.
+func _texture_ready(g: Object, name: String) -> Texture2D:
+	var made: Variant = _ahead_take("tex:" + name)
+	if made is Array:
+		var texture := ImageTexture.create_from_image(made[0])
+		texture.set_meta("alpha", made[1])
+		if made[2] != null:
+			texture.set_meta("grey", made[2])
+		return texture
+	var image: Image = g.call("texture", name) if g.call("has", name) else null
+	return null if image == null else _uploaded(image)
+
+
 ## Work that would stop the frames for a second or more (reading a world, building the walkable
 ## map, decoding sound), run on a thread of its own while the loading screen goes on drawing. The work
 ## touches no node; the game folder (D3Game) is used by that thread alone meanwhile.
@@ -4112,17 +4326,29 @@ func _bound_animation(g: Object, piece: Node3D, app: String, ani: String) -> Ani
 		return world_bound[key]
 	world_bound[key] = null
 	var skeletons := ModelLoader.find_all(piece, "Skeleton3D")
-	var glb: PackedByteArray = g.call("animation_glb", ani, app) if not skeletons.is_empty() else PackedByteArray()
-	if glb.is_empty():
+	var ready: Variant = _ahead_take("ani:%s|%s" % [ani, app])
+	if ready is Animation:  # bound by a helper on its own copy of the appearance (same node paths)
+		world_bound[key] = ready
+		return ready
+	if skeletons.is_empty():
+		if ready is Array and ready[0] is Node:
+			ready[0].free()
 		return null
-	var source := ModelLoader.load_glb_buffer(glb)
+	var source: Node3D = ready[0] if ready is Array else ModelLoader.load_glb_buffer(g.call("animation_glb", ani, app))
 	if source == null:
 		return null
 	var animations: Dictionary = ModelLoader.bind_animations_from(source, piece, skeletons[0])["animations"]  # frees source
+	var anim := _chosen_animation(animations, ani, ready[1] if ready is Array else g.call("animation_info", ani))
+	world_bound[key] = anim
+	return anim
+
+
+## Of a file's bound permutations (the game picks among them) the main one: named as the file
+## (zombie_male_skinny_idle_neutral among two taunts), else the first; looped, with its speed and
+## sound events. Null when none.
+static func _chosen_animation(animations: Dictionary, ani: String, perms: Array) -> Animation:
 	if animations.is_empty():
 		return null
-	# A file holds its permutations (the game picks among them); the one named as the file is its main
-	# one (zombie_male_skinny_idle_neutral among two taunts), else the first.
 	var chosen: String = animations.keys()[0]
 	var stem := ani.get_file().get_basename().to_lower()
 	for n: String in animations:
@@ -4132,11 +4358,10 @@ func _bound_animation(g: Object, piece: Node3D, app: String, ani: String) -> Ani
 	anim.loop_mode = Animation.LOOP_LINEAR
 	# How fast it moves: the permutation's average velocity per tick (60 a second), the root motion
 	# the in-place animation stands for (d3sno export W19-5); 0 when it stands still.
-	for perm: Dictionary in g.call("animation_info", ani):
+	for perm: Dictionary in perms:
 		if String(perm["name"]) == chosen:
 			anim.set_meta("speed", (perm.get("average_velocity", Vector3.ZERO) as Vector3).length() * 60.0)
 			anim.set_meta("events", SfxLib.sound_events(perm))  # its sounds and footsteps (sfx.gd)
-	world_bound[key] = anim
 	return anim
 
 
@@ -5062,11 +5287,9 @@ func _texture_native_parts(g: Object, info: Dictionary, look: int, root: Node = 
 			continue
 		var texture: Texture2D = texture_cache.get(diffuse[look])
 		if texture == null:
-			var image: Image = g.call("texture", diffuse[look])
-			if image == null:
+			texture = _texture_ready(g, diffuse[look])
+			if texture == null:
 				continue
-			image.generate_mipmaps()
-			texture = ImageTexture.create_from_image(image)
 			texture_cache[diffuse[look]] = texture
 		var slots: Array = part.get("slots", [])
 		var look_slots: Dictionary = slots[look] if look < slots.size() else {}
@@ -5179,7 +5402,26 @@ func _layered_material(g: Object, slots: Dictionary, scrolls: Dictionary) -> Mat
 ## A texture with no colour: red, green and blue within 0.08 of each other (block compression shifts
 ## a grey by about 0.04) at 64 sampled points.
 static func _is_grey(texture: Texture2D) -> bool:
-	var image := texture.get_image()
+	if texture.has_meta("grey"):
+		return bool(texture.get_meta("grey"))
+	return _image_grey(texture.get_image())
+
+
+## A decoded texture made ready to draw (mipmaps), with what the materials ask of it (transparent
+## pixels, no colour) read from the image in memory: reading a texture's image back from the GPU
+## for that cost about 10 s of a town's 45 s build on an integrated GPU.
+static func _uploaded(image: Image) -> ImageTexture:
+	var alpha := image.detect_alpha() != Image.ALPHA_NONE
+	var grey: Variant = null if image.is_compressed() else _image_grey(image)  # compressed: asked when needed
+	image.generate_mipmaps()
+	var texture := ImageTexture.create_from_image(image)
+	texture.set_meta("alpha", alpha)
+	if grey != null:
+		texture.set_meta("grey", grey)
+	return texture
+
+
+static func _image_grey(image: Image) -> bool:
 	if image == null:
 		return false
 	if image.is_compressed():
@@ -5194,12 +5436,7 @@ static func _is_grey(texture: Texture2D) -> bool:
 
 func _cached_texture(g: Object, name: String) -> Texture2D:
 	if not texture_cache.has(name):
-		var image: Image = g.call("texture", name) if g.call("has", name) else null
-		if image == null:
-			texture_cache[name] = null
-		else:
-			image.generate_mipmaps()
-			texture_cache[name] = ImageTexture.create_from_image(image)
+		texture_cache[name] = _texture_ready(g, name)
 	return texture_cache[name]
 
 
@@ -5366,11 +5603,10 @@ func _ground_material(g: Object, texture: Texture2D, slots: Dictionary, shader :
 ## A texture of the game folder, decoded once.
 func _game_texture(g: Object, name: String) -> Texture2D:
 	if not texture_cache.has(name):
-		var image: Image = g.call("texture", name)
-		if image == null:
+		var texture := _texture_ready(g, name)
+		if texture == null:
 			return null
-		image.generate_mipmaps()
-		texture_cache[name] = ImageTexture.create_from_image(image)
+		texture_cache[name] = texture
 	return texture_cache[name]
 
 
@@ -5382,7 +5618,8 @@ static func _is_water(diffuse: String, slots: Dictionary) -> bool:
 ## Whether a decoded texture has transparent pixels (kept per name).
 func _has_alpha(name: String, texture: Texture2D) -> bool:
 	if not texture_alpha.has(name):
-		texture_alpha[name] = texture.get_image().detect_alpha() != Image.ALPHA_NONE
+		texture_alpha[name] = bool(texture.get_meta("alpha")) if texture.has_meta("alpha") \
+				else texture.get_image().detect_alpha() != Image.ALPHA_NONE
 	return texture_alpha[name]
 
 
@@ -5606,10 +5843,17 @@ func _attach(hardpoint: String, actor_handle: int, actor_name: String) -> void:
 ## An .app read directly in the look of highest weight among `looks` (an actor's [{"hash", "weight"}];
 ## look 0 when none matches): parts not drawn in it hidden, the rest textured. null when unreadable.
 func _native_dressed(g: Object, app: String, looks: Array, alpha := false, armour := -1, hair := -1) -> Node3D:
-	var scene := ModelLoader.load_glb_buffer(g.call("appearance_glb", app, false))
+	var made: Variant = _ahead_take("glb:" + app)
+	var scene: Node3D = made if made is Node3D else ModelLoader.load_glb_buffer(g.call("appearance_glb", app, false))
 	if scene == null:
 		return null
-	var info: Dictionary = g.call("appearance_info", app)
+	var ready_info: Variant = _ahead_take("info:" + app)
+	var info: Dictionary = ready_info if ready_info is Dictionary else g.call("appearance_info", app)
+	if not app_hardpoints.has(app):  # kept for the particles put on its hardpoints (_hardpoint_position)
+		var by := {}
+		for hp: Dictionary in info.get("hardpoints", []):
+			by[int(hp["hash"])] = hp
+		app_hardpoints[app] = by
 	# A mesh with a skeleton (a character or a creature) blends with a depth pre-pass: blending one
 	# mesh's triangles unsorted drew the hair at the back of a head over the face, and drawing it
 	# opaque showed its fully clear parts (effect domes) as solid shapes.

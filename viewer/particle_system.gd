@@ -98,8 +98,8 @@ static func sample(curve: Variant, u: float, r: float, default: Variant) -> Vari
 ## Runs in the native D3Particles; this script sets up its material and hands its buffer to the MultiMesh.
 ## A system for a .prt, or null when it cannot be drawn (unreadable, mesh particles, distortion, no texture).
 ## `texture_of` maps a texture name to a Texture2D (or null) and its frames: [Texture2D, Array of Rect2].
-static func build(g: Object, name: String, texture_of: Callable) -> Node3D:
-	var data: Dictionary = g.call("particle_info", name)
+static func build(g: Object, name: String, texture_of: Callable, info: Variant = null) -> Node3D:
+	var data: Dictionary = info if info is Dictionary else g.call("particle_info", name)
 	if data.is_empty() or int(data["kind"]) != 0:
 		return null
 	var tokens := blend_tokens(String(data["shader_map"]))

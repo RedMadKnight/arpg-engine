@@ -160,10 +160,9 @@ void stored(Bits &bits, std::vector<uint8_t> &out) {
 	}
 }
 
-void fixed_codes(Bits &bits, std::vector<uint8_t> &out) {
-	static Huffman lit, dist;
-	static bool ready = false;
-	if (!ready) {
+struct FixedCodes {
+	Huffman lit, dist;
+	FixedCodes() {
 		uint8_t lengths[288];
 		for (int i = 0; i < 288; i++) {
 			lengths[i] = i < 144 ? 8 : i < 256 ? 9 : i < 280 ? 7 : 8;
@@ -173,9 +172,12 @@ void fixed_codes(Bits &bits, std::vector<uint8_t> &out) {
 			lengths[i] = 5;
 		}
 		dist.build(lengths, 30);
-		ready = true;
 	}
-	codes(bits, out, lit, dist);
+};
+
+void fixed_codes(Bits &bits, std::vector<uint8_t> &out) {
+	static FixedCodes fixed;  // built once, safely when several threads read archives at a time
+	codes(bits, out, fixed.lit, fixed.dist);
 }
 
 void dynamic_codes(Bits &bits, std::vector<uint8_t> &out) {

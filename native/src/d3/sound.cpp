@@ -175,18 +175,20 @@ void decode_frame(const uint8_t *f, int16_t *out, int stride) {
 
 // Ogg framing (RFC 3533): CRC-32 with polynomial 0x04C11DB7, not reflected, initial value 0.
 uint32_t ogg_crc(const uint8_t *p, size_t n) {
-	static uint32_t table[256];
-	static bool ready = false;
-	if (!ready) {
-		for (uint32_t i = 0; i < 256; i++) {
-			uint32_t r = i << 24;
-			for (int k = 0; k < 8; k++) {
-				r = (r & 0x80000000u) ? (r << 1) ^ 0x04C11DB7u : r << 1;
+	struct Table {
+		uint32_t at[256];
+		Table() {
+			for (uint32_t i = 0; i < 256; i++) {
+				uint32_t r = i << 24;
+				for (int k = 0; k < 8; k++) {
+					r = (r & 0x80000000u) ? (r << 1) ^ 0x04C11DB7u : r << 1;
+				}
+				at[i] = r;
 			}
-			table[i] = r;
 		}
-		ready = true;
-	}
+	};
+	static const Table built;  // once, safely when several threads use the module
+	const uint32_t *table = built.at;
 	uint32_t crc = 0;
 	for (size_t i = 0; i < n; i++) {
 		crc = (crc << 8) ^ table[((crc >> 24) ^ p[i]) & 0xFF];

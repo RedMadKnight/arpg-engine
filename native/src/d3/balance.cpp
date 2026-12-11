@@ -310,6 +310,15 @@ bool parse_monster(const uint8_t *data, size_t size, const std::string &build, M
 				out.treasure[i] = v.i32(0x10 + 0x39C + 4 * uint64_t(i));
 			}
 		}
+		if (build == "switch" && size >= 0x10 + 0x42C) {
+			out.summon_per_cast = v.i32(0x10 + 0x3C0);
+			out.summon_life = v.f32(0x10 + 0x3C4);
+			out.summon_max_alive = v.i32(0x10 + 0x3C8);
+			out.summon_max_total = v.i32(0x10 + 0x3CC);
+			for (int i = 0; i < 6; i++) {
+				out.summon_actors[i] = v.i32(0x10 + 0x414 + 4 * uint64_t(i));
+			}
+		}
 	} catch (const bin::FormatError &e) {
 		error = e.what();
 		return false;

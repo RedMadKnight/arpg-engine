@@ -1105,9 +1105,10 @@ func _build_loading() -> void:
 	loading_screen.mouse_filter = Control.MOUSE_FILTER_STOP
 	loading_screen.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	add_child(loading_screen)
-	var black := ColorRect.new()
+	var black := ColorRect.new()  # the whole window, sized once and scaled (_place_loading)
+	black.name = "Black"
 	black.color = Color.BLACK
-	black.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	black.size = Vector2(LOADING_BASE_H, LOADING_BASE_H)
 	loading_screen.add_child(black)
 	for side: String in ["Left", "Right"]:  # the art's sides, for a screen wider than 4:3
 		var r := TextureRect.new()
@@ -1142,29 +1143,43 @@ func _build_loading() -> void:
 ## The 4:3 art as tall as the screen in the middle, its sides beside it, the place's name on the
 ## art's plate (four fifths down) and the word under its diamonds.
 func _place_loading() -> void:
-	var h := loading_screen.size.y
+	var h := maxf(loading_screen.size.y, 1.0)
 	var w := h * 4.0 / 3.0
 	var x0 := (loading_screen.size.x - w) / 2.0
-	var art := loading_screen.get_node("Art") as TextureRect
-	art.position = Vector2(x0, 0)
-	art.size = Vector2(w, h)
+	# sized for LOADING_BASE_H and scaled: a new size waits for the main loop to redraw the control, a
+	# new scale reaches the renderer at once, so a window maximized while a world is built (the main
+	# loop standing, main.gd _loading_tick) stretches the art and keeps the diamonds on it
+	var k := h / LOADING_BASE_H
+	var black := loading_screen.get_node("Black") as Control
+	black.position = Vector2.ZERO
+	black.scale = loading_screen.size / LOADING_BASE_H
+	RenderingServer.canvas_item_set_transform(black.get_canvas_item(), black.get_transform())
+	_put(loading_screen.get_node("Art"), Vector2(x0, 0), Vector2(w, h), k)
 	var side_w := h * 268.0 / 1200.0
-	(loading_screen.get_node("Left") as TextureRect).position = Vector2(x0 - side_w, 0)
-	(loading_screen.get_node("Left") as TextureRect).size = Vector2(side_w, h)
-	(loading_screen.get_node("Right") as TextureRect).position = Vector2(x0 + w, 0)
-	(loading_screen.get_node("Right") as TextureRect).size = Vector2(side_w, h)
-	loading_place.position = Vector2(x0, h * 0.785)
-	loading_place.size = Vector2(w, h * 0.04)
-	var word := loading_screen.get_node("Word") as Label
-	word.position = Vector2(x0, h * 0.95)
-	word.size = Vector2(w, h * 0.03)
+	_put(loading_screen.get_node("Left"), Vector2(x0 - side_w, 0), Vector2(side_w, h), k)
+	_put(loading_screen.get_node("Right"), Vector2(x0 + w, 0), Vector2(side_w, h), k)
+	_put(loading_place, Vector2(x0, h * 0.785), Vector2(w, h * 0.04), k)
+	_put(loading_screen.get_node("Word"), Vector2(x0, h * 0.95), Vector2(w, h * 0.03), k)
 	var side := h * DIAMOND_SIZE
 	for i in LOADING_DIAMONDS:  # centred on the art's five diamonds (our measure of the art)
 		var d := loading_screen.get_node("Diamond%d" % i) as ColorRect
-		d.size = Vector2(side, side)
-		d.pivot_offset = d.size / 2.0
 		var c := Vector2(x0 + w * (DIAMOND_FIRST_X + DIAMOND_STEP_X * i), h * DIAMOND_Y)
-		d.position = c - d.size / 2.0
+		_put(d, Vector2.ZERO, Vector2(side, side), k)
+		d.pivot_offset = d.size / 2.0  # turned and scaled about its centre, which sits on the art's
+		d.position = c - d.pivot_offset
+		RenderingServer.canvas_item_set_transform(d.get_canvas_item(), d.get_transform())
+
+
+const LOADING_BASE_H := 900.0
+
+
+## A control at `at`, drawn `size` large: laid out for LOADING_BASE_H and scaled by `k`.
+static func _put(c: Control, at: Vector2, size: Vector2, k: float) -> void:
+	c.size = size / k
+	c.scale = Vector2(k, k)
+	c.position = at
+	# a new scale alone would wait for the control's next drawing: the transform goes now
+	RenderingServer.canvas_item_set_transform(c.get_canvas_item(), c.get_transform())
 
 
 const LOADING_DIAMONDS := 5
@@ -1179,6 +1194,7 @@ var loading_done := 0.0
 
 func is_loading() -> bool:
 	return loading_screen.visible
+
 
 
 ## How far the build got (0 to 1): the diamonds light one by one, the next one pulsing.

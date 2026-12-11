@@ -94,6 +94,8 @@ struct ActorLinks {
 	std::vector<ActorEvent> events;
 	int32_t monster = -1;     // monster_ref (group 25), -1 none
 	int32_t gizmo_type = -1;  // the actor tag map's Gizmo Type (tag 0x10301, gActorGizmoNames), -1 none
+	uint32_t flags = 0;       // actor flags (+0xC; bit 0: the scale comes from the actor)
+	float scale_min = 1.0f, scale_delta = 0.0f;  // tags Scale Min 0x10007, Scale Delta 0x10008 (cov_tags)
 	// the actor's bounds in its own space (d3sno layouts: bound_cylinder_*, bound_box_*)
 	float cylinder_base[3] = { 0, 0, 0 };
 	float cylinder_height = 0, cylinder_radius = 0;

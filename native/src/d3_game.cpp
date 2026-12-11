@@ -587,6 +587,17 @@ Dictionary D3Game::monster_info(const String &name) {
 		treasure.push_back(from_latin1(t == -1 ? std::string() : path_of(d3::TREASURE_GROUP, "TreasureClass", "trs", t)));
 	}
 	out["treasure"] = treasure;
+	Array summons;  // the actors its summoning powers bring ("" slots left out)
+	for (int32_t a : m.summon_actors) {
+		if (a != -1) {
+			summons.push_back(from_latin1(path_of(1, "Actor", "acr", a)));
+		}
+	}
+	out["summons"] = summons;
+	out["summon_per_cast"] = m.summon_per_cast;
+	out["summon_life"] = m.summon_life;
+	out["summon_max_alive"] = m.summon_max_alive;
+	out["summon_max_total"] = m.summon_max_total;
 	d3::MonsterAI ai;  // the brains and skills (Switch), left out when they cannot be read
 	if (d3::parse_monster_ai(bytes.data(), bytes.size(), folder_->build(), ai, message)) {
 		Array brains, skills;
@@ -1702,6 +1713,9 @@ Dictionary D3Game::actor_info(const String &name) {
 		sno_tags[int64_t(t.first)] = t.second;
 	}
 	out["sno_tags"] = sno_tags;
+	out["flags"] = int64_t(links.flags);
+	out["scale_min"] = links.scale_min;
+	out["scale_delta"] = links.scale_delta;
 	Array inv_images;  // per hero class: [male, female] inventory image hashes (female 0: the same)
 	for (const auto &pair : links.inv_images) {
 		Array p;

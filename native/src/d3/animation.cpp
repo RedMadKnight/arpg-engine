@@ -474,6 +474,7 @@ bool parse_actor_links(const uint8_t *data, size_t size, const std::string &buil
 		links.type = view.i32(0x10 + 16, "eType");
 		links.physics_mesh = view.i32(0x10 + 0x18, "physics_mesh_ref");
 		links.monster = view.i32(0x10 + 0x74, "monster_ref");
+		links.flags = view.u32(0x10 + 0xC, "flags");
 		for (uint64_t k = 0; k < 3; k++) {
 			links.cylinder_base[k] = view.f32(0x10 + 0x1C + 4 * k, "bound_cylinder_base");
 			links.box_min[k] = view.f32(0x10 + 0x40 + 4 * k, "bound_box_min");
@@ -506,6 +507,12 @@ bool parse_actor_links(const uint8_t *data, size_t size, const std::string &buil
 		for (const AnimTag &t : read_tag_map(view, 0x10 + 0x58, "actor")) {
 			if (t.tag == 0x10301) {  // TAG_ACTOR_GIZMO_TYPE (d3sno cov_tags)
 				links.gizmo_type = t.value;
+			}
+			if (t.tag == 0x10007 && t.type == 1) {  // TAG_ACTOR_SCALE_MIN
+				links.scale_min = t.as_float();
+			}
+			if (t.tag == 0x10008 && t.type == 1) {  // TAG_ACTOR_SCALE_DELTA
+				links.scale_delta = t.as_float();
 			}
 			if (t.type == 2 && t.value != -1) {
 				links.sno_tags.emplace_back(t.tag, t.value);

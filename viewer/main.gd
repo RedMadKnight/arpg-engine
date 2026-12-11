@@ -75,7 +75,11 @@ const PICK_PIXELS := 24.0       # how near (on screen) to an actor's feet-to-hea
 var body_square := {}           # Node3D -> its square in `bodies`
 const ACTOR_CRITTER := 6
 const ACTOR_AXE_SYMBOL := 9     # a designer's symbol (path ends and the like), not drawn in the game
-const ACTOR_SERVER_PROP := 4    # ACTORTYPE_SERVER_PROP (d3sno): the server's only (MarkerLocation's arrow disc)
+const ACTOR_SERVER_PROP := 4    # ACTORTYPE_SERVER_PROP (d3sno): a prop the server keeps (bushes, carts)
+## Server props the game does not draw (our reading): the editor's markers and collision helpers, by
+## appearance (MarkerLocation's arrow disc, the conductor's marker, the test cylinder of invisible
+## collision; the no-spawn zones wear the chicken) and by name (invisible walls).
+const HIDDEN_SERVER_APPS := ["MarkerLocation", "ConductorMarker", "pCylinder1_PT_test", "Chicken"]
 const PORTAL_GIZMOS := [2, 12]        # Portal, HearthPortal (d3sno gActorGizmoNames)
 const MESSAGE_HILIGHT := 1001         # an actor's events when under the pointer (a portal's brighter sparks)
 ## Spawner, Trigger, Checkpoint, Portal Destination (a start location), Save Point (d3sno
@@ -84,11 +88,16 @@ const MESSAGE_HILIGHT := 1001         # an actor's events when under the pointer
 const DESIGNER_GIZMOS := [28, 44, 7, 20, 68]
 
 
-## An actor the game does not draw: a designer's symbol, a server prop, or a gizmo that only spawns or
-## triggers (its mesh a pink ring or a coloured volume, our reading of their textures).
-static func _designer_only(info: Dictionary) -> bool:
-	return int(info.get("type", 0)) in [ACTOR_AXE_SYMBOL, ACTOR_SERVER_PROP] or (int(info.get("type", 0)) == ACTOR_GIZMO
-			and int(info.get("gizmo_type", -1)) in DESIGNER_GIZMOS)
+## An actor the game does not draw: a designer's symbol, a server prop that is only a marker or a
+## collision helper (HIDDEN_SERVER_APPS, "invis" in its name), or a gizmo that only spawns or triggers
+## (its mesh a pink ring or a coloured volume, our reading of their textures). Other server props are
+## drawn: New Tristram's corpse wagon, its blocking cart, bushes, the triage tents.
+static func _designer_only(info: Dictionary, actor := "") -> bool:
+	var kind := int(info.get("type", 0))
+	if kind == ACTOR_SERVER_PROP:
+		var app := String(info.get("appearance", "")).get_file().get_basename()
+		return app.is_empty() or app in HIDDEN_SERVER_APPS or actor.get_file().containsn("invis")
+	return kind == ACTOR_AXE_SYMBOL or (kind == ACTOR_GIZMO and int(info.get("gizmo_type", -1)) in DESIGNER_GIZMOS)
 var players_checked := 0.0      # seconds since the near players were last chosen
 ## Anim set tags (d3sno data/cov_tags.tsv): what an actor in a location plays standing, and walking.
 const TAG_NEUTRAL := 0x11000
@@ -1016,7 +1025,7 @@ func _show_native_world(name: String) -> void:
 					_tagged_animation(info, MOVING_TAGS) if int(info.get("type", 0)) in
 							[ACTOR_MONSTER, ACTOR_CRITTER] else "",
 					int(info.get("type", 0)) in [ACTOR_MONSTER, ACTOR_CRITTER],
-					_designer_only(info), _blocking_box(info), _standing_particles(info), _standing_lights(info),
+					_designer_only(info, actor), _blocking_box(info), _standing_particles(info), _standing_lights(info),
 					_hilight_particles(info), _proxy_portal(g, info),
 					int(info.get("type", 0)) == ACTOR_GIZMO and int(info.get("gizmo_type", -1)) in PORTAL_GIZMOS]
 		var entry := {"m": m, "piece": null}  # for the scripts (scripting.gd), drawn or not
@@ -2345,6 +2354,7 @@ func _place_hero(g: Object, root: Node3D, at: Vector3, turn: float) -> bool:
 	piece.name = "Walker"
 	piece.position = at
 	piece.rotation = Vector3(0, 0, turn)
+	piece.scale = Vector3.ONE * actor_scale(info)  # the class's own size (Barbarian 1.2, Monk 1.43)
 	root.add_child(piece)
 	var playing := _play_world_animation(g, piece, app, idle, run)
 	if not playing or not world_players.back().has_animation(&"walk"):
@@ -2435,7 +2445,10 @@ func _on_world_click(at: Vector2) -> void:
 		return
 	if hit != null:
 		var was_acting: bool = hit.get_meta("acting", false)
-		_select_actor(hit)
+		if hit.get_meta("broken", false):
+			return  # broken for good
+		if not _breakable(hit):
+			_select_actor(hit)
 		if was_acting and hit.get_meta("looted", false) and not _is_door(hit):
 			return  # opened or broken for good (a rack, a chest, a log): it stays so
 		if was_acting:  # a click on an actor playing or holding a picked animation: back to standing
@@ -2444,7 +2457,8 @@ func _on_world_click(at: Vector2) -> void:
 				_set_passage(twin, false)  # a gate shut again blocks the way
 			_status("%s: back to its standing animation" % hit.name)
 			return
-		if walker != null and walk_map != null and (_talker(hit) or not _use_item(hit).is_empty() or _is_waypoint(hit)):
+		if walker != null and walk_map != null and (_talker(hit) or not _use_item(hit).is_empty() or _is_waypoint(hit)
+				or _breakable(hit)):
 			# an object the hero can use (a chest, a door, a log): the hero walks to it, then uses it
 			use_target = hit
 			walk_path = walk_map.find_path(walker.position, hit.position)
@@ -2596,7 +2610,67 @@ func _strike(damage: float) -> int:
 				if w["piece"] == piece:
 					w["hunting"] = true
 		hit += 1
+	for piece: Node3D in world_actors.duplicate():  # and the things that break (tables, barrels, pews)
+		if not piece.visible or not _breakable(piece):
+			continue
+		var d := piece.position - walker.position
+		var reach := HIT_REACH + _thing_radius(piece)
+		if Vector2(d.x, d.y).length() > reach or absf(rad_to_deg(angle_difference(facing, atan2(d.y, d.x)))) > HIT_ARC:
+			continue
+		_break_thing(g, piece)
+		hit += 1
 	return hit
+
+
+## A thing the hero can break with a blow: gizmo Destructible (48) or Breakable Chest (23) with a
+## death animation, not broken yet. What it gives comes from its treasure class (_open_treasure).
+const BREAKABLE_GIZMOS := [23, 48]
+
+
+func _breakable(piece: Node3D) -> bool:
+	if piece.get_meta("looted", false) or piece.get_meta("broken", false) or not piece.has_meta("actor"):
+		return false
+	var g := _native_game()
+	if g == null:
+		return false
+	var actor := String(piece.get_meta("actor"))
+	if not breakable_cache.has(actor):
+		var info: Dictionary = g.call("actor_info", actor)
+		var ok := int(info.get("gizmo_type", -1)) in BREAKABLE_GIZMOS
+		if ok:
+			ok = _native_anim_items(actor, info).any(func(i: Dictionary) -> bool:
+					return i["map"] == "default" and String(i["tag"]).begins_with("Death"))
+		var r := maxf(float(info.get("cylinder_radius", 0.0)), maxf(float((info.get("box_extent", Vector3.ZERO) as Vector3).x),
+				float((info.get("box_extent", Vector3.ZERO) as Vector3).y)))
+		breakable_cache[actor] = [ok, r]
+	return bool(breakable_cache[actor][0])
+var breakable_cache := {}  # actor -> [breakable, radius in its own units]
+
+
+func _thing_radius(piece: Node3D) -> float:
+	var actor := String(piece.get_meta("actor", ""))
+	return float(breakable_cache.get(actor, [false, 0.0])[1]) * piece.basis.x.length()
+
+
+## A blow breaks a thing: its death plays, its treasure drops, its squares free, and after
+## REMAINS_TIME its remains sink away.
+func _break_thing(g: Object, piece: Node3D) -> void:
+	piece.set_meta("broken", true)
+	_open_treasure(piece)
+	piece.set_meta("looted", true)
+	if sfx != null:
+		sfx.call("play_hit", SfxLib.hero_blow(player_choice), piece.global_position)
+	_fall_apart(g, piece)
+	for b: Dictionary in blockers:
+		if b["piece"] == piece and walk_map != null:
+			walk_map.set_blocked(b["keys"], false)
+	var sink := create_tween()
+	sink.tween_interval(REMAINS_TIME)
+	sink.tween_property(piece, "position:z", -SINK_DEPTH, SINK_TIME).as_relative()
+	sink.tween_callback(func() -> void:
+		if is_instance_valid(piece):
+			piece.visible = false
+			piece.process_mode = Node.PROCESS_MODE_DISABLED)
 
 
 func _creature_name(piece: Node3D) -> String:
@@ -2636,6 +2710,15 @@ func _foe(piece: Node3D) -> bool:
 
 ## A foe at 0 life: it plays Death 1 and holds its last pose (or, with none, is hidden); it no longer
 ## wanders, blocks the way or can be attacked.
+## An actor's own size: its tags Scale Min plus up to Scale Delta (d3sno cov_tags 0x10007, 0x10008),
+## used where no marker gives one (the hero, a monster a spawner puts out).
+static func actor_scale(info: Dictionary) -> float:
+	var low := float(info.get("scale_min", 1.0))
+	if low <= 0.0:
+		low = 1.0
+	return low + randf() * maxf(float(info.get("scale_delta", 0.0)), 0.0)
+
+
 ## A monster a spawner puts out (scripting.gd): placed, animated and moving like a placed one, and
 ## hunting the hero when it is a foe.
 func spawn_monster(actor: String, at: Vector3) -> Node3D:
@@ -2649,7 +2732,8 @@ func spawn_monster(actor: String, at: Vector3) -> Node3D:
 	var piece := _world_piece(g, app, info.get("looks", []), actor)
 	if piece == null:
 		return null
-	piece.transform = Transform3D(Basis(Vector3(0, 0, 1), randf() * TAU), at)
+	var size := actor_scale(info)
+	piece.transform = Transform3D(Basis(Vector3(0, 0, 1), randf() * TAU).scaled(Vector3.ONE * size), at)
 	piece.name = actor.get_file().get_basename()
 	piece.set_meta("actor", actor)
 	piece.set_meta("app", app)
@@ -2662,7 +2746,7 @@ func spawn_monster(actor: String, at: Vector3) -> Node3D:
 	if _play_world_animation(g, piece, app, _tagged_animation(info, STANDING_TAGS), walk) \
 			and not walk.is_empty() and world_players.back().has_animation(&"walk"):
 		wanderers.append({"piece": piece, "player": world_players.back(), "home": at,
-				"path": PackedVector3Array(), "rest": randf() * 2.0, "area": -1, "scale": 1.0})
+				"path": PackedVector3Array(), "rest": randf() * 2.0, "area": -1, "scale": size})
 	for tag: int in SPAWN_TAGS:  # it comes out of the ground (or climbs out) once, then stands
 		if _act_once(g, piece, tag, false, 0.05, false) > 0.0:
 			break
@@ -3215,6 +3299,12 @@ func _take(piece: Node3D) -> void:
 		if sfx != null:
 			sfx.call("play_at", "Sound" + char(92) + "INV_Gold.snd", piece.global_position)
 		_status("+%d gold (%d)" % [int(d["gold"]), gold])
+	elif d.has("lore"):  # a page of lore: read aloud as it is taken (the game keeps it in a journal)
+		var cnv := String(d["lore"])
+		if quests != null:
+			(quests.get("heard") as Dictionary)[cnv] = true
+		talk.call("say", cnv, walker, player_choice, world_actors)
+		_status(String(piece.get_meta("loot_name", "")))
 	else:
 		if not add_carried(d["item"]):
 			_status(_word("Not enough inventory space"))
@@ -4681,6 +4771,12 @@ func _arrive_to_use() -> void:
 		else:
 			_status("%s: cannot get close enough to take it" % String(piece.get_meta("loot_name", "")))
 		return
+	if _breakable(piece):  # a table, a barrel: a blow breaks it
+		if Vector2(d.x, d.y).length() <= USE_REACH + _thing_radius(piece):
+			_swing(piece.position)
+		else:
+			_status("%s: cannot get close enough" % piece.name)
+		return
 	if Vector2(d.x, d.y).length() > USE_REACH:
 		_status("%s: cannot get close enough to use it" % piece.name)
 		return
@@ -4740,14 +4836,93 @@ func _open_treasure(piece: Node3D) -> void:
 	if stem.is_empty():
 		return
 	piece.set_meta("looted", true)
+	var tc := "TreasureClass" + char(92) + stem + ".trs"
 	if int(info.get("gizmo_type", -1)) == GIZMO_LORE:
+		if _drop_lore_page(g, tc, piece.position, _quest_range_of(piece)):
+			return
 		var lore := "Conversation" + char(92) + stem + ".cnv"
 		if g.call("has", lore):
 			talk.call("say", lore, walker, player_choice, world_actors)
 			return
-	var tc := "TreasureClass" + char(92) + stem + ".trs"
 	if g.call("has", tc):
 		_drop_treasure(g, tc, piece.position)
+
+
+## A lore chest (a diary on a lectern, a book stand): its treasure class lists the pages it holds, in
+## order (items whose actor names a Lore SNO, tag 0x10703, group 59, read as the conversation of the
+## same name). The first page the hero has not read yet falls out (its condition, "not read yet", is
+## ours to judge: Leah's room gives her journal's first part, the next visit the second); false when
+## the chest holds no page or all are read.
+const TAG_LORE := 0x10703
+
+
+func _drop_lore_page(g: Object, tc: String, at: Vector3, quest_range := "") -> bool:
+	if loot == null or not g.call("has", tc):
+		return false
+	var info: Dictionary = g.call("treasure_class_info", tc)
+	var by_gbid: Dictionary = loot.get("by_gbid")
+	var pages: Array = (info.get("modifiers", []) as Array).filter(func(m: Dictionary) -> bool: return int(m.get("kind", -1)) == 2)
+	# a lectern of a quest range (Leah's room: LeahJournal_One .. _Seven, one shown at a time) gives the
+	# page whose condition ends in the same word (Leah_Lore_One): each condition tests "this range, not
+	# read" (d3sno condition others: lore, quest_range), the range's own name ours to match
+	var word := quest_range.get_file().get_basename().get_slice("_", quest_range.get_file().get_basename().get_slice_count("_") - 1)
+	if not quest_range.is_empty():
+		var mine := pages.filter(func(m: Dictionary) -> bool:
+				return String(m.get("condition", "")).get_file().get_basename().ends_with("_" + word))
+		if not mine.is_empty():
+			pages = mine
+	for m: Dictionary in pages:
+		var it: Dictionary = by_gbid.get(int(m["item"]), {})
+		if it.is_empty():
+			it = _item_by_actor_hash(g, int(m["item"]))
+		var lore := _lore_of(g, it)
+		if lore.is_empty() or _read_lore(lore):
+			continue
+		get_tree().create_timer(DROP_DELAY).timeout.connect(func() -> void:
+			_drop(g, {"item": it, "lore": lore}, at))
+		return true
+	return false
+
+
+## An item the items table lacks (Leah's journal, parts one to three) but whose actor the game has: an
+## item's gbid is the hash33 of its lower-case name, which is its actor's name. Found by hashing the
+## actors' names once; {} when none matches.
+var actor_hashes := {}
+
+
+func _item_by_actor_hash(g: Object, gbid: int) -> Dictionary:
+	if actor_hashes.is_empty():
+		for path: String in g.call("list", "Actor" + char(92) + "*"):
+			var h := int(g.call("hash33", path.get_file().get_basename().to_lower())) & 0xFFFFFFFF
+			actor_hashes[h] = path
+	var path := String(actor_hashes.get(gbid & 0xFFFFFFFF, ""))
+	if path.is_empty():
+		return {}
+	return {"name": path.get_file().get_basename(), "actor": path, "gbid": gbid, "flags": 0, "type": -1,
+			"level": 1, "labels": [0, 0, 0, 0, 0]}
+
+
+## The quest range of a placed actor's marker ("" for none).
+func _quest_range_of(piece: Node3D) -> String:
+	for e: Dictionary in script_entries:
+		if e["piece"] == piece:
+			return String((e["m"] as Dictionary).get("quest_range", ""))
+	return ""
+
+
+## The conversation a lore item reads ("" when it is no lore page).
+func _lore_of(g: Object, it: Dictionary) -> String:
+	var actor := String(it.get("actor", ""))
+	if actor.is_empty() or not g.call("has", actor):
+		return ""
+	var sno := int(((g.call("actor_info", actor) as Dictionary).get("sno_tags", {}) as Dictionary).get(TAG_LORE, -1))
+	var stem := String(g.call("sno_name", 59, sno)) if sno >= 0 else ""
+	var cnv := "Conversation" + char(92) + stem + ".cnv"
+	return cnv if not stem.is_empty() and g.call("has", cnv) else ""
+
+
+func _read_lore(cnv: String) -> bool:
+	return quests != null and (quests.get("heard") as Dictionary).has(cnv)
 
 
 ## A yellow "!" over the people a quest wants the hero to talk to now (a quest conversation of theirs
@@ -5175,7 +5350,7 @@ func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: f
 		elif not w.has("act"):
 			w["act"] = "idle"
 	var act := String(w.get("act", "idle"))
-	if (act in ["attack", "close", "ranged", "away", "circle"]) and not has:
+	if (act in ["attack", "close", "ranged", "away", "circle", "summon"]) and not has:
 		act = "idle"
 	match act:
 		"attack":
@@ -5205,6 +5380,8 @@ func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: f
 				else:
 					w["act"] = "idle"
 			_advance(w, piece, player, _move_speed(player, WANDER_SPEED) * float(w["scale"]) * delta)
+		"summon":
+			_brain_summon(w, piece, player, to_hero)
 		"wander":
 			_wander(w, piece, player, delta)
 		_:
@@ -5349,6 +5526,63 @@ func _face(w: Dictionary, piece: Node3D, to: Vector3) -> void:
 
 ## A shooting foe in range: it turns to the hero and plays its attack; the shot lands at the attack's
 ## contact moment wherever the hero then is within the range (no projectile drawn yet: ours).
+## A summoning power (Summon_Zombie_Vomit): the monster plays its summoning (Summon Ghoul, else its
+## attack) and brings its monster's summons (monster summon_actors, summon_per_cast each time, no more
+## than summon_max_alive at once and summon_max_total in all: the Wretched Mother's skinny zombie, one
+## at a time, three in all), which climb out of the ground beside it and hunt the hero. Then it closes
+## in. Where they stand and when they come out are ours.
+const TAG_SUMMON := 0x41000
+const SUMMON_AT := 0.5     # of the summoning animation
+const SUMMON_SPREAD := 6.0  # game units from the summoner
+func _brain_summon(w: Dictionary, piece: Node3D, player: AnimationPlayer, to_hero: Vector3) -> void:
+	w["act"] = "close"
+	var g := _native_game()
+	if g == null:
+		return
+	var mon := String((g.call("actor_info", String(piece.get_meta("actor", ""))) as Dictionary).get("monster", ""))
+	var m: Dictionary = g.call("monster_info", mon) if not mon.is_empty() and g.call("has", mon) else {}
+	var kinds: Array = m.get("summons", [])
+	if kinds.is_empty():
+		return
+	var mine: Array = (w.get("summoned", []) as Array).filter(func(p: Node3D) -> bool:
+			return is_instance_valid(p) and not p.get_meta("dead", false))
+	w["summoned"] = mine
+	var alive_cap := int(m.get("summon_max_alive", 0))
+	var total_cap := int(m.get("summon_max_total", 0))
+	var count := maxi(1, int(m.get("summon_per_cast", 1)))
+	if alive_cap > 0:
+		count = mini(count, alive_cap - mine.size())
+	if total_cap > 0:
+		count = mini(count, total_cap - int(w.get("summon_total", 0)))
+	if count <= 0:
+		return
+	w["summon_total"] = int(w.get("summon_total", 0)) + count
+	if not (w["path"] as PackedVector3Array).is_empty():
+		w["path"] = PackedVector3Array()
+	_face(w, piece, to_hero)
+	var length := _act_once(g, piece, TAG_SUMMON, false)
+	if length <= 0.0:
+		length = _act_once(g, piece, TAG_ATTACK, false)
+	get_tree().create_timer(maxf(length, 0.4) * SUMMON_AT).timeout.connect(func() -> void:
+		if not is_instance_valid(piece) or piece.get_meta("dead", false):
+			return
+		for i in count:
+			var turn := randf() * TAU
+			var at := piece.position + Vector3(cos(turn), sin(turn), 0) * SUMMON_SPREAD
+			if walk_map != null and not walk_map.is_empty():
+				var key: Vector2i = walk_map.cell_of(at)
+				if walk_map.heights.has(key):
+					at.z = float(walk_map.heights[key])
+				else:
+					at = piece.position
+			var kid := spawn_monster(String(kinds[randi() % kinds.size()]), at)
+			if kid != null:
+				(w["summoned"] as Array).append(kid)
+				for other: Dictionary in wanderers:
+					if other["piece"] == kid:
+						other["hunting"] = true)
+
+
 func _brain_shoot(w: Dictionary, piece: Node3D, player: AnimationPlayer, to_hero: Vector3, distance: float) -> void:
 	if not (w["path"] as PackedVector3Array).is_empty():
 		w["path"] = PackedVector3Array()

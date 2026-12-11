@@ -1,17 +1,15 @@
 # ARPG Engine (working name)
 
 An engine for an isometric action RPG, written from scratch in [Godot 4](https://godotengine.org).
-So far it has a **model viewer** (milestone 1): pick any actor of your own game copy, see it with
-its textures, choose its outfit, attach a helmet, shoulder pads, weapons or a shield, and play every
-animation of its animation set. It lays out **whole locations** (milestone 2): a world's scenes,
-actors, lights and other markers under an isometric camera. And it reads each location's
-**navigation and collision** (milestone 3): the walkable ground and the collision meshes as
-overlays, with a hero that walks to a clicked point along a path. In a location the actors
-play their animation sets (milestone 4): each stands in its own idle animation, monsters
-and critters walk around their place on the walkable ground, and the hero stands and runs, with
-a weapon in hand and armour on if you choose them. Skills have begun (milestone 5): the engine
-reads powers, skill kits and their formulas, and lists the hero class's skills with their
-descriptions, values worked out by the formulas; the location's particle effects play.
+Pointed at your own game copy, it is already a small game: the game's start screen and menus,
+heroes created, saved and chosen, Act I's places built from the game's worlds (New Tristram, the
+inn, Leah's room, Adria's hut, the cathedral laid out by our own generator), the story's quests,
+scripts and scripted scenes run by our own Lua interpreter, monsters that think by their own AI
+data and use their skills, combat, loot, experience and levels, conversations with voices, music
+and sound, and a quest panel with the quests' rewards. Under it is a **model viewer** for any
+actor (outfits, attachments, every animation) and a reader of the game's files written for this
+engine (see "Reading the game files directly" below). The milestones at the end say how far each
+part has come.
 
 This repository holds code only. It contains no game content, and it is not affiliated with or
 endorsed by any game publisher.
@@ -32,6 +30,13 @@ navigation and collision are read only this way. The tests use only a synthetic 
   0.31 or later, with the `.cpk` archives of a game copy you own.
 
 ## Quick start
+
+**The game.** Start `godot --path .`, open **Developer Tools** (F10), set the **Game folder** on the
+Browser tab (the folder with your `.cpk` files) and close it; from then on the viewer starts as the
+game: **Start Game**, **Create New Hero**, then play. The native module must be built (see
+"Reading the game files directly").
+
+**The model viewer** (an export folder written by d3sno):
 
 1. Make an empty folder for the export, for example `~/arpg_export`.
 2. Start the viewer: `godot --path . -- --export=<that folder>`.
@@ -71,113 +76,175 @@ godot --path .
 godot --path . -- --export=<export folder> --actor=<handle> --anim=0
 ```
 
-**The game** (`viewer/heroes.gd`, `viewer/menus.gd`). Started with nothing named (no world,
-actor, mesh or export) and with the game folder chosen once (Developer Tools, Browser), the viewer
-is the game: the start screen first, then **Start Game** opens **Select Hero**, the saved heroes
-at the right (name, level, class), the chosen one's name at the left and the hero itself in the
-middle, standing in the items it wears; dragged left or right, or with the arrows under it
-held, it turns as on a pedestal. **Create New Hero** shows the class and gender being chosen
-the same way, of the seven classes the game folder has (their player actors), and takes a name
-(letters, 2 to 12); **Delete Hero** asks first. **Start Game** with a hero shows the game's Act I
-loading screen (its art, the sides for a wide screen, the act's name; its five diamonds light one by one as the world is built, a frame drawn every twentieth of a second during the build, the window's messages answered with it so that the system does not take the window for hung, and the longest steps (reading the world, the walkable map, the ambience) run on a thread of their own meanwhile; three helper threads, each with a D3Game of its own on the game folder, read the scenes' and actors' meshes ahead into nodes off the tree, decode their textures with mipmaps, bind the actors' standing animations and read their particles, so that the main thread mostly assembles: Tristram builds in about 29 s instead of 45 on a four-core laptop) while the campaign's first
-place is built: `trOUT_Town`, the Tristram outskirts with New Tristram (half a minute to well over
-a minute). A new hero stands at the world's `Start_Location_Team_0` marker numbered 0 (tag Entrance Name):
-in trOUT_Town on the road at New Tristram's east side. A hero coming back stands where it was saved: the world
-it was in, at the last save point it reached there, else near the town waypoint or at the
-world's first start location. **Save points**: walking over a `Savepoint` marker (tag Save point
-Number) records the world and the number in the hero's save and saves it; those tied to a quest's
-state (a quest range) wait for the quests, which do not run yet. **Ways between
-worlds**: a portal, gate, door or cellar entrance whose marker names a destination world (marker
-tags Specified World, Entrance Name To Find) takes the hero there when it steps onto it: the
-loading screen, the hero saved, the next world built, the hero standing at the start location
-numbered as the way's entrance (Entrance Name); a way into another place of the same world moves
-the hero there at once. Left out in the campaign: ways tagged Disabled in Story Mode Games and
-those of the adventure mode's quest range. **Waypoints** (viewer/waypoints.gd): the acts' waypoint lists (D3Game.act_info `waypoints`: world, level area, flags; the campaign's are flag 1) placed at the Waypoint actors whose scene belongs to the level area; the hero reaches one by walking up to it (the town's at once), and the reached ones are saved with the hero. A click on a waypoint opens the menu of reached places, act by act, in the game's words (Choose Destination, the level areas' names); a place in this world moves the hero there, one in another world builds it and puts the hero beside its waypoint. The developer tools' Hero tab opens the menu anywhere and, with All waypoints, lets every place be chosen. **Marker labels** (World panel, or F9 in play): every marker within 45
-units of the hero named over its place (an actor's name, else its marker type), with its
-conditional flag, quest range, a portal's way and every tag by name (d3sno's marker tag table,
-`viewer/marker_info.gd`), conditional ones in yellow; the hero's own coordinates under it. A way into a world the game lays out at play (the
-generated dungeons: the cathedral's levels, the crypts) leads into our own layout of it (below).
-**Quests and scripts**: the act's quests in story order (`act_info`, the Act file's quest list) with
-their steps, objectives and completion steps (`quest_info`), quest ranges (`quest_range_info`) and
-conversation lists (`conversation_list_info`), all ported from d3sno's layouts, drive the story
+### The game
+
+**Start** (`viewer/heroes.gd`, `viewer/menus.gd`). Started with nothing named (no world, actor,
+mesh or export) and with the game folder chosen once (Developer Tools, Browser), the viewer is the
+game: the start screen first, then **Start Game** opens **Select Hero**, the saved heroes at the
+right (name, level, class), the chosen one's name at the left and the hero itself in the middle,
+standing in the items it wears; dragged left or right, or with the arrows under it held, it turns
+as on a pedestal. **Create New Hero** shows the class and gender being chosen the same way, of the
+seven classes the game folder has (their player actors), and takes a name (letters, 2 to 12);
+**Delete Hero** asks first. The hero has its class's own size (actor tag Scale Min: the barbarian
+1.2, the monk 1.43), as the monsters a spawner puts out have theirs; placed actors keep their
+marker's scale.
+
+**Loading.** **Start Game** with a hero shows the game's Act I loading screen (its art, the sides
+for a wide screen, the act's name; its five diamonds light one by one as the world is built) while
+the campaign's first place is built: `trOUT_Town`, the Tristram outskirts with New Tristram. A frame
+is drawn every twentieth of a second during the build and the window's messages are answered with
+it, so the system does not take the window for hung; the screen is laid out by scale, which reaches
+the renderer at once, so a window maximized during the build still fits the art and keeps the
+diamonds on it. The longest steps (reading the world, the walkable map, the ambience) run on a
+thread of their own, and three helper threads, each with a D3Game of its own on the game folder,
+read the scenes' and actors' meshes ahead, decode their textures with mipmaps, bind the actors'
+standing animations and read their particles, so that the main thread mostly assembles: Tristram
+builds in about 29 s instead of 45 on a four-core laptop.
+
+**Where the hero stands.** A new hero stands at the world's `Start_Location_Team_0` marker numbered
+0 (tag Entrance Name): in trOUT_Town on the road at New Tristram's east side. A hero coming back
+stands where it was saved: the world it was in, at the last save point it reached there, else near
+the town waypoint or at the world's first start location. Walking over a `Savepoint` marker (tag
+Save point Number) records the world and the number in the hero's save and saves it; save points
+tied to a quest's state (a quest range) are not used yet. A start location `Start_Location_Team_0`
+that bears an entrance is an arrival point too (the inn's front door).
+
+### Worlds, ways and waypoints
+
+**Ways between worlds**: a portal, gate, door or cellar entrance whose marker names a destination
+world (marker tags Specified World, Entrance Name To Find) takes the hero there when it steps onto
+it: the loading screen, the hero saved, the next world built, the hero standing at the start
+location numbered as the way's entrance (Entrance Name); a way into another place of the same world
+moves the hero there at once; a portal with World To Choose set and no world leads back where the
+hero came from. Left out in the campaign: ways tagged Disabled in Story Mode Games and those of the
+adventure mode's quest range. A way into a world the game lays out at play (the generated dungeons:
+the cathedral's levels, the crypts) leads into our own layout of it (below).
+
+**Waypoints** (`viewer/waypoints.gd`): the acts' waypoint lists (D3Game.act_info `waypoints`:
+world, level area, flags; the campaign's are flag 1) placed at the Waypoint actors whose scene
+belongs to the level area; the hero reaches one by walking up to it (the town's at once), and the
+reached ones are saved with the hero. A click on a waypoint opens the menu of reached places, act
+by act, in the game's words (Choose Destination, the level areas' names); a place in this world
+moves the hero there, one in another world builds it and puts the hero beside its waypoint. The
+developer tools' Hero tab opens the menu anywhere and, with All waypoints, lets every place be
+chosen. `--native-world` names another place.
+
+**What is drawn.** Server props (actor type 4) are drawn, as the game draws them: New Tristram's
+corpse wagon by the gate, its blocking cart, the triage tents, bushes; left out are those that are
+only the editor's markers or collision helpers (the MarkerLocation, ConductorMarker, test-cylinder
+and chicken appearances, and the invisible walls: our reading). Behind a roof or a wall the hero
+shows as a pale silhouette (`viewer/silhouette.gdshader`, our own effect).
+
+**Marker labels** (World panel, or F9 in play): every marker within 45 units of the hero named over
+its place (an actor's name, else its marker type), with its conditional flag, quest range, a
+portal's way and every tag by name (d3sno's marker tag table, `viewer/marker_info.gd`), conditional
+ones in yellow; the hero's own coordinates under it.
+
+### Quests, scripts and scenes
+
+The act's quests in story order (`act_info`, the Act file's quest list) with their steps,
+objectives and completion steps (`quest_info`), quest ranges (`quest_range_info`) and conversation
+lists (`conversation_list_info`), all ported from d3sno's layouts, drive the story
 (`viewer/quests.gd`): a marker's actor shows only while its quest range holds; conversations heard,
 monsters and groups killed, game flags and events move a quest from step to step, and the hero's
-save keeps each quest's step and the flags. A marker's Script 1-6 tags name `.scr` files
-(`script_info`: the message map of events and handlers, and the compiled Lua 5.1 chunk, after d3sno
-`scripts.py` and `luachunk.py`); `viewer/lua_vm.gd` is our own Lua 5.1 interpreter that runs them,
-and `viewer/scripting.gd` answers their events (a trigger or the hero in range, an actor activated,
-heart beats, conversations finished, user events, kills) and their `Hydra` calls: quests, flags and
+save keeps each quest's step and the flags.
+
+A marker's Script 1-6 tags name `.scr` files (`script_info`: the message map of events and
+handlers, and the compiled Lua 5.1 chunk, after d3sno `scripts.py` and `luachunk.py`);
+`viewer/lua_vm.gd` is our own Lua 5.1 interpreter that runs them, and `viewer/scripting.gd`
+answers their events (a trigger or the hero in range, an actor activated, heart beats,
+conversations started and finished, user events, kills) and their `Hydra` calls: quests, flags and
 events, actors shown and hidden, conversations said, waits; the calls not done yet are logged once.
-Spawners whose quest range holds put out their monsters near the hero; an NPC offers first the
-conversation a quest step waits for, else its conversation list's that holds. In New Tristram: at
-the gate Rumford's talk starts the first quest, the zombie waves come, and killing them moves it on.
-Conductors (`.con`, `conductor_info`: phases of sequences, each with its message map, and the
-Lua chunk, by d3sno's ConductorDefinition) run scripted scenes: phase 0's sequences listen the whole
-run, the next phase starts its own and waits for its messages, `ConductorAdvancePhase` moves on. A
-marker's links (`Marker.ptMarkerLinks`) name the actors a script reaches through it. At the inn,
-after Leah's talk the villagers turn into zombies, and killing them moves the quest on. A conductor's
-proxy starts its scene when the story brings it into the world (its quest range starts to hold; a
-range holds from its start step to its end step, both included); the scenes also hear kills of an
-actor and steps completed. So the first quest plays to its end: the gate, the inn, Rumford at the
-barricade, the Wretched Mothers' trigger and the Queen, and Rumford's thanks. In the second, the
-hero enters the triggers its steps name (objective 7, Enter Trigger, by the marker's name), Leah
-follows the hero (`AIBEHAVIOR_TYPE_ESCORT_FOLLOW`; Hydra's constants are their names), walks where a
-script sends her, and the scripts hear a conversation start as well as end. A conductor's phase
-moves on when its once-only sequences have run; the scenes hear the hero enter a trigger they name
-and an actor they wait for come. Taking a way reports the world entered; a portal with World To
-Choose set and no world leads back where the hero came from; a quest item given meets Possess Item.
-So the second quest plays through Adria's hut and cellar (Leah, the zombies, the journal, the key)
-up to the cathedral's door and into the cathedral (laid out by our generator, below). A monster placed with AI Disabled (the zombies eating at
-the road) stands as it is until a script wakes it (ActorEnableAI, ActorAddAITarget) or it is hit. A
-spawner with no quest range takes its group's; the group a Kill Group objective names comes as the
-last wave, once the other groups of its range are dead (our reading: the gate's crawlers come with
-the second wave, after Rumford speaks). Spawners marked AI Disabled wait for their scene
-(ActorEnableAI): at the gate the waves follow TristramIntroZombieAttack, so the order is Rumford's
-talk, the first wave, his second line and the second wave, the guard's call and the third wave, then
-the gate opens (ActorGizmoOperate) and Leah waits in the inn. The scene's starter waits for the hero
-within 100 of it, about 120 from the fight; when a wanted group's spawners sleep and nothing lives
-near the hero for 3 s, the starters near him fire (ours). A scene that waits for a group killed or a
-conversation finished earlier in the world hears it when it starts listening. What each spawner put
-out and the scenes run to their end are saved, so a loaded game does not replay the gate. A quest's
-conversation is heard once (Rumford's gate talk is not offered after the waves; the heard ones are
-saved). At the barricade (GateAttack_Part2) the summoner's zombies walk to the wagon and beat on it
-until it breaks (ActorKill; ours: 2.5 s of blows, 15 s at most), then the road is open. Friends'
-hits never kill: the archers' arrows and Rumford's sword (ActorSetAIState aggressive: he goes for
-the nearest foe within 45) wound and the hero finishes (ours). ActorSetIdleAnim and QActorAnim play
-the tag given (the zombies on the road eat), ActorKill plays a thing's death. A resource once filled (mana
-and the rest) is not lost by itself, only spent. At his first step the hero
-says his class's Player_EnteredGame_Float line. A thing the hero opens or breaks (a weapon rack, a
-bookcase, a chest, a log) gives what its treasure class holds (actor tag 0x10350) the first time,
-dropped as a monster's loot (a weapon rack weapons, a bookcase mostly gold) and stays open or broken;
-a lore book (gizmo Lore Chest) is read: the conversation of its treasure class's name
-(Lore_NewTristram). Transmog rows (item flag 27) never drop. **Quests on screen**
-(`viewer/quest_tracker.gd`): a panel at the top right names the quest the hero is on (StringList
-Quest_<name>.stl, label Name) and lists its steps (Step<uid>Splash, an objective's Objective<uid>Desc
-when it has text) in the chosen language, the last two done ticked and the current one with its count;
-the text marks |5he:she; take the hero's gender (in conversations too). A yellow "!" stands over the
-people a quest wants the hero to talk to now. A step done gives its reward (quest step +0x18 reward
-kind, +0x38 treasure class, +0x3C experience tier, +0x40 gold tier; ExperienceTable QuestRewardTier1..7
-and QuestRewardGoldTier1..6 at the hero's level): The Fallen Star's last step gives 140 experience and
-580 gold at level 1 and its treasure class; the panel says so for a while. A broken thing's pieces fly
-apart and its remains sink after 6 s (ours: the game breaks it with physics). A start location Start_Location_Team_0
-that bears an entrance is an arrival point too (the inn's front door). Behind a roof or a
-wall the hero shows as a pale silhouette (`viewer/silhouette.gdshader`, our own effect).
-Our choices where the data gives no rule are written in those files.
-**Monster brains**: each monster's AI behaviour (`.aib`, its states by slot) and states (`.ais`,
-lists of decisions: priority, weight, cool-downs, conditions, the power to use and the state to
-switch to) are read natively (`native/src/d3/ai.*`, `ai_behavior_info`, `ai_state_info`, and the
-monster's skills in `monster_info`); `viewer/brains.gd` picks a decision twice a second from the
-conditions it can read (distance, life, having a target, time alone) and the monster walks, attacks,
-shoots, backs away, circles or stands as the power says. Spawners keep their tags' times and limits
-(first and next spawn, at most so many at once and in all), put out their Spawn Actor, and the
-monster comes out of the ground with its spawn animation; the town's archers shoot the nearest foe.
-`--native-world` names another place. The hero's level, experience,
-gold, carried and worn items, skill bar, difficulty and place are saved every 20 seconds and on
-Leave Game (back to Select Hero) and Exit Game, as the game keeps heroes (`viewer/heroes.gd` over
-the native save calls): one hero record per hero, `user://heroes/<16 hex>.dat`, with the last save
-point, the quests and their steps in it, `user://account.dat` beside the folder, and a small side
-file per hero for what the record has no place for (the world path, experience, gold). Heroes of
-the earlier JSON format are converted once; their old files stay as `*.json.old`.
+Conductors (`.con`, `conductor_info`: phases of sequences, each with its message map, and the Lua
+chunk, by d3sno's ConductorDefinition) run scripted scenes: phase 0's sequences listen the whole
+run, the next phase starts its own and waits for its messages, `ConductorAdvancePhase` moves on; a
+phase also moves on when its once-only sequences have run. A conductor's proxy starts its scene when
+the story brings it into the world (its quest range starts to hold; a range holds from its start
+step to its end step, both included); the scenes hear kills, steps completed, the hero entering a
+trigger they name and an actor they wait for coming, and a scene that waits for a group killed or a
+conversation finished earlier in the world hears it when it starts listening. A marker's links
+(`Marker.ptMarkerLinks`) name the actors a script reaches through it. What each spawner put out and
+the scenes run to their end are saved, so a loaded game does not replay them.
+
+**The first two quests play to their end.** The Fallen Star: Rumford's talk at the gate, the first
+wave, his second line and the second wave, the guard's call and the third wave (spawners marked AI
+Disabled wait for their scene, ActorEnableAI; the group a Kill Group objective names comes last),
+the gate opening (ActorGizmoOperate), Leah at the inn, the villagers turning into zombies, Rumford
+at the barricade, where the summoner's zombies beat on the wagon until it breaks (ActorKill; ours:
+2.5 s of blows, 15 s at most; its pieces fly apart and the remains sink after 6 s, ours too: the
+game breaks it with physics), the Wretched Mothers and the Queen, and Rumford's thanks. The scene's
+starter at the gate waits for the hero within 100 of it, about 120 from the fight; when a wanted
+group's spawners sleep and nothing lives near the hero for 3 s, the starters near him fire (ours).
+The Legacy of Cain: the hero enters the triggers its steps name (objective 7, Enter Trigger, by the
+marker's name), Leah follows the hero (`AIBEHAVIOR_TYPE_ESCORT_FOLLOW`) and walks where a script
+sends her, through Adria's hut and cellar (the zombies, the journal, the key) up to the cathedral's
+door and into the cathedral; a quest item given meets Possess Item.
+
+**People.** An NPC offers first the conversation a quest step waits for, else its conversation
+list's that holds; a quest's conversation is heard once (the heard ones are saved). Friends' hits
+never kill: the archers' arrows and Rumford's sword (ActorSetAIState aggressive: he goes for the
+nearest foe within 45) wound and the hero finishes (ours). ActorSetIdleAnim and QActorAnim play the
+tag given (the zombies on the road eat); a monster placed with AI Disabled stands as it is until a
+script wakes it (ActorEnableAI, ActorAddAITarget) or it is hit. At his first step the hero says his
+class's Player_EnteredGame_Float line. Text marks `|5he:she;` take the hero's gender, in
+conversations and the quest panel.
+
+### Things to break, open and read
+
+A thing the hero opens or breaks gives what its treasure class holds (actor tag 0x10350) the first
+time, dropped as a monster's loot, and stays open or broken: a weapon rack weapons, a bookcase
+mostly gold, a chest, a log. Things of gizmo type Destructible (48) or Breakable Chest (23) with a
+death animation (tables, pews, chairs, candle stands, barrels) break under the hero's blows or a
+click (the hero walks up and swings): their death plays, the treasure drops, and the remains sink
+away after 6 s. A lore chest (gizmo Lore Chest, 65: a book stand, Leah's diary on its lectern)
+drops a page as a book on the ground: its treasure class lists the pages (items whose actor names a
+Lore SNO, tag 0x10703, read as the conversation of the same name) and the first one not read yet
+falls; a lectern of a quest range (Leah's room: LeahJournal_One to _Seven, one shown at a time)
+gives the page whose condition ends in the same word, so Leah's room gives her journal's first part
+during the first quest. Taken, the page is read aloud and kept as read with the hero. Items missing
+from the items table (the journal's first three parts) are found by their actor's name hash (an
+item's gbid is the hash33 of its lower-case name). Transmog rows (item flag 27) never drop.
+
+### Quests on screen and their rewards
+
+`viewer/quest_tracker.gd`: a panel at the top right names the quest the hero is on (StringList
+Quest_<name>.stl, label Name) and lists its steps (Step<uid>Splash, an objective's
+Objective<uid>Desc when it has text) in the chosen language, the last two done ticked and the
+current one with its count. A yellow "!" stands over the people a quest wants the hero to talk to
+now (a quest conversation of theirs not heard yet). A step done gives its reward (quest step +0x18
+reward kind, +0x38 treasure class, +0x3C experience tier, +0x40 gold tier; ExperienceTable
+QuestRewardTier1..7 and QuestRewardGoldTier1..6 at the hero's level): The Fallen Star's last step
+gives 140 experience and 580 gold at level 1 and its treasure class; the panel says so for a while.
+
+### Monsters
+
+Each monster's AI behaviour (`.aib`, its states by slot) and states (`.ais`, lists of decisions:
+priority, weight, cool-downs, conditions, the power to use and the state to switch to) are read
+natively (`native/src/d3/ai.*`, `ai_behavior_info`, `ai_state_info`, and the monster's skills in
+`monster_info`); `viewer/brains.gd` picks a decision twice a second from the conditions it can read
+(distance, life, having a target, time alone, may summon) and every monster uses the powers its
+brain names: it walks, attacks, shoots, backs away, circles, stands, or summons. A summoning power
+brings the monster's own summons (monster summon actors, so many per cast, at most so many alive
+and in all: the Wretched Mother one skinny zombie at a time, three in all), which climb out of the
+ground beside it and hunt the hero. An entry that only switches to an empty state slot is left out
+(it would shadow the rest). The current script comes first: an actor playing a scripted animation,
+sent somewhere (ActorMoveTo), following the hero, set fighting by its scene or with its AI off is
+moved by that, not by its brain. Spawners
+keep their tags' times and limits (first and next spawn, at most so many at once and in all), put
+out their Spawn Actor, and the monster comes out of the ground with its spawn animation; the
+town's archers shoot the nearest foe.
+
+### Saving
+
+The hero's level, experience, gold, carried and worn items, skill bar, difficulty, place, quests,
+heard conversations and read lore are saved every 20 seconds and on Leave Game (back to Select
+Hero) and Exit Game, as the game keeps heroes (`viewer/heroes.gd` over the native save calls): one
+hero record per hero, `user://heroes/<16 hex>.dat`, with the last save point, the quests and their
+steps in it, `user://account.dat` beside the folder, and a small side file per hero for what the
+record has no place for (the world path, experience, gold, heard conversations). Heroes of the
+earlier JSON format are converted once; their old files stay as `*.json.old`.
+
+Our choices where the data gives no rule are written in the files that make them.
 
 **Menus** (`viewer/menus.gd`), laid out as the game's own on the computer (its string lists
 `ConsolePause`, `GameOptions` and others give the words; only options the engine honours are
@@ -306,8 +373,8 @@ an A* path to a random walkable square of their area near home, turned along the
 between standing and walking; characters (and the hero) stop rather than walk through one another.
 When the hero comes within 22 units, a wandering monster or critter stops, stands and slowly turns
 to face it, and wanders on a little after the hero has gone (the reach and the turn are our own; the
-game's monsters notice by their AI, which is not read yet).
-That behaviour is our own, not the game's AI. Meshes with a skeleton blend with a depth pre-pass, so
+game's monsters notice by their AI). That is how the townsfolk and critters move; foes follow
+their own AI (Monsters, above). Meshes with a skeleton blend with a depth pre-pass, so
 hair behind a head stays behind the face. Designer symbols (`eType` 9, such as the large clear spheres
 that mark path ends) are counted, not drawn. So are these helper gizmos:
 - Gizmo Type 28 Spawner and 44 Trigger, whose meshes are pink rings and coloured volumes;
@@ -342,7 +409,7 @@ the hero does not turn after the pointer meanwhile. Where the swing lands (45 % 
 and critters within 9 units (times their scale) and 60 degrees either side of the hero's facing
 flinch: each stops, turns to the hero and plays its anim set's Get Hit (tag 0x11020) once, then
 stands again (in `trOUT_TownAttack` the cultists do; the townsfolk have no Get Hit). The reach, arc
-and moment are our own choices, and no damage is dealt yet.
+and moment are our own choices; what the blow does to the foe's life is under Combat below.
 
 The creature or usable object under the pointer lights up (red for a creature, gold for an object:
 our own colours, an added glow over its parts) and shows its name in the game's words. The names
@@ -718,7 +785,7 @@ checks that the fixtures are what the generators write, and runs both test scrip
 | Path | What it holds |
 |---|---|
 | `core/` | Export reading, independent of the viewer: `GameCatalog` (the game folder's actor names and the d3sno commands that list and export them), `ExportIndex` (manifest), `AnimCatalog` (animations of an actor), `ModelLoader` (glTF loading, axes, binding animations to a skeleton), `Outfit` (which parts and textures a look and an equipment choice show), `Attachments` (hardpoints and where an attached appearance goes), `D3snoServer` (one long-running `d3sno serve`) |
-| `viewer/` | The viewer scene, UI and camera (orbit, or isometric for a location; a left click that does not drag is reported), `WalkMap` (`walk_map.gd`: the walkable squares of a location's scenes merged into one grid, its connected areas, and A* paths over it) |
+| `viewer/` | The viewer and the game: `main.gd` (the scene: worlds, actors, the hero, combat, loot on the ground), `menus.gd` (start screen, game menu, options, loading screen), `heroes.gd` (hero saves), `quests.gd` (quest steps and ranges), `scripting.gd` and `lua_vm.gd` (scripts and conductors on our Lua 5.1 interpreter), `quest_tracker.gd` (the quest panel), `talk.gd` (conversations), `brains.gd` (monster AI), `loot.gd` (treasure, items, experience), `skills.gd` and `skills_panel.gd`, `inventory.gd`, `attributes_panel.gd`, `hud.gd`, `waypoints.gd`, `audio.gd` and `sfx.gd`, `game_text.gd` (the game's words in the chosen language), `dungeon.gd` (our layout of generated worlds), `particle_system.gd`, `marker_info.gd`, `stand_ins.gd`, `orbit_camera.gd`, `WalkMap` (`walk_map.gd`: the walkable squares merged into one grid, its connected areas, and A* paths over it), and the shaders |
 | `native/` | The native module: `src/d3/` the readers (plain C++), `src/d3_game.*` the `D3Game` class for GDScript, `tools/d3read.cpp`, `godot-cpp/` (submodule) |
 | `tests/` | Headless tests, the synthetic export and the synthetic archive; `native_tests.gd` checks the native module, `native_read.gd` hashes files read by it from a game folder |
 
@@ -733,13 +800,16 @@ checks that the fixtures are what the generators write, and runs both test scrip
 4. Actors and monsters with animation sets. (done: placed actors play their idle animation, monsters
    and critters walk around their place, a picked actor plays any animation of its set, the hero
    stands and runs with cross-fades, armed with a weapon of a chosen class and dressed in a chosen
-   armour, attacks, and opens doors and chests; monsters react to a hit)
+   armour, attacks, and opens doors and chests; monsters react to a hit; the game's start screen,
+   menus, hero selection and saves)
 5. Skills: formulas, Lua, effects and particles. (begun: powers, skill kits and formulas read and
    run, the hero's skills listed with their worked-out descriptions; particle effects play)
-6. Combat, AI and loot. (begun: foes from the monster files, their life from the game balance
-   tables; hits, deaths, the target's life bar, foes fighting back, difficulty levels; the world's
-   music and ambience, NPC conversations with voices, sound effects; loot, gold, experience, hero
-   levels and attributes)
+6. Combat, AI and loot. (much done: foes from the monster files, their life from the game balance
+   tables; hits, deaths, the target's life bar, difficulty levels; monsters run by their own AI
+   data and use their skills (melee, ranged, summoning); things that break; the world's music and
+   ambience, NPC conversations with voices, sound effects; loot, gold, experience, hero levels and
+   attributes; quests with scripts and scenes, the quest panel and quest rewards; the first two
+   quests of Act I play to their end)
 7. Own content in place of the game's.
 
 ## License

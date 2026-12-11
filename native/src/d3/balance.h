@@ -194,6 +194,11 @@ struct Monster {
 	// (+0x3A8) and champion minion (+0x3AC); left at their defaults in a shorter record.
 	int32_t gold = 0;
 	int32_t treasure[5] = { -1, -1, -1, -1, -1 };
+	// its summons (Switch): per cast (+0x3C0), lifetime in seconds (+0x3C4), most alive at once
+	// (+0x3C8) and in all (+0x3CC), and up to six summoned actors (+0x414, group 1, -1 none)
+	int32_t summon_per_cast = 0, summon_max_alive = 0, summon_max_total = 0;
+	float summon_life = 0;
+	int32_t summon_actors[6] = { -1, -1, -1, -1, -1, -1 };
 };
 
 bool parse_monster(const uint8_t *data, size_t size, const std::string &build, Monster &out, std::string &error);

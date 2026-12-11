@@ -11,6 +11,8 @@ extends RefCounted
 ## - condition 0: the target is between param 0 and param 1 units away; condition 1: it is not;
 ##   condition 2: the monster's own life is between param 0 and param 1 of its full life;
 ##   condition 4: the monster has a target; condition 6: it has had none for param 0 seconds;
+##   conditions 22 and 23 (only on summoning entries): it may summon more (the caps are checked
+##   when it summons);
 ## - an entry whose condition 0 found the hero makes the hero its target, kept out to that
 ##   distance (`sight`);
 ## - target types 0, 3, 5, 17, 18 and 32 (the commonest with conditions 0 and 4) are the monster's
@@ -84,7 +86,7 @@ func decide(w: Dictionary, seen: Dictionary, now: float) -> Dictionary:
 	var picks: Array = []
 	for i in list.size():
 		var e: Dictionary = list[i]
-		if now < float(ready.get(i, 0.0)) or not _holds(e, seen):
+		if now < float(ready.get(i, 0.0)) or not _holds(e, seen) or _goes_nowhere(e, w["brain_slots"]):
 			continue
 		var p := int(e["priority"])
 		if p > best:
@@ -107,6 +109,16 @@ func decide(w: Dictionary, seen: Dictionary, now: float) -> Dictionary:
 	var e: Dictionary = list[chosen]
 	ready[chosen] = now + (float(e["cool_down_min"]) + randf() * float(e["cool_down_delta"])) / 60.0
 	return e
+
+
+## An entry with no power whose state switch names an empty slot does nothing; taken, it would
+## shadow the lower entries (the Wretched Mother's wander state switches to slot 1, empty, before
+## slot 2, her attack): left out.
+static func _goes_nowhere(e: Dictionary, slots: Array) -> bool:
+	if not String(e["power"]).is_empty():
+		return false
+	var to := int(e["state_switch"])
+	return to >= 0 and (to >= slots.size() or String(slots[to]).is_empty())
 
 
 func _holds(e: Dictionary, seen: Dictionary) -> bool:
@@ -136,6 +148,8 @@ func _holds(e: Dictionary, seen: Dictionary) -> bool:
 			6:
 				if seen["has_target"] or float(seen["alone_for"]) < params[0]:
 					return false
+			22, 23:  # on the summoning entries only (Summon_Zombie_Vomit): our reading, "may summon
+				pass  # more"; the summoning itself keeps to the monster's caps (main.gd _brain_summon)
 			_:
 				unknown[kind] = int(unknown.get(kind, 0)) + 1
 				return false
@@ -166,7 +180,9 @@ static func kind_of(power: String) -> String:
 		return "away"
 	if n.begins_with("ai_circle") or n.begins_with("ai_runnearby"):
 		return "circle"
-	if n.begins_with("ai_") or n.contains("eat") or n.contains("summon"):
+	if n.contains("summon"):
+		return "summon"
+	if n.begins_with("ai_") or n.contains("eat"):
 		return "idle"
 	if n.contains("projectile") or n.contains("ranged") or n.contains("missile") or n.contains("spit"):
 		return "ranged"

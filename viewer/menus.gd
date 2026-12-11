@@ -1196,7 +1196,10 @@ func _light_diamonds() -> void:
 		var c := DIAMOND_DIM.lerp(DIAMOND_LIT, share)
 		if share < 1.0 and lit >= i:  # the one being filled breathes
 			c = c.lerp(DIAMOND_LIT, 0.35 * pulse)
-		d.color = c
+		# as the modulate, which reaches the renderer at once: a new colour would wait for a frame of
+		# the main loop, and the frames drawn while a world is built (main.gd _loading_tick) are not that
+		d.color = Color.WHITE
+		d.self_modulate = c
 
 
 

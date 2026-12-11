@@ -53,7 +53,9 @@ const TAG_FIRST_SPAWN_MIN := 0x82000
 const TAG_FIRST_SPAWN_DELTA := 0x82001
 const TAG_NEXT_SPAWN_MIN := 0x82002
 const TAG_NEXT_SPAWN_DELTA := 0x82003
+const TAG_SPAWN_MONSTER := 0x82013  # Spawn Monster SNO (d3sno), a monster record
 const TAG_SPAWN_ACTOR := 0x82010
+const ACTOR_TAG_SPAWN_ACTOR := 0x1ff30  # the same on a spawner actor (d3sno)
 const PLAYER := 1.0
 const TRIGGER_REACH := 10.0
 const SPAWN_REACH := 70.0
@@ -723,6 +725,18 @@ func _spawn_ready() -> void:
 			var n := String(g.call("sno_name", 1, int(tags[TAG_SPAWN_ACTOR])))
 			if not n.is_empty():
 				monster = "Actor\\" + n + ".acr"
+		elif tags.has(TAG_SPAWN_MONSTER):  # a monster record (group 25): its actor
+			var mon := "Monster\\%s.mon" % String(g.call("sno_name", 25, int(tags[TAG_SPAWN_MONSTER])))
+			if g.call("has", mon):
+				var act := String((g.call("monster_info", mon) as Dictionary).get("actor", ""))
+				if not act.is_empty():
+					monster = act
+		else:  # the spawner actor's own Spawn Actor SNO tag (actor tag 0x1ff30, d3sno)
+			var own: Dictionary = (g.call("actor_info", "Actor\\" + String(a["name"]) + ".acr") as Dictionary).get("sno_tags", {})
+			if own.has(ACTOR_TAG_SPAWN_ACTOR):
+				var n := String(g.call("sno_name", 1, int(own[ACTOR_TAG_SPAWN_ACTOR])))
+				if not n.is_empty():
+					monster = "Actor\\" + n + ".acr"
 		if not g.call("has", monster):
 			spawned_count[id] = most
 			_note("%s: no %s to put out" % [a["name"], monster.get_file()])
@@ -1011,6 +1025,21 @@ func _build_hydra() -> void:
 						(radius <= 0.0 and absf(d.x) <= half.x and absf(d.y) <= half.y):
 					inside_ids.append(other)
 		return [_table(inside_ids)])
+	# preload hints and calls on what we do not have (hirelings, damage caps): done as nothing
+	for hint in ["ReferenceEffectGroup", "ReferenceConversation", "ReferenceQuest", "RegisterQuestActor",
+			"ActorSetDamageCap"]:
+		h.set_value(hint, func(_a: Array) -> Array: return [])
+	h.set_value("PlayerGetCurrentHireling", func(_a: Array) -> Array: return [null])  # no hireling
+	h.set_value("PlayerLearnLore", func(a: Array) -> Array:  # (player, lore entry): kept as a flag
+		var lore := Lua.to_text(Lua._arg(a, 1))
+		_note("lore " + lore)
+		quests.flags["lore:" + lore] = true
+		return [])
+	h.set_value("WaypointActivate", func(a: Array) -> Array:  # (waypoint): kept as a flag
+		var wp := Lua.to_text(Lua._arg(a, 0))
+		_note("waypoint " + wp)
+		quests.flags["waypoint:" + wp] = true
+		return [])
 	h.set_value("ItemGiveQuestItem", func(a: Array) -> Array:  # (item name): a quest item the hero holds
 		var item := Lua.to_text(Lua._arg(a, 0))
 		_note("quest item " + item)

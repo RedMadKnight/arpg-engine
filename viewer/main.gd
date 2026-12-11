@@ -1017,6 +1017,13 @@ func _show_native_world(name: String) -> void:
 		var marker_name := actor.get_file().get_basename()
 		if not String(m.get("dest_world", "")).is_empty():
 			_add_way(m)
+		elif int((m.get("tags", {}) as Dictionary).get(0x80a01, 0)) != 0 \
+				and not String(current_hero.get("came_from", "")).is_empty():
+			# World To Choose set, no Specified World (the ladder out of Adria's cellar): back to the
+			# world the hero came from (our reading; d3sno does not name the method's values)
+			var back := m.duplicate()
+			back["dest_world"] = String(current_hero["came_from"])
+			_add_way(back)
 		if marker_name == "Savepoint" and (m.get("tags", {}) as Dictionary).has(0x80a80):
 			save_points.append({"position": m["position"], "number": int(m["tags"][0x80a80]),
 					"quest_range": String(m.get("quest_range", ""))})
@@ -3264,6 +3271,7 @@ func _play_hero(hero: Dictionary) -> void:
 	elif not bool(current_hero.get("started", false)):
 		quests.call("begin")
 	scripting.call("world_ready", script_entries)
+	quests.call("happened", "world", String(current_hero.get("world", "")))  # objective 6, Enter World
 	current_hero["started"] = true
 	_save_hero()
 
@@ -3484,6 +3492,7 @@ func _take_way(way: Dictionary) -> void:
 	await get_tree().process_frame
 	await get_tree().process_frame
 	_save_hero()
+	current_hero["came_from"] = String(current_hero.get("world", ""))
 	current_hero["world"] = world
 	current_hero["started"] = true
 	arrival_entrance = int(way["entrance"])

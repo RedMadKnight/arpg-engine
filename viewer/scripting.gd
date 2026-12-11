@@ -236,14 +236,14 @@ func start_conductor(name: String, at: Vector3, proxy: Variant = null) -> void:
 			"proxy": proxy if proxy is float else float(id)}
 	_note("conductor %s: %d phases" % [name, (info["phases"] as Array).size()])
 	if (info["phases"] as Array).size() > 1:
-		_enter_phase(name, 0)
+		_enter_phase(name, 0, false)
 		conductors[name]["global"] = conductors[name]["listen"]
 		_enter_phase(name, 1)
 	else:
 		_enter_phase(name, 0)
 
 
-func _enter_phase(name: String, phase: int) -> void:
+func _enter_phase(name: String, phase: int, moves_on := true) -> void:
 	var c: Dictionary = conductors[name]
 	var phases: Array = c["info"]["phases"]
 	c["listen"] = []
@@ -256,13 +256,32 @@ func _enter_phase(name: String, phase: int) -> void:
 	var own := [float(c["proxy"]), float(phase), 0.0]
 	_run(vm, "Phase_%d_Init" % phase, own, "conductor " + name)
 	var seqs: Array = phases[phase]["sequences"]
+	c["waiting"] = {}  # the once-only sequences not run yet: when none is left, the next phase
+	c["moves_on"] = moves_on
+	for s in seqs.size():
+		if not bool(seqs[s]["repeatable"]):
+			c["waiting"][s] = true
 	for s in seqs.size():
 		var handler := "Phase_%d_Sequence_%d_Start" % [phase, s]
 		for msg: Dictionary in seqs[s]["messages"]:
 			if int(msg["event"]) == -1:
+				c["waiting"].erase(s)
 				_run(vm, handler, own, "conductor %s seq %d" % [name, s])
 			else:
-				c["listen"].append({"msg": msg, "handler": handler, "repeat": bool(seqs[s]["repeatable"])})
+				c["listen"].append({"msg": msg, "handler": handler, "repeat": bool(seqs[s]["repeatable"]), "seq": s})
+	_phase_done(name, phase)
+
+
+## A phase whose once-only sequences have all run moves on to the next (no conductor read calls
+## ConductorAdvancePhase in AdriasCellar; ours: unless a handler already moved it, and not phase 0
+## of a conductor of several, whose listeners stay).
+func _phase_done(name: String, phase: int) -> void:
+	var c: Dictionary = conductors[name]
+	var seqs: Array = c["info"]["phases"][phase]["sequences"]
+	var once := seqs.filter(func(q: Dictionary) -> bool: return not bool(q["repeatable"])).size()
+	if c["stopped"] or int(c["phase"]) != phase or not c["moves_on"] or once == 0 or not (c["waiting"] as Dictionary).is_empty():
+		return
+	_enter_phase(name, phase + 1)
 
 
 func _stop_conductor(name: String) -> void:
@@ -274,6 +293,33 @@ func _stop_conductor(name: String) -> void:
 		_note("conductor %s: stopped" % name)
 
 
+## A conductor's sequence waiting for the hero to enter a trigger named in its message (event 41,
+## the name as a string-hash filter): the marker of that name, by its hash, and its reach.
+func _conductor_triggers(hero: Node3D) -> void:
+	for name: String in conductors.keys():
+		var c: Dictionary = conductors[name]
+		if c["stopped"]:
+			continue
+		for list: Array in [c["global"], c["listen"]]:
+			for l: Dictionary in list:
+				var msg: Dictionary = l["msg"]
+				if int(msg["event"]) != EV_TRIGGER_ENTERED:
+					continue
+				if not l.has("trigger"):
+					l["trigger"] = null
+					for f: Dictionary in msg["filters"]:
+						if int(f["kind"]) == FILTER_STRING_HASH:
+							l["trigger"] = _named(String(f["text"]))
+				var tid: Variant = l["trigger"]
+				if not (tid is float) or not actors.has(tid):
+					continue
+				var at := _position(tid)
+				if Vector2(hero.position.x - at.x, hero.position.y - at.y).length() <= _reach(actors[tid], {"filters": []}) \
+						and absf(hero.position.z - at.z) < 25.0:
+					_fire_conductor(name, EV_TRIGGER_ENTERED, [tid, PLAYER], func(m: Dictionary) -> bool: return m == msg)
+					return  # the lists changed: the rest on the next frame
+
+
 func _fire_conductor(name: String, event: int, args: Array, check: Callable) -> void:
 	var c: Dictionary = conductors.get(name, {})
 	if c.is_empty() or c["stopped"]:
@@ -283,13 +329,23 @@ func _fire_conductor(name: String, event: int, args: Array, check: Callable) -> 
 			var msg: Dictionary = l["msg"]
 			if int(msg["event"]) != event or (check.is_valid() and not check.call(msg)):
 				continue
+			var in_phase: bool = is_same(list, c["listen"])
+			var phase := int(c["phase"])
 			if not l["repeat"]:
 				list.erase(l)
+				if in_phase:
+					for other: Dictionary in list.duplicate():  # the sequence's other messages
+						if other.get("seq", -1) == l.get("seq", -2):
+							list.erase(other)
+					(c["waiting"] as Dictionary).erase(l.get("seq", -1))
 			_note("conductor %s: %s" % [name, l["handler"]])
 			# a sequence's handler takes three of the conductor's own first, then the message's: Leah_Inn
 			# reads its proxy (the marker that started it, whose links name the villagers) 1st and the
 			# actor 4th; the 2nd and 3rd (ours: phase, 0) are unread there
 			_run(c["vm"], String(l["handler"]), [float(c["proxy"]), float(c["phase"]), 0.0] + args, "conductor " + name)
+			if in_phase and not l["repeat"]:
+				_phase_done(name, phase)
+				return
 
 
 func _vm(path: String) -> Dictionary:
@@ -454,6 +510,7 @@ func _process(_delta: float) -> void:
 				a["hidden"] = true
 				a["deleted"] = true
 				apply_ranges()
+	_conductor_triggers(hero)
 	for tg: Array in trigger_goals.duplicate():
 		var at := _position(tg[0])
 		var reach := _reach(actors[tg[0]], {"filters": []})
@@ -700,6 +757,14 @@ func _spawn_actor(monster: String, at: Vector3, marker: Dictionary, groups: Arra
 			"name": monster.get_file().get_basename()}
 	for gh: int in groups:
 		_join_group(nid, gh)
+	if not conductors.is_empty():  # the scenes waiting for this actor to come (filter: its actor SNO)
+		var handle := int(g.call("sno_handle", 1, monster.get_file().get_basename()))
+		for cn: String in conductors.keys():
+			_fire_conductor(cn, EV_SPAWNED, [nid, PLAYER], func(msg: Dictionary) -> bool:
+				for f: Dictionary in msg["filters"]:
+					if int(f["kind"]) == FILTER_ACTOR:
+						return int(f["value"]) == handle
+				return false)
 	return nid
 
 
@@ -946,6 +1011,12 @@ func _build_hydra() -> void:
 						(radius <= 0.0 and absf(d.x) <= half.x and absf(d.y) <= half.y):
 					inside_ids.append(other)
 		return [_table(inside_ids)])
+	h.set_value("ItemGiveQuestItem", func(a: Array) -> Array:  # (item name): a quest item the hero holds
+		var item := Lua.to_text(Lua._arg(a, 0))
+		_note("quest item " + item)
+		quests.flags["item:" + item] = true
+		quests.happened("item", item)
+		return [])
 	h.set_value("ActorSetPrimaryGroup", func(a: Array) -> Array:
 		var id: Variant = Lua._arg(a, 0)
 		if id is float and actors.has(id):

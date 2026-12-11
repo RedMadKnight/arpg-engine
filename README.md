@@ -122,7 +122,12 @@ actor and steps completed. So the first quest plays to its end: the gate, the in
 barricade, the Wretched Mothers' trigger and the Queen, and Rumford's thanks. In the second, the
 hero enters the triggers its steps name (objective 7, Enter Trigger, by the marker's name), Leah
 follows the hero (`AIBEHAVIOR_TYPE_ESCORT_FOLLOW`; Hydra's constants are their names), walks where a
-script sends her, and the scripts hear a conversation start as well as end: up to Adria's cellar.
+script sends her, and the scripts hear a conversation start as well as end. A conductor's phase
+moves on when its once-only sequences have run; the scenes hear the hero enter a trigger they name
+and an actor they wait for come. Taking a way reports the world entered; a portal with World To
+Choose set and no world leads back where the hero came from; a quest item given meets Possess Item.
+So the second quest plays through Adria's hut and cellar (Leah, the zombies, the journal, the key)
+up to the cathedral's door; the cathedral is generated at play and not built yet.
 Our choices where the data gives no rule are written in those files.
 **Monster brains**: each monster's AI behaviour (`.aib`, its states by slot) and states (`.ais`,
 lists of decisions: priority, weight, cool-downs, conditions, the power to use and the state to

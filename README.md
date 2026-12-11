@@ -192,8 +192,13 @@ to the one killed, for the handlers that filter on the link's group (filter kind
 cultists' portal (script A1_Highlands_LyceumPortal) hears its Summoners die, and when none is left it
 kills its linked Spawner and is deleted 3 s later, as its script says. A spawner killed puts out no
 more (after a load too), and a marker's links skip the monsters a spawner put out (they bear its
-marker). The minimap (`viewer/minimap.gd`, Tab) is ours: the world's walk map, one pixel a square,
-turned as the camera looks, with the hero, the living foes, the ways out and the waypoints.
+marker). The minimap (`viewer/minimap.gd`, Tab): the ground is the scenes' navigation (the walk map,
+edges brighter), revealed as the hero explores (kept with the hero, per world); the icons are the
+actors' Minimap Icon (actor tag 0x70000: Marker_DungeonEntrance, Marker_Vendor, ...) once explored and
+the world's minimap markers (MARKERTYPE_MINIMAP, 28) while their Quest Range holds: Minimap Icon (marker
+tag 0x86000, else MapIconMarkerDestination), Max Visible Range, at the edge when farther off unless
+Disable Arrow, Initially Visible and Hide Until Explored. Ours: its size, the reveal radius (40), the
+colours, the hero's arrow, the foes' dots and the waypoints' rings.
 
 **Falling into the cathedral**: the portal under Old Tristram's cathedral floor stands at the bottom of
 the hole, off the walkable ground; a way off that ground is taken from its edge (its reach grows by the

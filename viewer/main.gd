@@ -1001,6 +1001,7 @@ func _show_native_world(name: String) -> void:
 	town_waypoints.clear()
 	here_waypoints.clear()
 	ways.clear()
+	map_marks.clear()
 	way_target = {}
 	save_points.clear()
 	turn_targets.clear()
@@ -1017,6 +1018,8 @@ func _show_native_world(name: String) -> void:
 		var actor := String(m.get("actor", ""))
 		if actor.is_empty():
 			others += 1
+			if int(m.get("type", -1)) == MARKER_MINIMAP:
+				map_marks.append(m)
 			var kind := _marker_kind(int(m.get("type", -1)))
 			if not gizmos.has(kind):
 				gizmos[kind] = []
@@ -1179,6 +1182,8 @@ const MARKER_KINDS := {
 ## The game's particle systems at the particle markers (ParticleSystem, read natively), our own fire,
 ## embers, smoke, glow and mist (StandIns) where a file cannot be drawn, under one switch.
 const MARKER_PARTICLE := 7
+const MARKER_MINIMAP := 28  # MARKERTYPE_MINIMAP (d3sno): a map mark (minimap.gd)
+var map_marks: Array = []   # the world's minimap markers
 var event_stand_ins: Array[Node3D] = []  # stand-ins an actor's events put on it
 var app_hardpoints := {}  # appearance -> its hardpoints by name hash
 
@@ -4510,6 +4515,8 @@ func _save_hero() -> void:
 		current_hero["flags"] = (quests.get("flags") as Dictionary).keys()
 		current_hero["heard"] = (quests.get("heard") as Dictionary).keys()
 	current_hero["used"] = used_things
+	if minimap != null:
+		minimap.call("store")  # the squares explored, per world
 	if scripting != null:
 		current_hero["spawned"] = scripting.get("spawned_by_place")
 		current_hero["scenes_done"] = (scripting.get("conductors_done") as Dictionary).keys()

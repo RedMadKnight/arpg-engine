@@ -11,6 +11,7 @@
 ## conversation's voice bank has it.
 extends Node
 
+const QuestTrackerLib := preload("res://viewer/quest_tracker.gd")
 const MENU_KINDS := [10, 11]
 const SPOKEN_KINDS := [2, 9, 12, 13, 6]
 const NODE_CONDITIONAL := [1, 6]
@@ -394,8 +395,8 @@ func _text(conversation: String, line: Dictionary) -> String:
 			continue
 		for suffix: String in suffixes:
 			var h := int(g.call("hash33", "Line%d%s" % [int(line["uid"]), suffix]))
-			if strings.has(h):
-				return String(strings[h])
+			if strings.has(h):  # the game's marks (|5he:she;) resolved for the hero
+				return QuestTrackerLib.marks(String(strings[h]), player_gender == "F")
 	return ""
 
 

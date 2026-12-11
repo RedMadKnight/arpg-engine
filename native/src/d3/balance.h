@@ -27,12 +27,14 @@ const int TREASURE_GROUP = 52;
 // cov_gam_row_fields_switch ExperienceLevel): the experience from this level to the next (DeltaXP,
 // i64 +0), life per vitality (+0x14), and per hero class strength, dexterity, intelligence and
 // vitality (+0xBC demon hunter, +0xCC barbarian, +0xDC wizard, +0xEC witch doctor, +0xFC monk,
-// +0x10C crusader, +0x11C necromancer; 4 i32 each).
+// +0x10C crusader, +0x11C necromancer; 4 i32 each), the quest rewards by tier: experience
+// (QuestRewardTier1..7, +0x18..) and gold (QuestRewardGoldTier1..6, +0x34..).
 const int HERO_CLASSES = 7;
 struct ExperienceLevel {
 	int64_t delta_xp = 0;
 	float life_per_vitality = 0;
 	int32_t stats[HERO_CLASSES][4] = {};
+	int32_t quest_xp[7] = {}, quest_gold[6] = {};
 };
 
 // Gold by level (type 12, loot distribution: slot 0xC8, 92-byte rows; LootDistEntry): the level

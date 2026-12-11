@@ -156,6 +156,12 @@ bool parse_balance(const uint8_t *data, size_t size, const std::string &build, B
 				ExperienceLevel e;
 				e.delta_xp = int64_t(uint64_t(v.u32(row)) | (uint64_t(v.u32(row + 4)) << 32));
 				e.life_per_vitality = v.f32(row + 0x14);
+				for (int t = 0; t < 7; t++) {
+					e.quest_xp[t] = v.i32(row + 0x18 + 4 * t);
+				}
+				for (int t = 0; t < 6; t++) {
+					e.quest_gold[t] = v.i32(row + 0x34 + 4 * t);
+				}
 				for (int c = 0; c < HERO_CLASSES; c++) {
 					for (int s = 0; s < 4; s++) {
 						e.stats[c][s] = v.i32(row + CLASS_STATS_AT + 16 * c + 4 * s);

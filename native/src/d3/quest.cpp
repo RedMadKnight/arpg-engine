@@ -101,6 +101,10 @@ bool parse_quest(const uint8_t *data, size_t size, const std::string &build, Que
 			QuestStep step;
 			step.name = text(v, at + 8);
 			step.uid = v.i32(at + 0x10);
+			step.reward_kind = v.i32(at + 0x18);
+			step.reward_treasure = v.i32(at + 0x38);
+			step.reward_xp_tier = v.i32(at + 0x3C);
+			step.reward_gold_tier = v.i32(at + 0x40);
 			read_sets(v, at + 0x88, step.sets);
 			out.steps.push_back(std::move(step));
 		}

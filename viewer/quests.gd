@@ -19,6 +19,7 @@
 extends RefCounted
 
 signal changed  # the step of some quest moved (ranges may have changed)
+signal step_completed(quest: String, step: int)  # a step's objectives met: its reward is due
 
 const STORY_STEP := 1000
 const START := -1
@@ -296,6 +297,14 @@ func happened(kind: String, what: String) -> void:
 		kind = ""  # the event counts once; later rounds only check objectives already met
 
 
+## A step's record (quest_info steps: name, uid, rewards, sets), {} when the quest has no such step.
+func step_info(quest: String, step: int) -> Dictionary:
+	for st: Dictionary in info(quest).get("steps", []):
+		if int(st["uid"]) == step:
+			return st
+	return {}
+
+
 func _sets_of(quest: String, step: int) -> Array:
 	for st: Dictionary in info(quest).get("steps", []):
 		if int(st["uid"]) == step:
@@ -351,6 +360,9 @@ func _matches(o: Dictionary, kind: String, what: String) -> bool:
 
 
 func _enter(quest: String, step: int) -> void:
+	var old := int(state.get(quest, START))
+	if old >= 0:
+		step_completed.emit(quest, old)
 	var steps := step_order(quest)
 	if step == -1 or not steps.has(step):
 		state[quest] = DONE

@@ -391,6 +391,7 @@ func _process(_delta: float) -> void:
 	_check_ways()
 	_check_waypoints()
 	_check_save_points()
+	_step_quest_marks(_delta)
 	_refresh_marker_view(_delta)
 	if not current_hero.is_empty():  # the hero being played, saved now and then
 		save_clock += _delta
@@ -1666,6 +1667,8 @@ func _fill_player_box(g: Object, root: Node3D) -> void:
 
 const SkillsLib := preload("res://viewer/skills.gd")
 const HudScript := preload("res://viewer/hud.gd")
+const QuestTracker := preload("res://viewer/quest_tracker.gd")
+var quest_tracker: Control = null
 const AudioLib := preload("res://viewer/audio.gd")
 const TalkLib := preload("res://viewer/talk.gd")
 const QuestsLib := preload("res://viewer/quests.gd")
@@ -3007,6 +3010,13 @@ func _start_world_sound(g: Object, w: Dictionary) -> void:
 	if scripting.get("g") != g:
 		quests.call("setup", g)
 		scripting.call("setup", self, g, quests)
+		quests.connect("step_completed", _quest_reward)
+	if quest_tracker != null:
+		quest_tracker.set("g", g)
+		quest_tracker.set("quests", quests)
+		quest_tracker.set("locale", name_locale)
+		quest_tracker.set("female", player_choice.to_lower().contains("female"))
+		quest_tracker.set("shown", "")
 
 
 # --- loot, experience and levels (loot.gd) --------------------------------------------------------
@@ -3060,7 +3070,18 @@ func _reward(g: Object, piece: Node3D) -> void:
 	if loot == null:
 		return
 	var hard := _difficulty_row()
-	hero_xp += int(loot.call("kill_xp", MONSTER_LEVEL, float(hard.get("xp_bonus", 0.0)) + float(gear_stats().get("xp_bonus", 0.0))))
+	_gain_xp(g, int(loot.call("kill_xp", MONSTER_LEVEL, float(hard.get("xp_bonus", 0.0)) + float(gear_stats().get("xp_bonus", 0.0)))))
+	var mon := String((g.call("actor_info", String(piece.get_meta("actor", ""))) as Dictionary).get("monster", ""))
+	var m: Dictionary = g.call("monster_info", mon) if not mon.is_empty() and g.call("has", mon) else {}
+	var treasure: Array = m.get("treasure", [])
+	if treasure.size() < 2 or String(treasure[1]).is_empty():
+		return
+	_drop_treasure(g, String(treasure[1]), piece.position)
+
+
+## Experience gained: levels reached, the hero's new attributes, the level-up line.
+func _gain_xp(g: Object, amount: int) -> void:
+	hero_xp += amount
 	var gained := 0
 	while int(loot.call("level_xp", hero_level)) > 0 and hero_xp >= int(loot.call("level_xp", hero_level)):
 		hero_xp -= int(loot.call("level_xp", hero_level))
@@ -3078,14 +3099,13 @@ func _reward(g: Object, piece: Node3D) -> void:
 			attributes_panel.call("refresh")
 	else:
 		_show_progress()
-	var mon := String((g.call("actor_info", String(piece.get_meta("actor", ""))) as Dictionary).get("monster", ""))
-	var m: Dictionary = g.call("monster_info", mon) if not mon.is_empty() and g.call("has", mon) else {}
-	var treasure: Array = m.get("treasure", [])
-	if treasure.size() < 2 or String(treasure[1]).is_empty():
-		return
-	var found: Array = loot.call("roll", String(treasure[1]), MONSTER_LEVEL,
+
+
+## A treasure class rolled (with the hero's gold find) and dropped around `at` DROP_DELAY later.
+func _drop_treasure(g: Object, tc: String, at: Vector3) -> void:
+	var hard := _difficulty_row()
+	var found: Array = loot.call("roll", tc, MONSTER_LEVEL,
 			float(hard.get("gold_find", 0.0)) + float(gear_stats().get("gold_find", 0.0)))
-	var at := piece.position
 	for d: Dictionary in found:  # a wearable item rolled normal, magic or rare (loot.gd enchant)
 		if d.has("item"):
 			d["item"] = loot.call("enchant", d["item"], MONSTER_LEVEL)
@@ -4726,18 +4746,81 @@ func _open_treasure(piece: Node3D) -> void:
 			talk.call("say", lore, walker, player_choice, world_actors)
 			return
 	var tc := "TreasureClass" + char(92) + stem + ".trs"
-	if not g.call("has", tc):
+	if g.call("has", tc):
+		_drop_treasure(g, tc, piece.position)
+
+
+## A yellow "!" over the people a quest wants the hero to talk to now (a quest conversation of theirs
+## not heard yet: scripting.quest_conversations), checked every MARK_EVERY seconds. Ours: its look.
+const MARK_EVERY := 0.5
+const MARK_HEIGHT := 10.0  # game units above the feet
+var mark_wait := 0.0
+
+
+func _step_quest_marks(delta: float) -> void:
+	mark_wait -= delta
+	if mark_wait > 0.0 or scripting == null or scripting.get("g") == null or current_hero.is_empty():
 		return
-	var hard := _difficulty_row()
-	var found: Array = loot.call("roll", tc, MONSTER_LEVEL,
-			float(hard.get("gold_find", 0.0)) + float(gear_stats().get("gold_find", 0.0)))
-	for d: Dictionary in found:
-		if d.has("item"):
-			d["item"] = loot.call("enchant", d["item"], MONSTER_LEVEL)
-	var at := piece.position
-	get_tree().create_timer(DROP_DELAY).timeout.connect(func() -> void:
-		for d: Dictionary in found:
-			_drop(g, d, at))
+	mark_wait = MARK_EVERY
+	for piece: Node3D in world_actors:
+		if not is_instance_valid(piece):
+			continue
+		var mark := piece.get_node_or_null("QuestMark") as Label3D
+		var want := piece.visible and _talker(piece) \
+				and not (scripting.call("quest_conversations", String(piece.get_meta("actor", ""))) as Array).is_empty()
+		if want and mark == null:
+			var s := maxf(piece.basis.x.length(), 0.001)
+			mark = Label3D.new()
+			mark.name = "QuestMark"
+			mark.text = "!"
+			mark.font_size = 160
+			mark.outline_size = 36
+			mark.modulate = Color(1.0, 0.82, 0.15)
+			mark.outline_modulate = Color(0.15, 0.08, 0.0)
+			mark.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+			mark.no_depth_test = true
+			mark.pixel_size = 0.035
+			mark.scale = Vector3.ONE / s
+			mark.position = Vector3(0, 0, MARK_HEIGHT / s)
+			piece.add_child(mark)
+		if mark != null:
+			mark.visible = want
+
+
+## A quest step done: its reward (quest_step reward fields, d3sno layouts): the experience and gold of
+## its tiers at the hero's level (ExperienceTable QuestRewardTier1..7, QuestRewardGoldTier1..6) and,
+## for reward kind 3, its treasure class dropped beside the hero. Said on the status line.
+func _quest_reward(quest: String, step: int) -> void:
+	var g := _native_game()
+	if g == null or loot == null:
+		return
+	var st: Dictionary = quests.call("step_info", quest, step)
+	var xp_tier := int(st.get("reward_xp_tier", 0))
+	var gold_tier := int(st.get("reward_gold_tier", 0))
+	var table: Array = loot.get("experience")
+	var row: Dictionary = table[clampi(hero_level - 1, 0, table.size() - 1)] if not table.is_empty() else {}
+	var xp := 0
+	var coins := 0
+	if xp_tier >= 1 and xp_tier <= 7 and row.has("quest_xp"):
+		xp = int((row["quest_xp"] as PackedInt32Array)[xp_tier - 1])
+	if gold_tier >= 1 and gold_tier <= 6 and row.has("quest_gold"):
+		coins = int((row["quest_gold"] as PackedInt32Array)[gold_tier - 1])
+	if int(st.get("reward_kind", 0)) == 3 and int(st.get("reward_treasure", -1)) > 0 and walker != null:
+		var stem := String(g.call("sno_name", 52, int(st["reward_treasure"])))
+		var tc := "TreasureClass" + char(92) + stem + ".trs"
+		if not stem.is_empty() and g.call("has", tc):
+			_drop_treasure(g, tc, walker.position + walker.basis.x.normalized() * 4.0)
+	if xp <= 0 and coins <= 0:
+		return
+	gold += coins
+	_gain_xp(g, xp)
+	var name := String(quest_tracker.call("_text", quest, "Name")) if quest_tracker != null else ""
+	var said := "%s: +%d %s, +%d %s" % [name if not name.is_empty() else quest.get_file().get_basename(), xp,
+			_word("Experience"), coins, _word("Gold")]
+	_status(said)
+	if quest_tracker != null:
+		quest_tracker.call("announce", said)
+	_show_progress()
 
 
 ## A script's ActorGizmoOperate: the gizmo (Tristram's gate when Rumford calls to open it) is used as
@@ -5826,6 +5909,35 @@ func _break_when_reached(g: Object, piece: Node3D) -> void:
 		if b["piece"] == piece and walk_map != null:
 			walk_map.set_blocked(b["keys"], false)
 	_fall_apart(g, piece)
+	_scatter(piece)
+
+
+## A broken thing's pieces fly apart (ours: the game breaks it with physics, its death animation moves
+## only a few bones): each mesh slides outward from the middle, tips over and drops, then after
+## REMAINS_TIME the remains sink into the ground and are hidden.
+const SCATTER_TIME := 0.9
+const SCATTER_REACH := 5.0  # game units, at most
+const REMAINS_TIME := 6.0
+
+
+func _scatter(piece: Node3D) -> void:
+	var s := maxf(piece.basis.x.length(), 0.001)
+	for mesh: MeshInstance3D in piece.find_children("*", "MeshInstance3D", true, false):
+		var centre := mesh.get_aabb().get_center()
+		var out := Vector3(centre.x, centre.y, 0.0)
+		out = out.normalized() if out.length() > 0.01 else Vector3(randf_range(-1, 1), randf_range(-1, 1), 0).normalized()
+		var far := randf_range(0.4, 1.0) * SCATTER_REACH / s
+		var fly := create_tween().set_parallel(true).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		fly.tween_property(mesh, "position", mesh.position + out * far + Vector3(0, 0, -0.3 / s), SCATTER_TIME)
+		fly.tween_property(mesh, "rotation", mesh.rotation + Vector3(randf_range(-0.9, 0.9), randf_range(-0.9, 0.9),
+				randf_range(-1.5, 1.5)), SCATTER_TIME)
+	var sink := create_tween()
+	sink.tween_interval(REMAINS_TIME)
+	sink.tween_property(piece, "position:z", -SINK_DEPTH, SINK_TIME).as_relative()
+	sink.tween_callback(func() -> void:
+		if is_instance_valid(piece):
+			piece.visible = false
+			piece.process_mode = Node.PROCESS_MODE_DISABLED)
 
 
 ## Plays a thing's Death, then rests it Dead. False when it has none.
@@ -6950,6 +7062,8 @@ func _build_ui() -> void:
 	hud.slot_clicked.connect(_pick_slot_skill)
 	hud.portal_clicked.connect(_open_portal)
 	hud_layer.add_child(hud)
+	quest_tracker = QuestTracker.new()
+	hud.add_child(quest_tracker)
 	var menu_layer := CanvasLayer.new()  # above the bar
 	menu_layer.layer = 3
 	add_child(menu_layer)

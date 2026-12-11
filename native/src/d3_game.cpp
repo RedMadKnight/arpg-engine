@@ -432,6 +432,10 @@ Dictionary D3Game::balance_info(const String &name) {
 			Dictionary d;
 			d["delta_xp"] = e.delta_xp;
 			d["life_per_vitality"] = e.life_per_vitality;
+			d["quest_xp"] = PackedInt32Array({ e.quest_xp[0], e.quest_xp[1], e.quest_xp[2], e.quest_xp[3],
+					e.quest_xp[4], e.quest_xp[5], e.quest_xp[6] });
+			d["quest_gold"] = PackedInt32Array({ e.quest_gold[0], e.quest_gold[1], e.quest_gold[2],
+					e.quest_gold[3], e.quest_gold[4], e.quest_gold[5] });
 			Array stats;
 			for (int c = 0; c < d3::HERO_CLASSES; c++) {
 				stats.push_back(PackedInt32Array({ e.stats[c][0], e.stats[c][1], e.stats[c][2], e.stats[c][3] }));
@@ -1087,6 +1091,10 @@ Dictionary D3Game::quest_info(const String &name) {
 		Dictionary d;
 		d["name"] = from_latin1(st.name);
 		d["uid"] = st.uid;
+		d["reward_kind"] = st.reward_kind;
+		d["reward_treasure"] = st.reward_treasure;
+		d["reward_xp_tier"] = st.reward_xp_tier;
+		d["reward_gold_tier"] = st.reward_gold_tier;
 		d["sets"] = sets(st.sets);
 		steps.push_back(d);
 	}

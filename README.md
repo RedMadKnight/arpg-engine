@@ -150,7 +150,16 @@ says his class's Player_EnteredGame_Float line. A thing the hero opens or breaks
 bookcase, a chest, a log) gives what its treasure class holds (actor tag 0x10350) the first time,
 dropped as a monster's loot (a weapon rack weapons, a bookcase mostly gold) and stays open or broken;
 a lore book (gizmo Lore Chest) is read: the conversation of its treasure class's name
-(Lore_NewTristram). Transmog rows (item flag 27) never drop. A start location Start_Location_Team_0
+(Lore_NewTristram). Transmog rows (item flag 27) never drop. **Quests on screen**
+(`viewer/quest_tracker.gd`): a panel at the top right names the quest the hero is on (StringList
+Quest_<name>.stl, label Name) and lists its steps (Step<uid>Splash, an objective's Objective<uid>Desc
+when it has text) in the chosen language, the last two done ticked and the current one with its count;
+the text marks |5he:she; take the hero's gender (in conversations too). A yellow "!" stands over the
+people a quest wants the hero to talk to now. A step done gives its reward (quest step +0x18 reward
+kind, +0x38 treasure class, +0x3C experience tier, +0x40 gold tier; ExperienceTable QuestRewardTier1..7
+and QuestRewardGoldTier1..6 at the hero's level): The Fallen Star's last step gives 140 experience and
+580 gold at level 1 and its treasure class; the panel says so for a while. A broken thing's pieces fly
+apart and its remains sink after 6 s (ours: the game breaks it with physics). A start location Start_Location_Team_0
 that bears an entrance is an arrival point too (the inn's front door). Behind a roof or a
 wall the hero shows as a pale silhouette (`viewer/silhouette.gdshader`, our own effect).
 Our choices where the data gives no rule are written in those files.

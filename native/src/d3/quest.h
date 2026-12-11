@@ -3,7 +3,8 @@
 // data/f55_layouts.tsv: QuestRangeDefinition). The record starts at file 0x10.
 //
 // Quest: type (+0xC), uid (+0x18), act (+0x24), the unassigned step's objective sets (pair +0x38),
-// the steps (pair +0x58, 176 bytes: name text pair +8, uid +0x10, objective sets pair +0x88).
+// the steps (pair +0x58, 176 bytes: name text pair +8, uid +0x10, reward kind +0x18, reward treasure
+// class +0x38, experience tier +0x3C, gold tier +0x40, objective sets pair +0x88).
 // Objective set (24 bytes): the step uid entered when it completes (+0, -1 ends the quest), the
 // objectives (pair +0x10, 88 bytes: uid +0, kind +4, param 1 +8, param 2 +0xC, target 1 group and
 // handle +0x10, target 2 +0x18, text 1 pair +0x30, text 2 pair +0x40, hidden until done +0x48).
@@ -35,6 +36,7 @@ struct QuestObjectiveSet {
 struct QuestStep {
 	std::string name;
 	int32_t uid = -1;
+	int32_t reward_kind = 0, reward_treasure = -1, reward_xp_tier = 0, reward_gold_tier = 0;
 	std::vector<QuestObjectiveSet> sets;
 };
 

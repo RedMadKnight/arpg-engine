@@ -1,0 +1,201 @@
+## The quest tracker: a small panel at the top right with the quest the hero is on (its name from
+## StringList Quest_<name>.stl, label "Name") and its steps (label Step<uid>Splash; an objective's own
+## Objective<uid>Desc when it has one: d3sno text.quest_labels) in the viewer's language: the steps
+## done ticked, the current one with its counts. A step with no text is left out (the quest's first
+## talk has none: its "!" shows whom to see). Ours: the layout.
+extends PanelContainer
+
+const DONE_SHOWN := 2            # the last steps done still listed
+const REFRESH := 0.5             # seconds
+const TICK := "✓ "
+const OPEN := "• "
+
+var g: Object = null
+var quests: Object = null
+var locale := ""
+var female := false
+var title: Label
+var lines: VBoxContainer
+var strings := {}                # list name -> its texts by label hash
+var wait := 0.0
+var shown := ""                  # what the panel shows now (rebuilt only when it changes)
+var news: Label                  # a reward just given, shown NEWS_TIME seconds under the objectives
+var news_left := 0.0
+const NEWS_TIME := 8.0
+
+
+func _ready() -> void:
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
+	offset_left = -330
+	offset_right = -12
+	offset_top = 48
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0, 0, 0, 0.45)
+	style.set_corner_radius_all(4)
+	style.content_margin_left = 10
+	style.content_margin_right = 10
+	style.content_margin_top = 6
+	style.content_margin_bottom = 8
+	add_theme_stylebox_override("panel", style)
+	var box := VBoxContainer.new()
+	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(box)
+	title = Label.new()
+	title.add_theme_color_override("font_color", Color(1.0, 0.82, 0.4))
+	title.add_theme_font_size_override("font_size", 17)
+	title.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	box.add_child(title)
+	lines = VBoxContainer.new()
+	lines.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	box.add_child(lines)
+	news = Label.new()
+	news.add_theme_color_override("font_color", Color(1.0, 0.82, 0.4))
+	news.add_theme_font_size_override("font_size", 14)
+	news.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	news.custom_minimum_size = Vector2(290, 0)
+	news.visible = false
+	box.add_child(news)
+	visible = false
+
+
+## A line under the objectives for a while (the reward of a step done).
+func announce(text: String) -> void:
+	news.text = text
+	news.visible = true
+	news_left = NEWS_TIME
+
+
+func _process(delta: float) -> void:
+	if news_left > 0.0:
+		news_left -= delta
+		if news_left <= 0.0:
+			news.visible = false
+	wait -= delta
+	if wait > 0.0:
+		return
+	wait = REFRESH
+	refresh()
+
+
+## Rebuilds the panel from the quests' state.
+func refresh() -> void:
+	if g == null or quests == null:
+		visible = false
+		return
+	var quest := String(quests.call("current_quest"))
+	if quest.is_empty():
+		visible = false
+		return
+	var rows: Array = []  # [text, done]
+	var step := int(quests.get("state").get(quest, -1))
+	var info: Dictionary = quests.call("info", quest)
+	var order: Array = quests.call("step_order", quest)
+	if step == -1:
+		for s: Dictionary in info.get("unassigned", []):
+			_objective_rows(quest, -1, 0, s, rows, false)
+	else:
+		var at := order.find(step)
+		var done_rows: Array = []
+		for i in range(0, maxi(at, 0)):
+			var said := _text(quest, "Step%dSplash" % int(order[i]))
+			if not said.is_empty():
+				done_rows.append([said, true])
+		rows.append_array(done_rows.slice(maxi(0, done_rows.size() - DONE_SHOWN)))
+		var sets := _sets(info, step)
+		var before := rows.size()
+		for si in sets.size():
+			_objective_rows(quest, step, si, sets[si], rows, false)
+		if rows.size() == before:
+			var said := _text(quest, "Step%dSplash" % step)
+			if not said.is_empty():
+				rows.append([said + _counts(quest, step, sets), false])
+	var name := _text(quest, "Name")
+	if name.is_empty():
+		name = quest.get_file().get_basename()
+	var key := name + str(rows)
+	if key == shown:
+		return
+	shown = key
+	title.text = name
+	for c in lines.get_children():
+		lines.remove_child(c)
+		c.queue_free()
+	for r: Array in rows:
+		var l := Label.new()
+		l.text = (TICK if bool(r[1]) else OPEN) + String(r[0])
+		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		l.custom_minimum_size = Vector2(290, 0)
+		l.add_theme_font_size_override("font_size", 14)
+		l.add_theme_color_override("font_color", Color(0.6, 0.6, 0.6) if bool(r[1]) else Color(0.95, 0.95, 0.9))
+		lines.add_child(l)
+	visible = true
+
+
+## " (n/m)" for the first counted objective of the step's sets, "" when none counts.
+func _counts(quest: String, step: int, sets: Array) -> String:
+	for si in sets.size():
+		for o: Dictionary in sets[si]["objectives"]:
+			var need := int(quests.call("_needed", o))
+			if need > 1:
+				var have := int(quests.get("progress").get("%s|%d|%d|%d" % [quest, step, si, int(o["uid"])], 0))
+				return " (%d/%d)" % [mini(have, need), need]
+	return ""
+
+
+func _sets(info: Dictionary, step: int) -> Array:
+	for st: Dictionary in info.get("steps", []):
+		if int(st["uid"]) == step:
+			return st["sets"]
+	return []
+
+
+func _objective_rows(quest: String, step: int, set_index: int, s: Dictionary, rows: Array, all_done: bool) -> void:
+	for o: Dictionary in s["objectives"]:
+		var text := _text(quest, "Objective%dDesc" % int(o["uid"]))
+		if text.is_empty():
+			continue
+		var need := int(quests.call("_needed", o))
+		var have := int(quests.get("progress").get("%s|%d|%d|%d" % [quest, step, set_index, int(o["uid"])], 0))
+		var met := all_done or have >= need or bool(quests.call("_met", o))
+		if need > 1 and not met:
+			text += " (%d/%d)" % [mini(have, need), need]
+		rows.append([text, met])
+
+
+## A quest text in the viewer's language (else English), its marks resolved for the hero.
+func _text(quest: String, label: String) -> String:
+	var list := "StringList" + char(92) + "Quest_" + quest.get_file().get_basename() + ".stl"
+	var h := int(g.call("hash33", label))
+	for loc: String in [locale, "enUS"]:
+		if loc.is_empty():
+			continue
+		var name := list + "|" + loc
+		if not strings.has(name):
+			strings[name] = g.call("string_list", name) if g.call("has", name) else {}
+		var t := String((strings[name] as Dictionary).get(h, ""))
+		if not t.is_empty():
+			return marks(t, female)
+	return ""
+
+
+## The game's text marks: |5male:female; picks the hero's form, {c_...}..{/c} colours are dropped.
+static func marks(text: String, is_female: bool) -> String:
+	var out := ""
+	var i := 0
+	while i < text.length():
+		if text[i] == "|" and i + 1 < text.length() and text[i + 1] == "5":
+			var end := text.find(";", i)
+			var colon := text.find(":", i)
+			if end > 0 and colon > 0 and colon < end:
+				out += text.substr(colon + 1, end - colon - 1) if is_female else text.substr(i + 2, colon - i - 2)
+				i = end + 1
+				continue
+		if text[i] == "{":
+			var close := text.find("}", i)
+			if close > 0:
+				i = close + 1
+				continue
+		out += text[i]
+		i += 1
+	return out.strip_edges()

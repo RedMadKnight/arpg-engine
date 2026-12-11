@@ -41,6 +41,7 @@ const TAG_GENERIC_MUSIC := 0x80f05
 const TAG_RADIUS := 0x81000
 const TAG_BOX_X := 0x80004
 const TAG_BOX_Y := 0x80005
+const TAG_AI_DISABLED := 0x80209  # AI Disabled (d3sno)
 const TAG_PRIMARY_GROUP := 0x8020e
 const TAG_SECONDARY_GROUP := 0x8020f
 const TAG_MAX_CONCURRENT := 0x82004
@@ -148,6 +149,9 @@ func world_ready(entries: Array) -> void:
 					watched.append([id, path, mi, v["messages"][mi]])
 		if String(actors[id]["name"]).begins_with("Spawner_"):
 			spawners.append(id)
+		elif piece != null and int(tags.get(TAG_AI_DISABLED, 0)) != 0:
+			piece.set_meta("ai_off", true)  # stands as placed (eating, sleeping) until a script wakes it
+	_group_ranges(by_group)
 	apply_ranges()
 	for id: float in actors:
 		if _active(id):
@@ -157,6 +161,56 @@ func world_ready(entries: Array) -> void:
 			_fire(id, EV_ENTERED_WORLD, [id, PLAYER])
 	_appear()
 	_find_trigger_goals()
+
+
+## A spawner with no quest range of its own takes the range of a spawner of its primary group (the
+## crawlers at Tristram's gate share GizmoGroup2 with the GateAttack1 spawners): our reading, as
+## the data names no range for them, and without it they would come before the attack begins.
+func _group_ranges(by_group: Dictionary) -> void:
+	for id: float in spawners:
+		var a: Dictionary = actors[id]
+		var gh := int(a["marker"].get("tags", {}).get(TAG_PRIMARY_GROUP, 0))
+		if not String(a["range"]).is_empty() or not by_group.has(gh):
+			continue
+		for mate: float in by_group[gh]:
+			if spawners.has(mate) and not String(actors[mate]["range"]).is_empty():
+				a["range"] = actors[mate]["range"]
+				break
+
+
+## Whether the spawner `id` waits for an earlier wave: its group is the one a current step's Kill
+## Group objective names (the last wave, GizmoGroup2 at the gate) and another group's spawners of
+## the same quest range still have monsters alive or to put out. Our reading of the waves.
+func _earlier_wave_left(id: float) -> bool:
+	var a: Dictionary = actors[id]
+	var gh := int(a["marker"].get("tags", {}).get(TAG_PRIMARY_GROUP, 0))
+	if gh == 0 or String(a["range"]).is_empty() or not _goal_groups().has(gh):
+		return false
+	var hero_at := _position(PLAYER)
+	for sid: float in spawners:
+		var other: Dictionary = actors[sid]
+		if sid == id or other["range"] != a["range"] or not _active(sid):
+			continue
+		if int(other["marker"].get("tags", {}).get(TAG_PRIMARY_GROUP, 0)) == gh:
+			continue
+		for put: float in other.get("put_out", []):
+			if actors[put]["alive"]:
+				return true
+		if int(spawned_count.get(sid, 0)) < _most(sid) and _position(sid).distance_to(hero_at) <= SPAWN_REACH:
+			return true
+	return false
+
+
+## The group hashes the quests' current steps want killed (objective 11, Kill Group).
+func _goal_groups() -> Array:
+	var out := []
+	for q: String in quests.state:
+		for st: Dictionary in quests._sets_of(q, int(quests.state[q])):
+			for o: Dictionary in st["objectives"]:
+				if int(o["kind"]) == 11:
+					out.append(hash33_ci(String(o["text_1"])))
+					out.append(hash33(String(o["text_1"])))
+	return out
 
 
 ## The triggers the quests' current steps wait for (objective 7, Enter Trigger, d3sno's name: the
@@ -714,6 +768,9 @@ func _spawn_ready() -> void:
 			a["spawn_at"] = Time.get_ticks_msec() + _ticks(tags, TAG_FIRST_SPAWN_MIN, TAG_FIRST_SPAWN_DELTA)
 		if Time.get_ticks_msec() < int(a["spawn_at"]):
 			continue
+		if _earlier_wave_left(id):
+			a["spawn_at"] = Time.get_ticks_msec() + _ticks(tags, TAG_FIRST_SPAWN_MIN, TAG_FIRST_SPAWN_DELTA)
+			continue
 		var living := 0
 		for put: float in a.get("put_out", []):
 			if actors[put]["alive"]:
@@ -1088,7 +1145,20 @@ func _build_hydra() -> void:
 			if piece != null and to is float:
 				piece.set_meta("go_to", _position(to))
 			return [])
-	for name in ["ActorEnableAI", "ActorAddAITarget", "ActorSetTeam", "ActorSetInvulnerable",
+	h.set_value("ActorEnableAI", func(a: Array) -> Array:  # (actor, on): a monster off stands still
+		var piece := _piece(Lua._arg(a, 0))
+		var on: Variant = Lua._arg(a, 1)
+		_note("ActorEnableAI %s %s" % [_shown(Lua._arg(a, 0)), _shown(on)])
+		if piece != null:
+			piece.set_meta("ai_off", on == null or on == false)
+		return [])
+	h.set_value("ActorAddAITarget", func(a: Array) -> Array:  # (actor, target): it wakes to fight
+		var piece := _piece(Lua._arg(a, 0))
+		_note("ActorAddAITarget %s %s" % [_shown(Lua._arg(a, 0)), _shown(Lua._arg(a, 1))])
+		if piece != null:
+			piece.set_meta("ai_off", false)
+		return [])
+	for name in ["ActorSetTeam", "ActorSetInvulnerable",
 			"ActorSetNoDamage", "ActorSetCollidable", "ActorSheathWeapons", "ActorSetIdleAnim", "ActorSetGuardObject",
 			"QActorFaceActor", "QActorFaceSameAsActor", "QActorAnim",
 			"ActorSilenceBanter", "ActorSetConversationStatus", "ActorGizmoSetDisabled", "ActorSetTargetable",

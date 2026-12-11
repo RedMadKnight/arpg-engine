@@ -4100,6 +4100,8 @@ func _step_wanderers(delta: float) -> void:
 		if piece.has_meta("go_to") or piece.get_meta("follow", false):
 			_step_follower(w, piece, player, delta)
 			continue
+		if piece.get_meta("ai_off", false):
+			continue  # its AI is off (the marker's AI Disabled, or ActorEnableAI): it stays as it stands
 		if _step_brain(w, piece, player, delta):
 			continue
 		if _hunts(w, piece):
@@ -4391,6 +4393,7 @@ func _hurt_foe(piece: Node3D, damage: float) -> void:
 	var top: float = monster_specs[piece.get_meta("actor")][1] * _scalar("health")
 	var life := float(piece.get_meta("life", top)) - damage
 	piece.set_meta("life", life)
+	piece.set_meta("ai_off", false)  # hit, it wakes (our choice)
 	if life <= 0.0:
 		_die(g, piece)
 		_reward(g, piece)

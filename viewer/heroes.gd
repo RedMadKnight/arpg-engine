@@ -95,6 +95,8 @@ static func read(id: String) -> Dictionary:
 		for w: String in side["dungeons"]:
 			seeds[w] = int(side["dungeons"][w])
 		hero["dungeons"] = seeds
+	if side.has("waypoints"):  # the level areas whose waypoint the hero has reached (main.gd)
+		hero["waypoints"] = (side["waypoints"] as Array).map(func(a: Variant) -> String: return String(a))
 	if String(hero["actor"]).is_empty():
 		hero["actor"] = _actor_of(int(digest.get("gbid_class", 0)), female)
 	# experience: ours, else from the record's experience to the next level
@@ -298,6 +300,8 @@ static func _fill_record(rec: Dictionary, hero: Dictionary) -> Dictionary:
 			digest.erase("quest_history")
 	if hero.has("dungeons"):
 		side["dungeons"] = hero["dungeons"]
+	if hero.has("waypoints"):
+		side["waypoints"] = hero["waypoints"]
 	if hero.has("flags"):
 		side["flags"] = (hero["flags"] as Array).map(func(f: Variant) -> String: return String(f))
 	# items: the hero's own rebuilt (an item already there with the same gbid and place keeps its

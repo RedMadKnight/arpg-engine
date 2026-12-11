@@ -92,7 +92,7 @@ tags Specified World, Entrance Name To Find) takes the hero there when it steps 
 loading screen, the hero saved, the next world built, the hero standing at the start location
 numbered as the way's entrance (Entrance Name); a way into another place of the same world moves
 the hero there at once. Left out in the campaign: ways tagged Disabled in Story Mode Games and
-those of the adventure mode's quest range. **Marker labels** (World panel, or F9 in play): every marker within 45
+those of the adventure mode's quest range. **Waypoints** (viewer/waypoints.gd): the acts' waypoint lists (D3Game.act_info `waypoints`: world, level area, flags; the campaign's are flag 1) placed at the Waypoint actors whose scene belongs to the level area; the hero reaches one by walking up to it (the town's at once), and the reached ones are saved with the hero. A click on a waypoint opens the menu of reached places, act by act, in the game's words (Choose Destination, the level areas' names); a place in this world moves the hero there, one in another world builds it and puts the hero beside its waypoint. The developer tools' Hero tab opens the menu anywhere and, with All waypoints, lets every place be chosen. **Marker labels** (World panel, or F9 in play): every marker within 45
 units of the hero named over its place (an actor's name, else its marker type), with its
 conditional flag, quest range, a portal's way and every tag by name (d3sno's marker tag table,
 `viewer/marker_info.gd`), conditional ones in yellow; the hero's own coordinates under it. A way into a world the game lays out at play (the

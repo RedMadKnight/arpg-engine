@@ -1035,6 +1035,25 @@ Dictionary D3Game::act_info(const String &name) {
 		out["start_world"] = from_latin1(group_path(48, v.i32(0x10 + 4032)));
 		out["start_entrance"] = v.i32(0x10 + 4036);
 		out["start_area"] = from_latin1(group_path(22, v.i32(0x10 + 4040)));
+		// aWaypointInfo: 100 entries of 40 bytes from +32 (flags, world, level area, three button
+		// handles, quest range, zone label); an entry with no world ends the list.
+		Array waypoints;
+		for (int k = 0; k < 100; ++k) {
+			const uint64_t at = 0x10 + 32 + uint64_t(k) * 40;
+			const int32_t world = v.i32(at + 4);
+			if (world == -1 || world == 0) {
+				break;
+			}
+			Dictionary w;
+			w["flags"] = v.i32(at);
+			w["world"] = from_latin1(group_path(48, world));
+			w["area"] = from_latin1(group_path(22, v.i32(at + 8)));
+			w["area_handle"] = v.i32(at + 8);
+			w["quest_range"] = v.i32(at + 24);
+			w["label"] = int64_t(uint32_t(v.i32(at + 28)));
+			waypoints.push_back(w);
+		}
+		out["waypoints"] = waypoints;
 	} catch (const d3::bin::FormatError &e) {
 		error_ = from_latin1(e.what());
 		return Dictionary();

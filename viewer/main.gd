@@ -389,6 +389,7 @@ func _process(_delta: float) -> void:
 	_hold_to_walk(_delta)
 	_spin_preview(_delta)
 	_check_ways()
+	_check_waypoints()
 	_check_save_points()
 	_refresh_marker_view(_delta)
 	if not current_hero.is_empty():  # the hero being played, saved now and then
@@ -982,6 +983,7 @@ func _show_native_world(name: String) -> void:
 	start_points.clear()
 	first_start = {}
 	town_waypoints.clear()
+	here_waypoints.clear()
 	ways.clear()
 	save_points.clear()
 	particle_counts = [0, 0]
@@ -989,6 +991,7 @@ func _show_native_world(name: String) -> void:
 	var symbols := 0
 	var actor_apps := {}
 	var marks: Array = w.get("markers", [])
+	_find_waypoints(g, name, scenes, marks)
 	var marked := 0
 	for m: Dictionary in marks:
 		marked += 1
@@ -1493,6 +1496,8 @@ func _overlay_box(text: String, node: Node3D) -> void:
 ## Start_Location_Team_0 numbered 0 (first_start). Otherwise the start location nearest the town
 ## waypoint (in the town), the first one in a world without a town; empty when it has none.
 func _start_marker() -> Dictionary:
+	if not arrival_waypoint.is_empty() and here_waypoints.has(arrival_waypoint):  # come by waypoint
+		return {"position": here_waypoints[arrival_waypoint] + WAYPOINT_ARRIVAL, "rotation": Quaternion.IDENTITY}
 	if arrival_entrance >= 0:  # come through a portal: the start location that bears its number
 		for m: Dictionary in start_points:
 			if int(m.get("dest_entrance", -2)) == arrival_entrance:
@@ -1832,9 +1837,10 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	if k == null or not k.pressed or k.echo:
 		return
 	if k.keycode == KEY_ESCAPE:
-		if inventory_panel.visible or skills_panel.visible:  # Esc closes the panels first
+		if inventory_panel.visible or skills_panel.visible or waypoint_panel.visible:  # Esc closes the panels first
 			inventory_panel.visible = false
 			skills_panel.visible = false
+			waypoint_panel.visible = false
 		else:
 			menus.call("toggle_game_menu")
 		get_viewport().set_input_as_handled()
@@ -2424,7 +2430,7 @@ func _on_world_click(at: Vector2) -> void:
 				_set_passage(twin, false)  # a gate shut again blocks the way
 			_status("%s: back to its standing animation" % hit.name)
 			return
-		if walker != null and walk_map != null and (_talker(hit) or not _use_item(hit).is_empty()):
+		if walker != null and walk_map != null and (_talker(hit) or not _use_item(hit).is_empty() or _is_waypoint(hit)):
 			# an object the hero can use (a chest, a door, a log): the hero walks to it, then uses it
 			use_target = hit
 			walk_path = walk_map.find_path(walker.position, hit.position)
@@ -3250,6 +3256,7 @@ func _play_hero(hero: Dictionary) -> void:
 	weapon_choice = 0
 	carried.clear()
 	equipped.clear()
+	reached_waypoints = (hero.get("waypoints", []) as Array).duplicate()
 	var world := FIRST_WORLD
 	if bool(hero.get("started", false)) and not String(hero.get("world", "")).is_empty():
 		world = String(hero["world"])  # where the hero was saved
@@ -3660,6 +3667,122 @@ func _check_save_points() -> void:
 		return
 
 
+## --- Waypoints (waypoints.gd): reached by walking up to them, used to travel to any reached one ---
+
+const WaypointsLib := preload("res://viewer/waypoints.gd")
+var waypoint_panel: PanelContainer = null
+var reached_waypoints: Array = []   # the level areas whose waypoint the hero has reached (saved)
+var here_waypoints := {}            # level area -> the place of its waypoint in the world shown
+var waypoints_all := false          # the developer tools' switch: every waypoint can be chosen
+var arrival_waypoint := ""          # the level area the hero travels to, while its world is built
+const WAYPOINT_REACH := 14.0        # how near the hero must come to a waypoint to reach it
+const WAYPOINT_ARRIVAL := Vector3(0, -10, 0)  # where the hero stands on arrival, beside it (ours)
+
+
+## Whether a placed actor is a waypoint (Waypoint, Waypoint_Town, Waypoint_OldTristram and the like).
+static func _is_waypoint(piece: Node3D) -> bool:
+	return String(piece.get_meta("actor", "")).get_file().begins_with("Waypoint")
+
+
+## The waypoints of the world being built: each campaign waypoint of an act that lies in this world,
+## at the waypoint actor whose scene belongs to its level area (the scene's first level area that,
+## else any of them). A town's waypoint (Waypoint_Town) counts as reached at once.
+func _find_waypoints(g: Object, world: String, scenes: Array, marks: Array) -> void:
+	if waypoint_panel.places.is_empty():
+		waypoint_panel.places = WaypointsLib.read_places(g)
+	var found: Array = []  # [position, level areas of its scene, is the town's]
+	for m: Dictionary in marks:
+		var actor := String(m.get("actor", "")).get_file()
+		if not actor.begins_with("Waypoint") or int(m.get("scene", -1)) < 0 or int(m["scene"]) >= scenes.size():
+			continue
+		found.append([m["position"], (scenes[int(m["scene"])] as Dictionary).get("level_areas", []),
+				actor.begins_with(TOWN_WAYPOINT)])
+	for p: Dictionary in waypoint_panel.places:
+		if String(p["world"]) != world:
+			continue
+		var best: Array = []
+		for f: Array in found:
+			var areas: Array = f[1]
+			if not areas.is_empty() and areas[0] == p["area"]:
+				best = f
+				break
+			if best.is_empty() and areas.has(p["area"]):
+				best = f
+		if best.is_empty():
+			continue
+		here_waypoints[p["area"]] = best[0]
+		if best[2] and not reached_waypoints.has(p["area"]):
+			reached_waypoints.append(p["area"])
+
+
+## Each frame of play: a waypoint the hero comes up to is reached.
+func _check_waypoints() -> void:
+	if walker == null or here_waypoints.is_empty() or current_hero.is_empty():
+		return
+	_reach_waypoints(walker.position)
+
+
+## The waypoints near `at` become reached (said on the status line and saved).
+func _reach_waypoints(at: Vector3) -> void:
+	for area: String in here_waypoints:
+		var w: Vector3 = here_waypoints[area]
+		if reached_waypoints.has(area) or _flat_distance(w, at) > WAYPOINT_REACH or absf(w.z - at.z) > 20.0:
+			continue
+		reached_waypoints.append(area)
+		_status("waypoint reached: %s" % waypoint_panel.call("area_name", area))
+		if not current_hero.is_empty():
+			_save_hero()
+
+
+## The level area of the waypoint the hero stands nearest to in this world ("" far from any).
+func _waypoint_here() -> String:
+	var best := ""
+	var near := WAYPOINT_REACH * 2.0
+	for area: String in here_waypoints:
+		if walker != null and _flat_distance(here_waypoints[area], walker.position) < near:
+			near = _flat_distance(here_waypoints[area], walker.position)
+			best = area
+	return best
+
+
+func _open_waypoints() -> void:
+	var g := _native_game()
+	if g == null:
+		return
+	waypoint_panel.call("open", g, name_locale, reached_waypoints, waypoints_all, _waypoint_here())
+
+
+## Travels to a waypoint: in this world the hero is moved there; another world is built and the hero
+## appears beside its waypoint (or at the world's start when our build has no such waypoint actor).
+func _travel_to_waypoint(place: Dictionary) -> void:
+	var world := String(place["world"])
+	var area := String(place["area"])
+	if current_hero.is_empty() or walker == null:
+		_status("waypoints are used by a hero being played")
+		return
+	if world == String(current_hero.get("world", "")) and here_waypoints.has(area):
+		walker.position = walk_map.centre_of(walk_map.nearest_walkable(here_waypoints[area] + WAYPOINT_ARRIVAL, 60))
+		walk_path = PackedVector3Array()
+		use_target = null
+		attack_target = null
+		_status("travelled to %s" % waypoint_panel.call("area_name", area))
+		return
+	if _buildable([world]).is_empty():
+		_status("%s: this world cannot be built yet" % world.get_file().get_basename())
+		return
+	menus.call("show_loading")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_save_hero()
+	current_hero["came_from"] = String(current_hero.get("world", ""))
+	current_hero["world"] = world
+	current_hero["started"] = true
+	arrival_waypoint = area
+	_play_hero(current_hero)
+	arrival_waypoint = ""
+	ways_armed = false
+
+
 ## --- Ways between worlds: portals, gates, doors and cellar entrances leading to another world ---
 
 var ways: Array[Dictionary] = []    # {"position", "worlds" (the destinations, in marker order), "entrance"}
@@ -3942,6 +4065,7 @@ func _save_hero() -> void:
 	current_hero["gold"] = gold
 	current_hero["difficulty"] = difficulty
 	current_hero["skills"] = skill_slots.duplicate()
+	current_hero["waypoints"] = reached_waypoints.duplicate()
 	current_hero["carried"] = carried.map(func(e: Dictionary) -> Dictionary:
 		return {"gbid": int(e["item"].get("gbid", 0)), "x": e["x"], "y": e["y"], "tall": e["tall"]})
 	var worn := {}
@@ -4241,6 +4365,10 @@ func _arrive_to_use() -> void:
 		_status("%s: cannot get close enough to use it" % piece.name)
 		return
 	walker.rotation.z = atan2(d.y, d.x)
+	if _is_waypoint(piece):  # a waypoint: the places the hero can travel to
+		_reach_waypoints(piece.position)
+		_open_waypoints()
+		return
 	if _talker(piece):
 		_select_actor(piece)
 		_face_actor_to(piece, walker.position)
@@ -5043,7 +5171,7 @@ func _hover() -> void:
 		_set_hovered(null)
 		return
 	var hit := _pick_actor(get_viewport().get_mouse_position())
-	if hit != null and not hit.get_meta("creature", false) and _use_item(hit).is_empty():
+	if hit != null and not hit.get_meta("creature", false) and _use_item(hit).is_empty() and not _is_waypoint(hit):
 		hit = null  # scenery: not named
 	_set_hovered(hit)
 	if hovered != null:
@@ -6293,6 +6421,10 @@ func _build_ui() -> void:
 	skills_panel = SkillsPanelLib.new()
 	skills_panel.main = self
 	menu_layer.add_child(skills_panel)
+	waypoint_panel = WaypointsLib.new()
+	waypoint_panel.main = self
+	waypoint_panel.chosen.connect(_travel_to_waypoint)
+	menu_layer.add_child(waypoint_panel)
 
 	tex_view = TextureRect.new()
 	tex_view.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -6395,6 +6527,16 @@ func _build_ui() -> void:
 	_dev_tab("World").add_child(world_box)
 	hero_box = VBoxContainer.new()
 	_dev_tab("Hero").add_child(hero_box)
+	var travel := HBoxContainer.new()  # the waypoints: every one open, and the menu from anywhere
+	var all_box := CheckBox.new()
+	all_box.text = "All waypoints"
+	all_box.toggled.connect(func(on: bool) -> void: waypoints_all = on)
+	travel.add_child(all_box)
+	var menu_button := Button.new()
+	menu_button.text = "Waypoint menu"
+	menu_button.pressed.connect(_open_waypoints)
+	travel.add_child(menu_button)
+	_dev_tab("Hero").add_child(travel)
 	var right := _dev_tab("Model")
 	outfit_box = VBoxContainer.new()
 	right.add_child(outfit_box)

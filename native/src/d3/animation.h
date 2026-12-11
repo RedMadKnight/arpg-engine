@@ -83,6 +83,7 @@ struct ActorEvent {
 	int32_t attach = -1;      // attach_kind (0 actor, 1 particle system, 2 light, 3 sound, ...)
 	int32_t group = -1, handle = -1;  // target_file
 	uint32_t hardpoint = 0;   // the first hardpoint_hash
+	uint32_t look = 0;        // tLookLink.dwLookHash: the look a change-look event (trigger 13) puts on
 	float scale = 1;          // scale
 };
 

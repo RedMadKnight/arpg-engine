@@ -500,6 +500,7 @@ bool parse_actor_links(const uint8_t *data, size_t size, const std::string &buil
 				e.group = view.i32(at + 0x30, "target group");
 				e.handle = view.i32(at + 0x34, "target handle");
 				e.hardpoint = view.u32(at + 0x48, "hardpoint_hash");
+				e.look = view.u32(at + 0x60, "look_hash");  // TriggerEvent +0x5c (d3sno cov_layouts)
 				e.scale = view.f32(at + 0x8C, "scale");
 				links.events.push_back(e);
 			}

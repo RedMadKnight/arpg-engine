@@ -1693,6 +1693,7 @@ Dictionary D3Game::actor_info(const String &name) {
 		d["group"] = e.group;
 		d["handle"] = e.handle;
 		d["hardpoint"] = int64_t(e.hardpoint);
+		d["look"] = int64_t(e.look);
 		d["scale"] = e.scale;
 		events.push_back(d);
 	}

@@ -2700,6 +2700,7 @@ func _break_thing(g: Object, piece: Node3D) -> void:
 	piece.set_meta("looted", true)
 	if sfx != null:
 		sfx.call("play_hit", SfxLib.hero_blow(player_choice), piece.global_position)
+	_change_look(piece, MESSAGE_USED)
 	_shatter(g, piece)
 	for b: Dictionary in blockers:
 		if b["piece"] == piece:
@@ -2796,6 +2797,7 @@ func spawn_monster(actor: String, at: Vector3) -> Node3D:
 
 func _die(g: Object, piece: Node3D) -> void:
 	piece.set_meta("dead", true)
+	_change_look(piece, MESSAGE_USED)
 	turn_targets.erase(piece)  # a body falls as it stood
 	if scripting != null and scripting.get("g") != null:
 		scripting.call("killed", piece)
@@ -5107,10 +5109,12 @@ func _arrive_to_use() -> void:
 		picked = twin
 		_play_on_picked(_use_item(twin))
 		_set_passage(twin, true)
+		_change_look(twin, MESSAGE_USED)
 	_select_actor(piece)
 	_play_on_picked(_use_item(piece))
 	_set_passage(piece, true)
 	piece.set_meta("opened", true)
+	_change_look(piece, MESSAGE_USED)
 	_open_treasure(piece)
 
 
@@ -5171,7 +5175,7 @@ func _restore_used() -> void:
 		_play_on_picked(item)
 		_settle_pose.call_deferred(piece)
 		_set_passage(piece, true)
-		_open_look(piece)
+		_change_look(piece, MESSAGE_USED)
 	picked = null
 
 
@@ -5375,26 +5379,49 @@ func operate_scripted(piece: Node3D) -> void:
 		_set_passage(twin, true)
 		twin.set_meta("opened", true)
 		_mark_used(twin, "opened")  # it stays open: the world built again, the game loaded
-		_open_look(twin)
+		_change_look(twin, MESSAGE_USED)
 	picked = keep
 
 
-## An opened door in its second look: the parts that look does not draw are hidden (the padlock on
-## Old Tristram's gate, drawn in look 0 only, gone once Leah has unlocked it). Doors only: ours to
-## read the second look as the open one.
-func _open_look(piece: Node3D) -> void:
+## An actor's own change-look events (actor_info "events", trigger 13 TRIGGEREDEVENTTYPE_CHANGE_LOOK,
+## d3sno cov_enums_records; the look by its hash, TriggerEvent tLookLink): on `message` the actor takes
+## that look, its parts drawn as the look draws them (Appearance parts "drawn"). Message 22 is sent when
+## a thing is used, opened or broken and when a creature dies (our reading: 998 of the game's 1316
+## change-look events are on it, on doors, chests, lecterns, breakables and monsters): Old Tristram's
+## gate takes look "b", which does not draw its padlock.
+const MESSAGE_USED := 22
+const TRIGGER_CHANGE_LOOK := 13
+var look_events := {}  # actor path -> {message: look hash}
+var app_parts := {}    # appearance path -> [looks (hashes), parts]
+
+
+func _change_look(piece: Node3D, message: int) -> void:
 	var g := _native_game()
 	if g == null or not is_instance_valid(piece):
 		return
-	var info: Dictionary = g.call("actor_info", String(piece.get_meta("actor", "")))
+	var actor := String(piece.get_meta("actor", ""))
+	if not look_events.has(actor):
+		var by_message := {}
+		for e: Dictionary in (g.call("actor_info", actor) as Dictionary).get("events", []):
+			if int(e["trigger"]) == TRIGGER_CHANGE_LOOK and int(e.get("look", 0)) != 0:
+				by_message[int(e["message"])] = int(e["look"])
+		look_events[actor] = by_message
+	var look: int = (look_events[actor] as Dictionary).get(message, 0)
 	var app := String(piece.get_meta("app", ""))
-	if int(info.get("gizmo_type", -1)) != GIZMO_DOOR or app.is_empty() or not g.call("has", app):
+	if look == 0 or app.is_empty():
 		return
-	for part: Dictionary in (g.call("appearance_info", app) as Dictionary).get("parts", []):
+	if not app_parts.has(app):
+		var info: Dictionary = g.call("appearance_info", app) if g.call("has", app) else {}
+		app_parts[app] = [Array(info.get("looks", [])), Array(info.get("parts", []))]
+	var index: int = (app_parts[app][0] as Array).find(look)
+	if index < 0:
+		return
+	for part: Dictionary in app_parts[app][1]:
 		var drawn: Array = Array(part.get("drawn", []))
-		if drawn.size() > 1 and int(drawn[0]) != 0 and int(drawn[1]) == 0:
-			for mi: Node in piece.find_children(String(part["node"]) + "*", "MeshInstance3D", true, false):
-				(mi as MeshInstance3D).visible = false
+		if index >= drawn.size():
+			continue
+		for mi: Node in piece.find_children(String(part["node"]) + "*", "MeshInstance3D", true, false):
+			(mi as MeshInstance3D).visible = int(drawn[index]) != 0
 
 
 ## Other copies of the same actor at the same place: a world can place one in its usual marker set and

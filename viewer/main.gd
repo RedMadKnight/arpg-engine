@@ -93,16 +93,18 @@ var players_checked := 0.0      # seconds since the near players were last chose
 ## Anim set tags (d3sno data/cov_tags.tsv): what an actor in a location plays standing, and walking.
 const TAG_NEUTRAL := 0x11000
 const TAG_UNALERT_NEUTRAL := 0x11150
-## An actor's standing animation: Neutral, else Unalert Neutral, else Emote Idle (0x64208), else
-## Talk 1 (0x111b0): New Tristram's grave digger and the duelling NPC have only the last two (d3sno's
-## tag names; the order is ours).
 ## A spawned monster's way in, the first it has (d3sno's names): Spawn From Ground, Spawn From
 ## Ground 2, Spawn 1, Climbing Spawn.
 const SPAWN_TAGS := [0x47100, 0x47108, 0x64800, 0x47200]
 ## An actor's walk: Town Walk, else Walk, else Run, else Sprint (0x11084: the crawling zombies move
 ## only so; d3sno's tag names, the order ours).
 const MOVING_TAGS := [TAG_TOWN_WALK, TAG_WALK, TAG_RUN, 0x11084]
-const STANDING_TAGS := [TAG_NEUTRAL, TAG_UNALERT_NEUTRAL, 0x64208, 0x111b0]
+## An actor's standing animation: Neutral, else Unalert Neutral, else Emote Idle (0x64208), else
+## Talk 1 (0x111b0), else Gizmo State 1 (0x11210), else Job (0x11160): New Tristram's grave digger
+## and the duelling NPC have only Emote Idle and Talk, the craftsmen's stations (forge, anvil, the
+## jeweller's and the mystic's tables, Kanai's cube) only gizmo states, the town's sleeping zombies
+## (Zombie_A) only their Job (d3sno's tag names; the order is ours).
+const STANDING_TAGS := [TAG_NEUTRAL, TAG_UNALERT_NEUTRAL, 0x64208, 0x111b0, 0x11210, 0x11160]
 const TAG_WALK := 0x11070
 const TAG_TOWN_WALK := 0x11080
 const TAG_RUN := 0x11060

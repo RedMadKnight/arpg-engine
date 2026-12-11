@@ -183,8 +183,8 @@ in "Follower" finds the actor only while it follows the hero. A gizmo a script o
 is built gets its end pose once it is in the scene (a searched body lies; before, it stood in its
 bind pose).
 **Ways are clicked**: walking over a way (a portal, a ladder, a cellar door) does not take it; a click
-close to it (within its reach, on the ground or on the portal itself when it has nothing to use) sends
-the hero there, and it goes through when it arrives (the user's rule). A click elsewhere, a held
+right on it (on the portal itself, on the ground within about a square of it, or into the hole of a
+way off the walkable ground) sends the hero there, and it goes through when it arrives (the user's rule). A click beside it, a held
 button, an attack or a use drops that aim.
 
 **Summoning portals and the minimap**: an Actor Killed now also reaches the actors whose markers link

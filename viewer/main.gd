@@ -2477,7 +2477,7 @@ func _on_world_click(at: Vector2) -> void:
 		_go_attack(hit, -1)  # a monster or a critter: the hero walks up to it and swings
 		return
 	if hit != null and walker != null and walk_map != null and not _talker(hit) and _use_item(hit).is_empty() \
-			and not _is_waypoint(hit) and not _breakable(hit) and _go_to_way(hit.position):
+			and not _is_waypoint(hit) and not _breakable(hit) and _go_to_way(hit.position, true):
 		return  # a portal (or what else stands at a way, nothing to use) clicked: the hero goes through it
 	way_target = {}
 	if hit != null:
@@ -4179,16 +4179,21 @@ func _arrive_landing() -> void:
 		walker_player.play(key, 0.0)
 
 
-## A click at `p` close to a way (within its reach, see _way_reach): the hero walks to it and is taken
-## through when it gets there (_check_ways). Walking past a way does not take it (the user's rule).
+## A click right on a way: on the portal itself (`on_actor`), on the ground within WAY_CLICK of it, or
+## for a way off the walkable ground (the cathedral's hole) anywhere off that ground within its reach.
+## The hero walks to it and is taken through when it gets there (_check_ways). A way the hero passes
+## on its path, or a click beside one, does not take it (the user's rule).
+const WAY_CLICK := 3.0  # game units: about a square
 var way_target := {}
-func _go_to_way(p: Vector3) -> bool:
+func _go_to_way(p: Vector3, on_actor := false) -> bool:
 	var best := {}
 	var best_d := INF
+	var off_ground := not walk_map.is_open(walk_map.cell_of(p))
 	for w: Dictionary in ways:
 		var at: Vector3 = w["position"]
 		var d := Vector2(at.x, at.y).distance_to(Vector2(p.x, p.y))
-		if d < _way_reach(w) and absf(at.z - p.z) < 20.0 and d < best_d:
+		var reach := _way_reach(w) if on_actor or (off_ground and _way_reach(w) > WAY_REACH) else WAY_CLICK
+		if d < reach and absf(at.z - p.z) < 20.0 and d < best_d:
 			best = w
 			best_d = d
 	if best.is_empty():

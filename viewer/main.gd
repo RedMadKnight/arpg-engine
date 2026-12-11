@@ -1001,6 +1001,7 @@ func _show_native_world(name: String) -> void:
 	town_waypoints.clear()
 	here_waypoints.clear()
 	ways.clear()
+	way_target = {}
 	save_points.clear()
 	turn_targets.clear()
 	particle_counts = [0, 0]
@@ -2472,8 +2473,13 @@ func _on_world_click(at: Vector2) -> void:
 			_arrive_to_use()
 		return
 	if hit != null and _foe(hit) and walker != null and walk_map != null and walker_player != null:
+		way_target = {}
 		_go_attack(hit, -1)  # a monster or a critter: the hero walks up to it and swings
 		return
+	if hit != null and walker != null and walk_map != null and not _talker(hit) and _use_item(hit).is_empty() \
+			and not _is_waypoint(hit) and not _breakable(hit) and _go_to_way(hit.position):
+		return  # a portal (or what else stands at a way, nothing to use) clicked: the hero goes through it
+	way_target = {}
 	if hit != null:
 		var was_acting: bool = hit.get_meta("acting", false)
 		if hit.get_meta("broken", false):
@@ -2512,6 +2518,8 @@ func _on_world_click(at: Vector2) -> void:
 	var p := _ground_under(at)
 	if is_nan(p.x):
 		return
+	if _go_to_way(p):
+		return  # a click close to a way: the hero walks there and goes through
 	walk_path = walk_map.find_path(walker.position, p)
 	if walk_path.size() > 0:
 		walk_path.remove_at(0)
@@ -3012,6 +3020,7 @@ func _hold_to_walk(delta: float) -> void:
 	if is_nan(p.x):
 		return
 	use_target = null
+	way_target = {}
 	var path := walk_map.find_path(walker.position, p)
 	if path.size() > 0:
 		path.remove_at(0)
@@ -4134,30 +4143,27 @@ func _add_way(m: Dictionary) -> void:
 	ways.append({"position": at, "worlds": [m["dest_world"]], "entrance": int(m.get("entrance", -1))})
 
 
-## Each frame of play: a hero at a way goes through it.
+## Each frame of play: a hero sent to a way (a click close to it) goes through it when it gets there.
 func _check_ways() -> void:
 	if walker == null or ways.is_empty() or current_hero.is_empty() or menus.call("is_open"):
 		return
-	var near: Dictionary = {}
-	for w: Dictionary in ways:
-		var at: Vector3 = w["position"]
-		if Vector2(at.x, at.y).distance_to(Vector2(walker.position.x, walker.position.y)) < _way_reach(w) \
-				and absf(at.z - walker.position.z) < 20.0:  # a ladder's way stands at its top
-			near = w
-			break
-	if near.is_empty():
-		ways_armed = true
+	if way_target.is_empty() or not ways.has(way_target):
+		way_target = {}
 		return
-	if ways_armed:
-		ways_armed = false
-		var falls := _collapse_near(near)
-		if falls > 0.0:  # the floor gives way first: the hero is taken when it has fallen in
-			walk_path = PackedVector3Array()
-			get_tree().create_timer(falls).timeout.connect(func() -> void:
-				if walker != null and is_instance_valid(walker) and ways.has(near):
-					_take_way(near))
-			return
-		_take_way(near)
+	var near := way_target
+	var at: Vector3 = near["position"]
+	if Vector2(at.x, at.y).distance_to(Vector2(walker.position.x, walker.position.y)) >= _way_reach(near) \
+			or absf(at.z - walker.position.z) >= 20.0:  # a ladder's way stands at its top
+		return
+	way_target = {}
+	var falls := _collapse_near(near)
+	if falls > 0.0:  # the floor gives way first: the hero is taken when it has fallen in
+		walk_path = PackedVector3Array()
+		get_tree().create_timer(falls).timeout.connect(func() -> void:
+			if walker != null and is_instance_valid(walker) and ways.has(near):
+				_take_way(near))
+		return
+	_take_way(near)
 
 
 ## The hero come through a way whose start location has a Portal Taken Anim Tag: that animation of its
@@ -4171,6 +4177,32 @@ func _arrive_landing() -> void:
 	if key != &"":
 		walk_path = PackedVector3Array()
 		walker_player.play(key, 0.0)
+
+
+## A click at `p` close to a way (within its reach, see _way_reach): the hero walks to it and is taken
+## through when it gets there (_check_ways). Walking past a way does not take it (the user's rule).
+var way_target := {}
+func _go_to_way(p: Vector3) -> bool:
+	var best := {}
+	var best_d := INF
+	for w: Dictionary in ways:
+		var at: Vector3 = w["position"]
+		var d := Vector2(at.x, at.y).distance_to(Vector2(p.x, p.y))
+		if d < _way_reach(w) and absf(at.z - p.z) < 20.0 and d < best_d:
+			best = w
+			best_d = d
+	if best.is_empty():
+		return false
+	use_target = null
+	attack_target = null
+	_clear_pick()
+	way_target = best
+	var to: Vector3 = best["position"]
+	walk_path = walk_map.find_path(walker.position, walk_map.centre_of(walk_map.nearest_walkable(to, 40)))
+	if walk_path.size() > 0:
+		walk_path.remove_at(0)
+	_status("walking to the way to %s" % String(best["worlds"][0]).get_file().get_basename())
+	return true
 
 
 ## How near the hero comes to a way to take it: WAY_REACH, and for a way off the walkable ground (the

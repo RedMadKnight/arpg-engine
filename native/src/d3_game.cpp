@@ -1742,7 +1742,7 @@ PackedByteArray D3Game::animation_glb(const String &ani_name, const String &app_
 	return out;
 }
 
-Dictionary D3Game::world_info(const String &name) {
+Dictionary D3Game::world_info(const String &name, const Array &placed) {
 	Dictionary out;
 	std::vector<uint8_t> data;
 	if (!read_bytes(to_latin1(name), data)) {
@@ -1754,6 +1754,21 @@ Dictionary D3Game::world_info(const String &name) {
 	if (!d3::parse_world(data.data(), data.size(), build, world, &message)) {
 		error_ = from_latin1(message);
 		return out;
+	}
+	if (!placed.is_empty()) {  // a generated world's scenes as the caller laid them out:
+		std::vector<d3::SceneEntry> list;  // [{"handle", "position" (minimum corner), "area"}]
+		for (int64_t i = 0; i < placed.size(); i++) {
+			Dictionary p = placed[i];
+			d3::SceneEntry e;
+			e.handle = uint32_t(int64_t(p.get("handle", 0)));
+			Vector3 at = p.get("position", Vector3());
+			e.position[0] = at.x;
+			e.position[1] = at.y;
+			e.position[2] = at.z;
+			e.level_areas[0] = int32_t(int64_t(p.get("area", 0)));
+			list.push_back(e);
+		}
+		world.scene_lists.assign(1, list);
 	}
 	int64_t unread = 0;  // scenes and sets named by the index that do not parse
 	std::map<uint32_t, d3::SceneInfo> scenes;
@@ -1880,6 +1895,57 @@ Dictionary D3Game::world_info(const String &name) {
 	}
 	out["generated"] = int64_t(world.is_generated);
 	out["generators"] = int64_t(world.generator_count);
+	auto tag_dict = [](const std::vector<d3::TagRecord> &records) {
+		Dictionary tags;
+		for (const d3::TagRecord &t : records) {
+			tags[int64_t(t.tag)] = t.type == 1 ? Variant(t.as_float()) : Variant(int64_t(t.value));
+		}
+		return tags;
+	};
+	Array drlg;  // d3sno 0.32: each generator's tiles, commands (with parents) and tags
+	for (const d3::Generator &g : world.generators) {
+		Array tiles;
+		for (const d3::DrlgTile &t : g.tiles) {
+			Dictionary d;
+			d["exits"] = t.exits;
+			d["tile_set"] = t.tile_set;
+			d["scene"] = from_latin1(path_of(d3::SCENE_GROUP, "Scene", "scn", t.scene));
+			d["handle"] = t.scene;
+			d["weight"] = t.weight;
+			d["tags"] = tag_dict(t.tags);
+			d["custom"] = t.custom_kind;
+			d["size"] = Vector2i(t.size_x, t.size_y);
+			d["anchor"] = Vector2i(t.anchor[0], t.anchor[1]);
+			Array cells;
+			for (const d3::CustomCell &c : t.cells) {
+				Dictionary cd;
+				cd["enabled"] = c.enabled;
+				cd["exits"] = c.tile_type;
+				cd["tile_set"] = c.tile_set;
+				cd["scene"] = from_latin1(path_of(d3::SCENE_GROUP, "Scene", "scn", c.scene));
+				cd["handle"] = c.scene;
+				cells.push_back(cd);
+			}
+			d["cells"] = cells;
+			d["cluster"] = t.cluster_id;
+			tiles.push_back(d);
+		}
+		Array commands;
+		for (size_t i = 0; i < g.commands.size(); i++) {
+			Dictionary d;
+			d["name"] = from_latin1(g.commands[i].name);
+			d["kind"] = g.commands[i].kind;
+			d["tags"] = tag_dict(g.commands[i].tags);
+			d["parent"] = i < g.parents.size() ? g.parents[i] : -1;
+			commands.push_back(d);
+		}
+		Dictionary gd;
+		gd["tiles"] = tiles;
+		gd["commands"] = commands;
+		gd["tags"] = tag_dict(g.tags);
+		drlg.push_back(gd);
+	}
+	out["drlg"] = drlg;
 	out["scenes"] = scene_list;
 	out["markers"] = markers;
 	out["music"] = from_latin1(path_of(d3::MUSIC_GROUP, "Music", "mus", world.music));
@@ -2642,7 +2708,7 @@ void D3Game::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("quest_range_info", "name"), &D3Game::quest_range_info);
 	ClassDB::bind_method(D_METHOD("conversation_list_info", "name"), &D3Game::conversation_list_info);
 	ClassDB::bind_static_method("D3Game", D_METHOD("gbid", "name"), &D3Game::gbid);
-	ClassDB::bind_method(D_METHOD("world_info", "name"), &D3Game::world_info);
+	ClassDB::bind_method(D_METHOD("world_info", "name", "placed"), &D3Game::world_info, DEFVAL(Array()));
 	ClassDB::bind_method(D_METHOD("string_list", "name"), &D3Game::string_list);
 	ClassDB::bind_method(D_METHOD("particle_info", "name"), &D3Game::particle_info);
 	ClassDB::bind_method(D_METHOD("power_info", "name"), &D3Game::power_info);

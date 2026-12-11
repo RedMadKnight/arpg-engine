@@ -17,6 +17,9 @@ const uint64_t LINK_SIZE = 8;
 const uint32_t SCALE_TAG = 0x80000;
 const uint64_t GENERATOR_SIZE = 120;
 const uint64_t LIST_SIZE = 24;
+const uint64_t COMMAND_SIZE = 152;
+const uint64_t COMMAND_NAME = 128;
+const uint64_t CELL_SIZE = 36;
 
 uint64_t body(uint64_t at) { return 0x10 + at; }
 
@@ -115,6 +118,83 @@ std::vector<SceneEntry> read_entries(const View &view, const View &record, const
 	return out;
 }
 
+std::vector<TagRecord> read_tags(const View &view, const Pair &pair, const std::string &name) {
+	std::vector<TagRecord> out;
+	View tags = view.pair_data(pair, "tag map");
+	if (tags.size) {
+		read_tag_records(tags, 0, tags.size, name, true, out);
+	}
+	return out;
+}
+
+// d3sno 0.32 world._read_generator
+Generator read_generator(const View &view, const View &g, const std::string &build) {
+	Generator out;
+	uint64_t tile_size = build == "ps3" ? 72 : 80;
+	uint64_t cluster_at = build == "ps3" ? 0x44 : 0x48;
+	Pair tiles_pair = g.pair(0);
+	View tiles = view.pair_data(tiles_pair, "tiles");
+	if (tiles.size % tile_size) {
+		raise("tiles of " + std::to_string(tiles.size) + " bytes");
+	}
+	for (uint64_t at = 0; at < tiles.size; at += tile_size) {
+		View t = tiles.sub(at, tile_size);
+		DrlgTile tile;
+		tile.exits = t.i32(0);
+		tile.tile_set = t.i32(4);
+		tile.scene = t.i32(8);
+		tile.weight = t.i32(0xC);
+		tile.tags = read_tags(view, t.pair(0x10), "tile");
+		tile.custom_kind = t.i32(0x20);
+		tile.size_x = t.i32(0x24);
+		tile.size_y = t.i32(0x28);
+		tile.anchor[0] = t.i32(0x2C);
+		tile.anchor[1] = t.i32(0x30);
+		View cells = view.pair_data(t.pair(0x34), "custom tile cells");
+		if (cells.size % CELL_SIZE) {
+			raise("custom tile cells of " + std::to_string(cells.size) + " bytes");
+		}
+		for (uint64_t c = 0; c < cells.size; c += CELL_SIZE) {
+			CustomCell cell;
+			cell.enabled = cells.i32(c);
+			cell.tile_type = cells.i32(c + 4);
+			cell.tile_set = cells.i32(c + 8);
+			cell.scene = cells.i32(c + 0xC);
+			cell.height = cells.i32(c + 0x10);
+			for (int k = 0; k < 4; k++) {
+				cell.exit_heights[k] = cells.i32(c + 0x14 + 4 * uint64_t(k));
+			}
+			tile.cells.push_back(cell);
+		}
+		tile.cluster_id = t.i32(cluster_at);
+		out.tiles.push_back(tile);
+	}
+	int32_t count = g.i32(0x40);
+	View commands = view.pair_data(g.pair(0x44), "commands");
+	if (commands.size % COMMAND_SIZE || count < 0 || commands.size / COMMAND_SIZE != uint64_t(count)) {
+		raise(std::to_string(count) + " commands in " + std::to_string(commands.size) + " bytes");
+	}
+	for (uint64_t at = 0; at < commands.size; at += COMMAND_SIZE) {
+		View c = commands.sub(at, COMMAND_SIZE);
+		DrlgCommand command;
+		for (uint64_t k = 0; k < COMMAND_NAME && c.data[k]; k++) {
+			command.name.push_back(char(c.data[k]));
+		}
+		command.kind = c.i32(COMMAND_NAME);
+		command.tags = read_tags(view, c.pair(0x84), "command");
+		out.commands.push_back(command);
+	}
+	View parents = view.pair_data(g.pair(0x58), "parent indices");
+	if (parents.size % 4) {
+		raise("parent indices of " + std::to_string(parents.size) + " bytes");
+	}
+	for (uint64_t at = 0; at < parents.size; at += 4) {
+		out.parents.push_back(parents.i32(at));
+	}
+	out.tags = read_tags(view, g.pair(0x68), "generator");
+	return out;
+}
+
 void read_server(const View &view, const Pair &pair, const std::string &build, WorldFile &world) {
 	uint64_t size = build == "ps3" ? 112 : 144;
 	if (pair.size != size) {
@@ -125,15 +205,8 @@ void read_server(const View &view, const Pair &pair, const std::string &build, W
 	if (generators.size % GENERATOR_SIZE) {
 		raise("generators of " + std::to_string(generators.size) + " bytes");
 	}
-	uint64_t tile_size = build == "ps3" ? 72 : 80;
 	for (uint64_t at = 0; at < generators.size; at += GENERATOR_SIZE) {
-		View g = generators.sub(at, GENERATOR_SIZE);
-		View tiles = view.pair_data(g.pair(0), "tiles");
-		if (tiles.size % tile_size) {
-			raise("tiles of " + std::to_string(tiles.size) + " bytes");
-		}
-		g.i32(0x40);
-		view.pair_data(g.pair(0x44), "commands");
+		world.generators.push_back(read_generator(view, generators.sub(at, GENERATOR_SIZE), build));
 		world.generator_count++;
 	}
 	View lists = view.pair_data(r.pair(0x10), "scene lists");

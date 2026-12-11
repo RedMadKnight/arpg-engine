@@ -106,7 +106,74 @@ func _run() -> void:
 		var q := skeleton.get_bone_pose_rotation(top)
 		var want := Quaternion(Vector3.RIGHT, PI / 4.0)
 		check(q.is_equal_approx(want) or q.is_equal_approx(-want), "the top bone turns 45 degrees at half time (got %s)" % q)
+	_dungeon()
 	_finish()
+
+
+## Our layout of a generated world (dungeon.gd) on a made-up generator: an entrance tile (set 200, one
+## exit S), a hub and a spoke of plain tiles (set 100, every combination of exits), a dead-end room
+## (set 101) and an exit (set 300), plus a filler tile (no exits).
+func _dungeon() -> void:
+	var tiles: Array = [{"exits": 0, "tile_set": 401, "handle": 1, "weight": 100}]
+	for x in range(1, 16):
+		tiles.append({"exits": x, "tile_set": 100, "handle": 100 + x, "weight": 100})
+	for x in [1, 2, 4, 8]:
+		tiles.append({"exits": x, "tile_set": 101, "handle": 200 + x, "weight": 100})
+		tiles.append({"exits": x, "tile_set": 300, "handle": 300 + x, "weight": 100})
+	tiles.append({"exits": 2, "tile_set": 200, "handle": 400, "weight": 100})
+	var gen := {"tiles": tiles, "tags": {0xd0002: 240, 0xd0003: 240}, "commands": [
+		{"name": "Group", "kind": 9, "parent": -1, "tags": {0xd000f: 77}},
+		{"name": "Entrance", "kind": 1, "parent": 0, "tags": {0xf8005: 200, 0xf8006: 2}},
+		{"name": "Hub", "kind": 3, "parent": 0, "tags": {0xf8007: 2}},
+		{"name": "Spoke", "kind": 4, "parent": 0, "tags": {}},
+		{"name": "Room", "kind": 0, "parent": 2, "tags": {0xf8005: 101}},
+		{"name": "Off", "kind": 0, "parent": 2, "tags": {0xf8005: 101, 0xf8021: 0}},
+		{"name": "Exit", "kind": 2, "parent": 3, "tags": {0xf8005: 300}}]}
+	var made := Dungeon.generate(gen, 5)
+	check((made["failed"] as Array).is_empty(), "the dungeon is laid out with every command (failed %s)" % [made["failed"]])
+	var by_cell := {}
+	var handles := {}
+	for p: Dictionary in made["placed"]:
+		check(not by_cell.has(p["cell"]), "one tile per cell")
+		by_cell[p["cell"]] = p
+		handles[int(p["handle"])] = int(handles.get(int(p["handle"]), 0)) + 1
+		check(int(p["area"]) == 77 and is_equal_approx(p["position"].x, p["cell"].x * 240.0),
+				"a tile stands at its cell, in the group's level area")
+	check(handles.get(400, 0) == 1 and by_cell.has(Vector2i.ZERO) and int(by_cell[Vector2i.ZERO]["handle"]) == 400,
+			"one entrance, at the origin")
+	var exits := 0
+	var rooms := 0
+	for h: int in handles:
+		exits += handles[h] if h > 300 and h < 400 else 0
+		rooms += handles[h] if h > 200 and h < 300 else 0
+	check(exits == 1 and rooms == 1, "one exit and one room; the disabled command adds none (%d, %d)" % [exits, rooms])
+	# every exit of a tile meets an exit of the tile beyond it, and every tile is reached from the entrance
+	var exit_of := {}
+	for p: Dictionary in made["placed"]:
+		for t: Dictionary in tiles:
+			if int(t["handle"]) == int(p["handle"]):
+				exit_of[p["cell"]] = int(t["exits"])
+	var step := {1: Vector2i(-1, 0), 2: Vector2i(1, 0), 4: Vector2i(0, 1), 8: Vector2i(0, -1)}
+	var back := {1: 2, 2: 1, 4: 8, 8: 4}
+	var matched := true
+	for c: Vector2i in exit_of:
+		for d: int in step:
+			if exit_of[c] & d and not (int(exit_of.get(c + step[d], 0)) & int(back[d])):
+				matched = false
+	check(matched, "every exit leads into a matching exit")
+	var seen := {Vector2i.ZERO: true}
+	var queue: Array = [Vector2i.ZERO]
+	while not queue.is_empty():
+		var c: Vector2i = queue.pop_front()
+		for d: int in step:
+			if exit_of[c] & d and not seen.has(c + step[d]):
+				seen[c + step[d]] = true
+				queue.append(c + step[d])
+	var walkable := exit_of.keys().filter(func(c: Vector2i) -> bool: return int(exit_of[c]) != 0)
+	check(seen.size() == walkable.size(), "every tile is reached from the entrance (%d of %d)" % [seen.size(), walkable.size()])
+	check(walkable.size() < made["placed"].size(), "filler tiles border the layout")
+	var again := Dungeon.generate(gen, 5)
+	check(str(again["placed"]) == str(made["placed"]), "the same seed gives the same layout")
 
 
 

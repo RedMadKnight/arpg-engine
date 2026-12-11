@@ -96,7 +96,7 @@ those of the adventure mode's quest range. **Marker labels** (World panel, or F9
 units of the hero named over its place (an actor's name, else its marker type), with its
 conditional flag, quest range, a portal's way and every tag by name (d3sno's marker tag table,
 `viewer/marker_info.gd`), conditional ones in yellow; the hero's own coordinates under it. A way into a world the game lays out at play (the
-generated dungeons: the cathedral's levels, the crypts) only says so; those are not built yet.
+generated dungeons: the cathedral's levels, the crypts) leads into our own layout of it (below).
 **Quests and scripts**: the act's quests in story order (`act_info`, the Act file's quest list) with
 their steps, objectives and completion steps (`quest_info`), quest ranges (`quest_range_info`) and
 conversation lists (`conversation_list_info`), all ported from d3sno's layouts, drive the story
@@ -127,7 +127,7 @@ moves on when its once-only sequences have run; the scenes hear the hero enter a
 and an actor they wait for come. Taking a way reports the world entered; a portal with World To
 Choose set and no world leads back where the hero came from; a quest item given meets Possess Item.
 So the second quest plays through Adria's hut and cellar (Leah, the zombies, the journal, the key)
-up to the cathedral's door; the cathedral is generated at play and not built yet. A monster placed with AI Disabled (the zombies eating at
+up to the cathedral's door and into the cathedral (laid out by our generator, below). A monster placed with AI Disabled (the zombies eating at
 the road) stands as it is until a script wakes it (ActorEnableAI, ActorAddAITarget) or it is hit. A
 spawner with no quest range takes its group's; the group a Kill Group objective names comes as the
 last wave, once the other groups of its range are dead (our reading: the gate's crawlers come with
@@ -461,7 +461,20 @@ one, diagonal steps only past open corners). The merging and the path finding ar
 describes the grids, not how the game moves on them. Characters move at the speed their walk or run
 animation stands for (the permutation's average velocity per tick, 60 ticks a second, as d3sno's
 export moves its travel node; scaled with the actor), so the feet keep pace with the ground. A generated world (scenes chosen when it
-is made) has no fixed layout and is only reported. The camera is isometric: drag or W/A/S/D (arrows) to move, the wheel to zoom,
+is made) is laid out by our own generator (`viewer/dungeon.gd`) from what d3sno 0.32 reads of its
+generator (`world_info` "drlg": tiles with their exits N 1, S 2, E 4, W 8, tile set, scene and
+weight; commands by name, type and tags, with their parents; the tile size). The game's algorithm
+is not in the data; ours runs the commands in order on a grid of one-tile cells, each growing from
+what its parent made: the entrance tile at the origin, a hub and spokes of plain cells (the spoke by
+its direction weights), rooms and the exit as tiles of their sets (the exit as far from the entrance
+as it can), a select keeping one child by its select weight, a disabled command skipped. Every exit
+of a set tile gets a cell beyond it; every plain cell becomes a tile of its set whose exits are its
+links, and the empty cells around get the filler tile. `world_info(name, placed)` then lays out those
+scenes like a fixed world (markers, lights, navigation), the exit tile's portal leading where the exit
+command says (Next Portal World, Next Portal Entrance). A hero keeps one layout per world (its seed
+in the hero's side file), so a dungeon is the same on the way back. Every level of the cathedral is
+laid out with all its commands; of the 362 generated worlds of the Switch build 218 are (the others
+use commands not made yet: custom multi-cell tiles, fields, perimeters). The camera is isometric: drag or W/A/S/D (arrows) to move, the wheel to zoom,
 Q/E to turn by 90 degrees, F to frame the whole world. It follows the hero (closer in, smoothly);
 only C or the "Camera follows the hero" switch unpins and pins it again (keeping the zoom and
 the turn): while it is pinned, a drag, W/A/S/D and F leave the view where it is, and clicks walk the
@@ -685,7 +698,7 @@ checks that the fixtures are what the generators write, and runs both test scrip
 1. Model viewer: any actor shows with every animation of its animation set, its outfits, its looks
    and attached actors (helmets, shoulder pads, weapons, shields). (done)
 2. A whole location (world, scenes, markers, lights) with an isometric camera. (done for static
-   worlds; generated worlds are only reported)
+   worlds; generated worlds laid out by our generator, most of their commands made)
 3. A character on the navigation mesh with collision. (done: navigation and collision read and shown,
    a hero walks along A* paths; the collision meshes are drawn, not yet used for movement)
 4. Actors and monsters with animation sets. (done: placed actors play their idle animation, monsters

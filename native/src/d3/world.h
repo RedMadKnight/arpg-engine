@@ -73,10 +73,40 @@ struct SceneEntry {
 	int32_t cluster_id = 0;
 };
 
+// d3sno 0.32 (stage 32): a generated world's generator. Tiles: the exits as bits (1 N, 2 S, 4 E, 8 W),
+// tile set, scene handle, weight, tags, cluster id and custom cells; commands by name, type and tags,
+// each with its parent (-1 none); the generator's own tags.
+struct CustomCell {
+	int32_t enabled = 0, tile_type = 0, tile_set = 0, scene = 0, height = 0;
+	int32_t exit_heights[4] = { 0, 0, 0, 0 };
+};
+
+struct DrlgTile {
+	int32_t exits = 0, tile_set = 0, scene = 0, weight = 0;
+	std::vector<TagRecord> tags;
+	int32_t custom_kind = 0, size_x = 0, size_y = 0, anchor[2] = { 0, 0 };
+	std::vector<CustomCell> cells;
+	int32_t cluster_id = -1;
+};
+
+struct DrlgCommand {
+	std::string name;
+	int32_t kind = 0;
+	std::vector<TagRecord> tags;
+};
+
+struct Generator {
+	std::vector<DrlgTile> tiles;
+	std::vector<DrlgCommand> commands;
+	std::vector<int32_t> parents;
+	std::vector<TagRecord> tags;
+};
+
 struct WorldFile {
 	uint32_t is_generated = 0;
 	bool has_server = false;
 	size_t generator_count = 0;
+	std::vector<Generator> generators;
 	std::vector<std::vector<SceneEntry>> scene_lists;
 	std::vector<uint32_t> marker_sets;
 	int32_t skybox_word = -1, music = -1, ambient = -1, reverb = -1, weather = -1;

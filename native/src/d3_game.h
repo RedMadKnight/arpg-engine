@@ -77,7 +77,7 @@ public:
 	// "position": Vector3, "rotation": Quaternion, "scale", "conditional", "tags" {tag: value}, a portal's
 	// "dest_world", "dest_area", "entrance", "dest_entrance", "quest_range" when tagged, "scene" (index, -1 for the
 	// world's own sets)}], "missing_scenes", "missing_sets", "unread"}; {} with get_error() set.
-	Dictionary world_info(const String &name);
+	Dictionary world_info(const String &name, const Array &placed = Array());
 	// A .lit (d3sno's LightDefinition rows): {"type" (0 directional, 1 point, 2 spot, 3 cylindrical,
 	// 4 point linear), "flags", "ignore_flags", "projected_texture" ("" for none), "duration" (ticks),
 	// "priority", "max_player_distance", "states": [state A, state B], each {path name: {"count",

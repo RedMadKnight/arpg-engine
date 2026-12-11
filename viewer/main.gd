@@ -936,7 +936,7 @@ func _show_native_world(name: String) -> void:
 	if g == null:
 		return
 	var t0 := Time.get_ticks_msec()
-	var w: Dictionary = g.call("world_info", name)
+	var w: Dictionary = _world_layout(g, name)
 	if w.is_empty():
 		_status("%s: %s" % [name, g.call("get_error")])
 		return
@@ -3467,10 +3467,55 @@ func _buildable(worlds: Array) -> String:
 	for w: String in worlds:
 		if not world_builds.has(w):
 			var info: Dictionary = g.call("world_info", w) if bool(g.call("has", w)) else {}
-			world_builds[w] = not (info.get("scenes", []) as Array).is_empty()
+			world_builds[w] = not (info.get("scenes", []) as Array).is_empty() \
+					or not (info.get("drlg", []) as Array).is_empty()
 		if world_builds[w]:
 			return w
 	return ""
+
+
+## A world's scenes and markers (D3Game.world_info). A generated world (no scene list, a generator)
+## is laid out by our generator (dungeon.gd), the same for a hero each time it comes back (the seed is
+## kept with the hero, per world); the portal of the exit tile leads where the exit command says
+## (tags Next Portal World and Next Portal Entrance).
+func _world_layout(g: Object, name: String) -> Dictionary:
+	var w: Dictionary = g.call("world_info", name)
+	var drlg: Array = w.get("drlg", [])
+	if w.is_empty() or not (w.get("scenes", []) as Array).is_empty() or drlg.is_empty():
+		return w
+	var seeds: Dictionary = current_hero.get("dungeons", {})
+	var seed_value := int(seeds.get(name, 0))
+	if seed_value == 0:
+		seed_value = randi() % 1000000 + 1 if not current_hero.is_empty() else hash(name) % 1000000 + 1
+		if not current_hero.is_empty():
+			seeds[name] = seed_value
+			current_hero["dungeons"] = seeds
+	var made: Dictionary = Dungeon.generate(drlg[0], seed_value)
+	if not (made.get("failed", []) as Array).is_empty():
+		push_warning("%s: generated without %s" % [name, made["failed"]])
+	var laid: Dictionary = g.call("world_info", name, made["placed"])
+	if laid.is_empty():
+		return w
+	laid["dungeon"] = made
+	var next_world := ""
+	var next_entrance := -1
+	for c: Dictionary in drlg[0].get("commands", []):
+		if int(c.get("kind", -1)) == Dungeon.KIND_EXIT and (c.get("tags", {}) as Dictionary).has(0xd0010):
+			var stem := String(g.call("sno_name", 48, int(c["tags"][0xd0010])))
+			next_world = "" if stem.is_empty() else "Worlds\\%s.wrl" % stem
+			next_entrance = int(c["tags"].get(0xd0053, -1))
+	var exit_scenes := {}
+	for i in (made["placed"] as Array).size():
+		if Dungeon.KIND_EXIT == int(made["placed"][i].get("kind", -1)):
+			exit_scenes[i] = true
+	for m: Dictionary in laid.get("markers", []):
+		if not exit_scenes.has(int(m.get("scene", -1))) or next_world.is_empty():
+			continue
+		if String(m.get("dest_world", "")).is_empty() and (m.get("tags", {}) as Dictionary).has(0x80a01):
+			m["dest_world"] = next_world
+		if String(m.get("dest_world", "")) == next_world and next_entrance >= 0 and not m.has("entrance"):
+			m["entrance"] = next_entrance
+	return laid
 
 
 ## Through a way: the loading screen, the hero saved, the next world built and the hero standing at

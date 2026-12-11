@@ -1,0 +1,387 @@
+class_name Dungeon
+extends RefCounted
+## Our own layout of a generated world (a dungeon laid out when it is entered) from its generator as
+## d3sno 0.32 reads it: tiles with their exits (1 N, 2 S, 4 E, 8 W), tile set, scene and weight, and a
+## tree of commands (an entrance, a hub, spokes, rooms, a select, an exit) with their tags. The game's
+## own algorithm is not in the data; this one is ours. It works on a grid of cells one tile wide: the
+## commands run in order, each growing from the cells its parent made, a tile of a fixed set (an
+## entrance, a room, an exit) keeps its exits, and every other cell becomes a tile of the main set whose
+## exits are exactly the cell's links. Empty cells next to the layout get the border filler tile.
+
+const N := 1
+const S := 2
+const E := 4
+const W := 8
+const DIRS := [N, S, E, W]
+const STEP := {N: Vector2i(-1, 0), S: Vector2i(1, 0), E: Vector2i(0, 1), W: Vector2i(0, -1)}  # N is -x
+const BACK := {N: S, S: N, E: W, W: E}
+
+const KIND_ROOMS := 0
+const KIND_ENTRANCE := 1
+const KIND_EXIT := 2
+const KIND_HUB := 3
+const KIND_SPOKE := 4
+const KIND_GROUP := 9
+const KIND_SELECT := 10
+
+const TAG_AREA := 0xd000f         # Level Area Primary
+const TAG_ROOMS := 0xf8000        # Room Count
+const TAG_WEIGHT := {N: 0xf8001, S: 0xf8002, E: 0xf8003, W: 0xf8004}
+const TAG_SET := 0xf8005          # Tile Set
+const TAG_TYPE := 0xf8006         # Tile Type (exits)
+const TAG_HUB := 0xf8007          # Hub Size
+const TAG_EXITS := 0xf801a        # Valid Exits
+const TAG_ENABLED := 0xf8021
+const TAG_SELECT := 0xf9150       # Select Weight
+const TAG_TILE_X := 0xd0002
+const TAG_TILE_Y := 0xd0003
+const MAIN_SET := 100
+
+var gen: Dictionary
+var rng := RandomNumberGenerator.new()
+var cells: Dictionary = {}    # Vector2i -> {"links": bits, "tile": Dictionary or {}, "set": int, "cmd": int}
+var made: Dictionary = {}     # command index -> Array of Vector2i
+var entrance := Vector2i.ZERO
+var area := 0
+var failed: Array = []        # names of commands that could not place their tiles
+
+
+## The placed scenes ([{"handle", "position", "area"}]) for world_info, and a report.
+static func generate(generator: Dictionary, seed_value: int, tries := 24) -> Dictionary:
+	var best: Dictionary = {}
+	for attempt in tries:
+		var d := Dungeon.new()
+		d.gen = generator
+		d.rng.seed = seed_value + attempt * 7919
+		var placed := d._run()
+		var result := {"placed": placed, "failed": d.failed, "seed": d.rng.seed, "cells": d.cells.size(),
+				"attempt": attempt}
+		if d.failed.is_empty():
+			return result
+		if best.is_empty() or d.failed.size() < best["failed"].size():
+			best = result
+	return best
+
+
+func _run() -> Array:
+	var commands: Array = gen.get("commands", [])
+	var skipped := {}
+	for i in commands.size():
+		var c: Dictionary = commands[i]
+		var tags: Dictionary = c.get("tags", {})
+		var parent := int(c.get("parent", -1))
+		if skipped.has(parent) or int(tags.get(TAG_ENABLED, 1)) == 0:
+			skipped[i] = true
+			continue
+		made[i] = []
+		match int(c.get("kind", -1)):
+			KIND_GROUP:
+				area = int(tags.get(TAG_AREA, area))
+			KIND_SELECT:
+				_select(i, commands, skipped)
+			KIND_ENTRANCE:
+				_entrance(i, tags)
+			KIND_HUB:
+				_grow(i, _anchors(i, commands), 4 + 2 * int(tags.get(TAG_HUB, 1)), tags, true)
+			KIND_SPOKE:
+				_grow(i, _anchors(i, commands), rng.randi_range(3, 5), tags, false)
+			KIND_ROOMS:
+				for k in int(tags.get(TAG_ROOMS, 1)):
+					_attach(i, _anchors(i, commands), tags, false)
+			KIND_EXIT:
+				_attach(i, _anchors(i, commands), tags, true)
+		if c.get("kind", -1) in [KIND_ENTRANCE, KIND_ROOMS, KIND_EXIT] and made[i].is_empty() \
+				and (int(c.get("kind")) != KIND_ROOMS or int(tags.get(TAG_ROOMS, 1)) > 0):
+			failed.append(String(c.get("name", "")))
+	_close_exits()
+	return _place()
+
+
+## A select keeps one of its children, by their select weights.
+func _select(i: int, commands: Array, skipped: Dictionary) -> void:
+	var children: Array = []
+	var total := 0
+	for k in commands.size():
+		if int(commands[k].get("parent", -1)) == i:
+			children.append(k)
+			total += maxi(int(commands[k].get("tags", {}).get(TAG_SELECT, 1)), 0)
+	var roll := rng.randi_range(0, maxi(total - 1, 0))
+	var keep := -1
+	for k in children:
+		roll -= maxi(int(commands[k].get("tags", {}).get(TAG_SELECT, 1)), 0)
+		if roll < 0:
+			keep = k
+			break
+	for k in children:
+		if k != keep:
+			skipped[k] = true
+
+
+## The cells a command grows from: those its parent made, or its parent's (a select or a group makes
+## none), or every cell.
+func _anchors(i: int, commands: Array) -> Array:
+	var p := int(commands[i].get("parent", -1))
+	while p >= 0:
+		if made.has(p) and not (made[p] as Array).is_empty():
+			return made[p]
+		if int(commands[p].get("kind", -1)) == KIND_GROUP:
+			break
+		p = int(commands[p].get("parent", -1))
+	return cells.keys()
+
+
+func _tiles(tile_set: int, exits: int, need: int) -> Array:
+	var out: Array = []
+	for t: Dictionary in gen.get("tiles", []):
+		var x := int(t.get("exits", 0))
+		if int(t.get("tile_set", 0)) == tile_set and x != 0 and (exits == 0 or x == exits) and (x & need) == need:
+			out.append(t)
+	return out
+
+
+func _pick(tiles: Array) -> Dictionary:
+	var total := 0
+	for t: Dictionary in tiles:
+		total += maxi(int(t.get("weight", 1)), 1)
+	var roll := rng.randi_range(0, maxi(total - 1, 0))
+	for t: Dictionary in tiles:
+		roll -= maxi(int(t.get("weight", 1)), 1)
+		if roll < 0:
+			return t
+	return tiles[0] if not tiles.is_empty() else {}
+
+
+func _entrance(i: int, tags: Dictionary) -> void:
+	var tiles := _tiles(int(tags.get(TAG_SET, MAIN_SET)), int(tags.get(TAG_TYPE, 0)), 0)
+	if tiles.is_empty():
+		return
+	if cells.is_empty():
+		_put(Vector2i.ZERO, _pick(tiles), i)
+		entrance = Vector2i.ZERO
+		return
+	_attach(i, cells.keys(), tags, false)
+
+
+func _fixed(at: Vector2i) -> bool:
+	return cells.has(at) and not (cells[at]["tile"] as Dictionary).is_empty()
+
+
+func _exits_of(at: Vector2i) -> int:
+	return int(cells[at]["tile"].get("exits", 0)) if _fixed(at) else 15
+
+
+func _put(at: Vector2i, tile: Dictionary, cmd: int) -> void:
+	cells[at] = {"links": 0, "tile": tile, "set": int(tile.get("tile_set", MAIN_SET)) if not tile.is_empty()
+			else MAIN_SET, "cmd": cmd}
+	(made[cmd] as Array).append(at)
+
+
+func _link(a: Vector2i, d: int) -> void:
+	var b: Vector2i = a + STEP[d]
+	cells[a]["links"] = int(cells[a]["links"]) | d
+	cells[b]["links"] = int(cells[b]["links"]) | int(BACK[d])
+
+
+## Where a new cell can join the layout: (cell, direction) with a free neighbour, through an exit of a
+## fixed tile or any side of a plain cell that the valid exits allow.
+func _frontier(anchors: Array, valid: int) -> Array:
+	var out: Array = []
+	for at: Vector2i in anchors:
+		for d: int in DIRS:
+			if cells.has(at + STEP[d]):
+				continue
+			if _fixed(at):
+				if _exits_of(at) & d and not (int(cells[at]["links"]) & d):
+					out.append([at, d])
+			elif valid & d:
+				out.append([at, d])
+	return out
+
+
+## A free cell fits a tile with these exits if no fixed neighbour disagrees about the side they share.
+func _fits(at: Vector2i, exits: int) -> bool:
+	for d: int in DIRS:
+		var m: Vector2i = at + STEP[d]
+		if _fixed(m) and bool(exits & d) != bool(_exits_of(m) & int(BACK[d])):
+			return false
+	return true
+
+
+## Plain cells grown one by one from the anchors (a hub branches anywhere, a spoke goes on from its end).
+func _grow(i: int, anchors: Array, count: int, tags: Dictionary, branch: bool) -> void:
+	var valid := int(tags.get(TAG_EXITS, 15))
+	if valid == 0:
+		valid = 15
+	var plain_set := int(tags.get(TAG_SET, MAIN_SET))
+	if cells.is_empty():
+		_put(Vector2i.ZERO, {}, i)
+		cells[Vector2i.ZERO]["set"] = plain_set
+		entrance = Vector2i.ZERO
+		count -= 1
+		anchors = made[i]
+	var from: Array = anchors
+	for k in count:
+		var options := _frontier(from, valid).filter(func(o: Array) -> bool:
+			return _fits(o[0] + STEP[o[1]], 15))
+		if options.is_empty():
+			if from != anchors:
+				from = anchors
+				options = _frontier(from, valid).filter(func(o: Array) -> bool:
+					return _fits(o[0] + STEP[o[1]], 15))
+			if options.is_empty():
+				return
+		var o: Array = _weighted(options, tags)
+		var at: Vector2i = o[0] + STEP[o[1]]
+		_put(at, {}, i)
+		cells[at]["set"] = plain_set
+		_link(o[0], o[1])
+		from = made[i] if branch else [at]
+
+
+func _weighted(options: Array, tags: Dictionary) -> Array:
+	var total := 0
+	for o: Array in options:
+		total += maxi(int(tags.get(TAG_WEIGHT[o[1]], 100)), 1)
+	var roll := rng.randi_range(0, maxi(total - 1, 0))
+	for o: Array in options:
+		roll -= maxi(int(tags.get(TAG_WEIGHT[o[1]], 100)), 1)
+		if roll < 0:
+			return o
+	return options[0]
+
+
+## One tile of the command's set joined to the anchors; an exit goes as far from the entrance as it can.
+func _attach(i: int, anchors: Array, tags: Dictionary, far: bool) -> void:
+	var tile_set := int(tags.get(TAG_SET, MAIN_SET))
+	var exits := int(tags.get(TAG_TYPE, 0))
+	if cells.is_empty():  # the first tile of the layout, wherever its command stands in the tree
+		var first := _tiles(tile_set, exits, 0)
+		if not first.is_empty():
+			_put(Vector2i.ZERO, _pick(first), i)
+			entrance = Vector2i.ZERO
+		return
+	var options: Array = []
+	for o: Array in _frontier(anchors, 15):
+		var at: Vector2i = o[0] + STEP[o[1]]
+		var fit := _tiles(tile_set, exits, int(BACK[o[1]])).filter(func(t: Dictionary) -> bool:
+			return _fits(at, int(t["exits"])) and _room_for(at, int(t["exits"]) & ~int(BACK[o[1]])))
+		if not fit.is_empty():
+			options.append([o, fit])
+	if options.is_empty():
+		return
+	var chosen: Array
+	if far:
+		var depth := _depths()
+		options.sort_custom(func(a: Array, b: Array) -> bool:
+			return int(depth.get(a[0][0], 0)) > int(depth.get(b[0][0], 0)))
+		chosen = options[0]
+	else:
+		chosen = options[rng.randi_range(0, options.size() - 1)]
+	var o: Array = chosen[0]
+	var at: Vector2i = o[0] + STEP[o[1]]
+	_put(at, _pick(chosen[1]), i)
+	_link(o[0], o[1])
+
+
+## A fixed tile's other exits need a free or plain cell beyond them.
+func _room_for(at: Vector2i, others: int) -> bool:
+	for d: int in DIRS:
+		if others & d and _fixed(at + STEP[d]) and not (_exits_of(at + STEP[d]) & int(BACK[d])):
+			return false
+	return true
+
+
+func _depths() -> Dictionary:
+	var depth := {entrance: 0}
+	var queue: Array = [entrance]
+	while not queue.is_empty():
+		var at: Vector2i = queue.pop_front()
+		for d: int in DIRS:
+			var m: Vector2i = at + STEP[d]
+			if int(cells[at]["links"]) & d and cells.has(m) and not depth.has(m):
+				depth[m] = int(depth[at]) + 1
+				queue.append(m)
+	return depth
+
+
+## Every exit of a fixed tile leads somewhere: into the cell beyond it, or a new plain cell (a dead end).
+func _close_exits() -> void:
+	var fixed: Array = cells.keys().filter(func(at: Vector2i) -> bool: return _fixed(at))
+	for at: Vector2i in fixed:
+		for d: int in DIRS:
+			if not (_exits_of(at) & d) or int(cells[at]["links"]) & d:
+				continue
+			var m: Vector2i = at + STEP[d]
+			if not cells.has(m):
+				_put(m, {}, int(cells[at]["cmd"]))
+			if not _fixed(m) or _exits_of(m) & int(BACK[d]):
+				_link(at, d)
+	# a plain cell next to a fixed tile's exit is linked to it above; plain neighbours stay walled
+
+
+func _superset(tile_set: int, links: int) -> Array:
+	var best: Array = []
+	var extra := 99
+	for t: Dictionary in gen.get("tiles", []):
+		var x := int(t.get("exits", 0))
+		if x & links != links or x == 0 or (int(t.get("tile_set", 0)) != tile_set and int(t.get("tile_set", 0)) != MAIN_SET):
+			continue
+		var n := _bits(x & ~links)
+		if n < extra:
+			extra = n
+			best = []
+		if n == extra:
+			best.append(t)
+	return best
+
+
+static func _bits(x: int) -> int:
+	var n := 0
+	while x:
+		n += x & 1
+		x >>= 1
+	return n
+
+
+func _place() -> Array:
+	var size_x := float(gen.get("tags", {}).get(TAG_TILE_X, 240))
+	var size_y := float(gen.get("tags", {}).get(TAG_TILE_Y, 240))
+	var placed: Array = []
+	for at: Vector2i in cells:
+		var c: Dictionary = cells[at]
+		var tile: Dictionary = c["tile"]
+		var kind := -1  # the kind of command that placed a fixed tile (an entrance, a room, an exit)
+		if not tile.is_empty() and int(c["cmd"]) >= 0:
+			kind = int(gen.get("commands", [])[int(c["cmd"])].get("kind", -1))
+		if tile.is_empty():
+			var links := int(c["links"])
+			var options := _tiles(int(c["set"]), links, 0)
+			if options.is_empty():
+				options = _tiles(MAIN_SET, links, 0)
+			if options.is_empty():
+				options = (gen.get("tiles", []) as Array).filter(func(t: Dictionary) -> bool:
+					return int(t.get("exits", 0)) == links)
+			if options.is_empty():  # no tile with exactly these exits: the fewest extra ones (walled by filler)
+				options = _superset(int(c["set"]), links)
+			tile = _pick(options)
+			if tile.is_empty():
+				failed.append("no tile with exits %d" % links)
+				continue
+			c["tile"] = tile
+		placed.append({"handle": int(tile.get("handle", 0)), "position": Vector3(at.x * size_x, at.y * size_y, 0),
+				"area": area, "cell": at, "scene": String(tile.get("scene", "")), "kind": kind})
+	var filler: Array = (gen.get("tiles", []) as Array).filter(func(t: Dictionary) -> bool:
+		return int(t.get("exits", 0)) == 0)
+	if not filler.is_empty():
+		var border := {}
+		for at: Vector2i in cells:
+			for dx in [-1, 0, 1]:
+				for dy in [-1, 0, 1]:
+					var m: Vector2i = at + Vector2i(dx, dy)
+					if not cells.has(m):
+						border[m] = true
+		for m: Vector2i in border:
+			var t := _pick(filler)
+			placed.append({"handle": int(t.get("handle", 0)), "position": Vector3(m.x * size_x, m.y * size_y, 0),
+					"area": area, "cell": m, "scene": String(t.get("scene", "")), "filler": true})
+	return placed

@@ -90,6 +90,11 @@ static func read(id: String) -> Dictionary:
 			"started": bool(side.get("started", rec.has("saved_data"))),
 			"created": int(digest.get("create_time", 0)), "time_played": int(digest.get("time_played", 0))}
 	hero["played"] = int(digest.get("last_played_time", hero["created"]))
+	if side.has("dungeons"):  # world -> seed of our layout of a generated world (main.gd _world_layout)
+		var seeds := {}
+		for w: String in side["dungeons"]:
+			seeds[w] = int(side["dungeons"][w])
+		hero["dungeons"] = seeds
 	if String(hero["actor"]).is_empty():
 		hero["actor"] = _actor_of(int(digest.get("gbid_class", 0)), female)
 	# experience: ours, else from the record's experience to the next level
@@ -291,6 +296,8 @@ static func _fill_record(rec: Dictionary, hero: Dictionary) -> Dictionary:
 		if saved.is_empty():
 			rec.erase("saved_quest")
 			digest.erase("quest_history")
+	if hero.has("dungeons"):
+		side["dungeons"] = hero["dungeons"]
 	if hero.has("flags"):
 		side["flags"] = (hero["flags"] as Array).map(func(f: Variant) -> String: return String(f))
 	# items: the hero's own rebuilt (an item already there with the same gbid and place keeps its

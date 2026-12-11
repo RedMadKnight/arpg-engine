@@ -99,6 +99,9 @@ const TAG_UNALERT_NEUTRAL := 0x11150
 ## A spawned monster's way in, the first it has (d3sno's names): Spawn From Ground, Spawn From
 ## Ground 2, Spawn 1, Climbing Spawn.
 const SPAWN_TAGS := [0x47100, 0x47108, 0x64800, 0x47200]
+## An actor's walk: Town Walk, else Walk, else Run, else Sprint (0x11084: the crawling zombies move
+## only so; d3sno's tag names, the order ours).
+const MOVING_TAGS := [TAG_TOWN_WALK, TAG_WALK, TAG_RUN, 0x11084]
 const STANDING_TAGS := [TAG_NEUTRAL, TAG_UNALERT_NEUTRAL, 0x64208, 0x111b0]
 const TAG_WALK := 0x11070
 const TAG_TOWN_WALK := 0x11080
@@ -998,7 +1001,7 @@ func _show_native_world(name: String) -> void:
 			var info: Dictionary = g.call("actor_info", actor) if g.call("has", actor) else {}
 			actor_apps[actor] = [String(info.get("appearance", "")), info.get("looks", []),
 					_tagged_animation(info, STANDING_TAGS),
-					_tagged_animation(info, [TAG_TOWN_WALK, TAG_WALK, TAG_RUN]) if int(info.get("type", 0)) in
+					_tagged_animation(info, MOVING_TAGS) if int(info.get("type", 0)) in
 							[ACTOR_MONSTER, ACTOR_CRITTER] else "",
 					int(info.get("type", 0)) in [ACTOR_MONSTER, ACTOR_CRITTER],
 					_designer_only(info), _blocking_box(info), _standing_particles(info), _standing_lights(info),
@@ -2606,7 +2609,7 @@ func spawn_monster(actor: String, at: Vector3) -> Node3D:
 	if not ModelLoader.find_all(piece, "Skeleton3D").is_empty():
 		world_actors.append(piece)
 	_move_body(piece)
-	var walk := _tagged_animation(info, [TAG_TOWN_WALK, TAG_WALK, TAG_RUN])
+	var walk := _tagged_animation(info, MOVING_TAGS)
 	if _play_world_animation(g, piece, app, _tagged_animation(info, STANDING_TAGS), walk) \
 			and not walk.is_empty() and world_players.back().has_animation(&"walk"):
 		wanderers.append({"piece": piece, "player": world_players.back(), "home": at,
@@ -4249,9 +4252,8 @@ func _step_guards(delta: float) -> void:
 			continue
 		var best: Node3D = null
 		var near := GUARD_REACH
-		for w: Dictionary in wanderers:
-			var foe: Node3D = w["piece"]
-			if not _foe(foe):
+		for foe: Node3D in world_actors:  # walking or not (a guard aims only when ready to shoot)
+			if not foe.get_meta("creature", false) or not _foe(foe) or not foe.visible:
 				continue
 			var d := foe.position - guard.position
 			if absf(d.z) > 12.0:

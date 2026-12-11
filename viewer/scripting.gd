@@ -56,7 +56,8 @@ const TAG_NEXT_SPAWN_DELTA := 0x82003
 const TAG_SPAWN_ACTOR := 0x82010
 const PLAYER := 1.0
 const TRIGGER_REACH := 10.0
-const SPAWN_REACH := 70.0     # spawners put out their monsters when the hero is this near (ours)
+const SPAWN_REACH := 70.0
+const WAVE_REACH := 100.0     # an idle spawner this near a group's last kill still keeps the group (ours)     # spawners put out their monsters when the hero is this near (ours)
 const PLACE_EVENTS := [EV_TRIGGER_ENTERED, EV_IN_RANGE, EV_TRIGGER_EXITED, EV_HEART_BEAT]
 
 var main: Node = null
@@ -339,8 +340,10 @@ func killed(piece: Node3D) -> void:
 		for other: float in by_group.get(gh, []):
 			if actors[other]["alive"] and actors[other].get("spawned", false):
 				left = true
-			elif spawners.has(other) and _active(other) and int(spawned_count.get(other, 0)) < _most(other):
-				left = true  # a spawner of the group still has monsters to put out
+			elif spawners.has(other) and int(spawned_count.get(other, 0)) < _most(other) \
+					and (_active(other) or _position(other).distance_to(piece.position) <= WAVE_REACH):
+				left = true  # a spawner of the group still has monsters to put out (an idle one too, near
+				# the kill: the gate's waves start a moment after its first crawlers, which may die before)
 		if not left:
 			var name := String(a.get("group_names", {}).get(gh, ""))
 			if not name.is_empty():

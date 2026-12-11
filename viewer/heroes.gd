@@ -181,6 +181,7 @@ static func read(id: String) -> Dictionary:
 	hero["spawned"] = side.get("spawned", {})  # what each spawner put out (scripting.gd spawned_by_place)
 	hero["scenes_done"] = side.get("scenes_done", [])  # the scenes run to their end (conductors_done)
 	hero["heard"] = side.get("heard", [])  # the conversations heard (quests.gd heard)
+	hero["used"] = side.get("used", {})  # things opened or broken, by place (main.gd used_things)
 	return hero
 
 
@@ -330,6 +331,8 @@ static func _fill_record(rec: Dictionary, hero: Dictionary) -> Dictionary:
 		side["spawned"] = hero["spawned"]
 	if hero.has("scenes_done"):
 		side["scenes_done"] = hero["scenes_done"]
+	if hero.has("used"):
+		side["used"] = hero["used"]
 	if hero.has("heard"):
 		side["heard"] = (hero["heard"] as Array).map(func(c: Variant) -> String: return String(c))
 	if hero.has("flags"):

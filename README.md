@@ -132,7 +132,9 @@ chosen. `--native-world` names another place.
 **What is drawn.** Server props (actor type 4) are drawn, as the game draws them: New Tristram's
 corpse wagon by the gate, its blocking cart, the triage tents, bushes; left out are those that are
 only the editor's markers or collision helpers (the MarkerLocation, ConductorMarker, test-cylinder
-and chicken appearances, and the invisible walls: our reading). Behind a roof or a wall the hero
+and chicken appearances, and the invisible walls: our reading). A blocking thing or person blocks the
+way only while it is there: one hidden at this point of the story (its quest range does not hold,
+or a script hid it) leaves its squares free and stops no one. Behind a roof or a wall the hero
 shows as a pale silhouette (`viewer/silhouette.gdshader`, our own effect).
 
 **Marker labels** (World panel, or F9 in play): every marker within 45 units of the hero named over
@@ -204,6 +206,12 @@ gives the page whose condition ends in the same word, so Leah's room gives her j
 during the first quest. Taken, the page is read aloud and kept as read with the hero. Items missing
 from the items table (the journal's first three parts) are found by their actor's name hash (an
 item's gbid is the hash33 of its lower-case name). Transmog rows (item flag 27) never drop.
+A drop flies in an arc from where it fell from and lands on open ground in the hero's own walkable
+area (never inside a wall or on a ledge out of reach); its name shows once it lands, and a click on
+it goes before the lectern or rack beside it (ours). A page taken is read aloud: a page's line has
+no length of its own, so its bank's samples go in order when they are as many as the lines (ours).
+Whatever was opened or broken stays so, once only: a second click gives nothing, and the hero's save
+keeps it by place (world, actor, where it stands), so a rebuilt world shows it open or gone.
 
 ### Quests on screen and their rewards
 

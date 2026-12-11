@@ -285,6 +285,22 @@ func voice_stream(conversation: String, seconds: float, used: Dictionary) -> Aud
 	return sample_stream(bank, int(rows[best][0]))
 
 
+## How many voice samples a conversation's bank holds.
+func voice_count(conversation: String) -> int:
+	if g == null:
+		return 0
+	return bank_rows("SoundBank" + char(92) + "D_" + conversation.get_file().get_basename() + ".sbk").size()
+
+
+## A conversation's voice sample by its place in the bank, or null.
+func voice_at(conversation: String, index: int) -> AudioStream:
+	var bank := "SoundBank" + char(92) + "D_" + conversation.get_file().get_basename() + ".sbk"
+	var rows := bank_rows(bank)
+	if index < 0 or index >= rows.size():
+		return null
+	return sample_stream(bank, int(rows[index][0]))
+
+
 var bank_cache := {}
 
 

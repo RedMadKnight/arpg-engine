@@ -213,12 +213,23 @@ func play(conversation: String) -> void:
 	var npcs: Array = info.get("npcs", [])
 	var used := {}
 	queue.clear()
-	for line: Dictionary in _lines(info.get("nodes", [])):
+	var lines := _lines(info.get("nodes", []))
+	# a read page (lore) gives its lines no length: when the voice bank holds as many samples as the
+	# conversation has lines, they go in order (ours; Leah's journal: one line, one sample)
+	var in_order := audio != null and lines.size() > 0 \
+			and int(audio.call("voice_count", conversation)) == lines.size()
+	for index in lines.size():
+		var line: Dictionary = lines[index]
 		var text := _text(conversation, line)
 		var seconds := _seconds(line)
 		var voice: AudioStream = null
 		if audio != null and seconds > 0.0:
 			voice = audio.call("voice_stream", conversation, seconds, used)
+		if voice == null and in_order and not used.has(index):
+			voice = audio.call("voice_at", conversation, index)
+			if voice != null:
+				used[index] = true
+				seconds = 0.0
 		if text.is_empty() and voice == null:
 			continue
 		if seconds <= 0.0:

@@ -401,6 +401,10 @@ func _process(_delta: float) -> void:
 	_check_waypoints()
 	_check_save_points()
 	_step_quest_marks(_delta)
+	block_wait -= _delta
+	if block_wait <= 0.0:
+		block_wait = BLOCK_EVERY
+		_sync_blockers()
 	_refresh_marker_view(_delta)
 	if not current_hero.is_empty():  # the hero being played, saved now and then
 		save_clock += _delta
@@ -1455,6 +1459,7 @@ func _place_navigation(g: Object, root: Node3D, scenes: Array) -> String:
 	var collision: PackedVector3Array = read["collision"]
 	var no_nav := int(read["no_nav"])
 	walk_map = read["map"]
+	_restore_used()
 	_block_objects()
 	if not walk_map.is_empty():
 		var ground := MeshInstance3D.new()
@@ -2449,8 +2454,9 @@ func _on_world_click(at: Vector2) -> void:
 			return  # broken for good
 		if not _breakable(hit):
 			_select_actor(hit)
-		if was_acting and hit.get_meta("looted", false) and not _is_door(hit):
-			return  # opened or broken for good (a rack, a chest, a log): it stays so
+		if hit.get_meta("looted", false) and not _is_door(hit):
+			_status("%s: already opened" % _creature_name(hit))
+			return  # opened or broken for good (a rack, a chest, a book, a corpse): once only
 		if was_acting:  # a click on an actor playing or holding a picked animation: back to standing
 			for twin in _twins(hit) + [hit]:
 				_rest(twin)
@@ -2517,7 +2523,33 @@ func _block_objects() -> void:
 	for b: Dictionary in blockers:
 		var piece: Node3D = b["piece"]
 		b["keys"] = walk_map.footprint(piece.transform, b["box"][0], b["box"][1])
-		walk_map.set_blocked(b["keys"], true)
+		b["on"] = false
+	_sync_blockers()
+
+
+## An object blocks its squares only while it is there: shown (its quest range holds, no script hid
+## it), not opened (a passage) and not broken. Checked every BLOCK_EVERY seconds and on each change,
+## so a cart or a person absent at this point of the story does not stop the hero.
+const BLOCK_EVERY := 0.25
+var block_wait := 0.0
+
+
+func _sync_blockers() -> void:
+	if walk_map == null or walk_map.is_empty():
+		return
+	for b: Dictionary in blockers:
+		_sync_blocker(b)
+
+
+func _sync_blocker(b: Dictionary) -> void:
+	if not b.has("keys") or walk_map == null:
+		return
+	var piece: Node3D = b["piece"]
+	var want := is_instance_valid(piece) and piece.is_visible_in_tree() and not bool(b.get("open", false)) \
+			and not bool(b.get("gone", false))
+	if want != bool(b.get("on", false)):
+		b["on"] = want
+		walk_map.set_blocked(b["keys"], want)
 
 
 ## Used (open, broken), a passage frees its squares; set back to standing, it blocks them again.
@@ -2527,7 +2559,7 @@ func _set_passage(piece: Node3D, open: bool) -> void:
 	for b: Dictionary in blockers:
 		if b["piece"] == piece and b["box"][2] in PASSAGE_GIZMOS and bool(b.get("open", false)) != open:
 			b["open"] = open
-			walk_map.set_blocked(b["keys"], not open)
+			_sync_blocker(b)
 
 
 ## A right click: the hero stops, turns to the ground under the pointer and swings its weapon (the
@@ -2656,14 +2688,16 @@ func _thing_radius(piece: Node3D) -> float:
 ## REMAINS_TIME its remains sink away.
 func _break_thing(g: Object, piece: Node3D) -> void:
 	piece.set_meta("broken", true)
+	_mark_used(piece, "broken")
 	_open_treasure(piece)
 	piece.set_meta("looted", true)
 	if sfx != null:
 		sfx.call("play_hit", SfxLib.hero_blow(player_choice), piece.global_position)
 	_fall_apart(g, piece)
 	for b: Dictionary in blockers:
-		if b["piece"] == piece and walk_map != null:
-			walk_map.set_blocked(b["keys"], false)
+		if b["piece"] == piece:
+			b["gone"] = true
+			_sync_blocker(b)
 	var sink := create_tween()
 	sink.tween_interval(REMAINS_TIME)
 	sink.tween_property(piece, "position:z", -SINK_DEPTH, SINK_TIME).as_relative()
@@ -3252,10 +3286,15 @@ func _drop(g: Object, d: Dictionary, at: Vector3) -> void:
 	var turn := randf() * TAU
 	var spot := at + Vector3(cos(turn), sin(turn), 0.0) * randf_range(0.5, DROP_SPREAD)
 	var z := at.z
-	if walk_map != null and not walk_map.is_empty():
-		if not walk_map.is_open(walk_map.cell_of(spot)):
-			spot = walk_map.centre_of(walk_map.nearest_walkable(spot))
+	if walk_map != null and not walk_map.is_empty():  # on open ground the hero can walk to
+		var hero_cell: Vector2i = walk_map.nearest_walkable(walker.position)
+		var area := int(walk_map.component.get(hero_cell, -1))
+		var cell: Vector2i = walk_map.cell_of(spot)
+		if not walk_map.is_open(cell) or int(walk_map.component.get(cell, -2)) != area:
+			spot = walk_map.centre_of(walk_map.nearest_walkable(spot, 40, area))
 		z = walk_map.height_at(spot)
+		if is_nan(z):
+			z = at.z
 	piece.position = Vector3(spot.x, spot.y, z)
 	piece.rotation.z = randf() * TAU
 	piece.name = "Drop"
@@ -3279,6 +3318,40 @@ func _drop(g: Object, d: Dictionary, at: Vector3) -> void:
 	walker.get_parent().add_child(piece)
 	world_actors.append(piece)
 	drops.append(piece)
+	_fly_drop(piece, at)
+
+
+## A drop flies from where it fell from (a lectern's top, a rack, a foe) in an arc to its place on the
+## ground, turning as it goes, then lies there to be taken (the game's loot "flippy"; the arc, its
+## height and time are ours). Its name shows once it lands.
+const DROP_FLY_TIME := 0.55
+const DROP_FLY_HEIGHT := 6.0
+const DROP_FROM_HEIGHT := 3.0
+func _fly_drop(piece: Node3D, from: Vector3) -> void:
+	var land := piece.position
+	var start := Vector3(from.x, from.y, maxf(from.z, land.z) + DROP_FROM_HEIGHT)
+	var spin := piece.rotation.z
+	var label := piece.get_node_or_null("Label") as Node3D
+	var shown := label != null and label.visible
+	if label != null:
+		label.visible = false
+	piece.position = start
+	var fly := create_tween()
+	fly.tween_method(func(t: float) -> void:
+		if not is_instance_valid(piece):
+			return
+		var p := start.lerp(land, t)
+		p.z += DROP_FLY_HEIGHT * 4.0 * t * (1.0 - t)
+		piece.position = p
+		piece.rotation = Vector3(TAU * (1.0 - t), 0.0, spin), 0.0, 1.0, DROP_FLY_TIME)
+	fly.tween_callback(func() -> void:
+		if is_instance_valid(piece):
+			piece.position = land
+			piece.rotation = Vector3(0, 0, spin)
+			if label != null and shown:
+				label.visible = true
+			if sfx != null:
+				sfx.call("play_at", "Sound" + char(92) + "INV_Gold.snd" if (piece.get_meta("loot") as Dictionary).has("gold") else "", piece.global_position))
 
 
 ## Gold lying within GOLD_REACH of the hero is taken.
@@ -3442,6 +3515,7 @@ func _play_hero(hero: Dictionary) -> void:
 	menus.call("close_all")
 	save_clock = 0.0
 	scripting.set("spawned_by_place", (current_hero.get("spawned", {}) as Dictionary).duplicate())
+	used_things = (current_hero.get("used", {}) as Dictionary).duplicate()
 	var done := {}
 	for n: Variant in current_hero.get("scenes_done", []):
 		done[String(n)] = true
@@ -4243,6 +4317,7 @@ func _save_hero() -> void:
 		current_hero["quests"] = quests.call("saved")
 		current_hero["flags"] = (quests.get("flags") as Dictionary).keys()
 		current_hero["heard"] = (quests.get("heard") as Dictionary).keys()
+	current_hero["used"] = used_things
 	if scripting != null:
 		current_hero["spawned"] = scripting.get("spawned_by_place")
 		current_hero["scenes_done"] = (scripting.get("conductors_done") as Dictionary).keys()
@@ -4799,6 +4874,8 @@ func _arrive_to_use() -> void:
 		elif not talk.call("talk", piece, walker, player_choice, world_actors):
 			_status("%s has nothing to say" % _creature_name(piece))
 		return
+	if piece.get_meta("looted", false) and not _is_door(piece):
+		return  # used once already: no second drop, no second opening
 	for twin in _twins(piece):
 		picked = twin
 		_play_on_picked(_use_item(twin))
@@ -4824,6 +4901,54 @@ func _is_door(piece: Node3D) -> bool:
 	return g != null and int((g.call("actor_info", String(piece.get_meta("actor", ""))) as Dictionary).get("gizmo_type", -1)) == GIZMO_DOOR
 
 
+## Things opened or broken stay so: saved with the hero by place (world, actor, where it stands), so
+## a book, a rack or a corpse gives its treasure once, also after the world is built again. Ours: the
+## game keeps them for one game.
+var used_things := {}
+
+
+func _thing_key(piece: Node3D) -> String:
+	var p := piece.position
+	return "%s|%s|%d,%d,%d" % [String(current_hero.get("world", "")), String(piece.get_meta("actor", "")),
+			roundi(p.x), roundi(p.y), roundi(p.z)]
+
+
+func _mark_used(piece: Node3D, how: String) -> void:
+	used_things[_thing_key(piece)] = how
+
+
+## On a world built: what was opened stands open (its use animation at its end), what was broken is gone.
+func _restore_used() -> void:
+	if used_things.is_empty():
+		return
+	for piece: Node3D in world_actors:
+		if not is_instance_valid(piece) or not piece.has_meta("actor") or piece.has_meta("loot"):
+			continue
+		var how := String(used_things.get(_thing_key(piece), ""))
+		if how.is_empty():
+			continue
+		piece.set_meta("looted", true)
+		if how == "broken":
+			piece.set_meta("broken", true)
+			piece.visible = false
+			piece.process_mode = Node.PROCESS_MODE_DISABLED
+			for b: Dictionary in blockers:
+				if b["piece"] == piece:
+					b["gone"] = true
+			continue
+		piece.set_meta("opened", true)
+		var item := _use_item(piece)
+		if item.is_empty():
+			continue
+		picked = piece
+		_play_on_picked(item)
+		var player := _actor_player(piece)
+		if player != null and player.is_playing():
+			player.seek(player.current_animation_length, true)
+		_set_passage(piece, true)
+	picked = null
+
+
 func _open_treasure(piece: Node3D) -> void:
 	var g := _native_game()
 	if g == null or piece.get_meta("looted", false):
@@ -4836,6 +4961,7 @@ func _open_treasure(piece: Node3D) -> void:
 	if stem.is_empty():
 		return
 	piece.set_meta("looted", true)
+	_mark_used(piece, "opened")
 	var tc := "TreasureClass" + char(92) + stem + ".trs"
 	if int(info.get("gizmo_type", -1)) == GIZMO_LORE:
 		if _drop_lore_page(g, tc, piece.position, _quest_range_of(piece)):
@@ -5788,8 +5914,8 @@ func _bumps(body: Node3D, from: Vector3, to: Vector3) -> bool:
 	for dy in range(-1, 2):
 		for dx in range(-1, 2):
 			for other: Node3D in bodies.get(sq + Vector2i(dx, dy), []):
-				if other == body:
-					continue
+				if other == body or not is_instance_valid(other) or not other.is_visible_in_tree():
+					continue  # someone absent at this point of the story stops no one
 				var o := Vector2(other.position.x, other.position.y)
 				var d_to := o.distance_to(Vector2(to.x, to.y))
 				if d_to < limit and d_to < o.distance_to(Vector2(from.x, from.y)):
@@ -5812,6 +5938,8 @@ func _pick_actor(at: Vector2) -> Node3D:
 		var a := camera.unproject_position(feet)
 		var b := camera.unproject_position(head)
 		var d := Geometry2D.get_closest_point_to_segment(at, a, b).distance_to(at)
+		if piece.has_meta("loot"):  # a thing on the ground goes before the lectern or rack beside it
+			d = minf(d, (camera.unproject_position(piece.global_transform * Vector3(0, 0, DROP_NAME_HEIGHT / maxf(piece.basis.x.length(), 0.001)))).distance_to(at)) * 0.4
 		if d < best_d:
 			best_d = d
 			best = piece
@@ -6140,8 +6268,9 @@ func _break_when_reached(g: Object, piece: Node3D) -> void:
 	if not is_instance_valid(piece):
 		return
 	for b: Dictionary in blockers:
-		if b["piece"] == piece and walk_map != null:
-			walk_map.set_blocked(b["keys"], false)
+		if b["piece"] == piece:
+			b["gone"] = true
+			_sync_blocker(b)
 	_fall_apart(g, piece)
 	_scatter(piece)
 

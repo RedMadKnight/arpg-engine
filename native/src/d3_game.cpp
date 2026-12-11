@@ -1074,20 +1074,9 @@ static Dictionary lua_function_dict(const d3::LuaFunction &f) {
 	return d;
 }
 
-Dictionary D3Game::script_info(const String &name) {
-	Dictionary out;
-	std::vector<uint8_t> bytes;
-	if (!read_bytes(to_latin1(name), bytes)) {
-		return out;
-	}
-	d3::Script sc;
-	std::string message;
-	if (!d3::parse_script(bytes.data(), bytes.size(), folder_->build(), sc, message)) {
-		error_ = from_latin1(message);
-		return out;
-	}
+static Array messages_array(const std::vector<d3::ScriptMessage> &list) {
 	Array messages;
-	for (const d3::ScriptMessage &m : sc.messages) {
+	for (const d3::ScriptMessage &m : list) {
 		Dictionary md;
 		md["event"] = m.event;
 		md["unique_id"] = m.unique_id;
@@ -1104,7 +1093,56 @@ Dictionary D3Game::script_info(const String &name) {
 		md["filters"] = filters;
 		messages.push_back(md);
 	}
-	out["messages"] = messages;
+	return messages;
+}
+
+Dictionary D3Game::conductor_info(const String &name) {
+	Dictionary out;
+	std::vector<uint8_t> bytes;
+	if (!read_bytes(to_latin1(name), bytes)) {
+		return out;
+	}
+	d3::Conductor c;
+	std::string message;
+	if (!d3::parse_conductor(bytes.data(), bytes.size(), folder_->build(), c, message)) {
+		error_ = from_latin1(message);
+		return out;
+	}
+	Array phases;
+	for (const d3::ConductorPhase &p : c.phases) {
+		Dictionary pd;
+		pd["hash"] = int64_t(p.hash);
+		Array sequences;
+		for (const d3::ConductorSequence &q : p.sequences) {
+			Dictionary qd;
+			qd["repeatable"] = q.repeatable;
+			qd["messages"] = messages_array(q.messages);
+			sequences.push_back(qd);
+		}
+		pd["sequences"] = sequences;
+		phases.push_back(pd);
+	}
+	out["phases"] = phases;
+	out["run_once"] = c.run_once;
+	if (c.chunk) {
+		out["chunk"] = lua_function_dict(*c.chunk);
+	}
+	return out;
+}
+
+Dictionary D3Game::script_info(const String &name) {
+	Dictionary out;
+	std::vector<uint8_t> bytes;
+	if (!read_bytes(to_latin1(name), bytes)) {
+		return out;
+	}
+	d3::Script sc;
+	std::string message;
+	if (!d3::parse_script(bytes.data(), bytes.size(), folder_->build(), sc, message)) {
+		error_ = from_latin1(message);
+		return out;
+	}
+	out["messages"] = messages_array(sc.messages);
 	if (sc.chunk) {
 		out["chunk"] = lua_function_dict(*sc.chunk);
 	}
@@ -1804,6 +1842,12 @@ Dictionary D3Game::world_info(const String &name) {
 		d["rotation"] = Quaternion(real_t(p.rotation[0]), real_t(p.rotation[1]), real_t(p.rotation[2]), real_t(p.rotation[3]));
 		d["scale"] = p.marker.scale();
 		d["conditional"] = p.conditional;
+		d["hash"] = int64_t(int32_t(p.marker.name_hash));  // signed, as the scripts' hashes
+		Array links;  // d3sno Marker.ptMarkerLinks: [the linked marker's hash, the link's group hash]
+		for (const auto &link : p.marker.links) {
+			links.push_back(Array::make(int64_t(int32_t(link.first)), int64_t(int32_t(link.second))));
+		}
+		d["links"] = links;
 		Dictionary tags;  // the marker's tags, tag -> value (floats as floats)
 		for (const d3::TagRecord &t : p.marker.tags) {
 			if (t.type == 1) {
@@ -2594,6 +2638,7 @@ void D3Game::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("quest_info", "name"), &D3Game::quest_info);
 	ClassDB::bind_method(D_METHOD("act_info", "name"), &D3Game::act_info);
 	ClassDB::bind_method(D_METHOD("script_info", "name"), &D3Game::script_info);
+	ClassDB::bind_method(D_METHOD("conductor_info", "name"), &D3Game::conductor_info);
 	ClassDB::bind_method(D_METHOD("quest_range_info", "name"), &D3Game::quest_range_info);
 	ClassDB::bind_method(D_METHOD("conversation_list_info", "name"), &D3Game::conversation_list_info);
 	ClassDB::bind_static_method("D3Game", D_METHOD("gbid", "name"), &D3Game::gbid);

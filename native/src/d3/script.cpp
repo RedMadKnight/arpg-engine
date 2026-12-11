@@ -10,6 +10,7 @@ namespace {
 
 const uint32_t SIGNATURE = 0xDEADBEEF;
 const uint64_t ENTRY = 192, FILTER_AT = 8, FILTER_SIZE = 24, STRINGS_AT = 0x68, HANDLER_AT = 0xA8;
+const uint64_t PHASE_SIZE = 32, SEQUENCE_SIZE = 32;  // d3sno ConductorPhase, ConductorSequence
 const int MAX_NESTING = 200;
 
 bool no_value(int32_t kind) { return kind == -1 || kind == 0 || kind == 12 || kind == 20 || kind == 25; }
@@ -129,56 +130,109 @@ struct ChunkReader {
 	}
 };
 
+
+// A message map of `count` 192-byte entries at `map`.
+void read_messages(const bin::View &v, const bin::Pair &map, int32_t count, std::vector<ScriptMessage> &out) {
+	if (count < 0 || uint64_t(map.size) != uint64_t(count) * ENTRY) {
+		bin::raise("message map size " + std::to_string(map.size) + " for " + std::to_string(count) + " entries");
+	}
+	v.pair_data(map, "message map");
+	for (int32_t i = 0; i < count; i++) {
+		uint64_t base = map.file_offset() + uint64_t(i) * ENTRY;
+		ScriptMessage m;
+		m.event = v.i32(base);
+		m.unique_id = v.i32(base + 4);
+		for (int k = 0; k < 4; k++) {
+			uint64_t at = base + FILTER_AT + uint64_t(k) * FILTER_SIZE;
+			ScriptFilter &f = m.filters[k];
+			f.value = v.u32(at);
+			f.second = v.u32(at + 4);
+			f.kind = v.i32(at + 16);
+			if (!no_value(f.kind)) {
+				f.text = pair_text(v, base + STRINGS_AT + uint64_t(k) * 16);
+			}
+		}
+		m.handler = pair_text(v, base + HANDLER_AT);
+		out.push_back(std::move(m));
+	}
+}
+
+// The compiled Lua chunk a pair addresses (none when the pair is empty).
+std::unique_ptr<LuaFunction> read_chunk(const bin::View &v, uint64_t pair_at) {
+	bin::Pair chunk = v.pair(pair_at, "script pair");
+	bin::View c = v.pair_data(chunk, "script pair");
+	if (c.size == 0) {
+		return nullptr;
+	}
+	if (c.size < 12 || std::memcmp(c.data, "\x1BLuaQ", 5) != 0) {
+		bin::raise("script pair does not address a Lua chunk");
+	}
+	if (c.data[5] != 0 || c.data[6] != 1 || c.data[7] != 4 || c.data[8] != 8 || c.data[9] != 4 ||
+			c.data[10] != 8 || c.data[11] != 0) {
+		bin::raise("Lua chunk header is not the Switch one");
+	}
+	ChunkReader r{ c.data, c.size };
+	return r.function(0);
+}
+
+bin::View checked(const uint8_t *data, size_t size, const std::string &build, uint64_t fixed, const char *what) {
+	if (build != "switch") {
+		bin::raise(std::string("only Switch ") + what + " are read");
+	}
+	bin::View v{ data, size, false };
+	v.need(0, 0x10 + fixed, what);
+	if (v.u32(0) != SIGNATURE) {
+		bin::raise("bad SNO signature");
+	}
+	return v;
+}
+
 }  // namespace
 
 bool parse_script(const uint8_t *data, size_t size, const std::string &build, Script &out, std::string &error) {
 	out = Script();
 	try {
-		if (build != "switch") {
-			bin::raise("only Switch scripts are read");
+		bin::View v = checked(data, size, build, 0x48, "scripts");
+		read_messages(v, v.pair(0x30, "message map"), v.i32(0x40), out.messages);
+		out.chunk = read_chunk(v, 0x20);
+	} catch (const bin::FormatError &e) {
+		error = e.what();
+		return false;
+	}
+	return true;
+}
+
+bool parse_conductor(const uint8_t *data, size_t size, const std::string &build, Conductor &out, std::string &error) {
+	out = Conductor();
+	try {
+		bin::View v = checked(data, size, build, 0x48, "conductors");
+		int32_t phases = v.i32(0x10 + 0x0C);
+		out.run_once = v.i32(0x10 + 0x10) != 0;
+		bin::Pair pp = v.pair(0x10 + 0x20, "phases");
+		if (phases < 0 || uint64_t(pp.size) != uint64_t(phases) * PHASE_SIZE) {
+			bin::raise("phases size " + std::to_string(pp.size) + " for " + std::to_string(phases));
 		}
-		bin::View v{ data, size, false };
-		v.need(0, 0x10 + 0x48, "script fixed part");
-		if (v.u32(0) != SIGNATURE) {
-			bin::raise("bad SNO signature");
-		}
-		int32_t count = v.i32(0x40);
-		bin::Pair map = v.pair(0x30, "message map");
-		if (count < 0 || uint64_t(map.size) != uint64_t(count) * ENTRY) {
-			bin::raise("message map size " + std::to_string(map.size) + " for " + std::to_string(count) + " entries");
-		}
-		v.pair_data(map, "message map");
-		for (int32_t i = 0; i < count; i++) {
-			uint64_t base = map.file_offset() + uint64_t(i) * ENTRY;
-			ScriptMessage m;
-			m.event = v.i32(base);
-			m.unique_id = v.i32(base + 4);
-			for (int k = 0; k < 4; k++) {
-				uint64_t at = base + FILTER_AT + uint64_t(k) * FILTER_SIZE;
-				ScriptFilter &f = m.filters[k];
-				f.value = v.u32(at);
-				f.second = v.u32(at + 4);
-				f.kind = v.i32(at + 16);
-				if (!no_value(f.kind)) {
-					f.text = pair_text(v, base + STRINGS_AT + uint64_t(k) * 16);
-				}
+		v.pair_data(pp, "phases");
+		for (int32_t i = 0; i < phases; i++) {
+			uint64_t at = pp.file_offset() + uint64_t(i) * PHASE_SIZE;
+			ConductorPhase phase;
+			phase.hash = v.u32(at);
+			int32_t sequences = v.i32(at + 24);
+			bin::Pair sp = v.pair(at + 16, "sequences");
+			if (sequences < 0 || uint64_t(sp.size) != uint64_t(sequences) * SEQUENCE_SIZE) {
+				bin::raise("sequences size " + std::to_string(sp.size) + " for " + std::to_string(sequences));
 			}
-			m.handler = pair_text(v, base + HANDLER_AT);
-			out.messages.push_back(std::move(m));
-		}
-		bin::Pair chunk = v.pair(0x20, "script pair");
-		bin::View c = v.pair_data(chunk, "script pair");
-		if (c.size > 0) {
-			if (c.size < 12 || std::memcmp(c.data, "\x1BLuaQ", 5) != 0) {
-				bin::raise("script pair does not address a Lua chunk");
+			v.pair_data(sp, "sequences");
+			for (int32_t k = 0; k < sequences; k++) {
+				uint64_t q = sp.file_offset() + uint64_t(k) * SEQUENCE_SIZE;
+				ConductorSequence seq;
+				seq.repeatable = v.i32(q) != 0;
+				read_messages(v, v.pair(q + 16, "sequence message map"), v.i32(q + 24), seq.messages);
+				phase.sequences.push_back(std::move(seq));
 			}
-			if (c.data[5] != 0 || c.data[6] != 1 || c.data[7] != 4 || c.data[8] != 8 || c.data[9] != 4 ||
-					c.data[10] != 8 || c.data[11] != 0) {
-				bin::raise("Lua chunk header is not the Switch one");
-			}
-			ChunkReader r{ c.data, c.size };
-			out.chunk = r.function(0);
+			out.phases.push_back(std::move(phase));
 		}
+		out.chunk = read_chunk(v, 0x10 + 0x38);
 	} catch (const bin::FormatError &e) {
 		error = e.what();
 		return false;

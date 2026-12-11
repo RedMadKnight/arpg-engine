@@ -111,6 +111,11 @@ events, actors shown and hidden, conversations said, waits; the calls not done y
 Spawners whose quest range holds put out their monsters near the hero; an NPC offers first the
 conversation a quest step waits for, else its conversation list's that holds. In New Tristram: at
 the gate Rumford's talk starts the first quest, the zombie waves come, and killing them moves it on.
+Conductors (`.con`, `conductor_info`: phases of sequences, each with its message map, and the
+Lua chunk, by d3sno's ConductorDefinition) run scripted scenes: phase 0's sequences listen the whole
+run, the next phase starts its own and waits for its messages, `ConductorAdvancePhase` moves on. A
+marker's links (`Marker.ptMarkerLinks`) name the actors a script reaches through it. At the inn,
+after Leah's talk the villagers turn into zombies, and killing them moves the quest on.
 Our choices where the data gives no rule are written in those files.
 **Monster brains**: each monster's AI behaviour (`.aib`, its states by slot) and states (`.ais`,
 lists of decisions: priority, weight, cool-downs, conditions, the power to use and the state to

@@ -48,4 +48,27 @@ struct Script {
 
 bool parse_script(const uint8_t *data, size_t size, const std::string &build, Script &out, std::string &error);
 
+// A conductor (.con, group 54; d3sno ConductorDefinition): phases (pair +0x20 of the record, count
+// +0x0C, 32 bytes each: hash +0, sequences pair +16, count +24), each sequence (32 bytes: repeatable
+// +0, its message map pair +16, count +24) started by its message map's message (event -1: when its
+// phase begins); the compiled chunk (pair +0x38) holds Phase_<p>_Init and
+// Phase_<p>_Sequence_<s>_Start / _Interrupted. Run Only Once at +0x10.
+struct ConductorSequence {
+	bool repeatable = false;
+	std::vector<ScriptMessage> messages;
+};
+
+struct ConductorPhase {
+	uint32_t hash = 0;
+	std::vector<ConductorSequence> sequences;
+};
+
+struct Conductor {
+	bool run_once = false;
+	std::vector<ConductorPhase> phases;
+	std::unique_ptr<LuaFunction> chunk;
+};
+
+bool parse_conductor(const uint8_t *data, size_t size, const std::string &build, Conductor &out, std::string &error);
+
 }  // namespace d3

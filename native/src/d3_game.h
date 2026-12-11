@@ -163,6 +163,7 @@ public:
 	// "chunk": function} with function = {upvalues, params, vararg, max_stack, "code" (instruction
 	// words), "constants" (null, bool, float or String), "protos": [functions]}; {} when unreadable.
 	Dictionary script_info(const String &name);
+	Dictionary conductor_info(const String &name);  // phases, their sequences' messages, the chunk
 	// A quest range (.qsr): [{start_quest, start_step, end_quest, end_step}], quests as paths.
 	Array quest_range_info(const String &name);
 	// A conversation list (.cnl): [{conversation, requirement, flags, label, player_flag, quest_current,

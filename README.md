@@ -109,6 +109,12 @@ Save point Number) records the world and the number in the hero's save and saves
 tied to a quest's state (a quest range) are not used yet. A start location `Start_Location_Team_0`
 that bears an entrance is an arrival point too (the inn's front door).
 
+**Smooth movement** (ours): every actor, the hero included, turns to a new direction over a moment
+(SMOOTH_TURN, about a sixth of a second for most of a half turn) instead of at once, and a new
+animation (a swing, a skill, a monster's attack or summoning, a scripted animation) cross-fades from
+the one shown (0.15 s; standing and walking 0.25 s); one-frame poses (a death, a broken thing) blend
+from the pose shown by themselves.
+
 ### Worlds, ways and waypoints
 
 **Ways between worlds**: a portal, gate, door or cellar entrance whose marker names a destination

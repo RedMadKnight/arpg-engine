@@ -396,6 +396,7 @@ func _process(_delta: float) -> void:
 	if player != null and player.current_animation != "":
 		time_label.text = "%.2f / %.2f s" % [player.current_animation_position, player.current_animation_length]
 	_hold_to_walk(_delta)
+	_step_turns(_delta)
 	_spin_preview(_delta)
 	_check_ways()
 	_check_waypoints()
@@ -1930,7 +1931,7 @@ func _face_point(at: Vector2) -> void:
 func _face_toward(p: Vector3) -> void:
 	var d := p - walker.position
 	if Vector2(d.x, d.y).length() > 0.5:
-		walker.rotation.z = atan2(d.y, d.x)
+		_turn_to(walker, atan2(d.y, d.x))
 
 
 ## A click on a creature (left: the swing, right: the right button's skill, `slot` 0; -1 the swing):
@@ -2072,8 +2073,7 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 	walk_path = PackedVector3Array()
 	use_target = null
 	attack_target = null
-	walker_player.stop()
-	walker_player.play(key, 0.1)
+	_play_blended(walker_player, key, ACT_BLEND)
 	var contact := walker_player.current_animation_length * HIT_AT
 	get_tree().create_timer(contact).timeout.connect(_skill_lands.bind(power, name))
 
@@ -2108,8 +2108,7 @@ func _open_portal() -> void:
 	if key != &"":
 		walk_path = PackedVector3Array()
 		use_target = null
-		walker_player.stop()
-		walker_player.play(key, 0.1)
+		_play_blended(walker_player, key, ACT_BLEND)
 		wait = walker_player.current_animation_length * 0.8
 	get_tree().create_timer(wait).timeout.connect(_place_portal.bind(g))
 
@@ -2601,8 +2600,7 @@ func _swing(toward: Vector3) -> void:
 	walk_path = PackedVector3Array()
 	use_target = null
 	attack_target = null
-	walker_player.stop()
-	walker_player.play(&"hero/attack", 0.1)
+	_play_blended(walker_player, &"hero/attack", ACT_BLEND)
 	var contact := walker_player.current_animation_length * HIT_AT
 	get_tree().create_timer(contact).timeout.connect(_swing_lands)
 
@@ -2798,6 +2796,7 @@ func spawn_monster(actor: String, at: Vector3) -> Node3D:
 
 func _die(g: Object, piece: Node3D) -> void:
 	piece.set_meta("dead", true)
+	turn_targets.erase(piece)  # a body falls as it stood
 	if scripting != null and scripting.get("g") != null:
 		scripting.call("killed", piece)
 	for w: Dictionary in wanderers.duplicate():
@@ -2907,7 +2906,7 @@ func _act_once(g: Object, piece: Node3D, tag: int, hold: bool, blend := 0.05, tu
 	if turn:
 		var d := walker.position - piece.position
 		var s := piece.basis.x.length()
-		piece.basis = Basis(Vector3(0, 0, 1), atan2(d.y, d.x)).scaled(Vector3(s, s, s))
+		_turn_to(piece, atan2(d.y, d.x))
 	var player := _actor_player(piece)
 	if not player.has_animation_library(&"act"):
 		player.add_animation_library(&"act", AnimationLibrary.new())
@@ -2927,8 +2926,11 @@ func _act_once(g: Object, piece: Node3D, tag: int, hold: bool, blend := 0.05, tu
 	piece.set_meta("acting", true)
 	piece.set_meta("holds", hold)
 	player.active = true
-	player.stop()
-	player.play(StringName("act/" + key), 0.05)
+	if piece.get_meta("posed", false) and String(key).begins_with("pose_"):
+		player.stop()  # a pose animation starts from the pose shown now by itself
+		player.play(StringName("act/" + key))
+	else:
+		_play_blended(player, StringName("act/" + key), ACT_BLEND)
 	return lib.get_animation(key).length
 
 
@@ -3012,9 +3014,44 @@ func _ground_under(at: Vector2) -> Vector3:
 	return p
 
 
+const FACE_RATE := 10.0  # per second, of the remaining turn (the hero after the pointer)
+# Smooth turns (ours): an actor told to face a way turns there at SMOOTH_TURN of the remaining turn a
+# second (about a sixth of a second for most of a half turn), the hero and every other actor alike.
+const SMOOTH_TURN := 14.0
+var turn_targets := {}  # actor -> the yaw it turns to
+
+
+func _turn_to(piece: Node3D, yaw: float) -> void:
+	if piece != null and is_instance_valid(piece):
+		turn_targets[piece] = yaw
+
+
+func _step_turns(delta: float) -> void:
+	for piece: Node3D in turn_targets.keys():
+		if not is_instance_valid(piece):
+			turn_targets.erase(piece)
+			continue
+		var want: float = turn_targets[piece]
+		var yaw := atan2(piece.basis.x.y, piece.basis.x.x)
+		var left := angle_difference(yaw, want)
+		yaw = want if absf(left) < 0.005 else lerp_angle(yaw, want, 1.0 - exp(-delta * SMOOTH_TURN))
+		piece.basis = Basis(Vector3(0, 0, 1), yaw).scaled(piece.basis.get_scale())
+		if absf(left) < 0.005:
+			turn_targets.erase(piece)
+
+
+## Plays an animation with a cross-fade from the one shown (the same one again starts over).
+const ACT_BLEND := 0.15
+static func _play_blended(player: AnimationPlayer, key: StringName, blend: float) -> void:
+	if player.current_animation == String(key):
+		player.stop()
+		player.play(key)
+	else:
+		player.play(key, blend)
+
+
 ## A standing hero turns, smoothly, toward the ground under the mouse pointer (our own choice: the
 ## hero looks where the player points). Not over the side panels, not while it uses something.
-const FACE_RATE := 10.0  # per second, of the remaining turn
 func _face_pointer(delta: float) -> void:
 	if hero_dead:
 		return
@@ -3030,6 +3067,7 @@ func _face_pointer(delta: float) -> void:
 	var d := p - walker.position
 	if is_nan(p.x) or Vector2(d.x, d.y).length() < 1.0:
 		return
+	turn_targets.erase(walker)  # turning after the pointer itself
 	walker.rotation.z = lerp_angle(walker.rotation.z, atan2(d.y, d.x), 1.0 - exp(-delta * FACE_RATE))
 
 
@@ -3060,7 +3098,7 @@ func _step_walker(delta: float) -> void:
 		var d := walker.position.distance_to(to)
 		var next := to if d <= left else walker.position + (to - walker.position) / d * left
 		if walker_player != null and Vector2(to.x - walker.position.x, to.y - walker.position.y).length() > 0.001:
-			walker.rotation.z = atan2(to.y - walker.position.y, to.x - walker.position.x)  # the model's +x forward
+			_turn_to(walker, atan2(to.y - walker.position.y, to.x - walker.position.x))  # the model's +x forward
 		if _bumps(walker, walker.position, next):
 			walk_path = PackedVector3Array()  # someone in the way: stop there
 			_status("stopped: someone is in the way")
@@ -3142,7 +3180,7 @@ func _talker(piece: Node3D) -> bool:
 func _face_actor_to(piece: Node3D, p: Vector3) -> void:
 	var d := p - piece.position
 	if Vector2(d.x, d.y).length() > 0.01:
-		piece.rotation.z = atan2(d.y, d.x)
+		_turn_to(piece, atan2(d.y, d.x))
 
 
 ## The world's music and ambience start; the talk module gets the game, the text locale and its
@@ -5042,7 +5080,7 @@ func _arrive_to_use() -> void:
 	if Vector2(d.x, d.y).length() > USE_REACH:
 		_status("%s: cannot get close enough to use it" % piece.name)
 		return
-	walker.rotation.z = atan2(d.y, d.x)
+	_turn_to(walker, atan2(d.y, d.x))
 	if _is_waypoint(piece):  # a waypoint: the places the hero can travel to
 		_reach_waypoints(piece.position)
 		_open_waypoints()
@@ -5750,7 +5788,7 @@ func _step_guards(delta: float) -> void:
 		guard.set_meta("next_shot", now + GUARD_EVERY * randf_range(0.8, 1.2))
 		var to := best.position - guard.position
 		var s := guard.basis.x.length()
-		guard.basis = Basis(Vector3(0, 0, 1), atan2(to.y, to.x)).scaled(Vector3(s, s, s))
+		_turn_to(guard, atan2(to.y, to.x))
 		var length := _act_once(g, guard, TAG_ATTACK, false, 0.05, false)
 		var fly_at := maxf(length, 0.0) * HIT_AT
 		get_tree().create_timer(fly_at).timeout.connect(_guard_arrow.bind(guard, best, bool(entry[1])))
@@ -5835,8 +5873,7 @@ func _hurt_foe(piece: Node3D, damage: float) -> void:
 
 
 func _face(w: Dictionary, piece: Node3D, to: Vector3) -> void:
-	var s: float = w["scale"]
-	piece.basis = Basis(Vector3(0, 0, 1), atan2(to.y, to.x)).scaled(Vector3(s, s, s))
+	_turn_to(piece, atan2(to.y, to.x))
 
 
 ## A shooting foe in range: it turns to the hero and plays its attack; the shot lands at the attack's
@@ -5946,8 +5983,7 @@ func _advance(w: Dictionary, piece: Node3D, player: AnimationPlayer, left: float
 		var step := Vector3(to.x - piece.position.x, to.y - piece.position.y, 0)
 		var d := step.length()
 		if d > 0.001:
-			var s: float = w["scale"]
-			piece.basis = Basis(Vector3(0, 0, 1), atan2(step.y, step.x)).scaled(Vector3(s, s, s))
+			_turn_to(piece, atan2(step.y, step.x))
 		var next := to if d <= left else piece.position + step / d * left
 		if _bumps(piece, piece.position, next):
 			blocked = true  # someone in the way: stop, and choose again after a short rest
@@ -5997,7 +6033,7 @@ func _step_hunter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: 
 		if not (w["path"] as PackedVector3Array).is_empty():
 			w["path"] = PackedVector3Array()
 			player.play(&"idle", BLEND_TIME)
-		piece.basis = Basis(Vector3(0, 0, 1), atan2(to_hero.y, to_hero.x)).scaled(Vector3(s, s, s))
+		_turn_to(piece, atan2(to_hero.y, to_hero.x))
 		var now := _now()
 		if now >= float(w.get("next_attack", 0.0)):
 			w["next_attack"] = now + MONSTER_ATTACK_EVERY * randf_range(0.85, 1.15)
@@ -6047,8 +6083,7 @@ func _hero_dies() -> void:
 	var g := _native_game()
 	var key := _hero_tagged(g, [TAG_DEATH]) if g != null else &""
 	if key != &"":
-		walker_player.stop()
-		walker_player.play(key, 0.1)
+		_play_blended(walker_player, key, ACT_BLEND)
 	_status("the hero has died: it stands again at its start in %d s" % int(RESPAWN_AFTER))
 	get_tree().create_timer(RESPAWN_AFTER).timeout.connect(_hero_respawns)
 
@@ -6447,7 +6482,7 @@ func _break_when_reached(g: Object, piece: Node3D) -> void:
 				if _now() >= float(foe.get_meta("next_swing", 0.0)):
 					foe.set_meta("next_swing", _now() + 1.2)
 					var s := foe.basis.x.length()
-					foe.basis = Basis(Vector3(0, 0, 1), atan2(d.y, d.x)).scaled(Vector3(s, s, s))
+					_turn_to(foe, atan2(d.y, d.x))
 					_act_once(g, foe, TAG_ATTACK, false, 0.05, false)
 			elif far <= BREAK_CALL and not foe.has_meta("go_to"):
 				foe.set_meta("ai_off", false)

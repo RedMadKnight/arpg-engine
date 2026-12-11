@@ -75,6 +75,14 @@ var inside := {}              # "id|script|message" -> true while the hero is in
 var beats := {}               # "id|script|message" -> next beat (ms)
 var missing := {}             # Hydra names not done yet, logged once
 var spawned_count := {}       # spawner id -> how many it put out
+## How many each spawner has put out, by its place ("world|name|x,y,z"): kept across worlds and in the
+## hero's save, so that a wave fought once does not come again (ours: the game keeps its own state).
+var spawned_by_place := {}
+## The scenes (conductors of three phases or more) that have run to their end: not started again,
+## kept in the save (ours: the gate's waves and Leah's inn are fought once).
+var conductors_done := {}
+var groups_dead := {}         # group hash -> true once its last monster died (this world)
+var talks_done := {}          # conversation handle -> true once it finished (this world)
 var messages: Array[String] = []  # what the scripts did, for the dev panel
 var hydra := Lua.LuaTable.new()
 var conversation_lists := {}  # actor id -> conversation list path a script set
@@ -111,6 +119,8 @@ func world_ready(entries: Array) -> void:
 	inside.clear()
 	beats.clear()
 	spawned_count.clear()
+	groups_dead.clear()
+	talks_done.clear()
 	conversation_lists.clear()
 	next_id = 100.0
 	watched.clear()
@@ -149,6 +159,10 @@ func world_ready(entries: Array) -> void:
 					watched.append([id, path, mi, v["messages"][mi]])
 		if String(actors[id]["name"]).begins_with("Spawner_"):
 			spawners.append(id)
+			# AI Disabled on a spawner: it waits for a script's ActorEnableAI (the gate's waves 2 and 3)
+			actors[id]["dormant"] = int(tags.get(TAG_AI_DISABLED, 0)) != 0
+			if spawned_by_place.has(_place_key(id)):
+				spawned_count[id] = int(spawned_by_place[_place_key(id)])
 		elif piece != null and int(tags.get(TAG_AI_DISABLED, 0)) != 0:
 			piece.set_meta("ai_off", true)  # stands as placed (eating, sleeping) until a script wakes it
 	_group_ranges(by_group)
@@ -257,7 +271,7 @@ func _appear() -> void:
 ## parameter. ---
 
 func start_conductor(name: String, at: Vector3, proxy: Variant = null) -> void:
-	if conductors.has(name):
+	if conductors.has(name) or conductors_done.has(name):
 		return
 	var path := "Conductor\\" + name + ".con"
 	var info: Dictionary = g.call("conductor_info", path) if g.call("has", path) else {}
@@ -326,6 +340,27 @@ func _enter_phase(name: String, phase: int, moves_on := true) -> void:
 			else:
 				c["listen"].append({"msg": msg, "handler": handler, "repeat": bool(seqs[s]["repeatable"]), "seq": s})
 	_phase_done(name, phase)
+	_catch_up.call_deferred(name)
+
+
+## A scene that waits for a group to die, or a conversation to end, that already happened in this
+## world before it listened (it started late, or after a load): it hears it now (ours: the game's
+## scenes start before their waves and talks).
+func _catch_up(name: String) -> void:
+	var c: Dictionary = conductors.get(name, {})
+	if c.is_empty() or c["stopped"]:
+		return
+	for l: Dictionary in (c["listen"] as Array).duplicate():
+		var msg: Dictionary = l["msg"]
+		var ev := int(msg["event"])
+		if ev != EV_GROUP_KILLED and ev != EV_CONV_FINISHED:
+			continue
+		for f: Dictionary in msg["filters"]:
+			var past := (ev == EV_GROUP_KILLED and int(f["kind"]) == FILTER_GROUP and groups_dead.has(_signed(int(f["value"])))) \
+					or (ev == EV_CONV_FINISHED and int(f["kind"]) == FILTER_CONVERSATION and talks_done.has(int(f["value"])))
+			if past:
+				_fire_conductor(name, ev, [float(c["id"]), PLAYER], func(m: Dictionary) -> bool: return m == msg)
+				return  # the lists changed: a next phase catches up on its own
 
 
 ## A phase whose once-only sequences have all run moves on to the next (no conductor read calls
@@ -342,6 +377,8 @@ func _phase_done(name: String, phase: int) -> void:
 
 func _stop_conductor(name: String) -> void:
 	var c: Dictionary = conductors[name]
+	if not c["stopped"] and (c["info"]["phases"] as Array).size() >= 3:
+		conductors_done[name] = true
 	if not c["stopped"]:
 		c["stopped"] = true
 		c["listen"] = []
@@ -359,6 +396,11 @@ func _conductor_triggers(hero: Node3D) -> void:
 		for list: Array in [c["global"], c["listen"]]:
 			for l: Dictionary in list:
 				var msg: Dictionary = l["msg"]
+				if int(msg["event"]) == EV_IN_RANGE:
+					if _group_in_range(msg, hero):
+						_fire_conductor(name, EV_IN_RANGE, [float(c["id"]), PLAYER], func(m: Dictionary) -> bool: return m == msg)
+						return
+					continue
 				if int(msg["event"]) != EV_TRIGGER_ENTERED:
 					continue
 				if not l.has("trigger"):
@@ -374,6 +416,36 @@ func _conductor_triggers(hero: Node3D) -> void:
 						and absf(hero.position.z - at.z) < 25.0:
 					_fire_conductor(name, EV_TRIGGER_ENTERED, [tid, PLAYER], func(m: Dictionary) -> bool: return m == msg)
 					return  # the lists changed: the rest on the next frame
+
+
+## Event 40 of a scene: the hero within the radius (filter 22, a float; else 40) of a live actor of
+## the group (filter 17) or of the name (filter 7).
+func _group_in_range(msg: Dictionary, hero: Node3D) -> bool:
+	var gh := 0
+	var named := ""
+	var reach := 40.0
+	for f: Dictionary in msg["filters"]:
+		match int(f["kind"]):
+			FILTER_GROUP: gh = _signed(int(f["value"]))
+			FILTER_STRING_HASH: named = String(f["text"]).to_lower()
+			22:
+				var bytes := PackedByteArray([0, 0, 0, 0])
+				bytes.encode_u32(0, int(f["value"]))
+				reach = bytes.decode_float(0)
+	if gh == 0 and named.is_empty():
+		return false
+	var ids: Array = by_group.get(gh, []) if gh != 0 else actors.keys()
+	for id: float in ids:
+		var a: Dictionary = actors[id]
+		if not a["alive"] or a["deleted"] or spawners.has(id):
+			continue
+		if not named.is_empty() and String(a["name"]).to_lower() != named and \
+				not [hash33_ci(named), hash33(named)].has(int(a["marker"].get("hash", 0))):
+			continue
+		var at := _position(id)
+		if Vector2(hero.position.x - at.x, hero.position.y - at.y).length() <= reach:
+			return true
+	return false
 
 
 func _fire_conductor(name: String, event: int, args: Array, check: Callable) -> void:
@@ -621,6 +693,8 @@ func conversation_played(conversation: String) -> void:
 
 func _conversation_event(conversation: String, event: int) -> void:
 	var handle := int(g.call("sno_handle", 12, conversation.get_file().get_basename()))
+	if event == EV_CONV_FINISHED:
+		talks_done[handle] = true
 	var info: Dictionary = g.call("conversation_info", conversation)
 	var npcs: Array = info.get("npcs", [])
 	for id: float in actors.keys():
@@ -669,6 +743,7 @@ func killed(piece: Node3D) -> void:
 			if not name.is_empty():
 				quests.happened("group", name)
 			_note("group %d killed" % gh)
+			groups_dead[gh] = true
 			for other: float in actors.keys():
 				_fire(other, EV_GROUP_KILLED, [other, PLAYER], func(msg: Dictionary) -> bool:
 					for f: Dictionary in msg["filters"]:
@@ -723,6 +798,9 @@ func quest_conversations(actor: String) -> Array:
 func list_conversations(list: String) -> Array:
 	var out := []
 	for e: Dictionary in g.call("conversation_list_info", list):
+		# a quest's conversation is heard once (Rumford's gate talk is not offered again after the waves)
+		if not String(e["quest_current"]).is_empty() and quests.heard.has(String(e["conversation"])):
+			continue
 		if _entry_holds(e):
 			out.append(String(e["conversation"]))
 	return out
@@ -754,11 +832,64 @@ func _entry_holds(e: Dictionary) -> bool:
 
 # --- spawners ---
 
+## A marker's place, the same in every load of its world.
+func _place_key(id: float) -> String:
+	var at: Vector3 = actors[id]["marker"]["position"]
+	return "%s|%s|%d,%d,%d" % [String(main.current_hero.get("world", "")), actors[id]["name"],
+			roundi(at.x), roundi(at.y), roundi(at.z)]
+
+
+## Ours, not the data's: a quest step that wants a group killed whose spawners still sleep (AI
+## Disabled, waiting for a scene) while none of its monsters lives near the hero waits STALL_MS, then
+## the scene starters near the hero (GenericConductorStartOnActorInRangeOfSelf) fire as if he came
+## within their reach. Tristram's gate: its starter stands ~120 from where the fight is, its reach 100.
+const STALL_MS := 3000
+const STALL_REACH := 250.0
+var stalled_since := 0
+
+
+func _wake_stalled_scene(hero_at: Vector3) -> void:
+	var goals := _goal_groups()
+	var sleeping := false
+	for sid: float in spawners:
+		var a: Dictionary = actors[sid]
+		if a.get("dormant", false) and _active(sid) and goals.has(int(a["marker"].get("tags", {}).get(TAG_PRIMARY_GROUP, 0))) \
+				and int(spawned_count.get(sid, 0)) < _most(sid) and _position(sid).distance_to(hero_at) <= SPAWN_REACH:
+			sleeping = true
+			break
+	if sleeping:
+		for id: float in actors:
+			var o: Dictionary = actors[id]
+			if o.get("spawned", false) and o["alive"] and _position(id).distance_to(hero_at) <= SPAWN_REACH:
+				sleeping = false
+				break
+	if not sleeping:
+		stalled_since = 0
+		return
+	if stalled_since == 0:
+		stalled_since = Time.get_ticks_msec()
+		return
+	if Time.get_ticks_msec() - stalled_since < STALL_MS:
+		return
+	stalled_since = 0
+	for id: float in actors.keys():
+		var o: Dictionary = actors[id]
+		if not _active(id) or not o["marker"].get("tags", {}).has(TAG_GENERIC_CONDUCTOR) \
+				or _position(id).distance_to(hero_at) > STALL_REACH:
+			continue
+		var running := conductors.values().any(func(c: Dictionary) -> bool:
+				return not c["stopped"] and is_equal_approx(float(c["proxy"]), id))
+		if not running and (o["hosts"] as Array).any(func(h: String) -> bool: return h.contains("InRangeOfSelf")):
+			_note("%s: the waves wait; its scene starts (ours)" % o["name"])
+			_fire(id, EV_IN_RANGE, [id, PLAYER])
+
+
 func _spawn_ready() -> void:
 	var hero_at := _position(PLAYER)
+	_wake_stalled_scene(hero_at)
 	for id: float in spawners:
 		var a: Dictionary = actors[id]
-		if not _active(id) or _position(id).distance_to(hero_at) > SPAWN_REACH:
+		if not _active(id) or a.get("dormant", false) or _position(id).distance_to(hero_at) > SPAWN_REACH:
 			continue
 		var tags: Dictionary = a["marker"].get("tags", {})
 		var most := _most(id)
@@ -796,10 +927,12 @@ func _spawn_ready() -> void:
 					monster = "Actor\\" + n + ".acr"
 		if not g.call("has", monster):
 			spawned_count[id] = most
+			spawned_by_place[_place_key(id)] = most
 			_note("%s: no %s to put out" % [a["name"], monster.get_file()])
 			continue
 		var at: Vector3 = a["marker"]["position"] + Vector3(randf_range(-2.0, 2.0), randf_range(-2.0, 2.0), 0.0)
 		spawned_count[id] = int(spawned_count.get(id, 0)) + 1
+		spawned_by_place[_place_key(id)] = spawned_count[id]
 		a["spawn_at"] = Time.get_ticks_msec() + maxi(_ticks(tags, TAG_NEXT_SPAWN_MIN, TAG_NEXT_SPAWN_DELTA), 250)
 		var groups := []
 		for t in [TAG_PRIMARY_GROUP, TAG_SECONDARY_GROUP]:
@@ -835,6 +968,8 @@ func _spawn_actor(monster: String, at: Vector3, marker: Dictionary, groups: Arra
 				for f: Dictionary in msg["filters"]:
 					if int(f["kind"]) == FILTER_ACTOR:
 						return int(f["value"]) == handle
+					if int(f["kind"]) == FILTER_GROUP:  # one of a group (the gate's wave: the guards call)
+						return groups.has(_signed(int(f["value"])))
 				return false)
 	return nid
 
@@ -992,8 +1127,13 @@ func _build_hydra() -> void:
 					return []
 				if n == "ActorEnable":
 					act["hidden"] = false
-				elif n == "ActorKill":
+				elif n == "ActorKill":  # it dies where it stands (a monster struck, a gizmo its Death)
 					act["alive"] = false
+					var piece := _piece(id)
+					if piece != null:
+						main.kill_scripted(piece)
+						_note("%s %s" % [n, act["name"]])
+						return []
 				else:
 					act["hidden"] = true
 					if n != "ActorDisable":
@@ -1049,8 +1189,8 @@ func _build_hydra() -> void:
 		return [])
 	h.set_value("ConductorStart", func(a: Array) -> Array:
 		var name := Lua.to_text(Lua._arg(a, 0))
-		_note("conductor " + name)
 		var caller: Variant = Lua._arg(a, 1)
+		_note("conductor %s (from %s)" % [name, _shown(caller)])
 		start_conductor(name, _position(PLAYER), caller if caller is float and actors.has(caller) else null)
 		return [])
 	h.set_value("ActorSpawnActor", func(a: Array) -> Array:  # (what: an actor's name, where: an actor, ...)
@@ -1147,28 +1287,89 @@ func _build_hydra() -> void:
 			if piece != null and to is float:
 				piece.set_meta("go_to", _position(to))
 			return [])
+	# (actor, anim tag): the actor's idle becomes that animation (zombies eating bodies), or it plays
+	# it once
+	for once: bool in [false, true]:
+		var call_name := "QActorAnim" if once else "ActorSetIdleAnim"
+		h.set_value(call_name, func(a: Array) -> Array:
+			var tag := _anim_tag(a[1] if a.size() > 1 else null)
+			var shown := false
+			var piece := _piece(Lua._arg(a, 0))
+			if piece != null and tag >= 0:
+				shown = main.play_scripted_once(piece, tag) if once else main.set_idle_animation(piece, tag)
+			_note("%s %s %s%s" % [call_name, _shown(a[0] if a.size() > 0 else null), _shown(a[1] if a.size() > 1 else null),
+					"" if shown else " (none)"])
+			return [])
 	h.set_value("ActorEnableAI", func(a: Array) -> Array:  # (actor, on): a monster off stands still
 		var piece := _piece(Lua._arg(a, 0))
 		var on: Variant = Lua._arg(a, 1)
 		_note("ActorEnableAI %s %s" % [_shown(Lua._arg(a, 0)), _shown(on)])
 		if piece != null:
 			piece.set_meta("ai_off", on == null or on == false)
+		var sid: Variant = Lua._arg(a, 0)
+		if sid is float and spawners.has(sid):  # a spawner switched on puts out its monsters
+			actors[sid]["dormant"] = on == null or on == false
 		return [])
+	h.set_value("ActorGizmoIsDoorOpen", func(a: Array) -> Array:
+		var piece := _piece(Lua._arg(a, 0))
+		return [piece != null and bool(piece.get_meta("opened", false))])
+	h.set_value("ActorGizmoOperate", func(a: Array) -> Array:  # (gizmo): used, as the hero would
+		var piece := _piece(Lua._arg(a, 0))
+		_note("ActorGizmoOperate %s%s" % [_shown(Lua._arg(a, 0)), "" if piece != null else " (no piece)"])
+		if piece != null and not bool(piece.get_meta("opened", false)):
+			main.operate_scripted(piece)
+		return [])
+	h.set_value("ActorSetEnemyTarget", func(a: Array) -> Array:  # (actor, target): it goes for the target
+		var piece := _piece(Lua._arg(a, 0))
+		_note("ActorSetEnemyTarget %s %s" % [_shown(Lua._arg(a, 0)), _shown(Lua._arg(a, 1))])
+		if piece != null:
+			main.set_foe_hunting(piece)
+		return [])
+	h.set_value("ActorGetConversationStatus", func(a: Array) -> Array:  # whether it offers a talk: ours no
+		return [false])
+	h.set_value("ActorIsNearHostiles", func(a: Array) -> Array:  # (actor, radius): a live monster near
+		var at := _position(float(Lua._arg(a, 0))) if Lua._arg(a, 0) is float else Vector3.INF
+		var reach := float(Lua._arg(a, 1)) if Lua._arg(a, 1) is float else 40.0
+		for id: float in actors:
+			var o: Dictionary = actors[id]
+			if o.get("spawned", false) and o["alive"] and _position(id).distance_to(at) <= reach:
+				return [true]
+		return [false])
 	h.set_value("ActorAddAITarget", func(a: Array) -> Array:  # (actor, target): it wakes to fight
 		var piece := _piece(Lua._arg(a, 0))
 		_note("ActorAddAITarget %s %s" % [_shown(Lua._arg(a, 0)), _shown(Lua._arg(a, 1))])
 		if piece != null:
 			piece.set_meta("ai_off", false)
 		return [])
-	for name in ["ActorSetTeam", "ActorSetInvulnerable",
-			"ActorSetNoDamage", "ActorSetCollidable", "ActorSheathWeapons", "ActorSetIdleAnim", "ActorSetGuardObject",
-			"QActorFaceActor", "QActorFaceSameAsActor", "QActorAnim",
+	# accepted, no effect of ours yet: a leash to a place, an AI state, the queue cleared
+	h.set_value("ActorSetAIState", func(a: Array) -> Array:  # (actor, state): aggressive ones fight (ours)
+		var piece := _piece(Lua._arg(a, 0))
+		var state := Lua.to_text(Lua._arg(a, 1))
+		_note("ActorSetAIState %s %s" % [_shown(Lua._arg(a, 0)), state])
+		if piece != null:
+			piece.set_meta("fights", state.contains("AGGRESSIVE"))
+		return [])
+	for name in ["ActorSetAITether", "QActorStopAllQueuedActions", "ActorSetTeam", "ActorSetInvulnerable",
+			"ActorSetNoDamage", "ActorSetCollidable", "ActorSheathWeapons", "ActorSetGuardObject",
+			"QActorFaceActor", "QActorFaceSameAsActor",
 			"ActorSilenceBanter", "ActorSetConversationStatus", "ActorGizmoSetDisabled", "ActorSetTargetable",
 			"ActorSetCannotBeTargetedByAI", "MinimapActivateMarker", "MinimapDeactivateMarker", "ActorPlayEffectGroup"]:
 		var n: String = name
 		h.set_value(n, func(a: Array) -> Array:
 			_note("%s %s" % [n, " ".join(a.map(func(x: Variant) -> String: return _shown(x)))])
 			return [])
+
+
+## The anim set tags the scripts name (d3sno cov_tags, table anim).
+const ANIM_TAGS := {"TAG_ACTOR_ANIMATION_EAT": 0x42000, "TAG_ACTOR_ANIMATION_EMOTE_COWER": 0x64202,
+		"TAG_ACTOR_ANIMATION_EMOTE_IDLE": 0x64208, "TAG_ACTOR_ANIMATION_SPAWN_1": 0x64800,
+		"TAG_ACTOR_ANIMATION_SCRIPTED_EVENT_2": 0x11510}
+
+
+func _anim_tag(x: Variant) -> int:
+	if x is float:
+		return int(x)
+	return int(ANIM_TAGS.get(String(x), -1))
 
 
 ## The piece standing for a script actor (the hero's walker for the player), null when none.

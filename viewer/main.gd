@@ -1741,11 +1741,10 @@ const DROP_DELAY := 0.6
 const DROP_NAME_HEIGHT := 1.2
 var resource := 0.0
 var resource_spec: Array = ["Resource", 100.0, Color.GRAY, false]  # skills.gd RESOURCES
+var resource_kind := ""       # the resource `resource` holds ("" none yet)
 var portal_piece: Node3D      # the town portal the hero opened (T), one at a time
 const PORTAL_ACTOR := "g_Portal_TownPortal"
 const PORTAL_AHEAD := 7.0     # game units before the hero (our own choice)
-const EBB_AFTER := 4.0        # seconds without a skill before Fury and Wrath ebb (our own rates)
-const EBB_RATE := 2.0         # a second
 const REFILL := 0.06          # of the maximum a second, for the resources that refill by themselves
 
 
@@ -1757,7 +1756,9 @@ func _now() -> float:
 ## its resource (full when it refills by itself, else empty), the town portal's icon.
 func _reset_bar(g: Object) -> void:
 	resource_spec = SkillsLib.resource_of(player_choice)
-	resource = 0.0 if resource_spec[3] else float(resource_spec[1])
+	if resource_spec[0] != resource_kind:  # another hero or class: it starts afresh; else it is kept
+		resource_kind = resource_spec[0]
+		resource = 0.0 if resource_spec[3] else float(resource_spec[1])
 	skill_ready.clear()
 	for i in skill_slots.size():
 		skill_slots[i] = String(hero_powers[i]["power"]) if i < hero_powers.size() else ""
@@ -1790,7 +1791,7 @@ func _skill_name(power: String) -> String:
 	return power.get_file().get_basename()
 
 
-## Every frame: the bar shown with a hero, the resource refilling or ebbing, the cooldowns.
+## Every frame: the bar shown with a hero, the resource refilling (all but Fury and Wrath), the cooldowns.
 func _step_bar(delta: float) -> void:
 	var shown := walker != null and is_instance_valid(walker) and walker_player != null and not hero_powers.is_empty()
 	hud.visible = shown
@@ -1798,10 +1799,7 @@ func _step_bar(delta: float) -> void:
 		return
 	var now := _now()
 	var top := float(resource_spec[1])
-	if resource_spec[3]:
-		if now - last_cast > EBB_AFTER:
-			resource = maxf(0.0, resource - EBB_RATE * delta)
-	else:
+	if not resource_spec[3]:  # Fury and Wrath, once gained, stay until a skill spends them
 		resource = minf(top, resource + REFILL * top * delta)
 	if not hero_dead and now - last_hurt > REGEN_AFTER:
 		life = minf(life_max, life + LIFE_REGEN * life_max * delta)
@@ -2746,8 +2744,12 @@ func _settle_dead(piece: Node3D) -> void:
 	sink.tween_interval(CORPSE_TIME)
 	sink.tween_property(piece, "position:z", -SINK_DEPTH, SINK_TIME).as_relative()
 	sink.tween_callback(func() -> void:  # hidden, not freed: the lists of players and lights keep it
+		if not is_instance_valid(piece):  # its world was left meanwhile
+			return
 		piece.visible = false
-		_actor_player(piece).active = false
+		var player := _actor_player(piece)
+		if player != null:
+			player.active = false
 		piece.process_mode = Node.PROCESS_MODE_DISABLED)
 
 
@@ -2897,12 +2899,23 @@ func _face_pointer(delta: float) -> void:
 	walker.rotation.z = lerp_angle(walker.rotation.z, atan2(d.y, d.x), 1.0 - exp(-delta * FACE_RATE))
 
 
+## The hero's own line when a game begins (Player_EnteredGame_Float, one per class): said at his
+## first step, once per hero played.
+const OPENING_LINE := "Conversation\\Player_EnteredGame_Float.cnv"
+var opening_due := false
+
+
 func _step_walker(delta: float) -> void:
 	_face_pointer(delta)
 	if attack_target != null:
 		_step_attack()
 	if walker == null or walk_path.is_empty():
 		return
+	if opening_due and talk != null and String(talk.get("current")).is_empty():
+		opening_due = false
+		var g := _native_game()
+		if g != null and g.call("has", OPENING_LINE):
+			talk.call("say", OPENING_LINE, walker, player_choice, world_actors)
 	if walker_player != null and walker_player.current_animation != &"walk":
 		walker_player.play(&"walk", BLEND_TIME)
 	var left := _move_speed(walker_player, WALK_SPEED) * delta
@@ -3267,6 +3280,8 @@ func _hero_classes(g: Object) -> Array:
 func _play_hero(hero: Dictionary) -> void:
 	_save_hero()
 	current_hero = hero
+	resource_kind = ""  # another hero: its resource starts afresh (_reset_bar)
+	opening_due = true
 	player_choice = String(hero.get("actor", ""))
 	hero_level = int(hero.get("level", 1))
 	hero_xp = int(hero.get("xp", 0))
@@ -3312,8 +3327,15 @@ func _play_hero(hero: Dictionary) -> void:
 	dev_window.visible = false
 	menus.call("close_all")
 	save_clock = 0.0
+	scripting.set("spawned_by_place", (current_hero.get("spawned", {}) as Dictionary).duplicate())
+	var done := {}
+	for n: Variant in current_hero.get("scenes_done", []):
+		done[String(n)] = true
+	scripting.set("conductors_done", done)
 	if bool(current_hero.get("started", false)) and not (current_hero.get("quests", []) as Array).is_empty():
 		quests.call("restore", current_hero["quests"], current_hero.get("flags", []))
+		for c: Variant in current_hero.get("heard", []):
+			(quests.get("heard") as Dictionary)[String(c)] = true
 	elif not bool(current_hero.get("started", false)):
 		quests.call("begin")
 	scripting.call("world_ready", script_entries)
@@ -4106,6 +4128,10 @@ func _save_hero() -> void:
 	if quests != null and not (quests.get("state") as Dictionary).is_empty():
 		current_hero["quests"] = quests.call("saved")
 		current_hero["flags"] = (quests.get("flags") as Dictionary).keys()
+		current_hero["heard"] = (quests.get("heard") as Dictionary).keys()
+	if scripting != null:
+		current_hero["spawned"] = scripting.get("spawned_by_place")
+		current_hero["scenes_done"] = (scripting.get("conductors_done") as Dictionary).keys()
 	current_hero["played"] = int(Time.get_unix_time_from_system())
 	HeroesLib.write(current_hero)
 
@@ -4660,6 +4686,19 @@ func _arrive_to_use() -> void:
 	_select_actor(piece)
 	_play_on_picked(_use_item(piece))
 	_set_passage(piece, true)
+	piece.set_meta("opened", true)
+
+
+## A script's ActorGizmoOperate: the gizmo (Tristram's gate when Rumford calls to open it) is used as
+## if the hero had clicked it, its copies too; it stays open ("opened").
+func operate_scripted(piece: Node3D) -> void:
+	var keep := picked
+	for twin in _twins(piece) + [piece]:
+		picked = twin
+		_play_on_picked(_use_item(twin))
+		_set_passage(twin, true)
+		twin.set_meta("opened", true)
+	picked = keep
 
 
 ## Other copies of the same actor at the same place: a world can place one in its usual marker set and
@@ -4795,6 +4834,8 @@ func _step_wanderers(delta: float) -> void:
 		if not player.active or piece.get_meta("acting", false):
 			continue
 		var path: PackedVector3Array = w["path"]
+		if piece.get_meta("fights", false) and _step_fighter(w, piece, player, delta):
+			continue
 		if piece.has_meta("go_to") or piece.get_meta("follow", false):
 			_step_follower(w, piece, player, delta)
 			continue
@@ -4835,6 +4876,62 @@ func _step_wanderers(delta: float) -> void:
 				player.play(&"walk", BLEND_TIME)
 			continue
 		_advance(w, piece, player, _move_speed(player, WANDER_SPEED) * float(w["scale"]) * delta)
+
+
+## A friend a script made aggressive (ActorSetAIState AISTATE_TYPE_AGGRESSIVE: Rumford at the gate)
+## goes for the nearest foe within FIGHT_REACH and swings at it (_wound_foe). False when no foe is near:
+## it does what it did before. Our own fighting, not the game's AI.
+const FIGHT_REACH := 45.0   # game units (ours)
+const FIGHT_CLOSE := 7.0
+const FIGHT_EVERY := 1.4    # seconds between swings (ours)
+const FIGHT_SHARE := 0.2    # of the foe's life maximum per swing (ours)
+
+
+func _step_fighter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float) -> bool:
+	var best: Node3D = null
+	var near := FIGHT_REACH
+	for foe: Node3D in world_actors:
+		if not foe.get_meta("creature", false) or not foe.visible or not _foe(foe) \
+				or float(foe.get_meta("life", 1.0)) <= 0.0 or foe.get_meta("dead", false):
+			continue
+		var d := foe.position - piece.position
+		if absf(d.z) > 12.0:
+			continue
+		var far := Vector2(d.x, d.y).length()
+		if far < near:
+			near = far
+			best = foe
+	if best == null:
+		return false
+	if near > FIGHT_CLOSE:
+		w["replan"] = float(w.get("replan", 0.0)) - delta
+		var path: PackedVector3Array = w["path"]
+		if path.is_empty() or float(w["replan"]) <= 0.0:
+			w["replan"] = 0.4
+			path = walk_map.find_path(piece.position, best.position) if walk_map != null and not walk_map.is_empty() else PackedVector3Array()
+			if path.size() > 1:
+				path.remove_at(0)
+			else:
+				path = PackedVector3Array([best.position])
+			w["path"] = path
+			if player.current_animation != &"walk":
+				player.play(&"walk", BLEND_TIME)
+		_advance(w, piece, player, maxf(_move_speed(player, WANDER_SPEED), WALK_SPEED * 0.8) * float(w["scale"]) * delta)
+		return true
+	if not (w["path"] as PackedVector3Array).is_empty():
+		w["path"] = PackedVector3Array()
+		player.play(&"idle", BLEND_TIME)
+	_face(w, piece, best.position - piece.position)
+	var now := _now()
+	if now < float(piece.get_meta("next_swing", 0.0)):
+		return true
+	piece.set_meta("next_swing", now + FIGHT_EVERY * randf_range(0.85, 1.15))
+	var length := _act_once(_native_game(), piece, TAG_ATTACK, false, 0.05, false)
+	var foe := best
+	get_tree().create_timer(maxf(length, 0.0) * HIT_AT).timeout.connect(func() -> void:
+		if is_instance_valid(foe) and is_instance_valid(piece) and _foe(foe):
+			_wound_foe(foe, monster_specs[foe.get_meta("actor")][1] * _scalar("health") * FIGHT_SHARE))
+	return true
 
 
 ## An actor a script sent somewhere (meta "go_to": QActorWalkToLocation / RunToLocation) walks there
@@ -5082,7 +5179,19 @@ func _guard_arrow(guard: Node3D, foe: Node3D, fake: bool) -> void:
 	fly.tween_callback(func() -> void:
 		arrow.queue_free()
 		if not fake and is_instance_valid(foe) and _foe(foe):
-			_hurt_foe(foe, monster_specs[foe.get_meta("actor")][1] * _scalar("health") * GUARD_DAMAGE_SHARE))
+			_wound_foe(foe, monster_specs[foe.get_meta("actor")][1] * _scalar("health") * GUARD_DAMAGE_SHARE))
+
+
+## A friend's hit (an archer's arrow, Rumford's sword): it hurts and the foe flinches, but never kills:
+## the killing is the hero's (our choice, after the scenes' ActorSetNoDamage on the town's fighters).
+func _wound_foe(piece: Node3D, damage: float) -> void:
+	var top: float = monster_specs[piece.get_meta("actor")][1] * _scalar("health")
+	var life := float(piece.get_meta("life", top))
+	if life <= 1.0:
+		return
+	piece.set_meta("life", maxf(life - damage, 1.0))
+	piece.set_meta("ai_off", false)
+	_flinch(_native_game(), piece)
 
 
 ## Takes `damage` off a foe's life: it flinches, or dies (and rewards as the hero's kills do).
@@ -5270,7 +5379,8 @@ func _hero_respawns() -> void:
 	walker.position = hero_spawn
 	_move_body(walker)
 	life = life_max
-	resource = 0.0 if resource_spec[3] else float(resource_spec[1])
+	if not resource_spec[3]:  # the gained ones (Fury, Wrath) are kept as they were
+		resource = float(resource_spec[1])
 	hero_dead = false
 	walker_player.play(&"idle", 0.1)
 	_status("the hero stands again at its start")
@@ -5564,6 +5674,126 @@ func _play_on_picked(item: Dictionary) -> void:
 
 
 ## The piece's animation player (the standing one), made when it has none.
+## A script's idle (ActorSetIdleAnim): the piece stands playing its set's animation for `tag`, looped
+## (a zombie eating a body); its walk stays. Its own library: the shared one is every copy's. False
+## when the set has none.
+func set_idle_animation(piece: Node3D, tag: int) -> bool:
+	var g := _native_game()
+	var ani := _act_animation(g, piece, tag) if g != null else ""
+	var anim := _bound_animation(g, piece, piece.get_meta("app", ""), ani) if not ani.is_empty() else null
+	if anim == null:
+		return false
+	var player := _actor_player(piece)
+	var lib := AnimationLibrary.new()
+	var looped := anim.duplicate() as Animation
+	looped.loop_mode = Animation.LOOP_LINEAR
+	lib.add_animation(&"idle", looped)
+	if player.has_animation_library(&""):
+		var old := player.get_animation_library(&"")
+		if old.has_animation(&"walk"):
+			lib.add_animation(&"walk", old.get_animation(&"walk"))
+		player.remove_animation_library(&"")
+	player.add_animation_library(&"", lib)
+	if not piece.get_meta("acting", false):
+		player.play(&"idle", 0.2)
+		player.seek(randf() * looped.length, true)  # copies not in step
+	return true
+
+
+## A script's ActorSetEnemyTarget on a monster: awake and after the hero (the only target we have).
+func set_foe_hunting(piece: Node3D) -> void:
+	piece.set_meta("ai_off", false)
+	for w: Dictionary in wanderers:
+		if w["piece"] == piece:
+			w["hunting"] = true
+			w["seen_at"] = _now()
+			w["sight"] = maxf(float(w.get("sight", 0.0)), 60.0)
+
+
+## A script's ActorKill: a monster dies as if struck; anything else (the wagon barricade at the gate)
+## plays its Death once and stays in its Dead pose. False when it has no death to play.
+func kill_scripted(piece: Node3D) -> bool:
+	var g := _native_game()
+	if g == null or not is_instance_valid(piece):
+		return false
+	if monster_specs.has(piece.get_meta("actor", "")):
+		_hurt_foe(piece, INF)
+		return true
+	if bool(piece.get_meta("blocks", false)):
+		return true  # already being broken
+	if _blocks_way(piece):
+		_break_when_reached(g, piece)
+		return true
+	return _fall_apart(g, piece)
+
+
+## Is `piece` one of the things that block the walk map (the wagon across Tristram's west road)?
+func _blocks_way(piece: Node3D) -> bool:
+	return blockers.any(func(b: Dictionary) -> bool: return b["piece"] == piece)
+
+
+## A blocking thing a script kills (ActorKill "Barricade" as the summoner's wave comes): the foes near
+## walk up to it and beat on it, and it breaks after BREAK_TIME of that (or BREAK_WAIT if none comes);
+## then its squares are walkable. Our staging of the game's one call.
+const BREAK_REACH := 14.0   # game units (ours)
+const BREAK_CALL := 90.0    # foes this near are sent to it (ours)
+const BREAK_TIME := 2.5     # seconds (ours)
+const BREAK_WAIT := 15.0    # seconds (ours)
+
+
+func _break_when_reached(g: Object, piece: Node3D) -> void:
+	piece.set_meta("blocks", true)  # being broken: once
+	var beaten := 0.0
+	var waited := 0.0
+	while is_instance_valid(piece) and waited < BREAK_WAIT and beaten < BREAK_TIME:
+		await get_tree().create_timer(0.25).timeout
+		if not is_instance_valid(piece):
+			return
+		waited += 0.25
+		var at_it := 0
+		for foe: Node3D in world_actors:
+			if not foe.get_meta("creature", false) or not foe.visible or not _foe(foe) or foe.get_meta("dead", false):
+				continue
+			var d := piece.position - foe.position
+			var far := Vector2(d.x, d.y).length()
+			if far <= BREAK_REACH:
+				at_it += 1
+				foe.remove_meta("go_to")
+				if _now() >= float(foe.get_meta("next_swing", 0.0)):
+					foe.set_meta("next_swing", _now() + 1.2)
+					var s := foe.basis.x.length()
+					foe.basis = Basis(Vector3(0, 0, 1), atan2(d.y, d.x)).scaled(Vector3(s, s, s))
+					_act_once(g, foe, TAG_ATTACK, false, 0.05, false)
+			elif far <= BREAK_CALL and not foe.has_meta("go_to"):
+				foe.set_meta("ai_off", false)
+				foe.set_meta("go_to", piece.position - Vector3(d.x, d.y, 0).normalized() * (BREAK_REACH * 0.6))
+		if at_it > 0:
+			beaten += 0.25
+	if not is_instance_valid(piece):
+		return
+	for b: Dictionary in blockers:
+		if b["piece"] == piece and walk_map != null:
+			walk_map.set_blocked(b["keys"], false)
+	_fall_apart(g, piece)
+
+
+## Plays a thing's Death, then rests it Dead. False when it has none.
+func _fall_apart(g: Object, piece: Node3D) -> bool:
+	var fall := _act_once(g, piece, TAG_DEATH, true, 0.05, false)
+	if fall < 0.0:
+		return false
+	get_tree().create_timer(fall + 0.05).timeout.connect(func() -> void:
+		if is_instance_valid(piece):
+			_act_once(g, piece, TAG_DEAD, true, 0.1, false))
+	return true
+
+
+## A script's one-off animation (QActorAnim): played once, then the piece rests. False when none.
+func play_scripted_once(piece: Node3D, tag: int) -> bool:
+	var g := _native_game()
+	return g != null and _act_once(g, piece, tag, false, 0.1, false) >= 0.0
+
+
 func _actor_player(piece: Node3D) -> AnimationPlayer:
 	var player := piece.get_node_or_null("Idle") as AnimationPlayer
 	if player == null:

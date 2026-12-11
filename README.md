@@ -131,7 +131,22 @@ up to the cathedral's door and into the cathedral (laid out by our generator, be
 the road) stands as it is until a script wakes it (ActorEnableAI, ActorAddAITarget) or it is hit. A
 spawner with no quest range takes its group's; the group a Kill Group objective names comes as the
 last wave, once the other groups of its range are dead (our reading: the gate's crawlers come with
-the second wave, after Rumford speaks). Behind a roof or a
+the second wave, after Rumford speaks). Spawners marked AI Disabled wait for their scene
+(ActorEnableAI): at the gate the waves follow TristramIntroZombieAttack, so the order is Rumford's
+talk, the first wave, his second line and the second wave, the guard's call and the third wave, then
+the gate opens (ActorGizmoOperate) and Leah waits in the inn. The scene's starter waits for the hero
+within 100 of it, about 120 from the fight; when a wanted group's spawners sleep and nothing lives
+near the hero for 3 s, the starters near him fire (ours). A scene that waits for a group killed or a
+conversation finished earlier in the world hears it when it starts listening. What each spawner put
+out and the scenes run to their end are saved, so a loaded game does not replay the gate. A quest's
+conversation is heard once (Rumford's gate talk is not offered after the waves; the heard ones are
+saved). At the barricade (GateAttack_Part2) the summoner's zombies walk to the wagon and beat on it
+until it breaks (ActorKill; ours: 2.5 s of blows, 15 s at most), then the road is open. Friends'
+hits never kill: the archers' arrows and Rumford's sword (ActorSetAIState aggressive: he goes for
+the nearest foe within 45) wound and the hero finishes (ours). ActorSetIdleAnim and QActorAnim play
+the tag given (the zombies on the road eat), ActorKill plays a thing's death. A resource once filled (mana
+and the rest) is not lost by itself, only spent. At his first step the hero
+says his class's Player_EnteredGame_Float line. Behind a roof or a
 wall the hero shows as a pale silhouette (`viewer/silhouette.gdshader`, our own effect).
 Our choices where the data gives no rule are written in those files.
 **Monster brains**: each monster's AI behaviour (`.aib`, its states by slot) and states (`.ais`,

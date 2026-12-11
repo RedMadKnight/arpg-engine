@@ -484,6 +484,7 @@ func _vm(path: String) -> Dictionary:
 			return {}
 		var vm := Lua.new()
 		vm.globals.set_value("Hydra", hydra)
+		_load_library(vm)
 		var th := vm.start(vm.load_chunk(info["chunk"]), [], path)
 		vm.resume(th)
 		if th.failed != "":
@@ -491,6 +492,23 @@ func _vm(path: String) -> Dictionary:
 		vms[path] = {"vm": vm, "messages": info["messages"]}
 	var v: Variant = vms[path]
 	return v if v != null else {}
+
+
+## The game's own script library (Script\\HydraInit.scr: EscortWarp, AllDead, CallOnTable, ...), run in
+## every script's machine before the script: its globals are what the scripts call besides Hydra.
+const LIBRARY := "Script\\HydraInit.scr"
+var library_chunk: Variant = null  # its chunk once read, false when there is none
+
+
+func _load_library(vm: Lua) -> void:
+	if library_chunk == null:
+		var info: Dictionary = g.call("script_info", LIBRARY) if g.call("has", LIBRARY) else {}
+		library_chunk = info.get("chunk", false)
+	if library_chunk is Dictionary:
+		var th := vm.start(vm.load_chunk(library_chunk), [], LIBRARY)
+		vm.resume(th)
+		if th.failed != "":
+			_note("%s: %s" % [LIBRARY.get_file(), th.failed])
 
 
 func _active(id: float) -> bool:
@@ -572,6 +590,9 @@ func _run(vm: Lua, handler: String, args: Array, label: String) -> void:
 	_after(vm, th)
 
 
+const QUEUE_WAIT_MS := 20000  # the longest a script waits for an actor's queued walk (ours)
+
+
 func _after(vm: Lua, th: Lua.LuaThread) -> void:
 	if th.failed != "":
 		_note("%s: %s" % [th.name, th.failed])
@@ -588,6 +609,10 @@ func _process(_delta: float) -> void:
 	var now := Time.get_ticks_msec()
 	for t: Dictionary in threads.duplicate():
 		var waiting_talk: bool = t["wait"] == "conversation" and main.talk != null and String(main.talk.get("current")) != ""
+		if String(t["wait"]).begins_with("queue|"):  # an actor's queued walk (Leah to the gate first)
+			var walker := _piece(String(t["wait"]).get_slice("|", 1).to_float())
+			if walker != null and walker.has_meta("go_to") and now < int(t["until"]) + QUEUE_WAIT_MS:
+				continue
 		if now >= int(t["until"]) and not waiting_talk:
 			threads.erase(t)
 			var vm: Lua = t["vm"]
@@ -618,17 +643,33 @@ func _process(_delta: float) -> void:
 			continue
 		var at := _position(id)
 		var reach := _reach(a, msg)
-		var d := Vector2(hero.position.x - at.x, hero.position.y - at.y).length()
-		var now_in := d <= reach and absf(hero.position.z - at.z) < 25.0
+		# who must come in: the hero, or with an actor filter an actor of that SNO (Leah at the
+		# cathedral gate: her own arrival runs her part)
+		var who: float = PLAYER
+		var body: Node3D = hero
+		var want := _actor_filter(msg)
+		if want >= 0:
+			body = null
+			for other: float in _actors_of(want):
+				var op := _piece(other)
+				if op != null and op.is_visible_in_tree() and _active(other):
+					who = other
+					body = op
+					if Vector2(op.position.x - at.x, op.position.y - at.y).length() <= reach:
+						break
+			if body == null:
+				continue
+		var d := Vector2(body.position.x - at.x, body.position.y - at.y).length()
+		var now_in := d <= reach and absf(body.position.z - at.z) < 25.0
 		var was_in := inside.has(key)
 		if now_in and not was_in:
 			inside[key] = true
 			if ev != EV_TRIGGER_EXITED:
-				_run(v["vm"], String(msg["handler"]), [id, PLAYER, 0.0, 0.0, 0.0], label)
+				_run(v["vm"], String(msg["handler"]), [id, who, 0.0, 0.0, 0.0], label)
 		elif not now_in and was_in:
 			inside.erase(key)
 			if ev == EV_TRIGGER_EXITED:
-				_run(v["vm"], String(msg["handler"]), [id, PLAYER], label)
+				_run(v["vm"], String(msg["handler"]), [id, who], label)
 	for id: float in actors:  # queued fades: when the walk is done, or its time is up
 		var a: Dictionary = actors[id]
 		if a.has("delete_at") and not a["deleted"]:
@@ -1056,7 +1097,9 @@ func _build_hydra() -> void:
 	h.set_value("TimeGetGameTime", func(_a: Array) -> Array: return [Time.get_ticks_msec() * 60.0 / 1000.0])
 	h.set_value("Wait", func(a: Array) -> Variant:
 		return Lua.Suspend.new("", float(Lua._arg(a, 0) if Lua._arg(a, 0) != null else 0.0)))
-	h.set_value("WaitForQEmpty", func(_a: Array) -> Variant: return Lua.Suspend.new("", 0.5))
+	h.set_value("WaitForQEmpty", func(a: Array) -> Variant:  # (actor): until its queued walk is done
+		var id: Variant = Lua._arg(a, 0)
+		return Lua.Suspend.new("queue|%s" % id if id is float else "", 0.5))
 	h.set_value("WaitForConversationFinished", func(_a: Array) -> Variant: return Lua.Suspend.new("conversation", 0.1))
 	# quests, flags, events
 	h.set_value("QuestRangeValid", func(a: Array) -> Array:
@@ -1104,7 +1147,16 @@ func _build_hydra() -> void:
 	h.set_value("ActorIsAlive", func(a: Array) -> Array:
 		var id: Variant = Lua._arg(a, 0)
 		return [id is float and (id == PLAYER or (actors.has(id) and actors[id]["alive"] and not actors[id]["deleted"]))])
-	h.set_value("ActorIDFromName", func(a: Array) -> Array: return [_named(Lua.to_text(Lua._arg(a, 0)))])
+	h.set_value("ActorIDFromName", func(a: Array) -> Array:
+		var name := Lua.to_text(Lua._arg(a, 0))
+		var id: Variant = _named(name)
+		# "...Follower" (Leah_AdriasHutFollower) names the actor as the hero's follower: none until it
+		# follows (talked to), so the gate is not opened for a Leah who never came along
+		if id != null and name.to_lower().ends_with("follower"):
+			var piece := _piece(id)
+			if piece == null or not bool(piece.get_meta("follow", false)):
+				return [null]
+		return [id])
 	h.set_value("ActorsInGroup", func(a: Array) -> Array:
 		return [_table(by_group.get(hash33_ci(Lua.to_text(Lua._arg(a, 0))), []))])
 	h.set_value("ActorsLinkedByActor", func(a: Array) -> Array: return [_table(_linked(Lua._arg(a, 0), ""))])
@@ -1310,6 +1362,29 @@ func _build_hydra() -> void:
 		if sid is float and spawners.has(sid):  # a spawner switched on puts out its monsters
 			actors[sid]["dormant"] = on == null or on == false
 		return [])
+	h.set_value("ActorWarpToActor", func(a: Array) -> Array:  # (actor, to): put beside it (a follower left behind)
+		var piece := _piece(Lua._arg(a, 0))
+		var to: Variant = Lua._arg(a, 1)
+		_note("ActorWarpToActor %s %s" % [_shown(Lua._arg(a, 0)), _shown(to)])
+		if piece != null and to is float and (to == PLAYER or actors.has(to)):
+			main.warp_beside(piece, _position(to))  # a marker with no model (a trigger) by its place
+		return [])
+	h.set_value("ActorResetFollowTarget", func(_a: Array) -> Array: return [])  # ours follow the hero
+	h.set_value("GetActorVariable", func(a: Array) -> Array:  # (actor, name): what a script kept on it
+		var id: Variant = Lua._arg(a, 0)
+		if id is float and actors.has(id):
+			return [(actors[id].get("vars", {}) as Dictionary).get(Lua.to_text(Lua._arg(a, 1)))]
+		return [null])
+	h.set_value("SetActorVariable", func(a: Array) -> Array:  # (actor, name, value)
+		var id: Variant = Lua._arg(a, 0)
+		if id is float and actors.has(id):
+			var act: Dictionary = actors[id]
+			if not act.has("vars"):
+				act["vars"] = {}
+			act["vars"][Lua.to_text(Lua._arg(a, 1))] = Lua._arg(a, 2)
+		return [])
+	h.set_value("ActorGizmoIsDisabled", func(a: Array) -> Array:  # ours never are
+		return [false])
 	h.set_value("ActorGizmoIsDoorOpen", func(a: Array) -> Array:
 		var piece := _piece(Lua._arg(a, 0))
 		return [piece != null and bool(piece.get_meta("opened", false))])
@@ -1385,6 +1460,28 @@ func _piece(id: Variant) -> Node3D:
 
 static func _signed(v: int) -> int:
 	return v - 0x100000000 if v >= 0x80000000 else v
+
+
+## A message's actor filter (kind 4: an actor SNO handle), -1 when it has none.
+func _actor_filter(msg: Dictionary) -> int:
+	for f: Dictionary in msg["filters"]:
+		if int(f["kind"]) == FILTER_ACTOR and int(f["value"]) > 0:
+			return int(f["value"])
+	return -1
+
+
+## The live actors of an actor SNO (by its handle).
+func _actors_of(handle: int) -> Array:
+	var out := []
+	for id: float in actors:
+		var a: Dictionary = actors[id]
+		if a["deleted"] or not a["alive"] or String(a.get("actor", "")).is_empty():
+			continue
+		if not a.has("handle"):
+			a["handle"] = int(g.call("sno_handle", 1, String(a["actor"]).get_file().get_basename()))
+		if int(a["handle"]) == handle:
+			out.append(id)
+	return out
 
 
 func _shown(x: Variant) -> String:

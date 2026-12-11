@@ -5169,11 +5169,24 @@ func _restore_used() -> void:
 			continue
 		picked = piece
 		_play_on_picked(item)
-		var player := _actor_player(piece)
-		if player != null and player.is_playing():
-			player.seek(player.current_animation_length, true)
+		_settle_pose.call_deferred(piece)
 		_set_passage(piece, true)
 	picked = null
+
+
+## A used thing shown as it was left (an opened chest, a searched body lying where it fell): its use
+## animation jumped to its end once the piece is in the scene (before that the pose is not applied, the
+## animation ends unseen and its bones stay in the bind pose, a body standing up in a T).
+func _settle_pose(piece: Node3D) -> void:
+	if not is_instance_valid(piece):
+		return
+	if not piece.is_inside_tree():
+		await piece.tree_entered
+		await get_tree().process_frame
+	var player := _actor_player(piece)
+	if player != null and is_instance_valid(piece) and player.is_playing():
+		player.active = true
+		player.seek(player.current_animation_length, true)
 
 
 func _open_treasure(piece: Node3D) -> void:
@@ -5352,7 +5365,7 @@ func _quest_reward(quest: String, step: int) -> void:
 
 
 ## A script's ActorGizmoOperate: the gizmo (Tristram's gate when Rumford calls to open it) is used as
-## if the hero had clicked it, its copies too; it stays open ("opened").
+## if the hero had clicked it, its copies too; it stays open ("opened"), kept with the used things.
 func operate_scripted(piece: Node3D) -> void:
 	var keep := picked
 	for twin in _twins(piece) + [piece]:
@@ -5360,6 +5373,7 @@ func operate_scripted(piece: Node3D) -> void:
 		_play_on_picked(_use_item(twin))
 		_set_passage(twin, true)
 		twin.set_meta("opened", true)
+		_mark_used(twin, "opened")  # it stays open: the world built again, the game loaded
 	picked = keep
 
 
@@ -5602,6 +5616,20 @@ func _step_fighter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta:
 ## is put beside the hero when left more than FOLLOW_WARP behind. Our own movement, not the game's.
 const FOLLOW_GAP := 9.0     # game units (ours)
 const FOLLOW_WARP := 120.0  # game units (ours)
+
+
+## A script's ActorWarpToActor: `piece` stands on the free square nearest `to`, its walk dropped.
+func warp_beside(piece: Node3D, to: Vector3) -> void:
+	var spot := to
+	if walk_map != null and not walk_map.is_empty():
+		var cell := walk_map.nearest_walkable(spot, 10)
+		if walk_map.is_open(cell):
+			spot = walk_map.centre_of(cell)
+	piece.position = spot
+	_move_body(piece)
+	for w: Dictionary in wanderers:
+		if w["piece"] == piece:
+			w["path"] = PackedVector3Array()
 
 
 func _step_follower(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float) -> void:

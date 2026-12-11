@@ -173,6 +173,15 @@ trigger they name and an actor they wait for coming, and a scene that waits for 
 conversation finished earlier in the world hears it when it starts listening. A marker's links
 (`Marker.ptMarkerLinks`) name the actors a script reaches through it. What each spawner put out and
 the scenes run to their end are saved, so a loaded game does not replay them.
+Every script's machine first runs the game's own library, `Script\HydraInit.scr` (EscortWarp,
+AllDead, CallOnTable and the rest), so the scripts find the global functions they call. A trigger
+whose message names an actor SNO (filter 4: Leah at Old Tristram's gate) waits for that actor, not
+the hero, to come in; `WaitForQEmpty` waits for the actor's queued walk to end, so Leah reaches the
+gate before she opens it; actor variables (`Get/SetActorVariable`) are kept per actor; a name ending
+in "Follower" finds the actor only while it follows the hero. A gizmo a script operates stays open
+(kept with the used things, like a chest the hero opened), and a used thing shown again after a world
+is built gets its end pose once it is in the scene (a searched body lies; before, it stood in its
+bind pose).
 
 **The first two quests play to their end.** The Fallen Star: Rumford's talk at the gate, the first
 wave, his second line and the second wave, the guard's call and the third wave (spawners marked AI

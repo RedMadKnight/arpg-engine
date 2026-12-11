@@ -330,7 +330,12 @@ func _draw() -> void:
 			continue
 		var p: Vector2 = to_map.call(Vector2(piece.position.x, piece.position.y))
 		if inside.call(p):
-			draw_circle(p, 2.5, FOE)
+			var rank := String(main.call("_rank", piece))
+			if rank.is_empty():
+				draw_circle(p, 2.5, FOE)
+			else:  # an elite, a unique or a boss: bigger, in its rank's colour
+				draw_circle(p, 4.0, Color.BLACK)
+				draw_circle(p, 3.2, main.ElitesLib.COLOURS[rank])
 	# the hero: an arrow the way it faces (the model's +x forward); at the edge when the view is moved off
 	var face := Vector2(walker.basis.x.x, walker.basis.x.y).normalized()
 	var f := Vector2(face.dot(right), -face.dot(up))

@@ -234,6 +234,24 @@ counting as the hero's. A swing or a skill aimed at the ground turns the hero to
 30 units whose direction is nearest the pointer's, when within 50 degrees of it. Ours: the reaches, the
 share, the arc.
 
+**Champions, rares and bosses** (`viewer/elites.gd`): a generated level's packs may be champion packs
+(3 or 4 champions sharing an affix, 8%) or a rare with 2 to 5 minions (two affixes, 6%; ours). The
+affixes come from GameBalance\MonsterAffixes.gam (type 18, 664-byte rows: Frequency, ValidFor,
+AffixType 9, Shown, the champion's and the rare's power; d3sno's row layout) with their names in
+MonsterAffixNames.stl; a rare's name is a prefix and a suffix from MonsterNames.gam (type 19: prefix
+or suffix, the affix the words go with) in MonsterNames.stl, in the monster's sex. The monster file's
+flags give the rest (bit 0 unique, bit 5 boss, bit 4 female). Elites, uniques and bosses: their name
+in their rank's colour with their affixes, a light at their feet (not the minions), a bigger dot on
+the minimap; more life, damage and experience (ours: champion 3x life, rare 4x, minion 1.5x); their
+treasure class by rank (rare, champion, champion minion of the monster file), a boss's or unique's
+First Kill treasure once per hero (kept as `first_kills`), the game's Elite Killed sound. A boss
+within 70 units keeps a wide bar at the top. The affixes' powers are not run yet (Fast quickens).
+
+**Music and buttons**: the start screens and the loading screen play the game's title screen
+playlist (music_titlescreen.mus), until the world's own music starts. Buttons click
+(UI_Generic_Button_Click, in the menus UI_Console_mainMenu_click) and the menus' buttons sound when
+the pointer comes onto them (UI_Console_mouseover_light). The choice of these is ours.
+
 **Films**: the game's films (`Data_D3\Locale\enUS\Cutscenes\*.ogv`, Ogg Theora, with the `.sbt`
 subtitles beside them) play over the game, which waits; Esc, Space, Enter or a click skips one
 (`viewer/cutscene.gd`). The game's scripts start the interstitials (`PlayCutsceneForPlayer(n)`, e.g.

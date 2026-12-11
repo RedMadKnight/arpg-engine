@@ -1,0 +1,157 @@
+## Elite monsters: champions, rares and the rares' minions, from the game's data, and the ranks the
+## monster files give (Monster flags: bit 0 Is Unique, bit 5 Is Boss, bit 4 Is Female; d3sno's names).
+##
+## From the data (GameBalance, d3sno's row layouts, switch build):
+## - MonsterAffixes.gam (table type 18, slot 0xE8, 664-byte rows): the row name (pair at 0x0), Frequency
+##   (0x18), ValidFor (0x24: 2 only on the ranged-only affixes, our reading), AffixType (0x2C: 9 the
+##   elite affixes), Shown (0x34), and the power a champion and a rare get (On_Spawn_Power_Champion
+##   0x228, On_Spawn_Power_Rare 0x22C, power SNOs). Their names: MonsterAffixNames.stl under the row name.
+## - MonsterNames.gam (type 19, slot 0xF8, 160-byte rows): the row name (pair at 0x0: ColdAuraPrefix001),
+##   AffixType (0x18: 0 prefix, 1 suffix) and AffixEffect (0x1C, text: the affix the name goes with, or
+##   Generic). Their words: MonsterNames.stl under the row name, "[m]...[f]..." when they differ by sex.
+##
+## Ours: how many affixes, packs and minions, the life, damage, speed and experience multipliers, the
+## colours; the affixes' powers are not run yet (only Fast quickens): they are shown, as in the game.
+extends RefCounted
+
+const AFFIX_FILE := "GameBalance\\MonsterAffixes.gam"
+const NAME_FILE := "GameBalance\\MonsterNames.gam"
+const AFFIX_SLOT := 0xE8
+const AFFIX_ROW := 664
+const NAME_SLOT := 0xF8
+const NAME_ROW := 160
+const ELITE_AFFIX := 9
+const RANGED_ONLY := 2
+
+const FLAG_UNIQUE := 1
+const FLAG_FEMALE := 16
+const FLAG_BOSS := 32
+
+const CHAMPION := "champion"
+const RARE := "rare"
+const MINION := "minion"
+const UNIQUE := "unique"
+const BOSS := "boss"
+
+## rank -> [life, damage, experience] multipliers (ours)
+const SCALES := {CHAMPION: [3.0, 1.5, 3.0], RARE: [4.0, 1.75, 5.0], MINION: [1.5, 1.2, 2.0],
+		UNIQUE: [1.0, 1.5, 5.0], BOSS: [1.0, 2.0, 10.0]}
+## rank -> colour of its name, its bar, its light and its minimap dot (ours, as the game's look)
+const COLOURS := {CHAMPION: Color(0.45, 0.62, 1.0), RARE: Color(1.0, 0.88, 0.3), MINION: Color(0.95, 0.85, 0.55),
+		UNIQUE: Color(1.0, 0.6, 0.2), BOSS: Color(1.0, 0.45, 0.15)}
+## rank -> treasure class index of the monster file (first kill, normal, rare, champion, champion minion)
+const TREASURE := {CHAMPION: 3, RARE: 2, MINION: 4}
+const AFFIX_COUNT := {CHAMPION: 1, RARE: 2}  # ours, for the early levels
+const FAST := "Fast"
+const FAST_SPEED := 1.35  # ours
+
+var affixes: Array = []     # {"key", "text", "frequency", "champion", "rare"}
+var prefixes := {}          # affix key or "Generic" -> [word]
+var suffixes := {}
+
+
+func _init(g: Object, locale: String) -> void:
+	var texts := _list(g, "MonsterAffixNames", locale)
+	var b: PackedByteArray = g.call("read", AFFIX_FILE) if g.call("has", AFFIX_FILE) else PackedByteArray()
+	for at: int in _rows(b, AFFIX_SLOT, AFFIX_ROW):
+		var key := _text(b, at)
+		if b.decode_s32(at + 0x2C) != ELITE_AFFIX or b.decode_s32(at + 0x18) <= 0 or b.decode_s32(at + 0x34) == 0 \
+				or b.decode_s32(at + 0x24) == RANGED_ONLY or key.contains("Don't Use"):
+			continue
+		var text := String(texts.get(_hash(key), ""))
+		if text.is_empty():
+			continue
+		affixes.append({"key": key, "text": text, "frequency": b.decode_s32(at + 0x18),
+				"champion": b.decode_s32(at + 0x228) > 0, "rare": b.decode_s32(at + 0x22C) > 0})
+	var words := _list(g, "MonsterNames", locale)
+	var n: PackedByteArray = g.call("read", NAME_FILE) if g.call("has", NAME_FILE) else PackedByteArray()
+	for at: int in _rows(n, NAME_SLOT, NAME_ROW):
+		var word := String(words.get(_hash(_text(n, at)), ""))
+		if word.is_empty():
+			continue
+		var effect := n.slice(at + 0x1C, at + 0x9C).get_string_from_ascii()
+		var into: Dictionary = prefixes if n.decode_s32(at + 0x18) == 0 else suffixes
+		if not into.has(effect):
+			into[effect] = []
+		into[effect].append(word)
+
+
+static func _list(g: Object, name: String, locale: String) -> Dictionary:
+	for loc: String in [locale, "enUS"]:
+		var path := "StringList\\" + name + ".stl|" + loc
+		if g.call("has", path):
+			return g.call("string_list", path)
+	return {}
+
+
+static func _hash(s: String) -> int:
+	return ClassDB.class_call_static("D3Game", "hash33", s)
+
+
+static func _rows(b: PackedByteArray, slot: int, row: int) -> Array:
+	var out: Array = []
+	if b.size() < slot + 8:
+		return out
+	var at := b.decode_u32(slot) + 0x10
+	var size := b.decode_u32(slot + 4)
+	if at + size > b.size():
+		return out
+	for k in range(0, size - row + 1, row):
+		out.append(at + k)
+	return out
+
+
+## A row's name: the (offset, size) pair at its start, the offset from the file's 16-byte header.
+static func _text(b: PackedByteArray, at: int) -> String:
+	var o := b.decode_u32(at) + 0x10
+	var size := b.decode_u32(at + 4)
+	return b.slice(o, o + size).get_string_from_ascii() if size > 0 and o + size <= b.size() else ""
+
+
+## `count` different affixes a `rank` can have, by their frequencies.
+func roll(rng: RandomNumberGenerator, rank: String) -> Array:
+	var pool := affixes.filter(func(a: Dictionary) -> bool: return bool(a[rank]))
+	var out: Array = []
+	for k in int(AFFIX_COUNT.get(rank, 1)):
+		var total := 0
+		for a: Dictionary in pool:
+			total += int(a["frequency"])
+		if total <= 0:
+			break
+		var r := rng.randi_range(0, total - 1)
+		for a: Dictionary in pool:
+			r -= int(a["frequency"])
+			if r < 0:
+				out.append(a)
+				pool.erase(a)
+				break
+	return out
+
+
+## A rare's name: a prefix and a suffix, of its first affix when the lists have words for it, else
+## generic ones; in the monster's sex where the words differ.
+func rare_name(rng: RandomNumberGenerator, rolled: Array, female: bool) -> String:
+	var pick := func(by: Dictionary) -> String:
+		var key := String(rolled[0]["key"]) if not rolled.is_empty() else ""
+		var list: Array = by.get(key, []) if rng.randf() < 0.5 else []
+		if list.is_empty():
+			list = by.get("Generic", [])
+		return _sexed(String(list[rng.randi_range(0, list.size() - 1)]), female) if not list.is_empty() else ""
+	return (pick.call(prefixes) + pick.call(suffixes)).strip_edges()
+
+
+static func _sexed(word: String, female: bool) -> String:
+	var m := word.find("[m]")
+	var f := word.find("[f]")
+	if m < 0 or f < 0:
+		return word
+	return word.substr(f + 3) if female else word.substr(m + 3, f - m - 3)
+
+
+## The rank a monster file gives (its flags): boss, unique or "".
+static func rank_of_flags(flags: int) -> String:
+	if flags & FLAG_BOSS:
+		return BOSS
+	if flags & FLAG_UNIQUE:
+		return UNIQUE
+	return ""

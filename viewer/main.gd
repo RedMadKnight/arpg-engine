@@ -266,6 +266,9 @@ func _ready() -> void:
 	sfx = SfxLib.new()
 	sfx.audio = audio
 	add_child(sfx)
+	for b: Node in find_children("*", "BaseButton", true, false):  # the buttons' sounds
+		_sound_button(b)
+	get_tree().node_added.connect(_sound_button)
 	menus.call("remember_bus_levels")
 	menus.call("apply_sound")
 	menus.call("apply_video")
@@ -401,6 +404,8 @@ func _process(_delta: float) -> void:
 	_spin_preview(_delta)
 	_arrive_landing()
 	_populate()
+	_watch_boss(_delta)
+	_menu_music()
 	_check_ways()
 	_check_waypoints()
 	_check_save_points()
@@ -561,6 +566,7 @@ func _show_mesh(handle: int) -> void:
 
 
 func _clear_model() -> void:
+	world_sound_on = false
 	if audio != null:
 		audio.call("stop")
 	if talk != null:
@@ -1860,6 +1866,8 @@ const HudScript := preload("res://viewer/hud.gd")
 const QuestTracker := preload("res://viewer/quest_tracker.gd")
 var quest_tracker: Control = null
 const Minimap := preload("res://viewer/minimap.gd")
+const ElitesLib := preload("res://viewer/elites.gd")
+var elites: RefCounted = null  # the monster affixes and rare names, read on first use
 var minimap: Control = null
 const Cutscene := preload("res://viewer/cutscene.gd")
 var cutscene: CanvasLayer = null  # the game's films (cutscene.gd)
@@ -2859,10 +2867,10 @@ func _strike(damage: float) -> int:
 		var reach := HIT_REACH * maxf(1.0, piece.basis.x.length())
 		if Vector2(d.x, d.y).length() > reach or absf(rad_to_deg(angle_difference(facing, atan2(d.y, d.x)))) > HIT_ARC:
 			continue
-		var top: float = monster_specs[piece.get_meta("actor")][1] * _scalar("health")
+		var top: float = _life_top(piece)
 		var life := float(piece.get_meta("life", top)) - damage
 		piece.set_meta("life", life)
-		hud.set_target(_creature_name(piece), maxf(life, 0.0), top)
+		_show_target(piece, life, top)
 		if sfx != null:
 			sfx.call("play_hit", SfxLib.hero_blow(player_choice), piece.global_position)
 		if life <= 0.0:
@@ -2941,6 +2949,8 @@ func _break_thing(g: Object, piece: Node3D) -> void:
 
 
 func _creature_name(piece: Node3D) -> String:
+	if piece.has_meta("elite_name"):
+		return String(piece.get_meta("elite_name"))
 	var actor := String(piece.get_meta("actor", ""))
 	var shown := _display_name(actor)
 	return shown if not shown.is_empty() else actor.get_file().get_basename()
@@ -2971,7 +2981,8 @@ func _foe(piece: Node3D) -> bool:
 		monster_specs[actor] = [not m.is_empty() and int(m.get("type", -1)) not in FRIENDLY_TYPES,
 				maxf(1.0, base * (mods[4] if mods.size() > 4 and mods[4] > 0.0 else 1.0)),
 				idle if idle > 0.0 else AWARE_FALLBACK,
-				maxf(idle if idle > 0.0 else AWARE_FALLBACK, float(m.get("combat_radius", 0.0)))]
+				maxf(idle if idle > 0.0 else AWARE_FALLBACK, float(m.get("combat_radius", 0.0))),
+				int(m.get("flags", 0))]
 	return monster_specs[actor][0]
 
 
@@ -3415,9 +3426,11 @@ func _face_actor_to(piece: Node3D, p: Vector3) -> void:
 
 ## The world's music and ambience start; the talk module gets the game, the text locale and its
 ## conversation index (built once, here, while the world is loading).
+var world_sound_on := false  # the shown world's music started (the menus' music then waits)
 func _start_world_sound(g: Object, w: Dictionary) -> void:
 	_while_loading(func() -> void: audio.call("prepare_world", g, w), 0.96)
 	audio.call("start_world", g, w)
+	world_sound_on = true
 	sfx.set("g", g)
 	sfx.set("players", world_players)
 	talk.set("g", g)
@@ -3487,13 +3500,29 @@ func _reward(g: Object, piece: Node3D) -> void:
 	if loot == null:
 		return
 	var hard := _difficulty_row()
-	_gain_xp(g, int(loot.call("kill_xp", MONSTER_LEVEL, float(hard.get("xp_bonus", 0.0)) + float(gear_stats().get("xp_bonus", 0.0)))))
+	var rank := _rank(piece)
+	var scale: Array = ElitesLib.SCALES.get(rank, [1.0, 1.0, 1.0])
+	_gain_xp(g, int(float(loot.call("kill_xp", MONSTER_LEVEL, float(hard.get("xp_bonus", 0.0)) + float(gear_stats().get("xp_bonus", 0.0)))) * float(scale[2])))
 	var mon := String((g.call("actor_info", String(piece.get_meta("actor", ""))) as Dictionary).get("monster", ""))
 	var m: Dictionary = g.call("monster_info", mon) if not mon.is_empty() and g.call("has", mon) else {}
 	var treasure: Array = m.get("treasure", [])
-	if treasure.size() < 2 or String(treasure[1]).is_empty():
+	# a boss's or unique's first kill by this hero: its First Kill treasure too (kept with the hero)
+	if rank in [ElitesLib.BOSS, ElitesLib.UNIQUE] and not treasure.is_empty() and not String(treasure[0]).is_empty():
+		var firsts: Dictionary = current_hero.get("first_kills", {})
+		if not firsts.has(mon):
+			firsts[mon] = true
+			current_hero["first_kills"] = firsts
+			_drop_treasure(g, String(treasure[0]), piece.position)
+	if rank in [ElitesLib.BOSS, ElitesLib.UNIQUE]:
+		_status("%s: killed" % _creature_name(piece))
+	if rank in [ElitesLib.BOSS, ElitesLib.UNIQUE, ElitesLib.CHAMPION, ElitesLib.RARE] and audio != null:
+		audio.call("play_sound", ELITE_KILLED)  # the game's sound for an elite killed
+	var which := int(ElitesLib.TREASURE.get(rank, 1))
+	if treasure.size() <= which or String(treasure[which]).is_empty():
+		which = 1
+	if treasure.size() < 2 or String(treasure[which]).is_empty():
 		return
-	_drop_treasure(g, String(treasure[1]), piece.position)
+	_drop_treasure(g, String(treasure[which]), piece.position)
 
 
 ## Experience gained: levels reached, the hero's new attributes, the level-up line.
@@ -3936,6 +3965,7 @@ func _loading_tick(done: float) -> void:
 	if now - loading_drawn < 50:
 		return
 	loading_drawn = now
+	_menu_music()
 	menus.call("set_loading_progress", maxf(done, float(menus.get("loading_done"))))
 	# the window's messages answered too: without them the system takes the window for hung after a few
 	# seconds and shows a frozen copy of it (the diamonds stop); input waits (loading_input_off)
@@ -4374,6 +4404,10 @@ const POPULATION_AREA := 3000.0  # ours: walkable square units per pack
 const POPULATION_PACKS := 30     # ours: at most, a level
 const POPULATION_KEEP := 45.0    # ours: no pack this near the hero's arrival, or another pack
 const POPULATION_UNIQUE := 0.35  # ours: the chance each unique of the list is there
+const POPULATION_CHAMPION := 0.08  # ours: the chance a pack is a champion pack
+const POPULATION_RARE := 0.06      # ours: the chance a pack is a rare with its minions
+const CHAMPIONS := Vector2i(3, 4)    # ours: champions in a pack
+const RARE_MINIONS := Vector2i(2, 5) # ours: a rare's minions
 
 
 func _area_population(g: Object, handle: int) -> Array:
@@ -4407,6 +4441,112 @@ func _area_population(g: Object, handle: int) -> Array:
 ## the entry's fewest and most) over the walkable ground, away from the hero's arrival and from each
 ## other, and its uniques by chance. Ours: the number of packs, their spacing, the chances, the seed
 ## (the hero, the world and its layout: the same packs each time the level is built).
+## The menus' music (audio.gd menu_music) while a start screen or the loading screen is up.
+func _menu_music() -> void:
+	if audio == null or bool(audio.get("menu_on")) or game.game_dir.is_empty():
+		return
+	if menus.call("is_loading"):  # (over the start screens while a hero's world is built)
+		if not world_sound_on:  # not once the new world's sound has started
+			audio.call("menu_music", _native_game())
+	elif menus.start.is_visible_in_tree() or menus.heroes_screen.is_visible_in_tree() or menus.create_screen.is_visible_in_tree():
+		world_sound_on = false
+		audio.call("menu_music", _native_game())
+
+
+## A button's sounds (audio.gd): a click when pressed (the start screens' own click in the menus),
+## and in the menus a light sound when the pointer comes onto it.
+func _sound_button(n: Node) -> void:
+	if not n is BaseButton or n.has_meta("sounded"):
+		return
+	var b := n as BaseButton
+	b.set_meta("sounded", true)
+	b.pressed.connect(func() -> void:
+		_ui_sound(AudioLib.MENU_CLICK if menus != null and menus.is_ancestor_of(b) else AudioLib.CLICK))
+	b.mouse_entered.connect(func() -> void:
+		if menus != null and menus.is_ancestor_of(b) and not b.disabled:
+			_ui_sound(AudioLib.HOVER))
+
+
+func _ui_sound(sound: String) -> void:
+	if audio == null:
+		return
+	if audio.get("g") == null:
+		if game.game_dir.is_empty():
+			return
+		audio.set("g", _native_game())
+	audio.call("play_sound", sound)
+
+
+## The rank of a foe: what the population made it (champion, rare, minion), else what its monster file
+## says (boss, unique), else "".
+func _rank(piece: Node3D) -> String:
+	if piece.has_meta("rank"):
+		return String(piece.get_meta("rank"))
+	var actor := String(piece.get_meta("actor", ""))
+	if not monster_specs.has(actor) and not _foe(piece):  # _foe reads the monster's file once
+		return ""
+	var spec: Array = monster_specs.get(actor, [])
+	return ElitesLib.rank_of_flags(int(spec[4])) if spec.size() > 4 and bool(spec[0]) else ""
+
+
+## A foe's life maximum: its monster's (by level and Health modifier), the difficulty's, its rank's.
+func _life_top(piece: Node3D) -> float:
+	_foe(piece)  # the monster's numbers, read once
+	return float(monster_specs[piece.get_meta("actor")][1]) * _scalar("health") * float(piece.get_meta("life_scale", 1.0))
+
+
+## The bar at the top for a creature hit: its name, life, and (elites, uniques, bosses) colour, affixes.
+func _show_target(piece: Node3D, life: float, top: float) -> void:
+	var rank := _rank(piece)
+	hud.set_target(_creature_name(piece), maxf(life, 0.0), top, ElitesLib.COLOURS.get(rank, Color.WHITE),
+			", ".join(piece.get_meta("affixes", [])), rank == ElitesLib.BOSS)
+
+
+const ELITE_KILLED := "Sound\\UI_Elite_Killed.snd"
+
+
+## A boss near the hero, alive and in sight: its bar stays at the top (a big one) while it is near.
+const BOSS_NEAR := 70.0  # game units (ours)
+var boss_clock := 0.0
+func _watch_boss(delta: float) -> void:
+	boss_clock -= delta
+	if boss_clock > 0.0 or walker == null or hud == null or menus.call("is_loading"):
+		return
+	boss_clock = 0.25
+	for piece: Node3D in world_actors:
+		if not is_instance_valid(piece) or not piece.visible or piece.get_meta("dead", false) \
+				or not piece.get_meta("creature", false) or _flat_distance(piece.position, walker.position) > BOSS_NEAR:
+			continue
+		if not _foe(piece) or _rank(piece) != ElitesLib.BOSS:
+			continue
+		var top := _life_top(piece)
+		_show_target(piece, float(piece.get_meta("life", top)), top)
+		return
+
+
+## A monster of a pack made an elite: its rank, name and affixes; its life, damage (and with Fast, its
+## speed) scaled; a light of its rank's colour at its feet (ours, as the game's glow).
+func _make_elite(piece: Node3D, rank: String, rolled: Array, name := "") -> void:
+	var scale: Array = ElitesLib.SCALES[rank]
+	piece.set_meta("rank", rank)
+	piece.set_meta("affixes", rolled.map(func(a: Dictionary) -> String: return String(a["text"])))
+	piece.set_meta("life_scale", float(scale[0]))
+	piece.set_meta("damage_scale", float(scale[1]))
+	for a: Dictionary in rolled:
+		if String(a["key"]) == ElitesLib.FAST:
+			piece.set_meta("speed", ElitesLib.FAST_SPEED)
+	if not name.is_empty():
+		piece.set_meta("elite_name", name)
+	if rank != ElitesLib.MINION:
+		var glow := OmniLight3D.new()
+		glow.light_color = ElitesLib.COLOURS[rank]
+		glow.light_energy = 2.0
+		glow.omni_range = 7.0
+		glow.shadow_enabled = false
+		glow.position = Vector3(0, 0, 2.0) / maxf(piece.basis.x.length(), 0.01)
+		piece.add_child(glow)
+
+
 func _populate() -> void:
 	if population_due.is_empty() or walker == null or walk_map == null or menus.call("is_loading"):
 		return
@@ -4450,22 +4590,45 @@ func _populate() -> void:
 				taken.append(at)
 				return at
 		return Vector3.INF
-	var put := func(e: Array, count: int) -> void:
+	if elites == null:
+		elites = ElitesLib.new(g, name_locale)
+	var made := {ElitesLib.CHAMPION: 0, ElitesLib.RARE: 0}
+	var put := func(e: Array, count: int, rank := "") -> void:
 		var at: Vector3 = spots.call()
 		if at == Vector3.INF:
 			return
+		var rolled: Array = elites.call("roll", rng, rank) if not rank.is_empty() else []
 		for k in count:
 			var off := Vector3(rng.randf_range(-6.0, 6.0), rng.randf_range(-6.0, 6.0), 0.0)
 			var spot: Vector3 = walk_map.centre_of(walk_map.nearest_walkable(at + off, 8))
-			if spawn_monster(String(e[0]), spot, false) != null:
-				placed[0] += 1
+			var piece := spawn_monster(String(e[0]), spot, false)
+			if piece == null:
+				continue
+			placed[0] += 1
+			if rank == ElitesLib.CHAMPION:
+				_make_elite(piece, rank, rolled)
+			elif rank == ElitesLib.RARE and k == 0:  # the rare leads, its minions follow it
+				_foe(piece)
+				var female := (int(monster_specs[piece.get_meta("actor")][4]) & ElitesLib.FLAG_FEMALE) != 0
+				_make_elite(piece, rank, rolled, String(elites.call("rare_name", rng, rolled, female)))
+			elif rank == ElitesLib.RARE:
+				_make_elite(piece, ElitesLib.MINION, [])
+		if not rank.is_empty():
+			made[rank] += 1
 	for k in packs if not normal.is_empty() else 0:
 		var e: Array = normal[rng.randi_range(0, normal.size() - 1)]
-		put.call(e, rng.randi_range(int(e[2]), int(e[3])))
+		var roll := rng.randf()
+		if roll < POPULATION_RARE:
+			put.call(e, 1 + clampi(rng.randi_range(int(e[2]), int(e[3])), RARE_MINIONS.x, RARE_MINIONS.y), ElitesLib.RARE)
+		elif roll < POPULATION_RARE + POPULATION_CHAMPION:
+			put.call(e, rng.randi_range(CHAMPIONS.x, CHAMPIONS.y), ElitesLib.CHAMPION)
+		else:
+			put.call(e, rng.randi_range(int(e[2]), int(e[3])))
 	for e: Array in uniques:
 		if rng.randf() < POPULATION_UNIQUE:
 			put.call(e, 1)
-	_status("%d monsters in %d packs (the level area's population)" % [placed[0], packs])
+	_status("%d monsters in %d packs (%d champion, %d rare; the level area's population)" % [placed[0], packs,
+			made[ElitesLib.CHAMPION], made[ElitesLib.RARE]])
 
 
 func _arrive_landing() -> void:
@@ -6115,7 +6278,7 @@ const FIGHT_CLOSE := 7.0
 const FIGHT_EVERY := 1.4    # seconds between swings (ours)
 const FIGHT_SHARE := 0.2    # of the foe's life maximum per swing (ours)
 const COMPANION_REACH := 35.0  # game units from the hero a companion takes foes within (ours)
-const COMPANION_SHARE := 0.1   # of the foe's life maximum per companion's swing (ours)
+const COMPANION_SHARE := 0.5   # of the hero's swing per companion's swing (ours)
 
 
 ## A fighter goes to the nearest foe within FIGHT_REACH and swings at it. With `around` (a companion:
@@ -6167,7 +6330,7 @@ func _step_fighter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta:
 	var foe := best
 	get_tree().create_timer(maxf(length, 0.0) * HIT_AT).timeout.connect(func() -> void:
 		if is_instance_valid(foe) and is_instance_valid(piece) and _foe(foe):
-			var damage: float = monster_specs[foe.get_meta("actor")][1] * _scalar("health") * share
+			var damage: float = _life_top(foe) * share if around == Vector3.INF else _weapon_hit() * _damage_scale() * share
 			if around != Vector3.INF and not foe.get_meta("dead", false):
 				_hurt_foe(foe, damage)  # a companion's blows kill, the kill counting as the hero's
 			else:
@@ -6305,7 +6468,7 @@ func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: f
 	w["think"] = float(w.get("think", 0.0)) - delta
 	if w["think"] <= 0.0 or not w.has("act"):
 		w["think"] = BRAIN_THINK
-		var top: float = monster_specs[piece.get_meta("actor")][1] * _scalar("health")
+		var top: float = _life_top(piece)
 		var there := walker != null and not hero_dead and absf(to_hero.z) <= 8.0
 		var seen := {"has_target": has, "hero_there": there, "distance": distance,
 				"life": float(piece.get_meta("life", top)) / top,
@@ -6469,13 +6632,13 @@ func _guard_arrow(guard: Node3D, foe: Node3D, fake: bool) -> void:
 	fly.tween_callback(func() -> void:
 		arrow.queue_free()
 		if not fake and is_instance_valid(foe) and _foe(foe):
-			_wound_foe(foe, monster_specs[foe.get_meta("actor")][1] * _scalar("health") * GUARD_DAMAGE_SHARE))
+			_wound_foe(foe, _life_top(foe) * GUARD_DAMAGE_SHARE))
 
 
 ## A friend's hit (an archer's arrow, Rumford's sword): it hurts and the foe flinches, but never kills:
 ## the killing is the hero's (our choice, after the scenes' ActorSetNoDamage on the town's fighters).
 func _wound_foe(piece: Node3D, damage: float) -> void:
-	var top: float = monster_specs[piece.get_meta("actor")][1] * _scalar("health")
+	var top: float = _life_top(piece)
 	var life := float(piece.get_meta("life", top))
 	if life <= 1.0:
 		return
@@ -6487,7 +6650,7 @@ func _wound_foe(piece: Node3D, damage: float) -> void:
 ## Takes `damage` off a foe's life: it flinches, or dies (and rewards as the hero's kills do).
 func _hurt_foe(piece: Node3D, damage: float) -> void:
 	var g := _native_game()
-	var top: float = monster_specs[piece.get_meta("actor")][1] * _scalar("health")
+	var top: float = _life_top(piece)
 	var life := float(piece.get_meta("life", top)) - damage
 	piece.set_meta("life", life)
 	piece.set_meta("ai_off", false)  # hit, it wakes (our choice)
@@ -6602,6 +6765,7 @@ func _wander(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float
 ## Moves a wanderer `left` game units along its path, turned the way it goes; stops (and rests a
 ## moment) when someone is in the way, and stands when the path ends.
 func _advance(w: Dictionary, piece: Node3D, player: AnimationPlayer, left: float) -> void:
+	left *= float(piece.get_meta("speed", 1.0))  # an elite's Fast
 	var path: PackedVector3Array = w["path"]
 	var blocked := false
 	while left > 0.0 and not path.is_empty():
@@ -6690,7 +6854,8 @@ func _monster_lands(piece: Node3D, reach: float) -> void:
 	var d := walker.position - piece.position
 	if Vector2(d.x, d.y).length() > reach * 1.3:
 		return
-	life -= randf_range(MONSTER_DAMAGE.x, MONSTER_DAMAGE.y) * _scalar("damage") * (1.0 - _armour_reduction())
+	life -= randf_range(MONSTER_DAMAGE.x, MONSTER_DAMAGE.y) * _scalar("damage") * (1.0 - _armour_reduction()) \
+			* float(piece.get_meta("damage_scale", 1.0))
 	last_hurt = _now()
 	if sfx != null:
 		sfx.call("play_hit", "blunt", walker.global_position)
@@ -6933,6 +7098,12 @@ func _set_hovered(piece: Node3D) -> void:
 	var actor := String(piece.get_meta("actor", ""))
 	var name := _display_name(actor) if game_names else ""
 	hover_label.text = name if not name.is_empty() else actor.get_file().get_basename()
+	var rank := _rank(piece) if piece.get_meta("creature", false) else ""
+	if not rank.is_empty():  # an elite, a unique or a boss: its name, its affixes, its rank's colour
+		colour = ElitesLib.COLOURS[rank]
+		hover_label.text = _creature_name(piece)
+		if not (piece.get_meta("affixes", []) as Array).is_empty():
+			hover_label.text += "\n" + ", ".join(piece.get_meta("affixes"))
 	hover_label.add_theme_color_override("font_color", colour)
 	hover_label.reset_size()
 	hover_label.visible = true

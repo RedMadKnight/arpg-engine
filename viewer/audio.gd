@@ -27,6 +27,17 @@ var random_wait: Array[float] = [-1.0, -1.0]
 var fade: Tween = null
 var muted := false
 var streams := {}            # "bank|hash" -> AudioStream (null when unreadable)
+var menu_on := false         # the menus' music plays (the start screens, the loading screen)
+
+## The menus' music: the game's title screen playlist (music_titlescreen.mus, 9 entries of the title
+## and credits bank), played like a world's; it goes on through the loading screen until the world's
+## own music starts (start_world). The choice of that playlist is ours.
+const MENU_MUSIC := "Music\\music_titlescreen.mus"
+## The buttons' sounds (Sound\\UI_*.snd, the game's): a click, the start screens' click, a light
+## mouse-over. Which goes with which button is ours.
+const CLICK := "Sound\\UI_Generic_Button_Click.snd"
+const MENU_CLICK := "Sound\\UI_Console_mainMenu_click.snd"
+const HOVER := "Sound\\UI_Console_mouseover_light.snd"
 
 
 func _ready() -> void:
@@ -66,7 +77,21 @@ func prepare_world(game: Object, world: Dictionary) -> void:
 var prepared: Dictionary = {}  # ambience sound -> its stream, decoded by prepare_world
 
 
+func menu_music(game: Object) -> void:
+	if menu_on or game == null:
+		return
+	stop()
+	g = game
+	if not g.call("has", MENU_MUSIC):
+		return
+	music = g.call("music_info", MENU_MUSIC)
+	if not music.get("entries", []).is_empty():
+		music_wait = 0.0
+		menu_on = true
+
+
 func start_world(game: Object, world: Dictionary) -> void:
+	menu_on = false
 	stop()
 	g = game
 	var mus := String(world.get("music", ""))
@@ -87,17 +112,22 @@ func start_world(game: Object, world: Dictionary) -> void:
 		random_wait[i] = _random_period(i)
 
 
+## Everything stops, except the menus' music (it goes on through the loading screen).
 func stop() -> void:
-	for p: AudioStreamPlayer in [music_player, ambient_player, voice_player] + effect_players:
+	for p: AudioStreamPlayer in [ambient_player, voice_player] + effect_players:
 		if p != null:
 			p.stop()
+	random_wait = [-1.0, -1.0]
+	ambient = {}
+	if menu_on:
+		return
+	if music_player != null:
+		music_player.stop()
 	if fade != null:
 		fade.kill()
 	music = {}
-	ambient = {}
 	music_end = -1.0
 	music_wait = -1.0
-	random_wait = [-1.0, -1.0]
 
 
 func toggle_mute() -> bool:

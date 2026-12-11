@@ -43,6 +43,8 @@ const GLOBE_FPS := 20.0
 var target_box: VBoxContainer  # the attacked creature: its name and life, at the top
 var target_name: Label
 var target_bar: ProgressBar
+var target_line: Label          # an elite's affixes under its name
+var target_fill: StyleBoxFlat
 var target_until := 0.0
 const TARGET_SHOWN := 5.0      # seconds after the last update
 var xp_bar: ProgressBar        # the experience to the next level, under the bar of skills
@@ -83,11 +85,19 @@ func _ready() -> void:
 	target_name.add_theme_color_override("font_outline_color", Color.BLACK)
 	target_name.add_theme_constant_override("outline_size", 4)
 	target_box.add_child(target_name)
+	target_line = Label.new()
+	target_line.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	target_line.add_theme_color_override("font_outline_color", Color.BLACK)
+	target_line.add_theme_constant_override("outline_size", 3)
+	target_line.add_theme_font_size_override("font_size", 13)
+	target_line.visible = false
+	target_box.add_child(target_line)
 	target_bar = ProgressBar.new()
 	target_bar.custom_minimum_size = Vector2(320, 14)
 	target_bar.show_percentage = false
 	var fill := StyleBoxFlat.new()
 	fill.bg_color = Color(0.7, 0.06, 0.05)
+	target_fill = fill
 	target_bar.add_theme_stylebox_override("fill", fill)
 	var back := StyleBoxFlat.new()
 	back.bg_color = Color(0.05, 0.03, 0.03, 0.85)
@@ -262,9 +272,16 @@ func set_resource(name: String, value: float, maximum: float, colour: Color) -> 
 	resource_globe.tooltip_text = "%s %d / %d" % [name, int(value), int(maximum)]
 
 
-## The attacked creature's name and life (shown for TARGET_SHOWN seconds; dead at 0).
-func set_target(name: String, value: float, maximum: float) -> void:
+## The attacked creature's name and life (shown for TARGET_SHOWN seconds; dead at 0). An elite, a
+## unique or a boss: its name in its rank's colour, its affixes under it, a wider bar.
+func set_target(name: String, value: float, maximum: float, colour := Color.WHITE, line := "", big := false) -> void:
 	target_name.text = name if value > 0.0 else name + " (dead)"
+	target_name.add_theme_color_override("font_color", colour)
+	target_name.add_theme_font_size_override("font_size", 22 if big else 16)
+	target_line.text = line
+	target_line.visible = not line.is_empty()
+	target_bar.custom_minimum_size = Vector2(520 if big else 320, 18 if big else 14)
+	target_fill.bg_color = Color(0.85, 0.3, 0.05) if big else Color(0.7, 0.06, 0.05)
 	target_bar.max_value = maximum
 	target_bar.value = value
 	target_box.visible = true

@@ -127,7 +127,8 @@ moves on when its once-only sequences have run; the scenes hear the hero enter a
 and an actor they wait for come. Taking a way reports the world entered; a portal with World To
 Choose set and no world leads back where the hero came from; a quest item given meets Possess Item.
 So the second quest plays through Adria's hut and cellar (Leah, the zombies, the journal, the key)
-up to the cathedral's door; the cathedral is generated at play and not built yet.
+up to the cathedral's door; the cathedral is generated at play and not built yet. Behind a roof or a
+wall the hero shows as a pale silhouette (`viewer/silhouette.gdshader`, our own effect).
 Our choices where the data gives no rule are written in those files.
 **Monster brains**: each monster's AI behaviour (`.aib`, its states by slot) and states (`.ais`,
 lists of decisions: priority, weight, cool-downs, conditions, the power to use and the state to

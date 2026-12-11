@@ -2319,6 +2319,7 @@ func _place_hero(g: Object, root: Node3D, at: Vector3, turn: float) -> bool:
 		piece.queue_free()
 		return false
 	_arm_hero(g, piece, app)
+	_show_through(piece)
 	walker = piece
 	walker.set_meta("actor", player_choice)  # its footsteps (sfx.gd)
 	walker_player = world_players.back()
@@ -5136,6 +5137,16 @@ var lightmapped: Array[ShaderMaterial] = []  # the location's materials with a l
 var lightmap_strength := 1.0
 const WATER_SHADER := preload("res://viewer/water.gdshader")
 const VEIL_SHADER := preload("res://viewer/veil.gdshader")
+const SILHOUETTE_SHADER := preload("res://viewer/silhouette.gdshader")
+
+
+## The hero's meshes get an overlay that shows them through roofs and walls (viewer/silhouette.gdshader).
+func _show_through(piece: Node3D) -> void:
+	var overlay := ShaderMaterial.new()
+	overlay.shader = SILHOUETTE_SHADER
+	for mesh: Node in piece.find_children("*", "MeshInstance3D", true, false):
+		(mesh as MeshInstance3D).material_overlay = overlay
+
 
 
 ## A check box for the mist, fog and cloud surfaces of a location (drawn by our own reading).

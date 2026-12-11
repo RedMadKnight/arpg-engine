@@ -115,7 +115,11 @@ Conductors (`.con`, `conductor_info`: phases of sequences, each with its message
 Lua chunk, by d3sno's ConductorDefinition) run scripted scenes: phase 0's sequences listen the whole
 run, the next phase starts its own and waits for its messages, `ConductorAdvancePhase` moves on. A
 marker's links (`Marker.ptMarkerLinks`) name the actors a script reaches through it. At the inn,
-after Leah's talk the villagers turn into zombies, and killing them moves the quest on.
+after Leah's talk the villagers turn into zombies, and killing them moves the quest on. A conductor's
+proxy starts its scene when the story brings it into the world (its quest range starts to hold; a
+range holds from its start step to its end step, both included); the scenes also hear kills of an
+actor and steps completed. So the first quest plays to its end: the gate, the inn, Rumford at the
+barricade, the Wretched Mothers' trigger and the Queen, and Rumford's thanks.
 Our choices where the data gives no rule are written in those files.
 **Monster brains**: each monster's AI behaviour (`.aib`, its states by slot) and states (`.ais`,
 lists of decisions: priority, weight, cool-downs, conditions, the power to use and the state to

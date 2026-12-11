@@ -80,6 +80,7 @@ var spawners: Array = []      # ids of spawner markers
 var conductors := {}          # conductor name -> {"id", "vm", "info", "phase", "listen", "stopped"}
 const EV_STEP_BECAME_CURRENT := 28  # a conductor's sequence waiting on a quest step (filters: quest, step name)
 const FILTER_GROUP := 17
+const FILTER_ACTOR := 4  # an actor SNO
 const FILTER_QUEST := 15
 
 
@@ -149,6 +150,24 @@ func world_ready(entries: Array) -> void:
 	for id: float in actors:
 		if _active(id):
 			_fire(id, EV_ENTERED_WORLD, [id, PLAYER])
+	_appear()
+
+
+## A placed actor the story brings into the world (one with a quest range, when the range starts to
+## hold) is spawned for its own scripts: the Spawned message with itself as the spawned and the
+## spawner (how the conductor proxies' GenericConductorStartOnActorSpawned starts their scene). Once
+## per showing. Our choice: those with no range are left out, as they hold the adventure mode's and
+## the random events' scenes (X1_OpenWorld, bounties), which the story does not play.
+func _appear() -> void:
+	for id: float in actors.keys():
+		var a: Dictionary = actors[id]
+		var on := _active(id)
+		if on and not a.get("appeared", false) and not a.get("spawned", false) and not spawners.has(id) \
+				and not a["hosts"].is_empty() and not String(a["range"]).is_empty():
+			a["appeared"] = true
+			_fire(id, EV_SPAWNED, [id, id])
+		elif not on:
+			a["appeared"] = false
 
 
 ## --- Conductors (.con): a scripted scene in phases. ConductorStart loads its chunk in a Lua state of
@@ -288,6 +307,7 @@ func apply_ranges() -> void:
 
 func _on_quests_changed() -> void:
 	apply_ranges()
+	_appear()
 	for name: String in conductors.keys():
 		_fire_conductor(name, EV_STEP_BECAME_CURRENT, [], func(msg: Dictionary) -> bool:
 			var quest := ""
@@ -298,10 +318,23 @@ func _on_quests_changed() -> void:
 				elif int(f["kind"]) == FILTER_STRING_HASH:
 					step = String(f["text"])
 			return not quest.is_empty() and quests.step_is_current(quest, step))
+	# a step completed: a message naming the quest and step waits for that one (the conductors'),
+	# one naming none hears each change
+	var step_done := func(msg: Dictionary) -> bool:
+		var quest := ""
+		var step := ""
+		for f: Dictionary in msg["filters"]:
+			if int(f["kind"]) == FILTER_QUEST:
+				quest = "Quest\\" + String(f["text"]) + ".qst"
+			elif int(f["kind"]) == FILTER_STRING_HASH:
+				step = String(f["text"])
+		if quest.is_empty() or step.is_empty():
+			return true
+		return quests.step_is_done(quest, step)
 	for id: float in actors.keys():
 		if _active(id):
 			_fire(id, EV_RANGE_CHANGED, [id])
-			_fire(id, EV_STEP_COMPLETED, [id])
+			_fire(id, EV_STEP_COMPLETED, [id], step_done)
 
 
 ## Runs the handlers of an actor's scripts that answer an event (and whose filters fit `check`).
@@ -447,6 +480,14 @@ func conversation_played(conversation: String) -> void:
 func killed(piece: Node3D) -> void:
 	var actor := String(piece.get_meta("actor", ""))
 	quests.happened("monster", actor)
+	if not conductors.is_empty():  # the scenes counting kills of an actor (filter: its actor SNO)
+		var handle := int(g.call("sno_handle", 1, actor.get_file().get_basename()))
+		for cn: String in conductors.keys():
+			_fire_conductor(cn, EV_ACTOR_KILLED, [float(piece.get_meta("script_id", -1)), PLAYER], func(msg: Dictionary) -> bool:
+				for f: Dictionary in msg["filters"]:
+					if int(f["kind"]) == FILTER_ACTOR:
+						return int(f["value"]) == handle
+				return false)
 	if not piece.has_meta("script_id"):
 		return
 	var id := float(piece.get_meta("script_id"))
@@ -785,7 +826,10 @@ func _build_hydra() -> void:
 		var id: Variant = Lua._arg(a, 0)
 		var list := Lua.to_text(Lua._arg(a, 1))
 		if id is float:
-			conversation_lists[id] = "ConversationList\\%s.cnl" % list
+			var cnl := "ConversationList\\%s.cnl" % list
+			if conversation_lists.get(id, "") == cnl:  # set again each heart beat: said once
+				return []
+			conversation_lists[id] = cnl
 			_note("%s talks from %s" % [actors.get(id, {}).get("name", "?"), list])
 		return [])
 	h.set_value("ActorPlayRandomConversationFromList", func(a: Array) -> Array:

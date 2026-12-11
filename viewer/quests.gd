@@ -6,8 +6,9 @@
 ##   is none of its steps (one of its completion steps, or -1) ends the quest, and the act's next quest
 ##   becomes the current one, waiting for its unassigned set. A next step of -2 leaves the step as it
 ##   is (sets that lead there count other ways of getting on).
-## - A quest range part (start quest and step, end quest and step) holds from its start up to, not
-##   including, its end. A start without a quest is the end's quest; a step that is not one of the
+## - A quest range part (start quest and step, end quest and step) holds from its start to its end,
+##   both included (a range from step 27 to 27 is that step; the Wretched Queen, from 66 to 27, is
+##   there to be killed in 27; with the end left out Rumford would be nowhere in 27). A start without a quest is the end's quest; a step that is not one of the
 ##   quest's steps or completion steps is its beginning (as -1); a completion step and -3 its end.
 ## - Objectives: 0 a conversation played, 2 a monster killed, 3 an actor used, 4 a level area entered,
 ##   6 a world entered, 8 a quest completed, 11 a group killed, 12 a game flag set, 13 an event, 14 a
@@ -195,7 +196,7 @@ func _range_active(path: String) -> bool:
 		if story.has(start_q) and (end_q.is_empty() or story.has(end_q)):
 			var from := place(start_q, start_step)
 			var to := place(end_q, end_step) if not end_q.is_empty() else 1 << 30
-			if now >= from and now < to:
+			if now >= from and now <= to:  # both ends inclusive
 				return true
 			continue
 		# a quest outside the act: its own state
@@ -205,7 +206,7 @@ func _range_active(path: String) -> bool:
 		var at := _step_place(q, int(state[q]))
 		var lo := _step_place(q, start_step)
 		var hi := _step_place(end_q, end_step) if end_q == q else STORY_STEP
-		if at >= lo and at < hi:
+		if at >= lo and at <= hi:
 			return true
 	return false
 
@@ -220,6 +221,22 @@ func step_is_current(quest: String, step_name_or_uid: Variant) -> bool:
 				return String(st["name"]).to_lower() == String(step_name_or_uid).to_lower()
 		return false
 	return cur == int(step_name_or_uid)
+
+
+## Whether the quest has gone past a step (by name or uid): it is further on in the step order.
+func step_is_done(quest: String, step_name_or_uid: Variant) -> bool:
+	if not state.has(quest):
+		return false
+	var uid := -1
+	if step_name_or_uid is String:
+		for st: Dictionary in info(quest).get("steps", []):
+			if String(st["name"]).to_lower() == String(step_name_or_uid).to_lower():
+				uid = int(st["uid"])
+	else:
+		uid = int(step_name_or_uid)
+	if uid < 0:
+		return false
+	return _step_place(quest, int(state[quest])) > _step_place(quest, uid)
 
 
 func step_name(quest: String) -> String:

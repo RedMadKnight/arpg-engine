@@ -1101,6 +1101,8 @@ func _build_hydra() -> void:
 		var item := Lua.to_text(Lua._arg(a, 0))
 		_note("quest item " + item)
 		quests.flags["item:" + item] = true
+		if main != null:
+			main.call("give_quest_item", item)  # into the hero's backpack
 		quests.happened("item", item)
 		return [])
 	h.set_value("ActorSetPrimaryGroup", func(a: Array) -> Array:

@@ -96,6 +96,10 @@ struct ItemType {
 	int32_t labels[5] = { -1, -1, -1, -1, -1 };  // +0x4C
 };
 
+struct AffixAttribute {
+	int32_t attribute = -1, param = -1;
+	std::vector<uint8_t> code;
+};
 struct Item {
 	std::string name;
 	int32_t gbid = -1;
@@ -107,6 +111,15 @@ struct Item {
 	int32_t level = 0, required_level = 0;
 	int32_t labels[5] = { -1, -1, -1, -1, -1 };
 	float damage_min = 0, damage_delta = 0, attacks_per_second = 0, armor = 0;
+	// a legendary's: random affixes besides its own (+0x34), its drop weight (+0x164), its six affix
+	// families (+0x188, gbids as the affixes' AffixFamily0, -1 none) and their levels (+0x1A0)
+	int32_t bonus_affixes = 0, legendary_weight = 0;
+	int32_t max_stack = 0;  // +0x44: how many share one place (0 or 1: none)
+	int32_t bonus_major = 0, bonus_minor = 0;  // +0x38, +0x3C: random primary and secondary affixes
+	int32_t legendary_families[6] = { -1, -1, -1, -1, -1, -1 };
+	int32_t legendary_levels[6] = { 0, 0, 0, 0, 0, 0 };
+	// its own attributes (ptAttributes: the pair at +0x108, 24-byte specifiers as an affix's)
+	std::vector<AffixAttribute> attributes;
 };
 
 // A hero class (type 7, heroes: slot 0x98, 264-byte rows; HeroData): male and female actors (+0x18,
@@ -131,10 +144,6 @@ struct Label {
 // family (+0x7C), the item types it may roll on (+0xA4, 24 gbids, -1 unused), its quality levels
 // (+0x164), its type (+0x168) and group (+0x218), and four attributes from +0x170, 24 bytes each: the
 // attribute id (+0), its parameter (+4) and the formula's code, the pair at +0x10.
-struct AffixAttribute {
-	int32_t attribute = -1, param = -1;
-	std::vector<uint8_t> code;
-};
 struct Affix {
 	std::string name;
 	int32_t frequency = 0, level_min = 0, level_max = 0, required_level = 0, family = -1;

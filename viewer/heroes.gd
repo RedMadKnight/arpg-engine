@@ -131,6 +131,8 @@ static func read(id: String) -> Dictionary:
 			var sq := int(it.get("square_index", 0))
 			var key := str(int(it.get("id", {}).get("id_low", 0)))
 			var entry := {"gbid": gbid, "x": sq % COLUMNS, "y": sq / COLUMNS, "tall": bool(tall.get(key, false))}
+			if int(gen.get("stack_size", 1)) > 1:  # a stack
+				entry["count"] = int(gen["stack_size"])
 			if not affixes.is_empty():
 				entry["affixes"] = affixes
 				entry["seed"] = int(gen.get("seed", 0))
@@ -138,7 +140,7 @@ static func read(id: String) -> Dictionary:
 		else:
 			for body: int in BODY_SLOTS:
 				if BODY_SLOTS[body] == slot:  # a gbid, or with affixes {"gbid", "affixes", "seed"}
-					equipped[str(body)] = gbid if affixes.is_empty() else \
+					equipped[str(body)] = gbid if affixes.is_empty() and int(gen.get("seed", 0)) == 0 else \
 							{"gbid": gbid, "affixes": affixes, "seed": int(gen.get("seed", 0))}
 	hero["carried"] = carried
 	hero["equipped"] = equipped
@@ -342,7 +344,7 @@ static func _fill_record(rec: Dictionary, hero: Dictionary) -> Dictionary:
 			if pool.has(k) and not pool[k].is_empty():
 				var it: Dictionary = pool[k].pop_front()
 				used[int(it.get("id", {}).get("id_low", 0))] = true
-				if not affixes.is_empty() or (it.get("generator", {}) as Dictionary).has("base_affixes"):
+				if not affixes.is_empty() or seed_value != 0 or (it.get("generator", {}) as Dictionary).has("base_affixes"):
 					it["generator"]["base_affixes"] = affixes
 					it["generator"]["seed"] = seed_value
 				kept.append(it)
@@ -361,6 +363,7 @@ static func _fill_record(rec: Dictionary, hero: Dictionary) -> Dictionary:
 		for e: Dictionary in hero.get("carried", []):
 			var it: Dictionary = place.call(int(e.get("gbid", -1)), BACKPACK, int(e.get("y", 0)) * COLUMNS + int(e.get("x", 0)),
 					Array(e.get("affixes", [])), int(e.get("seed", 0)))
+			it["generator"]["stack_size"] = maxi(1, int(e.get("count", 1)))
 			if bool(e.get("tall", false)):
 				tall[str(int(it["id"]["id_low"]))] = true
 		var worn: Dictionary = hero.get("equipped", {})

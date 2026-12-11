@@ -30,7 +30,21 @@
 ## only those whose attributes the hero's numbers use (AFFIX_STATS). An attribute's value is its
 ## formula run with the item level (formula class 2) and the item's seed, so that the item's affix
 ## gbids and seed (kept in the save's base_affixes and seed) give the same values when read again.
+##
+## Legendary and unique items (item flags 0 and 2) never drop by label; instead a wearable drop is
+## one of them with LEGENDARY_ODDS (ours), picked by its legendary drop weight (+0x164) among those
+## not above the monster's level by more than LEVEL_SLACK (else the lowest). Its affixes are its own:
+## for each of its legendary affix families (+0x188) the family's affix (of any affix table) whose
+## level range holds the family's level (+0x1A0; 0: the item's level), plus its bonus affixes (+0x34)
+## and its major and minor ones (+0x38, +0x3C) rolled as a magic item's; its own attributes
+## (ptAttributes) count too. Quest items (type Quest) never drop; the quest
+## scripts give them (main.gd give_quest_item).
 extends RefCounted
+
+const LEGENDARY_ODDS := 0.02
+## Never a legendary drop: test only 8, deprecated 9, hardcore only 19, torment only 21, tiered loot
+## run only 23 (as NEVER_DROPS).
+const NEVER_LEGENDARY := (1 << 8) | (1 << 9) | (1 << 19) | (1 << 21) | (1 << 23)
 
 const AFFIX_TABLE := "1xx_AffixList.gam"
 ## Affix attributes the hero's numbers use (Switch attribute ids, d3sno ps3_attributes switch_id).
@@ -70,6 +84,8 @@ var by_label := {}              # label -> items
 var conditions := {}            # path -> condition_info
 var affixes: Array = []         # the affixes that may roll (read on first use)
 var affix_by_gbid := {}         # affix gbid -> its row
+var by_family := {}             # affix family gbid -> its affixes
+var legendaries: Array = []     # the legendary and unique items that may drop (read on first use)
 ## The player the conditions test: its hero class index (Characters.gam order), gender and level.
 var player := {"class": -1, "female": false, "level": 1}
 
@@ -290,11 +306,22 @@ func hero_stats(actor: String, level: int, bonus := {}) -> Dictionary:
 func _read_affixes() -> void:
 	if not affix_by_gbid.is_empty():
 		return
-	for f: String in g.call("list", "GameBalance" + char(92) + "*.gam"):
-		if f.get_file().to_lower() != AFFIX_TABLE.to_lower():
-			continue
+	# every affix table read for the legendaries' families (AFFIX_TABLE first: its rows win); the
+	# random affixes come from AFFIX_TABLE only
+	var files: Array = Array(g.call("list", "GameBalance" + char(92) + "*.gam")).filter(func(f: String) -> bool:
+		return f.get_file().to_lower().ends_with("affixlist.gam"))
+	files.sort_custom(func(a: String, b: String) -> bool: return a.get_file().to_lower() == AFFIX_TABLE.to_lower())
+	for f: String in files:
+		var main_table := f.get_file().to_lower() == AFFIX_TABLE.to_lower()
 		for a: Dictionary in (g.call("balance_info", f) as Dictionary).get("affixes", []):
+			if affix_by_gbid.has(int(a["gbid"])):
+				continue
 			affix_by_gbid[int(a["gbid"])] = a
+			if not by_family.has(int(a["family"])):
+				by_family[int(a["family"])] = []
+			by_family[int(a["family"])].append(a)
+			if not main_table:
+				continue
 			var attrs: Array = a["attributes"]
 			if int(a["frequency"]) > 0 and not attrs.is_empty() and not (a["allowed_types"] as PackedInt32Array).is_empty() \
 					and attrs.all(func(x: Dictionary) -> bool: return AFFIX_STATS.has(int(x["attribute"]))):
@@ -322,22 +349,96 @@ func wearable(row: Dictionary) -> bool:
 	return false
 
 
-## A dropped item: a wearable row rolled normal, magic or rare (a copy with its affixes), else the row.
-func enchant(row: Dictionary) -> Dictionary:
+## Whether an item is a quest item (its type or a parent type is Quest).
+func is_quest(row: Dictionary) -> bool:
+	return type_chain(int(row.get("type", -1))).any(func(t: int) -> bool: return String(item_types[t]["name"]) == "Quest")
+
+
+static func is_legendary(row: Dictionary) -> bool:
+	return int(row.get("flags", 0)) & (FLAG_LEGENDARY | FLAG_UNIQUE) != 0
+
+
+## A dropped item: a wearable row is now and then a legendary instead (LEGENDARY_ODDS), else rolled
+## normal, magic or rare (a copy with its affixes); any other row as it is.
+func enchant(row: Dictionary, level := 0) -> Dictionary:
 	if not wearable(row):
 		return row
+	if randf() < LEGENDARY_ODDS:
+		var leg := legendary(level if level > 0 else int(row.get("level", 1)))
+		if not leg.is_empty():
+			return leg
 	var r := randf()
 	var count := 0 if r < QUALITY_ODDS[0] else (1 + randi() % 2 if r < QUALITY_ODDS[1] else 3 + randi() % 2)
 	if count == 0:
 		return row
+	var picked := _random_affixes(row, count, {})
+	if picked.is_empty():
+		return row
+	return restore(row, picked, randi() & 0x7FFFFFFF)
+
+
+## A legendary or unique item for a monster of `level`, with its affixes; {} when none fits.
+func legendary(level: int) -> Dictionary:
+	if legendaries.is_empty():
+		for it: Dictionary in items:
+			if is_legendary(it) and int(it.get("legendary_weight", 0)) > 0 and not int(it["flags"]) & NEVER_LEGENDARY \
+					and wearable(it) and not is_quest(it):
+				legendaries.append(it)
+	var fit := legendaries.filter(func(it: Dictionary) -> bool: return int(it["level"]) <= level + LEVEL_SLACK)
+	if fit.is_empty() and not legendaries.is_empty():
+		var low := 1 << 30
+		for it: Dictionary in legendaries:
+			low = mini(low, int(it["level"]))
+		fit = legendaries.filter(func(it: Dictionary) -> bool: return int(it["level"]) == low)
+	if fit.is_empty():
+		return {}
+	var total := 0
+	for it: Dictionary in fit:
+		total += int(it["legendary_weight"])
+	var roll := randi() % maxi(total, 1)
+	var row: Dictionary = fit[0]
+	for it: Dictionary in fit:
+		roll -= int(it["legendary_weight"])
+		if roll < 0:
+			row = it
+			break
+	_read_affixes()
+	var picked: Array = []
+	var families := {}
+	var own_level := maxi(1, int(row.get("level", 1)))
+	for k in 6:
+		var fam := int(row["legendary_families"][k])
+		var list: Array = by_family.get(fam, [])
+		if fam == -1 or fam == 0 or list.is_empty():
+			continue
+		var at := int(row["legendary_levels"][k]) if int(row["legendary_levels"][k]) > 0 else own_level
+		var best: Dictionary = list[0]
+		for a: Dictionary in list:  # the tier whose range holds the level, else the highest below it
+			if int(a["level_min"]) <= at and at <= maxi(int(a["level_max"]), int(a["level_min"])):
+				best = a
+				break
+			if int(a["level_min"]) <= at and int(a["level_min"]) > int(best["level_min"]):
+				best = a
+		picked.append(int(best["gbid"]))
+		families[fam] = true
+	var extra := int(row.get("bonus_affixes", 0)) + int(row.get("bonus_major", 0)) + int(row.get("bonus_minor", 0))
+	picked.append_array(_random_affixes(row, extra, families))
+	return restore(row, picked, randi() & 0x7FFFFFFF)
+
+
+## `count` affixes for an item, by frequency, one per family (none of `families`), only of the
+## attributes the hero uses (AFFIX_STATS); fewer when not enough fit.
+func _random_affixes(row: Dictionary, count: int, families: Dictionary) -> Array:
+	if count <= 0:
+		return []
 	_read_affixes()
 	var level := maxi(1, int(row.get("level", 1)))
 	var chain := type_chain(int(row.get("type", -1)))
 	var fit := affixes.filter(func(a: Dictionary) -> bool:
 		return int(a["level_min"]) <= level and level <= maxi(int(a["level_max"]), int(a["level_min"])) \
 				and Array(a["allowed_types"]).any(func(t: int) -> bool: return chain.has(t)))
+	fit = fit.filter(func(a: Dictionary) -> bool: return not families.has(int(a["family"])))
 	var picked: Array = []
-	var families := {}
 	while picked.size() < count and not fit.is_empty():
 		var total := 0
 		for a: Dictionary in fit:
@@ -355,15 +456,14 @@ func enchant(row: Dictionary) -> Dictionary:
 			families[fam] = true
 		fit = fit.filter(func(a: Dictionary) -> bool:
 			return a != chosen and not families.has(int(a["family"])))
-	if picked.is_empty():
-		return row
-	return restore(row, picked, randi() & 0x7FFFFFFF)
+	return picked
 
 
 ## An item row with its affixes (gbids) and seed: a copy holding "affixes", "seed", "quality"
-## (1 magic, 2 rare) and "stats" (attribute name -> amount).
+## (1 magic, 2 rare, 3 legendary or unique) and "stats" (attribute name -> amount; a legendary's own
+## attributes counted too).
 func restore(row: Dictionary, gbids: Array, seed_value: int) -> Dictionary:
-	if gbids.is_empty():
+	if gbids.is_empty() and not is_legendary(row):
 		return row
 	_read_affixes()
 	var it := row.duplicate()
@@ -378,8 +478,15 @@ func restore(row: Dictionary, gbids: Array, seed_value: int) -> Dictionary:
 				continue
 			var v: Dictionary = g.call("formula_run", attrs[j]["code"], {2: level}, "", seed_value + 31 * i + j)
 			stats[name] = int(stats.get(name, 0)) + int(round(float(v.get("value", 0.0))))
+	if is_legendary(row):
+		var own: Array = row.get("attributes", [])
+		for j in own.size():
+			var name: String = AFFIX_STATS.get(int(own[j]["attribute"]), "")
+			if not name.is_empty() and not (own[j]["code"] as PackedByteArray).is_empty():
+				var v: Dictionary = g.call("formula_run", own[j]["code"], {2: level}, "", seed_value + 997 + j)
+				stats[name] = int(stats.get(name, 0)) + int(round(float(v.get("value", 0.0))))
 	it["affixes"] = gbids.map(func(x: Variant) -> int: return int(x))
 	it["seed"] = seed_value
-	it["quality"] = 1 if gbids.size() <= 2 else 2
+	it["quality"] = 3 if is_legendary(row) else (1 if gbids.size() <= 2 else 2)
 	it["stats"] = stats
 	return it

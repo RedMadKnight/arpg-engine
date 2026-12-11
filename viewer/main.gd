@@ -3066,7 +3066,7 @@ func _reward(g: Object, piece: Node3D) -> void:
 	var at := piece.position
 	for d: Dictionary in found:  # a wearable item rolled normal, magic or rare (loot.gd enchant)
 		if d.has("item"):
-			d["item"] = loot.call("enchant", d["item"])
+			d["item"] = loot.call("enchant", d["item"], MONSTER_LEVEL)
 	get_tree().create_timer(DROP_DELAY).timeout.connect(func() -> void:
 		for d: Dictionary in found:
 			_drop(g, d, at))
@@ -3145,7 +3145,7 @@ func _drop(g: Object, d: Dictionary, at: Vector3) -> void:
 	label.pixel_size = 0.0015
 	label.font_size = 28
 	label.outline_size = 8
-	label.modulate = Color(0.95, 0.85, 0.4) if d.has("gold") else Color(0.92, 0.92, 0.92)
+	label.modulate = Color(0.95, 0.85, 0.4) if d.has("gold") else quality_colour(it)
 	label.position = Vector3(0, 0, DROP_NAME_HEIGHT)
 	label.name = "Label"
 	label.visible = bool(_setting("item_labels", true))
@@ -3289,7 +3289,8 @@ func _play_hero(hero: Dictionary) -> void:
 	for e: Dictionary in hero.get("carried", []):
 		var it := _saved_item(e)
 		if not it.is_empty():
-			carried.append({"item": it, "x": int(e["x"]), "y": int(e["y"]), "tall": bool(e.get("tall", false))})
+			carried.append({"item": it, "x": int(e["x"]), "y": int(e["y"]), "tall": bool(e.get("tall", false)),
+					"count": maxi(1, int(e.get("count", 1)))})
 	var worn: Dictionary = hero.get("equipped", {})
 	for slot: String in worn:
 		var it := _saved_item(worn[slot])
@@ -4081,6 +4082,8 @@ func _save_hero() -> void:
 	current_hero["waypoints"] = reached_waypoints.duplicate()
 	current_hero["carried"] = carried.map(func(e: Dictionary) -> Dictionary:
 		var out := {"gbid": int(e["item"].get("gbid", 0)), "x": e["x"], "y": e["y"], "tall": e["tall"]}
+		if int(e.get("count", 1)) > 1:  # a stack: how many
+			out["count"] = int(e["count"])
 		if e["item"].has("affixes"):  # an item with affixes: their gbids and the seed of their values
 			out["affixes"] = e["item"]["affixes"]
 			out["seed"] = int(e["item"].get("seed", 0))
@@ -4097,6 +4100,11 @@ func _save_hero() -> void:
 		current_hero["flags"] = (quests.get("flags") as Dictionary).keys()
 	current_hero["played"] = int(Time.get_unix_time_from_system())
 	HeroesLib.write(current_hero)
+
+
+const POTION_HEAL := 0.6  # the share of life a health potion gives back (ours)
+const POTION_COOLDOWN := 30.0  # seconds before a potion can be drunk again (ours)
+var potion_drunk := 0  # when the last potion was drunk (ticks ms), 0 never
 
 
 ## --- Attributes: the items' and the points' share (attributes_panel.gd) ---
@@ -4143,7 +4151,8 @@ func attribute_bonus(points := false) -> Dictionary:
 func _saved_item(saved: Variant) -> Dictionary:
 	var gbid := int(saved.get("gbid", 0)) if saved is Dictionary else int(saved)
 	var row: Dictionary = (loot.get("by_gbid") as Dictionary).get(gbid, {})
-	if row.is_empty() or not saved is Dictionary or (saved.get("affixes", []) as Array).is_empty():
+	if row.is_empty() or not saved is Dictionary or \
+			((saved.get("affixes", []) as Array).is_empty() and not LootLib.is_legendary(row)):
 		return row
 	return loot.call("restore", row, saved["affixes"], int(saved.get("seed", 0)))
 
@@ -4194,12 +4203,20 @@ func _slots_for(item: Dictionary) -> Array:
 
 
 ## Puts an item in the backpack's first free place. False when there is none.
-func add_carried(item: Dictionary) -> bool:
+func add_carried(item: Dictionary, count := 1) -> bool:
+	var most := int(item.get("max_stack", 0))
+	if most > 1 and not item.has("affixes"):  # a stackable item: onto a stack of its kind with room
+		for e: Dictionary in carried:
+			if int(e["item"].get("gbid", 0)) == int(item.get("gbid", -1)) and int(e.get("count", 1)) + count <= most:
+				e["count"] = int(e.get("count", 1)) + count
+				if inventory_panel != null:
+					inventory_panel.call("refresh")
+				return true
 	var tall: bool = inventory_panel.call("is_tall", item)
 	for x in InventoryLib.COLUMNS:
 		for y in InventoryLib.ROWS - (1 if tall else 0):
 			if _bag_free(x, y) and (not tall or _bag_free(x, y + 1)):
-				carried.append({"item": item, "x": x, "y": y, "tall": tall})
+				carried.append({"item": item, "x": x, "y": y, "tall": tall, "count": count})
 				if inventory_panel != null:
 					inventory_panel.call("refresh")
 				return true
@@ -4213,10 +4230,16 @@ func _bag_free(x: int, y: int) -> bool:
 	return true
 
 
-func _take_from_bag(item: Dictionary) -> void:
+## Takes an item out of the backpack: one of a stack, or (`whole`) the whole place.
+func _take_from_bag(item: Dictionary, whole := true) -> void:
 	for i in carried.size():
 		if carried[i]["item"] == item:
-			carried.remove_at(i)
+			if not whole and int(carried[i].get("count", 1)) > 1:
+				carried[i]["count"] = int(carried[i]["count"]) - 1
+			else:
+				carried.remove_at(i)
+			if inventory_panel != null:
+				inventory_panel.call("refresh")
 			return
 
 
@@ -4266,8 +4289,61 @@ func unequip(slot: int) -> void:
 
 ## Drops a carried item at the hero's feet.
 func drop_carried(item: Dictionary) -> void:
-	_take_from_bag(item)
+	if loot != null and loot.call("is_quest", item):
+		_status("%s: %s" % [_item_name(item), _word("Quest Items")])  # kept: the quest needs it
+		return
+	_take_from_bag(item, true)
 	drop_item(item)
+
+
+## A right click on a carried item: a health potion is drunk, anything else dropped.
+func use_carried(item: Dictionary) -> void:
+	if loot != null and _item_type_named(item, "HealthPotion"):
+		# the game's potions are not used up: drunk again after POTION_COOLDOWN (ours: its length)
+		var wait := POTION_COOLDOWN - (Time.get_ticks_msec() - potion_drunk) / 1000.0
+		if potion_drunk > 0 and wait > 0.0:
+			_status("%s: %d s" % [_item_name(item), ceili(wait)])
+			return
+		potion_drunk = Time.get_ticks_msec()
+		life = minf(life_max, life + POTION_HEAL * life_max)  # ours: the share of life a potion gives back
+		_status("%s: %d / %d" % [_item_name(item), int(life), int(life_max)])
+		_show_progress()
+		return
+	drop_carried(item)
+
+
+## Whether an item's type or a parent type is named `type_name`.
+func _item_type_named(item: Dictionary, type_name: String) -> bool:
+	var types: Dictionary = loot.get("item_types")
+	return (loot.call("type_chain", int(item.get("type", -1))) as Array).any(func(t: int) -> bool:
+		return String(types[t]["name"]) == type_name)
+
+
+## The colour an item's name is shown in: the game's quality colours as players know them (ours):
+## white normal, blue magic, yellow rare, orange legendary, green a quest item.
+func quality_colour(item: Dictionary) -> Color:
+	if loot != null and loot.call("is_quest", item):
+		return Color(0.45, 0.95, 0.45)
+	match int(item.get("quality", 3 if LootLib.is_legendary(item) else 0)):
+		1: return Color(0.45, 0.6, 1.0)
+		2: return Color(1.0, 1.0, 0.3)
+		3: return Color(1.0, 0.55, 0.12)
+	return Color(0.92, 0.92, 0.92)
+
+
+## A quest item a quest script gives (ItemGiveQuestItem, by the item's name): put in the backpack.
+func give_quest_item(name: String) -> void:
+	if loot == null:
+		return
+	for row: Dictionary in loot.get("items"):
+		if String(row["name"]).to_lower() == name.to_lower():
+			if carried.any(func(e: Dictionary) -> bool: return int(e["item"].get("gbid", 0)) == int(row["gbid"])):
+				return  # held already
+			if add_carried(row):
+				_status("%s: %s" % [_word("Quest Items"), _item_name(row)])
+			else:
+				_status(_word("Not enough inventory space"))
+			return
 
 
 func drop_item(item: Dictionary) -> void:
@@ -4394,6 +4470,10 @@ func item_text(item: Dictionary) -> String:
 		lines.append("%s %s" % [SkillsLib.number(snappedf(float(item["attacks_per_second"]), 0.01)), _word("Attack Speed")])
 	if float(item.get("armor", 0.0)) > 0.0:
 		lines.append("%d %s" % [int(item["armor"]), _word("Armor")])
+	if loot != null and loot.call("is_quest", item):
+		lines.append(_word("Quest Items"))
+	elif int(item.get("quality", 0)) > 0:  # its quality in the game's words
+		lines.append(_word(["", "Magic", "Rare", "Legendary"][clampi(int(item["quality"]), 0, 3)]))
 	var bonus: Dictionary = item.get("stats", {})
 	for pair: Array in [["Strength", "strength"], ["Dexterity", "dexterity"], ["Intelligence", "intelligence"],
 			["Vitality", "vitality"], ["Armor", "armor"]]:

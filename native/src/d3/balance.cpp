@@ -117,6 +117,30 @@ bool parse_balance(const uint8_t *data, size_t size, const std::string &build, B
 				it.damage_delta = v.f32(row + 0xD0);
 				it.attacks_per_second = v.f32(row + 0xDC);
 				it.armor = v.f32(row + 0xE0);
+				it.bonus_affixes = v.i32(row + 0x34);
+				it.max_stack = v.i32(row + 0x44);
+				it.bonus_major = v.i32(row + 0x38);
+				it.bonus_minor = v.i32(row + 0x3C);
+				it.legendary_weight = v.i32(row + 0x164);
+				for (int i = 0; i < 6; i++) {
+					it.legendary_families[i] = v.i32(row + 0x188 + 4 * i);
+					it.legendary_levels[i] = v.i32(row + 0x1A0 + 4 * i);
+				}
+				bin::Pair ap = v.pair(row + 0x108, "item attributes");
+				if (ap.size >= 24) {
+					bin::View specs = v.pair_data(ap, "item attributes");
+					for (uint64_t at = 0; at + 24 <= specs.size; at += 24) {
+						AffixAttribute a;
+						a.attribute = specs.i32(at);
+						a.param = specs.i32(at + 4);
+						bin::Pair fp = specs.pair(at + 0x10, "item attribute formula");
+						if (fp.size > 0) {
+							bin::View code = v.pair_data(fp, "item attribute formula");
+							a.code.assign(code.data, code.data + code.size);
+						}
+						it.attributes.push_back(a);
+					}
+				}
 				out.items.push_back(it);
 			}
 		} else if (out.type == BALANCE_MONSTER_LEVELS) {

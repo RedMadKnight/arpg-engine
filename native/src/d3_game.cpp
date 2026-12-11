@@ -387,6 +387,29 @@ Dictionary D3Game::balance_info(const String &name) {
 			d["damage_delta"] = it.damage_delta;
 			d["attacks_per_second"] = it.attacks_per_second;
 			d["armor"] = it.armor;
+			d["bonus_affixes"] = it.bonus_affixes;
+			d["max_stack"] = it.max_stack;
+			d["bonus_major"] = it.bonus_major;
+			d["bonus_minor"] = it.bonus_minor;
+			d["legendary_weight"] = it.legendary_weight;
+			d["legendary_families"] = PackedInt32Array({ it.legendary_families[0], it.legendary_families[1],
+					it.legendary_families[2], it.legendary_families[3], it.legendary_families[4], it.legendary_families[5] });
+			d["legendary_levels"] = PackedInt32Array({ it.legendary_levels[0], it.legendary_levels[1],
+					it.legendary_levels[2], it.legendary_levels[3], it.legendary_levels[4], it.legendary_levels[5] });
+			Array attrs;
+			for (const d3::AffixAttribute &at : it.attributes) {
+				Dictionary x;
+				x["attribute"] = at.attribute;
+				x["param"] = at.param;
+				PackedByteArray code;
+				code.resize(int64_t(at.code.size()));
+				if (!at.code.empty()) {
+					memcpy(code.ptrw(), at.code.data(), at.code.size());
+				}
+				x["code"] = code;
+				attrs.push_back(x);
+			}
+			d["attributes"] = attrs;
 			items.push_back(d);
 		}
 		out["items"] = items;

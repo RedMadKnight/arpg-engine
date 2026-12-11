@@ -124,6 +124,15 @@ func refresh() -> void:
 		var cell := _cell(Vector2(entry["x"], entry["y"]) * CELL, Vector2(CELL, CELL * (2 if tall else 1)))
 		bag.add_child(cell)
 		_fill(cell, entry["item"])
+		if int(entry.get("count", 1)) > 1:  # a stack: how many, at the corner
+			var n := Label.new()
+			n.text = str(int(entry["count"]))
+			n.add_theme_font_size_override("font_size", 12)
+			n.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_RIGHT)
+			n.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+			n.grow_vertical = Control.GROW_DIRECTION_BEGIN
+			n.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			cell.add_child(n)
 		var item: Dictionary = entry["item"]
 		cell.gui_input.connect(func(e: InputEvent) -> void:
 			var mb := e as InputEventMouseButton
@@ -132,7 +141,7 @@ func refresh() -> void:
 			if mb.button_index == MOUSE_BUTTON_LEFT:
 				main.call("equip", item)
 			elif mb.button_index == MOUSE_BUTTON_RIGHT:
-				main.call("drop_carried", item)
+				main.call("use_carried", item)  # a potion drunk, anything else dropped
 			changed.emit()
 			refresh())
 	gold_label.text = "%s: %d" % [_word("Gold"), int(main.get("gold"))]
@@ -167,6 +176,11 @@ func _fill(cell: Panel, item: Dictionary) -> void:
 		l.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		cell.add_child(l)
 	cell.tooltip_text = String(main.call("item_text", item))
+	var s := cell.get_theme_stylebox("panel").duplicate() as StyleBoxFlat  # its quality's colour
+	if s != null and (int(item.get("quality", 0)) > 0 or main.call("quality_colour", item) != Color(0.92, 0.92, 0.92)):
+		s.border_color = main.call("quality_colour", item)
+		s.set_border_width_all(2)
+		cell.add_theme_stylebox_override("panel", s)
 
 
 ## The item's inventory image for the hero's class and gender, or null.

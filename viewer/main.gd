@@ -4939,6 +4939,11 @@ func _texture_native_parts(g: Object, info: Dictionary, look: int, root: Node = 
 		mi.set_meta("shader", shader)  # the game's shader map name, for looking into a location
 		mi.set_meta("diffuse", diffuse[look])
 		mi.set_meta("slots", look_slots)
+		if look_slots.has(LIGHTMAP_SLOT):
+			# a lightmapped part's shadows are in the lightmaps already, so only the actors cast them
+			# live: the scene casting them again cost about 10 ms a frame of the town on an integrated
+			# GPU (Intel UHD 620), 16 fps against 20 (ground only: no gain, the buildings cost it)
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		var tilings: Array = part.get("tiling", [])
 		var look_tiling: Dictionary = tilings[look] if look < tilings.size() else {}
 		mi.set_meta("tiling", look_tiling)

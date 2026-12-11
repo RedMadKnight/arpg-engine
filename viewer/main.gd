@@ -203,6 +203,7 @@ var attach_queue: Array = []      # [[hardpoint, actor name], ...] from --attach
 var attach_box: VBoxContainer
 var server: D3snoServer          # one d3sno serve process (d3sno 0.31+), started on first use
 var use_server := true           # false once the server failed: one d3sno run per request
+var loading_input_off := false  # while a world is built (the loading screen answers the window only)
 var native: Object = null       # D3Game (the native module) on the game folder, opened on first use
 var native_dir := ""
 var native_textures: PackedStringArray = []
@@ -380,6 +381,7 @@ func _apply_view_args() -> void:
 
 
 func _process(_delta: float) -> void:
+	loading_input_off = false  # a frame of the main loop: the build is over
 	if worker != null:
 		status_label.text = "%s... %d s" % [work_label, (Time.get_ticks_msec() - work_started) / 1000]
 	if player != null and player.current_animation != "":
@@ -1406,26 +1408,31 @@ func _place_game_lights(g: Object, root: Node3D, markers: Array) -> int:
 ## Returns the info line.
 func _place_navigation(g: Object, root: Node3D, scenes: Array) -> String:
 	var t0 := Time.get_ticks_msec()
-	var navs := []
-	var collision := PackedVector3Array()
-	var no_nav := 0
-	var phm_cache := {}
-	for s: Dictionary in scenes:
-		var xf := Transform3D(_basis_of(s["rotation"]), s["position"])
-		var scene := String(s.get("scene", ""))
-		var nav: Dictionary = g.call("scene_navigation", scene) if not scene.is_empty() else {}
-		if nav.is_empty() or not bool(nav.get("has_sections", false)):
-			no_nav += 1
-		if not nav.is_empty():
-			navs.append([xf, nav])
-		var phm := String(s.get("collision", ""))
-		if not phm.is_empty():
-			if not phm_cache.has(phm):
-				phm_cache[phm] = g.call("collision_triangles", phm)
-			for v: Vector3 in phm_cache[phm]:
-				collision.append(xf * v)
-	walk_map = WalkMap.new()
-	walk_map.build(navs)
+	var read: Dictionary = _while_loading(func() -> Dictionary:
+		var navs := []
+		var collision := PackedVector3Array()
+		var no_nav := 0
+		var phm_cache := {}
+		for s: Dictionary in scenes:
+			var xf := Transform3D(_basis_of(s["rotation"]), s["position"])
+			var scene := String(s.get("scene", ""))
+			var nav: Dictionary = g.call("scene_navigation", scene) if not scene.is_empty() else {}
+			if nav.is_empty() or not bool(nav.get("has_sections", false)):
+				no_nav += 1
+			if not nav.is_empty():
+				navs.append([xf, nav])
+			var phm := String(s.get("collision", ""))
+			if not phm.is_empty():
+				if not phm_cache.has(phm):
+					phm_cache[phm] = g.call("collision_triangles", phm)
+				for v: Vector3 in phm_cache[phm]:
+					collision.append(xf * v)
+		var map := WalkMap.new()
+		map.build(navs)
+		return {"map": map, "collision": collision, "no_nav": no_nav}, 0.94)
+	var collision: PackedVector3Array = read["collision"]
+	var no_nav := int(read["no_nav"])
+	walk_map = read["map"]
 	_block_objects()
 	if not walk_map.is_empty():
 		var ground := MeshInstance3D.new()
@@ -1812,6 +1819,8 @@ func _pick_slot_skill(i: int) -> void:
 
 
 func _unhandled_key_input(event: InputEvent) -> void:
+	if loading_input_off:  # keys pressed while a world was being built
+		return
 	var k := event as InputEventKey
 	if k == null or not k.pressed or k.echo:
 		return
@@ -2948,12 +2957,14 @@ func _face_actor_to(piece: Node3D, p: Vector3) -> void:
 ## The world's music and ambience start; the talk module gets the game, the text locale and its
 ## conversation index (built once, here, while the world is loading).
 func _start_world_sound(g: Object, w: Dictionary) -> void:
+	_while_loading(func() -> void: audio.call("prepare_world", g, w), 0.96)
 	audio.call("start_world", g, w)
 	sfx.set("g", g)
 	sfx.set("players", world_players)
 	talk.set("g", g)
 	talk.set("locale", name_locale)
-	g.call("conversations_with", "")
+	_while_loading(func() -> void: g.call("conversations_with", ""), 0.97)
+	_loading_tick(0.98)
 	if scripting.get("g") != g:
 		quests.call("setup", g)
 		scripting.call("setup", self, g, quests)
@@ -3379,11 +3390,30 @@ func _loading_tick(done: float) -> void:
 	if not menus.call("is_loading"):
 		return
 	var now := Time.get_ticks_msec()
-	if now - loading_drawn < 100:
+	if now - loading_drawn < 50:
 		return
 	loading_drawn = now
-	menus.call("set_loading_progress", done)
+	menus.call("set_loading_progress", maxf(done, float(menus.get("loading_done"))))
+	# the window's messages answered too: without them the system takes the window for hung after a few
+	# seconds and shows a frozen copy of it (the diamonds stop); input waits (loading_input_off)
+	loading_input_off = true
+	DisplayServer.process_events()
 	RenderingServer.force_draw(true)
+
+
+## Work that would stop the frames for a second or more (reading a world, building the walkable
+## map, decoding sound), run on a thread of its own while the loading screen goes on drawing. The work
+## touches no node; the game folder (D3Game) is used by that thread alone meanwhile.
+func _while_loading(work: Callable, done: float) -> Variant:
+	if not menus.call("is_loading"):
+		return work.call()
+	var thread := Thread.new()
+	if thread.start(work) != OK:
+		return work.call()
+	while thread.is_alive():
+		OS.delay_msec(15)
+		_loading_tick(done)
+	return thread.wait_to_finish()
 
 
 ## --- Save points: the hero's progress through a world ---
@@ -3479,7 +3509,7 @@ func _buildable(worlds: Array) -> String:
 ## kept with the hero, per world); the portal of the exit tile leads where the exit command says
 ## (tags Next Portal World and Next Portal Entrance).
 func _world_layout(g: Object, name: String) -> Dictionary:
-	var w: Dictionary = g.call("world_info", name)
+	var w: Dictionary = _while_loading(func() -> Dictionary: return g.call("world_info", name), 0.0)
 	var drlg: Array = w.get("drlg", [])
 	if w.is_empty() or not (w.get("scenes", []) as Array).is_empty() or drlg.is_empty():
 		return w
@@ -3493,7 +3523,7 @@ func _world_layout(g: Object, name: String) -> Dictionary:
 	var made: Dictionary = Dungeon.generate(drlg[0], seed_value)
 	if not (made.get("failed", []) as Array).is_empty():
 		push_warning("%s: generated without %s" % [name, made["failed"]])
-	var laid: Dictionary = g.call("world_info", name, made["placed"])
+	var laid: Dictionary = _while_loading(func() -> Dictionary: return g.call("world_info", name, made["placed"]), 0.0)
 	if laid.is_empty():
 		return w
 	laid["dungeon"] = made

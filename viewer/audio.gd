@@ -51,6 +51,21 @@ func _player(bus: String) -> AudioStreamPlayer:
 
 
 ## Starts the music and ambience a world names (world_info "music" and "ambient").
+## The world's music and ambience read and the ambience decoded ahead (no node touched: main.gd runs
+## it on a thread while the loading screen draws); start_world then finds the stream cached.
+func prepare_world(game: Object, world: Dictionary) -> void:
+	g = game
+	var ams := String(world.get("ambient", ""))
+	var info: Dictionary = g.call("ambient_info", ams) if not ams.is_empty() else {}
+	var background := String(info.get("background", ""))
+	prepared = {}
+	if not background.is_empty():
+		prepared[background] = sound_stream(background)
+
+
+var prepared: Dictionary = {}  # ambience sound -> its stream, decoded by prepare_world
+
+
 func start_world(game: Object, world: Dictionary) -> void:
 	stop()
 	g = game
@@ -62,7 +77,8 @@ func start_world(game: Object, world: Dictionary) -> void:
 		music_wait = 0.0
 	var background := String(ambient.get("background", ""))
 	if not background.is_empty():
-		var s := sound_stream(background)
+		var s: AudioStream = prepared[background] if prepared.has(background) else sound_stream(background)
+		prepared = {}
 		if s != null:
 			_loop(s)
 			ambient_player.stream = s

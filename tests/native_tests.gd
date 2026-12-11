@@ -616,8 +616,10 @@ func _check_heroes(game: RefCounted) -> void:
 	hero["difficulty"] = 2
 	hero["world"] = "Worlds" + bs + "trOUT_Town.wrl"
 	hero["started"] = true
-	hero["carried"] = [{"gbid": 111, "x": 0, "y": 0, "tall": true}, {"gbid": 222, "x": 3, "y": 2, "tall": false}]
-	hero["equipped"] = {"1": 333, "3": 444, "12": 555}
+	hero["carried"] = [{"gbid": 111, "x": 0, "y": 0, "tall": true}, {"gbid": 222, "x": 3, "y": 2, "tall": false,
+			"affixes": [-5, 77], "seed": 123456}]  # an item with affixes: their gbids and seed kept
+	hero["equipped"] = {"1": 333, "3": {"gbid": 444, "affixes": [9], "seed": 42}, "12": 555}
+	hero["attributes"] = {"strength": 2, "vitality": 1}
 	hero["skills"] = ["Actor" + bs + "TA_Box.acr", "", "Power" + bs + "Unknown.pow", "", ""]
 	hero["save_point"] = {"world": "Scene" + bs + "TA_Scene.scn", "number": 2}
 	hero["quests"] = [{"quest": "Actor" + bs + "TA_Box.acr", "step": 7}, {"quest": 4242, "step": 1}]
@@ -626,7 +628,7 @@ func _check_heroes(game: RefCounted) -> void:
 
 	var back: Dictionary = HeroesLib.read(id)
 	for key in ["name", "actor", "level", "xp", "gold", "difficulty", "world", "started", "created", "played",
-			"carried", "equipped", "skills", "save_point", "quests"]:
+			"carried", "equipped", "skills", "save_point", "quests", "attributes"]:
 		check(back.get(key) == hero.get(key), "hero %s read back: %s, wrote %s" % [key, str(back.get(key)), str(hero.get(key))])
 
 	# the record itself

@@ -95,6 +95,11 @@ static func read(id: String) -> Dictionary:
 		for w: String in side["dungeons"]:
 			seeds[w] = int(side["dungeons"][w])
 		hero["dungeons"] = seeds
+	if side.has("attributes"):
+		var spent := {}
+		for k: String in side["attributes"]:
+			spent[k] = int(side["attributes"][k])
+		hero["attributes"] = spent
 	if side.has("waypoints"):  # the level areas whose waypoint the hero has reached (main.gd)
 		hero["waypoints"] = (side["waypoints"] as Array).map(func(a: Variant) -> String: return String(a))
 	if String(hero["actor"]).is_empty():
@@ -117,16 +122,24 @@ static func read(id: String) -> Dictionary:
 	for it: Dictionary in rec.get("items", {}).get("items", []):
 		if int(it.get("hireling_class", 0)) != 0:
 			continue
-		var gbid := int(it.get("generator", {}).get("gb_handle", {}).get("gbid", -1))
+		var gen: Dictionary = it.get("generator", {})
+		var gbid := int(gen.get("gb_handle", {}).get("gbid", -1))
+		# its affixes (gbids) and seed: their values are rolled again from the seed (loot.gd restore)
+		var affixes: Array = Array(gen.get("base_affixes", [])).map(func(a: Variant) -> int: return int(a))
 		var slot := int(it.get("item_slot", 0))
 		if slot == BACKPACK:
 			var sq := int(it.get("square_index", 0))
 			var key := str(int(it.get("id", {}).get("id_low", 0)))
-			carried.append({"gbid": gbid, "x": sq % COLUMNS, "y": sq / COLUMNS, "tall": bool(tall.get(key, false))})
+			var entry := {"gbid": gbid, "x": sq % COLUMNS, "y": sq / COLUMNS, "tall": bool(tall.get(key, false))}
+			if not affixes.is_empty():
+				entry["affixes"] = affixes
+				entry["seed"] = int(gen.get("seed", 0))
+			carried.append(entry)
 		else:
 			for body: int in BODY_SLOTS:
-				if BODY_SLOTS[body] == slot:
-					equipped[str(body)] = gbid
+				if BODY_SLOTS[body] == slot:  # a gbid, or with affixes {"gbid", "affixes", "seed"}
+					equipped[str(body)] = gbid if affixes.is_empty() else \
+							{"gbid": gbid, "affixes": affixes, "seed": int(gen.get("seed", 0))}
 	hero["carried"] = carried
 	hero["equipped"] = equipped
 	# skills, save point, quests: names from the game folder, else from the side file
@@ -302,6 +315,8 @@ static func _fill_record(rec: Dictionary, hero: Dictionary) -> Dictionary:
 		side["dungeons"] = hero["dungeons"]
 	if hero.has("waypoints"):
 		side["waypoints"] = hero["waypoints"]
+	if hero.has("attributes"):  # the attribute points spent (main.gd)
+		side["attributes"] = hero["attributes"]
 	if hero.has("flags"):
 		side["flags"] = (hero["flags"] as Array).map(func(f: Variant) -> String: return String(f))
 	# items: the hero's own rebuilt (an item already there with the same gbid and place keeps its
@@ -322,11 +337,14 @@ static func _fill_record(rec: Dictionary, hero: Dictionary) -> Dictionary:
 				pool[k].append(it)
 		var tall := {}
 		var next_id := [1]
-		var place := func(gbid: int, slot: int, square: int) -> Dictionary:
+		var place := func(gbid: int, slot: int, square: int, affixes: Array, seed_value: int) -> Dictionary:
 			var k := "%d|%d|%d" % [gbid, slot, square]
 			if pool.has(k) and not pool[k].is_empty():
 				var it: Dictionary = pool[k].pop_front()
 				used[int(it.get("id", {}).get("id_low", 0))] = true
+				if not affixes.is_empty() or (it.get("generator", {}) as Dictionary).has("base_affixes"):
+					it["generator"]["base_affixes"] = affixes
+					it["generator"]["seed"] = seed_value
 				kept.append(it)
 				return it
 			while used.has(next_id[0]):
@@ -334,19 +352,26 @@ static func _fill_record(rec: Dictionary, hero: Dictionary) -> Dictionary:
 			used[next_id[0]] = true
 			var it := {"id": {"id_high": 0, "id_low": next_id[0]}, "hireling_class": 0, "item_slot": slot,
 					"square_index": square, "used_socket_count": 0,
-					"generator": {"seed": 0, "gb_handle": {"game_balance_type": GB_ITEMS, "gbid": gbid}, "flags": 0,
+					"generator": {"seed": seed_value, "gb_handle": {"game_balance_type": GB_ITEMS, "gbid": gbid}, "flags": 0,
 						"durability": 0, "stack_size": 1}}
+			if not affixes.is_empty():
+				it["generator"]["base_affixes"] = affixes
 			kept.append(it)
 			return it
 		for e: Dictionary in hero.get("carried", []):
-			var it: Dictionary = place.call(int(e.get("gbid", -1)), BACKPACK, int(e.get("y", 0)) * COLUMNS + int(e.get("x", 0)))
+			var it: Dictionary = place.call(int(e.get("gbid", -1)), BACKPACK, int(e.get("y", 0)) * COLUMNS + int(e.get("x", 0)),
+					Array(e.get("affixes", [])), int(e.get("seed", 0)))
 			if bool(e.get("tall", false)):
 				tall[str(int(it["id"]["id_low"]))] = true
 		var worn: Dictionary = hero.get("equipped", {})
 		for slot in worn:
 			var body := int(slot)
 			if BODY_SLOTS.has(body):
-				place.call(int(worn[slot]), BODY_SLOTS[body], 0)
+				var w: Variant = worn[slot]  # a gbid, or {"gbid", "affixes", "seed"}
+				if w is Dictionary:
+					place.call(int(w.get("gbid", -1)), BODY_SLOTS[body], 0, Array(w.get("affixes", [])), int(w.get("seed", 0)))
+				else:
+					place.call(int(w), BODY_SLOTS[body], 0, [], 0)
 		rec["items"] = {"items": kept}
 		side["tall"] = tall
 	return side

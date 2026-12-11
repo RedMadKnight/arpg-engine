@@ -20,7 +20,7 @@ namespace d3 {
 
 const int BALANCE_GROUP = 20;
 const int32_t BALANCE_ITEM_TYPES = 1, BALANCE_ITEMS = 2, BALANCE_EXPERIENCE = 3, BALANCE_MONSTER_LEVELS = 5,
-		BALANCE_HEROES = 7, BALANCE_LABELS = 11, BALANCE_LOOT = 12, BALANCE_HANDICAPS = 28;
+		BALANCE_HEROES = 7, BALANCE_AFFIXES = 8, BALANCE_LABELS = 11, BALANCE_LOOT = 12, BALANCE_HANDICAPS = 28;
 const int TREASURE_GROUP = 52;
 
 // A hero level (type 3, experience: slot 0x48, 496-byte rows, one per level from 1; d3sno
@@ -126,6 +126,22 @@ struct Label {
 	int32_t index = -1;
 };
 
+// An item affix (type 8, affixes: slot 0x88, 544-byte rows; d3sno cov_gam_row_fields_switch
+// AffixTableEntry): its frequency (+0x1C), affix levels (+0x4C, +0x50), required level (+0x5C), first
+// family (+0x7C), the item types it may roll on (+0xA4, 24 gbids, -1 unused), its quality levels
+// (+0x164), its type (+0x168) and group (+0x218), and four attributes from +0x170, 24 bytes each: the
+// attribute id (+0), its parameter (+4) and the formula's code, the pair at +0x10.
+struct AffixAttribute {
+	int32_t attribute = -1, param = -1;
+	std::vector<uint8_t> code;
+};
+struct Affix {
+	std::string name;
+	int32_t frequency = 0, level_min = 0, level_max = 0, required_level = 0, family = -1;
+	int32_t quality = 0, affix_type = 0, group = 0;
+	std::vector<int32_t> allowed_types;
+	std::vector<AffixAttribute> attributes;
+};
 struct BalanceFile {
 	int32_t type = -1;  // the table type word
 	std::vector<ItemType> item_types;  // type 1 only
@@ -139,6 +155,7 @@ struct BalanceFile {
 	std::vector<LootLevel> loot;              // type 12
 	std::vector<Label> labels;                // type 11
 	std::vector<Hero> heroes;                 // type 7
+	std::vector<Affix> affixes;               // type 8
 };
 
 // A monster (.mon, d3sno records "monster"; record at 0x10): its flags (+0xC: bit 0 unique, 1 large,

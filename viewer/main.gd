@@ -1837,12 +1837,17 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	if k == null or not k.pressed or k.echo:
 		return
 	if k.keycode == KEY_ESCAPE:
-		if inventory_panel.visible or skills_panel.visible or waypoint_panel.visible:  # Esc closes the panels first
-			inventory_panel.visible = false
+		if inventory_panel.visible or skills_panel.visible or waypoint_panel.visible or attributes_panel.visible:
+			inventory_panel.visible = false  # Esc closes the panels first
 			skills_panel.visible = false
 			waypoint_panel.visible = false
+			attributes_panel.visible = false
 		else:
 			menus.call("toggle_game_menu")
+		get_viewport().set_input_as_handled()
+		return
+	if k.keycode == KEY_P and hud.visible and not menus.call("is_open") and not current_hero.is_empty():
+		attributes_panel.call("toggle")
 		get_viewport().set_input_as_handled()
 		return
 	if (k.keycode == KEY_I or k.keycode == KEY_K) and hud.visible and not menus.call("is_open"):
@@ -2992,7 +2997,7 @@ func _hero_progress(g: Object, full: bool) -> void:
 		return
 	if loot == null or loot.get("g") != g:
 		loot = LootLib.new(g)
-	hero_stats = loot.call("hero_stats", player_choice, hero_level)
+	hero_stats = loot.call("hero_stats", player_choice, hero_level, attribute_bonus(true))
 	var cls: Dictionary = loot.call("hero_class", player_choice)
 	loot.set("player", {"class": (loot.get("heroes") as Array).find(cls), "level": hero_level,
 			"female": player_choice.to_lower().contains("female")})
@@ -3012,6 +3017,8 @@ func _show_progress() -> void:
 			int(hero_stats.get("vitality", 0)), int(life_max), _damage_scale(), String(hero_stats.get("primary", ""))]
 	if inventory_panel != null:
 		inventory_panel.call("refresh")
+	if attributes_panel != null:
+		attributes_panel.call("refresh")
 	hud.call("set_progress", hero_level, hero_xp, int(loot.call("level_xp", hero_level)), gold, stats)
 
 
@@ -3044,6 +3051,10 @@ func _reward(g: Object, piece: Node3D) -> void:
 				"dexterity %d" % int(hero_stats.get("dexterity", 0)), "intelligence %d" % int(hero_stats.get("intelligence", 0)),
 				"vitality %d" % int(hero_stats.get("vitality", 0)), "life %d" % int(life_max)])])
 		_hero_line("D_Hero_LevelUp_")
+		if unspent_points() > 0:
+			_status("%s: %d (P)" % [_word("Primary Attributes"), unspent_points()])
+		if attributes_panel != null:
+			attributes_panel.call("refresh")
 	else:
 		_show_progress()
 	var mon := String((g.call("actor_info", String(piece.get_meta("actor", ""))) as Dictionary).get("monster", ""))
@@ -3053,6 +3064,9 @@ func _reward(g: Object, piece: Node3D) -> void:
 		return
 	var found: Array = loot.call("roll", String(treasure[1]), MONSTER_LEVEL, float(hard.get("gold_find", 0.0)))
 	var at := piece.position
+	for d: Dictionary in found:  # a wearable item rolled normal, magic or rare (loot.gd enchant)
+		if d.has("item"):
+			d["item"] = loot.call("enchant", d["item"])
 	get_tree().create_timer(DROP_DELAY).timeout.connect(func() -> void:
 		for d: Dictionary in found:
 			_drop(g, d, at))
@@ -3257,6 +3271,7 @@ func _play_hero(hero: Dictionary) -> void:
 	carried.clear()
 	equipped.clear()
 	reached_waypoints = (hero.get("waypoints", []) as Array).duplicate()
+	spent_points = (hero.get("attributes", {}) as Dictionary).duplicate()
 	var world := FIRST_WORLD
 	if bool(hero.get("started", false)) and not String(hero.get("world", "")).is_empty():
 		world = String(hero["world"])  # where the hero was saved
@@ -3271,14 +3286,13 @@ func _play_hero(hero: Dictionary) -> void:
 	if g == null or loot == null:
 		menus.call("close_all")
 		return
-	var by_gbid: Dictionary = loot.get("by_gbid")
 	for e: Dictionary in hero.get("carried", []):
-		var it: Dictionary = by_gbid.get(int(e.get("gbid", 0)), {})
+		var it := _saved_item(e)
 		if not it.is_empty():
 			carried.append({"item": it, "x": int(e["x"]), "y": int(e["y"]), "tall": bool(e.get("tall", false))})
 	var worn: Dictionary = hero.get("equipped", {})
 	for slot: String in worn:
-		var it: Dictionary = by_gbid.get(int(worn[slot]), {})
+		var it := _saved_item(worn[slot])
 		if not it.is_empty():
 			equipped[int(slot)] = it
 	if not equipped.is_empty():
@@ -4009,10 +4023,9 @@ func _preview_hero(actor: String, hero: Dictionary) -> void:
 	var kept := [player_choice, equipped, weapon_choice, armour_choice, walker]
 	player_choice = actor
 	equipped = {}
-	var by_gbid: Dictionary = loot.get("by_gbid")
 	var worn: Dictionary = hero.get("equipped", {})
 	for slot: String in worn:
-		var it: Dictionary = by_gbid.get(int(worn[slot]), {})
+		var it := _saved_item(worn[slot])
 		if not it.is_empty():
 			equipped[int(slot)] = it
 	weapon_choice = 0
@@ -4067,16 +4080,72 @@ func _save_hero() -> void:
 	current_hero["skills"] = skill_slots.duplicate()
 	current_hero["waypoints"] = reached_waypoints.duplicate()
 	current_hero["carried"] = carried.map(func(e: Dictionary) -> Dictionary:
-		return {"gbid": int(e["item"].get("gbid", 0)), "x": e["x"], "y": e["y"], "tall": e["tall"]})
+		var out := {"gbid": int(e["item"].get("gbid", 0)), "x": e["x"], "y": e["y"], "tall": e["tall"]}
+		if e["item"].has("affixes"):  # an item with affixes: their gbids and the seed of their values
+			out["affixes"] = e["item"]["affixes"]
+			out["seed"] = int(e["item"].get("seed", 0))
+		return out)
 	var worn := {}
 	for slot: int in equipped:
-		worn[str(slot)] = int(equipped[slot].get("gbid", 0))
+		var it: Dictionary = equipped[slot]
+		worn[str(slot)] = int(it.get("gbid", 0)) if not it.has("affixes") else \
+				{"gbid": int(it.get("gbid", 0)), "affixes": it["affixes"], "seed": int(it.get("seed", 0))}
 	current_hero["equipped"] = worn
+	current_hero["attributes"] = spent_points.duplicate()
 	if quests != null and not (quests.get("state") as Dictionary).is_empty():
 		current_hero["quests"] = quests.call("saved")
 		current_hero["flags"] = (quests.get("flags") as Dictionary).keys()
 	current_hero["played"] = int(Time.get_unix_time_from_system())
 	HeroesLib.write(current_hero)
+
+
+## --- Attributes: the items' and the points' share (attributes_panel.gd) ---
+
+const AttributesLib := preload("res://viewer/attributes_panel.gd")
+var attributes_panel: PanelContainer = null
+var spent_points := {}  # attribute name -> points the player put in it (saved with the hero)
+## Points to spend a level gained (ours: the game raises the attributes by itself, which stays).
+const STAT_POINTS_PER_LEVEL := 5
+
+
+func unspent_points() -> int:
+	var used := 0
+	for k: String in spent_points:
+		used += int(spent_points[k])
+	return maxi(0, (hero_level - 1) * STAT_POINTS_PER_LEVEL - used)
+
+
+func spend_point(name: String) -> void:
+	if unspent_points() <= 0 or not name in LootLib.STAT_NAMES:
+		return
+	spent_points[name] = int(spent_points.get(name, 0)) + 1
+	_hero_progress(_native_game(), false)
+	_save_hero()
+
+
+## What the hero has above its class's growth: the worn items' attributes and, with `points`, the
+## points spent (attribute name -> amount).
+func attribute_bonus(points := false) -> Dictionary:
+	var out := {}
+	for it: Dictionary in equipped.values():
+		var stats: Dictionary = it.get("stats", {})
+		for k: String in stats:
+			if k in LootLib.STAT_NAMES:
+				out[k] = int(out.get(k, 0)) + int(stats[k])
+	if points:
+		for k: String in spent_points:
+			out[k] = int(out.get(k, 0)) + int(spent_points[k])
+	return out
+
+
+## A saved item (a gbid, or {"gbid", "affixes", "seed"}) as its row, with its affixes rolled again
+## from its seed (loot.gd restore); {} for an unknown gbid.
+func _saved_item(saved: Variant) -> Dictionary:
+	var gbid := int(saved.get("gbid", 0)) if saved is Dictionary else int(saved)
+	var row: Dictionary = (loot.get("by_gbid") as Dictionary).get(gbid, {})
+	if row.is_empty() or not saved is Dictionary or (saved.get("affixes", []) as Array).is_empty():
+		return row
+	return loot.call("restore", row, saved["affixes"], int(saved.get("seed", 0)))
 
 
 ## --- Inventory, equipment and skills (inventory.gd, skills_panel.gd) ---
@@ -4212,7 +4281,7 @@ func drop_item(item: Dictionary) -> void:
 func _equipment_changed() -> void:
 	_equipment_look(_native_game())
 	_replace_hero()
-	_show_progress()
+	_hero_progress(_native_game(), false)  # the worn items' attributes added, the taken off ones gone
 
 
 ## The look the equipped items give: the weapon class the hands hold (its animations when the hero
@@ -4286,7 +4355,7 @@ func _weapon_hit() -> float:
 func _armour() -> float:
 	var total := 0.0
 	for it: Dictionary in equipped.values():
-		total += float(it.get("armor", 0.0))
+		total += float(it.get("armor", 0.0)) + float((it.get("stats", {}) as Dictionary).get("armor", 0))
 	return total
 
 
@@ -4325,6 +4394,11 @@ func item_text(item: Dictionary) -> String:
 		lines.append("%s %s" % [SkillsLib.number(snappedf(float(item["attacks_per_second"]), 0.01)), _word("Attack Speed")])
 	if float(item.get("armor", 0.0)) > 0.0:
 		lines.append("%d %s" % [int(item["armor"]), _word("Armor")])
+	var bonus: Dictionary = item.get("stats", {})
+	for pair: Array in [["Strength", "strength"], ["Dexterity", "dexterity"], ["Intelligence", "intelligence"],
+			["Vitality", "vitality"], ["Armor", "armor"]]:
+		if int(bonus.get(pair[1], 0)) != 0:
+			lines.append("+%d %s" % [int(bonus[pair[1]]), _word(pair[0])])
 	if int(item.get("required_level", 0)) > 0:
 		lines.append("%s %d" % [_word("Required Level"), int(item["required_level"])])
 	return "\n".join(lines)
@@ -6421,6 +6495,9 @@ func _build_ui() -> void:
 	skills_panel = SkillsPanelLib.new()
 	skills_panel.main = self
 	menu_layer.add_child(skills_panel)
+	attributes_panel = AttributesLib.new()
+	attributes_panel.main = self
+	menu_layer.add_child(attributes_panel)
 	waypoint_panel = WaypointsLib.new()
 	waypoint_panel.main = self
 	waypoint_panel.chosen.connect(_travel_to_waypoint)

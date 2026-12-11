@@ -22,7 +22,21 @@
 ## each level by the experience table's row for its class; its life is its base, plus life per level
 ## above 1, plus vitality times the level's life per vitality (our reading of the fields). Its damage
 ## is scaled by one plus its primary attribute / 100 (our reading).
+##
+## Affixes (1xx_AffixList.gam, D3Game.balance_info "affixes"): an equippable item that drops is
+## normal, magic (1 or 2 affixes) or rare (3 or 4) by QUALITY_ODDS (our rule; the game's own quality
+## classes are not read). Its affixes are picked by frequency among those whose level range holds the
+## item's level and whose allowed item types hold its type or a parent type, one per affix family, and
+## only those whose attributes the hero's numbers use (AFFIX_STATS). An attribute's value is its
+## formula run with the item level (formula class 2) and the item's seed, so that the item's affix
+## gbids and seed (kept in the save's base_affixes and seed) give the same values when read again.
 extends RefCounted
+
+const AFFIX_TABLE := "1xx_AffixList.gam"
+## Affix attributes the hero's numbers use (Switch attribute ids, d3sno ps3_attributes switch_id).
+const AFFIX_STATS := {1203: "strength", 1204: "dexterity", 1205: "intelligence", 1206: "vitality",
+		34: "armor"}
+const QUALITY_ODDS := [0.55, 0.9]  # below the first: normal; below the second: magic; else rare
 
 const LEVEL_SLACK := 2
 const MAX_DEPTH := 10
@@ -54,6 +68,8 @@ var monster_xp := PackedFloat32Array()
 var treasures := {}             # path -> treasure_class_info
 var by_label := {}              # label -> items
 var conditions := {}            # path -> condition_info
+var affixes: Array = []         # the affixes that may roll (read on first use)
+var affix_by_gbid := {}         # affix gbid -> its row
 ## The player the conditions test: its hero class index (Characters.gam order), gender and level.
 var player := {"class": -1, "female": false, "level": 1}
 
@@ -245,8 +261,10 @@ func hero_class(actor: String) -> Dictionary:
 	return {}
 
 
-## A hero's attributes at `level`: {strength, dexterity, intelligence, vitality, life, primary}.
-func hero_stats(actor: String, level: int) -> Dictionary:
+## A hero's attributes at `level`: {strength, dexterity, intelligence, vitality, life, primary};
+## `bonus` (attribute name -> amount: the items worn, the points spent) is added before life is
+## counted from vitality.
+func hero_stats(actor: String, level: int, bonus := {}) -> Dictionary:
 	var h := hero_class(actor)
 	if h.is_empty():
 		return {}
@@ -257,9 +275,111 @@ func hero_stats(actor: String, level: int) -> Dictionary:
 		if index < gain.size():
 			for i in 4:
 				s[i] += float(gain[index][i])
+	for i in 4:
+		s[i] += float(bonus.get(STAT_NAMES[i], 0))
 	var per_vit := float(experience[clampi(level, 1, experience.size()) - 1]["life_per_vitality"]) if not experience.is_empty() else 10.0
 	var out := {"life": float(h["life"]) + float(h["life_per_level"]) * (level - 1) + s[3] * per_vit,
 			"primary": STAT_NAMES[clampi(int(h["primary_attribute"]), 0, 2)], "class": String(h["name"])}
 	for i in 4:
 		out[STAT_NAMES[i]] = int(s[i])
 	return out
+
+
+## --- Affixes ---
+
+func _read_affixes() -> void:
+	if not affix_by_gbid.is_empty():
+		return
+	for f: String in g.call("list", "GameBalance" + char(92) + "*.gam"):
+		if f.get_file().to_lower() != AFFIX_TABLE.to_lower():
+			continue
+		for a: Dictionary in (g.call("balance_info", f) as Dictionary).get("affixes", []):
+			affix_by_gbid[int(a["gbid"])] = a
+			var attrs: Array = a["attributes"]
+			if int(a["frequency"]) > 0 and not attrs.is_empty() and not (a["allowed_types"] as PackedInt32Array).is_empty() \
+					and attrs.all(func(x: Dictionary) -> bool: return AFFIX_STATS.has(int(x["attribute"]))):
+				affixes.append(a)
+
+
+## An item type and the types above it, as gbids.
+func type_chain(type_gbid: int) -> Array:
+	var out: Array = []
+	var at: Variant = item_types.get(type_gbid)
+	var guard := 0
+	while at != null and guard < 32:
+		out.append(int((at as Dictionary)["gbid"]))
+		at = item_types.get(int((at as Dictionary)["parent"]))
+		guard += 1
+	return out
+
+
+## Whether an item row can be worn (its type or a parent type names a body slot).
+func wearable(row: Dictionary) -> bool:
+	for t: int in type_chain(int(row.get("type", -1))):
+		for slot: int in (item_types[t] as Dictionary).get("body_slots", []):
+			if slot > 0:
+				return true
+	return false
+
+
+## A dropped item: a wearable row rolled normal, magic or rare (a copy with its affixes), else the row.
+func enchant(row: Dictionary) -> Dictionary:
+	if not wearable(row):
+		return row
+	var r := randf()
+	var count := 0 if r < QUALITY_ODDS[0] else (1 + randi() % 2 if r < QUALITY_ODDS[1] else 3 + randi() % 2)
+	if count == 0:
+		return row
+	_read_affixes()
+	var level := maxi(1, int(row.get("level", 1)))
+	var chain := type_chain(int(row.get("type", -1)))
+	var fit := affixes.filter(func(a: Dictionary) -> bool:
+		return int(a["level_min"]) <= level and level <= maxi(int(a["level_max"]), int(a["level_min"])) \
+				and Array(a["allowed_types"]).any(func(t: int) -> bool: return chain.has(t)))
+	var picked: Array = []
+	var families := {}
+	while picked.size() < count and not fit.is_empty():
+		var total := 0
+		for a: Dictionary in fit:
+			total += int(a["frequency"])
+		var roll := randi() % maxi(total, 1)
+		var chosen: Dictionary = fit[0]
+		for a: Dictionary in fit:
+			roll -= int(a["frequency"])
+			if roll < 0:
+				chosen = a
+				break
+		picked.append(int(chosen["gbid"]))
+		var fam := int(chosen["family"])
+		if fam != -1 and fam != 0:
+			families[fam] = true
+		fit = fit.filter(func(a: Dictionary) -> bool:
+			return a != chosen and not families.has(int(a["family"])))
+	if picked.is_empty():
+		return row
+	return restore(row, picked, randi() & 0x7FFFFFFF)
+
+
+## An item row with its affixes (gbids) and seed: a copy holding "affixes", "seed", "quality"
+## (1 magic, 2 rare) and "stats" (attribute name -> amount).
+func restore(row: Dictionary, gbids: Array, seed_value: int) -> Dictionary:
+	if gbids.is_empty():
+		return row
+	_read_affixes()
+	var it := row.duplicate()
+	var stats := {}
+	var level := maxi(1, int(row.get("level", 1)))
+	for i in gbids.size():
+		var a: Dictionary = affix_by_gbid.get(int(gbids[i]), {})
+		var attrs: Array = a.get("attributes", [])
+		for j in attrs.size():
+			var name: String = AFFIX_STATS.get(int(attrs[j]["attribute"]), "")
+			if name.is_empty():
+				continue
+			var v: Dictionary = g.call("formula_run", attrs[j]["code"], {2: level}, "", seed_value + 31 * i + j)
+			stats[name] = int(stats.get(name, 0)) + int(round(float(v.get("value", 0.0))))
+	it["affixes"] = gbids.map(func(x: Variant) -> int: return int(x))
+	it["seed"] = seed_value
+	it["quality"] = 1 if gbids.size() <= 2 else 2
+	it["stats"] = stats
+	return it

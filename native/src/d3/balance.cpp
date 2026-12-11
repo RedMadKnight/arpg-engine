@@ -17,6 +17,7 @@ const size_t EXPERIENCE_SLOT = 0x48, EXPERIENCE_ROW = 496, MONSTER_XP_AT = 0xAC;
 const size_t LOOT_SLOT = 0xC8, LOOT_ROW = 92;
 const size_t LABELS_SLOT = 0xB8, LABEL_ROW = 32;
 const size_t HEROES_SLOT = 0x98, HERO_ROW = 264;
+const size_t AFFIXES_SLOT = 0x88, AFFIX_ROW = 544;
 const size_t CLASS_STATS_AT = 0xBC;
 const size_t TREASURE_MODIFIER = 132;
 
@@ -152,6 +153,42 @@ bool parse_balance(const uint8_t *data, size_t size, const std::string &build, B
 				h.life_per_level = v.f32(row + 0x68);
 				h.resource = v.f32(row + 0x78);
 				out.heroes.push_back(h);
+			}
+		} else if (out.type == BALANCE_AFFIXES) {
+			for (uint64_t row : rows_of(v, AFFIXES_SLOT, AFFIX_ROW, "affixes")) {
+				v.need(row, AFFIX_ROW, "affix row");
+				Affix a;
+				a.name = row_name(v, row);
+				a.frequency = v.i32(row + 0x1C);
+				a.level_min = v.i32(row + 0x4C);
+				a.level_max = v.i32(row + 0x50);
+				a.required_level = v.i32(row + 0x5C);
+				a.family = v.i32(row + 0x7C);
+				for (int i = 0; i < 24; i++) {
+					const int32_t t = v.i32(row + 0xA4 + 4 * i);
+					if (t != -1 && t != 0) {
+						a.allowed_types.push_back(t);
+					}
+				}
+				a.quality = v.i32(row + 0x164);
+				a.affix_type = v.i32(row + 0x168);
+				a.group = v.i32(row + 0x218);
+				for (int i = 0; i < 4; i++) {
+					const uint64_t at = row + 0x170 + 24 * uint64_t(i);
+					AffixAttribute attr;
+					attr.attribute = v.i32(at);
+					if (attr.attribute == -1) {
+						continue;
+					}
+					attr.param = v.i32(at + 4);
+					bin::Pair p = v.pair(at + 0x10, "affix formula");
+					if (p.size > 0) {
+						bin::View code = v.pair_data(p, "affix formula");
+						attr.code.assign(code.data, code.data + code.size);
+					}
+					a.attributes.push_back(attr);
+				}
+				out.affixes.push_back(a);
 			}
 		} else if (out.type == BALANCE_LABELS) {
 			for (uint64_t row : rows_of(v, LABELS_SLOT, LABEL_ROW, "labels")) {

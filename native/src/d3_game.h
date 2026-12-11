@@ -100,6 +100,10 @@ public:
 	Dictionary power_evaluate(const String &name, int64_t tag, const Dictionary &values, const String &random_mode,
 			int64_t seed);
 	String power_disassemble(const String &name, int64_t tag);
+	// Runs formula code alone (an affix attribute's): {"value", "warnings"}; values and random_mode as
+	// power_evaluate's (class 2 the item level).
+	Dictionary formula_run(const PackedByteArray &code, const Dictionary &values, const String &random_mode,
+			int64_t seed);
 	// A class's skill kit (.skl, d3sno's parse_skill_kit): {"handle", "traits": [{"power": "Power\<name>.pow",
 	// "hidden", "unlock_level"}], "actives": [{"power", "category", "new_category", "unlock_level",
 	// "granted", "rune_unlock_levels": [5]}], "power_fallbacks": [power paths]}; {} with get_error() set.

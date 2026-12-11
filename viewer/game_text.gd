@@ -6,7 +6,7 @@ extends RefCounted
 
 const LISTS := ["ConsolePause", "GameOptions", "General", "ConsoleInventory", "ConsoleCharacterDetails",
 		"ConsoleNavMenu", "ConsoleSkills", "Console", "H2OLayout", "Bnet_EscapeMenu", "Bnet_Campaign",
-		"Bnet_Strings", "Bnet_Profile", "HeroDetails", "SkillsUI"]
+		"Bnet_Strings", "Bnet_Profile", "HeroDetails", "SkillsUI", "X1_ConsoleParagon"]
 
 var g: Object = null
 var locale := "enUS"

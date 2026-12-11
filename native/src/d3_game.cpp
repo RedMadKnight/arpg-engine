@@ -432,6 +432,42 @@ Dictionary D3Game::balance_info(const String &name) {
 			rows.push_back(d);
 		}
 		out["heroes"] = rows;
+	} else if (file.type == d3::BALANCE_AFFIXES) {
+		Array rows;
+		for (const d3::Affix &a : file.affixes) {
+			Dictionary d;
+			d["name"] = from_latin1(a.name);
+			d["gbid"] = d3::gbid(a.name);
+			d["frequency"] = a.frequency;
+			d["level_min"] = a.level_min;
+			d["level_max"] = a.level_max;
+			d["required_level"] = a.required_level;
+			d["family"] = a.family;
+			d["quality"] = a.quality;
+			d["affix_type"] = a.affix_type;
+			d["group"] = a.group;
+			PackedInt32Array types;
+			for (int32_t t : a.allowed_types) {
+				types.push_back(t);
+			}
+			d["allowed_types"] = types;
+			Array attrs;
+			for (const d3::AffixAttribute &at : a.attributes) {
+				Dictionary x;
+				x["attribute"] = at.attribute;
+				x["param"] = at.param;
+				PackedByteArray code;
+				code.resize(int64_t(at.code.size()));
+				if (!at.code.empty()) {
+					memcpy(code.ptrw(), at.code.data(), at.code.size());
+				}
+				x["code"] = code;
+				attrs.push_back(x);
+			}
+			d["attributes"] = attrs;
+			rows.push_back(d);
+		}
+		out["affixes"] = rows;
 	} else if (file.type == d3::BALANCE_LABELS) {
 		Array rows;
 		for (const d3::Label &l : file.labels) {
@@ -1464,6 +1500,22 @@ Dictionary D3Game::power_evaluate(const String &name, int64_t tag, const Diction
 	}
 	out["warnings"] = warnings;
 	error_ = "";
+	return out;
+}
+
+Dictionary D3Game::formula_run(const PackedByteArray &code, const Dictionary &values, const String &random_mode,
+		int64_t seed) {
+	Dictionary out;
+	std::vector<uint8_t> bytes(code.ptr(), code.ptr() + code.size());
+	DictContext ctx;
+	setup_context(ctx, values, to_latin1(random_mode), uint32_t(seed),
+			[this](uint32_t h) { return power_by_handle(int32_t(h)); });
+	out["value"] = d3::evaluate_code(bytes, folder_ ? folder_->build() : std::string("switch"), ctx);
+	PackedStringArray warnings;
+	for (const auto &w : ctx.warnings) {
+		warnings.push_back(from_latin1(w));
+	}
+	out["warnings"] = warnings;
 	return out;
 }
 
@@ -2731,6 +2783,8 @@ void D3Game::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("string_list", "name"), &D3Game::string_list);
 	ClassDB::bind_method(D_METHOD("particle_info", "name"), &D3Game::particle_info);
 	ClassDB::bind_method(D_METHOD("power_info", "name"), &D3Game::power_info);
+	ClassDB::bind_method(D_METHOD("formula_run", "code", "values", "random_mode", "seed"),
+			&D3Game::formula_run, DEFVAL(Dictionary()), DEFVAL(String()), DEFVAL(0));
 	ClassDB::bind_method(D_METHOD("power_evaluate", "name", "tag", "values", "random_mode", "seed"),
 			&D3Game::power_evaluate, DEFVAL(Dictionary()), DEFVAL(String()), DEFVAL(0));
 	ClassDB::bind_method(D_METHOD("power_disassemble", "name", "tag"), &D3Game::power_disassemble);

@@ -5,7 +5,8 @@
 #   ./setup.sh [--game DIR] [--no-launch] [--rebuild]
 #
 # Needs: curl, unzip, sha512sum, cmake 3.17+, a C++17 compiler (g++ or clang++), and git or a
-# network connection for godot-cpp. On Debian/Ubuntu: sudo apt install curl unzip cmake g++ git
+# network connection for godot-cpp. On Debian/Ubuntu: sudo apt install curl unzip cmake g++ git;
+# on Fedora: sudo dnf install curl unzip cmake gcc-c++ git
 set -euo pipefail
 
 GODOT_VERSION="4.7.2"
@@ -80,8 +81,28 @@ if [ "$REBUILD" = 1 ] || [ ! -f "$LIBRARY" ]; then
 	step "Building the native module (a few minutes the first time)"
 	need cmake "sudo apt install cmake"
 	command -v c++ >/dev/null 2>&1 || command -v g++ >/dev/null 2>&1 || command -v clang++ >/dev/null 2>&1 || fail "Missing: a C++ compiler (sudo apt install g++)"
-	cmake -S "$ROOT/native" -B "$ROOT/native/build" -DCMAKE_BUILD_TYPE=Release
-	cmake --build "$ROOT/native/build" --config Release --parallel
+	# godot-cpp links libstdc++ statically; Fedora and its relatives ship no static libstdc++
+	# (libstdc++-static), so link it as a shared library there: the module is built on this machine
+	CXX_CMD="${CXX:-$(command -v c++ || command -v g++ || command -v clang++)}"
+	mkdir -p "$ROOT/native/build"
+	STATIC_CPP=ON
+	echo 'int main() { return 0; }' > "$ROOT/native/build/static-probe.cpp"
+	if ! "$CXX_CMD" -static-libgcc -static-libstdc++ "$ROOT/native/build/static-probe.cpp" -o "$ROOT/native/build/static-probe" >/dev/null 2>&1; then
+		STATIC_CPP=OFF
+		echo "No static libstdc++ here: the module links the system's libstdc++"
+	fi
+	rm -f "$ROOT/native/build/static-probe.cpp" "$ROOT/native/build/static-probe"
+	cmake -S "$ROOT/native" -B "$ROOT/native/build" -DCMAKE_BUILD_TYPE=Release -DGODOTCPP_USE_STATIC_CPP="$STATIC_CPP"
+	# a bare --parallel lets make start every job at once and runs out of memory: one job per core,
+	# and no more than one per 1.5 GB of free memory
+	JOBS="$(nproc 2>/dev/null || echo 2)"
+	MEM_KB="$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo 2>/dev/null || true)"
+	if [ -n "$MEM_KB" ]; then
+		MEM_JOBS=$(( MEM_KB / 1572864 )); [ "$MEM_JOBS" -lt 1 ] && MEM_JOBS=1
+		[ "$MEM_JOBS" -lt "$JOBS" ] && JOBS="$MEM_JOBS"
+	fi
+	echo "Building with $JOBS jobs"
+	cmake --build "$ROOT/native/build" --config Release --parallel "$JOBS"
 else
 	step "Native module"
 	echo "Already built (use --rebuild to build it again)"

@@ -44,7 +44,7 @@ From then on, start the game with `start-game.cmd`. `setup.ps1 -Rebuild` builds 
 again (after a pull that changes `native/`), and `-NoLaunch` leaves the game closed.
 
 **Linux** (x86_64): install `curl unzip cmake g++ git` (Debian/Ubuntu: `sudo apt install curl unzip
-cmake g++ git`), then run `./setup.sh` (or `./setup.sh --game /path/to/CPKs`). It does the same
+cmake g++ git`; Fedora: `sudo dnf install curl unzip cmake gcc-c++ git`), then run `./setup.sh` (or `./setup.sh --game /path/to/CPKs`). It does the same
 steps and writes `start-game.sh`. Its options are `--rebuild` and `--no-launch`.
 
 The downloaded Godot and the launchers are not committed: the launchers hold your folder's path.

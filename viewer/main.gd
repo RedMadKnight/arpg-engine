@@ -1001,6 +1001,7 @@ func _show_native_world(name: String) -> void:
 	here_waypoints.clear()
 	ways.clear()
 	save_points.clear()
+	turn_targets.clear()
 	particle_counts = [0, 0]
 	var animated := 0
 	var symbols := 0
@@ -1038,13 +1039,17 @@ func _show_native_world(name: String) -> void:
 		var marker_name := actor.get_file().get_basename()
 		if not String(m.get("dest_world", "")).is_empty():
 			_add_way(m)
-		elif int((m.get("tags", {}) as Dictionary).get(0x80a01, 0)) != 0 \
-				and not String(current_hero.get("came_from", "")).is_empty():
+		elif int((m.get("tags", {}) as Dictionary).get(0x80a01, 0)) != 0:
 			# World To Choose set, no Specified World (the ladder out of Adria's cellar): back to the
-			# world the hero came from (our reading; d3sno does not name the method's values)
-			var back := m.duplicate()
-			back["dest_world"] = String(current_hero["came_from"])
-			_add_way(back)
+			# world the hero came from (our reading; d3sno does not name the method's values), kept in
+			# the save; a save from before that kept it goes back to the town
+			var here := String(current_hero.get("world", ""))
+			var came := String(current_hero.get("came_from", ""))
+			var to := came if not came.is_empty() and came != here else FIRST_WORLD
+			if to != here:
+				var back := m.duplicate()
+				back["dest_world"] = to
+				_add_way(back)
 		if marker_name == "Savepoint" and (m.get("tags", {}) as Dictionary).has(0x80a80):
 			save_points.append({"position": m["position"], "number": int(m["tags"][0x80a80]),
 					"quest_range": String(m.get("quest_range", ""))})
@@ -3030,10 +3035,11 @@ func _turn_to(piece: Node3D, yaw: float) -> void:
 
 
 func _step_turns(delta: float) -> void:
-	for piece: Node3D in turn_targets.keys():
-		if not is_instance_valid(piece):
-			turn_targets.erase(piece)
+	for key: Variant in turn_targets.keys():  # untyped: a piece of a world left is freed
+		if not is_instance_valid(key):
+			turn_targets.erase(key)
 			continue
+		var piece := key as Node3D
 		var want: float = turn_targets[piece]
 		var yaw := atan2(piece.basis.x.y, piece.basis.x.x)
 		var left := angle_difference(yaw, want)

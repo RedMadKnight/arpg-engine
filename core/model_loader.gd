@@ -21,6 +21,12 @@ static func load_glb(path: String) -> Node3D:
 static func load_glb_buffer(bytes: PackedByteArray) -> Node3D:
 	if bytes.is_empty():
 		return null
+	if bytes.size() >= 20 and bytes.size() == 20 + bytes.decode_u32(12):
+		# no BIN chunk (optional in glTF: nothing to hold, a skeleton with no tracks); Godot's reader
+		# looks for one anyway and warns, so an empty one is put on
+		bytes = bytes.duplicate()
+		bytes.append_array(PackedByteArray([0, 0, 0, 0, 0x42, 0x49, 0x4E, 0x00]))
+		bytes.encode_u32(8, bytes.size())
 	var doc := GLTFDocument.new()
 	var state := GLTFState.new()
 	if doc.append_from_buffer(bytes, "", state) != OK:

@@ -1161,6 +1161,12 @@ func _build_hydra() -> void:
 	h.set_value("PlayerFlagSet", func(a: Array) -> Array:
 		quests.flags["player:" + Lua.to_text(Lua._arg(a, 1 if a.size() > 1 else 0))] = true
 		return [])
+	h.set_value("PlayCutsceneForPlayer", func(a: Array) -> Array:
+		var n := int(Lua._arg(a, 0))
+		_note("cutscene %d" % n)
+		if main != null and main.has_method("play_interstitial"):
+			main.call("play_interstitial", n)
+		return [])
 	h.set_value("PlayerFlagIsSet", func(a: Array) -> Array:
 		return [quests.flags.has("player:" + Lua.to_text(Lua._arg(a, 1 if a.size() > 1 else 0)))])
 	# actors

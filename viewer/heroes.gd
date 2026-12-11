@@ -183,6 +183,7 @@ static func read(id: String) -> Dictionary:
 	hero["heard"] = side.get("heard", [])  # the conversations heard (quests.gd heard)
 	hero["used"] = side.get("used", {})  # things opened or broken, by place (main.gd used_things)
 	hero["came_from"] = String(side.get("came_from", ""))
+	hero["act_reached"] = int(side.get("act_reached", 0))  # the films of the acts played (main.gd)
 	hero["explored"] = side.get("explored", {})  # world -> the squares seen, by tile (main.gd minimap)  # the world before this one (a ladder's way back)
 	return hero
 
@@ -335,6 +336,8 @@ static func _fill_record(rec: Dictionary, hero: Dictionary) -> Dictionary:
 		side["scenes_done"] = hero["scenes_done"]
 	if hero.has("used"):
 		side["used"] = hero["used"]
+	if int(hero.get("act_reached", 0)) > 0:
+		side["act_reached"] = int(hero["act_reached"])
 	if hero.has("explored"):
 		side["explored"] = hero["explored"]
 	if not String(hero.get("came_from", "")).is_empty():

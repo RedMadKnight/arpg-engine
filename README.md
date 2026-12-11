@@ -200,6 +200,16 @@ tag 0x86000, else MapIconMarkerDestination), Max Visible Range, at the edge when
 Disable Arrow, Initially Visible and Hide Until Explored. Ours: its size, the reveal radius (40), the
 colours, the hero's arrow, the foes' dots and the waypoints' rings.
 
+**Films**: the game's films (`Data_D3\Locale\enUS\Cutscenes\*.ogv`, Ogg Theora, with the `.sbt`
+subtitles beside them) play over the game, which waits; Esc, Space, Enter or a click skips one
+(`viewer/cutscene.gd`). The game's scripts start the interstitials (`PlayCutsceneForPlayer(n)`, e.g.
+Crater_Interstitial, CainStrangerRescue_TriggerInterstitial): the act's `Interstitial_ActN_0n`, the
+Crusader's or Necromancer's own cut when there is one. Ours, from the films' names: a new hero sees
+`Cinematic_1_Intro` and the class's `Interstitial_Act1_00_<class>_<sex>`; the first time a hero reaches
+an act, the films between the acts (2_DOC, 3_BlackSoulstone, 4_HeavensGate, 5_Outro with 6_Intro) and
+the act's first interstitial; a world's act is read from its name. Not yet: the conductors' films
+(Despair, Diablo, Malthael's 7_Outro) and the hero-creation films.
+
 **Falling into the cathedral**: the portal under Old Tristram's cathedral floor stands at the bottom of
 the hole, off the walkable ground; a way off that ground is taken from its edge (its reach grows by the
 distance to the nearest walkable square: our own rule). A gizmo of type Destroy Self When Near (60, d3sno

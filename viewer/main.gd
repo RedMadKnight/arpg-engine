@@ -950,10 +950,70 @@ func _fill_native_worlds() -> void:
 ## A world laid out from the game folder: each scene's terrain mesh at its place, and the mesh of the
 ## actor of each actor marker, in the actor's default look, under the isometric camera. A generated
 ## world (its scenes chosen when it is made) has no fixed layout: only reported.
+## The act a world belongs to, by its name (ours: the game's world names start a1/tr (Act I), a2/ca,
+## a3, a4, x1).
+static func _act_of_world(name: String) -> int:
+	var w := name.get_file().to_lower()
+	for pre: Array in [["a2", 2], ["ca", 2], ["a3", 3], ["a4", 4], ["x1", 5]]:
+		if w.begins_with(String(pre[0])):
+			return int(pre[1])
+	return 1
+
+
+## The hero's word in the films' names (Interstitial_Act1_00_Barb_F) and its sex letter.
+func _film_hero() -> Array:
+	var actor := String(current_hero.get("actor", player_choice)).to_lower()
+	var word := ""
+	for pair: Array in [["barbarian", "Barb"], ["crusader", "Crusader"], ["demonhunter", "DHunter"],
+			["monk", "Monk"], ["necromancer", "Necromancer"], ["witchdoctor", "WitchDoc"], ["wizard", "Wiz"]]:
+		if actor.replace("_", "").contains(String(pair[0])):
+			word = String(pair[1])
+	return [word, "F" if actor.contains("female") else "M"]
+
+
+## A film for this hero: the class's own cut (_Crusader, _Necromancer; _Barb_F for the act's first)
+## when the game has one, else the common one.
+func _hero_film(base: String) -> String:
+	var who := _film_hero()
+	for name: String in [base + "_" + String(who[0]) + "_" + String(who[1]), base + "_" + String(who[0]), base]:
+		if cutscene != null and cutscene.call("has", name):
+			return name
+	return base
+
+
+## The films of a new act: the game's intro for a new hero, the films between the acts the first time
+## the hero reaches an act, then the act's first interstitial.
+func _act_films(_g: Object, world: String) -> void:
+	if cutscene == null or not videos_on:
+		return
+	var act := _act_of_world(world)
+	var reached := int(current_hero.get("act_reached", 0))
+	if reached == 0 and bool(current_hero.get("started", false)):
+		current_hero["act_reached"] = act  # a hero saved before the films: none played
+		return
+	if act <= reached:
+		return
+	current_hero["act_reached"] = act
+	var films: Array = ["Cinematic_1_Intro"] if reached == 0 and act == 1 else []
+	for a in range(maxi(reached + 1, 2), act + 1):
+		films.append_array(ACT_FILMS.get(a, []))
+	films.append(_hero_film("Interstitial_Act%d_00" % act))
+	cutscene.call("play", films)
+
+
+## PlayCutsceneForPlayer (the game's scripts): the act's interstitial number `n`.
+func play_interstitial(n: int) -> void:
+	if cutscene == null or not videos_on:
+		return
+	var act := _act_of_world(String(current_hero.get("world", "")))
+	cutscene.call("play", [_hero_film("Interstitial_Act%d_%02d" % [act, n])])
+
+
 func _show_native_world(name: String) -> void:
 	var g := _native_game()
 	if g == null:
 		return
+	_act_films(g, name)
 	var t0 := Time.get_ticks_msec()
 	var w: Dictionary = _world_layout(g, name)
 	if w.is_empty():
@@ -1701,6 +1761,13 @@ const QuestTracker := preload("res://viewer/quest_tracker.gd")
 var quest_tracker: Control = null
 const Minimap := preload("res://viewer/minimap.gd")
 var minimap: Control = null
+const Cutscene := preload("res://viewer/cutscene.gd")
+var cutscene: CanvasLayer = null  # the game's films (cutscene.gd)
+var videos_on := true             # off for test runs (no window to show them in)
+## The films between the acts, played the first time the hero reaches an act (ours: from their names,
+## in the story's order; the game starts them from its quests and its server).
+const ACT_FILMS := {2: ["Cinematic_2_DOC"], 3: ["Cinematic_3_BlackSoulstone"], 4: ["Cinematic_4_HeavensGate"],
+		5: ["Cinematic_5_Outro", "Cinematic_6_Intro"]}
 const AudioLib := preload("res://viewer/audio.gd")
 const TalkLib := preload("res://viewer/talk.gd")
 const QuestsLib := preload("res://viewer/quests.gd")
@@ -8051,6 +8118,10 @@ func _build_ui() -> void:
 	minimap = Minimap.new()
 	minimap.set("main", self)
 	hud.add_child(minimap)
+	cutscene = Cutscene.new()
+	cutscene.set("main", self)
+	add_child(cutscene)
+	videos_on = videos_on and DisplayServer.get_name() != "headless"
 	_place_tracker()
 	var menu_layer := CanvasLayer.new()  # above the bar
 	menu_layer.layer = 3

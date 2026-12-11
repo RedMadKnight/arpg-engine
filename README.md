@@ -201,8 +201,10 @@ A thing the hero opens or breaks gives what its treasure class holds (actor tag 
 time, dropped as a monster's loot, and stays open or broken: a weapon rack weapons, a bookcase
 mostly gold, a chest, a log. Things of gizmo type Destructible (48) or Breakable Chest (23) with a
 death animation (tables, pews, chairs, candle stands, barrels) break under the hero's blows or a
-click (the hero walks up and swings): their death plays, the treasure drops, and the remains sink
-away after 6 s. A lore chest (gizmo Lore Chest, 65: a book stand, Leah's diary on its lectern)
+click (the hero walks up and swings): the treasure drops and the thing flies apart. The game breaks
+these with physics (their Death animation is one frame, named "_Ragdoll"), so we throw its pieces
+(the bones of its skeleton, each on its own) from the blow under gravity, turning, to the floor in
+about a second (ours); the remains sink away after 6 s. A lore chest (gizmo Lore Chest, 65: a book stand, Leah's diary on its lectern)
 drops a page as a book on the ground: its treasure class lists the pages (items whose actor names a
 Lore SNO, tag 0x10703, read as the conversation of the same name) and the first one not read yet
 falls; a lectern of a quest range (Leah's room: LeahJournal_One to _Seven, one shown at a time)
@@ -227,7 +229,11 @@ rolled at the hero's level once per built world (ours: the game rolls the goods 
 nMinutesToRerollVendorInventory, a server value not read). An item costs its Cost (item +0x48) and
 its affixes' Cost (affix +0x54) times the vendor's Price Markup (actor tag 0x41000); a left click
 buys it when the gold and the backpack's room allow, a right click on a carried item sells it for its
-SellOverrideCost (item +0x54) or else a fifth of its price (ours), quest items excepted. The shop
+SellOverrideCost (item +0x54) or else a fifth of its price (ours), quest items excepted. Items
+are dragged too: from the shop into the backpack or onto the doll (bought), from the backpack or
+the doll onto the shop (sold); in the inventory, within the backpack (onto another item they swap
+places), onto a slot of the doll (put on there), from the doll into the backpack (taken off there)
+and out of the windows onto the world (dropped on the ground). The shop
 closes with Esc, Close, or when the hero walks away. In New Tristram, Radek the Fence sells weapons,
 jewellery and armour from the start; the other vendors come with the story.
 

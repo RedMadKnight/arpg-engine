@@ -2702,7 +2702,7 @@ func _break_thing(g: Object, piece: Node3D) -> void:
 	piece.set_meta("looted", true)
 	if sfx != null:
 		sfx.call("play_hit", SfxLib.hero_blow(player_choice), piece.global_position)
-	_fall_apart(g, piece)
+	_shatter(g, piece)
 	for b: Dictionary in blockers:
 		if b["piece"] == piece:
 			b["gone"] = true
@@ -4664,7 +4664,7 @@ func _take_from_bag(item: Dictionary, whole := true) -> void:
 
 ## Equips a carried item: its slot's old item (and, for a two-handed weapon, the other hand's)
 ## goes back to the backpack.
-func equip(item: Dictionary) -> void:
+func equip(item: Dictionary, want_slot := -1) -> void:
 	var slots := _slots_for(item)
 	if slots.is_empty():
 		_status(_word("You cannot equip that item"))
@@ -4677,6 +4677,8 @@ func equip(item: Dictionary) -> void:
 		if not equipped.has(s):
 			slot = s
 			break
+	if want_slot in slots:
+		slot = want_slot  # dragged onto that slot
 	_take_from_bag(item)
 	var back: Array = []
 	if equipped.has(slot):
@@ -4695,7 +4697,7 @@ func equip(item: Dictionary) -> void:
 	_equipment_changed()
 
 
-func unequip(slot: int) -> void:
+func unequip(slot: int, x := -1, y := -1) -> void:
 	if not equipped.has(slot):
 		return
 	var item: Dictionary = equipped[slot]
@@ -4703,7 +4705,66 @@ func unequip(slot: int) -> void:
 		_status(_word("Not enough inventory space"))
 		return
 	equipped.erase(slot)
+	if x >= 0:
+		move_carried(item, x, y)  # dragged to that place of the backpack
 	_equipment_changed()
+
+
+## Moves a carried item to a place of the backpack (dragged there): false when it does not fit
+## there; an item lying in the way swaps places with it when it fits where the moved one was.
+func move_carried(item: Dictionary, x: int, y: int) -> bool:
+	var entry: Dictionary = {}
+	for e: Dictionary in carried:
+		if e["item"] == item:
+			entry = e
+	if entry.is_empty():
+		return false
+	var tall := bool(entry.get("tall", false))
+	if x < 0 or y < 0 or x >= InventoryLib.COLUMNS or y + (1 if tall else 0) >= InventoryLib.ROWS:
+		return false
+	var cells: Array = [Vector2i(x, y)] + ([Vector2i(x, y + 1)] if tall else [])
+	var in_way: Array = []
+	for e: Dictionary in carried:
+		if e == entry:
+			continue
+		var theirs: Array = [Vector2i(int(e["x"]), int(e["y"]))] + ([Vector2i(int(e["x"]), int(e["y"]) + 1)] if bool(e.get("tall", false)) else [])
+		if theirs.any(func(c: Vector2i) -> bool: return c in cells):
+			in_way.append(e)
+	if in_way.size() > 1:
+		return false
+	if in_way.size() == 1:  # swap: the other goes where this one was, if it fits there
+		var other: Dictionary = in_way[0]
+		var ox := int(entry["x"])
+		var oy := int(entry["y"])
+		var other_tall := bool(other.get("tall", false))
+		if oy + (1 if other_tall else 0) >= InventoryLib.ROWS:
+			return false
+		var old := [entry["x"], entry["y"]]
+		entry["x"] = x
+		entry["y"] = y
+		other["x"] = ox
+		other["y"] = oy
+		for e: Dictionary in carried:  # undo when the swap overlaps a third item
+			if e == entry or e == other:
+				continue
+			if not _bag_place_clear(other, e) or not _bag_place_clear(entry, e):
+				entry["x"] = old[0]
+				entry["y"] = old[1]
+				other["x"] = x
+				other["y"] = y
+				return false
+	else:
+		entry["x"] = x
+		entry["y"] = y
+	if inventory_panel != null:
+		inventory_panel.call("refresh")
+	return true
+
+
+func _bag_place_clear(a: Dictionary, b: Dictionary) -> bool:
+	var ca: Array = [Vector2i(int(a["x"]), int(a["y"]))] + ([Vector2i(int(a["x"]), int(a["y"]) + 1)] if bool(a.get("tall", false)) else [])
+	var cb: Array = [Vector2i(int(b["x"]), int(b["y"]))] + ([Vector2i(int(b["x"]), int(b["y"]) + 1)] if bool(b.get("tall", false)) else [])
+	return not ca.any(func(c: Vector2i) -> bool: return c in cb)
 
 
 ## Drops a carried item at the hero's feet.
@@ -6429,6 +6490,90 @@ func _scatter(piece: Node3D) -> void:
 		if is_instance_valid(piece):
 			piece.visible = false
 			piece.process_mode = Node.PROCESS_MODE_DISABLED)
+
+
+## A thing broken: the game breaks it with physics (its Death is one frame, "_Ragdoll"), so its
+## pieces (the bones under its root) fly from the blow, turn and fall to the ground (ours: a simple
+## throw under gravity, SHATTER_TIME long). With fewer than two pieces it plays Death, then Dead.
+const SHATTER_TIME := 1.1
+const SHATTER_GRAVITY := 40.0
+const SHATTER_SPEED := Vector2(4.0, 9.0)   # sideways, game units a second (least, most)
+const SHATTER_LIFT := Vector2(4.0, 10.0)   # upwards
+
+
+func _shatter(g: Object, piece: Node3D) -> void:
+	var skel := piece.find_children("*", "Skeleton3D", true, false)
+	var sk: Skeleton3D = skel[0] if not skel.is_empty() else null
+	if sk == null or sk.get_bone_count() < 2:
+		_fall_apart(g, piece)
+		return
+	# every bone but the roots is a piece of its own (the game's ragdoll chains them); parents first
+	var order: Array = []
+	var depth := {}
+	var roots := 0
+	for b in sk.get_bone_count():
+		if sk.get_bone_parent(b) < 0:
+			roots += 1
+	for b in sk.get_bone_count():
+		var d := 0
+		var p := sk.get_bone_parent(b)
+		while p >= 0:
+			d += 1
+			p = sk.get_bone_parent(p)
+		depth[b] = d
+		if d > 0 or roots > 1:  # many roots: each is a loose piece (the candle stands)
+			order.append(b)
+	order.sort_custom(func(x: int, y: int) -> bool: return int(depth[x]) < int(depth[y]))
+	var player := _actor_player(piece)
+	_act_once(g, piece, TAG_DEATH, true, 0.05, false)  # the broken pose the game starts from
+	get_tree().create_timer(0.07).timeout.connect(func() -> void:
+		if not is_instance_valid(piece) or not is_instance_valid(sk):
+			return
+		player.stop(true)
+		player.active = false
+		var inv := sk.global_transform.affine_inverse()
+		var up := (inv.basis * Vector3.UP).normalized()  # Godot's world is y-up
+		var k := 1.0 / maxf(sk.global_transform.basis.get_scale().x, 0.001)  # world units into the skeleton's
+		var origin := inv * piece.global_position
+		var ground := origin.dot(up)
+		var from_hero := (inv.basis * (piece.global_position - walker.global_position)) if walker != null else Vector3.ZERO
+		from_hero -= up * from_hero.dot(up)
+		var parts: Array = []
+		for b: int in order:
+			var start := sk.get_bone_global_pose(b)
+			var out := start.origin - origin
+			out -= up * out.dot(up)
+			out = out.normalized() if out.length() > 0.01 else Vector3(randf_range(-1, 1), 0, randf_range(-1, 1)).normalized()
+			if from_hero.length() > 0.01:
+				out = (out + from_hero.normalized() * 0.8).normalized()  # away from the blow
+			var v := out * randf_range(SHATTER_SPEED.x, SHATTER_SPEED.y) * k + up * randf_range(SHATTER_LIFT.x, SHATTER_LIFT.y) * k
+			var axis := Vector3(randf_range(-1, 1), randf_range(-1, 1), randf_range(-1, 1)).normalized()
+			var rest := maxf(start.origin.dot(up) - ground, 0.0)  # how high above the ground it stood
+			parts.append({"bone": b, "start": start, "v": v, "axis": axis, "spin": randf_range(2.0, 7.0),
+					"floor": ground + minf(rest, 0.25 * k)})
+		var t0 := Time.get_ticks_msec()
+		var fly := create_tween()
+		fly.tween_method(func(_x: float) -> void:
+			if not is_instance_valid(sk):
+				return
+			var t := minf((Time.get_ticks_msec() - t0) / 1000.0, SHATTER_TIME)
+			var now := {}  # each bone's new pose in the skeleton's space
+			for p: Dictionary in parts:
+				var start: Transform3D = p["start"]
+				var pos: Vector3 = start.origin + (p["v"] as Vector3) * t - up * (0.5 * SHATTER_GRAVITY * k * t * t)
+				var h := pos.dot(up)
+				if h <= float(p["floor"]):
+					pos += up * (float(p["floor"]) - h)
+				var world := Transform3D(Basis(p["axis"], float(p["spin"]) * minf(t, 0.7)) * start.basis, pos)
+				var b := int(p["bone"])
+				now[b] = world
+				var parent := sk.get_bone_parent(b)
+				var parent_world: Transform3D = Transform3D.IDENTITY if parent < 0 \
+						else (now[parent] if now.has(parent) else sk.get_bone_global_pose(parent))
+				var local := parent_world.affine_inverse() * world
+				sk.set_bone_pose_position(b, local.origin)
+				sk.set_bone_pose_rotation(b, local.basis.get_rotation_quaternion())
+			, 0.0, 1.0, SHATTER_TIME))
 
 
 ## Plays a thing's Death, then rests it Dead. False when it has none.

@@ -103,6 +103,26 @@ func _process(_delta: float) -> void:
 		close_shop()
 
 
+## Items dragged from the backpack or the doll onto the shop are sold.
+func _can_drop_data(_at: Vector2, data: Variant) -> bool:
+	return _can_sell(_at, data)
+
+
+func _drop_data(_at: Vector2, data: Variant) -> void:
+	_drop_sell(_at, data)
+
+
+func _can_sell(_at: Vector2, data: Variant) -> bool:
+	return data is Dictionary and String((data as Dictionary).get("from", "")) in ["bag", "doll"]
+
+
+func _drop_sell(_at: Vector2, data: Variant) -> void:
+	var d: Dictionary = data
+	if String(d["from"]) == "doll":
+		main.call("unequip", int(d["slot"]))
+	main.call("use_carried", d["item"])  # with the shop open: sold (quest items refused)
+
+
 func price(item: Dictionary) -> int:
 	return int(main.call("item_price", item, markup))
 
@@ -141,9 +161,11 @@ func refresh() -> void:
 		tag.grow_vertical = Control.GROW_DIRECTION_BEGIN
 		tag.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		cell.add_child(tag)
+		cell.set_drag_forwarding(func(_at: Vector2) -> Variant: return inv.call("_drag", {"from": "shop", "item": item}),
+				_can_sell, _drop_sell)
 		cell.gui_input.connect(func(e: InputEvent) -> void:
 			var mb := e as InputEventMouseButton
-			if mb != null and mb.pressed and mb.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT]:
+			if mb != null and not mb.pressed and mb.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT]:
 				buy(item))
 		grid.add_child(cell)
 	grid.custom_minimum_size.y = ceili(goods.size() / float(COLUMNS)) * CELL

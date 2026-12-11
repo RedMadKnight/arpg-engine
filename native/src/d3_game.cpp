@@ -11,6 +11,7 @@
 #include "d3/sound.h"
 #include "d3/save.h"
 #include "d3/conversation.h"
+#include "d3/ai.h"
 #include "d3/quest.h"
 #include "d3/script.h"
 
@@ -499,6 +500,88 @@ Dictionary D3Game::monster_info(const String &name) {
 		treasure.push_back(from_latin1(t == -1 ? std::string() : path_of(d3::TREASURE_GROUP, "TreasureClass", "trs", t)));
 	}
 	out["treasure"] = treasure;
+	d3::MonsterAI ai;  // the brains and skills (Switch), left out when they cannot be read
+	if (d3::parse_monster_ai(bytes.data(), bytes.size(), folder_->build(), ai, message)) {
+		Array brains, skills;
+		for (int32_t h : ai.behaviors) {
+			brains.push_back(from_latin1(group_path(3, h)));
+		}
+		for (const d3::MonsterSkill &k : ai.skills) {
+			Dictionary d;
+			d["power"] = from_latin1(group_path(29, k.power));
+			d["level_mod"] = k.level_mod;
+			d["range_min"] = k.range_min;
+			d["range_max"] = k.range_max;
+			d["weight"] = k.weight;
+			d["timer"] = k.timer;
+			skills.push_back(d);
+		}
+		out["brains"] = brains;
+		out["skills"] = skills;
+	}
+	return out;
+}
+
+Dictionary D3Game::ai_behavior_info(const String &name) {
+	Dictionary out;
+	std::vector<uint8_t> bytes;
+	std::vector<int32_t> states;
+	std::string message;
+	if (!read_bytes(to_latin1(name), bytes) || !d3::parse_ai_behavior(bytes.data(), bytes.size(), folder_->build(), states, message)) {
+		error_ = from_latin1(message);
+		return out;
+	}
+	PackedStringArray list;
+	for (int32_t h : states) {  // "" for an empty slot
+		list.push_back(from_latin1(h == -1 || h == 0 ? std::string() : group_path(4, h)));
+	}
+	out["states"] = list;
+	return out;
+}
+
+Dictionary D3Game::ai_state_info(const String &name) {
+	Dictionary out;
+	std::vector<uint8_t> bytes;
+	d3::AIState state;
+	std::string message;
+	if (!read_bytes(to_latin1(name), bytes) || !d3::parse_ai_state(bytes.data(), bytes.size(), folder_->build(), state, message)) {
+		error_ = from_latin1(message);
+		return out;
+	}
+	Array decisions;
+	for (const std::vector<d3::AIEntry> &list : state.decisions) {
+		Array entries;
+		for (const d3::AIEntry &a : list) {
+			Dictionary e;
+			e["priority"] = a.priority;
+			e["cool_up_min"] = a.cool_up_min;
+			e["cool_up_delta"] = a.cool_up_delta;
+			e["weight"] = a.weight;
+			Array conditions;
+			for (const d3::AICondition &c : a.conditions) {
+				if (c.kind == 0 && c.target == 0 && (c.power == -1 || c.power == 0)) {
+					continue;
+				}
+				Dictionary d;
+				d["kind"] = c.kind;
+				d["target"] = c.target;
+				d["params"] = PackedFloat32Array({ c.params[0], c.params[1], c.params[2], c.params[3] });
+				d["power"] = from_latin1(c.power == -1 || c.power == 0 ? std::string() : group_path(29, c.power));
+				conditions.push_back(d);
+			}
+			e["conditions"] = conditions;
+			e["power"] = from_latin1(a.power == -1 || a.power == 0 ? std::string() : group_path(29, a.power));
+			e["movement_style"] = a.movement_style;
+			e["power_target"] = a.power_target;
+			e["cool_down_min"] = a.cool_down_min;
+			e["cool_down_delta"] = a.cool_down_delta;
+			e["cool_down_kind"] = a.cool_down_kind;
+			e["state_switch"] = a.state_switch;
+			entries.push_back(e);
+		}
+		decisions.push_back(entries);
+	}
+	out["decisions"] = decisions;
 	return out;
 }
 
@@ -847,7 +930,8 @@ int64_t D3Game::gbid(const String &name) { return d3::gbid(to_latin1(name)); }
 
 std::string D3Game::group_path(int32_t group, int32_t handle) const {
 	struct G { int32_t id; const char *folder, *ext; };
-	static const G GROUPS[] = { { 1, "Actor", "acr" }, { 2, "Adventure", "adv" }, { 12, "Conversation", "cnv" },
+	static const G GROUPS[] = { { 1, "Actor", "acr" }, { 2, "Adventure", "adv" }, { 3, "AIBehavior", "aib" },
+		{ 4, "AIState", "ais" }, { 12, "Conversation", "cnv" },
 		{ 13, "ConversationList", "cnl" }, { 15, "Encounter", "enc" }, { 22, "LevelArea", "lvl" },
 		{ 25, "Monster", "mon" }, { 29, "Power", "pow" }, { 31, "Quest", "qst" }, { 33, "Scene", "scn" },
 		{ 35, "Script", "scr" }, { 48, "Worlds", "wrl" }, { 52, "TreasureClass", "trs" },
@@ -2496,6 +2580,8 @@ void D3Game::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("appearance_actors", "name"), &D3Game::appearance_actors);
 	ClassDB::bind_method(D_METHOD("balance_info", "name"), &D3Game::balance_info);
 	ClassDB::bind_method(D_METHOD("monster_info", "name"), &D3Game::monster_info);
+	ClassDB::bind_method(D_METHOD("ai_behavior_info", "name"), &D3Game::ai_behavior_info);
+	ClassDB::bind_method(D_METHOD("ai_state_info", "name"), &D3Game::ai_state_info);
 	ClassDB::bind_method(D_METHOD("treasure_class_info", "name"), &D3Game::treasure_class_info);
 	ClassDB::bind_method(D_METHOD("condition_info", "name"), &D3Game::condition_info);
 	ClassDB::bind_method(D_METHOD("sound_info", "name"), &D3Game::sound_info);

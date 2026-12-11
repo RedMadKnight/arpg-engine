@@ -34,7 +34,7 @@ add_library(d3native SHARED
     src/d3/navigation.cpp src/d3/navigation.h src/d3/collision.cpp src/d3/collision.h
     src/d3/gltf.cpp src/d3/gltf.h
     src/d3/save.cpp src/d3/save.h
-    src/d3/quest.cpp src/d3/quest.h src/d3/script.cpp src/d3/script.h
+    src/d3/ai.cpp src/d3/ai.h src/d3/quest.cpp src/d3/quest.h src/d3/script.cpp src/d3/script.h
 )
 target_include_directories(d3native PRIVATE src)
 target_link_libraries(d3native PRIVATE godot-cpp)

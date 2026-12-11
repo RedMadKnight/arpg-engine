@@ -112,6 +112,14 @@ Spawners whose quest range holds put out their monsters near the hero; an NPC of
 conversation a quest step waits for, else its conversation list's that holds. In New Tristram: at
 the gate Rumford's talk starts the first quest, the zombie waves come, and killing them moves it on.
 Our choices where the data gives no rule are written in those files.
+**Monster brains**: each monster's AI behaviour (`.aib`, its states by slot) and states (`.ais`,
+lists of decisions: priority, weight, cool-downs, conditions, the power to use and the state to
+switch to) are read natively (`native/src/d3/ai.*`, `ai_behavior_info`, `ai_state_info`, and the
+monster's skills in `monster_info`); `viewer/brains.gd` picks a decision twice a second from the
+conditions it can read (distance, life, having a target, time alone) and the monster walks, attacks,
+shoots, backs away, circles or stands as the power says. Spawners keep their tags' times and limits
+(first and next spawn, at most so many at once and in all), put out their Spawn Actor, and the
+monster comes out of the ground with its spawn animation; the town's archers shoot the nearest foe.
 `--native-world` names another place. The hero's level, experience,
 gold, carried and worn items, skill bar, difficulty and place are saved every 20 seconds and on
 Leave Game (back to Select Hero) and Exit Game, as the game keeps heroes (`viewer/heroes.gd` over

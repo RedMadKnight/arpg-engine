@@ -45,7 +45,15 @@ const TAG_PRIMARY_GROUP := 0x8020e
 const TAG_SECONDARY_GROUP := 0x8020f
 const TAG_MAX_CONCURRENT := 0x82004
 const TAG_MAX_GENERATED := 0x82005
-const TAG_SPAWN_DELAY := 0x82001
+## A spawner's times, in ticks of 1/60 s (d3sno's tag names): the first monster after
+## First Spawn Min + a random part of First Spawn Delta, each next one after Next Spawn Min + a random
+## part of Next Spawn Delta, while fewer than Max Concurrent of its monsters live, until it has put
+## out Max Generated. The monster is Spawn Actor SNO (else the one the spawner's name says).
+const TAG_FIRST_SPAWN_MIN := 0x82000
+const TAG_FIRST_SPAWN_DELTA := 0x82001
+const TAG_NEXT_SPAWN_MIN := 0x82002
+const TAG_NEXT_SPAWN_DELTA := 0x82003
+const TAG_SPAWN_ACTOR := 0x82010
 const PLAYER := 1.0
 const TRIGGER_REACH := 10.0
 const SPAWN_REACH := 70.0     # spawners put out their monsters when the hero is this near (ours)
@@ -430,10 +438,20 @@ func _spawn_ready() -> void:
 		if int(spawned_count.get(id, 0)) >= most:
 			continue
 		if not a.has("spawn_at"):
-			a["spawn_at"] = Time.get_ticks_msec() + int(tags.get(TAG_SPAWN_DELAY, 0)) * 1000 / 60
+			a["spawn_at"] = Time.get_ticks_msec() + _ticks(tags, TAG_FIRST_SPAWN_MIN, TAG_FIRST_SPAWN_DELTA)
 		if Time.get_ticks_msec() < int(a["spawn_at"]):
 			continue
+		var living := 0
+		for put: float in a.get("put_out", []):
+			if actors[put]["alive"]:
+				living += 1
+		if living >= maxi(int(tags.get(TAG_MAX_CONCURRENT, 0)), 1):
+			continue
 		var monster := "Actor\\" + String(a["name"]).trim_prefix("Spawner_").replace("_Immediate", "") + ".acr"
+		if tags.has(TAG_SPAWN_ACTOR):
+			var n := String(g.call("sno_name", 1, int(tags[TAG_SPAWN_ACTOR])))
+			if not n.is_empty():
+				monster = "Actor\\" + n + ".acr"
 		if not g.call("has", monster):
 			spawned_count[id] = most
 			_note("%s: no %s to put out" % [a["name"], monster.get_file()])
@@ -441,11 +459,14 @@ func _spawn_ready() -> void:
 		var at: Vector3 = a["marker"]["position"] + Vector3(randf_range(-2.0, 2.0), randf_range(-2.0, 2.0), 0.0)
 		var piece: Node3D = main.call("spawn_monster", monster, at)
 		spawned_count[id] = int(spawned_count.get(id, 0)) + 1
-		a["spawn_at"] = Time.get_ticks_msec() + 1500
+		a["spawn_at"] = Time.get_ticks_msec() + maxi(_ticks(tags, TAG_NEXT_SPAWN_MIN, TAG_NEXT_SPAWN_DELTA), 250)
 		if piece == null:
 			continue
 		var nid := next_id
 		next_id += 1.0
+		if not a.has("put_out"):
+			a["put_out"] = []
+		a["put_out"].append(nid)
 		piece.set_meta("script_id", nid)
 		var groups := []
 		var names := {}
@@ -461,6 +482,12 @@ func _spawn_ready() -> void:
 				"alive": true, "deleted": false, "spawned": true, "groups": groups, "group_names": names,
 				"name": monster.get_file().get_basename()}
 		_fire(id, EV_SPAWNED, [nid, id])
+
+
+## Milliseconds from a spawner's Min and Delta tags (ticks): Min plus a random part of Delta.
+static func _ticks(tags: Dictionary, min_tag: int, delta_tag: int) -> int:
+	var ticks := int(tags.get(min_tag, 0)) + randi_range(0, maxi(int(tags.get(delta_tag, 0)), 0))
+	return ticks * 1000 / 60
 
 
 func _most(id: float) -> int:

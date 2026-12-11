@@ -93,6 +93,13 @@ var players_checked := 0.0      # seconds since the near players were last chose
 ## Anim set tags (d3sno data/cov_tags.tsv): what an actor in a location plays standing, and walking.
 const TAG_NEUTRAL := 0x11000
 const TAG_UNALERT_NEUTRAL := 0x11150
+## An actor's standing animation: Neutral, else Unalert Neutral, else Emote Idle (0x64208), else
+## Talk 1 (0x111b0): New Tristram's grave digger and the duelling NPC have only the last two (d3sno's
+## tag names; the order is ours).
+## A spawned monster's way in, the first it has (d3sno's names): Spawn From Ground, Spawn From
+## Ground 2, Spawn 1, Climbing Spawn.
+const SPAWN_TAGS := [0x47100, 0x47108, 0x64800, 0x47200]
+const STANDING_TAGS := [TAG_NEUTRAL, TAG_UNALERT_NEUTRAL, 0x64208, 0x111b0]
 const TAG_WALK := 0x11070
 const TAG_TOWN_WALK := 0x11080
 const TAG_RUN := 0x11060
@@ -384,6 +391,7 @@ func _process(_delta: float) -> void:
 	_update_live()
 	_update_world_players(_delta)
 	_step_wanderers(_delta)
+	_step_guards(_delta)
 	_step_bar(_delta)
 
 
@@ -548,6 +556,8 @@ func _clear_model() -> void:
 	world_bound = {}
 	wanderers.clear()
 	world_actors.clear()
+	guards = []
+	guards_found = false
 	_set_hovered(null)
 	blockers.clear()
 	picked = null
@@ -987,8 +997,8 @@ func _show_native_world(name: String) -> void:
 		if not actor_apps.has(actor):
 			var info: Dictionary = g.call("actor_info", actor) if g.call("has", actor) else {}
 			actor_apps[actor] = [String(info.get("appearance", "")), info.get("looks", []),
-					_tagged_animation(info, [TAG_NEUTRAL, TAG_UNALERT_NEUTRAL]),
-					_tagged_animation(info, [TAG_TOWN_WALK, TAG_WALK]) if int(info.get("type", 0)) in
+					_tagged_animation(info, STANDING_TAGS),
+					_tagged_animation(info, [TAG_TOWN_WALK, TAG_WALK, TAG_RUN]) if int(info.get("type", 0)) in
 							[ACTOR_MONSTER, ACTOR_CRITTER] else "",
 					int(info.get("type", 0)) in [ACTOR_MONSTER, ACTOR_CRITTER],
 					_designer_only(info), _blocking_box(info), _standing_particles(info), _standing_lights(info),
@@ -1624,6 +1634,12 @@ const AudioLib := preload("res://viewer/audio.gd")
 const TalkLib := preload("res://viewer/talk.gd")
 const QuestsLib := preload("res://viewer/quests.gd")
 const ScriptingLib := preload("res://viewer/scripting.gd")
+const BrainsLib := preload("res://viewer/brains.gd")
+var brains: RefCounted = null          # monster brains (brains.gd), for the native game
+var monster_brains := {}
+var guards: Array = []  # [piece, fake damage] of the friendly shooters (the town's archers), found once per place
+var guards_found := false
+var guard_think := 0.0               # actor -> its brain's slots ([] for none)
 var quests: RefCounted = null       # the hero's story: quests, their steps and ranges (quests.gd)
 var scripting: Node = null          # the world's scripts and spawners (scripting.gd)
 var script_entries: Array = []      # the world's markers with actors: {"m", "piece"} for scripting
@@ -2242,7 +2258,7 @@ static func _hero_animation(info: Dictionary, tag: int, weapon := 0) -> String:
 		for a: Dictionary in info.get("animations", []):
 			if int(a["tag"]) == tag and String(a["map"]) == "weapon%d" % weapon and not String(a["name"]).is_empty():
 				return a["name"]
-	var found := _tagged_animation(info, [tag])
+	var found := _tagged_animation(info, [tag], true)
 	if not found.is_empty():
 		return found
 	if tag == TAG_NEUTRAL:  # the male Crusader's set files its idles under another tag: by name
@@ -2590,11 +2606,14 @@ func spawn_monster(actor: String, at: Vector3) -> Node3D:
 	if not ModelLoader.find_all(piece, "Skeleton3D").is_empty():
 		world_actors.append(piece)
 	_move_body(piece)
-	var walk := _tagged_animation(info, [TAG_TOWN_WALK, TAG_WALK])
-	if _play_world_animation(g, piece, app, _tagged_animation(info, [TAG_NEUTRAL, TAG_UNALERT_NEUTRAL]), walk) \
+	var walk := _tagged_animation(info, [TAG_TOWN_WALK, TAG_WALK, TAG_RUN])
+	if _play_world_animation(g, piece, app, _tagged_animation(info, STANDING_TAGS), walk) \
 			and not walk.is_empty() and world_players.back().has_animation(&"walk"):
 		wanderers.append({"piece": piece, "player": world_players.back(), "home": at,
 				"path": PackedVector3Array(), "rest": randf() * 2.0, "area": -1, "scale": 1.0})
+	for tag: int in SPAWN_TAGS:  # it comes out of the ground (or climbs out) once, then stands
+		if _act_once(g, piece, tag, false, 0.05, false) > 0.0:
+			break
 	return piece
 
 
@@ -3951,11 +3970,14 @@ func _twins(piece: Node3D) -> Array[Node3D]:
 
 ## The animation an actor's anim set gives the first of `tags` it has (default map; the set's own
 ## entries before its parents', as actor_info lists them), or "".
-static func _tagged_animation(info: Dictionary, tags: Array) -> String:
-	for tag: int in tags:
-		for a: Dictionary in info.get("animations", []):
-			if int(a["tag"]) == tag and a["map"] == "default" and not String(a["name"]).is_empty():
-				return a["name"]
+## The first of `tags` the actor has an animation for: in its default tag map, else (unless
+## `default_only`) in any other (the walks of New Tristram's zombies are only in another map).
+static func _tagged_animation(info: Dictionary, tags: Array, default_only := false) -> String:
+	for any_map in ([false] if default_only else [false, true]):
+		for tag: int in tags:
+			for a: Dictionary in info.get("animations", []):
+				if int(a["tag"]) == tag and (any_map or a["map"] == "default") and not String(a["name"]).is_empty():
+					return a["name"]
 	return ""
 
 
@@ -4057,6 +4079,8 @@ func _step_wanderers(delta: float) -> void:
 		if not player.active or piece.get_meta("acting", false):
 			continue
 		var path: PackedVector3Array = w["path"]
+		if _step_brain(w, piece, player, delta):
+			continue
 		if _hunts(w, piece):
 			_step_hunter(w, piece, player, delta)
 			continue
@@ -4090,6 +4114,271 @@ func _step_wanderers(delta: float) -> void:
 				player.play(&"walk", BLEND_TIME)
 			continue
 		_advance(w, piece, player, _move_speed(player, WANDER_SPEED) * float(w["scale"]) * delta)
+
+
+## The slots of a foe's brain (brains.gd), [] when it has none we can read.
+func _brain_slots(piece: Node3D) -> Array:
+	var actor := String(piece.get_meta("actor", ""))
+	if not monster_brains.has(actor):
+		var g := _native_game()
+		if g == null or not _foe(piece):
+			monster_brains[actor] = []
+			return []
+		if brains == null:
+			brains = BrainsLib.new(g)
+		var mon := String((g.call("actor_info", actor) as Dictionary).get("monster", ""))
+		var m: Dictionary = g.call("monster_info", mon) if not mon.is_empty() and g.call("has", mon) else {}
+		monster_brains[actor] = brains.call("slots_of", m)
+	return monster_brains[actor]
+
+
+## A foe moved by its brain (brains.gd): every half second (or when its last act ends) it takes an
+## entry of its state, switches state when the entry says so, and does what the entry's power is:
+## attack (in reach, else go to the hero), shoot from afar, go to the hero, wander about home, back
+## away, circle the hero, or stand. Its target is the hero, taken and lost by the monster's own idle
+## and combat radii (`_hunts`). False when the piece has no brain (the older behaviour then).
+const BRAIN_THINK := 0.5   # seconds between choices (ours)
+const RANGED_REACH := 45.0  # game units a shooting foe shoots from (ours)
+func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float) -> bool:
+	if not w.has("brain_slots"):
+		var slots := _brain_slots(piece)
+		w["brain_slots"] = slots
+		if not slots.is_empty():
+			brains.call("enter", w, BrainsLib.first_slot(slots), _now())
+	var slots: Array = w["brain_slots"]
+	if slots.is_empty():
+		return false
+	var now := _now()
+	var has := _hunts(w, piece)
+	if has:
+		w["seen_at"] = now
+	var to_hero := walker.position - piece.position if walker != null else Vector3.ZERO
+	var distance := Vector2(to_hero.x, to_hero.y).length()
+	w["think"] = float(w.get("think", 0.0)) - delta
+	if w["think"] <= 0.0 or not w.has("act"):
+		w["think"] = BRAIN_THINK
+		var top: float = monster_specs[piece.get_meta("actor")][1] * _scalar("health")
+		var there := walker != null and not hero_dead and absf(to_hero.z) <= 8.0
+		var seen := {"has_target": has, "hero_there": there, "distance": distance,
+				"life": float(piece.get_meta("life", top)) / top,
+				"alone_for": now - float(w.get("seen_at", -INF)) if not has else 0.0}
+		var e: Dictionary = brains.call("decide", w, seen, now)
+		var saw := BrainsLib.sight(e) if not e.is_empty() else 0.0
+		if saw > 0.0:  # it found the hero: its target now, kept out to that distance
+			w["hunting"] = true
+			w["sight"] = saw
+			has = true
+			w["seen_at"] = now
+		if not e.is_empty():
+			var kind := BrainsLib.kind_of(String(e["power"]))
+			if kind != "":
+				if kind != String(w.get("act", "")):
+					w["path"] = PackedVector3Array()
+				w["act"] = kind
+			var to := int(e["state_switch"])
+			if to >= 0 and to < slots.size() and not String(slots[to]).is_empty() and to != int(w["brain_slot"]):
+				brains.call("enter", w, to, now)
+		elif not w.has("act"):
+			w["act"] = "idle"
+	var act := String(w.get("act", "idle"))
+	if (act in ["attack", "close", "ranged", "away", "circle"]) and not has:
+		act = "idle"
+	match act:
+		"attack":
+			_step_hunter(w, piece, player, delta)
+		"close":
+			if distance > MONSTER_REACH * maxf(1.0, float(w["scale"])):
+				_step_hunter(w, piece, player, delta)
+			else:
+				_face(w, piece, to_hero)
+		"ranged":
+			if distance > RANGED_REACH:
+				_step_hunter(w, piece, player, delta)
+			else:
+				_brain_shoot(w, piece, player, to_hero, distance)
+		"away", "circle":
+			if (w["path"] as PackedVector3Array).is_empty():
+				var from := Vector2(-to_hero.x, -to_hero.y).normalized()  # from the hero to the monster
+				var spot := walker.position + Vector3(from.x, from.y, 0) * maxf(distance, 10.0) * 1.6
+				if act == "circle":  # a step round the hero, either way
+					var round := from.rotated(0.8 if randf() < 0.5 else -0.8)
+					spot = walker.position + Vector3(round.x, round.y, 0) * maxf(distance, MONSTER_REACH)
+				var path := walk_map.find_path(piece.position, spot) if walk_map != null else PackedVector3Array()
+				if path.size() > 1:
+					path.remove_at(0)
+					w["path"] = path
+					player.play(&"walk", BLEND_TIME)
+				else:
+					w["act"] = "idle"
+			_advance(w, piece, player, _move_speed(player, WANDER_SPEED) * float(w["scale"]) * delta)
+		"wander":
+			_wander(w, piece, player, delta)
+		_:
+			if not (w["path"] as PackedVector3Array).is_empty():
+				w["path"] = PackedVector3Array()
+				player.play(&"idle", BLEND_TIME)
+			if has:
+				_face(w, piece, to_hero)
+	return true
+
+
+## The town's archers: friendly actors whose monster has a ranged skill (Monster_Ranged_Projectile
+## and the like) shoot the nearest foe within GUARD_REACH, as their ranged brains say; a marker with
+## Does Fake Damage (tag 0x8020d) only shows the shot. Reach, rate and damage are ours.
+const GUARD_REACH := 60.0
+const GUARD_EVERY := 1.6         # seconds between a guard's shots
+const GUARD_DAMAGE_SHARE := 0.25  # of the target's life maximum per arrow
+func _step_guards(delta: float) -> void:
+	guard_think -= delta
+	if guard_think > 0.0 or walker == null:
+		return
+	guard_think = 0.25
+	var g := _native_game()
+	if g == null:
+		return
+	if not guards_found and not world_actors.is_empty():
+		guards_found = true
+		_find_guards(g)
+	if guards.is_empty():
+		return
+	var now := _now()
+	for entry: Array in guards:
+		var guard: Node3D = entry[0]
+		if not is_instance_valid(guard) or not guard.visible or now < float(guard.get_meta("next_shot", 0.0)) \
+				or guard.get_meta("acting", false):
+			continue
+		var best: Node3D = null
+		var near := GUARD_REACH
+		for w: Dictionary in wanderers:
+			var foe: Node3D = w["piece"]
+			if not _foe(foe):
+				continue
+			var d := foe.position - guard.position
+			if absf(d.z) > 12.0:
+				continue
+			var far := Vector2(d.x, d.y).length()
+			if far < near:
+				near = far
+				best = foe
+		if best == null:
+			continue
+		guard.set_meta("next_shot", now + GUARD_EVERY * randf_range(0.8, 1.2))
+		var to := best.position - guard.position
+		var s := guard.basis.x.length()
+		guard.basis = Basis(Vector3(0, 0, 1), atan2(to.y, to.x)).scaled(Vector3(s, s, s))
+		var length := _act_once(g, guard, TAG_ATTACK, false, 0.05, false)
+		var fly_at := maxf(length, 0.0) * HIT_AT
+		get_tree().create_timer(fly_at).timeout.connect(_guard_arrow.bind(guard, best, bool(entry[1])))
+
+
+## Finds the friendly shooters among the placed actors.
+func _find_guards(g: Object) -> void:
+	guards = []
+	var shoots := {}
+	for piece: Node3D in world_actors:
+		var actor := String(piece.get_meta("actor", ""))
+		if piece.get_meta("creature", false) and _foe(piece):
+			continue
+		if not shoots.has(actor):
+			shoots[actor] = false
+			var mon := String((g.call("actor_info", actor) as Dictionary).get("monster", ""))
+			if not mon.is_empty() and g.call("has", mon):
+				for k: Dictionary in (g.call("monster_info", mon) as Dictionary).get("skills", []):
+					var power := String(k["power"]).to_lower()
+					if power.contains("ranged") or power.contains("projectile"):
+						shoots[actor] = true
+		if shoots[actor]:
+			var fake := false
+			if scripting != null and piece.has_meta("script_id"):
+				var a: Dictionary = scripting.actors.get(float(piece.get_meta("script_id")), {})
+				fake = int(a.get("marker", {}).get("tags", {}).get(0x8020d, 0)) != 0
+			guards.append([piece, fake])
+
+
+## An arrow from a guard to its foe (a thin streak, ours), hurting it on arrival unless the shot is fake.
+func _guard_arrow(guard: Node3D, foe: Node3D, fake: bool) -> void:
+	if not is_instance_valid(guard) or not is_instance_valid(foe):
+		return
+	var from := guard.position + Vector3(0, 0, 5.0 * guard.basis.x.length())
+	var to := foe.position + Vector3(0, 0, 3.0)
+	var arrow := MeshInstance3D.new()
+	var box := BoxMesh.new()
+	box.size = Vector3(2.0, 0.08, 0.08)
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(0.35, 0.25, 0.15)
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	box.material = mat
+	arrow.mesh = box
+	walker.get_parent().add_child(arrow)
+	arrow.position = from
+	var dir := (to - from).normalized()  # the streak's long side along the flight
+	if absf(dir.z) < 0.99:
+		var side := Vector3(0, 0, 1).cross(dir).normalized()
+		arrow.basis = Basis(dir, side, dir.cross(side))
+	var fly := create_tween()
+	fly.tween_property(arrow, "position", to, clampf(from.distance_to(to) / 120.0, 0.1, 0.6))
+	fly.tween_callback(func() -> void:
+		arrow.queue_free()
+		if not fake and is_instance_valid(foe) and _foe(foe):
+			_hurt_foe(foe, monster_specs[foe.get_meta("actor")][1] * _scalar("health") * GUARD_DAMAGE_SHARE))
+
+
+## Takes `damage` off a foe's life: it flinches, or dies (and rewards as the hero's kills do).
+func _hurt_foe(piece: Node3D, damage: float) -> void:
+	var g := _native_game()
+	var top: float = monster_specs[piece.get_meta("actor")][1] * _scalar("health")
+	var life := float(piece.get_meta("life", top)) - damage
+	piece.set_meta("life", life)
+	if life <= 0.0:
+		_die(g, piece)
+		_reward(g, piece)
+	else:
+		_flinch(g, piece)
+
+
+func _face(w: Dictionary, piece: Node3D, to: Vector3) -> void:
+	var s: float = w["scale"]
+	piece.basis = Basis(Vector3(0, 0, 1), atan2(to.y, to.x)).scaled(Vector3(s, s, s))
+
+
+## A shooting foe in range: it turns to the hero and plays its attack; the shot lands at the attack's
+## contact moment wherever the hero then is within the range (no projectile drawn yet: ours).
+func _brain_shoot(w: Dictionary, piece: Node3D, player: AnimationPlayer, to_hero: Vector3, distance: float) -> void:
+	if not (w["path"] as PackedVector3Array).is_empty():
+		w["path"] = PackedVector3Array()
+		player.play(&"idle", BLEND_TIME)
+	_face(w, piece, to_hero)
+	var now := _now()
+	if now >= float(w.get("next_attack", 0.0)):
+		w["next_attack"] = now + MONSTER_ATTACK_EVERY * randf_range(0.85, 1.15)
+		var g := _native_game()
+		var length := _act_once(g, piece, TAG_ATTACK, false) if g != null else -1.0
+		if length > 0.0:
+			get_tree().create_timer(length * HIT_AT).timeout.connect(_monster_lands.bind(piece, RANGED_REACH))
+
+
+## A wanderer's walk about home: rest a few seconds, then walk to a random walkable square of its area
+## within WANDER_REACH squares of home.
+func _wander(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float) -> void:
+	var path: PackedVector3Array = w["path"]
+	if path.is_empty():
+		w["rest"] -= delta
+		if w["rest"] > 0.0:
+			return
+		w["rest"] = 2.0 + randf() * 4.0
+		var home: Vector3 = w["home"]
+		for attempt in 8:
+			var to := home + Vector3(randf_range(-1, 1), randf_range(-1, 1), 0) * WANDER_REACH * walk_map.square
+			var key: Vector2i = walk_map.cell_of(to)
+			if walk_map.heights.has(key) and walk_map.component[key] == w["area"]:
+				path = walk_map.find_path(piece.position, walk_map.centre_of(key))
+				break
+		if path.size() > 1:
+			path.remove_at(0)
+			w["path"] = path
+			player.play(&"walk", BLEND_TIME)
+		return
+	_advance(w, piece, player, _move_speed(player, WANDER_SPEED) * float(w["scale"]) * delta)
 
 
 ## Moves a wanderer `left` game units along its path, turned the way it goes; stops (and rests a
@@ -4136,7 +4425,7 @@ func _hunts(w: Dictionary, piece: Node3D) -> bool:
 	if absf(d.z) > 8.0:
 		far = INF  # another level of the place
 	if w.get("hunting", false):
-		w["hunting"] = far <= spec[3] * 1.2
+		w["hunting"] = far <= maxf(spec[3], float(w.get("sight", 0.0))) * 1.2
 	else:
 		w["hunting"] = far <= spec[2]
 	return w["hunting"]
@@ -4214,6 +4503,7 @@ func _hero_respawns() -> void:
 		return
 	for w: Dictionary in wanderers:
 		w["hunting"] = false
+		w.erase("act")
 	walker.position = hero_spawn
 	_move_body(walker)
 	life = life_max

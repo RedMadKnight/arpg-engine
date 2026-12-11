@@ -124,6 +124,8 @@ public:
 	// A monster (.mon): {flags, actor, type, race, idle_radius, combat_radius, modifiers (attribute
 	// slots)}; {} when unreadable.
 	Dictionary monster_info(const String &name);
+	Dictionary ai_behavior_info(const String &name);  // {states: the 8 slots' AIState paths, "" empty}
+	Dictionary ai_state_info(const String &name);  // {decisions: [[entries]]}
 	Dictionary treasure_class_info(const String &name);
 	Dictionary condition_info(const String &name);
 	// A sound (.snd): {"permutations": [{"bank": "SoundBank\<name>.sbk", "sample_hash", "weight"}]}.

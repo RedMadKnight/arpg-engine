@@ -1693,6 +1693,8 @@ const SkillsLib := preload("res://viewer/skills.gd")
 const HudScript := preload("res://viewer/hud.gd")
 const QuestTracker := preload("res://viewer/quest_tracker.gd")
 var quest_tracker: Control = null
+const Minimap := preload("res://viewer/minimap.gd")
+var minimap: Control = null
 const AudioLib := preload("res://viewer/audio.gd")
 const TalkLib := preload("res://viewer/talk.gd")
 const QuestsLib := preload("res://viewer/quests.gd")
@@ -1904,9 +1906,19 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	elif k.keycode == KEY_T:
 		_open_portal()
 		get_viewport().set_input_as_handled()
+	elif k.keycode == KEY_TAB:
+		minimap.visible = not minimap.visible
+		_place_tracker()
+		get_viewport().set_input_as_handled()
 	elif k.keycode == KEY_M and audio != null:
 		_status("sound off" if audio.call("toggle_mute") else "sound on")
 		get_viewport().set_input_as_handled()
+
+
+## The quest tracker stands under the minimap while it is shown.
+func _place_tracker() -> void:
+	if quest_tracker != null:
+		quest_tracker.offset_top = 48.0 + (Minimap.SIZE + 10.0 if minimap != null and minimap.visible else 0.0)
 
 
 ## An option of the menus that changes the scene (the rest the menus apply themselves).
@@ -5823,15 +5835,16 @@ func fade_shown(piece: Node3D, on: bool) -> void:
 	if bool(piece.get_meta("fading_to", piece.visible)) == on:
 		return
 	piece.set_meta("fading_to", on)
-	var old: Variant = piece.get_meta("fade_tween", null)
-	if old is Tween and (old as Tween).is_valid():
-		(old as Tween).kill()
+	if piece.has_meta("fade_tween"):  # (get_meta with a null default still reports a missing key)
+		var old: Variant = piece.get_meta("fade_tween")
+		if old is Tween and (old as Tween).is_valid():
+			(old as Tween).kill()
 	var meshes: Array[Node] = piece.find_children("*", "GeometryInstance3D", true, false)
 	if on and not piece.visible:
 		for m: Node in meshes:
 			(m as GeometryInstance3D).transparency = 1.0
 		piece.visible = true
-	var tween := create_tween().set_parallel(true)
+	var tween := piece.create_tween().set_parallel(true)  # bound to the piece: gone with it
 	for m: Node in meshes:
 		tween.tween_property(m, "transparency", 0.0 if on else 1.0, FADE_TIME)
 	tween.chain().tween_callback(func() -> void:
@@ -7991,6 +8004,10 @@ func _build_ui() -> void:
 	hud_layer.add_child(hud)
 	quest_tracker = QuestTracker.new()
 	hud.add_child(quest_tracker)
+	minimap = Minimap.new()
+	minimap.set("main", self)
+	hud.add_child(minimap)
+	_place_tracker()
 	var menu_layer := CanvasLayer.new()  # above the bar
 	menu_layer.layer = 3
 	add_child(menu_layer)

@@ -182,6 +182,14 @@ in "Follower" finds the actor only while it follows the hero. A gizmo a script o
 (kept with the used things, like a chest the hero opened; the gate's padlock gone with it), and a used thing shown again after a world
 is built gets its end pose once it is in the scene (a searched body lies; before, it stood in its
 bind pose).
+**Summoning portals and the minimap**: an Actor Killed now also reaches the actors whose markers link
+to the one killed, for the handlers that filter on the link's group (filter kind 21, our reading): the
+cultists' portal (script A1_Highlands_LyceumPortal) hears its Summoners die, and when none is left it
+kills its linked Spawner and is deleted 3 s later, as its script says. A spawner killed puts out no
+more (after a load too), and a marker's links skip the monsters a spawner put out (they bear its
+marker). The minimap (`viewer/minimap.gd`, Tab) is ours: the world's walk map, one pixel a square,
+turned as the camera looks, with the hero, the living foes, the ways out and the waypoints.
+
 **Falling into the cathedral**: the portal under Old Tristram's cathedral floor stands at the bottom of
 the hole, off the walkable ground; a way off that ground is taken from its edge (its reach grows by the
 distance to the nearest walkable square: our own rule). A gizmo of type Destroy Self When Near (60, d3sno

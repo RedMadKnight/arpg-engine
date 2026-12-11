@@ -92,6 +92,8 @@ var trigger_goals: Array = []  # [id, trigger name] the current quest steps wait
 var conductors := {}          # conductor name -> {"id", "vm", "info", "phase", "listen", "stopped"}
 const EV_STEP_BECAME_CURRENT := 28  # a conductor's sequence waiting on a quest step (filters: quest, step name)
 const FILTER_GROUP := 17
+const FILTER_LINK_GROUP := 21  # Actor Killed on an actor whose marker links to the one killed, by the link's
+                               # group (the Lyceum portal's Summoners): our reading of the filter's value
 const FILTER_ACTOR := 4  # an actor SNO
 const QUEUE_FADE_MS := 4000  # the longest a queued fade waits for the walk before it (ours)
 const FILTER_QUEST := 15
@@ -774,6 +776,7 @@ func killed(piece: Node3D) -> void:
 		return
 	a["alive"] = false
 	_fire(id, EV_ACTOR_KILLED, [id, PLAYER])
+	_fire_linkers(id)
 	for gh: int in a.get("groups", []):
 		var left := false
 		for other: float in by_group.get(gh, []):
@@ -795,6 +798,27 @@ func killed(piece: Node3D) -> void:
 						if int(f["kind"]) == FILTER_GROUP:
 							return _signed(int(f["value"])) == gh
 					return true)
+
+
+## Actor Killed on the actors whose markers link to `id` (the cultists' portal, linked to its summoners
+## in its group Summoners): the handlers that filter on the link's group, given the linker and the dead.
+func _fire_linkers(id: float) -> void:
+	var dead := int(actors[id]["marker"].get("hash", 0))
+	if dead == 0:
+		return
+	for other: float in actors.keys():
+		if other == id or not actors.has(other):
+			continue
+		for link: Array in actors[other]["marker"].get("links", []):
+			if int(link[0]) != dead:
+				continue
+			var lg := _signed(int(link[1]))
+			_fire(other, EV_ACTOR_KILLED, [other, id], func(msg: Dictionary) -> bool:
+				for f: Dictionary in msg["filters"]:
+					if int(f["kind"]) == FILTER_LINK_GROUP:
+						return _signed(int(f["value"])) == lg or _signed(hash33_ci(String(f.get("text", "")))) == lg
+				return false)
+			break
 
 
 ## The hero used a gizmo (a door, a lever).
@@ -934,7 +958,7 @@ func _spawn_ready() -> void:
 	_wake_stalled_scene(hero_at)
 	for id: float in spawners:
 		var a: Dictionary = actors[id]
-		if not _active(id) or a.get("dormant", false) or _position(id).distance_to(hero_at) > SPAWN_REACH:
+		if not _active(id) or not a["alive"] or a.get("dormant", false) or _position(id).distance_to(hero_at) > SPAWN_REACH:
 			continue
 		var tags: Dictionary = a["marker"].get("tags", {})
 		var most := _most(id)
@@ -1185,6 +1209,9 @@ func _build_hydra() -> void:
 					act["hidden"] = false
 				elif n == "ActorKill":  # it dies where it stands (a monster struck, a gizmo its Death)
 					act["alive"] = false
+					if spawners.has(id):  # a spawner killed puts out no more, after a load too
+						spawned_count[id] = _most(id)
+						spawned_by_place[_place_key(id)] = _most(id)
 					var piece := _piece(id)
 					if piece != null:
 						main.kill_scripted(piece)
@@ -1566,7 +1593,8 @@ func _linked(id: Variant, group: String) -> Array:
 			var best := -1.0
 			for other: float in actors:
 				var om: Dictionary = actors[other]["marker"]
-				if other == id or actors[other]["deleted"] or int(om.get("hash", 0)) != int(link[0]):
+				if other == id or actors[other]["deleted"] or int(om.get("hash", 0)) != int(link[0]) \
+						or actors[other].get("spawned", false):  # what a spawner put out bears its marker
 					continue
 				if best < 0.0 or int(om.get("scene", -2)) == int(mk.get("scene", -3)):
 					best = other

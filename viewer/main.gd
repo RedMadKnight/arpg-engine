@@ -398,6 +398,7 @@ func _process(_delta: float) -> void:
 	_hold_to_walk(_delta)
 	_step_turns(_delta)
 	_spin_preview(_delta)
+	_arrive_landing()
 	_check_ways()
 	_check_waypoints()
 	_check_save_points()
@@ -1566,6 +1567,8 @@ func _place_walker(g: Object, root: Node3D) -> void:
 	_fill_player_box(g, root)
 	if not _place_hero(g, root, start, turn):
 		_place_capsule(root, start)
+	elif arrival_entrance >= 0:  # tag Portal Taken Anim Tag of the start location (Jump Down Land into
+		arrive_tag = int((mark.get("tags", {}) as Dictionary).get(TAG_PORTAL_TAKEN_ANIM, 0))  # the cathedral)
 
 
 ## The hero classes' actors: those named like one (…_Male, …_Female; not the menu's _FrontEnd copies)
@@ -4095,6 +4098,8 @@ func _travel_to_waypoint(place: Dictionary) -> void:
 
 var ways: Array[Dictionary] = []    # {"position", "worlds" (the destinations, in marker order), "entrance"}
 var arrival_entrance := -1          # the entrance the hero comes through, while the next world is built
+const TAG_PORTAL_TAKEN_ANIM := 0x80e00  # marker tag Portal Taken Anim Tag (d3sno cov_tags)
+var arrive_tag := 0                 # that anim tag, played on the hero once the world is shown
 var ways_armed := true              # false after arriving, until the hero steps away from every way
 var world_builds := {}              # world -> whether it has scenes to build (generated worlds have none)
 const WAY_REACH := 6.0              # how near the hero must come to a way to take it
@@ -4124,7 +4129,7 @@ func _check_ways() -> void:
 	var near: Dictionary = {}
 	for w: Dictionary in ways:
 		var at: Vector3 = w["position"]
-		if Vector2(at.x, at.y).distance_to(Vector2(walker.position.x, walker.position.y)) < WAY_REACH \
+		if Vector2(at.x, at.y).distance_to(Vector2(walker.position.x, walker.position.y)) < _way_reach(w) \
 				and absf(at.z - walker.position.z) < 20.0:  # a ladder's way stands at its top
 			near = w
 			break
@@ -4133,7 +4138,67 @@ func _check_ways() -> void:
 		return
 	if ways_armed:
 		ways_armed = false
+		var falls := _collapse_near(near)
+		if falls > 0.0:  # the floor gives way first: the hero is taken when it has fallen in
+			walk_path = PackedVector3Array()
+			get_tree().create_timer(falls).timeout.connect(func() -> void:
+				if walker != null and is_instance_valid(walker) and ways.has(near):
+					_take_way(near))
+			return
 		_take_way(near)
+
+
+## The hero come through a way whose start location has a Portal Taken Anim Tag: that animation of its
+## anim set played once when the loading screen has gone (Jump Down Land: it drops into the cathedral).
+func _arrive_landing() -> void:
+	if arrive_tag == 0 or walker == null or walker_player == null or menus.call("is_loading"):
+		return
+	var g := _native_game()
+	var key := _hero_tagged(g, [arrive_tag]) if g != null else &""
+	arrive_tag = 0
+	if key != &"":
+		walk_path = PackedVector3Array()
+		walker_player.play(key, 0.0)
+
+
+## How near the hero comes to a way to take it: WAY_REACH, and for a way off the walkable ground (the
+## portal at the bottom of the hole in Old Tristram's cathedral floor) as far again as the nearest
+## walkable square is from it, so the hero takes it at the edge (our own rule).
+func _way_reach(w: Dictionary) -> float:
+	if not w.has("reach"):
+		var r := WAY_REACH
+		var at: Vector3 = w["position"]
+		if walk_map != null and not walk_map.is_open(walk_map.cell_of(at)):
+			var c: Vector2i = walk_map.nearest_walkable(at, 40)
+			if walk_map.is_open(c):
+				var e: Vector3 = walk_map.centre_of(c)
+				r += Vector2(at.x, at.y).distance_to(Vector2(e.x, e.y))
+		w["reach"] = r
+	return float(w["reach"])
+
+
+## Gizmos of type Destroy Self When Near (the collapsing floor of Old Tristram's cathedral) about a way
+## the hero comes to: they play their Death once and keep their Dead pose (kept with the hero as
+## "collapsed"). The seconds until the way is taken (the Death's length, at most FALL_WAIT), 0 when none.
+const GIZMO_DESTROY_NEAR := 60
+const FALL_WAIT := 2.5
+func _collapse_near(way: Dictionary) -> float:
+	var g := _native_game()
+	if g == null:
+		return 0.0
+	var at: Vector3 = way["position"]
+	var longest := 0.0
+	for piece: Node3D in world_actors:
+		if not is_instance_valid(piece) or not piece.visible or piece.get_meta("collapsed", false) \
+				or piece.position.distance_to(at) > _way_reach(way):
+			continue
+		var info: Dictionary = g.call("actor_info", String(piece.get_meta("actor", "")))
+		if int(info.get("type", 0)) != ACTOR_GIZMO or int(info.get("gizmo_type", -1)) != GIZMO_DESTROY_NEAR:
+			continue
+		piece.set_meta("collapsed", true)
+		_mark_used(piece, "collapsed")
+		longest = maxf(longest, _act_once(g, piece, TAG_DEATH, true, 0.05, false))
+	return minf(longest, FALL_WAIT)
 
 
 ## The first destination of a way that can be built (not a generated dungeon), or "".
@@ -5166,6 +5231,10 @@ func _restore_used() -> void:
 		if how.is_empty():
 			continue
 		piece.set_meta("looted", true)
+		if how == "collapsed":  # a floor that gave way: in its Dead pose
+			piece.set_meta("collapsed", true)
+			_settle_collapsed.call_deferred(piece)
+			continue
 		if how == "broken":
 			piece.set_meta("broken", true)
 			piece.visible = false
@@ -5185,6 +5254,18 @@ func _restore_used() -> void:
 		_change_look(piece, MESSAGE_USED)
 		_watch_looks(piece, String(item.get("path", "")), true)
 	picked = null
+
+
+## A collapsed floor shown as it fell: its Dead pose held, once the piece is in the scene.
+func _settle_collapsed(piece: Node3D) -> void:
+	if not is_instance_valid(piece):
+		return
+	if not piece.is_inside_tree():
+		await piece.tree_entered
+		await get_tree().process_frame
+	var g := _native_game()
+	if g != null and is_instance_valid(piece):
+		_act_once(g, piece, TAG_DEAD, true, 0.05, false)
 
 
 ## A used thing shown as it was left (an opened chest, a searched body lying where it fell): its use

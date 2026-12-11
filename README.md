@@ -182,6 +182,15 @@ in "Follower" finds the actor only while it follows the hero. A gizmo a script o
 (kept with the used things, like a chest the hero opened; the gate's padlock gone with it), and a used thing shown again after a world
 is built gets its end pose once it is in the scene (a searched body lies; before, it stood in its
 bind pose).
+**Falling into the cathedral**: the portal under Old Tristram's cathedral floor stands at the bottom of
+the hole, off the walkable ground; a way off that ground is taken from its edge (its reach grows by the
+distance to the nearest walkable square: our own rule). A gizmo of type Destroy Self When Near (60, d3sno
+gActorGizmoNames: the collapsing floor) by that way plays its Death once and is kept as "collapsed" (its
+Dead pose after a load); the hero is taken when the Death is over (at most 2.5 s, ours). The start
+location the hero arrives at may bear Portal Taken Anim Tag (marker tag 0x80e00): the cathedral's is Jump
+Down Land, played on the hero once the loading screen has gone. The world left is kept in the side file
+(came_from), so a ladder that leads back (World To Choose, Adria's cellar) still works after a load.
+
 **Looks that change**: the change-look events (trigger 13, the look's hash at TriggerEvent +0x5c,
 after d3sno's layouts) run at their times in the animation being played: a breakable's debris at
 the start of its death, Old Tristram's gate's look "b" (no padlock) when its Open pose begins after

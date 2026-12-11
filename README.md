@@ -207,8 +207,15 @@ Crater_Interstitial, CainStrangerRescue_TriggerInterstitial): the act's `Interst
 Crusader's or Necromancer's own cut when there is one. Ours, from the films' names: a new hero sees
 `Cinematic_1_Intro` and the class's `Interstitial_Act1_00_<class>_<sex>`; the first time a hero reaches
 an act, the films between the acts (2_DOC, 3_BlackSoulstone, 4_HeavensGate, 5_Outro with 6_Intro) and
-the act's first interstitial; a world's act is read from its name. Not yet: the conductors' films
-(Despair, Diablo, Malthael's 7_Outro) and the hero-creation films.
+the act's first interstitial; a world's act is read from its name. The scenes' films: Despair's
+(Despair_Fight_PostFight, `PlayCutsceneForPlayer`, act IV's interstitial 1), the anniversary Diablo's
+(`PlayAnniversaryCutsceneForPlayer`: ours, `D1_Outro_Rogue` for a heroine, `D1_Outro_Warrior` for a
+hero) and the ending: after Tyrael's conversation of the list `X1_Cinematic_Outro`
+(x1_fortress_MalthaelDead, given by x1_Malthael_Boss_Outro), the class's `Cinematic_7_Outro_<class>_<sex>`
+(ours: when). Create New Hero loops the class's `Hero_Create_<class>` film behind the hero.
+**Cinematics** on the main screen lists the story's films, the classes' endings and the anniversary's
+two to watch again. Not used: `Campaign_Button`, `Adventure_Button` and their `Setting_` cuts, the
+game's buttons for choosing Campaign or Adventure mode, which the engine does not have yet.
 
 **Falling into the cathedral**: the portal under Old Tristram's cathedral floor stands at the bottom of
 the hole, off the walkable ground; a way off that ground is taken from its edge (its reach grows by the

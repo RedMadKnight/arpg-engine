@@ -1167,6 +1167,11 @@ func _build_hydra() -> void:
 		if main != null and main.has_method("play_interstitial"):
 			main.call("play_interstitial", n)
 		return [])
+	h.set_value("PlayAnniversaryCutsceneForPlayer", func(_a: Array) -> Array:
+		_note("anniversary cutscene")
+		if main != null and main.has_method("play_anniversary"):
+			main.call("play_anniversary")
+		return [])
 	h.set_value("PlayerFlagIsSet", func(a: Array) -> Array:
 		return [quests.flags.has("player:" + Lua.to_text(Lua._arg(a, 1 if a.size() > 1 else 0)))])
 	# actors

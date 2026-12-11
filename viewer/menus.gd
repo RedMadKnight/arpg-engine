@@ -27,6 +27,7 @@
 extends Control
 
 signal dev_tools_requested
+signal films_requested                # Cinematics: main.gd opens the films' list (cutscene.gd)
 signal quit_requested
 signal setting_changed(key: String, value: Variant)
 signal hero_chosen(hero: Dictionary)  # Start Game with a hero of the Select Hero screen
@@ -224,7 +225,8 @@ func _build_start() -> void:
 	start_box.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	column.add_child(start_box)
 	start_box.add_child(_menu_button("Start Game", func() -> void: open_heroes()))
-	for spec: Array in [["Options", func() -> void: open_options(start)],
+	for spec: Array in [["Cinematics", func() -> void: films_requested.emit()],
+			["Options", func() -> void: open_options(start)],
 			["Developer Tools", func() -> void: dev_tools_requested.emit()],
 			["Exit Game", func() -> void: quit_requested.emit()]]:
 		var b := _small_button(spec[0], spec[1])

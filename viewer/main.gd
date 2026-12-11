@@ -260,6 +260,7 @@ func _ready() -> void:
 		if scripting.get("g") != null:
 			scripting.call("conversation_started", c))
 	talk.played.connect(func(c: String) -> void:
+		_maybe_outro(c)
 		if scripting.get("g") != null:
 			scripting.call("conversation_played", c))
 	sfx = SfxLib.new()
@@ -961,8 +962,8 @@ static func _act_of_world(name: String) -> int:
 
 
 ## The hero's word in the films' names (Interstitial_Act1_00_Barb_F) and its sex letter.
-func _film_hero() -> Array:
-	var actor := String(current_hero.get("actor", player_choice)).to_lower()
+func _film_hero(of_actor := "") -> Array:
+	var actor := (of_actor if not of_actor.is_empty() else String(current_hero.get("actor", player_choice))).get_file().to_lower()
 	var word := ""
 	for pair: Array in [["barbarian", "Barb"], ["crusader", "Crusader"], ["demonhunter", "DHunter"],
 			["monk", "Monk"], ["necromancer", "Necromancer"], ["witchdoctor", "WitchDoc"], ["wizard", "Wiz"]]:
@@ -999,6 +1000,30 @@ func _act_films(_g: Object, world: String) -> void:
 		films.append_array(ACT_FILMS.get(a, []))
 	films.append(_hero_film("Interstitial_Act%d_00" % act))
 	cutscene.call("play", films)
+
+
+## PlayAnniversaryCutsceneForPlayer (the anniversary's Diablo, p43_AD_DiabloFight): Diablo's ending of
+## the first game (ours: the Rogue's for a heroine, the Warrior's for a hero).
+func play_anniversary() -> void:
+	if cutscene != null and videos_on:
+		cutscene.call("play", ["D1_Outro_Rogue" if String(_film_hero()[1]) == "F" else "D1_Outro_Warrior"])
+
+
+## The game's ending: after Tyrael's conversation of the conversation list X1_Cinematic_Outro, which
+## x1_Malthael_Boss_Outro gives him (ours: the film then, the class's own Cinematic_7_Outro).
+const OUTRO_LIST := "ConversationList\\X1_Cinematic_Outro.cnl"
+var outro_talks := {}
+
+
+func _maybe_outro(conversation: String) -> void:
+	var g := _native_game()
+	if g == null or cutscene == null or not videos_on:
+		return
+	if outro_talks.is_empty() and g.call("has", OUTRO_LIST):
+		for row: Dictionary in g.call("conversation_list_info", OUTRO_LIST):
+			outro_talks[String(row.get("conversation", "")).to_lower()] = true
+	if outro_talks.has(conversation.to_lower()):
+		cutscene.call("play", [_hero_film("Cinematic_7_Outro")])
 
 
 ## PlayCutsceneForPlayer (the game's scripts): the act's interstitial number `n`.
@@ -4493,6 +4518,10 @@ func _preview_hero(actor: String, hero: Dictionary) -> void:
 	var g := _native_game()
 	if g == null or preview_stage == null:
 		return
+	var creating: Control = menus.get("create_screen")
+	if cutscene != null and creating != null and creating.visible and hero.is_empty():
+		# the class's film behind Create New Hero (Hero_Create_Barb ...), over the background art
+		cutscene.call("loop_behind", menus.get("start"), 2, "Hero_Create_" + String(_film_hero(actor)[0]), creating)
 	for c in preview_stage.get_children():
 		c.queue_free()
 	preview_stage.rotation = Vector3.ZERO
@@ -8129,6 +8158,13 @@ func _build_ui() -> void:
 	menus = MenusLib.new()
 	menus.main = self
 	menus.dev_tools_requested.connect(_toggle_dev_tools)
+	menus.films_requested.connect(func() -> void:
+		if cutscene != null:
+			var endings := []
+			for word: String in ["Barb", "Crusader", "DHunter", "Monk", "Necromancer", "WitchDoc", "Wiz"]:
+				for sex: String in ["M", "F"]:
+					endings.append("Cinematic_7_Outro_%s_%s" % [word, sex])
+			cutscene.call("open_list", endings + ["D1_Outro_Warrior", "D1_Outro_Rogue"]))
 	menus.quit_requested.connect(func() -> void:
 		_save_hero()
 		get_tree().quit())

@@ -23,11 +23,38 @@ directly, with readers ported from d3sno (see "Reading the game files directly" 
 navigation and collision are read only this way. The tests use only a synthetic export made by
 `tests/make_fixture.py` (programmer art) and a synthetic archive made by `tests/make_cpk_fixture.py`.
 
+## How to start
+
+You need the `.cpk` archives of a game copy you own (the folder with `Act1.cpk`, `Common.cpk`,
+`CoreCommon.cpk` and so on). The setup script does the rest.
+
+**Windows**: double-click `setup.cmd` (or run `setup.cmd -GameDir "D:\Games\Diablo III\romfs\CPKs"`)
+and give it the folder of the `.cpk` files. It:
+
+1. checks that the folder holds the game's archives;
+2. downloads Godot 4.7.2 from its GitHub release into `tools/godot/` and checks its SHA-512;
+3. fetches godot-cpp into `native/godot-cpp` (with git, or as an archive of the pinned commit);
+4. finds Visual Studio's C++ tools and CMake, and offers to install them with `winget` when they are
+   missing (Visual Studio 2022 Build Tools, about 6 GB; CMake);
+5. builds the native module into `bin/`;
+6. imports the project;
+7. writes `start-game.cmd`, which starts the game with your folder, and starts it.
+
+From then on, start the game with `start-game.cmd`. `setup.ps1 -Rebuild` builds the native module
+again (after a pull that changes `native/`), and `-NoLaunch` leaves the game closed.
+
+**Linux** (x86_64): install `curl unzip cmake g++ git` (Debian/Ubuntu: `sudo apt install curl unzip
+cmake g++ git`), then run `./setup.sh` (or `./setup.sh --game /path/to/CPKs`). It does the same
+steps and writes `start-game.sh`. Its options are `--rebuild` and `--no-launch`.
+
+The downloaded Godot and the launchers are not committed: the launchers hold your folder's path.
+In the game, **Start Game**, **Create New Hero**, then play. F10 opens **Developer Tools**.
+
 ## Requirements
 
 - [Godot 4.7](https://godotengine.org/download) (standard build, no .NET needed), on Windows or Linux.
 - For your own game content: Python 3.10 or later and [d3sno](https://github.com/RedMadKnight/D3CPKUnpack)
-  0.31 or later, with the `.cpk` archives of a game copy you own.
+  0.32 or later, with the `.cpk` archives of a game copy you own.
 
 ## Quick start
 

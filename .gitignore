@@ -17,3 +17,8 @@ __pycache__/
 # native module: build output and the built libraries
 native/build/
 bin/
+
+# setup.ps1 / setup.sh: the downloaded Godot and the launchers (they hold your game folder's path)
+tools/godot/
+start-game.cmd
+start-game.sh

@@ -1,0 +1,180 @@
+## A vendor's shop: opened by clicking a vendor (an NPC whose actor has a vendor treasure class), it
+## stands at the left with the vendor's name, a tab for each kind of goods and the goods with their
+## prices; the inventory opens at the right beside it. A left click on the goods buys (the gold paid,
+## the item into the backpack), a right click on a carried item sells it. It closes with Esc, its
+## Close button, or when the hero walks away.
+##
+## The goods are the vendor's treasure class rolled (main.gd vendor_stock: the class named as the
+## vendor's actor, UniqueVendor read as GenericVendor; each of its treasure entries is a tab, named by
+## the class's last word: Weapon, Armor, Trinket, Misc), kept until the world is built again (ours:
+## the game rolls them anew every nMinutesToRerollVendorInventory, a server value not read).
+## Prices: the item's Cost (+0x48) and its affixes' Cost (+0x54) times the vendor's Price Markup
+## (actor tag 0x41000, 1 when absent); a sold item gives its SellOverrideCost when set, else a
+## fifth of that price (ours).
+extends PanelContainer
+
+const CELL := 46.0
+const COLUMNS := 6
+const TAB_WORDS := {"weapon": "Weapons", "weapons": "Weapons", "armor": "Armor", "trinket": "Jewelry",
+		"misc": "Miscellaneous"}
+const TOO_FAR := 30.0
+
+var main: Node = null
+var vendor: Node3D = null
+var stock: Array = []      # [{"name": tab word, "goods": [item, ...]}]
+var tab := 0
+var markup := 1.0
+var title: Label
+var tabs_row: HBoxContainer
+var grid: Control
+var gold_label: Label
+var note: Label
+var close_button: Button
+
+
+func _ready() -> void:
+	visible = false
+	mouse_filter = Control.MOUSE_FILTER_STOP
+	set_anchors_and_offsets_preset(Control.PRESET_LEFT_WIDE)
+	offset_right = COLUMNS * CELL + 90
+	offset_top = 40
+	offset_bottom = -150
+	var box := VBoxContainer.new()
+	add_child(box)
+	title = Label.new()
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	title.add_theme_font_size_override("font_size", 22)
+	title.add_theme_color_override("font_color", Color(0.94, 0.78, 0.48))
+	box.add_child(title)
+	tabs_row = HBoxContainer.new()
+	box.add_child(tabs_row)
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	box.add_child(scroll)
+	grid = Control.new()
+	grid.custom_minimum_size = Vector2(COLUMNS * CELL, CELL)
+	scroll.add_child(grid)
+	note = Label.new()
+	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	note.add_theme_font_size_override("font_size", 13)
+	box.add_child(note)
+	gold_label = Label.new()
+	gold_label.add_theme_color_override("font_color", Color(0.95, 0.85, 0.4))
+	box.add_child(gold_label)
+	close_button = Button.new()
+	close_button.text = "Close"
+	close_button.pressed.connect(close_shop)
+	box.add_child(close_button)
+
+
+func _word(english: String) -> String:
+	var words: RefCounted = main.get("words") if main != null else null
+	return String(words.call("text", english)) if words != null else english
+
+
+func open_shop(who: Node3D, name: String, goods: Array, price_markup: float) -> void:
+	vendor = who
+	stock = goods
+	markup = price_markup
+	tab = 0
+	title.text = name
+	close_button.text = _word("Close")
+	note.text = "%s / %s" % [_word("Buy"), _word("Sell")]
+	visible = true
+	refresh()
+
+
+func close_shop() -> void:
+	if not visible:
+		return
+	visible = false
+	vendor = null
+	if main != null:
+		main.call("shop_closed")
+
+
+func _process(_delta: float) -> void:
+	if not visible or main == null:
+		return
+	var hero: Node3D = main.get("walker")
+	if vendor == null or not is_instance_valid(vendor) or hero == null or not is_instance_valid(hero) \
+			or hero.position.distance_to(vendor.position) > TOO_FAR:
+		close_shop()
+
+
+func price(item: Dictionary) -> int:
+	return int(main.call("item_price", item, markup))
+
+
+func refresh() -> void:
+	if not visible:
+		return
+	for c in tabs_row.get_children():
+		c.queue_free()
+	for i in stock.size():
+		var b := Button.new()
+		b.text = _word(String(stock[i]["name"]))
+		b.toggle_mode = true
+		b.button_pressed = i == tab
+		b.pressed.connect(func() -> void:
+			tab = i
+			refresh())
+		tabs_row.add_child(b)
+	for c in grid.get_children():
+		c.queue_free()
+	var goods: Array = stock[tab]["goods"] if tab < stock.size() else []
+	var inv: Object = main.get("inventory_panel")
+	var gold := int(main.get("gold"))
+	for i in goods.size():
+		var item: Dictionary = goods[i]
+		var cell: Panel = inv.call("_cell", Vector2(i % COLUMNS, i / COLUMNS) * CELL, Vector2(CELL, CELL))
+		inv.call("_fill", cell, item)
+		var cost := price(item)
+		cell.tooltip_text += "\n%s: %d" % [_word("Gold"), cost]
+		var tag := Label.new()
+		tag.text = str(cost)
+		tag.add_theme_font_size_override("font_size", 11)
+		tag.add_theme_color_override("font_color", Color(0.95, 0.85, 0.4) if gold >= cost else Color(0.9, 0.3, 0.25))
+		tag.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_RIGHT)
+		tag.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+		tag.grow_vertical = Control.GROW_DIRECTION_BEGIN
+		tag.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		cell.add_child(tag)
+		cell.gui_input.connect(func(e: InputEvent) -> void:
+			var mb := e as InputEventMouseButton
+			if mb != null and mb.pressed and mb.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT]:
+				buy(item))
+		grid.add_child(cell)
+	grid.custom_minimum_size.y = ceili(goods.size() / float(COLUMNS)) * CELL
+	gold_label.text = "%s: %d" % [_word("Gold"), gold]
+
+
+## Buys an item of the shown tab: false (and a word why) when the gold or the backpack's room is short.
+func buy(item: Dictionary) -> bool:
+	var cost := price(item)
+	if int(main.get("gold")) < cost:
+		note.text = _word("Not enough gold")
+		return false
+	if not main.call("add_carried", item):
+		note.text = _word("Not enough inventory space")
+		return false
+	main.set("gold", int(main.get("gold")) - cost)
+	(stock[tab]["goods"] as Array).erase(item)
+	main.call("shop_traded", item, -cost)
+	note.text = "%s: -%d" % [String(main.call("_item_name", item)), cost]
+	refresh()
+	return true
+
+
+## Sells a carried item to the vendor: it goes to the vendor's shown tab, its price to the gold.
+func sell(item: Dictionary) -> int:
+	var gain := int(main.call("sell_price", item, markup))
+	main.call("_take_from_bag", item, true)
+	main.set("gold", int(main.get("gold")) + gain)
+	if tab < stock.size():
+		(stock[tab]["goods"] as Array).append(item)
+	main.call("shop_traded", item, gain)
+	note.text = "%s: +%d" % [String(main.call("_item_name", item)), gain]
+	refresh()
+	return gain

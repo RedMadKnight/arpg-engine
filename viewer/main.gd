@@ -1459,6 +1459,7 @@ func _place_navigation(g: Object, root: Node3D, scenes: Array) -> String:
 	var collision: PackedVector3Array = read["collision"]
 	var no_nav := int(read["no_nav"])
 	walk_map = read["map"]
+	vendor_stocks.clear()  # the vendors' goods are rolled anew with each world built (ours)
 	_restore_used()
 	_block_objects()
 	if not walk_map.is_empty():
@@ -1701,6 +1702,8 @@ const LootLib := preload("res://viewer/loot.gd")
 const MenusLib := preload("res://viewer/menus.gd")
 const GameTextLib := preload("res://viewer/game_text.gd")
 const InventoryLib := preload("res://viewer/inventory.gd")
+const ShopLib := preload("res://viewer/shop.gd")
+var shop_panel: PanelContainer = null  # a vendor's goods (shop.gd)
 const HeroesLib := preload("res://viewer/heroes.gd")
 ## The campaign's first place: Act I's Tristram outskirts, New Tristram's world (it takes over a
 ## minute to build; the loading screen shows meanwhile).
@@ -1858,7 +1861,9 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			socket_gem = {}
 			get_viewport().set_input_as_handled()
 			return
-		if inventory_panel.visible or skills_panel.visible or waypoint_panel.visible or attributes_panel.visible:
+		if shop_panel.visible or inventory_panel.visible or skills_panel.visible or waypoint_panel.visible \
+				or attributes_panel.visible:
+			shop_panel.call("close_shop")
 			inventory_panel.visible = false  # Esc closes the panels first
 			skills_panel.visible = false
 			waypoint_panel.visible = false
@@ -3430,7 +3435,7 @@ func _dress_menus() -> void:
 	menus.call("localize", words)
 	hud.set("word", _word)
 	var frame: StyleBox = MenusLib._style(native, "options", 0.5)
-	for panel: PanelContainer in [inventory_panel, skills_panel]:
+	for panel: PanelContainer in [inventory_panel, skills_panel, shop_panel]:
 		panel.theme = menus.theme_art
 		if frame != null:
 			panel.add_theme_stylebox_override("panel", frame)
@@ -4501,6 +4506,95 @@ func _slots_for(item: Dictionary) -> Array:
 	return slots
 
 
+## Shops (shop.gd). A vendor's treasure class is named as its actor (A1_UniqueVendor_Fence_InTown:
+## A1_GenericVendor_Fence_InTown; a trailing _01 dropped when only the shorter name exists); each of
+## its treasure entries is a tab, rolled at the hero's level once per built world (ours).
+const TAG_PRICE_MARKUP := 0x41000
+const SELL_SHARE := 0.2   # ours: a sold item gives a fifth of its price unless it names its own
+var vendor_stocks := {}   # vendor's place key -> [{"name", "goods"}]
+
+
+func _vendor_treasure(actor: String) -> String:
+	var g := _native_game()
+	if g == null or not actor.containsn("Vendor"):
+		return ""
+	var stem := actor.get_file().get_basename()
+	var names: Array = [stem, stem.replace("UniqueVendor", "GenericVendor")]
+	var plain := stem.trim_suffix("_" + stem.get_slice("_", stem.get_slice_count("_") - 1)) \
+			if stem.get_slice("_", stem.get_slice_count("_") - 1).is_valid_int() else stem
+	names.append_array([plain, plain.replace("UniqueVendor", "GenericVendor")])
+	for n: String in names:
+		var tc := "TreasureClass" + char(92) + n + ".trs"
+		if g.call("has", tc):
+			return tc
+	return ""
+
+
+func _open_shop(piece: Node3D) -> bool:
+	if shop_panel == null or loot == null:
+		return false
+	var actor := String(piece.get_meta("actor", ""))
+	var tc := _vendor_treasure(actor)
+	if tc.is_empty():
+		return false
+	var key := _thing_key(piece)
+	if not vendor_stocks.has(key):
+		vendor_stocks[key] = _roll_stock(tc)
+	var info: Dictionary = _native_game().call("actor_info", actor)
+	var markup := float((info.get("tags", {}) as Dictionary).get(TAG_PRICE_MARKUP, 1.0))
+	if markup <= 0.0:
+		markup = 1.0
+	shop_panel.call("open_shop", piece, _creature_name(piece), vendor_stocks[key], markup)
+	if not inventory_panel.visible:
+		inventory_panel.call("toggle")
+	return true
+
+
+func _roll_stock(tc: String) -> Array:
+	var tabs: Array = []
+	var info: Dictionary = _native_game().call("treasure_class_info", tc)
+	for m: Dictionary in info.get("modifiers", []):
+		var sub := String(m.get("treasure", ""))
+		if sub.is_empty():
+			continue
+		var goods: Array = []
+		for d: Dictionary in loot.call("roll", sub, maxi(1, hero_level)):
+			if d.has("item"):
+				goods.append(d["item"])
+		if goods.is_empty():
+			continue
+		var last := sub.get_file().get_basename().get_slice("_", sub.get_file().get_basename().get_slice_count("_") - 1)
+		tabs.append({"name": ShopLib.TAB_WORDS.get(last.to_lower(), "Items"), "goods": goods})
+	return tabs
+
+
+## What an item costs at a vendor: its Cost and its affixes' Cost, times the vendor's markup.
+func item_price(item: Dictionary, markup := 1.0) -> int:
+	var cost := int(item.get("cost", 0))
+	if loot != null:
+		var by: Dictionary = loot.get("affix_by_gbid")
+		for a: Variant in item.get("affixes", []):
+			cost += int((by.get(int(a), {}) as Dictionary).get("cost", 0))
+	return maxi(1, roundi(cost * markup))
+
+
+func sell_price(item: Dictionary, _markup := 1.0) -> int:
+	var own := int(item.get("sell_override", 0))
+	return own if own > 0 else maxi(1, roundi(item_price(item) * SELL_SHARE))
+
+
+func shop_traded(_item: Dictionary, _gold_change: int) -> void:
+	if sfx != null and walker != null:
+		sfx.call("play_at", "Sound" + char(92) + "INV_Gold.snd", walker.global_position)
+	_show_progress()
+	if inventory_panel != null:
+		inventory_panel.call("refresh")
+
+
+func shop_closed() -> void:
+	pass
+
+
 ## Puts an item in the backpack's first free place. False when there is none.
 func add_carried(item: Dictionary, count := 1) -> bool:
 	var most := int(item.get("max_stack", 0))
@@ -4598,6 +4692,12 @@ func drop_carried(item: Dictionary) -> void:
 ## A right click on a carried item: a health potion is drunk, a gem picked up to be set in a socket
 ## (a second right click puts it back), anything else dropped.
 func use_carried(item: Dictionary) -> void:
+	if shop_panel != null and shop_panel.visible:
+		if loot != null and loot.call("is_quest", item):
+			_status("%s: %s" % [_item_name(item), _word("Cannot sell this item")])
+			return
+		shop_panel.call("sell", item)  # a shop open: a right click sells
+		return
 	if not socket_gem.is_empty():
 		socket_gem = {}
 		_status(_word("Cancel"))
@@ -4867,6 +4967,8 @@ func _arrive_to_use() -> void:
 		var list := String(scripting.call("conversation_list_of", piece)) if scripting.get("g") != null else ""
 		if scripting.get("g") != null:  # a quest waiting for this conversation comes first
 			listed = scripting.call("quest_conversations", String(piece.get_meta("actor", "")))
+		if listed.is_empty() and _open_shop(piece):
+			return  # a vendor with no quest talk waiting: its shop
 		if listed.is_empty() and not list.is_empty():
 			listed = scripting.call("list_conversations", list)
 		if not listed.is_empty():  # the conversation its list holds now (a script may have set it)
@@ -7446,6 +7548,9 @@ func _build_ui() -> void:
 	inventory_panel = InventoryLib.new()
 	inventory_panel.main = self
 	menu_layer.add_child(inventory_panel)
+	shop_panel = ShopLib.new()
+	shop_panel.main = self
+	menu_layer.add_child(shop_panel)
 	skills_panel = SkillsPanelLib.new()
 	skills_panel.main = self
 	menu_layer.add_child(skills_panel)

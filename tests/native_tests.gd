@@ -387,6 +387,8 @@ func _check_balance(game: RefCounted) -> void:
 	if items.get("items", []).size() == 2:
 		check(items.items[0].actor == "Actor\\TA_Box.acr" and items.items[0].type == D3Game.gbid("TA_Sword"), "item actor and type")
 		check(items.items[1].actor == "" and items.items[1].type == -1, "item without an actor")
+		check(items.items[0].cost == 56 and items.items[0].sell_override == 7 and items.items[1].cost == 0,
+				"an item's price (Cost) and sell price (SellOverrideCost)")
 	check(game.balance_info("Actor\\TA_Box.acr").is_empty() and not game.get_error().is_empty(), "a non-.gam file is refused")
 
 

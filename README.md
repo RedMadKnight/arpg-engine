@@ -213,6 +213,20 @@ no length of its own, so its bank's samples go in order when they are as many as
 Whatever was opened or broken stays so, once only: a second click gives nothing, and the hero's save
 keeps it by place (world, actor, where it stands), so a rebuilt world shows it open or gone.
 
+### Shops
+
+`viewer/shop.gd`: a click on a vendor (an NPC whose actor has a vendor treasure class, the class named
+as the actor: A1_UniqueVendor_Fence_InTown_01 sells A1_GenericVendor_Fence_InTown) opens its shop
+at the left and the inventory at the right, unless a quest wants a word with it first. Each of the
+class's treasure entries is a tab (Weapons, Armor, Jewelry, Miscellaneous, in the game's words),
+rolled at the hero's level once per built world (ours: the game rolls the goods anew every
+nMinutesToRerollVendorInventory, a server value not read). An item costs its Cost (item +0x48) and
+its affixes' Cost (affix +0x54) times the vendor's Price Markup (actor tag 0x41000); a left click
+buys it when the gold and the backpack's room allow, a right click on a carried item sells it for its
+SellOverrideCost (item +0x54) or else a fifth of its price (ours), quest items excepted. The shop
+closes with Esc, Close, or when the hero walks away. In New Tristram, Radek the Fence sells weapons,
+jewellery and armour from the start; the other vendors come with the story.
+
 ### Quests on screen and their rewards
 
 `viewer/quest_tracker.gd`: a panel at the top right names the quest the hero is on (StringList
@@ -793,7 +807,7 @@ checks that the fixtures are what the generators write, and runs both test scrip
 | Path | What it holds |
 |---|---|
 | `core/` | Export reading, independent of the viewer: `GameCatalog` (the game folder's actor names and the d3sno commands that list and export them), `ExportIndex` (manifest), `AnimCatalog` (animations of an actor), `ModelLoader` (glTF loading, axes, binding animations to a skeleton), `Outfit` (which parts and textures a look and an equipment choice show), `Attachments` (hardpoints and where an attached appearance goes), `D3snoServer` (one long-running `d3sno serve`) |
-| `viewer/` | The viewer and the game: `main.gd` (the scene: worlds, actors, the hero, combat, loot on the ground), `menus.gd` (start screen, game menu, options, loading screen), `heroes.gd` (hero saves), `quests.gd` (quest steps and ranges), `scripting.gd` and `lua_vm.gd` (scripts and conductors on our Lua 5.1 interpreter), `quest_tracker.gd` (the quest panel), `talk.gd` (conversations), `brains.gd` (monster AI), `loot.gd` (treasure, items, experience), `skills.gd` and `skills_panel.gd`, `inventory.gd`, `attributes_panel.gd`, `hud.gd`, `waypoints.gd`, `audio.gd` and `sfx.gd`, `game_text.gd` (the game's words in the chosen language), `dungeon.gd` (our layout of generated worlds), `particle_system.gd`, `marker_info.gd`, `stand_ins.gd`, `orbit_camera.gd`, `WalkMap` (`walk_map.gd`: the walkable squares merged into one grid, its connected areas, and A* paths over it), and the shaders |
+| `viewer/` | The viewer and the game: `main.gd` (the scene: worlds, actors, the hero, combat, loot on the ground), `menus.gd` (start screen, game menu, options, loading screen), `heroes.gd` (hero saves), `quests.gd` (quest steps and ranges), `scripting.gd` and `lua_vm.gd` (scripts and conductors on our Lua 5.1 interpreter), `quest_tracker.gd` (the quest panel), `talk.gd` (conversations), `brains.gd` (monster AI), `loot.gd` (treasure, items, experience), `skills.gd` and `skills_panel.gd`, `inventory.gd`, `shop.gd` (vendors), `attributes_panel.gd`, `hud.gd`, `waypoints.gd`, `audio.gd` and `sfx.gd`, `game_text.gd` (the game's words in the chosen language), `dungeon.gd` (our layout of generated worlds), `particle_system.gd`, `marker_info.gd`, `stand_ins.gd`, `orbit_camera.gd`, `WalkMap` (`walk_map.gd`: the walkable squares merged into one grid, its connected areas, and A* paths over it), and the shaders |
 | `native/` | The native module: `src/d3/` the readers (plain C++), `src/d3_game.*` the `D3Game` class for GDScript, `tools/d3read.cpp`, `godot-cpp/` (submodule) |
 | `tests/` | Headless tests, the synthetic export and the synthetic archive; `native_tests.gd` checks the native module, `native_read.gd` hashes files read by it from a game folder |
 
@@ -816,7 +830,7 @@ checks that the fixtures are what the generators write, and runs both test scrip
    tables; hits, deaths, the target's life bar, difficulty levels; monsters run by their own AI
    data and use their skills (melee, ranged, summoning); things that break; the world's music and
    ambience, NPC conversations with voices, sound effects; loot, gold, experience, hero levels and
-   attributes; quests with scripts and scenes, the quest panel and quest rewards; the first two
+   attributes; vendors' shops; quests with scripts and scenes, the quest panel and quest rewards; the first two
    quests of Act I play to their end)
 7. Own content in place of the game's.
 

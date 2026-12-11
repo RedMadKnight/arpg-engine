@@ -389,6 +389,8 @@ Dictionary D3Game::balance_info(const String &name) {
 			d["armor"] = it.armor;
 			d["bonus_affixes"] = it.bonus_affixes;
 			d["max_stack"] = it.max_stack;
+			d["cost"] = it.cost;
+			d["sell_override"] = it.sell_override;
 			d["bonus_major"] = it.bonus_major;
 			d["bonus_minor"] = it.bonus_minor;
 			d["legendary_weight"] = it.legendary_weight;
@@ -469,6 +471,7 @@ Dictionary D3Game::balance_info(const String &name) {
 			d["level_min"] = a.level_min;
 			d["level_max"] = a.level_max;
 			d["required_level"] = a.required_level;
+			d["cost"] = a.cost;
 			d["family"] = a.family;
 			d["quality"] = a.quality;
 			d["affix_type"] = a.affix_type;

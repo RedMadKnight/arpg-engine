@@ -117,6 +117,7 @@ struct Item {
 	// families (+0x188, gbids as the affixes' AffixFamily0, -1 none) and their levels (+0x1A0)
 	int32_t bonus_affixes = 0, legendary_weight = 0;
 	int32_t max_stack = 0;  // +0x44: how many share one place (0 or 1: none)
+	int32_t cost = 0, sell_override = 0;  // +0x48 Cost, +0x54 SellOverrideCost (gold)
 	int32_t bonus_major = 0, bonus_minor = 0;  // +0x38, +0x3C: random primary and secondary affixes
 	int32_t legendary_families[6] = { -1, -1, -1, -1, -1, -1 };
 	int32_t legendary_levels[6] = { 0, 0, 0, 0, 0, 0 };
@@ -149,6 +150,7 @@ struct Label {
 struct Affix {
 	std::string name;
 	int32_t frequency = 0, level_min = 0, level_max = 0, required_level = 0, family = -1;
+	int32_t cost = 0;  // +0x54 Cost: what the affix adds to an item's price
 	int32_t quality = 0, affix_type = 0, group = 0;
 	std::vector<int32_t> allowed_types;
 	std::vector<AffixAttribute> attributes;

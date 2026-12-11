@@ -120,6 +120,8 @@ bool parse_balance(const uint8_t *data, size_t size, const std::string &build, B
 				it.armor = v.f32(row + 0xE0);
 				it.bonus_affixes = v.i32(row + 0x34);
 				it.max_stack = v.i32(row + 0x44);
+				it.cost = v.i32(row + 0x48);
+				it.sell_override = v.i32(row + 0x54);
 				it.bonus_major = v.i32(row + 0x38);
 				it.bonus_minor = v.i32(row + 0x3C);
 				it.legendary_weight = v.i32(row + 0x164);
@@ -194,6 +196,7 @@ bool parse_balance(const uint8_t *data, size_t size, const std::string &build, B
 				a.level_min = v.i32(row + 0x4C);
 				a.level_max = v.i32(row + 0x50);
 				a.required_level = v.i32(row + 0x5C);
+				a.cost = v.i32(row + 0x54);
 				a.family = v.i32(row + 0x7C);
 				for (int i = 0; i < 24; i++) {
 					const int32_t t = v.i32(row + 0xA4 + 4 * i);

@@ -483,10 +483,10 @@ def switch_item_types() -> bytes:
 
 
 def switch_items() -> bytes:
-    """Items (type 2, 696-byte rows): TA_Sword_01 with actor TA_Box (handle 10) and type TA_Sword;
-    TA_Nothing with no actor (-1) and no type."""
+    """Items (type 2, 696-byte rows): TA_Sword_01 with actor TA_Box (handle 10), type TA_Sword, Cost 56
+    (+0x48) and SellOverrideCost 7 (+0x54); TA_Nothing with no actor (-1) and no type."""
     return _gam(2, 0x38, 696, [
-        ("TA_Sword_01", {0x18: ("i", 10), 0x1C: ("i", gbid("TA_Sword"))}),
+        ("TA_Sword_01", {0x18: ("i", 10), 0x1C: ("i", gbid("TA_Sword")), 0x48: ("i", 56), 0x54: ("i", 7)}),
         ("TA_Nothing", {0x18: ("i", -1), 0x1C: ("i", -1)}),
     ])
 

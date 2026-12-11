@@ -146,7 +146,12 @@ hits never kill: the archers' arrows and Rumford's sword (ActorSetAIState aggres
 the nearest foe within 45) wound and the hero finishes (ours). ActorSetIdleAnim and QActorAnim play
 the tag given (the zombies on the road eat), ActorKill plays a thing's death. A resource once filled (mana
 and the rest) is not lost by itself, only spent. At his first step the hero
-says his class's Player_EnteredGame_Float line. Behind a roof or a
+says his class's Player_EnteredGame_Float line. A thing the hero opens or breaks (a weapon rack, a
+bookcase, a chest, a log) gives what its treasure class holds (actor tag 0x10350) the first time,
+dropped as a monster's loot (a weapon rack weapons, a bookcase mostly gold) and stays open or broken;
+a lore book (gizmo Lore Chest) is read: the conversation of its treasure class's name
+(Lore_NewTristram). Transmog rows (item flag 27) never drop. A start location Start_Location_Team_0
+that bears an entrance is an arrival point too (the inn's front door). Behind a roof or a
 wall the hero shows as a pale silhouette (`viewer/silhouette.gdshader`, our own effect).
 Our choices where the data gives no rule are written in those files.
 **Monster brains**: each monster's AI behaviour (`.aib`, its states by slot) and states (`.ais`,

@@ -65,9 +65,9 @@ const FLAG_UNIQUE := 1 << 2
 const FLAG_NO_RANDOM_DROP := 1 << 4
 ## Never dropped here (d3sno's flag order, checked on the names of the items that set them): legendary
 ## 0, unique 2, no random drop 4, test only 8, deprecated 9, hardcore only 19, torment only 21, tiered
-## loot run only 23.
+## loot run only 23, and 27 (set on the Transmog rows only: looks, no damage; our reading).
 const NEVER_DROPS := FLAG_LEGENDARY | FLAG_UNIQUE | FLAG_NO_RANDOM_DROP | (1 << 8) | (1 << 9) | (1 << 19) \
-		| (1 << 21) | (1 << 23)
+		| (1 << 21) | (1 << 23) | (1 << 27)
 ## Item tables left out: the art tests, the beta quest items and the placeholders (by file name).
 const SKIPPED_TABLES := ["arttest", "quests_beta", "randomplaceholder"]
 const KIND_TREASURE := 0

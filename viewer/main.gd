@@ -1037,6 +1037,8 @@ func _show_native_world(name: String) -> void:
 			start_points.append(m)
 		elif marker_name == FIRST_START_MARKER and int((m.get("tags", {}) as Dictionary).get(0x80a04, -1)) == 0:
 			first_start = m
+		elif marker_name == FIRST_START_MARKER and m.has("dest_entrance"):
+			start_points.append(m)  # a team start that bears an entrance (the inn's front door, 172)
 		elif marker_name.begins_with(TOWN_WAYPOINT):
 			town_waypoints.append(m["position"])
 		if actor_apps[actor][5]:
@@ -2431,6 +2433,8 @@ func _on_world_click(at: Vector2) -> void:
 	if hit != null:
 		var was_acting: bool = hit.get_meta("acting", false)
 		_select_actor(hit)
+		if was_acting and hit.get_meta("looted", false) and not _is_door(hit):
+			return  # opened or broken for good (a rack, a chest, a log): it stays so
 		if was_acting:  # a click on an actor playing or holding a picked animation: back to standing
 			for twin in _twins(hit) + [hit]:
 				_rest(twin)
@@ -4687,6 +4691,53 @@ func _arrive_to_use() -> void:
 	_play_on_picked(_use_item(piece))
 	_set_passage(piece, true)
 	piece.set_meta("opened", true)
+	_open_treasure(piece)
+
+
+## A thing the hero opens or breaks the first time (a weapon rack, a chest, a log, a lore book) gives
+## what its treasure class holds (actor tag 0x10350, a TreasureClass SNO): dropped beside it, as a
+## monster's drops are. A lore book (gizmo Lore Chest) is read instead: its conversation, of the
+## treasure class's name, is said (Lore_NewTristram). Our reading of the tag.
+const TAG_TREASURE := 0x10350
+const GIZMO_DOOR := 0
+const GIZMO_LORE := 65
+
+
+func _is_door(piece: Node3D) -> bool:
+	var g := _native_game()
+	return g != null and int((g.call("actor_info", String(piece.get_meta("actor", ""))) as Dictionary).get("gizmo_type", -1)) == GIZMO_DOOR
+
+
+func _open_treasure(piece: Node3D) -> void:
+	var g := _native_game()
+	if g == null or piece.get_meta("looted", false):
+		return
+	var info: Dictionary = g.call("actor_info", String(piece.get_meta("actor", "")))
+	var sno := int((info.get("sno_tags", {}) as Dictionary).get(TAG_TREASURE, -1))
+	if sno < 0:
+		return
+	var stem := String(g.call("sno_name", 52, sno))
+	if stem.is_empty():
+		return
+	piece.set_meta("looted", true)
+	if int(info.get("gizmo_type", -1)) == GIZMO_LORE:
+		var lore := "Conversation" + char(92) + stem + ".cnv"
+		if g.call("has", lore):
+			talk.call("say", lore, walker, player_choice, world_actors)
+			return
+	var tc := "TreasureClass" + char(92) + stem + ".trs"
+	if not g.call("has", tc):
+		return
+	var hard := _difficulty_row()
+	var found: Array = loot.call("roll", tc, MONSTER_LEVEL,
+			float(hard.get("gold_find", 0.0)) + float(gear_stats().get("gold_find", 0.0)))
+	for d: Dictionary in found:
+		if d.has("item"):
+			d["item"] = loot.call("enchant", d["item"], MONSTER_LEVEL)
+	var at := piece.position
+	get_tree().create_timer(DROP_DELAY).timeout.connect(func() -> void:
+		for d: Dictionary in found:
+			_drop(g, d, at))
 
 
 ## A script's ActorGizmoOperate: the gizmo (Tristram's gate when Rumford calls to open it) is used as

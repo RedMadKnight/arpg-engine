@@ -119,7 +119,10 @@ after Leah's talk the villagers turn into zombies, and killing them moves the qu
 proxy starts its scene when the story brings it into the world (its quest range starts to hold; a
 range holds from its start step to its end step, both included); the scenes also hear kills of an
 actor and steps completed. So the first quest plays to its end: the gate, the inn, Rumford at the
-barricade, the Wretched Mothers' trigger and the Queen, and Rumford's thanks.
+barricade, the Wretched Mothers' trigger and the Queen, and Rumford's thanks. In the second, the
+hero enters the triggers its steps name (objective 7, Enter Trigger, by the marker's name), Leah
+follows the hero (`AIBEHAVIOR_TYPE_ESCORT_FOLLOW`; Hydra's constants are their names), walks where a
+script sends her, and the scripts hear a conversation start as well as end: up to Adria's cellar.
 Our choices where the data gives no rule are written in those files.
 **Monster brains**: each monster's AI behaviour (`.aib`, its states by slot) and states (`.ais`,
 lists of decisions: priority, weight, cool-downs, conditions, the power to use and the state to

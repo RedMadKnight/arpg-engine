@@ -246,6 +246,9 @@ func _ready() -> void:
 	quests = QuestsLib.new()
 	scripting = ScriptingLib.new()
 	add_child(scripting)
+	talk.started.connect(func(c: String) -> void:
+		if scripting.get("g") != null:
+			scripting.call("conversation_started", c))
 	talk.played.connect(func(c: String) -> void:
 		if scripting.get("g") != null:
 			scripting.call("conversation_played", c))
@@ -4084,6 +4087,9 @@ func _step_wanderers(delta: float) -> void:
 		if not player.active or piece.get_meta("acting", false):
 			continue
 		var path: PackedVector3Array = w["path"]
+		if piece.has_meta("go_to") or piece.get_meta("follow", false):
+			_step_follower(w, piece, player, delta)
+			continue
 		if _step_brain(w, piece, player, delta):
 			continue
 		if _hunts(w, piece):
@@ -4119,6 +4125,48 @@ func _step_wanderers(delta: float) -> void:
 				player.play(&"walk", BLEND_TIME)
 			continue
 		_advance(w, piece, player, _move_speed(player, WANDER_SPEED) * float(w["scale"]) * delta)
+
+
+## An actor a script sent somewhere (meta "go_to": QActorWalkToLocation / RunToLocation) walks there
+## and stops; one a script set to follow (meta "follow": AIBEHAVIOR_TYPE_ESCORT_FOLLOW, Leah on the
+## way to Adria's hut) keeps within FOLLOW_GAP of the hero, at least as fast as the hero walks, and
+## is put beside the hero when left more than FOLLOW_WARP behind. Our own movement, not the game's.
+const FOLLOW_GAP := 9.0     # game units (ours)
+const FOLLOW_WARP := 120.0  # game units (ours)
+
+
+func _step_follower(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float) -> void:
+	var going := piece.has_meta("go_to")
+	var target: Vector3 = piece.get_meta("go_to") if going else walker.position
+	var d := Vector2(target.x - piece.position.x, target.y - piece.position.y).length()
+	if not going and d > FOLLOW_WARP:
+		piece.position = walker.position - walker.basis.x.normalized() * 4.0
+		_move_body(piece)
+		w["path"] = PackedVector3Array()
+		return
+	var path: PackedVector3Array = w["path"]
+	if d <= (2.0 if going else FOLLOW_GAP):
+		if not path.is_empty():
+			w["path"] = PackedVector3Array()
+			player.play(&"idle", BLEND_TIME)
+		if going:
+			piece.remove_meta("go_to")
+		return
+	w["replan"] = float(w.get("replan", 0.0)) - delta
+	if path.is_empty() or float(w["replan"]) <= 0.0:
+		w["replan"] = 0.5
+		path = walk_map.find_path(piece.position, target) if walk_map != null and not walk_map.is_empty() else PackedVector3Array()
+		if path.size() > 1:
+			path.remove_at(0)
+		else:
+			path = PackedVector3Array([target])
+		w["path"] = path
+		if player.current_animation != &"walk":
+			player.play(&"walk", BLEND_TIME)
+	var speed := _move_speed(player, WANDER_SPEED) * float(w["scale"])
+	if not going:
+		speed = maxf(speed, WALK_SPEED)
+	_advance(w, piece, player, speed * delta)
 
 
 ## The slots of a foe's brain (brains.gd), [] when it has none we can read.

@@ -77,10 +77,12 @@ var hydra := Lua.LuaTable.new()
 var conversation_lists := {}  # actor id -> conversation list path a script set
 var watched: Array = []       # [id, script path, message index, message] for place and time events
 var spawners: Array = []      # ids of spawner markers
+var trigger_goals: Array = []  # [id, trigger name] the current quest steps wait for the hero to enter
 var conductors := {}          # conductor name -> {"id", "vm", "info", "phase", "listen", "stopped"}
 const EV_STEP_BECAME_CURRENT := 28  # a conductor's sequence waiting on a quest step (filters: quest, step name)
 const FILTER_GROUP := 17
 const FILTER_ACTOR := 4  # an actor SNO
+const QUEUE_FADE_MS := 4000  # the longest a queued fade waits for the walk before it (ours)
 const FILTER_QUEST := 15
 
 
@@ -110,6 +112,7 @@ func world_ready(entries: Array) -> void:
 	next_id = 100.0
 	watched.clear()
 	spawners.clear()
+	trigger_goals.clear()
 	conductors.clear()
 	for e: Dictionary in entries:
 		var m: Dictionary = e["m"]
@@ -151,6 +154,23 @@ func world_ready(entries: Array) -> void:
 		if _active(id):
 			_fire(id, EV_ENTERED_WORLD, [id, PLAYER])
 	_appear()
+	_find_trigger_goals()
+
+
+## The triggers the quests' current steps wait for (objective 7, Enter Trigger, d3sno's name: the
+## trigger's marker name, which we match by its hash).
+func _find_trigger_goals() -> void:
+	trigger_goals.clear()
+	for q: String in quests.state:
+		for st: Dictionary in quests._sets_of(q, int(quests.state[q])):
+			for o: Dictionary in st["objectives"]:
+				if int(o["kind"]) != 7:
+					continue
+				var text := String(o["text_1"])
+				var hashes := [hash33_ci(text), hash33(text)]
+				for id: float in actors:
+					if hashes.has(int(actors[id]["marker"].get("hash", 0))):
+						trigger_goals.append([id, text])
 
 
 ## A placed actor the story brings into the world (one with a quest range, when the range starts to
@@ -308,6 +328,7 @@ func apply_ranges() -> void:
 func _on_quests_changed() -> void:
 	apply_ranges()
 	_appear()
+	_find_trigger_goals()
 	for name: String in conductors.keys():
 		_fire_conductor(name, EV_STEP_BECAME_CURRENT, [], func(msg: Dictionary) -> bool:
 			var quest := ""
@@ -424,6 +445,22 @@ func _process(_delta: float) -> void:
 			inside.erase(key)
 			if ev == EV_TRIGGER_EXITED:
 				_run(v["vm"], String(msg["handler"]), [id, PLAYER], label)
+	for id: float in actors:  # queued fades: when the walk is done, or its time is up
+		var a: Dictionary = actors[id]
+		if a.has("delete_at") and not a["deleted"]:
+			var piece: Node3D = _piece(id)
+			if now >= int(a["delete_at"]) or piece == null or not piece.has_meta("go_to"):
+				a.erase("delete_at")
+				a["hidden"] = true
+				a["deleted"] = true
+				apply_ranges()
+	for tg: Array in trigger_goals.duplicate():
+		var at := _position(tg[0])
+		var reach := _reach(actors[tg[0]], {"filters": []})
+		if Vector2(hero.position.x - at.x, hero.position.y - at.y).length() <= reach and absf(hero.position.z - at.z) < 25.0:
+			_note("entered " + String(tg[1]))
+			trigger_goals.erase(tg)
+			quests.happened("trigger", String(tg[1]))
 	_spawn_ready()
 
 
@@ -459,8 +496,17 @@ func _position(id: float) -> Vector3:
 # --- what the world tells the scripts ---
 
 ## A conversation ended: the quests hear it; the scripts of its NPCs (and of filters naming it) too.
+## A conversation began: the scripts of its NPCs (and of filters naming it) hear it.
+func conversation_started(conversation: String) -> void:
+	_conversation_event(conversation, EV_CONV_STARTED)
+
+
 func conversation_played(conversation: String) -> void:
 	quests.happened("conversation", conversation)
+	_conversation_event(conversation, EV_CONV_FINISHED)
+
+
+func _conversation_event(conversation: String, event: int) -> void:
 	var handle := int(g.call("sno_handle", 12, conversation.get_file().get_basename()))
 	var info: Dictionary = g.call("conversation_info", conversation)
 	var npcs: Array = info.get("npcs", [])
@@ -469,7 +515,7 @@ func conversation_played(conversation: String) -> void:
 		if (a["hosts"].is_empty() and not a.has("conductor")) or not _active(id):
 			continue
 		var is_npc: bool = not npcs.is_empty() and String(npcs[0]) == a["actor"]
-		_fire(id, EV_CONV_FINISHED, [id, PLAYER], func(msg: Dictionary) -> bool:
+		_fire(id, event, [id, PLAYER], func(msg: Dictionary) -> bool:
 			for f: Dictionary in msg["filters"]:
 				if int(f["kind"]) == FILTER_CONVERSATION:
 					return int(f["value"]) == handle
@@ -719,6 +765,8 @@ func _build_hydra() -> void:
 	var h := hydra
 	h.fallback = func(k: Variant) -> Variant:
 		var name := String(k)
+		if name == name.to_upper() and name.contains("_"):  # a constant (AIBEHAVIOR_TYPE_..., TAG_...): its name
+			return name
 		return func(_a: Array) -> Array:
 			if not missing.has(name):
 				missing[name] = true
@@ -801,6 +849,11 @@ func _build_hydra() -> void:
 			var id: Variant = Lua._arg(a, 0)
 			if id is float and actors.has(id):
 				var act: Dictionary = actors[id]
+				if n == "QActorFadeAndDelete":
+					# queued: after the actor's walk (or a few seconds), as its queue would run it
+					act["delete_at"] = Time.get_ticks_msec() + QUEUE_FADE_MS
+					_note("%s %s" % [n, act["name"]])
+					return []
 				if n == "ActorEnable":
 					act["hidden"] = false
 				elif n == "ActorKill":
@@ -913,15 +966,48 @@ func _build_hydra() -> void:
 		for cn: String in conductors.keys():  # the scenes hear it about that actor
 			_fire_conductor(cn, EV_USER, [target, PLAYER], fits)
 		return [])
-	for name in ["ActorEnableAI", "ActorSetAIBehavior", "ActorAddAITarget", "ActorSetTeam", "ActorSetInvulnerable",
+	h.set_value("ActorSetAIBehavior", func(a: Array) -> Array:  # escort-follow: it follows the hero
+		var id: Variant = Lua._arg(a, 0)
+		var how := Lua.to_text(Lua._arg(a, 1))
+		_note("ActorSetAIBehavior %s %s" % [_shown(id), how])
+		var piece: Node3D = _piece(id)
+		if piece != null:
+			piece.set_meta("follow", how.contains("ESCORT_FOLLOW"))
+		return [])
+	h.set_value("EscortWarp", func(a: Array) -> Array:  # the follower put beside the hero
+		var piece: Node3D = _piece(Lua._arg(a, 0))
+		if piece != null and main.walker != null:
+			piece.position = main.walker.position + Vector3(3.0, 3.0, 0.0)
+		return [])
+	for walk_name in ["QActorWalkToLocation", "QActorRunToLocation"]:
+		var wn: String = walk_name
+		h.set_value(wn, func(a: Array) -> Array:  # (actor, where: an actor)
+			var piece: Node3D = _piece(Lua._arg(a, 0))
+			var to: Variant = Lua._arg(a, 1)
+			_note("%s %s %s" % [wn, _shown(Lua._arg(a, 0)), _shown(to)])
+			if piece != null and to is float:
+				piece.set_meta("go_to", _position(to))
+			return [])
+	for name in ["ActorEnableAI", "ActorAddAITarget", "ActorSetTeam", "ActorSetInvulnerable",
 			"ActorSetNoDamage", "ActorSetCollidable", "ActorSheathWeapons", "ActorSetIdleAnim", "ActorSetGuardObject",
-			"QActorFaceActor", "QActorFaceSameAsActor", "QActorAnim", "QActorWalkToLocation", "QActorRunToLocation",
+			"QActorFaceActor", "QActorFaceSameAsActor", "QActorAnim",
 			"ActorSilenceBanter", "ActorSetConversationStatus", "ActorGizmoSetDisabled", "ActorSetTargetable",
 			"ActorSetCannotBeTargetedByAI", "MinimapActivateMarker", "MinimapDeactivateMarker", "ActorPlayEffectGroup"]:
 		var n: String = name
 		h.set_value(n, func(a: Array) -> Array:
 			_note("%s %s" % [n, " ".join(a.map(func(x: Variant) -> String: return _shown(x)))])
 			return [])
+
+
+## The piece standing for a script actor (the hero's walker for the player), null when none.
+func _piece(id: Variant) -> Node3D:
+	if id is float and id == PLAYER:
+		return main.walker
+	if id is float and actors.has(id):
+		var piece: Node3D = actors[id]["piece"]
+		if piece != null and is_instance_valid(piece):
+			return piece
+	return null
 
 
 static func _signed(v: int) -> int:

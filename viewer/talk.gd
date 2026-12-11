@@ -29,6 +29,7 @@ const LABEL_PIXEL := 0.02
 const TOO_FAR := 40.0        # the conversation stops when the hero walks this far from the speaker
 
 signal finished
+signal started(conversation: String)  # a conversation begins
 signal played(conversation: String)  # a conversation ended (or was cut short): it counts as heard
 
 var subtitles := true  # the Quest Dialog Subtitles option: the words above the speaker
@@ -207,6 +208,7 @@ func play(conversation: String) -> void:
 	if info.is_empty():
 		return
 	current = conversation
+	started.emit(conversation)
 	var npcs: Array = info.get("npcs", [])
 	var used := {}
 	queue.clear()

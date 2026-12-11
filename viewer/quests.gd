@@ -8,12 +8,14 @@
 ##   is (sets that lead there count other ways of getting on).
 ## - A quest range part (start quest and step, end quest and step) holds from its start to its end,
 ##   both included (a range from step 27 to 27 is that step; the Wretched Queen, from 66 to 27, is
-##   there to be killed in 27; with the end left out Rumford would be nowhere in 27). A start without a quest is the end's quest; a step that is not one of the
-##   quest's steps or completion steps is its beginning (as -1); a completion step and -3 its end.
+##   there to be killed in 27; with the end left out Rumford would be nowhere in 27). A start without
+##   a quest is the end's quest; a step that is not one of the quest's steps or completion steps is
+##   its beginning (as -1); a completion step and -3 its end.
 ## - Objectives: 0 a conversation played, 2 a monster killed, 3 an actor used, 4 a level area entered,
-##   6 a world entered, 8 a quest completed, 11 a group killed, 12 a game flag set, 13 an event, 14 a
-##   monster of a group killed, 17 any monster in a level area killed. Counts: param_2 for kills, else
-##   one. A set is done when all of its objectives are.
+##   6 a world entered, 7 a trigger entered (by its marker's name), 8 a quest completed, 11 a group
+##   killed, 12 a game flag set, 13 an event, 14 a monster of a group killed, 17 any monster in a
+##   level area killed. Counts: param_2 for kills, else one. A set is done when all of its objectives
+##   are.
 extends RefCounted
 
 signal changed  # the step of some quest moved (ranges may have changed)
@@ -333,6 +335,8 @@ func _matches(o: Dictionary, kind: String, what: String) -> bool:
 			return kind == ("area" if int(o["kind"]) == 4 else "monster_in_area") and target == what
 		6:
 			return kind == "world" and target == what
+		7:
+			return kind == "trigger" and text.to_lower() == what.to_lower()
 		8:
 			return kind == "quest" and target == what
 		11, 14:

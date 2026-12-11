@@ -4951,7 +4951,7 @@ func _texture_native_parts(g: Object, info: Dictionary, look: int, root: Node = 
 		if material == null and alpha and _is_water(diffuse[look], look_slots):
 			material = _water_shader_material(texture, false)
 		if material == null and alpha and look_slots.has(LIGHTMAP_SLOT) and _is_layered_ground(shader, look_slots):
-			material = _ground_material(g, texture, look_slots)
+			material = _ground_material(g, texture, look_slots, shader)
 		if material == null and alpha and look_slots.has(LIGHTMAP_SLOT):
 			material = _lightmapped_material(g, texture, look_slots[LIGHTMAP_SLOT], see_through,
 					shader.to_lower().begins_with("scene_foliage"))
@@ -5167,6 +5167,8 @@ const GROUND_LAYER_SLOTS := [11, 13, 15, 17]  # SHADERTEX_DIFFUSE_LAYER_1..4
 ## not in the data; 16 puts a 512 texel ground texture over about 15 units, near the texel size of the
 ## props beside it).
 const GROUND_TILING := 16.0
+const GROUND_SIDE_SLOTS := [12, 14]  # the side textures of the first two layers on the _sideproj grounds
+const SCENE_UV_SIZE := 120.0  # world units over which a ground part's first coordinate runs 0 to 1 (measured on Tristram's scenes)
 
 
 ## A location's ground laid in layers by its world mask (the shader map's name says 5_layer and the
@@ -5178,7 +5180,7 @@ static func _is_layered_ground(shader: String, slots: Dictionary) -> bool:
 
 
 ## The layered ground (`viewer/ground_layers.gdshader`), or null when its mask or lightmap cannot be read.
-func _ground_material(g: Object, texture: Texture2D, slots: Dictionary) -> Material:
+func _ground_material(g: Object, texture: Texture2D, slots: Dictionary, shader := "") -> Material:
 	var m := _lightmapped_material(g, texture, slots[LIGHTMAP_SLOT], false) as ShaderMaterial
 	var mask := _game_texture(g, slots[ALPHA_SLOT])
 	if m == null or mask == null:
@@ -5194,6 +5196,17 @@ func _ground_material(g: Object, texture: Texture2D, slots: Dictionary) -> Mater
 	m.set_shader_parameter("layer_tex", layers)
 	m.set_shader_parameter("has_layer", has)
 	m.set_shader_parameter("tiling", GROUND_TILING)
+	if shader.to_lower().contains("sideproj"):
+		var sides: Array[Texture2D] = []
+		var has_side: Array[bool] = []
+		for s: int in GROUND_SIDE_SLOTS:
+			var t := _game_texture(g, slots[s]) if slots.has(s) else null
+			sides.append(t if t != null else texture)
+			has_side.append(t != null)
+		m.set_shader_parameter("side_projection", true)
+		m.set_shader_parameter("side_tex", sides)
+		m.set_shader_parameter("has_side", has_side)
+		m.set_shader_parameter("world_tiling", GROUND_TILING / SCENE_UV_SIZE)
 	return m
 
 

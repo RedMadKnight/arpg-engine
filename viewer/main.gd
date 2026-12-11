@@ -2933,6 +2933,7 @@ func _act_once(g: Object, piece: Node3D, tag: int, hold: bool, blend := 0.05, tu
 		player.play(StringName("act/" + key))
 	else:
 		_play_blended(player, StringName("act/" + key), ACT_BLEND)
+	_watch_looks(piece, ani)
 	return lib.get_animation(key).length
 
 
@@ -5176,6 +5177,7 @@ func _restore_used() -> void:
 		_settle_pose.call_deferred(piece)
 		_set_passage(piece, true)
 		_change_look(piece, MESSAGE_USED)
+		_watch_looks(piece, String(item.get("path", "")), true)
 	picked = null
 
 
@@ -5387,8 +5389,8 @@ func operate_scripted(piece: Node3D) -> void:
 ## d3sno cov_enums_records; the look by its hash, TriggerEvent tLookLink): on `message` the actor takes
 ## that look, its parts drawn as the look draws them (Appearance parts "drawn"). Message 22 is sent when
 ## a thing is used, opened or broken and when a creature dies (our reading: 998 of the game's 1316
-## change-look events are on it, on doors, chests, lecterns, breakables and monsters): Old Tristram's
-## gate takes look "b", which does not draw its padlock.
+## change-look events are on it, on doors, chests, lecterns, breakables and monsters). Only for an
+## actor whose animations change no look: those do it at their own times (_watch_looks).
 const MESSAGE_USED := 22
 const TRIGGER_CHANGE_LOOK := 13
 var look_events := {}  # actor path -> {message: look hash}
@@ -5402,13 +5404,26 @@ func _change_look(piece: Node3D, message: int) -> void:
 	var actor := String(piece.get_meta("actor", ""))
 	if not look_events.has(actor):
 		var by_message := {}
-		for e: Dictionary in (g.call("actor_info", actor) as Dictionary).get("events", []):
+		var info: Dictionary = g.call("actor_info", actor)
+		for e: Dictionary in info.get("events", []):
 			if int(e["trigger"]) == TRIGGER_CHANGE_LOOK and int(e.get("look", 0)) != 0:
 				by_message[int(e["message"])] = int(e["look"])
+		# an actor whose own animations change its look is left to them (their times: the gate's
+		# padlock goes when its Open pose begins, after the opening)
+		for an: Dictionary in info.get("animations", []):
+			if not _ani_looks(String(an["name"]))[0].is_empty():
+				by_message.clear()
+				break
 		look_events[actor] = by_message
-	var look: int = (look_events[actor] as Dictionary).get(message, 0)
-	var app := String(piece.get_meta("app", ""))
-	if look == 0 or app.is_empty():
+	_set_look(piece, (look_events[actor] as Dictionary).get(message, 0))
+
+
+## The piece's parts drawn as its appearance's look of hash `look` draws them (0 or a look the
+## appearance lacks: nothing changes).
+func _set_look(piece: Node3D, look: int) -> void:
+	var g := _native_game()
+	var app := String(piece.get_meta("app", "")) if is_instance_valid(piece) else ""
+	if g == null or look == 0 or app.is_empty():
 		return
 	if not app_parts.has(app):
 		var info: Dictionary = g.call("appearance_info", app) if g.call("has", app) else {}
@@ -5422,6 +5437,52 @@ func _change_look(piece: Node3D, message: int) -> void:
 			continue
 		for mi: Node in piece.find_children(String(part["node"]) + "*", "MeshInstance3D", true, false):
 			(mi as MeshInstance3D).visible = int(drawn[index]) != 0
+
+
+## An animation's change-look events ([[time (s), look hash]]) and its length, from animation_info.
+var ani_looks := {}
+
+
+func _ani_looks(ani: String) -> Array:
+	if not ani_looks.has(ani):
+		var g := _native_game()
+		var events := []
+		var length := 0.0
+		for perm: Dictionary in (g.call("animation_info", ani) if g != null and not ani.is_empty() else []):
+			length = maxf(length, float(perm["keyframes"]) / maxf(float(perm["fps"]), 1.0))
+			for e: Dictionary in perm["events"]:
+				if int(e["trigger"]) == TRIGGER_CHANGE_LOOK and int(e.get("look", 0)) != 0:
+					events.append([float(e["time"]), int(e["look"])])
+			break  # the first permutation
+		ani_looks[ani] = [events, length]
+	return ani_looks[ani]
+
+
+## An animation begins on `piece`: its change-look events happen at their times (all at once when
+## `at_end`, a used thing shown as left). After an opening (tag 0x11310) the Open pose's (0x11320)
+## events follow at the opening's end: the game's gizmo goes from Opening to Open.
+const TAG_OPENING := 0x11310
+const TAG_OPENED := 0x11320
+
+
+func _watch_looks(piece: Node3D, ani: String, at_end := false) -> void:
+	var g := _native_game()
+	if g == null or not is_instance_valid(piece) or ani.is_empty():
+		return
+	var info: Array = _ani_looks(ani)
+	var steps: Array = (info[0] as Array).duplicate()
+	var opening := _act_animation(g, piece, TAG_OPENING)
+	if ani == opening:
+		var opened := _act_animation(g, piece, TAG_OPENED)
+		for e: Array in _ani_looks(opened)[0]:
+			steps.append([float(info[1]) + float(e[0]), e[1]])
+	for e: Array in steps:
+		if at_end or float(e[0]) <= 0.0:
+			_set_look(piece, int(e[1]))
+		else:
+			get_tree().create_timer(float(e[0])).timeout.connect(func() -> void:
+				if is_instance_valid(piece):
+					_set_look(piece, int(e[1])))
 
 
 ## Other copies of the same actor at the same place: a world can place one in its usual marker set and
@@ -5663,6 +5724,38 @@ func _step_fighter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta:
 ## is put beside the hero when left more than FOLLOW_WARP behind. Our own movement, not the game's.
 const FOLLOW_GAP := 9.0     # game units (ours)
 const FOLLOW_WARP := 120.0  # game units (ours)
+
+
+## An actor coming into the story or leaving it (a script's ActorEnable / ActorDelete, a quest range
+## starting or ending) fades in or out over FADE_TIME (ours: the game's own fades are kept in its
+## animations' events, a fade's opacity we do not read yet); hidden at its end.
+const FADE_TIME := 0.6
+
+
+func fade_shown(piece: Node3D, on: bool) -> void:
+	if bool(piece.get_meta("fading_to", piece.visible)) == on:
+		return
+	piece.set_meta("fading_to", on)
+	var old: Variant = piece.get_meta("fade_tween", null)
+	if old is Tween and (old as Tween).is_valid():
+		(old as Tween).kill()
+	var meshes: Array[Node] = piece.find_children("*", "GeometryInstance3D", true, false)
+	if on and not piece.visible:
+		for m: Node in meshes:
+			(m as GeometryInstance3D).transparency = 1.0
+		piece.visible = true
+	var tween := create_tween().set_parallel(true)
+	for m: Node in meshes:
+		tween.tween_property(m, "transparency", 0.0 if on else 1.0, FADE_TIME)
+	tween.chain().tween_callback(func() -> void:
+		if not is_instance_valid(piece):
+			return
+		if not on:
+			piece.visible = false
+		for m: Node in meshes:
+			if is_instance_valid(m):
+				(m as GeometryInstance3D).transparency = 0.0)
+	piece.set_meta("fade_tween", tween)
 
 
 ## A script's ActorWarpToActor: `piece` stands on the free square nearest `to`, its walk dropped.
@@ -6466,6 +6559,7 @@ func _play_on_picked(item: Dictionary) -> void:
 	player.play(StringName("act/" + key), BLEND_TIME)
 	_status("%s: %s (%s, %.1f s)" % [picked.name, tag, "looped" if loops else ("held" if holds else "once"),
 			anim.length])
+	_watch_looks(picked, String(item["path"]))
 
 
 ## The piece's animation player (the standing one), made when it has none.

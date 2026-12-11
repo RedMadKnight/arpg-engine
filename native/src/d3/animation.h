@@ -25,6 +25,7 @@ namespace d3 {
 struct AniEvent {
 	float keyframe = 0, chance = 1;  // chance +0x8 (0..1)
 	int32_t trigger = -1, attach = -1, group = -1, handle = -1, footstep = 0;
+	uint32_t look = 0;  // tLookLink.dwLookHash (TriggerEvent +0x5c): a change-look event's look
 };
 
 struct AniPermutation {

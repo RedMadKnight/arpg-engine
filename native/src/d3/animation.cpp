@@ -98,6 +98,7 @@ void read_switch_data(const View &view, const View &r, AniPermutation &perm) {
 		e.trigger = events.i32(at + 0x4);
 		e.chance = events.f32(at + 0x8);
 		e.attach = events.i32(at + 0x2C);
+		e.look = events.u32(at + 0x60);
 		e.group = events.i32(at + 0x30);
 		e.handle = events.i32(at + 0x34);
 		e.footstep = events.i32(at + 0xA4);

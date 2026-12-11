@@ -1851,6 +1851,7 @@ Array D3Game::animation_info(const String &ani_name) {
 					: e.attach == 1 ? path_of(27, "Particle", "prt", e.handle) : std::string());
 			ev["footstep"] = e.footstep;
 			ev["chance"] = e.chance;
+			ev["look"] = int64_t(e.look);
 			events.push_back(ev);
 		}
 		d["events"] = events;

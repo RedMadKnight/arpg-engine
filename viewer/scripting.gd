@@ -166,7 +166,7 @@ func world_ready(entries: Array) -> void:
 		elif piece != null and int(tags.get(TAG_AI_DISABLED, 0)) != 0:
 			piece.set_meta("ai_off", true)  # stands as placed (eating, sleeping) until a script wakes it
 	_group_ranges(by_group)
-	apply_ranges()
+	apply_ranges(false)
 	for id: float in actors:
 		if _active(id):
 			_fire(id, EV_ACTIVATED, [id])
@@ -517,13 +517,17 @@ func _active(id: float) -> bool:
 
 
 ## Shows the actors whose quest range holds and hides the others.
-func apply_ranges() -> void:
+## Shows the actors the story and the scripts hold, hides the rest: faded in and out while the hero
+## plays (main.fade_shown), at once as a world is built (`fade` false).
+func apply_ranges(fade := true) -> void:
 	for id: float in actors:
 		var a: Dictionary = actors[id]
 		var piece: Node3D = a["piece"]
 		if piece != null and is_instance_valid(piece):
 			var on: bool = _active(id) and not a.get("hidden", false)
-			if piece.visible != on:
+			if fade and piece.is_inside_tree():
+				main.fade_shown(piece, on)
+			elif piece.visible != on:
 				piece.visible = on
 
 

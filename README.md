@@ -182,10 +182,13 @@ in "Follower" finds the actor only while it follows the hero. A gizmo a script o
 (kept with the used things, like a chest the hero opened; the gate's padlock gone with it), and a used thing shown again after a world
 is built gets its end pose once it is in the scene (a searched body lies; before, it stood in its
 bind pose).
-**Looks that change**: an actor's own change-look events (trigger 13, the look's hash at TriggerEvent
-+0x5c, after d3sno's layouts) run when it is used, opened, broken or killed (message 22, our reading:
-998 of the game's 1316 such events are on it); its parts are then drawn as that look of its
-appearance draws them, so Old Tristram's gate shows look "b", which has no padlock.
+**Looks that change**: the change-look events (trigger 13, the look's hash at TriggerEvent +0x5c,
+after d3sno's layouts) run at their times in the animation being played: a breakable's debris at
+the start of its death, Old Tristram's gate's look "b" (no padlock) when its Open pose begins after
+the 1.7 s opening (an opening is followed by the Open pose's events). An actor whose animations
+change no look uses its own events on message 22 instead (used, opened, broken or killed; our reading,
+998 of the game's 1316 such actor events). Actors the story or a script shows or hides fade in or out
+over 0.6 s (ours; the game's own fade events carry an opacity we do not read yet).
 
 **The first two quests play to their end.** The Fallen Star: Rumford's talk at the gate, the first
 wave, his second line and the second wave, the guard's call and the third wave (spawners marked AI

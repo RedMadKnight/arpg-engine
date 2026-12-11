@@ -7,7 +7,8 @@
 ## MapIconMarkerDestination), within Minimap Max Visible Range, shown at the edge when farther off
 ## unless Minimap Disable Arrow, at once unless Minimap Initially Visible is off and Minimap Hide Until
 ## Explored on. Ours: the size and reach, the reveal radius, the colours, the hero's arrow, the foes'
-## red dots and the waypoints' rings.
+## red dots and the waypoints' rings. The arrow keys move the view (while the camera follows the
+## hero: otherwise they move the camera); the button at its corner, or a new world, centres it again.
 extends Control
 
 const SIZE := 200.0          # pixels
@@ -21,6 +22,8 @@ const BACK := Color(0.04, 0.03, 0.02, 0.8)
 const HERO := Color(1, 1, 1)
 const FOE := Color(0.95, 0.2, 0.15)
 const WAYPOINT := Color(0.3, 0.95, 0.95)
+const PAN_SPEED := 90.0      # game units a second (ours)
+const PAN_MOST := 2000.0     # game units from the hero (ours)
 const ICON := 18.0           # pixels
 const DESTINATION := "Textures\\MapIconMarkerDestination.tex"
 const TAG_ACTOR_ICON := 0x70000
@@ -38,6 +41,10 @@ var revealed_at := Vector2(INF, INF)
 var icons := {}                 # texture name -> ImageTexture or null
 var actor_icons := {}           # actor -> texture name ("" when none)
 var wait := 0.0
+var pan := Vector2.ZERO         # the view's centre from the hero, game units
+var right := Vector2.RIGHT      # the map's right and up in game space, as last drawn
+var up := Vector2.UP
+var centre_button: Button = null
 
 
 func _ready() -> void:
@@ -48,9 +55,33 @@ func _ready() -> void:
 	offset_right = -12.0
 	offset_top = 48.0
 	offset_bottom = 48.0 + SIZE
+	centre_button = Button.new()
+	centre_button.text = "⌖"
+	centre_button.tooltip_text = "Centre the map on the hero"
+	centre_button.focus_mode = Control.FOCUS_NONE
+	centre_button.position = Vector2(4, 4)
+	centre_button.custom_minimum_size = Vector2(26, 26)
+	centre_button.add_theme_font_size_override("font_size", 18)
+	centre_button.visible = false
+	centre_button.pressed.connect(recentre)
+	add_child(centre_button)
+
+
+func recentre() -> void:
+	pan = Vector2.ZERO
+	centre_button.visible = false
+	queue_redraw()
 
 
 func _process(delta: float) -> void:
+	if visible and main != null and _keys_free():
+		var move := Vector2(
+				float(Input.is_physical_key_pressed(KEY_RIGHT)) - float(Input.is_physical_key_pressed(KEY_LEFT)),
+				float(Input.is_physical_key_pressed(KEY_UP)) - float(Input.is_physical_key_pressed(KEY_DOWN)))
+		if move != Vector2.ZERO:
+			pan = (pan + (right * move.x + up * move.y) * PAN_SPEED * delta).limit_length(PAN_MOST)
+			centre_button.visible = true
+			wait = 0.0
 	wait -= delta
 	if wait > 0.0:
 		return
@@ -64,8 +95,17 @@ func _process(delta: float) -> void:
 # --- the ground, explored ---
 
 ## A new world: the tiles it was explored by, from the hero's save.
+## The arrow keys are the map's while the camera follows the hero and no text field is being typed in.
+func _keys_free() -> bool:
+	var camera: Variant = main.get("camera")
+	if camera == null or not bool(camera.get("following")):
+		return false
+	return not (get_viewport().gui_get_focus_owner() is LineEdit or get_viewport().gui_get_focus_owner() is TextEdit)
+
+
 func _new_world(walk: Object) -> void:
 	walk_of = walk
+	recentre()
 	world = String(main.current_hero.get("world", ""))
 	tiles = {}
 	revealed_at = Vector2(INF, INF)
@@ -217,18 +257,19 @@ func _draw() -> void:
 	var f3 := space * -b.z
 	if Vector2(f3.x, f3.y).length() < 0.01:
 		f3 = space * b.y
-	var right := Vector2(r3.x, r3.y).normalized()
-	var up := Vector2(f3.x, f3.y).normalized()
+	right = Vector2(r3.x, r3.y).normalized()
+	up = Vector2(f3.x, f3.y).normalized()
 	var k := (SIZE * 0.5) / REACH  # pixels a game unit
 	var centre := size * 0.5
 	var hero := Vector2(walker.position.x, walker.position.y)
+	var view := hero + pan
 	var to_map := func(p: Vector2) -> Vector2:
-		var d := p - hero
+		var d := p - view
 		return centre + Vector2(d.dot(right), -d.dot(up)) * k
 	var square := float(walk.get("square"))
 	var x_axis := Vector2(right.x, -up.x) * k * square
 	var y_axis := Vector2(right.y, -up.y) * k * square
-	var here := hero / square
+	var here := view / square
 	for tk: Vector2i in tiles:
 		var mid := (Vector2(tk) + Vector2(0.5, 0.5)) * TILE
 		if mid.distance_to(here) > REACH * 1.5 / square + TILE:
@@ -290,12 +331,16 @@ func _draw() -> void:
 		var p: Vector2 = to_map.call(Vector2(piece.position.x, piece.position.y))
 		if inside.call(p):
 			draw_circle(p, 2.5, FOE)
-	# the hero: an arrow the way it faces (the model's +x forward)
+	# the hero: an arrow the way it faces (the model's +x forward); at the edge when the view is moved off
 	var face := Vector2(walker.basis.x.x, walker.basis.x.y).normalized()
 	var f := Vector2(face.dot(right), -face.dot(up))
 	var side := Vector2(-f.y, f.x)
-	draw_colored_polygon(PackedVector2Array([centre + f * 7.0, centre - f * 4.0 + side * 4.5,
-			centre - f * 2.0, centre - f * 4.0 - side * 4.5]), HERO)
+	var h: Vector2 = to_map.call(hero)
+	if not inside.call(h):
+		var d := h - centre
+		h = centre + d * (reach / maxf(absf(d.x), absf(d.y)))
+	draw_colored_polygon(PackedVector2Array([h + f * 7.0, h - f * 4.0 + side * 4.5,
+			h - f * 2.0, h - f * 4.0 - side * 4.5]), HERO)
 	draw_rect(Rect2(Vector2.ZERO, size), Color(1, 1, 1, 0.25), false, 1.0)
 
 

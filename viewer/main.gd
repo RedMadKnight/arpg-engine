@@ -2114,11 +2114,36 @@ func _toggle_dev_tools() -> void:
 		dev_window.grab_focus()
 
 
-## Turns the hero to the ground under the pointer.
+## Turns the hero to the ground under the pointer (or to the foe there, `_aim`).
 func _face_point(at: Vector2) -> void:
 	var p := _ground_under(at)
 	if not is_nan(p.x):
-		_face_toward(p)
+		_face_toward(_aim(p))
+
+
+## Aim help: a swing or skill toward `p` turns instead to the live foe within AIM_REACH of the hero
+## whose direction is nearest the pointer's, when within AIM_ARC degrees of it; else `p`. Ours.
+const AIM_REACH := 30.0
+const AIM_ARC := 50.0
+func _aim(p: Vector3) -> Vector3:
+	if walker == null:
+		return p
+	var want := Vector2(p.x - walker.position.x, p.y - walker.position.y)
+	if want.length() < 0.5:
+		return p
+	var best := p
+	var best_angle := deg_to_rad(AIM_ARC)
+	for foe: Node3D in world_actors:
+		if not foe.get_meta("creature", false) or not foe.visible or foe.get_meta("dead", false) or not _foe(foe):
+			continue
+		var d := Vector2(foe.position.x - walker.position.x, foe.position.y - walker.position.y)
+		if d.length() > AIM_REACH * maxf(1.0, foe.basis.x.length()) or absf(foe.position.z - walker.position.z) > 12.0:
+			continue
+		var angle := absf(want.angle_to(d))
+		if angle < best_angle:
+			best_angle = angle
+			best = foe.position
+	return best
 
 
 func _face_toward(p: Vector3) -> void:
@@ -2796,7 +2821,7 @@ func _swing(toward: Vector3) -> void:
 		return
 	if String(walker_player.current_animation).begins_with("hero/"):
 		return  # a swing is not cut short: a press counts only once the last swing has ended
-	_face_toward(toward)
+	_face_toward(_aim(toward))
 	walk_path = PackedVector3Array()
 	use_target = null
 	attack_target = null
@@ -6037,6 +6062,9 @@ func _step_wanderers(delta: float) -> void:
 		var path: PackedVector3Array = w["path"]
 		if piece.get_meta("fights", false) and _step_fighter(w, piece, player, delta):
 			continue
+		if piece.get_meta("follow", false) and not piece.has_meta("go_to") and walker != null \
+				and _step_fighter(w, piece, player, delta, walker.position, COMPANION_SHARE):
+			continue  # a companion fights the foes near the hero, then follows again
 		if piece.has_meta("go_to") or piece.get_meta("follow", false):
 			_step_follower(w, piece, player, delta)
 			continue
@@ -6086,9 +6114,15 @@ const FIGHT_REACH := 45.0   # game units (ours)
 const FIGHT_CLOSE := 7.0
 const FIGHT_EVERY := 1.4    # seconds between swings (ours)
 const FIGHT_SHARE := 0.2    # of the foe's life maximum per swing (ours)
+const COMPANION_REACH := 35.0  # game units from the hero a companion takes foes within (ours)
+const COMPANION_SHARE := 0.1   # of the foe's life maximum per companion's swing (ours)
 
 
-func _step_fighter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float) -> bool:
+## A fighter goes to the nearest foe within FIGHT_REACH and swings at it. With `around` (a companion:
+## the hero's place) only foes within COMPANION_REACH of it count, so it never strays from the hero,
+## and its blows can kill (a scripted fighter's only wound).
+func _step_fighter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float,
+		around := Vector3.INF, share := FIGHT_SHARE) -> bool:
 	var best: Node3D = null
 	var near := FIGHT_REACH
 	for foe: Node3D in world_actors:
@@ -6097,6 +6131,8 @@ func _step_fighter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta:
 			continue
 		var d := foe.position - piece.position
 		if absf(d.z) > 12.0:
+			continue
+		if around != Vector3.INF and _flat_distance(foe.position, around) > COMPANION_REACH:
 			continue
 		var far := Vector2(d.x, d.y).length()
 		if far < near:
@@ -6131,7 +6167,11 @@ func _step_fighter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta:
 	var foe := best
 	get_tree().create_timer(maxf(length, 0.0) * HIT_AT).timeout.connect(func() -> void:
 		if is_instance_valid(foe) and is_instance_valid(piece) and _foe(foe):
-			_wound_foe(foe, monster_specs[foe.get_meta("actor")][1] * _scalar("health") * FIGHT_SHARE))
+			var damage: float = monster_specs[foe.get_meta("actor")][1] * _scalar("health") * share
+			if around != Vector3.INF and not foe.get_meta("dead", false):
+				_hurt_foe(foe, damage)  # a companion's blows kill, the kill counting as the hero's
+			else:
+				_wound_foe(foe, damage))
 	return true
 
 

@@ -225,7 +225,14 @@ actors' Minimap Icon (actor tag 0x70000: Marker_DungeonEntrance, Marker_Vendor, 
 the world's minimap markers (MARKERTYPE_MINIMAP, 28) while their Quest Range holds: Minimap Icon (marker
 tag 0x86000, else MapIconMarkerDestination), Max Visible Range, at the edge when farther off unless
 Disable Arrow, Initially Visible and Hide Until Explored. Ours: its size, the reveal radius (40), the
-colours, the hero's arrow, the foes' dots and the waypoints' rings.
+colours, the hero's arrow, the foes' dots and the waypoints' rings. The arrow keys move the minimap's view while the camera follows the hero (otherwise they move
+the camera); the ⌖ button in its corner, or a new world, centres it on the hero again.
+
+**Companions and aim**: a companion (an actor a script set to follow the hero) fights the foes within
+35 units of the hero, then follows again; its blows take 10% of a foe's life and can kill, the kill
+counting as the hero's. A swing or a skill aimed at the ground turns the hero to the live foe within
+30 units whose direction is nearest the pointer's, when within 50 degrees of it. Ours: the reaches, the
+share, the arc.
 
 **Films**: the game's films (`Data_D3\Locale\enUS\Cutscenes\*.ogv`, Ogg Theora, with the `.sbt`
 subtitles beside them) play over the game, which waits; Esc, Space, Enter or a click skips one

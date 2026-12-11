@@ -2447,6 +2447,8 @@ func _on_world_click(at: Vector2) -> void:
 		if walk_path.size() > 0:
 			walk_path.remove_at(0)
 		_status("walking to %s" % String(hit.get_meta("loot_name", hit.name)))
+		if _in_act_reach(hit):
+			walk_path = PackedVector3Array()
 		if walk_path.is_empty():
 			_arrive_to_use()
 		return
@@ -2478,6 +2480,8 @@ func _on_world_click(at: Vector2) -> void:
 			while walk_path.size() > 0 and _flat_distance(walk_path[walk_path.size() - 1], hit.position) < USE_STOP:
 				walk_path.remove_at(walk_path.size() - 1)  # stand beside it, not inside it
 			_status("walking to %s" % hit.name)
+			if _in_act_reach(hit):
+				walk_path = PackedVector3Array()  # already near enough: at once
 			if walk_path.is_empty():
 				_arrive_to_use()
 		return
@@ -3049,6 +3053,8 @@ func _step_walker(delta: float) -> void:
 	if walker_player != null and walker_player.current_animation != &"walk":
 		walker_player.play(&"walk", BLEND_TIME)
 	var left := _move_speed(walker_player, WALK_SPEED) * delta
+	if use_target != null and _in_act_reach(use_target):
+		walk_path = PackedVector3Array()  # near enough: act from here
 	while left > 0.0 and not walk_path.is_empty():
 		var to := walk_path[0]
 		var d := walker.position.distance_to(to)
@@ -3081,6 +3087,26 @@ func _step_walker(delta: float) -> void:
 const USE_TAGS := ["Opening", "Open", "Death 1", "Death"]
 const USE_REACH := 14.0  # game units from the hero to the object's place, to use it from there
 const USE_STOP := 5.0    # the hero stops this far from the object's place (our own choice)
+# The hero acts as soon as the thing is this near (ours): it takes an item, talks to someone or uses
+# an object from there, without walking up to touch it; a thing already that near is used at once.
+const TAKE_REACH := 7.0
+const TALK_REACH := 13.0
+const ACT_REACH := 9.0
+
+
+func _act_reach(piece: Node3D) -> float:
+	if piece.has_meta("loot"):
+		return TAKE_REACH
+	if _breakable(piece):
+		return HIT_REACH * 0.8 + _thing_radius(piece)
+	if _talker(piece):
+		return TALK_REACH
+	return ACT_REACH + _thing_radius(piece)
+
+
+func _in_act_reach(piece: Node3D) -> bool:
+	return piece != null and is_instance_valid(piece) and walker != null \
+			and _flat_distance(walker.position, piece.position) <= minf(_act_reach(piece), USE_REACH + _thing_radius(piece))
 
 
 static func _flat_distance(a: Vector3, b: Vector3) -> float:

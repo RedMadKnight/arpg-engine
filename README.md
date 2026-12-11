@@ -193,6 +193,10 @@ conversations and the quest panel.
 
 ### Things to break, open and read
 
+The hero acts as soon as a thing is near enough, without walking up to touch it (ours): it takes an
+item within 7 units, talks to someone or opens a shop within 13, uses an object within 9 (plus the
+thing's size) and breaks a thing within its blow's reach; a thing already that near is used at once.
+
 A thing the hero opens or breaks gives what its treasure class holds (actor tag 0x10350) the first
 time, dropped as a monster's loot, and stays open or broken: a weapon rack weapons, a bookcase
 mostly gold, a chest, a log. Things of gizmo type Destructible (48) or Breakable Chest (23) with a

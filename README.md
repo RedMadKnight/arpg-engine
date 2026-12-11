@@ -28,7 +28,7 @@ navigation and collision are read only this way. The tests use only a synthetic 
 You need the `.cpk` archives of a game copy you own (the folder with `Act1.cpk`, `Common.cpk`,
 `CoreCommon.cpk` and so on). The setup script does the rest.
 
-**Windows**: double-click `setup.cmd` (or run `setup.cmd -GameDir "D:\Games\Diablo III\romfs\CPKs"`)
+**Windows**: double-click `setup.cmd` (or run `setup.cmd -GameDir "D:\Games\Diablo III\CPKs"`)
 and give it the folder of the `.cpk` files. It:
 
 1. checks that the folder holds the game's archives;

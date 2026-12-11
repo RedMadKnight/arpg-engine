@@ -179,7 +179,7 @@ whose message names an actor SNO (filter 4: Leah at Old Tristram's gate) waits f
 the hero, to come in; `WaitForQEmpty` waits for the actor's queued walk to end, so Leah reaches the
 gate before she opens it; actor variables (`Get/SetActorVariable`) are kept per actor; a name ending
 in "Follower" finds the actor only while it follows the hero. A gizmo a script operates stays open
-(kept with the used things, like a chest the hero opened), and a used thing shown again after a world
+(kept with the used things, like a chest the hero opened; a door in its second look, the parts it does not draw hidden: the gate's padlock), and a used thing shown again after a world
 is built gets its end pose once it is in the scene (a searched body lies; before, it stood in its
 bind pose).
 

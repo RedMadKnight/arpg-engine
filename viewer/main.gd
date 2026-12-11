@@ -5171,6 +5171,7 @@ func _restore_used() -> void:
 		_play_on_picked(item)
 		_settle_pose.call_deferred(piece)
 		_set_passage(piece, true)
+		_open_look(piece)
 	picked = null
 
 
@@ -5374,7 +5375,26 @@ func operate_scripted(piece: Node3D) -> void:
 		_set_passage(twin, true)
 		twin.set_meta("opened", true)
 		_mark_used(twin, "opened")  # it stays open: the world built again, the game loaded
+		_open_look(twin)
 	picked = keep
+
+
+## An opened door in its second look: the parts that look does not draw are hidden (the padlock on
+## Old Tristram's gate, drawn in look 0 only, gone once Leah has unlocked it). Doors only: ours to
+## read the second look as the open one.
+func _open_look(piece: Node3D) -> void:
+	var g := _native_game()
+	if g == null or not is_instance_valid(piece):
+		return
+	var info: Dictionary = g.call("actor_info", String(piece.get_meta("actor", "")))
+	var app := String(piece.get_meta("app", ""))
+	if int(info.get("gizmo_type", -1)) != GIZMO_DOOR or app.is_empty() or not g.call("has", app):
+		return
+	for part: Dictionary in (g.call("appearance_info", app) as Dictionary).get("parts", []):
+		var drawn: Array = Array(part.get("drawn", []))
+		if drawn.size() > 1 and int(drawn[0]) != 0 and int(drawn[1]) == 0:
+			for mi: Node in piece.find_children(String(part["node"]) + "*", "MeshInstance3D", true, false):
+				(mi as MeshInstance3D).visible = false
 
 
 ## Other copies of the same actor at the same place: a world can place one in its usual marker set and

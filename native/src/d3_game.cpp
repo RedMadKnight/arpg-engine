@@ -491,6 +491,30 @@ Dictionary D3Game::balance_info(const String &name) {
 			rows.push_back(d);
 		}
 		out["affixes"] = rows;
+	} else if (file.type == d3::BALANCE_SOCKETED) {
+		Array rows;
+		for (const d3::SocketedEffect &e : file.socketed) {
+			Dictionary d;
+			d["name"] = from_latin1(e.name);
+			d["item"] = e.item;
+			d["item_type"] = e.item_type;
+			Array attrs;
+			for (const d3::AffixAttribute &at : e.attributes) {
+				Dictionary x;
+				x["attribute"] = at.attribute;
+				x["param"] = at.param;
+				PackedByteArray code;
+				code.resize(int64_t(at.code.size()));
+				if (!at.code.empty()) {
+					memcpy(code.ptrw(), at.code.data(), at.code.size());
+				}
+				x["code"] = code;
+				attrs.push_back(x);
+			}
+			d["attributes"] = attrs;
+			rows.push_back(d);
+		}
+		out["socketed"] = rows;
 	} else if (file.type == d3::BALANCE_LABELS) {
 		Array rows;
 		for (const d3::Label &l : file.labels) {

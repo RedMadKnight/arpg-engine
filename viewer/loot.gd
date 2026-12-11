@@ -48,8 +48,14 @@ const NEVER_LEGENDARY := (1 << 8) | (1 << 9) | (1 << 19) | (1 << 21) | (1 << 23)
 
 const AFFIX_TABLE := "1xx_AffixList.gam"
 ## Affix attributes the hero's numbers use (Switch attribute ids, d3sno ps3_attributes switch_id).
+## life_percent: Hitpoints_Max_Percent_Bonus_Item (a share, 0.1 = 10%); damage_bonus:
+## Damage_Weapon_Bonus_Flat; life_on_hit: Hitpoints_On_Hit; xp_bonus: Experience_Bonus_Percent (a
+## share); gold_find: Gold_Find (a share); sockets: Sockets.
 const AFFIX_STATS := {1203: "strength", 1204: "dexterity", 1205: "intelligence", 1206: "vitality",
-		34: "armor"}
+		34: "armor", 135: "life_percent", 239: "damage_bonus", 347: "life_on_hit", 78: "xp_bonus",
+		50: "gold_find", 386: "sockets"}
+## The stats kept as shares (not rounded to whole numbers).
+const SHARE_STATS := ["life_percent", "xp_bonus", "gold_find"]
 const QUALITY_ODDS := [0.55, 0.9]  # below the first: normal; below the second: magic; else rare
 
 const LEVEL_SLACK := 2
@@ -86,6 +92,7 @@ var affixes: Array = []         # the affixes that may roll (read on first use)
 var affix_by_gbid := {}         # affix gbid -> its row
 var by_family := {}             # affix family gbid -> its affixes
 var legendaries: Array = []     # the legendary and unique items that may drop (read on first use)
+var socketed := {}              # gem gbid -> its socketed effects (SocketedEffects.gam), read on first use
 ## The player the conditions test: its hero class index (Characters.gam order), gender and level.
 var player := {"class": -1, "female": false, "level": 1}
 
@@ -477,16 +484,74 @@ func restore(row: Dictionary, gbids: Array, seed_value: int) -> Dictionary:
 			if name.is_empty():
 				continue
 			var v: Dictionary = g.call("formula_run", attrs[j]["code"], {2: level}, "", seed_value + 31 * i + j)
-			stats[name] = int(stats.get(name, 0)) + int(round(float(v.get("value", 0.0))))
+			stats[name] = add_stat(stats, name, float(v.get("value", 0.0)))
 	if is_legendary(row):
 		var own: Array = row.get("attributes", [])
 		for j in own.size():
 			var name: String = AFFIX_STATS.get(int(own[j]["attribute"]), "")
 			if not name.is_empty() and not (own[j]["code"] as PackedByteArray).is_empty():
 				var v: Dictionary = g.call("formula_run", own[j]["code"], {2: level}, "", seed_value + 997 + j)
-				stats[name] = int(stats.get(name, 0)) + int(round(float(v.get("value", 0.0))))
+				stats[name] = add_stat(stats, name, float(v.get("value", 0.0)))
 	it["affixes"] = gbids.map(func(x: Variant) -> int: return int(x))
 	it["seed"] = seed_value
 	it["quality"] = 3 if is_legendary(row) else (1 if gbids.size() <= 2 else 2)
 	it["stats"] = stats
 	return it
+
+
+## `stats[name]` plus `value`: shares kept as they are, other stats as whole numbers.
+static func add_stat(stats: Dictionary, name: String, value: float) -> Variant:
+	if name in SHARE_STATS:
+		return float(stats.get(name, 0.0)) + value
+	return int(stats.get(name, 0)) + int(round(value))
+
+
+## --- Gems in sockets ---
+## An item's sockets are its Sockets affix (attribute 386). A gem set in a socket gives what the
+## socketed effects table (SocketedEffects.gam, type 21) gives for the gem in the nearest item type
+## of the item's chain (a helm, a weapon, a ring or amulet, the rest), its formulas run alone.
+
+## Whether an item is a gem that can be set in a socket (type Gem).
+func is_gem(row: Dictionary) -> bool:
+	return type_chain(int(row.get("type", -1))).any(func(t: int) -> bool: return String(item_types[t]["name"]) == "Gem")
+
+
+func _read_socketed() -> void:
+	if not socketed.is_empty():
+		return
+	for f: String in g.call("list", "GameBalance" + char(92) + "*.gam"):
+		var b: Dictionary = g.call("balance_info", f)
+		for e: Dictionary in b.get("socketed", []):
+			if not socketed.has(int(e["item"])):
+				socketed[int(e["item"])] = []
+			socketed[int(e["item"])].append(e)
+
+
+## What a gem set in `item` gives (stat name -> amount); {} when the table has nothing for it.
+func gem_stats(gem_gbid: int, item: Dictionary) -> Dictionary:
+	_read_socketed()
+	var rows: Array = socketed.get(gem_gbid, [])
+	var chain := type_chain(int(item.get("type", -1)))
+	var best: Dictionary = {}
+	var depth := 1 << 30
+	for e: Dictionary in rows:  # the effect for the nearest type up the item's chain
+		var at := chain.find(int(e["item_type"]))
+		if at >= 0 and at < depth:
+			depth = at
+			best = e
+	var out := {}
+	for a: Dictionary in best.get("attributes", []):
+		var name: String = AFFIX_STATS.get(int(a["attribute"]), "")
+		if not name.is_empty() and name != "sockets":
+			out[name] = add_stat(out, name, float((g.call("formula_run", a["code"]) as Dictionary).get("value", 0.0)))
+	return out
+
+
+## An item's stats with its gems': {stat name -> amount}.
+func item_stats(item: Dictionary) -> Dictionary:
+	var out: Dictionary = (item.get("stats", {}) as Dictionary).duplicate()
+	for gem: Variant in item.get("gems", []):
+		var more := gem_stats(int(gem), item)
+		for k: String in more:
+			out[k] = add_stat(out, k, float(more[k]))
+	return out

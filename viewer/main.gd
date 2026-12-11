@@ -1837,6 +1837,10 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	if k == null or not k.pressed or k.echo:
 		return
 	if k.keycode == KEY_ESCAPE:
+		if not socket_gem.is_empty():  # Esc first puts back a gem being set
+			socket_gem = {}
+			get_viewport().set_input_as_handled()
+			return
 		if inventory_panel.visible or skills_panel.visible or waypoint_panel.visible or attributes_panel.visible:
 			inventory_panel.visible = false  # Esc closes the panels first
 			skills_panel.visible = false
@@ -3001,7 +3005,7 @@ func _hero_progress(g: Object, full: bool) -> void:
 	var cls: Dictionary = loot.call("hero_class", player_choice)
 	loot.set("player", {"class": (loot.get("heroes") as Array).find(cls), "level": hero_level,
 			"female": player_choice.to_lower().contains("female")})
-	life_max = float(hero_stats.get("life", 100.0))
+	life_max = float(hero_stats.get("life", 100.0)) * (1.0 + float(gear_stats().get("life_percent", 0.0)))
 	if full:
 		life = life_max
 	life = minf(life, life_max)
@@ -3039,7 +3043,7 @@ func _reward(g: Object, piece: Node3D) -> void:
 	if loot == null:
 		return
 	var hard := _difficulty_row()
-	hero_xp += int(loot.call("kill_xp", MONSTER_LEVEL, float(hard.get("xp_bonus", 0.0))))
+	hero_xp += int(loot.call("kill_xp", MONSTER_LEVEL, float(hard.get("xp_bonus", 0.0)) + float(gear_stats().get("xp_bonus", 0.0))))
 	var gained := 0
 	while int(loot.call("level_xp", hero_level)) > 0 and hero_xp >= int(loot.call("level_xp", hero_level)):
 		hero_xp -= int(loot.call("level_xp", hero_level))
@@ -3062,7 +3066,8 @@ func _reward(g: Object, piece: Node3D) -> void:
 	var treasure: Array = m.get("treasure", [])
 	if treasure.size() < 2 or String(treasure[1]).is_empty():
 		return
-	var found: Array = loot.call("roll", String(treasure[1]), MONSTER_LEVEL, float(hard.get("gold_find", 0.0)))
+	var found: Array = loot.call("roll", String(treasure[1]), MONSTER_LEVEL,
+			float(hard.get("gold_find", 0.0)) + float(gear_stats().get("gold_find", 0.0)))
 	var at := piece.position
 	for d: Dictionary in found:  # a wearable item rolled normal, magic or rare (loot.gd enchant)
 		if d.has("item"):
@@ -4087,12 +4092,15 @@ func _save_hero() -> void:
 		if e["item"].has("affixes"):  # an item with affixes: their gbids and the seed of their values
 			out["affixes"] = e["item"]["affixes"]
 			out["seed"] = int(e["item"].get("seed", 0))
+		if e["item"].has("gems"):  # the gems set in it
+			out["gems"] = e["item"]["gems"]
 		return out)
 	var worn := {}
 	for slot: int in equipped:
 		var it: Dictionary = equipped[slot]
-		worn[str(slot)] = int(it.get("gbid", 0)) if not it.has("affixes") else \
-				{"gbid": int(it.get("gbid", 0)), "affixes": it["affixes"], "seed": int(it.get("seed", 0))}
+		worn[str(slot)] = int(it.get("gbid", 0)) if not it.has("affixes") and not it.has("gems") else \
+				{"gbid": int(it.get("gbid", 0)), "affixes": it.get("affixes", []), "seed": int(it.get("seed", 0)),
+				"gems": it.get("gems", [])}
 	current_hero["equipped"] = worn
 	current_hero["attributes"] = spent_points.duplicate()
 	if quests != null and not (quests.get("state") as Dictionary).is_empty():
@@ -4135,15 +4143,86 @@ func spend_point(name: String) -> void:
 ## points spent (attribute name -> amount).
 func attribute_bonus(points := false) -> Dictionary:
 	var out := {}
-	for it: Dictionary in equipped.values():
-		var stats: Dictionary = it.get("stats", {})
-		for k: String in stats:
-			if k in LootLib.STAT_NAMES:
-				out[k] = int(out.get(k, 0)) + int(stats[k])
+	var gear := gear_stats()
+	for k: String in gear:
+		if k in LootLib.STAT_NAMES:
+			out[k] = int(gear[k])
 	if points:
 		for k: String in spent_points:
 			out[k] = int(out.get(k, 0)) + int(spent_points[k])
 	return out
+
+
+## The game's word for each stat (loot.gd AFFIX_STATS names).
+const STAT_WORDS := {"strength": "Strength", "dexterity": "Dexterity", "intelligence": "Intelligence",
+		"vitality": "Vitality", "armor": "Armor", "damage_bonus": "Damage", "life_on_hit": "Life per Hit",
+		"life_percent": "Life", "xp_bonus": "Experience", "gold_find": "Gold Find"}
+
+
+## The gbid of the item type named `name` (-1 when none).
+func _type_gbid(name: String) -> int:
+	for t: Dictionary in (loot.get("item_types") as Dictionary).values():
+		if String(t["name"]) == name:
+			return int(t["gbid"])
+	return -1
+
+
+## What the worn items and the gems in them give together (stat name -> amount, loot.gd item_stats).
+func gear_stats() -> Dictionary:
+	var out := {}
+	if loot == null:
+		return out
+	for it: Dictionary in equipped.values():
+		var s: Dictionary = loot.call("item_stats", it)
+		for k: String in s:
+			out[k] = LootLib.add_stat(out, k, float(s[k]))
+	return out
+
+
+## --- Setting gems in sockets: a right click on a gem picks it up, a left click on an item with a free
+## socket sets one there (the item worn or carried); a right click or Esc puts the gem back. A gem
+## stays in its socket (the game's jeweler takes them out; we have none yet). ---
+
+var socket_gem := {}  # the gem being set, {} when none
+
+
+func begin_socket(gem: Dictionary) -> void:
+	socket_gem = gem
+	_status("%s -> %s ?" % [_item_name(gem), _word("Socket")])  # which item: the next left click says
+
+
+## Sets the gem being set in `item` (a carried entry's item or a worn one): false when it has no free
+## socket. One gem of the stack is used.
+func socket_into(item: Dictionary) -> bool:
+	if socket_gem.is_empty():
+		return false
+	var gem := socket_gem
+	var total := int((item.get("stats", {}) as Dictionary).get("sockets", 0))
+	var gems: Array = item.get("gems", [])
+	if gems.size() >= total:
+		_status("%s: %s %d / %d" % [_item_name(item), _word("Socket"), gems.size(), total])
+		return true  # the click is taken: no equipping
+	var made := item.duplicate()  # a copy: a plain row is shared by every item of its kind
+	made["gems"] = gems + [int(gem["gbid"])]
+	var worn := false
+	for slot: int in equipped:
+		if equipped[slot] == item:
+			equipped[slot] = made
+			worn = true
+			break
+	if not worn:
+		for e: Dictionary in carried:
+			if e["item"] == item:
+				e["item"] = made
+				break
+	_take_from_bag(gem, false)
+	socket_gem = {}
+	_status("%s -> %s" % [_item_name(gem), _item_name(made)])
+	if worn:
+		_hero_progress(_native_game(), false)
+	elif inventory_panel != null:
+		inventory_panel.call("refresh")
+	return true
 
 
 ## A saved item (a gbid, or {"gbid", "affixes", "seed"}) as its row, with its affixes rolled again
@@ -4151,10 +4230,15 @@ func attribute_bonus(points := false) -> Dictionary:
 func _saved_item(saved: Variant) -> Dictionary:
 	var gbid := int(saved.get("gbid", 0)) if saved is Dictionary else int(saved)
 	var row: Dictionary = (loot.get("by_gbid") as Dictionary).get(gbid, {})
-	if row.is_empty() or not saved is Dictionary or \
-			((saved.get("affixes", []) as Array).is_empty() and not LootLib.is_legendary(row)):
+	if row.is_empty() or not saved is Dictionary:
 		return row
-	return loot.call("restore", row, saved["affixes"], int(saved.get("seed", 0)))
+	var it := row
+	if not (saved.get("affixes", []) as Array).is_empty() or LootLib.is_legendary(row):
+		it = loot.call("restore", row, saved.get("affixes", []), int(saved.get("seed", 0)))
+	if not (saved.get("gems", []) as Array).is_empty():  # the gems set in it
+		it = it.duplicate()
+		it["gems"] = (saved["gems"] as Array).map(func(x: Variant) -> int: return int(x))
+	return it
 
 
 ## --- Inventory, equipment and skills (inventory.gd, skills_panel.gd) ---
@@ -4296,8 +4380,16 @@ func drop_carried(item: Dictionary) -> void:
 	drop_item(item)
 
 
-## A right click on a carried item: a health potion is drunk, anything else dropped.
+## A right click on a carried item: a health potion is drunk, a gem picked up to be set in a socket
+## (a second right click puts it back), anything else dropped.
 func use_carried(item: Dictionary) -> void:
+	if not socket_gem.is_empty():
+		socket_gem = {}
+		_status(_word("Cancel"))
+		return
+	if loot != null and loot.call("is_gem", item):
+		begin_socket(item)
+		return
 	if loot != null and _item_type_named(item, "HealthPotion"):
 		# the game's potions are not used up: drunk again after POTION_COOLDOWN (ours: its length)
 		var wait := POTION_COOLDOWN - (Time.get_ticks_msec() - potion_drunk) / 1000.0
@@ -4423,15 +4515,20 @@ func _replace_hero() -> void:
 ## A blow's damage: the equipped weapon's range (the item's damage minimum and range), or bare hands.
 func _weapon_hit() -> float:
 	var w: Dictionary = equipped.get(3, {})
+	var gear := gear_stats()
+	if float(gear.get("life_on_hit", 0)) > 0.0:  # life on hit: given back with each blow (ours: hit or not)
+		life = minf(life_max, life + float(gear["life_on_hit"]))
+	var extra := float(gear.get("damage_bonus", 0))  # a weapon's flat bonus (a ruby set in it)
 	if float(w.get("damage_min", 0.0)) > 0.0:
-		return randf_range(float(w["damage_min"]), float(w["damage_min"]) + float(w.get("damage_delta", 0.0)))
-	return randf_range(WEAPON_DAMAGE.x, WEAPON_DAMAGE.y)
+		return randf_range(float(w["damage_min"]), float(w["damage_min"]) + float(w.get("damage_delta", 0.0))) + extra
+	return randf_range(WEAPON_DAMAGE.x, WEAPON_DAMAGE.y) + extra
 
 
 func _armour() -> float:
 	var total := 0.0
 	for it: Dictionary in equipped.values():
-		total += float(it.get("armor", 0.0)) + float((it.get("stats", {}) as Dictionary).get("armor", 0))
+		total += float(it.get("armor", 0.0))
+	total += float(gear_stats().get("armor", 0))
 	return total
 
 
@@ -4474,11 +4571,30 @@ func item_text(item: Dictionary) -> String:
 		lines.append(_word("Quest Items"))
 	elif int(item.get("quality", 0)) > 0:  # its quality in the game's words
 		lines.append(_word(["", "Magic", "Rare", "Legendary"][clampi(int(item["quality"]), 0, 3)]))
-	var bonus: Dictionary = item.get("stats", {})
+	var bonus: Dictionary = loot.call("item_stats", item) if loot != null else item.get("stats", {})
 	for pair: Array in [["Strength", "strength"], ["Dexterity", "dexterity"], ["Intelligence", "intelligence"],
-			["Vitality", "vitality"], ["Armor", "armor"]]:
+			["Vitality", "vitality"], ["Armor", "armor"], ["Damage", "damage_bonus"], ["Life per Hit", "life_on_hit"]]:
 		if int(bonus.get(pair[1], 0)) != 0:
 			lines.append("+%d %s" % [int(bonus[pair[1]]), _word(pair[0])])
+	for pair: Array in [["Life", "life_percent"], ["Experience", "xp_bonus"], ["Gold Find", "gold_find"]]:
+		if float(bonus.get(pair[1], 0.0)) != 0.0:
+			lines.append("+%d%% %s" % [roundi(float(bonus[pair[1]]) * 100.0), _word(pair[0])])
+	var sockets := int((item.get("stats", {}) as Dictionary).get("sockets", 0))
+	if sockets > 0:  # its sockets and the gems set in them
+		var gems: Array = item.get("gems", [])
+		lines.append("%s: %d / %d" % [_word("Socket"), gems.size(), sockets])
+		for gem: Variant in gems:
+			lines.append("  ◆ " + _item_name((loot.get("by_gbid") as Dictionary).get(int(gem), {})))
+	if loot != null and loot.call("is_gem", item):  # a gem: what it gives in a helm, a weapon, the rest
+		for kind: String in ["Helm", "Weapon", "ChestArmor", "Ring"]:
+			var host := {"type": _type_gbid(kind)}
+			var gives: Dictionary = loot.call("gem_stats", int(item.get("gbid", 0)), host)
+			var said: Array = []
+			for k: String in gives:
+				said.append(("+%d%% " % roundi(float(gives[k]) * 100.0) if k in LootLib.SHARE_STATS else "+%d " % int(gives[k]))
+						+ _word(STAT_WORDS.get(k, k)))
+			if not said.is_empty():
+				lines.append("%s: %s" % [_word(kind), ", ".join(said)])
 	if int(item.get("required_level", 0)) > 0:
 		lines.append("%s %d" % [_word("Required Level"), int(item["required_level"])])
 	return "\n".join(lines)

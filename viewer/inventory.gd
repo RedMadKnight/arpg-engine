@@ -111,6 +111,9 @@ func refresh() -> void:
 		cell.gui_input.connect(func(e: InputEvent) -> void:
 			var mb := e as InputEventMouseButton
 			if mb != null and mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
+				if main.call("socket_into", it):  # a gem being set goes into this item
+					refresh()
+					return
 				main.call("unequip", slot)
 				changed.emit()
 				refresh())
@@ -139,7 +142,8 @@ func refresh() -> void:
 			if mb == null or not mb.pressed:
 				return
 			if mb.button_index == MOUSE_BUTTON_LEFT:
-				main.call("equip", item)
+				if not main.call("socket_into", item):  # a gem being set goes into this item, else equip
+					main.call("equip", item)
 			elif mb.button_index == MOUSE_BUTTON_RIGHT:
 				main.call("use_carried", item)  # a potion drunk, anything else dropped
 			changed.emit()

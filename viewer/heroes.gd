@@ -117,6 +117,7 @@ static func read(id: String) -> Dictionary:
 			hero["xp"] = maxi(0, int(level_xp.call(level)) - next)
 	# items
 	var tall: Dictionary = side.get("tall", {})
+	var gem_map: Dictionary = side.get("gems", {})  # item id -> the gems set in it (gbids)
 	var carried := []
 	var equipped := {}
 	for it: Dictionary in rec.get("items", {}).get("items", []):
@@ -126,6 +127,7 @@ static func read(id: String) -> Dictionary:
 		var gbid := int(gen.get("gb_handle", {}).get("gbid", -1))
 		# its affixes (gbids) and seed: their values are rolled again from the seed (loot.gd restore)
 		var affixes: Array = Array(gen.get("base_affixes", [])).map(func(a: Variant) -> int: return int(a))
+		var gems: Array = Array(gem_map.get(str(int(it.get("id", {}).get("id_low", 0))), [])).map(func(a: Variant) -> int: return int(a))
 		var slot := int(it.get("item_slot", 0))
 		if slot == BACKPACK:
 			var sq := int(it.get("square_index", 0))
@@ -133,6 +135,8 @@ static func read(id: String) -> Dictionary:
 			var entry := {"gbid": gbid, "x": sq % COLUMNS, "y": sq / COLUMNS, "tall": bool(tall.get(key, false))}
 			if int(gen.get("stack_size", 1)) > 1:  # a stack
 				entry["count"] = int(gen["stack_size"])
+			if not gems.is_empty():
+				entry["gems"] = gems
 			if not affixes.is_empty():
 				entry["affixes"] = affixes
 				entry["seed"] = int(gen.get("seed", 0))
@@ -140,8 +144,8 @@ static func read(id: String) -> Dictionary:
 		else:
 			for body: int in BODY_SLOTS:
 				if BODY_SLOTS[body] == slot:  # a gbid, or with affixes {"gbid", "affixes", "seed"}
-					equipped[str(body)] = gbid if affixes.is_empty() and int(gen.get("seed", 0)) == 0 else \
-							{"gbid": gbid, "affixes": affixes, "seed": int(gen.get("seed", 0))}
+					equipped[str(body)] = gbid if affixes.is_empty() and int(gen.get("seed", 0)) == 0 and gems.is_empty() else \
+							_worn_entry(gbid, affixes, int(gen.get("seed", 0)), gems)
 	hero["carried"] = carried
 	hero["equipped"] = equipped
 	# skills, save point, quests: names from the game folder, else from the side file
@@ -338,6 +342,7 @@ static func _fill_record(rec: Dictionary, hero: Dictionary) -> Dictionary:
 					pool[k] = []
 				pool[k].append(it)
 		var tall := {}
+		var gems_out := {}
 		var next_id := [1]
 		var place := func(gbid: int, slot: int, square: int, affixes: Array, seed_value: int) -> Dictionary:
 			var k := "%d|%d|%d" % [gbid, slot, square]
@@ -363,6 +368,9 @@ static func _fill_record(rec: Dictionary, hero: Dictionary) -> Dictionary:
 		for e: Dictionary in hero.get("carried", []):
 			var it: Dictionary = place.call(int(e.get("gbid", -1)), BACKPACK, int(e.get("y", 0)) * COLUMNS + int(e.get("x", 0)),
 					Array(e.get("affixes", [])), int(e.get("seed", 0)))
+			if e.has("gems"):
+				gems_out[str(int(it["id"]["id_low"]))] = e["gems"]
+				it["used_socket_count"] = (e["gems"] as Array).size()
 			it["generator"]["stack_size"] = maxi(1, int(e.get("count", 1)))
 			if bool(e.get("tall", false)):
 				tall[str(int(it["id"]["id_low"]))] = true
@@ -372,11 +380,16 @@ static func _fill_record(rec: Dictionary, hero: Dictionary) -> Dictionary:
 			if BODY_SLOTS.has(body):
 				var w: Variant = worn[slot]  # a gbid, or {"gbid", "affixes", "seed"}
 				if w is Dictionary:
-					place.call(int(w.get("gbid", -1)), BODY_SLOTS[body], 0, Array(w.get("affixes", [])), int(w.get("seed", 0)))
+					var it: Dictionary = place.call(int(w.get("gbid", -1)), BODY_SLOTS[body], 0, Array(w.get("affixes", [])),
+							int(w.get("seed", 0)))
+					if not (w.get("gems", []) as Array).is_empty():
+						gems_out[str(int(it["id"]["id_low"]))] = w["gems"]
+						it["used_socket_count"] = (w["gems"] as Array).size()
 				else:
 					place.call(int(w), BODY_SLOTS[body], 0, [], 0)
 		rec["items"] = {"items": kept}
 		side["tall"] = tall
+		side["gems"] = gems_out
 	return side
 
 
@@ -558,3 +571,11 @@ static func _convert_old() -> void:
 			old = "%s.old%d" % [path, n]
 			n += 1
 		DirAccess.rename_absolute(path, old)
+
+
+## A worn item kept as a dict: its gbid, affixes and seed, and its gems only when it has some.
+static func _worn_entry(gbid: int, affixes: Array, seed_value: int, gems: Array) -> Dictionary:
+	var d := {"gbid": gbid, "affixes": affixes, "seed": seed_value}
+	if not gems.is_empty():
+		d["gems"] = gems
+	return d

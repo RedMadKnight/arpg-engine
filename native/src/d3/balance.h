@@ -20,7 +20,7 @@ namespace d3 {
 
 const int BALANCE_GROUP = 20;
 const int32_t BALANCE_ITEM_TYPES = 1, BALANCE_ITEMS = 2, BALANCE_EXPERIENCE = 3, BALANCE_MONSTER_LEVELS = 5,
-		BALANCE_HEROES = 7, BALANCE_AFFIXES = 8, BALANCE_LABELS = 11, BALANCE_LOOT = 12, BALANCE_HANDICAPS = 28;
+		BALANCE_HEROES = 7, BALANCE_AFFIXES = 8, BALANCE_LABELS = 11, BALANCE_SOCKETED = 21, BALANCE_LOOT = 12, BALANCE_HANDICAPS = 28;
 const int TREASURE_GROUP = 52;
 
 // A hero level (type 3, experience: slot 0x48, 496-byte rows, one per level from 1; d3sno
@@ -151,6 +151,14 @@ struct Affix {
 	std::vector<int32_t> allowed_types;
 	std::vector<AffixAttribute> attributes;
 };
+// What a socketed item gives (type 21, socketed effects: slot 0x108, 1176-byte rows; d3sno
+// SocketedEffectsTableEntry): the gem (+0x18, an item gbid), the item type it is set in (+0x1C) and
+// three attributes from +0x20, 24 bytes each (attribute, parameter, formula code at the pair +0x10).
+struct SocketedEffect {
+	std::string name;
+	int32_t item = -1, item_type = -1;
+	std::vector<AffixAttribute> attributes;
+};
 struct BalanceFile {
 	int32_t type = -1;  // the table type word
 	std::vector<ItemType> item_types;  // type 1 only
@@ -165,6 +173,7 @@ struct BalanceFile {
 	std::vector<Label> labels;                // type 11
 	std::vector<Hero> heroes;                 // type 7
 	std::vector<Affix> affixes;               // type 8
+	std::vector<SocketedEffect> socketed;     // type 21
 };
 
 // A monster (.mon, d3sno records "monster"; record at 0x10): its flags (+0xC: bit 0 unique, 1 large,

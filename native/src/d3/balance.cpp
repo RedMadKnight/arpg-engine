@@ -18,6 +18,7 @@ const size_t LOOT_SLOT = 0xC8, LOOT_ROW = 92;
 const size_t LABELS_SLOT = 0xB8, LABEL_ROW = 32;
 const size_t HEROES_SLOT = 0x98, HERO_ROW = 264;
 const size_t AFFIXES_SLOT = 0x88, AFFIX_ROW = 544;
+const size_t SOCKETED_SLOT = 0x108, SOCKETED_ROW = 1176;
 const size_t CLASS_STATS_AT = 0xBC;
 const size_t TREASURE_MODIFIER = 132;
 
@@ -213,6 +214,30 @@ bool parse_balance(const uint8_t *data, size_t size, const std::string &build, B
 					a.attributes.push_back(attr);
 				}
 				out.affixes.push_back(a);
+			}
+		} else if (out.type == BALANCE_SOCKETED) {
+			for (uint64_t row : rows_of(v, SOCKETED_SLOT, SOCKETED_ROW, "socketed effects")) {
+				v.need(row, SOCKETED_ROW, "socketed effect row");
+				SocketedEffect e;
+				e.name = row_name(v, row);
+				e.item = v.i32(row + 0x18);
+				e.item_type = v.i32(row + 0x1C);
+				for (int i = 0; i < 3; i++) {
+					const uint64_t at = row + 0x20 + 24 * uint64_t(i);
+					AffixAttribute a;
+					a.attribute = v.i32(at);
+					if (a.attribute == -1) {
+						continue;
+					}
+					a.param = v.i32(at + 4);
+					bin::Pair p = v.pair(at + 0x10, "socketed formula");
+					if (p.size > 0) {
+						bin::View code = v.pair_data(p, "socketed formula");
+						a.code.assign(code.data, code.data + code.size);
+					}
+					e.attributes.push_back(a);
+				}
+				out.socketed.push_back(e);
 			}
 		} else if (out.type == BALANCE_LABELS) {
 			for (uint64_t row : rows_of(v, LABELS_SLOT, LABEL_ROW, "labels")) {

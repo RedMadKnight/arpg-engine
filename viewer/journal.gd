@@ -68,6 +68,105 @@ func _ready() -> void:
 	box.add_child(tip_text)
 
 
+## The lore journal (J, and the bar's journal button) in the game's window (Lore.ui): the entries
+## learnt, by title; a click shows the entry's text (its conversation's lines) with Back and Listen
+## (its voice). Ours: the order (as learnt) and that the window has no sorting.
+const UiDialogLib := preload("res://viewer/ui_dialog.gd")
+var lore_dialog: Control = null
+var lore_list: VBoxContainer
+var lore_text: Label
+var lore_shown := ""          # the entry whose details are shown ("" the list)
+var talk_node: Node = null    # main.gd: talk.gd, for the lines' texts
+var listen: Callable          # main.gd: reads an entry aloud (its conversation)
+
+
+func toggle_lore() -> void:
+	if lore_dialog == null and not _make_lore():
+		return
+	lore_dialog.visible = not lore_dialog.visible
+	lore_shown = ""
+	if lore_dialog.visible:
+		_refresh_lore()
+
+
+func _make_lore() -> bool:
+	if UiDialogLib.game == null or g == null:
+		return false
+	lore_dialog = UiDialogLib.build("Lore", "", ["combo_sort", "text_sort", "scrollbar"])
+	if lore_dialog == null:
+		return false
+	lore_dialog.visible = false
+	add_child(lore_dialog)
+	for k: String in lore_dialog.nodes.keys():  # the frame's X
+		var b := lore_dialog.nodes[k] as BaseButton
+		if b != null and (k.contains("close") or k.contains("exit")):
+			b.pressed.connect(func() -> void: lore_dialog.visible = false)
+	var panel: Control = lore_dialog.nodes.get("lore_dialog") if lore_dialog.nodes.has("lore_dialog") else null
+	if panel != null:
+		panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	var scroll := ScrollContainer.new()
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	lore_list = VBoxContainer.new()
+	lore_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.add_child(lore_list)
+	lore_dialog.place(scroll, lore_dialog.canvas_rect("lore_dialog.lorelist_subdialog.region"))
+	scroll.name = "lore_scroll"
+	var text_scroll := ScrollContainer.new()
+	text_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	lore_text = lore_dialog._label({58: "Serif", 59: 11, 114: 1})
+	lore_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lore_text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	text_scroll.add_child(lore_text)
+	var r: Rect2 = lore_dialog.canvas_rect("lore_dialog.loredetails_subdialog.region")
+	lore_dialog.place(text_scroll, Rect2(r.position, Vector2(r.size.x + 30, r.size.y)))
+	text_scroll.name = "lore_text_scroll"
+	lore_dialog.on("back_button", func() -> void:
+		lore_shown = ""
+		_refresh_lore())
+	lore_dialog.on("listen_button", func() -> void:
+		if not lore_shown.is_empty() and listen.is_valid():
+			listen.call(lore_shown))
+	return true
+
+
+func _refresh_lore() -> void:
+	var details := not lore_shown.is_empty()
+	lore_dialog.show_node("lore_dialog.lorelist_subdialog", not details)
+	lore_dialog.show_node("lore_dialog.loredetails_subdialog", details)
+	(lore_list.get_parent() as Control).visible = not details
+	(lore_text.get_parent() as Control).visible = details
+	for c in lore_list.get_children():
+		c.queue_free()
+	if details:
+		lore_dialog.set_text("loredetails_title", plain(text_of("Lore", lore_shown)))
+		var cnv := lore_conversation(lore_shown)
+		var words: Array = []
+		if not cnv.is_empty() and talk_node != null:
+			var info: Dictionary = g.call("conversation_info", cnv)
+			for line: Dictionary in talk_node.call("_lines", info.get("nodes", [])):
+				var t := String(talk_node.call("_text", cnv, line))
+				if not t.is_empty():
+					words.append(plain(t))
+		lore_text.text = "\n\n".join(words)
+		return
+	for k: String in _flags().keys():
+		if not k.begins_with("lore:"):
+			continue
+		var name := k.substr(5)
+		var b := Button.new()
+		b.flat = true
+		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		b.text = plain(text_of("Lore", name))
+		if b.text.is_empty():
+			b.text = name
+		b.add_theme_color_override("font_color", Color(0.85, 0.75, 0.55))
+		b.focus_mode = Control.FOCUS_NONE
+		b.pressed.connect(func() -> void:
+			lore_shown = name
+			_refresh_lore())
+		lore_list.add_child(b)
+
+
 func setup(game: Object, text_locale: String, story: RefCounted) -> void:
 	g = game
 	locale = text_locale

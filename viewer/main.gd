@@ -2140,7 +2140,7 @@ var skill_slots := ["", "", "", "", ""]  # the bar's skills: the right button, t
 ## The keys the player may bind (Options, Key Bindings): action -> default key; a bound one is kept in
 ## the settings as key_<action>.
 const KEY_DEFAULTS := {"skill1": KEY_1, "skill2": KEY_2, "skill3": KEY_3, "skill4": KEY_4, "portal": KEY_T,
-		"sound": KEY_M, "inventory": KEY_I, "skills": KEY_K, "attributes": KEY_P, "potion": KEY_R}
+		"sound": KEY_M, "inventory": KEY_I, "skills": KEY_K, "attributes": KEY_P, "potion": KEY_R, "journal": KEY_J}
 var key_cache := {}
 func key_of(action: String) -> int:
 	if not key_cache.has(action):
@@ -2355,6 +2355,10 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	var key := k.keycode
 	if key == key_of("attributes") and hud.visible and not menus.call("is_open") and not current_hero.is_empty():
 		attributes_panel.call("toggle")
+		get_viewport().set_input_as_handled()
+		return
+	if key == key_of("journal") and hud.visible and not menus.call("is_open") and journal != null:
+		journal.call("toggle_lore")
 		get_viewport().set_input_as_handled()
 		return
 	if (key == key_of("inventory") or key == key_of("skills")) and hud.visible and not menus.call("is_open"):
@@ -4272,6 +4276,11 @@ func _start_world_sound(g: Object, w: Dictionary) -> void:
 		quests.connect("act_reached", func(act: int) -> void: _on_act_reached.call_deferred(act))
 	if journal != null:
 		journal.call("setup", g, name_locale, quests)
+		journal.set("talk_node", talk)
+		journal.set("listen", func(name: String) -> void:
+			var cnv := String(journal.call("lore_conversation", name))
+			if not cnv.is_empty() and walker != null:
+				talk.call("say", cnv, walker, player_choice, world_actors))
 	if quest_tracker != null:
 		quest_tracker.set("g", g)
 		quest_tracker.set("quests", quests)
@@ -10718,8 +10727,8 @@ func _build_ui() -> void:
 			skills_panel.call("toggle")
 		elif which == "inventory":
 			inventory_panel.call("toggle")
-		elif which == "quests":
-			quest_tracker.visible = not quest_tracker.visible
+		elif which == "quests":  # the game's journal button: the lore journal (journal.gd)
+			journal.call("toggle_lore")
 		elif which == "menu":
 			menus.call("toggle_game_menu"))
 	hud_layer.add_child(hud)

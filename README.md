@@ -789,6 +789,9 @@ The game's own windows are used in place of ours once the game folder is open:
 - **conversations** (`ConversationDialog.ui`): a conversation chosen in an NPC's talk menu shows
   each line in the game's box at the bottom (the speaker's name and the line; its X ends the
   conversation). Other conversations still speak over the speaker's head. The portrait is not drawn.
+- **lore journal** (`Lore.ui`, J, and the bar's journal button): the entries learnt, by title; a
+  click shows the entry's text (its conversation's lines) with List and Listen (read aloud). Ours:
+  the order (as learnt); the game's sorting box is not used.
 - **the bar** (`GameHUDPC.ui`):
   - our globes, skill slots, potion and portal sit on its places;
   - it supplies the experience bar and its skills, inventory, quests and menu buttons;

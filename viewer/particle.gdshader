@@ -16,6 +16,8 @@ uniform float soft_range = 0.0;    // soft particles (the map's name says soft):
 uniform float aspect = 1.0;
 uniform bool premultiply = false;  // blend_premul_alpha: the colour times its alpha here (straight textures)        // the frame's height / width in pixels (a 32x128 ray: 4)
 uniform vec4 frames[64];           // the texture's frames: x, y, width, height in 0..1
+uniform vec4 mask_frames[64];      // the alpha texture's own frames, when it has some and the flipbook is the colour's
+uniform int mask_frame_count = 1;
 uniform bool frames_on_mask = false;  // the flipbook is the alpha texture's (a torch's flameAlpha); the colour tiles
 uniform int frame_count = 1;
 uniform vec2 uv_scale = vec2(1.0);
@@ -60,7 +62,14 @@ void vertex() {
 		mask_uv = rect.xy + uv * rect.zw;
 	} else {
 		frame_uv = frame_count > 1 ? rect.xy + uv * rect.zw : uv * uv_scale + scroll * TIME;
-		mask_uv = frame_count > 1 ? frame_uv : uv * mask_uv_scale + mask_scroll * TIME;
+		if (mask_frame_count > 1) {
+			// its own frames, kept in step with the colour's (the same share of the run)
+			int mf = clamp(f * mask_frame_count / max(frame_count, 1), 0, mask_frame_count - 1);
+			vec4 mrect = mask_frames[mf];
+			mask_uv = mrect.xy + uv * mrect.zw;
+		} else {
+			mask_uv = uv * mask_uv_scale + mask_scroll * TIME;  // a still mask: all of it over the card
+		}
 	}
 }
 

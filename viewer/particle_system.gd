@@ -153,6 +153,15 @@ func setup(data: Dictionary, tokens: Dictionary, albedo: Array, mask: Array) -> 
 		var r: Rect2 = rects[i] if i < rects.size() else Rect2(0, 0, 1, 1)
 		packed.append(Vector4(r.position.x, r.position.y, r.size.x, r.size.y))
 	material.set_shader_parameter("frames", packed)
+	# the alpha texture's frames are its own (a still mask under a flipbook covers the whole card; one
+	# of other frames keeps in step): only when the flipbook is the colour's
+	var own: Array[Vector4] = []
+	var mask_count := 1 if on_mask else clampi(mask_rects.size(), 1, MAX_FRAMES)
+	for i in MAX_FRAMES:
+		var r: Rect2 = mask_rects[i] if not on_mask and i < mask_rects.size() else Rect2(0, 0, 1, 1)
+		own.append(Vector4(r.position.x, r.position.y, r.size.x, r.size.y))
+	material.set_shader_parameter("mask_frames", own)
+	material.set_shader_parameter("mask_frame_count", mask_count)
 	material.set_shader_parameter("frame_count", frame_count)
 	# a card has its frame's proportions (our reading: a 32x128 ray is drawn four times as long as wide)
 	var size := ((mask[0] if on_mask else albedo[0]) as Texture2D).get_size()

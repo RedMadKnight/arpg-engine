@@ -111,10 +111,8 @@ func refresh() -> void:
 		var it: Dictionary = equipped.get(slot, {})
 		if it.is_empty():
 			cell.tooltip_text = _word(spec[0])
-			cell.set_drag_forwarding(Callable(), _can_drop_doll.bind(slot), _drop_doll.bind(slot))
 			continue
 		_fill(cell, it)
-		cell.set_drag_forwarding(Callable(), _can_drop_doll.bind(slot), _drop_doll.bind(slot))  # from the shop
 		cell.gui_input.connect(func(e: InputEvent) -> void:
 			var mb := e as InputEventMouseButton
 			if mb != null and mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
@@ -123,7 +121,6 @@ func refresh() -> void:
 	for x in COLUMNS:
 		for y in ROWS:
 			var empty := _cell(Vector2(x, y) * CELL, Vector2(CELL, CELL))
-			empty.set_drag_forwarding(Callable(), _can_drop_bag.bind(empty), _drop_bag.bind(empty))
 			bag.add_child(empty)
 	var carried: Array = main.get("carried")
 	for i in carried.size():
@@ -142,7 +139,6 @@ func refresh() -> void:
 			n.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			cell.add_child(n)
 		var item: Dictionary = entry["item"]
-		cell.set_drag_forwarding(Callable(), _can_drop_bag.bind(cell), _drop_bag.bind(cell))  # from the shop
 		cell.gui_input.connect(func(e: InputEvent) -> void:
 			var mb := e as InputEventMouseButton
 			if mb == null:
@@ -244,6 +240,22 @@ func _let_go(put := true) -> void:
 		changed.emit()
 		refresh()
 		return
+	if from == "shop":  # from the shop: bought by a click, or bought where it is let go
+		var shop: Object = main.get("shop_panel")
+		var short := not held_moved and Time.get_ticks_msec() - held_since < CLICK_MS
+		var slot := _doll_slot()
+		if short:
+			shop.call("buy", data["item"])
+		elif _over(bag):
+			var c := _bag_cell_at(bag, Vector2.ZERO)
+			if shop.call("buy", data["item"]):
+				main.call("move_carried", data["item"], c.x, c.y)
+		elif slot >= 0 and slot in (main.call("_slots_for", data["item"]) as Array):
+			if shop.call("buy", data["item"]):
+				main.call("equip", data["item"], slot)
+		changed.emit()
+		refresh()
+		return
 	if not held_moved and Time.get_ticks_msec() - held_since < CLICK_MS:  # a click
 		if not main.call("socket_into", data["item"]):  # a gem being set goes into this item, else
 			if from == "bag":
@@ -306,43 +318,6 @@ func _input(event: InputEvent) -> void:
 func _bag_cell_at(_target: Control, _at: Vector2) -> Vector2i:
 	var p := bag.get_global_transform_with_canvas().affine_inverse() * pointer
 	return Vector2i(clampi(floori(p.x / CELL), 0, COLUMNS - 1), clampi(floori(p.y / CELL), 0, ROWS - 1))
-
-
-func _can_drop_bag(_at: Vector2, data: Variant, _target: Control) -> bool:
-	return data is Dictionary and String((data as Dictionary).get("from", "")) in ["bag", "doll", "shop"]
-
-
-func _drop_bag(at: Vector2, data: Variant, target: Control) -> void:
-	var d: Dictionary = data
-	var c := _bag_cell_at(target, at)
-	match String(d["from"]):
-		"bag":
-			main.call("move_carried", d["item"], c.x, c.y)
-		"doll":
-			main.call("unequip", int(d["slot"]), c.x, c.y)
-		"shop":
-			var shop: Object = main.get("shop_panel")
-			if shop != null and shop.call("buy", d["item"]):
-				main.call("move_carried", d["item"], c.x, c.y)
-	changed.emit()
-	refresh()
-
-
-func _can_drop_doll(_at: Vector2, data: Variant, slot: int) -> bool:
-	if not data is Dictionary or not String((data as Dictionary).get("from", "")) in ["bag", "shop"]:
-		return false
-	return slot in (main.call("_slots_for", (data as Dictionary)["item"]) as Array)
-
-
-func _drop_doll(_at: Vector2, data: Variant, slot: int) -> void:
-	var d: Dictionary = data
-	if String(d["from"]) == "shop":
-		var shop: Object = main.get("shop_panel")
-		if shop == null or not shop.call("buy", d["item"]):
-			return
-	main.call("equip", d["item"], slot)
-	changed.emit()
-	refresh()
 
 
 func _cell(at: Vector2, size_px: Vector2) -> Panel:

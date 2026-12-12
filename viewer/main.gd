@@ -1227,7 +1227,7 @@ func _show_native_world(name: String) -> void:
 			# a portal drawn as such (not a doorway's stand-in slab)
 			range_portals.append([piece, String(m["quest_range"])])  # shown while its quest range holds
 			piece.visible = _range_holds(String(m["quest_range"]))
-		if traps.consider(g, piece) and _gizmo_of(piece) in BREAKABLE_GIZMOS and not world_actors.has(piece):
+		if traps.consider(g, piece, m) and _gizmo_of(piece) in BREAKABLE_GIZMOS and not world_actors.has(piece):
 			world_actors.append(piece)  # a trap the hero breaks: pointed at and struck
 		if actor.get_file().containsn("stash") and _gizmo_of(piece) == GIZMO_STASH and not world_actors.has(piece):
 			world_actors.append(piece)  # the stash: pointed at and clicked
@@ -3460,15 +3460,10 @@ func _thing_radius(piece: Node3D) -> float:
 ## A blow breaks a thing: its death plays, its treasure drops, its squares free, and after
 ## REMAINS_TIME its remains sink away.
 func _break_thing(g: Object, piece: Node3D) -> void:
-	if traps.is_trap(piece):  # a trap: it falls or rolls (traps.gd), its place frees
-		_mark_used(piece, "broken")
+	if traps.is_trap(piece):  # a trap: it falls or rolls, then flies apart (traps.gd)
 		if sfx != null:
 			sfx.call("play_hit", SfxLib.hero_blow(player_choice), piece.global_position)
 		traps.spring(piece)
-		for b: Dictionary in blockers:
-			if b["piece"] == piece:
-				b["gone"] = true
-				_sync_blocker(b)
 		return
 	piece.set_meta("broken", true)
 	_mark_used(piece, "broken")
@@ -3679,7 +3674,8 @@ func _flinch(g: Object, piece: Node3D) -> bool:
 ## Plays an anim tag once on a creature (turned to the hero when `turn`), cross-faded in over
 ## `blend` seconds; `hold` keeps its last pose. An animation shorter than the blend (a one-frame pose)
 ## is held that long, so the cross-fade is seen whole. Its length, or -1 when it has none.
-func _act_once(g: Object, piece: Node3D, tag: int, hold: bool, blend := 0.05, turn := true) -> float:
+## `falling`: a pose reached as a thing falls (gathering speed), not evenly.
+func _act_once(g: Object, piece: Node3D, tag: int, hold: bool, blend := 0.05, turn := true, falling := false) -> float:
 	var ani := _act_animation(g, piece, tag)
 	var anim := _bound_animation(g, piece, piece.get_meta("app"), ani) if not ani.is_empty() else null
 	if anim == null or anim.length < 0.0:
@@ -3703,7 +3699,7 @@ func _act_once(g: Object, piece: Node3D, tag: int, hold: bool, blend := 0.05, tu
 		piece.set_meta("posed", true)
 		if lib.has_animation(key):
 			lib.remove_animation(key)
-		lib.add_animation(key, _from_current_pose(player, anim, blend))
+		lib.add_animation(key, _from_current_pose(player, anim, blend, falling))
 	elif not lib.has_animation(key):
 		var once := anim.duplicate() as Animation
 		once.loop_mode = Animation.LOOP_NONE
@@ -3722,7 +3718,7 @@ func _act_once(g: Object, piece: Node3D, tag: int, hold: bool, blend := 0.05, tu
 
 ## An animation from the bones' pose shown now (key at 0) to `pose`'s first frame (key at `length`),
 ## for the tracks of `pose` (a one-frame death, the dead pose).
-func _from_current_pose(player: AnimationPlayer, pose: Animation, length: float) -> Animation:
+func _from_current_pose(player: AnimationPlayer, pose: Animation, length: float, falling := false) -> Animation:
 	var out := Animation.new()
 	out.length = length
 	out.set_meta("events", pose.get_meta("events", []))
@@ -3744,6 +3740,12 @@ func _from_current_pose(player: AnimationPlayer, pose: Animation, length: float)
 		var k := out.add_track(kind)
 		out.track_set_path(k, path)
 		out.track_insert_key(k, 0.0, now)
+		if falling:  # under gravity: the way covered grows as the time squared
+			for f: float in [0.25, 0.5, 0.7, 0.85]:
+				var w := f * f
+				var mid: Variant = (now as Quaternion).slerp(end, w) if kind == Animation.TYPE_ROTATION_3D \
+						else (now as Vector3).lerp(end, w)
+				out.track_insert_key(k, length * f, mid)
 		out.track_insert_key(k, length, end)
 	return out
 
@@ -8141,7 +8143,8 @@ const SHATTER_SPEED := Vector2(4.0, 9.0)   # sideways, game units a second (leas
 const SHATTER_LIFT := Vector2(4.0, 10.0)   # upwards
 
 
-func _shatter(g: Object, piece: Node3D) -> void:
+## `as_it_stands`: from the pose it holds now (a trap at the end of its fall), not its Death's first.
+func _shatter(g: Object, piece: Node3D, as_it_stands := false) -> void:
 	var skel := piece.find_children("*", "Skeleton3D", true, false)
 	var sk: Skeleton3D = skel[0] if not skel.is_empty() else null
 	if sk == null or sk.get_bone_count() < 2:
@@ -8165,8 +8168,9 @@ func _shatter(g: Object, piece: Node3D) -> void:
 			order.append(b)
 	order.sort_custom(func(x: int, y: int) -> bool: return int(depth[x]) < int(depth[y]))
 	var player := _actor_player(piece)
-	_act_once(g, piece, TAG_DEATH, true, 0.05, false)  # the broken pose the game starts from
-	get_tree().create_timer(0.07).timeout.connect(func() -> void:
+	if not as_it_stands:
+		_act_once(g, piece, TAG_DEATH, true, 0.05, false)  # the broken pose the game starts from
+	get_tree().create_timer(0.0 if as_it_stands else 0.07).timeout.connect(func() -> void:
 		if not is_instance_valid(piece) or not is_instance_valid(sk):
 			return
 		player.stop(true)

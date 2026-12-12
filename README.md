@@ -394,16 +394,26 @@ about a second (ours); the remains sink away after 6 s. The parts a thing shows 
 opened (its broken look's pieces, an opened chest's lid) are hidden when it is made, so they take their
 textures when its look changes.
 
+The shop's goods are held under the pointer as the backpack's are: a click buys an item, a drag
+buys it into the backpack cell or onto the doll slot it is let go over, and a release elsewhere
+buys nothing.
+
 **Traps** (`viewer/traps.gd`, ours): actors named as traps (chandelier and brazier traps, log
 stacks and dropping logs, falling stones, rocks and grates, punji and spike traps, censers) of gizmo
 Destructible (48), Breakable Chest (23) or 60 are found in every world: a cathedral's chandeliers and
 braziers, the Fields' punji traps, the log stacks of the Highlands and the goatmen's caves. Those of
 gizmo 48 and 23 fall when the hero strikes or clicks them; a trap's switch (gizmo 1 with "Switch"
-in its name: the chandelier chains) brings down the nearest trap within 70 units; those of gizmo 60
-come down when the hero comes near. A trap plays its Death 1 and holds its end, its sounds play (the
-roll, the crash), and halfway through its fall every monster within its size (at least 11 units; a
-log's along its length and 28 units across) is hurt: an ordinary one dies, an elite loses 30 % of
-its life. The hero is not hurt. How the game's own scripts link switches to traps is not read.
+in its name: the chandelier chains) brings down the trap its marker links to (a switch marker's link
+names a trap marker's hash in the same scene; of two traps with that hash, the nearer one still
+standing); those of gizmo 60 come down when the hero comes near. A trap plays its Death 1: a fall of
+its own (a log stack's roll, a punji trap's snap), or for a chandelier only the broken pose where
+it hangs (the game drops it by physics), after which ours drops it under gravity until its lowest
+bone meets the floor; a brazier's animation tears it loose and the same drop takes it down the rest
+of the way. When it meets the floor (or halfway through the animation of one that stands on the
+floor), its landing sounds play and every monster within its size (at least 11 units; a log's along
+its length and 28 units across) is hurt: an ordinary one dies, an elite loses 30 % of its life; the
+hero is not hurt. Its animation over, it flies apart as a broken thing does and its remains sink
+away; a fallen trap is not there when the world is built again.
 
 A lore chest (gizmo Lore Chest, 65: a book stand, Leah's diary on its lectern)
 drops a page as a book on the ground: its treasure class lists the pages (items whose actor names a

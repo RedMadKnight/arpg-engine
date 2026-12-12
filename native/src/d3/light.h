@@ -92,4 +92,28 @@ struct Weather {
 
 bool parse_weather(const uint8_t *data, size_t size, const std::string &build, Weather &out, std::string *error);
 
+// A rope (.rop, SNO group 32), from d3sno's RopeDefinition rows (Switch and x360; record at file
+// 0x10): a textured strip between two points. Its texture list pair sits right after the material's
+// nSortPri (record 124, as the particles' after theirs), each path's nodes pair 40 bytes into the
+// path (as the lights'); colour nodes hold RGBA bytes, the others floats.
+const int ROPE_GROUP = 32;
+const int ROPE_PATH_COUNT = 6;  // colour over time, colour over length, alpha, alpha over length, width over time, width over length
+
+struct RopePath {
+	bool colour = false;
+	std::vector<PathNode> nodes;
+};
+
+struct Rope {
+	uint32_t flags = 0;
+	int32_t width = 0;
+	float knots_per_foot = 0, texture_repeat = 0, stiffness = 0;
+	int32_t shader_map = -1;                         // group 36
+	std::vector<std::pair<int32_t, int32_t>> textures;  // (slot, texture handle, group 44)
+	float duration = 0, duration_delta = 0, outro = 0, outro_delta = 0;  // seconds
+	RopePath paths[ROPE_PATH_COUNT];
+};
+
+bool parse_rope(const uint8_t *data, size_t size, const std::string &build, Rope &out, std::string *error);
+
 }  // namespace d3

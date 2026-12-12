@@ -1804,8 +1804,11 @@ Dictionary D3Game::effect_group_info(const String &name) {
 		d["trigger"] = e.trigger;
 		d["attach"] = e.attach;
 		// the file by its attach kind (d3sno cov_enums_geometry eAttachmentType): actor 0, particle
-		// system 1, light 2, sound 3, explosion 6, shake 11
-		d["file"] = from_latin1(e.attach == 0 && e.group == 1 ? path_of(1, "Actor", "acr", e.handle)
+		// system 1, light 2, sound 3, explosion 6, shake 11; an actor or particle item may name another
+		// effect group (group 14) or a rope (group 32) instead
+		d["file"] = from_latin1((e.attach == 0 || e.attach == 1) && e.group == 14 ? path_of(14, "EffectGroup", "efg", e.handle)
+				: (e.attach == 0 || e.attach == 1) && e.group == d3::ROPE_GROUP ? path_of(d3::ROPE_GROUP, "Rope", "rop", e.handle)
+				: e.attach == 0 && e.group == 1 ? path_of(1, "Actor", "acr", e.handle)
 				: e.attach == 1 ? path_of(27, "Particle", "prt", e.handle)
 				: e.attach == 2 ? path_of(d3::LIGHT_GROUP, "Light", "lit", e.handle)
 				: e.attach == 3 && e.group == 40 ? path_of(40, "Sound", "snd", e.handle) : std::string());
@@ -2516,6 +2519,63 @@ Dictionary D3Game::weather_info(const String &name) {
 	return out;
 }
 
+// A rope (.rop): its width, texture repeat, shader map and textures, durations (seconds) and six
+// curves of nodes [min, max, time] (colour ones as Colors): colour_time, colour_length, alpha,
+// alpha_length, width_time, width_length.
+Dictionary D3Game::rope_info(const String &name) {
+	Dictionary out;
+	std::vector<uint8_t> data;
+	if (!read_bytes(to_latin1(name), data)) {
+		return out;
+	}
+	d3::Rope rope;
+	std::string message;
+	if (!d3::parse_rope(data.data(), data.size(), folder_->build(), rope, &message)) {
+		error_ = from_latin1(message);
+		return out;
+	}
+	out["flags"] = int64_t(rope.flags);
+	out["width"] = rope.width;
+	out["knots_per_foot"] = rope.knots_per_foot;
+	out["texture_repeat"] = rope.texture_repeat;
+	out["stiffness"] = rope.stiffness;
+	std::string shader;
+	if (rope.shader_map != -1 && folder_) {
+		folder_->sno_name(36, uint32_t(rope.shader_map), shader);
+	}
+	out["shader_map"] = from_latin1(shader);
+	Array textures;
+	for (const auto &t : rope.textures) {
+		Dictionary d;
+		d["slot"] = t.first;
+		d["texture"] = from_latin1(path_of(44, "Textures", "tex", t.second));
+		textures.push_back(d);
+	}
+	out["textures"] = textures;
+	out["duration"] = rope.duration;
+	out["duration_delta"] = rope.duration_delta;
+	out["outro"] = rope.outro;
+	out["outro_delta"] = rope.outro_delta;
+	const char *names[d3::ROPE_PATH_COUNT] = { "colour_time", "colour_length", "alpha", "alpha_length", "width_time", "width_length" };
+	for (int k = 0; k < d3::ROPE_PATH_COUNT; k++) {
+		Array nodes;
+		for (const d3::PathNode &n : rope.paths[k].nodes) {
+			Array node;
+			if (rope.paths[k].colour) {
+				node.push_back(Color::from_rgba8(n.min_rgba[0], n.min_rgba[1], n.min_rgba[2], n.min_rgba[3]));
+				node.push_back(Color::from_rgba8(n.max_rgba[0], n.max_rgba[1], n.max_rgba[2], n.max_rgba[3]));
+			} else {
+				node.push_back(n.min);
+				node.push_back(n.max);
+			}
+			node.push_back(n.time);
+			nodes.push_back(node);
+		}
+		out[names[k]] = nodes;
+	}
+	return out;
+}
+
 Dictionary D3Game::light_info(const String &name) {
 	Dictionary out;
 	std::vector<uint8_t> data;
@@ -3077,6 +3137,7 @@ void D3Game::_bind_methods() {
 	ClassDB::bind_static_method("D3Game", D_METHOD("gbid", "name"), &D3Game::gbid);
 	ClassDB::bind_method(D_METHOD("world_info", "name", "placed"), &D3Game::world_info, DEFVAL(Array()));
 	ClassDB::bind_method(D_METHOD("weather_info", "name"), &D3Game::weather_info);
+	ClassDB::bind_method(D_METHOD("rope_info", "name"), &D3Game::rope_info);
 	ClassDB::bind_method(D_METHOD("string_list", "name"), &D3Game::string_list);
 	ClassDB::bind_method(D_METHOD("particle_info", "name"), &D3Game::particle_info);
 	ClassDB::bind_method(D_METHOD("power_info", "name"), &D3Game::power_info);

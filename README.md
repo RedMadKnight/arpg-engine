@@ -214,9 +214,19 @@ groups (`.efg`, read natively by `D3Game.effect_group_info` after d3sno's Effect
 EffectItem layout rows: each item a message-triggered event laid out as an actor's, after a weight
 and a hash) for ActorPlayEffectGroup and its kin: each item after its delay, by its attach kind, a
 particle system or a light on the actor's hardpoint (or at the place, for a marker), a sound, an
-effect actor, a camera shake; explosions are not shown yet; a group that picks (nMaxToPick) draws its
+effect actor, a camera shake, another effect group (an item of group 14, removed with it) or a rope
+(group 32); explosions (.xpl) are only physics impulses (d3sno: direction, magnitude, radii) and push
+nothing here; a group that picks (nMaxToPick) draws its
 items by weight. A system that runs forever stays until ActorRemoveComplexEffect or its actor goes.
-A rope between two actors is played at the first, an effect from one actor to another at the second.
+A rope effect group (ActorPlayEffectGroupRopeActorToActor) is played at the first actor with its ropes
+to the second, an effect from one actor to another at the second with its ropes to the first, and
+PowerPlayRopeActorToActor draws the rope it names. **Ropes** (`viewer/ropes.gd`, a .rop read by
+`D3Game.rope_info` from d3sno's RopeDefinition rows; all 280 read): a strip turned to the camera
+between the two points, its colour and alpha over time and over length, its width over time and over
+length, its texture along it (Texture Repeat Count a unit), additive or alpha by the shader map's
+name, for its System Duration and Outro (fading). Ours: a straight strip (no sag, stiffness or
+jitter), a rope's own shader map taken as additive, slot 16's brightness as the texture's alpha, and
+the heights of the ROPE_POSITION_* points.
 Powers the scripts cast (ActorTriggerPowerAtFeet, AtTarget, AtTargetsFeet, QActorPower) are shown from
 the power's tags (d3sno's names): the caster plays its Animation Tag, its casting and generic effect
 groups play on it, its Contact Frame and Target Impact effect groups on the target 0.5 s later (ours),

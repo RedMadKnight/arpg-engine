@@ -10,6 +10,9 @@ extends RefCounted
 
 const Lua := preload("res://viewer/lua_vm.gd")
 const MinimapLib := preload("res://viewer/minimap.gd")
+const RopesLib := preload("res://viewer/ropes.gd")
+const ROPE_POSITIONS := {"ROPE_POSITION_DEFAULT": 0, "ROPE_POSITION_PELVIS": 1, "ROPE_POSITION_CHEST": 2,
+		"ROPE_POSITION_LEFT_HAND": 3, "ROPE_POSITION_RIGHT_HAND": 4, "ROPE_POSITION_HEAD": 5}
 const TAG_PRIMARY_GROUP := 0x8020e
 const TAG_SECONDARY_GROUP := 0x8020f
 const PLAYER := 1.0  # the hero's id, as scripting.gd gives it to the scripts
@@ -459,10 +462,27 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 		return float(effects.call("play", name, piece, at))
 	h.set_value("ActorPlayEffectGroup", func(a: Array) -> Array:  # (actor, group): its handle
 		return [play_on.call(Lua._arg(a, 0), Lua.to_text(Lua._arg(a, 1)))])
-	h.set_value("ActorPlayEffectGroupActorToActor", func(a: Array) -> Array:  # (from, to, group): at `to`
-		return [play_on.call(Lua._arg(a, 1), Lua.to_text(Lua._arg(a, 2)))])
-	h.set_value("ActorPlayEffectGroupRopeActorToActor", func(a: Array) -> Array:  # (a, its point, b, its point, group): at a
-		return [play_on.call(Lua._arg(a, 0), Lua.to_text(Lua._arg(a, 4)))])
+	# the rope points (ROPE_POSITION_*; the numbers ours, the heights in ropes.gd)
+	for k: String in ROPE_POSITIONS:
+		h.set_value(k, float(ROPE_POSITIONS[k]))
+	var between := func(from: Variant, from_point: Variant, to: Variant, to_point: Variant, name: String) -> float:
+		var piece: Node3D = piece_of.call(from)
+		var at: Vector3 = s.call("_position", from) if from is float else Vector3.ZERO
+		var heights := Vector2(RopesLib.height_of(from_point), RopesLib.height_of(to_point))
+		return float(effects.call("play", name, piece, at, piece_of.call(to), heights))
+	h.set_value("ActorPlayEffectGroupActorToActor", func(a: Array) -> Array:  # (from, to, group): at `to`, ropes to `from`
+		return [between.call(Lua._arg(a, 1), null, Lua._arg(a, 0), null, Lua.to_text(Lua._arg(a, 2)))])
+	h.set_value("ActorPlayEffectGroupRopeActorToActor", func(a: Array) -> Array:  # (a, its point, b, its point, group): at a, ropes to b
+		return [between.call(Lua._arg(a, 0), Lua._arg(a, 1), Lua._arg(a, 2), Lua._arg(a, 3), Lua.to_text(Lua._arg(a, 4)))])
+	h.set_value("PowerPlayRopeActorToActor", func(a: Array) -> Array:  # (a, its point, b, its point, rope)
+		var name := Lua.to_text(Lua._arg(a, 4))
+		var file := name if name.ends_with(".rop") else "Rope\\" + name + ".rop"
+		var from: Node3D = piece_of.call(Lua._arg(a, 0))
+		var to: Node3D = piece_of.call(Lua._arg(a, 2))
+		if from == null or to == null:
+			return [0.0]
+		return [float(effects.call("play_rope", file, from, RopesLib.height_of(Lua._arg(a, 1)), to,
+				RopesLib.height_of(Lua._arg(a, 3))))])
 	h.set_value("ClientPlayEffectGroup", func(a: Array) -> Array:  # (player, actor, group)
 		return [play_on.call(Lua._arg(a, 1), Lua.to_text(Lua._arg(a, 2)))])
 	h.set_value("ActorRemoveComplexEffect", func(a: Array) -> Array:  # (actor, handle)
@@ -567,7 +587,7 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 	# --- done as nothing (said once in the notes): achievements, rifts, set dungeons, hirelings ---
 	for n in ["ActorInterruptPrimaryPower", "ActorPowerForceInterruptPrimary",
 			"ActorCancelPowerBuff", "PowerRemoveBuffs", "PowerRemoveNegativeBuffs", "PowerRemoveCCBuffs",
-			"PowerIncrementLockGlobalsCounter", "PowerPlayRopeActorToActor", "SetCameraObserver",
+			"PowerIncrementLockGlobalsCounter", "SetCameraObserver",
 			"MinimapSetUseAltIcon", "SetBossBarTarget", "ActorClearAITether", "ActorClearEnemyTarget", "ActorSetNodePath",
 			"ActorSetWeaponClass", "ActorSetDamageState", "ActorMakeHireling", "ActorSilenceCallouts", "ActorBroadcastLookAt",
 			"ActorScaleHPAndDamageToTieredRiftLevel", "ActorClearBuffsFlaggedForGreaterRiftEntry", "MusicStopOverlays",

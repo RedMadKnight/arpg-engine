@@ -62,6 +62,7 @@ public:
 	Dictionary actor_info(const String &name);
 	Dictionary effect_group_info(const String &name);
 	Dictionary weather_info(const String &name);
+	Dictionary rope_info(const String &name);
 	// The actors whose appearance is this .app (names, sorted); every actor is read on the first call.
 	PackedStringArray appearance_actors(const String &name);
 	// An .ani bound to an .app's skeleton as glTF binary (d3sno's export anims/<handle>.glb layout: the

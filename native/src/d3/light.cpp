@@ -106,6 +106,62 @@ bool parse_light(const uint8_t *data, size_t size, const std::string &build, Lig
 	}
 }
 
+bool parse_rope(const uint8_t *data, size_t size, const std::string &build, Rope &out, std::string *error) {
+	out = Rope();
+	try {
+		if (build == "ps3") {
+			raise("rope: no ps3 layout");
+		}
+		View v{ data, size, build != "switch" };
+		if (size < 0x10 || v.u32(0) != SIGNATURE) {
+			raise("bad SNO header");
+		}
+		v.need(0x10, 464, "RopeDefinition");
+		const uint64_t r = 0x10;
+		const float tick = 1.0f / 60.0f;
+		out.flags = v.u32(r + 12, "dwRopeFlags");
+		out.width = v.i32(r + 16, "nWidth");
+		out.knots_per_foot = v.f32(r + 20, "flKnotsPerFoot");
+		out.texture_repeat = v.f32(r + 36, "fTextureRepeatCount");
+		out.stiffness = v.f32(r + 40, "flStiffness");
+		out.shader_map = v.i32(r + 48, "snoShaderMap");
+		Pair list = v.pair(r + 124, "ptMatTexList pair");
+		View entries = v.pair_data(list, "ptMatTexList");
+		for (uint64_t i = 0; i + 0x20 <= entries.size; i += 0x20) {
+			out.textures.emplace_back(entries.i32(i), entries.i32(i + 0x18));
+		}
+		out.duration = v.i32(r + 156, "tSystemDuration") * tick;
+		out.duration_delta = v.i32(r + 160) * tick;
+		out.outro = v.i32(r + 164) * tick;
+		out.outro_delta = v.i32(r + 168) * tick;
+		for (int k = 0; k < ROPE_PATH_COUNT; k++) {
+			RopePath &p = out.paths[k];
+			p.colour = k < 2;
+			View nodes = v.pair_data(v.pair(r + 176 + uint64_t(k) * 48 + 40, "rope path nodes"), "rope path nodes");
+			for (uint64_t i = 0; i + NODE_SIZE <= nodes.size; i += NODE_SIZE) {
+				PathNode n;
+				if (p.colour) {
+					for (int c = 0; c < 4; c++) {
+						n.min_rgba[size_t(c)] = nodes.data[i + uint64_t(c)];
+						n.max_rgba[size_t(c)] = nodes.data[i + 4 + uint64_t(c)];
+					}
+				} else {
+					n.min = nodes.f32(i);
+					n.max = nodes.f32(i + 4);
+				}
+				n.time = nodes.f32(i + 8);
+				p.nodes.push_back(n);
+			}
+		}
+		return true;
+	} catch (const FormatError &e) {
+		if (error) {
+			*error = e.what();
+		}
+		return false;
+	}
+}
+
 bool parse_weather(const uint8_t *data, size_t size, const std::string &build, Weather &out, std::string *error) {
 	out = Weather();
 	try {

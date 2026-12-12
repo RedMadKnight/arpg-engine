@@ -2,7 +2,10 @@ extends Node
 ## The game's effect groups (.efg, D3Game.effect_group_info) played on an actor or at a place, for the
 ## scripts' ActorPlayEffectGroup and its kin: each item after its delay, by its attach kind, a particle
 ## system and a light (on the actor's hardpoint, when the actor has a body), a sound, an effect actor, a
-## camera shake; explosions are not shown yet. When the group picks (nMaxToPick above 0), that many
+## camera shake, another effect group (an actor or particle item of group 14, played with this one and
+## removed with it, at most NESTING deep) and a rope (group 32, ropes.gd) from the actor to the other one
+## a script names (a rope effect group, an actor-to-actor one); explosions (.xpl) are physics impulses
+## (d3sno ExplosionDefinition: direction, magnitude, radii) and push nothing here. When the group picks (nMaxToPick above 0), that many
 ## items are drawn by weight; else all are played. A particle system that runs forever stays until the
 ## script removes the group (ActorRemoveComplexEffect) or its actor goes; one that ends is freed after
 ## its duration and outro (and LINGER more for its last particles, ours).
@@ -14,11 +17,16 @@ const ATTACH_PARTICLE := 1
 const ATTACH_LIGHT := 2
 const ATTACH_SOUND := 3
 const ATTACH_SHAKE := 11
+const GROUP_EFFECT_GROUP := 14
+const GROUP_ROPE := 32
+const NESTING := 4
 
 var main: Node
 var view: Node                # viewer/script_view.gd, for the shakes
 var infos := {}               # file -> effect_group_info
 var playing := {}             # handle -> [nodes]
+var nested := {}              # handle -> [handles of the groups it played]
+var _depth := 0
 var _next := 1
 
 
@@ -37,7 +45,8 @@ func file_of(name: String) -> String:
 
 
 ## Plays the group on `piece` (null: at `at`, in the game's space). Its handle, 0 when nothing played.
-func play(name: String, piece: Node3D, at: Vector3) -> int:
+## Its ropes go to `other` (an actor's node), at the heights `ends` (on the piece, on the other).
+func play(name: String, piece: Node3D, at: Vector3, other: Node3D = null, ends := Vector2(-1, -1)) -> int:
 	var g: Object = main.call("_native_game")
 	var file := file_of(name)
 	if g == null or file.is_empty() or main.walker == null or not is_instance_valid(main.walker):
@@ -54,15 +63,30 @@ func play(name: String, piece: Node3D, at: Vector3) -> int:
 	for item: Dictionary in _picked(info):
 		var wait := float(item.get("delay", 0.0)) + randf() * float(item.get("delay_delta", 0.0))
 		if wait <= 0.0:
-			_item(g, handle, item, piece, app, at)
+			_item(g, handle, item, piece, app, at, other, ends)
 		else:
 			get_tree().create_timer(wait).timeout.connect(func() -> void:
 				if playing.has(handle) and (piece == null or is_instance_valid(piece)):
-					_item(g, handle, item, piece, app, at))
+					_item(g, handle, item, piece, app, at, other, ends))
+	return handle
+
+
+## A rope (a .rop) from `from` to `to` (nodes or places) at those heights, as a handle to remove.
+func play_rope(file: String, from: Variant, from_height: float, to: Variant, to_height: float) -> int:
+	var ropes: Node = main.get("ropes")
+	var node: Node3D = ropes.call("play", file, from, from_height, to, to_height) if ropes != null else null
+	if node == null:
+		return 0
+	var handle := _next
+	_next += 1
+	playing[handle] = [node]
 	return handle
 
 
 func remove(handle: int) -> void:
+	for sub: int in nested.get(handle, []):
+		remove(sub)
+	nested.erase(handle)
 	for node: Variant in playing.get(handle, []):  # some may be freed already (their time was up)
 		if is_instance_valid(node):
 			(node as Node).queue_free()
@@ -94,9 +118,30 @@ func _picked(info: Dictionary) -> Array:
 	return out
 
 
-func _item(g: Object, handle: int, item: Dictionary, piece: Node3D, app: String, at: Vector3) -> void:
+func _item(g: Object, handle: int, item: Dictionary, piece: Node3D, app: String, at: Vector3,
+		other: Node3D = null, ends := Vector2(-1, -1)) -> void:
 	var file := String(item.get("file", ""))
 	var place: Vector3 = piece.position if piece != null else at
+	var group := int(item.get("group", -1))
+	if group == GROUP_EFFECT_GROUP and file.ends_with(".efg"):
+		if _depth < NESTING:
+			_depth += 1
+			var sub := play(file, piece, at, other, ends)
+			_depth -= 1
+			if sub != 0:
+				if not nested.has(handle):
+					nested[handle] = []
+				nested[handle].append(sub)
+		return
+	if group == GROUP_ROPE:
+		var ropes: Node = main.get("ropes")
+		if file.ends_with(".rop") and ropes != null and other != null and is_instance_valid(other):
+			var from: Variant = piece if piece != null else at
+			var node: Node3D = ropes.call("play", file, from, ends.x if ends.x >= 0.0 else ropes.get("DEFAULT_HEIGHT"),
+					other, ends.y if ends.y >= 0.0 else ropes.get("DEFAULT_HEIGHT"))
+			if node != null:
+				playing[handle].append(node)
+		return
 	match int(item.get("attach", -1)):
 		ATTACH_PARTICLE:
 			if file.is_empty():

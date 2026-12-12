@@ -256,6 +256,10 @@ func _ready() -> void:
 	add_child(audio)
 	talk = TalkLib.new()
 	talk.audio = audio
+	talk.name_of = func(who: Node3D) -> String:  # the conversation box's speaker
+		if who == walker:
+			return String(current_hero.get("name", ""))
+		return _display_name(String(who.get_meta("actor", "")))
 	add_child(talk)
 	quests = QuestsLib.new()
 	scripting = ScriptingLib.new()

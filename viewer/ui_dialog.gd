@@ -20,6 +20,7 @@ const FRAME_CACHE := "user://ui_frames.json"  # the frame index, built once (our
 const T_WINDOW := 2
 const T_BUTTON := 3
 const T_TEXT := 4
+const T_TEXT_AREA := 25  # a scrolled text: a wrapped label (ours: no scroll)
 const T_PROGRESS := 12
 const T_BLINKER := 28
 const T_STACK := 38
@@ -358,6 +359,11 @@ func _node_for(type: int, a: Dictionary) -> Control:
 			node = b
 		T_TEXT:
 			node = _label(a)
+		T_TEXT_AREA:
+			var area := _label(a)
+			area.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			area.vertical_alignment = VERTICAL_ALIGNMENT_TOP
+			node = area
 		T_PROGRESS:
 			var p := TextureProgressBar.new()
 			p.texture_progress = frame(String(a.get(A_PROGRESS_FILL, "")))
@@ -515,9 +521,18 @@ func set_text(name: String, text: String) -> void:
 	if n is Label:
 		(n as Label).text = text
 	elif n != null:
+		var found := false
 		for c in n.get_children():
 			if c is Label:
 				(c as Label).text = text
+				found = true
+		if not found:  # a text control of a kind we draw as a plain box: a wrapped label in it (ours)
+			var l := _label({})
+			l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			l.vertical_alignment = VERTICAL_ALIGNMENT_TOP
+			l.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+			l.text = text
+			n.add_child(l)
 
 
 ## A progress bar's fill, 0..1.

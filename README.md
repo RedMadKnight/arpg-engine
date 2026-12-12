@@ -786,6 +786,9 @@ The game's own windows are used in place of ours once the game folder is open:
   - a click on a plate shows our list of the kit's skills over the plates; a double click puts the
     chosen skill on that slot;
   - the game's own chooser (`ActiveSkillSelect`) and the passive skills are not used yet.
+- **conversations** (`ConversationDialog.ui`): a conversation chosen in an NPC's talk menu shows
+  each line in the game's box at the bottom (the speaker's name and the line; its X ends the
+  conversation). Other conversations still speak over the speaker's head. The portrait is not drawn.
 - **the bar** (`GameHUDPC.ui`):
   - our globes, skill slots, potion and portal sit on its places;
   - it supplies the experience bar and its skills, inventory, quests and menu buttons;

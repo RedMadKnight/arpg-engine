@@ -49,6 +49,11 @@ var menu: PopupMenu = null
 var menu_names: Array[String] = []
 var strings_cache := {}
 var current := ""  # the conversation being played
+var boxed := false  # a conversation chosen in the talk menu: its lines also in the game's box
+var box: Control = null  # the game's conversation box (ConversationDialog.ui), once the game is open
+var box_holder: Control = null
+var name_of: Callable  # main.gd: a speaker's name (the hero's, or its actor's display name)
+const UiDialogLib := preload("res://viewer/ui_dialog.gd")
 
 
 func _class_index() -> int:
@@ -113,6 +118,9 @@ func talk(piece: Node3D, the_hero: Node3D, the_hero_name: String, all_actors: Ar
 
 func stop() -> void:
 	_played()
+	boxed = false
+	if box_holder != null:
+		box_holder.visible = false
 	scripted_line = false
 	queue.clear()
 	line_left = -1.0
@@ -157,6 +165,7 @@ func _on_menu(id: int) -> void:
 		menu.queue_free()
 		menu = null
 	if not chosen.is_empty():
+		boxed = true
 		play(chosen)
 
 
@@ -271,6 +280,9 @@ func _next_line() -> void:
 	bubble = null
 	if queue.is_empty():
 		line_left = -1.0
+		boxed = false
+		if box_holder != null:
+			box_holder.visible = false
 		_played()
 		finished.emit()
 		return
@@ -279,6 +291,8 @@ func _next_line() -> void:
 	line_left = float(line["seconds"])
 	if audio != null:
 		audio.call("play_voice", line["voice"])
+	if boxed and not String(line["text"]).is_empty() and _show_box(speaker, String(line["text"])):
+		return  # in the game's box, not over the speaker
 	if String(line["text"]).is_empty() or speaker == null or not is_instance_valid(speaker) or not subtitles:
 		return
 	bubble = Label3D.new()
@@ -297,6 +311,35 @@ func _next_line() -> void:
 	bubble.render_priority = 10
 	add_child(bubble)
 	bubble.global_position = _head(speaker) + Vector3(0, 0.6, 0)
+
+
+## A line of a conversation chosen in the talk menu in the game's conversation box: the speaker's
+## name and the line; its X ends the conversation. False when the game's box is not there.
+func _show_box(speaker: Node3D, text: String) -> bool:
+	if box == null:
+		if UiDialogLib.game == null:
+			return false
+		box = UiDialogLib.build("ConversationDialog", "", ["button_ok", "portrait"])
+		if box == null:
+			return false
+		var layer := CanvasLayer.new()
+		layer.layer = 3
+		add_child(layer)
+		box_holder = Control.new()
+		box_holder.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		box_holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		layer.add_child(box_holder)
+		box_holder.add_child(box)
+		box.on("button_close", func() -> void:
+			stop()
+			finished.emit())
+	var who := ""
+	if speaker != null and is_instance_valid(speaker) and name_of.is_valid():
+		who = String(name_of.call(speaker))
+	box.set_text("portrait_name", who)
+	box.set_text("text", text)
+	box_holder.visible = true
+	return true
 
 
 ## The node that says a line: the hero (speaker 0), the clicked actor (the primary NPC), or the nearest

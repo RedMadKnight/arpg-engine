@@ -14,12 +14,19 @@
 ## - Objectives: 0 a conversation played, 1 a quest item given (any: the item row is not read), 2 a
 ##   monster killed, 3 an actor used, 4 a level area entered, 6 a world entered, 7 a trigger entered
 ##   (by its marker's name), 8 a quest completed, 11 a group killed, 12 a game flag set, 13 an event,
-##   14 a monster of a group killed, 17 any monster in a level area killed. Counts: param_2 for kills,
-##   else one. A set is done when all of its objectives are.
+##   14 a monster of a group killed, 17 any monster in a level area killed, 5 a scene entered, 10 a
+##   timed event over. Counts: param_2 for kills, else one. A set is done when all of its objectives are.
+## - The story is the five acts' quests one after the other (each act's act_info list, in act order):
+##   the last quest of an act done, the next act's first quest waits, and act_reached tells main to
+##   take the hero to that act's start.
 extends RefCounted
 
 signal changed  # the step of some quest moved (ranges may have changed)
 signal step_completed(quest: String, step: int)  # a step's objectives met: its reward is due
+signal act_reached(act: int)  # (comment below)
+signal quest_done(quest: String)  # a quest complete (the scripts' Quest Completed)  # the story has gone on into another act (0 Act I .. 4 Act V)
+
+const ACTS := ["Act\\A1.act", "Act\\A2.act", "Act\\A3.act", "Act\\A4.act", "Act\\A5.act"]
 
 const STORY_STEP := 1000
 const START := -1
@@ -27,7 +34,9 @@ const DONE := -3
 const NO_STEP := -2
 
 var g: Object = null
-var story: Array = []          # quest paths in the act's order
+var story: Array = []          # quest paths in the acts' order
+var act_of := {}               # quest path -> its act (0..4)
+var act_starts: Array = []     # per act: {"world", "entrance"} (act_info start_world, start_entrance)
 var infos := {}                # path -> quest_info
 var state := {}                # path -> step uid (-1 waiting for its unassigned set, -3 complete)
 var progress := {}             # "quest|step|set|objective" -> count
@@ -49,10 +58,18 @@ func _forget() -> void:
 	_active.clear()
 
 
-func setup(game: Object, act := "Act\\A1.act") -> void:
+func setup(game: Object, acts: Array = ACTS) -> void:
 	g = game
-	var act_info: Dictionary = g.call("act_info", act)
-	story = (act_info.get("quests", []) as Array).filter(func(q: Variant) -> bool: return not String(q).is_empty())
+	story = []
+	act_of = {}
+	act_starts = []
+	for i in acts.size():
+		var act_info: Dictionary = g.call("act_info", acts[i])
+		act_starts.append({"world": String(act_info.get("start_world", "")), "entrance": int(act_info.get("start_entrance", -1))})
+		for q: Variant in act_info.get("quests", []):
+			if not String(q).is_empty() and not act_of.has(String(q)):
+				story.append(String(q))
+				act_of[String(q)] = i
 
 
 ## A new hero's state: the act's first quest waits for its first conversation.
@@ -341,7 +358,12 @@ func _matches(o: Dictionary, kind: String, what: String) -> bool:
 		3:
 			return kind == "actor" and target == what
 		4, 17:
-			return kind == ("area" if int(o["kind"]) == 4 else "monster_in_area") and target == what
+			return kind == ("area" if int(o["kind"]) == 4 else "monster_in_area") and target.to_lower() == what.to_lower()
+		5:
+			return kind == "scene" and target.to_lower() == what.to_lower()
+		10:
+			return kind == "timed" and (target.to_lower() == what.to_lower() \
+					or target.get_file().get_basename().to_lower() == what.to_lower())
 		6:
 			return kind == "world" and target == what
 		7:
@@ -368,10 +390,16 @@ func _enter(quest: String, step: int) -> void:
 		state[quest] = DONE
 		log.append("%s complete" % quest.get_file().get_basename())
 		var at := story.find(quest)
+		var next_act := -1
 		if at >= 0 and at + 1 < story.size() and not state.has(story[at + 1]):
 			state[story[at + 1]] = START
+			if int(act_of.get(story[at + 1], 0)) != int(act_of.get(quest, 0)):
+				next_act = int(act_of[story[at + 1]])
 		changed.emit()
+		quest_done.emit(quest)
 		happened("quest", quest)
+		if next_act >= 0:
+			act_reached.emit(next_act)
 		return
 	state[quest] = step
 	log.append("%s: %s" % [quest.get_file().get_basename(), step_name(quest)])

@@ -419,6 +419,7 @@ func _process(_delta: float) -> void:
 	_menu_music()
 	_check_ways()
 	_check_waypoints()
+	_check_area(_delta)
 	_check_save_points()
 	_step_quest_marks(_delta)
 	block_wait -= _delta
@@ -1088,6 +1089,9 @@ func _show_native_world(name: String) -> void:
 	var box := AABB()
 	var first := true
 	var built := 0
+	area_boxes.clear()
+	hero_area = ""
+	hero_scene = ""
 	_start_ahead(scenes, w.get("markers", []))
 	for s: Dictionary in scenes:
 		built += 1
@@ -1104,6 +1108,8 @@ func _show_native_world(name: String) -> void:
 			b = piece.transform * b
 			box = b if first else box.merge(b)
 			first = false
+			var las: Array = s.get("level_areas", [])
+			area_boxes.append([b, String(las[0]) if not las.is_empty() else "", String(s.get("scene", ""))])
 	var placed := 0
 	var no_mesh := 0
 	var others := 0
@@ -3424,8 +3430,11 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false) -> void:
 	var g := _native_game()
 	var top: float = _life_top(piece)
 	var dealt: float = affix_powers.call("hurt", piece, damage, by_hero) if affix_powers != null else damage
-	var life := float(piece.get_meta("life", top)) - dealt
+	var before := float(piece.get_meta("life", top))
+	var life := before - dealt
 	piece.set_meta("life", life)
+	if scripting.get("g") != null and top > 0.0:  # the scripts' Actor Health Entered Range (bosses' phases)
+		scripting.call("health_changed", piece, before / top, maxf(life, 0.0) / top)
 	_show_target(piece, life, top)
 	if life <= 0.0:
 		_die(g, piece)
@@ -4009,6 +4018,7 @@ func _start_world_sound(g: Object, w: Dictionary) -> void:
 		quests.call("setup", g)
 		scripting.call("setup", self, g, quests)
 		quests.connect("step_completed", _quest_reward)
+		quests.connect("act_reached", func(act: int) -> void: _on_act_reached.call_deferred(act))
 	if quest_tracker != null:
 		quest_tracker.set("g", g)
 		quest_tracker.set("quests", quests)
@@ -4849,6 +4859,64 @@ func _find_waypoints(g: Object, world: String, scenes: Array, marks: Array) -> v
 		here_waypoints[p["area"]] = best[0]  # a town's too: reached when the hero comes up to it
 
 
+## The level area and scene the hero stands in: the placed scene whose bounds hold it (the first, when
+## bounds overlap). A change is said to the story (objectives 4 and 5) and the scripts (Player Entered
+## Level Area), a few times a second.
+var area_boxes: Array = []  # [AABB, level area path, scene path] of the world shown
+var hero_area := ""
+var hero_scene := ""
+var _area_wait := 0.0
+
+
+func _scene_box_at(at: Vector3) -> Array:
+	for e: Array in area_boxes:
+		var b: AABB = e[0]
+		if at.x >= b.position.x and at.x <= b.end.x and at.y >= b.position.y and at.y <= b.end.y:
+			return e
+	return []
+
+
+func area_at(at: Vector3) -> String:
+	var e := _scene_box_at(at)
+	return String(e[1]) if not e.is_empty() else ""
+
+
+func _check_area(delta: float) -> void:
+	_area_wait -= delta
+	if _area_wait > 0.0 or walker == null or current_hero.is_empty() or scripting.get("g") == null:
+		return
+	_area_wait = 0.25
+	var e := _scene_box_at(walker.position)
+	if e.is_empty():
+		return
+	if String(e[2]) != hero_scene:
+		hero_scene = String(e[2])
+		scripting.call("entered_scene", hero_scene)
+	if not String(e[1]).is_empty() and String(e[1]) != hero_area:
+		hero_area = String(e[1])
+		scripting.call("entered_area", hero_area)
+
+
+## The story has gone on into another act: the hero is taken to its start (the act's start_world and
+## entrance). Act V's start_world is Westmarch's hub, but its first quest begins by entering
+## x1_westm_intro, whose only way in is from the overlook (X1_Westmarch_Overlook_D): there (our
+## reading of the data, the quest audit's).
+const ACT_START_WORLDS := {4: "Worlds\\X1_Westmarch_Overlook_D.wrl"}
+
+
+func _on_act_reached(act: int) -> void:
+	if current_hero.is_empty() or act < 0 or act >= (quests.get("act_starts") as Array).size():
+		return
+	current_hero["act"] = act
+	var start: Dictionary = quests.get("act_starts")[act]
+	var world := String(ACT_START_WORLDS.get(act, start["world"]))
+	var entrance := -1 if ACT_START_WORLDS.has(act) else int(start["entrance"])
+	_status("%s" % WaypointsLib.ACT_WORDS[act])
+	if world.is_empty():
+		return
+	_take_way({"worlds": [world], "entrance": entrance, "position": Vector3.ZERO})
+
+
 ## Each frame of play: a waypoint the hero comes up to is reached.
 func _check_waypoints() -> void:
 	if walker == null or here_waypoints.is_empty() or current_hero.is_empty():
@@ -4947,7 +5015,10 @@ func _campaign_marks(marks: Array) -> Array:
 			adventure[label] = true
 	if adventure.is_empty():
 		return marks
-	return marks.filter(func(m: Dictionary) -> bool: return not adventure.has(int(m.get("label", -1))))
+	# a way to another world stays: the label of Bastion's Keep holds its campaign exits (the
+	# ramparts, the inn) beside the adventure mode's actors (the quest audit's finding)
+	return marks.filter(func(m: Dictionary) -> bool:
+		return not adventure.has(int(m.get("label", -1))) or not String(m.get("dest_world", "")).is_empty())
 
 
 ## A marker with a destination world (tags Specified World, Entrance Name To Find): its destination
@@ -6591,6 +6662,8 @@ func _arrive_to_use() -> void:
 	_change_look(piece, MESSAGE_USED)
 	_open_treasure(piece)
 	traps.switch_used(piece)  # a trap's switch: its trap comes down
+	if scripting.get("g") != null:  # objective 3 (Use Actor) and the scripts' Gizmo Operate
+		scripting.call("operated", piece)
 
 
 ## A thing the hero opens or breaks the first time (a weapon rack, a chest, a log, a lore book) gives
@@ -7902,8 +7975,12 @@ func _monster_shot(piece: Node3D, power: String) -> void:
 
 ## A foe's attack at its contact moment: the hero, still in reach and alive, loses life; its power's
 ## impact shows on the hero (and a projectile's explosion where it struck).
-func _monster_lands(piece: Node3D, reach: float, power := "", shot := false) -> void:
-	if hero_dead or not is_instance_valid(piece) or piece.get_meta("dead", false) or walker == null:
+func _monster_lands(target: Variant, reach: float, power := "", shot := false) -> void:
+	# untyped: the timer may fire after the world was built again and the monster freed
+	if hero_dead or not is_instance_valid(target) or walker == null:
+		return
+	var piece: Node3D = target
+	if piece.get_meta("dead", false):
 		return
 	var d := walker.position - piece.position
 	var looks := _power_looks(power)

@@ -184,6 +184,17 @@ lists (`conversation_list_info`), all ported from d3sno's layouts, drive the sto
 monsters and groups killed, game flags and events move a quest from step to step, and the hero's
 save keeps each quest's step and the flags.
 
+The story is the five acts' quests one after the other (39). When an act's last quest is done, the
+next act's first quest waits and the hero is taken to that act's start (its start_world and
+entrance; Act V at the Westmarch overlook, the only way into its intro world). Objectives met as the
+hero plays: an actor used (doors, levers, the crown: also the scripts' Gizmo Operate), a level area
+and a scene entered (the placed scene whose bounds hold the hero; also Player Entered Level Area), a
+monster killed in a level area, a timed event over (TimedEventStart). The scripts also hear Quest
+Completed, Actor Health Entered Range (a monster's share of life coming into a range: the bosses'
+phases) and Timed Event Time Elapsed. Conductors run with the game's script library (HydraInit), as
+scripts do. Our quest audit's other findings (many Hydra calls still missing, monsters and gizmos
+some steps want that no marker places) are not done yet.
+
 A marker's Script 1-6 tags name `.scr` files (`script_info`: the message map of events and
 handlers, and the compiled Lua 5.1 chunk, after d3sno `scripts.py` and `luachunk.py`);
 `viewer/lua_vm.gd` is our own Lua 5.1 interpreter that runs them, and `viewer/scripting.gd`

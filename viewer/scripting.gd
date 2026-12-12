@@ -28,6 +28,11 @@ const EV_ENTERED_WORLD := 38
 const EV_IN_RANGE := 40
 const EV_TRIGGER_ENTERED := 41
 const EV_TRIGGER_EXITED := 42
+const EV_HEALTH_RANGE := 5        # Actor Health Entered Range (filter 3: the range of its life's share)
+const EV_ENTERED_AREA := 39       # Player Entered Level Area (filter 6: the level area)
+const EV_TIMED_ELAPSED := 44      # Timed Event Time Elapsed (filter 23: the timed event)
+const FILTER_LEVEL_AREA := 6
+const FILTER_TIMED_EVENT := 23
 const FILTER_FLOAT_RANGE := [3, 22]
 const FILTER_INTERVAL := 16
 const FILTER_STRING_HASH := 7
@@ -105,6 +110,104 @@ func setup(the_main: Node, game: Object, the_quests: RefCounted) -> void:
 	quests = the_quests
 	_build_hydra()
 	quests.changed.connect(_on_quests_changed)
+	quests.quest_done.connect(_on_quest_done)
+
+
+## A quest complete: the scripts' and scenes' Quest Completed (filter 15: that quest; none: any).
+func _on_quest_done(quest: String) -> void:
+	var stem := quest.get_file().get_basename().to_lower()
+	var fits := func(msg: Dictionary) -> bool:
+		for f: Dictionary in msg["filters"]:
+			if int(f["kind"]) == FILTER_QUEST:
+				return String(f["text"]).to_lower() == stem
+		return true
+	for id: float in actors.keys():
+		if _active(id):
+			_fire(id, EV_QUEST_COMPLETED, [id, PLAYER], fits)
+	for cn: String in conductors.keys():
+		_fire_conductor(cn, EV_QUEST_COMPLETED, [PLAYER], fits)
+
+
+## The hero came into another level area (main: the scene it stands in): objective 4, and the
+## scripts' Player Entered Level Area (filter 6: that area's handle; none: any).
+func entered_area(area: String) -> void:
+	quests.happened("area", area)
+	var handle := int(g.call("sno_handle", 22, area.get_file().get_basename()))
+	var fits := func(msg: Dictionary) -> bool:
+		for f: Dictionary in msg["filters"]:
+			if int(f["kind"]) == FILTER_LEVEL_AREA:
+				return _signed(int(f["value"])) == _signed(handle)
+		return true
+	for id: float in actors.keys():
+		if _active(id):
+			_fire(id, EV_ENTERED_AREA, [id, PLAYER], fits)
+	for cn: String in conductors.keys():
+		_fire_conductor(cn, EV_ENTERED_AREA, [PLAYER], fits)
+
+
+## The hero came into another scene: objective 5.
+func entered_scene(scene: String) -> void:
+	quests.happened("scene", scene)
+
+
+## A monster was struck: its share of life went from `before` to `after` (1 full). Actor Health
+## Entered Range runs when the share comes into the message's range (filter 3: low, high as floats).
+func health_changed(piece: Node3D, before: float, after: float) -> void:
+	if not piece.has_meta("script_id"):
+		return
+	var id := float(piece.get_meta("script_id"))
+	_fire(id, EV_HEALTH_RANGE, [id, PLAYER], func(msg: Dictionary) -> bool:
+		for f: Dictionary in msg["filters"]:
+			if int(f["kind"]) == 3:
+				var lo := _float_bits(int(f["value"]))
+				var hi := _float_bits(int(f["second"]))
+				if hi < lo:
+					hi = lo
+				return after >= lo and after <= hi and not (before >= lo and before <= hi)
+		return false)
+	for cn: String in conductors.keys():
+		_fire_conductor(cn, EV_HEALTH_RANGE, [id, PLAYER], func(msg: Dictionary) -> bool:
+			var want := _actor_filter(msg)
+			if want >= 0 and want != int(g.call("sno_handle", 1, String(piece.get_meta("actor", "")).get_file().get_basename())):
+				return false
+			for f: Dictionary in msg["filters"]:
+				if int(f["kind"]) == 3:
+					var lo := _float_bits(int(f["value"]))
+					var hi := maxf(lo, _float_bits(int(f["second"])))
+					return after >= lo and after <= hi and not (before >= lo and before <= hi)
+			return false)
+
+
+static func _float_bits(v: int) -> float:
+	var bits := PackedByteArray()
+	bits.resize(4)
+	bits.encode_u32(0, v & 0xFFFFFFFF)
+	return bits.decode_float(0)
+
+
+## Timed events the scripts started (TimedEventStart): name -> [ends at (ms), its SNO handle].
+var timed := {}
+
+
+func _timed_tick(now: int) -> void:
+	for name: String in timed.keys():
+		var t: Array = timed[name]
+		if now < int(t[0]):
+			continue
+		timed.erase(name)
+		_note("timed event %s over" % name)
+		quests.happened("timed", name)
+		var handle := int(t[1])
+		var fits := func(msg: Dictionary) -> bool:
+			for f: Dictionary in msg["filters"]:
+				if int(f["kind"]) == FILTER_TIMED_EVENT:
+					return handle == 0 or _signed(int(f["value"])) == _signed(handle)
+			return true
+		for id: float in actors.keys():
+			if _active(id):
+				_fire(id, EV_TIMED_ELAPSED, [id, PLAYER], fits)
+		for cn: String in conductors.keys():
+			_fire_conductor(cn, EV_TIMED_ELAPSED, [PLAYER], fits)
 
 
 func _note(text: String) -> void:
@@ -290,6 +393,7 @@ func start_conductor(name: String, at: Vector3, proxy: Variant = null) -> void:
 		_stop_conductor(name)
 		return [])
 	vm.globals.set_value("Hydra", own)
+	_load_library(vm)  # the game's script library (EscortWarp, ShuffleTable, AllDead...), as for scripts
 	var th := vm.start(vm.load_chunk(info["chunk"]), [], path)
 	vm.resume(th)
 	if th.failed != "":
@@ -613,6 +717,8 @@ func _process(_delta: float) -> void:
 	if main == null or g == null:
 		return
 	var now := Time.get_ticks_msec()
+	if not timed.is_empty():
+		_timed_tick(now)
 	for t: Dictionary in threads.duplicate():
 		var waiting_talk: bool = t["wait"] == "conversation" and main.talk != null and String(main.talk.get("current")) != ""
 		if String(t["wait"]).begins_with("queue|"):  # an actor's queued walk (Leah to the gate first)
@@ -760,6 +866,9 @@ func _conversation_event(conversation: String, event: int) -> void:
 func killed(piece: Node3D) -> void:
 	var actor := String(piece.get_meta("actor", ""))
 	quests.happened("monster", actor)
+	var area := String(main.call("area_at", piece.position))
+	if not area.is_empty():  # objective 17: a monster killed in a level area
+		quests.happened("monster_in_area", area)
 	if not conductors.is_empty():  # the scenes counting kills of an actor (filter: its actor SNO)
 		var handle := int(g.call("sno_handle", 1, actor.get_file().get_basename()))
 		for cn: String in conductors.keys():
@@ -1517,6 +1626,7 @@ func _build_hydra() -> void:
 		if piece != null:
 			piece.set_meta("fights", state.contains("AGGRESSIVE"))
 		return [])
+	_more_hydra(h)
 	for name in ["ActorSetAITether", "QActorStopAllQueuedActions", "ActorSetTeam", "ActorSetInvulnerable",
 			"ActorSetNoDamage", "ActorSetCollidable", "ActorSheathWeapons", "ActorSetGuardObject",
 			"QActorFaceActor", "QActorFaceSameAsActor",
@@ -1526,6 +1636,103 @@ func _build_hydra() -> void:
 		h.set_value(n, func(a: Array) -> Array:
 			_note("%s %s" % [n, " ".join(a.map(func(x: Variant) -> String: return _shown(x)))])
 			return [])
+
+
+## Calls the quest audit found the scripts using the results of (a nil there ends the script's thread
+## or takes the wrong branch). Ours where the game's own rule is not known to us: one player; a
+## reference is the name it was given; a world is the world shown.
+func _more_hydra(h: Lua.LuaTable) -> void:
+	h.set_value("BossEncounterGetPlayers", func(_a: Array) -> Array:
+		var list := Lua.LuaTable.new()
+		list.set_value(1.0, PLAYER)
+		return [list])
+	h.set_value("GetRandomInt", func(a: Array) -> Array:  # (low, high), both included
+		var lo: Variant = Lua._arg(a, 0)
+		var hi: Variant = Lua._arg(a, 1)
+		var l := int(lo) if lo is float else 0
+		var top := int(hi) if hi is float else l
+		return [float(randi_range(mini(l, top), maxi(l, top)))])
+	for ref in ["ReferenceActor", "ReferencePower", "ReferenceMonster"]:
+		h.set_value(ref, func(a: Array) -> Array: return [Lua._arg(a, 0)])
+	h.set_value("ActorGetSNOName", func(a: Array) -> Array:
+		var id: Variant = Lua._arg(a, 0)
+		if id is float and id == PLAYER:
+			return [String(main.current_hero.get("actor", "")).get_file().get_basename()]
+		if id is float and actors.has(id):
+			var path := String(actors[id].get("actor", ""))
+			return [path.get_file().get_basename() if not path.is_empty() else String(actors[id]["name"])]
+		return [null])
+	h.set_value("ActorGetWorld", func(a: Array) -> Array:
+		var id: Variant = Lua._arg(a, 0)
+		if id is float and (id == PLAYER or actors.has(id)):
+			return [String(main.current_hero.get("world", "")).get_file().get_basename()]
+		return [null])
+	h.set_value("GizmoPlayAnim", func(a: Array) -> Array:  # (gizmo, anim tag): played once
+		var piece := _piece(Lua._arg(a, 0))
+		var tag := _anim_tag(a[1] if a.size() > 1 else null)
+		if piece != null and tag >= 0:
+			main.play_scripted_once(piece, tag)
+		return [])
+	h.set_value("ActorSpawnMonster", func(a: Array) -> Array:  # (what, where: an actor, ...)
+		var what := ""
+		var at_id: Variant = null
+		for x in a:
+			if x is String and what.is_empty():
+				what = x
+			elif x is float and at_id == null and (x == PLAYER or actors.has(x)):
+				at_id = x
+		var monster := "Actor\\" + what + ".acr"
+		if at_id == null or not g.call("has", monster):
+			_note("ActorSpawnMonster %s: not found" % what)
+			return [null]
+		var marker: Dictionary = actors[at_id]["marker"] if actors.has(at_id) else {"position": _position(at_id), "tags": {}}
+		var nid := _spawn_actor(monster, _position(at_id), marker, [])
+		return [nid if nid >= 0.0 else null])
+	h.set_value("ActorsEnableLinkedByActorInGroup", func(a: Array) -> Array:
+		var list := _linked(Lua._arg(a, 0), Lua.to_text(Lua._arg(a, 1)))
+		for id: Variant in list:
+			if id is float and actors.has(id):
+				actors[id]["hidden"] = false
+				if spawners.has(id):
+					actors[id]["dormant"] = false
+		apply_ranges()
+		return [_table(list)])
+	h.set_value("ActorSetInvisible", func(a: Array) -> Array:  # (actor, on)
+		var id: Variant = Lua._arg(a, 0)
+		if id is float and actors.has(id):
+			actors[id]["hidden"] = Lua._arg(a, 1) != false and Lua._arg(a, 1) != null
+			apply_ranges()
+		return [])
+	h.set_value("QActorDelete", func(a: Array) -> Array:  # queued: after its walk, as QActorFadeAndDelete
+		var id: Variant = Lua._arg(a, 0)
+		if id is float and actors.has(id):
+			actors[id]["delete_at"] = Time.get_ticks_msec() + QUEUE_FADE_MS
+		return [])
+	h.set_value("QuestIsActive", func(a: Array) -> Array:
+		var q := _quest(a)
+		return [quests.state.has(q) and int(quests.state[q]) != quests.DONE and int(quests.state[q]) != quests.START])
+	h.set_value("QuestMeterSetAmount", func(_a: Array) -> Array: return [])  # no quest meter shown (ours)
+	h.set_value("ActorHasItemByName", func(a: Array) -> Array:  # (actor, item): a quest item given
+		var item := Lua.to_text(Lua._arg(a, 1))
+		return [quests.flags.has("item:" + item)])
+	h.set_value("TimedEventStart", func(a: Array) -> Array:  # (timed event, seconds?): it runs out later
+		var ev: Variant = Lua._arg(a, 0)
+		var name := Lua.to_text(ev)
+		var secs := 60.0  # ours, when no length is given
+		for x in a.slice(1):
+			if x is float and x > 0.0:
+				secs = x
+				break
+		var handle := int(ev) if ev is float else int(g.call("sno_handle", 55, name))
+		if ev is float:
+			name = String(g.call("sno_name", 55, int(ev)))
+		timed[name] = [Time.get_ticks_msec() + int(secs * 1000.0), handle]
+		_note("timed event %s: %d s" % [name, int(secs)])
+		return [])
+	h.set_value("TimedEventHasExpired", func(a: Array) -> Array:
+		var ev: Variant = Lua._arg(a, 0)
+		var name := String(g.call("sno_name", 55, int(ev))) if ev is float else Lua.to_text(ev)
+		return [not timed.has(name)])
 
 
 ## The anim set tags the scripts name (d3sno cov_tags, table anim).

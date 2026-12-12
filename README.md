@@ -291,6 +291,8 @@ hero back the camera and control only when its last sequence stops it. A blockin
 kills with no free monster near to beat on it (the bridge, its skeletons held by the script) breaks
 at once; script-held monsters are never sent to break things. A script's conversation plays out
 however far the hero stands from its speaker; a sunk corpse stays hidden when the ranges change.
+An actor a script walked somewhere stands there afterwards instead of wandering back to where it
+was placed (Cain stays at the foot of the fallen ledge).
 Every script's machine first runs the game's own library, `Script\HydraInit.scr` (EscortWarp,
 AllDead, CallOnTable and the rest), so the scripts find the global functions they call. A trigger
 whose message names an actor SNO (filter 4: Leah at Old Tristram's gate) waits for that actor, not

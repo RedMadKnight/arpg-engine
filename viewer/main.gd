@@ -7391,6 +7391,8 @@ func _step_wanderers(delta: float) -> void:
 			w["rest"] = 1.0 + randf() * 2.0  # once it leaves, a short pause before wandering on
 			continue
 		if path.is_empty():
+			if w.get("stay", false):  # a script put it here (Cain after his jump): it stands
+				continue
 			w["rest"] -= delta
 			if w["rest"] > 0.0:
 				continue
@@ -7549,7 +7551,7 @@ func _step_follower(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta
 			w["path"] = PackedVector3Array()
 			player.play(&"idle", BLEND_TIME)
 		if going:
-			piece.remove_meta("go_to")
+			_arrived(w, piece)
 		return
 	w["replan"] = float(w.get("replan", 0.0)) - delta
 	if path.is_empty() or float(w["replan"]) <= 0.0:
@@ -7574,7 +7576,19 @@ func _step_follower(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta
 		speed = maxf(speed, WALK_SPEED)
 	_advance(w, piece, player, speed * delta)
 	if going and (w["path"] as PackedVector3Array).is_empty() and d <= CROWD_ARRIVE:
-		piece.remove_meta("go_to")  # others stand on its goal (Cain's skeletons round him): there
+		_arrived(w, piece)  # others stand on its goal (Cain's skeletons round him): there
+
+
+## A script's walk ended: the actor stays where it was sent and no longer wanders (Cain does not walk
+## back over the fallen ledge; the script moves him on when it wants).
+func _arrived(w: Dictionary, piece: Node3D) -> void:
+	piece.remove_meta("go_to")
+	w["home"] = piece.position
+	w["stay"] = true
+	if walk_map != null and not walk_map.is_empty():
+		var key: Vector2i = walk_map.nearest_walkable(piece.position, 2)
+		if walk_map.heights.has(key):
+			w["area"] = walk_map.component[key]
 
 
 ## The slots of a foe's brain (brains.gd), [] when it has none we can read.

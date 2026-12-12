@@ -11,6 +11,7 @@
 extends Node
 
 const Lua := preload("res://viewer/lua_vm.gd")
+const AnimTags := preload("res://viewer/anim_tags.gd")
 const HydraMore := preload("res://viewer/hydra_more.gd")
 
 const EV_ACTOR_KILLED := 0
@@ -48,6 +49,8 @@ const TAG_RADIUS := 0x81000
 const TAG_BOX_X := 0x80004
 const TAG_BOX_Y := 0x80005
 const TAG_AI_DISABLED := 0x80209  # AI Disabled (d3sno)
+const TAG_START_DISABLED := 0x80801  # Start Disabled (d3sno)
+const TAG_PORTAL_DEST := 0x80a02  # a portal's destination world (d3sno)
 const TAG_PRIMARY_GROUP := 0x8020e
 const TAG_SECONDARY_GROUP := 0x8020f
 const TAG_MAX_CONCURRENT := 0x82004
@@ -77,6 +80,7 @@ var actors := {}              # id -> {"marker", "piece", "actor", "hosts": [scr
 var next_id := 100.0
 var by_group := {}            # group hash -> [ids]
 var threads: Array = []       # [{"thread", "vm", "until" (ms), "wait": "conversation"/""}]
+var queues := {}              # script actor id -> its queued actions (_queue_calls)
 var inside := {}              # "id|script|message" -> true while the hero is inside
 var beats := {}               # "id|script|message" -> next beat (ms)
 var missing := {}             # Hydra names not done yet, logged once
@@ -230,6 +234,7 @@ func world_ready(entries: Array) -> void:
 	actors.clear()
 	by_group.clear()
 	threads.clear()
+	queues.clear()
 	inside.clear()
 	beats.clear()
 	spawned_count.clear()
@@ -271,7 +276,11 @@ func world_ready(entries: Array) -> void:
 			for mi in (v["messages"] as Array).size():
 				if int(v["messages"][mi]["event"]) in PLACE_EVENTS:
 					watched.append([id, path, mi, v["messages"][mi]])
-		if String(actors[id]["name"]).begins_with("Spawner_"):
+		# Start Disabled (marker tag 0x80801, d3sno): it waits unseen for a script's ActorEnable (Cain
+		# comes out of the door, then the Cain of the bridge after it); not a portal's (its use, ours)
+		if int(tags.get(TAG_START_DISABLED, 0)) != 0 and not tags.has(TAG_PORTAL_DEST):
+			actors[id]["hidden"] = true
+		if _is_spawner(String(actors[id]["name"])):
 			spawners.append(id)
 			# AI Disabled on a spawner: it waits for a script's ActorEnableAI (the gate's waves 2 and 3)
 			actors[id]["dormant"] = int(tags.get(TAG_AI_DISABLED, 0)) != 0
@@ -322,8 +331,8 @@ func _earlier_wave_left(id: float) -> bool:
 		for put: float in other.get("put_out", []):
 			if actors[put]["alive"]:
 				return true
-		if int(spawned_count.get(sid, 0)) < _most(sid) and _position(sid).distance_to(hero_at) <= SPAWN_REACH:
-			return true
+		if int(spawned_count.get(sid, 0)) < _most(sid) and _position(sid).distance_to(hero_at) <= SPAWN_REACH 				and not other.get("dormant", false) and other["alive"]:
+			return true  # (a dormant one waits for a script: a later wave, Cain's third)
 	return false
 
 
@@ -393,14 +402,17 @@ func start_conductor(name: String, at: Vector3, proxy: Variant = null) -> void:
 	var vm := Lua.new()
 	var own := Lua.LuaTable.new()  # its Hydra: the shared one, with the calls that act on this conductor
 	own.fallback = func(k: Variant) -> Variant: return hydra.get_value(k)
-	own.set_value("ConductorAdvancePhase", func(_a: Array) -> Array:
+	# a new phase interrupts the sequence that moved to it (the game's sequences of a phase left are
+	# Interrupted): its thread ends there, so a second advance further on in it is not made (Cain's
+	# rescue moved past its waves at once)
+	own.set_value("ConductorAdvancePhase", func(_a: Array) -> Variant:
 		_enter_phase(name, int(conductors[name]["phase"]) + 1)
-		return [])
-	own.set_value("ConductorSkipToPhase", func(a: Array) -> Array:
+		return Lua.Suspend.new(PHASE_LEFT, 0.0))
+	own.set_value("ConductorSkipToPhase", func(a: Array) -> Variant:
 		var p: Variant = Lua._arg(a, 0)
 		if p is float:
 			_enter_phase(name, int(p))
-		return [])
+		return Lua.Suspend.new(PHASE_LEFT, 0.0))
 	own.set_value("ConductorStop", func(_a: Array) -> Array:
 		_stop_conductor(name)
 		return [])
@@ -713,6 +725,7 @@ func _run(vm: Lua, handler: String, args: Array, label: String) -> void:
 
 
 const QUEUE_WAIT_MS := 20000  # the longest a script waits for an actor's queued walk (ours)
+const PHASE_LEFT := "phase left"
 
 
 func _after(vm: Lua, th: Lua.LuaThread) -> void:
@@ -721,6 +734,8 @@ func _after(vm: Lua, th: Lua.LuaThread) -> void:
 		return
 	if th.suspended != null:
 		var s: Lua.Suspend = th.suspended
+		if s.reason == PHASE_LEFT:
+			return  # its phase left: the thread ends
 		threads.append({"thread": th, "vm": vm, "until": Time.get_ticks_msec() + int(s.seconds * 1000.0),
 				"wait": s.reason})
 
@@ -731,11 +746,13 @@ func _process(_delta: float) -> void:
 	var now := Time.get_ticks_msec()
 	if not timed.is_empty():
 		_timed_tick(now)
+	_step_queues()
 	for t: Dictionary in threads.duplicate():
 		var waiting_talk: bool = t["wait"] == "conversation" and main.talk != null and String(main.talk.get("current")) != ""
 		if String(t["wait"]).begins_with("queue|"):  # an actor's queued walk (Leah to the gate first)
-			var walker := _piece(String(t["wait"]).get_slice("|", 1).to_float())
-			if walker != null and walker.has_meta("go_to") and now < int(t["until"]) + QUEUE_WAIT_MS:
+			var qid := String(t["wait"]).get_slice("|", 1).to_float()
+			var walker := _piece(qid)
+			if ((walker != null and walker.has_meta("go_to")) or queues.has(qid)) and now < int(t["until"]) + QUEUE_WAIT_MS:
 				continue
 		if now >= int(t["until"]) and not waiting_talk:
 			threads.erase(t)
@@ -1643,6 +1660,7 @@ func _build_hydra() -> void:
 			_note("%s %s" % [n, " ".join(a.map(func(x: Variant) -> String: return _shown(x)))])
 			return [])
 	HydraMore.install(self, h)  # the rest of the calls (and better answers for some of the above)
+	_queue_calls(h)
 
 
 ## Calls the quest audit found the scripts using the results of (a nil there ends the script's thread
@@ -1742,16 +1760,11 @@ func _more_hydra(h: Lua.LuaTable) -> void:
 		return [not timed.has(name)])
 
 
-## The anim set tags the scripts name (d3sno cov_tags, table anim).
-const ANIM_TAGS := {"TAG_ACTOR_ANIMATION_EAT": 0x42000, "TAG_ACTOR_ANIMATION_EMOTE_COWER": 0x64202,
-		"TAG_ACTOR_ANIMATION_EMOTE_IDLE": 0x64208, "TAG_ACTOR_ANIMATION_SPAWN_1": 0x64800,
-		"TAG_ACTOR_ANIMATION_SCRIPTED_EVENT_2": 0x11510}
-
-
+## The anim set tags the scripts name: all of d3sno's cov_tags table "anim" (anim_tags.gd).
 func _anim_tag(x: Variant) -> int:
 	if x is float:
 		return int(x)
-	return int(ANIM_TAGS.get(String(x), -1))
+	return int(AnimTags.TAGS.get(String(x), -1))
 
 
 ## The piece standing for a script actor (the hero's walker for the player), null when none.
@@ -1894,3 +1907,100 @@ func _table(ids: Array) -> Lua.LuaTable:
 	for i in ids.size():
 		t.set_value(float(i + 1), ids[i])
 	return t
+
+
+## The queued calls (Q...: QActorRunToLocation, QActorAnim, QActorFaceActor, QActorWait..) go into
+## their actor's queue and run one after another, as the game's action queue runs them: a walk until
+## the actor gets there (at most QUEUE_WAIT_MS), an animation for its length, a wait for its seconds,
+## the rest at once in their turn; the script goes on meanwhile (WaitForQEmpty waits for the queue).
+## Cain's rescue: he runs to the bridge, then looks up; the skeletons run to him, then face him.
+const QUEUED := ["QActorWalkToLocation", "QActorRunToLocation", "QActorRunToFrontOf", "QActorWalkToFrontOf",
+		"QActorMoveToFrontOf", "QActorMoveToLocation", "QActorMoveToLocationWithinTime",
+		"QActorTownWalkToLocation", "QActorSprintToLocation", "QActorRunToLocationSpider", "QActorAnim",
+		"QActorAnimAndNewIdle", "QActorAnimLoop", "QActorFaceActor", "QActorFaceSameAsActor", "QActorKill",
+		"QActorEventSend", "QActorEventSendToActor", "QActorPower", "QActorWait", "QActorWaitForConversationFinished"]
+
+
+func _queue_calls(h: Lua.LuaTable) -> void:
+	for name: String in QUEUED:
+		var call: Variant = h.get_value(name)
+		var n := name
+		h.set_value(n, func(a: Array) -> Array:
+			var id: Variant = Lua._arg(a, 0)
+			if not (id is float) or (id != PLAYER and not actors.has(id)):
+				return (call as Callable).call(a) if call is Callable else []
+			if not queues.has(id):
+				queues[id] = []
+			queues[id].append({"name": n, "call": call, "args": a})
+			_step_queue(id)
+			return [])
+	h.set_value("QActorStopAllQueuedActions", func(a: Array) -> Array:
+		var id: Variant = Lua._arg(a, 0)
+		queues.erase(id)
+		var piece := _piece(id)
+		if piece != null:
+			piece.remove_meta("go_to")
+		return [])
+	h.set_value("ActorHasQueuedActions", func(a: Array) -> Array:
+		var id: Variant = Lua._arg(a, 0)
+		var piece := _piece(id)
+		return [queues.has(id) or (piece != null and piece.has_meta("go_to"))])
+
+
+func _step_queues() -> void:
+	for id: Variant in queues.keys():
+		_step_queue(id)
+
+
+## Runs the actor's queue as far as it goes now: the action at its head started (once) and, when it
+## is over, the next.
+func _step_queue(id: Variant) -> void:
+	var q: Array = queues.get(id, [])
+	var now := Time.get_ticks_msec()
+	while not q.is_empty():
+		var act: Dictionary = q[0]
+		var piece := _piece(id)
+		if not act.has("until"):
+			act["walk"] = false
+			act["until"] = now
+			var n := String(act["name"])
+			if n == "QActorWait":  # (actor, seconds)
+				var secs: Variant = Lua._arg(act["args"], 1)
+				act["until"] = now + int((float(secs) if secs is float else 0.0) * 1000.0)
+			elif n == "QActorWaitForConversationFinished":
+				act["talk"] = true
+				act["until"] = now + QUEUE_WAIT_MS
+			elif act["call"] is Callable:
+				(act["call"] as Callable).call(act["args"])
+				if piece != null and piece.has_meta("go_to"):
+					act["walk"] = true  # to its end
+					act["until"] = now + QUEUE_WAIT_MS
+				elif piece != null and n != "QActorAnimLoop":
+					var player: AnimationPlayer = piece.get_node_or_null("Idle") as AnimationPlayer
+					if player != null and player.is_playing() and String(player.current_animation).begins_with("act/"):
+						act["until"] = now + int((player.current_animation_length - player.current_animation_position) * 1000.0)
+		var busy := now < int(act["until"])
+		if bool(act["walk"]):
+			busy = busy and piece != null and piece.has_meta("go_to")
+		elif act.get("talk", false):
+			busy = busy and main.talk != null and String(main.talk.get("current")) != ""
+		if busy:
+			return
+		q.pop_front()
+	queues.erase(id)
+
+
+## A spawner marker: one named Spawner_.., or one whose actor is a spawner gizmo (28) naming what it
+## puts out (its Spawn Actor SNO tag, 0x1ff30): Cain's rescue's waves, trDun_RescueCainSkelSpawner,
+## the adventure mode's x1_Spawner_.. (d3sno's gizmo and tag names).
+const GIZMO_SPAWNER := 28
+
+
+func _is_spawner(name: String) -> bool:
+	if name.begins_with("Spawner_"):
+		return true
+	var actor := "Actor\\" + name + ".acr"
+	if not g.call("has", actor):
+		return false
+	var info: Dictionary = g.call("actor_info", actor)
+	return int(info.get("gizmo_type", -1)) == GIZMO_SPAWNER and (info.get("sno_tags", {}) as Dictionary).has(ACTOR_TAG_SPAWN_ACTOR)

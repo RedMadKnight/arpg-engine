@@ -263,6 +263,21 @@ conversation finished earlier in the world hears it when it starts listening. A 
 (`Marker.ptMarkerLinks`) name the actors a script reaches through it. The scenes run to their end are
 saved, so a loaded game does not replay them; the spawners start afresh each time their world is built,
 as the placed monsters do.
+A script's queued actions (QActorWalkToLocation, QActorRunToFrontOf, QActorAnim, QActorFaceActor,
+QActorWait, QActorWaitForConversationFinished and the rest) wait in their actor's queue and run one
+after another: a walk holds the queue until the actor arrives, an animation until it ends, so the
+actors of a scene move in the order the script gives (Cain runs to the bridge, then looks up, then the
+skeletons come); `QActorStopAllQueuedActions` empties it. `ConductorAdvancePhase` ends the sequence
+that calls it, so the next phase listens for its own messages (the fight with the waves in Cain's
+rescue, then his next lines) and is not left at once. The animations scripts name by tag
+(`QActorAnim`, GESTURE_1, SCRIPTED_EVENT_1, TRANSFORM_02 and the rest) are found by the full table of
+animation tags (`viewer/anim_tags.gd`, from d3sno's cov_tags). A spawner is a marker named Spawner_..
+or one whose actor is a spawner gizmo (28) with a Spawn Actor tag (trDun_RescueCainSkelSpawner,
+x1_Spawner_..), so the waves a scene waits for come out and their groups can be killed; a dormant
+spawner (one waiting for a script's ActorEnableAI) does not hold back another wave. A marker with
+Start Disabled (tag 0x80801) is unseen until a script's ActorEnable: Cain comes out of the door
+first and the skeletons after him, and the Cain of the bridge comes when the first leaves (portals
+keep theirs). A scene's walk that others block near its goal (within CROWD_ARRIVE) ends there.
 Every script's machine first runs the game's own library, `Script\HydraInit.scr` (EscortWarp,
 AllDead, CallOnTable and the rest), so the scripts find the global functions they call. A trigger
 whose message names an actor SNO (filter 4: Leah at Old Tristram's gate) waits for that actor, not
@@ -476,6 +491,13 @@ in its last pose, also when the world is built again (which actors the game spaw
 reading of their names). A thing used once (opened, looted, broken, a trap's chain pulled: all but
 doors, the stash and Cain's book) is used up: it is not used again and the pointer passes over it,
 as over scenery, so a click there walks to the ground behind it (ours).
+A gate or portal is entered by a click anywhere on it: on the ground within its own size (the
+marker actor's cylinder or box, scaled, plus a margin: 5 to 14 game units) or on the screen over it,
+a column from its ground up as wide as it shows (ours). The hero and the other actors walk round
+someone in their way when there is a way round (a path searched with the squares beside the bodies
+near them held shut), also in a scene's walks; they stop only when there is none (ours). An actor
+part whose shader map is an opaque one (actor_opaque_skin, Cain's) is drawn as an ordinary
+material, not as the added light of the layered parts (the town portal's frame), so Cain is solid.
 
 The shop's goods are held under the pointer as the backpack's are: a click buys an item, a drag
 buys it into the backpack cell or onto the doll slot it is let go over, and a release elsewhere

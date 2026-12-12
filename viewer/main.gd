@@ -3291,6 +3291,9 @@ func _on_world_click(at: Vector2) -> void:
 		return
 	if _go_to_way(p):
 		return  # a click close to a way: the hero walks there and goes through
+	var shown := _way_on_screen(at)
+	if not shown.is_empty() and _go_to_way(shown["position"], true):
+		return  # a click on a gate's arch or a portal's face, above the ground it stands on
 	walk_path = walk_map.find_path(walker.position, p)
 	if walk_path.size() > 0:
 		walk_path.remove_at(0)
@@ -3976,6 +3979,7 @@ func _step_walker(delta: float) -> void:
 	if walker_player != null and walker_player.current_animation != &"walk":
 		walker_player.play(&"walk", BLEND_TIME)
 	var left := _move_speed(walker_player, WALK_SPEED) * delta
+	var detoured := false
 	if use_target != null and _in_act_reach(use_target):
 		walk_path = PackedVector3Array()  # near enough: act from here
 	while left > 0.0 and not walk_path.is_empty():
@@ -3985,7 +3989,12 @@ func _step_walker(delta: float) -> void:
 		if walker_player != null and Vector2(to.x - walker.position.x, to.y - walker.position.y).length() > 0.001:
 			_turn_to(walker, atan2(to.y - walker.position.y, to.x - walker.position.x))  # the model's +x forward
 		if _bumps(walker, walker.position, next):
-			walk_path = PackedVector3Array()  # someone in the way: stop there
+			var way_round := _detour(walker, walk_path[walk_path.size() - 1]) if not detoured else PackedVector3Array()
+			detoured = true
+			if not way_round.is_empty():
+				walk_path = way_round  # someone in the way: round them
+				continue
+			walk_path = PackedVector3Array()  # no way round: stop there
 			_status("stopped: someone is in the way")
 			break
 		if d <= left:
@@ -5099,12 +5108,57 @@ func _add_way(m: Dictionary) -> void:
 	if int(tags.get(0x806, 0)) != 0 or String(m.get("quest_range", "")).contains("OpenWorld"):
 		return
 	var at: Vector3 = m["position"]
+	var area := _way_area(m)
 	for w: Dictionary in ways:
 		if (w["position"] as Vector3).distance_to(at) < 1.0:
 			if not (w["worlds"] as Array).has(m["dest_world"]):
 				w["worlds"].append(m["dest_world"])
+			w["area"] = maxf(float(w.get("area", WAY_CLICK)), area)
 			return
-	ways.append({"position": at, "worlds": [m["dest_world"]], "entrance": int(m.get("entrance", -1))})
+	ways.append({"position": at, "worlds": [m["dest_world"]], "entrance": int(m.get("entrance", -1)),
+			"area": area, "actor": String(m.get("actor", ""))})
+
+
+## How far from a way's place a click on the ground takes it: the size of its marker's actor (the
+## portal's box or cylinder, by the marker's scale: a gate's opening, a cave mouth, a stair's
+## landing) and WAY_MARGIN more, at least WAY_CLICK and at most WAY_AREA_MAX (ours).
+const WAY_AREA_MAX := 14.0
+const WAY_MARGIN := 2.0
+const WAY_HEIGHT := 10.0  # game units: how high a way's opening reaches on the screen (ours)
+
+
+## The way whose opening is under the pointer: on the screen, a column from its place up WAY_HEIGHT
+## and as wide as its area (a click on an arch lands on the ground behind it); the nearest such.
+func _way_on_screen(at: Vector2) -> Dictionary:
+	if camera == null or walker == null or walker.get_parent() == null:
+		return {}
+	var space := (walker.get_parent() as Node3D).global_transform
+	var best := {}
+	var best_d := INF
+	for w: Dictionary in ways:
+		var foot: Vector3 = space * (w["position"] as Vector3)
+		if camera.is_position_behind(foot):
+			continue
+		var p := w["position"] as Vector3
+		var a := camera.unproject_position(foot)
+		var b := camera.unproject_position(space * (p + Vector3(0, 0, WAY_HEIGHT)))
+		var side := camera.unproject_position(space * (p + Vector3(float(w.get("area", WAY_CLICK)), 0, 0)))
+		var d := Geometry2D.get_closest_point_to_segment(at, a, b).distance_to(at)
+		if d < maxf(a.distance_to(side), PICK_PIXELS) and d < best_d:
+			best = w
+			best_d = d
+	return best
+
+
+func _way_area(m: Dictionary) -> float:
+	var g := _native_game()
+	var actor := String(m.get("actor", ""))
+	if g == null or actor.is_empty() or not g.call("has", actor):
+		return WAY_CLICK
+	var info: Dictionary = g.call("actor_info", actor)
+	var ext: Vector3 = info.get("box_extent", Vector3.ZERO)
+	var r := maxf(float(info.get("cylinder_radius", 0.0)), maxf(absf(ext.x), absf(ext.y)))
+	return clampf(r * float(m.get("scale", 1.0)) + WAY_MARGIN, WAY_CLICK, WAY_AREA_MAX)
 
 
 ## Each frame of play: a hero sent to a way (a click close to it) goes through it when it gets there.
@@ -5388,11 +5442,11 @@ func _arrive_landing() -> void:
 		walker_player.play(key, 0.0)
 
 
-## A click right on a way: on the portal itself (`on_actor`), on the ground within WAY_CLICK of it, or
+## A click right on a way: on the portal itself (`on_actor`), on the ground within its area (_way_area), or
 ## for a way off the walkable ground (the cathedral's hole) anywhere off that ground within its reach.
 ## The hero walks to it and is taken through when it gets there (_check_ways). A way the hero passes
 ## on its path, or a click beside one, does not take it (the user's rule).
-const WAY_CLICK := 3.0  # game units: about a square
+const WAY_CLICK := 5.0  # game units: the least area of a way (a house's door)
 var way_target := {}
 func _go_to_way(p: Vector3, on_actor := false) -> bool:
 	var best := {}
@@ -5401,7 +5455,8 @@ func _go_to_way(p: Vector3, on_actor := false) -> bool:
 	for w: Dictionary in ways:
 		var at: Vector3 = w["position"]
 		var d := Vector2(at.x, at.y).distance_to(Vector2(p.x, p.y))
-		var reach := _way_reach(w) if on_actor or (off_ground and _way_reach(w) > WAY_REACH) else WAY_CLICK
+		var reach := _way_reach(w) if on_actor or (off_ground and _way_reach(w) > WAY_REACH) \
+				else float(w.get("area", WAY_CLICK))
 		if d < reach and absf(at.z - p.z) < 20.0 and d < best_d:
 			best = w
 			best_d = d
@@ -7435,6 +7490,7 @@ func _step_fighter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta:
 ## is put beside the hero when left more than FOLLOW_WARP behind. Our own movement, not the game's.
 const FOLLOW_GAP := 9.0     # game units (ours)
 const FOLLOW_WARP := 120.0  # game units (ours)
+const CROWD_ARRIVE := 6.0  # game units: a scene's walk stopped by others this near its goal ends (ours)
 
 
 ## An actor coming into the story or leaving it (a script's ActorEnable / ActorDelete, a quest range
@@ -7516,6 +7572,8 @@ func _step_follower(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta
 	if not going:
 		speed = maxf(speed, WALK_SPEED)
 	_advance(w, piece, player, speed * delta)
+	if going and (w["path"] as PackedVector3Array).is_empty() and d <= CROWD_ARRIVE:
+		piece.remove_meta("go_to")  # others stand on its goal (Cain's skeletons round him): there
 
 
 ## The slots of a foe's brain (brains.gd), [] when it has none we can read.
@@ -7880,6 +7938,7 @@ func _advance(w: Dictionary, piece: Node3D, player: AnimationPlayer, left: float
 	left *= float(piece.get_meta("speed", 1.0))  # an elite's Fast
 	var path: PackedVector3Array = w["path"]
 	var blocked := false
+	var detoured := false
 	while left > 0.0 and not path.is_empty():
 		var to := path[0]
 		var step := Vector3(to.x - piece.position.x, to.y - piece.position.y, 0)
@@ -7888,7 +7947,12 @@ func _advance(w: Dictionary, piece: Node3D, player: AnimationPlayer, left: float
 			_turn_to(piece, atan2(step.y, step.x))
 		var next := to if d <= left else piece.position + step / d * left
 		if _bumps(piece, piece.position, next):
-			blocked = true  # someone in the way: stop, and choose again after a short rest
+			var way_round := _detour(piece, path[path.size() - 1]) if not detoured else PackedVector3Array()
+			detoured = true
+			if not way_round.is_empty():
+				path = way_round  # someone in the way: round them (a scene's walk too)
+				continue
+			blocked = true  # no way round: stop, and choose again after a short rest
 			break
 		if d <= left:
 			piece.position = to
@@ -8328,6 +8392,41 @@ func _squish(g: Object, piece: Node3D) -> void:
 
 ## Whether `body` moving from `from` to `to` comes nearer than two body radii to another character
 ## (walking away from one it already touches is allowed, so none gets stuck).
+## A way round the bodies in `body`'s way to `goal`: a path that keeps clear of every body near it
+## (walk_map.find_path_around), from its next square on; empty when there is none, when the goal is
+## at someone's side (a foe to strike, someone to talk to) or when its first step is still blocked.
+const DETOUR_LOOK := 8.0  # game units: the bodies this near are walked round (ours)
+
+
+func _detour(body: Node3D, goal: Vector3) -> PackedVector3Array:
+	if walk_map == null or walk_map.is_empty():
+		return PackedVector3Array()
+	var around := []
+	var sq := Vector2i(floori(body.position.x / 2.5), floori(body.position.y / 2.5))
+	var reach := ceili(DETOUR_LOOK / 2.5)
+	for dy in range(-reach, reach + 1):
+		for dx in range(-reach, reach + 1):
+			for other: Node3D in bodies.get(sq + Vector2i(dx, dy), []):
+				if other == body or not is_instance_valid(other) or not other.is_visible_in_tree() or bool(_critter(other)[0]):
+					continue
+				if _flat_distance(other.position, goal) < 3.0 * BODY_RADIUS:
+					return PackedVector3Array()  # the goal is beside it: it is the one sought
+				if _flat_distance(other.position, body.position) <= DETOUR_LOOK:
+					around.append(other.position)
+	if around.is_empty():
+		return PackedVector3Array()
+	var path: PackedVector3Array = walk_map.find_path_around(body.position, goal, around, 2.0 * BODY_RADIUS)
+	if path.size() > 1:
+		path.remove_at(0)
+	if path.is_empty():
+		return path
+	var first := path[0]
+	var step := Vector3(first.x - body.position.x, first.y - body.position.y, 0.0)
+	if step.length() > 0.01 and _bumps(body, body.position, body.position + step.normalized() * minf(step.length(), 0.6)):
+		return PackedVector3Array()
+	return path
+
+
 func _bumps(body: Node3D, from: Vector3, to: Vector3) -> bool:
 	var sq := Vector2i(floori(to.x / 2.5), floori(to.y / 2.5))
 	var limit := 2.0 * BODY_RADIUS
@@ -8986,7 +9085,7 @@ func _texture_native_parts(g: Object, info: Dictionary, look: int, root: Node = 
 		# reading it as one dropped the ground of trOUT_TownAttack (our reading of the names)
 		var see_through := _has_alpha(diffuse[look], texture) and not shader.to_lower().begins_with("scene_opaque")
 		var scrolls: Array = part.get("scrolling", [])
-		var material: Material = _layered_material(g, look_slots, scrolls[look] if look < scrolls.size() else {}) 				if alpha and look_slots.has(LAYER_SLOTS[0][0]) and shader.to_lower().begins_with("actor_") else null
+		var material: Material = _layered_material(g, look_slots, scrolls[look] if look < scrolls.size() else {}) 				if alpha and look_slots.has(LAYER_SLOTS[0][0]) and shader.to_lower().begins_with("actor_") 				and not shader.to_lower().contains("opaque") else null  # an opaque one (Cain's skin) is not light added
 		if material == null and alpha:
 			material = _location_material(g, shader, texture, look_slots)
 		if material == null and alpha and _is_water(diffuse[look], look_slots):

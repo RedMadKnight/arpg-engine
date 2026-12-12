@@ -202,3 +202,30 @@ func overlay_mesh() -> ArrayMesh:
 	if not verts.is_empty():
 		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 	return mesh
+
+
+## A path as find_path, around the bodies standing at `around`: the squares whose centres lie within
+## `reach` (and half a square) of one held as walls for this search only, but for the squares of its
+## ends. Empty when there is no way round (ours: someone in the way is walked round, not waited for).
+func find_path_around(from: Vector3, to: Vector3, around: Array, reach: float) -> PackedVector3Array:
+	var a := nearest_walkable(from)
+	if not is_open(a):
+		return PackedVector3Array()
+	var b := nearest_walkable(to, 40, component.get(a, -1))
+	var held: Array[Vector2i] = []
+	var n := ceili(reach / square) + 1
+	for p: Vector3 in around:
+		var c := cell_of(p)
+		for dy in range(-n, n + 1):
+			for dx in range(-n, n + 1):
+				var k := c + Vector2i(dx, dy)
+				if k == a or k == b or not is_open(k) or not astar.is_in_boundsv(k) or astar.is_point_solid(k):
+					continue
+				var centre := Vector2((k.x + 0.5) * square, (k.y + 0.5) * square)
+				if centre.distance_to(Vector2(p.x, p.y)) <= reach + square * 0.5:
+					astar.set_point_solid(k, true)
+					held.append(k)
+	var out := find_path(from, to)
+	for k in held:
+		astar.set_point_solid(k, false)
+	return out

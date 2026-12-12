@@ -456,8 +456,22 @@ func icon(item: Dictionary) -> Texture2D:
 	return t
 
 
-## Whether the item's image is two cells tall (its frame at least half again as tall as wide).
+## Whether the item takes two cells, one above the other: as in the game, what is worn takes two
+## but rings, amulets and belts (waist, fingers, neck) one; what is not worn (gems, potions,
+## materials) one. Without its type known: its image's shape (half again as tall as wide).
+const ONE_CELL_SLOTS := [6, 11, 12, 13]
+
+
 func is_tall(item: Dictionary) -> bool:
+	if main != null and main.has_method("_item_type"):
+		var t: Dictionary = main.call("_item_type", item)
+		if not t.is_empty():
+			var slots := (t.get("body_slots", []) as Array).filter(func(v: int) -> bool: return v > 0)
+			return not slots.is_empty() and not slots.any(func(v: int) -> bool: return v in ONE_CELL_SLOTS)
+	return _tall_image(item)
+
+
+func _tall_image(item: Dictionary) -> bool:
 	var t := icon(item)
 	if t == null:
 		return false

@@ -330,7 +330,8 @@ func load_stash() -> void:
 			if item.is_empty():
 				continue
 			(tabs[i] as Array).append({"item": item, "x": int(s.get("x", 0)), "y": int(s.get("y", 0)),
-					"tall": bool(s.get("tall", false)), "count": maxi(1, int(s.get("count", 1)))})
+					"tall": bool(s.get("tall", false)) and main.get("inventory_panel").call("is_tall", item),
+					"count": maxi(1, int(s.get("count", 1)))})
 
 
 func save_stash() -> void:

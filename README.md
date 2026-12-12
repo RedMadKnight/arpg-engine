@@ -1336,8 +1336,9 @@ hero carries); a level gained refills life and plays the class's level-up line.
 the inventory: a paper doll of the body slots the item types name (gBodySlots: head, chest, the
 two hands, hands, waist, feet, shoulders, legs, bracers, two fingers, neck), a backpack of 10 x 6
 cells, the gold and the hero's details (strength, dexterity, intelligence, vitality, damage per
-second, armour, life). A taken item goes to the first free place (two cells tall when its image
-is); a left click equips a carried item (the slot's old item, and for a two-handed weapon the other
+second, armour, life). A taken item goes to the first free place (two cells tall when it is worn,
+except rings, amulets and belts: one, as are gems, potions and materials; in the backpack and the
+stash alike); a left click equips a carried item (the slot's old item, and for a two-handed weapon the other
 hand's, go back), a left click on an equipped item takes it off, a right click drops a carried item
 at the hero's feet. The icons are the item actors' inventory images (d3sno layouts `inv_image`: a
 frame hash in the game's `Textures\2DInventory*` atlases, per hero class and gender; the native

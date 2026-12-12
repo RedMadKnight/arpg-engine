@@ -4892,7 +4892,8 @@ func _play_hero(hero: Dictionary) -> void:
 	for e: Dictionary in hero.get("carried", []):
 		var it := _saved_item(e)
 		if not it.is_empty():
-			carried.append({"item": it, "x": int(e["x"]), "y": int(e["y"]), "tall": bool(e.get("tall", false)),
+			carried.append({"item": it, "x": int(e["x"]), "y": int(e["y"]),
+					"tall": bool(e.get("tall", false)) and inventory_panel.call("is_tall", it),  # only ever shorter: nothing in its way
 					"count": maxi(1, int(e.get("count", 1)))})
 	var worn: Dictionary = hero.get("equipped", {})
 	for slot: String in worn:

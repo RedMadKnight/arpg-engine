@@ -684,6 +684,32 @@ gives 140 experience and 580 gold at level 1 and its treasure class; the panel s
   Its yaw stays ours, 45 degrees as the game's. A script's SetCameraObserver switches to another
   camera, and SetCameraDefaults goes back to `observer`.
 
+### Trails and cloth
+
+`native/src/d3/cloth_trail.*` reads two kinds of files (our clean-room description):
+- **Trails** (`Trail\*.trl`, `trail_info`): a ribbon laid between two moving points. The file gives:
+  - how many ticks of positions the ribbon spans;
+  - how long it is laid and how long it fades;
+  - its colour and opacity over its life and along its length;
+  - its shader map and its scrolled, tiled textures.
+
+  It has no width: the ribbon spans the two hardpoints the ADD_TRAIL event (type 4) names.
+  `actor_info`, `animation_info` and `effect_group_info` give that event's trail file and both
+  hardpoints (`hardpoint`, `hardpoint2`).
+- **Cloth** (`Cloth\*.clt`, `cloth_info`): the simulation's settings: stiffness, density, damping,
+  wind, buoyancy and collision planes. The cloth's mesh is in the appearance. The engine has no cloth
+  simulation yet.
+
+`viewer/trails.gd` draws a trail:
+- the two ends follow their bones;
+- the ribbon is additive when the shader map says so.
+
+Trails come from two places:
+- **The hero's swing.** A weapon uses its own actor's trail. Without one, it uses the physical trail
+  of the game's `weapon_norm_trail_switcher.efg`, between `HP_Trail1` and `HP_Trail2`.
+- **Animations.** Their keyed ADD_TRAIL events come at their times, for example the Ghoul's
+  whirlwind and the Butcher's axe.
+
 ### Explosions and camera shakes
 
 `native/src/d3/explosion.*` reads explosions (`Explosion\*.xpl`, `explosion_info`) and camera shakes
@@ -1358,7 +1384,7 @@ checks that the fixtures are what the generators write, and runs both test scrip
 | Path | What it holds |
 |---|---|
 | `core/` | Export reading, independent of the viewer: `GameCatalog` (the game folder's actor names and the d3sno commands that list and export them), `ExportIndex` (manifest), `AnimCatalog` (animations of an actor), `ModelLoader` (glTF loading, axes, binding animations to a skeleton), `Outfit` (which parts and textures a look and an equipment choice show), `Attachments` (hardpoints and where an attached appearance goes), `D3snoServer` (one long-running `d3sno serve`) |
-| `viewer/` | The viewer and the game: `main.gd` (the scene: worlds, actors, the hero, combat, loot on the ground), `menus.gd` (start screen, game menu, options, loading screen), `heroes.gd` (hero saves), `quests.gd` (quest steps and ranges), `scripting.gd` and `lua_vm.gd` (scripts and conductors on our Lua 5.1 interpreter), `quest_tracker.gd` (the quest panel), `journal.gd` (lore and tutorial tips), `game_fonts.gd` (the game's fonts and text styles), `ui_dialog.gd` (the game's dialogs as controls), `shakes.gd` (camera shakes), `talk.gd` (conversations), `brains.gd` (monster AI), `loot.gd` (treasure, items, experience), `skills.gd` and `skills_panel.gd`, `inventory.gd`, `shop.gd` (vendors), `attributes_panel.gd`, `hud.gd`, `waypoints.gd`, `audio.gd` and `sfx.gd`, `game_text.gd` (the game's words in the chosen language), `dungeon.gd` (our layout of generated worlds), `particle_system.gd`, `marker_info.gd`, `stand_ins.gd`, `orbit_camera.gd`, `WalkMap` (`walk_map.gd`: the walkable squares merged into one grid, its connected areas, and A* paths over it), and the shaders |
+| `viewer/` | The viewer and the game: `main.gd` (the scene: worlds, actors, the hero, combat, loot on the ground), `menus.gd` (start screen, game menu, options, loading screen), `heroes.gd` (hero saves), `quests.gd` (quest steps and ranges), `scripting.gd` and `lua_vm.gd` (scripts and conductors on our Lua 5.1 interpreter), `quest_tracker.gd` (the quest panel), `journal.gd` (lore and tutorial tips), `game_fonts.gd` (the game's fonts and text styles), `ui_dialog.gd` (the game's dialogs as controls), `shakes.gd` (camera shakes), `trails.gd` (weapon and animation trails), `talk.gd` (conversations), `brains.gd` (monster AI), `loot.gd` (treasure, items, experience), `skills.gd` and `skills_panel.gd`, `inventory.gd`, `shop.gd` (vendors), `attributes_panel.gd`, `hud.gd`, `waypoints.gd`, `audio.gd` and `sfx.gd`, `game_text.gd` (the game's words in the chosen language), `dungeon.gd` (our layout of generated worlds), `particle_system.gd`, `marker_info.gd`, `stand_ins.gd`, `orbit_camera.gd`, `WalkMap` (`walk_map.gd`: the walkable squares merged into one grid, its connected areas, and A* paths over it), and the shaders |
 | `native/` | The native module: `src/d3/` the readers (plain C++), `src/d3_game.*` the `D3Game` class for GDScript, `tools/d3read.cpp`, `godot-cpp/` (submodule) |
 | `tests/` | Headless tests, the synthetic export and the synthetic archive; `native_tests.gd` checks the native module, `native_read.gd` hashes files read by it from a game folder |
 

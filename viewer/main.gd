@@ -268,6 +268,8 @@ func _ready() -> void:
 	effect_groups.call("setup", self, script_view)
 	shakes = ShakesLib.new()
 	add_child(shakes)
+	trails = TrailsLib.new()  # the ribbons swings leave (trails.gd)
+	add_child(trails)
 	shakes.call("setup", self)
 	ropes = RopesLib.new()
 	ropes.set("main", self)
@@ -1450,6 +1452,8 @@ func _attach_stand_in(g: Object, piece: Node3D, app: String, e: Array) -> Node3D
 const StandIns := preload("res://viewer/stand_ins.gd")
 const ParticleSystem := preload("res://viewer/particle_system.gd")
 const UiDialogLib := preload("res://viewer/ui_dialog.gd")
+const TrailsLib := preload("res://viewer/trails.gd")
+var trails: Node3D = null
 
 
 ## One of the game's effects put down at `at` (game space, turned `yaw`, sized `scale`), under the world:
@@ -3078,6 +3082,7 @@ func _arm_hero(g: Object, piece: Node3D, app: String) -> int:
 	if equipped.has(3) or equipped.has(4):  # the items the hero wears, not the class's first ones
 		hands = _equipped_hands()
 	var held: Array = [["hp_rightweapon", hands[0]], ["hp_leftweapon", hands[1]]]
+	var weapon_trails: Array = []  # [[mesh, trail file, hardpoint hash, hardpoint hash, its hardpoints]]
 	for gear: Array in _hero_gear():
 		held.append([gear[0], "" if String(gear[1]).is_empty() else "Actor" + char(92) + String(gear[1]) + ".acr"])
 	for hand: Array in held:
@@ -3096,7 +3101,60 @@ func _arm_hero(g: Object, piece: Node3D, app: String) -> int:
 		mesh.transform = Attachments.offset(skeleton_node, hp)
 		follow.add_child(mesh)
 		placed += 1
+		if not hand[0].ends_with("weapon"):
+			continue
+		# the weapon's trail (ADD_TRAIL) in a swing: its own, else the physical one of the game's
+		# weapon trail switcher (between HP_Trail1 and HP_Trail2, when the weapon has them)
+		var trail: Dictionary = {}
+		for e: Dictionary in actor_info.get("events", []):
+			if String(e.get("file", "")).ends_with(".trl"):
+				trail = e
+				break
+		if trail.is_empty():
+			trail = _switcher_trail(g)
+		if not trail.is_empty():
+			var points_of: Array = Attachments.native_json(
+					g.call("appearance_info", String(actor_info.get("appearance", "")))).get("hardpoints", [])
+			weapon_trails.append([mesh, String(trail["file"]), int(trail["hardpoint"]), int(trail["hardpoint2"]), points_of])
+	piece.set_meta("weapon_trails", weapon_trails)
 	return placed
+
+
+const TRAIL_SWITCHER := "EffectGroup\\weapon_norm_trail_switcher.efg"
+var switcher_trail: Variant = null  # its physical item, read once ({} none)
+
+
+func _switcher_trail(g: Object) -> Dictionary:
+	if switcher_trail == null:
+		switcher_trail = {}
+		var items: Array = (g.call("effect_group_info", TRAIL_SWITCHER) as Dictionary).get("items", []) \
+				if bool(g.call("has", TRAIL_SWITCHER)) else []
+		for it: Dictionary in items:
+			var f := String(it.get("file", ""))
+			if f.ends_with(".trl") and (switcher_trail.is_empty() or f.to_lower().contains("physical")):
+				switcher_trail = it
+	return switcher_trail
+
+
+## Lays a trail (trails.gd) between two hardpoints of `piece` (by their name hashes), the hardpoints
+## following its bones (`points`: its appearance's hardpoints, Attachments.native_json).
+func lay_trail(file: String, piece: Node3D, points: Array, h1: int, h2: int) -> void:
+	if trails == null or not is_instance_valid(piece) or not piece.is_inside_tree():
+		return
+	trails.set("g", _native_game())
+	var skel := ModelLoader.find_all(piece, "Skeleton3D")
+	var m: Array = TrailsLib.markers(skel[0] if not skel.is_empty() else null, piece, points, h1, h2)
+	if not m.is_empty():
+		trails.call("start", file, m[0], m[1], m[2])
+
+
+## The hero's weapons leave their trails in a swing.
+func _swing_trails() -> void:
+	if walker == null:
+		return
+	for t: Array in walker.get_meta("weapon_trails", []):
+		if is_instance_valid(t[0]):
+			lay_trail(t[1], t[0], t[4], t[2], t[3])
 
 
 ## The hero's armour: a component for every body slot (Outfit.COMPONENT_NAMES: 0 naked to 6 heavy B;
@@ -3428,6 +3486,7 @@ func _swing(toward: Vector3) -> void:
 	use_target = null
 	attack_target = null
 	_play_blended(walker_player, &"hero/attack", ACT_BLEND)
+	_swing_trails()
 	var fast: float = shrines.call("attack_speed") if shrines != null else 1.0  # Frenzied
 	var contact := walker_player.current_animation_length * HIT_AT / fast
 	if fast != 1.0:
@@ -7432,8 +7491,8 @@ func _set_look(piece: Node3D, look: int) -> void:
 	_texture_native_parts(g, info, index, piece, true, info.get("bones", []).size() > 1, true)
 
 
-## An animation's change-look events ([[time (s), look hash]]), its length and its jolts (its
-## explosions and camera shakes: [[time (s), file]]), from animation_info.
+## An animation's change-look events ([[time (s), look hash]]), its length, its jolts (its
+## explosions and camera shakes: [[time (s), file]]) and its trails, from animation_info.
 var ani_looks := {}
 
 
@@ -7443,6 +7502,7 @@ func _ani_looks(ani: String) -> Array:
 		var events := []
 		var length := 0.0
 		var jolts := []
+		var laid := []  # its trails: [[time (s), file, hardpoint hash, hardpoint hash]]
 		for perm: Dictionary in (g.call("animation_info", ani) if g != null and not ani.is_empty() else []):
 			length = maxf(length, float(perm["keyframes"]) / maxf(float(perm["fps"]), 1.0))
 			for e: Dictionary in perm["events"]:
@@ -7451,8 +7511,10 @@ func _ani_looks(ani: String) -> Array:
 				var file := String(e.get("file", ""))
 				if file.ends_with(".shk") or file.ends_with(".xpl"):
 					jolts.append([float(e["time"]), file])
+				elif file.ends_with(".trl"):
+					laid.append([float(e["time"]), file, int(e.get("hardpoint", 0)), int(e.get("hardpoint2", 0))])
 			break  # the first permutation
-		ani_looks[ani] = [events, length, jolts]
+		ani_looks[ani] = [events, length, jolts, laid]
 	return ani_looks[ani]
 
 
@@ -7476,6 +7538,12 @@ func _watch_looks(piece: Node3D, ani: String, at_end := false) -> void:
 				get_tree().create_timer(float(j[0])).timeout.connect(func() -> void:
 					if is_instance_valid(piece) and piece.is_inside_tree():
 						jolt(String(j[1]), piece))
+		if not (info[3] as Array).is_empty() and piece.has_meta("app"):
+			var points: Array = Attachments.native_json(g.call("appearance_info", String(piece.get_meta("app")))) \
+					.get("hardpoints", [])
+			for t: Array in info[3]:
+				get_tree().create_timer(maxf(float(t[0]), 0.0)).timeout.connect(func() -> void:
+					lay_trail(String(t[1]), piece, points, int(t[2]), int(t[3])))
 	var steps: Array = (info[0] as Array).duplicate()
 	var opening := _act_animation(g, piece, TAG_OPENING)
 	if ani == opening:

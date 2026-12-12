@@ -26,6 +26,8 @@ struct AniEvent {
 	float keyframe = 0, chance = 1;  // chance +0x8 (0..1)
 	int32_t trigger = -1, attach = -1, group = -1, handle = -1, footstep = 0;
 	uint32_t look = 0;  // tLookLink.dwLookHash (TriggerEvent +0x5c): a change-look event's look
+	// the two hardpoint links' hashes (TriggerEvent +0x44, +0x50): a trail (eType 4) runs between them
+	uint32_t hardpoint = 0, hardpoint2 = 0;
 };
 
 struct AniPermutation {
@@ -84,6 +86,7 @@ struct ActorEvent {
 	int32_t attach = -1;      // attach_kind (0 actor, 1 particle system, 2 light, 3 sound, ...)
 	int32_t group = -1, handle = -1;  // target_file
 	uint32_t hardpoint = 0;   // the first hardpoint_hash
+	uint32_t hardpoint2 = 0;  // the second (TriggerEvent +0x50): a trail's other end
 	uint32_t look = 0;        // tLookLink.dwLookHash: the look a change-look event (trigger 13) puts on
 	float scale = 1;          // scale
 };

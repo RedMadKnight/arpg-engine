@@ -1821,10 +1821,12 @@ Dictionary D3Game::effect_group_info(const String &name) {
 				: e.attach == 2 ? path_of(d3::LIGHT_GROUP, "Light", "lit", e.handle)
 				: e.attach == 3 && e.group == 40 ? path_of(40, "Sound", "snd", e.handle)
 				: e.attach == 6 && e.group == 17 ? path_of(17, "Explosion", "xpl", e.handle)
-				: e.attach == 11 && e.group == 38 ? path_of(38, "Shakes", "shk", e.handle) : std::string());
+				: e.attach == 11 && e.group == 38 ? path_of(38, "Shakes", "shk", e.handle)
+				: e.trigger == 4 && e.group == 45 ? path_of(45, "Trail", "trl", e.handle) : std::string());
 		d["group"] = e.group;
 		d["handle"] = e.handle;
 		d["hardpoint"] = int64_t(e.hardpoint);
+		d["hardpoint2"] = int64_t(e.hardpoint2);
 		d["scale"] = e.scale;
 		d["delay"] = it.delay_min;
 		d["delay_delta"] = it.delay_delta;
@@ -1983,10 +1985,12 @@ Dictionary D3Game::actor_info(const String &name) {
 				: e.attach == 2 ? path_of(d3::LIGHT_GROUP, "Light", "lit", e.handle)
 				: e.attach == 3 && e.group == 40 ? path_of(40, "Sound", "snd", e.handle)
 				: e.attach == 6 && e.group == 17 ? path_of(17, "Explosion", "xpl", e.handle)
-				: e.attach == 11 && e.group == 38 ? path_of(38, "Shakes", "shk", e.handle) : std::string());
+				: e.attach == 11 && e.group == 38 ? path_of(38, "Shakes", "shk", e.handle)
+				: e.trigger == 4 && e.group == 45 ? path_of(45, "Trail", "trl", e.handle) : std::string());
 		d["group"] = e.group;
 		d["handle"] = e.handle;
 		d["hardpoint"] = int64_t(e.hardpoint);
+		d["hardpoint2"] = int64_t(e.hardpoint2);
 		d["look"] = int64_t(e.look);
 		d["scale"] = e.scale;
 		events.push_back(d);
@@ -2153,10 +2157,13 @@ Array D3Game::animation_info(const String &ani_name) {
 					: (e.attach == 0 || e.attach == 1) && e.group == 14 ? path_of(14, "EffectGroup", "efg", e.handle)
 					: e.attach == 1 ? path_of(27, "Particle", "prt", e.handle)
 					: e.attach == 6 && e.group == 17 ? path_of(17, "Explosion", "xpl", e.handle)
-					: e.attach == 11 && e.group == 38 ? path_of(38, "Shakes", "shk", e.handle) : std::string());
+					: e.attach == 11 && e.group == 38 ? path_of(38, "Shakes", "shk", e.handle)
+				: e.trigger == 4 && e.group == 45 ? path_of(45, "Trail", "trl", e.handle) : std::string());
 			ev["footstep"] = e.footstep;
 			ev["chance"] = e.chance;
 			ev["look"] = int64_t(e.look);
+			ev["hardpoint"] = int64_t(e.hardpoint);
+			ev["hardpoint2"] = int64_t(e.hardpoint2);
 			events.push_back(ev);
 		}
 		d["events"] = events;

@@ -99,6 +99,8 @@ void read_switch_data(const View &view, const View &r, AniPermutation &perm) {
 		e.chance = events.f32(at + 0x8);
 		e.attach = events.i32(at + 0x2C);
 		e.look = events.u32(at + 0x60);
+		e.hardpoint = events.u32(at + 0x48);
+		e.hardpoint2 = events.u32(at + 0x54);
 		e.group = events.i32(at + 0x30);
 		e.handle = events.i32(at + 0x34);
 		e.footstep = events.i32(at + 0xA4);
@@ -490,6 +492,7 @@ bool parse_effect_group(const uint8_t *data, size_t size, const std::string &bui
 				e.group = view.i32(at + 56, "snoname group");
 				e.handle = view.i32(at + 60, "snoname handle");
 				e.hardpoint = view.u32(at + 80, "hardpoint hash");
+				e.hardpoint2 = view.u32(at + 92, "second hardpoint hash");
 				e.look = view.u32(at + 104, "look hash");
 				e.scale = view.f32(at + 148, "flScale");
 				it.delay_min = view.i32(at + 20, "dwDelayMin") / 60.0f;
@@ -541,6 +544,7 @@ bool parse_actor_links(const uint8_t *data, size_t size, const std::string &buil
 				e.group = view.i32(at + 0x30, "target group");
 				e.handle = view.i32(at + 0x34, "target handle");
 				e.hardpoint = view.u32(at + 0x48, "hardpoint_hash");
+				e.hardpoint2 = view.u32(at + 0x54, "second hardpoint_hash");
 				e.look = view.u32(at + 0x60, "look_hash");  // TriggerEvent +0x5c (d3sno cov_layouts)
 				e.scale = view.f32(at + 0x8C, "scale");
 				links.events.push_back(e);

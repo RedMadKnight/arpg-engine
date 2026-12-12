@@ -400,6 +400,7 @@ func _apply_view_args() -> void:
 
 
 func _process(_delta: float) -> void:
+	_check_range_portals(_delta)
 	if through != null and walker != null and is_instance_valid(walker) and walker.is_inside_tree():
 		through.set_shader_parameter("hero_at", walker.global_position)
 	loading_input_off = false  # a frame of the main loop: the build is over
@@ -1119,6 +1120,10 @@ func _show_native_world(name: String) -> void:
 	save_points.clear()
 	turn_targets.clear()
 	particle_counts = [0, 0]
+	hearth_spot = {}
+	range_portals.clear()
+	portal_piece = null
+	portal_config.listed.clear()
 	var animated := 0
 	var symbols := 0
 	var actor_apps := {}
@@ -1155,6 +1160,26 @@ func _show_native_world(name: String) -> void:
 		var entry := {"m": m, "piece": null}  # for the scripts (scripting.gd), drawn or not
 		script_entries.append(entry)
 		var marker_name := actor.get_file().get_basename()
+		if actor_apps[actor][11]:  # a portal: left out unless the story or the hero opens it
+			var out := _portal_left_out(g, actor, m)
+			if out == "hearth":  # where the hero's town portal stands in the town
+				hearth_spot = {"position": m["position"], "rotation": m["rotation"]}
+			var pkey := PortalConfigLib.key_of(actor, m["position"])
+			portal_config.listed.append({"key": pkey, "actor": actor, "dest": String(m.get("dest_world", "")), "out": out})
+			if not portal_config.wanted(name, pkey, out):  # the developer tools can switch it on or off
+				symbols += 1
+				continue
+			var dest := portal_config.dest_of(name, pkey, String(m.get("dest_world", "")))
+			if not out.is_empty() or dest != String(m.get("dest_world", "")):  # shown by the tools: it leads
+				m = m.duplicate()
+				var tags: Dictionary = (m.get("tags", {}) as Dictionary).duplicate()
+				tags.erase(0x806)
+				m["tags"] = tags
+				m["quest_range"] = ""
+				if dest != String(m.get("dest_world", "")):
+					m["dest_world"] = dest
+					m["entrance"] = -1
+				entry["m"] = m  # the scripts too: not hidden by its quest range
 		if not String(m.get("dest_world", "")).is_empty():
 			_add_way(m)
 		elif int((m.get("tags", {}) as Dictionary).get(0x80a01, 0)) != 0:
@@ -1195,6 +1220,12 @@ func _show_native_world(name: String) -> void:
 		piece.set_meta("creature", actor_apps[actor][4])  # a monster or a critter
 		root.add_child(piece, true)  # its actor's name; the second and later ones numbered (Name2)
 		entry["piece"] = piece
+		if actor_apps[actor][11] and not actor_apps[actor][10] and not String(m.get("quest_range", "")).is_empty():
+			# a portal drawn as such (not a doorway's stand-in slab)
+			range_portals.append([piece, String(m["quest_range"])])  # shown while its quest range holds
+			piece.visible = _range_holds(String(m["quest_range"]))
+		if actor.get_file().containsn("stash") and _gizmo_of(piece) == GIZMO_STASH and not world_actors.has(piece):
+			world_actors.append(piece)  # the stash: pointed at and clicked
 		for e: Array in actor_apps[actor][7]:
 			_attach_stand_in(g, piece, app, e)
 		if actor_apps[actor][10]:  # the slab is not drawn; the piece stays to be pointed at
@@ -1784,6 +1815,10 @@ func _overlay_box(text: String, node: Node3D) -> void:
 ## Start_Location_Team_0 numbered 0 (first_start). Otherwise the start location nearest the town
 ## waypoint (in the town), the first one in a world without a town; empty when it has none.
 func _start_marker() -> Dictionary:
+	if arrival_spot is Vector3:  # come through the hero's town portal: beside its other side
+		return {"position": arrival_spot, "rotation": Quaternion.IDENTITY}
+	if arrival_hearth and not hearth_spot.is_empty():  # come to the town through it: by the town's portal spot
+		return {"position": (hearth_spot["position"] as Vector3) + PORTAL_ARRIVAL, "rotation": Quaternion.IDENTITY}
 	if not arrival_waypoint.is_empty() and here_waypoints.has(arrival_waypoint):  # come by waypoint
 		return {"position": here_waypoints[arrival_waypoint] + WAYPOINT_ARRIVAL, "rotation": Quaternion.IDENTITY}
 	if arrival_entrance >= 0:  # come through a portal: the start location that bears its number
@@ -1832,6 +1867,8 @@ func _place_walker(g: Object, root: Node3D) -> void:
 		_place_capsule(root, start)
 	elif arrival_entrance >= 0:  # tag Portal Taken Anim Tag of the start location (Jump Down Land into
 		arrive_tag = int((mark.get("tags", {}) as Dictionary).get(TAG_PORTAL_TAKEN_ANIM, 0))  # the cathedral)
+	_show_town_portal.call_deferred()
+	_place_added_portals.call_deferred()
 
 
 ## The hero classes' actors: those named like one (…_Male, …_Female; not the menu's _FrontEnd copies)
@@ -2107,8 +2144,19 @@ const DROP_NAME_HEIGHT := 1.2
 var resource := 0.0
 var resource_spec: Array = ["Resource", 100.0, Color.GRAY, false]  # skills.gd RESOURCES
 var resource_kind := ""       # the resource `resource` holds ("" none yet)
-var portal_piece: Node3D      # the town portal the hero opened (T), one at a time
+var portal_piece: Node3D      # the hero's town portal's piece in the world shown, one at a time
+const PortalConfigLib := preload("res://viewer/portal_config.gd")
+var portal_config := PortalConfigLib.new()  # the developer tools' portals (portal_config.gd)
 const PORTAL_ACTOR := "g_Portal_TownPortal"
+const PORTAL_ARRIVAL := Vector3(0, -8, 0)  # where the hero comes out, beside a portal (ours)
+const GIZMO_HEARTH := 12
+const HIDDEN_PORTAL_WORLDS := ["_qa_", "dev_hell", "uber_", "x1_lr_", "tieredrift", "p43_", "adventure_mode"]
+var hearth_spot: Dictionary = {}  # the town's portal spot in the world shown ({"position", "rotation"})
+var range_portals: Array = []     # [piece, quest range]: the story's portals, shown while it holds
+var range_check := 0.0
+var arrival_spot: Variant = null  # where the hero comes out, back through its town portal
+var arrival_hearth := false       # the hero comes to the town through its town portal
+var portal_return_here := false   # its town side is in the same world (opened in the town's fields)
 const PORTAL_AHEAD := 7.0     # game units before the hero (our own choice)
 const REFILL := 0.06          # of the maximum a second, for the resources that refill by themselves
 
@@ -2492,15 +2540,25 @@ func _skill_lands(power: String, name: String) -> void:
 
 ## T or the portal button: the hero plays the town portal power's animation (UseStoneOfRecall's
 ## Animation Tag, when its anim set has it) and a town portal (the g_Portal_TownPortal actor, with its
-## particles) opens PORTAL_AHEAD units before it, facing it; an earlier one closes. It leads nowhere
-## yet (one location at a time).
+## particles and its opening) opens PORTAL_AHEAD units before it, facing it; an earlier one closes.
+## It can be opened once the hero has reached the waypoint of the town of the act it is in (the act's
+## first waypoint, WaypointMap order), not in that town. Through it the hero comes to the town's
+## portal spot (the hearthPortal marker), where its other side stands; through that one the hero goes
+## back, and both close. Kept in the hero's save ("town_portal"). Ours, after the game's way.
 func _open_portal() -> void:
 	if hero_dead:
 		return
 	var g := _native_game()
-	if g == null or walker == null or walker_player == null:
+	if g == null or walker == null or walker_player == null or current_hero.is_empty():
 		return
 	if String(walker_player.current_animation).begins_with("hero/"):
+		return
+	var town := _town_of_act(_hero_act())
+	if town.is_empty() or not reached_waypoints.has(String(town["area"])):
+		_status("%s: %s" % [_word("Town Portal"), "the town's waypoint is not reached yet"])
+		return
+	if _in_town(town):
+		_status("%s: %s" % [_word("Town Portal"), "the hero is in the town"])
 		return
 	var recall := SkillsLib.power_named(g, SkillsLib.RECALL)
 	var key := _skill_animation(g, recall, false) if not recall.is_empty() else &""
@@ -2516,9 +2574,25 @@ func _open_portal() -> void:
 func _place_portal(g: Object) -> void:
 	if walker == null or not is_instance_valid(walker):
 		return
+	var facing := walker.rotation.z
+	var at := walker.position + Vector3(cos(facing), sin(facing), 0.0) * PORTAL_AHEAD
+	if walk_map != null:
+		at = walk_map.centre_of(walk_map.nearest_walkable(at, 10))
+	current_hero["town_portal"] = {"world": String(current_hero.get("world", "")), "position": [at.x, at.y, at.z],
+			"facing": facing, "act": _hero_act()}
+	_portal_piece_at(g, at, facing, "out", true)
+	_save_hero()
+
+
+## The hero's town portal's piece at `at` facing `facing`: "out" where it was opened, "back" in the
+## town. `opening`: it plays its opening first.
+func _portal_piece_at(g: Object, at: Vector3, facing: float, side: String, opening := false) -> void:
 	if portal_piece != null and is_instance_valid(portal_piece):
 		world_actors.erase(portal_piece)
 		portal_piece.queue_free()
+	portal_piece = null
+	if walker == null or not is_instance_valid(walker):
+		return
 	var actor := "Actor" + char(92) + PORTAL_ACTOR + ".acr"
 	var info: Dictionary = g.call("actor_info", actor) if g.call("has", actor) else {}
 	var app := String(info.get("appearance", ""))
@@ -2526,17 +2600,276 @@ func _place_portal(g: Object) -> void:
 	if piece == null:
 		_status("no town portal actor in this game folder")
 		return
-	var facing := walker.rotation.z
-	piece.position = walker.position + Vector3(cos(facing), sin(facing), 0.0) * PORTAL_AHEAD
+	piece.position = at
 	piece.basis = Basis(Vector3(0, 0, 1), facing + PI)
 	piece.name = "HeroTownPortal"
+	piece.set_meta("actor", actor)
+	piece.set_meta("app", app)
+	piece.set_meta("hero_portal", side)
+	walker.get_parent().add_child(piece)
+	for e: Array in _standing_particles(info):
+		_attach_stand_in(g, piece, app, e)
+	portal_piece = piece
+	world_actors.append(piece)  # pointed at and clicked
+	var anims := _native_anim_items(actor, info).filter(func(i: Dictionary) -> bool: return i["map"] == "default")
+	var open_anim := {}
+	var idle_anim := {}
+	for i: Dictionary in anims:
+		var t := String(i["tag"]).to_lower()
+		if t.begins_with("open") and open_anim.is_empty():
+			open_anim = i
+		elif (t.contains("idle") or t.contains("neutral")) and idle_anim.is_empty():
+			idle_anim = i
+	var first: Dictionary = open_anim if opening and not open_anim.is_empty() else idle_anim
+	if not first.is_empty():
+		picked = piece
+		_play_on_picked(first)
+		if first == open_anim and not idle_anim.is_empty():  # then it stands open
+			var player := _actor_player(piece)
+			if player != null:
+				player.animation_finished.connect(func(_n: StringName) -> void:
+					if is_instance_valid(piece):
+						picked = piece
+						_play_on_picked(idle_anim), CONNECT_ONE_SHOT)
+	if opening:
+		for e: Dictionary in info.get("events", []):  # its sounds as it comes (as effect_at plays them)
+			var sound := String(e["file"])
+			if int(e["message"]) == MESSAGE_FROM_START and int(e["attach"]) == 3 and int(e["trigger"]) in [0, 25] \
+					and sound.ends_with(".snd") and sfx != null:
+				sfx.call("play_at", sound, piece.global_position)
+		_status(_word("Town Portal"))
+
+
+## The hero's town portal as the save keeps it, in the world shown: where it was opened, or at the
+## town's portal spot when this is the town of its act.
+func _show_town_portal() -> void:
+	var rec: Dictionary = current_hero.get("town_portal", {})
+	var g := _native_game()
+	if rec.is_empty() or g == null or walker == null:
+		return
+	var here := String(current_hero.get("world", ""))
+	var p: Array = rec.get("position", [0, 0, 0])
+	if String(rec.get("world", "")) == here:  # where it was opened (in the town's own world too: its
+		# town side is placed when the hero goes through)
+		_portal_piece_at(g, Vector3(float(p[0]), float(p[1]), float(p[2])), float(rec.get("facing", 0.0)), "out")
+		return
+	var town := _town_of_act(int(rec.get("act", -1)))
+	if not town.is_empty() and String(town["world"]) == here and not hearth_spot.is_empty():
+		var q: Variant = hearth_spot["rotation"]
+		var turn := 2.0 * atan2(float(q.z), float(q.w)) if q is Quaternion or q is Vector4 else 0.0
+		_portal_piece_at(g, hearth_spot["position"], turn, "back")
+
+
+## Through the hero's town portal: from where it was opened to the town of its act (the town's portal
+## spot); from there back to where it was opened, and it closes (both sides).
+func _through_town_portal(piece: Node3D) -> void:
+	var rec: Dictionary = current_hero.get("town_portal", {})
+	if rec.is_empty():
+		return
+	var side := String(piece.get_meta("hero_portal", ""))
+	var here := String(current_hero.get("world", ""))
+	var p: Array = rec.get("position", [0, 0, 0])
+	var opened_at := Vector3(float(p[0]), float(p[1]), float(p[2]))
+	if side == "out":
+		var town := _town_of_act(int(rec.get("act", -1)))
+		if town.is_empty():
+			return
+		if String(town["world"]) == here and not hearth_spot.is_empty():  # opened in the town's own world
+			walker.position = walk_map.centre_of(walk_map.nearest_walkable((hearth_spot["position"] as Vector3) + PORTAL_ARRIVAL, 60))
+			_portal_piece_at(_native_game(), hearth_spot["position"], 0.0, "back")
+			portal_return_here = true
+			return
+		await _travel_world(String(town["world"]), Callable(self, "_arrive_by_hearth"))
+		return
+	# back: where it was opened, and it closes on both sides
+	current_hero.erase("town_portal")
+	if String(rec.get("world", "")) == here and portal_return_here:
+		portal_return_here = false
+		_close_portal_piece()
+		walker.position = walk_map.centre_of(walk_map.nearest_walkable(opened_at + PORTAL_ARRIVAL, 60))
+		_save_hero()
+		return
+	arrival_spot = opened_at + PORTAL_ARRIVAL
+	await _travel_world(String(rec.get("world", "")), Callable())
+	arrival_spot = null
+
+
+## The developer tools' portals of the world shown (portal_config.gd), placed with their ways.
+func _place_added_portals() -> void:
+	var g := _native_game()
+	if g == null or walker == null or current_hero.is_empty():
+		return
+	for rec: Dictionary in portal_config.added(String(current_hero.get("world", ""))):
+		_spawn_added_portal(g, rec)
+	portal_config.fill()
+
+
+func _spawn_added_portal(g: Object, rec: Dictionary) -> void:
+	var actor := String(rec.get("actor", ""))
+	if not bool(g.call("has", actor)):
+		_status("%s: no such actor" % actor)
+		return
+	var info: Dictionary = g.call("actor_info", actor)
+	var app := String(info.get("appearance", ""))
+	var piece := _world_piece(g, app, info.get("looks", []), actor) if not app.is_empty() else null
+	if piece == null:
+		return
+	var p: Array = rec.get("position", [0, 0, 0])
+	var at := Vector3(float(p[0]), float(p[1]), float(p[2]))
+	piece.position = at
+	piece.basis = Basis(Vector3(0, 0, 1), float(rec.get("facing", 0.0)) + PI)
+	piece.name = "AddedPortal"
 	piece.set_meta("actor", actor)
 	piece.set_meta("app", app)
 	walker.get_parent().add_child(piece)
 	for e: Array in _standing_particles(info):
 		_attach_stand_in(g, piece, app, e)
-	portal_piece = piece
-	_status("a town portal opens (it leads nowhere yet: one location at a time)")
+	_play_world_animation(g, piece, app, _tagged_animation(info, STANDING_TAGS))
+	world_actors.append(piece)
+	var dest := String(rec.get("dest", ""))
+	if not dest.is_empty():
+		ways.append({"position": at, "worlds": [dest], "entrance": -1})
+
+
+## The developer tools' "add a portal": before the hero, leading to `dest`; kept for this world.
+func add_dev_portal(actor: String, dest: String) -> void:
+	var g := _native_game()
+	if g == null or walker == null or current_hero.is_empty():
+		_status("portals are added for a hero being played")
+		return
+	var facing := walker.rotation.z
+	var at := walker.position + Vector3(cos(facing), sin(facing), 0.0) * PORTAL_AHEAD
+	if walk_map != null:
+		at = walk_map.centre_of(walk_map.nearest_walkable(at, 10))
+	_spawn_added_portal(g, portal_config.add(String(current_hero.get("world", "")), actor, at, facing, dest))
+
+
+## The developer tools' "build the world again": the hero stays where it stands.
+func rebuild_world() -> void:
+	if current_hero.is_empty() or walker == null:
+		return
+	arrival_spot = walker.position
+	await _travel_world(String(current_hero.get("world", "")), Callable())
+	arrival_spot = null
+
+
+func shown_world_path() -> String:
+	return String(current_hero.get("world", shown_world))
+
+
+## The town portal's piece closes: its Closing played, then it goes.
+func _close_portal_piece() -> void:
+	var piece := portal_piece
+	portal_piece = null
+	if piece == null or not is_instance_valid(piece):
+		return
+	world_actors.erase(piece)
+	var info: Dictionary = _native_game().call("actor_info", String(piece.get_meta("actor", "")))
+	for i: Dictionary in _native_anim_items(String(piece.get_meta("actor", "")), info):
+		if String(i["map"]) == "default" and String(i["tag"]).to_lower().begins_with("clos"):
+			picked = piece
+			_play_on_picked(i)
+			get_tree().create_timer(1.5).timeout.connect(func() -> void:
+				if is_instance_valid(piece):
+					piece.queue_free())
+			return
+	piece.queue_free()
+
+
+func _arrive_by_hearth(on: bool) -> void:
+	arrival_hearth = on
+
+
+## Builds another world for the hero being played, as a waypoint does; `setup` (on, then off) marks
+## how it arrives.
+func _travel_world(world: String, setup: Callable) -> void:
+	if _buildable([world]).is_empty():
+		_status("%s: this world cannot be built yet" % world.get_file().get_basename())
+		return
+	menus.call("show_loading")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_save_hero()
+	current_hero["came_from"] = String(current_hero.get("world", ""))
+	current_hero["world"] = world
+	current_hero["started"] = true
+	if setup.is_valid():
+		setup.call(true)
+	_play_hero(current_hero)
+	if setup.is_valid():
+		setup.call(false)
+	ways_armed = false
+
+
+## The act the hero is in: that of the world shown's waypoints, else the last one it was in (saved).
+func _hero_act() -> int:
+	var here := String(current_hero.get("world", ""))
+	if waypoint_panel != null:
+		for p: Dictionary in waypoint_panel.places:
+			if String(p["world"]) == here:
+				current_hero["act"] = int(p["act"])
+				return int(p["act"])
+	return int(current_hero.get("act", 0))
+
+
+## An act's town: its first campaign waypoint (New Tristram, the refugee camp, Bastion's Keep...).
+func _town_of_act(act: int) -> Dictionary:
+	if waypoint_panel == null:
+		return {}
+	for p: Dictionary in waypoint_panel.places:
+		if int(p["act"]) == act:
+			return p
+	return {}
+
+
+## Whether the hero stands in the town itself: in its world, the town's waypoint the nearest one.
+func _in_town(town: Dictionary) -> bool:
+	if String(town.get("world", "")) != String(current_hero.get("world", "")) or walker == null:
+		return false
+	var best := ""
+	var near := INF
+	for area: String in here_waypoints:
+		var d := _flat_distance(here_waypoints[area], walker.position)
+		if d < near:
+			near = d
+			best = area
+	return best == String(town["area"])
+
+
+## The portals the game places that are not the story's nor the hero's: left out. "hearth": the town's
+## portal spot (gizmo HearthPortal: the hero's town portal comes out there); "story": tagged Disabled
+## in Story Mode Games (0x806); "adventure": of the adventure mode's quest range (x1_OpenWorld); "other":
+## leading to the adventure mode's, the event and the test worlds (rifts, the Uber worlds, the QA and
+## dev worlds, the anniversary's Old Tristram). Our reading of the names.
+func _portal_left_out(g: Object, actor: String, m: Dictionary) -> String:
+	var info: Dictionary = g.call("actor_info", actor)
+	if int(info.get("gizmo_type", -1)) == GIZMO_HEARTH:
+		return "hearth"
+	if int((m.get("tags", {}) as Dictionary).get(0x806, 0)) != 0:
+		return "story"
+	if String(m.get("quest_range", "")).containsn("OpenWorld"):
+		return "adventure"
+	var dest := String(m.get("dest_world", "")).to_lower()
+	for w: String in HIDDEN_PORTAL_WORLDS:
+		if dest.contains(w):
+			return "other"
+	return ""
+
+
+## Whether a quest range holds now (no quests: it does).
+func _range_holds(range_path: String) -> bool:
+	return quests == null or (quests.get("state") as Dictionary).is_empty() or bool(quests.call("range_active", range_path))
+
+
+## Every few seconds: the story's portals are shown while their quest ranges hold.
+func _check_range_portals(delta: float) -> void:
+	range_check -= delta
+	if range_check > 0.0 or range_portals.is_empty():
+		return
+	range_check = 2.0
+	for e: Array in range_portals:
+		if is_instance_valid(e[0]):
+			(e[0] as Node3D).visible = _range_holds(e[1])
 var skill_texts := {}  # the game's power texts (Powers.stl) by label hash, in name_locale, read once
 
 
@@ -2858,7 +3191,8 @@ func _on_world_click(at: Vector2) -> void:
 		_go_attack(hit, -1)  # a monster or a critter: the hero walks up to it and swings
 		return
 	if hit != null and walker != null and walk_map != null and not _talker(hit) and _use_item(hit).is_empty() \
-			and not _is_waypoint(hit) and not _breakable(hit) and _go_to_way(hit.position, true):
+			and not _is_waypoint(hit) and not _breakable(hit) and not hit.has_meta("hero_portal") \
+			and _gizmo_of(hit) != GIZMO_STASH and _go_to_way(hit.position, true):
 		return  # a portal (or what else stands at a way, nothing to use) clicked: the hero goes through it
 	way_target = {}
 	if hit != null:
@@ -2877,7 +3211,7 @@ func _on_world_click(at: Vector2) -> void:
 			_status("%s: back to its standing animation" % hit.name)
 			return
 		if walker != null and walk_map != null and (_talker(hit) or not _use_item(hit).is_empty() or _is_waypoint(hit)
-				or _breakable(hit)):
+				or _breakable(hit) or hit.has_meta("hero_portal") or _gizmo_of(hit) == GIZMO_STASH):
 			# an object the hero can use (a chest, a door, a log): the hero walks to it, then uses it
 			use_target = hit
 			walk_path = walk_map.find_path(walker.position, hit.position)
@@ -4469,9 +4803,7 @@ func _find_waypoints(g: Object, world: String, scenes: Array, marks: Array) -> v
 				best = f
 		if best.is_empty():
 			continue
-		here_waypoints[p["area"]] = best[0]
-		if best[2] and not reached_waypoints.has(p["area"]):
-			reached_waypoints.append(p["area"])
+		here_waypoints[p["area"]] = best[0]  # a town's too: reached when the hero comes up to it
 
 
 ## Each frame of play: a waypoint the hero comes up to is reached.
@@ -5915,6 +6247,9 @@ func _arrive_to_use() -> void:
 		_status("%s: cannot get close enough to use it" % piece.name)
 		return
 	_turn_to(walker, atan2(d.y, d.x))
+	if piece.has_meta("hero_portal"):  # the hero's town portal: to the town, or back and closed
+		_through_town_portal(piece)
+		return
 	if shrines != null and shrines.call("use", piece):  # a shrine's buff, a health well
 		return
 	if _is_waypoint(piece):  # a waypoint: the places the hero can travel to
@@ -9157,6 +9492,8 @@ func _build_ui() -> void:
 	menu_button.pressed.connect(_open_waypoints)
 	travel.add_child(menu_button)
 	_dev_tab("Hero").add_child(travel)
+	portal_config.main = self
+	portal_config.build_tab(_dev_tab("Portals"))
 	var right := _dev_tab("Model")
 	outfit_box = VBoxContainer.new()
 	right.add_child(outfit_box)

@@ -8797,6 +8797,8 @@ func kill_scripted(piece: Node3D) -> bool:
 		return true
 	if bool(piece.get_meta("blocks", false)):
 		return true  # already being broken
+	if piece.get_meta("let_go", false):
+		return true  # a blow let it go before the script's kill
 	var z := _z_range(piece)
 	var under := physics.floor_at(piece.position, z.x)
 	if not is_nan(under) and z.x - under > ROCK_HIGH:  # a thing hanging up high (the rocks over the bridge)
@@ -8821,7 +8823,36 @@ func kill_scripted(piece: Node3D) -> bool:
 const ROCK_HIGH := 4.0       # game units between its lowest point and the floor under it
 const ROCK_OVER := 14.0      # how near (flat) a hanging rock must be to the ground it falls on
 const ROCK_WAIT := 3.0       # the longest broken ground waits for its rock
+## A script's attack played next to broken-able ground with a rock hanging over it (Cain's stamp by
+## his bridge) shakes the rock loose at the blow (ours: the game leaves this to its physics; its
+## script lets the rock go a little later).
+const ATTACK_TAGS := [0x11090, 0x110a0, 0x110b0]  # Normal Attack 1-3
+const BLOW_REACH := 15.0  # game units from the ground
+const BLOW_AT := 0.35     # seconds into the attack
+func scripted_blow(piece: Node3D, tag: int) -> void:
+	if not ATTACK_TAGS.has(tag):
+		return
+	for b: Dictionary in blockers:
+		var ground: Node3D = b["piece"]
+		if is_instance_valid(ground) and ground.visible and not physics.surface_of(ground).is_empty() \
+				and _flat_distance(piece.position, ground.position) <= BLOW_REACH:
+			var rock := _rock_over(ground)
+			if rock != null:
+				ground.set_meta("struck", true)  # the rock it shakes loose breaks it where it lands
+				get_tree().create_timer(BLOW_AT).timeout.connect(func() -> void:
+					if is_instance_valid(rock) and not rock.get_meta("let_go", false):
+						var g := _native_game()
+						_gone_from_way(rock)
+						if g != null:
+							_fall_apart(g, rock)
+						_let_go(rock, rock.position.z - _z_range(rock).x))
+
+
+## A rock over `ground`: hanging there, or let go and not landed yet.
 func _rock_over(ground: Node3D) -> Node3D:
+	for p: Node3D in world_actors:
+		if is_instance_valid(p) and p.get_meta("falling", false) and _flat_distance(p.position, ground.position) <= ROCK_OVER:
+			return p
 	for p: Node3D in world_actors:
 		if is_instance_valid(p) and p != ground and p.visible and not p.get_meta("dead", false) \
 				and not p.get_meta("creature", false) and not monster_specs.has(p.get_meta("actor", "")) \
@@ -8833,19 +8864,22 @@ func _rock_over(ground: Node3D) -> Node3D:
 
 func _let_go(piece: Node3D, low: float) -> void:
 	piece.set_meta("dead", true)
+	piece.set_meta("let_go", true)
+	piece.set_meta("falling", true)
 	var spin := Vector3(randf_range(-1, 1), randf_range(-1, 1), randf_range(-1, 1)).normalized() * randf_range(0.5, 1.5)
 	physics.space = piece.get_parent() as Node3D
 	physics.drop(piece, Vector3.ZERO, spin, low, Vector3.ZERO, func(at: Vector3) -> void:
+		piece.remove_meta("falling")
 		for b: Dictionary in blockers:
 			var under: Node3D = b["piece"]
-			if is_instance_valid(under) and under.get_meta("awaits_rock", false) \
+			if is_instance_valid(under) and (under.get_meta("awaits_rock", false) or under.get_meta("struck", false)) \
 					and _flat_distance(at, under.position) <= ROCK_OVER:
 				_give_way(under)
 	, _hide_fallen.bind(piece))
 
 
-## Ground a script broke gives way: its remains break apart and fall into the pit under it, and the
-## bodies lying on it with them.
+## Ground a script broke gives way: its remains break apart and fall into the pit under it, and
+## whatever lies or stands on it with them.
 func _give_way(piece: Node3D) -> void:
 	if not is_instance_valid(piece) or piece.get_meta("gave_way", false):
 		return
@@ -8858,9 +8892,10 @@ func _give_way(piece: Node3D) -> void:
 		_fall_apart(g, piece)
 	_scatter(piece)
 	for p: Node3D in world_actors:
-		if is_instance_valid(p) and p.visible and p.get_meta("dead", false) and p.get_meta("creature", false) \
+		if is_instance_valid(p) and p.visible and p.get_meta("creature", false) and p != walker \
+				and (p.get_meta("dead", false) or _foe(p)) \
 				and not p.get_meta("falls", false) and physics.gave_way_under(p.position):
-			_body_falls(p)
+			_body_falls(p)  # the bodies on it and the foes on it (Cain's skeletons; not Cain at its edge)
 
 
 func _body_falls(piece: Node3D) -> void:

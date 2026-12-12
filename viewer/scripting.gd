@@ -1682,6 +1682,8 @@ func _build_hydra() -> void:
 			var piece := _piece(Lua._arg(a, 0))
 			if piece != null and tag >= 0:
 				shown = main.play_scripted_once(piece, tag) if once else main.set_idle_animation(piece, tag)
+				if shown and once:
+					main.scripted_blow(piece, tag)
 			_note("%s %s %s%s" % [call_name, _shown(a[0] if a.size() > 0 else null), _shown(a[1] if a.size() > 1 else null),
 					"" if shown else " (none)"])
 			return [])

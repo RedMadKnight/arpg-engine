@@ -300,7 +300,9 @@ animation's own speed. What the game leaves to its physics goes through one smal
 blocking thing, bouncing a little and resting; where there is no floor they fall on and are gone.
 Broken things' pieces and bones fly apart through it, a hanging thing a script kills (the rocks over
 Cain's bridge) is let go to it, ground a script breaks under a hanging rock gives way when the rock
-lands (at most a few seconds later), and the bodies on ground that gave way fall with it. The actors a conductor's script
+lands (at most a few seconds later), and the bodies and foes on ground that gave way fall with it.
+A script's attack next to such ground shakes its rock loose at the blow (Cain's stamp: the rock
+falls, hits the bridge and the bridge gives way; the game's own script lets it go a little later). The actors a conductor's script
 names and may put out later (the Skeleton King's ghost) are built when it starts, and every placed
 actor's Death is read ahead, so that neither holds a frame up mid-scene.
 Every script's machine first runs the game's own library, `Script\HydraInit.scr` (EscortWarp,

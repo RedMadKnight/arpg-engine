@@ -28,7 +28,7 @@ add_library(d3native SHARED
     src/d3/sound.cpp src/d3/sound.h src/d3/vorbis_headers.h
     src/d3/conversation.cpp src/d3/conversation.h
     src/d3/light.cpp src/d3/light.h src/d3/journal.cpp src/d3/journal.h
-    src/d3/surface.cpp src/d3/surface.h
+    src/d3/surface.cpp src/d3/surface.h src/d3/ui.cpp src/d3/ui.h
     src/d3/text.cpp src/d3/text.h
     src/d3/particle.cpp src/d3/particle.h
     src/d3/power.cpp src/d3/power.h

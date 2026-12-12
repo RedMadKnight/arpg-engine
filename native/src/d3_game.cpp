@@ -7,6 +7,7 @@
 #include "d3/light.h"
 #include "d3/journal.h"
 #include "d3/surface.h"
+#include "d3/ui.h"
 #include "d3/text.h"
 #include "d3/particle.h"
 #include "d3/navigation.h"
@@ -2744,6 +2745,176 @@ Dictionary D3Game::material_info(const String &name) {
 	return out;
 }
 
+// A UI attribute set as {"strings": {id: text}, "ints": {id: value}, "floats": {id: value}} (ids as
+// the build numbers them).
+static Dictionary ui_attributes(const d3::UiAttributes &a) {
+	Dictionary strings, ints, floats;
+	for (const auto &e : a.strings) {
+		strings[int64_t(e.first)] = String::utf8(e.second.c_str(), int64_t(e.second.size()));
+	}
+	for (const auto &e : a.ints) {
+		ints[int64_t(e.first)] = e.second;
+	}
+	for (const auto &e : a.floats) {
+		floats[int64_t(e.first)] = e.second;
+	}
+	Dictionary out;
+	out["strings"] = strings;
+	out["ints"] = ints;
+	out["floats"] = floats;
+	return out;
+}
+
+// A dialog (.ui): its controls in authoring order {name, path (full dot path), key and parent key (as
+// hex text: 64-bit), type (UIT_*), attributes} and its named styles {name, attributes}.
+Dictionary D3Game::ui_info(const String &name) {
+	Dictionary out;
+	std::vector<uint8_t> data;
+	if (!read_bytes(to_latin1(name), data)) {
+		return out;
+	}
+	d3::UiDialog dialog;
+	std::string message;
+	if (!d3::parse_ui(data.data(), data.size(), folder_->build(), dialog, message)) {
+		error_ = from_latin1(message);
+		return out;
+	}
+	auto hex = [](uint64_t k) { return String::num_uint64(k, 16); };
+	Array controls;
+	for (const d3::UiControl &c : dialog.controls) {
+		Dictionary d;
+		d["name"] = String::utf8(c.name.c_str(), int64_t(c.name.size()));
+		std::string path = c.parent_path.empty() ? c.name : c.parent_path + "." + c.name;
+		d["path"] = String::utf8(path.c_str(), int64_t(path.size()));
+		d["parent"] = String::utf8(c.parent_path.c_str(), int64_t(c.parent_path.size()));
+		d["key"] = hex(c.key);
+		d["parent_key"] = hex(c.parent_key);
+		d["type"] = c.type;
+		d["attributes"] = ui_attributes(c.attributes);
+		controls.push_back(d);
+	}
+	out["controls"] = controls;
+	Array styles;
+	for (const d3::UiStyle &s : dialog.styles) {
+		Dictionary d;
+		d["name"] = String::utf8(s.name.c_str(), int64_t(s.name.size()));
+		d["attributes"] = ui_attributes(s.attributes);
+		styles.push_back(d);
+	}
+	out["styles"] = styles;
+	return out;
+}
+
+String D3Game::ui_key(const String &text) {
+	return String::num_uint64(d3::ui_key(text.utf8().get_data()), 16);
+}
+
+// A font (.fnt): its atlases {size, resolution flags, frames (Rect2 in pixels), image (L8 coverage;
+// absent when not decoded)} and its point sizes {point_size, resolution, height, ascender, descender,
+// line_gap, advance_y, icon_height, glyphs [{code, frame, atlas, bearing (Vector2), height,
+// advance}], kernings [{first, second, x}]}.
+Dictionary D3Game::font_info(const String &name) {
+	Dictionary out;
+	std::vector<uint8_t> data;
+	if (!read_bytes(to_latin1(name), data)) {
+		return out;
+	}
+	d3::Font f;
+	std::string message;
+	if (!d3::parse_font(data.data(), data.size(), folder_->build(), f, message)) {
+		error_ = from_latin1(message);
+		return out;
+	}
+	out["face"] = from_latin1(f.original);
+	out["line_gap_adjustment"] = f.line_gap_adjustment;
+	out["space_scalar"] = f.space_scalar;
+	Array atlases;
+	for (const d3::FontAtlas &a : f.atlases) {
+		Dictionary d;
+		d["size"] = Vector2i(int32_t(a.width), int32_t(a.height));
+		d["resolution"] = int64_t(a.resolution);
+		Array frames;
+		for (size_t i = 0; i + 3 < a.frames.size(); i += 4) {
+			float w = float(a.width), h = float(a.height);
+			frames.push_back(Rect2(a.frames[i] * w, a.frames[i + 1] * h, (a.frames[i + 2] - a.frames[i]) * w,
+					(a.frames[i + 3] - a.frames[i + 1]) * h));
+		}
+		d["frames"] = frames;
+		if (!a.pixels.empty()) {
+			PackedByteArray bytes;
+			bytes.resize(int64_t(a.pixels.size()));
+			std::memcpy(bytes.ptrw(), a.pixels.data(), a.pixels.size());
+			d["image"] = Image::create_from_data(int32_t(a.width), int32_t(a.height), false, Image::FORMAT_L8, bytes);
+		}
+		atlases.push_back(d);
+	}
+	out["atlases"] = atlases;
+	Array sizes;
+	for (const d3::FontSize &s : f.sizes) {
+		Dictionary d;
+		d["point_size"] = s.point_size;
+		d["resolution"] = int64_t(s.resolution);
+		d["height"] = s.height;
+		d["ascender"] = s.ascender;
+		d["descender"] = s.descender;
+		d["line_gap"] = s.line_gap;
+		d["advance_y"] = s.advance_y;
+		d["icon_height"] = s.icon_height;
+		Array glyphs;
+		for (const d3::FontGlyph &g : s.glyphs) {
+			Dictionary e;
+			e["code"] = int64_t(g.code);
+			e["frame"] = g.frame;
+			e["atlas"] = g.atlas;
+			e["bearing"] = Vector2(g.bearing_x, g.bearing_y);
+			e["height"] = g.height;
+			e["advance"] = g.advance;
+			glyphs.push_back(e);
+		}
+		d["glyphs"] = glyphs;
+		Array kernings;
+		for (const auto &k : s.kernings) {
+			Dictionary e;
+			e["first"] = int64_t(k.first);
+			e["second"] = int64_t(k.second);
+			e["x"] = k.x;
+			kernings.push_back(e);
+		}
+		d["kernings"] = kernings;
+		sizes.push_back(d);
+	}
+	out["sizes"] = sizes;
+	return out;
+}
+
+// An Anim2D (.an2): its image collection (0 item, 1 map, 2 UI), mode (0 once, 2 loop), frames a
+// second, and frames {name (a texture frame's), colour}.
+Dictionary D3Game::anim2d_info(const String &name) {
+	Dictionary out;
+	std::vector<uint8_t> data;
+	if (!read_bytes(to_latin1(name), data)) {
+		return out;
+	}
+	d3::Anim2D a;
+	std::string message;
+	if (!d3::parse_anim2d(data.data(), data.size(), folder_->build(), a, message)) {
+		error_ = from_latin1(message);
+		return out;
+	}
+	out["collection"] = a.collection;
+	out["loop"] = a.mode == 2;
+	out["fps"] = a.rate * 60.0f;
+	Array frames;
+	for (const auto &f : a.frames) {
+		Dictionary d;
+		d["name"] = from_latin1(f.name);
+		d["color"] = Color::from_rgba8(f.rgba[0], f.rgba[1], f.rgba[2], f.rgba[3]);
+		frames.push_back(d);
+	}
+	out["frames"] = frames;
+	return out;
+}
+
 Dictionary D3Game::weather_info(const String &name) {
 	Dictionary out;
 	std::vector<uint8_t> data;
@@ -3424,6 +3595,10 @@ void D3Game::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("observer_info", "name"), &D3Game::observer_info);
 	ClassDB::bind_method(D_METHOD("surface_info", "name"), &D3Game::surface_info);
 	ClassDB::bind_method(D_METHOD("material_info", "name"), &D3Game::material_info);
+	ClassDB::bind_method(D_METHOD("ui_info", "name"), &D3Game::ui_info);
+	ClassDB::bind_method(D_METHOD("font_info", "name"), &D3Game::font_info);
+	ClassDB::bind_method(D_METHOD("anim2d_info", "name"), &D3Game::anim2d_info);
+	ClassDB::bind_method(D_METHOD("ui_key", "text"), &D3Game::ui_key);
 	ClassDB::bind_method(D_METHOD("rope_info", "name"), &D3Game::rope_info);
 	ClassDB::bind_method(D_METHOD("string_list", "name"), &D3Game::string_list);
 	ClassDB::bind_method(D_METHOD("particle_info", "name"), &D3Game::particle_info);

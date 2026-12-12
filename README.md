@@ -684,6 +684,28 @@ gives 140 experience and 580 gold at level 1 and its treasure class; the panel s
   Its yaw stays ours, 45 degrees as the game's. A script's SetCameraObserver switches to another
   camera, and SetCameraDefaults goes back to `observer`.
 
+### Interface files, fonts and Anim2D
+
+`native/src/d3/ui.*` reads the game's 2-D interface files:
+- **Dialogs** (`UI\*.ui`, `ui_info`): each control with its full dot path and type (window, button,
+  text, stack panel ...), and its attributes by id.
+  - Attributes include position and size on the 960 x 720 canvas, image frames, font, size, colour,
+    case, and the string key of its text.
+  - The named styles are read too.
+  - `ui_key` gives a control's 64-bit key: FNV-1a 64 of the lower-cased path.
+- **Fonts** (`Font\*.fnt`, `font_info`): the pre-rendered glyph atlases, one table of glyphs a point
+  size (bearing, height, advance, atlas frame) and the kerning.
+  - The atlases are decoded from the Switch texture layout (block-linear) into images.
+- **Anim2D** (`Anim2D\*.an2`, `anim2d_info`): flip-books of named texture frames, or a solid colour,
+  with the frame rate and whether it loops.
+
+`viewer/game_fonts.gd` turns a font's 720-line size into a bitmap font, and reads a text control's
+look from a dialog. The tutorial tip takes its title and body from the game's `Tutorial.ui`:
+- the title in ExocetLight, orange, in capitals;
+- the body in SansSerif.
+
+The console sizes are for a television, so the tip never goes below 14 pixels (ours).
+
 ### Monsters
 
 Each monster's AI behaviour (`.aib`, its states by slot) and states (`.ais`, lists of decisions:
@@ -1294,7 +1316,7 @@ checks that the fixtures are what the generators write, and runs both test scrip
 | Path | What it holds |
 |---|---|
 | `core/` | Export reading, independent of the viewer: `GameCatalog` (the game folder's actor names and the d3sno commands that list and export them), `ExportIndex` (manifest), `AnimCatalog` (animations of an actor), `ModelLoader` (glTF loading, axes, binding animations to a skeleton), `Outfit` (which parts and textures a look and an equipment choice show), `Attachments` (hardpoints and where an attached appearance goes), `D3snoServer` (one long-running `d3sno serve`) |
-| `viewer/` | The viewer and the game: `main.gd` (the scene: worlds, actors, the hero, combat, loot on the ground), `menus.gd` (start screen, game menu, options, loading screen), `heroes.gd` (hero saves), `quests.gd` (quest steps and ranges), `scripting.gd` and `lua_vm.gd` (scripts and conductors on our Lua 5.1 interpreter), `quest_tracker.gd` (the quest panel), `journal.gd` (lore and tutorial tips), `talk.gd` (conversations), `brains.gd` (monster AI), `loot.gd` (treasure, items, experience), `skills.gd` and `skills_panel.gd`, `inventory.gd`, `shop.gd` (vendors), `attributes_panel.gd`, `hud.gd`, `waypoints.gd`, `audio.gd` and `sfx.gd`, `game_text.gd` (the game's words in the chosen language), `dungeon.gd` (our layout of generated worlds), `particle_system.gd`, `marker_info.gd`, `stand_ins.gd`, `orbit_camera.gd`, `WalkMap` (`walk_map.gd`: the walkable squares merged into one grid, its connected areas, and A* paths over it), and the shaders |
+| `viewer/` | The viewer and the game: `main.gd` (the scene: worlds, actors, the hero, combat, loot on the ground), `menus.gd` (start screen, game menu, options, loading screen), `heroes.gd` (hero saves), `quests.gd` (quest steps and ranges), `scripting.gd` and `lua_vm.gd` (scripts and conductors on our Lua 5.1 interpreter), `quest_tracker.gd` (the quest panel), `journal.gd` (lore and tutorial tips), `game_fonts.gd` (the game's fonts and text styles), `talk.gd` (conversations), `brains.gd` (monster AI), `loot.gd` (treasure, items, experience), `skills.gd` and `skills_panel.gd`, `inventory.gd`, `shop.gd` (vendors), `attributes_panel.gd`, `hud.gd`, `waypoints.gd`, `audio.gd` and `sfx.gd`, `game_text.gd` (the game's words in the chosen language), `dungeon.gd` (our layout of generated worlds), `particle_system.gd`, `marker_info.gd`, `stand_ins.gd`, `orbit_camera.gd`, `WalkMap` (`walk_map.gd`: the walkable squares merged into one grid, its connected areas, and A* paths over it), and the shaders |
 | `native/` | The native module: `src/d3/` the readers (plain C++), `src/d3_game.*` the `D3Game` class for GDScript, `tools/d3read.cpp`, `godot-cpp/` (submodule) |
 | `tests/` | Headless tests, the synthetic export and the synthetic archive; `native_tests.gd` checks the native module, `native_read.gd` hashes files read by it from a game folder |
 

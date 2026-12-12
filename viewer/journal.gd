@@ -27,6 +27,12 @@ var tip_title: Label
 var tip_text: Label
 var tip_left := 0.0
 var tip_name := ""
+const GameFonts := preload("res://viewer/game_fonts.gd")
+const TIP_DIALOG := "Tutorial"  # the game's tip dialog: its title and body set the tip's fonts and colours
+const TIP_TITLE := "tutorial_dialog_background.tutorial_template.stack.wrapper.title"
+const TIP_BODY := "tutorial_dialog_background.tutorial_template.stack.wrapper.body"
+const TIP_MIN_SIZE := 14  # the console sizes are for a television: never smaller than this
+var fonts := GameFonts.new()
 
 
 func _ready() -> void:
@@ -67,6 +73,12 @@ func setup(game: Object, text_locale: String, story: RefCounted) -> void:
 	locale = text_locale
 	quests = story
 	lists.clear()
+	var height := maxf(get_viewport_rect().size.y if is_inside_tree() else 720.0, 720.0)
+	for pair in [[tip_title, TIP_TITLE], [tip_text, TIP_BODY]]:
+		var style: Dictionary = fonts.text_style(g, TIP_DIALOG, pair[1], height)
+		if not style.is_empty():
+			style["size"] = maxi(int(style["size"]), TIP_MIN_SIZE)
+			GameFonts.style_label(pair[0], style)
 
 
 func _flags() -> Dictionary:

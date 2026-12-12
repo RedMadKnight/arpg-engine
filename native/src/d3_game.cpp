@@ -1149,7 +1149,7 @@ std::string D3Game::group_path(int32_t group, int32_t handle) const {
 	static const G GROUPS[] = { { 1, "Actor", "acr" }, { 2, "Adventure", "adv" }, { 3, "AIBehavior", "aib" },
 		{ 4, "AIState", "ais" }, { 12, "Conversation", "cnv" },
 		{ 13, "ConversationList", "cnl" }, { 15, "Encounter", "enc" }, { 22, "LevelArea", "lvl" },
-		{ 25, "Monster", "mon" }, { 29, "Power", "pow" }, { 31, "Quest", "qst" }, { 33, "Scene", "scn" },
+		{ 25, "Monster", "mon" }, { 28, "Physics", "phy" }, { 29, "Power", "pow" }, { 31, "Quest", "qst" }, { 33, "Scene", "scn" },
 		{ 35, "Script", "scr" }, { 48, "Worlds", "wrl" }, { 52, "TreasureClass", "trs" },
 		{ 55, "TimedEvent", "tme" }, { 58, "QuestRange", "qsr" }, { 64, "BossEncounter", "bos" } };
 	for (const G &g : GROUPS) {
@@ -1774,6 +1774,7 @@ std::string D3Game::path_of(uint32_t group, const char *folder, const char *ext,
 
 namespace {
 const uint32_t GROUP_ACTOR = 1, GROUP_ANIM = 6, GROUP_ANIM_SET = 8, GROUP_APPEARANCE = 9;
+const uint32_t GROUP_PHYSICS = 28;
 }
 
 // An effect group (.efg): how many of its items are picked, and each item's event as actor_info's
@@ -1825,6 +1826,113 @@ Dictionary D3Game::effect_group_info(const String &name) {
 }
 
 
+// A Physics\*.phy (84 bytes; one layout in every build, only the byte order differs; our clean-room
+// description): its flags (bit 2 gravity, 3 wind, 4 explosions, 17 collide with the same actor,
+// 18 buoyancy, ...), friction, rolling resistance, restitution, damping, the 16-bit collision mask
+// (bit 0: the static scene), drag, air buoyancy (per tick squared) and the capped or random motion.
+Dictionary D3Game::physics_info(const String &name) {
+	Dictionary out;
+	std::vector<uint8_t> bytes;
+	if (!read_bytes(to_latin1(name), bytes) || bytes.size() < 84) {
+		return out;
+	}
+	d3::bin::View v{ bytes.data(), bytes.size(), folder_->build() != "switch" };
+	if (v.u32(0) != 0xDEADBEEF) {
+		error_ = "physics: bad signature";
+		return out;
+	}
+	out["flags"] = int64_t(v.u32(0x1C));
+	out["iterations"] = v.i32(0x20);
+	out["friction"] = v.f32(0x24);
+	out["rolling_resistance"] = v.f32(0x28);
+	out["restitution"] = v.f32(0x2C);
+	out["linear_damping"] = v.f32(0x30);
+	out["angular_damping"] = v.f32(0x34);
+	out["collision_mask"] = int64_t(v.u16(0x38));
+	out["drag"] = v.f32(0x3C);
+	out["air_buoyancy"] = v.f32(0x40);
+	out["acceleration_max"] = v.f32(0x44);
+	out["speed_max"] = v.f32(0x48);
+	out["random_accel_min"] = v.f32(0x4C);
+	out["random_accel_delta"] = v.f32(0x50);
+	return out;
+}
+
+static Vector3 xyz(const float p[3]) { return Vector3(p[0], p[1], p[2]); }
+
+static Dictionary constraint_dict(const d3::Constraint &c) {
+	Dictionary d;
+	d["type"] = c.type;
+	d["bone1"] = c.bone1;
+	d["bone2"] = c.bone2;
+	d["flags"] = int64_t(c.flags);
+	d["frame"] = Transform3D(Basis(Quaternion(c.frame_q[0], c.frame_q[1], c.frame_q[2], c.frame_q[3]).normalized()),
+			xyz(c.frame_t));
+	d["twist_axis"] = xyz(c.twist_axis);
+	d["hinge_low"] = c.hinge_low;
+	d["hinge_high"] = c.hinge_high;
+	d["cone"] = c.cone;
+	d["twist_low"] = c.twist_low;
+	d["twist_high"] = c.twist_high;
+	d["friction"] = c.friction;
+	d["compliance"] = c.compliance;
+	d["motor"] = c.motor;
+	d["strength"] = c.strength;
+	d["particle"] = from_latin1(c.particle);
+	return d;
+}
+
+Dictionary D3Game::ragdoll(const String &appearance) {
+	Dictionary out;
+	d3::Appearance app;
+	if (!read_appearance(appearance, app) || !app.ragdoll_read) {
+		return out;
+	}
+	out["flags"] = int64_t(app.structure_flags);
+	out["degrade"] = app.ragdoll_degrade;
+	Array bones;
+	for (const d3::Bone &b : app.bones) {
+		Dictionary bd;
+		Array shapes;
+		for (const d3::CollisionShape &s : b.shapes) {
+			Dictionary sd;
+			sd["type"] = s.type;
+			sd["flags"] = int64_t(s.flags);
+			sd["material"] = s.material;
+			sd["degrade"] = s.degrade;
+			sd["density"] = s.density;
+			sd["explosion"] = s.explosion;
+			sd["velocity"] = s.velocity;
+			sd["p1"] = xyz(s.p1);
+			sd["p2"] = xyz(s.p2);
+			sd["radius"] = s.radius;
+			sd["centroid"] = xyz(s.centroid);
+			sd["volume"] = s.volume;
+			PackedVector3Array verts;
+			for (size_t k = 0; k + 2 < s.vertices.size(); k += 3) {
+				verts.push_back(Vector3(s.vertices[k], s.vertices[k + 1], s.vertices[k + 2]));
+			}
+			sd["vertices"] = verts;
+			shapes.push_back(sd);
+		}
+		bd["shapes"] = shapes;
+		Array joints;
+		for (const d3::Constraint &c : b.constraints) {
+			joints.push_back(constraint_dict(c));
+		}
+		bd["joints"] = joints;
+		bd["particle"] = b.particle;
+		bones.push_back(bd);
+	}
+	out["bones"] = bones;
+	Array loops;
+	for (const d3::Constraint &c : app.loop_constraints) {
+		loops.push_back(constraint_dict(c));
+	}
+	out["loops"] = loops;
+	return out;
+}
+
 Dictionary D3Game::actor_info(const String &name) {
 	Dictionary out;
 	std::vector<uint8_t> bytes;
@@ -1842,6 +1950,12 @@ Dictionary D3Game::actor_info(const String &name) {
 	out["anim_set"] = from_latin1(set_path);
 	out["type"] = links.type;
 	out["collision"] = from_latin1(path_of(d3::COLLISION_GROUP, "PhysMesh", "phm", links.physics_mesh));
+	out["physics"] = from_latin1(links.physics == -1 || links.physics == 0 ? std::string()
+			: path_of(GROUP_PHYSICS, "Physics", "phy", links.physics));
+	out["material"] = links.material;
+	out["explosion_factor"] = links.explosion_factor;
+	out["wind_factor"] = links.wind_factor;
+	out["ragdoll_response"] = links.ragdoll_response;
 	out["gizmo_type"] = links.gizmo_type;
 	out["monster"] = from_latin1(path_of(d3::MONSTER_GROUP, "Monster", "mon", links.monster));
 	Array events;
@@ -3121,6 +3235,8 @@ void D3Game::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("appearance_glb", "name", "low_poly"), &D3Game::appearance_glb, DEFVAL(true));
 	ClassDB::bind_method(D_METHOD("appearance_info", "name"), &D3Game::appearance_info);
 	ClassDB::bind_method(D_METHOD("actor_info", "name"), &D3Game::actor_info);
+	ClassDB::bind_method(D_METHOD("physics_info", "name"), &D3Game::physics_info);
+	ClassDB::bind_method(D_METHOD("ragdoll", "appearance"), &D3Game::ragdoll);
 	ClassDB::bind_method(D_METHOD("effect_group_info", "name"), &D3Game::effect_group_info);
 	ClassDB::bind_method(D_METHOD("appearance_actors", "name"), &D3Game::appearance_actors);
 	ClassDB::bind_method(D_METHOD("balance_info", "name"), &D3Game::balance_info);

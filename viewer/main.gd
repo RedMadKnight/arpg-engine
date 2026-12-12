@@ -8803,8 +8803,6 @@ func kill_scripted(piece: Node3D) -> bool:
 	var z := _z_range(piece)
 	var under := physics.floor_at(piece.position, z.x)
 	if not is_nan(under) and z.x - under > ROCK_HIGH:  # a thing hanging up high (the rocks over the bridge)
-		_gone_from_way(piece)
-		_fall_apart(g, piece)
 		_let_go(piece, piece.position.z - z.x)
 		return true
 	if _blocks_way(piece):
@@ -8842,10 +8840,6 @@ func scripted_blow(piece: Node3D, tag: int) -> void:
 				ground.set_meta("struck", true)  # the rock it shakes loose breaks it where it lands
 				get_tree().create_timer(BLOW_AT).timeout.connect(func() -> void:
 					if is_instance_valid(rock) and not rock.get_meta("let_go", false):
-						var g := _native_game()
-						_gone_from_way(rock)
-						if g != null:
-							_fall_apart(g, rock)
 						_let_go(rock, rock.position.z - _z_range(rock).x))
 
 
@@ -8867,21 +8861,30 @@ func _let_go(piece: Node3D, low: float) -> void:
 	piece.set_meta("dead", true)
 	piece.set_meta("let_go", true)
 	piece.set_meta("falling", true)
-	var spin := Vector3(randf_range(-1, 1), randf_range(-1, 1), randf_range(-1, 1)).normalized() * randf_range(0.5, 1.5)
-	physics.space = piece.get_parent() as Node3D
-	physics.drop(piece, Vector3.ZERO, spin, low, Vector3.ZERO, func(at: Vector3) -> void:
+	_gone_from_way(piece)
+	var landed := func(at: Vector3) -> void:
 		piece.remove_meta("falling")
 		for b: Dictionary in blockers:
 			var under: Node3D = b["piece"]
 			if is_instance_valid(under) and (under.get_meta("awaits_rock", false) or under.get_meta("struck", false)) \
 					and _flat_distance(at, under.position) <= ROCK_OVER:
-				_give_way(under)
-	, _hide_fallen.bind(piece), _sink_later.bind(piece, REMAINS_TIME))
+				_give_way(under, at)
+	var g := _native_game()
+	if g != null and _shatter(g, piece, false, false, landed):  # its ragdoll: each rock falls on its own
+		_sink_later(piece, REMAINS_TIME + 2.0)
+		return
+	if g != null:
+		_fall_apart(g, piece)
+	var spin := Vector3(randf_range(-1, 1), randf_range(-1, 1), randf_range(-1, 1)).normalized() * randf_range(0.5, 1.5)
+	physics.space = piece.get_parent() as Node3D
+	physics.drop(piece, Vector3.ZERO, spin, low, Vector3.ZERO, landed, _hide_fallen.bind(piece),
+			_sink_later.bind(piece, REMAINS_TIME), _physics_of(piece))
 
 
 ## Ground a script broke gives way: its remains break apart and fall into the pit under it, and
 ## whatever lies or stands on it with them.
-func _give_way(piece: Node3D) -> void:
+## `hit`: where a rock struck it (game space): the crack runs from there.
+func _give_way(piece: Node3D, hit := Vector3.INF) -> void:
 	if not is_instance_valid(piece) or piece.get_meta("gave_way", false):
 		return
 	piece.set_meta("gave_way", true)
@@ -8889,9 +8892,12 @@ func _give_way(piece: Node3D) -> void:
 	physics.give_way(piece)
 	_gone_from_way(piece)
 	var g := _native_game()
-	if g != null:
-		_fall_apart(g, piece)
-	_scatter(piece)
+	if g != null and _shatter(g, piece, true, false, Callable(), hit):  # its ragdoll: its pieces drop from where they stand
+		_sink_later(piece, REMAINS_TIME)
+	else:
+		if g != null:
+			_fall_apart(g, piece)
+		_scatter(piece)
 	for p: Node3D in world_actors:
 		if is_instance_valid(p) and p.visible and p.get_meta("creature", false) and p != walker \
 				and (p.get_meta("dead", false) or _foe(p)) \
@@ -9057,13 +9063,25 @@ const SHATTER_LIFT := Vector2(4.0, 10.0)   # upwards
 
 
 ## `as_it_stands`: from the pose it holds now (a trap at the end of its fall), not its Death's first.
-func _shatter(g: Object, piece: Node3D, as_it_stands := false) -> void:
+## `throw`: its pieces fly from the blow; else they are let go as they are (rocks a script lets fall,
+## ground that gives way). Its ragdoll (Appearance collision shapes, .phy) says which bones are pieces
+## (those with a shape of some mass), where each piece's centre is and how it behaves; without one,
+## every bone but the roots is a piece. `landed(at)` at each piece's first landing. False when it has
+## no skeleton to break (it plays Death, then Dead).
+## `hit` (let go only): where the blow fell; the pieces go one after another from there, CRACK_SPEED
+## game units a second, pushed down and away from it and tipping over.
+const CRACK_SPEED := 18.0
+func _shatter(g: Object, piece: Node3D, as_it_stands := false, throw := true, landed := Callable(),
+		hit := Vector3.INF) -> bool:
 	var skel := piece.find_children("*", "Skeleton3D", true, false)
 	var sk: Skeleton3D = skel[0] if not skel.is_empty() else null
 	if sk == null or sk.get_bone_count() < 2:
 		_fall_apart(g, piece)
-		return
-	# every bone but the roots is a piece of its own (the game's ragdoll chains them); parents first
+		return false
+	var rd := _ragdoll_of(piece)
+	var shaped: Array = rd.get("bones", [])
+	if shaped.size() != sk.get_bone_count():
+		shaped = []
 	var order: Array = []
 	var depth := {}
 	var roots := 0
@@ -9077,8 +9095,14 @@ func _shatter(g: Object, piece: Node3D, as_it_stands := false) -> void:
 			d += 1
 			p = sk.get_bone_parent(p)
 		depth[b] = d
-		if d > 0 or roots > 1:  # many roots: each is a loose piece (the candle stands)
+		if not shaped.is_empty():
+			if bool((shaped[b] as Dictionary).get("piece", false)):
+				order.append(b)
+		elif d > 0 or roots > 1:  # many roots: each is a loose piece (the candle stands)
 			order.append(b)
+	if order.is_empty():
+		_fall_apart(g, piece)
+		return false
 	order.sort_custom(func(x: int, y: int) -> bool: return int(depth[x]) < int(depth[y]))
 	var player := _actor_player(piece)
 	if not as_it_stands:
@@ -9090,19 +9114,96 @@ func _shatter(g: Object, piece: Node3D, as_it_stands := false) -> void:
 		player.active = false
 		physics.space = piece.get_parent() as Node3D
 		var to_game := physics.to_game_of(sk)
-		var from_hero := piece.position - walker.position
+		var from_hero := piece.position - walker.position if walker != null else Vector3.ZERO
 		from_hero.z = 0.0
 		var parts: Array = []
 		for b: int in order:
-			var at: Vector3 = to_game * sk.get_bone_global_pose(b).origin
+			var info: Dictionary = shaped[b] if not shaped.is_empty() else {}
+			var centre: Vector3 = info.get("centre", Vector3.ZERO)
+			var pose := sk.get_bone_global_pose(b)
+			var at: Vector3 = to_game * (pose * centre)
 			var out := Vector3(at.x - piece.position.x, at.y - piece.position.y, 0.0)
 			out = out.normalized() if out.length() > 0.01 else Vector3(randf_range(-1, 1), randf_range(-1, 1), 0).normalized()
-			if from_hero.length() > 0.01:
-				out = (out + from_hero.normalized() * 0.8).normalized()  # away from the blow
-			parts.append({"bone": b, "velocity": out * randf_range(SHATTER_SPEED.x, SHATTER_SPEED.y)
-					+ Vector3(0, 0, randf_range(SHATTER_LIFT.x, SHATTER_LIFT.y)),
-					"spin": Vector3(randf_range(-1, 1), randf_range(-1, 1), randf_range(-1, 1)).normalized() * randf_range(2.0, 7.0)})
-		physics.drop_bones(sk, parts))
+			var axis := Vector3(randf_range(-1, 1), randf_range(-1, 1), randf_range(-1, 1)).normalized()
+			var part := {"bone": b, "centre": centre}
+			if throw:
+				if from_hero.length() > 0.01:
+					out = (out + from_hero.normalized() * 0.8).normalized()  # away from the blow
+				part["velocity"] = (out * randf_range(SHATTER_SPEED.x, SHATTER_SPEED.y)
+						+ Vector3(0, 0, randf_range(SHATTER_LIFT.x, SHATTER_LIFT.y))) * float(info.get("velocity", 1.0))
+				part["spin"] = axis * randf_range(2.0, 7.0)
+			elif hit != Vector3.INF:  # broken by a blow: the crack reaches it, it tips away and down
+				var away := Vector3(at.x - hit.x, at.y - hit.y, 0.0)
+				var far := away.length()
+				away = away / far if far > 0.01 else out
+				var near := clampf(1.0 - far / 30.0, 0.2, 1.0)
+				part["wait"] = far / CRACK_SPEED + randf_range(0.0, 0.08)
+				part["velocity"] = away * randf_range(1.0, 3.0) * near + Vector3(0, 0, -randf_range(2.0, 6.0) * near)
+				part["spin"] = away.cross(Vector3(0, 0, 1)).normalized() * randf_range(1.0, 2.5) + axis * 0.3
+			else:  # let go: a nudge apart, a slow turn
+				part["velocity"] = out * randf_range(0.0, 1.5)
+				part["spin"] = axis * randf_range(0.3, 1.2)
+			if info.has("half"):
+				part["low"] = float(info["half"]) * (to_game.basis * pose.basis).get_scale().x
+			parts.append(part)
+		physics.drop_bones(sk, parts, 0.25, landed, rd.get("mat", {})))
+	return true
+
+
+## An actor's ragdoll and physics, read once: per bone {piece (a shape with mass), centre (its main
+## shape's, bone space), half (its height above its lowest point, bone units), velocity (factor)} and
+## its .phy's behaviour (Physics.material). Empty when the actor has neither.
+var ragdolls := {}
+func _ragdoll_of(piece: Node3D) -> Dictionary:
+	var actor := String(piece.get_meta("actor", ""))
+	if actor.is_empty():
+		return {}
+	if ragdolls.has(actor):
+		return ragdolls[actor]
+	var out := {}
+	var g := _native_game()
+	if g != null:
+		var info: Dictionary = g.call("actor_info", actor)
+		var phy := String(info.get("physics", ""))
+		if not phy.is_empty():
+			out["mat"] = Physics.material(g.call("physics_info", phy))
+		var app := String(info.get("appearance", ""))
+		var rd: Dictionary = g.call("ragdoll", app) if not app.is_empty() else {}
+		var bones: Array = []
+		for bd: Dictionary in rd.get("bones", []):
+			var best := {}
+			for sh: Dictionary in bd["shapes"]:
+				if float(sh["density"]) > 0.0 and (best.is_empty() or int(sh["degrade"]) < int(best["degrade"])):
+					best = sh
+			if best.is_empty():
+				bones.append({"piece": false})
+				continue
+			var centre: Vector3
+			var half: float
+			match int(best["type"]):
+				0:
+					centre = best["p1"]
+					half = float(best["radius"])
+				1:
+					centre = ((best["p1"] as Vector3) + (best["p2"] as Vector3)) * 0.5
+					half = float(best["radius"])
+				_:
+					centre = best["centroid"]
+					var verts: PackedVector3Array = best["vertices"]
+					var box := AABB(verts[0], Vector3.ZERO) if not verts.is_empty() else AABB()
+					for v: Vector3 in verts:
+						box = box.expand(v)
+					half = 0.5 * minf(box.size.x, minf(box.size.y, box.size.z))
+			bones.append({"piece": true, "centre": centre, "half": half, "velocity": float(best["velocity"])})
+		if bones.any(func(b: Dictionary) -> bool: return b["piece"]):
+			out["bones"] = bones
+	ragdolls[actor] = out
+	return out
+
+
+## The .phy behaviour of a piece's actor (Physics.material), the defaults when it has none.
+func _physics_of(piece: Node3D) -> Dictionary:
+	return _ragdoll_of(piece).get("mat", {})
 
 
 ## Plays a thing's Death, then rests it Dead. False when it has none.

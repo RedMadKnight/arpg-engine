@@ -93,6 +93,11 @@ struct ActorLinks {
 	int32_t anim_set = -1;
 	int32_t type = 0;  // eType (d3sno cov_enums_records actor_kind: 1 monster, 2 gizmo, 6 critter, ...)
 	int32_t physics_mesh = -1;  // physics_mesh_ref (group 61), -1 none
+	// its physics (our clean-room description): physics_ref (group 28, .phy), surface material,
+	// explosion and wind factors, partial ragdoll responsiveness
+	int32_t physics = -1;
+	int32_t material = 0;
+	float explosion_factor = 1, wind_factor = 1, ragdoll_response = 0.5f;
 	std::vector<ActorEvent> events;
 	int32_t monster = -1;     // monster_ref (group 25), -1 none
 	int32_t gizmo_type = -1;  // the actor tag map's Gizmo Type (tag 0x10301, gActorGizmoNames), -1 none

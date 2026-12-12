@@ -18,8 +18,34 @@ struct Transform {
 	float s = 1;
 };
 
+// The ragdoll the game's physics makes of a bone (our clean-room description of BoneStructure's
+// serShapes / serConstraint): its collision shapes in the bone's own space, and the joint it owns.
+struct CollisionShape {
+	uint32_t flags = 0;
+	int32_t type = -1;      // 0 sphere, 1 capsule, 2 polytope (convex hull)
+	int32_t material = 0;   // -1 invalid, 0 default, 1 metal, 2 wood, 3 bone, 4 flesh, 5 water, 6 stone, 7 glass, ...
+	int32_t degrade = 0;    // 0 the main shape, 1 an extra one
+	float density = 1, explosion = 1, velocity = 1;  // factors; density 0: a massless anchor
+	float p1[3] = { 0, 0, 0 }, p2[3] = { 0, 0, 0 }, radius = 0;  // sphere centre / capsule ends
+	float centroid[3] = { 0, 0, 0 }, volume = 0;   // a polytope's
+	std::vector<float> vertices;                    // a polytope's, x y z each
+};
+
+struct Constraint {
+	int32_t type = -1;      // 0 revolute (hinge), 1 ragdoll (cone + twist), 2 spherical, 3 weld, 4 breakable
+	int32_t bone1 = -1, bone2 = -1;  // the other bone, the owner
+	uint32_t flags = 0;
+	float frame_q[4] = { 0, 0, 0, 1 }, frame_t[3] = { 0, 0, 0 };  // the joint in model space
+	float twist_axis[3] = { 1, 0, 0 };
+	float hinge_low = 0, hinge_high = 0, cone = 0, twist_low = 0, twist_high = 0;  // radians
+	float friction = 0, compliance = 0, motor = 0, strength = 0;  // strength: a breakable's threshold
+	std::string particle;   // played when it breaks
+};
+
 struct Bone {
 	uint32_t name_hash = 0;
+	std::vector<CollisionShape> shapes;
+	std::vector<Constraint> constraints;
 	int32_t parent = -1;
 	Transform rest, rest_inverse, local;  // local: relative to the parent
 	int32_t particle = -1;  // snoParticleSystem (group 27): a particle system on the bone, -1 none
@@ -116,6 +142,11 @@ struct Material {
 struct Appearance {
 	std::string build;
 	uint32_t version = 0;
+	// Structure dwFlags: bit 1 can ragdoll, bit 2 partial ragdoll, bit 4 breakable ragdoll
+	uint32_t structure_flags = 0;
+	int32_t ragdoll_degrade = 0;
+	std::vector<Constraint> loop_constraints;
+	bool ragdoll_read = false;
 	std::vector<Bone> bones;
 	std::vector<Hardpoint> hardpoints;
 	std::vector<SubObject> sub_objects;  // the high-poly set, then the low-poly set

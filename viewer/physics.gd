@@ -14,13 +14,21 @@ extends Node
 ##
 ## A body moves one of: a node (its position in its parent, game units through the parent's scale),
 ## or a bone of a skeleton (its pose; the bones of one skeleton are written parents first).
+##
+## How a body behaves is the game's own where the data has it: an actor's Physics\*.phy (material():
+## gravity on or off, friction, restitution, linear and angular damping, air buoyancy) and, for a
+## ragdoll, each bone's collision shape in its Appearance (the point that moves is the shape's centre,
+## its height above its lowest point the shape's); without them the defaults below.
 
-const GRAVITY := 80.0      # game units a second squared (ours, as the traps' falls)
-const BOUNCE := 0.25       # of the speed into the floor, back out
-const SLIDE := 0.45        # of the speed along the floor kept at a landing
+const GRAVITY := 80.0      # game units a second squared (ours, as the traps' falls; the .phy has none)
+const BOUNCE := 0.25       # of the speed into the floor, back out (without a .phy)
+const SLIDE := 0.45        # of the speed along the floor kept at a landing (without a .phy)
+const TICKS := 60.0        # the game's simulation rate: the .phy's per-tick values times this
 const REST_SPEED := 2.0    # slower than this into the floor: it rests
-const FALL_GONE := 40.0    # game units below its start a body over nothing is gone
+const FALL_GONE := 40.0    # game units below its start a body with no floor under it at all is gone
 const STEP := 1.0 / 60.0   # the longest step a frame is cut into
+const LOST := 600.0        # game units below its start a body is gone whatever is under it
+const SKIN := 0.1          # game units: a body lies this far over what holds it, its way is tested from there
 
 var main: Node             # walk_map, and the space the pieces stand in (the walker's parent)
 var space: Node3D          # game space
@@ -29,6 +37,19 @@ var surfaces: Array = []   # {piece, keys (Dictionary Vector2i -> true), top, st
 var world_body: StaticBody3D  # the scenes' collision, in game space
 const WORLD_LAYER := 1 << 19  # its own collision layer: nothing else of ours collides
 const FLOOR_SLOPE := 0.5      # a normal pointing up at least this much is floor, else wall
+
+
+## A body's behaviour from a .phy (D3Game.physics_info), or the defaults when `phy` is empty.
+static func material(phy: Dictionary) -> Dictionary:
+	if phy.is_empty():
+		return {"gravity": true, "bounce": BOUNCE, "slide": SLIDE, "damp": 0.0, "spin_damp": 0.0, "lift": 0.0}
+	var flags := int(phy.get("flags", 0))
+	return {"gravity": flags & 4 != 0,  # bit 2: affected by gravity
+			"bounce": clampf(float(phy.get("restitution", 0.0)), 0.0, 1.0),
+			"slide": clampf(1.0 - float(phy.get("friction", 0.3)), 0.0, 1.0),
+			"damp": float(phy.get("linear_damping", 0.0)),
+			"spin_damp": float(phy.get("angular_damping", 0.0)),
+			"lift": float(phy.get("air_buoyancy", 0.0)) * TICKS * TICKS}  # per tick squared
 
 
 func clear() -> void:
@@ -149,31 +170,44 @@ func gave_way_under(p: Vector3) -> bool:
 ## of it (in its own space) that moves, its origin when ZERO. `landed(body_point)` is called at its
 ## first landing, `gone()` when it fell away (it is hidden then), `rested()` when it lies still for good.
 func drop(node: Node3D, velocity := Vector3.ZERO, spin := Vector3.ZERO, low := 0.0, centre := Vector3.ZERO,
-		landed := Callable(), gone := Callable(), rested := Callable()) -> void:
+		landed := Callable(), gone := Callable(), rested := Callable(), mat := {}) -> void:
 	var to_game := to_game_of(node.get_parent() as Node3D)
 	var at: Vector3 = to_game * (node.transform * centre)
 	bodies.append({"node": node, "to_game": to_game, "from_game": to_game.affine_inverse(), "at": at,
 			"v": velocity, "spin": spin, "angle": 0.0, "basis0": node.basis, "centre": centre, "low": low,
 			"start_z": at.z, "landed": landed, "gone": gone, "rested": rested, "resting": false, "on": null,
-			"hit": false})
+			"hit": false, "mat": mat if not mat.is_empty() else material({})})
 
 
-## Lets bones of a skeleton go, each {bone, velocity, spin} (game units); `low` as in drop. The bones
-## not listed keep their poses; listed ones are written parents first, so a child flies on its own.
-func drop_bones(sk: Skeleton3D, parts: Array, low := 0.25) -> void:
+## Lets bones of a skeleton go, each {bone, velocity, spin} (game units), and where the ragdoll has
+## them its shape's "centre" (bone space) and "low" (game units; else `low`); "wait": seconds it
+## holds before it goes (a crack running through ground that gives way). The bones not listed
+## keep their poses; listed ones are written parents first, so a child flies on its own. `landed(at)`
+## is called at each bone's first landing; `mat` as material().
+func drop_bones(sk: Skeleton3D, parts: Array, low := 0.25, landed := Callable(), mat := {}) -> void:
 	var to_game := to_game_of(sk)
 	var group := {"sk": sk, "bodies": []}
 	parts.sort_custom(func(x: Dictionary, y: Dictionary) -> bool:
 		return _depth(sk, int(x["bone"])) < _depth(sk, int(y["bone"])))
 	for p: Dictionary in parts:
 		var pose := sk.get_bone_global_pose(int(p["bone"]))
-		var at: Vector3 = to_game * pose.origin
+		var centre: Vector3 = p.get("centre", Vector3.ZERO)
+		var at: Vector3 = to_game * (pose * centre)
 		var b := {"sk": sk, "group": group, "bone": int(p["bone"]), "to_game": to_game,
-				"from_game": to_game.affine_inverse(), "at": at, "v": p["velocity"], "spin": p["spin"],
-				"angle": 0.0, "basis0": pose.basis, "low": low, "start_z": at.z, "landed": Callable(),
-				"gone": Callable(), "rested": Callable(), "resting": false, "on": null, "hit": false}
+				"from_game": to_game.affine_inverse(), "at": at, "v": p["velocity"],
+				"spin": _into(to_game.affine_inverse().basis, p["spin"]),  # turns in the skeleton's space
+				"angle": 0.0, "basis0": pose.basis, "centre": centre, "low": float(p.get("low", low)),
+				"start_z": at.z, "landed": landed, "gone": Callable(), "rested": Callable(), "resting": false,
+				"on": null, "hit": false, "mat": mat if not mat.is_empty() else material({}),
+				"wait": float(p.get("wait", 0.0))}
 		(group["bodies"] as Array).append(b)
 		bodies.append(b)
+
+
+## A game-space spin (axis times rate) in another space, its rate kept.
+static func _into(basis: Basis, spin: Vector3) -> Vector3:
+	var rate := spin.length()
+	return (basis * spin).normalized() * rate if rate > 0.0 else spin
 
 
 static func _depth(sk: Skeleton3D, bone: int) -> int:
@@ -206,7 +240,7 @@ func _physics_process(delta: float) -> void:
 	for b: Dictionary in bodies:
 		if b.has("sk"):
 			if is_instance_valid(b["sk"]):
-				groups[b["group"]] = true
+				groups[(b["sk"] as Object).get_instance_id()] = b["group"]  # (the group holds its bodies: no key)
 		elif is_instance_valid(b["node"]):
 			_write_node(b)
 		if b.get("done", false):
@@ -214,14 +248,20 @@ func _physics_process(delta: float) -> void:
 		if b.has("sk") and not is_instance_valid(b["sk"]) or not b.has("sk") and not is_instance_valid(b["node"]):
 			continue
 		keep.append(b)
-	for g: Dictionary in groups:
+	for g: Dictionary in groups.values():
 		_write_bones(g)
 	bodies = keep
 
 
 func _step(b: Dictionary, dt: float) -> void:
+	if float(b.get("wait", 0.0)) > 0.0:
+		b["wait"] = float(b["wait"]) - dt
+		return
 	var v: Vector3 = b["v"]
-	v.z -= GRAVITY * dt
+	var m: Dictionary = b["mat"]
+	v.z += ((-GRAVITY if m["gravity"] else 0.0) + float(m["lift"])) * dt
+	v *= maxf(0.0, 1.0 - float(m["damp"]) * dt)
+	b["spin"] = (b["spin"] as Vector3) * maxf(0.0, 1.0 - float(m["spin_damp"]) * dt)
 	var was: Vector3 = b["at"]
 	var at: Vector3 = was + v * dt
 	var low := float(b["low"])
@@ -232,25 +272,23 @@ func _step(b: Dictionary, dt: float) -> void:
 	if s != null and at.z - low <= float(s["top"]) and was.z - low >= float(s["top"]) - 0.5:
 		floor = float(s["top"])
 	elif is_instance_valid(world_body):
-		var hit := ray(was - Vector3(0, 0, low), at - Vector3(0, 0, low))
+		var hit := ray(was - Vector3(0, 0, low - SKIN), at - Vector3(0, 0, low))  # from a little above: not from on it
 		if not hit.is_empty():
 			var n: Vector3 = hit["normal"]
 			if n.z >= FLOOR_SLOPE:
 				floor = (hit["position"] as Vector3).z
 			else:
-				wall = n
-				at = (hit["position"] as Vector3) + Vector3(0, 0, low) + Vector3(n.x, n.y, 0.0).normalized() * 0.05
+				wall = n  # a wall or a steep slope: it stops at it, a little out along its normal
+				at = (hit["position"] as Vector3) + n * SKIN + Vector3(0, 0, low)
 	else:
 		var f := floor_at(at, was.z - low)
 		if not is_nan(f) and at.z - low <= f:
 			floor = f
-	if wall != Vector3.ZERO:  # off the wall: what went into it comes back, a little
-		var flat := Vector3(wall.x, wall.y, 0.0).normalized()
-		v -= flat * (1.0 + BOUNCE) * v.dot(flat)
-		v.x *= SLIDE
-		v.y *= SLIDE
+	if wall != Vector3.ZERO and v.dot(wall) < 0.0:  # what went into it comes back a little; the rest slides along it
+		v -= wall * (1.0 + float(m["bounce"])) * v.dot(wall)
+		v *= lerpf(1.0, float(m["slide"]), 0.25)
 	if not is_nan(floor) and v.z < 0.0:
-		at.z = floor + low
+		at.z = floor + low + SKIN * 0.5
 		if not b["hit"]:
 			b["hit"] = true
 			if (b["landed"] as Callable).is_valid():
@@ -265,16 +303,26 @@ func _step(b: Dictionary, dt: float) -> void:
 				if (b["rested"] as Callable).is_valid():
 					(b["rested"] as Callable).call()
 		else:
-			v = Vector3(v.x * SLIDE, v.y * SLIDE, -v.z * BOUNCE)
-			b["spin"] = (b["spin"] as Vector3) * SLIDE
-	elif at.z < float(b["start_z"]) - FALL_GONE:
+			v = Vector3(v.x * float(m["slide"]), v.y * float(m["slide"]), -v.z * float(m["bounce"]))
+			b["spin"] = (b["spin"] as Vector3) * float(m["slide"])
+	elif at.z < float(b["start_z"]) - FALL_GONE and not _floor_below(b, at) \
+			or at.z < float(b["start_z"]) - LOST:  # nothing at all under it (or it got through): gone
 		b["done"] = true
 		if b.has("node") and is_instance_valid(b["node"]):
 			(b["node"] as Node3D).visible = false
+		elif b.has("sk") and is_instance_valid(b["sk"]):
+			(b["sk"] as Skeleton3D).set_bone_pose_scale(int(b["bone"]), Vector3.ONE * 0.0001)
 		if (b["gone"] as Callable).is_valid():
 			(b["gone"] as Callable).call()
 	b["v"] = v
 	b["at"] = at
+
+
+## Whether there is any floor under it (asked once: then it falls until it lands).
+func _floor_below(b: Dictionary, at: Vector3) -> bool:
+	if not is_nan(floor_at(at)):
+		b["over_floor"] = true
+	return b.get("over_floor", false)
 
 
 func _turn(b: Dictionary) -> Basis:
@@ -297,7 +345,8 @@ func _write_bones(group: Dictionary) -> void:
 	var now := {}
 	for b: Dictionary in group["bodies"]:
 		var bone := int(b["bone"])
-		var world := Transform3D(_turn(b), (b["from_game"] as Transform3D) * (b["at"] as Vector3))
+		var basis := _turn(b)
+		var world := Transform3D(basis, (b["from_game"] as Transform3D) * (b["at"] as Vector3) - basis * (b["centre"] as Vector3))
 		now[bone] = world
 		var parent := sk.get_bone_parent(bone)
 		var parent_world: Transform3D = Transform3D.IDENTITY if parent < 0 \

@@ -60,6 +60,8 @@ public:
 	// "anim_set": the set holding it}]}: every type-2 record of the set and its parents, in stored order
 	// (default map, then the weapon maps), each animation once. {} with get_error() set when unreadable.
 	Dictionary actor_info(const String &name);
+	Dictionary physics_info(const String &name);  // a Physics\*.phy: its behaviour (clean-room layout)
+	Dictionary ragdoll(const String &appearance);  // an .app's bones' collision shapes and joints
 	Dictionary effect_group_info(const String &name);
 	Dictionary weather_info(const String &name);
 	Dictionary rope_info(const String &name);

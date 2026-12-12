@@ -509,6 +509,11 @@ bool parse_actor_links(const uint8_t *data, size_t size, const std::string &buil
 		links.anim_set = view.i32(0x10 + 0x68, "anim_set_ref");
 		links.type = view.i32(0x10 + 16, "eType");
 		links.physics_mesh = view.i32(0x10 + 0x18, "physics_mesh_ref");
+		links.physics = view.i32(0x10C, "physics_ref");
+		links.material = view.i32(0x114, "material");
+		links.explosion_factor = view.f32(0x118, "explosion_factor");
+		links.wind_factor = view.f32(0x11C, "wind_factor");
+		links.ragdoll_response = view.f32(0x120, "ragdoll_response");
 		links.monster = view.i32(0x10 + 0x74, "monster_ref");
 		links.flags = view.u32(0x10 + 0xC, "flags");
 		for (uint64_t k = 0; k < 3; k++) {

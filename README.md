@@ -299,7 +299,13 @@ animation's own speed. What the game leaves to its physics goes through one smal
 (viewer/physics.gd): bodies under one gravity, landing on the scenes' own collision meshes
 (PhysMesh .phm: floor where they slope up, walls they bounce off; the walk map's ground where a world
 has none) or on a standing blocking thing, bouncing a little and resting, then sinking as remains
-do; where there is no floor at all they fall on and are gone.
+do; where there is no floor at all they fall on and are gone. Each actor's own physics is read
+(our clean-room description of the formats): its Physics .phy (gravity on or off, friction,
+restitution, damping, air buoyancy) and its Appearance's ragdoll (each bone's collision shapes and
+the joints between them; D3Game.ragdoll, physics_info, and actor_info's physics fields). A broken
+or let-go thing breaks into the bones that have a shape of some mass, each moving about its shape's
+centre; ground a rock breaks gives way piece by piece from where the rock struck. The joints
+(hinges, cones, breakable welds) are read but not yet simulated.
 Broken things' pieces and bones fly apart through it, a hanging thing a script kills (the rocks over
 Cain's bridge) is let go to it, ground a script breaks under a hanging rock gives way when the rock
 lands (at most a few seconds later), and the bodies and foes on ground that gave way fall with it.

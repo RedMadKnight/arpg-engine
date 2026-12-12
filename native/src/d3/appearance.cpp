@@ -125,6 +125,92 @@ void add_joints(Draw &d, const uint8_t slots[4], const uint8_t weights[4], const
 
 // --- bones and hardpoints ---------------------------------------------------------------------
 
+// The ragdoll records (layouts from our clean-room description; ps3's are shorter).
+void read_xyz(const View &v, uint64_t pos, float out[3]) {
+	for (int k = 0; k < 3; k++) {
+		out[k] = v.f32(pos + 4 * k);
+	}
+}
+
+void read_shapes(const View &file, bool ps3, const View &raw, uint64_t base, Bone &b) {
+	int32_t count = raw.i32(base + (ps3 ? 0x90 : 0xD4), "shape count");
+	int size = ps3 ? 68 : 80;
+	View shapes = section(file, count, raw.pair(base + (ps3 ? 0x94 : 0xD8)), size, "shape array");
+	for (int32_t i = 0; i < count; i++) {
+		uint64_t at = uint64_t(i) * size;
+		CollisionShape s;
+		s.flags = shapes.u32(at);
+		s.type = shapes.i32(at + 0x04);
+		s.material = shapes.i32(at + 0x08);
+		s.degrade = shapes.i32(at + 0x0C);
+		s.density = shapes.f32(at + 0x10);
+		s.explosion = shapes.f32(at + 0x14);
+		s.velocity = shapes.f32(at + 0x18);
+		read_xyz(shapes, at + (ps3 ? 0x28 : 0x30), s.p1);
+		read_xyz(shapes, at + (ps3 ? 0x34 : 0x3C), s.p2);
+		s.radius = shapes.f32(at + (ps3 ? 0x40 : 0x48));
+		Pair hulls = shapes.pair(at + 0x1C);
+		if (s.type == 2 && hulls.size >= 96) {
+			View hull = file.pair_data(hulls, "polytope");
+			read_xyz(hull, 0x20, s.centroid);
+			int32_t v = hull.i32(0x2C, "vertex count");
+			s.volume = hull.f32(0x38);
+			View verts = section(file, v, hull.pair(0x40), 12, "polytope vertices");
+			for (int32_t k = 0; k < v * 3; k++) {
+				s.vertices.push_back(verts.f32(uint64_t(k) * 4));
+			}
+		}
+		b.shapes.push_back(s);
+	}
+}
+
+void read_constraints(const View &file, bool ps3, int32_t count, const Pair &pair, std::vector<Constraint> &out) {
+	int size = ps3 ? 228 : 236;
+	View raw = section(file, count, pair, size, "constraint array");
+	for (int32_t i = 0; i < count; i++) {
+		uint64_t at = uint64_t(i) * size;
+		Constraint c;
+		c.flags = raw.u32(at + 0x08);
+		c.type = raw.i32(at + 0x0C);
+		c.bone1 = raw.i32(at + 0x10);
+		c.bone2 = raw.i32(at + 0x14);
+		for (int k = 0; k < 4; k++) {
+			c.frame_q[k] = raw.f32(at + 0x18 + 4 * k);
+		}
+		read_xyz(raw, at + 0x28, c.frame_t);
+		read_xyz(raw, at + 0x34, c.twist_axis);
+		c.hinge_low = raw.f32(at + 0x78);
+		c.hinge_high = raw.f32(at + 0x7C);
+		c.cone = raw.f32(at + 0x80);
+		c.twist_low = raw.f32(at + 0x84);
+		c.twist_high = raw.f32(at + 0x88);
+		c.friction = raw.f32(at + 0x8C);
+		c.compliance = raw.f32(at + 0x90);
+		c.motor = raw.f32(at + (ps3 ? 0x9C : 0xA4));
+		c.strength = raw.f32(at + (ps3 ? 0xA0 : 0xA8));
+		uint64_t name_at = at + (ps3 ? 0xA4 : 0xAC);
+		raw.need(name_at, 64, "constraint particle");
+		for (int k = 0; k < 64 && raw.data[name_at + k]; k++) {
+			c.particle.push_back(char(raw.data[name_at + k]));
+		}
+		out.push_back(c);
+	}
+}
+
+void read_ragdoll(const View &view, bool ps3, Appearance &app) {
+	app.structure_flags = view.u32(0x20, "structure flags");
+	app.ragdoll_degrade = view.i32(0x168, "ragdoll degrade");
+	int size = ps3 ? 176 : 256;
+	View raw = section(view, int64_t(app.bones.size()), view.pair(0x28), size, "bone array");
+	for (size_t i = 0; i < app.bones.size(); i++) {
+		uint64_t base = uint64_t(i) * size;
+		read_shapes(view, ps3, raw, base, app.bones[i]);
+		Pair joints = raw.pair(base + (ps3 ? 0xA0 : 0xE8));
+		read_constraints(view, ps3, int32_t(joints.size / (ps3 ? 228 : 236)), joints, app.bones[i].constraints);
+	}
+	read_constraints(view, ps3, view.i32(0x150, "loop constraint count"), view.pair(0x154), app.loop_constraints);
+}
+
 void read_bones(const View &view, bool ps3, std::vector<Bone> &bones) {
 	int32_t count = view.i32(0x24, "bone count");
 	int size = ps3 ? 176 : 256;
@@ -584,6 +670,16 @@ bool parse_appearance(const uint8_t *data, size_t size, const std::string &build
 			switch_sub_objects(view, extra_raw, extra_count, app.bones.size(), 1, running, app.sub_objects, app.skipped);
 		}
 		assign_fat(view, ps3, app.sub_objects);
+		try {  // a mesh stays usable without its ragdoll
+			read_ragdoll(view, ps3, app);
+			app.ragdoll_read = true;
+		} catch (const FormatError &) {
+			for (Bone &b : app.bones) {
+				b.shapes.clear();
+				b.constraints.clear();
+			}
+			app.loop_constraints.clear();
+		}
 		try {  // a mesh stays usable without its materials (d3sno warns)
 			read_materials(view, ps3, app);
 			app.materials_read = true;

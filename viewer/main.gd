@@ -1331,6 +1331,7 @@ func _show_native_world(name: String) -> void:
 	holder.add_child(axes)
 	axes.add_child(root)
 	model = root
+	_use_observer(g, "observer")
 	camera.set_iso(axes.transform * box if not first else AABB(Vector3(-10, 0, -10), Vector3(20, 2, 20)))
 	if walker != null:
 		camera.follow_node(walker)
@@ -2030,6 +2031,8 @@ func _fill_player_box(g: Object, root: Node3D) -> void:
 const SkillsLib := preload("res://viewer/skills.gd")
 const HudScript := preload("res://viewer/hud.gd")
 const QuestTracker := preload("res://viewer/quest_tracker.gd")
+const JournalScript := preload("res://viewer/journal.gd")
+var journal: Control = null  # the lore journal and the tutorial tips (journal.gd)
 var quest_tracker: Control = null
 const Minimap := preload("res://viewer/minimap.gd")
 const ElitesLib := preload("res://viewer/elites.gd")
@@ -2272,6 +2275,8 @@ func _step_bar(delta: float) -> void:
 	if not hero_dead and now - last_hurt > REGEN_AFTER:
 		life = minf(life_max, life + LIFE_REGEN * life_max * delta)
 	hud.set_life(life, life_max)
+	if life < life_max * 0.5 and not hero_dead and journal != null:  # hurt: the potion tip (once learnt, never)
+		journal.call("show_tutorial", "HealthPotions")
 	_take_gold_near()
 	hud.set_resource(resource_spec[0], resource, top, resource_spec[2])
 	for i in skill_slots.size():
@@ -3665,6 +3670,10 @@ func _die(g: Object, piece: Node3D) -> void:
 	turn_targets.erase(piece)  # a body falls as it stood
 	if scripting != null and scripting.get("g") != null:
 		scripting.call("killed", piece)
+	var mon := String((g.call("actor_info", String(piece.get_meta("actor", ""))) as Dictionary).get("monster", "")) \
+			if g != null else ""
+	if not mon.is_empty():  # its kind's bestiary entry, learnt at the first kill
+		learn_lore(String((g.call("monster_info", mon) as Dictionary).get("lore", "")).get_file().get_basename(), true)
 	for w: Dictionary in wanderers.duplicate():
 		if w["piece"] == piece:
 			wanderers.erase(w)
@@ -4184,6 +4193,8 @@ func _start_world_sound(g: Object, w: Dictionary) -> void:
 		scripting.call("setup", self, g, quests)
 		quests.connect("step_completed", _quest_reward)
 		quests.connect("act_reached", func(act: int) -> void: _on_act_reached.call_deferred(act))
+	if journal != null:
+		journal.call("setup", g, name_locale, quests)
 	if quest_tracker != null:
 		quest_tracker.set("g", g)
 		quest_tracker.set("quests", quests)
@@ -4456,6 +4467,7 @@ func _take(piece: Node3D) -> void:
 			(quests.get("heard") as Dictionary)[cnv] = true
 		talk.call("say", cnv, walker, player_choice, world_actors)
 		_status(String(piece.get_meta("loot_name", "")))
+		learn_lore(String(d.get("lore_name", "")))
 	else:
 		if not add_carried(d["item"]):
 			_status(_word("Not enough inventory space"))
@@ -7076,8 +7088,12 @@ func _drop_lore_page(g: Object, tc: String, at: Vector3, quest_range := "") -> b
 		var lore := _lore_of(g, it)
 		if lore.is_empty() or _read_lore(lore):
 			continue
+		var lore_name := lore.get_file().get_basename()
+		var tag := int(((g.call("actor_info", String(it.get("actor", ""))) as Dictionary).get("sno_tags", {}) as Dictionary).get(TAG_LORE, -1))
+		if tag >= 0:
+			lore_name = String(g.call("sno_name", 59, tag))
 		get_tree().create_timer(DROP_DELAY).timeout.connect(func() -> void:
-			_drop(g, {"item": it, "lore": lore}, at))
+			_drop(g, {"item": it, "lore": lore, "lore_name": lore_name}, at))
 		return true
 	return false
 
@@ -7117,6 +7133,50 @@ func _lore_of(g: Object, it: Dictionary) -> String:
 	var stem := String(g.call("sno_name", 59, sno)) if sno >= 0 else ""
 	var cnv := "Conversation" + char(92) + stem + ".cnv"
 	return cnv if not stem.is_empty() and g.call("has", cnv) else ""
+
+
+## The game's camera (Observer\<name>.obs) for the isometric view: its field of view, its angle above
+## the ground and its distance (the yaw stays ours, 45 degrees as the game's). Clip planes are set per
+## framing (orbit_camera.gd).
+func _use_observer(g: Object, name: String) -> bool:
+	var path := "Observer" + char(92) + name + ".obs"
+	if g == null or not bool(g.call("has", path)):
+		return false
+	var o: Dictionary = g.call("observer_info", path)
+	if float(o.get("distance", 0.0)) <= 0.0 or float(o.get("fov", 0.0)) <= 0.0:
+		return false
+	camera.fov = rad_to_deg(float(o["fov"]))
+	camera.iso_pitch = -float(o["pitch"])
+	camera.follow_distance = float(o["distance"])
+	if camera.iso:
+		camera.pitch = camera.iso_pitch
+		if camera.following:
+			camera.distance = camera.follow_distance
+		camera._apply()
+	return true
+
+
+## A lore entry learnt (journal.gd): its title said on the status line; `voiced`: its conversation
+## read aloud too (a bestiary entry at a first kill, one a script teaches).
+func learn_lore(name: String, voiced := false) -> void:
+	if journal == null or name.is_empty():
+		return
+	var title := String(journal.call("learn_lore", name))
+	if title.is_empty():
+		return
+	_status(_word("New lore") + ": " + title)
+	if voiced:
+		var cnv := String(journal.call("lore_conversation", name))
+		if not cnv.is_empty() and walker != null:
+			if quests != null:
+				(quests.get("heard") as Dictionary)[cnv] = true
+			talk.call("say", cnv, walker, player_choice, world_actors)
+
+
+## A tutorial tip by name (journal.gd: shown when not learnt and allowed now).
+func show_tutorial(name: String) -> void:
+	if journal != null:
+		journal.call("show_tutorial", name)
 
 
 func _read_lore(cnv: String) -> bool:
@@ -10433,6 +10493,8 @@ func _build_ui() -> void:
 	hud_layer.add_child(hud)
 	quest_tracker = QuestTracker.new()
 	hud.add_child(quest_tracker)
+	journal = JournalScript.new()
+	hud.add_child(journal)
 	minimap = Minimap.new()
 	minimap.set("main", self)
 	hud.add_child(minimap)

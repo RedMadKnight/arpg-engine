@@ -230,6 +230,8 @@ struct Monster {
 	int32_t summon_per_cast = 0, summon_max_alive = 0, summon_max_total = 0;
 	float summon_life = 0;
 	int32_t summon_actors[6] = { -1, -1, -1, -1, -1, -1 };
+	// the bestiary lore entry learnt by killing it (group 59, -1 none): record +0x3D8 in every build
+	int32_t lore = -1;
 };
 
 bool parse_monster(const uint8_t *data, size_t size, const std::string &build, Monster &out, std::string &error);

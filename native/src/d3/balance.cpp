@@ -390,6 +390,9 @@ bool parse_monster(const uint8_t *data, size_t size, const std::string &build, M
 				out.summon_actors[i] = v.i32(0x10 + 0x414 + 4 * uint64_t(i));
 			}
 		}
+		if (size >= 0x10 + 0x3DC) {
+			out.lore = v.i32(0x10 + 0x3D8);
+		}
 	} catch (const bin::FormatError &e) {
 		error = e.what();
 		return false;

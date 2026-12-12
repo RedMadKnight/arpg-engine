@@ -5,6 +5,7 @@
 #include "d3/balance.h"
 #include "d3/collision.h"
 #include "d3/light.h"
+#include "d3/journal.h"
 #include "d3/text.h"
 #include "d3/particle.h"
 #include "d3/navigation.h"
@@ -692,6 +693,7 @@ Dictionary D3Game::monster_info(const String &name) {
 	out["summon_life"] = m.summon_life;
 	out["summon_max_alive"] = m.summon_max_alive;
 	out["summon_max_total"] = m.summon_max_total;
+	out["lore"] = from_latin1(m.lore == -1 ? std::string() : path_of(d3::LORE_GROUP, "Lore", "lor", m.lore));
 	d3::MonsterAI ai;  // the brains and skills (Switch), left out when they cannot be read
 	if (d3::parse_monster_ai(bytes.data(), bytes.size(), folder_->build(), ai, message)) {
 		Array brains, skills;
@@ -2591,6 +2593,91 @@ int64_t D3Game::hash33(const String &text) {
 
 // A weather (.wth): its intensity curve, particles, sound, lightning and thunder, and its two sets of
 // fog and sun parameters (not raining, raining); file names resolved, times in seconds.
+// A lore entry (.lor): category, flags, reward level and tier, its conversation (text and voice) and
+// its signature's label in LoreSignatures.stl (-1 none).
+Dictionary D3Game::lore_info(const String &name) {
+	Dictionary out;
+	std::vector<uint8_t> data;
+	if (!read_bytes(to_latin1(name), data)) {
+		return out;
+	}
+	d3::Lore l;
+	std::string message;
+	if (!d3::parse_lore(data.data(), data.size(), folder_->build(), l, message)) {
+		error_ = from_latin1(message);
+		return out;
+	}
+	out["flags"] = int64_t(l.flags);
+	out["category"] = l.category;
+	out["xp_level"] = l.xp_level;
+	out["xp_tier"] = l.xp_tier;
+	out["conversation"] = from_latin1(l.conversation == -1 ? std::string() : path_of(12, "Conversation", "cnv", l.conversation));
+	out["signature"] = l.signature == 0xFFFFFFFF ? int64_t(-1) : int64_t(l.signature);
+	return out;
+}
+
+// A tutorial tip (.tut): flags, fade and recur times (seconds), showings until learned, arrow, offset.
+Dictionary D3Game::tutorial_info(const String &name) {
+	Dictionary out;
+	std::vector<uint8_t> data;
+	if (!read_bytes(to_latin1(name), data)) {
+		return out;
+	}
+	d3::Tutorial t;
+	std::string message;
+	if (!d3::parse_tutorial(data.data(), data.size(), folder_->build(), t, message)) {
+		error_ = from_latin1(message);
+		return out;
+	}
+	out["flags"] = int64_t(t.flags);
+	out["fade"] = t.fade_ticks / 60.0;
+	out["recur"] = t.recur_ticks / 60.0;
+	out["occurrences"] = t.occurrences;
+	out["arrow"] = t.arrow;
+	out["offset"] = Vector2i(t.offset_x, t.offset_y);
+	return out;
+}
+
+// A camera (.obs, Observer): projection, field of view (radians), clip planes, orbit placement (yaw
+// from +y towards +x, pitch above the horizon, distance, offsets), listener, follow springs, shake scale.
+Dictionary D3Game::observer_info(const String &name) {
+	Dictionary out;
+	std::vector<uint8_t> data;
+	if (!read_bytes(to_latin1(name), data)) {
+		return out;
+	}
+	d3::Observer o;
+	std::string message;
+	if (!d3::parse_observer(data.data(), data.size(), folder_->build(), o, message)) {
+		error_ = from_latin1(message);
+		return out;
+	}
+	auto vec = [](const float *f) { return Vector3(f[0], f[1], f[2]); };
+	out["orthographic"] = o.orthographic;
+	out["ortho_height"] = o.ortho_height;
+	out["fov"] = o.fov;
+	out["z_far"] = o.z_far;
+	out["z_near"] = o.z_near;
+	out["max_vel_forward"] = o.max_vel_forward;
+	out["yaw"] = o.yaw;
+	out["pitch"] = o.pitch;
+	out["distance"] = o.distance;
+	out["camera_offset"] = vec(o.camera_offset);
+	out["look_at_offset"] = vec(o.look_at_offset);
+	out["mic_height"] = o.mic_height;
+	out["mic_xy_offset"] = o.mic_xy_offset;
+	out["mic_panning"] = o.mic_panning;
+	out["rolloff"] = o.rolloff;
+	out["min_speed"] = o.min_speed;
+	out["max_speed"] = o.max_speed;
+	out["spring_magnitude"] = o.spring_magnitude;
+	out["spring_stiffness"] = o.spring_stiffness;
+	out["zoom_speed"] = o.zoom_speed;
+	out["orbit_duration"] = o.orbit_duration;
+	out["shake_scale"] = vec(o.shake_scale);
+	return out;
+}
+
 Dictionary D3Game::weather_info(const String &name) {
 	Dictionary out;
 	std::vector<uint8_t> data;
@@ -3266,6 +3353,9 @@ void D3Game::_bind_methods() {
 	ClassDB::bind_static_method("D3Game", D_METHOD("gbid", "name"), &D3Game::gbid);
 	ClassDB::bind_method(D_METHOD("world_info", "name", "placed"), &D3Game::world_info, DEFVAL(Array()));
 	ClassDB::bind_method(D_METHOD("weather_info", "name"), &D3Game::weather_info);
+	ClassDB::bind_method(D_METHOD("lore_info", "name"), &D3Game::lore_info);
+	ClassDB::bind_method(D_METHOD("tutorial_info", "name"), &D3Game::tutorial_info);
+	ClassDB::bind_method(D_METHOD("observer_info", "name"), &D3Game::observer_info);
 	ClassDB::bind_method(D_METHOD("rope_info", "name"), &D3Game::rope_info);
 	ClassDB::bind_method(D_METHOD("string_list", "name"), &D3Game::string_list);
 	ClassDB::bind_method(D_METHOD("particle_info", "name"), &D3Game::particle_info);

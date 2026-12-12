@@ -431,7 +431,11 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 	for reset in ["SetCameraDefaults", "Console_SetCameraDefaults"]:
 		h.set_value(reset, func(_a: Array) -> Array:
 			view.call("clear", 0.5)
+			main.call("_use_observer", main.call("_native_game"), "observer")
 			return [])
+	h.set_value("SetCameraObserver", func(a: Array) -> Array:  # (name): the game's camera of that name
+		main.call("_use_observer", main.call("_native_game"), Lua.to_text(Lua._arg(a, 0)))
+		return [])
 	h.set_value("CameraSetZoom", func(a: Array) -> Array:  # (share, at once, seconds)
 		view.call("zoom", num.call(a, 0, 0.0), 0.0 if at_once.call(a, 1) else num.call(a, 2, 1.0))
 		return [])
@@ -584,7 +588,7 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 	# --- done as nothing (said once in the notes): achievements, rifts, set dungeons, hirelings ---
 	for n in ["ActorInterruptPrimaryPower", "ActorPowerForceInterruptPrimary",
 			"ActorCancelPowerBuff", "PowerRemoveBuffs", "PowerRemoveNegativeBuffs", "PowerRemoveCCBuffs",
-			"PowerIncrementLockGlobalsCounter", "SetCameraObserver",
+			"PowerIncrementLockGlobalsCounter",
 			"MinimapSetUseAltIcon", "SetBossBarTarget", "ActorClearAITether", "ActorClearEnemyTarget", "ActorSetNodePath",
 			"ActorSetWeaponClass", "ActorSetDamageState", "ActorMakeHireling", "ActorSilenceCallouts", "ActorBroadcastLookAt",
 			"ActorScaleHPAndDamageToTieredRiftLevel", "ActorClearBuffsFlaggedForGreaterRiftEntry", "MusicStopOverlays",

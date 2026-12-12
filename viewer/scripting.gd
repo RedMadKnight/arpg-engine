@@ -1548,9 +1548,8 @@ func _build_hydra() -> void:
 	h.set_value("GetMarkerTagGenericScriptConductor", func(a: Array) -> Array:
 		return [_marker_sno(Lua._arg(a, 0), TAG_GENERIC_CONDUCTOR, 54)])
 	h.set_value("ReferenceConversation", func(a: Array) -> Array: return [Lua._arg(a, 0)])
-	# shown as words for now
-	h.set_value("ShowTutorial", func(a: Array) -> Array:
-		main.call("_status", "Tutorial: " + Lua.to_text(Lua._arg(a, 0)))
+	h.set_value("ShowTutorial", func(a: Array) -> Array:  # a tip (journal.gd)
+		main.call("show_tutorial", Lua.to_text(Lua._arg(a, 0)))
 		return [])
 	h.set_value("MusicPlay", func(a: Array) -> Array:
 		_note("music " + Lua.to_text(Lua._arg(a, 0)))
@@ -1598,6 +1597,7 @@ func _build_hydra() -> void:
 	h.set_value("PlayerLearnLore", func(a: Array) -> Array:  # (player, lore entry): kept as a flag
 		var lore := Lua.to_text(Lua._arg(a, 1))
 		_note("lore " + lore)
+		main.call("learn_lore", lore, true)
 		quests.flags["lore:" + lore] = true
 		return [])
 	h.set_value("WaypointActivate", func(a: Array) -> Array:  # (waypoint): kept as a flag

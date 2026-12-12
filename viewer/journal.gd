@@ -1,0 +1,162 @@
+extends Control
+## The game's lore journal and tutorial tips, from its own files (main.gd builds it over the game).
+##
+## Lore (Lore\*.lor): an entry is learnt once (kept as the quest flag "lore:<name>"): from a lore page
+## or book (its actor's lore tag), a script (PlayerLearnLore), or the first kill of a monster type
+## whose .mon names it (its bestiary entry). Its title is Lore.stl at hash33 of its name; its text and
+## voice are its conversation's (main.gd has it read aloud).
+##
+## Tips (Tutorial\*.tut): a script (ShowTutorial) or the game (ours: the first wound to half life)
+## shows one. Its text is Tutorials.stl at hash33 of its name, its title at hash33 of name + "_title";
+## the tip says how long it stays (else TIP_STAYS, ours), how many showings make it learnt (then never
+## again; 0 never learnt), and when it may come again (never when 0). Showings are kept as the quest
+## flags "tutorial:<name>" (count) and "tutorial_at:<name>" (when, seconds since 1970). Where on the
+## screen a tip stands and which side its arrow takes are ours: the files point it at a control the
+## game's code picks.
+
+const TIP_STAYS := 20.0   # seconds a tip that does not fade by itself stays (ours)
+const TIP_FADE := 0.5
+const TIP_WIDTH := 380.0
+
+var g: Object = null
+var locale := "enUS"
+var quests: RefCounted = null  # the hero's story (quests.gd): its flags are kept with the hero
+var lists := {}             # string list -> {hash: text}
+var tip: PanelContainer
+var tip_title: Label
+var tip_text: Label
+var tip_left := 0.0
+var tip_name := ""
+
+
+func _ready() -> void:
+	set_anchors_preset(Control.PRESET_FULL_RECT)
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	tip = PanelContainer.new()
+	tip.visible = false
+	tip.custom_minimum_size = Vector2(TIP_WIDTH, 0)
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.05, 0.04, 0.03, 0.88)
+	style.border_color = Color(0.55, 0.42, 0.22)
+	style.set_border_width_all(2)
+	style.set_corner_radius_all(4)
+	style.set_content_margin_all(10)
+	tip.add_theme_stylebox_override("panel", style)
+	add_child(tip)
+	var box := VBoxContainer.new()
+	tip.add_child(box)
+	var top := HBoxContainer.new()
+	box.add_child(top)
+	tip_title = Label.new()
+	tip_title.add_theme_color_override("font_color", Color(0.93, 0.78, 0.45))
+	tip_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	top.add_child(tip_title)
+	var close := Button.new()
+	close.text = "x"
+	close.flat = true
+	close.pressed.connect(func() -> void: tip_left = minf(tip_left, TIP_FADE))
+	top.add_child(close)
+	tip_text = Label.new()
+	tip_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	tip_text.custom_minimum_size = Vector2(TIP_WIDTH - 20.0, 0)
+	box.add_child(tip_text)
+
+
+func setup(game: Object, text_locale: String, story: RefCounted) -> void:
+	g = game
+	locale = text_locale
+	quests = story
+	lists.clear()
+
+
+func _flags() -> Dictionary:
+	return quests.get("flags") if quests != null else {}
+
+
+func _process(delta: float) -> void:
+	if not tip.visible:
+		return
+	tip_left -= delta
+	var room := get_viewport_rect().size
+	tip.position = Vector2((room.x - tip.size.x) / 2.0, room.y * 0.14)  # high in the middle (ours)
+	tip.modulate.a = clampf(tip_left / TIP_FADE, 0.0, 1.0)
+	if tip_left <= 0.0:
+		tip.visible = false
+		tip_name = ""
+
+
+## A text of a string list by label (its name hashed), in the locale, else in English ("" none).
+func text_of(list: String, label: String) -> String:
+	if g == null:
+		return ""
+	var h := int(g.call("hash33", label))
+	for loc: String in [locale, "enUS"]:
+		var path := "StringList" + char(92) + list + ".stl|" + loc
+		if not lists.has(path):
+			lists[path] = g.call("string_list", path) if bool(g.call("has", path)) else {}
+		var t := String((lists[path] as Dictionary).get(h, ""))
+		if not t.is_empty():
+			return t
+	return ""
+
+
+## The game's text markup made plain: colours dropped, button icons as words (ours).
+static func plain(text: String) -> String:
+	var re := RegEx.create_from_string("\\{/?c_[a-z]+\\}|\\{/?c:[0-9a-fA-F]+\\}|\\{/c\\}")
+	text = re.sub(text, "", true)
+	var icon := RegEx.create_from_string("\\{icon:([a-z0-9_]+)[^}]*\\}")
+	var names := {"lmb": "LMB", "rmb": "RMB", "button1": "LMB", "button2": "RMB", "plus": "Esc"}
+	for m: RegExMatch in icon.search_all(text):
+		var key := m.get_string(1)
+		text = text.replace(m.get_string(), "[" + String(names.get(key, key.to_upper())) + "]")
+	return text.replace("\\n", "\n").strip_edges()
+
+
+## Shows a tip by name when it is not learnt and may come now. True when shown.
+func show_tutorial(name: String) -> bool:
+	var path := "Tutorial" + char(92) + name + ".tut"
+	if g == null or not bool(g.call("has", path)):
+		return false
+	var t: Dictionary = g.call("tutorial_info", path)
+	var flags := _flags()
+	var shown := int(flags.get("tutorial:" + name, 0))
+	var need := int(t.get("occurrences", 1))
+	if need > 0 and shown >= need:
+		return false  # learnt
+	var now := Time.get_unix_time_from_system()
+	if shown > 0 and need != 0:
+		var recur := float(t.get("recur", 0.0))
+		if recur <= 0.0 or now - float(flags.get("tutorial_at:" + name, 0.0)) < recur:
+			return false
+	var body := plain(text_of("Tutorials", name))
+	if body.is_empty():
+		return false  # no text: cut or code-only
+	flags["tutorial:" + name] = shown + 1
+	flags["tutorial_at:" + name] = now
+	tip_name = name
+	tip_title.text = plain(text_of("Tutorials", name + "_title"))
+	tip_title.visible = not tip_title.text.is_empty()
+	tip_text.text = body
+	var fade := float(t.get("fade", 0.0))
+	tip_left = fade if fade > 0.0 else TIP_STAYS
+	tip.modulate.a = 1.0
+	tip.visible = true
+	return true
+
+
+## A lore entry learnt (once): its title ("" when it was known already or is no lore).
+func learn_lore(name: String) -> String:
+	var flags := _flags()
+	if name.is_empty() or flags.has("lore:" + name):
+		return ""
+	flags["lore:" + name] = true
+	var title := plain(text_of("Lore", name))
+	return title if not title.is_empty() else name
+
+
+## A lore entry's conversation (its text and voice), "" when none.
+func lore_conversation(name: String) -> String:
+	var path := "Lore" + char(92) + name + ".lor"
+	if g == null or not bool(g.call("has", path)):
+		return ""
+	return String((g.call("lore_info", path) as Dictionary).get("conversation", ""))

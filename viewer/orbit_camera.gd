@@ -17,6 +17,8 @@ signal follow_changed(on: bool)
 
 const ISO_YAW := PI / 4
 const ISO_PITCH := -0.9
+var iso_pitch := ISO_PITCH   # the isometric view's angle (main.gd: the game's camera, its .obs)
+var follow_distance := 45.0  # and its distance while following
 
 var target := Vector3.ZERO
 var distance := 5.0
@@ -72,7 +74,7 @@ func frame(box: AABB) -> void:
 func set_iso(box: AABB) -> void:
 	iso = true
 	yaw = ISO_YAW
-	pitch = ISO_PITCH
+	pitch = iso_pitch
 	frame(box)
 
 
@@ -81,7 +83,9 @@ func _ready() -> void:
 
 
 ## Follows `node` from now on (the zoom kept, or a close one when the view was far out).
-func follow_node(node: Node3D, close := 45.0) -> void:
+func follow_node(node: Node3D, close := -1.0) -> void:
+	if close < 0.0:
+		close = follow_distance
 	follow = node
 	following = node != null
 	if following:

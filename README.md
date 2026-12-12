@@ -655,6 +655,35 @@ reward kind, +0x38 treasure class, +0x3C experience tier, +0x40 gold tier; Exper
 QuestRewardTier1..7 and QuestRewardGoldTier1..6 at the hero's level): The Fallen Star's last step
 gives 140 experience and 580 gold at level 1 and its treasure class; the panel says so for a while.
 
+### Lore, tutorial tips and the camera
+
+`viewer/journal.gd`, from the game's own files (`native/src/d3/journal.*`: `lore_info`,
+`tutorial_info`, `observer_info`):
+- **Lore** (`Lore\*.lor`: category, flags, reward level and tier, its conversation, its signature
+  in LoreSignatures.stl). An entry is learnt once, from three sources:
+  - a lore page or book: its actor's lore tag;
+  - a script: PlayerLearnLore;
+  - the first kill of a monster type whose `.mon` names its bestiary entry (+0x3E8). This one is
+    read aloud by its conversation, as a script's is.
+  
+  The status line says "New lore" with the title (Lore.stl at hash33 of the entry's name). It is kept
+  as the quest flag `lore:<name>`.
+- **Tips** (`Tutorial\*.tut`: flags, fade and recur times in ticks, showings until learnt, arrow,
+  offset). A script's ShowTutorial shows one, and so does the first wound to half life (HealthPotions:
+  ours, the game decides it in its code). Its title and text come from Tutorials.stl (hash33 of
+  name + "_title" and of name), with the colour markup dropped and the button icons written as words.
+  - It fades after its time (else after 20 s: ours) or with its x.
+  - It counts as learnt after its showings (never when 0).
+  - It may come again only after its recur time.
+  - Where it stands and its arrow are ours: the game's code picks the control it points at.
+- **Camera** (`Observer\*.obs`). The isometric view uses the game's `observer`:
+  - field of view 35 degrees;
+  - 42.2 degrees above the ground;
+  - 98 units from the hero.
+  
+  Its yaw stays ours, 45 degrees as the game's. A script's SetCameraObserver switches to another
+  camera, and SetCameraDefaults goes back to `observer`.
+
 ### Monsters
 
 Each monster's AI behaviour (`.aib`, its states by slot) and states (`.ais`, lists of decisions:
@@ -1253,7 +1282,7 @@ checks that the fixtures are what the generators write, and runs both test scrip
 | Path | What it holds |
 |---|---|
 | `core/` | Export reading, independent of the viewer: `GameCatalog` (the game folder's actor names and the d3sno commands that list and export them), `ExportIndex` (manifest), `AnimCatalog` (animations of an actor), `ModelLoader` (glTF loading, axes, binding animations to a skeleton), `Outfit` (which parts and textures a look and an equipment choice show), `Attachments` (hardpoints and where an attached appearance goes), `D3snoServer` (one long-running `d3sno serve`) |
-| `viewer/` | The viewer and the game: `main.gd` (the scene: worlds, actors, the hero, combat, loot on the ground), `menus.gd` (start screen, game menu, options, loading screen), `heroes.gd` (hero saves), `quests.gd` (quest steps and ranges), `scripting.gd` and `lua_vm.gd` (scripts and conductors on our Lua 5.1 interpreter), `quest_tracker.gd` (the quest panel), `talk.gd` (conversations), `brains.gd` (monster AI), `loot.gd` (treasure, items, experience), `skills.gd` and `skills_panel.gd`, `inventory.gd`, `shop.gd` (vendors), `attributes_panel.gd`, `hud.gd`, `waypoints.gd`, `audio.gd` and `sfx.gd`, `game_text.gd` (the game's words in the chosen language), `dungeon.gd` (our layout of generated worlds), `particle_system.gd`, `marker_info.gd`, `stand_ins.gd`, `orbit_camera.gd`, `WalkMap` (`walk_map.gd`: the walkable squares merged into one grid, its connected areas, and A* paths over it), and the shaders |
+| `viewer/` | The viewer and the game: `main.gd` (the scene: worlds, actors, the hero, combat, loot on the ground), `menus.gd` (start screen, game menu, options, loading screen), `heroes.gd` (hero saves), `quests.gd` (quest steps and ranges), `scripting.gd` and `lua_vm.gd` (scripts and conductors on our Lua 5.1 interpreter), `quest_tracker.gd` (the quest panel), `journal.gd` (lore and tutorial tips), `talk.gd` (conversations), `brains.gd` (monster AI), `loot.gd` (treasure, items, experience), `skills.gd` and `skills_panel.gd`, `inventory.gd`, `shop.gd` (vendors), `attributes_panel.gd`, `hud.gd`, `waypoints.gd`, `audio.gd` and `sfx.gd`, `game_text.gd` (the game's words in the chosen language), `dungeon.gd` (our layout of generated worlds), `particle_system.gd`, `marker_info.gd`, `stand_ins.gd`, `orbit_camera.gd`, `WalkMap` (`walk_map.gd`: the walkable squares merged into one grid, its connected areas, and A* paths over it), and the shaders |
 | `native/` | The native module: `src/d3/` the readers (plain C++), `src/d3_game.*` the `D3Game` class for GDScript, `tools/d3read.cpp`, `godot-cpp/` (submodule) |
 | `tests/` | Headless tests, the synthetic export and the synthetic archive; `native_tests.gd` checks the native module, `native_read.gd` hashes files read by it from a game folder |
 

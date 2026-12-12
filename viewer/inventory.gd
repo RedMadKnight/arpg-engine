@@ -229,6 +229,21 @@ func _let_go(put := true) -> void:
 	if not put or data.is_empty() or main == null:
 		return
 	var from := String(data["from"])
+	var stash: Control = main.get("stash_panel")
+	if from == "stash":  # from the stash: to the backpack, the doll, or elsewhere in the stash
+		var short := not held_moved and Time.get_ticks_msec() - held_since < CLICK_MS
+		if short:
+			stash.call("take", data["entry"])
+		elif stash.call("cell_at", pointer) != Vector2i(-1, -1):
+			stash.call("move", data["entry"], stash.call("cell_at", pointer))
+		elif _over(bag):
+			stash.call("take", data["entry"], _bag_cell_at(bag, Vector2.ZERO))
+		elif _doll_slot() >= 0 and stash.call("take", data["entry"]):
+			if _doll_slot() in (main.call("_slots_for", data["item"]) as Array):
+				main.call("equip", data["item"], _doll_slot())
+		changed.emit()
+		refresh()
+		return
 	if not held_moved and Time.get_ticks_msec() - held_since < CLICK_MS:  # a click
 		if not main.call("socket_into", data["item"]):  # a gem being set goes into this item, else
 			if from == "bag":
@@ -248,6 +263,10 @@ func _let_go(put := true) -> void:
 		elif from == "doll" and slot != int(data["slot"]) and slot in (main.call("_slots_for", data["item"]) as Array):
 			main.call("unequip", int(data["slot"]))
 			main.call("equip", data["item"], slot)  # a ring to the other hand
+	elif stash != null and _over(stash):  # into the stash (from the doll: taken off first)
+		if from == "doll":
+			main.call("unequip", int(data["slot"]))
+		stash.call("put", data["item"], stash.call("cell_at", pointer))
 	elif main.get("shop_panel") != null and _over(main.get("shop_panel")):
 		if from == "doll":
 			main.call("unequip", int(data["slot"]))

@@ -294,6 +294,13 @@ shop (sold), the window elsewhere (stays put) or the world (dropped on the groun
 without moving is still a click (equip, take off). The hero's see-through overlay no longer marks
 the hero's own limbs: what stands in front within the hero's own upright cylinder does not count.
 
+**The town's stash** (`viewer/stash.gd`, ours): New Tristram's chest (`Player_Shared_Stash`, gizmo
+Shared Stash) opens a stash of 3 tabs of 7 x 10 cells beside the inventory. It is the account's,
+shared by all its heroes, and kept in `user://stash.json` beside the heroes folder (the game keeps
+it on its servers). Items are held and put as in the backpack; a short click sends one to the
+backpack, a right click on a carried item sends it to the stash. It closes with Esc, its button, or
+when the hero walks away.
+
 **Music and buttons**: the start screens and the loading screen play the game's title screen
 playlist (music_titlescreen.mus), until the world's own music starts. Buttons click
 (UI_Generic_Button_Click, in the menus UI_Console_mainMenu_click) and the menus' buttons sound when

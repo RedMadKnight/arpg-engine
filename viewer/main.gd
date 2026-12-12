@@ -1992,6 +1992,9 @@ const GameTextLib := preload("res://viewer/game_text.gd")
 const InventoryLib := preload("res://viewer/inventory.gd")
 const ShopLib := preload("res://viewer/shop.gd")
 var shop_panel: PanelContainer = null  # a vendor's goods (shop.gd)
+const StashLib := preload("res://viewer/stash.gd")
+const GIZMO_STASH := 25
+var stash_panel: PanelContainer = null  # the account's stash in town (stash.gd)
 const HeroesLib := preload("res://viewer/heroes.gd")
 ## The campaign's first place: Act I's Tristram outskirts, New Tristram's world (it takes over a
 ## minute to build; the loading screen shows meanwhile).
@@ -2214,8 +2217,9 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 			return
 		if shop_panel.visible or inventory_panel.visible or skills_panel.visible or waypoint_panel.visible \
-				or attributes_panel.visible:
+				or attributes_panel.visible or stash_panel.visible:
 			shop_panel.call("close_shop")
+			stash_panel.call("close_stash")
 			inventory_panel.visible = false  # Esc closes the panels first
 			skills_panel.visible = false
 			waypoint_panel.visible = false
@@ -3954,7 +3958,7 @@ func _dress_menus() -> void:
 	menus.call("localize", words)
 	hud.set("word", _word)
 	var frame: StyleBox = MenusLib._style(native, "options", 0.5)
-	for panel: PanelContainer in [inventory_panel, skills_panel, shop_panel]:
+	for panel: PanelContainer in [inventory_panel, skills_panel, shop_panel, stash_panel]:
 		panel.theme = menus.theme_art
 		if frame != null:
 			panel.add_theme_stylebox_override("panel", frame)
@@ -5614,6 +5618,9 @@ func drop_carried(item: Dictionary) -> void:
 ## A right click on a carried item: a health potion is drunk, a gem picked up to be set in a socket
 ## (a second right click puts it back), anything else dropped.
 func use_carried(item: Dictionary) -> void:
+	if stash_panel != null and stash_panel.visible:
+		stash_panel.call("put", item)  # the stash open: a right click puts it there
+		return
 	if shop_panel != null and shop_panel.visible:
 		if loot != null and loot.call("is_quest", item):
 			_status("%s: %s" % [_item_name(item), _word("Cannot sell this item")])
@@ -5930,6 +5937,16 @@ func _arrive_to_use() -> void:
 		elif not talk.call("talk", piece, walker, player_choice, world_actors):
 			_status("%s has nothing to say" % _creature_name(piece))
 		return
+	if _gizmo_of(piece) == GIZMO_STASH and stash_panel != null:  # the stash: opened, every time
+		var opening := _use_item(piece)
+		if not opening.is_empty():  # its opening, when its actor has one
+			picked = piece
+			_play_on_picked(opening)
+		_change_look(piece, MESSAGE_USED)
+		stash_panel.call("open_stash", piece)
+		if not inventory_panel.visible:
+			inventory_panel.call("toggle")
+		return
 	if piece.get_meta("looted", false) and not _is_door(piece):
 		return  # used once already: no second drop, no second opening
 	for twin in _twins(piece):
@@ -5952,6 +5969,11 @@ func _arrive_to_use() -> void:
 const TAG_TREASURE := 0x10350
 const GIZMO_DOOR := 0
 const GIZMO_LORE := 65
+
+
+func _gizmo_of(piece: Node3D) -> int:
+	var g := _native_game()
+	return int((g.call("actor_info", String(piece.get_meta("actor", ""))) as Dictionary).get("gizmo_type", -1)) if g != null else -1
 
 
 func _is_door(piece: Node3D) -> bool:
@@ -9010,6 +9032,9 @@ func _build_ui() -> void:
 	shop_panel = ShopLib.new()
 	shop_panel.main = self
 	menu_layer.add_child(shop_panel)
+	stash_panel = StashLib.new()
+	stash_panel.main = self
+	menu_layer.add_child(stash_panel)
 	skills_panel = SkillsPanelLib.new()
 	skills_panel.main = self
 	menu_layer.add_child(skills_panel)

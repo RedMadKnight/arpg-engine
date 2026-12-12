@@ -198,8 +198,8 @@ from what the scripts compare it with: PlayerGetClass "Barb", "DHunter", "Monk",
 "Crusader", "Necromancer" (Diablo's shadow clones compare with "Necro", the Spirit Well with
 "Necromancer"; the well's is taken), PlayerGetGender and ActorGetGender "M"/"F", a hit point share
 from 0 to 1, the teams, the level area and scene. Ours: one player, no hirelings, normal difficulty;
-queued moves go at once; ActorSetInvulnerable stops blows. Weather, powers cast by scripts, minimap
-pings, achievements, rifts and set dungeons do nothing yet (each said once in the script notes).
+queued moves go at once; ActorSetInvulnerable stops blows. Weather, minimap pings, achievements,
+rifts and set dungeons do nothing yet (each said once in the script notes).
 Monsters and gizmos some steps want that no marker places are not done yet.
 
 The scripts' camera and effects. `viewer/script_view.gd` takes the view for the Camera calls as the
@@ -213,10 +213,16 @@ leaves the game playable), a camera shake is 0.4 s. `viewer/effect_groups.gd` pl
 groups (`.efg`, read natively by `D3Game.effect_group_info` after d3sno's EffectGroupDefinition and
 EffectItem layout rows: each item a message-triggered event laid out as an actor's, after a weight
 and a hash) for ActorPlayEffectGroup and its kin: each item after its delay, by its attach kind, a
-particle system on the actor's hardpoint (or at the place, for a marker), a sound, an effect actor,
-a camera shake; lights and explosions are not shown yet; a group that picks (nMaxToPick) draws its
+particle system or a light on the actor's hardpoint (or at the place, for a marker), a sound, an
+effect actor, a camera shake; explosions are not shown yet; a group that picks (nMaxToPick) draws its
 items by weight. A system that runs forever stays until ActorRemoveComplexEffect or its actor goes.
 A rope between two actors is played at the first, an effect from one actor to another at the second.
+Powers the scripts cast (ActorTriggerPowerAtFeet, AtTarget, AtTargetsFeet, QActorPower) are shown from
+the power's tags (d3sno's names): the caster plays its Animation Tag, its casting and generic effect
+groups play on it, its Contact Frame and Target Impact effect groups on the target 0.5 s later (ours),
+its buffs' effect groups on the target for 8 s (ours), its Projectile Actor flies to the target and
+its Explosion and Ground Impact actors show where it lands. What a power does (damage, a buff's
+numbers) is not done: its formulas are not read.
 
 A marker's Script 1-6 tags name `.scr` files (`script_info`: the message map of events and
 handlers, and the compiled Lua 5.1 chunk, after d3sno `scripts.py` and `luachunk.py`);

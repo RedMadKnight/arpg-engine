@@ -1,8 +1,8 @@
 extends Node
 ## The game's effect groups (.efg, D3Game.effect_group_info) played on an actor or at a place, for the
 ## scripts' ActorPlayEffectGroup and its kin: each item after its delay, by its attach kind, a particle
-## system (on the actor's hardpoint, when the actor has a body), a sound, an effect actor, a camera
-## shake; lights and explosions are not shown yet. When the group picks (nMaxToPick above 0), that many
+## system and a light (on the actor's hardpoint, when the actor has a body), a sound, an effect actor, a
+## camera shake; explosions are not shown yet. When the group picks (nMaxToPick above 0), that many
 ## items are drawn by weight; else all are played. A particle system that runs forever stays until the
 ## script removes the group (ActorRemoveComplexEffect) or its actor goes; one that ends is freed after
 ## its duration and outro (and LINGER more for its last particles, ours).
@@ -11,6 +11,7 @@ const LINGER := 2.0
 const ACTOR_LINGER := 5.0     # an effect actor's time (ours, as a power's effect)
 const ATTACH_ACTOR := 0
 const ATTACH_PARTICLE := 1
+const ATTACH_LIGHT := 2
 const ATTACH_SOUND := 3
 const ATTACH_SHAKE := 11
 
@@ -116,6 +117,22 @@ func _item(g: Object, handle: int, item: Dictionary, piece: Node3D, app: String,
 			var p: Dictionary = (main.get("particle_infos") as Dictionary).get(file, {})
 			if not bool(p.get("infinite", false)):
 				_free_later(node, float(p.get("duration", 0.0)) + float(p.get("outro", 0.0)) + LINGER)
+		ATTACH_LIGHT:
+			if not file.ends_with(".lit"):
+				return
+			var light: Light3D = main.call("game_light", g, file)
+			if light == null:
+				return
+			if piece != null:
+				light.position = main.call("_hardpoint_position", g, app, int(item.get("hardpoint", 0))) if not app.is_empty() else Vector3.ZERO
+				piece.add_child(light)
+			else:
+				light.position = at
+				main.walker.get_parent().add_child(light)
+			playing[handle].append(light)
+			var l: Dictionary = (main.get("light_infos") as Dictionary).get(file, {})
+			if not (int(l.get("flags", 0)) & 1):  # bit 0: it lasts until removed
+				_free_later(light, float(l.get("duration", 0)) / 60.0 + 0.1)
 		ATTACH_SOUND:
 			if file.ends_with(".snd") and main.get("sfx") != null:
 				main.sfx.call("play_at", file, piece.global_position if piece != null else main.walker.get_parent().to_global(at))
@@ -128,6 +145,106 @@ func _item(g: Object, handle: int, item: Dictionary, piece: Node3D, app: String,
 		ATTACH_SHAKE:
 			if view != null:
 				view.call("shake")
+
+
+# --- powers the scripts cast (ActorTriggerPowerAt*, QActorPower) ---
+# What is shown, from the power's tags (d3sno cov_tags names): the caster plays its Animation Tag
+# (0x40200); its casting and generic effect groups play on the caster, its Contact Frame effect group
+# and Target Impact effect group on the target CONTACT_TIME later, its buffs' effect groups (Buff 0..31)
+# on the target for BUFF_TIME; its Projectile Actor flies from the caster to the target at
+# PROJECTILE_SPEED, and its Explosion and Ground Impact actors show where it lands (or at the contact
+# time when it has none). What the power does (damage, buffs' numbers) is not done: its formulas are
+# not read. The female casting groups are played when the male ones are missing. CONTACT_TIME and
+# BUFF_TIME are ours.
+const TAG_ANIMATION := 0x40200
+const CASTER_GROUPS := [0x40204, 0x40801, 0x40205, 0x40600, 0x40203]
+const CASTER_GROUPS_FEMALE := [0x40851, 0x40854]
+const TARGET_GROUPS := [0x40800, 0x40802, 0x40107]
+const TARGET_GROUPS_FEMALE := [0x40853, 0x40855]
+const TAG_PROJECTILE := 0x40100
+const LANDING_ACTORS := [0x40101, 0x40102]
+const BUFF_FIRST := 0x42000           # Buff 0 .. 9 are 0x42000 .. 0x42009, Buff 10 .. 31 0x42010 .. 0x42031
+const CONTACT_TIME := 0.5
+const BUFF_TIME := 8.0
+const PROJECTILE_SPEED := 60.0
+const PROJECTILE_HEIGHT := 4.0
+var power_tags := {}                  # power file -> {tag: value}
+
+
+func _tags_of(g: Object, power: String) -> Dictionary:
+	if not power_tags.has(power):
+		var out := {}
+		var maps: Dictionary = (g.call("power_info", power) as Dictionary).get("maps", {}) if g.call("has", power) else {}
+		for records: Array in maps.values():
+			for r: Dictionary in records:
+				if r["value"] is int and int(r["value"]) > 0 and not out.has(int(r["tag"])):
+					out[int(r["tag"])] = int(r["value"])
+		power_tags[power] = out
+	return power_tags[power]
+
+
+func _group_name(g: Object, handle: int) -> String:
+	return String(g.call("sno_name", 14, handle))
+
+
+static func _is_buff_tag(tag: int) -> bool:
+	return (tag >= 0x42000 and tag <= 0x42009) or (tag >= 0x42010 and tag <= 0x42019) \
+			or (tag >= 0x42020 and tag <= 0x42029) or (tag >= 0x42030 and tag <= 0x42031)
+
+
+## The power `name` cast by `caster` (a node, or null at `from`) at `target` (a node, or null at `to`).
+## False when there is no such power.
+func cast(name: String, caster: Node3D, from: Vector3, target: Node3D, to: Vector3) -> bool:
+	var g: Object = main.call("_native_game")
+	var power := name if name.ends_with(".pow") else "Power\\" + name + ".pow"
+	if g == null or not bool(g.call("has", power)) or main.walker == null or not is_instance_valid(main.walker):
+		return false
+	var tags := _tags_of(g, power)
+	if caster != null:
+		from = caster.position
+		if tags.has(TAG_ANIMATION) and caster != main.walker:
+			main.call("play_scripted_once", caster, tags[TAG_ANIMATION])
+		if tags.has(TAG_ANIMATION) and target != null and target != caster:
+			main.call("_face_actor_to", caster, target.position)
+	if target != null:
+		to = target.position
+	var male := CASTER_GROUPS.any(func(t: int) -> bool: return tags.has(t))
+	for t: int in (CASTER_GROUPS if male else CASTER_GROUPS_FEMALE):
+		if tags.has(t):
+			play(_group_name(g, tags[t]), caster, from)
+	var hits := TARGET_GROUPS.filter(func(t: int) -> bool: return tags.has(t))
+	if hits.is_empty():
+		hits = TARGET_GROUPS_FEMALE.filter(func(t: int) -> bool: return tags.has(t))
+	for t: int in tags:
+		if _is_buff_tag(t):
+			var h := play(_group_name(g, tags[t]), target, to)
+			if h != 0:
+				get_tree().create_timer(BUFF_TIME).timeout.connect(func() -> void: remove(h))
+	var land := func() -> void:
+		var spot: Vector3 = target.position if target != null and is_instance_valid(target) else to
+		for t: int in hits:
+			play(_group_name(g, tags[t]), target if target != null and is_instance_valid(target) else null, spot)
+		for t: int in LANDING_ACTORS:
+			if tags.has(t):
+				var actor := "Actor\\" + String(g.call("sno_name", 1, tags[t])) + ".acr"
+				var node: Node3D = main.call("effect_at", actor, spot)
+				if node != null:
+					_free_later(node, ACTOR_LINGER)
+	var shot := "Actor\\" + String(g.call("sno_name", 1, tags[TAG_PROJECTILE])) + ".acr" if tags.has(TAG_PROJECTILE) else ""
+	var lift := Vector3(0, 0, PROJECTILE_HEIGHT)
+	var flying: Node3D = main.call("effect_at", shot, from + lift, atan2(to.y - from.y, to.x - from.x)) \
+			if not shot.is_empty() and from.distance_to(to) > 1.0 else null
+	if flying != null:
+		var time := from.distance_to(to) / PROJECTILE_SPEED
+		var t := create_tween()
+		t.tween_property(flying, "position", to + lift, time)
+		t.tween_callback(func() -> void:
+			if is_instance_valid(flying):
+				flying.queue_free()
+			land.call())
+	else:
+		get_tree().create_timer(CONTACT_TIME).timeout.connect(land)
+	return true
 
 
 func _free_later(node: Node, seconds: float) -> void:

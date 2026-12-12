@@ -1707,31 +1707,9 @@ func _place_gizmos(root: Node3D, gizmos: Dictionary) -> void:
 func _place_game_lights(g: Object, root: Node3D, markers: Array) -> int:
 	var made: Array[Light3D] = []
 	for m: Dictionary in markers:
-		var name := String(m["light"])
-		if not light_infos.has(name):
-			light_infos[name] = g.call("light_info", name) if g.call("has", name) else {}
-		var info: Dictionary = light_infos[name]
-		var states: Array = info.get("states", [])
-		var type := int(info.get("type", -1))
-		if states.is_empty() or type == 0 or type < 0:
+		var light := game_light(g, String(m["light"]))
+		if light == null:
 			continue
-		var state: Dictionary = states[0]
-		var light: Light3D
-		if type == 2:
-			var spot := SpotLight3D.new()
-			spot.spot_range = float(_first_node(state, "radius", 10.0))
-			var falloff := float(_first_node(state, "falloff", 0.0))
-			spot.spot_angle = rad_to_deg(falloff) if falloff > 0.0 else 45.0
-			light = spot
-		else:
-			var omni := OmniLight3D.new()
-			omni.omni_range = float(_first_node(state, "radius", 10.0))
-			light = omni
-		var colour: Variant = _first_node(state, "color", Color.WHITE)
-		light.light_color = colour if colour is Color else Color.WHITE
-		light.light_energy = maxf(float(_first_node(state, "intensity", 1.0)), 0.0)
-		light.shadow_enabled = false
-		light.name = "Light_" + name.get_file().get_basename()
 		light.transform = Transform3D(_basis_of(m["rotation"]), m["position"])
 		root.add_child(light, true)
 		made.append(light)
@@ -1744,6 +1722,36 @@ func _place_game_lights(g: Object, root: Node3D, markers: Array) -> int:
 				l.visible = on)
 		world_box.add_child(box)
 	return made.size()
+
+
+## A .lit file as a Godot light, as _place_game_lights reads it (also an effect group's lights); null
+## for a directional light or none.
+func game_light(g: Object, name: String) -> Light3D:
+	if not light_infos.has(name):
+		light_infos[name] = g.call("light_info", name) if g.call("has", name) else {}
+	var info: Dictionary = light_infos[name]
+	var states: Array = info.get("states", [])
+	var type := int(info.get("type", -1))
+	if states.is_empty() or type == 0 or type < 0:
+		return null
+	var state: Dictionary = states[0]
+	var light: Light3D
+	if type == 2:
+		var spot := SpotLight3D.new()
+		spot.spot_range = float(_first_node(state, "radius", 10.0))
+		var falloff := float(_first_node(state, "falloff", 0.0))
+		spot.spot_angle = rad_to_deg(falloff) if falloff > 0.0 else 45.0
+		light = spot
+	else:
+		var omni := OmniLight3D.new()
+		omni.omni_range = float(_first_node(state, "radius", 10.0))
+		light = omni
+	var colour: Variant = _first_node(state, "color", Color.WHITE)
+	light.light_color = colour if colour is Color else Color.WHITE
+	light.light_energy = maxf(float(_first_node(state, "intensity", 1.0)), 0.0)
+	light.shadow_enabled = false
+	light.name = "Light_" + name.get_file().get_basename()
+	return light
 
 
 ## The navigation and collision of each scene: the walkable squares as one green overlay, the

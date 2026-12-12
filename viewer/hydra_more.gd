@@ -470,10 +470,30 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 			effects.call("remove", int(handle))
 		return [])
 
-	# --- done as nothing (said once in the notes): powers cast by scripts, weather,
+	# --- powers cast by scripts (effect_groups.gd `cast`: their looks; what they do is not done) ---
+	var cast := func(caster: Variant, power: Variant, target: Variant) -> void:
+		var name := Lua.to_text(power)
+		var c: Node3D = piece_of.call(caster)
+		var t: Node3D = piece_of.call(target)
+		var from: Vector3 = s.call("_position", caster) if caster is float else Vector3.ZERO
+		var to: Vector3 = s.call("_position", target) if target is float else from
+		if not bool(effects.call("cast", name, c, from, t, to)):
+			s.call("_note", "power %s: none" % name)
+	h.set_value("ActorTriggerPowerAtFeet", func(a: Array) -> Array:  # (actor, power)
+		cast.call(Lua._arg(a, 0), Lua._arg(a, 1), Lua._arg(a, 0))
+		return [])
+	for at_target in ["ActorTriggerPowerAtTarget", "ActorTriggerPowerAtTargetsFeet", "ActorTriggerBrainStancePowerAtTargetsFeet"]:
+		h.set_value(at_target, func(a: Array) -> Array:  # (caster, target, power)
+			cast.call(Lua._arg(a, 0), Lua._arg(a, 2), Lua._arg(a, 1))
+			return [])
+	h.set_value("QActorPower", func(a: Array) -> Array:  # (actor, power, target)
+		var aim: Variant = Lua._arg(a, 2)
+		cast.call(Lua._arg(a, 0), Lua._arg(a, 1), aim if aim is float else Lua._arg(a, 0))
+		return [])
+
+	# --- done as nothing (said once in the notes): weather,
 	# minimap pings, achievements, rifts, set dungeons, hirelings ---
-	for n in ["ActorTriggerPowerAtFeet", "ActorTriggerPowerAtTarget", "ActorTriggerPowerAtTargetsFeet", "QActorPower",
-			"ActorTriggerBrainStancePowerAtTargetsFeet", "ActorInterruptPrimaryPower", "ActorPowerForceInterruptPrimary",
+	for n in ["ActorInterruptPrimaryPower", "ActorPowerForceInterruptPrimary",
 			"ActorCancelPowerBuff", "PowerRemoveBuffs", "PowerRemoveNegativeBuffs", "PowerRemoveCCBuffs",
 			"PowerIncrementLockGlobalsCounter", "PowerPlayRopeActorToActor", "SetCameraObserver",
 			"WeatherIntensityOverride", "WeatherOverride", "WeatherTriggerLightning", "ClearWeatherOverride",

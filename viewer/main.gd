@@ -1130,7 +1130,7 @@ func _show_native_world(name: String) -> void:
 	var animated := 0
 	var symbols := 0
 	var actor_apps := {}
-	var marks: Array = _resolve_encounters(g, name, w.get("markers", []))
+	var marks: Array = _campaign_marks(_resolve_encounters(g, name, w.get("markers", [])))
 	_find_waypoints(g, name, scenes, marks)
 	var marked := 0
 	for m: Dictionary in marks:
@@ -4911,6 +4911,28 @@ var arrive_tag := 0                 # that anim tag, played on the hero once the
 var ways_armed := true              # false after arriving, until the hero steps away from every way
 var world_builds := {}              # world -> whether it has scenes to build (generated worlds have none)
 const WAY_REACH := 6.0              # how near the hero must come to a way to take it
+
+
+## The markers the campaign has: a labelled marker set (conditional, made only while its label is
+## active) that holds an adventure mode actor (x1_OpenWorld, AdventureMode, the rifts' X1_LR_) is the
+## adventure mode's, and all of it is left out (in New Tristram: Tyrael of Heaven, Lorath Nahr, the
+## random item NPC, the rift obelisks). Our reading: the label's name is not in the game balance's
+## label table, so the set is known by what it holds.
+const ADVENTURE_ACTOR_WORDS := ["openworld", "adventuremode", "x1_lr_"]
+
+
+func _campaign_marks(marks: Array) -> Array:
+	var adventure := {}
+	for m: Dictionary in marks:
+		var label := int(m.get("label", -1))
+		if label == -1 or adventure.has(label):
+			continue
+		var actor := String(m.get("actor", "")).get_file().to_lower()
+		if ADVENTURE_ACTOR_WORDS.any(func(word: String) -> bool: return actor.contains(word)):
+			adventure[label] = true
+	if adventure.is_empty():
+		return marks
+	return marks.filter(func(m: Dictionary) -> bool: return not adventure.has(int(m.get("label", -1))))
 
 
 ## A marker with a destination world (tags Specified World, Entrance Name To Find): its destination

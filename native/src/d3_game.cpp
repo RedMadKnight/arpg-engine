@@ -2026,6 +2026,7 @@ Dictionary D3Game::world_info(const String &name, const Array &placed) {
 		d["rotation"] = Quaternion(real_t(p.rotation[0]), real_t(p.rotation[1]), real_t(p.rotation[2]), real_t(p.rotation[3]));
 		d["scale"] = p.marker.scale();
 		d["conditional"] = p.conditional;
+		d["label"] = p.label;  // its set's label (a GameBalance label's index; -1: always active)
 		d["hash"] = int64_t(int32_t(p.marker.name_hash));  // signed, as the scripts' hashes
 		Array links;  // d3sno Marker.ptMarkerLinks: [the linked marker's hash, the link's group hash]
 		for (const auto &link : p.marker.links) {

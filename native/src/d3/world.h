@@ -123,6 +123,7 @@ struct PlacedMarker {
 	double position[3] = { 0, 0, 0 };
 	double rotation[4] = { 0, 0, 0, 1 };
 	bool conditional = false;
+	int32_t label = -1;  // its set's label (-1: always active)
 };
 
 struct WorldLayout {

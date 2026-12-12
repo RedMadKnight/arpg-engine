@@ -614,7 +614,10 @@ and a shield looks the same from the export and read directly.
 
 **Game worlds (read directly)** lays out a world (`Worlds\*.wrl`): each scene's terrain mesh at its
 place, and at each actor marker the mesh of its actor in the actor's default look (markers of
-conditional sets are drawn too, and counted). Each actor whose anim set has a Neutral animation (else
+conditional sets are drawn too, and counted, except the adventure mode's: a labelled set holding an
+x1_OpenWorld, AdventureMode or X1_LR_ actor is left out with all it holds, so New Tristram has no
+Tyrael of Heaven, Lorath Nahr or rift obelisk in the campaign; the marker's `label` is its set's).
+Each actor whose anim set has a Neutral animation (else
 Unalert Neutral; the tags as d3sno's `cov_tags.tsv` names them) plays it in a loop, from a random
 point; only the actors near what the camera looks at move, the rest hold their pose. Monsters and
 critters (the actor's `eType`) with a Town Walk or Walk animation rest a few seconds, then walk along

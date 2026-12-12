@@ -424,6 +424,7 @@ WorldLayout lay_out_world(const WorldFile &world, const std::map<uint32_t, Scene
 				double mq[4] = { marker.rotation[0], marker.rotation[1], marker.rotation[2], marker.rotation[3] };
 				quat_multiply(q, mq, p.rotation);
 				p.conditional = !set->second.always_active();
+				p.label = set->second.label;
 				place(std::move(p));
 			}
 		}

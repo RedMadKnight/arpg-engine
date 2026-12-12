@@ -145,11 +145,13 @@ func spring(piece: Node3D) -> void:
 	# its Death 1: a fall of its own (a log's roll, stones coming down), else (a chandelier, a brazier:
 	# the game drops them by physics, their Death 1 is the broken pose where it hangs) that pose,
 	# then the whole of it falls under gravity until its lowest bone meets the floor
+	var start_low := _lowest(piece)
 	var length: float = main.call("_act_once", g, piece, main.get("TAG_DEATH"), true, 0.05, false)
-	var dropped := length < OWN_FALL
+	# a hanging one (a chandelier, a brazier) falls at once, its Death 1 played on the way down: its
+	# fall takes the same time wherever the hero is (a brazier's 3.3 s Death no longer holds it up)
+	var dropped := length < OWN_FALL or start_low >= LAND_HEIGHT
 	if dropped:
 		length = _drop(piece)
-	var start_low := _lowest(piece)
 	var info: Dictionary = g.call("actor_info", String(piece.get_meta("actor", "")))
 	var sfx: Object = main.get("sfx")
 	for e: Dictionary in info.get("events", []):
@@ -208,8 +210,12 @@ func _drop(piece: Node3D) -> float:
 	var start := sk.global_position
 	var fall: Tween = main.create_tween()
 	fall.tween_method(func(t: float) -> void:
-		if is_instance_valid(sk):
-			sk.global_position = start - Vector3(0.0, minf(0.5 * GRAVITY * t * t, height), 0.0)
+		if not is_instance_valid(sk):
+			return
+		sk.global_position = start - Vector3(0.0, minf(0.5 * GRAVITY * t * t, height), 0.0)
+		var low := _lowest(piece)  # its animation may carry it lower meanwhile: never under the floor
+		if low < 0.0:
+			sk.global_position.y -= low
 		, 0.0, time, time)
 	return time
 
@@ -226,6 +232,7 @@ func _lands(t: Dictionary) -> void:
 		return
 	_strikes(t)
 	var g: Object = main.call("_native_game")
+	main.call("_actor_player", piece).pause()  # its animation stops where it lies: the pieces fly from there
 	main.call("_set_look", piece, BROKEN_LOOK)  # its pieces in place of the whole (a chandelier's arms)
 	main.call("_shatter", g, piece, true)
 	var sink: Tween = main.create_tween()

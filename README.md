@@ -469,7 +469,13 @@ these with physics (their Death animation is one frame, named "_Ragdoll"), so we
 (the bones of its skeleton, each on its own) from the blow under gravity, turning, to the floor in
 about a second (ours); the remains sink away after 6 s. The parts a thing shows only when broken or
 opened (its broken look's pieces, an opened chest's lid) are hidden when it is made, so they take their
-textures when its look changes.
+textures when its look changes. An opened bookcase spills what the actors of its name with "_Books"
+or "_Paper" after hold (trDun_Cath_BookcaseShelves_B_Books, _Wide_Paper_A to C): each plays its one
+animation once where the bookcase stands (the books tumbling out, the pages drifting down) and lies
+in its last pose, also when the world is built again (which actors the game spawns there is our
+reading of their names). A thing used once (opened, looted, broken, a trap's chain pulled: all but
+doors, the stash and Cain's book) is used up: it is not used again and the pointer passes over it,
+as over scenery, so a click there walks to the ground behind it (ours).
 
 The shop's goods are held under the pointer as the backpack's are: a click buys an item, a drag
 buys it into the backpack cell or onto the doll slot it is let go over, and a release elsewhere
@@ -484,9 +490,10 @@ in its name: the chandelier chains) brings down the trap its marker links to (a 
 names a trap marker's hash in the same scene; of two traps with that hash, the nearer one still
 standing); those of gizmo 60 come down when the hero comes near. A trap plays its Death 1: a fall of
 its own (a log stack's roll, a punji trap's snap), or for a chandelier only the broken pose where
-it hangs (the game drops it by physics), after which ours drops it under gravity until its lowest
-bone meets the floor; a brazier's animation tears it loose and the same drop takes it down the rest
-of the way. When it meets the floor (or halfway through the animation of one that stands on the
+it hangs (the game drops it by physics). Ours drops a hanging one (a chandelier, a brazier) at once
+under gravity until its lowest bone meets the floor, its Death 1 played on the way down, so it lands
+about a second after it is set off wherever the hero is (a brazier's 3.3 s Death used to hold it up
+first). When it meets the floor (or halfway through the animation of one that stands on the
 floor), its landing sounds play and every monster within its size (at least 11 units; a log's along
 its length and 28 units across) is hurt: an ordinary one dies, an elite loses 30 % of its life; the
 hero is not hurt. Its animation over, it shows its appearance's second look, "b" (the loose pieces:

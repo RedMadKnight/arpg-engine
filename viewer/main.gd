@@ -6730,6 +6730,11 @@ func _arrive_to_use() -> void:
 	piece.set_meta("opened", true)
 	_change_look(piece, MESSAGE_USED)
 	_open_treasure(piece)
+	_spill(piece)
+	if not _is_door(piece) and _gizmo_of(piece) != GIZMO_IDENTIFY_ALL:
+		piece.set_meta("looted", true)  # used up (ours): no second use, the pointer passes over it
+		if not used_things.has(_thing_key(piece)):
+			_mark_used(piece, "opened")
 	traps.switch_used(piece)  # a trap's switch: its trap comes down
 	if scripting.get("g") != null:  # objective 3 (Use Actor) and the scripts' Gizmo Operate
 		scripting.call("operated", piece)
@@ -6742,6 +6747,46 @@ func _arrive_to_use() -> void:
 const TAG_TREASURE := 0x10350
 const GIZMO_DOOR := 0
 const GIZMO_LORE := 65
+const GIZMO_IDENTIFY_ALL := 71  # Cain's book: used again and again
+
+
+## Whether a thing is used up: opened, looted or broken once, and not a door or the stash (those open
+## every time). The pointer passes over it, as over scenery (ours).
+func _spent(piece: Node3D) -> bool:
+	return piece.get_meta("looted", false) and not piece.has_meta("loot") and not piece.get_meta("creature", false) \
+			and not _is_door(piece) and _gizmo_of(piece) != GIZMO_STASH
+
+
+## What falls out of a thing opened: the actors named as it with "_Books" or "_Paper.." after (a
+## bookcase's trDun_Cath_BookcaseShelves_A_Books and _A_Paper, _Wide_Paper_A to C), each playing its
+## one animation (the books tumbling out of the shelves, the pages drifting down) once where the thing
+## stands, then lying in its last pose; the thing's own opening shows its shelves emptied (its look
+## "b"). Which actors the game spawns there is our reading of their names. `settled`: shown at their
+## end at once (the world built again).
+const SPILL_SUFFIXES := ["_Books", "_Paper", "_Paper_A", "_Paper_B", "_Paper_C"]
+
+
+func _spill(piece: Node3D, settled := false) -> void:
+	var g := _native_game()
+	var actor := String(piece.get_meta("actor", ""))
+	if g == null or not actor.ends_with(".acr") or not is_instance_valid(piece) or piece.get_parent() == null:
+		return
+	for suffix: String in SPILL_SUFFIXES:
+		var name := actor.get_basename() + suffix + ".acr"
+		if not g.call("has", name):
+			continue
+		var info: Dictionary = g.call("actor_info", name)
+		var app := String(info.get("appearance", ""))
+		var spilled := _world_piece(g, app, info.get("looks", []), name) if g.call("has", app) else null
+		if spilled == null:
+			continue
+		spilled.name = "Spill"
+		spilled.transform = piece.transform
+		spilled.set_meta("actor", name)
+		spilled.set_meta("app", app)
+		piece.get_parent().add_child(spilled)
+		if _act_once(g, spilled, TAG_NEUTRAL, true, 0.0, false) >= 0.0 and settled:
+			_settle_pose.call_deferred(spilled)
 
 
 func _gizmo_of(piece: Node3D) -> int:
@@ -6794,6 +6839,7 @@ func _restore_used() -> void:
 					b["gone"] = true
 			continue
 		piece.set_meta("opened", true)
+		_spill(piece, true)
 		var item := _use_item(piece)
 		if item.is_empty():
 			continue
@@ -8307,6 +8353,8 @@ func _pick_actor(at: Vector2) -> Node3D:
 	for piece in world_actors:
 		if not is_instance_valid(piece) or not piece.is_visible_in_tree():
 			continue
+		if walker != null and piece.get_meta("looted", false) and _spent(piece):
+			continue  # used up: clicked through, to the ground behind it
 		var feet := piece.global_position
 		if camera.is_position_behind(feet):
 			continue

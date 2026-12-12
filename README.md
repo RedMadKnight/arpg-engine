@@ -741,7 +741,14 @@ between standing and walking; characters (and the hero) stop rather than walk th
 When the hero comes within 22 units, a wandering monster or critter stops, stands and slowly turns
 to face it, and wanders on a little after the hero has gone (the reach and the turn are our own; the
 game's monsters notice by their AI). That is how the townsfolk and critters move; foes follow
-their own AI (Monsters, above). Meshes with a skeleton blend with a depth pre-pass, so
+their own AI (Monsters, above). Critters (actor type 6) stop no one and are stopped by no one. One
+whose actor tag 0x14016 Critter Can Be Squished is set (rats, beetles, spiders, snakes; not the
+chickens and frogs) is squished when the hero walks over it (within the hero's body radius plus its
+cylinder radius): it plays Death 1, then lies as Dead 1, as a slain monster does, and the effect
+groups its death animation names play on it, its blood splat and its sound. Such a group chosen by
+topology (`nEffectWeightMethod` 12, EFFECT_WEIGHT_BY_TOPOLOGY, as `master_phys_death`) plays the
+item at the actor's Topology (actor tag 0x10450): a rat's 6 is the tiny red splat (our reading of
+the order). Meshes with a skeleton blend with a depth pre-pass, so
 hair behind a head stays behind the face. Designer symbols (`eType` 9, such as the large clear spheres
 that mark path ends) are counted, not drawn. So are these helper gizmos:
 - Gizmo Type 28 Spawner and 44 Trigger, whose meshes are pink rings and coloured volumes;

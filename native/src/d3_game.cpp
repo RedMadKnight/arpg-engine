@@ -1881,6 +1881,14 @@ Dictionary D3Game::actor_info(const String &name) {
 		sno_tags[int64_t(t.first)] = t.second;
 	}
 	out["sno_tags"] = sno_tags;
+	Dictionary tags;  // tag -> int or float (the other records of the actor's tag map)
+	for (const auto &t : links.int_tags) {
+		tags[int64_t(t.first)] = t.second;
+	}
+	for (const auto &t : links.float_tags) {
+		tags[int64_t(t.first)] = t.second;
+	}
+	out["tags"] = tags;
 	out["flags"] = int64_t(links.flags);
 	out["scale_min"] = links.scale_min;
 	out["scale_delta"] = links.scale_delta;
@@ -2002,8 +2010,8 @@ Array D3Game::animation_info(const String &ani_name) {
 		d["has_data"] = p.has_data;
 		// per tick (60 a second): the root motion an in-place animation stands for (d3sno export W19-5)
 		d["average_velocity"] = Vector3(p.average_velocity[0], p.average_velocity[1], p.average_velocity[2]);
-		// the keyed attachments: {time (seconds), trigger, attach, group, file (a sound's or a particle
-		// system's path, else ""), footstep}
+		// the keyed attachments: {time (seconds), trigger, attach, group, file (a sound's, a particle
+		// system's or an effect group's path, else ""), footstep}
 		Array events;
 		for (const d3::AniEvent &e : p.events) {
 			Dictionary ev;
@@ -2012,6 +2020,7 @@ Array D3Game::animation_info(const String &ani_name) {
 			ev["attach"] = e.attach;
 			ev["group"] = e.group;
 			ev["file"] = from_latin1(e.attach == 3 && e.group == 40 ? path_of(40, "Sound", "snd", e.handle)
+					: (e.attach == 0 || e.attach == 1) && e.group == 14 ? path_of(14, "EffectGroup", "efg", e.handle)
 					: e.attach == 1 ? path_of(27, "Particle", "prt", e.handle) : std::string());
 			ev["footstep"] = e.footstep;
 			ev["chance"] = e.chance;

@@ -60,7 +60,7 @@ func play(name: String, piece: Node3D, at: Vector3, other: Node3D = null, ends :
 	var app := ""
 	if piece != null:
 		app = String((g.call("actor_info", String(piece.get_meta("actor", ""))) as Dictionary).get("appearance", ""))
-	for item: Dictionary in _picked(info):
+	for item: Dictionary in _picked(info, piece):
 		var wait := float(item.get("delay", 0.0)) + randf() * float(item.get("delay_delta", 0.0))
 		if wait <= 0.0:
 			_item(g, handle, item, piece, app, at, other, ends)
@@ -93,9 +93,21 @@ func remove(handle: int) -> void:
 	playing.erase(handle)
 
 
-## The items played: all, or nMinToPick..nMaxToPick of them drawn by weight.
-func _picked(info: Dictionary) -> Array:
+## The items played: by topology (nEffectWeightMethod 12, EFFECT_WEIGHT_BY_TOPOLOGY: the item at the
+## actor's Topology, actor tag 0x10450, as master_phys_death's ten: a rat's 6 is red_tiny, a ghost's 9
+## ghost_death; our reading of the order), else all, or nMinToPick..nMaxToPick of them drawn by weight.
+const WEIGHT_BY_TOPOLOGY := 12
+const TAG_TOPOLOGY := 0x10450
+func _picked(info: Dictionary, piece: Node3D = null) -> Array:
 	var items: Array = info.get("items", [])
+	if int(info.get("weight_method", 0)) == WEIGHT_BY_TOPOLOGY and not items.is_empty():
+		var topology := 0
+		var g: Object = main.call("_native_game")
+		if piece != null and g != null:
+			var actor := String(piece.get_meta("actor", ""))
+			if not actor.is_empty() and bool(g.call("has", actor)):
+				topology = int(((g.call("actor_info", actor) as Dictionary).get("tags", {}) as Dictionary).get(TAG_TOPOLOGY, 0))
+		return [items[clampi(topology, 0, items.size() - 1)]]
 	var most := int(info.get("max_pick", 0))
 	if most <= 0 or most >= items.size():
 		return items

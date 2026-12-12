@@ -553,6 +553,10 @@ bool parse_actor_links(const uint8_t *data, size_t size, const std::string &buil
 			}
 			if (t.type == 2 && t.value != -1) {
 				links.sno_tags.emplace_back(t.tag, t.value);
+			} else if (t.type == 1) {
+				links.float_tags.emplace_back(t.tag, t.as_float());
+			} else if (t.type != 2 && t.type != 4) {
+				links.int_tags.emplace_back(t.tag, t.value);
 			}
 		}
 		struct Row {

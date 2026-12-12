@@ -3959,6 +3959,7 @@ func _step_walker(delta: float) -> void:
 			walker.position = next
 			left = 0.0
 		_move_body(walker)
+		_squish_under_hero()
 	if walk_path.is_empty() and walker_player != null:
 		walker_player.play(&"idle", BLEND_TIME)
 	if walk_path.is_empty() and use_target != null:
@@ -8113,6 +8114,64 @@ func _move_body(body: Node3D) -> void:
 	body_square[body] = sq
 
 
+## A placed actor's critter kind, once per actor: [a critter (actor type 6), it can be squished (actor
+## tag 0x14016 Critter Can Be Squished), its cylinder radius].
+const TAG_CAN_BE_SQUISHED := 0x14016
+var critter_kinds := {}
+func _critter(piece: Node3D) -> Array:
+	var actor := String(piece.get_meta("actor", ""))
+	if not critter_kinds.has(actor):
+		var g := _native_game()
+		var info: Dictionary = g.call("actor_info", actor) if g != null and not actor.is_empty() and bool(g.call("has", actor)) else {}
+		var critter := int(info.get("type", 0)) == ACTOR_CRITTER
+		critter_kinds[actor] = [critter, critter and int((info.get("tags", {}) as Dictionary).get(TAG_CAN_BE_SQUISHED, 0)) != 0,
+				float(info.get("cylinder_radius", 0.5))]
+	return critter_kinds[actor]
+
+
+## The hero steps on a critter that can be squished: it dies where it is (its Death 1, then Dead 1,
+## as a slain monster's), and the effect groups its death animation names play on it (the splat and
+## its sound). Within BODY_RADIUS and the critter's cylinder radius of the hero's place (ours).
+func _squish_under_hero() -> void:
+	var g := _native_game()
+	if g == null:
+		return
+	var at := Vector2(walker.position.x, walker.position.y)
+	var sq := Vector2i(floori(at.x / 2.5), floori(at.y / 2.5))
+	for dy in range(-1, 2):
+		for dx in range(-1, 2):
+			for other: Node3D in (bodies.get(sq + Vector2i(dx, dy), []) as Array).duplicate():
+				if other == walker or not is_instance_valid(other) or not other.is_visible_in_tree() \
+						or other.get_meta("dead", false):
+					continue
+				var kind := _critter(other)
+				if not bool(kind[1]):
+					continue
+				var reach := BODY_RADIUS + float(kind[2]) * other.scale.x
+				if Vector2(other.position.x, other.position.y).distance_to(at) <= reach:
+					_squish(g, other)
+
+
+func _squish(g: Object, piece: Node3D) -> void:
+	_die(g, piece)
+	var death := _act_animation(g, piece, TAG_DEATH)
+	if death.is_empty() or effect_groups == null:
+		return
+	for perm: Dictionary in g.call("animation_info", death):
+		for e: Dictionary in perm.get("events", []):
+			var file := String(e.get("file", ""))
+			if not file.ends_with(".efg"):
+				continue
+			var wait := float(e.get("time", 0.0))
+			if wait <= 0.0:
+				effect_groups.call("play", file, piece, piece.position)
+			else:
+				get_tree().create_timer(wait).timeout.connect(func() -> void:
+					if is_instance_valid(piece):
+						effect_groups.call("play", file, piece, piece.position))
+		break  # the first permutation
+
+
 ## Whether `body` moving from `from` to `to` comes nearer than two body radii to another character
 ## (walking away from one it already touches is allowed, so none gets stuck).
 func _bumps(body: Node3D, from: Vector3, to: Vector3) -> bool:
@@ -8123,6 +8182,8 @@ func _bumps(body: Node3D, from: Vector3, to: Vector3) -> bool:
 			for other: Node3D in bodies.get(sq + Vector2i(dx, dy), []):
 				if other == body or not is_instance_valid(other) or not other.is_visible_in_tree():
 					continue  # someone absent at this point of the story stops no one
+				if bool(_critter(other)[0]) or bool(_critter(body)[0]):
+					continue  # a critter (a rat, a beetle) is walked over, and walks round no one
 				var o := Vector2(other.position.x, other.position.y)
 				var d_to := o.distance_to(Vector2(to.x, to.y))
 				if d_to < limit and d_to < o.distance_to(Vector2(from.x, from.y)):

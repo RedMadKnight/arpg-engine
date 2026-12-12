@@ -15,7 +15,8 @@ uniform sampler2D depth_tex : hint_depth_texture, filter_linear;
 uniform float soft_range = 0.0;    // soft particles (the map's name says soft): fade within this of what is behind
 uniform float aspect = 1.0;
 uniform bool premultiply = false;  // blend_premul_alpha: the colour times its alpha here (straight textures)        // the frame's height / width in pixels (a 32x128 ray: 4)
-uniform vec4 frames[32];           // the texture's frames: x, y, width, height in 0..1
+uniform vec4 frames[64];           // the texture's frames: x, y, width, height in 0..1
+uniform bool frames_on_mask = false;  // the flipbook is the alpha texture's (a torch's flameAlpha); the colour tiles
 uniform int frame_count = 1;
 uniform vec2 uv_scale = vec2(1.0);
 uniform vec2 scroll = vec2(0.0);   // texture units per second
@@ -54,8 +55,13 @@ void vertex() {
 	int f = clamp(int(INSTANCE_CUSTOM.z + 0.5), 0, max(frame_count - 1, 0));
 	vec4 rect = frame_count > 0 ? frames[f] : vec4(0.0, 0.0, 1.0, 1.0);
 	vec2 uv = vec2(UV.x, UV.y);
-	frame_uv = frame_count > 1 ? rect.xy + uv * rect.zw : uv * uv_scale + scroll * TIME;
-	mask_uv = frame_count > 1 ? frame_uv : uv * mask_uv_scale + mask_scroll * TIME;
+	if (frames_on_mask) {
+		frame_uv = uv * uv_scale + scroll * TIME;
+		mask_uv = rect.xy + uv * rect.zw;
+	} else {
+		frame_uv = frame_count > 1 ? rect.xy + uv * rect.zw : uv * uv_scale + scroll * TIME;
+		mask_uv = frame_count > 1 ? frame_uv : uv * mask_uv_scale + mask_scroll * TIME;
+	}
 }
 
 void fragment() {

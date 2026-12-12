@@ -17,6 +17,7 @@ extends Node3D
 
 const SHADER := preload("res://viewer/particle.gdshader")
 const MAX_PARTICLES := 200
+const MAX_FRAMES := 64                    # a flipbook's frames the shader holds (some fires have 36 or 64)
 const BLENDS := {"additive": "blend_add", "alpha": "blend_mix", "premultiplied": "blend_premul_alpha",
 		"subtractive": "blend_sub", "unknown": "blend_mix"}
 const FLAT_FACINGS := [1, 3, 9, 10, 12]   # UP, POSTER_ON_ARROW, GROUND, GROUND_PROJECTION, FRISBEE
@@ -139,15 +140,22 @@ func setup(data: Dictionary, tokens: Dictionary, albedo: Array, mask: Array) -> 
 	material.shader = shaders[blend]
 	material.set_shader_parameter("albedo_tex", albedo[0])
 	var rects: Array = albedo[1] if albedo.size() > 1 else []
-	frame_count = clampi(rects.size(), 1, 32)
+	# a torch's flame: one still colour texture under a flipbook of alpha frames (flameAlpha, 24): the
+	# frames are the mask's then, the colour tiled and scrolled over the card
+	var mask_rects: Array = mask[1] if mask.size() > 1 and mask[0] != null else []
+	var on_mask := rects.size() <= 1 and mask_rects.size() > 1
+	if on_mask:
+		rects = mask_rects
+	material.set_shader_parameter("frames_on_mask", on_mask)
+	frame_count = clampi(rects.size(), 1, MAX_FRAMES)
 	var packed: Array[Vector4] = []
-	for i in 32:
+	for i in MAX_FRAMES:
 		var r: Rect2 = rects[i] if i < rects.size() else Rect2(0, 0, 1, 1)
 		packed.append(Vector4(r.position.x, r.position.y, r.size.x, r.size.y))
 	material.set_shader_parameter("frames", packed)
 	material.set_shader_parameter("frame_count", frame_count)
 	# a card has its frame's proportions (our reading: a 32x128 ray is drawn four times as long as wide)
-	var size := (albedo[0] as Texture2D).get_size()
+	var size := ((mask[0] if on_mask else albedo[0]) as Texture2D).get_size()
 	var first: Rect2 = rects[0] if not rects.is_empty() else Rect2(0, 0, 1, 1)
 	if size.x > 0 and first.size.x > 0:
 		material.set_shader_parameter("aspect", clampf(first.size.y * size.y / (first.size.x * size.x), 0.125, 8.0))
@@ -171,13 +179,15 @@ func setup(data: Dictionary, tokens: Dictionary, albedo: Array, mask: Array) -> 
 		var scale: Vector2 = t["uv_scale"]
 		scale = Vector2(scale.x if scale.x != 0.0 else 1.0, scale.y if scale.y != 0.0 else 1.0)
 		var scroll: Vector2 = ((t["scroll_min"] as Vector2) + (t["scroll_max"] as Vector2)) / 2.0
-		if t["texture"] == albedo_name:
-			material.set_shader_parameter("uv_scale", scale)
-			material.set_shader_parameter("scroll", scroll)
+		var flipbook: bool = t["texture"] == (mask_name if on_mask else albedo_name)
+		if flipbook:
 			first_frame = int(t["first_frame"])
 			last_frame = int(t["last_frame"])
 			frame_rate = float(t["frame_rate"])
-		elif t["texture"] == mask_name:
+		if t["texture"] == albedo_name:
+			material.set_shader_parameter("uv_scale", scale)
+			material.set_shader_parameter("scroll", scroll)
+		elif t["texture"] == mask_name and not on_mask:
 			material.set_shader_parameter("mask_uv_scale", scale)
 			material.set_shader_parameter("mask_scroll", scroll)
 	if last_frame <= first_frame and frame_count > 1:

@@ -281,6 +281,12 @@ skills, the potion, the town portal, sound and the panels are bound by the playe
 key; a key in use swaps), kept in the settings. The bar's last slot is the potion belt: its key
 (R) drinks the first health potion carried; it shows how many and the potion's cooldown.
 
+**The pinned camera keeps the hero in sight** (C, `viewer/orbit_camera.gd`, ours): when the world's
+meshes come between the hero's body and the camera (segments tested against the meshes' triangles),
+the camera comes in to just before them; when that would bring it nearer than 45% of the chosen
+distance it rises to a steeper angle instead, and it goes back to the chosen distance and angle once
+the way is clear, smoothly both ways.
+
 **Music and buttons**: the start screens and the loading screen play the game's title screen
 playlist (music_titlescreen.mus), until the world's own music starts. Buttons click
 (UI_Generic_Button_Click, in the menus UI_Console_mainMenu_click) and the menus' buttons sound when

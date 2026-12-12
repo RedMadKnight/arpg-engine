@@ -1045,7 +1045,7 @@ func set_hero_classes(classes: Array) -> void:
 			pick_class = i
 			_show_create())
 		b.toggle_mode = true
-		b.custom_minimum_size = Vector2(238, 38) if create_dialog != null else Vector2(320, 46)
+		b.custom_minimum_size = Vector2(238, 36) if create_dialog != null else Vector2(320, 46)
 		class_grid.add_child(b)
 		b.set_meta("en", String(classes[i][0]))
 		b.text = tr_word(String(classes[i][0]))
@@ -1593,11 +1593,29 @@ var select_dialog: Control = null
 var create_dialog: Control = null
 const SELECT_SKIP := ["blizzconwindow", "acticons", "hardcoresummary", "hardcorehero", "seasonhero", "hardcoreseasonhero",
 		"animationlightbox", "newpurchasedslot", "buyheroslot_button", "rebirthherobutton", "undeleteherobutton",
-		"heroselect_listframe_f2p", "regionvalue", "heroslotsavailable", "heroselectlist"]
+		"heroselect_listframe_f2p", "regionvalue", "heroslotsavailable"]
 const CREATE_SKIP := ["createhardcoreherocheckbox", "createseasonherocheckbox", "upgradecontainer", "animationlightbox",
-		"hardcorehero", "seasonhero", "hardcoreseasonhero", "battletag", "classskillvideo", "heronamehotspot",
-		"heronameerrorcontainer", "classoptions", "skillradiobuttons", "classradiobuttons", "genderradiobuttons"]
+		"hardcorehero", "seasonhero", "hardcoreseasonhero", "battletag", "heronamehotspot",
+		"heronameerrorcontainer", "skillradiobuttons", "classradiobuttons", "genderradiobuttons"]
 const CLASS_KEYS := ["barbarian", "crusader", "demonhunter", "monk", "necromancer", "witchdoctor", "wizard"]
+const CLASS_TEXT := ["Barbarian", "Crusader", "DemonHunter", "Monk", "Necromancer", "WitchDoctor", "Wizard"]
+
+
+## `c` inside the game's node `name` of `d`, filling it (the game lays its nodes out to the screen's
+## sides: a node of ours follows its place); its own children hidden.
+func _inside(d: Control, name: String, c: Control) -> bool:
+	var n: Control = d.node(name)
+	if n == null:
+		return false
+	for k in n.get_children():
+		(k as CanvasItem).visible = false
+	if c.get_parent() != null:
+		c.get_parent().remove_child(c)
+	c.custom_minimum_size = Vector2.ZERO
+	n.add_child(c)
+	c.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	n.mouse_filter = Control.MOUSE_FILTER_PASS
+	return true
 
 
 func _into(d: Control, c: Control, rect: Rect2) -> void:
@@ -1624,11 +1642,29 @@ func _use_game_heroes() -> void:
 		(child as CanvasItem).visible = false
 	heroes_screen.add_child(d)
 	var scroll := hero_list.get_parent() as Control
-	_into(d, scroll, Rect2(48, 124, 245, 404))
+	if _inside(d, "heroselectlist", scroll):
+		scroll.offset_left = 26  # inside the list's frame (heroselect_listframe)
+		scroll.offset_top = 6
+		scroll.offset_bottom = -6
 	var create_button: Control = d.node("createherobutton")
-	if create_button != null:
-		_into(d, create_button, Rect2(51, 538, 238, 40))
-	_into(d, loading, Rect2(361, 645, 238, 30))
+	var list_box: Control = d.node("heroselectlist")
+	if create_button != null and list_box != null:  # under the list (the game stacks it there)
+		create_button.reparent(list_box, false)
+		create_button.anchor_left = 0.0
+		create_button.anchor_right = 1.0
+		create_button.anchor_top = 1.0
+		create_button.anchor_bottom = 1.0
+		create_button.offset_left = 30
+		create_button.offset_right = -8
+		create_button.offset_top = 8
+		create_button.offset_bottom = 48
+		create_button.visible = true
+	var select_button: Control = d.node("selectherobutton")
+	if select_button != null:
+		loading.reparent(select_button, false)
+		loading.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
+		loading.offset_top = 4
+		loading.offset_bottom = 34
 	var play := heroes_screen.find_child("Play", true, false) as Button
 	d.on("selectherobutton", func() -> void: play.pressed.emit())
 	d.on("createherobutton", open_create)
@@ -1649,22 +1685,40 @@ func _use_game_heroes() -> void:
 	create_screen.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	create_screen.add_child(c)
 	class_grid.add_theme_constant_override("v_separation", 2)
-	_into(c, class_grid, Rect2(40, 160, 238, 290))
-	_into(c, name_edit, Rect2(400, 584, 200, 32))
+	_inside(c, "classoptions", class_grid)
+	_inside(c, "heronameinput", name_edit)
 	name_edit.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
 	name_edit.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
 	create_note.autowrap_mode = TextServer.AUTOWRAP_WORD
-	_into(c, create_note, Rect2(150, 584, 206, 33))
+	var name_box: Control = c.node("heronameinput")
+	if name_box != null:  # left of the name box, where the game shows its error
+		create_note.reparent(name_box, false)
+		create_note.set_anchors_preset(Control.PRESET_TOP_LEFT)
+		create_note.custom_minimum_size = Vector2.ZERO
+		create_note.position = Vector2(-215, -6)
+		create_note.size = Vector2(205, 34)
 	for g: Array in [["malebutton", false], ["femalebutton", true]]:
 		c.on(g[0], func() -> void:
 			pick_female = g[1]
 			_show_create())
+	c.show_node("classskillvideo", true)  # main.gd plays the class's film in it
 	c.on("createherobutton", _create_hero)
 	c.on("backbutton", func() -> void:
 		create_screen.visible = false
 		open_heroes())
 	for b in class_grid.get_children():
-		(b as Control).custom_minimum_size = Vector2(238, 38)
+		(b as Control).custom_minimum_size = Vector2(238, 36)
+
+
+## The game's text with its gendered parts ("|5his words:her words;") for the chosen gender.
+func _gendered(text: String) -> String:
+	var re := RegEx.create_from_string("\\|\\d([^:;|]*):([^;|]*);")
+	var out := text
+	var m := re.search(out)
+	while m != null:
+		out = out.substr(0, m.get_start()) + m.get_string(2 if pick_female else 1) + out.substr(m.get_end())
+		m = re.search(out, m.get_start())
+	return out
 
 
 ## The chosen class's title and words at the right, the chosen gender's button lit.
@@ -1672,8 +1726,16 @@ func _create_dialog_state(actor: String) -> void:
 	if create_dialog == null:
 		return
 	var base := actor.get_file().get_basename().to_lower().replace("_", "")
-	for key: String in CLASS_KEYS:
-		create_dialog.show_node("classcontainer." + key, base.contains(key) or (key == "necromancer" and base.contains("necro")))
+	for i in CLASS_KEYS.size():
+		var key: String = CLASS_KEYS[i]
+		var this: bool = base.contains(key) or (key == "necromancer" and base.contains("necro"))
+		create_dialog.show_node("classcontainer." + key, this)
+		if this:  # the game's words for the class: a summary and three lines by the skill icons
+			var word: String = CLASS_TEXT[i]
+			create_dialog.set_text("classsummary", _gendered(UiDialogLib.text_of_key("Bnet_Classes:%sSummary" % word)))
+			for n in 3:
+				create_dialog.set_text("classdescription%d" % (n + 1),
+						_gendered(UiDialogLib.text_of_key("Bnet_Classes:%sDescription%d" % [word, n + 1])))
 	for g: Array in [["malebutton", false], ["femalebutton", true]]:
 		var b := create_dialog.node(g[0]) as BaseButton
 		if b != null:

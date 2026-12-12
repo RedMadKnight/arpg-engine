@@ -798,7 +798,9 @@ The game's own windows are used in place of ours once the game folder is open:
 - **select hero** (`BattleNetHeroSelect.ui`): our list of saved heroes in its frame, its Create,
   Select, Delete and Cancel buttons; the chosen hero's name, level and class in its summary.
 - **create hero** (`BattleNetHeroCreate.ui`): our class list and name box on its places, its
-  male/female, Create and Back buttons, and the chosen class's title, emblem and skills at the right.
+  male/female, Create and Back buttons. At the right the chosen class's title and emblem, its film
+  (Hero_Create_<class>) in the square, and the game's words for it (Bnet_Classes: <Class>Summary and
+  <Class>Description1-3 by the skill icons), their "|5his:her;" parts for the chosen gender.
 - **options** (`Options.ui`, its controls window): our pages (video, sound, gameplay, keys) and
   buttons inside the game's frame; the game's own rows are not used.
 - **the bar** (`GameHUDPC.ui`):

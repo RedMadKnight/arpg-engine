@@ -5874,8 +5874,15 @@ func _preview_hero(actor: String, hero: Dictionary) -> void:
 		return
 	var creating: Control = menus.get("create_screen")
 	if cutscene != null and creating != null and creating.visible and hero.is_empty():
-		# the class's film behind Create New Hero (Hero_Create_Barb ...), over the background art
-		cutscene.call("loop_behind", menus.get("start"), 2, "Hero_Create_" + String(_film_hero(actor)[0]), creating)
+		# the class's film (Hero_Create_Barb ...): in the game's window, in its square at the top right
+		# under the square's frame; else behind Create New Hero, over the background art
+		var film := "Hero_Create_" + String(_film_hero(actor)[0])
+		var dialog: Control = menus.get("create_dialog")
+		var square: Control = dialog.call("node", "classskillvideo") if dialog != null else null
+		if square != null:
+			cutscene.call("loop_behind", square, 0, film, creating)
+		else:
+			cutscene.call("loop_behind", menus.get("start"), 2, film, creating)
 	for c in preview_stage.get_children():
 		c.queue_free()
 	preview_stage.rotation = Vector3.ZERO

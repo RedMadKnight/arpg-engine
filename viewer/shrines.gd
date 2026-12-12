@@ -85,6 +85,8 @@ func use(piece: Node3D) -> bool:
 		_free(buffs[kind]["fx"])
 	buffs[kind] = {"until": _now() + BUFF_TIME, "fx": _on_hero(ON_HERO, 0.0)}
 	main.call("_status", "%s: %d s" % [name, int(BUFF_TIME)])
+	if main.get("hud") != null:  # its icon at once
+		main.get("hud").call("set_buffs", left())
 	return true
 
 

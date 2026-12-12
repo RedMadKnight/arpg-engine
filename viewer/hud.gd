@@ -29,8 +29,14 @@ var frame: Control = null   # the game's player frame (ConsoleHUD.ui) at the bot
 ## creature's, an elite's minion's, and the special one (champions, rares, uniques, bosses). The bounty
 ## target's and the avenger's are not ours.
 var frame_bars := {}
+## The frame's buff slots (buffslot1 to 14, a row of 7 above the life bar, then another above it),
+## each with the buff's icon and the seconds left: set_buffs fills them.
+var buff_slots: Array = []  # [slot Control, TextureRect, Label]
+## The buffs' icons in the game's 2DUIBuffIcons (Buff_<name>); ours for the kinds it has none of.
+const BUFF_ICONS := {"Blessed": "Buff_Blessed", "Enlightened": "Buff_Enlightened", "Fortune": "Buff_Fortune",
+		"Frenzied": "Buff_Frenzied", "Reloaded": "Buff_Skill", "Skill": "Buff_Skill", "Hoarder": "Buff_Fortune"}
 const FRAME_SKIP := ["hp_bar_bounty", "hp_bar_avenger", "online",
-		"fastaccessmenu", "eventlist", "cooplootp1trail", "cooplootp1", "cooplootfx", "buffs", "buffs1", "skillsparent",
+		"fastaccessmenu", "eventlist", "cooplootp1trail", "cooplootp1", "cooplootfx", "skillsparent",
 		"hudnotify", "potionwindow", "potionicon", "potioncooldownguttercover", "potioncooldowncover",
 		"potioncooldownspark", "anim_cooldownwhiteout", "potionbutton", "potioncountshadow", "potioncount", "death",
 		"divider", "lowhealth", "paragonxp", "apprenticewings", "crown", "mailnotifyp1solo",
@@ -469,6 +475,28 @@ func _use_frame() -> bool:
 		if parts.size() == 4:
 			frame_bars[kind] = parts
 	f.show_node("player1", true)
+	for n in range(1, 15):
+		var slot: Control = f.node("buffslot%d" % n)
+		if slot == null:
+			continue
+		slot.visible = false
+		var pic := TextureRect.new()
+		pic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		pic.stretch_mode = TextureRect.STRETCH_SCALE
+		pic.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		pic.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		slot.add_child(pic)
+		var secs := Label.new()
+		secs.add_theme_font_size_override("font_size", 10)
+		secs.add_theme_constant_override("outline_size", 3)
+		secs.add_theme_color_override("font_outline_color", Color.BLACK)
+		secs.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		secs.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
+		secs.offset_top = -4.0
+		secs.offset_bottom = 10.0
+		secs.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		slot.add_child(secs)
+		buff_slots.append([slot, pic, secs])
 	var globe_place: Control = f.node("resource1")
 	var bar: Control = f.node("health")
 	if globe_place == null or bar == null:
@@ -497,6 +525,21 @@ func _use_frame() -> bool:
 		if k.ends_with("progressbar_experience"):
 			(dialog.nodes[k] as Control).visible = false
 	return true
+
+
+## The hero's buffs in the frame's slots, in the order given: {kind: seconds left}.
+func set_buffs(left: Dictionary) -> void:
+	var kinds := left.keys()
+	for i in buff_slots.size():
+		var s: Array = buff_slots[i]
+		var on := i < kinds.size()
+		(s[0] as Control).visible = on
+		if not on:
+			continue
+		var kind := String(kinds[i])
+		(s[1] as TextureRect).texture = UiDialogLib.frame(String(BUFF_ICONS.get(kind, "")))
+		var t := ceili(float(left[kind]))
+		(s[2] as Label).text = "%d:%02d" % [t / 60, t % 60] if t >= 60 else str(t)
 
 
 ## A fill of ours in one of the frame's bars (the game draws its fills with a shader of its own),

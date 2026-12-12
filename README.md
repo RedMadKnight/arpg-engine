@@ -829,7 +829,9 @@ The game's own windows are used in place of ours once the game folder is open:
 - **player frame** (`ConsoleHUD.ui`, player 1): at the bottom left, the game's frame and glass with
   our resource globe in its globe, the life in its bar (the fill ours: the game draws it with a shader),
   the experience and the level. The PC frame around the globes is a 3-D actor that the console
-  builds have not.
+  builds have not. The shrines' buffs in its buff slots above the life bar: the game's icons
+  (`2DUIBuffIcons`, `Buff_<name>`; Reloaded shows Skill's, Hoarder Fortune's: ours) with the time
+  left. Its potion window is not shown: the potion is on our skill bar.
 - **quest tracker** (`EventText.ui`): at the right under the minimap, the quest's name in its
   title font and our lines (steps done ticked, the current objectives with their counts) in its text
   font.

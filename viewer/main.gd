@@ -2448,6 +2448,8 @@ func _minimap_frame(now := false, delta := 0.0) -> void:
 	if _frame_wait > 0.0 and not now:
 		return
 	_frame_wait = 1.0
+	if hud != null and shrines != null:  # the buffs in the player frame, each second
+		hud.call("set_buffs", shrines.call("left"))
 	if minimap_frame == null:
 		if UiDialogLib.game == null or minimap == null:
 			return

@@ -25,6 +25,16 @@ var text: RichTextLabel
 var title: Label
 var assign_row: HBoxContainer
 var chosen := ""   # the chosen skill's power
+var dialog: Control = null  # the game's skills window (SkillPane.ui), once the game is open
+var picking := -1           # on it: the slot whose skill is being chosen (-1: the plates shown)
+var chooser: Control        # on it: our list and text, over the plates while a slot is chosen
+var plate_icons: Array = []  # on it: our icon over each plate's
+const UiDialogLib := preload("res://viewer/ui_dialog.gd")
+# the plates of the bar's slots: the right mouse button, then keys 1 to 4 (the left button is the
+# hero's move and attack, not a skill of ours)
+const PLATES := ["skillrightmouse", "skillaction1", "skillaction2", "skillaction3", "skillaction4"]
+const DIALOG_SKIP := ["ActiveSkillSelect", "SkillTemplate", "PassiveTemplate", "CategoryPassiveSkillContainer",
+		"SelectedPassive1", "SelectedPassive2", "SelectedPassive3", "SelectedPassive4", "SkillLeftMouse"]
 
 
 func _ready() -> void:
@@ -74,8 +84,129 @@ func _ready() -> void:
 
 func toggle() -> void:
 	visible = not visible
+	picking = -1
 	if visible:
 		refresh()
+
+
+func _close() -> void:
+	visible = false
+	picking = -1
+
+
+## The control of plate `plate`'s child `part` on the game's window (its full path ends so).
+func _part(plate: String, part: String) -> Control:
+	var tail := "." + plate + "." + part
+	for k: String in dialog.nodes.keys():
+		if k.ends_with(tail):
+			return dialog.nodes[k]
+	return null
+
+
+func _part_rect(plate: String, part: String) -> Rect2:
+	var c := _part(plate, part)
+	return c.get_meta("canvas") if c != null and c.has_meta("canvas") else Rect2()
+
+
+## The game's skills window in place of ours: a plate for each slot of the bar (the skill's icon,
+## name, category and key); a click on a plate shows our list of the kit's skills over the plates,
+## where a chosen skill goes on that slot.
+func _use_dialog() -> bool:
+	if dialog != null:
+		return true
+	if UiDialogLib.game == null:
+		return false
+	dialog = UiDialogLib.build("SkillPane", "", DIALOG_SKIP)
+	if dialog == null:
+		return false
+	set_meta("game_dialog", true)
+	for c in get_children():
+		if c is CanvasItem:
+			(c as CanvasItem).visible = false
+	add_theme_stylebox_override("panel", StyleBoxEmpty.new())
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	offset_left = 0
+	offset_right = 0
+	offset_top = 0
+	offset_bottom = 0
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(dialog)
+	for n: String in ["skillpane_main", "layoutroot", "skillslist"] + PLATES:  # off in the file: the game's script shows them
+		dialog.show_node(n, true)
+	for p: String in PLATES:
+		for part: String in ["categorytextwindow", "skillbutton", "skillname", "skillhotkey"]:
+			var c := _part(p, part)
+			if c != null:
+				c.visible = true
+	for k: String in dialog.nodes.keys():  # its Close button and the frame's X (a template's)
+		var b := dialog.nodes[k] as BaseButton
+		if b != null and (k.ends_with("skillslist.unnamed62") or k.get_slice(".", k.get_slice_count(".") - 1).contains("close")):
+			if not b.pressed.is_connected(_close):
+				b.pressed.connect(_close)
+	var back: Control = dialog.node("skillslist")
+	if back != null:
+		back.mouse_filter = Control.MOUSE_FILTER_STOP
+	for i in PLATES.size():
+		var b := _part(PLATES[i], "skillbutton") as BaseButton
+		var slot := i
+		if b != null:
+			b.pressed.connect(func() -> void:
+				picking = slot
+				refresh())
+		var icon := TextureRect.new()
+		icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		icon.stretch_mode = TextureRect.STRETCH_SCALE
+		icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		dialog.place(icon, _part_rect(PLATES[i], "skillicon"))
+		plate_icons.append(icon)
+	chooser = PanelContainer.new()  # our list over the plates while a slot's skill is chosen
+	var shade := StyleBoxFlat.new()
+	shade.bg_color = Color(0.04, 0.03, 0.02, 0.92)
+	chooser.add_theme_stylebox_override("panel", shade)
+	var r: Rect2 = dialog.call("canvas_rect", "skillslist")
+	dialog.place(chooser, Rect2(r.position + Vector2(66, 80), Vector2(r.size.x - 132, 330)))
+	var split := HBoxContainer.new()
+	chooser.add_child(split)
+	tree.get_parent().remove_child(tree)
+	tree.custom_minimum_size.x = 300
+	split.add_child(tree)
+	text.get_parent().remove_child(text)
+	text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	split.add_child(text)
+	tree.item_activated.connect(func() -> void:
+		if picking >= 0 and not chosen.is_empty():
+			main.call("assign_skill", picking, chosen)
+			picking = -1
+			refresh())
+	return true
+
+
+## The plates: each slot's skill (icon, name, its category's word, the slot's key).
+func _refresh_dialog(names: Dictionary) -> void:
+	var slots: Array = main.get("skill_slots")
+	var powers: Array = main.get("hero_powers")
+	for i in PLATES.size():
+		var power: String = slots[i] if i < slots.size() else ""
+		var info := {}
+		for s: Dictionary in powers:
+			if String(s["power"]) == power:
+				info = s
+		var icon: TextureRect = plate_icons[i]
+		icon.texture = main.call("skill_icon", power) if not power.is_empty() else null
+		for part: String in ["skillname", "categoryname", "skillhotkey", "skillrunename", "skilllevel"]:
+			var c := _part(PLATES[i], part)
+			if c is Label:
+				(c as Label).text = ""
+		var label := _part(PLATES[i], "skillname") as Label
+		if label != null:
+			label.text = String(info.get("name", ""))
+		var head := _part(PLATES[i], "categoryname") as Label
+		if head != null and not info.is_empty():
+			head.text = String(names.get(int(info.get("category", 0)), ""))
+		var key := _part(PLATES[i], "skillhotkey") as Label
+		if key != null:
+			key.text = SLOT_NAMES[i]
+	chooser.visible = picking >= 0
 
 
 func _word(english: String) -> String:
@@ -105,6 +236,7 @@ func refresh() -> void:
 	if main == null or not visible:
 		return
 	title.text = _word("Skills")
+	var game := _use_dialog()
 	tree.clear()
 	var root := tree.create_item()
 	var powers: Array = main.get("hero_powers")
@@ -139,6 +271,8 @@ func refresh() -> void:
 			rune.set_text(0, "%s %s  (%s %d)" % [_word("Skill Rune"), "ABCDE"[r] if r < 5 else str(r), _word("Level"), int(runes[r])])
 			rune.set_selectable(0, false)
 			rune.set_custom_color(0, Color(0.45, 0.42, 0.38) if int(runes[r]) > level else Color(0.75, 0.7, 0.6))
+	if game:
+		_refresh_dialog(names)
 
 
 func _on_selected() -> void:

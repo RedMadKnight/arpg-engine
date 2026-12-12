@@ -26,6 +26,13 @@ var note: Label
 var close_button: Button
 var loaded := false
 var file_override := ""  # another file (the probes' own)
+var dialog: Control = null  # the game's stash window (Stash.ui), once the game is open
+var window: Control = self  # what counts as the window
+var cell_px := 40.0         # one cell: the backpack's, or the game grid's on its window
+const UiDialogLib := preload("res://viewer/ui_dialog.gd")
+const TAB_FRAMES := "UI:Tab_Stash0%d_%s"
+const DIALOG_SKIP := ["tabs", "tab_4", "tab_5", "tab_highlight", "stash_pages", "button_purchase", "IconPicker",
+		"NewStashSlot_Tab_1", "NewStashSlot_Tab_2", "NewStashSlot_Tab_3"]
 
 
 func _ready() -> void:
@@ -60,7 +67,49 @@ func _ready() -> void:
 
 
 func _cell_px() -> float:
-	return 40.0  # the backpack's cell (inventory.gd CELL)
+	return cell_px  # the backpack's cell (inventory.gd CELL), or the game grid's
+
+
+## The game's stash window in place of ours: its title, its first three tabs, and our cells on its
+## grid of 7 by 10 (button_stash).
+func _use_dialog() -> bool:
+	if dialog != null:
+		return true
+	if UiDialogLib.game == null:
+		return false
+	dialog = UiDialogLib.build("Stash", "", DIALOG_SKIP)
+	if dialog == null:
+		return false
+	set_meta("game_dialog", true)
+	for c in get_children():
+		if c is CanvasItem:
+			(c as CanvasItem).visible = false
+	add_theme_stylebox_override("panel", StyleBoxEmpty.new())
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(dialog)
+	window = dialog.node("panel")
+	window.mouse_filter = Control.MOUSE_FILTER_STOP
+	dialog.on("button_exit", close_stash)
+	var r: Rect2 = dialog.call("canvas_rect", "button_stash")
+	(grid.get_parent() as Node).remove_child(grid)
+	dialog.place(grid, r)
+	cell_px = r.size.x / COLUMNS
+	var stash_button: Control = dialog.node("button_stash")
+	if stash_button != null:
+		stash_button.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	for i in TABS:
+		var t: Control = dialog.node("tab_%d" % (i + 1))
+		if t == null:
+			continue
+		t.mouse_filter = Control.MOUSE_FILTER_STOP
+		var n := i
+		t.gui_input.connect(func(e: InputEvent) -> void:
+			var mb := e as InputEventMouseButton
+			if mb != null and mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
+				tab = n
+				refresh())
+	return true
 
 
 func _word(english: String) -> String:
@@ -98,9 +147,16 @@ func _process(_delta: float) -> void:
 func refresh() -> void:
 	if not visible:
 		return
+	var game := _use_dialog()
+	if game:
+		dialog.set_text("title", _word("Stash"))
+		for i in TABS:
+			var t := dialog.node("tab_%d" % (i + 1)) as TextureRect
+			if t != null:
+				t.texture = UiDialogLib.frame(TAB_FRAMES % [mini(i + 1, 3), "Selected" if i == tab else "Unselected"])
 	for c in tabs_row.get_children():
 		c.queue_free()
-	for i in TABS:
+	for i in (0 if game else TABS):
 		var b := Button.new()
 		b.text = "%s %d" % [_word("Stash"), i + 1]
 		b.toggle_mode = true
@@ -115,7 +171,12 @@ func refresh() -> void:
 	var px := _cell_px()
 	for x in COLUMNS:
 		for y in ROWS:
-			grid.add_child(inv.call("_cell", Vector2(x, y) * px, Vector2(px, px)))
+			var empty: Panel = inv.call("_cell", Vector2(x, y) * px, Vector2(px, px), game)
+			if game:  # on the game's grid: only a faint line round each cell (ours)
+				var st := empty.get_theme_stylebox("panel") as StyleBoxFlat
+				if st != null:
+					st.border_color = Color(0.32, 0.24, 0.15, 0.45)
+			grid.add_child(empty)
 	for e: Dictionary in tabs[tab]:
 		var cell: Panel = inv.call("_cell", Vector2(int(e["x"]), int(e["y"])) * px, Vector2(px, px * (2 if bool(e["tall"]) else 1)))
 		inv.call("_fill", cell, e["item"])

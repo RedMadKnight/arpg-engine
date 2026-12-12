@@ -780,6 +780,12 @@ The game's own windows are used in place of ours once the game folder is open:
 - **waypoints** (`WaypointDialog.ui`): its act tabs and one entry for each reached place. The file's
   entry button is a magenta stand-in (`Waypoint_Btn_TEMP`), so we draw it by its lightness in the
   window's brown.
+- **stash** (`Stash.ui`): our three tabs on its first three, our cells on its grid of 7 by 10.
+- **skills** (`SkillPane.ui`, K):
+  - a plate for each slot of the bar (right mouse button, 1 to 4) with the skill's icon, name and key;
+  - a click on a plate shows our list of the kit's skills over the plates; a double click puts the
+    chosen skill on that slot;
+  - the game's own chooser (`ActiveSkillSelect`) and the passive skills are not used yet.
 - **the bar** (`GameHUDPC.ui`):
   - our globes, skill slots, potion and portal sit on its places;
   - it supplies the experience bar and its skills, inventory, quests and menu buttons;

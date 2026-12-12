@@ -63,4 +63,33 @@ struct LightFile {
 // false with *error set when d3sno would refuse the file.
 bool parse_light(const uint8_t *data, size_t size, const std::string &build, LightFile &out, std::string *error);
 
+// A weather (.wth, SNO group 47), from d3sno's WeatherDefinition rows (Switch and x360 alike; the
+// record starts at file 0x10). Its intensity is a float curve over the weather's duration; a path's
+// nodes pair sits 8 bytes after the layout's ptArrayNodes (as in the light paths). It has two sets
+// of parameters, when it is not raining and when it is: fog (colour, start and end), shadow colour,
+// the sun's altitude and azimuth.
+const int WEATHER_GROUP = 47;
+
+struct WeatherParams {
+	bool fogged = false;
+	std::array<uint8_t, 4> fog_rgba{}, shadow_rgba{};  // as stored
+	float fog_start = 0, fog_end = 0, height_fog_start = 0, height_fog_end = 0;
+	float sun_altitude = 0, sun_azimuth = 0, zoom_fog_start = 0, zoom_fog_end = 0;
+};
+
+struct Weather {
+	uint32_t flags = 0;
+	float duration = 0;                     // dwWeatherDuration, seconds
+	std::vector<PathNode> intensity;        // pathWeatherIntensity nodes (min, max, time)
+	int32_t particle = -1, fog_particle = -1, sound = -1, skybox = -1;
+	float lightning_threshold = 0, lightning_delay = 0, lightning_delay_delta = 0, thunder_delay_max = 0;  // seconds
+	int32_t lightning = -1, lightning_group = -1, thunder = -1;
+	WeatherParams params[2];                // not raining, raining
+	float blend_speed = 0;
+	std::vector<int32_t> random;            // arRandomWeatherSNOs
+	int32_t weather_group = 0;
+};
+
+bool parse_weather(const uint8_t *data, size_t size, const std::string &build, Weather &out, std::string *error);
+
 }  // namespace d3

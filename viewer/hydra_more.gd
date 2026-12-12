@@ -5,7 +5,7 @@
 ## from 0 to 1, Envy's phases at 0.9 .. 0.35; ActorGetTeam "TEAM_MONSTER_0", "TEAM_PLAYER_0"; the AI
 ## state "AISTATE_TYPE_IDLE"; a hireling's class "HC_TEMPLAR" ...). Ours: one player and no
 ## hirelings; the adventure mode's, rifts', set dungeons' and achievements' calls do nothing and
-## answer "no" (the campaign is what is played); the weather calls do nothing yet.
+## answer "no" (the campaign is what is played); the weather calls go to weather.gd.
 extends RefCounted
 
 const Lua := preload("res://viewer/lua_vm.gd")
@@ -543,11 +543,31 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 			map.call("unping", piece)
 		return [])
 
-	# --- done as nothing (said once in the notes): weather, achievements, rifts, set dungeons, hirelings ---
+	# --- the weather (weather.gd) ---
+	var sky: Node = main.get("weather")
+	h.set_value("WeatherOverride", func(a: Array) -> Array:  # (world, weather)
+		if sky != null and Lua._arg(a, 0) is String and Lua._arg(a, 1) is String:
+			sky.call("override", Lua._arg(a, 0), Lua._arg(a, 1))
+		return [])
+	h.set_value("ClearWeatherOverride", func(a: Array) -> Array:  # (world)
+		if sky != null and Lua._arg(a, 0) is String:
+			sky.call("clear_override", Lua._arg(a, 0))
+		return [])
+	h.set_value("WeatherIntensityOverride", func(a: Array) -> Array:  # (world, intensity, seconds)
+		var k: Variant = Lua._arg(a, 1)
+		var secs: Variant = Lua._arg(a, 2)
+		if sky != null and Lua._arg(a, 0) is String and k is float:
+			sky.call("hold", Lua._arg(a, 0), k, float(secs) if secs is float else 1e9)
+		return [])
+	h.set_value("WeatherTriggerLightning", func(a: Array) -> Array:
+		if sky != null:
+			sky.call("strike")
+		return [])
+
+	# --- done as nothing (said once in the notes): achievements, rifts, set dungeons, hirelings ---
 	for n in ["ActorInterruptPrimaryPower", "ActorPowerForceInterruptPrimary",
 			"ActorCancelPowerBuff", "PowerRemoveBuffs", "PowerRemoveNegativeBuffs", "PowerRemoveCCBuffs",
 			"PowerIncrementLockGlobalsCounter", "PowerPlayRopeActorToActor", "SetCameraObserver",
-			"WeatherIntensityOverride", "WeatherOverride", "WeatherTriggerLightning", "ClearWeatherOverride",
 			"MinimapSetUseAltIcon", "SetBossBarTarget", "ActorClearAITether", "ActorClearEnemyTarget", "ActorSetNodePath",
 			"ActorSetWeaponClass", "ActorSetDamageState", "ActorMakeHireling", "ActorSilenceCallouts", "ActorBroadcastLookAt",
 			"ActorScaleHPAndDamageToTieredRiftLevel", "ActorClearBuffsFlaggedForGreaterRiftEntry", "MusicStopOverlays",

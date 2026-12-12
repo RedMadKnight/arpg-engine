@@ -262,6 +262,9 @@ func _ready() -> void:
 	effect_groups = EffectGroupsLib.new()
 	add_child(effect_groups)
 	effect_groups.call("setup", self, script_view)
+	weather = WeatherLib.new()
+	weather.set("main", self)
+	add_child(weather)
 	talk.started.connect(func(c: String) -> void:
 		if scripting.get("g") != null:
 			scripting.call("conversation_started", c))
@@ -1315,6 +1318,8 @@ func _show_native_world(name: String) -> void:
 			int(w.get("unread", 0))])
 	lines.append("read straight from the game folder in %d ms" % (Time.get_ticks_msec() - t0))
 	_start_world_sound(g, w)
+	if weather != null:
+		weather.call("start", g, w, name)
 	var axes := ModelLoader.up_axis_root("+z")
 	holder.add_child(axes)
 	axes.add_child(root)
@@ -2040,8 +2045,10 @@ const QuestsLib := preload("res://viewer/quests.gd")
 const ScriptingLib := preload("res://viewer/scripting.gd")
 const ScriptViewLib := preload("res://viewer/script_view.gd")
 const EffectGroupsLib := preload("res://viewer/effect_groups.gd")
+const WeatherLib := preload("res://viewer/weather.gd")
 var script_view: Node = null        # the scripts' camera and fades (script_view.gd)
 var effect_groups: Node = null      # the scripts' effect groups (effect_groups.gd)
+var weather: Node = null            # the world's weather (weather.gd)
 const BrainsLib := preload("res://viewer/brains.gd")
 var brains: RefCounted = null          # monster brains (brains.gd), for the native game
 var monster_brains := {}

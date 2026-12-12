@@ -106,4 +106,70 @@ bool parse_light(const uint8_t *data, size_t size, const std::string &build, Lig
 	}
 }
 
+bool parse_weather(const uint8_t *data, size_t size, const std::string &build, Weather &out, std::string *error) {
+	out = Weather();
+	try {
+		if (build == "ps3") {
+			raise("weather: no ps3 layout");
+		}
+		View v{ data, size, build != "switch" };
+		if (size < 0x10 || v.u32(0) != SIGNATURE) {
+			raise("bad SNO header");
+		}
+		v.need(0x10, 432, "WeatherDefinition");
+		const uint64_t r = 0x10;
+		const float tick = 1.0f / 60.0f;
+		out.flags = v.u32(r + 12, "dwFlags");
+		out.duration = v.i32(r + 120, "dwWeatherDuration") * tick;
+		View nodes = v.pair_data(v.pair(r + 168, "intensity nodes"), "intensity nodes");
+		for (uint64_t i = 0; i + NODE_SIZE <= nodes.size; i += NODE_SIZE) {
+			PathNode n;
+			n.min = nodes.f32(i);
+			n.max = nodes.f32(i + 4);
+			n.time = nodes.f32(i + 8);
+			out.intensity.push_back(n);
+		}
+		out.particle = v.i32(r + 176, "snoWeatherParticle");
+		out.fog_particle = v.i32(r + 180, "snoFogParticle");
+		out.sound = v.i32(r + 184, "snoSound");
+		out.skybox = v.i32(r + 188, "snoSkyboxActor");
+		out.lightning_threshold = v.f32(r + 192, "flLightningThreshold");
+		out.lightning_delay = v.i32(r + 196, "dwLightningDelayMin") * tick;
+		out.lightning_delay_delta = v.i32(r + 200, "dwLightningDelayDelta") * tick;
+		out.thunder_delay_max = v.i32(r + 204, "dwThunderDelayMax") * tick;
+		out.lightning = v.i32(r + 208, "snoLightning");
+		out.lightning_group = v.i32(r + 212, "snoLightningEffectGroup");
+		out.thunder = v.i32(r + 216, "snoThunder");
+		for (int k = 0; k < 2; k++) {
+			const uint64_t p = r + (k == 0 ? 232 : 308);
+			WeatherParams &w = out.params[k];
+			w.fogged = v.i32(p, "fIsFogged") != 0;
+			for (int b = 0; b < 4; b++) {
+				w.fog_rgba[size_t(b)] = data[p + 4 + uint64_t(b)];
+				w.shadow_rgba[size_t(b)] = data[p + 24 + uint64_t(b)];
+			}
+			w.fog_start = v.f32(p + 8);
+			w.fog_end = v.f32(p + 12);
+			w.height_fog_start = v.f32(p + 16);
+			w.height_fog_end = v.f32(p + 20);
+			w.sun_altitude = v.f32(p + 48);
+			w.sun_azimuth = v.f32(p + 52);
+			w.zoom_fog_start = v.f32(p + 68);
+			w.zoom_fog_end = v.f32(p + 72);
+		}
+		out.blend_speed = v.f32(r + 384, "flBlendApproachSpeed");
+		View list = v.pair_data(v.pair(r + 416, "arRandomWeatherSNOs"), "arRandomWeatherSNOs");
+		for (uint64_t i = 0; i + 4 <= list.size; i += 4) {
+			out.random.push_back(list.i32(i));
+		}
+		out.weather_group = v.i32(r + 424, "eWeatherGroup");
+		return true;
+	} catch (const FormatError &e) {
+		if (error) {
+			*error = e.what();
+		}
+		return false;
+	}
+}
+
 }  // namespace d3

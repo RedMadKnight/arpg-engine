@@ -198,7 +198,7 @@ from what the scripts compare it with: PlayerGetClass "Barb", "DHunter", "Monk",
 "Crusader", "Necromancer" (Diablo's shadow clones compare with "Necro", the Spirit Well with
 "Necromancer"; the well's is taken), PlayerGetGender and ActorGetGender "M"/"F", a hit point share
 from 0 to 1, the teams, the level area and scene. Ours: one player, no hirelings, normal difficulty;
-queued moves go at once; ActorSetInvulnerable stops blows. Weather, achievements,
+queued moves go at once; ActorSetInvulnerable stops blows. Achievements,
 rifts and set dungeons do nothing yet (each said once in the script notes).
 Monsters and gizmos some steps want that no marker places are not done yet.
 
@@ -223,6 +223,18 @@ groups play on it, its Contact Frame and Target Impact effect groups on the targ
 its buffs' effect groups on the target for 8 s (ours), its Projectile Actor flies to the target and
 its Explosion and Ground Impact actors show where it lands. What a power does (damage, a buff's
 numbers) is not done: its formulas are not read.
+
+**Weather** (`viewer/weather.gd`): a world's weather (WorldDefinition tEnvironment.snoWeather, a .wth
+read by `D3Game.weather_info` from d3sno's WeatherDefinition rows) gives an intensity (its curve over
+its duration), fog when not raining and when raining (colour, start and end; blended by the
+intensity and at 0.3 strength: ours), a particle kept at the hero (rain, snow, spores, sand; its type,
+9, is not described by d3sno and is drawn as a card system), a looped sound, and lightning: at the
+Lightning Threshold or above, a flash (the .lit, a directional one from above, and the lightning
+effect group) every Lightning Delay plus a random part of its Delta, the thunder up to Thunder Delay
+Max after it. The scripts' WeatherOverride / ClearWeatherOverride put another weather on a world or
+take it off, WeatherIntensityOverride holds the intensity for its seconds, WeatherTriggerLightning
+strikes once. Not done: the sun's altitude and azimuth, the shadow colour, height fog, the skybox
+actor, the random weathers a weather lists and a scene's own weather.
 
 A marker's Script 1-6 tags name `.scr` files (`script_info`: the message map of events and
 handlers, and the compiled Lua 5.1 chunk, after d3sno `scripts.py` and `luachunk.py`);

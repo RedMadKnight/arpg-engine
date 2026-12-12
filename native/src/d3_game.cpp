@@ -2257,6 +2257,7 @@ Dictionary D3Game::world_info(const String &name, const Array &placed) {
 	out["markers"] = markers;
 	out["music"] = from_latin1(path_of(d3::MUSIC_GROUP, "Music", "mus", world.music));
 	out["ambient"] = from_latin1(path_of(d3::AMBIENT_GROUP, "AmbientSound", "ams", world.ambient));
+	out["weather"] = from_latin1(path_of(d3::WEATHER_GROUP, "Weather", "wth", world.weather));
 	out["missing_scenes"] = int64_t(layout.missing_scenes.size());
 	out["missing_sets"] = int64_t(layout.missing_marker_sets.size());
 	out["unread"] = unread;
@@ -2456,6 +2457,63 @@ Dictionary D3Game::string_list(const String &name) {
 
 int64_t D3Game::hash33(const String &text) {
 	return int64_t(d3::hash33(to_latin1(text)));
+}
+
+// A weather (.wth): its intensity curve, particles, sound, lightning and thunder, and its two sets of
+// fog and sun parameters (not raining, raining); file names resolved, times in seconds.
+Dictionary D3Game::weather_info(const String &name) {
+	Dictionary out;
+	std::vector<uint8_t> data;
+	if (!read_bytes(to_latin1(name), data)) {
+		return out;
+	}
+	d3::Weather w;
+	std::string message;
+	if (!d3::parse_weather(data.data(), data.size(), folder_->build(), w, &message)) {
+		error_ = from_latin1(message);
+		return out;
+	}
+	out["flags"] = int64_t(w.flags);
+	out["duration"] = w.duration;
+	Array nodes;
+	for (const d3::PathNode &n : w.intensity) {
+		nodes.push_back(Vector3(n.min, n.max, n.time));
+	}
+	out["intensity"] = nodes;
+	auto particle = [&](int32_t h) { return from_latin1(path_of(d3::PARTICLE_GROUP, "Particle", "prt", h)); };
+	out["particle"] = particle(w.particle);
+	out["fog_particle"] = particle(w.fog_particle);
+	std::string sound = path_of(d3::SOUND_GROUP, "Sound", "snd", w.sound);
+	out["sound"] = from_latin1(sound.empty() ? path_of(d3::AMBIENT_GROUP, "AmbientSound", "ams", w.sound) : sound);
+	out["skybox"] = from_latin1(path_of(1, "Actor", "acr", w.skybox));
+	out["lightning_threshold"] = w.lightning_threshold;
+	out["lightning_delay"] = w.lightning_delay;
+	out["lightning_delay_delta"] = w.lightning_delay_delta;
+	out["thunder_delay_max"] = w.thunder_delay_max;
+	out["lightning"] = from_latin1(path_of(d3::LIGHT_GROUP, "Light", "lit", w.lightning));
+	out["lightning_group"] = from_latin1(path_of(14, "EffectGroup", "efg", w.lightning_group));
+	out["thunder"] = from_latin1(path_of(d3::SOUND_GROUP, "Sound", "snd", w.thunder));
+	Array params;
+	for (const d3::WeatherParams &p : w.params) {
+		Dictionary d;
+		d["fogged"] = p.fogged;
+		d["fog_color"] = Color::from_rgba8(p.fog_rgba[0], p.fog_rgba[1], p.fog_rgba[2], 255);
+		d["shadow_color"] = Color::from_rgba8(p.shadow_rgba[0], p.shadow_rgba[1], p.shadow_rgba[2], 255);
+		d["fog"] = Vector2(p.fog_start, p.fog_end);
+		d["height_fog"] = Vector2(p.height_fog_start, p.height_fog_end);
+		d["zoom_fog"] = Vector2(p.zoom_fog_start, p.zoom_fog_end);
+		d["sun"] = Vector2(p.sun_altitude, p.sun_azimuth);
+		params.push_back(d);
+	}
+	out["params"] = params;
+	out["blend_speed"] = w.blend_speed;
+	Array random;
+	for (int32_t h : w.random) {
+		random.push_back(from_latin1(path_of(d3::WEATHER_GROUP, "Weather", "wth", h)));
+	}
+	out["random"] = random;
+	out["weather_group"] = w.weather_group;
+	return out;
 }
 
 Dictionary D3Game::light_info(const String &name) {
@@ -3018,6 +3076,7 @@ void D3Game::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("conversation_list_info", "name"), &D3Game::conversation_list_info);
 	ClassDB::bind_static_method("D3Game", D_METHOD("gbid", "name"), &D3Game::gbid);
 	ClassDB::bind_method(D_METHOD("world_info", "name", "placed"), &D3Game::world_info, DEFVAL(Array()));
+	ClassDB::bind_method(D_METHOD("weather_info", "name"), &D3Game::weather_info);
 	ClassDB::bind_method(D_METHOD("string_list", "name"), &D3Game::string_list);
 	ClassDB::bind_method(D_METHOD("particle_info", "name"), &D3Game::particle_info);
 	ClassDB::bind_method(D_METHOD("power_info", "name"), &D3Game::power_info);

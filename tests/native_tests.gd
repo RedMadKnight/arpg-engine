@@ -133,7 +133,8 @@ func _check_animation(game: RefCounted) -> void:
 	bar.set_cooldown(0, 1.5, 3.0)
 	bar.set_resource("Fury", 25.0, 100.0, Color.ORANGE)
 	check(is_equal_approx(bar.slots[0]["shade"].size.y, (bar.SLOT_SIZE - 4) * 0.5) and bar.slots[0]["time"].text == "1.5"
-			and bar.resource_label.text == "25" and bar.slots.size() == 5, "the hero's bar: a cooldown half gone, the resource")
+			and bar.resource_label.text == "25" and bar.slots.size() == bar.SLOT_KEYS.size(),
+			"the hero's bar: a cooldown half gone, the resource, a slot per key (skills and the potion)")
 	bar.queue_free()
 	var locales: PackedStringArray = load("res://viewer/main.gd")._name_locales(game, "TA_Names")
 	check(locales == PackedStringArray(["enUS"]), "the locales a string list comes in: " + str(locales))

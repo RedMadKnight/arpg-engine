@@ -498,6 +498,10 @@ someone in their way when there is a way round (a path searched with the squares
 near them held shut), also in a scene's walks; they stop only when there is none (ours). An actor
 part whose shader map is an opaque one (actor_opaque_skin, Cain's) is drawn as an ordinary
 material, not as the added light of the layered parts (the town portal's frame), so Cain is solid.
+The helper threads that read a world ahead make only data (the meshes' and animations' bytes, the
+infos, the decoded textures); the scenes are built from them on the main thread. Building them on the
+helpers used the rendering server from several threads at once, which now and then froze a world's
+loading for good (a saved game in Cain's dungeon) or crashed it.
 
 The shop's goods are held under the pointer as the backpack's are: a click buys an item, a drag
 buys it into the backpack cell or onto the doll slot it is let go over, and a release elsewhere

@@ -4740,19 +4740,17 @@ func _ahead_work(i: int) -> void:
 					ahead_lock.lock()
 					ahead["prt:" + String(e[0])] = prt
 					ahead_lock.unlock()
-		var own: Node3D = null  # the appearance as this helper read it, the animations bound on it
+		# Only data is made here (the files' bytes, infos, decoded images): the meshes and animations
+		# are built from them on the main thread. Building them here (GLTF scenes, their meshes) used
+		# the rendering server from several threads at once, which now and then froze the loading of a
+		# world for good or crashed it (a wrong RID).
+		var own: Variant = null
 		if _ahead_claim("glb:" + app):
 			own = _ahead_appearance(h, app, i)
 		for ani: String in anis:  # its standing (and walking) animation, as _bound_animation makes them
 			if ani.is_empty() or not _ahead_claim("ani:%s|%s" % [ani, app]):
 				continue
-			var source := ModelLoader.load_glb_buffer(h.call("animation_glb", ani, app))
-			var perms: Array = h.call("animation_info", ani)
-			var made: Variant = [source, perms]
-			var skeletons := ModelLoader.find_all(own, "Skeleton3D") if own != null else []
-			if source != null and not skeletons.is_empty():
-				made = _chosen_animation(ModelLoader.bind_animations_from(source, own, skeletons[0])["animations"],
-						ani, perms)  # frees source
+			var made: Variant = [h.call("animation_glb", ani, app), h.call("animation_info", ani)]
 			ahead_lock.lock()
 			ahead["ani:%s|%s" % [ani, app]] = made
 			ahead_lock.unlock()
@@ -4762,13 +4760,13 @@ func _ahead_work(i: int) -> void:
 			ahead_lock.unlock()
 
 
-## A helper's reading of an appearance: its info and textures published at once, its scene returned
-## (published by the caller once its animations are bound).
-func _ahead_appearance(h: Object, app: String, _i: int) -> Node3D:
+## A helper's reading of an appearance: its info and textures published at once, the bytes of its
+## mesh returned (published by the caller, built into a scene on the main thread).
+func _ahead_appearance(h: Object, app: String, _i: int) -> PackedByteArray:
 	ahead_lock.lock()
 	ahead["info:" + app] = AHEAD_BUSY
 	ahead_lock.unlock()
-	var scene := ModelLoader.load_glb_buffer(h.call("appearance_glb", app, false))  # nodes off the tree
+	var scene: PackedByteArray = h.call("appearance_glb", app, false)
 	var info: Dictionary = h.call("appearance_info", app)
 	ahead_lock.lock()
 	ahead["info:" + app] = info
@@ -7290,14 +7288,9 @@ func _bound_animation(g: Object, piece: Node3D, app: String, ani: String) -> Ani
 	world_bound[key] = null
 	var skeletons := ModelLoader.find_all(piece, "Skeleton3D")
 	var ready: Variant = _ahead_take("ani:%s|%s" % [ani, app])
-	if ready is Animation:  # bound by a helper on its own copy of the appearance (same node paths)
-		world_bound[key] = ready
-		return ready
 	if skeletons.is_empty():
-		if ready is Array and ready[0] is Node:
-			ready[0].free()
 		return null
-	var source: Node3D = ready[0] if ready is Array else ModelLoader.load_glb_buffer(g.call("animation_glb", ani, app))
+	var source: Node3D = ModelLoader.load_glb_buffer(ready[0] if ready is Array else g.call("animation_glb", ani, app))
 	if source == null:
 		return null
 	var animations: Dictionary = ModelLoader.bind_animations_from(source, piece, skeletons[0])["animations"]  # frees source
@@ -9633,7 +9626,7 @@ func _attach(hardpoint: String, actor_handle: int, actor_name: String) -> void:
 ## look 0 when none matches): parts not drawn in it hidden, the rest textured. null when unreadable.
 func _native_dressed(g: Object, app: String, looks: Array, alpha := false, armour := -1, hair := -1) -> Node3D:
 	var made: Variant = _ahead_take("glb:" + app)
-	var scene: Node3D = made if made is Node3D else ModelLoader.load_glb_buffer(g.call("appearance_glb", app, false))
+	var scene: Node3D = ModelLoader.load_glb_buffer(made if made is PackedByteArray else g.call("appearance_glb", app, false))
 	if scene == null:
 		return null
 	var ready_info: Variant = _ahead_take("info:" + app)

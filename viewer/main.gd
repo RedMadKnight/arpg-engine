@@ -2968,9 +2968,12 @@ func _strike(damage: float) -> int:
 			_reward(g, piece)
 		else:
 			_flinch(g, piece)
+			_spill_gold(g, piece)
 			for w: Dictionary in wanderers:
-				if w["piece"] == piece:
+				if w["piece"] == piece and not w.get("hunting", false):
 					w["hunting"] = true
+					w["hunt_since"] = _now()
+					_call_pack(piece)
 		hit += 1
 	for piece: Node3D in world_actors.duplicate():  # and the things that break (tables, barrels, pews)
 		if not piece.visible or not _breakable(piece):
@@ -6563,6 +6566,10 @@ func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: f
 		w["brain_slots"] = slots
 		if not slots.is_empty():
 			brains.call("enter", w, BrainsLib.first_slot(slots), _now())
+			for state: String in slots:  # a brain that throws a portal out: a treasure goblin's
+				for e: Dictionary in (brains.call("entries_of", state) if not state.is_empty() else []):
+					if BrainsLib.kind_of(String(e["power"])) == "portal":
+						piece.set_meta("escapes", true)
 	var slots: Array = w["brain_slots"]
 	if slots.is_empty():
 		return false
@@ -6595,13 +6602,23 @@ func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: f
 				w["act"] = kind
 				if kind in ["attack", "ranged"]:
 					w["power"] = String(e["power"])  # its looks: projectile, impact (_power_looks)
+				if kind == "alert":
+					w["alert_power"] = String(e["power"])
 			var to := int(e["state_switch"])
 			if to >= 0 and to < slots.size() and not String(slots[to]).is_empty() and to != int(w["brain_slot"]):
 				brains.call("enter", w, to, now)
 		elif not w.has("act"):
 			w["act"] = "idle"
 	var act := String(w.get("act", "idle"))
-	if (act in ["attack", "close", "ranged", "away", "circle", "summon"]) and not has:
+	if act == "alert":  # its cry, once in a while (the entry's cool-down), then on as it was
+		_alert(piece, String(w.get("alert_power", "")))
+		w["act"] = "away"
+		act = "away"
+	if piece.get_meta("escapes", false) and has:
+		act = "away" if act in ["attack", "close", "ranged", "portal"] else act  # it never fights
+		if now - float(w.get("hunt_since", now)) > ESCAPE_AFTER or w.has("portal"):
+			act = "portal"
+	if (act in ["attack", "close", "ranged", "away", "circle", "summon", "portal"]) and not has:
 		act = "idle"
 	match act:
 		"attack":
@@ -6633,6 +6650,8 @@ func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: f
 			_advance(w, piece, player, _move_speed(player, WANDER_SPEED) * float(w["scale"]) * delta)
 		"summon":
 			_brain_summon(w, piece, player, to_hero)
+		"portal":
+			_escape(w, piece, player, delta)
 		"wander":
 			_wander(w, piece, player, delta)
 		_:
@@ -6770,6 +6789,7 @@ func _hurt_foe(piece: Node3D, damage: float) -> void:
 		_reward(g, piece)
 	else:
 		_flinch(g, piece)
+		_spill_gold(g, piece)
 
 
 func _face(w: Dictionary, piece: Node3D, to: Vector3) -> void:
@@ -6916,11 +6936,31 @@ func _hunts(w: Dictionary, piece: Node3D) -> bool:
 	var far := Vector2(d.x, d.y).length()
 	if absf(d.z) > 8.0:
 		far = INF  # another level of the place
-	if w.get("hunting", false):
-		w["hunting"] = far <= maxf(spec[3], float(w.get("sight", 0.0))) * 1.2
+	var was: bool = w.get("hunting", false)
+	if was:
+		w["hunting"] = far <= maxf(maxf(spec[3], AGGRO_KEEP), float(w.get("sight", 0.0))) * 1.2
 	else:
-		w["hunting"] = far <= spec[2]
+		w["hunting"] = far <= maxf(spec[2], AGGRO_NOTICE)
+		if w["hunting"]:
+			w["hunt_since"] = _now()
+			_call_pack(piece)
 	return w["hunting"]
+
+
+## Monsters are keener than their idle radius alone makes them (ours): they see the hero from
+## AGGRO_NOTICE, keep after it to AGGRO_KEEP, and one that starts hunting or is hit wakes the foes
+## within PACK_CALL (not those whose AI a script turned off, nor friends; a fleeing brain still flees).
+const AGGRO_NOTICE := 40.0  # game units
+const AGGRO_KEEP := 90.0
+const PACK_CALL := 30.0
+func _call_pack(piece: Node3D) -> void:
+	for other: Dictionary in wanderers:
+		var o: Node3D = other["piece"]
+		if o == piece or other.get("hunting", false) or not is_instance_valid(o) or o.get_meta("ai_off", false) \
+				or not _foe(o) or o.position.distance_to(piece.position) > PACK_CALL:
+			continue
+		other["hunting"] = true
+		other["hunt_since"] = _now()
 
 
 ## A hunting foe: in reach it turns to the hero and attacks (Normal Attack 1, every
@@ -6957,6 +6997,67 @@ func _step_hunter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: 
 		if player.current_animation != &"walk":
 			player.play(&"walk", BLEND_TIME)
 	_advance(w, piece, player, _move_speed(player, WANDER_SPEED) * s * CHASE * delta)
+
+
+## A treasure goblin (a brain that throws a portal out): it never fights; hit, it spills gold
+## (SPILL_GOLD, at most every SPILL_EVERY seconds); after ESCAPE_AFTER seconds hunted it opens its
+## portal (treasureGoblin_Portal_Open) a few steps on, runs in and is gone, the portal closing behind
+## it (treasureGoblin_portal_closing), with the game's goblin sounds. Times, amounts and the way it
+## goes are ours (its brain's portal conditions are not read).
+const ESCAPE_AFTER := 15.0
+const SPILL_EVERY := 0.6
+const SPILL_GOLD := Vector2i(8, 30)
+const GOBLIN_PORTAL_AHEAD := 9.0
+const GOBLIN := "Sound\\Monster_TreasureGoblin_"
+func _spill_gold(g: Object, piece: Node3D) -> void:
+	if not piece.get_meta("escapes", false) or _now() < float(piece.get_meta("spilled_at", -INF)) + SPILL_EVERY:
+		return
+	piece.set_meta("spilled_at", _now())
+	_drop(g, {"gold": randi_range(SPILL_GOLD.x, SPILL_GOLD.y)}, piece.position)
+	if sfx != null:
+		sfx.call("play_at", GOBLIN + "BackPack_Foley.snd", piece.global_position)
+
+
+## The cry of an alert power (TreasureGoblin_PlayAlertSound: Monster_TreasureGoblin_Alert), by its name.
+func _alert(piece: Node3D, power: String) -> void:
+	var who := power.get_file().get_basename().get_slice("_PlayAlertSound", 0)
+	if sfx != null and not who.is_empty():
+		sfx.call("play_at", "Sound\\Monster_%s_Alert.snd" % who, piece.global_position)
+
+
+func _escape(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float) -> void:
+	if not w.has("portal"):
+		var away := Vector2(piece.position.x - walker.position.x, piece.position.y - walker.position.y).normalized()
+		var key: Vector2i = walk_map.nearest_walkable(piece.position + Vector3(away.x, away.y, 0) * GOBLIN_PORTAL_AHEAD, 8)
+		var spot: Vector3 = walk_map.centre_of(key) if walk_map.heights.has(key) else piece.position
+		w["portal"] = effect_at("Actor\\treasureGoblin_Portal_Open.acr", spot, atan2(away.y, away.x))
+		w["portal_at"] = spot
+		if sfx != null:
+			sfx.call("play_at", GOBLIN + "Portal_Whooshes.snd", walker.get_parent().to_global(spot))
+		var path := walk_map.find_path(piece.position, spot)
+		if path.size() > 1:
+			path.remove_at(0)
+		w["path"] = path
+		player.play(&"walk", BLEND_TIME)
+	var at: Vector3 = w["portal_at"]
+	if Vector2(at.x - piece.position.x, at.y - piece.position.y).length() > 2.5 and not (w["path"] as PackedVector3Array).is_empty():
+		_advance(w, piece, player, _move_speed(player, WANDER_SPEED) * float(w["scale"]) * CHASE * delta)
+		return
+	# in: gone, the portal closing behind it
+	if sfx != null:
+		sfx.call("play_at", GOBLIN + "Portal_Used_Vocal.snd", piece.global_position)
+		sfx.call("play_at", GOBLIN + "Portal_Closed.snd", piece.global_position)
+	var open: Variant = w.get("portal")
+	if open is Node3D and is_instance_valid(open):
+		(open as Node3D).queue_free()
+	var closing := effect_at("Actor\\treasureGoblin_portal_closing.acr", at)
+	if closing != null:
+		get_tree().create_timer(2.5).timeout.connect(closing.queue_free)
+	piece.visible = false
+	piece.set_meta("ai_off", true)
+	wanderers.erase(w)
+	world_actors.erase(piece)
+	_status("%s: escaped" % _creature_name(piece))
 
 
 ## A monster power's looks, from its tags (d3sno's names): Projectile Actor (0x40100), Explosion Actor

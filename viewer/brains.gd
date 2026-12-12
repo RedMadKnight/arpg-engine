@@ -158,7 +158,7 @@ func _holds(e: Dictionary, seen: Dictionary) -> bool:
 
 ## What an entry's power makes the monster do (our reading of the power names): "attack" (a melee
 ## weapon or skill), "ranged", "close" (go to the target), "wander", "away", "circle", "idle", or ""
-## (no power: the entry only switches state).
+## (no power: the entry only switches state), "portal" (a treasure goblin's portal out), "alert" (its cry).
 ## How far an entry saw the hero (the far end of its condition 0 on a foe), or 0.
 static func sight(e: Dictionary) -> float:
 	var far := 0.0
@@ -176,6 +176,12 @@ static func kind_of(power: String) -> String:
 		return "wander"
 	if n.begins_with("ai_close") or n.begins_with("ai_follow") or n.begins_with("ai_runto") or n.begins_with("ai_approach"):
 		return "close"
+	if n.contains("throwportal") or n.contains("useportal"):
+		return "portal"  # a treasure goblin's way out (main.gd _escape)
+	if n.contains("playalertsound"):
+		return "alert"
+	if n.begins_with("treasuregoblin"):
+		return "idle"  # its setup and pause: no blow
 	if n.begins_with("ai_runaway") or n.contains("flee"):
 		return "away"
 	if n.begins_with("ai_circle") or n.begins_with("ai_runnearby"):

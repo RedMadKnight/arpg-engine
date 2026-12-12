@@ -260,6 +260,13 @@ Monsters' ranged and melee powers show the projectile, explosion and impact thei
 (power tags 0x40100 to 0x40105, d3sno's tag names). The hero and spawned monsters wear the particles
 their actor puts on from the start.
 
+**Keener monsters and the treasure goblin** (ours): foes see the hero from 40 units (or their idle
+radius if larger), keep after it to 90, and one that starts hunting or is hit wakes the foes within 30
+(not those a script turned off; a brain that flees still flees). A brain that throws a portal out
+(the treasure goblin's TreasureGoblin_ThrowPortal) never fights: it cries its alert, runs, spills
+gold when hit, and after 15 seconds opens its portal (treasureGoblin_Portal_Open), runs in and is
+gone, the portal closing behind it, with the game's goblin sounds.
+
 **Music and buttons**: the start screens and the loading screen play the game's title screen
 playlist (music_titlescreen.mus), until the world's own music starts. Buttons click
 (UI_Generic_Button_Click, in the menus UI_Console_mainMenu_click) and the menus' buttons sound when

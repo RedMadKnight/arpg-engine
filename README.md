@@ -198,9 +198,25 @@ from what the scripts compare it with: PlayerGetClass "Barb", "DHunter", "Monk",
 "Crusader", "Necromancer" (Diablo's shadow clones compare with "Necro", the Spirit Well with
 "Necromancer"; the well's is taken), PlayerGetGender and ActorGetGender "M"/"F", a hit point share
 from 0 to 1, the teams, the level area and scene. Ours: one player, no hirelings, normal difficulty;
-queued moves go at once; ActorSetInvulnerable stops blows. The camera, weather, effects, powers cast
-by scripts, minimap pings, achievements, rifts and set dungeons do nothing yet (each said once in the
-script notes). Monsters and gizmos some steps want that no marker places are not done yet.
+queued moves go at once; ActorSetInvulnerable stops blows. Weather, powers cast by scripts, minimap
+pings, achievements, rifts and set dungeons do nothing yet (each said once in the script notes).
+Monsters and gizmos some steps want that no marker places are not done yet.
+
+The scripts' camera and effects. `viewer/script_view.gd` takes the view for the Camera calls as the
+scripts make them (their arguments read from the bytecode): a scripted sequence (start and stop;
+the hero takes no orders meanwhile), the focus on an actor or a camera marker, the zoom and the turn,
+each with "at once" or the seconds it takes, and fades to and from black. Our readings: the zoom is
+the share of the distance taken off (0.5 halves it, -0.2 moves out by a fifth), the turn is degrees
+from the usual angle. Ours, as no data says: a fade lasts 1 s, a black screen lifts by itself after
+10 s and a sequence ends by itself after 60 s or when the world changes (a script stopped half way
+leaves the game playable), a camera shake is 0.4 s. `viewer/effect_groups.gd` plays the game's effect
+groups (`.efg`, read natively by `D3Game.effect_group_info` after d3sno's EffectGroupDefinition and
+EffectItem layout rows: each item a message-triggered event laid out as an actor's, after a weight
+and a hash) for ActorPlayEffectGroup and its kin: each item after its delay, by its attach kind, a
+particle system on the actor's hardpoint (or at the place, for a marker), a sound, an effect actor,
+a camera shake; lights and explosions are not shown yet; a group that picks (nMaxToPick) draws its
+items by weight. A system that runs forever stays until ActorRemoveComplexEffect or its actor goes.
+A rope between two actors is played at the first, an effect from one actor to another at the second.
 
 A marker's Script 1-6 tags name `.scr` files (`script_info`: the message map of events and
 handlers, and the compiled Lua 5.1 chunk, after d3sno `scripts.py` and `luachunk.py`);

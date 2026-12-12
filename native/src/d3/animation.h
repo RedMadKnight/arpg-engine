@@ -115,4 +115,23 @@ struct ActorLinks {
 // The two handles an actor links (record fields appearance_ref, anim_set_ref), its type and looks.
 bool parse_actor_links(const uint8_t *data, size_t size, const std::string &build, ActorLinks &links, std::string *error);
 
+// An effect group (.efg, group 14; d3sno layouts EffectGroupDefinition and EffectItem, the same on
+// Switch and x360): a list of weighted items, each a message-triggered event laid out as an actor's
+// (the 192 bytes from dwMsgKey, after a weight and a hash), of which nMinToPick..nMaxToPick are played.
+struct EffectItem {
+	int32_t weight = 0;
+	ActorEvent event;
+	float delay_min = 0, delay_delta = 0;  // seconds (ticks of 1/60 s in the file)
+};
+
+struct EffectGroup {
+	uint32_t flags = 0;                    // dwEffectFlags
+	int32_t min_pick = 0, max_pick = 0;    // nMinToPick, nMaxToPick
+	int32_t weight_method = 0;             // nEffectWeightMethod
+	int32_t power = -1;                    // snoPower (group 29)
+	std::vector<EffectItem> items;
+};
+
+bool parse_effect_group(const uint8_t *data, size_t size, const std::string &build, EffectGroup &group, std::string *error);
+
 }  // namespace d3

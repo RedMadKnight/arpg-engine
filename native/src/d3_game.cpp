@@ -1776,6 +1776,52 @@ namespace {
 const uint32_t GROUP_ACTOR = 1, GROUP_ANIM = 6, GROUP_ANIM_SET = 8, GROUP_APPEARANCE = 9;
 }
 
+// An effect group (.efg): how many of its items are picked, and each item's event as actor_info's
+// "events" give them (the file by its attach kind), with its weight and delay.
+Dictionary D3Game::effect_group_info(const String &name) {
+	Dictionary out;
+	std::vector<uint8_t> bytes;
+	if (!read_bytes(to_latin1(name), bytes)) {
+		return out;
+	}
+	d3::EffectGroup group;
+	std::string message;
+	if (!d3::parse_effect_group(bytes.data(), bytes.size(), folder_->build(), group, &message)) {
+		error_ = from_latin1(message);
+		return out;
+	}
+	out["flags"] = int64_t(group.flags);
+	out["min_pick"] = group.min_pick;
+	out["max_pick"] = group.max_pick;
+	out["weight_method"] = group.weight_method;
+	out["power"] = from_latin1(group.power == -1 || group.power == 0 ? std::string() : path_of(29, "Power", "pow", group.power));
+	Array items;
+	for (const d3::EffectItem &it : group.items) {
+		const d3::ActorEvent &e = it.event;
+		Dictionary d;
+		d["weight"] = it.weight;
+		d["message"] = e.message;
+		d["trigger"] = e.trigger;
+		d["attach"] = e.attach;
+		// the file by its attach kind (d3sno cov_enums_geometry eAttachmentType): actor 0, particle
+		// system 1, light 2, sound 3, explosion 6, shake 11
+		d["file"] = from_latin1(e.attach == 0 && e.group == 1 ? path_of(1, "Actor", "acr", e.handle)
+				: e.attach == 1 ? path_of(27, "Particle", "prt", e.handle)
+				: e.attach == 2 ? path_of(d3::LIGHT_GROUP, "Light", "lit", e.handle)
+				: e.attach == 3 && e.group == 40 ? path_of(40, "Sound", "snd", e.handle) : std::string());
+		d["group"] = e.group;
+		d["handle"] = e.handle;
+		d["hardpoint"] = int64_t(e.hardpoint);
+		d["scale"] = e.scale;
+		d["delay"] = it.delay_min;
+		d["delay_delta"] = it.delay_delta;
+		items.push_back(d);
+	}
+	out["items"] = items;
+	return out;
+}
+
+
 Dictionary D3Game::actor_info(const String &name) {
 	Dictionary out;
 	std::vector<uint8_t> bytes;
@@ -2948,6 +2994,7 @@ void D3Game::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("appearance_glb", "name", "low_poly"), &D3Game::appearance_glb, DEFVAL(true));
 	ClassDB::bind_method(D_METHOD("appearance_info", "name"), &D3Game::appearance_info);
 	ClassDB::bind_method(D_METHOD("actor_info", "name"), &D3Game::actor_info);
+	ClassDB::bind_method(D_METHOD("effect_group_info", "name"), &D3Game::effect_group_info);
 	ClassDB::bind_method(D_METHOD("appearance_actors", "name"), &D3Game::appearance_actors);
 	ClassDB::bind_method(D_METHOD("balance_info", "name"), &D3Game::balance_info);
 	ClassDB::bind_method(D_METHOD("monster_info", "name"), &D3Game::monster_info);

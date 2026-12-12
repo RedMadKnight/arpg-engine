@@ -83,6 +83,15 @@ func _check_animation(game: RefCounted) -> void:
 	check(names.size() == 2 and names.get(h_rig) == "Rig of Tests" and names.get(h_turtle) == "Żółw",
 			"a string list: texts by hash33 of the label, the first of a repeat kept: " + str(names))
 	check(ClassDB.class_call_static("D3Game", "hash33", "ab") == 97 * 33 + 98, "hash33 of ab")
+	var efg: Dictionary = game.call("effect_group_info", "EffectGroup" + char(92) + "TA_Glow.efg")
+	var fx: Array = efg.get("items", [])
+	check(fx.size() == 2 and efg.get("max_pick") == 0 and efg.get("weight_method") == 2
+			and fx[0]["file"] == "Sound" + char(92) + "TA_Bell.snd" and fx[0]["attach"] == 3 and fx[0]["weight"] == 100
+			and fx[0]["message"] == 5000 and fx[0]["trigger"] == 25 and fx[0]["hardpoint"] == 0x1234
+			and is_equal_approx(fx[0]["scale"], 1.5) and is_equal_approx(fx[0]["delay"], 0.5)
+			and is_equal_approx(fx[0]["delay_delta"], 0.1) and fx[1]["attach"] == 11 and fx[1]["group"] == 38
+			and fx[1]["file"] == "",
+			"an effect group: its items' events, the file by attach kind, delays in seconds: " + str(efg))
 	var prt: Dictionary = game.call("particle_info", "Particle" + char(92) + "TA_Sparks.prt")
 	var curves: Dictionary = prt.get("curves", {})
 	check(prt.get("kind") == 0 and prt.get("infinite") == true and is_equal_approx(prt.get("duration", 0.0), 2.0)

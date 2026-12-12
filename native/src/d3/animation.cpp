@@ -465,6 +465,41 @@ bool parse_anim_set(const uint8_t *data, size_t size, const std::string &build, 
 	return ok;
 }
 
+bool parse_effect_group(const uint8_t *data, size_t size, const std::string &build, EffectGroup &group, std::string *error) {
+	return guarded(error, [&] {
+		check_header(data, size, build);
+		View view{ data, size, build != "switch" };
+		group.flags = view.u32(0x10 + 12, "dwEffectFlags");
+		group.min_pick = view.i32(0x10 + 40, "nMinToPick");
+		group.max_pick = view.i32(0x10 + 44, "nMaxToPick");
+		group.weight_method = view.i32(0x10 + 48, "nEffectWeightMethod");
+		group.power = view.i32(0x10 + 52, "snoPower");
+		Pair items = view.pair(0x10 + 16, "ptEffects pair");
+		if (items.size) {
+			view.pair_data(items, "ptEffects");
+			if (items.size % 200) {
+				raise("effect items are not whole 200-byte records");
+			}
+			for (uint64_t at = items.file_offset(); at < items.file_offset() + items.size; at += 200) {
+				EffectItem it;
+				it.weight = view.i32(at, "dwWeight");
+				ActorEvent &e = it.event;
+				e.message = view.i32(at + 8, "dwMsgKey");
+				e.trigger = view.i32(at + 12, "eType");
+				e.attach = view.i32(at + 52, "eAttachmentType");
+				e.group = view.i32(at + 56, "snoname group");
+				e.handle = view.i32(at + 60, "snoname handle");
+				e.hardpoint = view.u32(at + 80, "hardpoint hash");
+				e.look = view.u32(at + 104, "look hash");
+				e.scale = view.f32(at + 148, "flScale");
+				it.delay_min = view.i32(at + 20, "dwDelayMin") / 60.0f;
+				it.delay_delta = view.i32(at + 24, "dwDelayDelta") / 60.0f;
+				group.items.push_back(it);
+			}
+		}
+	});
+}
+
 bool parse_actor_links(const uint8_t *data, size_t size, const std::string &build, ActorLinks &links, std::string *error) {
 	links = ActorLinks();
 	return guarded(error, [&] {

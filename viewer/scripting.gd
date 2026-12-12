@@ -226,6 +226,8 @@ func _note(text: String) -> void:
 
 ## A new world: its markers with actors ([{"m": marker, "piece": Node3D or null}]).
 func world_ready(entries: Array) -> void:
+	if main.get("script_view") != null:  # a scene left half way in the last world ends with it
+		main.script_view.call("sequence", false)
 	actors.clear()
 	by_group.clear()
 	threads.clear()

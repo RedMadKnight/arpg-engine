@@ -357,6 +357,30 @@ def switch_lit() -> bytes:
     return bytes(out)
 
 
+def switch_efg() -> bytes:
+    """A Switch .efg (d3sno's EffectGroupDefinition and EffectItem rows): pick 0..0 (all), two 200-byte
+    items. Item 0: weight 100, message 5000, trigger 25, sound (attach 3) TA_Bell (group 40, handle
+    100), hardpoint 0x1234, scale 1.5, delay 30 ticks + 6 ticks. Item 1: weight 50, a camera shake
+    (attach 11, group 38, handle 7). The values are made up."""
+    import struct
+
+    out = _sno(0, 0x10 + 120)
+    r = 0x10
+    struct.pack_into("<3i", out, r + 40, 0, 0, 2)
+    struct.pack_into("<i", out, r + 52, -1)
+    items = bytearray(400)
+    struct.pack_into("<2i2i", items, 0, 100, 0, 5000, 25)
+    struct.pack_into("<2i", items, 20, 30, 6)
+    struct.pack_into("<3i", items, 52, 3, 40, 100)
+    struct.pack_into("<I", items, 80, 0x1234)
+    struct.pack_into("<f", items, 148, 1.5)
+    struct.pack_into("<2i2i", items, 200, 50, 0, 5000, 0)
+    struct.pack_into("<3i", items, 200 + 52, 11, 38, 7)
+    struct.pack_into("<f", items, 200 + 148, 1.0)
+    struct.pack_into("<2I", out, r + 16, *_put(out, bytes(items)))
+    return bytes(out)
+
+
 def hash33(text: str) -> int:
     """d3sno sno.hash33: value * 33 + byte (signed), modulo 2^32."""
     value = 0
@@ -669,6 +693,7 @@ def main() -> None:
         ("Light\\TA_Light.lit", switch_lit()),
         ("StringList\\TA_Names.stl|enUS", switch_stl()),
         ("Particle\\TA_Sparks.prt", switch_prt()),
+        ("EffectGroup\\TA_Glow.efg", switch_efg()),
         ("Power\\TA_Bash.pow", switch_pow()),
         ("SkillKit\\TA_Hero.skl", switch_skl()),
         ("PhysMesh\\TA_Phys.phm", switch_phm()),
@@ -704,7 +729,7 @@ def main() -> None:
         slots.append(slot + bytes(COMP_SECTOR - len(slot)))
         sector_offsets.append(at)
 
-    size_bits, copies_bits, first_bits = 16, 2, 5
+    size_bits, copies_bits, first_bits = 16, 2, 6  # first: the file index, up to 63
     location_bits = max(len(stream).bit_length(), 1)
     sector_index_bits = len(slots).bit_length()
     decomp_count = -(-len(stream) // COMP_SECTOR)

@@ -5,13 +5,13 @@
 ## from 0 to 1, Envy's phases at 0.9 .. 0.35; ActorGetTeam "TEAM_MONSTER_0", "TEAM_PLAYER_0"; the AI
 ## state "AISTATE_TYPE_IDLE"; a hireling's class "HC_TEMPLAR" ...). Ours: one player and no
 ## hirelings; the adventure mode's, rifts', set dungeons' and achievements' calls do nothing and
-## answer "no" (the campaign is what is played); the camera, weather and effect calls do nothing yet.
+## answer "no" (the campaign is what is played); the weather calls do nothing yet.
 extends RefCounted
 
 const Lua := preload("res://viewer/lua_vm.gd")
 const TAG_PRIMARY_GROUP := 0x8020e
 const TAG_SECONDARY_GROUP := 0x8020f
-const PLAYER := -1.0
+const PLAYER := 1.0  # the hero's id, as scripting.gd gives it to the scripts
 ## The hero's class as the scripts name it, by a word in the hero actor's name (Barbarian_Male,
 ## X1_Crusader_Female, p6_Necro_Male). The necromancer: the Spirit Well compares with "Necromancer",
 ## Diablo's shadow clones (an achievement only) with "Necro"; the well's is taken.
@@ -401,16 +401,81 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 		s.call("_note", "trace: " + Lua.to_text(Lua._arg(a, 0)))
 		return [])
 
-	# --- done as nothing (said once in the notes): powers cast by scripts, camera, weather, effects,
+	# --- the camera (viewer/script_view.gd) and effect groups (viewer/effect_groups.gd) ---
+	var view: Node = main.get("script_view")
+	var effects: Node = main.get("effect_groups")
+	var num := func(a: Array, i: int, default: float) -> float:
+		var v: Variant = Lua._arg(a, i)
+		return float(v) if v is float else default
+	var at_once := func(a: Array, i: int) -> bool: return Lua._arg(a, i) == true
+	var target := func(id: Variant) -> Variant:  # an actor's node, else its place
+		var piece: Node3D = piece_of.call(id)
+		if piece != null:
+			return piece
+		return s.call("_position", id) if id is float else null
+	h.set_value("CameraScriptedSequenceStart", func(a: Array) -> Array:  # (camera actor, ...)
+		view.call("sequence", true, target.call(Lua._arg(a, 0)) if Lua._arg(a, 0) is float else null)
+		return [])
+	h.set_value("CameraScriptedSequenceStop", func(_a: Array) -> Array:
+		view.call("sequence", false)
+		return [])
+	h.set_value("CameraFocusOnActor", func(a: Array) -> Array:  # (actor, at once, seconds)
+		var to: Variant = target.call(Lua._arg(a, 0))
+		if to != null:
+			view.call("focus", to, 0.0 if at_once.call(a, 1) else num.call(a, 2, 1.0))
+		return [])
+	h.set_value("CameraFocusClear", func(a: Array) -> Array:
+		view.call("clear", 0.0 if at_once.call(a, 0) else 1.0)
+		return [])
+	for reset in ["SetCameraDefaults", "Console_SetCameraDefaults"]:
+		h.set_value(reset, func(_a: Array) -> Array:
+			view.call("clear", 0.5)
+			return [])
+	h.set_value("CameraSetZoom", func(a: Array) -> Array:  # (share, at once, seconds)
+		view.call("zoom", num.call(a, 0, 0.0), 0.0 if at_once.call(a, 1) else num.call(a, 2, 1.0))
+		return [])
+	h.set_value("BossZoom", func(a: Array) -> Array:  # (?, share, speed): the boss's arena seen wider
+		view.call("zoom", num.call(a, 1, 0.0), 1.0)
+		return [])
+	h.set_value("CameraSetYaw", func(a: Array) -> Array:  # (degrees, at once, seconds)
+		view.call("turn", num.call(a, 0, 0.0), 0.0 if at_once.call(a, 1) else num.call(a, 2, 1.0))
+		return [])
+	h.set_value("CameraTriggerFadeToBlack", func(_a: Array) -> Array:
+		view.call("fade", true, view.get("FADE"))
+		return [])
+	h.set_value("CameraTriggerInstantFadeToBlack", func(_a: Array) -> Array:
+		view.call("fade", true, 0.0)
+		return [])
+	h.set_value("CameraTriggerFadeFromBlack", func(_a: Array) -> Array:
+		view.call("fade", false, view.get("FADE"))
+		return [])
+	h.set_value("CameraTriggerFade", func(a: Array) -> Array:  # (to black, seconds); none: back from black
+		view.call("fade", at_once.call(a, 0), num.call(a, 1, view.get("FADE")))
+		return [])
+	var play_on := func(id: Variant, name: String) -> float:
+		var piece: Node3D = piece_of.call(id)
+		var at: Vector3 = s.call("_position", id) if id is float else Vector3.ZERO
+		return float(effects.call("play", name, piece, at))
+	h.set_value("ActorPlayEffectGroup", func(a: Array) -> Array:  # (actor, group): its handle
+		return [play_on.call(Lua._arg(a, 0), Lua.to_text(Lua._arg(a, 1)))])
+	h.set_value("ActorPlayEffectGroupActorToActor", func(a: Array) -> Array:  # (from, to, group): at `to`
+		return [play_on.call(Lua._arg(a, 1), Lua.to_text(Lua._arg(a, 2)))])
+	h.set_value("ActorPlayEffectGroupRopeActorToActor", func(a: Array) -> Array:  # (a, its point, b, its point, group): at a
+		return [play_on.call(Lua._arg(a, 0), Lua.to_text(Lua._arg(a, 4)))])
+	h.set_value("ClientPlayEffectGroup", func(a: Array) -> Array:  # (player, actor, group)
+		return [play_on.call(Lua._arg(a, 1), Lua.to_text(Lua._arg(a, 2)))])
+	h.set_value("ActorRemoveComplexEffect", func(a: Array) -> Array:  # (actor, handle)
+		var handle: Variant = Lua._arg(a, 1)
+		if handle is float:
+			effects.call("remove", int(handle))
+		return [])
+
+	# --- done as nothing (said once in the notes): powers cast by scripts, weather,
 	# minimap pings, achievements, rifts, set dungeons, hirelings ---
 	for n in ["ActorTriggerPowerAtFeet", "ActorTriggerPowerAtTarget", "ActorTriggerPowerAtTargetsFeet", "QActorPower",
 			"ActorTriggerBrainStancePowerAtTargetsFeet", "ActorInterruptPrimaryPower", "ActorPowerForceInterruptPrimary",
 			"ActorCancelPowerBuff", "PowerRemoveBuffs", "PowerRemoveNegativeBuffs", "PowerRemoveCCBuffs",
-			"PowerIncrementLockGlobalsCounter", "PowerPlayRopeActorToActor", "ActorRemoveComplexEffect",
-			"ActorPlayEffectGroupRopeActorToActor", "ActorPlayEffectGroupActorToActor", "ClientPlayEffectGroup",
-			"CameraScriptedSequenceStart", "CameraScriptedSequenceStop", "CameraFocusClear", "CameraFocusOnActor",
-			"CameraTriggerFadeToBlack", "CameraTriggerFadeFromBlack", "CameraTriggerInstantFadeToBlack", "CameraTriggerFade",
-			"CameraSetZoom", "CameraSetYaw", "SetCameraDefaults", "SetCameraObserver", "Console_SetCameraDefaults", "BossZoom",
+			"PowerIncrementLockGlobalsCounter", "PowerPlayRopeActorToActor", "SetCameraObserver",
 			"WeatherIntensityOverride", "WeatherOverride", "WeatherTriggerLightning", "ClearWeatherOverride",
 			"MinimapSetIcon", "MinimapAddPing", "MinimapSetUseAltIcon", "MinimapRemoveActorPing", "MinimapEnableMarkerArrow",
 			"MinimapAddActorPing", "SetBossBarTarget", "ActorClearAITether", "ActorClearEnemyTarget", "ActorSetNodePath",

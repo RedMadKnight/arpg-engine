@@ -28,6 +28,14 @@ var _drag := 0
 var _dragged := 0.0  # how far the mouse moved since the button went down
 var follow: Node3D = null  # what the view follows, or null
 var following := false
+## A script's hold on the view (viewer/script_view.gd): what it looks at instead of `follow` (null:
+## none), how fast it gets there (per second, of what is left; 0 at once), the distance's scale, a turn
+## added to the yaw and a shake's size.
+var focus: Node3D = null
+var focus_rate := 0.0
+var zoom_scale := 1.0
+var yaw_offset := 0.0
+var shake := 0.0
 const SEEN_AT := [2.0, 4.0, 6.0]  # heights above the followed one's feet that must be seen (body to head)
 const CLOSEST := 0.45      # of the chosen distance: nearer than this, the view rises instead
 const STEEPEST := -1.4     # the steepest the view rises to (radians below the horizon)
@@ -99,6 +107,11 @@ func toggle_follow() -> void:
 
 
 func _process(delta: float) -> void:
+	if focus != null and is_instance_valid(focus) and focus.is_inside_tree():
+		var to := focus.global_position
+		target = to if focus_rate <= 0.0 else target.lerp(to, 1.0 - exp(-delta * focus_rate))
+		_apply()
+		return
 	if following and is_instance_valid(follow) and follow.is_inside_tree():
 		target = target.lerp(follow.global_position, 1.0 - exp(-delta * 8.0))
 		if iso:
@@ -170,11 +183,13 @@ func _pan_ground(by: Vector2) -> void:
 
 
 func _apply() -> void:
-	var d := shown_distance if shown_distance >= 0.0 else distance
+	var d := (shown_distance if shown_distance >= 0.0 else distance) * zoom_scale
 	var p := shown_pitch if shown_distance >= 0.0 else pitch
-	var offset := Vector3(cos(p) * sin(yaw), -sin(p), cos(p) * cos(yaw)) * d
-	global_position = target + offset
-	look_at(target, Vector3.UP)
+	var y := yaw + yaw_offset
+	var offset := Vector3(cos(p) * sin(y), -sin(p), cos(p) * cos(y)) * d
+	var jolt := Vector3(randf_range(-1, 1), randf_range(-1, 1), randf_range(-1, 1)) * shake if shake > 0.0 else Vector3.ZERO
+	global_position = target + offset + jolt
+	look_at(target + jolt, Vector3.UP)
 
 
 func _keep_in_sight(delta: float) -> void:

@@ -256,6 +256,12 @@ func _ready() -> void:
 	quests = QuestsLib.new()
 	scripting = ScriptingLib.new()
 	add_child(scripting)
+	script_view = ScriptViewLib.new()
+	add_child(script_view)
+	script_view.call("setup", self)
+	effect_groups = EffectGroupsLib.new()
+	add_child(effect_groups)
+	effect_groups.call("setup", self, script_view)
 	talk.started.connect(func(c: String) -> void:
 		if scripting.get("g") != null:
 			scripting.call("conversation_started", c))
@@ -2024,6 +2030,10 @@ const AudioLib := preload("res://viewer/audio.gd")
 const TalkLib := preload("res://viewer/talk.gd")
 const QuestsLib := preload("res://viewer/quests.gd")
 const ScriptingLib := preload("res://viewer/scripting.gd")
+const ScriptViewLib := preload("res://viewer/script_view.gd")
+const EffectGroupsLib := preload("res://viewer/effect_groups.gd")
+var script_view: Node = null        # the scripts' camera and fades (script_view.gd)
+var effect_groups: Node = null      # the scripts' effect groups (effect_groups.gd)
 const BrainsLib := preload("res://viewer/brains.gd")
 var brains: RefCounted = null          # monster brains (brains.gd), for the native game
 var monster_brains := {}
@@ -3196,7 +3206,7 @@ func _place_capsule(root: Node3D, start: Vector3) -> void:
 ## A click on the ground: the point under the mouse (the ray met with the walkable ground's height,
 ## refined a few times), and a path there.
 func _on_world_click(at: Vector2) -> void:
-	if hero_dead:
+	if hero_dead or (script_view != null and script_view.call("scripted")):  # a scripted scene: no orders
 		return
 	if model == null:
 		return
@@ -3344,7 +3354,7 @@ func _set_passage(piece: Node3D, open: bool) -> void:
 ## click during a swing is ignored, so a swing always plays to its end. Only
 ## the animation: nothing is hit yet (combat comes with milestone 6).
 func _on_world_right_click(at: Vector2) -> void:
-	if hero_dead:
+	if hero_dead or (script_view != null and script_view.call("scripted")):
 		return
 	var slot := 0 if not skill_slots[0].is_empty() else -1
 	var hit := _pick_actor(at) if model != null else null
@@ -3784,7 +3794,7 @@ var hold_repath := 0.0
 
 
 func _hold_to_walk(delta: float) -> void:
-	if hero_dead:
+	if hero_dead or (script_view != null and script_view.call("scripted")):
 		return
 	if walker == null or walk_map == null or not camera.iso or not camera.following \
 			or camera._drag != MOUSE_BUTTON_LEFT or get_viewport().gui_get_hovered_control() != null:

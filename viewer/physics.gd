@@ -8,6 +8,10 @@ extends Node
 ## they started. On landing they bounce a little, slide, and rest; a surface that gives way wakes the
 ## bodies resting on it.
 ##
+## The floor and the walls are the scenes' own collision meshes (PhysMesh .phm, set_world_collision),
+## else the walk map's ground: a body's way each step is a ray against them; one that hits a slope
+## lands, one that hits a wall bounces off it.
+##
 ## A body moves one of: a node (its position in its parent, game units through the parent's scale),
 ## or a bone of a skeleton (its pose; the bones of one skeleton are written parents first).
 
@@ -22,11 +26,54 @@ var main: Node             # walk_map, and the space the pieces stand in (the wa
 var space: Node3D          # game space
 var bodies: Array = []     # the moving and resting bodies (Dictionary each)
 var surfaces: Array = []   # {piece, keys (Dictionary Vector2i -> true), top, standing}
+var world_body: StaticBody3D  # the scenes' collision, in game space
+const WORLD_LAYER := 1 << 19  # its own collision layer: nothing else of ours collides
+const FLOOR_SLOPE := 0.5      # a normal pointing up at least this much is floor, else wall
 
 
 func clear() -> void:
 	bodies.clear()
 	surfaces.clear()
+	if is_instance_valid(world_body):
+		world_body.queue_free()
+	world_body = null
+
+
+## The scenes' collision triangles (game space, three points each) as the world's floor and walls,
+## under `parent` (a node in game space).
+func set_world_collision(triangles: PackedVector3Array, parent: Node3D) -> void:
+	if is_instance_valid(world_body):
+		world_body.queue_free()
+	world_body = null
+	if triangles.size() < 3:
+		return
+	var shape := ConcavePolygonShape3D.new()
+	shape.backface_collision = true
+	shape.set_faces(triangles)
+	var holder := CollisionShape3D.new()
+	holder.shape = shape
+	world_body = StaticBody3D.new()
+	world_body.name = "PhysicsWorld"
+	world_body.collision_layer = WORLD_LAYER
+	world_body.collision_mask = 0
+	world_body.add_child(holder)
+	parent.add_child(world_body)
+	space = parent
+
+
+## The first hit of the world's collision from `from` to `to` (game space): {position, normal} in
+## game space, or empty.
+func ray(from: Vector3, to: Vector3) -> Dictionary:
+	if not is_instance_valid(world_body) or not world_body.is_inside_tree():
+		return {}
+	var xf := world_body.get_parent_node_3d().global_transform
+	var q := PhysicsRayQueryParameters3D.create(xf * from, xf * to, WORLD_LAYER)
+	q.hit_back_faces = true
+	var hit := world_body.get_world_3d().direct_space_state.intersect_ray(q)
+	if hit.is_empty():
+		return {}
+	var inv := xf.affine_inverse()
+	return {"position": inv * (hit["position"] as Vector3), "normal": (inv.basis * (hit["normal"] as Vector3)).normalized()}
 
 
 ## Ground that holds what falls on it while it stands (Cain's bridge): `keys` its walk-map squares.
@@ -56,13 +103,21 @@ func give_way(piece: Node3D) -> void:
 			b["on"] = null
 
 
-## The floor under game point `p` (at or below `z`), or NAN where there is none.
+## The floor under game point `p` (at or below `z`, p's own height when INF), or NAN where there is
+## none: a standing surface, else the world's collision, else the walk map.
 func floor_at(p: Vector3, z := INF) -> float:
 	var wm: WalkMap = main.get("walk_map")
 	var key := wm.cell_of(p) if wm != null else Vector2i.ZERO
+	var top := p.z if z == INF else z
 	for s: Dictionary in surfaces:
-		if (s["keys"] as Dictionary).has(key):
-			return float(s["top"]) if s["standing"] and float(s["top"]) <= z + 0.5 else NAN
+		if s["standing"] and (s["keys"] as Dictionary).has(key) and float(s["top"]) <= top + 0.5:
+			return float(s["top"])
+	if is_instance_valid(world_body):
+		var hit := ray(Vector3(p.x, p.y, top + 0.5), Vector3(p.x, p.y, top - 400.0))
+		return (hit["position"] as Vector3).z if not hit.is_empty() else NAN
+	for s: Dictionary in surfaces:
+		if not s["standing"] and (s["keys"] as Dictionary).has(key):
+			return NAN
 	return wm.height_at(p) if wm != null else NAN
 
 
@@ -92,14 +147,15 @@ func gave_way_under(p: Vector3) -> bool:
 ## Lets a node go (or throws it: `velocity` in game units a second, `spin` an axis times radians a
 ## second). `low`: how far its origin stands above its lowest point, game units. `centre`: the point
 ## of it (in its own space) that moves, its origin when ZERO. `landed(body_point)` is called at its
-## first landing, `gone()` when it fell away (it is hidden then).
+## first landing, `gone()` when it fell away (it is hidden then), `rested()` when it lies still for good.
 func drop(node: Node3D, velocity := Vector3.ZERO, spin := Vector3.ZERO, low := 0.0, centre := Vector3.ZERO,
-		landed := Callable(), gone := Callable()) -> void:
+		landed := Callable(), gone := Callable(), rested := Callable()) -> void:
 	var to_game := to_game_of(node.get_parent() as Node3D)
 	var at: Vector3 = to_game * (node.transform * centre)
 	bodies.append({"node": node, "to_game": to_game, "from_game": to_game.affine_inverse(), "at": at,
 			"v": velocity, "spin": spin, "angle": 0.0, "basis0": node.basis, "centre": centre, "low": low,
-			"start_z": at.z, "landed": landed, "gone": gone, "resting": false, "on": null, "hit": false})
+			"start_z": at.z, "landed": landed, "gone": gone, "rested": rested, "resting": false, "on": null,
+			"hit": false})
 
 
 ## Lets bones of a skeleton go, each {bone, velocity, spin} (game units); `low` as in drop. The bones
@@ -115,7 +171,7 @@ func drop_bones(sk: Skeleton3D, parts: Array, low := 0.25) -> void:
 		var b := {"sk": sk, "group": group, "bone": int(p["bone"]), "to_game": to_game,
 				"from_game": to_game.affine_inverse(), "at": at, "v": p["velocity"], "spin": p["spin"],
 				"angle": 0.0, "basis0": pose.basis, "low": low, "start_z": at.z, "landed": Callable(),
-				"gone": Callable(), "resting": false, "on": null, "hit": false}
+				"gone": Callable(), "rested": Callable(), "resting": false, "on": null, "hit": false}
 		(group["bodies"] as Array).append(b)
 		bodies.append(b)
 
@@ -135,10 +191,10 @@ func to_game_of(parent: Node3D) -> Transform3D:
 	return space.global_transform.affine_inverse() * parent.global_transform
 
 
-func _process(delta: float) -> void:
+func _physics_process(delta: float) -> void:
 	if bodies.is_empty():
 		return
-	var left := minf(delta, 0.1)
+	var left := minf(delta, 0.1)  # the physics frame: the world's collision may be asked now
 	while left > 0.0:
 		var dt := minf(left, STEP)
 		left -= dt
@@ -166,11 +222,35 @@ func _process(delta: float) -> void:
 func _step(b: Dictionary, dt: float) -> void:
 	var v: Vector3 = b["v"]
 	v.z -= GRAVITY * dt
-	var at: Vector3 = b["at"] + v * dt
+	var was: Vector3 = b["at"]
+	var at: Vector3 = was + v * dt
+	var low := float(b["low"])
 	b["angle"] = float(b["angle"]) + (b["spin"] as Vector3).length() * dt
-	var floor := floor_at(at, float((b["at"] as Vector3).z) - float(b["low"]))
-	if not is_nan(floor) and at.z - float(b["low"]) <= floor and v.z < 0.0:
-		at.z = floor + float(b["low"])
+	var floor := NAN
+	var wall := Vector3.ZERO
+	var s: Variant = _surface_at(at)
+	if s != null and at.z - low <= float(s["top"]) and was.z - low >= float(s["top"]) - 0.5:
+		floor = float(s["top"])
+	elif is_instance_valid(world_body):
+		var hit := ray(was - Vector3(0, 0, low), at - Vector3(0, 0, low))
+		if not hit.is_empty():
+			var n: Vector3 = hit["normal"]
+			if n.z >= FLOOR_SLOPE:
+				floor = (hit["position"] as Vector3).z
+			else:
+				wall = n
+				at = (hit["position"] as Vector3) + Vector3(0, 0, low) + Vector3(n.x, n.y, 0.0).normalized() * 0.05
+	else:
+		var f := floor_at(at, was.z - low)
+		if not is_nan(f) and at.z - low <= f:
+			floor = f
+	if wall != Vector3.ZERO:  # off the wall: what went into it comes back, a little
+		var flat := Vector3(wall.x, wall.y, 0.0).normalized()
+		v -= flat * (1.0 + BOUNCE) * v.dot(flat)
+		v.x *= SLIDE
+		v.y *= SLIDE
+	if not is_nan(floor) and v.z < 0.0:
+		at.z = floor + low
 		if not b["hit"]:
 			b["hit"] = true
 			if (b["landed"] as Callable).is_valid():
@@ -182,6 +262,8 @@ func _step(b: Dictionary, dt: float) -> void:
 			b["spin"] = Vector3.ZERO
 			if b["on"] == null:
 				b["done"] = true  # on the ground for good: written once more, then let be
+				if (b["rested"] as Callable).is_valid():
+					(b["rested"] as Callable).call()
 		else:
 			v = Vector3(v.x * SLIDE, v.y * SLIDE, -v.z * BOUNCE)
 			b["spin"] = (b["spin"] as Vector3) * SLIDE

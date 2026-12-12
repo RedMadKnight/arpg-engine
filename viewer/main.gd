@@ -1821,6 +1821,7 @@ func _place_navigation(g: Object, root: Node3D, scenes: Array) -> String:
 		walls.visible = false
 		root.add_child(walls)
 		_overlay_box("Collision (%d triangles)" % (collision.size() / 3), walls)
+	physics.set_world_collision(collision, root)  # the floor and walls of what falls
 	if not walk_map.is_empty():
 		_place_walker(g, root)
 	return "Navigation: %d walkable squares in %d areas, %d scenes without navigation data; collision %d triangles (%d ms)%s" % [
@@ -8875,7 +8876,7 @@ func _let_go(piece: Node3D, low: float) -> void:
 			if is_instance_valid(under) and (under.get_meta("awaits_rock", false) or under.get_meta("struck", false)) \
 					and _flat_distance(at, under.position) <= ROCK_OVER:
 				_give_way(under)
-	, _hide_fallen.bind(piece))
+	, _hide_fallen.bind(piece), _sink_later.bind(piece, REMAINS_TIME))
 
 
 ## Ground a script broke gives way: its remains break apart and fall into the pit under it, and
@@ -8901,7 +8902,19 @@ func _give_way(piece: Node3D) -> void:
 func _body_falls(piece: Node3D) -> void:
 	piece.set_meta("falls", true)  # not settled nor sunk as bodies are: it is gone down the pit
 	physics.space = piece.get_parent() as Node3D
-	physics.drop(piece, Vector3.ZERO, Vector3.ZERO, 0.0, Vector3.ZERO, Callable(), _hide_fallen.bind(piece))
+	physics.drop(piece, Vector3.ZERO, Vector3.ZERO, 0.0, Vector3.ZERO, Callable(), _hide_fallen.bind(piece),
+			_sink_later.bind(piece, REMAINS_TIME))  # with the remains it fell with
+
+
+## It came to rest where it fell (the bottom of the pit): `wait` later it sinks and is hidden, as
+## bodies and remains do.
+func _sink_later(piece: Node3D, wait: float) -> void:
+	if not is_instance_valid(piece):
+		return
+	var sink := create_tween()
+	sink.tween_interval(wait)
+	sink.tween_property(piece, "position:z", -SINK_DEPTH, SINK_TIME).as_relative()
+	sink.tween_callback(_hide_fallen.bind(piece))
 
 
 func _hide_fallen(piece: Node3D) -> void:

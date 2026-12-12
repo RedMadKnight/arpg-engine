@@ -20,6 +20,22 @@ var words := {}             # English -> the locale's word (title, acts)
 var locale := ""
 var list: VBoxContainer
 var title: Label
+var dialog: Control = null   # the game's waypoint window (WaypointDialog.ui), once the game is open
+var act_shown := -1          # the act whose tab is open on it
+var last_open: Array = []    # open()'s arguments, to show another act's tab
+const UiDialogLib := preload("res://viewer/ui_dialog.gd")
+const TAB_FRAMES := "UI:Tab_Waypoint_Act%d_%s"
+# the file's entry button is a magenta stand-in ("Waypoint_Btn_TEMP"): drawn by its lightness in the
+# window's brown and gold (ours)
+const TEMP_TINT := """
+shader_type canvas_item;
+void fragment() {
+	vec4 c = texture(TEXTURE, UV);
+	float l = dot(c.rgb, vec3(0.3, 0.4, 0.3));
+	COLOR = vec4(vec3(0.55, 0.42, 0.26) * l * 1.6, c.a) * COLOR;
+}
+"""
+static var temp_tint: ShaderMaterial = null
 
 
 func _ready() -> void:
@@ -104,12 +120,90 @@ func word(english: String) -> String:
 	return String(words.get(english, english))
 
 
+## The game's waypoint window in place of ours: its act tabs, and our places as its entries (its
+## button and text) in its list's place. Without the game, our own window.
+func _use_dialog() -> bool:
+	if dialog != null:
+		return true
+	if UiDialogLib.game == null:
+		return false
+	dialog = UiDialogLib.build("WaypointDialog", "", ["tab_objectives", "ResetWorld", "scrollbar", "tabs"])
+	if dialog == null:
+		return false
+	add_theme_stylebox_override("panel", StyleBoxEmpty.new())
+	custom_minimum_size = Vector2.ZERO
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	(get_child(0) as Control).visible = false
+	add_child(dialog)
+	dialog.node("waypoints_dialog_mainPage").mouse_filter = Control.MOUSE_FILTER_STOP
+	dialog.on("button_exit", func() -> void: visible = false)
+	for i in ACTS.size():
+		var tab: Control = dialog.node("tab_act%d" % (i + 1))
+		if tab == null:
+			continue
+		tab.mouse_filter = Control.MOUSE_FILTER_STOP
+		var n := i
+		tab.gui_input.connect(func(e: InputEvent) -> void:
+			if e is InputEventMouseButton and (e as InputEventMouseButton).pressed:
+				act_shown = n
+				callv("open", last_open))
+	var scroll := ScrollContainer.new()
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	list.get_parent().remove_child(list)
+	scroll.add_child(list)
+	list.add_theme_constant_override("separation", 0)
+	dialog.place(scroll, dialog.call("canvas_rect", "tree"))
+	return true
+
+
+## One place as the game's waypoint entry: its button (three states) with the place's name.
+func _entry(text: String, here: bool, known: bool) -> Control:
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 0)
+	if here:  # "Current location" over the hero's own
+		var where: Label = dialog.call("_label", {58: "ExocetLight", 59: 11, 51: -16711936, 61: 1, 62: 2, 64: 1,
+				65: "H2OLayout:CurrentLocation"})
+		where.custom_minimum_size = Vector2(264, 14)
+		box.add_child(where)
+	var b := TextureButton.new()
+	b.ignore_texture_size = true
+	b.stretch_mode = TextureButton.STRETCH_SCALE
+	b.custom_minimum_size = Vector2(249, 38)
+	b.texture_normal = UiDialogLib.frame("UI:Waypoint_Btn_TEMP_Normal")
+	b.texture_hover = UiDialogLib.frame("UI:Waypoint_Btn_TEMP_Mouseover")
+	b.texture_pressed = UiDialogLib.frame("UI:Waypoint_Btn_TEMP_Pushed")
+	b.texture_disabled = b.texture_pressed
+	if temp_tint == null:
+		temp_tint = ShaderMaterial.new()
+		temp_tint.shader = Shader.new()
+		temp_tint.shader.code = TEMP_TINT
+	b.material = temp_tint
+	var row := MarginContainer.new()
+	row.add_theme_constant_override("margin_left", 15)
+	row.add_child(b)
+	var name: Label = dialog.call("_label", {58: "Serif", 59: 10, 51: -1, 61: 1, 62: 6})
+	name.text = text
+	name.position = Vector2(27, 13)
+	name.size = Vector2(195, 11)
+	b.add_child(name)
+	if not known:
+		b.modulate = Color(0.75, 0.75, 0.9)  # not reached: open through the developer tools only
+	box.add_child(row)
+	box.set_meta("button", b)
+	return box
+
+
 ## Opens the menu: the reached places (every one with `all`), `here` (an area) marked as the hero's.
 func open(g: Object, wanted_locale: String, reached: Array, all: bool, here: String) -> void:
+	last_open = [g, wanted_locale, reached, all, here]
 	if places.is_empty():
 		places = read_places(g)
 	if locale != wanted_locale or area_names.is_empty():
 		_read_words(g, wanted_locale)
+	if _use_dialog():
+		_open_dialog(reached, all, here)
+		return
 	title.text = word("Choose Destination")
 	for c in list.get_children():
 		c.queue_free()
@@ -144,4 +238,33 @@ func open(g: Object, wanted_locale: String, reached: Array, all: bool, here: Str
 		var none := Label.new()
 		none.text = "—"
 		list.add_child(none)
+	visible = true
+
+
+## The game's window: the act tab chosen (else the hero's act), its places as entries.
+func _open_dialog(reached: Array, all: bool, here: String) -> void:
+	for c in list.get_children():
+		c.queue_free()
+	if act_shown < 0:
+		act_shown = 0
+		for p: Dictionary in places:
+			if p["area"] == here:
+				act_shown = int(p["act"])
+	for i in ACTS.size():
+		var tab := dialog.node("tab_act%d" % (i + 1)) as TextureRect
+		if tab != null:
+			tab.texture = UiDialogLib.frame(TAB_FRAMES % [i + 1, "Selected" if i == act_shown else "Unselected"])
+	for p: Dictionary in places:
+		var known := reached.has(p["area"])
+		if int(p["act"]) != act_shown or (not known and not all):
+			continue
+		var entry := _entry(area_name(p["area"]), p["area"] == here, known)
+		var b: TextureButton = entry.get_meta("button")
+		b.disabled = p["area"] == here
+		var place: Dictionary = p
+		b.pressed.connect(func() -> void:
+			visible = false
+			act_shown = -1
+			chosen.emit(place))
+		list.add_child(entry)
 	visible = true

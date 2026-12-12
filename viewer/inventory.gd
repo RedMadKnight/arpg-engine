@@ -46,6 +46,21 @@ var gold_label: Label
 var details: RichTextLabel
 var title: Label
 var icon_frames := {}   # frame hash -> [texture name, Rect2 uv]
+var dialog: Control = null      # the game's inventory window (Inventory.ui), once the game is open
+var window: Control = self      # what counts as the window (a let-go over it does nothing)
+var cell_size := Vector2(CELL, CELL)  # a backpack cell: ours, else the game window's
+const UiDialogLib := preload("res://viewer/ui_dialog.gd")
+# the doll's slots on the game's window (Inventory.ui buttons; the main hand at the left)
+const DOLL_BUTTONS := {1: "inventory_button_head", 8: "inventory_button_shoulders", 13: "inventory_button_neck",
+		2: "inventory_button_torso", 5: "inventory_button_hands", 10: "inventory_button_bracers",
+		6: "inventory_button_waist", 9: "inventory_button_legs", 7: "inventory_button_feet",
+		11: "inventory_button_fingerLeft", 12: "inventory_button_fingerRight", 3: "inventory_button_armLeft",
+		4: "inventory_button_armRight"}
+# what the game's window offers and the engine does not
+const DIALOG_SKIP := ["inventory_paragon", "inventory_dynamictext_platinum", "inventory_dynamictext_bloodshard",
+		"crafting_mats_button", "crafting_mats_new_overlay", "details", "inventory_bkgrnd"]
+const ATTRIBUTE_ROWS := [["level", "Level"], ["strength", "Strength"], ["dexterity", "Dexterity"],
+		["intelligence", "Intelligence"], ["vitality", "Vitality"], ["dps", "Damage"], ["survivability", "Life"]]
 
 
 func _ready() -> void:
@@ -88,6 +103,37 @@ func toggle() -> void:
 		refresh()
 
 
+## The game's inventory window in place of ours: our doll's cells on its slots, our backpack on its
+## grid, its gold and its attribute rows filled in. Without the game, our own window.
+func _use_dialog() -> bool:
+	if dialog != null:
+		return true
+	if UiDialogLib.game == null:
+		return false
+	dialog = UiDialogLib.build("Inventory", "", DIALOG_SKIP)
+	if dialog == null:
+		return false
+	set_meta("game_dialog", true)
+	add_theme_stylebox_override("panel", StyleBoxEmpty.new())
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	(get_child(0) as Control).visible = false  # our own column
+	add_child(dialog)
+	window = dialog.node("inventory_dialog_mainPage")
+	window.mouse_filter = Control.MOUSE_FILTER_STOP
+	dialog.on("inventory_button_exit", toggle)
+	var grid: Rect2 = dialog.call("canvas_rect", "inventory_button_backpack")  # the backpack's grid
+	dialog.node("inventory_button_backpack").mouse_filter = Control.MOUSE_FILTER_IGNORE
+	for c: Control in [doll, bag]:
+		c.get_parent().remove_child(c)
+		c.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	dialog.place(doll, Rect2(Vector2.ZERO, UiDialogLib.CANVAS))
+	dialog.place(bag, grid)
+	cell_size = Vector2(grid.size.x / COLUMNS, grid.size.y / ROWS)
+	return true
+
+
+
 func _word(english: String) -> String:
 	var words: RefCounted = main.get("words") if main != null else null
 	return String(words.call("text", english)) if words != null else english
@@ -98,6 +144,7 @@ func refresh() -> void:
 	if main == null or not visible:
 		return
 	title.text = _word("Inventory")
+	var game := _use_dialog()
 	for c in doll.get_children():
 		c.queue_free()
 	for c in bag.get_children():
@@ -106,6 +153,9 @@ func refresh() -> void:
 	for slot: int in DOLL:
 		var spec: Array = DOLL[slot]
 		var cell := _cell(spec[1] * CELL, spec[2] * CELL)
+		if game:  # on the game's slot (the window draws the slot itself)
+			var r: Rect2 = dialog.call("canvas_rect", DOLL_BUTTONS[slot])
+			cell = _cell(r.position, r.size + Vector2(2, 2), true)
 		cell.set_meta("slot", slot)
 		doll.add_child(cell)
 		var it: Dictionary = equipped.get(slot, {})
@@ -120,13 +170,17 @@ func refresh() -> void:
 				accept_event())
 	for x in COLUMNS:
 		for y in ROWS:
-			var empty := _cell(Vector2(x, y) * CELL, Vector2(CELL, CELL))
+			var empty := _cell(Vector2(x, y) * cell_size, cell_size + (Vector2(2, 2) if game else Vector2.ZERO), game)
+			if game:  # on the game's grid: only a faint line round each cell (ours)
+				var s := empty.get_theme_stylebox("panel") as StyleBoxFlat
+				s.border_color = Color(0.32, 0.24, 0.15, 0.45)
 			bag.add_child(empty)
 	var carried: Array = main.get("carried")
 	for i in carried.size():
 		var entry: Dictionary = carried[i]
 		var tall := bool(entry.get("tall", false))
-		var cell := _cell(Vector2(entry["x"], entry["y"]) * CELL, Vector2(CELL, CELL * (2 if tall else 1)))
+		var cell := _cell(Vector2(entry["x"], entry["y"]) * cell_size,
+				Vector2(cell_size.x, cell_size.y * (2 if tall else 1)) + (Vector2(2, 2) if game else Vector2.ZERO), game)
 		bag.add_child(cell)
 		_fill(cell, entry["item"])
 		if int(entry.get("count", 1)) > 1:  # a stack: how many, at the corner
@@ -152,6 +206,15 @@ func refresh() -> void:
 				refresh())
 	gold_label.text = "%s: %d" % [_word("Gold"), int(main.get("gold"))]
 	details.text = String(main.call("details_text"))
+	if game:
+		dialog.set_text("inventory_dynamictext_gold", "%d" % int(main.get("gold")))
+		var stats: Dictionary = main.get("hero_stats")
+		var values := {"level": "%d" % int(main.get("hero_level")), "dps": "x%.2f" % float(main.call("_damage_scale")),
+				"survivability": "%d" % int(main.get("life_max"))}
+		for row: Array in ATTRIBUTE_ROWS:
+			var path := "inventory_dialog_mainpage.%s." % row[0]
+			dialog.set_text(path + "name", _word(row[1]))
+			dialog.set_text(path + "val", String(values.get(row[0], "%d" % int(stats.get(row[0], 0)))))
 
 
 ## The item held: its image follows the pointer every frame (over everything, its own layer).
@@ -184,7 +247,8 @@ func _grab(data: Dictionary, cell: Control) -> void:
 		held_view.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		held_layer.add_child(held_view)
 	held_view.texture = icon(data["item"])
-	held_view.size = Vector2(CELL, CELL * (2 if is_tall(data["item"]) else 1)) * 1.1
+	var on_screen := cell.get_global_transform_with_canvas().get_scale().x * cell_size.x if dialog != null else CELL
+	held_view.size = Vector2(on_screen, on_screen * (2 if is_tall(data["item"]) else 1)) * 1.1
 	held_view.modulate.a = 0.9
 	held_view.visible = false  # shown once it moves: a click does not flicker
 	_follow()
@@ -279,11 +343,12 @@ func _let_go(put := true) -> void:
 		if from == "doll":
 			main.call("unequip", int(data["slot"]))
 		stash.call("put", data["item"], stash.call("cell_at", pointer))
-	elif main.get("shop_panel") != null and _over(main.get("shop_panel")):
+	elif main.get("shop_panel") != null and (main.get("shop_panel") as Control).visible \
+			and _over((main.get("shop_panel") as Control).get("window")):
 		if from == "doll":
 			main.call("unequip", int(data["slot"]))
 		main.call("use_carried", data["item"])  # with the shop open: sold (quest items refused)
-	elif _over(self):
+	elif _over(window):
 		pass  # let go over the window elsewhere: it stays where it was
 	else:  # over the world: dropped on the ground (from the doll: taken off first)
 		if from == "doll":
@@ -317,16 +382,17 @@ func _input(event: InputEvent) -> void:
 ## The backpack cell under the pointer (a forwarded drop's position is not the target cell's own).
 func _bag_cell_at(_target: Control, _at: Vector2) -> Vector2i:
 	var p := bag.get_global_transform_with_canvas().affine_inverse() * pointer
-	return Vector2i(clampi(floori(p.x / CELL), 0, COLUMNS - 1), clampi(floori(p.y / CELL), 0, ROWS - 1))
+	return Vector2i(clampi(floori(p.x / cell_size.x), 0, COLUMNS - 1), clampi(floori(p.y / cell_size.y), 0, ROWS - 1))
 
 
-func _cell(at: Vector2, size_px: Vector2) -> Panel:
+## A cell; `clear`: on the game's window, which draws the cell itself (only a quality's border shows).
+func _cell(at: Vector2, size_px: Vector2, clear := false) -> Panel:
 	var p := Panel.new()
 	p.position = at
 	p.size = size_px - Vector2(2, 2)
 	var s := StyleBoxFlat.new()
-	s.bg_color = Color(0.07, 0.05, 0.04, 0.9)
-	s.border_color = Color(0.32, 0.24, 0.15)
+	s.bg_color = Color(0.07, 0.05, 0.04, 0.0 if clear else 0.9)
+	s.border_color = Color(0.32, 0.24, 0.15, 0.0 if clear else 1.0)
 	s.set_border_width_all(1)
 	p.add_theme_stylebox_override("panel", s)
 	return p

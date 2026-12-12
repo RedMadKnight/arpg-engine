@@ -4586,6 +4586,7 @@ func _dress_menus() -> void:
 		return
 	UiDialogLib.setup(native, name_locale)  # the game's dialogs and fonts (ui_dialog.gd)
 	menus.call("skin", native)  # the game's own menu art, when the game folder has it
+	hud.call("use_game")  # the game's bar under ours
 	if loot == null:
 		loot = LootLib.new(native)
 	HeroesLib.use_game(native, loot.get("heroes"), Callable(loot, "level_xp"))  # heroes in the game's records
@@ -4596,7 +4597,7 @@ func _dress_menus() -> void:
 	var frame: StyleBox = MenusLib._style(native, "options", 0.5)
 	for panel: PanelContainer in [inventory_panel, skills_panel, shop_panel, stash_panel, artisan_panel]:
 		panel.theme = menus.theme_art
-		if frame != null:
+		if frame != null and not panel.has_meta("game_dialog"):  # a game dialog draws its own
 			panel.add_theme_stylebox_override("panel", frame)
 	shop_panel.call("dress", native)  # the vendor's and the artisans' own windows
 	artisan_panel.call("dress", native)
@@ -10708,6 +10709,15 @@ func _build_ui() -> void:
 		else:
 			_pick_slot_skill(i))
 	hud.portal_clicked.connect(_open_portal)
+	hud.panel_clicked.connect(func(which: String) -> void:  # the game bar's buttons
+		if which == "skills":
+			skills_panel.call("toggle")
+		elif which == "inventory":
+			inventory_panel.call("toggle")
+		elif which == "quests":
+			quest_tracker.visible = not quest_tracker.visible
+		elif which == "menu":
+			menus.call("toggle_game_menu"))
 	hud_layer.add_child(hud)
 	quest_tracker = QuestTracker.new()
 	hud.add_child(quest_tracker)

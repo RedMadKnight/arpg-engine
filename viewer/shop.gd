@@ -35,6 +35,13 @@ var grid: Control
 var gold_label: Label
 var note: Label
 var close_button: Button
+var dialog: Control = null  # the game's shop window (Shop.ui), once the game is open
+var window: Control = self  # what counts as the window (an item let go over it is sold)
+var goods_box: Control      # the goods on it, two to a row as the game lays them
+var game_tabs: Array = []   # our tab buttons on its tabs' places
+const UiDialogLib := preload("res://viewer/ui_dialog.gd")
+const GOODS := Vector2(149, 71)  # one of the goods' place on the game's window (Shop.ui items)
+const DIALOG_SKIP := ["template_tab", "repair_dialog", "pvp_vendor_dialog", "click_proxy_region", "tabs", "item 0 0", "item 1 0", "item 0 1", "item 1 1", "item 0 2", "item 1 2", "item 0 3", "item 1 3", "item 0 4", "item 1 4", "item 0 5", "item 1 5"]
 
 
 func _ready() -> void:
@@ -80,6 +87,8 @@ func dress(g: Object) -> void:
 
 
 func _fit() -> void:
+	if dialog != null:
+		return  # the game window lays itself out
 	if dressed:
 		scale_now = WindowArt.fit(self, WindowArt.VENDOR)
 
@@ -124,8 +133,104 @@ func price(item: Dictionary) -> int:
 	return int(main.call("item_price", item, markup))
 
 
+## The game's shop window in place of ours: our tabs on its tabs' places, the goods two to a row in
+## its goods' region (image, name in the quality's colour, price), the gold in its line.
+func _use_dialog() -> bool:
+	if dialog != null:
+		return true
+	if UiDialogLib.game == null:
+		return false
+	dialog = UiDialogLib.build("Shop", "", DIALOG_SKIP)
+	if dialog == null:
+		return false
+	set_meta("game_dialog", true)
+	for c in get_children():
+		if c is CanvasItem:
+			(c as CanvasItem).visible = false
+	add_theme_stylebox_override("panel", StyleBoxEmpty.new())
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(dialog)
+	window = dialog.node("panel")
+	window.mouse_filter = Control.MOUSE_FILTER_STOP
+	dialog.on("button_exit", close_shop)
+	for i in 5:
+		dialog.show_node("tab_%d" % i, false)
+	var scroll := ScrollContainer.new()
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	goods_box = Control.new()
+	scroll.add_child(goods_box)
+	dialog.place(scroll, dialog.call("canvas_rect", "shop_item_region"))
+	return true
+
+
+func _refresh_dialog() -> void:
+	dialog.set_text("shop_title", title.text)
+	for b: Node in game_tabs:
+		b.queue_free()
+	game_tabs.clear()
+	var g: Object = main.call("_native_game")
+	for i in mini(stock.size(), 5):
+		var r: Rect2 = dialog.call("canvas_rect", "tab_%d" % i)
+		var b := WindowArt.tab_button(g, String(stock[i]["name"]), _word(String(stock[i]["name"])), i == tab, r.size.y)
+		b.pressed.connect(func() -> void:
+			tab = i
+			main.call("_ui_sound", "Sound" + char(92) + "UI_Panel_Vendor_Tab_Generic.snd")
+			refresh())
+		dialog.place(b, r)
+		game_tabs.append(b)
+	for c in goods_box.get_children():
+		c.queue_free()
+	var goods: Array = stock[tab]["goods"] if tab < stock.size() else []
+	var inv: Object = main.get("inventory_panel")
+	var gold := int(main.get("gold"))
+	for i in goods.size():
+		var item: Dictionary = goods[i]
+		var cost := price(item)
+		var cell := Control.new()
+		cell.position = Vector2(i % 2, i / 2) * GOODS
+		cell.size = GOODS
+		cell.tooltip_text = String(main.call("item_text", item)) + "\n%s: %d" % [_word("Gold"), cost]
+		var image := TextureRect.new()
+		image.texture = inv.call("icon", item)
+		image.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		image.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		image.position = Vector2.ZERO
+		image.size = Vector2(29, 58)
+		image.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		cell.add_child(image)
+		var name: Label = dialog.call("_label", {58: "SansSerif", 59: 10, 61: 1, 62: 1, 114: 1})
+		name.text = String(main.call("_item_name", item))
+		name.add_theme_color_override("font_color", main.call("quality_colour", item))
+		name.position = Vector2(37, 4)
+		name.size = Vector2(95, 35)
+		cell.add_child(name)
+		var tag: Label = dialog.call("_label", {58: "SansSerif", 59: 10, 51: -1, 61: 3, 62: 2})
+		tag.text = str(cost)
+		if gold < cost:
+			tag.add_theme_color_override("font_color", Color(0.9, 0.3, 0.25))
+		tag.position = Vector2(37, 45)
+		tag.size = Vector2(95, 10)
+		cell.add_child(tag)
+		cell.gui_input.connect(func(e: InputEvent) -> void:
+			var mb := e as InputEventMouseButton
+			if mb == null:
+				return
+			if mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:  # held: a click buys, a drag places it
+				inv.call("_grab", {"from": "shop", "item": item}, cell)
+				cell.accept_event()
+			elif not mb.pressed and mb.button_index == MOUSE_BUTTON_RIGHT:
+				buy(item))
+		goods_box.add_child(cell)
+	goods_box.custom_minimum_size = Vector2(GOODS.x * 2, ceili(goods.size() / 2.0) * GOODS.y)
+	dialog.set_text("gold_text", "%d" % gold)
+
+
 func refresh() -> void:
 	if not visible:
+		return
+	if _use_dialog():
+		_refresh_dialog()
 		return
 	for c in tabs_row.get_children():
 		c.queue_free()

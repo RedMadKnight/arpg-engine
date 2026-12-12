@@ -7,6 +7,23 @@ extends Control
 
 signal slot_clicked(index: int)   # a skill slot was clicked: pick its skill
 signal portal_clicked()
+signal panel_clicked(which: String)  # a button of the game's bar: "skills", "inventory", "quests", "menu"
+
+const UiDialogLib := preload("res://viewer/ui_dialog.gd")
+# what the game's bar (GameHUDPC.ui) has and the engine does not draw: the creatures' life bars (ours
+# at the top), its 3-D overlays, the skill arrows, the rested experience, the latency meter
+const HUD_SKIP := ["hp_bar_template", "hp_bar_template_player", "hp_bar_normal", "hp_bar_minion", "hp_bar_special",
+		"hp_bar_bounty", "hp_bar_player", "game_window_hud_overlay", "game_window_hud_overlay_classic",
+		"game_window_healthAreaEater", "game_window_manaAreaEater", "game_window_manaAreaEater_resource1",
+		"game_window_manaAreaEater_resource2", "game_progressBar_manaBall2", "game_skill_hotbar_arrow_1",
+		"game_skill_hotbar_arrow_2", "game_skill_hotbar_arrow_3", "game_skill_hotbar_arrow_4",
+		"game_activeSkillLeft_arrow", "game_activeSkillRight_arrow", "latency_meter", "game_activeSkillLeft",
+		"game_progressBar_restExperienceMarker", "lostRestXPFX", "expiredRestXPFX", "button_achievements",
+		"game_window_experience_tooltip", "game_progressBar_healthBall", "game_progressBar_manaBall"]
+# our slots on the game's: the right mouse button, keys 1 to 4, the potion
+const HUD_SLOTS := ["game_activeSkillRight", "game_skill_hotbar_1", "game_skill_hotbar_2", "game_skill_hotbar_3",
+		"game_skill_hotbar_4", "game_potion"]
+var dialog: Control = null  # the game's bar, once the game is open
 
 const SLOT_KEYS := ["RMB", "1", "2", "3", "4", "R"]  # the last: the potion (main.gd: their bound keys)
 const POTION_SLOT := 5
@@ -126,6 +143,8 @@ func _ready() -> void:
 	level_label.mouse_filter = Control.MOUSE_FILTER_PASS
 	add_child(level_label)
 	var place := func() -> void:  # centred at the bottom of the window, over the status line
+		if dialog != null:
+			return  # on the game's bar
 		row.position = Vector2((size.x - row.size.x) / 2.0, size.y - row.size.y - BOTTOM)
 		xp_bar.size = Vector2(row.size.x, 6)
 		xp_bar.position = Vector2(row.position.x, row.position.y + row.size.y + 2)
@@ -310,7 +329,56 @@ func set_target(name: String, value: float, maximum: float, colour := Color.WHIT
 var word := func(english: String) -> String: return english  # main.gd: the game's words (game_text.gd)
 
 
+## The game's bar (GameHUDPC.ui) under ours: our globes, slots and portal on its places, its
+## experience bar, its buttons for the skills, the inventory, the quests and the menu. Its stone frame
+## is a 3-D actor of the game's interface, not drawn.
+func use_game() -> bool:
+	if dialog != null:
+		return true
+	if UiDialogLib.game == null:
+		return false
+	dialog = UiDialogLib.build("GameHUDPC", "", HUD_SKIP)
+	if dialog == null:
+		return false
+	add_child(dialog)
+	move_child(dialog, 0)
+	var row: Control = life_globe.get_parent().get_parent()
+	row.visible = false
+	for pair: Array in [[life_globe, Rect2(149, 611, 101, 101)], [resource_globe, Rect2(710, 611, 101, 101)]]:
+		var box: Control = (pair[0] as Control).get_parent()
+		_move(box, pair[1], Vector2(GLOBE_SIZE, GLOBE_SIZE))
+	for i in mini(slots.size(), HUD_SLOTS.size()):
+		var r: Rect2 = dialog.call("canvas_rect", HUD_SLOTS[i])
+		if r.size == Vector2.ZERO:
+			r.size = Vector2(38, 38)
+		_move(slots[i]["button"], r, Vector2(SLOT_SIZE, SLOT_SIZE))
+	_move(portal_button, dialog.call("canvas_rect", "button_recall"), Vector2(SLOT_SIZE * 23.0 / 38.0, SLOT_SIZE))
+	xp_bar.visible = false
+	remove_child(level_label)
+	dialog.place(level_label, Rect2(256, 638, 300, 16))
+	level_label.add_theme_font_size_override("font_size", 11)
+	for which: String in ["skills", "inventory", "quests", "menu"]:
+		var w := which
+		dialog.on("button_" + which, func() -> void: panel_clicked.emit(w))
+	return true
+
+
+## Puts one of ours on the game's bar at `r` (canvas), scaled from its own size `own`.
+func _move(c: Control, r: Rect2, own: Vector2) -> void:
+	c.get_parent().remove_child(c)
+	dialog.place(c, Rect2(r.position, own))
+	c.custom_minimum_size = Vector2.ZERO
+	c.size = own
+	c.scale = r.size / own
+
+
 func set_progress(level: int, xp: int, need: int, gold: int, stats: String) -> void:
+	if dialog != null:
+		dialog.set_value("game_progressBar_experience", float(xp) / need if need > 0 else 1.0)
+		var bar: Control = dialog.node("game_progressBar_experience")
+		if bar != null:
+			bar.mouse_filter = Control.MOUSE_FILTER_PASS
+			bar.tooltip_text = "%s %d / %d" % [word.call("Experience"), xp, need] if need > 0 else "Highest level"
 	xp_bar.max_value = maxi(1, need)
 	xp_bar.value = xp if need > 0 else need
 	xp_bar.tooltip_text = "%s %d / %d" % [word.call("Experience"), xp, need] if need > 0 else "Highest level"

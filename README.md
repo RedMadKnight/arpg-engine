@@ -771,6 +771,19 @@ The game's own windows are used in place of ours once the game folder is open:
 - **questions** (`Confirmation.ui`), e.g. deleting a hero;
 - **hero** (`Character.ui`, P): name, class, level, experience and the four attributes. The pluses
   and the unspent points are ours: the game has no points to spend.
+- **inventory** (`Inventory.ui`, I):
+  - our doll's items sit on its slots, the main hand at the left;
+  - the backpack sits on its grid;
+  - it shows the gold, and its attribute rows are filled in.
+- **shop** (`Shop.ui`): our tabs sit on its side tabs, and the goods go two to a row in its goods'
+  region (image, name in the quality's colour, price), with the gold below.
+- **waypoints** (`WaypointDialog.ui`): its act tabs and one entry for each reached place. The file's
+  entry button is a magenta stand-in (`Waypoint_Btn_TEMP`), so we draw it by its lightness in the
+  window's brown.
+- **the bar** (`GameHUDPC.ui`):
+  - our globes, skill slots, potion and portal sit on its places;
+  - it supplies the experience bar and its skills, inventory, quests and menu buttons;
+  - its stone frame is a 3-D interface actor and is not drawn.
 
 The game's SansSerif is every other control's font.
 

@@ -230,8 +230,7 @@ func _make_tree(top: Dictionary) -> void:
 	var attrs := _attributes(top, {})
 	root_box.set_meta("anchor", String(attrs.get(A_ANCHOR, "Center")).to_lower())
 	var side := _side(String(attrs.get(A_ANCHOR, "Center")).to_lower())
-	for entry: Array in _children(dialog, top, attrs, {}):
-		_make(entry[0], entry[1], entry[2], root_box, Rect2(Vector2.ZERO, CANVAS), String(top["name"]).to_lower(), side)
+	_make(dialog, top, {}, root_box, Rect2(Vector2.ZERO, CANVAS), "", side, true)
 
 
 ## Which side an anchor keeps a control on: left, right, or the middle (centred and stretched ones).
@@ -241,13 +240,14 @@ static func _side(anchor: String) -> String:
 
 ## Builds one control (and what is below it) under `parent`, whose canvas rectangle is `box`.
 ## `side`: the side the control above it is kept on; one that names another side is moved to it.
+## `top`: the dialog's own control (drawn whatever its ACTIVE says: the game shows it by code).
 func _make(source: String, c: Dictionary, specs: Dictionary, parent: Control, box: Rect2, path: String,
-		side: String) -> Rect2:
+		side: String, top := false) -> Rect2:
 	var a := _attributes(c, specs)
-	var full := path + "." + String(c["name"]).to_lower()
+	var full := (path + "." if not path.is_empty() else "") + String(c["name"]).to_lower()
 	var type := int(c["type"])
-	if String(a.get(A_TEMPLATE, "")) == "1" or type in [T_STORYBOARD, T_BLINKER] \
-			or skipped.has(String(c["name"]).to_lower()):
+	if not top and (String(a.get(A_TEMPLATE, "")) == "1" or type in [T_STORYBOARD, T_BLINKER] \
+			or skipped.has(String(c["name"]).to_lower())):
 		return Rect2()
 	var size := Vector2(float(a.get(A_W, box.size.x)), float(a.get(A_H, box.size.y)))
 	var at := box.position + Vector2(float(a.get(A_L, 0)), float(a.get(A_T, 0)))
@@ -268,8 +268,10 @@ func _make(source: String, c: Dictionary, specs: Dictionary, parent: Control, bo
 	node.position = at - _origin(parent)
 	node.size = size
 	node.set_meta("canvas", Rect2(at, size))
-	if int(a.get(A_ACTIVE, 1)) == 0:
+	if int(a.get(A_ACTIVE, 1)) == 0 and not top:
 		node.visible = false
+	if top and not a.has(A_W):  # a dialog's own control as big as the canvas: clicks pass by it
+		node.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	if a.has(A_ALPHA):
 		node.modulate.a = float(a[A_ALPHA]) / 255.0
 	parent.add_child(node)

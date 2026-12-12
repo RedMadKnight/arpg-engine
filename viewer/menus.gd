@@ -122,6 +122,7 @@ var buttons: Array[Button] = []   # the menus' big buttons, dressed by skin()
 var small_buttons: Array[Button] = []
 var options_from: Control         # the menu Options returns to (the start screen or the game menu)
 var clock: Label
+var framed_clock: Control = null  # the game's clock, in its minimap frame (main.gd): ours gives way to it
 var place_label: Label            # the game menu's current settings: the place
 var level_label: Label            #   the difficulty's name
 var emblem: TextureRect           #   and its emblem
@@ -189,6 +190,7 @@ func _process(_delta: float) -> void:
 	if loading_screen != null and loading_screen.visible:
 		_light_diamonds()
 	if clock.visible:
+		clock.self_modulate.a = 0.0 if framed_clock != null and framed_clock.is_visible_in_tree() else 1.0
 		var t := Time.get_time_dict_from_system()
 		clock.text = "%02d:%02d" % [t["hour"], t["minute"]]
 

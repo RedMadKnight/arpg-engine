@@ -44,6 +44,9 @@ const TAG_MARK_HIDE := 0x86006
 const PING := Color(1.0, 0.85, 0.3)
 const PING_TIME := 6.0       # seconds (ours)
 const PING_FOREVER := 3600.0
+const BIG_REACH := 250.0     # the map window: game units from the centre to the nearer edge (ours)
+const BIG_MOST := 2000.0     # its zoom's limits (ours)
+const BIG_LEAST := 60.0
 
 var main: Node = null
 var walk_of: Object = null      # the walk map the tiles belong to
@@ -57,6 +60,11 @@ var pan := Vector2.ZERO         # the view's centre from the hero, game units
 var right := Vector2.RIGHT      # the map's right and up in game space, as last drawn
 var up := Vector2.UP
 var centre_button: Button = null
+var reach_units := REACH       # game units from the centre to the nearer edge, as drawn now
+var big_reach := BIG_REACH
+var home: Node = null           # where the minimap stands while the map window has it
+var small_home: Control = null  # the game's minimap frame's place for it (main.gd), else ours
+var was_shown := true
 var marks_on := {}              # a world marker's hash -> shown (true) or hidden (false) by a script
 var arrows_on := {}             # a world marker's hash -> its arrow at the edge on or off
 var pings := []                 # [{"what": Node3D or Vector3, "until": seconds}]
@@ -96,11 +104,7 @@ func unping(what: Variant) -> void:
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	clip_contents = true
-	set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
-	offset_left = -SIZE - 12.0
-	offset_right = -12.0
-	offset_top = 48.0
-	offset_bottom = 48.0 + SIZE
+	_place_small()
 	centre_button = Button.new()
 	centre_button.text = "⌖"
 	centre_button.tooltip_text = "Centre the map on the hero"
@@ -111,6 +115,55 @@ func _ready() -> void:
 	centre_button.visible = false
 	centre_button.pressed.connect(recentre)
 	add_child(centre_button)
+
+
+func _place_small() -> void:
+	if small_home != null:
+		if get_parent() != small_home:
+			reparent(small_home, false)
+		set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		return
+	set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
+	offset_left = -SIZE - 12.0
+	offset_right = -12.0
+	offset_top = 48.0
+	offset_bottom = 48.0 + SIZE
+
+
+## In the game's frame (main.gd): drawn in `region`, under the frame.
+func set_small_home(region: Control) -> void:
+	small_home = region
+	if home == null:
+		_place_small()
+		queue_redraw()
+
+
+## The map window (main.gd): the same map, in `region`, farther; and back.
+func show_big(region: Control, on: bool) -> void:
+	if on and home == null:
+		home = get_parent()
+		was_shown = visible
+		reparent(region, false)
+		set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		reach_units = big_reach
+		visible = true
+	elif not on and home != null:
+		if small_home == null:
+			reparent(home, false)
+		home = null
+		_place_small()
+		reach_units = REACH
+		visible = was_shown
+	recentre()
+
+
+## The map window's zoom: `by` times as far.
+func zoom(by: float) -> void:
+	if home == null:
+		return
+	big_reach = clampf(big_reach * by, BIG_LEAST, BIG_MOST)
+	reach_units = big_reach
+	queue_redraw()
 
 
 func recentre() -> void:
@@ -329,7 +382,7 @@ func _draw() -> void:
 		f3 = space * b.y
 	right = Vector2(r3.x, r3.y).normalized()
 	up = Vector2(f3.x, f3.y).normalized()
-	var k := (SIZE * 0.5) / REACH  # pixels a game unit
+	var k := (minf(size.x, size.y) * 0.5) / reach_units  # pixels a game unit
 	var centre := size * 0.5
 	var hero := Vector2(walker.position.x, walker.position.y)
 	var view := hero + pan
@@ -342,15 +395,15 @@ func _draw() -> void:
 	var here := view / square
 	for tk: Vector2i in tiles:
 		var mid := (Vector2(tk) + Vector2(0.5, 0.5)) * TILE
-		if mid.distance_to(here) > REACH * 1.5 / square + TILE:
+		if mid.distance_to(here) > reach_units * 1.5 * maxf(size.x, size.y) / minf(size.x, size.y) / square + TILE:
 			continue
 		var origin: Vector2 = to_map.call(Vector2(tk * TILE) * square)
 		draw_set_transform_matrix(Transform2D(x_axis, y_axis, origin))
 		draw_texture(tiles[tk]["tex"], Vector2.ZERO)
 	draw_set_transform_matrix(Transform2D.IDENTITY)
-	var reach := SIZE * 0.5 - ICON * 0.5
+	var edge := size * 0.5 - Vector2(ICON, ICON) * 0.5
 	var inside := func(p: Vector2) -> bool:
-		return absf(p.x - centre.x) <= reach and absf(p.y - centre.y) <= reach
+		return absf(p.x - centre.x) <= edge.x and absf(p.y - centre.y) <= edge.y
 	# the actors' own icons, once their place is explored
 	for e: Dictionary in main.get("script_entries"):
 		var m: Dictionary = e["m"]
@@ -388,7 +441,7 @@ func _draw() -> void:
 			if not bool(arrows_on.get(hash, int(tags.get(TAG_MARK_NO_ARROW, 0)) == 0)):
 				continue
 			var d := p - centre
-			p = centre + d * (reach / maxf(absf(d.x), absf(d.y)))  # at the edge, toward it
+			p = centre + d * minf(edge.x / maxf(absf(d.x), 0.001), edge.y / maxf(absf(d.y), 0.001))  # at the edge, toward it
 		_draw_icon(_icon("Textures\\" + name + ".tex" if not name.is_empty() else DESTINATION), p)
 	# the ways out of this world: on, back the way the hero came (the world it came from, else a
 	# shallower level), always shown; in a dungeon level (WAYS_POINTED or fewer ways: on and back) at
@@ -401,7 +454,7 @@ func _draw() -> void:
 			if ways.size() > WAYS_POINTED:
 				continue
 			var d := p - centre
-			p = centre + d * (reach / maxf(absf(d.x), absf(d.y)))
+			p = centre + d * minf(edge.x / maxf(absf(d.x), 0.001), edge.y / maxf(absf(d.y), 0.001))
 		_draw_icon(_icon(WAY_BACK if _way_back(w) else WAY_ON), p)
 	var now := Time.get_ticks_msec() / 1000.0
 	pings = pings.filter(func(p: Dictionary) -> bool:
@@ -411,7 +464,7 @@ func _draw() -> void:
 		var p: Vector2 = to_map.call(Vector2(at.x, at.y))
 		if not inside.call(p):
 			var d := p - centre
-			p = centre + d * (reach / maxf(absf(d.x), absf(d.y)))
+			p = centre + d * minf(edge.x / maxf(absf(d.x), 0.001), edge.y / maxf(absf(d.y), 0.001))
 		var phase := fmod(now, 1.0)  # a ring a second, swelling and fading
 		draw_arc(p, 6.0 + 10.0 * phase, 0.0, TAU, 24, Color(PING, 1.0 - phase), 2.0)  # around its icon
 		draw_arc(p, 6.0, 0.0, TAU, 24, PING, 1.5)
@@ -444,7 +497,7 @@ func _draw() -> void:
 	var h: Vector2 = to_map.call(hero)
 	if not inside.call(h):
 		var d := h - centre
-		h = centre + d * (reach / maxf(absf(d.x), absf(d.y)))
+		h = centre + d * minf(edge.x / maxf(absf(d.x), 0.001), edge.y / maxf(absf(d.y), 0.001))
 	draw_colored_polygon(PackedVector2Array([h + f * 7.0, h - f * 4.0 + side * 4.5,
 			h - f * 2.0, h - f * 4.0 - side * 4.5]), HERO)
 	draw_rect(Rect2(Vector2.ZERO, size), Color(1, 1, 1, 0.25), false, 1.0)

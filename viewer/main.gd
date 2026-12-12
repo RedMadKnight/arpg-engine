@@ -2339,6 +2339,10 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			socket_gem = {}
 			get_viewport().set_input_as_handled()
 			return
+		if map_dialog != null and map_dialog.visible:
+			toggle_map()
+			get_viewport().set_input_as_handled()
+			return
 		if shop_panel.visible or inventory_panel.visible or skills_panel.visible or waypoint_panel.visible \
 				or attributes_panel.visible or stash_panel.visible or artisan_panel.visible:
 			shop_panel.call("close_shop")
@@ -2384,19 +2388,98 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	elif key == key_of("portal"):
 		_open_portal()
 		get_viewport().set_input_as_handled()
-	elif k.keycode == KEY_TAB:
+	elif k.keycode == KEY_TAB and k.shift_pressed:  # ours: the minimap hidden or shown
 		minimap.visible = not minimap.visible
 		_place_tracker()
+		_minimap_frame(true)
+		get_viewport().set_input_as_handled()
+	elif k.keycode == KEY_TAB:  # the game's: the map window
+		toggle_map()
 		get_viewport().set_input_as_handled()
 	elif key == key_of("sound") and audio != null:
 		_status("sound off" if audio.call("toggle_mute") else "sound on")
 		get_viewport().set_input_as_handled()
 
 
+## The game's map window (Map.ui): the minimap drawn in its place for the map, farther, its zoom
+## buttons, the area's name as its title. Tab opens and closes it (the game's key), Esc closes it.
+var map_dialog: Control = null
+const MAP_ZOOM := 0.7  # a zoom button's step (ours)
+
+
+func toggle_map() -> void:
+	if map_dialog == null:
+		if UiDialogLib.game == null:
+			return
+		map_dialog = UiDialogLib.build("Map", "", [])
+		if map_dialog == null:
+			return
+		map_dialog.visible = false
+		minimap.get_parent().add_child(map_dialog)
+		map_dialog.on("zoomin", func() -> void: minimap.call("zoom", MAP_ZOOM))
+		map_dialog.on("zoomout", func() -> void: minimap.call("zoom", 1.0 / MAP_ZOOM))
+		# its instructions: only the line on closing it, with our key (centring by a key and the
+		# world map, the other lines, are not ours)
+		var how := map_dialog.node("instructions") as Label
+		if how != null:
+			var lines := Array(how.text.split("\n")).filter(func(l: String) -> bool: return l.contains("HOTKEY_MAP"))
+			var keep := "" if lines.is_empty() else String(lines[0]).replace("{HOTKEY_MAP}", "Tab")
+			for code in ["{c_white}", "{/c}", "{c}"]:
+				keep = keep.replace(code, "")
+			how.text = keep.replace("[(", "[").replace(")]", "]").replace("(Tab)", "Tab")
+	var on := not map_dialog.visible
+	map_dialog.visible = on
+	minimap.call("show_big", map_dialog.node("localmap"), on)
+	if on:
+		map_dialog.set_text("pagetitle", "" if hero_area.is_empty() else String(waypoint_panel.call("area_name", hero_area)))
+	_place_tracker()
+	_minimap_frame(true)
+
+
+## The game's minimap frame (Minimap.ui): its frame over the minimap, the area's name above it, the
+## clock (the computer's, while the options show a clock: ours gives way to it) beside that. Its boosts, the PvP map and its map button are left out. Made in
+## a world, once the game's windows can be read; hidden with the minimap and while the map window has it.
+var minimap_frame: Control = null
+var _frame_wait := 0.0
+
+
+func _minimap_frame(now := false, delta := 0.0) -> void:
+	_frame_wait -= delta
+	if _frame_wait > 0.0 and not now:
+		return
+	_frame_wait = 1.0
+	if minimap_frame == null:
+		if UiDialogLib.game == null or minimap == null:
+			return
+		minimap_frame = UiDialogLib.build("Minimap", "", ["minimap_dialog_pvp", "boostsstackwrapper", "button_map"])
+		if minimap_frame == null:
+			return
+		hud.add_child(minimap_frame)
+		hud.move_child(minimap_frame, minimap.get_index())
+		minimap.call("set_small_home", minimap_frame.node("minimap_pve_main"))
+		menus.set("framed_clock", minimap_frame.node("clock"))
+	minimap_frame.visible = minimap.visible and minimap.get("home") == null
+	minimap_frame.set_text("area_name", "" if hero_area.is_empty() else String(waypoint_panel.call("area_name", hero_area)))
+	var clock_on := bool((menus.get("clock") as Label).visible)
+	minimap_frame.set_text("clock", Time.get_time_string_from_system().substr(0, 5) if clock_on else "")
+	var clock: Control = minimap_frame.node("clock")
+	var named: Control = minimap_frame.node("area_name")
+	if clock != null and named != null:  # under the name, at its right (the boosts beside it are not ours)
+		clock.reset_size()
+		clock.global_position.x = named.get_global_rect().end.x - clock.size.x * clock.get_global_transform().get_scale().x
+	_place_tracker()
+
+
 ## The quest tracker stands under the minimap while it is shown.
 func _place_tracker() -> void:
-	if quest_tracker != null:
-		quest_tracker.offset_top = 48.0 + (Minimap.SIZE + 10.0 if minimap != null and minimap.visible else 0.0)
+	if quest_tracker == null:
+		return
+	var framed: Control = minimap_frame.node("minimap_frame") if minimap_frame != null and minimap_frame.visible else null
+	if framed != null:
+		quest_tracker.offset_top = framed.get_global_rect().end.y + 8.0
+	else:
+		quest_tracker.offset_top = 48.0 + (Minimap.SIZE + 10.0 if minimap != null and minimap.visible
+				and minimap.get("home") == null else 0.0)
 
 
 ## An option of the menus that changes the scene (the rest the menus apply themselves).
@@ -5278,6 +5361,7 @@ func area_at(at: Vector3) -> String:
 
 
 func _check_area(delta: float) -> void:
+	_minimap_frame(false, delta)
 	_area_wait -= delta
 	if _area_wait > 0.0 or walker == null or current_hero.is_empty() or scripting.get("g") == null:
 		return

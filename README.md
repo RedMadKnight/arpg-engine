@@ -812,6 +812,13 @@ The game's own windows are used in place of ours once the game folder is open:
   raven flock (`BattleNet_ravenFlock`) pecking on the rock, then flying off once, a raven perched on
   the tree (`Raven_Perched_frontend`), and the moon's light (`BattleNet_MainScreen_Lightbeams`, added,
   in a cooler colour than its texture, with its dust). The actors are lit by a moonlight of ours.
+- **map window** (`Map.ui`): Tab, the game's key, opens and closes it (Esc closes it; Shift+Tab, ours,
+  hides the minimap). The minimap is drawn in its place for the map, farther, with the same explored
+  ground, icons and arrows; its zoom buttons bring it nearer or farther; its title is the level area's
+  name (`LevelAreaNames`). Of its instructions only the line on closing it is kept, with our key.
+- **minimap frame** (`Minimap.ui`): the minimap in its place, under its torn-edged frame; the level
+  area's name above it and, while the options show a clock, the computer's time under the name (in
+  place of ours). Its boosts, the PvP map and its map button are left out.
 - **player frame** (`ConsoleHUD.ui`, player 1): at the bottom left, the game's frame and glass with
   our resource globe in its globe, the life in its bar (the fill ours: the game draws it with a shader),
   the experience and the level. The PC frame around the globes is a 3-D actor that the console

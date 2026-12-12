@@ -267,6 +267,13 @@ radius if larger), keep after it to 90, and one that starts hunting or is hit wa
 gold when hit, and after 15 seconds opens its portal (treasureGoblin_Portal_Open), runs in and is
 gone, the portal closing behind it, with the game's goblin sounds.
 
+**Shrines and the health well** (`viewer/shrines.gd`, ours after their names): a generated level
+gets two global shrines and, most times, a health well. A shrine is used once: its light goes out,
+the game's activation effects and sound play, and the hero wears the shrine buff effects for 120
+seconds: Blessed (damage taken x0.75), Enlightened (+25% experience), Fortune (+25% gold find),
+Frenzied (attack speed x1.25), Hoarder (kills spill gold), Reloaded (skills cost nothing). The well
+fills the hero's life and fills again a minute later.
+
 **Music and buttons**: the start screens and the loading screen play the game's title screen
 playlist (music_titlescreen.mus), until the world's own music starts. Buttons click
 (UI_Generic_Button_Click, in the menus UI_Console_mainMenu_click) and the menus' buttons sound when

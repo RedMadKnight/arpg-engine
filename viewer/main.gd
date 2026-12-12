@@ -269,6 +269,9 @@ func _ready() -> void:
 	affix_powers = AffixesLib.new()
 	affix_powers.main = self
 	add_child(affix_powers)
+	shrines = ShrinesLib.new()
+	shrines.main = self
+	add_child(shrines)
 	for b: Node in find_children("*", "BaseButton", true, false):  # the buttons' sounds
 		_sound_button(b)
 	get_tree().node_added.connect(_sound_button)
@@ -572,6 +575,8 @@ func _clear_model() -> void:
 	world_sound_on = false
 	if affix_powers != null:
 		affix_powers.call("clear")
+	if shrines != null:
+		shrines.call("clear")
 	if audio != null:
 		audio.call("stop")
 	if talk != null:
@@ -1954,6 +1959,8 @@ const ElitesLib := preload("res://viewer/elites.gd")
 var elites: RefCounted = null  # the monster affixes and rare names, read on first use
 const AffixesLib := preload("res://viewer/affixes.gd")
 var affix_powers: Node = null  # what the elites' affixes do (affixes.gd)
+const ShrinesLib := preload("res://viewer/shrines.gd")
+var shrines: Node = null  # shrines' buffs and the health well (shrines.gd)
 var pack_count := 0            # packs placed: an elite's pack (meta "pack") for Fire Chains, Health Link, Avenger
 var minimap: Control = null
 const Cutscene := preload("res://viewer/cutscene.gd")
@@ -2367,6 +2374,8 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 		return
 	var warnings := []
 	var cost := SkillsLib.value(g, power, SkillsLib.TAG_COST, 1, warnings)
+	if shrines != null and shrines.call("free_skills"):
+		cost = 0.0  # a Reloaded shrine's buff
 	if cost > resource + 0.001:
 		_status("%s: not enough %s (%d needed)" % [name, resource_spec[0], int(cost)])
 		return
@@ -2923,7 +2932,12 @@ func _swing(toward: Vector3) -> void:
 	use_target = null
 	attack_target = null
 	_play_blended(walker_player, &"hero/attack", ACT_BLEND)
-	var contact := walker_player.current_animation_length * HIT_AT
+	var fast: float = shrines.call("attack_speed") if shrines != null else 1.0  # Frenzied
+	var contact := walker_player.current_animation_length * HIT_AT / fast
+	if fast != 1.0:
+		walker_player.speed_scale = fast
+		get_tree().create_timer(walker_player.current_animation_length / fast).timeout.connect(
+				func() -> void: if walker_player != null: walker_player.speed_scale = 1.0)
 	get_tree().create_timer(contact).timeout.connect(_swing_lands)
 
 
@@ -3605,7 +3619,10 @@ func _reward(g: Object, piece: Node3D) -> void:
 	var hard := _difficulty_row()
 	var rank := _rank(piece)
 	var scale: Array = ElitesLib.SCALES.get(rank, [1.0, 1.0, 1.0])
-	_gain_xp(g, int(float(loot.call("kill_xp", MONSTER_LEVEL, float(hard.get("xp_bonus", 0.0)) + float(gear_stats().get("xp_bonus", 0.0)))) * float(scale[2])))
+	var shrine_xp: float = shrines.call("xp_bonus") if shrines != null else 0.0  # Enlightened
+	_gain_xp(g, int(float(loot.call("kill_xp", MONSTER_LEVEL, float(hard.get("xp_bonus", 0.0)) + float(gear_stats().get("xp_bonus", 0.0)) + shrine_xp)) * float(scale[2])))
+	if shrines != null:
+		shrines.call("killed", piece)  # Hoarder
 	var mon := String((g.call("actor_info", String(piece.get_meta("actor", ""))) as Dictionary).get("monster", ""))
 	var m: Dictionary = g.call("monster_info", mon) if not mon.is_empty() and g.call("has", mon) else {}
 	var treasure: Array = m.get("treasure", [])
@@ -3654,7 +3671,8 @@ func _gain_xp(g: Object, amount: int) -> void:
 func _drop_treasure(g: Object, tc: String, at: Vector3) -> void:
 	var hard := _difficulty_row()
 	var found: Array = loot.call("roll", tc, MONSTER_LEVEL,
-			float(hard.get("gold_find", 0.0)) + float(gear_stats().get("gold_find", 0.0)))
+			float(hard.get("gold_find", 0.0)) + float(gear_stats().get("gold_find", 0.0))
+			+ (float(shrines.call("gold_find")) if shrines != null else 0.0))  # Fortune
 	for d: Dictionary in found:  # a wearable item rolled normal, magic or rare (loot.gd enchant)
 		if d.has("item"):
 			d["item"] = loot.call("enchant", d["item"], MONSTER_LEVEL)
@@ -4737,6 +4755,8 @@ func _populate() -> void:
 	for e: Array in uniques:
 		if rng.randf() < POPULATION_UNIQUE:
 			put.call(e, 1)
+	if shrines != null:
+		shrines.call("place", rng, squares)  # its shrines and health well (shrines.gd)
 	_status("%d monsters in %d packs (%d champion, %d rare; the level area's population)" % [placed[0], packs,
 			made[ElitesLib.CHAMPION], made[ElitesLib.RARE]])
 
@@ -5783,6 +5803,8 @@ func _arrive_to_use() -> void:
 		_status("%s: cannot get close enough to use it" % piece.name)
 		return
 	_turn_to(walker, atan2(d.y, d.x))
+	if shrines != null and shrines.call("use", piece):  # a shrine's buff, a health well
+		return
 	if _is_waypoint(piece):  # a waypoint: the places the hero can travel to
 		_reach_waypoints(piece.position)
 		_open_waypoints()
@@ -7132,7 +7154,7 @@ func _monster_lands(piece: Node3D, reach: float, power := "", shot := false) -> 
 	if looks.has("impact"):
 		_power_effect(String(looks["impact"]), walker.position + Vector3(0, 0, PROJECTILE_HEIGHT * 0.5))
 	life -= randf_range(MONSTER_DAMAGE.x, MONSTER_DAMAGE.y) * _scalar("damage") * (1.0 - _armour_reduction()) \
-			* float(piece.get_meta("damage_scale", 1.0))
+			* float(piece.get_meta("damage_scale", 1.0)) * _taken()
 	last_hurt = _now()
 	if sfx != null:
 		sfx.call("play_hit", "blunt", walker.global_position)
@@ -7144,10 +7166,14 @@ func _monster_lands(piece: Node3D, reach: float, power := "", shot := false) -> 
 
 ## Life lost to something other than a blow (an elite's affix: a pool, a burst, a beam): the
 ## difficulty's damage and the hero's armour count as for a blow.
+func _taken() -> float:
+	return shrines.call("taken") if shrines != null else 1.0  # a Blessed shrine's buff
+
+
 func hurt_hero(damage: float) -> void:
 	if hero_dead or walker == null:
 		return
-	life -= damage * _scalar("damage") * (1.0 - _armour_reduction())
+	life -= damage * _scalar("damage") * (1.0 - _armour_reduction()) * _taken()
 	last_hurt = _now()
 	if life <= 0.0:
 		_hero_dies()

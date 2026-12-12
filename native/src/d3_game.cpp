@@ -9,6 +9,7 @@
 #include "d3/surface.h"
 #include "d3/ui.h"
 #include "d3/explosion.h"
+#include "d3/cloth_trail.h"
 #include "d3/text.h"
 #include "d3/particle.h"
 #include "d3/navigation.h"
@@ -2773,8 +2774,21 @@ static Dictionary ui_attributes(const d3::UiAttributes &a) {
 	return out;
 }
 
+// A UI style's child specs: [{path (below what uses it), attributes}].
+static Array ui_child_specs(const std::vector<d3::UiChildSpec> &specs) {
+	Array out;
+	for (const d3::UiChildSpec &s : specs) {
+		Dictionary d;
+		d["path"] = String::utf8(s.path.c_str(), int64_t(s.path.size()));
+		d["attributes"] = ui_attributes(s.attributes);
+		out.push_back(d);
+	}
+	return out;
+}
+
 // A dialog (.ui): its controls in authoring order {name, path (full dot path), key and parent key (as
-// hex text: 64-bit), type (UIT_*), attributes} and its named styles {name, attributes}.
+// hex text: 64-bit), type (UIT_*), attributes, child_specs} and its named styles {name, attributes,
+// child_specs}.
 Dictionary D3Game::ui_info(const String &name) {
 	Dictionary out;
 	std::vector<uint8_t> data;
@@ -2799,6 +2813,7 @@ Dictionary D3Game::ui_info(const String &name) {
 		d["parent_key"] = hex(c.parent_key);
 		d["type"] = c.type;
 		d["attributes"] = ui_attributes(c.attributes);
+		d["child_specs"] = ui_child_specs(c.child_specs);
 		controls.push_back(d);
 	}
 	out["controls"] = controls;
@@ -2807,6 +2822,7 @@ Dictionary D3Game::ui_info(const String &name) {
 		Dictionary d;
 		d["name"] = String::utf8(s.name.c_str(), int64_t(s.name.size()));
 		d["attributes"] = ui_attributes(s.attributes);
+		d["child_specs"] = ui_child_specs(s.child_specs);
 		styles.push_back(d);
 	}
 	out["styles"] = styles;
@@ -2997,6 +3013,106 @@ Dictionary D3Game::shake_info(const String &name) {
 		d["nodes"] = nodes;
 		out[names[c]] = d;
 	}
+	return out;
+}
+
+// Cloth settings (.clt): flags (bit 1 collides with spheres, bit 2 with its owner's), pre_steps,
+// density, from_parent (share of the owner's speed), stretching, horizontal and bending stiffness,
+// explosion and wind factors, buoyancy (game units a second squared, on top of gravity), stability,
+// damping, friction, planes, local_wind (Vector3, or ZERO when the level's wind is used).
+Dictionary D3Game::cloth_info(const String &name) {
+	Dictionary out;
+	std::vector<uint8_t> data;
+	if (!read_bytes(to_latin1(name), data)) {
+		return out;
+	}
+	d3::Cloth c;
+	std::string message;
+	if (!d3::parse_cloth(data.data(), data.size(), folder_->build(), c, message)) {
+		error_ = from_latin1(message);
+		return out;
+	}
+	out["flags"] = int64_t(c.flags);
+	out["pre_steps"] = c.pre_steps;
+	out["density"] = c.density;
+	out["from_parent"] = c.from_parent;
+	out["stretching"] = c.stretching;
+	out["horizontal"] = c.horizontal;
+	out["bending"] = c.bending;
+	out["explosion"] = c.explosion;
+	out["wind"] = c.wind;
+	out["buoyancy"] = c.buoyancy * 3600.0f;
+	out["stability"] = c.stability;
+	out["damping"] = c.damping;
+	out["friction"] = c.friction;
+	out["planes"] = Vector4i(c.planes[0], c.planes[1], c.planes[2], c.planes[3]);
+	out["local_wind"] = c.wind_type == 1 ? Vector3(c.local_wind[0], c.local_wind[1], c.local_wind[2]) : Vector3();
+	return out;
+}
+
+// A trail (.trl): flags, length and length_delta (samples), duration, duration_delta, outro and
+// outro_delta (seconds; duration 0: while its event lasts), type, circle_segments, shader_map (its
+// name), sort, its curves (color_over_time, color_over_length: nodes of Color min and max;
+// alpha, alpha_over_length: of floats; each {loop (Vector2), nodes [{time, min, max}]}) and its
+// textures [{slot, file, tiling (Vector2), scroll (Vector2, texture lengths a second)}].
+Dictionary D3Game::trail_info(const String &name) {
+	Dictionary out;
+	std::vector<uint8_t> data;
+	if (!read_bytes(to_latin1(name), data)) {
+		return out;
+	}
+	d3::Trail t;
+	std::string message;
+	if (!d3::parse_trail(data.data(), data.size(), folder_->build(), t, message)) {
+		error_ = from_latin1(message);
+		return out;
+	}
+	out["flags"] = int64_t(t.flags);
+	out["length"] = t.length;
+	out["length_delta"] = t.length_delta;
+	out["duration"] = t.duration / 60.0f;
+	out["duration_delta"] = t.duration_delta / 60.0f;
+	out["outro"] = t.outro / 60.0f;
+	out["outro_delta"] = t.outro_delta / 60.0f;
+	out["type"] = t.type;
+	out["circle_segments"] = t.circle_segments;
+	std::string shader;
+	out["shader_map"] = from_latin1(t.shader_map != -1 && folder_->sno_name(36, uint32_t(t.shader_map), shader) ? shader : std::string());
+	out["sort"] = t.sort;
+	auto curve = [](const d3::TrailCurve &c) {
+		Dictionary d;
+		d["loop"] = Vector2(c.loop_start, c.loop_end);
+		Array nodes;
+		for (const auto &k : c.nodes) {
+			Dictionary n;
+			n["time"] = k.time;
+			if (c.color) {
+				n["min"] = Color(k.min[0], k.min[1], k.min[2], k.min[3]);
+				n["max"] = Color(k.max[0], k.max[1], k.max[2], k.max[3]);
+			} else {
+				n["min"] = k.min[0];
+				n["max"] = k.max[0];
+			}
+			nodes.push_back(n);
+		}
+		d["nodes"] = nodes;
+		return d;
+	};
+	out["color_over_time"] = curve(t.color_over_time);
+	out["color_over_length"] = curve(t.color_over_length);
+	out["alpha"] = curve(t.alpha);
+	out["alpha_over_length"] = curve(t.alpha_over_length);
+	Array textures;
+	for (const d3::TrailTexture &x : t.textures) {
+		Dictionary d;
+		d["slot"] = x.slot;
+		std::string tex;
+		d["file"] = from_latin1(x.texture != -1 && folder_->sno_name(44, uint32_t(x.texture), tex) ? "Textures\\" + tex + ".tex" : std::string());
+		d["tiling"] = Vector2(x.tiling[0], x.tiling[1]);
+		d["scroll"] = Vector2(x.scroll[0], x.scroll[1]) * 60.0f;
+		textures.push_back(d);
+	}
+	out["textures"] = textures;
 	return out;
 }
 
@@ -3685,6 +3801,8 @@ void D3Game::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("anim2d_info", "name"), &D3Game::anim2d_info);
 	ClassDB::bind_method(D_METHOD("explosion_info", "name"), &D3Game::explosion_info);
 	ClassDB::bind_method(D_METHOD("shake_info", "name"), &D3Game::shake_info);
+	ClassDB::bind_method(D_METHOD("cloth_info", "name"), &D3Game::cloth_info);
+	ClassDB::bind_method(D_METHOD("trail_info", "name"), &D3Game::trail_info);
 	ClassDB::bind_method(D_METHOD("ui_key", "text"), &D3Game::ui_key);
 	ClassDB::bind_method(D_METHOD("rope_info", "name"), &D3Game::rope_info);
 	ClassDB::bind_method(D_METHOD("string_list", "name"), &D3Game::string_list);

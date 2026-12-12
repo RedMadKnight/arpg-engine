@@ -23,17 +23,25 @@ struct UiAttributes {
 	std::map<uint64_t, float> floats;
 };
 
+// An override of attributes on a descendant (by its dot path below) of what uses the style.
+struct UiChildSpec {
+	std::string path;
+	UiAttributes attributes;
+};
+
 struct UiControl {
 	int32_t ordinal = 0;
 	uint64_t key = 0, parent_key = 0;  // FNV-1a 64 of the lower-cased full dot path / of the parent's
 	std::string name, parent_path;
 	int32_t type = 0;                  // UIT_*: 2 window, 3 button, 4 text, 12 progress bar, 38 stack panel ...
 	UiAttributes attributes;           // its inline style
+	std::vector<UiChildSpec> child_specs;
 };
 
 struct UiStyle {
 	std::string name;
 	UiAttributes attributes;
+	std::vector<UiChildSpec> child_specs;
 };
 
 struct UiDialog {

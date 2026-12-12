@@ -52,8 +52,6 @@ func _build(info: Dictionary, s: Dictionary) -> FontFile:
 	f.fixed_size_scale_mode = TextServer.FIXED_SIZE_SCALE_ENABLED
 	f.set_cache_ascent(0, px, float(s["ascender"]))
 	f.set_cache_descent(0, px, -float(s["descender"]))
-	var line_gap := float(s["advance_y"]) - float(s["ascender"]) + float(s["descender"])
-	f.set_extra_spacing(0, TextServer.SPACING_BOTTOM, int(round(maxf(line_gap, 0.0))))
 	var local := {}  # atlas index -> its texture index in this font
 	for gl: Dictionary in s["glyphs"]:
 		var code := int(gl["code"])

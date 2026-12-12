@@ -95,6 +95,18 @@ bool parse_ui(const uint8_t *data, size_t size, const std::string &build, UiDial
 		size_t control = ps3 ? 272 : 368, style = ps3 ? 112 : 160;
 		size_t style_attrs = ps3 ? 0x18 : 24;
 		uint64_t controls_at = 0x10 + (ps3 ? 0x10 : 0x10), styles_at = 0x10 + (ps3 ? 0x20 : 0x28);
+		// a style's child specs: a list at style +96 (PS3 +0x48) of 112-byte specs (PS3 76): path pair,
+		// then the attributes at +16
+		size_t spec = ps3 ? 76 : 112;
+		uint64_t specs_at = ps3 ? 0x48 : 96;
+		auto specs = [&](uint64_t style_at, std::vector<UiChildSpec> &out_specs) {
+			each(v, style_at + specs_at, spec, [&](uint64_t s) {
+				UiChildSpec cs;
+				cs.path = text(v, s);
+				attributes(v, s + 16, list, cs.attributes);
+				out_specs.push_back(std::move(cs));
+			});
+		};
 		each(v, controls_at, control, [&](uint64_t c) {
 			UiControl u;
 			u.ordinal = v.i32(c);
@@ -104,12 +116,14 @@ bool parse_ui(const uint8_t *data, size_t size, const std::string &build, UiDial
 			u.parent_path = text(v, c + 0x28);
 			u.type = v.i32(c + 0x38);
 			attributes(v, c + 0x40 + style_attrs, list, u.attributes);
+			specs(c + 0x40, u.child_specs);
 			out.controls.push_back(std::move(u));
 		});
 		each(v, styles_at, style, [&](uint64_t s) {
 			UiStyle u;
 			u.name = text(v, s + 8);
 			attributes(v, s + style_attrs, list, u.attributes);
+			specs(s, u.child_specs);
 			out.styles.push_back(std::move(u));
 		});
 		std::vector<UiControl> sorted(out.controls.size());

@@ -35,6 +35,10 @@ signal leaving                        # Leave Game or Exit Game: main.gd saves t
 signal preview_wanted(actor: String, hero: Dictionary)  # the hero (or class) for main.gd's stage
 
 const HeroesLib := preload("res://viewer/heroes.gd")
+const UiDialogLib := preload("res://viewer/ui_dialog.gd")
+# the game menu's buttons the engine has nothing behind (GameMenu.ui), left out of its stacks
+const GAME_MENU_SKIP := ["button_achievements", "CreditsButton", "AnniversaryInfoButton", "ExpansionInfoButton",
+		"button_logout", "button_openGameToPublic", "koKR_Icons", "HeroRactor"]
 
 ## Sound page: the game's names for its volumes, and the audio bus each one sets.
 const VOLUMES := [["Master Volume", "Master"], ["Effects Volume", "Effects"], ["Voice Volume", "Voice"],
@@ -98,6 +102,8 @@ var env: Environment = null       # main.gd's environment and sun, for the video
 var sun: DirectionalLight3D = null
 var menu_button: MenuButton
 var game_menu: Control            # the game menu over the darkened world
+var game_menu_dialog: Control = null  # the game's own (GameMenu.ui), once the game is open
+var confirm_dialog: Control = null    # the game's question window (Confirmation.ui)
 var difficulty_menu: PanelContainer
 var cards_box: HBoxContainer      # the difficulty window's stained glass windows
 var difficulty_info: VBoxContainer
@@ -681,6 +687,7 @@ func set_difficulties(levels: Array, current: int, pick: Callable) -> void:
 	(game_menu.find_child("LowerDifficulty", true, false) as Button).disabled = current <= 0
 	(game_menu.find_child("RaiseDifficulty", true, false) as Button).disabled = current >= levels.size() - 1
 	_build_cards()
+	_game_menu_settings()
 
 
 func _level_name(levels: Array, i: int) -> String:
@@ -780,6 +787,7 @@ func open_difficulty() -> void:
 ## The place the game menu's current settings name.
 func set_place(text: String) -> void:
 	place_label.text = text
+	_game_menu_settings()
 
 
 func _video_tab(box: VBoxContainer) -> void:
@@ -963,18 +971,15 @@ func _build_heroes() -> void:
 	var delete := _small_button("Delete Hero", func() -> void:
 		if chosen_hero.is_empty():
 			return
-		delete_dialog.dialog_text = "%s: %s?" % [tr_word("Delete Hero"), String(chosen_hero.get("name", ""))]
-		delete_dialog.theme = theme_art
-		delete_dialog.popup_centered())
+		confirm("%s: %s?" % [tr_word("Delete Hero"), String(chosen_hero.get("name", ""))], func() -> void:
+			HeroesLib.remove(String(chosen_hero.get("id", "")))
+			chosen_hero = {}
+			open_heroes()))
 	delete.custom_minimum_size = Vector2(300, 44)
 	delete.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	box.add_child(delete)
 	delete_dialog = ConfirmationDialog.new()
 	delete_dialog.title = "Delete Hero"
-	delete_dialog.confirmed.connect(func() -> void:
-		HeroesLib.remove(String(chosen_hero.get("id", "")))
-		chosen_hero = {}
-		open_heroes())
 	add_child(delete_dialog)
 
 	create_screen = PanelContainer.new()  # at the left, the hero on the stage beside it
@@ -1507,9 +1512,117 @@ func skin(g: Object) -> int:
 	(loading_screen.get_node("Right") as TextureRect).texture = game_frame(g, "2DUI_Bnet_LoadingScreen_Sides1", 1)
 	(game_menu.find_child("Backdrop", true, false) as TextureRect).texture = \
 			game_frame(g, SKIN["emblem_back"][0], SKIN["emblem_back"][1])
+	_use_game_menu(logo.texture)
 	if difficulty_pick.is_valid() and has_meta("levels"):
 		set_difficulties(get_meta("levels"), int(get_meta("level")), difficulty_pick)
 	return found
+
+
+## The game menu as the game lays it out (GameMenu.ui) in place of ours: its buttons do what ours
+## did; Customer Service, which the engine has none of, opens the developer tools instead (ours).
+func _use_game_menu(logo: Texture2D) -> void:
+	if game_menu_dialog != null or UiDialogLib.game == null:
+		return
+	var d: Control = UiDialogLib.build("GameMenu", "", GAME_MENU_SKIP)
+	if d == null:
+		return
+	d.set_meta("no_tr", true)
+	for child in game_menu.get_children():  # ours hidden but the shade: the world stays darkened
+		(child as CanvasItem).visible = child is ColorRect
+	game_menu.add_child(d)
+	game_menu_dialog = d
+	d.on("button_resumeGame", close_all)
+	d.on("CloseButton", close_all)
+	d.on("button_options", func() -> void: open_options(game_menu))
+	d.on("CinematicsButton", func() -> void:
+		close_all()
+		films_requested.emit())
+	d.on("button_customerService", func() -> void:
+		close_all()
+		dev_tools_requested.emit())
+	d.set_text("button_customerService", tr_word("Developer Tools"))
+	d.show_node("button_leaveGame", true)  # off in the file: the game turns it on in a game
+	d.on("button_leaveGame", func() -> void:
+		leaving.emit()
+		open_heroes())
+	d.on("button_exitGame", func() -> void:
+		leaving.emit()
+		quit_requested.emit())
+	d.on("button_lowerDifficulty", func() -> void: _step_difficulty(-1))
+	d.on("button_raiseDifficulty", func() -> void: _step_difficulty(1))
+	var icon: Control = d.node("Difficulty.Icon")
+	if icon == null:
+		icon = d.node("Icon")
+	if icon != null:  # the emblem opens the difficulty window (ours: the game uses a button)
+		icon.mouse_filter = Control.MOUSE_FILTER_STOP
+		icon.gui_input.connect(func(e: InputEvent) -> void:
+			if e is InputEventMouseButton and (e as InputEventMouseButton).pressed:
+				open_difficulty())
+	var logo_box: Control = d.node("Logo")
+	if logo_box != null and logo != null:
+		var art := TextureRect.new()
+		art.texture = logo
+		art.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		art.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		art.set_anchors_preset(Control.PRESET_FULL_RECT)
+		art.offset_top = 40  # ours: the logo above the title, not over it
+		art.offset_bottom = -150
+		art.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		logo_box.add_child(art)
+	_game_menu_settings()
+
+
+## The game menu's current settings: the place, the difficulty's name and emblem.
+func _game_menu_settings() -> void:
+	if game_menu_dialog == null:
+		return
+	var d := game_menu_dialog
+	d.set_text("QuestValue", place_label.text)
+	d.set_text("ModeTextValue", "")
+	d.set_text("PrivacyValue", "")
+	d.set_text("GameTagValue", "")
+	if has_meta("levels"):
+		var levels: Array = get_meta("levels")
+		var i := int(get_meta("level"))
+		d.set_text("Difficulty.Label", _level_name(levels, i))
+		var icon := d.node("Difficulty.Icon") as TextureRect
+		if icon != null and emblem.texture != null:
+			icon.texture = emblem.texture
+			icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		for pair: Array in [["button_lowerDifficulty", i <= 0], ["button_raiseDifficulty", i >= levels.size() - 1]]:
+			var b := d.node(pair[0]) as TextureButton
+			if b != null:
+				b.disabled = pair[1]
+				b.modulate.a = 0.5 if pair[1] else 1.0
+
+
+## Asks `question` in the game's question window (Confirmation.ui): `ok` runs on its OK. Without the
+## game, Godot's own window asks it.
+func confirm(question: String, ok: Callable) -> void:
+	if confirm_dialog == null and UiDialogLib.game != null:
+		confirm_dialog = UiDialogLib.build("Confirmation")
+		if confirm_dialog != null:
+			confirm_dialog.set_meta("no_tr", true)
+			add_child(confirm_dialog)
+			confirm_dialog.node("subdlg").mouse_filter = Control.MOUSE_FILTER_STOP
+			confirm_dialog.on("button_cancel", func() -> void: confirm_dialog.visible = false)
+	if confirm_dialog == null:
+		delete_dialog.dialog_text = question
+		delete_dialog.theme = theme_art
+		for c: Dictionary in delete_dialog.confirmed.get_connections():
+			delete_dialog.confirmed.disconnect(c["callable"])
+		delete_dialog.confirmed.connect(ok, CONNECT_ONE_SHOT)
+		delete_dialog.popup_centered()
+		return
+	var b := confirm_dialog.node("button_ok") as TextureButton
+	for c: Dictionary in b.pressed.get_connections():
+		b.pressed.disconnect(c["callable"])
+	b.pressed.connect(func() -> void:
+		confirm_dialog.visible = false
+		ok.call())
+	confirm_dialog.set_text("message", question)
+	move_child(confirm_dialog, -1)
+	confirm_dialog.visible = true
 
 
 func tr_word(english: String) -> String:

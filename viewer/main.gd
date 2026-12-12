@@ -420,6 +420,9 @@ func _apply_view_args() -> void:
 
 func _process(_delta: float) -> void:
 	_check_range_portals(_delta)
+	if hero_dead and death_dialog != null and death_dialog.visible:  # the seconds until it stands again
+		death_left = maxf(death_left - _delta, 0.0)
+		death_dialog.set_text("timer_text", "%d" % ceili(death_left))
 	if not current_hero.is_empty():
 		traps.tick()
 	if through != null and walker != null and is_instance_valid(walker) and walker.is_inside_tree():
@@ -1446,6 +1449,7 @@ func _attach_stand_in(g: Object, piece: Node3D, app: String, e: Array) -> Node3D
 	return node
 const StandIns := preload("res://viewer/stand_ins.gd")
 const ParticleSystem := preload("res://viewer/particle_system.gd")
+const UiDialogLib := preload("res://viewer/ui_dialog.gd")
 
 
 ## One of the game's effects put down at `at` (game space, turned `yaw`, sized `scale`), under the world:
@@ -4521,6 +4525,7 @@ func _menus_stage() -> void:
 func _dress_menus() -> void:
 	if native == null:
 		return
+	UiDialogLib.setup(native, name_locale)  # the game's dialogs and fonts (ui_dialog.gd)
 	menus.call("skin", native)  # the game's own menu art, when the game folder has it
 	if loot == null:
 		loot = LootLib.new(native)
@@ -8499,10 +8504,41 @@ func _hero_dies() -> void:
 	if key != &"":
 		_play_blended(walker_player, key, ACT_BLEND)
 	_status("the hero has died: it stands again at its start in %d s" % int(RESPAWN_AFTER))
-	get_tree().create_timer(RESPAWN_AFTER).timeout.connect(_hero_respawns)
+	deaths += 1
+	var this_death := deaths
+	death_left = RESPAWN_AFTER
+	_show_death()
+	get_tree().create_timer(RESPAWN_AFTER).timeout.connect(func() -> void:
+		if this_death == deaths:
+			_hero_respawns())
+
+
+var deaths := 0                  # counts the deaths: a later one's timer is not an earlier one's
+var death_left := 0.0            # seconds until the hero stands again
+var death_dialog: Control = null  # the game's death window (DeathMenu.ui)
+
+
+## The game's death window: its title, the seconds left, and Revive at Checkpoint (the start, now).
+## Resurrection by others, at the corpse and in town are left out: the engine has none of them.
+func _show_death() -> void:
+	if death_dialog == null:
+		death_dialog = UiDialogLib.build("DeathMenu", "", ["button_accept_resurrection", "button_revive_at_corpse",
+				"button_revive_in_town", "dueling_ondeath", "rest_xp_message_text"])
+		if death_dialog == null:
+			return
+		menus.add_child(death_dialog)
+		death_dialog.show_node("button_revive_at_checkpoint", true)
+		death_dialog.on("button_revive_at_checkpoint", func() -> void:
+			if hero_dead:
+				deaths += 1  # the timer no longer counts
+				_hero_respawns())
+	death_dialog.set_text("message_text", "")
+	death_dialog.visible = true
 
 
 func _hero_respawns() -> void:
+	if death_dialog != null:
+		death_dialog.visible = false
 	if walker == null or not is_instance_valid(walker):
 		return
 	for w: Dictionary in wanderers:

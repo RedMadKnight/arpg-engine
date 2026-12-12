@@ -2,13 +2,18 @@
 ## (the class's growth, the items worn, the points spent), and a plus beside each while the hero has
 ## points to spend. The points are ours (main.gd STAT_POINTS_PER_LEVEL a level gained): the game
 ## raises the attributes by itself at each level, and that growth stays as it is.
+## With the game open it is the game's own hero window (Character.ui) with the numbers filled in;
+## the pluses and the unspent points are ours, on it. Without the game, a plain panel of ours.
 extends PanelContainer
 
+const UiDialogLib := preload("res://viewer/ui_dialog.gd")
 const ROWS := [["Strength", "strength"], ["Dexterity", "dexterity"], ["Intelligence", "intelligence"],
 		["Vitality", "vitality"]]
 
 var main: Node = null
 var box: VBoxContainer
+var dialog: Control = null   # Character.ui
+var pluses := {}             # attribute -> its plus button (ours)
 
 
 func _ready() -> void:
@@ -38,8 +43,70 @@ func _word(english: String) -> String:
 	return String(main.call("_word", english)) if main != null else english
 
 
+## The game's hero window in place of the plain panel, once the game is open.
+func _use_dialog() -> bool:
+	if dialog != null:
+		return true
+	if UiDialogLib.game == null:
+		return false
+	dialog = UiDialogLib.build("Character")
+	if dialog == null:
+		return false
+	add_theme_stylebox_override("panel", StyleBoxEmpty.new())
+	custom_minimum_size = Vector2.ZERO
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	box.visible = false
+	add_child(dialog)
+	for n: String in ["basepanel", "panel"]:
+		var c: Control = dialog.node(n)
+		if c != null:
+			c.mouse_filter = Control.MOUSE_FILTER_STOP  # clicks on the window stay off the world
+	dialog.on("button_exit", toggle)
+	dialog.show_node("title_combo", false)
+	dialog.show_node("details", false)
+	var right: float = (dialog.canvas_rect("panel") as Rect2).end.x
+	for row: Array in ROWS:
+		var key: String = row[1]
+		var at: Rect2 = dialog.canvas_rect("dynamictext_" + key)
+		if at.size == Vector2.ZERO:
+			continue
+		var plus := Button.new()
+		plus.text = "+"
+		plus.theme = (main.get("menus") as Control).theme if main != null and main.get("menus") != null else null
+		plus.pressed.connect(func() -> void:
+			main.call("spend_point", key)
+			refresh())
+		# at the row's right end (ours: the game has no points to spend)
+		dialog.place(plus, Rect2(Vector2(right - 46, at.position.y + at.size.y / 2.0 - 12), Vector2(24, 24)))
+		pluses[key] = plus
+	return true
+
+
 func refresh() -> void:
 	if main == null or not visible:
+		return
+	var stats: Dictionary = main.get("hero_stats")
+	var bonus: Dictionary = main.call("attribute_bonus")
+	var left := int(main.call("unspent_points"))
+	if _use_dialog():
+		var hero: Dictionary = main.get("current_hero")
+		dialog.set_text("name", String(hero.get("name", "")))
+		dialog.set_text("class", _word(String(stats.get("class", ""))))
+		dialog.set_text("dynamictext_level", "%d" % int(main.get("hero_level")))
+		dialog.set_text("experience", "%s: %d" % [_word("Experience"), int(main.get("hero_xp"))])
+		dialog.set_text("experience_next", "%s: %d" % [_word("Unspent Points"), left] if left > 0 else "")
+		for row: Array in ROWS:
+			var key: String = row[1]
+			var extra := int(bonus.get(key, 0))
+			dialog.set_text("dynamictext_" + key, "%d" % int(stats.get(key, 0)))
+			dialog.set_text(key + "_info_text", "+%d" % extra if extra > 0 else "")
+			if pluses.has(key):
+				(pluses[key] as Button).visible = left > 0
+		dialog.set_text("dynamictext_armor", "")
+		for kind: String in ["cold", "fire", "lightning", "poison", "arcane"]:
+			dialog.set_text("dynamictext_" + kind, "")
+		dialog.set_text("dynamictext_dps", "x%.2f" % float(main.call("_damage_scale")))
 		return
 	for c in box.get_children():
 		c.queue_free()
@@ -49,9 +116,6 @@ func refresh() -> void:
 	title.add_theme_font_size_override("font_size", 20)
 	title.add_theme_color_override("font_color", Color(0.94, 0.78, 0.48))
 	box.add_child(title)
-	var stats: Dictionary = main.get("hero_stats")
-	var bonus: Dictionary = main.call("attribute_bonus")
-	var left := int(main.call("unspent_points"))
 	for row: Array in ROWS:
 		var line := HBoxContainer.new()
 		var name := Label.new()

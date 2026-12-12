@@ -7,9 +7,12 @@
 ## A recipe (RecipeEntry: crafter, level, gold cost, ingredients) makes the item its .rcp names
 ## (tSpecificItem: the item, its fixed affixes, random affixes added). The artisan's level starts at 1;
 ## each Train row (level 0, "<artisan>_Train_LevelN", its cost) raises it by one; a recipe is offered
-## from its level on. The recipes flagged 1 are not offered (our reading of the flags: 2 the artisan
-## teaches by training, 0 known from the start, 1 the plans and designs a hero learns from an item,
-## not read yet). Salvage gives the ItemSalvageLevels row of
+## from its level on; those flagged 1 only once the hero has learned them from a plan or design (an
+## item whose RecipeToGrant names them, used from the backpack; our reading of the flags: 2 taught by
+## training, 0 known from the start, 1 learned from a plan). The blacksmith also repairs (main.gd
+## repair_cost: the points lost, the globals' repair scalar, the item's level); the mystic also
+## transmogrifies (an item shows another look the hero has unlocked, of the same kind, from the
+## look's TransmogUnlockCrafterLevel on, for the item's TransmogCost; "Default" puts its own back). Salvage gives the ItemSalvageLevels row of
 ## the item's level (its quality's treasure class rolled). Enchanting replaces one affix of an item
 ## (always the same one, once chosen) by one of two rolled for it, or keeps it; it costs the item's
 ## EnchantAffixCostX1 gold times the use count's multiplier (x1_EnchantItemAffixUseCountCostScalars)
@@ -20,10 +23,12 @@
 ## when it closes (Selling Idle Outro); each service has the game's own UI sound.
 extends PanelContainer
 
+const WindowArt := preload("res://viewer/window_art.gd")
 const TOO_FAR := 30.0
 const CRAFTERS := {0: "Blacksmith", 1: "Jeweler", 2: "Mystic"}
 const BALANCE := {0: "RecipesBlacksmith", 1: "RecipesJeweler", 2: "RecipesMystic"}
-const TABS := {0: ["Crafting", "Salvage", "Train"], 1: ["Crafting", "Remove Gem", "Train"], 2: ["Enchant", "Train"]}
+const TABS := {0: ["Crafting", "Salvage", "Repair", "Train"], 1: ["Crafting", "Remove Gem", "Train"],
+		2: ["Enchant", "Transmogrify", "Train"]}
 const START_LEVEL := 1
 const SALVAGE_LEVELS := "GameBalance\\ItemSalvageLevels.gam"
 const ENCHANT_SCALARS := "GameBalance\\x1_EnchantItemAffixUseCountCostScalars.gam"
@@ -35,6 +40,9 @@ const SOUND_SALVAGE := "UI_Salvage"
 const SOUND_REMOVE_GEM := "UI_Panel_Crafter_Jeweler_Button_RemoveGem"
 const SOUND_ENCHANT := "X1_UI_Panel_Mystic_Enchant"
 const SOUND_HAMMER := "Object_A1_Blacksmith_Hammer"
+const SOUND_REPAIR := "UI_Panel_Crafting_Repair"
+const SOUND_REPAIR_ALL := "UI_Repair_All"
+const SOUND_TRANSMOG := "X1_UI_Panel_Mystic_Transmog"
 
 var main: Node = null
 var artisan: Node3D = null
@@ -46,7 +54,10 @@ var enchant_scalars: Array = []
 var enchanting: Dictionary = {}  # the item picked to enchant
 var offers: Array = []           # [old affix, new, new] while choosing
 var title: Label
-var tabs_row: HBoxContainer
+var tabs_row: BoxContainer
+var art := {}  # the window's parts (window_art.gd build)
+var dressed := false
+var scale_now := 1.0
 var list: VBoxContainer
 var gold_label: Label
 var note: Label
@@ -60,15 +71,10 @@ func _ready() -> void:
 	offset_right = 380
 	offset_top = 40
 	offset_bottom = -150
-	var box := VBoxContainer.new()
-	add_child(box)
-	title = Label.new()
-	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title.add_theme_font_size_override("font_size", 22)
-	title.add_theme_color_override("font_color", Color(0.94, 0.78, 0.48))
-	box.add_child(title)
-	tabs_row = HBoxContainer.new()
-	box.add_child(tabs_row)
+	art = WindowArt.build(self, WindowArt.ARTISAN)
+	var box: VBoxContainer = art["box"]
+	title = art["title"]
+	tabs_row = art["tabs"]
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
@@ -86,7 +92,31 @@ func _ready() -> void:
 	close_button = Button.new()
 	close_button.pressed.connect(close_artisan)
 	box.add_child(close_button)
+	get_viewport().size_changed.connect(_fit)
 
+
+## The game's artisan window (the blacksmith's frame with the services down its left side).
+func dress(g: Object) -> void:
+	dressed = WindowArt.dress(self, g, WindowArt.ARTISAN)
+	_fit()
+
+
+func _fit() -> void:
+	if dressed:
+		scale_now = WindowArt.fit(self, WindowArt.ARTISAN)
+
+
+## The artisan's own panel under the text (the jeweler's, the mystic's; the blacksmith's iron plate
+## is the frame's), the text below its picture.
+func _dress_inside() -> void:
+	var inside: TextureRect = art["inside"]
+	var box: Control = art["box"]
+	var spec: Array = WindowArt.ARTISAN_INSIDE.get(crafter, [])
+	inside.texture = WindowArt.frame(_g(), spec[0], spec[1]) if dressed and not spec.is_empty() else null
+	var r: Rect2 = (WindowArt.ARTISAN["content"] as Rect2).grow(-10)
+	if inside.texture != null:  # the text starts below the picture
+		r = Rect2(r.position + Vector2(0, r.size.y * float(spec[2])), r.size - Vector2(0, r.size.y * float(spec[2])))
+	WindowArt.place(box, r, WindowArt.ARTISAN["size"])
 
 ## Which artisan an actor is (0 blacksmith, 1 jeweler, 2 mystic), -1 for none: the PT_<artisan>
 ## actors and their stations (ours: by the actor's name, the same in every town).
@@ -121,9 +151,11 @@ func open_artisan(who: Node3D, kind: int, name: String) -> void:
 	tab = 0
 	enchanting = {}
 	offers = []
+	transmogging = {}
 	title.text = name
 	close_button.text = _word("Close")
 	note.text = ""
+	_dress_inside()
 	visible = true
 	main.call("serve", who, "open")
 	refresh()
@@ -180,7 +212,8 @@ func _offered_recipes() -> Array:
 	var by: Dictionary = _loot().get("by_gbid")
 	var out: Array = []
 	for r: Dictionary in _recipes():
-		if int(r["level"]) < 1 or int(r["level"]) > level() or int(r["flags"]) == 1 or String(r["recipe"]).is_empty():
+		if int(r["level"]) < 1 or int(r["level"]) > level() \
+				or (int(r["flags"]) == 1 and not (main.get("current_hero") as Dictionary).get("recipes", []).has(int(r["gbid"]))) or String(r["recipe"]).is_empty():
 			continue
 		var info: Dictionary = _g().call("recipe_info", r["recipe"])
 		if not by.has(int(info.get("item", -1))):
@@ -253,15 +286,15 @@ func refresh() -> void:
 	for c in tabs_row.get_children():
 		c.queue_free()
 	var names: Array = TABS[crafter]
+	var g: Object = _g() if dressed else null
 	for i in names.size():
-		var b := Button.new()
-		b.text = _word(String(names[i]))
-		b.toggle_mode = true
-		b.button_pressed = i == tab
+		var icon := "Gems" if crafter == 1 and String(names[i]) == "Crafting" else String(names[i])
+		var b := WindowArt.tab_button(g, icon, _word(String(names[i])), i == tab, 130.0 * 0.95 * scale_now)
 		b.pressed.connect(func() -> void:
 			tab = i
 			enchanting = {}
 			offers = []
+			transmogging = {}
 			_sound(SOUND_TAB)
 			refresh())
 		tabs_row.add_child(b)
@@ -276,6 +309,8 @@ func refresh() -> void:
 		"Train": _show_train()
 		"Remove Gem": _show_gems()
 		"Enchant": _show_enchant()
+		"Repair": _show_repair()
+		"Transmogrify": _show_transmog()
 	gold_label.text = "%s: %d" % [_word("Gold"), int(main.get("gold"))]
 
 
@@ -387,6 +422,125 @@ func salvage(item: Dictionary) -> bool:
 			got.append(String(main.call("_item_name", d["item"])))
 	note.text = "%s: %s" % [_word("Salvage"), ", ".join(got)]
 	_work(SOUND_SALVAGE)
+	refresh()
+	return true
+
+
+# --- the blacksmith's repairs ---
+
+func _worn_items() -> Array:
+	var out: Array = (main.get("equipped") as Dictionary).values()
+	out = out.filter(func(it: Dictionary) -> bool: return int(it.get("worn", 0)) > 0)
+	for it: Dictionary in _carried_items(func(x: Dictionary) -> bool: return int(x.get("worn", 0)) > 0):
+		out.append(it)
+	return out
+
+
+func _show_repair() -> void:
+	var items := _worn_items()
+	var total := 0
+	for it: Dictionary in items:
+		total += int(main.call("repair_cost", it))
+	_row("%s  (%d %s)" % [_word("Repair All"), total, _word("Gold")], "", not items.is_empty() and int(main.get("gold")) >= total,
+			func() -> void: repair_all())
+	for it: Dictionary in items:
+		var cost := int(main.call("repair_cost", it))
+		_row("%s  %d/%d  (%d %s)" % [String(main.call("_item_name", it)), int(main.call("durability_now", it)),
+				int(main.call("durability_max", it)), cost, _word("Gold")], "", int(main.get("gold")) >= cost,
+				func() -> void: repair(it))
+
+
+func repair(item: Dictionary, sound := SOUND_REPAIR) -> bool:
+	var cost := int(main.call("repair_cost", item))
+	if cost <= 0 or not _pay(cost, []):
+		return false
+	var made := item.duplicate()
+	made.erase("worn")
+	main.call("replace_item", item, made)
+	note.text = "%s: %s" % [_word("Repair"), String(main.call("_item_name", made))]
+	_work(sound)
+	refresh()
+	return true
+
+
+func repair_all() -> bool:
+	var items := _worn_items()
+	var total := 0
+	for it: Dictionary in items:
+		total += int(main.call("repair_cost", it))
+	if items.is_empty() or int(main.get("gold")) < total:
+		note.text = _word("Not enough gold")
+		return false
+	for it: Dictionary in items:
+		var cost := int(main.call("repair_cost", it))
+		main.set("gold", int(main.get("gold")) - cost)
+		var made := it.duplicate()
+		made.erase("worn")
+		main.call("replace_item", it, made)
+	note.text = "%s: %d" % [_word("Repair All"), total]
+	_work(SOUND_REPAIR_ALL)
+	refresh()
+	return true
+
+
+# --- the mystic's transmogrification ---
+
+var transmogging: Dictionary = {}
+
+
+func _show_transmog() -> void:
+	if transmogging.is_empty():
+		for slot: int in (main.get("equipped") as Dictionary):
+			var it: Dictionary = main.get("equipped")[slot]
+			if int(it.get("flags", 0)) & int(main.get("FLAG_CANNOT_TRANSMOG")):
+				continue
+			_row(String(main.call("_item_name", it)), "", true, func() -> void:
+				transmogging = it
+				refresh())
+		return
+	var item := transmogging
+	var cost := int(item.get("transmog_cost", 0))
+	var head := Label.new()
+	head.text = "%s  (%d %s)" % [String(main.call("_item_name", item)), cost, _word("Gold")]
+	list.add_child(head)
+	_row(_word("Default"), "", item.has("look"), func() -> void: transmogrify(item, -1))
+	for row: Dictionary in looks_for(item):
+		_row(String(main.call("_item_name", row)), "", int(main.get("gold")) >= cost, func() -> void:
+			transmogrify(item, int(row["gbid"])))
+
+
+## The unlocked looks an item may take: items of the same kind (a slot in common), from their
+## TransmogUnlockCrafterLevel on, not the item's own.
+func looks_for(item: Dictionary) -> Array:
+	var by: Dictionary = _loot().get("by_gbid")
+	var slots: Array = main.call("_slots_for", item)
+	var out: Array = []
+	for gbid: Variant in (main.get("current_hero") as Dictionary).get("looks", []):
+		var row: Dictionary = by.get(int(gbid), {})
+		if row.is_empty() or int(row["gbid"]) == int(item.get("gbid", -1)) or int(row.get("transmog_level", 0)) > level():
+			continue
+		if (main.call("_slots_for", row) as Array).any(func(s: int) -> bool: return slots.has(s)):
+			out.append(row)
+	return out
+
+
+## Gives a worn item another look (gbid), or its own back (-1, free).
+func transmogrify(item: Dictionary, gbid: int) -> bool:
+	var cost := 0 if gbid < 0 else int(item.get("transmog_cost", 0))
+	if not _pay(cost, []):
+		return false
+	var made := item.duplicate()
+	if gbid < 0:
+		made.erase("look")
+	else:
+		made["look"] = gbid
+	main.call("replace_item", item, made)
+	main.call("_equipment_changed")  # the hero dressed again in the looks
+	transmogging = made
+	note.text = "%s: %s" % [_word("Transmogrify"), String(main.call("_item_name", main.call("look_of", made)))]
+	_sound(SOUND_TRANSMOG)
+	main.call("serve", artisan, "work")
+	main.call("artisan_done")
 	refresh()
 	return true
 

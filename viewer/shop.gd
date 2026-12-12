@@ -13,6 +13,7 @@
 ## fifth of that price (ours).
 extends PanelContainer
 
+const WindowArt := preload("res://viewer/window_art.gd")
 const CELL := 46.0
 const COLUMNS := 6
 const TAB_WORDS := {"weapon": "Weapons", "weapons": "Weapons", "armor": "Armor", "trinket": "Jewelry",
@@ -26,7 +27,10 @@ var stock: Array = []      # [{"name": tab word, "goods": [item, ...]}]
 var tab := 0
 var markup := 1.0
 var title: Label
-var tabs_row: HBoxContainer
+var tabs_row: BoxContainer
+var art := {}  # the window's parts (window_art.gd build)
+var dressed := false
+var scale_now := 1.0
 var grid: Control
 var gold_label: Label
 var note: Label
@@ -40,15 +44,11 @@ func _ready() -> void:
 	offset_right = COLUMNS * CELL + 90
 	offset_top = 40
 	offset_bottom = -150
-	var box := VBoxContainer.new()
-	add_child(box)
-	title = Label.new()
-	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title.add_theme_font_size_override("font_size", 22)
-	title.add_theme_color_override("font_color", Color(0.94, 0.78, 0.48))
-	box.add_child(title)
-	tabs_row = HBoxContainer.new()
-	box.add_child(tabs_row)
+	art = WindowArt.build(self, WindowArt.VENDOR)
+	var box: VBoxContainer = art["box"]
+	title = art["title"]
+	tabs_row = art["tabs"]
+	(art["close"] as Button).pressed.connect(close_shop)
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
@@ -67,7 +67,21 @@ func _ready() -> void:
 	close_button.text = "Close"
 	close_button.pressed.connect(close_shop)
 	box.add_child(close_button)
+	get_viewport().size_changed.connect(_fit)
 
+
+## The game's vendor window (its frame, the leather under the goods); the plain panel without the art.
+func dress(g: Object) -> void:
+	dressed = WindowArt.dress(self, g, WindowArt.VENDOR)
+	if dressed:
+		(art["inside"] as TextureRect).texture = WindowArt.frame(g, WindowArt.VENDOR["inside"][0], WindowArt.VENDOR["inside"][1])
+		close_button.visible = false  # the frame's X closes it
+	_fit()
+
+
+func _fit() -> void:
+	if dressed:
+		scale_now = WindowArt.fit(self, WindowArt.VENDOR)
 
 func _word(english: String) -> String:
 	var words: RefCounted = main.get("words") if main != null else null
@@ -115,11 +129,10 @@ func refresh() -> void:
 		return
 	for c in tabs_row.get_children():
 		c.queue_free()
+	var g: Object = main.call("_native_game") if dressed else null
 	for i in stock.size():
-		var b := Button.new()
-		b.text = _word(String(stock[i]["name"]))
-		b.toggle_mode = true
-		b.button_pressed = i == tab
+		var b := WindowArt.tab_button(g, String(stock[i]["name"]), _word(String(stock[i]["name"])), i == tab,
+				143.0 * 0.85 * scale_now)
 		b.pressed.connect(func() -> void:
 			tab = i
 			main.call("_ui_sound", "Sound" + char(92) + "UI_Panel_Vendor_Tab_Generic.snd")

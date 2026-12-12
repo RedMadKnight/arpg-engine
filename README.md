@@ -460,8 +460,28 @@ plans and designs learned from items, not read yet). Levels, enchant counts and 
 are saved with the hero. Sounds: UI_Panel_Crafting_CraftItem and ..._ItemComplete, UI_Salvage,
 UI_Panel_Crafting_Train, UI_Panel_Crafter_Jeweler_Button_RemoveGem, X1_UI_Panel_Mystic_Enchant,
 UI_Panel_Crafter_Mystic_ItemComplete, the tabs' UI_Panel_Crafting_TabMenu and the blacksmith's
-Object_A1_Blacksmith_Hammer at the anvil. Not done yet: repair (items have no durability here), the
-jeweler's sockets and the mystic's transmogrification and identifying.
+Object_A1_Blacksmith_Hammer at the anvil.
+
+**Durability, repair, plans and transmogrification.** An item's durability is its Base Durability
+(item +0x64) times the globals' nDurabilityScaleFactor (`Globals\globals.glo`, 10). Each blow the hero
+strikes wears its weapon by 1, each blow it takes wears one worn piece of armour by 1, and dying costs
+every worn item a tenth (all three ours). A broken item gives nothing (no armour, no attributes; a
+broken weapon strikes as bare hands) until the blacksmith's Repair tab mends it: the points lost times
+flRepairCostScalar (0.02; flRepairCostScalarHighLevel 0.06 from item level 60, our reading) times the
+item's level (ours), one item (UI_Panel_Crafting_Repair) or all (UI_Repair_All). A plan or design
+(an item with RecipeToGrant or TransmogsToGrant) used from the backpack teaches its recipes (the
+recipes flagged 1 are offered only once learned) and unlocks its looks (INV_CraftingPlan_* sounds).
+An item worn unlocks its own look unless flagged CannotUnlockTransmog; the mystic's Transmogrify tab
+gives a worn item (not flagged CannotBeTransmogged) another unlocked look of the same kind, from the
+look's TransmogUnlockCrafterLevel, for the item's TransmogCost (X1_UI_Panel_Mystic_Transmog); the
+hero is dressed in the looks. Wear, looks and learned recipes are saved with the hero. Not done yet:
+the jeweler's sockets and identifying.
+
+**The vendor's and artisans' windows** use the game's own art (`viewer/window_art.gd`): a vendor's
+2DUIVendor_Shop window with its X, the goods' tabs as the 2DUITabs side tabs; the artisans in the
+blacksmith's 2DUIVendor_Blacksmith_Default window, the services down its left side as its icons
+(anvil, salvage, repair, training) or the 2DUITabs ones (gems, remove gem, enchant, transmogrify),
+the jeweler's and the mystic's own 2DUIArtisan_* panel inside. A window keeps its frame's proportions.
 
 **Loading screens** show the act of the world being entered (a campaign waypoint's act, else its
 name's: a2/ca, a3, a4, x1): the game's 2DUI_Bnet_LoadingScreen_ActI..ActV and the act's name.

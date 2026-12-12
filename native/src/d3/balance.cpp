@@ -133,6 +133,23 @@ bool parse_balance(const uint8_t *data, size_t size, const std::string &build, B
 				for (int i = 0; i < 3; i++) {
 					it.salvage[i] = v.i32(row + 0x88 + 4 * i);
 				}
+				it.identify_cost = v.i32(row + 0x50);
+				it.crafter_level = v.i32(row + 0x60);
+				it.durability = v.i32(row + 0x64);
+				it.durability_variance = v.i32(row + 0x68);
+				it.transmog_level = v.i32(row + 0x74);
+				for (int i = 0; i < 10; i++) {
+					const int32_t r = v.i32(row + 0x11C + 4 * i);
+					if (r != -1 && r != 0) {
+						it.recipes_granted.push_back(r);
+					}
+				}
+				for (int i = 0; i < 8; i++) {
+					const int32_t t = v.i32(row + 0x144 + 4 * i);
+					if (t != -1 && t != 0) {
+						it.transmogs_granted.push_back(t);
+					}
+				}
 				const int32_t n_enchant = v.i32(row + 0x1F0), n_enchant_x1 = v.i32(row + 0x224);
 				for (int i = 0; i < 6; i++) {
 					if (i < n_enchant) {

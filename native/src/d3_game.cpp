@@ -435,6 +435,20 @@ Dictionary D3Game::balance_info(const String &name) {
 				salvage.push_back(tc == -1 ? String() : from_latin1(path_of(d3::TREASURE_GROUP, "TreasureClass", "trs", tc)));
 			}
 			d["salvage"] = salvage;  // treasure classes: normal, magic, rare ("" none)
+			d["identify_cost"] = it.identify_cost;
+			d["crafter_level"] = it.crafter_level;
+			d["durability"] = it.durability;
+			d["durability_variance"] = it.durability_variance;
+			d["transmog_level"] = it.transmog_level;
+			PackedInt32Array granted, looks;
+			for (int32_t r : it.recipes_granted) {
+				granted.push_back(r);
+			}
+			for (int32_t t : it.transmogs_granted) {
+				looks.push_back(t);
+			}
+			d["recipes_granted"] = granted;    // recipe gbids a plan teaches
+			d["transmogs_granted"] = looks;   // item gbids whose look it unlocks
 			d["enchant_ingredients"] = pairs_array(it.enchant_ingredients);
 			d["enchant_ingredients_x1"] = pairs_array(it.enchant_ingredients_x1);
 			d["bonus_major"] = it.bonus_major;

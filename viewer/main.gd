@@ -4337,6 +4337,8 @@ func _dress_menus() -> void:
 		panel.theme = menus.theme_art
 		if frame != null:
 			panel.add_theme_stylebox_override("panel", frame)
+	shop_panel.call("dress", native)  # the vendor's and the artisans' own windows
+	artisan_panel.call("dress", native)
 	if menus.get("hero_classes").is_empty():
 		menus.call("set_hero_classes", _hero_classes(native))
 	_menus_stage()
@@ -5567,7 +5569,7 @@ func _save_hero() -> void:
 			out["seed"] = int(e["item"].get("seed", 0))
 		if e["item"].has("gems"):  # the gems set in it
 			out["gems"] = e["item"]["gems"]
-		for k: String in ["enchants", "enchanted_slot"]:  # the mystic's work on it
+		for k: String in ITEM_STATE_KEYS:  # the artisans' work on it, its wear
 			if e["item"].has(k):
 				out[k] = int(e["item"][k])
 		return out)
@@ -5577,8 +5579,10 @@ func _save_hero() -> void:
 		worn[str(slot)] = int(it.get("gbid", 0)) if not it.has("affixes") and not it.has("gems") else \
 				{"gbid": int(it.get("gbid", 0)), "affixes": it.get("affixes", []), "seed": int(it.get("seed", 0)),
 				"gems": it.get("gems", [])}
-		for k: String in ["enchants", "enchanted_slot"]:
-			if it.has(k) and worn[str(slot)] is Dictionary:
+		for k: String in ITEM_STATE_KEYS:
+			if it.has(k):
+				if not worn[str(slot)] is Dictionary:
+					worn[str(slot)] = {"gbid": int(it.get("gbid", 0))}
 				worn[str(slot)][k] = int(it[k])
 	current_hero["equipped"] = worn
 	current_hero["attributes"] = spent_points.duplicate()
@@ -5659,6 +5663,8 @@ func gear_stats() -> Dictionary:
 	if loot == null:
 		return out
 	for it: Dictionary in equipped.values():
+		if broken(it):
+			continue  # a broken item gives nothing until it is repaired
 		var s: Dictionary = loot.call("item_stats", it)
 		for k: String in s:
 			out[k] = LootLib.add_stat(out, k, float(s[k]))
@@ -5724,7 +5730,7 @@ func _saved_item(saved: Variant) -> Dictionary:
 	if not (saved.get("gems", []) as Array).is_empty():  # the gems set in it
 		it = it.duplicate()
 		it["gems"] = (saved["gems"] as Array).map(func(x: Variant) -> int: return int(x))
-	for k: String in ["enchants", "enchanted_slot"]:  # the mystic's work on it
+	for k: String in ITEM_STATE_KEYS:  # the artisans' work on it, its wear
 		if saved.has(k):
 			it = it.duplicate() if it == row else it
 			it[k] = int(saved[k])
@@ -5894,6 +5900,119 @@ func replace_item(item: Dictionary, made: Dictionary) -> void:
 			return
 
 
+## --- Durability, plans and looks (the artisans' side of the items) ---
+## An item's durability is its Base Durability (item +0x64) times the globals' nDurabilityScaleFactor
+## (globals.glo +0x58, 10); "worn" counts the points it has lost. Wear (ours): each blow the hero
+## strikes, its weapon loses 1; each blow it takes, one worn piece of armour loses 1; dying costs each
+## worn item DEATH_WEAR of its durability. At 0 it is broken and gives nothing (no armour, no stats; a
+## weapon strikes as bare hands) until the blacksmith repairs it: the points lost times the globals'
+## flRepairCostScalar (+0x50; flRepairCostScalarHighLevel +0x54 from REPAIR_HIGH_LEVEL, our reading)
+## times the item's level (ours). Below flItemsDamagedThresh (+0x5C) of its durability it is damaged.
+## A plan (RecipeToGrant, TransmogsToGrant) used from the backpack teaches its recipes and looks.
+## An item worn unlocks its look (unless flagged CannotUnlockTransmog, bit 13); the mystic gives an
+## item ("look": a gbid) another unlocked look of the same kind (not one flagged CannotBeTransmogged,
+## bit 12), for its TransmogCost.
+const ITEM_STATE_KEYS := ["enchants", "enchanted_slot", "worn", "look"]
+const DEATH_WEAR := 0.1
+const REPAIR_HIGH_LEVEL := 60
+const FLAG_CANNOT_TRANSMOG := 1 << 12
+const FLAG_CANNOT_UNLOCK_LOOK := 1 << 13
+var _globals_read := {}
+
+
+func item_globals() -> Dictionary:
+	if _globals_read.is_empty():
+		_globals_read = {"scale": 10, "repair": 0.02, "repair_high": 0.06, "damaged": 0.3, "sell": 0.0}
+		var g := _native_game()
+		var b: PackedByteArray = g.call("file_bytes", "Globals" + char(92) + "globals.glo") if g != null else PackedByteArray()
+		if b.size() >= 0x10 + 96:  # GlobalDefinition (record at 0x10), d3sno's layout
+			_globals_read = {"scale": b.decode_s32(0x10 + 88), "repair": b.decode_float(0x10 + 80),
+					"repair_high": b.decode_float(0x10 + 84), "damaged": b.decode_float(0x10 + 92)}
+	return _globals_read
+
+
+func durability_max(item: Dictionary) -> int:
+	return int(item.get("durability", 0)) * int(item_globals()["scale"])
+
+
+func durability_now(item: Dictionary) -> int:
+	return maxi(0, durability_max(item) - int(item.get("worn", 0)))
+
+
+func broken(item: Dictionary) -> bool:
+	return not item.is_empty() and durability_max(item) > 0 and durability_now(item) <= 0
+
+
+func damaged(item: Dictionary) -> bool:
+	return durability_max(item) > 0 and durability_now(item) < durability_max(item) * float(item_globals()["damaged"])
+
+
+## Wears a worn item by `points`: the item in its slot is replaced by its copy (a plain row is shared).
+func wear_item(item: Dictionary, points: int) -> void:
+	if durability_max(item) <= 0 or points <= 0:
+		return
+	var was := broken(item)
+	var made := item.duplicate()
+	made["worn"] = mini(durability_max(item), int(item.get("worn", 0)) + points)
+	for slot: int in equipped:
+		if equipped[slot] == item:
+			equipped[slot] = made
+	if broken(made) and not was:
+		_status("%s: %s" % [_item_name(made), _word("Broken")])
+		_hero_progress(_native_game(), false)
+
+
+func repair_cost(item: Dictionary) -> int:
+	var lost := int(item.get("worn", 0))
+	if lost <= 0:
+		return 0
+	var lvl := maxi(1, int(item.get("level", 1)))
+	var scalar := float(item_globals()["repair_high" if lvl >= REPAIR_HIGH_LEVEL else "repair"])
+	return maxi(1, ceili(lost * scalar * lvl))
+
+
+## The look an item shows: the item its transmogrification names, else itself.
+func look_of(item: Dictionary) -> Dictionary:
+	if item.has("look") and loot != null:
+		var row: Dictionary = (loot.get("by_gbid") as Dictionary).get(int(item["look"]), {})
+		if not row.is_empty():
+			return row
+	return item
+
+
+func unlock_look(item: Dictionary) -> void:
+	if current_hero.is_empty() or item.is_empty() or int(item.get("flags", 0)) & FLAG_CANNOT_UNLOCK_LOOK:
+		return
+	var looks: Array = current_hero.get("looks", [])
+	if not looks.has(int(item.get("gbid", -1))):
+		looks.append(int(item.get("gbid", -1)))
+		current_hero["looks"] = looks
+
+
+## Uses a plan: its recipes learned (the hero's "recipes"), its looks unlocked; the plan is used up.
+func learn_plan(item: Dictionary) -> void:
+	var known: Array = current_hero.get("recipes", [])
+	var new := 0
+	for r: int in item.get("recipes_granted", PackedInt32Array()):
+		if not known.has(r):
+			known.append(r)
+			new += 1
+	current_hero["recipes"] = known
+	var looks: Array = current_hero.get("looks", [])
+	for t: int in item.get("transmogs_granted", PackedInt32Array()):
+		if not looks.has(t):
+			looks.append(t)
+	current_hero["looks"] = looks
+	_take_from_bag(item, false)
+	var kind := String(_item_type(item).get("name", ""))
+	var sound := "INV_CraftingPlan_Jeweler" if kind.containsn("Jeweler") else \
+			("INV_CraftingPlan_Mystic" if kind.containsn("Mystic") else "INV_CraftingPlan_Smith")
+	_ui_sound("Sound" + char(92) + sound + ".snd")
+	_status("%s: %s (%d)" % [_item_name(item), _word("Learned"), new])
+	if inventory_panel != null:
+		inventory_panel.call("refresh")
+
+
 ## After an artisan's service: the gold and the inventory shown again.
 func artisan_done() -> void:
 	_show_progress()
@@ -6022,6 +6141,7 @@ func equip(item: Dictionary, want_slot := -1) -> void:
 		back.append(equipped[3])
 		equipped.erase(3)
 	equipped[slot] = item
+	unlock_look(item)
 	for old: Dictionary in back:
 		if not add_carried(old):
 			drop_item(old)
@@ -6125,6 +6245,10 @@ func use_carried(item: Dictionary) -> void:
 		return
 	if loot != null and loot.call("is_gem", item):
 		begin_socket(item)
+		return
+	if not (item.get("recipes_granted", PackedInt32Array()) as PackedInt32Array).is_empty() \
+			or not (item.get("transmogs_granted", PackedInt32Array()) as PackedInt32Array).is_empty():
+		learn_plan(item)
 		return
 	if loot != null and _item_type_named(item, "HealthPotion"):
 		# the game's potions are not used up: drunk again after POTION_COOLDOWN (ours: its length)
@@ -6230,7 +6354,7 @@ func _equipment_look(g: Object) -> void:
 	if g != null and not _has_weapon_map(g, cls):
 		cls = 1 if _has_weapon_map(g, 1) and cls != 0 else 0
 	weapon_choice = cls
-	var chest: Dictionary = equipped.get(2, {})
+	var chest: Dictionary = look_of(equipped.get(2, {}))
 	armour_choice = 0 if chest.is_empty() else clampi(1 + int(chest.get("required_level", 0)) / 10, 1, 6)
 
 
@@ -6251,11 +6375,11 @@ func _equipped_hands() -> Array:
 	if equipped.has(3):
 		var first: Array = _item_type(equipped[3]).get("body_slots", [])
 		if not first.is_empty() and int(first[0]) == 4:
-			left = String(equipped[3].get("actor", ""))
+			left = String(look_of(equipped[3]).get("actor", ""))
 		else:
-			right = String(equipped[3].get("actor", ""))
+			right = String(look_of(equipped[3]).get("actor", ""))
 	if equipped.has(4):
-		left = String(equipped[4].get("actor", ""))
+		left = String(look_of(equipped[4]).get("actor", ""))
 	return [right, left]
 
 
@@ -6278,6 +6402,10 @@ func _replace_hero() -> void:
 ## A blow's damage: the equipped weapon's range (the item's damage minimum and range), or bare hands.
 func _weapon_hit() -> float:
 	var w: Dictionary = equipped.get(3, {})
+	if broken(w):
+		w = {}  # a broken weapon: bare hands
+	elif not w.is_empty():
+		wear_item(w, 1)  # each blow wears the weapon (ours)
 	var gear := gear_stats()
 	if float(gear.get("life_on_hit", 0)) > 0.0:  # life on hit: given back with each blow (ours: hit or not)
 		life = minf(life_max, life + float(gear["life_on_hit"]))
@@ -6290,7 +6418,8 @@ func _weapon_hit() -> float:
 func _armour() -> float:
 	var total := 0.0
 	for it: Dictionary in equipped.values():
-		total += float(it.get("armor", 0.0))
+		if not broken(it):
+			total += float(it.get("armor", 0.0))
 	total += float(gear_stats().get("armor", 0))
 	return total
 
@@ -6342,6 +6471,12 @@ func item_text(item: Dictionary) -> String:
 	for pair: Array in [["Life", "life_percent"], ["Experience", "xp_bonus"], ["Gold Find", "gold_find"]]:
 		if float(bonus.get(pair[1], 0.0)) != 0.0:
 			lines.append("+%d%% %s" % [roundi(float(bonus[pair[1]]) * 100.0), _word(pair[0])])
+	if durability_max(item) > 0:  # its durability (broken at 0)
+		lines.append("%s: %d / %d" % [_word("Durability"), durability_now(item), durability_max(item)])
+		if broken(item):
+			lines.append(_word("Broken"))
+	if item.has("look"):
+		lines.append("%s: %s" % [_word("Transmogrify"), _item_name(look_of(item))])
 	var sockets := int((item.get("stats", {}) as Dictionary).get("sockets", 0))
 	if sockets > 0:  # its sockets and the gems set in them
 		var gems: Array = item.get("gems", [])
@@ -7802,6 +7937,9 @@ func hurt_hero(damage: float) -> void:
 		return
 	life -= damage * _scalar("damage") * (1.0 - _armour_reduction()) * _taken()
 	last_hurt = _now()
+	var worn: Array = equipped.keys().filter(func(sl: int) -> bool: return sl != 3 and sl != 4)
+	if not worn.is_empty():  # each blow taken wears one piece of armour (ours)
+		wear_item(equipped[worn.pick_random()], 1)
 	if life <= 0.0:
 		_hero_dies()
 
@@ -7811,6 +7949,8 @@ func hurt_hero(damage: float) -> void:
 func _hero_dies() -> void:
 	life = 0.0
 	hero_dead = true
+	for it: Dictionary in equipped.values():  # dying costs every worn item a tenth of its durability
+		wear_item(it, ceili(durability_max(it) * DEATH_WEAR))
 	walk_path = PackedVector3Array()
 	attack_target = null
 	use_target = null

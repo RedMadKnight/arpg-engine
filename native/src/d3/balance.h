@@ -130,6 +130,11 @@ struct Item {
 	// -1 none), the enchant ingredients (count +0x1F0, six [gbid, quantity] from +0x1F4; X1 +0x224/+0x228)
 	int32_t max_sockets = 0, enchant_cost = 0, enchant_cost_x1 = 0, transmog_cost = 0;
 	int32_t salvage[3] = { -1, -1, -1 };
+	// IdentifyCost +0x50, CrafterRequiredLevel +0x60, Base Durability +0x64 and DurabilityVariance
+	// +0x68, TransmogUnlockCrafterLevel +0x74, RecipeToGrant +0x11C (10 recipe gbids, a plan's) and
+	// TransmogsToGrant +0x144 (8 item gbids)
+	int32_t identify_cost = 0, crafter_level = 0, durability = 0, durability_variance = 0, transmog_level = 0;
+	std::vector<int32_t> recipes_granted, transmogs_granted;
 	std::vector<std::pair<int32_t, int32_t>> enchant_ingredients, enchant_ingredients_x1;
 };
 // An artisan's recipe (type 32, recipes: slot 0x1B8, 96-byte rows; d3sno RecipeEntry): its recipe

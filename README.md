@@ -390,7 +390,22 @@ death animation (tables, pews, chairs, candle stands, barrels) break under the h
 click (the hero walks up and swings): the treasure drops and the thing flies apart. The game breaks
 these with physics (their Death animation is one frame, named "_Ragdoll"), so we throw its pieces
 (the bones of its skeleton, each on its own) from the blow under gravity, turning, to the floor in
-about a second (ours); the remains sink away after 6 s. A lore chest (gizmo Lore Chest, 65: a book stand, Leah's diary on its lectern)
+about a second (ours); the remains sink away after 6 s. The parts a thing shows only when broken or
+opened (its broken look's pieces, an opened chest's lid) are hidden when it is made, so they take their
+textures when its look changes.
+
+**Traps** (`viewer/traps.gd`, ours): actors named as traps (chandelier and brazier traps, log
+stacks and dropping logs, falling stones, rocks and grates, punji and spike traps, censers) of gizmo
+Destructible (48), Breakable Chest (23) or 60 are found in every world: a cathedral's chandeliers and
+braziers, the Fields' punji traps, the log stacks of the Highlands and the goatmen's caves. Those of
+gizmo 48 and 23 fall when the hero strikes or clicks them; a trap's switch (gizmo 1 with "Switch"
+in its name: the chandelier chains) brings down the nearest trap within 70 units; those of gizmo 60
+come down when the hero comes near. A trap plays its Death 1 and holds its end, its sounds play (the
+roll, the crash), and halfway through its fall every monster within its size (at least 11 units; a
+log's along its length and 28 units across) is hurt: an ordinary one dies, an elite loses 30 % of
+its life. The hero is not hurt. How the game's own scripts link switches to traps is not read.
+
+A lore chest (gizmo Lore Chest, 65: a book stand, Leah's diary on its lectern)
 drops a page as a book on the ground: its treasure class lists the pages (items whose actor names a
 Lore SNO, tag 0x10703, read as the conversation of the same name) and the first one not read yet
 falls; a lectern of a quest range (Leah's room: LeahJournal_One to _Seven, one shown at a time)

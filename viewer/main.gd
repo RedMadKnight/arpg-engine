@@ -401,6 +401,8 @@ func _apply_view_args() -> void:
 
 func _process(_delta: float) -> void:
 	_check_range_portals(_delta)
+	if not current_hero.is_empty():
+		traps.tick()
 	if through != null and walker != null and is_instance_valid(walker) and walker.is_inside_tree():
 		through.set_shader_parameter("hero_at", walker.global_position)
 	loading_input_off = false  # a frame of the main loop: the build is over
@@ -1124,6 +1126,7 @@ func _show_native_world(name: String) -> void:
 	range_portals.clear()
 	portal_piece = null
 	portal_config.listed.clear()
+	traps.clear()
 	var animated := 0
 	var symbols := 0
 	var actor_apps := {}
@@ -1224,6 +1227,8 @@ func _show_native_world(name: String) -> void:
 			# a portal drawn as such (not a doorway's stand-in slab)
 			range_portals.append([piece, String(m["quest_range"])])  # shown while its quest range holds
 			piece.visible = _range_holds(String(m["quest_range"]))
+		if traps.consider(g, piece) and _gizmo_of(piece) in BREAKABLE_GIZMOS and not world_actors.has(piece):
+			world_actors.append(piece)  # a trap the hero breaks: pointed at and struck
 		if actor.get_file().containsn("stash") and _gizmo_of(piece) == GIZMO_STASH and not world_actors.has(piece):
 			world_actors.append(piece)  # the stash: pointed at and clicked
 		for e: Array in actor_apps[actor][7]:
@@ -2146,6 +2151,8 @@ var resource_spec: Array = ["Resource", 100.0, Color.GRAY, false]  # skills.gd R
 var resource_kind := ""       # the resource `resource` holds ("" none yet)
 var portal_piece: Node3D      # the hero's town portal's piece in the world shown, one at a time
 const PortalConfigLib := preload("res://viewer/portal_config.gd")
+const TrapsLib := preload("res://viewer/traps.gd")
+var traps := TrapsLib.new()  # the world's traps (traps.gd)
 var portal_config := PortalConfigLib.new()  # the developer tools' portals (portal_config.gd)
 const PORTAL_ACTOR := "g_Portal_TownPortal"
 const PORTAL_ARRIVAL := Vector3(0, -8, 0)  # where the hero comes out, beside a portal (ours)
@@ -3382,24 +3389,9 @@ func _strike(damage: float) -> int:
 		var reach := HIT_REACH * maxf(1.0, piece.basis.x.length())
 		if Vector2(d.x, d.y).length() > reach or absf(rad_to_deg(angle_difference(facing, atan2(d.y, d.x)))) > HIT_ARC:
 			continue
-		var top: float = _life_top(piece)
-		var dealt: float = affix_powers.call("hurt", piece, damage, true) if affix_powers != null else damage
-		var life := float(piece.get_meta("life", top)) - dealt
-		piece.set_meta("life", life)
-		_show_target(piece, life, top)
 		if sfx != null:
 			sfx.call("play_hit", SfxLib.hero_blow(player_choice), piece.global_position)
-		if life <= 0.0:
-			_die(g, piece)
-			_reward(g, piece)
-		else:
-			_flinch(g, piece)
-			_spill_gold(g, piece)
-			for w: Dictionary in wanderers:
-				if w["piece"] == piece and not w.get("hunting", false):
-					w["hunting"] = true
-					w["hunt_since"] = _now()
-					_call_pack(piece)
+		hurt_foe(piece, damage, true)
 		hit += 1
 	for piece: Node3D in world_actors.duplicate():  # and the things that break (tables, barrels, pews)
 		if not piece.visible or not _breakable(piece):
@@ -3411,6 +3403,28 @@ func _strike(damage: float) -> int:
 		_break_thing(g, piece)
 		hit += 1
 	return hit
+
+
+## A foe takes `damage` (a blow of the hero's when `by_hero`, else a trap's): its life, its bar, its
+## death and reward, else its flinch and its pack woken.
+func hurt_foe(piece: Node3D, damage: float, by_hero := false) -> void:
+	var g := _native_game()
+	var top: float = _life_top(piece)
+	var dealt: float = affix_powers.call("hurt", piece, damage, by_hero) if affix_powers != null else damage
+	var life := float(piece.get_meta("life", top)) - dealt
+	piece.set_meta("life", life)
+	_show_target(piece, life, top)
+	if life <= 0.0:
+		_die(g, piece)
+		_reward(g, piece)
+	else:
+		_flinch(g, piece)
+		_spill_gold(g, piece)
+		for w: Dictionary in wanderers:
+			if w["piece"] == piece and not w.get("hunting", false):
+				w["hunting"] = true
+				w["hunt_since"] = _now()
+				_call_pack(piece)
 
 
 ## A thing the hero can break with a blow: gizmo Destructible (48) or Breakable Chest (23) with a
@@ -3446,6 +3460,16 @@ func _thing_radius(piece: Node3D) -> float:
 ## A blow breaks a thing: its death plays, its treasure drops, its squares free, and after
 ## REMAINS_TIME its remains sink away.
 func _break_thing(g: Object, piece: Node3D) -> void:
+	if traps.is_trap(piece):  # a trap: it falls or rolls (traps.gd), its place frees
+		_mark_used(piece, "broken")
+		if sfx != null:
+			sfx.call("play_hit", SfxLib.hero_blow(player_choice), piece.global_position)
+		traps.spring(piece)
+		for b: Dictionary in blockers:
+			if b["piece"] == piece:
+				b["gone"] = true
+				_sync_blocker(b)
+		return
 	piece.set_meta("broken", true)
 	_mark_used(piece, "broken")
 	_open_treasure(piece)
@@ -6295,6 +6319,7 @@ func _arrive_to_use() -> void:
 	piece.set_meta("opened", true)
 	_change_look(piece, MESSAGE_USED)
 	_open_treasure(piece)
+	traps.switch_used(piece)  # a trap's switch: its trap comes down
 
 
 ## A thing the hero opens or breaks the first time (a weapon rack, a chest, a log, a lore book) gives
@@ -6626,7 +6651,7 @@ func _set_look(piece: Node3D, look: int) -> void:
 		return
 	if not app_parts.has(app):
 		var info: Dictionary = g.call("appearance_info", app) if g.call("has", app) else {}
-		app_parts[app] = [Array(info.get("looks", [])), Array(info.get("parts", []))]
+		app_parts[app] = [Array(info.get("looks", [])), Array(info.get("parts", [])), info]
 	var index: int = (app_parts[app][0] as Array).find(look)
 	if index < 0:
 		return
@@ -6636,6 +6661,10 @@ func _set_look(piece: Node3D, look: int) -> void:
 			continue
 		for mi: Node in piece.find_children(String(part["node"]) + "*", "MeshInstance3D", true, false):
 			(mi as MeshInstance3D).visible = int(drawn[index]) != 0
+	# the parts this look shows that were hidden when the piece was made have no texture yet (they
+	# were drawn white: a broken table's pieces, an opened chest's lid): textured now, as it was
+	var info: Dictionary = app_parts[app][2]
+	_texture_native_parts(g, info, index, piece, true, info.get("bones", []).size() > 1, true)
 
 
 ## An animation's change-look events ([[time (s), look hash]]) and its length, from animation_info.
@@ -8309,7 +8338,7 @@ func _world_piece(g: Object, app: String, looks: Array, key := "", armour := -1,
 ## module; a part whose material is not drawn in that look is hidden. Returns the parts textured.
 ## `alpha`: a texture with transparent pixels is drawn blended (the overlays of a location's ground).
 func _texture_native_parts(g: Object, info: Dictionary, look: int, root: Node = null, alpha := false,
-		depth_pre_pass := false) -> int:
+		depth_pre_pass := false, only_bare := false) -> int:
 	var by_node := {}
 	for part: Dictionary in info.get("parts", []):
 		by_node[ModelLoader.joint_key(part["node"])] = part
@@ -8323,6 +8352,8 @@ func _texture_native_parts(g: Object, info: Dictionary, look: int, root: Node = 
 		var diffuse: PackedStringArray = part.get("diffuse", PackedStringArray())
 		if not mi.visible or look >= diffuse.size() or diffuse[look].is_empty() or mi.mesh == null:
 			continue
+		if only_bare and (mi.mesh.get_surface_count() == 0 or mi.get_surface_override_material(0) != null):
+			continue  # textured already
 		var texture: Texture2D = texture_cache.get(diffuse[look])
 		if texture == null:
 			texture = _texture_ready(g, diffuse[look])
@@ -9494,6 +9525,7 @@ func _build_ui() -> void:
 	_dev_tab("Hero").add_child(travel)
 	portal_config.main = self
 	portal_config.build_tab(_dev_tab("Portals"))
+	traps.main = self
 	var right := _dev_tab("Model")
 	outfit_box = VBoxContainer.new()
 	right.add_child(outfit_box)

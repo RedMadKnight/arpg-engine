@@ -788,7 +788,9 @@ The game's own windows are used in place of ours once the game folder is open:
   - the game's own chooser (`ActiveSkillSelect`) and the passive skills are not used yet.
 - **conversations** (`ConversationDialog.ui`): a conversation chosen in an NPC's talk menu shows
   each line in the game's box at the bottom (the speaker's name and the line; its X ends the
-  conversation). Other conversations still speak over the speaker's head. The portrait is not drawn.
+  conversation). Other conversations still speak over the speaker's head. The portrait is the
+  speaker's face, live, as the game's (the game files hold no portrait images): a camera of ours
+  in a view of the same world at the speaker's head, from the side of whom it speaks to.
 - **lore journal** (`Lore.ui`, J, and the bar's journal button): the entries learnt, by title; a
   click shows the entry's text (its conversation's lines) with List and Listen (read aloud). Ours:
   the order (as learnt); the game's sorting box is not used.

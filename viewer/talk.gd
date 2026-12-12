@@ -52,6 +52,11 @@ var current := ""  # the conversation being played
 var boxed := false  # a conversation chosen in the talk menu: its lines also in the game's box
 var box: Control = null  # the game's conversation box (ConversationDialog.ui), once the game is open
 var box_holder: Control = null
+## The box's portrait: as the game's, the speaker's face, live (a camera of ours in a view of the
+## same world, at the speaker's head, from the side of whom it speaks to).
+var portrait_cam: Camera3D = null
+const PORTRAIT_FOV := 20.0
+const PORTRAIT_FRAME := 0.36  # of the speaker's height the portrait shows, top to bottom
 var name_of: Callable  # main.gd: a speaker's name (the hero's, or its actor's display name)
 const UiDialogLib := preload("res://viewer/ui_dialog.gd")
 
@@ -319,7 +324,7 @@ func _show_box(speaker: Node3D, text: String) -> bool:
 	if box == null:
 		if UiDialogLib.game == null:
 			return false
-		box = UiDialogLib.build("ConversationDialog", "", ["button_ok", "portrait"])
+		box = UiDialogLib.build("ConversationDialog", "", ["button_ok"])
 		if box == null:
 			return false
 		var layer := CanvasLayer.new()
@@ -333,13 +338,66 @@ func _show_box(speaker: Node3D, text: String) -> bool:
 		box.on("button_close", func() -> void:
 			stop()
 			finished.emit())
+		var place: Control = box.node("portrait")
+		if place != null:
+			var view_box := SubViewportContainer.new()
+			view_box.stretch = true
+			view_box.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+			view_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			place.add_child(view_box)
+			var view := SubViewport.new()
+			view.world_3d = get_viewport().world_3d
+			view.render_target_update_mode = SubViewport.UPDATE_WHEN_VISIBLE
+			view_box.add_child(view)
+			portrait_cam = Camera3D.new()
+			portrait_cam.fov = PORTRAIT_FOV
+			view.add_child(portrait_cam)
+			portrait_cam.current = true
 	var who := ""
 	if speaker != null and is_instance_valid(speaker) and name_of.is_valid():
 		who = String(name_of.call(speaker))
 	box.set_text("portrait_name", who)
+	_aim_portrait(speaker)
 	box.set_text("text", text)
 	box_holder.visible = true
 	return true
+
+
+## The portrait's camera at the speaker's head (its highest bone; the world's up is its parent's z),
+## from the side of whom it speaks to (the hero, or for the hero the actor clicked).
+func _aim_portrait(speaker: Node3D) -> void:
+	if portrait_cam == null or speaker == null or not is_instance_valid(speaker) or not speaker.is_inside_tree():
+		return
+	var parent := speaker.get_parent() as Node3D
+	if parent == null:
+		return
+	var back := parent.global_transform.affine_inverse()
+	var low := INF
+	var head := Vector3.ZERO
+	var high := -INF
+	for sk in speaker.find_children("*", "Skeleton3D", true, false):
+		for b in (sk as Skeleton3D).get_bone_count():
+			var p: Vector3 = back * ((sk as Skeleton3D).global_transform * (sk as Skeleton3D).get_bone_global_pose(b)).origin
+			low = minf(low, p.z)
+			if p.z > high:
+				high = p.z
+				head = p
+	if low == INF:
+		return
+	var tall := maxf(high - low, 1.0)
+	var other: Node3D = hero if speaker != hero else listener
+	var to := Vector3(1, 0, 0)
+	if other != null and is_instance_valid(other) and other != speaker:
+		to = Vector3(other.position.x - speaker.position.x, other.position.y - speaker.position.y, 0)
+	if to.length() < 0.01:
+		to = speaker.transform.basis.x
+	to = Vector3(to.x, to.y, 0).normalized()
+	var aim := head - Vector3(0, 0, tall * PORTRAIT_FRAME * 0.35)
+	var far := tall * PORTRAIT_FRAME / (2.0 * tan(deg_to_rad(PORTRAIT_FOV) / 2.0))
+	var eye := aim + to * far + Vector3(0, 0, tall * 0.03)
+	var up := parent.global_transform.basis.z.normalized()
+	portrait_cam.global_position = parent.global_transform * eye
+	portrait_cam.look_at(parent.global_transform * aim, up)
 
 
 ## The node that says a line: the hero (speaker 0), the clicked actor (the primary NPC), or the nearest

@@ -67,6 +67,8 @@ public:
 	Dictionary lore_info(const String &name);
 	Dictionary tutorial_info(const String &name);
 	Dictionary observer_info(const String &name);
+	Dictionary surface_info(const String &name);
+	Dictionary material_info(const String &name);
 	Dictionary rope_info(const String &name);
 	// The actors whose appearance is this .app (names, sorted); every actor is read on the first call.
 	PackedStringArray appearance_actors(const String &name);

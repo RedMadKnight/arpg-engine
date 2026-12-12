@@ -87,6 +87,7 @@ struct SubObject {
 	std::string name; // ps3 only
 	uint32_t material_hash = 0;
 	uint32_t sub_hash = 0;
+	int32_t surface = -1;  // what is walked on it (.srf, group 43; -1 none): +0x50, PS3 +0x3C
 	uint32_t flags = 0;
 	// Switch and x360 (+0x5C, tNameInfo.dwNameInfo): bit 0 hair, bit 1 slot part, bit 2 component, bits 8-15
 	// hair style, 16-23 body slot, 24-31 armour component (d3sno parts_looks.py); ps3 has a name instead

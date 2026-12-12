@@ -1,8 +1,10 @@
 ## Sound effects of the actors' animations: an animation's keyed attachments (D3Game.animation_info
 ## "events", kept on the bound Animation as meta "events") play as they pass. An attachment of a sound
 ## (attach kind 3) plays that sound at the actor; a footstep (trigger kind 8) plays the actor's
-## footstep sound (its actor tag for the ground, d3sno cov_tags 0x10200.. run, 0x11000.. walk; the
-## ground's material is not read, so dirt, then grass and stone, are tried). An event plays with its
+## footstep sound: its actor tag for the surface under it (`surface_at`, main.gd: the scene part's
+## .srf), run 0x10200 + the surface's type, walk 0x11000 + type; with no surface known or no sound
+## for it, dirt, then grass and stone, are tried. An actor with the tag 0x11200 (footstep particles)
+## leaves the surface's footstep and footprint particles too. An event plays with its
 ## chance (below 1% taken as always); an actor's same sound waits REPEAT_ACTOR to play again, any
 ## actor's REPEAT_ANY. Sounds are positional: farther actors are quieter.
 extends Node
@@ -21,7 +23,13 @@ var g: Object = null
 var audio: Node = null           # Audio (sound_stream)
 var players: Array = []          # the AnimationPlayers to follow
 var last := {}                   # player -> [animation name, position]
-var footsteps := {}              # actor path -> [run sound, walk sound]
+var footsteps := {}              # actor path -> [run sound, walk sound] (the fallback)
+var surface_steps := {}          # [actor path, surface type, walking] -> sound ("" none)
+var surface_at: Callable         # (node) -> surface_info of what it stands on ({} unknown): main.gd
+var step_particles: Callable     # (particle file, node): a footstep's particle at its feet: main.gd
+const TAG_STEP_RUN := 0x10200
+const TAG_STEP_WALK := 0x11000
+const TAG_STEP_PARTICLES := 0x11200
 var voices: Array[AudioStreamPlayer3D] = []
 var next_voice := 0
 var played := {}            # [actor node id, sound] or sound -> when (seconds)
@@ -98,7 +106,16 @@ func _process(_delta: float) -> void:
 func _play(e: Array, piece: Node3D) -> void:
 	var file: String = e[1]
 	if int(e[2]) == TRIGGER_FOOTSTEP and file.is_empty():
-		file = _footstep(String(piece.get_meta("actor", "")), int(e[3]) == 1)
+		var actor := String(piece.get_meta("actor", ""))
+		var ground: Dictionary = surface_at.call(piece) if surface_at.is_valid() else {}
+		if not ground.is_empty():
+			file = _surface_step(actor, int(ground["type"]), int(e[3]) == 1)
+			if step_particles.is_valid() and _leaves_steps(actor):
+				for k: String in ["footstep", "footprint"]:
+					if not String(ground.get(k, "")).is_empty():
+						step_particles.call(String(ground[k]), piece)
+		if file.is_empty():
+			file = _footstep(actor, int(e[3]) == 1)
 	if file.is_empty():
 		return
 	var now := Time.get_ticks_msec() / 1000.0
@@ -151,6 +168,27 @@ func play_at(sound: String, at: Vector3) -> void:
 	heard.append(sound.get_file())
 	if heard.size() > 64:
 		heard.pop_front()
+
+
+## The actor's footstep sound for a surface type ("" when it has none).
+func _surface_step(actor: String, type: int, walking: bool) -> String:
+	var key := [actor, type, walking]
+	if not surface_steps.has(key):
+		var tags: Dictionary = (g.call("actor_info", actor) as Dictionary).get("sno_tags", {})
+		var tag := (TAG_STEP_WALK if walking else TAG_STEP_RUN) + type
+		if walking and not tags.has(tag):
+			tag = TAG_STEP_RUN + type
+		var name: String = g.call("sno_name", 40, int(tags[tag])) if tags.has(tag) else ""
+		surface_steps[key] = "Sound" + char(92) + name + ".snd" if not name.is_empty() else ""
+	return surface_steps[key]
+
+
+func _leaves_steps(actor: String) -> bool:
+	var key := [actor, "particles"]
+	if not surface_steps.has(key):
+		var tags: Dictionary = (g.call("actor_info", actor) as Dictionary).get("tags", {})
+		surface_steps[key] = int(tags.get(TAG_STEP_PARTICLES, 0)) != 0
+	return surface_steps[key]
 
 
 func _footstep(actor: String, walking: bool) -> String:

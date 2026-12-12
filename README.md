@@ -1216,8 +1216,20 @@ voices (a few percent) and other CRCs stay silent. M mutes and unmutes.
 an actor event's 192 bytes, d3sno layouts `actor_event`, whose first word holds the key frame) play
 as the animation passes them: a sound attachment (attach kind 3) plays its `.snd` at the actor (the
 hero's swing whooshes and shouts, the monsters' idle, walk, attack, get-hit and death cries, a chest's
-or altar's opening), and a footstep (trigger kind 8) plays the actor's footstep sound from its actor
-tags (Run/Walk Dirt, then Grass, then Stone: the ground's material is not read). Most events give a
+or altar's opening). A footstep (trigger kind 8) plays the actor's footstep sound for the surface
+it stands on:
+- The surface is the `.srf` of the scene part under it: appearance SubObject +0x50 (PS3 +0x3C),
+  `surface_info` gives its type and its particles.
+- The part is found by its bounds, the smallest holding the feet, so a rug wins over the floor under
+  it. The parts are listed as the world loads.
+- The sound is the actor tag run 0x10200 + type, or walk 0x11000 + type: stone in the Cathedral,
+  grass in the town, carpet on its rugs.
+- With no surface known or no sound for it, Run/Walk Dirt, then Grass, then Stone are tried.
+
+An actor with the tag 0x11200 also leaves the surface's footstep and footprint particles, for
+4 s: water ripples, mud, snow. `material_info` reads a scene material (`.mat`): its shader map,
+colours, textures by slot, the surfaces and clutter of its five ground layers, and whether it is
+walkable. It is not used yet: the appearance's own copy of the material is what is drawn. Most events give a
 chance of 0, and footsteps a denormal (an integer's bits): a chance below 1% is taken as always (our
 reading). When a body reaches the ground its actor's message-25 sound events play (body fall, dropped
 weapon). A blow that lands plays the generic `Combat_Impact*` / `Combat_GetHitBy_*` sound of its kind

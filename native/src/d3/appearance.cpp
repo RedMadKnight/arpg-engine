@@ -368,6 +368,7 @@ void ps3_sub_objects(const View &view, const View &raw, int32_t count, size_t bo
 		}
 		s.material_hash = r.u32(0xC8);
 		s.sub_hash = r.u32(0xCC);
+		s.surface = r.i32(0x3C);
 		s.flags = r.u32(0x00);
 		s.has_cloth = r.pair(0x30).size > 0;
 		int32_t vert_count = r.i32(0x04);
@@ -460,6 +461,7 @@ uint64_t switch_sub_objects(const View &view, const View &raw, int32_t count, si
 		}
 		s.material_hash = r.u32(0x64);
 		s.sub_hash = r.u32(0x68);
+		s.surface = r.i32(0x50);
 		s.name_info = r.u32(0x5C);
 		s.has_name_info = true;
 		s.has_cloth = r.pair(0x40).size > 0;

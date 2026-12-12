@@ -6,6 +6,7 @@
 #include "d3/collision.h"
 #include "d3/light.h"
 #include "d3/journal.h"
+#include "d3/surface.h"
 #include "d3/text.h"
 #include "d3/particle.h"
 #include "d3/navigation.h"
@@ -266,6 +267,7 @@ Dictionary D3Game::appearance_info(const String &name) {
 		d["geo_set"] = s.geo_set;
 		d["index"] = s.index;
 		d["material"] = int64_t(s.material_hash);
+		d["surface"] = from_latin1(s.surface == -1 ? std::string() : path_of(d3::SURFACE_GROUP, "Surface", "srf", s.surface));
 		Dictionary part;  // as the export's extras.d3sno_part (d3sno parts_looks.part_json)
 		if (s.has_name_info) {
 			uint32_t v = s.name_info;
@@ -2678,6 +2680,70 @@ Dictionary D3Game::observer_info(const String &name) {
 	return out;
 }
 
+// A surface (.srf): its type (SurfaceType: 0 grass, 1 dirt, 2 stone, 7 water, 10 slime, 11 wood, 12
+// carpet, 13 bone, 14 snow ...) and its particles: splash, ripple, at each footstep, footprint.
+Dictionary D3Game::surface_info(const String &name) {
+	Dictionary out;
+	std::vector<uint8_t> data;
+	if (!read_bytes(to_latin1(name), data)) {
+		return out;
+	}
+	d3::Surface s;
+	std::string message;
+	if (!d3::parse_surface(data.data(), data.size(), folder_->build(), s, message)) {
+		error_ = from_latin1(message);
+		return out;
+	}
+	auto particle = [&](int32_t h) { return from_latin1(h == -1 ? std::string() : path_of(d3::PARTICLE_GROUP, "Particle", "prt", h)); };
+	out["type"] = s.type;
+	out["splash"] = particle(s.splash);
+	out["ripple"] = particle(s.ripple);
+	out["footstep"] = particle(s.footstep);
+	out["footprint"] = particle(s.footprint);
+	return out;
+}
+
+// A scene material (.mat): shader map, colours, specular power, sort priority, textures by slot, the
+// surface and clutter of each of its five layers, and whether it is walkable.
+Dictionary D3Game::material_info(const String &name) {
+	Dictionary out;
+	std::vector<uint8_t> data;
+	if (!read_bytes(to_latin1(name), data)) {
+		return out;
+	}
+	d3::SceneMaterial m;
+	std::string message;
+	if (!d3::parse_scene_material(data.data(), data.size(), folder_->build(), m, message)) {
+		error_ = from_latin1(message);
+		return out;
+	}
+	auto colour = [](const float *c) { return Color(c[0], c[1], c[2], c[3]); };
+	std::string shader;
+	out["shader_map"] = from_latin1(m.shader_map != -1 && folder_->sno_name(36, uint32_t(m.shader_map), shader) ? shader : std::string());
+	out["ambient"] = colour(m.ambient);
+	out["diffuse"] = colour(m.diffuse);
+	out["specular"] = colour(m.specular);
+	out["emissive"] = colour(m.emissive);
+	out["power"] = m.power;
+	out["sort"] = m.sort;
+	Dictionary textures;
+	for (const d3::MaterialTexture &t : m.textures) {
+		std::string tex;
+		textures[t.slot] = from_latin1(t.texture != -1 && folder_->sno_name(44, uint32_t(t.texture), tex) ? "Textures\\" + tex + ".tex" : std::string());
+	}
+	out["textures"] = textures;
+	Array surfaces, clutter;
+	for (int i = 0; i < 5; i++) {
+		surfaces.push_back(from_latin1(m.surface_layers[i] == -1 ? std::string() : path_of(d3::SURFACE_GROUP, "Surface", "srf", m.surface_layers[i])));
+		clutter.push_back(from_latin1(m.clutter_layers[i] == -1 ? std::string() : path_of(d3::PARTICLE_GROUP, "Particle", "prt", m.clutter_layers[i])));
+	}
+	out["surface_layers"] = surfaces;
+	out["clutter_layers"] = clutter;
+	out["non_walkable"] = m.non_walkable;
+	out["normal_scale"] = m.normal_scale;
+	return out;
+}
+
 Dictionary D3Game::weather_info(const String &name) {
 	Dictionary out;
 	std::vector<uint8_t> data;
@@ -3356,6 +3422,8 @@ void D3Game::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("lore_info", "name"), &D3Game::lore_info);
 	ClassDB::bind_method(D_METHOD("tutorial_info", "name"), &D3Game::tutorial_info);
 	ClassDB::bind_method(D_METHOD("observer_info", "name"), &D3Game::observer_info);
+	ClassDB::bind_method(D_METHOD("surface_info", "name"), &D3Game::surface_info);
+	ClassDB::bind_method(D_METHOD("material_info", "name"), &D3Game::material_info);
 	ClassDB::bind_method(D_METHOD("rope_info", "name"), &D3Game::rope_info);
 	ClassDB::bind_method(D_METHOD("string_list", "name"), &D3Game::string_list);
 	ClassDB::bind_method(D_METHOD("particle_info", "name"), &D3Game::particle_info);

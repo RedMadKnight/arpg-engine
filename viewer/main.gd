@@ -1332,6 +1332,9 @@ func _show_native_world(name: String) -> void:
 	axes.add_child(root)
 	model = root
 	_use_observer(g, "observer")
+	if walker != null:
+		surface_root = null
+		surface_at(walker)  # the world's surfaces listed now, while it loads
 	camera.set_iso(axes.transform * box if not first else AABB(Vector3(-10, 0, -10), Vector3(20, 2, 20)))
 	if walker != null:
 		camera.follow_node(walker)
@@ -4182,6 +4185,8 @@ func _start_world_sound(g: Object, w: Dictionary) -> void:
 	world_sound_on = true
 	sfx.set("g", g)
 	sfx.set("players", world_players)
+	sfx.set("surface_at", surface_at)
+	sfx.set("step_particles", _step_particle)
 	talk.set("g", g)
 	talk.set("locale", name_locale)
 	talk.set("allowed", func(c: Dictionary, piece: Node3D) -> bool:
@@ -7135,6 +7140,72 @@ func _lore_of(g: Object, it: Dictionary) -> String:
 	return cnv if not stem.is_empty() and g.call("has", cnv) else ""
 
 
+## What a node stands on: the surface (.srf, D3Game.surface_info) of the scene part under it ({} none
+## known). The parts are those of the shown world with a surface (their meshes' meta "surface"),
+## listed by SURFACE_CELL squares of their bounds as the world is loaded, and again when the world
+## changed or when a node stands where none is listed, at most every SURFACE_RELIST seconds (a world
+## is built in steps; the listing takes a moment). Of the parts whose bounds hold the node's feet
+## (from SURFACE_BELOW under to SURFACE_ABOVE over them), the one of the smallest ground area is taken:
+## a rug before the floor it lies on (ours: bounds, not the triangles).
+const SURFACE_CELL := 16.0
+const SURFACE_RELIST := 5.0
+const SURFACE_BELOW := 1.5
+const SURFACE_ABOVE := 0.5
+var surface_cells := {}   # Vector2i -> [[AABB, surface file], ...] (global space)
+var surface_root: Node = null
+var surface_listed := -100.0
+var surface_infos := {}   # surface file -> surface_info
+func surface_at(node: Node3D) -> Dictionary:
+	var g := _native_game()
+	if g == null or model == null or not is_instance_valid(node):
+		return {}
+	var now := Time.get_ticks_msec() / 1000.0
+	var at := node.global_position
+	var cell := Vector2i(floori(at.x / SURFACE_CELL), floori(at.z / SURFACE_CELL))
+	if surface_root != model or not surface_cells.has(cell) and now - surface_listed > SURFACE_RELIST:
+		surface_root = model
+		surface_listed = now
+		surface_cells.clear()
+		for mi: MeshInstance3D in ModelLoader.find_all(model, "MeshInstance3D"):
+			if not mi.has_meta("surface") or not mi.is_visible_in_tree():
+				continue
+			var box := mi.global_transform * mi.get_aabb()
+			for x in range(floori(box.position.x / SURFACE_CELL), floori(box.end.x / SURFACE_CELL) + 1):
+				for z in range(floori(box.position.z / SURFACE_CELL), floori(box.end.z / SURFACE_CELL) + 1):
+					var key := Vector2i(x, z)
+					if not surface_cells.has(key):
+						surface_cells[key] = []
+					surface_cells[key].append([box, String(mi.get_meta("surface"))])
+	var best := ""
+	var area := INF
+	for e: Array in surface_cells.get(cell, []):
+		var box: AABB = e[0]
+		if at.x < box.position.x or at.x > box.end.x or at.z < box.position.z or at.z > box.end.z \
+				or box.position.y > at.y + SURFACE_ABOVE or box.end.y < at.y - SURFACE_BELOW:
+			continue
+		var a := box.size.x * box.size.z
+		if a < area:
+			area = a
+			best = e[1]
+	if best.is_empty():
+		return {}
+	if not surface_infos.has(best):
+		surface_infos[best] = g.call("surface_info", best)
+	return surface_infos[best]
+
+
+## A footstep's particle (a surface's footstep or footprint) at a node's feet, gone after STEP_LASTS.
+const STEP_LASTS := 4.0
+func _step_particle(file: String, node: Node3D) -> void:
+	if walker == null or not is_instance_valid(node) or node.get_parent() != walker.get_parent():
+		return
+	var fx := effect_at(file, node.position, node.rotation.z)
+	if fx != null:
+		get_tree().create_timer(STEP_LASTS).timeout.connect(func() -> void:
+			if is_instance_valid(fx):
+				fx.queue_free())
+
+
 ## The game's camera (Observer\<name>.obs) for the isometric view: its field of view, its angle above
 ## the ground and its distance (the yaw stays ours, 45 degrees as the game's). Clip planes are set per
 ## framing (orbit_camera.gd).
@@ -9481,6 +9552,8 @@ func _texture_native_parts(g: Object, info: Dictionary, look: int, root: Node = 
 		if mi == null:
 			continue
 		var part: Dictionary = by_node.get(ModelLoader.joint_key(String(mi.name)), {})
+		if not String(part.get("surface", "")).is_empty():
+			mi.set_meta("surface", part["surface"])  # what is walked on it (surface_at)
 		var diffuse: PackedStringArray = part.get("diffuse", PackedStringArray())
 		if not mi.visible or look >= diffuse.size() or diffuse[look].is_empty() or mi.mesh == null:
 			continue

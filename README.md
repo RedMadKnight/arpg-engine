@@ -823,6 +823,9 @@ The game's own windows are used in place of ours once the game folder is open:
   one's (`hp_bar_normal`), an elite's minion's (`hp_bar_minion`), and the special one for champions,
   rares, uniques and bosses (`hp_bar_special`), its name in its rank's colour and its affixes under
   it, in place of ours. The bounty target's and the avenger's bars are not ours.
+- **tutorial tips** (`Tutorial.ui`): in the game's frame (`2DUITutorial_Console`: its top with the
+  shield and the line under the title, its bottom; `TutorialTooltip_Middle` between), as tall as the
+  tip's text. The console's button in the tips' texts (`{icon:r1}`, the potion's) shows our key.
 - **player frame** (`ConsoleHUD.ui`, player 1): at the bottom left, the game's frame and glass with
   our resource globe in its globe, the life in its bar (the fill ours: the game draws it with a shader),
   the experience and the level. The PC frame around the globes is a 3-D actor that the console

@@ -32,6 +32,18 @@ const TIP_DIALOG := "Tutorial"  # the game's tip dialog: its title and body set 
 const TIP_TITLE := "tutorial_dialog_background.tutorial_template.stack.wrapper.title"
 const TIP_BODY := "tutorial_dialog_background.tutorial_template.stack.wrapper.body"
 const TIP_MIN_SIZE := 14  # the console sizes are for a television: never smaller than this
+## The tip's frame, the game's (2DUITutorial_Console: its top with the shield and the line under the
+## title, its bottom; TutorialTooltip_Middle between them), as wide as Tutorial.ui's tip (TIP_ART_W).
+const TIP_ATLAS := "2DUITutorial_Console"
+const TIP_TOP := 4
+const TIP_BOTTOM := 0
+const TIP_MIDDLE := "TutorialTooltip_Middle"
+const TIP_ART_W := 317.0
+const TIP_PIECE_H := 53.0
+const BOTTOM_EDGE := 0.55  # where the bottom piece's border lies, from its top, of its height
+const MenusLib := preload("res://viewer/menus.gd")
+var tip_art: Array = []       # [top, middle, bottom] once read
+var icon_keys := {}           # main.gd: a button icon of the game's text -> our key's name ("r1": "R")
 var fonts := GameFonts.new()
 
 
@@ -41,13 +53,15 @@ func _ready() -> void:
 	tip = PanelContainer.new()
 	tip.visible = false
 	tip.custom_minimum_size = Vector2(TIP_WIDTH, 0)
-	var style := StyleBoxFlat.new()
+	var style := StyleBoxFlat.new()  # ours until the game's frame is read
 	style.bg_color = Color(0.05, 0.04, 0.03, 0.88)
 	style.border_color = Color(0.55, 0.42, 0.22)
 	style.set_border_width_all(2)
 	style.set_corner_radius_all(4)
 	style.set_content_margin_all(10)
 	tip.add_theme_stylebox_override("panel", style)
+	tip.draw.connect(_draw_tip)
+	tip.resized.connect(tip.queue_redraw)
 	add_child(tip)
 	var box := VBoxContainer.new()
 	tip.add_child(box)
@@ -173,6 +187,7 @@ func setup(game: Object, text_locale: String, story: RefCounted) -> void:
 	quests = story
 	lists.clear()
 	var height := maxf(get_viewport_rect().size.y if is_inside_tree() else 720.0, 720.0)
+	_dress_tip()
 	for pair in [[tip_title, TIP_TITLE], [tip_text, TIP_BODY]]:
 		var style: Dictionary = fonts.text_style(g, TIP_DIALOG, pair[1], height)
 		if not style.is_empty():
@@ -211,15 +226,58 @@ func text_of(list: String, label: String) -> String:
 	return ""
 
 
-## The game's text markup made plain: colours dropped, button icons as words (ours).
-static func plain(text: String) -> String:
+## The tip in the game's frame: its pieces read, the text inside its borders (the title right of the
+## shield, as Tutorial.ui places it).
+func _dress_tip() -> void:
+	var top := MenusLib.game_frame(g, TIP_ATLAS, TIP_TOP)
+	var bottom := MenusLib.game_frame(g, TIP_ATLAS, TIP_BOTTOM)
+	var middle := MenusLib.game_frame(g, TIP_MIDDLE, 0)
+	if top == null or bottom == null or middle == null:
+		return
+	tip_art = [top, middle, bottom]
+	var k := TIP_WIDTH / TIP_ART_W
+	var style := StyleBoxEmpty.new()
+	style.content_margin_left = 32.0 * k
+	style.content_margin_right = 30.0 * k
+	style.content_margin_top = 20.0 * k
+	style.content_margin_bottom = 18.0 * k
+	tip.add_theme_stylebox_override("panel", style)
+	tip_text.custom_minimum_size.x = TIP_WIDTH - (32.0 + 30.0) * k  # wrapped within the borders
+	var top_row := tip_title.get_parent() as HBoxContainer
+	if top_row != null and top_row.get_child(0) == tip_title:  # the title clear of the shield
+		var gap := Control.new()
+		gap.custom_minimum_size = Vector2(24.0 * k, 0)
+		top_row.add_child(gap)
+		top_row.move_child(gap, 0)
+	tip.queue_redraw()
+
+
+func _draw_tip() -> void:
+	if tip_art.is_empty():
+		return
+	var k := tip.size.x / TIP_ART_W
+	var h := TIP_PIECE_H * k
+	var w := tip.size.x
+	# the bottom piece's border is half way down it (its lower half the shadow): on the tip's bottom
+	var bottom := tip.size.y - h * BOTTOM_EDGE
+	var mid_from := h * 0.9
+	var mid_to := bottom + h * 0.3
+	if mid_to > mid_from:
+		tip.draw_texture_rect(tip_art[1], Rect2(0, mid_from, w, mid_to - mid_from), false)
+	tip.draw_texture_rect(tip_art[2], Rect2(0, bottom, w, h), false)
+	tip.draw_texture_rect(tip_art[0], Rect2(0, 0, w, h), false)
+
+
+## The game's text markup made plain: colours dropped, button icons as words (ours; `keys`: an icon
+## that stands for one of our keys, by its name).
+static func plain(text: String, keys := {}) -> String:
 	var re := RegEx.create_from_string("\\{/?c_[a-z]+\\}|\\{/?c:[0-9a-fA-F]+\\}|\\{/c\\}")
 	text = re.sub(text, "", true)
 	var icon := RegEx.create_from_string("\\{icon:([a-z0-9_]+)[^}]*\\}")
 	var names := {"lmb": "LMB", "rmb": "RMB", "button1": "LMB", "button2": "RMB", "plus": "Esc"}
 	for m: RegExMatch in icon.search_all(text):
 		var key := m.get_string(1)
-		text = text.replace(m.get_string(), "[" + String(names.get(key, key.to_upper())) + "]")
+		text = text.replace(m.get_string(), "[" + String(keys.get(key, names.get(key, key.to_upper()))) + "]")
 	return text.replace("\\n", "\n").strip_edges()
 
 
@@ -239,7 +297,7 @@ func show_tutorial(name: String) -> bool:
 		var recur := float(t.get("recur", 0.0))
 		if recur <= 0.0 or now - float(flags.get("tutorial_at:" + name, 0.0)) < recur:
 			return false
-	var body := plain(text_of("Tutorials", name))
+	var body := plain(text_of("Tutorials", name), icon_keys)
 	if body.is_empty():
 		return false  # no text: cut or code-only
 	flags["tutorial:" + name] = shown + 1
@@ -252,6 +310,8 @@ func show_tutorial(name: String) -> bool:
 	tip_left = fade if fade > 0.0 else TIP_STAYS
 	tip.modulate.a = 1.0
 	tip.visible = true
+	tip.reset_size()  # as tall as its text, once it is wrapped
+	tip.reset_size.call_deferred()
 	return true
 
 

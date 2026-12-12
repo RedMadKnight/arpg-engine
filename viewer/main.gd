@@ -4360,6 +4360,8 @@ func _start_world_sound(g: Object, w: Dictionary) -> void:
 	if journal != null:
 		journal.call("setup", g, name_locale, quests)
 		journal.set("talk_node", talk)
+		# the console's button in the tips, as our key (the potion's, R1 in its texts)
+		journal.set("icon_keys", {"r1": OS.get_keycode_string(key_of("potion"))})
 		journal.set("listen", func(name: String) -> void:
 			var cnv := String(journal.call("lore_conversation", name))
 			if not cnv.is_empty() and walker != null:

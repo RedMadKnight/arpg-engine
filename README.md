@@ -192,15 +192,22 @@ and a scene entered (the placed scene whose bounds hold the hero; also Player En
 monster killed in a level area, a timed event over (TimedEventStart). The scripts also hear Quest
 Completed, Actor Health Entered Range (a monster's share of life coming into a range: the bosses'
 phases) and Timed Event Time Elapsed. Conductors run with the game's script library (HydraInit), as
-scripts do. Our quest audit's other findings (many Hydra calls still missing, monsters and gizmos
-some steps want that no marker places) are not done yet.
+scripts do. Every Hydra call the game's scripts and conductors make is now there
+(`viewer/hydra_more.gd` holds the ones our quest audit found missing). What a call answers is read
+from what the scripts compare it with: PlayerGetClass "Barb", "DHunter", "Monk", "WitchDoc", "Wiz",
+"Crusader", "Necromancer" (Diablo's shadow clones compare with "Necro", the Spirit Well with
+"Necromancer"; the well's is taken), PlayerGetGender and ActorGetGender "M"/"F", a hit point share
+from 0 to 1, the teams, the level area and scene. Ours: one player, no hirelings, normal difficulty;
+queued moves go at once; ActorSetInvulnerable stops blows. The camera, weather, effects, powers cast
+by scripts, minimap pings, achievements, rifts and set dungeons do nothing yet (each said once in the
+script notes). Monsters and gizmos some steps want that no marker places are not done yet.
 
 A marker's Script 1-6 tags name `.scr` files (`script_info`: the message map of events and
 handlers, and the compiled Lua 5.1 chunk, after d3sno `scripts.py` and `luachunk.py`);
 `viewer/lua_vm.gd` is our own Lua 5.1 interpreter that runs them, and `viewer/scripting.gd`
 answers their events (a trigger or the hero in range, an actor activated, heart beats,
 conversations started and finished, user events, kills) and their `Hydra` calls: quests, flags and
-events, actors shown and hidden, conversations said, waits; the calls not done yet are logged once.
+events, actors shown and hidden, conversations said, waits; the calls done as nothing are logged once.
 Conductors (`.con`, `conductor_info`: phases of sequences, each with its message map, and the Lua
 chunk, by d3sno's ConductorDefinition) run scripted scenes: phase 0's sequences listen the whole
 run, the next phase starts its own and waits for its messages, `ConductorAdvancePhase` moves on; a

@@ -11,6 +11,7 @@
 extends Node
 
 const Lua := preload("res://viewer/lua_vm.gd")
+const HydraMore := preload("res://viewer/hydra_more.gd")
 
 const EV_ACTOR_KILLED := 0
 const EV_SPAWNED := 4
@@ -143,6 +144,13 @@ func entered_area(area: String) -> void:
 			_fire(id, EV_ENTERED_AREA, [id, PLAYER], fits)
 	for cn: String in conductors.keys():
 		_fire_conductor(cn, EV_ENTERED_AREA, [PLAYER], fits)
+
+
+## Wakes the threads waiting for `reason` (WaitForUserEvent, WaitForActorKilled).
+func _release(reason: String) -> void:
+	for t: Dictionary in threads:
+		if String(t["wait"]) == reason:
+			t["until"] = 0
 
 
 ## The hero came into another scene: objective 5.
@@ -388,6 +396,11 @@ func start_conductor(name: String, at: Vector3, proxy: Variant = null) -> void:
 	own.fallback = func(k: Variant) -> Variant: return hydra.get_value(k)
 	own.set_value("ConductorAdvancePhase", func(_a: Array) -> Array:
 		_enter_phase(name, int(conductors[name]["phase"]) + 1)
+		return [])
+	own.set_value("ConductorSkipToPhase", func(a: Array) -> Array:
+		var p: Variant = Lua._arg(a, 0)
+		if p is float:
+			_enter_phase(name, int(p))
 		return [])
 	own.set_value("ConductorStop", func(_a: Array) -> Array:
 		_stop_conductor(name)
@@ -866,6 +879,8 @@ func _conversation_event(conversation: String, event: int) -> void:
 func killed(piece: Node3D) -> void:
 	var actor := String(piece.get_meta("actor", ""))
 	quests.happened("monster", actor)
+	if piece.has_meta("script_id"):
+		_release("killed|%s" % float(piece.get_meta("script_id")))  # WaitForActorKilled
 	var area := String(main.call("area_at", piece.position))
 	if not area.is_empty():  # objective 17: a monster killed in a level area
 		quests.happened("monster_in_area", area)
@@ -1303,6 +1318,7 @@ func _build_hydra() -> void:
 		var name := Lua.to_text(Lua._arg(a, 0))
 		_note("event " + name)
 		quests.happened("event", name)
+		_release("event|" + name.to_lower())  # the threads in WaitForUserEvent for it
 		var hsh := hash33_ci(name)
 		for id: float in actors.keys():
 			if _active(id):
@@ -1356,8 +1372,9 @@ func _build_hydra() -> void:
 			if piece == null or not bool(piece.get_meta("follow", false)):
 				return [null]
 		return [id])
-	h.set_value("ActorsInGroup", func(a: Array) -> Array:
-		return [_table(by_group.get(hash33_ci(Lua.to_text(Lua._arg(a, 0))), []))])
+	h.set_value("ActorsInGroup", func(a: Array) -> Array:  # (group name, or its hash: ActorGetPrimaryGroup's)
+		var grp: Variant = Lua._arg(a, 0)
+		return [_table(by_group.get(int(grp) if grp is float else hash33_ci(Lua.to_text(grp)), []))])
 	h.set_value("ActorsLinkedByActor", func(a: Array) -> Array: return [_table(_linked(Lua._arg(a, 0), ""))])
 	h.set_value("ActorsLinkedByActorInGroup", func(a: Array) -> Array:
 		return [_table(_linked(Lua._arg(a, 0), Lua.to_text(Lua._arg(a, 1))))])
@@ -1636,6 +1653,7 @@ func _build_hydra() -> void:
 		h.set_value(n, func(a: Array) -> Array:
 			_note("%s %s" % [n, " ".join(a.map(func(x: Variant) -> String: return _shown(x)))])
 			return [])
+	HydraMore.install(self, h)  # the rest of the calls (and better answers for some of the above)
 
 
 ## Calls the quest audit found the scripts using the results of (a nil there ends the script's thread

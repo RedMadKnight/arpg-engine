@@ -3429,6 +3429,8 @@ func _strike(damage: float) -> int:
 func hurt_foe(piece: Node3D, damage: float, by_hero := false) -> void:
 	var g := _native_game()
 	var top: float = _life_top(piece)
+	if piece.get_meta("invulnerable", false):  # a script's ActorSetInvulnerable (a boss between phases)
+		return
 	var dealt: float = affix_powers.call("hurt", piece, damage, by_hero) if affix_powers != null else damage
 	var before := float(piece.get_meta("life", top))
 	var life := before - dealt

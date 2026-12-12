@@ -1,0 +1,456 @@
+## The rest of the Hydra calls the game's scripts and conductors make (the quest audit's list of the
+## missing ones), set on the shared Hydra table by scripting.gd. What a call answers is read from the
+## scripts themselves: the values they compare its result with (PlayerGetClass "Barb", "DHunter",
+## "Monk", "WitchDoc", "Wiz", "Crusader", "Necromancer"; the genders "M" and "F"; a hit point share
+## from 0 to 1, Envy's phases at 0.9 .. 0.35; ActorGetTeam "TEAM_MONSTER_0", "TEAM_PLAYER_0"; the AI
+## state "AISTATE_TYPE_IDLE"; a hireling's class "HC_TEMPLAR" ...). Ours: one player and no
+## hirelings; the adventure mode's, rifts', set dungeons' and achievements' calls do nothing and
+## answer "no" (the campaign is what is played); the camera, weather and effect calls do nothing yet.
+extends RefCounted
+
+const Lua := preload("res://viewer/lua_vm.gd")
+const TAG_PRIMARY_GROUP := 0x8020e
+const TAG_SECONDARY_GROUP := 0x8020f
+const PLAYER := -1.0
+## The hero's class as the scripts name it, by a word in the hero actor's name (Barbarian_Male,
+## X1_Crusader_Female, p6_Necro_Male). The necromancer: the Spirit Well compares with "Necromancer",
+## Diablo's shadow clones (an achievement only) with "Necro"; the well's is taken.
+const CLASS_WORDS := {"barbarian": "Barb", "demonhunter": "DHunter", "monk": "Monk", "witchdoctor": "WitchDoc",
+		"wizard": "Wiz", "crusader": "Crusader", "necro": "Necromancer"}
+const FEMALE_WORDS := ["female", "woman", "girl", "wife", "mother", "lady", "_f_", "maiden", "daughter", "sister"]
+
+
+static func install(s: Object, h: Lua.LuaTable) -> void:
+	var main: Node = s.get("main")
+	var g: Object = s.get("g")
+	var quests: RefCounted = s.get("quests")
+	var nothing := func(_a: Array) -> Array: return []
+	var no := func(_a: Array) -> Array: return [false]
+	var zero := func(_a: Array) -> Array: return [0.0]
+	var same := func(a: Array) -> Array: return [Lua._arg(a, 0)]
+	var said := {}
+	var noted := func(name: String) -> Callable:  # said in the notes the first time only
+		return func(a: Array) -> Array:
+			if not said.has(name):
+				said[name] = true
+				s.call("_note", "%s %s (done as nothing)" % [name, " ".join(a.map(func(x: Variant) -> String: return String(s.call("_shown", x))))])
+			return []
+	var piece_of := func(id: Variant) -> Node3D: return s.call("_piece", id)
+	var actors: Dictionary = s.get("actors")
+
+	# --- the player ---
+	h.set_value("PlayerGetClass", func(_a: Array) -> Array:
+		var stem := String(main.current_hero.get("actor", "")).get_file().get_basename().to_lower()
+		for k: String in CLASS_WORDS:
+			if stem.contains(k):
+				return [CLASS_WORDS[k]]
+		return ["Barb"])
+	h.set_value("PlayerGetGender", func(_a: Array) -> Array:
+		return ["F" if String(main.current_hero.get("actor", "")).to_lower().contains("female") else "M"])
+	h.set_value("IsPlayer", func(a: Array) -> Array:
+		var id: Variant = Lua._arg(a, 0)
+		return [id is float and id == PLAYER])
+	h.set_value("PlayerGetInactionTime", zero)
+	h.set_value("PlayerGetCurrentHirelingClass", func(_a: Array) -> Array: return [-1.0])
+	for n in ["PlayerHasUnlockedHireling", "PlayerPaidForLootRun", "PlayerIsInChallengeRift", "ActorIsHireling",
+			"ActorIsAtLeastPlayerLevelCap", "IsBurrowed", "PowerBuffIsOnActor", "WorldContainsLabel", "GameIsBlizzcon",
+			"GameIsWeeklyChallenge", "GameIsLastGenConsole", "GameRiftIsOrphaned", "GameRiftIsDynamicPylonSpawningDisabled"]:
+		h.set_value(n, no)
+	h.set_value("PlayerHasPlayedAdventureModeTutorial", func(_a: Array) -> Array: return [true])
+	h.set_value("PlayerHasUnlockedConversation", func(a: Array) -> Array: return [_heard(quests, a)])
+	h.set_value("PlayerHasHeardConversation", func(a: Array) -> Array: return [_heard(quests, a)])
+	h.set_value("PlayerConversationSetHeard", func(a: Array) -> Array:
+		for x in a:
+			if x is String:
+				quests.get("heard")["Conversation\\" + x + ".cnv"] = true
+		return [])
+	h.set_value("PlayerHasLearnedLore", func(a: Array) -> Array:
+		for x in a:
+			if x is String and quests.get("flags").has("lore:" + x):
+				return [true]
+		return [false])
+	h.set_value("AllPlayersLearnLore", func(a: Array) -> Array:
+		quests.get("flags")["lore:" + Lua.to_text(Lua._arg(a, 0))] = true
+		return [])
+	h.set_value("PlayerGetFollowers", func(_a: Array) -> Array:
+		return [s.call("_table", _followers(s, actors))])
+	h.set_value("PlayerWarpToWorld", func(a: Array) -> Array:  # (player, world, ...): the hero goes there
+		var world := ""
+		for x in a:
+			if x is String:
+				world = x
+				break
+		s.call("_note", "PlayerWarpToWorld " + world)
+		if not world.is_empty():
+			main.call_deferred("_take_way", {"worlds": ["Worlds\\" + world + ".wrl"], "entrance": -1, "position": Vector3.ZERO})
+		return [])
+	h.set_value("PlayerCountItemsInStash", zero)
+	h.set_value("GameGetDifficulty", zero)  # Normal
+	h.set_value("TimeGetMonth", func(_a: Array) -> Array: return [float(Time.get_date_dict_from_system()["month"])])
+	h.set_value("TimeGetDay", func(_a: Array) -> Array: return [float(Time.get_date_dict_from_system()["day"])])
+
+	# --- actors: what they are ---
+	h.set_value("ActorGetGender", func(a: Array) -> Array:
+		var id: Variant = Lua._arg(a, 0)
+		if id is float and id == PLAYER:
+			return h.get_value("PlayerGetGender").call([])
+		var name := (String(actors[id].get("actor", "")) + String(actors[id]["name"])).to_lower() if id is float and actors.has(id) else ""
+		return ["F" if FEMALE_WORDS.any(func(w: String) -> bool: return name.contains(w)) else "M"])
+	h.set_value("ActorGetTeam", func(a: Array) -> Array:
+		var id: Variant = Lua._arg(a, 0)
+		if id is float and id == PLAYER:
+			return ["TEAM_PLAYER_0"]
+		if id is float and actors.has(id):
+			var act: Dictionary = actors[id]
+			if act.has("team"):
+				return [act["team"]]
+			return ["TEAM_MONSTER_0" if act.get("spawned", false) else "TEAM_TOWN"]
+		return [null])
+	h.set_value("ActorSetTeam", func(a: Array) -> Array:  # a monster's team: it fights; the player's: it does not
+		var id: Variant = Lua._arg(a, 0)
+		var team := Lua.to_text(Lua._arg(a, 1))
+		if id is float and actors.has(id):
+			actors[id]["team"] = team
+			var piece: Node3D = piece_of.call(id)
+			if piece != null:
+				piece.set_meta("fights", team.contains("MONSTER") or team.contains("HOSTILE"))
+		return [])
+	h.set_value("ActorGetAIState", func(_a: Array) -> Array: return ["AISTATE_TYPE_IDLE"])
+	h.set_value("ActorIsAIEnabled", func(a: Array) -> Array:
+		var piece: Node3D = piece_of.call(Lua._arg(a, 0))
+		return [piece != null and not bool(piece.get_meta("ai_off", false))])
+	h.set_value("ActorIsEnabled", func(a: Array) -> Array:
+		var id: Variant = Lua._arg(a, 0)
+		return [id is float and (id == PLAYER or (actors.has(id) and not actors[id].get("hidden", false) and not actors[id]["deleted"]))])
+	h.set_value("ActorGetAttribute", func(a: Array) -> Array:  # numbers 0; a hireling's class: none
+		var what := Lua.to_text(Lua._arg(a, 1))
+		return [null if what.to_lower().contains("hireling") else 0.0])
+	h.set_value("ActorSetAttribute", noted.call("ActorSetAttribute"))
+	h.set_value("ActorGetLevel", func(a: Array) -> Array: return [float(main.hero_level)])
+	h.set_value("ActorGetPrimaryGroup", func(a: Array) -> Array:  # its group's hash (ActorsInGroup takes it)
+		var id: Variant = Lua._arg(a, 0)
+		if id is float and actors.has(id):
+			var gh := int(actors[id]["marker"].get("tags", {}).get(TAG_PRIMARY_GROUP, 0))
+			return [float(gh) if gh != 0 else null]
+		return [null])
+	h.set_value("ActorGetSecondaryGroup", func(a: Array) -> Array:
+		var id: Variant = Lua._arg(a, 0)
+		if id is float and actors.has(id):
+			var gh := int(actors[id]["marker"].get("tags", {}).get(TAG_SECONDARY_GROUP, 0))
+			return [float(gh) if gh != 0 else null]
+		return [null])
+	h.set_value("ActorSetSecondaryGroup", func(a: Array) -> Array:
+		var id: Variant = Lua._arg(a, 0)
+		if id is float and actors.has(id):
+			s.call("_join_group", id, s.call("hash33_ci", Lua.to_text(Lua._arg(a, 1))))
+		return [])
+	h.set_value("ActorGroupGetCount", func(a: Array) -> Array:  # the live ones
+		var grp: Variant = Lua._arg(a, 0)
+		var gh := int(grp) if grp is float else int(s.call("hash33_ci", Lua.to_text(grp)))
+		var n := 0
+		for id: float in s.get("by_group").get(gh, []):
+			if actors.has(id) and actors[id]["alive"] and not actors[id]["deleted"]:
+				n += 1
+		return [float(n)])
+	h.set_value("ActorGetScene", func(a: Array) -> Array:
+		if not (Lua._arg(a, 0) is float) or Lua._arg(a, 0) == PLAYER:
+			return [String(main.hero_scene).get_file().get_basename() if not String(main.hero_scene).is_empty() else null]
+		var at: Vector3 = s.call("_position", float(Lua._arg(a, 0)) if Lua._arg(a, 0) is float else PLAYER)
+		var e: Array = main.call("_scene_box_at", at)
+		return [String(e[2]).get_file().get_basename() if not e.is_empty() else null])
+	h.set_value("ActorGetLevelArea", func(a: Array) -> Array:
+		if not (Lua._arg(a, 0) is float) or Lua._arg(a, 0) == PLAYER:
+			return [String(main.hero_area).get_file().get_basename() if not String(main.hero_area).is_empty() else null]
+		var at: Vector3 = s.call("_position", float(Lua._arg(a, 0)) if Lua._arg(a, 0) is float else PLAYER)
+		var area := String(main.call("area_at", at))
+		return [area.get_file().get_basename() if not area.is_empty() else null])
+	h.set_value("ActorIsInTown", func(_a: Array) -> Array:
+		return [bool(main.call("_in_town", main.call("_town_of_act", main.call("_hero_act"))))])
+	h.set_value("ActorsInSameWorld", func(_a: Array) -> Array: return [true])  # one world is shown
+	h.set_value("ActorsNearActor", func(a: Array) -> Array:  # (actor, radius): the live actors near it
+		var at: Vector3 = s.call("_position", float(Lua._arg(a, 0)) if Lua._arg(a, 0) is float else PLAYER)
+		var reach := float(Lua._arg(a, 1)) if Lua._arg(a, 1) is float else 50.0
+		var out := []
+		for id: float in actors:
+			if actors[id]["alive"] and not actors[id]["deleted"] and s.call("_active", id) \
+					and (s.call("_position", id) as Vector3).distance_to(at) <= reach:
+				out.append(id)
+		if (s.call("_position", PLAYER) as Vector3).distance_to(at) <= reach:
+			out.append(PLAYER)
+		return [s.call("_table", out)])
+	h.set_value("ActorFindNearestActor", func(a: Array) -> Array:  # (actor, name): the nearest of that name
+		var at: Vector3 = s.call("_position", float(Lua._arg(a, 0)) if Lua._arg(a, 0) is float else PLAYER)
+		var name := Lua.to_text(Lua._arg(a, 1)).to_lower()
+		var best: Variant = null
+		var near := INF
+		for id: float in actors:
+			var act: Dictionary = actors[id]
+			if act["deleted"] or not act["alive"] or String(act["name"]).to_lower() != name:
+				continue
+			var d := (s.call("_position", id) as Vector3).distance_to(at)
+			if d < near:
+				near = d
+				best = id
+		return [best])
+
+	# --- life ---
+	h.set_value("ActorGetHitPointsPercent", func(a: Array) -> Array:  # its share of life, 0 .. 1
+		var piece: Node3D = piece_of.call(Lua._arg(a, 0))
+		if piece == null:
+			return [1.0]
+		if piece == main.walker:
+			return [float(main.life) / maxf(float(main.life_max), 1.0)]
+		if not _is_foe(main, piece):
+			return [1.0]
+		var top := float(main.call("_life_top", piece))
+		return [clampf(float(piece.get_meta("life", top)) / maxf(top, 1.0), 0.0, 1.0)])
+	h.set_value("ActorGetHitPointsMax", func(a: Array) -> Array:
+		var piece: Node3D = piece_of.call(Lua._arg(a, 0))
+		if piece != null and piece != main.walker and _is_foe(main, piece):
+			return [float(main.call("_life_top", piece))]
+		return [float(main.life_max)])
+	for setter in ["ActorSetHitPointsPercent", "ActorSetHitPoints", "ActorHeal"]:
+		var sn: String = setter
+		h.set_value(sn, func(a: Array) -> Array:
+			var piece: Node3D = piece_of.call(Lua._arg(a, 0))
+			if piece == null or piece == main.walker or not _is_foe(main, piece):
+				return []
+			var top := float(main.call("_life_top", piece))
+			var v: Variant = Lua._arg(a, 1)
+			var life := top
+			if sn == "ActorSetHitPointsPercent" and v is float:
+				life = top * clampf(v, 0.0, 1.0)
+			elif sn == "ActorSetHitPoints" and v is float:
+				life = minf(v, top)
+			piece.set_meta("life", life)
+			return [])
+	h.set_value("ActorDamageByPercent", func(a: Array) -> Array:  # (actor, share)
+		var piece: Node3D = piece_of.call(Lua._arg(a, 0))
+		var p: Variant = Lua._arg(a, 1)
+		if piece != null and piece != main.walker and p is float and _is_foe(main, piece):
+			main.hurt_foe(piece, float(main.call("_life_top", piece)) * p)
+		return [])
+	h.set_value("ActorSetInvulnerable", func(a: Array) -> Array:  # (actor, on): blows do nothing
+		var piece: Node3D = piece_of.call(Lua._arg(a, 0))
+		if piece != null:
+			piece.set_meta("invulnerable", Lua._arg(a, 1) != false and Lua._arg(a, 1) != null)
+		return [])
+	h.set_value("ActorSetNoDamage", h.get_value("ActorSetInvulnerable"))
+	h.set_value("QActorKill", func(a: Array) -> Array: return h.get_value("ActorKill").call(a))
+	h.set_value("GameKillAllMonstersInWorld", func(_a: Array) -> Array:
+		for id: float in actors:
+			if actors[id].get("spawned", false) and actors[id]["alive"]:
+				h.get_value("ActorKill").call([id])
+		return [])
+
+	# --- moving, facing, animations (the queued ones go at once: ours have no queue but the walk) ---
+	for walk in ["QActorRunToFrontOf", "QActorWalkToFrontOf", "QActorMoveToFrontOf", "QActorMoveToLocation",
+			"QActorMoveToLocationWithinTime", "QActorTownWalkToLocation", "QActorSprintToLocation",
+			"QActorRunToLocationSpider"]:
+		h.set_value(walk, h.get_value("QActorWalkToLocation"))
+	h.set_value("QActorWalkForward", nothing)
+	for face in ["ActorSnapFaceActor", "ActorLookAtActor", "QActorFaceActor"]:
+		h.set_value(face, func(a: Array) -> Array:  # (actor, toward)
+			var piece: Node3D = piece_of.call(Lua._arg(a, 0))
+			var to: Variant = Lua._arg(a, 1)
+			if piece != null and to is float:
+				main.call("_face_actor_to", piece, s.call("_position", to))
+			return [])
+	h.set_value("ActorSnapFaceAbsolute", func(a: Array) -> Array:  # (actor, degrees)
+		var piece: Node3D = piece_of.call(Lua._arg(a, 0))
+		var deg: Variant = Lua._arg(a, 1)
+		if piece != null and deg is float:
+			main.call("_face_actor_to", piece, piece.position + Vector3(cos(deg_to_rad(deg)), sin(deg_to_rad(deg)), 0.0))
+		return [])
+	h.set_value("QActorAnimAndNewIdle", func(a: Array) -> Array:  # (actor, anim, idle)
+		var piece: Node3D = piece_of.call(Lua._arg(a, 0))
+		if piece != null:
+			var once := int(s.call("_anim_tag", a[1] if a.size() > 1 else null))
+			var idle := int(s.call("_anim_tag", a[2] if a.size() > 2 else null))
+			if idle >= 0:
+				main.set_idle_animation(piece, idle)
+			if once >= 0:
+				main.play_scripted_once(piece, once)
+		return [])
+	h.set_value("QActorAnimLoop", func(a: Array) -> Array: return h.get_value("ActorSetIdleAnim").call(a))
+	h.set_value("ActorHasQueuedActions", func(a: Array) -> Array:
+		var piece: Node3D = piece_of.call(Lua._arg(a, 0))
+		return [piece != null and piece.has_meta("go_to")])
+	h.set_value("QActorWait", nothing)  # a wait in its queue: ours run the queue's walk only
+	h.set_value("QActorWaitForConversationFinished", nothing)
+	h.set_value("ActorSetOperable", func(a: Array) -> Array:
+		var piece: Node3D = piece_of.call(Lua._arg(a, 0))
+		if piece != null:
+			piece.set_meta("inoperable", Lua._arg(a, 1) == false)
+		return [])
+	h.set_value("ActorGizmoSwitchIsOn", func(a: Array) -> Array:
+		var piece: Node3D = piece_of.call(Lua._arg(a, 0))
+		return [piece != null and bool(piece.get_meta("opened", false))])
+
+	# --- followers (the hero's escorts: Leah, Tyrael...) ---
+	for pet in ["ActorMakeFollowerPet", "ActorMakeFollowerProxyPet", "ActorRemoveFollowerPet"]:
+		var pn: String = pet
+		h.set_value(pn, func(a: Array) -> Array:
+			var piece: Node3D = piece_of.call(Lua._arg(a, 0))
+			if piece != null:
+				piece.set_meta("follow", pn != "ActorRemoveFollowerPet")
+			return [])
+	h.set_value("ActorIsPet", func(a: Array) -> Array:
+		var piece: Node3D = piece_of.call(Lua._arg(a, 0))
+		return [piece != null and bool(piece.get_meta("follow", false))])
+	for owner in ["ActorGetPetOwner", "ActorGetFollowTarget"]:
+		h.set_value(owner, func(a: Array) -> Array:
+			var piece: Node3D = piece_of.call(Lua._arg(a, 0))
+			return [PLAYER if piece != null and bool(piece.get_meta("follow", false)) else null])
+	h.set_value("ActorGetNearbyFollower", func(_a: Array) -> Array:
+		var f := _followers(s, actors)
+		return [f[0] if not f.is_empty() else null])
+
+	# --- events, waits, timed events, quests ---
+	h.set_value("EventSendToActor", h.get_value("QActorEventSend"))
+	h.set_value("QActorEventSendToActor", h.get_value("QActorEventSend"))
+	h.set_value("WaitForUserEvent", func(a: Array) -> Variant:  # until EventSend sends it
+		return Lua.Suspend.new("event|" + Lua.to_text(Lua._arg(a, 0)).to_lower(), 3600.0))
+	h.set_value("WaitForActorKilled", func(a: Array) -> Variant:  # until that actor dies
+		var id: Variant = Lua._arg(a, 0)
+		return Lua.Suspend.new("killed|%s" % id if id is float else "", 3600.0 if id is float else 0.0))
+	h.set_value("WaitForAnyPlayerInBounds", func(_a: Array) -> Variant: return Lua.Suspend.new("", 0.5))
+	h.set_value("TimedEventReset", func(a: Array) -> Array:
+		var ev: Variant = Lua._arg(a, 0)
+		var name := String(g.call("sno_name", 55, int(ev))) if ev is float else Lua.to_text(ev)
+		(s.get("timed") as Dictionary).erase(name)
+		return [])
+	h.set_value("BossEncounterFlagEncounterComplete", func(a: Array) -> Array:
+		quests.get("flags")["boss:" + Lua.to_text(Lua._arg(a, 0))] = true
+		return [])
+	h.set_value("BossEncounterIsComplete", func(a: Array) -> Array:
+		return [quests.get("flags").has("boss:" + Lua.to_text(Lua._arg(a, 0)))])
+	h.set_value("UnlockCrafter", noted.call("UnlockCrafter"))
+	h.set_value("IsCrafterUnlocked", func(_a: Array) -> Array: return [true])  # ours are always there
+	h.set_value("QuestReset", noted.call("QuestReset"))
+	h.set_value("QuestLoad", noted.call("QuestLoad"))
+	h.set_value("QuestGetQuestType", zero)
+	h.set_value("QuestGetBountyAct", zero)
+
+	# --- conversations, words, sounds, items ---
+	h.set_value("ActorPlayCallout", func(a: Array) -> Array:  # (actor, conversation or its list, ...)
+		var name := Lua.to_text(Lua._arg(a, 1))
+		var conv := "Conversation\\" + name + ".cnv"
+		if bool(g.call("has", conv)):
+			s.call("_say", conv, Lua._arg(a, 0))
+		else:
+			var convs: Array = s.call("list_conversations", "ConversationList\\" + name + ".cnl")
+			if not convs.is_empty():
+				s.call("_say", String(convs.pick_random()), Lua._arg(a, 0))
+		return [])
+	h.set_value("ActorPlayRandomBanterFromList", h.get_value("ActorPlayRandomConversationFromList"))
+	for cancel in ["CancelConversationsForPlayer", "CancelConversation"]:
+		h.set_value(cancel, func(_a: Array) -> Array:
+			if main.talk != null:
+				main.talk.call("stop")
+			return [])
+	for msg in ["DisplayGameMessage", "DisplayGameMessageForAllPlayers", "DisplayChatGameMessage",
+			"DisplayChatGameMessageForAllPlayers"]:
+		h.set_value(msg, func(a: Array) -> Array:  # the message's key, said on the status line
+			for x in a:
+				if x is String:
+					main.call("_status", x)
+					break
+			return [])
+	h.set_value("ActorPlaySound", func(a: Array) -> Array:  # (actor, sound)
+		var sound := "Sound\\" + Lua.to_text(Lua._arg(a, 1)) + ".snd"
+		if bool(g.call("has", sound)) and main.sfx != null:
+			main.sfx.call("play_at", sound, s.call("_position", float(Lua._arg(a, 0)) if Lua._arg(a, 0) is float else PLAYER))
+		return [])
+	for drop in ["TreasureClassDropAtActor", "TreasureClassDropAtActorForPlayer"]:
+		h.set_value(drop, func(a: Array) -> Array:  # (treasure class, actor)
+			var tc := ""
+			var at_id: Variant = PLAYER
+			for x in a:
+				if x is String and tc.is_empty():
+					tc = x
+				elif x is float and (x == PLAYER or actors.has(x)):
+					at_id = x
+			var path := "TreasureClass\\" + tc + ".trs"
+			if bool(g.call("has", path)):
+				main.call("_drop_treasure", g, path, s.call("_position", at_id))
+			return [])
+	for give in ["ItemGiveToPlayer", "ItemGiveRewardToPlayer"]:
+		h.set_value(give, func(a: Array) -> Array:  # (item name): into the backpack, as a quest item
+			for x in a:
+				if x is String:
+					main.call("give_quest_item", x)
+					quests.get("flags")["item:" + x] = true
+					quests.call("happened", "item", x)
+					break
+			return [])
+	h.set_value("GetMarkerTagGenericScriptPower", same)  # a power: ours are not cast by scripts
+	for ref in ["ReferenceWorld", "ReferenceRope", "ReferenceConversationList", "ReferenceTreasureClass",
+			"ReferenceQuestRange", "ReferenceConductor", "PowerSNOFromName"]:
+		h.set_value(ref, same)
+	h.set_value("PowerPlayerGetPets", func(_a: Array) -> Array: return [Lua.LuaTable.new()])
+	h.set_value("PowerGetDamageType", zero)
+	h.set_value("ActorGetAnimContactFrameTime", func(_a: Array) -> Array: return [0.5])
+	h.set_value("DungeonFinderGetTieredLevel", zero)
+	h.set_value("DungeonFingerGetNumParticipants", func(_a: Array) -> Array: return [1.0])
+	h.set_value("GetSetDungeonOwner", func(_a: Array) -> Array: return [PLAYER])
+	for n in ["GameGetLootRunProgressPercent", "GameGetArtificiallyElapsedRiftTimeMS", "GameGetChallengeRiftTargetTime"]:
+		h.set_value(n, zero)
+	h.set_value("GameGetLootRunJewelUpgradeVendor", func(_a: Array) -> Array: return [null])
+	h.set_value("Trace", func(a: Array) -> Array:
+		s.call("_note", "trace: " + Lua.to_text(Lua._arg(a, 0)))
+		return [])
+
+	# --- done as nothing (said once in the notes): powers cast by scripts, camera, weather, effects,
+	# minimap pings, achievements, rifts, set dungeons, hirelings ---
+	for n in ["ActorTriggerPowerAtFeet", "ActorTriggerPowerAtTarget", "ActorTriggerPowerAtTargetsFeet", "QActorPower",
+			"ActorTriggerBrainStancePowerAtTargetsFeet", "ActorInterruptPrimaryPower", "ActorPowerForceInterruptPrimary",
+			"ActorCancelPowerBuff", "PowerRemoveBuffs", "PowerRemoveNegativeBuffs", "PowerRemoveCCBuffs",
+			"PowerIncrementLockGlobalsCounter", "PowerPlayRopeActorToActor", "ActorRemoveComplexEffect",
+			"ActorPlayEffectGroupRopeActorToActor", "ActorPlayEffectGroupActorToActor", "ClientPlayEffectGroup",
+			"CameraScriptedSequenceStart", "CameraScriptedSequenceStop", "CameraFocusClear", "CameraFocusOnActor",
+			"CameraTriggerFadeToBlack", "CameraTriggerFadeFromBlack", "CameraTriggerInstantFadeToBlack", "CameraTriggerFade",
+			"CameraSetZoom", "CameraSetYaw", "SetCameraDefaults", "SetCameraObserver", "Console_SetCameraDefaults", "BossZoom",
+			"WeatherIntensityOverride", "WeatherOverride", "WeatherTriggerLightning", "ClearWeatherOverride",
+			"MinimapSetIcon", "MinimapAddPing", "MinimapSetUseAltIcon", "MinimapRemoveActorPing", "MinimapEnableMarkerArrow",
+			"MinimapAddActorPing", "SetBossBarTarget", "ActorClearAITether", "ActorClearEnemyTarget", "ActorSetNodePath",
+			"ActorSetWeaponClass", "ActorSetDamageState", "ActorMakeHireling", "ActorSilenceCallouts", "ActorBroadcastLookAt",
+			"ActorScaleHPAndDamageToTieredRiftLevel", "ActorClearBuffsFlaggedForGreaterRiftEntry", "MusicStopOverlays",
+			"AchievementSendEvent", "AchievementSendSetDungeonEvent", "AchievementSendCursedChestCompletedEvent",
+			"SetDungeonStatsRecordFailure", "SetDungeonReset", "SetDungeonComplete", "SetDungeonClosingTriggered",
+			"GameDestroyDeathPortalWorld", "SetSpecialEventFlag", "GateIncrementTriggeringCount", "GateDecrementTriggeringCount",
+			"GameSetLootRunBossActive", "GameSetLootRunBossKilled", "GameUpdateRiftStats", "GameUnlockRiftLevelsForParticipants",
+			"GameLootRunNotifyClientsPreloadLeaderboardData", "GameBlizzconShowGreaterRiftEndScreen", "DungeonFinderReset",
+			"TriggerTrialEnd", "TriggerDemoEnd", "StartChallengeRiftTimer", "StartBountyConductors",
+			"QuestShowTieredRiftReward", "QuestShowTieredRiftEndScreen", "PlayerUnlockHireling", "PlayerUnlockConversation",
+			"PlayerTagMonsterForXP", "PlayerPlayAdventureModeTutorial", "PlayerConversationListSetHeard",
+			"PlayerClearReturnPointsInWorld", "ItemGiveToPlayerStash", "GreedRealmClosingTriggered",
+			"GameSetPlayersLastStartedRiftLevel", "GameSetLootRunChallengeCompleted", "GameRiftRecordDynamicPylonSpawn",
+			"GamePostRiftTime", "GamePostChallengeRiftTime", "GameKillAllTieredLootRunMonsters",
+			"GameEvaluateTieredLootRunBossFirstKill", "GameChallengeRiftHandleCompletion", "DungeonFinderSetTimedEvent",
+			"DungeonFinderGivePlayersRewardChoices", "DungeonFinderClosingTriggered", "DungeonFinderChallengeReset",
+			"DebugBreakMessage", "Assert"]:
+		h.set_value(n, noted.call(n))
+
+
+## A creature with life (a monster's numbers): not a gizmo, a cart or a marker.
+static func _is_foe(main: Node, piece: Node3D) -> bool:
+	if piece.has_meta("life"):
+		return true
+	return bool(main.call("_foe", piece)) and (main.get("monster_specs") as Dictionary).has(piece.get_meta("actor", ""))
+
+
+static func _heard(quests: RefCounted, a: Array) -> bool:
+	for x in a:
+		if x is String and (quests.get("heard") as Dictionary).has("Conversation\\" + x + ".cnv"):
+			return true
+	return false
+
+
+static func _followers(s: Object, actors: Dictionary) -> Array:
+	var out := []
+	for id: float in actors:
+		var piece: Node3D = s.call("_piece", id)
+		if piece != null and bool(piece.get_meta("follow", false)):
+			out.append(id)
+	return out

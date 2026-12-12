@@ -795,6 +795,10 @@ The game's own windows are used in place of ours once the game folder is open:
 - **start screen** (`BattleNetLogin.ui`): its logo and its column (Options, Cinematics, Exit; Manage
   Account opens the developer tools). In place of the Battle.net login, two buttons: Single Player
   (the heroes) and Multi Player, which says "Not supported yet" in the game's message window.
+- **select hero** (`BattleNetHeroSelect.ui`): our list of saved heroes in its frame, its Create,
+  Select, Delete and Cancel buttons; the chosen hero's name, level and class in its summary.
+- **create hero** (`BattleNetHeroCreate.ui`): our class list and name box on its places, its
+  male/female, Create and Back buttons, and the chosen class's title, emblem and skills at the right.
 - **options** (`Options.ui`, its controls window): our pages (video, sound, gameplay, keys) and
   buttons inside the game's frame; the game's own rows are not used.
 - **the bar** (`GameHUDPC.ui`):

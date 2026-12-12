@@ -1045,7 +1045,7 @@ func set_hero_classes(classes: Array) -> void:
 			pick_class = i
 			_show_create())
 		b.toggle_mode = true
-		b.custom_minimum_size = Vector2(320, 46)
+		b.custom_minimum_size = Vector2(238, 38) if create_dialog != null else Vector2(320, 46)
 		class_grid.add_child(b)
 		b.set_meta("en", String(classes[i][0]))
 		b.text = tr_word(String(classes[i][0]))
@@ -1056,11 +1056,14 @@ func set_hero_classes(classes: Array) -> void:
 func _show_create() -> void:
 	for i in class_grid.get_child_count():
 		(class_grid.get_child(i) as Button).set_pressed_no_signal(i == pick_class)
-	(create_screen.find_child("Male", true, false) as Button).set_pressed_no_signal(not pick_female)
-	(create_screen.find_child("Female", true, false) as Button).set_pressed_no_signal(pick_female)
+	for g: Array in [["Male", false], ["Female", true]]:  # ours; with the game's window, its own
+		var b := create_screen.find_child(g[0], true, false) as Button
+		if b != null:
+			b.set_pressed_no_signal(pick_female == g[1])
 	if not hero_classes.is_empty():
 		var spec: Array = hero_classes[clampi(pick_class, 0, hero_classes.size() - 1)]
 		_show_preview(String(spec[2] if pick_female and not String(spec[2]).is_empty() else spec[1]), {})
+		_create_dialog_state(String(spec[1]))
 
 
 func open_create() -> void:
@@ -1119,6 +1122,12 @@ func open_heroes() -> void:
 	_show_preview(String(chosen_hero.get("actor", "")), chosen_hero)
 	hero_title.text = String(chosen_hero.get("name", ""))
 	hero_subtitle.text = "%s %d  %s" % [tr_word("Level"), int(chosen_hero.get("level", 1)), _class_word(String(chosen_hero.get("actor", "")))]
+	if select_dialog != null:
+		select_dialog.set_text("statHeroNameValue", hero_title.text)
+		select_dialog.set_text("statQuestNameValue", hero_subtitle.text)
+		select_dialog.set_text("statDifficultyTextValue", "")
+		select_dialog.set_text("statPlayTimeValue", "")
+		select_dialog.set_text("statGameMode", "")
 
 
 func _class_word(actor: String) -> String:
@@ -1493,6 +1502,8 @@ func skin(g: Object) -> int:
 	_dress_buttons(self)
 	for pair: Array in [[difficulty_menu, "options"], [options, "options"], [create_screen, "options"]]:
 		var style := _style(g, pair[1])
+		if (pair[0] == options and options_dialog != null) or (pair[0] == create_screen and create_dialog != null):
+			continue  # in the game's window: no frame of ours (skin runs again on a language change)
 		if style != null:
 			found += 1
 			(pair[0] as PanelContainer).add_theme_stylebox_override("panel", style)
@@ -1515,6 +1526,7 @@ func skin(g: Object) -> int:
 	_use_game_menu(logo.texture)
 	_use_game_options()
 	_use_game_start()
+	_use_game_heroes()
 	if difficulty_pick.is_valid() and has_meta("levels"):
 		set_difficulties(get_meta("levels"), int(get_meta("level")), difficulty_pick)
 	return found
@@ -1572,6 +1584,101 @@ func _use_game_menu(logo: Texture2D) -> void:
 		art.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		logo_box.add_child(art)
 	_game_menu_settings()
+
+
+## Select Hero and Create New Hero as the game lays them out (BattleNetHeroSelect.ui,
+## BattleNetHeroCreate.ui): our hero list, class list and name box on their places, their buttons
+## doing what ours did. The hero stage (main.gd) stays between the art and the windows.
+var select_dialog: Control = null
+var create_dialog: Control = null
+const SELECT_SKIP := ["blizzconwindow", "acticons", "hardcoresummary", "hardcorehero", "seasonhero", "hardcoreseasonhero",
+		"animationlightbox", "newpurchasedslot", "buyheroslot_button", "rebirthherobutton", "undeleteherobutton",
+		"heroselect_listframe_f2p", "regionvalue", "heroslotsavailable", "heroselectlist"]
+const CREATE_SKIP := ["createhardcoreherocheckbox", "createseasonherocheckbox", "upgradecontainer", "animationlightbox",
+		"hardcorehero", "seasonhero", "hardcoreseasonhero", "battletag", "classskillvideo", "heronamehotspot",
+		"heronameerrorcontainer", "classoptions", "skillradiobuttons", "classradiobuttons", "genderradiobuttons"]
+const CLASS_KEYS := ["barbarian", "crusader", "demonhunter", "monk", "necromancer", "witchdoctor", "wizard"]
+
+
+func _into(d: Control, c: Control, rect: Rect2) -> void:
+	if c.get_parent() != null:
+		c.get_parent().remove_child(c)
+	c.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	c.custom_minimum_size = Vector2.ZERO
+	d.place(c, rect)
+
+
+func _use_game_heroes() -> void:
+	if select_dialog != null or UiDialogLib.game == null:
+		return
+	var d: Control = UiDialogLib.build("BattleNetHeroSelect", "", SELECT_SKIP)
+	var c: Control = UiDialogLib.build("BattleNetHeroCreate", "", CREATE_SKIP)
+	if d == null or c == null:
+		return
+	d.set_meta("no_tr", true)
+	c.set_meta("no_tr", true)
+	select_dialog = d
+	create_dialog = c
+	# Select Hero
+	for child in heroes_screen.get_children():
+		(child as CanvasItem).visible = false
+	heroes_screen.add_child(d)
+	var scroll := hero_list.get_parent() as Control
+	_into(d, scroll, Rect2(48, 124, 245, 404))
+	var create_button: Control = d.node("createherobutton")
+	if create_button != null:
+		_into(d, create_button, Rect2(51, 538, 238, 40))
+	_into(d, loading, Rect2(361, 645, 238, 30))
+	var play := heroes_screen.find_child("Play", true, false) as Button
+	d.on("selectherobutton", func() -> void: play.pressed.emit())
+	d.on("createherobutton", open_create)
+	d.on("cancelbutton", func() -> void:
+		heroes_screen.visible = false
+		start.get_node("Column").visible = true)
+	d.on("deleteherobutton", func() -> void:
+		if chosen_hero.is_empty():
+			return
+		confirm("%s: %s?" % [tr_word("Delete Hero"), String(chosen_hero.get("name", ""))], func() -> void:
+			HeroesLib.remove(String(chosen_hero.get("id", "")))
+			chosen_hero = {}
+			open_heroes()))
+	# Create New Hero
+	var cbox := create_screen.get_child(0) as Control
+	create_screen.remove_child(cbox)
+	create_screen.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
+	create_screen.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	create_screen.add_child(c)
+	class_grid.add_theme_constant_override("v_separation", 2)
+	_into(c, class_grid, Rect2(40, 160, 238, 290))
+	_into(c, name_edit, Rect2(400, 584, 200, 32))
+	name_edit.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
+	name_edit.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	create_note.autowrap_mode = TextServer.AUTOWRAP_WORD
+	_into(c, create_note, Rect2(150, 584, 206, 33))
+	for g: Array in [["malebutton", false], ["femalebutton", true]]:
+		c.on(g[0], func() -> void:
+			pick_female = g[1]
+			_show_create())
+	c.on("createherobutton", _create_hero)
+	c.on("backbutton", func() -> void:
+		create_screen.visible = false
+		open_heroes())
+	for b in class_grid.get_children():
+		(b as Control).custom_minimum_size = Vector2(238, 38)
+
+
+## The chosen class's title and words at the right, the chosen gender's button lit.
+func _create_dialog_state(actor: String) -> void:
+	if create_dialog == null:
+		return
+	var base := actor.get_file().get_basename().to_lower().replace("_", "")
+	for key: String in CLASS_KEYS:
+		create_dialog.show_node("classcontainer." + key, base.contains(key) or (key == "necromancer" and base.contains("necro")))
+	for g: Array in [["malebutton", false], ["femalebutton", true]]:
+		var b := create_dialog.node(g[0]) as BaseButton
+		if b != null:
+			b.toggle_mode = true
+			b.set_pressed_no_signal(pick_female == g[1])
 
 
 ## The start screen as the game's login screen (BattleNetLogin.ui): its logo, its column of Options

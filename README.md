@@ -274,6 +274,13 @@ seconds: Blessed (damage taken x0.75), Enlightened (+25% experience), Fortune (+
 Frenzied (attack speed x1.25), Hoarder (kills spill gold), Reloaded (skills cost nothing). The well
 fills the hero's life and fills again a minute later.
 
+**Skills by level, bound keys, the potion belt**: the bar holds only the skills the hero's level has
+unlocked (each skill's unlock level from the class's kit); a level up puts newly unlocked ones in
+empty slots, and a locked one cannot be cast or put on the bar. Options, Key Bindings: the bar's
+skills, the potion, the town portal, sound and the panels are bound by the player (a click, then the
+key; a key in use swaps), kept in the settings. The bar's last slot is the potion belt: its key
+(R) drinks the first health potion carried; it shows how many and the potion's cooldown.
+
 **Music and buttons**: the start screens and the loading screen play the game's title screen
 playlist (music_titlescreen.mus), until the world's own music starts. Buttons click
 (UI_Generic_Button_Click, in the menus UI_Console_mainMenu_click) and the menus' buttons sound when

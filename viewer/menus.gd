@@ -41,11 +41,15 @@ const VOLUMES := [["Master Volume", "Master"], ["Effects Volume", "Effects"], ["
 		["Ambient Volume", "Ambience"], ["Music Volume", "Music"]]
 const FPS_LIMITS := [0, 30, 60, 120, 144]
 const RESOLUTIONS := [[1.0, "100%"], [0.75, "75% (FSR)"], [0.5, "50% (FSR)"]]
-## Key Bindings page: the game's command names and our keys (fixed for now): [command, key 1, key 2].
+## Key Bindings page: the game's command names and our keys: [command, key 1, key 2, action]. Those
+## with an action are bound by the player (a click on the key, then the new key; Esc keeps the old):
+## main.gd key_of / bind_key, kept in the settings.
 const KEYS := [["Move / Primary Skill / Interact", "Left mouse button", ""], ["Secondary Skill", "Right mouse button", ""],
-		["Action Bar Skill 1", "1", ""], ["Action Bar Skill 2", "2", ""], ["Action Bar Skill 3", "3", ""],
-		["Action Bar Skill 4", "4", ""], ["Town Portal Button", "T", ""], ["Toggle Sound", "M", ""],
-		["Toggle Inventory Menu", "I", ""], ["Toggle Skills Menu", "K", ""],
+		["Action Bar Skill 1", "1", "", "skill1"], ["Action Bar Skill 2", "2", "", "skill2"],
+		["Action Bar Skill 3", "3", "", "skill3"], ["Action Bar Skill 4", "4", "", "skill4"],
+		["Potion", "R", "", "potion"], ["Town Portal Button", "T", "", "portal"], ["Toggle Sound", "M", "", "sound"],
+		["Toggle Inventory Menu", "I", "", "inventory"], ["Toggle Skills Menu", "K", "", "skills"],
+		["Toggle Character Menu", "P", "", "attributes"],
 		["Game Menu", "Esc", ""], ["Camera follows the hero", "C", ""], ["Frame the scene", "F", ""],
 		["Turn the camera", "Q", "E"], ["Move the camera", "W A S D", "Drag"], ["Zoom", "Mouse wheel", ""],
 		["Developer Tools", "F10", ""]]
@@ -590,6 +594,28 @@ func _title(text: String) -> Label:
 
 
 ## The Key Bindings page: the game's table of Command, Key 1 and Key 2.
+var binding: Array = []  # [action, its button] waiting for a key
+
+
+func _input(event: InputEvent) -> void:
+	var k := event as InputEventKey
+	if binding.is_empty() or k == null or not k.pressed or k.echo:
+		return
+	get_viewport().set_input_as_handled()
+	var action: String = binding[0]
+	var b: Button = binding[1]
+	binding = []
+	if k.keycode != KEY_ESCAPE:
+		main.call("bind_key", action, int(k.keycode))
+	# every bound key shown again (a swap changes another)
+	for other: Button in (b.get_parent().get_children() if is_instance_valid(b) else []).filter(func(c: Node) -> bool: return c is Button and c.has_meta("action")):
+		other.text = OS.get_keycode_string(int(main.call("key_of", String(other.get_meta("action")))))
+	if is_instance_valid(b):
+		b.text = OS.get_keycode_string(int(main.call("key_of", action)))
+	if main.get("hud") != null:
+		main.call("_show_slots", main.call("_native_game"))
+
+
 func _keys_tab(box: VBoxContainer) -> void:
 	var grid := GridContainer.new()
 	grid.columns = 3
@@ -613,6 +639,22 @@ func _keys_tab(box: VBoxContainer) -> void:
 		command.text = spec[0]
 		command.custom_minimum_size.x = 260
 		grid.add_child(command)
+		if spec.size() > 3 and main != null:  # bound by the player: a click, then the key
+			var action: String = spec[3]
+			var b := Button.new()
+			b.text = OS.get_keycode_string(int(main.call("key_of", action)))
+			b.set_meta("no_tr", true)
+			b.set_meta("action", action)
+			b.custom_minimum_size = Vector2(150, 30)
+			b.focus_mode = Control.FOCUS_NONE
+			b.add_theme_color_override("font_color", GOLD)
+			b.pressed.connect(func() -> void:
+				binding = [action, b]
+				b.text = "..."
+			)
+			grid.add_child(b)
+			grid.add_child(Control.new())
+			continue
 		for k in [spec[1], spec[2]]:
 			var cell := Label.new()
 			cell.text = String(k)

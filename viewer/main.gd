@@ -2024,6 +2024,58 @@ var hud: Control
 var hero_info := {}           # the walking hero's actor_info
 var hero_powers: Array = []   # its class's active skills (skills.gd actives)
 var skill_slots := ["", "", "", "", ""]  # the bar's skills: the right button, then keys 1 to 4
+## The keys the player may bind (Options, Key Bindings): action -> default key; a bound one is kept in
+## the settings as key_<action>.
+const KEY_DEFAULTS := {"skill1": KEY_1, "skill2": KEY_2, "skill3": KEY_3, "skill4": KEY_4, "portal": KEY_T,
+		"sound": KEY_M, "inventory": KEY_I, "skills": KEY_K, "attributes": KEY_P, "potion": KEY_R}
+var key_cache := {}
+func key_of(action: String) -> int:
+	if not key_cache.has(action):
+		key_cache[action] = int(_setting("key_" + action, KEY_DEFAULTS.get(action, KEY_NONE)))
+	return key_cache[action]
+
+
+## Binds `action` to `key`; an action that had that key takes this one's old key (a swap).
+func bind_key(action: String, key: int) -> void:
+	var old := key_of(action)
+	for other: String in KEY_DEFAULTS:
+		if other != action and key_of(other) == key:
+			key_cache[other] = old
+			_set_setting("key_" + other, old)
+	key_cache[action] = key
+	_set_setting("key_" + action, key)
+
+
+## Whether the hero's level has reached a skill's unlock level.
+func skill_unlocked(power: String) -> bool:
+	for s: Dictionary in hero_powers:
+		if s["power"] == power:
+			return int(s["unlock_level"]) <= hero_level
+	return true
+
+
+## A skill's unlock level (0 when not one of the hero's).
+func skill_level(power: String) -> int:
+	for s: Dictionary in hero_powers:
+		if s["power"] == power:
+			return int(s["unlock_level"])
+	return 0
+
+
+## The skills the last level up unlocked go to empty slots of the bar and are named.
+func _unlock_skills(from_level: int) -> void:
+	var g := _native_game()
+	for s: Dictionary in hero_powers:
+		var at := int(s["unlock_level"])
+		if at <= from_level or at > hero_level:
+			continue
+		_status("%s: %s" % [_word("New Skill Unlocked") if _word("New Skill Unlocked") != "New Skill Unlocked" else "new skill", s["name"]])
+		if not skill_slots.has(s["power"]):
+			var free := skill_slots.find("")
+			if free >= 0:
+				skill_slots[free] = String(s["power"])
+	if g != null:
+		_show_slots(g)
 var skill_ready := {}         # power -> the time (s) it can be used again
 var skill_cooldown := {}      # power -> its whole cooldown (s)
 var last_cast := -100.0       # when a skill was last used (s): Fury ebbs only after a while
@@ -2068,8 +2120,9 @@ func _reset_bar(g: Object) -> void:
 		resource_kind = resource_spec[0]
 		resource = 0.0 if resource_spec[3] else float(resource_spec[1])
 	skill_ready.clear()
-	for i in skill_slots.size():
-		skill_slots[i] = String(hero_powers[i]["power"]) if i < hero_powers.size() else ""
+	var open: Array = hero_powers.filter(func(s: Dictionary) -> bool: return int(s["unlock_level"]) <= hero_level)
+	for i in skill_slots.size():  # the skills the hero's level has unlocked, in unlock order
+		skill_slots[i] = String(open[i]["power"]) if i < open.size() else ""
 	var load := func(n: String) -> Texture2D: return _cached_texture(g, n)
 	var life_globe := SkillsLib.globe(g, SkillsLib.LIFE_GLOBE)
 	hud.set_globe(0, load.call(life_globe[0]) if not life_globe.is_empty() else null,
@@ -2086,6 +2139,10 @@ func _reset_bar(g: Object) -> void:
 
 
 func _show_slots(g: Object) -> void:
+	for i in 4:
+		hud.set_key(i + 1, OS.get_keycode_string(key_of("skill%d" % (i + 1))))
+	hud.set_key(hud.POTION_SLOT, OS.get_keycode_string(key_of("potion")))
+	_show_potion()
 	for i in skill_slots.size():
 		var power: String = skill_slots[i]
 		hud.set_slot(i, SkillsLib.icon(g, power, func(n: String) -> Texture2D: return _cached_texture(g, n))
@@ -2117,6 +2174,12 @@ func _step_bar(delta: float) -> void:
 	for i in skill_slots.size():
 		var power: String = skill_slots[i]
 		hud.set_cooldown(i, maxf(0.0, float(skill_ready.get(power, 0.0)) - now), float(skill_cooldown.get(power, 0.0)))
+	var wait := POTION_COOLDOWN - (Time.get_ticks_msec() - potion_drunk) / 1000.0 if potion_drunk > 0 else 0.0
+	hud.set_cooldown(hud.POTION_SLOT, maxf(0.0, wait), POTION_COOLDOWN)
+	potion_shown -= delta
+	if potion_shown <= 0.0:  # the count kept up with the backpack (pickups, sales) now and then
+		potion_shown = 0.5
+		_show_potion()
 
 
 ## A click on a slot: a menu of the hero's skills; the one picked goes in that slot.
@@ -2128,6 +2191,7 @@ func _pick_slot_skill(i: int) -> void:
 	for k in hero_powers.size():
 		var s: Dictionary = hero_powers[k]
 		menu.add_item("%s (level %d)" % [s["name"], s["unlock_level"]], k)
+		menu.set_item_disabled(menu.item_count - 1, int(s["unlock_level"]) > hero_level)  # locked yet
 	menu.id_pressed.connect(func(k: int) -> void:
 		skill_slots[i] = String(hero_powers[k]["power"])
 		_show_slots(g))
@@ -2158,12 +2222,13 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			menus.call("toggle_game_menu")
 		get_viewport().set_input_as_handled()
 		return
-	if k.keycode == KEY_P and hud.visible and not menus.call("is_open") and not current_hero.is_empty():
+	var key := k.keycode
+	if key == key_of("attributes") and hud.visible and not menus.call("is_open") and not current_hero.is_empty():
 		attributes_panel.call("toggle")
 		get_viewport().set_input_as_handled()
 		return
-	if (k.keycode == KEY_I or k.keycode == KEY_K) and hud.visible and not menus.call("is_open"):
-		(inventory_panel if k.keycode == KEY_I else skills_panel).call("toggle")
+	if (key == key_of("inventory") or key == key_of("skills")) and hud.visible and not menus.call("is_open"):
+		(inventory_panel if key == key_of("inventory") else skills_panel).call("toggle")
 		get_viewport().set_input_as_handled()
 		return
 	if k.keycode == KEY_F9 and marker_view != null:  # the developer view of markers
@@ -2175,17 +2240,21 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		return
 	if not hud.visible:
 		return
-	if k.keycode >= KEY_1 and k.keycode <= KEY_4:
-		_cast(k.keycode - KEY_1 + 1, get_viewport().get_mouse_position())
+	var bar := [key_of("skill1"), key_of("skill2"), key_of("skill3"), key_of("skill4")].find(key)
+	if bar >= 0:
+		_cast(bar + 1, get_viewport().get_mouse_position())
 		get_viewport().set_input_as_handled()
-	elif k.keycode == KEY_T:
+	elif key == key_of("potion"):
+		_drink_potion()
+		get_viewport().set_input_as_handled()
+	elif key == key_of("portal"):
 		_open_portal()
 		get_viewport().set_input_as_handled()
 	elif k.keycode == KEY_TAB:
 		minimap.visible = not minimap.visible
 		_place_tracker()
 		get_viewport().set_input_as_handled()
-	elif k.keycode == KEY_M and audio != null:
+	elif key == key_of("sound") and audio != null:
 		_status("sound off" if audio.call("toggle_mute") else "sound on")
 		get_viewport().set_input_as_handled()
 
@@ -2364,6 +2433,9 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 	var power: String = skill_slots[i]
 	var g := _native_game()
 	if power.is_empty() or g == null or walker == null or walker_player == null or walk_map == null:
+		return
+	if not skill_unlocked(power):  # a skill the hero's level has not reached
+		_status("%s: %s %d" % [_skill_name(power), _word("Required Level"), skill_level(power)])
 		return
 	if String(walker_player.current_animation).begins_with("hero/"):
 		return  # a cast plays to its end
@@ -3655,6 +3727,7 @@ func _gain_xp(g: Object, amount: int) -> void:
 		gained += 1
 	if gained > 0:
 		_hero_progress(g, true)
+		_unlock_skills(hero_level - gained)
 		_status("level %d: %s" % [hero_level, ", ".join(["strength %d" % int(hero_stats.get("strength", 0)),
 				"dexterity %d" % int(hero_stats.get("dexterity", 0)), "intelligence %d" % int(hero_stats.get("intelligence", 0)),
 				"vitality %d" % int(hero_stats.get("vitality", 0)), "life %d" % int(life_max)])])
@@ -3956,7 +4029,7 @@ func _play_hero(hero: Dictionary) -> void:
 		_equipment_changed()
 	var skills: Array = hero.get("skills", [])
 	for i in mini(skills.size(), skill_slots.size()):
-		if not String(skills[i]).is_empty():
+		if not String(skills[i]).is_empty() and skill_unlocked(String(skills[i])):
 			skill_slots[i] = String(skills[i])
 	_show_slots(g)
 	_hero_progress(g, true)
@@ -5566,6 +5639,33 @@ func use_carried(item: Dictionary) -> void:
 	drop_carried(item)
 
 
+## The potion belt: the bar's potion slot (its key, default R) drinks the first health potion the
+## hero carries; the slot shows its icon, how many are carried and the potion's cooldown.
+var potion_shown := 0.0
+func _carried_potions() -> Array:
+	if loot == null:
+		return []
+	return carried.filter(func(e: Dictionary) -> bool: return _item_type_named(e["item"], "HealthPotion"))
+
+
+func _drink_potion() -> void:
+	var potions := _carried_potions()
+	if potions.is_empty():
+		_status("%s: 0" % _word("Health Potion"))
+		return
+	use_carried(potions[0]["item"])
+	_show_potion()
+
+
+func _show_potion() -> void:
+	if hud == null:
+		return
+	var potions := _carried_potions()
+	var item: Dictionary = potions[0]["item"] if not potions.is_empty() else {}
+	var icon: Texture2D = inventory_panel.call("icon", item) if not item.is_empty() and inventory_panel != null else null
+	hud.set_potion(icon, potions.size(), _item_name(item) if not item.is_empty() else _word("Health Potion"))
+
+
 ## Whether an item's type or a parent type is named `type_name`.
 func _item_type_named(item: Dictionary, type_name: String) -> bool:
 	var types: Dictionary = loot.get("item_types")
@@ -5765,6 +5865,9 @@ func item_text(item: Dictionary) -> String:
 func assign_skill(slot: int, power: String) -> void:
 	var g := _native_game()
 	if slot < 0 or slot >= skill_slots.size() or g == null:
+		return
+	if not skill_unlocked(power):
+		_status("%s: %s %d" % [_skill_name(power), _word("Required Level"), skill_level(power)])
 		return
 	skill_slots[slot] = power
 	_show_slots(g)
@@ -8844,7 +8947,11 @@ func _build_ui() -> void:
 	add_child(hud_layer)
 	hud = HudScript.new()
 	hud.visible = false
-	hud.slot_clicked.connect(_pick_slot_skill)
+	hud.slot_clicked.connect(func(i: int) -> void:
+		if i == hud.POTION_SLOT:
+			_drink_potion()
+		else:
+			_pick_slot_skill(i))
 	hud.portal_clicked.connect(_open_portal)
 	hud_layer.add_child(hud)
 	quest_tracker = QuestTracker.new()

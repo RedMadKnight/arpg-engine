@@ -8,7 +8,8 @@ extends Control
 signal slot_clicked(index: int)   # a skill slot was clicked: pick its skill
 signal portal_clicked()
 
-const SLOT_KEYS := ["RMB", "1", "2", "3", "4"]
+const SLOT_KEYS := ["RMB", "1", "2", "3", "4", "R"]  # the last: the potion (main.gd: their bound keys)
+const POTION_SLOT := 5
 const SLOT_SIZE := 46.0
 const GLOBE_SIZE := 64.0
 const BOTTOM := 30.0  # above the status line
@@ -208,16 +209,32 @@ func _slot(i: int) -> Control:
 	time.add_theme_constant_override("outline_size", 4)
 	time.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	b.add_child(time)
-	b.add_child(_key_label(SLOT_KEYS[i]))
-	slots.append({"button": b, "icon": icon, "shade": shade, "time": time})
+	var key := _key_label(SLOT_KEYS[i])
+	b.add_child(key)
+	slots.append({"button": b, "icon": icon, "shade": shade, "time": time, "key": key, "key_text": SLOT_KEYS[i]})
 	return b
+
+
+## The key shown on a slot (its bound key).
+func set_key(i: int, text: String) -> void:
+	slots[i]["key"].text = text
+	slots[i]["key_text"] = text
+
+
+## The potion slot: the potion's icon and how many the hero carries (0: none, dimmed).
+func set_potion(icon: Texture2D, count: int, name: String) -> void:
+	var s: Dictionary = slots[POTION_SLOT]
+	s["icon"].texture = icon
+	s["icon"].modulate = Color.WHITE if count > 0 else Color(1, 1, 1, 0.35)
+	s["button"].tooltip_text = "%s (%s): %d" % [name, s["key_text"], count] if not name.is_empty() else "(%s)" % s["key_text"]
 
 
 ## A slot's skill: its icon (null: none) and name (the tooltip).
 func set_slot(i: int, icon: Texture2D, name: String) -> void:
+	var k: String = slots[i]["key_text"]
 	slots[i]["icon"].texture = icon
-	slots[i]["button"].tooltip_text = "%s (%s)\nclick to pick another skill" % [name, SLOT_KEYS[i]] \
-			if not name.is_empty() else "empty (%s): click to pick a skill" % SLOT_KEYS[i]
+	slots[i]["button"].tooltip_text = "%s (%s)\nclick to pick another skill" % [name, k] \
+			if not name.is_empty() else "empty (%s): click to pick a skill" % k
 
 
 ## A slot's cooldown: `left` seconds of `total` (0: ready).

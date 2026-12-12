@@ -803,6 +803,9 @@ The game's own windows are used in place of ours once the game folder is open:
   <Class>Description1-3 by the skill icons), their "|5his:her;" parts for the chosen gender.
 - **options** (`Options.ui`, its controls window): our pages (video, sound, gameplay, keys) and
   buttons inside the game's frame; the game's own rows are not used.
+- **quest tracker** (`EventText.ui`): at the right under the minimap, the quest's name in its
+  title font and our lines (steps done ticked, the current objectives with their counts) in its text
+  font.
 - **the bar** (`GameHUDPC.ui`):
   - our globes, skill slots, potion and portal sit on its places;
   - it supplies the experience bar and its skills, inventory, quests and menu buttons;

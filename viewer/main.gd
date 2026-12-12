@@ -4600,6 +4600,8 @@ func _dress_menus() -> void:
 	UiDialogLib.setup(native, name_locale)  # the game's dialogs and fonts (ui_dialog.gd)
 	menus.call("skin", native)  # the game's own menu art, when the game folder has it
 	hud.call("use_game")  # the game's bar under ours
+	if quest_tracker != null:
+		quest_tracker.call("use_game")  # the game's quest tracker (EventText.ui)
 	if loot == null:
 		loot = LootLib.new(native)
 	HeroesLib.use_game(native, loot.get("heroes"), Callable(loot, "level_xp"))  # heroes in the game's records

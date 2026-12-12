@@ -5,6 +5,7 @@
 ## talk has none: its "!" shows whom to see). Ours: the layout.
 extends PanelContainer
 
+const UiDialogLib := preload("res://viewer/ui_dialog.gd")
 const DONE_SHOWN := 2            # the last steps done still listed
 const REFRESH := 0.5             # seconds
 const TICK := "✓ "
@@ -22,6 +23,11 @@ var shown := ""                  # what the panel shows now (rebuilt only when i
 var news: Label                  # a reward just given, shown NEWS_TIME seconds under the objectives
 var news_left := 0.0
 const NEWS_TIME := 8.0
+var dialog: Control = null       # the game's tracker (EventText.ui) once use_game has run
+var game_title: Label = null
+var line_width := 290.0
+var line_size := 14
+var line_font: Font = null
 
 
 func _ready() -> void:
@@ -57,6 +63,54 @@ func _ready() -> void:
 	news.visible = false
 	box.add_child(news)
 	visible = false
+
+
+## The game's tracker (EventText.ui: at the right under the minimap, the quest's name in its font,
+## its divider) in place of our panel: our lines under its name, in its font. Ours: the lines' marks.
+func use_game() -> void:
+	if dialog != null or UiDialogLib.game == null or get_parent() == null:
+		return
+	var d: Control = UiDialogLib.build("EventText", "", ["rift_wrapper", "checkbox"])
+	if d == null:
+		return
+	d.set_meta("no_tr", true)
+	dialog = d
+	var all: Array = [d]
+	var i := 0
+	while i < all.size():  # it only shows: the world under it takes the mouse
+		if all[i] is Control:
+			(all[i] as Control).mouse_filter = Control.MOUSE_FILTER_IGNORE
+		all.append_array(all[i].get_children())
+		i += 1
+	get_parent().add_child(d)
+	d.show_node("eventtext_region", true)
+	game_title = d.node("title") as Label
+	var region: Control = d.node("eventtext_region")
+	if game_title == null or region == null:
+		d.queue_free()
+		dialog = null
+		return
+	game_title.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	var words := d.node("openworld_instructions") as Label  # its plain text: the lines' font
+	line_font = (words if words != null else game_title).get_theme_font("font")
+	if words != null:
+		words.visible = false
+	line_size = 13
+	line_width = 225.0
+	add_theme_stylebox_override("panel", StyleBoxEmpty.new())
+	var box := get_child(0) as Control
+	remove_child(box)
+	region.add_child(box)
+	box.position = Vector2(0, 22)
+	box.size = Vector2(line_width, 0)
+	title.visible = false
+	news.custom_minimum_size = Vector2(line_width, 0)
+	if line_font != null:
+		news.add_theme_font_override("font", line_font)
+	news.add_theme_font_size_override("font_size", line_size)
+	d.visible = visible
+	visibility_changed.connect(func() -> void: d.visible = visible)
+	shown = ""
 
 
 ## A line under the objectives for a while (the reward of a step done).
@@ -114,10 +168,16 @@ func refresh() -> void:
 	if name.is_empty():
 		name = quest.get_file().get_basename()
 	var key := name + str(rows)
+	if dialog != null:  # under our minimap, which is larger than the game's
+		var region: Control = dialog.node("eventtext_region")
+		if region != null and region.global_position.y < global_position.y:
+			region.global_position.y = global_position.y
 	if key == shown:
 		return
 	shown = key
 	title.text = name
+	if game_title != null:
+		game_title.text = name
 	for c in lines.get_children():
 		lines.remove_child(c)
 		c.queue_free()
@@ -125,8 +185,10 @@ func refresh() -> void:
 		var l := Label.new()
 		l.text = (TICK if bool(r[1]) else OPEN) + String(r[0])
 		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		l.custom_minimum_size = Vector2(290, 0)
-		l.add_theme_font_size_override("font_size", 14)
+		l.custom_minimum_size = Vector2(line_width, 0)
+		l.add_theme_font_size_override("font_size", line_size)
+		if line_font != null:
+			l.add_theme_font_override("font", line_font)
 		l.add_theme_color_override("font_color", Color(0.6, 0.6, 0.6) if bool(r[1]) else Color(0.95, 0.95, 0.9))
 		lines.add_child(l)
 	visible = true

@@ -48,6 +48,27 @@ void fragment() {
 }
 """
 
+## The game's globe frames are square pictures of the liquid: cut round (by the picture's own
+## place, not its UV, which is the atlas's), with a dark rim (ours).
+const ROUND_SHADER := """
+shader_type canvas_item;
+uniform float side = 64.0;
+varying vec2 at;
+void vertex() {
+	at = VERTEX / side;
+}
+void fragment() {
+	vec2 p = at * 2.0 - 1.0;
+	float r = length(p);
+	if (r > 1.0) {
+		discard;
+	}
+	vec4 c = texture(TEXTURE, UV) * COLOR;
+	c.rgb *= mix(1.0, 0.35, smoothstep(0.82, 1.0, r));
+	COLOR = c;
+}
+"""
+
 var slots: Array = []        # [{"button", "icon", "shade", "time"}] per skill slot
 var portal_button: Button
 var life_globe: ColorRect
@@ -176,6 +197,12 @@ func _globe(colour: Color) -> Array:
 	picture.stretch_mode = TextureRect.STRETCH_SCALE
 	picture.size = Vector2(GLOBE_SIZE, GLOBE_SIZE)
 	picture.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var round := ShaderMaterial.new()
+	var rs := Shader.new()
+	rs.code = ROUND_SHADER
+	round.shader = rs
+	round.set_shader_parameter("side", float(GLOBE_SIZE))
+	picture.material = round
 	clip.add_child(picture)
 	box.add_child(clip)
 	rect.set_meta("globe", [clip, picture])

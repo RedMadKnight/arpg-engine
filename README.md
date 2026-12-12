@@ -301,6 +301,20 @@ it on its servers). Items are held and put as in the backpack; a short click sen
 backpack, a right click on a carried item sends it to the stash. It closes with Esc, its button, or
 when the hero walks away.
 
+**Portals** (`viewer/main.gd`, `viewer/portal_config.gd`, ours): the portals the game places that are
+neither the story's nor the hero's are left out: the town's portal spot (hearthPortal), those tagged
+Disabled in Story Mode, the adventure mode's (x1_OpenWorld: rifts, bounties) and those leading to the
+Uber, event, QA and dev worlds; a portal drawn as such shows only while its quest range holds (the
+doorways' stand-in slabs are not touched). **The hero's town portal** (T) opens once the hero has
+reached the waypoint of its act's town (the act's first waypoint; a town's waypoint is now reached
+by walking up to it, as the others), not in the town itself: the hero plays the recall animation, the
+portal plays its Opening and stands open; through it the hero comes to the town's portal spot, where
+its other side stands; through that one back to where it was opened, and both close. It is kept in
+the hero's save. The developer tools' **Portals** tab lists the world's portals, each with a switch
+and a destination, shows the left-out ones on request and adds portals before the hero; kept in
+`user://portals.json`, shown when the world is built again (its button). The town's stash can be
+clicked (it has no use animation, so it is listed among the things pointed at).
+
 **Music and buttons**: the start screens and the loading screen play the game's title screen
 playlist (music_titlescreen.mus), until the world's own music starts. Buttons click
 (UI_Generic_Button_Click, in the menus UI_Console_mainMenu_click) and the menus' buttons sound when

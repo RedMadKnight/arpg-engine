@@ -266,6 +266,9 @@ func _ready() -> void:
 	effect_groups = EffectGroupsLib.new()
 	add_child(effect_groups)
 	effect_groups.call("setup", self, script_view)
+	shakes = ShakesLib.new()
+	add_child(shakes)
+	shakes.call("setup", self)
 	ropes = RopesLib.new()
 	ropes.set("main", self)
 	add_child(ropes)
@@ -2059,6 +2062,8 @@ const QuestsLib := preload("res://viewer/quests.gd")
 const ScriptingLib := preload("res://viewer/scripting.gd")
 const ScriptViewLib := preload("res://viewer/script_view.gd")
 const EffectGroupsLib := preload("res://viewer/effect_groups.gd")
+const ShakesLib := preload("res://viewer/shakes.gd")
+var shakes: Node = null             # the game's camera shakes (shakes.gd)
 const WeatherLib := preload("res://viewer/weather.gd")
 const RopesLib := preload("res://viewer/ropes.gd")
 var script_view: Node = null        # the scripts' camera and fades (script_view.gd)
@@ -7219,12 +7224,35 @@ func _use_observer(g: Object, name: String) -> bool:
 	camera.fov = rad_to_deg(float(o["fov"]))
 	camera.iso_pitch = -float(o["pitch"])
 	camera.follow_distance = float(o["distance"])
+	if shakes != null:
+		shakes.set("scale", o.get("shake_scale", Vector3.ONE))
 	if camera.iso:
 		camera.pitch = camera.iso_pitch
 		if camera.following:
 			camera.distance = camera.follow_distance
 		camera._apply()
 	return true
+
+
+## An explosion (.xpl: physics.explode) or a camera shake (.shk: shakes.gd) at `piece` (else at `at`,
+## game space), as an animation's or an effect group's event sets one off.
+var explosion_infos := {}
+
+
+func jolt(file: String, piece: Node3D, at := Vector3.ZERO) -> void:
+	var place: Vector3 = piece.position if piece != null and is_instance_valid(piece) else at
+	if file.ends_with(".shk"):
+		if shakes != null:
+			shakes.call("play", file, place, piece)
+	elif file.ends_with(".xpl"):
+		var g := _native_game()
+		if g == null:
+			return
+		if not explosion_infos.has(file):
+			explosion_infos[file] = g.call("explosion_info", file)
+		physics.space = walker.get_parent() as Node3D if physics.space == null else physics.space
+		physics.explode(place + Vector3(0, 0, 1), explosion_infos[file],
+				piece.basis.orthonormalized() if piece != null and is_instance_valid(piece) else Basis.IDENTITY)
 
 
 ## A lore entry learnt (journal.gd): its title said on the status line; `voiced`: its conversation
@@ -7399,7 +7427,8 @@ func _set_look(piece: Node3D, look: int) -> void:
 	_texture_native_parts(g, info, index, piece, true, info.get("bones", []).size() > 1, true)
 
 
-## An animation's change-look events ([[time (s), look hash]]) and its length, from animation_info.
+## An animation's change-look events ([[time (s), look hash]]), its length and its jolts (its
+## explosions and camera shakes: [[time (s), file]]), from animation_info.
 var ani_looks := {}
 
 
@@ -7408,13 +7437,17 @@ func _ani_looks(ani: String) -> Array:
 		var g := _native_game()
 		var events := []
 		var length := 0.0
+		var jolts := []
 		for perm: Dictionary in (g.call("animation_info", ani) if g != null and not ani.is_empty() else []):
 			length = maxf(length, float(perm["keyframes"]) / maxf(float(perm["fps"]), 1.0))
 			for e: Dictionary in perm["events"]:
 				if int(e["trigger"]) == TRIGGER_CHANGE_LOOK and int(e.get("look", 0)) != 0:
 					events.append([float(e["time"]), int(e["look"])])
+				var file := String(e.get("file", ""))
+				if file.ends_with(".shk") or file.ends_with(".xpl"):
+					jolts.append([float(e["time"]), file])
 			break  # the first permutation
-		ani_looks[ani] = [events, length]
+		ani_looks[ani] = [events, length, jolts]
 	return ani_looks[ani]
 
 
@@ -7430,6 +7463,14 @@ func _watch_looks(piece: Node3D, ani: String, at_end := false) -> void:
 	if g == null or not is_instance_valid(piece) or ani.is_empty():
 		return
 	var info: Array = _ani_looks(ani)
+	if not at_end:
+		for j: Array in info[2]:
+			if float(j[0]) <= 0.0:
+				jolt(String(j[1]), piece)
+			else:
+				get_tree().create_timer(float(j[0])).timeout.connect(func() -> void:
+					if is_instance_valid(piece) and piece.is_inside_tree():
+						jolt(String(j[1]), piece))
 	var steps: Array = (info[0] as Array).duplicate()
 	var opening := _act_animation(g, piece, TAG_OPENING)
 	if ani == opening:

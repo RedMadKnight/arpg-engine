@@ -38,6 +38,10 @@ var focus_rate := 0.0
 var zoom_scale := 1.0
 var yaw_offset := 0.0
 var shake := 0.0
+## The game's camera shakes (viewer/shakes.gd): a move (x to the view's right, y ahead over the
+## ground, z up; world units) and a turn (roll, pitch, yaw; radians).
+var shake_offset := Vector3.ZERO
+var shake_turn := Vector3.ZERO
 const SEEN_AT := [2.0, 4.0, 6.0]  # heights above the followed one's feet that must be seen (body to head)
 const CLOSEST := 0.45      # of the chosen distance: nearer than this, the view rises instead
 const STEEPEST := -1.4     # the steepest the view rises to (radians below the horizon)
@@ -192,8 +196,15 @@ func _apply() -> void:
 	var y := yaw + yaw_offset
 	var offset := Vector3(cos(p) * sin(y), -sin(p), cos(p) * cos(y)) * d
 	var jolt := Vector3(randf_range(-1, 1), randf_range(-1, 1), randf_range(-1, 1)) * shake if shake > 0.0 else Vector3.ZERO
+	var right := Vector3(cos(y), 0, -sin(y))
+	var ahead := Vector3(-sin(y), 0, -cos(y))
+	jolt += right * shake_offset.x + ahead * shake_offset.y + Vector3.UP * shake_offset.z
 	global_position = target + offset + jolt
 	look_at(target + jolt, Vector3.UP)
+	if shake_turn != Vector3.ZERO:
+		rotate_object_local(Vector3.BACK, shake_turn.x)
+		rotate_object_local(Vector3.RIGHT, shake_turn.y)
+		rotate_object_local(Vector3.UP, shake_turn.z)
 
 
 func _keep_in_sight(delta: float) -> void:

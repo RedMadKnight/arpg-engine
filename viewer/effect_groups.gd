@@ -4,8 +4,9 @@ extends Node
 ## system and a light (on the actor's hardpoint, when the actor has a body), a sound, an effect actor, a
 ## camera shake, another effect group (an actor or particle item of group 14, played with this one and
 ## removed with it, at most NESTING deep) and a rope (group 32, ropes.gd) from the actor to the other one
-## a script names (a rope effect group, an actor-to-actor one); explosions (.xpl) are physics impulses
-## (d3sno ExplosionDefinition: direction, magnitude, radii) and push nothing here. When the group picks (nMaxToPick above 0), that many
+## a script names (a rope effect group, an actor-to-actor one); an explosion (.xpl: a push for the
+## bodies falling about, physics.gd) and a camera shake (.shk, shakes.gd) through main.jolt. When the
+## group picks (nMaxToPick above 0), that many
 ## items are drawn by weight; else all are played. A particle system that runs forever stays until the
 ## script removes the group (ActorRemoveComplexEffect) or its actor goes; one that ends is freed after
 ## its duration and outro (and LINGER more for its last particles, ours).
@@ -16,6 +17,7 @@ const ATTACH_ACTOR := 0
 const ATTACH_PARTICLE := 1
 const ATTACH_LIGHT := 2
 const ATTACH_SOUND := 3
+const ATTACH_EXPLOSION := 6
 const ATTACH_SHAKE := 11
 const GROUP_EFFECT_GROUP := 14
 const GROUP_ROPE := 32
@@ -199,8 +201,10 @@ func _item(g: Object, handle: int, item: Dictionary, piece: Node3D, app: String,
 				if node != null:
 					playing[handle].append(node)
 					_free_later(node, ACTOR_LINGER)
-		ATTACH_SHAKE:
-			if view != null:
+		ATTACH_SHAKE, ATTACH_EXPLOSION:
+			if file.ends_with(".shk") or file.ends_with(".xpl"):
+				main.call("jolt", file, piece, at)
+			elif int(item["attach"]) == ATTACH_SHAKE and view != null:
 				view.call("shake")
 
 

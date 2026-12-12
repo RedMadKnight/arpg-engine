@@ -684,6 +684,27 @@ gives 140 experience and 580 gold at level 1 and its treasure class; the panel s
   Its yaw stays ours, 45 degrees as the game's. A script's SetCameraObserver switches to another
   camera, and SetCameraDefaults goes back to `observer`.
 
+### Explosions and camera shakes
+
+`native/src/d3/explosion.*` reads explosions (`Explosion\*.xpl`, `explosion_info`) and camera shakes
+(`Shakes\*.shk`, `shake_info`). They are set off by events: an effect group's items, and the keyed
+attachments of an actor's animations (a monster's attack, a death, the Cathedral bridge's fall).
+- **An explosion** (`physics.gd` `explode`) pushes the bodies still falling or lying on something
+  that may give way.
+  - Its speed is in game units a second, and below zero it pulls in.
+  - It pushes fully within its radius and fades to nothing over its falloff.
+  - A radial one pushes away from its centre with its direction as a bias. The others push along
+    their direction, in the source's frame or the world's.
+  - Each body takes a random scale and is pushed with its chance. A lasting one pushes every tick.
+  - Bodies already on the ground for good are let be (ours).
+- **A shake** (`viewer/shakes.gd`) moves and turns the camera:
+  - each curve is linear between its nodes over the shake's time;
+  - its amplitudes swing as sines at their rates;
+  - it is full within its min range of the hero, fading to nothing at its max range;
+  - a looping one wraps between its loop points while its source stands (at most 10 s, ours), then
+    fades over its outro.
+  - The observer's shake scale applies.
+
 ### Interface files, fonts and Anim2D
 
 `native/src/d3/ui.*` reads the game's 2-D interface files:
@@ -1316,7 +1337,7 @@ checks that the fixtures are what the generators write, and runs both test scrip
 | Path | What it holds |
 |---|---|
 | `core/` | Export reading, independent of the viewer: `GameCatalog` (the game folder's actor names and the d3sno commands that list and export them), `ExportIndex` (manifest), `AnimCatalog` (animations of an actor), `ModelLoader` (glTF loading, axes, binding animations to a skeleton), `Outfit` (which parts and textures a look and an equipment choice show), `Attachments` (hardpoints and where an attached appearance goes), `D3snoServer` (one long-running `d3sno serve`) |
-| `viewer/` | The viewer and the game: `main.gd` (the scene: worlds, actors, the hero, combat, loot on the ground), `menus.gd` (start screen, game menu, options, loading screen), `heroes.gd` (hero saves), `quests.gd` (quest steps and ranges), `scripting.gd` and `lua_vm.gd` (scripts and conductors on our Lua 5.1 interpreter), `quest_tracker.gd` (the quest panel), `journal.gd` (lore and tutorial tips), `game_fonts.gd` (the game's fonts and text styles), `talk.gd` (conversations), `brains.gd` (monster AI), `loot.gd` (treasure, items, experience), `skills.gd` and `skills_panel.gd`, `inventory.gd`, `shop.gd` (vendors), `attributes_panel.gd`, `hud.gd`, `waypoints.gd`, `audio.gd` and `sfx.gd`, `game_text.gd` (the game's words in the chosen language), `dungeon.gd` (our layout of generated worlds), `particle_system.gd`, `marker_info.gd`, `stand_ins.gd`, `orbit_camera.gd`, `WalkMap` (`walk_map.gd`: the walkable squares merged into one grid, its connected areas, and A* paths over it), and the shaders |
+| `viewer/` | The viewer and the game: `main.gd` (the scene: worlds, actors, the hero, combat, loot on the ground), `menus.gd` (start screen, game menu, options, loading screen), `heroes.gd` (hero saves), `quests.gd` (quest steps and ranges), `scripting.gd` and `lua_vm.gd` (scripts and conductors on our Lua 5.1 interpreter), `quest_tracker.gd` (the quest panel), `journal.gd` (lore and tutorial tips), `game_fonts.gd` (the game's fonts and text styles), `shakes.gd` (camera shakes), `talk.gd` (conversations), `brains.gd` (monster AI), `loot.gd` (treasure, items, experience), `skills.gd` and `skills_panel.gd`, `inventory.gd`, `shop.gd` (vendors), `attributes_panel.gd`, `hud.gd`, `waypoints.gd`, `audio.gd` and `sfx.gd`, `game_text.gd` (the game's words in the chosen language), `dungeon.gd` (our layout of generated worlds), `particle_system.gd`, `marker_info.gd`, `stand_ins.gd`, `orbit_camera.gd`, `WalkMap` (`walk_map.gd`: the walkable squares merged into one grid, its connected areas, and A* paths over it), and the shaders |
 | `native/` | The native module: `src/d3/` the readers (plain C++), `src/d3_game.*` the `D3Game` class for GDScript, `tools/d3read.cpp`, `godot-cpp/` (submodule) |
 | `tests/` | Headless tests, the synthetic export and the synthetic archive; `native_tests.gd` checks the native module, `native_read.gd` hashes files read by it from a game folder |
 

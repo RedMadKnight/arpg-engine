@@ -8,6 +8,7 @@
 #include "d3/journal.h"
 #include "d3/surface.h"
 #include "d3/ui.h"
+#include "d3/explosion.h"
 #include "d3/text.h"
 #include "d3/particle.h"
 #include "d3/navigation.h"
@@ -1817,7 +1818,9 @@ Dictionary D3Game::effect_group_info(const String &name) {
 				: e.attach == 0 && e.group == 1 ? path_of(1, "Actor", "acr", e.handle)
 				: e.attach == 1 ? path_of(27, "Particle", "prt", e.handle)
 				: e.attach == 2 ? path_of(d3::LIGHT_GROUP, "Light", "lit", e.handle)
-				: e.attach == 3 && e.group == 40 ? path_of(40, "Sound", "snd", e.handle) : std::string());
+				: e.attach == 3 && e.group == 40 ? path_of(40, "Sound", "snd", e.handle)
+				: e.attach == 6 && e.group == 17 ? path_of(17, "Explosion", "xpl", e.handle)
+				: e.attach == 11 && e.group == 38 ? path_of(38, "Shakes", "shk", e.handle) : std::string());
 		d["group"] = e.group;
 		d["handle"] = e.handle;
 		d["hardpoint"] = int64_t(e.hardpoint);
@@ -1973,10 +1976,13 @@ Dictionary D3Game::actor_info(const String &name) {
 		d["message"] = e.message;
 		d["trigger"] = e.trigger;
 		d["attach"] = e.attach;
-		// the target file by its attach kind: a particle system (1) or a light (2)
+		// the target file by its attach kind: a particle system (1), a light (2), a sound (3), an
+		// explosion (6) or a camera shake (11)
 		d["file"] = from_latin1(e.attach == 1 ? path_of(27, "Particle", "prt", e.handle)
 				: e.attach == 2 ? path_of(d3::LIGHT_GROUP, "Light", "lit", e.handle)
-				: e.attach == 3 && e.group == 40 ? path_of(40, "Sound", "snd", e.handle) : std::string());
+				: e.attach == 3 && e.group == 40 ? path_of(40, "Sound", "snd", e.handle)
+				: e.attach == 6 && e.group == 17 ? path_of(17, "Explosion", "xpl", e.handle)
+				: e.attach == 11 && e.group == 38 ? path_of(38, "Shakes", "shk", e.handle) : std::string());
 		d["group"] = e.group;
 		d["handle"] = e.handle;
 		d["hardpoint"] = int64_t(e.hardpoint);
@@ -2134,7 +2140,7 @@ Array D3Game::animation_info(const String &ani_name) {
 		// per tick (60 a second): the root motion an in-place animation stands for (d3sno export W19-5)
 		d["average_velocity"] = Vector3(p.average_velocity[0], p.average_velocity[1], p.average_velocity[2]);
 		// the keyed attachments: {time (seconds), trigger, attach, group, file (a sound's, a particle
-		// system's or an effect group's path, else ""), footstep}
+		// system's, an effect group's, an explosion's or a shake's path, else ""), footstep}
 		Array events;
 		for (const d3::AniEvent &e : p.events) {
 			Dictionary ev;
@@ -2144,7 +2150,9 @@ Array D3Game::animation_info(const String &ani_name) {
 			ev["group"] = e.group;
 			ev["file"] = from_latin1(e.attach == 3 && e.group == 40 ? path_of(40, "Sound", "snd", e.handle)
 					: (e.attach == 0 || e.attach == 1) && e.group == 14 ? path_of(14, "EffectGroup", "efg", e.handle)
-					: e.attach == 1 ? path_of(27, "Particle", "prt", e.handle) : std::string());
+					: e.attach == 1 ? path_of(27, "Particle", "prt", e.handle)
+					: e.attach == 6 && e.group == 17 ? path_of(17, "Explosion", "xpl", e.handle)
+					: e.attach == 11 && e.group == 38 ? path_of(38, "Shakes", "shk", e.handle) : std::string());
 			ev["footstep"] = e.footstep;
 			ev["chance"] = e.chance;
 			ev["look"] = int64_t(e.look);
@@ -2915,6 +2923,83 @@ Dictionary D3Game::anim2d_info(const String &name) {
 	return out;
 }
 
+// An explosion (.xpl): type (0 radial, 1 along its source's frame, 2 along the world's), direction
+// (Vector3, not normalised), speed (game units a second; below 0 pulls in), radius and falloff (the
+// span past it), scale and scale_delta (a random factor each body), duration (seconds; 0 one tick),
+// chance (0..1), melee.
+Dictionary D3Game::explosion_info(const String &name) {
+	Dictionary out;
+	std::vector<uint8_t> data;
+	if (!read_bytes(to_latin1(name), data)) {
+		return out;
+	}
+	d3::Explosion x;
+	std::string message;
+	if (!d3::parse_explosion(data.data(), data.size(), folder_->build(), x, message)) {
+		error_ = from_latin1(message);
+		return out;
+	}
+	out["type"] = x.type;
+	out["direction"] = Vector3(x.direction[0], x.direction[1], x.direction[2]);
+	out["speed"] = x.magnitude * 60.0f;
+	out["radius"] = x.min_radius;
+	out["falloff"] = x.delta_radius;
+	out["scale"] = x.min_scale;
+	out["scale_delta"] = x.delta_scale;
+	out["duration"] = x.duration / 60.0f;
+	out["chance"] = x.chance / 100.0f;
+	out["melee"] = (x.flags & 1) != 0;
+	return out;
+}
+
+// A camera shake (.shk): duration and outro (seconds), min_range and max_range, loops, own_only (the
+// owning player's camera only), and its curves by name (position, position_rate, roll, roll_rate,
+// pitch, pitch_rate, yaw, yaw_rate), each {loop (Vector2), distribution, nodes [{time (0..1), min,
+// max (Vector3 for position and position_rate, else float: radians, or per second for a rate)}]}.
+Dictionary D3Game::shake_info(const String &name) {
+	Dictionary out;
+	std::vector<uint8_t> data;
+	if (!read_bytes(to_latin1(name), data)) {
+		return out;
+	}
+	d3::Shake s;
+	std::string message;
+	if (!d3::parse_shake(data.data(), data.size(), folder_->build(), s, message)) {
+		error_ = from_latin1(message);
+		return out;
+	}
+	out["duration"] = s.duration / 60.0f;
+	out["outro"] = s.outro / 60.0f;
+	out["min_range"] = s.min_range;
+	out["max_range"] = s.max_range;
+	out["loops"] = (s.flags & 1) != 0;
+	out["own_only"] = (s.flags & 2) != 0;
+	static const char *names[8] = { "position", "position_rate", "roll", "roll_rate", "pitch", "pitch_rate", "yaw",
+		"yaw_rate" };
+	for (int c = 0; c < 8; c++) {
+		const d3::ShakeCurve &curve = s.curves[c];
+		Dictionary d;
+		d["loop"] = Vector2(curve.loop_start, curve.loop_end);
+		d["distribution"] = curve.distribution;
+		Array nodes;
+		for (const auto &k : curve.nodes) {
+			Dictionary n;
+			n["time"] = k.time;
+			if (curve.components == 3) {
+				n["min"] = Vector3(k.min[0], k.min[1], k.min[2]);
+				n["max"] = Vector3(k.max[0], k.max[1], k.max[2]);
+			} else {
+				n["min"] = k.min[0];
+				n["max"] = k.max[0];
+			}
+			nodes.push_back(n);
+		}
+		d["nodes"] = nodes;
+		out[names[c]] = d;
+	}
+	return out;
+}
+
 Dictionary D3Game::weather_info(const String &name) {
 	Dictionary out;
 	std::vector<uint8_t> data;
@@ -3598,6 +3683,8 @@ void D3Game::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("ui_info", "name"), &D3Game::ui_info);
 	ClassDB::bind_method(D_METHOD("font_info", "name"), &D3Game::font_info);
 	ClassDB::bind_method(D_METHOD("anim2d_info", "name"), &D3Game::anim2d_info);
+	ClassDB::bind_method(D_METHOD("explosion_info", "name"), &D3Game::explosion_info);
+	ClassDB::bind_method(D_METHOD("shake_info", "name"), &D3Game::shake_info);
 	ClassDB::bind_method(D_METHOD("ui_key", "text"), &D3Game::ui_key);
 	ClassDB::bind_method(D_METHOD("rope_info", "name"), &D3Game::rope_info);
 	ClassDB::bind_method(D_METHOD("string_list", "name"), &D3Game::string_list);

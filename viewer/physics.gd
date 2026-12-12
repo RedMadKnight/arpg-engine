@@ -273,7 +273,52 @@ func to_game_of(parent: Node3D) -> Transform3D:
 	return space.global_transform.affine_inverse() * parent.global_transform
 
 
+## An explosion (D3Game.explosion_info) at `centre` (game space) pushes the bodies still moving or
+## lying on something that may give way (those on the ground for good are let be): inside its radius
+## fully, fading to nothing over its falloff past it. Radial ones push away from the centre (towards it
+## when the speed is below 0), their direction added as a bias; the others along their direction,
+## in `frame` (the source's turn) or the world's, a zero one counting as radial. Each body takes a random
+## scale in [scale, scale + scale_delta] and is pushed with its chance; one lasting `duration` pushes
+## again every tick until then (each tick its chance again).
+var blasts: Array = []
+
+
+func explode(centre: Vector3, info: Dictionary, frame := Basis.IDENTITY) -> void:
+	if info.is_empty():
+		return
+	var dir: Vector3 = info.get("direction", Vector3.ZERO)
+	if int(info.get("type", 0)) == 1:
+		dir = frame * dir
+	blasts.append({"centre": centre, "info": info, "dir": dir.normalized() if dir.length() > 0.0001 else Vector3.ZERO,
+			"left": float(info.get("duration", 0.0)), "once": float(info.get("duration", 0.0)) <= 0.0})
+
+
+func _blast(x: Dictionary, ticks: float) -> void:
+	var info: Dictionary = x["info"]
+	var radius := float(info.get("radius", 0.0))
+	var falloff := float(info.get("falloff", 0.0))
+	var speed := float(info.get("speed", 0.0))
+	var radial := int(info.get("type", 0)) == 0 or (x["dir"] as Vector3) == Vector3.ZERO
+	for b: Dictionary in bodies:
+		if b.get("done", false) or randf() > float(info.get("chance", 1.0)):
+			continue
+		var away: Vector3 = (b["at"] as Vector3) - (x["centre"] as Vector3)
+		var d := away.length()
+		if d > radius + falloff:
+			continue
+		var strength := 1.0 if d <= radius or falloff <= 0.0 else 1.0 - (d - radius) / falloff
+		var way: Vector3 = (away.normalized() if d > 0.0001 else Vector3(0, 0, 1)) * signf(speed) + (x["dir"] as Vector3) \
+				if radial else x["dir"]
+		var scale := float(info.get("scale", 1.0)) + randf() * float(info.get("scale_delta", 0.0))
+		b["v"] = (b["v"] as Vector3) + way.normalized() * absf(speed) * strength * scale * ticks
+		b["resting"] = false
+
+
 func _physics_process(delta: float) -> void:
+	for x: Dictionary in blasts:
+		_blast(x, 1.0 if x["once"] else minf(delta, 0.1) * TICKS)
+		x["left"] = float(x["left"]) - delta
+	blasts = blasts.filter(func(x: Dictionary) -> bool: return not x["once"] and float(x["left"]) > 0.0)
 	if bodies.is_empty():
 		return
 	var left := minf(delta, 0.1)  # the physics frame: the world's collision may be asked now

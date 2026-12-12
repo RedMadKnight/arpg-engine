@@ -72,6 +72,8 @@ public:
 	Dictionary ui_info(const String &name);
 	Dictionary font_info(const String &name);
 	Dictionary anim2d_info(const String &name);
+	Dictionary explosion_info(const String &name);
+	Dictionary shake_info(const String &name);
 	String ui_key(const String &text);
 	Dictionary rope_info(const String &name);
 	// The actors whose appearance is this .app (names, sorted); every actor is read on the first call.

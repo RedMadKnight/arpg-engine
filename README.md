@@ -245,7 +245,20 @@ in their rank's colour with their affixes, a light at their feet (not the minion
 the minimap; more life, damage and experience (ours: champion 3x life, rare 4x, minion 1.5x); their
 treasure class by rank (rare, champion, champion minion of the monster file), a boss's or unique's
 First Kill treasure once per hero (kept as `first_kills`), the game's Elite Killed sound. A boss
-within 70 units keeps a wide bar at the top. The affixes' powers are not run yet (Fast quickens).
+within 70 units keeps a wide bar at the top.
+
+**Affix powers** (`viewer/affixes.gd`): what each affix does is ours, after its name (the game's
+powers are not read): ground zones that burn, freeze or poison after a warning (Desecrator, Plagued,
+Poison, Molten, Frozen, Mortar, Thunderstorm), beams and orbs (Arcane, Frozen Pulse, Orbiter), holds
+and pulls (Jailer, Vortex, Wormhole, Teleporter), a wall across the hero's way (Waller: bone in the
+cathedral, rock elsewhere; it rises and sinks), shields and reflection, Electrified sparks, Fire
+Chains between pack mates, Health Link sharing hurt, Illusionist copies, Knockback, Nightmarish fear,
+Molten's death blast, Avenger, Missile Dampening, Juggernaut's extra life. Each shows the game's own
+effects and plays its sounds, found by the affix's name among the effect actors, particles and sounds
+(the pairing is ours). Effect actors play their standing animation; glow meshes draw additive.
+Monsters' ranged and melee powers show the projectile, explosion and impact their power names
+(power tags 0x40100 to 0x40105, d3sno's tag names). The hero and spawned monsters wear the particles
+their actor puts on from the start.
 
 **Music and buttons**: the start screens and the loading screen play the game's title screen
 playlist (music_titlescreen.mus), until the world's own music starts. Buttons click

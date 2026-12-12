@@ -11,7 +11,7 @@
 ##   Generic). Their words: MonsterNames.stl under the row name, "[m]...[f]..." when they differ by sex.
 ##
 ## Ours: how many affixes, packs and minions, the life, damage, speed and experience multipliers, the
-## colours; the affixes' powers are not run yet (only Fast quickens): they are shown, as in the game.
+## colours. What the affixes do is ours too (affixes.gd), after their names.
 extends RefCounted
 
 const AFFIX_FILE := "GameBalance\\MonsterAffixes.gam"
@@ -44,6 +44,8 @@ const TREASURE := {CHAMPION: 3, RARE: 2, MINION: 4}
 const AFFIX_COUNT := {CHAMPION: 1, RARE: 2}  # ours, for the early levels
 const FAST := "Fast"
 const FAST_SPEED := 1.35  # ours
+const JUGGERNAUT := "Juggernaut"
+const JUGGERNAUT_LIFE := 1.5  # ours
 
 var affixes: Array = []     # {"key", "text", "frequency", "champion", "rare"}
 var prefixes := {}          # affix key or "Generic" -> [word]

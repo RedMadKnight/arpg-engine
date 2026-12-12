@@ -266,6 +266,9 @@ func _ready() -> void:
 	sfx = SfxLib.new()
 	sfx.audio = audio
 	add_child(sfx)
+	affix_powers = AffixesLib.new()
+	affix_powers.main = self
+	add_child(affix_powers)
 	for b: Node in find_children("*", "BaseButton", true, false):  # the buttons' sounds
 		_sound_button(b)
 	get_tree().node_added.connect(_sound_button)
@@ -567,6 +570,8 @@ func _show_mesh(handle: int) -> void:
 
 func _clear_model() -> void:
 	world_sound_on = false
+	if affix_powers != null:
+		affix_powers.call("clear")
 	if audio != null:
 		audio.call("stop")
 	if talk != null:
@@ -1041,6 +1046,7 @@ func play_interstitial(n: int) -> void:
 	cutscene.call("play", [_hero_film("Interstitial_Act%d_%02d" % [act, n])])
 
 
+var shown_world := ""  # the world on show (its file): what is drawn may go by it (an affix's wall)
 func _show_native_world(name: String) -> void:
 	var g := _native_game()
 	if g == null:
@@ -1052,6 +1058,7 @@ func _show_native_world(name: String) -> void:
 		_status("%s: %s" % [name, g.call("get_error")])
 		return
 	_clear_model()
+	shown_world = name
 	script_entries = []
 	population_due = {}
 	if w.has("dungeon"):  # a generated level: its level areas' populations once the hero stands in it
@@ -1365,6 +1372,83 @@ func _attach_stand_in(g: Object, piece: Node3D, app: String, e: Array) -> Node3D
 	return node
 const StandIns := preload("res://viewer/stand_ins.gd")
 const ParticleSystem := preload("res://viewer/particle_system.gd")
+
+
+## One of the game's effects put down at `at` (game space, turned `yaw`, sized `scale`), under the world:
+## a particle file, or an actor: its model (unless an emitter or hardpoint stand-in), playing its
+## standing animation (else its first) from the start, and the particles it puts on itself from the
+## start. Null when nothing of it can be drawn. The caller frees it.
+const EFFECT_STAND_INS := ["emitter", "mrhardpoint"]
+## Actor type 3 (the affixes' and powers' shapes of light: a ring's glow, a ground geo, a sphere): its
+## model is drawn added to what is behind it, unlit, with its own texture. Our reading: the game's FX
+## material for them is not read, and drawn plain they stand as opaque white or blue shapes.
+const EFFECT_GEO_ACTOR := 3
+
+
+func _glow_materials(piece: Node3D) -> void:
+	for mi: MeshInstance3D in piece.find_children("*", "MeshInstance3D", true, false):
+		if mi.mesh == null:
+			continue
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		for s in mi.mesh.get_surface_count():
+			var m := mi.get_surface_override_material(s)
+			var glow: StandardMaterial3D = (m as StandardMaterial3D).duplicate() if m is StandardMaterial3D else StandardMaterial3D.new()
+			glow.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			glow.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			glow.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+			glow.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+			glow.cull_mode = BaseMaterial3D.CULL_DISABLED
+			mi.set_surface_override_material(s, glow)
+func effect_at(file: String, at: Vector3, yaw := 0.0, scale := 1.0) -> Node3D:
+	var g := _native_game()
+	if g == null or walker == null or not is_instance_valid(walker) or not g.call("has", file):
+		return null
+	var root := Node3D.new()
+	root.name = file.get_file().get_basename().validate_node_name()
+	root.transform = Transform3D(Basis(Vector3(0, 0, 1), yaw).scaled(Vector3.ONE * scale), at)
+	walker.get_parent().add_child(root)
+	if file.ends_with(".prt"):
+		var node := _particle_node(g, file, 1.0)
+		if node != null:
+			root.add_child(node)
+			if node.get_script() == ParticleSystem:
+				node.start()
+	else:
+		var info: Dictionary = g.call("actor_info", file)
+		var app := String(info.get("appearance", ""))
+		var stand_in := EFFECT_STAND_INS.any(func(s: String) -> bool: return app.get_file().to_lower().begins_with(s))
+		var piece: Node3D = null
+		if not app.is_empty() and not stand_in and g.call("has", app):
+			piece = _world_piece(g, app, info.get("looks", []), file)
+		if piece != null:
+			root.add_child(piece)
+			if int(info.get("type", 0)) == EFFECT_GEO_ACTOR:
+				_glow_materials(piece)
+			var ani := _tagged_animation(info, STANDING_TAGS)
+			if ani.is_empty() and not (info.get("animations", []) as Array).is_empty():
+				ani = String(info["animations"][0]["name"])
+			if _play_world_animation(g, piece, app, ani):
+				var player: AnimationPlayer = world_players.pop_back()  # its own: it is freed with the effect
+				player.seek(0.0, true)
+		for e: Dictionary in info.get("events", []):  # its sounds as it comes (message 1000, trigger 0 or 25)
+			var sound := String(e["file"])
+			if int(e["message"]) == MESSAGE_FROM_START and int(e["attach"]) == 3 and int(e["trigger"]) in [0, 25] \
+					and sound.ends_with(".snd") and sfx != null:
+				sfx.call("play_at", sound, root.global_position)
+		for e: Array in _standing_particles(info):
+			var node := _particle_node(g, String(e[0]), e[2] if e[2] > 0.0 else 1.0)
+			if node == null:
+				continue
+			node.position = _hardpoint_position(g, app, int(e[1])) if piece != null else Vector3.ZERO
+			(piece if piece != null else root).add_child(node)
+			if node.get_script() == ParticleSystem:
+				if piece != null:
+					node.emit_from(piece)
+				node.start()
+	if root.get_child_count() == 0:
+		root.queue_free()
+		return null
+	return root
 var particle_infos := {}  # particle file -> D3Game.particle_info
 var particle_textures := {}  # texture name -> [Texture2D, its frames as Rect2s] (or [] unreadable)
 var particle_counts := [0, 0]  # game systems, our stand-ins: of the world shown
@@ -1868,6 +1952,9 @@ var quest_tracker: Control = null
 const Minimap := preload("res://viewer/minimap.gd")
 const ElitesLib := preload("res://viewer/elites.gd")
 var elites: RefCounted = null  # the monster affixes and rare names, read on first use
+const AffixesLib := preload("res://viewer/affixes.gd")
+var affix_powers: Node = null  # what the elites' affixes do (affixes.gd)
+var pack_count := 0            # packs placed: an elite's pack (meta "pack") for Fire Chains, Health Link, Avenger
 var minimap: Control = null
 const Cutscene := preload("res://viewer/cutscene.gd")
 var cutscene: CanvasLayer = null  # the game's films (cutscene.gd)
@@ -2599,6 +2686,8 @@ func _place_hero(g: Object, root: Node3D, at: Vector3, turn: float) -> bool:
 		return false
 	_arm_hero(g, piece, app)
 	_show_through(piece)
+	for e: Array in _standing_particles(info):  # its aura, as its actor puts it on from the start
+		_attach_stand_in(g, piece, app, e)
 	walker = piece
 	walker.set_meta("actor", player_choice)  # its footsteps (sfx.gd)
 	walker_player = world_players.back()
@@ -2868,7 +2957,8 @@ func _strike(damage: float) -> int:
 		if Vector2(d.x, d.y).length() > reach or absf(rad_to_deg(angle_difference(facing, atan2(d.y, d.x)))) > HIT_ARC:
 			continue
 		var top: float = _life_top(piece)
-		var life := float(piece.get_meta("life", top)) - damage
+		var dealt: float = affix_powers.call("hurt", piece, damage, true) if affix_powers != null else damage
+		var life := float(piece.get_meta("life", top)) - dealt
 		piece.set_meta("life", life)
 		_show_target(piece, life, top)
 		if sfx != null:
@@ -3020,6 +3110,8 @@ func spawn_monster(actor: String, at: Vector3, rise := true) -> Node3D:
 	if not ModelLoader.find_all(piece, "Skeleton3D").is_empty():
 		world_actors.append(piece)
 	_move_body(piece)
+	for e: Array in _standing_particles(info):  # its glow, flames, smoke, as a placed one has them
+		_attach_stand_in(g, piece, app, e)
 	var walk := _tagged_animation(info, MOVING_TAGS)
 	if _play_world_animation(g, piece, app, _tagged_animation(info, STANDING_TAGS), walk) \
 			and not walk.is_empty() and world_players.back().has_animation(&"walk"):
@@ -3033,6 +3125,8 @@ func spawn_monster(actor: String, at: Vector3, rise := true) -> Node3D:
 
 func _die(g: Object, piece: Node3D) -> void:
 	piece.set_meta("dead", true)
+	if affix_powers != null:
+		affix_powers.call("died", piece)  # Molten's blast, Avenger
 	_change_look(piece, MESSAGE_USED)
 	turn_targets.erase(piece)  # a body falls as it stood
 	if scripting != null and scripting.get("g") != null:
@@ -3329,6 +3423,10 @@ func _step_walker(delta: float) -> void:
 		var g := _native_game()
 		if g != null and g.call("has", OPENING_LINE):
 			talk.call("say", OPENING_LINE, walker, player_choice, world_actors)
+	if affix_powers != null and affix_powers.call("holds_hero"):  # Jailer, Frozen: it stands
+		if walker_player != null and walker_player.current_animation == &"walk":
+			walker_player.play(&"idle", BLEND_TIME)
+		return
 	if walker_player != null and walker_player.current_animation != &"walk":
 		walker_player.play(&"walk", BLEND_TIME)
 	var left := _move_speed(walker_player, WALK_SPEED) * delta
@@ -3495,6 +3593,8 @@ func _difficulty_row() -> Dictionary:
 ## A foe the hero killed: its experience (with the difficulty's bonus), levels gained, and its loot
 ## falling DROP_DELAY seconds later.
 func _reward(g: Object, piece: Node3D) -> void:
+	if piece.get_meta("illusion", false):
+		return  # an Illusionist's copy gives nothing
 	if loot == null:
 		_hero_progress(g, false)
 	if loot == null:
@@ -4532,11 +4632,17 @@ func _make_elite(piece: Node3D, rank: String, rolled: Array, name := "") -> void
 	piece.set_meta("affixes", rolled.map(func(a: Dictionary) -> String: return String(a["text"])))
 	piece.set_meta("life_scale", float(scale[0]))
 	piece.set_meta("damage_scale", float(scale[1]))
+	piece.set_meta("pack", pack_count)
+	piece.set_meta("affix_keys", rolled.map(func(a: Dictionary) -> String: return String(a["key"])))
 	for a: Dictionary in rolled:
 		if String(a["key"]) == ElitesLib.FAST:
 			piece.set_meta("speed", ElitesLib.FAST_SPEED)
+		if String(a["key"]) == ElitesLib.JUGGERNAUT:
+			piece.set_meta("life_scale", float(scale[0]) * ElitesLib.JUGGERNAUT_LIFE)
 	if not name.is_empty():
 		piece.set_meta("elite_name", name)
+	if affix_powers != null:
+		affix_powers.call("register", piece)
 	if rank != ElitesLib.MINION:
 		var glow := OmniLight3D.new()
 		glow.light_color = ElitesLib.COLOURS[rank]
@@ -4598,6 +4704,7 @@ func _populate() -> void:
 		if at == Vector3.INF:
 			return
 		var rolled: Array = elites.call("roll", rng, rank) if not rank.is_empty() else []
+		pack_count += 1
 		for k in count:
 			var off := Vector3(rng.randf_range(-6.0, 6.0), rng.randf_range(-6.0, 6.0), 0.0)
 			var spot: Vector3 = walk_map.centre_of(walk_map.nearest_walkable(at + off, 8))
@@ -6486,6 +6593,8 @@ func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: f
 				if kind != String(w.get("act", "")):
 					w["path"] = PackedVector3Array()
 				w["act"] = kind
+				if kind in ["attack", "ranged"]:
+					w["power"] = String(e["power"])  # its looks: projectile, impact (_power_looks)
 			var to := int(e["state_switch"])
 			if to >= 0 and to < slots.size() and not String(slots[to]).is_empty() and to != int(w["brain_slot"]):
 				brains.call("enter", w, to, now)
@@ -6651,6 +6760,8 @@ func _wound_foe(piece: Node3D, damage: float) -> void:
 func _hurt_foe(piece: Node3D, damage: float) -> void:
 	var g := _native_game()
 	var top: float = _life_top(piece)
+	if affix_powers != null and damage != INF:
+		damage = affix_powers.call("hurt", piece, damage, false)
 	var life := float(piece.get_meta("life", top)) - damage
 	piece.set_meta("life", life)
 	piece.set_meta("ai_off", false)  # hit, it wakes (our choice)
@@ -6735,7 +6846,7 @@ func _brain_shoot(w: Dictionary, piece: Node3D, player: AnimationPlayer, to_hero
 		var g := _native_game()
 		var length := _act_once(g, piece, TAG_ATTACK, false) if g != null else -1.0
 		if length > 0.0:
-			get_tree().create_timer(length * HIT_AT).timeout.connect(_monster_lands.bind(piece, RANGED_REACH))
+			get_tree().create_timer(length * HIT_AT).timeout.connect(_monster_shot.bind(piece, String(w.get("power", ""))))
 
 
 ## A wanderer's walk about home: rest a few seconds, then walk to a random walkable square of its area
@@ -6830,7 +6941,8 @@ func _step_hunter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: 
 			var g := _native_game()
 			var length := _act_once(g, piece, TAG_ATTACK, false) if g != null else -1.0
 			if length > 0.0:
-				get_tree().create_timer(length * HIT_AT).timeout.connect(_monster_lands.bind(piece, reach))
+				get_tree().create_timer(length * HIT_AT).timeout.connect(_monster_lands.bind(piece, reach,
+						String(w.get("power", ""))))
 		return
 	w["repath"] = float(w.get("repath", 0.0)) - delta
 	var path: PackedVector3Array = w["path"]
@@ -6847,18 +6959,95 @@ func _step_hunter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: 
 	_advance(w, piece, player, _move_speed(player, WANDER_SPEED) * s * CHASE * delta)
 
 
-## A foe's attack at its contact moment: the hero, still in reach and alive, loses life.
-func _monster_lands(piece: Node3D, reach: float) -> void:
+## A monster power's looks, from its tags (d3sno's names): Projectile Actor (0x40100), Explosion Actor
+## (0x40101), Ground Impact Actor (0x40102), Target Impact Particle (0x40105), read once per power. How
+## they are used (the projectile flies straight at PROJECTILE_SPEED, the rest at the hero hit) is ours.
+const POWER_LOOKS := {0x40100: ["projectile", 1, "Actor\\%s.acr"], 0x40101: ["explosion", 1, "Actor\\%s.acr"],
+		0x40102: ["ground", 1, "Actor\\%s.acr"], 0x40105: ["impact", 27, "Particle\\%s.prt"]}
+const PROJECTILE_SPEED := 60.0  # game units per second (ours)
+const PROJECTILE_HEIGHT := 4.0  # above the feet it leaves from and flies at (ours)
+var power_looks := {}
+func _power_looks(power: String) -> Dictionary:
+	if power_looks.has(power):
+		return power_looks[power]
+	var out := {}
+	var g := _native_game()
+	if g != null and not power.is_empty() and g.call("has", power):
+		var maps: Dictionary = (g.call("power_info", power) as Dictionary).get("maps", {})
+		for records: Array in maps.values():
+			for r: Dictionary in records:
+				var look: Array = POWER_LOOKS.get(int(r["tag"]), [])
+				if look.is_empty() or out.has(look[0]) or not (r["value"] is int) or int(r["value"]) < 0:
+					continue
+				var name := String(g.call("sno_name", look[1], int(r["value"])))
+				if not name.is_empty() and g.call("has", look[2] % name):
+					out[look[0]] = look[2] % name
+	power_looks[power] = out
+	return out
+
+
+## A power's effect shown a moment at `at` (freed after `linger` seconds).
+func _power_effect(file: String, at: Vector3, yaw := 0.0, linger := 2.0) -> void:
+	var node := effect_at(file, at, yaw)
+	if node != null:
+		get_tree().create_timer(linger).timeout.connect(func() -> void:
+			if is_instance_valid(node):
+				node.queue_free())
+
+
+## A shooting foe's shot at its contact moment: its power's projectile flies to where the hero stands
+## and the shot lands when it gets there (at once when the power has none).
+func _monster_shot(piece: Node3D, power: String) -> void:
+	if hero_dead or not is_instance_valid(piece) or piece.get_meta("dead", false) or walker == null:
+		return
+	var looks := _power_looks(power)
+	var from := piece.position + Vector3(0, 0, PROJECTILE_HEIGHT)
+	var to := walker.position + Vector3(0, 0, PROJECTILE_HEIGHT)
+	var node: Node3D = effect_at(String(looks["projectile"]), from, atan2(to.y - from.y, to.x - from.x)) \
+			if looks.has("projectile") else null
+	if node == null:
+		_monster_lands(piece, RANGED_REACH, power)
+		return
+	var fly := create_tween()
+	fly.tween_property(node, "position", to, clampf(from.distance_to(to) / PROJECTILE_SPEED, 0.1, 2.0))
+	fly.tween_callback(func() -> void:
+		node.queue_free()
+		_monster_lands(piece, RANGED_REACH, power, true))
+
+
+## A foe's attack at its contact moment: the hero, still in reach and alive, loses life; its power's
+## impact shows on the hero (and a projectile's explosion where it struck).
+func _monster_lands(piece: Node3D, reach: float, power := "", shot := false) -> void:
 	if hero_dead or not is_instance_valid(piece) or piece.get_meta("dead", false) or walker == null:
 		return
 	var d := walker.position - piece.position
+	var looks := _power_looks(power)
+	if shot:
+		for kind: String in ["explosion", "ground"]:
+			if looks.has(kind):
+				_power_effect(String(looks[kind]), walker.position)
 	if Vector2(d.x, d.y).length() > reach * 1.3:
 		return
+	if looks.has("impact"):
+		_power_effect(String(looks["impact"]), walker.position + Vector3(0, 0, PROJECTILE_HEIGHT * 0.5))
 	life -= randf_range(MONSTER_DAMAGE.x, MONSTER_DAMAGE.y) * _scalar("damage") * (1.0 - _armour_reduction()) \
 			* float(piece.get_meta("damage_scale", 1.0))
 	last_hurt = _now()
 	if sfx != null:
 		sfx.call("play_hit", "blunt", walker.global_position)
+	if life <= 0.0:
+		_hero_dies()
+	elif affix_powers != null:
+		affix_powers.call("landed", piece)  # Knockback, Nightmarish
+
+
+## Life lost to something other than a blow (an elite's affix: a pool, a burst, a beam): the
+## difficulty's damage and the hero's armour count as for a blow.
+func hurt_hero(damage: float) -> void:
+	if hero_dead or walker == null:
+		return
+	life -= damage * _scalar("damage") * (1.0 - _armour_reduction())
+	last_hurt = _now()
 	if life <= 0.0:
 		_hero_dies()
 

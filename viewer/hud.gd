@@ -58,10 +58,11 @@ void fragment() {
 
 const LIFE_BAR_SHADER := """
 shader_type canvas_item;
+uniform vec4 colour : source_color = vec4(0.72, 0.06, 0.04, 1.0);
 void fragment() {
 	float y = UV.y * 2.0 - 1.0;
-	vec3 c = vec3(0.72, 0.06, 0.04) * (1.15 - 0.6 * y * y);
-	c += vec3(0.25, 0.08, 0.05) * smoothstep(0.0, -0.9, y);
+	vec3 c = colour.rgb * (1.15 - 0.6 * y * y);
+	c += colour.rgb * 0.35 * smoothstep(0.0, -0.9, y);
 	COLOR = vec4(c, 1.0);
 }
 """
@@ -344,9 +345,7 @@ func set_life(value: float, maximum: float) -> void:
 	_fill_globe(life_globe, value / maximum if maximum > 0.0 else 0.0)
 	if frame != null:
 		var bar: Control = frame.node("health")
-		var fill := bar.get_node_or_null("LifeFill") as Control
-		if fill != null:
-			fill.size.x = float(bar.get_meta("fill_width")) * clampf(value / maximum if maximum > 0.0 else 0.0, 0.0, 1.0)
+		_set_fill(bar, value / maximum if maximum > 0.0 else 0.0)
 		bar.mouse_filter = Control.MOUSE_FILTER_PASS
 		bar.tooltip_text = "Life %d / %d" % [int(value), int(maximum)]
 	life_label.text = "%d" % int(roundf(value))
@@ -451,25 +450,44 @@ func _use_frame() -> bool:
 	res_box.size = Vector2(GLOBE_SIZE, GLOBE_SIZE)
 	res_box.scale = globe_place.size / GLOBE_SIZE
 	life_globe.get_parent().visible = false
-	var fill := ColorRect.new()  # the bar's fill (the game draws it with a shader of its own): ours
-	fill.name = "LifeFill"
-	fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var fm := ShaderMaterial.new()
-	var fs := Shader.new()
-	fs.code = LIFE_BAR_SHADER
-	fm.shader = fs
-	fill.material = fm
-	fill.position = Vector2(2, 3)
-	fill.size = bar.size - Vector2(4, 6)
-	bar.add_child(fill)
-	bar.set_meta("fill_width", fill.size.x)
+	_bar_fill(bar, Color(0.72, 0.06, 0.04), Vector2(2, 3))
+	var xp_place: Control = f.node("xp")
+	if xp_place != null:
+		_bar_fill(xp_place, Color(0.85, 0.55, 0.12), Vector2(1, 1))
 	life_label.get_parent().remove_child(life_label)
 	bar.add_child(life_label)
 	life_label.position = Vector2.ZERO
 	life_label.size = bar.size
 	life_label.add_theme_font_size_override("font_size", 12)
 	f.set_text("name", "")
+	for k: String in dialog.nodes.keys():  # the bar's experience: the frame shows it
+		if k.ends_with("progressbar_experience"):
+			(dialog.nodes[k] as Control).visible = false
 	return true
+
+
+## A fill of ours in one of the frame's bars (the game draws its fills with a shader of its own),
+## `inset` from its sides; _set_fill sets how much.
+func _bar_fill(bar: Control, colour: Color, inset: Vector2) -> void:
+	var fill := ColorRect.new()
+	fill.name = "Fill"
+	fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var fm := ShaderMaterial.new()
+	var fs := Shader.new()
+	fs.code = LIFE_BAR_SHADER
+	fm.shader = fs
+	fm.set_shader_parameter("colour", colour)
+	fill.material = fm
+	fill.position = inset
+	fill.size = bar.size - inset * 2.0
+	bar.add_child(fill)
+	bar.set_meta("fill_width", fill.size.x)
+
+
+func _set_fill(bar: Control, f: float) -> void:
+	var fill := bar.get_node_or_null("Fill") as Control
+	if fill != null:
+		fill.size.x = float(bar.get_meta("fill_width")) * clampf(f, 0.0, 1.0)
 
 
 ## Puts one of ours on the game's bar at `r` (canvas), scaled from its own size `own`.
@@ -489,12 +507,15 @@ func set_progress(level: int, xp: int, need: int, gold: int, stats: String) -> v
 			bar.mouse_filter = Control.MOUSE_FILTER_PASS
 			bar.tooltip_text = "%s %d / %d" % [word.call("Experience"), xp, need] if need > 0 else "Highest level"
 	if frame != null:
-		frame.set_value("xp", float(xp) / need if need > 0 else 1.0)
+		var xp_place: Control = frame.node("xp")
+		if xp_place != null:
+			_set_fill(xp_place, float(xp) / need if need > 0 else 1.0)
 		frame.set_text("level", str(level))
 	xp_bar.max_value = maxi(1, need)
 	xp_bar.value = xp if need > 0 else need
 	xp_bar.tooltip_text = "%s %d / %d" % [word.call("Experience"), xp, need] if need > 0 else "Highest level"
-	level_label.text = "%s %d    %s %d" % [word.call("Level"), level, word.call("Gold"), gold]
+	level_label.text = "%s %d    %s %d" % [word.call("Level"), level, word.call("Gold"), gold] if frame == null \
+			else "%s %d" % [word.call("Gold"), gold]  # the level in the frame
 	level_label.tooltip_text = stats
 
 

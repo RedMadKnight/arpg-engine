@@ -229,3 +229,20 @@ func find_path_around(from: Vector3, to: Vector3, around: Array, reach: float) -
 	for k in held:
 		astar.set_point_solid(k, false)
 	return out
+
+
+## A path as find_path over the ground alone: the objects standing on it (invisible walls, rubble, a
+## closed gate) do not stop it. A script's walk goes so (Cain running over the ledge to the bridge,
+## its invisible walls about him): the game leads its actors where the script sends them.
+func find_path_over_objects(from: Vector3, to: Vector3) -> PackedVector3Array:
+	if blocked.is_empty():
+		return find_path(from, to)
+	var held := blocked
+	blocked = {}
+	for k: Vector2i in held:
+		astar.set_point_solid(k, false)
+	var out := find_path(from, to)
+	blocked = held
+	for k: Vector2i in held:
+		astar.set_point_solid(k, true)
+	return out

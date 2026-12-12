@@ -7553,7 +7553,12 @@ func _step_follower(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta
 	w["replan"] = float(w.get("replan", 0.0)) - delta
 	if path.is_empty() or float(w["replan"]) <= 0.0:
 		w["replan"] = 0.5
-		path = walk_map.find_path(piece.position, target) if walk_map != null and not walk_map.is_empty() else PackedVector3Array()
+		if walk_map == null or walk_map.is_empty():
+			path = PackedVector3Array()
+		elif going:  # a script's walk: over the objects in its way (Cain's ledge and its walls)
+			path = walk_map.find_path_over_objects(piece.position, target)
+		else:
+			path = walk_map.find_path(piece.position, target)
 		if path.size() > 1:
 			path.remove_at(0)
 		else:
@@ -7562,6 +7567,8 @@ func _step_follower(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta
 		if player.current_animation != &"walk":
 			player.play(&"walk", BLEND_TIME)
 	var speed := _move_speed(player, WANDER_SPEED) * float(w["scale"])
+	if going and piece.has_meta("go_speed"):  # a script's run (or a walk in a given time)
+		speed = float(piece.get_meta("go_speed"))
 	if not going:
 		speed = maxf(speed, WALK_SPEED)
 	_advance(w, piece, player, speed * delta)
@@ -7939,7 +7946,7 @@ func _advance(w: Dictionary, piece: Node3D, player: AnimationPlayer, left: float
 		if d > 0.001:
 			_turn_to(piece, atan2(step.y, step.x))
 		var next := to if d <= left else piece.position + step / d * left
-		if _bumps(piece, piece.position, next):
+		if not piece.has_meta("go_to") and _bumps(piece, piece.position, next):  # (a script's walk goes through)
 			var way_round := _detour(piece, path[path.size() - 1]) if not detoured else PackedVector3Array()
 			detoured = true
 			if not way_round.is_empty():
@@ -8700,9 +8707,13 @@ func set_idle_animation(piece: Node3D, tag: int) -> bool:
 	var g := _native_game()
 	var ani := _act_animation(g, piece, tag) if g != null else ""
 	var anim := _bound_animation(g, piece, piece.get_meta("app", ""), ani) if not ani.is_empty() else null
+	var player := _actor_player(piece)
+	if anim == null and tag == TAG_NEUTRAL and piece.has_meta("first_idle"):
+		anim = piece.get_meta("first_idle")  # no Neutral of its own (Cain): back to how it stood
 	if anim == null:
 		return false
-	var player := _actor_player(piece)
+	if not piece.has_meta("first_idle") and player.has_animation(&"idle"):
+		piece.set_meta("first_idle", player.get_animation(&"idle"))
 	var lib := AnimationLibrary.new()
 	var looped := anim.duplicate() as Animation
 	looped.loop_mode = Animation.LOOP_LINEAR

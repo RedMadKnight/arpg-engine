@@ -221,6 +221,30 @@ func _timed_tick(now: int) -> void:
 			_fire_conductor(cn, EV_TIMED_ELAPSED, [PLAYER], fits)
 
 
+## A conductor's heart beats (event 11, every Interval ticks of 60 a second, filter 16): Cain's after
+## his rescue looks whether the undead are near him and cowers (EMOTE_01) or stands (NEUTRAL).
+func _conductor_beats(now: int) -> void:
+	for cn: String in conductors.keys():
+		var c: Dictionary = conductors[cn]
+		if c["stopped"]:
+			continue
+		for list: Array in [c["global"], c["listen"]]:
+			for l: Dictionary in list.duplicate():
+				var msg: Dictionary = l["msg"]
+				if int(msg["event"]) != EV_HEART_BEAT:
+					continue
+				var every := 1000
+				for f: Dictionary in msg["filters"]:
+					if int(f["kind"]) == FILTER_INTERVAL and int(f["value"]) > 0:
+						every = int(f["value"]) * 1000 / 60
+				var key := "%s|%s" % [cn, l["handler"]]
+				if not beats.has(key):
+					beats[key] = now + every
+				elif now >= int(beats[key]):
+					beats[key] = now + every
+					_fire_conductor(cn, EV_HEART_BEAT, [PLAYER], func(m: Dictionary) -> bool: return m == msg)
+
+
 func _note(text: String) -> void:
 	messages.append(text)
 	if messages.size() > 200:
@@ -746,6 +770,7 @@ func _process(_delta: float) -> void:
 	var now := Time.get_ticks_msec()
 	if not timed.is_empty():
 		_timed_tick(now)
+	_conductor_beats(now)
 	_step_queues()
 	for t: Dictionary in threads.duplicate():
 		var waiting_talk: bool = t["wait"] == "conversation" and main.talk != null and String(main.talk.get("current")) != ""
@@ -1555,14 +1580,31 @@ func _build_hydra() -> void:
 		if piece != null and main.walker != null:
 			piece.position = main.walker.position + Vector3(3.0, 3.0, 0.0)
 		return [])
-	for walk_name in ["QActorWalkToLocation", "QActorRunToLocation"]:
+	# A walk goes at the actor's walking pace; a run or a sprint at a runner's (main.WALK_SPEED, the
+	# hero's); QActorMoveToLocationWithinTime (actor, where, animation, seconds) as fast as it takes to
+	# be there in its time (Cain running to the bridge in 2 s, ahead of the skeletons).
+	for walk_name in ["QActorWalkToLocation", "QActorRunToLocation", "QActorRunToFrontOf", "QActorWalkToFrontOf",
+			"QActorMoveToFrontOf", "QActorMoveToLocation", "QActorMoveToLocationWithinTime",
+			"QActorTownWalkToLocation", "QActorSprintToLocation", "QActorRunToLocationSpider"]:
 		var wn: String = walk_name
-		h.set_value(wn, func(a: Array) -> Array:  # (actor, where: an actor)
+		h.set_value(wn, func(a: Array) -> Array:  # (actor, where: an actor, ...)
 			var piece: Node3D = _piece(Lua._arg(a, 0))
 			var to: Variant = Lua._arg(a, 1)
 			_note("%s %s %s" % [wn, _shown(Lua._arg(a, 0)), _shown(to)])
 			if piece != null and to is float:
-				piece.set_meta("go_to", _position(to))
+				var at := _position(to)
+				piece.set_meta("go_to", at)
+				var speed := 0.0
+				if wn.contains("Run") or wn.contains("Sprint"):
+					speed = main.WALK_SPEED
+				var secs: Variant = Lua._arg(a, 3)
+				if wn.ends_with("WithinTime") and secs is float and float(secs) > 0.0:
+					var flat := Vector2(at.x - piece.position.x, at.y - piece.position.y).length()
+					speed = maxf(flat / float(secs), main.WANDER_SPEED)
+				if speed > 0.0:
+					piece.set_meta("go_speed", speed)
+				else:
+					piece.remove_meta("go_speed")
 			return [])
 	# (actor, anim tag): the actor's idle becomes that animation (zombies eating bodies), or it plays
 	# it once
@@ -1632,7 +1674,8 @@ func _build_hydra() -> void:
 		var reach := float(Lua._arg(a, 1)) if Lua._arg(a, 1) is float else 40.0
 		for id: float in actors:
 			var o: Dictionary = actors[id]
-			if o.get("spawned", false) and o["alive"] and _position(id).distance_to(at) <= reach:
+			var foe: bool = o.get("spawned", false) or (o["piece"] != null and is_instance_valid(o["piece"]) 					and main._foe(o["piece"]))  # placed ones too (Cain's first skeletons)
+			if foe and o["alive"] and _position(id).distance_to(at) <= reach:
 				return [true]
 		return [false])
 	h.set_value("ActorAddAITarget", func(a: Array) -> Array:  # (actor, target): it wakes to fight

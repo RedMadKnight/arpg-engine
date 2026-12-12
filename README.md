@@ -278,6 +278,13 @@ spawner (one waiting for a script's ActorEnableAI) does not hold back another wa
 Start Disabled (tag 0x80801) is unseen until a script's ActorEnable: Cain comes out of the door
 first and the skeletons after him, and the Cain of the bridge comes when the first leaves (portals
 keep theirs). A scene's walk that others block near its goal (within CROWD_ARRIVE) ends there.
+A script's walk goes at its own pace: a run or sprint at a runner's, QActorMoveToLocationWithinTime
+as fast as it takes to be there in its time (Cain reaches the bridge in 2 s and the jump in 1.4 s,
+the skeletons start after him, as the script's waits have it); it goes over the objects standing on
+the ground (the bridge's invisible walls) and through the actors in its way, as the game leads its
+actors in a scene. Conductors hear heart beats (event 11, every Interval ticks): after his rescue
+Cain cowers (EMOTE_01) while the undead are near him and stands again when they are gone; an actor
+with no Neutral animation of its own goes back to how it stood.
 Every script's machine first runs the game's own library, `Script\HydraInit.scr` (EscortWarp,
 AllDead, CallOnTable and the rest), so the scripts find the global functions they call. A trigger
 whose message names an actor SNO (filter 4: Leah at Old Tristram's gate) waits for that actor, not

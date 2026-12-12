@@ -248,10 +248,7 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 		return [])
 
 	# --- moving, facing, animations (the queued ones go at once: ours have no queue but the walk) ---
-	for walk in ["QActorRunToFrontOf", "QActorWalkToFrontOf", "QActorMoveToFrontOf", "QActorMoveToLocation",
-			"QActorMoveToLocationWithinTime", "QActorTownWalkToLocation", "QActorSprintToLocation",
-			"QActorRunToLocationSpider"]:
-		h.set_value(walk, h.get_value("QActorWalkToLocation"))
+	# (the walks and runs to a place: scripting.gd, each at its own pace)
 	h.set_value("QActorWalkForward", nothing)
 	for face in ["ActorSnapFaceActor", "ActorLookAtActor", "QActorFaceActor"]:
 		h.set_value(face, func(a: Array) -> Array:  # (actor, toward)

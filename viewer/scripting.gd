@@ -1537,7 +1537,7 @@ func _build_hydra() -> void:
 				list = "ConversationList\\%s.cnl" % x
 		var convs := list_conversations(list) if not list.is_empty() else []
 		if not convs.is_empty():
-			_say(String(convs.pick_random()), id if id is float else null)
+			_say(String(convs.pick_random()), id if id is float else null, false)  # chatter: again and again
 		return [])
 	h.set_value("GetMarkerTagGenericScriptConversation", func(a: Array) -> Array:
 		return [_marker_sno(Lua._arg(a, 0), TAG_GENERIC_CONVERSATION, 12)])
@@ -1934,8 +1934,22 @@ func _conversation(a: Array) -> String:
 	return ""
 
 
-func _say(conversation: String, id: Variant) -> void:
+## A conversation this hero heard already, and not one the game repeats (its name says Periodic).
+func _heard_before(conversation: String) -> bool:
+	return main.quests != null and (main.quests.get("heard") as Dictionary).has(conversation) \
+			and not conversation.containsn("periodic")
+
+
+## `once`: a conversation the script plays (not chatter from a list) is said once per hero; heard
+## before, it is over at once for the scripts waiting on it.
+func _say(conversation: String, id: Variant, once := true) -> void:
 	if conversation.is_empty() or not g.call("has", conversation):
+		return
+	if once and _heard_before(conversation):  # a world's script runs again each time the hero comes back
+		_note("heard before " + conversation.get_file().get_basename())
+		(func() -> void:
+			conversation_started(conversation)
+			conversation_played(conversation)).call_deferred()
 		return
 	var speaker: Node3D = null
 	if id is float and actors.has(id):

@@ -3986,7 +3986,7 @@ func _face_pointer(delta: float) -> void:
 
 
 ## The hero's own line when a game begins (Player_EnteredGame_Float, one per class): said at his
-## first step, once per hero played.
+## first step in his first game only (heard, it is not said again).
 const OPENING_LINE := "Conversation\\Player_EnteredGame_Float.cnv"
 var opening_due := false
 
@@ -4000,7 +4000,7 @@ func _step_walker(delta: float) -> void:
 	if opening_due and talk != null and String(talk.get("current")).is_empty():
 		opening_due = false
 		var g := _native_game()
-		if g != null and g.call("has", OPENING_LINE):
+		if g != null and g.call("has", OPENING_LINE) and not _read_lore(OPENING_LINE):
 			talk.call("say", OPENING_LINE, walker, player_choice, world_actors)
 	if affix_powers != null and affix_powers.call("holds_hero"):  # Jailer, Frozen: it stands
 		if walker_player != null and walker_player.current_animation == &"walk":

@@ -24,6 +24,14 @@ const HUD_SKIP := ["hp_bar_template", "hp_bar_template_player", "hp_bar_normal",
 const HUD_SLOTS := ["game_activeSkillRight", "game_skill_hotbar_1", "game_skill_hotbar_2", "game_skill_hotbar_3",
 		"game_skill_hotbar_4", "game_potion"]
 var dialog: Control = null  # the game's bar, once the game is open
+var frame: Control = null   # the game's player frame (ConsoleHUD.ui) at the bottom left
+const FRAME_SKIP := ["hp_bar_normal", "hp_bar_minion", "hp_bar_special", "hp_bar_bounty", "hp_bar_avenger", "online",
+		"fastaccessmenu", "eventlist", "cooplootp1trail", "cooplootp1", "cooplootfx", "buffs", "buffs1", "skillsparent",
+		"hudnotify", "potionwindow", "potionicon", "potioncooldownguttercover", "potioncooldowncover",
+		"potioncooldownspark", "anim_cooldownwhiteout", "potionbutton", "potioncountshadow", "potioncount", "death",
+		"divider", "lowhealth", "paragonxp", "apprenticewings", "crown", "mailnotifyp1solo",
+		"poolsofreflectionxpmarker", "lostfx", "expiredfx", "durability", "lowhp_glow", "resource2", "resource3",
+		"player2", "player3", "player4"]
 
 const SLOT_KEYS := ["RMB", "1", "2", "3", "4", "R"]  # the last: the potion (main.gd: their bound keys)
 const POTION_SLOT := 5
@@ -44,6 +52,16 @@ void fragment() {
 	vec3 c = level <= fill ? colour.rgb * (0.45 + 0.75 * (1.0 - r * r)) : vec3(0.04, 0.03, 0.03);
 	c += vec3(0.35) * smoothstep(0.55, 0.0, length(p - vec2(-0.35, -0.45)));  // a glint
 	c = mix(c, vec3(0.45, 0.35, 0.2), smoothstep(0.88, 0.97, r));               // the rim
+	COLOR = vec4(c, 1.0);
+}
+"""
+
+const LIFE_BAR_SHADER := """
+shader_type canvas_item;
+void fragment() {
+	float y = UV.y * 2.0 - 1.0;
+	vec3 c = vec3(0.72, 0.06, 0.04) * (1.15 - 0.6 * y * y);
+	c += vec3(0.25, 0.08, 0.05) * smoothstep(0.0, -0.9, y);
 	COLOR = vec4(c, 1.0);
 }
 """
@@ -324,6 +342,13 @@ func _fill_globe(rect: ColorRect, f: float) -> void:
 
 func set_life(value: float, maximum: float) -> void:
 	_fill_globe(life_globe, value / maximum if maximum > 0.0 else 0.0)
+	if frame != null:
+		var bar: Control = frame.node("health")
+		var fill := bar.get_node_or_null("LifeFill") as Control
+		if fill != null:
+			fill.size.x = float(bar.get_meta("fill_width")) * clampf(value / maximum if maximum > 0.0 else 0.0, 0.0, 1.0)
+		bar.mouse_filter = Control.MOUSE_FILTER_PASS
+		bar.tooltip_text = "Life %d / %d" % [int(value), int(maximum)]
 	life_label.text = "%d" % int(roundf(value))
 	life_globe.tooltip_text = "Life %d / %d" % [int(value), int(maximum)]
 
@@ -371,9 +396,10 @@ func use_game() -> bool:
 	move_child(dialog, 0)
 	var row: Control = life_globe.get_parent().get_parent()
 	row.visible = false
-	for pair: Array in [[life_globe, Rect2(149, 611, 101, 101)], [resource_globe, Rect2(710, 611, 101, 101)]]:
-		var box: Control = (pair[0] as Control).get_parent()
-		_move(box, pair[1], Vector2(GLOBE_SIZE, GLOBE_SIZE))
+	if not _use_frame():
+		for pair: Array in [[life_globe, Rect2(149, 611, 101, 101)], [resource_globe, Rect2(710, 611, 101, 101)]]:
+			var box: Control = (pair[0] as Control).get_parent()
+			_move(box, pair[1], Vector2(GLOBE_SIZE, GLOBE_SIZE))
 	for i in mini(slots.size(), HUD_SLOTS.size()):
 		var r: Rect2 = dialog.call("canvas_rect", HUD_SLOTS[i])
 		if r.size == Vector2.ZERO:
@@ -387,6 +413,62 @@ func use_game() -> bool:
 	for which: String in ["skills", "inventory", "quests", "menu"]:
 		var w := which
 		dialog.on("button_" + which, func() -> void: panel_clicked.emit(w))
+	return true
+
+
+## The player frame of the game's console screen (ConsoleHUD.ui, player 1: its frame and glass, the
+## life bar, the experience bar, the level): the game's PC frame around the globes is a 3-D actor
+## that the console builds have not. Our resource globe in its globe's place, our life in its bar;
+## our life globe is not shown.
+func _use_frame() -> bool:
+	var f: Control = UiDialogLib.build("ConsoleHUD", "", FRAME_SKIP)
+	if f == null:
+		return false
+	f.set_meta("no_tr", true)
+	var all: Array = [f]
+	var i := 0
+	while i < all.size():  # it only shows: the world under it takes the mouse
+		if all[i] is Control:
+			(all[i] as Control).mouse_filter = Control.MOUSE_FILTER_IGNORE
+		all.append_array(all[i].get_children())
+		i += 1
+	add_child(f)
+	for k: String in f.nodes.keys():  # the creatures' bars: not the player's frame
+		if k.contains("hp_bar"):
+			(f.nodes[k] as Control).visible = false
+	f.show_node("player1", true)
+	var globe_place: Control = f.node("resource1")
+	var bar: Control = f.node("health")
+	if globe_place == null or bar == null:
+		f.queue_free()
+		return false
+	frame = f
+	var res_box: Control = resource_globe.get_parent()
+	res_box.get_parent().remove_child(res_box)
+	globe_place.add_child(res_box)
+	res_box.position = Vector2.ZERO
+	res_box.custom_minimum_size = Vector2.ZERO
+	res_box.size = Vector2(GLOBE_SIZE, GLOBE_SIZE)
+	res_box.scale = globe_place.size / GLOBE_SIZE
+	life_globe.get_parent().visible = false
+	var fill := ColorRect.new()  # the bar's fill (the game draws it with a shader of its own): ours
+	fill.name = "LifeFill"
+	fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var fm := ShaderMaterial.new()
+	var fs := Shader.new()
+	fs.code = LIFE_BAR_SHADER
+	fm.shader = fs
+	fill.material = fm
+	fill.position = Vector2(2, 3)
+	fill.size = bar.size - Vector2(4, 6)
+	bar.add_child(fill)
+	bar.set_meta("fill_width", fill.size.x)
+	life_label.get_parent().remove_child(life_label)
+	bar.add_child(life_label)
+	life_label.position = Vector2.ZERO
+	life_label.size = bar.size
+	life_label.add_theme_font_size_override("font_size", 12)
+	f.set_text("name", "")
 	return true
 
 
@@ -406,6 +488,9 @@ func set_progress(level: int, xp: int, need: int, gold: int, stats: String) -> v
 		if bar != null:
 			bar.mouse_filter = Control.MOUSE_FILTER_PASS
 			bar.tooltip_text = "%s %d / %d" % [word.call("Experience"), xp, need] if need > 0 else "Highest level"
+	if frame != null:
+		frame.set_value("xp", float(xp) / need if need > 0 else 1.0)
+		frame.set_text("level", str(level))
 	xp_bar.max_value = maxi(1, need)
 	xp_bar.value = xp if need > 0 else need
 	xp_bar.tooltip_text = "%s %d / %d" % [word.call("Experience"), xp, need] if need > 0 else "Highest level"

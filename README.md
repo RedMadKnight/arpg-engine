@@ -803,6 +803,10 @@ The game's own windows are used in place of ours once the game folder is open:
   <Class>Description1-3 by the skill icons), their "|5his:her;" parts for the chosen gender.
 - **options** (`Options.ui`, its controls window): our pages (video, sound, gameplay, keys) and
   buttons inside the game's frame; the game's own rows are not used.
+- **player frame** (`ConsoleHUD.ui`, player 1): at the bottom left, the game's frame and glass with
+  our resource globe in its globe, the life in its bar (the fill ours: the game draws it with a shader),
+  the experience and the level. The PC frame around the globes is a 3-D actor that the console
+  builds have not.
 - **quest tracker** (`EventText.ui`): at the right under the minimap, the quest's name in its
   title font and our lines (steps done ticked, the current objectives with their counts) in its text
   font.

@@ -400,6 +400,8 @@ func _apply_view_args() -> void:
 
 
 func _process(_delta: float) -> void:
+	if through != null and walker != null and is_instance_valid(walker) and walker.is_inside_tree():
+		through.set_shader_parameter("hero_at", walker.global_position)
 	loading_input_off = false  # a frame of the main loop: the build is over
 	if worker != null:
 		status_label.text = "%s... %d s" % [work_label, (Time.get_ticks_msec() - work_started) / 1000]
@@ -8135,11 +8137,26 @@ const SILHOUETTE_SHADER := preload("res://viewer/silhouette.gdshader")
 
 
 ## The hero's meshes get an overlay that shows them through roofs and walls (viewer/silhouette.gdshader).
+## Its own body (an upright cylinder around it, from its meshes' bounds) does not hide it: kept up to
+## date where it stands in `_process`.
+var through: ShaderMaterial = null
+
+
 func _show_through(piece: Node3D) -> void:
 	var overlay := ShaderMaterial.new()
 	overlay.shader = SILHOUETTE_SHADER
+	var top := 0.0
+	var inv := piece.global_transform.affine_inverse() if piece.is_inside_tree() else Transform3D.IDENTITY
 	for mesh: Node in piece.find_children("*", "MeshInstance3D", true, false):
-		(mesh as MeshInstance3D).material_overlay = overlay
+		var mi := mesh as MeshInstance3D
+		mi.material_overlay = overlay
+		var box: AABB = (inv * mi.global_transform) * mi.get_aabb() if piece.is_inside_tree() else mi.get_aabb()
+		for i in 8:
+			top = maxf(top, box.get_endpoint(i).y)
+	var height := top * piece.scale.y + 0.5
+	overlay.set_shader_parameter("hero_reach", height * 0.45)  # its arms' span (the meshes' bounds run wide)
+	overlay.set_shader_parameter("hero_height", height)
+	through = overlay
 
 
 

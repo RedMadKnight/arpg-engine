@@ -1,10 +1,11 @@
 ## The hero's inventory (I): the equipped items on a paper doll, the backpack of 10 x 6 cells, the
 ## gold and the hero's details (attributes, damage, armour, life). A left click on a carried item
 ## equips it (the item that was there goes to its place), a left click on an equipped item takes it
-## off, a right click on a carried item drops it on the ground. Items can be dragged too: within the
-## backpack (onto another item they swap places), onto a slot of the doll (put on there), from the
-## doll into the backpack (taken off there), to and from a shop (sold, bought) and out of the
-## window (dropped on the ground). The words are the game's own
+## off, a right click on a carried item drops it on the ground. A press on an item holds it at once:
+## it follows the pointer until the button is let go, and is put where it is let go: a backpack cell
+## (onto another item they swap places), a slot of the doll (put on there), the shop (sold), the
+## window elsewhere (nothing), the world (dropped on the ground). A short press without moving is a
+## click. Items bought are dragged from the shop onto the backpack or the doll. The words are the game's own
 ## (game_text.gd), the icons the item actors' inventory images (d3sno layouts inv_image: a frame
 ## hash of the game's Textures\2DInventory* atlases, per hero class), an item two cells tall when its
 ## image is (as the game draws weapons and most armour).
@@ -105,6 +106,7 @@ func refresh() -> void:
 	for slot: int in DOLL:
 		var spec: Array = DOLL[slot]
 		var cell := _cell(spec[1] * CELL, spec[2] * CELL)
+		cell.set_meta("slot", slot)
 		doll.add_child(cell)
 		var it: Dictionary = equipped.get(slot, {})
 		if it.is_empty():
@@ -112,17 +114,12 @@ func refresh() -> void:
 			cell.set_drag_forwarding(Callable(), _can_drop_doll.bind(slot), _drop_doll.bind(slot))
 			continue
 		_fill(cell, it)
-		cell.set_drag_forwarding(func(_at: Vector2) -> Variant: return _drag({"from": "doll", "slot": slot, "item": it}),
-				_can_drop_doll.bind(slot), _drop_doll.bind(slot))
+		cell.set_drag_forwarding(Callable(), _can_drop_doll.bind(slot), _drop_doll.bind(slot))  # from the shop
 		cell.gui_input.connect(func(e: InputEvent) -> void:
 			var mb := e as InputEventMouseButton
-			if mb != null and not mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
-				if main.call("socket_into", it):  # a gem being set goes into this item
-					refresh()
-					return
-				main.call("unequip", slot)
-				changed.emit()
-				refresh())
+			if mb != null and mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
+				_grab({"from": "doll", "slot": slot, "item": it}, cell)
+				accept_event())
 	for x in COLUMNS:
 		for y in ROWS:
 			var empty := _cell(Vector2(x, y) * CELL, Vector2(CELL, CELL))
@@ -145,66 +142,132 @@ func refresh() -> void:
 			n.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			cell.add_child(n)
 		var item: Dictionary = entry["item"]
-		cell.set_drag_forwarding(func(_at: Vector2) -> Variant: return _drag({"from": "bag", "item": item}),
-				_can_drop_bag.bind(cell), _drop_bag.bind(cell))
+		cell.set_drag_forwarding(Callable(), _can_drop_bag.bind(cell), _drop_bag.bind(cell))  # from the shop
 		cell.gui_input.connect(func(e: InputEvent) -> void:
 			var mb := e as InputEventMouseButton
-			if mb == null or mb.pressed:  # on release: a press may begin a drag instead
+			if mb == null:
 				return
-			if mb.button_index == MOUSE_BUTTON_LEFT:
-				if not main.call("socket_into", item):  # a gem being set goes into this item, else equip
-					main.call("equip", item)
-			elif mb.button_index == MOUSE_BUTTON_RIGHT:
+			if mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
+				_grab({"from": "bag", "item": item}, cell)
+				accept_event()
+			elif not mb.pressed and mb.button_index == MOUSE_BUTTON_RIGHT and held.is_empty():
 				main.call("use_carried", item)  # a potion drunk, anything else dropped
-			changed.emit()
-			refresh())
+				changed.emit()
+				refresh())
 	gold_label.text = "%s: %d" % [_word("Gold"), int(main.get("gold"))]
 	details.text = String(main.call("details_text"))
 
 
-## Dragging: the item's image under the pointer; what is dragged is kept for a drop out of the window.
-var dragging: Dictionary = {}
+## The item held: its image follows the pointer every frame (over everything, its own layer).
+var held: Dictionary = {}
+var held_layer: CanvasLayer
+var held_view: TextureRect
+var held_from: Control      # its cell, dimmed while it is held
+var held_at := Vector2.ZERO  # where the press was
+var held_since := 0
+var held_moved := false
+const CLICK_MS := 300        # a press let go sooner, without moving, is a click
+const CLICK_MOVE := 6.0      # pixels
 
 
-func _drag(data: Dictionary) -> Variant:
-	var tex := icon(data["item"])
-	var shown := Control.new()
-	var r := TextureRect.new()
-	r.texture = tex
-	r.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	r.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	r.size = Vector2(CELL, CELL * (2 if is_tall(data["item"]) else 1))
-	r.position = -r.size / 2
-	r.modulate.a = 0.85
-	shown.add_child(r)
-	if tex == null:
-		var l := Label.new()
-		l.text = String(main.call("_item_name", data["item"]))
-		shown.add_child(l)
-	set_drag_preview(shown)
-	dragging = data
-	return data
-
-
-func _notification(what: int) -> void:
-	if what != NOTIFICATION_DRAG_END or dragging.is_empty():
+func _grab(data: Dictionary, cell: Control) -> void:
+	if not held.is_empty():
 		return
-	var data := dragging
-	dragging = {}
-	if get_viewport().gui_is_drag_successful() or main == null:
+	held = data
+	held_from = cell
+	held_at = pointer
+	held_since = Time.get_ticks_msec()
+	held_moved = false
+	if held_layer == null:
+		held_layer = CanvasLayer.new()
+		held_layer.layer = 100
+		add_child(held_layer)
+		held_view = TextureRect.new()
+		held_view.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		held_view.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		held_view.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		held_layer.add_child(held_view)
+	held_view.texture = icon(data["item"])
+	held_view.size = Vector2(CELL, CELL * (2 if is_tall(data["item"]) else 1)) * 1.1
+	held_view.modulate.a = 0.9
+	held_view.visible = false  # shown once it moves: a click does not flicker
+	_follow()
+
+
+func _follow() -> void:
+	if held_view != null:
+		held_view.position = pointer - held_view.size / 2
+
+
+func _process(_delta: float) -> void:
+	if held.is_empty():
 		return
-	var over := get_viewport().gui_get_hovered_control()
-	var shop: Control = main.get("shop_panel")
-	for panel: Control in [self, shop]:  # let go over this window or the shop: nothing happens
-		if over != null and panel != null and panel.visible and (over == panel or panel.is_ancestor_of(over)):
-			return
-	# let go over the world: dropped on the ground (from the doll: taken off first)
-	if data["from"] == "doll":
-		main.call("unequip", int(data["slot"]))
-	if data["from"] in ["bag", "doll"]:
+	if not visible:  # the window closed under it: put back
+		_let_go(false)
+		return
+	pointer = get_viewport().get_mouse_position()
+	if not held_moved and pointer.distance_to(held_at) > CLICK_MOVE:
+		held_moved = true
+		held_view.visible = true
+		if is_instance_valid(held_from):
+			held_from.modulate.a = 0.35
+	_follow()
+
+
+## Whether the pointer is over `c` (the viewport's coordinates).
+func _over(c: Control) -> bool:
+	return c != null and c.is_visible_in_tree() and Rect2(c.get_global_transform_with_canvas().origin, c.size).has_point(pointer)
+
+
+func _let_go(put := true) -> void:
+	var data := held
+	held = {}
+	if held_view != null:
+		held_view.visible = false
+	if is_instance_valid(held_from):
+		held_from.modulate.a = 1.0
+	if not put or data.is_empty() or main == null:
+		return
+	var from := String(data["from"])
+	if not held_moved and Time.get_ticks_msec() - held_since < CLICK_MS:  # a click
+		if not main.call("socket_into", data["item"]):  # a gem being set goes into this item, else
+			if from == "bag":
+				main.call("equip", data["item"])
+			else:
+				main.call("unequip", int(data["slot"]))
+	elif _over(bag):
+		var c := _bag_cell_at(bag, Vector2.ZERO)
+		if from == "bag":
+			main.call("move_carried", data["item"], c.x, c.y)
+		else:
+			main.call("unequip", int(data["slot"]), c.x, c.y)
+	elif _doll_slot() >= 0:
+		var slot := _doll_slot()
+		if from == "bag" and slot in (main.call("_slots_for", data["item"]) as Array):
+			main.call("equip", data["item"], slot)
+		elif from == "doll" and slot != int(data["slot"]) and slot in (main.call("_slots_for", data["item"]) as Array):
+			main.call("unequip", int(data["slot"]))
+			main.call("equip", data["item"], slot)  # a ring to the other hand
+	elif main.get("shop_panel") != null and _over(main.get("shop_panel")):
+		if from == "doll":
+			main.call("unequip", int(data["slot"]))
+		main.call("use_carried", data["item"])  # with the shop open: sold (quest items refused)
+	elif _over(self):
+		pass  # let go over the window elsewhere: it stays where it was
+	else:  # over the world: dropped on the ground (from the doll: taken off first)
+		if from == "doll":
+			main.call("unequip", int(data["slot"]))
 		main.call("drop_carried", data["item"])
 	changed.emit()
 	refresh()
+
+
+## The doll's slot under the pointer, or -1.
+func _doll_slot() -> int:
+	for c: Node in doll.get_children():
+		if c is Control and c.has_meta("slot") and not c.is_queued_for_deletion() and _over(c as Control):
+			return int(c.get_meta("slot"))
+	return -1
 
 
 ## The pointer as the last mouse motion gave it (the viewport's own coordinates).
@@ -214,6 +277,10 @@ var pointer := Vector2.ZERO
 func _input(event: InputEvent) -> void:
 	if event is InputEventMouse:
 		pointer = (event as InputEventMouse).position
+	var mb := event as InputEventMouseButton
+	if mb != null and not mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT and not held.is_empty():
+		_let_go()  # let go anywhere: in the window, over the shop or over the world
+		get_viewport().set_input_as_handled()
 
 
 ## The backpack cell under the pointer (a forwarded drop's position is not the target cell's own).

@@ -287,6 +287,13 @@ the camera comes in to just before them; when that would bring it nearer than 45
 distance it rises to a steeper angle instead, and it goes back to the chosen distance and angle once
 the way is clear, smoothly both ways.
 
+**Items are held while the button is down** (`viewer/inventory.gd`, ours): a press on an item in the
+backpack or on the doll picks it up at once; its image follows the pointer every frame and it goes
+where the button is let go: a backpack cell (swapping with an item there), a slot of the doll, the
+shop (sold), the window elsewhere (stays put) or the world (dropped on the ground). A short press
+without moving is still a click (equip, take off). The hero's see-through overlay no longer marks
+the hero's own limbs: what stands in front within the hero's own upright cylinder does not count.
+
 **Music and buttons**: the start screens and the loading screen play the game's title screen
 playlist (music_titlescreen.mus), until the world's own music starts. Buttons click
 (UI_Generic_Button_Click, in the menus UI_Console_mainMenu_click) and the menus' buttons sound when

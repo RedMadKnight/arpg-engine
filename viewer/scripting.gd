@@ -80,10 +80,9 @@ var threads: Array = []       # [{"thread", "vm", "until" (ms), "wait": "convers
 var inside := {}              # "id|script|message" -> true while the hero is inside
 var beats := {}               # "id|script|message" -> next beat (ms)
 var missing := {}             # Hydra names not done yet, logged once
-var spawned_count := {}       # spawner id -> how many it put out
-## How many each spawner has put out, by its place ("world|name|x,y,z"): kept across worlds and in the
-## hero's save, so that a wave fought once does not come again (ours: the game keeps its own state).
-var spawned_by_place := {}
+var spawned_count := {}       # spawner id -> how many it put out (afresh each time the world is
+                              # built, as its placed monsters are: a portal's Summoners come back,
+                              # and so does what comes out of it)
 ## The scenes (conductors of three phases or more) that have run to their end: not started again,
 ## kept in the save (ours: the gate's waves and Leah's inn are fought once).
 var conductors_done := {}
@@ -276,8 +275,6 @@ func world_ready(entries: Array) -> void:
 			spawners.append(id)
 			# AI Disabled on a spawner: it waits for a script's ActorEnableAI (the gate's waves 2 and 3)
 			actors[id]["dormant"] = int(tags.get(TAG_AI_DISABLED, 0)) != 0
-			if spawned_by_place.has(_place_key(id)):
-				spawned_count[id] = int(spawned_by_place[_place_key(id)])
 		elif piece != null and int(tags.get(TAG_AI_DISABLED, 0)) != 0:
 			piece.set_meta("ai_off", true)  # stands as placed (eating, sleeping) until a script wakes it
 	_group_ranges(by_group)
@@ -1078,13 +1075,6 @@ func _entry_holds(e: Dictionary) -> bool:
 
 # --- spawners ---
 
-## A marker's place, the same in every load of its world.
-func _place_key(id: float) -> String:
-	var at: Vector3 = actors[id]["marker"]["position"]
-	return "%s|%s|%d,%d,%d" % [String(main.current_hero.get("world", "")), actors[id]["name"],
-			roundi(at.x), roundi(at.y), roundi(at.z)]
-
-
 ## Ours, not the data's: a quest step that wants a group killed whose spawners still sleep (AI
 ## Disabled, waiting for a scene) while none of its monsters lives near the hero waits STALL_MS, then
 ## the scene starters near the hero (GenericConductorStartOnActorInRangeOfSelf) fire as if he came
@@ -1173,12 +1163,10 @@ func _spawn_ready() -> void:
 					monster = "Actor\\" + n + ".acr"
 		if not g.call("has", monster):
 			spawned_count[id] = most
-			spawned_by_place[_place_key(id)] = most
 			_note("%s: no %s to put out" % [a["name"], monster.get_file()])
 			continue
 		var at: Vector3 = a["marker"]["position"] + Vector3(randf_range(-2.0, 2.0), randf_range(-2.0, 2.0), 0.0)
 		spawned_count[id] = int(spawned_count.get(id, 0)) + 1
-		spawned_by_place[_place_key(id)] = spawned_count[id]
 		a["spawn_at"] = Time.get_ticks_msec() + maxi(_ticks(tags, TAG_NEXT_SPAWN_MIN, TAG_NEXT_SPAWN_DELTA), 250)
 		var groups := []
 		for t in [TAG_PRIMARY_GROUP, TAG_SECONDARY_GROUP]:
@@ -1399,9 +1387,8 @@ func _build_hydra() -> void:
 					act["hidden"] = false
 				elif n == "ActorKill":  # it dies where it stands (a monster struck, a gizmo its Death)
 					act["alive"] = false
-					if spawners.has(id):  # a spawner killed puts out no more, after a load too
+					if spawners.has(id):  # a spawner killed puts out no more (until the world is built again)
 						spawned_count[id] = _most(id)
-						spawned_by_place[_place_key(id)] = _most(id)
 					var piece := _piece(id)
 					if piece != null:
 						main.kill_scripted(piece)

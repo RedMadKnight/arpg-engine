@@ -11,7 +11,8 @@
 ##  - those that come down by themselves (gizmo 60: stones, rocks, dropping logs, grates, punji
 ##    traps, censers) when the hero comes within NEAR of them.
 ## Set off, a trap plays its Death 1 (the fall), its sounds of messages 17 and 22 play at once and
-## those of 25 as it lands (the roll, the crash). Landed, it flies apart as a broken thing does and
+## those of 25 as it lands (the roll, the crash). Landed, it shows its broken look (BROKEN_LOOK), flies
+## apart as a broken thing does and
 ## its remains sink away after REMAINS_TIME, and every monster within its reach (its size; a log's
 ## along its roll) takes TRAP_SHARE of its life (an elite ELITE_SHARE): the hero is not hurt.
 extends RefCounted
@@ -31,6 +32,10 @@ const SOUND_MESSAGES := [17, 22, 25]
 const LAND_HEIGHT := 1.5    # world units: a bone this near the floor has landed
 const LAND_CHECK := 0.05
 const OWN_FALL := 0.3       # a Death 1 shorter than this is a pose, not a fall
+## The appearance's look of a trap broken on the floor: hash33 "b", the second look, which draws the
+## loose pieces (a brazier's shards and coals, a chandelier's arms) its bones carry apart, where "a"
+## draws it whole (our reading of the looks' drawn parts).
+const BROKEN_LOOK := 98
 const GRAVITY := 80.0       # world units a second squared, of a fall the game leaves to physics (ours)
 
 var main: Node = null
@@ -221,6 +226,7 @@ func _lands(t: Dictionary) -> void:
 		return
 	_strikes(t)
 	var g: Object = main.call("_native_game")
+	main.call("_set_look", piece, BROKEN_LOOK)  # its pieces in place of the whole (a chandelier's arms)
 	main.call("_shatter", g, piece, true)
 	var sink: Tween = main.create_tween()
 	sink.tween_interval(float(main.get("REMAINS_TIME")))

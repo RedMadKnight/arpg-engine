@@ -32,6 +32,9 @@ const PAN_SPEED := 90.0      # game units a second (ours)
 const PAN_MOST := 2000.0     # game units from the hero (ours)
 const ICON := 18.0           # pixels
 const DESTINATION := "Textures\\MapIconMarkerDestination.tex"
+const WAY_ON := "Textures\\Marker_DungeonExit.tex"        # a way on (ours: the game's own icons)
+const WAY_BACK := "Textures\\Marker_DungeonEntrance.tex"  # a way back
+const WAYS_POINTED := 3  # a world with no more ways than this points to them from the map's edge
 const TAG_ACTOR_ICON := 0x70000
 const TAG_MARK_ICON := 0x86000
 const TAG_MARK_VISIBLE := 0x86002
@@ -264,6 +267,27 @@ func _icon(name: String) -> Texture2D:
 	return icons[name]
 
 
+## Whether a way leads back: to the world the hero came from, else to a level numbered lower than
+## this one's (a1trDun_Level04 back to Level03).
+func _way_back(w: Dictionary) -> bool:
+	var hero: Dictionary = main.get("current_hero")
+	var worlds: Array = w["worlds"]
+	if worlds.has(String(hero.get("came_from", ""))):
+		return true
+	var here := _level_number(String(hero.get("world", "")))
+	for x: String in worlds:
+		var n := _level_number(x)
+		if here >= 0 and n >= 0 and n < here:
+			return true
+	return false
+
+
+static func _level_number(world: String) -> int:
+	var re := RegEx.create_from_string("(?i)level_?(\\d+)")
+	var m := re.search(world.get_file())
+	return int(m.get_string(1)) if m != null else -1
+
+
 func _actor_icon(actor: String) -> String:
 	if not actor_icons.has(actor):
 		var name := ""
@@ -366,6 +390,19 @@ func _draw() -> void:
 			var d := p - centre
 			p = centre + d * (reach / maxf(absf(d.x), absf(d.y)))  # at the edge, toward it
 		_draw_icon(_icon("Textures\\" + name + ".tex" if not name.is_empty() else DESTINATION), p)
+	# the ways out of this world: on, back the way the hero came (the world it came from, else a
+	# shallower level), always shown; in a dungeon level (WAYS_POINTED or fewer ways: on and back) at
+	# the edge toward them when off the map (ours: the game shows a dungeon's stairs once explored)
+	var ways: Array = main.get("ways")
+	for w: Dictionary in ways:
+		var at: Vector3 = w["position"]
+		var p: Vector2 = to_map.call(Vector2(at.x, at.y))
+		if not inside.call(p):
+			if ways.size() > WAYS_POINTED:
+				continue
+			var d := p - centre
+			p = centre + d * (reach / maxf(absf(d.x), absf(d.y)))
+		_draw_icon(_icon(WAY_BACK if _way_back(w) else WAY_ON), p)
 	var now := Time.get_ticks_msec() / 1000.0
 	pings = pings.filter(func(p: Dictionary) -> bool:
 		return now < float(p["until"]) and (not (p["what"] is Object) or is_instance_valid(p["what"])))

@@ -3642,18 +3642,43 @@ func _die(g: Object, piece: Node3D) -> void:
 		body_square.erase(piece)
 	world_actors.erase(piece)  # no longer pointed at, picked or hit
 	piece.set_meta("posed", false)
-	var fall := _act_once(g, piece, TAG_DEATH, true, DEATH_FALL)
-	if fall < 0.0:
+	piece.set_meta("alive_tall", _tall(piece))
+	var fall := _act_once(g, piece, TAG_DEATH, true, DEATH_FALL, false)  # not turned: a turn would set
+	if fall < 0.0:                                                       # the tipping body upright again
 		fall = 0.0
 	# A one-frame death with no Dead pose is the game's start of a physics fall (its bones stand as
 	# high as alive): ours tips the body over backwards, away from the hero, about its feet.
 	if piece.get_meta("posed", false) and _act_animation(g, piece, TAG_DEAD).is_empty():
-		var upright := piece.basis
-		var tip := create_tween()
-		tip.tween_method(func(f: float) -> void:
-			piece.basis = upright * Basis(Vector3(0, 1, 0), -PI / 2.0 * f), 0.0, 1.0, DEATH_FALL) \
-				.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+		_tip_over(piece)
 	get_tree().create_timer(fall + 0.05).timeout.connect(_lie_dead.bind(g, piece))
+
+
+## A body tipped over backwards about its feet, away from the hero, over DEATH_FALL (once).
+func _tip_over(piece: Node3D) -> float:
+	if piece.get_meta("tipped", false):
+		return 0.0
+	piece.set_meta("tipped", true)
+	var upright := piece.basis
+	var tip := create_tween()
+	tip.tween_method(func(f: float) -> void:
+		if is_instance_valid(piece):
+			piece.basis = upright * Basis(Vector3(0, 1, 0), -PI / 2.0 * f), 0.0, 1.0, DEATH_FALL) \
+			.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	return DEATH_FALL
+
+
+## How tall a creature stands now: from its lowest bone to its highest (game units, its parent's).
+const STILL_STANDING := 0.7  # of its height alive: a body this tall after its death still stands
+func _tall(piece: Node3D) -> float:
+	var low := INF
+	var high := -INF
+	var back: Transform3D = (piece.get_parent() as Node3D).global_transform.affine_inverse()
+	for sk: Skeleton3D in ModelLoader.find_all(piece, "Skeleton3D"):
+		for b in sk.get_bone_count():
+			var z: float = (back * (sk.global_transform * sk.get_bone_global_pose(b)).origin).z
+			low = minf(low, z)
+			high = maxf(high, z)
+	return high - low if low < INF else 0.0
 
 
 ## The anim set's animation for `tag` on a placed actor ("" when none), looked up once.
@@ -3681,7 +3706,19 @@ func _lie_dead(g: Object, piece: Node3D) -> void:
 	if not is_instance_valid(piece):
 		return
 	var lie := _act_once(g, piece, TAG_DEAD, true, 0.2, false)
-	get_tree().create_timer(maxf(lie, 0.0) + 0.05).timeout.connect(_settle_dead.bind(piece))
+	get_tree().create_timer(maxf(lie, 0.0) + 0.05).timeout.connect(_stand_check.bind(piece))
+
+
+## A body still standing after its death and Dead pose (a pose the game's physics would drop: the
+## Unburied, a Fallen shaman; or one with no death animation at all) is tipped over, then settles.
+func _stand_check(piece: Node3D) -> void:
+	if not is_instance_valid(piece):
+		return
+	var alive := float(piece.get_meta("alive_tall", 0.0))
+	var wait := 0.0
+	if alive > 0.0 and _tall(piece) > STILL_STANDING * alive:
+		wait = _tip_over(piece)
+	get_tree().create_timer(wait + 0.05).timeout.connect(_settle_dead.bind(piece))
 
 
 ## The sounds an actor's own events (actor_info "events", attach kind 3) play on a message: 25 when
@@ -4462,7 +4499,6 @@ func _play_hero(hero: Dictionary) -> void:
 	dev_window.visible = false
 	menus.call("close_all")
 	save_clock = 0.0
-	scripting.set("spawned_by_place", (current_hero.get("spawned", {}) as Dictionary).duplicate())
 	used_things = (current_hero.get("used", {}) as Dictionary).duplicate()
 	var done := {}
 	for n: Variant in current_hero.get("scenes_done", []):
@@ -5698,7 +5734,7 @@ func _save_hero() -> void:
 	if minimap != null:
 		minimap.call("store")  # the squares explored, per world
 	if scripting != null:
-		current_hero["spawned"] = scripting.get("spawned_by_place")
+		current_hero.erase("spawned")  # spawners start afresh with the world, as its monsters do
 		current_hero["scenes_done"] = (scripting.get("conductors_done") as Dictionary).keys()
 	current_hero["played"] = int(Time.get_unix_time_from_system())
 	HeroesLib.write(current_hero)

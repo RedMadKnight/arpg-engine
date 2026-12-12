@@ -178,7 +178,6 @@ static func read(id: String) -> Dictionary:
 		quests.append({"quest": quest, "step": int(q.get("current_step_uid", -1))})
 	hero["quests"] = quests
 	hero["flags"] = side.get("flags", [])  # the game flags the scripts set (ours: side file only)
-	hero["spawned"] = side.get("spawned", {})  # what each spawner put out (scripting.gd spawned_by_place)
 	hero["scenes_done"] = side.get("scenes_done", [])  # the scenes run to their end (conductors_done)
 	hero["heard"] = side.get("heard", [])  # the conversations heard (quests.gd heard)
 	hero["used"] = side.get("used", {})  # things opened or broken, by place (main.gd used_things)
@@ -331,8 +330,6 @@ static func _fill_record(rec: Dictionary, hero: Dictionary) -> Dictionary:
 		side["waypoints"] = hero["waypoints"]
 	if hero.has("attributes"):  # the attribute points spent (main.gd)
 		side["attributes"] = hero["attributes"]
-	if hero.has("spawned"):
-		side["spawned"] = hero["spawned"]
 	if hero.has("scenes_done"):
 		side["scenes_done"] = hero["scenes_done"]
 	if hero.has("used"):

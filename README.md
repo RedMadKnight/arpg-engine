@@ -260,8 +260,9 @@ the story brings it into the world (its quest range starts to hold; a range hold
 step to its end step, both included); the scenes hear kills, steps completed, the hero entering a
 trigger they name and an actor they wait for coming, and a scene that waits for a group killed or a
 conversation finished earlier in the world hears it when it starts listening. A marker's links
-(`Marker.ptMarkerLinks`) name the actors a script reaches through it. What each spawner put out and
-the scenes run to their end are saved, so a loaded game does not replay them.
+(`Marker.ptMarkerLinks`) name the actors a script reaches through it. The scenes run to their end are
+saved, so a loaded game does not replay them; the spawners start afresh each time their world is built,
+as the placed monsters do.
 Every script's machine first runs the game's own library, `Script\HydraInit.scr` (EscortWarp,
 AllDead, CallOnTable and the rest), so the scripts find the global functions they call. A trigger
 whose message names an actor SNO (filter 4: Leah at Old Tristram's gate) waits for that actor, not
@@ -280,14 +281,17 @@ button, an attack or a use drops that aim.
 to the one killed, for the handlers that filter on the link's group (filter kind 21, our reading): the
 cultists' portal (script A1_Highlands_LyceumPortal) hears its Summoners die, and when none is left it
 kills its linked Spawner and is deleted 3 s later, as its script says. A spawner killed puts out no
-more (after a load too), and a marker's links skip the monsters a spawner put out (they bear its
+more until its world is built again (its Summoners and portal are back then too), and a marker's links skip the monsters a spawner put out (they bear its
 marker). The minimap (`viewer/minimap.gd`, Tab): the ground is the scenes' navigation (the walk map,
 edges brighter), revealed as the hero explores (kept with the hero, per world); the icons are the
 actors' Minimap Icon (actor tag 0x70000: Marker_DungeonEntrance, Marker_Vendor, ...) once explored and
 the world's minimap markers (MARKERTYPE_MINIMAP, 28) while their Quest Range holds: Minimap Icon (marker
 tag 0x86000, else MapIconMarkerDestination), Max Visible Range, at the edge when farther off unless
 Disable Arrow, Initially Visible and Hide Until Explored. Ours: its size, the reveal radius (40), the
-colours, the hero's arrow, the foes' dots and the waypoints' rings. The arrow keys move the minimap's view while the camera follows the hero (otherwise they move
+colours, the hero's arrow, the foes' dots and the waypoints' rings. Every way out of the world shows
+the game's Marker_DungeonExit icon, or Marker_DungeonEntrance for the way back (to the world the hero
+came from, else to a lower-numbered level), explored or not; in a dungeon level (three ways or fewer)
+one off the map shows at its edge, toward it (ours: the game shows a dungeon's stairs once explored). The arrow keys move the minimap's view while the camera follows the hero (otherwise they move
 the camera); the ⌖ button in its corner, or a new world, centres it on the hero again. The scripts'
 Minimap calls change it (a marker named by the script or an actor): MinimapActivateMarker and
 Deactivate show or hide a marker whatever its quest range, MinimapEnableMarkerArrow its arrow at the
@@ -485,8 +489,9 @@ bone meets the floor; a brazier's animation tears it loose and the same drop tak
 of the way. When it meets the floor (or halfway through the animation of one that stands on the
 floor), its landing sounds play and every monster within its size (at least 11 units; a log's along
 its length and 28 units across) is hurt: an ordinary one dies, an elite loses 30 % of its life; the
-hero is not hurt. Its animation over, it flies apart as a broken thing does and its remains sink
-away; a fallen trap is not there when the world is built again.
+hero is not hurt. Its animation over, it shows its appearance's second look, "b" (the loose pieces:
+a brazier's shards and coals, a chandelier's arms; "a" draws it whole), flies apart as a broken thing
+does and its remains sink away; a fallen trap is not there when the world is built again.
 
 A lore chest (gizmo Lore Chest, 65: a book stand, Leah's diary on its lectern)
 drops a page as a book on the ground: its treasure class lists the pages (items whose actor names a
@@ -1019,8 +1024,11 @@ flinches (Get Hit), and at 0 it dies: it stops wandering and blocking the way, f
 and lies in Dead 1 (when its set has it). The game's deaths are often a single frame, the pose on
 the ground, or with no Dead pose the start of a physics fall whose bones stand as high as alive
 (the game lets physics drop the body). Ours, in place of the physics: 0.7 s from the pose shown at
-that moment to the death's pose, and a body with no Dead pose tipped over backwards (away from the
-hero, about its feet, speeding up as it falls); then every body is set down so its lowest bone is
+that moment to the death's pose (the body is not turned to the hero then: a turn would set the
+tipping body upright again), and a body with no Dead pose tipped over backwards (away from the
+hero, about its feet, speeding up as it falls); so is one still standing after its death and Dead
+pose (its bones more than 70 % as high as alive: the Unburied, a Fallen shaman, one with no death
+animation); then every body is set down so its lowest bone is
 0.3 units above the ground. A corpse lies 8 s, then sinks into the ground over 2 s and is gone
 (our times). The attacked foe's name and life show at the top. Our own: every monster at level 1 (the
 world's level is not read yet) and the hero's damage, 2 to 3 a swing and twice that for a skill

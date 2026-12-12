@@ -1637,6 +1637,10 @@ func _use_game_heroes() -> void:
 	c.set_meta("no_tr", true)
 	select_dialog = d
 	create_dialog = c
+	for dialog: Control in [d, c]:  # the hero stage under them: its turning buttons and dragging
+		_let_through(dialog)
+	heroes_screen.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	create_screen.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	# Select Hero
 	for child in heroes_screen.get_children():
 		(child as CanvasItem).visible = false
@@ -1719,6 +1723,15 @@ func _gendered(text: String) -> String:
 		out = out.substr(0, m.get_start()) + m.get_string(2 if pick_female else 1) + out.substr(m.get_end())
 		m = re.search(out, m.get_start())
 	return out
+
+
+## The game window's art and frames let the mouse through to what is under it (the hero stage);
+## its buttons, and ours put in it, still take it.
+func _let_through(n: Node) -> void:
+	if n is Control and not (n is BaseButton or n is LineEdit or n is ScrollContainer or n is Range):
+		(n as Control).mouse_filter = Control.MOUSE_FILTER_IGNORE
+	for k in n.get_children():
+		_let_through(k)
 
 
 ## The chosen class's title and words at the right, the chosen gender's button lit.

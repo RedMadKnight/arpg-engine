@@ -1513,6 +1513,8 @@ func skin(g: Object) -> int:
 	(game_menu.find_child("Backdrop", true, false) as TextureRect).texture = \
 			game_frame(g, SKIN["emblem_back"][0], SKIN["emblem_back"][1])
 	_use_game_menu(logo.texture)
+	_use_game_options()
+	_use_game_start()
 	if difficulty_pick.is_valid() and has_meta("levels"):
 		set_difficulties(get_meta("levels"), int(get_meta("level")), difficulty_pick)
 	return found
@@ -1570,6 +1572,89 @@ func _use_game_menu(logo: Texture2D) -> void:
 		art.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		logo_box.add_child(art)
 	_game_menu_settings()
+
+
+## The start screen as the game's login screen (BattleNetLogin.ui): its logo, its column of Options
+## and Cinematics, Exit; in place of the Battle.net login (account, password) two buttons, Single
+## Player (the heroes) and Multi Player (not supported yet: a notice). Manage Account, which the
+## engine has none of, opens the developer tools (ours).
+var start_dialog: Control = null
+const START_SKIP := ["logincontainer", "authenticatorcontainer", "captchacontainer", "statusdialog", "legalcontainer",
+		"breakingnewscontainer", "healthygamingnotice_zhCN", "icon_koKR", "test_simple_checkout", "dllLibVersionValue",
+		"lightbox", "regionValue", "creditsButton", "versionValue"]
+
+
+func _use_game_start() -> void:
+	if start_dialog != null or UiDialogLib.game == null:
+		return
+	var d: Control = UiDialogLib.build("BattleNetLogin", "", START_SKIP)
+	if d == null:
+		return
+	d.set_meta("no_tr", true)
+	start_dialog = d
+	var column := start.get_node("Column") as Control  # ours emptied; it still says when the screen is up
+	for child in column.get_children():
+		(child as CanvasItem).visible = false
+	start.add_child(d)
+	d.visible = column.visible
+	column.visibility_changed.connect(func() -> void: d.visible = column.visible)
+	d.on("optionsButton", func() -> void: open_options(start))
+	d.on("cinematicsButton", func() -> void: films_requested.emit())
+	d.on("manageAccountButton", func() -> void: dev_tools_requested.emit())
+	d.set_text("manageAccountButton", tr_word("Developer Tools"))
+	d.on("exitButton", func() -> void: quit_requested.emit())
+	var single := _menu_button("Single Player", func() -> void: open_heroes())
+	d.place(single, Rect2(361, 470, 238, 40))
+	var multi := _menu_button("Multi Player", func() -> void: notice(tr_word("Not supported yet")))
+	d.place(multi, Rect2(361, 520, 238, 40))
+
+
+## A message with only OK: the game's confirmation window, its Cancel hidden.
+func notice(text: String) -> void:
+	confirm(text, func() -> void: pass)
+	if confirm_dialog != null:
+		confirm_dialog.show_node("button_cancel", false)
+		var ok := confirm_dialog.node("button_ok") as TextureButton
+		ok.pressed.connect(func() -> void: confirm_dialog.show_node("button_cancel", true), CONNECT_ONE_SHOT)
+
+
+## The options in the game's options frame (Options.ui, its controls window: 720 x 525 with the tab
+## strip at the top): our pages, settings and buttons inside it. The game's own rows (each option a
+## control of its own script) are not used: ours keep their settings.
+var options_dialog: Control = null
+const OPTIONS_SKIP := ["options_dialog_soundoptions", "options_dialog_gameplaymenu", "options_dialog_controlstab1",
+		"options_dialog_controlstab2", "options_dialog_controlstab3", "options_button_controlstab1",
+		"options_button_controlstab2", "options_button_controlstab3"]
+
+
+func _use_game_options() -> void:
+	if options_dialog != null or UiDialogLib.game == null:
+		return
+	var d: Control = UiDialogLib.build("Options", "", OPTIONS_SKIP)
+	if d == null:
+		return
+	d.set_meta("no_tr", true)
+	options_dialog = d
+	for n: String in ["options_dialog_controlsmenu", "options_dialog_controlsmenusub"]:
+		d.show_node(n, true)
+	for k: String in d.nodes.keys():  # its own Reset, OK and Cancel: ours are below
+		if k.contains("controlsmenusub.") and k.get_slice_count(".") == 4 and k.contains("button"):
+			(d.nodes[k] as Control).visible = false
+	var content: Control = options.get_child(0)
+	options.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
+	options.custom_minimum_size = Vector2.ZERO
+	options.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	options.remove_child(content)
+	options.add_child(d)
+	var r: Rect2 = d.canvas_rect("options_dialog_controlsmenusub")
+	var holder := MarginContainer.new()
+	for side: String in ["left", "right", "bottom"]:
+		holder.add_theme_constant_override("margin_" + side, 26)
+	holder.add_theme_constant_override("margin_top", 30)
+	holder.add_child(content)
+	d.place(holder, r)
+	holder.scale = Vector2.ONE * 0.75  # our controls are sized for the window; the frame's canvas is 960 x 720
+	holder.size = r.size / 0.75
 
 
 ## The game menu's current settings: the place, the difficulty's name and emblem.

@@ -792,6 +792,11 @@ The game's own windows are used in place of ours once the game folder is open:
 - **lore journal** (`Lore.ui`, J, and the bar's journal button): the entries learnt, by title; a
   click shows the entry's text (its conversation's lines) with List and Listen (read aloud). Ours:
   the order (as learnt); the game's sorting box is not used.
+- **start screen** (`BattleNetLogin.ui`): its logo and its column (Options, Cinematics, Exit; Manage
+  Account opens the developer tools). In place of the Battle.net login, two buttons: Single Player
+  (the heroes) and Multi Player, which says "Not supported yet" in the game's message window.
+- **options** (`Options.ui`, its controls window): our pages (video, sound, gameplay, keys) and
+  buttons inside the game's frame; the game's own rows are not used.
 - **the bar** (`GameHUDPC.ui`):
   - our globes, skill slots, potion and portal sit on its places;
   - it supplies the experience bar and its skills, inventory, quests and menu buttons;

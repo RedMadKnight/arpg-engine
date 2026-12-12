@@ -1034,7 +1034,7 @@ func operated(piece: Node3D) -> void:
 ## monster_attribute_indices; read as game units a tick at RATE_TICKS ticks a second: Cain_Intro 1.3,
 ## his skeletons 0.55), else its Run animation's root motion, else main.WALK_SPEED.
 const RUNNING_RATE := 55
-const RATE_TICKS := 30.0  # our reading of the rate's unit (the skeletons reach the bridge as Cain stamps)
+const RATE_TICKS := 25.0  # our reading of the rate's unit (Cain's skeletons die as the rock over the bridge hits it)
 var _run_speeds := {}
 
 

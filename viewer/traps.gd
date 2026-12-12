@@ -36,7 +36,7 @@ const OWN_FALL := 0.3       # a Death 1 shorter than this is a pose, not a fall
 ## loose pieces (a brazier's shards and coals, a chandelier's arms) its bones carry apart, where "a"
 ## draws it whole (our reading of the looks' drawn parts).
 const BROKEN_LOOK := 98
-const GRAVITY := 80.0       # world units a second squared, of a fall the game leaves to physics (ours)
+const GRAVITY := Physics.GRAVITY  # of a fall the game leaves to physics (the one engine's)
 
 var main: Node = null
 var traps: Array = []        # [{"piece", "reach", "rolls", "kind", "sprung", "scene", "hash"}]

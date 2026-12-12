@@ -295,8 +295,12 @@ An actor a script walked somewhere stands there afterwards instead of wandering 
 was placed (Cain stays at the foot of the fallen ledge).
 A script's run goes at the monster's Running_Rate (modifier 55 of its Monster file, read as game
 units a tick at 30 ticks a second: Cain's skeletons reach the bridge as he stamps), else its Run
-animation's own speed. Ground a script breaks with nothing to beat on it drops away at once, and a
-body dying on it within a few seconds falls with it and is gone. The actors a conductor's script
+animation's own speed. What the game leaves to its physics goes through one small engine of ours
+(viewer/physics.gd): bodies under one gravity, landing on the walk map's ground or on a standing
+blocking thing, bouncing a little and resting; where there is no floor they fall on and are gone.
+Broken things' pieces and bones fly apart through it, a hanging thing a script kills (the rocks over
+Cain's bridge) is let go to it, ground a script breaks under a hanging rock gives way when the rock
+lands (at most a few seconds later), and the bodies on ground that gave way fall with it. The actors a conductor's script
 names and may put out later (the Skeleton King's ghost) are built when it starts, and every placed
 actor's Death is read ahead, so that neither holds a frame up mid-scene.
 Every script's machine first runs the game's own library, `Script\HydraInit.scr` (EscortWarp,

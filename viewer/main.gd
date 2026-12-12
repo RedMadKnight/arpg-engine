@@ -56,6 +56,7 @@ var outfit_box: VBoxContainer
 var world_box: VBoxContainer    # the marker check boxes of a world
 var light_infos: Dictionary = {}  # .lit name -> D3Game.light_info
 var walk_map: WalkMap           # the walkable ground of the world shown, or null
+var physics: Physics            # what the game leaves to its physics (falls, breaks)
 var world_anims := {}           # "appearance|animation" -> AnimationLibrary bound to that mesh (null: none)
 var world_players: Array[AnimationPlayer] = []  # the animated actors of the world shown
 var world_bound := {}           # "appearance|animation" -> Animation bound to that mesh (null: none)
@@ -246,6 +247,9 @@ func _ready() -> void:
 	args = _parse_args(OS.get_cmdline_user_args())
 	_apply_render_scale(float(args.get("render-scale", RENDER_SCALE)))
 	_build_scene()
+	physics = Physics.new()
+	physics.main = self
+	add_child(physics)
 	_build_ui()
 	_load_game_settings()
 	audio = AudioLib.new()
@@ -3334,6 +3338,9 @@ func _block_objects() -> void:
 		var piece: Node3D = b["piece"]
 		b["keys"] = walk_map.footprint(piece.transform, b["box"][0], b["box"][1])
 		b["on"] = false
+		var top := _top_of(piece, b["keys"])
+		if _z_range(piece).x - top <= ROCK_HIGH:  # it stands on the ground (not a rock hanging over it)
+			physics.add_surface(piece, b["keys"], top)
 	_sync_blockers()
 
 
@@ -3649,19 +3656,8 @@ func spawn_monster(actor: String, at: Vector3, rise := true) -> Node3D:
 
 func _die(g: Object, piece: Node3D) -> void:
 	piece.set_meta("dead", true)
-	for fg: Array in fallen_ground:  # the ground under it gave way (Cain's skeletons on the bridge)
-		if _now() - float(fg[1]) <= DROP_WHILE and _flat_distance(piece.position, fg[0]) <= DROP_REACH:
-			piece.set_meta("falls", true)
-			var fall := create_tween()
-			fall.tween_interval(0.15)
-			fall.tween_property(piece, "position:z", -DROP_DEPTH, DROP_TIME).as_relative() \
-					.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
-			fall.tween_callback(func() -> void:
-				if is_instance_valid(piece):
-					piece.visible = false
-					piece.set_meta("sunk", true)
-					piece.process_mode = Node.PROCESS_MODE_DISABLED)
-			break
+	if physics.gave_way_under(piece.position):  # the ground under it gave way (Cain's skeletons on the bridge)
+		_body_falls(piece)
 	if affix_powers != null:
 		affix_powers.call("died", piece)  # Molten's blast, Avenger
 	_change_look(piece, MESSAGE_USED)
@@ -8801,16 +8797,111 @@ func kill_scripted(piece: Node3D) -> bool:
 		return true
 	if bool(piece.get_meta("blocks", false)):
 		return true  # already being broken
+	var z := _z_range(piece)
+	var under := physics.floor_at(piece.position, z.x)
+	if not is_nan(under) and z.x - under > ROCK_HIGH:  # a thing hanging up high (the rocks over the bridge)
+		_gone_from_way(piece)
+		_fall_apart(g, piece)
+		_let_go(piece, piece.position.z - z.x)
+		return true
 	if _blocks_way(piece):
 		if _foes_free_near(piece):
 			_break_when_reached(g, piece)
-		else:  # none to beat on it (Cain's bridge, its skeletons held by the script): it falls now
-			_gone_from_way(piece)
-			_fall_apart(g, piece)
-			_scatter(piece, true)
-			fallen_ground.append([piece.position, _now()])
+		elif _rock_over(piece) != null:  # a rock hangs over it (Cain's bridge): it gives way when that hits
+			piece.set_meta("awaits_rock", true)
+			get_tree().create_timer(ROCK_WAIT).timeout.connect(_give_way.bind(piece))
+		else:  # none to beat on it, nothing over it: it falls now
+			_give_way(piece)
 		return true
 	return _fall_apart(g, piece)
+
+
+## A hanging thing a script kills is let go to the physics (Physics); a rock that lands near ground a
+## script is breaking (its "awaits_rock") makes it give way.
+const ROCK_HIGH := 4.0       # game units between its lowest point and the floor under it
+const ROCK_OVER := 14.0      # how near (flat) a hanging rock must be to the ground it falls on
+const ROCK_WAIT := 3.0       # the longest broken ground waits for its rock
+func _rock_over(ground: Node3D) -> Node3D:
+	for p: Node3D in world_actors:
+		if is_instance_valid(p) and p != ground and p.visible and not p.get_meta("dead", false) \
+				and not p.get_meta("creature", false) and not monster_specs.has(p.get_meta("actor", "")) \
+				and _z_range(p).x - ground.position.z > ROCK_HIGH \
+				and _flat_distance(p.position, ground.position) <= ROCK_OVER:
+			return p
+	return null
+
+
+func _let_go(piece: Node3D, low: float) -> void:
+	piece.set_meta("dead", true)
+	var spin := Vector3(randf_range(-1, 1), randf_range(-1, 1), randf_range(-1, 1)).normalized() * randf_range(0.5, 1.5)
+	physics.space = piece.get_parent() as Node3D
+	physics.drop(piece, Vector3.ZERO, spin, low, Vector3.ZERO, func(at: Vector3) -> void:
+		for b: Dictionary in blockers:
+			var under: Node3D = b["piece"]
+			if is_instance_valid(under) and under.get_meta("awaits_rock", false) \
+					and _flat_distance(at, under.position) <= ROCK_OVER:
+				_give_way(under)
+	, _hide_fallen.bind(piece))
+
+
+## Ground a script broke gives way: its remains break apart and fall into the pit under it, and the
+## bodies lying on it with them.
+func _give_way(piece: Node3D) -> void:
+	if not is_instance_valid(piece) or piece.get_meta("gave_way", false):
+		return
+	piece.set_meta("gave_way", true)
+	piece.remove_meta("awaits_rock")
+	physics.give_way(piece)
+	_gone_from_way(piece)
+	var g := _native_game()
+	if g != null:
+		_fall_apart(g, piece)
+	_scatter(piece)
+	for p: Node3D in world_actors:
+		if is_instance_valid(p) and p.visible and p.get_meta("dead", false) and p.get_meta("creature", false) \
+				and not p.get_meta("falls", false) and physics.gave_way_under(p.position):
+			_body_falls(p)
+
+
+func _body_falls(piece: Node3D) -> void:
+	piece.set_meta("falls", true)  # not settled nor sunk as bodies are: it is gone down the pit
+	physics.space = piece.get_parent() as Node3D
+	physics.drop(piece, Vector3.ZERO, Vector3.ZERO, 0.0, Vector3.ZERO, Callable(), _hide_fallen.bind(piece))
+
+
+func _hide_fallen(piece: Node3D) -> void:
+	if is_instance_valid(piece):
+		piece.visible = false
+		piece.set_meta("sunk", true)
+		piece.process_mode = Node.PROCESS_MODE_DISABLED
+
+
+## The lowest and highest points of a piece's meshes, in game space (z), as x and y.
+func _z_range(piece: Node3D) -> Vector2:  # from local transforms: it may not be in the tree yet
+	var lo := INF
+	var hi := -INF
+	for mesh: MeshInstance3D in piece.find_children("*", "MeshInstance3D", true, false):
+		var box := mesh.get_aabb()
+		var xf := mesh.transform
+		var up := mesh.get_parent()
+		while up != piece and up is Node3D:
+			xf = (up as Node3D).transform * xf
+			up = up.get_parent()
+		xf = piece.transform * xf
+		for i in 8:
+			var z := (xf * box.get_endpoint(i)).z
+			lo = minf(lo, z)
+			hi = maxf(hi, z)
+	return Vector2(lo, hi) if lo <= hi else Vector2(piece.position.z, piece.position.z)
+
+
+## The top a blocking thing holds what falls on it at: its squares' ground, else its own top.
+func _top_of(piece: Node3D, keys: Array) -> float:
+	var top := -INF
+	for k: Vector2i in keys:
+		if walk_map.heights.has(k):
+			top = maxf(top, float(walk_map.heights[k]))
+	return top if top > -INF else _z_range(piece).y
 
 
 ## Whether a monster no script holds is near enough to be sent to break `piece`.
@@ -8883,48 +8974,36 @@ func _break_when_reached(g: Object, piece: Node3D) -> void:
 ## A broken thing's pieces fly apart (ours: the game breaks it with physics, its death animation moves
 ## only a few bones): each mesh slides outward from the middle, tips over and drops, then after
 ## REMAINS_TIME the remains sink into the ground and are hidden.
-const SCATTER_TIME := 0.9
-const SCATTER_REACH := 5.0  # game units, at most
+const SCATTER_SPEED := Vector2(3.0, 6.0)   # sideways, game units a second (least, most)
+const SCATTER_LIFT := Vector2(2.0, 6.0)    # upwards
 const REMAINS_TIME := 6.0
-const DROP_DEPTH := 40.0  # game units: a thing (or a body) over nothing falls this far, then is gone
-const DROP_TIME := 1.1
-const DROP_REACH := 14.0  # a body dying this near ground that just gave way falls with it
-const DROP_WHILE := 4.0   # seconds after it gave way
-var fallen_ground: Array = []  # [where, when] of ground a script broke away
 
 
-## `drop`: it was over nothing (Cain's bridge): its remains fall away at once, not lie and sink.
-func _scatter(piece: Node3D, drop := false) -> void:
-	var s := maxf(piece.basis.x.length(), 0.001)
+## Its meshes fly apart (Physics): over ground they land and lie, REMAINS_TIME later the remains sink
+## and are hidden; over nothing (a bridge that gave way) they fall away.
+func _scatter(piece: Node3D) -> void:
+	physics.space = piece.get_parent() as Node3D
+	var to_game := physics.space.global_transform.affine_inverse()
 	for mesh: MeshInstance3D in piece.find_children("*", "MeshInstance3D", true, false):
-		var centre := mesh.get_aabb().get_center()
-		var out := Vector3(centre.x, centre.y, 0.0)
+		var box := mesh.get_aabb()
+		var centre := box.get_center()
+		var at: Vector3 = to_game * (mesh.global_transform * centre)
+		var out := Vector3(at.x - piece.position.x, at.y - piece.position.y, 0.0)
 		out = out.normalized() if out.length() > 0.01 else Vector3(randf_range(-1, 1), randf_range(-1, 1), 0).normalized()
-		var far := randf_range(0.4, 1.0) * SCATTER_REACH / s
-		var fly := create_tween().set_parallel(true).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-		fly.tween_property(mesh, "position", mesh.position + out * far + Vector3(0, 0, -0.3 / s), SCATTER_TIME)
-		fly.tween_property(mesh, "rotation", mesh.rotation + Vector3(randf_range(-0.9, 0.9), randf_range(-0.9, 0.9),
-				randf_range(-1.5, 1.5)), SCATTER_TIME)
+		var scale := (to_game.basis * mesh.global_transform.basis).get_scale()
+		var size := box.size * scale
+		physics.drop(mesh, out * randf_range(SCATTER_SPEED.x, SCATTER_SPEED.y) + Vector3(0, 0, randf_range(SCATTER_LIFT.x, SCATTER_LIFT.y)),
+				Vector3(randf_range(-1, 1), randf_range(-1, 1), randf_range(-1, 1)).normalized() * randf_range(1.0, 4.0),
+				0.5 * minf(size.x, minf(size.y, size.z)), centre)
 	var sink := create_tween()
-	if drop:
-		sink.tween_interval(SCATTER_TIME * 0.4)
-		sink.tween_property(piece, "position:z", -DROP_DEPTH, DROP_TIME).as_relative() \
-				.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
-	else:
-		sink.tween_interval(REMAINS_TIME)
-		sink.tween_property(piece, "position:z", -SINK_DEPTH, SINK_TIME).as_relative()
-	sink.tween_callback(func() -> void:
-		if is_instance_valid(piece):
-			piece.visible = false
-			piece.set_meta("sunk", true)
-			piece.process_mode = Node.PROCESS_MODE_DISABLED)
+	sink.tween_interval(REMAINS_TIME)
+	sink.tween_property(piece, "position:z", -SINK_DEPTH, SINK_TIME).as_relative()
+	sink.tween_callback(_hide_fallen.bind(piece))
 
 
 ## A thing broken: the game breaks it with physics (its Death is one frame, "_Ragdoll"), so its
-## pieces (the bones under its root) fly from the blow, turn and fall to the ground (ours: a simple
-## throw under gravity, SHATTER_TIME long). With fewer than two pieces it plays Death, then Dead.
-const SHATTER_TIME := 1.1
-const SHATTER_GRAVITY := 40.0
+## pieces (the bones under its root) fly from the blow, turn and fall to the ground (Physics). With
+## fewer than two pieces it plays Death, then Dead.
 const SHATTER_SPEED := Vector2(4.0, 9.0)   # sideways, game units a second (least, most)
 const SHATTER_LIFT := Vector2(4.0, 10.0)   # upwards
 
@@ -8961,49 +9040,21 @@ func _shatter(g: Object, piece: Node3D, as_it_stands := false) -> void:
 			return
 		player.stop(true)
 		player.active = false
-		var inv := sk.global_transform.affine_inverse()
-		var up := (inv.basis * Vector3.UP).normalized()  # Godot's world is y-up
-		var k := 1.0 / maxf(sk.global_transform.basis.get_scale().x, 0.001)  # world units into the skeleton's
-		var origin := inv * piece.global_position
-		var ground := origin.dot(up)
-		var from_hero := (inv.basis * (piece.global_position - walker.global_position)) if walker != null else Vector3.ZERO
-		from_hero -= up * from_hero.dot(up)
+		physics.space = piece.get_parent() as Node3D
+		var to_game := physics.to_game_of(sk)
+		var from_hero := piece.position - walker.position
+		from_hero.z = 0.0
 		var parts: Array = []
 		for b: int in order:
-			var start := sk.get_bone_global_pose(b)
-			var out := start.origin - origin
-			out -= up * out.dot(up)
-			out = out.normalized() if out.length() > 0.01 else Vector3(randf_range(-1, 1), 0, randf_range(-1, 1)).normalized()
+			var at: Vector3 = to_game * sk.get_bone_global_pose(b).origin
+			var out := Vector3(at.x - piece.position.x, at.y - piece.position.y, 0.0)
+			out = out.normalized() if out.length() > 0.01 else Vector3(randf_range(-1, 1), randf_range(-1, 1), 0).normalized()
 			if from_hero.length() > 0.01:
 				out = (out + from_hero.normalized() * 0.8).normalized()  # away from the blow
-			var v := out * randf_range(SHATTER_SPEED.x, SHATTER_SPEED.y) * k + up * randf_range(SHATTER_LIFT.x, SHATTER_LIFT.y) * k
-			var axis := Vector3(randf_range(-1, 1), randf_range(-1, 1), randf_range(-1, 1)).normalized()
-			var rest := maxf(start.origin.dot(up) - ground, 0.0)  # how high above the ground it stood
-			parts.append({"bone": b, "start": start, "v": v, "axis": axis, "spin": randf_range(2.0, 7.0),
-					"floor": ground + minf(rest, 0.25 * k)})
-		var t0 := Time.get_ticks_msec()
-		var fly := create_tween()
-		fly.tween_method(func(_x: float) -> void:
-			if not is_instance_valid(sk):
-				return
-			var t := minf((Time.get_ticks_msec() - t0) / 1000.0, SHATTER_TIME)
-			var now := {}  # each bone's new pose in the skeleton's space
-			for p: Dictionary in parts:
-				var start: Transform3D = p["start"]
-				var pos: Vector3 = start.origin + (p["v"] as Vector3) * t - up * (0.5 * SHATTER_GRAVITY * k * t * t)
-				var h := pos.dot(up)
-				if h <= float(p["floor"]):
-					pos += up * (float(p["floor"]) - h)
-				var world := Transform3D(Basis(p["axis"], float(p["spin"]) * minf(t, 0.7)) * start.basis, pos)
-				var b := int(p["bone"])
-				now[b] = world
-				var parent := sk.get_bone_parent(b)
-				var parent_world: Transform3D = Transform3D.IDENTITY if parent < 0 \
-						else (now[parent] if now.has(parent) else sk.get_bone_global_pose(parent))
-				var local := parent_world.affine_inverse() * world
-				sk.set_bone_pose_position(b, local.origin)
-				sk.set_bone_pose_rotation(b, local.basis.get_rotation_quaternion())
-			, 0.0, 1.0, SHATTER_TIME))
+			parts.append({"bone": b, "velocity": out * randf_range(SHATTER_SPEED.x, SHATTER_SPEED.y)
+					+ Vector3(0, 0, randf_range(SHATTER_LIFT.x, SHATTER_LIFT.y)),
+					"spin": Vector3(randf_range(-1, 1), randf_range(-1, 1), randf_range(-1, 1)).normalized() * randf_range(2.0, 7.0)})
+		physics.drop_bones(sk, parts))
 
 
 ## Plays a thing's Death, then rests it Dead. False when it has none.
@@ -9111,7 +9162,7 @@ func _free_world_pieces() -> void:
 		if piece != null:
 			(piece as Node).free()
 	world_pieces = {}
-	fallen_ground.clear()
+	physics.clear()
 	lightmapped.clear()
 
 

@@ -304,7 +304,7 @@ do; where there is no floor at all they fall on and are gone. Each actor's own p
 restitution, damping, air buoyancy) and its Appearance's ragdoll (each bone's collision shapes and
 the joints between them; D3Game.ragdoll, physics_info, and actor_info's physics fields). A broken
 or let-go thing breaks into the bones that have a shape of some mass, each moving about its shape's
-centre; ground a rock breaks gives way piece by piece from where the rock struck. The joints
+centre; ground a rock breaks plays its own Death (its collapse) and drops what was on it. The joints
 (hinges, cones, breakable welds) are read but not yet simulated.
 Broken things' pieces and bones fly apart through it, a hanging thing a script kills (the rocks over
 Cain's bridge) is let go to it, ground a script breaks under a hanging rock gives way when the rock

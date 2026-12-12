@@ -8798,8 +8798,8 @@ func kill_scripted(piece: Node3D) -> bool:
 		return true
 	if bool(piece.get_meta("blocks", false)):
 		return true  # already being broken
-	if piece.get_meta("let_go", false):
-		return true  # a blow let it go before the script's kill
+	if piece.get_meta("let_go", false) or piece.get_meta("gave_way", false):
+		return true  # a blow let it go, or a rock broke it, before the script's kill
 	var z := _z_range(piece)
 	var under := physics.floor_at(piece.position, z.x)
 	if not is_nan(under) and z.x - under > ROCK_HIGH:  # a thing hanging up high (the rocks over the bridge)
@@ -8868,7 +8868,7 @@ func _let_go(piece: Node3D, low: float) -> void:
 			var under: Node3D = b["piece"]
 			if is_instance_valid(under) and (under.get_meta("awaits_rock", false) or under.get_meta("struck", false)) \
 					and _flat_distance(at, under.position) <= ROCK_OVER:
-				_give_way(under, at)
+				_give_way(under)
 	var g := _native_game()
 	if g != null and _shatter(g, piece, false, false, landed):  # its ragdoll: each rock falls on its own
 		_sink_later(piece, REMAINS_TIME + 2.0)
@@ -8883,8 +8883,8 @@ func _let_go(piece: Node3D, low: float) -> void:
 
 ## Ground a script broke gives way: its remains break apart and fall into the pit under it, and
 ## whatever lies or stands on it with them.
-## `hit`: where a rock struck it (game space): the crack runs from there.
-func _give_way(piece: Node3D, hit := Vector3.INF) -> void:
+## Its own Death animation is its collapse (the game's broken ground is animated, not a ragdoll).
+func _give_way(piece: Node3D) -> void:
 	if not is_instance_valid(piece) or piece.get_meta("gave_way", false):
 		return
 	piece.set_meta("gave_way", true)
@@ -8892,12 +8892,9 @@ func _give_way(piece: Node3D, hit := Vector3.INF) -> void:
 	physics.give_way(piece)
 	_gone_from_way(piece)
 	var g := _native_game()
-	if g != null and _shatter(g, piece, true, false, Callable(), hit):  # its ragdoll: its pieces drop from where they stand
-		_sink_later(piece, REMAINS_TIME)
-	else:
-		if g != null:
-			_fall_apart(g, piece)
-		_scatter(piece)
+	if g != null:
+		_fall_apart(g, piece)
+	_scatter(piece)
 	for p: Node3D in world_actors:
 		if is_instance_valid(p) and p.visible and p.get_meta("creature", false) and p != walker \
 				and (p.get_meta("dead", false) or _foe(p)) \
@@ -9068,11 +9065,7 @@ const SHATTER_LIFT := Vector2(4.0, 10.0)   # upwards
 ## (those with a shape of some mass), where each piece's centre is and how it behaves; without one,
 ## every bone but the roots is a piece. `landed(at)` at each piece's first landing. False when it has
 ## no skeleton to break (it plays Death, then Dead).
-## `hit` (let go only): where the blow fell; the pieces go one after another from there, CRACK_SPEED
-## game units a second, pushed down and away from it and tipping over.
-const CRACK_SPEED := 18.0
-func _shatter(g: Object, piece: Node3D, as_it_stands := false, throw := true, landed := Callable(),
-		hit := Vector3.INF) -> bool:
+func _shatter(g: Object, piece: Node3D, as_it_stands := false, throw := true, landed := Callable()) -> bool:
 	var skel := piece.find_children("*", "Skeleton3D", true, false)
 	var sk: Skeleton3D = skel[0] if not skel.is_empty() else null
 	if sk == null or sk.get_bone_count() < 2:
@@ -9132,14 +9125,6 @@ func _shatter(g: Object, piece: Node3D, as_it_stands := false, throw := true, la
 				part["velocity"] = (out * randf_range(SHATTER_SPEED.x, SHATTER_SPEED.y)
 						+ Vector3(0, 0, randf_range(SHATTER_LIFT.x, SHATTER_LIFT.y))) * float(info.get("velocity", 1.0))
 				part["spin"] = axis * randf_range(2.0, 7.0)
-			elif hit != Vector3.INF:  # broken by a blow: the crack reaches it, it tips away and down
-				var away := Vector3(at.x - hit.x, at.y - hit.y, 0.0)
-				var far := away.length()
-				away = away / far if far > 0.01 else out
-				var near := clampf(1.0 - far / 30.0, 0.2, 1.0)
-				part["wait"] = far / CRACK_SPEED + randf_range(0.0, 0.08)
-				part["velocity"] = away * randf_range(1.0, 3.0) * near + Vector3(0, 0, -randf_range(2.0, 6.0) * near)
-				part["spin"] = away.cross(Vector3(0, 0, 1)).normalized() * randf_range(1.0, 2.5) + axis * 0.3
 			else:  # let go: a nudge apart, a slow turn
 				part["velocity"] = out * randf_range(0.0, 1.5)
 				part["spin"] = axis * randf_range(0.3, 1.2)

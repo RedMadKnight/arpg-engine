@@ -819,6 +819,10 @@ The game's own windows are used in place of ours once the game folder is open:
 - **minimap frame** (`Minimap.ui`): the minimap in its place, under its torn-edged frame; the level
   area's name above it and, while the options show a clock, the computer's time under the name (in
   place of ours). Its boosts, the PvP map and its map button are left out.
+- **creatures' bars** (`ConsoleHUD.ui`): the creature hit, in the game's bar for its rank: a normal
+  one's (`hp_bar_normal`), an elite's minion's (`hp_bar_minion`), and the special one for champions,
+  rares, uniques and bosses (`hp_bar_special`), its name in its rank's colour and its affixes under
+  it, in place of ours. The bounty target's and the avenger's bars are not ours.
 - **player frame** (`ConsoleHUD.ui`, player 1): at the bottom left, the game's frame and glass with
   our resource globe in its globe, the life in its bar (the fill ours: the game draws it with a shader),
   the experience and the level. The PC frame around the globes is a 3-D actor that the console

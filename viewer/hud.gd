@@ -25,7 +25,11 @@ const HUD_SLOTS := ["game_activeSkillRight", "game_skill_hotbar_1", "game_skill_
 		"game_skill_hotbar_4", "game_potion"]
 var dialog: Control = null  # the game's bar, once the game is open
 var frame: Control = null   # the game's player frame (ConsoleHUD.ui) at the bottom left
-const FRAME_SKIP := ["hp_bar_normal", "hp_bar_minion", "hp_bar_special", "hp_bar_bounty", "hp_bar_avenger", "online",
+## its creatures' bars, in place of our target box: kind -> {"bar", "name", "affixes", "fill"}; a normal
+## creature's, an elite's minion's, and the special one (champions, rares, uniques, bosses). The bounty
+## target's and the avenger's are not ours.
+var frame_bars := {}
+const FRAME_SKIP := ["hp_bar_bounty", "hp_bar_avenger", "online",
 		"fastaccessmenu", "eventlist", "cooplootp1trail", "cooplootp1", "cooplootfx", "buffs", "buffs1", "skillsparent",
 		"hudnotify", "potionwindow", "potionicon", "potioncooldownguttercover", "potioncooldowncover",
 		"potioncooldownspark", "anim_cooldownwhiteout", "potionbutton", "potioncountshadow", "potioncount", "death",
@@ -361,7 +365,22 @@ func set_resource(name: String, value: float, maximum: float, colour: Color) -> 
 
 ## The attacked creature's name and life (shown for TARGET_SHOWN seconds; dead at 0). An elite, a
 ## unique or a boss: its name in its rank's colour, its affixes under it, a wider bar.
-func set_target(name: String, value: float, maximum: float, colour := Color.WHITE, line := "", big := false) -> void:
+func set_target(name: String, value: float, maximum: float, colour := Color.WHITE, line := "", big := false,
+		rank := "") -> void:
+	if not frame_bars.is_empty():
+		var kind := "minion" if rank == "minion" else ("normal" if rank.is_empty() else "special")
+		for k: String in frame_bars:
+			(frame_bars[k]["bar"] as Control).visible = k == kind
+		var parts: Dictionary = frame_bars.get(kind, frame_bars.values()[0])
+		(parts["name"] as Label).text = name if value > 0.0 else name + " (dead)"
+		(parts["name"] as Label).add_theme_color_override("font_color", colour)
+		(parts["affixes"] as Label).text = line
+		var fill := parts["fill"] as Range
+		fill.max_value = maximum
+		fill.value = value
+		target_box.visible = false
+		target_until = Time.get_ticks_msec() / 1000.0 + TARGET_SHOWN
+		return
 	target_name.text = name if value > 0.0 else name + " (dead)"
 	target_name.add_theme_color_override("font_color", colour)
 	target_name.add_theme_font_size_override("font_size", 22 if big else 16)
@@ -432,9 +451,23 @@ func _use_frame() -> bool:
 		all.append_array(all[i].get_children())
 		i += 1
 	add_child(f)
-	for k: String in f.nodes.keys():  # the creatures' bars: not the player's frame
-		if k.contains("hp_bar"):
+	for k: String in f.nodes.keys():  # the creatures' bars (not their parts): shown by set_target
+		if k.get_extension().begins_with("hp_bar") or k.begins_with("hp_bar"):
 			(f.nodes[k] as Control).visible = false
+	for kind: String in ["normal", "minion", "special"]:
+		var parts := {}
+		for k: String in f.nodes.keys():
+			var at := k.find("hp_bar_" + kind)
+			if at < 0:
+				continue
+			var rest := k.substr(at + ("hp_bar_" + kind).length())
+			match rest:
+				"": parts["bar"] = f.nodes[k]
+				".name": parts["name"] = f.nodes[k]
+				".affixes": parts["affixes"] = f.nodes[k]
+				".progressbar": parts["fill"] = f.nodes[k]
+		if parts.size() == 4:
+			frame_bars[kind] = parts
 	f.show_node("player1", true)
 	var globe_place: Control = f.node("resource1")
 	var bar: Control = f.node("health")
@@ -524,8 +557,10 @@ func _process(_delta: float) -> void:
 	for g: Array in globes:
 		if not g.is_empty():
 			g[1].texture = g[2][frame % g[2].size()]
-	if target_box.visible and Time.get_ticks_msec() / 1000.0 > target_until:
+	if Time.get_ticks_msec() / 1000.0 > target_until:
 		target_box.visible = false
+		for k: String in frame_bars:
+			(frame_bars[k]["bar"] as Control).visible = false
 
 
 func set_portal_icon(icon: Texture2D) -> void:

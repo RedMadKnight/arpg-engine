@@ -5692,7 +5692,7 @@ func _life_top(piece: Node3D) -> float:
 func _show_target(piece: Node3D, life: float, top: float) -> void:
 	var rank := _rank(piece)
 	hud.set_target(_creature_name(piece), maxf(life, 0.0), top, ElitesLib.COLOURS.get(rank, Color.WHITE),
-			", ".join(piece.get_meta("affixes", [])), rank == ElitesLib.BOSS)
+			", ".join(piece.get_meta("affixes", [])), rank == ElitesLib.BOSS, rank)
 
 
 const ELITE_KILLED := "Sound\\UI_Elite_Killed.snd"

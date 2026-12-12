@@ -7238,6 +7238,15 @@ func _step_wanderers(delta: float) -> void:
 		if _hunts(w, piece):
 			_step_hunter(w, piece, player, delta)
 			continue
+		if w.has("scared"):  # a critter running from the hero (_scare), then calming down
+			if not path.is_empty():
+				_advance(w, piece, player, float(w["run_speed"]) * delta)
+			else:
+				w["scared"] = float(w["scared"]) - delta
+				if float(w["scared"]) <= 0.0:
+					w.erase("scared")
+					w["rest"] = 1.0 + randf() * 2.0
+			continue
 		if _notices_hero(piece):
 			# the hero is near: stop, stand and turn to face it (slowly, as a head would follow)
 			if not path.is_empty():
@@ -8145,11 +8154,74 @@ func _squish_under_hero() -> void:
 						or other.get_meta("dead", false):
 					continue
 				var kind := _critter(other)
-				if not bool(kind[1]):
+				if not bool(kind[0]):
 					continue
 				var reach := BODY_RADIUS + float(kind[2]) * other.scale.x
-				if Vector2(other.position.x, other.position.y).distance_to(at) <= reach:
+				if Vector2(other.position.x, other.position.y).distance_to(at) > reach:
+					continue
+				if bool(kind[1]):
 					_squish(g, other)
+				else:
+					_scare(g, other)  # a chicken or a frog the hero walks into runs off
+
+
+## A critter that cannot be squished runs from the hero that walks into it: away from the hero, its
+## Run-Away Distance (actor tags 0x14017..0x14018, else SCARED_RUN) to walkable ground of its area, at
+## its Critter Run Speed (0x14007, game units a tick) with its Run animation when 0x14019 Use Run Anim
+## When Scared is set (else its walk), and it keeps clear of the hero for its Scared Time (0x14014..
+## 0x14015 ticks, else SCARED_TIME) after it gets there. Only a wanderer (one that walks) runs.
+const SCARED_RUN := 25.0      # game units (the rats' own Run-Away Distance)
+const SCARED_TIME := 2.0      # seconds
+const TAG_RUN_SPEED := 0x14007
+const TAG_SCARED_TIME := [0x14014, 0x14015]
+const TAG_RUN_AWAY := [0x14017, 0x14018]
+const TAG_RUN_WHEN_SCARED := 0x14019
+func _scare(g: Object, piece: Node3D) -> void:
+	var w := {}
+	for x: Dictionary in wanderers:
+		if x["piece"] == piece:
+			w = x
+			break
+	if w.is_empty() or (w.has("scared") and not (w["path"] as PackedVector3Array).is_empty()) \
+			or walk_map == null or walk_map.is_empty():
+		return  # already running (one calming down runs again when the hero comes back)
+	var tags: Dictionary = (g.call("actor_info", String(piece.get_meta("actor", ""))) as Dictionary).get("tags", {})
+	var run_min := float(tags.get(TAG_RUN_AWAY[0], SCARED_RUN))
+	var far := randf_range(run_min, float(tags.get(TAG_RUN_AWAY[1], run_min)))
+	var away := Vector2(piece.position.x - walker.position.x, piece.position.y - walker.position.y)
+	away = away.normalized() if away.length() > 0.01 else Vector2.RIGHT.rotated(randf() * TAU)
+	var path := PackedVector3Array()
+	for turn: float in [0.0, 0.5, -0.5, 1.0, -1.0, 1.5, -1.5]:  # straight away first, then aside
+		for part: float in [1.0, 0.6, 0.3]:
+			var d := away.rotated(turn) * far * part
+			var key: Vector2i = walk_map.cell_of(piece.position + Vector3(d.x, d.y, 0))
+			if walk_map.heights.has(key) and (int(w["area"]) < 0 or walk_map.component[key] == w["area"]):
+				path = walk_map.find_path(piece.position, walk_map.centre_of(key))
+				if path.size() > 1:
+					break
+		if path.size() > 1:
+			break
+	if path.size() < 2:
+		return
+	path.remove_at(0)
+	var player: AnimationPlayer = w["player"]
+	var run := &"walk"
+	if int(tags.get(TAG_RUN_WHEN_SCARED, 0)) != 0:
+		if not player.has_animation(&"run"):
+			var ani := _tagged_animation(g.call("actor_info", String(piece.get_meta("actor", ""))), [TAG_RUN])
+			var bound := _bound_animation(g, piece, String(piece.get_meta("app", "")), ani) if not ani.is_empty() else null
+			if bound != null:
+				bound.loop_mode = Animation.LOOP_LINEAR
+				player.get_animation_library("").add_animation(&"run", bound)
+		if player.has_animation(&"run"):
+			run = &"run"
+	var time_of: Array = TAG_SCARED_TIME.map(func(t: int) -> float: return float(tags.get(t, -1)) / 60.0)
+	var calm := randf_range(time_of[0], maxf(time_of[0], time_of[1])) if time_of[0] > 0.0 else SCARED_TIME
+	w["path"] = path
+	w["scared"] = calm
+	w["run_speed"] = float(tags.get(TAG_RUN_SPEED, 0.0)) * 60.0 if tags.has(TAG_RUN_SPEED) \
+			else _move_speed(player, WANDER_SPEED) * 2.0
+	player.play(run, BLEND_TIME)
 
 
 func _squish(g: Object, piece: Node3D) -> void:

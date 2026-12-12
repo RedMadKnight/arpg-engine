@@ -748,7 +748,11 @@ cylinder radius): it plays Death 1, then lies as Dead 1, as a slain monster does
 groups its death animation names play on it, its blood splat and its sound. Such a group chosen by
 topology (`nEffectWeightMethod` 12, EFFECT_WEIGHT_BY_TOPOLOGY, as `master_phys_death`) plays the
 item at the actor's Topology (actor tag 0x10450): a rat's 6 is the tiny red splat (our reading of
-the order). Meshes with a skeleton blend with a depth pre-pass, so
+the order). One that cannot be squished (a chicken, a frog) runs from the hero that walks into it:
+away from the hero, its Run-Away Distance (actor tags 0x14017..0x14018, else 25 units) to walkable
+ground of its area, at its Critter Run Speed (0x14007, per tick) with its Run animation when 0x14019
+Use Run Anim When Scared is set, and it keeps away for its Scared Time (0x14014..0x14015 ticks, else
+2 seconds) before it wanders again. Meshes with a skeleton blend with a depth pre-pass, so
 hair behind a head stays behind the face. Designer symbols (`eType` 9, such as the large clear spheres
 that mark path ends) are counted, not drawn. So are these helper gizmos:
 - Gizmo Type 28 Spawner and 44 Trigger, whose meshes are pink rings and coloured volumes;

@@ -807,6 +807,11 @@ The game's own windows are used in place of ours once the game folder is open:
   screen and the hero screens, in a view of its own (no hero, no weather). Its painted planes line
   up for one camera, which the data does not hold: ours was found by looking. Parts with no material
   known are not drawn; `scene_skybox_opaque` planes are opaque whatever their alpha holds.
+  What moves in it, placed by looking: the mist plane (`BattleNet_mainScreen_mistplane1`: the colour
+  texture's alpha is where it lies, the alpha texture drifts across it as its wisps; our shader), the
+  raven flock (`BattleNet_ravenFlock`) pecking on the rock, then flying off once, a raven perched on
+  the tree (`Raven_Perched_frontend`), and the moon's light (`BattleNet_MainScreen_Lightbeams`, added,
+  in a cooler colour than its texture, with its dust). The actors are lit by a moonlight of ours.
 - **player frame** (`ConsoleHUD.ui`, player 1): at the bottom left, the game's frame and glass with
   our resource globe in its globe, the life in its bar (the fill ours: the game draws it with a shader),
   the experience and the level. The PC frame around the globes is a 3-D actor that the console

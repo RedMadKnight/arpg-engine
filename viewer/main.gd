@@ -4611,6 +4611,15 @@ func _menu_backdrop() -> Control:
 		return null
 	for mi: MeshInstance3D in root.find_children("*", "MeshInstance3D", true, false):
 		var shader := String(mi.get_meta("shader", ""))
+		if mi.name == MENU_MIST:
+			var mist := ShaderMaterial.new()
+			mist.shader = Shader.new()
+			mist.shader.code = MIST_SHADER
+			mist.set_shader_parameter("color_tex", _game_texture(g, MIST_COLOR))
+			mist.set_shader_parameter("alpha_tex", _game_texture(g, MIST_ALPHA))
+			mi.material_override = mist
+			mi.visible = true
+			continue
 		if shader.is_empty():
 			mi.visible = false
 			continue
@@ -4621,6 +4630,36 @@ func _menu_backdrop() -> Control:
 			m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 			if shader.to_lower().begins_with("scene_skybox_opaque"):
 				m.transparency = BaseMaterial3D.TRANSPARENCY_DISABLED
+	for a: Array in MENU_ACTORS:
+		var info: Dictionary = g.call("actor_info", "Actor" + char(92) + String(a[0]) + ".acr")
+		var app := String(info.get("appearance", ""))
+		var piece := _world_piece(g, app, info.get("looks", []))
+		if piece == null:
+			continue
+		piece.name = String(a[0])
+		piece.transform = Transform3D(Basis.from_euler(a[2]).scaled(a[3]), a[1])
+		root.add_child(piece)
+		for mi: MeshInstance3D in piece.find_children("*", "MeshInstance3D", true, false):
+			if String(mi.get_meta("shader", "")).contains("additive"):  # the beams: light added
+				for i in mi.mesh.get_surface_count():
+					var m := mi.get_surface_override_material(i) as BaseMaterial3D
+					if m != null:
+						m.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+						m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+						m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+						m.cull_mode = BaseMaterial3D.CULL_DISABLED
+						m.albedo_color = MENU_BEAMS
+		var tags: Array = a[4]
+		if not tags.is_empty() and _play_world_animation(g, piece, app, _tagged_animation(info, [tags[0]])):
+			world_players.pop_back()  # the menu's, not the world's
+			if tags.size() > 1:
+				_menu_fly_off(g, piece, app, _tagged_animation(info, [tags[1]]))
+		for e: Dictionary in info.get("events", []):  # its effects (the beams' dust)
+			var file := String(e.get("file", ""))
+			if file.ends_with(".prt"):
+				var fx := _particle_node(g, file, 1.0)
+				if fx != null:
+					piece.add_child(fx)
 	var view := SubViewport.new()
 	view.own_world_3d = true
 	view.add_child(root)
@@ -4635,7 +4674,14 @@ func _menu_backdrop() -> Control:
 	env.environment = Environment.new()
 	env.environment.background_mode = Environment.BG_COLOR
 	env.environment.background_color = Color.BLACK
+	env.environment.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.environment.ambient_light_color = MENU_AMBIENT
 	view.add_child(env)
+	var moon := DirectionalLight3D.new()  # the actors' (the painted planes are unlit)
+	moon.light_color = MENU_MOON
+	moon.light_energy = 1.5
+	moon.rotation_degrees = Vector3(-35, 200, 0)
+	view.add_child(moon)
 	var box := SubViewportContainer.new()
 	box.name = "MenuScene"
 	box.stretch = true
@@ -4643,6 +4689,26 @@ func _menu_backdrop() -> Control:
 	box.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	box.add_child(view)
 	return box
+
+
+## After MENU_PECK seconds `piece` plays `ani` once and is gone.
+func _menu_fly_off(g: Object, piece: Node3D, app: String, ani: String) -> void:
+	var bound := _bound_animation(g, piece, app, ani) if not ani.is_empty() else null
+	if bound == null:
+		return
+	var once := bound.duplicate() as Animation  # the bound one is looped and shared
+	once.loop_mode = Animation.LOOP_NONE
+	var player := piece.get_node("Idle") as AnimationPlayer
+	player.get_animation_library("").add_animation(&"fly", once)
+	player.animation_finished.connect(func(_n: StringName) -> void: piece.visible = false)
+	var wait := [MENU_PECK]
+	var tick := func(delta: float) -> void:  # counted while the scene is on screen
+		if wait[0] > 0.0 and piece.is_visible_in_tree() and menu_backdrop != null and menu_backdrop.is_visible_in_tree():
+			wait[0] -= delta
+			if wait[0] <= 0.0:
+				player.play(&"fly")
+	player.set_meta("tick", tick)
+	get_tree().process_frame.connect(func() -> void: tick.call(get_process_delta_time()))
 
 
 ## The menus' hero stage, made once the game folder is open.
@@ -5863,6 +5929,35 @@ var menu_backdrop: Control = null  # the game's menu scene behind the start scre
 const MENU_WORLD := "BattleNet_Act1Screen"
 const MENU_EYE := Vector3(68, 6.5, -200)
 const MENU_FOV := 28.0
+## What moves in it, placed by looking (the game's code places them; the data does not say where), in the
+## world's frame: [actor, position, turn (radians about x, y, z), scale, animation tags]. One tag: looped; two: the first
+## looped for MENU_PECK seconds, then the second once, and the actor is gone (the flock flies off).
+const MENU_ACTORS := [
+	["BattleNet_ravenFlock", Vector3(66, 125, 0.5), Vector3.ZERO, Vector3(0.7, 0.7, 0.7), [69968, 131072]],
+	["Raven_Perched_frontend", Vector3(76, 84, 12.6), Vector3(0, 0, 1.2), Vector3.ONE, [69968]],
+	["BattleNet_MainScreen_Lightbeams", Vector3(48, 66, 2), Vector3(0, -0.45, 0), Vector3(1.6, 2, 3.2), []],
+]
+const MENU_PECK := 8.0             # seconds on screen (ours)
+const MENU_BEAMS := Color(0.6, 0.78, 1.0, 1.0)  # the beams' light, cooler than their texture (ours)
+const MENU_MOON := Color(0.7, 0.8, 1.0)          # the light the actors are lit by (ours)
+const MENU_AMBIENT := Color(0.35, 0.45, 0.55)
+const MENU_MIST := "subobject_0"  # the mist plane: no material known to us, drawn by MIST_SHADER
+const MIST_COLOR := "Textures\\Battlenet_Main_Mistplane_Color.tex"
+const MIST_ALPHA := "Textures\\Battlenet_Main_Mistplane_Alpha.tex"
+const MIST_SHADER := """shader_type spatial;
+render_mode unshaded, blend_mix, depth_draw_never, cull_disabled;
+uniform sampler2D color_tex : source_color, repeat_enable, filter_linear;
+uniform sampler2D alpha_tex : repeat_enable, filter_linear;
+uniform vec2 drift = vec2(0.01, 0.0);
+uniform float strength = 0.75;
+void fragment() {  // the colour's alpha is where the mist lies; the alpha texture, drifting, its wisps
+	vec4 c = texture(color_tex, UV);
+	float n = texture(alpha_tex, UV * vec2(2.0, 1.0) + TIME * drift).r
+			* texture(alpha_tex, UV * vec2(1.5, 0.8) - TIME * drift * 0.6).r;
+	ALBEDO = c.rgb;
+	ALPHA = clamp(c.a * n * 1.6 * strength, 0.0, 1.0);
+}
+"""
 var preview_stage: Node3D = null
 
 

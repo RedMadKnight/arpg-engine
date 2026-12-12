@@ -1868,6 +1868,10 @@ static Dictionary constraint_dict(const d3::Constraint &c) {
 	d["flags"] = int64_t(c.flags);
 	d["frame"] = Transform3D(Basis(Quaternion(c.frame_q[0], c.frame_q[1], c.frame_q[2], c.frame_q[3]).normalized()),
 			xyz(c.frame_t));
+	d["frame1"] = Transform3D(Basis(Quaternion(c.frame1_q[0], c.frame1_q[1], c.frame1_q[2], c.frame1_q[3]).normalized()),
+			xyz(c.frame1_t));
+	d["frame2"] = Transform3D(Basis(Quaternion(c.frame2_q[0], c.frame2_q[1], c.frame2_q[2], c.frame2_q[3]).normalized()),
+			xyz(c.frame2_t));
 	d["twist_axis"] = xyz(c.twist_axis);
 	d["hinge_low"] = c.hinge_low;
 	d["hinge_high"] = c.hinge_high;

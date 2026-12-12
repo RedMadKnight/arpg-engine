@@ -36,6 +36,8 @@ struct Constraint {
 	int32_t bone1 = -1, bone2 = -1;  // the other bone, the owner
 	uint32_t flags = 0;
 	float frame_q[4] = { 0, 0, 0, 1 }, frame_t[3] = { 0, 0, 0 };  // the joint in model space
+	float frame1_q[4] = { 0, 0, 0, 1 }, frame1_t[3] = { 0, 0, 0 };  // the same in bone1's space
+	float frame2_q[4] = { 0, 0, 0, 1 }, frame2_t[3] = { 0, 0, 0 };  // the same in bone2's space
 	float twist_axis[3] = { 1, 0, 0 };
 	float hinge_low = 0, hinge_high = 0, cone = 0, twist_low = 0, twist_high = 0;  // radians
 	float friction = 0, compliance = 0, motor = 0, strength = 0;  // strength: a breakable's threshold

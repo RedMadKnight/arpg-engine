@@ -9129,15 +9129,20 @@ func _shatter(g: Object, piece: Node3D, as_it_stands := false, throw := true, la
 				part["velocity"] = out * randf_range(0.0, 1.5)
 				part["spin"] = axis * randf_range(0.3, 1.2)
 			if info.has("half"):
-				part["low"] = float(info["half"]) * (to_game.basis * pose.basis).get_scale().x
+				var scale := (to_game.basis * pose.basis).get_scale().x
+				part["low"] = float(info["half"]) * scale
+				part["reach"] = float(info["reach"]) * scale
+				part["mass"] = float(info["mass"])
 			parts.append(part)
-		physics.drop_bones(sk, parts, 0.25, landed, rd.get("mat", {})))
+		physics.drop_bones(sk, parts, 0.25, landed, rd.get("mat", {}), rd.get("joints", []) if not shaped.is_empty() else []))
 	return true
 
 
 ## An actor's ragdoll and physics, read once: per bone {piece (a shape with mass), centre (its main
-## shape's, bone space), half (its height above its lowest point, bone units), velocity (factor)} and
-## its .phy's behaviour (Physics.material). Empty when the actor has neither.
+## shape's, bone space), half (its height above its lowest point, bone units), reach (how far its
+## mass spreads, bone units), mass (volume times density), velocity (factor)}, its joints (as
+## Physics.drop_bones takes them) and its .phy's behaviour (Physics.material). Empty when the actor
+## has neither.
 var ragdolls := {}
 func _ragdoll_of(piece: Node3D) -> Dictionary:
 	var actor := String(piece.get_meta("actor", ""))
@@ -9165,13 +9170,20 @@ func _ragdoll_of(piece: Node3D) -> Dictionary:
 				continue
 			var centre: Vector3
 			var half: float
+			var reach: float
+			var volume: float
 			match int(best["type"]):
 				0:
 					centre = best["p1"]
 					half = float(best["radius"])
+					reach = half
+					volume = 4.0 / 3.0 * PI * pow(half, 3.0)
 				1:
 					centre = ((best["p1"] as Vector3) + (best["p2"] as Vector3)) * 0.5
 					half = float(best["radius"])
+					var length := (best["p1"] as Vector3).distance_to(best["p2"])
+					reach = half + length * 0.5
+					volume = PI * half * half * length + 4.0 / 3.0 * PI * pow(half, 3.0)
 				_:
 					centre = best["centroid"]
 					var verts: PackedVector3Array = best["vertices"]
@@ -9179,9 +9191,32 @@ func _ragdoll_of(piece: Node3D) -> Dictionary:
 					for v: Vector3 in verts:
 						box = box.expand(v)
 					half = 0.5 * minf(box.size.x, minf(box.size.y, box.size.z))
-			bones.append({"piece": true, "centre": centre, "half": half, "velocity": float(best["velocity"])})
+					reach = (box.size.x + box.size.y + box.size.z) / 6.0
+					volume = float(best["volume"])
+			bones.append({"piece": true, "centre": centre, "half": half, "reach": reach, "velocity": float(best["velocity"]),
+					"mass": maxf(volume * float(best["density"]), 0.0001)})
 		if bones.any(func(b: Dictionary) -> bool: return b["piece"]):
 			out["bones"] = bones
+			var joints: Array = []  # each bone's joint to its other bone, then the loops'
+			var given: Array = []
+			for bd: Dictionary in rd.get("bones", []):
+				given.append_array(bd["joints"])
+			given.append_array(rd.get("loops", []))
+			for c: Dictionary in given:
+				var a := int(c["bone1"])
+				var b := int(c["bone2"])
+				if a < 0 or b < 0 or a >= bones.size() or b >= bones.size() or int(c["type"]) < 0 or int(c["type"]) > 4:
+					continue
+				var frame: Transform3D = c["frame"]
+				var f1: Transform3D = c["frame1"]
+				var f2: Transform3D = c["frame2"]
+				joints.append({"type": int(c["type"]), "a": a, "b": b, "anchor_a": f1.origin, "anchor_b": f2.origin,
+						"frame_a": f1.basis, "frame_b": f2.basis,
+						"axis": (frame.basis.inverse() * (c["twist_axis"] as Vector3)).normalized(),  # model space to the joint's
+						"cone": float(c["cone"]), "twist_low": float(c["twist_low"]), "twist_high": float(c["twist_high"]),
+						"hinge_low": float(c["hinge_low"]), "hinge_high": float(c["hinge_high"]),
+						"friction": float(c["friction"]), "strength": float(c["strength"])})
+			out["joints"] = joints
 	ragdolls[actor] = out
 	return out
 

@@ -179,6 +179,12 @@ void read_constraints(const View &file, bool ps3, int32_t count, const Pair &pai
 		}
 		read_xyz(raw, at + 0x28, c.frame_t);
 		read_xyz(raw, at + 0x34, c.twist_axis);
+		for (int k = 0; k < 4; k++) {
+			c.frame1_q[k] = raw.f32(at + 0x40 + 4 * k);
+			c.frame2_q[k] = raw.f32(at + 0x5C + 4 * k);
+		}
+		read_xyz(raw, at + 0x50, c.frame1_t);
+		read_xyz(raw, at + 0x6C, c.frame2_t);
 		c.hinge_low = raw.f32(at + 0x78);
 		c.hinge_high = raw.f32(at + 0x7C);
 		c.cone = raw.f32(at + 0x80);

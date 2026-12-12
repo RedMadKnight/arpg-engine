@@ -19,6 +19,14 @@ extends Node
 ## gravity on or off, friction, restitution, linear and angular damping, air buoyancy) and, for a
 ## ragdoll, each bone's collision shape in its Appearance (the point that moves is the shape's centre,
 ## its height above its lowest point the shape's); without them the defaults below.
+##
+## A ragdoll's joints (its Appearance's constraints, drop_bones `joints`) hold its pieces together,
+## solved each step after the pieces move (positions first, then their speeds from how far the joints
+## moved them): every joint holds its two anchor points together; a weld and a breakable also hold the
+## two pieces' turn as it was; a ragdoll joint keeps the child within its cone and twist, a hinge turns
+## about its axis between its limits. A breakable joint breaks when it has to pull harder than its
+## strength (impulse: mass times speed); joint friction slows the pieces turning against each other. A
+## bone with no body (no shape of mass: the dummy anchor of a breakable) holds its end where it stands.
 
 const GRAVITY := 80.0      # game units a second squared (ours, as the traps' falls; the .phy has none)
 const BOUNCE := 0.25       # of the speed into the floor, back out (without a .phy)
@@ -28,12 +36,14 @@ const REST_SPEED := 2.0    # slower than this into the floor: it rests
 const FALL_GONE := 40.0    # game units below its start a body with no floor under it at all is gone
 const STEP := 1.0 / 60.0   # the longest step a frame is cut into
 const LOST := 600.0        # game units below its start a body is gone whatever is under it
+const ITERATIONS := 4       # joint solving passes a step (without a .phy)
 const SKIN := 0.1          # game units: a body lies this far over what holds it, its way is tested from there
 
 var main: Node             # walk_map, and the space the pieces stand in (the walker's parent)
 var space: Node3D          # game space
 var bodies: Array = []     # the moving and resting bodies (Dictionary each)
 var surfaces: Array = []   # {piece, keys (Dictionary Vector2i -> true), top, standing}
+var jointed: Array = []    # the bone groups with joints
 var world_body: StaticBody3D  # the scenes' collision, in game space
 const WORLD_LAYER := 1 << 19  # its own collision layer: nothing else of ours collides
 const FLOOR_SLOPE := 0.5      # a normal pointing up at least this much is floor, else wall
@@ -42,19 +52,22 @@ const FLOOR_SLOPE := 0.5      # a normal pointing up at least this much is floor
 ## A body's behaviour from a .phy (D3Game.physics_info), or the defaults when `phy` is empty.
 static func material(phy: Dictionary) -> Dictionary:
 	if phy.is_empty():
-		return {"gravity": true, "bounce": BOUNCE, "slide": SLIDE, "damp": 0.0, "spin_damp": 0.0, "lift": 0.0}
+		return {"gravity": true, "bounce": BOUNCE, "slide": SLIDE, "damp": 0.0, "spin_damp": 0.0, "lift": 0.0,
+				"iterations": ITERATIONS}
 	var flags := int(phy.get("flags", 0))
 	return {"gravity": flags & 4 != 0,  # bit 2: affected by gravity
 			"bounce": clampf(float(phy.get("restitution", 0.0)), 0.0, 1.0),
 			"slide": clampf(1.0 - float(phy.get("friction", 0.3)), 0.0, 1.0),
 			"damp": float(phy.get("linear_damping", 0.0)),
 			"spin_damp": float(phy.get("angular_damping", 0.0)),
-			"lift": float(phy.get("air_buoyancy", 0.0)) * TICKS * TICKS}  # per tick squared
+			"lift": float(phy.get("air_buoyancy", 0.0)) * TICKS * TICKS,  # per tick squared
+			"iterations": maxi(1, int(phy.get("iterations", ITERATIONS)))}
 
 
 func clear() -> void:
 	bodies.clear()
 	surfaces.clear()
+	jointed.clear()
 	if is_instance_valid(world_body):
 		world_body.queue_free()
 	world_body = null
@@ -194,7 +207,7 @@ func drop(node: Node3D, velocity := Vector3.ZERO, spin := Vector3.ZERO, low := 0
 	var to_game := to_game_of(node.get_parent() as Node3D)
 	var at: Vector3 = to_game * (node.transform * centre)
 	bodies.append({"node": node, "to_game": to_game, "from_game": to_game.affine_inverse(), "at": at,
-			"v": velocity, "spin": spin, "angle": 0.0, "basis0": node.basis, "centre": centre, "low": low,
+			"v": velocity, "spin": spin, "turn": Basis.IDENTITY, "basis0": node.basis, "centre": centre, "low": low,
 			"start_z": at.z, "landed": landed, "gone": gone, "rested": rested, "resting": false, "on": null,
 			"hit": false, "mat": mat if not mat.is_empty() else material({})})
 
@@ -203,10 +216,15 @@ func drop(node: Node3D, velocity := Vector3.ZERO, spin := Vector3.ZERO, low := 0
 ## them its shape's "centre" (bone space) and "low" (game units; else `low`); "wait": seconds it
 ## holds before it goes (a crack running through ground that gives way). The bones not listed
 ## keep their poses; listed ones are written parents first, so a child flies on its own. `landed(at)`
-## is called at each bone's first landing; `mat` as material().
-func drop_bones(sk: Skeleton3D, parts: Array, low := 0.25, landed := Callable(), mat := {}) -> void:
+## is called at each bone's first landing; `mat` as material(). A part's "mass" and "reach" (game
+## units, how far its mass spreads: its turning) weigh it against the others its joints pull.
+## `joints`: {type (0 hinge, 1 ragdoll, 2 ball, 3 weld, 4 breakable), a, b (bones), anchor_a, anchor_b
+## (the joint in each bone's space), frame_a, frame_b (its turn in each), axis (its twist or hinge axis,
+## joint space), cone, twist_low, twist_high, hinge_low, hinge_high (radians), friction, strength}.
+func drop_bones(sk: Skeleton3D, parts: Array, low := 0.25, landed := Callable(), mat := {}, joints := []) -> void:
 	var to_game := to_game_of(sk)
-	var group := {"sk": sk, "bodies": []}
+	var group := {"sk": sk, "bodies": [], "by_bone": {}, "joints": [], "to_game": to_game,
+			"iterations": int((mat if not mat.is_empty() else material({}))["iterations"])}
 	parts.sort_custom(func(x: Dictionary, y: Dictionary) -> bool:
 		return _depth(sk, int(x["bone"])) < _depth(sk, int(y["bone"])))
 	for p: Dictionary in parts:
@@ -216,12 +234,22 @@ func drop_bones(sk: Skeleton3D, parts: Array, low := 0.25, landed := Callable(),
 		var b := {"sk": sk, "group": group, "bone": int(p["bone"]), "to_game": to_game,
 				"from_game": to_game.affine_inverse(), "at": at, "v": p["velocity"],
 				"spin": _into(to_game.affine_inverse().basis, p["spin"]),  # turns in the skeleton's space
-				"angle": 0.0, "basis0": pose.basis, "centre": centre, "low": float(p.get("low", low)),
+				"turn": Basis.IDENTITY, "basis0": pose.basis, "centre": centre, "low": float(p.get("low", low)),
+				"mass": maxf(float(p.get("mass", 1.0)), 0.001), "reach": maxf(float(p.get("reach", p.get("low", low))), 0.1),
+				"dx": Vector3.ZERO, "dturn": Vector3.ZERO,
 				"start_z": at.z, "landed": landed, "gone": Callable(), "rested": Callable(), "resting": false,
 				"on": null, "hit": false, "mat": mat if not mat.is_empty() else material({}),
 				"wait": float(p.get("wait", 0.0))}
 		(group["bodies"] as Array).append(b)
+		group["by_bone"][int(p["bone"])] = b
 		bodies.append(b)
+	for j: Dictionary in joints:
+		var held := j.duplicate()
+		held["rel0"] = _orient(group, int(j["a"])).inverse() * _orient(group, int(j["b"]))  # welded as they stand
+		held["perp"] = _perpendicular(j.get("axis", Vector3.RIGHT))
+		(group["joints"] as Array).append(held)
+	if not (group["joints"] as Array).is_empty():
+		jointed.append(group)
 
 
 ## A game-space spin (axis times rate) in another space, its rate kept.
@@ -255,6 +283,8 @@ func _physics_process(delta: float) -> void:
 		for b: Dictionary in bodies:
 			if not b["resting"]:
 				_step(b, dt)
+		for g: Dictionary in jointed:
+			_solve(g, dt)
 	var groups := {}
 	var keep: Array = []
 	for b: Dictionary in bodies:
@@ -271,6 +301,8 @@ func _physics_process(delta: float) -> void:
 	for g: Dictionary in groups.values():
 		_write_bones(g)
 	bodies = keep
+	jointed = jointed.filter(func(g: Dictionary) -> bool:
+		return is_instance_valid(g["sk"]) and (g["bodies"] as Array).any(func(b: Dictionary) -> bool: return not b.get("done", false)))
 
 
 func _step(b: Dictionary, dt: float) -> void:
@@ -285,7 +317,9 @@ func _step(b: Dictionary, dt: float) -> void:
 	var was: Vector3 = b["at"]
 	var at: Vector3 = was + v * dt
 	var low := float(b["low"])
-	b["angle"] = float(b["angle"]) + (b["spin"] as Vector3).length() * dt
+	var sp: Vector3 = b["spin"]
+	if sp.length() > 0.00001:
+		b["turn"] = (Basis(sp.normalized(), sp.length() * dt) * (b["turn"] as Basis)).orthonormalized()
 	var floor := NAN
 	var wall := Vector3.ZERO
 	var s: Variant = _surface_at(at)
@@ -309,6 +343,7 @@ func _step(b: Dictionary, dt: float) -> void:
 		v *= lerpf(1.0, float(m["slide"]), 0.25)
 	if not is_nan(floor) and v.z < 0.0:
 		at.z = floor + low + SKIN * 0.5
+		b["floor_z"] = floor
 		if not b["hit"]:
 			b["hit"] = true
 			if (b["landed"] as Callable).is_valid():
@@ -346,10 +381,191 @@ func _floor_below(b: Dictionary, at: Vector3) -> bool:
 
 
 func _turn(b: Dictionary) -> Basis:
-	var spin: Vector3 = b["spin"]
-	var axis: Vector3 = b.get("axis", spin.normalized() if spin.length() > 0.001 else Vector3.UP)
-	b["axis"] = axis
-	return Basis(axis, float(b["angle"])) * (b["basis0"] as Basis)
+	return (b["turn"] as Basis) * (b["basis0"] as Basis)
+
+
+# --- joints ---
+
+## The body of a bone of the group, null where it has none or it is down for good (it holds then).
+func _end(g: Dictionary, bone: int) -> Variant:
+	var b: Variant = (g["by_bone"] as Dictionary).get(bone, null)
+	return b if b != null and not b.get("done", false) else null
+
+
+## A point in a bone's space, now, in game space.
+func _anchor(g: Dictionary, bone: int, local: Vector3) -> Vector3:
+	var b: Variant = (g["by_bone"] as Dictionary).get(bone, null)
+	if b != null:
+		var to_game: Transform3D = b["to_game"]
+		return (b["at"] as Vector3) + to_game.basis * (_turn(b) * (local - (b["centre"] as Vector3)))
+	var sk: Skeleton3D = g["sk"]
+	return (g["to_game"] as Transform3D) * (sk.get_bone_global_pose(bone) * local)
+
+
+## A bone's turn now, in game space (no scale).
+func _orient(g: Dictionary, bone: int) -> Basis:
+	var b: Variant = (g["by_bone"] as Dictionary).get(bone, null)
+	var to_game: Transform3D = g["to_game"]
+	if b != null:
+		return (to_game.basis * _turn(b)).orthonormalized()
+	return (to_game.basis * (g["sk"] as Skeleton3D).get_bone_global_pose(bone).basis).orthonormalized()
+
+
+static func _perpendicular(axis: Vector3) -> Vector3:
+	var other := Vector3.UP if absf(axis.normalized().dot(Vector3.UP)) < 0.9 else Vector3.RIGHT
+	return axis.cross(other).normalized()
+
+
+func _inv_mass(b: Variant) -> float:
+	return 0.0 if b == null else 1.0 / float(b["mass"])
+
+
+func _inv_turn(b: Variant) -> float:  # a ball's: its mass spread `reach` from its centre
+	return 0.0 if b == null else 1.0 / (float(b["mass"]) * float(b["reach"]) * float(b["reach"]))
+
+
+## Moves a body by `dx` and turns it by `rot` (both game space: rot an axis times an angle).
+func _shift(b: Variant, dx: Vector3, rot: Vector3) -> void:
+	if b == null:
+		return
+	b["at"] = (b["at"] as Vector3) + dx
+	b["dx"] = (b["dx"] as Vector3) + dx
+	var angle := rot.length()
+	if angle > 0.000001:
+		var r := _into((b["from_game"] as Transform3D).basis, rot)
+		b["turn"] = (Basis(r.normalized(), angle) * (b["turn"] as Basis)).orthonormalized()
+		b["dturn"] = (b["dturn"] as Vector3) + r
+
+
+## Turns a and b against each other by `rot` (game space; b turns by it, a by its opposite) in
+## the share of how easily each turns.
+func _turn_apart(a: Variant, b: Variant, rot: Vector3) -> float:
+	var wa := _inv_turn(a)
+	var wb := _inv_turn(b)
+	if wa + wb <= 0.0:
+		return 0.0
+	_shift(a, Vector3.ZERO, -rot * wa / (wa + wb))
+	_shift(b, Vector3.ZERO, rot * wb / (wa + wb))
+	return rot.length() / (wa + wb)
+
+
+## The rotation (axis times angle, -PI..PI) that takes `from` to `to`.
+static func _rotation_between(from: Basis, to: Basis) -> Vector3:
+	var q := Quaternion((to * from.inverse()).orthonormalized())
+	var angle := q.get_angle()
+	if angle < 0.000001:
+		return Vector3.ZERO
+	if angle > PI:
+		angle -= TAU
+	return q.get_axis() * angle
+
+
+## The angle b's `perp` stands turned from a's about `axis` (all game space).
+static func _twist(axis: Vector3, pa: Vector3, pb: Vector3) -> float:
+	return atan2(axis.dot(pa.cross(pb)), pa.dot(pb))
+
+
+func _solve(g: Dictionary, dt: float) -> void:
+	var live: Array = (g["joints"] as Array).filter(func(j: Dictionary) -> bool: return not j.get("broken", false))
+	for j: Dictionary in live:
+		j["pull"] = 0.0
+	for pass_no in int(g["iterations"]):
+		for j: Dictionary in live:
+			var a: Variant = _end(g, int(j["a"]))
+			var b: Variant = _end(g, int(j["b"]))
+			if a == null and b == null:
+				continue
+			# the two anchors together
+			var pa := _anchor(g, int(j["a"]), j["anchor_a"])
+			var pb := _anchor(g, int(j["b"]), j["anchor_b"])
+			var d := pb - pa
+			var gap := d.length()
+			if gap > 0.0001:
+				var n := d / gap
+				var ra := pa - ((a["at"] as Vector3) if a != null else pa)
+				var rb := pb - ((b["at"] as Vector3) if b != null else pb)
+				var w := _inv_mass(a) + _inv_turn(a) * ra.cross(n).length_squared() \
+						+ _inv_mass(b) + _inv_turn(b) * rb.cross(n).length_squared()
+				if w > 0.0:
+					var push := n * (gap / w)
+					_shift(a, push * _inv_mass(a), ra.cross(push) * _inv_turn(a))
+					_shift(b, -push * _inv_mass(b), -rb.cross(push) * _inv_turn(b))
+					j["pull"] = float(j["pull"]) + gap / w
+			# their turns
+			var ra_turn := _orient(g, int(j["a"]))
+			var rb_turn := _orient(g, int(j["b"]))
+			var type := int(j["type"])
+			var ja := ra_turn * (j["frame_a"] as Basis)
+			var jb := rb_turn * (j["frame_b"] as Basis)
+			var axis: Vector3 = j.get("axis", Vector3.RIGHT)
+			var ta := ja * axis
+			var tb := jb * axis
+			match type:
+				3, 4:  # weld, breakable: as they stood
+					var off := _rotation_between(rb_turn, ra_turn * (j["rel0"] as Basis))
+					j["pull"] = float(j["pull"]) + _turn_apart(a, b, off) / (float(a["reach"]) if a != null else float(b["reach"]))
+				1:  # ragdoll: within the cone, then the twist
+					var swing := acos(clampf(ta.dot(tb), -1.0, 1.0))
+					if swing > float(j["cone"]):
+						var about := tb.cross(ta)
+						if about.length() > 0.000001:
+							_turn_apart(a, b, about.normalized() * (swing - float(j["cone"])))
+					_limit_twist(g, j, a, b, float(j["twist_low"]), float(j["twist_high"]))
+				0:  # hinge: on its axis, between its limits
+					var about := tb.cross(ta)
+					if about.length() > 0.000001:
+						_turn_apart(a, b, about.normalized() * acos(clampf(ta.dot(tb), -1.0, 1.0)))
+					_limit_twist(g, j, a, b, float(j["hinge_low"]), float(j["hinge_high"]))
+		if pass_no == 0:
+			for j: Dictionary in live:
+				if int(j["type"]) == 4 and float(j["pull"]) / dt > float(j.get("strength", 0.0)):
+					j["broken"] = true  # pulled harder than it holds
+	# the speeds: what the joints moved, and their friction
+	for b: Dictionary in g["bodies"]:
+		if b.get("done", false):
+			continue
+		var dx: Vector3 = b["dx"]
+		if dx.length_squared() > 0.0 or (b["dturn"] as Vector3).length_squared() > 0.0:
+			b["v"] = (b["v"] as Vector3) + dx / dt
+			b["spin"] = (b["spin"] as Vector3) + (b["dturn"] as Vector3) / dt
+			if b.has("floor_z") and (b["at"] as Vector3).z - float(b["low"]) < float(b["floor_z"]):
+				b["at"] = Vector3((b["at"] as Vector3).x, (b["at"] as Vector3).y, float(b["floor_z"]) + float(b["low"]) + SKIN * 0.5)
+				b["v"] = Vector3((b["v"] as Vector3).x, (b["v"] as Vector3).y, maxf((b["v"] as Vector3).z, 0.0))
+			if b["resting"] and dx.length() > 0.01:
+				b["resting"] = false  # a joint pulls it on
+		b["dx"] = Vector3.ZERO
+		b["dturn"] = Vector3.ZERO
+	for j: Dictionary in live:
+		if j.get("broken", false):
+			continue
+		var a: Variant = _end(g, int(j["a"]))
+		var b: Variant = _end(g, int(j["b"]))
+		var wa := _inv_turn(a)
+		var wb := _inv_turn(b)
+		if wa + wb <= 0.0:
+			continue
+		var rel := ((b["spin"] as Vector3) if b != null else Vector3.ZERO) - ((a["spin"] as Vector3) if a != null else Vector3.ZERO)
+		var slow := clampf(float(j.get("friction", 0.0)) * dt, 0.0, 0.5)
+		if a != null:
+			a["spin"] = (a["spin"] as Vector3) + rel * slow * wa / (wa + wb)
+		if b != null:
+			b["spin"] = (b["spin"] as Vector3) - rel * slow * wb / (wa + wb)
+
+
+## Keeps b's turn about the joint's axis (from a's) between `low` and `high`.
+func _limit_twist(g: Dictionary, j: Dictionary, a: Variant, b: Variant, low: float, high: float) -> void:
+	if low > high:
+		return
+	var ja := _orient(g, int(j["a"])) * (j["frame_a"] as Basis)
+	var jb := _orient(g, int(j["b"])) * (j["frame_b"] as Basis)
+	var axis := ja * (j.get("axis", Vector3.RIGHT) as Vector3)
+	var perp: Vector3 = j["perp"]
+	var pb := jb * perp
+	pb = (pb - axis * axis.dot(pb)).normalized()  # its swing taken out
+	var angle := _twist(axis, ja * perp, pb)
+	var held := clampf(angle, low, high)
+	if absf(angle - held) > 0.0001:
+		_turn_apart(a, b, axis * (held - angle))
 
 
 func _write_node(b: Dictionary) -> void:

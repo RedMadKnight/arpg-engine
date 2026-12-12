@@ -3679,10 +3679,64 @@ func _die(g: Object, piece: Node3D) -> void:
 	if fall < 0.0:                                                       # the tipping body upright again
 		fall = 0.0
 	# A one-frame death with no Dead pose is the game's start of a physics fall (its bones stand as
-	# high as alive): ours tips the body over backwards, away from the hero, about its feet.
+	# high as alive): its ragdoll falls from it (else ours tips the body over backwards, away from the
+	# hero, about its feet).
 	if piece.get_meta("posed", false) and _act_animation(g, piece, TAG_DEAD).is_empty():
+		if _ragdoll_falls(piece):
+			return
 		_tip_over(piece)
 	get_tree().create_timer(fall + 0.05).timeout.connect(_lie_dead.bind(g, piece))
+
+
+## A body the game's physics drops (its death one frame, or it still stands after it): its ragdoll
+## (its Appearance's shapes and joints, its .phy) falls from the pose it holds, pushed away from the
+## hero, as hard as its actor's ragdoll response says (RAGDOLL_PUSH at 1); it lies there, then sinks
+## as bodies do. False when it has no ragdoll with joints (a body tips over then).
+const RAGDOLL_PUSH := 10.0   # game units a second, sideways (ours)
+const RAGDOLL_LIFT := 3.0    # upwards (ours)
+const RAGDOLL_LIE := 1.5     # seconds it is let fall before it lies as a body (then CORPSE_TIME, sunk)
+func _ragdoll_falls(piece: Node3D) -> bool:
+	if piece.get_meta("ragdolled", false):
+		return true
+	var skel := ModelLoader.find_all(piece, "Skeleton3D")
+	var rd := _ragdoll_of(piece)
+	if skel.is_empty() or (rd.get("joints", []) as Array).is_empty():
+		return false
+	var sk: Skeleton3D = skel[0]
+	var shaped: Array = rd.get("bones", [])
+	if shaped.size() != sk.get_bone_count():
+		return false
+	var g := _native_game()
+	var response := float((g.call("actor_info", String(piece.get_meta("actor", ""))) as Dictionary).get("ragdoll_response", 0.5)) \
+			if g != null else 0.5
+	piece.set_meta("ragdolled", true)
+	piece.set_meta("tipped", true)
+	var player := _actor_player(piece)
+	get_tree().create_timer(0.05).timeout.connect(func() -> void:  # from the death's pose, once it is shown
+		if not is_instance_valid(piece) or not is_instance_valid(sk):
+			return
+		if player != null:
+			player.stop(true)
+			player.active = false
+		physics.space = piece.get_parent() as Node3D
+		var to_game := physics.to_game_of(sk)
+		var away := piece.position - walker.position if walker != null else Vector3.ZERO
+		away.z = 0.0
+		away = away.normalized() if away.length() > 0.01 else Vector3(randf_range(-1, 1), randf_range(-1, 1), 0).normalized()
+		var push := away * RAGDOLL_PUSH * response * randf_range(0.8, 1.2) + Vector3(0, 0, RAGDOLL_LIFT * response)
+		var parts: Array = []
+		for b in sk.get_bone_count():
+			var info: Dictionary = shaped[b]
+			if not info.get("piece", false):
+				continue
+			var pose := sk.get_bone_global_pose(b)
+			var scale := (to_game.basis * pose.basis).get_scale().x
+			parts.append({"bone": b, "centre": info["centre"], "velocity": push * float(info.get("velocity", 1.0)),
+					"spin": away.cross(Vector3(0, 0, 1)).normalized() * -randf_range(1.0, 2.5),  # tips over backwards
+					"low": float(info["half"]) * scale, "reach": float(info["reach"]) * scale, "mass": float(info["mass"])})
+		physics.drop_bones(sk, parts, 0.25, Callable(), rd.get("mat", {}), rd["joints"]))
+	get_tree().create_timer(RAGDOLL_LIE).timeout.connect(_settle_dead.bind(piece))
+	return true
 
 
 ## A body tipped over backwards about its feet, away from the hero, over DEATH_FALL (once).
@@ -3749,6 +3803,8 @@ func _stand_check(piece: Node3D) -> void:
 	var alive := float(piece.get_meta("alive_tall", 0.0))
 	var wait := 0.0
 	if alive > 0.0 and _tall(piece) > STILL_STANDING * alive:
+		if _ragdoll_falls(piece):
+			return
 		wait = _tip_over(piece)
 	get_tree().create_timer(wait + 0.05).timeout.connect(_settle_dead.bind(piece))
 
@@ -3773,7 +3829,7 @@ func _settle_dead(piece: Node3D) -> void:
 		return
 	_actor_sounds(piece, MESSAGE_BODY_FALL)
 	var low := _lowest_bone(piece)
-	if absf(low - BODY_REST) > 0.05:
+	if absf(low - BODY_REST) > 0.05 and not piece.get_meta("ragdolled", false):  # a ragdoll lies where it fell
 		var settle := create_tween()
 		settle.tween_property(piece, "position:z", piece.position.z - (low - BODY_REST), 0.15)
 	var sink := create_tween()
@@ -9231,6 +9287,9 @@ func _fall_apart(g: Object, piece: Node3D) -> bool:
 	var fall := _act_once(g, piece, TAG_DEATH, true, 0.05, false)
 	if fall < 0.0:
 		return false
+	if piece.get_meta("creature", false) and piece.get_meta("posed", false) \
+			and _act_animation(g, piece, TAG_DEAD).is_empty() and _ragdoll_falls(piece):
+		return true  # a creature whose death the game leaves to its physics (as monsters')
 	get_tree().create_timer(fall + 0.05).timeout.connect(func() -> void:
 		if is_instance_valid(piece):
 			_act_once(g, piece, TAG_DEAD, true, 0.1, false))

@@ -1093,13 +1093,15 @@ monster's GBA_HITPOINTS slot (attribute modifier 4); a hit takes the hero's dama
 flinches (Get Hit), and at 0 it dies: it stops wandering and blocking the way, falls into Death 1
 and lies in Dead 1 (when its set has it). The game's deaths are often a single frame, the pose on
 the ground, or with no Dead pose the start of a physics fall whose bones stand as high as alive
-(the game lets physics drop the body). Ours, in place of the physics: 0.7 s from the pose shown at
-that moment to the death's pose (the body is not turned to the hero then: a turn would set the
-tipping body upright again), and a body with no Dead pose tipped over backwards (away from the
-hero, about its feet, speeding up as it falls); so is one still standing after its death and Dead
-pose (its bones more than 70 % as high as alive: the Unburied, a Fallen shaman, one with no death
-animation); then every body is set down so its lowest bone is
-0.3 units above the ground. A corpse lies 8 s, then sinks into the ground over 2 s and is gone
+(the game lets physics drop the body). Ours: 0.7 s from the pose shown at that moment to the
+death's pose (the body is not turned to the hero then: a turn would set the tipping body upright
+again); a body with no Dead pose, and one still standing after its death and Dead pose (its bones
+more than 70 % as high as alive: the Unburied, a Fallen shaman, one with no death animation),
+falls as its ragdoll (its Appearance's shapes and joints, as broken things do), pushed away from
+the hero as hard as its actor's ragdoll response says (10 units a second sideways and 3 up at 1:
+ours), and lies where it fell; a creature with no ragdoll is tipped over backwards instead (away
+from the hero, about its feet, speeding up as it falls) and set down so its lowest bone is 0.3
+units above the ground. A creature a script kills (Cain's skeletons) falls the same way. A corpse lies 8 s, then sinks into the ground over 2 s and is gone
 (our times). The attacked foe's name and life show at the top. Our own: every monster at level 1 (the
 world's level is not read yet) and the hero's damage, 2 to 3 a swing and twice that for a skill
 (the skills' damage formulas are not matched to their effects yet).

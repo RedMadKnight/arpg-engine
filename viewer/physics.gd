@@ -134,8 +134,15 @@ func floor_at(p: Vector3, z := INF) -> float:
 		if s["standing"] and (s["keys"] as Dictionary).has(key) and float(s["top"]) <= top + 0.5:
 			return float(s["top"])
 	if is_instance_valid(world_body):
-		var hit := ray(Vector3(p.x, p.y, top + 0.5), Vector3(p.x, p.y, top - 400.0))
-		return (hit["position"] as Vector3).z if not hit.is_empty() else NAN
+		var from := Vector3(p.x, p.y, top + 0.5)
+		for i in 8:
+			var hit := ray(from, Vector3(p.x, p.y, top - 400.0))
+			if hit.is_empty():
+				return NAN
+			if not _gone_at(hit["position"]):
+				return (hit["position"] as Vector3).z
+			from = (hit["position"] as Vector3) - Vector3(0, 0, 0.05)  # ground that gave way: on down
+		return NAN
 	for s: Dictionary in surfaces:
 		if not s["standing"] and (s["keys"] as Dictionary).has(key):
 			return NAN
@@ -151,6 +158,19 @@ func _surface_at(p: Vector3) -> Variant:
 		if s["standing"] and (s["keys"] as Dictionary).has(key):
 			return s
 	return null
+
+
+## Whether `p` is in the world's collision where ground gave way: the scene's collision keeps floors
+## there that broke (Cain's bridge has two), so under it nothing holds; what falls there is gone.
+func _gone_at(p: Vector3) -> bool:
+	var wm: WalkMap = main.get("walk_map")
+	if wm == null:
+		return false
+	var key := wm.cell_of(p)
+	for s: Dictionary in surfaces:
+		if not s["standing"] and (s["keys"] as Dictionary).has(key) and p.z <= float(s["top"]) + 1.0:
+			return true
+	return false
 
 
 ## Whether ground that was there gave way under `p` (a body dying there falls).
@@ -273,7 +293,7 @@ func _step(b: Dictionary, dt: float) -> void:
 		floor = float(s["top"])
 	elif is_instance_valid(world_body):
 		var hit := ray(was - Vector3(0, 0, low - SKIN), at - Vector3(0, 0, low))  # from a little above: not from on it
-		if not hit.is_empty():
+		if not hit.is_empty() and not _gone_at(hit["position"]):
 			var n: Vector3 = hit["normal"]
 			if n.z >= FLOOR_SLOPE:
 				floor = (hit["position"] as Vector3).z

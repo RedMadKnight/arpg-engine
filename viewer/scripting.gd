@@ -541,7 +541,9 @@ func _stop_conductor(name: String) -> void:
 
 
 ## A conductor's sequence waiting for the hero to enter a trigger named in its message (event 41,
-## the name as a string-hash filter): the marker of that name, by its hash, and its reach.
+## the name as a string-hash filter): the marker of that name, by its hash, and its reach. With an
+## actor filter (4) it waits for that kind of actor instead (Cain reaching CainTrigger after his jump,
+## a skeleton reaching the bridge's SkeletonKillNode).
 func _conductor_triggers(hero: Node3D) -> void:
 	for name: String in conductors.keys():
 		var c: Dictionary = conductors[name]
@@ -566,10 +568,30 @@ func _conductor_triggers(hero: Node3D) -> void:
 				if not (tid is float) or not actors.has(tid):
 					continue
 				var at := _position(tid)
-				if Vector2(hero.position.x - at.x, hero.position.y - at.y).length() <= _reach(actors[tid], {"filters": []}) \
-						and absf(hero.position.z - at.z) < 25.0:
-					_fire_conductor(name, EV_TRIGGER_ENTERED, [tid, PLAYER], func(m: Dictionary) -> bool: return m == msg)
+				var reach := _reach(actors[tid], {"filters": []})
+				var who: Variant = null
+				if not l.has("entrant"):  # an actor filter (4): that kind of actor enters, not the hero
+					l["entrant"] = ""
+					for f: Dictionary in msg["filters"]:
+						if int(f["kind"]) == FILTER_ACTOR:
+							l["entrant"] = String(g.call("sno_name", 1, int(f["value"]))).to_lower()
+				if String(l["entrant"]).is_empty():
+					if _inside(hero, at, reach):
+						who = PLAYER
+				else:
+					for p: Node3D in main.world_actors:
+						if is_instance_valid(p) and p.visible and not p.get_meta("dead", false) \
+								and String(p.get_meta("actor", "")).get_file().get_basename().to_lower() == l["entrant"] \
+								and _inside(p, at, reach):
+							who = float(p.get_meta("script_id")) if p.has_meta("script_id") else PLAYER
+							break
+				if who != null:
+					_fire_conductor(name, EV_TRIGGER_ENTERED, [tid, who], func(m: Dictionary) -> bool: return m == msg)
 					return  # the lists changed: the rest on the next frame
+
+
+static func _inside(p: Node3D, at: Vector3, reach: float) -> bool:
+	return Vector2(p.position.x - at.x, p.position.y - at.y).length() <= reach and absf(p.position.z - at.z) < 25.0
 
 
 ## Event 40 of a scene: the hero within the radius (filter 22, a float; else 40) of a live actor of
@@ -678,7 +700,7 @@ func apply_ranges(fade := true) -> void:
 		var a: Dictionary = actors[id]
 		var piece: Node3D = a["piece"]
 		if piece != null and is_instance_valid(piece):
-			var on: bool = _active(id) and not a.get("hidden", false)
+			var on: bool = _active(id) and not a.get("hidden", false) and not piece.get_meta("sunk", false)
 			if fade and piece.is_inside_tree():
 				main.fade_shown(piece, on)
 			elif piece.visible != on:
@@ -1876,6 +1898,7 @@ func _say(conversation: String, id: Variant) -> void:
 			speaker = piece
 	_note("says " + conversation.get_file().get_basename())
 	main.talk.call("say", conversation, main.walker, main.player_choice, main.world_actors, speaker)
+	main.talk.set("scripted_line", true)  # Cain across the hall in the scene: heard all the same
 
 
 func _marker_sno(id: Variant, tag: int, group: int) -> Variant:

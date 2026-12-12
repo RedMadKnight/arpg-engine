@@ -28,6 +28,7 @@ const HERO_CLASSES := {"demonhunter": 0, "barbarian": 1, "wizard": 2, "witchdoct
 const MENU_TEXT := 48        # characters of a line shown as a menu entry
 const LABEL_PIXEL := 0.02
 const TOO_FAR := 40.0        # the conversation stops when the hero walks this far from the speaker
+var scripted_line := false  # a script's conversation (a scene's line): plays out wherever the hero is
 
 signal finished
 signal started(conversation: String)  # a conversation begins
@@ -112,6 +113,7 @@ func talk(piece: Node3D, the_hero: Node3D, the_hero_name: String, all_actors: Ar
 
 func stop() -> void:
 	_played()
+	scripted_line = false
 	queue.clear()
 	line_left = -1.0
 	if bubble != null and is_instance_valid(bubble):
@@ -253,7 +255,7 @@ func play(conversation: String) -> void:
 func _process(delta: float) -> void:
 	if line_left < 0.0:
 		return
-	if hero != null and is_instance_valid(hero) and listener != null and is_instance_valid(listener) \
+	if not scripted_line and hero != null and is_instance_valid(hero) and listener != null and is_instance_valid(listener) \
 			and hero.position.distance_to(listener.position) > TOO_FAR:
 		stop()
 		finished.emit()

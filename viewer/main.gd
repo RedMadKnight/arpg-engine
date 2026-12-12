@@ -3754,6 +3754,7 @@ func _settle_dead(piece: Node3D) -> void:
 		if not is_instance_valid(piece):  # its world was left meanwhile
 			return
 		piece.visible = false
+		piece.set_meta("sunk", true)  # gone for good: a script's ranges do not show it again
 		var player := _actor_player(piece)
 		if player != null:
 			player.active = false
@@ -8752,9 +8753,31 @@ func kill_scripted(piece: Node3D) -> bool:
 	if bool(piece.get_meta("blocks", false)):
 		return true  # already being broken
 	if _blocks_way(piece):
-		_break_when_reached(g, piece)
+		if _foes_free_near(piece):
+			_break_when_reached(g, piece)
+		else:  # none to beat on it (Cain's bridge, its skeletons held by the script): it falls now
+			_gone_from_way(piece)
+			_fall_apart(g, piece)
+			_scatter(piece)
 		return true
 	return _fall_apart(g, piece)
+
+
+## Whether a monster no script holds is near enough to be sent to break `piece`.
+func _foes_free_near(piece: Node3D) -> bool:
+	for foe: Node3D in world_actors:
+		if is_instance_valid(foe) and foe.get_meta("creature", false) and foe.visible and _foe(foe) \
+				and not foe.get_meta("dead", false) and not foe.get_meta("ai_off", false) \
+				and _flat_distance(foe.position, piece.position) <= BREAK_CALL:
+			return true
+	return false
+
+
+func _gone_from_way(piece: Node3D) -> void:
+	for b: Dictionary in blockers:
+		if b["piece"] == piece:
+			b["gone"] = true
+			_sync_blocker(b)
 
 
 ## Is `piece` one of the things that block the walk map (the wagon across Tristram's west road)?
@@ -8784,6 +8807,8 @@ func _break_when_reached(g: Object, piece: Node3D) -> void:
 		for foe: Node3D in world_actors:
 			if not foe.get_meta("creature", false) or not foe.visible or not _foe(foe) or foe.get_meta("dead", false):
 				continue
+			if foe.get_meta("ai_off", false):  # one a script holds (Cain's skeletons) waits for its orders
+				continue
 			var d := piece.position - foe.position
 			var far := Vector2(d.x, d.y).length()
 			if far <= BREAK_REACH:
@@ -8795,16 +8820,12 @@ func _break_when_reached(g: Object, piece: Node3D) -> void:
 					_turn_to(foe, atan2(d.y, d.x))
 					_act_once(g, foe, TAG_ATTACK, false, 0.05, false)
 			elif far <= BREAK_CALL and not foe.has_meta("go_to"):
-				foe.set_meta("ai_off", false)
 				foe.set_meta("go_to", piece.position - Vector3(d.x, d.y, 0).normalized() * (BREAK_REACH * 0.6))
 		if at_it > 0:
 			beaten += 0.25
 	if not is_instance_valid(piece):
 		return
-	for b: Dictionary in blockers:
-		if b["piece"] == piece:
-			b["gone"] = true
-			_sync_blocker(b)
+	_gone_from_way(piece)
 	_fall_apart(g, piece)
 	_scatter(piece)
 

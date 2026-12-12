@@ -284,7 +284,13 @@ the skeletons start after him, as the script's waits have it); it goes over the 
 the ground (the bridge's invisible walls) and through the actors in its way, as the game leads its
 actors in a scene. Conductors hear heart beats (event 11, every Interval ticks): after his rescue
 Cain cowers (EMOTE_01) while the undead are near him and stands again when they are gone; an actor
-with no Neutral animation of its own goes back to how it stood.
+with no Neutral animation of its own goes back to how it stood. A conductor's trigger with an actor
+filter fires on that actor too: Cain landing in CainTrigger starts the Skeleton King's taunt and a
+skeleton reaching SkeletonKillNode brings the bridge down, so the scene runs on its own and gives the
+hero back the camera and control only when its last sequence stops it. A blocking thing a script
+kills with no free monster near to beat on it (the bridge, its skeletons held by the script) breaks
+at once; script-held monsters are never sent to break things. A script's conversation plays out
+however far the hero stands from its speaker; a sunk corpse stays hidden when the ranges change.
 Every script's machine first runs the game's own library, `Script\HydraInit.scr` (EscortWarp,
 AllDead, CallOnTable and the rest), so the scripts find the global functions they call. A trigger
 whose message names an actor SNO (filter 4: Leah at Old Tristram's gate) waits for that actor, not

@@ -1345,6 +1345,14 @@ func is_open() -> bool:
 
 
 ## One frame of a game texture atlas, or null when the game folder does not have it.
+## The start screen's background: the game's menu scene (main.gd _menu_backdrop) over its picture.
+func set_backdrop(scene: Control) -> void:
+	var back_art := start.get_node("Background") as Control
+	start.add_child(scene)
+	start.move_child(scene, back_art.get_index() + 1)
+	back_art.visible = false
+
+
 static func game_frame(g: Object, texture: String, frame: int) -> AtlasTexture:
 	var name := "Textures" + char(92) + texture + ".tex"
 	if not _atlases.has(name):  # each atlas read and uploaded once
@@ -1786,9 +1794,21 @@ func _use_game_start() -> void:
 	d.set_text("manageAccountButton", tr_word("Developer Tools"))
 	d.on("exitButton", func() -> void: quit_requested.emit())
 	var single := _menu_button("Single Player", func() -> void: open_heroes())
-	d.place(single, Rect2(361, 470, 238, 40))
 	var multi := _menu_button("Multi Player", func() -> void: notice(tr_word("Not supported yet")))
-	d.place(multi, Rect2(361, 520, 238, 40))
+	for pair: Array in [[single, 470], [multi, 520]]:  # centred in their place: a button grows to its art
+		var holder := CenterContainer.new()
+		holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		holder.add_child(pair[0])
+		d.place(holder, Rect2(280, pair[1], 400, 40))
+	var legal := d.node("copyrightLabel") as Control  # the game's place for it is off the middle
+	if legal != null:
+		if legal is Label:
+			(legal as Label).horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		var middle := func() -> void:
+			legal.global_position.x = (get_viewport_rect().size.x - legal.size.x * legal.get_global_transform().get_scale().x) / 2.0
+		get_viewport().size_changed.connect(func() -> void: middle.call_deferred())
+		d.visibility_changed.connect(func() -> void: middle.call_deferred())
+		middle.call_deferred()
 
 
 ## A message with only OK: the game's confirmation window, its Cancel hidden.

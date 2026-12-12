@@ -803,6 +803,10 @@ The game's own windows are used in place of ours once the game folder is open:
   <Class>Description1-3 by the skill icons), their "|5his:her;" parts for the chosen gender.
 - **options** (`Options.ui`, its controls window): our pages (video, sound, gameplay, keys) and
   buttons inside the game's frame; the game's own rows are not used.
+- **menu scene** (`Worlds\BattleNet_Act1Screen`, `Scene\BattleNet_MainScreen`): behind the start
+  screen and the hero screens, in a view of its own (no hero, no weather). Its painted planes line
+  up for one camera, which the data does not hold: ours was found by looking. Parts with no material
+  known are not drawn; `scene_skybox_opaque` planes are opaque whatever their alpha holds.
 - **player frame** (`ConsoleHUD.ui`, player 1): at the bottom left, the game's frame and glass with
   our resource globe in its globe, the life in its bar (the fill ours: the game draws it with a shader),
   the experience and the level. The PC frame around the globes is a 3-D actor that the console

@@ -4586,6 +4586,65 @@ func _game_start() -> void:
 	menus.call("start_screen")
 
 
+## The game's menu scene in a view of its own (its own world: no weather, no fog, no hero), for the
+## start screen's background; null without it. Parts with no material known (a mist plane drawn
+## by a shader of the game's, the platform's ground planes) are not drawn; a skybox_opaque plane is
+## opaque whatever its diffuse's alpha holds (its sky is alpha 0).
+func _menu_backdrop() -> Control:
+	var g := _native_game()
+	if g == null:
+		return null
+	var w: Dictionary = g.call("world_info", "Worlds" + char(92) + MENU_WORLD + ".wrl")
+	var scenes: Array = w.get("scenes", [])
+	if scenes.is_empty():
+		return null
+	var root := Node3D.new()  # the game's z up, as the worlds' root
+	root.transform.basis = Basis(Vector3(1, 0, 0), Vector3(0, 0, -1), Vector3(0, 1, 0))
+	for s: Dictionary in scenes:
+		var piece := _native_dressed(g, String(s.get("appearance", "")), [], true)
+		if piece == null:
+			continue
+		piece.transform = Transform3D(_basis_of(s["rotation"]), s["position"])
+		root.add_child(piece)
+	if root.get_child_count() == 0:
+		root.free()
+		return null
+	for mi: MeshInstance3D in root.find_children("*", "MeshInstance3D", true, false):
+		var shader := String(mi.get_meta("shader", ""))
+		if shader.is_empty():
+			mi.visible = false
+			continue
+		for i in mi.mesh.get_surface_count():  # painted: lit as painted, no light of ours
+			var m := mi.get_surface_override_material(i) as BaseMaterial3D
+			if m == null:
+				continue
+			m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			if shader.to_lower().begins_with("scene_skybox_opaque"):
+				m.transparency = BaseMaterial3D.TRANSPARENCY_DISABLED
+	var view := SubViewport.new()
+	view.own_world_3d = true
+	view.add_child(root)
+	var eye := Camera3D.new()
+	eye.keep_aspect = Camera3D.KEEP_WIDTH
+	eye.fov = MENU_FOV
+	eye.near = 1.0
+	eye.far = 1000.0
+	eye.transform = Transform3D(Basis.looking_at(Vector3(0, 0, 1)), MENU_EYE)
+	view.add_child(eye)
+	var env := WorldEnvironment.new()
+	env.environment = Environment.new()
+	env.environment.background_mode = Environment.BG_COLOR
+	env.environment.background_color = Color.BLACK
+	view.add_child(env)
+	var box := SubViewportContainer.new()
+	box.name = "MenuScene"
+	box.stretch = true
+	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	box.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	box.add_child(view)
+	return box
+
+
 ## The menus' hero stage, made once the game folder is open.
 func _menus_stage() -> void:
 	if preview_view == null:
@@ -4619,6 +4678,10 @@ func _dress_menus() -> void:
 	if menus.get("hero_classes").is_empty():
 		menus.call("set_hero_classes", _hero_classes(native))
 	_menus_stage()
+	if menu_backdrop == null:  # after the hero stage: under it
+		menu_backdrop = _menu_backdrop()
+		if menu_backdrop != null:
+			menus.call("set_backdrop", menu_backdrop)
 
 
 ## The hero classes for Create New Hero: [game word, male actor, female actor], in the game's order.
@@ -5792,6 +5855,14 @@ func _take_way(way: Dictionary) -> void:
 ## --- The hero on the menus: a turning stage of its own (Select Hero, Create New Hero) ---
 
 var preview_view: SubViewport = null
+var menu_backdrop: Control = null  # the game's menu scene behind the start screen (_menu_backdrop)
+## The game's menu scene (Worlds\BattleNet_Act1Screen: Scene\BattleNet_MainScreen, the dead tree,
+## the moon, the rocky platform): painted planes for one camera, which the data does not hold. Ours,
+## found by looking: in the world's frame, at MENU_EYE looking along +z, MENU_FOV degrees wide (the
+## picture's width kept: a narrower window shows more of it above and below).
+const MENU_WORLD := "BattleNet_Act1Screen"
+const MENU_EYE := Vector3(68, 6.5, -200)
+const MENU_FOV := 28.0
 var preview_stage: Node3D = null
 
 

@@ -341,6 +341,40 @@ Dictionary D3Game::appearance_info(const String &name) {
 	return out;
 }
 
+static Array pairs_array(const std::vector<std::pair<int32_t, int32_t>> &pairs) {
+	Array out;
+	for (const auto &p : pairs) {
+		out.push_back(Array::make(p.first, p.second));
+	}
+	return out;
+}
+
+// A recipe (.rcp, group 49; d3sno RecipeDefinition, record at file 0x10): the item it makes
+// (tSpecificItem.gbidItem, +0xC), its fixed affixes (count +0x10, gbids from +0x14, six), random
+// affixes added (+0x2C, and its delta +0x30) and legendary affixes at least (+0x34).
+Dictionary D3Game::recipe_info(const String &name) {
+	Dictionary out;
+	std::vector<uint8_t> bytes;
+	if (!read_bytes(to_latin1(name), bytes) || bytes.size() < 0x10 + 0x38) {
+		return out;
+	}
+	auto at = [&](size_t o) {
+		int32_t x;
+		memcpy(&x, bytes.data() + 0x10 + o, 4);
+		return x;
+	};
+	out["item"] = at(0xC);
+	PackedInt32Array affixes;
+	for (int i = 0; i < 6 && i < at(0x10); i++) {
+		affixes.push_back(at(0x14 + 4 * i));
+	}
+	out["affixes"] = affixes;
+	out["random_affixes"] = at(0x2C);
+	out["random_affixes_delta"] = at(0x30);
+	out["legendary_affixes"] = at(0x34);
+	return out;
+}
+
 Dictionary D3Game::balance_info(const String &name) {
 	Dictionary out;
 	std::vector<uint8_t> bytes;
@@ -368,6 +402,7 @@ Dictionary D3Game::balance_info(const String &name) {
 			}
 			d["body_slots"] = slots;
 			d["labels"] = PackedInt32Array({ t.labels[0], t.labels[1], t.labels[2], t.labels[3], t.labels[4] });
+			d["max_sockets"] = t.max_sockets;
 			types.push_back(d);
 		}
 		out["item_types"] = types;
@@ -391,6 +426,17 @@ Dictionary D3Game::balance_info(const String &name) {
 			d["max_stack"] = it.max_stack;
 			d["cost"] = it.cost;
 			d["sell_override"] = it.sell_override;
+			d["max_sockets"] = it.max_sockets;
+			d["enchant_cost"] = it.enchant_cost;
+			d["enchant_cost_x1"] = it.enchant_cost_x1;
+			d["transmog_cost"] = it.transmog_cost;
+			Array salvage;
+			for (int32_t tc : it.salvage) {
+				salvage.push_back(tc == -1 ? String() : from_latin1(path_of(d3::TREASURE_GROUP, "TreasureClass", "trs", tc)));
+			}
+			d["salvage"] = salvage;  // treasure classes: normal, magic, rare ("" none)
+			d["enchant_ingredients"] = pairs_array(it.enchant_ingredients);
+			d["enchant_ingredients_x1"] = pairs_array(it.enchant_ingredients_x1);
 			d["bonus_major"] = it.bonus_major;
 			d["bonus_minor"] = it.bonus_minor;
 			d["legendary_weight"] = it.legendary_weight;
@@ -522,6 +568,37 @@ Dictionary D3Game::balance_info(const String &name) {
 			rows.push_back(d);
 		}
 		out["socketed"] = rows;
+	} else if (file.type == d3::BALANCE_RECIPES) {
+		Array rows;
+		for (const d3::RecipeEntry &r : file.recipes) {
+			Dictionary d;
+			d["name"] = from_latin1(r.name);
+			d["gbid"] = r.gbid;
+			d["recipe"] = r.recipe == -1 ? String() : from_latin1(path_of(49, "Recipe", "rcp", r.recipe));
+			d["crafter"] = r.crafter;  // 0 blacksmith, 1 jeweler, 2 mystic (gCrafterTypes)
+			d["flags"] = r.flags;
+			d["level"] = r.level;
+			d["cost"] = r.cost;
+			d["ingredients"] = pairs_array(r.ingredients);  // [[item gbid, quantity]]
+			rows.push_back(d);
+		}
+		out["recipes"] = rows;
+	} else if (file.type == d3::BALANCE_SALVAGE) {
+		Array rows;
+		for (const d3::SalvageLevel &s : file.salvage) {
+			Array tcs;
+			for (int32_t tc : s.treasure) {
+				tcs.push_back(tc == -1 || tc == 0 ? String() : from_latin1(path_of(d3::TREASURE_GROUP, "TreasureClass", "trs", tc)));
+			}
+			rows.push_back(tcs);  // normal, magic, rare, legendary
+		}
+		out["salvage"] = rows;
+	} else if (file.type == d3::BALANCE_ENCHANT_SCALARS) {
+		Array rows;
+		for (const auto &s : file.enchant_scalars) {
+			rows.push_back(Array::make(s.first, s.second));
+		}
+		out["enchant_scalars"] = rows;  // [[use count, cost multiplier]]
 	} else if (file.type == d3::BALANCE_LABELS) {
 		Array rows;
 		for (const d3::Label &l : file.labels) {
@@ -2869,6 +2946,7 @@ void D3Game::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("music_info", "name"), &D3Game::music_info);
 	ClassDB::bind_method(D_METHOD("ambient_info", "name"), &D3Game::ambient_info);
 	ClassDB::bind_method(D_METHOD("conversation_info", "name"), &D3Game::conversation_info);
+	ClassDB::bind_method(D_METHOD("recipe_info", "name"), &D3Game::recipe_info);
 	ClassDB::bind_method(D_METHOD("conversations_with", "actor"), &D3Game::conversations_with);
 	ClassDB::bind_method(D_METHOD("file_bytes", "name"), &D3Game::file_bytes);
 	ClassDB::bind_method(D_METHOD("quest_info", "name"), &D3Game::quest_info);

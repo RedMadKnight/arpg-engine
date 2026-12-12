@@ -2033,7 +2033,9 @@ const MenusLib := preload("res://viewer/menus.gd")
 const GameTextLib := preload("res://viewer/game_text.gd")
 const InventoryLib := preload("res://viewer/inventory.gd")
 const ShopLib := preload("res://viewer/shop.gd")
+const ArtisanLib := preload("res://viewer/artisan.gd")
 var shop_panel: PanelContainer = null  # a vendor's goods (shop.gd)
+var artisan_panel: PanelContainer = null  # the blacksmith's, jeweler's and mystic's services (artisan.gd)
 const StashLib := preload("res://viewer/stash.gd")
 const GIZMO_STASH := 25
 var stash_panel: PanelContainer = null  # the account's stash in town (stash.gd)
@@ -2272,8 +2274,9 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 			return
 		if shop_panel.visible or inventory_panel.visible or skills_panel.visible or waypoint_panel.visible \
-				or attributes_panel.visible or stash_panel.visible:
+				or attributes_panel.visible or stash_panel.visible or artisan_panel.visible:
 			shop_panel.call("close_shop")
+			artisan_panel.call("close_artisan")
 			stash_panel.call("close_stash")
 			inventory_panel.visible = false  # Esc closes the panels first
 			skills_panel.visible = false
@@ -2793,7 +2796,7 @@ func _travel_world(world: String, setup: Callable) -> void:
 	if _buildable([world]).is_empty():
 		_status("%s: this world cannot be built yet" % world.get_file().get_basename())
 		return
-	menus.call("show_loading")
+	menus.call("show_loading", "", _loading_act(world))
 	await get_tree().process_frame
 	await get_tree().process_frame
 	_save_hero()
@@ -2817,6 +2820,16 @@ func _hero_act() -> int:
 				current_hero["act"] = int(p["act"])
 				return int(p["act"])
 	return int(current_hero.get("act", 0))
+
+
+## The act a world belongs to, for its loading screen (0 Act I .. 4 Act V): the act of a campaign
+## waypoint in it, else what its name says (_act_of_world: a2/ca, a3, a4, x1).
+func _loading_act(world: String) -> int:
+	if waypoint_panel != null:
+		for p: Dictionary in waypoint_panel.places:
+			if String(p["world"]) == world:
+				return int(p["act"])
+	return _act_of_world(world) - 1
 
 
 ## An act's town: its first campaign waypoint (New Tristram, the refugee camp, Bastion's Keep...).
@@ -4320,7 +4333,7 @@ func _dress_menus() -> void:
 	menus.call("localize", words)
 	hud.set("word", _word)
 	var frame: StyleBox = MenusLib._style(native, "options", 0.5)
-	for panel: PanelContainer in [inventory_panel, skills_panel, shop_panel, stash_panel]:
+	for panel: PanelContainer in [inventory_panel, skills_panel, shop_panel, stash_panel, artisan_panel]:
 		panel.theme = menus.theme_art
 		if frame != null:
 			panel.add_theme_stylebox_override("panel", frame)
@@ -4889,7 +4902,7 @@ func _travel_to_waypoint(place: Dictionary) -> void:
 	if _buildable([world]).is_empty():
 		_status("%s: this world cannot be built yet" % world.get_file().get_basename())
 		return
-	menus.call("show_loading")
+	menus.call("show_loading", "", _loading_act(world))
 	await get_tree().process_frame
 	await get_tree().process_frame
 	_save_hero()
@@ -5377,7 +5390,7 @@ func _take_way(way: Dictionary) -> void:
 		_status("this way leads to %s, laid out by the game at play: not built yet" %
 				String(way["worlds"][0]).get_file().get_basename())
 		return
-	menus.call("show_loading")
+	menus.call("show_loading", "", _loading_act(world))
 	await get_tree().process_frame
 	await get_tree().process_frame
 	_save_hero()
@@ -5554,6 +5567,9 @@ func _save_hero() -> void:
 			out["seed"] = int(e["item"].get("seed", 0))
 		if e["item"].has("gems"):  # the gems set in it
 			out["gems"] = e["item"]["gems"]
+		for k: String in ["enchants", "enchanted_slot"]:  # the mystic's work on it
+			if e["item"].has(k):
+				out[k] = int(e["item"][k])
 		return out)
 	var worn := {}
 	for slot: int in equipped:
@@ -5561,6 +5577,9 @@ func _save_hero() -> void:
 		worn[str(slot)] = int(it.get("gbid", 0)) if not it.has("affixes") and not it.has("gems") else \
 				{"gbid": int(it.get("gbid", 0)), "affixes": it.get("affixes", []), "seed": int(it.get("seed", 0)),
 				"gems": it.get("gems", [])}
+		for k: String in ["enchants", "enchanted_slot"]:
+			if it.has(k) and worn[str(slot)] is Dictionary:
+				worn[str(slot)][k] = int(it[k])
 	current_hero["equipped"] = worn
 	current_hero["attributes"] = spent_points.duplicate()
 	if quests != null and not (quests.get("state") as Dictionary).is_empty():
@@ -5705,6 +5724,10 @@ func _saved_item(saved: Variant) -> Dictionary:
 	if not (saved.get("gems", []) as Array).is_empty():  # the gems set in it
 		it = it.duplicate()
 		it["gems"] = (saved["gems"] as Array).map(func(x: Variant) -> int: return int(x))
+	for k: String in ["enchants", "enchanted_slot"]:  # the mystic's work on it
+		if saved.has(k):
+			it = it.duplicate() if it == row else it
+			it[k] = int(saved[k])
 	return it
 
 
@@ -5792,9 +5815,90 @@ func _open_shop(piece: Node3D) -> bool:
 	if markup <= 0.0:
 		markup = 1.0
 	shop_panel.call("open_shop", piece, _creature_name(piece), vendor_stocks[key], markup)
+	serve(piece, "open")
 	if not inventory_panel.visible:
 		inventory_panel.call("toggle")
 	return true
+
+
+## An artisan's window (artisan.gd) for the blacksmith, jeweler or mystic clicked, or for the artisan
+## standing nearest a station of theirs (PT_Blacksmith_RepairShortcut and the like): false for others.
+func _open_artisan(piece: Node3D) -> bool:
+	if artisan_panel == null or loot == null:
+		return false
+	var kind := ArtisanLib.crafter_of(String(piece.get_meta("actor", "")))
+	if kind < 0:
+		return false
+	var who := piece
+	if String(piece.get_meta("actor", "")).containsn("shortcut"):
+		var near := INF
+		for a: Node3D in world_actors:
+			var actor := String(a.get_meta("actor", "")) if is_instance_valid(a) else ""
+			if not actor.is_empty() and not actor.containsn("shortcut") and ArtisanLib.crafter_of(actor) == kind \
+					and a.is_visible_in_tree() and a.position.distance_to(piece.position) < near:
+				near = a.position.distance_to(piece.position)
+				who = a
+	shop_panel.call("close_shop")
+	artisan_panel.call("open_artisan", who, kind, _creature_name(who))
+	if not inventory_panel.visible:
+		inventory_panel.call("toggle")
+	return true
+
+
+## A vendor or artisan serving the hero (the anim tags of their anim set): "open" steps up to the
+## counter (Selling Idle Intro) and holds Selling Idle while the window is open; "work" plays the
+## service (the blacksmith's hammer, the others' Use emote, a vendor's Use emote) and goes back to
+## Selling Idle; "close" steps back (Selling Idle Outro, else Selling Idle to Idle) to its own standing
+## animation. An actor without one of them skips it. The length played, or -1.
+const TAG_SELLING_IDLE := 0x90000
+const TAG_SELLING_INTRO := 0x90001
+const TAG_SELLING_TO_IDLE := 0x90002
+const TAG_SELLING_OUTRO := 0x90003
+const TAG_BLACKSMITH_HAMMER := 0x115f0
+const TAG_EMOTE_USE := 0x64209
+
+
+func serve(piece: Node3D, phase: String) -> float:
+	var g := _native_game()
+	if g == null or piece == null or not is_instance_valid(piece) or _actor_player(piece) == null:
+		return -1.0
+	match phase:
+		"open":
+			piece.set_meta("serving", true)
+			var t := _act_once(g, piece, TAG_SELLING_INTRO, false, 0.15)
+			return t if t >= 0.0 else _act_once(g, piece, TAG_SELLING_IDLE, false, 0.15)
+		"work":
+			var t := -1.0
+			if ArtisanLib.crafter_of(String(piece.get_meta("actor", ""))) == 0:
+				t = _act_once(g, piece, TAG_BLACKSMITH_HAMMER, false, 0.15, false)
+			if t < 0.0:
+				t = _act_once(g, piece, TAG_EMOTE_USE, false, 0.15, false)
+			return t
+		"close":
+			piece.set_meta("serving", false)
+			var t := _act_once(g, piece, TAG_SELLING_OUTRO, false, 0.15, false)
+			return t if t >= 0.0 else _act_once(g, piece, TAG_SELLING_TO_IDLE, false, 0.15, false)
+	return -1.0
+
+
+## Puts `made` where `item` is (worn or carried): an artisan's work on an item.
+func replace_item(item: Dictionary, made: Dictionary) -> void:
+	for slot: int in equipped:
+		if equipped[slot] == item:
+			equipped[slot] = made
+			_hero_progress(_native_game(), false)
+			return
+	for e: Dictionary in carried:
+		if e["item"] == item:
+			e["item"] = made
+			return
+
+
+## After an artisan's service: the gold and the inventory shown again.
+func artisan_done() -> void:
+	_show_progress()
+	if inventory_panel != null:
+		inventory_panel.call("refresh")
 
 
 func _roll_stock(tc: String) -> Array:
@@ -5830,16 +5934,22 @@ func sell_price(item: Dictionary, _markup := 1.0) -> int:
 	return own if own > 0 else maxi(1, roundi(item_price(item) * SELL_SHARE))
 
 
-func shop_traded(_item: Dictionary, _gold_change: int) -> void:
+func shop_traded(_item: Dictionary, gold_change: int) -> void:
 	if sfx != null and walker != null:
 		sfx.call("play_at", "Sound" + char(92) + "INV_Gold.snd", walker.global_position)
+	_ui_sound("Sound" + char(92) + ("UI_BuyItem" if gold_change < 0 else "UI_Sell") + ".snd")  # the game's own trade sounds
+	var vendor: Node3D = shop_panel.get("vendor")
+	if vendor != null:
+		serve(vendor, "work")
 	_show_progress()
 	if inventory_panel != null:
 		inventory_panel.call("refresh")
 
 
 func shop_closed() -> void:
-	pass
+	var vendor: Node3D = shop_panel.get("vendor_left")
+	if vendor != null and is_instance_valid(vendor):
+		serve(vendor, "close")
 
 
 ## Puts an item in the backpack's first free place. False when there is none.
@@ -6314,6 +6424,8 @@ func _arrive_to_use() -> void:
 			listed = scripting.call("quest_conversations", String(piece.get_meta("actor", "")))
 		if listed.is_empty() and _open_shop(piece):
 			return  # a vendor with no quest talk waiting: its shop
+		if listed.is_empty() and _open_artisan(piece):
+			return  # an artisan (or its station) with no quest talk waiting: its services
 		if not listed.is_empty():
 			talk.call("say", String(listed.pick_random()), walker, player_choice, world_actors, piece)
 		# else what the progress and the conversations heard offer (its list's, talk.offers)
@@ -8272,6 +8384,8 @@ func _actor_player(piece: Node3D) -> AnimationPlayer:
 func _on_act_finished(anim_name: StringName, piece: Node3D) -> void:
 	if not String(anim_name).begins_with("act/") or not is_instance_valid(piece) or piece.get_meta("holds", false):
 		return
+	if piece.get_meta("serving", false) and _act_once(_native_game(), piece, TAG_SELLING_IDLE, false, 0.15, false) >= 0.0:
+		return  # serving the hero: back to Selling Idle, again and again while the window is open
 	_rest(piece)
 
 
@@ -9424,6 +9538,9 @@ func _build_ui() -> void:
 	shop_panel = ShopLib.new()
 	shop_panel.main = self
 	menu_layer.add_child(shop_panel)
+	artisan_panel = ArtisanLib.new()
+	artisan_panel.main = self
+	menu_layer.add_child(artisan_panel)
 	stash_panel = StashLib.new()
 	stash_panel.main = self
 	menu_layer.add_child(stash_panel)

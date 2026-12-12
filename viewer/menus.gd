@@ -920,7 +920,7 @@ func _build_heroes() -> void:
 	left.add_child(gap)
 	var play := _menu_button("Start Game", func() -> void:
 		if not chosen_hero.is_empty():
-			show_loading()  # drawn before the world is built
+			show_loading("", int(chosen_hero.get("act", 0)))  # drawn before the world is built
 			await get_tree().process_frame
 			await get_tree().process_frame
 			hero_chosen.emit(chosen_hero))
@@ -1263,9 +1263,21 @@ func _light_diamonds() -> void:
 
 
 
-func show_loading(place := "") -> void:
+## The loading screen of an act (0 Act I .. 4 Act V): the game's art for that act
+## (2DUI_Bnet_LoadingScreen_Act<I..V>, frame 0; Act I's when an act's is missing) and its name.
+const ACT_NUMERALS := ["I", "II", "III", "IV", "V"]
+var skin_game: Object = null  # the game the screens were skinned from (skin)
+
+
+func show_loading(place := "", act := 0) -> void:
 	loading_done = 0.0
-	loading_place.text = place if not place.is_empty() else tr_word("Act I")
+	act = clampi(act, 0, ACT_NUMERALS.size() - 1)
+	loading_place.text = place if not place.is_empty() else tr_word("Act " + ACT_NUMERALS[act])
+	if skin_game != null:
+		var art: AtlasTexture = game_frame(skin_game, "2DUI_Bnet_LoadingScreen_Act" + ACT_NUMERALS[act], 0)
+		if art == null:
+			art = game_frame(skin_game, "2DUI_Bnet_LoadingScreen_ActI", 0)
+		(loading_screen.get_node("Art") as TextureRect).texture = art
 	loading_screen.visible = true
 	_place_loading()
 
@@ -1464,6 +1476,7 @@ var main_game: Object = null
 
 ## Dresses the menus in the game's interface art (see SKIN). Returns how many pieces it found.
 func skin(g: Object) -> int:
+	skin_game = g
 	if g == null:
 		return 0
 	main_game = g

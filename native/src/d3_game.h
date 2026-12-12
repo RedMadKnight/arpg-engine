@@ -148,6 +148,7 @@ public:
 	// A conversation (.cnv): {kind, "npcs": [5 actor paths, primary first], "nodes": [{kind, uid,
 	// speaker, listener, anim_tag, gender, class, "times": [i32 words], "true", "false", "children"}]}.
 	Dictionary conversation_info(const String &name);
+	Dictionary recipe_info(const String &name);
 	// The conversations an actor takes part in (an index over every .cnv, built on first use):
 	// [{"name": "Conversation\<name>.cnv", "kind", "role" (0 primary NPC, 1..4 alternate)}].
 	Array conversations_with(const String &actor);

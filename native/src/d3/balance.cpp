@@ -19,6 +19,9 @@ const size_t LABELS_SLOT = 0xB8, LABEL_ROW = 32;
 const size_t HEROES_SLOT = 0x98, HERO_ROW = 264;
 const size_t AFFIXES_SLOT = 0x88, AFFIX_ROW = 544;
 const size_t SOCKETED_SLOT = 0x108, SOCKETED_ROW = 1176;
+const size_t SALVAGE_SLOT = 0x158, SALVAGE_ROW = 16;
+const size_t RECIPES_SLOT = 0x1B8, RECIPE_ROW = 96;
+const size_t ENCHANT_SCALARS_SLOT = 0x208, ENCHANT_SCALAR_ROW = 8;
 const size_t CLASS_STATS_AT = 0xBC;
 const size_t TREASURE_MODIFIER = 132;
 
@@ -98,6 +101,7 @@ bool parse_balance(const uint8_t *data, size_t size, const std::string &build, B
 				for (int i = 0; i < 5; i++) {
 					t.labels[i] = v.i32(row + 0x4C + 4 * i);
 				}
+				t.max_sockets = v.i32(row + 0x24);
 				out.item_types.push_back(t);
 			}
 		} else if (out.type == BALANCE_ITEMS) {
@@ -122,6 +126,22 @@ bool parse_balance(const uint8_t *data, size_t size, const std::string &build, B
 				it.max_stack = v.i32(row + 0x44);
 				it.cost = v.i32(row + 0x48);
 				it.sell_override = v.i32(row + 0x54);
+				it.max_sockets = v.i32(row + 0x40);
+				it.enchant_cost = v.i32(row + 0x6C);
+				it.enchant_cost_x1 = v.i32(row + 0x70);
+				it.transmog_cost = v.i32(row + 0x78);
+				for (int i = 0; i < 3; i++) {
+					it.salvage[i] = v.i32(row + 0x88 + 4 * i);
+				}
+				const int32_t n_enchant = v.i32(row + 0x1F0), n_enchant_x1 = v.i32(row + 0x224);
+				for (int i = 0; i < 6; i++) {
+					if (i < n_enchant) {
+						it.enchant_ingredients.emplace_back(v.i32(row + 0x1F4 + 8 * i), v.i32(row + 0x1F8 + 8 * i));
+					}
+					if (i < n_enchant_x1) {
+						it.enchant_ingredients_x1.emplace_back(v.i32(row + 0x228 + 8 * i), v.i32(row + 0x22C + 8 * i));
+					}
+				}
 				it.bonus_major = v.i32(row + 0x38);
 				it.bonus_minor = v.i32(row + 0x3C);
 				it.legendary_weight = v.i32(row + 0x164);
@@ -247,6 +267,37 @@ bool parse_balance(const uint8_t *data, size_t size, const std::string &build, B
 					e.attributes.push_back(a);
 				}
 				out.socketed.push_back(e);
+			}
+		} else if (out.type == BALANCE_RECIPES) {
+			for (uint64_t row : rows_of(v, RECIPES_SLOT, RECIPE_ROW, "recipes")) {
+				v.need(row, RECIPE_ROW, "recipe row");
+				RecipeEntry r;
+				r.name = row_name(v, row);
+				r.gbid = gbid(r.name);
+				r.recipe = v.i32(row + 0x18);
+				r.crafter = v.i32(row + 0x1C);
+				r.flags = v.i32(row + 0x20);
+				r.level = v.i32(row + 0x24);
+				r.cost = v.i32(row + 0x28);
+				const int32_t n = v.i32(row + 0x2C);
+				for (int i = 0; i < 6 && i < n; i++) {
+					r.ingredients.emplace_back(v.i32(row + 0x30 + 8 * i), v.i32(row + 0x34 + 8 * i));
+				}
+				out.recipes.push_back(r);
+			}
+		} else if (out.type == BALANCE_SALVAGE) {
+			for (uint64_t row : rows_of(v, SALVAGE_SLOT, SALVAGE_ROW, "salvage levels")) {
+				v.need(row, SALVAGE_ROW, "salvage row");
+				SalvageLevel s;
+				for (int i = 0; i < 4; i++) {
+					s.treasure[i] = v.i32(row + 4 * i);
+				}
+				out.salvage.push_back(s);
+			}
+		} else if (out.type == BALANCE_ENCHANT_SCALARS) {
+			for (uint64_t row : rows_of(v, ENCHANT_SCALARS_SLOT, ENCHANT_SCALAR_ROW, "enchant cost scalars")) {
+				v.need(row, ENCHANT_SCALAR_ROW, "enchant scalar row");
+				out.enchant_scalars.emplace_back(v.i32(row), v.f32(row + 4));
 			}
 		} else if (out.type == BALANCE_LABELS) {
 			for (uint64_t row : rows_of(v, LABELS_SLOT, LABEL_ROW, "labels")) {

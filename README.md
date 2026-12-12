@@ -438,6 +438,34 @@ keeps it by place (world, actor, where it stands), so a rebuilt world shows it o
 
 ### Shops
 
+**Serving.** A vendor or artisan steps up to the counter when its window opens (anim tags Selling Idle
+Intro 0x90001, then Selling Idle 0x90000 held), works when the hero trades or a service is done (the
+blacksmith's hammer 0x115f0, the others' Use emote 0x64209) and steps back when it closes (Selling Idle
+Outro 0x90003, else Selling Idle to Idle 0x90002); an actor without one of them skips it. Trades play
+the game's UI_BuyItem and UI_Sell, a shop's tabs UI_Panel_Vendor_Tab_Generic.
+
+**Artisans** (`viewer/artisan.gd`, the game balance's recipes, salvage levels and enchant cost
+scalars, and the .rcp recipes, read by `balance_info` and `recipe_info`): a click on the blacksmith,
+the jeweler or the mystic (PT_Blacksmith, PT_Jeweler, PT_Mystic, in every town; their stations,
+the PT_*_Shortcut actors, open the nearest one's) opens its window beside the inventory, in the
+panels' game art. The blacksmith crafts (RecipesBlacksmith.gam: a recipe's level, gold cost and
+ingredients; its .rcp's item, fixed affixes and random affixes rolled), salvages (ItemSalvageLevels:
+the row of the item's level, the treasure class of its quality) and trains; the jeweler combines gems
+(RecipesJeweler.gam), takes gems out of items and trains; the mystic enchants (one affix of an item,
+always the same one once chosen, replaced by one of two rolled for it or kept; the item's
+EnchantAffixCostX1 times the use count's multiplier, and its X1 enchant ingredients) and trains. An
+artisan's level starts at 1; each Train row (level 0, "..._Train_LevelN", its gold) adds one; a
+recipe is offered from its level on, except those flagged 1 (our reading: 2 taught by training, 1 the
+plans and designs learned from items, not read yet). Levels, enchant counts and the enchanted affix
+are saved with the hero. Sounds: UI_Panel_Crafting_CraftItem and ..._ItemComplete, UI_Salvage,
+UI_Panel_Crafting_Train, UI_Panel_Crafter_Jeweler_Button_RemoveGem, X1_UI_Panel_Mystic_Enchant,
+UI_Panel_Crafter_Mystic_ItemComplete, the tabs' UI_Panel_Crafting_TabMenu and the blacksmith's
+Object_A1_Blacksmith_Hammer at the anvil. Not done yet: repair (items have no durability here), the
+jeweler's sockets and the mystic's transmogrification and identifying.
+
+**Loading screens** show the act of the world being entered (a campaign waypoint's act, else its
+name's: a2/ca, a3, a4, x1): the game's 2DUI_Bnet_LoadingScreen_ActI..ActV and the act's name.
+
 `viewer/shop.gd`: a click on a vendor (an NPC whose actor has a vendor treasure class, the class named
 as the actor: A1_UniqueVendor_Fence_InTown_01 sells A1_GenericVendor_Fence_InTown) opens its shop
 at the left and the inventory at the right, unless a quest wants a word with it first. Each of the

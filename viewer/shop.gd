@@ -21,6 +21,7 @@ const TOO_FAR := 30.0
 
 var main: Node = null
 var vendor: Node3D = null
+var vendor_left: Node3D = null  # the vendor whose shop just closed (main.shop_closed: it steps back)
 var stock: Array = []      # [{"name": tab word, "goods": [item, ...]}]
 var tab := 0
 var markup := 1.0
@@ -89,9 +90,11 @@ func close_shop() -> void:
 	if not visible:
 		return
 	visible = false
+	vendor_left = vendor
 	vendor = null
 	if main != null:
 		main.call("shop_closed")
+	vendor_left = null
 
 
 func _process(_delta: float) -> void:
@@ -119,6 +122,7 @@ func refresh() -> void:
 		b.button_pressed = i == tab
 		b.pressed.connect(func() -> void:
 			tab = i
+			main.call("_ui_sound", "Sound" + char(92) + "UI_Panel_Vendor_Tab_Generic.snd")
 			refresh())
 		tabs_row.add_child(b)
 	for c in grid.get_children():

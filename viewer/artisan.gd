@@ -1,0 +1,550 @@
+## An artisan's window: opened by clicking the blacksmith, the jeweler or the mystic (or their
+## stations, the PT_<artisan>_*Shortcut actors) in any town. It stands at the left like a shop, with
+## the inventory open at the right, a tab for each service and the artisan's level:
+##  - the blacksmith: Crafting (the recipes of RecipesBlacksmith.gam), Salvage, Train;
+##  - the jeweler: Crafting (the gem combines of RecipesJeweler.gam), Remove Gem, Train;
+##  - the mystic: Enchant, Train.
+## A recipe (RecipeEntry: crafter, level, gold cost, ingredients) makes the item its .rcp names
+## (tSpecificItem: the item, its fixed affixes, random affixes added). The artisan's level starts at 1;
+## each Train row (level 0, "<artisan>_Train_LevelN", its cost) raises it by one; a recipe is offered
+## from its level on. The recipes flagged 1 are not offered (our reading of the flags: 2 the artisan
+## teaches by training, 0 known from the start, 1 the plans and designs a hero learns from an item,
+## not read yet). Salvage gives the ItemSalvageLevels row of
+## the item's level (its quality's treasure class rolled). Enchanting replaces one affix of an item
+## (always the same one, once chosen) by one of two rolled for it, or keeps it; it costs the item's
+## EnchantAffixCostX1 gold times the use count's multiplier (x1_EnchantItemAffixUseCountCostScalars)
+## and its X1 enchant ingredients. The levels and use counts are the hero's (saved).
+##
+## The artisan steps up to the counter when the window opens (Selling Idle Intro, then Selling Idle
+## held), works when a service is done (the blacksmith's hammer, the others' Use emote) and steps back
+## when it closes (Selling Idle Outro); each service has the game's own UI sound.
+extends PanelContainer
+
+const TOO_FAR := 30.0
+const CRAFTERS := {0: "Blacksmith", 1: "Jeweler", 2: "Mystic"}
+const BALANCE := {0: "RecipesBlacksmith", 1: "RecipesJeweler", 2: "RecipesMystic"}
+const TABS := {0: ["Crafting", "Salvage", "Train"], 1: ["Crafting", "Remove Gem", "Train"], 2: ["Enchant", "Train"]}
+const START_LEVEL := 1
+const SALVAGE_LEVELS := "GameBalance\\ItemSalvageLevels.gam"
+const ENCHANT_SCALARS := "GameBalance\\x1_EnchantItemAffixUseCountCostScalars.gam"
+const SOUND_TAB := "UI_Panel_Crafting_TabMenu"
+const SOUND_CRAFT := "UI_Panel_Crafting_CraftItem"
+const SOUND_DONE := {0: "UI_Panel_Crafting_ItemComplete", 1: "UI_Panel_Crafting_ItemComplete", 2: "UI_Panel_Crafter_Mystic_ItemComplete"}
+const SOUND_TRAIN := "UI_Panel_Crafting_Train"
+const SOUND_SALVAGE := "UI_Salvage"
+const SOUND_REMOVE_GEM := "UI_Panel_Crafter_Jeweler_Button_RemoveGem"
+const SOUND_ENCHANT := "X1_UI_Panel_Mystic_Enchant"
+const SOUND_HAMMER := "Object_A1_Blacksmith_Hammer"
+
+var main: Node = null
+var artisan: Node3D = null
+var crafter := -1
+var tab := 0
+var recipes := {}         # crafter -> [RecipeEntry rows]
+var salvage_rows: Array = []
+var enchant_scalars: Array = []
+var enchanting: Dictionary = {}  # the item picked to enchant
+var offers: Array = []           # [old affix, new, new] while choosing
+var title: Label
+var tabs_row: HBoxContainer
+var list: VBoxContainer
+var gold_label: Label
+var note: Label
+var close_button: Button
+
+
+func _ready() -> void:
+	visible = false
+	mouse_filter = Control.MOUSE_FILTER_STOP
+	set_anchors_and_offsets_preset(Control.PRESET_LEFT_WIDE)
+	offset_right = 380
+	offset_top = 40
+	offset_bottom = -150
+	var box := VBoxContainer.new()
+	add_child(box)
+	title = Label.new()
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	title.add_theme_font_size_override("font_size", 22)
+	title.add_theme_color_override("font_color", Color(0.94, 0.78, 0.48))
+	box.add_child(title)
+	tabs_row = HBoxContainer.new()
+	box.add_child(tabs_row)
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	box.add_child(scroll)
+	list = VBoxContainer.new()
+	list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.add_child(list)
+	note = Label.new()
+	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	note.add_theme_font_size_override("font_size", 13)
+	box.add_child(note)
+	gold_label = Label.new()
+	gold_label.add_theme_color_override("font_color", Color(0.95, 0.85, 0.4))
+	box.add_child(gold_label)
+	close_button = Button.new()
+	close_button.pressed.connect(close_artisan)
+	box.add_child(close_button)
+
+
+## Which artisan an actor is (0 blacksmith, 1 jeweler, 2 mystic), -1 for none: the PT_<artisan>
+## actors and their stations (ours: by the actor's name, the same in every town).
+static func crafter_of(actor: String) -> int:
+	var stem := actor.get_file().get_basename().to_lower()
+	for c: int in CRAFTERS:
+		if stem.begins_with("pt_" + String(CRAFTERS[c]).to_lower()):
+			return c
+	return -1
+
+
+func _word(english: String) -> String:
+	var words: RefCounted = main.get("words") if main != null else null
+	return String(words.call("text", english)) if words != null else english
+
+
+func _sound(name: String) -> void:
+	main.call("_ui_sound", "Sound" + char(92) + name + ".snd")
+
+
+func _g() -> Object:
+	return main.call("_native_game")
+
+
+func _loot() -> Object:
+	return main.get("loot")
+
+
+func open_artisan(who: Node3D, kind: int, name: String) -> void:
+	artisan = who
+	crafter = kind
+	tab = 0
+	enchanting = {}
+	offers = []
+	title.text = name
+	close_button.text = _word("Close")
+	note.text = ""
+	visible = true
+	main.call("serve", who, "open")
+	refresh()
+
+
+func close_artisan() -> void:
+	if not visible:
+		return
+	visible = false
+	if artisan != null and is_instance_valid(artisan):
+		main.call("serve", artisan, "close")
+	artisan = null
+
+
+func _process(_delta: float) -> void:
+	if not visible or main == null:
+		return
+	var hero: Node3D = main.get("walker")
+	if artisan == null or not is_instance_valid(artisan) or hero == null or not is_instance_valid(hero) \
+			or hero.position.distance_to(artisan.position) > TOO_FAR:
+		close_artisan()
+
+
+# --- the hero's artisans ---
+
+func level() -> int:
+	var levels: Dictionary = (main.get("current_hero") as Dictionary).get("artisans", {})
+	return int(levels.get(str(crafter), START_LEVEL))
+
+
+func _set_level(n: int) -> void:
+	var hero: Dictionary = main.get("current_hero")
+	var levels: Dictionary = hero.get("artisans", {})
+	levels[str(crafter)] = n
+	hero["artisans"] = levels
+
+
+func _recipes() -> Array:
+	if not recipes.has(crafter):
+		var rows: Array = _g().call("balance_info", "GameBalance" + char(92) + BALANCE[crafter] + ".gam").get("recipes", [])
+		recipes[crafter] = rows.filter(func(r: Dictionary) -> bool: return int(r["crafter"]) == crafter)
+	return recipes[crafter]
+
+
+## The Train rows in order: the cost of going from level N to N+1 is the row "..._Train_LevelN".
+func _train_cost(from_level: int) -> int:
+	for r: Dictionary in _recipes():
+		if int(r["level"]) == 0 and String(r["name"]).to_lower().ends_with("_train_level%d" % from_level):
+			return int(r["cost"])
+	return -1
+
+
+func _offered_recipes() -> Array:
+	var by: Dictionary = _loot().get("by_gbid")
+	var out: Array = []
+	for r: Dictionary in _recipes():
+		if int(r["level"]) < 1 or int(r["level"]) > level() or int(r["flags"]) == 1 or String(r["recipe"]).is_empty():
+			continue
+		var info: Dictionary = _g().call("recipe_info", r["recipe"])
+		if not by.has(int(info.get("item", -1))):
+			continue
+		if (r["ingredients"] as Array).any(func(p: Array) -> bool: return not by.has(int(p[0]))):
+			continue
+		out.append([r, info])
+	out.sort_custom(func(a: Array, b: Array) -> bool: return int(a[0]["level"]) < int(b[0]["level"]))
+	return out
+
+
+# --- what the hero has ---
+
+func _count(gbid: int) -> int:
+	var n := 0
+	for e: Dictionary in main.get("carried"):
+		if int(e["item"].get("gbid", -1)) == gbid:
+			n += int(e.get("count", 1))
+	return n
+
+
+func _take(gbid: int, quantity: int) -> void:
+	for i in quantity:
+		for e: Dictionary in main.get("carried"):
+			if int(e["item"].get("gbid", -1)) == gbid:
+				main.call("_take_from_bag", e["item"], false)
+				break
+
+
+func _has_all(ingredients: Array) -> bool:
+	return ingredients.all(func(p: Array) -> bool: return _count(int(p[0])) >= int(p[1]))
+
+
+func _ingredients_text(ingredients: Array) -> String:
+	var by: Dictionary = _loot().get("by_gbid")
+	var parts := ingredients.map(func(p: Array) -> String:
+		return "%s %d/%d" % [String(main.call("_item_name", by.get(int(p[0]), {}))), _count(int(p[0])), int(p[1])])
+	return ", ".join(parts)
+
+
+func _pay(cost: int, ingredients: Array) -> bool:
+	if int(main.get("gold")) < cost:
+		note.text = _word("Not enough gold")
+		return false
+	if not _has_all(ingredients):
+		note.text = _word("Missing materials")
+		return false
+	main.set("gold", int(main.get("gold")) - cost)
+	for p: Array in ingredients:
+		_take(int(p[0]), int(p[1]))
+	return true
+
+
+## The artisan works (its animation and the service's sounds); the done sound when it has finished.
+func _work(sound: String) -> void:
+	_sound(sound)
+	var length := float(main.call("serve", artisan, "work"))
+	if crafter == 0:
+		main.get("sfx").call("play_at", "Sound" + char(92) + SOUND_HAMMER + ".snd", artisan.global_position)
+	get_tree().create_timer(maxf(length, 0.3)).timeout.connect(func() -> void:
+		_sound(SOUND_DONE.get(crafter, SOUND_DONE[0])))
+	main.call("artisan_done")
+
+
+# --- the window ---
+
+func refresh() -> void:
+	if not visible:
+		return
+	for c in tabs_row.get_children():
+		c.queue_free()
+	var names: Array = TABS[crafter]
+	for i in names.size():
+		var b := Button.new()
+		b.text = _word(String(names[i]))
+		b.toggle_mode = true
+		b.button_pressed = i == tab
+		b.pressed.connect(func() -> void:
+			tab = i
+			enchanting = {}
+			offers = []
+			_sound(SOUND_TAB)
+			refresh())
+		tabs_row.add_child(b)
+	for c in list.get_children():
+		c.queue_free()
+	var lvl := Label.new()
+	lvl.text = "%s %d" % [_word("Level"), level()]
+	list.add_child(lvl)
+	match String(names[tab]):
+		"Crafting": _show_recipes()
+		"Salvage": _show_salvage()
+		"Train": _show_train()
+		"Remove Gem": _show_gems()
+		"Enchant": _show_enchant()
+	gold_label.text = "%s: %d" % [_word("Gold"), int(main.get("gold"))]
+
+
+func _row(text: String, tip: String, enabled: bool, act: Callable) -> void:
+	var b := Button.new()
+	b.text = text
+	b.tooltip_text = tip
+	b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	b.clip_text = true
+	b.disabled = not enabled
+	b.pressed.connect(act)
+	list.add_child(b)
+
+
+func _show_recipes() -> void:
+	var by: Dictionary = _loot().get("by_gbid")
+	var gold := int(main.get("gold"))
+	for pair: Array in _offered_recipes():
+		var r: Dictionary = pair[0]
+		var made: Dictionary = by[int(pair[1]["item"])]
+		var ok: bool = gold >= int(r["cost"]) and _has_all(r["ingredients"])
+		_row("%s  (%d %s)" % [String(main.call("_item_name", made)), int(r["cost"]), _word("Gold")],
+				"%s %d\n%s" % [_word("Level"), int(r["level"]), _ingredients_text(r["ingredients"])], ok,
+				func() -> void: craft(r, pair[1]))
+
+
+## Makes a recipe's item: its fixed affixes and its random ones rolled, into the backpack.
+func craft(r: Dictionary, info: Dictionary) -> bool:
+	var loot := _loot()
+	var row: Dictionary = (loot.get("by_gbid") as Dictionary).get(int(info.get("item", -1)), {})
+	if row.is_empty():
+		return false
+	var fixed: Array = Array(info.get("affixes", [])).filter(func(a: int) -> bool:
+		return (loot.get("affix_by_gbid") as Dictionary).has(a))
+	var families := {}
+	for a: int in fixed:
+		families[int(loot.get("affix_by_gbid")[a]["family"])] = true
+	var extra := int(info.get("random_affixes", 0)) + (randi() % (int(info.get("random_affixes_delta", 0)) + 1))
+	var affixes: Array = fixed + (loot.call("_random_affixes", row, extra, families) if loot.call("wearable", row) else [])
+	var item: Dictionary = loot.call("restore", row, affixes, randi() & 0x7FFFFFFF)
+	if not _pay(int(r["cost"]), r["ingredients"]):
+		return false
+	if not main.call("add_carried", item):
+		main.call("drop_carried", item)
+	note.text = "%s: %s" % [_word("Crafting"), String(main.call("_item_name", item))]
+	_work(SOUND_CRAFT)
+	refresh()
+	return true
+
+
+func _show_train() -> void:
+	var cost := _train_cost(level())
+	if cost < 0:
+		var top := Label.new()
+		top.text = _word("Max Level")
+		list.add_child(top)
+		return
+	_row("%s %d  (%d %s)" % [_word("Train"), level() + 1, cost, _word("Gold")], "", int(main.get("gold")) >= cost,
+			func() -> void: train())
+
+
+func train() -> bool:
+	var cost := _train_cost(level())
+	if cost < 0 or not _pay(cost, []):
+		return false
+	_set_level(level() + 1)
+	note.text = "%s %d" % [_word("Level"), level()]
+	_work(SOUND_TRAIN)
+	refresh()
+	return true
+
+
+# --- the blacksmith's salvage ---
+
+func _salvage_rows() -> Array:
+	if salvage_rows.is_empty():
+		salvage_rows = _g().call("balance_info", SALVAGE_LEVELS).get("salvage", [])
+	return salvage_rows
+
+
+func _carried_items(filter: Callable) -> Array:
+	var out: Array = []
+	for e: Dictionary in main.get("carried"):
+		if filter.call(e["item"]):
+			out.append(e["item"])
+	return out
+
+
+func _show_salvage() -> void:
+	var loot := _loot()
+	for item: Dictionary in _carried_items(func(it: Dictionary) -> bool:
+			return loot.call("wearable", it) and not loot.call("is_quest", it)):
+		_row(String(main.call("_item_name", item)), "", true, func() -> void: salvage(item))
+
+
+## Breaks a carried item into materials: the treasure class of its level's row for its quality.
+func salvage(item: Dictionary) -> bool:
+	var rows := _salvage_rows()
+	if rows.is_empty():
+		return false
+	var row: Array = rows[clampi(int(item.get("level", 1)) - 1, 0, rows.size() - 1)]
+	var tc := String(row[clampi(int(item.get("quality", 0)), 0, row.size() - 1)])
+	main.call("_take_from_bag", item, true)
+	var got: Array = []
+	for d: Dictionary in _loot().call("roll", tc, int(item.get("level", 1))):
+		if d.has("item"):
+			if not main.call("add_carried", d["item"]):
+				main.call("drop_carried", d["item"])
+			got.append(String(main.call("_item_name", d["item"])))
+	note.text = "%s: %s" % [_word("Salvage"), ", ".join(got)]
+	_work(SOUND_SALVAGE)
+	refresh()
+	return true
+
+
+# --- the jeweler's gems ---
+
+func _socketed() -> Array:
+	var out: Array = []
+	for it: Dictionary in (main.get("equipped") as Dictionary).values():
+		if not (it.get("gems", []) as Array).is_empty():
+			out.append(it)
+	for it: Dictionary in _carried_items(func(x: Dictionary) -> bool: return not (x.get("gems", []) as Array).is_empty()):
+		out.append(it)
+	return out
+
+
+func _show_gems() -> void:
+	var by: Dictionary = _loot().get("by_gbid")
+	for item: Dictionary in _socketed():
+		var gems: Array = item["gems"]
+		for i in gems.size():
+			_row("%s: %s" % [String(main.call("_item_name", item)), String(main.call("_item_name", by.get(int(gems[i]), {})))],
+					"", true, func() -> void: remove_gem(item, i))
+
+
+## Takes the i-th gem out of an item into the backpack.
+func remove_gem(item: Dictionary, i: int) -> bool:
+	var gems: Array = (item.get("gems", []) as Array).duplicate()
+	if i >= gems.size():
+		return false
+	var gem: Dictionary = (_loot().get("by_gbid") as Dictionary).get(int(gems[i]), {})
+	if gem.is_empty() or not main.call("add_carried", gem):
+		note.text = _word("Not enough inventory space")
+		return false
+	gems.remove_at(i)
+	var made := item.duplicate()
+	made["gems"] = gems
+	main.call("replace_item", item, made)
+	note.text = "%s: %s" % [_word("Remove Gem"), String(main.call("_item_name", gem))]
+	_work(SOUND_REMOVE_GEM)
+	refresh()
+	return true
+
+
+# --- the mystic's enchanting ---
+
+func _enchant_scalar(uses: int) -> float:
+	if enchant_scalars.is_empty():
+		enchant_scalars = _g().call("balance_info", ENCHANT_SCALARS).get("enchant_scalars", [])
+	var m := 1.0
+	for s: Array in enchant_scalars:
+		if uses >= int(s[0]):
+			m = float(s[1])
+	return m
+
+
+func enchant_cost(item: Dictionary) -> int:
+	var base := int(item.get("enchant_cost_x1", 0))
+	if base <= 0:
+		base = int(item.get("enchant_cost", 0))
+	return roundi(base * _enchant_scalar(int(item.get("enchants", 0))))
+
+
+func _enchant_ingredients(item: Dictionary) -> Array:
+	var x1: Array = item.get("enchant_ingredients_x1", [])
+	return x1 if not x1.is_empty() else item.get("enchant_ingredients", [])
+
+
+func _affix_text(row: Dictionary, gbid: int, seed_value: int) -> String:
+	var one: Dictionary = _loot().call("restore", row, [gbid], seed_value)
+	var words: Dictionary = main.get("STAT_WORDS")
+	var parts: Array = []
+	for k: String in (one.get("stats", {}) as Dictionary):
+		var v: float = float(one["stats"][k])
+		parts.append(("+%d%% " % roundi(v * 100.0) if absf(v) < 1.0 and v != 0.0 else "+%d " % roundi(v)) + _word(words.get(k, k)))
+	return ", ".join(parts) if not parts.is_empty() else String(_loot().get("affix_by_gbid").get(gbid, {}).get("name", str(gbid)))
+
+
+func _enchantable() -> Array:
+	var out: Array = []
+	for it: Dictionary in (main.get("equipped") as Dictionary).values():
+		if not (it.get("affixes", []) as Array).is_empty():
+			out.append(it)
+	for it: Dictionary in _carried_items(func(x: Dictionary) -> bool: return not (x.get("affixes", []) as Array).is_empty()):
+		out.append(it)
+	return out
+
+
+func _show_enchant() -> void:
+	if enchanting.is_empty():
+		for item: Dictionary in _enchantable():
+			_row(String(main.call("_item_name", item)), "", true, func() -> void:
+				enchanting = item
+				refresh())
+		return
+	var item := enchanting
+	var row: Dictionary = (_loot().get("by_gbid") as Dictionary).get(int(item.get("gbid", -1)), item)
+	var head := Label.new()
+	head.text = "%s  (%d %s; %s)" % [String(main.call("_item_name", item)), enchant_cost(item), _word("Gold"),
+			_ingredients_text(_enchant_ingredients(item))]
+	head.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	list.add_child(head)
+	if not offers.is_empty():  # choosing: the old affix or one of the two rolled
+		for k in offers.size():
+			var a := int(offers[k])
+			_row(("= " if k == 0 else "+ ") + _affix_text(row, a, int(item.get("seed", 0))), "", true,
+					func() -> void: choose_enchant(a))
+		return
+	var affixes: Array = item.get("affixes", [])
+	var locked := int(item.get("enchanted_slot", -1))
+	var ok: bool = int(main.get("gold")) >= enchant_cost(item) and _has_all(_enchant_ingredients(item))
+	for i in affixes.size():
+		if locked >= 0 and i != locked:
+			continue
+		_row(_affix_text(row, int(affixes[i]), int(item.get("seed", 0))), "", ok, func() -> void: enchant(item, i))
+
+
+## Pays for enchanting affix i of an item and rolls two others for its place (none of the families
+## of its other affixes).
+func enchant(item: Dictionary, i: int) -> bool:
+	var loot := _loot()
+	var affixes: Array = item.get("affixes", [])
+	var by_affix: Dictionary = loot.get("affix_by_gbid")
+	var families := {}
+	for j in affixes.size():
+		families[int(by_affix.get(int(affixes[j]), {}).get("family", -1))] = true
+	var row: Dictionary = (loot.get("by_gbid") as Dictionary).get(int(item.get("gbid", -1)), item)
+	var rolled: Array = loot.call("_random_affixes", row, 2, families)
+	if rolled.is_empty():
+		note.text = _word("Cannot enchant this item")
+		return false
+	if not _pay(enchant_cost(item), _enchant_ingredients(item)):
+		return false
+	var made := item.duplicate()
+	made["enchanted_slot"] = i
+	made["enchants"] = int(item.get("enchants", 0)) + 1
+	main.call("replace_item", item, made)
+	enchanting = made
+	offers = [int(affixes[i])] + rolled
+	_sound(SOUND_ENCHANT)
+	main.call("serve", artisan, "work")
+	refresh()
+	return true
+
+
+func choose_enchant(gbid: int) -> void:
+	var item := enchanting
+	var affixes: Array = (item.get("affixes", []) as Array).duplicate()
+	affixes[int(item["enchanted_slot"])] = gbid
+	var row: Dictionary = (_loot().get("by_gbid") as Dictionary).get(int(item.get("gbid", -1)), item)
+	var made: Dictionary = _loot().call("restore", row, affixes, int(item.get("seed", 0)))
+	for k: String in ["gems", "enchanted_slot", "enchants"]:
+		if item.has(k):
+			made[k] = item[k]
+	main.call("replace_item", item, made)
+	enchanting = made
+	offers = []
+	note.text = "%s: %s" % [_word("Enchant"), _affix_text(row, gbid, int(made.get("seed", 0)))]
+	_sound(SOUND_DONE[2])
+	main.call("artisan_done")
+	refresh()

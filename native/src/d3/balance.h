@@ -20,7 +20,8 @@ namespace d3 {
 
 const int BALANCE_GROUP = 20;
 const int32_t BALANCE_ITEM_TYPES = 1, BALANCE_ITEMS = 2, BALANCE_EXPERIENCE = 3, BALANCE_MONSTER_LEVELS = 5,
-		BALANCE_HEROES = 7, BALANCE_AFFIXES = 8, BALANCE_LABELS = 11, BALANCE_SOCKETED = 21, BALANCE_LOOT = 12, BALANCE_HANDICAPS = 28;
+		BALANCE_HEROES = 7, BALANCE_AFFIXES = 8, BALANCE_LABELS = 11, BALANCE_SOCKETED = 21, BALANCE_LOOT = 12, BALANCE_HANDICAPS = 28,
+		BALANCE_SALVAGE = 29, BALANCE_RECIPES = 32, BALANCE_ENCHANT_SCALARS = 46;
 const int TREASURE_GROUP = 52;
 
 // A hero level (type 3, experience: slot 0x48, 496-byte rows, one per level from 1; d3sno
@@ -96,6 +97,7 @@ struct ItemType {
 	uint32_t flags = 0;   // Usable, AlwaysMagic, Usable<class>... (bits as stored)
 	int32_t body_slots[4] = { 0, 0, 0, 0 };  // gBodySlots values
 	int32_t labels[5] = { -1, -1, -1, -1, -1 };  // +0x4C
+	int32_t max_sockets = 0;  // +0x24 MaxSockets
 };
 
 struct AffixAttribute {
@@ -123,6 +125,25 @@ struct Item {
 	int32_t legendary_levels[6] = { 0, 0, 0, 0, 0, 0 };
 	// its own attributes (ptAttributes: the pair at +0x108, 24-byte specifiers as an affix's)
 	std::vector<AffixAttribute> attributes;
+	// the artisans' (d3sno cov_gam_row_fields_switch ItemDefinition): MaxSockets +0x40, EnchantAffixCost
+	// +0x6C (X1 +0x70), TransmogCost +0x78, salvage treasure classes normal/magic/rare +0x88 (group 52,
+	// -1 none), the enchant ingredients (count +0x1F0, six [gbid, quantity] from +0x1F4; X1 +0x224/+0x228)
+	int32_t max_sockets = 0, enchant_cost = 0, enchant_cost_x1 = 0, transmog_cost = 0;
+	int32_t salvage[3] = { -1, -1, -1 };
+	std::vector<std::pair<int32_t, int32_t>> enchant_ingredients, enchant_ingredients_x1;
+};
+// An artisan's recipe (type 32, recipes: slot 0x1B8, 96-byte rows; d3sno RecipeEntry): its recipe
+// (+0x18, group 49), crafter (+0x1C: 0 blacksmith, 1 jeweler, 2 mystic, gCrafterTypes), flags (+0x20),
+// level (+0x24), gold cost (+0x28) and up to six ingredients (count +0x2C, [gbid, quantity] from +0x30).
+struct RecipeEntry {
+	std::string name;
+	int32_t gbid = -1, recipe = -1, crafter = -1, flags = 0, level = 0, cost = 0;
+	std::vector<std::pair<int32_t, int32_t>> ingredients;
+};
+// Salvage by item level (type 29, slot 0x158, 16-byte rows; ItemSalvageLevel): the treasure classes
+// for a normal, magic, rare and legendary item.
+struct SalvageLevel {
+	int32_t treasure[4] = { -1, -1, -1, -1 };
 };
 
 // A hero class (type 7, heroes: slot 0x98, 264-byte rows; HeroData): male and female actors (+0x18,
@@ -178,6 +199,9 @@ struct BalanceFile {
 	std::vector<Hero> heroes;                 // type 7
 	std::vector<Affix> affixes;               // type 8
 	std::vector<SocketedEffect> socketed;     // type 21
+	std::vector<RecipeEntry> recipes;         // type 32
+	std::vector<SalvageLevel> salvage;        // type 29
+	std::vector<std::pair<int32_t, float>> enchant_scalars;  // type 46: [use count, cost multiplier]
 };
 
 // A monster (.mon, d3sno records "monster"; record at 0x10): its flags (+0xC: bit 0 unique, 1 large,

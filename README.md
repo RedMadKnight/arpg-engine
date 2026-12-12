@@ -293,6 +293,12 @@ at once; script-held monsters are never sent to break things. A script's convers
 however far the hero stands from its speaker; a sunk corpse stays hidden when the ranges change.
 An actor a script walked somewhere stands there afterwards instead of wandering back to where it
 was placed (Cain stays at the foot of the fallen ledge).
+A script's run goes at the monster's Running_Rate (modifier 55 of its Monster file, read as game
+units a tick at 30 ticks a second: Cain's skeletons reach the bridge as he stamps), else its Run
+animation's own speed. Ground a script breaks with nothing to beat on it drops away at once, and a
+body dying on it within a few seconds falls with it and is gone. The actors a conductor's script
+names and may put out later (the Skeleton King's ghost) are built when it starts, and every placed
+actor's Death is read ahead, so that neither holds a frame up mid-scene.
 Every script's machine first runs the game's own library, `Script\HydraInit.scr` (EscortWarp,
 AllDead, CallOnTable and the rest), so the scripts find the global functions they call. A trigger
 whose message names an actor SNO (filter 4: Leah at Old Tristram's gate) waits for that actor, not

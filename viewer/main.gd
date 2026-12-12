@@ -3594,6 +3594,25 @@ static func actor_scale(info: Dictionary) -> float:
 
 ## A monster a spawner puts out (scripting.gd): placed, animated and moving like a placed one, and
 ## hunting the hero when it is a foe.
+## Builds an actor a script will put out later (its dressed model and its standing, moving and dying
+## animations, all kept), so that putting it out does not hold a frame up (the Skeleton King's ghost
+## in Cain's rescue held one 140 ms).
+func warm_actor(actor: String) -> void:
+	var g := _native_game()
+	if g == null or not g.call("has", actor) or world_pieces.has(actor):
+		return
+	var info: Dictionary = g.call("actor_info", actor)
+	var app := String(info.get("appearance", ""))
+	var piece := _world_piece(g, app, info.get("looks", []), actor)
+	if piece == null:
+		return
+	for ani: String in [_tagged_animation(info, STANDING_TAGS), _tagged_animation(info, MOVING_TAGS),
+			_tagged_animation(info, [TAG_DEATH])]:
+		if not ani.is_empty():
+			_bound_animation(g, piece, app, ani)
+	piece.free()
+
+
 func spawn_monster(actor: String, at: Vector3, rise := true) -> Node3D:
 	var g := _native_game()
 	if g == null or walker == null or not g.call("has", actor):
@@ -3630,6 +3649,19 @@ func spawn_monster(actor: String, at: Vector3, rise := true) -> Node3D:
 
 func _die(g: Object, piece: Node3D) -> void:
 	piece.set_meta("dead", true)
+	for fg: Array in fallen_ground:  # the ground under it gave way (Cain's skeletons on the bridge)
+		if _now() - float(fg[1]) <= DROP_WHILE and _flat_distance(piece.position, fg[0]) <= DROP_REACH:
+			piece.set_meta("falls", true)
+			var fall := create_tween()
+			fall.tween_interval(0.15)
+			fall.tween_property(piece, "position:z", -DROP_DEPTH, DROP_TIME).as_relative() \
+					.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+			fall.tween_callback(func() -> void:
+				if is_instance_valid(piece):
+					piece.visible = false
+					piece.set_meta("sunk", true)
+					piece.process_mode = Node.PROCESS_MODE_DISABLED)
+			break
 	if affix_powers != null:
 		affix_powers.call("died", piece)  # Molten's blast, Avenger
 	_change_look(piece, MESSAGE_USED)
@@ -3740,7 +3772,7 @@ func _actor_sounds(piece: Node3D, message: int) -> void:
 ## A lying body moved down (or up) so its lowest bone is BODY_REST above the ground, then left for
 ## CORPSE_TIME, sunk and hidden.
 func _settle_dead(piece: Node3D) -> void:
-	if not is_instance_valid(piece):
+	if not is_instance_valid(piece) or piece.get_meta("falls", false):
 		return
 	_actor_sounds(piece, MESSAGE_BODY_FALL)
 	var low := _lowest_bone(piece)
@@ -4732,6 +4764,9 @@ func _ahead_work(i: int) -> void:
 			anis.append(_tagged_animation(actor_info, STANDING_TAGS))
 			if int(actor_info.get("type", 0)) in [ACTOR_MONSTER, ACTOR_CRITTER]:
 				anis.append(_tagged_animation(actor_info, MOVING_TAGS))
+			# its Death too (a monster struck, a script's falling rocks): read at its first death it
+			# held the frame up
+			anis.append(_tagged_animation(actor_info, [TAG_DEATH]))
 		if app.is_empty():
 			continue
 		if job[0] == "actor":
@@ -8772,7 +8807,8 @@ func kill_scripted(piece: Node3D) -> bool:
 		else:  # none to beat on it (Cain's bridge, its skeletons held by the script): it falls now
 			_gone_from_way(piece)
 			_fall_apart(g, piece)
-			_scatter(piece)
+			_scatter(piece, true)
+			fallen_ground.append([piece.position, _now()])
 		return true
 	return _fall_apart(g, piece)
 
@@ -8850,9 +8886,15 @@ func _break_when_reached(g: Object, piece: Node3D) -> void:
 const SCATTER_TIME := 0.9
 const SCATTER_REACH := 5.0  # game units, at most
 const REMAINS_TIME := 6.0
+const DROP_DEPTH := 40.0  # game units: a thing (or a body) over nothing falls this far, then is gone
+const DROP_TIME := 1.1
+const DROP_REACH := 14.0  # a body dying this near ground that just gave way falls with it
+const DROP_WHILE := 4.0   # seconds after it gave way
+var fallen_ground: Array = []  # [where, when] of ground a script broke away
 
 
-func _scatter(piece: Node3D) -> void:
+## `drop`: it was over nothing (Cain's bridge): its remains fall away at once, not lie and sink.
+func _scatter(piece: Node3D, drop := false) -> void:
 	var s := maxf(piece.basis.x.length(), 0.001)
 	for mesh: MeshInstance3D in piece.find_children("*", "MeshInstance3D", true, false):
 		var centre := mesh.get_aabb().get_center()
@@ -8864,11 +8906,17 @@ func _scatter(piece: Node3D) -> void:
 		fly.tween_property(mesh, "rotation", mesh.rotation + Vector3(randf_range(-0.9, 0.9), randf_range(-0.9, 0.9),
 				randf_range(-1.5, 1.5)), SCATTER_TIME)
 	var sink := create_tween()
-	sink.tween_interval(REMAINS_TIME)
-	sink.tween_property(piece, "position:z", -SINK_DEPTH, SINK_TIME).as_relative()
+	if drop:
+		sink.tween_interval(SCATTER_TIME * 0.4)
+		sink.tween_property(piece, "position:z", -DROP_DEPTH, DROP_TIME).as_relative() \
+				.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	else:
+		sink.tween_interval(REMAINS_TIME)
+		sink.tween_property(piece, "position:z", -SINK_DEPTH, SINK_TIME).as_relative()
 	sink.tween_callback(func() -> void:
 		if is_instance_valid(piece):
 			piece.visible = false
+			piece.set_meta("sunk", true)
 			piece.process_mode = Node.PROCESS_MODE_DISABLED)
 
 
@@ -9063,6 +9111,7 @@ func _free_world_pieces() -> void:
 		if piece != null:
 			(piece as Node).free()
 	world_pieces = {}
+	fallen_ground.clear()
 	lightmapped.clear()
 
 

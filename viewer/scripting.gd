@@ -415,6 +415,18 @@ func _appear() -> void:
 ## phase 1 sends the event phase 0 waits for, and phase 0's handler takes the actor as its 4th
 ## parameter. ---
 
+## The actors a script's text names (its string constants that are actor files).
+func _actors_named_in(proto: Dictionary, out: Array = []) -> Array:
+	for k: Variant in proto.get("constants", []):
+		if k is String and not String(k).is_empty() and String(k).length() < 80:
+			var acr := "Actor" + char(92) + String(k) + ".acr"
+			if not out.has(acr) and bool(g.call("has", acr)):
+				out.append(acr)
+	for p: Dictionary in proto.get("protos", []):
+		_actors_named_in(p, out)
+	return out
+
+
 func start_conductor(name: String, at: Vector3, proxy: Variant = null) -> void:
 	if conductors.has(name) or conductors_done.has(name):
 		return
@@ -442,6 +454,9 @@ func start_conductor(name: String, at: Vector3, proxy: Variant = null) -> void:
 		return [])
 	vm.globals.set_value("Hydra", own)
 	_load_library(vm)  # the game's script library (EscortWarp, ShuffleTable, AllDead...), as for scripts
+	for acr: String in _actors_named_in(info["chunk"]):  # those it may put out, built before it does
+		if not actors.values().any(func(a: Dictionary) -> bool: return String(a["marker"].get("actor", "")) == acr):
+			main.warm_actor(acr)
 	var th := vm.start(vm.load_chunk(info["chunk"]), [], path)
 	vm.resume(th)
 	if th.failed != "":
@@ -1013,6 +1028,35 @@ func operated(piece: Node3D) -> void:
 	quests.happened("actor", String(piece.get_meta("actor", "")))
 	if piece.has_meta("script_id"):
 		_fire(float(piece.get_meta("script_id")), EV_GIZMO, [float(piece.get_meta("script_id")), PLAYER])
+
+
+## How fast an actor runs in the game: its monster's Running_Rate (modifier 55, d3sno
+## monster_attribute_indices; read as game units a tick at RATE_TICKS ticks a second: Cain_Intro 1.3,
+## his skeletons 0.55), else its Run animation's root motion, else main.WALK_SPEED.
+const RUNNING_RATE := 55
+const RATE_TICKS := 30.0  # our reading of the rate's unit (the skeletons reach the bridge as Cain stamps)
+var _run_speeds := {}
+
+
+func _run_speed(piece: Node3D) -> float:
+	var actor := String(piece.get_meta("actor", ""))
+	if not _run_speeds.has(actor):
+		var speed := 0.0
+		var mon := "Monster" + char(92) + actor.get_file().get_basename() + ".mon"
+		if bool(g.call("has", mon)):
+			var mods: Array = (g.call("monster_info", mon) as Dictionary).get("modifiers", [])
+			if mods.size() > RUNNING_RATE:
+				speed = float(mods[RUNNING_RATE]) * RATE_TICKS
+		if speed <= 0.0:
+			for an: Dictionary in (g.call("actor_info", actor) as Dictionary).get("animations", []):
+				if int(an["tag"]) == main.TAG_RUN and not String(an["name"]).is_empty() \
+						and String(an.get("map", "default")) == "default":
+					var perms: Array = g.call("animation_info", String(an["name"]))
+					if not perms.is_empty():
+						speed = (perms[0].get("average_velocity", Vector3.ZERO) as Vector3).length() * 60.0
+					break
+		_run_speeds[actor] = speed if speed > 0.0 else main.WALK_SPEED
+	return _run_speeds[actor]
 
 
 ## The conversation list a script set for an actor, else its marker's (tag Conversation List).
@@ -1602,8 +1646,8 @@ func _build_hydra() -> void:
 		if piece != null and main.walker != null:
 			piece.position = main.walker.position + Vector3(3.0, 3.0, 0.0)
 		return [])
-	# A walk goes at the actor's walking pace; a run or a sprint at a runner's (main.WALK_SPEED, the
-	# hero's); QActorMoveToLocationWithinTime (actor, where, animation, seconds) as fast as it takes to
+	# A walk goes at the actor's walking pace; a run or a sprint at its running rate (_run_speed);
+	# QActorMoveToLocationWithinTime (actor, where, animation, seconds) as fast as it takes to
 	# be there in its time (Cain running to the bridge in 2 s, ahead of the skeletons).
 	for walk_name in ["QActorWalkToLocation", "QActorRunToLocation", "QActorRunToFrontOf", "QActorWalkToFrontOf",
 			"QActorMoveToFrontOf", "QActorMoveToLocation", "QActorMoveToLocationWithinTime",
@@ -1618,7 +1662,7 @@ func _build_hydra() -> void:
 				piece.set_meta("go_to", at)
 				var speed := 0.0
 				if wn.contains("Run") or wn.contains("Sprint"):
-					speed = main.WALK_SPEED
+					speed = _run_speed(piece)
 				var secs: Variant = Lua._arg(a, 3)
 				if wn.ends_with("WithinTime") and secs is float and float(secs) > 0.0:
 					var flat := Vector2(at.x - piece.position.x, at.y - piece.position.y).length()

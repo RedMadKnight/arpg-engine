@@ -9,6 +9,12 @@
 ## Explored on. Ours: the size and reach, the reveal radius, the colours, the hero's arrow, the foes'
 ## red dots and the waypoints' rings. The arrow keys move the view (while the camera follows the
 ## hero: otherwise they move the camera); the button at its corner, or a new world, centres it again.
+## The scripts' Minimap calls (by a marker's name or an actor): a marker shown or hidden whatever its
+## quest range (MinimapActivateMarker, Deactivate), its arrow at the edge on or off, an actor's icon
+## (MinimapSetIcon: Textures\<name>.tex; an actor activated without one gets the destination icon),
+## and pings: a ring that swells and fades at an actor, PING_TIME seconds unless the script gives them
+## (MinimapAddPing) or removes them (MinimapAddActorPing, RemoveActorPing). Ours: the ring's look and
+## time. A new world clears them all.
 extends Control
 
 const SIZE := 200.0          # pixels
@@ -32,6 +38,9 @@ const TAG_MARK_VISIBLE := 0x86002
 const TAG_MARK_NO_ARROW := 0x86003
 const TAG_MARK_MAX := 0x86004
 const TAG_MARK_HIDE := 0x86006
+const PING := Color(1.0, 0.85, 0.3)
+const PING_TIME := 6.0       # seconds (ours)
+const PING_FOREVER := 3600.0
 
 var main: Node = null
 var walk_of: Object = null      # the walk map the tiles belong to
@@ -45,6 +54,40 @@ var pan := Vector2.ZERO         # the view's centre from the hero, game units
 var right := Vector2.RIGHT      # the map's right and up in game space, as last drawn
 var up := Vector2.UP
 var centre_button: Button = null
+var marks_on := {}              # a world marker's hash -> shown (true) or hidden (false) by a script
+var arrows_on := {}             # a world marker's hash -> its arrow at the edge on or off
+var pings := []                 # [{"what": Node3D or Vector3, "until": seconds}]
+
+
+## A script's MinimapActivateMarker / Deactivate on a world minimap marker named `name`.
+func set_mark(name: String, on: bool) -> void:
+	for h in _hashes(name):
+		marks_on[h] = on
+
+
+func set_arrow(name: String, on: bool) -> void:
+	for h in _hashes(name):
+		arrows_on[h] = on
+
+
+## A marker's hash (Marker.dwHash, signed) is its name's hash33, as scripting.gd matches names.
+static func _hashes(name: String) -> Array:
+	var out := []
+	for text: String in [name.to_lower(), name]:
+		var v := 0
+		for b in text.to_ascii_buffer():
+			v = (v * 33 + (b - 256 if b >= 0x80 else b)) & 0xFFFFFFFF
+		out.append(v - 0x100000000 if v >= 0x80000000 else v)
+	return out
+
+
+## A ring at `what` (an actor's node or a place in the game's space) for `seconds`; its index.
+func ping(what: Variant, seconds: float) -> void:
+	pings.append({"what": what, "until": Time.get_ticks_msec() / 1000.0 + seconds})
+
+
+func unping(what: Variant) -> void:
+	pings = pings.filter(func(p: Dictionary) -> bool: return not (p["what"] is Object and p["what"] == what))
 
 
 func _ready() -> void:
@@ -105,6 +148,9 @@ func _keys_free() -> bool:
 
 func _new_world(walk: Object) -> void:
 	walk_of = walk
+	marks_on.clear()
+	arrows_on.clear()
+	pings.clear()
 	recentre()
 	world = String(main.current_hero.get("world", ""))
 	tiles = {}
@@ -287,8 +333,11 @@ func _draw() -> void:
 		var piece: Variant = e.get("piece")
 		if piece != null and (not is_instance_valid(piece) or not (piece as Node3D).visible):
 			continue
-		var name := _actor_icon(String(m.get("actor", "")))
-		if name.is_empty() or not _range_holds(m):
+		var mine: Variant = (piece as Node3D).get_meta("map_icon") if piece != null and (piece as Node3D).has_meta("map_icon") else null
+		if mine is bool and not mine:  # a script hid it
+			continue
+		var name := String(mine) if mine is String else _actor_icon(String(m.get("actor", "")))
+		if name.is_empty() or (not _range_holds(m) and not mine is String):
 			continue
 		var at: Vector3 = (piece as Node3D).position if piece != null else m["position"]
 		var p: Vector2 = to_map.call(Vector2(at.x, at.y))
@@ -298,22 +347,37 @@ func _draw() -> void:
 	var g: Object = main.call("_native_game")
 	for m: Dictionary in main.get("map_marks"):
 		var tags: Dictionary = m.get("tags", {})
-		if not _range_holds(m):
+		var hash := int(m.get("hash", 0))
+		var scripted: Variant = marks_on.get(hash)
+		if scripted == false or (scripted == null and not _range_holds(m)):
 			continue
 		var at: Vector3 = m["position"]
 		var most := float(tags.get(TAG_MARK_MAX, 0.0))
 		if most > 0.0 and most < 100000.0 and Vector2(at.x, at.y).distance_to(hero) > most:
 			continue
-		if int(tags.get(TAG_MARK_VISIBLE, 1)) == 0 and int(tags.get(TAG_MARK_HIDE, 0)) != 0 and not _explored(at):
+		if scripted == null and int(tags.get(TAG_MARK_VISIBLE, 1)) == 0 and int(tags.get(TAG_MARK_HIDE, 0)) != 0 \
+				and not _explored(at):
 			continue
 		var name := String(g.call("sno_name", 44, int(tags[TAG_MARK_ICON]))) if g != null and tags.has(TAG_MARK_ICON) else ""
 		var p: Vector2 = to_map.call(Vector2(at.x, at.y))
 		if not inside.call(p):
-			if int(tags.get(TAG_MARK_NO_ARROW, 0)) != 0:
+			if not bool(arrows_on.get(hash, int(tags.get(TAG_MARK_NO_ARROW, 0)) == 0)):
 				continue
 			var d := p - centre
 			p = centre + d * (reach / maxf(absf(d.x), absf(d.y)))  # at the edge, toward it
 		_draw_icon(_icon("Textures\\" + name + ".tex" if not name.is_empty() else DESTINATION), p)
+	var now := Time.get_ticks_msec() / 1000.0
+	pings = pings.filter(func(p: Dictionary) -> bool:
+		return now < float(p["until"]) and (not (p["what"] is Object) or is_instance_valid(p["what"])))
+	for pg: Dictionary in pings:
+		var at: Vector3 = (pg["what"] as Node3D).position if pg["what"] is Node3D else pg["what"]
+		var p: Vector2 = to_map.call(Vector2(at.x, at.y))
+		if not inside.call(p):
+			var d := p - centre
+			p = centre + d * (reach / maxf(absf(d.x), absf(d.y)))
+		var phase := fmod(now, 1.0)  # a ring a second, swelling and fading
+		draw_arc(p, 6.0 + 10.0 * phase, 0.0, TAU, 24, Color(PING, 1.0 - phase), 2.0)  # around its icon
+		draw_arc(p, 6.0, 0.0, TAU, 24, PING, 1.5)
 	var waypoints: Dictionary = main.get("here_waypoints")
 	for area: Variant in waypoints:
 		var at: Vector3 = waypoints[area]

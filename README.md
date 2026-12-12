@@ -198,7 +198,7 @@ from what the scripts compare it with: PlayerGetClass "Barb", "DHunter", "Monk",
 "Crusader", "Necromancer" (Diablo's shadow clones compare with "Necro", the Spirit Well with
 "Necromancer"; the well's is taken), PlayerGetGender and ActorGetGender "M"/"F", a hit point share
 from 0 to 1, the teams, the level area and scene. Ours: one player, no hirelings, normal difficulty;
-queued moves go at once; ActorSetInvulnerable stops blows. Weather, minimap pings, achievements,
+queued moves go at once; ActorSetInvulnerable stops blows. Weather, achievements,
 rifts and set dungeons do nothing yet (each said once in the script notes).
 Monsters and gizmos some steps want that no marker places are not done yet.
 
@@ -266,7 +266,12 @@ the world's minimap markers (MARKERTYPE_MINIMAP, 28) while their Quest Range hol
 tag 0x86000, else MapIconMarkerDestination), Max Visible Range, at the edge when farther off unless
 Disable Arrow, Initially Visible and Hide Until Explored. Ours: its size, the reveal radius (40), the
 colours, the hero's arrow, the foes' dots and the waypoints' rings. The arrow keys move the minimap's view while the camera follows the hero (otherwise they move
-the camera); the ⌖ button in its corner, or a new world, centres it on the hero again.
+the camera); the ⌖ button in its corner, or a new world, centres it on the hero again. The scripts'
+Minimap calls change it (a marker named by the script or an actor): MinimapActivateMarker and
+Deactivate show or hide a marker whatever its quest range, MinimapEnableMarkerArrow its arrow at the
+edge, MinimapSetIcon an actor's icon (an actor activated without one gets the destination icon), and
+MinimapAddPing / AddActorPing a swelling ring at an actor (6 s unless the script gives the time, or
+until RemoveActorPing; ours: the ring and the 6 s). A new world clears them.
 
 **Companions and aim**: a companion (an actor a script set to follow the hero) fights the foes within
 35 units of the hero, then follows again; its blows take 10% of a foe's life and can kill, the kill

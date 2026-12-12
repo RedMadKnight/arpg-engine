@@ -9,6 +9,7 @@
 extends RefCounted
 
 const Lua := preload("res://viewer/lua_vm.gd")
+const MinimapLib := preload("res://viewer/minimap.gd")
 const TAG_PRIMARY_GROUP := 0x8020e
 const TAG_SECONDARY_GROUP := 0x8020f
 const PLAYER := 1.0  # the hero's id, as scripting.gd gives it to the scripts
@@ -491,14 +492,63 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 		cast.call(Lua._arg(a, 0), Lua._arg(a, 1), aim if aim is float else Lua._arg(a, 0))
 		return [])
 
-	# --- done as nothing (said once in the notes): weather,
-	# minimap pings, achievements, rifts, set dungeons, hirelings ---
+	# --- the minimap (minimap.gd): markers by name or actor, icons, arrows, pings ---
+	var map: Control = main.get("minimap")
+	var mark := func(what: Variant, on: bool) -> void:
+		if map == null:
+			return
+		var piece: Node3D = piece_of.call(what) if what is float else null
+		if piece != null:
+			var had: Variant = piece.get_meta("map_icon") if piece.has_meta("map_icon") else null
+			piece.set_meta("map_icon", (had if had is String else MinimapLib.DESTINATION) if on else false)
+		elif what is float and actors.has(what):
+			map.call("set_mark", String(actors[what]["name"]), on)
+		elif what is String:
+			map.call("set_mark", what, on)
+	h.set_value("MinimapActivateMarker", func(a: Array) -> Array:  # (marker name or actor)
+		mark.call(Lua._arg(a, 0), true)
+		return [])
+	h.set_value("MinimapDeactivateMarker", func(a: Array) -> Array:
+		mark.call(Lua._arg(a, 0), false)
+		return [])
+	h.set_value("MinimapSetIcon", func(a: Array) -> Array:  # (actor, icon name)
+		var piece: Node3D = piece_of.call(Lua._arg(a, 0))
+		if piece != null and Lua._arg(a, 1) is String:
+			piece.set_meta("map_icon", "Textures\\" + String(Lua._arg(a, 1)) + ".tex")
+		return [])
+	h.set_value("MinimapEnableMarkerArrow", func(a: Array) -> Array:  # (marker, on)
+		var what: Variant = Lua._arg(a, 0)
+		var name := String(actors[what]["name"]) if what is float and actors.has(what) else Lua.to_text(what)
+		if map != null:
+			map.call("set_arrow", name, Lua._arg(a, 1) == true)
+		return [])
+	var ping_at := func(what: Variant, seconds: float) -> void:
+		if map == null:
+			return
+		var piece: Node3D = piece_of.call(what)
+		if piece != null:
+			map.call("ping", piece, seconds)
+		elif what is float:
+			map.call("ping", s.call("_position", what), seconds)
+	h.set_value("MinimapAddPing", func(a: Array) -> Array:  # (actor, seconds, icon)
+		var secs: Variant = Lua._arg(a, 1)
+		ping_at.call(Lua._arg(a, 0), float(secs) if secs is float and secs > 0.0 else MinimapLib.PING_TIME)
+		return [])
+	h.set_value("MinimapAddActorPing", func(a: Array) -> Array:  # (actor): until removed
+		ping_at.call(Lua._arg(a, 0), MinimapLib.PING_FOREVER)
+		return [])
+	h.set_value("MinimapRemoveActorPing", func(a: Array) -> Array:
+		var piece: Node3D = piece_of.call(Lua._arg(a, 0))
+		if map != null and piece != null:
+			map.call("unping", piece)
+		return [])
+
+	# --- done as nothing (said once in the notes): weather, achievements, rifts, set dungeons, hirelings ---
 	for n in ["ActorInterruptPrimaryPower", "ActorPowerForceInterruptPrimary",
 			"ActorCancelPowerBuff", "PowerRemoveBuffs", "PowerRemoveNegativeBuffs", "PowerRemoveCCBuffs",
 			"PowerIncrementLockGlobalsCounter", "PowerPlayRopeActorToActor", "SetCameraObserver",
 			"WeatherIntensityOverride", "WeatherOverride", "WeatherTriggerLightning", "ClearWeatherOverride",
-			"MinimapSetIcon", "MinimapAddPing", "MinimapSetUseAltIcon", "MinimapRemoveActorPing", "MinimapEnableMarkerArrow",
-			"MinimapAddActorPing", "SetBossBarTarget", "ActorClearAITether", "ActorClearEnemyTarget", "ActorSetNodePath",
+			"MinimapSetUseAltIcon", "SetBossBarTarget", "ActorClearAITether", "ActorClearEnemyTarget", "ActorSetNodePath",
 			"ActorSetWeaponClass", "ActorSetDamageState", "ActorMakeHireling", "ActorSilenceCallouts", "ActorBroadcastLookAt",
 			"ActorScaleHPAndDamageToTieredRiftLevel", "ActorClearBuffsFlaggedForGreaterRiftEntry", "MusicStopOverlays",
 			"AchievementSendEvent", "AchievementSendSetDungeonEvent", "AchievementSendCursedChestCompletedEvent",

@@ -977,6 +977,15 @@ Dictionary D3Game::conversation_info(const String &name) {
 		return out;
 	}
 	out["kind"] = c.kind;
+	out["piggyback"] = c.piggyback == -1 ? String() : from_latin1(path_of(12, "Conversation", "cnv", c.piggyback));
+	Array unlocks;
+	for (int32_t h : c.unlocks) {
+		if (h != -1) {
+			unlocks.push_back(from_latin1(path_of(12, "Conversation", "cnv", h)));
+		}
+	}
+	out["unlocks"] = unlocks;
+	out["flags"] = c.flags;
 	Array npcs;
 	for (int32_t h : c.npcs) {
 		npcs.push_back(from_latin1(path_of(1, "Actor", "acr", h)));
@@ -1006,6 +1015,11 @@ Array D3Game::conversations_with(const String &actor) {
 					conversations_by_actor_[c.npcs[role]].push_back({ name, { c.kind, role } });
 				}
 			}
+			for (int32_t h : c.unlocks) {  // heard, it unlocks these
+				if (h != -1) {
+					conversation_unlockers_[h].push_back(name);
+				}
+			}
 		}
 	}
 	std::string path = to_latin1(actor);
@@ -1022,6 +1036,16 @@ Array D3Game::conversations_with(const String &actor) {
 		d["name"] = from_latin1(e.first);
 		d["kind"] = e.second.first;
 		d["role"] = e.second.second;
+		Array locked_by;  // the conversations whose hearing unlocks it (none: open from the start)
+		std::string own = e.first.substr(e.first.find_last_of('\\') + 1);
+		own = own.substr(0, own.find_last_of('.'));
+		auto u = conversation_unlockers_.find(int32_t(sno_handle(12, from_latin1(own))));
+		if (u != conversation_unlockers_.end()) {
+			for (const std::string &n : u->second) {
+				locked_by.push_back(from_latin1(n));
+			}
+		}
+		d["locked_by"] = locked_by;
 		out.push_back(d);
 	}
 	return out;

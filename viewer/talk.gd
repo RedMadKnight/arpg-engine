@@ -60,13 +60,20 @@ func _hero_gender() -> String:
 
 ## The talk an actor offers: the menu conversations and the spoken ones, as conversations_with entries
 ## where it is the primary NPC.
-func offers(actor: String) -> Dictionary:
+## `allowed` (set by the viewer: scripting.conversation_allowed) leaves out what the progress and the
+## conversations heard do not offer yet.
+var allowed: Callable
+
+
+func offers(actor: String, piece: Node3D = null) -> Dictionary:
 	var menu_list := []
 	var spoken := []
 	if g == null:
 		return {"menu": menu_list, "spoken": spoken}
 	for c: Dictionary in g.call("conversations_with", actor):
 		if int(c.get("role", -1)) != 0:
+			continue
+		if allowed.is_valid() and not bool(allowed.call(c, piece)):
 			continue
 		var kind := int(c.get("kind", -1))
 		if not (kind in MENU_KINDS or kind in SPOKEN_KINDS) or not _has_lines(String(c.get("name", ""))):
@@ -87,7 +94,11 @@ func talk(piece: Node3D, the_hero: Node3D, the_hero_name: String, all_actors: Ar
 	hero = the_hero
 	hero_name = the_hero_name
 	actors = all_actors
-	var o := offers(String(piece.get_meta("actor", "")))
+	var o := offers(String(piece.get_meta("actor", "")), piece)
+	var quest_spoken: Array = o["spoken"].filter(func(c: Dictionary) -> bool: return int(c["kind"]) in [13, 12])
+	if not quest_spoken.is_empty():  # a quest's conversation the progress offers now comes first
+		play(String(quest_spoken[0]["name"]))
+		return true
 	if not o["menu"].is_empty():
 		_open_menu(piece, o["menu"], o["spoken"])
 		return true

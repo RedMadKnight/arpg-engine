@@ -863,6 +863,57 @@ func quest_conversations(actor: String) -> Array:
 	return out
 
 
+## Whether a conversation an NPC has may be offered now (its talk menu, its gossip), by the progress
+## and the conversations heard (ours, after the data):
+##  - one another conversation unlocks (snoConvUnlocks of those in `locked_by`) waits until one of
+##    them is heard;
+##  - a quest's conversation (kinds 11 quest standard, 12 quest float, 13 quest event) is heard once;
+##  - one a conversation list holds is offered while one of its entries' conditions holds (the list
+##    the NPC has now, when it has one, else the entries with a condition of every list naming it);
+##    one no list holds is offered only when it is not a menu or quest conversation (an ambient line).
+const QUEST_CONVERSATION_KINDS := [11, 12, 13]
+const LISTED_ONLY_KINDS := [10, 11, 12, 13]
+var _entries_by_conversation := {}  # conversation -> [[list, entry]] over every list, read once
+
+
+func conversation_allowed(c: Dictionary, piece: Node3D) -> bool:
+	var name := String(c["name"])
+	var kind := int(c["kind"])
+	var locked_by: Array = c.get("locked_by", [])
+	if not locked_by.is_empty() and not locked_by.any(func(x: Variant) -> bool: return quests.heard.has(String(x))):
+		return false
+	if kind in QUEST_CONVERSATION_KINDS and quests.heard.has(name):
+		return false
+	var own_list := conversation_list_of(piece) if piece != null else ""
+	var entries: Array = _entries_of(name).filter(func(le: Array) -> bool:
+			return own_list.is_empty() or String(le[0]) == own_list)
+	if entries.is_empty():
+		return kind not in LISTED_ONLY_KINDS
+	for le: Array in entries:
+		# an entry with no condition counts only in the list the NPC has: in another list it holds
+		# wherever that list is given (a follower's, an act's hub)
+		if (not own_list.is_empty() or _has_condition(le[1])) and _entry_holds(le[1]):
+			return true
+	return false
+
+
+static func _has_condition(e: Dictionary) -> bool:
+	return int(e["requirement"]) != 0 and ["quest_current", "quest_assigned", "quest_active", "quest_complete",
+			"quest_range"].any(func(k: String) -> bool: return not String(e[k]).is_empty())
+
+
+func _entries_of(conversation: String) -> Array:
+	if _entries_by_conversation.is_empty() and g != null:
+		for list: String in g.call("list", "ConversationList" + char(92) + "*.cnl"):
+			for e: Dictionary in g.call("conversation_list_info", list):
+				var c := String(e["conversation"])
+				if not _entries_by_conversation.has(c):
+					_entries_by_conversation[c] = []
+				_entries_by_conversation[c].append([list, e])
+		_entries_by_conversation[""] = []  # read
+	return _entries_by_conversation.get(conversation, [])
+
+
 ## The conversations of a list whose conditions hold now.
 func list_conversations(list: String) -> Array:
 	var out := []

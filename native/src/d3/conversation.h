@@ -1,6 +1,8 @@
 // Conversations (.cnv, group 12), ported from d3sno records.py (conversation, conversation_node) and
 // the Switch layout of its layouts.tsv. The record starts at file 0x10: kind (+0xC: 2 ambient float,
-// 9 ambient gossip, 10 talk menu gossip, 11 quest standard, ...), the primary NPC and four alternates
+// 9 ambient gossip, 10 talk menu gossip, 11 quest standard, ...), the conversation it rides on
+// (+0x14, snoConvPiggyback), the three it unlocks once heard (+0x18.. +0x20, snoConvUnlocks), its
+// flags (+0x24), the primary NPC and four alternates
 // (+0xA8.. +0xB8, actor handles), the root nodes (pair +0xC8). A node is 136 bytes: kind (+0: 1
 // conditional, 3 line group, 4 random, 5 line, 6 participant conditional), line uid (+8), speaker
 // (+0xC: 0 player, 1 primary NPC, 2..5 alternates, 6..8 followers), listener (+0x10), animation tag
@@ -26,6 +28,8 @@ struct ConversationNode {
 
 struct Conversation {
 	int32_t kind = -1;
+	int32_t piggyback = -1, flags = 0;
+	int32_t unlocks[3] = { -1, -1, -1 };  // conversation handles
 	int32_t npcs[5] = { -1, -1, -1, -1, -1 };  // primary, then the four alternates
 	std::vector<ConversationNode> roots;
 };

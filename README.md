@@ -368,8 +368,14 @@ marker's name), Leah follows the hero (`AIBEHAVIOR_TYPE_ESCORT_FOLLOW`) and walk
 sends her, through Adria's hut and cellar (the zombies, the journal, the key) up to the cathedral's
 door and into the cathedral; a quest item given meets Possess Item.
 
-**People.** An NPC offers first the conversation a quest step waits for, else its conversation
-list's that holds; a quest's conversation is heard once (the heard ones are saved). Friends' hits
+**People.** An NPC offers first the conversation a quest step waits for; otherwise its talk menu
+and its gossip hold only what the progress and the conversations heard offer
+(`scripting.conversation_allowed`, ours after the data): a conversation another one unlocks
+(snoConvUnlocks, read by `conversation_info` as `unlocks` and by `conversations_with` as
+`locked_by`) waits until that one is heard; a quest's conversation (kinds 11 to 13) is heard once;
+a conversation on a conversation list is offered while one of its entries holds (the list the NPC
+has now; with none, the entries with a condition of every list naming it); a menu or quest
+conversation on no list is not offered, an ambient line on no list is. The heard ones are saved. Friends' hits
 never kill: the archers' arrows and Rumford's sword (ActorSetAIState aggressive: he goes for the
 nearest foe within 45) wound and the hero finishes (ours). ActorSetIdleAnim and QActorAnim play the
 tag given (the zombies on the road eat); a monster placed with AI Disabled stands as it is until a

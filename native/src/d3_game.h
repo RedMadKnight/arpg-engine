@@ -257,6 +257,7 @@ private:
 	std::map<std::string, std::vector<uint32_t>> banks_;
 	std::map<std::string, int64_t> sno_groups_;  // sno_group by lowered pattern
 	bool conversation_index_ready_ = false;
+	std::map<int32_t, std::vector<std::string>> conversation_unlockers_;  // conversation -> those unlocking it
 	std::map<int32_t, std::vector<std::pair<std::string, std::pair<int32_t, int32_t>>>> conversations_by_actor_;  // .sbk path -> sample hashes by row
 	std::map<int32_t, std::unique_ptr<d3::Power>> powers_;  // by handle; null: unreadable
 

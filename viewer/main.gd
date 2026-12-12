@@ -3988,6 +3988,8 @@ func _start_world_sound(g: Object, w: Dictionary) -> void:
 	sfx.set("players", world_players)
 	talk.set("g", g)
 	talk.set("locale", name_locale)
+	talk.set("allowed", func(c: Dictionary, piece: Node3D) -> bool:
+		return scripting.get("g") == null or bool(scripting.call("conversation_allowed", c, piece)))
 	_while_loading(func() -> void: g.call("conversations_with", ""), 0.97)
 	_loading_tick(0.98)
 	if scripting.get("g") != g:
@@ -6286,15 +6288,13 @@ func _arrive_to_use() -> void:
 		_select_actor(piece)
 		_face_actor_to(piece, walker.position)
 		var listed: Array = []
-		var list := String(scripting.call("conversation_list_of", piece)) if scripting.get("g") != null else ""
 		if scripting.get("g") != null:  # a quest waiting for this conversation comes first
 			listed = scripting.call("quest_conversations", String(piece.get_meta("actor", "")))
 		if listed.is_empty() and _open_shop(piece):
 			return  # a vendor with no quest talk waiting: its shop
-		if listed.is_empty() and not list.is_empty():
-			listed = scripting.call("list_conversations", list)
-		if not listed.is_empty():  # the conversation its list holds now (a script may have set it)
+		if not listed.is_empty():
 			talk.call("say", String(listed.pick_random()), walker, player_choice, world_actors, piece)
+		# else what the progress and the conversations heard offer (its list's, talk.offers)
 		elif not talk.call("talk", piece, walker, player_choice, world_actors):
 			_status("%s has nothing to say" % _creature_name(piece))
 		return

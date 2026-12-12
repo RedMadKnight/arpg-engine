@@ -46,6 +46,11 @@ void read_head(const bin::View &v, Conversation &out) {
 		bin::raise("bad SNO signature");
 	}
 	out.kind = v.i32(RECORD + 0xC);
+	out.piggyback = v.i32(RECORD + 0x14);
+	for (int i = 0; i < 3; i++) {
+		out.unlocks[i] = v.i32(RECORD + 0x18 + 4 * uint64_t(i));
+	}
+	out.flags = v.i32(RECORD + 0x24);
 	for (int i = 0; i < 5; i++) {
 		out.npcs[i] = v.i32(RECORD + 0xA8 + 4 * uint64_t(i));
 	}

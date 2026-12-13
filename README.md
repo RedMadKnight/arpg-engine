@@ -626,6 +626,14 @@ the jeweler's sockets and identifying.
 blacksmith's 2DUIVendor_Blacksmith_Default window, the services down its left side as its icons
 (anvil, salvage, repair, training) or the 2DUITabs ones (gems, remove gem, enchant, transmogrify),
 the jeweler's and the mystic's own 2DUIArtisan_* panel inside. A window keeps its frame's proportions.
+With the game's UI files the artisans' window is the game's own at full size where the game puts
+it: the vendor frame (Shop.ui; the artisan's name and level as its title, the services on its side
+tabs, the gold) holding each service's page: Crafting.ui (the recipes as item images in its list,
+the one picked showing its item, its ingredients with held/needed counts and the Craft button),
+Salvage.ui (its anvil salvages every normal item carried; the items below one by one), the frame's
+repair page, Enchant.ui and Transmogrify.ui (the item chosen in the page's item slot) and
+VendorTraining.ui. Items are images in dark slots; name, stats, cost and materials are in the
+tooltip, as in the game's windows.
 
 **Loading screens** show the act of the world being entered (a campaign waypoint's act, else its
 name's: a2/ca, a3, a4, x1): the game's 2DUI_Bnet_LoadingScreen_ActI..ActV and the act's name.

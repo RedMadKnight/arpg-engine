@@ -21,6 +21,14 @@
 ## The artisan steps up to the counter when the window opens (Selling Idle Intro, then Selling Idle
 ## held), works when a service is done (the blacksmith's hammer, the others' Use emote) and steps back
 ## when it closes (Selling Idle Outro); each service has the game's own UI sound.
+##
+## With the game open the window is the game's own, at full size where the game puts it: the vendor
+## frame (Shop.ui: the artisan's name and level for its title, our services on its tabs, the gold)
+## with each service's page in it, as the game has them: Crafting.ui (the recipes in its list; the
+## one picked shows its item, its ingredients and the Craft button), Salvage.ui (its button salvages
+## every normal item carried; the items one by one in its list), the frame's repair page, Enchant.ui,
+## Transmogrify.ui and VendorTraining.ui. The jeweler's Remove Gem has no page of its own: the
+## Crafting page's list holds it. Without the game, a plain window of ours.
 extends PanelContainer
 
 const WindowArt := preload("res://viewer/window_art.gd")
@@ -62,6 +70,35 @@ var list: VBoxContainer
 var gold_label: Label
 var note: Label
 var close_button: Button
+var frame_dialog: Control = null  # the game's vendor frame (Shop.ui)
+var pages := {}                   # page -> its game dialog (Crafting, Salvage, Enchant, ...)
+var list_scroll: ScrollContainer  # our list, in the page's list place
+var game_tabs: Array = []
+var picked: Array = []            # the recipe picked on the Crafting page: [RecipeEntry row, .rcp info]
+var page_shift := Vector2.ZERO    # how far Enchant.ui's root was moved (on screen), our list with it
+var list_home := Vector2.ZERO     # where our list was placed on its page, before that shift
+const UiDialogLib := preload("res://viewer/ui_dialog.gd")
+const ICON_CELL := Vector2(40, 76)  # an item's cell in the lists of the game's pages
+const PAGE_OF := {"Crafting": "Crafting", "Remove Gem": "Crafting", "Salvage": "Salvage", "Train": "VendorTraining",
+		"Enchant": "Enchant", "Transmogrify": "Transmogrify", "Repair": ""}
+const PAGE_SKIP := {
+	"Crafting": ["sort_label", "sorting_dropdown", "scrollbar", "countdecrease_button", "countincrease_button",
+			"unnamed26", "count_edit", "click_eater"],
+	"Salvage": ["salvage_all_wrapper", "results_title", "results_wrapper"],
+	"Enchant": ["flash_item", "flash_text", "display_affixes_button", "click_eater", "intro", "select_replacement_affix_text",
+			"already_enchanted_text"],
+	"Transmogrify": ["template_transmogentryflash", "flash_item", "flash_text", "filter_label", "filter", "intro", "scrollbar",
+			"click_eater", "preview"],
+	"VendorTraining": [],
+}
+const FRAME_SKIP := ["template_tab", "pvp_vendor_dialog", "click_proxy_region", "tabs", "item 0 0", "item 1 0",
+		"item 0 1", "item 1 1", "item 0 2", "item 1 2", "item 0 3", "item 1 3", "item 0 4", "item 1 4", "item 0 5",
+		"item 1 5", "repairindividual", "repairequipped", "repairall"]  # the repair buttons: placed past the
+		# window in the file (960 x 720); our rows repair
+## Where our list stands on each service's page (the game's canvas): its list's place.
+const LIST_AT := {"Crafting": Rect2(45, 149, 262, 235), "Remove Gem": Rect2(45, 149, 262, 380),
+		"Salvage": Rect2(45, 270, 262, 265), "Repair": Rect2(45, 230, 262, 300), "Train": Rect2(45, 423, 262, 108),
+		"Enchant": Rect2(40, 248, 272, 176), "Transmogrify": Rect2(40, 270, 257, 209)}
 
 
 func _ready() -> void:
@@ -149,6 +186,8 @@ func open_artisan(who: Node3D, kind: int, name: String) -> void:
 	artisan = who
 	crafter = kind
 	tab = 0
+	picked = []
+	_use_dialog()
 	enchanting = {}
 	offers = []
 	transmogging = {}
@@ -283,6 +322,9 @@ func _work(sound: String) -> void:
 func refresh() -> void:
 	if not visible:
 		return
+	if frame_dialog != null:
+		_refresh_dialog()
+		return
 	for c in tabs_row.get_children():
 		c.queue_free()
 	var names: Array = TABS[crafter]
@@ -314,6 +356,263 @@ func refresh() -> void:
 	gold_label.text = "%s: %d" % [_word("Gold"), int(main.get("gold"))]
 
 
+## The game's vendor frame and the services' pages in place of our window, once the game is open.
+func _use_dialog() -> bool:
+	if frame_dialog != null:
+		return true
+	if UiDialogLib.game == null:
+		return false
+	frame_dialog = UiDialogLib.build("Shop", "", FRAME_SKIP)
+	if frame_dialog == null:
+		return false
+	for c in get_children():
+		if c is CanvasItem:
+			(c as CanvasItem).visible = false
+	add_theme_stylebox_override("panel", StyleBoxEmpty.new())
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(frame_dialog)
+	(frame_dialog.node("panel") as Control).mouse_filter = Control.MOUSE_FILTER_STOP
+	frame_dialog.on("button_exit", close_artisan)
+	frame_dialog.show_node("shop_item_region", false)
+	frame_dialog.show_node("repair_dialog", false)
+	for i in 5:
+		frame_dialog.show_node("tab_%d" % i, false)
+	for page: String in PAGE_SKIP:
+		var d: Control = UiDialogLib.build(page, "", PAGE_SKIP[page])
+		if d == null:
+			continue
+		d.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		d.visible = false
+		add_child(d)
+		pages[page] = d
+	if pages.has("Crafting"):
+		pages["Crafting"].on("craft_button", func() -> void:
+			if not picked.is_empty() and craft(picked[0], picked[1]):
+				refresh())
+	if pages.has("Salvage"):
+		pages["Salvage"].on("salvage_button", salvage_normal)
+	if pages.has("Enchant"):
+		pages["Enchant"].show_node("enchant_button", false)  # ours: the list's rows do it
+		pages["Enchant"].show_node("required_materials", false)
+		pages["Enchant"].show_node("required_materials_text", false)
+	if pages.has("Transmogrify"):
+		pages["Transmogrify"].show_node("transmog_button", false)  # ours: the list's rows do it
+	list_scroll = ScrollContainer.new()
+	list_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	list.get_parent().remove_child(list)
+	list_scroll.add_child(list)
+	add_child(list_scroll)
+	return true
+
+
+func _refresh_dialog() -> void:
+	var names: Array = TABS[crafter]
+	var service := String(names[tab])
+	frame_dialog.set_text("shop_title", "%s  -  %s %d" % [title.text, _word("Level"), level()])
+	frame_dialog.set_text("gold_text", str(int(main.get("gold"))))
+	for b: Node in game_tabs:
+		b.queue_free()
+	game_tabs.clear()
+	var g: Object = _g()
+	for i in mini(names.size(), 5):
+		var r: Rect2 = frame_dialog.call("canvas_rect", "tab_%d" % i)
+		var icon := "Gems" if crafter == 1 and String(names[i]) == "Crafting" else String(names[i])
+		var b := WindowArt.tab_button(g, icon, _word(String(names[i])), i == tab, r.size.y)
+		b.tooltip_text = _word(String(names[i]))
+		b.pressed.connect(func() -> void:
+			tab = i
+			enchanting = {}
+			offers = []
+			transmogging = {}
+			picked = []
+			_sound(SOUND_TAB)
+			refresh())
+		frame_dialog.place(b, r)
+		game_tabs.append(b)
+	var page := String(PAGE_OF.get(service, ""))
+	for p: String in pages:
+		(pages[p] as Control).visible = p == page
+	frame_dialog.show_node("repair_dialog", service == "Repair")
+	var shown: Control = pages.get(page, frame_dialog)
+	if shown.node("item_button") != null:
+		_icon_in(shown.node("item_button"), null)
+	for c in list.get_children():
+		c.queue_free()
+	match service:
+		"Crafting": _show_recipes()
+		"Salvage": _show_salvage()
+		"Train": _dress_train(shown)
+		"Remove Gem": _show_gems()
+		"Enchant": _show_enchant()
+		"Repair": _show_repair()
+		"Transmogrify": _show_transmog()
+	if page == "Crafting":
+		var on_recipes := service == "Crafting"
+		for n: String in ["recipe_item_name", "required_materials", "result_icon", "craft_button",
+				"ingredient_0", "ingredient_1", "ingredient_2", "ingredient_3", "ingredient_4", "ingredient_5"]:
+			shown.show_node(n, on_recipes)
+		if on_recipes:
+			_dress_recipe(shown)
+	# our list in the page's list place (the page's canvas, as its dialog scales it)
+	var at: Rect2 = LIST_AT.get(service, Rect2(45, 149, 262, 380))
+	if list_scroll.get_parent() != null:
+		list_scroll.get_parent().remove_child(list_scroll)
+	shown.place(list_scroll, at)
+	list_home = list_scroll.position
+	list.custom_minimum_size.x = at.size.x - 12.0
+	if page == "Enchant":
+		_align_page.call_deferred(shown)
+	if not note.text.is_empty():
+		var said := Label.new()
+		said.text = note.text
+		said.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		said.add_theme_font_size_override("font_size", 11)
+		list.add_child(said)
+
+
+## The Crafting page's lower part for the recipe picked: its item, its ingredients (icon and count
+## held / needed) and the Craft button (dimmed when it cannot be made).
+func _dress_recipe(d: Control) -> void:
+	var inv: Object = main.get("inventory_panel")
+	var by: Dictionary = _loot().get("by_gbid")
+	if picked.is_empty():
+		for n: String in ["recipe_item_name", "required_materials", "result_icon", "craft_button"]:
+			d.show_node(n, false)
+		for i in 6:
+			d.show_node("ingredient_%d" % i, false)
+		return
+	var r: Dictionary = picked[0]
+	var made: Dictionary = by.get(int(picked[1]["item"]), {})
+	d.set_text("recipe_item_name", String(main.call("_item_name", made)) + "  (%d %s)" % [int(r["cost"]), _word("Gold")])
+	_icon_in(d.node("result_icon"), inv.call("icon", made) if not made.is_empty() else null)
+	var ings: Array = r["ingredients"]
+	for i in 6:
+		var on := i < ings.size()
+		d.show_node("ingredient_%d" % i, on)
+		if not on:
+			continue
+		var ing: Array = ings[i]  # [gbid, quantity]
+		var it: Dictionary = by.get(int(ing[0]), {})
+		_icon_in(d.node("ingredient_%d.icon" % i) if d.node("ingredient_%d.icon" % i) != null else d.node("ingredient_%d" % i),
+				inv.call("icon", it) if not it.is_empty() else null)
+		d.set_text("ingredient_%d.text" % i, "%d/%d" % [_count(int(ing[0])), int(ing[1])])
+	var can: bool = int(main.get("gold")) >= int(r["cost"]) and _has_all(ings)
+	d.show_node("craft_button", true)
+	var b := d.node("craft_button") as BaseButton
+	if b != null:
+		b.disabled = not can
+		b.modulate = Color(1, 1, 1, 1.0 if can else 0.45)
+
+
+## Enchant.ui's root is anchored otherwise than the other pages (it stands to the right of the
+## frame): moved so that its panel lies where theirs does (the Salvage page's, ours).
+func _align_page(d: Control) -> void:
+	var ref: Control = (pages.get("Salvage", null) as Control)
+	var root: Control = d.call("node", "layoutroot")
+	if ref == null or root == null or ref.node("panel") == null or d.node("panel") == null:
+		return
+	var off: Vector2 = (d.node("panel") as Control).global_position - (ref.node("panel") as Control).global_position
+	if off.length() > 0.5:
+		root.global_position -= off
+		page_shift += off
+	list_scroll.position = list_home
+	list_scroll.global_position -= page_shift
+
+
+## The item being enchanted or transmogrified, in its page's item slot (the slot empties when the
+## page is left: every refresh of the list's first level clears it).
+func _show_chosen(item: Dictionary) -> void:
+	var names: Array = TABS[crafter]
+	var d: Control = pages.get(String(PAGE_OF.get(String(names[tab]), "")), null)
+	if d != null:
+		_icon_in(d.node("item_button"), (main.get("inventory_panel") as Object).call("icon", item))
+		(d.node("item_button") as Control).tooltip_text = String(main.call("item_text", item))
+
+
+## An image (ours, a child) in a page's place for one: the item's or an ingredient's.
+func _icon_in(place: Control, tex: Texture2D) -> void:
+	if place == null:
+		return
+	var pic := place.get_node_or_null("Pic") as TextureRect
+	if pic == null:
+		pic = TextureRect.new()
+		pic.name = "Pic"
+		pic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		pic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		pic.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		pic.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		place.add_child(pic)
+	pic.texture = tex
+
+
+## The training page: the artisan, its level, what the next level costs (our Train row below).
+func _dress_train(d: Control) -> void:
+	d.set_text("vendor", title.text)
+	d.set_text("level", "%s %d" % [_word("Level"), level()])
+	d.set_text("rank", "")
+	d.set_text("master_desc", "")
+	d.show_node("next_rank_wrapper", false)
+	_show_train()
+
+
+## The Salvage page's button: every normal (white) wearable item carried, salvaged.
+func salvage_normal() -> void:
+	var loot := _loot()
+	var done := 0
+	for item: Dictionary in _carried_items(func(it: Dictionary) -> bool:
+			return loot.call("wearable", it) and not loot.call("is_quest", it) and int(it.get("quality", 0)) == 0):
+		if salvage(item):
+			done += 1
+	note.text = "%s: %d" % [_word("Salvage"), done]
+	refresh()
+
+
+## An item in the list: on the game's pages its image in a grid (its name and the rest in the
+## tooltip, as the game's windows have it), in our window a text row.
+func _item_row(item: Dictionary, tip: String, enabled: bool, act: Callable, chosen := false) -> void:
+	var text := String(main.call("_item_name", item))
+	if frame_dialog == null:
+		_row(text + ("  " + tip.replace("\n", "  ") if not tip.is_empty() else ""), tip, enabled, act)
+		return
+	var grid: GridContainer = null
+	if list.get_child_count() > 0 and list.get_child(list.get_child_count() - 1) is GridContainer \
+			and not list.get_child(list.get_child_count() - 1).is_queued_for_deletion():
+		grid = list.get_child(list.get_child_count() - 1)
+	if grid == null:
+		grid = GridContainer.new()
+		grid.columns = maxi(1, int((list.custom_minimum_size.x if list.custom_minimum_size.x > 0 else 250.0) / ICON_CELL.x))
+		grid.add_theme_constant_override("h_separation", 2)
+		grid.add_theme_constant_override("v_separation", 2)
+		list.add_child(grid)
+	var b := Button.new()  # a dark slot, its border lit when chosen, the item's image in it
+	b.custom_minimum_size = ICON_CELL
+	for state: String in ["normal", "hover", "pressed", "disabled", "focus"]:
+		var box := StyleBoxFlat.new()
+		box.bg_color = Color(0.05, 0.04, 0.03, 0.85) if state != "focus" else Color(0, 0, 0, 0)
+		box.set_border_width_all(1)
+		box.border_color = Color(0.95, 0.8, 0.45) if chosen or state == "hover" else Color(0.35, 0.28, 0.18)
+		b.add_theme_stylebox_override(state, box)
+	var pic := TextureRect.new()
+	pic.texture = (main.get("inventory_panel") as Object).call("icon", item)
+	pic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	pic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	pic.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	pic.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	pic.offset_left = 2
+	pic.offset_top = 2
+	pic.offset_right = -2
+	pic.offset_bottom = -2
+	b.add_child(pic)
+	var full := String(main.call("item_text", item)) if item.has("gbid") or item.has("name") else text
+	b.tooltip_text = full + ("\n" + tip if not tip.is_empty() else "")
+	b.disabled = not enabled
+	if not enabled:
+		b.modulate = Color(1, 1, 1, 0.45)
+	b.pressed.connect(act)
+	grid.add_child(b)
+
+
 func _row(text: String, tip: String, enabled: bool, act: Callable) -> void:
 	var b := Button.new()
 	b.text = text
@@ -328,10 +627,19 @@ func _row(text: String, tip: String, enabled: bool, act: Callable) -> void:
 func _show_recipes() -> void:
 	var by: Dictionary = _loot().get("by_gbid")
 	var gold := int(main.get("gold"))
-	for pair: Array in _offered_recipes():
+	var offered: Array = _offered_recipes()
+	if frame_dialog != null and picked.is_empty() and not offered.is_empty():
+		picked = offered[0]  # the game's page opens on its first recipe
+	for pair: Array in offered:
 		var r: Dictionary = pair[0]
 		var made: Dictionary = by[int(pair[1]["item"])]
 		var ok: bool = gold >= int(r["cost"]) and _has_all(r["ingredients"])
+		if frame_dialog != null:  # the game's page: an item picks the recipe, its Craft button makes it
+			_item_row(made, "%d %s\n%s %d\n%s" % [int(r["cost"]), _word("Gold"), _word("Level"), int(r["level"]),
+					_ingredients_text(r["ingredients"])], true, func() -> void:
+						picked = pair
+						refresh(), not picked.is_empty() and picked[0] == r)
+			continue
 		_row("%s  (%d %s)" % [String(main.call("_item_name", made)), int(r["cost"]), _word("Gold")],
 				"%s %d\n%s" % [_word("Level"), int(r["level"]), _ingredients_text(r["ingredients"])], ok,
 				func() -> void: craft(r, pair[1]))
@@ -403,7 +711,7 @@ func _show_salvage() -> void:
 	var loot := _loot()
 	for item: Dictionary in _carried_items(func(it: Dictionary) -> bool:
 			return loot.call("wearable", it) and not loot.call("is_quest", it)):
-		_row(String(main.call("_item_name", item)), "", true, func() -> void: salvage(item))
+		_item_row(item, "", true, func() -> void: salvage(item))
 
 
 ## Breaks a carried item into materials: the treasure class of its level's row for its quality.
@@ -445,9 +753,8 @@ func _show_repair() -> void:
 			func() -> void: repair_all())
 	for it: Dictionary in items:
 		var cost := int(main.call("repair_cost", it))
-		_row("%s  %d/%d  (%d %s)" % [String(main.call("_item_name", it)), int(main.call("durability_now", it)),
-				int(main.call("durability_max", it)), cost, _word("Gold")], "", int(main.get("gold")) >= cost,
-				func() -> void: repair(it))
+		_item_row(it, "%d/%d  (%d %s)" % [int(main.call("durability_now", it)), int(main.call("durability_max", it)),
+				cost, _word("Gold")], int(main.get("gold")) >= cost, func() -> void: repair(it))
 
 
 func repair(item: Dictionary, sound := SOUND_REPAIR) -> bool:
@@ -494,7 +801,7 @@ func _show_transmog() -> void:
 			var it: Dictionary = main.get("equipped")[slot]
 			if int(it.get("flags", 0)) & int(main.get("FLAG_CANNOT_TRANSMOG")):
 				continue
-			_row(String(main.call("_item_name", it)), "", true, func() -> void:
+			_item_row(it, "", true, func() -> void:
 				transmogging = it
 				refresh())
 		return
@@ -504,8 +811,9 @@ func _show_transmog() -> void:
 	head.text = "%s  (%d %s)" % [String(main.call("_item_name", item)), cost, _word("Gold")]
 	list.add_child(head)
 	_row(_word("Default"), "", item.has("look"), func() -> void: transmogrify(item, -1))
+	_show_chosen(item)
 	for row: Dictionary in looks_for(item):
-		_row(String(main.call("_item_name", row)), "", int(main.get("gold")) >= cost, func() -> void:
+		_item_row(row, "", int(main.get("gold")) >= cost, func() -> void:
 			transmogrify(item, int(row["gbid"])))
 
 
@@ -562,8 +870,8 @@ func _show_gems() -> void:
 	for item: Dictionary in _socketed():
 		var gems: Array = item["gems"]
 		for i in gems.size():
-			_row("%s: %s" % [String(main.call("_item_name", item)), String(main.call("_item_name", by.get(int(gems[i]), {})))],
-					"", true, func() -> void: remove_gem(item, i))
+			_item_row(by.get(int(gems[i]), {}), String(main.call("_item_name", item)), true,
+					func() -> void: remove_gem(item, i))
 
 
 ## Takes the i-th gem out of an item into the backpack.
@@ -632,11 +940,12 @@ func _enchantable() -> Array:
 func _show_enchant() -> void:
 	if enchanting.is_empty():
 		for item: Dictionary in _enchantable():
-			_row(String(main.call("_item_name", item)), "", true, func() -> void:
+			_item_row(item, "", true, func() -> void:
 				enchanting = item
 				refresh())
 		return
 	var item := enchanting
+	_show_chosen(item)
 	var row: Dictionary = (_loot().get("by_gbid") as Dictionary).get(int(item.get("gbid", -1)), item)
 	var head := Label.new()
 	head.text = "%s  (%d %s; %s)" % [String(main.call("_item_name", item)), enchant_cost(item), _word("Gold"),

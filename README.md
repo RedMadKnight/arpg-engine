@@ -417,7 +417,8 @@ backpack or on the doll picks it up at once; its image follows the pointer every
 where the button is let go: a backpack cell (swapping with an item there), a slot of the doll, the
 shop (sold), the window elsewhere (stays put) or the world (dropped on the ground). A short press
 without moving is still a click (equip, take off). The hero's see-through overlay no longer marks
-the hero's own limbs: what stands in front within the hero's own upright cylinder does not count.
+the hero's own limbs: what stands in front within the hero's own upright cylinder does not count
+(measured in the world from the hero's meshes: a Monk 9.7 units high, 3.9 across its arms).
 
 **The town's stash** (`viewer/stash.gd`, ours): New Tristram's chest (`Player_Shared_Stash`, gizmo
 Shared Stash) opens a stash of 3 tabs of 7 x 10 cells beside the inventory. It is the account's,

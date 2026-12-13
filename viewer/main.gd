@@ -10326,16 +10326,16 @@ var through: ShaderMaterial = null
 func _show_through(piece: Node3D) -> void:
 	var overlay := ShaderMaterial.new()
 	overlay.shader = SILHOUETTE_SHADER
+	# its own cylinder measured in the world (the shader's units; the model is z-up inside, scaled by
+	# its class): from its feet to the top of its meshes' bounds
 	var top := 0.0
-	var inv := piece.global_transform.affine_inverse() if piece.is_inside_tree() else Transform3D.IDENTITY
 	for mesh: Node in piece.find_children("*", "MeshInstance3D", true, false):
 		var mi := mesh as MeshInstance3D
 		mi.material_overlay = overlay
-		var box: AABB = (inv * mi.global_transform) * mi.get_aabb() if piece.is_inside_tree() else mi.get_aabb()
-		for i in 8:
-			top = maxf(top, box.get_endpoint(i).y)
-	var height := top * piece.scale.y + 0.5
-	overlay.set_shader_parameter("hero_reach", height * 0.45)  # its arms' span (the meshes' bounds run wide)
+		if piece.is_inside_tree():
+			top = maxf(top, (mi.global_transform * mi.get_aabb()).end.y - piece.global_position.y)
+	var height := (top if top > 0.0 else 9.0) + 0.5
+	overlay.set_shader_parameter("hero_reach", height * 0.35 + 0.5)  # its arms' span (ours)
 	overlay.set_shader_parameter("hero_height", height)
 	through = overlay
 

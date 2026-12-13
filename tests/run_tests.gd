@@ -414,6 +414,12 @@ func _level_area_checks() -> void:
 			"rifts: a greater rift leaves out the tables, ways and populations out of tiered rifts")
 	check(is_equal_approx(RF.target(650.0, 1000, 900), 6500.0) and is_equal_approx(RF.target(650.0, 0, 900), 5850.0),
 			"rifts: the progress needed is the globals' percent of the hero's level's experience")
+	var DC := load("res://viewer/dev_console.gd")
+	check(DC.words('spawn "Actor\\A B.acr" 3') == ["spawn", "Actor\\A B.acr", "3"] and DC.words("  kill   all ") == ["kill", "all"],
+			"dev console: a line in words, quoted ones kept together")
+	check(DC.matches("Skeleton_A", "skel") and DC.matches("Skeleton_A", "*_a") and not DC.matches("Zombie", "skel")
+			and DC.complete("spa") == "spawn " and DC.complete("s") == "s" and DC.complete("q") == "quest " and DC.complete("quest x") == "quest x",
+			"dev console: names by part or wildcard; a command's name completed when only one begins so")
 	var LGEM := load("res://viewer/legendary_gems.gd")
 	check(is_equal_approx(LGEM.value_at(500.0, 50.0, 20), 1500.0) and is_equal_approx(LGEM.value_at(0.8, 0.01, -3), 0.8),
 			"legendary gems: the value is the own value plus the rank times the upgrade's")

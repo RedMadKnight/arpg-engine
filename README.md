@@ -468,6 +468,18 @@ GameGetLootRunProgressPercent and DungeonFinderGetTieredLevel answer from the ri
 minutes, one tier per clear, globes counted at once, the measure at the hero's level. Not done: the
 keys, the legendary drop bonus, blood shards.
 
+**Developer console** (viewer/dev_console.gd, the developer tools' Console tab). A line of commands
+against the game being played; help lists them, Up and Down go through the lines typed before, Tab
+completes a command's name. find (game files by name), spawn (an actor or monster in front of the
+hero, by its path or a part of its name, a count of them), item (an item at the hero's feet, rolled
+for its level), gold, xp, level, heal, god (no damage taken), actors (those near, nearest first),
+kill (nearest, all, a name, or within a radius; rewards and quests count as for a blow), remove (the
+same, hidden from the world and its lists; or the drops lying about), quest (the current quest, or
+a quest set at a step: by its place, uid or name; the story's quests before it done, those after not
+begun), steps, next (the current step done), flag (the scripts' game flags), world (travel), reload
+(the world built again for the quest set), where, crafter (an artisan unlocked). Names: a part of
+one, or * and ? as wildcards; the first is taken when several answer, said so. Ours.
+
 **Artisans unlocked by the game's scripts.** The blacksmith, the jeweler and the mystic open their
 windows only once the game's scripts unlock them (Hydra UnlockCrafter: Blacksmith_SKCrownGrant when
 the Skeleton King's crown is given, Blacksmith_GrantItems' failsafe, Jeweler_Upgrade_1 in the quest

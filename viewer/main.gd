@@ -2613,6 +2613,9 @@ var menus: Control = null          # the Menu button, the game menu and its opti
 var dev_window: Window = null      # the developer tools: the export, game folder, lists, world boxes
 var gameplay_box: VBoxContainer    # the options' Gameplay rows (the text language)
 var dev_tabs: TabContainer         # the developer tools' tabs
+const DevConsoleLib := preload("res://viewer/dev_console.gd")
+var dev_console = DevConsoleLib.new()  # the developer tools' Console tab (dev_console.gd)
+var dev_god := false               # the console's god: the hero takes no damage
 var hero_box: VBoxContainer        # its Hero tab: class, weapon, armour, skill, camera
 var scene_env: Environment         # the environment and sun, for the video options
 var scene_sun: DirectionalLight3D
@@ -10520,6 +10523,8 @@ func hurt_hero(damage: float, kind := "physical") -> void:
 ## Life lost to a blow, `amount` after armour and resistances, of `kind`, from the foe `by` (or null):
 ## the legendary gems' share of it first (legendary_gems.gd incoming: a dodge, a shield, a stagger).
 func _hero_loses(amount: float, kind: String, by: Variant) -> void:
+	if dev_god:
+		return
 	last_hurt = _now()
 	last_hurt_kind = kind
 	drain_life(float(_gem("incoming", [amount, kind, by], amount)))
@@ -13038,6 +13043,8 @@ func _build_ui() -> void:
 	_dev_tab("Hero").add_child(travel)
 	portal_config.main = self
 	portal_config.build_tab(_dev_tab("Portals"))
+	dev_console.main = self
+	dev_console.build_tab(_dev_tab("Console"))
 	traps.main = self
 	var right := _dev_tab("Model")
 	outfit_box = VBoxContainer.new()

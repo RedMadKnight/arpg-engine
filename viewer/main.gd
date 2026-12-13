@@ -441,6 +441,7 @@ func _process(_delta: float) -> void:
 	if fade_left <= 0.0:
 		fade_left = FADE_EVERY
 		_fade_between()
+		_keep_follower()
 	loading_input_off = false  # a frame of the main loop: the build is over
 	if worker != null:
 		status_label.text = "%s... %d s" % [work_label, (Time.get_ticks_msec() - work_started) / 1000]
@@ -643,6 +644,9 @@ func _clear_model() -> void:
 	world_bound = {}
 	wanderers.clear()
 	world_actors.clear()
+	if is_instance_valid(follower_piece):  # the hired follower comes again into the next world
+		follower_piece.queue_free()
+	follower_piece = null
 	guards = []
 	guards_found = false
 	_set_hovered(null)
@@ -2129,6 +2133,9 @@ var artisan_panel: PanelContainer = null  # the blacksmith's, jeweler's and myst
 const StashLib := preload("res://viewer/stash.gd")
 const GIZMO_STASH := 25
 var stash_panel: PanelContainer = null  # the account's stash in town (stash.gd)
+const FollowerPanelLib := preload("res://viewer/follower_panel.gd")
+var follower_panel: PanelContainer = null  # the hired follower's gear (follower_panel.gd)
+var follower_gear := {}  # follower (FOLLOWERS key) -> {place: item} (follower_panel.gd PLACES)
 const HeroesLib := preload("res://viewer/heroes.gd")
 ## The campaign's first place: Act I's Tristram outskirts, New Tristram's world (it takes over a
 ## minute to build; the loading screen shows meanwhile).
@@ -2397,7 +2404,8 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 			return
 		if shop_panel.visible or inventory_panel.visible or skills_panel.visible or waypoint_panel.visible \
-				or attributes_panel.visible or stash_panel.visible or artisan_panel.visible:
+				or attributes_panel.visible or stash_panel.visible or artisan_panel.visible or follower_panel.visible:
+			follower_panel.call("close_follower")
 			shop_panel.call("close_shop")
 			artisan_panel.call("close_artisan")
 			stash_panel.call("close_stash")
@@ -4010,7 +4018,8 @@ func _foe(piece: Node3D) -> bool:
 		var mods: PackedFloat32Array = m.get("modifiers", PackedFloat32Array())
 		var base := monster_health[mini(MONSTER_LEVEL, monster_health.size()) - 1]
 		var idle := float(m.get("idle_radius", 0.0))
-		monster_specs[actor] = [not m.is_empty() and int(m.get("type", -1)) not in FRIENDLY_TYPES,
+		monster_specs[actor] = [not m.is_empty() and int(m.get("type", -1)) not in FRIENDLY_TYPES \
+					and not FOLLOWERS.has(actor.get_file().get_basename()),  # the Scoundrel is typed Human
 				maxf(1.0, base * (mods[4] if mods.size() > 4 and mods[4] > 0.0 else 1.0)),
 				idle if idle > 0.0 else AWARE_FALLBACK,
 				maxf(idle if idle > 0.0 else AWARE_FALLBACK, float(m.get("combat_radius", 0.0))),
@@ -5272,7 +5281,7 @@ func _dress_menus() -> void:
 	menus.call("localize", words)
 	hud.set("word", _word)
 	var frame: StyleBox = MenusLib._style(native, "options", 0.5)
-	for panel: PanelContainer in [inventory_panel, skills_panel, shop_panel, stash_panel, artisan_panel]:
+	for panel: PanelContainer in [inventory_panel, skills_panel, shop_panel, stash_panel, artisan_panel, follower_panel]:
 		panel.theme = menus.theme_art
 		if frame != null and not panel.has_meta("game_dialog"):  # a game dialog draws its own
 			panel.add_theme_stylebox_override("panel", frame)
@@ -5334,6 +5343,17 @@ func _play_hero(hero: Dictionary) -> void:
 	equipped.clear()
 	reached_waypoints = (hero.get("waypoints", []) as Array).duplicate()
 	spent_points = (hero.get("attributes", {}) as Dictionary).duplicate()
+	follower_kind = String(hero.get("follower", ""))
+	follower_gear = {}
+	for kind: String in (hero.get("follower_gear", {}) as Dictionary):
+		follower_gear[kind] = {}
+		for place: String in (hero["follower_gear"][kind] as Dictionary):
+			var it := _saved_item(hero["follower_gear"][kind][place])
+			if not it.is_empty():
+				follower_gear[kind][place] = it
+	if is_instance_valid(follower_piece):
+		follower_piece.queue_free()
+	follower_piece = null
 	var world := FIRST_WORLD
 	if bool(hero.get("started", false)) and not String(hero.get("world", "")).is_empty():
 		world = String(hero["world"])  # where the hero was saved
@@ -6700,6 +6720,19 @@ func _save_hero() -> void:
 				worn[str(slot)][k] = int(it[k])
 	current_hero["equipped"] = worn
 	current_hero["attributes"] = spent_points.duplicate()
+	current_hero["follower"] = follower_kind
+	var kept_gear := {}  # each follower's gear, as a worn item is kept (our side data)
+	for kind: String in follower_gear:
+		kept_gear[kind] = {}
+		for place: String in follower_gear[kind]:
+			var it: Dictionary = follower_gear[kind][place]
+			var out := {"gbid": int(it.get("gbid", 0)), "affixes": it.get("affixes", []),
+					"seed": int(it.get("seed", 0)), "gems": it.get("gems", [])}
+			for k: String in ITEM_STATE_KEYS:
+				if it.has(k):
+					out[k] = int(it[k])
+			kept_gear[kind][place] = out
+	current_hero["follower_gear"] = kept_gear
 	if quests != null and not (quests.get("state") as Dictionary).is_empty():
 		current_hero["quests"] = quests.call("saved")
 		current_hero["flags"] = (quests.get("flags") as Dictionary).keys()
@@ -6948,6 +6981,94 @@ func _vendor_treasure(actor: String) -> String:
 		if g.call("has", tc):
 			return tc
 	return ""
+
+
+## Followers (ours): spoken to in town, the Templar, the Scoundrel and the Enchantress join the hero
+## as their hireling actors (Hireling_*, one at a time), which follow and fight as a script's companion
+## does (meta "follow"); spoken to again in town they leave. The hireling spoken to opens its gear
+## (follower_panel.gd), where it can be sent away too. The one hired and each follower's gear are kept
+## with the hero; the hired one comes along into every world. Its blows: its own weapon's damage
+## (with the gear's flat bonus) when it has one, scaled by its gear's main attribute as the hero's
+## damage is; else COMPANION_SHARE of the hero's.
+const FOLLOWERS := {"Templar": "Hireling_Templar", "Scoundrel": "Hireling_Scoundrel",
+		"Enchantress": "Hireling_Enchantress"}
+var follower_kind := ""         # the FOLLOWERS key hired, "" for none (saved: hero "follower")
+var follower_piece: Node3D = null
+
+
+func _hire_by(piece: Node3D) -> bool:
+	var who := String(piece.get_meta("actor", "")).get_file().get_basename()
+	if piece == follower_piece and follower_panel != null and not follower_panel.visible:
+		follower_panel.call("open_follower", piece, follower_kind)  # its gear, the backpack beside it
+		if not inventory_panel.visible:
+			inventory_panel.call("toggle")
+		return true
+	if piece == follower_piece or (who == follower_kind and not follower_kind.is_empty()):
+		_status("%s: %s" % [_follower_name(follower_kind), _word("Dismiss")])
+		follower_kind = ""
+		if is_instance_valid(follower_piece):
+			_gone_follower()
+		return true
+	if not FOLLOWERS.has(who):
+		return false
+	if is_instance_valid(follower_piece):
+		_gone_follower()
+	follower_kind = who
+	_status("%s: %s" % [_follower_name(who), _word("Hire")])
+	_keep_follower()
+	return true
+
+
+func _follower_armed() -> bool:
+	return float((follower_gear.get(follower_kind, {}) as Dictionary).get("weapon", {}).get("damage_min", 0.0)) > 0.0
+
+
+func _follower_hit() -> float:
+	var g: Dictionary = follower_gear.get(follower_kind, {})
+	var w: Dictionary = g.get("weapon", {})
+	var stats := {}
+	for it: Dictionary in g.values():
+		var s: Dictionary = loot.call("item_stats", it) if loot != null else {}
+		for k: String in s:
+			stats[k] = LootLib.add_stat(stats, k, float(s[k]))
+	var main_stat := float(stats.get(String(hero_stats.get("primary", "")), 0.0))
+	var hit := randf_range(float(w["damage_min"]), float(w["damage_min"]) + float(w.get("damage_delta", 0.0)))
+	return (hit + float(stats.get("damage_bonus", 0.0))) * (1.0 + main_stat / 100.0)
+
+
+func _follower_name(kind: String) -> String:
+	return _word(kind)
+
+
+func _gone_follower() -> void:
+	for w: Dictionary in wanderers.duplicate():
+		if w["piece"] == follower_piece:
+			wanderers.erase(w)
+	world_actors.erase(follower_piece)
+	for p: AnimationPlayer in world_players.duplicate():  # its animations, its sounds' players
+		if p.get_parent() == follower_piece:
+			world_players.erase(p)
+	var sq: Variant = body_square.get(follower_piece)  # no longer in anyone's way
+	if sq != null:
+		bodies[sq].erase(follower_piece)
+		body_square.erase(follower_piece)
+	turn_targets.erase(follower_piece)
+	follower_piece.queue_free()
+	follower_piece = null
+
+
+## The hired follower is put out beside the hero once a world stands (and again when it is gone).
+func _keep_follower() -> void:
+	if follower_kind.is_empty() or is_instance_valid(follower_piece) or walker == null \
+			or not is_instance_valid(walker) or walk_map == null or walk_map.is_empty() or hero_dead:
+		return
+	var at := walk_map.centre_of(walk_map.nearest_walkable(walker.position - Vector3(FOLLOW_GAP, 0, 0), 20))
+	follower_piece = spawn_monster("Actor\\%s.acr" % FOLLOWERS[follower_kind], at, false)
+	if follower_piece != null:
+		follower_piece.set_meta("follow", true)
+		follower_piece.set_meta("hireling", follower_kind)
+	else:
+		follower_kind = ""  # its actor is missing: no follower
 
 
 ## Healers: the actors tagged 0x70003 (Brother Malachi in New Tristram, the keep's, Caldeum's and
@@ -7419,6 +7540,11 @@ func use_carried(item: Dictionary) -> void:
 	if stash_panel != null and stash_panel.visible:
 		stash_panel.call("put", item)  # the stash open: a right click puts it there
 		return
+	if follower_panel != null and follower_panel.visible:  # the follower's gear open: worn by it
+		var place := String(follower_panel.call("place_for", item))
+		if place.is_empty() or not follower_panel.call("wear", item, place):
+			_status("%s: %s" % [_item_name(item), _word("Cannot equip this item")])
+		return
 	if shop_panel != null and shop_panel.visible:
 		if loot != null and loot.call("is_quest", item):
 			_status("%s: %s" % [_item_name(item), _word("Cannot sell this item")])
@@ -7795,6 +7921,8 @@ func _arrive_to_use() -> void:
 		var listed: Array = []
 		if scripting.get("g") != null:  # a quest waiting for this conversation comes first
 			listed = scripting.call("quest_conversations", String(piece.get_meta("actor", "")))
+		if listed.is_empty() and _hire_by(piece):
+			return  # a follower in town (or the one hired, at the hero's side): hired, or sent away
 		if listed.is_empty() and _heal_by(piece):
 			return  # a healer with no quest talk waiting: the hero's life back in full
 		if listed.is_empty() and _open_shop(piece):
@@ -8718,7 +8846,9 @@ func _step_fighter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta:
 	var foe := best
 	get_tree().create_timer(maxf(length, 0.0) * HIT_AT).timeout.connect(func() -> void:
 		if is_instance_valid(foe) and is_instance_valid(piece) and _foe(foe):
-			var damage: float = _life_top(foe) * share if around == Vector3.INF else _weapon_hit() * _damage_scale() * share
+			var damage: float = _life_top(foe) * share if around == Vector3.INF \
+					else _follower_hit() if piece == follower_piece and _follower_armed() \
+					else _weapon_hit() * _damage_scale() * share
 			if around != Vector3.INF and not foe.get_meta("dead", false):
 				_hurt_foe(foe, damage)  # a companion's blows kill, the kill counting as the hero's
 			else:
@@ -11788,6 +11918,9 @@ func _build_ui() -> void:
 	stash_panel = StashLib.new()
 	stash_panel.main = self
 	menu_layer.add_child(stash_panel)
+	follower_panel = FollowerPanelLib.new()
+	follower_panel.main = self
+	menu_layer.add_child(follower_panel)
 	skills_panel = SkillsPanelLib.new()
 	skills_panel.main = self
 	menu_layer.add_child(skills_panel)

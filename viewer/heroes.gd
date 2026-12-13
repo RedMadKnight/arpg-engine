@@ -184,6 +184,8 @@ static func read(id: String) -> Dictionary:
 	hero["came_from"] = String(side.get("came_from", ""))
 	hero["act_reached"] = int(side.get("act_reached", 0))  # the films of the acts played (main.gd)
 	hero["first_kills"] = side.get("first_kills", {})  # the bosses and uniques killed once (main.gd)
+	hero["follower"] = String(side.get("follower", ""))  # the follower hired (main.gd FOLLOWERS)
+	hero["follower_gear"] = side.get("follower_gear", {})  # each follower's gear (main.gd follower_gear)
 	hero["explored"] = side.get("explored", {})  # world -> the squares seen, by tile (main.gd minimap)  # the world before this one (a ladder's way back)
 	return hero
 
@@ -338,6 +340,10 @@ static func _fill_record(rec: Dictionary, hero: Dictionary) -> Dictionary:
 		side["act_reached"] = int(hero["act_reached"])
 	if hero.has("explored"):
 		side["explored"] = hero["explored"]
+	if not String(hero.get("follower", "")).is_empty():
+		side["follower"] = String(hero["follower"])
+	if not (hero.get("follower_gear", {}) as Dictionary).is_empty():
+		side["follower_gear"] = hero["follower_gear"]
 	if not (hero.get("first_kills", {}) as Dictionary).is_empty():
 		side["first_kills"] = hero["first_kills"]
 	if not String(hero.get("came_from", "")).is_empty():

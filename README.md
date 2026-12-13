@@ -556,6 +556,17 @@ act 3's alchemist as act 1's. The innkeepers and New Tristram's barkeep have emp
 so they talk instead of opening an empty shop. Healers, the actors tagged 0x70003 (Brother Malachi,
 the keep's, Caldeum's and Westmarch's priests), give the hero's life back in full when spoken to.
 
+**Followers** (ours): spoken to in town, the Templar, the Scoundrel and the Enchantress join the hero
+as their hireling actors (Hireling_*, one at a time). They follow and fight as a script's companion
+does, come along into every world, and are kept with the hero; spoken to again in town, they leave.
+The hireling spoken to opens its gear (`viewer/follower_panel.gd`): a weapon, the off hand (the
+Templar's shield), two rings, an amulet and its own special item (TemplarSpecial, ScoundrelSpecial,
+EnchantressSpecial). Items go there from the backpack by a drag or a right click; a click on a
+worn one takes it back. The Templar takes one-handed weapons and a shield, the Scoundrel bows and
+crossbows, the Enchantress staves and one-handed weapons (the players' common knowledge). An armed
+follower hits with its own weapon's damage, scaled by its gear's main attribute; an unarmed one
+deals half of the hero's blow. Each follower's gear is kept in the hero's side data.
+
 **Traps** (`viewer/traps.gd`, ours): actors named as traps (chandelier and brazier traps, log
 stacks and dropping logs, falling stones, rocks and grates, punji and spike traps, censers) of gizmo
 Destructible (48), Breakable Chest (23) or 60 are found in every world: a cathedral's chandeliers and

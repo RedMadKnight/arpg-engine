@@ -344,6 +344,10 @@ func _let_go(put := true) -> void:
 		elif from == "doll" and slot != int(data["slot"]) and slot in (main.call("_slots_for", data["item"]) as Array):
 			main.call("unequip", int(data["slot"]))
 			main.call("equip", data["item"], slot)  # a ring to the other hand
+	elif main.get("follower_panel") != null and _over(main.get("follower_panel")) and from == "bag":
+		var fp: Control = main.get("follower_panel")  # onto the follower's place under it (or its first)
+		var place := String(fp.call("place_at", pointer))
+		fp.call("wear", data["item"], place if not place.is_empty() else String(fp.call("place_for", data["item"])))
 	elif stash != null and _over(stash):  # into the stash (from the doll: taken off first)
 		if from == "doll":
 			main.call("unequip", int(data["slot"]))

@@ -854,7 +854,9 @@ The game's own windows are used in place of ours once the game folder is open:
   name (`LevelAreaNames`). Of its instructions only the line on closing it is kept, with our key.
 - **minimap frame** (`Minimap.ui`): the minimap in its place, under its torn-edged frame; the level
   area's name above it and, while the options show a clock, the computer's time under the name (in
-  place of ours). Its boosts, the PvP map and its map button are left out.
+  place of ours). Its boosts, the PvP map and its map button are left out. Foes show as red dots
+  (elites larger, in their rank's colour) only within 60 units of the hero, on the minimap and the
+  map alike (ours), so the map does not give away the whole level's monsters.
 - **creatures' bars** (`ConsoleHUD.ui`): the creature hit, in the game's bar for its rank: a normal
   one's (`hp_bar_normal`), an elite's minion's (`hp_bar_minion`), and the special one for champions,
   rares, uniques and bosses (`hp_bar_special`), its name in its rank's colour and its affixes under

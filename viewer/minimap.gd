@@ -7,7 +7,7 @@
 ## MapIconMarkerDestination), within Minimap Max Visible Range, shown at the edge when farther off
 ## unless Minimap Disable Arrow, at once unless Minimap Initially Visible is off and Minimap Hide Until
 ## Explored on. Ours: the size and reach, the reveal radius, the colours, the hero's arrow, the foes'
-## red dots and the waypoints' rings. The arrow keys move the view (while the camera follows the
+## red dots (only those near the hero) and the waypoints' rings. The arrow keys move the view (while the camera follows the
 ## hero: otherwise they move the camera); the button at its corner, or a new world, centres it again.
 ## The scripts' Minimap calls (by a marker's name or an actor): a marker shown or hidden whatever its
 ## quest range (MinimapActivateMarker, Deactivate), its arrow at the edge on or off, an actor's icon
@@ -20,6 +20,7 @@ extends Control
 const SIZE := 200.0          # pixels
 const REACH := 70.0          # game units from the centre to an edge
 const REVEAL := 40.0         # game units around the hero explored
+const FOE_SEEN := 60.0       # foes this near the hero show as dots, not the whole level's (ours)
 const REFRESH := 0.1         # seconds between redraws
 const TILE := 64             # squares a side of a tile of the ground image
 const FILL := Color(0.36, 0.31, 0.22, 0.8)
@@ -481,6 +482,8 @@ func _draw() -> void:
 			continue
 		var spec: Variant = specs.get(piece.get_meta("actor", ""))
 		if not (spec is Array and bool(spec[0])):
+			continue
+		if Vector2(piece.position.x, piece.position.y).distance_to(hero) > FOE_SEEN:
 			continue
 		var p: Vector2 = to_map.call(Vector2(piece.position.x, piece.position.y))
 		if inside.call(p):

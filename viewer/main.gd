@@ -11747,7 +11747,8 @@ func _viewer_status(text: String) -> void:
 
 
 ## The status line's bottom above the window's: the viewer's, and in a game above the skill bar
-## (ours). A game's message goes after STATUS_KEEP seconds (ours), unless another took its place.
+## (ours). A game's message goes after STATUS_KEEP seconds (ours), unless another took its place or it
+## asks something (a gem waiting for its item).
 const STATUS_LIFT := [28.0, 78.0]
 const STATUS_KEEP := 4.0
 var status_serial := 0
@@ -11761,7 +11762,7 @@ func _status(text: String) -> void:
 	status_label.offset_top = -lift
 	status_label.offset_bottom = -lift
 	status_serial += 1
-	if game and not text.is_empty() and is_inside_tree():
+	if game and not text.is_empty() and not text.ends_with("?") and is_inside_tree():  # a question waits
 		var serial := status_serial
 		get_tree().create_timer(STATUS_KEEP).timeout.connect(func() -> void:
 			if status_serial == serial and not current_hero.is_empty():

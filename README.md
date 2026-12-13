@@ -1312,8 +1312,9 @@ no weapon damage (a shout, an armour, Blinding Flash) hits nothing and gains its
 A skill with a missile of its own, the actor named after its power (`Wizard_MagicMissile` ->
 `Wizard_magicMissile_projectile`, with `_impact` and `_explosion` where it strikes: Magic Missile,
 Arcane Orb, Arcane Torrent, Electrocute, Chakram, Justice, Zombie Charger...), sends it the way the
-hero faces, 50 units at most at 60 a second, and the first foe within 3 units of its line (plus the
-foe's size) takes the damage (ours: the pairing by name, a skill whose description says "within"
+hero faces, 50 units at most at 60 a second, stopped by the first square the navigation grids mark
+neither walkable nor ALLOW_PROJECTILE (bit 10, d3sno's name: walls stop it, a pit or a railing does
+not), and the first foe within 3 units of its line (plus the foe's size) takes the damage (ours: the pairing by name, a skill whose description says "within"
 and sends nothing being an area around the hero, the range and width). With no skill
 in the right button's slot it swings the weapon as before. **T** (or the portal button) plays the
 recall power's animation (`UseStoneOfRecall`) and opens a town portal (`g_Portal_TownPortal`, with

@@ -2741,8 +2741,9 @@ const SKILL_RANGE := 50.0  # how far a skill's missile flies, game units (ours)
 const MISSILE_WIDTH := 3.0  # how near its line a foe is struck, besides the foe's own size (ours)
 
 
-## A skill's missile flies from the hero the way it faces, up to SKILL_RANGE; the first foe within
-## MISSILE_WIDTH of its line takes `damage` and the missile's impact and explosion show there.
+## A skill's missile flies from the hero the way it faces, up to SKILL_RANGE or the first square that
+## stops missiles (walk_map.missile_reach: a wall); the first foe within MISSILE_WIDTH of its line
+## takes `damage` and the missile's impact and explosion show where it stops.
 func _fly_missile(missile: Dictionary, damage: float) -> void:
 	if walker == null or not is_instance_valid(walker):
 		return
@@ -2751,6 +2752,8 @@ func _fly_missile(missile: Dictionary, damage: float) -> void:
 	var from := walker.position + Vector3(0, 0, PROJECTILE_HEIGHT)
 	var best: Node3D = null
 	var best_along := SKILL_RANGE
+	if walk_map != null:
+		best_along = walk_map.missile_reach(walker.position, walker.position + way * SKILL_RANGE)
 	for piece: Node3D in world_actors:
 		if not _foe(piece) or not piece.visible or piece.get_meta("dead", false):
 			continue

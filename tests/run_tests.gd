@@ -208,6 +208,16 @@ func _smooth_path_checks() -> void:
 	var map2 := WalkMap.new()
 	map2.build([[Transform3D.IDENTITY, {"width": w, "height": w, "square": 2.5, "flags": flags, "heights": zs}]])
 	check(not map2.line_clear(map2.centre_of(Vector2i(1, 11)), map2.centre_of(Vector2i(10, 11))), "a step too high is no straight way")
+	var flags3 := PackedInt32Array()
+	for y in w:
+		for x in w:  # a wall (no flag) in column 6, a pit missiles cross (ALLOW_PROJECTILE only) in column 3
+			flags3.append(0 if x == 6 and y < 9 else (1 << 10 if x == 3 and y < 9 else 1 | 1 << 10))
+	var map3 := WalkMap.new()
+	map3.build([[Transform3D.IDENTITY, {"width": w, "height": w, "square": 2.5, "flags": flags3, "heights": zs}]])
+	var to_wall: float = map3.missile_reach(map3.centre_of(Vector2i(1, 2)), map3.centre_of(Vector2i(10, 2)))
+	var open_way: float = map3.missile_reach(map3.centre_of(Vector2i(7, 2)), map3.centre_of(Vector2i(10, 2)))
+	check(to_wall > 9.9 and to_wall < 11.3 and is_equal_approx(open_way, 7.5) and not map3.heights.has(Vector2i(3, 2)),
+			"a missile crosses a pit and stops at a wall (%.2f, %.2f)" % [to_wall, open_way])
 
 
 func _lua_checks() -> void:

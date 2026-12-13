@@ -8,9 +8,11 @@ extends RefCounted
 ## path finding are our own; d3sno describes the grids, not how the game moves on them.
 
 const WALK := 1  # navigation flag bit 0 (d3sno navigation.FLAG_NAMES)
+const PROJECTILE := 1 << 10  # bit 10, ALLOW_PROJECTILE (d3sno's collision flag names)
 
 var square := 2.5
 var heights := {}  # Vector2i world square -> height of its walkable ground
+var flies := {}    # Vector2i world square -> true: a missile may pass over it (ALLOW_PROJECTILE)
 var astar := AStarGrid2D.new()
 var region := Rect2i()
 var component := {}  # Vector2i -> the number of its connected walkable area (side by side squares)
@@ -22,6 +24,7 @@ var blocked := {}  # Vector2i -> how many objects stand on it (a chest, a log, a
 ## scenes: [[Transform3D of the scene (game space), scene_navigation dictionary], ...]
 func build(scenes: Array) -> void:
 	heights.clear()
+	flies.clear()
 	for pair: Array in scenes:
 		var xf: Transform3D = pair[0]
 		var nav: Dictionary = pair[1]
@@ -35,10 +38,14 @@ func build(scenes: Array) -> void:
 		for y in h:
 			for x in w:
 				var i := y * w + x
-				if flags[i] & WALK == 0:
+				if flags[i] & (WALK | PROJECTILE) == 0:
 					continue
 				var p := xf * Vector3((x + 0.5) * square, (y + 0.5) * square, zs[i])
 				var key := Vector2i(floori(p.x / square), floori(p.y / square))
+				if flags[i] & PROJECTILE:
+					flies[key] = true
+				if flags[i] & WALK == 0:
+					continue
 				heights[key] = p.z if not heights.has(key) else maxf(heights[key], p.z)
 	if heights.is_empty():
 		return
@@ -231,6 +238,22 @@ func _passable(key: Vector2i) -> bool:
 
 ## Whether a body walks straight from `a` to `b`: the line and its two sides CLEARANCE away all over
 ## passable squares, the ground never rising or falling more than STEP_UP between samples.
+## How far a missile from `a` towards `b` gets: the distance to the first square on the way (sampled
+## every half square) that neither lets missiles pass (ALLOW_PROJECTILE) nor is walkable, else the
+## whole way. With no such flags on the grid (none read) the whole way.
+func missile_reach(a: Vector3, b: Vector3) -> float:
+	var whole := Vector2(b.x - a.x, b.y - a.y).length()
+	if flies.is_empty() or whole <= 0.0:
+		return whole
+	var steps := ceili(whole / (square * 0.5))
+	for i in range(1, steps + 1):
+		var t := float(i) / steps
+		var key := cell_of(a.lerp(b, t))
+		if not flies.has(key) and not heights.has(key):
+			return whole * float(i - 1) / steps
+	return whole
+
+
 func line_clear(a: Vector3, b: Vector3) -> bool:
 	var d := Vector2(b.x - a.x, b.y - a.y)
 	var length := d.length()

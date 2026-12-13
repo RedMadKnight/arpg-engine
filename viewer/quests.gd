@@ -19,6 +19,11 @@
 ## - The story is the five acts' quests one after the other (each act's act_info list, in act order):
 ##   the last quest of an act done, the next act's first quest waits, and act_reached tells main to
 ##   take the hero to that act's start.
+## - Side quests: the quests of type 2 (EVENT_TYPE: the dungeons' and the roads' events, the NPCs met
+##   on the way) wait, every one, for their unassigned set (a trigger entered, a script's event, a
+##   conversation, a world entered); met, the quest starts and goes on as a story quest does, outside
+##   the story's order. Only the ones started are kept in `state` (and the save). Ours: the other
+##   types (bounties 5, set dungeons 8 and 9, challenges 4) are left out.
 extends RefCounted
 
 signal changed  # the step of some quest moved (ranges may have changed)
@@ -29,6 +34,7 @@ signal quest_done(quest: String)  # a quest complete (the scripts' Quest Complet
 const ACTS := ["Act\\A1.act", "Act\\A2.act", "Act\\A3.act", "Act\\A4.act", "Act\\A5.act"]
 
 const STORY_STEP := 1000
+const SIDE_TYPE := 2
 const START := -1
 const DONE := -3
 const NO_STEP := -2
@@ -37,6 +43,7 @@ var g: Object = null
 var story: Array = []          # quest paths in the acts' order
 var act_of := {}               # quest path -> its act (0..4)
 var act_starts: Array = []     # per act: {"world", "entrance"} (act_info start_world, start_entrance)
+var side: Array = []           # the side quests' paths (type 2), waiting while not in `state`
 var infos := {}                # path -> quest_info
 var state := {}                # path -> step uid (-1 waiting for its unassigned set, -3 complete)
 var progress := {}             # "quest|step|set|objective" -> count
@@ -70,6 +77,35 @@ func setup(game: Object, acts: Array = ACTS) -> void:
 			if not String(q).is_empty() and not act_of.has(String(q)):
 				story.append(String(q))
 				act_of[String(q)] = i
+	side = []
+	if acts == ACTS:  # the whole game (a test's own acts: no side quests)
+		for q: Variant in g.call("list", "Quest" + char(92) + "*"):
+			var path := String(q)
+			if not act_of.has(path) and int(info(path).get("type", -1)) == SIDE_TYPE:
+				side.append(path)
+
+
+## The quests that can move now: those with a state not complete, and the side quests still waiting.
+func open() -> Array:
+	var out: Array = state.keys().filter(func(q: String) -> bool: return int(state[q]) != DONE)
+	for q: String in side:
+		if not state.has(q):
+			out.append(q)
+	return out
+
+
+## The sets a quest waits on now: its unassigned set before it starts, else its step's.
+func open_sets(quest: String) -> Array:
+	var step := int(state.get(quest, START))
+	return info(quest).get("unassigned", []) if step == START else _sets_of(quest, step)
+
+
+## A side quest under way (started, not complete), "" when none: the tracker shows it first.
+func current_side() -> String:
+	for q: String in state:
+		if int(state[q]) >= 0 and not act_of.has(q) and side.has(q):
+			return q
+	return ""
 
 
 ## A new hero's state: the act's first quest waits for its first conversation.
@@ -288,11 +324,11 @@ func happened(kind: String, what: String) -> void:
 	while moved and guard < 8:  # a step whose objective is already met moves on at once
 		moved = false
 		guard += 1
-		for q: String in state.keys():
-			var step := int(state[q])
-			if step == DONE:
-				continue
-			var sets: Array = info(q).get("unassigned", []) if step == START else _sets_of(q, step)
+		for q: String in open():
+			var step := int(state.get(q, START))
+			if not state.has(q) and not _side_touched(q, kind, what):
+				continue  # a side quest still waiting: only what its start names can start it
+			var sets: Array = open_sets(q)
 			for si in sets.size():
 				var s: Dictionary = sets[si]
 				var done_all := true
@@ -312,6 +348,21 @@ func happened(kind: String, what: String) -> void:
 			if moved:
 				break
 		kind = ""  # the event counts once; later rounds only check objectives already met
+
+
+## Whether something that happened bears on a waiting side quest's start: one of its unassigned
+## objectives names it, or it is something its objectives may already count (a flag, a conversation,
+## a quest complete).
+func _side_touched(quest: String, kind: String, what: String) -> bool:
+	if kind in ["flag", "conversation", "quest"]:
+		return true
+	if kind.is_empty():
+		return false
+	for s: Dictionary in info(quest).get("unassigned", []):
+		for o: Dictionary in s["objectives"]:
+			if _matches(o, kind, what):
+				return true
+	return false
 
 
 ## A step's record (quest_info steps: name, uid, rewards, sets), {} when the quest has no such step.

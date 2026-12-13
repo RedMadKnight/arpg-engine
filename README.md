@@ -202,6 +202,14 @@ queued moves go at once; ActorSetInvulnerable stops blows. Achievements,
 rifts and set dungeons do nothing yet (each said once in the script notes).
 Monsters and gizmos some steps want that no marker places are not done yet.
 
+**Side quests**: the quests of type 2 (the game's events: the dungeons' and roads' fights, the NPCs
+met on the way, 282 of them) each wait for their unassigned set. That set is a trigger entered, a
+script's event, a conversation (offered by its NPC as a story one is), or a world, level area or scene
+entered. Once it is met, the quest starts and goes on as a story quest does, outside the story's
+order. Its rewards are given as the story's are, the tracker shows it while it is under way, and only
+the side quests started are kept in the save. The other kinds (bounties, set dungeons, challenges)
+are left out (ours). Each world's quest triggers are found by their markers' name hashes.
+
 The scripts' camera and effects. `viewer/script_view.gd` takes the view for the Camera calls as the
 scripts make them (their arguments read from the bytecode): a scripted sequence (start and stop;
 the hero takes no orders meanwhile), the focus on an actor or a camera marker, the zoom and the turn,

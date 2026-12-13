@@ -137,7 +137,9 @@ func refresh() -> void:
 	if g == null or quests == null:
 		visible = false
 		return
-	var quest := String(quests.call("current_quest"))
+	var quest := String(quests.call("current_side"))  # a side quest under way comes first
+	if quest.is_empty():
+		quest = String(quests.call("current_quest"))
 	if quest.is_empty():
 		visible = false
 		return

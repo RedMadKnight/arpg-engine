@@ -363,8 +363,8 @@ func _earlier_wave_left(id: float) -> bool:
 ## The group hashes the quests' current steps want killed (objective 11, Kill Group).
 func _goal_groups() -> Array:
 	var out := []
-	for q: String in quests.state:
-		for st: Dictionary in quests._sets_of(q, int(quests.state[q])):
+	for q: String in quests.open():
+		for st: Dictionary in quests.open_sets(q):
 			for o: Dictionary in st["objectives"]:
 				if int(o["kind"]) == 11:
 					out.append(hash33_ci(String(o["text_1"])))
@@ -376,15 +376,21 @@ func _goal_groups() -> Array:
 ## trigger's marker name, which we match by its hash).
 func _find_trigger_goals() -> void:
 	trigger_goals.clear()
-	for q: String in quests.state:
-		for st: Dictionary in quests._sets_of(q, int(quests.state[q])):
+	var by_hash := {}  # the world's markers by their name's hash
+	for id: float in actors:
+		var h := int(actors[id]["marker"].get("hash", 0))
+		if not by_hash.has(h):
+			by_hash[h] = []
+		by_hash[h].append(id)
+	for q: String in quests.open():  # a waiting quest's unassigned set too (a side quest's start)
+		for st: Dictionary in quests.open_sets(q):
 			for o: Dictionary in st["objectives"]:
 				if int(o["kind"]) != 7:
 					continue
 				var text := String(o["text_1"])
 				var hashes := [hash33_ci(text), hash33(text)]
-				for id: float in actors:
-					if hashes.has(int(actors[id]["marker"].get("hash", 0))):
+				for h: int in (hashes if hashes[0] != hashes[1] else [hashes[0]]):
+					for id: float in by_hash.get(h, []):
 						trigger_goals.append([id, text])
 
 
@@ -1078,12 +1084,8 @@ func conversation_list_of(piece: Node3D) -> String:
 ## is this actor), not yet heard.
 func quest_conversations(actor: String) -> Array:
 	var out := []
-	for q: String in quests.state:
-		var step := int(quests.state[q])
-		if step == quests.DONE:
-			continue
-		var sets: Array = quests.info(q).get("unassigned", []) if step == quests.START else quests._sets_of(q, step)
-		for s: Dictionary in sets:
+	for q: String in quests.open():
+		for s: Dictionary in quests.open_sets(q):
 			for o: Dictionary in s["objectives"]:
 				var c := String(o["targets"][0])
 				if int(o["kind"]) != 0 or c.is_empty() or quests.heard.has(c) or out.has(c):

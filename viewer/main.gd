@@ -2567,7 +2567,7 @@ func _go_attack(piece: Node3D, slot: int) -> void:
 		_attack_now()
 		return
 	_path_to_attack()
-	_status("walking to %s" % piece.name)
+	_viewer_status("walking to %s" % piece.name)
 
 
 func _path_to_attack() -> void:
@@ -3581,7 +3581,7 @@ func _on_world_click(at: Vector2) -> void:
 		walk_path = walk_map.find_path(walker.position, hit.position)
 		if walk_path.size() > 0:
 			walk_path.remove_at(0)
-		_status("walking to %s" % String(hit.get_meta("loot_name", hit.name)))
+		_viewer_status("walking to %s" % String(hit.get_meta("loot_name", hit.name)))
 		if _in_act_reach(hit):
 			walk_path = PackedVector3Array()
 		if walk_path.is_empty():
@@ -3603,7 +3603,7 @@ func _on_world_click(at: Vector2) -> void:
 		if not _breakable(hit):
 			_select_actor(hit)
 		if hit.get_meta("looted", false) and not _is_door(hit):
-			_status("%s: already opened" % _creature_name(hit))
+			_viewer_status("%s: already opened" % _creature_name(hit))
 			return  # opened or broken for good (a rack, a chest, a book, a corpse): once only
 		if was_acting:  # a click on an actor playing or holding a picked animation: back to standing
 			for twin in _twins(hit) + [hit]:
@@ -3620,7 +3620,7 @@ func _on_world_click(at: Vector2) -> void:
 				walk_path.remove_at(0)
 			while walk_path.size() > 0 and _flat_distance(walk_path[walk_path.size() - 1], hit.position) < USE_STOP:
 				walk_path.remove_at(walk_path.size() - 1)  # stand beside it, not inside it
-			_status("walking to %s" % hit.name)
+			_viewer_status("walking to %s" % hit.name)
 			if _in_act_reach(hit):
 				walk_path = PackedVector3Array()  # already near enough: at once
 			if walk_path.is_empty():
@@ -4426,7 +4426,7 @@ func _step_walker(delta: float) -> void:
 				walk_path = way_round  # someone in the way: round them
 				continue
 			walk_path = PackedVector3Array()  # no way round: stop there
-			_status("stopped: someone is in the way")
+			_viewer_status("stopped: someone is in the way")
 			break
 		if d <= left:
 			walker.position = to
@@ -4620,7 +4620,7 @@ func _reward(g: Object, piece: Node3D) -> void:
 			current_hero["first_kills"] = firsts
 			_drop_treasure(g, String(treasure[0]), piece.position)
 	if rank in [ElitesLib.BOSS, ElitesLib.UNIQUE]:
-		_status("%s: killed" % _creature_name(piece))
+		_viewer_status("%s: killed" % _creature_name(piece))
 	if rank in [ElitesLib.BOSS, ElitesLib.UNIQUE, ElitesLib.CHAMPION, ElitesLib.RARE] and audio != null:
 		audio.call("play_sound", ELITE_KILLED)  # the game's sound for an elite killed
 	var which := int(ElitesLib.TREASURE.get(rank, 1))
@@ -4934,7 +4934,7 @@ func _take(piece: Node3D) -> void:
 		gold += int(d["gold"])
 		if sfx != null:
 			sfx.call("play_at", "Sound" + char(92) + "INV_Gold.snd", piece.global_position)
-		_status("+%d gold (%d)" % [int(d["gold"]), gold])
+		_status("+%d %s" % [int(d["gold"]), _word("Gold")])
 	elif d.has("lore"):  # a page of lore: read aloud as it is taken (the game keeps it in a journal)
 		var cnv := String(d["lore"])
 		if quests != null:
@@ -4946,7 +4946,7 @@ func _take(piece: Node3D) -> void:
 		if not add_carried(d["item"]):
 			_status(_word("Not enough Inventory space to complete this operation."))
 			return
-		_status("taken: %s" % String(piece.get_meta("loot_name", "")))
+		_status(String(piece.get_meta("loot_name", "")))
 	drops.erase(piece)
 	world_actors.erase(piece)
 	piece.queue_free()
@@ -11667,6 +11667,12 @@ func _panel(parent: Control, left: bool) -> VBoxContainer:
 
 
 # --- helpers -------------------------------------------------------------------------------------
+
+## A note for the viewer's status line only: a game being played (a hero chosen) does not show it.
+func _viewer_status(text: String) -> void:
+	if current_hero.is_empty():
+		_status(text)
+
 
 func _status(text: String) -> void:
 	status_label.text = text

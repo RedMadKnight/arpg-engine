@@ -2221,7 +2221,8 @@ const GOLD_REACH := 3.0
 const DROP_SPREAD := 4.0
 const DROP_DELAY := 0.6
 const DROP_NAME_HEIGHT := 1.2
-const DROP_NAME_STEP := 34.0  # one name's height, in the label's pixels (font 28 and its outline)
+const DROP_NAME_SIZE := 20     # the names' font size, in the label's pixels (ours)
+const DROP_NAME_STEP := 25.0  # one name's height, in the label's pixels (font 20 and its outline)
 const DROP_NAME_EVERY := 0.1  # seconds between two layouts of the names on the screen
 var resource := 0.0
 var resource_spec: Array = ["Resource", 100.0, Color.GRAY, false]  # skills.gd RESOURCES
@@ -2795,6 +2796,16 @@ func _fly_missile(missile: Dictionary, damage: float) -> void:
 		if along > 0.0 and along < best_along and aside < MISSILE_WIDTH + 2.0 * maxf(1.0, piece.basis.x.length()):
 			best = piece
 			best_along = along
+	for piece: Node3D in world_actors:  # a thing that breaks in its way (its nearest part to the line)
+		if not piece.visible or not _breakable(piece):
+			continue
+		var c := piece.position - walker.position
+		var on_line := walker.position + way * maxf(0.0, Vector2(c.x, c.y).dot(Vector2(way.x, way.y)))
+		var d := _thing_nearest(piece, on_line) - walker.position
+		var along := Vector2(d.x, d.y).dot(Vector2(way.x, way.y))
+		if along > 0.0 and along < best_along and absf(Vector2(d.x, d.y).cross(Vector2(way.x, way.y))) < MISSILE_WIDTH:
+			best = piece
+			best_along = along
 	var to := from + way * best_along
 	var node := effect_at(String(missile["projectile"]), from, facing)
 	var landed := func() -> void:
@@ -2804,6 +2815,9 @@ func _fly_missile(missile: Dictionary, damage: float) -> void:
 			if missile.has(kind):
 				_power_effect(String(missile[kind]), to)
 		if best != null and is_instance_valid(best) and not best.get_meta("dead", false):
+			if _breakable(best):  # a barrel, a balustrade: it breaks
+				_break_thing(_native_game(), best)
+				return
 			if sfx != null:
 				sfx.call("play_hit", SfxLib.hero_blow(player_choice), best.global_position)
 			hurt_foe(best, damage, true)
@@ -3834,9 +3848,9 @@ func _strike(damage: float) -> int:
 	for piece: Node3D in world_actors.duplicate():  # and the things that break (tables, barrels, pews)
 		if not piece.visible or not _breakable(piece):
 			continue
-		var d := piece.position - walker.position
-		var reach := HIT_REACH + _thing_radius(piece)
-		if Vector2(d.x, d.y).length() > reach or absf(rad_to_deg(angle_difference(facing, atan2(d.y, d.x)))) > HIT_ARC:
+		var d := _thing_nearest(piece, walker.position) - walker.position  # its nearest part
+		var far := Vector2(d.x, d.y).length()
+		if far > HIT_REACH or (far > 2.0 and absf(rad_to_deg(angle_difference(facing, atan2(d.y, d.x)))) > HIT_ARC):
 			continue
 		_break_thing(g, piece)
 		hit += 1
@@ -3891,9 +3905,25 @@ func _breakable(piece: Node3D) -> bool:
 					return i["map"] == "default" and String(i["tag"]).begins_with("Death"))
 		var r := maxf(float(info.get("cylinder_radius", 0.0)), maxf(float((info.get("box_extent", Vector3.ZERO) as Vector3).x),
 				float((info.get("box_extent", Vector3.ZERO) as Vector3).y)))
-		breakable_cache[actor] = [ok, r]
+		breakable_cache[actor] = [ok, r, info.get("box_min", Vector3.ZERO), info.get("box_extent", Vector3.ZERO)]
 	return bool(breakable_cache[actor][0])
-var breakable_cache := {}  # actor -> [breakable, radius in its own units]
+var breakable_cache := {}  # actor -> [breakable, radius, box centre, box half size (its own units)]
+
+
+## The point of a breakable thing's footprint (its actor's box, as d3sno reads it: box_min the
+## centre, box_extent the half size; turned and scaled with the piece) nearest `from`, on the ground.
+## A long thing (a balustrade, a barricade) is struck at its nearest part, not at its middle.
+func _thing_nearest(piece: Node3D, from: Vector3) -> Vector3:
+	var box: Array = breakable_cache.get(String(piece.get_meta("actor", "")), [])
+	if box.size() < 4 or (box[3] as Vector3).is_zero_approx():
+		return piece.position
+	var centre: Vector3 = box[2]
+	var half: Vector3 = box[3]
+	var local := piece.transform.affine_inverse() * from
+	var near := Vector3(clampf(local.x, centre.x - half.x, centre.x + half.x),
+			clampf(local.y, centre.y - half.y, centre.y + half.y), 0.0)
+	var at := piece.transform * near
+	return Vector3(at.x, at.y, piece.position.z)
 
 
 func _thing_radius(piece: Node3D) -> float:
@@ -4863,8 +4893,12 @@ func _drop(g: Object, d: Dictionary, at: Vector3) -> void:
 	label.no_depth_test = true
 	label.fixed_size = true
 	label.pixel_size = 0.0008  # about as small as the game's names on the ground (ours)
-	label.font_size = 28
-	label.outline_size = 8
+	label.font_size = DROP_NAME_SIZE
+	label.outline_size = 6
+	if journal != null:  # the game's own font (SansSerif, its tooltips' text)
+		var font: FontFile = journal.get("fonts").call("font", g, "SansSerif", float(DROP_NAME_SIZE))
+		if font != null:
+			label.font = font
 	label.modulate = Color(0.95, 0.85, 0.4) if d.has("gold") else quality_colour(it)
 	label.position = Vector3(0, 0, DROP_NAME_HEIGHT)
 	# where it shows is laid out on the screen with the other names (_layout_drop_names)
@@ -7673,9 +7707,9 @@ func _arrive_to_use() -> void:
 		else:
 			_viewer_status("%s: cannot get close enough to take it" % String(piece.get_meta("loot_name", "")))
 		return
-	if _breakable(piece):  # a table, a barrel: a blow breaks it
+	if _breakable(piece):  # a table, a barrel: a blow breaks it (at its nearest part)
 		if Vector2(d.x, d.y).length() <= USE_REACH + _thing_radius(piece):
-			_swing(piece.position)
+			_swing(_thing_nearest(piece, walker.position))
 		else:
 			_viewer_status("%s: cannot get close enough" % piece.name)
 		return

@@ -555,7 +555,9 @@ stacks and dropping logs, falling stones, rocks and grates, punji and spike trap
 Destructible (48), Breakable Chest (23) or 60 are found in every world: a cathedral's chandeliers and
 braziers, the Fields' punji traps, the log stacks of the Highlands and the goatmen's caves. Those of
 gizmo 48 and 23, and the barricades (56: trDun_Cath_Barricade_A/B, their way opened) fall when the
-hero strikes or clicks them; a trap's switch (gizmo 1 with "Switch"
+hero strikes or clicks them (a blow reaches a thing's nearest part: its actor's box, box_min its centre
+and box_extent its half size, turned with it, so a long balustrade breaks when struck at its end; a
+hero's missile breaks the first such thing in its way); a trap's switch (gizmo 1 with "Switch"
 in its name: the chandelier chains) brings down the trap its marker links to (a switch marker's link
 names a trap marker's hash in the same scene; of two traps with that hash, the nearer one still
 standing); those of gizmo 60 come down when the hero comes near. A trap plays its Death 1: a fall of

@@ -399,6 +399,26 @@ func _place() -> Array:
 			c["tile"] = tile
 		placed.append({"handle": int(tile.get("handle", 0)), "position": Vector3(at.x * size_x, at.y * size_y, 0),
 				"area": area, "cell": at, "scene": String(tile.get("scene", "")), "kind": kind})
+	# a loose side (loose_sides: a floor reaching a side with no exit, the entrance's west) with no
+	# cell beyond gets a tile whose one exit faces it, a dead end (ours), not the filler: the room's
+	# floor runs on into it instead of ending in the void
+	for e: Dictionary in placed.duplicate():
+		var loose := int((cells[e["cell"]]["tile"] as Dictionary).get("loose", 0))
+		for d: int in DIRS:
+			var beyond: Vector2i = (e["cell"] as Vector2i) + STEP[d]
+			if loose & d == 0 or cells.has(beyond):
+				continue
+			var back: int = BACK[d]
+			var options := _tiles(MAIN_SET, back, 0)
+			if options.is_empty():
+				options = (gen.get("tiles", []) as Array).filter(func(t: Dictionary) -> bool:
+					return int(t.get("exits", 0)) == back)
+			var cap := _pick(options)
+			if cap.is_empty():
+				continue
+			cells[beyond] = {"links": back, "tile": cap, "set": int(cap.get("tile_set", MAIN_SET)), "cmd": -1}
+			placed.append({"handle": int(cap.get("handle", 0)), "position": Vector3(beyond.x * size_x, beyond.y * size_y, 0),
+					"area": area, "cell": beyond, "scene": String(cap.get("scene", "")), "kind": -1, "cap": true})
 	var filler: Array = (gen.get("tiles", []) as Array).filter(func(t: Dictionary) -> bool:
 		return int(t.get("exits", 0)) == 0)
 	if not filler.is_empty():

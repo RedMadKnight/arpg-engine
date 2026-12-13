@@ -2286,6 +2286,7 @@ func _open_horadric_cache(act: int) -> void:
 		tc = "TreasureClass" + char(92) + "DoubleBountyBagAct%d.trs" % (act + 1)
 	if bool(g.call("has", tc)):
 		_drop_treasure(g, tc, walker.position + walker.basis.x.normalized() * 4.0)
+	_drop_shards(g, CACHE_SHARDS.x + randi() % (CACHE_SHARDS.y - CACHE_SHARDS.x + 1), walker.position + walker.basis.x.normalized() * 4.0)
 	var said := "Horadric Cache (%s)" % _word(String(["Act I", "Act II", "Act III", "Act IV", "Act V"][act]))
 	_status(said)
 	if quest_tracker != null:
@@ -2357,8 +2358,10 @@ func _open_rift() -> void:
 	var menu := PopupMenu.new()
 	menu.add_item("Nephalem Rift", 0)
 	var best := int(current_hero.get("rift_best", 0))
+	var keys := keystones()
 	for tier in range(1, mini(best + 1, rift_tiers.size()) + 1):
-		menu.add_item("Greater Rift %d" % tier, tier)
+		menu.add_item("Greater Rift %d" % tier + ("" if keys > 0 else " (%s)" % _item_name({"name": KEYSTONE})), tier)
+		menu.set_item_disabled(menu.item_count - 1, keys <= 0)
 	menu.id_pressed.connect(_start_rift)
 	menu.popup_hide.connect(menu.queue_free)
 	hud.add_child(menu)
@@ -2370,6 +2373,9 @@ func _start_rift(tier: int) -> void:
 	var tables := _rift_tables(g, tier > 0)
 	if tables.is_empty():
 		_status("the rift cannot be opened: no dungeon finder")
+		return
+	if tier > 0 and not _use_keystone():
+		_status("%s: 0" % _item_name({"name": KEYSTONE}))
 		return
 	var rng := RandomNumberGenerator.new()
 	rng.randomize()
@@ -2428,6 +2434,12 @@ func _rift_kill(piece: Node3D) -> void:
 		_portal_piece_at(g, piece.position, 0.0, "out", true)
 		var said := "Nephalem Rift: the guardian is dead"
 		var tier := int(rift.get("tier", 0))
+		var shards := RIFT_SHARDS.x + randi() % (RIFT_SHARDS.y - RIFT_SHARDS.x + 1)
+		if tier > 0:  # a greater rift's: by its tier's Blood Shard bonus
+			shards = roundi(GREATER_RIFT_SHARDS * float((rift_tiers[tier - 1] as Dictionary).get("blood_shard_bonus", 1.0)))
+		_drop_shards(g, shards, piece.position)
+		if tier == 0:  # a Nephalem Rift's guardian: a Greater Rift Keystone
+			_drop_named(g, KEYSTONE, piece.position)
 		if tier > 0:
 			var took := _rift_seconds()
 			said = "Greater Rift %d: the guardian is dead in %d:%02d" % [tier, int(took) / 60, int(took) % 60]
@@ -2694,6 +2706,7 @@ var loot: RefCounted = null   # loot.gd, per game folder
 var hero_level := 1
 var hero_xp := 0              # towards the next level
 var gold := 0
+var blood_shards := 0         # Blood Shards (HoradricRelic), spent at Kadala (saved: side file)
 var carried: Array = []       # the backpack: [{"item": row, "x", "y", "tall"}] (inventory.gd)
 var equipped := {}            # body slot -> item row (inventory.gd lists the slots)
 var hero_stats := {}
@@ -5386,6 +5399,7 @@ func _drop_treasure(g: Object, tc: String, at: Vector3) -> void:
 	var found: Array = loot.call("roll", tc, MONSTER_LEVEL,
 			float(hard.get("gold_find", 0.0)) + float(gear_stats().get("gold_find", 0.0))
 			+ (float(shrines.call("gold_find")) if shrines != null else 0.0))  # Fortune
+	loot.set("legendary_factor", maxf(1.0, float(hard.get("legendary_bonus", 1.0))) if in_greater_rift() else 1.0)
 	for d: Dictionary in found:  # a wearable item rolled normal, magic or rare (loot.gd enchant)
 		if d.has("item"):
 			d["item"] = loot.call("enchant", d["item"], MONSTER_LEVEL)
@@ -5418,7 +5432,9 @@ func _item_name(it: Dictionary) -> String:
 		if not g.call("has", list):
 			list = "StringList" + char(92) + "Items.stl|" + NAME_LOCALE
 		item_names = g.call("string_list", list) if g.call("has", list) else {"": ""}
-	var key: int = ClassDB.class_call_static("D3Game", "hash33", String(it["name"]))
+	var key: int = ClassDB.class_call_static("D3Game", "hash33", String(it.get("mystery", it["name"])))
+	if it.has("mystery") and not item_names.has(key):
+		return _type_name(it)  # Kadala's mystery item: its type
 	var text := String(item_names.get(key, it["name"]))
 	if text.begins_with("[") and text.contains("]"):
 		text = text.substr(text.find("]") + 1)
@@ -5465,6 +5481,8 @@ func _drop(g: Object, d: Dictionary, at: Vector3) -> void:
 		var pile: Array = (loot.get("items") as Array).filter(func(r: Dictionary) -> bool: return String(r["name"]) == ("Gold3" if int(d["gold"]) < 20 else "Gold4"))
 		actor = String(pile[0]["actor"]) if not pile.is_empty() else ""
 		name = "%d %s" % [int(d["gold"]), _item_name({"name": "Gold1"})]
+	elif d.has("shards"):
+		name = "%d %s" % [int(d["shards"]), _item_name(it)]
 	else:
 		name = _item_name(it)
 	var info: Dictionary = g.call("actor_info", actor) if not actor.is_empty() and g.call("has", actor) else {}
@@ -5611,7 +5629,7 @@ func _take_gold_near() -> void:
 		return
 	for piece: Node3D in drops.duplicate():
 		if is_instance_valid(piece) and ((piece.get_meta("loot") as Dictionary).has("gold")
-				or (piece.get_meta("loot") as Dictionary).has("globe")) \
+				or (piece.get_meta("loot") as Dictionary).has("globe") or (piece.get_meta("loot") as Dictionary).has("shards")) \
 				and _flat_distance(piece.position, walker.position) < global_value("base_gold_pickup_radius", GOLD_REACH):
 			_take(piece)
 
@@ -5669,6 +5687,8 @@ func _take(piece: Node3D) -> void:
 		heal_hero(life_max * GLOBE_HEAL)
 		if effect_groups != null and piece.has_meta("globe_fx"):
 			effect_groups.call("remove", int(piece.get_meta("globe_fx")))
+	elif d.has("shards"):
+		add_shards(int(d["shards"]))
 	elif d.has("gold"):
 		gold += int(d["gold"])
 		_gem("picked_gold", [], null)
@@ -5937,6 +5957,7 @@ func _play_hero(hero: Dictionary) -> void:
 	hero_level = int(hero.get("level", 1))
 	hero_xp = int(hero.get("xp", 0))
 	gold = int(hero.get("gold", 0))
+	blood_shards = int(hero.get("blood_shards", 0))
 	difficulty = int(hero.get("difficulty", 0))
 	weapon_choice = 0
 	carried.clear()
@@ -7529,6 +7550,7 @@ func _save_hero() -> void:
 	current_hero["level"] = hero_level
 	current_hero["xp"] = hero_xp
 	current_hero["gold"] = gold
+	current_hero["blood_shards"] = blood_shards
 	current_hero["difficulty"] = difficulty
 	current_hero["skills"] = skill_slots.duplicate()
 	current_hero["waypoints"] = reached_waypoints.duplicate()
@@ -7946,6 +7968,8 @@ func _open_shop(piece: Node3D) -> bool:
 	if shop_panel == null or loot == null:
 		return false
 	var actor := String(piece.get_meta("actor", ""))
+	if actor.get_file().get_basename() == KADALA:
+		return _open_kadala(piece)
 	var tc := _vendor_treasure(actor)
 	if tc.is_empty():
 		return false
@@ -7963,6 +7987,173 @@ func _open_shop(piece: Node3D) -> bool:
 	if not inventory_panel.visible:
 		inventory_panel.call("toggle")
 	return true
+
+
+## --- Blood Shards, Kadala and the keystones ---
+## Blood Shards (the HoradricRelic item, kept as a count: the hero's "blood_shards") fall from a rift's
+## guardian (RIFT_SHARDS; a greater rift's GREATER_RIFT_SHARDS times its tier's Blood Shard bonus,
+## x1_TieredLootRunLevels.gam) and from a Horadric Cache (CACHE_SHARDS); the hero holds at most its
+## stack's size (500) plus SHARD_CAP_PER_TIER for each greater rift tier cleared (the game's words:
+## "Increase your maximum Blood Shard count by successfully completing solo Greater Rifts"). Kadala
+## (X1_RandomItemNPC) sells her treasure class's mystery items (PH_Helm ... PH_Phylactery) for them:
+## each, bought, is a random item of its type for the hero's level, rolled as a drop is (a legendary
+## now and then). She buys nothing. A Nephalem Rift's guardian drops a Greater Rift Keystone
+## (GreaterLootRunKey); opening a greater rift takes one. The counts and the prices are ours.
+const KADALA := "X1_RandomItemNPC"
+const KEYSTONE := "GreaterLootRunKey"
+const SHARD_ITEM := "HoradricRelic"
+const RIFT_SHARDS := Vector2i(5, 10)
+const GREATER_RIFT_SHARDS := 10.0
+const CACHE_SHARDS := Vector2i(10, 20)
+const SHARD_CAP_PER_TIER := 10
+## Kadala's mystery items: [item, its item type, the tab, the price in Blood Shards].
+const MYSTERIES := [["PH_Helm", "Helm", "Armor", 25], ["PH_Shoulders", "Shoulders", "Armor", 25],
+		["PH_ChestArmor", "ChestArmor", "Armor", 25], ["PH_Gloves", "Gloves", "Armor", 25],
+		["PH_Bracers", "Bracers", "Armor", 25], ["PH_Belt", "Belt", "Armor", 25], ["PH_Pants", "Legs", "Armor", 25],
+		["PH_Boots", "Boots", "Armor", 25], ["PH_1HWeapon", "MysteryWeapon1H", "Weapons", 75],
+		["PH_2HWeapon", "MysteryWeapon2H", "Weapons", 75], ["PH_Shield", "Shield", "Weapons", 25],
+		["PH_Orb", "Orb", "Weapons", 25], ["PH_Mojo", "Mojo", "Weapons", 25], ["PH_Quiver", "Quiver", "Weapons", 25],
+		["PH_Phylactery", "NecromancerOffhand", "Weapons", 25], ["PH_Ring", "Ring", "Jewelry", 50], ["PH_Amulet", "Amulet", "Jewelry", 100]]
+
+
+func shard_cap() -> int:
+	var row := _row_named(SHARD_ITEM)
+	return maxi(1, int(row.get("max_stack", 500))) + SHARD_CAP_PER_TIER * int(current_hero.get("rift_best", 0))
+
+
+func add_shards(count: int) -> void:
+	var before := blood_shards
+	blood_shards = clampi(blood_shards + count, 0, shard_cap())
+	if count > 0:
+		_status("+%d %s%s" % [blood_shards - before, _item_name({"name": SHARD_ITEM}),
+				"" if blood_shards - before == count else " (%d / %d)" % [blood_shards, shard_cap()]])
+	_show_progress()
+
+
+var _rows_named := {}
+
+
+func _row_named(name: String) -> Dictionary:
+	if not _rows_named.has(name) and loot != null:
+		var found: Array = (loot.get("items") as Array).filter(func(r: Dictionary) -> bool: return String(r["name"]) == name)
+		_rows_named[name] = found[0] if not found.is_empty() else {}
+	return _rows_named.get(name, {})
+
+
+func _drop_shards(g: Object, count: int, at: Vector3) -> void:
+	var row := _row_named(SHARD_ITEM)
+	if count > 0 and not row.is_empty():
+		get_tree().create_timer(DROP_DELAY).timeout.connect(func() -> void: _drop(g, {"shards": count, "item": row}, at))
+
+
+func _drop_named(g: Object, name: String, at: Vector3) -> void:
+	var row := _row_named(name)
+	if not row.is_empty():
+		get_tree().create_timer(DROP_DELAY).timeout.connect(func() -> void:
+			_drop(g, {"item": row}, at + Vector3(randf_range(-2, 2), randf_range(-2, 2), 0)))
+
+
+## The Greater Rift Keystones the hero carries.
+func keystones() -> int:
+	var n := 0
+	for e: Dictionary in carried:
+		if String(e["item"].get("name", "")) == KEYSTONE:
+			n += int(e.get("count", 1))
+	return n
+
+
+func _use_keystone() -> bool:
+	for e: Dictionary in carried:
+		if String(e["item"].get("name", "")) == KEYSTONE:
+			_take_from_bag(e["item"], false)
+			return true
+	return false
+
+
+func _open_kadala(piece: Node3D) -> bool:
+	var tabs := {}
+	var order: Array = []
+	for m: Array in MYSTERIES:
+		if _mystery_rows(String(m[1])).is_empty():
+			continue  # a type the data has no items of
+		var shown: Dictionary = (_mystery_rows(String(m[1]))[0] as Dictionary).duplicate()
+		shown["mystery"] = String(m[0])
+		shown["mystery_type"] = String(m[1])
+		shown["shard_cost"] = int(m[3])
+		shown.erase("affixes")
+		if not tabs.has(m[2]):
+			tabs[m[2]] = []
+			order.append(m[2])
+		(tabs[m[2]] as Array).append(shown)
+	var stock: Array = order.map(func(t: String) -> Dictionary: return {"name": t, "goods": tabs[t]})
+	if stock.is_empty():
+		return false
+	shop_panel.call("open_shop", piece, _creature_name(piece), stock, 1.0, "shards")
+	serve(piece, "open")
+	if not inventory_panel.visible:
+		inventory_panel.call("toggle")
+	return true
+
+
+var _mysteries := {}
+
+
+## The wearable items of a type (its name anywhere in their type chain), lowest level first.
+func _mystery_rows(type_name: String) -> Array:
+	if not _mysteries.has(type_name) and loot != null:
+		var types: Dictionary = loot.get("item_types")
+		var rows: Array = (loot.get("items") as Array).filter(func(r: Dictionary) -> bool:
+			if not loot.call("wearable", r) or loot.call("is_quest", r) or String(r["name"]).begins_with("PH_") \
+					or String(r["name"]).containsn("promo") or String(r["name"]).begins_with("Transmog") \
+					or String(r["name"]).containsn("_Retro"):  # looks only, promotions
+				return false
+			var chain: Array = (loot.call("type_chain", int(r.get("type", -1))) as Array).map(func(t: int) -> String:
+				return String((types.get(t, {}) as Dictionary).get("name", "")))
+			return is_mystery_kind(type_name, chain))
+		rows.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return int(a["level"]) < int(b["level"]))
+		_mysteries[type_name] = rows
+	return _mysteries.get(type_name, [])
+
+
+## Is an item of the type chain `chain` (names, its own type first) one of Kadala's `kind`: the type
+## itself up the chain, or MysteryWeapon1H / 2H for a weapon of one or two hands (WEAPON_CLASSES).
+static func is_mystery_kind(kind: String, chain: Array) -> bool:
+	if kind == "MysteryWeapon1H" or kind == "MysteryWeapon2H":
+		if not chain.has("Weapon"):
+			return false
+		for n: String in chain:
+			if WEAPON_CLASSES.has(n):
+				return TWO_HANDED.has(int(WEAPON_CLASSES[n])) == (kind == "MysteryWeapon2H")
+		return false
+	return chain.has(kind)
+
+
+## A mystery item bought from Kadala: a random item of its type for the hero's level, rolled as a
+## drop is (a legendary of that type at the drops' chance).
+func reveal_mystery(item: Dictionary) -> Dictionary:
+	var rows := _mystery_rows(String(item.get("mystery_type", "")))
+	if randf() < float(loot.call("legendary_chance")):
+		var names := {}
+		for r: Dictionary in rows:
+			names[String(r["name"])] = true
+		var leg: Dictionary = loot.call("legendary", hero_level, func(r: Dictionary) -> bool: return names.has(String(r["name"])))
+		if not leg.is_empty():
+			leg = leg.duplicate()
+			leg["unidentified"] = 1
+			return leg
+	var plain := rows.filter(func(r: Dictionary) -> bool: return not LootLib.is_legendary(r))
+	var fit := plain.filter(func(r: Dictionary) -> bool: return int(r["level"]) <= hero_level)
+	if fit.is_empty():
+		fit = plain.slice(0, 1)
+	if fit.is_empty():
+		return {}
+	loot.set("legendary_factor", 0.0)  # its legendary chance was had above
+	var it: Dictionary = loot.call("enchant", fit.pick_random(), hero_level)
+	loot.set("legendary_factor", 1.0)
+	if int(it.get("quality", 0)) == 3:
+		it = it.duplicate()
+		it["unidentified"] = 1
+	return it
 
 
 ## The artisans the game's scripts unlock (Hydra UnlockCrafter: Blacksmith_SKCrownGrant once the
@@ -8220,6 +8411,8 @@ func _roll_stock(tc: String) -> Array:
 
 ## What an item costs at a vendor: its Cost and its affixes' Cost, times the vendor's markup.
 func item_price(item: Dictionary, markup := 1.0) -> int:
+	if item.has("shard_cost"):  # Kadala's, in Blood Shards
+		return int(item["shard_cost"])
 	var cost := int(item.get("cost", 0))
 	if loot != null:
 		var by: Dictionary = loot.get("affix_by_gbid")

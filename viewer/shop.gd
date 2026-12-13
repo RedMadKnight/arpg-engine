@@ -97,7 +97,21 @@ func _word(english: String) -> String:
 	return String(words.call("text", english)) if words != null else english
 
 
-func open_shop(who: Node3D, name: String, goods: Array, price_markup: float) -> void:
+## `paid_in`: "gold", or "shards" (Kadala: Blood Shards, a mystery item revealed when bought, nothing
+## bought from the hero, her goods never run out).
+var paid_in := "gold"
+
+
+func _purse() -> int:
+	return int(main.get("blood_shards" if paid_in == "shards" else "gold"))
+
+
+func _money_word() -> String:
+	return String(main.call("_item_name", {"name": "HoradricRelic"})) if paid_in == "shards" else _word("Gold")
+
+
+func open_shop(who: Node3D, name: String, goods: Array, price_markup: float, currency := "gold") -> void:
+	paid_in = currency
 	vendor = who
 	stock = goods
 	markup = price_markup
@@ -183,14 +197,14 @@ func _refresh_dialog() -> void:
 		c.queue_free()
 	var goods: Array = stock[tab]["goods"] if tab < stock.size() else []
 	var inv: Object = main.get("inventory_panel")
-	var gold := int(main.get("gold"))
+	var gold := _purse()
 	for i in goods.size():
 		var item: Dictionary = goods[i]
 		var cost := price(item)
 		var cell := Control.new()
 		cell.position = Vector2(i % 2, i / 2) * GOODS
 		cell.size = GOODS
-		cell.tooltip_text = String(main.call("item_text", item)) + "\n%s: %d" % [_word("Gold"), cost]
+		cell.tooltip_text = String(main.call("item_text", item)) + "\n%s: %d" % [_money_word(), cost]
 		var image := TextureRect.new()
 		image.texture = inv.call("icon", item)
 		image.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
@@ -247,13 +261,13 @@ func refresh() -> void:
 		c.queue_free()
 	var goods: Array = stock[tab]["goods"] if tab < stock.size() else []
 	var inv: Object = main.get("inventory_panel")
-	var gold := int(main.get("gold"))
+	var gold := _purse()
 	for i in goods.size():
 		var item: Dictionary = goods[i]
 		var cell: Panel = inv.call("_cell", Vector2(i % COLUMNS, i / COLUMNS) * CELL, Vector2(CELL, CELL))
 		inv.call("_fill", cell, item)
 		var cost := price(item)
-		cell.tooltip_text += "\n%s: %d" % [_word("Gold"), cost]
+		cell.tooltip_text += "\n%s: %d" % [_money_word(), cost]
 		var tag := Label.new()
 		tag.text = str(cost)
 		tag.add_theme_font_size_override("font_size", 11)
@@ -274,28 +288,39 @@ func refresh() -> void:
 				buy(item))
 		grid.add_child(cell)
 	grid.custom_minimum_size.y = ceili(goods.size() / float(COLUMNS)) * CELL
-	gold_label.text = "%s: %d" % [_word("Gold"), gold]
+	gold_label.text = "%s: %d" % [_money_word(), gold]
 
 
 ## Buys an item of the shown tab: false (and a word why) when the gold or the backpack's room is short.
 func buy(item: Dictionary) -> bool:
 	var cost := price(item)
-	if int(main.get("gold")) < cost:
-		note.text = _word("Not enough gold.")
+	if _purse() < cost:
+		note.text = _word("Not enough gold.") if paid_in == "gold" else "%s: %d / %d" % [_money_word(), _purse(), cost]
 		return false
-	if not main.call("add_carried", item):
+	var got := item
+	if paid_in == "shards":  # Kadala's mystery: what it is shows once bought
+		got = main.call("reveal_mystery", item)
+		if got.is_empty():
+			return false
+	if not main.call("add_carried", got):
 		note.text = _word("Not enough Inventory space to complete this operation.")
 		return false
-	main.set("gold", int(main.get("gold")) - cost)
-	(stock[tab]["goods"] as Array).erase(item)
-	main.call("shop_traded", item, -cost)
-	note.text = "%s: -%d" % [String(main.call("_item_name", item)), cost]
+	if paid_in == "shards":
+		main.set("blood_shards", _purse() - cost)
+	else:
+		main.set("gold", _purse() - cost)
+		(stock[tab]["goods"] as Array).erase(item)
+	main.call("shop_traded", got, -cost)
+	note.text = "%s: -%d" % [String(main.call("_item_name", got)), cost]
 	refresh()
 	return true
 
 
 ## Sells a carried item to the vendor: it goes to the vendor's shown tab, its price to the gold.
 func sell(item: Dictionary) -> int:
+	if paid_in == "shards":  # Kadala buys nothing
+		note.text = "%s: %s" % [String(main.call("_item_name", item)), _word("Cannot sell this item")]
+		return 0
 	var gain := int(main.call("sell_price", item, markup))
 	main.call("_take_from_bag", item, true)
 	main.set("gold", int(main.get("gold")) + gain)

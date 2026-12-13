@@ -480,6 +480,21 @@ begun), steps, next (the current step done), flag (the scripts' game flags), wor
 (the world built again for the quest set), where, crafter (an artisan unlocked). Names: a part of
 one, or * and ? as wildcards; the first is taken when several answer, said so. Ours.
 
+**Blood Shards, Kadala and the keystones.** Blood Shards (the HoradricRelic item, kept as a count,
+side file blood_shards, shown beside the gold) fall from a rift's guardian (5 to 10), from a greater
+rift's (10 times its tier's Blood Shard bonus, x1_TieredLootRunLevels.gam: 10 at tier 1, 129 at 50)
+and from a Horadric Cache (10 to 20). The hero holds at most the item's stack (500) plus 10 for each
+greater rift tier cleared (the game's words only say that solo greater rifts raise it). Kadala
+(X1_RandomItemNPC, in the Adventure Mode town) sells the items of her treasure class, the mystery
+items PH_Helm ... PH_Amulet (found by their gbids, as no balance file holds them; named by
+Items.stl): bought, each is a random item of its type (MysteryWeapon1H and 2H: a weapon of one or two
+hands) for the hero's level, a legendary of that type at the drops' chance, else rolled normal, magic
+or rare. She buys nothing; her goods never run out. A Nephalem Rift's guardian drops a Greater Rift
+Keystone (GreaterLootRunKey); a greater rift takes one to open (the obelisk's menu greys them out
+without). In a greater rift the legendary chance of the drops is times its tier's legendary bonus
+(3.96 at tier 1, 5.98 at 50). Ours: the counts, the cap's step, the prices (25 for armour and
+off-hands, 75 a weapon, 50 a ring, 100 an amulet), the look-only and promotional items left out.
+
 **Artisans unlocked by the game's scripts.** The blacksmith, the jeweler and the mystic open their
 windows only once the game's scripts unlock them (Hydra UnlockCrafter: Blacksmith_SKCrownGrant when
 the Skeleton King's crown is given, Blacksmith_GrantItems' failsafe, Jeweler_Upgrade_1 in the quest

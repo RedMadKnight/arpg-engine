@@ -202,6 +202,7 @@ static func read(id: String) -> Dictionary:
 	for k: String in ["recipes", "looks", "crafters"]:  # gbids and numbers: whole (JSON reads floats)
 		if side[k] is Array if side.has(k) else false:
 			hero[k] = (side[k] as Array).map(func(x: Variant) -> int: return int(x))
+	hero["blood_shards"] = int(side.get("blood_shards", 0))
 	if side.get("artisans") is Dictionary:
 		var levels := {}
 		for c: String in side["artisans"]:
@@ -383,6 +384,8 @@ static func _fill_record(rec: Dictionary, hero: Dictionary) -> Dictionary:
 		side["rift_best"] = int(hero["rift_best"])
 	if hero.has("gem_ranks"):  # the legendary gems' ranks, by item name (legendary_gems.gd)
 		side["gem_ranks"] = (hero["gem_ranks"] as Dictionary).duplicate()
+	if int(hero.get("blood_shards", 0)) > 0:  # the Blood Shards (main.gd)
+		side["blood_shards"] = int(hero["blood_shards"])
 	for k: String in ["artisans", "recipes", "looks", "crafters"]:  # the artisans' (see read)
 		if hero.has(k):
 			side[k] = hero[k].duplicate() if hero[k] is Array or hero[k] is Dictionary else hero[k]

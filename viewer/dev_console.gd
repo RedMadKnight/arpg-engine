@@ -25,6 +25,7 @@ const COMMANDS := {
 	"item": ["<item> [count]", "an item at the hero's feet (its name or a part of it; rolled for the hero's level)"],
 	"gold": ["<amount>", "gold to the purse"],
 	"xp": ["<amount>", "experience to the hero"],
+	"shards": ["<amount>", "Blood Shards to the hero (up to its most)"],
 	"level": ["<level>", "the hero up to that level"],
 	"heal": ["", "full life and resource"],
 	"god": ["[on|off]", "the hero takes no damage"],
@@ -254,6 +255,11 @@ func _gold(_g: Object, args: Array) -> String:
 	main.set("gold", int(main.get("gold")) + (int(args[0]) if not args.is_empty() else 1000))
 	main.call("_show_progress")
 	return "gold %d" % int(main.get("gold"))
+
+
+func _shards(_g: Object, args: Array) -> String:
+	main.call("add_shards", int(args[0]) if not args.is_empty() else 100)
+	return "Blood Shards %d / %d" % [int(main.get("blood_shards")), int(main.call("shard_cap"))]
 
 
 func _xp(g: Object, args: Array) -> String:

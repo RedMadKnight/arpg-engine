@@ -205,7 +205,9 @@ func refresh() -> void:
 				main.call("use_carried", item)  # a potion drunk, anything else dropped
 				changed.emit()
 				refresh())
-	gold_label.text = "%s: %d" % [_word("Gold"), int(main.get("gold"))]
+	gold_label.text = "%s: %d" % [_word("Gold"), int(main.get("gold"))] + (
+			"    %s: %d" % [String(main.call("_item_name", {"name": "HoradricRelic"})), int(main.get("blood_shards"))]
+			if int(main.get("blood_shards")) > 0 else "")
 	details.text = String(main.call("details_text"))
 	if game:
 		dialog.set_text("inventory_dynamictext_gold", "%d" % int(main.get("gold")))

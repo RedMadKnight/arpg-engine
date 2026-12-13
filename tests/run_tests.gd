@@ -414,6 +414,12 @@ func _level_area_checks() -> void:
 			"rifts: a greater rift leaves out the tables, ways and populations out of tiered rifts")
 	check(is_equal_approx(RF.target(650.0, 1000, 900), 6500.0) and is_equal_approx(RF.target(650.0, 0, 900), 5850.0),
 			"rifts: the progress needed is the globals' percent of the hero's level's experience")
+	var MAINS := load("res://viewer/main.gd")
+	check(MAINS.is_mystery_kind("MysteryWeapon1H", ["Sword", "GenericSwingWeapon", "Swing", "Melee", "Weapon"])
+			and MAINS.is_mystery_kind("MysteryWeapon2H", ["Bow", "GenericBowWeapon", "BowClass", "Ranged", "Weapon"])
+			and not MAINS.is_mystery_kind("MysteryWeapon2H", ["Sword", "Swing", "Weapon"])
+			and MAINS.is_mystery_kind("Legs", ["Legs_Wizard", "Legs", "Armor"]) and not MAINS.is_mystery_kind("Helm", ["Legs", "Armor"]),
+			"Kadala: a mystery item's kind by the type chain, weapons by their hands")
 	var DC := load("res://viewer/dev_console.gd")
 	check(DC.words('spawn "Actor\\A B.acr" 3') == ["spawn", "Actor\\A B.acr", "3"] and DC.words("  kill   all ") == ["kill", "all"],
 			"dev console: a line in words, quoted ones kept together")

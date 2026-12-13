@@ -44,6 +44,7 @@ extends RefCounted
 const LEGENDARY_ODDS := 0.02
 ## The globals' legendary chance multipliers by difficulty (globals.gd), set by main; the difficulty.
 var legendary_multipliers: Array = []
+var legendary_factor := 1.0  # a greater rift tier's legendary bonus (main.gd sets it as items drop)
 var difficulty := 0
 ## Never a legendary drop: test only 8, deprecated 9, hardcore only 19, torment only 21, tiered loot
 ## run only 23 (as NEVER_DROPS).
@@ -399,8 +400,7 @@ static func is_legendary(row: Dictionary) -> bool:
 func enchant(row: Dictionary, level := 0) -> Dictionary:
 	if not wearable(row):
 		return row
-	if randf() < LEGENDARY_ODDS * float(legendary_multipliers[clampi(difficulty, 0, legendary_multipliers.size() - 1)]
-			if not legendary_multipliers.is_empty() else 1.0):
+	if randf() < legendary_chance() * legendary_factor:
 		var leg := legendary(level if level > 0 else int(row.get("level", 1)))
 		if not leg.is_empty():
 			return leg
@@ -414,19 +414,27 @@ func enchant(row: Dictionary, level := 0) -> Dictionary:
 	return restore(row, picked, randi() & 0x7FFFFFFF)
 
 
-## A legendary or unique item for a monster of `level`, with its affixes; {} when none fits.
-func legendary(level: int) -> Dictionary:
+## The chance a dropped wearable item is a legendary: LEGENDARY_ODDS times the difficulty's multiplier.
+func legendary_chance() -> float:
+	return LEGENDARY_ODDS * (float(legendary_multipliers[clampi(difficulty, 0, legendary_multipliers.size() - 1)])
+			if not legendary_multipliers.is_empty() else 1.0)
+
+
+## A legendary or unique item for a monster of `level`, with its affixes; {} when none fits. `only`:
+## the rows it may be (Kadala's: of one type).
+func legendary(level: int, only := Callable()) -> Dictionary:
 	if legendaries.is_empty():
 		for it: Dictionary in items:
 			if is_legendary(it) and int(it.get("legendary_weight", 0)) > 0 and not int(it["flags"]) & NEVER_LEGENDARY \
 					and wearable(it) and not is_quest(it):
 				legendaries.append(it)
-	var fit := legendaries.filter(func(it: Dictionary) -> bool: return int(it["level"]) <= level + LEVEL_SLACK)
-	if fit.is_empty() and not legendaries.is_empty():
+	var pool := legendaries if not only.is_valid() else legendaries.filter(only)
+	var fit := pool.filter(func(it: Dictionary) -> bool: return int(it["level"]) <= level + LEVEL_SLACK)
+	if fit.is_empty() and not pool.is_empty():
 		var low := 1 << 30
-		for it: Dictionary in legendaries:
+		for it: Dictionary in pool:
 			low = mini(low, int(it["level"]))
-		fit = legendaries.filter(func(it: Dictionary) -> bool: return int(it["level"]) == low)
+		fit = pool.filter(func(it: Dictionary) -> bool: return int(it["level"]) == low)
 	if fit.is_empty():
 		return {}
 	var total := 0

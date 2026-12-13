@@ -215,6 +215,10 @@ func refresh() -> void:
 			var path := "inventory_dialog_mainpage.%s." % row[0]
 			dialog.set_text(path + "name", _word(row[1]))
 			dialog.set_text(path + "val", String(values.get(row[0], "%d" % int(stats.get(row[0], 0)))))
+		# the window's own Healing row (its name as the window has it): life a second while unhurt
+		# (main.gd LIFE_REGEN, ours)
+		dialog.set_text("inventory_dialog_mainpage.healing.val",
+				"%d" % roundi(float(main.get("life_max")) * float(main.get("LIFE_REGEN"))))
 
 
 ## The item held: its image follows the pointer every frame (over everything, its own layer).

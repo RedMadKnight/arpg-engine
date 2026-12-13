@@ -9,11 +9,14 @@
 ## seconds) holds the intensity, WeatherTriggerLightning strikes once.
 ## A weather's particle is of a type d3sno does not describe (9); it is drawn as a card system.
 ## Not done: the sun's altitude and azimuth, the shadow colour, height fog, the skybox actor and the
-## random weathers a weather lists. Ours: the fog's strength (FOG_MOST) and the blending.
+## random weathers a weather lists. Ours: the fog's strength (FOG_MOST) and the blending, and that
+## a weather shown stays at least MIN_HOLD seconds: a script's change asked for sooner waits (the
+## last one asked wins; asking for the weather shown drops it), the same weather is not restarted.
 extends Node
 
 const FOG_MOST := 0.3           # the fog's strength at its end distance (ours)
 const PARTICLE_HEIGHT := 0.0
+const MIN_HOLD := 90.0          # seconds a weather shown stays before a script's change (ours)
 
 var main: Node = null
 var info := {}                  # the weather shown: weather_info
@@ -28,6 +31,9 @@ var particle: Node3D = null
 var player: AudioStreamPlayer = null
 var next_strike := INF
 var strike_now := false
+var shown_at := -INF            # when the weather shown was put on
+var pending := ""               # a script's weather waiting for MIN_HOLD to pass
+var has_pending := false
 
 
 func start(g: Object, w: Dictionary, world_name: String) -> void:
@@ -45,13 +51,25 @@ func override(name: String, weather: String) -> void:
 		return
 	overrides[name.to_lower()] = path
 	if name.to_lower() == world.to_lower():
-		_show(g, path)
+		_want(path)
 
 
 func clear_override(name: String) -> void:
 	overrides.erase(name.to_lower())
 	if name.to_lower() == world.to_lower():
-		_show(main.call("_native_game"), world_weather)
+		_want(world_weather)
+
+
+## A script's change to `path`: at once once the weather shown has stayed MIN_HOLD, else when it has.
+func _want(path: String) -> void:
+	if path == file:
+		has_pending = false  # back to the weather shown: nothing changes
+		return
+	if clock - shown_at >= MIN_HOLD:
+		_show(main.call("_native_game"), path)
+	else:
+		pending = path
+		has_pending = true
 
 
 ## A script's WeatherIntensityOverride on the world `name`, for `seconds`.
@@ -86,6 +104,8 @@ func intensity() -> float:
 func _show(g: Object, path: String) -> void:
 	_stop()
 	file = path
+	shown_at = clock
+	has_pending = false
 	info = g.call("weather_info", path) if g != null and not path.is_empty() and bool(g.call("has", path)) else {}
 	if info.is_empty():
 		_fog(false, Color.BLACK, Vector2.ZERO)
@@ -161,6 +181,8 @@ func _apply() -> void:
 
 func _process(delta: float) -> void:
 	clock += delta
+	if has_pending and clock - shown_at >= MIN_HOLD:
+		_show(main.call("_native_game"), pending)
 	if info.is_empty() or main == null or main.get("walker") == null or not is_instance_valid(main.walker):
 		return
 	_apply()

@@ -28,6 +28,7 @@ const SOFT_RANGE := 2.0                   # how near what is behind a soft card 
 const SLOT_DIFFUSE := 1
 const SLOT_ALPHA := 19
 const NEAR := 120.0                       # the reach when the viewer sets none
+const RANDOM_FRAME := -1.0                # the frame rate that tells the simulation: one random frame each
 
 static var shaders := {}                  # blend render mode -> Shader
 static var live := true                   # set by the viewer: false while the camera is free (all wait)
@@ -193,6 +194,11 @@ func setup(data: Dictionary, tokens: Dictionary, albedo: Array, mask: Array) -> 
 			first_frame = int(t["first_frame"])
 			last_frame = int(t["last_frame"])
 			frame_rate = float(t["frame_rate"])
+			# a "random" sheet without a rate (g_smoke_random: fog, smoke): each card one frame, drawn
+			# at random and kept (ours: stepping through it over the life made a fog card change its
+			# shape at once, as if it went out in one place and came in another)
+			if frame_rate == 0.0 and String(t["texture"]).to_lower().contains("random"):
+				frame_rate = RANDOM_FRAME
 		if t["texture"] == albedo_name:
 			material.set_shader_parameter("uv_scale", scale)
 			material.set_shader_parameter("scroll", scroll)

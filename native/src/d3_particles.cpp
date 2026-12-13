@@ -270,7 +270,13 @@ PackedFloat32Array D3Particles::buffer() {
 		}
 		int frame = first_;
 		if (frames > 1) {
-			frame = first_ + (frame_rate_ > 0 ? int(p.age * frame_rate_) % frames : std::min(int(a * frames), frames - 1));
+			if (frame_rate_ < 0) {  // one frame each, drawn at random and kept (the viewer's RANDOM_FRAME)
+				float pick = p.r * 7.31f;
+				pick -= std::floor(pick);
+				frame = first_ + std::min(int(pick * frames), frames - 1);
+			} else {
+				frame = first_ + (frame_rate_ > 0 ? int(p.age * frame_rate_) % frames : std::min(int(a * frames), frames - 1));
+			}
 		}
 		// the basis's columns: x, y, z (z along the motion for arrow cards); rows of the 3x4 buffer
 		float x[3] = { 1, 0, 0 }, y[3] = { 0, 1, 0 }, z[3] = { 0, 0, 1 };

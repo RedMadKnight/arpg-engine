@@ -243,7 +243,9 @@ Lightning Threshold or above, a flash (the .lit, a directional one from above, a
 effect group) every Lightning Delay plus a random part of its Delta, the thunder up to Thunder Delay
 Max after it. The scripts' WeatherOverride / ClearWeatherOverride put another weather on a world or
 take it off, WeatherIntensityOverride holds the intensity for its seconds, WeatherTriggerLightning
-strikes once. Not done: the sun's altitude and azimuth, the shadow colour, height fog, the skybox
+strikes once. Ours: a weather shown stays at least 90 seconds (a script's change asked for sooner
+waits, the last one asked wins, asking for the weather shown drops it; the same weather is not
+restarted), so it does not flip from one to another. Not done: the sun's altitude and azimuth, the shadow colour, height fog, the skybox
 actor, the random weathers a weather lists and a scene's own weather.
 
 A marker's Script 1-6 tags name `.scr` files (`script_info`: the message map of events and
@@ -1079,6 +1081,8 @@ the count at 0x220, 20-byte frames). How a system moves is our own simulation of
 `viewer/particle_system.gd` as one MultiMesh of cards (`viewer/particle.gdshader`):
 - system curves run over the system's time and particle curves over a particle's age;
 - each value is drawn between a node's min and max once per particle;
+- a "random" sheet without a flipbook rate (`g_smoke_random`: the fog, smoke) gives each card one
+  frame at random, kept for its life (ours: stepping through the frames made fog change shape at once);
 - the blend comes from the shader map's name (additive, alpha, premultiplied, subtractive; heat
   distortions are not drawn);
 - the emitter types d3sno finds naming a part of the owner's mesh (6, 7, 11) emit from the owner's

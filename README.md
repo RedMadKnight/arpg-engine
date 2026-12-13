@@ -395,9 +395,9 @@ gone, the portal closing behind it, with the game's goblin sounds.
 
 **Shrines and the health well** (`viewer/shrines.gd`, ours after their names): a generated level
 gets two global shrines and, most times, a health well; a click walks the hero up to one and uses it
-(a shrine is never struck). A shrine is used once: its light goes out,
-the game's activation effects and sound play, and the hero wears the shrine buff effects for 120
-seconds: Blessed (damage taken x0.75), Enlightened (+25% experience), Fortune (+25% gold find),
+(a shrine is never struck). A used shrine's light goes out (back on when it renews, 180 seconds later,
+ours, to be used again), the game's activation effects and sound play, and the hero wears the shrine
+buff effects for 120 seconds: Blessed (damage taken x0.75), Enlightened (+25% experience), Fortune (+25% gold find),
 Frenzied (attack speed x1.25), Hoarder (kills spill gold), Reloaded (skills cost nothing). The well
 fills the hero's life and fills again a minute later.
 
@@ -471,7 +471,8 @@ distance to the nearest walkable square: our own rule). A gizmo of type Destroy 
 gActorGizmoNames: the collapsing floor) by that way plays its Death once and is kept as "collapsed" (its
 Dead pose after a load); the hero is taken when the Death is over (at most 2.5 s, ours). The start
 location the hero arrives at may bear Portal Taken Anim Tag (marker tag 0x80e00): the cathedral's is Jump
-Down Land, played on the hero once the loading screen has gone. The world left is kept in the side file
+Down Land, played on the hero once the loading screen has gone (come through the portal, or a game
+loaded in the cathedral: the hero starts at that location). The world left is kept in the side file
 (came_from), so a ladder that leads back (World To Choose, Adria's cellar) still works after a load.
 
 **Looks that change**: the change-look events (trigger 13, the look's hash at TriggerEvent +0x5c,
@@ -553,7 +554,8 @@ buys nothing.
 stacks and dropping logs, falling stones, rocks and grates, punji and spike traps, censers) of gizmo
 Destructible (48), Breakable Chest (23) or 60 are found in every world: a cathedral's chandeliers and
 braziers, the Fields' punji traps, the log stacks of the Highlands and the goatmen's caves. Those of
-gizmo 48 and 23 fall when the hero strikes or clicks them; a trap's switch (gizmo 1 with "Switch"
+gizmo 48 and 23, and the barricades (56: trDun_Cath_Barricade_A/B, their way opened) fall when the
+hero strikes or clicks them; a trap's switch (gizmo 1 with "Switch"
 in its name: the chandelier chains) brings down the trap its marker links to (a switch marker's link
 names a trap marker's hash in the same scene; of two traps with that hash, the nearer one still
 standing); those of gizmo 60 come down when the hero comes near. A trap plays its Death 1: a fall of

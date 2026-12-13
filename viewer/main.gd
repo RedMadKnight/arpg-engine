@@ -1926,8 +1926,9 @@ func _place_walker(g: Object, root: Node3D) -> void:
 	_fill_player_box(g, root)
 	if not _place_hero(g, root, start, turn):
 		_place_capsule(root, start)
-	elif arrival_entrance >= 0:  # tag Portal Taken Anim Tag of the start location (Jump Down Land into
-		arrive_tag = int((mark.get("tags", {}) as Dictionary).get(TAG_PORTAL_TAKEN_ANIM, 0))  # the cathedral)
+	else:  # tag Portal Taken Anim Tag of the start location (Jump Down Land into the cathedral), come
+		# through its portal or loaded there (a waypoint's, a save point's spot bears none)
+		arrive_tag = maxi(0, int((mark.get("tags", {}) as Dictionary).get(TAG_PORTAL_TAKEN_ANIM, 0)))  # -1: none (Belial's rooms)
 	_show_town_portal.call_deferred()
 	_place_added_portals.call_deferred()
 
@@ -3850,9 +3851,10 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false) -> void:
 				_call_pack(piece)
 
 
-## A thing the hero can break with a blow: gizmo Destructible (48) or Breakable Chest (23) with a
-## death animation, not broken yet. What it gives comes from its treasure class (_open_treasure).
-const BREAKABLE_GIZMOS := [23, 48]
+## A thing the hero can break with a blow: gizmo Destructible (48), Breakable Chest (23) or a
+## barricade (56: trDun_Cath_Barricade_A, ...) with a death animation, not broken yet. What it gives
+## comes from its treasure class (_open_treasure).
+const BREAKABLE_GIZMOS := [23, 48, 56]
 
 
 func _breakable(piece: Node3D) -> bool:

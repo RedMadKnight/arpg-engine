@@ -4747,7 +4747,9 @@ func _item_name(it: Dictionary) -> String:
 	var text := String(item_names.get(key, it["name"]))
 	if text.begins_with("[") and text.contains("]"):
 		text = text.substr(text.find("]") + 1)
-	return text
+	# some languages' lists keep a name in lower case (plPL "szeroki topór"): the first letter raised,
+	# as names are shown
+	return text.left(1).to_upper() + text.substr(1) if not text.is_empty() else text
 
 
 ## The item's type in the game's words (StringList\ItemTypeNames.stl by the type's name, or by its

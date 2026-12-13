@@ -366,6 +366,24 @@ func _level_area_checks() -> void:
 			and is_equal_approx(float(GL.by_difficulty(gv["legendary_multipliers"], 40, 1.0)), 0.0),
 			"globals: the definition's and the server data's fields, by difficulty (the last for a higher one)")
 	check(GL.read(PackedByteArray([1, 2])).is_empty(), "globals: a short file is not read")
+	var advb := PackedByteArray()
+	advb.resize(16 + 36)
+	advb.encode_u32(0, 0xDEADBEEF)
+	advb.encode_float(16 + 0x10, 40.0)
+	advb.encode_float(16 + 0x18, 3.0 * PI / 2.0)
+	advb.encode_float(16 + 0x1C, PI / 2.0)
+	advb.encode_s32(16 + 0x20, 777)
+	var adv := LA.adventure(advb)
+	var arng := RandomNumberGenerator.new()
+	arng.seed = 5
+	var turns := {}
+	for i in 40:
+		turns[snappedf(LA.adventure_turn(arng, adv), 0.001)] = true
+	check(int(adv["marker_set"]) == 777 and is_equal_approx(float(adv["no_spawn_radius"]), 40.0) and turns.size() == 4,
+			"an adventure: its marker set, no-spawn radius and turns in steps (0 to 270 by 90)")
+	var placed := LA.adventure_place({"position": Vector3(10, 0, 1)}, Vector3(100, 50, 0), Quaternion.IDENTITY, PI / 2.0)
+	check((placed["position"] as Vector3).is_equal_approx(Vector3(100, 60, 1)) and LA.adventure(PackedByteArray([1])).is_empty(),
+			"an adventure's marker: moved to the location and turned about the vertical axis")
 
 
 func _lua_checks() -> void:

@@ -424,6 +424,12 @@ buff effects for 120 seconds: Blessed (damage taken x0.75), Enlightened (+25% ex
 Frenzied (attack speed x1.25), Hoarder (kills spill gold), Reloaded (skills cost nothing). The well
 fills the hero's life and fills again a minute later.
 
+**Adventures** (`.adv`, d3sno stage 45): a gizmo location's choice can be an adventure: its marker set
+(`.mrk`, read by the native `marker_set_info`) is put where the location's marker stands, turned as that
+marker and then by the adventure's turn (fixed, in steps such as 0 to 270 by 90, or any angle in a range).
+Its actors stand there (spawners, barrels, cultist groups, camps) and its encounters are rolled as the
+world's own. The no-spawn radius and circles and the symbol actor are read but not used yet.
+
 **The game's globals** (`viewer/globals.gd`, `Globals\globals.glo` at d3sno stage 43's places, Switch
 layout: the definition record at 0x10 and its server data, the pair at record 0x18) set what the
 engine guessed before: a sold item's share of its price (6%), a health potion's heal (60% of life),

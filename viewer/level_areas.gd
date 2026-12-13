@@ -196,3 +196,43 @@ static func spawn_condition(bytes: PackedByteArray) -> Dictionary:
 		if not name.is_empty():
 			flags.append(name)
 	return {"acts": [] if (lo <= 0 and hi <= 0) else [lo, hi], "game_flags": flags}
+
+
+## An adventure (.adv, d3sno's AdventureDefinition, the record at 0x10): its symbol actor (+0x0C), no-spawn
+## radius (+0x10), turn: least, most and step in radians (+0x14, +0x18, +0x1C), and marker set (+0x20,
+## a handle of group 24). {} for a short file.
+const ADVENTURE_RECORD := 36
+const GROUP_MARKER_SET := 24
+
+
+static func adventure(bytes: PackedByteArray) -> Dictionary:
+	if bytes.size() < HEADER + ADVENTURE_RECORD or _is_big(bytes):  # the Switch layout (little-endian)
+		return {}
+	var b := bytes
+	var r := HEADER
+	return {"symbol": b.decode_s32(r + 0x0C), "no_spawn_radius": b.decode_float(r + 0x10),
+			"turn_min": b.decode_float(r + 0x14), "turn_max": b.decode_float(r + 0x18),
+			"turn_step": b.decode_float(r + 0x1C), "marker_set": b.decode_s32(r + 0x20)}
+
+
+## An adventure's turn about the vertical axis (d3sno stage 45's rule): one of the steps from the least
+## to the most when it has a step, else any angle between them, else the least (fixed).
+static func adventure_turn(rng: RandomNumberGenerator, adv: Dictionary) -> float:
+	var lo := float(adv.get("turn_min", 0.0))
+	var hi := float(adv.get("turn_max", lo))
+	var step := float(adv.get("turn_step", 0.0))
+	if hi <= lo:
+		return lo
+	if step > 0.0:
+		return lo + step * rng.randi_range(0, floori((hi - lo) / step + 0.001))
+	return rng.randf_range(lo, hi)
+
+
+## A marker of an adventure's set put where the adventure stands: at `origin`, turned by `base` (the
+## location marker's rotation) and then by `turn` about the vertical axis.
+static func adventure_place(m: Dictionary, origin: Vector3, base: Quaternion, turn: float) -> Dictionary:
+	var spin := base * Quaternion(Vector3(0, 0, 1), turn)
+	var out := m.duplicate()
+	out["position"] = origin + spin * (m.get("position", Vector3.ZERO) as Vector3)
+	out["rotation"] = (spin * (m.get("rotation", Quaternion.IDENTITY) as Quaternion)).normalized()
+	return out

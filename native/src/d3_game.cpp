@@ -2202,6 +2202,71 @@ PackedByteArray D3Game::animation_glb(const String &ani_name, const String &app_
 	return out;
 }
 
+// One marker set (.mrk, d3sno's MarkerSetDefinition) in its own space: its markers as world_info's
+// (type, group, handle, actor, position, rotation, scale, hash, links, tags and a portal's way), its
+// no-spawn circles [x, y, radius], its bounds, flags and label (-1: always active). An adventure places
+// it (.adv snoMarkerSet).
+Dictionary D3Game::marker_set_info(const String &name) {
+	Dictionary out;
+	std::vector<uint8_t> data;
+	if (!read_bytes(to_latin1(name), data)) {
+		return out;
+	}
+	d3::MarkerSet set;
+	std::string message;
+	if (!d3::parse_marker_set(data.data(), data.size(), folder_->build(), set, &message)) {
+		error_ = from_latin1(message);
+		return out;
+	}
+	Array markers;
+	for (const d3::Marker &m : set.markers) {
+		Dictionary d;
+		d["type"] = int64_t(m.type);
+		d["group"] = m.group;
+		d["handle"] = m.handle;
+		d["actor"] = from_latin1(m.type == d3::MARKER_ACTOR && m.group == int32_t(GROUP_ACTOR) ?
+				path_of(GROUP_ACTOR, "Actor", "acr", m.handle) : std::string());
+		if (m.type == d3::MARKER_LIGHT && m.group == d3::LIGHT_GROUP) {
+			d["light"] = from_latin1(path_of(d3::LIGHT_GROUP, "Light", "lit", m.handle));
+		}
+		d["position"] = Vector3(m.position[0], m.position[1], m.position[2]);
+		d["rotation"] = Quaternion(m.rotation[0], m.rotation[1], m.rotation[2], m.rotation[3]);
+		d["scale"] = m.scale();
+		d["hash"] = int64_t(int32_t(m.name_hash));
+		Array links;
+		for (const auto &link : m.links) {
+			links.push_back(Array::make(int64_t(int32_t(link.first)), int64_t(int32_t(link.second))));
+		}
+		d["links"] = links;
+		Dictionary tags;
+		for (const d3::TagRecord &t : m.tags) {
+			tags[int64_t(t.tag)] = t.type == 1 ? Variant(t.as_float()) : Variant(int64_t(t.value));
+			switch (t.tag) {
+				case 0x80a02: d["dest_world"] = from_latin1(path_of(48, "Worlds", "wrl", t.value)); break;
+				case 0x80a05: d["dest_area"] = from_latin1(path_of(22, "LevelArea", "lvl", t.value)); break;
+				case 0x80a03: d["entrance"] = int64_t(t.value); break;
+				case 0x80a04: d["dest_entrance"] = int64_t(t.value); break;
+				default: break;
+			}
+		}
+		d["tags"] = tags;
+		markers.push_back(d);
+	}
+	Array circles;
+	for (const std::vector<float> &c : set.circles) {
+		circles.push_back(Vector3(c.size() > 0 ? c[0] : 0.0f, c.size() > 1 ? c[1] : 0.0f, c.size() > 2 ? c[2] : 0.0f));
+	}
+	out["markers"] = markers;
+	out["no_spawn"] = circles;
+	out["centre"] = Vector3(set.bounds.centre[0], set.bounds.centre[1], set.bounds.centre[2]);
+	out["half_extent"] = Vector3(set.bounds.half_extent[0], set.bounds.half_extent[1], set.bounds.half_extent[2]);
+	out["flags"] = int64_t(set.flags);
+	out["label"] = set.label;
+	error_ = "";
+	return out;
+}
+
+
 Dictionary D3Game::world_info(const String &name, const Array &placed) {
 	Dictionary out;
 	std::vector<uint8_t> data;
@@ -3800,6 +3865,7 @@ void D3Game::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("conversation_list_info", "name"), &D3Game::conversation_list_info);
 	ClassDB::bind_static_method("D3Game", D_METHOD("gbid", "name"), &D3Game::gbid);
 	ClassDB::bind_method(D_METHOD("world_info", "name", "placed"), &D3Game::world_info, DEFVAL(Array()));
+	ClassDB::bind_method(D_METHOD("marker_set_info", "name"), &D3Game::marker_set_info);
 	ClassDB::bind_method(D_METHOD("weather_info", "name"), &D3Game::weather_info);
 	ClassDB::bind_method(D_METHOD("lore_info", "name"), &D3Game::lore_info);
 	ClassDB::bind_method(D_METHOD("tutorial_info", "name"), &D3Game::tutorial_info);

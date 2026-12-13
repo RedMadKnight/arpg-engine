@@ -6486,10 +6486,11 @@ func _spawn_item_actor(g: Object, rng: RandomNumberGenerator, item: Dictionary) 
 ## count of its markers between its fewest and most (none when both are 0), each kept by its
 ## no-spawn chance, and puts one of its choices there by weight (a choice at most its times picked); an
 ## entry for a quest only while the quest is under way or done, and under its condition. An actor stands at the marker; an
-## encounter is rolled as the world's own (_resolve_encounters). Adventures (.adv: a marker set placed
-## there) are not placed. Ours: the seed, as the encounters'.
+## encounter is rolled as the world's own (_resolve_encounters). An adventure (.adv) puts its
+## marker set there (_adventure_markers). Ours: the seed, as the encounters'.
 func _resolve_gizmo_locations(g: Object, world: String, scenes: Array, marks: Array) -> Array:
 	gizmo_spawned = 0
+	adventures_placed = 0
 	var by_place := {}  # "area|location" -> [index into out]
 	var out: Array = []
 	for m: Dictionary in marks:
@@ -6550,11 +6551,59 @@ func _resolve_gizmo_locations(g: Object, world: String, scenes: Array, marks: Ar
 					a["type"] = MARKER_ENCOUNTER
 					a["group"] = group
 					a["handle"] = int(c["handle"])
+				elif group == LevelAreas.GROUP_ADVENTURE:  # its marker set, turned, where the location is
+					var placed := _adventure_markers(g, int(c["handle"]), a, rng)
+					if placed.is_empty():
+						continue
+					for p: Dictionary in placed:
+						p["gizmo_location"] = loc
+					out[i] = placed[0]
+					out.append_array(placed.slice(1))
+					gizmo_spawned += 1
+					adventures_placed += 1
+					continue
 				else:
 					continue
 				a["gizmo_location"] = loc
 				out[i] = a
 				gizmo_spawned += 1
+	return out
+
+
+## An adventure put at a gizmo location marker `at` (.adv: its marker set, d3sno stage 45): every marker
+## of the set (.mrk, the native marker_set_info) moved from the adventure's origin to the location, turned
+## as the location's marker and then by the adventure's turn (LevelAreas.adventure_turn), in the location's
+## scene. Its actors stand there and its encounters are rolled as the world's own. [] for none.
+var adventure_cache := {}  # handle -> [adventure, its marker set's markers]
+var adventures_placed := 0
+
+
+func _adventure_markers(g: Object, handle: int, at: Dictionary, rng: RandomNumberGenerator) -> Array:
+	if not adventure_cache.has(handle):
+		var entry: Array = [{}, []]
+		var name := String(g.call("sno_name", LevelAreas.GROUP_ADVENTURE, handle))
+		if not name.is_empty():
+			var adv := LevelAreas.adventure(g.call("file_bytes", "Adventure\\" + name + ".adv"))
+			var set_name := String(g.call("sno_name", LevelAreas.GROUP_MARKER_SET, int(adv.get("marker_set", -1)))) \
+					if not adv.is_empty() else ""
+			if not set_name.is_empty():
+				entry = [adv, (g.call("marker_set_info", "MarkerSet\\" + set_name + ".mrk") as Dictionary).get("markers", [])]
+		adventure_cache[handle] = entry
+	var adv: Dictionary = adventure_cache[handle][0]
+	var marks: Array = adventure_cache[handle][1]
+	if marks.is_empty():
+		return []
+	var turn := LevelAreas.adventure_turn(rng, adv)
+	var origin: Vector3 = at.get("position", Vector3.ZERO)
+	var base: Quaternion = at.get("rotation", Quaternion.IDENTITY)
+	var out: Array = []
+	for m: Dictionary in marks:
+		var p := LevelAreas.adventure_place(m, origin, base, turn)
+		p["scene"] = at.get("scene", -1)
+		p["label"] = -1  # the sets' labels are all -1, always active (d3sno stage 45)
+		p["conditional"] = false
+		p["adventure"] = handle
+		out.append(p)
 	return out
 
 

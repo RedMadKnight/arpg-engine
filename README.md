@@ -805,8 +805,7 @@ The game's own windows are used in place of ours once the game folder is open:
 - **questions** (`Confirmation.ui`), e.g. deleting a hero;
 - **hero** (`Character.ui`, P): name, class, level, experience, the four attributes, the armour on
   the shield and the damage a second (the weapon's average hit times its attacks a second times
-  the main attribute's share; the inventory's Damage row too; the resistances stay blank: the
-  engine has none). The pluses
+  the main attribute's share; the inventory's Damage row too) and the five resistances. The pluses
   and the unspent points are ours: the game has no points to spend.
 - **inventory** (`Inventory.ui`, I):
   - our doll's items sit on its slots, the main hand at the left;
@@ -863,6 +862,12 @@ The game's own windows are used in place of ours once the game folder is open:
   place of ours). Its boosts, the PvP map and its map button are left out. Foes show as red dots
   (elites larger, in their rank's colour) only within 60 units of the hero, on the minimap and the
   map alike (ours), so the map does not give away the whole level's monsters.
+- **resistances**: the affixes' attribute 93 (its parameter the damage type: 0 physical, 1 fire,
+  2 lightning, 3 cold, 4 poison, 5 arcane) and 96 (all types) now roll on items and count with
+  gems; the hero's resistance to a kind is the worn items' to it plus to all. A blow of that kind
+  loses resistance / (resistance + 5 x level) (the commonly quoted reading, ours like the armour's);
+  a monster's blow is of the kind its power's name says (Fire..., Cold/Frost/Ice..., else
+  physical), an elite affix's of its affix's (Molten fire, Plagued poison, ...: ours);
 - **messages** (ours): in a game the status line stands above the skill bar and a message goes
   after 4 seconds; the viewer's own notes (walking, reach, populations) are not shown there;
 - **creatures' bars** (`ConsoleHUD.ui`): the creature hit, in the game's bar for its rank: a normal

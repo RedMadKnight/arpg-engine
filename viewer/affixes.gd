@@ -543,7 +543,7 @@ func _chain(piece: Node3D) -> void:
 		flames.append(_fx("FireChains", 1, piece.position.lerp(other.position, f)))
 	node.visible = flames.all(func(a: Array) -> bool: return a.is_empty())
 	effects.append({"node": node, "chain": [piece, other], "until": INF, "start": _now(), "tick": 0.4, "next": 0.0,
-			"damage": HIT * 0.5 * float(piece.get_meta("damage_scale", 1.0)), "width": 1.5, "flames": flames,
+			"damage": HIT * 0.5 * float(piece.get_meta("damage_scale", 1.0)), "width": 1.5, "flames": flames, "of": "FireChains",
 			"fx": flames.reduce(func(all: Array, a: Array) -> Array: return all + a, [])})
 
 
@@ -570,7 +570,7 @@ func _step_effects(now: float) -> void:
 						(n as Node3D).position = a.lerp(b, CHAIN_FLAMES[i]) + Vector3(0, 0, 2.0)
 			if hero_ok and now >= float(e["next"]) and _to_segment(hero, a, b) < float(e["width"]):
 				e["next"] = now + float(e["tick"])
-				_hurt(float(e["damage"]))
+				_hurt(float(e["damage"]), String(e.get("of", e.get("kind", ""))))
 			continue
 		if e.has("around"):
 			var by: Node3D = e["around"]
@@ -625,13 +625,13 @@ func _step_effects(now: float) -> void:
 			if hero_ok and now >= float(e["start"]) and now >= float(e["next"]) and _to_segment(hero, a, b) < 1.8 \
 					and absf(hero.z - (e["at"] as Vector3).z) < 8.0:
 				e["next"] = now + float(e["tick"])
-				_hurt(float(e["damage"]))
+				_hurt(float(e["damage"]), String(e.get("of", e.get("kind", ""))))
 		if e.get("burst", false):
 			if now < float(e["start"]):
 				continue
 			if hero_ok and _inside(hero, e):
 				if float(e["damage"]) > 0.0:
-					_hurt(float(e["damage"]))
+					_hurt(float(e["damage"]), String(e.get("of", e.get("kind", ""))))
 				if float(e.get("hold", 0.0)) > 0.0:
 					held_until = maxf(held_until, now + float(e["hold"]))
 					main.walk_path = PackedVector3Array()
@@ -648,7 +648,7 @@ func _step_effects(now: float) -> void:
 				(node.material_override as StandardMaterial3D).albedo_color.a = 0.45  # armed: brighter
 			if hero_ok and now >= float(e["next"]) and _inside(hero, e):
 				e["next"] = now + float(e["tick"])
-				_hurt(float(e["damage"]))
+				_hurt(float(e["damage"]), String(e.get("of", e.get("kind", ""))))
 			if e.has("pulse") and now >= float(e.get("next_pulse", 0.0)):
 				e["next_pulse"] = now + float(e["tick"])
 				_fx_once(String(e["pulse"]), e["at"], 0.0, 1.5)
@@ -673,8 +673,14 @@ static func _to_segment(p: Vector3, a: Vector3, b: Vector3) -> float:
 	return q.distance_to(Vector2(p.x, p.y))
 
 
-func _hurt(damage: float) -> void:
-	main.call("hurt_hero", damage)
+## The kind of damage of each affix's effect (ours, by the affixes' names), else physical.
+const ELEMENTS := {"ArcaneEnchanted": "arcane", "Desecrator": "fire", "Plagued": "poison",
+		"PoisonEnchanted": "poison", "Molten": "fire", "Frozen": "cold", "FrozenPulse": "cold", "Mortar": "fire",
+		"Thunderstorm": "lightning", "Orbiter": "lightning", "FireChains": "fire", "Electrified": "lightning"}
+
+
+func _hurt(damage: float, kind := "") -> void:
+	main.call("hurt_hero", damage, ELEMENTS.get(kind, "physical"))
 
 
 ## Waller: a row of stones across the hero's way back (behind it, seen from the elite): its squares
@@ -784,7 +790,7 @@ func hurt(piece: Node3D, damage: float, by_hero: bool) -> float:
 		if "Electrified" in keys and randf() < SPARK_CHANCE and far < 20.0:
 			if not _fx_once("Electrified", main.walker.position, 0.0, 1.0):
 				_flash(main.walker.position, COLOURS["Electrified"], 1.5)
-			_hurt(HIT * 0.6 * float(piece.get_meta("damage_scale", 1.0)))
+			_hurt(HIT * 0.6 * float(piece.get_meta("damage_scale", 1.0)), "Electrified")
 	if "Illusionist" in keys and not piece.get_meta("split", false):
 		var top: float = main._life_top(piece)
 		if float(piece.get_meta("life", top)) - damage < top * 0.5:

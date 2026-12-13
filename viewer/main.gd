@@ -6617,7 +6617,11 @@ func attribute_bonus(points := false) -> Dictionary:
 ## The game's word for each stat (loot.gd AFFIX_STATS names).
 const STAT_WORDS := {"strength": "Strength", "dexterity": "Dexterity", "intelligence": "Intelligence",
 		"vitality": "Vitality", "armor": "Armor", "damage_bonus": "Damage", "life_on_hit": "Life per Hit",
-		"life_percent": "Life", "xp_bonus": "Experience", "gold_find": "Gold Find"}
+		"life_percent": "Life", "xp_bonus": "Experience", "gold_find": "Gold Find",
+		"resist_all": "Resistance To All Elements", "resist_physical": "Physical Resistance",
+		"resist_fire": "Fire Resistance", "resist_cold": "Cold Resistance",
+		"resist_lightning": "Lightning Resistance", "resist_poison": "Poison Resistance",
+		"resist_arcane": "Arcane Resistance"}
 
 
 ## The gbid of the item type named `name` (-1 when none).
@@ -7427,6 +7431,32 @@ func _armour() -> float:
 	return total
 
 
+## The hero's resistance to a kind of damage (physical, fire, cold, lightning, poison, arcane, holy):
+## the worn items' and gems' resistance to it plus their resistance to all.
+func resistance(kind: String) -> float:
+	var gear := gear_stats()
+	return float(gear.get("resist_" + kind, 0)) + float(gear.get("resist_all", 0))
+
+
+## The share of a blow of that kind the resistance takes: resistance / (resistance + 5 x level), the
+## commonly quoted reading of the game's resistances (ours, as the armour's below).
+func _resist_reduction(kind: String) -> float:
+	var r := resistance(kind)
+	return r / (r + 5.0 * maxf(1.0, hero_level)) if r > 0.0 else 0.0
+
+
+## A monster power's kind of damage by its name (FireBall, ColdBlast, ...: ours), else physical.
+static var power_element_rx := RegEx.create_from_string("(Fire|Cold|Frost|Ice|Lightning|Poison|Arcane|Holy)")
+
+
+func _power_element(power: String) -> String:
+	var m := power_element_rx.search(power.get_file().get_basename())
+	if m == null:
+		return "physical"
+	var k := m.get_string(1).to_lower()
+	return "cold" if k in ["frost", "ice"] else k
+
+
 ## The share of a monster's blow the hero's armour takes: armour / (armour + 50 x level), the
 ## commonly quoted reading of the game's armour (ours, not from the game files).
 func _armour_reduction() -> float:
@@ -7479,6 +7509,10 @@ func item_text(item: Dictionary) -> String:
 			["Vitality", "vitality"], ["Armor", "armor"], ["Damage", "damage_bonus"], ["Life per Hit", "life_on_hit"]]:
 		if int(bonus.get(pair[1], 0)) != 0:
 			lines.append("+%d %s" % [int(bonus[pair[1]]), _word(pair[0])])
+	for k: String in ["resist_all", "resist_physical", "resist_fire", "resist_cold", "resist_lightning",
+			"resist_poison", "resist_arcane"]:
+		if int(bonus.get(k, 0)) != 0:
+			lines.append("+%d %s" % [int(bonus[k]), _word(STAT_WORDS[k])])
 	for pair: Array in [["Life", "life_percent"], ["Experience", "xp_bonus"], ["Gold Find", "gold_find"]]:
 		if float(bonus.get(pair[1], 0.0)) != 0.0:
 			lines.append("+%d%% %s" % [roundi(float(bonus[pair[1]]) * 100.0), _word(pair[0])])
@@ -9244,7 +9278,7 @@ func _monster_lands(target: Variant, reach: float, power := "", shot := false) -
 	if looks.has("impact"):
 		_power_effect(String(looks["impact"]), walker.position + Vector3(0, 0, PROJECTILE_HEIGHT * 0.5))
 	life -= randf_range(MONSTER_DAMAGE.x, MONSTER_DAMAGE.y) * _scalar("damage") * (1.0 - _armour_reduction()) \
-			* float(piece.get_meta("damage_scale", 1.0)) * _taken()
+			* (1.0 - _resist_reduction(_power_element(power))) * float(piece.get_meta("damage_scale", 1.0)) * _taken()
 	last_hurt = _now()
 	if sfx != null:
 		sfx.call("play_hit", "blunt", walker.global_position)
@@ -9260,10 +9294,10 @@ func _taken() -> float:
 	return shrines.call("taken") if shrines != null else 1.0  # a Blessed shrine's buff
 
 
-func hurt_hero(damage: float) -> void:
+func hurt_hero(damage: float, kind := "physical") -> void:
 	if hero_dead or walker == null:
 		return
-	life -= damage * _scalar("damage") * (1.0 - _armour_reduction()) * _taken()
+	life -= damage * _scalar("damage") * (1.0 - _armour_reduction()) * (1.0 - _resist_reduction(kind)) * _taken()
 	last_hurt = _now()
 	var worn: Array = equipped.keys().filter(func(sl: int) -> bool: return sl != 3 and sl != 4)
 	if not worn.is_empty():  # each blow taken wears one piece of armour (ours)

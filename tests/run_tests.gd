@@ -218,6 +218,11 @@ func _smooth_path_checks() -> void:
 	var open_way: float = map3.missile_reach(map3.centre_of(Vector2i(7, 2)), map3.centre_of(Vector2i(10, 2)))
 	check(to_wall > 9.9 and to_wall < 11.3 and is_equal_approx(open_way, 7.5) and not map3.heights.has(Vector2i(3, 2)),
 			"a missile crosses a pit and stops at a wall (%.2f, %.2f)" % [to_wall, open_way])
+	var LootS := preload("res://viewer/loot.gd")
+	check(LootS.stat_name({"attribute": 93, "param": 1}) == "resist_fire" and LootS.stat_name({"attribute": 93, "param": 3}) == "resist_cold"
+			and LootS.stat_name({"attribute": 96, "param": -1}) == "resist_all" and LootS.stat_name({"attribute": 93, "param": 9}) == ""
+			and LootS.stat_name({"attribute": 1204, "param": -1}) == "dexterity",
+			"resistance affixes: attribute 93 by its damage type, 96 for all")
 
 
 func _lua_checks() -> void:

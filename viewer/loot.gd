@@ -54,6 +54,23 @@ const AFFIX_TABLE := "1xx_AffixList.gam"
 const AFFIX_STATS := {1203: "strength", 1204: "dexterity", 1205: "intelligence", 1206: "vitality",
 		34: "armor", 135: "life_percent", 239: "damage_bonus", 347: "life_on_hit", 78: "xp_bonus",
 		50: "gold_find", 386: "sockets"}
+## Resistances: attribute 93 with the damage type as its parameter (0 physical, 1 fire, 2 lightning,
+## 3 cold, 4 poison, 5 arcane, 6 holy: read from the affixes' names, PhysicalResist ... ArcaneResist),
+## and 96 for every type (ResistAll). Stat names resist_<type> and resist_all.
+const RESIST_KINDS := ["physical", "fire", "lightning", "cold", "poison", "arcane", "holy"]
+
+
+## A stat name for an affix attribute ({attribute, param}), "" when the engine has no use for it.
+static func stat_name(attr: Dictionary) -> String:
+	var id := int(attr["attribute"])
+	if id == 93:
+		var p := int(attr.get("param", -1))
+		return "resist_" + RESIST_KINDS[p] if p >= 0 and p < RESIST_KINDS.size() else ""
+	if id == 96:
+		return "resist_all"
+	return AFFIX_STATS.get(id, "")
+
+
 ## The stats kept as shares (not rounded to whole numbers).
 const SHARE_STATS := ["life_percent", "xp_bonus", "gold_find"]
 const QUALITY_ODDS := [0.55, 0.9]  # below the first: normal; below the second: magic; else rare
@@ -331,7 +348,7 @@ func _read_affixes() -> void:
 				continue
 			var attrs: Array = a["attributes"]
 			if int(a["frequency"]) > 0 and not attrs.is_empty() and not (a["allowed_types"] as PackedInt32Array).is_empty() \
-					and attrs.all(func(x: Dictionary) -> bool: return AFFIX_STATS.has(int(x["attribute"]))):
+					and attrs.all(func(x: Dictionary) -> bool: return not stat_name(x).is_empty()):
 				affixes.append(a)
 
 
@@ -480,7 +497,7 @@ func restore(row: Dictionary, gbids: Array, seed_value: int) -> Dictionary:
 		var a: Dictionary = affix_by_gbid.get(int(gbids[i]), {})
 		var attrs: Array = a.get("attributes", [])
 		for j in attrs.size():
-			var name: String = AFFIX_STATS.get(int(attrs[j]["attribute"]), "")
+			var name := stat_name(attrs[j])
 			if name.is_empty():
 				continue
 			var v: Dictionary = g.call("formula_run", attrs[j]["code"], {2: level}, "", seed_value + 31 * i + j)
@@ -488,7 +505,7 @@ func restore(row: Dictionary, gbids: Array, seed_value: int) -> Dictionary:
 	if is_legendary(row):
 		var own: Array = row.get("attributes", [])
 		for j in own.size():
-			var name: String = AFFIX_STATS.get(int(own[j]["attribute"]), "")
+			var name := stat_name(own[j])
 			if not name.is_empty() and not (own[j]["code"] as PackedByteArray).is_empty():
 				var v: Dictionary = g.call("formula_run", own[j]["code"], {2: level}, "", seed_value + 997 + j)
 				stats[name] = add_stat(stats, name, float(v.get("value", 0.0)))
@@ -541,7 +558,7 @@ func gem_stats(gem_gbid: int, item: Dictionary) -> Dictionary:
 			best = e
 	var out := {}
 	for a: Dictionary in best.get("attributes", []):
-		var name: String = AFFIX_STATS.get(int(a["attribute"]), "")
+		var name := stat_name(a)
 		if not name.is_empty() and name != "sockets":
 			out[name] = add_stat(out, name, float((g.call("formula_run", a["code"]) as Dictionary).get("value", 0.0)))
 	return out

@@ -467,6 +467,8 @@ func _leave_options() -> void:
 	options.visible = false
 	if options_from != null:
 		options_from.visible = true
+	if options_from == start:
+		start.get_node("Column").visible = true
 
 
 func _current_settings() -> Dictionary:
@@ -1347,7 +1349,10 @@ func toggle_game_menu() -> void:
 
 func open_options(from: Control = null) -> void:
 	options_from = from if from != null else game_menu
-	options_from.visible = false
+	if options_from == start:  # its background and the menu scene stay behind the options: only its buttons go
+		start.get_node("Column").visible = false
+	else:
+		options_from.visible = false
 	kept = _current_settings()
 	show_page(PAGES[0])
 	options.visible = true

@@ -841,7 +841,8 @@ The game's own windows are used in place of ours once the game folder is open:
   <Class>Description1-3 by the skill icons), their "|5his:her;" parts for the chosen gender.
 - **options** (`Options.ui`, its controls window): our pages (video, sound, gameplay, keys) and
   buttons in its place; the game's own rows are not used. The window has no art of its own (it is
-  the console layout), so our options frame is drawn behind the pages.
+  the console layout), so our options frame is drawn behind the pages. Opened from the start
+  screen, the start screen's art stays behind them.
 - **menu scene** (`Worlds\BattleNet_Act1Screen`, `Scene\BattleNet_MainScreen`): behind the start
   screen and the hero screens, in a view of its own (no hero, no weather). Its painted planes line
   up for one camera, which the data does not hold: ours was found by looking. Parts with no material

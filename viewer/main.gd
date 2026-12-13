@@ -158,7 +158,9 @@ const MONSTER_DAMAGE := Vector2(3.0, 6.0)
 const AWARE_FALLBACK := 30.0
 const LIFE_REGEN := 0.02
 const REGEN_AFTER := 5.0
-const RESPAWN_AFTER := 4.0
+const RESPAWN_AFTER := 4.0  # without the globals (theirs: the ghost's 3 s)
+var hero_chill_until := 0.0  # a cold blow's chill on the hero ends then (_now)
+var blow_spends := false     # the hero's last blow was a skill that costs (a spender: globe chance)
 var hero_dead := false
 var hero_spawn := Vector3.ZERO
 var last_hurt := -100.0
@@ -2757,6 +2759,8 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 	resource -= cost
 	last_cast = now
 	var cooldown := SkillsLib.value(g, power, SkillsLib.TAG_COOLDOWN, 1, warnings)
+	if cooldown > 0.0:  # no cooldown shorter than the globals' minimum (0.5 s)
+		cooldown = maxf(cooldown, global_value("cooldown_minimum", 0.0))
 	skill_cooldown[power] = cooldown
 	skill_ready[power] = now + cooldown
 	if target != null:
@@ -2878,6 +2882,7 @@ func _fly_missile(missile: Dictionary, damage: float) -> void:
 ## (a shout, an armour) strikes nothing and gains its resource at once.
 func _skill_lands(power: String, name: String) -> void:
 	var g := _native_game()
+	blow_spends = g != null and SkillsLib.value(g, power, SkillsLib.TAG_COST, 1, []) > 0.0  # a spender (globes)
 	var share := _skill_share(g, power)
 	var missile := _skill_missile(g, power)
 	if not missile.is_empty():
@@ -3457,6 +3462,16 @@ func _switcher_trail(g: Object, kind := "physical") -> Dictionary:
 static var element_rx := RegEx.create_from_string("(Fire|Cold|Lightning|Poison|Arcane|Holy)D\\b")
 
 
+## The kind of damage the hero's blow deals: its weapons' (the first of the hands' that is not physical).
+func _blow_kind() -> String:
+	for slot: int in [3, 4]:
+		if equipped.has(slot):
+			var k := _weapon_element(equipped[slot])
+			if k != "physical":
+				return k
+	return "physical"
+
+
 func _weapon_element(item: Dictionary) -> String:
 	if loot == null:
 		return "physical"
@@ -3891,6 +3906,7 @@ const HIT_REACH := 9.0
 const HIT_ARC := 60.0
 const HIT_AT := 0.45
 func _swing_lands() -> void:
+	blow_spends = false
 	var hit := _strike(_weapon_hit())
 	if hit > 0 and current_hero.is_empty():  # the viewer's count; a game says nothing
 		_status("the swing reaches %d %s" % [hit, "creature" if hit == 1 else "creatures"])
@@ -3913,7 +3929,7 @@ func _strike(damage: float) -> int:
 			continue
 		if sfx != null:
 			sfx.call("play_hit", SfxLib.hero_blow(player_choice), piece.global_position)
-		hurt_foe(piece, damage, true)
+		hurt_foe(piece, damage, true, _blow_kind())
 		hit += 1
 	for piece: Node3D in world_actors.duplicate():  # and the things that break (tables, barrels, pews)
 		if not piece.visible or not _breakable(piece):
@@ -3929,11 +3945,17 @@ func _strike(damage: float) -> int:
 
 ## A foe takes `damage` (a blow of the hero's when `by_hero`, else a trap's): its life, its bar, its
 ## death and reward, else its flinch and its pack woken.
-func hurt_foe(piece: Node3D, damage: float, by_hero := false) -> void:
+func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "") -> void:
 	var g := _native_game()
 	var top: float = _life_top(piece)
 	if piece.get_meta("invulnerable", false):  # a script's ActorSetInvulnerable (a boss between phases)
 		return
+	if by_hero and randf() < float(hero_stats.get("crit_chance", 0.0)):  # a critical hit (the class's chance)
+		damage *= global_value("player_crit_damage", 1.0)  # the globals' 1.5
+		piece.set_meta("crit_at", _now())
+	if kind == "cold":  # a cold blow chills: slower by the globals' magnitude, for their duration
+		piece.set_meta("chill", clampf(global_value("chill_magnitude", 0.0), 0.0, 0.95))
+		piece.set_meta("chill_until", _now() + global_value("chill_duration", 0.0))
 	var dealt: float = affix_powers.call("hurt", piece, damage, by_hero) if affix_powers != null else damage
 	var before := float(piece.get_meta("life", top))
 	var life := before - dealt
@@ -4549,6 +4571,8 @@ func _step_walker(delta: float) -> void:
 	if walker_player != null and walker_player.current_animation != &"walk":
 		walker_player.play(&"walk", BLEND_TIME)
 	var left := _move_speed(walker_player, WALK_SPEED) * delta
+	if hero_chill_until > _now():  # chilled by a cold blow (the globals' player magnitude)
+		left *= 1.0 - clampf(global_value("chill_magnitude_player", 0.0), 0.0, 0.95)
 	var detoured := false
 	if use_target != null and _in_act_reach(use_target):
 		walk_path = PackedVector3Array()  # near enough: act from here
@@ -4755,8 +4779,11 @@ func _reward(g: Object, piece: Node3D) -> void:
 	if shrines != null:
 		shrines.call("killed", piece)  # Hoarder
 	var special := rank in [ElitesLib.BOSS, ElitesLib.UNIQUE, ElitesLib.CHAMPION, ElitesLib.RARE, ElitesLib.MINION]
-	if randf() < (global_value("special_monster_globe_drop_chance", 1.0) if special
-			else global_value("base_globe_drop_chance", GLOBE_CHANCE)):
+	var globe := global_value("special_monster_globe_drop_chance", 1.0) if special \
+			else global_value("base_globe_drop_chance", GLOBE_CHANCE)
+	if blow_spends:  # killed by a skill that costs: the spender's chance too
+		globe = 1.0 - (1.0 - globe) * (1.0 - global_value("spender_globe_drop_chance", 0.0))
+	if randf() < globe:
 		_drop_globe(g, piece.position)
 	var mon := String((g.call("actor_info", String(piece.get_meta("actor", ""))) as Dictionary).get("monster", ""))
 	var m: Dictionary = g.call("monster_info", mon) if not mon.is_empty() and g.call("has", mon) else {}
@@ -5079,7 +5106,7 @@ func _take_gold_near() -> void:
 	for piece: Node3D in drops.duplicate():
 		if is_instance_valid(piece) and ((piece.get_meta("loot") as Dictionary).has("gold")
 				or (piece.get_meta("loot") as Dictionary).has("globe")) \
-				and _flat_distance(piece.position, walker.position) < GOLD_REACH:
+				and _flat_distance(piece.position, walker.position) < global_value("base_gold_pickup_radius", GOLD_REACH):
 			_take(piece)
 
 
@@ -9559,6 +9586,8 @@ func _wander(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float
 ## moment) when someone is in the way, and stands when the path ends.
 func _advance(w: Dictionary, piece: Node3D, player: AnimationPlayer, left: float) -> void:
 	left *= float(piece.get_meta("speed", 1.0))  # an elite's Fast
+	if float(piece.get_meta("chill_until", 0.0)) > _now():  # chilled by a cold blow
+		left *= 1.0 - float(piece.get_meta("chill", 0.0))
 	var path: PackedVector3Array = w["path"]
 	var blocked := false
 	var detoured := false
@@ -9847,6 +9876,8 @@ func hurt_hero(damage: float, kind := "physical") -> void:
 		return
 	life -= damage * _scalar("damage") * (1.0 - _armour_reduction()) * (1.0 - _resist_reduction(kind)) * _taken()
 	last_hurt = _now()
+	if kind == "cold":
+		hero_chill_until = _now() + global_value("chill_duration_player", 0.0)
 	var worn: Array = equipped.keys().filter(func(sl: int) -> bool: return sl != 3 and sl != 4)
 	if not worn.is_empty():  # each blow taken wears one piece of armour (ours)
 		wear_item(equipped[worn.pick_random()], 1)
@@ -9869,13 +9900,14 @@ func _hero_dies() -> void:
 	if key != &"":
 		_play_blended(walker_player, key, ACT_BLEND)
 	# in a game the death window's own title says it (DeathMenu.ui, "You have died."), the line is cleared
-	_status("the hero has died: it stands again at its start in %d s" % int(RESPAWN_AFTER)
+	var after := global_value("player_ghost_duration", RESPAWN_AFTER)  # the globals' ghost time (3 s)
+	_status("the hero has died: it stands again at its start in %d s" % int(after)
 			if current_hero.is_empty() else "")
 	deaths += 1
 	var this_death := deaths
-	death_left = RESPAWN_AFTER
+	death_left = after
 	_show_death()
-	get_tree().create_timer(RESPAWN_AFTER).timeout.connect(func() -> void:
+	get_tree().create_timer(after).timeout.connect(func() -> void:
 		if this_death == deaths:
 			_hero_respawns())
 

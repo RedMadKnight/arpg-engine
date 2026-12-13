@@ -431,10 +431,14 @@ the health globe's drop chances (1% from a foe, 10% from an elite, a unique or a
 and a rare's life (the difficulty's elite life scalar, 2.0) and a unique's and a boss's (its unique and
 boss scalar, 1.0 to 1.1), the legendary chance's multiplier by difficulty (1.0 to Master, 1.15 at
 Torment I, up to 8.29 at XIII), the minimap's reveal radius (65), and the durability and repair
-values. Ours still: the base legendary chance, a globe's heal, the minions', uniques' and bosses'
-damage and experience multipliers. Read but not used yet: crit damage, chill and bleed, the
-resurrection timers, the spender and overkill globe chances, the gold pickup radius, the cooldown
-minimum.
+values. Also from them: a critical hit deals the player's crit damage (1.5) at the class's chance
+(HeroData +0xAC, 5%, capped by +0xB0); a cold blow (the hero's cold weapon, a foe's cold power)
+chills: a foe walks 60% slower for 3 s, the hero 40% for 2 s; no skill's cooldown is shorter than the
+minimum (0.5 s); a kill by a skill that costs adds the spender's globe chance (7.5%); gold and globes
+are taken within the gold pickup radius (3); a dead hero stands again after the ghost time (3 s).
+Ours still: the base legendary chance, a globe's heal, the minions', uniques' and bosses' damage and
+experience multipliers. Read but not used yet: bleeding (nothing bleeds yet), the overkill globe
+chance (no overkill counted), the resurrection timers (no follower dies yet).
 
 **Skills by level, bound keys, the potion belt**: the bar holds only the skills the hero's level has
 unlocked (each skill's unlock level from the class's kit); a level up puts newly unlocked ones in

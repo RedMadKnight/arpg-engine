@@ -325,7 +325,9 @@ func hero_stats(actor: String, level: int, bonus := {}) -> Dictionary:
 		s[i] += float(bonus.get(STAT_NAMES[i], 0))
 	var per_vit := float(experience[clampi(level, 1, experience.size()) - 1]["life_per_vitality"]) if not experience.is_empty() else 10.0
 	var out := {"life": float(h["life"]) + float(h["life_per_level"]) * (level - 1) + s[3] * per_vit,
-			"primary": STAT_NAMES[clampi(int(h["primary_attribute"]), 0, 2)], "class": String(h["name"])}
+			"primary": STAT_NAMES[clampi(int(h["primary_attribute"]), 0, 2)], "class": String(h["name"]),
+			# the class's critical hit chance (HeroData +0xAC, at most its cap +0xB0: 5%, 75%)
+			"crit_chance": clampf(float(h.get("crit_percent_base", 0.0)), 0.0, maxf(float(h.get("crit_percent_cap", 1.0)), 0.0))}
 	for i in 4:
 		out[STAT_NAMES[i]] = int(s[i])
 	return out

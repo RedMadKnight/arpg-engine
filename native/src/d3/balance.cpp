@@ -222,6 +222,9 @@ bool parse_balance(const uint8_t *data, size_t size, const std::string &build, B
 				h.life = v.f32(row + 0x64);
 				h.life_per_level = v.f32(row + 0x68);
 				h.resource = v.f32(row + 0x78);
+				h.crit_damage_cap = v.f32(row + 0xA8);
+				h.crit_percent_base = v.f32(row + 0xAC);
+				h.crit_percent_cap = v.f32(row + 0xB0);
 				out.heroes.push_back(h);
 			}
 		} else if (out.type == BALANCE_AFFIXES) {

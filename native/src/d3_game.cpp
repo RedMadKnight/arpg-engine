@@ -524,6 +524,9 @@ Dictionary D3Game::balance_info(const String &name) {
 			d["life"] = h.life;
 			d["life_per_level"] = h.life_per_level;
 			d["resource"] = h.resource;
+			d["crit_damage_cap"] = h.crit_damage_cap;
+			d["crit_percent_base"] = h.crit_percent_base;
+			d["crit_percent_cap"] = h.crit_percent_cap;
 			rows.push_back(d);
 		}
 		out["heroes"] = rows;

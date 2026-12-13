@@ -154,12 +154,14 @@ struct SalvageLevel {
 // A hero class (type 7, heroes: slot 0x98, 264-byte rows; HeroData): male and female actors (+0x18,
 // +0x1C), the attribute that drives its damage (+0x48: 0 strength, 1 dexterity, 2 intelligence, as
 // d3sno's enum lists the attributes), strength, dexterity, intelligence and vitality at level 1
-// (+0x54..+0x60), life (+0x64) and life per level (+0x68), primary resource base (+0x78).
+// (+0x54..+0x60), life (+0x64) and life per level (+0x68), primary resource base (+0x78), and the
+// critical hit's damage cap (+0xA8), chance at base (+0xAC) and chance cap (+0xB0) (d3sno's HeroData).
 struct Hero {
 	std::string name;
 	int32_t male = -1, female = -1, primary_attribute = -1;
 	float stats[4] = { 0, 0, 0, 0 };
 	float life = 0, life_per_level = 0, resource = 0;
+	float crit_damage_cap = 0, crit_percent_base = 0, crit_percent_cap = 0;
 };
 
 // A label (type 11, labels: slot 0xB8, 32-byte rows): its name and index (+0x18).

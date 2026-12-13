@@ -960,7 +960,7 @@ look. Below, "left" is the Browser tab and "right" the other tabs.
   Greyed-out animations are in the animation set but not in the export.
 - **Outfit** (d3sno 0.29 or later): an appearance holds every variant of a character. Choose a
   look, an armour style for each body slot and a hair style (the hair as cut under a helmet: the
-  helmet itself is a separate actor, not yet attached); the viewer draws the matching parts
+  helmet itself is a separate actor, attached under **Attached** below); the viewer draws the matching parts
   with that look's textures. It starts with nothing equipped, in the actor's own look. With an
   older export every part is drawn, and the **Parts** list switches them by hand.
 - **Attached** (d3sno 0.30 or later): a helmet, shoulder pads, weapons, a shield or a quiver are
@@ -1310,13 +1310,12 @@ out), and a first hit gains Resource Gained On First Hit (0x5079B). A skill whos
 no weapon damage (a shout, an armour, Blinding Flash) hits nothing and gains its resource at once. With no skill
 in the right button's slot it swings the weapon as before. **T** (or the portal button) plays the
 recall power's animation (`UseStoneOfRecall`) and opens a town portal (`g_Portal_TownPortal`, with
-its particles) a few steps before the hero; it leads nowhere yet. The globes are the game's too:
+its particles) a few steps before the hero (where it leads: "The hero's town portal" above). The globes are the game's too:
 `2DUI_HealthGlobe_Classic` for life and each class's `2DUI_<Class>ResourceGlobe` (orange Fury,
 blue Mana...), 60 frames each played at 20 a second (our rate) and cut from the top to the
 amount left. Our own, not the game data's: the classes' resources (Fury, Arcane Power...: names
 and maxima as the game shows them; Fury and Wrath start empty and ebb after 4 s without a skill,
-the others refill by 6% a second), the hero's life (always full: monsters do not fight back
-yet), the contact moment and reach, and what a skill does besides its animation and a hit (its
+the others refill by 6% a second), the contact moment and reach, and what a skill does besides its animation and a hit (its
 projectiles and effects come later).
 
 **Combat** (begun). A foe is a monster or critter whose monster file (`.mon`, linked by the

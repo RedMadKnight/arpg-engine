@@ -9262,7 +9262,9 @@ func _hero_dies() -> void:
 	var key := _hero_tagged(g, [TAG_DEATH]) if g != null else &""
 	if key != &"":
 		_play_blended(walker_player, key, ACT_BLEND)
-	_status("the hero has died: it stands again at its start in %d s" % int(RESPAWN_AFTER))
+	# in a game the death window's own title says it (DeathMenu.ui, "You have died."), the line is cleared
+	_status("the hero has died: it stands again at its start in %d s" % int(RESPAWN_AFTER)
+			if current_hero.is_empty() else "")
 	deaths += 1
 	var this_death := deaths
 	death_left = RESPAWN_AFTER
@@ -9310,7 +9312,7 @@ func _hero_respawns() -> void:
 		resource = float(resource_spec[1])
 	hero_dead = false
 	walker_player.play(&"idle", 0.1)
-	_status("the hero stands again at its start")
+	_viewer_status("the hero stands again at its start")
 
 
 ## Whether a wandering monster or critter sees the hero: within NOTICE_REACH on the ground and not

@@ -33,6 +33,7 @@ const UiDialogLib := preload("res://viewer/ui_dialog.gd")
 # the plates of the bar's slots: the right mouse button, then keys 1 to 4 (the left button is the
 # hero's move and attack, not a skill of ours)
 const PLATES := ["skillrightmouse", "skillaction1", "skillaction2", "skillaction3", "skillaction4"]
+const TITLE_AT := 21.0  # the title plaque's top below the window's, canvas units (measured: ours)
 const DIALOG_SKIP := ["ActiveSkillSelect", "SkillTemplate", "PassiveTemplate", "CategoryPassiveSkillContainer",
 		"SelectedPassive1", "SelectedPassive2", "SelectedPassive3", "SelectedPassive4", "SkillLeftMouse"]
 
@@ -164,6 +165,12 @@ func _use_dialog() -> bool:
 	shade.bg_color = Color(0.04, 0.03, 0.02, 0.92)
 	chooser.add_theme_stylebox_override("panel", shade)
 	var r: Rect2 = dialog.call("canvas_rect", "skillslist")
+	# the title on the frame's plaque: the file has none (the game's code writes it); ours in the
+	# inventory title's look (Inventory.ui inventory_title: ExocetLight 12, its colour, capitals)
+	var head: Label = dialog.call("_label", {UiDialogLib.A_FONT: "ExocetLight", UiDialogLib.A_FONT_SIZE: 12,
+			UiDialogLib.A_FOREGROUND: -23808, UiDialogLib.A_CAPS: 1, UiDialogLib.A_JUSTIFY: 2})
+	head.text = _word("Skills")
+	dialog.place(head, Rect2(r.position + Vector2(0, TITLE_AT), Vector2(r.size.x, 17)))
 	dialog.place(chooser, Rect2(r.position + Vector2(66, 80), Vector2(r.size.x - 132, 330)))
 	var split := HBoxContainer.new()
 	chooser.add_child(split)

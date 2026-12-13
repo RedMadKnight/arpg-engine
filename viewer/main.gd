@@ -4611,6 +4611,9 @@ func _drop_treasure(g: Object, tc: String, at: Vector3) -> void:
 	for d: Dictionary in found:  # a wearable item rolled normal, magic or rare (loot.gd enchant)
 		if d.has("item"):
 			d["item"] = loot.call("enchant", d["item"], MONSTER_LEVEL)
+			if int(d["item"].get("quality", 0)) == 3:  # a legendary falls unidentified
+				d["item"] = (d["item"] as Dictionary).duplicate()
+				d["item"]["unidentified"] = 1
 	get_tree().create_timer(DROP_DELAY).timeout.connect(func() -> void:
 		for d: Dictionary in found:
 			_drop(g, d, at))
@@ -6681,7 +6684,7 @@ func replace_item(item: Dictionary, made: Dictionary) -> void:
 ## An item worn unlocks its look (unless flagged CannotUnlockTransmog, bit 13); the mystic gives an
 ## item ("look": a gbid) another unlocked look of the same kind (not one flagged CannotBeTransmogged,
 ## bit 12), for its TransmogCost.
-const ITEM_STATE_KEYS := ["enchants", "enchanted_slot", "worn", "look"]
+const ITEM_STATE_KEYS := ["enchants", "enchanted_slot", "worn", "look", "unidentified"]
 const DEATH_WEAR := 0.1
 const REPAIR_HIGH_LEVEL := 60
 const FLAG_CANNOT_TRANSMOG := 1 << 12
@@ -6883,7 +6886,23 @@ func _take_from_bag(item: Dictionary, whole := true) -> void:
 
 ## Equips a carried item: its slot's old item (and, for a two-handed weapon, the other hand's)
 ## goes back to the backpack.
+## A carried legendary that fell unidentified made known: its attributes shown, it can be worn. The
+## game takes a moment of casting for it; ours is at once.
+func identify(item: Dictionary) -> void:
+	for e: Dictionary in carried:
+		if e["item"] == item:
+			var made := item.duplicate()
+			made.erase("unidentified")
+			e["item"] = made
+			_status("%s: %s" % [_word("Identify"), _item_name(made)])
+			_save_hero()
+			return
+
+
 func equip(item: Dictionary, want_slot := -1) -> void:
+	if int(item.get("unidentified", 0)) == 1:
+		_status("%s: %s" % [_item_name(item), _word("Unidentified")])
+		return
 	var slots := _slots_for(item)
 	if slots.is_empty():
 		_status(_word("You cannot equip that item"))
@@ -7011,6 +7030,9 @@ func use_carried(item: Dictionary) -> void:
 	if not socket_gem.is_empty():
 		socket_gem = {}
 		_status(_word("Cancel"))
+		return
+	if int(item.get("unidentified", 0)) == 1:
+		identify(item)
 		return
 	if loot != null and loot.call("is_gem", item):
 		begin_socket(item)
@@ -7233,6 +7255,9 @@ func item_text(item: Dictionary) -> String:
 		lines.append(_word("Quest Items"))
 	elif int(item.get("quality", 0)) > 0:  # its quality in the game's words
 		lines.append(_word(["", "Magic", "Rare", "Legendary"][clampi(int(item["quality"]), 0, 3)]))
+	if int(item.get("unidentified", 0)) == 1:  # its attributes not known yet: a right click shows them
+		lines.append(_word("Unidentified"))
+		return "\n".join(lines)
 	var bonus: Dictionary = loot.call("item_stats", item) if loot != null else item.get("stats", {})
 	for pair: Array in [["Strength", "strength"], ["Dexterity", "dexterity"], ["Intelligence", "intelligence"],
 			["Vitality", "vitality"], ["Armor", "armor"], ["Damage", "damage_bonus"], ["Life per Hit", "life_on_hit"]]:

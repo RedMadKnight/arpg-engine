@@ -619,8 +619,11 @@ recipes flagged 1 are offered only once learned) and unlocks its looks (INV_Craf
 An item worn unlocks its own look unless flagged CannotUnlockTransmog; the mystic's Transmogrify tab
 gives a worn item (not flagged CannotBeTransmogged) another unlocked look of the same kind, from the
 look's TransmogUnlockCrafterLevel, for the item's TransmogCost (X1_UI_Panel_Mystic_Transmog); the
-hero is dressed in the looks. Wear, looks and learned recipes are saved with the hero. Not done yet:
-the jeweler's sockets and identifying.
+hero is dressed in the looks. Wear, looks and learned recipes are saved with the hero. A legendary
+that a monster drops falls unidentified: its tooltip shows its name, type, armour or damage and
+"Unidentified" (the game's word), it cannot be worn, and a right click in the bag identifies it (the
+game casts for a moment; ours is at once); the mark is saved with the item. Not done yet: the
+jeweler's sockets.
 
 **The vendor's and artisans' windows** use the game's own art (`viewer/window_art.gd`): a vendor's
 2DUIVendor_Shop window with its X, the goods' tabs as the 2DUITabs side tabs; the artisans in the

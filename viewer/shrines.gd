@@ -1,6 +1,7 @@
 extends Node
 ## Shrines and the health well: what a shrine gives is ours, after its name (the game's shrine
-## powers are not read). A shrine is used once; its own light goes out, the game's activation
+## powers are not read). A used shrine's own light goes out until it renews SHRINE_REFILL seconds
+## later (ours) and can be used again; the game's activation
 ## effects (shrine_activate_*_Global) flare on it with its sound (Object_shrine_activate), and the
 ## hero wears the game's shrine buff effects (actor_shrine_buff_*) while the buff lasts. A health
 ## well fills the hero's life and fills again WELL_REFILL seconds later.
@@ -15,7 +16,7 @@ extends Node
 
 var main: Node
 var buffs := {}    # kind -> {"until": time, "fx": [nodes on the hero]}
-var used := {}     # a well -> when it is full again
+var used := {}     # a well or a shrine -> when it can be used again
 
 const BUFF_TIME := 120.0
 const BLESSED_TAKEN := 0.75
@@ -24,6 +25,7 @@ const FORTUNE_GOLD := 0.25
 const FRENZIED_SPEED := 1.25
 const HOARD_GOLD := Vector2i(10, 40)
 const WELL_REFILL := 60.0
+const SHRINE_REFILL := 180.0
 const KINDS := ["Blessed", "Enlightened", "Fortune", "Frenzied", "Hoarder", "Reloaded", "Skill"]
 const P := "Particle\\"
 const ACTIVATE := [P + "shrine_activate_castBeams1_Global.prt", P + "shrine_activate_crystals_Global.prt",
@@ -74,12 +76,12 @@ func use(piece: Node3D) -> bool:
 		_on_hero(HEAL_ON_HERO, 2.0)
 		main.call("_status", name)
 		return true
-	if piece.get_meta("shrine_used", false):
+	if _now() < float(used.get(piece, 0.0)):
+		main.call("_status", "%s: %d s" % [name, ceili(float(used[piece]) - _now())])
 		return true
+	used[piece] = _now() + SHRINE_REFILL
 	piece.set_meta("shrine_used", true)
-	for n: Node in piece.find_children("*", "Node3D", true, false):  # its light goes out
-		if n.get_script() != null and n.has_method("emit_from"):
-			(n as Node3D).visible = false
+	_light(piece, false)  # its light goes out until it renews
 	_flare(piece)
 	if buffs.has(kind):
 		_free(buffs[kind]["fx"])
@@ -157,8 +159,20 @@ func _free(nodes: Array) -> void:
 			(n as Node).queue_free()
 
 
+func _light(piece: Node3D, on: bool) -> void:
+	for n: Node in piece.find_children("*", "Node3D", true, false):
+		if n.get_script() != null and n.has_method("emit_from"):
+			(n as Node3D).visible = on
+
+
 func _process(_delta: float) -> void:
 	var now := _now()
+	for piece: Variant in used.keys():  # a shrine renewed: its light back on
+		if not is_instance_valid(piece):
+			used.erase(piece)
+		elif (piece as Node3D).get_meta("shrine_used", false) and now >= float(used[piece]):
+			(piece as Node3D).set_meta("shrine_used", false)
+			_light(piece, true)
 	for kind: String in buffs.keys():
 		if now >= float(buffs[kind]["until"]):
 			_free(buffs[kind]["fx"])

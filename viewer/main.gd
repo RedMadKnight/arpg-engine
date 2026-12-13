@@ -2213,6 +2213,8 @@ const GOLD_REACH := 3.0
 const DROP_SPREAD := 4.0
 const DROP_DELAY := 0.6
 const DROP_NAME_HEIGHT := 1.2
+const DROP_NAME_NEAR := 4.0   # drops this near have their names stacked (ours)
+const DROP_NAME_STEP := 34.0  # one name's height, in the label's pixels (font 28 and its outline)
 var resource := 0.0
 var resource_spec: Array = ["Resource", 100.0, Color.GRAY, false]  # skills.gd RESOURCES
 var resource_kind := ""       # the resource `resource` holds ("" none yet)
@@ -4822,6 +4824,14 @@ func _drop(g: Object, d: Dictionary, at: Vector3) -> void:
 	label.outline_size = 8
 	label.modulate = Color(0.95, 0.85, 0.4) if d.has("gold") else quality_colour(it)
 	label.position = Vector3(0, 0, DROP_NAME_HEIGHT)
+	# stacked over the names of the drops already lying within DROP_NAME_NEAR (ours: the game sorts its
+	# names into a column too); in the label's pixels, so a step stays one line at any zoom
+	var below := 0
+	for other: Node3D in drops:
+		if is_instance_valid(other) and not (other.get_meta("loot") as Dictionary).has("globe") \
+				and _flat_distance(other.position, piece.position) < DROP_NAME_NEAR:
+			below += 1
+	label.offset = Vector2(0, below * DROP_NAME_STEP)
 	label.name = "Label"
 	label.visible = bool(_setting("item_labels", true)) and not d.has("globe")  # a globe has no name shown
 	piece.add_child(label)

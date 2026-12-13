@@ -575,7 +575,8 @@ during the first quest. Taken, the page is read aloud and kept as read with the 
 from the items table (the journal's first three parts) are found by their actor's name hash (an
 item's gbid is the hash33 of its lower-case name). Transmog rows (item flag 27) never drop.
 A drop flies in an arc from where it fell from and lands on open ground in the hero's own walkable
-area (never inside a wall or on a ledge out of reach); its name shows once it lands, and a click on
+area (never inside a wall or on a ledge out of reach); its name shows once it lands (over the names
+of the drops already lying within 4 units, one line up for each: ours), and a click on
 it goes before the lectern or rack beside it (ours). A page taken is read aloud: a page's line has
 no length of its own, so its bank's samples go in order when they are as many as the lines (ours).
 Whatever was opened or broken stays so, once only: a second click gives nothing, and the hero's save

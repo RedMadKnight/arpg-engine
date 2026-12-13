@@ -369,16 +369,23 @@ func set_resource(name: String, value: float, maximum: float, colour: Color) -> 
 	resource_globe.tooltip_text = "%s %d / %d" % [name, int(value), int(maximum)]
 
 
-## The attacked creature's name and life (shown for TARGET_SHOWN seconds; dead at 0). An elite, a
-## unique or a boss: its name in its rank's colour, its affixes under it, a wider bar.
+## The attacked creature's name and life (shown for TARGET_SHOWN seconds; gone at once when it dies,
+## as in the game). An elite, a unique or a boss: its name in its rank's colour, its affixes under it,
+## a wider bar.
 func set_target(name: String, value: float, maximum: float, colour := Color.WHITE, line := "", big := false,
 		rank := "") -> void:
+	if value <= 0.0:
+		for k: String in frame_bars:
+			(frame_bars[k]["bar"] as Control).visible = false
+		target_box.visible = false
+		target_until = 0.0
+		return
 	if not frame_bars.is_empty():
 		var kind := "minion" if rank == "minion" else ("normal" if rank.is_empty() else "special")
 		for k: String in frame_bars:
 			(frame_bars[k]["bar"] as Control).visible = k == kind
 		var parts: Dictionary = frame_bars.get(kind, frame_bars.values()[0])
-		(parts["name"] as Label).text = name if value > 0.0 else name + " (dead)"
+		(parts["name"] as Label).text = name
 		(parts["name"] as Label).add_theme_color_override("font_color", colour)
 		(parts["affixes"] as Label).text = line
 		var fill := parts["fill"] as Range
@@ -387,7 +394,7 @@ func set_target(name: String, value: float, maximum: float, colour := Color.WHIT
 		target_box.visible = false
 		target_until = Time.get_ticks_msec() / 1000.0 + TARGET_SHOWN
 		return
-	target_name.text = name if value > 0.0 else name + " (dead)"
+	target_name.text = name
 	target_name.add_theme_color_override("font_color", colour)
 	target_name.add_theme_font_size_override("font_size", 22 if big else 16)
 	target_line.text = line

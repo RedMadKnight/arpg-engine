@@ -2324,7 +2324,7 @@ func _pick_slot_skill(i: int) -> void:
 		menu.add_item("%s (level %d)" % [s["name"], s["unlock_level"]], k)
 		menu.set_item_disabled(menu.item_count - 1, int(s["unlock_level"]) > hero_level)  # locked yet
 	menu.id_pressed.connect(func(k: int) -> void:
-		skill_slots[i] = String(hero_powers[k]["power"])
+		_put_skill(i, String(hero_powers[k]["power"]))
 		_show_slots(g))
 	menu.popup_hide.connect(menu.queue_free)
 	hud.add_child(menu)
@@ -5222,7 +5222,7 @@ func _play_hero(hero: Dictionary) -> void:
 	var skills: Array = hero.get("skills", [])
 	for i in mini(skills.size(), skill_slots.size()):
 		if not String(skills[i]).is_empty() and skill_unlocked(String(skills[i])):
-			skill_slots[i] = String(skills[i])
+			_put_skill(i, String(skills[i]))  # a save from before kept no skill twice
 	_show_slots(g)
 	_hero_progress(g, true)
 	dev_window.visible = false
@@ -7502,8 +7502,17 @@ func assign_skill(slot: int, power: String) -> void:
 	if not skill_unlocked(power):
 		_status("%s: %s" % [_skill_name(power), _word_filled("Required Level {c_white}{s1}{/c}", [skill_level(power)])])
 		return
-	skill_slots[slot] = power
+	_put_skill(slot, power)
 	_show_slots(g)
+
+
+## A skill goes in a slot; one already in another slot swaps places with what the slot held, so no
+## skill is on the bar twice (as the game's skill bar does).
+func _put_skill(slot: int, power: String) -> void:
+	var was := skill_slots.find(power)
+	if was >= 0 and was != slot:
+		skill_slots[was] = skill_slots[slot]
+	skill_slots[slot] = power
 
 
 func skill_icon(power: String) -> Texture2D:

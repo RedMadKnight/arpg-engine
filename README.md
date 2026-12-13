@@ -424,6 +424,18 @@ buff effects for 120 seconds: Blessed (damage taken x0.75), Enlightened (+25% ex
 Frenzied (attack speed x1.25), Hoarder (kills spill gold), Reloaded (skills cost nothing). The well
 fills the hero's life and fills again a minute later.
 
+**The game's globals** (`viewer/globals.gd`, `Globals\globals.glo` at d3sno stage 43's places, Switch
+layout: the definition record at 0x10 and its server data, the pair at record 0x18) set what the
+engine guessed before: a sold item's share of its price (6%), a health potion's heal (60% of life),
+the health globe's drop chances (1% from a foe, 10% from an elite, a unique or a boss), a champion's
+and a rare's life (the difficulty's elite life scalar, 2.0) and a unique's and a boss's (its unique and
+boss scalar, 1.0 to 1.1), the legendary chance's multiplier by difficulty (1.0 to Master, 1.15 at
+Torment I, up to 8.29 at XIII), the minimap's reveal radius (65), and the durability and repair
+values. Ours still: the base legendary chance, a globe's heal, the minions', uniques' and bosses'
+damage and experience multipliers. Read but not used yet: crit damage, chill and bleed, the
+resurrection timers, the spender and overkill globe chances, the gold pickup radius, the cooldown
+minimum.
+
 **Skills by level, bound keys, the potion belt**: the bar holds only the skills the hero's level has
 unlocked (each skill's unlock level from the class's kit); a level up puts newly unlocked ones in
 empty slots, and a locked one cannot be cast or put on the bar. Options, Key Bindings: the bar's
@@ -702,7 +714,7 @@ rolled at the hero's level once per built world (ours: the game rolls the goods 
 nMinutesToRerollVendorInventory, a server value not read). An item costs its Cost (item +0x48) and
 its affixes' Cost (affix +0x54) times the vendor's Price Markup (actor tag 0x41000); a left click
 buys it when the gold and the backpack's room allow, a right click on a carried item sells it for its
-SellOverrideCost (item +0x54) or else a fifth of its price (ours), quest items excepted. Items
+SellOverrideCost (item +0x54) or else the globals' share of its price (flSellPricePercent, 6%), quest items excepted. Items
 are dragged too: from the shop into the backpack or onto the doll (bought), from the backpack or
 the doll onto the shop (sold); in the inventory, within the backpack (onto another item they swap
 places), onto a slot of the doll (put on there), from the doll into the backpack (taken off there)

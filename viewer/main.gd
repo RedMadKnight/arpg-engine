@@ -167,7 +167,11 @@ var monster_health := PackedFloat32Array()  # per level from 1
 ## scalars, and gold find and experience bonus, not used yet). Their names are ours, as the game shows
 ## them (the table has none); the first, Normal, at first.
 var handicaps: Array = []     # [{health, damage, magic_find, gold_find, xp_bonus}]
-var difficulty := 0
+var difficulty := 0:
+	set(v):
+		difficulty = v
+		if loot != null:
+			loot.set("difficulty", v)  # the legendary chance's multiplier (globals)
 const DIFFICULTY_NAMES := ["Normal", "Hard", "Expert", "Master", "Torment I", "Torment II", "Torment III",
 		"Torment IV", "Torment V", "Torment VI", "Torment VII", "Torment VIII", "Torment IX", "Torment X",
 		"Torment XI", "Torment XII", "Torment XIII", "Torment XIV", "Torment XV", "Torment XVI"]
@@ -4699,6 +4703,7 @@ func _hero_progress(g: Object, full: bool) -> void:
 		return
 	if loot == null or loot.get("g") != g:
 		loot = LootLib.new(g)
+		loot.set("difficulty", difficulty)
 	hero_stats = loot.call("hero_stats", player_choice, hero_level, attribute_bonus(true))
 	var cls: Dictionary = loot.call("hero_class", player_choice)
 	loot.set("player", {"class": (loot.get("heroes") as Array).find(cls), "level": hero_level,
@@ -4749,7 +4754,9 @@ func _reward(g: Object, piece: Node3D) -> void:
 	_gain_xp(g, int(float(loot.call("kill_xp", MONSTER_LEVEL, float(hard.get("xp_bonus", 0.0)) + float(gear_stats().get("xp_bonus", 0.0)) + shrine_xp)) * float(scale[2])))
 	if shrines != null:
 		shrines.call("killed", piece)  # Hoarder
-	if randf() < (1.0 if rank in [ElitesLib.BOSS, ElitesLib.UNIQUE, ElitesLib.CHAMPION, ElitesLib.RARE] else GLOBE_CHANCE):
+	var special := rank in [ElitesLib.BOSS, ElitesLib.UNIQUE, ElitesLib.CHAMPION, ElitesLib.RARE, ElitesLib.MINION]
+	if randf() < (global_value("special_monster_globe_drop_chance", 1.0) if special
+			else global_value("base_globe_drop_chance", GLOBE_CHANCE)):
 		_drop_globe(g, piece.position)
 	var mon := String((g.call("actor_info", String(piece.get_meta("actor", ""))) as Dictionary).get("monster", ""))
 	var m: Dictionary = g.call("monster_info", mon) if not mon.is_empty() and g.call("has", mon) else {}
@@ -5077,8 +5084,9 @@ func _take_gold_near() -> void:
 
 
 ## A health globe (the game's HealthGlobe1 item and its HealthGlobe actor) falling where a foe died,
-## DROP_DELAY later: one in GLOBE_CHANCE from a foe, always from an elite; walked over, it heals
-## GLOBE_HEAL of the hero's life. The chance and the healing are ours (the game's are not read).
+## DROP_DELAY later: by the globals' chances (globals.glo: 1% from a foe, 10% from a special one: an
+## elite, a unique, a boss); walked over, it heals GLOBE_HEAL of the hero's life. The healing is ours,
+## and GLOBE_CHANCE when the globals are not read.
 const GLOBE_CHANCE := 0.12
 const GLOBE_HEAL := 0.2
 const GLOBE_EFFECT := "HealthBall"  # the effect group HealthGlobe's events play (group 14, handle 18852)
@@ -5315,6 +5323,7 @@ func _dress_menus() -> void:
 		quest_tracker.call("use_game")  # the game's quest tracker (EventText.ui)
 	if loot == null:
 		loot = LootLib.new(native)
+		loot.set("difficulty", difficulty)
 	HeroesLib.use_game(native, loot.get("heroes"), Callable(loot, "level_xp"))  # heroes in the game's records
 	dev_window.theme = menus.theme_art
 	words = GameTextLib.new(native, name_locale)  # the menus in the chosen language, in the game's words
@@ -6209,7 +6218,11 @@ func _rank(piece: Node3D) -> String:
 ## A foe's life maximum: its monster's (by level and Health modifier), the difficulty's, its rank's.
 func _life_top(piece: Node3D) -> float:
 	_foe(piece)  # the monster's numbers, read once
-	return float(monster_specs[piece.get_meta("actor")][1]) * _scalar("health") * float(piece.get_meta("life_scale", 1.0))
+	var scale := float(piece.get_meta("life_scale", 1.0))
+	if not piece.has_meta("life_scale") and _rank(piece) in [ElitesLib.UNIQUE, ElitesLib.BOSS]:
+		var params: Dictionary = GlobalsLib.by_difficulty(game_globals().get("difficulty_params", []), difficulty, {})
+		scale = float(params.get("unique_boss_hp", 0.0)) if float(params.get("unique_boss_hp", 0.0)) > 0.0 else 1.0
+	return float(monster_specs[piece.get_meta("actor")][1]) * _scalar("health") * scale
 
 
 ## The bar at the top for a creature hit: its name, life, and (elites, uniques, bosses) colour, affixes.
@@ -6244,7 +6257,10 @@ func _watch_boss(delta: float) -> void:
 ## A monster of a pack made an elite: its rank, name and affixes; its life, damage (and with Fast, its
 ## speed) scaled; a light of its rank's colour at its feet (ours, as the game's glow).
 func _make_elite(piece: Node3D, rank: String, rolled: Array, name := "") -> void:
-	var scale: Array = ElitesLib.SCALES[rank]
+	var scale: Array = (ElitesLib.SCALES[rank] as Array).duplicate()
+	var params: Dictionary = GlobalsLib.by_difficulty(game_globals().get("difficulty_params", []), difficulty, {})
+	if rank in [ElitesLib.CHAMPION, ElitesLib.RARE] and float(params.get("elite_hp", 0.0)) > 0.0:
+		scale[0] = float(params["elite_hp"])  # the globals' elite life scalar of the difficulty
 	piece.set_meta("rank", rank)
 	piece.set_meta("affixes", rolled.map(func(a: Dictionary) -> String: return String(a["text"])))
 	piece.set_meta("life_scale", float(scale[0]))
@@ -6834,6 +6850,7 @@ func _preview_hero(actor: String, hero: Dictionary) -> void:
 		return
 	if loot == null:
 		loot = LootLib.new(g)
+		loot.set("difficulty", difficulty)
 	var kept := [player_choice, equipped, weapon_choice, armour_choice, walker]
 	player_choice = actor
 	equipped = {}
@@ -6947,7 +6964,7 @@ func _save_hero() -> void:
 	HeroesLib.write(current_hero)
 
 
-const POTION_HEAL := 0.6  # the share of life a health potion gives back (ours)
+const POTION_HEAL := 0.6  # without the globals: the share of life a health potion gives back (the globals' value)
 const POTION_COOLDOWN := 30.0  # seconds before a potion can be drunk again (ours)
 var potion_drunk := 0  # when the last potion was drunk (ticks ms), 0 never
 
@@ -7149,7 +7166,7 @@ func _slots_for(item: Dictionary) -> Array:
 ## A1_GenericVendor_Fence_InTown; a trailing _01 dropped when only the shorter name exists); each of
 ## its treasure entries is a tab, rolled at the hero's level once per built world (ours).
 const TAG_PRICE_MARKUP := 0x41000
-const SELL_SHARE := 0.2   # ours: a sold item gives a fifth of its price unless it names its own
+const SELL_SHARE := 0.2   # ours, without the globals: a sold item's share of its price (the game's: 6%)
 var vendor_stocks := {}   # vendor's place key -> [{"name", "goods"}]
 
 
@@ -7406,13 +7423,28 @@ var _globals_read := {}
 
 func item_globals() -> Dictionary:
 	if _globals_read.is_empty():
-		_globals_read = {"scale": 10, "repair": 0.02, "repair_high": 0.06, "damaged": 0.3, "sell": 0.0}
-		var g := _native_game()
-		var b: PackedByteArray = g.call("file_bytes", "Globals" + char(92) + "globals.glo") if g != null else PackedByteArray()
-		if b.size() >= 0x10 + 96:  # GlobalDefinition (record at 0x10), d3sno's layout
-			_globals_read = {"scale": b.decode_s32(0x10 + 88), "repair": b.decode_float(0x10 + 80),
-					"repair_high": b.decode_float(0x10 + 84), "damaged": b.decode_float(0x10 + 92)}
+		_globals_read = {"scale": 10, "repair": 0.02, "repair_high": 0.06, "damaged": 0.3}
+		var gl := game_globals()
+		if not gl.is_empty():
+			_globals_read = {"scale": int(gl["durability_scale"]), "repair": float(gl["repair_cost"]),
+					"repair_high": float(gl["repair_cost_high_level"]), "damaged": float(gl["items_damaged_threshold"])}
 	return _globals_read
+
+
+## The game's globals (globals.gd: globals.glo by d3sno stage 43's names), read once; {} without them.
+const GlobalsLib := preload("res://viewer/globals.gd")
+var _game_globals: Variant = null
+func game_globals() -> Dictionary:
+	if _game_globals == null:
+		var g := _native_game()
+		_game_globals = GlobalsLib.read(g.call("file_bytes", GlobalsLib.PATH)) if g != null and g.call("has", GlobalsLib.PATH) else {}
+	return _game_globals
+
+
+## A global's value, or `fallback` (ours) when the globals are not read.
+func global_value(key: String, fallback: float) -> float:
+	var v: Variant = game_globals().get(key)
+	return float(v) if v != null and float(v) > 0.0 else fallback
 
 
 func durability_max(item: Dictionary) -> int:
@@ -7541,7 +7573,7 @@ func item_price(item: Dictionary, markup := 1.0) -> int:
 
 func sell_price(item: Dictionary, _markup := 1.0) -> int:
 	var own := int(item.get("sell_override", 0))
-	return own if own > 0 else maxi(1, roundi(item_price(item) * SELL_SHARE))
+	return own if own > 0 else maxi(1, roundi(item_price(item) * global_value("sell_price_percent", SELL_SHARE)))
 
 
 func shop_traded(_item: Dictionary, gold_change: int) -> void:
@@ -7772,7 +7804,7 @@ func use_carried(item: Dictionary) -> void:
 			_status("%s: %d s" % [_item_name(item), ceili(wait)])
 			return
 		potion_drunk = Time.get_ticks_msec()
-		life = minf(life_max, life + POTION_HEAL * life_max)  # ours: the share of life a potion gives back
+		life = minf(life_max, life + global_value("health_potion_heal_percent", POTION_HEAL) * life_max)
 		_status("%s: %d / %d" % [_item_name(item), int(life), int(life_max)])
 		_show_progress()
 		return

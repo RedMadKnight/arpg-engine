@@ -33,7 +33,8 @@ const MINION := "minion"
 const UNIQUE := "unique"
 const BOSS := "boss"
 
-## rank -> [life, damage, experience] multipliers (ours)
+## rank -> [life, damage, experience] multipliers (ours; a champion's and a rare's life is the globals'
+## elite life scalar of the difficulty instead, 2.0, when they are read: main.gd _make_elite)
 const SCALES := {CHAMPION: [3.0, 1.5, 3.0], RARE: [4.0, 1.75, 5.0], MINION: [1.5, 1.2, 2.0],
 		UNIQUE: [1.0, 1.5, 5.0], BOSS: [1.0, 2.0, 10.0]}
 ## rank -> colour of its name, its bar, its light and its minimap dot (ours, as the game's look)

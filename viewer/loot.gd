@@ -42,6 +42,9 @@
 extends RefCounted
 
 const LEGENDARY_ODDS := 0.02
+## The globals' legendary chance multipliers by difficulty (globals.gd), set by main; the difficulty.
+var legendary_multipliers: Array = []
+var difficulty := 0
 ## Never a legendary drop: test only 8, deprecated 9, hardcore only 19, torment only 21, tiered loot
 ## run only 23 (as NEVER_DROPS).
 const NEVER_LEGENDARY := (1 << 8) | (1 << 9) | (1 << 19) | (1 << 21) | (1 << 23)
@@ -116,6 +119,9 @@ var player := {"class": -1, "female": false, "level": 1}
 
 func _init(game: Object) -> void:
 	g = game
+	var gpath := "Globals" + char(92) + "globals.glo"
+	if g != null and g.call("has", gpath):
+		legendary_multipliers = preload("res://viewer/globals.gd").read(g.call("file_bytes", gpath)).get("legendary_multipliers", [])
 	var bs := char(92)
 	var types: Array = []
 	for f: String in g.call("list", "GameBalance" + bs + "*.gam"):
@@ -382,12 +388,14 @@ static func is_legendary(row: Dictionary) -> bool:
 	return int(row.get("flags", 0)) & (FLAG_LEGENDARY | FLAG_UNIQUE) != 0
 
 
-## A dropped item: a wearable row is now and then a legendary instead (LEGENDARY_ODDS), else rolled
+## A dropped item: a wearable row is now and then a legendary instead (LEGENDARY_ODDS, ours, times the
+## globals' multiplier of the difficulty: 1.0 to Master, 1.15 at Torment I ... 8.29 at XIII), else rolled
 ## normal, magic or rare (a copy with its affixes); any other row as it is.
 func enchant(row: Dictionary, level := 0) -> Dictionary:
 	if not wearable(row):
 		return row
-	if randf() < LEGENDARY_ODDS:
+	if randf() < LEGENDARY_ODDS * float(legendary_multipliers[clampi(difficulty, 0, legendary_multipliers.size() - 1)]
+			if not legendary_multipliers.is_empty() else 1.0):
 		var leg := legendary(level if level > 0 else int(row.get("level", 1)))
 		if not leg.is_empty():
 			return leg

@@ -1,0 +1,66 @@
+extends RefCounted
+## The game's globals (Globals\globals.glo, Switch layout, at d3sno stage 43's places): the
+## GlobalDefinition record at 0x10 and its server data (the pair at record 0x18), named fields read.
+## {} when the file is missing or not the Switch layout.
+
+const PATH := "Globals\\globals.glo"
+const HEADER := 0x10
+const SERVER_PAIR := 0x18  # ptServerData: offset, size
+const SERVER_SIZE := 896
+const DIFFICULTY_PARAMS := 6
+const DIFFICULTY_STRIDE := 52
+const LEGENDARY_MULTIPLIERS := 17  # by difficulty: Normal, Hard, Expert, Master, Torment I to XIII
+
+## GlobalDefinition: name -> [offset, is a float]
+const DEFINITION := {
+	"sell_price_percent": [56, true], "repair_cost": [80, true], "repair_cost_high_level": [84, true],
+	"durability_scale": [88, false], "items_damaged_threshold": [92, true], "minimap_reveal_radius": [104, true],
+	"monster_crit_damage": [120, true], "player_crit_damage": [124, true],
+	"health_potion_heal_percent": [496, true], "rest_xp_bonus_percent": [516, true],
+}
+## GlobalServerData: name -> [offset, is a float]
+const SERVER := {
+	"chill_magnitude": [348, true], "chill_duration": [352, true], "chill_magnitude_player": [356, true],
+	"chill_duration_player": [360, true], "bleed_duration": [364, true], "hit_chance": [372, true],
+	"durability_loss_frequency": [380, true], "player_resurrection_timer": [384, true],
+	"hireling_resurrection_timer": [388, true], "player_ghost_duration": [392, true],
+	"health_globe_drop_distance": [448, true], "health_shrine_convert_chance": [456, true],
+	"base_gold_pickup_radius": [684, true], "cooldown_minimum": [696, true],
+	"minutes_to_reroll_vendor": [604, false], "base_globe_drop_chance": [608, true],
+	"spender_globe_drop_chance": [612, true], "special_monster_globe_drop_chance": [616, true],
+	"overkill_globe_drop_chance": [620, true], "global_elite_density": [760, true],
+}
+
+
+static func read(bytes: PackedByteArray) -> Dictionary:
+	if bytes.size() < HEADER + 1016 or bytes.decode_u32(0) != 0xDEADBEEF:
+		return {}
+	var out := {}
+	for k: String in DEFINITION:
+		out[k] = _value(bytes, HEADER + int(DEFINITION[k][0]), bool(DEFINITION[k][1]))
+	var at := HEADER + bytes.decode_s32(HEADER + SERVER_PAIR)
+	if bytes.decode_s32(HEADER + SERVER_PAIR + 4) != SERVER_SIZE or at + SERVER_SIZE > bytes.size():
+		return out
+	for k: String in SERVER:
+		out[k] = _value(bytes, at + int(SERVER[k][0]), bool(SERVER[k][1]))
+	var params: Array = []
+	for d in DIFFICULTY_PARAMS:
+		var p := at + 32 + DIFFICULTY_STRIDE * d
+		params.append({"elite_hp": bytes.decode_float(p + 32), "unique_boss_hp": bytes.decode_float(p + 36)})
+	out["difficulty_params"] = params
+	var legendary: Array = []
+	for d in LEGENDARY_MULTIPLIERS:
+		legendary.append(bytes.decode_float(at + 512 + 4 * d))
+	out["legendary_multipliers"] = legendary
+	return out
+
+
+static func _value(bytes: PackedByteArray, at: int, is_float: bool) -> Variant:
+	return bytes.decode_float(at) if is_float else bytes.decode_s32(at)
+
+
+## A difficulty's row of a by-difficulty list, the last for a higher one; `fallback` for none.
+static func by_difficulty(list: Array, difficulty: int, fallback: Variant) -> Variant:
+	if list.is_empty():
+		return fallback
+	return list[clampi(difficulty, 0, list.size() - 1)]

@@ -346,6 +346,26 @@ func _level_area_checks() -> void:
 		cnd[16 + 0x1A8 + k] = "Flag".unicode_at(k)
 	var c := LA.spawn_condition(cnd)
 	check(c["acts"] == [0, 400] and c["game_flags"] == ["Flag"], "a spawn condition: its act range and game flag")
+	var GL := preload("res://viewer/globals.gd")
+	var glo := PackedByteArray()
+	glo.resize(16 + 1016 + GL.SERVER_SIZE)
+	glo.encode_u32(0, 0xDEADBEEF)
+	glo.encode_float(16 + 56, 0.06)
+	glo.encode_float(16 + 496, 0.6)
+	glo.encode_s32(16 + GL.SERVER_PAIR, 1016)
+	glo.encode_s32(16 + GL.SERVER_PAIR + 4, GL.SERVER_SIZE)
+	var sd := 16 + 1016
+	glo.encode_float(sd + 608, 0.01)
+	glo.encode_float(sd + 32 + 32, 2.0)
+	glo.encode_float(sd + 512 + 4 * 4, 1.15)
+	var gv := GL.read(glo)
+	check(is_equal_approx(float(gv["sell_price_percent"]), 0.06) and is_equal_approx(float(gv["health_potion_heal_percent"]), 0.6)
+			and is_equal_approx(float(gv["base_globe_drop_chance"]), 0.01)
+			and is_equal_approx(float(gv["difficulty_params"][0]["elite_hp"]), 2.0)
+			and is_equal_approx(float(GL.by_difficulty(gv["legendary_multipliers"], 4, 1.0)), 1.15)
+			and is_equal_approx(float(GL.by_difficulty(gv["legendary_multipliers"], 40, 1.0)), 0.0),
+			"globals: the definition's and the server data's fields, by difficulty (the last for a higher one)")
+	check(GL.read(PackedByteArray([1, 2])).is_empty(), "globals: a short file is not read")
 
 
 func _lua_checks() -> void:

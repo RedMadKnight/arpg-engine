@@ -19,7 +19,7 @@ extends Control
 
 const SIZE := 200.0          # pixels
 const REACH := 70.0          # game units from the centre to an edge
-const REVEAL := 40.0         # game units around the hero explored
+const REVEAL := 40.0         # game units around the hero explored, without the globals (theirs: 65)
 const FOE_SEEN := 60.0       # foes this near the hero show as dots, not the whole level's (ours)
 const REFRESH := 0.1         # seconds between redraws
 const TILE := 64             # squares a side of a tile of the ground image
@@ -273,7 +273,7 @@ func _explore() -> void:
 	revealed_at = at
 	var square := float(walk.get("square"))
 	var c: Vector2i = walk.call("cell_of", walker.position)
-	var r := int(ceil(REVEAL / square))
+	var r := int(ceil((main.call("global_value", "minimap_reveal_radius", REVEAL) if main != null else REVEAL) / square))
 	var dirty := {}
 	for dy in range(-r, r + 1):
 		for dx in range(-r, r + 1):

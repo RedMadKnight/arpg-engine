@@ -203,7 +203,8 @@ next act's first quest waits and the hero is taken to that act's start (its star
 entrance; Act V at the Westmarch overlook, the only way into its intro world). Objectives met as the
 hero plays: an actor used (doors, levers, the crown: also the scripts' Gizmo Operate), a level area
 and a scene entered (the placed scene whose bounds hold the hero; also Player Entered Level Area), a
-monster killed in a level area, a timed event over (TimedEventStart). The scripts also hear Quest
+monster killed in a level area, a timed event over (TimedEventStart; its length is its TimedEvent
+`.tme` file's, ticks at 60 a second: Alcarnus' ritual 600 s, the Caldeum evacuation 180 s). The scripts also hear Quest
 Completed, Actor Health Entered Range (a monster's share of life coming into a range: the bosses'
 phases) and Timed Event Time Elapsed. Conductors run with the game's script library (HydraInit), as
 scripts do. Every Hydra call the game's scripts and conductors make is now there
@@ -1366,13 +1367,29 @@ use commands not made yet: custom multi-cell tiles, fields, perimeters). A layou
 puts its entrance as far from the exit as it can, like an exit from an entrance. **Encounters** (markers
 of type 10, `.enc`: after the 16-byte header a list of 16-byte options, an actor's SNO or -1 for
 nothing and its weight; our reading of the data) roll one of their options per marker, the same for a
-hero each time: book piles, doors, traps, gargoyles, chests. **Populations**: a generated level's
-level areas (`.lvl`) list their monsters in 32-byte entries (SNO group, SNO, rank: 0 normal, 4 unique,
-1 and 2 not read; fewest and most of a pack; our reading of the data); once the hero stands in the
-level, packs of the normal entries are scattered over the walkable ground and each unique has a
-chance. Ours: one pack per 3000 square units, at most 30, 45 units from the arrival and from each
-other, a 35% chance per unique, the seed; they come back when the level is built again (kills are
-not kept). The camera is isometric: drag or W/A/S/D (arrows) to move, the wheel to zoom,
+hero each time: book piles, doors, traps, gargoyles, chests. **Level areas** (`.lvl`,
+`viewer/level_areas.gd`, at d3sno stage 42's places; Switch and X360, not the PS3's older layout) are
+read whole: their gizmo spawns and their spawn populations, each following another area's when it
+names one (an override). **Gizmo locations** (markers of types 50 to 101: locations 0 to 51) become
+what their scene's level area spawns there: each entry takes a count of the location's markers
+between its fewest and most (none for 0 and 0; the Tristram fields' health wells, 1 to 2 or 0),
+each kept by its no-spawn chance (a resplendent chest's 99%), one of its weighted choices on each (an
+actor, or an encounter rolled as the world's own); an entry for a quest only once the quest is under
+way. Adventures (`.adv`: a marker set placed there) are not placed yet. The random shrines of
+`shrines.gd` are put only where the level areas place none. **Populations**: once the hero stands in
+a world, each of its level areas picks one population by weight (areas sharing one roll it once),
+that its spawn groups by type (all of type 0 for -1; of champions, rares and uniques its pick count,
+at random), each group by its chance and its condition; a group spawns its exact count of packs, or
+packs by its density over the walkable ground. A pack is the group's monsters, each a count between
+its fewest and most spread around its spot, of their rarity: champions share their affixes, a rare
+leads minions of its kind, a unique once a world. Only the monster teams' groups. **Spawn conditions**
+(`.cnd`): the game is in story mode, so a condition's act range must hold the hero's act (0, 100 ...
+400; the open world's 3000 is never met) and the game flags it names must be set: the cathedral's
+story-mode groups spawn, its open-world groups and the anniversary event's (P43) do not. A condition
+with any other test is not met (ours: not evaluated). Ours: a density of 1.0 is a pack in 10000
+walkable square units; at most 60 density packs a world, 30 units from the arrival and each other;
+2 to 4 minions a rare; the seed; they come back when the world is built again (kills are not kept).
+The cathedral's first level: about 110 monsters, three of them champions. The camera is isometric: drag or W/A/S/D (arrows) to move, the wheel to zoom,
 Q/E to turn by 90 degrees, F to frame the whole world. It follows the hero (closer in, smoothly);
 only C or the "Camera follows the hero" switch unpins and pins it again (keeping the zoom and
 the turn): while it is pinned, a drag, W/A/S/D and F leave the view where it is, and clicks walk the

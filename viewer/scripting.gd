@@ -200,6 +200,14 @@ static func _float_bits(v: int) -> float:
 var timed := {}
 
 
+## A timed event's length in seconds, from its TimedEvent .tme file (level_areas.gd); 0 when none.
+func _timed_length(name: String) -> float:
+	var path := "TimedEvent" + char(92) + name + ".tme"
+	if name.is_empty() or not g.call("has", path):
+		return 0.0
+	return maxf(preload("res://viewer/level_areas.gd").timed_seconds(g.call("read", path)), 0.0)
+
+
 func _timed_tick(now: int) -> void:
 	for name: String in timed.keys():
 		var t: Array = timed[name]
@@ -1856,14 +1864,16 @@ func _more_hydra(h: Lua.LuaTable) -> void:
 	h.set_value("TimedEventStart", func(a: Array) -> Array:  # (timed event, seconds?): it runs out later
 		var ev: Variant = Lua._arg(a, 0)
 		var name := Lua.to_text(ev)
-		var secs := 60.0  # ours, when no length is given
-		for x in a.slice(1):
-			if x is float and x > 0.0:
-				secs = x
-				break
 		var handle := int(ev) if ev is float else int(g.call("sno_handle", 55, name))
 		if ev is float:
 			name = String(g.call("sno_name", 55, int(ev)))
+		var secs := _timed_length(name)  # its TimedEvent file's duration
+		if secs <= 0.0:
+			secs = 60.0  # ours, when the file gives none
+			for x in a.slice(1):
+				if x is float and x > 0.0:
+					secs = x
+					break
 		timed[name] = [Time.get_ticks_msec() + int(secs * 1000.0), handle]
 		_note("timed event %s: %d s" % [name, int(secs)])
 		return [])

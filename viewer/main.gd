@@ -1117,12 +1117,18 @@ func _show_native_world(name: String) -> void:
 	shown_world = name
 	script_entries = []
 	population_due = {}
-	if w.has("dungeon"):  # a generated level: its level areas' populations once the hero stands in it
-		var areas := {}
+	var due_areas := {}  # its level areas' populations, once the hero stands in it
+	if w.has("dungeon"):  # a generated level: the level areas of its placed pieces
 		for p: Dictionary in (w["dungeon"] as Dictionary).get("placed", []):
 			if int(p.get("area", -1)) > 0:
-				areas[int(p["area"])] = true
-		population_due = {"world": name, "areas": areas.keys()}
+				due_areas[String(g.call("sno_name", LevelAreas.GROUP_AREA, int(p["area"])))] = true
+	else:
+		for sc: Dictionary in w.get("scenes", []):
+			for a: String in sc.get("level_areas", []):
+				due_areas[a.get_file().get_basename()] = true
+	due_areas.erase("")
+	if not due_areas.is_empty():
+		population_due = {"world": name, "areas": due_areas.keys()}
 	var root := Node3D.new()
 	root.name = "World"
 	fade_parts.clear()
@@ -1186,7 +1192,8 @@ func _show_native_world(name: String) -> void:
 	var animated := 0
 	var symbols := 0
 	var actor_apps := {}
-	var marks: Array = _campaign_marks(_resolve_encounters(g, name, w.get("markers", [])))
+	var marks: Array = _campaign_marks(_resolve_encounters(g, name,
+			_resolve_gizmo_locations(g, name, scenes, w.get("markers", []))))
 	_find_waypoints(g, name, scenes, marks)
 	var marked := 0
 	for m: Dictionary in marks:
@@ -6126,52 +6133,31 @@ func _check_ways() -> void:
 
 ## The hero come through a way whose start location has a Portal Taken Anim Tag: that animation of its
 ## anim set played once when the loading screen has gone (Jump Down Land: it drops into the cathedral).
-## A level area's population (LevelArea .lvl, SNO group 22): its 32-byte entries [SNO group, SNO, rank
-## (0 normal, 1 and 2 not read, 4 unique), fewest, most, two values not read, 1.0] (our reading of the
-## data), found by their shape. Kept by handle: [[actor path, rank, fewest, most]] of monsters.
-var population_cache := {}
-var population_due := {}  # {"world", "areas"} of a generated level not yet peopled
-const POPULATION_AREA := 3000.0  # ours: walkable square units per pack
-const POPULATION_PACKS := 30     # ours: at most, a level
-const POPULATION_KEEP := 45.0    # ours: no pack this near the hero's arrival, or another pack
-const POPULATION_UNIQUE := 0.35  # ours: the chance each unique of the list is there
-const POPULATION_CHAMPION := 0.08  # ours: the chance a pack is a champion pack
-const POPULATION_RARE := 0.06      # ours: the chance a pack is a rare with its minions
-const CHAMPIONS := Vector2i(3, 4)    # ours: champions in a pack
-const RARE_MINIONS := Vector2i(2, 5) # ours: a rare's minions
+## Level areas (LevelArea .lvl, level_areas.gd): read once by name, an override followed (a level
+## area may take its spawns or its gizmo spawns from another).
+const LevelAreas := preload("res://viewer/level_areas.gd")
+var level_area_cache := {}
+var population_due := {}  # {"world", "areas"} of a world not yet peopled
+var gizmo_spawned := 0     # gizmo location markers the world's level areas made into actors
+const DENSITY_AREA := 10000.0 # ours: walkable square units a density of 1.0 is one pack in
+const POPULATION_PACKS := 60  # ours: at most, a world
+const POPULATION_KEEP := 30.0 # ours: no pack this near the hero's arrival, or another pack
+const RARE_MINIONS := Vector2i(2, 4) # ours: a rare's minions (the data gives the rare alone)
+const GIZMO_LOCATION_LAST := 101
 
 
-func _area_population(g: Object, handle: int) -> Array:
-	if population_cache.has(handle):
-		return population_cache[handle]
-	var out: Array = []
-	var name := String(g.call("sno_name", 22, handle))
-	var path := "LevelArea\\" + name + ".lvl"
-	if not name.is_empty() and g.call("has", path):
-		var b: PackedByteArray = g.call("read", path)
-		for o in range(16, b.size() - 31, 4):
-			if b.decode_s32(o) != 1 or b.decode_float(o + 28) != 1.0:
-				continue
-			var rank := b.decode_s32(o + 8)
-			var lo := b.decode_s32(o + 12)
-			var hi := b.decode_s32(o + 16)
-			if rank < 0 or rank > 4 or lo < 1 or hi < lo or hi > 30:
-				continue
-			var actor := String(g.call("sno_name", 1, b.decode_s32(o + 4)))
-			var apath := "Actor\\" + actor + ".acr"
-			if actor.is_empty() or not g.call("has", apath):
-				continue
-			if int((g.call("actor_info", apath) as Dictionary).get("type", 0)) != ACTOR_MONSTER:
-				continue
-			out.append([apath, rank, lo, hi])
-	population_cache[handle] = out
-	return out
+func _level_area(g: Object, name: String, follow := "") -> Dictionary:
+	if not level_area_cache.has(name):
+		var path := "LevelArea\\" + name + ".lvl"
+		level_area_cache[name] = LevelAreas.parse(g.call("read", path)) if g.call("has", path) else {}
+	var v: Dictionary = level_area_cache[name]
+	if not follow.is_empty() and int(v.get(follow, 0)) > 0:
+		var other := String(g.call("sno_name", LevelAreas.GROUP_AREA, int(v[follow])))
+		if not other.is_empty() and other != name:
+			return _level_area(g, other)
+	return v
 
 
-## A generated level's monsters: packs of its level areas' normal entries (each pack a size between
-## the entry's fewest and most) over the walkable ground, away from the hero's arrival and from each
-## other, and its uniques by chance. Ours: the number of packs, their spacing, the chances, the seed
-## (the hero, the world and its layout: the same packs each time the level is built).
 ## The menus' music (audio.gd menu_music) while a start screen or the loading screen is up.
 func _menu_music() -> void:
 	if audio == null or bool(audio.get("menu_on")) or game.game_dir.is_empty():
@@ -6284,6 +6270,14 @@ func _make_elite(piece: Node3D, rank: String, rolled: Array, name := "") -> void
 		piece.add_child(glow)
 
 
+## A world's monsters, by its level areas' spawn populations (LevelArea .lvl): each area picks one
+## population by weight, that its spawn groups by type (pick counts), each group by its chance; a group
+## spawns its exact count of packs, or by its density over the walkable ground; a pack is the group's
+## monsters, each a count between its fewest and most, spread around the pack's spot, of its rarity
+## (champions share their affixes; a rare leads minions of its kind; a unique once a world). Only the
+## monster teams' groups whose condition is met (_spawn_condition_met). Ours: the ground a density of
+## 1.0 means a pack in, the spacing, the rare's minions, the seed (the hero, the world and its layout:
+## the same packs each time it is built).
 func _populate() -> void:
 	if population_due.is_empty() or walker == null or walk_map == null or menus.call("is_loading"):
 		return
@@ -6292,19 +6286,23 @@ func _populate() -> void:
 	var g := _native_game()
 	if g == null:
 		return
-	var normal: Array = []
-	var uniques: Array = []
-	for area: int in due["areas"]:
-		for e: Array in _area_population(g, area):
-			if int(e[1]) == 0:
-				normal.append(e)
-			elif int(e[1]) == 4:
-				uniques.append(e)
-	if normal.is_empty() and uniques.is_empty():
-		return
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash(String(current_hero.get("id", "")) + String(due["world"]) + "population") \
 			^ int((current_hero.get("dungeons", {}) as Dictionary).get(due["world"], 0))
+	var chosen: Array = []  # [group] of every area
+	var seen := {}  # populations already rolled: areas that share one (by an override) roll it once
+	for area: String in due["areas"]:
+		var pops: Array = _level_area(g, area, "spawn_override").get("populations", [])
+		if pops.is_empty() or seen.has(pops):
+			continue
+		seen[pops] = true
+		for gr: Dictionary in LevelAreas.pick_groups(rng, LevelAreas.weighted(rng, pops)):
+			if int(gr["team"]) in LevelAreas.TEAM_MONSTERS and _spawn_condition_met(g, int(gr["condition"])) \
+					and (float(gr["chance"]) <= 0.0 or rng.randf() < float(gr["chance"])):
+				chosen.append(gr)
+	if chosen.is_empty():
+		return
+	chosen.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return int(a["type"]) > int(b["type"]))  # uniques, rares, champions first
 	var squares: Array = []
 	for key: Vector2i in walk_map.component:
 		if walk_map.component[key] == walk_map.largest:
@@ -6312,7 +6310,7 @@ func _populate() -> void:
 	if squares.is_empty():
 		return
 	var square := float(walk_map.square)
-	var packs := mini(int(squares.size() * square * square / POPULATION_AREA), POPULATION_PACKS)
+	var ground := squares.size() * square * square / maxf(seen.size(), 1.0)
 	var taken: Array = [walker.position]
 	var placed := [0]  # counted from the lambda below (it copies a plain number)
 	var spots := func() -> Vector3:
@@ -6330,16 +6328,31 @@ func _populate() -> void:
 	if elites == null:
 		elites = ElitesLib.new(g, name_locale)
 	var made := {ElitesLib.CHAMPION: 0, ElitesLib.RARE: 0}
-	var put := func(e: Array, count: int, rank := "") -> void:
-		var at: Vector3 = spots.call()
-		if at == Vector3.INF:
+	var uniques := {}
+	var packs := [0]
+	var put := func(at: Vector3, item: Dictionary) -> void:
+		var actor := _spawn_item_actor(g, rng, item)
+		if actor.is_empty():
 			return
-		var rolled: Array = elites.call("roll", rng, rank) if not rank.is_empty() else []
-		pack_count += 1
+		var rarity := int(item["rarity"])
+		if rarity in [LevelAreas.RARITY_UNIQUE, LevelAreas.RARITY_BOSS]:
+			if uniques.has(actor):
+				return
+			uniques[actor] = true
+		var count := rng.randi_range(maxi(int(item["min"]), 1), maxi(maxi(int(item["max"]), int(item["min"])), 1))
+		var rank: String = {LevelAreas.RARITY_CHAMPION: ElitesLib.CHAMPION, LevelAreas.RARITY_RARE: ElitesLib.RARE,
+				LevelAreas.RARITY_MINION: ElitesLib.MINION}.get(rarity, "")
+		if rank == ElitesLib.RARE:
+			count = 1 + rng.randi_range(RARE_MINIONS.x, RARE_MINIONS.y) * count
+		var rolled: Array = elites.call("roll", rng, rank) if rank in [ElitesLib.CHAMPION, ElitesLib.RARE] else []
+		var spread := float(rng.randi_range(maxi(int(item["spread_min"]), 0), maxi(maxi(int(item["spread_max"]), int(item["spread_min"])), 0)))
 		for k in count:
-			var off := Vector3(rng.randf_range(-6.0, 6.0), rng.randf_range(-6.0, 6.0), 0.0)
+			var off := Vector3.ZERO
+			if spread > 0.0:
+				var turn := rng.randf() * TAU
+				off = Vector3(cos(turn), sin(turn), 0.0) * rng.randf_range(0.0, spread)
 			var spot: Vector3 = walk_map.centre_of(walk_map.nearest_walkable(at + off, 8))
-			var piece := spawn_monster(String(e[0]), spot, false)
+			var piece := spawn_monster(actor, spot, false)
 			if piece == null:
 				continue
 			placed[0] += 1
@@ -6349,26 +6362,157 @@ func _populate() -> void:
 				_foe(piece)
 				var female := (int(monster_specs[piece.get_meta("actor")][4]) & ElitesLib.FLAG_FEMALE) != 0
 				_make_elite(piece, rank, rolled, String(elites.call("rare_name", rng, rolled, female)))
-			elif rank == ElitesLib.RARE:
+			elif rank != "":
 				_make_elite(piece, ElitesLib.MINION, [])
-		if not rank.is_empty():
+		if rank in [ElitesLib.CHAMPION, ElitesLib.RARE]:
 			made[rank] += 1
-	for k in packs if not normal.is_empty() else 0:
-		var e: Array = normal[rng.randi_range(0, normal.size() - 1)]
-		var roll := rng.randf()
-		if roll < POPULATION_RARE:
-			put.call(e, 1 + clampi(rng.randi_range(int(e[2]), int(e[3])), RARE_MINIONS.x, RARE_MINIONS.y), ElitesLib.RARE)
-		elif roll < POPULATION_RARE + POPULATION_CHAMPION:
-			put.call(e, rng.randi_range(CHAMPIONS.x, CHAMPIONS.y), ElitesLib.CHAMPION)
-		else:
-			put.call(e, rng.randi_range(int(e[2]), int(e[3])))
-	for e: Array in uniques:
-		if rng.randf() < POPULATION_UNIQUE:
-			put.call(e, 1)
-	if shrines != null:
-		shrines.call("place", rng, squares)  # its shrines and health well (shrines.gd)
-	_viewer_status("%d monsters in %d packs (%d champion, %d rare; the level area's population)" % [placed[0], packs,
+	for gr: Dictionary in chosen:
+		var count := int(gr["exact"])
+		if int(gr["distribution"]) != LevelAreas.DISTRIBUTION_EXACT:
+			var want := float(gr["density"]) * ground / DENSITY_AREA
+			count = int(want) + (1 if rng.randf() < want - floorf(want) else 0)
+		for k in count:
+			if packs[0] >= POPULATION_PACKS and int(gr["distribution"]) != LevelAreas.DISTRIBUTION_EXACT:
+				break  # the density groups stop at our most; exact counts are the data's
+			var at: Vector3 = spots.call()
+			if at == Vector3.INF:
+				break
+			packs[0] += 1
+			pack_count += 1
+			for item: Dictionary in gr["items"]:
+				put.call(at, item)
+	_place_shrines_unless_gizmos(rng, squares)
+	if OS.has_environment("PROBE_POPULATION"):
+		print("POPULATION ground=%d groups=%d packs=%d" % [ground, chosen.size(), packs[0]])
+	_viewer_status("%d monsters in %d packs (%d champion, %d rare; the level areas' populations)" % [placed[0], packs[0],
 			made[ElitesLib.CHAMPION], made[ElitesLib.RARE]])
+
+
+## Whether a level area's spawn condition (Condition .cnd; 0 or -1: none) holds: the game is in story
+## mode, so its act range must hold the hero's act (0, 100 ... 400), and the game flags it needs must be
+## set (quests.gd flags); any other test it sets (lore, quest, item ...: loot.gd's list) is not met (ours:
+## not evaluated) unless it is only the act's or the flags'.
+var spawn_conditions := {}
+func _spawn_condition_met(g: Object, handle: int) -> bool:
+	if handle <= 0:
+		return true
+	if not spawn_conditions.has(handle):
+		var path := "Condition\\" + String(g.call("sno_name", 51, handle)) + ".cnd"
+		var c: Dictionary = LevelAreas.spawn_condition(g.call("read", path)) if g.call("has", path) else {}
+		if not c.is_empty():
+			var info: Dictionary = g.call("condition_info", path)
+			c["others"] = Array(info.get("others", PackedStringArray())).filter(func(o: String) -> bool:
+					return o not in ["act", "game_flag"])
+			c["adventure"] = bool(info.get("adventure", false))
+		spawn_conditions[handle] = c
+	var c: Dictionary = spawn_conditions[handle]
+	if c.is_empty() or bool(c["adventure"]) or not (c["others"] as Array).is_empty():
+		return false
+	var acts: Array = c["acts"]
+	var act := _hero_act() * 100
+	if not acts.is_empty() and (act < int(acts[0]) or act > int(acts[1])):
+		return false
+	return (c["game_flags"] as Array).all(func(f: String) -> bool: return quests != null and quests.flags.has(f))
+
+
+## The random shrines (shrines.gd) only where the level areas place none at their gizmo locations.
+func _place_shrines_unless_gizmos(rng: RandomNumberGenerator, squares: Array) -> void:
+	if shrines != null and gizmo_spawned == 0 and not squares.is_empty():
+		shrines.call("place", rng, squares)
+
+
+## A spawn item's actor: a monster actor, or one an encounter rolls; "" when it is neither.
+func _spawn_item_actor(g: Object, rng: RandomNumberGenerator, item: Dictionary) -> String:
+	var group := int(item["group"])
+	var handle := int(item["handle"])
+	var actor := ""
+	if group == LevelAreas.GROUP_ACTOR:
+		var n := String(g.call("sno_name", group, handle))
+		actor = "Actor\\" + n + ".acr" if not n.is_empty() else ""
+	elif group == LevelAreas.GROUP_ENCOUNTER:
+		var options: Array = _encounter_options(g, handle).map(func(o: Array) -> Dictionary:
+				return {"actor": o[0], "weight": o[1]})
+		actor = String(LevelAreas.weighted(rng, options).get("actor", ""))
+	if actor.is_empty() or not g.call("has", actor):
+		return ""
+	return actor if int((g.call("actor_info", actor) as Dictionary).get("type", 0)) == ACTOR_MONSTER else ""
+
+
+## The world's gizmo location markers (types 50 to 101: locations 0 to 51) made what their scene's level
+## area spawns there (its gizmo spawns, or another area's it names): each entry of a location takes a
+## count of its markers between its fewest and most (none when both are 0), each kept by its
+## no-spawn chance, and puts one of its choices there by weight (a choice at most its times picked); an
+## entry for a quest only while the quest is under way or done, and under its condition. An actor stands at the marker; an
+## encounter is rolled as the world's own (_resolve_encounters). Adventures (.adv: a marker set placed
+## there) are not placed. Ours: the seed, as the encounters'.
+func _resolve_gizmo_locations(g: Object, world: String, scenes: Array, marks: Array) -> Array:
+	gizmo_spawned = 0
+	var by_place := {}  # "area|location" -> [index into out]
+	var out: Array = []
+	for m: Dictionary in marks:
+		var t := int(m.get("type", -1))
+		var sc := int(m.get("scene", -1))
+		if t >= LevelAreas.MARKER_FIRST_LOCATION and t <= GIZMO_LOCATION_LAST and String(m.get("actor", "")).is_empty() \
+				and sc >= 0 and sc < scenes.size():
+			var areas: Array = (scenes[sc] as Dictionary).get("level_areas", [])
+			if not areas.is_empty():
+				var key := "%s|%d" % [String(areas[0]).get_file().get_basename(), t - LevelAreas.MARKER_FIRST_LOCATION]
+				if not by_place.has(key):
+					by_place[key] = []
+				by_place[key].append(out.size())
+		out.append(m)
+	if by_place.is_empty():
+		return out
+	var base := hash(String(current_hero.get("id", "")) + world + "gizmos") ^ int((current_hero.get("dungeons", {}) as Dictionary).get(world, 0))
+	var keys: Array = by_place.keys()
+	keys.sort()
+	for key: String in keys:
+		var area := key.get_slice("|", 0)
+		var loc := int(key.get_slice("|", 1))
+		var entries: Array = (_level_area(g, area, "gizmo_override").get("gizmos", {}) as Dictionary).get(loc, [])
+		if entries.is_empty():
+			continue
+		var rng := RandomNumberGenerator.new()
+		rng.seed = base ^ hash(key)
+		var free: Array = (by_place[key] as Array).duplicate()
+		for e: Dictionary in entries:
+			if not _spawn_condition_met(g, int(e["condition"])):
+				continue
+			var q := int(e["quest"])
+			if q > 0 and quests != null:
+				var qpath := "Quest\\" + String(g.call("sno_name", 31, q)) + ".qst"
+				if not quests.state.has(qpath):
+					continue
+			var n := rng.randi_range(maxi(int(e["min"]), 0), maxi(int(e["max"]), int(e["min"])))
+			var picked := {}
+			for k in mini(n, free.size()):
+				var i: int = free.pop_at(rng.randi_range(0, free.size() - 1))
+				if rng.randf() < float(e["no_spawn"]):
+					continue
+				var options: Array = (e["choices"] as Array).filter(func(c: Dictionary) -> bool:
+						return int(c["max_picks"]) <= 0 or int(picked.get(c, 0)) < int(c["max_picks"]))
+				var c := LevelAreas.weighted(rng, options)
+				if c.is_empty():
+					continue
+				picked[c] = int(picked.get(c, 0)) + 1
+				var a: Dictionary = (out[i] as Dictionary).duplicate()
+				var group := int(c["group"])
+				if group == LevelAreas.GROUP_ACTOR:
+					var name := String(g.call("sno_name", group, int(c["handle"])))
+					if name.is_empty():
+						continue
+					a["actor"] = "Actor\\" + name + ".acr"
+					a["type"] = 0
+				elif group == LevelAreas.GROUP_ENCOUNTER:
+					a["type"] = MARKER_ENCOUNTER
+					a["group"] = group
+					a["handle"] = int(c["handle"])
+				else:
+					continue
+				a["gizmo_location"] = loc
+				out[i] = a
+				gizmo_spawned += 1
+	return out
 
 
 func _arrive_landing() -> void:

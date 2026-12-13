@@ -267,6 +267,85 @@ func _smooth_path_checks() -> void:
 	check(read["name"] == "Butcher" and read["entrance"] == 191 and (read["worlds"] as Array).is_empty()
 			and Boss.parse(null, "x.bos", PackedByteArray([1, 2])).is_empty(),
 			"a .bos: the entrance at 72, unset references (-1) left out, a short file not read")
+	_level_area_checks()
+
+
+## A synthetic level area (.lvl): its gizmo spawns and its populations at the stage 42 places, then the
+## population's group picks; a timed event's ticks; a spawn condition's act range and flags.
+func _level_area_checks() -> void:
+	var LA := preload("res://viewer/level_areas.gd")
+	var b := PackedByteArray()
+	b.resize(1276)
+	b.encode_u32(0, 0xDEADBEEF)
+	var top := 16
+	b.encode_s32(top + 0x10, 42)                  # the parent level area
+	b.encode_s32(top + 0x20, 40)                  # the server data: offset, size
+	b.encode_s32(top + 0x24, LA.SERVER_SIZE)
+	var sv := 16 + 40
+	b.encode_s32(sv + 8 + 16 * 3 + 8, 904)        # gizmo location 3: one entry
+	b.encode_s32(sv + 8 + 16 * 3 + 12, LA.ENTRY_SIZE)
+	var e := 16 + 904
+	b.encode_s32(e, 1)
+	b.encode_s32(e + 4, 2)
+	b.encode_s32(e + 8, -1)
+	b.encode_float(e + 0x10, 0.5)
+	b.encode_s32(e + 0x20, 944)                   # its choice
+	b.encode_s32(e + 0x24, LA.CHOICE_SIZE)
+	b.encode_s32(16 + 944, LA.GROUP_ACTOR)
+	b.encode_s32(16 + 944 + 4, 77)
+	b.encode_float(16 + 944 + 0x0C, 2.0)
+	b.encode_s32(sv + 0x358, 964)                 # one population
+	b.encode_s32(sv + 0x35C, LA.POPULATION_SIZE)
+	var p := 16 + 964
+	for k in 8:
+		b[p + k] = "Level 01".unicode_at(k)
+	b.encode_s32(p + 0x40, 100)
+	for t in 4:
+		b.encode_s32(p + 0x4C + 4 * t, [-1, 1, 0, 1][t])
+		b.encode_s32(p + 0x5C + 4 * t, [-1, 1, 0, 1][t])
+	b.encode_s32(p + 0x78, 1116)                  # two groups
+	b.encode_s32(p + 0x7C, 2 * LA.GROUP_SIZE)
+	var g0 := 16 + 1116
+	b.encode_s32(g0, LA.DISTRIBUTION_EXACT)
+	b.encode_float(g0 + 8, 1.0)
+	b.encode_s32(g0 + 0x0C, 2)
+	b.encode_s32(g0 + 0x28, 10)
+	b.encode_s32(g0 + 0x20, 1228)                 # its monster
+	b.encode_s32(g0 + 0x24, LA.ITEM_SIZE)
+	b.encode_s32(g0 + LA.GROUP_SIZE + 0x2C, 1)    # the second: type 1 (champions)
+	var it := 16 + 1228
+	b.encode_s32(it, LA.GROUP_ACTOR)
+	b.encode_s32(it + 4, 5)
+	b.encode_s32(it + 8, LA.RARITY_CHAMPION)
+	b.encode_s32(it + 0x0C, 3)
+	b.encode_s32(it + 0x10, 4)
+	var v := LA.parse(b)
+	check(int(v["parent"]) == 42 and (v["gizmos"] as Dictionary).keys() == [3], "a .lvl: its parent and one gizmo location")
+	var entry: Dictionary = v["gizmos"][3][0]
+	check(int(entry["min"]) == 1 and int(entry["max"]) == 2 and is_equal_approx(float(entry["no_spawn"]), 0.5)
+			and int(entry["choices"][0]["handle"]) == 77 and is_equal_approx(float(entry["choices"][0]["weight"]), 2.0),
+			"a gizmo entry: its counts, no-spawn chance and weighted choice")
+	var pop: Dictionary = v["populations"][0]
+	var group: Dictionary = pop["groups"][0]
+	check(pop["name"] == "Level 01" and int(pop["weight"]) == 100 and (pop["groups"] as Array).size() == 2
+			and int(group["exact"]) == 2 and int(group["team"]) == 10 and int(group["items"][0]["rarity"]) == LA.RARITY_CHAMPION
+			and int(group["items"][0]["max"]) == 4, "a population: its groups and their monsters")
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 1
+	check(LA.pick_groups(rng, pop).size() == 2, "pick counts: all of type 0 (-1), one of type 1")
+	check(LA.parse(PackedByteArray([1, 2, 3])).is_empty() and LA.weighted(rng, []).is_empty(), "a short file is not read")
+	var tme := PackedByteArray()
+	tme.resize(32)
+	tme.encode_s32(16 + 0x0C, 10800)
+	check(is_equal_approx(LA.timed_seconds(tme), 180.0), "a timed event: 10800 ticks are 180 s")
+	var cnd := PackedByteArray()
+	cnd.resize(16 + 0x4D8)
+	cnd.encode_s32(16 + 0xE8, 0)
+	cnd.encode_s32(16 + 0xEC, 400)
+	for k in 4:
+		cnd[16 + 0x1A8 + k] = "Flag".unicode_at(k)
+	var c := LA.spawn_condition(cnd)
+	check(c["acts"] == [0, 400] and c["game_flags"] == ["Flag"], "a spawn condition: its act range and game flag")
 
 
 func _lua_checks() -> void:

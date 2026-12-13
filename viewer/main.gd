@@ -2634,6 +2634,13 @@ const KanaiCubeLib := preload("res://viewer/kanai_cube.gd")
 var paragon = ParagonLib.new()          # the account's paragon levels and points (paragon.gd)
 var paragon_panel: PanelContainer = null
 var set_bonuses = SetBonusesLib.new()   # what sets worn together give (set_bonuses.gd)
+const LegendaryPowersLib := preload("res://viewer/legendary_powers.gd")
+var legendary_powers = LegendaryPowersLib.new()  # the powers of legendaries, sets and the cube
+var blow_skill := ""                    # the skill of the hero's last blow ("" a plain swing)
+var _power_key := ""                    # the powers worn when _powers was summed
+var _powers := {}                       # their effects summed (legendary_powers.gd total)
+var _burn_next := 0.0                   # when the burning ground next hurts
+var _skill_english := {}                # power -> its English name (the powers' words name skills so)
 var cube_panel: PanelContainer = null   # Kanai's Cube (kanai_cube.gd)
 var _bonus_game: Object = null          # the game the paragon and set tables were read from
 var _paragon_stats := {}                # what the paragon points give the hero now
@@ -2822,6 +2829,7 @@ func _step_bar(delta: float) -> void:
 		heal_hero(LIFE_REGEN * life_max * delta)
 	if not hero_dead:
 		heal_hero(float(gear.get("life_regen", 0.0)) * delta)  # sets
+	_power_burn(power_totals())
 	if not hero_dead and legendary_gems != null:  # a gem's Life per Second, its timed effects
 		heal_hero(float(legendary_gems.call("life_regen")) * delta)
 		legendary_gems.call("tick", delta)
@@ -3219,6 +3227,8 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 	if (shrines != null and shrines.call("free_skills")) or bool(_gem("free_costs", [], false)):
 		cost = 0.0  # a Reloaded shrine's buff; a gem's after a level gained
 	cost *= 1.0 - minf(float(gear_stats().get("cost_reduction", 0.0)), 0.75)  # paragon, sets
+	var powers := power_totals()
+	cost *= 1.0 - minf(LegendaryPowersLib.for_skill(powers, "skill_cost", _skill_en(power)), 1.0)  # a power
 	if cost > resource + 0.001:
 		_status(_word("Not enough %s to use this skill." % resource_spec[0]))
 		return
@@ -3231,7 +3241,10 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 	_gem("attacked", [], null)
 	_gem("cast", [SkillsLib.value(g, power, TAG_IS_CHANNELLED, 1, []) > 0.0, cost], null)
 	var cooldown := SkillsLib.value(g, power, SkillsLib.TAG_COOLDOWN, 1, warnings) * float(_gem("cooldown_factor", [], 1.0)) \
-			* (1.0 - minf(float(gear_stats().get("cooldown_reduction", 0.0)), 0.75))  # paragon, sets
+			* (1.0 - minf(float(gear_stats().get("cooldown_reduction", 0.0)), 0.75)) \
+			* (1.0 - minf(LegendaryPowersLib.for_skill(powers, "skill_cooldown_share", _skill_en(power)), 0.9))  # paragon, sets, powers
+	if cooldown > 0.0:  # a power: seconds off the cooldown
+		cooldown = maxf(0.0, cooldown - LegendaryPowersLib.for_skill(powers, "skill_cooldown_seconds", _skill_en(power)))
 	if cooldown > 0.0:  # no cooldown shorter than the globals' minimum (0.5 s)
 		cooldown = maxf(cooldown, global_value("cooldown_minimum", 0.0))
 	skill_cooldown[power] = cooldown
@@ -3355,6 +3368,7 @@ func _fly_missile(missile: Dictionary, damage: float) -> void:
 ## (a shout, an armour) strikes nothing and gains its resource at once.
 func _skill_lands(power: String, name: String) -> void:
 	var g := _native_game()
+	blow_skill = power
 	blow_spends = g != null and SkillsLib.value(g, power, SkillsLib.TAG_COST, 1, []) > 0.0  # a spender (globes)
 	blow_primary = _is_primary(power)
 	var share := _skill_share(g, power)
@@ -4415,6 +4429,7 @@ const HIT_REACH := 9.0
 const HIT_ARC := 60.0
 const HIT_AT := 0.45
 func _swing_lands() -> void:
+	blow_skill = ""
 	blow_spends = false
 	blow_primary = true
 	var hit := _strike(_weapon_hit())
@@ -4464,8 +4479,11 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 	var blow := by_hero and kind != "bleed" and not from_gem  # the hero's own blow
 	var crit := false
 	var gear := gear_stats() if blow else {}
+	var powers := power_totals() if blow else {}
 	var crit_chance := float(hero_stats.get("crit_chance", 0.0)) + (float(_gem("crit_bonus", [piece], 0.0)) if blow else 0.0) \
 			+ float(gear.get("crit_chance", 0.0))  # paragon, sets
+	if blow and life < life_max * float(powers.get("low_life_crit", 0.0)):
+		crit_chance = 1.0  # a power: every blow critical below a share of life
 	if blow and randf() < crit_chance:  # a critical hit (the class's chance; not a bleed's tick)
 		damage *= global_value("player_crit_damage", 1.0) + float(gear.get("crit_damage", 0.0))  # the globals' 1.5
 		piece.set_meta("crit_at", _now())
@@ -4474,7 +4492,10 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 		damage *= float(_gem("damage_factor", [piece], 1.0))
 		if not _rank(piece).is_empty():  # Damage Versus Elites (sets)
 			damage *= 1.0 + float(gear.get("elite_damage", 0.0))
+		if not blow_skill.is_empty():  # a power: the skill's damage up
+			damage *= 1.0 + LegendaryPowersLib.for_skill(powers, "skill_damage", _skill_en(blow_skill))
 		_area_damage(piece, damage, kind)
+		_power_procs(piece, powers)
 	if kind == "cold":  # a cold blow chills: slower by the globals' magnitude, for their duration
 		piece.set_meta("chill", clampf(global_value("chill_magnitude", 0.0)
 				+ (float(_gem("chill_bonus", [], 0.0)) if by_hero else 0.0), 0.0, 0.95))
@@ -5268,6 +5289,7 @@ func _hero_progress(g: Object, full: bool) -> void:
 		paragon.read_game(g)
 		paragon.load_file()
 		set_bonuses.read_game(g, name_locale)
+		legendary_powers.read_game(g, name_locale)
 		cube_panel.call("load_file")
 	_paragon_stats = paragon.stats(hero_hardcore(), paragon_class()) if hero_level >= top_level() else {}
 	hero_stats = loot.call("hero_stats", player_choice, hero_level, attribute_bonus(true))
@@ -5733,6 +5755,8 @@ func _take(piece: Node3D) -> void:
 	elif d.has("gold"):
 		gold += int(d["gold"])
 		_gem("picked_gold", [], null)
+		if float(power_totals().get("gold_heals", 0.0)) > 0.0:  # a power: gold heals as much
+			heal_hero(float(d["gold"]))
 		if sfx != null:
 			sfx.call("play_at", "Sound" + char(92) + "INV_Gold.snd", piece.global_position)
 		_status("+%d %s" % [int(d["gold"]), _word("Gold")])
@@ -7785,6 +7809,99 @@ func _open_cube(piece: Node3D) -> bool:
 	return true
 
 
+## --- Legendary powers (legendary_powers.gd): the worn legendaries' own, the sets', the cube's ---
+
+## The powers in effect: [handle, value] for each worn legendary's power (its value rolled with its
+## seed), each earned set power, and the cube's three (at their best value, once the account has it).
+func worn_powers() -> Array:
+	var out: Array = []
+	var worn: Array = []
+	for it: Dictionary in equipped.values():
+		if broken(it):
+			continue
+		worn.append(it)
+		var p: Array = legendary_powers.item_power(it)
+		if int(p[0]) >= 0:
+			out.append(p)
+	out.append_array(set_bonuses.earned(worn)["powers"])
+	if cube_panel != null and loot != null and bool(cube_panel.call("owned", hero_hardcore())):
+		var by: Dictionary = loot.get("by_gbid")
+		for gb: Variant in current_hero.get("cube_slots", []):
+			if by.has(int(gb)):
+				var q: Array = legendary_powers.item_power(by[int(gb)], true)
+				if int(q[0]) >= 0:
+					out.append(q)
+	return out
+
+
+func power_totals() -> Dictionary:
+	var list := worn_powers()
+	var key := str(list)
+	if key != _power_key:
+		_power_key = key
+		_powers = legendary_powers.total(list)
+	return _powers
+
+
+## An item's power in words (the chosen language), "" when it has none.
+func power_text(item: Dictionary, best := false) -> String:
+	var p: Array = legendary_powers.item_power(item, best)
+	return legendary_powers.describe(int(p[0]), float(p[1])) if int(p[0]) >= 0 else ""
+
+
+## A skill's English name (Powers.stl enUS, <base>_name), as the powers' words name it.
+func _skill_en(power: String) -> String:
+	if not _skill_english.has(power):
+		var g := _native_game()
+		var list := "StringList" + char(92) + "Powers.stl|enUS"
+		var texts: Dictionary = g.call("string_list", list) if g != null and g.call("has", list) else {}
+		_skill_english[power] = String(texts.get(SkillsLib.label_hash(power.get_file().get_basename() + "_name"), ""))
+	return String(_skill_english[power])
+
+
+## A weapon's blow as it rolls, nothing worn or healed (for the powers' own blows).
+func _weapon_roll() -> float:
+	var w: Dictionary = equipped.get(3, {})
+	var extra := float(gear_stats().get("damage_bonus", 0))
+	if not broken(w) and float(w.get("damage_min", 0.0)) > 0.0:
+		return randf_range(float(w["damage_min"]), float(w["damage_min"]) + float(w.get("damage_delta", 0.0))) + extra
+	return randf_range(WEAPON_DAMAGE.x, WEAPON_DAMAGE.y) + extra
+
+
+## The foes within `radius` of `at` (but `except`) take `damage` of the hero's, counted as no blow
+## of its own (no crits, gems or powers again).
+func _hurt_near(at: Vector3, radius: float, damage: float, kind: String, except: Node3D = null) -> int:
+	var n := 0
+	for other: Node3D in world_actors.duplicate():
+		if other != except and is_instance_valid(other) and other.visible and other.get_meta("creature", false) \
+				and not other.get_meta("dead", false) and _foe(other) and other.position.distance_to(at) <= radius:
+			hurt_foe(other, damage, true, kind, true)
+			n += 1
+	return n
+
+
+## A blow's powers: its procs ("N% chance to ... when attacking"), each a weapon blow times its share
+## of the element named, on the foe and those within PROC_RADIUS of it (ours: the game's own spells
+## are not cast).
+const PROC_RADIUS := 8.0
+func _power_procs(piece: Node3D, totals: Dictionary) -> void:
+	for p: Dictionary in totals.get("procs", []):
+		if randf() < float(p["amount"]):
+			_hurt_near(piece.position, PROC_RADIUS, _weapon_roll() * float(p.get("share", 1.0)) * _damage_scale(),
+					String(p.get("element", "")))
+
+
+## The burning ground (Fire Walkers): each second, the foes within BURN_RADIUS of the hero take its
+## share of a weapon blow as fire (ours: around the hero, walking or not).
+const BURN_RADIUS := 5.0
+func _power_burn(totals: Dictionary) -> void:
+	var share := float(totals.get("burn", 0.0))
+	if share <= 0.0 or walker == null or hero_dead or _now() < _burn_next:
+		return
+	_burn_next = _now() + 1.0
+	_hurt_near(walker.position, BURN_RADIUS, _weapon_roll() * share * _damage_scale(), "fire")
+
+
 ## Area Damage: a blow of the hero's now and then (AREA_CHANCE) hurts the other foes near the one hit
 ## by that share of it (the commonly described rule: 20% within 10 yards; ours in units).
 const AREA_CHANCE := 0.2
@@ -9040,6 +9157,9 @@ func item_text(item: Dictionary) -> String:
 						+ _word(STAT_WORDS.get(k, k)))
 			if not said.is_empty():
 				lines.append("%s: %s" % [_word(kind), ", ".join(said)])
+	var power := power_text(item)
+	if not power.is_empty():  # a legendary's power, its value rolled
+		lines.append(power)
 	lines.append_array(_set_lines(item))
 	if int(item.get("required_level", 0)) > 0 and int(item.get("no_level", 0)) == 0:
 		lines.append(_word_filled("Required Level {c_white}{s1}{/c}", [int(item["required_level"])]))
@@ -9071,8 +9191,8 @@ func _set_lines(item: Dictionary) -> Array:
 			if k == "resource_max":  # the class's resource (ours: Maks. and the game's word)
 				word = "Maks. " + _word(String(resource_spec[0])).to_lower()
 			said.append(("+%s%% " % str(snappedf(v * 100.0, 0.1)) if k in LootLib.SHARE_STATS else "+%d " % roundi(v)) + word)
-		if not (b["powers"] as Array).is_empty():
-			said.append("moc legendarna (silnik jej jeszcze nie obsługuje)")  # ours
+		for p: Array in b["powers"]:  # a set power in its words
+			said.append(legendary_powers.describe(int(p[0]), float(p[1])))
 		var mark := "✓ " if worn >= int(b["required"]) else "  "
 		out.append(mark + _colour_mark.sub(head.replace("{s1}", str(int(b["required"]))), "", true) + ", ".join(said))
 	return out
@@ -10876,6 +10996,7 @@ func _hero_loses(amount: float, kind: String, by: Variant) -> void:
 		amount *= 1.0 - minf(float(gear.get("melee_reduction" if near else "ranged_reduction", 0.0)), 0.75)
 		if near and float(gear.get("thorns", 0.0)) > 0.0 and not foe.get_meta("dead", false):
 			hurt_foe(foe, float(gear["thorns"]), true, "thorns", true)
+	amount *= 1.0 - minf(float(power_totals().get("taken", 0.0)), 0.75)  # a power: all damage taken down
 	drain_life(float(_gem("incoming", [amount, kind, by], amount)))
 
 

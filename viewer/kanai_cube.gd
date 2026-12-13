@@ -235,6 +235,7 @@ func _powers_rows() -> void:
 			return by.has(gb) and slot_of(_type_names(by[gb])) == SLOTS[k])
 		for gb: int in mine:
 			pick.add_item(String(main.call("_item_name", by[gb])), gb)
+			pick.set_item_tooltip(pick.item_count - 1, String(main.call("power_text", by[gb], true)))
 		pick.selected = maxi(0, pick.get_item_index(int(worn[k])) if worn.size() > k and int(worn[k]) != -1 else 0)
 		var slot := k
 		pick.item_selected.connect(func(at: int) -> void:

@@ -41,8 +41,8 @@ func read_game(g: Object, language := "enUS") -> void:
 		var powers: Array = []
 		for a: Dictionary in r.get("attributes", []):
 			var id := int(a["attribute"])
-			if id == ITEM_POWER_PASSIVE:
-				powers.append(int(a["param"]))
+			if id == ITEM_POWER_PASSIVE:  # [its power, its value: VALUE1 of its words]
+				powers.append([int(a["param"]), float((g.call("formula_run", a["code"], {2: 70}) as Dictionary).get("value", 0.0))])
 				continue
 			var stat := stat_name(a)
 			if stat.is_empty():
@@ -73,7 +73,7 @@ static func count_sets(items: Array) -> Dictionary:
 	return out
 
 
-## The bonuses the worn items earn: {stats: {stat: amount}, powers: [power handles], active: [[set,
+## The bonuses the worn items earn: {stats: {stat: amount}, powers: [[power handle, value]], active: [[set,
 ## required]]}.
 func earned(worn: Array) -> Dictionary:
 	var stats := {}

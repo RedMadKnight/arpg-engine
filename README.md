@@ -505,7 +505,7 @@ melee), resource and life regeneration, attack speed, cooldown and cost reductio
 and damage, movement (25% at most), area damage (a blow now and then, 20%, hurts the other foes within
 10 by that share; the commonly described rule), magic find (kept, not used yet). An item's tooltip
 shows its set, the pieces worn and each bonus, ticked when earned. A bonus that is a legendary power
-(Item_Power_Passive, 117 of them) is named as such: the engine does not run legendary powers yet.
+(Item_Power_Passive, 117 of them) is shown in its words and runs as the legendaries' powers do (below).
 
 **Kanai's Cube** (viewer/kanai_cube.gd). Found on its altar in the Ruins of Sescheron
 (p4_Ruins_Frost_KanaiCube_Altar in a3dun_ruins_frost_city_A_02: a click, nothing to kill; the
@@ -519,10 +519,26 @@ type), Convert Set Item (another piece of its set), Remove Level Requirement (a 
 of the chosen item's quality), Convert Gems (nine of one kind into nine of another at the same
 quality; a gem of the other kind names it and is kept, ours) and the hidden cow portal (the Bovine
 Bardiche: p2_TotallyNotACowLevel). The ingredient kinds are our reading of the recipes' names and the
-commonly described recipes. The window's three slots wear powers taken out (side key cube_slots);
-like the set powers they do nothing until the engine runs legendary powers. Not done: Augment Ancient
+commonly described recipes. The window's three slots wear powers taken out (side key cube_slots), at
+their best value (the formula's maximum), each named in words when chosen; they run as worn ones do. Not done: Augment Ancient
 Item (no ancient items yet), Greed's portal (no world for it), the Blackrock ledger. The window's
 words are the game's (Console_Kanais_Cube.stl); the recipes' names are ours.
+
+**Legendary powers** (viewer/legendary_powers.gd). A legendary's power is its Item_Power_Passive
+attribute (1288: the power as the parameter, the attribute's formula its value, rolled with the
+item's seed as its other attributes are); a set's and the cube's are the same. Its words are
+ItemPassivePowerDescriptions.stl (keyed by the hash33 of the power's file name; 805 of the 857
+powers the items name have them), {VALUE1} filled in, shown on the item and the set lines. What a
+power does is read from its English words by a few patterns (ours, not the game's power scripts):
+a skill's damage up (the damage of Condemn is increased by N%, X deals N% increased damage, ...),
+its cost or its cooldown down (a share or seconds), all damage taken down, every blow critical below
+a share of life, gold picked up healing as much, the ground walked on burning (a weapon blow's share
+each second within 5, around the hero) and a chance on a blow to cast something that hurts (a weapon
+blow times the share named, or once, of the element named, on the foe and those within 8; a chance
+named with no number counts 10%). A sentence that lasts a while or holds only at times (for N
+seconds, while, after, when, during, for each, stacks) is not read, nor a chance that only summons,
+pulls or charms. 91 item powers and 13 set powers are read so; the others are shown and do nothing
+yet. The skill a blow comes from is the last one cast (a plain swing: none).
 
 **Blood Shards, Kadala and the keystones.** Blood Shards (the HoradricRelic item, kept as a count,
 side file blood_shards, shown beside the gold) fall from a rift's guardian (5 to 10), from a greater

@@ -444,11 +444,11 @@ func _level_area_checks() -> void:
 	var SB := load("res://viewer/set_bonuses.gd")
 	var sb = SB.new()
 	sb.by_set = {7: [{"required": 2, "stats": {"vitality": 100.0}, "powers": []},
-			{"required": 4, "stats": {}, "powers": [55]}]}
+			{"required": 4, "stats": {}, "powers": [[55, 1.0]]}]}
 	var two: Dictionary = sb.earned([{"set": 7}, {"set": 7}, {"set": 9}, {"gbid": 1}])
 	var four: Dictionary = sb.earned([{"set": 7}, {"set": 7}, {"set": 7}, {"set": 7}])
 	check(SB.count_sets([{"set": 7}, {"set": 7}, {"set": -1}]) == {7: 2} and is_equal_approx(float(two["stats"]["vitality"]), 100.0)
-			and (two["powers"] as Array).is_empty() and four["powers"] == [55] and (four["active"] as Array).size() == 2,
+			and (two["powers"] as Array).is_empty() and four["powers"] == [[55, 1.0]] and (four["active"] as Array).size() == 2,
 			"set bonuses: a set's bonuses by the pieces worn together")
 	check(SB.stat_name({"attribute": 1206, "param": -1}) == "vitality" and SB.stat_name({"attribute": 1129, "param": -1}) == "elite_damage"
 			and SB.stat_name({"attribute": 9999, "param": -1}) == "", "set bonuses: their attributes' stat names")
@@ -461,6 +461,25 @@ func _level_area_checks() -> void:
 			and KC.power_of({"attributes": []}) == -1 and KC.is_altar("Actor\\p4_Ruins_Frost_KanaiCube_Altar.acr")
 			and KC.is_stand("Actor\\KanaiCube_Stand.acr") and not KC.is_altar("Actor\\p4_Ruins_Frost_KanaiCube_Altar_Shield.acr"),
 			"Kanai's Cube: a power's slot, a legendary's power, its altar and stand")
+	var LPL := load("res://viewer/legendary_powers.gd")
+	check(LPL.fill("{c_magic}[{VALUE1} * 100]%{/c_magic} chance to cast a fireball.", 0.35) == "35% chance to cast a fireball."
+			and LPL.fill("Reduce damage by [{VALUE1}] seconds.", 2.5) == "Reduce damage by 2.5 seconds.",
+			"legendary powers: a description's value filled in, colours out")
+	var lp = LPL.new()
+	var dmg: Array = lp.read_effects("Increase the damage of Weapon Throw and Ancient Spear by 60%.")
+	var cd: Array = lp.read_effects("Reduces the cooldown of Teleport by 2 seconds.")
+	var proc: Array = lp.read_effects("45% chance when attacking to explode with demonic fury for 1800-2000% weapon damage as Fire.")
+	check(dmg.size() == 2 and dmg[0]["skill"] == "weapon throw" and dmg[1]["skill"] == "ancient spear"
+			and is_equal_approx(float(dmg[0]["amount"]), 0.6) and cd[0]["kind"] == "skill_cooldown_seconds" and float(cd[0]["amount"]) == 2.0
+			and proc[0]["kind"] == "proc" and is_equal_approx(float(proc[0]["amount"]), 0.45) and float(proc[0]["share"]) == 19.0
+			and proc[0]["element"] == "fire",
+			"legendary powers: skill damage, a cooldown, a proc read from the words")
+	check(lp.read_effects("Dashing Strike increases the damage of Dashing Strike by 82% for 1 second.").is_empty()
+			and lp.read_effects("25% chance to drag enemies to you when attacking.").is_empty(),
+			"legendary powers: a passing effect and a harmless proc are not read")
+	var tot: Dictionary = lp.total([[-1, 0.0]])
+	check(LPL.for_skill({"skill_damage": {"bash": 0.5}}, "skill_damage", "Bash") == 0.5 and tot.get("procs") == [],
+			"legendary powers: a skill's share by its name")
 	var DC := load("res://viewer/dev_console.gd")
 	check(DC.words('spawn "Actor\\A B.acr" 3') == ["spawn", "Actor\\A B.acr", "3"] and DC.words("  kill   all ") == ["kill", "all"],
 			"dev console: a line in words, quoted ones kept together")

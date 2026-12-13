@@ -785,7 +785,9 @@ The console sizes are for a television, so the tip never goes below 14 pixels (o
 
 `viewer/ui_dialog.gd` builds a game dialog from its `.ui` file as Godot controls:
 - windows with their images, buttons with their four state images, texts in the game's fonts and
-  colours (their string keys in the hero's language), progress bars and stack panels;
+  colours (their string keys in the hero's language), progress bars and stack panels (in a row, a
+  window with no width and attribute 171 set is as wide as its text: our reading of the files, so a
+  header stays between its two caps however long the language's words are);
 - named styles, templates and child specs (`ui_info` returns those too) dress the controls;
 - an image named `UI:<frame>` is found in the `Textures\2DUI*` atlases by the frame name's hash. The
   index takes about ten seconds to build, so it is kept in `user://ui_frames.json`;

@@ -64,6 +64,9 @@ const A_STACK_SPACING := 155
 const A_STYLE := 157
 const A_XML_TEMPLATE := 158
 const A_CENTER := 209
+const A_FIT_TEXT := 171  # ours, read from the files: a window with no width in a horizontal stack that
+# holds a text and has this set (SkillPane's section headers between their two caps) is as wide as its
+# text and insets; elsewhere (171 is common) it keeps the width it had
 const A_MIRROR_X := 211
 
 static var game: Object = null
@@ -243,7 +246,7 @@ static func _side(anchor: String) -> String:
 ## `side`: the side the control above it is kept on; one that names another side is moved to it.
 ## `top`: the dialog's own control (drawn whatever its ACTIVE says: the game shows it by code).
 func _make(source: String, c: Dictionary, specs: Dictionary, parent: Control, box: Rect2, path: String,
-		side: String, top := false) -> Rect2:
+		side: String, top := false, in_row := false) -> Rect2:
 	var a := _attributes(c, specs)
 	var full := (path + "." if not path.is_empty() else "") + String(c["name"]).to_lower()
 	var type := int(c["type"])
@@ -259,6 +262,10 @@ func _make(source: String, c: Dictionary, specs: Dictionary, parent: Control, bo
 	var kids := _children(source, c, a, specs)
 	if type == T_STACK:
 		size = _stack_size(kids, a, size, a.has(A_W), a.has(A_H))
+	elif in_row and not a.has(A_W) and int(a.get(A_FIT_TEXT, 0)) == 1:
+		var fit := _fit_width(source, c, a, specs)
+		if fit > 0.0:
+			size.x = fit
 	var centre := int(a.get(A_CENTER, 0))
 	if centre & 1:
 		at.x = box.position.x + (box.size.x - size.x) / 2.0
@@ -290,7 +297,7 @@ func _make(source: String, c: Dictionary, specs: Dictionary, parent: Control, bo
 		var gap := float(a.get(A_STACK_SPACING, 0))
 		for entry: Array in kids:
 			var child_box := Rect2(cursor, size - (cursor - at))
-			var r := _make(entry[0], entry[1], entry[2], node, child_box, full, mine)
+			var r := _make(entry[0], entry[1], entry[2], node, child_box, full, mine, false, horizontal)
 			if r.size == Vector2.ZERO:
 				continue
 			if horizontal:
@@ -317,6 +324,8 @@ func _stack_size(kids: Array, a: Dictionary, size: Vector2, has_w: bool, has_h: 
 			continue
 		var w := float(ka.get(A_W, 0))
 		var h := float(ka.get(A_H, 0))
+		if horizontal and w == 0 and int(ka.get(A_FIT_TEXT, 0)) == 1:
+			w = _fit_width(entry[0], entry[1], ka, entry[2])  # the stack centres on the text's width
 		if int(entry[1]["type"]) == T_STACK and (w == 0 or h == 0):
 			var inner := _stack_size(_children(entry[0], entry[1], ka, entry[2]), ka, Vector2(w, h), w > 0, h > 0)
 			w = inner.x
@@ -330,6 +339,25 @@ func _stack_size(kids: Array, a: Dictionary, size: Vector2, has_w: bool, has_h: 
 	else:
 		out = Vector2(size.x if has_w else across, size.y if has_h else along)
 	return out
+
+
+## A fitted window's width (A_FIT_TEXT): its widest text as it reads plus the text's side insets; 0
+## when it holds no text.
+func _fit_width(source: String, c: Dictionary, a: Dictionary, specs: Dictionary) -> float:
+	var w := 0.0
+	for entry: Array in _children(source, c, a, specs):
+		var ka := _attributes(entry[1], entry[2])
+		if int(entry[1]["type"]) == T_TEXT and ka.has(A_TEXT):
+			w = maxf(w, _text_width(ka) + float(ka.get(A_INSET_LEFT, 0)) + float(ka.get(A_INSET_RIGHT, 0)))
+	return w
+
+
+## How wide a text reads in its font and size (canvas units), as the label made for it would draw it.
+func _text_width(a: Dictionary) -> float:
+	var l := _label(a)
+	var w := l.get_minimum_size().x
+	l.free()
+	return ceilf(w)
 
 
 func _origin(n: Control) -> Vector2:

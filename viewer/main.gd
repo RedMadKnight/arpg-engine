@@ -7624,10 +7624,13 @@ func _read_lore(cnv: String) -> bool:
 	return quests != null and (quests.get("heard") as Dictionary).has(cnv)
 
 
-## A yellow "!" over the people a quest wants the hero to talk to now (a quest conversation of theirs
-## not heard yet: scripting.quest_conversations), checked every MARK_EVERY seconds. Ours: its look.
+## The game's "!" (its effects NPC_ExclamationPoint and its embers) over the people a quest wants
+## the hero to talk to now (a quest conversation of theirs not heard yet:
+## scripting.quest_conversations), checked every MARK_EVERY seconds. Ours: its height; a yellow "!"
+## of text when the effects cannot be read.
 const MARK_EVERY := 0.5
 const MARK_HEIGHT := 10.0  # game units above the feet
+const MARK_PARTS := ["Particle\\NPC_ExclamationPoint.prt", "Particle\\NPC_ExclamationPoint_embers.prt"]
 var mark_wait := 0.0
 
 
@@ -7639,26 +7642,57 @@ func _step_quest_marks(delta: float) -> void:
 	for piece: Node3D in world_actors:
 		if not is_instance_valid(piece):
 			continue
-		var mark := piece.get_node_or_null("QuestMark") as Label3D
+		var mark := piece.get_node_or_null("QuestMark") as Node3D
 		var want := piece.visible and _talker(piece) \
 				and not (scripting.call("quest_conversations", String(piece.get_meta("actor", ""))) as Array).is_empty()
 		if want and mark == null:
+			mark = _game_quest_mark(piece)
+		if want and mark == null:
 			var s := maxf(piece.basis.x.length(), 0.001)
-			mark = Label3D.new()
-			mark.name = "QuestMark"
-			mark.text = "!"
-			mark.font_size = 160
-			mark.outline_size = 36
-			mark.modulate = Color(1.0, 0.82, 0.15)
-			mark.outline_modulate = Color(0.15, 0.08, 0.0)
-			mark.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-			mark.no_depth_test = true
-			mark.pixel_size = 0.035
-			mark.scale = Vector3.ONE / s
-			mark.position = Vector3(0, 0, MARK_HEIGHT / s)
-			piece.add_child(mark)
+			var text := Label3D.new()
+			mark = text
+			text.name = "QuestMark"
+			text.text = "!"
+			text.font_size = 160
+			text.outline_size = 36
+			text.modulate = Color(1.0, 0.82, 0.15)
+			text.outline_modulate = Color(0.15, 0.08, 0.0)
+			text.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+			text.no_depth_test = true
+			text.pixel_size = 0.035
+			text.scale = Vector3.ONE / s
+			text.position = Vector3(0, 0, MARK_HEIGHT / s)
+			piece.add_child(text)
 		if mark != null:
 			mark.visible = want
+
+
+## The game's "!" over `piece` (its effects, MARK_HEIGHT above the feet), or null when none is read.
+func _game_quest_mark(piece: Node3D) -> Node3D:
+	var g := _native_game()
+	if g == null:
+		return null
+	var s := maxf(piece.basis.x.length(), 0.001)
+	var mark := Node3D.new()
+	mark.name = "QuestMark"
+	mark.scale = Vector3.ONE / s
+	mark.position = Vector3(0, 0, MARK_HEIGHT / s)
+	for file: String in MARK_PARTS:
+		if not bool(g.call("has", file)):
+			continue
+		var part := _particle_node(g, file, 1.0)
+		if part == null or part.get_script() != ParticleSystem:
+			if part != null:
+				part.free()
+			continue
+		mark.add_child(part)
+	if mark.get_child_count() == 0:
+		mark.free()
+		return null
+	piece.add_child(mark)
+	for part in mark.get_children():
+		part.call("start")
+	return mark
 
 
 ## A quest step done: its reward (quest_step reward fields, d3sno layouts): the experience and gold of

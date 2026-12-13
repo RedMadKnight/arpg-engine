@@ -651,8 +651,9 @@ jewellery and armour from the start; the other vendors come with the story.
 `viewer/quest_tracker.gd`: a panel at the top right names the quest the hero is on (StringList
 Quest_<name>.stl, label Name) and lists its steps (Step<uid>Splash, an objective's
 Objective<uid>Desc when it has text) in the chosen language, the last two done ticked and the
-current one with its count. A yellow "!" stands over the people a quest wants the hero to talk to
-now (a quest conversation of theirs not heard yet). A step done gives its reward (quest step +0x18
+current one with its count. The game's "!" (its effects `NPC_ExclamationPoint` and
+its embers) stands over the people a quest wants the hero to talk to now (a quest conversation of
+theirs not heard yet); its height above them is ours. A step done gives its reward (quest step +0x18
 reward kind, +0x38 treasure class, +0x3C experience tier, +0x40 gold tier; ExperienceTable
 QuestRewardTier1..7 and QuestRewardGoldTier1..6 at the hero's level): The Fallen Star's last step
 gives 140 experience and 580 gold at level 1 and its treasure class; the panel says so for a while.

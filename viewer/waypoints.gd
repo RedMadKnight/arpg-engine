@@ -22,6 +22,7 @@ var list: VBoxContainer
 var title: Label
 var dialog: Control = null   # the game's waypoint window (WaypointDialog.ui), once the game is open
 var act_shown := -1          # the act whose tab is open on it
+var notes := {}              # act -> [[a line under its places, lit]] (main.gd: Adventure Mode's bounties)
 var last_open: Array = []    # open()'s arguments, to show another act's tab
 const UiDialogLib := preload("res://viewer/ui_dialog.gd")
 const TAB_FRAMES := "UI:Tab_Waypoint_Act%d_%s"
@@ -267,4 +268,8 @@ func _open_dialog(reached: Array, all: bool, here: String) -> void:
 			act_shown = -1
 			chosen.emit(place))
 		list.add_child(entry)
+	for line: Array in notes.get(act_shown, []):  # Adventure Mode: the act's bounties, done or not
+		var note := _entry(String(line[0]), bool(line[1]), true)
+		(note.get_meta("button") as TextureButton).disabled = true
+		list.add_child(note)
 	visible = true

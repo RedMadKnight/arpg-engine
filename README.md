@@ -431,8 +431,19 @@ act is open. The story's quests rest. The adventure mode's quest range (x1_OpenW
 Assigned) holds, so its actors, portals and markers are placed, and the campaign's portals tagged
 Disabled in Story Mode Games are open. Spawn conditions see the open world's act (3000), and the
 scripts' GameIsOpenWorld is true. The hero's campaign (its world, quests, flags, waypoints, save point)
-is saved untouched, and the adventure's world is kept apart (adventure_world). Bounties and rifts are
-not done yet.
+is saved untouched, and the adventure's world is kept apart (adventure_world).
+
+**Bounties** (Adventure Mode). Each game picks five bounties per act at random, each from another of
+the act's zones. They are the bounty quests (type 5, act 3000) named `<x>_Bounty_A<act>_<zone>_...`.
+A bounty waits as a side quest does: it starts when the hero enters its level area. Its step gives
+its own reward (the gold and experience tiers, the bounty's treasure class). Its set is decided by any
+one of its deciding objectives: kill a monster, an event quest done (which then waits too), a group,
+an actor used, a world cleared (objective 18, Kill All Monsters In World, when its last foe dies).
+Entering an area and Kill Any Monster In Level Area only count towards it. Once an act's five are
+done, its Horadric Cache is opened at the hero's feet (its contents' treasure class,
+DoubleBountyBagAct<n><difficulty>). The waypoint window lists the act's bounties under its places,
+ticked when done. Ours: the count, the zone rule, the deciding objectives and opening the cache at
+once. Rifts are not done yet.
 
 **Death, rising and Hardcore.** A dead hero falls with the fall of the blow's kind when its anim set has
 one (Death - Cold, - Fire, - Lightning, - Poison, - Arcane, - Holy; else Death 1). It rises at its

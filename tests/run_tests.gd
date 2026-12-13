@@ -366,6 +366,23 @@ func _level_area_checks() -> void:
 			and is_equal_approx(float(GL.by_difficulty(gv["legendary_multipliers"], 40, 1.0)), 0.0),
 			"globals: the definition's and the server data's fields, by difficulty (the last for a higher one)")
 	check(GL.read(PackedByteArray([1, 2])).is_empty(), "globals: a short file is not read")
+	var QS := load("res://viewer/quests.gd")
+	var qs = QS.new()
+	var obj := func(kind: int, uid: int, target: String, need := 1) -> Dictionary:
+		return {"kind": kind, "uid": uid, "targets": [target, ""], "param_1": 0, "param_2": need, "text_1": "", "text_2": "", "hidden": false}
+	qs.infos["Quest\\B.qst"] = {"type": 5, "unassigned": [{"next_step": 4, "objectives": [obj.call(4, 1, "Area")]}],
+			"steps": [{"uid": 4, "name": "Bounty", "sets": [{"next_step": 3, "objectives": [obj.call(17, 2, "Area", 100), obj.call(2, 3, "Boss")]}]}]}
+	qs.infos["Quest\\C.qst"] = {"type": 5, "unassigned": [{"next_step": 4, "objectives": [obj.call(4, 1, "Den")]}],
+			"steps": [{"uid": 4, "name": "Bounty", "sets": [{"next_step": 3, "objectives": [obj.call(4, 2, "Den2"), obj.call(18, 3, "W")]}]}]}
+	qs.use_bounties(["Quest\\B.qst", "Quest\\C.qst"])
+	qs.happened("area", "Area")
+	qs.happened("monster_in_area", "Area")
+	var mid := int(qs.state.get("Quest\\B.qst", -9))
+	qs.happened("monster", "Boss")
+	qs.happened("area", "Den")
+	qs.happened("world_cleared", "W")
+	check(mid == 4 and qs.is_complete("Quest\\B.qst") and qs.is_complete("Quest\\C.qst"),
+			"a bounty starts in its area and ends with its unique (the area's kill count only counts) or its world cleared")
 	var advb := PackedByteArray()
 	advb.resize(16 + 36)
 	advb.encode_u32(0, 0xDEADBEEF)

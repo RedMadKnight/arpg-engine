@@ -36,6 +36,11 @@ const ACTS := ["Act\\A1.act", "Act\\A2.act", "Act\\A3.act", "Act\\A4.act", "Act\
 
 const STORY_STEP := 1000
 const SIDE_TYPE := 2
+const BOUNTY_TYPE := 5  # Adventure Mode's bounties (main.gd picks them; they wait as side quests do)
+## The objectives that decide a bounty's set: any one of them met completes it; entering an area (4)
+## and killing any monster in one (17) only count towards it (ours: such sets hold both a kill count
+## and the unique to kill, and the bounty is the unique's). A set with none of these needs all.
+const BOUNTY_DECIDING := [0, 2, 3, 8, 11, 13, 14, 18]
 const START := -1
 const DONE := -3
 const NO_STEP := -2
@@ -84,6 +89,13 @@ func setup(game: Object, acts: Array = ACTS) -> void:
 			var path := String(q)
 			if not act_of.has(path) and int(info(path).get("type", -1)) == SIDE_TYPE:
 				side.append(path)
+
+
+## Adventure Mode: the bounties picked for the game wait as the side quests do (their unassigned set,
+## Enter Level Area, starts them); the campaign's side quests do not.
+func use_bounties(list: Array) -> void:
+	side = list.filter(func(q: String) -> bool: return not state.has(q))
+	changed.emit()
 
 
 ## The quests that can move now: those with a state not complete, and the side quests still waiting.
@@ -333,12 +345,21 @@ func happened(kind: String, what: String) -> void:
 			for si in sets.size():
 				var s: Dictionary = sets[si]
 				var done_all := true
+				var bounty := int(info(q).get("type", -1)) == BOUNTY_TYPE and step != START
+				var deciding := 0
+				var decided := false
 				for o: Dictionary in s["objectives"]:
 					var key := "%s|%d|%d|%d" % [q, step, si, int(o["uid"])]
 					if _matches(o, kind, what):
 						progress[key] = int(progress.get(key, 0)) + 1
-					if int(progress.get(key, 0)) < _needed(o) and not _met(o):
+					var met := int(progress.get(key, 0)) >= _needed(o) or _met(o)
+					if not met:
 						done_all = false
+					if bounty and int(o["kind"]) in BOUNTY_DECIDING:
+						deciding += 1
+						decided = decided or met
+				if deciding > 0:
+					done_all = decided
 				if done_all and not (s["objectives"] as Array).is_empty():
 					var next := int(s["next_step"])
 					if next == NO_STEP:
@@ -430,6 +451,8 @@ func _matches(o: Dictionary, kind: String, what: String) -> bool:
 			return kind == "flag" and text.to_lower() == what.to_lower()
 		13:
 			return kind == "event" and text.to_lower() == what.to_lower()
+		18:  # Kill All Monsters In World: main.gd says when a world's last foe dies
+			return kind == "world_cleared" and target.to_lower() == what.to_lower()
 	return false
 
 

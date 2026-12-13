@@ -2185,6 +2185,102 @@ const CAMPAIGN_KEYS := ["world", "quests", "flags", "heard", "waypoints", "save_
 var adventure_mode := false
 
 
+## Adventure Mode's bounties: each game, BOUNTIES_PER_ACT per act, each from another zone of the act
+## (the bounty quests, type 5, of the open world's act 3000, named <x>_Bounty_A<act>_<zone>_...: one
+## zone, one bounty), picked at random. They wait until the hero enters their level area; their
+## steps give their own rewards (gold, experience, the bounty's treasure). All of an act's done: the
+## act's Horadric Cache is opened at the hero's feet (its contents' treasure class,
+## DoubleBountyBagAct<n><difficulty>). The count, the zones rule and opening the cache at once are ours.
+const BOUNTIES_PER_ACT := 5
+const BOUNTY_TYPE := 5
+
+
+func _bounties_of_game(g: Object) -> Dictionary:
+	if current_hero.has("bounties"):
+		return current_hero["bounties"]
+	var by_act := {}  # act -> zone -> [quests]
+	for f: Variant in g.call("list", "Quest" + char(92) + "*Bounty*"):
+		var path := String(f)
+		var parts := path.get_file().get_basename().split("_")
+		if parts.size() < 5 or parts[1].to_lower() != "bounty" or not parts[2].begins_with("A"):
+			continue
+		var act := int(parts[2].substr(1)) - 1
+		if act < 0 or act > 4:
+			continue
+		var q: Dictionary = quests.call("info", path)
+		if int(q.get("type", -1)) != BOUNTY_TYPE or int(q.get("act", 0)) != OPEN_WORLD_ACT:
+			continue
+		if not by_act.has(act):
+			by_act[act] = {}
+		var zone := parts[3].to_lower()
+		if not by_act[act].has(zone):
+			by_act[act][zone] = []
+		by_act[act][zone].append(path)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash(String(current_hero.get("id", "")) + "bounties" + str(Time.get_ticks_usec()))
+	var out := {}
+	for act: int in by_act:
+		var zones: Array = (by_act[act] as Dictionary).keys()
+		zones.sort()
+		var picked: Array = []
+		while picked.size() < BOUNTIES_PER_ACT and not zones.is_empty():
+			var zone: String = zones.pop_at(rng.randi_range(0, zones.size() - 1))
+			var list: Array = by_act[act][zone]
+			picked.append(list[rng.randi_range(0, list.size() - 1)])
+		out[act] = picked
+	current_hero["bounties"] = out
+	return out
+
+
+## The waypoint window's lines under an act's places: its bounties, lit when done.
+func _bounty_notes(g: Object) -> Dictionary:
+	var out := {}
+	var bounties := _bounties_of_game(g)
+	for act: int in bounties:
+		var lines: Array = []
+		for q: String in bounties[act]:
+			var name := String(quest_tracker.call("_text", q, "Name")) if quest_tracker != null else ""
+			if name.is_empty():
+				name = q.get_file().get_basename()
+			lines.append([("✔ " if quests.call("is_complete", q) else "• ") + name, quests.call("is_complete", q)])
+		out[act] = lines
+	return out
+
+
+func _bounty_done(quest: String) -> void:
+	if not adventure_mode or not current_hero.has("bounties"):
+		return
+	for act: int in current_hero["bounties"]:
+		var list: Array = current_hero["bounties"][act]
+		if not list.has(quest):
+			continue
+		var name := String(quest_tracker.call("_text", quest, "Name")) if quest_tracker != null else quest.get_file().get_basename()
+		var left := list.filter(func(q: String) -> bool: return not quests.call("is_complete", q)).size()
+		_status("%s: %d / %d" % [name, list.size() - left, list.size()])
+		var given: Dictionary = current_hero.get("caches_given", {})
+		if left == 0 and not given.has(act):
+			given[act] = true
+			current_hero["caches_given"] = given
+			_open_horadric_cache(act)
+
+
+func _open_horadric_cache(act: int) -> void:
+	var g := _native_game()
+	if g == null or walker == null:
+		return
+	var level: String = "" if difficulty <= 0 else (["Hard", "Expert", "Master"][difficulty - 1] if difficulty <= 3
+			else "T%d" % mini(difficulty - 3, 13))
+	var tc := "TreasureClass" + char(92) + "DoubleBountyBagAct%d%s.trs" % [act + 1, level]
+	if not bool(g.call("has", tc)):
+		tc = "TreasureClass" + char(92) + "DoubleBountyBagAct%d.trs" % (act + 1)
+	if bool(g.call("has", tc)):
+		_drop_treasure(g, tc, walker.position + walker.basis.x.normalized() * 4.0)
+	var said := "Horadric Cache (%s)" % _word(String(["Act I", "Act II", "Act III", "Act IV", "Act V"][act]))
+	_status(said)
+	if quest_tracker != null:
+		quest_tracker.call("announce", said)
+
+
 ## A world as the mode plays it: New Tristram is the adventure town in Adventure Mode.
 func _mode_world(world: String) -> String:
 	return ADVENTURE_HUB if adventure_mode and world == FIRST_WORLD else world
@@ -4229,6 +4325,9 @@ func _die(g: Object, piece: Node3D) -> void:
 	turn_targets.erase(piece)  # a body falls as it stood
 	if scripting != null and scripting.get("g") != null:
 		scripting.call("killed", piece)
+		if adventure_mode and quests != null and not world_actors.any(func(p: Node3D) -> bool:
+				return is_instance_valid(p) and p != piece and _foe(p) and not p.get_meta("dead", false)):
+			quests.call("happened", "world_cleared", String(current_hero.get("world", "")))  # objective 18
 	var mon := String((g.call("actor_info", String(piece.get_meta("actor", ""))) as Dictionary).get("monster", "")) \
 			if g != null else ""
 	if not mon.is_empty():  # its kind's bestiary entry, learnt at the first kill
@@ -4763,6 +4862,7 @@ func _start_world_sound(g: Object, w: Dictionary) -> void:
 		quests.connect("act_reached", func(act: int) -> void: _on_act_reached.call_deferred(act))
 		quests.connect("act_end_due", _act_end_due)
 		quests.connect("quest_done", _story_over)
+		quests.connect("quest_done", _bounty_done)
 	if journal != null:
 		journal.call("setup", g, name_locale, quests)
 		journal.set("talk_node", talk)
@@ -5558,6 +5658,16 @@ func _play_hero(hero: Dictionary) -> void:
 			(quests.get("heard") as Dictionary)[String(c)] = true
 	elif not bool(current_hero.get("started", false)):
 		quests.call("begin")
+	if adventure_mode:  # the bounties and the event quests their steps wait on (objective 8)
+		var waiting: Array = _bounties_of_game(g).values().reduce(func(a: Array, b: Array) -> Array: return a + b, [])
+		for q: String in waiting.duplicate():
+			for st: Dictionary in (quests.call("info", q) as Dictionary).get("steps", []):
+				for set: Dictionary in st.get("sets", []):
+					for o: Dictionary in set.get("objectives", []):
+						var event := String((o.get("targets", [""]) as Array)[0])
+						if int(o.get("kind", -1)) == 8 and not event.is_empty() and not waiting.has(event):
+							waiting.append(event)
+		quests.call("use_bounties", waiting)
 	scripting.call("world_ready", script_entries)
 	quests.call("happened", "world", String(current_hero.get("world", "")))  # objective 6, Enter World
 	current_hero["started"] = true
@@ -6091,6 +6201,7 @@ func _open_waypoints() -> void:
 	var g := _native_game()
 	if g == null:
 		return
+	waypoint_panel.set("notes", _bounty_notes(g) if adventure_mode else {})
 	waypoint_panel.call("open", g, name_locale, reached_waypoints, waypoints_all or adventure_mode, _waypoint_here())
 
 

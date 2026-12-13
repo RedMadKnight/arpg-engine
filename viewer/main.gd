@@ -2418,7 +2418,7 @@ func toggle_map() -> void:
 		if map_dialog == null:
 			return
 		map_dialog.visible = false
-		minimap.get_parent().add_child(map_dialog)
+		hud.add_child(map_dialog)  # the HUD's own: the minimap may sit in its frame, hidden with it
 		map_dialog.on("zoomin", func() -> void: minimap.call("zoom", MAP_ZOOM))
 		map_dialog.on("zoomout", func() -> void: minimap.call("zoom", 1.0 / MAP_ZOOM))
 		# its instructions: only the line on closing it, with our key (centring by a key and the

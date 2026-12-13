@@ -626,8 +626,8 @@ that a monster drops falls unidentified. (An item's tooltip names its type in th
 `StringList\ItemTypeNames.stl` by the type's name or its nearest parent's, "Hełm" for GenericHelm.)
 Its tooltip shows its name, type, armour or damage and
 "Unidentified" (the game's word), it cannot be worn, and a right click in the bag identifies it (the
-game casts for a moment; ours is at once); the mark is saved with the item. Not done yet: the
-jeweler's sockets.
+game casts for a moment; ours is at once); the mark is saved with the item. Gems: a right click on
+one picks it up and a click on an item with a free socket sets it; the jeweler takes them out again.
 
 **The vendor's and artisans' windows** use the game's own art (`viewer/window_art.gd`): a vendor's
 2DUIVendor_Shop window with its X, the goods' tabs as the 2DUITabs side tabs; the artisans in the
@@ -1324,8 +1324,8 @@ its particles) a few steps before the hero (where it leads: "The hero's town por
 blue Mana...), 60 frames each played at 20 a second (our rate) and cut from the top to the
 amount left. Our own, not the game data's: the classes' resources (Fury, Arcane Power...: names
 and maxima as the game shows them; Fury and Wrath start empty and ebb after 4 s without a skill,
-the others refill by 6% a second), the contact moment and reach, and what a skill does besides its animation and a hit (its
-projectiles and effects come later).
+the others refill by 6% a second), the contact moment and reach, and what a skill does besides its animation, a hit and a missile (see
+"A skill with a missile of its own" under Combat).
 
 **Combat** (begun). A foe is a monster or critter whose monster file (`.mon`, linked by the
 actor's monster_ref) is not of the types Ally, Team or Helper (the townsfolk, vendors and

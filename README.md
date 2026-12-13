@@ -550,6 +550,12 @@ The shop's goods are held under the pointer as the backpack's are: a click buys 
 buys it into the backpack cell or onto the doll slot it is let go over, and a release elsewhere
 buys nothing.
 
+Vendors with no treasure class of their own name sell by their trade (ours): Westmarch's as act 4's,
+act 3's alchemist as act 1's. The innkeepers and New Tristram's barkeep have empty tables here
+(A1_GenericVendor_Innkeeper_Misc, and Vendor_HealthPotion for the others: the potion is never used up),
+so they talk instead of opening an empty shop. Healers, the actors tagged 0x70003 (Brother Malachi,
+the keep's, Caldeum's and Westmarch's priests), give the hero's life back in full when spoken to.
+
 **Traps** (`viewer/traps.gd`, ours): actors named as traps (chandelier and brazier traps, log
 stacks and dropping logs, falling stones, rocks and grates, punji and spike traps, censers) of gizmo
 Destructible (48), Breakable Chest (23) or 60 are found in every world: a cathedral's chandeliers and

@@ -6920,8 +6920,22 @@ const SELL_SHARE := 0.2   # ours: a sold item gives a fifth of its price unless 
 var vendor_stocks := {}   # vendor's place key -> [{"name", "goods"}]
 
 
+## Vendors with no treasure class of their own name (ours, by their trade): Westmarch's as act 4's,
+## act 3's alchemist as act 1's. The innkeepers and New Tristram's barkeep sell nothing: their tables
+## are empty here (A1's Innkeeper_Misc, the others' Vendor_HealthPotion: the potion is never used up),
+## so they talk instead (_open_shop: no goods, no shop).
+const NAMED_VENDORS := {"X1_A5_UniqueVendor_Collector": "A4_UniqueVendor_Collector_InTown",
+		"X1_A5_UniqueVendor_Fence": "A4_UniqueVendor_Fence_InTown",
+		"X1_A5_UniqueVendor_Miner": "A4_UniqueVendor_Miner_InTown",
+		"X1_A5_UniqueVendor_WarehouseMiner": "A4_UniqueVendor_Miner_InTown",
+		"A3_UniqueVendor_Alchemist": "A1_GenericVendor_Alchemist"}
+
+
 func _vendor_treasure(actor: String) -> String:
 	var g := _native_game()
+	var own: String = NAMED_VENDORS.get(actor.get_file().get_basename(), "")
+	if g != null and not own.is_empty() and g.call("has", "TreasureClass" + char(92) + own + ".trs"):
+		return "TreasureClass" + char(92) + own + ".trs"
 	if g == null or not actor.containsn("Vendor"):
 		return ""
 	var stem := actor.get_file().get_basename()
@@ -6936,6 +6950,23 @@ func _vendor_treasure(actor: String) -> String:
 	return ""
 
 
+## Healers: the actors tagged 0x70003 (Brother Malachi in New Tristram, the keep's, Caldeum's and
+## Westmarch's priests). Spoken to, they give the hero's life back in full (the tag's meaning and the
+## healing are our reading).
+const TAG_HEALER := 0x70003
+
+
+func _heal_by(piece: Node3D) -> bool:
+	var g := _native_game()
+	if g == null or hero_dead or not ((g.call("actor_info", String(piece.get_meta("actor", ""))) as Dictionary) \
+			.get("tags", {}) as Dictionary).has(TAG_HEALER):
+		return false
+	life = life_max
+	_status("%s: %d / %d" % [_creature_name(piece), int(life), int(life_max)])
+	_show_progress()
+	return true
+
+
 func _open_shop(piece: Node3D) -> bool:
 	if shop_panel == null or loot == null:
 		return false
@@ -6946,6 +6977,8 @@ func _open_shop(piece: Node3D) -> bool:
 	var key := _thing_key(piece)
 	if not vendor_stocks.has(key):
 		vendor_stocks[key] = _roll_stock(tc)
+	if (vendor_stocks[key] as Array).is_empty():
+		return false  # nothing to sell (an innkeeper): it talks
 	var info: Dictionary = _native_game().call("actor_info", actor)
 	var markup := float((info.get("tags", {}) as Dictionary).get(TAG_PRICE_MARKUP, 1.0))
 	if markup <= 0.0:
@@ -7762,6 +7795,8 @@ func _arrive_to_use() -> void:
 		var listed: Array = []
 		if scripting.get("g") != null:  # a quest waiting for this conversation comes first
 			listed = scripting.call("quest_conversations", String(piece.get_meta("actor", "")))
+		if listed.is_empty() and _heal_by(piece):
+			return  # a healer with no quest talk waiting: the hero's life back in full
 		if listed.is_empty() and _open_shop(piece):
 			return  # a vendor with no quest talk waiting: its shop
 		if listed.is_empty() and _open_artisan(piece):

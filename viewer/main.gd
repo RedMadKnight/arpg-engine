@@ -2015,6 +2015,7 @@ func _fill_player_box(g: Object, root: Node3D) -> void:
 	armour.select(armour.get_item_index(armour_choice))
 	armour.item_selected.connect(func(i: int) -> void:
 		armour_choice = armour.get_item_id(i)
+		gear_from_items = false
 		replace.call())
 	armour_row.add_child(armour)
 	hero_box.add_child(armour_row)
@@ -3292,16 +3293,28 @@ var armour_choice := 0
 const HERO_GEAR_CODES := {"barbarian": "barb", "demonhunter": "DH", "witchdoctor": "WD", "wizard": "wiz", "monk": "monk"}
 
 
-## [[hardpoint, actor name], ...] of the helmet and shoulder pads that go with the armour, or [].
+## [[hardpoint, actor name], ...] of the helmet and shoulder pads the hero wears, or []. A hero of a
+## game (gear_from_items): the ones of the items in its Head (1) and Shoulders (8) slots, each item's
+## worn model by its name (the item's actor Helm_norm_base_02 is worn as Helm_<class>_norm_base_02,
+## shoulderPads_norm_base_03 as shoulderPad_<class>_norm_base_03_L and _R, a wizard's hat
+## wizardHat_norm_base_01 as wizardHat_<class>_norm_base_01; our reading of the names), nothing in a
+## slot left empty. Otherwise (the viewer's armour pick) the ones that go with the armour.
+var gear_from_items := false
+
+
 func _hero_gear() -> Array:
 	var base := player_choice.get_file().get_basename()
 	var parts := base.split("_")
-	if armour_choice < 2 or parts.size() < 2:
+	if parts.size() < 2:
 		return []
 	var code := String(HERO_GEAR_CODES.get(parts[0].to_lower(), ""))
 	if code.is_empty():
 		return []
 	code += "M" if parts[1].to_lower() == "male" else "F"
+	if gear_from_items:
+		return _worn_gear(code)
+	if armour_choice < 2:
+		return []
 	var n := "norm_base_%02d" % clampi(armour_choice, 2, 6)
 	var gear: Array = [["hp_helm", "Helm_%s_%s" % [code, n]],
 			["hp_left_shoulderpad", "shoulderPad_%s_%s_L" % [code, n]],
@@ -3312,6 +3325,34 @@ func _hero_gear() -> Array:
 		if g != null and not (g.call("actor_info", "Actor" + char(92) + item[1] + ".acr") as Dictionary).is_empty():
 			known.append(item)
 	return known
+
+
+func _worn_gear(code: String) -> Array:
+	var g := _native_game()
+	var out: Array = []
+	for slot: int in [1, 8]:
+		if not equipped.has(slot) or g == null:
+			continue
+		var stem := String(look_of(equipped[slot]).get("actor", "")).get_file().get_basename()
+		var cut := stem.split("_", true, 1)
+		if cut.size() < 2:
+			continue
+		var kind := String(cut[0])
+		var names: Array = []
+		if kind.to_lower() == "shoulderpads":
+			names = [["hp_left_shoulderpad", "shoulderPad_%s_%s_L" % [code, cut[1]]],
+					["hp_right_shoulderpad", "shoulderPad_%s_%s_R" % [code, cut[1]]]]
+		else:
+			names = [["hp_helm", "%s_%s_%s" % [kind, code, cut[1]]]]
+		for n: Array in names:
+			if not (g.call("actor_info", "Actor" + char(92) + String(n[1]) + ".acr") as Dictionary).is_empty():
+				out.append(n)
+	return out
+
+
+## Whether the gear puts a helmet on (the hair is then the style cut under one).
+static func _has_helm(gear: Array) -> bool:
+	return gear.any(func(e: Array) -> bool: return String(e[0]) == "hp_helm")
 
 
 ## The anim set's animation for `tag`: from the default map, else from the first weapon map that has
@@ -3351,8 +3392,8 @@ func _place_hero(g: Object, root: Node3D, at: Vector3, turn: float) -> bool:
 	var idle := _hero_animation(info, TAG_NEUTRAL, weapon_choice)
 	var run := _hero_animation(info, TAG_RUN, weapon_choice)
 	var gear := _hero_gear()
-	var hair := 1 if armour_choice >= 2 and not gear.is_empty() else -1  # the hair as cut under a helmet
-	var piece := _world_piece(g, app, info.get("looks", []), "%s|%d" % [player_choice, armour_choice],
+	var hair := 1 if _has_helm(gear) else -1  # the hair as cut under a helmet
+	var piece := _world_piece(g, app, info.get("looks", []), "%s|%d|%d" % [player_choice, armour_choice, hair],
 			armour_choice, hair)
 	if piece == null or idle.is_empty():
 		return false
@@ -6243,8 +6284,9 @@ func _preview_hero(actor: String, hero: Dictionary) -> void:
 	var app := String(info.get("appearance", ""))
 	var idle := _hero_animation(info, TAG_NEUTRAL, weapon_choice)
 	var gear := _hero_gear()
-	var piece := _world_piece(g, app, info.get("looks", []), "%s|%d" % [actor, armour_choice], armour_choice,
-			1 if armour_choice >= 2 and not gear.is_empty() else -1)
+	var hair := 1 if _has_helm(gear) else -1
+	var piece := _world_piece(g, app, info.get("looks", []), "%s|%d|%d" % [actor, armour_choice, hair], armour_choice,
+			hair)
 	if piece != null:
 		preview_stage.add_child(piece)
 		piece.rotation = Vector3(0, 0, PREVIEW_TURN)
@@ -7081,6 +7123,7 @@ func _equipment_look(g: Object) -> void:
 	if g != null and not _has_weapon_map(g, cls):
 		cls = 1 if _has_weapon_map(g, 1) and cls != 0 else 0
 	weapon_choice = cls
+	gear_from_items = true
 	var chest: Dictionary = look_of(equipped.get(2, {}))
 	armour_choice = 0 if chest.is_empty() else clampi(1 + int(chest.get("required_level", 0)) / 10, 1, 6)
 
@@ -7925,29 +7968,6 @@ const TAG_OPENING := 0x11310
 const TAG_OPENED := 0x11320
 
 
-## A monster's stroke (its attack animation's TRIGGER_TRAIL pair) leaves the game's weapon trail (the
-## switcher's physical one) between its own HP_Trail1 and HP_Trail2, when its appearance has them
-## (a skeleton's sword, a fallen's cleaver). The hero's own come from its weapons (_swing_trails).
-func _stroke_trail(g: Object, piece: Node3D, stroke: Array) -> void:
-	if stroke.is_empty() or piece == walker or not piece.has_meta("app") or not _foe(piece):
-		return
-	var trail := _switcher_trail(g)
-	if trail.is_empty():
-		return
-	var points: Array = Attachments.native_json(g.call("appearance_info", String(piece.get_meta("app")))) \
-			.get("hardpoints", [])
-	var has := 0
-	for p: Dictionary in points:
-		if int(p.get("hash", 0)) in [int(trail["hardpoint"]), int(trail["hardpoint2"])]:
-			has += 1
-	if has < 2:
-		return
-	get_tree().create_timer(float(stroke[0])).timeout.connect(func() -> void:
-		if is_instance_valid(piece) and piece.is_inside_tree():
-			lay_trail(String(trail["file"]), piece, points, int(trail["hardpoint"]), int(trail["hardpoint2"]),
-					float(stroke[1]) - float(stroke[0])))
-
-
 func _watch_looks(piece: Node3D, ani: String, at_end := false) -> void:
 	var g := _native_game()
 	if g == null or not is_instance_valid(piece) or ani.is_empty():
@@ -7967,7 +7987,6 @@ func _watch_looks(piece: Node3D, ani: String, at_end := false) -> void:
 			for t: Array in info[3]:
 				get_tree().create_timer(maxf(float(t[0]), 0.0)).timeout.connect(func() -> void:
 					lay_trail(String(t[1]), piece, points, int(t[2]), int(t[3])))
-		_stroke_trail(g, piece, info[4])
 	var steps: Array = (info[0] as Array).duplicate()
 	var opening := _act_animation(g, piece, TAG_OPENING)
 	if ani == opening:

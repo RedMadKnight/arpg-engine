@@ -717,7 +717,7 @@ gives 140 experience and 580 gold at level 1 and its treasure class; the panel s
 - a "bloom" shader map's ribbon is drawn with colour and opacity doubled each (ours, for the game's
   glow: the textures keep their shape in the alpha, `Trail_phys_sharp` at most 0.45).
 
-Trails come from three places:
+Trails come from:
 - **The hero's swing.** A weapon uses its own actor's trail (the legendaries: the Zweihander's, a
   lightning sword's). Without one, it uses the game's `weapon_norm_trail_switcher.efg`, between
   `HP_Trail1` and `HP_Trail2`: its trail for the weapon's damage (physical, fire, cold, lightning,
@@ -726,8 +726,9 @@ Trails come from three places:
   mojos, quivers and armour have none. The trail is laid over the stroke the attack animation marks
   with two events of trigger 6 (Monk_Male_1HS_Attack_01: 0.26 s to 0.48 s; our reading), not from
   the swing's start, when the sword has hardly moved.
-- **Monsters' strokes.** A monster whose own appearance has `HP_Trail1` and `HP_Trail2` (a skeleton's
-  sword) leaves the switcher's physical trail over its attack animation's stroke.
+- **Monsters' strokes** come with their animations (below): the two-handed skeleton's attack keys
+  `skeleton_axe_trail.trl` at 0.57 s. No monster of the Cathedral's first level has `HP_Trail1` and
+  `HP_Trail2` of its own.
 - **Animations.** Their keyed ADD_TRAIL events come at their times, for example the Ghoul's
   whirlwind and the Butcher's axe.
 
@@ -1217,7 +1218,11 @@ arms, legs, feet) in the highest armour component up to the choice that the appe
 light, medium, heavy, as in the outfit of the model viewer), and from light B up a helmet and shoulder
 pads of the class at `hp_helm` and the shoulder hardpoints (`Helm_barbM_norm_base_03`,
 `shoulderPad_barbM_norm_base_03_L` and the like, the number rising with the armour: our own pairing),
-with the hair as cut under a helmet. A left click on the ground (without dragging) walks it there
+with the hair as cut under a helmet. A hero of a game wears instead the helmet and shoulder pads of
+the items in its Head and Shoulders slots, each by its item's name (the item's actor
+`Helm_norm_base_02` worn as `Helm_monkM_norm_base_02`, `shoulderPads_norm_base_03` as
+`shoulderPad_monkM_norm_base_03_L` and `_R`, a unique `Helm_norm_unique_01` as
+`Helm_monkM_norm_unique_01`; our reading of the names), and none in a slot left empty. A left click on the ground (without dragging) walks it there
 along an A* path over the walkable squares (`viewer/walk_map.gd`: the grids of all scenes merged into
 one, diagonal steps only past open corners), drawn straight where it can be: from each kept point
 the farthest of the next 24 that a body 0.9 units either side reaches over open squares only (no

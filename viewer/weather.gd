@@ -163,6 +163,7 @@ func _fog(on: bool, colour: Color, span: Vector2) -> void:
 	env.fog_enabled = on
 	if on:
 		env.fog_mode = Environment.FOG_MODE_DEPTH
+		env.fog_sky_affect = 0.0  # the background (the void beyond the scenes) stays as it is
 		env.fog_light_color = colour
 		env.fog_density = FOG_MOST
 		env.fog_depth_begin = span.x

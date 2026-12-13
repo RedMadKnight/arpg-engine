@@ -1095,6 +1095,9 @@ func _show_native_world(name: String) -> void:
 	if g == null:
 		return
 	_act_films(g, name)
+	if scene_env != null:  # beyond the scenes (a pit past a balustrade, the dark round a level): black
+		# in a game as in the game, the viewer's grey otherwise
+		scene_env.background_color = Color.BLACK if not current_hero.is_empty() else Color(0.16, 0.17, 0.19)
 	var t0 := Time.get_ticks_msec()
 	var w: Dictionary = _world_layout(g, name)
 	if w.is_empty():

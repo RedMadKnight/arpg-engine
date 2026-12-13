@@ -3609,7 +3609,7 @@ func _on_world_click(at: Vector2) -> void:
 		_go_attack(hit, -1)  # a monster or a critter: the hero walks up to it and swings
 		return
 	if hit != null and walker != null and walk_map != null and not _talker(hit) and _use_item(hit).is_empty() \
-			and not _is_waypoint(hit) and not _breakable(hit) and not hit.has_meta("hero_portal") \
+			and not _is_waypoint(hit) and not _is_shrine(hit) and not _breakable(hit) and not hit.has_meta("hero_portal") \
 			and _gizmo_of(hit) != GIZMO_STASH and _go_to_way(hit.position, true):
 		return  # a portal (or what else stands at a way, nothing to use) clicked: the hero goes through it
 	way_target = {}
@@ -3629,7 +3629,7 @@ func _on_world_click(at: Vector2) -> void:
 			_viewer_status("%s: back to its standing animation" % hit.name)
 			return
 		if walker != null and walk_map != null and (_talker(hit) or not _use_item(hit).is_empty() or _is_waypoint(hit)
-				or _breakable(hit) or hit.has_meta("hero_portal") or _gizmo_of(hit) == GIZMO_STASH):
+				or _is_shrine(hit) or _breakable(hit) or hit.has_meta("hero_portal") or _gizmo_of(hit) == GIZMO_STASH):
 			# an object the hero can use (a chest, a door, a log): the hero walks to it, then uses it
 			use_target = hit
 			walk_path = walk_map.find_path(walker.position, hit.position)
@@ -4497,6 +4497,11 @@ var use_target: Node3D = null
 
 ## The animation item an object plays when used, or {} for an actor that is not an object (a monster,
 ## a critter, a hero) or has none of USE_TAGS.
+## A shrine or a health well (shrines.gd): the hero walks up to it and uses it.
+func _is_shrine(piece: Node3D) -> bool:
+	return shrines != null and not String(shrines.call("kind_of", String(piece.get_meta("actor", "")))).is_empty()
+
+
 func _use_item(piece: Node3D) -> Dictionary:
 	var g := _native_game()
 	if g == null or not piece.has_meta("actor"):

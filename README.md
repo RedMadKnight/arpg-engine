@@ -394,7 +394,8 @@ gold when hit, and after 15 seconds opens its portal (treasureGoblin_Portal_Open
 gone, the portal closing behind it, with the game's goblin sounds.
 
 **Shrines and the health well** (`viewer/shrines.gd`, ours after their names): a generated level
-gets two global shrines and, most times, a health well. A shrine is used once: its light goes out,
+gets two global shrines and, most times, a health well; a click walks the hero up to one and uses it
+(a shrine is never struck). A shrine is used once: its light goes out,
 the game's activation effects and sound play, and the hero wears the shrine buff effects for 120
 seconds: Blessed (damage taken x0.75), Enlightened (+25% experience), Fortune (+25% gold find),
 Frenzied (attack speed x1.25), Hoarder (kills spill gold), Reloaded (skills cost nothing). The well

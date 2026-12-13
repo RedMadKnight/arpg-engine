@@ -2645,8 +2645,8 @@ func _hero_tagged(g: Object, tags: Array) -> StringName:
 ## A skill used (its slot's key, or the right button): when ready and paid for (Resource Cost), the
 ## hero turns to the pointer and plays the power's animation (Animation Tag); its Cooldown Time starts.
 ## At the contact moment (HIT_AT of the animation, our choice) the creatures in front flinch as under a
-## swing, and a first hit gains Resource Gained On First Hit. The formulas see skill level 1. What the
-## skill does besides (its damage, projectiles, effects) comes later in milestones 5 and 6.
+## swing and take the skill's damage (_skill_lands), and a first hit gains Resource Gained On First
+## Hit. The formulas see skill level 1. Its projectiles and effects come later.
 func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 	if hero_dead:
 		return
@@ -2692,10 +2692,28 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 	get_tree().create_timer(contact).timeout.connect(_skill_lands.bind(power, name))
 
 
+## The share of a weapon's blow a skill deals (SkillsLib.weapon_share on the English description,
+## kept per power): SKILL_SCALE when its number could not be worked out.
+var skill_shares := {}
+
+
+func _skill_share(g: Object, power: String) -> float:
+	if not skill_shares.has(power):
+		var list := "StringList" + char(92) + "Powers.stl|enUS"
+		var texts: Dictionary = g.call("string_list", list) if g != null and g.call("has", list) else {}
+		var share := SkillsLib.weapon_share(g, power, texts) if not texts.is_empty() else -1.0
+		skill_shares[power] = SKILL_SCALE if share < 0.0 else share
+	return float(skill_shares[power])
+
+
+## The skill's moment of contact: one that deals damage (its description's share of a weapon's blow,
+## _skill_share) strikes what is in front; one that names none (a shout, an armour) strikes nothing
+## and gains its resource at once.
 func _skill_lands(power: String, name: String) -> void:
 	var g := _native_game()
-	var hit := _strike(_weapon_hit() * SKILL_SCALE)
-	var gain := SkillsLib.value(g, power, SkillsLib.TAG_GAIN, 1, []) if g != null and hit > 0 else 0.0
+	var share := _skill_share(g, power)
+	var hit := _strike(_weapon_hit() * share) if share > 0.0 else 0
+	var gain := SkillsLib.value(g, power, SkillsLib.TAG_GAIN, 1, []) if g != null and (hit > 0 or share == 0.0) else 0.0
 	resource = minf(float(resource_spec[1]), resource + gain)
 	if hit > 0:
 		_status("%s reaches %d %s%s" % [name, hit, "creature" if hit == 1 else "creatures",

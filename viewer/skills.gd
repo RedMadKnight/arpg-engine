@@ -139,6 +139,25 @@ static func describe(g: Object, power: String, texts: Dictionary, level := 1) ->
 	return done.strip_edges()
 
 
+## The share of a weapon's blow the skill deals, read from its English description (`texts` the enUS
+## Powers list): the first "N% weapon damage" (or "N% of your weapon damage") as N / 100; damage
+## "over M seconds" counts one second's share (N / 100 / M). 0 when the description names none (a
+## buff, a shout, an armour), -1 when the number could not be worked out ("?" or 0%). Our reading of
+## the descriptions, not the game's damage code.
+static func weapon_share(g: Object, power: String, texts: Dictionary) -> float:
+	var plain := RegEx.create_from_string("\\[/?[a-z]+[^\\]]*\\]").sub(describe(g, power, texts), "", true)
+	var m := RegEx.create_from_string("([0-9?][0-9.,]*)%\\s+(?:of your\\s+)?weapon damage").search(plain)
+	if m == null:
+		return 0.0
+	var share := m.get_string(1).replace(",", "").to_float() / 100.0
+	if share <= 0.0:
+		return -1.0
+	var over := RegEx.create_from_string("^[^.]{0,40}?over ([0-9.]+) seconds").search(plain.substr(m.get_end()))
+	if over != null and over.get_string(1).to_float() > 0.0:
+		share /= over.get_string(1).to_float()
+	return share
+
+
 static func number(v: float) -> String:
 	if absf(v - roundf(v)) < 0.005:
 		return str(int(roundf(v)))

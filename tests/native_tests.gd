@@ -135,6 +135,13 @@ func _check_animation(game: RefCounted) -> void:
 	check(skills.resource_of("Barbarian_Male")[0] == "Fury" and skills.resource_of("Wizard_Female")[3] == false
 			and skills.int_tag(game, pow_name, 0x40200, -1) == -1 and skills.icon(game, pow_name, func(_n): return null) == null,
 			"a class's resource; a missing tag and icon")
+	var desc_key: int = skills.label_hash("TA_Bash_desc")
+	var shares := [
+		skills.weapon_share(game, pow_name, {desc_key: "Smash for [{Script Formula 0}*100]% weapon damage over 2 seconds."}),
+		skills.weapon_share(game, pow_name, {desc_key: "Deal {c_green}[{Script Formula 0}*50]%{/c} of your weapon damage."}),
+		skills.weapon_share(game, pow_name, {desc_key: "Increase your Armor by 35%."}),
+		skills.weapon_share(game, pow_name, {desc_key: "Deal {Script Formula 9}% weapon damage."})]
+	check(shares == [3.0, 3.0, 0.0, -1.0], "a skill's share of a weapon's blow from its description: " + str(shares))
 	var bar: Control = load("res://viewer/hud.gd").new()
 	root.add_child(bar)
 	if bar.slots.is_empty():

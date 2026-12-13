@@ -1303,7 +1303,11 @@ on one works as on any actor. The icons are the game's: a power's Icon Normal ta
 (0x50790) is paid, the hero turns to the pointer and plays the power's Animation Tag (0x40200; the
 anim set's Normal Attack 1 when the power has none or the hero lacks it); its Cooldown Time
 (0x50058) darkens the slot with the seconds left. At the contact moment the foes in front are hit
-as under a swing, and a first hit gains Resource Gained On First Hit (0x5079B). With no skill
+as under a swing, for the skill's share of a weapon's blow as its description gives it (ours: the
+first "N% weapon damage" of the English description, its formulas worked out: Bash 320%, Seismic
+Slam 620%; damage "over M seconds" one second's share; twice a blow when the number is not worked
+out), and a first hit gains Resource Gained On First Hit (0x5079B). A skill whose description names
+no weapon damage (a shout, an armour, Blinding Flash) hits nothing and gains its resource at once. With no skill
 in the right button's slot it swings the weapon as before. **T** (or the portal button) plays the
 recall power's animation (`UseStoneOfRecall`) and opens a town portal (`g_Portal_TownPortal`, with
 its particles) a few steps before the hero; it leads nowhere yet. The globes are the game's too:

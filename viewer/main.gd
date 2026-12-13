@@ -9159,15 +9159,37 @@ func _power_effect(file: String, at: Vector3, yaw := 0.0, linger := 2.0) -> void
 
 
 ## A shooting foe's shot at its contact moment: its power's projectile flies to where the hero stands
-## and the shot lands when it gets there (at once when the power has none).
+## and the shot lands when it gets there (at once when the power has none); a wall on the way
+## (walk_map.missile_reach) stops it there, the hero unhurt.
 func _monster_shot(piece: Node3D, power: String) -> void:
 	if hero_dead or not is_instance_valid(piece) or piece.get_meta("dead", false) or walker == null:
 		return
 	var looks := _power_looks(power)
 	var from := piece.position + Vector3(0, 0, PROJECTILE_HEIGHT)
 	var to := walker.position + Vector3(0, 0, PROJECTILE_HEIGHT)
+	var walled := false
+	if walk_map != null:
+		var reach: float = walk_map.missile_reach(from, to)
+		var whole := Vector2(to.x - from.x, to.y - from.y).length()
+		if reach < whole - walk_map.square:
+			to = from.lerp(to, reach / whole)
+			walled = true
 	var node: Node3D = effect_at(String(looks["projectile"]), from, atan2(to.y - from.y, to.x - from.x)) \
 			if looks.has("projectile") else null
+	if walled:
+		var stop := func() -> void:
+			if node != null and is_instance_valid(node):
+				node.queue_free()
+			for kind: String in ["explosion", "ground"]:
+				if looks.has(kind):
+					_power_effect(String(looks[kind]), to)
+		if node == null:
+			stop.call()
+			return
+		var hit_wall := create_tween()
+		hit_wall.tween_property(node, "position", to, clampf(from.distance_to(to) / PROJECTILE_SPEED, 0.05, 2.0))
+		hit_wall.tween_callback(stop)
+		return
 	if node == null:
 		_monster_lands(piece, RANGED_REACH, power)
 		return

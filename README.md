@@ -382,7 +382,8 @@ Molten's death blast, Avenger, Missile Dampening, Juggernaut's extra life. Each 
 effects and plays its sounds, found by the affix's name among the effect actors, particles and sounds
 (the pairing is ours). Effect actors play their standing animation; glow meshes draw additive.
 Monsters' ranged and melee powers show the projectile, explosion and impact their power names
-(power tags 0x40100 to 0x40105, d3sno's tag names). The hero and spawned monsters wear the particles
+(power tags 0x40100 to 0x40105, d3sno's tag names); a shot stops at a wall between the foe and the
+hero, as the hero's missiles do (ours). The hero and spawned monsters wear the particles
 their actor puts on from the start.
 
 **Keener monsters and the treasure goblin** (ours): foes see the hero from 40 units (or their idle

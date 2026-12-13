@@ -281,10 +281,10 @@ func refresh() -> void:
 func buy(item: Dictionary) -> bool:
 	var cost := price(item)
 	if int(main.get("gold")) < cost:
-		note.text = _word("Not enough gold")
+		note.text = _word("Not enough gold.")
 		return false
 	if not main.call("add_carried", item):
-		note.text = _word("Not enough inventory space")
+		note.text = _word("Not enough Inventory space to complete this operation.")
 		return false
 	main.set("gold", int(main.get("gold")) - cost)
 	(stock[tab]["goods"] as Array).erase(item)

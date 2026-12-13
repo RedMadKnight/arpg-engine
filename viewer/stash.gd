@@ -249,7 +249,7 @@ func put(item: Dictionary, c := Vector2i(-1, -1)) -> bool:
 	if not _fits(c, tall) or not _in_way(c, tall, {}).is_empty():
 		c = _first_free(tall)
 	if c.x < 0:
-		note.text = _word("Not enough inventory space")
+		note.text = _word("Not enough Inventory space to complete this operation.")
 		return false
 	main.call("_take_from_bag", item, true)
 	(tabs[tab] as Array).append({"item": item, "x": c.x, "y": c.y, "tall": tall, "count": count})
@@ -294,7 +294,7 @@ func move(entry: Dictionary, c: Vector2i) -> bool:
 ## backpack has no room.
 func take(entry: Dictionary, at := Vector2i(-1, -1)) -> bool:
 	if not main.call("add_carried", entry["item"], int(entry.get("count", 1))):
-		note.text = _word("Not enough inventory space")
+		note.text = _word("Not enough Inventory space to complete this operation.")
 		return false
 	(tabs[tab] as Array).erase(entry)
 	if at.x >= 0:

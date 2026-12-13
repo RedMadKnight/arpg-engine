@@ -935,7 +935,9 @@ offered):
 The menus speak the language chosen as Text Language: `viewer/game_text.gd` finds each English
 label among the enUS entries of the game's string lists (`ConsolePause`, `GameOptions`, `General`
 and others) and shows the same entry of that language's list; a label the game does not have
-(Developer Tools, Display Mode) stays English.
+(Developer Tools, Display Mode) stays English. The game's messages are its own sentences where it
+has one (`Errors`: "Not enough gold.", "You cannot equip unidentified items."), and lines with
+places are filled in ("Required Level {s1}", "Durability: {s1} / {s2}", their colour marks dropped).
 
 With a game folder the start screen, the menus and the developer tools wear the game's own
 interface art, read from it at run time like everything else: the start screen's background and

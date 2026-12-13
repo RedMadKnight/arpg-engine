@@ -2655,7 +2655,7 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 	if power.is_empty() or g == null or walker == null or walker_player == null or walk_map == null:
 		return
 	if not skill_unlocked(power):  # a skill the hero's level has not reached
-		_status("%s: %s %d" % [_skill_name(power), _word("Required Level"), skill_level(power)])
+		_status("%s: %s" % [_skill_name(power), _word_filled("Required Level {c_white}{s1}{/c}", [skill_level(power)])])
 		return
 	if String(walker_player.current_animation).begins_with("hero/"):
 		return  # a cast plays to its end
@@ -4793,7 +4793,7 @@ func _take(piece: Node3D) -> void:
 		learn_lore(String(d.get("lore_name", "")))
 	else:
 		if not add_carried(d["item"]):
-			_status(_word("Not enough inventory space"))
+			_status(_word("Not enough Inventory space to complete this operation."))
 			return
 		_status("taken: %s" % String(piece.get_meta("loot_name", "")))
 	drops.erase(piece)
@@ -6550,6 +6550,18 @@ func _word(english: String) -> String:
 	return String(words.call("text", english)) if words != null else english
 
 
+## A line of the game's with places ({s1}, {s2}, ...) in the chosen language, the places filled and
+## the colour marks ({c_white} ... {/c}) dropped.
+static var _colour_mark := RegEx.create_from_string("\\{/?c[^}]*\\}")
+
+
+func _word_filled(english: String, values: Array) -> String:
+	var out := _word(english)
+	for i in values.size():
+		out = out.replace("{s%d}" % (i + 1), str(values[i]))
+	return _colour_mark.sub(out, "", true)
+
+
 func _item_type(item: Dictionary) -> Dictionary:
 	return (loot.get("item_types") as Dictionary).get(int(item.get("type", -1)), {}) if loot != null else {}
 
@@ -6926,14 +6938,14 @@ func identify(item: Dictionary) -> void:
 
 func equip(item: Dictionary, want_slot := -1) -> void:
 	if int(item.get("unidentified", 0)) == 1:
-		_status("%s: %s" % [_item_name(item), _word("Unidentified")])
+		_status(_word("You cannot equip unidentified items."))
 		return
 	var slots := _slots_for(item)
 	if slots.is_empty():
-		_status(_word("You cannot equip that item"))
+		_status(_word("You do not meet the requirements to equip that item."))
 		return
 	if int(item.get("required_level", 0)) > hero_level:
-		_status("%s %d" % [_word("Required Level"), int(item.get("required_level", 0))])
+		_status(_word("You do not meet the required level to equip that item."))
 		return
 	var slot: int = slots[0]
 	for s: int in slots:
@@ -6966,7 +6978,7 @@ func unequip(slot: int, x := -1, y := -1) -> void:
 		return
 	var item: Dictionary = equipped[slot]
 	if not add_carried(item):
-		_status(_word("Not enough inventory space"))
+		_status(_word("Not enough Inventory space to complete this operation."))
 		return
 	equipped.erase(slot)
 	if x >= 0:
@@ -7137,7 +7149,7 @@ func give_quest_item(name: String) -> void:
 			if add_carried(row):
 				_status("%s: %s" % [_word("Quest Items"), _item_name(row)])
 			else:
-				_status(_word("Not enough inventory space"))
+				_status(_word("Not enough Inventory space to complete this operation."))
 			return
 
 
@@ -7292,7 +7304,7 @@ func item_text(item: Dictionary) -> String:
 		if float(bonus.get(pair[1], 0.0)) != 0.0:
 			lines.append("+%d%% %s" % [roundi(float(bonus[pair[1]]) * 100.0), _word(pair[0])])
 	if durability_max(item) > 0:  # its durability (broken at 0)
-		lines.append("%s: %d / %d" % [_word("Durability"), durability_now(item), durability_max(item)])
+		lines.append(_word_filled("Durability: {c_white}{s1} / {s2}{/c}", [durability_now(item), durability_max(item)]))
 		if broken(item):
 			lines.append(_word("Broken"))
 	if item.has("look"):
@@ -7314,7 +7326,7 @@ func item_text(item: Dictionary) -> String:
 			if not said.is_empty():
 				lines.append("%s: %s" % [_word(kind), ", ".join(said)])
 	if int(item.get("required_level", 0)) > 0:
-		lines.append("%s %d" % [_word("Required Level"), int(item["required_level"])])
+		lines.append(_word_filled("Required Level {c_white}{s1}{/c}", [int(item["required_level"])]))
 	return "\n".join(lines)
 
 
@@ -7323,7 +7335,7 @@ func assign_skill(slot: int, power: String) -> void:
 	if slot < 0 or slot >= skill_slots.size() or g == null:
 		return
 	if not skill_unlocked(power):
-		_status("%s: %s %d" % [_skill_name(power), _word("Required Level"), skill_level(power)])
+		_status("%s: %s" % [_skill_name(power), _word_filled("Required Level {c_white}{s1}{/c}", [skill_level(power)])])
 		return
 	skill_slots[slot] = power
 	_show_slots(g)
@@ -7779,7 +7791,7 @@ func learn_lore(name: String, voiced := false) -> void:
 	var title := String(journal.call("learn_lore", name))
 	if title.is_empty():
 		return
-	_status(_word("New lore") + ": " + title)
+	_status(_word("New Lore") + ": " + title)
 	if voiced:
 		var cnv := String(journal.call("lore_conversation", name))
 		if not cnv.is_empty() and walker != null:

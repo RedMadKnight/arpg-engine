@@ -295,7 +295,7 @@ func _ingredients_text(ingredients: Array) -> String:
 
 func _pay(cost: int, ingredients: Array) -> bool:
 	if int(main.get("gold")) < cost:
-		note.text = _word("Not enough gold")
+		note.text = _word("Not enough gold.")
 		return false
 	if not _has_all(ingredients):
 		note.text = _word("Missing materials")
@@ -776,7 +776,7 @@ func repair_all() -> bool:
 	for it: Dictionary in items:
 		total += int(main.call("repair_cost", it))
 	if items.is_empty() or int(main.get("gold")) < total:
-		note.text = _word("Not enough gold")
+		note.text = _word("Not enough gold.")
 		return false
 	for it: Dictionary in items:
 		var cost := int(main.call("repair_cost", it))
@@ -881,7 +881,7 @@ func remove_gem(item: Dictionary, i: int) -> bool:
 		return false
 	var gem: Dictionary = (_loot().get("by_gbid") as Dictionary).get(int(gems[i]), {})
 	if gem.is_empty() or not main.call("add_carried", gem):
-		note.text = _word("Not enough inventory space")
+		note.text = _word("Not enough Inventory space to complete this operation.")
 		return false
 	gems.remove_at(i)
 	var made := item.duplicate()
@@ -979,7 +979,7 @@ func enchant(item: Dictionary, i: int) -> bool:
 	var row: Dictionary = (loot.get("by_gbid") as Dictionary).get(int(item.get("gbid", -1)), item)
 	var rolled: Array = loot.call("_random_affixes", row, 2, families)
 	if rolled.is_empty():
-		note.text = _word("Cannot enchant this item")
+		note.text = _word("That item cannot be enchanted.")
 		return false
 	if not _pay(enchant_cost(item), _enchant_ingredients(item)):
 		return false

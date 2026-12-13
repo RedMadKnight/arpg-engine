@@ -874,6 +874,8 @@ The game's own windows are used in place of ours once the game folder is open:
   loses resistance / (resistance + 5 x level) (the commonly quoted reading, ours like the armour's);
   a monster's blow is of the kind its power's name says (Fire..., Cold/Frost/Ice..., else
   physical), an elite affix's of its affix's (Molten fire, Plagued poison, ...: ours);
+- **Alt+Enter** (as on the game's PC build): windowed and back to the full screen mode last chosen
+  (borderless at first), saved as the video options' Window Mode;
 - **messages** (ours): in a game the status line stands above the skill bar and a message goes
   after 4 seconds; the viewer's own notes (walking, reach, populations) are not shown there;
 - **creatures' bars** (`ConsoleHUD.ui`): the creature hit, in the game's bar for its rank: a normal

@@ -2347,6 +2347,22 @@ func _pick_slot_skill(i: int) -> void:
 	menu.popup(Rect2i(Vector2i(get_viewport().get_mouse_position()) - Vector2i(0, 320), Vector2i(260, 0)))
 
 
+## Alt+Enter, as on the game's PC build: windowed and back to the full screen mode last chosen
+## (borderless at first), saved as the video options' Window Mode. Taken before the controls see the
+## Enter (a focused button would be pressed).
+func _input(event: InputEvent) -> void:
+	var k := event as InputEventKey
+	if k == null or not k.pressed or k.echo or not k.alt_pressed or k.keycode not in [KEY_ENTER, KEY_KP_ENTER]:
+		return
+	get_viewport().set_input_as_handled()
+	var mode := int(_setting("display_mode", 0))
+	if mode != 0:
+		_set_setting("fullscreen_mode", mode)
+	_set_setting("display_mode", 0 if mode != 0 else int(_setting("fullscreen_mode", 1)))
+	if menus != null:
+		menus.call("apply_video")
+
+
 func _unhandled_key_input(event: InputEvent) -> void:
 	if loading_input_off:  # keys pressed while a world was being built
 		return

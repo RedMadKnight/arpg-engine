@@ -223,6 +223,15 @@ func _smooth_path_checks() -> void:
 			and LootS.stat_name({"attribute": 96, "param": -1}) == "resist_all" and LootS.stat_name({"attribute": 93, "param": 9}) == ""
 			and LootS.stat_name({"attribute": 1204, "param": -1}) == "dexterity",
 			"resistance affixes: attribute 93 by its damage type, 96 for all")
+	var Dun := preload("res://viewer/dungeon.gd")
+	var fl := PackedInt32Array()
+	fl.resize(16 * 16)
+	for y in 16:
+		for x in 16:
+			fl[y * 16 + x] = 1 if (y >= 6 and y <= 9) or (y <= 2 and x >= 5 and x <= 10) else 0  # a N-S hall, a floor to W
+	var nav := {"width": 16, "height": 16, "flags": fl}
+	check(Dun.loose_sides(nav, Dun.N | Dun.S) == Dun.W and Dun.loose_sides(nav, Dun.N | Dun.S | Dun.W) == 0,
+			"a tile's floor reaching a side with no exit is a loose side")
 
 
 func _lua_checks() -> void:

@@ -1279,7 +1279,11 @@ what its parent made: the entrance tile at the origin, a hub and spokes of plain
 its direction weights), rooms and the exit as tiles of their sets (the exit as far from the entrance
 as it can), a select keeping one child by its select weight, a disabled command skipped. Every exit
 of a set tile gets a cell beyond it; every plain cell becomes a tile of its set whose exits are its
-links, and the empty cells around get the filler tile. `world_info(name, placed)` then lays out those
+links, and the empty cells around get the filler tile. A tile whose floor reaches a side that is not
+one of its exits (its navigation's walkable squares 1 to 3 squares in: the cathedral's round rooms,
+trDun_Cath_SE_02 and trDun_Cath_E_Exit_CainIntro) is taken only when no other tile will do, as a
+filler beside that side cuts the room off into the void (ours; the entrance, trDun_Cath_S_02_Stranger,
+has no other and keeps its open west side). `world_info(name, placed)` then lays out those
 scenes like a fixed world (markers, lights, navigation), the exit tile's portal leading where the exit
 command says (Next Portal World, Next Portal Entrance). A hero keeps one layout per world within a game (its seed
 in the hero's side file), so a dungeon is the same on the way back; loading the hero starts a new game:

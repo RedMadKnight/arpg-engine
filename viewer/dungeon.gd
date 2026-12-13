@@ -139,7 +139,33 @@ func _tiles(tile_set: int, exits: int, need: int) -> Array:
 	return out
 
 
+## A tile's loose sides: its floor (navigation's walkable squares, 1 to 3 squares in) reaches a side
+## that is not one of its exits, so a filler beside it cuts a room off into the void (the cathedral's
+## round rooms: trDun_Cath_SE_02, trDun_Cath_E_Exit_CainIntro, the entrance's west side). Squares x
+## run N (-x) to S, y W (-y) to E. Ours.
+static func loose_sides(nav: Dictionary, exits: int) -> int:
+	var w := int(nav.get("width", 0))
+	var h := int(nav.get("height", 0))
+	var f: PackedInt32Array = nav.get("flags", PackedInt32Array())
+	if w < 8 or h < 8 or f.size() != w * h:
+		return 0
+	var out := 0
+	for k in range(1, 4):
+		for i in h:
+			if f[i * w + k] & 1: out |= N
+			if f[i * w + w - 1 - k] & 1: out |= S
+		for i in w:
+			if f[k * w + i] & 1: out |= W
+			if f[(h - 1 - k) * w + i] & 1: out |= E
+	return out & ~exits
+
+
+## One of `tiles` by weight, those without loose sides first (a tile with them only when no other
+## will do: ours, as layouts that avoid such tiles).
 func _pick(tiles: Array) -> Dictionary:
+	var tight := tiles.filter(func(t: Dictionary) -> bool: return int(t.get("loose", 0)) == 0)
+	if not tight.is_empty():
+		tiles = tight
 	var total := 0
 	for t: Dictionary in tiles:
 		total += maxi(int(t.get("weight", 1)), 1)

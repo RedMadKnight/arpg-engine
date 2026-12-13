@@ -6375,6 +6375,9 @@ func _buildable(worlds: Array) -> String:
 ## is laid out by our generator (dungeon.gd), the same each time the hero comes back within one game
 ## (the seed is kept with the hero, per world, and dropped when a game is loaded: _play_hero); the portal of the exit tile leads where the exit command says
 ## (tags Next Portal World and Next Portal Entrance).
+var loose_cache := {}  # scene -> its loose sides (Dungeon.loose_sides)
+
+
 func _world_layout(g: Object, name: String) -> Dictionary:
 	var w: Dictionary = _while_loading(func() -> Dictionary: return g.call("world_info", name), 0.0)
 	var drlg: Array = w.get("drlg", [])
@@ -6387,7 +6390,14 @@ func _world_layout(g: Object, name: String) -> Dictionary:
 		if not current_hero.is_empty():
 			seeds[name] = seed_value
 			current_hero["dungeons"] = seeds
-	var made: Dictionary = Dungeon.generate(drlg[0], seed_value)
+	var gen: Dictionary = (drlg[0] as Dictionary).duplicate(true)
+	for t: Dictionary in gen.get("tiles", []):  # each tile's loose sides (Dungeon.loose_sides), read once
+		var scene := String(t.get("scene", ""))
+		if not loose_cache.has(scene):
+			loose_cache[scene] = Dungeon.loose_sides(g.call("scene_navigation", scene), int(t.get("exits", 0))) \
+					if not scene.is_empty() else 0
+		t["loose"] = loose_cache[scene]
+	var made: Dictionary = Dungeon.generate(gen, seed_value)
 	if not (made.get("failed", []) as Array).is_empty():
 		push_warning("%s: generated without %s" % [name, made["failed"]])
 	var laid: Dictionary = _while_loading(func() -> Dictionary: return g.call("world_info", name, made["placed"]), 0.0)

@@ -3203,8 +3203,12 @@ func _arm_hero(g: Object, piece: Node3D, app: String) -> int:
 			if String(e.get("file", "")).ends_with(".trl"):
 				trail = e
 				break
-		if trail.is_empty():
-			trail = _switcher_trail(g)
+		if trail.is_empty():  # the game's switcher, by the weapon's damage (the item in that hand)
+			var kind := "physical"
+			for slot: int in [3, 4]:
+				if equipped.has(slot) and String(look_of(equipped[slot]).get("actor", "")) == actor:
+					kind = _weapon_element(equipped[slot])
+			trail = _switcher_trail(g, kind)
 		if not trail.is_empty():
 			var points_of: Array = Attachments.native_json(
 					g.call("appearance_info", String(actor_info.get("appearance", "")))).get("hardpoints", [])
@@ -3217,37 +3221,67 @@ const TRAIL_SWITCHER := "EffectGroup\\weapon_norm_trail_switcher.efg"
 var switcher_trail: Variant = null  # its physical item, read once ({} none)
 
 
-func _switcher_trail(g: Object) -> Dictionary:
+## The switcher's trail for a kind of damage (its items: Sword1h_norm_<kind>_trail.trl, physical,
+## fire, cold, lightning, poison, arcane, holy and more); the physical one when it has none of `kind`.
+func _switcher_trail(g: Object, kind := "physical") -> Dictionary:
 	if switcher_trail == null:
 		switcher_trail = {}
 		var items: Array = (g.call("effect_group_info", TRAIL_SWITCHER) as Dictionary).get("items", []) \
 				if bool(g.call("has", TRAIL_SWITCHER)) else []
 		for it: Dictionary in items:
-			var f := String(it.get("file", ""))
-			if f.ends_with(".trl") and (switcher_trail.is_empty() or f.to_lower().contains("physical")):
-				switcher_trail = it
-	return switcher_trail
+			var f := String(it.get("file", "")).to_lower()
+			for k: String in ["physical", "fire", "cold", "lightning", "poison", "arcane", "holy"]:
+				if f.ends_with("_%s_trail.trl" % k) and not (switcher_trail as Dictionary).has(k):
+					switcher_trail[k] = it
+	return (switcher_trail as Dictionary).get(kind, (switcher_trail as Dictionary).get("physical", {}))
+
+
+## Which kind of damage a weapon item deals beyond the physical, by its affixes' names (the weapons'
+## damage rows are named <Kind>D: FireD 1, HolyD 3; the resistances <Kind>Resist): its first such
+## affix, else physical. Our reading of the names; the game picks the trail from the weapon's damage.
+static var element_rx := RegEx.create_from_string("(Fire|Cold|Lightning|Poison|Arcane|Holy)D\\b")
+
+
+func _weapon_element(item: Dictionary) -> String:
+	if loot == null:
+		return "physical"
+	var by: Dictionary = loot.get("affix_by_gbid")
+	for gbid: Variant in item.get("affixes", []):
+		var m := element_rx.search(String((by.get(int(gbid), {}) as Dictionary).get("name", "")))
+		if m != null:
+			return m.get_string(1).to_lower()
+	return "physical"
 
 
 ## Lays a trail (trails.gd) between two hardpoints of `piece` (by their name hashes), the hardpoints
 ## following its bones (`points`: its appearance's hardpoints, Attachments.native_json).
-func lay_trail(file: String, piece: Node3D, points: Array, h1: int, h2: int) -> void:
+func lay_trail(file: String, piece: Node3D, points: Array, h1: int, h2: int, lasts := -1.0) -> void:
 	if trails == null or not is_instance_valid(piece) or not piece.is_inside_tree():
 		return
 	trails.set("g", _native_game())
 	var skel := ModelLoader.find_all(piece, "Skeleton3D")
 	var m: Array = TrailsLib.markers(skel[0] if not skel.is_empty() else null, piece, points, h1, h2)
 	if not m.is_empty():
-		trails.call("start", file, m[0], m[1], m[2])
+		trails.call("start", file, m[0], m[1], m[2], lasts)
 
 
-## The hero's weapons leave their trails in a swing.
-func _swing_trails() -> void:
+## The hero's weapons leave their trails in a swing: over the stroke its attack animation marks (two
+## TRIGGER_TRAIL events, _ani_looks), else from the swing's start for the trail's own duration.
+## `fast`: the swing's speed (Frenzied).
+func _swing_trails(fast := 1.0) -> void:
 	if walker == null:
 		return
+	var stroke: Array = _ani_looks(String(walker.get_meta("attack_ani", "")))[4]
 	for t: Array in walker.get_meta("weapon_trails", []):
-		if is_instance_valid(t[0]):
+		if not is_instance_valid(t[0]):
+			continue
+		if stroke.is_empty():
 			lay_trail(t[1], t[0], t[4], t[2], t[3])
+			continue
+		var mesh: Node3D = t[0]
+		get_tree().create_timer(float(stroke[0]) / fast).timeout.connect(func() -> void:
+			if is_instance_valid(mesh) and String(walker_player.current_animation) == "hero/attack":
+				lay_trail(t[1], mesh, t[4], t[2], t[3], (float(stroke[1]) - float(stroke[0])) / fast))
 
 
 ## The hero's armour: a component for every body slot (Outfit.COMPONENT_NAMES: 0 naked to 6 heavy B;
@@ -3346,6 +3380,7 @@ func _place_hero(g: Object, root: Node3D, at: Vector3, turn: float) -> bool:
 	_hero_progress(g, false)
 	life = life_max
 	var attack := _hero_animation(info, TAG_ATTACK, weapon_choice)
+	piece.set_meta("attack_ani", attack)
 	var swing := _bound_animation(g, piece, app, attack) if not attack.is_empty() else null
 	if swing != null:
 		var hero_lib := AnimationLibrary.new()
@@ -3579,8 +3614,8 @@ func _swing(toward: Vector3) -> void:
 	use_target = null
 	attack_target = null
 	_play_blended(walker_player, &"hero/attack", ACT_BLEND)
-	_swing_trails()
 	var fast: float = shrines.call("attack_speed") if shrines != null else 1.0  # Frenzied
+	_swing_trails(fast)
 	var contact := walker_player.current_animation_length * HIT_AT / fast
 	if fast != 1.0:
 		walker_player.speed_scale = fast
@@ -7799,6 +7834,9 @@ func operate_scripted(piece: Node3D) -> void:
 ## actor whose animations change no look: those do it at their own times (_watch_looks).
 const MESSAGE_USED := 22
 const TRIGGER_CHANGE_LOOK := 13
+## Two events of this trigger mark a swing's stroke in the attack animations (Monk_Male_1HS_Attack_01:
+## 0.26 s and 0.48 s, the sword's sweep; our reading): its weapon trail is laid between them.
+const TRIGGER_TRAIL := 6
 var look_events := {}  # actor path -> {message: look hash}
 var app_parts := {}    # appearance path -> [looks (hashes), parts]
 
@@ -7861,6 +7899,7 @@ func _ani_looks(ani: String) -> Array:
 		var length := 0.0
 		var jolts := []
 		var laid := []  # its trails: [[time (s), file, hardpoint hash, hardpoint hash]]
+		var stroke := []  # its weapon's stroke: [start, end] (s), from the TRIGGER_TRAIL events
 		for perm: Dictionary in (g.call("animation_info", ani) if g != null and not ani.is_empty() else []):
 			length = maxf(length, float(perm["keyframes"]) / maxf(float(perm["fps"]), 1.0))
 			for e: Dictionary in perm["events"]:
@@ -7871,8 +7910,11 @@ func _ani_looks(ani: String) -> Array:
 					jolts.append([float(e["time"]), file])
 				elif file.ends_with(".trl"):
 					laid.append([float(e["time"]), file, int(e.get("hardpoint", 0)), int(e.get("hardpoint2", 0))])
+				if int(e["trigger"]) == TRIGGER_TRAIL:
+					stroke.append(float(e["time"]))
 			break  # the first permutation
-		ani_looks[ani] = [events, length, jolts, laid]
+		stroke.sort()
+		ani_looks[ani] = [events, length, jolts, laid, [stroke[0], stroke[stroke.size() - 1]] if stroke.size() >= 2 else []]
 	return ani_looks[ani]
 
 
@@ -7881,6 +7923,29 @@ func _ani_looks(ani: String) -> Array:
 ## events follow at the opening's end: the game's gizmo goes from Opening to Open.
 const TAG_OPENING := 0x11310
 const TAG_OPENED := 0x11320
+
+
+## A monster's stroke (its attack animation's TRIGGER_TRAIL pair) leaves the game's weapon trail (the
+## switcher's physical one) between its own HP_Trail1 and HP_Trail2, when its appearance has them
+## (a skeleton's sword, a fallen's cleaver). The hero's own come from its weapons (_swing_trails).
+func _stroke_trail(g: Object, piece: Node3D, stroke: Array) -> void:
+	if stroke.is_empty() or piece == walker or not piece.has_meta("app") or not _foe(piece):
+		return
+	var trail := _switcher_trail(g)
+	if trail.is_empty():
+		return
+	var points: Array = Attachments.native_json(g.call("appearance_info", String(piece.get_meta("app")))) \
+			.get("hardpoints", [])
+	var has := 0
+	for p: Dictionary in points:
+		if int(p.get("hash", 0)) in [int(trail["hardpoint"]), int(trail["hardpoint2"])]:
+			has += 1
+	if has < 2:
+		return
+	get_tree().create_timer(float(stroke[0])).timeout.connect(func() -> void:
+		if is_instance_valid(piece) and piece.is_inside_tree():
+			lay_trail(String(trail["file"]), piece, points, int(trail["hardpoint"]), int(trail["hardpoint2"]),
+					float(stroke[1]) - float(stroke[0])))
 
 
 func _watch_looks(piece: Node3D, ani: String, at_end := false) -> void:
@@ -7902,6 +7967,7 @@ func _watch_looks(piece: Node3D, ani: String, at_end := false) -> void:
 			for t: Array in info[3]:
 				get_tree().create_timer(maxf(float(t[0]), 0.0)).timeout.connect(func() -> void:
 					lay_trail(String(t[1]), piece, points, int(t[2]), int(t[3])))
+		_stroke_trail(g, piece, info[4])
 	var steps: Array = (info[0] as Array).duplicate()
 	var opening := _act_animation(g, piece, TAG_OPENING)
 	if ani == opening:

@@ -713,11 +713,21 @@ gives 140 experience and 580 gold at level 1 and its treasure class; the panel s
 
 `viewer/trails.gd` draws a trail:
 - the two ends follow their bones;
-- the ribbon is additive when the shader map says so.
+- the ribbon is additive when the shader map says so;
+- a "bloom" shader map's ribbon is drawn with colour and opacity doubled each (ours, for the game's
+  glow: the textures keep their shape in the alpha, `Trail_phys_sharp` at most 0.45).
 
-Trails come from two places:
-- **The hero's swing.** A weapon uses its own actor's trail. Without one, it uses the physical trail
-  of the game's `weapon_norm_trail_switcher.efg`, between `HP_Trail1` and `HP_Trail2`.
+Trails come from three places:
+- **The hero's swing.** A weapon uses its own actor's trail (the legendaries: the Zweihander's, a
+  lightning sword's). Without one, it uses the game's `weapon_norm_trail_switcher.efg`, between
+  `HP_Trail1` and `HP_Trail2`: its trail for the weapon's damage (physical, fire, cold, lightning,
+  poison, arcane, holy), by the first affix named `<Kind>D` (FireD, HolyD; our reading), else the
+  physical one. Melee weapons, bows, crossbows and wands have those two hardpoints; shields, orbs,
+  mojos, quivers and armour have none. The trail is laid over the stroke the attack animation marks
+  with two events of trigger 6 (Monk_Male_1HS_Attack_01: 0.26 s to 0.48 s; our reading), not from
+  the swing's start, when the sword has hardly moved.
+- **Monsters' strokes.** A monster whose own appearance has `HP_Trail1` and `HP_Trail2` (a skeleton's
+  sword) leaves the switcher's physical trail over its attack animation's stroke.
 - **Animations.** Their keyed ADD_TRAIL events come at their times, for example the Ghoul's
   whirlwind and the Butcher's axe.
 

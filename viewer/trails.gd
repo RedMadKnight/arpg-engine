@@ -7,6 +7,9 @@ extends Node3D
 ## additively when its shader map says "additive". The width is the distance between the two points.
 
 const TICK := 1.0 / 60.0
+## How much a "bloom" shader map's trail is strengthened, its colour and its opacity each (ours, for the
+## game's glow: the textures keep their shape in the alpha, Trail_phys_sharp at most 0.45)
+const BLOOM := 2.0
 
 var g: Object = null
 var infos := {}       # file -> trail_info
@@ -15,13 +18,17 @@ var live: Array = []  # [{info, a, b, owned, samples: [[pa, pb]], age, tick, mes
 
 
 ## Lays the trail `file` between the points `a` and `b` follow. `owned`: nodes freed when it ends
-## (markers made for it).
-func start(file: String, a: Node3D, b: Node3D, owned: Array = []) -> void:
+## (markers made for it). `lasts`: how long it is laid, in place of the file's duration (the stroke of
+## a swing, from its animation), when above 0.
+func start(file: String, a: Node3D, b: Node3D, owned: Array = [], lasts := -1.0) -> void:
 	if g == null or file.is_empty() or a == null or b == null:
 		return
 	if not infos.has(file):
 		infos[file] = g.call("trail_info", file)
 	var info: Dictionary = infos[file]
+	if lasts > 0.0 and not info.is_empty():
+		info = info.duplicate()
+		info["duration"] = lasts
 	if info.is_empty():
 		for n: Node in owned:
 			n.queue_free()
@@ -45,6 +52,9 @@ func _material(info: Dictionary) -> StandardMaterial3D:
 	m.no_depth_test = false
 	if String(info.get("shader_map", "")).to_lower().contains("additive"):
 		m.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	if String(info.get("shader_map", "")).to_lower().contains("bloom"):
+		m.albedo_color = Color(BLOOM, BLOOM, BLOOM, BLOOM)  # the game's bloom brightens it; ours: a stronger
+		# colour and opacity (a material colour, not the vertices': those are kept to 0..1)
 	var texs: Array = info.get("textures", [])
 	if not texs.is_empty():
 		var t: Dictionary = texs[0]

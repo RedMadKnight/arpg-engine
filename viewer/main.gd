@@ -82,6 +82,8 @@ const ACTOR_SERVER_PROP := 4    # ACTORTYPE_SERVER_PROP (d3sno): a prop the serv
 ## collision; the no-spawn zones wear the chicken) and by name (invisible walls).
 const HIDDEN_SERVER_APPS := ["MarkerLocation", "ConductorMarker", "pCylinder1_PT_test", "Chicken"]
 const PORTAL_GIZMOS := [2, 12]        # Portal, HearthPortal (d3sno gActorGizmoNames)
+const GIZMO_TOWN_PORTAL := 11          # a town portal the story opens (Adria's in the sewers): to the act's town
+const BossLib := preload("res://viewer/boss_encounters.gd")
 const MESSAGE_HILIGHT := 1001         # an actor's events when under the pointer (a portal's brighter sparks)
 ## Spawner, Trigger, Checkpoint, Portal Destination (a start location), Save Point (d3sno
 ## gActorGizmoNames): their meshes are the editor's helpers (pink.tex rings, coloured volumes, a grey
@@ -1213,10 +1215,15 @@ func _show_native_world(name: String) -> void:
 					int(info.get("type", 0)) in [ACTOR_MONSTER, ACTOR_CRITTER],
 					_designer_only(info, actor), _blocking_box(info), _standing_particles(info), _standing_lights(info),
 					_hilight_particles(info), _proxy_portal(g, info),
-					int(info.get("type", 0)) == ACTOR_GIZMO and int(info.get("gizmo_type", -1)) in PORTAL_GIZMOS]
+					int(info.get("type", 0)) == ACTOR_GIZMO and int(info.get("gizmo_type", -1)) in PORTAL_GIZMOS,
+					int(info.get("gizmo_type", -1)) if int(info.get("type", 0)) == ACTOR_GIZMO else -1]
 		var entry := {"m": m, "piece": null}  # for the scripts (scripting.gd), drawn or not
 		script_entries.append(entry)
 		var marker_name := actor.get_file().get_basename()
+		if String(m.get("dest_world", "")).is_empty() and actor_apps[actor][12] in [BossLib.GIZMO_BOSS_PORTAL,
+				GIZMO_TOWN_PORTAL]:
+			m = _boss_portal_mark(g, actor, m, int(actor_apps[actor][12]))
+			entry["m"] = m
 		if actor_apps[actor][11]:  # a portal: left out unless the story or the hero opens it
 			var out := _portal_left_out(g, actor, m)
 			if out == "hearth":  # where the hero's town portal stands in the town
@@ -1277,7 +1284,8 @@ func _show_native_world(name: String) -> void:
 		piece.set_meta("creature", actor_apps[actor][4])  # a monster or a critter
 		root.add_child(piece, true)  # its actor's name; the second and later ones numbered (Name2)
 		entry["piece"] = piece
-		if actor_apps[actor][11] and not actor_apps[actor][10] and not String(m.get("quest_range", "")).is_empty():
+		if (actor_apps[actor][11] or actor_apps[actor][12] == BossLib.GIZMO_BOSS_PORTAL) and not actor_apps[actor][10] \
+				and not String(m.get("quest_range", "")).is_empty():
 			# a portal drawn as such (not a doorway's stand-in slab)
 			range_portals.append([piece, String(m["quest_range"])])  # shown while its quest range holds
 			piece.visible = _range_holds(String(m["quest_range"]))
@@ -3204,6 +3212,29 @@ func _portal_left_out(g: Object, actor: String, m: Dictionary) -> String:
 	return ""
 
 
+## A boss portal's marker (gizmo 66) given its encounter's first world and entrance (BossEncounter,
+## boss_encounters.gd); a town portal the story opens (gizmo 11, with a quest range: Adria's in the
+## sewers) the town of the hero's act. Unchanged when none is found or the encounter's world is one
+## of those left out (the Uber worlds...).
+func _boss_portal_mark(g: Object, actor: String, m: Dictionary, gizmo: int) -> Dictionary:
+	var to := ""
+	var entrance := -1
+	if gizmo == BossLib.GIZMO_BOSS_PORTAL:
+		var e := BossLib.of_portal(g, actor, String(m.get("quest_range", "")))
+		if e.is_empty():
+			return m
+		to = String(e["worlds"][0])
+		entrance = int(e["entrance"])
+	elif not String(m.get("quest_range", "")).is_empty():
+		to = String(_town_of_act(_hero_act()).get("world", ""))
+	if to.is_empty() or HIDDEN_PORTAL_WORLDS.any(func(w: String) -> bool: return to.to_lower().contains(w)):
+		return m
+	var out := m.duplicate()
+	out["dest_world"] = to
+	out["entrance"] = entrance
+	return out
+
+
 ## Whether a quest range holds now (no quests: it does).
 func _range_holds(range_path: String) -> bool:
 	return quests == null or (quests.get("state") as Dictionary).is_empty() or bool(quests.call("range_active", range_path))
@@ -4633,6 +4664,8 @@ func _start_world_sound(g: Object, w: Dictionary) -> void:
 		scripting.call("setup", self, g, quests)
 		quests.connect("step_completed", _quest_reward)
 		quests.connect("act_reached", func(act: int) -> void: _on_act_reached.call_deferred(act))
+		quests.connect("act_end_due", _act_end_due)
+		quests.connect("quest_done", _story_over)
 	if journal != null:
 		journal.call("setup", g, name_locale, quests)
 		journal.set("talk_node", talk)
@@ -5397,6 +5430,8 @@ func _play_hero(hero: Dictionary) -> void:
 	scripting.set("conductors_done", done)
 	if bool(current_hero.get("started", false)) and not (current_hero.get("quests", []) as Array).is_empty():
 		quests.call("restore", current_hero["quests"], current_hero.get("flags", []))
+		for e: String in quests.call("act_ends_waiting"):  # a hero saved after Diablo's death: sent now
+			_act_end_due(e)
 		for c: Variant in current_hero.get("heard", []):
 			(quests.get("heard") as Dictionary)[String(c)] = true
 	elif not bool(current_hero.get("started", false)):
@@ -5864,6 +5899,27 @@ func _check_area(delta: float) -> void:
 ## x1_westm_intro, whose only way in is from the overlook (X1_Westmarch_Overlook_D): there (our
 ## reading of the data, the quest audit's).
 const ACT_START_WORLDS := {4: "Worlds\\X1_Westmarch_Overlook_D.wrl"}
+
+
+## An act's end the game sends itself (Act4Done once Diablo is dead, Act5Done once Malthael is):
+## sent ACT_END_WAIT seconds later (his death plays; ours), unless the story has moved on meanwhile.
+const ACT_END_WAIT := 8.0
+
+
+func _act_end_due(event: String) -> void:
+	get_tree().create_timer(ACT_END_WAIT).timeout.connect(func() -> void:
+		if quests != null and (quests.call("act_ends_waiting") as Array).has(event):
+			quests.call("happened", "event", event))
+
+
+## The story's last quest done (Malthael's, no act after it): the hero goes to that act's town.
+func _story_over(quest: String) -> void:
+	var story: Array = quests.get("story")
+	if story.is_empty() or quest != String(story[-1]) or current_hero.is_empty():
+		return
+	var town := String(_town_of_act(int((quests.get("act_of") as Dictionary).get(quest, _hero_act()))).get("world", ""))
+	if not town.is_empty() and town != String(current_hero.get("world", "")):
+		_take_way.call_deferred({"worlds": [town], "entrance": -1, "position": Vector3.ZERO})
 
 
 func _on_act_reached(act: int) -> void:

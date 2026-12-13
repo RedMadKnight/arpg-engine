@@ -29,6 +29,7 @@ extends RefCounted
 signal changed  # the step of some quest moved (ranges may have changed)
 signal step_completed(quest: String, step: int)  # a step's objectives met: its reward is due
 signal act_reached(act: int)  # (comment below)
+signal act_end_due(event: String)  # a step waits for the game's own end of an act (Act4Done...): main sends it
 signal quest_done(quest: String)  # a quest complete (the scripts' Quest Completed)  # the story has gone on into another act (0 Act I .. 4 Act V)
 
 const ACTS := ["Act\\A1.act", "Act\\A2.act", "Act\\A3.act", "Act\\A4.act", "Act\\A5.act"]
@@ -455,6 +456,25 @@ func _enter(quest: String, step: int) -> void:
 	state[quest] = step
 	log.append("%s: %s" % [quest.get_file().get_basename(), step_name(quest)])
 	changed.emit()
+	for e: String in act_ends_waiting():
+		act_end_due.emit(e)
+
+
+## The events "Act<N>Done" a current step waits for: the game sends them itself once an act's last
+## boss is dead (Diablo's, Malthael's); no script of the data does (ours: main sends them).
+func act_ends_waiting() -> Array:
+	var out: Array = []
+	for q: String in state:
+		var step := int(state[q])
+		if step < 0:
+			continue
+		for s: Dictionary in _sets_of(q, step):
+			for o: Dictionary in s["objectives"]:
+				var text := String(o["text_1"])
+				if int(o["kind"]) == 13 and text.begins_with("Act") and text.ends_with("Done") \
+						and text.trim_prefix("Act").trim_suffix("Done").is_valid_int() and not out.has(text):
+					out.append(text)
+	return out
 
 
 ## Dev: the quest moves to a step by hand.

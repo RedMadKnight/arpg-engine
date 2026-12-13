@@ -254,6 +254,19 @@ func _smooth_path_checks() -> void:
 	pick.rng.seed = 3
 	pick._run()
 	check(pick.made.has(1) != pick.made.has(2), "a select keeps one of its children")
+	var Boss := preload("res://viewer/boss_encounters.gd")
+	check(Boss.key_of("Actor\\Boss_Portal_Butcher.acr") == Boss.key_of("BossEncounter\\Butcher.bos")
+			and Boss.key_of("Boss_Portal_Butcher") == "butcher", "a boss portal's name gives its encounter's")
+	check(Boss.key_of("x1_Fortress_Malthael_Boss_Portal") == Boss.key_of("x1_fortress_MalthaelFight")
+			and Boss.key_of("x1_Urzael_Bossportal") == Boss.key_of("x1_Urzael"), "Malthael's and Urzael's portals")
+	var bos := PackedByteArray()
+	bos.resize(120)
+	bos.fill(0xff)
+	bos.encode_s32(72, 191)
+	var read := Boss.parse(null, "BossEncounter\\Butcher.bos", bos)
+	check(read["name"] == "Butcher" and read["entrance"] == 191 and (read["worlds"] as Array).is_empty()
+			and Boss.parse(null, "x.bos", PackedByteArray([1, 2])).is_empty(),
+			"a .bos: the entrance at 72, unset references (-1) left out, a short file not read")
 
 
 func _lua_checks() -> void:

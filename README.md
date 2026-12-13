@@ -153,6 +153,20 @@ hero came from. Left out in the campaign: ways tagged Disabled in Story Mode Gam
 adventure mode's quest range. A way into a world the game lays out at play (the generated dungeons:
 the cathedral's levels, the crypts) leads into our own layout of it (below).
 
+**Boss portals** (`viewer/boss_encounters.gd`): a boss portal (gizmo type 66: Boss_Portal_Diablo,
+x1_Fortress_Malthael_Boss_Portal...) names no world; it leads to its boss encounter's
+(BossEncounter\*.bos). A .bos is 120 bytes, our reading of the data: at 72 the entrance number the
+hero arrives at, at 80 the fight's quest range, at 84/88/92 the boss's worlds (the arena first;
+Diablo's shadow realm and last phase after it), at 100 the world's script, at 112 the level area the
+portal stands in, at 116 the boss; -1 where unset. A portal's encounter is the one with the
+marker's quest range, else the one whose name matches the actor's (Boss_Portal_Butcher ->
+Butcher.bos; prefixes, "portal" and "fight" left out: ours). It is shown while its quest range holds.
+A town portal the story opens (gizmo type 11 with a quest range: Adria's in the sewers) leads to the
+town of the hero's act. **Act ends**: a step waiting for Act4Done or Act5Done (the game sends them
+itself once Diablo or Malthael is dead; no script of the data does) gets it 8 seconds after it
+began (ours), also after a load; the act's end then takes the hero on to the next act, and after
+the story's last quest (Malthael's) to that act's town.
+
 **Waypoints** (`viewer/waypoints.gd`): the acts' waypoint lists (D3Game.act_info `waypoints`:
 world, level area, flags; the campaign's are flag 1) placed at the Waypoint actors whose scene
 belongs to the level area; the hero reaches one by walking up to it (the town's at once), and the

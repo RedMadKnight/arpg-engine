@@ -4647,6 +4647,31 @@ func _item_name(it: Dictionary) -> String:
 	return text
 
 
+## The item's type in the game's words (StringList\ItemTypeNames.stl by the type's name, or by its
+## nearest parent type's, the grammar tag in front dropped and the first letter raised), else the
+## type's own name.
+var type_names := {}
+
+
+func _type_name(item: Dictionary) -> String:
+	var g := _native_game()
+	if type_names.is_empty() and g != null:
+		var list := "StringList" + char(92) + "ItemTypeNames.stl|" + name_locale
+		if not g.call("has", list):
+			list = "StringList" + char(92) + "ItemTypeNames.stl|" + NAME_LOCALE
+		type_names = g.call("string_list", list) if g.call("has", list) else {"": ""}
+	var own := String(_item_type(item).get("name", ""))
+	var types: Dictionary = loot.get("item_types") if loot != null else {}
+	for t: int in (loot.call("type_chain", int(item.get("type", -1))) if loot != null else []):
+		var key: int = ClassDB.class_call_static("D3Game", "hash33", String((types[t] as Dictionary)["name"]))
+		if type_names.has(key):
+			var text := String(type_names[key])
+			if text.begins_with("[") and text.contains("]"):
+				text = text.substr(text.find("]") + 1)
+			return text.left(1).to_upper() + text.substr(1)
+	return own
+
+
 ## A drop lying near `at`: the item's (or gold's) actor, with its name over it.
 func _drop(g: Object, d: Dictionary, at: Vector3) -> void:
 	if walker == null or not is_instance_valid(walker):
@@ -7243,7 +7268,7 @@ func details_text() -> String:
 
 ## An item's tooltip: its name, type, numbers and the level it needs.
 func item_text(item: Dictionary) -> String:
-	var lines := [_item_name(item), String(_item_type(item).get("name", ""))]
+	var lines := [_item_name(item), _type_name(item)]
 	if float(item.get("damage_min", 0.0)) > 0.0:
 		lines.append("%d-%d %s" % [int(item["damage_min"]), int(float(item["damage_min"]) + float(item.get("damage_delta", 0.0))),
 				_word("Damage")])

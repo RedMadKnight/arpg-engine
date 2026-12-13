@@ -620,7 +620,9 @@ An item worn unlocks its own look unless flagged CannotUnlockTransmog; the mysti
 gives a worn item (not flagged CannotBeTransmogged) another unlocked look of the same kind, from the
 look's TransmogUnlockCrafterLevel, for the item's TransmogCost (X1_UI_Panel_Mystic_Transmog); the
 hero is dressed in the looks. Wear, looks and learned recipes are saved with the hero. A legendary
-that a monster drops falls unidentified: its tooltip shows its name, type, armour or damage and
+that a monster drops falls unidentified. (An item's tooltip names its type in the game's words:
+`StringList\ItemTypeNames.stl` by the type's name or its nearest parent's, "Hełm" for GenericHelm.)
+Its tooltip shows its name, type, armour or damage and
 "Unidentified" (the game's word), it cannot be worn, and a right click in the bag identifies it (the
 game casts for a moment; ours is at once); the mark is saved with the item. Not done yet: the
 jeweler's sockets.

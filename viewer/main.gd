@@ -1354,7 +1354,7 @@ func _show_native_world(name: String) -> void:
 	lines.append("Isometric camera: drag or W/A/S/D to move, wheel to zoom, Q/E to turn, F to frame")
 	info_label.text = "
 ".join(lines)
-	_status(name)
+	_viewer_status(name)  # a game shows the area's name on the map instead
 
 
 ## Marker kinds drawn as dots, by marker type (d3sno `world.MARKER_TYPES`): name and colour.
@@ -5179,6 +5179,7 @@ func _hero_classes(g: Object) -> Array:
 func _play_hero(hero: Dictionary) -> void:
 	_save_hero()
 	current_hero = hero
+	_status("")  # a viewer note left from before (click an actor...) has no place in the game
 	resource_kind = ""  # another hero: its resource starts afresh (_reset_bar)
 	opening_due = true
 	player_choice = String(hero.get("actor", ""))

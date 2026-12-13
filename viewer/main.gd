@@ -4817,7 +4817,7 @@ func _drop(g: Object, d: Dictionary, at: Vector3) -> void:
 	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	label.no_depth_test = true
 	label.fixed_size = true
-	label.pixel_size = 0.0015
+	label.pixel_size = 0.0008  # about as small as the game's names on the ground (ours)
 	label.font_size = 28
 	label.outline_size = 8
 	label.modulate = Color(0.95, 0.85, 0.4) if d.has("gold") else quality_colour(it)

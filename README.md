@@ -498,11 +498,24 @@ Zei's Stone (damage by distance, at most at 50), Boon of the Hoarder (gold on ki
 Alteration (non-physical damage reduction), Molten Wildebeest (life per second), Bane of the Stricken
 (each attack adds to the foe's damage taken; secondary: bosses and rift guardians), Mutilation Guard
 (melee damage reduction, taken as physical), Boyarsky's Chip (thorns on the nearest foe in reach),
-Iceblink (cold blows chill more; secondary: critical chance on chilled foes). Not done: the other
-powers and secondaries (pets, attack speed, dodge, staggered damage, channelling, movement, stuns,
-control immunity, Red Soul Shard). Ours: a gem's rank kept per hero and kind (side file gem_ranks;
-the engine's items carry none), the upgrade chance (sure at ten tiers above the rank, 4 points less a
-tier below that, 1% at least), "nearby" and "in reach" as distances, five piles of gold.
+Iceblink (cold blows chill more; secondary: critical chance on chilled foes), Gogok of Swiftness
+(each attack a stack, 4 s, up to 15: 1% attack speed and its dodge each; secondary: cooldowns),
+Invigorating Gemstone (each hit a stack of healing received, 5 s, up to 10; secondary: no chill),
+Enforcer (the companions' damage, the hero's pets in the engine), Moratorium (35% of the damage taken
+comes over its seconds; secondary: a chance on kill to clear it), Simplicity's Strength (primary
+skills: those of the kit's level 1 skill's category, and the plain swing; secondary: life on their
+hits), Taeguk (a channelled skill's spending, TAG_POWER_IS_CHANNELLED: damage a stack, 1.5 s, up to
+10; secondary: armour a stack), Red Soul Shard (a ring of fire about the hero; secondary: no costs and
+75% shorter cooldowns for its seconds after a level gained). The secondaries too: a slowing aura
+(002), no level needed for the item it is in (003), speed in the wreath (004) and after gold (014),
+poisoned foes weaker and more hurt (005), attack speed per bleeding foe near (006), a smite every few
+seconds (007), stuns (012), elemental resistances below half life (016), a shield of 200% of its life
+per second after 4 s unhurt (017). Every blow on the hero, a foe's or an affix's, goes through them
+now. Not done: the companions' damage taken (010; ours are not hurt), moving through foes (019; ours
+are not in the way) and taunts (020; ours have only the hero to fight). Ours: a gem's rank kept per
+hero and kind (side file gem_ranks; the engine's items carry none), the upgrade chance (sure at ten
+tiers above the rank, 4 points less a tier below that, 1% at least), "nearby" and "in reach" as
+distances, five piles of gold, the ring of fire every 6 s to 15 units, stagger ticking each frame.
 
 **Death, rising and Hardcore.** A dead hero falls with the fall of the blow's kind when its anim set has
 one (Death - Cold, - Fire, - Lightning, - Poison, - Arcane, - Holy; else Death 1). It rises at its

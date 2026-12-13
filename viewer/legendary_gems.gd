@@ -30,6 +30,38 @@ const ZEI_STEP := 10.0           # 012: per 10 yards, at most at 50
 const ZEI_MOST := 5
 const THORNS_REACH := 4.0        # 020: a melee attacker (ours: the nearest foe this near)
 const TICK := 1.0
+const SWIFT_SECONDS := 4.0       # 008: every attack, 4 seconds, up to 15 stacks, 1% attack speed each
+const SWIFT_MOST := 15
+const SWIFT_SPEED := 0.01
+const INVIGORATE_SECONDS := 5.0  # 009: every hit, 5 seconds, up to 10 stacks
+const INVIGORATE_MOST := 10
+const STAGGER_SHARE := 0.35      # 011: 35% of the damage taken comes over the gem's seconds
+const STUN_SECONDS := 1.0        # 012 secondary: stunned 1 second
+const CHANNEL_SECONDS := 1.5     # 015: a channelled skill's spending, 1.5 seconds, up to 10 stacks
+const CHANNEL_MOST := 10
+const SLOW_REACH := 15.0         # 002 secondary: an aura of 15 yards
+const FRENZY_REACH := 20.0       # 006 secondary: bleeding enemies within 20 yards
+const RUSH_SECONDS := 2.0        # 014 secondary: 2 seconds after picking up gold
+const QUIET_SECONDS := 4.0       # 017 secondary: after 4 seconds without damage
+const RING_EVERY := 6.0          # 022: "periodically" (ours: every 6 seconds)
+const RING_REACH := 15.0         # 022: the ring's reach (ours)
+const HURT_BELOW := 0.5          # 016 secondary: below 50% life
+
+var swift := 0                   # 008's stacks of Swiftness, until swift_until
+var swift_until := -INF
+var invigorated := 0             # 009's stacks, until invigorated_until
+var invigorated_until := -INF
+var channelled := 0              # 015's stacks, until channelled_until
+var channelled_until := -INF
+var staggered := 0.0             # 011: the damage still to come, at staggered_rate a second
+var staggered_rate := 0.0
+var shield := 0.0                # 017 secondary's absorb shield
+var rush_until := -INF           # 014 secondary
+var level_until := -INF          # 022 secondary: after a level gained
+var smite_at := 0.0              # 007 secondary: the next smite
+var ring_at := 0.0               # 022: the next ring of fire
+var _worn_frame := -1
+var _worn := {}
 
 var main: Node  # viewer/main.gd
 
@@ -59,6 +91,11 @@ static func can_rise(rank: int, max_rank: int) -> bool:
 	return max_rank <= 0 or rank < max_rank
 
 
+## A stacking effect gaining a stack at `now`: one more, up to `most`, or one when the last ran out.
+static func stacked(count: int, until: float, now: float, most: int) -> int:
+	return mini(most, (count if now < until else 0) + 1)
+
+
 func _run(code: Variant) -> float:
 	var g: Object = main.call("_native_game")
 	if g == null or not (code is PackedByteArray) or (code as PackedByteArray).is_empty():
@@ -73,6 +110,14 @@ func rank_of(row: Dictionary) -> int:
 ## {number: {value, secondary (null or its value), rank, row}} of the gems in the worn items (one
 ## of each kind counts).
 func worn() -> Dictionary:
+	if _worn_frame == Engine.get_process_frames():
+		return _worn  # once a frame: it is asked for each blow, each foe's step
+	_worn_frame = Engine.get_process_frames()
+	_worn = _read_worn()
+	return _worn
+
+
+func _read_worn() -> Dictionary:
 	var out := {}
 	if main.loot == null:
 		return out
@@ -130,12 +175,19 @@ func damage_factor(piece: Node3D) -> float:
 		f *= 1.0 + float(piece.get_meta("stricken", 0)) * _v(gems, "018") / 100.0
 		if String(main.call("_rank", piece)) in ["unique", "boss"] or piece.get_meta("rift_guardian", false):
 			f *= 1.0 + _s(gems, "018")
+	if gems.has("005") and now < float(piece.get_meta("toxin_until", -INF)):  # 005 secondary: poisoned
+		f *= 1.0 + _s(gems, "005")
+	if gems.has("013") and bool(main.get("blow_primary")):  # 013: primary skills
+		f *= 1.0 + _v(gems, "013") * 10.0 / 100.0
+	if gems.has("015") and now < channelled_until:  # 015: per stack, after a channelled skill's spending
+		f *= 1.0 + _v(gems, "015") * channelled / 100.0
 	return f
 
 
 ## After a blow of the hero's landed on `piece` (alive): the gems' on-hit effects.
 func hit(piece: Node3D, crit: bool) -> void:
 	var gems := worn()
+	var now: float = main.call("_now")
 	if gems.is_empty():
 		return
 	if gems.has("018"):
@@ -143,6 +195,14 @@ func hit(piece: Node3D, crit: bool) -> void:
 	var weapon := float(main.call("_weapon_hit")) * float(main.call("_damage_scale"))
 	if gems.has("005"):  # 005: poison all enemies hit, [VALUE1*100]% weapon damage over 10 s
 		_over_time(piece, weapon * _v(gems, "005"), TOXIN_SECONDS, "poison", "toxin_id")
+		piece.set_meta("toxin_until", now + TOXIN_SECONDS)
+	if gems.has("009"):  # 009: each hit, more healing received, 5 s, up to 10 stacks
+		invigorated = stacked(invigorated, invigorated_until, now, INVIGORATE_MOST)
+		invigorated_until = now + INVIGORATE_SECONDS
+	if gems.has("012") and _s(gems, "012") > 0.0 and randf() < _s(gems, "012"):  # 012 secondary: stun
+		piece.set_meta("stunned_until", now + STUN_SECONDS)
+	if gems.has("013") and _s(gems, "013") > 0.0 and bool(main.get("blow_primary")):  # 013 secondary
+		main.call("heal_hero", _s(gems, "013") * float(main.life_max))
 	if crit and gems.has("006"):  # 006: critical hits make it bleed, over 3 s
 		_over_time(piece, weapon * _v(gems, "006"), PAIN_SECONDS, "bleed", "pain_id")
 	if gems.has("004") and randf() < WREATH_CHANCE:  # 004: a wreath of lightning about the hero, 3 s
@@ -152,7 +212,7 @@ func hit(piece: Node3D, crit: bool) -> void:
 		var near := _foes_near(main.walker.position, MIRINAE_REACH)
 		if not near.is_empty():
 			main.call("hurt_foe", near.pick_random(), weapon * _v(gems, "007"), true, "holy", true)
-		main.life = minf(main.life_max, main.life + MIRINAE_HEAL * main.life_max)
+		main.call("heal_hero", MIRINAE_HEAL * float(main.life_max))
 
 
 ## The chill of the hero's cold blows: 021 slows more.
@@ -174,6 +234,8 @@ func killed(piece: Node3D) -> int:
 	var rank := String(main.call("_rank", piece))
 	if gems.has("001") and rank in ["champion", "rare"]:
 		main.set_meta("powerful_until", float(main.call("_now")) + _v(gems, "001"))
+	if gems.has("011") and _s(gems, "011") > 0.0 and randf() < _s(gems, "011"):  # 011 secondary
+		staggered = 0.0
 	if gems.has("014") and randf() < _v(gems, "014"):
 		var g: Object = main.call("_native_game")
 		for i in 5:  # an explosion of gold (ours: five piles)
@@ -202,6 +264,180 @@ func struck(kind: String) -> void:
 ## Life per second: 017.
 func life_regen() -> float:
 	return _v(worn(), "017")
+
+
+## An attack of the hero's (a swing or a skill): 008's Swiftness.
+func attacked() -> void:
+	if worn().has("008"):
+		var now: float = main.call("_now")
+		swift = stacked(swift, swift_until, now, SWIFT_MOST)
+		swift_until = now + SWIFT_SECONDS
+
+
+func _swift() -> int:
+	return swift if worn().has("008") and float(main.call("_now")) < swift_until else 0
+
+
+## A skill used: 015 stacks when it is channelled and spends.
+func cast(is_channelled: bool, cost: float) -> void:
+	if is_channelled and cost > 0.0 and worn().has("015"):
+		var now: float = main.call("_now")
+		channelled = stacked(channelled, channelled_until, now, CHANNEL_MOST)
+		channelled_until = now + CHANNEL_SECONDS
+
+
+## The factor on the hero's attack speed: 008's 1% a stack, 006 secondary's per bleeding foe near.
+func attack_speed() -> float:
+	var gems := worn()
+	var f := 1.0 + SWIFT_SPEED * _swift()
+	if gems.has("006") and _s(gems, "006") > 0.0 and main.walker != null:
+		var now: float = main.call("_now")
+		var bleeding := _foes_near(main.walker.position, FRENZY_REACH).filter(func(p: Node3D) -> bool:
+			return now < float(p.get_meta("bleeding_until", -INF)))
+		f *= 1.0 + _s(gems, "006") * bleeding.size()
+	return f
+
+
+## The factor on the skills' cooldowns: 008 secondary's per stack, 022 secondary's 75% after a level.
+func cooldown_factor() -> float:
+	var gems := worn()
+	var f := 1.0 - clampf(_s(gems, "008") * _swift(), 0.0, 0.95)
+	if float(main.call("_now")) < level_until:
+		f *= 0.25
+	return f
+
+
+## 022 secondary: no resource costs for a while after a level gained.
+func free_costs() -> bool:
+	return float(main.call("_now")) < level_until
+
+
+func leveled() -> void:
+	var gems := worn()
+	if gems.has("022") and _s(gems, "022") > 0.0:
+		level_until = float(main.call("_now")) + _s(gems, "022")
+
+
+## The factor on the healing the hero receives: 009's per stack.
+func heal_factor() -> float:
+	var gems := worn()
+	return 1.0 + _v(gems, "009") * invigorated if gems.has("009") and float(main.call("_now")) < invigorated_until else 1.0
+
+
+## 009 secondary: the hero is not chilled (immune to control impairing effects).
+func control_immune() -> bool:
+	return _s(worn(), "009") > 0.0
+
+
+## The factor on the damage of the hero's companions (ours: its pets): 010.
+func pet_factor() -> float:
+	return 1.0 + _v(worn(), "010") * 10.0 / 100.0
+
+
+## The factor on the hero's walking speed: 004 secondary in the wreath, 014 secondary after gold.
+func move_factor() -> float:
+	var gems := worn()
+	var now: float = main.call("_now")
+	var f := 1.0
+	if gems.has("004") and now < float(main.get_meta("wreath_until", -INF)):
+		f *= 1.0 + _s(gems, "004")
+	if gems.has("014") and now < rush_until:
+		f *= 1.0 + _s(gems, "014")
+	return f
+
+
+func picked_gold() -> void:
+	rush_until = float(main.call("_now")) + RUSH_SECONDS
+
+
+## The factor on a foe's walking: 002 secondary's aura slows those within 15 yards.
+func foe_slow(piece: Node3D) -> float:
+	var gems := worn()
+	if not gems.has("002") or _s(gems, "002") <= 0.0 or main.walker == null or not main.call("_foe", piece):
+		return 1.0
+	var d: Vector3 = piece.position - main.walker.position
+	return 1.0 - clampf(_s(gems, "002"), 0.0, 0.95) if Vector2(d.x, d.y).length() <= SLOW_REACH else 1.0
+
+
+## The factor on the hero's armour: 015 secondary's per stack.
+func armour_factor() -> float:
+	var gems := worn()
+	return 1.0 + _s(gems, "015") * channelled if gems.has("015") and float(main.call("_now")) < channelled_until else 1.0
+
+
+## The factor on the hero's resistances to the elements: 016 secondary below half life.
+func resist_factor(kind: String) -> float:
+	var gems := worn()
+	if kind == "physical" or _s(gems, "016") <= 0.0 or float(main.life) >= float(main.life_max) * HURT_BELOW:
+		return 1.0
+	return 1.0 + _s(gems, "016")
+
+
+## 003 secondary: the item it is set in needs no level (rank 25 reached).
+func no_level_requirement(item: Dictionary) -> bool:
+	if main.loot == null:
+		return false
+	var rows: Dictionary = main.loot.get("by_gbid")
+	for gb: Variant in item.get("gems", []):
+		var row: Dictionary = rows.get(int(gb), {})
+		if is_legendary_gem(row) and number(row) == "003" and rank_of(row) >= int(row.get("jewel_secondary_rank", 0)):
+			return true
+	return false
+
+
+## A blow coming at the hero, `amount` after its armour and resistances, of `kind`, from `by` (a foe,
+## or null): what of it the hero takes now. 008's dodge, 016's and 019's reductions, 005 secondary's
+## weakened poisoned foe, 017 secondary's shield, 011's stagger; then 020's thorns.
+func incoming(amount: float, kind: String, by: Variant) -> float:
+	var gems := worn()
+	if gems.is_empty():
+		return amount
+	var now: float = main.call("_now")
+	if gems.has("008") and randf() < _v(gems, "008") * _swift() / 100.0:
+		return 0.0  # dodged
+	amount *= taken_factor(kind)
+	if by is Node3D and is_instance_valid(by) and gems.has("005") and now < float((by as Node3D).get_meta("toxin_until", -INF)):
+		amount *= 1.0 - clampf(_s(gems, "005"), 0.0, 0.95)
+	if shield > 0.0:
+		var soaked := minf(shield, amount)
+		shield -= soaked
+		amount -= soaked
+	if gems.has("011") and _v(gems, "011") > 0.0 and amount > 0.0:
+		var later := amount * STAGGER_SHARE
+		staggered += later
+		staggered_rate = staggered / _v(gems, "011")
+		amount -= later
+	struck(kind)
+	return amount
+
+
+## Every frame: 011's staggered damage, 017 secondary's shield, 007 secondary's smite, 022's ring.
+func tick(delta: float) -> void:
+	if main.walker == null or bool(main.get("hero_dead")):
+		staggered = 0.0
+		return
+	var gems := worn()
+	var now: float = main.call("_now")
+	if staggered > 0.0:
+		var bit := minf(staggered, maxf(staggered_rate, 1.0) * delta)
+		staggered -= bit
+		main.call("drain_life", bit)
+	if not gems.has("011"):
+		staggered = 0.0
+	if gems.has("017") and _s(gems, "017") > 0.0 and now - float(main.get("last_hurt")) > QUIET_SECONDS:
+		shield = _s(gems, "017") * _v(gems, "017")  # 200% of the gem's Life per Second
+	elif not gems.has("017"):
+		shield = 0.0
+	var weapon := float(main.call("_weapon_hit")) * float(main.call("_damage_scale"))
+	if gems.has("007") and _s(gems, "007") > 0.0 and now >= smite_at:
+		smite_at = now + _s(gems, "007")
+		var near := _foes_near(main.walker.position, MIRINAE_REACH)
+		if not near.is_empty():
+			main.call("hurt_foe", near.pick_random(), weapon * _v(gems, "007"), true, "holy", true)
+	if gems.has("022") and now >= ring_at:
+		ring_at = now + RING_EVERY
+		for p: Node3D in _foes_near(main.walker.position, RING_REACH):
+			main.call("hurt_foe", p, weapon * _v(gems, "022") / 100.0, true, "fire", true)
 
 
 func _foes_near(at: Vector3, reach: float) -> Array:

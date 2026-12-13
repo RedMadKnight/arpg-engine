@@ -169,6 +169,7 @@ const GHOST_SEEN := 0.45           # how much of the hero shows while a ghost (o
 var hero_ghost_until := 0.0        # after rising, a ghost until then (_now): not hurt, not noticed
 var hero_chill_until := 0.0  # a cold blow's chill on the hero ends then (_now)
 var blow_spends := false     # the hero's last blow was a skill that costs (a spender: globe chance)
+var blow_primary := false    # the hero's last blow was a swing or a primary skill (legendary gem 013)
 var hero_dead := false
 var hero_spawn := Vector3.ZERO
 var last_hurt := -100.0
@@ -2790,9 +2791,10 @@ func _step_bar(delta: float) -> void:
 	if not resource_spec[3]:  # Fury and Wrath, once gained, stay until a skill spends them
 		resource = minf(top, resource + REFILL * top * delta)
 	if not hero_dead and now - last_hurt > REGEN_AFTER:
-		life = minf(life_max, life + LIFE_REGEN * life_max * delta)
-	if not hero_dead and legendary_gems != null:  # a gem's Life per Second
-		life = minf(life_max, life + float(legendary_gems.call("life_regen")) * delta)
+		heal_hero(LIFE_REGEN * life_max * delta)
+	if not hero_dead and legendary_gems != null:  # a gem's Life per Second, its timed effects
+		heal_hero(float(legendary_gems.call("life_regen")) * delta)
+		legendary_gems.call("tick", delta)
 	hud.set_life(life, life_max)
 	if life < life_max * 0.5 and not hero_dead and journal != null:  # hurt: the potion tip (once learnt, never)
 		journal.call("show_tutorial", "HealthPotions")
@@ -3181,8 +3183,8 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 		return
 	var warnings := []
 	var cost := SkillsLib.value(g, power, SkillsLib.TAG_COST, 1, warnings)
-	if shrines != null and shrines.call("free_skills"):
-		cost = 0.0  # a Reloaded shrine's buff
+	if (shrines != null and shrines.call("free_skills")) or bool(_gem("free_costs", [], false)):
+		cost = 0.0  # a Reloaded shrine's buff; a gem's after a level gained
 	if cost > resource + 0.001:
 		_status(_word("Not enough %s to use this skill." % resource_spec[0]))
 		return
@@ -3192,7 +3194,9 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 		return
 	resource -= cost
 	last_cast = now
-	var cooldown := SkillsLib.value(g, power, SkillsLib.TAG_COOLDOWN, 1, warnings)
+	_gem("attacked", [], null)
+	_gem("cast", [SkillsLib.value(g, power, TAG_IS_CHANNELLED, 1, []) > 0.0, cost], null)
+	var cooldown := SkillsLib.value(g, power, SkillsLib.TAG_COOLDOWN, 1, warnings) * float(_gem("cooldown_factor", [], 1.0))
 	if cooldown > 0.0:  # no cooldown shorter than the globals' minimum (0.5 s)
 		cooldown = maxf(cooldown, global_value("cooldown_minimum", 0.0))
 	skill_cooldown[power] = cooldown
@@ -3317,6 +3321,7 @@ func _fly_missile(missile: Dictionary, damage: float) -> void:
 func _skill_lands(power: String, name: String) -> void:
 	var g := _native_game()
 	blow_spends = g != null and SkillsLib.value(g, power, SkillsLib.TAG_COST, 1, []) > 0.0  # a spender (globes)
+	blow_primary = _is_primary(power)
 	var share := _skill_share(g, power)
 	var missile := _skill_missile(g, power)
 	if not missile.is_empty():
@@ -4353,7 +4358,9 @@ func _swing(toward: Vector3) -> void:
 	use_target = null
 	attack_target = null
 	_play_blended(walker_player, &"hero/attack", ACT_BLEND)
-	var fast: float = shrines.call("attack_speed") if shrines != null else 1.0  # Frenzied
+	_gem("attacked", [], null)
+	var fast: float = (shrines.call("attack_speed") if shrines != null else 1.0) \
+			* float(_gem("attack_speed", [], 1.0))  # Frenzied; the gems' Swiftness, Blood Frenzy
 	_swing_trails(fast)
 	var contact := walker_player.current_animation_length * HIT_AT / fast
 	if fast != 1.0:
@@ -4373,6 +4380,7 @@ const HIT_ARC := 60.0
 const HIT_AT := 0.45
 func _swing_lands() -> void:
 	blow_spends = false
+	blow_primary = true
 	var hit := _strike(_weapon_hit())
 	if hit > 0 and current_hero.is_empty():  # the viewer's count; a game says nothing
 		_status("the swing reaches %d %s" % [hit, "creature" if hit == 1 else "creatures"])
@@ -5054,7 +5062,7 @@ func _step_walker(delta: float) -> void:
 		return
 	if walker_player != null and walker_player.current_animation != &"walk":
 		walker_player.play(&"walk", BLEND_TIME)
-	var left := _move_speed(walker_player, WALK_SPEED) * delta
+	var left := _move_speed(walker_player, WALK_SPEED) * delta * float(_gem("move_factor", [], 1.0))
 	if hero_chill_until > _now():  # chilled by a cold blow (the globals' player magnitude)
 		left *= 1.0 - clampf(global_value("chill_magnitude_player", 0.0), 0.0, 0.95)
 	var detoured := false
@@ -5360,6 +5368,7 @@ func _gain_xp(g: Object, amount: int) -> void:
 				"vitality %d" % int(hero_stats.get("vitality", 0)), "life %d" % int(life_max)])])
 		_hero_line("D_Hero_LevelUp_")
 		_level_up_effect()
+		_gem("leveled", [], null)
 		if unspent_points() > 0:
 			_status("%s: %d (P)" % [_word("Primary Attributes"), unspent_points()])
 		if attributes_panel != null:
@@ -5654,11 +5663,12 @@ func _drop_globe(g: Object, at: Vector3) -> void:
 func _take(piece: Node3D) -> void:
 	var d: Dictionary = piece.get_meta("loot")
 	if d.has("globe"):
-		life = minf(life_max, life + life_max * GLOBE_HEAL)
+		heal_hero(life_max * GLOBE_HEAL)
 		if effect_groups != null and piece.has_meta("globe_fx"):
 			effect_groups.call("remove", int(piece.get_meta("globe_fx")))
 	elif d.has("gold"):
 		gold += int(d["gold"])
+		_gem("picked_gold", [], null)
 		if sfx != null:
 			sfx.call("play_at", "Sound" + char(92) + "INV_Gold.snd", piece.global_position)
 		_status("+%d %s" % [int(d["gold"]), _word("Gold")])
@@ -8302,7 +8312,7 @@ func equip(item: Dictionary, want_slot := -1) -> void:
 	if slots.is_empty():
 		_status(_word("You do not meet the requirements to equip that item."))
 		return
-	if int(item.get("required_level", 0)) > hero_level:
+	if int(item.get("required_level", 0)) > hero_level and not bool(_gem("no_level_requirement", [item], false)):
 		_status(_word("You do not meet the required level to equip that item."))
 		return
 	var slot: int = slots[0]
@@ -8448,7 +8458,7 @@ func use_carried(item: Dictionary) -> void:
 			_status("%s: %d s" % [_item_name(item), ceili(wait)])
 			return
 		potion_drunk = Time.get_ticks_msec()
-		life = minf(life_max, life + global_value("health_potion_heal_percent", POTION_HEAL) * life_max)
+		heal_hero(global_value("health_potion_heal_percent", POTION_HEAL) * life_max)
 		_status("%s: %d / %d" % [_item_name(item), int(life), int(life_max)])
 		_show_progress()
 		return
@@ -8600,7 +8610,7 @@ func _weapon_hit() -> float:
 		wear_item(w, 1)  # each blow wears the weapon (ours)
 	var gear := gear_stats()
 	if float(gear.get("life_on_hit", 0)) > 0.0:  # life on hit: given back with each blow (ours: hit or not)
-		life = minf(life_max, life + float(gear["life_on_hit"]))
+		heal_hero(float(gear["life_on_hit"]))
 	var extra := float(gear.get("damage_bonus", 0))  # a weapon's flat bonus (a ruby set in it)
 	if float(w.get("damage_min", 0.0)) > 0.0:
 		return randf_range(float(w["damage_min"]), float(w["damage_min"]) + float(w.get("damage_delta", 0.0))) + extra
@@ -8626,7 +8636,7 @@ func resistance(kind: String) -> float:
 ## The share of a blow of that kind the resistance takes: resistance / (resistance + 5 x level), the
 ## commonly quoted reading of the game's resistances (ours, as the armour's below).
 func _resist_reduction(kind: String) -> float:
-	var r := resistance(kind)
+	var r := resistance(kind) * float(_gem("resist_factor", [kind], 1.0))
 	return r / (r + 5.0 * maxf(1.0, hero_level)) if r > 0.0 else 0.0
 
 
@@ -8645,7 +8655,7 @@ func _power_element(power: String) -> String:
 ## The share of a monster's blow the hero's armour takes: armour / (armour + 50 x level), the
 ## commonly quoted reading of the game's armour (ours, not from the game files).
 func _armour_reduction() -> float:
-	var a := _armour()
+	var a := _armour() * float(_gem("armour_factor", [], 1.0))
 	return a / (a + 50.0 * maxf(1.0, hero_level)) if a > 0.0 else 0.0
 
 
@@ -9608,6 +9618,8 @@ func _step_wanderers(delta: float) -> void:
 		var piece: Node3D = w["piece"]
 		if not player.active or piece.get_meta("acting", false):
 			continue
+		if float(piece.get_meta("stunned_until", -INF)) > _now():
+			continue  # stunned (a legendary gem's): it stands
 		var path: PackedVector3Array = w["path"]
 		if piece.get_meta("fights", false) and _step_fighter(w, piece, player, delta):
 			continue
@@ -9731,7 +9743,7 @@ func _step_fighter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta:
 					else _follower_hit() if piece == follower_piece and _follower_armed() \
 					else _weapon_hit() * _damage_scale() * share
 			if around != Vector3.INF and not foe.get_meta("dead", false):
-				_hurt_foe(foe, damage)  # a companion's blows kill, the kill counting as the hero's
+				_hurt_foe(foe, damage * float(_gem("pet_factor", [], 1.0)))  # a companion's blows kill, the kill counting as the hero's
 			else:
 				_wound_foe(foe, damage))
 	return true
@@ -10207,7 +10219,7 @@ func _wander(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float
 ## Moves a wanderer `left` game units along its path, turned the way it goes; stops (and rests a
 ## moment) when someone is in the way, and stands when the path ends.
 func _advance(w: Dictionary, piece: Node3D, player: AnimationPlayer, left: float) -> void:
-	left *= float(piece.get_meta("speed", 1.0))  # an elite's Fast
+	left *= float(piece.get_meta("speed", 1.0)) * float(_gem("foe_slow", [piece], 1.0))  # an elite's Fast; a gem's aura
 	if float(piece.get_meta("chill_until", 0.0)) > _now():  # chilled by a cold blow
 		left *= 1.0 - float(piece.get_meta("chill", 0.0))
 	var path: PackedVector3Array = w["path"]
@@ -10476,13 +10488,13 @@ func _monster_lands(target: Variant, reach: float, power := "", shot := false) -
 		return
 	if looks.has("impact"):
 		_power_effect(String(looks["impact"]), walker.position + Vector3(0, 0, PROJECTILE_HEIGHT * 0.5))
-	life -= randf_range(MONSTER_DAMAGE.x, MONSTER_DAMAGE.y) * _scalar("damage") * (1.0 - _armour_reduction()) \
-			* (1.0 - _resist_reduction(_power_element(power))) * float(piece.get_meta("damage_scale", 1.0)) * _taken()
-	last_hurt = _now()
+	var kind := _power_element(power)
+	_hero_loses(randf_range(MONSTER_DAMAGE.x, MONSTER_DAMAGE.y) * _scalar("damage") * (1.0 - _armour_reduction()) \
+			* (1.0 - _resist_reduction(kind)) * float(piece.get_meta("damage_scale", 1.0)) * _taken(), kind, piece)
 	if sfx != null:
 		sfx.call("play_hit", "blunt", walker.global_position)
-	if life <= 0.0:
-		_hero_dies()
+	if hero_dead:
+		return
 	elif affix_powers != null:
 		affix_powers.call("landed", piece)  # Knockback, Nightmarish
 
@@ -10496,18 +10508,52 @@ func _taken() -> float:
 func hurt_hero(damage: float, kind := "physical") -> void:
 	if hero_dead or walker == null or hero_is_ghost():
 		return
-	life -= damage * _scalar("damage") * (1.0 - _armour_reduction()) * (1.0 - _resist_reduction(kind)) * _taken() \
-			* float(_gem("taken_factor", [kind], 1.0))
-	_gem("struck", [kind], null)
-	last_hurt = _now()
-	last_hurt_kind = kind
-	if kind == "cold":
+	if kind == "cold" and not bool(_gem("control_immune", [], false)):
 		hero_chill_until = _now() + global_value("chill_duration_player", 0.0)
 	var worn: Array = equipped.keys().filter(func(sl: int) -> bool: return sl != 3 and sl != 4)
 	if not worn.is_empty():  # each blow taken wears one piece of armour (ours)
 		wear_item(equipped[worn.pick_random()], 1)
+	_hero_loses(damage * _scalar("damage") * (1.0 - _armour_reduction()) * (1.0 - _resist_reduction(kind)) * _taken(),
+			kind, null)
+
+
+## Life lost to a blow, `amount` after armour and resistances, of `kind`, from the foe `by` (or null):
+## the legendary gems' share of it first (legendary_gems.gd incoming: a dodge, a shield, a stagger).
+func _hero_loses(amount: float, kind: String, by: Variant) -> void:
+	last_hurt = _now()
+	last_hurt_kind = kind
+	drain_life(float(_gem("incoming", [amount, kind, by], amount)))
+
+
+## Life lost with nothing in between (a staggered blow's later part).
+func drain_life(amount: float) -> void:
+	if hero_dead or amount <= 0.0:
+		return
+	life -= amount
 	if life <= 0.0:
 		_hero_dies()
+
+
+## Life gained (a globe, a potion, regeneration, life on hit, a gem's): times the gems' healing factor.
+func heal_hero(amount: float) -> void:
+	if hero_dead or amount <= 0.0:
+		return
+	life = minf(life_max, life + amount * float(_gem("heal_factor", [], 1.0)))
+
+
+## A primary skill (legendary gem 013): the kit's category of its level 1 skill (Bash, Magic Missile, ...).
+const TAG_IS_CHANNELLED := 0x502d0  # TAG_POWER_IS_CHANNELLED (d3sno's tags): a channelled skill
+
+
+func _is_primary(power: String) -> bool:
+	var first := {}
+	var mine := {}
+	for s: Dictionary in hero_powers:
+		if first.is_empty() or int(s["unlock_level"]) < int(first["unlock_level"]):
+			first = s
+		if String(s["power"]) == power:
+			mine = s
+	return not mine.is_empty() and int(mine["category"]) == int(first["category"])
 
 
 ## Life at 0: the hero plays Death 1 and holds it; nothing it does counts until it stands again at its

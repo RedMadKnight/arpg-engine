@@ -425,6 +425,8 @@ func _level_area_checks() -> void:
 	check(LGEM.is_legendary_gem({"name": "Unique_Gem_001_x1", "jewel_upgrade": {"attribute": 1288}})
 			and not LGEM.is_legendary_gem({"name": "Ruby_01", "jewel_upgrade": {"attribute": -1}})
 			and LGEM.number({"name": "Unique_Gem_014_x1"}) == "014", "legendary gems: known by name and upgrade attribute")
+	check(LGEM.stacked(3, 10.0, 5.0, 15) == 4 and LGEM.stacked(15, 10.0, 5.0, 15) == 15 and LGEM.stacked(9, 4.0, 5.0, 15) == 1,
+			"legendary gems: a stack more while the effect lasts, up to the most, else one again")
 	check(mid == 4 and qs.is_complete("Quest\\B.qst") and qs.is_complete("Quest\\C.qst"),
 			"a bounty starts in its area and ends with its unique (the area's kill count only counts) or its world cleared")
 	var advb := PackedByteArray()

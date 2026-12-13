@@ -935,6 +935,9 @@ func _build_heroes() -> void:
 	gap.custom_minimum_size.y = 30
 	left.add_child(gap)
 	var play := _menu_button("Start Game", func() -> void:
+		if bool(chosen_hero.get("dead", false)):  # a fallen Hardcore hero plays no more
+			notice("%s: %s" % [String(chosen_hero.get("name", "")), UiDialogLib.text_of_key("Bnet_HeroSelect:HardcoreDead")])
+			return
 		if not chosen_hero.is_empty():
 			show_loading("", int(chosen_hero.get("act", 0)))  # drawn before the world is built
 			await get_tree().process_frame
@@ -1080,6 +1083,8 @@ func open_create() -> void:
 	start.get_node("Column").visible = false
 	name_edit.text = ""
 	create_note.text = ""
+	pick_hardcore = false
+	_hardcore_box_state()
 	_show_create()
 	create_screen.visible = true
 
@@ -1094,7 +1099,8 @@ func _create_hero() -> void:
 		return
 	var spec: Array = hero_classes[clampi(pick_class, 0, hero_classes.size() - 1)]
 	var actor := String(spec[2] if pick_female and not String(spec[2]).is_empty() else spec[1])
-	chosen_hero = HeroesLib.create(name.capitalize(), actor)
+	chosen_hero = HeroesLib.create(name.capitalize(), actor, pick_hardcore)
+	pick_hardcore = false
 	create_screen.visible = false
 	open_heroes()
 
@@ -1121,6 +1127,10 @@ func open_heroes() -> void:
 		b.focus_mode = Control.FOCUS_NONE
 		b.custom_minimum_size = Vector2(0, 58)
 		b.text = "%s\n%s %d  %s" % [h.get("name", ""), tr_word("Level"), int(h.get("level", 1)), _class_word(String(h.get("actor", "")))]
+		if bool(h.get("hardcore", false)):  # the game's words: Hardcore, and Dead for a fallen one
+			b.text += "  " + (UiDialogLib.text_of_key("Bnet_HeroSelect:HardcoreDead") if bool(h.get("dead", false))
+					else UiDialogLib.text_of_key("Bnet_HeroSelect:HardcoreHero"))
+			b.add_theme_color_override("font_color", Color(0.85, 0.2, 0.15))
 		b.set_meta("done", true)
 		b.button_pressed = h["id"] == chosen_hero.get("id")
 		b.pressed.connect(func() -> void:
@@ -1641,7 +1651,7 @@ var create_dialog: Control = null
 const SELECT_SKIP := ["blizzconwindow", "acticons", "hardcoresummary", "hardcorehero", "seasonhero", "hardcoreseasonhero",
 		"animationlightbox", "newpurchasedslot", "buyheroslot_button", "rebirthherobutton", "undeleteherobutton",
 		"heroselect_listframe_f2p", "regionvalue", "heroslotsavailable"]
-const CREATE_SKIP := ["createhardcoreherocheckbox", "createseasonherocheckbox", "upgradecontainer", "animationlightbox",
+const CREATE_SKIP := ["createseasonherocheckbox", "upgradecontainer", "animationlightbox",
 		"hardcorehero", "seasonhero", "hardcoreseasonhero", "battletag", "heronamehotspot",
 		"heronameerrorcontainer", "skillradiobuttons", "classradiobuttons", "genderradiobuttons"]
 const CLASS_KEYS := ["barbarian", "crusader", "demonhunter", "monk", "necromancer", "witchdoctor", "wizard"]
@@ -1754,11 +1764,57 @@ func _use_game_heroes() -> void:
 			_show_create())
 	c.show_node("classskillvideo", true)  # main.gd plays the class's film in it
 	c.on("createherobutton", _create_hero)
+	var hc := c.node("createhardcoreherocheckbox") as BaseButton
+	if hc != null:  # Hardcore Hero: ticking it shows the game's warning (Permanent Death), Accept or Decline
+		hc.visible = true
+		hc.toggle_mode = true
+		hc.toggled.connect(func(on: bool) -> void:
+			if not on:
+				pick_hardcore = false
+				return
+			hc.set_pressed_no_signal(false)
+			_hardcore_warning(func() -> void:
+				pick_hardcore = true
+				_hardcore_box_state()))
 	c.on("backbutton", func() -> void:
 		create_screen.visible = false
 		open_heroes())
 	for b in class_grid.get_children():
 		(b as Control).custom_minimum_size = Vector2(238, 36)
+
+
+## Whether the hero being made is Hardcore (one life: a death ends it), ticked in Create New Hero.
+var pick_hardcore := false
+var hardcore_dialog: Control = null
+
+
+func _hardcore_box_state() -> void:
+	var hc := create_dialog.node("createhardcoreherocheckbox") as BaseButton if create_dialog != null else null
+	if hc != null:
+		hc.set_pressed_no_signal(pick_hardcore)
+
+
+## The game's Hardcore warning (BattleNetHardCoreHeroWarning.ui: Permanent Death and its words): Accept
+## calls `accepted`, Decline leaves the box unticked. Without the game's window, our confirmation.
+func _hardcore_warning(accepted: Callable) -> void:
+	if hardcore_dialog == null and UiDialogLib.game != null:
+		hardcore_dialog = UiDialogLib.build("BattleNetHardCoreHeroWarning")
+		if hardcore_dialog != null:
+			hardcore_dialog.set_meta("no_tr", true)
+			add_child(hardcore_dialog)
+			hardcore_dialog.on("declinebutton", func() -> void: hardcore_dialog.visible = false)
+	if hardcore_dialog == null:
+		confirm(tr_word("Hardcore: one life. A hero that dies is dead for good."), accepted)
+		return
+	var b := hardcore_dialog.node("acceptbutton") as BaseButton
+	if b != null:
+		for k: Dictionary in b.pressed.get_connections():
+			b.pressed.disconnect(k["callable"])
+		b.pressed.connect(func() -> void:
+			hardcore_dialog.visible = false
+			accepted.call())
+	move_child(hardcore_dialog, -1)
+	hardcore_dialog.visible = true
 
 
 ## The game's text with its gendered parts ("|5his words:her words;") for the chosen gender.

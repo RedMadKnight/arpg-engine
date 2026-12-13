@@ -158,7 +158,15 @@ const MONSTER_DAMAGE := Vector2(3.0, 6.0)
 const AWARE_FALLBACK := 30.0
 const LIFE_REGEN := 0.02
 const REGEN_AFTER := 5.0
-const RESPAWN_AFTER := 4.0  # without the globals (theirs: the ghost's 3 s)
+const RESPAWN_AFTER := 4.0  # how long the hero lies dead (ours)
+const TAG_RESURRECTION := 0x11390  # Resurrection: the hero rises (the heroes' sets have none: its fall backwards)
+## A hero's fall by the kind of the blow that killed it (anim tags Death - Fire 0x12010, ...)
+const DEATH_BY_KIND := {"fire": 0x12010, "lightning": 0x12020, "arcane": 0x12030, "poison": 0x12040,
+		"cold": 0x12120, "holy": 0x12140}
+var last_hurt_kind := "physical"
+var hero_fall: StringName = &""  # the fall played at its death
+const GHOST_SEEN := 0.45           # how much of the hero shows while a ghost (ours)
+var hero_ghost_until := 0.0        # after rising, a ghost until then (_now): not hurt, not noticed
 var hero_chill_until := 0.0  # a cold blow's chill on the hero ends then (_now)
 var blow_spends := false     # the hero's last blow was a skill that costs (a spender: globe chance)
 var hero_dead := false
@@ -9921,10 +9929,11 @@ func _taken() -> float:
 
 
 func hurt_hero(damage: float, kind := "physical") -> void:
-	if hero_dead or walker == null:
+	if hero_dead or walker == null or hero_is_ghost():
 		return
 	life -= damage * _scalar("damage") * (1.0 - _armour_reduction()) * (1.0 - _resist_reduction(kind)) * _taken()
 	last_hurt = _now()
+	last_hurt_kind = kind
 	if kind == "cold":
 		hero_chill_until = _now() + global_value("chill_duration_player", 0.0)
 	var worn: Array = equipped.keys().filter(func(sl: int) -> bool: return sl != 3 and sl != 4)
@@ -9945,14 +9954,19 @@ func _hero_dies() -> void:
 	attack_target = null
 	use_target = null
 	var g := _native_game()
-	var key := _hero_tagged(g, [TAG_DEATH]) if g != null else &""
+	# the fall of the blow's kind (Death - Cold, - Fire, ...) when the hero has it, else Death 1
+	var key := _hero_tagged(g, [DEATH_BY_KIND.get(last_hurt_kind, TAG_DEATH), TAG_DEATH]) if g != null else &""
+	hero_fall = key
 	if key != &"":
 		_play_blended(walker_player, key, ACT_BLEND)
 	# in a game the death window's own title says it (DeathMenu.ui, "You have died."), the line is cleared
-	var after := global_value("player_ghost_duration", RESPAWN_AFTER)  # the globals' ghost time (3 s)
+	var after := RESPAWN_AFTER
 	_status("the hero has died: it stands again at its start in %d s" % int(after)
 			if current_hero.is_empty() else "")
 	deaths += 1
+	if bool(current_hero.get("hardcore", false)):  # one life: the hero is dead for good
+		_hardcore_death()
+		return
 	var this_death := deaths
 	death_left = after
 	_show_death()
@@ -9984,6 +9998,22 @@ func _show_death() -> void:
 	death_dialog.visible = true
 
 
+## A Hardcore hero's death: it is saved as dead (player_flags Deceased), the game's Permanent Death
+## words show, and after the fall the game goes back to Select Hero, where it is listed Dead.
+func _hardcore_death() -> void:
+	current_hero["dead"] = true
+	_save_hero()
+	var title := UiDialogLib.text_of_key("Bnet_HeroCreate:HardCoreHeroWarningTitle2")
+	_status(title if not title.is_empty() else "Permanent Death")
+	get_tree().create_timer(RESPAWN_AFTER).timeout.connect(func() -> void:
+		if not hero_dead:
+			return
+		var words := "%s: %s" % [String(current_hero.get("name", "")), UiDialogLib.text_of_key("Bnet_HeroSelect:HardcoreDead")]
+		menus.leaving.emit()
+		menus.call("open_heroes")
+		menus.call("notice", words))
+
+
 func _hero_respawns() -> void:
 	if death_dialog != null:
 		death_dialog.visible = false
@@ -9998,8 +10028,41 @@ func _hero_respawns() -> void:
 	if not resource_spec[3]:  # the gained ones (Fury, Wrath) are kept as they were
 		resource = float(resource_spec[1])
 	hero_dead = false
-	walker_player.play(&"idle", 0.1)
+	var g := _native_game()
+	var rise := _hero_tagged(g, [TAG_RESURRECTION]) if g != null else &""
+	if rise != &"":  # it rises (Resurrection), then stands
+		walker_player.play(rise, 0.0)
+		walker_player.queue(&"idle")
+	elif hero_fall != &"" and walker_player.has_animation(hero_fall):  # its fall backwards: it gets up (ours)
+		walker_player.play_backwards(hero_fall)
+		walker_player.queue(&"idle")
+	else:
+		walker_player.play(&"idle", 0.1)
+	_hero_ghost(global_value("player_ghost_duration", 3.0))
 	_viewer_status("the hero stands again at its start")
+
+
+## For `seconds` after rising the hero is a ghost (the globals' player ghost duration, 3 s): drawn
+## faint, foes neither hurt nor notice it; then it is solid again. The look is ours.
+func _hero_ghost(seconds: float) -> void:
+	if walker == null or seconds <= 0.0:
+		return
+	hero_ghost_until = _now() + seconds
+	_ghost_look(walker, 1.0 - GHOST_SEEN)
+	var until := hero_ghost_until
+	get_tree().create_timer(seconds).timeout.connect(func() -> void:
+		if until == hero_ghost_until and walker != null and is_instance_valid(walker):
+			hero_ghost_until = 0.0
+			_ghost_look(walker, 0.0))
+
+
+func hero_is_ghost() -> bool:
+	return hero_ghost_until > _now()
+
+
+func _ghost_look(node: Node, transparency: float) -> void:
+	for n: Node in node.find_children("*", "GeometryInstance3D", true, false):
+		(n as GeometryInstance3D).transparency = transparency
 
 
 ## Whether a wandering monster or critter sees the hero: within NOTICE_REACH on the ground and not
@@ -10008,7 +10071,7 @@ func _hero_respawns() -> void:
 const NOTICE_REACH := 22.0  # game units
 const TURN_RATE := 4.0      # per second, of the remaining turn
 func _notices_hero(piece: Node3D) -> bool:
-	if walker == null or not is_instance_valid(walker):
+	if walker == null or not is_instance_valid(walker) or hero_is_ghost():
 		return false
 	var d := walker.position - piece.position
 	return Vector2(d.x, d.y).length() < NOTICE_REACH and absf(d.z) < 8.0

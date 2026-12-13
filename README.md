@@ -424,6 +424,15 @@ buff effects for 120 seconds: Blessed (damage taken x0.75), Enlightened (+25% ex
 Frenzied (attack speed x1.25), Hoarder (kills spill gold), Reloaded (skills cost nothing). The well
 fills the hero's life and fills again a minute later.
 
+**Death, rising and Hardcore.** A dead hero falls with the fall of the blow's kind when its anim set has
+one (Death - Cold, - Fire, - Lightning, - Poison, - Arcane, - Holy; else Death 1). It rises at its
+start: the heroes' sets have no Resurrection, so its fall plays backwards (ours). For the globals'
+player ghost duration (3 s) it is then a ghost: drawn faint, neither hurt nor noticed by foes.
+Create New Hero has the game's Hardcore Hero box. Ticking it shows the game's warning
+(BattleNetHardCoreHeroWarning.ui, Permanent Death), and only Accept keeps it ticked. A Hardcore hero
+(save player_flags bit 0) has one life. When it dies it is saved as deceased (bit 3) and the game goes
+back to Select Hero, where it is listed as Hardcore or Dead in the game's words and cannot be played.
+
 **Adventures** (`.adv`, d3sno stage 45): a gizmo location's choice can be an adventure: its marker set
 (`.mrk`, read by the native `marker_set_info`) is put where the location's marker stands, turned as that
 marker and then by the adventure's turn (fixed, in steps such as 0 to 270 by 90, or any angle in a range).

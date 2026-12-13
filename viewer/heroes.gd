@@ -36,6 +36,8 @@ const SAVED_EXP_NEXT_LO := 64
 const SAVED_EXP_NEXT_HI := 65
 const GB_ITEMS := 2
 const FEMALE := 2  # player_flags bit 1
+const HARDCORE := 1  # player_flags bit 0: one life
+const DECEASED := 8  # player_flags bit 3: a hardcore hero that died
 
 static var dir := "user://heroes"  # the heroes folder; account.dat and profile.dat go beside it
 static var native: Object = null  # an opened D3Game (SNO names and handles)
@@ -83,6 +85,8 @@ static func read(id: String) -> Dictionary:
 	var digest: Dictionary = rec["digest"]
 	var data: Dictionary = rec.get("saved_data", {})
 	var female := (int(digest.get("player_flags", 0)) & FEMALE) != 0
+	var hardcore := (int(digest.get("player_flags", 0)) & HARDCORE) != 0
+	var deceased := (int(digest.get("player_flags", 0)) & DECEASED) != 0
 	var level := int(digest.get("level", 1))
 	var hero := {"id": id, "name": String(digest.get("hero_name", "")), "level": level,
 			"actor": String(side.get("actor", "")), "gold": int(side.get("gold", 0)),
@@ -90,6 +94,10 @@ static func read(id: String) -> Dictionary:
 			"started": bool(side.get("started", rec.has("saved_data"))),
 			"created": int(digest.get("create_time", 0)), "time_played": int(digest.get("time_played", 0))}
 	hero["played"] = int(digest.get("last_played_time", hero["created"]))
+	if hardcore:
+		hero["hardcore"] = true
+	if deceased:
+		hero["dead"] = true
 	if side.has("dungeons"):  # world -> seed of our layout of a generated world (main.gd _world_layout)
 		var seeds := {}
 		for w: String in side["dungeons"]:
@@ -235,12 +243,12 @@ static func remove(id: String) -> void:
 	DirAccess.remove_absolute(_side(id))
 
 
-## A new hero of a class actor, at the first level with nothing on it.
-static func create(name: String, actor: String) -> Dictionary:
+## A new hero of a class actor, at the first level with nothing on it; `hardcore`: it has one life.
+static func create(name: String, actor: String, hardcore := false) -> Dictionary:
 	var now := _now()
 	var hero := {"name": name, "actor": actor, "level": 1, "xp": 0, "gold": 0, "carried": [], "equipped": {},
 			"skills": [], "difficulty": 0, "world": "", "started": false, "created": now, "played": now,
-			"quests": []}
+			"quests": [], "hardcore": hardcore, "dead": false}
 	write(hero)
 	return hero
 
@@ -267,6 +275,10 @@ static func _fill_record(rec: Dictionary, hero: Dictionary) -> Dictionary:
 		digest["gbid_class"] = _class_gbid(actor)
 		var flags := int(digest.get("player_flags", 0)) & ~FEMALE
 		digest["player_flags"] = flags | (FEMALE if actor.to_lower().contains("_female") else 0)
+	if hero.has("hardcore"):
+		digest["player_flags"] = (int(digest.get("player_flags", 0)) & ~HARDCORE) | (HARDCORE if hero["hardcore"] else 0)
+	if hero.has("dead"):
+		digest["player_flags"] = (int(digest.get("player_flags", 0)) & ~DECEASED) | (DECEASED if hero["dead"] else 0)
 	digest["level"] = level
 	if hero.has("created"):
 		digest["create_time"] = int(hero["created"])

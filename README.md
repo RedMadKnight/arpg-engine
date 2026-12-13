@@ -1340,7 +1340,11 @@ level), not adventure mode, the maximum level and monster rank tests; a conditio
 test (lore, quest, item, act, flags...) is not met. Drops fall around the body as their actors with
 their names (`Items.stl`) above; gold within reach is taken as the hero passes, an item by clicking
 it. The bar shows the level, the experience and the gold (its tooltip the attributes and what the
-hero carries); a level gained refills life and plays the class's level-up line.
+hero carries); a level gained refills life and plays the class's level-up line
+and the game's level-up effect group (`player_levelUp_<n>`: the helix, flash, crystals, spirits,
+blast wave, its sound and shake; the one with the highest n at or below the level, ours). Its
+explosion (`g_levelUp.xpl`) is a blast: the foes within its radius take three times the hero's
+blow (ours) when it goes off, and are pushed.
 
 **Inventory, equipment and skills** (`viewer/inventory.gd`, `viewer/skills_panel.gd`). **I** opens
 the inventory: a paper doll of the body slots the item types name (gBodySlots: head, chest, the

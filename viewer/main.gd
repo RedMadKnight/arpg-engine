@@ -4457,7 +4457,52 @@ func _reward(g: Object, piece: Node3D) -> void:
 	_drop_treasure(g, String(treasure[which]), piece.position)
 
 
-## Experience gained: levels reached, the hero's new attributes, the level-up line.
+## The game's level-up effect groups (player_levelUp_<n>): the one with the highest n at or below the
+## level reached is played on the hero (which level each is for is ours). Its explosion (g_levelUp.xpl)
+## is a blast: the foes within its radius, when it goes off, take LEVEL_UP_BLOW of the hero's blow
+## (ours; the push is the explosion's).
+const LEVEL_UP_BLOW := 3.0
+const LEVEL_UP_REACH := 20.0  # when the explosion gives no radius (game units)
+const LEVEL_UP_GROUPS := [[80, "player_levelUp_80"], [50, "player_levelUp_50"], [20, "player_levelUp_20"],
+		[10, "player_levelUp_10"], [5, "player_levelUp_05"], [0, "player_levelUp_0"]]
+
+
+func _level_up_effect() -> void:
+	if effect_groups == null or walker == null or not is_instance_valid(walker):
+		return
+	for pair: Array in LEVEL_UP_GROUPS:
+		var file := String(effect_groups.call("file_of", pair[1]))
+		if hero_level >= int(pair[0]) and not file.is_empty():
+			effect_groups.call("play", pair[1], walker, walker.position)
+			var wait := 0.0
+			var reach := LEVEL_UP_REACH
+			var g := _native_game()
+			for item: Dictionary in ((effect_groups.get("infos") as Dictionary).get(file, {}) as Dictionary).get("items", []):
+				if String(item.get("file", "")).ends_with(".xpl"):
+					wait = float(item.get("delay", 0.0))
+					var xpl := String(item["file"])
+					if not explosion_infos.has(xpl) and g != null:
+						explosion_infos[xpl] = g.call("explosion_info", xpl)
+					var r := float((explosion_infos.get(xpl, {}) as Dictionary).get("radius", 0.0))
+					reach = r if r > 0.0 else LEVEL_UP_REACH
+			get_tree().create_timer(maxf(wait, 0.01)).timeout.connect(_level_up_blast.bind(reach))
+			return
+
+
+## The level-up blast: the foes within `reach` of the hero take LEVEL_UP_BLOW of its blow.
+func _level_up_blast(reach: float) -> void:
+	if walker == null or not is_instance_valid(walker):
+		return
+	var damage := _weapon_hit() * LEVEL_UP_BLOW * _damage_scale()
+	for piece: Node3D in world_actors.duplicate():  # a foe dying leaves the list
+		if not is_instance_valid(piece) or not _foe(piece) or not piece.visible:
+			continue
+		var d := piece.position - walker.position
+		if Vector2(d.x, d.y).length() <= reach * maxf(1.0, piece.basis.x.length()):
+			hurt_foe(piece, damage, true)
+
+
+## Experience gained: levels reached, the hero's new attributes, the level-up line and effect.
 func _gain_xp(g: Object, amount: int) -> void:
 	hero_xp += amount
 	var gained := 0
@@ -4472,6 +4517,7 @@ func _gain_xp(g: Object, amount: int) -> void:
 				"dexterity %d" % int(hero_stats.get("dexterity", 0)), "intelligence %d" % int(hero_stats.get("intelligence", 0)),
 				"vitality %d" % int(hero_stats.get("vitality", 0)), "life %d" % int(life_max)])])
 		_hero_line("D_Hero_LevelUp_")
+		_level_up_effect()
 		if unspent_points() > 0:
 			_status("%s: %d (P)" % [_word("Primary Attributes"), unspent_points()])
 		if attributes_panel != null:

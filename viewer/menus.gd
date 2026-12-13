@@ -1890,6 +1890,13 @@ func _use_game_options() -> void:
 	holder.add_theme_constant_override("margin_top", 30)
 	holder.add_child(content)
 	options_holder = holder
+	# the window itself has no art (Options.ui is the console layout): our options frame behind the pages
+	var style: StyleBox = _style(skin_game, "options") if skin_game != null else null
+	if style != null:
+		var back := Panel.new()
+		back.add_theme_stylebox_override("panel", style)
+		back.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		d.place(back, r.grow_individual(0.0, 0.0, 0.0, 22.0))  # under the buttons' row too
 	d.place(holder, r)
 	holder.scale = Vector2.ONE * 0.75  # our controls are sized for the window; the frame's canvas is 960 x 720
 	holder.size = r.size / 0.75

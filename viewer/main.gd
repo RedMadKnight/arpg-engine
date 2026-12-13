@@ -11437,6 +11437,7 @@ func _build_ui() -> void:
 	menu_layer.layer = 3
 	add_child(menu_layer)
 	menus = MenusLib.new()
+	menus.set("difficulty_names", DIFFICULTY_NAMES)  # for Select Hero's summary, before the levels are read
 	menus.main = self
 	menus.dev_tools_requested.connect(_toggle_dev_tools)
 	menus.films_requested.connect(func() -> void:

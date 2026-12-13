@@ -1128,7 +1128,9 @@ func open_heroes() -> void:
 		select_dialog.set_text("statHeroNameValue", hero_title.text)
 		var quest := _last_quest_title(chosen_hero)  # the dialog's big line is the quest's (its name)
 		select_dialog.set_text("statQuestNameValue", quest if not quest.is_empty() else hero_subtitle.text)
-		select_dialog.set_text("statDifficultyTextValue", "")
+		var level := int(chosen_hero.get("difficulty", 0))  # the hero's saved difficulty, by the game's name
+		select_dialog.set_text("statDifficultyTextValue", _level_name(difficulty_names.map(func(n: String) -> Array: return [n]),
+				level) if level >= 0 and level < difficulty_names.size() else "")
 		select_dialog.set_text("statPlayTimeValue", "")
 		select_dialog.set_text("statGameMode", "")
 
@@ -1940,6 +1942,7 @@ func confirm(question: String, ok: Callable) -> void:
 
 
 var start_words: Array[Button] = []  # the start screen's Single Player and Multiplayer
+var difficulty_names: Array = []     # main.gd DIFFICULTY_NAMES, set by main
 
 
 func tr_word(english: String) -> String:

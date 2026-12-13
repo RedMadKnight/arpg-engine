@@ -804,7 +804,9 @@ The game's own windows are used in place of ours once the game folder is open:
   start, at once);
 - **questions** (`Confirmation.ui`), e.g. deleting a hero;
 - **hero** (`Character.ui`, P): name, class, level, experience, the four attributes, the armour on
-  the shield and the damage scale (the resistances stay blank: the engine has none). The pluses
+  the shield and the damage a second (the weapon's average hit times its attacks a second times
+  the main attribute's share; the inventory's Damage row too; the resistances stay blank: the
+  engine has none). The pluses
   and the unspent points are ours: the game has no points to spend.
 - **inventory** (`Inventory.ui`, I):
   - our doll's items sit on its slots, the main hand at the left;

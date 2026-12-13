@@ -7435,17 +7435,22 @@ func _armour_reduction() -> float:
 
 
 ## The hero's details for the inventory, in the game's words.
+## The hero's damage a second: the weapon's average hit (bare hands' without one) times its attacks a
+## second, times the main attribute's share (_damage_scale).
+func hero_dps() -> float:
+	var w: Dictionary = equipped.get(3, {})
+	var low := float(w.get("damage_min", WEAPON_DAMAGE.x)) if float(w.get("damage_min", 0.0)) > 0.0 else WEAPON_DAMAGE.x
+	var high := low + float(w.get("damage_delta", 0.0)) if float(w.get("damage_min", 0.0)) > 0.0 else WEAPON_DAMAGE.y
+	var speed := float(w.get("attacks_per_second", 0.0)) if float(w.get("attacks_per_second", 0.0)) > 0.0 else 1.0
+	return (low + high) / 2.0 * speed * _damage_scale()
+
+
 func details_text() -> String:
 	var lines := []
 	for pair: Array in [["Strength", "strength"], ["Dexterity", "dexterity"], ["Intelligence", "intelligence"],
 			["Vitality", "vitality"]]:
 		lines.append("%s: [color=#f0c87a]%d[/color]" % [_word(pair[0]), int(hero_stats.get(pair[1], 0))])
-	var w: Dictionary = equipped.get(3, {})
-	var low := float(w.get("damage_min", WEAPON_DAMAGE.x)) if float(w.get("damage_min", 0.0)) > 0.0 else WEAPON_DAMAGE.x
-	var high := low + float(w.get("damage_delta", 0.0)) if float(w.get("damage_min", 0.0)) > 0.0 else WEAPON_DAMAGE.y
-	var speed := float(w.get("attacks_per_second", 0.0)) if float(w.get("attacks_per_second", 0.0)) > 0.0 else 1.0
-	var dps := (low + high) / 2.0 * speed * _damage_scale()
-	lines.append("%s: [color=#f0c87a]%s[/color]" % [_word("Damage"), SkillsLib.number(snappedf(dps, 0.1))])
+	lines.append("%s: [color=#f0c87a]%s[/color]" % [_word("Damage"), SkillsLib.number(snappedf(hero_dps(), 0.1))])
 	lines.append("%s: [color=#f0c87a]%d[/color]" % [_word("Armor"), int(_armour())])
 	lines.append("%s: [color=#f0c87a]%d[/color]" % [_word("Life"), int(life_max)])
 	lines.append("%s %d" % [_word("Level"), hero_level])

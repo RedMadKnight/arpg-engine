@@ -7,6 +7,7 @@
 extends PanelContainer
 
 const UiDialogLib := preload("res://viewer/ui_dialog.gd")
+const SkillsLib := preload("res://viewer/skills.gd")  # its number format
 const ROWS := [["Strength", "strength"], ["Dexterity", "dexterity"], ["Intelligence", "intelligence"],
 		["Vitality", "vitality"]]
 
@@ -106,7 +107,7 @@ func refresh() -> void:
 		dialog.set_text("dynamictext_armor", "%d" % roundi(float(main.call("_armour"))))  # worn armour and affixes
 		for kind: String in ["cold", "fire", "lightning", "poison", "arcane"]:  # no resistances in the engine yet
 			dialog.set_text("dynamictext_" + kind, "")
-		dialog.set_text("dynamictext_dps", "x%.2f" % float(main.call("_damage_scale")))
+		dialog.set_text("dynamictext_dps", String(SkillsLib.number(snappedf(float(main.call("hero_dps")), 0.1))))
 		return
 	for c in box.get_children():
 		c.queue_free()

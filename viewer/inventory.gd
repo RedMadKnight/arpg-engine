@@ -50,6 +50,7 @@ var dialog: Control = null      # the game's inventory window (Inventory.ui), on
 var window: Control = self      # what counts as the window (a let-go over it does nothing)
 var cell_size := Vector2(CELL, CELL)  # a backpack cell: ours, else the game window's
 const UiDialogLib := preload("res://viewer/ui_dialog.gd")
+const SkillsLib := preload("res://viewer/skills.gd")  # its number format
 # the doll's slots on the game's window (Inventory.ui buttons; the main hand at the left)
 const DOLL_BUTTONS := {1: "inventory_button_head", 8: "inventory_button_shoulders", 13: "inventory_button_neck",
 		2: "inventory_button_torso", 5: "inventory_button_hands", 10: "inventory_button_bracers",
@@ -209,7 +210,7 @@ func refresh() -> void:
 	if game:
 		dialog.set_text("inventory_dynamictext_gold", "%d" % int(main.get("gold")))
 		var stats: Dictionary = main.get("hero_stats")
-		var values := {"level": "%d" % int(main.get("hero_level")), "dps": "x%.2f" % float(main.call("_damage_scale")),
+		var values := {"level": "%d" % int(main.get("hero_level")), "dps": String(SkillsLib.number(snappedf(float(main.call("hero_dps")), 0.1))),
 				"survivability": "%d" % int(main.get("life_max"))}
 		for row: Array in ATTRIBUTE_ROWS:
 			var path := "inventory_dialog_mainpage.%s." % row[0]

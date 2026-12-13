@@ -3722,7 +3722,10 @@ const BLOCKING_GIZMOS := {0: "Door", 1: "Chest", 18: "Headstone", 23: "Breakable
 const PASSAGE_GIZMOS := [0, 23, 48, 56, 59, 63]
 static func _blocking_box(info: Dictionary) -> Array:
 	var gizmo := int(info.get("gizmo_type", -1))
-	if int(info.get("type", 0)) != ACTOR_GIZMO or not BLOCKING_GIZMOS.has(gizmo):
+	# a server prop with its own collision mesh (trOut_NewTristram_Blocking_Cart) stands in the way
+	# too, while it is shown: the story hides it when the way opens (ours)
+	var solid_prop := int(info.get("type", 0)) == ACTOR_SERVER_PROP and not String(info.get("collision", "")).is_empty()
+	if not solid_prop and (int(info.get("type", 0)) != ACTOR_GIZMO or not BLOCKING_GIZMOS.has(gizmo)):
 		return []
 	var c: Vector3 = info.get("box_min", Vector3.ZERO)
 	var e: Vector3 = info.get("box_extent", Vector3.ZERO)

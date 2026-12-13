@@ -33,7 +33,10 @@ const SERVER := {
 	"overkill_globe_drop_chance": [620, true], "global_elite_density": [760, true],
 	"loot_run_champion_globes": [728, false], "loot_run_rare_globes": [732, false],
 	"loot_run_goblin_globes": [736, false], "loot_run_globe_xp_scalar": [740, true],
+	"primal_ancient_chance": [816, true], "crafter_ancient_chance": [820, true],
+	"primal_rift_level": [824, false],
 }
+const ANCIENT_CHANCES := 13  # arAncientLegendaryChance at 764: 2% rising to 10% (by difficulty, our reading)
 
 
 static func read(bytes: PackedByteArray) -> Dictionary:
@@ -56,6 +59,10 @@ static func read(bytes: PackedByteArray) -> Dictionary:
 	for d in LEGENDARY_MULTIPLIERS:
 		legendary.append(bytes.decode_float(at + 512 + 4 * d))
 	out["legendary_multipliers"] = legendary
+	var ancient: Array = []
+	for i in ANCIENT_CHANCES:
+		ancient.append(bytes.decode_float(at + 764 + 4 * i))
+	out["ancient_chances"] = ancient
 	return out
 
 

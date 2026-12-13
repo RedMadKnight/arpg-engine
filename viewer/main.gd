@@ -5294,6 +5294,7 @@ func _hero_progress(g: Object, full: bool) -> void:
 	_paragon_stats = paragon.stats(hero_hardcore(), paragon_class()) if hero_level >= top_level() else {}
 	hero_stats = loot.call("hero_stats", player_choice, hero_level, attribute_bonus(true))
 	var cls: Dictionary = loot.call("hero_class", player_choice)
+	loot.set("rift_best", int(current_hero.get("rift_best", 0)))  # primal ancients from its tier on
 	loot.set("player", {"class": (loot.get("heroes") as Array).find(cls), "level": hero_level,
 			"female": player_choice.to_lower().contains("female")})
 	life_max = float(hero_stats.get("life", 100.0)) * (1.0 + float(gear_stats().get("life_percent", 0.0)))
@@ -7976,7 +7977,7 @@ func _saved_item(saved: Variant) -> Dictionary:
 		return row
 	var it := row
 	if not (saved.get("affixes", []) as Array).is_empty() or LootLib.is_legendary(row):
-		it = loot.call("restore", row, saved.get("affixes", []), int(saved.get("seed", 0)))
+		it = loot.call("restore", row, saved.get("affixes", []), int(saved.get("seed", 0)), int(saved.get("ancient", 0)))
 	if not (saved.get("gems", []) as Array).is_empty():  # the gems set in it
 		it = it.duplicate()
 		it["gems"] = (saved["gems"] as Array).map(func(x: Variant) -> int: return int(x))
@@ -8484,7 +8485,8 @@ func replace_item(item: Dictionary, made: Dictionary) -> void:
 ## An item worn unlocks its look (unless flagged CannotUnlockTransmog, bit 13); the mystic gives an
 ## item ("look": a gbid) another unlocked look of the same kind (not one flagged CannotBeTransmogged,
 ## bit 12), for its TransmogCost.
-const ITEM_STATE_KEYS := ["enchants", "enchanted_slot", "worn", "look", "unidentified", "no_level"]  # no_level: Kanai's Cube
+const ITEM_STATE_KEYS := ["enchants", "enchanted_slot", "worn", "look", "unidentified", "no_level", "ancient",
+		"augment", "augment_stat"]  # no_level, augment: Kanai's Cube; ancient: 1 ancient, 2 primal
 const DEATH_WEAR := 0.1
 const REPAIR_HIGH_LEVEL := 60
 const FLAG_CANNOT_TRANSMOG := 1 << 12
@@ -9116,7 +9118,11 @@ func item_text(item: Dictionary) -> String:
 	if loot != null and loot.call("is_quest", item):
 		lines.append(_word("Quest Items"))
 	elif int(item.get("quality", 0)) > 0:  # its quality in the game's words
-		lines.append(_word(["", "Magic", "Rare", "Legendary"][clampi(int(item["quality"]), 0, 3)]))
+		lines.append(_word(["", "Magic", "Rare", "Legendary"][clampi(int(item["quality"]), 0, 3)]
+				if int(item.get("ancient", 0)) == 0 else ["", "Ancient Legendary", "Primal Ancient Legendary"][clampi(int(item["ancient"]), 1, 2)]))
+	if int(item.get("augment", 0)) > 0:  # Kanai's Cube's augment
+		lines.append("+%d %s (%s)" % [int(item["augment"]), _word(["Strength", "Dexterity", "Intelligence", "Vitality"][
+				clampi(int(item.get("augment_stat", 0)), 0, 3)]), String(cube_panel.call("_recipe_title", 13)) if cube_panel != null else ""])
 	if int(item.get("unidentified", 0)) == 1:  # its attributes not known yet: a right click shows them
 		lines.append(_word("Unidentified"))
 		return "\n".join(lines)

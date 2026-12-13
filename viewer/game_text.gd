@@ -8,7 +8,7 @@ const LISTS := ["ConsolePause", "GameOptions", "General", "ConsoleInventory", "C
 		"ConsoleNavMenu", "ConsoleSkills", "Console", "H2OLayout", "Bnet_EscapeMenu", "Bnet_Campaign",
 		"Bnet_Strings", "Bnet_Profile", "HeroDetails", "SkillsUI", "X1_ConsoleParagon",
 		"UIToolTips", "UIPowers", "Achievements", "Errors", "Vendor", "ConsoleHeroCreate", "Tutorials",
-		"ConsoleArtisan", "Gizmos", "ConsoleLeaderboards", "Bnet_HeroSelect"]
+		"ConsoleArtisan", "Gizmos", "ConsoleLeaderboards", "Bnet_HeroSelect", "ItemQuality"]
 
 var g: Object = null
 var locale := "enUS"
@@ -51,4 +51,18 @@ func text(english: String) -> String:
 	var out := String((lists[list] as Dictionary).get(at[1], english)).strip_edges()
 	if out.ends_with(":") and not english.ends_with(":"):
 		out = out.left(-1)
+	if out.begins_with("["):  # forms by gender ([ms]...[fs]...[ah]...): the standalone one, else the first
+		out = forms(out)
 	return out if not out.is_empty() else english
+
+
+## A text with forms by gender and number ("[ms]starożytny[fs]starożytna...[ah]Starożytne"): its
+## [ah] form (a heading), else its first.
+static func forms(text: String) -> String:
+	var found := {}
+	var first := ""
+	for m: RegExMatch in RegEx.create_from_string("\\[([a-z]+)\\]([^\\[]*)").search_all(text):
+		found[m.get_string(1)] = m.get_string(2).strip_edges()
+		if first.is_empty():
+			first = m.get_string(2).strip_edges()
+	return String(found.get("ah", first)) if not found.is_empty() else text

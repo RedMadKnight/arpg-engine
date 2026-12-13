@@ -1000,8 +1000,8 @@ func choose_enchant(gbid: int) -> void:
 	var affixes: Array = (item.get("affixes", []) as Array).duplicate()
 	affixes[int(item["enchanted_slot"])] = gbid
 	var row: Dictionary = (_loot().get("by_gbid") as Dictionary).get(int(item.get("gbid", -1)), item)
-	var made: Dictionary = _loot().call("restore", row, affixes, int(item.get("seed", 0)))
-	for k: String in ["gems", "enchanted_slot", "enchants"]:
+	var made: Dictionary = _loot().call("restore", row, affixes, int(item.get("seed", 0)), int(item.get("ancient", 0)))
+	for k: String in ["gems", "enchanted_slot", "enchants", "augment", "augment_stat", "worn", "look", "no_level"]:
 		if item.has(k):
 			made[k] = item[k]
 	main.call("replace_item", item, made)

@@ -461,6 +461,10 @@ func _level_area_checks() -> void:
 			and KC.power_of({"attributes": []}) == -1 and KC.is_altar("Actor\\p4_Ruins_Frost_KanaiCube_Altar.acr")
 			and KC.is_stand("Actor\\KanaiCube_Stand.acr") and not KC.is_altar("Actor\\p4_Ruins_Frost_KanaiCube_Altar_Shield.acr"),
 			"Kanai's Cube: a power's slot, a legendary's power, its altar and stand")
+	var GT := load("res://viewer/game_text.gd")
+	check(GT.forms("[ms]starożytny legendarny[fs]starożytna legendarna[ah]Starożytne legendarne") == "Starożytne legendarne"
+			and GT.forms("[ms]pierwotny[fs]pierwotna") == "pierwotny" and GT.forms("plain") == "plain",
+			"game words: the heading form of a word by gender, else its first")
 	var LPL := load("res://viewer/legendary_powers.gd")
 	check(LPL.fill("{c_magic}[{VALUE1} * 100]%{/c_magic} chance to cast a fireball.", 0.35) == "35% chance to cast a fireball."
 			and LPL.fill("Reduce damage by [{VALUE1}] seconds.", 2.5) == "Reduce damage by 2.5 seconds.",

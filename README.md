@@ -520,9 +520,27 @@ of the chosen item's quality), Convert Gems (nine of one kind into nine of anoth
 quality; a gem of the other kind names it and is kept, ours) and the hidden cow portal (the Bovine
 Bardiche: p2_TotallyNotACowLevel). The ingredient kinds are our reading of the recipes' names and the
 commonly described recipes. The window's three slots wear powers taken out (side key cube_slots), at
-their best value (the formula's maximum), each named in words when chosen; they run as worn ones do. Not done: Augment Ancient
-Item (no ancient items yet), Greed's portal (no world for it), the Blackrock ledger. The window's
-words are the game's (Console_Kanais_Cube.stl); the recipes' names are ours.
+their best value (the formula's maximum), each named in words when chosen; they run as worn ones do. Not done:
+Greed's portal (no world for it), the Blackrock ledger. The window's
+words are the game's (Console_Kanais_Cube.stl); the recipes' titles are KanaisRecipes.stl's (found by
+their English words, its keys not being the rows' names), ours for the Blackrock ledger.
+
+**Ancient and primal items** (loot.gd ancient_roll, restore). A legendary rolled for a hero at the
+top level is ancient at the globals' arAncientLegendaryChance (13 values, 2% rising to 10%; taken
+by the difficulty, our reading), and an ancient is primal at flPrimalAncientLegendaryChance (2.5%)
+once the hero's best greater rift tier reaches nMinimumAchievedRiftLevelToRollPrimalAncients (70).
+An ancient's affix values, weapon damage and armour are 1.3 times a normal roll's, a primal's at
+the formulas' maximum times that (the commonly described rule; 1.3 ours), and a primal's power at
+its best. Drops, Kadala and the cube's rolls all roll so. The tooltip names it in the game's words
+(ItemQuality.stl, its heading form). The item keeps "ancient" (1 or 2). Kanai's Cube's Augment
+Ancient Item now runs: an ancient legendary, the legendary gem of the highest rank carried and
+three Flawless Royal gems (item level 70) of one kind (ruby strength, emerald dexterity, topaz
+intelligence, amethyst vitality) give the item 5 of that attribute per rank of the gem, both used
+up (the commonly described rule). Crafted legendaries are not rolled ancient yet.
+
+The states an item carries beyond the game's own record (enchanted affixes, wear, a look, no level
+requirement, ancient, augment) are now kept in the hero's side file (item_states, by item id), as is
+a legendary's seed when it has no random affixes; before, they were lost when a hero was read again.
 
 **Legendary powers** (viewer/legendary_powers.gd). A legendary's power is its Item_Power_Passive
 attribute (1288: the power as the parameter, the attribute's formula its value, rolled with the

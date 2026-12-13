@@ -94,6 +94,7 @@ var _rolled := {}  # "gbid:seed:best" -> [handle, value]
 
 
 func item_power(item: Dictionary, best := false) -> Array:
+	best = best or int(item.get("ancient", 0)) == 2  # a primal's power at its best too
 	var key := "%d:%d:%s" % [int(item.get("gbid", 0)), int(item.get("seed", 0)), best]
 	if not _rolled.has(key):
 		_rolled[key] = _item_power(item, best)

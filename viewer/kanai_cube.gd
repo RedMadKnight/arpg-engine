@@ -27,7 +27,19 @@ const GEM_KINDS := ["Amethyst", "Emerald", "Ruby", "Topaz", "Diamond"]
 ## The salvage materials by an item's quality (0 normal, 1 magic, 2 rare; CurrencyConversions.gam).
 const MATERIALS := [-363607620, -1585802162, -605947593]
 const SLOTS := ["weapon", "armor", "jewelry"]
-## Our Polish names of the recipes (the game's are in no string list of the Switch files).
+## The recipes' titles: the English ones of KanaisRecipes.stl by action (its keys are not the rows'
+## names, so the title is found by its English words and shown in the chosen language).
+const ACTION_TITLES := {0: "Extract Legendary Power", 1: "Reforge Legendary", 2: "Upgrade Rare Item",
+		3: "Convert Set Item", 4: "Remove Level Requirement", 5: "Convert Crafting Materials",
+		6: "Convert Crafting Materials", 7: "Convert Crafting Materials", 8: "Convert Gems",
+		10: "Open Portal to Greed Realm", 11: "Open Portal to Not A Cow Level", 13: "Augment Ancient Item"}
+## Augment Ancient Item (commonly described): an ancient legendary, a legendary gem and three Flawless
+## Royal gems (AUGMENT_GEM_LEVEL) of one kind; the item gains AUGMENT_PER_RANK of the kind's attribute
+## per rank of the gem, which is used up. The kinds' attributes (loot.gd AUGMENT_STATS order).
+const AUGMENT_PER_RANK := 5
+const AUGMENT_GEM_LEVEL := 70
+const AUGMENT_KINDS := {"Ruby": 0, "Emerald": 1, "Topaz": 2, "Amethyst": 3}
+## Our Polish names of the recipes, when the game's list has none.
 const ACTION_NAMES := {0: "Wyzwolenie mocy legendarnej", 1: "Przekucie legendarnego przedmiotu",
 		2: "Ulepszenie rzadkiego przedmiotu", 3: "Przemiana przedmiotu z zestawu",
 		4: "Usunięcie wymaganego poziomu", 5: "Przemiana materiałów (zwykłe)",
@@ -171,6 +183,22 @@ func _hardcore() -> bool:
 	return bool((main.get("current_hero") as Dictionary).get("hardcore", false))
 
 
+## A recipe's title in the chosen language (KanaisRecipes.stl), else ours.
+func _recipe_title(action: int) -> String:
+	var g: Object = main.call("_native_game")
+	var ours := String(ACTION_NAMES.get(action, "?"))
+	var base := "StringList" + char(92) + "KanaisRecipes.stl|"
+	if g == null or not ACTION_TITLES.has(action) or not g.call("has", base + "enUS"):
+		return ours
+	var en: Dictionary = g.call("string_list", base + "enUS")
+	var want := String(main.get("name_locale"))
+	var here: Dictionary = g.call("string_list", base + want) if g.call("has", base + want) else en
+	for k: Variant in en:
+		if String(en[k]) == ACTION_TITLES[action]:
+			return String(here.get(k, en[k]))
+	return ours
+
+
 func _cube_word(i: int, fallback: String) -> String:
 	var g: Object = main.call("_native_game")
 	if g == null:
@@ -256,7 +284,7 @@ func _type_names(row: Dictionary) -> Array:
 func _recipe_row(i: int, r: Dictionary) -> void:
 	var panel := VBoxContainer.new()
 	var name := Label.new()
-	name.text = String(ACTION_NAMES.get(int(r["action"]), r["name"]))
+	name.text = _recipe_title(int(r["action"]))
 	name.add_theme_color_override("font_color", Color(0.6, 0.8, 1.0))
 	panel.add_child(name)
 	var parts: Array = []
@@ -332,7 +360,7 @@ func candidates(kind: int) -> Array:
 			7: return loot.call("wearable", it) and int(it.get("required_level", 0)) > 0 and int(it.get("no_level", 0)) == 0
 			8: return loot.call("wearable", it) and int(it.get("quality", 0)) <= 2 and not legendary
 			9: return not gem_kind(String(it.get("name", ""))).is_empty()
-			14: return false  # no ancient items in the engine
+			14: return legendary and int(it.get("ancient", 0)) > 0
 		return false)
 
 
@@ -354,8 +382,8 @@ func transmute(r: Dictionary, item: Dictionary) -> String:
 	var action := int(r["action"])
 	var loot: Object = main.get("loot")
 	var level := int(main.get("hero_level"))
-	if action in [10, 13, 14]:
-		return "%s: %s" % [ACTION_NAMES.get(action, r["name"]), "silnik nie ma jeszcze tego, czego ta formuła potrzebuje"]
+	if action in [10, 14]:
+		return "%s: %s" % [_recipe_title(action), "silnik nie ma jeszcze tego, czego ta formuła potrzebuje"]
 	if not _has_materials(r):
 		return String(main.call("_word", "Missing materials"))
 	var needs_item := (r["ingredients"] as Array).any(func(i: PackedInt32Array) -> bool: return i[0] != 1)
@@ -416,6 +444,8 @@ func transmute(r: Dictionary, item: Dictionary) -> String:
 					break
 			if made.is_empty():
 				return "?"
+		13:
+			return _augment(item)
 		11:
 			_pay(r)
 			main.call("_travel_world", COW_WORLD, Callable())
@@ -435,8 +465,41 @@ func transmute(r: Dictionary, item: Dictionary) -> String:
 	else:
 		main.call("_take_from_bag", item, true)
 	main.call("_save_hero")
-	return "%s: %s" % [String(ACTION_NAMES.get(action, r["name"])),
+	return "%s: %s" % [_recipe_title(action),
 			String(main.call("_item_name", made)) if not made.is_empty() else String(main.call("_item_name", item))]
+
+
+## Augment Ancient Item: the legendary gem of the highest rank carried and three Flawless Royal gems of
+## the kind most carried (ours: which, as the window picks only the item) go; the item gains the kind's
+## attribute.
+func _augment(item: Dictionary) -> String:
+	var title := _recipe_title(13)
+	var ranks: Dictionary = main.get("current_hero").get("gem_ranks", {})
+	var gem := {}
+	for it: Dictionary in _carried_items():
+		if LegendaryGemsLib.is_legendary_gem(it) and (gem.is_empty()
+				or int(ranks.get(String(it["name"]), 0)) > int(ranks.get(String(gem["name"]), 0))):
+			gem = it
+	if gem.is_empty():
+		return "%s: %s" % [title, "potrzebny klejnot legendarny"]  # ours
+	var royal := {}  # the Flawless Royal gem most carried, three or more
+	for it: Dictionary in _carried_items():
+		var k := gem_kind(String(it.get("name", "")))
+		if AUGMENT_KINDS.has(k) and int(it.get("level", 0)) >= AUGMENT_GEM_LEVEL and count(int(it["gbid"])) >= 3 \
+				and (royal.is_empty() or count(int(it["gbid"])) > count(int(royal["gbid"]))):
+			royal = it
+	var kind := gem_kind(String(royal.get("name", "")))
+	if royal.is_empty():
+		return "%s: %s" % [title, "potrzebne 3 bezbłędne królewskie klejnoty jednego rodzaju (rubin, szmaragd, topaz, ametyst)"]  # ours
+	var rank := int(ranks.get(String(gem["name"]), 0))
+	var made := item.duplicate()
+	made["augment"] = AUGMENT_PER_RANK * maxi(rank, 1)
+	made["augment_stat"] = int(AUGMENT_KINDS[kind])
+	_take(int(royal["gbid"]), 3)
+	main.call("_take_from_bag", gem, false)
+	main.call("replace_item", item, made)
+	main.call("_save_hero")
+	return "%s: %s +%d" % [title, String(main.call("_item_name", made)), int(made["augment"])]
 
 
 ## A legendary rolled for the hero's level among the rows `only` lets through: the drop pool's first,

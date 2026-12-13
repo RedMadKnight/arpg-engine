@@ -126,6 +126,7 @@ static func read(id: String) -> Dictionary:
 	# items
 	var tall: Dictionary = side.get("tall", {})
 	var gem_map: Dictionary = side.get("gems", {})  # item id -> the gems set in it (gbids)
+	var state_map: Dictionary = side.get("item_states", {})  # item id -> its state (main.gd ITEM_STATE_KEYS)
 	var carried := []
 	var equipped := {}
 	for it: Dictionary in rec.get("items", {}).get("items", []):
@@ -145,15 +146,21 @@ static func read(id: String) -> Dictionary:
 				entry["count"] = int(gen["stack_size"])
 			if not gems.is_empty():
 				entry["gems"] = gems
-			if not affixes.is_empty():
+			if not affixes.is_empty() or int(gen.get("seed", 0)) != 0:  # a legendary's own values need the seed too
 				entry["affixes"] = affixes
 				entry["seed"] = int(gen.get("seed", 0))
+			var state: Dictionary = state_map.get(key, {})
+			for k: String in state:
+				entry[k] = int(state[k])
 			carried.append(entry)
 		else:
 			for body: int in BODY_SLOTS:
 				if BODY_SLOTS[body] == slot:  # a gbid, or with affixes {"gbid", "affixes", "seed"}
-					equipped[str(body)] = gbid if affixes.is_empty() and int(gen.get("seed", 0)) == 0 and gems.is_empty() else \
-							_worn_entry(gbid, affixes, int(gen.get("seed", 0)), gems)
+					var state: Dictionary = state_map.get(str(int(it.get("id", {}).get("id_low", 0))), {})
+					equipped[str(body)] = gbid if affixes.is_empty() and int(gen.get("seed", 0)) == 0 and gems.is_empty() \
+							and state.is_empty() else _worn_entry(gbid, affixes, int(gen.get("seed", 0)), gems)
+					for k: String in state:
+						equipped[str(body)][k] = int(state[k])
 	hero["carried"] = carried
 	hero["equipped"] = equipped
 	# skills, save point, quests: names from the game folder, else from the side file
@@ -413,6 +420,14 @@ static func _fill_record(rec: Dictionary, hero: Dictionary) -> Dictionary:
 				pool[k].append(it)
 		var tall := {}
 		var gems_out := {}
+		var states_out := {}  # item id -> its state: the keys beyond the game's record (an ancient, a wear, ...)
+		var keep_state := func(it: Dictionary, e: Dictionary) -> void:
+			var state := {}
+			for k: String in e:
+				if not k in ["gbid", "x", "y", "tall", "count", "gems", "affixes", "seed"] and (e[k] is int or e[k] is float):
+					state[k] = int(e[k])
+			if not state.is_empty():
+				states_out[str(int(it["id"]["id_low"]))] = state
 		var next_id := [1]
 		var place := func(gbid: int, slot: int, square: int, affixes: Array, seed_value: int) -> Dictionary:
 			var k := "%d|%d|%d" % [gbid, slot, square]
@@ -442,6 +457,7 @@ static func _fill_record(rec: Dictionary, hero: Dictionary) -> Dictionary:
 				gems_out[str(int(it["id"]["id_low"]))] = e["gems"]
 				it["used_socket_count"] = (e["gems"] as Array).size()
 			it["generator"]["stack_size"] = maxi(1, int(e.get("count", 1)))
+			keep_state.call(it, e)
 			if bool(e.get("tall", false)):
 				tall[str(int(it["id"]["id_low"]))] = true
 		var worn: Dictionary = hero.get("equipped", {})
@@ -455,11 +471,13 @@ static func _fill_record(rec: Dictionary, hero: Dictionary) -> Dictionary:
 					if not (w.get("gems", []) as Array).is_empty():
 						gems_out[str(int(it["id"]["id_low"]))] = w["gems"]
 						it["used_socket_count"] = (w["gems"] as Array).size()
+					keep_state.call(it, w)
 				else:
 					place.call(int(w), BODY_SLOTS[body], 0, [], 0)
 		rec["items"] = {"items": kept}
 		side["tall"] = tall
 		side["gems"] = gems_out
+		side["item_states"] = states_out
 	return side
 
 

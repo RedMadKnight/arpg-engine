@@ -1330,7 +1330,10 @@ i / size.x) (our reading: it joins every cell's exits to its neighbours'). Custo
 the layout, its size tags measuring all of it (the act 3 crater's and the rifts' 2 by 2, Tower of
 Power's 6 by 6); custom 2 is a room in the layout's own cells (the sewers' and the oasis' 1 by 1). Each
 is laid out cell by cell, fillers and dead ends too. A custom room larger than one cell is not picked,
-because the generator keeps no room for it (ours). Before this they were placed as empty tiles: 105
+because the generator keeps no room for it (ours). The generator's commands run as a tree, depth first: a command, then its children
+in their order. Run in file order, a room under the group could take the entrance's one exit before
+the rooms and the exit under the entrance were placed. The rift fortress, Westmarch's cesspools,
+the anniversary cathedral and Pandemonium's mazes were left with 2 to 4 tiles and no exit. Before this they were placed as empty tiles: 105
 generated worlds have them, and Tower of Power, the crater's levels and the rifts had holes or nothing.
 `world_info(name, placed)` then lays out those
 scenes like a fixed world (markers, lights, navigation), the exit tile's portal leading where the exit

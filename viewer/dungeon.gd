@@ -63,10 +63,41 @@ static func generate(generator: Dictionary, seed_value: int, tries := 24) -> Dic
 	return best
 
 
+## The commands in their tree's order, depth first (a command, then its children in their order):
+## the commands under the entrance grow from it before a sibling of the entrance takes its one exit
+## (the rift fortress, Westmarch's cesspools: run in file order they were left with nothing to join).
+## Our reading of the parent field as a tree.
+static func tree_order(commands: Array) -> Array:
+	var children := {}
+	var roots: Array = []
+	for i in commands.size():
+		var p := int(commands[i].get("parent", -1))
+		if p < 0 or p >= commands.size() or p == i:
+			roots.append(i)
+		else:
+			if not children.has(p):
+				children[p] = []
+			children[p].append(i)
+	var out: Array = []
+	var stack: Array = roots.duplicate()
+	stack.reverse()
+	while not stack.is_empty():
+		var i: int = stack.pop_back()
+		out.append(i)
+		var kids: Array = (children.get(i, []) as Array).duplicate()
+		kids.reverse()
+		stack.append_array(kids)
+	if out.size() < commands.size():  # a cycle in the parents: those left, in file order
+		for i in commands.size():
+			if not out.has(i):
+				out.append(i)
+	return out
+
+
 func _run() -> Array:
 	var commands: Array = gen.get("commands", [])
 	var skipped := {}
-	for i in commands.size():
+	for i: int in tree_order(commands):
 		var c: Dictionary = commands[i]
 		var tags: Dictionary = c.get("tags", {})
 		var parent := int(c.get("parent", -1))

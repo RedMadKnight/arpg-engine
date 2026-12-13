@@ -240,6 +240,9 @@ func _smooth_path_checks() -> void:
 			and laid[2]["scene"] == "d" and Dun._fits_one({"custom": 2, "size": Vector2i(1, 1)})
 			and not Dun._fits_one({"custom": 2, "size": Vector2i(2, 1)}),
 			"a custom tile lays out its enabled cells (i % width, i / width); a larger custom room is not picked")
+	var tree := [{"parent": -1}, {"parent": 0}, {"parent": 0}, {"parent": 1}, {"parent": 3}]
+	check(Dun.tree_order(tree) == [0, 1, 3, 4, 2],
+			"generator commands run depth first: the entrance's children before its sibling")
 
 
 func _lua_checks() -> void:

@@ -21,7 +21,7 @@ namespace d3 {
 const int BALANCE_GROUP = 20;
 const int32_t BALANCE_ITEM_TYPES = 1, BALANCE_ITEMS = 2, BALANCE_EXPERIENCE = 3, BALANCE_MONSTER_LEVELS = 5,
 		BALANCE_HEROES = 7, BALANCE_AFFIXES = 8, BALANCE_LABELS = 11, BALANCE_SOCKETED = 21, BALANCE_LOOT = 12, BALANCE_HANDICAPS = 28,
-		BALANCE_SALVAGE = 29, BALANCE_RECIPES = 32, BALANCE_ENCHANT_SCALARS = 46;
+		BALANCE_SALVAGE = 29, BALANCE_RECIPES = 32, BALANCE_ENCHANT_SCALARS = 46, BALANCE_RIFT_TIERS = 49;
 const int TREASURE_GROUP = 52;
 
 // A hero level (type 3, experience: slot 0x48, 496-byte rows, one per level from 1; d3sno
@@ -89,6 +89,16 @@ struct Handicap {
 	float health = 1, damage = 1, magic_find = 0, gold_find = 0, xp_bonus = 0;
 };
 const int MONSTER_GROUP = 25;
+
+// A greater rift tier (type 49, tiered loot run levels: slot 0x218, 56-byte rows, d3sno
+// cov_gam_row_fields_switch TieredLootRunLevel): the monsters' health and damage scalars, magic and gold
+// find, experience bonus, legendary drop bonus, blood shard bonus, ancient legendary chance, gem
+// upgrade charges (+0x20), experience reduction scalar (+0x34).
+struct RiftTier {
+	float health = 1, damage = 1, magic_find = 0, gold_find = 0, xp_bonus = 0, legendary_bonus = 0;
+	float blood_shard_bonus = 0, ancient_chance = 0, xp_reduction = 0;
+	int32_t gem_upgrades = 0;
+};
 
 struct ItemType {
 	std::string name;
@@ -199,6 +209,7 @@ struct BalanceFile {
 	// minimum, the f32 at +0x14 (d3sno balance _MONSTER_HEALTH_AT, what formula class 101 reads)
 	std::vector<float> monster_health;
 	std::vector<Handicap> handicaps;  // type 28, in the game's order (the easiest first)
+	std::vector<RiftTier> rift_tiers;  // type 49, tier 1 first
 	std::vector<float> monster_xp;            // type 5: each row's Exp (+0xAC)
 	std::vector<ExperienceLevel> experience;  // type 3
 	std::vector<LootLevel> loot;              // type 12

@@ -13,6 +13,7 @@ const size_t ITEM_TYPES_SLOT = 0x28, ITEM_TYPE_ROW = 96;
 const size_t ITEMS_SLOT = 0x38, ITEM_ROW = 696;
 const size_t MONSTER_LEVELS_SLOT = 0x78, MONSTER_LEVEL_ROW = 240, MONSTER_HEALTH_AT = 0x14;
 const size_t HANDICAPS_SLOT = 0x148, HANDICAP_ROW = 32;
+const size_t RIFT_TIERS_SLOT = 0x218, RIFT_TIER_ROW = 56;
 const size_t EXPERIENCE_SLOT = 0x48, EXPERIENCE_ROW = 496, MONSTER_XP_AT = 0xAC;
 const size_t LOOT_SLOT = 0xC8, LOOT_ROW = 92;
 const size_t LABELS_SLOT = 0xB8, LABEL_ROW = 32;
@@ -349,6 +350,22 @@ bool parse_balance(const uint8_t *data, size_t size, const std::string &build, B
 				h.gold_find = v.f32(row + 0xC);
 				h.xp_bonus = v.f32(row + 0x10);
 				out.handicaps.push_back(h);
+			}
+		} else if (out.type == BALANCE_RIFT_TIERS) {
+			for (uint64_t row : rows_of(v, RIFT_TIERS_SLOT, RIFT_TIER_ROW, "tiered loot run levels")) {
+				v.need(row, RIFT_TIER_ROW, "tiered loot run level");
+				RiftTier t;
+				t.health = v.f32(row);
+				t.damage = v.f32(row + 0x4);
+				t.magic_find = v.f32(row + 0x8);
+				t.gold_find = v.f32(row + 0xC);
+				t.xp_bonus = v.f32(row + 0x10);
+				t.legendary_bonus = v.f32(row + 0x14);
+				t.blood_shard_bonus = v.f32(row + 0x18);
+				t.ancient_chance = v.f32(row + 0x1C);
+				t.gem_upgrades = v.i32(row + 0x20);
+				t.xp_reduction = v.f32(row + 0x34);
+				out.rift_tiers.push_back(t);
 			}
 		}
 	} catch (const bin::FormatError &e) {

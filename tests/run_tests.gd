@@ -405,6 +405,15 @@ func _level_area_checks() -> void:
 	check(rt.size() == 1 and int(rt[0]["world"]) == 77 and float(rt[0]["density"]) == 3.0 and int(rt[0]["boss_encounter"]) == 99
 			and int(rt[0]["transitions"][0]["world"]) == 78 and String(rt[0]["populations"][0]["name"]) == "F"
 			and float(rt[0]["populations"][0]["weight"]) == 75.0, "rifts: a dungeon finder's level table, its way on and population")
+	var tiered_in := [{"world": 1, "not_tiered": false, "transitions": [{"world": 2, "not_tiered": true}, {"world": 3, "not_tiered": false}],
+			"populations": [{"name": "A", "not_tiered": false}, {"name": "B", "not_tiered": true}]},
+			{"world": 4, "not_tiered": true, "transitions": [], "populations": []}]
+	var tiered_out: Array = RF.tiered(tiered_in)
+	check(tiered_out.size() == 1 and (tiered_out[0]["transitions"] as Array).size() == 1 and int(tiered_out[0]["transitions"][0]["world"]) == 3
+			and (tiered_out[0]["populations"] as Array).size() == 1 and (tiered_in[0]["transitions"] as Array).size() == 2,
+			"rifts: a greater rift leaves out the tables, ways and populations out of tiered rifts")
+	check(is_equal_approx(RF.target(650.0, 1000, 900), 6500.0) and is_equal_approx(RF.target(650.0, 0, 900), 5850.0),
+			"rifts: the progress needed is the globals' percent of the hero's level's experience")
 	check(mid == 4 and qs.is_complete("Quest\\B.qst") and qs.is_complete("Quest\\C.qst"),
 			"a bounty starts in its area and ends with its unique (the area's kill count only counts) or its world cleared")
 	var advb := PackedByteArray()

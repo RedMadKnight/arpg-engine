@@ -17,6 +17,8 @@ const DEFINITION := {
 	"durability_scale": [88, false], "items_damaged_threshold": [92, true], "minimap_reveal_radius": [104, true],
 	"monster_crit_damage": [120, true], "player_crit_damage": [124, true],
 	"health_potion_heal_percent": [496, true], "rest_xp_bonus_percent": [516, true],
+	"loot_run_xp_percent": [528, true], "tiered_loot_run_xp_percent": [532, true],
+	"tiered_loot_run_death_delay": [536, true], "tiered_loot_run_death_delay_max": [540, true],
 }
 ## GlobalServerData: name -> [offset, is a float]
 const SERVER := {
@@ -29,6 +31,8 @@ const SERVER := {
 	"minutes_to_reroll_vendor": [604, false], "base_globe_drop_chance": [608, true],
 	"spender_globe_drop_chance": [612, true], "special_monster_globe_drop_chance": [616, true],
 	"overkill_globe_drop_chance": [620, true], "global_elite_density": [760, true],
+	"loot_run_champion_globes": [728, false], "loot_run_rare_globes": [732, false],
+	"loot_run_goblin_globes": [736, false], "loot_run_globe_xp_scalar": [740, true],
 }
 
 

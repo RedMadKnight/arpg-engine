@@ -656,6 +656,23 @@ Dictionary D3Game::balance_info(const String &name) {
 			rows.push_back(d);
 		}
 		out["handicaps"] = rows;
+	} else if (file.type == d3::BALANCE_RIFT_TIERS) {
+		Array rows;
+		for (const d3::RiftTier &t : file.rift_tiers) {
+			Dictionary d;
+			d["health"] = t.health;
+			d["damage"] = t.damage;
+			d["magic_find"] = t.magic_find;
+			d["gold_find"] = t.gold_find;
+			d["xp_bonus"] = t.xp_bonus;
+			d["legendary_bonus"] = t.legendary_bonus;
+			d["blood_shard_bonus"] = t.blood_shard_bonus;
+			d["ancient_chance"] = t.ancient_chance;
+			d["gem_upgrades"] = t.gem_upgrades;
+			d["xp_reduction"] = t.xp_reduction;
+			rows.push_back(d);
+		}
+		out["rift_tiers"] = rows;
 	}
 	return out;
 }

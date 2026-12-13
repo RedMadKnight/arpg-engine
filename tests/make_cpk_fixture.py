@@ -534,6 +534,17 @@ def switch_handicaps() -> bytes:
     ])
 
 
+def switch_rift_tiers() -> bytes:
+    """Tiered loot run levels (type 49, slot 0x218, 56-byte rows: health, damage, magic find, gold
+    find, experience bonus, legendary bonus, blood shard bonus, ancient chance (floats), gem upgrades
+    +0x20 (int), experience reduction +0x34): tier 1 (2, 3, ..., gem upgrades 1) and tier 2 (4, 6,
+    ..., gem upgrades 2, reduction 0.5). Made up."""
+    return _gam(49, 0x218, 56, [
+        ("TA_Tier1", {0x0: ("f", 2.0), 0x4: ("f", 3.0), 0x20: ("i", 1)}),
+        ("TA_Tier2", {0x0: ("f", 4.0), 0x4: ("f", 6.0), 0x14: ("f", 0.25), 0x20: ("i", 2), 0x34: ("f", 0.5)}),
+    ])
+
+
 def switch_mon() -> bytes:
     """A Switch monster (d3sno records "monster", record at 0x10, 1368 bytes): flags 0x10 (female),
     actor handle 10, look 0, monster type 1 (Demon), race 4, awareness radii 30 idle and 45 in combat,
@@ -701,6 +712,7 @@ def main() -> None:
         ("GameBalance\\TA_Items.gam", switch_items()),
         ("GameBalance\\TA_MonsterLevels.gam", switch_monster_levels()),
         ("GameBalance\\TA_Handicaps.gam", switch_handicaps()),
+        ("GameBalance\\TA_RiftTiers.gam", switch_rift_tiers()),
         ("Monster\\TA_Foe.mon", switch_mon()),
         ("Sound\\TA_Bell.snd", switch_snd()),
         ("SoundBank\\TA_Bank.sbk", switch_sbk()),

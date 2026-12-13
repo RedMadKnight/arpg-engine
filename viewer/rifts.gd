@@ -13,6 +13,8 @@
 extends RefCounted
 
 const PATH := "DungeonFinder\\X1_DungeonFinderEngine.dfn"
+const GREATER_PATH := "DungeonFinder\\X1_DungeonFinderEngine_GreaterRift.dfn"
+const TIERS_PATH := "GameBalance\\x1_TieredLootRunLevels.gam"  # type 49, D3Game.balance_info "rift_tiers"
 const HEADER := 16
 const TABLE := 72
 const TRANSITION := 16
@@ -43,16 +45,36 @@ static func read(bytes: PackedByteArray) -> Array:
 			var e := ta + k * TRANSITION
 			if e + TRANSITION <= bytes.size():
 				table["transitions"].append({"world": bytes.decode_s32(e), "weight": bytes.decode_float(e + 4),
-						"table": bytes.decode_s32(e + 12)})
+						"not_tiered": bytes.decode_s32(e + 8) != 0, "table": bytes.decode_s32(e + 12)})
 		var pa := HEADER + bytes.decode_s32(t + 0x20)
 		for k in bytes.decode_s32(t + 0x24) / POPULATION:
 			var e := pa + k * POPULATION
 			if e + POPULATION <= bytes.size():
 				table["populations"].append({"area": bytes.decode_s32(e),
 						"name": bytes.slice(e + 4, e + 68).get_string_from_utf8(), "weight": bytes.decode_float(e + 0x44),
-						"playstation_only": bytes.decode_s32(e + 0x48) != 0})
+						"playstation_only": bytes.decode_s32(e + 0x48) != 0, "not_tiered": bytes.decode_s32(e + 0x4C) != 0})
 		out.append(table)
 	return out
+
+
+## A greater rift's share of `tables`: those not marked out of tiered rifts, with their transitions
+## and populations likewise.
+static func tiered(tables: Array) -> Array:
+	var out: Array = []
+	for t: Dictionary in tables:
+		if bool(t.get("not_tiered", false)):
+			continue
+		var c := t.duplicate()
+		c["transitions"] = (t["transitions"] as Array).filter(func(e: Dictionary) -> bool: return not bool(e.get("not_tiered", false)))
+		c["populations"] = (t["populations"] as Array).filter(func(e: Dictionary) -> bool: return not bool(e.get("not_tiered", false)))
+		out.append(c)
+	return out
+
+
+## The progress a rift needs: `percent` (the globals' loot run experience percent to complete) of the
+## experience of the hero's level (`level_xp`; of the last level that has one at the top).
+static func target(percent: float, level_xp: int, last_level_xp: int) -> float:
+	return maxf(percent, 1.0) / 100.0 * float(level_xp if level_xp > 0 else maxi(last_level_xp, 1))
 
 
 ## One of `options` by its "weight" (all equal when none has one); {} for none.

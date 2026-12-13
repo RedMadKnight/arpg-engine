@@ -452,9 +452,21 @@ its populations (of the level area X1_LR_DungeonFinder, by name and weight), its
 boss encounter (the rift guardian, X1_LR_Boss_All). The first level is a table picked by weight; every
 way out leads one level on, by the table's transitions. The level is peopled by its population at its
 density. Each kill fills the rift's progress by the foe's rank; full, the guardian comes near the
-hero, and its death opens a town portal there. Leaving the rift closes it. Ours: the progress measure
-(150, a minion 1, a champion 4, a rare 6, a unique 10), the guardian's place and the closing.
-Greater rifts (X1_DungeonFinderEngine_GreaterRift, the tiered keys) are not done yet.
+hero, and its death opens a town portal there. Leaving the rift closes it. Ours: the guardian's
+place and the closing.
+**Greater Rifts.** The obelisk's menu offers a Nephalem Rift or a Greater Rift of any tier up to one
+above the hero's best (kept in the hero's side file, rift_best). A greater rift's levels come from
+X1_DungeonFinderEngine_GreaterRift.dfn (45 tables; tables, ways and populations marked out of tiered
+rifts are left out). Its tier's row of GameBalance\x1_TieredLootRunLevels.gam (type 49, 150 tiers:
+the monsters' health and damage scalars, gold find, experience bonus and more) stands for the
+difficulty. Each death lies 5 s longer, 30 s at most (globals). The guardian killed within 15 minutes
+makes the tier the hero's best and opens the next. The rift's progress, in both kinds, follows the
+globals: kills count by their experience before bonuses (taken at the hero's level, as the engine's
+monsters are all of level 1); a champion, a rare or a treasure goblin adds its progress globes (their
+counts and the globe scalar); the rift needs 650% of the hero's level's experience. The scripts'
+GameGetLootRunProgressPercent and DungeonFinderGetTieredLevel answer from the rift. Ours: the 15
+minutes, one tier per clear, globes counted at once, the measure at the hero's level. Not done: the
+keys, legendary gems and their upgrades, the legendary drop bonus, blood shards.
 
 **Death, rising and Hardcore.** A dead hero falls with the fall of the blow's kind when its anim set has
 one (Death - Cold, - Fire, - Lightning, - Poison, - Arcane, - Holy; else Death 1). It rises at its

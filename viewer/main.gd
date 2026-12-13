@@ -189,7 +189,7 @@ const DIFFICULTY_NAMES := ["Normal", "Hard", "Expert", "Master", "Torment I", "T
 
 ## The chosen difficulty's scalar ("health" or "damage"); 1 without the table.
 func _scalar(what: String) -> float:
-	return float(handicaps[difficulty].get(what, 1.0)) if difficulty < handicaps.size() else 1.0
+	return float(_difficulty_row().get(what, 1.0))
 
 
 ## The difficulties the game folder has: its table's rows up to the first empty one.
@@ -2285,40 +2285,92 @@ func _open_horadric_cache(act: int) -> void:
 ## The obelisk (x1_OpenWorld_LootRunObelisk) opens one: its first level is a level table picked by
 ## weight, the table's tileset world built with one of its populations (of the level area
 ## X1_LR_DungeonFinder, by name) at the table's density. Every way out of a level leads one level on:
-## a transition picked by weight, the table of its world. Each kill fills the rift's progress by the
-## foe's rank (RIFT_WORTH of RIFT_PROGRESS); full, the rift guardian comes (the table's boss encounter,
-## an option picked by weight) near the hero. Its death opens a town portal there, back to the
-## adventure town; leaving the rift closes it. The progress measure, the guardian's place and the
-## closing are ours.
+## a transition picked by weight, the table of its world. Each kill fills the rift's progress by its
+## experience before bonuses (as of a monster of the hero's level); a champion, a rare or a treasure goblin adds its progress globes too
+## (globals: their count, each worth its experience times the globe scalar; given at once, ours). The
+## rift needs the globals' loot run experience percent of the hero's level's experience (650: six and
+## a half levels' worth). Full, the rift guardian comes (the table's boss encounter, an option picked
+## by weight) near the hero. Its death opens a town portal there, back to the adventure town; leaving
+## the rift closes it.
+## A greater rift: the obelisk's menu offers the tiers up to one above the hero's best. Its levels are
+## the greater rift dungeon finder's (out-of-tier tables left out), its tier's row (tiered loot run
+## levels) stands for the difficulty (the monsters' health and damage, gold find, experience bonus),
+## each death lies longer (globals: 5 s more each, 30 at most), and the guardian killed within
+## GREATER_RIFT_TIME makes the tier the hero's best. Ours: the guardian's place, the closing, the time
+## and one tier unlocked per clear.
 const RiftsLib := preload("res://viewer/rifts.gd")
 const RIFT_OBELISK_WORD := "lootrunobelisk"
 const RIFT_POPULATION_AREA := "X1_LR_DungeonFinder"
-const RIFT_PROGRESS := 150.0
-const RIFT_WORTH := {"": 1.0, "minion": 1.0, "champion": 4.0, "rare": 6.0, "unique": 10.0, "boss": 10.0}
 const RIFT_GUARDIAN_AWAY := 18.0  # game units from the hero
-var rift := {}  # {world, table, level, population, density, progress, guardian (state), done}
-var rift_tables: Array = []
+const GREATER_RIFT_TIME := 900.0  # seconds (ours)
+## {world, table, level, population, density, progress, target, guardian, done, tier (0: a Nephalem
+## rift), started (ms), deaths}
+var rift := {}
+var rift_tables := {}  # dungeon finder path -> its tables
+var rift_tiers: Array = []  # tiered loot run levels, tier 1 first
 
 
 func _is_rift_obelisk(piece: Node3D) -> bool:
 	return adventure_mode and String(piece.get_meta("actor", "")).to_lower().contains(RIFT_OBELISK_WORD)
 
 
-func _rift_tables(g: Object) -> Array:
-	if rift_tables.is_empty() and g != null and bool(g.call("has", RiftsLib.PATH)):
-		rift_tables = RiftsLib.read(g.call("file_bytes", RiftsLib.PATH))
-	return rift_tables
+func in_greater_rift() -> bool:
+	return not rift.is_empty() and int(rift.get("tier", 0)) > 0 and int(rift["tier"]) <= rift_tiers.size() \
+			and String(current_hero.get("world", "")) == String(rift.get("world", ""))
 
 
+func rift_percent() -> float:
+	return 0.0 if rift.is_empty() else minf(100.0 * float(rift["progress"]) / maxf(float(rift.get("target", 1.0)), 1.0), 100.0)
+
+
+func _rift_tables(g: Object, greater := false) -> Array:
+	var path: String = RiftsLib.GREATER_PATH if greater else RiftsLib.PATH
+	if not rift_tables.has(path) and g != null and bool(g.call("has", path)):
+		var t: Array = RiftsLib.read(g.call("file_bytes", path))
+		rift_tables[path] = RiftsLib.tiered(t) if greater else t
+	return rift_tables.get(path, [])
+
+
+func _load_rift_tiers(g: Object) -> void:
+	if rift_tiers.is_empty() and g != null and bool(g.call("has", RiftsLib.TIERS_PATH)):
+		rift_tiers = (g.call("balance_info", RiftsLib.TIERS_PATH) as Dictionary).get("rift_tiers", [])
+
+
+## The obelisk's menu: a Nephalem rift, or a greater rift of a tier up to one above the hero's best.
 func _open_rift() -> void:
 	var g := _native_game()
-	var tables := _rift_tables(g)
+	_load_rift_tiers(g)
+	if rift_tiers.is_empty() or _rift_tables(g, true).is_empty():
+		_start_rift(0)
+		return
+	var menu := PopupMenu.new()
+	menu.add_item("Nephalem Rift", 0)
+	var best := int(current_hero.get("rift_best", 0))
+	for tier in range(1, mini(best + 1, rift_tiers.size()) + 1):
+		menu.add_item("Greater Rift %d" % tier, tier)
+	menu.id_pressed.connect(_start_rift)
+	menu.popup_hide.connect(menu.queue_free)
+	hud.add_child(menu)
+	menu.popup(Rect2i(Vector2i(get_viewport().get_mouse_position()), Vector2i(220, 0)))
+
+
+func _start_rift(tier: int) -> void:
+	var g := _native_game()
+	var tables := _rift_tables(g, tier > 0)
 	if tables.is_empty():
 		_status("the rift cannot be opened: no dungeon finder")
 		return
 	var rng := RandomNumberGenerator.new()
 	rng.randomize()
-	rift = {"level": 0, "progress": 0.0, "guardian": "", "done": false, "rng_seed": rng.seed}
+	var percent := global_value("tiered_loot_run_xp_percent" if tier > 0 else "loot_run_xp_percent", 650.0)
+	var last := 0
+	for lv in range(hero_level, 0, -1):
+		last = int(loot.call("level_xp", lv)) if loot != null else 0
+		if last > 0:
+			break
+	var level_xp := int(loot.call("level_xp", hero_level)) if loot != null else 0
+	rift = {"level": 0, "progress": 0.0, "target": RiftsLib.target(percent, level_xp, last), "guardian": "",
+			"done": false, "tier": tier, "started": Time.get_ticks_msec(), "deaths": 0}
 	_rift_level(g, RiftsLib.weighted(rng, tables), rng)
 
 
@@ -2330,12 +2382,13 @@ func _rift_next_level() -> void:
 	var go := RiftsLib.weighted(rng, (t.get("transitions", []) as Array).filter(func(e: Dictionary) -> bool:
 			return float(e["weight"]) > 0.0))
 	var next := {}
-	for table: Dictionary in _rift_tables(g):
+	var greater := int(rift.get("tier", 0)) > 0
+	for table: Dictionary in _rift_tables(g, greater):
 		if not go.is_empty() and int(table["world"]) == int(go["world"]):
 			next = table
 			break
 	if next.is_empty():
-		next = RiftsLib.weighted(rng, _rift_tables(g))
+		next = RiftsLib.weighted(rng, _rift_tables(g, greater))
 	_rift_level(g, next, rng)
 
 
@@ -2349,7 +2402,7 @@ func _rift_level(g: Object, table: Dictionary, rng: RandomNumberGenerator) -> vo
 	rift["level"] = int(rift.get("level", 0)) + 1
 	rift["population"] = String(pop.get("name", ""))
 	rift["density"] = float(table.get("density", 1.0))
-	_status("Nephalem Rift %d: %d%%" % [int(rift["level"]), int(100.0 * float(rift["progress"]) / RIFT_PROGRESS)])
+	_rift_status()
 	_take_way({"worlds": [world], "entrance": -1, "position": Vector3.ZERO, "rift": true})
 
 
@@ -2363,17 +2416,57 @@ func _rift_kill(piece: Node3D) -> void:
 				"position": [piece.position.x, piece.position.y, piece.position.z], "facing": 0.0, "act": 0}
 		_portal_piece_at(g, piece.position, 0.0, "out", true)
 		var said := "Nephalem Rift: the guardian is dead"
+		var tier := int(rift.get("tier", 0))
+		if tier > 0:
+			var took := _rift_seconds()
+			said = "Greater Rift %d: the guardian is dead in %d:%02d" % [tier, int(took) / 60, int(took) % 60]
+			if took <= GREATER_RIFT_TIME:
+				if tier > int(current_hero.get("rift_best", 0)):
+					current_hero["rift_best"] = tier
+					said += ", Greater Rift %d is open" % mini(tier + 1, rift_tiers.size())
+				_save_hero()
+			else:
+				said += ", out of time"
 		_status(said)
 		if quest_tracker != null:
 			quest_tracker.call("announce", said)
 		return
 	if not String(rift.get("guardian", "")).is_empty():
 		return
-	rift["progress"] = float(rift["progress"]) + float(RIFT_WORTH.get(_rank(piece), 1.0))
-	var share := minf(float(rift["progress"]) / RIFT_PROGRESS, 1.0)
-	_status("Nephalem Rift %d: %d%%" % [int(rift["level"]), int(share * 100.0)])
-	if share >= 1.0:
+	var rank := _rank(piece)
+	# measured at the hero's level, as the target is (the engine's monsters are all of level 1)
+	var xp := float(loot.call("kill_xp", hero_level, 0.0)) if loot != null else 1.0
+	var worth := xp * float((ElitesLib.SCALES.get(rank, [1.0, 1.0, 1.0]) as Array)[2])
+	var globes := 0
+	if rank == ElitesLib.CHAMPION:
+		globes = int(global_value("loot_run_champion_globes", 0.0))
+	elif rank == ElitesLib.RARE:
+		globes = int(global_value("loot_run_rare_globes", 0.0))
+	elif String(piece.get_meta("actor", "")).to_lower().contains("treasuregoblin"):
+		globes = int(global_value("loot_run_goblin_globes", 0.0))
+	worth += globes * xp * global_value("loot_run_globe_xp_scalar", 1.0)
+	rift["progress"] = float(rift["progress"]) + maxf(worth, 1.0)
+	_rift_status()
+	if rift_percent() >= 100.0:
 		_rift_guardian()
+
+
+func _rift_name() -> String:
+	return "Greater Rift %d" % int(rift["tier"]) if int(rift.get("tier", 0)) > 0 else "Nephalem Rift"
+
+
+func _rift_seconds() -> float:
+	return float(Time.get_ticks_msec() - int(rift.get("started", Time.get_ticks_msec()))) / 1000.0
+
+
+func _rift_status() -> void:
+	var tier := int(rift.get("tier", 0))
+	if tier > 0:
+		var left := maxf(GREATER_RIFT_TIME - _rift_seconds(), 0.0)
+		_status("Greater Rift %d, level %d: %d%%, %d:%02d left" % [tier, int(rift["level"]), int(rift_percent()),
+				int(left) / 60, int(left) % 60])
+	else:
+		_status("Nephalem Rift %d: %d%%" % [int(rift["level"]), int(rift_percent())])
 
 
 func _rift_guardian() -> void:
@@ -2402,7 +2495,7 @@ func _rift_guardian() -> void:
 		return
 	piece.set_meta("rift_guardian", true)
 	rift["guardian"] = actor
-	var said := "Nephalem Rift: the guardian has come (%s)" % actor.get_file().get_basename()
+	var said := "%s: the guardian has come (%s)" % [_rift_name(), actor.get_file().get_basename()]
 	_status(said)
 	if quest_tracker != null:
 		quest_tracker.call("announce", said)
@@ -5051,6 +5144,8 @@ func _damage_scale() -> float:
 
 
 func _difficulty_row() -> Dictionary:
+	if in_greater_rift():  # a greater rift's tier stands for the difficulty
+		return rift_tiers[int(rift["tier"]) - 1]
 	return handicaps[difficulty] if difficulty >= 0 and difficulty < handicaps.size() else {}
 
 
@@ -10301,6 +10396,10 @@ func _hero_dies() -> void:
 		_play_blended(walker_player, key, ACT_BLEND)
 	# in a game the death window's own title says it (DeathMenu.ui, "You have died."), the line is cleared
 	var after := RESPAWN_AFTER
+	if in_greater_rift():  # each death in a greater rift lies longer (globals, up to their most)
+		rift["deaths"] = int(rift.get("deaths", 0)) + 1
+		after += minf(float(rift["deaths"]) * global_value("tiered_loot_run_death_delay", 5.0),
+				global_value("tiered_loot_run_death_delay_max", 30.0))
 	_status("the hero has died: it stands again at its start in %d s" % int(after)
 			if current_hero.is_empty() else "")
 	deaths += 1

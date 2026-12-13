@@ -395,7 +395,9 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 	h.set_value("DungeonFinderGetTieredLevel", zero)
 	h.set_value("DungeonFingerGetNumParticipants", func(_a: Array) -> Array: return [1.0])
 	h.set_value("GetSetDungeonOwner", func(_a: Array) -> Array: return [PLAYER])
-	for n in ["GameGetLootRunProgressPercent", "GameGetArtificiallyElapsedRiftTimeMS", "GameGetChallengeRiftTargetTime"]:
+	h.set_value("GameGetLootRunProgressPercent", func(_a: Array) -> Array: return [float(main.call("rift_percent"))])
+	h.set_value("DungeonFinderGetTieredLevel", func(_a: Array) -> Array: return [float(main.rift.get("tier", 0))])
+	for n in ["GameGetArtificiallyElapsedRiftTimeMS", "GameGetChallengeRiftTargetTime"]:
 		h.set_value(n, zero)
 	h.set_value("GameGetLootRunJewelUpgradeVendor", func(_a: Array) -> Array: return [null])
 	h.set_value("Trace", func(a: Array) -> Array:

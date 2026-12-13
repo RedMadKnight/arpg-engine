@@ -182,6 +182,19 @@ bool parse_balance(const uint8_t *data, size_t size, const std::string &build, B
 						it.attributes.push_back(a);
 					}
 				}
+				auto jewel = [&](size_t at, AffixAttribute &a) {
+					a.attribute = v.i32(row + at);
+					a.param = v.i32(row + at + 4);
+					bin::Pair fp = v.pair(row + at + 0x10, "jewel attribute formula");
+					if (fp.size > 0) {
+						bin::View code = v.pair_data(fp, "jewel attribute formula");
+						a.code.assign(code.data, code.data + code.size);
+					}
+				};
+				jewel(0x260, it.jewel_upgrade);
+				jewel(0x278, it.jewel_secondary);
+				it.jewel_secondary_rank = v.i32(row + 0x290);
+				it.jewel_max_rank = v.i32(row + 0x294);
 				out.items.push_back(it);
 			}
 		} else if (out.type == BALANCE_MONSTER_LEVELS) {

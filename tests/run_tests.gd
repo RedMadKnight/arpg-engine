@@ -414,6 +414,17 @@ func _level_area_checks() -> void:
 			"rifts: a greater rift leaves out the tables, ways and populations out of tiered rifts")
 	check(is_equal_approx(RF.target(650.0, 1000, 900), 6500.0) and is_equal_approx(RF.target(650.0, 0, 900), 5850.0),
 			"rifts: the progress needed is the globals' percent of the hero's level's experience")
+	var LGEM := load("res://viewer/legendary_gems.gd")
+	check(is_equal_approx(LGEM.value_at(500.0, 50.0, 20), 1500.0) and is_equal_approx(LGEM.value_at(0.8, 0.01, -3), 0.8),
+			"legendary gems: the value is the own value plus the rank times the upgrade's")
+	check(is_equal_approx(LGEM.upgrade_chance(40, 30), 1.0) and is_equal_approx(LGEM.upgrade_chance(1, 0), 0.64)
+			and is_equal_approx(LGEM.upgrade_chance(1, 60), 0.01) and LGEM.can_rise(49, 50) and not LGEM.can_rise(50, 50)
+			and LGEM.can_rise(500, -1), "legendary gems: the upgrade's chance and the highest rank")
+	check(LGEM.fill("Gain {c_magic}[{VALUE1}*100|1|]%{/c} for [{VALUE1}] s, +{VALUE1}.", 0.25) == "Gain 25.0% for 0.25 s, +0.25."
+			and LGEM.fill("[({VALUE1}*5)|2|]%", 1.1) == "5.50%" and LGEM.fill("[{VALUE1}*100]%", 0.3) == "30%", "legendary gems: a description's value filled in")
+	check(LGEM.is_legendary_gem({"name": "Unique_Gem_001_x1", "jewel_upgrade": {"attribute": 1288}})
+			and not LGEM.is_legendary_gem({"name": "Ruby_01", "jewel_upgrade": {"attribute": -1}})
+			and LGEM.number({"name": "Unique_Gem_014_x1"}) == "014", "legendary gems: known by name and upgrade attribute")
 	check(mid == 4 and qs.is_complete("Quest\\B.qst") and qs.is_complete("Quest\\C.qst"),
 			"a bounty starts in its area and ends with its unique (the area's kill count only counts) or its world cleared")
 	var advb := PackedByteArray()

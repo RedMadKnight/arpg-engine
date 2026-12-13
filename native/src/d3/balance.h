@@ -135,6 +135,11 @@ struct Item {
 	int32_t legendary_levels[6] = { 0, 0, 0, 0, 0, 0 };
 	// its own attributes (ptAttributes: the pair at +0x108, 24-byte specifiers as an affix's)
 	std::vector<AffixAttribute> attributes;
+	// A legendary gem: its upgrade attribute (+0x260 attribute, +0x264 param, formula pair +0x270) and
+	// its secondary effect (+0x278, +0x27C, formula pair +0x288) from rank +0x290 on, its highest rank
+	// +0x294 (d3sno cov_gam_row_fields_switch ItemDefinition Jewel*).
+	AffixAttribute jewel_upgrade, jewel_secondary;
+	int32_t jewel_secondary_rank = 0, jewel_max_rank = 0;
 	// the artisans' (d3sno cov_gam_row_fields_switch ItemDefinition): MaxSockets +0x40, EnchantAffixCost
 	// +0x6C (X1 +0x70), TransmogCost +0x78, salvage treasure classes normal/magic/rare +0x88 (group 52,
 	// -1 none), the enchant ingredients (count +0x1F0, six [gbid, quantity] from +0x1F4; X1 +0x224/+0x228)

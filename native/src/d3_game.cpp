@@ -478,6 +478,22 @@ Dictionary D3Game::balance_info(const String &name) {
 				attrs.push_back(x);
 			}
 			d["attributes"] = attrs;
+			auto jewel = [](const d3::AffixAttribute &at) {
+				Dictionary x;
+				x["attribute"] = at.attribute;
+				x["param"] = at.param;
+				PackedByteArray code;
+				code.resize(int64_t(at.code.size()));
+				if (!at.code.empty()) {
+					memcpy(code.ptrw(), at.code.data(), at.code.size());
+				}
+				x["code"] = code;
+				return x;
+			};
+			d["jewel_upgrade"] = jewel(it.jewel_upgrade);
+			d["jewel_secondary"] = jewel(it.jewel_secondary);
+			d["jewel_secondary_rank"] = it.jewel_secondary_rank;
+			d["jewel_max_rank"] = it.jewel_max_rank;
 			items.push_back(d);
 		}
 		out["items"] = items;

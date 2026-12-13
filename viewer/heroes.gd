@@ -194,6 +194,8 @@ static func read(id: String) -> Dictionary:
 		hero["adventure_world"] = String(side["adventure_world"])
 	if side.has("rift_best"):
 		hero["rift_best"] = int(side["rift_best"])
+	if side.has("gem_ranks"):
+		hero["gem_ranks"] = (side["gem_ranks"] as Dictionary).duplicate()
 	hero["act_reached"] = int(side.get("act_reached", 0))  # the films of the acts played (main.gd)
 	hero["first_kills"] = side.get("first_kills", {})  # the bosses and uniques killed once (main.gd)
 	hero["follower"] = String(side.get("follower", ""))  # the follower hired (main.gd FOLLOWERS)
@@ -368,6 +370,8 @@ static func _fill_record(rec: Dictionary, hero: Dictionary) -> Dictionary:
 		side["adventure_world"] = String(hero["adventure_world"])
 	if hero.has("rift_best"):  # the highest greater rift tier cleared in time (main.gd)
 		side["rift_best"] = int(hero["rift_best"])
+	if hero.has("gem_ranks"):  # the legendary gems' ranks, by item name (legendary_gems.gd)
+		side["gem_ranks"] = (hero["gem_ranks"] as Dictionary).duplicate()
 	if hero.has("heard"):
 		side["heard"] = (hero["heard"] as Array).map(func(c: Variant) -> String: return String(c))
 	if hero.has("flags"):

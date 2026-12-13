@@ -508,10 +508,13 @@ def switch_item_types() -> bytes:
 
 def switch_items() -> bytes:
     """Items (type 2, 696-byte rows): TA_Sword_01 with actor TA_Box (handle 10), type TA_Sword, Cost 56
-    (+0x48) and SellOverrideCost 7 (+0x54); TA_Nothing with no actor (-1) and no type."""
+    (+0x48) and SellOverrideCost 7 (+0x54); TA_Nothing with no actor (-1) and no type, and a legendary
+    gem's fields: upgrade attribute 1288 param 77 (+0x260, +0x264), secondary attribute 1288 param 78
+    (+0x278, +0x27C) from rank 25 (+0x290), highest rank 50 (+0x294), no formulas."""
     return _gam(2, 0x38, 696, [
         ("TA_Sword_01", {0x18: ("i", 10), 0x1C: ("i", gbid("TA_Sword")), 0x48: ("i", 56), 0x54: ("i", 7)}),
-        ("TA_Nothing", {0x18: ("i", -1), 0x1C: ("i", -1)}),
+        ("TA_Nothing", {0x18: ("i", -1), 0x1C: ("i", -1), 0x260: ("i", 1288), 0x264: ("i", 77),
+                        0x278: ("i", 1288), 0x27C: ("i", 78), 0x290: ("i", 25), 0x294: ("i", 50)}),
     ])
 
 

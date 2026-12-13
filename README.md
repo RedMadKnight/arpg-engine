@@ -466,7 +466,32 @@ monsters are all of level 1); a champion, a rare or a treasure goblin adds its p
 counts and the globe scalar); the rift needs 650% of the hero's level's experience. The scripts'
 GameGetLootRunProgressPercent and DungeonFinderGetTieredLevel answer from the rift. Ours: the 15
 minutes, one tier per clear, globes counted at once, the measure at the hero's level. Not done: the
-keys, legendary gems and their upgrades, the legendary drop bonus, blood shards.
+keys, the legendary drop bonus, blood shards.
+
+**Legendary gems** (viewer/legendary_gems.gd). The 22 gems of Items_Legendary.gam (Unique_Gem_001_x1
+... 022) are known by their upgrade attribute: Item_Power_Passive (1288), its param the gem's power.
+The native module reads a gem's fields (ItemDefinition +0x260 the upgrade attribute and its formula,
++0x278 the secondary effect's, +0x290 the rank it holds from, 25, +0x294 the highest rank, -1 none).
+A gem's value at rank r is its own attribute's value plus r times the upgrade's; from rank 25 its
+secondary power holds too. A greater rift's guardian drops one, one the hero lacks first. A gem is set
+like any gem (right click, then a left click on the item), in a ring or an amulet only; one of each
+kind counts. Its tooltip gives the game's description of its power and of its secondary
+(StringList\ItemPassivePowerDescriptions.stl, by the power's name, {VALUE1} its value worked out).
+A greater rift cleared in time gives its tier's upgrade tries (GemUpgradeCharges, 3): a menu of the
+hero's gems, each with its chance. What the gems do, by their descriptions, where the engine has the
+like: Bane of the Powerful (20% damage for its seconds after an elite pack; secondary: versus elites),
+Bane of the Trapped (versus chilled or stunned foes), Gem of Ease (experience per kill), Wreath of
+Lightning (15% on hit, lightning about the hero for 3 s), Efficacious Toxin (poison over 10 s), Pain
+Enhancer (critical hits bleed over 3 s), Mirinae (15% on hit, holy smite of a nearby foe and 3% life),
+Zei's Stone (damage by distance, at most at 50), Boon of the Hoarder (gold on kill), Esoteric
+Alteration (non-physical damage reduction), Molten Wildebeest (life per second), Bane of the Stricken
+(each attack adds to the foe's damage taken; secondary: bosses and rift guardians), Mutilation Guard
+(melee damage reduction, taken as physical), Boyarsky's Chip (thorns on the nearest foe in reach),
+Iceblink (cold blows chill more; secondary: critical chance on chilled foes). Not done: the other
+powers and secondaries (pets, attack speed, dodge, staggered damage, channelling, movement, stuns,
+control immunity, Red Soul Shard). Ours: a gem's rank kept per hero and kind (side file gem_ranks;
+the engine's items carry none), the upgrade chance (sure at ten tiers above the rank, 4 points less a
+tier below that, 1% at least), "nearby" and "in reach" as distances, five piles of gold.
 
 **Death, rising and Hardcore.** A dead hero falls with the fall of the blow's kind when its anim set has
 one (Death - Cold, - Fire, - Lightning, - Poison, - Arcane, - Holy; else Death 1). It rises at its

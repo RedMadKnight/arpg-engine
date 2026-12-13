@@ -310,6 +310,9 @@ func _ready() -> void:
 	affix_powers = AffixesLib.new()
 	affix_powers.main = self
 	add_child(affix_powers)
+	legendary_gems = LegendaryGemsLib.new()
+	legendary_gems.main = self
+	add_child(legendary_gems)
 	shrines = ShrinesLib.new()
 	shrines.main = self
 	add_child(shrines)
@@ -2116,6 +2119,13 @@ const ElitesLib := preload("res://viewer/elites.gd")
 var elites: RefCounted = null  # the monster affixes and rare names, read on first use
 const AffixesLib := preload("res://viewer/affixes.gd")
 var affix_powers: Node = null  # what the elites' affixes do (affixes.gd)
+const LegendaryGemsLib := preload("res://viewer/legendary_gems.gd")
+var legendary_gems: Node = null  # what the legendary gems worn do (legendary_gems.gd)
+
+
+## A call on the legendary gems' node, `fallback` without it.
+func _gem(method: String, args: Array, fallback: Variant) -> Variant:
+	return legendary_gems.callv(method, args) if legendary_gems != null else fallback
 const ShrinesLib := preload("res://viewer/shrines.gd")
 var shrines: Node = null  # shrines' buffs and the health well (shrines.gd)
 var pack_count := 0            # packs placed: an elite's pack (meta "pack") for Fire Chains, Health Link, Avenger
@@ -2420,11 +2430,15 @@ func _rift_kill(piece: Node3D) -> void:
 		if tier > 0:
 			var took := _rift_seconds()
 			said = "Greater Rift %d: the guardian is dead in %d:%02d" % [tier, int(took) / 60, int(took) % 60]
+			_drop_legendary_gem(g, piece.position)
 			if took <= GREATER_RIFT_TIME:
 				if tier > int(current_hero.get("rift_best", 0)):
 					current_hero["rift_best"] = tier
 					said += ", Greater Rift %d is open" % mini(tier + 1, rift_tiers.size())
 				_save_hero()
+				var charges := int((rift_tiers[tier - 1] as Dictionary).get("gem_upgrades", 0))
+				if charges > 0:
+					get_tree().create_timer(DROP_DELAY + 0.5).timeout.connect(func() -> void: offer_gem_upgrades(tier, charges))
 			else:
 				said += ", out of time"
 		_status(said)
@@ -2449,6 +2463,81 @@ func _rift_kill(piece: Node3D) -> void:
 	_rift_status()
 	if rift_percent() >= 100.0:
 		_rift_guardian()
+
+
+## A legendary gem dropped by a greater rift's guardian: one the hero has none of, else any (ours:
+## one each time).
+func _drop_legendary_gem(g: Object, at: Vector3) -> void:
+	if loot == null:
+		return
+	var all: Array = (loot.get("items") as Array).filter(func(r: Dictionary) -> bool: return LegendaryGemsLib.is_legendary_gem(r))
+	if all.is_empty():
+		return
+	var had := _legendary_gems_had()
+	var fresh := all.filter(func(r: Dictionary) -> bool: return not had.has(String(r["name"])))
+	_drop(g, {"item": (fresh if not fresh.is_empty() else all).pick_random()}, at)
+
+
+## The legendary gems the hero has, carried or set in a carried or worn item: name -> row.
+func _legendary_gems_had() -> Dictionary:
+	var out := {}
+	if loot == null:
+		return out
+	var rows: Dictionary = loot.get("by_gbid")
+	var items: Array = equipped.values() + carried.map(func(e: Dictionary) -> Dictionary: return e["item"])
+	for it: Dictionary in items:
+		if LegendaryGemsLib.is_legendary_gem(it):
+			out[String(it["name"])] = it
+		for gb: Variant in it.get("gems", []):
+			var r: Dictionary = rows.get(int(gb), {})
+			if LegendaryGemsLib.is_legendary_gem(r):
+				out[String(r["name"])] = r
+	return out
+
+
+func _is_jewelry(item: Dictionary) -> bool:
+	if loot == null:
+		return false
+	var types: Dictionary = loot.get("item_types")
+	return (loot.call("type_chain", int(item.get("type", -1))) as Array).any(func(t: int) -> bool:
+			return String(types[t]["name"]) in ["Ring", "Amulet", "Jewelry"])
+
+
+## After a greater rift cleared in time: `charges` tries to raise a legendary gem's rank, each by the
+## chance for `tier` (legendary_gems.gd upgrade_chance, ours). A menu of the hero's gems each time.
+func offer_gem_upgrades(tier: int, charges: int) -> void:
+	var had := _legendary_gems_had()
+	var names: Array = had.keys().filter(func(n: String) -> bool:
+			return LegendaryGemsLib.can_rise(int(legendary_gems.call("rank_of", had[n])), int((had[n] as Dictionary).get("jewel_max_rank", 0))))
+	if charges <= 0 or names.is_empty() or hud == null:
+		return
+	names.sort()
+	var menu := PopupMenu.new()
+	for i in names.size():
+		var row: Dictionary = had[names[i]]
+		var rank := int(legendary_gems.call("rank_of", row))
+		menu.add_item("%s -> %d: %d%%" % [_item_name(row), rank + 1, int(round(100.0 * LegendaryGemsLib.upgrade_chance(tier, rank)))], i)
+	menu.id_pressed.connect(func(i: int) -> void:
+		upgrade_gem(had[names[i]], tier)
+		call_deferred("offer_gem_upgrades", tier, charges - 1))
+	menu.popup_hide.connect(menu.queue_free)
+	hud.add_child(menu)
+	menu.popup(Rect2i(Vector2i(get_viewport().get_visible_rect().size / 2.0) - Vector2i(160, 80), Vector2i(320, 0)))
+	_status("%s: %d" % [_word("Upgrade"), charges])
+
+
+## One try at raising `row`'s rank; whether it rose.
+func upgrade_gem(row: Dictionary, tier: int) -> bool:
+	var ranks: Dictionary = current_hero.get("gem_ranks", {})
+	var rank := int(ranks.get(String(row["name"]), 0))
+	var rose := randf() < LegendaryGemsLib.upgrade_chance(tier, rank)
+	if rose:
+		ranks[String(row["name"])] = rank + 1
+		current_hero["gem_ranks"] = ranks
+		_save_hero()
+	_status("%s: %s" % [_item_name(row), "+1" if rose else "-"])
+	_hero_progress(_native_game(), false)
+	return rose
 
 
 func _rift_name() -> String:
@@ -2702,6 +2791,8 @@ func _step_bar(delta: float) -> void:
 		resource = minf(top, resource + REFILL * top * delta)
 	if not hero_dead and now - last_hurt > REGEN_AFTER:
 		life = minf(life_max, life + LIFE_REGEN * life_max * delta)
+	if not hero_dead and legendary_gems != null:  # a gem's Life per Second
+		life = minf(life_max, life + float(legendary_gems.call("life_regen")) * delta)
 	hud.set_life(life, life_max)
 	if life < life_max * 0.5 and not hero_dead and journal != null:  # hurt: the potion tip (once learnt, never)
 		journal.call("show_tutorial", "HealthPotions")
@@ -4320,16 +4411,24 @@ func _strike(damage: float) -> int:
 
 ## A foe takes `damage` (a blow of the hero's when `by_hero`, else a trap's): its life, its bar, its
 ## death and reward, else its flinch and its pack woken.
-func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "") -> void:
+## `from_gem`: a legendary gem's own damage (no crit, no gems' on-hit effects again).
+func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_gem := false) -> void:
 	var g := _native_game()
 	var top: float = _life_top(piece)
 	if piece.get_meta("invulnerable", false):  # a script's ActorSetInvulnerable (a boss between phases)
 		return
-	if by_hero and kind != "bleed" and randf() < float(hero_stats.get("crit_chance", 0.0)):  # a critical hit (the class's chance; not a bleed's tick)
+	var blow := by_hero and kind != "bleed" and not from_gem  # the hero's own blow
+	var crit := false
+	var crit_chance := float(hero_stats.get("crit_chance", 0.0)) + (float(_gem("crit_bonus", [piece], 0.0)) if blow else 0.0)
+	if blow and randf() < crit_chance:  # a critical hit (the class's chance; not a bleed's tick)
 		damage *= global_value("player_crit_damage", 1.0)  # the globals' 1.5
 		piece.set_meta("crit_at", _now())
+		crit = true
+	if blow:
+		damage *= float(_gem("damage_factor", [piece], 1.0))
 	if kind == "cold":  # a cold blow chills: slower by the globals' magnitude, for their duration
-		piece.set_meta("chill", clampf(global_value("chill_magnitude", 0.0), 0.0, 0.95))
+		piece.set_meta("chill", clampf(global_value("chill_magnitude", 0.0)
+				+ (float(_gem("chill_bonus", [], 0.0)) if by_hero else 0.0), 0.0, 0.95))
 		piece.set_meta("chill_until", _now() + global_value("chill_duration", 0.0))
 	var dealt: float = affix_powers.call("hurt", piece, damage, by_hero) if affix_powers != null else damage
 	var before := float(piece.get_meta("life", top))
@@ -4337,8 +4436,9 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "") -> voi
 	piece.set_meta("life", life)
 	if life <= 0.0 and by_hero and -life >= top:  # overkill: beyond its life by its whole life (ours)
 		piece.set_meta("overkill", true)
-	if by_hero and kind != "bleed" and life > 0.0:
+	if blow and life > 0.0:
 		_maybe_bleed(piece)
+		_gem("hit", [piece, crit], null)
 	if scripting.get("g") != null and top > 0.0:  # the scripts' Actor Health Entered Range (bosses' phases)
 		scripting.call("health_changed", piece, before / top, maxf(life, 0.0) / top)
 	_show_target(piece, life, top)
@@ -5163,6 +5263,9 @@ func _reward(g: Object, piece: Node3D) -> void:
 	var scale: Array = ElitesLib.SCALES.get(rank, [1.0, 1.0, 1.0])
 	var shrine_xp: float = shrines.call("xp_bonus") if shrines != null else 0.0  # Enlightened
 	_gain_xp(g, int(float(loot.call("kill_xp", MONSTER_LEVEL, float(hard.get("xp_bonus", 0.0)) + float(gear_stats().get("xp_bonus", 0.0)) + shrine_xp)) * float(scale[2])))
+	var gem_xp := int(_gem("killed", [piece], 0))  # Gem of Ease's experience
+	if gem_xp > 0:
+		_gain_xp(g, gem_xp)
 	if shrines != null:
 		shrines.call("killed", piece)  # Hoarder
 	var special := rank in [ElitesLib.BOSS, ElitesLib.UNIQUE, ElitesLib.CHAMPION, ElitesLib.RARE, ElitesLib.MINION]
@@ -5307,6 +5410,8 @@ func _item_name(it: Dictionary) -> String:
 	var text := String(item_names.get(key, it["name"]))
 	if text.begins_with("[") and text.contains("]"):
 		text = text.substr(text.find("]") + 1)
+	if LegendaryGemsLib.is_legendary_gem(it) and legendary_gems != null:  # its rank (kept by the hero)
+		text += " (%d)" % int(legendary_gems.call("rank_of", it))
 	# some languages' lists keep a name in lower case (plPL "szeroki topór"): the first letter raised,
 	# as names are shown
 	return text.left(1).to_upper() + text.substr(1) if not text.is_empty() else text
@@ -7573,6 +7678,9 @@ func socket_into(item: Dictionary) -> bool:
 	if socket_gem.is_empty():
 		return false
 	var gem := socket_gem
+	if LegendaryGemsLib.is_legendary_gem(gem) and not _is_jewelry(item):  # a legendary gem: a ring or an amulet only
+		_status("%s: %s" % [_item_name(gem), _item_name(item)])
+		return true
 	var total := int((item.get("stats", {}) as Dictionary).get("sockets", 0))
 	var gems: Array = item.get("gems", [])
 	if gems.size() >= total:
@@ -8306,7 +8414,7 @@ func use_carried(item: Dictionary) -> void:
 	if int(item.get("unidentified", 0)) == 1:
 		identify(item)
 		return
-	if loot != null and loot.call("is_gem", item):
+	if loot != null and (loot.call("is_gem", item) or LegendaryGemsLib.is_legendary_gem(item)):
 		begin_socket(item)
 		return
 	if not (item.get("recipes_granted", PackedInt32Array()) as PackedInt32Array).is_empty() \
@@ -8586,6 +8694,8 @@ func item_text(item: Dictionary) -> String:
 		lines.append("%s: %d / %d" % [_word("Socket"), gems.size(), sockets])
 		for gem: Variant in gems:
 			lines.append("  ◆ " + _item_name((loot.get("by_gbid") as Dictionary).get(int(gem), {})))
+	if LegendaryGemsLib.is_legendary_gem(item):  # a legendary gem: its power at its rank
+		lines.append_array(_gem("describe", [item], []))
 	if loot != null and loot.call("is_gem", item):  # a gem: what it gives in a helm, a weapon, the rest
 		for kind: String in ["Helm", "Weapon", "ChestArmor", "Ring"]:
 			var host := {"type": _type_gbid(kind)}
@@ -10366,7 +10476,9 @@ func _taken() -> float:
 func hurt_hero(damage: float, kind := "physical") -> void:
 	if hero_dead or walker == null or hero_is_ghost():
 		return
-	life -= damage * _scalar("damage") * (1.0 - _armour_reduction()) * (1.0 - _resist_reduction(kind)) * _taken()
+	life -= damage * _scalar("damage") * (1.0 - _armour_reduction()) * (1.0 - _resist_reduction(kind)) * _taken() \
+			* float(_gem("taken_factor", [kind], 1.0))
+	_gem("struck", [kind], null)
 	last_hurt = _now()
 	last_hurt_kind = kind
 	if kind == "cold":

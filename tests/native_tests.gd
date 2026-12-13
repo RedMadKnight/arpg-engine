@@ -410,6 +410,10 @@ func _check_balance(game: RefCounted) -> void:
 		check(items.items[1].actor == "" and items.items[1].type == -1, "item without an actor")
 		check(items.items[0].cost == 56 and items.items[0].sell_override == 7 and items.items[1].cost == 0,
 				"an item's price (Cost) and sell price (SellOverrideCost)")
+		var gem: Dictionary = items.items[1]
+		check(gem.jewel_upgrade.attribute == 1288 and gem.jewel_upgrade.param == 77 and gem.jewel_secondary.param == 78
+				and gem.jewel_secondary_rank == 25 and gem.jewel_max_rank == 50 and (gem.jewel_upgrade.code as PackedByteArray).is_empty()
+				and items.items[0].jewel_max_rank == 0, "a legendary gem's upgrade and secondary attributes, ranks")
 	check(game.balance_info("Actor\\TA_Box.acr").is_empty() and not game.get_error().is_empty(), "a non-.gam file is refused")
 
 

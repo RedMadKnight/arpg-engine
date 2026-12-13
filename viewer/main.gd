@@ -437,6 +437,10 @@ func _process(_delta: float) -> void:
 		traps.tick()
 	if through != null and walker != null and is_instance_valid(walker) and walker.is_inside_tree():
 		through.set_shader_parameter("hero_at", walker.global_position)
+	fade_left -= _delta
+	if fade_left <= 0.0:
+		fade_left = FADE_EVERY
+		_fade_between()
 	loading_input_off = false  # a frame of the main loop: the build is over
 	if worker != null:
 		status_label.text = "%s... %d s" % [work_label, (Time.get_ticks_msec() - work_started) / 1000]
@@ -1115,6 +1119,9 @@ func _show_native_world(name: String) -> void:
 		population_due = {"world": name, "areas": areas.keys()}
 	var root := Node3D.new()
 	root.name = "World"
+	fade_parts.clear()
+	fade_boxes.clear()
+	faded.clear()
 	var lines := ["World %s" % name]
 	var scenes: Array = w.get("scenes", [])
 	if scenes.is_empty():
@@ -1137,6 +1144,8 @@ func _show_native_world(name: String) -> void:
 		piece.transform = Transform3D(_basis_of(s["rotation"]), s["position"])
 		piece.name = String(s.get("scene", s.get("appearance", "Scene"))).get_file().get_basename()
 		root.add_child(piece, true)  # a scene placed twice: its name and a number
+		for mi: MeshInstance3D in ModelLoader.find_all(piece, "MeshInstance3D"):
+			fade_parts.append(mi)  # its bounds measured once it stands in the tree (_fade_between)
 		terrain += 1
 		if s.has("centre"):  # the scene's bounds (centre, half extent), moved as its mesh is
 			var b := AABB(s["centre"] - s["half_extent"], s["half_extent"] * 2.0)
@@ -10764,6 +10773,70 @@ const SILHOUETTE_SHADER := preload("res://viewer/silhouette.gdshader")
 ## Its own body (an upright cylinder around it, from its meshes' bounds) does not hide it: kept up to
 ## date where it stands in `_process`.
 var through: ShaderMaterial = null
+
+
+## The location's parts between the camera and the ground about the hero fade out, so a wall, an
+## arch or a pillar on the camera's side does not hide where it walks (ours). A part is between when
+## its bounds cut a line from the camera to the hero's chest or to the ground around it, and it does
+## not hold that point itself (the floor under it); it fades in steps over a few checks.
+const FADE_EVERY := 0.1
+const FADE_TO := 0.75           # the transparency of a part in the way
+const FADE_STEP := 0.25         # per check
+const FADE_NEAR := 140.0        # parts whose bounds lie farther than this from the hero are not tested
+const FADE_RINGS := [12.0, 30.0]  # the ground around the hero: two rings of eight points
+var fade_left := 0.0
+var fade_parts: Array[MeshInstance3D] = []
+var fade_boxes: Array[AABB] = []
+var faded := {}  # MeshInstance3D -> its transparency now
+
+
+func _fade_between() -> void:
+	if walker == null or not is_instance_valid(walker) or not walker.is_inside_tree() or camera == null \
+			or current_hero.is_empty() or fade_parts.is_empty():
+		for mi: MeshInstance3D in faded.keys():
+			if is_instance_valid(mi):
+				mi.transparency = 0.0
+		faded.clear()
+		return
+	if fade_boxes.size() != fade_parts.size():
+		fade_boxes.clear()
+		for mi in fade_parts:
+			fade_boxes.append(mi.global_transform * mi.get_aabb() if is_instance_valid(mi) and mi.is_inside_tree()
+					else AABB())
+	var eye := camera.global_position
+	var at := walker.global_position
+	var points: Array[Vector3] = [at + Vector3(0, 5, 0)]
+	for r: float in FADE_RINGS:
+		for k in 8:
+			var a := TAU * k / 8.0
+			points.append(at + Vector3(cos(a) * r, 2.0, sin(a) * r))
+	var want := {}
+	for i in fade_parts.size():
+		var b: AABB = fade_boxes[i]
+		if b.size == Vector3.ZERO or not is_instance_valid(fade_parts[i]):
+			continue
+		var c := b.get_center()
+		if Vector2(c.x - at.x, c.z - at.z).length() - Vector2(b.size.x, b.size.z).length() * 0.5 > FADE_NEAR:
+			continue
+		if b.end.y < at.y + 4.0:  # floors and low things hide nothing
+			continue
+		for p: Vector3 in points:
+			if not b.grow(0.5).has_point(p) and b.intersects_segment(eye, p) != null:
+				want[fade_parts[i]] = true
+				break
+	for mi: MeshInstance3D in want:
+		if not faded.has(mi):
+			faded[mi] = 0.0
+	for mi: MeshInstance3D in faded.keys():
+		if not is_instance_valid(mi):
+			faded.erase(mi)
+			continue
+		var t: float = move_toward(float(faded[mi]), FADE_TO if want.has(mi) else 0.0, FADE_STEP)
+		mi.transparency = t
+		if t <= 0.0:
+			faded.erase(mi)
+		else:
+			faded[mi] = t
 
 
 func _show_through(piece: Node3D) -> void:

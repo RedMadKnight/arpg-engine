@@ -1126,10 +1126,31 @@ func open_heroes() -> void:
 	hero_subtitle.text = "%s %d  %s" % [tr_word("Level"), int(chosen_hero.get("level", 1)), _class_word(String(chosen_hero.get("actor", "")))]
 	if select_dialog != null:
 		select_dialog.set_text("statHeroNameValue", hero_title.text)
-		select_dialog.set_text("statQuestNameValue", hero_subtitle.text)
+		var quest := _last_quest_title(chosen_hero)  # the dialog's big line is the quest's (its name)
+		select_dialog.set_text("statQuestNameValue", quest if not quest.is_empty() else hero_subtitle.text)
 		select_dialog.set_text("statDifficultyTextValue", "")
 		select_dialog.set_text("statPlayTimeValue", "")
 		select_dialog.set_text("statGameMode", "")
+
+
+## The title of the quest a hero last played (its saved quests' last, Quest_<name>.stl "Name" in the
+## menus' language), "" when it has none.
+func _last_quest_title(hero: Dictionary) -> String:
+	var quests: Array = hero.get("quests", [])
+	var g: Object = UiDialogLib.game
+	if quests.is_empty() or g == null or not quests[-1] is Dictionary:
+		return ""
+	var quest := String((quests[-1] as Dictionary).get("quest", ""))
+	if not quest.contains(char(92)):
+		return ""
+	var list := "StringList" + char(92) + "Quest_" + quest.get_file().get_basename() + ".stl|"
+	var locale := String(words.get("locale")) if words != null else "enUS"
+	for loc: String in [locale, "enUS"]:
+		if bool(g.call("has", list + loc)):
+			var t := String((g.call("string_list", list + loc) as Dictionary).get(int(g.call("hash33", "Name")), ""))
+			if not t.is_empty():
+				return t
+	return ""
 
 
 func _class_word(actor: String) -> String:

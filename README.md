@@ -831,7 +831,8 @@ The game's own windows are used in place of ours once the game folder is open:
   Account opens the developer tools). In place of the Battle.net login, two buttons: Single Player
   (the heroes) and Multi Player, which says "Not supported yet" in the game's message window.
 - **select hero** (`BattleNetHeroSelect.ui`): our list of saved heroes in its frame, its Create,
-  Select, Delete and Cancel buttons; the chosen hero's name, level and class in its summary.
+  Select, Delete and Cancel buttons; in its summary the title of the quest the hero last played
+  (Quest_<name>.stl "Name"; level and class for a hero with none) and the hero's name.
 - **create hero** (`BattleNetHeroCreate.ui`): our class list and name box on its places, its
   male/female, Create and Back buttons. At the right the chosen class's title and emblem, its film
   (Hero_Create_<class>) in the square, and the game's words for it (Bnet_Classes: <Class>Summary and

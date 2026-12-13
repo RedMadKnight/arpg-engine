@@ -794,7 +794,7 @@ func set_place(text: String) -> void:
 
 func _video_tab(box: VBoxContainer) -> void:
 	box.add_child(_heading("Display"))
-	box.add_child(_row("Display Mode", _pick(["Windowed", "Windowed (Fullscreen)", "Fullscreen"], "display_mode", 0,
+	box.add_child(_row("Window Mode", _pick(["Windowed", "Windowed (Fullscreen)", "Fullscreen"], "display_mode", 0,
 			func(_i: int) -> void: apply_video()), "Windowed, borderless full screen or exclusive full screen."))
 	var res: Array = RESOLUTIONS.map(func(r: Array) -> String: return r[1])
 	box.add_child(_row("Resolution", _pick(res, "resolution", 1, func(_i: int) -> void: apply_video()),
@@ -1858,6 +1858,7 @@ func notice(text: String) -> void:
 ## strip at the top): our pages, settings and buttons inside it. The game's own rows (each option a
 ## control of its own script) are not used: ours keep their settings.
 var options_dialog: Control = null
+var options_holder: Control = null  # our pages inside it: translated, unlike the window's own texts
 const OPTIONS_SKIP := ["options_dialog_soundoptions", "options_dialog_gameplaymenu", "options_dialog_controlstab1",
 		"options_dialog_controlstab2", "options_dialog_controlstab3", "options_button_controlstab1",
 		"options_button_controlstab2", "options_button_controlstab3"]
@@ -1888,6 +1889,7 @@ func _use_game_options() -> void:
 		holder.add_theme_constant_override("margin_" + side, 26)
 	holder.add_theme_constant_override("margin_top", 30)
 	holder.add_child(content)
+	options_holder = holder
 	d.place(holder, r)
 	holder.scale = Vector2.ONE * 0.75  # our controls are sized for the window; the frame's canvas is 960 x 720
 	holder.size = r.size / 0.75
@@ -1979,6 +1981,8 @@ func localize(game_words: RefCounted) -> void:
 
 func _localize(node: Node) -> void:
 	if node.has_meta("no_tr") or node.has_meta("done"):
+		if node == options_dialog and options_holder != null:
+			_localize(options_holder)
 		return
 	if node is OptionButton:
 		var pick := node as OptionButton

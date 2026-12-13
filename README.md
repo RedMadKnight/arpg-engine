@@ -799,7 +799,7 @@ The game's own windows are used in place of ours once the game folder is open:
   credits, what's new, log out, open to public. Customer Service opens the developer tools (ours),
   and the difficulty emblem opens the difficulty window. Its current settings show the quest the
   hero is on (its title) and the difficulty's name; the minimap and the quest tracker fade out
-  while it is open;
+  while it or the options are open;
 - **death** (`DeathMenu.ui`): the title, the seconds left, and Revive at Last Checkpoint (the hero's
   start, at once);
 - **questions** (`Confirmation.ui`), e.g. deleting a hero;
@@ -924,7 +924,7 @@ offered):
 - **Change Difficulty** opens the **Game Difficulty** window: the chosen difficulty's emblem, name
   and life and damage multipliers at the left, a stained glass window for each difficulty read
   from the game in a row that scrolls at the right, **OK** and **Cancel**.
-- **Options** has its pages as a column of buttons, in the game's order. **Video**: Display Mode,
+- **Options** has its pages as a column of buttons, in the game's order. **Video**: Window Mode,
   Resolution (the 3D scene's, with FSR), Vertical Sync, Max Foreground FPS, Calibrate Gamma, Shadow
   Quality, Anti-Aliasing, SSAO, Reflections, Low FX (hides particles). **Sound**: Master, Effects,
   Voice, Ambient and Music Volume, Enable Sound, Enable Music. **Gameplay**: Text Language (the
@@ -945,7 +945,7 @@ offered):
 The menus speak the language chosen as Text Language: `viewer/game_text.gd` finds each English
 label among the enUS entries of the game's string lists (`ConsolePause`, `GameOptions`, `General`
 and others) and shows the same entry of that language's list; a label the game does not have
-(Developer Tools, Display Mode) stays English. The game's messages are its own sentences where it
+(Developer Tools) stays English; inside the game's options window our pages are translated too. The game's messages are its own sentences where it
 has one (`Errors`: "Not enough gold.", "You cannot equip unidentified items."), and lines with
 places are filled in ("Required Level {s1}", "Durability: {s1} / {s2}", their colour marks dropped).
 

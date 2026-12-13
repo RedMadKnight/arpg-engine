@@ -861,6 +861,8 @@ The game's own windows are used in place of ours once the game folder is open:
   place of ours). Its boosts, the PvP map and its map button are left out. Foes show as red dots
   (elites larger, in their rank's colour) only within 60 units of the hero, on the minimap and the
   map alike (ours), so the map does not give away the whole level's monsters.
+- **messages** (ours): in a game the status line stands above the skill bar and a message goes
+  after 4 seconds; the viewer's own notes (walking, reach, populations) are not shown there;
 - **creatures' bars** (`ConsoleHUD.ui`): the creature hit, in the game's bar for its rank: a normal
   one's (`hp_bar_normal`), an elite's minion's (`hp_bar_minion`), and the special one for champions,
   rares, uniques and bosses (`hp_bar_special`), its name in its rank's colour and its affixes under

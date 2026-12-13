@@ -2594,7 +2594,7 @@ func _step_attack() -> void:
 		_attack_now()
 	elif walk_path.is_empty():
 		attack_target = null
-		_status("%s: cannot get close enough" % piece.name)
+		_viewer_status("%s: cannot get close enough" % piece.name)
 	elif _flat_distance(walk_path[walk_path.size() - 1], piece.position) > _attack_reach(piece) * 0.5:
 		_path_to_attack()  # it has wandered off
 
@@ -2675,7 +2675,7 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 		return
 	var key := _skill_animation(g, power)
 	if key == &"":
-		_status("%s: the hero has no animation for it" % name)
+		_viewer_status("%s: the hero has no animation for it" % name)
 		return
 	resource -= cost
 	last_cast = now
@@ -3614,7 +3614,7 @@ func _on_world_click(at: Vector2) -> void:
 			for twin in _twins(hit) + [hit]:
 				_rest(twin)
 				_set_passage(twin, false)  # a gate shut again blocks the way
-			_status("%s: back to its standing animation" % hit.name)
+			_viewer_status("%s: back to its standing animation" % hit.name)
 			return
 		if walker != null and walk_map != null and (_talker(hit) or not _use_item(hit).is_empty() or _is_waypoint(hit)
 				or _breakable(hit) or hit.has_meta("hero_portal") or _gizmo_of(hit) == GIZMO_STASH):
@@ -3647,7 +3647,7 @@ func _on_world_click(at: Vector2) -> void:
 	walk_path = walk_map.find_path(walker.position, p)
 	if walk_path.size() > 0:
 		walk_path.remove_at(0)
-	_status("walking: %d squares" % walk_path.size() if walk_path.size() > 0 else "no way there")
+	_viewer_status("walking: %d squares" % walk_path.size() if walk_path.size() > 0 else "no way there")
 
 
 ## The ground an object stands on, from its actor's bounding box: [centre, half size, gizmo type]
@@ -4692,7 +4692,7 @@ func _gain_xp(g: Object, amount: int) -> void:
 	if gained > 0:
 		_hero_progress(g, true)
 		_unlock_skills(hero_level - gained)
-		_status("level %d: %s" % [hero_level, ", ".join(["strength %d" % int(hero_stats.get("strength", 0)),
+		_viewer_status("level %d: %s" % [hero_level, ", ".join(["strength %d" % int(hero_stats.get("strength", 0)),
 				"dexterity %d" % int(hero_stats.get("dexterity", 0)), "intelligence %d" % int(hero_stats.get("intelligence", 0)),
 				"vitality %d" % int(hero_stats.get("vitality", 0)), "life %d" % int(life_max)])])
 		_hero_line("D_Hero_LevelUp_")
@@ -4833,9 +4833,10 @@ func _drop(g: Object, d: Dictionary, at: Vector3) -> void:
 	# of them takes (ours: the game sorts its names into a column too); in the label's pixels, so a
 	# step stays one line at any zoom
 	var taken := {}
+	piece.set_meta("land", piece.position)  # where it lies: a drop still in the air is elsewhere
 	for other: Node3D in drops:
 		if is_instance_valid(other) and not (other.get_meta("loot") as Dictionary).has("globe") \
-				and _flat_distance(other.position, piece.position) < DROP_NAME_NEAR:
+				and _flat_distance(other.get_meta("land", other.position), piece.position) < DROP_NAME_NEAR:
 			var named := other.get_node_or_null("Label") as Label3D
 			if named != null:
 				taken[roundi(named.offset.y / DROP_NAME_STEP)] = true
@@ -6157,7 +6158,7 @@ func _populate() -> void:
 			put.call(e, 1)
 	if shrines != null:
 		shrines.call("place", rng, squares)  # its shrines and health well (shrines.gd)
-	_status("%d monsters in %d packs (%d champion, %d rare; the level area's population)" % [placed[0], packs,
+	_viewer_status("%d monsters in %d packs (%d champion, %d rare; the level area's population)" % [placed[0], packs,
 			made[ElitesLib.CHAMPION], made[ElitesLib.RARE]])
 
 
@@ -6200,7 +6201,7 @@ func _go_to_way(p: Vector3, on_actor := false) -> bool:
 	walk_path = walk_map.find_path(walker.position, walk_map.centre_of(walk_map.nearest_walkable(to, 40)))
 	if walk_path.size() > 0:
 		walk_path.remove_at(0)
-	_status("walking to the way to %s" % String(best["worlds"][0]).get_file().get_basename())
+	_viewer_status("walking to the way to %s" % String(best["worlds"][0]).get_file().get_basename())
 	return true
 
 
@@ -7544,16 +7545,16 @@ func _arrive_to_use() -> void:
 		if Vector2(d.x, d.y).length() <= USE_REACH:
 			_take(piece)
 		else:
-			_status("%s: cannot get close enough to take it" % String(piece.get_meta("loot_name", "")))
+			_viewer_status("%s: cannot get close enough to take it" % String(piece.get_meta("loot_name", "")))
 		return
 	if _breakable(piece):  # a table, a barrel: a blow breaks it
 		if Vector2(d.x, d.y).length() <= USE_REACH + _thing_radius(piece):
 			_swing(piece.position)
 		else:
-			_status("%s: cannot get close enough" % piece.name)
+			_viewer_status("%s: cannot get close enough" % piece.name)
 		return
 	if Vector2(d.x, d.y).length() > USE_REACH:
-		_status("%s: cannot get close enough to use it" % piece.name)
+		_viewer_status("%s: cannot get close enough to use it" % piece.name)
 		return
 	_turn_to(walker, atan2(d.y, d.x))
 	if piece.has_meta("hero_portal"):  # the hero's town portal: to the town, or back and closed
@@ -7579,7 +7580,7 @@ func _arrive_to_use() -> void:
 			talk.call("say", String(listed.pick_random()), walker, player_choice, world_actors, piece)
 		# else what the progress and the conversations heard offer (its list's, talk.offers)
 		elif not talk.call("talk", piece, walker, player_choice, world_actors):
-			_status("%s has nothing to say" % _creature_name(piece))
+			_viewer_status("%s has nothing to say" % _creature_name(piece))
 		return
 	if _gizmo_of(piece) == GIZMO_STASH and stash_panel != null:  # the stash: opened, every time
 		var opening := _use_item(piece)
@@ -11665,7 +11666,9 @@ func _build_ui() -> void:
 	status_label = Label.new()
 	status_label.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
 	status_label.grow_horizontal = Control.GROW_DIRECTION_BOTH
-	status_label.position.y -= 28
+	status_label.grow_vertical = Control.GROW_DIRECTION_BEGIN  # up from its bottom line
+	status_label.offset_top = -STATUS_LIFT[0]
+	status_label.offset_bottom = -STATUS_LIFT[0]
 	root.add_child(status_label)
 
 	dir_dialog = FileDialog.new()
@@ -11743,9 +11746,26 @@ func _viewer_status(text: String) -> void:
 		_status(text)
 
 
+## The status line's bottom above the window's: the viewer's, and in a game above the skill bar
+## (ours). A game's message goes after STATUS_KEEP seconds (ours), unless another took its place.
+const STATUS_LIFT := [28.0, 78.0]
+const STATUS_KEEP := 4.0
+var status_serial := 0
+
+
 func _status(text: String) -> void:
 	status_label.text = text
 	print(text)
+	var game := not current_hero.is_empty()
+	var lift: float = STATUS_LIFT[1] if game else STATUS_LIFT[0]
+	status_label.offset_top = -lift
+	status_label.offset_bottom = -lift
+	status_serial += 1
+	if game and not text.is_empty() and is_inside_tree():
+		var serial := status_serial
+		get_tree().create_timer(STATUS_KEEP).timeout.connect(func() -> void:
+			if status_serial == serial and not current_hero.is_empty():
+				status_label.text = "")
 
 
 func _setting(key: String, default: Variant) -> Variant:

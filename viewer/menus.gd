@@ -1891,8 +1891,9 @@ func _use_game_options() -> void:
 	options.add_child(d)
 	var r: Rect2 = d.canvas_rect("options_dialog_controlsmenusub")
 	var holder := MarginContainer.new()
-	for side: String in ["left", "right", "bottom"]:
+	for side: String in ["left", "bottom"]:
 		holder.add_theme_constant_override("margin_" + side, 26)
+	holder.add_theme_constant_override("margin_right", 44)  # clear of the frame's right edge
 	holder.add_theme_constant_override("margin_top", 30)
 	holder.add_child(content)
 	options_holder = holder

@@ -56,7 +56,10 @@ const AFFIX_TABLE := "1xx_AffixList.gam"
 ## share); gold_find: Gold_Find (a share); sockets: Sockets.
 const AFFIX_STATS := {1203: "strength", 1204: "dexterity", 1205: "intelligence", 1206: "vitality",
 		34: "armor", 135: "life_percent", 239: "damage_bonus", 347: "life_on_hit", 78: "xp_bonus",
-		50: "gold_find", 386: "sockets"}
+		50: "gold_find", 386: "sockets",
+		# a weapon's bleed on hit (Switch attribute ids, d3sno's attribute table): its chance, damage
+		# base and delta (Weapon_On_Hit_Bleed_Proc_Chance / _Damage_Base / _Damage_Delta)
+		1143: "bleed_chance", 1144: "bleed_damage", 1145: "bleed_delta"}
 ## Resistances: attribute 93 with the damage type as its parameter (0 physical, 1 fire, 2 lightning,
 ## 3 cold, 4 poison, 5 arcane, 6 holy: read from the affixes' names, PhysicalResist ... ArcaneResist),
 ## and 96 for every type (ResistAll). Stat names resist_<type> and resist_all.
@@ -75,7 +78,7 @@ static func stat_name(attr: Dictionary) -> String:
 
 
 ## The stats kept as shares (not rounded to whole numbers).
-const SHARE_STATS := ["life_percent", "xp_bonus", "gold_find"]
+const SHARE_STATS := ["life_percent", "xp_bonus", "gold_find", "bleed_chance"]
 const QUALITY_ODDS := [0.55, 0.9]  # below the first: normal; below the second: magic; else rare
 
 const LEVEL_SLACK := 2

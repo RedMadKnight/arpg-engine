@@ -3495,6 +3495,31 @@ func _switcher_trail(g: Object, kind := "physical") -> Dictionary:
 static var element_rx := RegEx.create_from_string("(Fire|Cold|Lightning|Poison|Arcane|Holy)D\\b")
 
 
+## A blow of the hero's may make the foe bleed: the worn weapons' bleed chance (affix 1xx_Bleed), its
+## damage from base to base + delta, spread over the globals' bleed duration (2 s) in ticks of
+## BLEED_TICK. A new bleed replaces the one running.
+const BLEED_TICK := 0.5  # seconds (ours)
+
+
+func _maybe_bleed(piece: Node3D) -> void:
+	var gear := gear_stats()
+	var chance := float(gear.get("bleed_chance", 0.0))
+	if chance <= 0.0 or randf() >= chance:
+		return
+	var total := float(gear.get("bleed_damage", 0)) + randf() * float(gear.get("bleed_delta", 0))
+	var seconds := maxf(global_value("bleed_duration", 2.0), BLEED_TICK)
+	if total <= 0.0:
+		return
+	var ticks := maxi(1, int(round(seconds / BLEED_TICK)))
+	var id := int(piece.get_meta("bleed_id", 0)) + 1
+	piece.set_meta("bleed_id", id)
+	piece.set_meta("bleeding_until", _now() + seconds)
+	for i in ticks:
+		get_tree().create_timer(BLEED_TICK * (i + 1)).timeout.connect(func() -> void:
+			if is_instance_valid(piece) and not piece.get_meta("dead", false) and int(piece.get_meta("bleed_id", 0)) == id:
+				hurt_foe(piece, total / ticks, true, "bleed"))
+
+
 ## The kind of damage the hero's blow deals: its weapons' (the first of the hands' that is not physical).
 func _blow_kind() -> String:
 	for slot: int in [3, 4]:
@@ -3983,7 +4008,7 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "") -> voi
 	var top: float = _life_top(piece)
 	if piece.get_meta("invulnerable", false):  # a script's ActorSetInvulnerable (a boss between phases)
 		return
-	if by_hero and randf() < float(hero_stats.get("crit_chance", 0.0)):  # a critical hit (the class's chance)
+	if by_hero and kind != "bleed" and randf() < float(hero_stats.get("crit_chance", 0.0)):  # a critical hit (the class's chance; not a bleed's tick)
 		damage *= global_value("player_crit_damage", 1.0)  # the globals' 1.5
 		piece.set_meta("crit_at", _now())
 	if kind == "cold":  # a cold blow chills: slower by the globals' magnitude, for their duration
@@ -3993,6 +4018,10 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "") -> voi
 	var before := float(piece.get_meta("life", top))
 	var life := before - dealt
 	piece.set_meta("life", life)
+	if life <= 0.0 and by_hero and -life >= top:  # overkill: beyond its life by its whole life (ours)
+		piece.set_meta("overkill", true)
+	if by_hero and kind != "bleed" and life > 0.0:
+		_maybe_bleed(piece)
 	if scripting.get("g") != null and top > 0.0:  # the scripts' Actor Health Entered Range (bosses' phases)
 		scripting.call("health_changed", piece, before / top, maxf(life, 0.0) / top)
 	_show_target(piece, life, top)
@@ -4816,6 +4845,8 @@ func _reward(g: Object, piece: Node3D) -> void:
 			else global_value("base_globe_drop_chance", GLOBE_CHANCE)
 	if blow_spends:  # killed by a skill that costs: the spender's chance too
 		globe = 1.0 - (1.0 - globe) * (1.0 - global_value("spender_globe_drop_chance", 0.0))
+	if piece.get_meta("overkill", false):  # killed by far more than its life: the overkill chance too
+		globe = 1.0 - (1.0 - globe) * (1.0 - global_value("overkill_globe_drop_chance", 0.0))
 	if randf() < globe:
 		_drop_globe(g, piece.position)
 	var mon := String((g.call("actor_info", String(piece.get_meta("actor", ""))) as Dictionary).get("monster", ""))

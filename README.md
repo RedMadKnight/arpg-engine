@@ -462,8 +462,11 @@ chills: a foe walks 60% slower for 3 s, the hero 40% for 2 s; no skill's cooldow
 minimum (0.5 s); a kill by a skill that costs adds the spender's globe chance (7.5%); gold and globes
 are taken within the gold pickup radius (3); a dead hero stands again after the ghost time (3 s).
 Ours still: the base legendary chance, a globe's heal, the minions', uniques' and bosses' damage and
-experience multipliers. Read but not used yet: bleeding (nothing bleeds yet), the overkill globe
-chance (no overkill counted), the resurrection timers (no follower dies yet).
+experience multipliers. A worn weapon's bleed affix (1xx_Bleed: Switch attributes 1143 chance, 1144
+damage base, 1145 delta) makes a struck foe bleed its damage over the globals' bleed duration (2 s, in
+ticks of 0.5 s, ours). A kill whose blow goes beyond the foe's life by its whole life (our measure
+of overkill) adds the overkill globe chance (15%). Read but not used yet: the resurrection timers
+(no follower dies yet).
 
 **Skills by level, bound keys, the potion belt**: the bar holds only the skills the hero's level has
 unlocked (each skill's unlock level from the class's kit); a level up puts newly unlocked ones in

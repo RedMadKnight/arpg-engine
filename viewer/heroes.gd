@@ -196,6 +196,17 @@ static func read(id: String) -> Dictionary:
 		hero["rift_best"] = int(side["rift_best"])
 	if side.has("gem_ranks"):
 		hero["gem_ranks"] = (side["gem_ranks"] as Dictionary).duplicate()
+	# the artisans: their levels (artisan.gd), the recipes learned from plans, the looks unlocked
+	# (main.gd), and which artisans the game's scripts have unlocked (UnlockCrafter; a hero saved
+	# before that has none: all of them, as it had)
+	for k: String in ["recipes", "looks", "crafters"]:  # gbids and numbers: whole (JSON reads floats)
+		if side[k] is Array if side.has(k) else false:
+			hero[k] = (side[k] as Array).map(func(x: Variant) -> int: return int(x))
+	if side.get("artisans") is Dictionary:
+		var levels := {}
+		for c: String in side["artisans"]:
+			levels[c] = int(side["artisans"][c])
+		hero["artisans"] = levels
 	hero["act_reached"] = int(side.get("act_reached", 0))  # the films of the acts played (main.gd)
 	hero["first_kills"] = side.get("first_kills", {})  # the bosses and uniques killed once (main.gd)
 	hero["follower"] = String(side.get("follower", ""))  # the follower hired (main.gd FOLLOWERS)
@@ -253,7 +264,7 @@ static func remove(id: String) -> void:
 static func create(name: String, actor: String, hardcore := false) -> Dictionary:
 	var now := _now()
 	var hero := {"name": name, "actor": actor, "level": 1, "xp": 0, "gold": 0, "carried": [], "equipped": {},
-			"skills": [], "difficulty": 0, "world": "", "started": false, "created": now, "played": now,
+			"skills": [], "difficulty": 0, "world": "", "started": false, "created": now, "played": now, "crafters": [],
 			"quests": [], "hardcore": hardcore, "dead": false}
 	write(hero)
 	return hero
@@ -372,6 +383,9 @@ static func _fill_record(rec: Dictionary, hero: Dictionary) -> Dictionary:
 		side["rift_best"] = int(hero["rift_best"])
 	if hero.has("gem_ranks"):  # the legendary gems' ranks, by item name (legendary_gems.gd)
 		side["gem_ranks"] = (hero["gem_ranks"] as Dictionary).duplicate()
+	for k: String in ["artisans", "recipes", "looks", "crafters"]:  # the artisans' (see read)
+		if hero.has(k):
+			side[k] = hero[k].duplicate() if hero[k] is Array or hero[k] is Dictionary else hero[k]
 	if hero.has("heard"):
 		side["heard"] = (hero["heard"] as Array).map(func(c: Variant) -> String: return String(c))
 	if hero.has("flags"):

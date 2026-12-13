@@ -7952,14 +7952,34 @@ func _open_shop(piece: Node3D) -> bool:
 	return true
 
 
+## The artisans the game's scripts unlock (Hydra UnlockCrafter: Blacksmith_SKCrownGrant once the
+## Skeleton King's crown is given, Blacksmith_GrantItems' failsafe, Jeweler_Upgrade_1 in the quest range
+## A2_JewelerUnlock, Mystic_Upgrade_Automatic in A1_MysticUnlock, Mystic_Unlock_Automatic in
+## X1_WestmHub_MysticUnlock), kept by the hero ("crafters"; a hero without the key, saved before, has
+## them all). In Adventure Mode all are there: the game's *_Unlock_Automatic scripts unlock each in
+## the open world (ours: at once, as their actors are not in the adventure town).
+func crafter_unlocked(kind: int) -> bool:
+	return adventure_mode or not current_hero.has("crafters") or (current_hero["crafters"] as Array).has(kind)
+
+
+func unlock_crafter(kind: int) -> void:
+	if kind < 0 or crafter_unlocked(kind):
+		return
+	(current_hero["crafters"] as Array).append(kind)
+	_save_hero()
+	var name: String = ArtisanLib.CRAFTERS.get(kind, "")
+	if not name.is_empty():
+		_status("%s: %s" % [_word(name), _word("Unlocked")])
+
+
 ## An artisan's window (artisan.gd) for the blacksmith, jeweler or mystic clicked, or for the artisan
 ## standing nearest a station of theirs (PT_Blacksmith_RepairShortcut and the like): false for others.
 func _open_artisan(piece: Node3D) -> bool:
 	if artisan_panel == null or loot == null:
 		return false
 	var kind := ArtisanLib.crafter_of(String(piece.get_meta("actor", "")))
-	if kind < 0:
-		return false
+	if kind < 0 or not crafter_unlocked(kind):
+		return false  # not unlocked yet by the game's scripts: the artisan only talks
 	var who := piece
 	if String(piece.get_meta("actor", "")).containsn("shortcut"):
 		var near := INF

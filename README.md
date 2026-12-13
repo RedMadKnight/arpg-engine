@@ -468,6 +468,17 @@ GameGetLootRunProgressPercent and DungeonFinderGetTieredLevel answer from the ri
 minutes, one tier per clear, globes counted at once, the measure at the hero's level. Not done: the
 keys, the legendary drop bonus, blood shards.
 
+**Artisans unlocked by the game's scripts.** The blacksmith, the jeweler and the mystic open their
+windows only once the game's scripts unlock them (Hydra UnlockCrafter: Blacksmith_SKCrownGrant when
+the Skeleton King's crown is given, Blacksmith_GrantItems' failsafe, Jeweler_Upgrade_1 in the quest
+range A2_JewelerUnlock, Mystic_Upgrade_Automatic in A1_MysticUnlock, Mystic_Unlock_Automatic in
+X1_WestmHub_MysticUnlock); IsCrafterUnlocked answers from it, and the crafter types are d3sno's
+(0 blacksmith, 1 jeweler, 2 mystic, 3 Horadrim, 4 jewel upgrade). Until then the artisan only talks.
+The unlocks are kept by the hero (side file "crafters"; a hero saved before has them all), as are now
+the artisans' levels, the recipes learned from plans and the looks unlocked, which were not saved
+before. Ours: per hero (the game keeps its artisans by account), and in Adventure Mode all of them at
+once (the game's *_Unlock_Automatic scripts unlock each in the open world).
+
 **Legendary gems** (viewer/legendary_gems.gd). The 22 gems of Items_Legendary.gam (Unique_Gem_001_x1
 ... 022) are known by their upgrade attribute: Item_Power_Passive (1288), its param the gem's power.
 The native module reads a gem's fields (ItemDefinition +0x260 the upgrade attribute and its formula,

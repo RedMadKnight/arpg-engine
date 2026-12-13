@@ -9,6 +9,8 @@
 extends RefCounted
 
 const Lua := preload("res://viewer/lua_vm.gd")
+const CRAFTER_TYPES := {"CRAFTER_TYPE_BLACKSMITH": 0, "CRAFTER_TYPE_JEWEL": 1, "CRAFTER_TYPE_MYSTIC": 2,
+		"CRAFTER_TYPE_HORADRIM": 3, "CRAFTER_TYPE_JEWEL_UPGRADE": 4}
 const MinimapLib := preload("res://viewer/minimap.gd")
 const RopesLib := preload("res://viewer/ropes.gd")
 const ROPE_POSITIONS := {"ROPE_POSITION_DEFAULT": 0, "ROPE_POSITION_PELVIS": 1, "ROPE_POSITION_CHEST": 2,
@@ -326,8 +328,17 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 		return [])
 	h.set_value("BossEncounterIsComplete", func(a: Array) -> Array:
 		return [quests.get("flags").has("boss:" + Lua.to_text(Lua._arg(a, 0)))])
-	h.set_value("UnlockCrafter", noted.call("UnlockCrafter"))
-	h.set_value("IsCrafterUnlocked", func(_a: Array) -> Array: return [true])  # ours are always there
+	# the artisans the hero has (main.gd unlock_crafter): the crafter types by number (d3sno's crafter
+	# list: 0 blacksmith, 1 jeweler, 2 mystic, 3 Horadrim, 4 jewel upgrade) or by name
+	for k: String in CRAFTER_TYPES:
+		h.set_value(k, float(CRAFTER_TYPES[k]))
+	var crafter_of := func(v: Variant) -> int:
+		return int(v) if v is float or v is int else int(CRAFTER_TYPES.get(Lua.to_text(v), -1))
+	h.set_value("UnlockCrafter", func(a: Array) -> Array:
+		main.call("unlock_crafter", crafter_of.call(Lua._arg(a, 1)))
+		return [])
+	h.set_value("IsCrafterUnlocked", func(a: Array) -> Array:
+		return [bool(main.call("crafter_unlocked", crafter_of.call(Lua._arg(a, 1))))])
 	h.set_value("QuestReset", noted.call("QuestReset"))
 	h.set_value("QuestLoad", noted.call("QuestLoad"))
 	h.set_value("QuestGetQuestType", zero)

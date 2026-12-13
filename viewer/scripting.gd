@@ -689,6 +689,8 @@ func _vm(path: String) -> Dictionary:
 			return {}
 		var vm := Lua.new()
 		vm.globals.set_value("Hydra", hydra)
+		for k: String in HydraMore.CRAFTER_TYPES:  # the crafter types, should a script read them bare
+			vm.globals.set_value(k, float(HydraMore.CRAFTER_TYPES[k]))
 		_load_library(vm)
 		var th := vm.start(vm.load_chunk(info["chunk"]), [], path)
 		vm.resume(th)

@@ -1397,7 +1397,7 @@ func _build_hydra() -> void:
 			return [null]
 	# the game
 	h.set_value("GameIsConsole", func(_a: Array) -> Array: return [true])
-	h.set_value("GameIsOpenWorld", func(_a: Array) -> Array: return [false])
+	h.set_value("GameIsOpenWorld", func(_a: Array) -> Array: return [bool(main.get("adventure_mode"))])  # Adventure Mode
 	h.set_value("GameIsSeasonal", func(_a: Array) -> Array: return [false])
 	h.set_value("PlayerGetNumInGame", func(_a: Array) -> Array: return [1.0])
 	h.set_value("TraceScreen", func(a: Array) -> Array:

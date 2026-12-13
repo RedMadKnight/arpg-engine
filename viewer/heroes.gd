@@ -190,6 +190,8 @@ static func read(id: String) -> Dictionary:
 	hero["heard"] = side.get("heard", [])  # the conversations heard (quests.gd heard)
 	hero["used"] = side.get("used", {})  # things opened or broken, by place (main.gd used_things)
 	hero["came_from"] = String(side.get("came_from", ""))
+	if side.has("adventure_world"):
+		hero["adventure_world"] = String(side["adventure_world"])
 	hero["act_reached"] = int(side.get("act_reached", 0))  # the films of the acts played (main.gd)
 	hero["first_kills"] = side.get("first_kills", {})  # the bosses and uniques killed once (main.gd)
 	hero["follower"] = String(side.get("follower", ""))  # the follower hired (main.gd FOLLOWERS)
@@ -360,6 +362,8 @@ static func _fill_record(rec: Dictionary, hero: Dictionary) -> Dictionary:
 		side["first_kills"] = hero["first_kills"]
 	if not String(hero.get("came_from", "")).is_empty():
 		side["came_from"] = String(hero["came_from"])
+	if hero.has("adventure_world"):  # where the hero was in Adventure Mode (main.gd)
+		side["adventure_world"] = String(hero["adventure_world"])
 	if hero.has("heard"):
 		side["heard"] = (hero["heard"] as Array).map(func(c: Variant) -> String: return String(c))
 	if hero.has("flags"):

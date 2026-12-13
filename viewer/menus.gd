@@ -939,6 +939,9 @@ func _build_heroes() -> void:
 			notice("%s: %s" % [String(chosen_hero.get("name", "")), UiDialogLib.text_of_key("Bnet_HeroSelect:HardcoreDead")])
 			return
 		if not chosen_hero.is_empty():
+			chosen_hero = HeroesLib.read(String(chosen_hero.get("id", "")))  # as saved, not as last played
+			if game_mode == "adventure":
+				chosen_hero["mode"] = "adventure"
 			show_loading("", int(chosen_hero.get("act", 0)))  # drawn before the world is built
 			await get_tree().process_frame
 			await get_tree().process_frame
@@ -1148,7 +1151,8 @@ func open_heroes() -> void:
 		select_dialog.set_text("statDifficultyTextValue", _level_name(difficulty_names.map(func(n: String) -> Array: return [n]),
 				level) if level >= 0 and level < difficulty_names.size() else "")
 		select_dialog.set_text("statPlayTimeValue", "")
-		select_dialog.set_text("statGameMode", "")
+		select_dialog.set_text("statGameMode", UiDialogLib.text_of_key("Bnet_GameSettings:AdventureModeFull")
+				if game_mode == "adventure" else "")
 
 
 ## The title of the quest a hero last played (its saved quests' last, Quest_<name>.stl "Name" in the
@@ -1783,6 +1787,10 @@ func _use_game_heroes() -> void:
 		(b as Control).custom_minimum_size = Vector2(238, 36)
 
 
+## The mode the start screen chose: "" the campaign (Single Player), "adventure" Adventure Mode.
+var game_mode := ""
+
+
 ## Whether the hero being made is Hardcore (one life: a death ends it), ticked in Create New Hero.
 var pick_hardcore := false
 var hardcore_dialog: Control = null
@@ -1888,9 +1896,15 @@ func _use_game_start() -> void:
 	d.on("manageAccountButton", func() -> void: dev_tools_requested.emit())
 	d.set_text("manageAccountButton", tr_word("Developer Tools"))
 	d.on("exitButton", func() -> void: quit_requested.emit())
-	var single := _menu_button("Single Player", func() -> void: open_heroes())
-	var multi := _menu_button("Multiplayer", func() -> void: notice(tr_word("Not supported yet")))
-	start_words = [single, multi]  # in the game's dialog, which _localize leaves alone: done here
+	var single := _menu_button("Single Player", func() -> void:
+		game_mode = ""
+		open_heroes())
+	var adventure_word := UiDialogLib.text_of_key("Bnet_GameSettings:AdventureModeFull")
+	var multi := _menu_button(adventure_word if not adventure_word.is_empty() else "Adventure Mode", func() -> void:
+		game_mode = "adventure"  # Adventure Mode: the hero chosen next plays it (main.gd)
+		open_heroes())
+	multi.set_meta("no_tr", true)
+	start_words = [single]  # in the game's dialog, which _localize leaves alone: done here
 	for b: Button in start_words:
 		b.set_meta("en", b.text)
 		b.text = tr_word(b.text)

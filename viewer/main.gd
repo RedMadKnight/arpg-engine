@@ -2169,6 +2169,25 @@ const HeroesLib := preload("res://viewer/heroes.gd")
 ## The campaign's first place: Act I's Tristram outskirts, New Tristram's world (it takes over a
 ## minute to build; the loading screen shows meanwhile).
 const FIRST_WORLD := "Worlds\\trOUT_Town.wrl"
+## Adventure Mode (the start screen's button in place of Multiplayer): the hero starts in the game's
+## adventure town of act 1 (X1_Tristram_Adventure_Mode_Hub, New Tristram's place in it), every
+## waypoint of every act open; no story: its quests rest, the adventure mode's quest range
+## (x1_OpenWorld, its quest Assigned) holds, so the adventure mode's actors, portals and markers are
+## there; spawn conditions see the open world's act (3000); the scripts' GameIsOpenWorld is true. The
+## hero's campaign (its world, quests, flags, waypoints, save point) is kept as it was: the save
+## writes it back untouched, the adventure's world apart (adventure_world).
+const ADVENTURE_HUB := "Worlds\\X1_Tristram_Adventure_Mode_Hub.wrl"
+const OPEN_WORLD_QUEST := "Quest\\x1_OpenWorld_quest.qst"
+const OPEN_WORLD_STEP := 2  # Assigned
+const OPEN_WORLD_ACT := 3000
+const CAMPAIGN_KEYS := ["world", "quests", "flags", "heard", "waypoints", "save_point", "came_from",
+		"started", "scenes_done", "act_reached", "act"]
+var adventure_mode := false
+
+
+## A world as the mode plays it: New Tristram is the adventure town in Adventure Mode.
+func _mode_world(world: String) -> String:
+	return ADVENTURE_HUB if adventure_mode and world == FIRST_WORLD else world
 ## A new hero's place: the world's Start_Location_Team_0 marker numbered 0 (tag Entrance Name); in
 ## trOUT_Town the one above New Tristram's east side.
 const FIRST_START_MARKER := "Start_Location_Team_0"
@@ -3174,6 +3193,8 @@ func _travel_world(world: String, setup: Callable) -> void:
 ## The act the hero is in: that of the world shown's waypoints, else the last one it was in (saved).
 func _hero_act() -> int:
 	var here := String(current_hero.get("world", ""))
+	if here == ADVENTURE_HUB:
+		return 0
 	if waypoint_panel != null:
 		for p: Dictionary in waypoint_panel.places:
 			if String(p["world"]) == here:
@@ -3198,6 +3219,10 @@ func _town_of_act(act: int) -> Dictionary:
 		return {}
 	for p: Dictionary in waypoint_panel.places:
 		if int(p["act"]) == act:
+			if adventure_mode and String(p["world"]) == FIRST_WORLD:
+				var town := p.duplicate()
+				town["world"] = ADVENTURE_HUB
+				return town
 			return p
 	return {}
 
@@ -3225,13 +3250,13 @@ func _portal_left_out(g: Object, actor: String, m: Dictionary) -> String:
 	var info: Dictionary = g.call("actor_info", actor)
 	if int(info.get("gizmo_type", -1)) == GIZMO_HEARTH:
 		return "hearth"
-	if int((m.get("tags", {}) as Dictionary).get(0x806, 0)) != 0:
+	if int((m.get("tags", {}) as Dictionary).get(0x806, 0)) != 0 and not adventure_mode:
 		return "story"
-	if String(m.get("quest_range", "")).containsn("OpenWorld"):
+	if String(m.get("quest_range", "")).containsn("OpenWorld") and not adventure_mode:
 		return "adventure"
 	var dest := String(m.get("dest_world", "")).to_lower()
 	for w: String in HIDDEN_PORTAL_WORLDS:
-		if dest.contains(w):
+		if dest.contains(w) and not (adventure_mode and w == "adventure_mode"):
 			return "other"
 	return ""
 
@@ -5407,6 +5432,21 @@ func _hero_classes(g: Object) -> Array:
 ## hero's level, items, skills and difficulty as saved.
 func _play_hero(hero: Dictionary) -> void:
 	_save_hero()
+	if String(hero.get("mode", "")) == "adventure" and not hero.has("campaign"):
+		var kept := {}  # the campaign as saved, written back by _save_hero
+		for k: String in CAMPAIGN_KEYS:
+			if hero.has(k):
+				kept[k] = hero[k].duplicate(true) if (hero[k] is Array or hero[k] is Dictionary) else hero[k]
+		hero["campaign"] = kept
+		hero["world"] = String(hero.get("adventure_world", "")) if not String(hero.get("adventure_world", "")).is_empty() \
+				else ADVENTURE_HUB
+		hero["quests"] = [{"quest": OPEN_WORLD_QUEST, "step": OPEN_WORLD_STEP}]
+		hero["flags"] = []
+		hero["heard"] = []
+		hero["started"] = true
+		hero.erase("save_point")
+		hero.erase("came_from")
+	adventure_mode = hero.has("campaign")
 	current_hero = hero
 	# a new game: the generated worlds are laid out afresh (new seeds, so their encounters and
 	# population roll again too) and their maps are unexplored; within one game a layout stays
@@ -6020,13 +6060,13 @@ func _open_waypoints() -> void:
 	var g := _native_game()
 	if g == null:
 		return
-	waypoint_panel.call("open", g, name_locale, reached_waypoints, waypoints_all, _waypoint_here())
+	waypoint_panel.call("open", g, name_locale, reached_waypoints, waypoints_all or adventure_mode, _waypoint_here())
 
 
 ## Travels to a waypoint: in this world the hero is moved there; another world is built and the hero
 ## appears beside its waypoint (or at the world's start when our build has no such waypoint actor).
 func _travel_to_waypoint(place: Dictionary) -> void:
-	var world := String(place["world"])
+	var world := _mode_world(String(place["world"]))
 	var area := String(place["area"])
 	if current_hero.is_empty() or walker == null:
 		_status("waypoints are used by a hero being played")
@@ -6074,6 +6114,8 @@ const ADVENTURE_ACTOR_WORDS := ["openworld", "adventuremode", "x1_lr_"]
 
 
 func _campaign_marks(marks: Array) -> Array:
+	if adventure_mode:  # Adventure Mode: its own actors stay
+		return marks
 	var adventure := {}
 	for m: Dictionary in marks:
 		var label := int(m.get("label", -1))
@@ -6096,7 +6138,7 @@ func _campaign_marks(marks: Array) -> Array:
 ## (x1_OpenWorld), the campaign being what is played.
 func _add_way(m: Dictionary) -> void:
 	var tags: Dictionary = m.get("tags", {})
-	if int(tags.get(0x806, 0)) != 0 or String(m.get("quest_range", "")).contains("OpenWorld"):
+	if not adventure_mode and (int(tags.get(0x806, 0)) != 0 or String(m.get("quest_range", "")).contains("OpenWorld")):
 		return
 	var at: Vector3 = m["position"]
 	var area := _way_area(m)
@@ -6457,10 +6499,10 @@ func _spawn_condition_met(g: Object, handle: int) -> bool:
 			c["adventure"] = bool(info.get("adventure", false))
 		spawn_conditions[handle] = c
 	var c: Dictionary = spawn_conditions[handle]
-	if c.is_empty() or bool(c["adventure"]) or not (c["others"] as Array).is_empty():
+	if c.is_empty() or (bool(c["adventure"]) and not adventure_mode) or not (c["others"] as Array).is_empty():
 		return false
 	var acts: Array = c["acts"]
-	var act := _hero_act() * 100
+	var act := OPEN_WORLD_ACT if adventure_mode else _hero_act() * 100
 	if not acts.is_empty() and (act < int(acts[0]) or act > int(acts[1])):
 		return false
 	return (c["game_flags"] as Array).all(func(f: String) -> bool: return quests != null and quests.flags.has(f))
@@ -7045,6 +7087,19 @@ func _save_hero() -> void:
 		current_hero.erase("spawned")  # spawners start afresh with the world, as its monsters do
 		current_hero["scenes_done"] = (scripting.get("conductors_done") as Dictionary).keys()
 	current_hero["played"] = int(Time.get_unix_time_from_system())
+	if current_hero.has("campaign"):  # Adventure Mode: the campaign written back as it was
+		var out := current_hero.duplicate()
+		out["adventure_world"] = String(current_hero.get("world", ""))
+		var kept: Dictionary = current_hero["campaign"]
+		for k: String in CAMPAIGN_KEYS:
+			if kept.has(k):
+				out[k] = kept[k]
+			else:
+				out.erase(k)
+		out.erase("campaign")
+		out.erase("mode")
+		HeroesLib.write(out)
+		return
 	HeroesLib.write(current_hero)
 
 

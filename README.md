@@ -424,6 +424,16 @@ buff effects for 120 seconds: Blessed (damage taken x0.75), Enlightened (+25% ex
 Frenzied (attack speed x1.25), Hoarder (kills spill gold), Reloaded (skills cost nothing). The well
 fills the hero's life and fills again a minute later.
 
+**Adventure Mode.** The start screen's second button is the game's Adventure Mode (in place of
+Multiplayer). The hero chosen next starts in the game's adventure town of act 1
+(X1_Tristram_Adventure_Mode_Hub: Tyrael, Lorath Nahr, the Nephalem obelisk), and every waypoint of every
+act is open. The story's quests rest. The adventure mode's quest range (x1_OpenWorld, its quest
+Assigned) holds, so its actors, portals and markers are placed, and the campaign's portals tagged
+Disabled in Story Mode Games are open. Spawn conditions see the open world's act (3000), and the
+scripts' GameIsOpenWorld is true. The hero's campaign (its world, quests, flags, waypoints, save point)
+is saved untouched, and the adventure's world is kept apart (adventure_world). Bounties and rifts are
+not done yet.
+
 **Death, rising and Hardcore.** A dead hero falls with the fall of the blow's kind when its anim set has
 one (Death - Cold, - Fire, - Lightning, - Poison, - Arcane, - Holy; else Death 1). It rises at its
 start: the heroes' sets have no Resurrection, so its fall plays backwards (ours). For the globals'

@@ -38,6 +38,7 @@ func _run() -> void:
 	_reparent_checks()
 	_native_hardpoint_checks()
 	_lua_checks()
+	_smooth_path_checks()
 	check(ExportIndex.link(null).is_empty(), "a null link is empty")
 	check(ExportIndex.missing_data(index.read_json("acr", 9101), app_json) == "", "the fixture export has every field the viewer uses")
 	check(ExportIndex.missing_data({"looks": []}, null).contains("0.29"), "no appearance JSON: older than 0.29")
@@ -180,6 +181,35 @@ func _dungeon() -> void:
 
 ## Hardpoints of a mesh read directly, named by their hash (Attachments.native_json).
 ## lua_vm.gd on a hand-built function: (a, b) -> Host(a + b), where Host answers at once or suspends.
+## Straight walking: an open floor gives one straight line (a point per square on it), a wall
+## across it is walked round without its corner being cut, a step too high is not walked over.
+func _smooth_path_checks() -> void:
+	var w := 12
+	var flags := PackedInt32Array()
+	var zs := PackedFloat32Array()
+	for y in w:
+		for x in w:
+			flags.append(0 if x == 6 and y < 9 else 1)  # a wall from the bottom up to row 8
+			zs.append(0.0)
+	var map := WalkMap.new()
+	map.build([[Transform3D.IDENTITY, {"width": w, "height": w, "square": 2.5, "flags": flags, "heights": zs}]])
+	var open := map.find_path(map.centre_of(Vector2i(1, 10)), map.centre_of(Vector2i(10, 11)))
+	var straight := true
+	for p: Vector3 in open:
+		var t := (p.x - open[0].x) / (open[open.size() - 1].x - open[0].x)
+		straight = straight and absf(open[0].y + t * (open[open.size() - 1].y - open[0].y) - p.y) < 0.01
+	check(open.size() == 11 and straight, "open floor: one straight line, a point a square (%d)" % open.size())
+	var round := map.find_path(map.centre_of(Vector2i(2, 2)), map.centre_of(Vector2i(10, 2)))
+	var through := false
+	for i in range(1, round.size()):
+		through = through or not map.line_clear(round[i - 1], round[i])
+	check(round.size() > 2 and not through and round.size() < 40, "round the wall, no corner cut (%d points)" % round.size())
+	zs[11 * w + 5] = 5.0  # a step up on the top row
+	var map2 := WalkMap.new()
+	map2.build([[Transform3D.IDENTITY, {"width": w, "height": w, "square": 2.5, "flags": flags, "heights": zs}]])
+	check(not map2.line_clear(map2.centre_of(Vector2i(1, 11)), map2.centre_of(Vector2i(10, 11))), "a step too high is no straight way")
+
+
 func _lua_checks() -> void:
 	var Lua := preload("res://viewer/lua_vm.gd")
 	var abc := func(op: int, a: int, b: int, c: int) -> int: return op | a << 6 | c << 14 | b << 23

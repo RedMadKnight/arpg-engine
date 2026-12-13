@@ -179,7 +179,79 @@ func find_path(from: Vector3, to: Vector3) -> PackedVector3Array:
 		return out
 	for key: Vector2i in astar.get_id_path(a, b, true):
 		out.append(centre_of(key))
+	return smooth(out)
+
+
+## Straight lines in place of the squares' zigzag (ours): from each kept point, the farthest of the
+## next LOOK_AHEAD points (found by halving) that a body of CLEARANCE either side reaches over open
+## squares only (no wall, no object, no step higher than STEP_UP between neighbouring samples) is the
+## next; the lines are then given a
+## point each square, on its ground, so whoever walks them follows the floor's height.
+const CLEARANCE := 0.9  # game units either side of the line (a body's half width; ours)
+const LOOK_AHEAD := 24  # path points tried ahead of each kept one (bounds the work on long ways; ours)
+const STEP_UP := 2.0    # game units of height between samples 0.4 square apart (ours)
+
+
+func smooth(path: PackedVector3Array) -> PackedVector3Array:
+	if path.size() < 3:
+		return path
+	var kept := PackedVector3Array([path[0]])
+	var i := 0
+	while i < path.size() - 1:
+		var lo := i + 1  # clear (a step to a side square)
+		var hi := mini(path.size() - 1, i + LOOK_AHEAD)
+		if line_clear(path[i], path[hi]):
+			lo = hi
+		else:  # halving between the last clear point and the first one found blocked
+			while hi - lo > 1:
+				var mid := (lo + hi) / 2
+				if line_clear(path[i], path[mid]):
+					lo = mid
+				else:
+					hi = mid
+		var j := lo
+		kept.append(path[j])
+		i = j
+	var out := PackedVector3Array([kept[0]])
+	for k in range(1, kept.size()):
+		var a := kept[k - 1]
+		var b := kept[k]
+		var n := maxi(1, ceili(Vector2(b.x - a.x, b.y - a.y).length() / square))
+		for s in range(1, n):
+			var p := a.lerp(b, float(s) / n)
+			var z := height_at(p)
+			out.append(Vector3(p.x, p.y, z if not is_nan(z) else p.z))
+		out.append(b)
 	return out
+
+
+func _passable(key: Vector2i) -> bool:
+	return astar.is_in_boundsv(key) and not astar.is_point_solid(key)
+
+
+## Whether a body walks straight from `a` to `b`: the line and its two sides CLEARANCE away all over
+## passable squares, the ground never rising or falling more than STEP_UP between samples.
+func line_clear(a: Vector3, b: Vector3) -> bool:
+	var d := Vector2(b.x - a.x, b.y - a.y)
+	var length := d.length()
+	if length < 0.01:
+		return true
+	var side := Vector2(-d.y, d.x) / length * CLEARANCE
+	var n := ceili(length / (square * 0.4))
+	var last := NAN
+	for s in n + 1:
+		var c := Vector2(a.x, a.y) + d * (float(s) / n)
+		for off: Vector2 in [Vector2.ZERO, side, -side]:
+			var q := c + off
+			if not _passable(Vector2i(floori(q.x / square), floori(q.y / square))):
+				return false
+		var z: float = heights.get(Vector2i(floori(c.x / square), floori(c.y / square)), NAN)
+		if is_nan(z):
+			return false
+		if not is_nan(last) and absf(z - last) > STEP_UP:
+			return false
+		last = z
+	return true
 
 
 ## A flat quad per walkable square, slightly above its ground, as one mesh (game space).

@@ -1209,8 +1209,12 @@ pads of the class at `hp_helm` and the shoulder hardpoints (`Helm_barbM_norm_bas
 `shoulderPad_barbM_norm_base_03_L` and the like, the number rising with the armour: our own pairing),
 with the hair as cut under a helmet. A left click on the ground (without dragging) walks it there
 along an A* path over the walkable squares (`viewer/walk_map.gd`: the grids of all scenes merged into
-one, diagonal steps only past open corners). The merging and the path finding are our own; d3sno
-describes the grids, not how the game moves on them. Characters move at the speed their walk or run
+one, diagonal steps only past open corners), drawn straight where it can be: from each kept point
+the farthest of the next 24 that a body 0.9 units either side reaches over open squares only (no
+wall, no object on the ground, no step over 2 units) is the next, and the straight lines get a point
+per square on its ground, so walkers follow the floor's height. Walls, objects and the other
+characters (each a body of 1.1 units, walked round) are what stop it. The merging, the path finding
+and the straightening are our own; d3sno describes the grids, not how the game moves on them. Characters move at the speed their walk or run
 animation stands for (the permutation's average velocity per tick, 60 ticks a second, as d3sno's
 export moves its travel node; scaled with the actor), so the feet keep pace with the ground. A generated world (scenes chosen when it
 is made) is laid out by our own generator (`viewer/dungeon.gd`) from what d3sno 0.32 reads of its
@@ -1484,7 +1488,9 @@ checks that the fixtures are what the generators write, and runs both test scrip
 2. A whole location (world, scenes, markers, lights) with an isometric camera. (done for static
    worlds; generated worlds laid out by our generator, most of their commands made)
 3. A character on the navigation mesh with collision. (done: navigation and collision read and shown,
-   a hero walks along A* paths; the collision meshes are drawn, not yet used for movement)
+   a hero walks straight lines over the walkable squares, never over a wall, an object on the
+   ground or another character's body; the collision meshes, from which the game's walkable
+   squares are made, serve what falls and the ragdolls)
 4. Actors and monsters with animation sets. (done: placed actors play their idle animation, monsters
    and critters walk around their place, a picked actor plays any animation of its set, the hero
    stands and runs with cross-fades, armed with a weapon of a chosen class and dressed in a chosen

@@ -5235,6 +5235,12 @@ func _hero_classes(g: Object) -> Array:
 func _play_hero(hero: Dictionary) -> void:
 	_save_hero()
 	current_hero = hero
+	# a new game: the generated worlds are laid out afresh (new seeds, so their encounters and
+	# population roll again too) and their maps are unexplored; within one game a layout stays
+	var explored: Dictionary = current_hero.get("explored", {})
+	for w: String in (current_hero.get("dungeons", {}) as Dictionary):
+		explored.erase(w)
+	current_hero["dungeons"] = {}
 	_status("")  # a viewer note left from before (click an actor...) has no place in the game
 	resource_kind = ""  # another hero: its resource starts afresh (_reset_bar)
 	opening_due = true
@@ -6306,8 +6312,8 @@ func _buildable(worlds: Array) -> String:
 
 
 ## A world's scenes and markers (D3Game.world_info). A generated world (no scene list, a generator)
-## is laid out by our generator (dungeon.gd), the same for a hero each time it comes back (the seed is
-## kept with the hero, per world); the portal of the exit tile leads where the exit command says
+## is laid out by our generator (dungeon.gd), the same each time the hero comes back within one game
+## (the seed is kept with the hero, per world, and dropped when a game is loaded: _play_hero); the portal of the exit tile leads where the exit command says
 ## (tags Next Portal World and Next Portal Entrance).
 func _world_layout(g: Object, name: String) -> Dictionary:
 	var w: Dictionary = _while_loading(func() -> Dictionary: return g.call("world_info", name), 0.0)

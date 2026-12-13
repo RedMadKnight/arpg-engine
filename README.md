@@ -1274,8 +1274,10 @@ as it can), a select keeping one child by its select weight, a disabled command 
 of a set tile gets a cell beyond it; every plain cell becomes a tile of its set whose exits are its
 links, and the empty cells around get the filler tile. `world_info(name, placed)` then lays out those
 scenes like a fixed world (markers, lights, navigation), the exit tile's portal leading where the exit
-command says (Next Portal World, Next Portal Entrance). A hero keeps one layout per world (its seed
-in the hero's side file), so a dungeon is the same on the way back. Every level of the cathedral is
+command says (Next Portal World, Next Portal Entrance). A hero keeps one layout per world within a game (its seed
+in the hero's side file), so a dungeon is the same on the way back; loading the hero starts a new game:
+the seeds and those worlds' explored maps are dropped, so each is laid out (and its encounters rolled)
+afresh. Every level of the cathedral is
 laid out with all its commands; of the 362 generated worlds of the Switch build 218 are (the others
 use commands not made yet: custom multi-cell tiles, fields, perimeters). A layout grown from its exit (a1trDun_Level04)
 puts its entrance as far from the exit as it can, like an exit from an entrance. **Encounters** (markers

@@ -1973,6 +1973,14 @@ func tr_word(english: String) -> String:
 func localize(game_words: RefCounted) -> void:
 	words = game_words
 	_localize(self)
+	for b: Button in page_buttons.values():  # a long page name in a smaller font, clear of the button's ends
+		b.remove_theme_font_size_override("font_size")
+		var font := b.get_theme_font("font")
+		var size := b.get_theme_font_size("font_size")
+		while size > 11 and font.get_string_size(b.text, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x \
+				> b.custom_minimum_size.x - 100.0:
+			size -= 1
+		b.add_theme_font_size_override("font_size", size)
 	for b: Button in start_words:
 		if is_instance_valid(b):
 			b.text = tr_word(String(b.get_meta("en", b.text)))

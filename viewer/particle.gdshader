@@ -25,6 +25,11 @@ uniform vec2 scroll = vec2(0.0);   // texture units per second
 uniform vec2 mask_uv_scale = vec2(1.0);  // the alpha texture's own tiling and scroll
 uniform vec2 mask_scroll = vec2(0.0);
 uniform float alpha_multiplier = 1.0;
+uniform float length_scale = 1.0;  // the cards' height times this (ours: a passage's rays drawn longer)
+uniform float fan_angle = 0.0;     // upright cards: each turned up to this (radians) about the vertical, by its
+uniform vec3 fan_centre = vec3(0.0);  // place across the fan: left of this centre to the left (world space)
+uniform float fan_half = 8.0;         // the place across that turns it fully
+uniform float fan_widen = 0.0;     // and this much wider at its ends than at its middle (a fan of rays: ours)
 uniform float colour_multiplier = 1.0;
 
 varying vec2 frame_uv;
@@ -34,10 +39,11 @@ void vertex() {
 	// INSTANCE_CUSTOM: roll (radians), stretch (height / width), frame index, unused
 	float size = length(MODEL_MATRIX[0].xyz);
 	vec2 q = VERTEX.xy;
+	q.x *= 1.0 + fan_widen * abs(VERTEX.y) * 2.0;
 	if (bottom_aligned) {
 		q.y += 0.5;
 	}
-	q.y *= max(INSTANCE_CUSTOM.y, 0.01) * aspect;
+	q.y *= max(INSTANCE_CUSTOM.y, 0.01) * aspect * length_scale;
 	float c = cos(INSTANCE_CUSTOM.x), s = sin(INSTANCE_CUSTOM.x);
 	q = vec2(c * q.x - s * q.y, s * q.x + c * q.y);
 	vec3 centre = MODEL_MATRIX[3].xyz;
@@ -46,6 +52,11 @@ void vertex() {
 		world = (MODEL_MATRIX * vec4(q, 0.0, 1.0)).xyz;
 	} else if (facing == 2) {
 		vec3 up = normalize(MODEL_MATRIX[2].xyz);
+		if (fan_angle != 0.0) {
+			vec3 across = normalize(cross(vec3(0.0, 1.0, 0.0), up));
+			float a = fan_angle * clamp(dot(centre - fan_centre, across) / fan_half, -1.0, 1.0);
+			up = normalize(up * cos(a) + cross(vec3(0.0, 1.0, 0.0), up) * sin(a));
+		}
 		vec3 to_camera = INV_VIEW_MATRIX[3].xyz - centre;
 		vec3 right = normalize(cross(up, to_camera));
 		world = centre + (right * q.x + up * q.y) * size;

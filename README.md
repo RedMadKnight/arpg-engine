@@ -1292,7 +1292,12 @@ quarter (ours): a part fades when its bounds cut a line from the camera to the h
 of sixteen points on two rings around it (12 and 30 units), it does not hold that point itself, and
 it stands upright (its height at least half its narrowest side: walls, arches and pillars, not ground
 on a slope or bushes, which lie flat).
-The check runs every 0.1 s. `world_info(name, placed)` then lays out those
+The check runs every 0.1 s.
+
+A passage's rays (the portals' g_Portal_*Lightrays particles, lying out of the doorway) are drawn five
+times as long, eight times as bright and not softened where they lie over the ground, and spread like a
+fan: a ray turns up to about 30 degrees by its place across the doorway and grows twice as wide at its
+ends (ours). A door the camera sees badly, under a roof, still shows by its rays. `world_info(name, placed)` then lays out those
 scenes like a fixed world (markers, lights, navigation), the exit tile's portal leading where the exit
 command says (Next Portal World, Next Portal Entrance). A hero keeps one layout per world within a game (its seed
 in the hero's side file), so a dungeon is the same on the way back; loading the hero starts a new game:

@@ -236,6 +236,25 @@ const MESH_EMITTERS := [6, 7, 11]
 
 ## Emits from the owner's mesh when the file says so: `owner` the actor's piece, this system its child.
 ## (Which part the sub-object hash names is not known: all its meshes, hidden ones included.)
+## The cards drawn `k` times as tall (the shader's length_scale), their width as it is, `bright` times
+## as opaque and not softened where they near what is behind (rays lying over the ground would fade
+## out along their length), fanned: each card turned up to `fan` radians about the vertical and `widen`
+## times wider at its ends.
+func set_length(k: float, bright := 1.0, fan := 0.0, widen := 0.0) -> void:
+	var draw := get_child(0) as MultiMeshInstance3D if get_child_count() > 0 else null
+	if draw != null and draw.material_override is ShaderMaterial:
+		var m := draw.material_override as ShaderMaterial
+		m.set_shader_parameter("length_scale", k)
+		m.set_shader_parameter("fan_angle", fan)
+		fan_unplaced = fan != 0.0  # its centre set once it stands in the world (_process)
+		m.set_shader_parameter("fan_widen", widen)
+		if bright != 1.0:
+			var a: Variant = m.get_shader_parameter("alpha_multiplier")
+			m.set_shader_parameter("alpha_multiplier", (float(a) if a != null else 1.0) * bright)
+			m.set_shader_parameter("soft_range", 0.0)
+		draw.custom_aabb = AABB(Vector3.ONE * -60.0 * k, Vector3.ONE * 120.0 * k)
+
+
 func emit_from(owner: Node3D) -> void:
 	if int(info["emitter_type"]) in MESH_EMITTERS:
 		var points := PackedVector3Array()
@@ -267,7 +286,14 @@ func start() -> void:
 	sim.call("prepump")
 
 
+var fan_unplaced := false
+
+
 func _process(delta: float) -> void:
+	if fan_unplaced and is_inside_tree() and get_child_count() > 0:
+		fan_unplaced = false
+		((get_child(0) as MultiMeshInstance3D).material_override as ShaderMaterial).set_shader_parameter(
+				"fan_centre", global_position)
 	if not live or not is_visible_in_tree() or global_position.distance_to(centre) > reach:
 		return  # waits as it is (global space, as the camera's target)
 	sim.call("step", minf(delta, 0.1))

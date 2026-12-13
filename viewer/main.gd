@@ -1465,10 +1465,18 @@ func _attach_stand_in(g: Object, piece: Node3D, app: String, e: Array) -> Node3D
 	node.position = _hardpoint_position(g, app, int(e[1]))
 	piece.add_child(node)
 	if node.get_script() == ParticleSystem:
+		if String(e[0]).get_file().to_lower().contains("lightrays"):  # a passage's rays (g_Portal_*Lightrays)
+			node.set_length(PASSAGE_RAYS_LONGER, PASSAGE_RAYS_BRIGHTER, PASSAGE_RAYS_FAN, PASSAGE_RAYS_WIDEN)
 		node.emit_from(piece)
 		node.start()
 	event_stand_ins.append(node)
 	return node
+## A passage's (door's, portal's) rays drawn this many times as long, so the way out shows from a
+## camera that sees little of the doorway (ours).
+const PASSAGE_RAYS_LONGER := 5.0
+const PASSAGE_RAYS_BRIGHTER := 8.0  # and this many times as bright, not softened by the ground
+const PASSAGE_RAYS_FAN := 0.5       # and spread like a fan: each ray turned up to this (radians, ~30 deg)
+const PASSAGE_RAYS_WIDEN := 1.0     # and up to twice as wide at its far end
 const StandIns := preload("res://viewer/stand_ins.gd")
 const ParticleSystem := preload("res://viewer/particle_system.gd")
 const UiDialogLib := preload("res://viewer/ui_dialog.gd")

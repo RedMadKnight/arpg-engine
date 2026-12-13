@@ -6922,6 +6922,13 @@ func durability_max(item: Dictionary) -> int:
 	return int(item.get("durability", 0)) * int(item_globals()["scale"])
 
 
+## Durability as shown: the stored points over the scale factor (the scale lets a blow wear a
+## fraction of a shown point; ours), rounded up so an item shows 0 only when broken.
+func durability_shown(item: Dictionary) -> Vector2i:
+	var scale := maxi(1, int(item_globals()["scale"]))
+	return Vector2i(ceili(float(durability_now(item)) / scale), ceili(float(durability_max(item)) / scale))
+
+
 func durability_now(item: Dictionary) -> int:
 	return maxi(0, durability_max(item) - int(item.get("worn", 0)))
 
@@ -7517,7 +7524,8 @@ func item_text(item: Dictionary) -> String:
 		if float(bonus.get(pair[1], 0.0)) != 0.0:
 			lines.append("+%d%% %s" % [roundi(float(bonus[pair[1]]) * 100.0), _word(pair[0])])
 	if durability_max(item) > 0:  # its durability (broken at 0)
-		lines.append(_word_filled("Durability: {c_white}{s1} / {s2}{/c}", [durability_now(item), durability_max(item)]))
+		var shown := durability_shown(item)
+		lines.append(_word_filled("Durability: {c_white}{s1} / {s2}{/c}", [shown.x, shown.y]))
 		if broken(item):
 			lines.append(_word("Broken"))
 	if item.has("look"):

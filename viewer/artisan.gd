@@ -753,8 +753,8 @@ func _show_repair() -> void:
 			func() -> void: repair_all())
 	for it: Dictionary in items:
 		var cost := int(main.call("repair_cost", it))
-		_item_row(it, "%d/%d  (%d %s)" % [int(main.call("durability_now", it)), int(main.call("durability_max", it)),
-				cost, _word("Gold")], int(main.get("gold")) >= cost, func() -> void: repair(it))
+		var shown: Vector2i = main.call("durability_shown", it)
+		_item_row(it, "%d/%d  (%d %s)" % [shown.x, shown.y, cost, _word("Gold")], int(main.get("gold")) >= cost, func() -> void: repair(it))
 
 
 func repair(item: Dictionary, sound := SOUND_REPAIR) -> bool:

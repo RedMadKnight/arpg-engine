@@ -612,7 +612,9 @@ Object_A1_Blacksmith_Hammer at the anvil.
 **Durability, repair, plans and transmogrification.** An item's durability is its Base Durability
 (item +0x64) times the globals' nDurabilityScaleFactor (`Globals\globals.glo`, 10). Each blow the hero
 strikes wears its weapon by 1, each blow it takes wears one worn piece of armour by 1, and dying costs
-every worn item a tenth (all three ours). A broken item gives nothing (no armour, no attributes; a
+every worn item a tenth (all three ours). The tooltip and the repair list show the points over the
+scale factor, rounded up (Leoric's Crown 250 / 250; ours: the scale lets a blow wear a fraction of a
+shown point). A broken item gives nothing (no armour, no attributes; a
 broken weapon strikes as bare hands) until the blacksmith's Repair tab mends it: the points lost times
 flRepairCostScalar (0.02; flRepairCostScalarHighLevel 0.06 from item level 60, our reading) times the
 item's level (ours), one item (UI_Panel_Crafting_Repair) or all (UI_Repair_All). A plan or design

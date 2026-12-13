@@ -2662,14 +2662,14 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 	var name := _skill_name(power)
 	var now := _now()
 	if float(skill_ready.get(power, 0.0)) > now:
-		_status("%s is not ready (%.1f s)" % [name, float(skill_ready[power]) - now])
+		_status(_word("This skill is not ready."))
 		return
 	var warnings := []
 	var cost := SkillsLib.value(g, power, SkillsLib.TAG_COST, 1, warnings)
 	if shrines != null and shrines.call("free_skills"):
 		cost = 0.0  # a Reloaded shrine's buff
 	if cost > resource + 0.001:
-		_status("%s: not enough %s (%d needed)" % [name, resource_spec[0], int(cost)])
+		_status(_word("Not enough %s to use this skill." % resource_spec[0]))
 		return
 	var key := _skill_animation(g, power)
 	if key == &"":
@@ -2793,7 +2793,7 @@ func _skill_lands(power: String, name: String) -> void:
 	var hit := _strike(_weapon_hit() * share) if share > 0.0 else 0
 	var gain := SkillsLib.value(g, power, SkillsLib.TAG_GAIN, 1, []) if g != null and (hit > 0 or share == 0.0) else 0.0
 	resource = minf(float(resource_spec[1]), resource + gain)
-	if hit > 0:
+	if hit > 0 and current_hero.is_empty():  # the viewer's count; a game shows the skill's name
 		_status("%s reaches %d %s%s" % [name, hit, "creature" if hit == 1 else "creatures",
 				" (+%d %s)" % [int(gain), resource_spec[0]] if gain > 0.0 else ""])
 	else:
@@ -3771,7 +3771,7 @@ const HIT_ARC := 60.0
 const HIT_AT := 0.45
 func _swing_lands() -> void:
 	var hit := _strike(_weapon_hit())
-	if hit > 0:
+	if hit > 0 and current_hero.is_empty():  # the viewer's count; a game says nothing
 		_status("the swing reaches %d %s" % [hit, "creature" if hit == 1 else "creatures"])
 
 
@@ -5539,7 +5539,7 @@ func _check_save_points() -> void:
 			return
 		current_hero["save_point"] = {"world": world, "number": int(sp["number"])}
 		_save_hero()
-		_status("progress saved (save point %d)" % int(sp["number"]))
+		_status(_word("Checkpoint Reached."))
 		return
 
 
@@ -5662,7 +5662,7 @@ func _reach_waypoints(at: Vector3) -> void:
 		if reached_waypoints.has(area) or _flat_distance(w, at) > WAYPOINT_REACH or absf(w.z - at.z) > 20.0:
 			continue
 		reached_waypoints.append(area)
-		_status("waypoint reached: %s" % waypoint_panel.call("area_name", area))
+		_status(_word_filled("Waypoint {s1} found!", [waypoint_panel.call("area_name", area)]))
 		if not current_hero.is_empty():
 			_save_hero()
 
@@ -5698,7 +5698,7 @@ func _travel_to_waypoint(place: Dictionary) -> void:
 		walk_path = PackedVector3Array()
 		use_target = null
 		attack_target = null
-		_status("travelled to %s" % waypoint_panel.call("area_name", area))
+		_status(String(waypoint_panel.call("area_name", area)))
 		return
 	if _buildable([world]).is_empty():
 		_status("%s: this world cannot be built yet" % world.get_file().get_basename())

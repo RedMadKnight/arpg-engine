@@ -23,6 +23,10 @@ const KIND_HUB := 3
 const KIND_SPOKE := 4
 const KIND_GROUP := 9
 const KIND_SELECT := 10
+const KIND_ENTRANCE_EXIT := 11  # an entrance now, its exit once the rest is laid (the rifts' levels)
+const KIND_CUSTOM := 13         # a custom tile joined to the layout (Pandemonium Fortress 2's way on)
+const TAG_ENTRANCE_SET := 0xf8012
+const TAG_EXIT_SET := 0xf8014
 
 const TAG_AREA := 0xd000f         # Level Area Primary
 const TAG_ROOMS := 0xf8000        # Room Count
@@ -44,6 +48,7 @@ var made: Dictionary = {}     # command index -> Array of Vector2i
 var entrance := Vector2i.ZERO
 var area := 0
 var failed: Array = []        # names of commands that could not place their tiles
+var late_exits: Array = []    # entrance-and-exit commands whose exit is placed at the end
 
 
 ## The placed scenes ([{"handle", "position", "area"}]) for world_info, and a report.
@@ -97,11 +102,13 @@ static func tree_order(commands: Array) -> Array:
 func _run() -> Array:
 	var commands: Array = gen.get("commands", [])
 	var skipped := {}
+	var laid_by_commands := commands.any(func(o: Dictionary) -> bool: return int(o.get("kind", -1)) in [
+			KIND_ROOMS, KIND_ENTRANCE, KIND_EXIT, KIND_HUB, KIND_SPOKE, KIND_ENTRANCE_EXIT])
 	for i: int in tree_order(commands):
 		var c: Dictionary = commands[i]
 		var tags: Dictionary = c.get("tags", {})
 		var parent := int(c.get("parent", -1))
-		if skipped.has(parent) or int(tags.get(TAG_ENABLED, 1)) == 0:
+		if skipped.has(i) or skipped.has(parent) or int(tags.get(TAG_ENABLED, 1)) == 0:  # (a select's others)
 			skipped[i] = true
 			continue
 		made[i] = []
@@ -121,11 +128,127 @@ func _run() -> Array:
 					_attach(i, _anchors(i, commands), tags, false)
 			KIND_EXIT:
 				_attach(i, _anchors(i, commands), tags, true)
-		if c.get("kind", -1) in [KIND_ENTRANCE, KIND_ROOMS, KIND_EXIT] and made[i].is_empty() \
+			KIND_ENTRANCE_EXIT:
+				_entrance(i, {TAG_SET: int(tags.get(TAG_ENTRANCE_SET, 200))}, _anchors(i, commands))
+				late_exits.append(i)
+			KIND_CUSTOM:  # (alone, it is the whole world, left as before)
+				if laid_by_commands:
+					_attach_custom(i, _anchors(i, commands), tags)
+		if (c.get("kind", -1) in [KIND_ENTRANCE, KIND_ROOMS, KIND_EXIT, KIND_ENTRANCE_EXIT] \
+				or c.get("kind", -1) == KIND_CUSTOM and laid_by_commands) \
+				and made[i].is_empty() \
 				and (int(c.get("kind")) != KIND_ROOMS or int(tags.get(TAG_ROOMS, 1)) > 0):
 			failed.append(String(c.get("name", "")))
+	for i: int in late_exits:  # the exit of an entrance-and-exit, as far as the layout goes
+		var before := (made[i] as Array).size()
+		var tags: Dictionary = commands[i].get("tags", {})
+		_attach(i, cells.keys(), {TAG_SET: int(tags.get(TAG_EXIT_SET, 300))}, true)
+		if (made[i] as Array).size() == before:
+			failed.append(String(commands[i].get("name", "")) + " (exit)")
+		else:
+			cells[made[i][-1]]["exit"] = true
 	_close_exits()
 	return _place()
+
+
+## A custom tile of the command's set (any size) joined to the layout: one of its enabled cells with
+## an exit facing a free frontier cell, all of its cells on free cells; each cell is then a fixed
+## tile of its own (an empty cell without exits kept empty), linked to its neighbours inside the tile
+## where both have exits. A tile with cells left to the generator is not used here (ours).
+func _attach_custom(i: int, anchors: Array, tags: Dictionary) -> void:
+	var tile_set := int(tags.get(TAG_SET, 700))
+	var customs: Array = (gen.get("tiles", []) as Array).filter(func(t: Dictionary) -> bool:
+		return int(t.get("custom", 0)) != 0 and int(t.get("tile_set", 0)) == tile_set \
+				and (t.get("cells", []) as Array).all(func(c: Dictionary) -> bool:  # every cell ready made
+					return int(c.get("enabled", 0)) == 0 or not String(c.get("scene", "")).is_empty() \
+							or int(c.get("exits", 0)) == 0))
+	var options: Array = []  # [frontier, origin, tile]
+	var whole: Array = customs.filter(func(t: Dictionary) -> bool: return int(t.get("custom", 0)) == 1)
+	if not whole.is_empty():  # custom 1: one cell of the layout made of its own scenes
+		var t: Dictionary = (_pick(whole) as Dictionary).duplicate()
+		t["exits"] = _outer_exits(t)
+		t["tile_set"] = tile_set
+		if cells.is_empty():
+			_put(Vector2i.ZERO, t, i)
+			entrance = Vector2i.ZERO
+			return
+		var spots: Array = _frontier(anchors, 15)
+		if spots.is_empty():
+			spots = _frontier(cells.keys(), 15)
+		spots = spots.filter(func(o: Array) -> bool:
+			return int(t["exits"]) & int(BACK[o[1]]) and _fits(o[0] + STEP[o[1]], int(t["exits"])))
+		if spots.is_empty():
+			return
+		var o: Array = spots[rng.randi_range(0, spots.size() - 1)]
+		_put(o[0] + STEP[o[1]], t, i)
+		_link(o[0], o[1])
+		return
+	customs = customs.filter(func(t: Dictionary) -> bool: return int(t.get("custom", 0)) != 1)
+	if cells.is_empty() and not customs.is_empty():  # the first tiles of the layout: it starts there
+		options.append([[], Vector2i.ZERO, _pick(customs)])
+	var around: Array = _frontier(anchors if not cells.is_empty() else [], 15)
+	if around.is_empty() or anchors.is_empty():  # no room by its anchors: anywhere along the layout
+		around = _frontier(cells.keys(), 15)
+	for o: Array in around:
+		var at: Vector2i = o[0] + STEP[o[1]]
+		for t: Dictionary in customs:
+			var width := maxi((t.get("size", Vector2i.ONE) as Vector2i).x, 1)
+			var subs: Array = t.get("cells", [])
+			for k in subs.size():
+				if int(subs[k].get("enabled", 0)) == 0 or not (int(subs[k].get("exits", 0)) & int(BACK[o[1]])):
+					continue
+				var origin: Vector2i = at - Vector2i(k % width, k / width)
+				var free := true
+				var own := {}
+				for j in subs.size():
+					if int(subs[j].get("enabled", 0)) != 0:
+						own[origin + Vector2i(j % width, j / width)] = int(subs[j].get("exits", 0))
+				for pos: Vector2i in own:  # free, and no tile around opens onto a wall of it
+					if cells.has(pos):
+						free = false
+						break
+					for d: int in DIRS:
+						var m: Vector2i = pos + STEP[d]
+						if own.has(m) or not _fixed(m) or m == o[0]:
+							continue
+						if _exits_of(m) & int(BACK[d]) and not own[pos] & d:  # a way in left against a wall
+							free = false
+					if not free:
+						break
+				if free:
+					options.append([o, origin, t])
+	if options.is_empty():
+		return
+	var chosen: Array = options[rng.randi_range(0, options.size() - 1)]
+	var t: Dictionary = chosen[2]
+	var width := maxi((t.get("size", Vector2i.ONE) as Vector2i).x, 1)
+	var subs: Array = t["cells"]
+	for j in subs.size():
+		if int(subs[j].get("enabled", 0)) == 0:
+			continue
+		var pos: Vector2i = chosen[1] + Vector2i(j % width, j / width)
+		if String(subs[j].get("scene", "")).is_empty() and int(subs[j].get("exits", 0)) == 0:
+			_put(pos, {"void": true, "exits": 0}, i)  # kept empty: nothing is put there
+			continue
+		var cell: Dictionary = (subs[j] as Dictionary).duplicate()
+		cell["tile_set"] = tile_set
+		_put(pos, cell, i)
+	for j in subs.size():  # its own cells joined where their exits meet
+		var a: Vector2i = chosen[1] + Vector2i(j % width, j / width)
+		if not cells.has(a) or int(cells[a]["cmd"]) != i:
+			continue
+		for d: int in [S, E]:
+			var b: Vector2i = a + STEP[d]
+			var k := j + (width if d == S else 1)
+			if d == E and (j % width) + 1 >= width or k >= subs.size():
+				continue
+			if _fixed(b) and int(cells[b]["cmd"]) == i and int(subs[j].get("exits", 0)) & d \
+					and int(subs[k].get("exits", 0)) & int(BACK[d]):
+				_link(a, d)
+	if (chosen[0] as Array).is_empty():
+		entrance = made[i][0]
+	else:
+		_link(chosen[0][0], chosen[0][1])
 
 
 ## A select keeps one of its children, by their select weights.
@@ -159,6 +282,25 @@ func _anchors(i: int, commands: Array) -> Array:
 			break
 		p = int(commands[p].get("parent", -1))
 	return cells.keys()
+
+
+## The ways out of a custom-1 tile: the sides of its grid that a cell on its edge opens onto (a filler's
+## sides do not count), as the exits of the one layout cell it is (ours).
+static func _outer_exits(t: Dictionary) -> int:
+	var grid: Vector2i = t.get("size", Vector2i.ONE)
+	var width := maxi(grid.x, 1)
+	var subs: Array = t.get("cells", [])
+	var out := 0
+	for k in subs.size():
+		var c: Dictionary = subs[k]
+		if int(c.get("enabled", 0)) == 0 or String(c.get("scene", "")).containsn("filler"):
+			continue
+		var at := Vector2i(k % width, k / width)
+		for d: int in DIRS:
+			var m: Vector2i = at + STEP[d]
+			if int(c.get("exits", 0)) & d and (m.x < 0 or m.y < 0 or m.x >= width or m.y >= maxi(grid.y, 1)):
+				out |= d
+	return out
 
 
 ## The scenes a placed tile puts down. A custom tile (custom != 0) is a grid of size.x by size.y cells,
@@ -445,9 +587,13 @@ func _place() -> Array:
 	for at: Vector2i in cells:
 		var c: Dictionary = cells[at]
 		var tile: Dictionary = c["tile"]
+		if bool(tile.get("void", false)):
+			continue
 		var kind := -1  # the kind of command that placed a fixed tile (an entrance, a room, an exit)
 		if not tile.is_empty() and int(c["cmd"]) >= 0:
 			kind = int(gen.get("commands", [])[int(c["cmd"])].get("kind", -1))
+			if kind == KIND_ENTRANCE_EXIT:  # its two tiles: the entrance, and the exit placed last
+				kind = KIND_EXIT if c.has("exit") else KIND_ENTRANCE
 		if tile.is_empty():
 			var links := int(c["links"])
 			var options := _tiles(int(c["set"]), links, 0)

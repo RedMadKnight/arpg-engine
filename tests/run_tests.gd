@@ -243,6 +243,17 @@ func _smooth_path_checks() -> void:
 	var tree := [{"parent": -1}, {"parent": 0}, {"parent": 0}, {"parent": 1}, {"parent": 3}]
 	check(Dun.tree_order(tree) == [0, 1, 3, 4, 2],
 			"generator commands run depth first: the entrance's children before its sibling")
+	var room := {"custom": 1, "size": Vector2i(2, 3), "cells": [
+			{"enabled": 1, "exits": 2, "scene": "a_Filler.scn"}, {"enabled": 1, "exits": 0, "scene": "b.scn"},
+			{"enabled": 1, "exits": 1, "scene": "c_N.scn"}, {"enabled": 1, "exits": 0, "scene": "d.scn"},
+			{"enabled": 1, "exits": 0, "scene": "e.scn"}, {"enabled": 1, "exits": 0, "scene": "f.scn"}]}
+	check(Dun._outer_exits(room) == 1, "a custom-1 tile opens where an edge cell (not a filler) opens outward")
+	var pick := Dun.new()
+	pick.gen = {"commands": [{"kind": 10, "parent": -1, "tags": {}},
+			{"kind": 1, "parent": 0, "tags": {}}, {"kind": 1, "parent": 0, "tags": {}}]}
+	pick.rng.seed = 3
+	pick._run()
+	check(pick.made.has(1) != pick.made.has(2), "a select keeps one of its children")
 
 
 func _lua_checks() -> void:

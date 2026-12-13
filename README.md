@@ -1333,7 +1333,13 @@ is laid out cell by cell, fillers and dead ends too. A custom room larger than o
 because the generator keeps no room for it (ours). The generator's commands run as a tree, depth first: a command, then its children
 in their order. Run in file order, a room under the group could take the entrance's one exit before
 the rooms and the exit under the entrance were placed. The rift fortress, Westmarch's cesspools,
-the anniversary cathedral and Pandemonium's mazes were left with 2 to 4 tiles and no exit. Before this they were placed as empty tiles: 105
+the anniversary cathedral and Pandemonium's mazes were left with 2 to 4 tiles and no exit. A select
+keeps one of its children (it used to run them all: Cathedral level 4 had all three crypt exits).
+An entrance-and-exit command (kind 11, the rifts' levels) puts its entrance at once and its exit
+when the rest is laid. An "Add Custom Tile" command (kind 13) joins a custom tile to the layout:
+custom 2 cell by cell (Pandemonium Fortress 2's Soul Grinder room, which the story's way on to
+Malthael needs: that level has no exit tile, its way on is the quest's), custom 1 as one cell whose
+ways out are its edge cells' (not a filler's). A world that is only a custom tile is left as before. Before this they were placed as empty tiles: 105
 generated worlds have them, and Tower of Power, the crater's levels and the rifts had holes or nothing.
 `world_info(name, placed)` then lays out those
 scenes like a fixed world (markers, lights, navigation), the exit tile's portal leading where the exit

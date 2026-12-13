@@ -797,7 +797,9 @@ The console sizes are for a television, so the tip never goes below 14 pixels (o
 The game's own windows are used in place of ours once the game folder is open:
 - **game menu** (`GameMenu.ui`). The buttons the engine has nothing behind are left out: achievements,
   credits, what's new, log out, open to public. Customer Service opens the developer tools (ours),
-  and the difficulty emblem opens the difficulty window;
+  and the difficulty emblem opens the difficulty window. Its current settings show the quest the
+  hero is on (its title) and the difficulty's name; the minimap and the quest tracker fade out
+  while it is open;
 - **death** (`DeathMenu.ui`): the title, the seconds left, and Revive at Last Checkpoint (the hero's
   start, at once);
 - **questions** (`Confirmation.ui`), e.g. deleting a hero;

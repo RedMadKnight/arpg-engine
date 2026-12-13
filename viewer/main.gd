@@ -426,6 +426,10 @@ func _apply_view_args() -> void:
 
 func _process(_delta: float) -> void:
 	_check_range_portals(_delta)
+	drop_layout_left -= _delta
+	if drop_layout_left <= 0.0:
+		drop_layout_left = DROP_NAME_EVERY
+		_layout_drop_names()
 	if hero_dead and death_dialog != null and death_dialog.visible:  # the seconds until it stands again
 		death_left = maxf(death_left - _delta, 0.0)
 		death_dialog.set_text("timer_text", "%d" % ceili(death_left))
@@ -2213,8 +2217,8 @@ const GOLD_REACH := 3.0
 const DROP_SPREAD := 4.0
 const DROP_DELAY := 0.6
 const DROP_NAME_HEIGHT := 1.2
-const DROP_NAME_NEAR := 7.0   # drops this near have their names stacked (ours)
 const DROP_NAME_STEP := 34.0  # one name's height, in the label's pixels (font 28 and its outline)
+const DROP_NAME_EVERY := 0.1  # seconds between two layouts of the names on the screen
 var resource := 0.0
 var resource_spec: Array = ["Resource", 100.0, Color.GRAY, false]  # skills.gd RESOURCES
 var resource_kind := ""       # the resource `resource` holds ("" none yet)
@@ -4837,21 +4841,7 @@ func _drop(g: Object, d: Dictionary, at: Vector3) -> void:
 	label.outline_size = 8
 	label.modulate = Color(0.95, 0.85, 0.4) if d.has("gold") else quality_colour(it)
 	label.position = Vector3(0, 0, DROP_NAME_HEIGHT)
-	# stacked with the names of the drops already lying within DROP_NAME_NEAR, in the first line none
-	# of them takes (ours: the game sorts its names into a column too); in the label's pixels, so a
-	# step stays one line at any zoom
-	var taken := {}
-	piece.set_meta("land", piece.position)  # where it lies: a drop still in the air is elsewhere
-	for other: Node3D in drops:
-		if is_instance_valid(other) and not (other.get_meta("loot") as Dictionary).has("globe") \
-				and _flat_distance(other.get_meta("land", other.position), piece.position) < DROP_NAME_NEAR:
-			var named := other.get_node_or_null("Label") as Label3D
-			if named != null:
-				taken[roundi(named.offset.y / DROP_NAME_STEP)] = true
-	var below := 0
-	while taken.has(below):
-		below += 1
-	label.offset = Vector2(0, below * DROP_NAME_STEP)
+	# where it shows is laid out on the screen with the other names (_layout_drop_names)
 	label.name = "Label"
 	label.visible = bool(_setting("item_labels", true)) and not d.has("globe")  # a globe has no name shown
 	piece.add_child(label)
@@ -4862,6 +4852,55 @@ func _drop(g: Object, d: Dictionary, at: Vector3) -> void:
 		piece.set_meta("globe_fx", effect_groups.call("play", GLOBE_EFFECT, piece, piece.position))
 		_globe_orb(g, piece, app)
 	_fly_drop(piece, at)
+
+
+## The names of the drops on the ground, laid out on the screen so none covers another (ours: the game
+## sorts its names into a column too): from the lowest up, a name that would cover one already placed
+## goes up above it. A name's offset is in its own pixels, so the layout holds at any zoom until the
+## next one, DROP_NAME_EVERY seconds later.
+var drop_layout_left := 0.0
+
+
+func _layout_drop_names() -> void:
+	if camera == null or drops.is_empty():
+		return
+	var names: Array = []
+	for piece: Variant in drops:
+		if not is_instance_valid(piece) or not (piece as Node3D).is_inside_tree():
+			continue
+		var label := (piece as Node3D).get_node_or_null("Label") as Label3D
+		if label == null or not label.is_visible_in_tree() or camera.is_position_behind(label.global_position):
+			continue
+		var k := _label_pixels(label)
+		var font: Font = label.font if label.font != null else ThemeDB.fallback_font
+		var wide := font.get_string_size(label.text, HORIZONTAL_ALIGNMENT_LEFT, -1, label.font_size).x * k
+		names.append([label, camera.unproject_position(label.global_position), wide, k])
+	names.sort_custom(func(a: Array, b: Array) -> bool: return (a[1] as Vector2).y > (b[1] as Vector2).y)
+	var placed: Array = []  # [left, right, y, line height]
+	for n: Array in names:
+		var at: Vector2 = n[1]
+		var half: float = float(n[2]) * 0.5
+		var line: float = DROP_NAME_STEP * float(n[3])
+		var y := at.y
+		var moved := true
+		var guard := 0
+		while moved and guard < 64:
+			moved = false
+			guard += 1
+			for r: Array in placed:
+				if at.x - half < float(r[1]) and at.x + half > float(r[0]) and absf(y - float(r[2])) < minf(line, float(r[3])):
+					y = float(r[2]) - minf(line, float(r[3]))
+					moved = true
+		placed.append([at.x - half, at.x + half, y, line])
+		(n[0] as Label3D).offset = Vector2(0, (at.y - y) / float(n[3]))
+
+
+## Screen pixels for one of a fixed-size label's own pixels (its pixel size at the camera's scale).
+func _label_pixels(label: Label3D) -> float:
+	var high := get_viewport().get_visible_rect().size.y
+	if camera.projection == Camera3D.PROJECTION_ORTHOGONAL:
+		return label.pixel_size * high / maxf(camera.size, 0.001)
+	return label.pixel_size * high / (2.0 * tan(deg_to_rad(camera.fov) * 0.5))
 
 
 ## A drop flies from where it fell from (a lectern's top, a rack, a foe) in an arc to its place on the
@@ -9608,7 +9647,11 @@ func _pick_actor(at: Vector2) -> Node3D:
 		var b := camera.unproject_position(head)
 		var d := Geometry2D.get_closest_point_to_segment(at, a, b).distance_to(at)
 		if piece.has_meta("loot"):  # a thing on the ground goes before the lectern or rack beside it
-			d = minf(d, (camera.unproject_position(piece.global_transform * Vector3(0, 0, DROP_NAME_HEIGHT / maxf(piece.basis.x.length(), 0.001)))).distance_to(at)) * 0.4
+			var named := piece.get_node_or_null("Label") as Label3D
+			var spot := camera.unproject_position(piece.global_transform * Vector3(0, 0, DROP_NAME_HEIGHT / maxf(piece.basis.x.length(), 0.001)))
+			if named != null:  # its name where the layout put it
+				spot.y -= named.offset.y * _label_pixels(named)
+			d = minf(d, spot.distance_to(at)) * 0.4
 		if d < best_d:
 			best_d = d
 			best = piece

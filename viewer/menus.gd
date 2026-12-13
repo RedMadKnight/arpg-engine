@@ -1796,7 +1796,11 @@ func _use_game_start() -> void:
 	d.set_text("manageAccountButton", tr_word("Developer Tools"))
 	d.on("exitButton", func() -> void: quit_requested.emit())
 	var single := _menu_button("Single Player", func() -> void: open_heroes())
-	var multi := _menu_button("Multi Player", func() -> void: notice(tr_word("Not supported yet")))
+	var multi := _menu_button("Multiplayer", func() -> void: notice(tr_word("Not supported yet")))
+	start_words = [single, multi]  # in the game's dialog, which _localize leaves alone: done here
+	for b: Button in start_words:
+		b.set_meta("en", b.text)
+		b.text = tr_word(b.text)
 	for pair: Array in [[single, 470], [multi, 520]]:  # centred in their place: a button grows to its art
 		var holder := CenterContainer.new()
 		holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -1914,6 +1918,9 @@ func confirm(question: String, ok: Callable) -> void:
 	confirm_dialog.visible = true
 
 
+var start_words: Array[Button] = []  # the start screen's Single Player and Multiplayer
+
+
 func tr_word(english: String) -> String:
 	return String(words.call("text", english)) if words != null else english
 
@@ -1923,6 +1930,9 @@ func tr_word(english: String) -> String:
 func localize(game_words: RefCounted) -> void:
 	words = game_words
 	_localize(self)
+	for b: Button in start_words:
+		if is_instance_valid(b):
+			b.text = tr_word(String(b.get_meta("en", b.text)))
 	var popup := menu_button.get_popup()
 	for i in popup.item_count:
 		if not popup.has_meta("en%d" % i):

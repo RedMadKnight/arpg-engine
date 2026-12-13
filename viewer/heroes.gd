@@ -199,7 +199,7 @@ static func read(id: String) -> Dictionary:
 	# the artisans: their levels (artisan.gd), the recipes learned from plans, the looks unlocked
 	# (main.gd), and which artisans the game's scripts have unlocked (UnlockCrafter; a hero saved
 	# before that has none: all of them, as it had)
-	for k: String in ["recipes", "looks", "crafters"]:  # gbids and numbers: whole (JSON reads floats)
+	for k: String in ["recipes", "looks", "crafters", "cube_slots"]:  # gbids and numbers: whole (JSON reads floats)
 		if side[k] is Array if side.has(k) else false:
 			hero[k] = (side[k] as Array).map(func(x: Variant) -> int: return int(x))
 	hero["blood_shards"] = int(side.get("blood_shards", 0))
@@ -386,6 +386,8 @@ static func _fill_record(rec: Dictionary, hero: Dictionary) -> Dictionary:
 		side["gem_ranks"] = (hero["gem_ranks"] as Dictionary).duplicate()
 	if int(hero.get("blood_shards", 0)) > 0:  # the Blood Shards (main.gd)
 		side["blood_shards"] = int(hero["blood_shards"])
+	if hero.has("cube_slots"):  # the powers worn from Kanai's Cube (kanai_cube.gd)
+		side["cube_slots"] = (hero["cube_slots"] as Array).duplicate()
 	for k: String in ["artisans", "recipes", "looks", "crafters"]:  # the artisans' (see read)
 		if hero.has(k):
 			side[k] = hero[k].duplicate() if hero[k] is Array or hero[k] is Dictionary else hero[k]

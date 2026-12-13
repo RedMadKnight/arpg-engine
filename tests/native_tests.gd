@@ -414,6 +414,24 @@ func _check_balance(game: RefCounted) -> void:
 		check(gem.jewel_upgrade.attribute == 1288 and gem.jewel_upgrade.param == 77 and gem.jewel_secondary.param == 78
 				and gem.jewel_secondary_rank == 25 and gem.jewel_max_rank == 50 and (gem.jewel_upgrade.code as PackedByteArray).is_empty()
 				and items.items[0].jewel_max_rank == 0, "a legendary gem's upgrade and secondary attributes, ranks")
+	if items.get("items", []).size() == 2:
+		check(items.items[0].set == D3Game.gbid("TA_Set") and items.items[1].set == 0, "an item's set (+0x80)")
+	var sets: Array = game.balance_info("GameBalance\\TA_SetBonuses.gam").get("set_bonuses", [])
+	check(sets.size() == 2 and sets[0].set == -1 and sets[1].name == "TA_Set (1)" and sets[1].set == D3Game.gbid("TA_Set")
+			and sets[1].required == 2 and sets[1].attributes.size() == 2 and sets[1].attributes[0].attribute == 1206
+			and sets[1].attributes[1].attribute == 1288 and sets[1].attributes[1].param == 77,
+			"set bonuses: the set, the pieces needed, the attributes used: " + str(sets).left(300))
+	var para: Array = game.balance_info("GameBalance\\TA_Paragon.gam").get("paragon", [])
+	check(para.size() == 2 and para[0].name == "TA_Str" and para[0].points_max == 100000 and para[0].attributes.size() == 1
+			and para[0].attributes[0].attribute == 10 and para[0].category == 0 and para[0].index == 1 and para[0].player_class == 1
+			and para[0].icon == "TA_Icon" and para[1].category == 1 and para[1].player_class == -1 and para[1].points_max == 50,
+			"paragon bonuses: most points, attributes, category, place, class, icon: " + str(para).left(300))
+	var pxp: PackedInt64Array = game.balance_info("GameBalance\\TA_ParagonXP.gam").get("experience_alt", PackedInt64Array())
+	check(pxp == PackedInt64Array([7200000, 8589934597]), "paragon experience: each level's DeltaXP (64 bits): " + str(pxp))
+	var cube: Array = game.balance_info("GameBalance\\TA_Transmute.gam").get("transmute", [])
+	check(cube.size() == 2 and cube[0].action == 0 and cube[0].ingredients == [PackedInt32Array([3, -1, 1]),
+			PackedInt32Array([1, 2087837753, 5])] and cube[0].page == 1 and not cube[0].hidden and cube[1].action == 11
+			and cube[1].hidden and cube[1].ingredients.size() == 1, "Kanai's Cube recipes: action, ingredients, page, hidden: " + str(cube).left(300))
 	check(game.balance_info("Actor\\TA_Box.acr").is_empty() and not game.get_error().is_empty(), "a non-.gam file is refused")
 
 

@@ -510,9 +510,11 @@ def switch_items() -> bytes:
     """Items (type 2, 696-byte rows): TA_Sword_01 with actor TA_Box (handle 10), type TA_Sword, Cost 56
     (+0x48) and SellOverrideCost 7 (+0x54); TA_Nothing with no actor (-1) and no type, and a legendary
     gem's fields: upgrade attribute 1288 param 77 (+0x260, +0x264), secondary attribute 1288 param 78
-    (+0x278, +0x27C) from rank 25 (+0x290), highest rank 50 (+0x294), no formulas."""
+    (+0x278, +0x27C) from rank 25 (+0x290), highest rank 50 (+0x294), no formulas. TA_Sword_01 is of
+    the set TA_Set (+0x80)."""
     return _gam(2, 0x38, 696, [
-        ("TA_Sword_01", {0x18: ("i", 10), 0x1C: ("i", gbid("TA_Sword")), 0x48: ("i", 56), 0x54: ("i", 7)}),
+        ("TA_Sword_01", {0x18: ("i", 10), 0x1C: ("i", gbid("TA_Sword")), 0x48: ("i", 56), 0x54: ("i", 7),
+                         0x80: ("i", gbid("TA_Set"))}),
         ("TA_Nothing", {0x18: ("i", -1), 0x1C: ("i", -1), 0x260: ("i", 1288), 0x264: ("i", 77),
                         0x278: ("i", 1288), 0x27C: ("i", 78), 0x290: ("i", 25), 0x294: ("i", 50)}),
     ])
@@ -545,6 +547,61 @@ def switch_rift_tiers() -> bytes:
     return _gam(49, 0x218, 56, [
         ("TA_Tier1", {0x0: ("f", 2.0), 0x4: ("f", 3.0), 0x20: ("i", 1)}),
         ("TA_Tier2", {0x0: ("f", 4.0), 0x4: ("f", 6.0), 0x14: ("f", 0.25), 0x20: ("i", 2), 0x34: ("f", 0.5)}),
+    ])
+
+
+def switch_set_bonuses() -> bytes:
+    """Set bonuses (type 33, slot 0x178, 224-byte rows: set +0x18, pieces needed +0x1C, eight
+    attributes from +0x20, 24 bytes each): TA_Set's own row (set -1) and its bonus for 2 pieces,
+    Vitality_Item (1206) and an Item_Power_Passive (1288) of power 77; the other slots -1. Made up."""
+    unused = {0x20 + 24 * i: ("i", -1) for i in range(8)}
+    bonus = dict(unused)
+    bonus.update({0x18: ("i", gbid("TA_Set")), 0x1C: ("i", 2), 0x20: ("i", 1206), 0x24: ("i", -1),
+                  0x38: ("i", 1288), 0x3C: ("i", 77)})
+    return _gam(33, 0x178, 224, [
+        ("TA_Set", {**unused, 0x18: ("i", -1)}),
+        ("TA_Set (1)", bonus),
+    ])
+
+
+def switch_paragon() -> bytes:
+    """Paragon bonuses (type 40, slot 0x1E8, 400-byte rows: PointsMax +0x18, four attributes from
+    +0x20, Category +0x80, Index +0x84, PlayerClass +0x88, icon +0x8C): TA_Str (Strength 10, core,
+    place 1, class 1, most 100000, icon TA_Icon) and TA_Speed (Attacks_Per_Second_Bonus 203, offense,
+    place 1, every class, most 50). Made up."""
+    import struct
+
+    out = bytearray(_gam(40, 0x1E8, 400, [
+        ("TA_Str", {0x18: ("i", 100000), 0x20: ("i", 10), 0x24: ("i", -1), 0x38: ("i", -1), 0x50: ("i", -1),
+                    0x68: ("i", -1), 0x80: ("i", 0), 0x84: ("i", 1), 0x88: ("i", 1)}),
+        ("TA_Speed", {0x18: ("i", 50), 0x20: ("i", 203), 0x24: ("i", -1), 0x38: ("i", -1), 0x50: ("i", -1),
+                      0x68: ("i", -1), 0x80: ("i", 1), 0x84: ("i", 1), 0x88: ("i", -1)}),
+    ]))
+    table_at = struct.unpack_from("<I", out, 0x1E8)[0] + 0x10
+    out[table_at + 0x8C:table_at + 0x8C + 7] = b"TA_Icon"
+    return bytes(out)
+
+
+def switch_paragon_xp() -> bytes:
+    """Paragon experience (type 48, slot 0x58, 128-byte rows: DeltaXP i64 +0): 7200000 and 2**33 + 5,
+    the second past 32 bits. The rows have no names in the game; the helper's name pair is written over.
+    Made up."""
+    return _gam(48, 0x58, 128, [
+        ("TA_P1", {0x0: ("q", 7200000)}),
+        ("TA_P2", {0x0: ("q", 2 ** 33 + 5)}),
+    ])
+
+
+def switch_transmute() -> bytes:
+    """Kanai's Cube recipes (type 50, slot 0x228, 136-byte rows: action +0x18, ingredients from +0x1C,
+    12 bytes each [kind, value, quantity], their count +0x7C, page +0x80, hidden +0x84): TA_Extract
+    (action 0: a legendary with a power, 5 of item 2087837753; page 1) and TA_Portal (action 11, one
+    item, hidden). Made up."""
+    return _gam(50, 0x228, 136, [
+        ("TA_Extract", {0x18: ("i", 0), 0x1C: ("i", 3), 0x20: ("i", -1), 0x24: ("i", 1), 0x28: ("i", 1),
+                        0x2C: ("i", 2087837753), 0x30: ("i", 5), 0x7C: ("i", 2), 0x80: ("i", 1)}),
+        ("TA_Portal", {0x18: ("i", 11), 0x1C: ("i", 1), 0x20: ("i", 1234), 0x24: ("i", 1), 0x7C: ("i", 1),
+                       0x84: ("i", 1)}),
     ])
 
 
@@ -716,6 +773,10 @@ def main() -> None:
         ("GameBalance\\TA_MonsterLevels.gam", switch_monster_levels()),
         ("GameBalance\\TA_Handicaps.gam", switch_handicaps()),
         ("GameBalance\\TA_RiftTiers.gam", switch_rift_tiers()),
+        ("GameBalance\\TA_SetBonuses.gam", switch_set_bonuses()),
+        ("GameBalance\\TA_Paragon.gam", switch_paragon()),
+        ("GameBalance\\TA_ParagonXP.gam", switch_paragon_xp()),
+        ("GameBalance\\TA_Transmute.gam", switch_transmute()),
         ("Monster\\TA_Foe.mon", switch_mon()),
         ("Sound\\TA_Bell.snd", switch_snd()),
         ("SoundBank\\TA_Bank.sbk", switch_sbk()),

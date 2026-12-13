@@ -1,0 +1,459 @@
+## Kanai's Cube: found on its altar in the Ruins of Sescheron (p4_Ruins_Frost_KanaiCube_Altar), then
+## used at its stand in each act's camp (KanaiCube_Stand). Both what it holds and whether it was found
+## are the account's (normal and hardcore apart), kept in user://cube.json beside the heroes folder
+## (ours: the game keeps them on its servers); the three powers worn are the hero's (side key
+## "cube_slots").
+## Its recipes are the game's TransmuteRecipes.gam (action, ingredients [kind, value, quantity],
+## page, hidden). The ingredient kinds are read from the recipes' names and the commonly described
+## recipes (ours): 1 an item by gbid, 2 a legendary, 3 a legendary with a power, 4 a rare wearable, 5 a
+## set item, 6 a Gem of Ease of rank 25 or more, 7 a wearable item with a level requirement, 8 an item
+## whose quality names the material made, 9 nine gems of one kind, 12 a gem of the kind to make (kept,
+## ours), 13 a legendary gem, 14 an ancient legendary, 15 three flawless royal gems, 16 a ledger.
+## The engine has no ancient items and no Greed's realm: those recipes say so. A power taken out
+## (Extract Legendary Power) is kept and can be worn in its slot, but the engine does not run
+## legendary powers yet.
+extends PanelContainer
+
+const HeroesLib := preload("res://viewer/heroes.gd")
+const LegendaryGemsLib := preload("res://viewer/legendary_gems.gd")
+const FILE := "cube.json"
+const ITEM_POWER_PASSIVE := 1288
+const ALTAR := "p4_Ruins_Frost_KanaiCube_Altar"
+const STANDS := ["KanaiCube_Stand", "KanaiCube_Stand_NOCUBE"]
+const COW_WORLD := "Worlds\\p2_TotallyNotACowLevel.wrl"
+const GEM_OF_EASE := "Unique_Gem_003_x1"
+const GEM_OF_EASE_RANK := 25
+const GEM_KINDS := ["Amethyst", "Emerald", "Ruby", "Topaz", "Diamond"]
+## The salvage materials by an item's quality (0 normal, 1 magic, 2 rare; CurrencyConversions.gam).
+const MATERIALS := [-363607620, -1585802162, -605947593]
+const SLOTS := ["weapon", "armor", "jewelry"]
+## Our Polish names of the recipes (the game's are in no string list of the Switch files).
+const ACTION_NAMES := {0: "Wyzwolenie mocy legendarnej", 1: "Przekucie legendarnego przedmiotu",
+		2: "Ulepszenie rzadkiego przedmiotu", 3: "Przemiana przedmiotu z zestawu",
+		4: "Usunięcie wymaganego poziomu", 5: "Przemiana materiałów (zwykłe)",
+		6: "Przemiana materiałów (magiczne)", 7: "Przemiana materiałów (rzadkie)", 8: "Przemiana klejnotów",
+		10: "Portal do skarbca Chciwości", 11: "Portal na poziom krów", 13: "Wzmocnienie prastarego przedmiotu",
+		14: "Księga Blackrock"}
+
+var main: Node = null
+var data := {}            # "normal" / "hardcore" -> {owned: bool, powers: [item gbid]}
+var file_override := ""
+var recipes: Array = []   # the game's rows
+var box: VBoxContainer
+var picked := {}          # recipe index -> the carried item chosen for its main ingredient
+var note: Label
+
+
+# --- the account's cube ---
+
+func _path() -> String:
+	return file_override if not file_override.is_empty() else HeroesLib.dir.get_base_dir().path_join(FILE)
+
+
+func load_file() -> void:
+	data = {}
+	if FileAccess.file_exists(_path()):
+		var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(_path()))
+		if parsed is Dictionary:
+			for key: String in ["normal", "hardcore"]:
+				var a: Variant = (parsed as Dictionary).get(key)
+				if a is Dictionary:
+					data[key] = {"owned": bool(a.get("owned", false)),
+							"powers": (a.get("powers", []) as Array).map(func(x: Variant) -> int: return int(x))}
+
+
+func save_file() -> void:
+	var f := FileAccess.open(_path(), FileAccess.WRITE)
+	if f != null:
+		f.store_string(JSON.stringify(data, "\t"))
+
+
+func account(hardcore: bool) -> Dictionary:
+	var key := "hardcore" if hardcore else "normal"
+	if not data.has(key):
+		data[key] = {"owned": false, "powers": []}
+	return data[key]
+
+
+func owned(hardcore: bool) -> bool:
+	return bool(account(hardcore)["owned"])
+
+
+func give(hardcore: bool) -> bool:
+	if owned(hardcore):
+		return false
+	account(hardcore)["owned"] = true
+	save_file()
+	return true
+
+
+static func is_altar(actor: String) -> bool:
+	return actor.get_file().get_basename() == ALTAR
+
+
+static func is_stand(actor: String) -> bool:
+	return actor.get_file().get_basename() in STANDS
+
+
+## The cube slot a legendary's power goes in: "weapon", "jewelry", else "armor" (by its type's names).
+static func slot_of(type_names: Array) -> String:
+	if type_names.any(func(n: String) -> bool: return n in ["Ring", "Amulet", "Jewelry"]):
+		return "jewelry"
+	if type_names.any(func(n: String) -> bool: return n in ["Weapon", "GenericOneHandWeapon", "GenericTwoHandWeapon"]):
+		return "weapon"
+	return "armor"
+
+
+## A legendary's power (Item_Power_Passive in its own attributes): the power's handle, -1 when none.
+static func power_of(row: Dictionary) -> int:
+	for a: Dictionary in row.get("attributes", []):
+		if int(a.get("attribute", -1)) == ITEM_POWER_PASSIVE:
+			return int(a.get("param", -1))
+	return -1
+
+
+## The gem of `kind` at the same quality as `name` (Ruby_14 -> Amethyst_14, x1_Ruby_03 ->
+## x1_Amethyst_03); "" when `name` is no gem.
+static func gem_as(name: String, kind: String) -> String:
+	for k: String in GEM_KINDS:
+		for prefix: String in ["x1_", ""]:
+			if name.begins_with(prefix + k + "_"):
+				return prefix + kind + name.substr((prefix + k).length())
+	return ""
+
+
+static func gem_kind(name: String) -> String:
+	for k: String in GEM_KINDS:
+		if name.begins_with(k + "_") or name.begins_with("x1_" + k + "_"):
+			return k
+	return ""
+
+
+# --- the window ---
+
+func _ready() -> void:
+	visible = false
+	mouse_filter = Control.MOUSE_FILTER_STOP
+	set_anchors_and_offsets_preset(Control.PRESET_CENTER)
+	offset_left = -330
+	offset_right = 330
+	offset_top = -260
+	custom_minimum_size = Vector2(660, 0)
+	var s := StyleBoxFlat.new()
+	s.bg_color = Color(0.05, 0.05, 0.07, 0.96)
+	s.border_color = Color(0.35, 0.55, 0.75)
+	s.set_border_width_all(2)
+	s.set_content_margin_all(14)
+	add_theme_stylebox_override("panel", s)
+	var scroll := ScrollContainer.new()
+	scroll.custom_minimum_size = Vector2(640, 520)
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	add_child(scroll)
+	box = VBoxContainer.new()
+	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.add_child(box)
+
+
+func open_cube() -> void:
+	if recipes.is_empty():
+		var g: Object = main.call("_native_game")
+		if g != null:
+			recipes = (g.call("balance_info", "GameBalance" + char(92) + "TransmuteRecipes.gam") as Dictionary).get("transmute", [])
+	visible = true
+	refresh()
+
+
+func close() -> void:
+	visible = false
+
+
+func _hardcore() -> bool:
+	return bool((main.get("current_hero") as Dictionary).get("hardcore", false))
+
+
+func _cube_word(i: int, fallback: String) -> String:
+	var g: Object = main.call("_native_game")
+	if g == null:
+		return fallback
+	var list := "StringList" + char(92) + "Console_Kanais_Cube.stl|" + String(main.get("name_locale"))
+	if not g.call("has", list):
+		return fallback
+	var texts: Array = (g.call("string_list", list) as Dictionary).values()
+	return String(texts[i]) if i < texts.size() else fallback
+
+
+func refresh() -> void:
+	if not visible:
+		return
+	for c in box.get_children():
+		c.queue_free()
+	var head := HBoxContainer.new()
+	var title := Label.new()
+	title.text = _cube_word(0, "Kanai's Cube")
+	title.add_theme_font_size_override("font_size", 22)
+	title.add_theme_color_override("font_color", Color(0.6, 0.8, 1.0))
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(title)
+	var shut := Button.new()
+	shut.text = "X"
+	shut.pressed.connect(close)
+	head.add_child(shut)
+	box.add_child(head)
+	_powers_rows()
+	box.add_child(HSeparator.new())
+	var formulas := Label.new()
+	formulas.text = _cube_word(2, "Recipes")
+	formulas.add_theme_color_override("font_color", Color(0.94, 0.78, 0.48))
+	box.add_child(formulas)
+	for i in recipes.size():
+		var r: Dictionary = recipes[i]
+		if bool(r["hidden"]) and int(r["action"]) != 11:
+			continue  # the Greed and ledger recipes: the engine has nothing behind them
+		_recipe_row(i, r)
+	note = Label.new()
+	note.add_theme_color_override("font_color", Color(0.5, 0.9, 0.5))
+	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	box.add_child(note)
+
+
+## The three slots of powers taken out: each a list of the account's powers of its kind.
+func _powers_rows() -> void:
+	var acc := account(_hardcore())
+	var hero: Dictionary = main.get("current_hero")
+	var worn: Array = hero.get("cube_slots", [-1, -1, -1])
+	var by: Dictionary = main.get("loot").get("by_gbid")
+	for k in SLOTS.size():
+		var line := HBoxContainer.new()
+		var label := Label.new()
+		label.text = _cube_word(9 + k, SLOTS[k])
+		label.custom_minimum_size.x = 110
+		line.add_child(label)
+		var pick := OptionButton.new()
+		pick.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		pick.add_item("-", -1)
+		var mine: Array = (acc["powers"] as Array).filter(func(gb: int) -> bool:
+			return by.has(gb) and slot_of(_type_names(by[gb])) == SLOTS[k])
+		for gb: int in mine:
+			pick.add_item(String(main.call("_item_name", by[gb])), gb)
+		pick.selected = maxi(0, pick.get_item_index(int(worn[k])) if worn.size() > k and int(worn[k]) != -1 else 0)
+		var slot := k
+		pick.item_selected.connect(func(at: int) -> void:
+			var now: Array = (hero.get("cube_slots", [-1, -1, -1]) as Array).duplicate()
+			now[slot] = pick.get_item_id(at)
+			hero["cube_slots"] = now
+			main.call("_save_hero"))
+		line.add_child(pick)
+		box.add_child(line)
+
+
+func _type_names(row: Dictionary) -> Array:
+	var loot: Object = main.get("loot")
+	var types: Dictionary = loot.get("item_types")
+	return (loot.call("type_chain", int(row.get("type", -1))) as Array).map(func(t: int) -> String: return String(types[t]["name"]))
+
+
+func _recipe_row(i: int, r: Dictionary) -> void:
+	var panel := VBoxContainer.new()
+	var name := Label.new()
+	name.text = String(ACTION_NAMES.get(int(r["action"]), r["name"]))
+	name.add_theme_color_override("font_color", Color(0.6, 0.8, 1.0))
+	panel.add_child(name)
+	var parts: Array = []
+	var main_kind := -1
+	for ing: PackedInt32Array in r["ingredients"]:
+		if ing[0] == 1:
+			parts.append("%s %d/%d" % [String(main.call("_item_name", main.get("loot").get("by_gbid").get(ing[1], {"name": str(ing[1])}))),
+					count(ing[1]), ing[2]])
+		elif main_kind == -1:
+			main_kind = ing[0]
+	var line := Label.new()
+	line.text = ", ".join(parts)
+	line.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	panel.add_child(line)
+	var row := HBoxContainer.new()
+	if main_kind != -1:
+		var pick := OptionButton.new()
+		pick.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var fits := candidates(main_kind)
+		pick.add_item("-")
+		for it: Dictionary in fits:
+			pick.add_item(String(main.call("_item_name", it)))
+		pick.item_selected.connect(func(at: int) -> void: picked[i] = fits[at - 1] if at > 0 else {})
+		row.add_child(pick)
+	var go := Button.new()
+	go.text = _cube_word(5, "Transmute")
+	go.pressed.connect(func() -> void:
+		note.text = transmute(r, picked.get(i, {}))
+		refresh_later())
+	row.add_child(go)
+	panel.add_child(row)
+	box.add_child(panel)
+
+
+func refresh_later() -> void:
+	var said := note.text
+	refresh()
+	note.text = said
+
+
+# --- the hero's things ---
+
+func _carried_items() -> Array:
+	return (main.get("carried") as Array).map(func(e: Dictionary) -> Dictionary: return e["item"])
+
+
+func count(gbid: int) -> int:
+	var n := 0
+	for e: Dictionary in main.get("carried"):
+		if int(e["item"].get("gbid", -1)) == gbid:
+			n += int(e.get("count", 1))
+	return n
+
+
+func _take(gbid: int, quantity: int) -> void:
+	for i in quantity:
+		for e: Dictionary in main.get("carried"):
+			if int(e["item"].get("gbid", -1)) == gbid:
+				main.call("_take_from_bag", e["item"], false)
+				break
+
+
+## The carried items that may be a recipe's main ingredient of `kind`.
+func candidates(kind: int) -> Array:
+	var loot: Object = main.get("loot")
+	return _carried_items().filter(func(it: Dictionary) -> bool:
+		var legendary: bool = loot.call("is_legendary", it) and not LegendaryGemsLib.is_legendary_gem(it)
+		match kind:
+			2: return legendary and not it.has("unidentified")
+			3: return legendary and power_of(it) != -1 and not it.has("unidentified")
+			4: return int(it.get("quality", 0)) == 2 and loot.call("wearable", it)
+			5: return int(it.get("set", -1)) not in [-1, 0]
+			7: return loot.call("wearable", it) and int(it.get("required_level", 0)) > 0 and int(it.get("no_level", 0)) == 0
+			8: return loot.call("wearable", it) and int(it.get("quality", 0)) <= 2 and not legendary
+			9: return not gem_kind(String(it.get("name", ""))).is_empty()
+			14: return false  # no ancient items in the engine
+		return false)
+
+
+func _has_materials(r: Dictionary) -> bool:
+	for ing: PackedInt32Array in r["ingredients"]:
+		if ing[0] == 1 and count(ing[1]) < ing[2]:
+			return false
+	return true
+
+
+func _pay(r: Dictionary) -> void:
+	for ing: PackedInt32Array in r["ingredients"]:
+		if ing[0] == 1:
+			_take(ing[1], ing[2])
+
+
+## Runs a recipe on the item chosen (when it needs one): what came of it, as a line to show.
+func transmute(r: Dictionary, item: Dictionary) -> String:
+	var action := int(r["action"])
+	var loot: Object = main.get("loot")
+	var level := int(main.get("hero_level"))
+	if action in [10, 13, 14]:
+		return "%s: %s" % [ACTION_NAMES.get(action, r["name"]), "silnik nie ma jeszcze tego, czego ta formuła potrzebuje"]
+	if not _has_materials(r):
+		return String(main.call("_word", "Missing materials"))
+	var needs_item := (r["ingredients"] as Array).any(func(i: PackedInt32Array) -> bool: return i[0] != 1)
+	if needs_item and (item.is_empty() or not _carried_items().has(item)):
+		return _cube_word(13, "Choose an item")
+	var made: Dictionary = {}
+	match action:
+		0:  # the power kept for the account, the item gone
+			var acc := account(_hardcore())
+			if (acc["powers"] as Array).has(int(item["gbid"])):
+				return "%s: %s" % [String(main.call("_item_name", item)), "ta moc jest już w Kostce"]
+			acc["powers"].append(int(item["gbid"]))
+			save_file()
+		1:  # the same legendary rolled anew
+			made = _roll(func(row: Dictionary) -> bool: return int(row["gbid"]) == int(item["gbid"]))
+		2:  # a legendary of the rare's type (else of a type above it)
+			var chain: Array = loot.call("type_chain", int(item.get("type", -1)))
+			made = _roll(func(row: Dictionary) -> bool: return int(row.get("type", -2)) == int(item.get("type", -1)))
+			if made.is_empty():
+				made = _roll(func(row: Dictionary) -> bool: return chain.has(int(row.get("type", -2))))
+		3:  # another piece of the same set
+			made = _roll(func(row: Dictionary) -> bool:
+				return int(row.get("set", -1)) == int(item["set"]) and int(row["gbid"]) != int(item["gbid"]))
+			if made.is_empty():
+				return "%s: %s" % [String(main.call("_item_name", item)), "brak innych części zestawu"]
+		4:  # the Gem of Ease is used up
+			var ease := _gem_of_ease_rank()
+			if ease < GEM_OF_EASE_RANK:
+				return "%s %d+" % ["Klejnot Łatwości, ranga", GEM_OF_EASE_RANK]
+			made = item.duplicate()
+			made["no_level"] = 1  # main.gd ITEM_STATE_KEYS
+			for it: Dictionary in _carried_items():
+				if String(it.get("name", "")) == GEM_OF_EASE:
+					main.call("_take_from_bag", it, false)
+					break
+		5, 6, 7:
+			var q := clampi(int(item.get("quality", 0)), 0, 2)
+			made = loot.get("by_gbid").get(MATERIALS[q], {})
+			if made.is_empty():
+				return "?"
+		8:
+			var gems: Array = _carried_items().filter(func(it: Dictionary) -> bool: return it["name"] == item["name"])
+			if count(int(item["gbid"])) < 9:
+				return "%s 9" % String(main.call("_item_name", item))
+			var other := ""
+			for it: Dictionary in _carried_items():
+				var k := gem_kind(String(it.get("name", "")))
+				if not k.is_empty() and k != gem_kind(String(item["name"])):
+					other = k
+					break
+			if other.is_empty() or gems.is_empty():
+				return "Potrzebny klejnot innego rodzaju (wskazuje, w jaki zmienić)"
+			var name := gem_as(String(item["name"]), other)
+			made = {}
+			for row: Dictionary in loot.get("items"):
+				if String(row["name"]) == name:
+					made = row
+					break
+			if made.is_empty():
+				return "?"
+		11:
+			_pay(r)
+			main.call("_travel_world", COW_WORLD, Callable())
+			close()
+			return "Portal"
+	_pay(r)
+	if action == 8:
+		_take(int(item["gbid"]), 9)
+		for n in 9:
+			main.call("add_carried", made)
+	elif action in [5, 6, 7]:
+		main.call("_take_from_bag", item, true)
+		main.call("add_carried", made, 100)
+	elif action != 0 and not made.is_empty():
+		main.call("_take_from_bag", item, true)
+		main.call("add_carried", made)
+	else:
+		main.call("_take_from_bag", item, true)
+	main.call("_save_hero")
+	return "%s: %s" % [String(ACTION_NAMES.get(action, r["name"])),
+			String(main.call("_item_name", made)) if not made.is_empty() else String(main.call("_item_name", item))]
+
+
+## A legendary rolled for the hero's level among the rows `only` lets through: the drop pool's first,
+## else any item row that fits, enchanted.
+func _roll(only: Callable) -> Dictionary:
+	var loot: Object = main.get("loot")
+	var level := int(main.get("hero_level"))
+	var made: Dictionary = loot.call("legendary", level, only)
+	if made.is_empty():
+		var rows: Array = (loot.get("items") as Array).filter(func(row: Dictionary) -> bool:
+			return bool(loot.call("is_legendary", row)) and bool(loot.call("wearable", row)) and only.call(row))
+		if not rows.is_empty():  # a row the drops leave out (weight 0): rolled as it is
+			made = loot.call("rolled_legendary", rows.pick_random())
+	return made
+
+
+func _gem_of_ease_rank() -> int:
+	for it: Dictionary in _carried_items():
+		if String(it.get("name", "")) == GEM_OF_EASE:
+			return int((main.get("current_hero").get("gem_ranks", {}) as Dictionary).get(GEM_OF_EASE, 0))
+	return -1

@@ -40,6 +40,8 @@ const COMMANDS := {
 	"reload": ["", "builds the current world again (spawn conditions read anew)"],
 	"where": ["", "the world, the hero's place and its level area"],
 	"crafter": ["<0-4|all>", "unlocks an artisan (0 blacksmith, 1 jeweler, 2 mystic)"],
+	"paragon": ["[level]", "the account's paragon level (normal or hardcore, as the hero), or sets it"],
+	"cube": ["[open]", "gives the account Kanai's Cube (open: its window, anywhere)"],
 	"clear": ["", "empties this output"],
 }
 
@@ -487,6 +489,25 @@ func _where(_g: Object, _args: Array) -> String:
 	var walker: Node3D = main.get("walker")
 	return "%s at (%.1f, %.1f, %.1f), level %d" % [(main.get("current_hero") as Dictionary).get("world", ""),
 			walker.position.x, walker.position.y, walker.position.z, int(main.get("hero_level"))]
+
+
+func _paragon(_g: Object, args: Array) -> String:
+	var p: Object = main.get("paragon")
+	var hc: bool = main.call("hero_hardcore")
+	if not args.is_empty():
+		var acc: Dictionary = p.call("account", hc)
+		acc["level"] = maxi(0, int(args[0]))
+		acc["xp"] = 0
+		main.call("paragon_changed")
+	return "paragon %d (%s), xp to next %d" % [int(p.call("level", hc)), "hardcore" if hc else "normal", int(p.call("xp_to_next", hc))]
+
+
+func _cube(_g: Object, args: Array) -> String:
+	var cube: Object = main.get("cube_panel")
+	var given: bool = cube.call("give", main.call("hero_hardcore"))
+	if not args.is_empty() and String(args[0]) == "open":
+		cube.call("open_cube")
+	return "Kanai's Cube " + ("given" if given else "already owned")
 
 
 func _crafter(_g: Object, args: Array) -> String:

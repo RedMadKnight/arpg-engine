@@ -21,7 +21,8 @@ namespace d3 {
 const int BALANCE_GROUP = 20;
 const int32_t BALANCE_ITEM_TYPES = 1, BALANCE_ITEMS = 2, BALANCE_EXPERIENCE = 3, BALANCE_MONSTER_LEVELS = 5,
 		BALANCE_HEROES = 7, BALANCE_AFFIXES = 8, BALANCE_LABELS = 11, BALANCE_SOCKETED = 21, BALANCE_LOOT = 12, BALANCE_HANDICAPS = 28,
-		BALANCE_SALVAGE = 29, BALANCE_RECIPES = 32, BALANCE_ENCHANT_SCALARS = 46, BALANCE_RIFT_TIERS = 49;
+		BALANCE_SALVAGE = 29, BALANCE_RECIPES = 32, BALANCE_ENCHANT_SCALARS = 46, BALANCE_RIFT_TIERS = 49,
+		BALANCE_SET_BONUSES = 33, BALANCE_PARAGON = 40, BALANCE_EXPERIENCE_ALT = 48, BALANCE_TRANSMUTE = 50;
 const int TREASURE_GROUP = 52;
 
 // A hero level (type 3, experience: slot 0x48, 496-byte rows, one per level from 1; d3sno
@@ -117,6 +118,7 @@ struct AffixAttribute {
 struct Item {
 	std::string name;
 	int32_t gbid = -1;
+	int32_t set = -1;  // +0x80 Set: the set it belongs to (the set bonuses' Set gbid), -1 none
 	int32_t actor = -1;  // SNO handle of the item's actor (group 1), -1 for none
 	int32_t type = -1;   // its item type's gbid
 	// +0x20 flags (bit 4 NoRandomDrop as d3sno lists the flags), item level +0x28, required level +0x5C,
@@ -206,6 +208,31 @@ struct SocketedEffect {
 	int32_t item = -1, item_type = -1;
 	std::vector<AffixAttribute> attributes;
 };
+// A set's bonus (type 33, slot 0x178, 224-byte rows; d3sno SetItemBonusTableEntry): the set (+0x18,
+// the gbid the items' Set names), how many of its pieces it needs (+0x1C) and eight attributes from
+// +0x20, 24 bytes each (attribute, parameter, formula code at the pair +0x10).
+struct SetBonus {
+	std::string name;
+	int32_t set = -1, required = 0;
+	std::vector<AffixAttribute> attributes;
+};
+// A paragon bonus (type 40, slot 0x1E8, 400-byte rows; d3sno ParagonBonus): its most points (+0x18),
+// four attributes from +0x20 (24 bytes each, as a set bonus's), its category (+0x80: 0 core, 1
+// offense, 2 defense, 3 utility), place in the category (+0x84), hero class (+0x88, gPlayerClasses,
+// -1 every class) and icon name (+0x8C, 256 bytes).
+struct ParagonBonus {
+	std::string name, icon;
+	int32_t points_max = 0, category = 0, index = 0, player_class = -1;
+	std::vector<AffixAttribute> attributes;
+};
+// A Kanai's cube recipe (type 50, slot 0x228, 136-byte rows; d3sno TransmuteRecipe): its action
+// (+0x18, gTransmuteRecipeActionTypes), up to eight ingredients from +0x1C (12 bytes each: kind,
+// value, quantity; the count at +0x7C), its page (+0x80) and hidden flag (+0x84).
+struct TransmuteRecipe {
+	std::string name;
+	int32_t action = 0, page = 0, hidden = 0;
+	std::vector<std::vector<int32_t>> ingredients;  // [kind, value, quantity]
+};
 struct BalanceFile {
 	int32_t type = -1;  // the table type word
 	std::vector<ItemType> item_types;  // type 1 only
@@ -225,6 +252,10 @@ struct BalanceFile {
 	std::vector<RecipeEntry> recipes;         // type 32
 	std::vector<SalvageLevel> salvage;        // type 29
 	std::vector<std::pair<int32_t, float>> enchant_scalars;  // type 46: [use count, cost multiplier]
+	std::vector<SetBonus> set_bonuses;          // type 33
+	std::vector<ParagonBonus> paragon;          // type 40
+	std::vector<int64_t> experience_alt;        // type 48: each paragon level's DeltaXP (i64 +0)
+	std::vector<TransmuteRecipe> transmute;     // type 50
 };
 
 // A monster (.mon, d3sno records "monster"; record at 0x10): its flags (+0xC: bit 0 unique, 1 large,

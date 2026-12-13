@@ -15,6 +15,7 @@ var main: Node = null
 var box: VBoxContainer
 var dialog: Control = null   # Character.ui
 var pluses := {}             # attribute -> its plus button (ours)
+var paragon_button: Button = null
 
 
 func _ready() -> void:
@@ -81,7 +82,20 @@ func _use_dialog() -> bool:
 		# at the row's right end (ours: the game has no points to spend)
 		dialog.place(plus, Rect2(Vector2(right - 46, at.position.y + at.size.y / 2.0 - 12), Vector2(24, 24)))
 		pluses[key] = plus
+	var whole: Rect2 = dialog.canvas_rect("panel")
+	dialog.place(_paragon_button(), Rect2(Vector2(whole.position.x + 24, whole.end.y - 44), Vector2(220, 28)))
 	return true
+
+
+## The paragon window's button (ours: the game's is on its own key).
+func _paragon_button() -> Button:
+	var b := Button.new()
+	b.text = "%s %d" % [String(main.get("paragon_panel").call("_text", 10, "Paragon Level")),
+			int(main.get("paragon").call("level", main.call("hero_hardcore")))] if main != null else "Paragon"
+	b.theme = (main.get("menus") as Control).theme if main != null and main.get("menus") != null else null
+	b.pressed.connect(func() -> void: main.get("paragon_panel").call("toggle"))
+	paragon_button = b
+	return b
 
 
 func refresh() -> void:
@@ -108,6 +122,9 @@ func refresh() -> void:
 		for kind: String in ["cold", "fire", "lightning", "poison", "arcane"]:  # worn items' and gems' (main.resistance)
 			dialog.set_text("dynamictext_" + kind, "%d" % roundi(float(main.call("resistance", kind))))
 		dialog.set_text("dynamictext_dps", String(SkillsLib.number(snappedf(float(main.call("hero_dps")), 0.1))))
+		if paragon_button != null:
+			paragon_button.text = "%s %d" % [String(main.get("paragon_panel").call("_text", 10, "Paragon Level")),
+					int(main.get("paragon").call("level", main.call("hero_hardcore")))]
 		return
 	for c in box.get_children():
 		c.queue_free()
@@ -145,3 +162,4 @@ func refresh() -> void:
 	var life := Label.new()
 	life.text = "%s: %d" % [_word("Life"), int(main.get("life_max"))]
 	box.add_child(life)
+	box.add_child(_paragon_button())

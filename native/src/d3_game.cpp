@@ -347,6 +347,24 @@ Dictionary D3Game::appearance_info(const String &name) {
 	return out;
 }
 
+// Attribute specifiers as the affixes give them: [{attribute, param, code}].
+static Array attributes_array(const std::vector<d3::AffixAttribute> &attrs) {
+	Array out;
+	for (const d3::AffixAttribute &at : attrs) {
+		Dictionary x;
+		x["attribute"] = at.attribute;
+		x["param"] = at.param;
+		PackedByteArray code;
+		code.resize(int64_t(at.code.size()));
+		if (!at.code.empty()) {
+			memcpy(code.ptrw(), at.code.data(), at.code.size());
+		}
+		x["code"] = code;
+		out.push_back(x);
+	}
+	return out;
+}
+
 static Array pairs_array(const std::vector<std::pair<int32_t, int32_t>> &pairs) {
 	Array out;
 	for (const auto &p : pairs) {
@@ -446,6 +464,7 @@ Dictionary D3Game::balance_info(const String &name) {
 			d["durability"] = it.durability;
 			d["durability_variance"] = it.durability_variance;
 			d["transmog_level"] = it.transmog_level;
+			d["set"] = it.set;
 			PackedInt32Array granted, looks;
 			for (int32_t r : it.recipes_granted) {
 				granted.push_back(r);
@@ -672,6 +691,53 @@ Dictionary D3Game::balance_info(const String &name) {
 			rows.push_back(d);
 		}
 		out["handicaps"] = rows;
+	} else if (file.type == d3::BALANCE_SET_BONUSES) {
+		Array rows;
+		for (const d3::SetBonus &b : file.set_bonuses) {
+			Dictionary d;
+			d["name"] = from_latin1(b.name);
+			d["set"] = b.set;
+			d["required"] = b.required;
+			d["attributes"] = attributes_array(b.attributes);
+			rows.push_back(d);
+		}
+		out["set_bonuses"] = rows;
+	} else if (file.type == d3::BALANCE_PARAGON) {
+		Array rows;
+		for (const d3::ParagonBonus &b : file.paragon) {
+			Dictionary d;
+			d["name"] = from_latin1(b.name);
+			d["icon"] = from_latin1(b.icon);
+			d["points_max"] = b.points_max;
+			d["category"] = b.category;
+			d["index"] = b.index;
+			d["player_class"] = b.player_class;
+			d["attributes"] = attributes_array(b.attributes);
+			rows.push_back(d);
+		}
+		out["paragon"] = rows;
+	} else if (file.type == d3::BALANCE_EXPERIENCE_ALT) {
+		PackedInt64Array xp;
+		for (int64_t x : file.experience_alt) {
+			xp.push_back(x);
+		}
+		out["experience_alt"] = xp;
+	} else if (file.type == d3::BALANCE_TRANSMUTE) {
+		Array rows;
+		for (const d3::TransmuteRecipe &r : file.transmute) {
+			Dictionary d;
+			d["name"] = from_latin1(r.name);
+			d["action"] = r.action;
+			d["page"] = r.page;
+			d["hidden"] = r.hidden != 0;
+			Array ing;
+			for (const auto &i : r.ingredients) {
+				ing.push_back(PackedInt32Array({ i[0], i[1], i[2] }));
+			}
+			d["ingredients"] = ing;  // [[kind, value, quantity]]
+			rows.push_back(d);
+		}
+		out["transmute"] = rows;
 	} else if (file.type == d3::BALANCE_RIFT_TIERS) {
 		Array rows;
 		for (const d3::RiftTier &t : file.rift_tiers) {

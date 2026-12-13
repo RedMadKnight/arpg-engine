@@ -2627,6 +2627,16 @@ var gameplay_box: VBoxContainer    # the options' Gameplay rows (the text langua
 var dev_tabs: TabContainer         # the developer tools' tabs
 const DevConsoleLib := preload("res://viewer/dev_console.gd")
 var dev_console = DevConsoleLib.new()  # the developer tools' Console tab (dev_console.gd)
+const ParagonLib := preload("res://viewer/paragon.gd")
+const ParagonPanelLib := preload("res://viewer/paragon_panel.gd")
+const SetBonusesLib := preload("res://viewer/set_bonuses.gd")
+const KanaiCubeLib := preload("res://viewer/kanai_cube.gd")
+var paragon = ParagonLib.new()          # the account's paragon levels and points (paragon.gd)
+var paragon_panel: PanelContainer = null
+var set_bonuses = SetBonusesLib.new()   # what sets worn together give (set_bonuses.gd)
+var cube_panel: PanelContainer = null   # Kanai's Cube (kanai_cube.gd)
+var _bonus_game: Object = null          # the game the paragon and set tables were read from
+var _paragon_stats := {}                # what the paragon points give the hero now
 var dev_god := false               # the console's god: the hero takes no damage
 var hero_box: VBoxContainer        # its Hero tab: class, weapon, armour, skill, camera
 var scene_env: Environment         # the environment and sun, for the video options
@@ -2803,11 +2813,15 @@ func _step_bar(delta: float) -> void:
 	if not shown:
 		return
 	var now := _now()
-	var top := float(resource_spec[1])
+	var gear := gear_stats()
+	var top := float(resource_spec[1]) + float(gear.get("resource_max", 0.0))  # paragon, sets
 	if not resource_spec[3]:  # Fury and Wrath, once gained, stay until a skill spends them
 		resource = minf(top, resource + REFILL * top * delta)
+	resource = minf(top, resource + float(gear.get("resource_regen", 0.0)) * delta)  # sets
 	if not hero_dead and now - last_hurt > REGEN_AFTER:
 		heal_hero(LIFE_REGEN * life_max * delta)
+	if not hero_dead:
+		heal_hero(float(gear.get("life_regen", 0.0)) * delta)  # sets
 	if not hero_dead and legendary_gems != null:  # a gem's Life per Second, its timed effects
 		heal_hero(float(legendary_gems.call("life_regen")) * delta)
 		legendary_gems.call("tick", delta)
@@ -2877,7 +2891,10 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 			return
 		if shop_panel.visible or inventory_panel.visible or skills_panel.visible or waypoint_panel.visible \
-				or attributes_panel.visible or stash_panel.visible or artisan_panel.visible or follower_panel.visible:
+				or attributes_panel.visible or stash_panel.visible or artisan_panel.visible or follower_panel.visible \
+				or paragon_panel.visible or cube_panel.visible:
+			paragon_panel.visible = false
+			cube_panel.visible = false
 			follower_panel.call("close_follower")
 			shop_panel.call("close_shop")
 			artisan_panel.call("close_artisan")
@@ -3201,6 +3218,7 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 	var cost := SkillsLib.value(g, power, SkillsLib.TAG_COST, 1, warnings)
 	if (shrines != null and shrines.call("free_skills")) or bool(_gem("free_costs", [], false)):
 		cost = 0.0  # a Reloaded shrine's buff; a gem's after a level gained
+	cost *= 1.0 - minf(float(gear_stats().get("cost_reduction", 0.0)), 0.75)  # paragon, sets
 	if cost > resource + 0.001:
 		_status(_word("Not enough %s to use this skill." % resource_spec[0]))
 		return
@@ -3212,7 +3230,8 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 	last_cast = now
 	_gem("attacked", [], null)
 	_gem("cast", [SkillsLib.value(g, power, TAG_IS_CHANNELLED, 1, []) > 0.0, cost], null)
-	var cooldown := SkillsLib.value(g, power, SkillsLib.TAG_COOLDOWN, 1, warnings) * float(_gem("cooldown_factor", [], 1.0))
+	var cooldown := SkillsLib.value(g, power, SkillsLib.TAG_COOLDOWN, 1, warnings) * float(_gem("cooldown_factor", [], 1.0)) \
+			* (1.0 - minf(float(gear_stats().get("cooldown_reduction", 0.0)), 0.75))  # paragon, sets
 	if cooldown > 0.0:  # no cooldown shorter than the globals' minimum (0.5 s)
 		cooldown = maxf(cooldown, global_value("cooldown_minimum", 0.0))
 	skill_cooldown[power] = cooldown
@@ -4376,7 +4395,8 @@ func _swing(toward: Vector3) -> void:
 	_play_blended(walker_player, &"hero/attack", ACT_BLEND)
 	_gem("attacked", [], null)
 	var fast: float = (shrines.call("attack_speed") if shrines != null else 1.0) \
-			* float(_gem("attack_speed", [], 1.0))  # Frenzied; the gems' Swiftness, Blood Frenzy
+			* float(_gem("attack_speed", [], 1.0)) \
+			* (1.0 + float(gear_stats().get("attack_speed", 0.0)))  # Frenzied; the gems' Swiftness, Blood Frenzy; paragon, sets
 	_swing_trails(fast)
 	var contact := walker_player.current_animation_length * HIT_AT / fast
 	if fast != 1.0:
@@ -4443,13 +4463,18 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 		return
 	var blow := by_hero and kind != "bleed" and not from_gem  # the hero's own blow
 	var crit := false
-	var crit_chance := float(hero_stats.get("crit_chance", 0.0)) + (float(_gem("crit_bonus", [piece], 0.0)) if blow else 0.0)
+	var gear := gear_stats() if blow else {}
+	var crit_chance := float(hero_stats.get("crit_chance", 0.0)) + (float(_gem("crit_bonus", [piece], 0.0)) if blow else 0.0) \
+			+ float(gear.get("crit_chance", 0.0))  # paragon, sets
 	if blow and randf() < crit_chance:  # a critical hit (the class's chance; not a bleed's tick)
-		damage *= global_value("player_crit_damage", 1.0)  # the globals' 1.5
+		damage *= global_value("player_crit_damage", 1.0) + float(gear.get("crit_damage", 0.0))  # the globals' 1.5
 		piece.set_meta("crit_at", _now())
 		crit = true
 	if blow:
 		damage *= float(_gem("damage_factor", [piece], 1.0))
+		if not _rank(piece).is_empty():  # Damage Versus Elites (sets)
+			damage *= 1.0 + float(gear.get("elite_damage", 0.0))
+		_area_damage(piece, damage, kind)
 	if kind == "cold":  # a cold blow chills: slower by the globals' magnitude, for their duration
 		piece.set_meta("chill", clampf(global_value("chill_magnitude", 0.0)
 				+ (float(_gem("chill_bonus", [], 0.0)) if by_hero else 0.0), 0.0, 0.95))
@@ -5078,7 +5103,8 @@ func _step_walker(delta: float) -> void:
 		return
 	if walker_player != null and walker_player.current_animation != &"walk":
 		walker_player.play(&"walk", BLEND_TIME)
-	var left := _move_speed(walker_player, WALK_SPEED) * delta * float(_gem("move_factor", [], 1.0))
+	var left := _move_speed(walker_player, WALK_SPEED) * delta * float(_gem("move_factor", [], 1.0)) \
+			* (1.0 + minf(float(gear_stats().get("move_speed", 0.0)), 0.25))  # paragon, sets (the game's 25% cap)
 	if hero_chill_until > _now():  # chilled by a cold blow (the globals' player magnitude)
 		left *= 1.0 - clampf(global_value("chill_magnitude_player", 0.0), 0.0, 0.95)
 	var detoured := false
@@ -5237,6 +5263,13 @@ func _hero_progress(g: Object, full: bool) -> void:
 	if loot == null or loot.get("g") != g:
 		loot = LootLib.new(g)
 		loot.set("difficulty", difficulty)
+	if _bonus_game != g:  # the paragon and set tables, the account's paragon and cube files
+		_bonus_game = g
+		paragon.read_game(g)
+		paragon.load_file()
+		set_bonuses.read_game(g, name_locale)
+		cube_panel.call("load_file")
+	_paragon_stats = paragon.stats(hero_hardcore(), paragon_class()) if hero_level >= top_level() else {}
 	hero_stats = loot.call("hero_stats", player_choice, hero_level, attribute_bonus(true))
 	var cls: Dictionary = loot.call("hero_class", player_choice)
 	loot.set("player", {"class": (loot.get("heroes") as Array).find(cls), "level": hero_level,
@@ -5370,9 +5403,17 @@ func _level_up_blast(reach: float) -> void:
 
 ## Experience gained: levels reached, the hero's new attributes, the level-up line and effect.
 func _gain_xp(g: Object, amount: int) -> void:
+	if loot != null and hero_level >= top_level():  # past the top level: paragon levels (paragon.gd)
+		var up := int(paragon.gain(hero_hardcore(), amount))
+		if up > 0:
+			_status("%s %d" % [_paragon_word(), paragon.level(hero_hardcore())])
+			_level_up_effect()
+			paragon_changed()
+		_show_progress()
+		return
 	hero_xp += amount
 	var gained := 0
-	while int(loot.call("level_xp", hero_level)) > 0 and hero_xp >= int(loot.call("level_xp", hero_level)):
+	while hero_level < top_level() and int(loot.call("level_xp", hero_level)) > 0 and hero_xp >= int(loot.call("level_xp", hero_level)):
 		hero_xp -= int(loot.call("level_xp", hero_level))
 		hero_level += 1
 		gained += 1
@@ -7549,6 +7590,8 @@ func _save_hero() -> void:
 	current_hero["actor"] = player_choice
 	current_hero["level"] = hero_level
 	current_hero["xp"] = hero_xp
+	if _bonus_game != null:
+		paragon.save_file()
 	current_hero["gold"] = gold
 	current_hero["blood_shards"] = blood_shards
 	current_hero["difficulty"] = difficulty
@@ -7682,17 +7725,80 @@ func _type_gbid(name: String) -> int:
 
 
 ## What the worn items and the gems in them give together (stat name -> amount, loot.gd item_stats).
+## With them, what the sets worn together give (set_bonuses.gd) and the paragon points (paragon.gd).
 func gear_stats() -> Dictionary:
 	var out := {}
 	if loot == null:
 		return out
+	var worn: Array = []
 	for it: Dictionary in equipped.values():
 		if broken(it):
 			continue  # a broken item gives nothing until it is repaired
+		worn.append(it)
 		var s: Dictionary = loot.call("item_stats", it)
 		for k: String in s:
 			out[k] = LootLib.add_stat(out, k, float(s[k]))
+	var sets: Dictionary = set_bonuses.earned(worn)["stats"]
+	for k: String in sets:
+		out[k] = LootLib.add_stat(out, k, float(sets[k]))
+	for k: String in _paragon_stats:
+		out[k] = LootLib.add_stat(out, k, float(_paragon_stats[k]))
 	return out
+
+
+## --- Paragon levels, set bonuses and Kanai's Cube (paragon.gd, set_bonuses.gd, kanai_cube.gd) ---
+
+func hero_hardcore() -> bool:
+	return bool(current_hero.get("hardcore", false))
+
+
+func paragon_class() -> int:
+	return ParagonLib.class_of(player_choice)
+
+
+## The top hero level: the game's 70 (loot.gd TOP_LEVEL), or one past a shorter experience table.
+func top_level() -> int:
+	return mini((loot.get("experience") as Array).size() + 1, LootLib.TOP_LEVEL) if loot != null else LootLib.TOP_LEVEL
+
+
+func paragon_changed() -> void:
+	paragon.save_file()
+	_hero_progress(_native_game(), false)
+	if attributes_panel != null:
+		attributes_panel.call("refresh")
+	if paragon_panel != null:
+		paragon_panel.call("refresh")
+
+
+func _paragon_word() -> String:
+	return String(paragon_panel.call("_text", 10, "Paragon Level")) if paragon_panel != null else "Paragon"
+
+
+## The cube's stand in camp: its window once the account has the cube (else a word of where it is).
+func _open_cube(piece: Node3D) -> bool:
+	if not KanaiCubeLib.is_stand(String(piece.get_meta("actor", ""))) or cube_panel == null:
+		return false
+	if not bool(cube_panel.call("owned", hero_hardcore())):
+		_status("%s: Ruiny Sescheronu (akt III)" % String(cube_panel.call("_cube_word", 0, "Kanai's Cube")))  # ours
+		return true
+	cube_panel.call("open_cube")
+	return true
+
+
+## Area Damage: a blow of the hero's now and then (AREA_CHANCE) hurts the other foes near the one hit
+## by that share of it (the commonly described rule: 20% within 10 yards; ours in units).
+const AREA_CHANCE := 0.2
+const AREA_RADIUS := 10.0
+
+
+func _area_damage(piece: Node3D, damage: float, kind: String) -> void:
+	var share := float(gear_stats().get("area_damage", 0.0))
+	if share <= 0.0 or randf() >= AREA_CHANCE:
+		return
+	for other: Node3D in world_actors:
+		if other != piece and is_instance_valid(other) and other.visible and other.get_meta("creature", false) \
+				and not other.get_meta("dead", false) and _foe(other) and other.position.distance_to(piece.position) <= AREA_RADIUS:
+			hurt_foe(other, damage * share, true, kind, true)
 
 
 ## --- Setting gems in sockets: a right click on a gem picks it up, a left click on an item with a free
@@ -8261,7 +8367,7 @@ func replace_item(item: Dictionary, made: Dictionary) -> void:
 ## An item worn unlocks its look (unless flagged CannotUnlockTransmog, bit 13); the mystic gives an
 ## item ("look": a gbid) another unlocked look of the same kind (not one flagged CannotBeTransmogged,
 ## bit 12), for its TransmogCost.
-const ITEM_STATE_KEYS := ["enchants", "enchanted_slot", "worn", "look", "unidentified"]
+const ITEM_STATE_KEYS := ["enchants", "enchanted_slot", "worn", "look", "unidentified", "no_level"]  # no_level: Kanai's Cube
 const DEATH_WEAR := 0.1
 const REPAIR_HIGH_LEVEL := 60
 const FLAG_CANNOT_TRANSMOG := 1 << 12
@@ -8508,7 +8614,8 @@ func equip(item: Dictionary, want_slot := -1) -> void:
 	if slots.is_empty():
 		_status(_word("You do not meet the requirements to equip that item."))
 		return
-	if int(item.get("required_level", 0)) > hero_level and not bool(_gem("no_level_requirement", [item], false)):
+	if int(item.get("required_level", 0)) > hero_level and not bool(_gem("no_level_requirement", [item], false)) \
+			and int(item.get("no_level", 0)) == 0:
 		_status(_word("You do not meet the required level to equip that item."))
 		return
 	var slot: int = slots[0]
@@ -8818,8 +8925,9 @@ func _armour() -> float:
 	for it: Dictionary in equipped.values():
 		if not broken(it):
 			total += float(it.get("armor", 0.0))
-	total += float(gear_stats().get("armor", 0))
-	return total
+	var gear := gear_stats()
+	total += float(gear.get("armor", 0))
+	return total * (1.0 + float(gear.get("armor_percent", 0.0)))  # paragon
 
 
 ## The hero's resistance to a kind of damage (physical, fire, cold, lightning, poison, arcane, holy):
@@ -8932,9 +9040,42 @@ func item_text(item: Dictionary) -> String:
 						+ _word(STAT_WORDS.get(k, k)))
 			if not said.is_empty():
 				lines.append("%s: %s" % [_word(kind), ", ".join(said)])
-	if int(item.get("required_level", 0)) > 0:
+	lines.append_array(_set_lines(item))
+	if int(item.get("required_level", 0)) > 0 and int(item.get("no_level", 0)) == 0:
 		lines.append(_word_filled("Required Level {c_white}{s1}{/c}", [int(item["required_level"])]))
 	return "\n".join(lines)
+
+
+## A set item's set: its name, the pieces worn, each bonus with the pieces it needs (ItemSets.stl's
+## "({s1}) Set: "), its stats, or that it is a legendary power (not run by the engine yet).
+func _set_lines(item: Dictionary) -> Array:
+	var s := int(item.get("set", -1))
+	var bonuses: Array = set_bonuses.by_set.get(s, []) if set_bonuses != null else []
+	if bonuses.is_empty():
+		return []
+	var worn := int(SetBonusesLib.count_sets(equipped.values()).get(s, 0))
+	var out: Array = ["%s (%d)" % [String(set_bonuses.names.get(s, "")), worn]]
+	var g := _native_game()
+	var head := "({s1}) Set: "
+	var list := "StringList" + char(92) + "ItemSets.stl|" + name_locale
+	if g != null and g.call("has", list):
+		for t: String in (g.call("string_list", list) as Dictionary).values():
+			if t.contains("{s1}"):  # its one line with a place: the pieces a bonus needs
+				head = t
+				break
+	for b: Dictionary in bonuses:
+		var said: Array = []
+		for k: String in b["stats"]:
+			var v := float(b["stats"][k])
+			var word := _word(STAT_WORDS.get(k, ParagonLib.WORDS.get(k, k)))
+			if k == "resource_max":  # the class's resource (ours: Maks. and the game's word)
+				word = "Maks. " + _word(String(resource_spec[0])).to_lower()
+			said.append(("+%s%% " % str(snappedf(v * 100.0, 0.1)) if k in LootLib.SHARE_STATS else "+%d " % roundi(v)) + word)
+		if not (b["powers"] as Array).is_empty():
+			said.append("moc legendarna (silnik jej jeszcze nie obsługuje)")  # ours
+		var mark := "✓ " if worn >= int(b["required"]) else "  "
+		out.append(mark + _colour_mark.sub(head.replace("{s1}", str(int(b["required"]))), "", true) + ", ".join(said))
+	return out
 
 
 func assign_skill(slot: int, power: String) -> void:
@@ -9002,6 +9143,10 @@ func _arrive_to_use() -> void:
 	if _is_rift_obelisk(piece):
 		_open_rift()  # the Nephalem obelisk: a rift
 		return
+	if KanaiCubeLib.is_altar(String(piece.get_meta("actor", ""))) and cube_panel != null \
+			and bool(cube_panel.call("give", hero_hardcore())):  # Kanai's Cube found: the account's from now on
+		_status("%s!" % String(cube_panel.call("_cube_word", 0, "Kanai's Cube")))
+		_level_up_effect()
 	if _talker(piece):
 		_select_actor(piece)
 		_face_actor_to(piece, walker.position)
@@ -9014,6 +9159,8 @@ func _arrive_to_use() -> void:
 			return  # a healer with no quest talk waiting: the hero's life back in full
 		if listed.is_empty() and _open_shop(piece):
 			return  # a vendor with no quest talk waiting: its shop
+		if listed.is_empty() and _open_cube(piece):
+			return  # Kanai's Cube at its stand
 		if listed.is_empty() and _open_artisan(piece):
 			return  # an artisan (or its station) with no quest talk waiting: its services
 		if not listed.is_empty():
@@ -10720,7 +10867,20 @@ func _hero_loses(amount: float, kind: String, by: Variant) -> void:
 		return
 	last_hurt = _now()
 	last_hurt_kind = kind
+	if by is Node3D and is_instance_valid(by) and walker != null:  # sets: less from elites, melee or range; thorns
+		var gear := gear_stats()
+		var foe := by as Node3D
+		var near := Vector2(foe.position.x - walker.position.x, foe.position.y - walker.position.y).length() < MELEE_NEAR
+		if not _rank(foe).is_empty():
+			amount *= 1.0 - minf(float(gear.get("elite_reduction", 0.0)), 0.75)
+		amount *= 1.0 - minf(float(gear.get("melee_reduction" if near else "ranged_reduction", 0.0)), 0.75)
+		if near and float(gear.get("thorns", 0.0)) > 0.0 and not foe.get_meta("dead", false):
+			hurt_foe(foe, float(gear["thorns"]), true, "thorns", true)
 	drain_life(float(_gem("incoming", [amount, kind, by], amount)))
+
+
+## A foe nearer than this when its blow lands counts as in melee (ours).
+const MELEE_NEAR := 10.0
 
 
 ## Life lost with nothing in between (a staggered blow's later part).
@@ -13118,6 +13278,12 @@ func _build_ui() -> void:
 	attributes_panel = AttributesLib.new()
 	attributes_panel.main = self
 	menu_layer.add_child(attributes_panel)
+	paragon_panel = ParagonPanelLib.new()
+	paragon_panel.main = self
+	menu_layer.add_child(paragon_panel)
+	cube_panel = KanaiCubeLib.new()
+	cube_panel.main = self
+	menu_layer.add_child(cube_panel)
 	waypoint_panel = WaypointsLib.new()
 	waypoint_panel.main = self
 	waypoint_panel.chosen.connect(_travel_to_waypoint)

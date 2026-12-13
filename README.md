@@ -477,8 +477,52 @@ kill (nearest, all, a name, or within a radius; rewards and quests count as for 
 same, hidden from the world and its lists; or the drops lying about), quest (the current quest, or
 a quest set at a step: by its place, uid or name; the story's quests before it done, those after not
 begun), steps, next (the current step done), flag (the scripts' game flags), world (travel), reload
-(the world built again for the quest set), where, crafter (an artisan unlocked). Names: a part of
-one, or * and ? as wildcards; the first is taken when several answer, said so. Ours.
+(the world built again for the quest set), where, crafter (an artisan unlocked), paragon (the
+account's paragon level, or set it), cube (Kanai's Cube given; open: its window anywhere). Names: a
+part of one, or * and ? as wildcards; the first is taken when several answer, said so. Ours.
+
+**Paragon levels** (viewer/paragon.gd, paragon_panel.gd). The top hero level is 70 (the experience
+table runs on to 100, every row past 70 the same filler, so the cap is the game's rule; a hero no
+longer climbs past it). From 70 on the experience goes to paragon levels (ExperienceTableAlt.gam,
+DeltaXP per level, 20000 rows), one count for the account, normal and hardcore apart, kept in
+paragon.json beside the heroes folder. Each paragon level gives a point to the next of the four
+categories in turn, core first (ParagonBonuses.gam's Category; the order is the commonly described
+one). A bonus takes points up to its PointsMax (50; the core's main attribute and vitality without
+end) and gives its formula's value a point: +5 main attribute or vitality, +0.5% movement, +0.5 to 4
+of the class's resource, +0.2% attack speed, cooldown and cost reduction, +0.1% critical chance, +1%
+critical damage, +0.5% life and armour, +5 to all resistances, +1% area damage and gold find; the
+class's bonuses only for its class. They count only at the top level. The window opens from the
+hero window (its button names the paragon level); +, ++ (ten) and a category's reset (free, ours;
+the game asks gold). Life Regeneration and Life per Hit read the game's formula table, which the
+engine does not read: they are left out.
+
+**Set bonuses** (viewer/set_bonuses.gd). An item's Set (+0x80 of its row) and SetItemBonuses.gam (a
+bonus per row: the set, the pieces it needs, eight attributes) give the sets worn together their
+bonuses; ItemSets.stl names them (keyed by the case-sensitive hash33 of the set's row name). The
+attributes become the hero's stats as the affixes' do, with more of them counted now: damage against
+elites, less damage from elites, in melee (a foe within 10) and at range, thorns (back to a foe in
+melee), resource and life regeneration, attack speed, cooldown and cost reduction, critical chance
+and damage, movement (25% at most), area damage (a blow now and then, 20%, hurts the other foes within
+10 by that share; the commonly described rule), magic find (kept, not used yet). An item's tooltip
+shows its set, the pieces worn and each bonus, ticked when earned. A bonus that is a legendary power
+(Item_Power_Passive, 117 of them) is named as such: the engine does not run legendary powers yet.
+
+**Kanai's Cube** (viewer/kanai_cube.gd). Found on its altar in the Ruins of Sescheron
+(p4_Ruins_Frost_KanaiCube_Altar in a3dun_ruins_frost_city_A_02: a click, nothing to kill; the
+KKG event beside it is another thing), it is the account's from then on (cube.json, normal and
+hardcore apart); its stand in camp (KanaiCube_Stand) opens its window, or says where it lies. The
+recipes are TransmuteRecipes.gam (action, ingredients [kind, value, quantity], page, hidden), the
+materials counted from the backpack: Extract Legendary Power (the power kept for the account, the
+item gone), Reforge Legendary (the same legendary rolled anew), Upgrade Rare Item (a legendary of its
+type), Convert Set Item (another piece of its set), Remove Level Requirement (a Gem of Ease of rank
+25 or more used up; kept on the item as no_level), Convert Crafting Materials (100 of the material
+of the chosen item's quality), Convert Gems (nine of one kind into nine of another at the same
+quality; a gem of the other kind names it and is kept, ours) and the hidden cow portal (the Bovine
+Bardiche: p2_TotallyNotACowLevel). The ingredient kinds are our reading of the recipes' names and the
+commonly described recipes. The window's three slots wear powers taken out (side key cube_slots);
+like the set powers they do nothing until the engine runs legendary powers. Not done: Augment Ancient
+Item (no ancient items yet), Greed's portal (no world for it), the Blackrock ledger. The window's
+words are the game's (Console_Kanais_Cube.stl); the recipes' names are ours.
 
 **Blood Shards, Kadala and the keystones.** Blood Shards (the HoradricRelic item, kept as a count,
 side file blood_shards, shown beside the gold) fall from a rift's guardian (5 to 10), from a greater

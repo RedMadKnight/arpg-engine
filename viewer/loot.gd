@@ -79,10 +79,17 @@ static func stat_name(attr: Dictionary) -> String:
 
 
 ## The stats kept as shares (not rounded to whole numbers).
-const SHARE_STATS := ["life_percent", "xp_bonus", "gold_find", "bleed_chance"]
+const SHARE_STATS := ["life_percent", "xp_bonus", "gold_find", "bleed_chance",
+		# paragon and set bonuses (paragon.gd, set_bonuses.gd); resource and life regeneration are per second
+		"move_speed", "attack_speed", "cooldown_reduction", "crit_chance", "crit_damage", "armor_percent",
+		"area_damage", "cost_reduction", "elite_damage", "melee_reduction", "ranged_reduction", "elite_reduction",
+		"magic_find", "resource_regen"]
 const QUALITY_ODDS := [0.55, 0.9]  # below the first: normal; below the second: magic; else rare
 
 const LEVEL_SLACK := 2
+## The top hero level (Reaper of Souls': 70). The experience table goes on past it (to 100, every
+## row past 70 the same filler), so the top is the game's rule, not the table's length.
+const TOP_LEVEL := 70
 const MAX_DEPTH := 10
 const FLAG_LEGENDARY := 1 << 0
 const FLAG_UNIQUE := 1 << 2
@@ -186,7 +193,7 @@ func passes(condition: String) -> bool:
 	var level := int(player["level"])
 	if (int(c["level_min"]) > 0 and level < int(c["level_min"])) or (int(c["level_max"]) > 0 and level > int(c["level_max"])):
 		return false
-	var top := experience.size() + 1
+	var top := mini(experience.size() + 1, TOP_LEVEL)
 	if (bool(c["at_max_level"]) and level < top) or (bool(c["below_max_level"]) and level >= top):
 		return false
 	var ranks: Array = c["ranks"]
@@ -447,6 +454,11 @@ func legendary(level: int, only := Callable()) -> Dictionary:
 		if roll < 0:
 			row = it
 			break
+	return rolled_legendary(row)
+
+
+## A legendary row made an item: its own families' affixes and its random ones (a fresh roll).
+func rolled_legendary(row: Dictionary) -> Dictionary:
 	_read_affixes()
 	var picked: Array = []
 	var families := {}

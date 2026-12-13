@@ -23,6 +23,10 @@ const size_t SOCKETED_SLOT = 0x108, SOCKETED_ROW = 1176;
 const size_t SALVAGE_SLOT = 0x158, SALVAGE_ROW = 16;
 const size_t RECIPES_SLOT = 0x1B8, RECIPE_ROW = 96;
 const size_t ENCHANT_SCALARS_SLOT = 0x208, ENCHANT_SCALAR_ROW = 8;
+const size_t SET_BONUSES_SLOT = 0x178, SET_BONUS_ROW = 224;
+const size_t PARAGON_SLOT = 0x1E8, PARAGON_ROW = 400;
+const size_t EXPERIENCE_ALT_SLOT = 0x58, EXPERIENCE_ALT_ROW = 128;
+const size_t TRANSMUTE_SLOT = 0x228, TRANSMUTE_ROW = 136;
 const size_t CLASS_STATS_AT = 0xBC;
 const size_t TREASURE_MODIFIER = 132;
 
@@ -52,6 +56,27 @@ std::vector<uint64_t> rows_of(const bin::View &v, size_t slot, size_t row_size, 
 	std::vector<uint64_t> out;
 	for (size_t at = 0; at < table.size; at += row_size) {
 		out.push_back(p.file_offset() + at);
+	}
+	return out;
+}
+
+// `count` attribute specifiers from `at` (24 bytes each: attribute, parameter, the formula code's
+// pair at +0x10); the unused ones (attribute -1) are left out.
+std::vector<AffixAttribute> attributes_at(const bin::View &v, uint64_t at, int count, const char *what) {
+	std::vector<AffixAttribute> out;
+	for (int i = 0; i < count; i++, at += 24) {
+		AffixAttribute a;
+		a.attribute = v.i32(at);
+		if (a.attribute == -1) {
+			continue;
+		}
+		a.param = v.i32(at + 4);
+		bin::Pair p = v.pair(at + 0x10, what);
+		if (p.size > 0) {
+			bin::View code = v.pair_data(p, what);
+			a.code.assign(code.data, code.data + code.size);
+		}
+		out.push_back(a);
 	}
 	return out;
 }
@@ -139,6 +164,7 @@ bool parse_balance(const uint8_t *data, size_t size, const std::string &build, B
 				it.durability = v.i32(row + 0x64);
 				it.durability_variance = v.i32(row + 0x68);
 				it.transmog_level = v.i32(row + 0x74);
+				it.set = v.i32(row + 0x80);
 				for (int i = 0; i < 10; i++) {
 					const int32_t r = v.i32(row + 0x11C + 4 * i);
 					if (r != -1 && r != 0) {
@@ -363,6 +389,51 @@ bool parse_balance(const uint8_t *data, size_t size, const std::string &build, B
 				h.gold_find = v.f32(row + 0xC);
 				h.xp_bonus = v.f32(row + 0x10);
 				out.handicaps.push_back(h);
+			}
+		} else if (out.type == BALANCE_SET_BONUSES) {
+			for (uint64_t row : rows_of(v, SET_BONUSES_SLOT, SET_BONUS_ROW, "set bonuses")) {
+				v.need(row, SET_BONUS_ROW, "set bonus row");
+				SetBonus b;
+				b.name = row_name(v, row);
+				b.set = v.i32(row + 0x18);
+				b.required = v.i32(row + 0x1C);
+				b.attributes = attributes_at(v, row + 0x20, 8, "set bonus formula");
+				out.set_bonuses.push_back(b);
+			}
+		} else if (out.type == BALANCE_PARAGON) {
+			for (uint64_t row : rows_of(v, PARAGON_SLOT, PARAGON_ROW, "paragon bonuses")) {
+				v.need(row, PARAGON_ROW, "paragon bonus row");
+				ParagonBonus b;
+				b.name = row_name(v, row);
+				b.points_max = v.i32(row + 0x18);
+				b.attributes = attributes_at(v, row + 0x20, 4, "paragon formula");
+				b.category = v.i32(row + 0x80);
+				b.index = v.i32(row + 0x84);
+				b.player_class = v.i32(row + 0x88);
+				for (size_t i = 0; i < 256 && v.data[row + 0x8C + i] != 0; i++) {  // the row is checked whole above
+					b.icon.push_back(char(v.data[row + 0x8C + i]));
+				}
+				out.paragon.push_back(b);
+			}
+		} else if (out.type == BALANCE_EXPERIENCE_ALT) {
+			for (uint64_t row : rows_of(v, EXPERIENCE_ALT_SLOT, EXPERIENCE_ALT_ROW, "paragon experience")) {
+				v.need(row, EXPERIENCE_ALT_ROW, "paragon experience row");
+				out.experience_alt.push_back(int64_t(uint64_t(v.u32(row)) | (uint64_t(v.u32(row + 4)) << 32)));
+			}
+		} else if (out.type == BALANCE_TRANSMUTE) {
+			for (uint64_t row : rows_of(v, TRANSMUTE_SLOT, TRANSMUTE_ROW, "transmute recipes")) {
+				v.need(row, TRANSMUTE_ROW, "transmute recipe row");
+				TransmuteRecipe r;
+				r.name = row_name(v, row);
+				r.action = v.i32(row + 0x18);
+				const int32_t n = v.i32(row + 0x7C);
+				for (int i = 0; i < 8 && i < n; i++) {
+					const uint64_t at = row + 0x1C + 12 * uint64_t(i);
+					r.ingredients.push_back({ v.i32(at), v.i32(at + 4), v.i32(at + 8) });
+				}
+				r.page = v.i32(row + 0x80);
+				r.hidden = v.i32(row + 0x84);
+				out.transmute.push_back(r);
 			}
 		} else if (out.type == BALANCE_RIFT_TIERS) {
 			for (uint64_t row : rows_of(v, RIFT_TIERS_SLOT, RIFT_TIER_ROW, "tiered loot run levels")) {

@@ -420,6 +420,47 @@ func _level_area_checks() -> void:
 			and not MAINS.is_mystery_kind("MysteryWeapon2H", ["Sword", "Swing", "Weapon"])
 			and MAINS.is_mystery_kind("Legs", ["Legs_Wizard", "Legs", "Armor"]) and not MAINS.is_mystery_kind("Helm", ["Legs", "Armor"]),
 			"Kadala: a mystery item's kind by the type chain, weapons by their hands")
+	var PG := load("res://viewer/paragon.gd")
+	check(PG.points_in(0, 0) == 0 and PG.points_in(1, 0) == 1 and PG.points_in(1, 1) == 0 and PG.points_in(5, 0) == 2
+			and PG.points_in(5, 1) == 1 and PG.points_in(8, 3) == 2 and PG.points_in(7, 3) == 1,
+			"paragon: each level's point goes to the next category in turn, core first")
+	check(PG.class_of("Barbarian_Male") == 1 and PG.class_of("p6_Necro_Female") == 6 and PG.class_of("WitchDoctor_Male") == 3
+			and PG.class_of("Demonhunter_Female") == 0 and PG.class_of("Tyrael") == -1, "paragon: the class by the hero's actor")
+	var pg = PG.new()
+	pg.bonuses = [{"name": "Str", "category": 0, "index": 1, "class": 1, "max": 100000, "stat": "strength", "per_point": 5.0},
+			{"name": "Dex", "category": 0, "index": 1, "class": 0, "max": 100000, "stat": "dexterity", "per_point": 5.0},
+			{"name": "AS", "category": 1, "index": 1, "class": -1, "max": 2, "stat": "attack_speed", "per_point": 0.002}]
+	pg.xp_table = PackedInt64Array([10, 20, 30, 40, 50, 60])
+	check(pg.gain(false, 35) == 2 and pg.level(false) == 2 and int(pg.account(false)["xp"]) == 5 and pg.level(true) == 0,
+			"paragon: experience past the table's rows gives levels, hardcore apart")
+	pg.gain(false, 115)  # to level 5: 3 more levels (30 + 40 + 50)
+	check(pg.level(false) == 5 and pg.choices(1).size() == 2 and pg.spend(false, "Dex", 1) == 0 and pg.spend(false, "Str", 1, 9) == 2
+			and pg.spend(false, "AS", 1, 5) == 1 and is_equal_approx(float(pg.stats(false, 1)["strength"]), 10.0)
+			and is_equal_approx(float(pg.stats(false, 1)["attack_speed"]), 0.002),
+			"paragon: points spent up to the category's free points and the bonus's most, the class's bonuses only")
+	pg.reset(false, 0)
+	check(pg.spent(false, "Str") == 0 and pg.spent(false, "AS") == 1 and pg.free_points(false, 0, 1) == 2,
+			"paragon: a category's reset gives its points back")
+	var SB := load("res://viewer/set_bonuses.gd")
+	var sb = SB.new()
+	sb.by_set = {7: [{"required": 2, "stats": {"vitality": 100.0}, "powers": []},
+			{"required": 4, "stats": {}, "powers": [55]}]}
+	var two: Dictionary = sb.earned([{"set": 7}, {"set": 7}, {"set": 9}, {"gbid": 1}])
+	var four: Dictionary = sb.earned([{"set": 7}, {"set": 7}, {"set": 7}, {"set": 7}])
+	check(SB.count_sets([{"set": 7}, {"set": 7}, {"set": -1}]) == {7: 2} and is_equal_approx(float(two["stats"]["vitality"]), 100.0)
+			and (two["powers"] as Array).is_empty() and four["powers"] == [55] and (four["active"] as Array).size() == 2,
+			"set bonuses: a set's bonuses by the pieces worn together")
+	check(SB.stat_name({"attribute": 1206, "param": -1}) == "vitality" and SB.stat_name({"attribute": 1129, "param": -1}) == "elite_damage"
+			and SB.stat_name({"attribute": 9999, "param": -1}) == "", "set bonuses: their attributes' stat names")
+	var KC := load("res://viewer/kanai_cube.gd")
+	check(KC.gem_as("Ruby_14", "Amethyst") == "Amethyst_14" and KC.gem_as("x1_Topaz_03", "Diamond") == "x1_Diamond_03"
+			and KC.gem_as("Unique_Gem_003_x1", "Ruby") == "" and KC.gem_kind("x1_Emerald_10") == "Emerald",
+			"Kanai's Cube: a gem of another kind at the same quality")
+	check(KC.slot_of(["Ring", "Jewelry"]) == "jewelry" and KC.slot_of(["Sword", "GenericOneHandWeapon", "Weapon"]) == "weapon"
+			and KC.slot_of(["Helm", "Armor"]) == "armor" and KC.power_of({"attributes": [{"attribute": 1288, "param": 42}]}) == 42
+			and KC.power_of({"attributes": []}) == -1 and KC.is_altar("Actor\\p4_Ruins_Frost_KanaiCube_Altar.acr")
+			and KC.is_stand("Actor\\KanaiCube_Stand.acr") and not KC.is_altar("Actor\\p4_Ruins_Frost_KanaiCube_Altar_Shield.acr"),
+			"Kanai's Cube: a power's slot, a legendary's power, its altar and stand")
 	var DC := load("res://viewer/dev_console.gd")
 	check(DC.words('spawn "Actor\\A B.acr" 3') == ["spawn", "Actor\\A B.acr", "3"] and DC.words("  kill   all ") == ["kill", "all"],
 			"dev console: a line in words, quoted ones kept together")

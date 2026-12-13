@@ -828,6 +828,7 @@ func _video_tab(box: VBoxContainer) -> void:
 
 
 func _sound_tab(box: VBoxContainer) -> void:
+	box.add_child(_heading("Volume"))  # sections and row heights as the video page's
 	for pair: Array in VOLUMES:
 		var bus: String = pair[1]
 		var s := HSlider.new()
@@ -840,7 +841,9 @@ func _sound_tab(box: VBoxContainer) -> void:
 			apply_sound())
 		sliders[bus] = s
 		_register("volume_" + bus.to_lower(), s, 100)
+		s.custom_minimum_size.y = 30
 		box.add_child(_row(pair[0], s))
+	box.add_child(_heading("Sound"))
 	box.add_child(_check("Enable Sound", "sound_on", true, "Enables or disables all sound (M).",
 			func(_on: bool) -> void: apply_sound()))
 	box.add_child(_check("Enable Music", "music_on", true, "Enables or disables all music.",

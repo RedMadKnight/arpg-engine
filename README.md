@@ -801,7 +801,8 @@ The game's own windows are used in place of ours once the game folder is open:
 - **death** (`DeathMenu.ui`): the title, the seconds left, and Revive at Last Checkpoint (the hero's
   start, at once);
 - **questions** (`Confirmation.ui`), e.g. deleting a hero;
-- **hero** (`Character.ui`, P): name, class, level, experience and the four attributes. The pluses
+- **hero** (`Character.ui`, P): name, class, level, experience, the four attributes, the armour on
+  the shield and the damage scale (the resistances stay blank: the engine has none). The pluses
   and the unspent points are ours: the game has no points to spend.
 - **inventory** (`Inventory.ui`, I):
   - our doll's items sit on its slots, the main hand at the left;

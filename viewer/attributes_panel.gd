@@ -103,8 +103,8 @@ func refresh() -> void:
 			dialog.set_text(key + "_info_text", "+%d" % extra if extra > 0 else "")
 			if pluses.has(key):
 				(pluses[key] as Button).visible = left > 0
-		dialog.set_text("dynamictext_armor", "")
-		for kind: String in ["cold", "fire", "lightning", "poison", "arcane"]:
+		dialog.set_text("dynamictext_armor", "%d" % roundi(float(main.call("_armour"))))  # worn armour and affixes
+		for kind: String in ["cold", "fire", "lightning", "poison", "arcane"]:  # no resistances in the engine yet
 			dialog.set_text("dynamictext_" + kind, "")
 		dialog.set_text("dynamictext_dps", "x%.2f" % float(main.call("_damage_scale")))
 		return

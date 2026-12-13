@@ -1041,9 +1041,19 @@ func _fire_linkers(id: float) -> void:
 
 ## The hero used a gizmo (a door, a lever).
 func operated(piece: Node3D) -> void:
-	quests.happened("actor", String(piece.get_meta("actor", "")))
+	var actor := String(piece.get_meta("actor", ""))
+	quests.happened("actor", actor)
 	if piece.has_meta("script_id"):
 		_fire(float(piece.get_meta("script_id")), EV_GIZMO, [float(piece.get_meta("script_id")), PLAYER])
+	if not conductors.is_empty() and not actor.is_empty():  # the scenes waiting for this kind of gizmo used
+		# (the Skeleton King's crown: SkeletonKingFightActivate's phase 1 raises the King)
+		var handle := int(g.call("sno_handle", 1, actor.get_file().get_basename()))
+		for cn: String in conductors.keys():
+			_fire_conductor(cn, EV_GIZMO, [float(piece.get_meta("script_id", -1)), PLAYER], func(msg: Dictionary) -> bool:
+				for f: Dictionary in msg["filters"]:
+					if int(f["kind"]) == FILTER_ACTOR:
+						return int(f["value"]) == handle
+				return false)
 
 
 ## How fast an actor runs in the game: its monster's Running_Rate (modifier 55, d3sno
@@ -1307,6 +1317,12 @@ func _spawn_actor(monster: String, at: Vector3, marker: Dictionary, groups: Arra
 	var piece: Node3D = main.call("spawn_monster", monster, at)
 	if piece == null:
 		return -1.0
+	if marker.has("rotation"):  # it faces as the marker it comes at: its animations' moves are laid out
+		# from there (the Skeleton King rises off his throne and walks down its steps); a spawner's
+		# monsters, a script's ActorSpawnActor / ActorSpawnMonster at an actor alike
+		var size := piece.transform.basis.get_scale().x
+		var turn: float = main.call("_basis_of", marker["rotation"]).get_euler().z
+		piece.transform = Transform3D(Basis(Vector3(0, 0, 1), turn).scaled(Vector3.ONE * size), piece.position)
 	var nid := next_id
 	next_id += 1.0
 	piece.set_meta("script_id", nid)
@@ -1769,7 +1785,9 @@ func _build_hydra() -> void:
 		var piece := _piece(Lua._arg(a, 0))
 		var state := Lua.to_text(Lua._arg(a, 1))
 		_note("ActorSetAIState %s %s" % [_shown(Lua._arg(a, 0)), state])
-		if piece != null:
+		if piece != null and state.contains("AGGRESSIVE") and bool(main.call("_foe", piece)):
+			main.call("set_foe_hunting", piece)  # a foe made aggressive: after the hero
+		elif piece != null:
 			piece.set_meta("fights", state.contains("AGGRESSIVE"))
 		return [])
 	_more_hydra(h)

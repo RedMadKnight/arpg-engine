@@ -190,6 +190,8 @@ static func kind_of(power: String) -> String:
 		return "summon"
 	if n.begins_with("ai_") or n.contains("eat"):
 		return "idle"
+	if n.contains("laugh") or n.contains("taunt") or n.contains("emote") or n.contains("idle") or n.contains("cower"):
+		return "idle"  # a laugh, a taunt: no blow (ours)
 	if n.contains("projectile") or n.contains("ranged") or n.contains("missile") or n.contains("spit"):
 		return "ranged"
 	return "attack"

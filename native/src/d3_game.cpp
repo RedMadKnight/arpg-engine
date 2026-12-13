@@ -527,6 +527,22 @@ Dictionary D3Game::balance_info(const String &name) {
 			xp.push_back(x);
 		}
 		out["monster_xp"] = xp;
+		PackedFloat32Array dmg, delta;
+		for (size_t i = 0; i < file.monster_damage.size(); ++i) {
+			dmg.push_back(file.monster_damage[i]);
+			delta.push_back(i < file.monster_damage_delta.size() ? file.monster_damage_delta[i] : 0.0f);
+		}
+		out["monster_damage"] = dmg;
+		out["monster_damage_delta"] = delta;
+		PackedFloat32Array ch, cd;
+		for (float x : file.monster_console_health) {
+			ch.push_back(x);
+		}
+		for (float x : file.monster_console_damage) {
+			cd.push_back(x);
+		}
+		out["monster_console_health"] = ch;
+		out["monster_console_damage"] = cd;
 	} else if (file.type == d3::BALANCE_EXPERIENCE) {
 		// per level from 1: {delta_xp, life_per_vitality, stats: per hero class (demon hunter,
 		// barbarian, wizard, witch doctor, monk, crusader, necromancer) [str, dex, int, vit]}

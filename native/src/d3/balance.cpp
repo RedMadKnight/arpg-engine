@@ -12,6 +12,8 @@ const size_t FIXED_END = 0x248;  // switch (d3sno balance.FIXED_END)
 const size_t ITEM_TYPES_SLOT = 0x28, ITEM_TYPE_ROW = 96;
 const size_t ITEMS_SLOT = 0x38, ITEM_ROW = 696;
 const size_t MONSTER_LEVELS_SLOT = 0x78, MONSTER_LEVEL_ROW = 240, MONSTER_HEALTH_AT = 0x14;
+const size_t MONSTER_DAMAGE_AT = 0x2C, MONSTER_DAMAGE_DELTA_AT = 0x30;  // Dmg, DmgDelta
+const size_t MONSTER_CONSOLE_HEALTH_AT = 0xD4, MONSTER_CONSOLE_DAMAGE_AT = 0xD8;  // the console scalars
 const size_t HANDICAPS_SLOT = 0x148, HANDICAP_ROW = 32;
 const size_t RIFT_TIERS_SLOT = 0x218, RIFT_TIER_ROW = 56;
 const size_t EXPERIENCE_SLOT = 0x48, EXPERIENCE_ROW = 496, MONSTER_XP_AT = 0xAC;
@@ -228,6 +230,10 @@ bool parse_balance(const uint8_t *data, size_t size, const std::string &build, B
 				v.need(row, MONSTER_LEVEL_ROW, "monster level row");
 				out.monster_health.push_back(v.f32(row + MONSTER_HEALTH_AT));
 				out.monster_xp.push_back(v.f32(row + MONSTER_XP_AT));
+				out.monster_damage.push_back(v.f32(row + MONSTER_DAMAGE_AT));
+				out.monster_damage_delta.push_back(v.f32(row + MONSTER_DAMAGE_DELTA_AT));
+				out.monster_console_health.push_back(v.f32(row + MONSTER_CONSOLE_HEALTH_AT));
+				out.monster_console_damage.push_back(v.f32(row + MONSTER_CONSOLE_DAMAGE_AT));
 			}
 		} else if (out.type == BALANCE_EXPERIENCE) {
 			for (uint64_t row : rows_of(v, EXPERIENCE_SLOT, EXPERIENCE_ROW, "experience")) {

@@ -27,7 +27,7 @@ var fear_to := Vector3.INF
 var walls: Array = []          # {"keys", "until", "nodes"}
 var guard := false             # a Health Link share is being dealt: it is not shared again
 
-const HIT := 4.5               # a monster's blow (main MONSTER_DAMAGE's middle): the affixes' damage unit
+const HIT := 4.5               # the affixes' damage unit when the monster levels table is missing (_hit)
 const ACTIVE := 60.0           # game units from the hero an elite uses its affixes within
 const EVERY := {"ArcaneEnchanted": 7.0, "Desecrator": 5.0, "Plagued": 7.0, "PoisonEnchanted": 6.0,
 		"Frozen": 7.0, "FrozenPulse": 9.0, "Mortar": 5.0, "Thunderstorm": 6.0, "Orbiter": 10.0,
@@ -221,34 +221,34 @@ func _use(piece: Node3D, key: String, far: float) -> bool:
 	var colour: Color = COLOURS.get(key, Color.WHITE)
 	match key:
 		"Desecrator":
-			_zone(hero, 5.0, colour, 5.0, 0.8, 0.5, HIT * 0.5 * scale, key)
+			_zone(hero, 5.0, colour, 5.0, 0.8, 0.5, _hit() * 0.5 * scale, key)
 		"Plagued":
-			_zone(_near(hero, 4.0), 6.5, colour, 8.0, 0.8, 0.5, HIT * 0.35 * scale, key)
+			_zone(_near(hero, 4.0), 6.5, colour, 8.0, 0.8, 0.5, _hit() * 0.35 * scale, key)
 		"PoisonEnchanted":
 			var at := _near(hero, 3.0)
 			for off: Vector3 in [Vector3.ZERO, Vector3(5, 0, 0), Vector3(-5, 0, 0), Vector3(0, 5, 0), Vector3(0, -5, 0)]:
-				_zone(_ground(at + off), 2.6, colour, 6.0, 0.8, 0.5, HIT * 0.4 * scale, key)
+				_zone(_ground(at + off), 2.6, colour, 6.0, 0.8, 0.5, _hit() * 0.4 * scale, key)
 		"Molten":
 			if far > 25.0:
 				return false
-			_zone(piece.position, 2.5, colour, 4.0, 0.3, 0.5, HIT * 0.4 * scale, key)
+			_zone(piece.position, 2.5, colour, 4.0, 0.3, 0.5, _hit() * 0.4 * scale, key)
 		"Frozen":
 			for k in 3:
-				_burst(_near(hero, 6.0) if k > 0 else hero, 4.5, colour, 1.5, HIT * 1.5 * scale, FREEZE_HOLD, key)
+				_burst(_near(hero, 6.0) if k > 0 else hero, 4.5, colour, 1.5, _hit() * 1.5 * scale, FREEZE_HOLD, key)
 		"Mortar":
 			if far < 15.0:
 				return false
 			for k in 3:
-				_burst(_near(hero, 5.0), 4.0, colour, 1.3, HIT * 1.5 * scale, 0.0, key)
+				_burst(_near(hero, 5.0), 4.0, colour, 1.3, _hit() * 1.5 * scale, 0.0, key)
 		"Thunderstorm":
-			_burst(hero, 4.0, colour, 1.0, HIT * 2.0 * scale, 0.0, key)
-			_burst(_near(hero, 7.0), 4.0, colour, 1.4, HIT * 2.0 * scale, 0.0, key)
+			_burst(hero, 4.0, colour, 1.0, _hit() * 2.0 * scale, 0.0, key)
+			_burst(_near(hero, 7.0), 4.0, colour, 1.4, _hit() * 2.0 * scale, 0.0, key)
 		"ArcaneEnchanted":
-			_beam(_ground(piece.position.lerp(hero, 0.5)), colour, HIT * 0.6 * scale)
+			_beam(_ground(piece.position.lerp(hero, 0.5)), colour, _hit() * 0.6 * scale)
 		"FrozenPulse":
-			_pulse_orb(piece.position, colour, HIT * 0.8 * scale)
+			_pulse_orb(piece.position, colour, _hit() * 0.8 * scale)
 		"Orbiter":
-			_orbits(piece, colour, HIT * 0.7 * scale)
+			_orbits(piece, colour, _hit() * 0.7 * scale)
 		"Jailer":
 			if far > 40.0:
 				return false
@@ -543,7 +543,7 @@ func _chain(piece: Node3D) -> void:
 		flames.append(_fx("FireChains", 1, piece.position.lerp(other.position, f)))
 	node.visible = flames.all(func(a: Array) -> bool: return a.is_empty())
 	effects.append({"node": node, "chain": [piece, other], "until": INF, "start": _now(), "tick": 0.4, "next": 0.0,
-			"damage": HIT * 0.5 * float(piece.get_meta("damage_scale", 1.0)), "width": 1.5, "flames": flames, "of": "FireChains",
+			"damage": _hit() * 0.5 * float(piece.get_meta("damage_scale", 1.0)), "width": 1.5, "flames": flames, "of": "FireChains",
 			"fx": flames.reduce(func(all: Array, a: Array) -> Array: return all + a, [])})
 
 
@@ -785,12 +785,12 @@ func hurt(piece: Node3D, damage: float, by_hero: bool) -> float:
 		if "Missile Dampening" in keys and far > FAR_BLOW:
 			damage *= 0.5
 		if now < float(piece.get_meta("reflect_until", 0.0)):
-			_hurt(minf(damage * REFLECT_SHARE, HIT * 2.0))
+			_hurt(minf(damage * REFLECT_SHARE, _hit() * 2.0))
 			_fx_on("Reflected", main.walker, 1.0)
 		if "Electrified" in keys and randf() < SPARK_CHANCE and far < 20.0:
 			if not _fx_once("Electrified", main.walker.position, 0.0, 1.0):
 				_flash(main.walker.position, COLOURS["Electrified"], 1.5)
-			_hurt(HIT * 0.6 * float(piece.get_meta("damage_scale", 1.0)), "Electrified")
+			_hurt(_hit() * 0.6 * float(piece.get_meta("damage_scale", 1.0)), "Electrified")
 	if "Illusionist" in keys and not piece.get_meta("split", false):
 		var top: float = main._life_top(piece)
 		if float(piece.get_meta("life", top)) - damage < top * 0.5:
@@ -809,6 +809,11 @@ func hurt(piece: Node3D, damage: float, by_hero: bool) -> float:
 			guard = false
 			return share
 	return damage
+
+
+## The affixes' damage unit: a monster's blow at its level (main.gd monster_hit), else HIT.
+func _hit() -> float:
+	return float(main.call("monster_hit")) if main != null and main.has_method("monster_hit") else HIT
 
 
 ## Illusionist: weak copies of the elite climb out beside it; they hunt, and give nothing when killed.
@@ -852,7 +857,7 @@ func landed(piece: Node3D) -> void:
 func died(piece: Node3D) -> void:
 	var keys := keys_of(piece)
 	if "Molten" in keys:
-		_burst(piece.position, 8.0, COLOURS["Molten"], 2.0, HIT * 3.0 * float(piece.get_meta("damage_scale", 1.0)), 0.0,
+		_burst(piece.position, 8.0, COLOURS["Molten"], 2.0, _hit() * 3.0 * float(piece.get_meta("damage_scale", 1.0)), 0.0,
 				"MoltenDeath")
 	if not piece.has_meta("pack"):
 		return

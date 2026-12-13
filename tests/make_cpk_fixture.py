@@ -522,10 +522,10 @@ def switch_items() -> bytes:
 
 def switch_monster_levels() -> bytes:
     """Monster levels (type 5, slot 0x78, 240-byte rows): health minimum 3.5 at level 1, 8 at 2
-    (the f32 at +0x14). Made up."""
+    (the f32 at +0x14); damage 2 + 1 at level 1, 5 + 2 at 2 (Dmg +0x2C, DmgDelta +0x30). Made up."""
     return _gam(5, 0x78, 240, [
-        ("TA_Level1", {0x14: ("f", 3.5)}),
-        ("TA_Level2", {0x14: ("f", 8.0)}),
+        ("TA_Level1", {0x14: ("f", 3.5), 0x2C: ("f", 2.0), 0x30: ("f", 1.0)}),
+        ("TA_Level2", {0x14: ("f", 8.0), 0x2C: ("f", 5.0), 0x30: ("f", 2.0)}),
     ])
 
 

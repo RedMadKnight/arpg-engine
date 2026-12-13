@@ -119,7 +119,11 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 			actors[id]["team"] = team
 			var piece: Node3D = piece_of.call(id)
 			if piece != null:
-				piece.set_meta("fights", team.contains("MONSTER") or team.contains("HOSTILE"))
+				var hostile := team.contains("MONSTER") or team.contains("HOSTILE")
+				if hostile and bool(main.call("_foe", piece)):
+					main.call("set_foe_hunting", piece)  # a foe on the monsters' team: after the hero (the Skeleton King risen)
+				else:
+					piece.set_meta("fights", hostile)  # a townsman or ally set fighting: it takes on the foes
 		return [])
 	h.set_value("ActorGetAIState", func(_a: Array) -> Array: return ["AISTATE_TYPE_IDLE"])
 	h.set_value("ActorIsAIEnabled", func(a: Array) -> Array:

@@ -242,6 +242,10 @@ struct BalanceFile {
 	std::vector<float> monster_health;
 	std::vector<Handicap> handicaps;  // type 28, in the game's order (the easiest first)
 	std::vector<RiftTier> rift_tiers;  // type 49, tier 1 first
+	std::vector<float> monster_damage;        // type 5: each row's Dmg (+0x2C)
+	std::vector<float> monster_damage_delta;  // type 5: each row's DmgDelta (+0x30)
+	std::vector<float> monster_console_health;  // type 5: ConsoleHealthScalar (+0xD4)
+	std::vector<float> monster_console_damage;  // type 5: ConsoleDamageScalar (+0xD8)
 	std::vector<float> monster_xp;            // type 5: each row's Exp (+0xAC)
 	std::vector<ExperienceLevel> experience;  // type 3
 	std::vector<LootLevel> loot;              // type 12

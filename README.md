@@ -461,8 +461,8 @@ rifts are left out). Its tier's row of GameBalance\x1_TieredLootRunLevels.gam (t
 the monsters' health and damage scalars, gold find, experience bonus and more) stands for the
 difficulty. Each death lies 5 s longer, 30 s at most (globals). The guardian killed within 15 minutes
 makes the tier the hero's best and opens the next. The rift's progress, in both kinds, follows the
-globals: kills count by their experience before bonuses (taken at the hero's level, as the engine's
-monsters are all of level 1); a champion, a rare or a treasure goblin adds its progress globes (their
+globals: kills count by their experience before bonuses (taken at the hero's level, the monsters'
+level); a champion, a rare or a treasure goblin adds its progress globes (their
 counts and the globe scalar); the rift needs 650% of the hero's level's experience. The scripts'
 GameGetLootRunProgressPercent and DungeonFinderGetTieredLevel answer from the rift. Ours: the 15
 minutes, one tier per clear, globes counted at once, the measure at the hero's level. Not done: the
@@ -1191,7 +1191,19 @@ sent somewhere (ActorMoveTo), following the hero, set fighting by its scene or w
 moved by that, not by its brain. Spawners
 keep their tags' times and limits (first and next spawn, at most so many at once and in all), put
 out their Spawn Actor, and the monster comes out of the ground with its spawn animation; the
-town's archers shoot the nearest foe.
+town's archers shoot the nearest foe. A monster a script or spawner puts out faces as the marker it
+comes at, so its entrance plays where it should (the Skeleton King rises off his throne and walks
+down its steps). A foe a script sets on the monsters' team or aggressive hunts the hero; a townsman
+or ally set so takes on the foes (never itself). A laugh, a taunt or an emote is no blow. Townsfolk
+whose brains look for the hero do not hunt him. Ours: one monster summons at most 20 in all,
+whatever its own caps read.
+
+**Boss fights.** A scene waiting for a gizmo used (the Skeleton King's crown: his fight's phase 1)
+hears it when the hero uses one of that kind, and a gizmo with no use animation is still used. In a
+world of a boss encounter (`BossEncounter`'s worlds) the ways out but the one the hero came by stay
+shut, their portals hidden, while its boss lives: in the campaign while the encounter's quest range
+holds, in Adventure Mode until the boss falls in that visit (the game's own throne portal starts
+disabled and its scene enables it when the King dies; ours does the same for every boss).
 
 ### Saving
 
@@ -1701,8 +1713,11 @@ the hero as hard as its actor's ragdoll response says (10 units a second sideway
 ours), and lies where it fell; a creature with no ragdoll is tipped over backwards instead (away
 from the hero, about its feet, speeding up as it falls) and set down so its lowest bone is 0.3
 units above the ground. A creature a script kills (Cain's skeletons) falls the same way. A corpse lies 8 s, then sinks into the ground over 2 s and is gone
-(our times). The attacked foe's name and life show at the top. Our own: every monster at level 1 (the
-world's level is not read yet) and the hero's damage, 2 to 3 a swing and a skill's share of that as
+(our times). The attacked foe's name and life show at the top. Every monster is at the hero's level
+(Reaper of Souls' rule as commonly described; the worlds' own levels are not read): its life is the
+monster levels table's at that level times its own share, a blow the table's damage plus up to its
+spread (`MonsterLevels.gam`, Dmg and DmgDelta), and the elite affixes' damage follows it. Our own:
+the hero's damage, 2 to 3 a swing and a skill's share of that as
 its description gives it (above).
 
 **Health globes.** A foe killed drops a health globe one time in 8 (an elite always): the game's

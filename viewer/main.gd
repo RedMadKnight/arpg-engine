@@ -134,11 +134,10 @@ const SINK_TIME := 2.0
 const SINK_DEPTH := 6.0
 ## Combat (milestone 6, begun). A monster's life is the game's: the monster levels table's health
 ## minimum at its level (GameBalance\MonsterLevels.gam, d3sno balance) times its GBA_HITPOINTS slot
-## (the .mon's attribute modifier 4). Ours: every monster at MONSTER_LEVEL (the world's own level is
-## not read yet), the hero's damage (WEAPON_DAMAGE a swing, SKILL_SCALE times it for a skill) and
+## (the .mon's attribute modifier 4). Every monster is at the hero's level (monster_level; the
+## worlds' own levels are not read), the hero's damage (WEAPON_DAMAGE a swing, SKILL_SCALE times it for a skill) and
 ## that the monster types Ally, Team and Helper (6 to 8: the townsfolk, vendors, followers) are not
 ## foes, nor actors without a monster file.
-const MONSTER_LEVEL := 1
 const FRIENDLY_TYPES := [6, 7, 8]
 const WEAPON_DAMAGE := Vector2(2.0, 3.0)
 const SKILL_SCALE := 2.0
@@ -174,6 +173,8 @@ var hero_dead := false
 var hero_spawn := Vector3.ZERO
 var last_hurt := -100.0
 var monster_health := PackedFloat32Array()  # per level from 1
+var monster_damage := PackedFloat32Array()  # per level from 1: a blow's least (Dmg)
+var monster_damage_delta := PackedFloat32Array()  # its spread (DmgDelta)
 ## The difficulty (GameBalance\HandicapLevels.gam, type 28: per level the monsters' health and damage
 ## scalars, and gold find and experience bonus, not used yet). Their names are ours, as the game shows
 ## them (the table has none); the first, Normal, at first.
@@ -1204,6 +1205,9 @@ func _show_native_world(name: String) -> void:
 	particle_counts = [0, 0]
 	hearth_spot = {}
 	range_portals.clear()
+	way_pieces.clear()
+	boss_fallen = false
+	boss_fight_of = ["", {}]
 	portal_piece = null
 	portal_config.listed.clear()
 	traps.clear()
@@ -1314,6 +1318,8 @@ func _show_native_world(name: String) -> void:
 			# a portal drawn as such (not a doorway's stand-in slab)
 			range_portals.append([piece, String(m["quest_range"])])  # shown while its quest range holds
 			piece.visible = _range_holds(String(m["quest_range"]))
+		elif not String(m.get("dest_world", "")).is_empty() and (actor_apps[actor][11] or actor_apps[actor][12] == BossLib.GIZMO_BOSS_PORTAL):
+			way_pieces.append([piece, String(m["dest_world"])])  # a portal: shut while a boss here lives
 		if traps.consider(g, piece, m) and _gizmo_of(piece) in BREAKABLE_GIZMOS and not world_actors.has(piece):
 			world_actors.append(piece)  # a trap the hero breaks: pointed at and struck
 		if actor.get_file().containsn("stash") and _gizmo_of(piece) == GIZMO_STASH and not world_actors.has(piece):
@@ -2717,7 +2723,7 @@ var life_max := 100.0         # its maximum: its hero class's at its level (loot
 ## normal treasure class; the drops fall around the body (gold as the gold item's actor, an item as its
 ## actor, each with its name above it). Gold within GOLD_REACH of the hero is taken as it passes; an
 ## item is taken by clicking it (the hero walks to it). A level gained refills life and plays the
-## class's level-up line. Ours: all monsters at MONSTER_LEVEL, the drop spread DROP_SPREAD, the reach,
+## class's level-up line. Ours: the monsters at the hero's level (monster_level), the drop spread DROP_SPREAD, the reach,
 ## and DROP_DELAY seconds after the death before the loot falls.
 var loot: RefCounted = null   # loot.gd, per game folder
 var hero_level := 1
@@ -3753,12 +3759,51 @@ func _range_holds(range_path: String) -> bool:
 ## Every few seconds: the story's portals are shown while their quest ranges hold.
 func _check_range_portals(delta: float) -> void:
 	range_check -= delta
-	if range_check > 0.0 or range_portals.is_empty():
+	if range_check > 0.0 or (range_portals.is_empty() and way_pieces.is_empty()):
 		return
 	range_check = 2.0
 	for e: Array in range_portals:
 		if is_instance_valid(e[0]):
 			(e[0] as Node3D).visible = _range_holds(e[1])
+	var locked := _boss_lock()
+	for e: Array in way_pieces:
+		if is_instance_valid(e[0]):
+			(e[0] as Node3D).visible = not (locked and String(e[1]) != String(current_hero.get("came_from", "")))
+
+
+## Boss rooms (ours, as the game plays): in a world of a boss encounter (BossEncounter's worlds) the
+## ways out, but the one the hero came by, stay shut and their portals hidden while its boss lives:
+## in the campaign while the encounter's quest range holds (the fight not yet won), in Adventure Mode
+## until the boss falls in this visit. The Skeleton King's throne portal opens when he dies.
+var way_pieces: Array = []   # [portal piece, destination]
+var boss_fallen := false     # the encounter's boss died in this world, this visit
+var boss_fight_of := ["", {}]  # [world, its encounter or {}]
+
+
+func _boss_fight() -> Dictionary:
+	var here := String(current_hero.get("world", ""))
+	if boss_fight_of[0] != here:
+		boss_fight_of = [here, {}]
+		for e: Dictionary in BossLib.all(_native_game()):
+			for w: String in e["worlds"]:
+				if w.replace("/", char(92)).nocasecmp_to(here.replace("/", char(92))) == 0:
+					boss_fight_of[1] = e
+	return boss_fight_of[1]
+
+
+func _boss_lock() -> bool:
+	var e := _boss_fight()
+	if e.is_empty() or boss_fallen or String(e.get("boss", "")).is_empty():
+		return false
+	if adventure_mode:
+		return true
+	var range_path := String(e.get("range", ""))
+	return quests != null and not (quests.get("state") as Dictionary).is_empty() and not range_path.is_empty() \
+			and bool(quests.call("range_active", range_path))
+
+
+func _way_shut(w: Dictionary) -> bool:
+	return not (w["worlds"] as Array).has(String(current_hero.get("came_from", ""))) and _boss_lock()
 var skill_texts := {}  # the game's power texts (Powers.stl) by label hash, in name_locale, read once
 
 
@@ -4619,25 +4664,49 @@ func _foe(piece: Node3D) -> bool:
 		var g := _native_game()
 		if g == null:
 			return false
-		if monster_health.is_empty():
-			var levels := "GameBalance" + char(92) + "MonsterLevels.gam"
-			var b: Dictionary = g.call("balance_info", levels) if g.call("has", levels) else {}
-			monster_health = b.get("monster_health", PackedFloat32Array())
-			if monster_health.is_empty():
-				monster_health = PackedFloat32Array([1.0])
+		_monster_levels(g)
 		var info: Dictionary = g.call("actor_info", actor)
 		var mon := String(info.get("monster", ""))
 		var m: Dictionary = g.call("monster_info", mon) if not mon.is_empty() and g.call("has", mon) else {}
 		var mods: PackedFloat32Array = m.get("modifiers", PackedFloat32Array())
-		var base := monster_health[mini(MONSTER_LEVEL, monster_health.size()) - 1]
 		var idle := float(m.get("idle_radius", 0.0))
 		monster_specs[actor] = [not m.is_empty() and int(m.get("type", -1)) not in FRIENDLY_TYPES \
 					and not FOLLOWERS.has(actor.get_file().get_basename()),  # the Scoundrel is typed Human
-				maxf(1.0, base * (mods[4] if mods.size() > 4 and mods[4] > 0.0 else 1.0)),
+				mods[4] if mods.size() > 4 and mods[4] > 0.0 else 1.0,  # its share of the level's life
 				idle if idle > 0.0 else AWARE_FALLBACK,
 				maxf(idle if idle > 0.0 else AWARE_FALLBACK, float(m.get("combat_radius", 0.0))),
 				int(m.get("flags", 0))]
 	return monster_specs[actor][0]
+
+
+## The monsters' level: the hero's (as Reaper of Souls scales them; the commonly described rule, the
+## worlds' own levels not read), within the monster levels table.
+func monster_level() -> int:
+	return clampi(hero_level, 1, maxi(1, monster_health.size()))
+
+
+## The monster levels table (MonsterLevels.gam): life, a blow's damage and spread per level.
+func _monster_levels(g: Object) -> void:
+	if not monster_health.is_empty() or g == null:
+		return
+	var levels := "GameBalance" + char(92) + "MonsterLevels.gam"
+	var b: Dictionary = g.call("balance_info", levels) if g.call("has", levels) else {}
+	monster_health = b.get("monster_health", PackedFloat32Array())
+	monster_damage = b.get("monster_damage", PackedFloat32Array())
+	monster_damage_delta = b.get("monster_damage_delta", PackedFloat32Array())
+	if monster_health.is_empty():
+		monster_health = PackedFloat32Array([1.0])
+
+
+## A monster's blow at the monsters' level (MonsterLevels.gam Dmg plus up to DmgDelta; its middle
+## unless `rolled`), MONSTER_DAMAGE without the table.
+func monster_hit(rolled := false) -> float:
+	_monster_levels(_native_game())
+	var i := monster_level() - 1
+	if i >= monster_damage.size() or monster_damage[i] <= 0.0:
+		return randf_range(MONSTER_DAMAGE.x, MONSTER_DAMAGE.y) if rolled else (MONSTER_DAMAGE.x + MONSTER_DAMAGE.y) * 0.5
+	var spread := monster_damage_delta[i] if i < monster_damage_delta.size() else 0.0
+	return monster_damage[i] + (randf() * spread if rolled else spread * 0.5)
 
 
 ## A foe at 0 life: it plays Death 1 and holds its last pose (or, with none, is hidden); it no longer
@@ -4708,6 +4777,9 @@ func spawn_monster(actor: String, at: Vector3, rise := true) -> Node3D:
 
 func _die(g: Object, piece: Node3D) -> void:
 	piece.set_meta("dead", true)
+	if not boss_fallen and String(_boss_fight().get("boss", "")).nocasecmp_to(String(piece.get_meta("actor", ""))) == 0:
+		boss_fallen = true  # the way on opens
+		range_check = 0.0
 	if physics.gave_way_under(piece.position):  # the ground under it gave way (Cain's skeletons on the bridge)
 		_body_falls(piece)
 	if affix_powers != null:
@@ -5342,7 +5414,7 @@ func _reward(g: Object, piece: Node3D) -> void:
 	var rank := _rank(piece)
 	var scale: Array = ElitesLib.SCALES.get(rank, [1.0, 1.0, 1.0])
 	var shrine_xp: float = shrines.call("xp_bonus") if shrines != null else 0.0  # Enlightened
-	_gain_xp(g, int(float(loot.call("kill_xp", MONSTER_LEVEL, float(hard.get("xp_bonus", 0.0)) + float(gear_stats().get("xp_bonus", 0.0)) + shrine_xp)) * float(scale[2])))
+	_gain_xp(g, int(float(loot.call("kill_xp", monster_level(), float(hard.get("xp_bonus", 0.0)) + float(gear_stats().get("xp_bonus", 0.0)) + shrine_xp)) * float(scale[2])))
 	var gem_xp := int(_gem("killed", [piece], 0))  # Gem of Ease's experience
 	if gem_xp > 0:
 		_gain_xp(g, gem_xp)
@@ -5460,13 +5532,13 @@ func _gain_xp(g: Object, amount: int) -> void:
 ## A treasure class rolled (with the hero's gold find) and dropped around `at` DROP_DELAY later.
 func _drop_treasure(g: Object, tc: String, at: Vector3) -> void:
 	var hard := _difficulty_row()
-	var found: Array = loot.call("roll", tc, MONSTER_LEVEL,
+	var found: Array = loot.call("roll", tc, monster_level(),
 			float(hard.get("gold_find", 0.0)) + float(gear_stats().get("gold_find", 0.0))
 			+ (float(shrines.call("gold_find")) if shrines != null else 0.0))  # Fortune
 	loot.set("legendary_factor", maxf(1.0, float(hard.get("legendary_bonus", 1.0))) if in_greater_rift() else 1.0)
 	for d: Dictionary in found:  # a wearable item rolled normal, magic or rare (loot.gd enchant)
 		if d.has("item"):
-			d["item"] = loot.call("enchant", d["item"], MONSTER_LEVEL)
+			d["item"] = loot.call("enchant", d["item"], monster_level())
 			if int(d["item"].get("quality", 0)) == 3:  # a legendary falls unidentified
 				d["item"] = (d["item"] as Dictionary).duplicate()
 				d["item"]["unidentified"] = 1
@@ -6743,6 +6815,8 @@ func _way_on_screen(at: Vector2) -> Dictionary:
 	var best := {}
 	var best_d := INF
 	for w: Dictionary in ways:
+		if _way_shut(w):
+			continue
 		var foot: Vector3 = space * (w["position"] as Vector3)
 		if camera.is_position_behind(foot):
 			continue
@@ -6873,7 +6947,8 @@ func _life_top(piece: Node3D) -> float:
 	if not piece.has_meta("life_scale") and _rank(piece) in [ElitesLib.UNIQUE, ElitesLib.BOSS]:
 		var params: Dictionary = GlobalsLib.by_difficulty(game_globals().get("difficulty_params", []), difficulty, {})
 		scale = float(params.get("unique_boss_hp", 0.0)) if float(params.get("unique_boss_hp", 0.0)) > 0.0 else 1.0
-	return float(monster_specs[piece.get_meta("actor")][1]) * _scalar("health") * scale
+	return maxf(1.0, monster_health[monster_level() - 1] * float(monster_specs[piece.get_meta("actor")][1])) \
+			* _scalar("health") * scale
 
 
 ## The bar at the top for a creature hit: its name, life, and (elites, uniques, bosses) colour, affixes.
@@ -7258,6 +7333,8 @@ func _go_to_way(p: Vector3, on_actor := false) -> bool:
 	var best_d := INF
 	var off_ground := not walk_map.is_open(walk_map.cell_of(p))
 	for w: Dictionary in ways:
+		if _way_shut(w):
+			continue
 		var at: Vector3 = w["position"]
 		var d := Vector2(at.x, at.y).distance_to(Vector2(p.x, p.y))
 		var reach := _way_reach(w) if on_actor or (off_ground and _way_reach(w) > WAY_REACH) \
@@ -10167,7 +10244,7 @@ func _step_fighter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta:
 	var best: Node3D = null
 	var near := FIGHT_REACH
 	for foe: Node3D in world_actors:
-		if not foe.get_meta("creature", false) or not foe.visible or not _foe(foe) \
+		if foe == piece or not foe.get_meta("creature", false) or not foe.visible or not _foe(foe) \
 				or float(foe.get_meta("life", 1.0)) <= 0.0 or foe.get_meta("dead", false):
 			continue
 		var d := foe.position - piece.position
@@ -10381,7 +10458,7 @@ func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: f
 				"alone_for": now - float(w.get("seen_at", -INF)) if not has else 0.0}
 		var e: Dictionary = brains.call("decide", w, seen, now)
 		var saw := BrainsLib.sight(e) if not e.is_empty() else 0.0
-		if saw > 0.0:  # it found the hero: its target now, kept out to that distance
+		if saw > 0.0 and _foe(piece):  # it found the hero: its target now (a foe's; townsfolk's brains look too)
 			w["hunting"] = true
 			w["sight"] = saw
 			has = true
@@ -10598,6 +10675,9 @@ func _face(w: Dictionary, piece: Node3D, to: Vector3) -> void:
 const TAG_SUMMON := 0x41000
 const SUMMON_AT := 0.5     # of the summoning animation
 const SUMMON_SPREAD := 6.0  # game units from the summoner
+## However the monster's own caps read, one monster brings at most SUMMON_MOST monsters over its life
+## (ours; the data leaves the total unset for many).
+const SUMMON_MOST := 20
 func _brain_summon(w: Dictionary, piece: Node3D, player: AnimationPlayer, to_hero: Vector3) -> void:
 	w["act"] = "close"
 	var g := _native_game()
@@ -10618,6 +10698,7 @@ func _brain_summon(w: Dictionary, piece: Node3D, player: AnimationPlayer, to_her
 		count = mini(count, alive_cap - mine.size())
 	if total_cap > 0:
 		count = mini(count, total_cap - int(w.get("summon_total", 0)))
+	count = mini(count, SUMMON_MOST - int(w.get("summon_total", 0)))
 	if count <= 0:
 		return
 	w["summon_total"] = int(w.get("summon_total", 0)) + count
@@ -10958,7 +11039,7 @@ func _monster_lands(target: Variant, reach: float, power := "", shot := false) -
 	if looks.has("impact"):
 		_power_effect(String(looks["impact"]), walker.position + Vector3(0, 0, PROJECTILE_HEIGHT * 0.5))
 	var kind := _power_element(power)
-	_hero_loses(randf_range(MONSTER_DAMAGE.x, MONSTER_DAMAGE.y) * _scalar("damage") * (1.0 - _armour_reduction()) \
+	_hero_loses(monster_hit(true) * _scalar("damage") * (1.0 - _armour_reduction()) \
 			* (1.0 - _resist_reduction(kind)) * float(piece.get_meta("damage_scale", 1.0)) * _taken(), kind, piece)
 	if sfx != null:
 		sfx.call("play_hit", "blunt", walker.global_position)
@@ -11594,8 +11675,8 @@ func _clear_pick() -> void:
 ## an object (an actor that is not a monster, a critter or a hero: a chest stays open, a log stays
 ## fallen), until another is picked or the actor is clicked again, which sends it back to standing.
 func _play_on_picked(item: Dictionary) -> void:
-	if picked == null or not is_instance_valid(picked):
-		return
+	if picked == null or not is_instance_valid(picked) or not item.has("path"):
+		return  # nothing to play (an actor with no use animation, the Skeleton King's crown)
 	var g := _native_game()
 	var anim := _bound_animation(g, picked, picked.get_meta("app"), item["path"]) if g != null else null
 	if anim == null or anim.length <= 0.0:

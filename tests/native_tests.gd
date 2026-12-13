@@ -390,6 +390,8 @@ func _check_balance(game: RefCounted) -> void:
 	var levels: Dictionary = game.balance_info("GameBalance\\TA_MonsterLevels.gam")
 	check(levels.get("type") == 5 and levels.get("monster_health", PackedFloat32Array()) == PackedFloat32Array([3.5, 8.0]),
 			"monster levels: the health minimum per level: " + str(levels))
+	check(levels.get("monster_damage") == PackedFloat32Array([2.0, 5.0]) and levels.get("monster_damage_delta") == PackedFloat32Array([1.0, 2.0]),
+			"monster levels: the damage and its spread per level")
 	var tiers: Array = game.balance_info("GameBalance\\TA_RiftTiers.gam").get("rift_tiers", [])
 	check(tiers.size() == 2 and tiers[0].health == 2.0 and tiers[0].damage == 3.0 and tiers[0].gem_upgrades == 1
 			and tiers[1].health == 4.0 and tiers[1].legendary_bonus == 0.25 and tiers[1].gem_upgrades == 2

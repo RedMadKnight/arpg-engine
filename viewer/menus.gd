@@ -51,9 +51,9 @@ const RESOLUTIONS := [[1.0, "100%"], [0.75, "75% (FSR)"], [0.5, "50% (FSR)"]]
 const KEYS := [["Move / Primary Skill / Interact", "Left mouse button", ""], ["Secondary Skill", "Right mouse button", ""],
 		["Action Bar Skill 1", "1", "", "skill1"], ["Action Bar Skill 2", "2", "", "skill2"],
 		["Action Bar Skill 3", "3", "", "skill3"], ["Action Bar Skill 4", "4", "", "skill4"],
-		["Potion", "R", "", "potion"], ["Town Portal Button", "T", "", "portal"], ["Toggle Sound", "M", "", "sound"],
+		["Health Potion", "R", "", "potion"], ["Town Portal Button", "T", "", "portal"], ["Toggle Sound", "M", "", "sound"],
 		["Toggle Inventory Menu", "I", "", "inventory"], ["Toggle Skills Menu", "K", "", "skills"],
-		["Toggle Character Menu", "P", "", "attributes"],
+		["Toggle Hero Menu", "P", "", "attributes"],
 		["Game Menu", "Esc", ""], ["Camera follows the hero", "C", ""], ["Frame the scene", "F", ""],
 		["Turn the camera", "Q", "E"], ["Move the camera", "W A S D", "Drag"], ["Zoom", "Mouse wheel", ""],
 		["Developer Tools", "F10", ""]]

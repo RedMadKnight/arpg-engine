@@ -267,6 +267,11 @@ func _smooth_path_checks() -> void:
 	check(read["name"] == "Butcher" and read["entrance"] == 191 and (read["worlds"] as Array).is_empty()
 			and Boss.parse(null, "x.bos", PackedByteArray([1, 2])).is_empty(),
 			"a .bos: the entrance at 72, unset references (-1) left out, a short file not read")
+	var Brains := preload("res://viewer/brains.gd")
+	check(Brains.kind_of("Power\\SkeletonKing_Laugh.pow") == "idle" and Brains.kind_of("Power\\TriuneSummoner_Shield.pow") == "idle"
+			and Brains.kind_of("Power\\Maghda_Projectile.pow") == "ranged" and Brains.kind_of("Power\\SkeletonKing_Cleave.pow") == "attack"
+			and Brains.kind_of("Power\\Maghda_Summon_Beserker.pow") == "summon" and Brains.kind_of("Power\\AI_Strafe.pow") == "idle",
+			"a monster power's kind: a laugh or shield no blow, a projectile a shot, a cleave a blow, a summoning")
 	_level_area_checks()
 
 

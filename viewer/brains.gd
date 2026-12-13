@@ -186,6 +186,8 @@ static func kind_of(power: String) -> String:
 		return "away"
 	if n.begins_with("ai_circle") or n.begins_with("ai_runnearby"):
 		return "circle"
+	if n.contains("shield") or n.contains("buff") or n.contains("aura") or n.contains("passive"):
+		return "idle"  # a shield or aura on itself (Maghda's TriuneSummoner_Shield): no blow (ours)
 	if n.contains("summon"):
 		return "summon"
 	if n.begins_with("ai_") or n.contains("eat"):

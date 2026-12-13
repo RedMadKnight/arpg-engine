@@ -38,6 +38,7 @@ const FILTER_TIMED_EVENT := 23
 const FILTER_FLOAT_RANGE := [3, 22]
 const FILTER_INTERVAL := 16
 const FILTER_STRING_HASH := 7
+const FILTER_VARIABLE := 21  # a conductor's message: the actor its proxy links by that name (our reading)
 const FILTER_CONVERSATION := 11
 const SCRIPT_TAGS := [0x80208, 0x85000, 0x85001, 0x85002, 0x85003, 0x85004]
 const TAG_CONVERSATION_LIST := 0x80700
@@ -406,17 +407,29 @@ func _find_trigger_goals() -> void:
 ## hold) is spawned for its own scripts: the Spawned message with itself as the spawned and the
 ## spawner (how the conductor proxies' GenericConductorStartOnActorSpawned starts their scene). Once
 ## per showing. Our choice: those with no range are left out, as they hold the adventure mode's and
-## the random events' scenes (X1_OpenWorld, bounties), which the story does not play.
+## the random events' scenes (X1_OpenWorld, bounties), which the story does not play; except, while a
+## boss fight is on in its arena, a conductor proxy whose scene is no such one (Azmodan's fight has
+## no range of its own: main _boss_lock).
 func _appear() -> void:
+	var fight: bool = main.call("_boss_lock")
 	for id: float in actors.keys():
 		var a: Dictionary = actors[id]
 		var on := _active(id)
 		if on and not a.get("appeared", false) and not a.get("spawned", false) and not spawners.has(id) \
-				and not a["hosts"].is_empty() and not String(a["range"]).is_empty():
+				and not a["hosts"].is_empty() and (not String(a["range"]).is_empty() or fight and _fight_proxy(id)):
 			a["appeared"] = true
 			_fire(id, EV_SPAWNED, [id, id])
 		elif not on:
 			a["appeared"] = false
+
+
+## A conductor proxy whose scene is the story's: not the adventure mode's or a random event's.
+func _fight_proxy(id: float) -> bool:
+	var con: Variant = _marker_sno(id, TAG_GENERIC_CONDUCTOR, 54)
+	if con == null or String(con).is_empty():
+		return false
+	var n := String(con).to_lower()
+	return not (n.contains("openworld") or n.begins_with("x1_event") or n.begins_with("px_") or n.contains("bounty"))
 
 
 ## --- Conductors (.con): a scripted scene in phases. ConductorStart loads its chunk in a Lua state of
@@ -588,11 +601,15 @@ func _conductor_triggers(hero: Node3D) -> void:
 					continue
 				if int(msg["event"]) != EV_TRIGGER_ENTERED:
 					continue
-				if not l.has("trigger"):
+				if l.get("trigger") == null:
 					l["trigger"] = null
 					for f: Dictionary in msg["filters"]:
 						if int(f["kind"]) == FILTER_STRING_HASH:
 							l["trigger"] = _named(String(f["text"]))
+						elif int(f["kind"]) == FILTER_VARIABLE:  # the scene's own link of that name (Azmodan's)
+							var v: Variant = (c["vm"] as Object).get("globals").get_value(String(f["text"]))
+							var linked := _linked(c["proxy"], String(f["text"])) if not (v is float) else []
+							l["trigger"] = v if v is float else linked[0] if not linked.is_empty() else _named(String(f["text"]))
 				var tid: Variant = l["trigger"]
 				if not (tid is float) or not actors.has(tid):
 					continue
@@ -625,25 +642,40 @@ static func _inside(p: Node3D, at: Vector3, reach: float) -> bool:
 
 ## Event 40 of a scene: the hero within the radius (filter 22, a float; else 40) of a live actor of
 ## the group (filter 17) or of the name (filter 7).
+var _snos := {}  # actor path -> its SNO handle
+
+
+func _sno_of(actor: String) -> int:
+	if actor.is_empty():
+		return -2
+	if not _snos.has(actor):
+		_snos[actor] = int(g.call("sno_handle", 1, actor.get_file().get_basename()))
+	return _snos[actor]
+
+
 func _group_in_range(msg: Dictionary, hero: Node3D) -> bool:
 	var gh := 0
 	var named := ""
 	var reach := 40.0
+	var want := -1
 	for f: Dictionary in msg["filters"]:
 		match int(f["kind"]):
 			FILTER_GROUP: gh = _signed(int(f["value"]))
 			FILTER_STRING_HASH: named = String(f["text"]).to_lower()
+			FILTER_ACTOR: want = int(f["value"])  # an actor of a kind (Maghda's fight: the hero near her)
 			22:
 				var bytes := PackedByteArray([0, 0, 0, 0])
 				bytes.encode_u32(0, int(f["value"]))
 				reach = bytes.decode_float(0)
-	if gh == 0 and named.is_empty():
+	if gh == 0 and named.is_empty() and want < 0:
 		return false
 	var ids: Array = by_group.get(gh, []) if gh != 0 else actors.keys()
 	for id: float in ids:
 		var a: Dictionary = actors[id]
 		if not a["alive"] or a["deleted"] or spawners.has(id):
 			continue
+		if want >= 0 and (_sno_of(String(a["actor"])) != want or not _active(id)):
+			continue  # not that kind, or another mode's copy
 		if not named.is_empty() and String(a["name"]).to_lower() != named and \
 				not [hash33_ci(named), hash33(named)].has(int(a["marker"].get("hash", 0))):
 			continue
@@ -1721,6 +1753,7 @@ func _build_hydra() -> void:
 		_note("ActorEnableAI %s %s" % [_shown(Lua._arg(a, 0)), _shown(on)])
 		if piece != null:
 			piece.set_meta("ai_off", on == null or on == false)
+			piece.set_meta("script_ai", not (on == null or on == false))  # woken by its scene (main _off_ground_waits)
 		var sid: Variant = Lua._arg(a, 0)
 		if sid is float and spawners.has(sid):  # a spawner switched on puts out its monsters
 			actors[sid]["dormant"] = on == null or on == false

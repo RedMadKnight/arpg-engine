@@ -1246,6 +1246,12 @@ func _show_native_world(name: String) -> void:
 					_hilight_particles(info), _proxy_portal(g, info),
 					int(info.get("type", 0)) == ACTOR_GIZMO and int(info.get("gizmo_type", -1)) in PORTAL_GIZMOS,
 					int(info.get("gizmo_type", -1)) if int(info.get("type", 0)) == ACTOR_GIZMO else -1]
+		# a creature or thing of the other mode (tags Disabled in Story Mode Games 0x806, Disabled In
+		# Open World Games 0x80805, d3sno): left out, as the game leaves it (Gluttony's adventure copy
+		# beside the story's); portals are weighed below
+		var mode_tags: Dictionary = m.get("tags", {})
+		if not actor_apps[actor][11] and int(mode_tags.get(0x80805 if adventure_mode else 0x806, 0)) != 0:
+			continue
 		var entry := {"m": m, "piece": null}  # for the scripts (scripting.gd), drawn or not
 		script_entries.append(entry)
 		var marker_name := actor.get_file().get_basename()
@@ -1358,6 +1364,15 @@ func _show_native_world(name: String) -> void:
 			animated += 1
 			if not walk.is_empty() and world_players.back().has_animation(&"walk"):
 				wanderers.append({"piece": piece, "player": world_players.back(), "home": m["position"],
+						"path": PackedVector3Array(), "rest": randf() * 4.0, "area": -1, "scale": scale})
+			elif actor_apps[actor][4] and _foe(piece) and world_players.back().has_animation(&"idle"):
+				# a foe with no walk (Belial's true form, a rooted boss or turret): it fights where it
+				# stands, turning and using its powers, never moving (ours)
+				var still: AnimationPlayer = world_players.back()
+				var lib: AnimationLibrary = still.get_animation_library(&"")
+				if not lib.has_animation(&"walk"):
+					lib.add_animation(&"walk", still.get_animation(&"idle"))
+				wanderers.append({"piece": piece, "player": still, "home": m["position"], "rooted": true,
 						"path": PackedVector3Array(), "rest": randf() * 4.0, "area": -1, "scale": scale})
 		placed += 1
 		conditional += int(bool(m.get("conditional", false)))
@@ -3119,6 +3134,21 @@ func _attack_reach(piece: Node3D) -> float:
 	return HIT_REACH * maxf(1.0, piece.basis.x.length())
 
 
+## The left button's blow on a monster: the first slotted skill that costs nothing and gains the
+## resource (a primary skill, the Monk's Fists of Thunder), as the game's left button is; -1 (the plain
+## swing) when there is none.
+func _generator_slot() -> int:
+	var g := _native_game()
+	if g == null:
+		return -1
+	for i in skill_slots.size():
+		var power: String = skill_slots[i]
+		if not power.is_empty() and SkillsLib.value(g, power, SkillsLib.TAG_COST, 1, []) <= 0.0 \
+				and SkillsLib.gain(g, power) > 0.0 and _skill_share(g, power) > 0.0:
+			return i
+	return -1
+
+
 func _go_attack(piece: Node3D, slot: int) -> void:
 	if hero_dead:
 		return
@@ -3381,11 +3411,11 @@ func _skill_lands(power: String, name: String) -> void:
 	var missile := _skill_missile(g, power)
 	if not missile.is_empty():
 		_fly_missile(missile, _weapon_hit() * share * _damage_scale())
-		resource = minf(float(resource_spec[1]), resource + SkillsLib.value(g, power, SkillsLib.TAG_GAIN, 1, []))
+		resource = minf(float(resource_spec[1]), resource + SkillsLib.gain(g, power))
 		_status(name)
 		return
 	var hit := _strike(_weapon_hit() * share) if share > 0.0 else 0
-	var gain := SkillsLib.value(g, power, SkillsLib.TAG_GAIN, 1, []) if g != null and (hit > 0 or share == 0.0) else 0.0
+	var gain := SkillsLib.gain(g, power) if g != null and (hit > 0 or share == 0.0) else 0.0
 	resource = minf(float(resource_spec[1]), resource + gain)
 	if hit > 0 and current_hero.is_empty():  # the viewer's count; a game shows the skill's name
 		_status("%s reaches %d %s%s" % [name, hit, "creature" if hit == 1 else "creatures",
@@ -3789,6 +3819,14 @@ func _boss_fight() -> Dictionary:
 				if w.replace("/", char(92)).nocasecmp_to(here.replace("/", char(92))) == 0:
 					boss_fight_of[1] = e
 	return boss_fight_of[1]
+
+
+## Whether a creature is its world's encounter boss: its actor, or one named after it (the encounter
+## names Belial, the fight's Belial_TrueForm).
+func _is_fight_boss(piece: Node3D) -> bool:
+	var boss := String(_boss_fight().get("boss", "")).get_file().get_basename().to_lower()
+	var actor := String(piece.get_meta("actor", "")).get_file().get_basename().to_lower()
+	return not boss.is_empty() and (actor == boss or actor.begins_with(boss + "_"))
 
 
 func _boss_lock() -> bool:
@@ -4286,7 +4324,7 @@ func _on_world_click(at: Vector2) -> void:
 		return
 	if hit != null and _foe(hit) and walker != null and walk_map != null and walker_player != null:
 		way_target = {}
-		_go_attack(hit, -1)  # a monster or a critter: the hero walks up to it and swings
+		_go_attack(hit, _generator_slot())  # a monster or a critter: the hero walks up to it and strikes
 		return
 	if hit != null and walker != null and walk_map != null and not _talker(hit) and _use_item(hit).is_empty() \
 			and not _is_waypoint(hit) and not _is_shrine(hit) and not _breakable(hit) and not hit.has_meta("hero_portal") \
@@ -4777,7 +4815,7 @@ func spawn_monster(actor: String, at: Vector3, rise := true) -> Node3D:
 
 func _die(g: Object, piece: Node3D) -> void:
 	piece.set_meta("dead", true)
-	if not boss_fallen and String(_boss_fight().get("boss", "")).nocasecmp_to(String(piece.get_meta("actor", ""))) == 0:
+	if not boss_fallen and _is_fight_boss(piece):
 		boss_fallen = true  # the way on opens
 		range_check = 0.0
 	if physics.gave_way_under(piece.position):  # the ground under it gave way (Cain's skeletons on the bridge)
@@ -7937,13 +7975,24 @@ func _skill_en(power: String) -> String:
 	return String(_skill_english[power])
 
 
+## Bare hands: a fist that grows with the monsters' level (BARE_SHARE of the table's life there), so
+## an unarmed hero still fells what it meets (ours).
+const BARE_SHARE := 0.25
+func _bare_hands() -> float:
+	_monster_levels(_native_game())
+	var i := monster_level() - 1
+	# before the hero's attribute scale (_damage_scale), so the blow lands at BARE_SHARE of the life
+	var fist := monster_health[i] * BARE_SHARE * randf_range(0.8, 1.2) / _damage_scale() if i < monster_health.size() else 0.0
+	return maxf(randf_range(WEAPON_DAMAGE.x, WEAPON_DAMAGE.y), fist)
+
+
 ## A weapon's blow as it rolls, nothing worn or healed (for the powers' own blows).
 func _weapon_roll() -> float:
 	var w: Dictionary = equipped.get(3, {})
 	var extra := float(gear_stats().get("damage_bonus", 0))
 	if not broken(w) and float(w.get("damage_min", 0.0)) > 0.0:
-		return randf_range(float(w["damage_min"]), float(w["damage_min"]) + float(w.get("damage_delta", 0.0))) + extra
-	return randf_range(WEAPON_DAMAGE.x, WEAPON_DAMAGE.y) + extra
+		return maxf(randf_range(float(w["damage_min"]), float(w["damage_min"]) + float(w.get("damage_delta", 0.0))), _bare_hands()) + extra  # never below the fist
+	return _bare_hands() + extra
 
 
 ## The foes within `radius` of `at` (but `except`) take `damage` of the hero's, counted as no blow
@@ -9112,8 +9161,8 @@ func _weapon_hit() -> float:
 		heal_hero(float(gear["life_on_hit"]))
 	var extra := float(gear.get("damage_bonus", 0))  # a weapon's flat bonus (a ruby set in it)
 	if float(w.get("damage_min", 0.0)) > 0.0:
-		return randf_range(float(w["damage_min"]), float(w["damage_min"]) + float(w.get("damage_delta", 0.0))) + extra
-	return randf_range(WEAPON_DAMAGE.x, WEAPON_DAMAGE.y) + extra
+		return maxf(randf_range(float(w["damage_min"]), float(w["damage_min"]) + float(w.get("damage_delta", 0.0))), _bare_hands()) + extra  # never below the fist
+	return _bare_hands() + extra
 
 
 func _armour() -> float:
@@ -10141,6 +10190,8 @@ static func _move_speed(player: AnimationPlayer, fallback: float) -> float:
 	return speed if speed > 0.0 else fallback
 
 
+const FOE_SETTLE := 15
+const FOE_SETTLE_BOSS := 40  # how far a boss's den may lie beside its arena (the Spider Queen's, 31 squares)
 ## Each wanderer's walkable area (from its home square); those standing on no walkable ground stay.
 func _settle_wanderers() -> void:
 	if walk_map == null or walk_map.is_empty():
@@ -10149,10 +10200,44 @@ func _settle_wanderers() -> void:
 	var kept: Array = []
 	for w: Dictionary in wanderers:
 		var key: Vector2i = walk_map.nearest_walkable(w["home"], 2)
+		if not walk_map.heights.has(key) and is_instance_valid(w["piece"]) and _foe(w["piece"]):
+			# a foe placed off the walkable ground: a common one is set down on the nearest walkable
+			# ground within FOE_SETTLE squares, so it still fights (ours); a boss (the Spider Queen in her
+			# den beside the arena, waiting for her scene to drop her in) stays and waits, doing nothing,
+			# until a script puts it on the ground (_off_ground_waits)
+			var boss := _rank(w["piece"]) in [ElitesLib.UNIQUE, ElitesLib.BOSS]
+			key = walk_map.nearest_walkable(w["home"], FOE_SETTLE_BOSS if boss else FOE_SETTLE)
+			if boss and not w.get("rooted", false):
+				w["off_ground"] = true
+			elif walk_map.heights.has(key) and not w.get("rooted", false):  # a rooted one stays where it is
+				var at := walk_map.centre_of(key)
+				w["home"] = at
+				(w["piece"] as Node3D).position = at
 		if walk_map.heights.has(key):
 			w["area"] = walk_map.component[key]
 			kept.append(w)
 	wanderers = kept
+
+
+## A boss off the walkable ground waits until a script puts it on it (the Spider Queen warped to her
+## drop point: then it is home there and fights) or wakes it there (Belial's true form, a giant beyond
+## the platform: it fights from where it stands, rooted while off the ground).
+func _off_ground_waits(w: Dictionary, piece: Node3D) -> bool:
+	var key: Vector2i = walk_map.nearest_walkable(piece.position, 2)
+	if walk_map.heights.has(key):
+		w.erase("off_ground")
+		if w.get("ground_rooted", false):
+			w.erase("rooted")
+			w.erase("ground_rooted")
+		w["home"] = piece.position
+		w["area"] = walk_map.component[key]
+		return false
+	if not piece.get_meta("script_ai", false):
+		return true
+	if not w.get("rooted", false):
+		w["rooted"] = true
+		w["ground_rooted"] = true
+	return false
 
 
 ## The wanderers near the camera rest a few seconds, then walk to a random walkable square of their
@@ -10163,6 +10248,10 @@ func _step_wanderers(delta: float) -> void:
 		var player: AnimationPlayer = w["player"]
 		var piece: Node3D = w["piece"]
 		if not player.active or piece.get_meta("acting", false):
+			continue
+		if not piece.is_visible_in_tree():
+			continue  # hidden (another mode's copy, one a script has not enabled yet): it does nothing
+		if w.get("off_ground", false) and _off_ground_waits(w, piece):
 			continue
 		if float(piece.get_meta("stunned_until", -INF)) > _now():
 			continue  # stunned (a legendary gem's): it stands
@@ -10422,6 +10511,56 @@ func _brain_slots(piece: Node3D) -> Array:
 	return monster_brains[actor]
 
 
+## A monster's skills (its .mon's list: the power, its reach, weight and timer) that are blows: an
+## attack, a shot or a summoning (brains.gd kind_of), read once per actor.
+var monster_skills := {}
+const SKILL_CHANCE := 0.5   # a think's chance to use a ready skill when the brain only moves (ours)
+const SKILL_EVERY := 3.0    # seconds a skill with no timer of its own waits between uses (ours)
+
+
+func _monster_skills(piece: Node3D) -> Array:
+	var actor := String(piece.get_meta("actor", ""))
+	if not monster_skills.has(actor):
+		var out: Array = []
+		var g := _native_game()
+		var mon := String((g.call("actor_info", actor) as Dictionary).get("monster", "")) if g != null else ""
+		if not mon.is_empty() and g.call("has", mon):
+			for k: Dictionary in (g.call("monster_info", mon) as Dictionary).get("skills", []):
+				var kind := BrainsLib.kind_of(String(k["power"]))
+				if kind in ["attack", "ranged", "summon"] and (int(k["weight"]) > 0 or float(k["timer"]) > 0.0) \
+						and not String(k["power"]).get_file().to_lower().begins_with("ai_"):
+					out.append({"power": String(k["power"]), "kind": kind, "min": float(k["range_min"]),
+							"max": float(k["range_max"]), "weight": maxi(int(k["weight"]), 10), "timer": float(k["timer"])})
+		monster_skills[actor] = out
+	return monster_skills[actor]
+
+
+## A skill of the monster's in reach and off its timer, by weight; {} none (or not this think).
+func _pick_skill(w: Dictionary, piece: Node3D, distance: float, now: float) -> Dictionary:
+	var skills := _monster_skills(piece)
+	if skills.is_empty() or randf() >= SKILL_CHANCE:
+		return {}
+	var ready: Dictionary = w.get("skill_ready", {})
+	var options: Array = []
+	var total := 0
+	for k: Dictionary in skills:
+		var reach := float(k["max"]) if float(k["max"]) > 0.0 else MONSTER_REACH * maxf(1.0, float(w["scale"]))
+		if distance < float(k["min"]) or distance > maxf(reach, MONSTER_REACH) or now < float(ready.get(k["power"], 0.0)):
+			continue
+		options.append(k)
+		total += int(k["weight"])
+	if options.is_empty():
+		return {}
+	var roll := randi() % total
+	for k: Dictionary in options:
+		roll -= int(k["weight"])
+		if roll < 0:
+			ready[k["power"]] = now + (float(k["timer"]) if float(k["timer"]) > 0.0 else SKILL_EVERY)
+			w["skill_ready"] = ready
+			return k
+	return {}
+
+
 ## A foe moved by its brain (brains.gd): every half second (or when its last act ends) it takes an
 ## entry of its state, switches state when the entry says so, and does what the entry's power is:
 ## attack (in reach, else go to the hero), shoot from afar, go to the hero, wander about home, back
@@ -10478,6 +10617,12 @@ func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: f
 				brains.call("enter", w, to, now)
 		elif not w.has("act"):
 			w["act"] = "idle"
+		if has and _foe(piece) and String(w.get("act", "idle")) in ["close", "away", "circle", "idle"]:
+			var skill := _pick_skill(w, piece, distance, now)
+			if not skill.is_empty():  # its moves the brain's, its blows its skills' (Maghda's bolts)
+				w["act"] = skill["kind"]
+				w["power"] = skill["power"]
+				w["path"] = PackedVector3Array()
 	var act := String(w.get("act", "idle"))
 	if act == "alert":  # its cry, once in a while (the entry's cool-down), then on as it was
 		_alert(piece, String(w.get("alert_power", "")))
@@ -10769,6 +10914,9 @@ func _wander(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float
 ## Moves a wanderer `left` game units along its path, turned the way it goes; stops (and rests a
 ## moment) when someone is in the way, and stands when the path ends.
 func _advance(w: Dictionary, piece: Node3D, player: AnimationPlayer, left: float) -> void:
+	if w.get("rooted", false):  # it does not move
+		w["path"] = PackedVector3Array()
+		return
 	left *= float(piece.get_meta("speed", 1.0)) * float(_gem("foe_slow", [piece], 1.0))  # an elite's Fast; a gem's aura
 	if float(piece.get_meta("chill_until", 0.0)) > _now():  # chilled by a cold blow
 		left *= 1.0 - float(piece.get_meta("chill", 0.0))

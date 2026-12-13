@@ -85,6 +85,13 @@ static func value(g: Object, power: String, tag: int, level: int, warnings: Arra
 	return float(r.get("value", 0.0))
 
 
+## The resource a blow of the skill gains: Resource Gained On First Hit (Fury), else Spirit Gained
+## (the Monk's generators: Fists of Thunder 14).
+static func gain(g: Object, power: String, level := 1) -> float:
+	var v := value(g, power, TAG_GAIN, level, [])
+	return v if v > 0.0 else value(g, power, TAG_SPIRIT_GAIN, level, [])
+
+
 ## A skill's description as BBCode, its values filled in.
 static func describe(g: Object, power: String, texts: Dictionary, level := 1) -> String:
 	var base := power.get_file().get_basename()
@@ -170,6 +177,7 @@ const TAG_ICON := 0x50700           # Icon Normal (TAG_POWER_ICON_NORMAL): a fra
 const TAG_COOLDOWN := 0x50058       # Cooldown Time
 const TAG_COST := 0x50790           # Resource Cost
 const TAG_GAIN := 0x5079B           # Resource Gained On First Hit
+const TAG_SPIRIT_GAIN := 0xA7380    # Spirit Gained (d3sno cov_tags power_tuning): the Monk's generators
 const RECALL := "UseStoneOfRecall"  # the town portal's power (its icon and animation)
 ## Each class's resource: name, maximum, colour, whether it fills by use (Fury, Wrath: from 0, they
 ## ebb when unused) or by itself (the others: full at first, refilling), and its globe's frames

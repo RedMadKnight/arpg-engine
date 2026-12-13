@@ -1204,6 +1204,16 @@ world of a boss encounter (`BossEncounter`'s worlds) the ways out but the one th
 shut, their portals hidden, while its boss lives: in the campaign while the encounter's quest range
 holds, in Adventure Mode until the boss falls in that visit (the game's own throne portal starts
 disabled and its scene enables it when the King dies; ours does the same for every boss).
+A boss placed off the walkable ground waits there until its scene puts it on the ground (the Spider
+Queen dropped from her web) or wakes its AI (Belial's true form fights from where it stands, rooted).
+Creatures and things tagged for the other mode (Disabled in Story Mode Games 0x806, Disabled In Open
+World Games 0x80805) are left out, so Gluttony's adventure copy no longer stands beside the story's.
+While a boss fight is on, a conductor proxy with no quest range also starts its scene unless the
+scene is an adventure or event one (Azmodan's fight). A scene's trigger message can name its trigger
+by the proxy's link (filter 21: Azmodan's "trigger") as well as by marker name, and an in-range
+message by actor (filter 4: Maghda's). Monsters use their own skill list (the `.mon`'s powers, by
+weight, reach and timer) when their brain only moves them (Maghda's bolts and summons); shields and
+auras are no blows.
 
 ### Saving
 
@@ -1664,7 +1674,8 @@ five skill slots, the town portal and the class resource's globe. The slots hold
 skills by unlock level: the **right mouse button**, then keys **1** to **4**; a click on a slot picks
 another of the class's skills for it (one already on the bar swaps places with it: no skill is on the
 bar twice, as in the game). The mouse, as in the game: the **left button** on the
-ground walks, on an object uses it (a chest, a door), on a foe walks up to it and swings the
+ground walks, on an object uses it (a chest, a door), on a foe walks up to it and uses the first skill on the bar
+that costs nothing and gains the resource (the Monk's Fists of Thunder), else swings the
 weapon (Normal Attack 1); the **right button** on a foe walks up to it and uses the right button's
 skill, elsewhere it uses that skill toward the pointer. The hero stops at three quarters of the
 swing's reach (our choice) and follows a foe that wanders off. The townsfolk are not foes: a click
@@ -1677,7 +1688,7 @@ anim set's Normal Attack 1 when the power has none or the hero lacks it); its Co
 as under a swing, for the skill's share of a weapon's blow as its description gives it (ours: the
 first "N% weapon damage" of the English description, its formulas worked out: Bash 320%, Seismic
 Slam 620%; damage "over M seconds" one second's share; twice a blow when the number is not worked
-out), and a first hit gains Resource Gained On First Hit (0x5079B). A skill whose description names
+out), and a first hit gains Resource Gained On First Hit (0x5079B), else Spirit Gained (0xA7380, the Monk's generators). A skill whose description names
 no weapon damage (a shout, an armour, Blinding Flash) hits nothing and gains its resource at once.
 A skill with a missile of its own, the actor named after its power (`Wizard_MagicMissile` ->
 `Wizard_magicMissile_projectile`, with `_impact` and `_explosion` where it strikes: Magic Missile,
@@ -1783,7 +1794,8 @@ at the hero's feet. The icons are the item actors' inventory images (d3sno layou
 frame hash in the game's `Textures\2DInventory*` atlases, per hero class and gender; the native
 module now reads them, `actor_info` "inv_images"). An equipped weapon is held in the hero's hand and
 picks the hero's animations for its weapon class (dual wield for two one-handed weapons); its
-damage range replaces bare hands, and the armour of what the hero wears lessens a monster's blow
+damage range replaces bare hands (a fist takes a quarter of a monster level's table life, before the
+attribute scale, and no weapon blow is weaker; ours), and the armour of what the hero wears lessens a monster's blow
 by armour / (armour + 50 x level), the commonly quoted reading of the game's armour (ours). **Affixes**: a wearable item that drops is normal, magic (1 or 2 affixes) or rare (3 or 4), by our odds (loot.gd QUALITY_ODDS); its affixes come from the game's affix table (`1xx_AffixList.gam`, read natively: `balance_info` "affixes" with each attribute's formula code), picked by frequency among those whose level range holds the item's level and whose allowed types hold its type, one per family, and only those whose attributes the hero uses (strength, dexterity, intelligence, vitality, armour). A value is its formula run natively (`formula_run`) with the item level and the item's seed; the save keeps the affix gbids and the seed (base_affixes, seed), so the same values come back. The worn items' attributes are added to the hero's (life follows vitality) and go when the item is taken off; the tooltip lists them. **Legendary and unique items** (item flags Legendary, Unique) do not drop by label; a wearable drop is one of them 2% of the time (ours), picked by its legendary drop weight among those near the monster's level. Its affixes are its own: for each of its six legendary affix families the family's affix (of any affix table) at the family's level, plus its bonus, major and minor affixes rolled as a magic item's, plus its own attributes (ptAttributes). Only the attributes the hero uses count; legendary powers are kept with the item but do nothing yet. Names and inventory frames take the quality's colour (blue magic, yellow rare, orange legendary, green a quest item) and the tooltip names the quality in the game's words. **Other items**: an item whose type stacks (MaxStackSize, +0x44: gems, reagents, plans) goes onto a stack of its kind, the count on its cell and kept in the save's stack_size; a right click on a health potion drinks it (60% of life back, again after 30 s; ours: the game's potions are not used up), on anything else drops it. **Quest items** (type Quest) never drop; a quest script's ItemGiveQuestItem puts the item in the backpack, and it cannot be dropped. **Gems in sockets**: an item's sockets are its Sockets affix (attribute 386). A right click on a gem picks it up, a left click on a worn or carried item with a free socket sets it there (Esc or a right click puts it back); a gem stays in its socket, there is no jeweler yet. What it gives comes from the socketed effects table (SocketedEffects.gam, type 21, 1176-byte rows: gem +0x18, item type +0x1C, three attributes from +0x20) for the nearest item type of the item's chain: in a helm life %, in a weapon flat damage or life per hit, in the rest a primary attribute. Life %, flat damage, life per hit, experience and gold find from items and gems now count too. The game has no socketable runes (its runes are skill variants). The gems are kept in the save (used_socket_count; their gbids in our side data). **Attribute points** (P, `viewer/attributes_panel.gd`): each level gained gives 5 points (ours: the game raises the attributes by itself at each level, and that growth stays) to put into strength, dexterity, intelligence or vitality; the panel shows each attribute with the items' share and the unspent points, and the points spent are saved with the hero. Worn
 armour sets the hero's look: the chest item's
 required level picks one of the class's armour sets (below 10 the lightest, then one set every ten

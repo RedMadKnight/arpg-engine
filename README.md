@@ -443,7 +443,18 @@ Entering an area and Kill Any Monster In Level Area only count towards it. Once 
 done, its Horadric Cache is opened at the hero's feet (its contents' treasure class,
 DoubleBountyBagAct<n><difficulty>). The waypoint window lists the act's bounties under its places,
 ticked when done. Ours: the count, the zone rule, the deciding objectives and opening the cache at
-once. Rifts are not done yet.
+once.
+
+**Nephalem Rifts** (Adventure Mode, viewer/rifts.gd). The obelisk in the adventure town opens one.
+The dungeon finder (DungeonFinder\X1_DungeonFinderEngine.dfn, d3sno's DungeonFinderDefinition) holds
+150 level tables: a tileset world (X1_LR_Tileset_*), its weight, its ways on (transitions by weight),
+its populations (of the level area X1_LR_DungeonFinder, by name and weight), its spawn density and its
+boss encounter (the rift guardian, X1_LR_Boss_All). The first level is a table picked by weight; every
+way out leads one level on, by the table's transitions. The level is peopled by its population at its
+density. Each kill fills the rift's progress by the foe's rank; full, the guardian comes near the
+hero, and its death opens a town portal there. Leaving the rift closes it. Ours: the progress measure
+(150, a minion 1, a champion 4, a rare 6, a unique 10), the guardian's place and the closing.
+Greater rifts (X1_DungeonFinderEngine_GreaterRift, the tiered keys) are not done yet.
 
 **Death, rising and Hardcore.** A dead hero falls with the fall of the blow's kind when its anim set has
 one (Death - Cold, - Fire, - Lightning, - Poison, - Arcane, - Holy; else Death 1). It rises at its

@@ -168,6 +168,9 @@ func _item(g: Object, handle: int, item: Dictionary, piece: Node3D, app: String,
 				node.position = main.call("_hardpoint_position", g, app, int(item.get("hardpoint", 0))) if not app.is_empty() else Vector3.ZERO
 				piece.add_child(node)
 			else:
+				if main.walker == null or not is_instance_valid(main.walker):
+					node.queue_free()  # the world is being changed: nowhere to put it
+					return
 				node.position = at
 				main.walker.get_parent().add_child(node)
 			if node.has_method("start"):

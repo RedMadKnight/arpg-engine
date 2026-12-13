@@ -381,6 +381,30 @@ func _level_area_checks() -> void:
 	qs.happened("monster", "Boss")
 	qs.happened("area", "Den")
 	qs.happened("world_cleared", "W")
+	var dfn := PackedByteArray()
+	dfn.resize(16 + 0x24 + 72 + 16 + 80)
+	dfn.encode_s32(16 + 0x18, 0x24)  # one level table right after the record
+	dfn.encode_s32(16 + 0x1C, 72)
+	var lt := 16 + 0x24
+	dfn.encode_s32(lt, 77)
+	dfn.encode_float(lt + 4, 50.0)
+	dfn.encode_s32(lt + 0x10, 0x24 + 72)
+	dfn.encode_s32(lt + 0x14, 16)
+	dfn.encode_s32(lt + 0x20, 0x24 + 72 + 16)
+	dfn.encode_s32(lt + 0x24, 80)
+	dfn.encode_float(lt + 0x28, 3.0)
+	dfn.encode_s32(lt + 0x34, 99)
+	dfn.encode_s32(lt + 72, 78)
+	dfn.encode_float(lt + 72 + 4, 100.0)
+	var pop_at := lt + 72 + 16
+	dfn.encode_s32(pop_at, 55)
+	dfn.encode_u8(pop_at + 4, 0x46)  # "F"
+	dfn.encode_float(pop_at + 0x44, 75.0)
+	var RF := load("res://viewer/rifts.gd")
+	var rt: Array = RF.read(dfn)
+	check(rt.size() == 1 and int(rt[0]["world"]) == 77 and float(rt[0]["density"]) == 3.0 and int(rt[0]["boss_encounter"]) == 99
+			and int(rt[0]["transitions"][0]["world"]) == 78 and String(rt[0]["populations"][0]["name"]) == "F"
+			and float(rt[0]["populations"][0]["weight"]) == 75.0, "rifts: a dungeon finder's level table, its way on and population")
 	check(mid == 4 and qs.is_complete("Quest\\B.qst") and qs.is_complete("Quest\\C.qst"),
 			"a bounty starts in its area and ends with its unique (the area's kill count only counts) or its world cleared")
 	var advb := PackedByteArray()

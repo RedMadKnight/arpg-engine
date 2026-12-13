@@ -2281,6 +2281,133 @@ func _open_horadric_cache(act: int) -> void:
 		quest_tracker.call("announce", said)
 
 
+## --- Nephalem Rifts (Adventure Mode; rifts.gd reads the dungeon finder) ---
+## The obelisk (x1_OpenWorld_LootRunObelisk) opens one: its first level is a level table picked by
+## weight, the table's tileset world built with one of its populations (of the level area
+## X1_LR_DungeonFinder, by name) at the table's density. Every way out of a level leads one level on:
+## a transition picked by weight, the table of its world. Each kill fills the rift's progress by the
+## foe's rank (RIFT_WORTH of RIFT_PROGRESS); full, the rift guardian comes (the table's boss encounter,
+## an option picked by weight) near the hero. Its death opens a town portal there, back to the
+## adventure town; leaving the rift closes it. The progress measure, the guardian's place and the
+## closing are ours.
+const RiftsLib := preload("res://viewer/rifts.gd")
+const RIFT_OBELISK_WORD := "lootrunobelisk"
+const RIFT_POPULATION_AREA := "X1_LR_DungeonFinder"
+const RIFT_PROGRESS := 150.0
+const RIFT_WORTH := {"": 1.0, "minion": 1.0, "champion": 4.0, "rare": 6.0, "unique": 10.0, "boss": 10.0}
+const RIFT_GUARDIAN_AWAY := 18.0  # game units from the hero
+var rift := {}  # {world, table, level, population, density, progress, guardian (state), done}
+var rift_tables: Array = []
+
+
+func _is_rift_obelisk(piece: Node3D) -> bool:
+	return adventure_mode and String(piece.get_meta("actor", "")).to_lower().contains(RIFT_OBELISK_WORD)
+
+
+func _rift_tables(g: Object) -> Array:
+	if rift_tables.is_empty() and g != null and bool(g.call("has", RiftsLib.PATH)):
+		rift_tables = RiftsLib.read(g.call("file_bytes", RiftsLib.PATH))
+	return rift_tables
+
+
+func _open_rift() -> void:
+	var g := _native_game()
+	var tables := _rift_tables(g)
+	if tables.is_empty():
+		_status("the rift cannot be opened: no dungeon finder")
+		return
+	var rng := RandomNumberGenerator.new()
+	rng.randomize()
+	rift = {"level": 0, "progress": 0.0, "guardian": "", "done": false, "rng_seed": rng.seed}
+	_rift_level(g, RiftsLib.weighted(rng, tables), rng)
+
+
+func _rift_next_level() -> void:
+	var g := _native_game()
+	var rng := RandomNumberGenerator.new()
+	rng.randomize()
+	var t: Dictionary = rift.get("table", {})
+	var go := RiftsLib.weighted(rng, (t.get("transitions", []) as Array).filter(func(e: Dictionary) -> bool:
+			return float(e["weight"]) > 0.0))
+	var next := {}
+	for table: Dictionary in _rift_tables(g):
+		if not go.is_empty() and int(table["world"]) == int(go["world"]):
+			next = table
+			break
+	if next.is_empty():
+		next = RiftsLib.weighted(rng, _rift_tables(g))
+	_rift_level(g, next, rng)
+
+
+func _rift_level(g: Object, table: Dictionary, rng: RandomNumberGenerator) -> void:
+	var world := "Worlds" + char(92) + String(g.call("sno_name", 48, int(table["world"]))) + ".wrl"
+	var pops: Array = (table["populations"] as Array).filter(func(p: Dictionary) -> bool:
+			return not bool(p["playstation_only"]) and int(p["area"]) > 0)
+	var pop := RiftsLib.weighted(rng, pops)
+	rift["table"] = table
+	rift["world"] = world
+	rift["level"] = int(rift.get("level", 0)) + 1
+	rift["population"] = String(pop.get("name", ""))
+	rift["density"] = float(table.get("density", 1.0))
+	_status("Nephalem Rift %d: %d%%" % [int(rift["level"]), int(100.0 * float(rift["progress"]) / RIFT_PROGRESS)])
+	_take_way({"worlds": [world], "entrance": -1, "position": Vector3.ZERO, "rift": true})
+
+
+func _rift_kill(piece: Node3D) -> void:
+	if String(current_hero.get("world", "")) != String(rift.get("world", "")):
+		return
+	if piece.get_meta("rift_guardian", false):
+		rift["done"] = true
+		var g := _native_game()
+		current_hero["town_portal"] = {"world": String(current_hero.get("world", "")),
+				"position": [piece.position.x, piece.position.y, piece.position.z], "facing": 0.0, "act": 0}
+		_portal_piece_at(g, piece.position, 0.0, "out", true)
+		var said := "Nephalem Rift: the guardian is dead"
+		_status(said)
+		if quest_tracker != null:
+			quest_tracker.call("announce", said)
+		return
+	if not String(rift.get("guardian", "")).is_empty():
+		return
+	rift["progress"] = float(rift["progress"]) + float(RIFT_WORTH.get(_rank(piece), 1.0))
+	var share := minf(float(rift["progress"]) / RIFT_PROGRESS, 1.0)
+	_status("Nephalem Rift %d: %d%%" % [int(rift["level"]), int(share * 100.0)])
+	if share >= 1.0:
+		_rift_guardian()
+
+
+func _rift_guardian() -> void:
+	var g := _native_game()
+	if g == null or walker == null:
+		return
+	var options := _encounter_options(g, int((rift.get("table", {}) as Dictionary).get("boss_encounter", -1)))
+	var total := 0
+	for o: Array in options:
+		total += maxi(int(o[1]), 0)
+	if total <= 0:
+		return
+	var roll := randi_range(0, total - 1)
+	var actor := ""
+	for o: Array in options:
+		roll -= maxi(int(o[1]), 0)
+		if roll < 0:
+			actor = String(o[0])
+			break
+	var facing := walker.rotation.z
+	var at := walker.position + Vector3(cos(facing), sin(facing), 0.0) * RIFT_GUARDIAN_AWAY
+	if walk_map != null:
+		at = walk_map.centre_of(walk_map.nearest_walkable(at, 20))
+	var piece := spawn_monster(actor, at)
+	if piece == null:
+		return
+	piece.set_meta("rift_guardian", true)
+	rift["guardian"] = actor
+	var said := "Nephalem Rift: the guardian has come (%s)" % actor.get_file().get_basename()
+	_status(said)
+	if quest_tracker != null:
+		quest_tracker.call("announce", said)
+
+
 ## A world as the mode plays it: New Tristram is the adventure town in Adventure Mode.
 func _mode_world(world: String) -> String:
 	return ADVENTURE_HUB if adventure_mode and world == FIRST_WORLD else world
@@ -3899,7 +4026,8 @@ func _on_world_click(at: Vector2) -> void:
 			_viewer_status("%s: back to its standing animation" % hit.name)
 			return
 		if walker != null and walk_map != null and (_talker(hit) or not _use_item(hit).is_empty() or _is_waypoint(hit)
-				or _is_shrine(hit) or _breakable(hit) or hit.has_meta("hero_portal") or _gizmo_of(hit) == GIZMO_STASH):
+				or _is_shrine(hit) or _breakable(hit) or hit.has_meta("hero_portal") or _gizmo_of(hit) == GIZMO_STASH
+				or _is_rift_obelisk(hit)):
 			# an object the hero can use (a chest, a door, a log): the hero walks to it, then uses it
 			use_target = hit
 			walk_path = walk_map.find_path(walker.position, hit.position)
@@ -4325,6 +4453,8 @@ func _die(g: Object, piece: Node3D) -> void:
 	turn_targets.erase(piece)  # a body falls as it stood
 	if scripting != null and scripting.get("g") != null:
 		scripting.call("killed", piece)
+		if not rift.is_empty():
+			_rift_kill(piece)
 		if adventure_mode and quests != null and not world_actors.any(func(p: Node3D) -> bool:
 				return is_instance_valid(p) and p != piece and _foe(p) and not p.get_meta("dead", false)):
 			quests.call("happened", "world_cleared", String(current_hero.get("world", "")))  # objective 18
@@ -5578,6 +5708,8 @@ func _play_hero(hero: Dictionary) -> void:
 		hero.erase("save_point")
 		hero.erase("came_from")
 	adventure_mode = hero.has("campaign")
+	if not rift.is_empty() and (not adventure_mode or String(hero.get("world", "")) != String(rift["world"])):
+		rift = {}  # out of the rift: it closes (ours)
 	current_hero = hero
 	# a new game: the generated worlds are laid out afresh (new seeds, so their encounters and
 	# population roll again too) and their maps are unexplored; within one game a layout stays
@@ -6526,8 +6658,11 @@ func _populate() -> void:
 			^ int((current_hero.get("dungeons", {}) as Dictionary).get(due["world"], 0))
 	var chosen: Array = []  # [group] of every area
 	var seen := {}  # populations already rolled: areas that share one (by an override) roll it once
-	for area: String in due["areas"]:
+	var in_rift := not rift.is_empty() and String(due["world"]) == String(rift["world"])
+	for area: String in ([RIFT_POPULATION_AREA] if in_rift else due["areas"]):
 		var pops: Array = _level_area(g, area, "spawn_override").get("populations", [])
+		if in_rift:  # the dungeon finder's population for this level, by name
+			pops = pops.filter(func(p: Dictionary) -> bool: return String(p["name"]) == String(rift["population"]))
 		if pops.is_empty() or seen.has(pops):
 			continue
 		seen[pops] = true
@@ -6546,6 +6681,8 @@ func _populate() -> void:
 		return
 	var square := float(walk_map.square)
 	var ground := squares.size() * square * square / maxf(seen.size(), 1.0)
+	if in_rift:  # the level table's spawn density multiplier
+		ground *= maxf(float(rift.get("density", 1.0)), 1.0)
 	var taken: Array = [walker.position]
 	var placed := [0]  # counted from the lambda below (it copies a plain number)
 	var spots := func() -> Vector3:
@@ -6953,6 +7090,9 @@ func _world_layout(g: Object, name: String) -> Dictionary:
 ## the entrance the way names. A way into a generated dungeon (its scenes laid out by the game at
 ## play) only says so: those are not built yet.
 func _take_way(way: Dictionary) -> void:
+	if not rift.is_empty() and String(current_hero.get("world", "")) == String(rift["world"]) and not way.has("rift"):
+		_rift_next_level()  # in a rift every way out leads one level on
+		return
 	var world := _buildable(way["worlds"])
 	if world == String(current_hero.get("world", "")):  # another place of the same world
 		for m: Dictionary in start_points:
@@ -8427,6 +8567,9 @@ func _arrive_to_use() -> void:
 	if _is_waypoint(piece):  # a waypoint: the places the hero can travel to
 		_reach_waypoints(piece.position)
 		_open_waypoints()
+		return
+	if _is_rift_obelisk(piece):
+		_open_rift()  # the Nephalem obelisk: a rift
 		return
 	if _talker(piece):
 		_select_actor(piece)

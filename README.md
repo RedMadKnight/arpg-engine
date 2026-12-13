@@ -1287,7 +1287,9 @@ has no other: its open west side gets a dead end, a tile whose one exit faces it
 
 In a game, the location's parts between the camera and the hero, or the ground around it, fade to a
 quarter (ours): a part fades when its bounds cut a line from the camera to the hero's chest or to one
-of sixteen points on two rings around it (12 and 30 units), and it does not hold that point itself.
+of sixteen points on two rings around it (12 and 30 units), it does not hold that point itself, and
+it stands upright (its height at least half its narrowest side: walls, arches and pillars, not ground
+on a slope or bushes, which lie flat).
 The check runs every 0.1 s. `world_info(name, placed)` then lays out those
 scenes like a fixed world (markers, lights, navigation), the exit tile's portal leading where the exit
 command says (Next Portal World, Next Portal Entrance). A hero keeps one layout per world within a game (its seed

@@ -10778,12 +10778,14 @@ var through: ShaderMaterial = null
 ## The location's parts between the camera and the ground about the hero fade out, so a wall, an
 ## arch or a pillar on the camera's side does not hide where it walks (ours). A part is between when
 ## its bounds cut a line from the camera to the hero's chest or to the ground around it, and it does
-## not hold that point itself (the floor under it); it fades in steps over a few checks.
+## not hold that point itself (the floor under it), and it stands upright (a wall, an arch, a pillar:
+## its height at least half its narrowest side, so ground on a slope does not); it fades in steps.
 const FADE_EVERY := 0.1
 const FADE_TO := 0.75           # the transparency of a part in the way
 const FADE_STEP := 0.25         # per check
 const FADE_NEAR := 140.0        # parts whose bounds lie farther than this from the hero are not tested
 const FADE_RINGS := [12.0, 30.0]  # the ground around the hero: two rings of eight points
+const FADE_UPRIGHT := 0.5       # only upright parts fade (walls, arches, pillars): height to narrowest side
 var fade_left := 0.0
 var fade_parts: Array[MeshInstance3D] = []
 var fade_boxes: Array[AABB] = []
@@ -10819,6 +10821,8 @@ func _fade_between() -> void:
 		if Vector2(c.x - at.x, c.z - at.z).length() - Vector2(b.size.x, b.size.z).length() * 0.5 > FADE_NEAR:
 			continue
 		if b.end.y < at.y + 4.0:  # floors and low things hide nothing
+			continue
+		if b.size.y < FADE_UPRIGHT * minf(b.size.x, b.size.z):  # ground, a slope, a bush: lies flat
 			continue
 		for p: Vector3 in points:
 			if not b.grow(0.5).has_point(p) and b.intersects_segment(eye, p) != null:

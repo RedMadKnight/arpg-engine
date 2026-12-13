@@ -1322,7 +1322,17 @@ The check runs every 0.1 s.
 A passage's rays (the portals' g_Portal_*Lightrays particles, lying out of the doorway) are drawn five
 times as long, eight times as bright and not softened where they lie over the ground, and spread like a
 fan: a ray turns up to about 30 degrees by its place across the doorway and grows twice as wide at its
-ends (ours). A door the camera sees badly, under a roof, still shows by its rays. `world_info(name, placed)` then lays out those
+ends (ours). A door the camera sees badly, under a roof, still shows by its rays. Within 40 units of the
+camera's target they go back to their own length and brightness, and are full only from 140 on: a hero
+standing at the passage, as at a level's start, is not washed over by them. Custom tiles (tile field
+custom) are grids of size.x by size.y cells, each enabled cell its own scene, cell i at (i % size.x,
+i / size.x) (our reading: it joins every cell's exits to its neighbours'). Custom 1 is a whole tile of
+the layout, its size tags measuring all of it (the act 3 crater's and the rifts' 2 by 2, Tower of
+Power's 6 by 6); custom 2 is a room in the layout's own cells (the sewers' and the oasis' 1 by 1). Each
+is laid out cell by cell, fillers and dead ends too. A custom room larger than one cell is not picked,
+because the generator keeps no room for it (ours). Before this they were placed as empty tiles: 105
+generated worlds have them, and Tower of Power, the crater's levels and the rifts had holes or nothing.
+`world_info(name, placed)` then lays out those
 scenes like a fixed world (markers, lights, navigation), the exit tile's portal leading where the exit
 command says (Next Portal World, Next Portal Entrance). A hero keeps one layout per world within a game (its seed
 in the hero's side file), so a dungeon is the same on the way back; loading the hero starts a new game:

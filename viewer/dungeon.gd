@@ -130,9 +130,44 @@ func _anchors(i: int, commands: Array) -> Array:
 	return cells.keys()
 
 
+## The scenes a placed tile puts down. A custom tile (custom != 0) is a grid of size.x by size.y cells,
+## each enabled one its own scene, cell i at (i % size.x, i / size.x) (our reading: the one that joins
+## every cell's exits to its neighbours'). Custom 1 is a whole tile of the layout (the crater's, Tower of
+## Power's: the tile size tags measure all of it, 1440 for 6 cells of 240); custom 2 a room of the
+## layout's own cells (the sewers' and the oasis' 1 by 1, Zoltun Kulle's 2 by 1).
+func _entries(tile: Dictionary, at: Vector2i, size_x: float, size_y: float, area: int, kind: int) -> Array:
+	var origin := Vector3(at.x * size_x, at.y * size_y, 0)
+	if int(tile.get("custom", 0)) == 0 or (tile.get("cells", []) as Array).is_empty():
+		return [{"handle": int(tile.get("handle", 0)), "position": origin, "area": area, "cell": at,
+				"scene": String(tile.get("scene", "")), "kind": kind}]
+	var grid := tile.get("size", Vector2i.ONE) as Vector2i
+	var width := maxi(grid.x, 1)
+	var cell := Vector2(size_x, size_y)
+	if int(tile.get("custom", 0)) == 1:
+		cell = Vector2(size_x / width, size_y / maxi(grid.y, 1))
+	var out: Array = []
+	var cells_of: Array = tile["cells"]
+	for i in cells_of.size():
+		var c: Dictionary = cells_of[i]
+		if int(c.get("enabled", 0)) == 0 or String(c.get("scene", "")).is_empty():
+			continue
+		out.append({"handle": int(c.get("handle", 0)),
+				"position": origin + Vector3((i % width) * cell.x, (i / width) * cell.y, 0),
+				"area": area, "cell": at, "scene": String(c["scene"]), "kind": kind})
+	return out
+
+
+## Whether a tile may be picked for a plain cell: a custom room larger than one cell would run into
+## its neighbours (ours: the generator does not keep room for it).
+static func _fits_one(t: Dictionary) -> bool:
+	return int(t.get("custom", 0)) != 2 or (t.get("size", Vector2i.ONE) as Vector2i) == Vector2i.ONE
+
+
 func _tiles(tile_set: int, exits: int, need: int) -> Array:
 	var out: Array = []
 	for t: Dictionary in gen.get("tiles", []):
+		if not _fits_one(t):
+			continue
 		var x := int(t.get("exits", 0))
 		if int(t.get("tile_set", 0)) == tile_set and x != 0 and (exits == 0 or x == exits) and (x & need) == need:
 			out.append(t)
@@ -353,7 +388,7 @@ func _superset(tile_set: int, links: int) -> Array:
 	var extra := 99
 	for t: Dictionary in gen.get("tiles", []):
 		var x := int(t.get("exits", 0))
-		if x & links != links or x == 0 or (int(t.get("tile_set", 0)) != tile_set and int(t.get("tile_set", 0)) != MAIN_SET):
+		if not _fits_one(t) or x & links != links or x == 0 or (int(t.get("tile_set", 0)) != tile_set and int(t.get("tile_set", 0)) != MAIN_SET):
 			continue
 		var n := _bits(x & ~links)
 		if n < extra:
@@ -389,7 +424,7 @@ func _place() -> Array:
 				options = _tiles(MAIN_SET, links, 0)
 			if options.is_empty():
 				options = (gen.get("tiles", []) as Array).filter(func(t: Dictionary) -> bool:
-					return int(t.get("exits", 0)) == links)
+					return int(t.get("exits", 0)) == links and _fits_one(t))
 			if options.is_empty():  # no tile with exactly these exits: the fewest extra ones (walled by filler)
 				options = _superset(int(c["set"]), links)
 			tile = _pick(options)
@@ -397,8 +432,7 @@ func _place() -> Array:
 				failed.append("no tile with exits %d" % links)
 				continue
 			c["tile"] = tile
-		placed.append({"handle": int(tile.get("handle", 0)), "position": Vector3(at.x * size_x, at.y * size_y, 0),
-				"area": area, "cell": at, "scene": String(tile.get("scene", "")), "kind": kind})
+		placed.append_array(_entries(tile, at, size_x, size_y, area, kind))
 	# a loose side (loose_sides: a floor reaching a side with no exit, the entrance's west) with no
 	# cell beyond gets a tile whose one exit faces it, a dead end (ours), not the filler: the room's
 	# floor runs on into it instead of ending in the void
@@ -417,8 +451,9 @@ func _place() -> Array:
 			if cap.is_empty():
 				continue
 			cells[beyond] = {"links": back, "tile": cap, "set": int(cap.get("tile_set", MAIN_SET)), "cmd": -1}
-			placed.append({"handle": int(cap.get("handle", 0)), "position": Vector3(beyond.x * size_x, beyond.y * size_y, 0),
-					"area": area, "cell": beyond, "scene": String(cap.get("scene", "")), "kind": -1, "cap": true})
+			for ce: Dictionary in _entries(cap, beyond, size_x, size_y, area, -1):
+				ce["cap"] = true
+				placed.append(ce)
 	var filler: Array = (gen.get("tiles", []) as Array).filter(func(t: Dictionary) -> bool:
 		return int(t.get("exits", 0)) == 0)
 	if not filler.is_empty():
@@ -431,6 +466,7 @@ func _place() -> Array:
 						border[m] = true
 		for m: Vector2i in border:
 			var t := _pick(filler)
-			placed.append({"handle": int(t.get("handle", 0)), "position": Vector3(m.x * size_x, m.y * size_y, 0),
-					"area": area, "cell": m, "scene": String(t.get("scene", "")), "filler": true})
+			for e: Dictionary in _entries(t, m, size_x, size_y, area, -1):  # a custom filler: its cells
+				e["filler"] = true
+				placed.append(e)
 	return placed

@@ -232,6 +232,14 @@ func _smooth_path_checks() -> void:
 	var nav := {"width": 16, "height": 16, "flags": fl}
 	check(Dun.loose_sides(nav, Dun.N | Dun.S) == Dun.W and Dun.loose_sides(nav, Dun.N | Dun.S | Dun.W) == 0,
 			"a tile's floor reaching a side with no exit is a loose side")
+	var cust := {"custom": 1, "size": Vector2i(2, 2), "cells": [
+			{"enabled": 1, "scene": "a", "handle": 1}, {"enabled": 1, "scene": "b", "handle": 2},
+			{"enabled": 0, "scene": "", "handle": -1}, {"enabled": 1, "scene": "d", "handle": 4}]}
+	var laid: Array = Dun.new()._entries(cust, Vector2i(1, 0), 720.0, 720.0, 0, -1)
+	check(laid.size() == 3 and laid[1]["position"] == Vector3(720 + 360, 0, 0) and laid[2]["position"] == Vector3(720 + 360, 360, 0)
+			and laid[2]["scene"] == "d" and Dun._fits_one({"custom": 2, "size": Vector2i(1, 1)})
+			and not Dun._fits_one({"custom": 2, "size": Vector2i(2, 1)}),
+			"a custom tile lays out its enabled cells (i % width, i / width); a larger custom room is not picked")
 
 
 func _lua_checks() -> void:

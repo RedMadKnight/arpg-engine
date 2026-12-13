@@ -252,6 +252,8 @@ func set_length(k: float, bright := 1.0, fan := 0.0, widen := 0.0) -> void:
 			var a: Variant = m.get_shader_parameter("alpha_multiplier")
 			m.set_shader_parameter("alpha_multiplier", (float(a) if a != null else 1.0) * bright)
 			m.set_shader_parameter("soft_range", 0.0)
+		long_rays = [m, float(m.get_shader_parameter("alpha_multiplier")) / bright, bright, k]
+		near_at = -1.0
 		draw.custom_aabb = AABB(Vector3.ONE * -60.0 * k, Vector3.ONE * 120.0 * k)
 
 
@@ -287,6 +289,13 @@ func start() -> void:
 
 
 var fan_unplaced := false
+## Lengthened, brightened rays (set_length) seen from near (the hero at the passage, as at a level's
+## start) wash the view over: within NEAR_DIM of the camera's target they go back to their own length
+## and brightness, at full only from FAR_DIM on (ours).
+const NEAR_DIM := 40.0
+const FAR_DIM := 140.0
+var long_rays: Array = []  # [material, own alpha, brightness, length], [] when not lengthened
+var near_at := -1.0        # the last share of the lengthening applied
 
 
 func _process(delta: float) -> void:
@@ -294,6 +303,13 @@ func _process(delta: float) -> void:
 		fan_unplaced = false
 		((get_child(0) as MultiMeshInstance3D).material_override as ShaderMaterial).set_shader_parameter(
 				"fan_centre", global_position)
+	if not long_rays.is_empty():
+		var share := clampf((global_position.distance_to(centre) - NEAR_DIM) / (FAR_DIM - NEAR_DIM), 0.0, 1.0)
+		if absf(share - near_at) > 0.02:
+			near_at = share
+			var m: ShaderMaterial = long_rays[0]
+			m.set_shader_parameter("alpha_multiplier", float(long_rays[1]) * lerpf(1.0, float(long_rays[2]), share))
+			m.set_shader_parameter("length_scale", lerpf(1.0, float(long_rays[3]), share))
 	if not live or not is_visible_in_tree() or global_position.distance_to(centre) > reach:
 		return  # waits as it is (global space, as the camera's target)
 	sim.call("step", minf(delta, 0.1))

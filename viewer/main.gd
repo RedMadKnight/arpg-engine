@@ -2282,7 +2282,15 @@ func _skill_name(power: String) -> String:
 	for s: Dictionary in hero_powers:
 		if s["power"] == power:
 			return s["name"]
-	return power.get_file().get_basename()
+	# a power outside the hero's kit (another class's, a monster's): its name in the power texts, as the
+	# kits' are (<base>_name), else its file name
+	var base := power.get_file().get_basename()
+	var g := _native_game()
+	if g != null:
+		var named := String(_skill_texts(g).get(SkillsLib.label_hash(base + "_name"), ""))
+		if not named.is_empty():
+			return named
+	return base
 
 
 ## Every frame: the bar shown with a hero, the resource refilling (all but Fury and Wrath), the cooldowns.

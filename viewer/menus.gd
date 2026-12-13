@@ -48,7 +48,7 @@ const RESOLUTIONS := [[1.0, "100%"], [0.75, "75% (FSR)"], [0.5, "50% (FSR)"]]
 ## Key Bindings page: the game's command names and our keys: [command, key 1, key 2, action]. Those
 ## with an action are bound by the player (a click on the key, then the new key; Esc keeps the old):
 ## main.gd key_of / bind_key, kept in the settings.
-const KEYS := [["Move / Primary Skill / Interact", "Left mouse button", ""], ["Secondary Skill", "Right mouse button", ""],
+const KEYS := [["Move / Primary Skill / Interact", "LMB", ""], ["Secondary Skill", "RMB", ""],
 		["Action Bar Skill 1", "1", "", "skill1"], ["Action Bar Skill 2", "2", "", "skill2"],
 		["Action Bar Skill 3", "3", "", "skill3"], ["Action Bar Skill 4", "4", "", "skill4"],
 		["Health Potion", "R", "", "potion"], ["Town Portal Button", "T", "", "portal"], ["Toggle Sound", "M", "", "sound"],
@@ -666,7 +666,8 @@ func _keys_tab(box: VBoxContainer) -> void:
 		for k in [spec[1], spec[2]]:
 			var cell := Label.new()
 			cell.text = String(k)
-			cell.set_meta("no_tr", true)
+			if not String(k) in ["LMB", "RMB"]:  # the mouse buttons in the game's words, the keys as they are
+				cell.set_meta("no_tr", true)
 			cell.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 			cell.custom_minimum_size = Vector2(150, 30)
 			cell.add_theme_color_override("font_color", GOLD)

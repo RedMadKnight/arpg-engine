@@ -4607,6 +4607,8 @@ func _reward(g: Object, piece: Node3D) -> void:
 	_gain_xp(g, int(float(loot.call("kill_xp", MONSTER_LEVEL, float(hard.get("xp_bonus", 0.0)) + float(gear_stats().get("xp_bonus", 0.0)) + shrine_xp)) * float(scale[2])))
 	if shrines != null:
 		shrines.call("killed", piece)  # Hoarder
+	if randf() < (1.0 if rank in [ElitesLib.BOSS, ElitesLib.UNIQUE, ElitesLib.CHAMPION, ElitesLib.RARE] else GLOBE_CHANCE):
+		_drop_globe(g, piece.position)
 	var mon := String((g.call("actor_info", String(piece.get_meta("actor", ""))) as Dictionary).get("monster", ""))
 	var m: Dictionary = g.call("monster_info", mon) if not mon.is_empty() and g.call("has", mon) else {}
 	var treasure: Array = m.get("treasure", [])
@@ -4821,11 +4823,14 @@ func _drop(g: Object, d: Dictionary, at: Vector3) -> void:
 	label.modulate = Color(0.95, 0.85, 0.4) if d.has("gold") else quality_colour(it)
 	label.position = Vector3(0, 0, DROP_NAME_HEIGHT)
 	label.name = "Label"
-	label.visible = bool(_setting("item_labels", true))
+	label.visible = bool(_setting("item_labels", true)) and not d.has("globe")  # a globe has no name shown
 	piece.add_child(label)
 	walker.get_parent().add_child(piece)
 	world_actors.append(piece)
 	drops.append(piece)
+	if d.has("globe") and effect_groups != null:  # its red ball: the actor's effect group (its heart is not drawn)
+		piece.set_meta("globe_fx", effect_groups.call("play", GLOBE_EFFECT, piece, piece.position))
+		_globe_orb(g, piece, app)
 	_fly_drop(piece, at)
 
 
@@ -4862,20 +4867,70 @@ func _fly_drop(piece: Node3D, from: Vector3) -> void:
 				sfx.call("play_at", "Sound" + char(92) + "INV_Gold.snd" if (piece.get_meta("loot") as Dictionary).has("gold") else "", piece.global_position))
 
 
-## Gold lying within GOLD_REACH of the hero is taken.
+## Gold and health globes lying within GOLD_REACH of the hero are taken.
 func _take_gold_near() -> void:
 	if walker == null or hero_dead or drops.is_empty():
 		return
 	for piece: Node3D in drops.duplicate():
-		if is_instance_valid(piece) and (piece.get_meta("loot") as Dictionary).has("gold") \
+		if is_instance_valid(piece) and ((piece.get_meta("loot") as Dictionary).has("gold")
+				or (piece.get_meta("loot") as Dictionary).has("globe")) \
 				and _flat_distance(piece.position, walker.position) < GOLD_REACH:
 			_take(piece)
 
 
-## The hero takes a drop: gold to its purse, an item to what it carries.
+## A health globe (the game's HealthGlobe1 item and its HealthGlobe actor) falling where a foe died,
+## DROP_DELAY later: one in GLOBE_CHANCE from a foe, always from an elite; walked over, it heals
+## GLOBE_HEAL of the hero's life. The chance and the healing are ours (the game's are not read).
+const GLOBE_CHANCE := 0.12
+const GLOBE_HEAL := 0.2
+const GLOBE_EFFECT := "HealthBall"  # the effect group HealthGlobe's events play (group 14, handle 18852)
+## The ball itself: HealthBall's first particle system (glyphOfHealing_healthOrb) emits this actor (a
+## particle system of kind 1, which particle_system.gd does not draw), at hardpoint ORB_HARDPOINT.
+const GLOBE_ORB := "Actor\\GlyphOfHealing_main.acr"
+const ORB_HARDPOINT := 757125148
+
+
+## The globe's ball put on it: one copy of the emitted actor, standing at the hardpoint, its standing
+## animation played (ours: the system's own emission is not read).
+func _globe_orb(g: Object, piece: Node3D, app: String) -> void:
+	var info: Dictionary = g.call("actor_info", GLOBE_ORB) if g.call("has", GLOBE_ORB) else {}
+	var orb_app := String(info.get("appearance", ""))
+	if orb_app.is_empty() or not g.call("has", orb_app):
+		return
+	var orb := _world_piece(g, orb_app, info.get("looks", []), GLOBE_ORB)
+	if orb == null:
+		return
+	orb.position = _hardpoint_position(g, app, ORB_HARDPOINT)  # solid, not as added light (ours)
+	orb.name = "Orb"
+	piece.add_child(orb)
+	var ani := _tagged_animation(info, STANDING_TAGS)
+	if ani.is_empty() and not (info.get("animations", []) as Array).is_empty():
+		ani = String(info["animations"][0]["name"])
+	if _play_world_animation(g, orb, orb_app, ani):
+		world_players.pop_back()  # its own: freed with the globe
+var globe_row := {}
+
+
+func _drop_globe(g: Object, at: Vector3) -> void:
+	if globe_row.is_empty() and loot != null:
+		for row: Dictionary in (loot.get("by_gbid") as Dictionary).values():
+			if String(row.get("name", "")) == "HealthGlobe1":
+				globe_row = row
+				break
+	if globe_row.is_empty():
+		return
+	get_tree().create_timer(DROP_DELAY).timeout.connect(func() -> void:
+		_drop(g, {"globe": 1, "item": globe_row}, at))
+
+
+## The hero takes a drop: gold to its purse, a health globe to its life, an item to what it carries.
 func _take(piece: Node3D) -> void:
 	var d: Dictionary = piece.get_meta("loot")
-	if d.has("gold"):
+	if d.has("globe"):
+		life = minf(life_max, life + life_max * GLOBE_HEAL)
+		if effect_groups != null and piece.has_meta("globe_fx"):
+			effect_groups.call("remove", int(piece.get_meta("globe_fx")))
+	elif d.has("gold"):
 		gold += int(d["gold"])
 		if sfx != null:
 			sfx.call("play_at", "Sound" + char(92) + "INV_Gold.snd", piece.global_position)

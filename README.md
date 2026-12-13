@@ -1342,8 +1342,14 @@ ours), and lies where it fell; a creature with no ragdoll is tipped over backwar
 from the hero, about its feet, speeding up as it falls) and set down so its lowest bone is 0.3
 units above the ground. A creature a script kills (Cain's skeletons) falls the same way. A corpse lies 8 s, then sinks into the ground over 2 s and is gone
 (our times). The attacked foe's name and life show at the top. Our own: every monster at level 1 (the
-world's level is not read yet) and the hero's damage, 2 to 3 a swing and twice that for a skill
-(the skills' damage formulas are not matched to their effects yet).
+world's level is not read yet) and the hero's damage, 2 to 3 a swing and a skill's share of that as
+its description gives it (above).
+
+**Health globes.** A foe killed drops a health globe one time in 8 (an elite always): the game's
+`HealthGlobe1` item and its `HealthGlobe` actor, drawn as the game does (its heart part is not drawn;
+the `HealthBall` effect group its events play gives the glow, shadow and pop, and the ball, the
+`GlyphOfHealing_main` actor that effect's orb system emits, is set on its hardpoint, solid). Walked
+over like gold, it heals 20% of the hero's life. The chance, the healing and the solid ball are ours.
 
 Foes fight back. A foe notices the hero within its awareness radius when idle (the .mon's +0x24,
 the cultists' 50 units) or when hit, and hunts it: it walks after the hero along the walkable

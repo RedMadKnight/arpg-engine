@@ -12,7 +12,7 @@ const PROJECTILE := 1 << 10  # bit 10, ALLOW_PROJECTILE (d3sno's collision flag 
 
 var square := 2.5
 var heights := {}  # Vector2i world square -> height of its walkable ground
-var flies := {}    # Vector2i world square -> true: a missile may pass over it (ALLOW_PROJECTILE)
+var walls := {}    # Vector2i world square -> true: no scene lets a missile over it or walks it
 var astar := AStarGrid2D.new()
 var region := Rect2i()
 var component := {}  # Vector2i -> the number of its connected walkable area (side by side squares)
@@ -24,7 +24,8 @@ var blocked := {}  # Vector2i -> how many objects stand on it (a chest, a log, a
 ## scenes: [[Transform3D of the scene (game space), scene_navigation dictionary], ...]
 func build(scenes: Array) -> void:
 	heights.clear()
-	flies.clear()
+	walls.clear()
+	var flies := {}  # squares some scene lets a missile pass (ALLOW_PROJECTILE)
 	for pair: Array in scenes:
 		var xf: Transform3D = pair[0]
 		var nav: Dictionary = pair[1]
@@ -38,15 +39,20 @@ func build(scenes: Array) -> void:
 		for y in h:
 			for x in w:
 				var i := y * w + x
-				if flags[i] & (WALK | PROJECTILE) == 0:
-					continue
 				var p := xf * Vector3((x + 0.5) * square, (y + 0.5) * square, zs[i])
 				var key := Vector2i(floori(p.x / square), floori(p.y / square))
+				if flags[i] & (WALK | PROJECTILE) == 0:
+					walls[key] = true
+					continue
 				if flags[i] & PROJECTILE:
 					flies[key] = true
 				if flags[i] & WALK == 0:
 					continue
 				heights[key] = p.z if not heights.has(key) else maxf(heights[key], p.z)
+	for key: Vector2i in flies:  # a square one scene walls and another lets missiles over is open
+		walls.erase(key)
+	for key: Vector2i in heights:
+		walls.erase(key)
 	if heights.is_empty():
 		return
 	var lo := Vector2i(1 << 30, 1 << 30)
@@ -238,18 +244,16 @@ func _passable(key: Vector2i) -> bool:
 
 ## Whether a body walks straight from `a` to `b`: the line and its two sides CLEARANCE away all over
 ## passable squares, the ground never rising or falling more than STEP_UP between samples.
-## How far a missile from `a` towards `b` gets: the distance to the first square on the way (sampled
-## every half square) that neither lets missiles pass (ALLOW_PROJECTILE) nor is walkable, else the
-## whole way. With no such flags on the grid (none read) the whole way.
+## How far a missile from `a` towards `b` gets: the distance to the first wall square on the way
+## (sampled every half square: one no scene lets missiles over, ALLOW_PROJECTILE, nor walks), else
+## the whole way.
 func missile_reach(a: Vector3, b: Vector3) -> float:
 	var whole := Vector2(b.x - a.x, b.y - a.y).length()
-	if flies.is_empty() or whole <= 0.0:
+	if walls.is_empty() or whole <= 0.0:
 		return whole
 	var steps := ceili(whole / (square * 0.5))
 	for i in range(1, steps + 1):
-		var t := float(i) / steps
-		var key := cell_of(a.lerp(b, t))
-		if not flies.has(key) and not heights.has(key):
+		if walls.has(cell_of(a.lerp(b, float(i) / steps))):
 			return whole * float(i - 1) / steps
 	return whole
 

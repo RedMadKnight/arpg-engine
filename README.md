@@ -1307,7 +1307,13 @@ as under a swing, for the skill's share of a weapon's blow as its description gi
 first "N% weapon damage" of the English description, its formulas worked out: Bash 320%, Seismic
 Slam 620%; damage "over M seconds" one second's share; twice a blow when the number is not worked
 out), and a first hit gains Resource Gained On First Hit (0x5079B). A skill whose description names
-no weapon damage (a shout, an armour, Blinding Flash) hits nothing and gains its resource at once. With no skill
+no weapon damage (a shout, an armour, Blinding Flash) hits nothing and gains its resource at once.
+A skill with a missile of its own, the actor named after its power (`Wizard_MagicMissile` ->
+`Wizard_magicMissile_projectile`, with `_impact` and `_explosion` where it strikes: Magic Missile,
+Arcane Orb, Arcane Torrent, Electrocute, Chakram, Justice, Zombie Charger...), sends it the way the
+hero faces, 50 units at most at 60 a second, and the first foe within 3 units of its line (plus the
+foe's size) takes the damage (ours: the pairing by name, a skill whose description says "within"
+and sends nothing being an area around the hero, the range and width). With no skill
 in the right button's slot it swings the weapon as before. **T** (or the portal button) plays the
 recall power's animation (`UseStoneOfRecall`) and opens a town portal (`g_Portal_TownPortal`, with
 its particles) a few steps before the hero (where it leads: "The hero's town portal" above). The globes are the game's too:

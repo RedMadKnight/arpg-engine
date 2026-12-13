@@ -2706,12 +2706,90 @@ func _skill_share(g: Object, power: String) -> float:
 	return float(skill_shares[power])
 
 
+## A skill's own missile: the actor named after its power with "_projectile" (Wizard_MagicMissile ->
+## Wizard_magicMissile_projectile.acr; "_impact" and "_explosion" likewise for where it strikes),
+## only for a skill that deals damage and is not an area around the hero: its English description
+## sends something (Launch, Hurl, Throw, Shoot, Lob) or names no "within". The names are the
+## game's; pairing them by name and these words are ours. {} for the others.
+var skill_missiles := {}
+static var _sends := RegEx.create_from_string("(?i)\\b(launch|hurl|throw|shoot|lob)\\b")
+
+
+func _skill_missile(g: Object, power: String) -> Dictionary:
+	if skill_missiles.has(power):
+		return skill_missiles[power]
+	var out := {}
+	var base := power.get_file().get_basename()
+	var list := "StringList" + char(92) + "Powers.stl|enUS"
+	var texts: Dictionary = g.call("string_list", list) if g != null and g.call("has", list) else {}
+	var said := SkillsLib.describe(g, power, texts) if not texts.is_empty() else ""
+	if g != null and _skill_share(g, power) > 0.0 and (_sends.search(said) != null or not said.contains("within")):
+		for kind: String in ["projectile", "impact", "explosion"]:
+			var want := ("Actor" + char(92) + base + "_" + kind + ".acr").to_lower()
+			for f: String in g.call("list", "Actor" + char(92) + base + "_" + kind + ".acr"):
+				if f.to_lower() == want:
+					out[kind] = f
+		if not out.has("projectile"):
+			out = {}
+	skill_missiles[power] = out
+	return out
+
+
+const SKILL_RANGE := 50.0  # how far a skill's missile flies, game units (ours)
+const MISSILE_WIDTH := 3.0  # how near its line a foe is struck, besides the foe's own size (ours)
+
+
+## A skill's missile flies from the hero the way it faces, up to SKILL_RANGE; the first foe within
+## MISSILE_WIDTH of its line takes `damage` and the missile's impact and explosion show there.
+func _fly_missile(missile: Dictionary, damage: float) -> void:
+	if walker == null or not is_instance_valid(walker):
+		return
+	var facing := walker.rotation.z
+	var way := Vector3(cos(facing), sin(facing), 0.0)
+	var from := walker.position + Vector3(0, 0, PROJECTILE_HEIGHT)
+	var best: Node3D = null
+	var best_along := SKILL_RANGE
+	for piece: Node3D in world_actors:
+		if not _foe(piece) or not piece.visible or piece.get_meta("dead", false):
+			continue
+		var d := piece.position - walker.position
+		var along := Vector2(d.x, d.y).dot(Vector2(way.x, way.y))
+		var aside := absf(Vector2(d.x, d.y).cross(Vector2(way.x, way.y)))
+		if along > 0.0 and along < best_along and aside < MISSILE_WIDTH + 2.0 * maxf(1.0, piece.basis.x.length()):
+			best = piece
+			best_along = along
+	var to := from + way * best_along
+	var node := effect_at(String(missile["projectile"]), from, facing)
+	var landed := func() -> void:
+		if node != null and is_instance_valid(node):
+			node.queue_free()
+		for kind: String in ["impact", "explosion"]:
+			if missile.has(kind):
+				_power_effect(String(missile[kind]), to)
+		if best != null and is_instance_valid(best) and not best.get_meta("dead", false):
+			if sfx != null:
+				sfx.call("play_hit", SfxLib.hero_blow(player_choice), best.global_position)
+			hurt_foe(best, damage, true)
+	if node == null:
+		landed.call()
+		return
+	var fly := create_tween()
+	fly.tween_property(node, "position", to, clampf(from.distance_to(to) / PROJECTILE_SPEED, 0.05, 2.0))
+	fly.tween_callback(landed)
+
+
 ## The skill's moment of contact: one that deals damage (its description's share of a weapon's blow,
-## _skill_share) strikes what is in front; one that names none (a shout, an armour) strikes nothing
-## and gains its resource at once.
+## _skill_share) strikes what is in front, or sends its missile (_skill_missile); one that names none
+## (a shout, an armour) strikes nothing and gains its resource at once.
 func _skill_lands(power: String, name: String) -> void:
 	var g := _native_game()
 	var share := _skill_share(g, power)
+	var missile := _skill_missile(g, power)
+	if not missile.is_empty():
+		_fly_missile(missile, _weapon_hit() * share * _damage_scale())
+		resource = minf(float(resource_spec[1]), resource + SkillsLib.value(g, power, SkillsLib.TAG_GAIN, 1, []))
+		_status(name)
+		return
 	var hit := _strike(_weapon_hit() * share) if share > 0.0 else 0
 	var gain := SkillsLib.value(g, power, SkillsLib.TAG_GAIN, 1, []) if g != null and (hit > 0 or share == 0.0) else 0.0
 	resource = minf(float(resource_spec[1]), resource + gain)

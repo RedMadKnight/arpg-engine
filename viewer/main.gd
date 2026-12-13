@@ -11456,6 +11456,13 @@ func _build_ui() -> void:
 	menus.env = scene_env
 	menus.sun = scene_sun
 	menu_layer.add_child(menus)
+	var game_menu: Control = menus.get("game_menu")
+	if game_menu != null:  # the game menu's settings at the right are not hidden by the minimap and tracker
+		game_menu.visibility_changed.connect(func() -> void:
+			var a := 0.0 if game_menu.visible else 1.0
+			for c: CanvasItem in [minimap, minimap_frame, quest_tracker]:
+				if c != null:
+					c.modulate.a = a)
 	gameplay_box = menus.gameplay_box
 	inventory_panel = InventoryLib.new()
 	inventory_panel.main = self

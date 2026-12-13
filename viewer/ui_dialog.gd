@@ -540,8 +540,17 @@ func _layout() -> void:
 
 
 ## The control by its name (or full dot path, lower case), or null.
+## A control by its full path, its own name, or the end of its path ("difficulty.label").
 func node(name: String) -> Control:
-	return nodes.get(name.to_lower())
+	var key := name.to_lower()
+	if nodes.has(key):
+		return nodes[key]
+	if key.contains("."):
+		for k: String in nodes:
+			if k.ends_with("." + key):
+				nodes[key] = nodes[k]  # found once
+				return nodes[k]
+	return null
 
 
 func set_text(name: String, text: String) -> void:

@@ -1139,11 +1139,15 @@ func open_heroes() -> void:
 ## menus' language), "" when it has none.
 func _last_quest_title(hero: Dictionary) -> String:
 	var quests: Array = hero.get("quests", [])
-	var g: Object = UiDialogLib.game
-	if quests.is_empty() or g == null or not quests[-1] is Dictionary:
+	if quests.is_empty() or not quests[-1] is Dictionary:
 		return ""
-	var quest := String((quests[-1] as Dictionary).get("quest", ""))
-	if not quest.contains(char(92)):
+	return _quest_title(String((quests[-1] as Dictionary).get("quest", "")))
+
+
+## A quest's title (Quest\X.qst -> Quest_X.stl "Name" in the menus' language), "" when unknown.
+func _quest_title(quest: String) -> String:
+	var g: Object = UiDialogLib.game
+	if g == null or not quest.contains(char(92)):
 		return ""
 	var list := "StringList" + char(92) + "Quest_" + quest.get_file().get_basename() + ".stl|"
 	var locale := String(words.get("locale")) if words != null else "enUS"
@@ -1336,6 +1340,7 @@ func toggle_game_menu() -> void:
 	elif game_menu.visible:
 		close_all()
 	else:
+		_game_menu_settings()  # the quest the hero is on now
 		game_menu.visible = true
 
 
@@ -1893,7 +1898,11 @@ func _game_menu_settings() -> void:
 	if game_menu_dialog == null:
 		return
 	var d := game_menu_dialog
-	d.set_text("QuestValue", place_label.text)
+	var quest := ""  # the quest the hero is on (its title), else the place
+	var story: RefCounted = main.get("quests") if main != null else null
+	if story != null:
+		quest = _quest_title(String(story.call("current_quest")))
+	d.set_text("QuestValue", quest if not quest.is_empty() else place_label.text)
 	d.set_text("ModeTextValue", "")
 	d.set_text("PrivacyValue", "")
 	d.set_text("GameTagValue", "")

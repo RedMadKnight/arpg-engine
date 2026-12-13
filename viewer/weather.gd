@@ -137,6 +137,7 @@ func _weather_particle(g: Object, part: String) -> Node3D:
 	if data.is_empty():
 		return null
 	data["kind"] = 0
+	data["hold_frames"] = true  # its sheets' frames are variants: one each, kept (particle_system.gd)
 	return main.ParticleSystem.build(g, part, func(tex: String) -> Array: return main.call("_particle_texture", g, tex), data)
 
 

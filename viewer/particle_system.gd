@@ -194,10 +194,12 @@ func setup(data: Dictionary, tokens: Dictionary, albedo: Array, mask: Array) -> 
 			first_frame = int(t["first_frame"])
 			last_frame = int(t["last_frame"])
 			frame_rate = float(t["frame_rate"])
-			# a "random" sheet without a rate (g_smoke_random: fog, smoke): each card one frame, drawn
-			# at random and kept (ours: stepping through it over the life made a fog card change its
-			# shape at once, as if it went out in one place and came in another)
-			if frame_rate == 0.0 and String(t["texture"]).to_lower().contains("random"):
+			# a sheet of variants without a rate ("random" or "smoke" sheets: fog, smoke; every weather's
+			# particle: rain, sand, spores, dust): each card one frame, drawn at random and kept (ours:
+			# stepping through it over the life made a card change its shape at once, as if it went out
+			# in one place and came in another)
+			var sheet := String(t["texture"]).to_lower()
+			if frame_rate == 0.0 and (sheet.contains("random") or sheet.contains("smoke") or bool(data.get("hold_frames", false))):
 				frame_rate = RANDOM_FRAME
 		if t["texture"] == albedo_name:
 			material.set_shader_parameter("uv_scale", scale)

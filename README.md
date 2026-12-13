@@ -1081,8 +1081,9 @@ the count at 0x220, 20-byte frames). How a system moves is our own simulation of
 `viewer/particle_system.gd` as one MultiMesh of cards (`viewer/particle.gdshader`):
 - system curves run over the system's time and particle curves over a particle's age;
 - each value is drawn between a node's min and max once per particle;
-- a "random" sheet without a flipbook rate (`g_smoke_random`: the fog, smoke) gives each card one
-  frame at random, kept for its life (ours: stepping through the frames made fog change shape at once);
+- a sheet of variants without a flipbook rate (a "random" or "smoke" sheet: `g_smoke_random` of the
+  fog, `smoke2`; and every weather's particle: rain, sand, spores, dust) gives each card one frame at
+  random, kept for its life (ours: stepping through the frames made a card change shape at once);
 - the blend comes from the shader map's name (additive, alpha, premultiplied, subtractive; heat
   distortions are not drawn);
 - the emitter types d3sno finds naming a part of the owner's mesh (6, 7, 11) emit from the owner's

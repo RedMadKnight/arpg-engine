@@ -1129,6 +1129,8 @@ The game's own windows are used in place of ours once the game folder is open:
   - a plate for each slot of the bar (right mouse button, 1 to 4) with the skill's icon, name and key;
   - a click on a plate shows our list of the kit's skills over the plates; a double click puts the
     chosen skill on that slot;
+  - under each skill its runes: one unlocked by the hero's level is chosen with a click (marked, and
+    named on the skill's plate);
   - the game's own chooser (`ActiveSkillSelect`) and the passive skills are not used yet.
 - **conversations** (`ConversationDialog.ui`): a conversation chosen in an NPC's talk menu shows
   each line in the game's box at the bottom (the speaker's name and the line; its X ends the
@@ -1743,6 +1745,39 @@ amount left. Our own, not the game data's: the classes' resources (Fury, Arcane 
 and maxima as the game shows them; Fury and Wrath start empty and ebb after 4 s without a skill,
 the others refill by 6% a second), the contact moment and reach, and what a skill does besides its animation, a hit and a missile (see
 "A skill with a missile of its own" under Combat).
+
+**What a skill does, from its power's tags** (d3sno's tag names; `viewer/skills.gd`, `main.gd`
+`_cast`, `effect_groups.gd` `hero_cast`):
+- *runes*: a rune is chosen in the skills window (K) once the hero's level has unlocked it (the
+  kit's rune unlock levels; clicked again, none). The formulas see it as the game's Rune_A .. Rune_E
+  attributes (Switch ids 690 .. 694, d3sno's `x360_attributes.tsv`), 1 for the chosen one, and the
+  hero's attacks a second as Attacks_Per_Second_Total (201). Before, a formula reading a rune failed
+  and gave 0 (Tempest Rush's slot 30 is 1 without a rune, 1.28 with Rune D). Kept in the save
+  (`skill_runes`). The runes' own names are not read: "Skill Rune A" .. "E";
+- *kind of damage*: the `<rune> Damage Type` tag of the chosen rune (NoRune 0xB0170, RuneA .. RuneE
+  0xB0171 .. 0xB0175), the game's damage types (0 Physical .. 6 Holy): Fists of Thunder lightning,
+  Wave of Light holy, Ray of Frost cold (a cold blow chills);
+- *effects*: the power's casting effect groups (the female ones for a heroine) and its buffs that are
+  not harmful (Buff N, its Is Harmful tag not 1) on the hero, for the cooldown or 2 s at least (ours),
+  a channelled skill's while it lasts; its contact and target impact groups and its harmful buffs on
+  each foe struck. A group that picks by rune (EFFECT_WEIGHT_BY_RUNE) plays the item for the chosen
+  rune (ours: the item not named for a rune when none, the others in their order A .. E);
+- *channelled skills* (IsChannelled 0x502D0: Tempest Rush, Whirlwind, Ray of Frost, Disintegrate,
+  Strafe, Firebats...): on while the button is held, the animation looping; Resource Cost Min To Cast
+  to start, then each tick (one attack: 1 / attacks a second, ours) its Continual Resource Cost
+  (0x507C0) and its share of a weapon's blow for that tick (the description's share read as a
+  second's) to the foes in reach, or its missile. One that moves the hero (IsTranslate 0x500B0)
+  carries it toward the pointer at 1.5 times the faster of its animation's speed and the run's
+  (ours), times its Walking Speed Multiplier, through the foes (they do not stop it), sliding along a
+  wall, striking those it passes all round;
+- *range*: a skill whose Attack Radius (0x50850) is beyond 1.5 times a blow's reach lands where the
+  pointer (or the foe clicked) is, within that range, and strikes what stands within 12 units of
+  that spot (ours); one that moves the hero (a leap, a charge: Leap, Furious Charge, Vault) carries
+  it there first, by the contact moment;
+- *damage over time*: "N% weapon damage over M seconds" deals a second's share at the contact
+  moment and again each second, M times in all, to the foes still alive;
+- *particles made of actors* (a particle system of kind 1, Tempest Rush's trail and glow): the
+  system's actor is shown once where the system is, for its life (ours: not each particle).
 
 **Combat** (begun). A foe is a monster or critter whose monster file (`.mon`, linked by the
 actor's monster_ref) is not of the types Ally, Team or Helper (the townsfolk, vendors and

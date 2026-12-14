@@ -493,6 +493,7 @@ func _process(_delta: float) -> void:
 			save_clock = 0.0
 			_save_hero()
 	_hover()
+	_step_channel(_delta)
 	_step_walker(_delta)
 	_update_live()
 	_update_world_players(_delta)
@@ -1629,12 +1630,31 @@ var particle_counts := [0, 0]  # game systems, our stand-ins: of the world shown
 
 ## A particle file's effect: the game's own system (viewer/particle_system.gd, read natively as d3sno's
 ## render view) when it can be drawn, else our stand-in chosen by its name, else null.
+const PARTICLE_ACTORS := 1  # a particle system's kind whose particles are actors (d3sno particle kind)
+var actor_particle_depth := 0
+
+
 func _particle_node(g: Object, file: String, scale: float) -> Node3D:
 	if not particle_infos.has(file):  # read once per file (a torch's flame is on every torch)
 		var ready: Variant = _ahead_take("prt:" + file)
 		particle_infos[file] = ready if ready is Dictionary else g.call("particle_info", file)
 	var node: Node3D = ParticleSystem.build(g, file, func(tex: String) -> Array: return _particle_texture(g, tex),
 			particle_infos[file])
+	var info: Dictionary = particle_infos[file]
+	if node == null and int(info.get("kind", 0)) == PARTICLE_ACTORS and actor_particle_depth < 2 \
+			and not String(info.get("actor", "")).is_empty():
+		# a system whose particles are actors (kind 1: Tempest Rush's bronze men, a trail's pieces): its
+		# actor shown once where the system is, with its look, animation and own particles, for the
+		# system's life (ours: one actor, not each particle the system would send out)
+		actor_particle_depth += 1
+		node = effect_at(String(info["actor"]), Vector3.ZERO)
+		actor_particle_depth -= 1
+		if node != null:
+			node.get_parent().remove_child(node)
+			node.scale = Vector3.ONE * scale
+			particle_counts[0] += 1
+			node.name = file.get_file().get_basename().validate_node_name()
+			return node
 	if node != null:
 		particle_counts[0] += 1
 	else:
@@ -2739,6 +2759,29 @@ func _unlock_skills(from_level: int) -> void:
 		_show_slots(g)
 var skill_ready := {}         # power -> the time (s) it can be used again
 var skill_cooldown := {}      # power -> its whole cooldown (s)
+var skill_runes := {}         # power -> its chosen rune (0 .. 4 for A .. E), kept in the save ("skill_runes")
+
+
+## The rune `rune` (0 .. 4; -1: none) chosen for the skill `power`, when the hero's level has unlocked
+## it (the kit's rune unlock levels): its formulas see it from now on (SkillsLib.runes).
+func set_skill_rune(power: String, rune: int) -> void:
+	if rune >= 0:
+		var levels: Array = []
+		for s: Dictionary in hero_powers:
+			if String(s["power"]) == power:
+				levels = s.get("runes", [])
+		if rune >= levels.size() or int(levels[rune]) > hero_level:
+			return
+		skill_runes[power] = rune
+	else:
+		skill_runes.erase(power)
+	SkillsLib.runes = skill_runes
+	skill_shares.erase(power)  # its numbers are worked out again
+	skill_missiles.erase(power)
+	skill_kinds.erase(power)
+	if not current_hero.is_empty():
+		current_hero["skill_runes"] = skill_runes.duplicate()
+		_save_hero()
 var last_cast := -100.0       # when a skill was last used (s): Fury ebbs only after a while
 var life := 100.0             # the hero's life
 var life_max := 100.0         # its maximum: its hero class's at its level (loot.gd hero_stats)
@@ -3267,13 +3310,16 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 		_status(_word("This skill is not ready."))
 		return
 	var warnings := []
+	SkillsLib.attacks_per_second = attacks_per_second()
+	var channelled := SkillsLib.value(g, power, SkillsLib.TAG_IS_CHANNELLED, 1, []) > 0.0
 	var cost := SkillsLib.value(g, power, SkillsLib.TAG_COST, 1, warnings)
 	if (shrines != null and shrines.call("free_skills")) or bool(_gem("free_costs", [], false)):
 		cost = 0.0  # a Reloaded shrine's buff; a gem's after a level gained
 	cost *= 1.0 - minf(float(gear_stats().get("cost_reduction", 0.0)), 0.75)  # paragon, sets
 	var powers := power_totals()
 	cost *= 1.0 - minf(LegendaryPowersLib.for_skill(powers, "skill_cost", _skill_en(power)), 1.0)  # a power
-	if cost > resource + 0.001:
+	var needs := maxf(cost, SkillsLib.value(g, power, SkillsLib.TAG_COST_MIN, 1, [])) if channelled else cost
+	if needs > resource + 0.001:
 		_status(_word("Not enough %s to use this skill." % resource_spec[0]))
 		return
 	var key := _skill_animation(g, power)
@@ -3300,9 +3346,58 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 	walk_path = PackedVector3Array()
 	use_target = null
 	attack_target = null
+	if channelled:
+		_start_channel(i, power, key)
+		return
 	_play_blended(walker_player, key, ACT_BLEND)
+	var shown: Array = effect_groups.call("hero_cast", power, walker, _hero_female()) if effect_groups != null else []
+	get_tree().create_timer(maxf(cooldown, SKILL_FX_TIME)).timeout.connect(func() -> void:
+		for h: int in shown:
+			if effect_groups != null:
+				effect_groups.call("remove", h))
 	var contact := walker_player.current_animation_length * HIT_AT
-	get_tree().create_timer(contact).timeout.connect(_skill_lands.bind(power, name))
+	# a skill reaching beyond a blow (its Attack Radius): it lands where the pointer (or the target) is,
+	# within that range; one that moves the hero (IsTranslate: a leap, a charge) takes it there first
+	var radius := SkillsLib.value(g, power, SkillsLib.TAG_ATTACK_RADIUS, 1, [])
+	var aim := Vector3(NAN, 0, 0)
+	if radius > HIT_REACH * AREA_BEYOND:
+		aim = target.position if target != null else _ground_under(at)
+		var facing := walker.rotation.z
+		if is_nan(aim.x):
+			aim = walker.position + Vector3(cos(facing), sin(facing), 0.0) * radius * 0.5
+		var off := aim - walker.position
+		if Vector2(off.x, off.y).length() > radius:
+			aim = walker.position + Vector3(off.x, off.y, 0.0).normalized() * radius
+		if walk_map != null:
+			aim = walk_map.centre_of(walk_map.nearest_walkable(aim, 8))
+		if SkillsLib.value(g, power, SkillsLib.TAG_IS_TRANSLATE, 1, []) > 0.0:
+			_leap(aim, contact)
+	get_tree().create_timer(contact).timeout.connect(_skill_lands.bind(power, name, aim))
+
+
+## The hero carried to `to` in `seconds` (a leap, a charge: over the foes), on the ground there.
+func _leap(to: Vector3, seconds: float) -> void:
+	var move := create_tween()
+	move.tween_method(func(p: Vector3) -> void:
+		if walker != null and is_instance_valid(walker):
+			walker.position = p
+			_move_body(walker), walker.position, to, maxf(seconds, 0.1))
+
+
+const SKILL_FX_TIME := 2.0  # how long a skill's casting and buff effects stay at least (ours: its cooldown when longer)
+
+
+func _hero_female() -> bool:
+	return player_choice.to_lower().contains("female")
+
+
+## The hero's attacks a second: the weapon's (1 bare-handed) times the attack speed of shrines, gems
+## and gear, as a swing's (_swing). The power formulas read it (Attacks_Per_Second_Total).
+func attacks_per_second() -> float:
+	var w: Dictionary = equipped.get(3, {})
+	var base := float(w.get("attacks_per_second", 0.0)) if float(w.get("attacks_per_second", 0.0)) > 0.0 else 1.0
+	return base * (shrines.call("attack_speed") if shrines != null else 1.0) * float(_gem("attack_speed", [], 1.0)) \
+			* (1.0 + float(gear_stats().get("attack_speed", 0.0)))
 
 
 ## The share of a weapon's blow a skill deals (SkillsLib.weapon_share on the English description,
@@ -3317,6 +3412,189 @@ func _skill_share(g: Object, power: String) -> float:
 		var share := SkillsLib.weapon_share(g, power, texts) if not texts.is_empty() else -1.0
 		skill_shares[power] = SKILL_SCALE if share < 0.0 else share
 	return float(skill_shares[power])
+
+
+## A skill's kind of damage (SkillsLib.damage_kind: its Damage Type for the chosen rune), kept per
+## power; "" for the weapon's.
+var skill_kinds := {}
+
+
+func _skill_kind(g: Object, power: String) -> String:
+	if not skill_kinds.has(power):
+		skill_kinds[power] = SkillsLib.damage_kind(g, power) if g != null else ""
+	return String(skill_kinds[power])
+
+
+## The seconds a skill's damage is dealt over (SkillsLib.damage_over), 0 for a blow at once.
+func _skill_over(g: Object, power: String) -> float:
+	var list := "StringList" + char(92) + "Powers.stl|enUS"
+	var texts: Dictionary = g.call("string_list", list) if g != null and g.call("has", list) else {}
+	return SkillsLib.damage_over(g, power, texts) if not texts.is_empty() else 0.0
+
+
+const AREA_BEYOND := 1.5  # an Attack Radius this many times a blow's reach makes a skill reach afar (ours)
+const AREA_SPLASH := 12.0  # how far round the spot a skill reaching afar lands on it strikes (ours)
+
+
+## The foes within `radius` of `spot` lose `damage` (times the main attribute's share), as _strike's.
+func _strike_at(spot: Vector3, radius: float, damage: float, kind: String, power: String, struck: Array) -> int:
+	damage *= _damage_scale()
+	var hit := 0
+	for piece: Node3D in world_actors.duplicate():
+		if not _foe(piece) or not piece.visible or piece.get_meta("dead", false):
+			continue
+		var d := piece.position - spot
+		if Vector2(d.x, d.y).length() > radius * maxf(1.0, piece.basis.x.length()):
+			continue
+		if sfx != null:
+			sfx.call("play_hit", SfxLib.hero_blow(player_choice), piece.global_position)
+		if effect_groups != null:
+			effect_groups.call("hero_contact", power, piece)
+		hurt_foe(piece, damage, true, kind if not kind.is_empty() else _blow_kind())
+		struck.append(piece)
+		hit += 1
+	var g := _native_game()
+	for piece: Node3D in world_actors.duplicate():
+		if piece.visible and _breakable(piece) and Vector2(piece.position.x - spot.x, piece.position.y - spot.y).length() <= radius:
+			_break_thing(g, piece)
+			hit += 1
+	return hit
+
+
+## Damage dealt over time: each of `pieces` still alive loses `per_second` once a second, `ticks` times.
+func _hurt_over_time(pieces: Array, per_second: float, ticks: int, kind: String) -> void:
+	if ticks <= 0 or pieces.is_empty():
+		return
+	get_tree().create_timer(1.0).timeout.connect(func() -> void:
+		var left := []
+		for p: Variant in pieces:
+			if is_instance_valid(p) and not (p as Node3D).get_meta("dead", false):
+				hurt_foe(p, per_second, true, kind)
+				left.append(p)
+		_hurt_over_time(left, per_second, ticks - 1, kind))
+
+
+## A channelled skill (its IsChannelled tag) goes on while its button is held and the hero has the
+## resource: its animation loops, its casting and buff effect groups stay on the hero, and each tick
+## (one attack: 1 / attacks a second) costs its Continual Resource Cost and deals its share of a
+## weapon's blow for that tick (the description's share as a second's) to the foes in reach, or sends
+## its missile. One that moves the hero (IsTranslate: a charge, a whirlwind) carries it toward the
+## pointer at CHANNEL_DASH times the faster of its animation's speed and the run's, times its Walking
+## Speed Multiplier, through the foes (they do not stop it: the game's special walk), striking those
+## it passes all round. The tick and the dash are ours.
+var channel := {}
+var channel_hold := false  # kept on without a button (a probe's)
+const CHANNEL_DASH := 1.5
+
+
+func _start_channel(slot: int, power: String, key: StringName) -> void:
+	var g := _native_game()
+	var loop := _looped(key)
+	_play_blended(walker_player, loop, ACT_BLEND)
+	var aps := attacks_per_second()
+	var anim := walker_player.get_animation(loop)
+	var speed := maxf(float(anim.get_meta("speed", 0.0)) if anim != null else 0.0,
+			_move_speed(walker_player, WALK_SPEED)) * CHANNEL_DASH
+	channel = {"power": power, "slot": slot, "anim": loop, "tick": 1.0 / maxf(aps, 0.2), "next": 0.0,
+			"cost": SkillsLib.value(g, power, SkillsLib.TAG_CONTINUAL_COST, 1, []),
+			"share": _skill_share(g, power), "kind": _skill_kind(g, power), "missile": _skill_missile(g, power),
+			"translate": SkillsLib.value(g, power, SkillsLib.TAG_IS_TRANSLATE, 1, []) > 0.0,
+			"speed": speed * maxf(SkillsLib.value(g, power, SkillsLib.TAG_WALK_MULTIPLIER, 1, []), 1.0),
+			"fx": effect_groups.call("hero_cast", power, walker, _hero_female()) if effect_groups != null else []}
+	blow_skill = power
+	blow_spends = true
+	blow_primary = _is_primary(power)
+	_status(_skill_name(power))
+
+
+## A looping copy of the hero's skill animation `key` ("hero/loop_<tag>"), made once.
+func _looped(key: StringName) -> StringName:
+	var name := String(key).replace("hero/skill_", "loop_")
+	var loop := StringName("hero/" + name)
+	if not walker_player.has_animation(loop):
+		var anim := (walker_player.get_animation(key) as Animation).duplicate() as Animation
+		anim.loop_mode = Animation.LOOP_LINEAR
+		walker_player.get_animation_library(&"hero").add_animation(StringName(name), anim)
+	return loop
+
+
+func _channel_held() -> bool:
+	if channel_hold:
+		return true
+	var slot := int(channel["slot"])
+	if slot == 0:
+		return Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)
+	return Input.is_key_pressed(key_of("skill%d" % slot) as Key)
+
+
+func _step_channel(delta: float) -> void:
+	if channel.is_empty():
+		return
+	if hero_dead or walker == null or not is_instance_valid(walker) or walker_player == null or not _channel_held():
+		_end_channel()
+		return
+	walk_path = PackedVector3Array()
+	use_target = null
+	attack_target = null
+	if walker_player.current_animation != StringName(channel["anim"]):
+		walker_player.play(StringName(channel["anim"]), ACT_BLEND)
+	var p := _ground_under(get_viewport().get_mouse_position()) if not channel_hold else Vector3(NAN, 0, 0)
+	if channel.has("toward"):  # a probe's aim
+		p = channel["toward"]
+	var d := p - walker.position
+	if not is_nan(p.x) and Vector2(d.x, d.y).length() > 1.0:
+		turn_targets.erase(walker)
+		walker.rotation.z = lerp_angle(walker.rotation.z, atan2(d.y, d.x), 1.0 - exp(-delta * FACE_RATE))
+	if bool(channel["translate"]) and walk_map != null and (is_nan(p.x) or Vector2(d.x, d.y).length() > 2.0):
+		var way := Vector3(cos(walker.rotation.z), sin(walker.rotation.z), 0.0)
+		var step := float(channel["speed"]) * delta
+		for try: Vector3 in [way, Vector3(way.x, 0, 0), Vector3(0, way.y, 0)]:  # along a wall when straight on is shut
+			var next := walker.position + try * step
+			var z: float = walk_map.height_at(next)
+			if not is_nan(z) and walk_map.is_open(walk_map.cell_of(next)) and absf(z - walker.position.z) < 4.0:
+				walker.position = Vector3(next.x, next.y, z)
+				_move_body(walker)
+				_squish_under_hero()
+				break
+	channel["next"] = float(channel["next"]) - delta
+	while float(channel["next"]) <= 0.0 and not channel.is_empty():
+		channel["next"] = float(channel["next"]) + float(channel["tick"])
+		_channel_tick()
+
+
+func _channel_tick() -> void:
+	var cost := float(channel["cost"])
+	if (shrines != null and shrines.call("free_skills")) or bool(_gem("free_costs", [], false)):
+		cost = 0.0
+	if cost > resource + 0.001:
+		_status(_word("Not enough %s to use this skill." % resource_spec[0]))
+		_end_channel()
+		return
+	resource -= cost
+	channel["ticks"] = int(channel.get("ticks", 0)) + 1
+	var share := float(channel["share"]) * float(channel["tick"])
+	if share <= 0.0:
+		return
+	var power := String(channel["power"])
+	var missile: Dictionary = channel["missile"]
+	if not missile.is_empty():
+		_fly_missile(missile, _weapon_hit() * share * _damage_scale(), String(channel["kind"]), power)
+		return
+	var moving := bool(channel["translate"])
+	var hit := _strike(_weapon_hit() * share, String(channel["kind"]), HIT_REACH, 180.0 if moving else HIT_ARC, power)
+	if hit > 0:
+		resource = minf(float(resource_spec[1]), resource + SkillsLib.gain(_native_game(), power))
+
+
+func _end_channel() -> void:
+	if channel.is_empty():
+		return
+	for h: int in channel.get("fx", []):
+		if effect_groups != null:
+			effect_groups.call("remove", h)
+	channel = {}
+	if walker_player != null and String(walker_player.current_animation).begins_with("hero/loop_"):
+		walker_player.play(&"idle", ACT_BLEND)
 
 
 ## A skill's own missile: the actor named after its power with "_projectile" (Wizard_MagicMissile ->
@@ -3355,7 +3633,7 @@ const MISSILE_WIDTH := 3.0  # how near its line a foe is struck, besides the foe
 ## A skill's missile flies from the hero the way it faces, up to SKILL_RANGE or the first square that
 ## stops missiles (walk_map.missile_reach: a wall); the first foe within MISSILE_WIDTH of its line
 ## takes `damage` and the missile's impact and explosion show where it stops.
-func _fly_missile(missile: Dictionary, damage: float) -> void:
+func _fly_missile(missile: Dictionary, damage: float, kind := "", power := "") -> void:
 	if walker == null or not is_instance_valid(walker):
 		return
 	var facing := walker.rotation.z
@@ -3389,16 +3667,18 @@ func _fly_missile(missile: Dictionary, damage: float) -> void:
 	var landed := func() -> void:
 		if node != null and is_instance_valid(node):
 			node.queue_free()
-		for kind: String in ["impact", "explosion"]:
-			if missile.has(kind):
-				_power_effect(String(missile[kind]), to)
+		for look: String in ["impact", "explosion"]:
+			if missile.has(look):
+				_power_effect(String(missile[look]), to)
 		if best != null and is_instance_valid(best) and not best.get_meta("dead", false):
 			if _breakable(best):  # a barrel, a balustrade: it breaks
 				_break_thing(_native_game(), best)
 				return
 			if sfx != null:
 				sfx.call("play_hit", SfxLib.hero_blow(player_choice), best.global_position)
-			hurt_foe(best, damage, true)
+			if not power.is_empty() and effect_groups != null:
+				effect_groups.call("hero_contact", power, best)
+			hurt_foe(best, damage, true, kind if not kind.is_empty() else _blow_kind())
 	if node == null:
 		landed.call()
 		return
@@ -3410,19 +3690,28 @@ func _fly_missile(missile: Dictionary, damage: float) -> void:
 ## The skill's moment of contact: one that deals damage (its description's share of a weapon's blow,
 ## _skill_share) strikes what is in front, or sends its missile (_skill_missile); one that names none
 ## (a shout, an armour) strikes nothing and gains its resource at once.
-func _skill_lands(power: String, name: String) -> void:
+func _skill_lands(power: String, name: String, aim := Vector3(NAN, 0, 0)) -> void:
 	var g := _native_game()
 	blow_skill = power
 	blow_spends = g != null and SkillsLib.value(g, power, SkillsLib.TAG_COST, 1, []) > 0.0  # a spender (globes)
 	blow_primary = _is_primary(power)
 	var share := _skill_share(g, power)
+	var kind := _skill_kind(g, power)
+	var over := _skill_over(g, power)  # damage dealt over seconds: a second's share now, the rest each second
 	var missile := _skill_missile(g, power)
 	if not missile.is_empty():
-		_fly_missile(missile, _weapon_hit() * share * _damage_scale())
+		_fly_missile(missile, _weapon_hit() * share * _damage_scale(), kind, power)
 		resource = minf(float(resource_spec[1]), resource + SkillsLib.gain(g, power))
 		_status(name)
 		return
-	var hit := _strike(_weapon_hit() * share) if share > 0.0 else 0
+	var struck := []
+	var hit := 0
+	if share > 0.0 and not is_nan(aim.x):  # a skill reaching afar: what stands about the spot it lands on
+		hit = _strike_at(aim, AREA_SPLASH, _weapon_hit() * share, kind, power, struck)
+	elif share > 0.0:
+		hit = _strike(_weapon_hit() * share, kind, HIT_REACH, HIT_ARC, power, struck)
+	if over > 1.0 and share > 0.0:
+		_hurt_over_time(struck, _weapon_hit() * share * _damage_scale(), ceili(over) - 1, kind)
 	var gain := SkillsLib.gain(g, power) if g != null and (hit > 0 or share == 0.0) else 0.0
 	resource = minf(float(resource_spec[1]), resource + gain)
 	if hit > 0 and current_hero.is_empty():  # the viewer's count; a game shows the skill's name
@@ -4594,7 +4883,9 @@ func _swing_lands() -> void:
 
 
 ## The foes in reach in front of the hero lose `damage` life: they flinch, or die at 0; how many.
-func _strike(damage: float) -> int:
+## A skill's blow: its kind of damage (`kind`; else the weapon's), its reach and arc, its power's
+## contact effects on each foe struck (`power`), the foes struck added to `struck`.
+func _strike(damage: float, kind := "", reach_of := HIT_REACH, arc := HIT_ARC, power := "", struck: Array = []) -> int:
 	if walker == null or not is_instance_valid(walker):
 		return 0
 	damage *= _damage_scale()
@@ -4605,19 +4896,22 @@ func _strike(damage: float) -> int:
 		if not _foe(piece) or not piece.visible:
 			continue
 		var d := piece.position - walker.position
-		var reach := HIT_REACH * maxf(1.0, piece.basis.x.length())
-		if Vector2(d.x, d.y).length() > reach or absf(rad_to_deg(angle_difference(facing, atan2(d.y, d.x)))) > HIT_ARC:
+		var reach := reach_of * maxf(1.0, piece.basis.x.length())
+		if Vector2(d.x, d.y).length() > reach or absf(rad_to_deg(angle_difference(facing, atan2(d.y, d.x)))) > arc:
 			continue
 		if sfx != null:
 			sfx.call("play_hit", SfxLib.hero_blow(player_choice), piece.global_position)
-		hurt_foe(piece, damage, true, _blow_kind())
+		if not power.is_empty() and effect_groups != null:
+			effect_groups.call("hero_contact", power, piece)
+		hurt_foe(piece, damage, true, kind if not kind.is_empty() else _blow_kind())
+		struck.append(piece)
 		hit += 1
 	for piece: Node3D in world_actors.duplicate():  # and the things that break (tables, barrels, pews)
 		if not piece.visible or not _breakable(piece):
 			continue
 		var d := _thing_nearest(piece, walker.position) - walker.position  # its nearest part
 		var far := Vector2(d.x, d.y).length()
-		if far > HIT_REACH or (far > 2.0 and absf(rad_to_deg(angle_difference(facing, atan2(d.y, d.x)))) > HIT_ARC):
+		if far > reach_of or (far > 2.0 and absf(rad_to_deg(angle_difference(facing, atan2(d.y, d.x)))) > arc):
 			continue
 		_break_thing(g, piece)
 		hit += 1
@@ -6259,6 +6553,11 @@ func _play_hero(hero: Dictionary) -> void:
 			equipped[int(slot)] = it
 	if not equipped.is_empty():
 		_equipment_changed()
+	skill_runes.clear()
+	var runes: Dictionary = hero.get("skill_runes", {})
+	for p: String in runes:
+		skill_runes[p] = int(runes[p])
+	SkillsLib.runes = skill_runes
 	var skills: Array = hero.get("skills", [])
 	for i in mini(skills.size(), skill_slots.size()):
 		if not String(skills[i]).is_empty() and skill_unlocked(String(skills[i])):
@@ -7822,6 +8121,7 @@ func _save_hero() -> void:
 	current_hero["blood_shards"] = blood_shards
 	current_hero["difficulty"] = difficulty
 	current_hero["skills"] = skill_slots.duplicate()
+	current_hero["skill_runes"] = skill_runes.duplicate()
 	current_hero["waypoints"] = reached_waypoints.duplicate()
 	current_hero["carried"] = carried.map(func(e: Dictionary) -> Dictionary:
 		var out := {"gbid": int(e["item"].get("gbid", 0)), "x": e["x"], "y": e["y"], "tall": e["tall"]}

@@ -99,9 +99,27 @@ func remove(handle: int) -> void:
 ## actor's Topology, actor tag 0x10450, as master_phys_death's ten: a rat's 6 is red_tiny, a ghost's 9
 ## ghost_death; our reading of the order), else all, or nMinToPick..nMaxToPick of them drawn by weight.
 const WEIGHT_BY_TOPOLOGY := 12
+const WEIGHT_BY_RUNE := 15  # EFFECT_WEIGHT_BY_RUNE (d3sno f58_enums EffectWeightMethod)
 const TAG_TOPOLOGY := 0x10450
 func _picked(info: Dictionary, piece: Node3D = null) -> Array:
 	var items: Array = info.get("items", [])
+	if int(info.get("weight_method", 0)) == WEIGHT_BY_RUNE and not items.is_empty():
+		# by the rune of the group's power the hero has chosen (a power not the hero's has none): with
+		# none the item not named for a rune (the first whose file says no "rune", or "unruned": most
+		# groups' first, Monk_male_bronzeMen_masterFX's last), else the others in their order A .. E
+		# (Barbarian_BattleCry_fxSwitch's crimson, indigo, obsidian, golden, alabaster). Our reading.
+		var rune := int((main.get("skill_runes") as Dictionary).get(String(info.get("power", "")), -1))
+		var base := 0
+		for i in items.size():
+			var n := String(items[i].get("file", "")).get_file().to_lower()
+			if not n.contains("rune") or n.contains("unrune"):
+				base = i
+				break
+		if rune < 0:
+			return [items[base]]
+		var runed := items.duplicate()
+		runed.remove_at(base)
+		return [runed[clampi(rune, 0, runed.size() - 1)]] if not runed.is_empty() else [items[base]]
 	if int(info.get("weight_method", 0)) == WEIGHT_BY_TOPOLOGY and not items.is_empty():
 		var topology := 0
 		var g: Object = main.call("_native_game")
@@ -309,6 +327,51 @@ func cast(name: String, caster: Node3D, from: Vector3, target: Node3D, to: Vecto
 	else:
 		get_tree().create_timer(CONTACT_TIME).timeout.connect(land)
 	return true
+
+
+## The hero's own power `power` used: its casting effect groups on the hero (the female ones for a
+## heroine, when the power has them), and its buffs that are not harmful (Buff N Is Harmful, 0x42200 +
+## the buff's offset, not 1) on the hero. Their handles: the caller removes them (a channelled power's
+## when it ends; else after BUFF_TIME, ours).
+const BUFF_HARMFUL := 0x200  # Buff N Is Harmful is Buff N's tag + 0x200
+
+
+func hero_cast(power: String, hero: Node3D, female: bool) -> Array:
+	var g: Object = main.call("_native_game")
+	var out := []
+	if g == null or hero == null or not bool(g.call("has", power)):
+		return out
+	var tags := _tags_of(g, power)
+	var casting := CASTER_GROUPS_FEMALE if female and CASTER_GROUPS_FEMALE.any(func(t: int) -> bool: return tags.has(t)) \
+			else CASTER_GROUPS
+	if not casting.any(func(t: int) -> bool: return tags.has(t)):
+		casting = CASTER_GROUPS_FEMALE
+	for t: int in casting:
+		if tags.has(t):
+			out.append(play(_group_name(g, tags[t]), hero, hero.position))
+	for t: int in tags:
+		if _is_buff_tag(t) and int(tags.get(t + BUFF_HARMFUL, 0)) != 1:
+			out.append(play(_group_name(g, tags[t]), hero, hero.position))
+	return out.filter(func(h: int) -> bool: return h != 0)
+
+
+## A foe struck by the hero's power `power`: its contact and target impact effect groups on the foe,
+## and its harmful buffs (Buff N Is Harmful 1) on it for BUFF_TIME.
+func hero_contact(power: String, target: Node3D) -> void:
+	var g: Object = main.call("_native_game")
+	if g == null or target == null or not is_instance_valid(target) or not bool(g.call("has", power)):
+		return
+	var tags := _tags_of(g, power)
+	var hits := TARGET_GROUPS.filter(func(t: int) -> bool: return tags.has(t))
+	if hits.is_empty():
+		hits = TARGET_GROUPS_FEMALE.filter(func(t: int) -> bool: return tags.has(t))
+	for t: int in hits:
+		play(_group_name(g, tags[t]), target, target.position)
+	for t: int in tags:
+		if _is_buff_tag(t) and int(tags.get(t + BUFF_HARMFUL, 0)) == 1:
+			var h := play(_group_name(g, tags[t]), target, target.position)
+			if h != 0:
+				get_tree().create_timer(BUFF_TIME).timeout.connect(func() -> void: remove(h))
 
 
 func _free_later(node: Node, seconds: float) -> void:

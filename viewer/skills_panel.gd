@@ -4,6 +4,9 @@
 ## it; locked ones dimmed) and under each skill its five runes with the levels that unlock them (the
 ## kit's rune unlock levels; the runes' names are not read yet). A chosen skill shows its
 ## description, and the buttons below put it on a slot of the bar (the right mouse button or 1-4).
+## A rune clicked, once the hero's level has unlocked it, becomes the skill's rune (main.set_skill_rune:
+## the power's formulas see it, its damage type follows it); clicked again, the skill has none. The
+## chosen rune is marked and named on the skill's plate.
 extends PanelContainer
 
 ## Each class's three own categories, in the order of the kit's category numbers above 2 (the
@@ -213,6 +216,11 @@ func _refresh_dialog(names: Dictionary) -> void:
 		var key := _part(PLATES[i], "skillhotkey") as Label
 		if key != null:
 			key.text = SLOT_NAMES[i]
+		var rune_label := _part(PLATES[i], "skillrunename") as Label
+		var rune := int((main.get("skill_runes") as Dictionary).get(power, -1))
+		if rune_label != null and rune >= 0:
+			rune_label.text = _rune_word(rune)
+			rune_label.visible = true
 	chooser.visible = picking >= 0
 
 
@@ -273,11 +281,16 @@ func refresh() -> void:
 			item.set_custom_color(0, Color(0.45, 0.42, 0.38))
 		item.collapsed = true
 		var runes: Array = s.get("runes", [])
-		for r in runes.size():
+		var picked := int((main.get("skill_runes") as Dictionary).get(s["power"], -1))
+		for r in mini(runes.size(), 5):
 			var rune := tree.create_item(item)
-			rune.set_text(0, "%s %s  (%s %d)" % [_word("Skill Rune"), "ABCDE"[r] if r < 5 else str(r), _word("Level"), int(runes[r])])
-			rune.set_selectable(0, false)
-			rune.set_custom_color(0, Color(0.45, 0.42, 0.38) if int(runes[r]) > level else Color(0.75, 0.7, 0.6))
+			rune.set_text(0, "%s%s  (%s %d)" % ["• " if r == picked else "", _rune_word(r), _word("Level"), int(runes[r])])
+			rune.set_metadata(0, {"power": s["power"], "rune": r})
+			rune.set_selectable(0, int(runes[r]) <= level)
+			rune.set_custom_color(0, Color(0.45, 0.42, 0.38) if int(runes[r]) > level
+					else (Color(0.95, 0.85, 0.5) if r == picked else Color(0.75, 0.7, 0.6)))
+			if r == picked:
+				item.collapsed = false
 	if game:
 		_refresh_dialog(names)
 
@@ -286,5 +299,19 @@ func _on_selected() -> void:
 	var item := tree.get_selected()
 	if item == null or item.get_metadata(0) == null:
 		return
-	chosen = String(item.get_metadata(0))
+	var meta: Variant = item.get_metadata(0)
+	if meta is Dictionary:  # a rune: chosen for its skill, or put away when it was the chosen one
+		var power := String(meta["power"])
+		var r := int(meta["rune"])
+		main.call("set_skill_rune", power, -1 if int((main.get("skill_runes") as Dictionary).get(power, -1)) == r else r)
+		chosen = power
+		text.text = String(main.call("skill_text", chosen))
+		refresh.call_deferred()
+		return
+	chosen = String(meta)
 	text.text = String(main.call("skill_text", chosen))
+
+
+## A rune's name: the game's word for a skill rune and its letter (the runes' own names are not read).
+func _rune_word(r: int) -> String:
+	return "%s %s" % [_word("Skill Rune"), "ABCDE"[r]]

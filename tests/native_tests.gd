@@ -142,6 +142,18 @@ func _check_animation(game: RefCounted) -> void:
 		skills.weapon_share(game, pow_name, {desc_key: "Increase your Armor by 35%."}),
 		skills.weapon_share(game, pow_name, {desc_key: "Deal {Script Formula 9}% weapon damage."})]
 	check(shares == [3.0, 3.0, 0.0, -1.0], "a skill's share of a weapon's blow from its description: " + str(shares))
+	var overs := [
+		skills.damage_over(game, pow_name, {desc_key: "Smash for [{Script Formula 0}*100]% weapon damage over 2 seconds."}),
+		skills.damage_over(game, pow_name, {desc_key: "Deal {c_green}[{Script Formula 0}*50]%{/c} of your weapon damage."})]
+	skills.runes = {pow_name: 3}
+	skills.attacks_per_second = 1.5
+	var seen: Dictionary = skills.context(pow_name, 1)
+	skills.runes = {}
+	skills.attacks_per_second = 1.0
+	check(overs == [2.0, 0.0] and seen["0,693,-2,0"] == 1.0 and seen["0,690,-2,0"] == 0.0 and seen["0,693,-1,0"] == 1.0
+			and seen["0,201,-2,0"] == 1.5 and skills.damage_kind(game, pow_name) == "",
+			"damage over time; the formulas see the chosen rune (Rune_D) and the attack speed; no damage type tag: "
+			+ str([overs, seen]))
 	var bar: Control = load("res://viewer/hud.gd").new()
 	root.add_child(bar)
 	if bar.slots.is_empty():

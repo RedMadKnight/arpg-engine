@@ -80,9 +80,27 @@ static func formula_tag(slot: int) -> int:
 
 
 ## A tag's value with our context (skill and item level `level`); warnings appended to `warnings`.
+## The hero's attributes the power formulas read besides the levels (the attributes' Switch ids,
+## d3sno's x360_attributes.tsv): the chosen rune of the power (Rune_A .. Rune_E, 1 for the chosen
+## one, 0 for the others) and the hero's attacks a second (Attacks_Per_Second_Total). A formula reads
+## them as this power's (-2) or any power's (-1) attribute. Set by the game (main.gd).
+const ATTR_RUNE_A := 690
+const ATTR_ATTACKS_PER_SECOND := 201
+static var runes := {}                 # power -> the chosen rune (0 .. 4 for A .. E); none: no rune
+static var attacks_per_second := 1.0
+
+
+static func context(power: String, level: int) -> Dictionary:
+	var out := {CLASS_SKILL_LEVEL: level, CLASS_ITEM_LEVEL: level}
+	for b: int in [-2, -1]:
+		for r in 5:
+			out["0,%d,%d,0" % [ATTR_RUNE_A + r, b]] = 1.0 if int(runes.get(power, -1)) == r else 0.0
+		out["0,%d,%d,0" % [ATTR_ATTACKS_PER_SECOND, b]] = attacks_per_second
+	return out
+
+
 static func value(g: Object, power: String, tag: int, level: int, warnings: Array) -> float:
-	var r: Dictionary = g.call("power_evaluate", power, tag, {CLASS_SKILL_LEVEL: level, CLASS_ITEM_LEVEL: level},
-			"maximum", 0)
+	var r: Dictionary = g.call("power_evaluate", power, tag, context(power, level), "maximum", 0)
 	warnings.append_array(r.get("warnings", PackedStringArray()))
 	return float(r.get("value", 0.0))
 
@@ -161,17 +179,55 @@ static func describe(g: Object, power: String, texts: Dictionary, level := 1) ->
 ## buff, a shout, an armour), -1 when the number could not be worked out ("?" or 0%). Our reading of
 ## the descriptions, not the game's damage code.
 static func weapon_share(g: Object, power: String, texts: Dictionary) -> float:
+	var read := _damage_words(g, power, texts)
+	if read.is_empty():
+		return 0.0
+	var share: float = read[0]
+	if share <= 0.0:
+		return -1.0
+	return share / read[1] if read[1] > 0.0 else share
+
+
+## How many seconds the skill's damage is dealt over (its description's "over M seconds" after the
+## weapon damage, as weapon_share reads it): 0 for a blow dealt at once.
+static func damage_over(g: Object, power: String, texts: Dictionary) -> float:
+	var read := _damage_words(g, power, texts)
+	return float(read[1]) if not read.is_empty() else 0.0
+
+
+## [the share, the seconds it is dealt over (0: at once)] from the description, or [] when it names
+## no weapon damage.
+static func _damage_words(g: Object, power: String, texts: Dictionary) -> Array:
 	var plain := RegEx.create_from_string("\\[/?[a-z]+[^\\]]*\\]").sub(describe(g, power, texts), "", true)
 	var m := RegEx.create_from_string("([0-9?][0-9.,]*)%\\s+(?:of your\\s+)?weapon damage").search(plain)
 	if m == null:
-		return 0.0
-	var share := m.get_string(1).replace(",", "").to_float() / 100.0
-	if share <= 0.0:
-		return -1.0
+		return []
 	var over := RegEx.create_from_string("^[^.]{0,40}?over ([0-9.]+) seconds").search(plain.substr(m.get_end()))
-	if over != null and over.get_string(1).to_float() > 0.0:
-		share /= over.get_string(1).to_float()
-	return share
+	return [m.get_string(1).replace(",", "").to_float() / 100.0,
+			over.get_string(1).to_float() if over != null else 0.0]
+
+
+## A power's kind of damage: its <rune> Damage Type tag for the chosen rune (NoRune Damage Type,
+## 0xB0170, then RuneA .. RuneE 0xB0171 .. 0xB0175), named by the game's damage types (gDamageTypes,
+## d3sno cov_enums_core: 0 Physical .. 6 Holy); "" when the power has none.
+const TAG_DAMAGE_TYPE := 0xB0170
+const DAMAGE_KINDS := ["physical", "fire", "lightning", "cold", "poison", "arcane", "holy"]
+
+
+static func damage_kind(g: Object, power: String) -> String:
+	var kind := int_tag(g, power, TAG_DAMAGE_TYPE + int(runes.get(power, -1)) + 1, -1)
+	if kind < 0:
+		kind = int_tag(g, power, TAG_DAMAGE_TYPE, -1)
+	return DAMAGE_KINDS[kind] if kind >= 0 and kind < DAMAGE_KINDS.size() else ""
+
+
+## The power tags of how a skill is used (d3sno cov_tags, power_general).
+const TAG_ATTACK_RADIUS := 0x50850      # Attack Radius
+const TAG_IS_CHANNELLED := 0x502D0      # IsChannelled: on while its button is held
+const TAG_IS_TRANSLATE := 0x500B0       # IsTranslate: the hero moves with it
+const TAG_WALK_MULTIPLIER := 0x510B0    # Walking Speed Multiplier
+const TAG_CONTINUAL_COST := 0x507C0     # Continual Resource Cost: a channelled skill's cost as it goes on
+const TAG_COST_MIN := 0x50791           # Resource Cost Min To Cast
 
 
 static func number(v: float) -> String:

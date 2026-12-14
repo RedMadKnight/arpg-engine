@@ -192,6 +192,8 @@ func find_path(from: Vector3, to: Vector3) -> PackedVector3Array:
 		return out
 	for key: Vector2i in astar.get_id_path(a, b, true):
 		out.append(centre_of(key))
+	if not out.is_empty() and a == cell_of(from) and not is_nan(from.x):
+		out[0] = from  # from where it stands, not its square's middle (a step back first; ours)
 	return smooth(out)
 
 

@@ -768,7 +768,8 @@ func apply_ranges(fade := true) -> void:
 	for id: float in actors:
 		var a: Dictionary = actors[id]
 		var piece: Node3D = a["piece"]
-		if piece != null and is_instance_valid(piece) and not piece.get_meta("broken", false):
+		if piece != null and is_instance_valid(piece) and not piece.get_meta("broken", false) \
+				and not piece.get_meta("unseen", false):  # (an invisible wall a script put out stays so)
 			# (a thing broken is left to its fall and sinking: a range still holding it does not show it whole)
 			var on: bool = (_active(id) or a.get("enabled", false)) and not a.get("hidden", false) \
 					and not piece.get_meta("sunk", false)
@@ -1677,8 +1678,18 @@ func _build_hydra() -> void:
 			_note("ActorSpawnActor %s: not found" % what)
 			return [null]
 		var marker: Dictionary = actors[at_id]["marker"] if actors.has(at_id) else {"position": _position(at_id), "tags": {}}
+		if spawners.has(at_id):  # a spawner's: the one it put out itself already stands (the Cain scene's
+			for put: float in actors[at_id].get("put_out", []):  # king's ghost came twice; ours)
+				if actors[put]["alive"] and not actors[put]["deleted"] and String(actors[put]["name"]) == what:
+					_note("%s already out at %s" % [what, _shown(at_id)])
+					return [put]
 		var nid := _spawn_actor(monster, _position(at_id), marker, [])
 		_note("%s put out at %s" % [what, _shown(at_id)])
+		if nid >= 0.0 and spawners.has(at_id):  # counted as the spawner's own: it puts out no other
+			spawned_count[at_id] = int(spawned_count.get(at_id, 0)) + 1
+			if not actors[at_id].has("put_out"):
+				actors[at_id]["put_out"] = []
+			actors[at_id]["put_out"].append(nid)
 		return [nid if nid >= 0.0 else null])
 	h.set_value("ActorsInTriggerBounds", func(a: Array) -> Array:  # the hero and actors inside a trigger
 		var id: Variant = Lua._arg(a, 0)

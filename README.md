@@ -1417,7 +1417,8 @@ of one actor at one place (the town gate is placed twice, once in a conditional 
 together. A server prop with its own collision mesh (the town's blocking cart, the triage beds, a
 boarded cellar door) blocks the same way while it is shown, so the cart the story moves later stops
 the hero until then. Which kinds block and which let walkers through once used is our own choice. A standing hero turns toward the ground
-under the mouse pointer (our own choice). While the camera follows the hero, holding the left button down
+under the mouse pointer only while the left or right button is held (our own choice; a pointer only
+moved does not turn him). While the camera follows the hero, holding the left button down
 walks the hero toward the pointer and keeps after it as it moves (a new path every 0.15 s); letting
 go stops it there. A right click makes the hero stop, turn to the ground under the pointer and swing its
 weapon: the anim set's Normal Attack 1 (tag 0x11090) of the weapon's map, else of the default map,

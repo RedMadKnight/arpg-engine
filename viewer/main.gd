@@ -4805,6 +4805,9 @@ func spawn_monster(actor: String, at: Vector3, rise := true) -> Node3D:
 	piece.set_meta("actor", actor)
 	piece.set_meta("app", app)
 	piece.set_meta("creature", true)
+	if _designer_only(info, actor):  # put out by a script (the Cain scene's invisible wall): there, unseen
+		piece.set_meta("unseen", true)
+		piece.visible = false
 	walker.get_parent().add_child(piece, true)
 	if not ModelLoader.find_all(piece, "Skeleton3D").is_empty():
 		world_actors.append(piece)
@@ -5199,10 +5202,13 @@ static func _play_blended(player: AnimationPlayer, key: StringName, blend: float
 		player.play(key, blend)
 
 
-## A standing hero turns, smoothly, toward the ground under the mouse pointer (our own choice: the
-## hero looks where the player points). Not over the side panels, not while it uses something.
+## A standing hero turns, smoothly, toward the ground under the mouse pointer while the left or right
+## button is held there (our own choice: a pointer only moved does not turn him). Not over the side
+## panels, not while it uses something.
 func _face_pointer(delta: float) -> void:
 	if hero_dead:
+		return
+	if not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and not Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT):
 		return
 	if walker == null or walk_map == null or walker_player == null or not walk_path.is_empty() or use_target != null \
 			or attack_target != null:

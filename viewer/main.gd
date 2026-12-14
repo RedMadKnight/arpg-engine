@@ -6251,8 +6251,8 @@ func _play_hero(hero: Dictionary) -> void:
 	scripting.set("conductors_done", done)
 	if bool(current_hero.get("started", false)) and not (current_hero.get("quests", []) as Array).is_empty():
 		quests.call("restore", current_hero["quests"], current_hero.get("flags", []))
-	if not current_hero.has("crafters") and quests != null and not adventure_mode:
-		current_hero["crafters"] = _crafters_from_story()  # a hero saved before the key: by its story
+		if not current_hero.has("crafters") and not adventure_mode:
+			current_hero["crafters"] = _crafters_from_story()  # a hero saved before the key: by its story
 		for e: String in quests.call("act_ends_waiting"):  # a hero saved after Diablo's death: sent now
 			_act_end_due(e)
 		for c: Variant in current_hero.get("heard", []):

@@ -13062,6 +13062,8 @@ func _texture_native_parts(g: Object, info: Dictionary, look: int, root: Node = 
 		var see_through := _has_alpha(diffuse[look], texture) and not shader.to_lower().begins_with("scene_opaque")
 		var scrolls: Array = part.get("scrolling", [])
 		var material: Material = _layered_material(g, look_slots, scrolls[look] if look < scrolls.size() else {}) 				if alpha and look_slots.has(LAYER_SLOTS[0][0]) and shader.to_lower().begins_with("actor_") 				and not shader.to_lower().contains("opaque") else null  # an opaque one (Cain's skin) is not light added
+		if material == null and alpha and _is_blended_ground(shader):
+			material = _ground_material(g, texture, look_slots, shader, true)
 		if material == null and alpha:
 			material = _location_material(g, shader, texture, look_slots)
 		if material == null and alpha and _is_water(diffuse[look], look_slots):
@@ -13460,6 +13462,7 @@ func _lightmapped_material(g: Object, texture: Texture2D, lightmap_name: String,
 
 
 const GROUND_LAYERS_SHADER := preload("res://viewer/ground_layers.gdshader")
+const GROUND_LAYERS_BLEND_SHADER := preload("res://viewer/ground_layers_blend.gdshader")
 
 
 ## pink.tex: the editor's stand-in colour (the gizmos' rings, a posed WoodWraith left in the Highlands'
@@ -13473,6 +13476,14 @@ static func _is_placeholder_texture(name: String) -> bool:
 ## there; drawn as one it laid near-black patches on the grass (our reading of the names).
 static func _is_spec_map(name: String) -> bool:
 	return String(name).get_file().get_basename().to_lower().ends_with("_spec")
+
+
+## A layered ground that fades into what is around it by its vertex alpha (scene_vertalpha*_5_layer*,
+## a sub-scene's patch of ground): drawn as one (ground_layers_blend.gdshader), not as a veil of its
+## base texture alone, which left a dark square on the Highlands.
+static func _is_blended_ground(shader: String) -> bool:
+	var name := shader.to_lower()
+	return name.begins_with("scene_vertalpha") and name.contains("_layer")
 const GROUND_LAYER_SLOTS := [11, 13, 15, 17]  # SHADERTEX_DIFFUSE_LAYER_1..4
 ## How often the layered ground's textures repeat over a scene (ours: the game's shader constants are
 ## not in the data; 16 puts a 512 texel ground texture over about 15 units, near the texel size of the
@@ -13491,13 +13502,20 @@ static func _is_layered_ground(shader: String, slots: Dictionary) -> bool:
 
 
 ## The layered ground (`viewer/ground_layers.gdshader`), or null when its mask or lightmap cannot be read.
-func _ground_material(g: Object, texture: Texture2D, slots: Dictionary, shader := "") -> Material:
-	var m := _lightmapped_material(g, texture, slots[LIGHTMAP_SLOT], false) as ShaderMaterial
-	var mask := _game_texture(g, slots[ALPHA_SLOT])
-	if m == null or mask == null:
+func _ground_material(g: Object, texture: Texture2D, slots: Dictionary, shader := "", blend := false) -> Material:
+	var m: ShaderMaterial = null
+	if slots.has(LIGHTMAP_SLOT):
+		m = _lightmapped_material(g, texture, slots[LIGHTMAP_SLOT], false) as ShaderMaterial
+	elif blend:  # a patch with no lightmap of its own: unlit by one
+		m = ShaderMaterial.new()
+		m.set_shader_parameter("albedo_tex", texture)
+		m.set_shader_parameter("lightmap_strength", 0.0)
+	var mask := _game_texture(g, slots[ALPHA_SLOT]) if slots.has(ALPHA_SLOT) else null
+	if m == null or (mask == null and not blend):
 		return m
-	m.shader = GROUND_LAYERS_SHADER
-	m.set_shader_parameter("mask_tex", mask)
+	m.shader = GROUND_LAYERS_BLEND_SHADER if blend else GROUND_LAYERS_SHADER
+	if mask != null:  # none: the base alone (the mask's default is black)
+		m.set_shader_parameter("mask_tex", mask)
 	var layers: Array[Texture2D] = []
 	var has: Array[bool] = []
 	for s: int in GROUND_LAYER_SLOTS:

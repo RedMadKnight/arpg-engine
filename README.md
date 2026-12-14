@@ -1562,7 +1562,9 @@ fades into the ground around it. The `_sideproj` grounds lay their textures on s
 textures from slots 12 and 14, so a cliff shows rock rather than the ground stretched down it (the
 steepness where the side takes over is ours). A specular map (`*_spec` by its name) in a layer or
 side slot is no colour and is left out, the base showing there (the Highlands' rivers carry RockWall
-`_spec` maps in slots 12 to 15). Leaves
+`_spec` maps in slots 12 to 15). The `scene_vertalpha*_layer*` grounds (a sub-scene's patch of
+ground) are laid the same way and blend into the ground around them by their vertex alpha
+(`viewer/ground_layers_blend.gdshader`, with or without a lightmap or mask of their own). Leaves
 and grass (`scene_foliage*`, alpha-tested shaders in d3sno's shader list) are cut out sharply rather
 than blended, so they hide one another in depth order, and light shines through them from behind.
 The second stored vertex colour (d3sno's `_D3_COLOR2`) is written as TEXCOORD_2 and TEXCOORD_3 (Godot's

@@ -223,6 +223,11 @@ func _smooth_path_checks() -> void:
 			and LootS.stat_name({"attribute": 96, "param": -1}) == "resist_all" and LootS.stat_name({"attribute": 93, "param": 9}) == ""
 			and LootS.stat_name({"attribute": 1204, "param": -1}) == "dexterity",
 			"resistance affixes: attribute 93 by its damage type, 96 for all")
+	var cloak := 1 << 11  # a Demon Hunter's only; a helm: every class
+	var helm := (1 << 8) | (1 << 9) | (1 << 10) | (1 << 11) | (1 << 13) | (1 << 17) | (1 << 20)
+	check(not LootS.class_allows([cloak, helm], "Monk") and LootS.class_allows([cloak, helm], "Demon Hunter")
+			and LootS.class_allows([0, helm], "Monk") and LootS.class_allows([0, 0], "Monk") and LootS.class_allows([cloak], ""),
+			"an item type's nearest class flags decide who may wear it")
 	var Dun := preload("res://viewer/dungeon.gd")
 	var fl := PackedInt32Array()
 	fl.resize(16 * 16)

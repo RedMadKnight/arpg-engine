@@ -1666,7 +1666,8 @@ hero's active skills (the skill kit named after the hero's class, by unlock leve
 of the game's power texts in the chosen language) and shows the chosen one's description, its
 values worked out by the power's formulas (`viewer/skills.gd`): `{Script Formula N}` reads slot N,
 `{Cooldown Time}` and the like the tag of that name (d3sno's `cov_tags.tsv`; a few are built in),
-`[...]` computes with them. The formulas see skill and item level 1, random values at their
+`[...]` computes with them, and inside it `PowerTag.<power>."<tag name>"` is that power's value
+(tags of the power_general and power_tuning tables). The formulas see skill and item level 1, random values at their
 maximum and no attributes (a formula reading one gives 0); the number format is ours.
 
 **The hero's bar** (`viewer/hud.gd`), at the bottom of a location as in the game: the life globe,
@@ -1790,7 +1791,10 @@ second, armour, life). A taken item goes to the first free place (two cells tall
 except rings, amulets and belts: one, as are gems, potions and materials; in the backpack and the
 stash alike); a left click equips a carried item (the slot's old item, and for a two-handed weapon the other
 hand's, go back), a left click on an equipped item takes it off, a right click drops a carried item
-at the hero's feet. The icons are the item actors' inventory images (d3sno layouts `inv_image`: a
+at the hero's feet. Only the hero's class may wear an item: the nearest type in its chain with a class
+flag decides (ItemTypeDefinition +0x28, d3sno's Usable<Class> flags; the bit of each class read by us
+from the types: barbarian 8, wizard 9, witch doctor 10, demon hunter 11, monk 13, crusader 17,
+necromancer 20); a type with none (a ring, a helm's parent) is anyone's. The icons are the item actors' inventory images (d3sno layouts `inv_image`: a
 frame hash in the game's `Textures\2DInventory*` atlases, per hero class and gender; the native
 module now reads them, `actor_info` "inv_images"). An equipped weapon is held in the hero's hand and
 picks the hero's animations for its weapon class (dual wield for two one-handed weapons); its
@@ -1875,6 +1879,21 @@ of the decoded textures, with `app:PATTERN` of a canonical dump of each parsed a
 scene, marker set and laid-out world, with `lit:PATTERN` of each light, with `nav:PATTERN` of each
 scene's navigation, with `phm:PATTERN` of each collision file, with `toc` the index) for comparing with other readers. `tests/native_app_check.gd` compares an appearance read directly with the same appearance from
 an export (with its outfit data), `tests/native_anim_check.gd` every animation of an export, after Godot's glTF import.
+
+## Frame time
+
+A town holds ~2000 placed actors and ~600 wanderers. The per-frame work is kept apart from that
+count (ours, measured on New Tristram, 1280x720, an AMD BC-250: 106 ms a frame before, the 60 Hz
+vsync's 16.7 ms after):
+- quest marks: the quest NPCs (actor -> its conversations) are worked out once per check, not per
+  actor (`scripting.quest_talkers`);
+- wanderers farther than 130 units from the hero (awake again within 110) sleep: neither stepped
+  nor animated, looked at again every 0.4-0.6 s; those following, walking a script's way, fighting
+  or acting never sleep;
+- the scripts' watched triggers keep their key, reach, event and actor filter once worked out; a
+  trigger whose actor filter names an actor SNO reads that SNO's live actors at most every 250 ms;
+  a trigger far from the hero is looked at again only when the hero could have come (80 units a
+  second, at least once a second); queued fades are kept in a list of their own.
 
 ## Tests
 

@@ -16,6 +16,7 @@ const POWER_TAGS := {  # d3sno cov_tags.tsv, table power_general
 	"Resource Cost": 0x50790,
 	"Resource Cost Reduction": 0x50798,
 	"Resource Gained On First Hit": 0x5079B,
+	"Spirit Gained": 0xA7380,  # power_tuning: the Monk's generators
 }
 const TAG_ANIMATION := 0x40200  # Animation Tag (TAG_POWER_ANIMATION_TAG)
 const CLASS_SKILL_LEVEL := 1
@@ -49,7 +50,8 @@ static func load_tag_names(d3sno_dir: String) -> void:
 		return
 	while not file.eof_reached():
 		var row := file.get_line().split("\t")
-		if row.size() > 2 and row[0] == "power_general" and row[1].begins_with("0x") and not row[2].is_empty():
+		if row.size() > 2 and row[0] in ["power_general", "power_tuning"] and row[1].begins_with("0x") \
+				and not row[2].is_empty() and not tag_names.has(row[2]):
 			tag_names[row[2]] = row[1].hex_to_int()
 
 
@@ -115,6 +117,13 @@ static func describe(g: Object, power: String, texts: Dictionary, level := 1) ->
 		out += text.substr(at, m.get_start() - at)
 		at = m.get_end()
 		var inner := m.get_string(1)
+		# PowerTag.<power>."<tag name>": that power's value (Fists of Thunder's "Spirit Gained")
+		var refs := RegEx.create_from_string('PowerTag\\.([A-Za-z0-9_]+)\\."([^"]+)"')
+		for r: RegExMatch in refs.search_all(inner):
+			var tag_of := int(tag_names.get(r.get_string(2), -1))
+			var other := "Power" + char(92) + r.get_string(1) + ".pow"
+			var got := value(g, other, tag_of, level, warnings) if tag_of >= 0 and bool(g.call("has", other)) else 0.0
+			inner = inner.replace(r.get_string(0), "(%s)" % str(got))
 		var expr := ""
 		var i := 0
 		for n: RegExMatch in names.search_all(inner):

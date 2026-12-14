@@ -8160,6 +8160,8 @@ func _weapon_class(item: Dictionary) -> int:
 
 ## The body slots an item fits, best first.
 func _slots_for(item: Dictionary) -> Array:
+	if loot != null and not bool(loot.call("usable_by", int(item.get("type", -1)), String(hero_stats.get("class", "")))):
+		return []  # another class's (a Demon Hunter's cloak on a Monk)
 	var slots: Array = (_item_type(item).get("body_slots", []) as Array).filter(func(v: int) -> bool: return v in BODY_SLOTS)
 	if slots.is_empty():
 		return []
@@ -9847,12 +9849,14 @@ func _step_quest_marks(delta: float) -> void:
 	if mark_wait > 0.0 or scripting == null or scripting.get("g") == null or current_hero.is_empty():
 		return
 	mark_wait = MARK_EVERY
+	var talkers: Dictionary = scripting.call("quest_talkers")  # once for all (Tristram has hundreds of folk)
 	for piece: Node3D in world_actors:
 		if not is_instance_valid(piece):
 			continue
 		var mark := piece.get_node_or_null("QuestMark") as Node3D
-		var want := piece.visible and _talker(piece) \
-				and not (scripting.call("quest_conversations", String(piece.get_meta("actor", ""))) as Array).is_empty()
+		if mark == null and not talkers.has(String(piece.get_meta("actor", ""))):
+			continue
+		var want := piece.visible and talkers.has(String(piece.get_meta("actor", ""))) and _talker(piece)
 		if want and mark == null:
 			mark = _game_quest_mark(piece)
 		if want and mark == null:
@@ -10243,10 +10247,19 @@ func _off_ground_waits(w: Dictionary, piece: Node3D) -> bool:
 ## The wanderers near the camera rest a few seconds, then walk to a random walkable square of their
 ## area within WANDER_REACH squares of home, playing their walk animation and turned along the way
 ## (the model's +x forward). Our own behaviour, not the game's AI.
+const SLEEP_FAR := 130.0  # game units from the hero beyond which a wanderer sleeps (ours)
+const WAKE_NEAR := 110.0  # and within which it wakes again
 func _step_wanderers(delta: float) -> void:
+	var now := _now()
+	var hero_at := walker.position if walker != null and is_instance_valid(walker) else Vector3.INF
 	for w: Dictionary in wanderers:
 		var player: AnimationPlayer = w["player"]
 		var piece: Node3D = w["piece"]
+		if now >= float(w.get("sleep_check", 0.0)):  # far from the hero: no thinking, no animation
+			w["sleep_check"] = now + randf_range(0.4, 0.6)
+			_sleep_or_wake(w, piece, player, hero_at)
+		if w.get("asleep", false):
+			continue
 		if not player.active or piece.get_meta("acting", false):
 			continue
 		if not piece.is_visible_in_tree():
@@ -10312,6 +10325,22 @@ func _step_wanderers(delta: float) -> void:
 				player.play(&"walk", BLEND_TIME)
 			continue
 		_advance(w, piece, player, _move_speed(player, WANDER_SPEED) * float(w["scale"]) * delta)
+
+
+## A wanderer far from the hero (SLEEP_FAR) sleeps: its animation player stops processing and it
+## neither thinks nor walks, as nothing there is seen; it wakes within WAKE_NEAR. Never one that
+## follows the hero, goes somewhere for a script, fights for it, or hunts. Ours: the cost of hundreds
+## of animated monsters in a big outdoor world (Tristram's 500 and more).
+func _sleep_or_wake(w: Dictionary, piece: Node3D, player: AnimationPlayer, hero_at: Vector3) -> void:
+	var busy: bool = piece.get_meta("follow", false) or piece.has_meta("go_to") or piece.get_meta("fights", false) \
+			or bool(w.get("hunting", false)) or piece.get_meta("acting", false)
+	var reach := WAKE_NEAR if w.get("asleep", false) else SLEEP_FAR
+	var far := hero_at != Vector3.INF and _flat_distance(piece.position, hero_at) > reach
+	var sleep: bool = far and not busy
+	if sleep == bool(w.get("asleep", false)):
+		return
+	w["asleep"] = sleep
+	player.process_mode = Node.PROCESS_MODE_DISABLED if sleep else Node.PROCESS_MODE_INHERIT
 
 
 ## A friend a script made aggressive (ActorSetAIState AISTATE_TYPE_AGGRESSIVE: Rumford at the gate)

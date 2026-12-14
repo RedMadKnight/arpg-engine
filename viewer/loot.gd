@@ -396,6 +396,32 @@ func type_chain(type_gbid: int) -> Array:
 	return out
 
 
+## The hero classes' bits in an item type's flags (ItemTypeDefinition +0x28, d3sno's Usable<Class>
+## flags; their positions read by us from the types: a wand 9, a fist weapon 13, a flail 17...).
+const CLASS_BITS := {"barbarian": 8, "wizard": 9, "witchdoctor": 10, "demonhunter": 11, "monk": 13,
+		"crusader": 17, "necromancer": 20}
+
+
+## Whether a hero of `hero_class` (HeroData name) may use an item type: the nearest type in its
+## chain with any class bit decides; none (a ring, a potion) or an unknown class: anyone.
+func usable_by(type_gbid: int, hero_class: String) -> bool:
+	return class_allows(type_chain(type_gbid).map(func(t: int) -> int: return int(item_types[t]["flags"])), hero_class)
+
+
+## The same over the chain's flags, nearest type first.
+static func class_allows(chain_flags: Array, hero_class: String) -> bool:
+	var key := hero_class.to_lower().replace(" ", "").replace("_", "")
+	if not CLASS_BITS.has(key):
+		return true
+	var all := 0
+	for b: int in CLASS_BITS.values():
+		all |= 1 << b
+	for flags: int in chain_flags:
+		if flags & all:
+			return (flags >> int(CLASS_BITS[key])) & 1 == 1
+	return true
+
+
 ## Whether an item row can be worn (its type or a parent type names a body slot).
 func wearable(row: Dictionary) -> bool:
 	for t: int in type_chain(int(row.get("type", -1))):

@@ -82,6 +82,10 @@ var next_id := 100.0
 var by_group := {}            # group hash -> [ids]
 var threads: Array = []       # [{"thread", "vm", "until" (ms), "wait": "conversation"/""}]
 var queues := {}              # script actor id -> its queued actions (_queue_calls)
+var fading := {}              # actors with a queued fade (delete_at)
+const WATCH_SLACK := 15.0     # game units beyond a trigger's reach still looked at every frame
+const WATCH_SPEED := 80.0     # game units a second the hero may close in (a run, a dash): the next look
+const WATCH_MOST_MS := 1000   # and never later than this (a scene's warp moves the hero at once)
 var inside := {}              # "id|script|message" -> true while the hero is inside
 var beats := {}               # "id|script|message" -> next beat (ms)
 var missing := {}             # Hydra names not done yet, logged once
@@ -276,6 +280,8 @@ func world_ready(entries: Array) -> void:
 	conversation_lists.clear()
 	next_id = 100.0
 	watched.clear()
+	fading.clear()
+	_of_handle.clear()
 	spawners.clear()
 	trigger_goals.clear()
 	conductors.clear()
@@ -873,32 +879,49 @@ func _process(_delta: float) -> void:
 	if hero == null or not is_instance_valid(hero):
 		return
 	for w: Array in watched:
+		if w.size() >= 11 and now < int(w[10]):
+			continue  # far from the hero: not looked at again before the hero could be there
 		var id: float = w[0]
 		if not _active(id):
 			continue
 		var a: Dictionary = actors[id]
 		var path: String = w[1]
 		var msg: Dictionary = w[3]
-		var v := _vm(path)
-		var ev := int(msg["event"])
-		var key := "%d|%s|%d" % [int(id), path, int(w[2])]
-		var label := "%s %s" % [a["name"], path.get_file().get_basename()]
-		if ev == EV_HEART_BEAT:
-			var every := 1000
+		if w.size() < 11:  # worked out once (a town watches hundreds): key, label, reach, event, beat, actor filter
+			w.append("%d|%s|%d" % [int(id), path, int(w[2])])
+			w.append("%s %s" % [a["name"], path.get_file().get_basename()])
+			w.append(_reach(a, msg))
+			w.append(int(msg["event"]))
+			var beat := 1000
 			for f: Dictionary in msg["filters"]:
 				if int(f["kind"]) == FILTER_INTERVAL and int(f["value"]) > 0:
-					every = int(f["value"]) * 1000 / 60
+					beat = int(f["value"]) * 1000 / 60
+			w.append(beat)
+			w.append(_actor_filter(msg))
+			w.append(0)
+		var ev: int = w[7]
+		var key: String = w[4]
+		var label: String = w[5]
+		if ev == EV_HEART_BEAT:
+			var v := _vm(path)
+			var every: int = w[8]
 			if now >= int(beats.get(key, 0)):
 				beats[key] = now + every
 				_run(v["vm"], String(msg["handler"]), [id, 0.0, 0.0], label)
 			continue
 		var at := _position(id)
-		var reach := _reach(a, msg)
+		var reach: float = w[6]
+		var want: int = w[9]
+		if want < 0 and not inside.has(key):  # the hero far off: next look when it could have come (ours)
+			var gap := Vector2(hero.position.x - at.x, hero.position.y - at.y).length() - reach
+			if gap > WATCH_SLACK:
+				w[10] = now + mini(int((gap - WATCH_SLACK) / WATCH_SPEED * 1000.0), WATCH_MOST_MS)
+				continue
+		var v := _vm(path)
 		# who must come in: the hero, or with an actor filter an actor of that SNO (Leah at the
 		# cathedral gate: her own arrival runs her part)
 		var who: float = PLAYER
 		var body: Node3D = hero
-		var want := _actor_filter(msg)
 		if want >= 0:
 			body = null
 			for other: float in _actors_of(want):
@@ -921,9 +944,11 @@ func _process(_delta: float) -> void:
 			inside.erase(key)
 			if ev == EV_TRIGGER_EXITED:
 				_run(v["vm"], String(msg["handler"]), [id, who], label)
-	for id: float in actors:  # queued fades: when the walk is done, or its time is up
-		var a: Dictionary = actors[id]
-		if a.has("delete_at") and not a["deleted"]:
+	for id: float in fading.keys():  # queued fades: when the walk is done, or its time is up
+		var a: Dictionary = actors.get(id, {})
+		if not a.has("delete_at"):
+			fading.erase(id)
+		elif not a["deleted"]:
 			var piece: Node3D = _piece(id)
 			if now >= int(a["delete_at"]) or piece == null or not piece.has_meta("go_to"):
 				a.erase("delete_at")
@@ -1135,16 +1160,30 @@ func conversation_list_of(piece: Node3D) -> String:
 ## conversation" of a quest's current step, or of its unassigned set while it waits, whose primary NPC
 ## is this actor), not yet heard.
 func quest_conversations(actor: String) -> Array:
-	var out := []
+	return quest_talkers().get(actor, [])
+
+
+## Every actor a quest waits for (as quest_conversations), at once: actor -> its conversations. Each
+## conversation's first NPC read once.
+var _first_npc := {}  # conversation -> its primary NPC's actor ("" none)
+func quest_talkers() -> Dictionary:
+	var out := {}
 	for q: String in quests.open():
 		for s: Dictionary in quests.open_sets(q):
 			for o: Dictionary in s["objectives"]:
 				var c := String(o["targets"][0])
-				if int(o["kind"]) != 0 or c.is_empty() or quests.heard.has(c) or out.has(c):
+				if int(o["kind"]) != 0 or c.is_empty() or quests.heard.has(c):
 					continue
-				var npcs: Array = (g.call("conversation_info", c) as Dictionary).get("npcs", [])
-				if not npcs.is_empty() and String(npcs[0]) == actor:
-					out.append(c)
+				if not _first_npc.has(c):
+					var npcs: Array = (g.call("conversation_info", c) as Dictionary).get("npcs", [])
+					_first_npc[c] = String(npcs[0]) if not npcs.is_empty() else ""
+				var who := String(_first_npc[c])
+				if who.is_empty():
+					continue
+				if not out.has(who):
+					out[who] = []
+				if not (out[who] as Array).has(c):
+					out[who].append(c)
 	return out
 
 
@@ -1549,6 +1588,7 @@ func _build_hydra() -> void:
 				if n == "QActorFadeAndDelete":
 					# queued: after the actor's walk (or a few seconds), as its queue would run it
 					act["delete_at"] = Time.get_ticks_msec() + QUEUE_FADE_MS
+					fading[id] = true
 					_note("%s %s" % [n, act["name"]])
 					return []
 				if n == "ActorEnable":
@@ -1906,6 +1946,7 @@ func _more_hydra(h: Lua.LuaTable) -> void:
 		var id: Variant = Lua._arg(a, 0)
 		if id is float and actors.has(id):
 			actors[id]["delete_at"] = Time.get_ticks_msec() + QUEUE_FADE_MS
+			fading[id] = true
 		return [])
 	h.set_value("QuestIsActive", func(a: Array) -> Array:
 		var q := _quest(a)
@@ -1967,8 +2008,15 @@ func _actor_filter(msg: Dictionary) -> int:
 
 
 ## The live actors of an actor SNO (by its handle).
+var _of_handle := {}  # handle -> [read at (ms), ids]: a town has ~2000 actors (ours)
+const OF_HANDLE_MS := 250
 func _actors_of(handle: int) -> Array:
+	var now := Time.get_ticks_msec()
+	var known: Array = _of_handle.get(handle, [])
+	if not known.is_empty() and now - int(known[0]) < OF_HANDLE_MS:
+		return known[1]
 	var out := []
+	_of_handle[handle] = [now, out]
 	for id: float in actors:
 		var a: Dictionary = actors[id]
 		if a["deleted"] or not a["alive"] or String(a.get("actor", "")).is_empty():

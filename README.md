@@ -1411,6 +1411,9 @@ that mark path ends) are counted, not drawn. So are these helper gizmos:
 - 7 Checkpoint and 68 Save Point, red crayon rings;
 - 20 Portal Destination (start locations), a grey grid figure: the white figures by the ferry.
 
+A scene's or an actor's part drawn only with `pink.tex`, the editor's stand-in colour (a posed
+WoodWraith left in the Highlands' river scenes as a solid magenta tree), is not drawn either.
+
 That they are the editor's helpers is our reading of their textures. A click on an actor picks it (a ring at its feet) and
 lists its anim set's animations, sorted by tag, under Animations; the one chosen plays on that actor in
 place: movement and standing ones loop, the others play once and go back to standing, and a death

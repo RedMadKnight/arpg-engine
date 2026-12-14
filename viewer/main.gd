@@ -13032,6 +13032,9 @@ func _texture_native_parts(g: Object, info: Dictionary, look: int, root: Node = 
 			continue
 		if only_bare and (mi.mesh.get_surface_count() == 0 or mi.get_surface_override_material(0) != null):
 			continue  # textured already
+		if _is_placeholder_texture(diffuse[look]):
+			mi.visible = false  # an editor's stand-in, not drawn in the game
+			continue
 		var texture: Texture2D = texture_cache.get(diffuse[look])
 		if texture == null:
 			texture = _texture_ready(g, diffuse[look])
@@ -13457,6 +13460,12 @@ func _lightmapped_material(g: Object, texture: Texture2D, lightmap_name: String,
 
 
 const GROUND_LAYERS_SHADER := preload("res://viewer/ground_layers.gdshader")
+
+
+## pink.tex: the editor's stand-in colour (the gizmos' rings, a posed WoodWraith left in the Highlands'
+## river scenes as a solid magenta tree): a part drawn only with it is not shown (our reading of it).
+static func _is_placeholder_texture(name: String) -> bool:
+	return String(name).get_file().get_basename().to_lower() == "pink"
 const GROUND_LAYER_SLOTS := [11, 13, 15, 17]  # SHADERTEX_DIFFUSE_LAYER_1..4
 ## How often the layered ground's textures repeat over a scene (ours: the game's shader constants are
 ## not in the data; 16 puts a 512 texel ground texture over about 15 units, near the texel size of the

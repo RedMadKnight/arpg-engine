@@ -181,7 +181,9 @@ corpse wagon by the gate, its blocking cart, the triage tents, bushes; left out 
 only the editor's markers or collision helpers (the MarkerLocation, ConductorMarker, test-cylinder
 and chicken appearances, and the invisible walls: our reading). A blocking thing or person blocks the
 way only while it is there: one hidden at this point of the story (its quest range does not hold,
-or a script hid it) leaves its squares free and stops no one. Behind a roof or a wall the hero
+or a script hid it) leaves its squares free and stops no one. One that rises no more than 1.5 over
+the floor under it is that floor (the breakable bridge down to Cain): walked on, not gone round (ours).
+An invisible wall a script puts out stays unseen too. Behind a roof or a wall the hero
 shows as a pale silhouette (`viewer/silhouette.gdshader`, our own effect).
 
 **Marker labels** (World panel, or F9 in play): every marker within 45 units of the hero named over

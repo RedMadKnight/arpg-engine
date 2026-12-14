@@ -4428,8 +4428,11 @@ func _block_objects() -> void:
 		b["keys"] = walk_map.footprint(piece.transform, b["box"][0], b["box"][1])
 		b["on"] = false
 		var top := _top_of(piece, b["keys"])
-		if _z_range(piece).x - top <= ROCK_HIGH:  # it stands on the ground (not a rock hanging over it)
+		var span := _z_range(piece)
+		if span.x - top <= ROCK_HIGH:  # it stands on the ground (not a rock hanging over it)
 			physics.add_surface(piece, b["keys"], top)
+		if span.y <= top + FLOOR_RISE:  # nothing of it stands above the floor: it is the floor (the
+			(b["keys"] as Array).clear()  # bridge to Cain, a breakable one): walked on, not round (ours)
 	_sync_blockers()
 
 
@@ -12000,6 +12003,7 @@ func kill_scripted(piece: Node3D) -> bool:
 ## A hanging thing a script kills is let go to the physics (Physics); a rock that lands near ground a
 ## script is breaking (its "awaits_rock") makes it give way.
 const ROCK_HIGH := 4.0       # game units between its lowest point and the floor under it
+const FLOOR_RISE := 1.5      # a blocking kind whose top is no higher over the floor is walked on
 const ROCK_OVER := 14.0      # how near (flat) a hanging rock must be to the ground it falls on
 const ROCK_WAIT := 3.0       # the longest broken ground waits for its rock
 ## A script's attack played next to broken-able ground with a rock hanging over it (Cain's stamp by

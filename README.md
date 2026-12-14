@@ -488,6 +488,12 @@ begun), steps, next (the current step done), flag (the scripts' game flags), wor
 account's paragon level, or set it), cube (Kanai's Cube given; open: its window anywhere). Names: a
 part of one, or * and ? as wildcards; the first is taken when several answer, said so. Ours.
 
+**Quests tab** (viewer/dev_quests.gd, ours). Every quest the loaded hero has, the story's in their
+order first: its name, its step (or waiting, complete) and that step's objectives, each met or not with
+its count of the needed (a step with several ways on shows each set). Refreshed twice a second while
+shown; "Complete too" lists the finished ones. A quest picked lists its steps, the current one
+marked; a step double-clicked (or "Set step") moves the quest there, as the console's quest command.
+
 **Paragon levels** (viewer/paragon.gd, paragon_panel.gd). The top hero level is 70 (the experience
 table runs on to 100, every row past 70 the same filler, so the cap is the game's rule; a hero no
 longer climbs past it). From 70 on the experience goes to paragon levels (ExperienceTableAlt.gam,

@@ -2651,6 +2651,8 @@ var gameplay_box: VBoxContainer    # the options' Gameplay rows (the text langua
 var dev_tabs: TabContainer         # the developer tools' tabs
 const DevConsoleLib := preload("res://viewer/dev_console.gd")
 var dev_console = DevConsoleLib.new()  # the developer tools' Console tab (dev_console.gd)
+const DevQuestsLib := preload("res://viewer/dev_quests.gd")
+var dev_quests = DevQuestsLib.new()  # the developer tools' Quests tab (dev_quests.gd)
 const ParagonLib := preload("res://viewer/paragon.gd")
 const ParagonPanelLib := preload("res://viewer/paragon_panel.gd")
 const SetBonusesLib := preload("res://viewer/set_bonuses.gd")
@@ -13883,6 +13885,8 @@ func _build_ui() -> void:
 	portal_config.build_tab(_dev_tab("Portals"))
 	dev_console.main = self
 	dev_console.build_tab(_dev_tab("Console"))
+	dev_quests.main = self
+	dev_quests.build_tab(_dev_tab("Quests"))
 	traps.main = self
 	var right := _dev_tab("Model")
 	outfit_box = VBoxContainer.new()

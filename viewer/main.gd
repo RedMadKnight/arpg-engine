@@ -1153,6 +1153,7 @@ func _show_native_world(name: String) -> void:
 	var root := Node3D.new()
 	root.name = "World"
 	fade_parts.clear()
+	fade_bodies.clear()
 	fade_boxes.clear()
 	faded.clear()
 	var lines := ["World %s" % name]
@@ -12736,6 +12737,48 @@ var fade_left := 0.0
 var fade_parts: Array[MeshInstance3D] = []
 var fade_boxes: Array[AABB] = []
 var faded := {}  # MeshInstance3D -> its transparency now
+## A part whose bounds hold the hero or a townsman near (a cellar's rock, a whole scene's dirt cap)
+## is tested by its triangles: a ray from the camera to each, on a layer of their own (ours).
+const FADE_LAYER := 1 << 18
+const FADE_TALKERS := 40.0      # the townsfolk this near the hero are kept in sight too
+const FADE_RAY_HITS := 6
+var fade_bodies := {}  # MeshInstance3D -> its StaticBody3D (made the first time it is tested)
+
+
+## The parts holding a target in their bounds that a ray from the camera to it meets (by their
+## triangles): those hide it. Their collision is made the first time (seen from the next check on).
+func _fade_by_rays(eye: Vector3, targets: Array[Vector3], holding: Array[MeshInstance3D], want: Dictionary) -> void:
+	if holding.is_empty():
+		return
+	for mi: MeshInstance3D in holding:
+		if not fade_bodies.has(mi) and mi.mesh != null:
+			var shape := mi.mesh.create_trimesh_shape()
+			var body := StaticBody3D.new()
+			body.collision_layer = FADE_LAYER
+			body.collision_mask = 0
+			body.set_meta("fade_part", mi)
+			if shape != null:
+				shape.backface_collision = true
+				var holder := CollisionShape3D.new()
+				holder.shape = shape
+				body.add_child(holder)
+			mi.add_child(body)
+			fade_bodies[mi] = body
+	var space := camera.get_world_3d().direct_space_state
+	for t: Vector3 in targets:
+		var skip: Array[RID] = []
+		for n in FADE_RAY_HITS:
+			var q := PhysicsRayQueryParameters3D.create(eye, t, FADE_LAYER, skip)
+			q.hit_back_faces = true
+			var hit := space.intersect_ray(q)
+			if hit.is_empty():
+				break
+			var body: Object = hit["collider"]
+			if is_instance_valid(body) and body.has_meta("fade_part"):
+				var part: Variant = body.get_meta("fade_part")  # not one of a world just left (freed)
+				if is_instance_valid(part) and fade_bodies.has(part):
+					want[part] = true
+			skip.append(hit["rid"])
 
 
 func _fade_between() -> void:
@@ -12759,6 +12802,14 @@ func _fade_between() -> void:
 			var a := TAU * k / 8.0
 			points.append(at + Vector3(cos(a) * r, 2.0, sin(a) * r))
 	var want := {}
+	var targets: Array[Vector3] = [points[0]]  # the hero, and the townsfolk near (one to talk to)
+	for piece: Node3D in world_actors:
+		if targets.size() > 6:
+			break
+		if is_instance_valid(piece) and piece.global_position.distance_squared_to(at) < FADE_TALKERS * FADE_TALKERS \
+				and piece.is_visible_in_tree() and _talker(piece):
+			targets.append(piece.global_position + Vector3(0, 5, 0))
+	var holding: Array[MeshInstance3D] = []
 	for i in fade_parts.size():
 		var b: AABB = fade_boxes[i]
 		if b.size == Vector3.ZERO or not is_instance_valid(fade_parts[i]):
@@ -12768,12 +12819,18 @@ func _fade_between() -> void:
 			continue
 		if b.end.y < at.y + 4.0:  # floors and low things hide nothing
 			continue
+		var wide := b.grow(0.5)
+		for t: Vector3 in targets:
+			if wide.has_point(t):
+				holding.append(fade_parts[i])
+				break
 		if b.size.y < FADE_UPRIGHT * minf(b.size.x, b.size.z) and b.position.y < at.y + FADE_ABOVE:
 			continue  # ground, a slope, a bush: lies flat (a roof or an overhang, wholly above the hero, fades)
 		for p: Vector3 in points:
 			if not b.grow(0.5).has_point(p) and b.intersects_segment(eye, p) != null:
 				want[fade_parts[i]] = true
 				break
+	_fade_by_rays(eye, targets, holding, want)
 	for mi: MeshInstance3D in want:
 		if not faded.has(mi):
 			faded[mi] = 0.0

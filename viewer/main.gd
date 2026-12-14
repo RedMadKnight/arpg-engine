@@ -278,6 +278,8 @@ func _ready() -> void:
 		if who == walker:
 			return String(current_hero.get("name", ""))
 		return _display_name(String(who.get_meta("actor", "")))
+	talk.strip_lift = func() -> float:  # the lines' strip: over the status line, over the hero's bar
+		return float(STATUS_LIFT[0] if current_hero.is_empty() else STATUS_LIFT[1]) + 26.0
 	add_child(talk)
 	quests = QuestsLib.new()
 	scripting = ScriptingLib.new()

@@ -126,6 +126,7 @@ func stop() -> void:
 	boxed = false
 	if box_holder != null:
 		box_holder.visible = false
+	_hide_strip()
 	scripted_line = false
 	queue.clear()
 	line_left = -1.0
@@ -283,6 +284,7 @@ func _next_line() -> void:
 	if bubble != null and is_instance_valid(bubble):
 		bubble.queue_free()
 	bubble = null
+	_hide_strip()
 	if queue.is_empty():
 		line_left = -1.0
 		boxed = false
@@ -299,6 +301,9 @@ func _next_line() -> void:
 	if boxed and not String(line["text"]).is_empty() and _show_box(speaker, String(line["text"])):
 		return  # in the game's box, not over the speaker
 	if String(line["text"]).is_empty() or speaker == null or not is_instance_valid(speaker) or not subtitles:
+		return
+	if lines_in_strip:
+		_show_strip(speaker, String(line["text"]))
 		return
 	bubble = Label3D.new()
 	bubble.text = line["text"]
@@ -365,8 +370,10 @@ func _show_box(speaker: Node3D, text: String) -> bool:
 
 ## The portrait's camera at the speaker's head (its highest bone; the world's up is its parent's z),
 ## from the side of whom it speaks to (the hero, or for the hero the actor clicked).
-func _aim_portrait(speaker: Node3D) -> void:
-	if portrait_cam == null or speaker == null or not is_instance_valid(speaker) or not speaker.is_inside_tree():
+func _aim_portrait(speaker: Node3D, cam: Camera3D = null) -> void:
+	if cam == null:
+		cam = portrait_cam
+	if cam == null or speaker == null or not is_instance_valid(speaker) or not speaker.is_inside_tree():
 		return
 	var parent := speaker.get_parent() as Node3D
 	if parent == null:
@@ -386,18 +393,92 @@ func _aim_portrait(speaker: Node3D) -> void:
 		return
 	var tall := maxf(high - low, 1.0)
 	var other: Node3D = hero if speaker != hero else listener
-	var to := Vector3(1, 0, 0)
+	var to := Vector3.ZERO
 	if other != null and is_instance_valid(other) and other != speaker:
 		to = Vector3(other.position.x - speaker.position.x, other.position.y - speaker.position.y, 0)
-	if to.length() < 0.01:
-		to = speaker.transform.basis.x
+	if to.length() < 0.01:  # no one spoken to (the hero's own line): its face, the way it looks
+		to = Vector3(cos(speaker.rotation.z), sin(speaker.rotation.z), 0.0)
 	to = Vector3(to.x, to.y, 0).normalized()
-	var aim := head - Vector3(0, 0, tall * PORTRAIT_FRAME * 0.35)
+	var aim := head - Vector3(0, 0, tall * PORTRAIT_FRAME * (0.35 if cam == portrait_cam else 0.12))
 	var far := tall * PORTRAIT_FRAME / (2.0 * tan(deg_to_rad(PORTRAIT_FOV) / 2.0))
 	var eye := aim + to * far + Vector3(0, 0, tall * 0.03)
 	var up := parent.global_transform.basis.z.normalized()
-	portrait_cam.global_position = parent.global_transform * eye
-	portrait_cam.look_at(parent.global_transform * aim, up)
+	cam.global_position = parent.global_transform * eye
+	cam.look_at(parent.global_transform * aim, up)
+
+
+## Every other line (not of a conversation chosen in the talk menu) in a strip at the bottom, over the
+## hero's bar: the speaker's face, live, its name and the line (the user's choice; the game writes
+## them over the speaker). `strip_lift`: main.gd, how high over the window's bottom its bottom stands.
+var lines_in_strip := true
+var strip_lift: Callable
+var strip: PanelContainer = null
+var strip_cam: Camera3D = null
+var strip_name: Label = null
+var strip_text: Label = null
+const STRIP_WIDTH := 620.0
+const STRIP_FACE := 76.0
+
+
+func _show_strip(speaker: Node3D, text: String) -> void:
+	if strip == null:
+		var layer := CanvasLayer.new()
+		layer.layer = 2
+		add_child(layer)
+		strip = PanelContainer.new()
+		strip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var look := StyleBoxFlat.new()
+		look.bg_color = Color(0.04, 0.03, 0.02, 0.82)
+		look.border_color = Color(0.55, 0.42, 0.22, 0.9)
+		look.set_border_width_all(2)
+		look.set_corner_radius_all(4)
+		look.set_content_margin_all(6)
+		strip.add_theme_stylebox_override("panel", look)
+		layer.add_child(strip)
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 10)
+		row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		strip.add_child(row)
+		var face := SubViewportContainer.new()
+		face.stretch = true
+		face.custom_minimum_size = Vector2(STRIP_FACE, STRIP_FACE)
+		face.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		row.add_child(face)
+		var view := SubViewport.new()
+		view.world_3d = get_viewport().world_3d
+		view.render_target_update_mode = SubViewport.UPDATE_WHEN_VISIBLE
+		face.add_child(view)
+		strip_cam = Camera3D.new()
+		strip_cam.fov = PORTRAIT_FOV
+		view.add_child(strip_cam)
+		strip_cam.current = true
+		var words := VBoxContainer.new()
+		words.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		words.alignment = BoxContainer.ALIGNMENT_CENTER
+		words.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		row.add_child(words)
+		strip_name = Label.new()
+		strip_name.add_theme_color_override("font_color", Color(0.95, 0.78, 0.45))
+		words.add_child(strip_name)
+		strip_text = Label.new()
+		strip_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		strip_text.add_theme_color_override("font_color", Color(1.0, 0.95, 0.85))
+		strip_text.custom_minimum_size.x = STRIP_WIDTH - STRIP_FACE - 32.0
+		words.add_child(strip_text)
+	strip_name.text = String(name_of.call(speaker)) if name_of.is_valid() else ""
+	strip_text.text = text
+	strip.visible = true
+	strip.size = Vector2(STRIP_WIDTH, 0.0)
+	strip.reset_size()
+	var screen := get_viewport().get_visible_rect().size
+	var lift: float = float(strip_lift.call()) if strip_lift.is_valid() else 90.0
+	strip.position = Vector2((screen.x - strip.size.x) * 0.5, screen.y - lift - strip.size.y)
+	_aim_portrait(speaker, strip_cam)
+
+
+func _hide_strip() -> void:
+	if strip != null:
+		strip.visible = false
 
 
 ## The node that says a line: the hero (speaker 0), the clicked actor (the primary NPC), or the nearest

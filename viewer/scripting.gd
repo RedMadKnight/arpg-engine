@@ -1518,9 +1518,15 @@ func _build_hydra() -> void:
 		quests.happened("event", name)
 		_release("event|" + name.to_lower())  # the threads in WaitForUserEvent for it
 		var hsh := hash33_ci(name)
+		# (name, actor): sent to that actor; its own scripts hear it, and the scenes with it as the one
+		# it is about (Blacksmith_Wife: TRANSFORM to each villager, who turns into a zombie); else to all
+		var target: Variant = Lua._arg(a, 1)
+		var to: float = float(target) if target is float and actors.has(target) else -1.0
 		for id: float in actors.keys():
+			if to >= 0.0 and id != to and not actors[id].has("conductor"):
+				continue
 			if _active(id):
-				_fire(id, EV_USER, [id, PLAYER], func(msg: Dictionary) -> bool:
+				_fire(id, EV_USER, [to if to >= 0.0 else id, PLAYER], func(msg: Dictionary) -> bool:
 					for f: Dictionary in msg["filters"]:
 						if int(f["kind"]) == FILTER_STRING_HASH:
 							return String(f["text"]).to_lower() == name.to_lower() or _signed(int(f["value"])) == hsh

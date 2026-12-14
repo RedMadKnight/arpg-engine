@@ -9579,7 +9579,8 @@ func _restore_used() -> void:
 			continue
 		if how == "broken":
 			piece.set_meta("broken", true)
-			piece.visible = false
+			piece.set_meta("sunk", true)  # gone for good: a quest range holding it (the blacksmith's
+			piece.visible = false  # cellar door, 41..51) does not show it whole again
 			piece.process_mode = Node.PROCESS_MODE_DISABLED
 			for b: Dictionary in blockers:
 				if b["piece"] == piece:

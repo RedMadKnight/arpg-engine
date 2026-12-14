@@ -284,7 +284,10 @@ events, actors shown and hidden, conversations said, waits; the calls done as no
 Conductors (`.con`, `conductor_info`: phases of sequences, each with its message map, and the Lua
 chunk, by d3sno's ConductorDefinition) run scripted scenes: phase 0's sequences listen the whole
 run, the next phase starts its own and waits for its messages, `ConductorAdvancePhase` moves on; a
-phase also moves on when its once-only sequences have run. A conductor's proxy starts its scene when
+phase also moves on when its once-only sequences have run. An event sent to an actor
+(`EventSend(name, actor)`) reaches that actor's scripts and the scenes, with that actor as the one it
+is about: Blacksmith_Wife sends TRANSFORM to each villager and its phase 0 turns that one into a
+zombie. A conductor's proxy starts its scene when
 the story brings it into the world (its quest range starts to hold; a range holds from its start
 step to its end step, both included); the scenes hear kills, steps completed, the hero entering a
 trigger they name and an actor they wait for coming, and a scene that waits for a group killed or a

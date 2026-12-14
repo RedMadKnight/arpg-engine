@@ -1123,6 +1123,8 @@ func _show_native_world(name: String) -> void:
 	var g := _native_game()
 	if g == null:
 		return
+	if quests != null:
+		quests.set("world", name)  # its side quests (events) show in the world they began in
 	_act_films(g, name)
 	if scene_env != null:  # beyond the scenes (a pit past a balustrade, the dark round a level): black
 		# in a game as in the game, the viewer's grey otherwise

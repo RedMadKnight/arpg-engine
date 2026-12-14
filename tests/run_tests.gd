@@ -384,6 +384,16 @@ func _level_area_checks() -> void:
 			"steps": [{"uid": 4, "name": "Bounty", "sets": [{"next_step": 3, "objectives": [obj.call(17, 2, "Area", 100), obj.call(2, 3, "Boss")]}]}]}
 	qs.infos["Quest\\C.qst"] = {"type": 5, "unassigned": [{"next_step": 4, "objectives": [obj.call(4, 1, "Den")]}],
 			"steps": [{"uid": 4, "name": "Bounty", "sets": [{"next_step": 3, "objectives": [obj.call(4, 2, "Den2"), obj.call(18, 3, "W")]}]}]}
+	var qside = QS.new()
+	qside.infos["Quest\\S.qst"] = {"type": 2, "unassigned": [{"next_step": 4, "objectives": [obj.call(4, 1, "Hall")]}],
+			"steps": [{"uid": 4, "name": "Fight", "sets": [{"next_step": 3, "objectives": [obj.call(2, 2, "Boss")]}]}]}
+	qside.side = ["Quest\\S.qst"]
+	qside.world = "Worlds\\Cathedral.wrl"
+	qside.happened("area", "Hall")
+	var shown_there := String(qside.current_side())
+	qside.world = "Worlds\\Town.wrl"
+	check(shown_there == "Quest\\S.qst" and String(qside.current_side()) == "",
+			"a side quest under way shows in the world it began in, not elsewhere (%s)" % shown_there)
 	qs.use_bounties(["Quest\\B.qst", "Quest\\C.qst"])
 	qs.happened("area", "Area")
 	qs.happened("monster_in_area", "Area")

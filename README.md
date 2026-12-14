@@ -223,7 +223,9 @@ Monsters and gizmos some steps want that no marker places are not done yet.
 met on the way, 282 of them) each wait for their unassigned set. That set is a trigger entered, a
 script's event, a conversation (offered by its NPC as a story one is), or a world, level area or scene
 entered. Once it is met, the quest starts and goes on as a story quest does, outside the story's
-order. Its rewards are given as the story's are, the tracker shows it while it is under way, and only
+order. Its rewards are given as the story's are, the tracker shows it while it is under way in
+the world it began in (elsewhere the act's quest: an event left in the cathedral does not hide the
+story in town; ours), and only
 the side quests started are kept in the save. The other kinds (bounties, set dungeons, challenges)
 are left out (ours). Each world's quest triggers are found by their markers' name hashes.
 

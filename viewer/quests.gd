@@ -50,6 +50,8 @@ var story: Array = []          # quest paths in the acts' order
 var act_of := {}               # quest path -> its act (0..4)
 var act_starts: Array = []     # per act: {"world", "entrance"} (act_info start_world, start_entrance)
 var side: Array = []           # the side quests' paths (type 2), waiting while not in `state`
+var world := ""                # the world the hero is in (main sets it as one is built)
+var side_world := {}           # a side quest under way -> the world it began in (ours; not saved)
 var infos := {}                # path -> quest_info
 var state := {}                # path -> step uid (-1 waiting for its unassigned set, -3 complete)
 var progress := {}             # "quest|step|set|objective" -> count
@@ -113,10 +115,12 @@ func open_sets(quest: String) -> Array:
 	return info(quest).get("unassigned", []) if step == START else _sets_of(quest, step)
 
 
-## A side quest under way (started, not complete), "" when none: the tracker shows it first.
+## A side quest under way (started, not complete) in the world it began in, "" when none: the tracker
+## shows it first. Elsewhere the act's quest shows (an event of the cathedral does not hide it in town).
 func current_side() -> String:
 	for q: String in state:
-		if int(state[q]) >= 0 and not act_of.has(q) and side.has(q):
+		if int(state[q]) >= 0 and not act_of.has(q) and side.has(q) and not world.is_empty() \
+				and String(side_world.get(q, "")) == world:
 			return q
 	return ""
 
@@ -476,6 +480,8 @@ func _enter(quest: String, step: int) -> void:
 		if next_act >= 0:
 			act_reached.emit(next_act)
 		return
+	if old < 0 and not act_of.has(quest):
+		side_world[quest] = world  # a side quest (an event) is shown where it began
 	state[quest] = step
 	log.append("%s: %s" % [quest.get_file().get_basename(), step_name(quest)])
 	changed.emit()

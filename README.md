@@ -194,8 +194,9 @@ ones in yellow; the hero's own coordinates under it.
 The act's quests in story order (`act_info`, the Act file's quest list) with their steps,
 objectives and completion steps (`quest_info`), quest ranges (`quest_range_info`) and conversation
 lists (`conversation_list_info`), all ported from d3sno's layouts, drive the story
-(`viewer/quests.gd`): a marker's actor shows only while its quest range holds, and a conversation a
-script plays is said every time, heard before or not; conversations heard,
+(`viewer/quests.gd`): a marker's actor shows only while its quest range holds, unless a script
+enables it (ActorEnable: a scene played again shows its actors, Cain_Intro's cinematic copy at a later
+step), and a conversation a script plays is said every time, heard before or not; conversations heard,
 monsters and groups killed, game flags and events move a quest from step to step, and the hero's
 save keeps each quest's step and the flags.
 

@@ -665,7 +665,8 @@ key; a key in use swaps), kept in the settings. The bar's last slot is the potio
 
 **The pinned camera keeps its distance** (C, `viewer/orbit_camera.gd`, ours): it stays at the chosen
 distance and angle while following the hero, as the game's own camera does in recordings; the walls,
-arches and pillars between it and the hero turn see-through instead (`_fade_between`).
+arches and pillars between it and the hero turn see-through instead (`_fade_between`), and so do
+roofs and overhangs: parts lying wholly above the hero's head (their bottom 6 units over its feet).
 
 **Items are held while the button is down** (`viewer/inventory.gd`, ours): a press on an item in the
 backpack or on the doll picks it up at once; its image follows the pointer every frame and it goes

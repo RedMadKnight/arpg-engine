@@ -4312,6 +4312,8 @@ func _on_world_click(at: Vector2) -> void:
 	if model == null:
 		return
 	var hit := _pick_actor(at)
+	if hit != null and hit.get_meta("looted", false) and _is_corpse(hit):
+		hit = null  # a searched body: the click walks over it, as on the ground
 	if hit != null and hit.has_meta("loot") and walker != null and walk_map != null:
 		use_target = hit  # an item on the ground: the hero walks to it and takes it
 		walk_path = walk_map.find_path(walker.position, hit.position)
@@ -4404,6 +4406,8 @@ static func _blocking_box(info: Dictionary) -> Array:
 	var solid_prop := int(info.get("type", 0)) == ACTOR_SERVER_PROP and not String(info.get("collision", "")).is_empty()
 	if not solid_prop and (int(info.get("type", 0)) != ACTOR_GIZMO or not BLOCKING_GIZMOS.has(gizmo)):
 		return []
+	if String(info.get("anim_set", "")).get_file().to_lower().contains("corpse"):
+		return []  # a lootable body (a chest kind with a corpse's animation set) is walked over (ours)
 	var c: Vector3 = info.get("box_min", Vector3.ZERO)
 	var e: Vector3 = info.get("box_extent", Vector3.ZERO)
 	if e.x <= 0.0 or e.y <= 0.0:
@@ -9509,6 +9513,13 @@ func _spill(piece: Node3D, settled := false) -> void:
 func _gizmo_of(piece: Node3D) -> int:
 	var g := _native_game()
 	return int((g.call("actor_info", String(piece.get_meta("actor", ""))) as Dictionary).get("gizmo_type", -1)) if g != null else -1
+
+
+## A lootable body: a chest kind with a corpse's animation set (Adventurer_A_Corpse_01: OmniNPC_male_corpse_01).
+func _is_corpse(piece: Node3D) -> bool:
+	var g := _native_game()
+	return g != null and String((g.call("actor_info", String(piece.get_meta("actor", ""))) as Dictionary) \
+			.get("anim_set", "")).get_file().to_lower().contains("corpse")
 
 
 func _is_door(piece: Node3D) -> bool:

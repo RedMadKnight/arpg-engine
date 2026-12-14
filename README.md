@@ -1396,7 +1396,8 @@ stack), destroyable object (a cart, a fence), breakable door, gate, shared stash
 lore chest takes the walk squares under its actor's bounding box (stored as a centre and half extents,
 grown by half a square) off the walk map, so neither the hero nor the wanderers walk through it;
 triggers, spawners, portals and waypoints do not. A door or a gate the hero opens, or a log stack or a
-cart it breaks, frees its squares until it is clicked back; a chest stays in the way when open. Copies
+cart it breaks, frees its squares until it is clicked back; a chest stays in the way when open. A lootable body (a chest kind with a corpse's animation set,
+Adventurer_A_Corpse_01) never blocks, and a click on one already searched walks there as on the ground. Copies
 of one actor at one place (the town gate is placed twice, once in a conditional set) are used
 together. A server prop with its own collision mesh (the town's blocking cart, the triage beds, a
 boarded cellar door) blocks the same way while it is shown, so the cart the story moves later stops

@@ -50,6 +50,7 @@ const MARGIN := 2.0        # the camera stays this far in front of what was in t
 const IN_RATE := 10.0      # how fast the view comes in and rises (per second, of what is left)
 const OUT_RATE := 2.5      # and goes back
 const CHECK_EVERY := 0.1
+const FADES_UPRIGHT := 0.5  # main.FADE_UPRIGHT: the parts that fade instead
 const RESCAN_EVERY := 3.0  # the meshes in the way are listed again (the world is built in steps)
 var shown_distance := -1.0  # the view's distance and pitch as drawn while it keeps the hero in sight
 var shown_pitch := 0.0
@@ -265,6 +266,9 @@ func _free_length(head: Vector3, p: float, reach: float) -> float:
 		var mi := _meshes[i]
 		if not mi.is_visible_in_tree():
 			continue
+		var b := _boxes[i]
+		if mi.has_meta("fades") and b.size.y >= FADES_UPRIGHT * minf(b.size.x, b.size.z) and b.end.y >= follow.global_position.y + 4.0:
+			continue  # a wall or pillar that turns see-through (main _fade_between): no need to come in
 		var tm: TriangleMesh = _triangles.get(mi.mesh)
 		if tm == null:
 			if _made >= MAKE_PER_CHECK:

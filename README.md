@@ -770,7 +770,13 @@ group's spawners sleep and nothing lives near the hero for 3 s, the starters nea
 The Legacy of Cain: the hero enters the triggers its steps name (objective 7, Enter Trigger, by the
 marker's name), Leah follows the hero (`AIBEHAVIOR_TYPE_ESCORT_FOLLOW`) and walks where a script
 sends her, through Adria's hut and cellar (the zombies, the journal, the key) up to the cathedral's
-door and into the cathedral; a quest item given meets Possess Item.
+door and into the cathedral; a quest item given meets Possess Item. A Shattered Crown: after his
+talk the blacksmith leads (`AISTATESET_GBID_TYPE_ESCORT_LEAD`, waiting while the hero is more than 35
+away) along his `ActorSetNodePath` path, the markers PathBNode then PathBEndNode, to his cellar; at
+each node his scripts hear Actor Reached Path Node (event 6, filter 7 the node's name hash), and at
+the last he opens the cellar door and the way down. A node in a closed doorway counts as reached when
+he has stopped within 25 of it (ours). A way whose opening a closed door stands in (within 10 of it)
+cannot be taken until the door opens or is broken (ours).
 
 **People.** An NPC offers first the conversation a quest step waits for; otherwise its talk menu
 and its gossip hold only what the progress and the conversations heard offer
@@ -784,7 +790,9 @@ never kill: the archers' arrows and Rumford's sword (ActorSetAIState aggressive:
 nearest foe within 45) wound and the hero finishes (ours). ActorSetIdleAnim and QActorAnim play the
 tag given (the zombies on the road eat); a monster placed with AI Disabled stands as it is until a
 script wakes it (ActorEnableAI, ActorAddAITarget) or it is hit. At his first step the hero says his
-class's Player_EnteredGame_Float line. Text marks `|5he:she;` take the hero's gender, in
+class's Player_EnteredGame_Float line. A line a trigger plays as the hero walks in (New Tristram's
+Player_EnteredGame_Callout) is said once a game, not at each entry into the world (ours: we build
+the world again at each entry). Text marks `|5he:she;` take the hero's gender, in
 conversations and the quest panel.
 
 ### Things to break, open and read

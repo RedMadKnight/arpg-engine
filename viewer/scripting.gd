@@ -278,6 +278,7 @@ func world_ready(entries: Array) -> void:
 	groups_dead.clear()
 	talks_done.clear()
 	conversation_lists.clear()
+	node_paths.clear()
 	next_id = 100.0
 	watched.clear()
 	fading.clear()
@@ -833,13 +834,103 @@ func _fire(id: float, event: int, args: Array, check := Callable()) -> void:
 			_run(v["vm"], String(msg["handler"]), args, "%s %s" % [a["name"], path.get_file().get_basename()])
 
 
+## A script's ActorSetNodePath (the blacksmith to his cellar, PATH_B): the actor walks the path's
+## nodes, the markers PathXNode (the nearest next, ours: their order is not read) then PathXEndNode,
+## and at each fires Actor Reached Path Node (event 6, filter 7: the node's name hash) for its
+## scripts (CellarReached opens the cellar). One set to lead (AISTATESET_GBID_TYPE_ESCORT_LEAD)
+## waits while the hero is more than LEAD_WAIT away (ours).
+const EV_PATH_NODE := 6
+const LEAD_WAIT := 35.0
+const NODE_NEAR := 25.0       # a walker stopped this near a node it cannot reach is at it (ours)
+const NODE_STUCK_MS := 1500
+var node_paths := {}  # actor id -> {"nodes": [marker ids], "at": index, "sent": bool}
+
+
+func _set_node_path(id: float, path: String) -> void:
+	var letter := path.trim_prefix("PATH_").to_upper()
+	var middle: Array = []
+	var ends: Array = []
+	for nid: float in actors:
+		var kind := String(actors[nid]["marker"].get("actor", "")).get_file().get_basename()
+		if kind.to_upper() == "PATH%sNODE" % letter:
+			middle.append(nid)
+		elif kind.to_upper() == "PATH%sENDNODE" % letter:
+			ends.append(nid)
+	var order: Array = []
+	var from := _position(id)
+	while not middle.is_empty():
+		var best: float = middle[0]
+		for nid: float in middle:
+			if _position(nid).distance_to(from) < _position(best).distance_to(from):
+				best = nid
+		middle.erase(best)
+		order.append(best)
+		from = _position(best)
+	order.append_array(ends)
+	if order.is_empty():
+		_note("%s: no nodes of %s" % [actors[id]["name"], path])
+		return
+	node_paths[id] = {"nodes": order, "at": 0, "sent": false}
+
+
+func _step_node_paths() -> void:
+	for id: float in node_paths.keys():
+		var p: Dictionary = node_paths[id]
+		var piece: Node3D = _piece(id)
+		if piece == null or not is_instance_valid(piece) or actors[id]["deleted"]:
+			node_paths.erase(id)
+			continue
+		var node: float = p["nodes"][int(p["at"])]
+		if bool(p["sent"]):
+			if piece.has_meta("go_to"):
+				# a node in a closed doorway (the cellar's): stopped near it, it is there
+				var now := Time.get_ticks_msec()
+				if piece.position.distance_to(p.get("was", Vector3.INF)) > 0.3:
+					p["was"] = piece.position
+					p["still_since"] = now
+					continue
+				if now - int(p.get("still_since", now)) < NODE_STUCK_MS or _flat(piece.position, _position(node)) > NODE_NEAR:
+					continue
+				piece.remove_meta("go_to")
+			p["sent"] = false  # arrived
+			var hash := int(actors[node]["marker"].get("hash", 0)) & 0xffffffff
+			_note("%s reached %s" % [actors[id]["name"], actors[node]["name"]])
+			p["at"] = int(p["at"]) + 1
+			if int(p["at"]) >= (p["nodes"] as Array).size():
+				node_paths.erase(id)
+			_fire(id, EV_PATH_NODE, [id, node], func(msg: Dictionary) -> bool:
+				for f: Dictionary in msg.get("filters", []):
+					if int(f["kind"]) == 7 and (int(f["value"]) & 0xffffffff) != hash:
+						return false
+				return true)
+			continue
+		if piece.get_meta("lead", false) and main.walker != null \
+				and _flat(piece.position, main.walker.position) > LEAD_WAIT:
+			continue  # the hero is behind: it waits
+		piece.set_meta("go_to", _position(node))
+		p["sent"] = true
+
+
+static func _flat(a: Vector3, b: Vector3) -> float:
+	return Vector2(a.x - b.x, a.y - b.y).length()
+
+
 func _run(vm: Lua, handler: String, args: Array, label: String) -> void:
 	var fn: Variant = vm.globals.get_value(handler)
 	if fn == null:
 		return
 	var th: Lua.LuaThread = vm.start(fn, args, label)
+	entered_handler = handler.begins_with("On_Trigger_On_Actor_Entered")
 	vm.resume(th)
+	entered_handler = false
 	_after(vm, th)
+
+
+## A callout a trigger plays as the hero walks in (Player_EnteredGame_Callout's greeting in New
+## Tristram) is said once a game: the game keeps its triggers for the game, we build the world
+## again at each entry (ours). Cleared when a hero is loaded (main.gd).
+var said_this_game := {}
+var entered_handler := false
 
 
 const QUEUE_WAIT_MS := 20000  # the longest a script waits for an actor's queued walk (ours)
@@ -866,6 +957,7 @@ func _process(_delta: float) -> void:
 		_timed_tick(now)
 	_conductor_beats(now)
 	_step_queues()
+	_step_node_paths()
 	for t: Dictionary in threads.duplicate():
 		var waiting_talk: bool = t["wait"] == "conversation" and main.talk != null and String(main.talk.get("current")) != ""
 		if String(t["wait"]).begins_with("queue|"):  # an actor's queued walk (Leah to the gate first)
@@ -1764,6 +1856,14 @@ func _build_hydra() -> void:
 		var piece: Node3D = _piece(id)
 		if piece != null:
 			piece.set_meta("follow", how.contains("ESCORT_FOLLOW"))
+			piece.set_meta("lead", how.contains("ESCORT_LEAD"))  # it leads: waits for the hero (ActorSetNodePath)
+		return [])
+	h.set_value("ActorSetNodePath", func(a: Array) -> Array:  # (actor, path, end node): walk it
+		var id: Variant = Lua._arg(a, 0)
+		var path := Lua.to_text(Lua._arg(a, 1))
+		_note("ActorSetNodePath %s %s %s" % [_shown(id), path, Lua.to_text(Lua._arg(a, 2))])
+		if id is float and actors.has(id):
+			_set_node_path(id, path)
 		return [])
 	h.set_value("EscortWarp", func(a: Array) -> Array:  # the follower put beside the hero
 		var piece: Node3D = _piece(Lua._arg(a, 0))
@@ -2076,6 +2176,11 @@ func _conversation(a: Array) -> String:
 func _say(conversation: String, id: Variant) -> void:
 	if conversation.is_empty() or not g.call("has", conversation):
 		return
+	if entered_handler:
+		if said_this_game.has(conversation):
+			_note("%s said already this game" % conversation.get_file().get_basename())
+			return
+		said_this_game[conversation] = true
 	var speaker: Node3D = null
 	if id is float and actors.has(id):
 		var piece: Node3D = actors[id]["piece"]

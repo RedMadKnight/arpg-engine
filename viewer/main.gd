@@ -3849,7 +3849,29 @@ func _boss_lock() -> bool:
 
 
 func _way_shut(w: Dictionary) -> bool:
+	if _behind_closed_passage(w["position"]):
+		return true
 	return not (w["worlds"] as Array).has(String(current_hero.get("came_from", ""))) and _boss_lock()
+
+
+## A way whose opening a closed passage stands in (the blacksmith's cellar door before he opens it, a
+## door not yet broken): shut until the passage opens or is gone (ours; the game's portal is a
+## separate actor a script enables).
+const PASSAGE_COVER := 10.0
+
+
+func _behind_closed_passage(at: Vector3) -> bool:
+	if walk_map == null or walk_map.is_empty():
+		return false
+	var cell: Vector2i = walk_map.cell_of(at)
+	for b: Dictionary in blockers:
+		if not bool(b.get("on", false)) or not (int(b["box"][2]) in PASSAGE_GIZMOS):
+			continue
+		var piece: Node3D = b["piece"]
+		if (b["keys"] as Array).has(cell) or (is_instance_valid(piece) and absf(piece.position.z - at.z) < 10.0
+				and Vector2(piece.position.x - at.x, piece.position.y - at.y).length() < PASSAGE_COVER):
+			return true
+	return false
 var skill_texts := {}  # the game's power texts (Powers.stl) by label hash, in name_locale, read once
 
 
@@ -6186,6 +6208,8 @@ func _play_hero(hero: Dictionary) -> void:
 	_status("")  # a viewer note left from before (click an actor...) has no place in the game
 	resource_kind = ""  # another hero: its resource starts afresh (_reset_bar)
 	opening_due = true
+	if scripting != null:
+		scripting.set("said_this_game", {})
 	player_choice = String(hero.get("actor", ""))
 	hero_level = int(hero.get("level", 1))
 	hero_xp = int(hero.get("xp", 0))
@@ -6947,6 +6971,9 @@ func _check_ways() -> void:
 		way_target = {}
 		return
 	var near := way_target
+	if _way_shut(near):  # its door closed again (or not opened yet): not taken
+		way_target = {}
+		return
 	var at: Vector3 = near["position"]
 	if Vector2(at.x, at.y).distance_to(Vector2(walker.position.x, walker.position.y)) >= _way_reach(near) \
 			or absf(at.z - walker.position.z) >= 20.0:  # a ladder's way stands at its top

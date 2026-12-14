@@ -30,6 +30,8 @@ uniform float fan_angle = 0.0;     // upright cards: each turned up to this (rad
 uniform vec3 fan_centre = vec3(0.0);  // place across the fan: left of this centre to the left (world space)
 uniform float fan_half = 8.0;         // the place across that turns it fully
 uniform float fan_widen = 0.0;     // and this much wider at its ends than at its middle (a fan of rays: ours)
+uniform vec3 lean_dir = vec3(0.0);  // upright cards leant this way (world, flat) by their roll's size instead of
+                                    // rolled toward the camera: a passage's rays into the open side (ours)
 uniform float colour_multiplier = 1.0;
 
 varying vec2 frame_uv;
@@ -52,7 +54,17 @@ void vertex() {
 		world = (MODEL_MATRIX * vec4(q, 0.0, 1.0)).xyz;
 	} else if (facing == 2) {
 		vec3 up = normalize(MODEL_MATRIX[2].xyz);
-		if (fan_angle != 0.0) {
+		if (dot(lean_dir, lean_dir) > 0.0) {
+			vec3 side = normalize(lean_dir);
+			if (fan_angle != 0.0) {  // the fan spread about the vertical, round the leaning way
+				vec3 across0 = normalize(cross(vec3(0.0, 1.0, 0.0), side));
+				float a0 = fan_angle * clamp(dot(centre - fan_centre, across0) / fan_half, -1.0, 1.0);
+				side = side * cos(a0) + cross(vec3(0.0, 1.0, 0.0), side) * sin(a0);
+			}
+			float lean = min(abs(INSTANCE_CUSTOM.x), 1.4);
+			up = normalize(up * cos(lean) + side * sin(lean));
+			q = vec2(c * q.x + s * q.y, -s * q.x + c * q.y);  // the roll undone: the lean is its turn
+		} else if (fan_angle != 0.0) {
 			vec3 across = normalize(cross(vec3(0.0, 1.0, 0.0), up));
 			float a = fan_angle * clamp(dot(centre - fan_centre, across) / fan_half, -1.0, 1.0);
 			up = normalize(up * cos(a) + cross(vec3(0.0, 1.0, 0.0), up) * sin(a));

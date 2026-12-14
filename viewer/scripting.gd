@@ -1540,8 +1540,12 @@ func _build_hydra() -> void:
 		quests.happened("flag", name)
 		return [])
 	h.set_value("GameFlagIsSet", func(a: Array) -> Array: return [quests.flags.has(Lua.to_text(Lua._arg(a, 0)))])
-	h.set_value("PlayerFlagSet", func(a: Array) -> Array:
-		quests.flags["player:" + Lua.to_text(Lua._arg(a, 1 if a.size() > 1 else 0))] = true
+	h.set_value("PlayerFlagSet", func(a: Array) -> Array:  # (player, flag[, value]): false clears it (the
+		var flag := "player:" + Lua.to_text(Lua._arg(a, 1 if a.size() > 1 else 0))  # Cain rescue film's flag)
+		if a.size() > 2 and (Lua._arg(a, 2) == null or Lua._arg(a, 2) is bool and not Lua._arg(a, 2)):
+			quests.flags.erase(flag)
+		else:
+			quests.flags[flag] = true
 		return [])
 	h.set_value("PlayCutsceneForPlayer", func(a: Array) -> Array:
 		var n := int(Lua._arg(a, 0))

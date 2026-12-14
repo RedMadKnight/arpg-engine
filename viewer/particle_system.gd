@@ -289,6 +289,15 @@ func start() -> void:
 
 
 var fan_unplaced := false
+## A flat way in the owner's parent's space (the world's) the rays lean (the shader's lean_dir), set in
+## world space once it stands in the world; ZERO: not leant.
+var lean_local := Vector3.ZERO
+var lean_unplaced := false
+
+
+func lean_toward(way: Vector3) -> void:
+	lean_local = way
+	lean_unplaced = way != Vector3.ZERO
 ## Lengthened, brightened rays (set_length) seen from near (the hero at the passage, as at a level's
 ## start) wash the view over: within NEAR_DIM of the camera's target they go back to their own length
 ## and brightness, at full only from FAR_DIM on (ours).
@@ -303,6 +312,14 @@ func _process(delta: float) -> void:
 		fan_unplaced = false
 		((get_child(0) as MultiMeshInstance3D).material_override as ShaderMaterial).set_shader_parameter(
 				"fan_centre", global_position)
+	if lean_unplaced and is_inside_tree() and get_child_count() > 0 and get_parent() != null \
+			and get_parent().get_parent() is Node3D:
+		lean_unplaced = false
+		var w: Vector3 = (get_parent().get_parent() as Node3D).global_transform.basis * lean_local
+		w.y = 0.0
+		if w.length() > 0.001:
+			((get_child(0) as MultiMeshInstance3D).material_override as ShaderMaterial).set_shader_parameter(
+					"lean_dir", w.normalized())
 	if not long_rays.is_empty():
 		var share := clampf((global_position.distance_to(centre) - NEAR_DIM) / (FAR_DIM - NEAR_DIM), 0.0, 1.0)
 		if absf(share - near_at) > 0.02:

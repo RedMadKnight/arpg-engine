@@ -1904,6 +1904,7 @@ func _place_navigation(g: Object, root: Node3D, scenes: Array) -> String:
 	vendor_stocks.clear()  # the vendors' goods are rolled anew with each world built (ours)
 	_restore_used()
 	_block_objects()
+	_aim_passage_rays()
 	if not walk_map.is_empty():
 		var ground := MeshInstance3D.new()
 		ground.name = "Navigation"
@@ -4420,6 +4421,42 @@ static func _blocking_box(info: Dictionary) -> Array:
 
 
 ## Every blocking object's squares taken off the walk map.
+## A passage's rays lean toward the side of it the hero walks on: into the room from a dungeon's way
+## out, out over the open ground from a cave's or a house's mouth (the user's rule; the game rolls its
+## cards toward the camera). That side: of the passage's two axes, the one with the most open ground
+## on one side and the least on the other, near the passage's height.
+const RAYS_LOOK := [4.0, 7.0, 10.0, 13.0, 16.0, 19.0]
+
+
+func _aim_passage_rays() -> void:
+	if walk_map == null or walk_map.is_empty():
+		return
+	for node: Node3D in event_stand_ins:
+		if not is_instance_valid(node) or node.get_script() != ParticleSystem or (node.long_rays as Array).is_empty():
+			continue
+		var piece := node.get_parent() as Node3D
+		var best := Vector2.ZERO
+		var gap := 1
+		for axis: Vector3 in [piece.basis.x, piece.basis.y]:
+			var flat := Vector2(axis.x, axis.y).normalized()
+			var ahead := 0
+			var behind := 0
+			for d: float in RAYS_LOOK:
+				ahead += int(_open_near(piece.position + Vector3(flat.x, flat.y, 0.0) * d, piece.position.z))
+				behind += int(_open_near(piece.position - Vector3(flat.x, flat.y, 0.0) * d, piece.position.z))
+			if absi(ahead - behind) > gap:
+				gap = absi(ahead - behind)
+				best = flat if ahead > behind else -flat
+		if best == Vector2.ZERO:
+			continue
+		node.call("lean_toward", Vector3(best.x, best.y, 0.0))  # in world space once it stands there
+
+
+func _open_near(at: Vector3, z: float) -> bool:
+	var k: Vector2i = walk_map.cell_of(at)
+	return walk_map.is_open(k) and absf(float(walk_map.heights.get(k, z)) - z) < 6.0
+
+
 func _block_objects() -> void:
 	if walk_map == null or walk_map.is_empty():
 		return

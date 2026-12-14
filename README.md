@@ -725,7 +725,8 @@ the pointer comes onto them (UI_Console_mouseover_light). The choice of these is
 **Films**: the game's films (`Data_D3\Locale\enUS\Cutscenes\*.ogv`, Ogg Theora, with the `.sbt`
 subtitles beside them) play over the game, which waits; Esc, Space, Enter or a click skips one
 (`viewer/cutscene.gd`). The game's scripts start the interstitials (`PlayCutsceneForPlayer(n)`, e.g.
-Crater_Interstitial, CainStrangerRescue_TriggerInterstitial): the act's `Interstitial_ActN_0n`, the
+Crater_Interstitial, CainStrangerRescue_TriggerInterstitial; `PlayerFlagSet(player, flag, false)` clears
+the flag that called the film, so it plays once): the act's `Interstitial_ActN_0n`, the
 Crusader's or Necromancer's own cut when there is one. Ours, from the films' names: a new hero sees
 `Cinematic_1_Intro` and the class's `Interstitial_Act1_00_<class>_<sex>`; the first time a hero reaches
 an act, the films between the acts (2_DOC, 3_BlackSoulstone, 4_HeavensGate, 5_Outro with 6_Intro) and
@@ -1612,7 +1613,10 @@ The check runs every 0.1 s.
 A passage's rays (the portals' g_Portal_*Lightrays particles, lying out of the doorway) are drawn five
 times as long, eight times as bright and not softened where they lie over the ground, and spread like a
 fan: a ray turns up to about 30 degrees by its place across the doorway and grows twice as wide at its
-ends (ours). A door the camera sees badly, under a roof, still shows by its rays. Within 40 units of the
+ends (ours). They lean toward the side of the passage the hero walks on (of its two axes, the one with
+open ground on one side and not the other): into the room from a dungeon's way out, out over the open
+ground from a house's or a cave's mouth (the user's rule; each ray leans by its own roll, not toward the
+camera). A door the camera sees badly, under a roof, still shows by its rays. Within 40 units of the
 camera's target they go back to their own length and brightness, and are full only from 140 on: a hero
 standing at the passage, as at a level's start, is not washed over by them. Custom tiles (tile field
 custom) are grids of size.x by size.y cells, each enabled cell its own scene, cell i at (i % size.x,

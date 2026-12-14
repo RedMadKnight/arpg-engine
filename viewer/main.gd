@@ -5308,6 +5308,26 @@ func _tall(piece: Node3D) -> float:
 
 
 ## The anim set's animation for `tag` on a placed actor ("" when none), looked up once.
+## A monster's (or any actor's) use of a power: the animation its power's Animation Tag names in the
+## actor's set (else `fallback`'s), and the power's casting effect groups and its own buffs on the actor
+## for as long as the act (at least SKILL_FX_TIME). The animation's length, or -1 with none.
+func _power_act(g: Object, piece: Node3D, power: String, fallback: int) -> float:
+	var length := -1.0
+	if g != null and not power.is_empty() and bool(g.call("has", power)):
+		var tag := SkillsLib.int_tag(g, power, SkillsLib.TAG_ANIMATION, -1)
+		if tag > 0:
+			length = _act_once(g, piece, tag, false)
+	if length <= 0.0:
+		length = _act_once(g, piece, fallback, false)
+	if effect_groups != null and not power.is_empty():
+		var shown: Array = effect_groups.call("hero_cast", power, piece, false)
+		if not shown.is_empty():
+			get_tree().create_timer(maxf(length, SKILL_FX_TIME)).timeout.connect(func() -> void:
+				for h: int in shown:
+					effect_groups.call("remove", h))
+	return length
+
+
 func _act_animation(g: Object, piece: Node3D, tag: int) -> String:
 	var actor := String(piece.get_meta("actor", ""))
 	var key_of := "%s|%x" % [actor, tag]
@@ -11289,7 +11309,7 @@ func _brain_summon(w: Dictionary, piece: Node3D, player: AnimationPlayer, to_her
 	if not (w["path"] as PackedVector3Array).is_empty():
 		w["path"] = PackedVector3Array()
 	_face(w, piece, to_hero)
-	var length := _act_once(g, piece, TAG_SUMMON, false)
+	var length := _power_act(g, piece, String(w.get("power", "")), TAG_SUMMON)
 	if length <= 0.0:
 		length = _act_once(g, piece, TAG_ATTACK, false)
 	get_tree().create_timer(maxf(length, 0.4) * SUMMON_AT).timeout.connect(func() -> void:
@@ -11321,7 +11341,7 @@ func _brain_shoot(w: Dictionary, piece: Node3D, player: AnimationPlayer, to_hero
 	if now >= float(w.get("next_attack", 0.0)):
 		w["next_attack"] = now + MONSTER_ATTACK_EVERY * randf_range(0.85, 1.15)
 		var g := _native_game()
-		var length := _act_once(g, piece, TAG_ATTACK, false) if g != null else -1.0
+		var length := _power_act(g, piece, String(w.get("power", "")), TAG_ATTACK) if g != null else -1.0
 		if length > 0.0:
 			get_tree().create_timer(length * HIT_AT).timeout.connect(_monster_shot.bind(piece, String(w.get("power", ""))))
 
@@ -11447,7 +11467,7 @@ func _step_hunter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: 
 		if now >= float(w.get("next_attack", 0.0)):
 			w["next_attack"] = now + MONSTER_ATTACK_EVERY * randf_range(0.85, 1.15)
 			var g := _native_game()
-			var length := _act_once(g, piece, TAG_ATTACK, false) if g != null else -1.0
+			var length := _power_act(g, piece, String(w.get("power", "")), TAG_ATTACK) if g != null else -1.0
 			if length > 0.0:
 				get_tree().create_timer(length * HIT_AT).timeout.connect(_monster_lands.bind(piece, reach,
 						String(w.get("power", ""))))
@@ -11625,6 +11645,8 @@ func _monster_lands(target: Variant, reach: float, power := "", shot := false) -
 		return
 	if looks.has("impact"):
 		_power_effect(String(looks["impact"]), walker.position + Vector3(0, 0, PROJECTILE_HEIGHT * 0.5))
+	if effect_groups != null and not power.is_empty():  # the power's contact groups and harmful buffs on the hero
+		effect_groups.call("hero_contact", power, walker)
 	var kind := _power_element(power)
 	_hero_loses(monster_hit(true) * _scalar("damage") * (1.0 - _armour_reduction()) \
 			* (1.0 - _resist_reduction(kind)) * float(piece.get_meta("damage_scale", 1.0)) * _taken(), kind, piece)

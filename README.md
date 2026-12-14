@@ -1648,6 +1648,11 @@ custom 2 cell by cell (Pandemonium Fortress 2's Soul Grinder room, which the sto
 Malthael needs: that level has no exit tile, its way on is the quest's), custom 1 as one cell whose
 ways out are its edge cells' (not a filler's). A world that is only a custom tile is left as before. Before this they were placed as empty tiles: 105
 generated worlds have them, and Tower of Power, the crater's levels and the rifts had holes or nothing.
+**Monsters' powers** look as the hero's do: a monster's blow, shot or summoning plays the
+animation its power's Animation Tag names in the monster's set (else its Attack 1 or Summon, as
+before), the power's casting effect groups and own buffs on the monster for the act, and its contact
+groups and harmful buffs on the hero it lands on (a Moon Clan archer's shot: its tagged throw).
+
 **Sub-scenes** of a fixed world (d3sno 0.47, scene clusters): a scene may hold sub-scene slots
 (markers of type 16) that the game fills from the world's scene clusters (the server block's cluster
 records: each a name, an id, groups of weighted scenes with a condition and how many slots they fill,

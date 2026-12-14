@@ -769,8 +769,7 @@ func apply_ranges(fade := true) -> void:
 		var a: Dictionary = actors[id]
 		var piece: Node3D = a["piece"]
 		if piece != null and is_instance_valid(piece):
-			var on: bool = (_active(id) or a.get("enabled", false)) and not a.get("hidden", false) \
-					and not piece.get_meta("sunk", false)
+			var on: bool = _active(id) and not a.get("hidden", false) and not piece.get_meta("sunk", false)
 			if fade and piece.is_inside_tree():
 				main.fade_shown(piece, on)
 			elif piece.visible != on:
@@ -1594,7 +1593,6 @@ func _build_hydra() -> void:
 					return []
 				if n == "ActorEnable":
 					act["hidden"] = false
-					act["enabled"] = true  # shown even out of its quest range: the script wants it (a scene played again)
 				elif n == "ActorKill":  # it dies where it stands (a monster struck, a gizmo its Death)
 					act["alive"] = false
 					if spawners.has(id):  # a spawner killed puts out no more (until the world is built again)

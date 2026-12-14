@@ -12795,20 +12795,23 @@ func _fade_between() -> void:
 			fade_boxes.append(mi.global_transform * mi.get_aabb() if is_instance_valid(mi) and mi.is_inside_tree()
 					else AABB())
 	var eye := camera.global_position
-	var at := walker.global_position
+	# the point the camera looks at, the middle of the screen: the hero while it follows him, what a
+	# script turns it to otherwise (a scene's speaker, a boss coming); ours, the game's .obs files set
+	# only the camera's distance and angles
+	var at := camera.target
 	var points: Array[Vector3] = [at + Vector3(0, 5, 0)]
 	for r: float in FADE_RINGS:
 		for k in 8:
 			var a := TAU * k / 8.0
 			points.append(at + Vector3(cos(a) * r, 2.0, sin(a) * r))
 	var want := {}
-	var targets: Array[Vector3] = [points[0]]  # the hero, and the townsfolk near (one to talk to)
-	for piece: Node3D in world_actors:
+	var targets: Array[Vector3] = [points[0]]  # the middle, and the townsfolk near it (one to talk to)
+	for piece: Variant in world_actors:  # (untyped: a piece freed since is skipped)
 		if targets.size() > 6:
 			break
-		if is_instance_valid(piece) and piece.global_position.distance_squared_to(at) < FADE_TALKERS * FADE_TALKERS \
+		if is_instance_valid(piece) and (piece as Node3D).global_position.distance_squared_to(at) < FADE_TALKERS * FADE_TALKERS \
 				and piece.is_visible_in_tree() and _talker(piece):
-			targets.append(piece.global_position + Vector3(0, 5, 0))
+			targets.append((piece as Node3D).global_position + Vector3(0, 5, 0))
 	var holding: Array[MeshInstance3D] = []
 	for i in fade_parts.size():
 		var b: AABB = fade_boxes[i]

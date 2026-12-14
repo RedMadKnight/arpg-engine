@@ -672,9 +672,10 @@ key; a key in use swaps), kept in the settings. The bar's last slot is the potio
 
 **The pinned camera keeps its distance** (C, `viewer/orbit_camera.gd`, ours): it stays at the chosen
 distance and angle while following the hero, as the game's own camera does in recordings; the walls,
-arches and pillars between it and the hero turn see-through instead (`_fade_between`), and so do
-roofs and overhangs: parts lying wholly above the hero's head (their bottom 6 units over its feet).
-A part whose bounds hold the hero, or a townsman within 40 units (one to talk to), is tested by its
+arches and pillars between it and the middle of the screen turn see-through instead (`_fade_between`;
+the point the camera looks at: the hero while it follows him, what a script turns it to otherwise),
+and so do roofs and overhangs: parts lying wholly above that point (their bottom 6 units over it).
+A part whose bounds hold that point, or a townsman within 40 units of it (one to talk to), is tested by its
 triangles instead: a ray from the camera to each meets it (a collision shape of its own, made the
 first time, on a layer nothing else uses). The rock over the blacksmith's cellar stairs hid him and
 the hero so.

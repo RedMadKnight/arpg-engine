@@ -1648,6 +1648,18 @@ custom 2 cell by cell (Pandemonium Fortress 2's Soul Grinder room, which the sto
 Malthael needs: that level has no exit tile, its way on is the quest's), custom 1 as one cell whose
 ways out are its edge cells' (not a filler's). A world that is only a custom tile is left as before. Before this they were placed as empty tiles: 105
 generated worlds have them, and Tower of Power, the crater's levels and the rifts had holes or nothing.
+**Sub-scenes** of a fixed world (d3sno 0.47, scene clusters): a scene may hold sub-scene slots
+(markers of type 16) that the game fills from the world's scene clusters (the server block's cluster
+records: each a name, an id, groups of weighted scenes with a condition and how many slots they fill,
+and a default group; a slot belongs to the cluster of its scene's entry). `world_info` fills them as
+d3sno's `fill_sub_scenes` does (`native/src/d3/world.cpp`): the groups that hold (no condition, or
+story mode's `GameIsStoryMode`) pick their count by weight, the default group the rest, the picks are
+shuffled onto the slots and a scene's labelled marker set is picked by weight; the scene's minimum
+corner at the slot, with its rotation and its parent's level areas. The random source is d3sno's
+(xorshift32 per cluster from the world's own seed, not the game's), so a world is the same each time.
+Before this every slot was empty: black holes in the act 1 overworld (Weeping Hollow, the Fields,
+the Highlands). `trOUT_Town`: 59 of 62 slots filled (as d3sno); the other 3, in New Tristram, name no
+cluster record. `world_info` gives `sub_scene_slots` and `sub_scenes` (how many filled).
 `world_info(name, placed)` then lays out those
 scenes like a fixed world (markers, lights, navigation), the exit tile's portal leading where the exit
 command says (Next Portal World, Next Portal Entrance). A hero keeps one layout per world within a game (its seed

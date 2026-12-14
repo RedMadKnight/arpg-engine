@@ -293,6 +293,7 @@ func _check_world(game: RefCounted) -> void:
 				and markers[1].get("light") == "Light\\TA_Light.lit", "light marker: " + str(markers[1]))
 		check(not a.has("light"), "an actor marker names no light")
 	check(w.get("missing_scenes") == 0 and w.get("missing_sets") == 0 and w.get("unread") == 0, "nothing missing")
+	check(w.get("sub_scene_slots") == 0 and w.get("sub_scenes") == 0, "no sub-scene slot to fill: " + str(w.get("sub_scenes")))
 	check(game.world_info("Scene\\TA_Scene.scn").is_empty() and not game.get_error().is_empty(),
 			"a scene is not a world")
 

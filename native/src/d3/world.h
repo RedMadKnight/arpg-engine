@@ -102,7 +102,33 @@ struct Generator {
 	std::vector<TagRecord> tags;
 };
 
+// d3sno 0.47 (scene clusters, D3_opis 72): the server block's cluster records. A cluster's groups each
+// fill `count` of its sub-scene slots from their weighted scene entries when their condition (a
+// Condition handle, -1 none) holds; the default group fills the rest. A label picks one labelled
+// marker set of the chosen scene (-1: none).
+struct SubSceneLabel {
+	int32_t label = -1, weight = 0;
+};
+
+struct SubSceneEntry {
+	int32_t scene = -1, weight = 0;
+	std::vector<SubSceneLabel> labels;
+};
+
+struct SubSceneGroup {
+	int32_t condition = -1, count = 0;
+	std::vector<SubSceneEntry> entries;
+};
+
+struct SceneCluster {
+	std::string name;
+	int32_t id = -1;
+	std::vector<SubSceneGroup> groups;
+	SubSceneGroup default_group;
+};
+
 struct WorldFile {
+	std::vector<SceneCluster> clusters;
 	uint32_t is_generated = 0;
 	bool has_server = false;
 	size_t generator_count = 0;
@@ -131,6 +157,22 @@ struct WorldLayout {
 	size_t sub_scene_slots = 0;
 	std::vector<uint32_t> missing_scenes, missing_marker_sets;
 };
+
+// A sub-scene slot filled (fill_sub_scenes): the scene placed at the slot (its minimum corner at the
+// slot's point, the slot's rotation, the slot's scene's level areas) and the label of its marker set
+// switched on (-1: none).
+struct SubSceneFill {
+	SceneEntry entry;
+	int32_t label = -1;
+};
+
+// d3sno's fill_sub_scenes (D3_opis 72, SC7): the slots of `layout` grouped by their scene entry's
+// cluster, each cluster with its own xorshift32 source from `seed`, the groups whose condition is -1 or
+// in `conditions` picking `count` scenes each by weight (no entry twice while others are left), the
+// default group the rest, the picks shuffled onto the slots, a label picked by weight. Slots with no
+// cluster (or no scene to pick) are left out.
+std::vector<SubSceneFill> fill_sub_scenes(const WorldFile &world, const WorldLayout &layout, uint32_t seed,
+		const std::vector<int32_t> &conditions);
 
 bool parse_scene_info(const uint8_t *data, size_t size, const std::string &build, SceneInfo &out, std::string *error);
 bool parse_marker_set(const uint8_t *data, size_t size, const std::string &build, MarkerSet &out, std::string *error);

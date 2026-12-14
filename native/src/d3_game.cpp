@@ -2,6 +2,7 @@
 
 #include <functional>
 #include <random>
+#include <set>
 #include "d3/balance.h"
 #include "d3/collision.h"
 #include "d3/light.h"
@@ -2413,37 +2414,70 @@ Dictionary D3Game::world_info(const String &name, const Array &placed) {
 	int64_t unread = 0;  // scenes and sets named by the index that do not parse
 	std::map<uint32_t, d3::SceneInfo> scenes;
 	std::map<uint32_t, std::string> scene_paths;
-	for (const d3::SceneEntry &e : world.scene_entries()) {
-		std::string path = path_of(d3::SCENE_GROUP, "Scene", "scn", int32_t(e.handle));
-		if (scenes.count(e.handle) || path.empty() || !folder_->read(path, data, &message)) {
-			continue;
-		}
-		d3::SceneInfo info;
-		if (d3::parse_scene_info(data.data(), data.size(), build, info, &message)) {
-			scenes[e.handle] = info;
-			scene_paths[e.handle] = path;
-		} else {
-			unread++;
-		}
-	}
-	std::vector<uint32_t> wanted(world.marker_sets);
-	for (const auto &s : scenes) {
-		wanted.insert(wanted.end(), s.second.marker_sets.begin(), s.second.marker_sets.end());
-	}
 	std::map<uint32_t, d3::MarkerSet> sets;
-	for (uint32_t h : wanted) {
-		std::string path = path_of(d3::MARKER_SET_GROUP, "MarkerSet", "mrk", int32_t(h));
-		if (sets.count(h) || path.empty() || !folder_->read(path, data, &message)) {
-			continue;
+	std::set<uint32_t> tried_scenes, tried_sets;
+	auto load_scenes = [&]() {  // the scenes of the entries and their marker sets, each read once
+		for (const d3::SceneEntry &e : world.scene_entries()) {
+			std::string path = path_of(d3::SCENE_GROUP, "Scene", "scn", int32_t(e.handle));
+			if (!tried_scenes.insert(e.handle).second || path.empty() || !folder_->read(path, data, &message)) {
+				continue;
+			}
+			d3::SceneInfo info;
+			if (d3::parse_scene_info(data.data(), data.size(), build, info, &message)) {
+				scenes[e.handle] = info;
+				scene_paths[e.handle] = path;
+			} else {
+				unread++;
+			}
 		}
-		d3::MarkerSet set;
-		if (d3::parse_marker_set(data.data(), data.size(), build, set, &message)) {
-			sets[h] = set;
-		} else {
-			unread++;
+		std::vector<uint32_t> wanted(world.marker_sets);
+		for (const auto &s : scenes) {
+			wanted.insert(wanted.end(), s.second.marker_sets.begin(), s.second.marker_sets.end());
+		}
+		for (uint32_t h : wanted) {
+			std::string path = path_of(d3::MARKER_SET_GROUP, "MarkerSet", "mrk", int32_t(h));
+			if (!tried_sets.insert(h).second || path.empty() || !folder_->read(path, data, &message)) {
+				continue;
+			}
+			d3::MarkerSet set;
+			if (d3::parse_marker_set(data.data(), data.size(), build, set, &message)) {
+				sets[h] = set;
+			} else {
+				unread++;
+			}
+		}
+	};
+	load_scenes();
+	d3::WorldLayout layout = d3::lay_out_world(world, scenes, sets);
+	// the sub-scene slots filled from the world's scene clusters (d3sno's fill_sub_scenes, D3_opis 72),
+	// with the world's own seed and story mode's condition: the filled scenes are laid out as the
+	// world's others, their chosen labelled marker set on
+	std::vector<d3::SubSceneFill> fills;
+	if (placed.is_empty() && !world.clusters.empty() && layout.sub_scene_slots > 0) {
+		std::vector<int32_t> conditions;
+		uint32_t story = 0;
+		if (folder_->sno_handle(51, "GameIsStoryMode", story)) {
+			conditions.push_back(int32_t(story));
+		}
+		fills = d3::fill_sub_scenes(world, layout, uint32_t(world.seed), conditions);
+		if (!fills.empty()) {
+			std::vector<d3::SceneEntry> list;
+			for (const d3::SubSceneFill &f : fills) {
+				list.push_back(f.entry);
+			}
+			world.scene_lists.push_back(list);
+			load_scenes();
+			layout = d3::lay_out_world(world, scenes, sets);
+			for (d3::PlacedMarker &p : layout.markers) {
+				for (const d3::SubSceneFill &f : fills) {
+					if (p.in_scene && p.conditional && f.label != -1 && p.label == f.label && p.scene.handle == f.entry.handle
+							&& p.scene.position[0] == f.entry.position[0] && p.scene.position[1] == f.entry.position[1]) {
+						p.conditional = false;
+					}
+				}
+			}
 		}
 	}
-	d3::WorldLayout layout = d3::lay_out_world(world, scenes, sets);
 	Array scene_list;
 	std::vector<d3::SceneEntry> entries = world.scene_entries();
 	for (const d3::SceneEntry &e : entries) {
@@ -2535,6 +2569,8 @@ Dictionary D3Game::world_info(const String &name, const Array &placed) {
 		markers.push_back(d);
 	}
 	out["generated"] = int64_t(world.is_generated);
+	out["sub_scene_slots"] = int64_t(layout.sub_scene_slots);  // the slots, the filled ones among them
+	out["sub_scenes"] = int64_t(fills.size());
 	out["generators"] = int64_t(world.generator_count);
 	auto tag_dict = [](const std::vector<d3::TagRecord> &records) {
 		Dictionary tags;

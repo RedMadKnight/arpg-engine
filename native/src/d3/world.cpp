@@ -2,6 +2,8 @@
 #include "tags.h"
 #include "view.h"
 
+#include <algorithm>
+
 namespace d3 {
 
 namespace {
@@ -195,6 +197,64 @@ Generator read_generator(const View &view, const View &g, const std::string &bui
 	return out;
 }
 
+const uint64_t CLUSTER_SIZE = 0xB8;
+const uint64_t SUB_GROUP_SIZE = 32;
+const uint64_t SUB_ENTRY_SIZE = 32;
+const uint64_t SUB_LABEL_SIZE = 8;
+
+SubSceneGroup read_sub_group(const View &view, const View &g) {
+	SubSceneGroup out;
+	out.condition = g.i32(0);
+	out.count = g.i32(4);
+	int32_t n = g.i32(8);
+	View entries = view.pair_data(g.pair(0x18), "sub-scene entries");
+	if (n < 0 || entries.size != uint64_t(n) * SUB_ENTRY_SIZE) {
+		raise("sub-scene entries of " + std::to_string(entries.size) + " bytes for " + std::to_string(n));
+	}
+	for (uint64_t at = 0; at < entries.size; at += SUB_ENTRY_SIZE) {
+		View e = entries.sub(at, SUB_ENTRY_SIZE);
+		SubSceneEntry entry;
+		entry.scene = e.i32(0);
+		entry.weight = e.i32(4);
+		int32_t labels = e.i32(8);
+		View l = view.pair_data(e.pair(0x18), "sub-scene labels");
+		if (labels < 0 || l.size != uint64_t(labels) * SUB_LABEL_SIZE) {
+			raise("sub-scene labels of " + std::to_string(l.size) + " bytes for " + std::to_string(labels));
+		}
+		for (uint64_t k = 0; k < l.size; k += SUB_LABEL_SIZE) {
+			entry.labels.push_back({ l.i32(k), l.i32(k + 4) });
+		}
+		out.entries.push_back(entry);
+	}
+	return out;
+}
+
+std::vector<SceneCluster> read_clusters(const View &view, const View &raw, int32_t count) {
+	std::vector<SceneCluster> out;
+	if (count < 0 || raw.size != uint64_t(count) * CLUSTER_SIZE) {
+		raise("clusters of " + std::to_string(raw.size) + " bytes for " + std::to_string(count));
+	}
+	for (uint64_t at = 0; at < raw.size; at += CLUSTER_SIZE) {
+		View c = raw.sub(at, CLUSTER_SIZE);
+		SceneCluster cluster;
+		for (uint64_t k = 0; k < 128 && c.data[k]; k++) {
+			cluster.name.push_back(char(c.data[k]));
+		}
+		cluster.id = c.i32(0x80);
+		int32_t groups = c.i32(0x84);
+		View g = view.pair_data(c.pair(0x90), "sub-scene groups");
+		if (groups < 0 || g.size != uint64_t(groups) * SUB_GROUP_SIZE) {
+			raise("sub-scene groups of " + std::to_string(g.size) + " bytes for " + std::to_string(groups));
+		}
+		for (uint64_t k = 0; k < g.size; k += SUB_GROUP_SIZE) {
+			cluster.groups.push_back(read_sub_group(view, g.sub(k, SUB_GROUP_SIZE)));
+		}
+		cluster.default_group = read_sub_group(view, c.sub(0x98, SUB_GROUP_SIZE));
+		out.push_back(cluster);
+	}
+	return out;
+}
+
 void read_server(const View &view, const Pair &pair, const std::string &build, WorldFile &world) {
 	uint64_t size = build == "ps3" ? 112 : 144;
 	if (pair.size != size) {
@@ -222,8 +282,14 @@ void read_server(const View &view, const Pair &pair, const std::string &build, W
 		world.warnings.push_back("world has both scene lists and generator data");
 	}
 	r.i32(0x38);
-	r.i32(0x40);
-	view.pair_data(r.pair(0x50), "clusters");
+	int32_t cluster_count = r.i32(0x40);
+	View clusters = view.pair_data(r.pair(0x50), "clusters");
+	try {  // D3_opis 72: records of 0xB8 bytes; one that does not fit leaves none and a warning
+		world.clusters = read_clusters(view, clusters, cluster_count);
+	} catch (const FormatError &e) {
+		world.clusters.clear();
+		world.warnings.push_back(std::string("scene clusters not read: ") + e.what());
+	}
 	for (int k = 0; k < 4; k++) {
 		r.i32(0x58 + 4 * uint64_t(k));
 	}
@@ -385,6 +451,145 @@ bool parse_world(const uint8_t *data, size_t size, const std::string &build, Wor
 		out = WorldFile();
 	}
 	return ok;
+}
+
+namespace {
+
+// D3_opis 72, SC7: xorshift32, state seed ^ ((cluster id + 1) * 0x9E3779B9), 0 -> 0x9E3779B9 (d3sno's own)
+struct FillRandom {
+	uint32_t x;
+	FillRandom(uint32_t seed, int32_t cluster) {
+		x = seed ^ (uint32_t(cluster + 1) * 0x9E3779B9u);
+		if (x == 0) {
+			x = 0x9E3779B9u;
+		}
+	}
+	uint32_t next() {
+		x ^= x << 13;
+		x ^= x >> 17;
+		x ^= x << 5;
+		return x;
+	}
+	// an index into `weights` by weight (negative as 0); all 0: next() mod n
+	size_t pick(const std::vector<int32_t> &weights) {
+		uint64_t total = 0;
+		for (int32_t w : weights) {
+			total += uint64_t(w > 0 ? w : 0);
+		}
+		if (total == 0) {
+			return size_t(next() % uint32_t(weights.size()));
+		}
+		uint64_t r = next() % total;
+		for (size_t i = 0; i < weights.size(); i++) {
+			uint64_t w = uint64_t(weights[i] > 0 ? weights[i] : 0);
+			if (r < w) {
+				return i;
+			}
+			r -= w;
+		}
+		return weights.size() - 1;
+	}
+};
+
+}  // namespace
+
+std::vector<SubSceneFill> fill_sub_scenes(const WorldFile &world, const WorldLayout &layout, uint32_t seed,
+		const std::vector<int32_t> &conditions) {
+	std::vector<SubSceneFill> out;
+	std::map<int32_t, std::vector<const PlacedMarker *>> slots;  // by cluster id, in layout order
+	for (const PlacedMarker &p : layout.markers) {
+		if (p.marker.type == MARKER_SUB_SCENE && p.in_scene && p.scene.cluster_id >= 0) {
+			slots[p.scene.cluster_id].push_back(&p);
+		}
+	}
+	for (const auto &by_cluster : slots) {  // increasing id
+		const SceneCluster *cluster = nullptr;
+		for (const SceneCluster &c : world.clusters) {
+			if (c.id == by_cluster.first) {
+				cluster = &c;
+			}
+		}
+		if (cluster == nullptr) {
+			continue;
+		}
+		const std::vector<const PlacedMarker *> &mine = by_cluster.second;
+		FillRandom rng(seed, cluster->id);
+		std::vector<const SubSceneEntry *> picks;
+		for (const SubSceneGroup &g : cluster->groups) {
+			bool holds = g.condition == -1;
+			for (int32_t c : conditions) {
+				holds = holds || c == g.condition;
+			}
+			if (!holds || g.entries.empty()) {
+				continue;
+			}
+			std::vector<bool> used(g.entries.size(), false);
+			for (int32_t k = 0; k < g.count; k++) {
+				std::vector<int32_t> weights;
+				std::vector<size_t> index;
+				for (size_t i = 0; i < g.entries.size(); i++) {
+					if (!used[i]) {
+						weights.push_back(g.entries[i].weight);
+						index.push_back(i);
+					}
+				}
+				if (weights.empty()) {  // every entry taken: the group starts over
+					std::fill(used.begin(), used.end(), false);
+					k--;
+					continue;
+				}
+				size_t i = index[rng.pick(weights)];
+				used[i] = true;
+				picks.push_back(&g.entries[i]);
+			}
+		}
+		if (picks.size() > mine.size()) {
+			picks.resize(mine.size());
+		}
+		const SubSceneGroup &fallback = cluster->default_group;
+		while (picks.size() < mine.size()) {
+			if (fallback.entries.empty()) {
+				break;
+			}
+			std::vector<int32_t> weights;
+			for (const SubSceneEntry &e : fallback.entries) {
+				weights.push_back(e.weight);
+			}
+			picks.push_back(&fallback.entries[rng.pick(weights)]);
+		}
+		std::vector<const PlacedMarker *> order(mine);  // Fisher-Yates: the picks onto the slots
+		std::vector<const SubSceneEntry *> handed(picks);
+		for (size_t i = handed.size(); i > 1; i--) {
+			size_t j = size_t(rng.next() % uint32_t(i));
+			std::swap(handed[i - 1], handed[j]);
+		}
+		for (size_t s = 0; s < order.size() && s < handed.size(); s++) {
+			const PlacedMarker &slot = *order[s];
+			const SubSceneEntry &e = *handed[s];
+			SubSceneFill fill;
+			fill.entry.group = SCENE_GROUP;
+			fill.entry.handle = uint32_t(e.scene);
+			for (int i = 0; i < 3; i++) {
+				fill.entry.position[i] = float(slot.position[i]);
+			}
+			for (int i = 0; i < 4; i++) {
+				fill.entry.rotation[i] = float(slot.rotation[i]);
+			}
+			for (int i = 0; i < 4; i++) {
+				fill.entry.level_areas[i] = slot.scene.level_areas[i];
+			}
+			fill.entry.cluster_id = -1;
+			if (!e.labels.empty()) {
+				std::vector<int32_t> weights;
+				for (const SubSceneLabel &l : e.labels) {
+					weights.push_back(l.weight);
+				}
+				fill.label = e.labels[rng.pick(weights)].label;
+			}
+			out.push_back(fill);
+		}
+	}
+	return out;
 }
 
 WorldLayout lay_out_world(const WorldFile &world, const std::map<uint32_t, SceneInfo> &scenes,

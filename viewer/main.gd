@@ -460,6 +460,11 @@ func _process(_delta: float) -> void:
 		traps.tick()
 	if through != null and walker != null and is_instance_valid(walker) and walker.is_inside_tree():
 		through.set_shader_parameter("hero_at", walker.global_position)
+	if not below_veils.is_empty() and walker != null and is_instance_valid(walker) and walker.is_inside_tree() \
+			and absf(walker.global_position.y - below_height) > 0.5:
+		below_height = walker.global_position.y
+		for m in below_veils:
+			m.set_shader_parameter("ceiling", below_height + BELOW_CLEARANCE)
 	fade_left -= _delta
 	if fade_left <= 0.0:
 		fade_left = FADE_EVERY
@@ -12989,6 +12994,8 @@ func _free_world_pieces() -> void:
 	world_pieces = {}
 	physics.clear()
 	lightmapped.clear()
+	below_veils.clear()
+	below_height = INF
 
 
 ## A copy of the dressed mesh of an appearance (`key`: the actor, so each actor keeps its look), read
@@ -13189,6 +13196,12 @@ const FOLIAGE_SWAY := 3.0  # units of sway at a full weight (leaves reach about 
 const LIGHTMAPPED_FOLIAGE_SHADER := preload("res://viewer/lightmapped_foliage.gdshader")
 var lightmap_scales := {}         # lightmap texture name -> its V scale
 var lightmapped: Array[ShaderMaterial] = []  # the location's materials with a lightmap
+## The cloud banks of the chasms (scene_MistClouds, scene_SandStorm): seen below the ground the hero
+## stands on, they fade out above it (from BELOW_CLEARANCE units over it, over 10 more), so a bank
+## that hangs over the ground walked on does not cover it (ours: the game's shader is not described).
+var below_veils: Array[ShaderMaterial] = []
+const BELOW_CLEARANCE := 4.0
+var below_height := INF
 var lightmap_strength := 1.0
 const WATER_SHADER := preload("res://viewer/water.gdshader")
 const VEIL_SHADER := preload("res://viewer/veil.gdshader")
@@ -13399,6 +13412,7 @@ func _location_material(g: Object, shader: String, texture: Texture2D, slots: Di
 		veil.set_shader_parameter("drift", Vector2(0.006, 0.004))
 		veil.set_shader_parameter("soft", 12.0)
 		veil.set_shader_parameter("near_fade", 20.0)
+		below_veils.append(veil)
 	elif name.begins_with("scene_vertalpha"):
 		pass  # the texture's alpha and the vertex alpha only
 	else:

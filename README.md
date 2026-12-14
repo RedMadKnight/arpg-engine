@@ -1539,7 +1539,9 @@ of our own whose normal map drifts and ripples (`viewer/water.gdshader`); waterf
 (`scene_transparent_5_layer`) take their opacity from the alpha of the mask in slot 19
 (`SHADERTEX_ALPHA`) and their streaks fall; fog planes, clouds and sand storms are faint, drift slowly
 and fade where they meet the ground or come near the camera (`viewer/veil.gdshader`; one check box
-hides them). The stored vertex colour's fourth byte, 0 at a river's banks and a cloud's edges and 1
+hides them). The cloud banks (`scene_MistClouds`, `scene_SandStorm`) show only below the ground the
+hero stands on, fading out from 4 units above it (ours): in the Highlands they hang 20 to 90 units
+over the paths, and drawn there they covered the ground in pale sheets. The stored vertex colour's fourth byte, 0 at a river's banks and a cloud's edges and 1
 elsewhere, fades those surfaces: our reading, not described in d3sno. None of these materials names
 a texture animation (the scrolls that the native module now reads, d3sno's
 `parse_texture_animation`, sit on effects and characters), so every drift here is our own choice.

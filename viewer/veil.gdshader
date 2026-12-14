@@ -20,6 +20,13 @@ uniform vec2 churn = vec2(0.0);         // a second sample drifting this way (UV
 uniform bool vertex_alpha = true;
 uniform float soft = 0.0;
 uniform float near_fade = 0.0;          // fully clear this close to the camera, full at twice that
+uniform float ceiling = 1e9;            // world height above which it fades out (the hero's ground and a margin)
+uniform float ceiling_fade = 10.0;      // over this many units
+varying float world_height;
+
+void vertex() {
+	world_height = (MODEL_MATRIX * vec4(VERTEX, 1.0)).y;
+}
 
 void fragment() {
 	vec4 c = texture(albedo_tex, UV + drift * TIME);
@@ -41,6 +48,7 @@ void fragment() {
 		behind.xyz /= behind.w;
 		a *= clamp((VERTEX.z - behind.z) / soft, 0.0, 1.0);
 	}
+	a *= clamp((ceiling - world_height) / ceiling_fade, 0.0, 1.0);
 	if (near_fade > 0.0) {
 		a *= clamp((-VERTEX.z - near_fade) / near_fade, 0.0, 1.0);
 	}

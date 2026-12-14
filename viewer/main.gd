@@ -6200,6 +6200,8 @@ func _play_hero(hero: Dictionary) -> void:
 	scripting.set("conductors_done", done)
 	if bool(current_hero.get("started", false)) and not (current_hero.get("quests", []) as Array).is_empty():
 		quests.call("restore", current_hero["quests"], current_hero.get("flags", []))
+	if not current_hero.has("crafters") and quests != null and not adventure_mode:
+		current_hero["crafters"] = _crafters_from_story()  # a hero saved before the key: by its story
 		for e: String in quests.call("act_ends_waiting"):  # a hero saved after Diablo's death: sent now
 			_act_end_due(e)
 		for c: Variant in current_hero.get("heard", []):
@@ -8514,11 +8516,27 @@ func reveal_mystery(item: Dictionary) -> Dictionary:
 	return it
 
 
+## The artisans a hero's story has reached, for a hero saved before the "crafters" key (ours, by the
+## quest ranges the unlocking scripts stand in): the blacksmith once his quest (Blacksmith.qst) is
+## complete, the jeweler in A2_JewelerUnlock (Zoltun Kulle's blood, step 44 on), the mystic in
+## A1_MysticUnlock (Rescue Cain complete on) or X1_WestmHub_MysticUnlock.
+func _crafters_from_story() -> Array:
+	var out: Array = []
+	if bool(quests.call("is_complete", "Quest" + char(92) + "Blacksmith.qst")):
+		out.append(0)
+	if bool(quests.call("range_active", "QuestRange" + char(92) + "A2_JewelerUnlock.qsr")):
+		out.append(1)
+	if bool(quests.call("range_active", "QuestRange" + char(92) + "A1_MysticUnlock.qsr")) \
+			or bool(quests.call("range_active", "QuestRange" + char(92) + "X1_WestmHub_MysticUnlock.qsr")):
+		out.append(2)
+	return out
+
+
 ## The artisans the game's scripts unlock (Hydra UnlockCrafter: Blacksmith_SKCrownGrant once the
 ## Skeleton King's crown is given, Blacksmith_GrantItems' failsafe, Jeweler_Upgrade_1 in the quest range
 ## A2_JewelerUnlock, Mystic_Upgrade_Automatic in A1_MysticUnlock, Mystic_Unlock_Automatic in
-## X1_WestmHub_MysticUnlock), kept by the hero ("crafters"; a hero without the key, saved before, has
-## them all). In Adventure Mode all are there: the game's *_Unlock_Automatic scripts unlock each in
+## X1_WestmHub_MysticUnlock), kept by the hero ("crafters"; a hero saved before the key gets them by
+## its story, _crafters_from_story). In Adventure Mode all are there: the game's *_Unlock_Automatic scripts unlock each in
 ## the open world (ours: at once, as their actors are not in the adventure town).
 func crafter_unlocked(kind: int) -> bool:
 	return adventure_mode or not current_hero.has("crafters") or (current_hero["crafters"] as Array).has(kind)

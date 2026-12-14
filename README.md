@@ -583,7 +583,7 @@ the Skeleton King's crown is given, Blacksmith_GrantItems' failsafe, Jeweler_Upg
 range A2_JewelerUnlock, Mystic_Upgrade_Automatic in A1_MysticUnlock, Mystic_Unlock_Automatic in
 X1_WestmHub_MysticUnlock); IsCrafterUnlocked answers from it, and the crafter types are d3sno's
 (0 blacksmith, 1 jeweler, 2 mystic, 3 Horadrim, 4 jewel upgrade). Until then the artisan only talks.
-The unlocks are kept by the hero (side file "crafters"; a hero saved before has them all), as are now
+The unlocks are kept by the hero (side file "crafters"; a hero saved before gets those its story has reached: the blacksmith once his quest is complete, the jeweler in A2_JewelerUnlock, the mystic in A1_MysticUnlock or X1_WestmHub_MysticUnlock), as are now
 the artisans' levels, the recipes learned from plans and the looks unlocked, which were not saved
 before. Ours: per hero (the game keeps its artisans by account), and in Adventure Mode all of them at
 once (the game's *_Unlock_Automatic scripts unlock each in the open world).

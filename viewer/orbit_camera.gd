@@ -42,28 +42,6 @@ var shake := 0.0
 ## ground, z up; world units) and a turn (roll, pitch, yaw; radians).
 var shake_offset := Vector3.ZERO
 var shake_turn := Vector3.ZERO
-const SEEN_AT := [2.0, 4.0, 6.0]  # heights above the followed one's feet that must be seen (body to head)
-const CLOSEST := 0.45      # of the chosen distance: nearer than this, the view rises instead
-const STEEPEST := -1.4     # the steepest the view rises to (radians below the horizon)
-const RISE_STEP := 0.1
-const MARGIN := 2.0        # the camera stays this far in front of what was in the way
-const IN_RATE := 10.0      # how fast the view comes in and rises (per second, of what is left)
-const OUT_RATE := 2.5      # and goes back
-const CHECK_EVERY := 0.1
-const FADES_UPRIGHT := 0.5  # main.FADE_UPRIGHT: the parts that fade instead
-const RESCAN_EVERY := 3.0  # the meshes in the way are listed again (the world is built in steps)
-var shown_distance := -1.0  # the view's distance and pitch as drawn while it keeps the hero in sight
-var shown_pitch := 0.0
-var want := Vector2(-1.0, 0.0)  # the distance and pitch it moves to
-var _check := 0.0
-var _rescan := 0.0
-var _meshes: Array[MeshInstance3D] = []
-var _listed_parts := -1
-var _boxes: Array[AABB] = []
-var _near: Array[int] = []
-var _made := 0
-const MAKE_PER_CHECK := 4  # meshes' triangles read per check at most
-var _triangles := {}  # Mesh -> its TriangleMesh
 
 
 func frame(box: AABB) -> void:
@@ -123,12 +101,7 @@ func _process(delta: float) -> void:
 		return
 	if following and is_instance_valid(follow) and follow.is_inside_tree():
 		target = target.lerp(follow.global_position, 1.0 - exp(-delta * 8.0))
-		if iso:
-			_keep_in_sight(delta)
-		_apply()
-	elif shown_distance >= 0.0:
-		shown_distance = -1.0
-		_apply()
+		_apply()  # at the chosen distance and angle always: walls in the way turn see-through instead (main)
 	if not iso or get_viewport().gui_get_focus_owner() is LineEdit:  # not while typing a filter
 		return
 	var move := Vector2(
@@ -192,8 +165,8 @@ func _pan_ground(by: Vector2) -> void:
 
 
 func _apply() -> void:
-	var d := (shown_distance if shown_distance >= 0.0 else distance) * zoom_scale
-	var p := shown_pitch if shown_distance >= 0.0 else pitch
+	var d := distance * zoom_scale
+	var p := pitch
 	var y := yaw + yaw_offset
 	var offset := Vector3(cos(p) * sin(y), -sin(p), cos(p) * cos(y)) * d
 	var jolt := Vector3(randf_range(-1, 1), randf_range(-1, 1), randf_range(-1, 1)) * shake if shake > 0.0 else Vector3.ZERO
@@ -206,101 +179,3 @@ func _apply() -> void:
 		rotate_object_local(Vector3.BACK, shake_turn.x)
 		rotate_object_local(Vector3.RIGHT, shake_turn.y)
 		rotate_object_local(Vector3.UP, shake_turn.z)
-
-
-func _keep_in_sight(delta: float) -> void:
-	if shown_distance < 0.0:
-		shown_distance = distance
-		shown_pitch = pitch
-		want = Vector2(distance, pitch)
-	_rescan -= delta
-	var root := follow.get_parent()
-	var parts := root.get_child_count() if root != null else 0
-	if _rescan <= 0.0 or parts != _listed_parts:  # a world built in steps: listed again as it grows
-		_rescan = RESCAN_EVERY
-		_listed_parts = parts
-		_list_meshes()
-	_check -= delta
-	if _check <= 0.0:
-		_check = CHECK_EVERY
-		_made = 0
-		want = _clear_view()
-	var coming := want.x < shown_distance or want.y < shown_pitch
-	var k := 1.0 - exp(-delta * (IN_RATE if coming else OUT_RATE))
-	shown_distance = lerpf(shown_distance, want.x, k)
-	shown_pitch = lerpf(shown_pitch, want.y, k)
-
-
-## The distance and pitch that see the head: the chosen ones when clear; else nearer, down to CLOSEST
-## of the chosen distance; else risen step by step (each tried at the chosen distance, then nearer).
-func _clear_view() -> Vector2:
-	var p := pitch
-	var around := AABB(follow.global_position, Vector3.ZERO).grow(distance + 2.0)
-	_near.clear()  # the world's meshes within the view's reach, for this check
-	for i in _meshes.size():
-		if _boxes[i].intersects(around) and is_instance_valid(_meshes[i]):
-			_near.append(i)
-	while true:
-		var free := distance
-		for h: float in SEEN_AT:
-			free = minf(free, _free_length(follow.global_position + Vector3.UP * h, p, distance))
-		if free >= distance:
-			return Vector2(distance, p)
-		if free - MARGIN >= distance * CLOSEST:
-			return Vector2(free - MARGIN, p)
-		if p <= STEEPEST:
-			return Vector2(maxf(free - MARGIN, distance * 0.2), p)
-		p = maxf(p - RISE_STEP, STEEPEST)
-	return Vector2(distance, pitch)
-
-
-## How far from the head towards the camera (at pitch `p`) the view is clear, up to `reach`.
-func _free_length(head: Vector3, p: float, reach: float) -> float:
-	var dir := Vector3(cos(p) * sin(yaw), -sin(p), cos(p) * cos(yaw))
-	var end := head + dir * reach
-	var span := AABB(head, Vector3.ZERO).expand(end).grow(0.5)
-	var nearest := reach
-	for i: int in _near:
-		if not _boxes[i].intersects(span):
-			continue
-		var mi := _meshes[i]
-		if not mi.is_visible_in_tree():
-			continue
-		var b := _boxes[i]
-		if mi.has_meta("fades") and b.size.y >= FADES_UPRIGHT * minf(b.size.x, b.size.z) and b.end.y >= follow.global_position.y + 4.0:
-			continue  # a wall or pillar that turns see-through (main _fade_between): no need to come in
-		var tm: TriangleMesh = _triangles.get(mi.mesh)
-		if tm == null:
-			if _made >= MAKE_PER_CHECK:
-				continue  # read on a later check: no stall when many come into view at once
-			_made += 1
-			tm = mi.mesh.generate_triangle_mesh()
-			_triangles[mi.mesh] = tm
-		if tm == null:
-			continue
-		var to_local := mi.global_transform.affine_inverse()
-		var hit: Dictionary = tm.intersect_segment(to_local * head, to_local * end)
-		if not hit.is_empty():
-			nearest = minf(nearest, head.distance_to(mi.global_transform * (hit["position"] as Vector3)))
-	return nearest
-
-
-## The world's meshes that can stand in the view: all under the followed one's parent but its own,
-## the creatures' (meta "creature"), skinned ones and the tiny.
-func _list_meshes() -> void:
-	_meshes.clear()
-	_boxes.clear()
-	var root := follow.get_parent() as Node
-	if root == null:
-		return
-	var stack: Array[Node] = [root]
-	while not stack.is_empty():
-		var n: Node = stack.pop_back()
-		if n == follow or n.get_meta("creature", false):
-			continue
-		if n is MeshInstance3D:
-			var mi := n as MeshInstance3D
-			if mi.mesh != null and mi.skin == null and mi.get_aabb().size.length() > 3.0:
-				_meshes.append(mi)
-				_boxes.append(mi.global_transform * mi.get_aabb())  # the world stands still
-		stack.append_array(n.get_children())

@@ -1177,7 +1177,6 @@ func _show_native_world(name: String) -> void:
 		root.add_child(piece, true)  # a scene placed twice: its name and a number
 		for mi: MeshInstance3D in ModelLoader.find_all(piece, "MeshInstance3D"):
 			fade_parts.append(mi)  # its bounds measured once it stands in the tree (_fade_between)
-			mi.set_meta("fades", true)  # the camera does not come in for it (orbit_camera _free_length)
 		terrain += 1
 		if s.has("centre"):  # the scene's bounds (centre, half extent), moved as its mesh is
 			var b := AABB(s["centre"] - s["half_extent"], s["half_extent"] * 2.0)

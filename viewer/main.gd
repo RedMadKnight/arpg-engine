@@ -3322,10 +3322,21 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 	if needs > resource + 0.001:
 		_status(_word("Not enough %s to use this skill." % resource_spec[0]))
 		return
-	var key := _skill_animation(g, power)
+	var stages := SkillsLib.combo_stages(g, power)
+	var stage := -1
+	var key: StringName
+	if stages > 0:  # a combo: the next stage while the last use is recent, else the first
+		var last: Array = combo_stage.get(power, [0, -INF])
+		stage = int(last[0]) if now - float(last[1]) < COMBO_KEEP else 0
+		key = _hero_tagged(g, [SkillsLib.int_tag(g, power, SkillsLib.TAG_COMBO_ANIMATION + stage, -1),
+				SkillsLib.int_tag(g, power, SkillsLib.TAG_ANIMATION, -1), TAG_ATTACK])
+	else:
+		key = _skill_animation(g, power)
 	if key == &"":
 		_viewer_status("%s: the hero has no animation for it" % name)
 		return
+	if stage >= 0:
+		combo_stage[power] = [(stage + 1) % stages, now]
 	resource -= cost
 	last_cast = now
 	_gem("attacked", [], null)
@@ -3350,12 +3361,22 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 		_start_channel(i, power, key)
 		return
 	_play_blended(walker_player, key, ACT_BLEND)
+	var pace := 1.0  # a combo stage lasts one of its attacks (Combo Attack Speed N, attacks a second)
+	var reach := HIT_REACH
+	if stage >= 0:
+		var per_second := SkillsLib.value(g, power, SkillsLib.TAG_COMBO_SPEED + stage, 1, [])
+		if per_second > 0.0 and walker_player.current_animation_length > 0.0:
+			pace = clampf(walker_player.current_animation_length * per_second, COMBO_PACE.x, COMBO_PACE.y)
+			walker_player.speed_scale = pace
+			get_tree().create_timer(walker_player.current_animation_length / pace).timeout.connect(
+					func() -> void: if walker_player != null: walker_player.speed_scale = 1.0)
+		reach = maxf(HIT_REACH, SkillsLib.value(g, power, SkillsLib.TAG_COMBO_RADIUS + stage, 1, []))
 	var shown: Array = effect_groups.call("hero_cast", power, walker, _hero_female()) if effect_groups != null else []
 	get_tree().create_timer(maxf(cooldown, SKILL_FX_TIME)).timeout.connect(func() -> void:
 		for h: int in shown:
 			if effect_groups != null:
 				effect_groups.call("remove", h))
-	var contact := walker_player.current_animation_length * HIT_AT
+	var contact := walker_player.current_animation_length * HIT_AT / pace
 	# a skill reaching beyond a blow (its Attack Radius): it lands where the pointer (or the target) is,
 	# within that range; one that moves the hero (IsTranslate: a leap, a charge) takes it there first
 	var radius := SkillsLib.value(g, power, SkillsLib.TAG_ATTACK_RADIUS, 1, [])
@@ -3372,7 +3393,58 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 			aim = walk_map.centre_of(walk_map.nearest_walkable(aim, 8))
 		if SkillsLib.value(g, power, SkillsLib.TAG_IS_TRANSLATE, 1, []) > 0.0:
 			_leap(aim, contact)
-	get_tree().create_timer(contact).timeout.connect(_skill_lands.bind(power, name, aim))
+	get_tree().create_timer(contact).timeout.connect(_skill_lands.bind(power, name, aim, reach, stage))
+
+
+## A combo power's next stage and when it was used (power -> [stage, time]); a use within COMBO_KEEP
+## seconds goes on to the next stage (ours: the game's window is not in the data), and how far a
+## stage's pace may differ from its animation's own (ours).
+var combo_stage := {}
+const COMBO_KEEP := 2.0
+const COMBO_PACE := Vector2(0.5, 3.0)
+
+
+## A skill's controls (SkillsLib.controls, kept per power) on the creatures it struck: a stun (and a
+## freeze, a blinding) stands them, a slow slows them as a chill does, an immobilizing keeps them in
+## place, a fear sends them away, a knockback pushes them KNOCKBACK units from the hero.
+var skill_controls := {}
+const KNOCKBACK := 8.0      # game units (ours: the hero's powers give no Knockback Magnitude)
+const KNOCKBACK_TIME := 0.25
+
+
+func _control(g: Object, power: String, struck: Array, stage := -1) -> void:
+	if g == null or struck.is_empty():
+		return
+	if not skill_controls.has(power):
+		var list := "StringList" + char(92) + "Powers.stl|enUS"
+		var texts: Dictionary = g.call("string_list", list) if g.call("has", list) else {}
+		skill_controls[power] = SkillsLib.controls(g, power, texts) if not texts.is_empty() else []
+	var now := _now()
+	for c: Dictionary in skill_controls[power]:
+		if int(c["stage"]) >= 0 and int(c["stage"]) != stage:
+			continue
+		for piece: Node3D in struck:
+			if not is_instance_valid(piece) or piece.get_meta("dead", false) or randf() >= float(c["chance"]):
+				continue
+			var until := now + float(c["seconds"])
+			match String(c["kind"]):
+				"stun":
+					piece.set_meta("stunned_until", maxf(until, float(piece.get_meta("stunned_until", -INF))))
+				"immobilize":
+					piece.set_meta("rooted_until", maxf(until, float(piece.get_meta("rooted_until", -INF))))
+				"fear":
+					piece.set_meta("feared_until", maxf(until, float(piece.get_meta("feared_until", -INF))))
+				"slow":
+					piece.set_meta("chill", clampf(maxf(float(c["amount"]), float(piece.get_meta("chill", 0.0))), 0.0, 0.95))
+					piece.set_meta("chill_until", maxf(until, float(piece.get_meta("chill_until", 0.0))))
+				"knockback":
+					var away := piece.position - walker.position
+					away.z = 0.0
+					var to := piece.position + (away.normalized() if away.length() > 0.01 else Vector3.RIGHT) * KNOCKBACK
+					if walk_map != null:
+						to = walk_map.centre_of(walk_map.nearest_walkable(to, 4))
+						to.z = piece.position.z if is_nan(to.z) else to.z
+					create_tween().tween_property(piece, "position", to, KNOCKBACK_TIME)
 
 
 ## The hero carried to `to` in `seconds` (a leap, a charge: over the foes), on the ground there.
@@ -3679,6 +3751,8 @@ func _fly_missile(missile: Dictionary, damage: float, kind := "", power := "") -
 			if not power.is_empty() and effect_groups != null:
 				effect_groups.call("hero_contact", power, best)
 			hurt_foe(best, damage, true, kind if not kind.is_empty() else _blow_kind())
+			if not power.is_empty():
+				_control(_native_game(), power, [best])
 	if node == null:
 		landed.call()
 		return
@@ -3690,7 +3764,7 @@ func _fly_missile(missile: Dictionary, damage: float, kind := "", power := "") -
 ## The skill's moment of contact: one that deals damage (its description's share of a weapon's blow,
 ## _skill_share) strikes what is in front, or sends its missile (_skill_missile); one that names none
 ## (a shout, an armour) strikes nothing and gains its resource at once.
-func _skill_lands(power: String, name: String, aim := Vector3(NAN, 0, 0)) -> void:
+func _skill_lands(power: String, name: String, aim := Vector3(NAN, 0, 0), reach := HIT_REACH, stage := -1) -> void:
 	var g := _native_game()
 	blow_skill = power
 	blow_spends = g != null and SkillsLib.value(g, power, SkillsLib.TAG_COST, 1, []) > 0.0  # a spender (globes)
@@ -3709,7 +3783,11 @@ func _skill_lands(power: String, name: String, aim := Vector3(NAN, 0, 0)) -> voi
 	if share > 0.0 and not is_nan(aim.x):  # a skill reaching afar: what stands about the spot it lands on
 		hit = _strike_at(aim, AREA_SPLASH, _weapon_hit() * share, kind, power, struck)
 	elif share > 0.0:
-		hit = _strike(_weapon_hit() * share, kind, HIT_REACH, HIT_ARC, power, struck)
+		hit = _strike(_weapon_hit() * share, kind, reach, HIT_ARC, power, struck)
+	if stage >= 0 and effect_groups != null:
+		for piece: Node3D in struck:
+			effect_groups.call("combo_contact", power, stage, piece, _hero_female())
+	_control(g, power, struck, stage)
 	if over > 1.0 and share > 0.0:
 		_hurt_over_time(struck, _weapon_hit() * share * _damage_scale(), ceili(over) - 1, kind)
 	var gain := SkillsLib.gain(g, power) if g != null and (hit > 0 or share == 0.0) else 0.0
@@ -11083,6 +11161,9 @@ func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: f
 				w["power"] = skill["power"]
 				w["path"] = PackedVector3Array()
 	var act := String(w.get("act", "idle"))
+	if float(piece.get_meta("feared_until", -INF)) > now and has:  # afraid: it runs from the hero
+		act = "away"
+		w["act"] = "away"
 	if act == "alert":  # its cry, once in a while (the entry's cool-down), then on as it was
 		_alert(piece, String(w.get("alert_power", "")))
 		w["act"] = "away"
@@ -11373,7 +11454,7 @@ func _wander(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float
 ## Moves a wanderer `left` game units along its path, turned the way it goes; stops (and rests a
 ## moment) when someone is in the way, and stands when the path ends.
 func _advance(w: Dictionary, piece: Node3D, player: AnimationPlayer, left: float) -> void:
-	if w.get("rooted", false):  # it does not move
+	if w.get("rooted", false) or float(piece.get_meta("rooted_until", -INF)) > _now():  # it does not move
 		w["path"] = PackedVector3Array()
 		return
 	left *= float(piece.get_meta("speed", 1.0)) * float(_gem("foe_slow", [piece], 1.0))  # an elite's Fast; a gem's aura

@@ -154,6 +154,13 @@ func _check_animation(game: RefCounted) -> void:
 			and seen["0,201,-2,0"] == 1.5 and skills.damage_kind(game, pow_name) == "",
 			"damage over time; the formulas see the chosen rune (Rune_D) and the attack speed; no damage type tag: "
 			+ str([overs, seen]))
+	var held: Array = skills.controls(game, pow_name, {desc_key:
+			"A beam of frozen ice slows enemies by 60% for 3 seconds. Every third hit has a 50% chance to knock enemies back."})
+	check(held.size() == 2 and held[0]["kind"] == "slow" and is_equal_approx(held[0]["amount"], 0.6)
+			and held[0]["seconds"] == 3.0 and held[0]["stage"] == -1 and held[1]["kind"] == "knockback"
+			and held[1]["stage"] == 2 and is_equal_approx(held[1]["chance"], 0.5)
+			and skills.combo_stages(game, pow_name) == 0,
+			"a skill's controls from its description (\"frozen ice\" no freeze); not a combo: " + str(held))
 	var bar: Control = load("res://viewer/hud.gd").new()
 	root.add_child(bar)
 	if bar.slots.is_empty():

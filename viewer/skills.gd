@@ -207,6 +207,45 @@ static func _damage_words(g: Object, power: String, texts: Dictionary) -> Array:
 			over.get_string(1).to_float() if over != null else 0.0]
 
 
+## What a skill does to the creatures it strikes besides damage, from its English description (the
+## hero's powers carry no Stun, Slow or Knockback tags: their scripts do it; the numbers are the
+## description's, worked out from the power's formulas): each sentence naming a control gives
+## {"kind": stun | slow | immobilize | fear | knockback, "amount": the slow's share (0..1), "seconds",
+## "chance" (0..1), "stage": a combo's stage it comes with (2: "every third hit"; -1 any)}. Frozen and blinded creatures stand as stunned ones do. Seconds the text does not
+## give are CONTROL_SECONDS (ours).
+const CONTROL_SECONDS := 2.0
+const CONTROL_WORDS := {"stun": "stun", "freez": "stun", "frozen": "stun", "blind": "stun",
+		"immobiliz": "immobilize", "fear": "fear", "horrif": "fear", "knock": "knockback",
+		"slow": "slow", "dazes": "slow"}
+
+
+static func controls(g: Object, power: String, texts: Dictionary) -> Array:
+	var plain := RegEx.create_from_string("\\[/?[a-z_]+[^\\]]*\\]").sub(describe(g, power, texts), "", true)
+	var out := []
+	var seen := {}
+	# "frozen" only as a state that lasts ("Frozen for 3 seconds"), not a thing's look ("frozen ice")
+	var word := RegEx.create_from_string("(?i)\\b(stun|freez|frozen(?= for)|blind|immobiliz|fear|horrif|knock|slow|dazes)")
+	for sentence: String in plain.replace("\n", " ").split("."):
+		if sentence.to_lower().contains("projectile"):
+			continue  # Slow Time's bubble slows missiles, not creatures
+		var m := word.search(sentence)
+		if m == null:
+			continue
+		var kind: String = CONTROL_WORDS[m.get_string(1).to_lower()]
+		if seen.has(kind):
+			continue
+		seen[kind] = true
+		var rest := sentence.substr(m.get_start())
+		var seconds := RegEx.create_from_string("for ([0-9.]+) seconds?").search(rest)
+		var share := RegEx.create_from_string("by ([0-9.]+)%").search(rest)
+		var chance := RegEx.create_from_string("([0-9.]+)% chance").search(sentence)
+		out.append({"kind": kind, "stage": 2 if sentence.to_lower().contains("third hit") else -1,
+				"amount": share.get_string(1).to_float() / 100.0 if share != null else 0.0,
+				"seconds": seconds.get_string(1).to_float() if seconds != null else CONTROL_SECONDS,
+				"chance": chance.get_string(1).to_float() / 100.0 if chance != null else 1.0})
+	return out
+
+
 ## A power's kind of damage: its <rune> Damage Type tag for the chosen rune (NoRune Damage Type,
 ## 0xB0170, then RuneA .. RuneE 0xB0171 .. 0xB0175), named by the game's damage types (gDamageTypes,
 ## d3sno cov_enums_core: 0 Physical .. 6 Holy); "" when the power has none.
@@ -228,6 +267,25 @@ const TAG_IS_TRANSLATE := 0x500B0       # IsTranslate: the hero moves with it
 const TAG_WALK_MULTIPLIER := 0x510B0    # Walking Speed Multiplier
 const TAG_CONTINUAL_COST := 0x507C0     # Continual Resource Cost: a channelled skill's cost as it goes on
 const TAG_COST_MIN := 0x50791           # Resource Cost Min To Cast
+# a combo power (IsComboPower): uses go round its stages, each with its own animation (Combo Animation
+# N), reach (Combo Attack Radius N), attacks a second (Combo Attack Speed N) and contact effect group
+# (Combo N-1 Contact Frame Effect Group - Male / Female)
+const TAG_IS_COMBO := 0x40900
+const TAG_COMBO_ANIMATION := 0x40300
+const TAG_COMBO_RADIUS := 0x50851
+const TAG_COMBO_SPEED := 0x50861
+const TAG_COMBO_CONTACT := 0x40870
+const TAG_COMBO_CONTACT_FEMALE := 0x40890
+
+
+## How many stages a combo power has (its Combo Animation tags), 0 when it is not one.
+static func combo_stages(g: Object, power: String) -> int:
+	if int_tag(g, power, TAG_IS_COMBO, 0) <= 0:
+		return 0
+	var n := 0
+	while n < 3 and int_tag(g, power, TAG_COMBO_ANIMATION + n, -1) > 0:
+		n += 1
+	return n
 
 
 static func number(v: float) -> String:

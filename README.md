@@ -1795,6 +1795,17 @@ the others refill by 6% a second), the contact moment and reach, and what a skil
   moment and again each second, M times in all, to the foes still alive;
 - *particles made of actors* (a particle system of kind 1, Tempest Rush's trail and glow): the
   system's actor is shown once where the system is, for its life (ours: not each particle).
+- *combos* (IsComboPower: Fists of Thunder, Deadly Reach, Crippling Wave): uses go round the stages
+  (Combo Animation 1..3), the next while the last use is under 2 seconds old (ours); a stage plays at
+  its own attacks a second (Combo Attack Speed N), reaches its Combo Attack Radius N and plays its
+  contact group (Combo N Contact Frame Effect Group, male or female) on what it strikes.
+- *controls*: the hero's powers carry no Stun, Slow or Knockback numbers (their scripts do it), so
+  they come from the filled-in English description (`SkillsLib.controls`): a stun, freeze or
+  blinding stands the creatures struck for its seconds, a slow slows them by its share as a chill
+  does, an immobilizing keeps them in place, a fear sends them away, a knockback pushes them 8 units
+  (ours); "every third hit" ones come with a combo's third stage, "N% chance" ones by that chance.
+  24 of the 189 skills of the classes and followers name one. A skill's level changes none of the
+  189 descriptions, so the formulas get level 1.
 
 **Combat** (begun). A foe is a monster or critter whose monster file (`.mon`, linked by the
 actor's monster_ref) is not of the types Ally, Team or Helper (the townsfolk, vendors and

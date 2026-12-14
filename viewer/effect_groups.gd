@@ -357,6 +357,17 @@ func hero_cast(power: String, hero: Node3D, female: bool) -> Array:
 
 ## A foe struck by the hero's power `power`: its contact and target impact effect groups on the foe,
 ## and its harmful buffs (Buff N Is Harmful 1) on it for BUFF_TIME.
+## The contact group of stage `stage` (0..) of a combo power on `target`.
+func combo_contact(power: String, stage: int, target: Node3D, female: bool) -> void:
+	var g: Object = main.call("_native_game")
+	if g == null or target == null or not is_instance_valid(target) or not bool(g.call("has", power)):
+		return
+	var tags := _tags_of(g, power)
+	var handle := int(tags.get((0x40890 if female else 0x40870) + stage, tags.get(0x40870 + stage, 0)))
+	if handle > 0:
+		play(_group_name(g, handle), target, target.position)
+
+
 func hero_contact(power: String, target: Node3D) -> void:
 	var g: Object = main.call("_native_game")
 	if g == null or target == null or not is_instance_valid(target) or not bool(g.call("has", power)):

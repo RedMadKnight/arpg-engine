@@ -1622,7 +1622,9 @@ In a game, the location's parts between the camera and the hero, or the ground a
 quarter (ours): a part fades when its bounds cut a line from the camera to the hero's chest or to one
 of sixteen points on two rings around it (12 and 30 units), it does not hold that point itself, and
 it stands upright (its height at least half its narrowest side: walls, arches and pillars, not ground
-on a slope or bushes, which lie flat).
+on a slope or bushes, which lie flat). Layered ground (`*_layer*` shader maps) never fades however
+steep it is: the Highlands' river banks are tall enough to pass for walls, and faded they showed the
+void under them.
 The check runs every 0.1 s.
 
 A passage's rays (the portals' g_Portal_*Lightrays particles, lying out of the doorway) are drawn five

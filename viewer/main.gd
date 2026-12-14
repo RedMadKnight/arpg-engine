@@ -13275,6 +13275,11 @@ func _fade_by_rays(eye: Vector3, targets: Array[Vector3], holding: Array[MeshIns
 			skip.append(hit["rid"])
 
 
+## A part laid as layered ground (shader maps named *_layer*: the scene's floor and its banks).
+static func _is_terrain(mi: MeshInstance3D) -> bool:
+	return String(mi.get_meta("shader", "")).to_lower().contains("_layer")
+
+
 func _fade_between() -> void:
 	if walker == null or not is_instance_valid(walker) or not walker.is_inside_tree() or camera == null \
 			or current_hero.is_empty() or fade_parts.is_empty():
@@ -13323,6 +13328,8 @@ func _fade_between() -> void:
 				break
 		if b.size.y < FADE_UPRIGHT * minf(b.size.x, b.size.z) and b.position.y < at.y + FADE_ABOVE:
 			continue  # ground, a slope, a bush: lies flat (a roof or an overhang, wholly above the hero, fades)
+		if _is_terrain(fade_parts[i]) and b.position.y < at.y + FADE_ABOVE:
+			continue  # a layered ground down a steep bank (the Highlands' river) is no wall: faded, the void showed
 		for p: Vector3 in points:
 			if not b.grow(0.5).has_point(p) and b.intersects_segment(eye, p) != null:
 				want[fade_parts[i]] = true

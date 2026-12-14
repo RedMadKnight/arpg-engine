@@ -769,7 +769,8 @@ func apply_ranges(fade := true) -> void:
 		var a: Dictionary = actors[id]
 		var piece: Node3D = a["piece"]
 		if piece != null and is_instance_valid(piece):
-			var on: bool = _active(id) and not a.get("hidden", false) and not piece.get_meta("sunk", false)
+			var on: bool = (_active(id) or a.get("enabled", false)) and not a.get("hidden", false) \
+					and not piece.get_meta("sunk", false)
 			if fade and piece.is_inside_tree():
 				main.fade_shown(piece, on)
 			elif piece.visible != on:
@@ -1593,6 +1594,7 @@ func _build_hydra() -> void:
 					return []
 				if n == "ActorEnable":
 					act["hidden"] = false
+					act["enabled"] = true  # shown even out of its quest range: the script wants it (a scene played again)
 				elif n == "ActorKill":  # it dies where it stands (a monster struck, a gizmo its Death)
 					act["alive"] = false
 					if spawners.has(id):  # a spawner killed puts out no more (until the world is built again)
@@ -1637,7 +1639,7 @@ func _build_hydra() -> void:
 				list = "ConversationList\\%s.cnl" % x
 		var convs := list_conversations(list) if not list.is_empty() else []
 		if not convs.is_empty():
-			_say(String(convs.pick_random()), id if id is float else null, false)  # chatter: again and again
+			_say(String(convs.pick_random()), id if id is float else null)  # chatter: again and again
 		return [])
 	h.set_value("GetMarkerTagGenericScriptConversation", func(a: Array) -> Array:
 		return [_marker_sno(Lua._arg(a, 0), TAG_GENERIC_CONVERSATION, 12)])
@@ -2047,22 +2049,10 @@ func _conversation(a: Array) -> String:
 	return ""
 
 
-## A conversation this hero heard already, and not one the game repeats (its name says Periodic).
-func _heard_before(conversation: String) -> bool:
-	return main.quests != null and (main.quests.get("heard") as Dictionary).has(conversation) \
-			and not conversation.containsn("periodic")
-
-
-## `once`: a conversation the script plays (not chatter from a list) is said once per hero; heard
-## before, it is over at once for the scripts waiting on it.
-func _say(conversation: String, id: Variant, once := true) -> void:
+## A conversation a script plays is said every time the script says it, heard before or not (a scene
+## played again is played whole).
+func _say(conversation: String, id: Variant) -> void:
 	if conversation.is_empty() or not g.call("has", conversation):
-		return
-	if once and _heard_before(conversation):  # a world's script runs again each time the hero comes back
-		_note("heard before " + conversation.get_file().get_basename())
-		(func() -> void:
-			conversation_started(conversation)
-			conversation_played(conversation)).call_deferred()
 		return
 	var speaker: Node3D = null
 	if id is float and actors.has(id):
@@ -2083,7 +2073,9 @@ func _marker_sno(id: Variant, tag: int, group: int) -> Variant:
 	return String(g.call("sno_name", group, int(tags[tag])))
 
 
-## The nearest live actor to the hero whose actor (or marker) name is `name`; nil when none.
+## The nearest live actor to the hero whose actor (or marker) name is `name`; nil when none. One whose
+## quest range holds comes before one out of it (Cain_Intro: the cinematic's copy, step 11 only, and the
+## one for steps 11-19 share the name).
 func _named(name: String) -> Variant:
 	var best: Variant = null
 	var gap := 1e18
@@ -2095,7 +2087,7 @@ func _named(name: String) -> Variant:
 			continue
 		if String(a["name"]).to_lower() != lower and not hashes.has(int(a["marker"].get("hash", 0))):
 			continue
-		var d := _position(id).distance_squared_to(_position(PLAYER))
+		var d := _position(id).distance_squared_to(_position(PLAYER)) + (0.0 if _active(id) else 1e15)
 		if d < gap:
 			gap = d
 			best = id

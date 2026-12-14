@@ -13466,6 +13466,13 @@ const GROUND_LAYERS_SHADER := preload("res://viewer/ground_layers.gdshader")
 ## river scenes as a solid magenta tree): a part drawn only with it is not shown (our reading of it).
 static func _is_placeholder_texture(name: String) -> bool:
 	return String(name).get_file().get_basename().to_lower() == "pink"
+
+
+## A specular map ("..._spec" by its name) put in a ground's layer or side slot (the Highlands' rivers
+## have RockWall_*_spec in slots 12 to 15): not a colour, so the layer is left out and the base shows
+## there; drawn as one it laid near-black patches on the grass (our reading of the names).
+static func _is_spec_map(name: String) -> bool:
+	return String(name).get_file().get_basename().to_lower().ends_with("_spec")
 const GROUND_LAYER_SLOTS := [11, 13, 15, 17]  # SHADERTEX_DIFFUSE_LAYER_1..4
 ## How often the layered ground's textures repeat over a scene (ours: the game's shader constants are
 ## not in the data; 16 puts a 512 texel ground texture over about 15 units, near the texel size of the
@@ -13494,7 +13501,7 @@ func _ground_material(g: Object, texture: Texture2D, slots: Dictionary, shader :
 	var layers: Array[Texture2D] = []
 	var has: Array[bool] = []
 	for s: int in GROUND_LAYER_SLOTS:
-		var t := _game_texture(g, slots[s]) if slots.has(s) else null
+		var t := _game_texture(g, slots[s]) if slots.has(s) and not _is_spec_map(slots[s]) else null
 		layers.append(t if t != null else texture)
 		has.append(t != null)
 	m.set_shader_parameter("layer_tex", layers)
@@ -13504,7 +13511,7 @@ func _ground_material(g: Object, texture: Texture2D, slots: Dictionary, shader :
 		var sides: Array[Texture2D] = []
 		var has_side: Array[bool] = []
 		for s: int in GROUND_SIDE_SLOTS:
-			var t := _game_texture(g, slots[s]) if slots.has(s) else null
+			var t := _game_texture(g, slots[s]) if slots.has(s) and not _is_spec_map(slots[s]) else null
 			sides.append(t if t != null else texture)
 			has_side.append(t != null)
 		m.set_shader_parameter("side_projection", true)

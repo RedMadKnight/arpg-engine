@@ -1560,7 +1560,9 @@ game's shader constants are not in the data); `viewer/ground_layers.gdshader`. S
 fades into the ground around it. The `_sideproj` grounds lay their textures on steep faces from the side
 (in the world's upright planes, 120 units to a scene), the first two layers there taking their rock
 textures from slots 12 and 14, so a cliff shows rock rather than the ground stretched down it (the
-steepness where the side takes over is ours). Leaves
+steepness where the side takes over is ours). A specular map (`*_spec` by its name) in a layer or
+side slot is no colour and is left out, the base showing there (the Highlands' rivers carry RockWall
+`_spec` maps in slots 12 to 15). Leaves
 and grass (`scene_foliage*`, alpha-tested shaders in d3sno's shader list) are cut out sharply rather
 than blended, so they hide one another in depth order, and light shines through them from behind.
 The second stored vertex colour (d3sno's `_D3_COLOR2`) is written as TEXCOORD_2 and TEXCOORD_3 (Godot's

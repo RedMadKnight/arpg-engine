@@ -678,6 +678,8 @@ func _clear_model() -> void:
 	world_bound = {}
 	wanderers.clear()
 	world_actors.clear()
+	marked = []
+	by_actor_of = null
 	actor_cells_of = null
 	on_screen = []
 	if is_instance_valid(follower_piece):  # the hired follower comes again into the next world
@@ -10691,6 +10693,9 @@ const MARK_EVERY := 0.5
 const MARK_HEIGHT := 10.0  # game units above the feet
 const MARK_PARTS := ["Particle\\NPC_ExclamationPoint.prt", "Particle\\NPC_ExclamationPoint_embers.prt"]
 var mark_wait := 0.0
+var marked: Array = []      # the world actors with a QuestMark
+var by_actor := {}          # actor name -> its world actors (made again when the count changes)
+var by_actor_of: Variant = null
 
 
 func _step_quest_marks(delta: float) -> void:
@@ -10699,9 +10704,27 @@ func _step_quest_marks(delta: float) -> void:
 		return
 	mark_wait = MARK_EVERY
 	var talkers: Dictionary = scripting.call("quest_talkers")  # once for all (Tristram has hundreds of folk)
-	for piece: Node3D in world_actors:
-		if not is_instance_valid(piece):
+	# only the talkers' pieces and those with a mark (a bog's thousands of critters are neither)
+	if _actors_mark() != by_actor_of:
+		by_actor_of = _actors_mark()
+		by_actor = {}
+		for piece: Node3D in world_actors:
+			if is_instance_valid(piece):
+				var actor := String(piece.get_meta("actor", ""))
+				if not by_actor.has(actor):
+					by_actor[actor] = []
+				by_actor[actor].append(piece)
+	var tried := {}
+	for piece: Variant in marked:
+		tried[piece] = true
+	for actor: Variant in talkers:
+		for piece: Variant in by_actor.get(String(actor), []):
+			tried[piece] = true
+	marked = []
+	for one: Variant in tried:  # (untyped: a piece freed since is skipped)
+		if not is_instance_valid(one):
 			continue
+		var piece := one as Node3D
 		var mark := piece.get_node_or_null("QuestMark") as Node3D
 		if mark == null and not talkers.has(String(piece.get_meta("actor", ""))):
 			continue
@@ -10726,6 +10749,7 @@ func _step_quest_marks(delta: float) -> void:
 			piece.add_child(text)
 		if mark != null:
 			mark.visible = want
+			marked.append(piece)
 
 
 ## The game's "!" over `piece` (its effects, MARK_HEIGHT above the feet), or null when none is read.

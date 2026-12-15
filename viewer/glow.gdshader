@@ -10,7 +10,7 @@ shader_type spatial;
 render_mode unshaded, cull_disabled, depth_draw_never, fog_disabled, blend_add;
 
 uniform sampler2D albedo_tex : source_color, filter_linear_mipmap, repeat_enable;
-uniform sampler2D wipe_tex : filter_linear_mipmap, repeat_enable;
+uniform sampler2D wipe_tex : filter_linear_mipmap, repeat_disable;  // V clamped; U wrapped below
 uniform bool use_wipe = false;
 uniform bool wipe_from_alpha = true;   // the wipe's shape is in its alpha (else in its red)
 uniform vec4 wipe_uv = vec4(1.0, 1.0, 0.0, 0.0);  // xy scale, zw scroll in texture lengths a second
@@ -23,7 +23,8 @@ void fragment() {
 	float a = t.a * fade;
 	if (use_wipe) {
 		vec2 at = UV * wipe_uv.xy + wipe_sign * wipe_uv.zw * (age >= 0.0 ? age : TIME);
-		vec4 w = texture(wipe_tex, at);
+		// U wrapped by hand (the sampler clamps both): the unwrapped UV's slopes keep the mip level
+		vec4 w = textureGrad(wipe_tex, vec2(fract(at.x), at.y), dFdx(at), dFdy(at));
 		a *= (at.y < 0.0 || at.y > 1.0) ? 0.0 : (wipe_from_alpha ? w.a : w.r);
 	}
 	ALBEDO = t.rgb;

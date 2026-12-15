@@ -1130,7 +1130,25 @@ func play_interstitial(n: int) -> void:
 	cutscene.call("play", [_hero_film("Interstitial_Act%d_%02d" % [act, n])])
 
 
+## Adds `node` under `parent` with a readable name: its own, or a number after it when a sibling has it
+## (Name2, Name3...). Godot's own readable naming counts up from 2 on every add, so thousands of one
+## actor took seconds; the next number per name is kept on the parent here.
+static func add_named(parent: Node, node: Node) -> void:
+	var base := String(node.name)
+	if parent.has_node(NodePath(base)):
+		var counts: Dictionary = parent.get_meta(&"name_counts", {})
+		var n := int(counts.get(base, 2))
+		while parent.has_node(NodePath(base + str(n))):
+			n += 1
+		counts[base] = n + 1
+		parent.set_meta(&"name_counts", counts)
+		node.name = base + str(n)
+	parent.add_child(node)
+
+
 var shown_world := ""  # the world on show (its file): what is drawn may go by it (an affix's wall)
+
+
 func _show_native_world(name: String) -> void:
 	var g := _native_game()
 	if g == null:
@@ -1189,7 +1207,7 @@ func _show_native_world(name: String) -> void:
 			continue
 		piece.transform = Transform3D(_basis_of(s["rotation"]), s["position"])
 		piece.name = String(s.get("scene", s.get("appearance", "Scene"))).get_file().get_basename()
-		root.add_child(piece, true)  # a scene placed twice: its name and a number
+		add_named(root, piece)  # a scene placed twice: its name and a number
 		for mi: MeshInstance3D in ModelLoader.find_all(piece, "MeshInstance3D"):
 			fade_parts.append(mi)  # its bounds measured once it stands in the tree (_fade_between)
 		terrain += 1
@@ -1332,7 +1350,7 @@ func _show_native_world(name: String) -> void:
 		piece.set_meta("actor", actor)
 		piece.set_meta("app", app)
 		piece.set_meta("creature", actor_apps[actor][4])  # a monster or a critter
-		root.add_child(piece, true)  # its actor's name; the second and later ones numbered (Name2)
+		add_named(root, piece)  # its actor's name; the second and later ones numbered (Name2)
 		entry["piece"] = piece
 		if (actor_apps[actor][11] or actor_apps[actor][12] == BossLib.GIZMO_BOSS_PORTAL) and not actor_apps[actor][10] \
 				and not String(m.get("quest_range", "")).is_empty():
@@ -1945,7 +1963,7 @@ func _place_game_lights(g: Object, root: Node3D, markers: Array) -> int:
 		if light == null:
 			continue
 		light.transform = Transform3D(_basis_of(m["rotation"]), m["position"])
-		root.add_child(light, true)
+		add_named(root, light)
 		made.append(light)
 	if not made.is_empty():
 		var box := CheckBox.new()

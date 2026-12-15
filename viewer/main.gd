@@ -2018,7 +2018,7 @@ func _place_navigation(g: Object, root: Node3D, scenes: Array) -> String:
 	var t0 := Time.get_ticks_msec()
 	var read: Dictionary = _while_loading(func() -> Dictionary:
 		var navs := []
-		var collision := PackedVector3Array()
+		var collision := []  # [transform, mesh name, triangles]: a scene's collision, placed as the scene is
 		var no_nav := 0
 		var phm_cache := {}
 		for s: Dictionary in scenes:
@@ -2033,12 +2033,11 @@ func _place_navigation(g: Object, root: Node3D, scenes: Array) -> String:
 			if not phm.is_empty():
 				if not phm_cache.has(phm):
 					phm_cache[phm] = g.call("collision_triangles", phm)
-				for v: Vector3 in phm_cache[phm]:
-					collision.append(xf * v)
+				collision.append([xf, phm, phm_cache[phm]])
 		var map := WalkMap.new()
 		map.build(navs)
 		return {"map": map, "collision": collision, "no_nav": no_nav}, 0.94)
-	var collision: PackedVector3Array = read["collision"]
+	var collision: Array = read["collision"]
 	var no_nav := int(read["no_nav"])
 	walk_map = read["map"]
 	vendor_stocks.clear()  # the vendors' goods are rolled anew with each world built (ours)
@@ -2054,18 +2053,30 @@ func _place_navigation(g: Object, root: Node3D, scenes: Array) -> String:
 		root.add_child(ground)
 		_overlay_box("Walkable squares (%d)" % walk_map.heights.size(), ground)
 	if not collision.is_empty():
-		var arrays := []
-		arrays.resize(Mesh.ARRAY_MAX)
-		arrays[Mesh.ARRAY_VERTEX] = collision
-		var mesh := ArrayMesh.new()
-		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
-		var walls := MeshInstance3D.new()
+		var walls := Node3D.new()
 		walls.name = "Collision"
-		walls.mesh = mesh
-		walls.material_override = _overlay_material(Color(1.0, 0.2, 0.15, 0.3))
 		walls.visible = false
+		var meshes := {}  # mesh name -> its ArrayMesh, shared by the scenes that use it
+		var material := _overlay_material(Color(1.0, 0.2, 0.15, 0.3))
+		var count := 0
+		for c: Array in collision:
+			var tris: PackedVector3Array = c[2]
+			if tris.size() < 3:
+				continue
+			if not meshes.has(c[1]):
+				var arrays := []
+				arrays.resize(Mesh.ARRAY_MAX)
+				arrays[Mesh.ARRAY_VERTEX] = tris
+				meshes[c[1]] = ArrayMesh.new()
+				(meshes[c[1]] as ArrayMesh).add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+			var part := MeshInstance3D.new()
+			part.mesh = meshes[c[1]]
+			part.transform = c[0]
+			part.material_override = material
+			walls.add_child(part)
+			count += tris.size() / 3
 		root.add_child(walls)
-		_overlay_box("Collision (%d triangles)" % (collision.size() / 3), walls)
+		_overlay_box("Collision (%d triangles)" % count, walls)
 	physics.set_world_collision(collision, root)  # the floor and walls of what falls
 	if not walk_map.is_empty():
 		_place_walker(g, root)

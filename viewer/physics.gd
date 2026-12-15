@@ -73,24 +73,36 @@ func clear() -> void:
 	world_body = null
 
 
-## The scenes' collision triangles (game space, three points each) as the world's floor and walls,
-## under `parent` (a node in game space).
-func set_world_collision(triangles: PackedVector3Array, parent: Node3D) -> void:
+## The scenes' collision as the world's floor and walls, under `parent` (a node in game space): `pieces`
+## [transform, mesh name, triangles (three points each, in the mesh's own space)], one per placed scene.
+## A mesh is made a shape once and placed by each scene's transform, not copied point by point: the
+## Bogs' million triangles as one shape took seconds to build.
+func set_world_collision(pieces: Array, parent: Node3D) -> void:
 	if is_instance_valid(world_body):
 		world_body.queue_free()
 	world_body = null
-	if triangles.size() < 3:
+	var body := StaticBody3D.new()
+	body.name = "PhysicsWorld"
+	body.collision_layer = WORLD_LAYER
+	body.collision_mask = 0
+	var shapes := {}  # mesh name -> its shape
+	for p: Array in pieces:
+		var tris: PackedVector3Array = p[2]
+		if tris.size() < 3:
+			continue
+		if not shapes.has(p[1]):
+			var shape := ConcavePolygonShape3D.new()
+			shape.backface_collision = true
+			shape.set_faces(tris)
+			shapes[p[1]] = shape
+		var holder := CollisionShape3D.new()
+		holder.shape = shapes[p[1]]
+		holder.transform = p[0]
+		body.add_child(holder)
+	if shapes.is_empty():
+		body.free()
 		return
-	var shape := ConcavePolygonShape3D.new()
-	shape.backface_collision = true
-	shape.set_faces(triangles)
-	var holder := CollisionShape3D.new()
-	holder.shape = shape
-	world_body = StaticBody3D.new()
-	world_body.name = "PhysicsWorld"
-	world_body.collision_layer = WORLD_LAYER
-	world_body.collision_mask = 0
-	world_body.add_child(holder)
+	world_body = body
 	parent.add_child(world_body)
 	space = parent
 

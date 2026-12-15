@@ -2764,13 +2764,20 @@ Dictionary D3Game::particle_info(const String &name) {
 		d["has_block"] = t.has_block;
 		d["mode"] = t.mode;
 		d["uv_scale"] = Vector2(t.uv_scale[0], t.uv_scale[1]);
-		d["scroll_min"] = Vector2(t.scroll_min[0], t.scroll_min[1]);
-		d["scroll_max"] = Vector2(t.scroll_max[0], t.scroll_max[1]);
-		d["rotation"] = Vector2(t.rotation[0], t.rotation[1]);
-		d["first_frame"] = t.first_frame;
-		d["last_frame"] = t.last_frame;
+		d["uv_start"] = Vector2(t.uv_start[0], t.uv_start[1]);
+		d["uv_random_start"] = Vector2(t.uv_random_start[0], t.uv_random_start[1]);
+		d["uv_speed"] = Vector2(t.uv_speed[0], t.uv_speed[1]);
+		d["uv_speed_random"] = Vector2(t.uv_speed_random[0], t.uv_speed_random[1]);
+		d["uv_clamp"] = t.uv_clamp;
+		d["rotation_start"] = t.rotation_start;
+		d["rotation_speed"] = t.rotation_speed;
+		d["rotation_speed_random"] = t.rotation_speed_random;
+		d["start_frame"] = t.start_frame;
+		d["start_frame_random"] = t.start_frame_random;
 		d["frame_rate"] = t.frame_rate;
 		d["frame_rate_random"] = t.frame_rate_random;
+		d["frame_loop"] = t.frame_loop;
+		d["game_clock"] = t.game_clock;
 		textures.push_back(d);
 	}
 	out["textures"] = textures;

@@ -1,17 +1,17 @@
 extends Node3D
 ## One of the game's particle systems (a .prt read by D3Game.particle_info, d3sno's render view), run and
-## drawn by our own simulation of what d3sno describes (70_particles.md, much of it INFERRED there):
+## drawn by the native D3Particles as d3sno describes the game doing it (70_particles.md PA7, PA10):
 ##
-## - system curves run over the system's time / its duration (wrapping when infinite); spawn rate in
-##   particles per second, or with none a burst of system_count at the start of each run;
-## - at spawn a particle draws its lifetime, its start size and its place in the emitter (a disc of the
-##   radius curve, the height curve upward, the box curve; else the system's origin);
-## - particle curves run over its age / its lifetime: colour, opacity (x the system's), size (x start size
-##   x system scale), stretch, roll and roll speed, position offset, velocity and acceleration (world and
-##   relative to the system), swirl about the cylinder axis;
-## - each curve's value is lerp(min, max, r) with r drawn once per particle (system curves: once per run);
-## - the card faces as ParticleFacing names say (camera, flat, upright), shows its flipbook frame and blends
-##   as the shader map's name says (additive, alpha, premultiplied, subtractive; distortion is not drawn).
+## - each curve draws its own r per particle (system curves: once per system), shaped by its distribution;
+##   its time is age / its axis's duration, wrapping inside its loop;
+## - spawn rate in particles per second, the count kept alive as a minimum; the emitter's shape by its code
+##   (sphere, upper half-sphere, ring with a height range, box between two corners, the owner's mesh);
+## - motion: world and relative velocity, acceleration, position curves' change, out from the origin
+##   (sphere), out from and about the cylinder axis, towards the attractor; roll and roll speed;
+## - the flipbook from the texture's animation block: a start frame (with a random extra), a rate, loop or
+##   once; UV scroll, clamp and turn from it (mode 2);
+## - the card faces as ParticleFacing names say (camera, flat, upright), blends as the shader map's name
+##   says (additive, alpha, premultiplied, subtractive; distortion is not drawn).
 ##
 ## Lengths are the game's units (the system node sits in the game's z-up space).
 
@@ -30,7 +30,6 @@ const SOFT_RANGE := 2.0                   # how near what is behind a soft card 
 const SLOT_DIFFUSE := 1
 const SLOT_ALPHA := 19
 const NEAR := 120.0                       # the reach when the viewer sets none
-const RANDOM_FRAME := -1.0                # the frame rate that tells the simulation: one random frame each
 
 static var shaders := {}                  # blend render mode -> Shader
 static var tinting := {}                  # alpha texture -> whether it is coloured (tinted_mask)
@@ -43,9 +42,6 @@ var info: Dictionary
 var sim: Object                           # D3Particles: the simulation, native
 var multimesh: MultiMesh
 var frame_count := 1
-var frame_rate := 0.0
-var first_frame := 0
-var last_frame := 0
 
 
 ## The shader map's name split into d3sno particle.blend_tokens: blend, alpha and colour multipliers.
@@ -208,33 +204,45 @@ func setup(data: Dictionary, tokens: Dictionary, albedo: Array, mask: Array) -> 
 	material.set_shader_parameter("colour_multiplier", float(tokens["colour_multiplier"]))
 	var albedo_name: String = albedo[2] if albedo.size() > 2 else ""
 	var mask_name: String = mask[2] if mask.size() > 2 else ""
+	var flip := {}  # the flipbook's animation block (mode 3), for the simulation
 	for t: Dictionary in data["textures"]:
 		if not bool(t["has_block"]) or String(t["texture"]).is_empty():
 			continue
 		var scale: Vector2 = t["uv_scale"]
 		scale = Vector2(scale.x if scale.x != 0.0 else 1.0, scale.y if scale.y != 0.0 else 1.0)
-		var scroll: Vector2 = ((t["scroll_min"] as Vector2) + (t["scroll_max"] as Vector2)) / 2.0
+		# mode 2 moves the UV (d3sno PA7): a start offset (or a random one), a speed of base + r x random
+		# extra (r drawn once: here once for the system), wrapped or clamped; a start turn and a turn speed
+		var moving := int(t["mode"]) == 2
+		var start: Vector2 = t["uv_start"]
+		var random_start: Vector2 = t["uv_random_start"]
+		start = Vector2(randf() if random_start.x != 0.0 else start.x, randf() if random_start.y != 0.0 else start.y)
+		var speed := Vector2.ZERO
+		var turn := Vector2(float(t["rotation_start"]), 0.0)
+		if moving:
+			speed = (t["uv_speed"] as Vector2) + randf() * (t["uv_speed_random"] as Vector2)
+			turn.y = float(t["rotation_speed"]) + randf() * float(t["rotation_speed_random"])
 		var flipbook: bool = t["texture"] == (mask_name if on_mask else albedo_name)
-		if flipbook:
-			first_frame = int(t["first_frame"])
-			last_frame = int(t["last_frame"])
-			frame_rate = float(t["frame_rate"])
-			# a sheet of variants without a rate ("random" or "smoke" sheets: fog, smoke; every weather's
-			# particle: rain, sand, spores, dust): each card one frame, drawn at random and kept (ours:
-			# stepping through it over the life made a card change its shape at once, as if it went out
-			# in one place and came in another)
-			var sheet := String(t["texture"]).to_lower()
-			if frame_rate == 0.0 and (sheet.contains("random") or sheet.contains("smoke") or bool(data.get("hold_frames", false))):
-				frame_rate = RANDOM_FRAME
+		if flipbook and int(t["mode"]) == 3:
+			flip = {"start": int(t["start_frame"]), "start_random": int(t["start_frame_random"]),
+					"rate": float(t["frame_rate"]), "rate_random": float(t["frame_rate_random"]),
+					"loop": bool(t["frame_loop"])}
+		var prefix := ""
 		if t["texture"] == albedo_name:
-			material.set_shader_parameter("uv_scale", scale)
-			material.set_shader_parameter("scroll", scroll)
+			prefix = ""
 		elif t["texture"] == mask_name and not on_mask:
-			material.set_shader_parameter("mask_uv_scale", scale)
-			material.set_shader_parameter("mask_scroll", scroll)
-	if last_frame <= first_frame and frame_count > 1:
-		first_frame = 0
-		last_frame = frame_count - 1
+			prefix = "mask_"
+		else:
+			continue
+		material.set_shader_parameter(prefix + "uv_scale", scale)
+		material.set_shader_parameter(prefix + "scroll", speed)
+		material.set_shader_parameter(prefix + "scroll_start", start)
+		material.set_shader_parameter(prefix + "scroll_clamp", bool(t["uv_clamp"]))
+		material.set_shader_parameter(prefix + "uv_turn", turn)
+	# a weather's sheets (weather.gd's hold_frames) when the block gives no random start: one frame each,
+	# drawn at random and kept (ours)
+	if bool(data.get("hold_frames", false)) and float(flip.get("rate", 0.0)) == 0.0 and int(flip.get("start_random", 0)) == 0:
+		flip["start_random"] = frame_count - 1
+	flip["frames"] = frame_count
 	multimesh = MultiMesh.new()
 	multimesh.transform_format = MultiMesh.TRANSFORM_3D
 	multimesh.use_colors = true
@@ -251,7 +259,7 @@ func setup(data: Dictionary, tokens: Dictionary, albedo: Array, mask: Array) -> 
 	draw.custom_aabb = AABB(Vector3.ONE * -60.0, Vector3.ONE * 120.0)  # cards move in the shader
 	add_child(draw)
 	sim = ClassDB.instantiate("D3Particles")
-	sim.call("setup", data, frame_count, first_frame, last_frame, frame_rate, MAX_PARTICLES)
+	sim.call("setup", data, flip, MAX_PARTICLES)
 	sim.call("set_arrow", facing in ARROW_FACINGS)
 
 

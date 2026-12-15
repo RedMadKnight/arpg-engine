@@ -1,10 +1,12 @@
 // D3Particles: the simulation of one game particle system for viewer/particle_system.gd, in C++ for speed.
-// It runs the curves D3Game.particle_info gives (d3sno's render view) as the viewer's own reading of
-// d3sno's description (70_particles.md) and fills a MultiMesh buffer: per card a transform (size as its
-// scale), a colour (opacity in alpha) and custom data (roll, stretch, flipbook frame, 0).
+// It runs the curves D3Game.particle_info gives (d3sno's render view) as d3sno's description says the game
+// does (70_particles.md PA10: the draw of each curve, its time and loop, spawning, emitter shapes, motion,
+// roll, the flipbook) and fills a MultiMesh buffer: per card a transform (size as its scale), a colour
+// (opacity in alpha) and custom data (roll, stretch, flipbook frame, 0).
 //
 //   var sim := D3Particles.new()
-//   sim.setup(info, frame_count, first_frame, last_frame, frame_rate, 200)
+//   sim.setup(info, {"frames": 4, "start": 0, "start_random": 3, "rate": 24.0, "rate_random": 0.0,
+//           "loop": true}, 200)
 //   sim.step(delta); multimesh.buffer = sim.buffer(); multimesh.visible_instance_count = sim.count()
 #pragma once
 
@@ -13,6 +15,7 @@
 #include <godot_cpp/variant/packed_float32_array.hpp>
 #include <godot_cpp/variant/packed_vector3_array.hpp>
 
+#include <cstdint>
 #include <random>
 #include <string>
 #include <vector>
@@ -23,7 +26,9 @@ class D3Particles : public RefCounted {
 	GDCLASS(D3Particles, RefCounted)
 
 public:
-	void setup(const Dictionary &info, int frame_count, int first_frame, int last_frame, float frame_rate, int max_particles);
+	// flipbook: the texture's frame count ("frames") and its animation block's start, start_random, rate,
+	// rate_random (frames per second) and loop (PA7); {} for a still card.
+	void setup(const Dictionary &info, const Dictionary &flipbook, int max_particles);
 	void step(float dt);
 	// Emits from these triangles (three points each, in the system's space): the owner's mesh, for the
 	// emitter types d3sno finds naming a part of it (6, 7, 11). Picked by area.
@@ -45,36 +50,51 @@ private:
 	};
 	struct Curve {
 		int width = 0;  // 0: not in the file
+		int distribution = 0;  // DistributionFunction: how r is drawn (PA10.1)
+		float loop_start = 0, loop_end = 1, gain = 1;  // gain: at_one when a scalar function is set (no game state)
 		std::vector<Node> nodes;
-		void sample(float u, float r, float *out) const;
-		float scalar(float u, float r, float fallback) const;
-	};
-	struct Part {
-		float pos[3] = {}, vel[3] = {};
-		float age = 0, life = 1, r = 0, start = 1, roll = 0;
-		float dir[3] = { 0, 0, 1 };  // the way it last moved
+		float time(float x) const;  // the curve's time for x = age / its axis's duration (loop, PA10.1)
+		void sample(float x, const float *r, float *out) const;  // r: one draw per component
+		float scalar(float x, const float *r, float fallback) const;
 	};
 	enum Key {
 		EMITTER_RADIUS, EMITTER_HEIGHT, EMITTER_BOX, SYSTEM_SCALE, SYSTEM_COUNT, SYSTEM_ALPHA, PARTICLE_DURATION,
 		INITIAL_SCALE, SPAWN_RATE, COLOR, ALPHA, SCALE, STRETCH, ANGLE, ANGULAR_VELOCITY, CYL_RADIAL_VEL,
 		CYL_ANGLE_VEL, CART_POS, CART_VEL, CART_ACC, REL_POS, REL_VEL, INIT_SOURCE_VEL, INIT_WORLD_VEL,
-		SPHERE_RADIAL_VEL, KEY_COUNT
+		SPHERE_RADIAL_VEL, CYL_AXIS, CYL_RADIAL_POS, SPHERE_RADIAL_POS, REL_ACC, ATTRACTOR_VEL, ATTRACTOR_POS,
+		KEY_COUNT
+	};
+	struct Part {
+		float pos[3] = {}, vel[3] = {};
+		float age = 0, life = 1, start = 1, roll = 0;
+		float dir[3] = { 0, 0, 1 };  // the way it last moved
+		float across[3] = { 1, 0, 0 };  // its way out from the cylinder axis, drawn at spawn
+		float r[KEY_COUNT][3] = {};  // each curve's own draw (three for a vector)
+		float last[KEY_COUNT][3] = {};  // position curves' last value: their change moves it
+		float frame = 0, frame_rate = 0;  // flipbook position and speed (frames per second)
 	};
 	static const char *const KEY_NAMES[KEY_COUNT];
 
 	float rand01() { return std::uniform_real_distribution<float>(0.0f, 1.0f)(rng_); }
-	float system_u() const;
-	void spawn(float u);
+	void draw(float (*r)[3]);
+	float system_x() const { return duration_ > 0 ? float(time_ / duration_) : 0.0f; }
+	void spawn(float sx, int k, int n);
+	void delta(Part &p, int key, float a, float *out);
 
 	Curve curves_[KEY_COUNT];
 	std::vector<float> tris_;  // 9 floats a triangle
 	std::vector<float> area_sum_;  // running area, for picking by area
 	std::vector<Part> parts_;
 	std::mt19937 rng_{ 12345 };
-	float duration_ = 1, time_ = 0, carry_ = 0, run_r_ = 0.5f;
-	bool infinite_ = true, burst_done_ = false, arrow_ = false;
-	int max_ = 200, frames_ = 1, first_ = 0, last_ = 0;
-	float frame_rate_ = 0, prepump_ = 0;
+	float sr_[KEY_COUNT][3] = {};  // the system's draws
+	double time_ = 0;
+	float duration_ = 1, carry_ = 0, carry_angle_ = 0;  // carry_angle_: shape 9's start angle this frame
+	bool infinite_ = true, arrow_ = false, attract_world_ = false, launch_spin_ = false;
+	int max_ = 200, emitter_ = 1, walk_ = 0;
+	int frames_ = 1, start_frame_ = 0, start_random_ = 0;
+	float frame_rate_ = 0, frame_rate_random_ = 0;
+	bool frame_loop_ = false;
+	float prepump_ = 0;
 };
 
 }  // namespace godot

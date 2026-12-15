@@ -1491,18 +1491,34 @@ Particle markers (type 7, group 27 Particle) show the game's own particle system
 (`native/src/d3/particle.cpp`, `D3Game.particle_info`) ports d3sno's particle reader (`particle.py`, its
 render view, and the particle rows of `layouts.tsv`) for Switch and x360; PS3 files (another layout) are
 refused for now. It gives the file's kind, flags (bit 0: runs for ever), duration, outro and prepump in
-seconds, shader map, facing, emitter type, textures (with the 144-byte animation block: UV scale,
-scroll, rotation, flipbook first and last frame and rate) and its curves by d3sno's names (spawn rate,
-count, lifetime, colour, opacity, size, stretch, roll, motion), values in seconds and per second, as
-nodes of [time, min, max]. `D3Game.texture_info` gives a texture's flipbook frames (d3sno `texture.py`:
-the count at 0x220, 20-byte frames). How a system moves is our own simulation of d3sno's description
-(`70_particles.md`, much of it marked inferred there), run natively (`D3Particles`) and drawn by
-`viewer/particle_system.gd` as one MultiMesh of cards (`viewer/particle.gdshader`):
-- system curves run over the system's time and particle curves over a particle's age;
-- each value is drawn between a node's min and max once per particle;
-- a sheet of variants without a flipbook rate (a "random" or "smoke" sheet: `g_smoke_random` of the
-  fog, `smoke2`; and every weather's particle: rain, sand, spores, dust) gives each card one frame at
-  random, kept for its life (ours: stepping through the frames made a card change shape at once);
+seconds, shader map, facing, emitter type, textures (with the 144-byte animation block as d3sno reads it
+from the game's code, `70_particles.md` PA7: mode, UV scale, start offsets and their random flags, scroll
+speed base and random extra, clamp, UV turn, flipbook start frame and its random extra, rate base and
+random extra, loop or once) and its curves by d3sno's names (spawn rate, count, lifetime, colour,
+opacity, size, stretch, roll, motion), values in seconds and per second, as nodes of [time, min, max].
+`D3Game.texture_info` gives a texture's flipbook frames (d3sno `texture.py`: the count at 0x220, 20-byte
+frames). How a system moves follows d3sno's reading of the game's code (`70_particles.md` PA10), run
+natively (`D3Particles`) and drawn by `viewer/particle_system.gd` as one MultiMesh of cards
+(`viewer/particle.gdshader`):
+- each curve draws its own r per particle (system curves once per system), shaped by its distribution
+  (uniform, low, mid, high and their smooth kinds); a vector draws one per component; its time is age
+  over its axis's duration, wrapping inside its loop;
+- the spawn rate adds particles, and the count is kept alive as a minimum (1 when absent); new
+  particles are made after the old have moved, so a one-tick particle shows for a frame; a lifetime is
+  one tick when the file gives none;
+- the emitter's shape by its code: sphere spread evenly over its radius range, its upper half, a level
+  ring in the radius range with a height range, the same at even angles, a box between two corners, the
+  owner's mesh (at random, or its points in order); a mesh shape with no mesh given (an effect standing
+  on its own) uses its radius range as a ring (ours);
+- motion: world and relative velocity and acceleration, position curves' change, out from the origin
+  (sphere radial speed and distance), out from and about the cylinder axis, towards the origin when the
+  attractor's speed is in world units (flag bit 30); roll and its speed, a random start roll with flag
+  bit 12;
+- the flipbook: each card starts on the start frame plus a random whole number up to the block's extra
+  (the "random" sheets: one frame each, kept, as they have no rate), plays at its rate over all the
+  texture's frames, looping or stopping on the last; a weather's sheets with no random start in the data
+  still get one at random (ours); the UV of mode 2 moves from its start offset at its speed, wrapped or
+  clamped, and turns (about the card's middle: ours);
 - the blend comes from the shader map's name (additive, alpha, premultiplied, subtractive; heat
   distortions are not drawn);
 - the emitter types d3sno finds naming a part of the owner's mesh (6, 7, 11) emit from the owner's
@@ -1539,9 +1555,9 @@ editor's placeholder grey). Cards face as `nFacing` says, by our reading of its 
 - cylinder and camera-locked-XY: upright;
 - spiky ball: a spike along its way out, turned to the camera (Tempest Rush's smoke at the feet).
 
-A particle moves out from the system's origin at its sphere radial speed
-(`ext_motion_sphere_radial_vel`, by its name only; one at the origin goes a level way of its own).
-Before, those cards stayed where they were made and stood in a pile: a rectangle of smoke.
+A particle moves out from the system's origin at its sphere radial speed (`ext_motion_sphere_radial_vel`;
+one at the origin goes the way chosen at its spawn). Before, those cards stayed where they were made and
+stood in a pile: a rectangle of smoke.
 
 A card has its texture frame's proportions (a 32x128 ray four times as long as wide) and grows from
 its bottom edge when the file has flag bit 7 (bottom-aligned). Soft particles (the map's name says

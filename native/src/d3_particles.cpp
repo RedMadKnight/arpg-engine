@@ -3,6 +3,7 @@
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/variant/array.hpp>
 #include <godot_cpp/variant/color.hpp>
+#include <godot_cpp/variant/vector2.hpp>
 #include <godot_cpp/variant/vector3.hpp>
 
 #include <algorithm>
@@ -10,17 +11,74 @@
 
 namespace godot {
 
+namespace {
+
+const float TAU = 6.2831853f;
+const uint32_t ATTRACTOR_VEL_WORLD_SPACE = 1u << 30;  // d3sno PA10.3
+const uint32_t RANDOM_LAUNCH_SPIN = 1u << 12;
+
+// d3sno PA10.1: the distribution turns a uniform u into r (clamped to 0..1).
+float distribute(float u, int distribution) {
+	const float v = u - 0.5f;
+	float r = u;
+	switch (distribution) {
+		case 1: r = u * u; break;
+		case 2: r = 0.5f + (v < 0 ? -2.0f : 2.0f) * v * v; break;
+		case 3: r = 1.0f - u * u; break;
+		case 4: r = v < 0 ? 2.0f * v * v : 1.0f - 2.0f * v * v; break;
+		case 5: r = 1.0f - std::sqrt(u); break;
+		case 6: {
+			const float s = 0.5f * std::sqrt(2.0f * std::fabs(v));
+			r = v < 0 ? s : 1.0f - s;
+			break;
+		}
+		case 7: r = std::sqrt(u); break;
+		case 8: {
+			const float s = 0.5f * std::sqrt(2.0f * std::fabs(v));
+			r = v < 0 ? 0.5f - s : 0.5f + s;
+			break;
+		}
+		default: break;
+	}
+	return std::clamp(r, 0.0f, 1.0f);
+}
+
+void rotate_about(float *p, const float *axis, float angle) {  // Rodrigues, axis a unit vector
+	const float c = std::cos(angle), s = std::sin(angle);
+	const float d = axis[0] * p[0] + axis[1] * p[1] + axis[2] * p[2];
+	const float x[3] = { axis[1] * p[2] - axis[2] * p[1], axis[2] * p[0] - axis[0] * p[2], axis[0] * p[1] - axis[1] * p[0] };
+	for (int k = 0; k < 3; k++) {
+		p[k] = p[k] * c + x[k] * s + axis[k] * d * (1 - c);
+	}
+}
+
+}  // namespace
+
 const char *const D3Particles::KEY_NAMES[KEY_COUNT] = {
 	"emitter_radius", "emitter_height", "emitter_box_extents", "system_scale", "system_count", "system_alpha",
 	"particle_duration", "initial_scale", "system_spawn_rate", "particle_color", "particle_alpha", "particle_scale",
 	"particle_stretch", "angular_position", "angular_velocity", "motion_cylinder_radial_vel",
 	"motion_cylinder_angle_vel", "motion_cartesian_pos", "motion_cartesian_vel", "motion_cartesian_acc",
 	"motion_relative_cartesian_pos", "motion_relative_cartesian_vel", "ext_initial_source_relative_velocity",
-	"ext_initial_world_relative_velocity", "ext_motion_sphere_radial_vel",
+	"ext_initial_world_relative_velocity", "ext_motion_sphere_radial_vel", "motion_cylinder_axis",
+	"ext_motion_cylinder_radial_pos", "ext_motion_sphere_radial_pos", "ext_motion_relative_cartesian_acc",
+	"ext_motion_attractor_vel", "ext_motion_attractor_pos",
 };
 
-// Each node's min and max lerped separately between nodes (held past the last), then lerp(min, max, r).
-void D3Particles::Curve::sample(float u, float r, float *out) const {
+// d3sno PA10.1: t = x until the loop's end, then it wraps inside [loop start, loop end].
+float D3Particles::Curve::time(float x) const {
+	if (x <= loop_end) {
+		return std::max(x, 0.0f);
+	}
+	if (loop_end > loop_start) {
+		return loop_start + std::fmod(x - loop_start, loop_end - loop_start);
+	}
+	return loop_end;
+}
+
+// Each node's min and max lerped separately between nodes (held past the last), then min + r x (max - min).
+void D3Particles::Curve::sample(float x, const float *r, float *out) const {
+	const float u = time(x);
 	const Node *a = &nodes[0], *b = &nodes[0];
 	float k = 0;
 	if (u > nodes[0].t) {
@@ -37,21 +95,21 @@ void D3Particles::Curve::sample(float u, float r, float *out) const {
 	for (int i = 0; i < width; i++) {
 		float lo = a->lo[i] + (b->lo[i] - a->lo[i]) * k;
 		float hi = a->hi[i] + (b->hi[i] - a->hi[i]) * k;
-		out[i] = lo + (hi - lo) * r;
+		// a vector draws one r per component; a colour (not said) one for all four
+		out[i] = (lo + (hi - lo) * r[width == 3 ? i : 0]) * gain;
 	}
 }
 
-float D3Particles::Curve::scalar(float u, float r, float fallback) const {
+float D3Particles::Curve::scalar(float x, const float *r, float fallback) const {
 	if (width == 0 || nodes.empty()) {
 		return fallback;
 	}
 	float v;
-	sample(u, r, &v);
+	sample(x, r, &v);
 	return v;
 }
 
-void D3Particles::setup(const Dictionary &info, int frame_count, int first_frame, int last_frame, float frame_rate,
-		int max_particles) {
+void D3Particles::setup(const Dictionary &info, const Dictionary &flipbook, int max_particles) {
 	Dictionary curves = info.get("curves", Dictionary());
 	for (int k = 0; k < KEY_COUNT; k++) {
 		curves_[k] = Curve();
@@ -59,7 +117,15 @@ void D3Particles::setup(const Dictionary &info, int frame_count, int first_frame
 		if (c.get_type() != Variant::DICTIONARY) {
 			continue;
 		}
-		Array nodes = Dictionary(c).get("nodes", Array());
+		Dictionary cd = c;
+		Vector2 loop = cd.get("loop", Vector2(0, 1));
+		curves_[k].loop_start = loop.x;
+		curves_[k].loop_end = loop.y;
+		curves_[k].distribution = int(cd.get("distribution", 0));
+		if (int(cd.get("scalar_function", 0)) != 0) {
+			curves_[k].gain = float(cd.get("at_one", 1.0));  // the game input taken as 1 (PA2)
+		}
+		Array nodes = cd.get("nodes", Array());
 		for (int i = 0; i < nodes.size(); i++) {
 			Array n = nodes[i];
 			Node node;
@@ -88,17 +154,33 @@ void D3Particles::setup(const Dictionary &info, int frame_count, int first_frame
 	}
 	duration_ = std::max(float(info.get("duration", 1.0)), 1.0f / 60);
 	infinite_ = bool(info.get("infinite", true));
-	frames_ = std::max(frame_count, 1);
-	first_ = first_frame;
-	last_ = last_frame;
-	frame_rate_ = frame_rate;
+	const uint32_t flags = uint32_t(int64_t(info.get("flags", 0)));
+	attract_world_ = flags & ATTRACTOR_VEL_WORLD_SPACE;
+	launch_spin_ = flags & RANDOM_LAUNCH_SPIN;
+	emitter_ = int(info.get("emitter_type", 1));
+	frames_ = std::max(int(flipbook.get("frames", 1)), 1);
+	start_frame_ = std::clamp(int(flipbook.get("start", 0)), 0, frames_ - 1);
+	start_random_ = std::max(int(flipbook.get("start_random", 0)), 0);
+	frame_rate_ = float(flipbook.get("rate", 0.0));
+	frame_rate_random_ = float(flipbook.get("rate_random", 0.0));
+	frame_loop_ = bool(flipbook.get("loop", false));
 	max_ = std::max(max_particles, 1);
 	rng_.seed(uint32_t(int64_t(info.get("handle", 0))) * 2654435761u + uint32_t(std::rand()));
-	run_r_ = rand01();
+	draw(sr_);
 	parts_.clear();
-	time_ = carry_ = 0;
-	burst_done_ = false;
+	time_ = 0;
+	carry_ = 0;
+	walk_ = 0;
 	prepump_ = float(info.get("prepump", 0.0));
+}
+
+// One draw per curve and component, each turned by the curve's distribution (PA10.1).
+void D3Particles::draw(float (*r)[3]) {
+	for (int k = 0; k < KEY_COUNT; k++) {
+		for (int i = 0; i < 3; i++) {
+			r[k][i] = distribute(rand01(), curves_[k].distribution);
+		}
+	}
 }
 
 void D3Particles::prepump() {
@@ -126,89 +208,133 @@ void D3Particles::set_emitter_triangles(const PackedVector3Array &points) {
 	}
 }
 
-float D3Particles::system_u() const {
-	if (infinite_) {
-		return std::fmod(time_, duration_) / duration_;
-	}
-	return std::clamp(time_ / duration_, 0.0f, 1.0f);
-}
-
-void D3Particles::spawn(float u) {
+// A new particle at system time sx; the k-th of n spawned this frame (shape 9 spreads them at even angles).
+void D3Particles::spawn(float sx, int k, int n) {
 	if (int(parts_.size()) >= max_) {
 		return;
 	}
 	Part p;
-	p.r = rand01();
-	p.life = std::max(curves_[PARTICLE_DURATION].scalar(u, p.r, 1.0f), 0.05f);
-	if (!area_sum_.empty()) {  // a point on the owner's mesh
-		float pick = rand01() * area_sum_.back();
-		size_t t = std::min(size_t(std::lower_bound(area_sum_.begin(), area_sum_.end(), pick) - area_sum_.begin()),
-				area_sum_.size() - 1);
-		float s = rand01(), q = rand01();
-		if (s + q > 1) { s = 1 - s; q = 1 - q; }
-		const float *v = &tris_[t * 9];
-		for (int k = 0; k < 3; k++) {
-			p.pos[k] = v[k] + (v[3 + k] - v[k]) * s + (v[6 + k] - v[k]) * q;
+	draw(p.r);
+	// lifetime (1 tick when absent), at least one tick (PA10.4)
+	p.life = std::max(curves_[PARTICLE_DURATION].scalar(sx, sr_[PARTICLE_DURATION], 1.0f / 60), 1.0f / 60);
+	// the emitter's shape (PA10.5): radius and height are ranges (their min and max), the box two corners
+	const float zero[3] = { 0, 0, 0 }, one[3] = { 1, 1, 1 };
+	float r_lo = curves_[EMITTER_RADIUS].scalar(sx, zero, 0.0f);
+	float r_hi = curves_[EMITTER_RADIUS].scalar(sx, one, 0.0f);
+	int shape = emitter_;
+	if ((shape == 6 || shape == 7 || shape == 11) && area_sum_.empty()) {
+		// the owner's mesh, but none given (an effect standing on its own): its radius range as a ring and
+		// its box, as if shape 5 and 8 (ours)
+		shape = curves_[EMITTER_BOX].width == 3 && !curves_[EMITTER_RADIUS].width ? 8 : 5;
+	}
+	switch (shape) {
+		case 4:
+		case 10: {  // sphere (10: its upper half), spread evenly over the area
+			float z = rand01() * 2 - 1, angle = rand01() * TAU;
+			if (shape == 10) z = std::fabs(z);
+			const float ring = std::sqrt(std::max(1 - z * z, 0.0f));
+			const float f = r_hi != 0 ? r_lo / r_hi : 0.0f;
+			const float d = r_hi * std::sqrt(f * f + rand01() * (1 - f * f));
+			p.pos[0] = std::cos(angle) * ring * d;
+			p.pos[1] = std::sin(angle) * ring * d;
+			p.pos[2] = z * d;
+			break;
 		}
-	}
-	float radius = curves_[EMITTER_RADIUS].scalar(u, p.r, 0.0f);
-	if (radius > 0) {
-		float angle = rand01() * 6.2831853f, d = std::sqrt(rand01()) * radius;
-		p.pos[0] = std::cos(angle) * d;
-		p.pos[1] = std::sin(angle) * d;
-	}
-	float height = curves_[EMITTER_HEIGHT].scalar(u, p.r, 0.0f);
-	if (height != 0) {
-		p.pos[2] += rand01() * height;
-	}
-	if (curves_[EMITTER_BOX].width == 3) {  // half or full extents is not known: full, centred
-		float box[3];
-		curves_[EMITTER_BOX].sample(u, p.r, box);
-		for (int i = 0; i < 3; i++) {
-			p.pos[i] += (rand01() - 0.5f) * box[i];
+		case 5:
+		case 9: {  // a level circle at a distance in the radius range, a height in the height range
+			float angle = rand01() * TAU;
+			if (shape == 9 && n > 0) {
+				if (k == 0) carry_angle_ = angle;
+				angle = carry_angle_ + TAU * float(k) / float(n);
+			}
+			const float d = r_lo + (r_hi - r_lo) * rand01();
+			p.pos[0] = std::cos(angle) * d;
+			p.pos[1] = std::sin(angle) * d;
+			const float h_lo = curves_[EMITTER_HEIGHT].scalar(sx, zero, 0.0f);
+			const float h_hi = curves_[EMITTER_HEIGHT].scalar(sx, one, 0.0f);
+			p.pos[2] = h_lo + (h_hi - h_lo) * rand01();
+			break;
 		}
+		case 8: {  // box between two corners
+			if (curves_[EMITTER_BOX].width == 3) {
+				float lo[3], hi[3];
+				curves_[EMITTER_BOX].sample(sx, zero, lo);
+				curves_[EMITTER_BOX].sample(sx, one, hi);
+				for (int i = 0; i < 3; i++) p.pos[i] = lo[i] + (hi[i] - lo[i]) * rand01();
+			}
+			break;
+		}
+		case 6:
+		case 7:
+		case 11: {  // the owner's mesh: a random point (11: its points in order)
+			if (area_sum_.empty()) break;
+			if (shape == 11) {
+				const size_t points = tris_.size() / 3;
+				const float *v = &tris_[(size_t(walk_++) % points) * 3];
+				for (int i = 0; i < 3; i++) p.pos[i] = v[i];
+				break;
+			}
+			float pick = rand01() * area_sum_.back();
+			size_t t = std::min(size_t(std::lower_bound(area_sum_.begin(), area_sum_.end(), pick) - area_sum_.begin()),
+					area_sum_.size() - 1);
+			float s = rand01(), q = rand01();
+			if (s + q > 1) { s = 1 - s; q = 1 - q; }
+			const float *v = &tris_[t * 9];
+			for (int i = 0; i < 3; i++) p.pos[i] = v[i] + (v[3 + i] - v[i]) * s + (v[6 + i] - v[i]) * q;
+			break;
+		}
+		default: break;  // 1: a point
 	}
-	float v[3];
-	for (int key : { CART_POS }) {
+	// position curves: their value at birth places it, their change afterwards moves it
+	for (int key : { CART_POS, REL_POS }) {
 		if (curves_[key].width == 3) {
-			curves_[key].sample(0, p.r, v);
-			for (int i = 0; i < 3; i++) p.pos[i] += v[i];
+			curves_[key].sample(0, p.r[key], p.last[key]);
+			for (int i = 0; i < 3; i++) p.pos[i] += p.last[key][i];
 		}
+	}
+	for (int key : { CYL_RADIAL_POS, SPHERE_RADIAL_POS, ATTRACTOR_POS, ANGLE }) {
+		p.last[key][0] = curves_[key].scalar(0, p.r[key], 0.0f);
 	}
 	for (int key : { INIT_SOURCE_VEL, INIT_WORLD_VEL }) {
 		if (curves_[key].width == 3) {
-			curves_[key].sample(u, p.r, v);
+			float v[3];
+			curves_[key].sample(sx, sr_[key], v);
 			for (int i = 0; i < 3; i++) p.vel[i] += v[i];
 		}
 	}
-	p.start = curves_[INITIAL_SCALE].scalar(u, p.r, 1.0f);
-	p.roll = curves_[ANGLE].scalar(0, p.r, 0.0f);
+	{  // a way out across the cylinder axis
+		float axis[3] = { 0, 0, 1 };
+		if (curves_[CYL_AXIS].width == 3) {
+			curves_[CYL_AXIS].sample(0, p.r[CYL_AXIS], axis);
+		}
+		float len = std::sqrt(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);
+		if (len < 1e-6f) { axis[0] = axis[1] = 0; axis[2] = len = 1; }
+		for (float &c : axis) c /= len;
+		float ref[3] = { 1, 0, 0 };
+		if (std::fabs(axis[0]) > 0.9f) { ref[0] = 0; ref[1] = 1; }
+		float x[3] = { axis[1] * ref[2] - axis[2] * ref[1], axis[2] * ref[0] - axis[0] * ref[2], axis[0] * ref[1] - axis[1] * ref[0] };
+		float xl = std::sqrt(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]);
+		for (int i = 0; i < 3; i++) p.across[i] = x[i] / xl;
+		rotate_about(p.across, axis, rand01() * TAU);
+	}
+	p.start = curves_[INITIAL_SCALE].scalar(sx, sr_[INITIAL_SCALE], 1.0f);
+	p.roll = p.last[ANGLE][0] + (launch_spin_ ? rand01() * TAU : 0.0f);
+	// the flipbook: start frame plus a random whole number up to start_random, its own rate (PA7)
+	p.frame = float(std::min(start_frame_ + int(rand01() * float(start_random_ + 1)), frames_ - 1));
+	p.frame_rate = frame_rate_ + rand01() * frame_rate_random_;
 	parts_.push_back(p);
+}
+
+// A scalar position curve's change since the last frame.
+void D3Particles::delta(Part &p, int key, float a, float *out) {
+	const float now = curves_[key].scalar(a, p.r[key], 0.0f);
+	*out = now - p.last[key][0];
+	p.last[key][0] = now;
 }
 
 void D3Particles::step(float dt) {
 	time_ += dt;
-	if (infinite_ && time_ >= duration_) {
-		time_ = std::fmod(time_, duration_);
-		run_r_ = rand01();
-		burst_done_ = false;
-	}
-	const float u = system_u();
-	if (infinite_ || time_ < duration_) {
-		if (curves_[SPAWN_RATE].width) {
-			carry_ += std::max(curves_[SPAWN_RATE].scalar(u, run_r_, 0.0f), 0.0f) * dt;
-			while (carry_ >= 1) {
-				carry_ -= 1;
-				spawn(u);
-			}
-		} else if (!burst_done_) {
-			burst_done_ = true;
-			int n = int(curves_[SYSTEM_COUNT].scalar(0, run_r_, 1.0f));
-			for (int i = 0; i < n; i++) {
-				spawn(0);
-			}
-		}
-	}
+	const float sx = system_x();
 	for (size_t i = 0; i < parts_.size();) {
 		Part &p = parts_[i];
 		p.age += dt;
@@ -218,42 +344,105 @@ void D3Particles::step(float dt) {
 			continue;
 		}
 		const float a = p.age / p.life;
-		float v[3] = { p.vel[0], p.vel[1], p.vel[2] }, w[3];
+		float v[3] = { p.vel[0], p.vel[1], p.vel[2] }, w[3], move[3] = { 0, 0, 0 };
 		for (int key : { CART_VEL, REL_VEL }) {
 			if (curves_[key].width == 3) {
-				curves_[key].sample(a, p.r, w);
+				curves_[key].sample(a, p.r[key], w);
 				for (int k = 0; k < 3; k++) v[k] += w[k];
 			}
 		}
-		if (curves_[SPHERE_RADIAL_VEL].width) {  // out from the system's origin (ours, by the curve's name)
+		for (int key : { CART_POS, REL_POS }) {
+			if (curves_[key].width == 3) {
+				curves_[key].sample(a, p.r[key], w);
+				for (int k = 0; k < 3; k++) {
+					move[k] += w[k] - p.last[key][k];
+					p.last[key][k] = w[k];
+				}
+			}
+		}
+		if (curves_[SPHERE_RADIAL_VEL].width || curves_[SPHERE_RADIAL_POS].width) {  // out from the origin
 			float out_dir[3] = { p.pos[0], p.pos[1], p.pos[2] };
 			float len = std::sqrt(out_dir[0] * out_dir[0] + out_dir[1] * out_dir[1] + out_dir[2] * out_dir[2]);
-			if (len < 1e-4f) {  // at the origin: a level way of its own
-				out_dir[0] = std::cos(p.r * 6.2831853f);
-				out_dir[1] = std::sin(p.r * 6.2831853f);
-				out_dir[2] = 0;
+			if (len < 1e-4f) {  // at the origin: the way chosen at spawn
+				for (int k = 0; k < 3; k++) out_dir[k] = p.across[k];
 				len = 1;
 			}
-			const float speed = curves_[SPHERE_RADIAL_VEL].scalar(a, p.r, 0.0f);
-			for (int k = 0; k < 3; k++) v[k] += out_dir[k] / len * speed;
+			float d = 0;
+			delta(p, SPHERE_RADIAL_POS, a, &d);
+			const float speed = curves_[SPHERE_RADIAL_VEL].scalar(a, p.r[SPHERE_RADIAL_VEL], 0.0f);
+			for (int k = 0; k < 3; k++) {
+				v[k] += out_dir[k] / len * speed;
+				move[k] += out_dir[k] / len * d;
+			}
 		}
-		if (curves_[CART_ACC].width == 3) {
-			curves_[CART_ACC].sample(a, p.r, w);
-			for (int k = 0; k < 3; k++) p.vel[k] += w[k] * dt;
+		if (curves_[ATTRACTOR_VEL].width && attract_world_) {  // towards the attractor: the system's origin
+			float len = std::sqrt(p.pos[0] * p.pos[0] + p.pos[1] * p.pos[1] + p.pos[2] * p.pos[2]);
+			float d = 0;
+			delta(p, ATTRACTOR_POS, a, &d);
+			const float speed = curves_[ATTRACTOR_VEL].scalar(a, p.r[ATTRACTOR_VEL], 0.0f);
+			if (len > 1e-4f) {
+				for (int k = 0; k < 3; k++) {
+					v[k] -= p.pos[k] / len * speed;
+					move[k] -= p.pos[k] / len * d;
+				}
+			}
 		}
-		for (int k = 0; k < 3; k++) p.pos[k] += v[k] * dt;
+		for (int key : { CART_ACC, REL_ACC }) {
+			if (curves_[key].width == 3) {
+				curves_[key].sample(a, p.r[key], w);
+				for (int k = 0; k < 3; k++) p.vel[k] += w[k] * dt;
+			}
+		}
+		for (int k = 0; k < 3; k++) {
+			move[k] += v[k] * dt;
+		}
+		if (curves_[CYL_RADIAL_VEL].width || curves_[CYL_RADIAL_POS].width || curves_[CYL_ANGLE_VEL].width) {
+			float axis[3] = { 0, 0, 1 };
+			if (curves_[CYL_AXIS].width == 3) {
+				curves_[CYL_AXIS].sample(a, p.r[CYL_AXIS], axis);
+			}
+			float len = std::sqrt(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);
+			if (len < 1e-6f) { axis[0] = axis[1] = 0; axis[2] = len = 1; }
+			for (float &c : axis) c /= len;
+			float d = 0;
+			delta(p, CYL_RADIAL_POS, a, &d);
+			d += curves_[CYL_RADIAL_VEL].scalar(a, p.r[CYL_RADIAL_VEL], 0.0f) * dt;
+			for (int k = 0; k < 3; k++) move[k] += p.across[k] * d;
+			const float turn = curves_[CYL_ANGLE_VEL].scalar(a, p.r[CYL_ANGLE_VEL], 0.0f) * dt;
+			if (turn != 0) {
+				for (int k = 0; k < 3; k++) p.pos[k] += move[k];
+				rotate_about(p.pos, axis, turn);
+				rotate_about(p.across, axis, turn);
+				for (float &m : move) m = 0;
+			}
+		}
+		for (int k = 0; k < 3; k++) p.pos[k] += move[k];
 		float speed = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
 		if (speed > 1e-5f) {
 			for (int k = 0; k < 3; k++) p.dir[k] = v[k] / speed;
 		}
-		if (curves_[CYL_RADIAL_VEL].width || curves_[CYL_ANGLE_VEL].width) {  // swirl about the system's z
-			float radius = std::hypot(p.pos[0], p.pos[1]) + curves_[CYL_RADIAL_VEL].scalar(a, p.r, 0.0f) * dt;
-			float angle = std::atan2(p.pos[1], p.pos[0]) + curves_[CYL_ANGLE_VEL].scalar(a, p.r, 0.0f) * dt;
-			p.pos[0] = std::cos(angle) * radius;
-			p.pos[1] = std::sin(angle) * radius;
+		float spin = 0;
+		delta(p, ANGLE, a, &spin);
+		p.roll = std::fmod(p.roll + spin + curves_[ANGULAR_VELOCITY].scalar(a, p.r[ANGULAR_VELOCITY], 0.0f) * dt, TAU);
+		// the flipbook: loops over all frames, or stops on the last (PA7)
+		const float end = float(frames_) - 0.0001f;
+		p.frame += p.frame_rate * dt;
+		if (p.frame > end) {
+			p.frame = frame_loop_ ? std::fmod(p.frame, end) : end;
 		}
-		p.roll += curves_[ANGULAR_VELOCITY].scalar(a, p.r, 0.0f) * dt;
 		i++;
+	}
+	// new particles after the old have moved: drawn at age 0 (a one-tick particle shows for a frame)
+	if (infinite_ || time_ < duration_) {
+		// spawn rate, and the count as a minimum alive (1 when absent) (PA10.4)
+		carry_ += std::max(curves_[SPAWN_RATE].scalar(sx, sr_[SPAWN_RATE], 0.0f), 0.0f) * dt;
+		int n = int(carry_);
+		carry_ -= float(n);
+		const int least = int(curves_[SYSTEM_COUNT].scalar(sx, sr_[SYSTEM_COUNT], 1.0f));
+		n = std::max(n, least - int(parts_.size()));
+		for (int i = 0; i < n; i++) {
+			spawn(sx, i, n);
+		}
 	}
 }
 
@@ -262,41 +451,27 @@ PackedFloat32Array D3Particles::buffer() {
 	out.resize(int64_t(max_) * 20);
 	float *b = out.ptrw();
 	std::fill(b, b + int64_t(max_) * 20, 0.0f);
-	const float u = system_u();
-	const float system_scale = curves_[SYSTEM_SCALE].scalar(u, run_r_, 1.0f);
-	const float system_alpha = curves_[SYSTEM_ALPHA].scalar(u, run_r_, 1.0f);
-	const int frames = std::max(last_ - first_ + 1, 1);
+	const float sx = system_x();
+	const float system_scale = curves_[SYSTEM_SCALE].scalar(sx, sr_[SYSTEM_SCALE], 1.0f);
+	const float system_alpha = curves_[SYSTEM_ALPHA].scalar(sx, sr_[SYSTEM_ALPHA], 1.0f);
 	for (size_t i = 0; i < parts_.size(); i++) {
 		const Part &p = parts_[i];
 		const float a = p.age / p.life;
-		float size = std::max(curves_[SCALE].scalar(a, p.r, 1.0f) * p.start * system_scale, 0.001f);
+		float size = std::max(curves_[SCALE].scalar(a, p.r[SCALE], 1.0f) * p.start * system_scale, 0.001f);
 		float c[4] = { 1, 1, 1, 1 };
 		if (curves_[COLOR].width == 4) {
-			curves_[COLOR].sample(a, p.r, c);
+			curves_[COLOR].sample(a, p.r[COLOR], c);
 		}
-		c[3] = curves_[ALPHA].scalar(a, p.r, 1.0f) * system_alpha;  // the colour's 4th byte is not opacity
-		float pos[3] = { p.pos[0], p.pos[1], p.pos[2] }, off[3];
-		if (curves_[REL_POS].width == 3) {
-			curves_[REL_POS].sample(a, p.r, off);
-			for (int k = 0; k < 3; k++) pos[k] += off[k];
-		}
-		int frame = first_;
-		if (frames > 1) {
-			if (frame_rate_ < 0) {  // one frame each, drawn at random and kept (the viewer's RANDOM_FRAME)
-				float pick = p.r * 7.31f;
-				pick -= std::floor(pick);
-				frame = first_ + std::min(int(pick * frames), frames - 1);
-			} else {
-				frame = first_ + (frame_rate_ > 0 ? int(p.age * frame_rate_) % frames : std::min(int(a * frames), frames - 1));
-			}
-		}
+		c[3] = curves_[ALPHA].scalar(a, p.r[ALPHA], 1.0f) * system_alpha;  // the colour's 4th byte is not opacity
+		const float *pos = p.pos;
+		const int frame = std::min(int(p.frame), frames_ - 1);
 		// the basis's columns: x, y, z (z along the motion for arrow cards); rows of the 3x4 buffer
 		float x[3] = { 1, 0, 0 }, y[3] = { 0, 1, 0 }, z[3] = { 0, 0, 1 };
 		if (arrow_) {
 			for (int k = 0; k < 3; k++) z[k] = p.dir[k];
-			float a[3] = { 0, 0, 1 };
-			if (std::fabs(z[2]) > 0.9f) { a[0] = 1; a[2] = 0; }
-			x[0] = a[1] * z[2] - a[2] * z[1]; x[1] = a[2] * z[0] - a[0] * z[2]; x[2] = a[0] * z[1] - a[1] * z[0];
+			float up[3] = { 0, 0, 1 };
+			if (std::fabs(z[2]) > 0.9f) { up[0] = 1; up[2] = 0; }
+			x[0] = up[1] * z[2] - up[2] * z[1]; x[1] = up[2] * z[0] - up[0] * z[2]; x[2] = up[0] * z[1] - up[1] * z[0];
 			float n = std::sqrt(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]);
 			for (int k = 0; k < 3; k++) x[k] /= n;
 			y[0] = z[1] * x[2] - z[2] * x[1]; y[1] = z[2] * x[0] - z[0] * x[2]; y[2] = z[0] * x[1] - z[1] * x[0];
@@ -306,14 +481,13 @@ PackedFloat32Array D3Particles::buffer() {
 		d[4] = x[1] * size; d[5] = y[1] * size; d[6] = z[1] * size; d[7] = pos[1];
 		d[8] = x[2] * size; d[9] = y[2] * size; d[10] = z[2] * size; d[11] = pos[2];
 		d[12] = c[0]; d[13] = c[1]; d[14] = c[2]; d[15] = c[3];
-		d[16] = p.roll; d[17] = curves_[STRETCH].scalar(a, p.r, 1.0f); d[18] = float(frame); d[19] = 0;
+		d[16] = p.roll; d[17] = curves_[STRETCH].scalar(a, p.r[STRETCH], 1.0f); d[18] = float(frame); d[19] = 0;
 	}
 	return out;
 }
 
 void D3Particles::_bind_methods() {
-	ClassDB::bind_method(D_METHOD("setup", "info", "frame_count", "first_frame", "last_frame", "frame_rate", "max_particles"),
-			&D3Particles::setup);
+	ClassDB::bind_method(D_METHOD("setup", "info", "flipbook", "max_particles"), &D3Particles::setup);
 	ClassDB::bind_method(D_METHOD("step", "dt"), &D3Particles::step);
 	ClassDB::bind_method(D_METHOD("set_emitter_triangles", "points"), &D3Particles::set_emitter_triangles);
 	ClassDB::bind_method(D_METHOD("buffer"), &D3Particles::buffer);

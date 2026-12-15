@@ -41,13 +41,20 @@ struct Curve {
 struct ParticleTexture {
 	int32_t slot = 0;      // ShaderTex: 1 diffuse, 19 alpha, ...
 	int32_t texture = -1;  // group 44 handle
-	bool has_block = false;  // the 144-byte animation block
-	int32_t mode = 0;
-	float uv_scale[2] = {};
-	float scroll_min[2] = {}, scroll_max[2] = {};  // per second
-	float rotation[2] = {};                         // radians per second
-	int32_t first_frame = 0, last_frame = 0;
-	float frame_rate = 0, frame_rate_random = 0;    // frames per second
+	bool has_block = false;  // the 144-byte animation block (d3sno 70_particles.md PA7, from the game's code)
+	int32_t mode = 0;      // 1 still, 2 UV transform and scroll, 3 flipbook
+	float uv_scale[2] = {};  // the matrix's diagonal (words 1, 6)
+	// mode 2: U and V start offsets (words 17, 20; random 0..1 when flag bit 0 / 1), speeds per second, base
+	// and random extra (words 18, 19 and 21, 22: base + r x extra), clamped to 0..1 instead of wrapped (26)
+	float uv_start[2] = {}, uv_speed[2] = {}, uv_speed_random[2] = {};
+	bool uv_random_start[2] = {}, uv_clamp = false;
+	float rotation_start = 0, rotation_speed = 0, rotation_speed_random = 0;  // radians, per second (23-25)
+	// mode 3: start frame + a random whole number 0..start_frame_random (33, 34), frames per second base and
+	// random extra (31, 32), loop or play once and stop on the last frame (30); always over all its frames
+	int32_t start_frame = 0, start_frame_random = 0;
+	float frame_rate = 0, frame_rate_random = 0;
+	bool frame_loop = false;
+	bool game_clock = false;  // flag bit 2: advanced by the game clock
 };
 
 struct Particle {

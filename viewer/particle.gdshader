@@ -22,9 +22,15 @@ uniform int mask_frame_count = 1;
 uniform bool frames_on_mask = false;  // the flipbook is the alpha texture's (a torch's flameAlpha); the colour tiles
 uniform int frame_count = 1;
 uniform vec2 uv_scale = vec2(1.0);
-uniform vec2 scroll = vec2(0.0);   // texture units per second
-uniform vec2 mask_uv_scale = vec2(1.0);  // the alpha texture's own tiling and scroll
+uniform vec2 scroll = vec2(0.0);   // texture units per second (the animation block's mode 2, d3sno PA7)
+uniform vec2 scroll_start = vec2(0.0);  // its start offset
+uniform bool scroll_clamp = false;  // the offset held in 0..1, not wrapped
+uniform vec2 uv_turn = vec2(0.0);  // the UV's turn: start (radians), speed (radians per second)
+uniform vec2 mask_uv_scale = vec2(1.0);  // the alpha texture's own tiling, scroll, start, clamp and turn
 uniform vec2 mask_scroll = vec2(0.0);
+uniform vec2 mask_scroll_start = vec2(0.0);
+uniform bool mask_scroll_clamp = false;
+uniform vec2 mask_uv_turn = vec2(0.0);
 uniform float alpha_multiplier = 1.0;
 uniform float length_scale = 1.0;  // the cards' height times this (ours: a passage's rays drawn longer)
 uniform float fan_angle = 0.0;     // upright cards: each turned up to this (radians) about the vertical, by its
@@ -37,6 +43,17 @@ uniform float colour_multiplier = 1.0;
 
 varying vec2 frame_uv;
 varying vec2 mask_uv;
+
+// A texture's UV under its animation block: tiled, turned about the card's middle (the pivot is ours), then
+// offset by start + speed x time, wrapped or clamped to 0..1.
+vec2 moved(vec2 uv, vec2 scale, vec2 start, vec2 speed, bool held, vec2 turn) {
+	vec2 off = start + speed * TIME;
+	off = held ? clamp(off, 0.0, 1.0) : fract(off);
+	float a = turn.x + turn.y * TIME;
+	vec2 q = uv - 0.5;
+	q = vec2(cos(a) * q.x - sin(a) * q.y, sin(a) * q.x + cos(a) * q.y) + 0.5;
+	return q * scale + off;
+}
 
 void vertex() {
 	// INSTANCE_CUSTOM: roll (radians), stretch (height / width), frame index, unused
@@ -82,17 +99,17 @@ void vertex() {
 	vec4 rect = frame_count > 0 ? frames[f] : vec4(0.0, 0.0, 1.0, 1.0);
 	vec2 uv = vec2(UV.x, UV.y);
 	if (frames_on_mask) {
-		frame_uv = uv * uv_scale + scroll * TIME;
+		frame_uv = moved(uv, uv_scale, scroll_start, scroll, scroll_clamp, uv_turn);
 		mask_uv = rect.xy + uv * rect.zw;
 	} else {
-		frame_uv = frame_count > 1 ? rect.xy + uv * rect.zw : uv * uv_scale + scroll * TIME;
+		frame_uv = frame_count > 1 ? rect.xy + uv * rect.zw : moved(uv, uv_scale, scroll_start, scroll, scroll_clamp, uv_turn);
 		if (mask_frame_count > 1) {
 			// its own frames, kept in step with the colour's (the same share of the run)
 			int mf = clamp(f * mask_frame_count / max(frame_count, 1), 0, mask_frame_count - 1);
 			vec4 mrect = mask_frames[mf];
 			mask_uv = mrect.xy + uv * mrect.zw;
 		} else {
-			mask_uv = uv * mask_uv_scale + mask_scroll * TIME;  // a still mask: all of it over the card
+			mask_uv = moved(uv, mask_uv_scale, mask_scroll_start, mask_scroll, mask_scroll_clamp, mask_uv_turn);  // all of it over the card
 		}
 	}
 }

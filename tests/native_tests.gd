@@ -100,12 +100,24 @@ func _check_animation(game: RefCounted) -> void:
 			and (curves["particle_color"]["nodes"][0][1] as Color).is_equal_approx(Color(1.0, 128.0 / 255.0, 0.0, 1.0)),
 			"a particle file: kind, infinite, ticks as seconds, spawn rate per second, colour bytes: " + str(prt))
 	var sim: Object = ClassDB.instantiate("D3Particles")
-	sim.call("setup", prt, 1, 0, 0, 0.0, 200)
+	sim.call("setup", prt, {}, 200)
+	sim.call("step", 0.1)
+	var tick: int = sim.call("count")  # no lifetime curve: one tick (d3sno PA10.4): only this step's 3 new ones
+	var lived := prt.duplicate(true)
+	lived["curves"]["particle_duration"] = {"loop": Vector2(0, 1), "distribution": 0, "nodes": [[0.0, 1.0, 1.0]]}
+	sim.call("setup", lived, {"frames": 4, "start": 1, "start_random": 0, "rate": 10.0, "loop": false}, 200)
 	for i in 10:
 		sim.call("step", 0.1)
 	var alive: int = sim.call("count")
-	check(alive >= 25 and alive <= 30 and (sim.call("buffer") as PackedFloat32Array).size() == 200 * 20,
-			"the simulation: 30 a second living 1 s, 1 s on: " + str(alive))
+	var buf: PackedFloat32Array = sim.call("buffer")
+	var frames_ok := true  # started on frame 1 at 10 a second, played once: the older stopped on the last (3)
+	var last := 0.0
+	for i in alive:
+		frames_ok = frames_ok and buf[i * 20 + 18] >= 1.0 and buf[i * 20 + 18] <= 3.0
+		last = maxf(last, buf[i * 20 + 18])
+	check(tick == 3 and alive >= 25 and alive <= 30 and buf.size() == 200 * 20 and frames_ok and last == 3.0,
+			"the simulation: one tick without a lifetime (only the new shown); 30 a second living 1 s, 1 s on; the flipbook: "
+			+ str([tick, alive, last]))
 	check(load("res://viewer/particle_system.gd").blend_tokens("particle_additive_am4x") == {"blend": "additive",
 			"soft": false, "alpha_multiplier": 4, "colour_multiplier": 1}, "blend tokens of a shader map's name")
 	var pow_name := "Power" + char(92) + "TA_Bash.pow"

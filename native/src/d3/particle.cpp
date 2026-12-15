@@ -195,16 +195,25 @@ bool parse_particle(const uint8_t *data, size_t size, const std::string &build, 
 				t.mode = v.i32(b);
 				t.uv_scale[0] = v.f32(b + 4 * 1);
 				t.uv_scale[1] = v.f32(b + 4 * 6);
-				t.scroll_min[0] = v.f32(b + 4 * 18) * per_s;
-				t.scroll_min[1] = v.f32(b + 4 * 19) * per_s;
-				t.scroll_max[0] = v.f32(b + 4 * 21) * per_s;
-				t.scroll_max[1] = v.f32(b + 4 * 22) * per_s;
-				t.rotation[0] = v.f32(b + 4 * 24) * per_s;
-				t.rotation[1] = v.f32(b + 4 * 25) * per_s;
+				const uint32_t flags = v.u32(b + 4 * 35);
+				t.uv_start[0] = v.f32(b + 4 * 17);
+				t.uv_start[1] = v.f32(b + 4 * 20);
+				t.uv_speed[0] = v.f32(b + 4 * 18) * per_s;
+				t.uv_speed_random[0] = v.f32(b + 4 * 19) * per_s;
+				t.uv_speed[1] = v.f32(b + 4 * 21) * per_s;
+				t.uv_speed_random[1] = v.f32(b + 4 * 22) * per_s;
+				t.uv_random_start[0] = flags & 1;
+				t.uv_random_start[1] = flags & 2;
+				t.game_clock = flags & 4;
+				t.uv_clamp = v.i32(b + 4 * 26) == 1;
+				t.rotation_start = v.f32(b + 4 * 23);
+				t.rotation_speed = v.f32(b + 4 * 24) * per_s;
+				t.rotation_speed_random = v.f32(b + 4 * 25) * per_s;
+				t.frame_loop = v.i32(b + 4 * 30) == 2;
 				t.frame_rate = v.f32(b + 4 * 31) * per_s;
 				t.frame_rate_random = v.f32(b + 4 * 32) * per_s;
-				t.first_frame = v.i32(b + 4 * 33);
-				t.last_frame = v.i32(b + 4 * 34);
+				t.start_frame = v.i32(b + 4 * 33);
+				t.start_frame_random = v.i32(b + 4 * 34);
 			}
 			out.textures.push_back(t);
 		}

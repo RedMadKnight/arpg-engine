@@ -15,7 +15,13 @@ signal clicked(at: Vector2)
 signal right_clicked(at: Vector2)  # a right click that does not drag
 signal follow_changed(on: bool)
 
-const ISO_YAW := PI / 4
+## The isometric view looks along (-1, -1) over the ground (game x and y), the way the
+## game's own cards face:
+## the bushes and tree crowns built of upright cards (Highlands_RedBushA, BushA_trOut_OldTristram,
+## Bush_A_Wilderness and others) all turn them toward (1, 1), leaning back 13 degrees, and the
+## banners round New Tristram's waypoint face the same way; from our earlier 45 degrees they were
+## seen edge on, as flat strips (our reading of the meshes).
+const ISO_YAW := 3.0 * PI / 4.0
 const ISO_PITCH := -0.9
 var iso_pitch := ISO_PITCH   # the isometric view's angle (main.gd: the game's camera, its .obs)
 var follow_distance := 45.0  # and its distance while following

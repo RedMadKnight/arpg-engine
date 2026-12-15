@@ -1008,7 +1008,12 @@ gives 140 experience and 580 gold at level 1 and its treasure class; the panel s
   - 42.2 degrees above the ground;
   - 98 units from the hero.
   
-  Its yaw stays ours, 45 degrees as the game's. A script's SetCameraObserver switches to another
+  Its yaw is not in the `.obs` files: it is read from the scenes' own cards. The bushes and tree
+  crowns built of upright cards (Highlands_RedBushA, BushA_trOut_OldTristram, Bush_A_Wilderness and
+  others), in every outdoor area, all face one way, leaning back 13 degrees, and so do the banners
+  round New Tristram's waypoint; the view looks at them face on (from game (1, 1) toward (-1, -1)).
+  At our earlier 45 degrees, a quarter turn off, they were seen edge on as flat strips.
+  A script's SetCameraObserver switches to another
   camera, and SetCameraDefaults goes back to `observer`.
 
 ### Trails and cloth

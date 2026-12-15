@@ -1567,21 +1567,42 @@ const EFFECT_STAND_INS := ["emitter", "mrhardpoint"]
 const EFFECT_GEO_ACTOR := 3
 
 
+const GLOW_SHADER := preload("res://viewer/glow.gdshader")
+## An alpha layer (the second of a LAYER_SLOTS pair) whose colour layer is not in the material is a wipe
+## across the glow (viewer/glow.gdshader), moved by its scroll.
 func _glow_materials(piece: Node3D) -> void:
+	var g := _native_game()
 	for mi: MeshInstance3D in piece.find_children("*", "MeshInstance3D", true, false):
 		if mi.mesh == null:
 			continue
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var slots: Dictionary = mi.get_meta("slots", {})
+		var scrolls: Dictionary = mi.get_meta("scrolling", {})
+		var wipe: Texture2D = null
+		var wipe_uv := Vector4(1, 1, 0, 0)
+		for pair: Array in LAYER_SLOTS:
+			if wipe == null and slots.has(pair[1]) and not slots.has(pair[0]) and g != null:
+				wipe = texture_cache.get(slots[pair[1]])
+				if wipe == null:
+					wipe = _texture_ready(g, String(slots[pair[1]]))
+					if wipe != null:
+						texture_cache[slots[pair[1]]] = wipe
+				var sc: Dictionary = scrolls.get(pair[1], {})
+				var at: Vector2 = sc.get("scale", Vector2.ONE)
+				var speed: Vector2 = sc.get("speed", Vector2.ZERO) * 60.0  # per tick
+				wipe_uv = Vector4(at.x if at.x != 0.0 else 1.0, at.y if at.y != 0.0 else 1.0, speed.x, speed.y)
 		for s in mi.mesh.get_surface_count():
 			var m := mi.get_surface_override_material(s)
-			var glow: StandardMaterial3D = (m as StandardMaterial3D).duplicate() if m is StandardMaterial3D else StandardMaterial3D.new()
-			glow.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-			glow.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-			glow.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-			glow.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
-			glow.cull_mode = BaseMaterial3D.CULL_DISABLED
+			var glow := ShaderMaterial.new()
+			glow.shader = GLOW_SHADER
+			glow.set_shader_parameter("albedo_tex", (m as StandardMaterial3D).albedo_texture if m is StandardMaterial3D else null)
+			if wipe != null:
+				glow.set_shader_parameter("use_wipe", true)
+				glow.set_shader_parameter("wipe_tex", wipe)
+				glow.set_shader_parameter("wipe_from_alpha", wipe.get_image() != null and wipe.get_image().detect_alpha() != Image.ALPHA_NONE)
+				glow.set_shader_parameter("wipe_uv", wipe_uv)
 			mi.set_surface_override_material(s, glow)
-func effect_at(file: String, at: Vector3, yaw := 0.0, scale := 1.0) -> Node3D:
+func effect_at(file: String, at: Vector3, yaw := 0.0, scale := 1.0, quiet := false) -> Node3D:
 	var g := _native_game()
 	if g == null or walker == null or not is_instance_valid(walker) or not g.call("has", file):
 		return null
@@ -1615,7 +1636,7 @@ func effect_at(file: String, at: Vector3, yaw := 0.0, scale := 1.0) -> Node3D:
 		for e: Dictionary in info.get("events", []):  # its sounds as it comes (message 1000, trigger 0 or 25)
 			var sound := String(e["file"])
 			if int(e["message"]) == MESSAGE_FROM_START and int(e["attach"]) == 3 and int(e["trigger"]) in [0, 25] \
-					and sound.ends_with(".snd") and sfx != null:
+					and sound.ends_with(".snd") and sfx != null and not quiet:
 				sfx.call("play_at", sound, root.global_position)
 		for e: Array in _standing_particles(info):
 			var node := _particle_node(g, String(e[0]), e[2] if e[2] > 0.0 else 1.0)
@@ -1639,6 +1660,7 @@ var particle_counts := [0, 0]  # game systems, our stand-ins: of the world shown
 ## A particle file's effect: the game's own system (viewer/particle_system.gd, read natively as d3sno's
 ## render view) when it can be drawn, else our stand-in chosen by its name, else null.
 const PARTICLE_ACTORS := 1  # a particle system's kind whose particles are actors (d3sno particle kind)
+const ActorParticles := preload("res://viewer/actor_particles.gd")
 var actor_particle_depth := 0
 
 
@@ -1651,18 +1673,29 @@ func _particle_node(g: Object, file: String, scale: float) -> Node3D:
 	var info: Dictionary = particle_infos[file]
 	if node == null and int(info.get("kind", 0)) == PARTICLE_ACTORS and actor_particle_depth < 2 \
 			and not String(info.get("actor", "")).is_empty():
-		# a system whose particles are actors (kind 1: Tempest Rush's bronze men, a trail's pieces): its
-		# actor shown once where the system is, with its look, animation and own particles, for the
-		# system's life (ours: one actor, not each particle the system would send out)
+		# a system whose particles are actors (kind 1: Tempest Rush's rush of air, a trail's pieces): its
+		# actor shown where the system is, with its look, animation and own particles, for the system's
+		# life, as the particles that live at once (viewer/actor_particles.gd), each the particle scale's
+		# size (ours: the system's scale left out, it would draw Tempest Rush's glowing staff 1.7 times
+		# the staff)
+		var holder := ActorParticles.new()
+		var curves: Dictionary = info.get("curves", {})
+		var copies := holder.read(curves)
+		var size := ActorParticles._first(curves.get("particle_scale"), 1.0)
 		actor_particle_depth += 1
-		node = effect_at(String(info["actor"]), Vector3.ZERO)
+		for k in copies:
+			var one := effect_at(String(info["actor"]), Vector3.ZERO, 0.0, 1.0, k > 0)  # its sounds once
+			if one != null:
+				one.get_parent().remove_child(one)
+				one.scale = Vector3.ONE * size
+				holder.add_child(one)
 		actor_particle_depth -= 1
-		if node != null:
-			node.get_parent().remove_child(node)
-			node.scale = Vector3.ONE * scale
+		if holder.get_child_count() > 0:
+			holder.scale = Vector3.ONE * scale
 			particle_counts[0] += 1
-			node.name = file.get_file().get_basename().validate_node_name()
-			return node
+			holder.name = file.get_file().get_basename().validate_node_name()
+			return holder
+		holder.free()
 	if node != null:
 		particle_counts[0] += 1
 	else:
@@ -13210,6 +13243,8 @@ func _texture_native_parts(g: Object, info: Dictionary, look: int, root: Node = 
 		mi.set_meta("shader", shader)  # the game's shader map name, for looking into a location
 		mi.set_meta("diffuse", diffuse[look])
 		mi.set_meta("slots", look_slots)
+		var scrolling: Array = part.get("scrolling", [])
+		mi.set_meta("scrolling", scrolling[look] if look < scrolling.size() else {})
 		if look_slots.has(LIGHTMAP_SLOT):
 			# a lightmapped part's shadows are in the lightmaps already, so only the actors cast them
 			# live: the scene casting them again cost about 10 ms a frame of the town on an integrated

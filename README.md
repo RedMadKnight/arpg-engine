@@ -1835,8 +1835,17 @@ the others refill by 6% a second), the contact moment and reach, and what a skil
   it there first, by the contact moment;
 - *damage over time*: "N% weapon damage over M seconds" deals a second's share at the contact
   moment and again each second, M times in all, to the foes still alive;
-- *particles made of actors* (a particle system of kind 1, Tempest Rush's trail and glow): the
-  system's actor is shown once where the system is, for its life (ours: not each particle).
+- *particles made of actors* (a particle system of kind 1, Tempest Rush's rush of air, glowing staff
+  and glow): the system's actor is shown where the system is, for its life, as the particles that
+  live at once (its spawn rate times a particle's life, 1 to 4: the rush of air's 8 a second for
+  0.5 s are 4), each a particle's life apart in age, its opacity the particle alpha curve at that age
+  times the system's alpha, its size the particle scale (ours: not each particle sent out; the
+  system's scale is left out, it would draw the glowing staff 1.7 times the staff). An effect actor
+  of type 3 is light added to what is behind (`viewer/glow.gdshader`); an alpha layer of its
+  material with no colour layer is a wipe across it, moved by its scroll over the particle's age:
+  the rush of air's `barbarian_cleave_alphaWipe_02` lights from the monk back along it once in a
+  particle's life (2 lengths a second for 0.5 s), and what it has passed stays dark (ours: the
+  game's FX shaders are not read; moved the other way the air ahead of him lit last).
 - *combos* (IsComboPower: Fists of Thunder, Deadly Reach, Crippling Wave): uses go round the stages
   (Combo Animation 1..3), the next while the last use is under 2 seconds old (ours); a stage plays at
   its own attacks a second (Combo Attack Speed N), reaches its Combo Attack Radius N and plays its

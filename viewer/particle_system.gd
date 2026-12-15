@@ -125,7 +125,10 @@ static func sample(curve: Variant, u: float, r: float, default: Variant) -> Vari
 ## `texture_of` maps a texture name to a Texture2D (or null) and its frames: [Texture2D, Array of Rect2].
 static func build(g: Object, name: String, texture_of: Callable, info: Variant = null) -> Node3D:
 	var data: Dictionary = info if info is Dictionary else g.call("particle_info", name)
-	if data.is_empty() or int(data["kind"]) != 0:
+	# every eType but 1 (mesh particles, actor_particles.gd) is cards (d3sno 70_particles.md PA10.6): 2, 3 and 9
+	# physics particles (rain, embers, flies) drawn without the physics body (ours); 7 and 8 come from another
+	# path in the game, here spawned as the rest (ours); 10's fixed world origin is not used (ours)
+	if data.is_empty() or int(data["kind"]) == 1:
 		return null
 	var tokens := blend_tokens(String(data["shader_map"]))
 	if tokens["blend"] == "distortion":
@@ -187,7 +190,9 @@ func setup(data: Dictionary, tokens: Dictionary, albedo: Array, mask: Array) -> 
 	material.set_shader_parameter("mask_frames", own)
 	material.set_shader_parameter("mask_frame_count", mask_count)
 	material.set_shader_parameter("frame_count", frame_count)
-	# a card has its frame's proportions (our reading: a 32x128 ray is drawn four times as long as wide)
+	material.set_shader_parameter("fade_with_distance", int(data["kind"]) in [7, 8])
+	# a card is its size wide and size x stretch x its frame's height / width tall (d3sno 70_particles.md
+	# PA10.9); the frames of one sheet share their proportions, so the first frame's are used
 	var size := ((mask[0] if on_mask else albedo[0]) as Texture2D).get_size()
 	var first: Rect2 = rects[0] if not rects.is_empty() else Rect2(0, 0, 1, 1)
 	if size.x > 0 and first.size.x > 0:

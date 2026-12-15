@@ -7,7 +7,8 @@
 ## The scripts' Weather calls (hydra_more.gd): WeatherOverride (world, weather) puts another weather
 ## on a world, ClearWeatherOverride takes it off, WeatherIntensityOverride (world, intensity,
 ## seconds) holds the intensity, WeatherTriggerLightning strikes once.
-## A weather's particle is of a type d3sno does not describe (9); it is drawn as a card system.
+## A weather's particle is of eType 9, a physics particle (d3sno 70_particles.md PA10.6); drawn as cards, without
+## the physics body (ours).
 ## Not done: the sun's altitude and azimuth, the shadow colour, height fog, the skybox actor and the
 ## random weathers a weather lists. Ours: the fog's strength (FOG_MOST) and the blending, and that
 ## a weather shown stays at least MIN_HOLD seconds: a script's change asked for sooner waits (the
@@ -127,7 +128,7 @@ func _show(g: Object, path: String) -> void:
 	_apply()
 
 
-## A weather's particle (its type is 9, not described by d3sno; its curves are a card system's):
+## A weather's particle (eType 9, its curves a card system's):
 ## drawn as a card system (ours), or null.
 func _weather_particle(g: Object, part: String) -> Node3D:
 	var infos: Dictionary = main.get("particle_infos")

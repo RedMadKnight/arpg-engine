@@ -1529,6 +1529,12 @@ natively (`D3Particles`) and drawn by `viewer/particle_system.gd` as one MultiMe
   saturation is under 0.2 is grey and only shapes, as before; 1268 of the 1657 such textures, in about
   6,500 files, are coloured).
 
+Every system type but mesh particles (`eType` 1) is drawn as cards (d3sno `70_particles.md` PA10.6): 2, 3
+and 9 are physics particles (rain, embers, flies), drawn without their physics body (ours); 6 and 8
+(grass and clutter) never roll; 7 and 8 (gravel, clutter) fade from 80 to 85 units from the camera; 7
+and 8 come from another path in the game and 10 from a fixed world origin, both here spawned as the
+rest (ours). A card is its size wide, size x stretch x its frame's height / width tall.
+
 Our own stand-ins (`viewer/stand_ins.gd`: Godot particles on a soft dot drawn in code, nothing from the
 game) are kept only where a file cannot be drawn (mesh particles, unreadable files), chosen by the
 particle's name: "flame" or "fire" a fire, "ember" sparks, "smoke" smoke, "glow" a warm light,

@@ -118,6 +118,20 @@ func _check_animation(game: RefCounted) -> void:
 	check(tick == 3 and alive >= 25 and alive <= 30 and buf.size() == 200 * 20 and frames_ok and last == 3.0,
 			"the simulation: one tick without a lifetime (only the new shown); 30 a second living 1 s, 1 s on; the flipbook: "
 			+ str([tick, alive, last]))
+	var flat := lived.duplicate(true)  # eType 6 and 8 never roll, a random launch spin and all (d3sno PA10.6)
+	flat["flags"] = int(flat.get("flags", 0)) | (1 << 12)
+	var rolls := []
+	for kind in [0, 6]:
+		flat["kind"] = kind
+		sim.call("setup", flat, {}, 200)
+		for i in 5:
+			sim.call("step", 0.1)
+		var b: PackedFloat32Array = sim.call("buffer")
+		var most := 0.0
+		for i in int(sim.call("count")):
+			most = maxf(most, absf(b[i * 20 + 16]))
+		rolls.append(most)
+	check(rolls[0] > 0.0 and rolls[1] == 0.0, "eType 6 cards never roll; eType 0 ones spin at launch: " + str(rolls))
 	check(load("res://viewer/particle_system.gd").blend_tokens("particle_additive_am4x") == {"blend": "additive",
 			"soft": false, "alpha_multiplier": 4, "colour_multiplier": 1}, "blend tokens of a shader map's name")
 	var pow_name := "Power" + char(92) + "TA_Bash.pow"

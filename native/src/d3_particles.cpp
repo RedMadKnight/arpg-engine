@@ -157,6 +157,10 @@ void D3Particles::setup(const Dictionary &info, const Dictionary &flipbook, int 
 	const uint32_t flags = uint32_t(int64_t(info.get("flags", 0)));
 	attract_world_ = flags & ATTRACTOR_VEL_WORLD_SPACE;
 	launch_spin_ = flags & RANDOM_LAUNCH_SPIN;
+	{
+		const int kind = int(info.get("kind", 0));
+		no_roll_ = kind == 6 || kind == 8;
+	}
 	emitter_ = int(info.get("emitter_type", 1));
 	frames_ = std::max(int(flipbook.get("frames", 1)), 1);
 	start_frame_ = std::clamp(int(flipbook.get("start", 0)), 0, frames_ - 1);
@@ -318,7 +322,7 @@ void D3Particles::spawn(float sx, int k, int n) {
 		rotate_about(p.across, axis, rand01() * TAU);
 	}
 	p.start = curves_[INITIAL_SCALE].scalar(sx, sr_[INITIAL_SCALE], 1.0f);
-	p.roll = p.last[ANGLE][0] + (launch_spin_ ? rand01() * TAU : 0.0f);
+	p.roll = no_roll_ ? 0.0f : p.last[ANGLE][0] + (launch_spin_ ? rand01() * TAU : 0.0f);
 	// the flipbook: start frame plus a random whole number up to start_random, its own rate (PA7)
 	p.frame = float(std::min(start_frame_ + int(rand01() * float(start_random_ + 1)), frames_ - 1));
 	p.frame_rate = frame_rate_ + rand01() * frame_rate_random_;
@@ -423,7 +427,9 @@ void D3Particles::step(float dt) {
 		}
 		float spin = 0;
 		delta(p, ANGLE, a, &spin);
-		p.roll = std::fmod(p.roll + spin + curves_[ANGULAR_VELOCITY].scalar(a, p.r[ANGULAR_VELOCITY], 0.0f) * dt, TAU);
+		if (!no_roll_) {
+			p.roll = std::fmod(p.roll + spin + curves_[ANGULAR_VELOCITY].scalar(a, p.r[ANGULAR_VELOCITY], 0.0f) * dt, TAU);
+		}
 		// the flipbook: loops over all frames, or stops on the last (PA7)
 		const float end = float(frames_) - 0.0001f;
 		p.frame += p.frame_rate * dt;

@@ -45,6 +45,9 @@ uniform vec3 lean_dir = vec3(0.0);  // upright cards leant this way (world, flat
 uniform float colour_multiplier = 1.0;
 
 varying vec2 frame_uv;
+varying float far_fade;
+// eType 7 and 8 fade with distance from the camera: full up to 80 units, 0 at 85 (d3sno 70_particles.md PA10.9)
+uniform bool fade_with_distance = false;
 varying vec2 mask_uv;
 
 // A texture's UV under its animation block (d3sno PA7): tiled and turned about the pivot (the corner, or
@@ -70,6 +73,7 @@ void vertex() {
 	float c = cos(INSTANCE_CUSTOM.x), s = sin(INSTANCE_CUSTOM.x);
 	q = vec2(c * q.x - s * q.y, s * q.x + c * q.y);
 	vec3 centre = MODEL_MATRIX[3].xyz;
+	far_fade = fade_with_distance ? clamp((85.0 - distance(INV_VIEW_MATRIX[3].xyz, centre)) / 5.0, 0.0, 1.0) : 1.0;
 	vec3 world;
 	if (facing == 1) {
 		world = (MODEL_MATRIX * vec4(q, 0.0, 1.0)).xyz;
@@ -142,7 +146,7 @@ void fragment() {
 		vec4 behind = INV_PROJECTION_MATRIX * vec4(SCREEN_UV * 2.0 - 1.0, depth, 1.0);
 		soft = clamp((-behind.z / behind.w - -VERTEX.z) / soft_range, 0.0, 1.0);
 	}
-	ALPHA = clamp(a * COLOR.a * alpha_multiplier * soft, 0.0, 1.0);
+	ALPHA = clamp(a * COLOR.a * alpha_multiplier * soft * far_fade, 0.0, 1.0);
 	if (premultiply) {
 		ALBEDO *= ALPHA;
 	}

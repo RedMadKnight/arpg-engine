@@ -197,7 +197,7 @@ func _item(g: Object, handle: int, item: Dictionary, piece: Node3D, app: String,
 			playing[handle].append(node)
 			var p: Dictionary = (main.get("particle_infos") as Dictionary).get(file, {})
 			if not bool(p.get("infinite", false)):
-				_stop_later(node, float(p.get("duration", 0.0)))
+				_stop_later(node, float(p.get("duration", 0.0)), float(p.get("outro", 0.0)))
 		ATTACH_LIGHT:
 			if not file.ends_with(".lit"):
 				return
@@ -387,8 +387,12 @@ func hero_contact(power: String, target: Node3D) -> void:
 
 
 ## A system of its own length: told to stop at its end, it plays its outro and goes once its last
-## particles have (particle_system.gd stop_and_free).
-func _stop_later(node: Node, seconds: float) -> void:
+## particles have (particle_system.gd stop_and_free). One on an actor's mesh (actor_particles.gd)
+## goes after its outro and 2 s more for its last particles (ours).
+func _stop_later(node: Node, seconds: float, outro: float) -> void:
+	if not node.has_method("stop_and_free"):
+		_free_later(node, seconds + outro + 2.0)
+		return
 	get_tree().create_timer(maxf(seconds, 0.5)).timeout.connect(func() -> void:
 		if is_instance_valid(node):
 			node.call("stop_and_free"))

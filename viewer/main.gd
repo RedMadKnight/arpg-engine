@@ -4292,6 +4292,25 @@ func _skill_texts(g: Object) -> Dictionary:
 	return skill_texts
 
 
+var rune_texts := {}  # the game's attribute texts (AttributeDescriptions.stl), where rune names are, read once
+
+
+## The name of rune `r` (0 .. 4 for A .. E) of the skill `power`: AttributeDescriptions.stl at the hash33
+## of "NameRune_<letter>#<power file name>" (d3sno stage 48); "" when the game has none.
+func skill_rune_name(power: String, r: int) -> String:
+	var g := _native_game()
+	if g == null or r < 0 or r > 4:
+		return ""
+	if rune_texts.is_empty():
+		for loc: String in [name_locale, NAME_LOCALE]:
+			var name := "StringList" + char(92) + "AttributeDescriptions.stl|" + loc
+			if g.call("has", name):
+				rune_texts = g.call("string_list", name)
+				break
+	var label := "NameRune_%s#%s" % ["ABCDE"[r], power.get_file().get_basename()]
+	return String(rune_texts.get(SkillsLib.label_hash(label), ""))
+
+
 ## The chosen hero's active skills (its class's skill kit, by unlock level) and the first one's
 ## description, its values worked out by the power's formulas (see skills.gd).
 func _fill_skill_pick(g: Object, pick: OptionButton, text: RichTextLabel) -> void:

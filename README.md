@@ -1812,7 +1812,9 @@ the others refill by 6% a second), the contact moment and reach, and what a skil
   attributes (Switch ids 690 .. 694, d3sno's `x360_attributes.tsv`), 1 for the chosen one, and the
   hero's attacks a second as Attacks_Per_Second_Total (201). Before, a formula reading a rune failed
   and gave 0 (Tempest Rush's slot 30 is 1 without a rune, 1.28 with Rune D). Kept in the save
-  (`skill_runes`). The runes' own names are not read: "Skill Rune A" .. "E";
+  (`skill_runes`). A rune's name is the game's: AttributeDescriptions.stl at the hash33 of
+  `NameRune_<A..E>#<power file name>` (d3sno stage 48; every hero skill has all five), else
+  "Skill Rune A" .. "E";
 - *kind of damage*: the `<rune> Damage Type` tag of the chosen rune (NoRune 0xB0170, RuneA .. RuneE
   0xB0171 .. 0xB0175), the game's damage types (0 Physical .. 6 Holy): Fists of Thunder lightning,
   Wave of Light holy, Ray of Frost cold (a cold blow chills);
@@ -1956,7 +1958,7 @@ required level picks one of the class's armour sets (below 10 the lightest, then
 levels; the helm and shoulders come with the heavier ones; our rule). **K** opens the skills as a tree: the kit's categories
 (Primary, Secondary, Defensive and the class's own three, in the game's words), their skills with
 icons and unlock levels (locked ones dimmed) and each skill's five runes with their unlock levels
-(the rune names are not read yet); a chosen skill shows its description and the buttons put it on
+(by the game's rune names); a chosen skill shows its description and the buttons put it on
 a slot of the bar. All the words are the game's, in the chosen language.
 
 **Sound** (`native/src/d3/sound.*`, `viewer/audio.gd`): a world's music (`.mus`, the world's music

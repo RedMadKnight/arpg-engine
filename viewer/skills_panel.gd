@@ -219,7 +219,7 @@ func _refresh_dialog(names: Dictionary) -> void:
 		var rune_label := _part(PLATES[i], "skillrunename") as Label
 		var rune := int((main.get("skill_runes") as Dictionary).get(power, -1))
 		if rune_label != null and rune >= 0:
-			rune_label.text = _rune_word(rune)
+			rune_label.text = _rune_word(power, rune)
 			rune_label.visible = true
 	chooser.visible = picking >= 0
 
@@ -284,7 +284,7 @@ func refresh() -> void:
 		var picked := int((main.get("skill_runes") as Dictionary).get(s["power"], -1))
 		for r in mini(runes.size(), 5):
 			var rune := tree.create_item(item)
-			rune.set_text(0, "%s%s  (%s %d)" % ["• " if r == picked else "", _rune_word(r), _word("Level"), int(runes[r])])
+			rune.set_text(0, "%s%s  (%s %d)" % ["• " if r == picked else "", _rune_word(s["power"], r), _word("Level"), int(runes[r])])
 			rune.set_metadata(0, {"power": s["power"], "rune": r})
 			rune.set_selectable(0, int(runes[r]) <= level)
 			rune.set_custom_color(0, Color(0.45, 0.42, 0.38) if int(runes[r]) > level
@@ -312,6 +312,7 @@ func _on_selected() -> void:
 	text.text = String(main.call("skill_text", chosen))
 
 
-## A rune's name: the game's word for a skill rune and its letter (the runes' own names are not read).
-func _rune_word(r: int) -> String:
-	return "%s %s" % [_word("Skill Rune"), "ABCDE"[r]]
+## A rune's name: the game's own (AttributeDescriptions.stl), else its word for a skill rune and the letter.
+func _rune_word(power: String, r: int) -> String:
+	var named := String(main.call("skill_rune_name", power, r)) if main != null else ""
+	return named if not named.is_empty() else "%s %s" % [_word("Skill Rune"), "ABCDE"[r]]

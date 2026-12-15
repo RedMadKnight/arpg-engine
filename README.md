@@ -1614,7 +1614,9 @@ pinned to the hero, and only within 120 units of it. With the camera free, it al
 until the camera is pinned again; with no hero, it runs around the camera's target.
 The native reader also gives each bone's particle system (`snoParticleSystem`), unused so far (no
 appearance of that town has one). Of a file's permutations, the one named as the file is played. Ground textures with transparent pixels
-(fog, overlays) are blended. Parts whose shader map is named `scene_opaque...` stay opaque whatever their
+(fog, overlays) are blended. Parts whose shader map is named `scene_invisible...` are not drawn (our
+reading of the name: the Shrouded Moors' `scene_invisible_floor` fog tops, 200 m sheets 30 m up, stood
+as hard-edged white planes over the ground). Parts whose shader map is named `scene_opaque...` stay opaque whatever their
 diffuse's alpha holds: on the layered grounds (`scene_opaque_5_layer_floor`,
 `scene_opaque_gloss_5_layer_lightmap_floor_sideproj`) that alpha is not an opacity, and reading it as
 one dropped the whole ground of `trOUT_TownAttack` (our reading of the names). Each part's material names its shader map (`scene_river`,

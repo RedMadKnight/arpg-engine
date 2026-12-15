@@ -13316,6 +13316,11 @@ func _texture_native_parts(g: Object, info: Dictionary, look: int, root: Node = 
 		var shaders: PackedStringArray = part.get("shader", PackedStringArray())
 		var shader := shaders[look] if look < shaders.size() else ""
 		mi.set_meta("shader", shader)  # the game's shader map name, for looking into a location
+		if shader.to_lower().begins_with("scene_invisible"):
+			# scene_invisible_floor and the like are not drawn (our reading of the name): the moors'
+			# fog tops, 200 m sheets 30 m up, stood as hard-edged white planes over the ground
+			mi.visible = false
+			continue
 		mi.set_meta("diffuse", diffuse[look])
 		mi.set_meta("slots", look_slots)
 		var scrolling: Array = part.get("scrolling", [])

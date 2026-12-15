@@ -12917,6 +12917,8 @@ func play_scripted_once(piece: Node3D, tag: int) -> bool:
 	if g == null:
 		return false
 	if _act_once(g, piece, tag, false, 0.1, false) >= 0.0:
+		if piece.get_meta("in_place", false) and (tag in SPAWN_TAGS or tag >= TAG_SPAWN_FIRST and tag <= TAG_SPAWN_LAST):
+			_enter_above_ground(piece)
 		return true
 	# a Spawn it has not: its Getting Summoned, else another way in (the blacksmith's wife's zombie,
 	# the villagers', the inn's: asked for Spawn 1 as they turn, they have Getting Summoned, the skinny
@@ -12924,8 +12926,60 @@ func play_scripted_once(piece: Node3D, tag: int) -> bool:
 	if tag in SPAWN_TAGS or tag >= TAG_SPAWN_FIRST and tag <= TAG_SPAWN_LAST:
 		for other: int in [TAG_GETTING_SUMMONED] + SPAWN_TAGS:
 			if other != tag and _act_once(g, piece, other, false, 0.1, false) >= 0.0:
+				if piece.get_meta("in_place", false):
+					_enter_above_ground(piece)
 				return true
 	return false
+
+
+## A creature put out in another's place (one it turns into) does not come out of the ground, as the
+## other stood there: its way in starts where its body is first half up (the blacksmith's wife's
+## zombie rises from a crouch, as she was bent over; ours: the half is our choice).
+const RISE_ENTRY := 0.5
+const RISE_STEP := 0.1
+
+
+func _enter_above_ground(piece: Node3D) -> void:
+	var player := _actor_player(piece)
+	var skels := ModelLoader.find_all(piece, "Skeleton3D")
+	if skels.is_empty() or not player.is_playing():
+		return
+	var skel := skels[0] as Skeleton3D
+	var anim := player.get_animation(player.current_animation)
+	if anim == null:
+		return
+	var tops := PackedFloat32Array()
+	var t := 0.0
+	while t < anim.length:
+		tops.append(_posed_height(piece, skel, anim, t))
+		t += RISE_STEP
+	var full := _posed_height(piece, skel, anim, anim.length)  # as it stands at the end
+	for i: int in tops.size():
+		if tops[i] >= full * RISE_ENTRY:
+			if i > 0:
+				player.seek(i * RISE_STEP, true)
+			return
+
+
+## How high a skeleton's body is over its piece's feet at `t` of `anim`: its bones' mean height (its
+## highest may be a helper that never moves). The pose is set here; the player sets its own after.
+func _posed_height(piece: Node3D, skel: Skeleton3D, anim: Animation, t: float) -> float:
+	for tr: int in anim.get_track_count():
+		var bone := skel.find_bone(String(anim.track_get_path(tr).get_concatenated_subnames()))
+		if bone < 0:
+			continue
+		match anim.track_get_type(tr):
+			Animation.TYPE_POSITION_3D:
+				skel.set_bone_pose_position(bone, anim.position_track_interpolate(tr, t))
+			Animation.TYPE_ROTATION_3D:
+				skel.set_bone_pose_rotation(bone, anim.rotation_track_interpolate(tr, t))
+			Animation.TYPE_SCALE_3D:
+				skel.set_bone_pose_scale(bone, anim.scale_track_interpolate(tr, t))
+	var to_piece := piece.global_transform.affine_inverse() * skel.global_transform
+	var sum := 0.0
+	for b: int in skel.get_bone_count():
+		sum += (to_piece * skel.get_bone_global_pose(b).origin).z
+	return sum / maxi(skel.get_bone_count(), 1)
 
 
 func _actor_player(piece: Node3D) -> AnimationPlayer:

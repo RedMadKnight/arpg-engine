@@ -1492,6 +1492,9 @@ func _spawn_actor(monster: String, at: Vector3, marker: Dictionary, groups: Arra
 	if like != null:  # put out in a creature's place (the blacksmith's wife, a villager turned): it
 		var size := piece.transform.basis.get_scale().x  # faces as that one faced then
 		piece.transform = Transform3D(like.transform.basis.orthonormalized().scaled(Vector3.ONE * size), piece.position)
+		piece.set_meta("in_place", true)  # its way in starts above ground (main play_scripted_once)
+		piece.visible = false  # and it fades in as the other fades out (deleted by the same scene)
+		main.call("fade_shown", piece, true)
 	elif marker.has("rotation"):  # it faces as the marker it comes at: its animations' moves are laid out
 		# from there (the Skeleton King rises off his throne and walks down its steps); a spawner's
 		# monsters, a script's ActorSpawnActor / ActorSpawnMonster at an actor alike

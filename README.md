@@ -1235,7 +1235,10 @@ down its steps). One put out at a creature, in its place, faces as that creature
 blacksmith's wife turned into her zombie, a villager into a skinny one. A script's Spawn 1 to 10 (as
 the wife and the villagers turn) that the new one has no animation for plays its Getting Summoned
 (`Zombie_Female_spawn`, the skinny zombies' plain rise), else the first of its ways in out of the
-ground (ours: which tag stands in is not described). A foe a script sets on the monsters' team or aggressive hunts the hero; a townsman
+ground (ours: which tag stands in is not described). It does not come out of the ground where the
+other stood: it fades in as the other fades out, and a way in that starts under the ground starts
+where its body is first half up (its bones' mean height against the end's; the wife's zombie rises
+from a crouch, as she was bent over; ours). A foe a script sets on the monsters' team or aggressive hunts the hero; a townsman
 or ally set so takes on the foes (never itself). A laugh, a taunt or an emote is no blow. Townsfolk
 whose brains look for the hero do not hunt him. Ours: one monster summons at most 20 in all,
 whatever its own caps read.

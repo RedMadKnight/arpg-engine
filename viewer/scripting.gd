@@ -1479,11 +1479,20 @@ func _spawn_ready() -> void:
 
 ## Milliseconds from a spawner's Min and Delta tags (ticks): Min plus a random part of Delta.
 ## Puts out `monster` at `at` as a script actor in `groups` (hashes); its id, or -1.
-func _spawn_actor(monster: String, at: Vector3, marker: Dictionary, groups: Array) -> float:
+## The creature a script puts another out at, as it stands now (null for a marker, the hero, a gizmo).
+func _creature_at(id: Variant) -> Node3D:
+	var piece := _piece(id) if id is float and actors.has(id) else null
+	return piece if piece != null and piece.get_meta("creature", false) else null
+
+
+func _spawn_actor(monster: String, at: Vector3, marker: Dictionary, groups: Array, like: Node3D = null) -> float:
 	var piece: Node3D = main.call("spawn_monster", monster, at)
 	if piece == null:
 		return -1.0
-	if marker.has("rotation"):  # it faces as the marker it comes at: its animations' moves are laid out
+	if like != null:  # put out in a creature's place (the blacksmith's wife, a villager turned): it
+		var size := piece.transform.basis.get_scale().x  # faces as that one faced then
+		piece.transform = Transform3D(like.transform.basis.orthonormalized().scaled(Vector3.ONE * size), piece.position)
+	elif marker.has("rotation"):  # it faces as the marker it comes at: its animations' moves are laid out
 		# from there (the Skeleton King rises off his throne and walks down its steps); a spawner's
 		# monsters, a script's ActorSpawnActor / ActorSpawnMonster at an actor alike
 		var size := piece.transform.basis.get_scale().x
@@ -1779,7 +1788,7 @@ func _build_hydra() -> void:
 				if actors[put]["alive"] and not actors[put]["deleted"] and String(actors[put]["name"]) == what:
 					_note("%s already out at %s" % [what, _shown(at_id)])
 					return [put]
-		var nid := _spawn_actor(monster, _position(at_id), marker, [])
+		var nid := _spawn_actor(monster, _position(at_id), marker, [], _creature_at(at_id))
 		_note("%s put out at %s" % [what, _shown(at_id)])
 		if nid >= 0.0 and spawners.has(at_id):  # counted as the spawner's own: it puts out no other
 			spawned_count[at_id] = int(spawned_count.get(at_id, 0)) + 1
@@ -2049,7 +2058,7 @@ func _more_hydra(h: Lua.LuaTable) -> void:
 			_note("ActorSpawnMonster %s: not found" % what)
 			return [null]
 		var marker: Dictionary = actors[at_id]["marker"] if actors.has(at_id) else {"position": _position(at_id), "tags": {}}
-		var nid := _spawn_actor(monster, _position(at_id), marker, [])
+		var nid := _spawn_actor(monster, _position(at_id), marker, [], _creature_at(at_id))
 		return [nid if nid >= 0.0 else null])
 	h.set_value("ActorsEnableLinkedByActorInGroup", func(a: Array) -> Array:
 		var list := _linked(Lua._arg(a, 0), Lua.to_text(Lua._arg(a, 1)))

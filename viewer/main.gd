@@ -108,6 +108,9 @@ const TAG_UNALERT_NEUTRAL := 0x11150
 ## A spawned monster's way in, the first it has (d3sno's names): Spawn From Ground, Spawn From
 ## Ground 2, Spawn 1, Climbing Spawn.
 const SPAWN_TAGS := [0x47100, 0x47108, 0x64800, 0x47200]
+const TAG_SPAWN_FIRST := 0x64800  # Spawn 1 .. Spawn 10
+const TAG_SPAWN_LAST := 0x64845
+const TAG_GETTING_SUMMONED := 0x111d1
 ## An actor's walk: Town Walk, else Walk, else Run, else Sprint (0x11084: the crawling zombies move
 ## only so; d3sno's tag names, the order ours).
 const MOVING_TAGS := [TAG_TOWN_WALK, TAG_WALK, TAG_RUN, 0x11084]
@@ -12911,7 +12914,18 @@ func _fall_apart(g: Object, piece: Node3D) -> bool:
 ## A script's one-off animation (QActorAnim): played once, then the piece rests. False when none.
 func play_scripted_once(piece: Node3D, tag: int) -> bool:
 	var g := _native_game()
-	return g != null and _act_once(g, piece, tag, false, 0.1, false) >= 0.0
+	if g == null:
+		return false
+	if _act_once(g, piece, tag, false, 0.1, false) >= 0.0:
+		return true
+	# a Spawn it has not: its Getting Summoned, else another way in (the blacksmith's wife's zombie,
+	# the villagers', the inn's: asked for Spawn 1 as they turn, they have Getting Summoned, the skinny
+	# zombies' plain rise rather than their crawl out of the ground)
+	if tag in SPAWN_TAGS or tag >= TAG_SPAWN_FIRST and tag <= TAG_SPAWN_LAST:
+		for other: int in [TAG_GETTING_SUMMONED] + SPAWN_TAGS:
+			if other != tag and _act_once(g, piece, other, false, 0.1, false) >= 0.0:
+				return true
+	return false
 
 
 func _actor_player(piece: Node3D) -> AnimationPlayer:

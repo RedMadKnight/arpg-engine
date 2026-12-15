@@ -1231,7 +1231,11 @@ keep their tags' times and limits (first and next spawn, at most so many at once
 out their Spawn Actor, and the monster comes out of the ground with its spawn animation; the
 town's archers shoot the nearest foe. A monster a script or spawner puts out faces as the marker it
 comes at, so its entrance plays where it should (the Skeleton King rises off his throne and walks
-down its steps). A foe a script sets on the monsters' team or aggressive hunts the hero; a townsman
+down its steps). One put out at a creature, in its place, faces as that creature stands then: the
+blacksmith's wife turned into her zombie, a villager into a skinny one. A script's Spawn 1 to 10 (as
+the wife and the villagers turn) that the new one has no animation for plays its Getting Summoned
+(`Zombie_Female_spawn`, the skinny zombies' plain rise), else the first of its ways in out of the
+ground (ours: which tag stands in is not described). A foe a script sets on the monsters' team or aggressive hunts the hero; a townsman
 or ally set so takes on the foes (never itself). A laugh, a taunt or an emote is no blow. Townsfolk
 whose brains look for the hero do not hunt him. Ours: one monster summons at most 20 in all,
 whatever its own caps read.

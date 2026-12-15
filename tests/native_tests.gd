@@ -131,6 +131,29 @@ func _check_animation(game: RefCounted) -> void:
 		for i in int(sim.call("count")):
 			most = maxf(most, absf(b[i * 20 + 16]))
 		rolls.append(most)
+	var still := lived.duplicate(true)  # eType 4, 5, 7: static decoration, not stepped once spawned (PA10.6)
+	still["kind"] = 4
+	sim.call("setup", still, {}, 200)
+	sim.call("step", 0.1)
+	var first: PackedFloat32Array = sim.call("buffer")
+	var n_first: int = sim.call("count")
+	for i in 20:
+		sim.call("step", 0.1)
+	var later: PackedFloat32Array = sim.call("buffer")
+	check(n_first > 0 and sim.call("count") == n_first and first == later,
+			"eType 4 systems stay as first spawned: " + str([n_first, sim.call("count")]))
+	sim.call("setup", lived, {}, 200)  # SPHERE facing: each card's face (z) along its place from the origin
+	sim.call("set_arrow", 3)
+	for i in 5:
+		sim.call("step", 0.1)
+	var sb: PackedFloat32Array = sim.call("buffer")
+	var along := true
+	for i in int(sim.call("count")):
+		var z := Vector3(sb[i * 20 + 2], sb[i * 20 + 6], sb[i * 20 + 10]).normalized()
+		var at := Vector3(sb[i * 20 + 3], sb[i * 20 + 7], sb[i * 20 + 11])
+		if at.length() > 0.01:
+			along = along and z.dot(at.normalized()) > 0.999
+	check(along, "SPHERE facing cards face away from the system's origin")
 	check(rolls[0] > 0.0 and rolls[1] == 0.0, "eType 6 cards never roll; eType 0 ones spin at launch: " + str(rolls))
 	check(load("res://viewer/particle_system.gd").blend_tokens("particle_additive_am4x") == {"blend": "additive",
 			"soft": false, "alpha_multiplier": 4, "colour_multiplier": 1}, "blend tokens of a shader map's name")

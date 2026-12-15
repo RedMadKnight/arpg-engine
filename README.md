@@ -1539,9 +1539,11 @@ natively (`D3Particles`) and drawn by `viewer/particle_system.gd` as one MultiMe
 
 Every system type but mesh particles (`eType` 1) is drawn as cards (d3sno `70_particles.md` PA10.6): 2, 3
 and 9 are physics particles (rain, embers, flies), drawn without their physics body (ours); 6 and 8
-(grass and clutter) never roll; 7 and 8 (gravel, clutter) fade from 80 to 85 units from the camera; 7
-and 8 come from another path in the game and 10 from a fixed world origin, both here spawned as the
-rest (ours). A card is its size wide, size x stretch x its frame's height / width tall.
+(grass and clutter) never roll; 7 and 8 (gravel, clutter) fade from 80 to 85 units from the camera; 4,
+5 and 7 are static decoration, not stepped once their first particles are out; 7 and 8 come from
+another path in the game and 10 from a fixed world origin, both here spawned as the rest (ours). Not
+ported: the foliage sway of 6 and 8 (the `flFoliage…` fields), the mesh colour of 4 to 6, the merging
+of marker systems, the outro (no system is told to stop yet). A card is its size wide, size x stretch x its frame's height / width tall.
 
 Our own stand-ins (`viewer/stand_ins.gd`: Godot particles on a soft dot drawn in code, nothing from the
 game) are kept only where a file cannot be drawn (mesh particles, unreadable files), chosen by the
@@ -1570,7 +1572,9 @@ editor's placeholder grey). Cards face as `nFacing` says (d3sno `70_particles.md
 - frisbee: flat along its flight, its side level, tilted as it climbs or falls;
 - camera-locked-XY: level, turned about the vertical with the camera's heading (that it lies level is
   inferred there);
-- cylinder: upright;
+- cylinder: its face along the particle's place from the system's origin, flattened to the ground;
+  sphere: along that place, not flattened;
+- cylinder billboard: upright;
 - spiky ball: a spike along its way out, turned to the camera (Tempest Rush's smoke at the feet).
 
 A texture's UV is tiled and turned about its corner, or its middle when the animation block's word 35

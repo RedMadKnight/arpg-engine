@@ -160,6 +160,7 @@ void D3Particles::setup(const Dictionary &info, const Dictionary &flipbook, int 
 	{
 		const int kind = int(info.get("kind", 0));
 		no_roll_ = kind == 6 || kind == 8;
+		frozen_ = kind == 4 || kind == 5 || kind == 7;
 	}
 	emitter_ = int(info.get("emitter_type", 1));
 	frames_ = std::max(int(flipbook.get("frames", 1)), 1);
@@ -337,6 +338,9 @@ void D3Particles::delta(Part &p, int key, float a, float *out) {
 }
 
 void D3Particles::step(float dt) {
+	if (frozen_ && !parts_.empty()) {
+		return;  // static decoration: no motion, age or spawning after its first particles
+	}
 	time_ += dt;
 	const float sx = system_x();
 	for (size_t i = 0; i < parts_.size();) {
@@ -482,8 +486,14 @@ PackedFloat32Array D3Particles::buffer() {
 			}
 			for (int k = 0; k < 3; k++) { x[k] = side[k] / n; y[k] = dd[k]; }
 			z[0] = x[1] * y[2] - x[2] * y[1]; z[1] = x[2] * y[0] - x[0] * y[2]; z[2] = x[0] * y[1] - x[1] * y[0];
-		} else if (arrow_ == 1) {
-			for (int k = 0; k < 3; k++) z[k] = p.dir[k];
+		} else if (arrow_ == 1 || arrow_ == 3 || arrow_ == 4) {
+			// 1: z along the motion; 3 SPHERE: the face along (particle - system origin); 4 CYLINDER: that
+			// flattened to the ground (PA10.7)
+			for (int k = 0; k < 3; k++) z[k] = arrow_ == 1 ? p.dir[k] : pos[k];
+			if (arrow_ == 4) z[2] = 0;
+			float zn = std::sqrt(z[0] * z[0] + z[1] * z[1] + z[2] * z[2]);
+			if (zn < 1e-5f) { z[0] = 1; z[1] = z[2] = 0; zn = 1; }
+			for (int k = 0; k < 3; k++) z[k] /= zn;
 			float up[3] = { 0, 0, 1 };
 			if (std::fabs(z[2]) > 0.9f) { up[0] = 1; up[2] = 0; }
 			x[0] = up[1] * z[2] - up[2] * z[1]; x[1] = up[2] * z[0] - up[0] * z[2]; x[2] = up[0] * z[1] - up[1] * z[0];

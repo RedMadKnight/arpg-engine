@@ -91,7 +91,8 @@ private:
 	double time_ = 0;
 	float duration_ = 1, carry_ = 0, carry_angle_ = 0;  // carry_angle_: shape 9's start angle this frame
 	bool infinite_ = true, attract_world_ = false, launch_spin_ = false;
-	bool no_roll_ = false;  // eType 6 and 8 cards never roll (d3sno 70_particles.md PA10.3, PA10.6)
+	bool no_roll_ = false;
+	bool frozen_ = false;  // eType 4, 5 and 7: not stepped once spawned, static decoration (PA10.6)  // eType 6 and 8 cards never roll (d3sno 70_particles.md PA10.3, PA10.6)
 	int arrow_ = 0;
 	int max_ = 200, emitter_ = 1, walk_ = 0;
 	int frames_ = 1, start_frame_ = 0, start_random_ = 0;

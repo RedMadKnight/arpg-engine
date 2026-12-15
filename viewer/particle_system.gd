@@ -23,10 +23,12 @@ const BLENDS := {"additive": "blend_add", "alpha": "blend_mix", "premultiplied":
 		"subtractive": "blend_sub", "unknown": "blend_mix"}
 const FLAT_FACINGS := [1, 3, 7, 9, 10, 12]  # UP, POSTER_ON_ARROW, STATIC (the system's axes: d3sno PA10.7,
                                             # their order inferred), GROUND, GROUND_PROJECTION, FRISBEE
-const UPRIGHT_FACINGS := [2, 4, 6, 11]    # SIDE_OF_ARROW, CYLINDER, CYLINDER_BILLBOARD, SPIKY_BALL
+const UPRIGHT_FACINGS := [2, 6, 11]       # SIDE_OF_ARROW, CYLINDER_BILLBOARD, SPIKY_BALL
 const LOCKED_FACING := 13                 # CAMERA_LOCKED_TO_XY: level, turned with the camera's heading (PA10.7)
 const ARROW_FACINGS := [2, 3, 11]         # cards along the motion: their z the way the particle moves (a spiky
                                           # ball's spikes: along their way out)
+const ORIGIN_FACINGS := {5: 3, 4: 4}      # SPHERE, CYLINDER: the face along (particle - system origin), the
+                                          # cylinder's flattened to the ground (PA10.7)
 const FRISBEE_FACING := 12                # flat along its flight, tilted as it climbs or falls (PA10.7)
 const FLAG_BOTTOM_ALIGNED := 1 << 7       # d3sno: bit 7 bottom-aligned
 const SOFT_RANGE := 2.0                   # how near what is behind a soft card fades it out (our choice)
@@ -203,7 +205,7 @@ func setup(data: Dictionary, tokens: Dictionary, albedo: Array, mask: Array) -> 
 		material.set_shader_parameter("mask_from_alpha", (mask[0] as Texture2D).get_image().detect_alpha() != Image.ALPHA_NONE)
 		material.set_shader_parameter("mask_tints", tinted_mask(mask[0] as Texture2D))
 	var facing := int(data["facing"])
-	material.set_shader_parameter("facing", 1 if facing in FLAT_FACINGS else 2 if facing in UPRIGHT_FACINGS
+	material.set_shader_parameter("facing", 1 if facing in FLAT_FACINGS or ORIGIN_FACINGS.has(facing) else 2 if facing in UPRIGHT_FACINGS
 			else 3 if facing == LOCKED_FACING else 0)
 	# soft particles: our range, in the game's units (d3sno gives only the name's token)
 	material.set_shader_parameter("soft_range", SOFT_RANGE if tokens["soft"] else 0.0)
@@ -271,7 +273,8 @@ func setup(data: Dictionary, tokens: Dictionary, albedo: Array, mask: Array) -> 
 	add_child(draw)
 	sim = ClassDB.instantiate("D3Particles")
 	sim.call("setup", data, flip, MAX_PARTICLES)
-	sim.call("set_arrow", 2 if facing == FRISBEE_FACING else 1 if facing in ARROW_FACINGS else 0)
+	sim.call("set_arrow", 2 if facing == FRISBEE_FACING else int(ORIGIN_FACINGS[facing]) if ORIGIN_FACINGS.has(facing)
+			else 1 if facing in ARROW_FACINGS else 0)
 
 
 ## The emitter types d3sno finds naming a part of the owner's mesh (70_particles.md PA5).

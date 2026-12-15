@@ -16,7 +16,7 @@ const char *const D3Particles::KEY_NAMES[KEY_COUNT] = {
 	"particle_stretch", "angular_position", "angular_velocity", "motion_cylinder_radial_vel",
 	"motion_cylinder_angle_vel", "motion_cartesian_pos", "motion_cartesian_vel", "motion_cartesian_acc",
 	"motion_relative_cartesian_pos", "motion_relative_cartesian_vel", "ext_initial_source_relative_velocity",
-	"ext_initial_world_relative_velocity",
+	"ext_initial_world_relative_velocity", "ext_motion_sphere_radial_vel",
 };
 
 // Each node's min and max lerped separately between nodes (held past the last), then lerp(min, max, r).
@@ -224,6 +224,18 @@ void D3Particles::step(float dt) {
 				curves_[key].sample(a, p.r, w);
 				for (int k = 0; k < 3; k++) v[k] += w[k];
 			}
+		}
+		if (curves_[SPHERE_RADIAL_VEL].width) {  // out from the system's origin (ours, by the curve's name)
+			float out_dir[3] = { p.pos[0], p.pos[1], p.pos[2] };
+			float len = std::sqrt(out_dir[0] * out_dir[0] + out_dir[1] * out_dir[1] + out_dir[2] * out_dir[2]);
+			if (len < 1e-4f) {  // at the origin: a level way of its own
+				out_dir[0] = std::cos(p.r * 6.2831853f);
+				out_dir[1] = std::sin(p.r * 6.2831853f);
+				out_dir[2] = 0;
+				len = 1;
+			}
+			const float speed = curves_[SPHERE_RADIAL_VEL].scalar(a, p.r, 0.0f);
+			for (int k = 0; k < 3; k++) v[k] += out_dir[k] / len * speed;
 		}
 		if (curves_[CART_ACC].width == 3) {
 			curves_[CART_ACC].sample(a, p.r, w);

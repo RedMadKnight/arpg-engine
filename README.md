@@ -1536,7 +1536,12 @@ editor's placeholder grey). Cards face as `nFacing` says, by our reading of its 
   its rays out);
 - poster on arrow: across that way;
 - up, ground and frisbee: flat;
-- cylinder and camera-locked-XY: upright.
+- cylinder and camera-locked-XY: upright;
+- spiky ball: a spike along its way out, turned to the camera (Tempest Rush's smoke at the feet).
+
+A particle moves out from the system's origin at its sphere radial speed
+(`ext_motion_sphere_radial_vel`, by its name only; one at the origin goes a level way of its own).
+Before, those cards stayed where they were made and stood in a pile: a rectangle of smoke.
 
 A card has its texture frame's proportions (a 32x128 ray four times as long as wide) and grows from
 its bottom edge when the file has flag bit 7 (bottom-aligned). Soft particles (the map's name says

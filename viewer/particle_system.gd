@@ -21,8 +21,10 @@ const MAX_FRAMES := 64                    # a flipbook's frames the shader holds
 const BLENDS := {"additive": "blend_add", "alpha": "blend_mix", "premultiplied": "blend_premul_alpha",
 		"subtractive": "blend_sub", "unknown": "blend_mix"}
 const FLAT_FACINGS := [1, 3, 9, 10, 12]   # UP, POSTER_ON_ARROW, GROUND, GROUND_PROJECTION, FRISBEE
-const UPRIGHT_FACINGS := [2, 4, 6, 13]    # SIDE_OF_ARROW, CYLINDER, CYLINDER_BILLBOARD, CAMERA_LOCKED_TO_XY
-const ARROW_FACINGS := [2, 3]             # cards along the motion: their z the way the particle moves
+const UPRIGHT_FACINGS := [2, 4, 6, 11, 13]  # SIDE_OF_ARROW, CYLINDER, CYLINDER_BILLBOARD, SPIKY_BALL,
+                                            # CAMERA_LOCKED_TO_XY
+const ARROW_FACINGS := [2, 3, 11]         # cards along the motion: their z the way the particle moves (a spiky
+                                          # ball's spikes: along their way out, ours by the name)
 const FLAG_BOTTOM_ALIGNED := 1 << 7       # d3sno: bit 7 bottom-aligned
 const SOFT_RANGE := 2.0                   # how near what is behind a soft card fades it out (our choice)
 const SLOT_DIFFUSE := 1

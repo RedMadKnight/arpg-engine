@@ -1216,7 +1216,8 @@ func _show_native_world(name: String) -> void:
 		piece.name = String(s.get("scene", s.get("appearance", "Scene"))).get_file().get_basename()
 		add_named(root, piece)  # a scene placed twice: its name and a number
 		for mi: MeshInstance3D in ModelLoader.find_all(piece, "MeshInstance3D"):
-			fade_parts.append(mi)  # its bounds measured once it stands in the tree (_fade_between)
+			if not _is_foliage(mi):
+				fade_parts.append(mi)  # its bounds measured once it stands in the tree (_fade_between)
 		terrain += 1
 		if s.has("centre"):  # the scene's bounds (centre, half extent), moved as its mesh is
 			var b := AABB(s["centre"] - s["half_extent"], s["half_extent"] * 2.0)
@@ -13890,6 +13891,13 @@ func _fade_by_rays(eye: Vector3, targets: Array[Vector3], holding: Array[MeshIns
 				if is_instance_valid(part) and fade_bodies.has(part):
 					want[part] = true
 			skip.append(hit["rid"])
+
+
+## A scene's grass and bushes (shader maps named scene_foliage*): one mesh for all of a scene's plants,
+## spread over the whole scene, so it never fades: faded whole, the plants all over the scene went and
+## came back as the hero walked (ours).
+static func _is_foliage(mi: MeshInstance3D) -> bool:
+	return String(mi.get_meta("shader", "")).to_lower().begins_with("scene_foliage")
 
 
 ## A part laid as layered ground (shader maps named *_layer*: the scene's floor and its banks).

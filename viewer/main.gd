@@ -242,6 +242,7 @@ var native_apps: PackedStringArray = []
 var native_actors: PackedStringArray = []
 var native_worlds: PackedStringArray = []
 var world_pieces: Dictionary = {}  # appearance or actor name -> a dressed mesh to copy, or null
+var world_packs: Dictionary = {}   # the same key -> its mesh packed (_world_piece)
 var native_mesh := ""         # the .app shown when it was read directly, for its animations
 var native_info := {}         # its appearance_info
 var native_textured := 0      # parts textured in the chosen look
@@ -13359,6 +13360,7 @@ func _free_world_pieces() -> void:
 		if piece != null:
 			(piece as Node).free()
 	world_pieces = {}
+	world_packs = {}
 	physics.clear()
 	lightmapped.clear()
 	below_veils.clear()
@@ -13374,7 +13376,22 @@ func _world_piece(g: Object, app: String, looks: Array, key := "", armour := -1,
 	if not world_pieces.has(key):
 		world_pieces[key] = _native_dressed(g, app, looks, true, armour, hair)
 	var template: Node3D = world_pieces[key]
-	return null if template == null else template.duplicate() as Node3D
+	if template == null:
+		return null
+	# copied again and again (a bog's thousands of reeds): packed once, then made from the pack, about
+	# three times quicker than duplicating the tree (the same nodes, properties and metadata)
+	var pack: Variant = world_packs.get(key)
+	if pack is PackedScene:
+		return (pack as PackedScene).instantiate() as Node3D
+	var copy := template.duplicate() as Node3D
+	if pack == null:
+		world_packs[key] = false  # copied once: packed if copied again
+	elif pack is bool and not pack:
+		for n: Node in copy.find_children("*", "", true, false):
+			n.owner = copy
+		var packed := PackedScene.new()
+		world_packs[key] = packed if packed.pack(copy) == OK else true  # true: duplicated always
+	return copy
 
 
 ## Look `look` on a mesh read directly: each part gets its diffuse texture, decoded by the native

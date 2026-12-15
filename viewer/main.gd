@@ -12208,9 +12208,9 @@ func _display_name(actor: String) -> String:
 		var path := actor if actor.contains(char(92)) else "Actor" + char(92) + actor.get_file().get_basename() + ".acr"
 		var info: Dictionary = g.call("actor_info", path) if bool(g.call("has", path)) else {}
 		name_monsters[actor] = String(info.get("monster", "")).get_file().get_basename()
-	# a creature by its monster file first (ZombieFemale_A_BlacksmithA's is ZombieFemale_A_Blacksmith_A,
-	# "Mira Eamon": the blacksmith's wife keeps her name once turned), then by the actor's own name
-	for name: String in [String(name_monsters[actor]), actor.get_file().get_basename()]:
+	# by the actor's own name (Lachdanan, Tyrael_Ritual "The Stranger"), else by its monster file's: the
+	# blacksmith's wife turned, ZombieFemale_A_BlacksmithA, is ZombieFemale_A_Blacksmith_A, "Mira Eamon"
+	for name: String in [actor.get_file().get_basename(), String(name_monsters[actor])]:
 		if name.is_empty():
 			continue
 		var key: int = ClassDB.class_call_static("D3Game", "hash33", name)

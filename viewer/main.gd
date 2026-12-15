@@ -6085,14 +6085,19 @@ func _start_world_sound(g: Object, w: Dictionary) -> void:
 
 # --- loot, experience and levels (loot.gd) --------------------------------------------------------
 
+## The game's loot tables, read once per game folder.
+func _read_loot(g: Object) -> void:
+	if loot == null or loot.get("g") != g:
+		loot = LootLib.new(g)
+		loot.set("difficulty", difficulty)
+
+
 ## The hero's attributes and life at its level (`full`: life refilled), and the bar's level, experience
 ## and gold. Loot is read once per game folder.
 func _hero_progress(g: Object, full: bool) -> void:
 	if g == null:
 		return
-	if loot == null or loot.get("g") != g:
-		loot = LootLib.new(g)
-		loot.set("difficulty", difficulty)
+	_read_loot(g)
 	if _bonus_game != g:  # the paragon and set tables, the account's paragon and cube files
 		_bonus_game = g
 		paragon.read_game(g)
@@ -6859,6 +6864,23 @@ func _play_hero(hero: Dictionary) -> void:
 		var named := String(args["native-world"])
 		world = named if named.contains(char(92)) else "Worlds" + char(92) + named + ".wrl"
 	current_hero["world"] = world
+	# the hero's things before its world: it is built once, wearing them (not built bare, then again)
+	var g0 := _native_game()
+	if g0 != null:
+		_read_loot(g0)
+		for e: Dictionary in hero.get("carried", []):
+			var it := _saved_item(e)
+			if not it.is_empty():
+				carried.append({"item": it, "x": int(e["x"]), "y": int(e["y"]),
+						"tall": bool(e.get("tall", false)) and inventory_panel.call("is_tall", it),  # only ever shorter: nothing in its way
+						"count": maxi(1, int(e.get("count", 1)))})
+		var worn: Dictionary = hero.get("equipped", {})
+		for slot: String in worn:
+			var it := _saved_item(worn[slot])
+			if not it.is_empty():
+				equipped[int(slot)] = it
+		if not equipped.is_empty():
+			_equipment_look(g0)  # the weapon class and armour set the hero is built with
 	_show_native_world(world)
 	menus.call("set_place", world.get_file().get_basename())
 	_dress_menus()
@@ -6866,19 +6888,6 @@ func _play_hero(hero: Dictionary) -> void:
 	if g == null or loot == null:
 		menus.call("close_all")
 		return
-	for e: Dictionary in hero.get("carried", []):
-		var it := _saved_item(e)
-		if not it.is_empty():
-			carried.append({"item": it, "x": int(e["x"]), "y": int(e["y"]),
-					"tall": bool(e.get("tall", false)) and inventory_panel.call("is_tall", it),  # only ever shorter: nothing in its way
-					"count": maxi(1, int(e.get("count", 1)))})
-	var worn: Dictionary = hero.get("equipped", {})
-	for slot: String in worn:
-		var it := _saved_item(worn[slot])
-		if not it.is_empty():
-			equipped[int(slot)] = it
-	if not equipped.is_empty():
-		_equipment_changed()
 	skill_runes.clear()
 	var runes: Dictionary = hero.get("skill_runes", {})
 	for p: String in runes:

@@ -117,6 +117,7 @@ func setup(the_main: Node, game: Object, the_quests: RefCounted) -> void:
 	main = the_main
 	g = game
 	quests = the_quests
+	_spawner_names.clear()
 	_build_hydra()
 	quests.changed.connect(_on_quests_changed)
 	quests.quest_done.connect(_on_quest_done)
@@ -2365,13 +2366,15 @@ func _step_queue(id: Variant) -> void:
 ## puts out (its Spawn Actor SNO tag, 0x1ff30): Cain's rescue's waves, trDun_RescueCainSkelSpawner,
 ## the adventure mode's x1_Spawner_.. (d3sno's gizmo and tag names).
 const GIZMO_SPAWNER := 28
+var _spawner_names := {}  # actor name -> whether it is a spawner, read once per game folder
 
 
 func _is_spawner(name: String) -> bool:
 	if name.begins_with("Spawner_"):
 		return true
-	var actor := "Actor\\" + name + ".acr"
-	if not g.call("has", actor):
-		return false
-	var info: Dictionary = g.call("actor_info", actor)
-	return int(info.get("gizmo_type", -1)) == GIZMO_SPAWNER and (info.get("sno_tags", {}) as Dictionary).has(ACTOR_TAG_SPAWN_ACTOR)
+	if not _spawner_names.has(name):
+		var actor := "Actor\\" + name + ".acr"
+		var info: Dictionary = g.call("actor_info", actor) if g.call("has", actor) else {}
+		_spawner_names[name] = int(info.get("gizmo_type", -1)) == GIZMO_SPAWNER \
+				and (info.get("sno_tags", {}) as Dictionary).has(ACTOR_TAG_SPAWN_ACTOR)
+	return _spawner_names[name]

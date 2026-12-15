@@ -567,6 +567,15 @@ func _check_sound(game: RefCounted) -> void:
 	check(with.size() == 1 and with[0].name == "Conversation\\TA_Chat.cnv" and with[0].kind == 2 and with[0].role == 0,
 			"the actor's conversations: " + str(with))
 	check(game.conversations_with("Actor\\TA_Box.acr").is_empty(), "an actor without conversations")
+	# the index built by another D3Game on the folder and taken over (main.gd's indexer): the same
+	var builder: RefCounted = ClassDB.instantiate("D3Game")
+	var taker: RefCounted = ClassDB.instantiate("D3Game")
+	builder.open(ProjectSettings.globalize_path(DIR))
+	taker.open(ProjectSettings.globalize_path(DIR))
+	check(not taker.adopt_conversation_index(builder), "no index taken before it is built")
+	builder.build_conversation_index()
+	check(taker.adopt_conversation_index(builder), "the built index taken")
+	check(str(taker.conversations_with("Actor\\TA_Rig.acr")) == str(with), "the taken index gives the same conversations")
 
 
 ## TA_Scene's navigation and TA_Phys (make_cpk_fixture.switch_scn, switch_phm), and the walk map of

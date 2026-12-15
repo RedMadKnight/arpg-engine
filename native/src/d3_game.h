@@ -171,6 +171,12 @@ public:
 	// The conversations an actor takes part in (an index over every .cnv, built on first use):
 	// [{"name": "Conversation\<name>.cnv", "kind", "role" (0 primary NPC, 1..4 alternate)}].
 	Array conversations_with(const String &actor);
+	// The index conversations_with reads (every conversation's head: thousands of files, seconds),
+	// built now: on a D3Game of its own, on a thread, before the game needs it.
+	void build_conversation_index();
+	// Takes the index another D3Game on the same folder built (build_conversation_index), so this
+	// one need not read the conversations again; false when that one has none or is on another build.
+	bool adopt_conversation_index(const Ref<D3Game> &other);
 	// A quest (.qst): {type, uid, act, "unassigned": [sets], "steps": [{name, uid, "sets": [{next_step,
 	// "objectives": [{uid, kind, param_1, param_2, "targets": [paths], text_1, text_2, hidden}]}]}],
 	// "completion_steps": [uids]}.
@@ -277,6 +283,7 @@ private:
 	std::map<std::string, std::vector<uint32_t>> banks_;
 	std::map<std::string, int64_t> sno_groups_;  // sno_group by lowered pattern
 	bool conversation_index_ready_ = false;
+	void ensure_conversation_index();
 	std::map<int32_t, std::vector<std::string>> conversation_unlockers_;  // conversation -> those unlocking it
 	std::map<int32_t, std::vector<std::pair<std::string, std::pair<int32_t, int32_t>>>> conversations_by_actor_;  // .sbk path -> sample hashes by row
 	std::map<int32_t, std::unique_ptr<d3::Power>> powers_;  // by handle; null: unreadable

@@ -845,6 +845,7 @@ func _native_game() -> Object:
 	_free_world_pieces()
 	light_infos = {}
 	_open_helpers()
+	_start_indexer()
 	print("native: opened %d archives (%s) in %d ms" % [native.call("archives").size(), native.call("get_build"),
 			Time.get_ticks_msec() - t0])
 	return native
@@ -6064,6 +6065,7 @@ func _start_world_sound(g: Object, w: Dictionary) -> void:
 	talk.set("locale", name_locale)
 	talk.set("allowed", func(c: Dictionary, piece: Node3D) -> bool:
 		return scripting.get("g") == null or bool(scripting.call("conversation_allowed", c, piece)))
+	_take_conversation_index(g)
 	_while_loading(func() -> void: g.call("conversations_with", ""), 0.97)
 	_loading_tick(0.98)
 	if scripting.get("g") != g:
@@ -7127,6 +7129,49 @@ func _open_helpers() -> void:
 			helper_state[i] = "open" if opened else "failed"
 			ahead_lock.unlock())
 		helper_openers.append(thread)
+
+
+## The conversation index (D3Game.conversations_with: every conversation's head read, seconds) built
+## on a D3Game of its own on a thread as soon as the game folder is known, while the menus show; the
+## world's loading then takes it (_take_conversation_index) instead of reading it there.
+var indexer: Object = null
+var indexer_thread: Thread = null
+var indexer_dir := ""
+
+
+func _start_indexer() -> void:
+	if indexer_dir == game.game_dir or not ClassDB.class_has_method(&"D3Game", &"adopt_conversation_index"):
+		return
+	_join_indexer()
+	indexer_dir = game.game_dir
+	var dir := indexer_dir
+	var h: Object = ClassDB.instantiate("D3Game")
+	indexer = h
+	indexer_thread = Thread.new()
+	indexer_thread.start(func() -> void:
+		if h.call("open", dir):
+			h.call("build_conversation_index"))
+
+
+## The indexer's thread done and the indexer let go.
+func _join_indexer() -> void:
+	if indexer_thread != null:
+		indexer_thread.wait_to_finish()
+		indexer_thread = null
+	indexer = null
+
+
+## The game `g` takes the indexer's conversation index when it was built on g's folder (waiting for
+## it while the loading screen shows); the indexer is let go.
+func _take_conversation_index(g: Object) -> void:
+	if indexer == null or indexer_dir != native_dir or g != native:
+		return
+	while indexer_thread != null and indexer_thread.is_alive():
+		OS.delay_msec(15)
+		_loading_tick(0.97)
+	var built := indexer
+	_join_indexer()
+	g.call("adopt_conversation_index", built)
 
 
 ## The opening threads done (all of them when `wait`, else those finished).
@@ -14387,6 +14432,7 @@ func _exit_tree() -> void:
 	if worker != null:
 		worker.wait_to_finish()
 	_join_openers(true)
+	_join_indexer()
 	_stop_server()
 	_free_world_pieces()
 

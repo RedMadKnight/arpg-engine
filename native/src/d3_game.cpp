@@ -1212,33 +1212,53 @@ Dictionary D3Game::conversation_info(const String &name) {
 	return out;
 }
 
+void D3Game::ensure_conversation_index() {
+	if (conversation_index_ready_ || !folder_) {
+		return;
+	}
+	std::vector<uint8_t> bytes;
+	std::string message;
+	for (const std::string &name : folder_->list("Conversation\\*.cnv")) {
+		d3::Conversation c;
+		if (!folder_->read(name, bytes, &message) ||
+				!d3::parse_conversation_head(bytes.data(), bytes.size(), folder_->build(), c)) {
+			continue;
+		}
+		for (int role = 0; role < 5; role++) {
+			if (c.npcs[role] != -1) {
+				conversations_by_actor_[c.npcs[role]].push_back({ name, { c.kind, role } });
+			}
+		}
+		for (int32_t h : c.unlocks) {  // heard, it unlocks these
+			if (h != -1) {
+				conversation_unlockers_[h].push_back(name);
+			}
+		}
+	}
+	conversation_index_ready_ = true;  // (last: adopt_conversation_index takes only a whole index)
+}
+
+void D3Game::build_conversation_index() {
+	ensure_conversation_index();
+}
+
+bool D3Game::adopt_conversation_index(const Ref<D3Game> &other) {
+	if (other.is_null() || other.ptr() == this || !other->conversation_index_ready_ || !folder_ || !other->folder_ ||
+			other->folder_->build() != folder_->build()) {
+		return false;
+	}
+	conversations_by_actor_ = other->conversations_by_actor_;
+	conversation_unlockers_ = other->conversation_unlockers_;
+	conversation_index_ready_ = true;
+	return true;
+}
+
 Array D3Game::conversations_with(const String &actor) {
 	Array out;
 	if (!folder_) {
 		return out;
 	}
-	if (!conversation_index_ready_) {
-		conversation_index_ready_ = true;
-		std::vector<uint8_t> bytes;
-		std::string message;
-		for (const std::string &name : folder_->list("Conversation\\*.cnv")) {
-			d3::Conversation c;
-			if (!folder_->read(name, bytes, &message) ||
-					!d3::parse_conversation_head(bytes.data(), bytes.size(), folder_->build(), c)) {
-				continue;
-			}
-			for (int role = 0; role < 5; role++) {
-				if (c.npcs[role] != -1) {
-					conversations_by_actor_[c.npcs[role]].push_back({ name, { c.kind, role } });
-				}
-			}
-			for (int32_t h : c.unlocks) {  // heard, it unlocks these
-				if (h != -1) {
-					conversation_unlockers_[h].push_back(name);
-				}
-			}
-		}
-	}
+	ensure_conversation_index();
 	std::string path = to_latin1(actor);
 	size_t slash = path.find_last_of('\\');
 	std::string base = path.substr(slash == std::string::npos ? 0 : slash + 1);
@@ -4026,6 +4046,8 @@ void D3Game::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("conversation_info", "name"), &D3Game::conversation_info);
 	ClassDB::bind_method(D_METHOD("recipe_info", "name"), &D3Game::recipe_info);
 	ClassDB::bind_method(D_METHOD("conversations_with", "actor"), &D3Game::conversations_with);
+	ClassDB::bind_method(D_METHOD("build_conversation_index"), &D3Game::build_conversation_index);
+	ClassDB::bind_method(D_METHOD("adopt_conversation_index", "other"), &D3Game::adopt_conversation_index);
 	ClassDB::bind_method(D_METHOD("file_bytes", "name"), &D3Game::file_bytes);
 	ClassDB::bind_method(D_METHOD("quest_info", "name"), &D3Game::quest_info);
 	ClassDB::bind_method(D_METHOD("act_info", "name"), &D3Game::act_info);

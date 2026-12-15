@@ -1359,10 +1359,13 @@ func _show_native_world(name: String) -> void:
 			piece.visible = _range_holds(String(m["quest_range"]))
 		elif not String(m.get("dest_world", "")).is_empty() and (actor_apps[actor][11] or actor_apps[actor][12] == BossLib.GIZMO_BOSS_PORTAL):
 			way_pieces.append([piece, String(m["dest_world"])])  # a portal: shut while a boss here lives
-		if traps.consider(g, piece, m) and _gizmo_of(piece) in BREAKABLE_GIZMOS and not world_actors.has(piece):
+		var listed := false  # in world_actors: a fresh piece is not, so no search of a long list
+		if traps.consider(g, piece, m) and _gizmo_of(piece) in BREAKABLE_GIZMOS:
 			world_actors.append(piece)  # a trap the hero breaks: pointed at and struck
-		if actor.get_file().containsn("stash") and _gizmo_of(piece) == GIZMO_STASH and not world_actors.has(piece):
+			listed = true
+		if actor.get_file().containsn("stash") and _gizmo_of(piece) == GIZMO_STASH and not listed:
 			world_actors.append(piece)  # the stash: pointed at and clicked
+			listed = true
 		for e: Array in actor_apps[actor][7]:
 			_attach_stand_in(g, piece, app, e)
 		if actor_apps[actor][10]:  # the slab is not drawn; the piece stays to be pointed at
@@ -1378,14 +1381,15 @@ func _show_native_world(name: String) -> void:
 				hilights.append(node)
 		if not hilights.is_empty():
 			piece.set_meta("hilight", hilights)
-			if not world_actors.has(piece):
+			if not listed:
 				world_actors.append(piece)
+				listed = true
 		for e: Array in actor_apps[actor][8]:  # lit like a light marker, at the hardpoint's place
 			game_lights.append({"light": e[0], "rotation": m["rotation"],
 					"position": piece.transform * _hardpoint_position(g, app, e[1])})
 		if not actor_apps[actor][6].is_empty():
 			blockers.append({"piece": piece, "box": actor_apps[actor][6], "keys": []})
-		if not ModelLoader.find_all(piece, "Skeleton3D").is_empty() and not world_actors.has(piece):
+		if not listed and not ModelLoader.find_all(piece, "Skeleton3D").is_empty():
 			world_actors.append(piece)
 		var walk: String = actor_apps[actor][3]
 		if actor_apps[actor][4]:

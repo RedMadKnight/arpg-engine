@@ -11104,14 +11104,20 @@ const WAKE_NEAR := 110.0  # and within which it wakes again
 func _step_wanderers(delta: float) -> void:
 	var now := _now()
 	var hero_at := walker.position if walker != null and is_instance_valid(walker) else Vector3.INF
-	for w: Dictionary in wanderers:
+	_sync_awake()
+	# far from the hero: no thinking, no animation; each is looked at about every SLEEP_CHECK seconds
+	var n := wanderers.size()
+	for k in mini(n, ceili(n * delta / SLEEP_CHECK)):
+		sleep_cursor = (sleep_cursor + 1) % n
+		var w: Dictionary = wanderers[sleep_cursor]
+		var was := bool(w.get("asleep", false))
+		_sleep_or_wake(w, w["piece"], w["player"], hero_at)
+		if was and not w["asleep"]:
+			awake_wanderers.append(w)
+	awake_wanderers = awake_wanderers.filter(func(w: Dictionary) -> bool: return not w.get("asleep", false))
+	for w: Dictionary in awake_wanderers.duplicate():  # (a step may add or take wanderers)
 		var player: AnimationPlayer = w["player"]
 		var piece: Node3D = w["piece"]
-		if now >= float(w.get("sleep_check", 0.0)):  # far from the hero: no thinking, no animation
-			w["sleep_check"] = now + randf_range(0.4, 0.6)
-			_sleep_or_wake(w, piece, player, hero_at)
-		if w.get("asleep", false):
-			continue
 		if not player.active or piece.get_meta("acting", false):
 			continue
 		if not piece.is_visible_in_tree():
@@ -11183,12 +11189,35 @@ func _step_wanderers(delta: float) -> void:
 ## neither thinks nor walks, as nothing there is seen; it wakes within WAKE_NEAR. Never one that
 ## follows the hero, goes somewhere for a script, fights for it, or hunts. Ours: the cost of hundreds
 ## of animated monsters in a big outdoor world (Tristram's 500 and more).
+const SLEEP_CHECK := 1.0  # seconds between a wanderer's looks at how far the hero is
+var awake_wanderers: Array = []  # the wanderers not asleep: only they are stepped each frame
+var awake_of: Array = []         # the wanderers list they were taken from, its size and last one
+var awake_size := 0
+var awake_last: Variant = null
+var sleep_cursor := 0
+
+
+## The awake list kept with the wanderers: one added at the end is awake until looked at; when any is
+## taken out (or the list is another), the list is made again.
+func _sync_awake() -> void:
+	var last: Variant = wanderers.back() if not wanderers.is_empty() else null
+	if not is_same(awake_of, wanderers) or wanderers.size() < awake_size \
+			or (wanderers.size() == awake_size and not is_same(last, awake_last)):
+		awake_of = wanderers
+		awake_wanderers = wanderers.filter(func(w: Dictionary) -> bool: return not w.get("asleep", false))
+	else:
+		for i in range(awake_size, wanderers.size()):
+			if not wanderers[i].get("asleep", false):
+				awake_wanderers.append(wanderers[i])
+	awake_size = wanderers.size()
+	awake_last = last
+
+
 func _sleep_or_wake(w: Dictionary, piece: Node3D, player: AnimationPlayer, hero_at: Vector3) -> void:
-	var busy: bool = piece.get_meta("follow", false) or piece.has_meta("go_to") or piece.get_meta("fights", false) \
-			or bool(w.get("hunting", false)) or piece.get_meta("acting", false)
 	var reach := WAKE_NEAR if w.get("asleep", false) else SLEEP_FAR
 	var far := hero_at != Vector3.INF and _flat_distance(piece.position, hero_at) > reach
-	var sleep: bool = far and not busy
+	var sleep: bool = far and not (piece.get_meta("follow", false) or piece.has_meta("go_to") \
+			or piece.get_meta("fights", false) or bool(w.get("hunting", false)) or piece.get_meta("acting", false))
 	if sleep == bool(w.get("asleep", false)):
 		return
 	w["asleep"] = sleep

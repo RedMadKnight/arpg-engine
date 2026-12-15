@@ -64,6 +64,9 @@ struct Particle {
 	int32_t kind = 0;  // 0 camera cards, 1 mesh (the actor's)
 	uint32_t flags = 0;
 	float duration = 0, outro = 0, prepump = 0;  // seconds
+	// flFoliageFrequency, DampingRatio, MaxOffsetFactor, OscWindFactor, PrevailingWindFactor, ExplosionFactor
+	// (record +176 .. +196, d3sno f62_layouts; meaning by name only)
+	float foliage[6] = { 0, 0, 0, 0, 0, 0 };
 	int32_t shader_map = -1;  // group 36
 	int32_t sort_priority = 0;
 	int32_t actor = -1;       // group 1, mesh particles

@@ -2745,6 +2745,16 @@ Dictionary D3Game::particle_info(const String &name) {
 	out["infinite"] = bool(p.flags & 1);
 	out["duration"] = p.duration;
 	out["outro"] = p.outro;
+	{
+		Dictionary f;
+		f["frequency"] = p.foliage[0];
+		f["damping"] = p.foliage[1];
+		f["max_offset"] = p.foliage[2];
+		f["osc_wind"] = p.foliage[3];
+		f["prevailing_wind"] = p.foliage[4];
+		f["explosion"] = p.foliage[5];
+		out["foliage"] = f;
+	}
 	out["prepump"] = p.prepump;
 	std::string shm;
 	out["shader_map"] = from_latin1(p.shader_map != -1 && p.shader_map != 0 && folder_->sno_name(36, uint32_t(p.shader_map), shm)

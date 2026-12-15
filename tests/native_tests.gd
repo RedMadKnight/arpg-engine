@@ -154,6 +154,23 @@ func _check_animation(game: RefCounted) -> void:
 		if at.length() > 0.01:
 			along = along and z.dot(at.normalized()) > 0.999
 	check(along, "SPHERE facing cards face away from the system's origin")
+	var ending := lived.duplicate(true)  # told to stop: the outro, then gone with its last particles (PA10.1)
+	ending["outro"] = 0.5
+	sim.call("setup", ending, {}, 200)
+	for i in 10:
+		sim.call("step", 0.1)
+	sim.call("stop")
+	var steps := 0
+	while not bool(sim.call("finished")) and steps < 100:
+		sim.call("step", 0.1)
+		steps += 1
+	var clutter := lived.duplicate(true)  # eType 4 to 8 go at once
+	clutter["kind"] = 8
+	sim.call("setup", clutter, {}, 200)
+	sim.call("step", 0.1)
+	sim.call("stop")
+	check(steps >= 10 and steps <= 17 and bool(sim.call("finished")) and sim.call("count") == 0,
+			"a stopped system plays its 0.5 s outro, then its last 1 s particles go; clutter at once: " + str(steps))
 	check(rolls[0] > 0.0 and rolls[1] == 0.0, "eType 6 cards never roll; eType 0 ones spin at launch: " + str(rolls))
 	check(load("res://viewer/particle_system.gd").blend_tokens("particle_additive_am4x") == {"blend": "additive",
 			"soft": false, "alpha_multiplier": 4, "colour_multiplier": 1}, "blend tokens of a shader map's name")

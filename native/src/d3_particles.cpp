@@ -78,7 +78,10 @@ float D3Particles::Curve::time(float x) const {
 
 // Each node's min and max lerped separately between nodes (held past the last), then min + r x (max - min).
 void D3Particles::Curve::sample(float x, const float *r, float *out) const {
-	const float u = time(x);
+	sample_at(time(x), r, out);
+}
+
+void D3Particles::Curve::sample_at(float u, const float *r, float *out) const {
 	const Node *a = &nodes[0], *b = &nodes[0];
 	float k = 0;
 	if (u > nodes[0].t) {
@@ -159,6 +162,7 @@ void D3Particles::setup(const Dictionary &info, const Dictionary &flipbook, int 
 	launch_spin_ = flags & RANDOM_LAUNCH_SPIN;
 	{
 		const int kind = int(info.get("kind", 0));
+		kind_ = kind;
 		no_roll_ = kind == 6 || kind == 8;
 		frozen_ = kind == 4 || kind == 5 || kind == 7;
 	}
@@ -177,6 +181,9 @@ void D3Particles::setup(const Dictionary &info, const Dictionary &flipbook, int 
 	carry_ = 0;
 	walk_ = 0;
 	prepump_ = float(info.get("prepump", 0.0));
+	outro_ = std::max(float(info.get("outro", 0.0)), 0.0f);
+	stopped_ = false;
+	outro_time_ = 0;
 }
 
 // One draw per curve and component, each turned by the curve's distribution (PA10.1).
@@ -221,7 +228,7 @@ void D3Particles::spawn(float sx, int k, int n) {
 	Part p;
 	draw(p.r);
 	// lifetime (1 tick when absent), at least one tick (PA10.4)
-	p.life = std::max(curves_[PARTICLE_DURATION].scalar(sx, sr_[PARTICLE_DURATION], 1.0f / 60), 1.0f / 60);
+	p.life = std::max(sys(PARTICLE_DURATION, sx, 1.0f / 60), 1.0f / 60);
 	// the emitter's shape (PA10.5): radius and height are ranges (their min and max), the box two corners
 	const float zero[3] = { 0, 0, 0 }, one[3] = { 1, 1, 1 };
 	float r_lo = curves_[EMITTER_RADIUS].scalar(sx, zero, 0.0f);
@@ -322,7 +329,7 @@ void D3Particles::spawn(float sx, int k, int n) {
 		for (int i = 0; i < 3; i++) p.across[i] = x[i] / xl;
 		rotate_about(p.across, axis, rand01() * TAU);
 	}
-	p.start = curves_[INITIAL_SCALE].scalar(sx, sr_[INITIAL_SCALE], 1.0f);
+	p.start = sys(INITIAL_SCALE, sx, 1.0f);
 	p.roll = no_roll_ ? 0.0f : p.last[ANGLE][0] + (launch_spin_ ? rand01() * TAU : 0.0f);
 	// the flipbook: start frame plus a random whole number up to start_random, its own rate (PA7)
 	p.frame = float(std::min(start_frame_ + int(rand01() * float(start_random_ + 1)), frames_ - 1));
@@ -342,6 +349,9 @@ void D3Particles::step(float dt) {
 		return;  // static decoration: no motion, age or spawning after its first particles
 	}
 	time_ += dt;
+	if (stopped_) {
+		outro_time_ += dt;
+	}
 	const float sx = system_x();
 	for (size_t i = 0; i < parts_.size();) {
 		Part &p = parts_[i];
@@ -443,12 +453,13 @@ void D3Particles::step(float dt) {
 		i++;
 	}
 	// new particles after the old have moved: drawn at age 0 (a one-tick particle shows for a frame)
-	if (infinite_ || time_ < duration_) {
-		// spawn rate, and the count as a minimum alive (1 when absent) (PA10.4)
-		carry_ += std::max(curves_[SPAWN_RATE].scalar(sx, sr_[SPAWN_RATE], 0.0f), 0.0f) * dt;
+	if ((infinite_ || time_ < duration_) && (!stopped_ || outro_share() < 1.0f)) {
+		// spawn rate, and the count as a minimum alive (1 when absent) (PA10.4); in the outro by their
+		// curves' tails (no count kept up once the count curve is absent: ours)
+		carry_ += std::max(sys(SPAWN_RATE, sx, 0.0f), 0.0f) * dt;
 		int n = int(carry_);
 		carry_ -= float(n);
-		const int least = int(curves_[SYSTEM_COUNT].scalar(sx, sr_[SYSTEM_COUNT], 1.0f));
+		const int least = int(sys(SYSTEM_COUNT, sx, stopped_ ? 0.0f : 1.0f));
 		n = std::max(n, least - int(parts_.size()));
 		for (int i = 0; i < n; i++) {
 			spawn(sx, i, n);
@@ -462,8 +473,8 @@ PackedFloat32Array D3Particles::buffer() {
 	float *b = out.ptrw();
 	std::fill(b, b + int64_t(max_) * 20, 0.0f);
 	const float sx = system_x();
-	const float system_scale = curves_[SYSTEM_SCALE].scalar(sx, sr_[SYSTEM_SCALE], 1.0f);
-	const float system_alpha = curves_[SYSTEM_ALPHA].scalar(sx, sr_[SYSTEM_ALPHA], 1.0f);
+	const float system_scale = sys(SYSTEM_SCALE, sx, 1.0f);
+	const float system_alpha = sys(SYSTEM_ALPHA, sx, 1.0f);
 	for (size_t i = 0; i < parts_.size(); i++) {
 		const Part &p = parts_[i];
 		const float a = p.age / p.life;
@@ -511,7 +522,42 @@ PackedFloat32Array D3Particles::buffer() {
 	return out;
 }
 
+// d3sno PA10.1: once stopped, a system curve's value goes from its looping value A towards
+// B = the curve at loopEnd + p x (1 - loopEnd), by p = time since the stop / the outro's length.
+float D3Particles::sys(int key, float sx, float fallback) const {
+	const Curve &c = curves_[key];
+	if (c.width == 0 || c.nodes.empty()) {
+		return fallback;
+	}
+	float a;
+	c.sample(sx, sr_[key], &a);
+	if (!stopped_) {
+		return a;
+	}
+	const float p = outro_share();
+	float b;
+	c.sample_at(c.loop_end + p * (1.0f - c.loop_end), sr_[key], &b);
+	return a + (b - a) * p;
+}
+
+// Told to stop (PlayOutro): eType 4 to 8 go at once, the others play their outro (PA10.6, PA10.1).
+void D3Particles::stop() {
+	if (kind_ >= 4 && kind_ <= 8) {
+		parts_.clear();
+		frozen_ = false;
+		outro_ = 0;  // no outro: nothing more is spawned
+	}
+	stopped_ = true;
+}
+
+// Stopped, its outro played and its last particles gone (or eType 4 to 8, at once).
+bool D3Particles::finished() const {
+	return stopped_ && (parts_.empty() && (outro_share() >= 1.0f || (kind_ >= 4 && kind_ <= 8)));
+}
+
 void D3Particles::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("stop"), &D3Particles::stop);
+	ClassDB::bind_method(D_METHOD("finished"), &D3Particles::finished);
 	ClassDB::bind_method(D_METHOD("setup", "info", "flipbook", "max_particles"), &D3Particles::setup);
 	ClassDB::bind_method(D_METHOD("step", "dt"), &D3Particles::step);
 	ClassDB::bind_method(D_METHOD("set_emitter_triangles", "points"), &D3Particles::set_emitter_triangles);

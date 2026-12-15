@@ -8,10 +8,9 @@ extends Node
 ## bodies falling about, physics.gd) and a camera shake (.shk, shakes.gd) through main.jolt. When the
 ## group picks (nMaxToPick above 0), that many
 ## items are drawn by weight; else all are played. A particle system that runs forever stays until the
-## script removes the group (ActorRemoveComplexEffect) or its actor goes; one that ends is freed after
-## its duration and outro (and LINGER more for its last particles, ours).
+## script removes the group (ActorRemoveComplexEffect: it plays its outro) or its actor goes; one that
+## ends is told to stop at its duration, plays its outro and goes with its last particles.
 
-const LINGER := 2.0
 const ACTOR_LINGER := 5.0     # an effect actor's time (ours, as a power's effect)
 const ATTACH_ACTOR := 0
 const ATTACH_PARTICLE := 1
@@ -91,7 +90,10 @@ func remove(handle: int) -> void:
 	nested.erase(handle)
 	for node: Variant in playing.get(handle, []):  # some may be freed already (their time was up)
 		if is_instance_valid(node):
-			(node as Node).queue_free()
+			if (node as Node).has_method("stop_and_free"):
+				(node as Node).call("stop_and_free")  # a particle system plays its outro first
+			else:
+				(node as Node).queue_free()
 	playing.erase(handle)
 
 
@@ -195,7 +197,7 @@ func _item(g: Object, handle: int, item: Dictionary, piece: Node3D, app: String,
 			playing[handle].append(node)
 			var p: Dictionary = (main.get("particle_infos") as Dictionary).get(file, {})
 			if not bool(p.get("infinite", false)):
-				_free_later(node, float(p.get("duration", 0.0)) + float(p.get("outro", 0.0)) + LINGER)
+				_stop_later(node, float(p.get("duration", 0.0)))
 		ATTACH_LIGHT:
 			if not file.ends_with(".lit"):
 				return
@@ -382,6 +384,14 @@ func hero_contact(power: String, target: Node3D) -> void:
 			var h := play(_group_name(g, tags[t]), target, target.position)
 			if h != 0:
 				get_tree().create_timer(BUFF_TIME).timeout.connect(func() -> void: remove(h))
+
+
+## A system of its own length: told to stop at its end, it plays its outro and goes once its last
+## particles have (particle_system.gd stop_and_free).
+func _stop_later(node: Node, seconds: float) -> void:
+	get_tree().create_timer(maxf(seconds, 0.5)).timeout.connect(func() -> void:
+		if is_instance_valid(node):
+			node.call("stop_and_free"))
 
 
 func _free_later(node: Node, seconds: float) -> void:

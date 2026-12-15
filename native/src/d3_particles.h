@@ -37,6 +37,8 @@ public:
 	// it moves (side or poster of arrow, spiky ball); 2 a frisbee's: its y along that way, its x the level
 	// side across it, its z their cross (flat along its flight); 0 the system's axes.
 	void set_arrow(int mode) { arrow_ = mode; }
+	void stop();
+	bool finished() const;
 	void prepump();  // runs the file's prepump time, once (after the emitter is set)
 	PackedFloat32Array buffer();
 	int count() const { return int(parts_.size()); }
@@ -56,6 +58,7 @@ private:
 		std::vector<Node> nodes;
 		float time(float x) const;  // the curve's time for x = age / its axis's duration (loop, PA10.1)
 		void sample(float x, const float *r, float *out) const;  // r: one draw per component
+		void sample_at(float u, const float *r, float *out) const;  // at the curve's own time u, no loop
 		float scalar(float x, const float *r, float fallback) const;
 	};
 	enum Key {
@@ -92,7 +95,12 @@ private:
 	float duration_ = 1, carry_ = 0, carry_angle_ = 0;  // carry_angle_: shape 9's start angle this frame
 	bool infinite_ = true, attract_world_ = false, launch_spin_ = false;
 	bool no_roll_ = false;
-	bool frozen_ = false;  // eType 4, 5 and 7: not stepped once spawned, static decoration (PA10.6)  // eType 6 and 8 cards never roll (d3sno 70_particles.md PA10.3, PA10.6)
+	bool frozen_ = false;
+	int kind_ = 0;
+	bool stopped_ = false;  // told to stop: the system curves play their outro (PA10.1)
+	float outro_ = 0, outro_time_ = 0;
+	float outro_share() const { return outro_ > 0 ? std::min(outro_time_ / outro_, 1.0f) : 1.0f; }
+	float sys(int key, float sx, float fallback) const;  // a system curve, blended into its outro once stopped  // eType 4, 5 and 7: not stepped once spawned, static decoration (PA10.6)  // eType 6 and 8 cards never roll (d3sno 70_particles.md PA10.3, PA10.6)
 	int arrow_ = 0;
 	int max_ = 200, emitter_ = 1, walk_ = 0;
 	int frames_ = 1, start_frame_ = 0, start_random_ = 0;

@@ -168,6 +168,9 @@ bool parse_particle(const uint8_t *data, size_t size, const std::string &build, 
 		out.duration = float(v.i32(r + 0x14)) / TICKS_PER_SECOND;
 		out.outro = float(v.i32(r + 0x18)) / TICKS_PER_SECOND;
 		out.prepump = float(v.i32(r + 0x1C)) / TICKS_PER_SECOND;
+		for (int i = 0; i < 6; i++) {
+			out.foliage[i] = v.f32(r + 176 + 4 * i);
+		}
 		out.shader_map = v.i32(r + 0x38);
 		out.sort_priority = v.i32(r + 0x80);
 		out.actor = v.i32(r + 0xC8);

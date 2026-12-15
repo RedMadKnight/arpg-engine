@@ -193,6 +193,14 @@ func setup(data: Dictionary, tokens: Dictionary, albedo: Array, mask: Array) -> 
 	material.set_shader_parameter("mask_frame_count", mask_count)
 	material.set_shader_parameter("frame_count", frame_count)
 	material.set_shader_parameter("fade_with_distance", int(data["kind"]) in [7, 8])
+	if int(data["kind"]) in [6, 8]:  # foliage: swayed by its flFoliage fields (the formula ours, PA10.6)
+		var fol: Dictionary = data.get("foliage", {})
+		var reach_of := float(fol.get("max_offset", 1.0))
+		material.set_shader_parameter("sway_freq", float(fol.get("frequency", 1.0)))
+		material.set_shader_parameter("sway_amount", 0.08 * reach_of * float(fol.get("osc_wind", 0.0)))
+		material.set_shader_parameter("sway_lean", 0.03 * reach_of * float(fol.get("prevailing_wind", 0.0)))
+		material.set_shader_parameter("push_strength", 0.4 * reach_of)
+		foliage = true
 	# a card is its size wide and size x stretch x its frame's height / width tall (d3sno 70_particles.md
 	# PA10.9); the frames of one sheet share their proportions, so the first frame's are used
 	var size := ((mask[0] if on_mask else albedo[0]) as Texture2D).get_size()
@@ -330,6 +338,20 @@ static func _relative(node: Node3D, ancestor: Node3D) -> Transform3D:
 	return xf
 
 
+## Told to stop (the effect that holds it has ended): the system plays its outro, its system curves
+## going into their tails (d3sno 70_particles.md PA10.1; eType 4 to 8 at once, PA10.6), and is freed once
+## its last particles are gone.
+var stopping := false
+var foliage := false  # pushed by the hero: push_from kept at the camera's target (the hero)
+
+
+func stop_and_free() -> void:
+	if stopping:
+		return
+	stopping = true
+	sim.call("stop")
+
+
 ## Runs the file's prepump time (once the emitter is known).
 func start() -> void:
 	sim.call("prepump")
@@ -385,6 +407,13 @@ func _process(delta: float) -> void:
 			var m: ShaderMaterial = long_rays[0]
 			m.set_shader_parameter("alpha_multiplier", float(long_rays[1]) * lerpf(1.0, float(long_rays[2]), share))
 			m.set_shader_parameter("length_scale", lerpf(1.0, float(long_rays[3]), share))
+	if foliage and is_visible_in_tree() and get_child_count() > 0:
+		((get_child(0) as MultiMeshInstance3D).material_override as ShaderMaterial).set_shader_parameter(
+				"push_from", centre)
+	if stopping and (bool(sim.call("finished")) or not is_visible_in_tree()
+			or global_position.distance_to(centre) > reach):
+		queue_free()  # its outro played (or unseen: nothing to fade)
+		return
 	if not live or not is_visible_in_tree() or global_position.distance_to(centre) > reach:
 		return  # waits as it is (global space, as the camera's target)
 	sim.call("step", minf(delta, 0.1))

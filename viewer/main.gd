@@ -840,6 +840,7 @@ func _native_game() -> Object:
 	native_worlds = native.call("list", "*.wrl")
 	_free_world_pieces()
 	light_infos = {}
+	_open_helpers()
 	print("native: opened %d archives (%s) in %d ms" % [native.call("archives").size(), native.call("get_build"),
 			Time.get_ticks_msec() - t0])
 	return native
@@ -7055,8 +7056,10 @@ func _loading_tick(done: float) -> void:
 ## a helper is doing at that moment (anything not started it reads itself).
 
 const AHEAD_THREADS := 3
-var helpers: Array = []          # D3Game per helper thread, opened on the first world, kept
+var helpers: Array = []          # D3Game per helper thread, opened with the game folder, kept
 var helpers_dir := ""
+var helper_state: Array = []     # per helper: "opening", "open" or "failed" (under ahead_lock)
+var helper_openers: Array = []   # the threads opening them (_open_helpers)
 var ahead := {}                  # "glb:app", "info:app", "tex:name" -> result; "busy" while a helper works
 var ahead_lock := Mutex.new()
 var ahead_threads: Array = []
@@ -7070,9 +7073,7 @@ func _start_ahead(scenes: Array, markers: Array) -> void:
 	_stop_ahead()
 	if game.game_dir.is_empty():
 		return
-	if helpers_dir != game.game_dir:
-		helpers = []
-		helpers_dir = game.game_dir
+	_open_helpers()
 	var queue: Array = []
 	var seen := {}
 	for s: Dictionary in scenes:
@@ -7091,12 +7092,43 @@ func _start_ahead(scenes: Array, markers: Array) -> void:
 	ahead_next = 0
 	ahead_stop = false
 	ahead_lock.unlock()
-	while helpers.size() < AHEAD_THREADS:
-		helpers.append(ClassDB.instantiate("D3Game"))
 	for i in AHEAD_THREADS:
 		var thread := Thread.new()
 		thread.start(_ahead_work.bind(i))
 		ahead_threads.append(thread)
+
+
+## The helpers' own D3Game on the game folder, opened on threads of their own as soon as the folder
+## is known (each took about a second, which the first world's helpers spent opening, not reading).
+func _open_helpers() -> void:
+	_join_openers(false)
+	if helpers_dir == game.game_dir and helpers.size() == AHEAD_THREADS:
+		return
+	_stop_ahead()  # another folder: the helpers at work on the last one stop first
+	_join_openers(true)
+	helpers = []
+	helper_state = []
+	helpers_dir = game.game_dir
+	for i in AHEAD_THREADS:
+		var h: Object = ClassDB.instantiate("D3Game")
+		helpers.append(h)
+		helper_state.append("opening")
+		var dir := helpers_dir
+		var thread := Thread.new()
+		thread.start(func() -> void:
+			var opened: bool = h.call("open", dir)
+			ahead_lock.lock()
+			helper_state[i] = "open" if opened else "failed"
+			ahead_lock.unlock())
+		helper_openers.append(thread)
+
+
+## The opening threads done (all of them when `wait`, else those finished).
+func _join_openers(wait: bool) -> void:
+	for thread: Thread in helper_openers.duplicate():
+		if wait or not thread.is_alive():
+			thread.wait_to_finish()
+			helper_openers.erase(thread)
 
 
 func _stop_ahead() -> void:
@@ -7106,6 +7138,7 @@ func _stop_ahead() -> void:
 	for thread: Thread in ahead_threads:
 		thread.wait_to_finish()
 	ahead_threads = []
+	_join_openers(false)
 	ahead_lock.lock()
 	for v: Variant in ahead.values():  # prepared and not taken: their nodes freed
 		if v is Array and not (v as Array).is_empty() and v[0] is Node:
@@ -7119,10 +7152,16 @@ func _stop_ahead() -> void:
 
 func _ahead_work(i: int) -> void:
 	var h: Object = helpers[i]
-	if not bool(h.get_meta("open", false)):
-		if not h.call("open", helpers_dir):
-			return
-		h.set_meta("open", true)
+	while true:  # opening still (_open_helpers): waits for it
+		ahead_lock.lock()
+		var state := String(helper_state[i])
+		var stop := ahead_stop
+		ahead_lock.unlock()
+		if state == "failed" or stop:
+			return  # the folder cannot be opened: the main thread reads everything itself
+		if state == "open":
+			break
+		OS.delay_msec(5)
 	while true:
 		ahead_lock.lock()
 		if ahead_stop or ahead_next >= ahead_queue.size():
@@ -14138,6 +14177,7 @@ func _stop_server() -> void:
 func _exit_tree() -> void:
 	if worker != null:
 		worker.wait_to_finish()
+	_join_openers(true)
 	_stop_server()
 	_free_world_pieces()
 

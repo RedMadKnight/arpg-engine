@@ -8,6 +8,10 @@
 ## a sphere, a box between two corners) and moves by its position curves over its age. So the copies of
 ## Tempest Rush's rush of air stand at their own heights and their edges do not fall on one line
 ## (73_fx_shader_alphaMult_charge.md CH11).
+## A burst (a system count at its start and no spawn rate: Fists of Thunder's wave of force, two
+## particles at once and none after) is that many copies born together, each living one particle life
+## and then gone, not born again. Each copy's size follows the particle scale curve over its age (the
+## wave of force grows and fades; held at its first size it stood as a still dome).
 extends Node3D
 
 const MAX_COPIES := 4
@@ -22,6 +26,8 @@ var materials: Array = []       # per copy: its glow ShaderMaterials
 var curves: Dictionary = {}
 var emitter := 1                # the emitter's shape code (PA10.5)
 var births: Array = []          # per copy: [the age it was last born at, r, its place in the emitter]
+var burst := false
+var sizes: Array = []           # per copy: its scale at the particle scale's first node
 
 
 ## The number of copies for a system's curves (D3Game.particle_info "curves"), and the timing read from them.
@@ -32,6 +38,10 @@ func read(from: Dictionary, shape := 1) -> int:
 	alpha_curve = curves.get("particle_alpha")
 	system_alpha = _first(curves.get("system_alpha"), 1.0)
 	var rate := _first(curves.get("system_spawn_rate"), 0.0)
+	var count := _first(curves.get("system_count"), 0.0)
+	burst = life > 0.0 and rate <= 0.0 and count >= 1.0
+	if burst:
+		return clampi(roundi(count), 1, MAX_COPIES)
 	return clampi(roundi(rate * life), 1, MAX_COPIES) if life > 0.0 and rate > 0.0 else 1
 
 
@@ -51,6 +61,7 @@ func _ready() -> void:
 						own.append(m)
 		materials.append(own)
 		births.append([INF, 0.5, Vector3.ZERO])
+		sizes.append((copy as Node3D).scale if copy is Node3D else Vector3.ONE)
 	_process(0.0)
 
 
@@ -84,8 +95,16 @@ func _place() -> Vector3:
 
 func _process(delta: float) -> void:
 	time += delta
+	var first_size := _first(curves.get("particle_scale"), 1.0)
 	for k in materials.size():
 		var age := fmod(time + life * k / materials.size(), life) if life > 0.0 else time
+		if burst:  # born together, once
+			age = time
+			if time >= life:
+				var gone := get_child(k) as Node3D
+				if gone != null:
+					gone.visible = false
+				continue
 		var birth: Array = births[k]
 		if age < float(birth[0]):  # born again: its own draw and place
 			birth[1] = randf()
@@ -102,6 +121,8 @@ func _process(delta: float) -> void:
 		var copy := get_child(k) as Node3D
 		if copy != null:
 			copy.position = at
+			if curves.has("particle_scale") and absf(first_size) > 1e-4:
+				copy.scale = (sizes[k] as Vector3) * float(ParticleSystem.sample(curves["particle_scale"], u, r, first_size)) / first_size
 		for m: ShaderMaterial in materials[k]:
 			m.set_shader_parameter("fade", fade)
 			m.set_shader_parameter("age", age if life > 0.0 else -1.0)

@@ -109,7 +109,30 @@ func _run() -> void:
 		check(q.is_equal_approx(want) or q.is_equal_approx(-want), "the top bone turns 45 degrees at half time (got %s)" % q)
 	_dungeon()
 	_open_world()
+	_burst()
 	_finish()
+
+
+## A burst of actor particles (actor_particles.gd): a system count of 2 at the start and no spawn rate
+## gives two copies, born together, gone after one particle life (0.3 s), grown by the scale curve.
+func _burst() -> void:
+	var AP := preload("res://viewer/actor_particles.gd")
+	var holder: Node3D = AP.new()
+	var curve := func(nodes: Array, particle := false) -> Dictionary:
+		return {"particle": particle, "loop": Vector2(0, 1), "nodes": nodes}
+	var copies: int = holder.read({"system_count": curve.call([[0.0, 2.0, 2.0], [0.06, 0.0, 0.0]]),
+			"particle_duration": curve.call([[0.0, 0.3, 0.3]]),
+			"particle_scale": curve.call([[0.0, 1.0, 1.0], [1.0, 3.0, 3.0]], true)})
+	for k in copies:
+		holder.add_child(Node3D.new())
+	root.add_child(holder)
+	holder._process(0.15)
+	var mid := (holder.get_child(0) as Node3D).scale.x
+	holder._process(0.2)
+	var gone := not (holder.get_child(0) as Node3D).visible and not (holder.get_child(1) as Node3D).visible
+	check(copies == 2 and mid > 1.5 and mid < 2.5 and gone,
+			"a burst of actor particles: 2 copies, grown halfway (%.2f), gone after their life" % mid)
+	holder.queue_free()
 
 
 ## An open world (dungeon.gd _run_open) on a made-up set: ground tiles (all exits, no edge tags),

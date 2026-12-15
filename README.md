@@ -1910,7 +1910,9 @@ the others refill by 6% a second), the contact moment and reach, and what a skil
   and glow): the system's actor is shown where the system is, for its life, as the particles that
   live at once (its spawn rate times a particle's life, 1 to 4: the rush of air's 8 a second for
   0.5 s are 4), each a particle's life apart in age, its opacity the particle alpha curve at that age
-  times the system's alpha (its own r drawn at each birth), its size the particle scale, standing at
+  times the system's alpha (its own r drawn at each birth), its size the particle scale curve at that
+  age; a burst (a system count at the start and no spawn rate: Fists of Thunder's wave of force, 2 at
+  once) is that many copies born together that live one particle life and are gone, standing at
   its own place in the emitter's shape drawn at each birth and moved by its position curves (the rush of
   air's copies at heights 0 to 1.74 apart, so their edges do not fall on one line: d3sno
   `73_fx_shader_alphaMult_charge.md` CH11; ours: not each particle sent out; the system's scale is left

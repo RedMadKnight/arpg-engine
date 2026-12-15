@@ -9,7 +9,8 @@ extends Node3D
 ## - motion: world and relative velocity, acceleration, position curves' change, out from the origin
 ##   (sphere), out from and about the cylinder axis, towards the attractor; roll and roll speed;
 ## - the flipbook from the texture's animation block: a start frame (with a random extra), a rate, loop or
-##   once; UV scroll, clamp and turn from it (mode 2);
+##   once; UV scroll, clamp and turn from it (mode 2), about the corner or the middle (word 35 bit 3); a
+##   card's UV is always one frame's (word 29, scaling to a frame, is for meshes' own UVs);
 ## - the card faces as ParticleFacing names say (camera, flat, upright), blends as the shader map's name
 ##   says (additive, alpha, premultiplied, subtractive; distortion is not drawn).
 ##
@@ -20,11 +21,13 @@ const MAX_PARTICLES := 200
 const MAX_FRAMES := 64                    # a flipbook's frames the shader holds (some fires have 36 or 64)
 const BLENDS := {"additive": "blend_add", "alpha": "blend_mix", "premultiplied": "blend_premul_alpha",
 		"subtractive": "blend_sub", "unknown": "blend_mix"}
-const FLAT_FACINGS := [1, 3, 9, 10, 12]   # UP, POSTER_ON_ARROW, GROUND, GROUND_PROJECTION, FRISBEE
-const UPRIGHT_FACINGS := [2, 4, 6, 11, 13]  # SIDE_OF_ARROW, CYLINDER, CYLINDER_BILLBOARD, SPIKY_BALL,
-                                            # CAMERA_LOCKED_TO_XY
+const FLAT_FACINGS := [1, 3, 7, 9, 10, 12]  # UP, POSTER_ON_ARROW, STATIC (the system's axes: d3sno PA10.7,
+                                            # their order inferred), GROUND, GROUND_PROJECTION, FRISBEE
+const UPRIGHT_FACINGS := [2, 4, 6, 11]    # SIDE_OF_ARROW, CYLINDER, CYLINDER_BILLBOARD, SPIKY_BALL
+const LOCKED_FACING := 13                 # CAMERA_LOCKED_TO_XY: level, turned with the camera's heading (PA10.7)
 const ARROW_FACINGS := [2, 3, 11]         # cards along the motion: their z the way the particle moves (a spiky
-                                          # ball's spikes: along their way out, ours by the name)
+                                          # ball's spikes: along their way out)
+const FRISBEE_FACING := 12                # flat along its flight, tilted as it climbs or falls (PA10.7)
 const FLAG_BOTTOM_ALIGNED := 1 << 7       # d3sno: bit 7 bottom-aligned
 const SOFT_RANGE := 2.0                   # how near what is behind a soft card fades it out (our choice)
 const SLOT_DIFFUSE := 1
@@ -195,7 +198,8 @@ func setup(data: Dictionary, tokens: Dictionary, albedo: Array, mask: Array) -> 
 		material.set_shader_parameter("mask_from_alpha", (mask[0] as Texture2D).get_image().detect_alpha() != Image.ALPHA_NONE)
 		material.set_shader_parameter("mask_tints", tinted_mask(mask[0] as Texture2D))
 	var facing := int(data["facing"])
-	material.set_shader_parameter("facing", 1 if facing in FLAT_FACINGS else 2 if facing in UPRIGHT_FACINGS else 0)
+	material.set_shader_parameter("facing", 1 if facing in FLAT_FACINGS else 2 if facing in UPRIGHT_FACINGS
+			else 3 if facing == LOCKED_FACING else 0)
 	# soft particles: our range, in the game's units (d3sno gives only the name's token)
 	material.set_shader_parameter("soft_range", SOFT_RANGE if tokens["soft"] else 0.0)
 	material.set_shader_parameter("premultiply", tokens["blend"] == "premultiplied")
@@ -238,6 +242,8 @@ func setup(data: Dictionary, tokens: Dictionary, albedo: Array, mask: Array) -> 
 		material.set_shader_parameter(prefix + "scroll_start", start)
 		material.set_shader_parameter(prefix + "scroll_clamp", bool(t["uv_clamp"]))
 		material.set_shader_parameter(prefix + "uv_turn", turn)
+		# word 35 bit 3: turned and tiled about the texture's middle, else its corner (PA7)
+		material.set_shader_parameter(prefix + "uv_pivot", 0.5 if bool(t.get("rotate_about_centre", false)) else 0.0)
 	# a weather's sheets (weather.gd's hold_frames) when the block gives no random start: one frame each,
 	# drawn at random and kept (ours)
 	if bool(data.get("hold_frames", false)) and float(flip.get("rate", 0.0)) == 0.0 and int(flip.get("start_random", 0)) == 0:
@@ -260,7 +266,7 @@ func setup(data: Dictionary, tokens: Dictionary, albedo: Array, mask: Array) -> 
 	add_child(draw)
 	sim = ClassDB.instantiate("D3Particles")
 	sim.call("setup", data, flip, MAX_PARTICLES)
-	sim.call("set_arrow", facing in ARROW_FACINGS)
+	sim.call("set_arrow", 2 if facing == FRISBEE_FACING else 1 if facing in ARROW_FACINGS else 0)
 
 
 ## The emitter types d3sno finds naming a part of the owner's mesh (70_particles.md PA5).

@@ -1547,13 +1547,21 @@ Those on message 1001 are shown only while the actor is under the pointer, inste
 lanterns that are on, the ferry, the portals (5 more game lights in `trOUT_TownAttack`). A portal (Gizmo
 Type Portal or HearthPortal) whose mesh is only `grey.tex` (`g_Portal_ArchTall`,
 `g_Portal_Square`) is not drawn: the game shows its sparks, rays and light (our reading: grey.tex is the
-editor's placeholder grey). Cards face as `nFacing` says, by our reading of its names:
+editor's placeholder grey). Cards face as `nFacing` says (d3sno `70_particles.md` PA10.7):
 - side of arrow: along the way the particle moves, turned to the camera (a portal's sparks drawn in,
   its rays out);
 - poster on arrow: across that way;
-- up, ground and frisbee: flat;
-- cylinder and camera-locked-XY: upright;
+- up, ground: flat;
+- static: flat in the system's axes (their order is inferred there);
+- frisbee: flat along its flight, its side level, tilted as it climbs or falls;
+- camera-locked-XY: level, turned about the vertical with the camera's heading (that it lies level is
+  inferred there);
+- cylinder: upright;
 - spiky ball: a spike along its way out, turned to the camera (Tempest Rush's smoke at the feet).
+
+A texture's UV is tiled and turned about its corner, or its middle when the animation block's word 35
+has bit 3; word 29 (a mesh's UV scaled to one frame) is read but not needed by cards, whose UV is one
+frame's.
 
 A particle moves out from the system's origin at its sphere radial speed (`ext_motion_sphere_radial_vel`;
 one at the origin goes the way chosen at its spawn). Before, those cards stayed where they were made and

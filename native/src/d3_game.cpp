@@ -2778,6 +2778,8 @@ Dictionary D3Game::particle_info(const String &name) {
 		d["frame_rate_random"] = t.frame_rate_random;
 		d["frame_loop"] = t.frame_loop;
 		d["game_clock"] = t.game_clock;
+		d["rotate_about_centre"] = t.rotate_about_centre;
+		d["frame_scale"] = t.frame_scale;
 		textures.push_back(d);
 	}
 	out["textures"] = textures;

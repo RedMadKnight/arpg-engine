@@ -10,7 +10,8 @@ uniform sampler2D mask_tex : filter_linear_mipmap, repeat_enable;
 uniform bool use_mask = false;
 uniform bool mask_from_alpha = true;
 uniform bool mask_tints = false;   // the alpha texture is coloured: it colours the card too
-uniform int facing = 0;            // 0 camera, 1 flat in the card's xy, 2 upright around the card's z
+uniform int facing = 0;            // 0 camera, 1 flat in the card's xy, 2 upright around the card's z,
+                                   // 3 level, its y along the camera's heading (camera-locked-XY)
 uniform bool bottom_aligned = false;  // the card grows from its bottom edge (flag bit 7)
 uniform sampler2D depth_tex : hint_depth_texture, filter_linear;
 uniform float soft_range = 0.0;    // soft particles (the map's name says soft): fade within this of what is behind
@@ -26,6 +27,8 @@ uniform vec2 scroll = vec2(0.0);   // texture units per second (the animation bl
 uniform vec2 scroll_start = vec2(0.0);  // its start offset
 uniform bool scroll_clamp = false;  // the offset held in 0..1, not wrapped
 uniform vec2 uv_turn = vec2(0.0);  // the UV's turn: start (radians), speed (radians per second)
+uniform float uv_pivot = 0.0;      // turned and tiled about this point of the texture (0 corner, 0.5 middle)
+uniform float mask_uv_pivot = 0.0;
 uniform vec2 mask_uv_scale = vec2(1.0);  // the alpha texture's own tiling, scroll, start, clamp and turn
 uniform vec2 mask_scroll = vec2(0.0);
 uniform vec2 mask_scroll_start = vec2(0.0);
@@ -44,15 +47,15 @@ uniform float colour_multiplier = 1.0;
 varying vec2 frame_uv;
 varying vec2 mask_uv;
 
-// A texture's UV under its animation block: tiled, turned about the card's middle (the pivot is ours), then
-// offset by start + speed x time, wrapped or clamped to 0..1.
-vec2 moved(vec2 uv, vec2 scale, vec2 start, vec2 speed, bool held, vec2 turn) {
+// A texture's UV under its animation block (d3sno PA7): tiled and turned about the pivot (the corner, or
+// the middle with word 35 bit 3), then offset by start + speed x time, wrapped or clamped to 0..1.
+vec2 moved(vec2 uv, vec2 scale, vec2 start, vec2 speed, bool held, vec2 turn, float pivot) {
 	vec2 off = start + speed * TIME;
 	off = held ? clamp(off, 0.0, 1.0) : fract(off);
 	float a = turn.x + turn.y * TIME;
-	vec2 q = uv - 0.5;
-	q = vec2(cos(a) * q.x - sin(a) * q.y, sin(a) * q.x + cos(a) * q.y) + 0.5;
-	return q * scale + off;
+	vec2 q = (uv - pivot) * scale;
+	q = vec2(cos(a) * q.x - sin(a) * q.y, sin(a) * q.x + cos(a) * q.y) + pivot;
+	return q + off;
 }
 
 void vertex() {
@@ -90,6 +93,14 @@ void vertex() {
 		vec3 to_camera = INV_VIEW_MATRIX[3].xyz - centre;
 		vec3 right = normalize(cross(up, to_camera));
 		world = centre + (right * q.x + up * q.y) * size;
+	} else if (facing == 3) {
+		// level, its y along the camera's heading (the view direction less its up part); the system's z is up
+		vec3 up = normalize(MODEL_MATRIX[2].xyz);
+		vec3 ahead = -INV_VIEW_MATRIX[2].xyz;
+		ahead -= up * dot(ahead, up);
+		ahead = dot(ahead, ahead) > 1e-6 ? normalize(ahead) : normalize(MODEL_MATRIX[1].xyz);
+		vec3 across = normalize(cross(ahead, up));
+		world = centre + (across * q.x + ahead * q.y) * size;
 	} else {
 		world = centre + (INV_VIEW_MATRIX[0].xyz * q.x + INV_VIEW_MATRIX[1].xyz * q.y) * size;
 	}
@@ -99,17 +110,17 @@ void vertex() {
 	vec4 rect = frame_count > 0 ? frames[f] : vec4(0.0, 0.0, 1.0, 1.0);
 	vec2 uv = vec2(UV.x, UV.y);
 	if (frames_on_mask) {
-		frame_uv = moved(uv, uv_scale, scroll_start, scroll, scroll_clamp, uv_turn);
+		frame_uv = moved(uv, uv_scale, scroll_start, scroll, scroll_clamp, uv_turn, uv_pivot);
 		mask_uv = rect.xy + uv * rect.zw;
 	} else {
-		frame_uv = frame_count > 1 ? rect.xy + uv * rect.zw : moved(uv, uv_scale, scroll_start, scroll, scroll_clamp, uv_turn);
+		frame_uv = frame_count > 1 ? rect.xy + uv * rect.zw : moved(uv, uv_scale, scroll_start, scroll, scroll_clamp, uv_turn, uv_pivot);
 		if (mask_frame_count > 1) {
 			// its own frames, kept in step with the colour's (the same share of the run)
 			int mf = clamp(f * mask_frame_count / max(frame_count, 1), 0, mask_frame_count - 1);
 			vec4 mrect = mask_frames[mf];
 			mask_uv = mrect.xy + uv * mrect.zw;
 		} else {
-			mask_uv = moved(uv, mask_uv_scale, mask_scroll_start, mask_scroll, mask_scroll_clamp, mask_uv_turn);  // all of it over the card
+			mask_uv = moved(uv, mask_uv_scale, mask_scroll_start, mask_scroll, mask_scroll_clamp, mask_uv_turn, mask_uv_pivot);  // all of it over the card
 		}
 	}
 }

@@ -33,9 +33,10 @@ public:
 	// Emits from these triangles (three points each, in the system's space): the owner's mesh, for the
 	// emitter types d3sno finds naming a part of it (6, 7, 11). Picked by area.
 	void set_emitter_triangles(const PackedVector3Array &points);
-	// Cards along the particle's motion (ParticleFacing side or poster of arrow): each card's basis gets
-	// its z axis along the way it moves (else the system's axes).
-	void set_arrow(bool on) { arrow_ = on; }
+	// The cards' basis from the particle's motion (d3sno 70_particles.md PA10.7): 1 its z along the way
+	// it moves (side or poster of arrow, spiky ball); 2 a frisbee's: its y along that way, its x the level
+	// side across it, its z their cross (flat along its flight); 0 the system's axes.
+	void set_arrow(int mode) { arrow_ = mode; }
 	void prepump();  // runs the file's prepump time, once (after the emitter is set)
 	PackedFloat32Array buffer();
 	int count() const { return int(parts_.size()); }
@@ -89,7 +90,8 @@ private:
 	float sr_[KEY_COUNT][3] = {};  // the system's draws
 	double time_ = 0;
 	float duration_ = 1, carry_ = 0, carry_angle_ = 0;  // carry_angle_: shape 9's start angle this frame
-	bool infinite_ = true, arrow_ = false, attract_world_ = false, launch_spin_ = false;
+	bool infinite_ = true, attract_world_ = false, launch_spin_ = false;
+	int arrow_ = 0;
 	int max_ = 200, emitter_ = 1, walk_ = 0;
 	int frames_ = 1, start_frame_ = 0, start_random_ = 0;
 	float frame_rate_ = 0, frame_rate_random_ = 0;

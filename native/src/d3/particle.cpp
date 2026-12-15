@@ -205,6 +205,8 @@ bool parse_particle(const uint8_t *data, size_t size, const std::string &build, 
 				t.uv_random_start[0] = flags & 1;
 				t.uv_random_start[1] = flags & 2;
 				t.game_clock = flags & 4;
+				t.rotate_about_centre = flags & 8;
+				t.frame_scale = v.i32(b + 4 * 29) == 1;
 				t.uv_clamp = v.i32(b + 4 * 26) == 1;
 				t.rotation_start = v.f32(b + 4 * 23);
 				t.rotation_speed = v.f32(b + 4 * 24) * per_s;

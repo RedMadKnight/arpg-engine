@@ -55,6 +55,8 @@ struct ParticleTexture {
 	float frame_rate = 0, frame_rate_random = 0;
 	bool frame_loop = false;
 	bool game_clock = false;  // flag bit 2: advanced by the game clock
+	bool rotate_about_centre = false;  // flag bit 3: turned and scaled about (0.5, 0.5), not the corner
+	bool frame_scale = false;  // word 29: the UV scaled to one frame before moved to its corner (mode 3)
 };
 
 struct Particle {

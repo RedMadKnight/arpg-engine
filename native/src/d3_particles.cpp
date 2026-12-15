@@ -467,7 +467,16 @@ PackedFloat32Array D3Particles::buffer() {
 		const int frame = std::min(int(p.frame), frames_ - 1);
 		// the basis's columns: x, y, z (z along the motion for arrow cards); rows of the 3x4 buffer
 		float x[3] = { 1, 0, 0 }, y[3] = { 0, 1, 0 }, z[3] = { 0, 0, 1 };
-		if (arrow_) {
+		if (arrow_ == 2) {  // frisbee: d, side = d x up, side x d (PA10.7); no level side: +X
+			const float *dd = p.dir;
+			float side[3] = { dd[1], -dd[0], 0 };  // d x (0, 0, 1)
+			float n = std::sqrt(side[0] * side[0] + side[1] * side[1]);
+			if (n < 1e-4f) {
+				side[0] = 0; side[1] = -1; n = 1;  // d up or down: (+X) x up
+			}
+			for (int k = 0; k < 3; k++) { x[k] = side[k] / n; y[k] = dd[k]; }
+			z[0] = x[1] * y[2] - x[2] * y[1]; z[1] = x[2] * y[0] - x[0] * y[2]; z[2] = x[0] * y[1] - x[1] * y[0];
+		} else if (arrow_ == 1) {
 			for (int k = 0; k < 3; k++) z[k] = p.dir[k];
 			float up[3] = { 0, 0, 1 };
 			if (std::fabs(z[2]) > 0.9f) { up[0] = 1; up[2] = 0; }

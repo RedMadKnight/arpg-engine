@@ -584,6 +584,12 @@ void material_block(const View &view, uint64_t position, bool ps3, MaterialLook 
 			}
 		} else if (anim_pair.size == 144) {
 			a.kind = TextureAnimation::FULL;
+			// the 4x4 matrix's diagonal words 1 and 6 tile U and V, only when both are above 0 (d3sno
+			// 70_particles.md PA7)
+			if (blob.f32(4) > 0 && blob.f32(24) > 0) {
+				a.scale[0] = blob.f32(4);
+				a.scale[1] = blob.f32(24);
+			}
 			for (int k = 0; k < 6; k++) {
 				a.translation[k] = blob.f32(68 + 4 * k);
 			}

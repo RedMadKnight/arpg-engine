@@ -1680,7 +1680,7 @@ func _particle_node(g: Object, file: String, scale: float) -> Node3D:
 		# the staff)
 		var holder := ActorParticles.new()
 		var curves: Dictionary = info.get("curves", {})
-		var copies := holder.read(curves)
+		var copies := holder.read(curves, int(info.get("emitter_type", 1)))
 		var size := ActorParticles._first(curves.get("particle_scale"), 1.0)
 		actor_particle_depth += 1
 		for k in copies:

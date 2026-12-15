@@ -3,6 +3,11 @@
 ## rate times a particle's life, 1 to MAX_COPIES (ours: the game sends out each one). Each copy is a
 ## particle of its own age, a particle's life apart: its opacity is the particle alpha curve at that age
 ## times the system's alpha, and its glow materials' wipes move with that age (viewer/glow.gdshader).
+## At each birth a copy draws, as d3sno says a particle does (70_particles.md PA10): its own r for its
+## curves, its place in the emitter's shape (a ring in the radius range with a height in the height range,
+## a sphere, a box between two corners) and moves by its position curves over its age. So the copies of
+## Tempest Rush's rush of air stand at their own heights and their edges do not fall on one line
+## (73_fx_shader_alphaMult_charge.md CH11).
 extends Node3D
 
 const MAX_COPIES := 4
@@ -14,10 +19,15 @@ var alpha_curve: Variant = null
 var system_alpha := 1.0
 var time := 0.0
 var materials: Array = []       # per copy: its glow ShaderMaterials
+var curves: Dictionary = {}
+var emitter := 1                # the emitter's shape code (PA10.5)
+var births: Array = []          # per copy: [the age it was last born at, r, its place in the emitter]
 
 
 ## The number of copies for a system's curves (D3Game.particle_info "curves"), and the timing read from them.
-func read(curves: Dictionary) -> int:
+func read(from: Dictionary, shape := 1) -> int:
+	curves = from
+	emitter = shape
 	life = _first(curves.get("particle_duration"), 0.0)
 	alpha_curve = curves.get("particle_alpha")
 	system_alpha = _first(curves.get("system_alpha"), 1.0)
@@ -40,14 +50,58 @@ func _ready() -> void:
 					if m != null and m.shader == GLOW:
 						own.append(m)
 		materials.append(own)
+		births.append([INF, 0.5, Vector3.ZERO])
 	_process(0.0)
+
+
+## A place in the emitter's shape (PA10.5; radius and height are ranges, the box two corners).
+func _place() -> Vector3:
+	var r_lo := float(ParticleSystem.sample(curves.get("emitter_radius"), 0.0, 0.0, 0.0))
+	var r_hi := float(ParticleSystem.sample(curves.get("emitter_radius"), 0.0, 1.0, 0.0))
+	match emitter:
+		4, 10:
+			var z := randf() * 2.0 - 1.0
+			if emitter == 10:
+				z = absf(z)
+			var f := r_lo / r_hi if r_hi != 0.0 else 0.0
+			var d := r_hi * sqrt(f * f + randf() * (1.0 - f * f))
+			var a := randf() * TAU
+			var ring := sqrt(maxf(1.0 - z * z, 0.0))
+			return Vector3(cos(a) * ring, sin(a) * ring, z) * d
+		5, 9:
+			var a := randf() * TAU
+			var d := lerpf(r_lo, r_hi, randf())
+			var h_lo := float(ParticleSystem.sample(curves.get("emitter_height"), 0.0, 0.0, 0.0))
+			var h_hi := float(ParticleSystem.sample(curves.get("emitter_height"), 0.0, 1.0, 0.0))
+			return Vector3(cos(a) * d, sin(a) * d, lerpf(h_lo, h_hi, randf()))
+		8:
+			var lo: Variant = ParticleSystem.sample(curves.get("emitter_box_extents"), 0.0, 0.0, Vector3.ZERO)
+			var hi: Variant = ParticleSystem.sample(curves.get("emitter_box_extents"), 0.0, 1.0, Vector3.ZERO)
+			if lo is Vector3 and hi is Vector3:
+				return Vector3(lerpf(lo.x, hi.x, randf()), lerpf(lo.y, hi.y, randf()), lerpf(lo.z, hi.z, randf()))
+	return Vector3.ZERO
 
 
 func _process(delta: float) -> void:
 	time += delta
 	for k in materials.size():
 		var age := fmod(time + life * k / materials.size(), life) if life > 0.0 else time
-		var fade := float(ParticleSystem.sample(alpha_curve, age / life if life > 0.0 else 0.0, 0.5, 1.0)) * system_alpha
+		var birth: Array = births[k]
+		if age < float(birth[0]):  # born again: its own draw and place
+			birth[1] = randf()
+			birth[2] = _place()
+		birth[0] = age
+		var u := age / life if life > 0.0 else 0.0
+		var r := float(birth[1])
+		var fade := float(ParticleSystem.sample(alpha_curve, u, r, 1.0)) * system_alpha
+		var at: Vector3 = birth[2]
+		for key: String in ["motion_relative_cartesian_pos", "motion_cartesian_pos"]:
+			var off: Variant = ParticleSystem.sample(curves.get(key), u, r, Vector3.ZERO)
+			if off is Vector3:
+				at += off
+		var copy := get_child(k) as Node3D
+		if copy != null:
+			copy.position = at
 		for m: ShaderMaterial in materials[k]:
 			m.set_shader_parameter("fade", fade)
 			m.set_shader_parameter("age", age if life > 0.0 else -1.0)

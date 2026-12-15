@@ -242,7 +242,9 @@ leaves the game playable), a camera shake is 0.4 s. `viewer/effect_groups.gd` pl
 groups (`.efg`, read natively by `D3Game.effect_group_info` after d3sno's EffectGroupDefinition and
 EffectItem layout rows: each item a message-triggered event laid out as an actor's, after a weight
 and a hash) for ActorPlayEffectGroup and its kin: each item after its delay, by its attach kind, a
-particle system or a light on the actor's hardpoint (or at the place, for a marker), a sound, an
+particle system or a light on the actor's hardpoint (a system on a hardpoint of a bone moves with
+the bone, turned as the hardpoint is: Tempest Rush's glowing staff twirls in the monk's hand; or at
+the place, for a marker), a sound, an
 effect actor, a camera shake, another effect group (an item of group 14, removed with it) or a rope
 (group 32); explosions (.xpl) are only physics impulses (d3sno: direction, magnitude, radii) and push
 nothing here; a group that picks (nMaxToPick) draws its

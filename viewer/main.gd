@@ -5572,6 +5572,28 @@ func _hardpoint_now(g: Object, piece: Node3D, app: String, hash: int) -> Transfo
 	return Transform3D(out.basis.orthonormalized(), out.origin)
 
 
+## Puts `node` on an actor's hardpoint so that it moves with it: on the hardpoint's bone, turned as the
+## hardpoint is, when it has one (Tempest Rush's glowing staff in the monk's twirling hand), else where
+## the appearance puts it on the actor.
+func _mount_on_hardpoint(g: Object, piece: Node3D, app: String, hash: int, node: Node3D) -> void:
+	var at := _hardpoint_position(g, app, hash) if not app.is_empty() else Vector3.ZERO
+	var hp: Dictionary = app_hardpoints.get(app, {}).get(hash, {})
+	var bone := int(hp.get("bone", -1))
+	var skels := ModelLoader.find_all(piece, "Skeleton3D") if bone >= 0 else []
+	if skels.is_empty() or bone >= (skels[0] as Skeleton3D).get_bone_count():
+		node.position = at
+		piece.add_child(node)
+		return
+	var skel := skels[0] as Skeleton3D
+	var mount := BoneAttachment3D.new()
+	mount.bone_idx = bone
+	skel.add_child(mount)
+	node.transform = skel.get_bone_global_rest(bone).affine_inverse() \
+			* Transform3D(Basis(hp.get("rotation", Quaternion.IDENTITY) as Quaternion), at)
+	mount.add_child(node)
+	node.tree_exited.connect(mount.queue_free, CONNECT_ONE_SHOT)  # gone with what it holds
+
+
 func _watch_sprays(g: Object, piece: Node3D, ani: String) -> void:
 	var app := String(piece.get_meta("app", ""))
 	for s: Array in _ani_looks(ani)[5]:

@@ -1778,7 +1778,7 @@ what their scene's level area spawns there: each entry takes a count of the loca
 between its fewest and most (none for 0 and 0; the Tristram fields' health wells, 1 to 2 or 0),
 each kept by its no-spawn chance (a resplendent chest's 99%), one of its weighted choices on each (an
 actor, or an encounter rolled as the world's own); an entry for a quest only once the quest is under
-way. Adventures (`.adv`: a marker set placed there) are not placed yet. The random shrines of
+way; an adventure (`.adv`) puts its marker set there (**Adventures**, above). The random shrines of
 `shrines.gd` are put only where the level areas place none. **Populations**: once the hero stands in
 a world, each of its level areas picks one population by weight (areas sharing one roll it once),
 that its spawn groups by type (all of type 0 for -1; of champions, rares and uniques its pick count,

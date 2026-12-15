@@ -25,6 +25,13 @@ const KIND_GROUP := 9
 const KIND_SELECT := 10
 const KIND_ENTRANCE_EXIT := 11  # an entrance now, its exit once the rest is laid (the rifts' levels)
 const KIND_CUSTOM := 13         # a custom tile joined to the layout (Pandemonium Fortress 2's way on)
+const KIND_PERIMETER := 15       # the open ground's commands (fields worlds: moors, bogs, rift exteriors)
+const KIND_FIELDS := 16
+const KIND_CHOKEPOINT := 18
+const KIND_SUB_ENTRANCE_EXIT := 19
+const KIND_SUB_RANDOM := 20
+const KIND_NUBS := 22
+const KIND_PERIMETER_NUBS := 23
 const TAG_ENTRANCE_SET := 0xf8012
 const TAG_EXIT_SET := 0xf8014
 
@@ -39,6 +46,15 @@ const TAG_ENABLED := 0xf8021
 const TAG_SELECT := 0xf9150       # Select Weight
 const TAG_TILE_X := 0xd0002
 const TAG_TILE_Y := 0xd0003
+const TAG_MIN_DISTANCE := 0xf8016
+const TAG_LENGTH := 0xf8022
+const TAG_WIDTH := 0xf8024
+const TAG_EDGE := 0xf9130         # Edge Type (a perimeter's: 2)
+const TAG_LABEL := 0xf9500
+const TAG_SHAPE_PARAM := 0xf9310
+const TAG_ENTRANCE_LABEL := 0xf9600
+const TAG_EXIT_LABEL := 0xf9601
+const TILE_EDGE := {N: 0xf000e, S: 0xf000f, E: 0xf0010, W: 0xf0011}  # a tile's Edge Type N, S, E, W
 const MAIN_SET := 100
 
 var gen: Dictionary
@@ -102,6 +118,8 @@ static func tree_order(commands: Array) -> Array:
 func _run() -> Array:
 	var commands: Array = gen.get("commands", [])
 	var skipped := {}
+	if commands.any(func(o: Dictionary) -> bool: return int(o.get("kind", -1)) == KIND_FIELDS):
+		return _run_open(commands)
 	var laid_by_commands := commands.any(func(o: Dictionary) -> bool: return int(o.get("kind", -1)) in [
 			KIND_ROOMS, KIND_ENTRANCE, KIND_EXIT, KIND_HUB, KIND_SPOKE, KIND_ENTRANCE_EXIT])
 	for i: int in tree_order(commands):
@@ -131,7 +149,7 @@ func _run() -> Array:
 			KIND_ENTRANCE_EXIT:
 				_entrance(i, {TAG_SET: int(tags.get(TAG_ENTRANCE_SET, 200))}, _anchors(i, commands))
 				late_exits.append(i)
-			KIND_CUSTOM:  # (alone, it is the whole world, left as before)
+			KIND_CUSTOM:  # (alone: a rift's piece, its cells of set 600 where the rest of a rift level joins; not laid)
 				if laid_by_commands:
 					_attach_custom(i, _anchors(i, commands), tags)
 		if (c.get("kind", -1) in [KIND_ENTRANCE, KIND_ROOMS, KIND_EXIT, KIND_ENTRANCE_EXIT] \
@@ -147,8 +165,401 @@ func _run() -> Array:
 			failed.append(String(commands[i].get("name", "")) + " (exit)")
 		else:
 			cells[made[i][-1]]["exit"] = true
-	_close_exits()
+	if laid_by_commands:  # (a lone custom tile's outer ways lead nowhere: nothing is grown beyond them)
+		_close_exits()
 	return _place()
+
+
+## An open world (commands Add Fields, Add Chokepoint, Add Perimeter, Substitute ...: the moors, the
+## bogs, the rifts' exteriors). The game's way of laying one is not in the data; ours reads the tiles'
+## own tags. Each Add Fields grows a compact patch (its Label kept): Room Count read as its size across in
+## cells and Shape Param as the share of that square it fills (ours; the shape types are not told
+## apart), a chokepoint is
+## a neck Width cells wide and Length long that fields grow from, and Add Perimeter rings the ground
+## with border cells (the eight cells around it). A cell's tile is one of the main set whose exits are
+## its sides with ground beyond and whose Edge Type tags (N, S, E, W) are the perimeter's edge type on
+## the sides shared by two border cells, the set's border-to-ground type on a side shared by a border
+## cell and ground (0 on the moors, 3 on the bogs: read off the open inner side of the set's straight
+## border tiles) and 0 between ground cells: a straight border (NSW, edges N and S), an outer corner
+## (SW, edges S and W) or an inner one (the elbows: all four exits, two edges). A border cell no tile
+## fits becomes ground and the ring is drawn again, while that leaves fewer such cells. Substitute Random Tile puts a tile of its set
+## (a custom one by the exits of its cells) on a ground cell of its label, Substitute Entrance Exit
+## the entrance set's on its entrance label and the exit set's as far away as it can on its exit
+## label. Nubs are not grown (ours).
+var ground: Dictionary = {}   # Vector2i -> label (the fields' cells and the chokepoints')
+var ring_edge := 2
+var inner_edge := 0  # the set's edge type between a border cell and ground
+
+
+func _run_open(commands: Array) -> Array:
+	var skipped := {}
+	var later: Array = []
+	for i: int in tree_order(commands):
+		var c: Dictionary = commands[i]
+		var tags: Dictionary = c.get("tags", {})
+		var parent := int(c.get("parent", -1))
+		if skipped.has(i) or skipped.has(parent) or int(tags.get(TAG_ENABLED, 1)) == 0:
+			skipped[i] = true
+			continue
+		made[i] = []
+		match int(c.get("kind", -1)):
+			KIND_GROUP:
+				area = int(tags.get(TAG_AREA, area))
+			KIND_SELECT:
+				_select(i, commands, skipped)
+			KIND_FIELDS:
+				var across := maxi(int(tags.get(TAG_ROOMS, 1)), 1)
+				var fill := clampf(float(tags.get(TAG_SHAPE_PARAM, 1.0)), 0.2, 1.0)
+				_field(i, maxi(roundi(across * across * fill), 1), across, int(tags.get(TAG_LABEL, -1)),
+						_parent_cells(i, commands))
+			KIND_CHOKEPOINT:
+				_neck(i, maxi(int(tags.get(TAG_LENGTH, 2)), 1), maxi(int(tags.get(TAG_WIDTH, 2)), 1),
+						_parent_cells(i, commands))
+			KIND_PERIMETER:
+				ring_edge = int(tags.get(TAG_EDGE, 2))
+			KIND_SUB_RANDOM, KIND_SUB_ENTRANCE_EXIT:
+				later.append(i)
+	if ground.is_empty():
+		failed.append("no fields")
+		return []
+	_ring()
+	var placed_at: Array = []  # cells taken by a substitute (not taken again)
+	var entrance_at := Vector2i(999999, 0)
+	for i: int in later:
+		var tags: Dictionary = commands[i].get("tags", {})
+		if int(commands[i].get("kind")) == KIND_SUB_ENTRANCE_EXIT:
+			var a: Array = _substitute(i, int(tags.get(TAG_ENTRANCE_SET, 200)), int(tags.get(TAG_ENTRANCE_LABEL, -1)),
+					placed_at, Vector2i(999999, 0), 0)
+			if not a.is_empty() and cells.has(a[0]):
+				entrance_at = a[0]
+				entrance = a[0]
+			if _substitute(i, int(tags.get(TAG_EXIT_SET, 300)), int(tags.get(TAG_EXIT_LABEL, -1)), placed_at,
+					entrance_at, maxi(int(tags.get(TAG_MIN_DISTANCE, 1)), 1), true).is_empty():
+				failed.append(String(commands[i].get("name", "")) + " (exit)")
+			if a.is_empty():
+				failed.append(String(commands[i].get("name", "")) + " (entrance)")
+		elif _substitute(i, int(tags.get(TAG_SET, MAIN_SET)), int(tags.get(TAG_LABEL, -1)), placed_at,
+				entrance_at, 0).is_empty():
+			failed.append(String(commands[i].get("name", "")))
+	return _place()
+
+
+## The cells a command grows from: its parent's (a chokepoint's neck, a field), or none.
+func _parent_cells(i: int, commands: Array) -> Array:
+	var p := int(commands[i].get("parent", -1))
+	while p >= 0:
+		if made.has(p) and not (made[p] as Array).is_empty():
+			return made[p]
+		if int(commands[p].get("kind", -1)) == KIND_GROUP:
+			break
+		p = int(commands[p].get("parent", -1))
+	return []
+
+
+func _own_count(at: Vector2i, own: Dictionary) -> int:
+	var n := 0
+	for d: int in DIRS:
+		if own.has(at + STEP[d]):
+			n += 1
+	return n
+
+
+## A field: from the free cell beside its parent's cells farthest from the other ground (the sides of a
+## neck go two ways), or beside any ground, or the origin; then cell by cell, a free cell beside it
+## picked the more often the more of its sides touch the field (a compact patch, ours), never within
+## two cells of another field but at its start (two rows of border between them: they meet through
+## their necks only).
+func _field(i: int, count: int, across: int, label: int, from: Array) -> void:
+	var start := Vector2i.ZERO
+	if not ground.is_empty():
+		var base: Array = from if not from.is_empty() else ground.keys()
+		var best := -1.0
+		for at: Vector2i in base:
+			for d: int in DIRS:
+				var m: Vector2i = at + STEP[d]
+				if ground.has(m):
+					continue
+				var far := 1e9
+				for g: Vector2i in ground:
+					if not base.has(g):
+						far = minf(far, Vector2(g - m).length())
+				var score := far + rng.randf() * 0.5
+				if score > best:
+					best = score
+					start = m
+		if best < 0.0:
+			return
+	var others := {}  # the other fields' cells (not the necks)
+	for k: int in made:
+		if k != i and int(gen["commands"][k].get("kind", -1)) == KIND_FIELDS:
+			for at: Vector2i in made[k]:
+				others[at] = true
+	var own := {start: true}
+	ground[start] = label
+	(made[i] as Array).append(start)
+	for k in count - 1:
+		var options: Array = []
+		var total := 0
+		for at: Vector2i in own:
+			for d: int in DIRS:
+				var m: Vector2i = at + STEP[d]
+				if ground.has(m) or options.has(m) or absi(m.x - start.x) >= across or absi(m.y - start.y) >= across:
+					continue
+				var near := false  # (at the neck's mouth, within two cells of the start, it may)
+				for dx in (range(-2, 3) if maxi(absi(m.x - start.x), absi(m.y - start.y)) > 2 else []):
+					for dy in range(-2, 3):
+						if others.has(m + Vector2i(dx, dy)):
+							near = true
+				if not near:
+					options.append(m)
+		if options.is_empty():
+			return
+		var weights: Array = []
+		for m: Vector2i in options:
+			var w: int = [0, 1, 8, 30, 60][_own_count(m, own)]
+			weights.append(w)
+			total += w
+		var roll := rng.randi_range(0, maxi(total - 1, 0))
+		var pick: Vector2i = options[0]
+		for j in options.size():
+			roll -= int(weights[j])
+			if roll < 0:
+				pick = options[j]
+				break
+		own[pick] = true
+		ground[pick] = label
+		(made[i] as Array).append(pick)
+
+
+## A chokepoint: a neck `width` cells across and `length` long, out from its parent's cells (or at the
+## origin) where it meets no other ground.
+func _neck(i: int, length: int, width: int, from: Array) -> void:
+	var options: Array = []
+	if ground.is_empty():
+		options.append([Vector2i.ZERO, [N, S, E, W][rng.randi_range(0, 3)]])
+	else:
+		for at: Vector2i in (from if not from.is_empty() else ground.keys()):
+			for d: int in DIRS:
+				if not ground.has(at + STEP[d]):
+					options.append([at + STEP[d], d])
+	options.shuffle()
+	for o: Array in options:
+		var d: int = o[1]
+		var side: Vector2i = STEP[E] if d in [N, S] else STEP[S]
+		var neck: Array = []
+		for t in length:
+			for w in width:
+				neck.append((o[0] as Vector2i) + STEP[d] * t + side * w)
+		var clear := neck.all(func(at: Vector2i) -> bool:
+			if ground.has(at):
+				return false
+			for dd: int in DIRS:  # no other ground beside it but where it starts
+				var m: Vector2i = at + STEP[dd]
+				if ground.has(m) and not neck.has(m) and not (from.has(m) and at - m == STEP[d]):
+					return false
+			return true)
+		if clear or ground.is_empty():
+			for at: Vector2i in neck:
+				ground[at] = -1
+				(made[i] as Array).append(at)
+			return
+
+
+## The border: every free cell among the eight around the ground. Notches (a free cell with ground on
+## three sides) are filled first; a border cell no tile fits becomes ground, and the ring is drawn
+## again (at most 12 times).
+func _ring() -> void:
+	inner_edge = _inner_edge()
+	var last_bad := 1 << 30
+	for pass_ in 12:
+		var grew := true
+		while grew:
+			grew = false
+			for at: Vector2i in _around(ground):
+				var n := 0
+				var lab := -1
+				for d: int in DIRS:
+					if ground.has(at + STEP[d]):
+						n += 1
+						lab = int(ground[at + STEP[d]])
+				if n >= 3 or n == 2 and (ground.has(at + STEP[N]) and ground.has(at + STEP[S]) \
+						or ground.has(at + STEP[E]) and ground.has(at + STEP[W])):
+					ground[at] = lab
+					grew = true
+		var ring := _around(ground)
+		var bad: Array = []
+		cells.clear()
+		for at: Vector2i in ground:
+			var want := {}
+			for d: int in DIRS:
+				want[d] = inner_edge if ring.has(at + STEP[d]) else 0
+			cells[at] = {"links": 15, "tile": {}, "set": MAIN_SET, "cmd": -1, "want": want}
+		for at: Vector2i in ring:
+			var exits := 0
+			var want := {}
+			for d: int in DIRS:
+				var m: Vector2i = at + STEP[d]
+				want[d] = 0
+				if ground.has(m) or ring.has(m):
+					exits |= d
+				if ring.has(m):
+					want[d] = ring_edge
+				elif ground.has(m):
+					want[d] = inner_edge
+			cells[at] = {"links": exits, "tile": {}, "set": MAIN_SET, "cmd": -1, "want": want, "ring": true}
+		for at: Vector2i in cells:
+			var c: Dictionary = cells[at]
+			if _open_tiles(int(c["links"]), c["want"]).is_empty():
+				bad.append(at)
+		if bad.is_empty() or pass_ == 11 or bad.size() >= last_bad:
+			break
+		last_bad = bad.size()
+		for at: Vector2i in bad:
+			if cells[at].has("ring"):
+				ground[at] = -1
+	for at: Vector2i in cells:
+		var c: Dictionary = cells[at]
+		var options := _open_tiles(int(c["links"]), c["want"])
+		if options.is_empty():  # the exits alone, or the fewest extra ones
+			options = _tiles(MAIN_SET, int(c["links"]), 0)
+		if options.is_empty():
+			options = _superset(MAIN_SET, int(c["links"]))
+		c["tile"] = _pick(options)
+		if (c["tile"] as Dictionary).is_empty():
+			failed.append("no tile with exits %d" % int(c["links"]))
+			c["tile"] = {"void": true}
+
+
+## A laid cell's label: its own (ground), or a ground neighbour's of the eight (border; a corner
+## touches ground across its diagonal), one with a label first.
+func _label_near(at: Vector2i) -> int:
+	if ground.has(at):
+		return int(ground[at])
+	var out := -1
+	for dx in [-1, 0, 1]:
+		for dy in [-1, 0, 1]:
+			var m: Vector2i = at + Vector2i(dx, dy)
+			if ground.has(m) and out < 0:  # (a -1 is replaced by a later label)
+				out = int(ground[m])
+	return out
+
+
+static func _around(of: Dictionary) -> Dictionary:
+	var out := {}
+	for at: Vector2i in of:
+		for dx in [-1, 0, 1]:
+			for dy in [-1, 0, 1]:
+				var m: Vector2i = at + Vector2i(dx, dy)
+				if not of.has(m):
+					out[m] = true
+	return out
+
+
+## The main set's plain tiles with these exits whose edge type on each open side is `want`'s.
+func _open_tiles(exits: int, want: Dictionary) -> Array:
+	return (gen.get("tiles", []) as Array).filter(func(t: Dictionary) -> bool:
+		if int(t.get("tile_set", 0)) != MAIN_SET or int(t.get("custom", 0)) != 0 or int(t.get("exits", 0)) != exits:
+			return false
+		var tt: Dictionary = t.get("tags", {})
+		for d: int in DIRS:
+			if exits & d and int(tt.get(TILE_EDGE[d], 0)) != int(want[d]):
+				return false
+		return true)
+
+
+## The set's border-to-ground edge type: on a straight border tile (three exits, the two along the
+## border of the perimeter's type), the type of its third, inner side; 0 if it has none.
+func _inner_edge() -> int:
+	var seen := {}
+	for t: Dictionary in gen.get("tiles", []):
+		var x := int(t.get("exits", 0))
+		if int(t.get("tile_set", 0)) != MAIN_SET or _bits(x) != 3:
+			continue
+		var tt: Dictionary = t.get("tags", {})
+		for d: int in DIRS:
+			var along: int = 15 & ~d & ~int(BACK[d])
+			if x & d and x & along == along and int(tt.get(TILE_EDGE[d], 0)) != ring_edge:
+				var v := int(tt.get(TILE_EDGE[d], 0))
+				seen[v] = int(seen.get(v, 0)) + 1
+	var best := 0
+	var most := 0
+	for v: int in seen:
+		if int(seen[v]) > most:
+			most = int(seen[v])
+			best = v
+	return best
+
+
+## A tile of `tile_set` put in place of laid cells: a plain one on a laid cell of the label (any label
+## for -1) whose exits it matches; a custom one (an entrance's, an exit's: a corner of the border with
+## cells of set 600 beside it) by its cells that have a scene, each on a laid cell with its exits,
+## border cells first, beside ground of the label (its cells without a scene keep theirs; our reading:
+## their exits do not fit the border as we lay it). A border cell first for a plain one too. `far`: the farthest
+## from `from` at least `least` cells away, else any. Returns the cells it took.
+func _substitute(i: int, tile_set: int, label: int, taken: Array, from: Vector2i, least: int, far := false) -> Array:
+	if not (gen.get("tiles", []) as Array).any(func(t: Dictionary) -> bool: return int(t.get("tile_set", 0)) == tile_set):
+		return [Vector2i(999999, 0)]  # no such tiles here (a rift's piece: its ways are the rift level's)
+	var options: Array = []  # [score, {cell: tile}]
+	for t: Dictionary in gen.get("tiles", []):
+		if int(t.get("tile_set", 0)) != tile_set:
+			continue
+		if int(t.get("custom", 0)) == 0:
+			for at: Vector2i in cells:
+				var c: Dictionary = cells[at]
+				if taken.has(at) or label >= 0 and _label_near(at) != label:
+					continue
+				if int(t.get("exits", 0)) == int(c["links"]):
+					options.append([at, {at: t}])
+			continue
+		var width := maxi((t.get("size", Vector2i.ONE) as Vector2i).x, 1)
+		var subs: Array = t.get("cells", [])
+		for at: Vector2i in cells:
+			var put := {}
+			var ok := true
+			var near_label := label < 0
+			for j in subs.size():
+				var sc: Dictionary = subs[j]
+				if int(sc.get("enabled", 0)) == 0 or String(sc.get("scene", "")).is_empty():
+					continue
+				var pos: Vector2i = at + Vector2i(j % width, j / width)
+				var c: Dictionary = cells.get(pos, {})
+				if c.is_empty() or taken.has(pos) or int(sc.get("exits", 0)) != int(c["links"]):
+					ok = false
+					break
+				if label >= 0 and _label_near(pos) == label:
+					near_label = true
+				if not String(sc.get("scene", "")).is_empty():
+					put[pos] = sc
+			if ok and near_label and not put.is_empty():
+				options.append([put.keys()[0], put])
+	var on_border := options.filter(func(o: Array) -> bool:
+		return (o[1] as Dictionary).keys().all(func(at: Vector2i) -> bool: return cells[at].has("ring")))
+	if not on_border.is_empty() and int((options[0][1] as Dictionary).values()[0].get("exits", 15)) != 15:
+		options = on_border
+	if options.is_empty():  # no border of that label (a field shut in by another): any label (ours)
+		return _substitute(i, tile_set, -1, taken, from, least, far) if label >= 0 else []
+	var chosen: Array = options[rng.randi_range(0, options.size() - 1)]
+	if far:
+		var away := options.filter(func(o: Array) -> bool:
+			return absi((o[0] as Vector2i).x - from.x) + absi((o[0] as Vector2i).y - from.y) >= least)
+		if not away.is_empty():
+			away.sort_custom(func(a: Array, b: Array) -> bool:
+				return (a[0] as Vector2i).distance_squared_to(from) > (b[0] as Vector2i).distance_squared_to(from))
+			chosen = away[0]
+	var exit_side := far or tile_set == 300
+	for pos: Vector2i in chosen[1]:
+		var t: Dictionary = (chosen[1][pos] as Dictionary).duplicate()
+		t["tile_set"] = tile_set
+		t["custom"] = 0
+		cells[pos]["tile"] = t
+		cells[pos]["cmd"] = i
+		if exit_side:
+			cells[pos]["exit"] = true
+		elif tile_set == 200:
+			cells[pos]["entrance"] = true
+		taken.append(pos)
+		(made[i] as Array).append(pos)
+	return (chosen[1] as Dictionary).keys()
 
 
 ## A custom tile of the command's set (any size) joined to the layout: one of its enabled cells with
@@ -594,6 +1005,8 @@ func _place() -> Array:
 			kind = int(gen.get("commands", [])[int(c["cmd"])].get("kind", -1))
 			if kind == KIND_ENTRANCE_EXIT:  # its two tiles: the entrance, and the exit placed last
 				kind = KIND_EXIT if c.has("exit") else KIND_ENTRANCE
+			elif kind in [KIND_SUB_ENTRANCE_EXIT, KIND_SUB_RANDOM]:  # an open world's way in or out (sets 200, 300)
+				kind = KIND_EXIT if c.has("exit") else (KIND_ENTRANCE if c.has("entrance") else -1)
 		if tile.is_empty():
 			var links := int(c["links"])
 			var options := _tiles(int(c["set"]), links, 0)

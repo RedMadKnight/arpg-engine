@@ -1707,6 +1707,23 @@ one of its exits (its navigation's walkable squares 1 to 3 squares in: the cathe
 trDun_Cath_SE_02 and trDun_Cath_E_Exit_CainIntro) is taken only when no other tile will do, as a
 filler beside that side cuts the room off into the void (ours; the entrance, trDun_Cath_S_02_Stranger,
 has no other: its open west side gets a dead end, a tile whose one exit faces it, in place of the filler).
+An open world (commands Add Fields, Add Chokepoint, Add Perimeter, Substitute Random Tile, Substitute
+Entrance Exit: the Shrouded Moors, the Bogs, Westmarch's graveyard, Pandemonium's exterior, the rifts'
+exterior sets) is laid by our own reading of the tiles' tags, the game's algorithm not being in the data.
+Each field is a compact patch (Room Count read as its size across in cells, Shape Param as the share of
+that square it fills; the shape types are not told apart), its Label kept, at least two cells from the
+other fields; a chokepoint is a neck Width wide and Length long that fields grow from. The perimeter is
+the ring of cells around the ground: a cell's tile has exits on its sides with ground or border beyond
+and the Edge Type tags (N, S, E, W) the sides call for: the perimeter's type (2) between two border
+cells, the set's border-to-ground type between border and ground (0 on the moors, 3 on the bogs: read
+off the straight border tiles' inner side) and 0 between ground cells. That picks straight borders,
+outer corners and the elbows (inner corners) as their tags say; a border cell no tile fits becomes
+ground and the ring is drawn again. Substitutes put their set's tile on a cell of their label (a
+custom tile by its cells with a scene; its set-600 cells keep theirs), the exit as far from the
+entrance as it can; the next world is the exit command's, else the group's (Next Portal World). Nubs
+are not grown. A custom tile alone in a generator (the rifts' pieces, with set-600 cells where a rift
+level joins them) is not laid: rift levels have no generator of their own. A large open world takes
+long to build (the Bogs about two minutes).
 
 In a game, the location's parts between the camera and the hero, or the ground around it, fade to a
 quarter (ours): a part fades when its bounds cut a line from the camera to the hero's chest or to one

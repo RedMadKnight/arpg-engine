@@ -8105,8 +8105,10 @@ func _world_layout(g: Object, name: String) -> Dictionary:
 	laid["dungeon"] = made
 	var next_world := ""
 	var next_entrance := -1
-	for c: Dictionary in drlg[0].get("commands", []):
-		if int(c.get("kind", -1)) == Dungeon.KIND_EXIT and (c.get("tags", {}) as Dictionary).has(0xd0010):
+	for c: Dictionary in drlg[0].get("commands", []):  # the exit's, else (an open world's) its group's
+		var exit_kind := int(c.get("kind", -1)) in [Dungeon.KIND_EXIT, Dungeon.KIND_SUB_ENTRANCE_EXIT]
+		if (exit_kind or next_world.is_empty() and int(c.get("kind", -1)) == Dungeon.KIND_GROUP) \
+				and (c.get("tags", {}) as Dictionary).has(0xd0010):
 			var stem := String(g.call("sno_name", 48, int(c["tags"][0xd0010])))
 			next_world = "" if stem.is_empty() else "Worlds\\%s.wrl" % stem
 			next_entrance = int(c["tags"].get(0xd0053, -1))

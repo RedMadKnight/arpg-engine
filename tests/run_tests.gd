@@ -108,7 +108,65 @@ func _run() -> void:
 		var want := Quaternion(Vector3.RIGHT, PI / 4.0)
 		check(q.is_equal_approx(want) or q.is_equal_approx(-want), "the top bone turns 45 degrees at half time (got %s)" % q)
 	_dungeon()
+	_open_world()
 	_finish()
+
+
+## An open world (dungeon.gd _run_open) on a made-up set: ground tiles (all exits, no edge tags),
+## border tiles with the perimeter's edge type 2 on the sides along the border (straight ones, outer
+## corners, elbows), a filler, and an entrance (set 200) and an exit (set 300) that fit straight
+## borders. Every laid cell gets a tile whose exits and edges fit its neighbours.
+func _open_world() -> void:
+	const EN := 0xf000e
+	const ES := 0xf000f
+	const EE := 0xf0010
+	const EW := 0xf0011
+	var edge := {1: EN, 2: ES, 4: EE, 8: EW}
+	var tiles: Array = [{"exits": 0, "tile_set": 401, "handle": 1, "weight": 100},
+			{"exits": 15, "tile_set": 100, "handle": 2, "weight": 100, "tags": {}}]
+	var shapes := [[11, 3], [7, 3], [14, 12], [13, 12],  # straight: N S W (edges N S) ...
+			[10, 10], [9, 9], [6, 6], [5, 5],               # outer corners
+			[15, 10], [15, 9], [15, 6], [15, 5]]             # elbows
+	for k in shapes.size():
+		var tags := {}
+		for d: int in [1, 2, 4, 8]:
+			if int(shapes[k][1]) & d:
+				tags[edge[d]] = 2
+		tiles.append({"exits": shapes[k][0], "tile_set": 100, "handle": 10 + k, "weight": 100, "tags": tags})
+	for x in [11, 7, 14, 13]:
+		tiles.append({"exits": x, "tile_set": 200, "handle": 100 + x, "weight": 100, "tags": {}})
+		tiles.append({"exits": x, "tile_set": 300, "handle": 200 + x, "weight": 100, "tags": {}})
+	var gen := {"tiles": tiles, "tags": {0xd0002: 120, 0xd0003: 120}, "commands": [
+		{"name": "Group", "kind": 9, "parent": -1, "tags": {0xd000f: 77}},
+		{"name": "Neck", "kind": 18, "parent": 0, "tags": {0xf8022: 2, 0xf8024: 2}},
+		{"name": "Fields A", "kind": 16, "parent": 1, "tags": {0xf8000: 6, 0xf9310: 0.6, 0xf9500: 0}},
+		{"name": "Fields B", "kind": 16, "parent": 1, "tags": {0xf8000: 5, 0xf9310: 0.6, 0xf9500: 1}},
+		{"name": "Perimeter", "kind": 15, "parent": 0, "tags": {0xf9130: 2}},
+		{"name": "Ways", "kind": 19, "parent": 4, "tags": {0xf8012: 200, 0xf8014: 300, 0xf9600: 0, 0xf9601: 1}}]}
+	var made := Dungeon.generate(gen, 11)
+	check((made["failed"] as Array).is_empty(), "an open world is laid with every command (failed %s)" % [made["failed"]])
+	var placed: Array = made["placed"]
+	var kinds := {}
+	for e: Dictionary in placed:
+		kinds[int(e.get("kind", -1))] = int(kinds.get(int(e.get("kind", -1)), 0)) + 1
+	check(int(kinds.get(Dungeon.KIND_ENTRANCE, 0)) == 1 and int(kinds.get(Dungeon.KIND_EXIT, 0)) == 1,
+			"an open world has one way in and one way out (%s)" % kinds)
+	var by_cell := {}
+	for e: Dictionary in placed:
+		if not e.has("filler"):
+			by_cell[e["cell"]] = e
+	var tile_of := {}
+	for t: Dictionary in tiles:
+		tile_of[int(t["handle"])] = t
+	var mismatched := 0
+	for at: Vector2i in by_cell:
+		var t: Dictionary = tile_of[int(by_cell[at]["handle"])]
+		for d: int in [1, 2, 4, 8]:
+			var open := by_cell.has(at + Dungeon.STEP[d])
+			if open != bool(int(t["exits"]) & d):
+				mismatched += 1
+	check(by_cell.size() > 30 and mismatched == 0,
+			"every open-world cell's exits face its laid neighbours (%d cells, %d wrong)" % [by_cell.size(), mismatched])
 
 
 ## Our layout of a generated world (dungeon.gd) on a made-up generator: an entrance tile (set 200, one

@@ -24,7 +24,7 @@ void fragment() {
 	NORMAL_MAP_DEPTH = normal_strength;
 	// the ripples also lighten and darken the water a little, so the drift shows under any light
 	float ripple = (a.r - 0.5) + (b.g - 0.5);
-	ALBEDO = tint.rgb + vec3(ripple * ripple_light);
+	ALBEDO = max(tint.rgb + vec3(ripple * ripple_light), vec3(0.0));  // never below black
 	ROUGHNESS = 0.08;
 	SPECULAR = 0.8;
 	ALPHA = opacity * (vertex_alpha ? COLOR.a : 1.0);

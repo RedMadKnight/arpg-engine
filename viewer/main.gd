@@ -13728,6 +13728,16 @@ func _veil_box(root: Node3D) -> void:
 ## for the others. How the game draws them is not described: these are our own stand-ins.
 func _location_material(g: Object, shader: String, texture: Texture2D, slots: Dictionary) -> Material:
 	var name := shader.to_lower()
+	if name.begins_with("scene_river_scum"):
+		# the scum on a river or a bog's pools: its slot holds a colour (x1_Bog_Algae_02), not a water
+		# normal map; read as one, it gave the bogs' pools black (our reading of the name)
+		var scum := StandardMaterial3D.new()
+		scum.albedo_texture = texture
+		scum.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		scum.cull_mode = BaseMaterial3D.CULL_DISABLED
+		scum.metallic = 0.0
+		scum.roughness = 0.9
+		return scum
 	if name.begins_with("scene_river") or name.begins_with("scene_large_water"):
 		return _water_shader_material(texture, true)
 	var veil := ShaderMaterial.new()

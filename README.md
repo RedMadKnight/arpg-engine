@@ -1627,7 +1627,9 @@ one dropped the whole ground of `trOUT_TownAttack` (our reading of the names). E
 `scene_fogPlanes` and the like), and that name picks how a location's see-through surfaces are drawn,
 since the game's own shaders for them are not described: water (`scene_river*`, `scene_large_water*`;
 else a river mask in texture slot 55 or a water normal map as diffuse) gets a tinted, glossy stand-in
-of our own whose normal map drifts and ripples (`viewer/water.gdshader`); waterfalls
+of our own whose normal map drifts and ripples (`viewer/water.gdshader`), but the scum on it
+(`scene_river_scum*`, whose slot holds a colour such as `x1_Bog_Algae_02`, not a normal map: read as
+one, it drew the bogs' pools black) is drawn as a blended colour layer; waterfalls
 (`scene_transparent_5_layer`) take their opacity from the alpha of the mask in slot 19
 (`SHADERTEX_ALPHA`) and their streaks fall; fog planes, clouds and sand storms are faint, drift slowly
 and fade where they meet the ground or come near the camera (`viewer/veil.gdshader`; one check box

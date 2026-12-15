@@ -504,6 +504,7 @@ func _process(_delta: float) -> void:
 	_step_channel(_delta)
 	_step_walker(_delta)
 	_update_live()
+	_stream_particles()
 	_update_world_players(_delta)
 	_step_wanderers(_delta)
 	_step_guards(_delta)
@@ -1721,24 +1722,35 @@ func _particle_texture(g: Object, name: String) -> Array:
 	return particle_textures[name]
 
 
+## The world's particle markers are kept in a grid of PARTICLE_CELL cells and made only near the camera's
+## target (within LIVE_REACH and a cell, at most PARTICLE_BUDGET a frame), freed when it leaves them: the
+## Bogs hold 17 000 grass systems, made all at once they took half a minute to load and 300 ms a frame.
+const PARTICLE_CELL := 40.0
+const PARTICLE_BUDGET := 150
+var particle_group: Node3D = null
+var particle_cells := {}   # cell -> [[file, scale, position, rotation or null]]
+var particle_made := {}    # cell -> the nodes made for it
+
+
 func _add_stand_ins(g: Object, root: Node3D, marks: Array) -> void:
 	var group := Node3D.new()
 	group.name = "Particles"
+	particle_group = group
+	particle_cells.clear()
+	particle_made.clear()
+	var files := {}
 	for m: Dictionary in marks:
-		var name := String(g.call("sno_name", int(m["group"]), int(m["handle"])))
-		var node := _particle_node(g, "Particle" + char(92) + name + ".prt", float(m.get("scale", 1.0)))
-		if node == null:
-			continue
-		node.position = m["position"]
-		if m.has("rotation"):
-			node.quaternion = _basis_of(m["rotation"]).get_rotation_quaternion()
-		group.add_child(node, true)
-		if node.get_script() == ParticleSystem:
-			node.start()
+		var key := Vector2i(int(m["group"]), int(m["handle"]))
+		if not files.has(key):
+			files[key] = "Particle" + char(92) + String(g.call("sno_name", key.x, key.y)) + ".prt"
+		var at: Vector3 = m["position"]
+		var cell := Vector2i(floori(at.x / PARTICLE_CELL), floori(at.y / PARTICLE_CELL))  # the world's z is up
+		if not particle_cells.has(cell):
+			particle_cells[cell] = []
+		(particle_cells[cell] as Array).append([files[key], float(m.get("scale", 1.0)), at, m.get("rotation")])
 	root.add_child(group)
 	var box := CheckBox.new()
-	box.text = "Particles: %d game systems, %d our stand-ins (%d markers, %d on actors)" % [particle_counts[0],
-			particle_counts[1], marks.size(), event_stand_ins.size()]
+	box.text = "Particles: %d markers, made near the camera (%d on actors)" % [marks.size(), event_stand_ins.size()]
 	box.tooltip_text = "The game's particle systems (.prt, our simulation of d3sno's description); our own fire, smoke and mist where a file cannot be drawn"
 	box.button_pressed = true
 	box.toggled.connect(func(on: bool) -> void:
@@ -1750,6 +1762,49 @@ func _add_stand_ins(g: Object, root: Node3D, marks: Array) -> void:
 	particles_box = box
 	if bool(_setting("low_fx", false)):
 		box.button_pressed = false
+
+
+## Makes the particle markers' systems in the cells near the camera's target, frees those of cells left.
+func _stream_particles() -> void:
+	if particle_group == null or not is_instance_valid(particle_group) or not particle_group.is_inside_tree():
+		return
+	var c := particle_group.to_local(ParticleSystem.centre)
+	var r := LIVE_REACH + PARTICLE_CELL
+	var lo := Vector2i(floori((c.x - r) / PARTICLE_CELL), floori((c.y - r) / PARTICLE_CELL))
+	var hi := Vector2i(floori((c.x + r) / PARTICLE_CELL), floori((c.y + r) / PARTICLE_CELL))
+	for cell: Vector2i in particle_made.keys():
+		if cell.x < lo.x - 1 or cell.x > hi.x + 1 or cell.y < lo.y - 1 or cell.y > hi.y + 1:
+			for n: Node in particle_made[cell]:
+				if is_instance_valid(n):
+					n.queue_free()
+			particle_made.erase(cell)
+	var budget := PARTICLE_BUDGET
+	var g: Object = null
+	for x in range(lo.x, hi.x + 1):
+		for y in range(lo.y, hi.y + 1):
+			var cell := Vector2i(x, y)
+			if particle_made.has(cell) or not particle_cells.has(cell):
+				continue
+			if budget <= 0:
+				return
+			if g == null:
+				g = _native_game()
+				if g == null:
+					return
+			var made: Array = []
+			for e: Array in particle_cells[cell]:
+				var node := _particle_node(g, String(e[0]), float(e[1]))
+				if node == null:
+					continue
+				node.position = e[2]
+				if e[3] != null:
+					node.quaternion = _basis_of(e[3]).get_rotation_quaternion()
+				particle_group.add_child(node)
+				if node.get_script() == ParticleSystem:
+					node.start()
+				made.append(node)
+			budget -= maxi(made.size(), 1)
+			particle_made[cell] = made
 
 
 ## An encounter (.enc, SNO group 15): after a 16-byte header, a (offset, size) pair at 0x28 (from

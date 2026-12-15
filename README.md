@@ -1553,7 +1553,11 @@ over tOutroDuration (d3sno PA10.1), nothing is spawned after it, and it goes wit
 Our own stand-ins (`viewer/stand_ins.gd`: Godot particles on a soft dot drawn in code, nothing from the
 game) are kept only where a file cannot be drawn (mesh particles, unreadable files), chosen by the
 particle's name: "flame" or "fire" a fire, "ember" sparks, "smoke" smoke, "glow" a warm light,
-"splash", "spray", "fog" or "mist" a pale mist. One switch, "Particles", hides them all. In
+"splash", "spray", "fog" or "mist" a pale mist. One switch, "Particles", hides them all. The particle
+markers are kept in a grid of 40 m cells and their systems made only in the cells within LIVE_REACH
+(120 m) and a cell of the point the camera looks at, however far the camera is drawn back, at most 150
+a frame; the cells left behind are freed (ours: the Bogs hold 17 000 grass systems, which made at once
+took half a minute to load and 300 ms a frame). In
 `trOUT_TownAttack` that is 128 game systems (the campfire, the burning houses' flames, embers and
 smoke, the waterfall's splashes, the portals' sparks) and 7 stand-ins.
 

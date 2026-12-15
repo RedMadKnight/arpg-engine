@@ -848,6 +848,14 @@ act 3's alchemist as act 1's. The innkeepers and New Tristram's barkeep have emp
 so they talk instead of opening an empty shop. Healers, the actors tagged 0x70003 (Brother Malachi,
 the keep's, Caldeum's and Westmarch's priests), give the hero's life back in full when spoken to.
 
+**Who stands in town.** The artisans (PT_Blacksmith, PT_Jeweler, PT_Mystic and their station shortcuts)
+and the followers (Templar, Scoundrel, Enchantress) have town markers with no quest range: they stand
+there only once unlocked (`main.actor_unlocked`). An artisan by the game's UnlockCrafter (above); a
+follower once a script makes it a hireling (ActorMakeHireling: the Scoundrel's and the Enchantress's
+introductions; PlayerHasUnlockedHireling answers from it, kept by the hero as "followers") or the
+story has passed its introduction (ours, after the quest ranges that bring each in: TemplarIntro's
+end, Scoundrel_Intro's end, EnchantressFollow's start). In Adventure Mode all stand there.
+
 **Followers** (ours): spoken to in town, the Templar, the Scoundrel and the Enchantress join the hero
 as their hireling actors (Hireling_*, one at a time). They follow and fight as a script's companion
 does, come along into every world, and are kept with the hero; spoken to again in town, they leave.

@@ -9158,11 +9158,65 @@ func crafter_unlocked(kind: int) -> bool:
 	return adventure_mode or not current_hero.has("crafters") or (current_hero["crafters"] as Array).has(kind)
 
 
+## The artisans and followers stand in a town only once unlocked: their town markers (PT_Blacksmith,
+## PT_Jeweler, PT_Mystic and their station shortcuts; Templar, Scoundrel, Enchantress) have no quest
+## range, so the game keeps them by its unlocks. PT_Blacksmith_NonVendor, the blacksmith before his
+## quest, has its own range and stays.
+func actor_unlocked(actor: String) -> bool:
+	var base := actor.get_file().get_basename()
+	if FOLLOWERS.has(base):
+		return follower_unlocked(base)
+	if base.containsn("NonVendor"):
+		return true
+	for prefix: String in CRAFTER_PREFIXES:
+		if base.begins_with(prefix):
+			return crafter_unlocked(int(CRAFTER_PREFIXES[prefix]))
+	return true
+
+
+const CRAFTER_PREFIXES := {"PT_Blacksmith": 0, "PT_Jeweler": 1, "PT_Mystic": 2}
+## The followers' unlocks by the story, for a hero who has no script's word (the Templar has no
+## script that makes him a hireling; heroes saved before the key): the step the quest range that
+## brings each in ends or starts on (TemplarIntro ends at SkeletonKing 56, Scoundrel_Intro at
+## Nephalem_Power 26, EnchantressFollow starts at CanyonBridge 61). Ours, after the ranges' data.
+const FOLLOWER_STORY := {"Templar": ["Quest\\SkeletonKing.qst", 56], "Scoundrel": ["Quest\\Nephalem_Power.qst", 26],
+		"Enchantress": ["Quest\\CanyonBridge.qst", 61]}
+const HIRELING_CLASSES := {"HC_TEMPLAR": "Templar", "HC_SCOUNDREL": "Scoundrel", "HC_ENCHANTRESS": "Enchantress"}
+
+
+## A follower is unlocked once a script makes it a hireling (ActorMakeHireling, kept by the hero as
+## "followers") or the story has passed its introduction; in Adventure Mode all are.
+func follower_unlocked(name: String) -> bool:
+	if adventure_mode or quests == null or (quests.get("state") as Dictionary).is_empty():
+		return true
+	if (current_hero.get("followers", []) as Array).has(name):
+		return true
+	var story: Array = FOLLOWER_STORY.get(name, [])
+	if story.is_empty():
+		return true
+	var quest := String(story[0])
+	return bool(quests.call("is_complete", quest)) or bool(quests.call("step_is_done", quest, int(story[1]))) \
+			or bool(quests.call("step_is_current", quest, int(story[1])))
+
+
+func unlock_follower(name: String) -> void:
+	if name.is_empty() or (current_hero.get("followers", []) as Array).has(name):
+		return
+	if not current_hero.has("followers"):
+		current_hero["followers"] = []
+	(current_hero["followers"] as Array).append(name)
+	_save_hero()
+	if scripting != null:
+		scripting.call("apply_ranges")
+
+
 func unlock_crafter(kind: int) -> void:
 	if kind < 0 or crafter_unlocked(kind):
 		return
 	(current_hero["crafters"] as Array).append(kind)
 	_save_hero()
+	if scripting != null:
+		scripting.call("apply_ranges")
 	var name: String = ArtisanLib.CRAFTERS.get(kind, "")
 	if not name.is_empty():
 		_status("%s: %s" % [_word(name), _word("Unlocked")])

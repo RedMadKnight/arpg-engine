@@ -759,7 +759,8 @@ func _load_library(vm: Lua) -> void:
 
 func _active(id: float) -> bool:
 	var a: Dictionary = actors.get(id, {})
-	return not a.is_empty() and not a["deleted"] and quests.range_active(a["range"])
+	return not a.is_empty() and not a["deleted"] and quests.range_active(a["range"]) \
+			and bool(main.call("actor_unlocked", String(a["actor"])))  # an artisan or follower: once unlocked
 
 
 ## Shows the actors whose quest range holds and hides the others.

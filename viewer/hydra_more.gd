@@ -58,7 +58,18 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 		return [id is float and id == PLAYER])
 	h.set_value("PlayerGetInactionTime", zero)
 	h.set_value("PlayerGetCurrentHirelingClass", func(_a: Array) -> Array: return [-1.0])
-	for n in ["PlayerHasUnlockedHireling", "PlayerPaidForLootRun", "PlayerIsInChallengeRift", "ActorIsHireling",
+	# a follower unlocked (main.follower_unlocked) by its class "HC_TEMPLAR" ..., or made one by a script
+	h.set_value("PlayerHasUnlockedHireling", func(a: Array) -> Array:
+		var cls := Lua.to_text(Lua._arg(a, 1))
+		return [main.HIRELING_CLASSES.has(cls) and bool(main.call("follower_unlocked", main.HIRELING_CLASSES[cls]))])
+	h.set_value("ActorMakeHireling", func(a: Array) -> Array:
+		var who: Dictionary = (main.scripting.get("actors") as Dictionary).get(Lua._arg(a, 0), {})
+		var name := String(who.get("name", ""))
+		for f: String in main.FOLLOWERS:
+			if name.containsn(f):
+				main.call("unlock_follower", f)
+		return [])
+	for n in ["PlayerPaidForLootRun", "PlayerIsInChallengeRift", "ActorIsHireling",
 			"ActorIsAtLeastPlayerLevelCap", "IsBurrowed", "PowerBuffIsOnActor", "WorldContainsLabel", "GameIsBlizzcon",
 			"GameIsWeeklyChallenge", "GameIsLastGenConsole", "GameRiftIsOrphaned", "GameRiftIsDynamicPylonSpawningDisabled"]:
 		h.set_value(n, no)
@@ -607,7 +618,7 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 			"ActorCancelPowerBuff", "PowerRemoveBuffs", "PowerRemoveNegativeBuffs", "PowerRemoveCCBuffs",
 			"PowerIncrementLockGlobalsCounter",
 			"MinimapSetUseAltIcon", "SetBossBarTarget", "ActorClearAITether", "ActorClearEnemyTarget",
-			"ActorSetWeaponClass", "ActorSetDamageState", "ActorMakeHireling", "ActorSilenceCallouts", "ActorBroadcastLookAt",
+			"ActorSetWeaponClass", "ActorSetDamageState", "ActorSilenceCallouts", "ActorBroadcastLookAt",
 			"ActorScaleHPAndDamageToTieredRiftLevel", "ActorClearBuffsFlaggedForGreaterRiftEntry", "MusicStopOverlays",
 			"AchievementSendEvent", "AchievementSendSetDungeonEvent", "AchievementSendCursedChestCompletedEvent",
 			"SetDungeonStatsRecordFailure", "SetDungeonReset", "SetDungeonComplete", "SetDungeonClosingTriggered",

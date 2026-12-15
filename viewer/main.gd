@@ -678,6 +678,8 @@ func _clear_model() -> void:
 	world_bound = {}
 	wanderers.clear()
 	world_actors.clear()
+	actor_cells_of = null
+	on_screen = []
 	if is_instance_valid(follower_piece):  # the hired follower comes again into the next world
 		follower_piece.queue_free()
 	follower_piece = null
@@ -12478,11 +12480,14 @@ func _bumps(body: Node3D, from: Vector3, to: Vector3) -> bool:
 
 ## The placed actor whose feet-to-head line passes nearest the clicked point on screen (within
 ## PICK_PIXELS; what stands in front is not considered), or null.
-func _pick_actor(at: Vector2) -> Node3D:
+func _pick_actor(at: Vector2, fresh := true) -> Node3D:
 	var best: Node3D = null
 	var best_d := PICK_PIXELS
-	for piece in world_actors:
-		if not is_instance_valid(piece) or not piece.is_visible_in_tree():
+	for one: Variant in _actors_on_screen(fresh):  # (untyped: a piece freed since is skipped)
+		if not is_instance_valid(one):
+			continue
+		var piece := one as Node3D
+		if not piece.is_visible_in_tree():
 			continue
 		if walker != null and piece.get_meta("looted", false) and _spent(piece):
 			continue  # used up: clicked through, to the ground behind it
@@ -12503,6 +12508,116 @@ func _pick_actor(at: Vector2) -> Node3D:
 			best_d = d
 			best = piece
 	return best
+
+
+var on_screen: Array = []        # world actors whose feet or head the camera sees (_actors_on_screen)
+var on_screen_at := -1000000     # when they were found (ms)
+var actor_cells := {}            # Vector2i cell (game space, ACTOR_CELL units) -> the world actors in it
+var actor_cells_at := -1000000   # when they were sorted (ms)
+var actor_cells_of: Variant = null  # the world actors they were sorted from (_actors_mark)
+
+
+## What tells the world actors changed: their count and the last one (an actor added at the end, or
+## one taken out; one taken and one added changes the last).
+func _actors_mark() -> Array:
+	return [world_actors.size(), world_actors.back() if not world_actors.is_empty() else null]
+const ACTOR_CELL := 32.0
+const ACTOR_CELLS_EVERY := 1000  # ms: a wanderer moves a few units meanwhile (ON_SCREEN_MARGIN)
+const ON_SCREEN_EVERY := 200
+const ON_SCREEN_MARGIN := 24.0   # game units round the ground the camera sees
+
+
+## The world actors whose feet or head stand in the camera's view: found again for a click (`fresh`),
+## else every ON_SCREEN_EVERY ms and whenever an actor comes or goes; only those in the cells under the
+## ground the camera sees are tried. The pointer's name looked at all of a bog's 7000 actors each
+## frame, about 14 ms.
+func _actors_on_screen(fresh: bool) -> Array:
+	var now := Time.get_ticks_msec()
+	var changed: bool = _actors_mark() != actor_cells_of
+	if not fresh and not changed and now - on_screen_at <= ON_SCREEN_EVERY:
+		return on_screen
+	on_screen_at = now
+	var space: Node3D = walker.get_parent() as Node3D if walker != null and is_instance_valid(walker) else null
+	var box := _seen_ground(space)
+	if space == null or box.size == Vector2.ZERO:  # the ground's bounds unknown: every actor tried
+		on_screen = world_actors.filter(func(piece: Variant) -> bool: return _in_view(piece))
+		return on_screen
+	_sort_actor_cells(space)
+	on_screen = []
+	box = box.grow(ON_SCREEN_MARGIN)
+	for y in range(floori(box.position.y / ACTOR_CELL), floori(box.end.y / ACTOR_CELL) + 1):
+		for x in range(floori(box.position.x / ACTOR_CELL), floori(box.end.x / ACTOR_CELL) + 1):
+			for piece: Variant in actor_cells.get(Vector2i(x, y), []):
+				if _in_view(piece):
+					on_screen.append(piece)
+	return on_screen
+
+
+## The world actors in their cells (game space), sorted again every ACTOR_CELLS_EVERY ms and whenever
+## an actor comes or goes.
+func _sort_actor_cells(space: Node3D) -> void:
+	var now := Time.get_ticks_msec()
+	if _actors_mark() == actor_cells_of and now - actor_cells_at <= ACTOR_CELLS_EVERY:
+		return
+	actor_cells_at = now
+	actor_cells_of = _actors_mark()
+	actor_cells = {}
+	for piece: Node3D in world_actors:
+		if not is_instance_valid(piece):
+			continue
+		var at := piece.position if piece.get_parent() == space else space.to_local(piece.global_position)
+		var cell := Vector2i(floori(at.x / ACTOR_CELL), floori(at.y / ACTOR_CELL))
+		if not actor_cells.has(cell):
+			actor_cells[cell] = []
+		actor_cells[cell].append(piece)
+
+
+## The world actors that may stand within `reach` game units of `at` (global): those of the cells
+## round it, a cell's width more (they moved since they were sorted).
+func _actors_near(at: Vector3, reach: float) -> Array:
+	var space: Node3D = walker.get_parent() as Node3D if walker != null and is_instance_valid(walker) else null
+	if space == null:
+		return world_actors
+	_sort_actor_cells(space)
+	var c := space.to_local(at)
+	var r := reach + ON_SCREEN_MARGIN
+	var out: Array = []
+	for y in range(floori((c.y - r) / ACTOR_CELL), floori((c.y + r) / ACTOR_CELL) + 1):
+		for x in range(floori((c.x - r) / ACTOR_CELL), floori((c.x + r) / ACTOR_CELL) + 1):
+			out.append_array(actor_cells.get(Vector2i(x, y), []))
+	return out
+
+
+func _in_view(piece: Variant) -> bool:
+	return is_instance_valid(piece) and (camera.is_position_in_frustum((piece as Node3D).global_position)
+			or camera.is_position_in_frustum((piece as Node3D).global_transform * Vector3(0, 0, 5.0)))
+
+
+## The bounds (game space, x and y) of the ground the camera sees: its view's corners met with the level
+## of the point it looks at; empty when a corner looks above that level, or too far off (the camera's
+## far plane).
+func _seen_ground(space: Node3D) -> Rect2:
+	if space == null or camera == null:
+		return Rect2()
+	var rect := get_viewport().get_visible_rect()
+	var level: float = camera.target.y
+	var out := Rect2()
+	var first := true
+	for c: Vector2 in [rect.position, Vector2(rect.end.x, rect.position.y), rect.end, Vector2(rect.position.x, rect.end.y)]:
+		var o := camera.project_ray_origin(c)
+		var n := camera.project_ray_normal(c)
+		if n.y > -0.001:
+			return Rect2()
+		var t := (level - o.y) / n.y
+		if t > camera.far:
+			return Rect2()
+		var p := space.to_local(o + n * t)
+		if first:
+			out = Rect2(Vector2(p.x, p.y), Vector2.ZERO)
+			first = false
+		else:
+			out = out.expand(Vector2(p.x, p.y))
+	return out if out.size != Vector2.ZERO else Rect2(out.position, Vector2(0.001, 0.001))
 
 
 # --- the name under the pointer -------------------------------------------------------------------
@@ -12615,7 +12730,7 @@ func _hover() -> void:
 			or get_viewport().gui_get_hovered_control() != null:
 		_set_hovered(null)
 		return
-	var hit := _pick_actor(get_viewport().get_mouse_position())
+	var hit := _pick_actor(get_viewport().get_mouse_position(), false)
 	if hit != null and not hit.get_meta("creature", false) and _use_item(hit).is_empty() and not _is_waypoint(hit):
 		hit = null  # scenery: not named
 	_set_hovered(hit)

@@ -13525,10 +13525,16 @@ func _update_world_players(delta: float) -> void:
 		return
 	players_checked = 0.0
 	var reach := minf(camera.distance * 1.2, LIVE_REACH)
+	var reach2 := reach * reach
+	var at := camera.target
 	for p in world_players:
 		var piece := p.get_parent() as Node3D
 		# an actor playing a picked animation keeps playing it wherever the camera is
-		p.active = piece.get_meta("acting", false) or (live and piece.global_position.distance_to(camera.target) < reach)
+		var on := live and piece.global_position.distance_squared_to(at) < reach2
+		if not on:
+			on = piece.get_meta("acting", false)
+		if p.active != on:
+			p.active = on
 
 
 ## The minimum of a light path's first node, or `fallback` when the path has none.

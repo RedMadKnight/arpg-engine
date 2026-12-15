@@ -1189,6 +1189,7 @@ func _show_native_world(name: String) -> void:
 	fade_parts.clear()
 	fade_bodies.clear()
 	fade_boxes.clear()
+	fade_cells.clear()
 	faded.clear()
 	var lines := ["World %s" % name]
 	var scenes: Array = w.get("scenes", [])
@@ -13820,6 +13821,8 @@ const FADE_ABOVE := 6.0         # or parts whose bottom is this far above the he
 var fade_left := 0.0
 var fade_parts: Array[MeshInstance3D] = []
 var fade_boxes: Array[AABB] = []
+var fade_cells := {}  # Vector2i (global x and z, FADE_CELL units) -> the parts whose bounds reach in
+const FADE_CELL := 32.0
 var faded := {}  # MeshInstance3D -> its transparency now
 ## A part whose bounds hold the hero or a townsman near (a cellar's rock, a whole scene's dirt cap)
 ## is tested by its triangles: a ray from the camera to each, on a layer of their own (ours).
@@ -13880,9 +13883,16 @@ func _fade_between() -> void:
 		return
 	if fade_boxes.size() != fade_parts.size():
 		fade_boxes.clear()
+		fade_cells.clear()
 		for mi in fade_parts:
-			fade_boxes.append(mi.global_transform * mi.get_aabb() if is_instance_valid(mi) and mi.is_inside_tree()
-					else AABB())
+			var box := mi.global_transform * mi.get_aabb() if is_instance_valid(mi) and mi.is_inside_tree() else AABB()
+			if box.size != Vector3.ZERO:  # in each cell (global x and z) its bounds cover
+				for z in range(floori(box.position.z / FADE_CELL), floori(box.end.z / FADE_CELL) + 1):
+					for x in range(floori(box.position.x / FADE_CELL), floori(box.end.x / FADE_CELL) + 1):
+						if not fade_cells.has(Vector2i(x, z)):
+							fade_cells[Vector2i(x, z)] = PackedInt32Array()
+						fade_cells[Vector2i(x, z)].append(fade_boxes.size())
+			fade_boxes.append(box)
 	var eye := camera.global_position
 	# the point the camera looks at, the middle of the screen: the hero while it follows him, what a
 	# script turns it to otherwise (a scene's speaker, a boss coming); ours, the game's .obs files set
@@ -13895,14 +13905,26 @@ func _fade_between() -> void:
 			points.append(at + Vector3(cos(a) * r, 2.0, sin(a) * r))
 	var want := {}
 	var targets: Array[Vector3] = [points[0]]  # the middle, and the townsfolk near it (one to talk to)
-	for piece: Variant in world_actors:  # (untyped: a piece freed since is skipped)
+	for piece: Variant in _actors_near(at, FADE_TALKERS):  # (untyped: a piece freed since is skipped)
 		if targets.size() > 6:
 			break
 		if is_instance_valid(piece) and (piece as Node3D).global_position.distance_squared_to(at) < FADE_TALKERS * FADE_TALKERS \
 				and piece.is_visible_in_tree() and _talker(piece):
 			targets.append((piece as Node3D).global_position + Vector3(0, 5, 0))
 	var holding: Array[MeshInstance3D] = []
-	for i in fade_parts.size():
+	# only the parts in the cells under the camera, the points and the targets: one that hides a point
+	# or holds a target overlaps them (a bog's thousands of parts were each tested ten times a second)
+	var area := AABB(eye, Vector3.ZERO)
+	for p: Vector3 in points + targets:
+		area = area.expand(p)
+	var tried := {}
+	for z in range(floori((area.position.z - 1.0) / FADE_CELL), floori((area.end.z + 1.0) / FADE_CELL) + 1):
+		for x in range(floori((area.position.x - 1.0) / FADE_CELL), floori((area.end.x + 1.0) / FADE_CELL) + 1):
+			for i: int in fade_cells.get(Vector2i(x, z), PackedInt32Array()):
+				tried[i] = true
+	var order: Array = tried.keys()
+	order.sort()
+	for i: int in order:
 		var b: AABB = fade_boxes[i]
 		if b.size == Vector3.ZERO or not is_instance_valid(fade_parts[i]):
 			continue

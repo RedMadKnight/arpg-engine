@@ -69,6 +69,9 @@ var was_shown := true
 var marks_on := {}              # a world marker's hash -> shown (true) or hidden (false) by a script
 var arrows_on := {}             # a world marker's hash -> its arrow at the edge on or off
 var pings := []                 # [{"what": Node3D or Vector3, "until": seconds}]
+var icon_entries: Array = []    # the world's script entries that may show an icon (_icon_entries)
+var icon_list: Variant = null   # the entries list they were taken from
+var icons_stale := true
 
 
 ## A script's MinimapActivateMarker / Deactivate on a world minimap marker named `name`.
@@ -361,6 +364,25 @@ func _range_holds(m: Dictionary) -> bool:
 	return q == null or q.call("range_active", String(m.get("quest_range", "")))
 
 
+## A script gave an actor an icon or took it away: the entries with icons are found again.
+func icons_changed() -> void:
+	icons_stale = true
+
+
+## The script entries whose actor has an icon or whose piece a script gave one: the rest (a bog's
+## thousands of critters) never show, and going through them all at each redraw cost about 30 ms.
+func _icon_entries() -> Array:
+	var all: Array = main.get("script_entries")
+	if icons_stale or not is_same(all, icon_list):
+		icons_stale = false
+		icon_list = all
+		icon_entries = all.filter(func(e: Dictionary) -> bool:
+			var piece: Variant = e.get("piece")
+			return (piece != null and is_instance_valid(piece) and (piece as Node3D).has_meta("map_icon")) \
+					or not _actor_icon(String((e["m"] as Dictionary).get("actor", ""))).is_empty())
+	return icon_entries
+
+
 func _draw() -> void:
 	draw_rect(Rect2(Vector2.ZERO, size), BACK)
 	if main == null:
@@ -406,7 +428,7 @@ func _draw() -> void:
 	var inside := func(p: Vector2) -> bool:
 		return absf(p.x - centre.x) <= edge.x and absf(p.y - centre.y) <= edge.y
 	# the actors' own icons, once their place is explored
-	for e: Dictionary in main.get("script_entries"):
+	for e: Dictionary in _icon_entries():
 		var m: Dictionary = e["m"]
 		var piece: Variant = e.get("piece")
 		if piece != null and (not is_instance_valid(piece) or not (piece as Node3D).visible):
@@ -478,12 +500,15 @@ func _draw() -> void:
 	var specs: Dictionary = main.get("monster_specs")
 	for w: Dictionary in main.get("wanderers"):
 		var piece: Node3D = w["piece"]
-		if not is_instance_valid(piece) or not piece.visible or piece.get_meta("dead", false):
+		if not is_instance_valid(piece):
+			continue
+		var at := piece.position
+		if Vector2(at.x, at.y).distance_squared_to(hero) > FOE_SEEN * FOE_SEEN:  # the cheapest test first
+			continue
+		if not piece.visible or piece.get_meta("dead", false):
 			continue
 		var spec: Variant = specs.get(piece.get_meta("actor", ""))
 		if not (spec is Array and bool(spec[0])):
-			continue
-		if Vector2(piece.position.x, piece.position.y).distance_to(hero) > FOE_SEEN:
 			continue
 		var p: Vector2 = to_map.call(Vector2(piece.position.x, piece.position.y))
 		if inside.call(p):

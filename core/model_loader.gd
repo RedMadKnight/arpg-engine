@@ -71,8 +71,7 @@ static func find_first(node: Node, type: String) -> Node:
 static func find_all(node: Node, type: String, out: Array = []) -> Array:
 	if node.is_class(type):
 		out.append(node)
-	for child in node.get_children():
-		find_all(child, type, out)
+	out.append_array(node.find_children("*", type, true, false))  # the same order, walked natively
 	return out
 
 

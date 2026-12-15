@@ -758,6 +758,13 @@ change no look uses its own events on message 22 instead (used, opened, broken o
 998 of the game's 1316 such actor events). Actors the story or a script shows or hides fade in or out
 over 0.6 s (ours; the game's own fade events carry an opacity we do not read yet).
 
+**Particles in animations**: a creature's one-off animation (a script's, a gesture, a blow) puts out
+the particle systems its events name, each at its time at its hardpoint: the blacksmith's wife
+retching sprays and splashes as she starts, and the burst and steam that hide her turning come as
+she ends. One of attach type 1 follows its hardpoint as the bone moves (her mouth as she bends over;
+our reading of the type, d3sno names the field only). Each is in the world, not on the actor, so it
+outlives the one who made it, and is gone after 4 s (ours). The hero's skills draw their own.
+
 **The first two quests play to their end.** The Fallen Star: Rumford's talk at the gate, the first
 wave, his second line and the second wave, the guard's call and the third wave (spawners marked AI
 Disabled wait for their scene, ActorEnableAI; the group a Kill Group objective names comes last),

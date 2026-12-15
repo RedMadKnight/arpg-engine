@@ -307,7 +307,18 @@ var long_rays: Array = []  # [material, own alpha, brightness, length], [] when 
 var near_at := -1.0        # the last share of the lengthening applied
 
 
+## Where the system is each frame while it follows something (a hardpoint of an actor's posed bone),
+## or an empty Callable; it stays where it was once what it follows returns null (the actor gone).
+var follow := Callable()
+
+
 func _process(delta: float) -> void:
+	if follow.is_valid():
+		var at: Variant = follow.call()
+		if at is Transform3D:
+			global_transform = at
+		else:
+			follow = Callable()
 	if fan_unplaced and is_inside_tree() and get_child_count() > 0:
 		fan_unplaced = false
 		((get_child(0) as MultiMeshInstance3D).material_override as ShaderMaterial).set_shader_parameter(

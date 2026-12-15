@@ -5539,7 +5539,65 @@ func _act_once(g: Object, piece: Node3D, tag: int, hold: bool, blend := 0.05, tu
 	else:
 		_play_blended(player, StringName("act/" + key), ACT_BLEND)
 	_watch_looks(piece, ani)
+	if piece != walker:  # (the hero's skills draw their own)
+		_watch_sprays(g, piece, ani)
 	return lib.get_animation(key).length
+
+
+## A creature's one-off animation's particles, each at its time at its hardpoint (the blacksmith's wife
+## retching: the spray, the splatter and the steam as she starts, the burst that hides her turning as
+## she ends). One of attach type 1 follows its hardpoint as the bone moves (her mouth as she bends
+## over: the spray goes down before her) while its actor is shown (our reading of the type; d3sno names
+## the field only). Each is in the world, not on the actor, so it outlives the one who made it (she is
+## gone as her zombie comes), and is gone after ANIM_SPRAY_LASTS (ours).
+const ATTACH_FOLLOWS := 1
+const ANIM_SPRAY_LASTS := 4.0
+
+
+## Where a hardpoint of an actor is now and how it is turned (world space): on its bone as the bone
+## is posed (the wife's mouth as she bends over), else as the appearance puts it on the actor.
+func _hardpoint_now(g: Object, piece: Node3D, app: String, hash: int) -> Transform3D:
+	if app.is_empty():
+		return Transform3D(piece.global_transform.basis.orthonormalized(), piece.global_position)
+	var at := _hardpoint_position(g, app, hash)
+	var hp: Dictionary = app_hardpoints[app].get(hash, {})
+	var own := Transform3D(Basis(hp.get("rotation", Quaternion.IDENTITY) as Quaternion), at)
+	var bone := int(hp.get("bone", -1))
+	var skels := ModelLoader.find_all(piece, "Skeleton3D")
+	var out := piece.global_transform * own
+	if bone >= 0 and not skels.is_empty() and bone < (skels[0] as Skeleton3D).get_bone_count():
+		var skel := skels[0] as Skeleton3D
+		var on_bone := skel.get_bone_global_rest(bone).affine_inverse() * own
+		out = skel.global_transform * skel.get_bone_global_pose(bone) * on_bone
+	return Transform3D(out.basis.orthonormalized(), out.origin)
+
+
+func _watch_sprays(g: Object, piece: Node3D, ani: String) -> void:
+	var app := String(piece.get_meta("app", ""))
+	for s: Array in _ani_looks(ani)[5]:
+		var put := func() -> void:
+			if not is_instance_valid(piece) or not piece.is_inside_tree() or not piece.visible:
+				return
+			var node := _particle_node(g, String(s[1]), 1.0)
+			if node == null:
+				return
+			var at := _hardpoint_now(g, piece, app, int(s[2]))
+			piece.get_parent().add_child(node)
+			node.global_transform = at
+			if node.get_script() == ParticleSystem:
+				node.start()
+				if int(s[3]) == ATTACH_FOLLOWS:
+					node.follow = func() -> Variant:
+						if not is_instance_valid(piece) or not piece.is_inside_tree() or not piece.visible:
+							return null
+						return _hardpoint_now(g, piece, app, int(s[2]))
+			get_tree().create_timer(ANIM_SPRAY_LASTS).timeout.connect(func() -> void:
+				if is_instance_valid(node):
+					node.queue_free())
+		if float(s[0]) <= 0.0:
+			put.call()
+		else:
+			get_tree().create_timer(float(s[0])).timeout.connect(put)
 
 
 ## An animation from the bones' pose shown now (key at 0) to `pose`'s first frame (key at `length`),
@@ -10547,6 +10605,7 @@ func _ani_looks(ani: String) -> Array:
 		var jolts := []
 		var laid := []  # its trails: [[time (s), file, hardpoint hash, hardpoint hash]]
 		var stroke := []  # its weapon's stroke: [start, end] (s), from the TRIGGER_TRAIL events
+		var sprays := []  # its particles: [[time (s), file, hardpoint hash, attach type]]
 		for perm: Dictionary in (g.call("animation_info", ani) if g != null and not ani.is_empty() else []):
 			length = maxf(length, float(perm["keyframes"]) / maxf(float(perm["fps"]), 1.0))
 			for e: Dictionary in perm["events"]:
@@ -10557,11 +10616,14 @@ func _ani_looks(ani: String) -> Array:
 					jolts.append([float(e["time"]), file])
 				elif file.ends_with(".trl"):
 					laid.append([float(e["time"]), file, int(e.get("hardpoint", 0)), int(e.get("hardpoint2", 0))])
+				elif file.ends_with(".prt"):
+					sprays.append([float(e["time"]), file, int(e.get("hardpoint", 0)), int(e.get("attach", 0))])
 				if int(e["trigger"]) == TRIGGER_TRAIL:
 					stroke.append(float(e["time"]))
 			break  # the first permutation
 		stroke.sort()
-		ani_looks[ani] = [events, length, jolts, laid, [stroke[0], stroke[stroke.size() - 1]] if stroke.size() >= 2 else []]
+		ani_looks[ani] = [events, length, jolts, laid, [stroke[0], stroke[stroke.size() - 1]] if stroke.size() >= 2 else [],
+				sprays]
 	return ani_looks[ani]
 
 

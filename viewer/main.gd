@@ -7769,9 +7769,14 @@ func _watch_boss(delta: float) -> void:
 	if boss_clock > 0.0 or walker == null or hud == null or menus.call("is_loading"):
 		return
 	boss_clock = 0.25
+	var near := walker.position
 	for piece: Node3D in world_actors:
-		if not is_instance_valid(piece) or not piece.visible or piece.get_meta("dead", false) \
-				or not piece.get_meta("creature", false) or _flat_distance(piece.position, walker.position) > BOSS_NEAR:
+		if not is_instance_valid(piece):
+			continue
+		var at := piece.position  # the distance first: the cheapest test
+		if Vector2(at.x - near.x, at.y - near.y).length_squared() > BOSS_NEAR * BOSS_NEAR:
+			continue
+		if not piece.visible or piece.get_meta("dead", false) or not piece.get_meta("creature", false):
 			continue
 		if not _foe(piece) or _rank(piece) != ElitesLib.BOSS:
 			continue

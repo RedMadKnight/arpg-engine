@@ -9,6 +9,7 @@ uniform sampler2D albedo_tex : source_color, filter_linear_mipmap, repeat_enable
 uniform sampler2D mask_tex : filter_linear_mipmap, repeat_enable;
 uniform bool use_mask = false;
 uniform bool mask_from_alpha = true;
+uniform bool mask_tints = false;   // the alpha texture is coloured: it colours the card too
 uniform int facing = 0;            // 0 camera, 1 flat in the card's xy, 2 upright around the card's z
 uniform bool bottom_aligned = false;  // the card grows from its bottom edge (flag bit 7)
 uniform sampler2D depth_tex : hint_depth_texture, filter_linear;
@@ -102,6 +103,9 @@ void fragment() {
 	if (use_mask) {
 		vec4 m = texture(mask_tex, mask_uv);
 		a *= mask_from_alpha ? m.a : m.r;
+		if (mask_tints) {
+			t.rgb *= m.rgb;
+		}
 	}
 	ALBEDO = t.rgb * COLOR.rgb * colour_multiplier;
 	float soft = 1.0;

@@ -31,6 +31,8 @@ const NEAR := 120.0                       # the reach when the viewer sets none
 const RANDOM_FRAME := -1.0                # the frame rate that tells the simulation: one random frame each
 
 static var shaders := {}                  # blend render mode -> Shader
+static var tinting := {}                  # alpha texture -> whether it is coloured (tinted_mask)
+const TINT_SATURATION := 0.2              # a coloured alpha texture: its pixels' mean saturation over this (ours)
 static var live := true                   # set by the viewer: false while the camera is free (all wait)
 static var centre := Vector3.ZERO         # and where the world runs: systems farther than reach wait
 static var reach := NEAR
@@ -72,6 +74,26 @@ static func blend_tokens(name: String) -> Dictionary:
 		if m:
 			out["alpha_multiplier" if m.get_string(1) in ["am", "alphamult"] else "colour_multiplier"] = int(m.get_string(2))
 	return out
+
+
+## Whether an alpha texture is coloured, not grey (the blacksmith's wife's puke: PukeSplatter, yellow, green and red
+## under BloodSplatter1's grey spray): then it colours the card as well as shaping it (ours: d3sno names
+## the slot alpha only; a grey one would only darken the card, so only a coloured one is used so).
+static func tinted_mask(tex: Texture2D) -> bool:
+	if not tinting.has(tex):
+		var img := tex.get_image()
+		if img.is_compressed():
+			img.decompress()
+		var sum := 0.0
+		var n := 0
+		var step := maxi(1, img.get_width() / 32)
+		for y in range(0, img.get_height(), step):
+			for x in range(0, img.get_width(), step):
+				var c := img.get_pixel(x, y)
+				sum += c.s
+				n += 1
+		tinting[tex] = n > 0 and sum / n > TINT_SATURATION
+	return tinting[tex]
 
 
 ## The value of a curve (a D3Game.particle_info curve) at time u (0..1) for the random r: each node's min and
@@ -173,6 +195,7 @@ func setup(data: Dictionary, tokens: Dictionary, albedo: Array, mask: Array) -> 
 		material.set_shader_parameter("mask_tex", mask[0])
 		material.set_shader_parameter("use_mask", true)
 		material.set_shader_parameter("mask_from_alpha", (mask[0] as Texture2D).get_image().detect_alpha() != Image.ALPHA_NONE)
+		material.set_shader_parameter("mask_tints", tinted_mask(mask[0] as Texture2D))
 	var facing := int(data["facing"])
 	material.set_shader_parameter("facing", 1 if facing in FLAT_FACINGS else 2 if facing in UPRIGHT_FACINGS else 0)
 	# soft particles: our range, in the game's units (d3sno gives only the name's token)

@@ -1504,7 +1504,12 @@ the count at 0x220, 20-byte frames). How a system moves is our own simulation of
 - the blend comes from the shader map's name (additive, alpha, premultiplied, subtractive; heat
   distortions are not drawn);
 - the emitter types d3sno finds naming a part of the owner's mesh (6, 7, 11) emit from the owner's
-  mesh (which part the hash names is not known).
+  mesh (which part the hash names is not known);
+- a coloured alpha texture (slot 19) colours the card as well as shaping it: the blacksmith's wife's
+  puke is `BloodSplatter1`'s grey spray under `PukeSplatter`'s yellow, green and red, and many of these
+  textures are named `diffAlpha` (ours: d3sno names the slot alpha only; one whose pixels' mean
+  saturation is under 0.2 is grey and only shapes, as before; 1268 of the 1657 such textures, in about
+  6,500 files, are coloured).
 
 Our own stand-ins (`viewer/stand_ins.gd`: Godot particles on a soft dot drawn in code, nothing from the
 game) are kept only where a file cannot be drawn (mesh particles, unreadable files), chosen by the

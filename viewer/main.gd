@@ -12189,6 +12189,7 @@ var game_names := true            # the game's names under the pointer; off: the
 const HOVER_CREATURE := Color(1.0, 0.25, 0.2)  # the outline-like glow and the name: a creature
 const HOVER_OBJECT := Color(1.0, 0.85, 0.45)   # an object the hero can use
 var name_lists: Array = []        # the texts of NAME_LISTS by label hash, read on first use
+var name_monsters := {}           # actor -> its monster file's name ("" for none), read on first use
 var hovered: Node3D = null        # the actor under the pointer, lit and named
 var hover_label: Label
 var hover_glow := {}              # colour -> its overlay material
@@ -12203,10 +12204,19 @@ func _display_name(actor: String) -> String:
 		for list: String in NAME_LISTS:
 			var name := "StringList" + char(92) + list + ".stl|" + name_locale
 			name_lists.append(g.call("string_list", name) if g.call("has", name) else {})
-	var key: int = ClassDB.class_call_static("D3Game", "hash33", actor.get_file().get_basename())
-	for by: Dictionary in name_lists:
-		if by.has(key):
-			return by[key]
+	if not name_monsters.has(actor):
+		var path := actor if actor.contains(char(92)) else "Actor" + char(92) + actor.get_file().get_basename() + ".acr"
+		var info: Dictionary = g.call("actor_info", path) if bool(g.call("has", path)) else {}
+		name_monsters[actor] = String(info.get("monster", "")).get_file().get_basename()
+	# a creature by its monster file first (ZombieFemale_A_BlacksmithA's is ZombieFemale_A_Blacksmith_A,
+	# "Mira Eamon": the blacksmith's wife keeps her name once turned), then by the actor's own name
+	for name: String in [String(name_monsters[actor]), actor.get_file().get_basename()]:
+		if name.is_empty():
+			continue
+		var key: int = ClassDB.class_call_static("D3Game", "hash33", name)
+		for by: Dictionary in name_lists:
+			if by.has(key):
+				return by[key]
 	return ""
 
 

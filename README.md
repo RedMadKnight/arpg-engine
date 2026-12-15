@@ -1694,7 +1694,7 @@ the items in its Head and Shoulders slots, each by its item's name (the item's a
 `shoulderPad_monkM_norm_base_03_L` and `_R`, a unique `Helm_norm_unique_01` as
 `Helm_monkM_norm_unique_01`; our reading of the names), and none in a slot left empty. A left click on the ground (without dragging) walks it there
 along an A* path over the walkable squares (`viewer/walk_map.gd`: the grids of all scenes merged into
-one, diagonal steps only past open corners), drawn straight where it can be: from each kept point
+one natively by `D3WalkGrid`, diagonal steps only past open corners), drawn straight where it can be: from each kept point
 the farthest of the next 24 that a body 0.9 units either side reaches over open squares only (no
 wall, no object on the ground, no step over 2 units) is the next, and the straight lines get a point
 per square on its ground, so walkers follow the floor's height. Walls, objects and the other
@@ -2157,7 +2157,7 @@ checks that the fixtures are what the generators write, and runs both test scrip
 |---|---|
 | `core/` | Export reading, independent of the viewer: `GameCatalog` (the game folder's actor names and the d3sno commands that list and export them), `ExportIndex` (manifest), `AnimCatalog` (animations of an actor), `ModelLoader` (glTF loading, axes, binding animations to a skeleton), `Outfit` (which parts and textures a look and an equipment choice show), `Attachments` (hardpoints and where an attached appearance goes), `D3snoServer` (one long-running `d3sno serve`) |
 | `viewer/` | The viewer and the game: `main.gd` (the scene: worlds, actors, the hero, combat, loot on the ground), `menus.gd` (start screen, game menu, options, loading screen), `heroes.gd` (hero saves), `quests.gd` (quest steps and ranges), `scripting.gd` and `lua_vm.gd` (scripts and conductors on our Lua 5.1 interpreter), `quest_tracker.gd` (the quest panel), `journal.gd` (lore and tutorial tips), `game_fonts.gd` (the game's fonts and text styles), `ui_dialog.gd` (the game's dialogs as controls), `shakes.gd` (camera shakes), `trails.gd` (weapon and animation trails), `talk.gd` (conversations), `brains.gd` (monster AI), `loot.gd` (treasure, items, experience), `skills.gd` and `skills_panel.gd`, `inventory.gd`, `shop.gd` (vendors), `attributes_panel.gd`, `hud.gd`, `waypoints.gd`, `audio.gd` and `sfx.gd`, `game_text.gd` (the game's words in the chosen language), `dungeon.gd` (our layout of generated worlds), `particle_system.gd`, `marker_info.gd`, `stand_ins.gd`, `orbit_camera.gd`, `WalkMap` (`walk_map.gd`: the walkable squares merged into one grid, its connected areas, and A* paths over it), and the shaders |
-| `native/` | The native module: `src/d3/` the readers (plain C++), `src/d3_game.*` the `D3Game` class for GDScript, `tools/d3read.cpp`, `godot-cpp/` (submodule) |
+| `native/` | The native module: `src/d3/` the readers (plain C++), `src/d3_game.*` the `D3Game` class for GDScript, `src/d3_particles.*` and `src/d3_walk_grid.*` the particle simulation and the walk map's squares, `tools/d3read.cpp`, `godot-cpp/` (submodule) |
 | `tests/` | Headless tests, the synthetic export and the synthetic archive; `native_tests.gd` checks the native module, `native_read.gd` hashes files read by it from a game folder |
 
 ## Milestones

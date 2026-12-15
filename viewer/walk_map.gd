@@ -19,10 +19,24 @@ var component := {}  # Vector2i -> the number of its connected walkable area (si
 var sizes := PackedInt32Array()  # squares per area
 var largest := -1  # the biggest area
 var blocked := {}  # Vector2i -> how many objects stand on it (a chest, a log, a closed gate)
+var native := true  # built by the native module (D3WalkGrid) when it has it; the script's own otherwise
 
 
 ## scenes: [[Transform3D of the scene (game space), scene_navigation dictionary], ...]
 func build(scenes: Array) -> void:
+	if native and ClassDB.class_exists(&"D3WalkGrid"):  # the same squares and areas, in their order
+		var r: Dictionary = ClassDB.instantiate(&"D3WalkGrid").call("build", scenes, square)
+		square = float(r["square"])
+		heights = r["heights"]
+		walls = r["walls"]
+		if heights.is_empty():
+			return
+		region = r["region"]
+		component = r["component"]
+		sizes = r["sizes"]
+		largest = int(r["largest"])
+		_fill_astar()
+		return
 	heights.clear()
 	walls.clear()
 	var flies := {}  # squares some scene lets a missile pass (ALLOW_PROJECTILE)
@@ -61,6 +75,11 @@ func build(scenes: Array) -> void:
 		lo = Vector2i(mini(lo.x, key.x), mini(lo.y, key.y))
 		hi = Vector2i(maxi(hi.x, key.x), maxi(hi.y, key.y))
 	region = Rect2i(lo, hi - lo + Vector2i.ONE)
+	_fill_astar()
+	_label_areas()
+
+
+func _fill_astar() -> void:
 	astar.region = region
 	astar.cell_size = Vector2(1, 1)
 	astar.diagonal_mode = AStarGrid2D.DIAGONAL_MODE_ONLY_IF_NO_OBSTACLES
@@ -68,7 +87,6 @@ func build(scenes: Array) -> void:
 	astar.fill_solid_region(region, true)
 	for key: Vector2i in heights:
 		astar.set_point_solid(key, false)
-	_label_areas()
 
 
 ## Numbers the connected walkable areas (steps to the four side neighbours, as A* can always take).

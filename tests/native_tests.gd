@@ -601,6 +601,38 @@ func _check_navigation(game: RefCounted) -> void:
 	var path := map.find_path(map.centre_of(Vector2i(2, 1)), map.centre_of(Vector2i(1, 2)))
 	check(path.size() == 3 and path[1] == map.centre_of(Vector2i(2, 2)), "path round the closed corner: " + str(path))
 	check(map.nearest_walkable(Vector3(-20, -20, 0), 2) == Vector2i(-8, -8), "nothing walkable within reach")
+	_check_walk_grid()
+
+
+## The native walk grid (D3WalkGrid) gives what the script's own build gives, keys in the same order:
+## two made-up scenes, one turned and overlapping the other, with walls, a pit missiles cross, steps
+## and two separate areas.
+func _check_walk_grid() -> void:
+	var w := 9
+	var flags := PackedInt32Array()
+	var zs := PackedFloat32Array()
+	for y in w:
+		for x in w:
+			flags.append(0 if x == 4 else (1 << 10 if y == 2 else 1 | 1 << 10))
+			zs.append(float((x * 7 + y * 3) % 5) * 0.75)
+	var nav := {"width": w, "height": w, "square": 2.5, "flags": flags, "heights": zs}
+	var scenes := [[Transform3D.IDENTITY, nav],
+			[Transform3D(Basis(Vector3(0, 0, 1), PI / 2), Vector3(30.0, 4.0, 1.5)), nav],
+			[Transform3D(Basis(Vector3(0, 0, 1), 0.3), Vector3(60.0, -7.0, 0.0)), {"width": 2, "height": 3,
+					"flags": PackedInt32Array([1]), "heights": PackedFloat32Array([0])}]]  # sizes wrong: left out
+	var a := WalkMap.new()
+	a.build(scenes)
+	var b := WalkMap.new()
+	b.native = false
+	b.build(scenes)
+	check(ClassDB.class_exists(&"D3WalkGrid") and a.heights.size() > 50 and a.sizes.size() >= 2,
+			"native walk grid: %d squares, %d areas" % [a.heights.size(), a.sizes.size()])
+	check(a.heights == b.heights and a.heights.keys() == b.heights.keys() and a.walls.keys() == b.walls.keys()
+			and a.component.keys() == b.component.keys() and a.component.values() == b.component.values()
+			and a.sizes == b.sizes and a.largest == b.largest and a.region == b.region and a.square == b.square,
+			"native walk grid as the script's: squares, walls, areas and their order")
+	check(a.find_path(a.centre_of(Vector2i(0, 0)), a.centre_of(Vector2i(3, 8))) ==
+			b.find_path(b.centre_of(Vector2i(0, 0)), b.centre_of(Vector2i(3, 8))), "the same path on both")
 
 
 func _check_loot(game: Object) -> void:

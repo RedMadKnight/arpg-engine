@@ -164,7 +164,7 @@ public:
 	// An .ams: {background, "random": [{sound, radius_min, radius_delta, period_min, period_delta}],
 	// fixed, interval_offset, interval_length} (sounds as "Sound\<name>.snd", times in seconds).
 	Dictionary ambient_info(const String &name);
-	// A conversation (.cnv): {kind, "npcs": [5 actor paths, primary first], "nodes": [{kind, uid,
+	// A conversation (.cnv): {kind, icon (over its NPC), "npcs": [5 actor paths, primary first], "nodes": [{kind, uid,
 	// speaker, listener, anim_tag, gender, class, "times": [i32 words], "true", "false", "children"}]}.
 	Dictionary conversation_info(const String &name);
 	Dictionary recipe_info(const String &name);
@@ -200,7 +200,8 @@ public:
 	// A quest range (.qsr): [{start_quest, start_step, end_quest, end_step}], quests as paths.
 	Array quest_range_info(const String &name);
 	// A conversation list (.cnl): [{conversation, requirement, flags, label, player_flag, quest_current,
-	// quest_current_step, quest_assigned, quest_active, quest_complete, quest_range}], files as paths.
+	// quest_current_step, quest_assigned, quest_active, quest_complete, quest_range, crafter, item (a
+	// GBID), "level_areas": [paths], special_event, class_flags}], files as paths.
 	Array conversation_list_info(const String &name);
 	// d3sno's gbid: the game balance id of a name (case-insensitive hash, signed; -1 for "").
 	static int64_t gbid(const String &name);

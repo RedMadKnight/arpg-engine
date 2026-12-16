@@ -179,6 +179,8 @@ bool parse_conversation_list(const uint8_t *data, size_t size, const std::string
 			e.conversation = v.i32(at);
 			e.requirement = v.i32(at + 4);
 			e.flags = v.u32(at + 8);
+			e.crafter = v.i32(at + 0xC);
+			e.item = v.i32(at + 0x10);
 			e.label = chars(v, at + 0x14, 128);
 			e.player_flag = chars(v, at + 0x94, 128);
 			e.quest_current = v.i32(at + 0x114);
@@ -187,6 +189,11 @@ bool parse_conversation_list(const uint8_t *data, size_t size, const std::string
 			e.quest_active = v.i32(at + 0x120);
 			e.quest_complete = v.i32(at + 0x124);
 			e.quest_range = v.i32(at + 0x128);
+			for (int k = 0; k < 6; k++) {
+				e.level_areas[k] = v.i32(at + 0x12C + 4 * uint64_t(k));
+			}
+			e.special_event = v.i32(at + 0x144);
+			e.class_flags = v.u32(at + 0x148);
 			out.push_back(std::move(e));
 		}
 	});

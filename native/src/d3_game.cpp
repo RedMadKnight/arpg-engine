@@ -1280,6 +1280,7 @@ Dictionary D3Game::conversation_info(const String &name) {
 		return out;
 	}
 	out["kind"] = c.kind;
+	out["icon"] = c.icon;
 	out["piggyback"] = c.piggyback == -1 ? String() : from_latin1(path_of(12, "Conversation", "cnv", c.piggyback));
 	Array unlocks;
 	for (int32_t h : c.unlocks) {
@@ -1692,6 +1693,17 @@ Array D3Game::conversation_list_info(const String &name) {
 		d["quest_active"] = from_latin1(group_path(31, e.quest_active));
 		d["quest_complete"] = from_latin1(group_path(31, e.quest_complete));
 		d["quest_range"] = from_latin1(group_path(58, e.quest_range));
+		d["crafter"] = e.crafter;
+		d["item"] = e.item;
+		Array areas;
+		for (int32_t h : e.level_areas) {
+			if (h != -1 && h != 0) {
+				areas.push_back(from_latin1(group_path(22, h)));
+			}
+		}
+		d["level_areas"] = areas;
+		d["special_event"] = e.special_event;
+		d["class_flags"] = int64_t(e.class_flags);
 		out.push_back(d);
 	}
 	return out;

@@ -13,8 +13,9 @@
 // +0x30, text 2 pair +0x40, hidden until done +0x48).
 // Quest range: count +0xC, the ranges (pointer slot +0x10, pair +0x18, 16 bytes: start quest, start step, end quest,
 // end step). Conversation list: entries (pair +0x18, 332 bytes: conversation +0, requirement +4,
-// flags +8, label char[128] +0x14, player flag char[128] +0x94, quest current +0x114 with its step
-// +0x118, quest assigned +0x11C, active +0x120, complete +0x124, quest range +0x128).
+// flags +8, crafter +0xC, item +0x10 (a GBID), label char[128] +0x14, player flag char[128] +0x94,
+// quest current +0x114 with its step +0x118, quest assigned +0x11C, active +0x120, complete +0x124,
+// quest range +0x128, 6 level areas +0x12C, special event +0x144, class flags +0x148).
 #pragma once
 
 #include <cstddef>
@@ -72,6 +73,9 @@ struct ConversationListEntry {
 	std::string label, player_flag;
 	int32_t quest_current = -1, quest_current_step = -1, quest_assigned = -1, quest_active = -1,
 			quest_complete = -1, quest_range = -1;
+	int32_t crafter = -1, item = -1, special_event = -1;
+	int32_t level_areas[6] = { -1, -1, -1, -1, -1, -1 };
+	uint32_t class_flags = 0;
 };
 
 bool parse_quest(const uint8_t *data, size_t size, const std::string &build, Quest &out, std::string &error);

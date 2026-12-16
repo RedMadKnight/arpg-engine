@@ -178,6 +178,7 @@ var last_hurt := -100.0
 var monster_health := PackedFloat32Array()  # per level from 1
 var monster_damage := PackedFloat32Array()  # per level from 1: a blow's least (Dmg)
 var monster_damage_delta := PackedFloat32Array()  # its spread (DmgDelta)
+var monster_health_delta := PackedFloat32Array()  # per level from 1: the life's spread (HPDelta, row 0x18), when read
 ## The difficulty (GameBalance\HandicapLevels.gam, type 28: per level the monsters' health and damage
 ## scalars, and gold find and experience bonus, not used yet). Their names are ours, as the game shows
 ## them (the table has none); the first, Normal, at first.
@@ -5455,6 +5456,9 @@ func _monster_levels(g: Object) -> void:
 	monster_health = b.get("monster_health", PackedFloat32Array())
 	monster_damage = b.get("monster_damage", PackedFloat32Array())
 	monster_damage_delta = b.get("monster_damage_delta", PackedFloat32Array())
+	monster_health_delta = PackedFloat32Array()
+	for row: Variant in b.get("monster_rows", []):  # a level's columns, 4 bytes each: HPDelta the 7th
+		monster_health_delta.append(float(row[6]) if row.size() > 6 else 0.0)
 	if monster_health.is_empty():
 		monster_health = PackedFloat32Array([1.0])
 
@@ -7999,15 +8003,22 @@ func _rank(piece: Node3D) -> String:
 	return ElitesLib.rank_of_flags(int(spec[4])) if spec.size() > 4 and bool(spec[0]) else ""
 
 
-## A foe's life maximum: its monster's (by level and Health modifier), the difficulty's, its rank's.
+## A foe's life maximum: its monster's (by level and Health modifier; a champion's, a rare's and a
+## minion's by its monster file's life factor for the rank instead, and its spread over the level's
+## life spread, where its roll falls), the difficulty's, its rank's (life_scale: the elite scalar).
 func _life_top(piece: Node3D) -> float:
 	_foe(piece)  # the monster's numbers, read once
 	var scale := float(piece.get_meta("life_scale", 1.0))
 	if not piece.has_meta("life_scale") and _rank(piece) in [ElitesLib.UNIQUE, ElitesLib.BOSS]:
 		var params: Dictionary = GlobalsLib.by_difficulty(game_globals().get("difficulty_params", []), difficulty, {})
 		scale = float(params.get("unique_boss_hp", 0.0)) if float(params.get("unique_boss_hp", 0.0)) > 0.0 else 1.0
-	return maxf(1.0, monster_health[monster_level() - 1] * float(monster_specs[piece.get_meta("actor")][1])) \
-			* _scalar("health") * scale
+	var lv := monster_level() - 1
+	var base := monster_health[lv] * float(monster_specs[piece.get_meta("actor")][1])
+	if piece.has_meta("rank_life"):
+		var rl: Array = piece.get_meta("rank_life")
+		var spread := monster_health_delta[lv] * float(rl[1]) if lv < monster_health_delta.size() else 0.0
+		base = monster_health[lv] * float(rl[0]) + spread * float(piece.get_meta("life_roll", 0.0))
+	return maxf(1.0, base) * _scalar("health") * scale
 
 
 ## The bar at the top for a creature hit: its name, life, and (elites, uniques, bosses) colour, affixes.
@@ -8044,13 +8055,22 @@ func _watch_boss(delta: float) -> void:
 		return
 
 
-## A monster of a pack made an elite: its rank, name and affixes; its life, damage (and with Fast, its
-## speed) scaled; a light of its rank's colour at its feet (ours, as the game's glow).
+## A monster of a pack made an elite: its rank, name and affixes; its life (its monster file's for the
+## rank, times the elite scalar), damage (and with Fast, its speed) scaled; a light of its rank's
+## colour at its feet (ours, as the game's glow).
 func _make_elite(piece: Node3D, rank: String, rolled: Array, name := "") -> void:
 	var scale: Array = (ElitesLib.SCALES[rank] as Array).duplicate()
 	var params: Dictionary = GlobalsLib.by_difficulty(game_globals().get("difficulty_params", []), difficulty, {})
-	if rank in [ElitesLib.CHAMPION, ElitesLib.RARE] and float(params.get("elite_hp", 0.0)) > 0.0:
-		scale[0] = float(params["elite_hp"])  # the globals' elite life scalar of the difficulty
+	var elite_hp := float(params.get("elite_hp", 0.0))  # the globals' elite life scalar of the difficulty
+	var g := _native_game()
+	var life: Array = (_monster_spawns(g, String(piece.get_meta("actor", ""))).get("rank_life", []) as Array) if g != null else []
+	var at := int(ElitesLib.RANK_LIFE.get(rank, -1))
+	if at >= 0 and at + 1 < life.size() and float(life[at]) > 0.0:  # the monster file's life for the rank
+		piece.set_meta("rank_life", [float(life[at]), maxf(float(life[at + 1]), 0.0)])
+		piece.set_meta("life_roll", randf())
+		scale[0] = elite_hp if elite_hp > 0.0 else 1.0
+	elif rank in [ElitesLib.CHAMPION, ElitesLib.RARE] and elite_hp > 0.0:
+		scale[0] = elite_hp
 	piece.set_meta("rank", rank)
 	piece.set_meta("affixes", rolled.map(func(a: Dictionary) -> String: return String(a["text"])))
 	piece.set_meta("life_scale", float(scale[0]))

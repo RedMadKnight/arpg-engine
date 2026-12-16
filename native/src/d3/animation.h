@@ -36,6 +36,12 @@ struct AniPermutation {
 	float frame_rate = 0;  // frames per tick; fps() = frame_rate * 60
 	uint32_t bone_count = 0, blend_weight_count = 0, keyframes = 0, attachment_count = 0;
 	float average_velocity[3] = { 0, 0, 0 };
+	// a play's speed: a random one in [speed_min, speed_min + speed_delta] (+0x68, +0x6C); the hit
+	// moments (+0xE0, four keyframes, negative: none) and the earliest interrupt (+0x120, negative:
+	// none), d3sno's Permutation
+	float speed_min = 1, speed_delta = 0;
+	float contact_keyframes[4] = { -1, -1, -1, -1 };
+	float earliest_interrupt = -1;
 	bool has_data = false;  // false on ps3 and x360 until the .can is merged
 	std::vector<uint32_t> track_hashes;
 	std::vector<AniEvent> events;  // the keyed attachments (Switch)

@@ -178,6 +178,7 @@ var last_hurt := -100.0
 var monster_health := PackedFloat32Array()  # per level from 1
 var monster_damage := PackedFloat32Array()  # per level from 1: a blow's least (Dmg)
 var monster_damage_delta := PackedFloat32Array()  # its spread (DmgDelta)
+var monster_rows: Array = []  # per level from 1: the row's 60 columns (column k at +4k; _level_column)
 ## The difficulty (GameBalance\HandicapLevels.gam, type 28: per level the monsters' health and damage
 ## scalars, and gold find and experience bonus, not used yet). Their names are ours, as the game shows
 ## them (the table has none); the first, Normal, at first.
@@ -3080,6 +3081,13 @@ const PORTAL_AHEAD := 7.0     # game units before the hero (our own choice)
 const REFILL := 0.06          # of the maximum a second, for the resources that refill by themselves
 
 
+## The hero's resource maximum: its class row's at its level (loot.gd hero_stats), else the class's
+## fixed one (skills.gd RESOURCES).
+func _resource_top() -> float:
+	var top := float(hero_stats.get("resource_max", 0.0))
+	return top if top > 0.0 else float(resource_spec[1]) if not resource_spec.is_empty() else 100.0
+
+
 func _now() -> float:
 	return Time.get_ticks_msec() / 1000.0
 
@@ -3090,7 +3098,7 @@ func _reset_bar(g: Object) -> void:
 	resource_spec = SkillsLib.resource_of(player_choice)
 	if resource_spec[0] != resource_kind:  # another hero or class: it starts afresh; else it is kept
 		resource_kind = resource_spec[0]
-		resource = 0.0 if resource_spec[3] else float(resource_spec[1])
+		resource = 0.0 if resource_spec[3] else _resource_top()
 	skill_ready.clear()
 	var open: Array = hero_powers.filter(func(s: Dictionary) -> bool: return int(s["unlock_level"]) <= hero_level)
 	for i in skill_slots.size():  # the skills the hero's level has unlocked, in unlock order
@@ -3145,12 +3153,24 @@ func _step_bar(delta: float) -> void:
 		return
 	var now := _now()
 	var gear := gear_stats()
-	var top := float(resource_spec[1]) + float(gear.get("resource_max", 0.0))  # paragon, sets
-	if not resource_spec[3]:  # Fury and Wrath, once gained, stay until a skill spends them
-		resource = minf(top, resource + REFILL * top * delta)
+	var top := _resource_top() + float(gear.get("resource_max", 0.0))  # paragon, sets
+	var fighting := now - last_hurt < REGEN_AFTER or now - last_cast < REGEN_AFTER
+	if hero_stats.has("resource_regen"):
+		# the class's regeneration a second (HeroData; below 0 the resource ebbs), out of combat its
+		# share of the maximum a second besides; life: its regeneration always, out of combat its share
+		resource = clampf(resource + float(hero_stats["resource_regen"]) * delta, 0.0, top)
+		if not fighting:
+			resource = minf(top, resource + top * float(hero_stats.get("ooc_resource", 0.0)) * delta)
+		if not hero_dead:
+			heal_hero(float(hero_stats.get("base_life_regen", 0.0)) * delta)
+			if not fighting:
+				heal_hero(life_max * float(hero_stats.get("ooc_life", 0.0)) * delta)
+	else:  # without the class's row: our own refill
+		if not resource_spec[3]:  # Fury and Wrath, once gained, stay until a skill spends them
+			resource = minf(top, resource + REFILL * top * delta)
+		if not hero_dead and now - last_hurt > REGEN_AFTER:
+			heal_hero(LIFE_REGEN * life_max * delta)
 	resource = minf(top, resource + float(gear.get("resource_regen", 0.0)) * delta)  # sets
-	if not hero_dead and now - last_hurt > REGEN_AFTER:
-		heal_hero(LIFE_REGEN * life_max * delta)
 	if not hero_dead:
 		heal_hero(float(gear.get("life_regen", 0.0)) * delta)  # sets
 	_power_burn(power_totals())
@@ -3613,22 +3633,19 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 		_start_channel(i, power, key)
 		return
 	_play_blended(walker_player, key, ACT_BLEND)
-	var pace := 1.0  # a combo stage lasts one of its attacks (Combo Attack Speed N, attacks a second)
+	# the animation plays at the power's Attack Speed (a combo stage's Combo Attack Speed N), whose
+	# default is the hero's attacks a second: 1.5 attacks a second plays it half as fast again
+	var pace := _power_pace(g, power, stage)
 	var reach := HIT_REACH
 	if stage >= 0:
-		var per_second := SkillsLib.value(g, power, SkillsLib.TAG_COMBO_SPEED + stage, 1, [])
-		if per_second > 0.0 and walker_player.current_animation_length > 0.0:
-			pace = clampf(walker_player.current_animation_length * per_second, COMBO_PACE.x, COMBO_PACE.y)
-			walker_player.speed_scale = pace
-			get_tree().create_timer(walker_player.current_animation_length / pace).timeout.connect(
-					func() -> void: if walker_player != null: walker_player.speed_scale = 1.0)
 		reach = maxf(HIT_REACH, SkillsLib.value(g, power, SkillsLib.TAG_COMBO_RADIUS + stage, 1, []))
+	_pace_player(walker_player, pace)
 	var shown: Array = effect_groups.call("hero_cast", power, walker, _hero_female()) if effect_groups != null else []
 	get_tree().create_timer(maxf(cooldown, SKILL_FX_TIME)).timeout.connect(func() -> void:
 		for h: int in shown:
 			if effect_groups != null:
 				effect_groups.call("remove", h))
-	var contact := walker_player.current_animation_length * HIT_AT / pace
+	var contact := _first_contact(walker_player) / pace
 	# a skill reaching beyond a blow (its Attack Radius): it lands where the pointer (or the target) is,
 	# within that range; one that moves the hero (IsTranslate: a leap, a charge) takes it there first
 	var radius := SkillsLib.value(g, power, SkillsLib.TAG_ATTACK_RADIUS, 1, [])
@@ -3645,15 +3662,54 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 			aim = walk_map.centre_of(walk_map.nearest_walkable(aim, 8))
 		if SkillsLib.value(g, power, SkillsLib.TAG_IS_TRANSLATE, 1, []) > 0.0:
 			_leap(aim, contact)
-	get_tree().create_timer(contact).timeout.connect(_skill_lands.bind(power, name, aim, reach, stage))
+	# where the power is aimed (the target, the ground under the pointer, else ahead within its radius):
+	# its payload's shape points there
+	var point: Vector3 = target.position if target != null else _ground_under(at)
+	if is_nan(point.x):
+		var ahead := walker.rotation.z
+		point = walker.position + Vector3(cos(ahead), sin(ahead), 0.0) * maxf(radius, HIT_REACH)
+	get_tree().create_timer(contact).timeout.connect(_skill_lands.bind(power, name, aim, reach, stage, point, target))
 
 
 ## A combo power's next stage and when it was used (power -> [stage, time]); a use within COMBO_KEEP
-## seconds goes on to the next stage (ours: the game's window is not in the data), and how far a
-## stage's pace may differ from its animation's own (ours).
+## seconds goes on to the next stage (ours: the game's window is not in the data).
 var combo_stage := {}
 const COMBO_KEEP := 2.0
-const COMBO_PACE := Vector2(0.5, 3.0)
+
+
+## The speed a power's animation plays at: its Attack Speed tag (a combo stage's Combo Attack Speed
+## N), the hero's attacks a second when the tag is not there or gives nothing we can work out; below
+## a millionth it is 0.3, and never under 0.1.
+func _power_pace(g: Object, power: String, stage := -1) -> float:
+	var tag := SkillsLib.TAG_COMBO_SPEED + stage if stage >= 0 else SkillsLib.TAG_ATTACK_SPEED
+	var pace := SkillsLib.value(g, power, tag, 1, []) if g != null and not power.is_empty() else 0.0
+	if pace <= 0.0:
+		pace = attacks_per_second()
+	if pace < 0.000001:
+		pace = 0.3
+	return maxf(pace, 0.1)
+
+
+## Plays `player`'s current animation `pace` times as fast, back to 1 when it has played once.
+func _pace_player(player: AnimationPlayer, pace: float) -> void:
+	if player == null or is_equal_approx(pace, 1.0):
+		return
+	player.speed_scale = pace
+	get_tree().create_timer(player.current_animation_length / pace).timeout.connect(
+			func() -> void: if is_instance_valid(player): player.speed_scale = 1.0)
+
+
+## When the playing animation's first hit comes, in seconds at its own speed: its first contact
+## keyframe (animation_info "contacts", kept on the animation by _chosen_animation), else HIT_AT of
+## its length (ours).
+static func _first_contact(player: AnimationPlayer) -> float:
+	var length := player.current_animation_length
+	if player.current_animation != &"" and player.has_animation(player.current_animation):
+		var contacts: PackedFloat32Array = player.get_animation(player.current_animation).get_meta(
+				"contacts", PackedFloat32Array())
+		if not contacts.is_empty():
+			return minf(contacts[0], length)
+	return length * HIT_AT
 
 
 ## A skill's controls (SkillsLib.controls, kept per power) on the creatures it struck: a stun (and a
@@ -3717,11 +3773,15 @@ func _hero_female() -> bool:
 
 ## The hero's attacks a second: the weapon's (1 bare-handed) times the attack speed of shrines, gems
 ## and gear, as a swing's (_swing). The power formulas read it (Attacks_Per_Second_Total).
+## The hero's attacks a second (Attacks_Per_Second_Total): the weapon's (1 bare-handed) times one plus
+## every attack speed bonus added together (a shrine's, the gems', paragon, sets: shares added, not
+## multiplied source by source), within 0.01 and 5.
 func attacks_per_second() -> float:
 	var w: Dictionary = equipped.get(3, {})
 	var base := float(w.get("attacks_per_second", 0.0)) if float(w.get("attacks_per_second", 0.0)) > 0.0 else 1.0
-	return base * (shrines.call("attack_speed") if shrines != null else 1.0) * float(_gem("attack_speed", [], 1.0)) \
-			* (1.0 + float(gear_stats().get("attack_speed", 0.0)))
+	var bonus := ((shrines.call("attack_speed") if shrines != null else 1.0) - 1.0) \
+			+ (float(_gem("attack_speed", [], 1.0)) - 1.0) + float(gear_stats().get("attack_speed", 0.0))
+	return clampf(base * maxf(0.1, 1.0 + bonus), 0.01, 5.0)
 
 
 ## The share of a weapon's blow a skill deals (SkillsLib.weapon_share on the English description,
@@ -3778,6 +3838,116 @@ func _strike_at(spot: Vector3, radius: float, damage: float, kind: String, power
 		struck.append(piece)
 		hit += 1
 	var g := _native_game()
+	for piece: Node3D in world_actors.duplicate():
+		if piece.visible and _breakable(piece) and Vector2(piece.position.x - spot.x, piece.position.y - spot.y).length() <= radius:
+			_break_thing(g, piece)
+			hit += 1
+	return hit
+
+
+## The foes a power's payload (SkillsLib.payload: {type, p0, p1, pie_facing}) takes in at its contact,
+## from `source` (the hero, or where a power reaching afar lands) toward `point`. A foe counts as near
+## by its own size (PAYLOAD_SIZE game units times its scale; ours) besides the shape's reach. Lines of
+## sight are not checked.
+const PAYLOAD_SIZE := 2.0
+const PIE_DEGREES := 60.0  # a pie with no angle (Payload Param 1 = 0)
+
+
+func _payload_foes(shape: Dictionary, source: Vector3, point: Vector3, clicked: Node3D, radius: float) -> Array:
+	var kind := int(shape["type"])
+	var p0 := float(shape["p0"])
+	var p1 := float(shape["p1"])
+	var facing := Vector2(cos(walker.rotation.z), sin(walker.rotation.z))
+	var toward := Vector2(point.x - source.x, point.y - source.y) if not is_nan(point.x) else Vector2.ZERO
+	var dir := toward.normalized() if toward.length() > 0.01 else facing
+	var length := toward.length() if toward.length() > 0.01 else maxf(p0, HIT_REACH)
+	var from := Vector2(source.x, source.y)
+	var foes := []
+	var live := world_actors.filter(func(q: Node3D) -> bool:
+		return _foe(q) and q.visible and not q.get_meta("dead", false))
+	if kind == SkillsLib.PAYLOAD_MELEE or kind == SkillsLib.PAYLOAD_SINGLE and is_instance_valid(clicked):
+		var reach := p0 if p0 > 0.0 else radius if radius > 0.0 else HIT_REACH
+		if is_instance_valid(clicked) and clicked in live and _gap(clicked, from) <= reach:
+			return [clicked]  # the clicked foe, in reach: it alone
+		if kind == SkillsLib.PAYLOAD_SINGLE:
+			return []
+		var best: Node3D = null
+		var aside := INF
+		for q: Node3D in live:  # else the one in reach nearest the line it faces
+			var d := Vector2(q.position.x, q.position.y) - from
+			if _gap(q, from) > reach or d.dot(dir) < -_size(q):
+				continue
+			var side := absf(d.cross(dir))
+			if side < aside:
+				aside = side
+				best = q
+		return [best] if best != null else []
+	for q: Node3D in live:
+		var d := Vector2(q.position.x, q.position.y) - from
+		var size := _size(q)
+		var inside := false
+		match kind:
+			SkillsLib.PAYLOAD_SINGLE:  # aimed at the ground: what stands within Param 0 of that spot
+				inside = Vector2(q.position.x - point.x, q.position.y - point.y).length() <= p0 + size
+			SkillsLib.PAYLOAD_RAY:
+				inside = _off_segment(d, dir, length) <= size
+			SkillsLib.PAYLOAD_LINE:
+				inside = _off_segment(d, dir, p0) <= size
+			SkillsLib.PAYLOAD_AOE, SkillsLib.PAYLOAD_AOE_ALL:
+				inside = d.length() <= p0 + size
+			SkillsLib.PAYLOAD_FRONT:
+				inside = d.length() <= p0 + size and d.dot(facing) > 0.0
+			SkillsLib.PAYLOAD_BACK:
+				inside = d.length() <= p0 + size and d.dot(facing) < 0.0
+			SkillsLib.PAYLOAD_PIE:
+				var half := (p1 if p1 > 0.0 else PIE_DEGREES) / 2.0
+				var axis := facing if bool(shape["pie_facing"]) else dir
+				inside = d.length() <= p0 + size and (d.length() < size or absf(rad_to_deg(axis.angle_to(d))) <= half)
+			SkillsLib.PAYLOAD_CAPSULE:
+				inside = _off_segment(d, dir, length) <= p0 + size
+			SkillsLib.PAYLOAD_BOX:
+				var width := p1 if p1 > 0.0 else p0
+				var along := d.dot(dir)
+				inside = along >= -size and along <= p0 + size and absf(d.cross(dir)) <= width / 2.0 + size
+		if inside:
+			foes.append(q)
+	return foes
+
+
+func _size(q: Node3D) -> float:
+	return PAYLOAD_SIZE * maxf(1.0, q.basis.x.length())
+
+
+## How far a foe is from `from` past its own size (0 when touching).
+func _gap(q: Node3D, from: Vector2) -> float:
+	return maxf(0.0, Vector2(q.position.x, q.position.y).distance_to(from) - _size(q))
+
+
+## How far `d` (from a segment's start) lies off the segment `length` long along `dir`.
+static func _off_segment(d: Vector2, dir: Vector2, length: float) -> float:
+	var along := clampf(d.dot(dir), 0.0, maxf(length, 0.0))
+	return d.distance_to(dir * along)
+
+
+## Each of `foes` loses `damage` (times the main attribute's share), as _strike's; they go in `struck`.
+func _hit_foes(foes: Array, damage: float, kind: String, power: String, struck: Array) -> int:
+	damage *= _damage_scale()
+	for piece: Node3D in foes:
+		if not is_instance_valid(piece) or piece.get_meta("dead", false):
+			continue
+		if sfx != null:
+			sfx.call("play_hit", SfxLib.hero_blow(player_choice), piece.global_position)
+		if effect_groups != null:
+			effect_groups.call("hero_contact", power, piece)
+		hurt_foe(piece, damage, true, kind if not kind.is_empty() else _blow_kind())
+		struck.append(piece)
+	return struck.size()
+
+
+## The things that break (tables, barrels) within `radius` of `spot` break.
+func _break_in_reach(spot: Vector3, radius: float) -> int:
+	var g := _native_game()
+	var hit := 0
 	for piece: Node3D in world_actors.duplicate():
 		if piece.visible and _breakable(piece) and Vector2(piece.position.x - spot.x, piece.position.y - spot.y).length() <= radius:
 			_break_thing(g, piece)
@@ -3907,7 +4077,7 @@ func _channel_tick() -> void:
 	var moving := bool(channel["translate"])
 	var hit := _strike(_weapon_hit() * share, String(channel["kind"]), HIT_REACH, 180.0 if moving else HIT_ARC, power)
 	if hit > 0:
-		resource = minf(float(resource_spec[1]), resource + SkillsLib.gain(_native_game(), power))
+		resource = minf(_resource_top(), resource + SkillsLib.gain(_native_game(), power))
 
 
 func _end_channel() -> void:
@@ -4016,7 +4186,8 @@ func _fly_missile(missile: Dictionary, damage: float, kind := "", power := "") -
 ## The skill's moment of contact: one that deals damage (its description's share of a weapon's blow,
 ## _skill_share) strikes what is in front, or sends its missile (_skill_missile); one that names none
 ## (a shout, an armour) strikes nothing and gains its resource at once.
-func _skill_lands(power: String, name: String, aim := Vector3(NAN, 0, 0), reach := HIT_REACH, stage := -1) -> void:
+func _skill_lands(power: String, name: String, aim := Vector3(NAN, 0, 0), reach := HIT_REACH, stage := -1,
+		point := Vector3(NAN, 0, 0), clicked: Node3D = null) -> void:
 	var g := _native_game()
 	blow_skill = power
 	blow_spends = g != null and SkillsLib.value(g, power, SkillsLib.TAG_COST, 1, []) > 0.0  # a spender (globes)
@@ -4027,12 +4198,19 @@ func _skill_lands(power: String, name: String, aim := Vector3(NAN, 0, 0), reach 
 	var missile := _skill_missile(g, power)
 	if not missile.is_empty():
 		_fly_missile(missile, _weapon_hit() * share * _damage_scale(), kind, power)
-		resource = minf(float(resource_spec[1]), resource + SkillsLib.gain(g, power))
+		resource = minf(_resource_top(), resource + SkillsLib.gain(g, power))
 		_status(name)
 		return
 	var struck := []
 	var hit := 0
-	if share > 0.0 and not is_nan(aim.x):  # a skill reaching afar: what stands about the spot it lands on
+	var shape := SkillsLib.payload(g, power, stage) if g != null and share > 0.0 else {}
+	if not shape.is_empty() and walker != null:  # its contact map's Payload Type: the shape it hits
+		var radius := SkillsLib.value(g, power, SkillsLib.TAG_ATTACK_RADIUS, 1, [])
+		var source := aim if not is_nan(aim.x) else walker.position  # reaching afar: where it lands
+		var foes := _payload_foes(shape, source, point, clicked, radius)
+		hit = _hit_foes(foes, _weapon_hit() * share, kind, power, struck)
+		hit += _break_in_reach(source, maxf(float(shape["p0"]), reach))
+	elif share > 0.0 and not is_nan(aim.x):  # a skill reaching afar: what stands about the spot it lands on
 		hit = _strike_at(aim, AREA_SPLASH, _weapon_hit() * share, kind, power, struck)
 	elif share > 0.0:
 		hit = _strike(_weapon_hit() * share, kind, reach, HIT_ARC, power, struck)
@@ -4043,7 +4221,7 @@ func _skill_lands(power: String, name: String, aim := Vector3(NAN, 0, 0), reach 
 	if over > 1.0 and share > 0.0:
 		_hurt_over_time(struck, _weapon_hit() * share * _damage_scale(), ceili(over) - 1, kind)
 	var gain := SkillsLib.gain(g, power) if g != null and (hit > 0 or share == 0.0) else 0.0
-	resource = minf(float(resource_spec[1]), resource + gain)
+	resource = minf(_resource_top(), resource + gain)
 	if hit > 0 and current_hero.is_empty():  # the viewer's count; a game shows the skill's name
 		_status("%s reaches %d %s%s" % [name, hit, "creature" if hit == 1 else "creatures",
 				" (+%d %s)" % [int(gain), resource_spec[0]] if gain > 0.0 else ""])
@@ -5202,15 +5380,12 @@ func _swing(toward: Vector3) -> void:
 	attack_target = null
 	_play_blended(walker_player, &"hero/attack", ACT_BLEND)
 	_gem("attacked", [], null)
-	var fast: float = (shrines.call("attack_speed") if shrines != null else 1.0) \
-			* float(_gem("attack_speed", [], 1.0)) \
-			* (1.0 + float(gear_stats().get("attack_speed", 0.0)))  # Frenzied; the gems' Swiftness, Blood Frenzy; paragon, sets
+	# the basic attack plays at the hero's attacks a second (the weapon's, Frenzied, the gems' Swiftness
+	# and Blood Frenzy, paragon, sets), its blow at the animation's contact moment
+	var fast := attacks_per_second()
 	_swing_trails(fast)
-	var contact := walker_player.current_animation_length * HIT_AT / fast
-	if fast != 1.0:
-		walker_player.speed_scale = fast
-		get_tree().create_timer(walker_player.current_animation_length / fast).timeout.connect(
-				func() -> void: if walker_player != null: walker_player.speed_scale = 1.0)
+	var contact := _first_contact(walker_player) / fast
+	_pace_player(walker_player, fast)
 	get_tree().create_timer(contact).timeout.connect(_swing_lands)
 
 
@@ -5276,6 +5451,10 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 	if piece.get_meta("invulnerable", false):  # a script's ActorSetInvulnerable (a boss between phases)
 		return
 	var blow := by_hero and kind != "bleed" and not from_gem  # the hero's own blow
+	if by_hero:  # the monster's resistance to the kind, then its armour, against the hero's level
+		var k := kind if kind in RESIST_KINDS else "physical"
+		damage *= (1.0 - resist_share(monster_resistance(piece, k), hero_level)) \
+				* (1.0 - armour_share(monster_armour(piece), hero_level))
 	var crit := false
 	var gear := gear_stats() if blow else {}
 	var powers := power_totals() if blow else {}
@@ -5437,7 +5616,7 @@ func _foe(piece: Node3D) -> bool:
 				mods[4] if mods.size() > 4 and mods[4] > 0.0 else 1.0,  # its share of the level's life
 				idle if idle > 0.0 else AWARE_FALLBACK,
 				maxf(idle if idle > 0.0 else AWARE_FALLBACK, float(m.get("combat_radius", 0.0))),
-				int(m.get("flags", 0))]
+				int(m.get("flags", 0)), mods]
 	return monster_specs[actor][0]
 
 
@@ -5456,6 +5635,7 @@ func _monster_levels(g: Object) -> void:
 	monster_health = b.get("monster_health", PackedFloat32Array())
 	monster_damage = b.get("monster_damage", PackedFloat32Array())
 	monster_damage_delta = b.get("monster_damage_delta", PackedFloat32Array())
+	monster_rows = b.get("monster_rows", [])
 	if monster_health.is_empty():
 		monster_health = PackedFloat32Array([1.0])
 
@@ -5469,6 +5649,88 @@ func monster_hit(rolled := false) -> float:
 		return randf_range(MONSTER_DAMAGE.x, MONSTER_DAMAGE.y) if rolled else (MONSTER_DAMAGE.x + MONSTER_DAMAGE.y) * 0.5
 	var spread := monster_damage_delta[i] if i < monster_damage_delta.size() else 0.0
 	return monster_damage[i] + (randf() * spread if rolled else spread * 0.5)
+
+
+## The monster levels table's columns (d3sno cov_gam_row_fields_switch.tsv, the offset / 4) and the
+## monster file's modifier slots (d3sno monster_attribute_indices.tsv) that scale them: a monster's
+## number at its level is the table's column times its own modifier (life: column 5, slot 4).
+const ML_STR := 1
+const ML_DEX := 2
+const ML_ARMOR := 10
+const ML_RESIST := 44  # ResistPhysical; fire, lightning, cold, poison, arcane follow
+const MOD_ARMOR := 45
+const MOD_RESIST := 66  # Resistance#0 physical; the same order as the table's
+const MOD_STR := 120
+const MOD_DEX := 121
+const RESIST_KINDS := ["physical", "fire", "lightning", "cold", "poison", "arcane"]
+## Per damage kind: [kind, the modifier slot of its minimum (its range the next), the table column of
+## its minimum (its range the next)].
+const MONSTER_DAMAGE_KINDS := [["physical", 22, 11], ["fire", 24, 13], ["lightning", 26, 15],
+		["cold", 28, 17], ["poison", 30, 19], ["arcane", 32, 21], ["holy", 109, 23]]
+
+
+## Column `col` of the monster levels table at `level` (the monsters' level when -1); 0 without it.
+func _level_column(col: int, level := -1) -> float:
+	var i := (monster_level() if level < 0 else level) - 1
+	if i < 0 or i >= monster_rows.size():
+		return 0.0
+	var row: PackedFloat32Array = monster_rows[i]
+	return row[col] if col < row.size() else 0.0
+
+
+## A placed monster's modifier slots (its monster file's), empty when it has none.
+func _monster_mods(piece: Node3D) -> PackedFloat32Array:
+	_foe(piece)
+	var spec: Array = monster_specs.get(String(piece.get_meta("actor", "")), [])
+	return spec[5] if spec.size() > 5 else PackedFloat32Array()
+
+
+static func _mod(mods: PackedFloat32Array, i: int) -> float:
+	return mods[i] if i < mods.size() else 0.0
+
+
+## A monster's blow, per kind of damage: each kind's table damage at the monsters' level times the
+## monster's own modifier for it, plus up to its range likewise (its middle unless `rolled`). A
+## monster whose file gives no damage of any kind hits with the table's physical blow (monster_hit).
+func monster_blow(piece: Node3D, rolled := true) -> Dictionary:
+	_monster_levels(_native_game())
+	var mods := _monster_mods(piece)
+	var out := {}
+	for k: Array in MONSTER_DAMAGE_KINDS:
+		var low := _level_column(k[2]) * _mod(mods, k[1])
+		var spread := _level_column(k[2] + 1) * _mod(mods, k[1] + 1)
+		var d := low + (randf() * spread if rolled else spread * 0.5)
+		if d > 0.0:
+			out[k[0]] = d
+	if out.is_empty():
+		out["physical"] = monster_hit(rolled)
+	return out
+
+
+## A monster's armor: the table's armor, strength and dexterity at the monsters' level, each times its
+## own modifier, summed and floored (the attribute Armor_Total).
+func monster_armour(piece: Node3D) -> float:
+	var mods := _monster_mods(piece)
+	return floorf(_level_column(ML_ARMOR) * _mod(mods, MOD_ARMOR) + _level_column(ML_STR) * _mod(mods, MOD_STR)
+			+ _level_column(ML_DEX) * _mod(mods, MOD_DEX))
+
+
+## A monster's resistance to `kind`: the table's at the monsters' level times its own modifier.
+func monster_resistance(piece: Node3D, kind: String) -> float:
+	var i := RESIST_KINDS.find(kind)
+	if i < 0:
+		return 0.0
+	return _level_column(ML_RESIST + i) * _mod(_monster_mods(piece), MOD_RESIST + i)
+
+
+## The share of a blow that armour `a` takes from an attacker of `level`: a / (a + 50 x level); and that
+## resistance `r` takes: r / (r + 5 x level) (the attacker's level, not the defender's).
+static func armour_share(a: float, level: int) -> float:
+	return a / (a + 50.0 * maxi(1, level)) if a > 0.0 else 0.0
+
+
+static func resist_share(r: float, level: int) -> float:
+	return r / (r + 5.0 * maxi(1, level)) if r > 0.0 else 0.0
 
 
 ## A foe at 0 life: it plays Death 1 and holds its last pose (or, with none, is hidden); it no longer
@@ -5813,6 +6075,15 @@ func _act_once(g: Object, piece: Node3D, tag: int, hold: bool, blend := 0.05, tu
 	if piece != walker:  # (the hero's skills draw their own)
 		_watch_sprays(g, piece, ani)
 	return lib.get_animation(key).length
+
+
+## When a creature's one-off animation (`length` seconds, just started by _act_once) hits: its first
+## contact keyframe (_first_contact), else HIT_AT of it (ours).
+func _contact_of(piece: Node3D, length: float) -> float:
+	var player := _actor_player(piece)
+	if player == null or player.current_animation_length <= 0.0:
+		return maxf(length, 0.0) * HIT_AT
+	return clampf(_first_contact(player), 0.0, maxf(length, 0.0))
 
 
 ## A creature's one-off animation's particles, each at its time at its hardpoint (the blacksmith's wife
@@ -10268,40 +10539,28 @@ func _armour() -> float:
 			total += float(it.get("armor", 0.0))
 	var gear := gear_stats()
 	total += float(gear.get("armor", 0))
-	return total * (1.0 + float(gear.get("armor_percent", 0.0)))  # paragon
+	# every point of strength and of dexterity is a point of armour, for every class (Armor_Total)
+	total += float(hero_stats.get("strength", 0)) + float(hero_stats.get("dexterity", 0))
+	return floorf(total * (1.0 + float(gear.get("armor_percent", 0.0))))  # paragon
 
 
 ## The hero's resistance to a kind of damage (physical, fire, cold, lightning, poison, arcane, holy):
-## the worn items' and gems' resistance to it plus their resistance to all.
+## the worn items' and gems' resistance to it plus their resistance to all, plus a tenth of the
+## intelligence (Resistance_From_Intelligence), for every class.
 func resistance(kind: String) -> float:
 	var gear := gear_stats()
-	return float(gear.get("resist_" + kind, 0)) + float(gear.get("resist_all", 0))
+	return float(gear.get("resist_" + kind, 0)) + float(gear.get("resist_all", 0)) \
+			+ float(hero_stats.get("intelligence", 0)) * 0.1
 
 
-## The share of a blow of that kind the resistance takes: resistance / (resistance + 5 x level), the
-## commonly quoted reading of the game's resistances (ours, as the armour's below).
-func _resist_reduction(kind: String) -> float:
-	var r := resistance(kind) * float(_gem("resist_factor", [kind], 1.0))
-	return r / (r + 5.0 * maxf(1.0, hero_level)) if r > 0.0 else 0.0
+## The share of a blow of that kind from an attacker of `level` the resistance takes.
+func _resist_reduction(kind: String, level: int) -> float:
+	return resist_share(resistance(kind) * float(_gem("resist_factor", [kind], 1.0)), level)
 
 
-## A monster power's kind of damage by its name (FireBall, ColdBlast, ...: ours), else physical.
-static var power_element_rx := RegEx.create_from_string("(Fire|Cold|Frost|Ice|Lightning|Poison|Arcane|Holy)")
-
-
-func _power_element(power: String) -> String:
-	var m := power_element_rx.search(power.get_file().get_basename())
-	if m == null:
-		return "physical"
-	var k := m.get_string(1).to_lower()
-	return "cold" if k in ["frost", "ice"] else k
-
-
-## The share of a monster's blow the hero's armour takes: armour / (armour + 50 x level), the
-## commonly quoted reading of the game's armour (ours, not from the game files).
-func _armour_reduction() -> float:
-	var a := _armour() * float(_gem("armour_factor", [], 1.0))
-	return a / (a + 50.0 * maxf(1.0, hero_level)) if a > 0.0 else 0.0
+## The share of a blow from an attacker of `level` the hero's armour takes.
+func _armour_reduction(level: int) -> float:
+	return armour_share(_armour() * float(_gem("armour_factor", [], 1.0)), level)
 
 
 ## The hero's details for the inventory, in the game's words.
@@ -11324,6 +11583,8 @@ static func _chosen_animation(animations: Dictionary, ani: String, perms: Array)
 		if String(perm["name"]) == chosen:
 			anim.set_meta("speed", (perm.get("average_velocity", Vector3.ZERO) as Vector3).length() * 60.0)
 			anim.set_meta("events", SfxLib.sound_events(perm))  # its sounds and footsteps (sfx.gd)
+			# its hit moments (contact keyframes, seconds at its own speed), when the reader gives them
+			anim.set_meta("contacts", perm.get("contacts", PackedFloat32Array()))
 	return anim
 
 
@@ -11571,7 +11832,7 @@ func _step_fighter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta:
 	piece.set_meta("next_swing", now + FIGHT_EVERY * randf_range(0.85, 1.15))
 	var length := _act_once(_native_game(), piece, TAG_ATTACK, false, 0.05, false)
 	var foe := best
-	get_tree().create_timer(maxf(length, 0.0) * HIT_AT).timeout.connect(func() -> void:
+	get_tree().create_timer(_contact_of(piece, length)).timeout.connect(func() -> void:
 		if is_instance_valid(foe) and is_instance_valid(piece) and _foe(foe):
 			var damage: float = _life_top(foe) * share if around == Vector3.INF \
 					else _follower_hit() if piece == follower_piece and _follower_armed() \
@@ -11923,7 +12184,7 @@ func _step_guards(delta: float) -> void:
 		var s := guard.basis.x.length()
 		_turn_to(guard, atan2(to.y, to.x))
 		var length := _act_once(g, guard, TAG_ATTACK, false, 0.05, false)
-		var fly_at := maxf(length, 0.0) * HIT_AT
+		var fly_at := _contact_of(guard, length)
 		get_tree().create_timer(fly_at).timeout.connect(_guard_arrow.bind(guard, best, bool(entry[1])))
 
 
@@ -12088,7 +12349,7 @@ func _brain_shoot(w: Dictionary, piece: Node3D, player: AnimationPlayer, to_hero
 		var g := _native_game()
 		var length := _power_act(g, piece, String(w.get("power", "")), TAG_ATTACK) if g != null else -1.0
 		if length > 0.0:
-			get_tree().create_timer(length * HIT_AT).timeout.connect(_monster_shot.bind(piece, String(w.get("power", ""))))
+			get_tree().create_timer(_contact_of(piece, length)).timeout.connect(_monster_shot.bind(piece, String(w.get("power", ""))))
 
 
 ## A wanderer's walk about home: rest a few seconds, then walk to a random walkable square of its area
@@ -12214,7 +12475,7 @@ func _step_hunter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: 
 			var g := _native_game()
 			var length := _power_act(g, piece, String(w.get("power", "")), TAG_ATTACK) if g != null else -1.0
 			if length > 0.0:
-				get_tree().create_timer(length * HIT_AT).timeout.connect(_monster_lands.bind(piece, reach,
+				get_tree().create_timer(_contact_of(piece, length)).timeout.connect(_monster_lands.bind(piece, reach,
 						String(w.get("power", ""))))
 		return
 	w["repath"] = float(w.get("repath", 0.0)) - delta
@@ -12388,13 +12649,44 @@ func _monster_lands(target: Variant, reach: float, power := "", shot := false) -
 				_power_effect(String(looks[kind]), walker.position)
 	if Vector2(d.x, d.y).length() > reach * 1.3:
 		return
+	var gear := gear_stats()
+	# dodge first: a dodged blow does nothing, but the hero's thorns still answer it
+	var dodge := 1.0 - (1.0 - float(gear.get("dodge_chance", 0.0))) \
+			* (1.0 - float(gear.get("dodge_ranged" if shot else "dodge_melee", 0.0)))
+	dodge = minf(1.0, dodge + float(gear.get("dodge_additive", 0.0)))
+	if dodge > 0.0 and randf() < dodge:
+		_thorns(piece, 0.0, gear)
+		return
 	if looks.has("impact"):
 		_power_effect(String(looks["impact"]), walker.position + Vector3(0, 0, PROJECTILE_HEIGHT * 0.5))
 	if effect_groups != null and not power.is_empty():  # the power's contact groups and harmful buffs on the hero
 		effect_groups.call("hero_contact", power, walker)
-	var kind := _power_element(power)
-	_hero_loses(monster_hit(true) * _scalar("damage") * (1.0 - _armour_reduction()) \
-			* (1.0 - _resist_reduction(kind)) * float(piece.get_meta("damage_scale", 1.0)) * _taken(), kind, piece)
+	# the game's order: each kind of the blow taken down by the hero's resistance to it; then the melee
+	# or ranged reduction (by the blow's delivery), the elites' reduction, the armour, the absorbs and
+	# the class's reduction, each multiplied (no caps); then a block takes a flat amount off
+	var level := monster_level()
+	var blow := monster_blow(piece)
+	var total := 0.0
+	var kind := "physical"
+	for k: String in blow:
+		var part := float(blow[k]) * (1.0 - _resist_reduction(k, level))
+		if k == "physical":
+			part *= 1.0 - float(gear.get("absorb_physical", 0.0))
+		total += part
+		if float(blow[k]) > float(blow.get(kind, 0.0)):
+			kind = k
+	total *= _scalar("damage") * float(piece.get_meta("damage_scale", 1.0)) * _taken()
+	total *= 1.0 - float(gear.get("ranged_reduction" if shot else "melee_reduction", 0.0))
+	if not _rank(piece).is_empty():
+		total *= 1.0 - float(gear.get("elite_reduction", 0.0))
+	total *= (1.0 - _armour_reduction(level)) * (1.0 - float(gear.get("absorb_all", 0.0))) \
+			* (1.0 - float(hero_stats.get("class_reduction", 0.0)))
+	var block := minf(1.0, minf(1.0, float(gear.get("block_chance", 0.0))) + float(gear.get("block_uncapped", 0.0)))
+	if block > 0.0 and randf() < block:
+		total = maxf(0.0, total - (float(gear.get("block_min", 0.0)) + randf() * float(gear.get("block_delta", 0.0)))
+				* (1.0 + float(gear.get("block_percent", 0.0))))
+	_hero_loses(total, kind, piece)
+	_thorns(piece, total, gear)
 	if sfx != null:
 		sfx.call("play_hit", "blunt", walker.global_position)
 	if hero_dead:
@@ -12417,8 +12709,9 @@ func hurt_hero(damage: float, kind := "physical") -> void:
 	var worn: Array = equipped.keys().filter(func(sl: int) -> bool: return sl != 3 and sl != 4)
 	if not worn.is_empty():  # each blow taken wears one piece of armour (ours)
 		wear_item(equipped[worn.pick_random()], 1)
-	_hero_loses(damage * _scalar("damage") * (1.0 - _armour_reduction()) * (1.0 - _resist_reduction(kind)) * _taken(),
-			kind, null)
+	_hero_loses(damage * _scalar("damage") * (1.0 - _armour_reduction(monster_level()))
+			* (1.0 - _resist_reduction(kind, monster_level())) * _taken()
+			* (1.0 - float(hero_stats.get("class_reduction", 0.0))), kind, null)
 
 
 ## Life lost to a blow, `amount` after armour and resistances, of `kind`, from the foe `by` (or null):
@@ -12428,21 +12721,22 @@ func _hero_loses(amount: float, kind: String, by: Variant) -> void:
 		return
 	last_hurt = _now()
 	last_hurt_kind = kind
-	if by is Node3D and is_instance_valid(by) and walker != null:  # sets: less from elites, melee or range; thorns
-		var gear := gear_stats()
-		var foe := by as Node3D
-		var near := Vector2(foe.position.x - walker.position.x, foe.position.y - walker.position.y).length() < MELEE_NEAR
-		if not _rank(foe).is_empty():
-			amount *= 1.0 - minf(float(gear.get("elite_reduction", 0.0)), 0.75)
-		amount *= 1.0 - minf(float(gear.get("melee_reduction" if near else "ranged_reduction", 0.0)), 0.75)
-		if near and float(gear.get("thorns", 0.0)) > 0.0 and not foe.get_meta("dead", false):
-			hurt_foe(foe, float(gear["thorns"]), true, "thorns", true)
 	amount *= 1.0 - minf(float(power_totals().get("taken", 0.0)), 0.75)  # a power: all damage taken down
 	drain_life(float(_gem("incoming", [amount, kind, by], amount)))
 
 
-## A foe nearer than this when its blow lands counts as in melee (ours).
-const MELEE_NEAR := 10.0
+## The hero's thorns answering a monster's blow (dodged too): its share of the damage just taken plus
+## its fixed thorns, raised by a quarter of the primary attribute's hundredths (the globals' thorns
+## primary stat multiplier, 0.25 by default). Never blocked, dodged or flinched at.
+const THORNS_PRIMARY := 0.25
+
+
+func _thorns(foe: Node3D, taken: float, gear: Dictionary) -> void:
+	var amount := float(gear.get("thorns_percent", 0.0)) * taken + float(gear.get("thorns", 0.0))
+	if amount <= 0.0 or not is_instance_valid(foe) or foe.get_meta("dead", false):
+		return
+	var primary := float(hero_stats.get(String(hero_stats.get("primary", "strength")), 0))
+	hurt_foe(foe, amount * (1.0 + primary / 100.0 * THORNS_PRIMARY), true, "thorns", true)
 
 
 ## Life lost with nothing in between (a staggered blow's later part).
@@ -12563,7 +12857,7 @@ func _hero_respawns() -> void:
 	_move_body(walker)
 	life = life_max
 	if not resource_spec[3]:  # the gained ones (Fury, Wrath) are kept as they were
-		resource = float(resource_spec[1])
+		resource = _resource_top()
 	hero_dead = false
 	var g := _native_game()
 	var rise := _hero_tagged(g, [TAG_RESURRECTION]) if g != null else &""

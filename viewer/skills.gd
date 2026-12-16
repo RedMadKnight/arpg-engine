@@ -274,6 +274,7 @@ const TAG_IS_COMBO := 0x40900
 const TAG_COMBO_ANIMATION := 0x40300
 const TAG_COMBO_RADIUS := 0x50851
 const TAG_COMBO_SPEED := 0x50861
+const TAG_ATTACK_SPEED := 0x50860    # Attack Speed: the animation's speed (default Attacks_Per_Second_Total)
 const TAG_COMBO_CONTACT := 0x40870
 const TAG_COMBO_CONTACT_FEMALE := 0x40890
 
@@ -358,6 +359,55 @@ static func info_of(g: Object, power: String) -> Dictionary:
 	if not infos.has(power):
 		infos[power] = g.call("power_info", power)
 	return infos[power]
+
+
+## What a power's contact hits (its contact map's Payload Type 0x50820, Payload Param 0 0x50830 and 1
+## 0x50840, Payload Pie Use Actor Facing 0xB01B0): {type, p0, p1, pie_facing}; a combo stage's own
+## contact map (ContactN) when it has one, else Contact0. {} when the map names no payload type (a
+## scripted power builds its own shape). A type of -1 (none) counts as 1 (a ray).
+const TAG_PAYLOAD_TYPE := 0x50820
+const TAG_PAYLOAD_PARAM0 := 0x50830
+const TAG_PAYLOAD_PARAM1 := 0x50840
+const TAG_PIE_FACING := 0xB01B0
+const PAYLOAD_SINGLE := 0
+const PAYLOAD_RAY := 1
+const PAYLOAD_AOE := 2
+const PAYLOAD_AOE_ALL := 3
+const PAYLOAD_LINE := 4
+const PAYLOAD_MELEE := 5
+const PAYLOAD_FRONT := 6
+const PAYLOAD_BACK := 7
+const PAYLOAD_PIE := 8
+const PAYLOAD_CAPSULE := 9
+const PAYLOAD_BOX := 10
+
+
+static func payload(g: Object, power: String, stage := -1) -> Dictionary:
+	var maps: Dictionary = info_of(g, power).get("maps", {})
+	var map := "Contact%d" % stage if stage >= 0 and maps.has("Contact%d" % stage) else "Contact0"
+	if not _has_tag(maps.get(map, []), TAG_PAYLOAD_TYPE):
+		return {}
+	var kind := int(contact_value(g, power, map, TAG_PAYLOAD_TYPE, -1.0))
+	return {"type": PAYLOAD_RAY if kind < 0 else kind,
+			"p0": contact_value(g, power, map, TAG_PAYLOAD_PARAM0, 0.0),
+			"p1": contact_value(g, power, map, TAG_PAYLOAD_PARAM1, 0.0),
+			"pie_facing": contact_value(g, power, map, TAG_PIE_FACING, 0.0) > 0.0}
+
+
+static func _has_tag(records: Array, tag: int) -> bool:
+	for r: Dictionary in records:
+		if int(r["tag"]) == tag:
+			return true
+	return false
+
+
+## A tag of one of a power's contact maps: its number, a formula worked out (as `value` does), else
+## `fallback`.
+static func contact_value(g: Object, power: String, map: String, tag: int, fallback: float) -> float:
+	for r: Dictionary in info_of(g, power).get("maps", {}).get(map, []):
+		if int(r["tag"]) == tag:
+			return value(g, power, tag, 1, []) if int(r["type"]) == 4 else float(r["value"])
+	return fallback
 
 
 ## A power's General tag stored as a number (not a formula), or `fallback`.

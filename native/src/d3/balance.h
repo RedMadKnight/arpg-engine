@@ -179,6 +179,10 @@ struct Hero {
 	float stats[4] = { 0, 0, 0, 0 };
 	float life = 0, life_per_level = 0, resource = 0;
 	float crit_damage_cap = 0, crit_percent_base = 0, crit_percent_cap = 0;
+	// the row's four-byte fields from +0x18 on as floats, field k at +0x18 + 4k (d3sno
+	// cov_gam_row_fields_switch.tsv names them: ClassDamageReductionPercent +0x70, PrimaryResourceBase
+	// +0x78, ...; the SNO, enum and integer fields up to +0x50 as their whole values)
+	std::vector<float> columns;
 };
 
 // A label (type 11, labels: slot 0xB8, 32-byte rows): its name and index (+0x18).
@@ -247,6 +251,9 @@ struct BalanceFile {
 	std::vector<float> monster_console_health;  // type 5: ConsoleHealthScalar (+0xD4)
 	std::vector<float> monster_console_damage;  // type 5: ConsoleDamageScalar (+0xD8)
 	std::vector<float> monster_xp;            // type 5: each row's Exp (+0xAC)
+	// type 5: each row's 60 four-byte columns as floats (column k at +4k; d3sno
+	// cov_gam_row_fields_switch.tsv names them: Armor +0x28, DmgFire +0x34, ResistPhysical +0xB0, ...)
+	std::vector<std::vector<float>> monster_rows;
 	std::vector<ExperienceLevel> experience;  // type 3
 	std::vector<LootLevel> loot;              // type 12
 	std::vector<Label> labels;                // type 11

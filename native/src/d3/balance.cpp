@@ -234,6 +234,11 @@ bool parse_balance(const uint8_t *data, size_t size, const std::string &build, B
 				out.monster_damage_delta.push_back(v.f32(row + MONSTER_DAMAGE_DELTA_AT));
 				out.monster_console_health.push_back(v.f32(row + MONSTER_CONSOLE_HEALTH_AT));
 				out.monster_console_damage.push_back(v.f32(row + MONSTER_CONSOLE_DAMAGE_AT));
+				std::vector<float> columns;
+				for (size_t k = 0; k < MONSTER_LEVEL_ROW / 4; ++k) {
+					columns.push_back(k == 0 ? float(v.i32(row)) : v.f32(row + 4 * k));  // +0 LvlMin is an integer
+				}
+				out.monster_rows.push_back(columns);
 			}
 		} else if (out.type == BALANCE_EXPERIENCE) {
 			for (uint64_t row : rows_of(v, EXPERIENCE_SLOT, EXPERIENCE_ROW, "experience")) {
@@ -271,6 +276,11 @@ bool parse_balance(const uint8_t *data, size_t size, const std::string &build, B
 				h.crit_damage_cap = v.f32(row + 0xA8);
 				h.crit_percent_base = v.f32(row + 0xAC);
 				h.crit_percent_cap = v.f32(row + 0xB0);
+				for (size_t at = 0x18; at + 4 <= HERO_ROW; at += 4) {
+					// +0x18..+0x50 are SNOs, enums and integers (d3sno's HeroData); the rest floats
+					bool whole = at <= 0x50 && at != 0x4C;
+					h.columns.push_back(whole ? float(v.i32(row + at)) : v.f32(row + at));
+				}
 				out.heroes.push_back(h);
 			}
 		} else if (out.type == BALANCE_AFFIXES) {

@@ -49,6 +49,12 @@ AniPermutation read_permutation(const View &r) {
 	for (int i = 0; i < 3; i++) {
 		p.average_velocity[i] = r.f32(0x148 + 4 * i);
 	}
+	p.speed_min = r.f32(0x68);
+	p.speed_delta = r.f32(0x6C);
+	for (int i = 0; i < 4; i++) {
+		p.contact_keyframes[i] = r.f32(0xE0 + 4 * i);
+	}
+	p.earliest_interrupt = r.f32(0x120);
 	return p;
 }
 

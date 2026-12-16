@@ -565,6 +565,15 @@ Dictionary D3Game::balance_info(const String &name) {
 		}
 		out["monster_console_health"] = ch;
 		out["monster_console_damage"] = cd;
+		Array rows;
+		for (const std::vector<float> &r : file.monster_rows) {
+			PackedFloat32Array columns;
+			for (float x : r) {
+				columns.push_back(x);
+			}
+			rows.push_back(columns);
+		}
+		out["monster_rows"] = rows;
 	} else if (file.type == d3::BALANCE_EXPERIENCE) {
 		// per level from 1: {delta_xp, life_per_vitality, stats: per hero class (demon hunter,
 		// barbarian, wizard, witch doctor, monk, crusader, necromancer) [str, dex, int, vit]}
@@ -600,6 +609,11 @@ Dictionary D3Game::balance_info(const String &name) {
 			d["crit_damage_cap"] = h.crit_damage_cap;
 			d["crit_percent_base"] = h.crit_percent_base;
 			d["crit_percent_cap"] = h.crit_percent_cap;
+			PackedFloat32Array columns;
+			for (float x : h.columns) {
+				columns.push_back(x);
+			}
+			d["columns"] = columns;  // field k at +0x18 + 4k
 			rows.push_back(d);
 		}
 		out["heroes"] = rows;
@@ -2302,6 +2316,18 @@ Array D3Game::animation_info(const String &ani_name) {
 		d["fps"] = p.fps();
 		d["keyframes"] = int64_t(p.keyframes);
 		d["has_data"] = p.has_data;
+		// at the authored speed, in seconds: the hit moments (contact keyframes; none negative) and the
+		// earliest interrupt (-1: none); a play's speed range
+		PackedFloat32Array contacts;
+		for (float k : p.contact_keyframes) {
+			if (k >= 0 && p.fps() > 0) {
+				contacts.push_back(float(k / p.fps()));
+			}
+		}
+		d["contacts"] = contacts;
+		d["interrupt"] = p.earliest_interrupt >= 0 && p.fps() > 0 ? p.earliest_interrupt / p.fps() : -1.0;
+		d["speed_min"] = p.speed_min;
+		d["speed_delta"] = p.speed_delta;
 		// per tick (60 a second): the root motion an in-place animation stands for (d3sno export W19-5)
 		d["average_velocity"] = Vector3(p.average_velocity[0], p.average_velocity[1], p.average_velocity[2]);
 		// the keyed attachments: {time (seconds), trigger, attach, group, file (a sound's, a particle

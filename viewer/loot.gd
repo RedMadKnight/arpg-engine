@@ -69,7 +69,24 @@ const AFFIX_STATS := {1203: "strength", 1204: "dexterity", 1205: "intelligence",
 		50: "gold_find", 386: "sockets",
 		# a weapon's bleed on hit (Switch attribute ids, d3sno's attribute table): its chance, damage
 		# base and delta (Weapon_On_Hit_Bleed_Proc_Chance / _Damage_Base / _Damage_Delta)
-		1143: "bleed_chance", 1144: "bleed_damage", 1145: "bleed_delta"}
+		1143: "bleed_chance", 1144: "bleed_damage", 1145: "bleed_delta",
+		# defence (Switch attribute ids, d3sno's attribute table): block chance (Block_Chance_Item,
+		# _Bonus_Item; Block_Chance_Uncapped_Bonus), block amount (Block_Amount_Item_Min, _Delta,
+		# _Item_Bonus; Block_Amount_Bonus_Percent), dodge (Dodge_Chance_Bonus, _Melee, _Ranged,
+		# _Additive), absorb (Damage_Absorb_Percent, _All), the reductions (Damage_Percent_Reduction_From_
+		# Ranged, _Melee, _Elites) and thorns (Thorns_Percent, _Percent_All, Thorns_Fixed)
+		264: "block_chance", 263: "block_chance", 266: "block_uncapped", 272: "block_min",
+		273: "block_delta", 274: "block_min", 269: "block_percent", 275: "dodge_chance",
+		276: "dodge_melee", 277: "dodge_ranged", 278: "dodge_additive", 257: "absorb_physical",
+		752: "absorb_all", 1123: "ranged_reduction", 1124: "melee_reduction", 1126: "elite_reduction",
+		331: "thorns_percent", 332: "thorns_percent", 334: "thorns"}
+## The stats an item row carries on its own (a shield's block chance and amount), counted for every
+## item, not only a legendary's (base_stats).
+const BASE_ROW_STATS := ["block_chance", "block_uncapped", "block_min", "block_delta", "block_percent"]
+## The reductions and chances that sum between sources as 1 - (1 - a)(1 - b) (the attribute table's
+## aggregation 7), not by adding.
+const COMBINED_STATS := ["melee_reduction", "ranged_reduction", "elite_reduction", "dodge_chance",
+		"dodge_melee", "dodge_ranged", "absorb_physical", "absorb_all"]
 ## Resistances: attribute 93 with the damage type as its parameter (0 physical, 1 fire, 2 lightning,
 ## 3 cold, 4 poison, 5 arcane, 6 holy: read from the affixes' names, PhysicalResist ... ArcaneResist),
 ## and 96 for every type (ResistAll). Stat names resist_<type> and resist_all.
@@ -92,7 +109,8 @@ const SHARE_STATS := ["life_percent", "xp_bonus", "gold_find", "bleed_chance",
 		# paragon and set bonuses (paragon.gd, set_bonuses.gd); resource and life regeneration are per second
 		"move_speed", "attack_speed", "cooldown_reduction", "crit_chance", "crit_damage", "armor_percent",
 		"area_damage", "cost_reduction", "elite_damage", "melee_reduction", "ranged_reduction", "elite_reduction",
-		"magic_find", "resource_regen"]
+		"magic_find", "resource_regen", "block_chance", "block_uncapped", "block_percent", "dodge_chance",
+		"dodge_melee", "dodge_ranged", "dodge_additive", "absorb_physical", "absorb_all", "thorns_percent"]
 const QUALITY_ODDS := [0.55, 0.9]  # below the first: normal; below the second: magic; else rare
 
 const LEVEL_SLACK := 2
@@ -365,7 +383,31 @@ func hero_stats(actor: String, level: int, bonus := {}) -> Dictionary:
 			"crit_chance": clampf(float(h.get("crit_percent_base", 0.0)), 0.0, maxf(float(h.get("crit_percent_cap", 1.0)), 0.0))}
 	for i in 4:
 		out[STAT_NAMES[i]] = int(s[i])
+	# the class's share of every blow taken away (HeroData ClassDamageReductionPercent, +0x70: the
+	# melee classes' "take less damage")
+	var cols: PackedFloat32Array = h.get("columns", PackedFloat32Array())
+	out["class_reduction"] = clampf(cols[HERO_CLASS_REDUCTION], 0.0, 1.0) if cols.size() > HERO_CLASS_REDUCTION else 0.0
+	if cols.size() > HERO_OOC_RESOURCE:
+		# the primary resource's maximum at the level (Resource_Max_Total: base + (level - 1) x per
+		# level) and its regeneration a second (negative: it ebbs); the life regeneration a second and
+		# the out-of-combat shares of the maxima a second
+		out["resource_max"] = maxf(0.0, cols[HERO_RESOURCE_BASE] + (level - 1) * cols[HERO_RESOURCE_LEVEL])
+		out["resource_regen"] = cols[HERO_RESOURCE_REGEN]
+		out["base_life_regen"] = cols[HERO_LIFE_REGEN]
+		out["ooc_life"] = cols[HERO_OOC_LIFE]
+		out["ooc_resource"] = cols[HERO_OOC_RESOURCE]
 	return out
+
+
+## HeroData fields by their place in a hero row's "columns" (field k at +0x18 + 4k; d3sno
+## cov_gam_row_fields_switch.tsv).
+const HERO_CLASS_REDUCTION := (0x70 - 0x18) / 4
+const HERO_LIFE_REGEN := (0x6C - 0x18) / 4       # HPRegen
+const HERO_RESOURCE_BASE := (0x78 - 0x18) / 4    # PrimaryResourceBase
+const HERO_RESOURCE_LEVEL := (0x7C - 0x18) / 4   # PrimaryResourceFactorLevel
+const HERO_RESOURCE_REGEN := (0x80 - 0x18) / 4   # PrimaryResourceRegen
+const HERO_OOC_LIFE := (0xEC - 0x18) / 4         # OOCHealthRegen
+const HERO_OOC_RESOURCE := (0xF0 - 0x18) / 4     # OOCManaRegen
 
 
 ## --- Affixes ---
@@ -620,6 +662,8 @@ func restore(row: Dictionary, gbids: Array, seed_value: int, ancient := 0) -> Di
 
 ## `stats[name]` plus `value`: shares kept as they are, other stats as whole numbers.
 static func add_stat(stats: Dictionary, name: String, value: float) -> Variant:
+	if name in COMBINED_STATS:
+		return 1.0 - (1.0 - float(stats.get(name, 0.0))) * (1.0 - value)
 	if name in SHARE_STATS:
 		return float(stats.get(name, 0.0)) + value
 	return int(stats.get(name, 0)) + int(round(value))
@@ -666,6 +710,25 @@ func gem_stats(gem_gbid: int, item: Dictionary) -> Dictionary:
 	return out
 
 
+## The BASE_ROW_STATS an item's own row gives (a shield's block), its formulas run at its level; kept
+## per row.
+var _base_stats := {}
+
+
+func base_stats(item: Dictionary) -> Dictionary:
+	var key := String(item.get("name", ""))
+	if not _base_stats.has(key):
+		var out := {}
+		var own: Array = item.get("attributes", [])
+		for j in own.size():
+			var name := stat_name(own[j])
+			if name in BASE_ROW_STATS and not (own[j]["code"] as PackedByteArray).is_empty():
+				var v: Dictionary = g.call("formula_run", own[j]["code"], {2: maxi(1, int(item.get("level", 1)))}, "", 0)
+				out[name] = add_stat(out, name, float(v.get("value", 0.0)))
+		_base_stats[key] = out
+	return _base_stats[key]
+
+
 ## An item's stats with its gems': {stat name -> amount}.
 ## Kanai's Cube's augment (kanai_cube.gd): the attribute it adds, by its index.
 const AUGMENT_STATS := ["strength", "dexterity", "intelligence", "vitality"]
@@ -673,6 +736,10 @@ const AUGMENT_STATS := ["strength", "dexterity", "intelligence", "vitality"]
 
 func item_stats(item: Dictionary) -> Dictionary:
 	var out: Dictionary = (item.get("stats", {}) as Dictionary).duplicate()
+	if not is_legendary(item):  # (a legendary's own attributes are in its stats already)
+		var base := base_stats(item)
+		for k: String in base:
+			out[k] = add_stat(out, k, float(base[k]))
 	if int(item.get("augment", 0)) > 0:
 		var stat: String = AUGMENT_STATS[clampi(int(item.get("augment_stat", 0)), 0, 3)]
 		out[stat] = add_stat(out, stat, float(item["augment"]))

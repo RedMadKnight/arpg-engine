@@ -6411,6 +6411,7 @@ func _drop_treasure(g: Object, tc: String, at: Vector3) -> void:
 	# the legendary entries' factors: x2 in any rift; a greater rift's tier bonus (loot.gd legendary_scale)
 	loot.set("in_rift", not rift.is_empty() and String(current_hero.get("world", "")) == String(rift.get("world", "")))
 	loot.set("rift_legendary_bonus", float(hard.get("legendary_bonus", 0.0)) if in_greater_rift() else -1.0)
+	loot.set("rift_ancient_chance", float(hard.get("ancient_chance", 0.0)) if in_greater_rift() else -1.0)
 	var found: Array = loot.call("roll", tc, monster_level(),
 			float(hard.get("gold_find", 0.0)) + float(gear_stats().get("gold_find", 0.0))
 			+ (float(shrines.call("gold_find")) if shrines != null else 0.0))  # Fortune
@@ -9131,7 +9132,8 @@ func _saved_item(saved: Variant) -> Dictionary:
 		return row
 	var it := row
 	if not (saved.get("affixes", []) as Array).is_empty() or LootLib.is_legendary(row):
-		it = loot.call("restore", row, saved.get("affixes", []), int(saved.get("seed", 0)), int(saved.get("ancient", 0)))
+		it = loot.call("restore", row, saved.get("affixes", []), int(saved.get("seed", 0)), int(saved.get("ancient", 0)),
+				int(saved.get("item_level", 0)))
 	if not (saved.get("gems", []) as Array).is_empty():  # the gems set in it
 		it = it.duplicate()
 		it["gems"] = (saved["gems"] as Array).map(func(x: Variant) -> int: return int(x))
@@ -9710,7 +9712,8 @@ func replace_item(item: Dictionary, made: Dictionary) -> void:
 ## item ("look": a gbid) another unlocked look of the same kind (not one flagged CannotBeTransmogged,
 ## bit 12), for its TransmogCost.
 const ITEM_STATE_KEYS := ["enchants", "enchanted_slot", "worn", "look", "unidentified", "no_level", "ancient",
-		"augment", "augment_stat"]  # no_level, augment: Kanai's Cube; ancient: 1 ancient, 2 primal
+		"augment", "augment_stat", "item_level"]  # no_level, augment: Kanai's Cube; ancient: 1 ancient, 2 primal;
+		# item_level: a legendary's legendary item level (loot.gd restore)
 const DEATH_WEAR := 0.1
 const REPAIR_HIGH_LEVEL := 60
 const FLAG_CANNOT_TRANSMOG := 1 << 12

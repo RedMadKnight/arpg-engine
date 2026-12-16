@@ -80,12 +80,20 @@ var unlucky_tick := 1.0
 var unlucky_min_hours := 1.0
 var unlucky_per_hour := 0.0
 var _unlucky_window := -1
-## Ancient legendaries (globals: arAncientLegendaryChance by difficulty, flPrimalAncientLegendaryChance
-## of an ancient being primal once nMinimumAchievedRiftLevelToRollPrimalAncients is reached). An
-## ancient's affixes, damage and armour are ANCIENT_SCALE times a normal roll's; a primal's at their
-## maximum times that (the commonly described rule; ours as a number). Only at the top level.
-const ANCIENT_SCALE := 1.3
+## Ancient legendaries (ancient_roll): only when the legendary item level is at least ANCIENT_LEVEL
+## (the drop's level, not the hero's). The chance: a greater rift's tier's (rift_ancient_chance), else
+## by difficulty: none from Normal to Master, from Torment I the globals' arAncientLegendaryChance at
+## difficulty - TORMENT_1 (13 entries, Torment I to XIII); a crafted one the globals' crafter chance. An
+## ancient is primal (flPrimalAncientLegendaryChance) once the hero's best solo greater rift reaches
+## nMinimumAchievedRiftLevelToRollPrimalAncients, and not when the drop is primal-locked.
+## What it changes (restore): the formulas' item level is the legendary item level + 1 (+ 2 for an
+## ancient or primal), each affix is upranked once more when its uprank affix has another step
+## (uprank), and a primal's formulas run at their maximum. No scale on the row's damage and armour.
+const ANCIENT_LEVEL := 70
+const TORMENT_1 := 4
 var ancient_chances: Array = []
+var crafter_ancient_chance := 0.0
+var rift_ancient_chance := -1.0  # in a greater rift its tier's ancient chance (main.gd sets it), else -1
 var primal_chance := 0.0
 var primal_level := 70
 var rift_best := 0   # the hero's best greater rift tier (main.gd sets it)
@@ -218,6 +226,7 @@ func _init(game: Object, read := {}) -> void:
 		unlucky_per_hour = float(globals.get("unlucky_chance_per_hour", 0.0))
 		ancient_chances = globals.get("ancient_chances", [])
 		primal_chance = float(globals.get("primal_ancient_chance", 0.0))
+		crafter_ancient_chance = float(globals.get("crafter_ancient_chance", 0.0))
 		primal_level = int(globals.get("primal_rift_level", 70)) if int(globals.get("primal_rift_level", 0)) > 0 else 70
 	var bs := char(92)
 	var types: Array = []
@@ -607,7 +616,7 @@ func enchant(row: Dictionary, level := 0, quality_class := -1) -> Dictionary:
 		return row
 	var loot_level := level if level > 0 else int(row.get("level", 1))
 	if is_legendary(row):
-		return rolled_legendary(row)
+		return rolled_legendary(row, loot_level)
 	var picked := quality_affixes(row, roll_quality(row, loot_level, quality_class), loot_level)
 	if picked.is_empty():
 		return row
@@ -775,15 +784,19 @@ func legendary(level: int, only := Callable()) -> Dictionary:
 		if roll < 0:
 			row = it
 			break
-	return rolled_legendary(row)
+	return rolled_legendary(row, level)
 
 
-## A legendary row made an item: its own families' affixes and its random ones (a fresh roll).
-func rolled_legendary(row: Dictionary) -> Dictionary:
+## A legendary row made an item: its own families' affixes and its random ones (a fresh roll), each
+## upranked (uprank), dropped at `loot_level` (0: its own level; legendary_level), ancient or primal by
+## ancient_roll (`crafted`: at the crafter's chance; `primal_lock`: never primal).
+func rolled_legendary(row: Dictionary, loot_level := 0, crafted := false, primal_lock := false) -> Dictionary:
 	_read_affixes()
 	var picked: Array = []
 	var families := {}
 	var own_level := maxi(1, int(row.get("level", 1)))
+	var item_level := legendary_level(loot_level) if loot_level > 0 else 0
+	var ancient := ancient_roll(item_level if item_level > 0 else own_level, crafted, primal_lock)
 	for k in 6:
 		var fam := int(row["legendary_families"][k])
 		var list: Array = by_family.get(fam, [])
@@ -800,19 +813,41 @@ func rolled_legendary(row: Dictionary) -> Dictionary:
 		picked.append(int(best["gbid"]))
 		families[fam] = true
 	picked.append_array(_draw_affixes(row, QUALITY_LEGENDARY, int(row.get("bonus_major", 0)), int(row.get("bonus_minor", 0)),
-			int(row.get("bonus_affixes", 0)), own_level, families))
-	return restore(row, picked, randi() & 0x7FFFFFFF, ancient_roll())
+			int(row.get("bonus_affixes", 0)), item_level if item_level > 0 else own_level, families))
+	picked = picked.map(func(gbid: int) -> int: return uprank(gbid, ancient))
+	return restore(row, picked, randi() & 0x7FFFFFFF, ancient, item_level)
 
 
-## Whether a legendary rolled now is ancient (1), primal ancient (2) or neither (0): only for a hero
-## at the top level, at the difficulty's chance; primal once the hero's best greater rift reaches
-## primal_level.
-func ancient_roll() -> int:
-	if int(player.get("level", 1)) < TOP_LEVEL or ancient_chances.is_empty():
+## A legendary's item level for a loot level: the loot level, 61 to 63 raised to 64.
+static func legendary_level(loot_level: int) -> int:
+	return 64 if loot_level >= 61 and loot_level <= 63 else loot_level
+
+
+## A legendary's affix upranked: its legendary uprank affix (+0x70) if it has one; an ancient's (or a
+## primal's) once more when that one has another step.
+func uprank(gbid: int, ancient := 0) -> int:
+	var up := int((affix_by_gbid.get(gbid, {}) as Dictionary).get("uprank", -1))
+	if not affix_by_gbid.has(up) or up == gbid:
+		return gbid
+	var again := int((affix_by_gbid[up] as Dictionary).get("uprank", -1))
+	return again if ancient > 0 and affix_by_gbid.has(again) and again != up else up
+
+
+## Whether a legendary of `item_level` rolled now is ancient (1), primal ancient (2) or neither (0);
+## see ANCIENT_LEVEL.
+func ancient_roll(item_level: int, crafted := false, primal_lock := false) -> int:
+	if item_level < ANCIENT_LEVEL:
 		return 0
-	if randf() >= float(ancient_chances[clampi(difficulty, 0, ancient_chances.size() - 1)]):
+	var chance := 0.0
+	if crafted:
+		chance = crafter_ancient_chance
+	elif rift_ancient_chance >= 0.0:
+		chance = rift_ancient_chance
+	elif difficulty >= TORMENT_1 and not ancient_chances.is_empty():
+		chance = float(ancient_chances[clampi(difficulty - TORMENT_1, 0, ancient_chances.size() - 1)])
+	if randf() >= chance:
 		return 0
-	return 2 if rift_best >= primal_level and randf() < primal_chance else 1
+	return 2 if not primal_lock and rift_best >= primal_level and randf() <= primal_chance else 1
 
 
 ## `count` random affixes (either group) for an item at its own level, as a rare's (ours: the artisans'
@@ -893,8 +928,9 @@ static func _fits(a: Dictionary, families: Dictionary) -> bool:
 
 ## An item row with its affixes (gbids) and seed: a copy holding "affixes", "seed", "quality"
 ## (1 magic, 2 rare, 3 legendary or unique) and "stats" (attribute name -> amount; a legendary's own
-## attributes counted too).
-func restore(row: Dictionary, gbids: Array, seed_value: int, ancient := 0) -> Dictionary:
+## attributes counted too). A legendary's formulas take its legendary `item_level` (kept as
+## "item_level"; 0: the row's level) + 1, + 2 when ancient or primal; a primal's run at their maximum.
+func restore(row: Dictionary, gbids: Array, seed_value: int, ancient := 0, item_level := 0) -> Dictionary:
 	if gbids.is_empty() and not is_legendary(row):
 		return row
 	_read_affixes()
@@ -902,7 +938,10 @@ func restore(row: Dictionary, gbids: Array, seed_value: int, ancient := 0) -> Di
 	var stats := {}
 	var level := maxi(1, int(row.get("level", 1)))
 	ancient = ancient if is_legendary(row) else 0
-	var scale := ANCIENT_SCALE if ancient > 0 else 1.0
+	if is_legendary(row):
+		level = (item_level if item_level > 0 else level) + (2 if ancient > 0 else 1)
+		if item_level > 0:
+			it["item_level"] = item_level
 	var mode := "maximum" if ancient == 2 else ""
 	for i in gbids.size():
 		var a: Dictionary = affix_by_gbid.get(int(gbids[i]), {})
@@ -912,23 +951,20 @@ func restore(row: Dictionary, gbids: Array, seed_value: int, ancient := 0) -> Di
 			if name.is_empty():
 				continue
 			var v: Dictionary = g.call("formula_run", attrs[j]["code"], {2: level}, mode, seed_value + 31 * i + j)
-			stats[name] = add_stat(stats, name, float(v.get("value", 0.0)) * scale)
+			stats[name] = add_stat(stats, name, float(v.get("value", 0.0)))
 	if is_legendary(row):
 		var own: Array = row.get("attributes", [])
 		for j in own.size():
 			var name := stat_name(own[j])
 			if not name.is_empty() and not (own[j]["code"] as PackedByteArray).is_empty():
 				var v: Dictionary = g.call("formula_run", own[j]["code"], {2: level}, mode, seed_value + 997 + j)
-				stats[name] = add_stat(stats, name, float(v.get("value", 0.0)) * scale)
+				stats[name] = add_stat(stats, name, float(v.get("value", 0.0)))
 	it["affixes"] = gbids.map(func(x: Variant) -> int: return int(x))
 	it["seed"] = seed_value
 	it["quality"] = 3 if is_legendary(row) else shown_quality(gbids)
 	it["stats"] = stats
-	if ancient > 0:  # its damage and armour too
+	if ancient > 0:
 		it["ancient"] = ancient
-		for k: String in ["damage_min", "damage_delta", "armor"]:
-			if float(it.get(k, 0.0)) > 0.0:
-				it[k] = float(it[k]) * scale
 	return it
 
 

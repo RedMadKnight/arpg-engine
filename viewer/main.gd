@@ -176,6 +176,8 @@ var monster_damage := PackedFloat32Array()  # per level from 1: a blow's least (
 var monster_damage_delta := PackedFloat32Array()  # its spread (DmgDelta)
 var monster_rows: Array = []  # per level from 1: the row's 60 columns (column k at +4k; _level_column)
 var monster_health_delta := PackedFloat32Array()  # per level from 1: the life's spread (HPDelta, row 0x18), when read
+var monster_console_health := PackedFloat32Array()  # per level from 1: the console health scalar (Switch: live)
+var monster_console_damage := PackedFloat32Array()  # per level from 1: the console damage scalar
 ## The difficulty (GameBalance\HandicapLevels.gam, type 28: per level the monsters' health and damage
 ## scalars, and gold find and experience bonus, not used yet). Their names are ours, as the game shows
 ## them (the table has none); the first, Normal, at first.
@@ -6123,11 +6125,30 @@ func _monster_levels(g: Object) -> void:
 	monster_damage = b.get("monster_damage", PackedFloat32Array())
 	monster_damage_delta = b.get("monster_damage_delta", PackedFloat32Array())
 	monster_rows = b.get("monster_rows", [])
+	monster_console_health = b.get("monster_console_health", PackedFloat32Array())
+	monster_console_damage = b.get("monster_console_damage", PackedFloat32Array())
 	monster_health_delta = PackedFloat32Array()
 	for row: Variant in monster_rows:  # a level's columns, 4 bytes each: HPDelta the 7th
 		monster_health_delta.append(float(row[6]) if row.size() > 6 else 0.0)
 	if monster_health.is_empty():
 		monster_health = PackedFloat32Array([1.0])
+
+
+## A MonsterLevels console column at the monsters' level (this is the Switch build: the console
+## health and damage scalars are live); 1.0 where it is missing or not positive.
+func _console_scalar(column: PackedFloat32Array) -> float:
+	_monster_levels(_native_game())
+	var i := monster_level() - 1
+	return column[i] if i >= 0 and i < column.size() and column[i] > 0.0 else 1.0
+
+
+## What every monster's damage is multiplied by: the difficulty's damage scalar (HandicapLevels) times
+## the console damage scalar at the monsters' level; in a greater rift its tier's damage scalar alone.
+## (Solo: the per-player shares are 0.)
+func _monster_damage_scalar() -> float:
+	if in_greater_rift():
+		return _scalar("damage")
+	return _scalar("damage") * _console_scalar(monster_console_damage)
 
 
 ## A monster's blow at the monsters' level (MonsterLevels.gam Dmg plus up to DmgDelta; its middle
@@ -8826,9 +8847,12 @@ func _rank(piece: Node3D) -> String:
 	return ElitesLib.rank_of_flags(int(spec[4])) if spec.size() > 4 and bool(spec[0]) else ""
 
 
-## A foe's life maximum: its monster's (by level and Health modifier; a champion's, a rare's and a
-## minion's by its monster file's life factor for the rank instead, and its spread over the level's
-## life spread, where its roll falls), the difficulty's, its rank's (life_scale: the elite scalar).
+## A foe's life maximum: its monster's (by level and Health modifier 4, plus its roll over the level's
+## life spread times its HP range modifier 7; a champion's, a rare's and a minion's by its monster
+## file's life factor for the rank instead, and its spread over the level's life spread, where its
+## roll falls; the roll, meta "life_roll", made once), the difficulty's (a greater rift's tier's), the
+## console health scalar at the monsters' level, its rank's (life_scale: the elite scalar).
+const MOD_HP_RANGE := 7
 func _life_top(piece: Node3D) -> float:
 	_foe(piece)  # the monster's numbers, read once
 	var scale := float(piece.get_meta("life_scale", 1.0))
@@ -8836,12 +8860,19 @@ func _life_top(piece: Node3D) -> float:
 		var params: Dictionary = GlobalsLib.by_difficulty(game_globals().get("difficulty_params", []), difficulty, {})
 		scale = float(params.get("unique_boss_hp", 0.0)) if float(params.get("unique_boss_hp", 0.0)) > 0.0 else 1.0
 	var lv := monster_level() - 1
-	var base := monster_health[lv] * float(monster_specs[piece.get_meta("actor")][1])
+	if not piece.has_meta("life_roll"):
+		piece.set_meta("life_roll", randf())
+	var spec: Array = monster_specs[piece.get_meta("actor")]
+	var mods: PackedFloat32Array = spec[5]
+	var range_mod: float = maxf(mods[MOD_HP_RANGE], 0.0) if mods.size() > MOD_HP_RANGE else 0.0
+	var base := monster_health[lv] * float(spec[1])
+	if lv < monster_health_delta.size():
+		base += monster_health_delta[lv] * range_mod * float(piece.get_meta("life_roll"))
 	if piece.has_meta("rank_life"):
 		var rl: Array = piece.get_meta("rank_life")
 		var spread := monster_health_delta[lv] * float(rl[1]) if lv < monster_health_delta.size() else 0.0
 		base = monster_health[lv] * float(rl[0]) + spread * float(piece.get_meta("life_roll", 0.0))
-	return maxf(1.0, base) * _scalar("health") * scale
+	return maxf(1.0, base) * _scalar("health") * _console_scalar(monster_console_health) * scale
 
 
 ## The bar at the top for a creature hit: its name, life, and (elites, uniques, bosses) colour, affixes.
@@ -10847,6 +10878,7 @@ func artisan_done() -> void:
 		inventory_panel.call("refresh")
 
 
+const MERCHANT_LEVEL_MIN := 4  # a merchant (actor tag NPC Trade) is at least level 4
 func _roll_stock(tc: String) -> Array:
 	var tabs: Array = []
 	var info: Dictionary = _native_game().call("treasure_class_info", tc)
@@ -10855,7 +10887,7 @@ func _roll_stock(tc: String) -> Array:
 		if sub.is_empty():
 			continue
 		var goods: Array = []
-		for d: Dictionary in loot.call("roll", sub, maxi(1, hero_level)):
+		for d: Dictionary in loot.call("roll", sub, maxi(MERCHANT_LEVEL_MIN, monster_level())):
 			if d.has("item"):
 				goods.append(d["item"])
 		if goods.is_empty():
@@ -13612,12 +13644,21 @@ func _ally_died(piece: Node3D) -> void:
 ## - an actor with a Server-Side Turning Speed (actor tag 0x14020) first faces the hero within 22.5°.
 ## Out of reach it walks after the hero, its path found again every half second; when its last power
 ## Causes Closing Cooldown (0x503b8), it first stands Closing_Cooldown_Min + random(0..Delta) (modifiers
-## 87, 88; not over its attacks a second). All .mon values are ticks (60 a second); the difficulties'
-## scales of these cooldowns (the server globals') are taken as 1 (ours: not read).
+## 87, 88; not over its attacks a second). All .mon values are ticks (60 a second), each times the
+## difficulty's scale of that cool-down (the server globals' difficulty params, _cooldown_scale).
 ## After a use its brain chooses again (_cast_done).
 const FACE_BEFORE_ATTACK := 0.3926991  # 22.5° (radians)
 const MONSTER_ATTACKS_PER_SECOND := 1.0  # a monster's Attacks_Per_Second (no change of it is kept here)
 const TAG_SERVER_TURNING_SPEED := 0x14020
+
+
+## The difficulty's scale of a monster cool-down (`which`: initial_cooldown_scale,
+## attack_cooldown_scale, closing_cooldown_scale; the server globals' difficulty params row), 1.0 when
+## missing or not positive.
+func _cooldown_scale(which: String) -> float:
+	var params: Dictionary = GlobalsLib.by_difficulty(game_globals().get("difficulty_params", []), difficulty, {})
+	var v := float(params.get(which, 1.0))
+	return v if v > 0.0 else 1.0
 
 
 ## A monster's attack timing, read once per actor: its .mon modifiers 83 to 88 in seconds
@@ -13691,14 +13732,16 @@ func _step_hunter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: 
 		if w.get("closed_in", false):
 			w["closed_in"] = false
 			if spec["warmup"]:
-				w["warm_until"] = now + (times[0] + randf() * times[1]) / MONSTER_ATTACKS_PER_SECOND
+				w["warm_until"] = now + (times[0] + randf() * times[1]) * _cooldown_scale("initial_cooldown_scale") \
+						/ MONSTER_ATTACKS_PER_SECOND
 		if now < float(w.get("warm_until", -INF)) or now < float(w.get("power_ready", -INF)):
 			return  # warming up, or cooling: it stands turned to the hero
 		if times[6] != 0.0 and absf(angle_difference(atan2(piece.basis.x.y, piece.basis.x.x),
 				atan2(to_hero.y, to_hero.x))) > FACE_BEFORE_ATTACK:
 			return
 		if spec["offensive"] or power.is_empty():  # (the plain attack taken as offensive: ours)
-			w["power_ready"] = now + (times[2] + randf() * times[3]) / MONSTER_ATTACKS_PER_SECOND
+			w["power_ready"] = now + (times[2] + randf() * times[3]) * _cooldown_scale("attack_cooldown_scale") \
+					/ MONSTER_ATTACKS_PER_SECOND
 		if spec["closing"]:
 			w["closing_due"] = true
 		var g := _native_game()
@@ -13712,7 +13755,7 @@ func _step_hunter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: 
 		return
 	if w.get("closing_due", false):
 		w["closing_due"] = false
-		w["closing_until"] = now + times[4] + randf() * times[5]
+		w["closing_until"] = now + (times[4] + randf() * times[5]) * _cooldown_scale("closing_cooldown_scale")
 	if now < float(w.get("closing_until", -INF)):
 		if not (w["path"] as PackedVector3Array).is_empty():
 			w["path"] = PackedVector3Array()
@@ -13918,7 +13961,7 @@ func _monster_lands(target: Variant, reach: float, power := "", shot := false) -
 		total += part
 		if float(blow[k]) > float(blow.get(kind, 0.0)):
 			kind = k
-	total *= _scalar("damage") * float(piece.get_meta("damage_scale", 1.0)) * _taken()
+	total *= _monster_damage_scalar() * float(piece.get_meta("damage_scale", 1.0)) * _taken()
 	total *= 1.0 - float(gear.get("ranged_reduction" if shot else "melee_reduction", 0.0))
 	if not _rank(piece).is_empty():
 		total *= 1.0 - float(gear.get("elite_reduction", 0.0))
@@ -13954,7 +13997,7 @@ func hurt_hero(damage: float, kind := "physical") -> void:
 	var worn: Array = equipped.keys().filter(func(sl: int) -> bool: return sl != 3 and sl != 4)
 	if not worn.is_empty():  # each blow taken wears one piece of armour (ours)
 		wear_item(equipped[worn.pick_random()], 1)
-	_hero_loses(damage * _scalar("damage") * (1.0 - _armour_reduction(monster_level()))
+	_hero_loses(damage * _monster_damage_scalar() * (1.0 - _armour_reduction(monster_level()))
 			* (1.0 - _resist_reduction(kind, monster_level())) * _taken()
 			* (1.0 - float(hero_stats.get("class_reduction", 0.0))), kind, null)
 

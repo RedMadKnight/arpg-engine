@@ -39,6 +39,7 @@ func _run() -> void:
 	_native_hardpoint_checks()
 	_lua_checks()
 	_smooth_path_checks()
+	_buff_stack_checks()
 	check(ExportIndex.link(null).is_empty(), "a null link is empty")
 	check(ExportIndex.missing_data(index.read_json("acr", 9101), app_json) == "", "the fixture export has every field the viewer uses")
 	check(ExportIndex.missing_data({"looks": []}, null).contains("0.29"), "no appearance JSON: older than 0.29")
@@ -264,6 +265,44 @@ func _dungeon() -> void:
 ## lua_vm.gd on a hand-built function: (a, b) -> Host(a + b), where Host answers at once or suspends.
 ## Straight walking: an open floor gives one straight line (a point per square on it), a wall
 ## across it is walked round without its corner being cut, a step too high is not walked over.
+## The eight stack rules of a power's buffs (skills.gd stack_buff).
+func _buff_stack_checks() -> void:
+	var SK := preload("res://viewer/skills.gd")
+	var a := {"source": 1, "level": 1, "until": 10.0}
+	var list: Array = []
+	check(SK.stack_buff(list, a.duplicate(), SK.BUFF_STACK_ALWAYS, 2) and SK.stack_buff(list, a.duplicate(), SK.BUFF_STACK_ALWAYS, 2)
+			and SK.stack_buff(list, {"source": 2, "level": 1, "until": 20.0}, SK.BUFF_STACK_ALWAYS, 2) and list.size() == 2
+			and float(list[0]["until"]) == 20.0 and not SK.stack_buff(list, {"source": 2, "level": 0, "until": 30.0}, SK.BUFF_STACK_ALWAYS, 2),
+			"Always: another one below the max, at the max the first replaced unless of a lower level")
+	list = [a.duplicate(), a.duplicate()]
+	check(SK.stack_buff(list, {"source": 2, "level": 1, "until": 5.0}, SK.BUFF_STACK_ONE_PER_SOURCE, 2) and list.size() == 3
+			and SK.stack_buff(list, {"source": 1, "level": 1, "until": 7.0}, SK.BUFF_STACK_ONE_PER_SOURCE, 2) and list.size() == 3
+			and float(list[0]["until"]) == 7.0, "One per source: counted per caster")
+	list = [a.duplicate()]
+	check(SK.stack_buff(list, {"source": 1, "level": 1, "until": 15.0}, SK.BUFF_STACK_REFRESH, 2) and list.size() == 2
+			and float(list[0]["until"]) == 15.0 and SK.stack_buff(list, {"source": 1, "level": 1, "until": 18.0}, SK.BUFF_STACK_REFRESH, 2)
+			and list.size() == 2 and float(list[0]["until"]) == 18.0 and float(list[1]["until"]) == 18.0,
+			"Refresh: every instance refreshed, none added at the max")
+	list = [a.duplicate(), {"source": 2, "level": 1, "until": 3.0}]
+	check(SK.stack_buff(list, {"source": 2, "level": 1, "until": 12.0}, SK.BUFF_STACK_ONE_PER_SOURCE_REFRESH, 1)
+			and list.size() == 2 and float(list[0]["until"]) == 10.0 and float(list[1]["until"]) == 12.0,
+			"One per source + refresh: the caster's own refreshed")
+	list = [a.duplicate()]
+	check(not SK.stack_buff(list, {"source": 1, "level": 0, "until": 50.0}, SK.BUFF_STACK_NEVER, 1)
+			and SK.stack_buff(list, {"source": 1, "level": 2, "until": 5.0}, SK.BUFF_STACK_NEVER, 1) and list.size() == 1
+			and int(list[0]["level"]) == 2, "Never stack: replaced, a lower level refused")
+	list = [a.duplicate()]
+	check(not SK.stack_buff(list, {"source": 2, "level": 1, "until": 9.0}, SK.BUFF_STACK_LONGEST, 1)
+			and SK.stack_buff(list, {"source": 2, "level": 1, "until": 11.0}, SK.BUFF_STACK_LONGEST, 1) and list.size() == 1
+			and int(list[0]["source"]) == 2, "Longest: refused when it ends sooner")
+	list = [a.duplicate()]
+	check(SK.stack_buff(list, {"source": 1, "level": 1, "until": 4.0}, SK.BUFF_STACK_EXTEND, 1) and list.size() == 1
+			and float(list[0]["until"]) == 4.0 and not SK.stack_buff(list, {"source": 2, "level": 1, "until": 3.0}, SK.BUFF_STACK_EXTEND, 1),
+			"Extend: the caster's duration set anew, another caster's as Longest")
+	list = [a.duplicate()]
+	check(not SK.stack_buff(list, a.duplicate(), SK.BUFF_STACK_EXISTING, 5) and list.size() == 1, "Existing: refused when one is there")
+
+
 func _smooth_path_checks() -> void:
 	var w := 12
 	var flags := PackedInt32Array()

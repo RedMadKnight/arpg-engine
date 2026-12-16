@@ -1207,6 +1207,7 @@ func _show_native_world(name: String) -> void:
 	hero_area = ""
 	hero_scene = ""
 	_start_ahead(scenes, w.get("markers", []))
+	_start_navigation(scenes)
 	for s: Dictionary in scenes:
 		built += 1
 		_loading_tick(0.45 * built / maxf(scenes.size(), 1.0))
@@ -2025,27 +2026,9 @@ func game_light(g: Object, name: String) -> Light3D:
 ## Returns the info line.
 func _place_navigation(g: Object, root: Node3D, scenes: Array) -> String:
 	var t0 := Time.get_ticks_msec()
-	var read: Dictionary = _while_loading(func() -> Dictionary:
-		var navs := []
-		var collision := []  # [transform, mesh name, triangles]: a scene's collision, placed as the scene is
-		var no_nav := 0
-		var phm_cache := {}
-		for s: Dictionary in scenes:
-			var xf := Transform3D(_basis_of(s["rotation"]), s["position"])
-			var scene := String(s.get("scene", ""))
-			var nav: Dictionary = g.call("scene_navigation", scene) if not scene.is_empty() else {}
-			if nav.is_empty() or not bool(nav.get("has_sections", false)):
-				no_nav += 1
-			if not nav.is_empty():
-				navs.append([xf, nav])
-			var phm := String(s.get("collision", ""))
-			if not phm.is_empty():
-				if not phm_cache.has(phm):
-					phm_cache[phm] = g.call("collision_triangles", phm)
-				collision.append([xf, phm, phm_cache[phm]])
-		var map := WalkMap.new()
-		map.build(navs)
-		return {"map": map, "collision": collision, "no_nav": no_nav}, 0.94)
+	var read: Dictionary = _take_navigation()
+	if read.is_empty():  # not read beside the world's building: read now
+		read = _while_loading(func() -> Dictionary: return _read_navigation(g, scenes), 0.94)
 	var collision: Array = read["collision"]
 	var no_nav := int(read["no_nav"])
 	walk_map = read["map"]
@@ -2092,6 +2075,96 @@ func _place_navigation(g: Object, root: Node3D, scenes: Array) -> String:
 	return "Navigation: %d walkable squares in %d areas, %d scenes without navigation data; collision %d triangles (%d ms)%s" % [
 			walk_map.heights.size(), walk_map.sizes.size(), no_nav, collision.size() / 3, Time.get_ticks_msec() - t0,
 			"; click the ground to walk" if walker != null else ""]
+
+
+## The scenes' navigation (the walkable map built from it) and collision, read with `g` (touches no
+## node: run on a thread).
+static func _read_navigation(g: Object, scenes: Array) -> Dictionary:
+	var navs := []
+	var collision := []  # [transform, mesh name, triangles]: a scene's collision, placed as the scene is
+	var no_nav := 0
+	var phm_cache := {}
+	for s: Dictionary in scenes:
+		var xf := Transform3D(_basis_of(s["rotation"]), s["position"])
+		var scene := String(s.get("scene", ""))
+		var nav: Dictionary = g.call("scene_navigation", scene) if not scene.is_empty() else {}
+		if nav.is_empty() or not bool(nav.get("has_sections", false)):
+			no_nav += 1
+		if not nav.is_empty():
+			navs.append([xf, nav])
+		var phm := String(s.get("collision", ""))
+		if not phm.is_empty():
+			if not phm_cache.has(phm):
+				phm_cache[phm] = g.call("collision_triangles", phm)
+			collision.append([xf, phm, phm_cache[phm]])
+	var map := WalkMap.new()
+	map.build(navs)
+	return {"map": map, "collision": collision, "no_nav": no_nav}
+
+
+## The navigation read beside the world's building (seconds on a large world, which waited for the
+## scenes and actors before): on a thread with a D3Game of its own on the game folder (opened with
+## the helpers), started as soon as the world's scene list is known.
+var side_game: Object = null
+var side_state := ""             # "opening", "open" or "failed" (under ahead_lock)
+var side_opener: Thread = null
+var navigation_thread: Thread = null
+
+
+func _start_navigation(scenes: Array) -> void:
+	_join_navigation()
+	if side_game == null or helpers_dir != native_dir:
+		return
+	var h := side_game
+	navigation_thread = Thread.new()
+	navigation_thread.start(func() -> Dictionary:
+		while true:  # opening still: waits for it
+			ahead_lock.lock()
+			var state := side_state
+			ahead_lock.unlock()
+			if state == "failed":
+				return {}
+			if state == "open":
+				break
+			OS.delay_msec(5)
+		return _read_navigation(h, scenes))
+
+
+## What the navigation thread read (waiting for it while the loading screen shows); empty when none
+## was started or its D3Game could not open the folder.
+func _take_navigation() -> Dictionary:
+	if navigation_thread == null:
+		return {}
+	while navigation_thread.is_alive():
+		OS.delay_msec(15)
+		_loading_tick(0.94)
+	var read: Variant = navigation_thread.wait_to_finish()
+	navigation_thread = null
+	return read if read is Dictionary else {}
+
+
+func _join_navigation() -> void:
+	if navigation_thread != null:
+		navigation_thread.wait_to_finish()
+		navigation_thread = null
+
+
+## The side D3Game (_start_navigation) opened on a thread of its own on the helpers' folder.
+func _open_side_game() -> void:
+	_join_navigation()
+	if side_opener != null:
+		side_opener.wait_to_finish()
+		side_opener = null
+	var h: Object = ClassDB.instantiate("D3Game")
+	side_game = h
+	side_state = "opening"
+	var dir := helpers_dir
+	side_opener = Thread.new()
+	side_opener.start(func() -> void:
+		var opened: bool = h.call("open", dir)
+		ahead_lock.lock()
+		side_state = "open" if opened else "failed"
+		ahead_lock.unlock())
 
 
 func _overlay_material(colour: Color) -> StandardMaterial3D:
@@ -7117,6 +7190,7 @@ func _open_helpers() -> void:
 	helpers = []
 	helper_state = []
 	helpers_dir = game.game_dir
+	_open_side_game()
 	for i in AHEAD_THREADS:
 		var h: Object = ClassDB.instantiate("D3Game")
 		helpers.append(h)
@@ -14433,6 +14507,9 @@ func _exit_tree() -> void:
 		worker.wait_to_finish()
 	_join_openers(true)
 	_join_indexer()
+	_join_navigation()
+	if side_opener != null:
+		side_opener.wait_to_finish()
 	_stop_server()
 	_free_world_pieces()
 

@@ -4,14 +4,19 @@
 ## (ours: the game keeps them on its servers); the three powers worn are the hero's (side key
 ## "cube_slots").
 ## Its recipes are the game's TransmuteRecipes.gam (action, ingredients [kind, value, quantity],
-## page, hidden). The ingredient kinds are read from the recipes' names and the commonly described
-## recipes (ours): 1 an item by gbid, 2 a legendary, 3 a legendary with a power, 4 a rare wearable, 5 a
-## set item, 6 a Gem of Ease of rank 25 or more, 7 a wearable item with a level requirement, 8 an item
-## whose quality names the material made, 9 nine gems of one kind, 12 a gem of the kind to make (kept,
-## ours), 13 a legendary gem, 14 an ancient legendary, 15 three flawless royal gems, 16 a ledger.
-## The engine has no ancient items and no Greed's realm: those recipes say so. A power taken out
-## (Extract Legendary Power) is kept and can be worn in its slot, but the engine does not run
-## legendary powers yet.
+## page, hidden). The ingredient kinds: 0 any item, 1 an item by gbid, 2 a legendary, 3 a legendary
+## with a power, 4 a rare that can be equipped, 5 a set item, 6 an upgraded Gem of Ease, 7 anything
+## equippable, 8 a normal, magic or rare item, 9 a gem, 10 a basic crafting material, 11 an act
+## bounty reagent, 12 a gem-conversion reagent, 13 an upgraded legendary gem, 14 an ancient item, 15
+## a max-rank standard gem, 16 a Blackrock page. The actions: 1 reforge a legendary (not a crafted
+## one) at its own level; 2 a rare of level requirement 70 or more into a legendary of its type (else
+## its parent's), item level 70, at the crafter's ancient chance; 3 a set item (not crafted, of a set
+## of 3 or more) into another piece of it at its level, never ancient; 5-7 an item of another
+## quality's material into its own material, as many as the recipe's material; 8 a gem into another
+## kind; 9 a legendary below the hero's level rerolled at it; 13 augment an ancient item with a
+## legendary gem's rank (at least 30 weapon or off-hand, 40 jewellery, 50 armour: 5 per rank). The
+## engine has no Greed's realm: that recipe says so. A power taken out (Extract Legendary Power) is
+## kept and can be worn in its slot, but the engine does not run legendary powers yet.
 extends PanelContainer
 
 const HeroesLib := preload("res://viewer/heroes.gd")
@@ -38,12 +43,18 @@ const ACTION_TITLES := {0: "Extract Legendary Power", 1: "Reforge Legendary", 2:
 ## per rank of the gem, which is used up. The kinds' attributes (loot.gd AUGMENT_STATS order).
 const AUGMENT_PER_RANK := 5
 const AUGMENT_GEM_LEVEL := 70
+const AUGMENT_RANK_WEAPON := 30     # the legendary gem's least rank: a weapon or off-hand ...
+const AUGMENT_RANK_JEWELRY := 40    # ... jewellery ...
+const AUGMENT_RANK_ARMOR := 50      # ... armour
+const UPGRADE_RARE_LEVEL := 70      # Upgrade Rare Item: the rare's least level requirement, the item level made
+const SET_LEAST_PIECES := 3
 const AUGMENT_KINDS := {"Ruby": 0, "Emerald": 1, "Topaz": 2, "Amethyst": 3}
 ## Our Polish names of the recipes, when the game's list has none.
 const ACTION_NAMES := {0: "Wyzwolenie mocy legendarnej", 1: "Przekucie legendarnego przedmiotu",
 		2: "Ulepszenie rzadkiego przedmiotu", 3: "Przemiana przedmiotu z zestawu",
 		4: "Usunięcie wymaganego poziomu", 5: "Przemiana materiałów (zwykłe)",
 		6: "Przemiana materiałów (magiczne)", 7: "Przemiana materiałów (rzadkie)", 8: "Przemiana klejnotów",
+		9: "Ulepszenie legendarnego przedmiotu do poziomu bohatera",
 		10: "Portal do skarbca Chciwości", 11: "Portal na poziom krów", 13: "Wzmocnienie prastarego przedmiotu",
 		14: "Księga Blackrock"}
 
@@ -53,6 +64,7 @@ var file_override := ""
 var recipes: Array = []   # the game's rows
 var box: VBoxContainer
 var picked := {}          # recipe index -> the carried item chosen for its main ingredient
+var picked_more := {}     # recipe index -> {ingredient kind: the carried item chosen} (its other kinds)
 var note: Label
 
 
@@ -289,12 +301,15 @@ func _recipe_row(i: int, r: Dictionary) -> void:
 	panel.add_child(name)
 	var parts: Array = []
 	var main_kind := -1
+	var more_kinds: Array = []
 	for ing: PackedInt32Array in r["ingredients"]:
 		if ing[0] == 1:
 			parts.append("%s %d/%d" % [String(main.call("_item_name", main.get("loot").get("by_gbid").get(ing[1], {"name": str(ing[1])}))),
 					count(ing[1]), ing[2]])
 		elif main_kind == -1:
 			main_kind = ing[0]
+		elif ing[0] == 13:  # the legendary gem put in (Augment Ancient Item): chosen too
+			more_kinds.append(ing[0])
 	var line := Label.new()
 	line.text = ", ".join(parts)
 	line.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -309,10 +324,22 @@ func _recipe_row(i: int, r: Dictionary) -> void:
 			pick.add_item(String(main.call("_item_name", it)))
 		pick.item_selected.connect(func(at: int) -> void: picked[i] = fits[at - 1] if at > 0 else {})
 		row.add_child(pick)
+	for kind: int in more_kinds:
+		var more := OptionButton.new()
+		more.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var others := candidates(kind)
+		more.add_item("-")
+		for it: Dictionary in others:
+			more.add_item(String(main.call("_item_name", it)))
+		more.item_selected.connect(func(at: int) -> void:
+			var chosen: Dictionary = picked_more.get(i, {})
+			chosen[kind] = others[at - 1] if at > 0 else {}
+			picked_more[i] = chosen)
+		row.add_child(more)
 	var go := Button.new()
 	go.text = _cube_word(5, "Transmute")
 	go.pressed.connect(func() -> void:
-		note.text = transmute(r, picked.get(i, {}))
+		note.text = transmute(r, picked.get(i, {}), picked_more.get(i, {}))
 		refresh_later())
 	row.add_child(go)
 	panel.add_child(row)
@@ -360,6 +387,7 @@ func candidates(kind: int) -> Array:
 			7: return loot.call("wearable", it) and int(it.get("required_level", 0)) > 0 and int(it.get("no_level", 0)) == 0
 			8: return loot.call("wearable", it) and int(it.get("quality", 0)) <= 2 and not legendary
 			9: return not gem_kind(String(it.get("name", ""))).is_empty()
+			13: return LegendaryGemsLib.is_legendary_gem(it)
 			14: return legendary and int(it.get("ancient", 0)) > 0
 		return false)
 
@@ -377,8 +405,22 @@ func _pay(r: Dictionary) -> void:
 			_take(ing[1], ing[2])
 
 
-## Runs a recipe on the item chosen (when it needs one): what came of it, as a line to show.
-func transmute(r: Dictionary, item: Dictionary) -> String:
+## An item's level for the cube: its legendary level override when set, else its own.
+static func item_level_of(item: Dictionary) -> int:
+	return int(item["item_level"]) if int(item.get("item_level", 0)) > 0 else maxi(1, int(item.get("level", 1)))
+
+
+## The quantity of a recipe's ingredient of `kind` (with a value among `values`, when given), 0 when none.
+static func ingredient_quantity(r: Dictionary, kind: int, values: Array = []) -> int:
+	for ing: PackedInt32Array in r.get("ingredients", []):
+		if ing[0] == kind and (values.is_empty() or values.has(ing[1])):
+			return ing[2]
+	return 0
+
+
+## Runs a recipe on the item chosen (when it needs one; `more`: the other ingredients chosen, by
+## kind): what came of it, as a line to show.
+func transmute(r: Dictionary, item: Dictionary, more := {}) -> String:
 	var action := int(r["action"])
 	var loot: Object = main.get("loot")
 	var level := int(main.get("hero_level"))
@@ -397,18 +439,32 @@ func transmute(r: Dictionary, item: Dictionary) -> String:
 				return "%s: %s" % [String(main.call("_item_name", item)), "ta moc jest już w Kostce"]
 			acc["powers"].append(int(item["gbid"]))
 			save_file()
-		1:  # the same legendary rolled anew
-			made = _roll(func(row: Dictionary) -> bool: return int(row["gbid"]) == int(item["gbid"]))
-		2:  # a legendary of the rare's type (else of a type above it)
-			var chain: Array = loot.call("type_chain", int(item.get("type", -1)))
-			made = _roll(func(row: Dictionary) -> bool: return int(row.get("type", -2)) == int(item.get("type", -1)))
+		1:  # the same legendary rolled anew at its own level (not a crafted one)
+			if int(item.get("crafted", 0)) > 0:
+				return "%s: %s" % [String(main.call("_item_name", item)), "przedmiotu wykutego nie można przekuć"]  # ours
+			made = _roll(func(row: Dictionary) -> bool: return int(row["gbid"]) == int(item["gbid"]), item_level_of(item))
+		2:  # a legendary of the rare's type (else of its parent's), item level 70, the crafter's ancient chance
+			if int(item.get("required_level", 0)) < UPGRADE_RARE_LEVEL:
+				return "%s: %s %d+" % [String(main.call("_item_name", item)), String(main.call("_word", "Level")), UPGRADE_RARE_LEVEL]
+			var parent := int(((loot.get("item_types") as Dictionary).get(int(item.get("type", -1)), {}) as Dictionary).get("parent", -1))
+			made = _roll(func(row: Dictionary) -> bool: return int(row.get("type", -2)) == int(item.get("type", -1)),
+					UPGRADE_RARE_LEVEL, "crafted")
 			if made.is_empty():
-				made = _roll(func(row: Dictionary) -> bool: return chain.has(int(row.get("type", -2))))
-		3:  # another piece of the same set
+				made = _roll(func(row: Dictionary) -> bool: return int(row.get("type", -2)) == parent, UPGRADE_RARE_LEVEL, "crafted")
+		3:  # another piece of the same set (not crafted, of a set of 3 or more), at its level, never ancient
+			var pieces: Array = (loot.get("items") as Array).filter(func(row: Dictionary) -> bool:
+				return int(row.get("set", -1)) == int(item["set"]))
+			if int(item.get("crafted", 0)) > 0 or pieces.size() < SET_LEAST_PIECES:
+				return "%s: %s" % [String(main.call("_item_name", item)), "tego przedmiotu nie można przemienić"]  # ours
 			made = _roll(func(row: Dictionary) -> bool:
-				return int(row.get("set", -1)) == int(item["set"]) and int(row["gbid"]) != int(item["gbid"]))
+				return int(row.get("set", -1)) == int(item["set"]) and int(row["gbid"]) != int(item["gbid"]),
+					item_level_of(item), "never")
 			if made.is_empty():
 				return "%s: %s" % [String(main.call("_item_name", item)), "brak innych części zestawu"]
+		9:  # a legendary (not crafted) below the hero's level rerolled at the hero's level
+			if int(item.get("crafted", 0)) > 0 or item_level_of(item) >= level:
+				return "%s: %s" % [String(main.call("_item_name", item)), "tego przedmiotu nie można ulepszyć"]  # ours
+			made = _roll(func(row: Dictionary) -> bool: return int(row["gbid"]) == int(item["gbid"]), level)
 		4:  # the Gem of Ease is used up
 			var ease := _gem_of_ease_rank()
 			if ease < GEM_OF_EASE_RANK:
@@ -419,8 +475,10 @@ func transmute(r: Dictionary, item: Dictionary) -> String:
 				if String(it.get("name", "")) == GEM_OF_EASE:
 					main.call("_take_from_bag", it, false)
 					break
-		5, 6, 7:
+		5, 6, 7:  # the item's material (by its quality), as many as the recipe's other material
 			var q := clampi(int(item.get("quality", 0)), 0, 2)
+			if ingredient_quantity(r, 1, [MATERIALS[q]]) + ingredient_quantity(r, 10, [MATERIALS[q]]) > 0:
+				return "%s: %s" % [String(main.call("_item_name", item)), "potrzebny przedmiot innej jakości"]  # ours
 			made = loot.get("by_gbid").get(MATERIALS[q], {})
 			if made.is_empty():
 				return "?"
@@ -445,20 +503,24 @@ func transmute(r: Dictionary, item: Dictionary) -> String:
 			if made.is_empty():
 				return "?"
 		13:
-			return _augment(item)
+			return _augment(item, more.get(13, {}), r)
 		11:
 			_pay(r)
 			main.call("_travel_world", COW_WORLD, Callable())
 			close()
 			return "Portal"
 	_pay(r)
-	if action == 8:
-		_take(int(item["gbid"]), 9)
-		for n in 9:
+	if action == 8:  # as many gems as the recipe's gem ingredient (9 when it names none, ours)
+		var gems_used := ingredient_quantity(r, 9) if ingredient_quantity(r, 9) > 0 else 9
+		_take(int(item["gbid"]), gems_used)
+		for n in gems_used:
 			main.call("add_carried", made)
 	elif action in [5, 6, 7]:
+		var stack := 0
+		for m: int in MATERIALS:
+			stack = maxi(stack, ingredient_quantity(r, 1, [m]) + ingredient_quantity(r, 10, [m]))
 		main.call("_take_from_bag", item, true)
-		main.call("add_carried", made, 100)
+		main.call("add_carried", made, stack if stack > 0 else 100)
 	elif action != 0 and not made.is_empty():
 		main.call("_take_from_bag", item, true)
 		main.call("add_carried", made)
@@ -469,50 +531,76 @@ func transmute(r: Dictionary, item: Dictionary) -> String:
 			String(main.call("_item_name", made)) if not made.is_empty() else String(main.call("_item_name", item))]
 
 
-## Augment Ancient Item: the legendary gem of the highest rank carried and three Flawless Royal gems of
-## the kind most carried (ours: which, as the window picks only the item) go; the item gains the kind's
-## attribute.
-func _augment(item: Dictionary) -> String:
+## Augment Ancient Item: the legendary gem chosen (`chosen`; none chosen: the highest rank carried,
+## ours) and the recipe's standard gems of the kind most carried (Flawless Royal or better, ours:
+## which, as the window picks only the item) go; the item gains the kind's attribute, 5 per rank of
+## the gem, replacing an earlier augment. The gem's rank must be at least 30 for a weapon or off-hand,
+## 40 for jewellery, 50 for armour; else nothing is used.
+func _augment(item: Dictionary, chosen: Dictionary = {}, r: Dictionary = {}) -> String:
 	var title := _recipe_title(13)
 	var ranks: Dictionary = main.get("current_hero").get("gem_ranks", {})
-	var gem := {}
-	for it: Dictionary in _carried_items():
-		if LegendaryGemsLib.is_legendary_gem(it) and (gem.is_empty()
-				or int(ranks.get(String(it["name"]), 0)) > int(ranks.get(String(gem["name"]), 0))):
-			gem = it
+	var gem: Dictionary = chosen if not chosen.is_empty() and _carried_items().has(chosen) else {}
+	if gem.is_empty():
+		for it: Dictionary in _carried_items():
+			if LegendaryGemsLib.is_legendary_gem(it) and (gem.is_empty()
+					or int(ranks.get(String(it["name"]), 0)) > int(ranks.get(String(gem["name"]), 0))):
+				gem = it
 	if gem.is_empty():
 		return "%s: %s" % [title, "potrzebny klejnot legendarny"]  # ours
+	var gem_rank := int(ranks.get(String(gem["name"]), 0))
+	var least := AUGMENT_RANK_ARMOR
+	if bool(main.call("_is_jewelry", item)):
+		least = AUGMENT_RANK_JEWELRY
+	elif (main.call("_slots_for", item) as Array).any(func(sl: int) -> bool: return sl == 3 or sl == 4):
+		least = AUGMENT_RANK_WEAPON
+	if gem_rank < least:
+		return "%s: %s %d / %d" % [title, "ranga klejnotu za niska", gem_rank, least]  # ours: the game's "jewel rank too low"
+	var royal_count := ingredient_quantity(r, 15) if ingredient_quantity(r, 15) > 0 else 3
 	var royal := {}  # the Flawless Royal gem most carried, three or more
 	for it: Dictionary in _carried_items():
 		var k := gem_kind(String(it.get("name", "")))
-		if AUGMENT_KINDS.has(k) and int(it.get("level", 0)) >= AUGMENT_GEM_LEVEL and count(int(it["gbid"])) >= 3 \
+		if AUGMENT_KINDS.has(k) and int(it.get("level", 0)) >= AUGMENT_GEM_LEVEL and count(int(it["gbid"])) >= royal_count \
 				and (royal.is_empty() or count(int(it["gbid"])) > count(int(royal["gbid"]))):
 			royal = it
 	var kind := gem_kind(String(royal.get("name", "")))
 	if royal.is_empty():
 		return "%s: %s" % [title, "potrzebne 3 bezbłędne królewskie klejnoty jednego rodzaju (rubin, szmaragd, topaz, ametyst)"]  # ours
-	var rank := int(ranks.get(String(gem["name"]), 0))
 	var made := item.duplicate()
-	made["augment"] = AUGMENT_PER_RANK * maxi(rank, 1)
+	made["augment"] = AUGMENT_PER_RANK * gem_rank
 	made["augment_stat"] = int(AUGMENT_KINDS[kind])
-	_take(int(royal["gbid"]), 3)
+	_take(int(royal["gbid"]), royal_count)
 	main.call("_take_from_bag", gem, false)
 	main.call("replace_item", item, made)
 	main.call("_save_hero")
 	return "%s: %s +%d" % [title, String(main.call("_item_name", made)), int(made["augment"])]
 
 
-## A legendary rolled for the hero's level among the rows `only` lets through: the drop pool's first,
-## else any item row that fits, enchanted.
-func _roll(only: Callable) -> Dictionary:
+## A legendary rolled at `at_level` (0: the hero's) among the rows `only` lets through (by their
+## legendary drop weight, else any); `ancient`: "" the drops' ancient chance, "crafted" the crafter's,
+## "never" none.
+func _roll(only: Callable, at_level := 0, ancient := "") -> Dictionary:
 	var loot: Object = main.get("loot")
-	var level := int(main.get("hero_level"))
-	var made: Dictionary = loot.call("legendary", level, only)
-	if made.is_empty():
-		var rows: Array = (loot.get("items") as Array).filter(func(row: Dictionary) -> bool:
-			return bool(loot.call("is_legendary", row)) and bool(loot.call("wearable", row)) and only.call(row))
-		if not rows.is_empty():  # a row the drops leave out (weight 0): rolled as it is
-			made = loot.call("rolled_legendary", rows.pick_random())
+	var level := at_level if at_level > 0 else int(main.get("hero_level"))
+	var rows: Array = (loot.get("items") as Array).filter(func(row: Dictionary) -> bool:
+		return bool(loot.call("is_legendary", row)) and bool(loot.call("wearable", row)) and only.call(row))
+	if rows.is_empty():
+		return {}
+	var total := 0
+	for row: Dictionary in rows:
+		total += maxi(int(row.get("legendary_weight", 0)), 0)
+	var pick: Dictionary = rows.pick_random()
+	if total > 0:
+		var left := randi() % total
+		for row: Dictionary in rows:
+			left -= maxi(int(row.get("legendary_weight", 0)), 0)
+			if left < 0:
+				pick = row
+				break
+	var kept: float = loot.get("rift_ancient_chance")
+	if ancient == "never":
+		loot.set("rift_ancient_chance", 0.0)
+	var made: Dictionary = loot.call("rolled_legendary", pick, level, ancient == "crafted")
+	loot.set("rift_ancient_chance", kept)
 	return made
 
 

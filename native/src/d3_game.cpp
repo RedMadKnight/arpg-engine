@@ -474,6 +474,9 @@ Dictionary D3Game::balance_info(const String &name) {
 			d["max_stack"] = it.max_stack;
 			d["cost"] = it.cost;
 			d["sell_override"] = it.sell_override;
+			d["cost_alt"] = it.cost_alt;  // the special currency's price (Blood Shards)
+			d["random_item_treasure"] = it.random_item_treasure == -1 || it.random_item_treasure == 0 ? String()
+					: from_latin1(path_of(d3::TREASURE_GROUP, "TreasureClass", "trs", it.random_item_treasure));
 			d["max_sockets"] = it.max_sockets;
 			d["enchant_cost"] = it.enchant_cost;
 			d["enchant_cost_x1"] = it.enchant_cost_x1;
@@ -892,6 +895,11 @@ Dictionary D3Game::monster_info(const String &name) {
 		treasure.push_back(from_latin1(t == -1 ? std::string() : path_of(d3::TREASURE_GROUP, "TreasureClass", "trs", t)));
 	}
 	out["treasure"] = treasure;
+	// a vendor's goods: its Inventory and Secondary Inventory treasure classes ("" for none)
+	out["inventory"] = from_latin1(m.inventory == -1 || m.inventory == 0 ? std::string()
+			: path_of(d3::TREASURE_GROUP, "TreasureClass", "trs", m.inventory));
+	out["secondary_inventory"] = from_latin1(m.secondary_inventory == -1 || m.secondary_inventory == 0 ? std::string()
+			: path_of(d3::TREASURE_GROUP, "TreasureClass", "trs", m.secondary_inventory));
 	Array summons;  // the actors its summoning powers bring ("" slots left out)
 	for (int32_t a : m.summon_actors) {
 		if (a != -1) {

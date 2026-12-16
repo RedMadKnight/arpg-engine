@@ -6,16 +6,21 @@
 ## +0x294 (-1: none). What each power does is the game's description of it
 ## (StringList\ItemPassivePowerDescriptions.stl, by the power's name, {VALUE1} its value); main.gd and
 ## this file do it where the engine has the like (see README). Ours: a gem's rank kept per hero and
-## kind (the engine's items carry none), one of each kind worn, the upgrade chance.
+## kind (the game keeps Jewel_Rank on each gem item; the engine's socketed gems are gbids only), one
+## of each kind worn.
 extends Node
 
 const PREFIX := "Unique_Gem_"
 const SECONDARY := "U"  # the secondary power: ItemPassive_Unique_Gem_001U_x1
 const ITEM_POWER_PASSIVE := 1288
-## The upgrade's chance (ours): sure at ten tiers above the rank, less by 4 points a tier below that.
-const UPGRADE_SURE_ABOVE := 10
-const UPGRADE_STEP := 0.04
-const UPGRADE_LEAST := 0.01
+## The upgrade's chance (the game's two tables, by d = rank - displayed tier): a gem at or above the
+## tier by d (0..5: ABOVE_TIER, 6..15: 0.01, 16 and more: 0); a gem below it by tier - rank (1..6:
+## 0.60, 7: 0.70, 8: 0.80, 9: 0.90, 10 and more: 1.0). A gem of rank UPGRADE_RANK_CAP or more: 0.
+const ABOVE_TIER := [0.60, 0.30, 0.15, 0.08, 0.04, 0.02]
+const ABOVE_TIER_FAR := 0.01      # d 6..15
+const ABOVE_TIER_NONE := 16       # d from here on: 0
+const BELOW_TIER := [0.60, 0.70, 0.80, 0.90, 1.0]  # tier - rank 6 (and less), 7, 8, 9, 10+
+const UPGRADE_RANK_CAP := 150
 ## Effects with numbers of the game's descriptions that are not in the gem's values.
 const POWERFUL_BONUS := 0.2      # 001: 20% increased damage
 const WREATH_CHANCE := 0.15      # 004: 15% chance on hit, 3 seconds
@@ -81,9 +86,23 @@ static func value_at(base: float, upgrade: float, rank: int) -> float:
 	return base + float(maxi(rank, 0)) * upgrade
 
 
-## The upgrade's chance at greater rift `tier` for a gem of `rank` (ours).
+## The upgrade's chance at greater rift `tier` (the displayed tier) for a gem of `rank`; a try
+## succeeds when a random number in [0, 1) is at most this.
 static func upgrade_chance(tier: int, rank: int) -> float:
-	return clampf(1.0 - UPGRADE_STEP * float(rank + UPGRADE_SURE_ABOVE - tier), UPGRADE_LEAST, 1.0)
+	if rank >= UPGRADE_RANK_CAP:
+		return 0.0
+	var d := rank - tier
+	if d >= 0:
+		if d < ABOVE_TIER.size():
+			return float(ABOVE_TIER[d])
+		return ABOVE_TIER_FAR if d < ABOVE_TIER_NONE else 0.0
+	return float(BELOW_TIER[clampi(-d - 6, 0, BELOW_TIER.size() - 1)])
+
+
+## The tries after a greater rift that succeeded: the tier's JewelUpgradeCharges, and the bonus ones
+## (+1 an empowered rift, +1 no death in it), spent first. [normal, bonus].
+static func upgrade_tries(charges: int, empowered: bool, deaths: int) -> Vector2i:
+	return Vector2i(maxi(charges, 0), (1 if empowered else 0) + (1 if deaths <= 0 else 0))
 
 
 ## Whether `rank` can go one higher (a highest rank of -1 or 0: none).

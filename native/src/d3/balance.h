@@ -153,6 +153,9 @@ struct Item {
 	int32_t bonus_affixes = 0, legendary_weight = 0;
 	int32_t max_stack = 0;  // +0x44: how many share one place (0 or 1: none)
 	int32_t cost = 0, sell_override = 0;  // +0x48 Cost, +0x54 SellOverrideCost (gold)
+	// +0x4C CostAlt: the price in a vendor's special currency (Kadala's Blood Shards); +0x84
+	// RandomItemTreasureClass (group 52, -1 none): a mystery item's roll (d3sno ItemDefinition)
+	int32_t cost_alt = 0, random_item_treasure = -1;
 	int32_t bonus_major = 0, bonus_minor = 0;  // +0x38, +0x3C: random primary and secondary affixes
 	int32_t affix_level = 0;  // +0x30 AffixLevel: the affix level bonus over the item's level
 	int32_t legendary_families[6] = { -1, -1, -1, -1, -1, -1 };
@@ -320,6 +323,9 @@ struct Monster {
 	// its flee roll when an ally dies near it (Switch): chance (+0x3B4, 0..1), cooldown min (+0x3B8,
 	// seconds) and its random extra (+0x3BC); 0 in a shorter record.
 	float flee_chance = 0, flee_cooldown = 0, flee_cooldown_delta = 0;
+	// a vendor's goods (d3sno layouts nx monster): Inventory +0x3D0 and Secondary Inventory +0x3D4
+	// treasure classes (group 52, -1 none)
+	int32_t inventory = -1, secondary_inventory = -1;
 	// its summons (Switch): per cast (+0x3C0), lifetime in seconds (+0x3C4), most alive at once
 	// (+0x3C8) and in all (+0x3CC), and up to six summoned actors (+0x414, group 1, -1 none)
 	int32_t summon_per_cast = 0, summon_max_alive = 0, summon_max_total = 0;

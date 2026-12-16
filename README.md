@@ -933,20 +933,24 @@ UI_Panel_Crafter_Mystic_ItemComplete, the tabs' UI_Panel_Crafting_TabMenu and th
 Object_A1_Blacksmith_Hammer at the anvil.
 
 **Durability, repair, plans and transmogrification.** An item's durability is its Base Durability
-(item +0x64) times the globals' nDurabilityScaleFactor (`Globals\globals.glo`, 10). Each blow the hero
-strikes wears its weapon by 1, each blow it takes wears one worn piece of armour by 1, and dying costs
-every worn item a tenth (all three ours). The tooltip and the repair list show the points over the
-scale factor, rounded up (Leoric's Crown 250 / 250; ours: the scale lets a blow wear a fraction of a
-shown point). A broken item gives nothing (no armour, no attributes; a
-broken weapon strikes as bare hands) until the blacksmith's Repair tab mends it: the points lost times
-flRepairCostScalar (0.02; flRepairCostScalarHighLevel 0.06 from item level 60, our reading) times the
-item's level (ours), one item (UI_Panel_Crafting_Repair) or all (UI_Repair_All). A plan or design
+(item +0x64) times the globals' nDurabilityScaleFactor (`Globals\globals.glo`, 10). When the hero
+deals or takes damage, at most once per the globals' durability loss frequency (60 s by default),
+every worn item loses one raw point (from hero level 10); dying costs every worn item a tenth (ours).
+The tooltip and the repair list show the raw points integer-divided by the scale factor (Leoric's
+Crown 250 / 250). A broken item gives nothing (no armour, no attributes; a
+broken weapon strikes as bare hands) until the blacksmith's Repair tab mends it. An item is
+repairable when its shown durability is below its shown maximum; the cost is floor(0.5 + its buy
+price without markup or sockets x the shown share lost x flRepairCostScalar, blended towards
+flRepairCostScalarHighLevel from item level 50 to 58), at least 1, one item (UI_Panel_Crafting_Repair)
+or all (UI_Repair_All). A plan or design
 (an item with RecipeToGrant or TransmogsToGrant) used from the backpack teaches its recipes (the
 recipes flagged 1 are offered only once learned) and unlocks its looks (INV_CraftingPlan_* sounds).
 An item worn unlocks its own look unless flagged CannotUnlockTransmog; the mystic's Transmogrify tab
 gives a worn item (not flagged CannotBeTransmogged) another unlocked look of the same kind, from the
 look's TransmogUnlockCrafterLevel, for the item's TransmogCost (X1_UI_Panel_Mystic_Transmog); the
-hero is dressed in the looks. Wear, looks and learned recipes are saved with the hero. A legendary
+hero is dressed in the looks. Wear is saved with the hero; the artisans' levels, the learned recipes and
+the looks are the account's per game mode (kept in the stash file's partitions, each hero's earlier own data
+merged in once). A legendary
 that a monster drops falls unidentified. (An item's tooltip names its type in the game's words:
 `StringList\ItemTypeNames.stl` by the type's name or its nearest parent's, "Hełm" for GenericHelm.)
 Its tooltip shows its name, type, armour or damage and

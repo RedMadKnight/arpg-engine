@@ -14,7 +14,8 @@ const LEGENDARY_MULTIPLIERS := 17  # by difficulty: Normal, Hard, Expert, Master
 ## GlobalDefinition: name -> [offset, is a float]
 const DEFINITION := {
 	"sell_price_percent": [56, true], "repair_cost": [80, true], "repair_cost_high_level": [84, true],
-	"durability_scale": [88, false], "items_damaged_threshold": [92, true], "minimap_reveal_radius": [104, true],
+	"durability_scale": [88, false], "items_damaged_threshold": [92, true],
+	"enchant_crafted_cost_scalar": [96, true], "minimap_reveal_radius": [104, true],
 	"monster_crit_damage": [120, true], "player_crit_damage": [124, true],
 	"health_potion_heal_percent": [496, true], "rest_xp_bonus_percent": [516, true],
 	"loot_run_xp_percent": [528, true], "tiered_loot_run_xp_percent": [532, true],

@@ -1,23 +1,46 @@
 ## The town's stash (Player_Shared_Stash, gizmo Shared Stash): clicked, it opens at the left with
-## the inventory at the right beside it. It is the account's, shared by all its heroes, and kept in
-## user://stash.json beside the heroes folder (ours: the game keeps it on its servers). It has TABS
-## tabs of COLUMNS x ROWS cells; items are held and put as in the backpack (inventory.gd): a press
-## picks one up, it goes where the button is let go (a stash cell, the backpack, a slot of the doll);
-## a short click sends it to the backpack, a right click on a carried item sends that to the stash.
-## It closes with Esc, its Close button, or when the hero walks away.
-## The entries are saved as the hero's carried items are (gbid, affixes and seed, gems, count, place).
+## the inventory at the right beside it. It is the account's, one per game mode (the account save's
+## partitions: "normal" and "hardcore"), shared by the mode's heroes, and kept in user://stash.json
+## beside the heroes folder (ours: the game keeps it in account.dat). Each partition holds its stash
+## (Shared_Stash_Slots cells, its items) and the artisans' data (artisan.gd: levels, learned recipes,
+## looks). The stash is one grid 7 wide of TABS tabs of COLUMNS x ROWS cells; only the first
+## Shared_Stash_Slots cells counted row by row from tab 1's top left hold items, the rest are shown
+## locked, and a tab is shown once it has an open cell. A new partition has START_SLOTS cells; each
+## purchase with gold adds SLOTS_STEP (straight to the most when fewer than SLOTS_STEP would be left),
+## its price by the cells owned (purchase_cost). Items are held and put as in the backpack
+## (inventory.gd): a press picks one up, it goes where the button is let go (a stash cell, the
+## backpack, a slot of the doll); a short click sends it to the backpack, a right click on a carried
+## item sends that to the stash. It closes with Esc, its Close button, or when the hero walks away.
+## The entries are saved as the hero's carried items are (gbid, affixes and seed, gems, count, place,
+## the item's state). A file of the earlier form (one stash, {"tabs": [3 tabs]}, all 210 cells open)
+## is read as the normal partition with OLD_SLOTS cells, and kept as stash.json.old when first
+## written anew.
 extends PanelContainer
 
-const TABS := 3
+const TABS := 5                # the console's most
 const COLUMNS := 7
 const ROWS := 10
+const TAB_CELLS := COLUMNS * ROWS
+const MAX_SLOTS := TABS * TAB_CELLS
+const START_SLOTS := 20
+const SLOTS_STEP := 20
+const OLD_SLOTS := 3 * TAB_CELLS  # an earlier stash file's open cells (3 tabs, all open)
+## The gold a purchase costs by the cells owned (ours: the globals' stash prices are not read): under
+## 60 the stash slots cost, then a tab cost for each 40 cells (60-99, 100-139, ... 220 and more).
+const SLOTS_COST := 10000
+const TAB_COSTS := [50000, 100000, 200000, 300000, 400000]
+const MODES := ["normal", "hardcore"]
 const TOO_FAR := 30.0
 const FILE := "stash.json"
 const HeroesLib := preload("res://viewer/heroes.gd")
 
 var main: Node = null
 var chest: Node3D = null
-var tabs: Array = []  # per tab: [{"item", "x", "y", "tall", "count"}]
+var tabs: Array = []  # the shown partition's, per tab: [{"item", "x", "y", "tall", "count"}]
+var parts := {}       # mode -> {"slots", "tabs", "crafters"} (and any other key kept as read)
+var mode := "normal"
+var migrated := false  # read from a file of the earlier form
+var buy_button: Button = null
 var tab := 0
 var title: Label
 var tabs_row: HBoxContainer
@@ -31,7 +54,7 @@ var window: Control = self  # what counts as the window
 var cell_px := 40.0         # one cell: the backpack's, or the game grid's on its window
 const UiDialogLib := preload("res://viewer/ui_dialog.gd")
 const TAB_FRAMES := "UI:Tab_Stash0%d_%s"
-const DIALOG_SKIP := ["tabs", "tab_4", "tab_5", "tab_highlight", "stash_pages", "button_purchase", "IconPicker",
+const DIALOG_SKIP := ["tabs", "tab_highlight", "stash_pages", "button_purchase", "IconPicker",
 		"NewStashSlot_Tab_1", "NewStashSlot_Tab_2", "NewStashSlot_Tab_3"]
 
 
@@ -58,20 +81,21 @@ func _ready() -> void:
 	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	note.add_theme_font_size_override("font_size", 13)
 	box.add_child(note)
+	buy_button = Button.new()
+	buy_button.pressed.connect(buy_slots)
+	box.add_child(buy_button)
 	close_button = Button.new()
 	close_button.text = "Close"
 	close_button.pressed.connect(close_stash)
 	box.add_child(close_button)
-	for i in TABS:
-		tabs.append([])
 
 
 func _cell_px() -> float:
 	return cell_px  # the backpack's cell (inventory.gd CELL), or the game grid's
 
 
-## The game's stash window in place of ours: its title, its first three tabs, and our cells on its
-## grid of 7 by 10 (button_stash).
+## The game's stash window in place of ours: its title, its tabs (those with an open cell), our cells
+## on its grid of 7 by 10 (button_stash) and our purchase button under it.
 func _use_dialog() -> bool:
 	if dialog != null:
 		return true
@@ -98,6 +122,8 @@ func _use_dialog() -> bool:
 	var stash_button: Control = dialog.node("button_stash")
 	if stash_button != null:
 		stash_button.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	(buy_button.get_parent() as Node).remove_child(buy_button)  # under the grid (ours: the game's purchase button is left out)
+	dialog.place(buy_button, Rect2(r.position.x, r.end.y + 4, r.size.x, 24))
 	for i in TABS:
 		var t: Control = dialog.node("tab_%d" % (i + 1))
 		if t == null:
@@ -119,6 +145,7 @@ func _word(english: String) -> String:
 
 func open_stash(who: Node3D) -> void:
 	load_stash()
+	use_mode(bool((main.get("current_hero") as Dictionary).get("hardcore", false)))
 	chest = who
 	title.text = _word("Stash")
 	close_button.text = _word("Close")
@@ -148,15 +175,21 @@ func refresh() -> void:
 	if not visible:
 		return
 	var game := _use_dialog()
+	tab = mini(tab, tabs_open() - 1)
 	if game:
 		dialog.set_text("title", _word("Stash"))
 		for i in TABS:
 			var t := dialog.node("tab_%d" % (i + 1)) as TextureRect
 			if t != null:
+				t.visible = i < tabs_open()
 				t.texture = UiDialogLib.frame(TAB_FRAMES % [mini(i + 1, 3), "Selected" if i == tab else "Unselected"])
+	var next := next_slots()
+	buy_button.visible = next > slots()
+	buy_button.text = "+%d  (%d %s)" % [next - slots(), purchase_cost(slots()), _word("Gold")]
+	buy_button.disabled = int(main.get("gold")) < purchase_cost(slots())
 	for c in tabs_row.get_children():
 		c.queue_free()
-	for i in (0 if game else TABS):
+	for i in (0 if game else tabs_open()):
 		var b := Button.new()
 		b.text = "%s %d" % [_word("Stash"), i + 1]
 		b.toggle_mode = true
@@ -176,6 +209,8 @@ func refresh() -> void:
 				var st := empty.get_theme_stylebox("panel") as StyleBoxFlat
 				if st != null:
 					st.border_color = Color(0.32, 0.24, 0.15, 0.45)
+			if not cell_open(tab, Vector2i(x, y)):  # a locked cell (not yet bought)
+				empty.modulate = Color(0.25, 0.25, 0.25, 0.9)
 			grid.add_child(empty)
 	for e: Dictionary in tabs[tab]:
 		var cell: Panel = inv.call("_cell", Vector2(int(e["x"]), int(e["y"])) * px, Vector2(px, px * (2 if bool(e["tall"]) else 1)))
@@ -222,15 +257,69 @@ func _in_way(c: Vector2i, tall: bool, self_entry: Dictionary) -> Array:
 
 
 func _fits(c: Vector2i, tall: bool) -> bool:
-	return c.x >= 0 and c.y >= 0 and c.x < COLUMNS and c.y + (1 if tall else 0) < ROWS
+	return c.x >= 0 and c.y >= 0 and c.x < COLUMNS and c.y + (1 if tall else 0) < ROWS and cell_open(tab, c) \
+			and (not tall or cell_open(tab, c + Vector2i(0, 1)))
 
 
-func _first_free(tall: bool) -> Vector2i:
-	for x in COLUMNS:
+## Whether cell `c` of tab `t` is one of the Shared_Stash_Slots cells (index row x 7 + column over
+## the whole grid, tab after tab).
+func cell_open(t: int, c: Vector2i) -> bool:
+	return (t * ROWS + c.y) * COLUMNS + c.x < slots()
+
+
+func slots() -> int:
+	return int((parts.get(mode, {}) as Dictionary).get("slots", START_SLOTS))
+
+
+## The tabs shown: each with at least one open cell.
+func tabs_open() -> int:
+	return clampi(ceili(float(slots()) / TAB_CELLS), 1, TABS)
+
+
+## The cells after the next purchase: SLOTS_STEP more, the most when fewer than SLOTS_STEP would be left.
+static func slots_after(owned: int) -> int:
+	var next := owned + SLOTS_STEP
+	return MAX_SLOTS if MAX_SLOTS - next < SLOTS_STEP else mini(next, MAX_SLOTS)
+
+
+func next_slots() -> int:
+	return slots_after(slots()) if slots() < MAX_SLOTS else slots()
+
+
+## The gold the next purchase costs with `owned` cells: under 60 SLOTS_COST, then TAB_COSTS by 40.
+static func purchase_cost(owned: int) -> int:
+	if owned < 60:
+		return SLOTS_COST
+	return int(TAB_COSTS[clampi((owned - 60) / 40, 0, TAB_COSTS.size() - 1)])
+
+
+## Buys cells with gold (taken first; nothing when the hero cannot pay).
+func buy_slots() -> bool:
+	var cost := purchase_cost(slots())
+	if slots() >= MAX_SLOTS or int(main.get("gold")) < cost:
+		note.text = _word("Not enough gold.")
+		return false
+	main.set("gold", int(main.get("gold")) - cost)
+	parts[mode]["slots"] = next_slots()
+	save_stash()
+	main.call("_save_hero")
+	main.call("artisan_done")  # the gold shown again
+	refresh()
+	return true
+
+
+## The first free place in the shown tab, else (when `any_tab`) the first tab with one (made the shown
+## tab): row by row, as the game places items.
+func _first_free(tall: bool, any_tab := false) -> Vector2i:
+	var shown := tab
+	for t in ([tab] + range(tabs_open()) if any_tab else [tab]):
+		tab = t
 		for y in ROWS:
-			var c := Vector2i(x, y)
-			if _fits(c, tall) and _in_way(c, tall, {}).is_empty():
-				return c
+			for x in COLUMNS:
+				var c := Vector2i(x, y)
+				if _fits(c, tall) and _in_way(c, tall, {}).is_empty():
+					return c
+	tab = shown
 	return Vector2i(-1, -1)
 
 
@@ -247,7 +336,7 @@ func put(item: Dictionary, c := Vector2i(-1, -1)) -> bool:
 			count = int(e.get("count", 1))
 			tall = bool(e["tall"])
 	if not _fits(c, tall) or not _in_way(c, tall, {}).is_empty():
-		c = _first_free(tall)
+		c = _first_free(tall, true)
 	if c.x < 0:
 		note.text = _word("Not enough Inventory space to complete this operation.")
 		return false
@@ -308,47 +397,103 @@ func _path() -> String:
 	return file_override if not file_override.is_empty() else HeroesLib.dir.get_base_dir().path_join(FILE)
 
 
-func load_stash() -> void:
-	if loaded or main == null:
-		return
-	loaded = true
-	tabs.clear()
+## The shown partition: the normal or the hardcore one (made when missing).
+func use_mode(hardcore: bool) -> void:
+	load_stash()
+	mode = "hardcore" if hardcore else "normal"
+	tabs = partition(hardcore)["tabs"]
+
+
+## A game mode's partition of the account: {"slots", "tabs", "crafters", ...}.
+func partition(hardcore: bool) -> Dictionary:
+	load_stash()
+	var key := "hardcore" if hardcore else "normal"
+	if not parts.has(key):
+		parts[key] = _new_partition(START_SLOTS)
+	return parts[key]
+
+
+static func _new_partition(open_cells: int) -> Dictionary:
+	var empty: Array = []
 	for i in TABS:
-		tabs.append([])
-	var f := FileAccess.open(_path(), FileAccess.READ)
-	if f == null:
-		return
-	var data: Variant = JSON.parse_string(f.get_as_text())
-	if not data is Dictionary:
-		return
-	var saved: Array = (data as Dictionary).get("tabs", [])
+		empty.append([])
+	return {"slots": open_cells, "tabs": empty, "crafters": {}}
+
+
+## Saved entries (gbid, place, count, affixes, seed, gems, state) as stash entries.
+func _read_tabs(saved: Array) -> Array:
+	var out: Array = []
+	for i in TABS:
+		out.append([])
 	for i in mini(saved.size(), TABS):
+		if not saved[i] is Array:
+			continue
 		for s: Variant in saved[i]:
 			if not s is Dictionary:
 				continue
 			var item: Dictionary = main.call("_saved_item", s)
 			if item.is_empty():
 				continue
-			(tabs[i] as Array).append({"item": item, "x": int(s.get("x", 0)), "y": int(s.get("y", 0)),
+			(out[i] as Array).append({"item": item, "x": int(s.get("x", 0)), "y": int(s.get("y", 0)),
 					"tall": bool(s.get("tall", false)) and main.get("inventory_panel").call("is_tall", item),
 					"count": maxi(1, int(s.get("count", 1)))})
+	return out
+
+
+func load_stash() -> void:
+	if loaded or main == null:
+		return
+	loaded = true
+	parts = {}
+	var f := FileAccess.open(_path(), FileAccess.READ)
+	var data: Variant = JSON.parse_string(f.get_as_text()) if f != null else null
+	if data is Dictionary and (data as Dictionary).has("tabs") and not (data as Dictionary).has("normal"):
+		migrated = true  # the earlier form: one stash, 3 tabs all open
+		parts["normal"] = _new_partition(OLD_SLOTS)
+		parts["normal"]["tabs"] = _read_tabs((data as Dictionary).get("tabs", []))
+	elif data is Dictionary:
+		for key: String in MODES:
+			var p: Variant = (data as Dictionary).get(key)
+			if not p is Dictionary:
+				continue
+			var part: Dictionary = (p as Dictionary).duplicate()
+			part["slots"] = clampi(int(part.get("slots", START_SLOTS)), START_SLOTS, MAX_SLOTS)
+			part["tabs"] = _read_tabs(part.get("tabs", []) if part.get("tabs") is Array else [])
+			if not part.get("crafters") is Dictionary:
+				part["crafters"] = {}
+			parts[key] = part
+	tabs = partition(mode == "hardcore")["tabs"]
+
+
+static func _saved_entry(e: Dictionary, state_keys: Array) -> Dictionary:
+	var item: Dictionary = e["item"]
+	var s := {"gbid": int(item.get("gbid", 0)), "x": e["x"], "y": e["y"], "tall": e["tall"]}
+	if int(e.get("count", 1)) > 1:
+		s["count"] = int(e["count"])
+	if item.has("affixes"):
+		s["affixes"] = item["affixes"]
+		s["seed"] = int(item.get("seed", 0))
+	if item.has("gems"):
+		s["gems"] = item["gems"]
+	for k: String in state_keys:  # the artisans' work on it, its wear (main.gd ITEM_STATE_KEYS)
+		if item.has(k):
+			s[k] = int(item[k])
+	return s
 
 
 func save_stash() -> void:
 	if not loaded or main == null:
 		return
-	var out: Array = []
-	for t: Array in tabs:
-		out.append(t.map(func(e: Dictionary) -> Dictionary:
-			var s := {"gbid": int(e["item"].get("gbid", 0)), "x": e["x"], "y": e["y"], "tall": e["tall"]}
-			if int(e.get("count", 1)) > 1:
-				s["count"] = int(e["count"])
-			if e["item"].has("affixes"):
-				s["affixes"] = e["item"]["affixes"]
-				s["seed"] = int(e["item"].get("seed", 0))
-			if e["item"].has("gems"):
-				s["gems"] = e["item"]["gems"]
-			return s))
+	var keys: Array = main.get("ITEM_STATE_KEYS")
+	var out := {"version": 2}
+	for key: String in parts:
+		var part: Dictionary = (parts[key] as Dictionary).duplicate()
+		part["tabs"] = (parts[key]["tabs"] as Array).map(func(t: Array) -> Array:
+			return t.map(func(e: Dictionary) -> Dictionary: return _saved_entry(e, keys)))
+		out[key] = part
+	if migrated and FileAccess.file_exists(_path()) and not FileAccess.file_exists(_path() + ".old"):
+		DirAccess.copy_absolute(ProjectSettings.globalize_path(_path()), ProjectSettings.globalize_path(_path() + ".old"))  # the earlier form kept once
+	migrated = false
 	var f := FileAccess.open(_path(), FileAccess.WRITE)
 	if f != null:
-		f.store_string(JSON.stringify({"tabs": out}, "\t"))
+		f.store_string(JSON.stringify(out, "\t"))

@@ -5,18 +5,33 @@
 ##  - the jeweler: Crafting (the gem combines of RecipesJeweler.gam), Remove Gem, Train;
 ##  - the mystic: Enchant, Train.
 ## A recipe (RecipeEntry: crafter, level, gold cost, ingredients) makes the item its .rcp names
-## (tSpecificItem: the item, its fixed affixes, random affixes added). The artisan's level starts at 1;
+## (tSpecificItem: the item, its fixed affixes, random affixes added): rolled at the item's Crafter
+## Required Level (else its item level); a legendary as a crafted one (the crafter's ancient chance from
+## crafted level 70, its fixed affixes upranked), others with the fixed and random affixes split into
+## major and minor as loot does; flagged crafted, its look unlocked, into the backpack or on the ground.
+## The levels, learned recipes and looks are the account's per game mode (main.gd account_crafters).
+## Reagents are counted and taken from the backpack and the stash together. The artisan's level starts at 1;
 ## each Train row (level 0, "<artisan>_Train_LevelN", its cost) raises it by one; a recipe is offered
 ## from its level on; those flagged 1 only once the hero has learned them from a plan or design (an
 ## item whose RecipeToGrant names them, used from the backpack; our reading of the flags: 2 taught by
 ## training, 0 known from the start, 1 learned from a plan). The blacksmith also repairs (main.gd
-## repair_cost: the points lost, the globals' repair scalar, the item's level); the mystic also
+## repair_cost: the item's buy price, the share lost, the globals' repair scalars); the mystic also
 ## transmogrifies (an item shows another look the hero has unlocked, of the same kind, from the
-## look's TransmogUnlockCrafterLevel on, for the item's TransmogCost; "Default" puts its own back). Salvage gives the ItemSalvageLevels row of
-## the item's level (its quality's treasure class rolled). Enchanting replaces one affix of an item
-## (always the same one, once chosen) by one of two rolled for it, or keeps it; it costs the item's
-## EnchantAffixCostX1 gold times the use count's multiplier (x1_EnchantItemAffixUseCountCostScalars)
-## and its X1 enchant ingredients. The levels and use counts are the hero's (saved).
+## look's TransmogUnlockCrafterLevel on, for the item's TransmogCost; "Default" puts its own back).
+## Salvage (salvage): the item's own salvage treasure class for its quality (a legendary's: its
+## normal one), else the ItemSalvageLevels row of its level requirement; rolled once per stack unit,
+## an ancient's AncientSalvageMultiplier times; the gems in it back to the backpack. Refused: items
+## without the CanSalvage flag, bought from a vendor, quest items. Salvage all (normal, magic or rare)
+## skips legendaries, transmogrified items and items with gems in them.
+## Enchanting (enchant): an identified rare or legendary item (not a gem) replaces one of its affixes
+## not inherent to it (always the same one, once chosen) by one of two rolled for it, or keeps it. The
+## two come from the affixes of the same group (major or minor) as the one replaced, none of the
+## families of the item's other affixes; the one replaced may come back; the second differs in
+## family from the first. It costs the item's EnchantAffixCost (X1 for a level requirement above 60)
+## x the Experience table's GoldCostLevelScalar at the item's level x the use count's multiplier
+## (x1_EnchantItemAffixUseCountCostScalars at uses + 1, interpolated) x the globals'
+## EnchantCraftedItemCostScalar for a crafted item, and its enchant ingredients (X1 above 60), paid
+## when the offers are made. The levels and use counts are the hero's (saved).
 ##
 ## The artisan steps up to the counter when the window opens (Selling Idle Intro, then Selling Idle
 ## held), works when a service is done (the blacksmith's hammer, the others' Use emote) and steps back
@@ -39,7 +54,13 @@ const TABS := {0: ["Crafting", "Salvage", "Repair", "Train"], 1: ["Crafting", "R
 		2: ["Enchant", "Transmogrify", "Train"]}
 const START_LEVEL := 1
 const SALVAGE_LEVELS := "GameBalance\\ItemSalvageLevels.gam"
+const FLAG_CAN_SALVAGE := 1 << 18      # ItemDefinition flags (d3sno order: CanSalvage)
+const ANCIENT_SALVAGE_MULTIPLIER := 3  # the globals' built-in default (server block 0x354, not read)
 const ENCHANT_SCALARS := "GameBalance\\x1_EnchantItemAffixUseCountCostScalars.gam"
+const EXPERIENCE_TABLE := "GameBalance\\ExperienceTable.gam"
+const GOLD_COST_LEVEL_AT := 0x1D0  # ExperienceLevel GoldCostLevelScalar (d3sno), rows as loot.gd reads them
+const ENCHANT_X1_ABOVE := 60       # a level requirement above this: the X1 cost and ingredients
+const LootLib := preload("res://viewer/loot.gd")
 const SOUND_TAB := "UI_Panel_Crafting_TabMenu"
 const SOUND_CRAFT := "UI_Panel_Crafting_CraftItem"
 const SOUND_DONE := {0: "UI_Panel_Crafting_ItemComplete", 1: "UI_Panel_Crafting_ItemComplete", 2: "UI_Panel_Crafter_Mystic_ItemComplete"}
@@ -59,6 +80,7 @@ var tab := 0
 var recipes := {}         # crafter -> [RecipeEntry rows]
 var salvage_rows: Array = []
 var enchant_scalars: Array = []
+var gold_cost_scalars := PackedFloat32Array()  # by level from 1: GoldCostLevelScalar
 var enchanting: Dictionary = {}  # the item picked to enchant
 var offers: Array = []           # [old affix, new, new] while choosing
 var title: Label
@@ -221,15 +243,27 @@ func _process(_delta: float) -> void:
 # --- the hero's artisans ---
 
 func level() -> int:
-	var levels: Dictionary = (main.get("current_hero") as Dictionary).get("artisans", {})
-	return int(levels.get(str(crafter), START_LEVEL))
+	var levels: Dictionary = (main.call("account_crafters") as Dictionary).get("levels", {})
+	return maxi(int(levels.get(str(crafter), START_LEVEL)), START_LEVEL)
 
 
 func _set_level(n: int) -> void:
-	var hero: Dictionary = main.get("current_hero")
-	var levels: Dictionary = hero.get("artisans", {})
+	var levels: Dictionary = (main.call("account_crafters") as Dictionary).get("levels", {})
 	levels[str(crafter)] = n
-	hero["artisans"] = levels
+	var hero: Dictionary = main.get("current_hero")  # the hero's copy too (its earlier form)
+	var own: Dictionary = hero.get("artisans", {})
+	own[str(crafter)] = n
+	hero["artisans"] = own
+	_save_stash()
+
+
+func _stash() -> Object:
+	return main.get("stash_panel")
+
+
+func _save_stash() -> void:
+	if _stash() != null:
+		_stash().call("save_stash")
 
 
 func _recipes() -> Array:
@@ -241,10 +275,15 @@ func _recipes() -> Array:
 
 ## The Train rows in order: the cost of going from level N to N+1 is the row "..._Train_LevelN".
 func _train_cost(from_level: int) -> int:
+	var r := _train_row(from_level)
+	return int(r["cost"]) if not r.is_empty() else -1
+
+
+func _train_row(from_level: int) -> Dictionary:
 	for r: Dictionary in _recipes():
 		if int(r["level"]) == 0 and String(r["name"]).to_lower().ends_with("_train_level%d" % from_level):
-			return int(r["cost"])
-	return -1
+			return r
+	return {}
 
 
 func _offered_recipes() -> Array:
@@ -252,7 +291,8 @@ func _offered_recipes() -> Array:
 	var out: Array = []
 	for r: Dictionary in _recipes():
 		if int(r["level"]) < 1 or int(r["level"]) > level() \
-				or (int(r["flags"]) == 1 and not (main.get("current_hero") as Dictionary).get("recipes", []).has(int(r["gbid"]))) or String(r["recipe"]).is_empty():
+				or (int(r["flags"]) == 1 and not ((main.call("account_crafters") as Dictionary).get("recipes", []) as Array).has(int(r["gbid"]))) \
+				or String(r["recipe"]).is_empty():
 			continue
 		var info: Dictionary = _g().call("recipe_info", r["recipe"])
 		if not by.has(int(info.get("item", -1))):
@@ -266,20 +306,55 @@ func _offered_recipes() -> Array:
 
 # --- what the hero has ---
 
+## The stash entries of the hero's game mode (its partition's tabs).
+func _stash_entries() -> Array:
+	var out: Array = []
+	if _stash() == null:
+		return out
+	var part: Dictionary = _stash().call("partition", bool((main.get("current_hero") as Dictionary).get("hardcore", false)))
+	for t: Array in part.get("tabs", []):
+		out.append_array(t)
+	return out
+
+
+## How many of an item the hero has: the backpack's and the stash's.
 func _count(gbid: int) -> int:
 	var n := 0
-	for e: Dictionary in main.get("carried"):
+	for e: Dictionary in main.get("carried") + _stash_entries():
 		if int(e["item"].get("gbid", -1)) == gbid:
 			n += int(e.get("count", 1))
 	return n
 
 
+## Takes `quantity` of an item: from the backpack's stacks first, then the stash's.
 func _take(gbid: int, quantity: int) -> void:
-	for i in quantity:
+	var left := quantity
+	while left > 0:
+		var found := false
 		for e: Dictionary in main.get("carried"):
 			if int(e["item"].get("gbid", -1)) == gbid:
 				main.call("_take_from_bag", e["item"], false)
+				left -= 1
+				found = true
 				break
+		if found:
+			continue
+		var part: Dictionary = _stash().call("partition", bool((main.get("current_hero") as Dictionary).get("hardcore", false))) \
+				if _stash() != null else {}
+		for t: Array in part.get("tabs", []):
+			for e: Dictionary in t:
+				if not found and int(e["item"].get("gbid", -1)) == gbid:
+					if int(e.get("count", 1)) > 1:
+						e["count"] = int(e["count"]) - 1
+					else:
+						t.erase(e)
+					left -= 1
+					found = true
+					break
+		if not found:
+			break
+	if left < quantity and _stash() != null:
+		_save_stash()
 
 
 func _has_all(ingredients: Array) -> bool:
@@ -558,13 +633,21 @@ func _dress_train(d: Control) -> void:
 
 ## The Salvage page's button: every normal (white) wearable item carried, salvaged.
 func salvage_normal() -> void:
-	var loot := _loot()
+	salvage_all(0)
+
+
+## Salvage all of a quality (0 normal, 1 magic, 2 rare; never legendaries): every carried item of it
+## that can be salvaged, not transmogrified and with no gem in it.
+func salvage_all(quality: int) -> void:
 	var done := 0
 	for item: Dictionary in _carried_items(func(it: Dictionary) -> bool:
-			return loot.call("wearable", it) and not loot.call("is_quest", it) and int(it.get("quality", 0)) == 0):
-		if salvage(item):
+			return int(it.get("quality", 0)) == quality and quality < 3 and salvage_refusal(it).is_empty() \
+					and not it.has("look") and (it.get("gems", []) as Array).is_empty()):
+		if salvage(item, false):
 			done += 1
 	note.text = "%s: %d" % [_word("Salvage"), done]
+	if done > 0:
+		_work(SOUND_SALVAGE)
 	refresh()
 
 
@@ -645,26 +728,62 @@ func _show_recipes() -> void:
 				func() -> void: craft(r, pair[1]))
 
 
-## Makes a recipe's item: its fixed affixes and its random ones rolled, into the backpack.
+## Makes a recipe's item at its crafted level (Crafter Required Level, else its item level): a
+## legendary rolled as a crafted one (its own families and random affixes, ancient at the crafter's
+## chance from level 70) with the recipe's fixed affixes added, upranked; another item with the fixed
+## affixes and the random ones (the recipe's count + 0..delta), the total split into major and minor
+## as loot does, the fixed ones counted against it. Flagged crafted, its look unlocked; into the
+## backpack, else on the ground at the hero.
 func craft(r: Dictionary, info: Dictionary) -> bool:
 	var loot := _loot()
 	var row: Dictionary = (loot.get("by_gbid") as Dictionary).get(int(info.get("item", -1)), {})
 	if row.is_empty():
 		return false
-	var fixed: Array = Array(info.get("affixes", [])).filter(func(a: int) -> bool:
-		return (loot.get("affix_by_gbid") as Dictionary).has(a))
-	var families := {}
-	for a: int in fixed:
-		families[int(loot.get("affix_by_gbid")[a]["family"])] = true
+	var by_affix: Dictionary = loot.get("affix_by_gbid")
+	var fixed: Array = Array(info.get("affixes", [])).filter(func(a: int) -> bool: return by_affix.has(a))
+	var crafted_level := int(row["crafter_level"]) if int(row.get("crafter_level", 0)) > 0 else maxi(1, int(row.get("level", 1)))
 	var extra := int(info.get("random_affixes", 0)) + (randi() % (int(info.get("random_affixes_delta", 0)) + 1))
-	var affixes: Array = fixed + (loot.call("_random_affixes", row, extra, families) if loot.call("wearable", row) else [])
-	# a crafted legendary: ancient at the globals' crafter chance (loot.gd ancient_roll)
-	var item: Dictionary = loot.call("restore", row, affixes, randi() & 0x7FFFFFFF,
-			int(loot.call("ancient_roll", int(row.get("level", 1)), true)))
+	var item: Dictionary = {}
+	if LootLib.is_legendary(row) and loot.call("wearable", row):
+		var rolled: Dictionary = loot.call("rolled_legendary", row, crafted_level, true)
+		var ancient := int(rolled.get("ancient", 0))
+		var gbids: Array = (rolled.get("affixes", []) as Array).duplicate()
+		var taken := {}
+		for a: Variant in gbids:
+			LootLib._take_families(by_affix.get(int(a), {}), taken)
+		for a: int in fixed:
+			if LootLib._fits(by_affix[a], taken):
+				gbids.append(int(loot.call("uprank", a, ancient)))
+				LootLib._take_families(by_affix[a], taken)
+		item = loot.call("restore", row, gbids, int(rolled.get("seed", randi() & 0x7FFFFFFF)), ancient,
+				int(rolled.get("item_level", 0)))
+	else:
+		var families := {}
+		var majors := 0
+		var minors := 0
+		for a: int in fixed:
+			LootLib._take_families(by_affix[a], families)
+			if int(by_affix[a].get("group", -1)) == LootLib.GROUP_MAJOR:
+				majors += 1
+			elif int(by_affix[a].get("group", -1)) == LootLib.GROUP_MINOR:
+				minors += 1
+		var affixes: Array = fixed.duplicate()
+		if loot.call("wearable", row) and extra > 0:
+			var split: Array = LootLib.affix_split(clampi(fixed.size() + extra, 1, LootLib.MAX_AFFIXES))
+			var want_major := maxi(int(split[0]) - majors, 0)
+			var want_minor := maxi(int(split[1]) - minors, 0)
+			var rest := maxi(extra - want_major - want_minor, 0)
+			affixes.append_array(loot.call("_draw_affixes", row, LootLib.QUALITY_RARE_4, mini(want_major, extra),
+					mini(want_minor, maxi(extra - want_major, 0)), rest, crafted_level, families, extra))
+		item = loot.call("restore", row, affixes, randi() & 0x7FFFFFFF)
 	if not _pay(int(r["cost"]), r["ingredients"]):
 		return false
+	item = item.duplicate()
+	item["crafted"] = 1
+	item.erase("unidentified")
+	main.call("unlock_look", item)
 	if not main.call("add_carried", item):
-		main.call("drop_carried", item)
+		main.call("drop_item", item)
 	note.text = "%s: %s" % [_word("Crafting"), String(main.call("_item_name", item))]
 	_work(SOUND_CRAFT)
 	refresh()
@@ -678,13 +797,16 @@ func _show_train() -> void:
 		top.text = _word("Max Level")
 		list.add_child(top)
 		return
-	_row("%s %d  (%d %s)" % [_word("Train"), level() + 1, cost, _word("Gold")], "", int(main.get("gold")) >= cost,
-			func() -> void: train())
+	var ings: Array = _train_row(level()).get("ingredients", [])
+	_row("%s %d  (%d %s%s)" % [_word("Train"), level() + 1, cost, _word("Gold"),
+			"; " + _ingredients_text(ings) if not ings.is_empty() else ""], "",
+			int(main.get("gold")) >= cost and _has_all(ings), func() -> void: train())
 
 
+## Raises the artisan a level: the training row's gold and ingredients, as a recipe's.
 func train() -> bool:
 	var cost := _train_cost(level())
-	if cost < 0 or not _pay(cost, []):
+	if cost < 0 or not _pay(cost, _train_row(level()).get("ingredients", [])):
 		return false
 	_set_level(level() + 1)
 	note.text = "%s %d" % [_word("Level"), level()]
@@ -711,37 +833,91 @@ func _carried_items(filter: Callable) -> Array:
 
 func _show_salvage() -> void:
 	var loot := _loot()
+	for q: int in [0, 1, 2]:  # salvage all of a quality (ours: rows for the game's three buttons)
+		_row("%s: %s" % [_word("Salvage"), _word(["Normal", "Magic", "Rare"][q])], "", true, func() -> void: salvage_all(q))
 	for item: Dictionary in _carried_items(func(it: Dictionary) -> bool:
 			return loot.call("wearable", it) and not loot.call("is_quest", it)):
-		_item_row(item, "", true, func() -> void: salvage(item))
+		var why := salvage_refusal(item)
+		_item_row(item, _word(why), why.is_empty(), func() -> void: salvage(item))
 
 
-## Breaks a carried item into materials: the treasure class of its level's row for its quality.
-func salvage(item: Dictionary) -> bool:
+## The treasure class an item salvages into: its own field for its quality (a legendary or set item:
+## its normal one), else its level requirement's ItemSalvageLevels row's column for the quality
+## (normal, magic, rare, legendary); "" for none.
+func salvage_treasure(item: Dictionary) -> String:
+	var q := clampi(int(item.get("quality", 0)), 0, 3)
+	var own: Array = item.get("salvage", [])
+	var field := 0 if q == 3 else q
+	if field < own.size() and not String(own[field]).is_empty():
+		return String(own[field])
 	var rows := _salvage_rows()
 	if rows.is_empty():
+		return ""
+	var row: Array = rows[clampi(maxi(1, int(item.get("required_level", 1))) - 1, 0, rows.size() - 1)]
+	return String(row[q]) if q < row.size() else ""
+
+
+## Why an item cannot be salvaged ("" when it can).
+func salvage_refusal(item: Dictionary) -> String:
+	if int(item.get("flags", 0)) & FLAG_CAN_SALVAGE == 0 or _loot().call("is_quest", item):
+		return "That item cannot be salvaged."
+	if int(item.get("vendor_bought", 0)) > 0:
+		return "Items purchased from vendors cannot be salvaged."
+	if salvage_treasure(item).is_empty():
+		return "That item cannot be salvaged."
+	return ""
+
+
+## Breaks a carried item (its whole place) into materials: its treasure class (salvage_treasure)
+## rolled once per stack unit (x AncientSalvageMultiplier for an ancient; a primal once), the results
+## identified, into the backpack or on the ground; the gems in it back to the backpack first.
+func salvage(item: Dictionary, show := true) -> bool:
+	var why := salvage_refusal(item)
+	if not why.is_empty():
+		note.text = _word(why)
 		return false
-	var row: Array = rows[clampi(int(item.get("level", 1)) - 1, 0, rows.size() - 1)]
-	var tc := String(row[clampi(int(item.get("quality", 0)), 0, row.size() - 1)])
+	var tc := salvage_treasure(item)
+	var count := 1
+	for e: Dictionary in main.get("carried"):
+		if e["item"] == item:
+			count = maxi(1, int(e.get("count", 1)))
+	var rolls := count
+	if int(item.get("ancient", 0)) == 1:
+		rolls *= ANCIENT_SALVAGE_MULTIPLIER
+	elif int(item.get("ancient", 0)) == 2:
+		rolls = 1  # the game's own primal treasure class (global SNO 2015) is not read: its normal one, once
 	main.call("_take_from_bag", item, true)
-	var got: Array = []
-	for d: Dictionary in _loot().call("roll", tc, int(item.get("level", 1))):
-		if d.has("item"):
-			if not main.call("add_carried", d["item"]):
-				main.call("drop_carried", d["item"])
-			got.append(String(main.call("_item_name", d["item"])))
-	note.text = "%s: %s" % [_word("Salvage"), ", ".join(got)]
-	_work(SOUND_SALVAGE)
-	refresh()
+	var by: Dictionary = _loot().get("by_gbid")
+	for gem: Variant in item.get("gems", []):  # the gems come back
+		var gem_row: Dictionary = by.get(int(gem), {})
+		if not gem_row.is_empty() and not main.call("add_carried", gem_row):
+			main.call("drop_carried", gem_row)
+	var got := {}
+	for i in rolls:
+		for d: Dictionary in _loot().call("roll", tc, int(main.get("hero_level"))):
+			if d.has("item"):
+				var made: Dictionary = d["item"]
+				if made.has("unidentified"):
+					made = made.duplicate()
+					made.erase("unidentified")
+				if not main.call("add_carried", made):
+					main.call("drop_carried", made)
+				var name := String(main.call("_item_name", made))
+				got[name] = int(got.get(name, 0)) + 1
+	note.text = "%s: %s" % [_word("Salvage"), ", ".join(got.keys().map(func(n: String) -> String: return "%s x%d" % [n, int(got[n])]))]
+	if show:
+		_work(SOUND_SALVAGE)
+		refresh()
 	return true
 
 
 # --- the blacksmith's repairs ---
 
+## The items that can be repaired (main.gd repairable: their shown durability below its maximum).
 func _worn_items() -> Array:
 	var out: Array = (main.get("equipped") as Dictionary).values()
-	out = out.filter(func(it: Dictionary) -> bool: return int(it.get("worn", 0)) > 0)
-	for it: Dictionary in _carried_items(func(x: Dictionary) -> bool: return int(x.get("worn", 0)) > 0):
+	out = out.filter(func(it: Dictionary) -> bool: return bool(main.call("repairable", it)))
+	for it: Dictionary in _carried_items(func(x: Dictionary) -> bool: return bool(main.call("repairable", x))):
 		out.append(it)
 	return out
 
@@ -825,7 +1001,7 @@ func looks_for(item: Dictionary) -> Array:
 	var by: Dictionary = _loot().get("by_gbid")
 	var slots: Array = main.call("_slots_for", item)
 	var out: Array = []
-	for gbid: Variant in (main.get("current_hero") as Dictionary).get("looks", []):
+	for gbid: Variant in (main.call("account_crafters") as Dictionary).get("looks", []):
 		var row: Dictionary = by.get(int(gbid), {})
 		if row.is_empty() or int(row["gbid"]) == int(item.get("gbid", -1)) or int(row.get("transmog_level", 0)) > level():
 			continue
@@ -900,23 +1076,61 @@ func remove_gem(item: Dictionary, i: int) -> bool:
 func _enchant_scalar(uses: int) -> float:
 	if enchant_scalars.is_empty():
 		enchant_scalars = _g().call("balance_info", ENCHANT_SCALARS).get("enchant_scalars", [])
-	var m := 1.0
-	for s: Array in enchant_scalars:
-		if uses >= int(s[0]):
-			m = float(s[1])
-	return m
+	return use_count_scalar(enchant_scalars, uses)
+
+
+## The use-count table's multiplier at `uses`: the first row whose use count is above it; the first
+## row's own, else interpolated from the row before; past the last row, the last's.
+static func use_count_scalar(rows: Array, uses: int) -> float:
+	if rows.is_empty():
+		return 1.0
+	for k in rows.size():
+		if int(rows[k][0]) > uses:
+			if k == 0:
+				return float(rows[0][1])
+			var a: Array = rows[k - 1]
+			var b: Array = rows[k]
+			var t := float(uses - int(a[0])) / float(maxi(int(b[0]) - int(a[0]), 1))
+			return lerpf(float(a[1]), float(b[1]), t)
+	return float(rows[rows.size() - 1][1])
+
+
+## The Experience table's GoldCostLevelScalar at `level` (1 when not read).
+func _gold_cost_scalar(lvl: int) -> float:
+	if gold_cost_scalars.is_empty() and _g() != null and _g().call("has", EXPERIENCE_TABLE):
+		var b: PackedByteArray = _g().call("read", EXPERIENCE_TABLE)
+		if b.size() >= LootLib.EXPERIENCE_SLOT + 8 and b.decode_u32(0) == 0xDEADBEEF:
+			var at := b.decode_u32(LootLib.EXPERIENCE_SLOT) + 0x10
+			var length := b.decode_u32(LootLib.EXPERIENCE_SLOT + 4)
+			if length > 0 and length % LootLib.EXPERIENCE_ROW == 0 and at + length <= b.size():
+				for k in length / LootLib.EXPERIENCE_ROW:
+					gold_cost_scalars.append(b.decode_float(at + k * LootLib.EXPERIENCE_ROW + GOLD_COST_LEVEL_AT))
+	if gold_cost_scalars.is_empty():
+		return 1.0
+	return gold_cost_scalars[clampi(lvl, 1, gold_cost_scalars.size()) - 1]
+
+
+## An item's level for enchanting: its legendary level override when set, else its own.
+static func _enchant_level(item: Dictionary) -> int:
+	return int(item["item_level"]) if int(item.get("item_level", 0)) > 0 else maxi(1, int(item.get("level", 1)))
 
 
 func enchant_cost(item: Dictionary) -> int:
-	var base := int(item.get("enchant_cost_x1", 0))
-	if base <= 0:
-		base = int(item.get("enchant_cost", 0))
-	return roundi(base * _enchant_scalar(int(item.get("enchants", 0))))
+	var base := int(item.get("enchant_cost", 0))
+	if int(item.get("required_level", 0)) > ENCHANT_X1_ABOVE and int(item.get("enchant_cost_x1", 0)) > 0:
+		base = int(item["enchant_cost_x1"])
+	var cost := float(base) * _gold_cost_scalar(_enchant_level(item)) * _enchant_scalar(int(item.get("enchants", 0)) + 1)
+	if int(item.get("crafted", 0)) > 0:
+		cost *= float(main.call("global_value", "enchant_crafted_cost_scalar", 1.0))
+	return floori(cost)
 
 
 func _enchant_ingredients(item: Dictionary) -> Array:
-	var x1: Array = item.get("enchant_ingredients_x1", [])
-	return x1 if not x1.is_empty() else item.get("enchant_ingredients", [])
+	if int(item.get("required_level", 0)) > ENCHANT_X1_ABOVE:
+		var x1: Array = item.get("enchant_ingredients_x1", [])
+		if not x1.is_empty():
+			return x1
+	return item.get("enchant_ingredients", [])
 
 
 func _affix_text(row: Dictionary, gbid: int, seed_value: int) -> String:
@@ -929,14 +1143,41 @@ func _affix_text(row: Dictionary, gbid: int, seed_value: int) -> String:
 	return ", ".join(parts) if not parts.is_empty() else String(_loot().get("affix_by_gbid").get(gbid, {}).get("name", str(gbid)))
 
 
+## The items that can be enchanted: identified, not a gem, rare or legendary, with an affix that is
+## not inherent to it (worn ones first).
 func _enchantable() -> Array:
 	var out: Array = []
 	for it: Dictionary in (main.get("equipped") as Dictionary).values():
-		if not (it.get("affixes", []) as Array).is_empty():
+		if can_enchant(it):
 			out.append(it)
-	for it: Dictionary in _carried_items(func(x: Dictionary) -> bool: return not (x.get("affixes", []) as Array).is_empty()):
+	for it: Dictionary in _carried_items(func(x: Dictionary) -> bool: return can_enchant(x)):
 		out.append(it)
 	return out
+
+
+func can_enchant(item: Dictionary) -> bool:
+	if int(item.get("unidentified", 0)) > 0 or int(item.get("quality", 0)) < 2 or bool(_loot().call("is_gem", item)):
+		return false
+	var affixes: Array = item.get("affixes", [])
+	for i in affixes.size():
+		if not _inherent(item, int(affixes[i])):
+			return true
+	return false
+
+
+## Whether an affix comes with the item itself: its type's inherent affixes and family, a
+## legendary's own families.
+func _inherent(item: Dictionary, gbid: int) -> bool:
+	var loot := _loot()
+	var a: Dictionary = (loot.get("affix_by_gbid") as Dictionary).get(gbid, {})
+	var t: Dictionary = (loot.get("item_types") as Dictionary).get(int(item.get("type", -1)), {})
+	if Array(t.get("inherent_affixes", PackedInt32Array())).has(gbid):
+		return true
+	var fam := int(a.get("family", -1))
+	if fam != -1 and fam != 0 and (fam == int(t.get("inherent_family", -1))
+			or (LootLib.is_legendary(item) and Array(item.get("legendary_families", [])).has(fam))):
+		return true
+	return false
 
 
 func _show_enchant() -> void:
@@ -964,22 +1205,49 @@ func _show_enchant() -> void:
 	var locked := int(item.get("enchanted_slot", -1))
 	var ok: bool = int(main.get("gold")) >= enchant_cost(item) and _has_all(_enchant_ingredients(item))
 	for i in affixes.size():
-		if locked >= 0 and i != locked:
+		if (locked >= 0 and i != locked) or _inherent(item, int(affixes[i])):
 			continue
 		_row(_affix_text(row, int(affixes[i]), int(item.get("seed", 0))), "", ok, func() -> void: enchant(item, i))
 
 
-## Pays for enchanting affix i of an item and rolls two others for its place (none of the families
-## of its other affixes).
+## Pays for enchanting affix i of an item and rolls two others for its place: of the replaced affix's
+## group (major or minor), none of the families of the item's other affixes (the replaced one may
+## come back), at its enchant level and quality, a legendary's upranked (a roll on the replaced one's
+## uprank turned back into it); the second of another family than the first (else from the whole pool).
 func enchant(item: Dictionary, i: int) -> bool:
 	var loot := _loot()
 	var affixes: Array = item.get("affixes", [])
 	var by_affix: Dictionary = loot.get("affix_by_gbid")
+	if not can_enchant(item) or i >= affixes.size() or _inherent(item, int(affixes[i])):
+		note.text = _word("That item cannot be enchanted.")
+		return false
+	var old := int(affixes[i])
 	var families := {}
 	for j in affixes.size():
-		families[int(by_affix.get(int(affixes[j]), {}).get("family", -1))] = true
+		if j != i:
+			LootLib._take_families(by_affix.get(int(affixes[j]), {}), families)
 	var row: Dictionary = (loot.get("by_gbid") as Dictionary).get(int(item.get("gbid", -1)), item)
-	var rolled: Array = loot.call("_random_affixes", row, 2, families)
+	var legendary := LootLib.is_legendary(row)
+	var quality: int = LootLib.QUALITY_LEGENDARY if legendary else LootLib.QUALITY_RARE_4
+	var group := int(by_affix.get(old, {}).get("group", -1))
+	var majors := 1 if group == LootLib.GROUP_MAJOR else 0
+	var minors := 1 if group == LootLib.GROUP_MINOR else 0
+	var randoms := 1 if majors + minors == 0 else 0
+	var at_level := _enchant_level(item)
+	var rolled: Array = []
+	var first_families := families.duplicate()
+	var first: Array = loot.call("_draw_affixes", row, quality, majors, minors, randoms, at_level, first_families, 1)
+	if not first.is_empty():
+		var second: Array = loot.call("_draw_affixes", row, quality, majors, minors, randoms, at_level, first_families.duplicate(), 1)
+		if second.is_empty():  # no affix of another family: the whole pool, the first left out
+			second = loot.call("_draw_affixes", row, quality, majors, minors, randoms, at_level, families.duplicate(), 1)
+			second = second.filter(func(x: int) -> bool: return x != int(first[0]))
+		rolled = first + second
+	if legendary:
+		var up := int(by_affix.get(old, {}).get("uprank", -1))
+		rolled = rolled.map(func(x: int) -> int:
+			var made := int(loot.call("uprank", x, int(item.get("ancient", 0))))
+			return old if made == up or x == up else made)
 	if rolled.is_empty():
 		note.text = _word("That item cannot be enchanted.")
 		return false

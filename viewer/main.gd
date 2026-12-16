@@ -2095,7 +2095,7 @@ func _place_navigation(g: Object, root: Node3D, scenes: Array) -> String:
 	var collision: Array = read["collision"]
 	var no_nav := int(read["no_nav"])
 	walk_map = read["map"]
-	vendor_stocks.clear()  # the vendors' goods are rolled anew with each world built (ours)
+	# the vendors' goods are kept across worlds until each vendor's reroll time (_vendor_goods)
 	_restore_used()
 	_block_objects()
 	_aim_passage_rays()
@@ -2789,7 +2789,11 @@ func _rift_kill(piece: Node3D) -> void:
 					current_hero["rift_best"] = tier
 					said += ", Greater Rift %d is open" % mini(tier + 1, rift_tiers.size())
 				_save_hero()
-				var charges := int((rift_tiers[tier - 1] as Dictionary).get("gem_upgrades", 0))
+				# the tier's JewelUpgradeCharges (row tier - 1, clamped) and the bonus tries: +1 when
+				# no death in the rift (+1 for an empowered rift: the engine has none)
+				var tries := LegendaryGemsLib.upgrade_tries(int((rift_tiers[clampi(tier - 1, 0, rift_tiers.size() - 1)] \
+						as Dictionary).get("gem_upgrades", 0)), false, int(rift.get("deaths", 0)))
+				var charges := tries.x + tries.y
 				if charges > 0:
 					get_tree().create_timer(DROP_DELAY + 0.5).timeout.connect(func() -> void: offer_gem_upgrades(tier, charges))
 			else:
@@ -2870,7 +2874,8 @@ func _is_jewelry(item: Dictionary) -> bool:
 
 
 ## After a greater rift cleared in time: `charges` tries to raise a legendary gem's rank, each by the
-## chance for `tier` (legendary_gems.gd upgrade_chance, ours). A menu of the hero's gems each time.
+## chance for `tier` (legendary_gems.gd upgrade_chance, the game's tables). A menu of the hero's gems
+## each time; a try is spent even when its chance is 0 or it fails.
 func offer_gem_upgrades(tier: int, charges: int) -> void:
 	var had := _legendary_gems_had()
 	var names: Array = had.keys().filter(func(n: String) -> bool:
@@ -2896,7 +2901,7 @@ func offer_gem_upgrades(tier: int, charges: int) -> void:
 func upgrade_gem(row: Dictionary, tier: int) -> bool:
 	var ranks: Dictionary = current_hero.get("gem_ranks", {})
 	var rank := int(ranks.get(String(row["name"]), 0))
-	var rose := randf() < LegendaryGemsLib.upgrade_chance(tier, rank)
+	var rose := randf() <= LegendaryGemsLib.upgrade_chance(tier, rank) and LegendaryGemsLib.upgrade_chance(tier, rank) > 0.0
 	if rose:
 		ranks[String(row["name"])] = rank + 1
 		current_hero["gem_ranks"] = ranks
@@ -11197,12 +11202,25 @@ func _slots_for(item: Dictionary) -> Array:
 	return slots
 
 
-## Shops (shop.gd). A vendor's treasure class is named as its actor (A1_UniqueVendor_Fence_InTown:
-## A1_GenericVendor_Fence_InTown; a trailing _01 dropped when only the shorter name exists); each of
-## its treasure entries is a tab, rolled at the hero's level once per built world (ours).
+## Shops (shop.gd). A vendor's goods come from its Monster record: its Inventory treasure class
+## (unlimited goods: buying one leaves it) and its Secondary Inventory (special goods, each sold once
+## until the next reroll), rolled at the vendor's level (the monster level, at least VENDOR_LEVEL_MIN)
+## with the vendor's own seed; each treasure entry of them is a tab. A vendor whose record names none:
+## the treasure class named as its actor (A1_UniqueVendor_Fence_InTown: A1_GenericVendor_Fence_InTown;
+## a trailing _01 dropped when only the shorter name exists; ours). The goods are rolled anew (a new
+## seed, the special goods back) once the globals' minutes to reroll vendor inventory have passed
+## (VENDOR_REROLL_MINUTES when not read), never within VENDOR_REROLL_HOLD seconds of the hero leaving it.
+## A sold item goes to the hero's buyback row (BUYBACK_PLACES, the oldest dropped), bought back for
+## what it sold for; an item bought is marked vendor_bought (it cannot be salvaged).
 const TAG_PRICE_MARKUP := 0x41000
 const SELL_SHARE := 0.2   # ours, without the globals: a sold item's share of its price (the game's: 6%)
-var vendor_stocks := {}   # vendor's place key -> [{"name", "goods"}]
+const VENDOR_LEVEL_MIN := 4
+const VENDOR_REROLL_MINUTES := 15.0  # the game's built-in default
+const VENDOR_REROLL_HOLD := 60.0
+const BUYBACK_PLACES := 12
+const FLAG_CANNOT_BE_SOLD := 1 << 6  # ItemDefinition flags (d3sno order: CannotBeSold)
+var vendor_stocks := {}   # vendor's place key -> {"tabs": [{"name", "goods", "once"}], "seed", "reroll_at"}
+var buyback: Array = []   # the hero's sold items, oldest first (ours: not saved)
 
 
 ## Vendors with no treasure class of their own name (ours, by their trade): Westmarch's as act 4's,
@@ -11346,19 +11364,14 @@ func _open_shop(piece: Node3D) -> bool:
 	var actor := String(piece.get_meta("actor", ""))
 	if actor.get_file().get_basename() == KADALA:
 		return _open_kadala(piece)
-	var tc := _vendor_treasure(actor)
-	if tc.is_empty():
-		return false
-	var key := _thing_key(piece)
-	if not vendor_stocks.has(key):
-		vendor_stocks[key] = _roll_stock(tc)
-	if (vendor_stocks[key] as Array).is_empty():
+	var goods := _vendor_goods(piece, actor)
+	if goods.is_empty():
 		return false  # nothing to sell (an innkeeper): it talks
 	var info: Dictionary = _native_game().call("actor_info", actor)
 	var markup := float((info.get("tags", {}) as Dictionary).get(TAG_PRICE_MARKUP, 1.0))
 	if markup <= 0.0:
 		markup = 1.0
-	shop_panel.call("open_shop", piece, _creature_name(piece), vendor_stocks[key], markup)
+	shop_panel.call("open_shop", piece, _creature_name(piece), goods, markup)
 	serve(piece, "open")
 	if not inventory_panel.visible:
 		inventory_panel.call("toggle")
@@ -11374,10 +11387,12 @@ func _open_shop(piece: Node3D) -> bool:
 ## completing solo Greater Rifts"). A currency pile (Blood Shards, gold: the Gold1 row's maximum stack,
 ## 0 none) that would take the hero above its limit is not taken at all: it stays whole on the ground
 ## and the hero is told (_pickup_refused). Kadala
-## (X1_RandomItemNPC) sells her treasure class's mystery items (PH_Helm ... PH_Phylactery) for them:
-## each, bought, is a random item of its type for the hero's level, rolled as a drop is (a legendary
-## now and then). She buys nothing. A Nephalem Rift's guardian drops a Greater Rift Keystone
-## (GreaterLootRunKey); opening a greater rift takes one. The counts and the prices are ours.
+## (X1_RandomItemNPC) sells her treasure class's mystery items (PH_Helm ... PH_Phylactery) for them,
+## each at its item definition's CostAlt (the special currency's price; MYSTERIES' own when the data
+## has none, ours): bought, it is its RandomItemTreasureClass rolled at max(hero level, its required
+## level), with Magic Find and the pity bonus suppressed and the crafter's ancient chance; the Blood
+## Shards are taken only when the roll gave an item. She buys nothing. A Nephalem Rift's guardian drops
+## a Greater Rift Keystone (GreaterLootRunKey); opening a greater rift takes one. The counts are ours.
 const KADALA := "X1_RandomItemNPC"
 const KEYSTONE := "GreaterLootRunKey"
 const SHARD_ITEM := "HoradricRelic"
@@ -11385,7 +11400,8 @@ const RIFT_SHARDS := Vector2i(5, 10)
 const GREATER_RIFT_SHARDS := 10.0
 const CACHE_SHARDS := Vector2i(10, 20)
 const SHARD_CAP_PER_TIER := 10
-## Kadala's mystery items: [item, its item type, the tab, the price in Blood Shards].
+## Kadala's mystery items: [item, its item type, the tab, the price in Blood Shards (ours: used only
+## when the item's CostAlt is not read)].
 const MYSTERIES := [["PH_Helm", "Helm", "Armor", 25], ["PH_Shoulders", "Shoulders", "Armor", 25],
 		["PH_ChestArmor", "ChestArmor", "Armor", 25], ["PH_Gloves", "Gloves", "Armor", 25],
 		["PH_Bracers", "Bracers", "Armor", 25], ["PH_Belt", "Belt", "Armor", 25], ["PH_Pants", "Legs", "Armor", 25],
@@ -11489,7 +11505,8 @@ func _open_kadala(piece: Node3D) -> bool:
 		var shown: Dictionary = (_mystery_rows(String(m[1]))[0] as Dictionary).duplicate()
 		shown["mystery"] = String(m[0])
 		shown["mystery_type"] = String(m[1])
-		shown["shard_cost"] = int(m[3])
+		var ph := _row_named(String(m[0]))
+		shown["shard_cost"] = int(ph["cost_alt"]) if int(ph.get("cost_alt", 0)) > 0 else int(m[3])
 		shown.erase("affixes")
 		if not tabs.has(m[2]):
 			tabs[m[2]] = []
@@ -11538,9 +11555,12 @@ static func is_mystery_kind(kind: String, chain: Array) -> bool:
 	return chain.has(kind)
 
 
-## A mystery item bought from Kadala: a random item of its type for the hero's level, rolled as a
-## drop is (a legendary of that type at the drops' chance).
+## A mystery item bought from Kadala: its RandomItemTreasureClass rolled (mystery_roll); without
+## one (older data), a random item of its type for the hero's level, rolled as a drop is (ours).
 func reveal_mystery(item: Dictionary) -> Dictionary:
+	var ph := _row_named(String(item.get("mystery", "")))
+	if not String(ph.get("random_item_treasure", "")).is_empty():
+		return mystery_roll(ph)
 	var rows := _mystery_rows(String(item.get("mystery_type", "")))
 	if randf() < float(loot.call("legendary_chance")):
 		var names := {}
@@ -11562,6 +11582,34 @@ func reveal_mystery(item: Dictionary) -> Dictionary:
 		it = it.duplicate()
 		it["unidentified"] = 1
 	return it
+
+
+## A mystery item's treasure class rolled for the hero: at max(hero level, its required level), Magic
+## Find and the pity bonus suppressed, the crafter's ancient chance; the first item is returned (a
+## legendary unidentified), any others go to the backpack or the ground; {} when it gave none.
+func mystery_roll(ph: Dictionary) -> Dictionary:
+	var kept := [loot.get("magic_find"), loot.get("unlucky_per_hour"), loot.get("rift_ancient_chance")]
+	loot.set("magic_find", 0.0)
+	loot.set("unlucky_per_hour", 0.0)
+	loot.set("rift_ancient_chance", float(loot.get("crafter_ancient_chance")))
+	var at_level := maxi(hero_level, int(ph.get("required_level", 1)))
+	var rolled: Array = loot.call("roll", String(ph["random_item_treasure"]), at_level)
+	var got: Array = rolled.filter(func(d: Dictionary) -> bool: return d.has("item"))
+	var out: Array = got.map(func(d: Dictionary) -> Dictionary:
+		var it: Dictionary = loot.call("enchant", d["item"], at_level, int(d.get("quality_class", -1)))
+		if int(it.get("quality", 0)) == 3:
+			it = it.duplicate()
+			it["unidentified"] = 1
+		return it)
+	loot.set("magic_find", kept[0])
+	loot.set("unlucky_per_hour", kept[1])
+	loot.set("rift_ancient_chance", kept[2])
+	if out.is_empty():
+		return {}
+	for k in range(1, out.size()):
+		if not add_carried(out[k]):
+			drop_item(out[k])
+	return out[0]
 
 
 ## The artisans a hero's story has reached, for a hero saved before the "crafters" key (ours, by the
@@ -11729,22 +11777,29 @@ func replace_item(item: Dictionary, made: Dictionary) -> void:
 
 ## --- Durability, plans and looks (the artisans' side of the items) ---
 ## An item's durability is its Base Durability (item +0x64) times the globals' nDurabilityScaleFactor
-## (globals.glo +0x58, 10); "worn" counts the points it has lost. Wear (ours): each blow the hero
-## strikes, its weapon loses 1; each blow it takes, one worn piece of armour loses 1. Dying costs each
-## worn item the experience table's DurabilityLossPct of the hero's level (_death_wear; DEATH_WEAR
-## without the table). At 0 it is broken and gives nothing (no armour, no stats; a
-## weapon strikes as bare hands) until the blacksmith repairs it: the points lost times the globals'
-## flRepairCostScalar (+0x50; flRepairCostScalarHighLevel +0x54 from REPAIR_HIGH_LEVEL, our reading)
-## times the item's level (ours). Below flItemsDamagedThresh (+0x5C) of its durability it is damaged.
+## (globals.glo +0x58, 10; shown as the raw points integer-divided by it); "worn" counts the points it
+## has lost. Wear in combat (_combat_wear): when the hero deals or takes damage, at most once per the
+## globals' durability loss frequency (DURABILITY_LOSS_SECONDS by default), every worn item loses 1
+## raw point; never below hero level DURABILITY_MIN_LEVEL. Dying costs each worn item the experience table's DurabilityLossPct of the
+## hero's level (_death_wear; DEATH_WEAR without the table). At 0 it is broken and gives nothing (no armour, no stats; a weapon strikes as bare
+## hands) until the blacksmith repairs it. An item can be repaired when its shown durability is below
+## its shown maximum; the cost (repair_cost): its buy price without markup or sockets, times the share
+## lost, times the globals' RepairCostScalar (+0x50), blended towards RepairCostScalarHighLevel (+0x54)
+## from item level 50 to 58. Below flItemsDamagedThresh (+0x5C) of its durability it is damaged.
 ## A plan (RecipeToGrant, TransmogsToGrant) used from the backpack teaches its recipes and looks.
 ## An item worn unlocks its look (unless flagged CannotUnlockTransmog, bit 13); the mystic gives an
 ## item ("look": a gbid) another unlocked look of the same kind (not one flagged CannotBeTransmogged,
 ## bit 12), for its TransmogCost.
 const ITEM_STATE_KEYS := ["enchants", "enchanted_slot", "worn", "look", "unidentified", "no_level", "ancient",
-		"augment", "augment_stat", "item_level"]  # no_level, augment: Kanai's Cube; ancient: 1 ancient, 2 primal;
-		# item_level: a legendary's legendary item level (loot.gd restore)
+		"augment", "augment_stat", "item_level", "vendor_bought", "crafted"]  # no_level, augment: Kanai's Cube;
+		# ancient: 1 ancient, 2 primal; item_level: a legendary's legendary item level (loot.gd restore);
+		# vendor_bought: Is_Vendor_Bought (never salvaged); crafted: made by an artisan
 const DEATH_WEAR := 0.1
-const REPAIR_HIGH_LEVEL := 60
+const REPAIR_BLEND_FROM := 50     # the high-level repair scalar blends in from this item level ...
+const REPAIR_BLEND_LEVELS := 8.0  # ... over these levels (complete at 58)
+const DURABILITY_LOSS_SECONDS := 60.0  # the globals' built-in default
+const DURABILITY_MIN_LEVEL := 10
+var durability_last_loss := -INF  # Durability_Last_Damage: the hero's last combat wear (_now)
 const FLAG_CANNOT_TRANSMOG := 1 << 12
 const FLAG_CANNOT_UNLOCK_LOOK := 1 << 13
 var _globals_read := {}
@@ -11752,7 +11807,7 @@ var _globals_read := {}
 
 func item_globals() -> Dictionary:
 	if _globals_read.is_empty():
-		_globals_read = {"scale": 10, "repair": 0.02, "repair_high": 0.06, "damaged": 0.3}
+		_globals_read = {"scale": 10, "repair": 1.0, "repair_high": 1.0, "damaged": 0.3}  # the built-in defaults
 		var gl := game_globals()
 		if not gl.is_empty():
 			_globals_read = {"scale": int(gl["durability_scale"]), "repair": float(gl["repair_cost"]),
@@ -11780,11 +11835,16 @@ func durability_max(item: Dictionary) -> int:
 	return int(item.get("durability", 0)) * int(item_globals()["scale"])
 
 
-## Durability as shown: the stored points over the scale factor (the scale lets a blow wear a
-## fraction of a shown point; ours), rounded up so an item shows 0 only when broken.
+## Durability as shown: the raw points integer-divided by the scale factor (1 when it is 0).
 func durability_shown(item: Dictionary) -> Vector2i:
 	var scale := maxi(1, int(item_globals()["scale"]))
-	return Vector2i(ceili(float(durability_now(item)) / scale), ceili(float(durability_max(item)) / scale))
+	return Vector2i(durability_now(item) / scale, durability_max(item) / scale)
+
+
+## Whether the blacksmith can repair an item: its shown durability differs from its shown maximum.
+func repairable(item: Dictionary) -> bool:
+	var shown := durability_shown(item)
+	return durability_max(item) > 0 and shown.x != shown.y
 
 
 func durability_now(item: Dictionary) -> int:
@@ -11814,13 +11874,31 @@ func wear_item(item: Dictionary, points: int) -> void:
 		_hero_progress(_native_game(), false)
 
 
+## Combat wear (the hero dealt or took damage): at most once per the globals' durability loss
+## frequency, every worn item loses 1 raw point; nothing below hero level DURABILITY_MIN_LEVEL.
+func _combat_wear() -> void:
+	if hero_level < DURABILITY_MIN_LEVEL:
+		return
+	if _now() - durability_last_loss < global_value("durability_loss_frequency", DURABILITY_LOSS_SECONDS):
+		return
+	durability_last_loss = _now()
+	for it: Dictionary in equipped.values():
+		wear_item(it, 1)
+
+
+## The gold to repair an item: floor(0.5 + its buy price (no markup, sockets ignored) x the share of
+## its shown durability lost x the repair scalar (blended to the high-level one from item level 50 to
+## 58)), at least 1 (Repair_Discount_Percent: the engine has none); 0 when it cannot be repaired.
 func repair_cost(item: Dictionary) -> int:
-	var lost := int(item.get("worn", 0))
-	if lost <= 0:
+	if not repairable(item):
 		return 0
-	var lvl := maxi(1, int(item.get("level", 1)))
-	var scalar := float(item_globals()["repair_high" if lvl >= REPAIR_HIGH_LEVEL else "repair"])
-	return maxi(1, ceili(lost * scalar * lvl))
+	var shown := durability_shown(item)
+	var fraction := float(shown.x) / float(maxi(shown.y, 1))
+	var scalar := float(item_globals()["repair"])
+	var t := clampf(float(int(item.get("level", 1)) - REPAIR_BLEND_FROM) / REPAIR_BLEND_LEVELS, 0.0, 1.0)
+	scalar += maxf(0.0, float(item_globals()["repair_high"]) - scalar) * t
+	var price := gold_price(item, "buy", 1.0, true)
+	return maxi(1, floori(0.5 + price * (1.0 - fraction) * scalar))
 
 
 ## The look an item shows: the item its transmogrification names, else itself.
@@ -11839,6 +11917,54 @@ func unlock_look(item: Dictionary) -> void:
 	if not looks.has(int(item.get("gbid", -1))):
 		looks.append(int(item.get("gbid", -1)))
 		current_hero["looks"] = looks
+	_account_learn("looks", [int(item.get("gbid", -1))])
+
+
+## --- The account's artisans ---
+## The artisans' data is the account's, per game mode (the account partition's crafter data, kept in
+## the stash file: stash.gd partition "crafters"): {"levels": {crafter: level}, "recipes": [recipe
+## gbids learned], "looks": [item gbids unlocked], "merged": [hero ids]}. Each hero's own data of the
+## earlier form (its "artisans", "recipes", "looks") is merged in once (levels: the higher; lists:
+## joined), so nothing a hero had is lost; the hero's keys are still written.
+func account_crafters() -> Dictionary:
+	if stash_panel == null or current_hero.is_empty() or loot == null:  # the stash's items need the loot tables
+		return {"levels": current_hero.get("artisans", {}), "recipes": current_hero.get("recipes", []),
+				"looks": current_hero.get("looks", [])}
+	var c: Dictionary = stash_panel.call("partition", hero_hardcore())["crafters"]
+	for k: String in ["recipes", "looks", "merged"]:
+		if not c.get(k) is Array:
+			c[k] = []
+		c[k] = (c[k] as Array).map(func(x: Variant) -> Variant: return String(x) if k == "merged" else int(x))
+	if not c.get("levels") is Dictionary:
+		c["levels"] = {}
+	var id := String(current_hero.get("id", ""))
+	if id.is_empty() or not (c["merged"] as Array).has(id):
+		var levels: Dictionary = c["levels"]
+		var own: Dictionary = current_hero.get("artisans", {})
+		for k: Variant in own:
+			levels[str(k)] = maxi(int(levels.get(str(k), 0)), int(own[k]))
+		for k: String in ["recipes", "looks"]:
+			for x: Variant in current_hero.get(k, []):
+				if not (c[k] as Array).has(int(x)):
+					(c[k] as Array).append(int(x))
+		if not id.is_empty():  # a hero not yet written (no id) is merged again until it has one
+			(c["merged"] as Array).append(id)
+			stash_panel.call("save_stash")
+	return c
+
+
+## Adds `gbids` to the account's crafter list `key` ("recipes" or "looks"), saved.
+func _account_learn(key: String, gbids: Array) -> void:
+	var c := account_crafters()
+	var list: Array = c.get(key, [])
+	var added := false
+	for x: Variant in gbids:
+		if int(x) != -1 and not list.has(int(x)):
+			list.append(int(x))
+			added = true
+	c[key] = list
+	if added and stash_panel != null:
+		stash_panel.call("save_stash")
 
 
 ## Uses a plan: its recipes learned (the hero's "recipes"), its looks unlocked; the plan is used up.
@@ -11855,6 +11981,8 @@ func learn_plan(item: Dictionary) -> void:
 		if not looks.has(t):
 			looks.append(t)
 	current_hero["looks"] = looks
+	_account_learn("recipes", Array(item.get("recipes_granted", PackedInt32Array())))
+	_account_learn("looks", Array(item.get("transmogs_granted", PackedInt32Array())))
 	_take_from_bag(item, false)
 	var kind := String(_item_type(item).get("name", ""))
 	var sound := "INV_CraftingPlan_Jeweler" if kind.containsn("Jeweler") else \
@@ -11872,8 +12000,47 @@ func artisan_done() -> void:
 		inventory_panel.call("refresh")
 
 
-const MERCHANT_LEVEL_MIN := 4  # a merchant (actor tag NPC Trade) is at least level 4
-func _roll_stock(tc: String) -> Array:
+## A vendor's tabs: its Inventory and Secondary Inventory treasure classes (its Monster record's; else
+## the one named as its actor), rolled with its seed when first seen and again past its reroll time.
+func _vendor_goods(piece: Node3D, actor: String) -> Array:
+	var key := _thing_key(piece)
+	var kept: Dictionary = vendor_stocks.get(key, {})
+	if not kept.is_empty() and _now() < float(kept["reroll_at"]):
+		return kept["tabs"]
+	var g := _native_game()
+	if g == null or not (actor.containsn("Vendor") or NAMED_VENDORS.has(actor.get_file().get_basename())):
+		return []  # not a vendor (ours, by the actor's name: other monsters' Inventory is their equipment)
+	var mon := String((g.call("actor_info", actor) as Dictionary).get("monster", ""))
+	var m: Dictionary = g.call("monster_info", mon) if not mon.is_empty() and g.call("has", mon) else {}
+	var primary := String(m.get("inventory", ""))
+	var secondary := String(m.get("secondary_inventory", ""))
+	if primary.is_empty() and secondary.is_empty():
+		primary = _vendor_treasure(actor)
+	if primary.is_empty() and secondary.is_empty():
+		return []
+	var vendor_seed := randi()
+	seed(vendor_seed)  # the vendor's own seed: the same goods until a reroll
+	var level := maxi(VENDOR_LEVEL_MIN, monster_level())
+	var tabs: Array = _roll_stock(primary, level, false) if not primary.is_empty() else []
+	if not secondary.is_empty():
+		for t: Dictionary in _roll_stock(secondary, level, true):
+			var same: Array = tabs.filter(func(x: Dictionary) -> bool: return String(x["name"]) == String(t["name"]))
+			if same.is_empty():
+				tabs.append(t)
+			else:
+				(same[0]["goods"] as Array).append_array(t["goods"])
+				(same[0]["once"] as Array).append_array(t["once"])
+	randomize()
+	var minutes := global_value("minutes_to_reroll_vendor", VENDOR_REROLL_MINUTES)
+	if minutes > 24.0 * 60.0:
+		minutes = VENDOR_REROLL_MINUTES  # not a time (the globals' offset is uncertain; ours)
+	vendor_stocks[key] = {"tabs": tabs, "seed": vendor_seed, "reroll_at": _now() + minutes * 60.0}
+	return tabs
+
+
+## A vendor's treasure class rolled at `level`: a tab per treasure entry (named by its last word);
+## `special`: every good sold once (the tab's "once").
+func _roll_stock(tc: String, level: int, special: bool) -> Array:
 	var tabs: Array = []
 	var info: Dictionary = _native_game().call("treasure_class_info", tc)
 	for m: Dictionary in info.get("modifiers", []):
@@ -11881,31 +12048,84 @@ func _roll_stock(tc: String) -> Array:
 		if sub.is_empty():
 			continue
 		var goods: Array = []
-		for d: Dictionary in loot.call("roll", sub, maxi(MERCHANT_LEVEL_MIN, monster_level())):
+		for d: Dictionary in loot.call("roll", sub, maxi(1, level)):
 			if d.has("item"):
 				goods.append(d["item"])
 		if goods.is_empty():
 			continue
 		var last := sub.get_file().get_basename().get_slice("_", sub.get_file().get_basename().get_slice_count("_") - 1)
-		tabs.append({"name": ShopLib.TAB_WORDS.get(last.to_lower(), "Items"), "goods": goods})
+		tabs.append({"name": ShopLib.TAB_WORDS.get(last.to_lower(), "Items"), "goods": goods,
+				"once": goods.duplicate() if special else []})
 	return tabs
 
 
-## What an item costs at a vendor: its Cost and its affixes' Cost, times the vendor's markup.
-func item_price(item: Dictionary, markup := 1.0) -> int:
-	if item.has("shard_cost"):  # Kadala's, in Blood Shards
-		return int(item["shard_cost"])
-	var cost := int(item.get("cost", 0))
+## The hero left a vendor: its reroll never within VENDOR_REROLL_HOLD seconds of that.
+func _hold_vendor_reroll(piece: Node3D) -> void:
+	if piece == null or not is_instance_valid(piece):
+		return
+	var kept: Dictionary = vendor_stocks.get(_thing_key(piece), {})
+	if not kept.is_empty():
+		kept["reroll_at"] = maxf(float(kept["reroll_at"]), _now() + VENDOR_REROLL_HOLD)
+
+
+## An item's gold price, one formula for buying ("buy", times the vendor's `markup`), selling and
+## buying back ("sell": the globals' SellPricePercent, or the item's SellOverrideCost): its Cost; with
+## sockets (unless `ignore_sockets`) x (1.1 + 0.05 x sockets) and, for at most 3, each gem's price
+## added; its affixes' Cost added; at least 1; x `stack`. The game's x 0.75 for an inferior and
+## x 1.25 for a superior item and Item_Cost_Percent_Bonus are left out: the engine's items keep
+## neither their rolled quality level nor that attribute.
+func gold_price(item: Dictionary, kind := "buy", markup := 1.0, ignore_sockets := false, stack := 1) -> int:
+	var price := float(item.get("cost", 0))
+	var sockets := int((item.get("stats", {}) as Dictionary).get("sockets", 0))
+	if sockets > 0 and not ignore_sockets:
+		price = roundf(price * (1.1 + 0.05 * sockets))
+		if sockets <= 3 and loot != null:
+			for gem: Variant in item.get("gems", []):
+				var gem_row: Dictionary = (loot.get("by_gbid") as Dictionary).get(int(gem), {})
+				if not gem_row.is_empty():
+					price += gold_price(gem_row, kind, markup)
 	if loot != null:
 		var by: Dictionary = loot.get("affix_by_gbid")
 		for a: Variant in item.get("affixes", []):
-			cost += int((by.get(int(a), {}) as Dictionary).get("cost", 0))
-	return maxi(1, roundi(cost * markup))
+			price += int((by.get(int(a), {}) as Dictionary).get("cost", 0))
+	if kind == "sell":
+		price = roundf(price * global_value("sell_price_percent", SELL_SHARE))
+		if int(item.get("sell_override", 0)) > 0:
+			price = int(item["sell_override"])
+	else:
+		price = roundf(price * markup)
+	return maxi(1, int(price)) * maxi(1, stack)
 
 
-func sell_price(item: Dictionary, _markup := 1.0) -> int:
-	var own := int(item.get("sell_override", 0))
-	return own if own > 0 else maxi(1, roundi(item_price(item) * global_value("sell_price_percent", SELL_SHARE)))
+## What an item costs at a vendor (Kadala's mystery items: their Blood Shard cost).
+func item_price(item: Dictionary, markup := 1.0) -> int:
+	if item.has("shard_cost"):  # Kadala's, in Blood Shards
+		return int(item["shard_cost"])
+	return gold_price(item, "buy", markup)
+
+
+## What a vendor gives for an item (and what buying it back costs); 0 when it cannot be sold
+## (can_sell).
+func sell_price(item: Dictionary, _markup := 1.0, stack := 1) -> int:
+	return gold_price(item, "sell", 1.0, false, stack) if can_sell(item).is_empty() else 0
+
+
+## Why an item cannot be sold ("" when it can): unidentified, a quest item, flagged CannotBeSold.
+func can_sell(item: Dictionary) -> String:
+	if int(item.get("unidentified", 0)) > 0:
+		return "Unidentified"
+	if loot != null and bool(loot.call("is_quest", item)):
+		return "Quest Items"
+	if int(item.get("flags", 0)) & FLAG_CANNOT_BE_SOLD:
+		return "Cannot sell this item"
+	return ""
+
+
+## An item sold: into the buyback row, the oldest dropped when it is full.
+func to_buyback(item: Dictionary, count: int) -> void:
+	buyback.append({"item": item, "count": maxi(1, count)})
+	while buyback.size() > BUYBACK_PLACES:
+		buyback.pop_front()
 
 
 func shop_traded(_item: Dictionary, gold_change: int) -> void:
@@ -11924,6 +12144,7 @@ func shop_closed() -> void:
 	var vendor: Node3D = shop_panel.get("vendor_left")
 	if vendor != null and is_instance_valid(vendor):
 		serve(vendor, "close")
+		_hold_vendor_reroll(vendor)
 
 
 ## Puts an item in the backpack's first free place. False when there is none.
@@ -12287,7 +12508,7 @@ func _weapon_hit() -> float:
 	if broken(w):
 		w = {}  # a broken weapon: bare hands
 	elif not w.is_empty():
-		wear_item(w, 1)  # each blow wears the weapon (ours)
+		_combat_wear()  # damage dealt: the timed wear of every worn item
 	var gear := gear_stats()
 	var extra := float(gear.get("damage_bonus", 0))  # a weapon's flat bonus (a ruby set in it)
 	if float(w.get("damage_min", 0.0)) > 0.0:
@@ -14989,9 +15210,7 @@ func hurt_hero(damage: float, kind := "physical") -> void:
 		return
 	if kind == "cold" and not bool(_gem("control_immune", [], false)):
 		hero_chill_until = _now() + global_value("chill_duration_player", 0.0)
-	var worn: Array = equipped.keys().filter(func(sl: int) -> bool: return sl != 3 and sl != 4)
-	if not worn.is_empty():  # each blow taken wears one piece of armour (ours)
-		wear_item(equipped[worn.pick_random()], 1)
+	_combat_wear()  # damage taken: the timed wear of every worn item
 	_hero_loses(damage * _monster_damage_scalar() * (1.0 - _armour_reduction(monster_level()))
 			* (1.0 - _resist_reduction(kind, monster_level())) * _taken()
 			* (1.0 - float(hero_stats.get("class_reduction", 0.0))), kind, null)

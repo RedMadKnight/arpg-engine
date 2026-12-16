@@ -3308,9 +3308,12 @@ func _step_bar(delta: float) -> void:
 	if not hero_dead and legendary_gems != null:  # a gem's Life per Second, its timed effects
 		heal_hero(float(legendary_gems.call("life_regen")) * delta)
 		legendary_gems.call("tick", delta)
-	hud.set_life(life, life_max)
-	if life < life_max * 0.5 and not hero_dead and journal != null:  # hurt: the potion tip (once learnt, never)
-		journal.call("show_tutorial", "HealthPotions")
+	hud.set_life(life, life_max)  # no heal over time in the engine yet: no forecast above life
+	# hurt out of combat (the shown life at or under 0.75, braki 68): the potion tip, or the damage-taken
+	# one when the hero has no potion (its file name DamageTaken is ours); each once learnt, never
+	if life_max > 0.0 and hud.life_shown(life / life_max) <= 0.75 and not fighting and not hero_dead \
+			and journal != null:
+		journal.call("show_tutorial", "HealthPotions" if not _carried_potions().is_empty() else "DamageTaken")
 	_take_gold_near()
 	hud.set_resource(resource_spec[0], resource, top, resource_spec[2])
 	for i in skill_slots.size():

@@ -233,9 +233,20 @@ func _check_animation(game: RefCounted) -> void:
 		bar._ready()  # the tree does not run _ready before the first frame here
 	bar.set_cooldown(0, 1.5, 3.0)
 	bar.set_resource("Fury", 25.0, 100.0, Color.ORANGE)
-	check(is_equal_approx(bar.slots[0]["shade"].size.y, (bar.SLOT_SIZE - 4) * 0.5) and bar.slots[0]["time"].text == "1.5"
+	check(bar.slots[0]["shade"].visible and is_equal_approx(bar.slots[0]["share"], 0.5)
 			and bar.resource_label.text == "25" and bar.slots.size() == bar.SLOT_KEYS.size(),
-			"the hero's bar: a cooldown half gone, the resource, a slot per key (skills and the potion)")
+			"the hero's bar: a cooldown half gone (cover and ring), the resource, a slot per key (skills and the potion)")
+	bar.set_cooldown(0, 0.0, 3.0)
+	check(not bar.slots[0]["shade"].visible and bar.slots[0]["flash_at"] >= 0.0 and is_equal_approx(bar.flash_alpha(0.15), 0.85)
+			and is_equal_approx(bar.flash_alpha(0.325), 0.45) and bar.flash_alpha(0.7) == 0.0,
+			"a cooldown ended: the cover off, the ready flash (its alpha keys)")
+	check(is_equal_approx(bar.life_shown(0.5), 0.45) and is_equal_approx(bar.life_shown(0.9), 0.75)
+			and is_equal_approx(bar.life_shown(1.0), 1.0) and is_equal_approx(bar.life_shown(0.2), 0.18),
+			"the life curve: half life reads 0.45, 90 % reads 0.75")
+	bar.set_life(30.0, 100.0)
+	check(bar.life_low, "30 % life is low life (shown 0.27)")
+	bar.set_life(40.0, 100.0)
+	check(not bar.life_low, "40 % life is not (shown 0.36)")
 	bar.queue_free()
 	var locales: PackedStringArray = load("res://viewer/main.gd")._name_locales(game, "TA_Names")
 	check(locales == PackedStringArray(["enUS"]), "the locales a string list comes in: " + str(locales))

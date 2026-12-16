@@ -447,8 +447,8 @@ func icon(item: Dictionary) -> Texture2D:
 	var female := bool((loot.get("player") as Dictionary).get("female", false)) if loot != null else false
 	var hash := int(pair[1]) if female and int(pair[1]) != 0 else int(pair[0])
 	if icon_frames.is_empty():
-		for n: String in g.call("list", "Textures" + char(92) + "2DInventory*.tex"):
-			var info: Dictionary = g.call("texture_info", n)
+		for n: String in SkillsLib.atlas_names(g, "2DInventory*.tex"):
+			var info := SkillsLib.atlas_info(g, n)
 			var hashes: PackedInt64Array = info.get("frame_hashes", PackedInt64Array())
 			var frames: Array = info.get("frames", [])
 			for i in mini(hashes.size(), frames.size()):

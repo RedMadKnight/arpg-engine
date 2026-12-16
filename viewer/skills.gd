@@ -327,6 +327,25 @@ static func globe(g: Object, base: String) -> Array:
 	return [name, g.call("texture_info", name).get("frames", [])]
 
 static var infos := {}        # power path -> power_info, read once
+## The icon atlases' texture infos (the skills' and the inventory's, ICON_ATLASES), read ahead on a
+## thread by the viewer while the menus show; read here when not.
+static var atlas_infos := {}
+const ICON_ATLASES := ["2DUI_Skills*", "2DUIBottomBar.tex", "2DInventory*.tex"]
+
+
+## An icon atlas's texture info, as read ahead when it was.
+static func atlas_info(g: Object, name: String) -> Dictionary:
+	return atlas_infos[name] if atlas_infos.has(name) else g.call("texture_info", name)
+
+
+## The icon atlases named by `pattern` (one of ICON_ATLASES), from those read ahead when they were.
+static func atlas_names(g: Object, pattern: String) -> Array:
+	var path := "Textures" + char(92) + pattern
+	if atlas_infos.is_empty():
+		return Array(g.call("list", path))
+	var names := atlas_infos.keys().filter(func(n: String) -> bool: return n.match(path))
+	names.sort()
+	return names
 static var icon_frames := {}  # frame hash -> [texture name, Rect2 in 0..1], from the skills atlases
 
 
@@ -353,8 +372,8 @@ static func int_tag(g: Object, power: String, tag: int, fallback := -1) -> int:
 ## (Textures\2DUI_Skills*), cut out of the atlas loaded by `load_texture` (name -> Texture2D).
 static func icon(g: Object, power: String, load_texture: Callable) -> Texture2D:
 	if icon_frames.is_empty():
-		for n: String in Array(g.call("list", "Textures" + char(92) + "2DUI_Skills*")) + ["Textures" + char(92) + "2DUIBottomBar.tex"]:
-			var info: Dictionary = g.call("texture_info", n)
+		for n: String in atlas_names(g, "2DUI_Skills*") + ["Textures" + char(92) + "2DUIBottomBar.tex"]:
+			var info := atlas_info(g, n)
 			var hashes: PackedInt64Array = info.get("frame_hashes", PackedInt64Array())
 			var frames: Array = info.get("frames", [])
 			for i in mini(hashes.size(), frames.size()):

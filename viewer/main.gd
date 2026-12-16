@@ -3072,6 +3072,7 @@ func _reset_bar(g: Object) -> void:
 	var open: Array = hero_powers.filter(func(s: Dictionary) -> bool: return int(s["unlock_level"]) <= hero_level)
 	for i in skill_slots.size():  # the skills the hero's level has unlocked, in unlock order
 		skill_slots[i] = String(open[i]["power"]) if i < open.size() else ""
+	_adopt_atlases()
 	var load := func(n: String) -> Texture2D: return _cached_texture(g, n)
 	var life_globe := SkillsLib.globe(g, SkillsLib.LIFE_GLOBE)
 	hud.set_globe(0, load.call(life_globe[0]) if not life_globe.is_empty() else null,
@@ -7229,6 +7230,9 @@ var indexer: Object = null
 var indexer_thread: Thread = null
 var indexer_dir := ""
 var indexer_quests := {}  # quest path -> quest_info, read by the indexer's thread for quests.gd
+var indexer_atlases := {}  # icon atlas -> texture_info, read by the indexer's thread (SkillsLib.atlas_infos)
+var atlases_ready := false  # under ahead_lock
+var atlases_taken := false
 var indexer_balances := {}  # balance file -> balance_info, read first by the indexer's thread (loot.gd)
 var balances_ready := false  # under ahead_lock
 
@@ -7259,6 +7263,10 @@ func _start_indexer() -> void:
 	indexer = h
 	indexer_quests = {}
 	var read := indexer_quests
+	indexer_atlases = {}
+	atlases_ready = false
+	atlases_taken = false
+	var atlases := indexer_atlases
 	indexer_thread = Thread.new()
 	indexer_balances = {}
 	balances_ready = false
@@ -7271,11 +7279,36 @@ func _start_indexer() -> void:
 		ahead_lock.lock()
 		balances_ready = true
 		ahead_lock.unlock()
+		if opened:  # the icon atlases' infos (the skill bar's and the potion's icons, placing the hero)
+			for pattern: String in SkillsLib.ICON_ATLASES:
+				for n: Variant in h.call("list", "Textures" + char(92) + pattern):
+					atlases[String(n)] = h.call("texture_info", String(n))
+		ahead_lock.lock()
+		atlases_ready = true
+		ahead_lock.unlock()
 		if opened:
 			h.call("build_conversation_index")
 			# every quest's info too (quests.gd reads them all at its setup, the first world's loading)
 			for q: Variant in h.call("list", "Quest" + char(92) + "*"):
 				read[String(q)] = h.call("quest_info", String(q)))
+
+
+## The icon atlases' infos the indexer read, for SkillsLib (waiting for them while it reads them);
+## nothing without the indexer.
+func _adopt_atlases() -> void:
+	if indexer_thread == null or indexer_dir != native_dir or atlases_taken:
+		return
+	atlases_taken = true
+	while true:
+		ahead_lock.lock()
+		var ready := atlases_ready
+		ahead_lock.unlock()
+		if ready or not indexer_thread.is_alive():
+			break
+		OS.delay_msec(5)
+	if not indexer_atlases.is_empty():
+		SkillsLib.atlas_infos = indexer_atlases
+	indexer_atlases = {}
 
 
 ## The indexer's thread done and the indexer let go.
@@ -7291,6 +7324,7 @@ func _join_indexer() -> void:
 func _take_conversation_index(g: Object) -> void:
 	if indexer == null or indexer_dir != native_dir or g != native:
 		return
+	_adopt_atlases()
 	while indexer_thread != null and indexer_thread.is_alive():
 		OS.delay_msec(15)
 		_loading_tick(0.97)

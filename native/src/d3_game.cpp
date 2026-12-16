@@ -1072,8 +1072,9 @@ Dictionary D3Game::sound_info(const String &name) {
 		return out;
 	}
 	std::vector<d3::SoundPermutation> perms;
+	d3::SoundRecord r;
 	std::string message;
-	if (!d3::parse_sound(bytes.data(), bytes.size(), folder_->build(), perms, message)) {
+	if (!d3::parse_sound(bytes.data(), bytes.size(), folder_->build(), perms, message, &r)) {
 		error_ = from_latin1(message);
 		return out;
 	}
@@ -1083,9 +1084,36 @@ Dictionary D3Game::sound_info(const String &name) {
 		d["bank"] = from_latin1(path_of(d3::SOUND_BANK_GROUP, "SoundBank", "sbk", p.bank));
 		d["sample_hash"] = int64_t(p.sample_hash);
 		d["weight"] = int64_t(p.weight);
+		// its random spread (dB, semitones) and its delay and fades (seconds; ticks of 1/60 s in the file)
+		d["volume_min"] = p.volume_min;
+		d["volume_delta"] = p.volume_delta;
+		d["pitch_min"] = p.pitch_min;
+		d["pitch_delta"] = p.pitch_delta;
+		d["fade_in"] = p.fade_in / 60.0;
+		d["fade_out"] = p.fade_out / 60.0;
+		d["delay"] = p.delay / 60.0;
 		list.push_back(d);
 	}
 	out["permutations"] = list;
+	// the record's play rules (d3/sound.h SoundRecord); absent on ps3
+	if (r.known) {
+		out["flags"] = int64_t(r.flags);
+		out["priority"] = r.priority;
+		out["falloff_min"] = r.falloff_min;
+		out["falloff_max"] = r.falloff_min + r.falloff_delta;
+		out["rolloff"] = r.rolloff;
+		out["falloff_type"] = r.falloff_type;
+		out["volume"] = r.volume;
+		out["pitch"] = r.pitch;
+		out["impulse_min"] = r.impulse_min;
+		out["impulse_delta"] = r.impulse_delta;
+		out["impulse_att_min"] = r.impulse_att_min;
+		out["impulse_att_max"] = r.impulse_att_max;
+		out["type"] = r.type;
+		out["limit"] = r.limit;
+		out["limit_rule"] = r.limit_rule;
+		out["cooldown"] = r.cooldown / 60.0;
+	}
 	return out;
 }
 

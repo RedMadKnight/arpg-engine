@@ -8,10 +8,14 @@
 ## chance (the byte at +8: 0 never, 255 always; braki 63) after its delay (a random whole tick count in
 ## [delay min, min + delta]); an animation started part-way plays the events it already passed with a
 ## start offset (the time passed since the key), dropped past the sample's end. An actor's same sound
-## waits REPEAT_ACTOR to play again, any actor's REPEAT_ANY. Sounds are positional: farther actors are
-## quieter.
+## waits REPEAT_ACTOR to play again, any actor's REPEAT_ANY, when the module gives no play rules. A
+## sound plays by its .snd record (braki 62, audio.gd sound_pick): its instance limit among these
+## voices, cooldown, "not near the player", volume and pitch with their random spread, delay and fade-in,
+## and its own distance falloff measured from the hero (hero_at), not from the camera; past the
+## falloff maximum it does not start. Godot pans it; its own attenuation is off then.
 extends Node
 
+const AudioLib := preload("res://viewer/audio.gd")
 const TRIGGER_FOOTSTEP := 8
 const ATTACH_SOUND := 3
 const FOOTSTEP_RUN := [0x10201, 0x10200, 0x10202]   # Run Dirt, Run Grass, Run Stone
@@ -29,6 +33,7 @@ var last := {}                   # player -> [animation name, position]
 var footsteps := {}              # actor path -> [run sound, walk sound] (the fallback)
 var surface_steps := {}          # [actor path, surface type, walking] -> sound ("" none)
 var surface_at: Callable         # (node) -> surface_info of what it stands on ({} unknown): main.gd
+var hero_at: Callable            # () -> the hero's position (game space): the falloff's listener, main.gd
 var step_particles: Callable     # (particle file, node): a footstep's particle at its feet: main.gd
 const TAG_STEP_RUN := 0x10200
 const TAG_STEP_WALK := 0x11000
@@ -143,13 +148,14 @@ func _play(e: Array, piece: Node3D, offset := 0.0) -> void:
 		return
 	var now := Time.get_ticks_msec() / 1000.0
 	var mine := [piece.get_instance_id(), file]
-	if int(e[2]) != TRIGGER_FOOTSTEP and now - float(played.get(mine, -100.0)) < REPEAT_ACTOR:
-		return
-	if now - float(played.get(file, -100.0)) < REPEAT_ANY:
-		return
+	if not (audio.call("sound_rules", file) as Dictionary).has("flags"):  # no record rules: our windows
+		if int(e[2]) != TRIGGER_FOOTSTEP and now - float(played.get(mine, -100.0)) < REPEAT_ACTOR:
+			return
+		if now - float(played.get(file, -100.0)) < REPEAT_ANY:
+			return
 	played[mine] = now
 	played[file] = now
-	play_at(file, piece.global_position, offset)
+	play_at(file, piece.global_position, offset, 0.0)  # keyframe events carry impulse 0
 
 
 ## The sounds of a blow landing, by the hit-by kind of the actor tags 0x16000..0x16007 (d3sno
@@ -178,16 +184,59 @@ func play_hit(kind: String, at: Vector3) -> void:
 	play_at("Sound" + char(92) + name + ".snd", at)
 
 
-## Plays a sound (.snd) at a point, `offset` seconds into its sample (none past its end).
-func play_at(sound: String, at: Vector3, offset := 0.0) -> void:
-	var s: AudioStream = audio.call("sound_stream", sound)
-	if s == null or (offset > 0.0 and offset >= s.get_length()):
+## Plays a sound (.snd) at a point, `offset` seconds into its sample (none past its end), with an
+## `impulse` (1 a plain play, 0 an animation key's event: no impulse attenuation), by its record's
+## rules (braki 62): limit, cooldown, not near the hero, falloff from the hero.
+func play_at(sound: String, at: Vector3, offset := 0.0, impulse := 1.0) -> void:
+	var info: Dictionary = audio.call("sound_rules", sound)
+	var flags := int(info.get("flags", 0))
+	var near: Vector3 = hero_at.call() if hero_at.is_valid() else at
+	var d := at.distance_to(near)
+	var v: AudioStreamPlayer3D = null
+	if flags & AudioLib.SND_LIMIT and int(info.get("limit", 0)) > 0:
+		var copies: Array = []
+		for c in voices:
+			if c.playing and String(c.get_meta("sound", "")) == sound:
+				copies.append(c)
+		if copies.size() >= int(info["limit"]):
+			if int(info.get("limit_rule", 0)) == 0:
+				return
+			v = AudioLib._limit_victim(copies, int(info.get("limit_rule", 0)),
+					func(c: Node) -> float: return (c as Node3D).global_position.distance_to(near)) as AudioStreamPlayer3D
+			v.stop()
+	if flags & AudioLib.SND_NOT_NEAR and hero_at.is_valid() and d <= AudioLib.SND_NEAR:
 		return
-	var v := voices[next_voice]
-	next_voice = (next_voice + 1) % voices.size()
+	var ruled := info.has("falloff_max")
+	if ruled and float(info["falloff_max"]) > 0.0 and d >= float(info["falloff_max"]):
+		return
+	var pick: Dictionary = audio.call("sound_pick", sound, impulse)
+	if pick.is_empty():
+		return
+	var s: AudioStream = pick["stream"]
+	if offset > 0.0 and offset >= s.get_length():
+		return
+	if v == null:
+		v = voices[next_voice]
+		next_voice = (next_voice + 1) % voices.size()
+	v.stop()
 	v.stream = s
 	v.global_position = at
-	v.play(offset)
+	var gain := 1.0
+	if ruled:
+		gain = AudioLib.falloff_gain(info, d)
+		v.attenuation_model = AudioStreamPlayer3D.ATTENUATION_DISABLED
+		v.attenuation_filter_db = 0.0
+		v.max_distance = maxf(0.0, float(info["falloff_max"]))
+	else:
+		v.attenuation_model = AudioStreamPlayer3D.ATTENUATION_INVERSE_DISTANCE
+		v.attenuation_filter_db = -24.0
+		v.unit_size = UNIT_SIZE
+		v.max_distance = MAX_DISTANCE
+	var gain_db := linear_to_db(maxf(gain, 0.0001))
+	v.set_meta("sound", sound)
+	v.set_meta("started", Time.get_ticks_msec())
+	v.set_meta("falloff_db", gain_db)
+	audio.call("_start", v, pick, gain_db, offset)
 	heard.append(sound.get_file())
 	if heard.size() > 64:
 		heard.pop_front()

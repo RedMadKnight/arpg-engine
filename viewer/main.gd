@@ -6944,6 +6944,9 @@ func _start_world_sound(g: Object, w: Dictionary) -> void:
 	sfx.set("players", world_players)
 	sfx.set("surface_at", surface_at)
 	sfx.set("step_particles", _step_particle)
+	# the sounds' falloff is measured from the hero (braki 62), not from the camera
+	sfx.set("hero_at", func() -> Vector3:
+		return walker.global_position if is_instance_valid(walker) else camera.global_position)
 	talk.set("g", g)
 	talk.set("locale", name_locale)
 	talk.set("allowed", func(c: Dictionary, piece: Node3D) -> bool:

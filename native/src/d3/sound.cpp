@@ -49,11 +49,33 @@ RandomSound random_at(const bin::View &v, uint64_t at, bool ambient) {
 }  // namespace
 
 bool parse_sound(const uint8_t *data, size_t size, const std::string &build, std::vector<SoundPermutation> &out,
-		std::string &error) {
+		std::string &error, SoundRecord *record) {
 	out.clear();
 	try {
 		bool ps3 = build == "ps3";
 		bin::View v = open_view(data, size, build, 0x60);
+		if (record != nullptr && !ps3 && v.size >= 0xA0) {
+			SoundRecord &r = *record;
+			r.flags = v.u32(0x1C);
+			r.priority = v.i32(0x20);
+			r.falloff_min = v.f32(0x24);
+			r.falloff_delta = v.f32(0x28);
+			r.rolloff = v.f32(0x2C);
+			r.falloff_type = v.i32(0x30);
+			r.doppler = v.f32(0x34);
+			r.duck = v.f32(0x38);
+			r.volume = v.f32(0x3C);
+			r.pitch = v.f32(0x40);
+			r.impulse_min = v.f32(0x44);
+			r.impulse_delta = v.f32(0x48);
+			r.impulse_att_min = v.f32(0x4C);
+			r.impulse_att_max = v.f32(0x50);
+			r.type = v.i32(0x68);
+			r.limit = v.i32(0x6C);
+			r.limit_rule = v.i32(0x70);
+			r.cooldown = v.i32(0x9C);
+			r.known = true;
+		}
 		uint64_t pair_at = ps3 ? 0x50 : 0x54, count_at = ps3 ? 0x58 : 0x5C, row = ps3 ? 44 : 64;
 		bin::View t = table(v, pair_at, v.i32(count_at), row, "permutations");
 		for (uint64_t at = 0; at + row <= t.size; at += row) {
@@ -61,6 +83,15 @@ bool parse_sound(const uint8_t *data, size_t size, const std::string &build, std
 			p.bank = t.i32(at);
 			p.sample_hash = t.u32(at + 4);
 			p.weight = t.u32(at + 8);
+			if (!ps3) {
+				p.volume_min = t.f32(at + 0xC);
+				p.volume_delta = t.f32(at + 0x10);
+				p.pitch_min = t.f32(at + 0x14);
+				p.pitch_delta = t.f32(at + 0x18);
+				p.fade_in = t.i32(at + 0x1C);
+				p.fade_out = t.i32(at + 0x20);
+				p.delay = t.i32(at + 0x34);
+			}
 			out.push_back(p);
 		}
 	} catch (const bin::FormatError &e) {

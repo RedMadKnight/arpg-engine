@@ -650,12 +650,19 @@ def switch_trs() -> bytes:
 
 def switch_snd() -> bytes:
     """A Switch sound (d3sno sound.py: permutations pair 0x54, count 0x5C, 64-byte records): one
-    permutation of bank 110 (TA_Bank), sample hash BELL_HASH, weight 100. Made up."""
+    permutation of bank 110 (TA_Bank), sample hash BELL_HASH, weight 100, volume -6 dB + up to 6,
+    pitch -1 semitone + up to 2, delay 6 ticks. The record (braki 62): flags 0x200 (no back-to-back
+    repeat), falloff 10 + 100 units, linear in dB, volume -5 dB, cooldown 12 ticks. Made up."""
     import struct
 
-    out = _sno(0, 0x60)
+    out = _sno(0, 0xA0)
+    struct.pack_into("<I", out, 0x1C, 0x200)
+    struct.pack_into("<3fi", out, 0x24, 10.0, 100.0, 1.0, 3)
+    struct.pack_into("<f", out, 0x3C, -5.0)
+    struct.pack_into("<i", out, 0x9C, 12)
     rec = bytearray(64)
-    struct.pack_into("<iII", rec, 0, 110, BELL_HASH, 100)
+    struct.pack_into("<iII4f", rec, 0, 110, BELL_HASH, 100, -6.0, 6.0, -1.0, 2.0)
+    struct.pack_into("<i", rec, 0x34, 6)
     struct.pack_into("<2I", out, 0x54, *_put(out, bytes(rec)))
     struct.pack_into("<i", out, 0x5C, 1)
     return bytes(out)

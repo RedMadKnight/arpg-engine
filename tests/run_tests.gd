@@ -597,6 +597,12 @@ func _level_area_checks() -> void:
 	check(DC.matches("Skeleton_A", "skel") and DC.matches("Skeleton_A", "*_a") and not DC.matches("Zombie", "skel")
 			and DC.complete("spa") == "spawn " and DC.complete("s") == "s" and DC.complete("q") == "quest " and DC.complete("quest x") == "quest x",
 			"dev console: names by part or wildcard; a command's name completed when only one begins so")
+	var ART := load("res://viewer/artisan.gd")
+	check(is_equal_approx(ART.use_count_scalar([[1, 1.0], [3, 2.0], [5, 4.0]], 0), 1.0)
+			and is_equal_approx(ART.use_count_scalar([[1, 1.0], [3, 2.0], [5, 4.0]], 2), 1.5)
+			and is_equal_approx(ART.use_count_scalar([[1, 1.0], [3, 2.0], [5, 4.0]], 4), 3.0)
+			and is_equal_approx(ART.use_count_scalar([[1, 1.0], [3, 2.0], [5, 4.0]], 9), 4.0)
+			and is_equal_approx(ART.use_count_scalar([], 3), 1.0), "enchanting: the use-count multiplier interpolated between rows")
 	var LGEM := load("res://viewer/legendary_gems.gd")
 	check(is_equal_approx(LGEM.value_at(500.0, 50.0, 20), 1500.0) and is_equal_approx(LGEM.value_at(0.8, 0.01, -3), 0.8),
 			"legendary gems: the value is the own value plus the rank times the upgrade's")

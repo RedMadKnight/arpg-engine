@@ -17,10 +17,16 @@
 ## normal one), else the ItemSalvageLevels row of its level requirement; rolled once per stack unit,
 ## an ancient's AncientSalvageMultiplier times; the gems in it back to the backpack. Refused: items
 ## without the CanSalvage flag, bought from a vendor, quest items. Salvage all (normal, magic or rare)
-## skips legendaries, transmogrified items and items with gems in them. Enchanting replaces one affix of an item
-## (always the same one, once chosen) by one of two rolled for it, or keeps it; it costs the item's
-## EnchantAffixCostX1 gold times the use count's multiplier (x1_EnchantItemAffixUseCountCostScalars)
-## and its X1 enchant ingredients. The levels and use counts are the hero's (saved).
+## skips legendaries, transmogrified items and items with gems in them.
+## Enchanting (enchant): an identified rare or legendary item (not a gem) replaces one of its affixes
+## not inherent to it (always the same one, once chosen) by one of two rolled for it, or keeps it. The
+## two come from the affixes of the same group (major or minor) as the one replaced, none of the
+## families of the item's other affixes; the one replaced may come back; the second differs in
+## family from the first. It costs the item's EnchantAffixCost (X1 for a level requirement above 60)
+## x the Experience table's GoldCostLevelScalar at the item's level x the use count's multiplier
+## (x1_EnchantItemAffixUseCountCostScalars at uses + 1, interpolated) x the globals'
+## EnchantCraftedItemCostScalar for a crafted item, and its enchant ingredients (X1 above 60), paid
+## when the offers are made. The levels and use counts are the hero's (saved).
 ##
 ## The artisan steps up to the counter when the window opens (Selling Idle Intro, then Selling Idle
 ## held), works when a service is done (the blacksmith's hammer, the others' Use emote) and steps back
@@ -46,6 +52,10 @@ const SALVAGE_LEVELS := "GameBalance\\ItemSalvageLevels.gam"
 const FLAG_CAN_SALVAGE := 1 << 18      # ItemDefinition flags (d3sno order: CanSalvage)
 const ANCIENT_SALVAGE_MULTIPLIER := 3  # the globals' built-in default (server block 0x354, not read)
 const ENCHANT_SCALARS := "GameBalance\\x1_EnchantItemAffixUseCountCostScalars.gam"
+const EXPERIENCE_TABLE := "GameBalance\\ExperienceTable.gam"
+const GOLD_COST_LEVEL_AT := 0x1D0  # ExperienceLevel GoldCostLevelScalar (d3sno), rows as loot.gd reads them
+const ENCHANT_X1_ABOVE := 60       # a level requirement above this: the X1 cost and ingredients
+const LootLib := preload("res://viewer/loot.gd")
 const SOUND_TAB := "UI_Panel_Crafting_TabMenu"
 const SOUND_CRAFT := "UI_Panel_Crafting_CraftItem"
 const SOUND_DONE := {0: "UI_Panel_Crafting_ItemComplete", 1: "UI_Panel_Crafting_ItemComplete", 2: "UI_Panel_Crafter_Mystic_ItemComplete"}
@@ -65,6 +75,7 @@ var tab := 0
 var recipes := {}         # crafter -> [RecipeEntry rows]
 var salvage_rows: Array = []
 var enchant_scalars: Array = []
+var gold_cost_scalars := PackedFloat32Array()  # by level from 1: GoldCostLevelScalar
 var enchanting: Dictionary = {}  # the item picked to enchant
 var offers: Array = []           # [old affix, new, new] while choosing
 var title: Label
@@ -968,23 +979,61 @@ func remove_gem(item: Dictionary, i: int) -> bool:
 func _enchant_scalar(uses: int) -> float:
 	if enchant_scalars.is_empty():
 		enchant_scalars = _g().call("balance_info", ENCHANT_SCALARS).get("enchant_scalars", [])
-	var m := 1.0
-	for s: Array in enchant_scalars:
-		if uses >= int(s[0]):
-			m = float(s[1])
-	return m
+	return use_count_scalar(enchant_scalars, uses)
+
+
+## The use-count table's multiplier at `uses`: the first row whose use count is above it; the first
+## row's own, else interpolated from the row before; past the last row, the last's.
+static func use_count_scalar(rows: Array, uses: int) -> float:
+	if rows.is_empty():
+		return 1.0
+	for k in rows.size():
+		if int(rows[k][0]) > uses:
+			if k == 0:
+				return float(rows[0][1])
+			var a: Array = rows[k - 1]
+			var b: Array = rows[k]
+			var t := float(uses - int(a[0])) / float(maxi(int(b[0]) - int(a[0]), 1))
+			return lerpf(float(a[1]), float(b[1]), t)
+	return float(rows[rows.size() - 1][1])
+
+
+## The Experience table's GoldCostLevelScalar at `level` (1 when not read).
+func _gold_cost_scalar(lvl: int) -> float:
+	if gold_cost_scalars.is_empty() and _g() != null and _g().call("has", EXPERIENCE_TABLE):
+		var b: PackedByteArray = _g().call("read", EXPERIENCE_TABLE)
+		if b.size() >= LootLib.EXPERIENCE_SLOT + 8 and b.decode_u32(0) == 0xDEADBEEF:
+			var at := b.decode_u32(LootLib.EXPERIENCE_SLOT) + 0x10
+			var length := b.decode_u32(LootLib.EXPERIENCE_SLOT + 4)
+			if length > 0 and length % LootLib.EXPERIENCE_ROW == 0 and at + length <= b.size():
+				for k in length / LootLib.EXPERIENCE_ROW:
+					gold_cost_scalars.append(b.decode_float(at + k * LootLib.EXPERIENCE_ROW + GOLD_COST_LEVEL_AT))
+	if gold_cost_scalars.is_empty():
+		return 1.0
+	return gold_cost_scalars[clampi(lvl, 1, gold_cost_scalars.size()) - 1]
+
+
+## An item's level for enchanting: its legendary level override when set, else its own.
+static func _enchant_level(item: Dictionary) -> int:
+	return int(item["item_level"]) if int(item.get("item_level", 0)) > 0 else maxi(1, int(item.get("level", 1)))
 
 
 func enchant_cost(item: Dictionary) -> int:
-	var base := int(item.get("enchant_cost_x1", 0))
-	if base <= 0:
-		base = int(item.get("enchant_cost", 0))
-	return roundi(base * _enchant_scalar(int(item.get("enchants", 0))))
+	var base := int(item.get("enchant_cost", 0))
+	if int(item.get("required_level", 0)) > ENCHANT_X1_ABOVE and int(item.get("enchant_cost_x1", 0)) > 0:
+		base = int(item["enchant_cost_x1"])
+	var cost := float(base) * _gold_cost_scalar(_enchant_level(item)) * _enchant_scalar(int(item.get("enchants", 0)) + 1)
+	if int(item.get("crafted", 0)) > 0:
+		cost *= float(main.call("global_value", "enchant_crafted_cost_scalar", 1.0))
+	return floori(cost)
 
 
 func _enchant_ingredients(item: Dictionary) -> Array:
-	var x1: Array = item.get("enchant_ingredients_x1", [])
-	return x1 if not x1.is_empty() else item.get("enchant_ingredients", [])
+	if int(item.get("required_level", 0)) > ENCHANT_X1_ABOVE:
+		var x1: Array = item.get("enchant_ingredients_x1", [])
+		if not x1.is_empty():
+			return x1
+	return item.get("enchant_ingredients", [])
 
 
 func _affix_text(row: Dictionary, gbid: int, seed_value: int) -> String:
@@ -997,14 +1046,41 @@ func _affix_text(row: Dictionary, gbid: int, seed_value: int) -> String:
 	return ", ".join(parts) if not parts.is_empty() else String(_loot().get("affix_by_gbid").get(gbid, {}).get("name", str(gbid)))
 
 
+## The items that can be enchanted: identified, not a gem, rare or legendary, with an affix that is
+## not inherent to it (worn ones first).
 func _enchantable() -> Array:
 	var out: Array = []
 	for it: Dictionary in (main.get("equipped") as Dictionary).values():
-		if not (it.get("affixes", []) as Array).is_empty():
+		if can_enchant(it):
 			out.append(it)
-	for it: Dictionary in _carried_items(func(x: Dictionary) -> bool: return not (x.get("affixes", []) as Array).is_empty()):
+	for it: Dictionary in _carried_items(func(x: Dictionary) -> bool: return can_enchant(x)):
 		out.append(it)
 	return out
+
+
+func can_enchant(item: Dictionary) -> bool:
+	if int(item.get("unidentified", 0)) > 0 or int(item.get("quality", 0)) < 2 or bool(_loot().call("is_gem", item)):
+		return false
+	var affixes: Array = item.get("affixes", [])
+	for i in affixes.size():
+		if not _inherent(item, int(affixes[i])):
+			return true
+	return false
+
+
+## Whether an affix comes with the item itself: its type's inherent affixes and family, a
+## legendary's own families.
+func _inherent(item: Dictionary, gbid: int) -> bool:
+	var loot := _loot()
+	var a: Dictionary = (loot.get("affix_by_gbid") as Dictionary).get(gbid, {})
+	var t: Dictionary = (loot.get("item_types") as Dictionary).get(int(item.get("type", -1)), {})
+	if Array(t.get("inherent_affixes", PackedInt32Array())).has(gbid):
+		return true
+	var fam := int(a.get("family", -1))
+	if fam != -1 and fam != 0 and (fam == int(t.get("inherent_family", -1))
+			or (LootLib.is_legendary(item) and Array(item.get("legendary_families", [])).has(fam))):
+		return true
+	return false
 
 
 func _show_enchant() -> void:
@@ -1032,22 +1108,49 @@ func _show_enchant() -> void:
 	var locked := int(item.get("enchanted_slot", -1))
 	var ok: bool = int(main.get("gold")) >= enchant_cost(item) and _has_all(_enchant_ingredients(item))
 	for i in affixes.size():
-		if locked >= 0 and i != locked:
+		if (locked >= 0 and i != locked) or _inherent(item, int(affixes[i])):
 			continue
 		_row(_affix_text(row, int(affixes[i]), int(item.get("seed", 0))), "", ok, func() -> void: enchant(item, i))
 
 
-## Pays for enchanting affix i of an item and rolls two others for its place (none of the families
-## of its other affixes).
+## Pays for enchanting affix i of an item and rolls two others for its place: of the replaced affix's
+## group (major or minor), none of the families of the item's other affixes (the replaced one may
+## come back), at its enchant level and quality, a legendary's upranked (a roll on the replaced one's
+## uprank turned back into it); the second of another family than the first (else from the whole pool).
 func enchant(item: Dictionary, i: int) -> bool:
 	var loot := _loot()
 	var affixes: Array = item.get("affixes", [])
 	var by_affix: Dictionary = loot.get("affix_by_gbid")
+	if not can_enchant(item) or i >= affixes.size() or _inherent(item, int(affixes[i])):
+		note.text = _word("That item cannot be enchanted.")
+		return false
+	var old := int(affixes[i])
 	var families := {}
 	for j in affixes.size():
-		families[int(by_affix.get(int(affixes[j]), {}).get("family", -1))] = true
+		if j != i:
+			LootLib._take_families(by_affix.get(int(affixes[j]), {}), families)
 	var row: Dictionary = (loot.get("by_gbid") as Dictionary).get(int(item.get("gbid", -1)), item)
-	var rolled: Array = loot.call("_random_affixes", row, 2, families)
+	var legendary := LootLib.is_legendary(row)
+	var quality: int = LootLib.QUALITY_LEGENDARY if legendary else LootLib.QUALITY_RARE_4
+	var group := int(by_affix.get(old, {}).get("group", -1))
+	var majors := 1 if group == LootLib.GROUP_MAJOR else 0
+	var minors := 1 if group == LootLib.GROUP_MINOR else 0
+	var randoms := 1 if majors + minors == 0 else 0
+	var at_level := _enchant_level(item)
+	var rolled: Array = []
+	var first_families := families.duplicate()
+	var first: Array = loot.call("_draw_affixes", row, quality, majors, minors, randoms, at_level, first_families, 1)
+	if not first.is_empty():
+		var second: Array = loot.call("_draw_affixes", row, quality, majors, minors, randoms, at_level, first_families.duplicate(), 1)
+		if second.is_empty():  # no affix of another family: the whole pool, the first left out
+			second = loot.call("_draw_affixes", row, quality, majors, minors, randoms, at_level, families.duplicate(), 1)
+			second = second.filter(func(x: int) -> bool: return x != int(first[0]))
+		rolled = first + second
+	if legendary:
+		var up := int(by_affix.get(old, {}).get("uprank", -1))
+		rolled = rolled.map(func(x: int) -> int:
+			var made := int(loot.call("uprank", x, int(item.get("ancient", 0))))
+			return old if made == up or x == up else made)
 	if rolled.is_empty():
 		note.text = _word("That item cannot be enchanted.")
 		return false

@@ -21,6 +21,13 @@ const DEFINITION := {
 	"tiered_loot_run_death_delay": [536, true], "tiered_loot_run_death_delay_max": [540, true],
 	"paragon_reset_cost": [868, false],  # nParagonCategoryResetCost
 	"corpse_revival_delay": [504, true], "corpse_charges_max": [508, false],
+	# the kill streak (Massacre): its timers, the least count solo and the experience bonus of each tier
+	"massacre_starting_timer": [904, true], "massacre_timer_coop": [908, true], "massacre_timer_ranged": [912, true],
+	"massacre_timer_melee": [916, true], "massacre_min_solo": [920, false], "massacre_min_coop": [924, false],
+	"massacre_xp_bonus_0": [928, true], "massacre_xp_bonus_1": [932, true], "massacre_xp_bonus_2": [936, true],
+	"massacre_xp_bonus_3": [940, true], "massacre_xp_bonus_4": [944, true], "massacre_xp_bonus_5": [948, true],
+	"massacre_xp_bonus_6": [952, true], "massacre_xp_bonus_7": [956, true], "massacre_xp_bonus_8": [960, true],
+	"massacre_xp_bonus_9": [964, true],
 }
 ## GlobalServerData: name -> [offset, is a float]
 const SERVER := {
@@ -38,6 +45,7 @@ const SERVER := {
 	"primal_ancient_chance": [816, true], "crafter_ancient_chance": [820, true],
 	"primal_rift_level": [824, false],
 	"player_base_resurrection_delay": [396, true],  # flPlayerBaseResurrectionDelay
+	"min_monster_level_shrine_globe": [460, false],  # nMinMonsterLevelForShrineGlobe
 	# the legendary pity timer: the hours before it starts and its chance per hour after (just before
 	# the legendary chance multipliers at 512; 1.0 and 0.3 in the Switch data)
 	"unlucky_min_hours": [504, true], "unlucky_chance_per_hour": [508, true],

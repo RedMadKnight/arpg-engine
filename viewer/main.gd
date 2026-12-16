@@ -457,6 +457,7 @@ func _process(_delta: float) -> void:
 	_float_tick(_delta)
 	_recall_tick()
 	_boss_tick(_delta)
+	_massacre_tick()
 	drop_layout_left -= _delta
 	if drop_layout_left <= 0.0:
 		drop_layout_left = DROP_NAME_EVERY
@@ -7080,6 +7081,8 @@ func _reward(g: Object, piece: Node3D) -> void:
 	loot.call("note_kill")  # a kill that gives experience: the legendary pity time runs (loot.gd)
 	var rank := _rank(piece)
 	var xp := _kill_xp(piece, rank) if not hero_dead else 0  # a dead hero gets none (its loot still falls)
+	if not hero_dead:
+		_massacre_kill(g)  # the kill streak
 	if xp > 0:
 		_gain_xp(g, xp)
 	var gem_xp := int(_gem("killed", [piece], 0))  # Gem of Ease's experience
@@ -7609,6 +7612,78 @@ func _nephalem_glory() -> void:
 ## Damage_Bonus_From_Nephalem_Glory while the glory runs, else 1 (it counts only above 1).
 func glory_factor() -> float:
 	return maxf(GLORY_DAMAGE, 1.0) if glory_until > _now() else 1.0
+
+
+## The hero's kill streak ("Massacre"): every kill it is rewarded for counts (_reward). The streak breaks
+## when no kill comes within the tolerance after the last one: the globals' flMassacreStreakTimerMelee
+## or ...Ranged by the class's HeroData IsRanged (one player: never the co-op one). Once the count reaches
+## nMassacreMinCountSolo, flMassacreStartingTimer runs, in which it cannot break; the tolerance then counts
+## from its end. A streak of at least the minimum, broken, shows the Massacre callout and gives its tier's
+## flMassacreXPBonusLevel0..9 (ours: as that many kills of the monster level's experience a kill, the
+## value's unit not traced). Tiers by the count reached (MASSACRE_TIERS); on a counted kill, when the
+## monster level is at least the globals' nMinMonsterLevelForShrineGlobe and the streak has just reached
+## a higher tier than the one recorded (or the minimum exactly), a power globe drops (every tier's
+## chance is 1.0), and the tier is recorded.
+const MASSACRE_TIERS := [10, 20, 30, 40, 50, 75, 100, 150, 200, 300]
+var streak := 0
+var streak_last := 0.0       # the last counted kill (_now)
+var streak_grace_until := 0.0  # the starting timer's end (_now), 0 none
+var streak_tier := -1        # the tier the globe roll last recorded
+const HERO_IS_RANGED := (0x50 - 0x18) / 4  # HeroData IsRanged, in loot.gd's hero row "columns"
+
+
+func _massacre_min() -> int:
+	return int(global_value("massacre_min_solo", 10.0))
+
+
+func _massacre_tolerance() -> float:
+	var cls: Dictionary = loot.call("hero_class", player_choice) if loot != null else {}
+	var cols: PackedFloat32Array = cls.get("columns", PackedFloat32Array())
+	var ranged := cols.size() > HERO_IS_RANGED and cols[HERO_IS_RANGED] != 0.0
+	return global_value("massacre_timer_ranged", 2.0) if ranged else global_value("massacre_timer_melee", 2.5)
+
+
+## The streak's tier for `count` (-1 below the first).
+static func massacre_tier(count: int) -> int:
+	var tier := -1
+	for i in MASSACRE_TIERS.size():
+		if count >= int(MASSACRE_TIERS[i]):
+			tier = i
+	return tier
+
+
+func _massacre_kill(g: Object) -> void:
+	_massacre_tick()  # a streak whose time ran out ends first
+	var now := _now()
+	streak += 1
+	streak_last = now
+	var least := _massacre_min()
+	if streak == least:
+		streak_grace_until = now + global_value("massacre_starting_timer", 5.0)
+	if monster_level() < int(global_value("min_monster_level_shrine_globe", 1.0)):
+		return
+	var tier := massacre_tier(streak)
+	if tier >= 0 and (tier > streak_tier or streak == least):
+		_drop_power_globe(g)
+		streak_tier = tier
+
+
+## Every frame: a streak past its time ends (its Massacre callout and experience when long enough).
+func _massacre_tick() -> void:
+	if streak <= 0 or _now() <= maxf(streak_last, streak_grace_until) + _massacre_tolerance():
+		return
+	var count := streak
+	streak = 0
+	streak_grace_until = 0.0
+	streak_tier = -1
+	if count < _massacre_min() or hero_dead or loot == null:
+		return
+	var tier := clampi(massacre_tier(count), 0, MASSACRE_TIERS.size() - 1)
+	var bonus := global_value("massacre_xp_bonus_%d" % tier, 0.0)
+	var xp := roundi(bonus * float(loot.call("monster_xp_at", monster_level())))
+	_status("Massacre! %d%s" % [count, ("  +%d XP" % xp) if xp > 0 else ""])  # the callout's words (ours)
+	if xp > 0:
+		_gain_xp(_native_game(), xp)
 
 
 ## The hero takes a drop: gold to its purse, a health globe to its life, an item to what it carries.

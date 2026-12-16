@@ -23,11 +23,25 @@
 ## above 1, plus vitality times the level's life per vitality (our reading of the fields). Its damage
 ## is scaled by one plus its primary attribute / 100 (our reading).
 ##
-## Affixes (1xx_AffixList.gam, D3Game.balance_info "affixes"): an equippable item that drops is
-## normal, magic (1 or 2 affixes) or rare (3 or 4) by QUALITY_ODDS (our rule; the game's own quality
-## classes are not read). Its affixes are picked by frequency among those whose level range holds the
-## item's level and whose allowed item types hold its type or a parent type, one per affix family, and
-## only those whose attributes the hero's numbers use (AFFIX_STATS). An attribute's value is its
+## Item quality (roll_quality): the loot distribution row of the loot level (LootDistribution.gam,
+## "quality": 11 chances, inferior, normal, superior, magic with 1-3 affixes, rare with 4-6, legendary,
+## special), each times the item level modifier of loot level - item level (ItemLevelModifiers.gam; no
+## row: the item is normal), then the treasure class entry's quality class (QualityClasses.gam: scalar
+## times the chance plus add; a nested class hands its class down to entries without one), then
+## 1 + Magic Find x MF_SHARE (0.3 for the rares, 1 for the rest). The qualities are walked from special
+## down to inferior (legendary skipped), each with its own draw; inferior wins when reached. An item type
+## flagged always magic is at least magic-1, one flagged never magic stays normal.
+## Affixes (1xx_AffixList.gam, D3Game.balance_info "affixes"): a quality's count (AFFIX_COUNTS) split
+## into majors and minors (affix_split), plus the item row's bonus major, minor and random counts, at
+## most MAX_AFFIXES; the item type's inherent affixes first. An affix qualifies when its level range
+## holds the affix level (item level + max(row AffixLevel, loot level - item level)), its quality mask
+## holds the item's quality, its group fits the draw (AffixGroup 0 major, 1 minor; our reading from the
+## names: Str, Damage 0; Gold, Thorns 1), its allowed types hold the item's type or a parent, neither of
+## its two families is on the item, its class (+0x84) does not clash with a class affix on the item,
+## and (the second draw of a 2- or 3-affix magic item) its AffixType (0 prefix, 1 suffix: the
+## Unknown/RecognizedPrefix and -Suffix rows) differs from the first's. It is picked by frequency times
+## its class weight (+0x20) for the looter's class (ours: the targeted rare and magic chances are not
+## read; no class known: no class weight). An attribute's value is its
 ## formula run with the item level (formula class 2) and the item's seed, so that the item's affix
 ## gbids and seed (kept in the save's base_affixes and seed) give the same values when read again.
 ##
@@ -93,7 +107,30 @@ const SHARE_STATS := ["life_percent", "xp_bonus", "gold_find", "bleed_chance",
 		"move_speed", "attack_speed", "cooldown_reduction", "crit_chance", "crit_damage", "armor_percent",
 		"area_damage", "cost_reduction", "elite_damage", "melee_reduction", "ranged_reduction", "elite_reduction",
 		"magic_find", "resource_regen"]
-const QUALITY_ODDS := [0.55, 0.9]  # below the first: normal; below the second: magic; else rare
+## Item qualities (the loot distribution's order): 0 inferior, 1 normal, 2 superior, 3-5 magic with 1-3
+## affixes, 6-8 rare with 4-6, 9 legendary, 10 special.
+const QUALITIES := 11
+const QUALITY_INFERIOR := 0
+const QUALITY_NORMAL := 1
+const QUALITY_MAGIC_1 := 3
+const QUALITY_RARE_4 := 6
+const QUALITY_LEGENDARY := 9
+## Affixes by quality (normal, legendary and special: none of their own).
+const AFFIX_COUNTS := [1, 0, 1, 1, 2, 3, 4, 5, 6, 0, 0]
+## How much of the Magic Find a quality's chance takes: 0.3 for the rares, 0.1 legendary (not walked).
+const MF_SHARE := [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.3, 0.3, 0.3, 0.1, 1.0]
+## An item type's own flags (+0x28; our reading from the types that set them): bit 1 always magic
+## (Jewelry, Ring, Amulet, Orb, Mojo, Quiver ...), bit 6 never magic (Utility, Gem, Quest, Gold ...).
+const ALWAYS_MAGIC := 1 << 1
+const NEVER_MAGIC := 1 << 6
+const GROUP_MAJOR := 0
+const GROUP_MINOR := 1
+const MAX_AFFIXES := 6
+var level_modifiers := {}  # loot level - item level -> its 11 quality scalars (ItemLevelModifiers.gam)
+var quality_classes := {}  # quality class gbid -> {scalar, add} (QualityClasses.gam)
+## Magic_Find_Total for the drops rolled now (main.gd sets it): the difficulty's (a greater rift's
+## tier's) plus gear and paragon at most 3.0.
+var magic_find := 0.0
 
 const LEVEL_SLACK := 2
 ## The top hero level (Reaper of Souls': 70). The experience table goes on past it (to 100, every
@@ -171,6 +208,12 @@ func _init(game: Object, read := {}) -> void:
 			5: monster_xp = b.get("monster_xp", PackedFloat32Array())
 			7: heroes = b.get("heroes", [])
 			12: loot_rows = b.get("loot", [])
+			26:
+				for m: Dictionary in b.get("level_modifiers", []):
+					level_modifiers[int(m["level_difference"])] = m["scalar"]
+			27:
+				for q: Dictionary in b.get("quality_classes", []):
+					quality_classes[int(q["gbid"])] = q
 	var by_type := {}
 	for t: Dictionary in types:
 		by_type[int(t["gbid"])] = t
@@ -224,14 +267,16 @@ func passes(condition: String) -> bool:
 	return not ranks.any(func(b: bool) -> bool: return b) or bool(ranks[0])
 
 
-## The drops of a treasure class for a monster of `level`: [{"gold": amount} or {"item": row}].
+## The drops of a treasure class for a monster of `level`: [{"gold": amount} or {"item": row,
+## "quality_class": the entry's quality class gbid, -1 none}].
 func roll(treasure: String, level: int, gold_find := 0.0) -> Array:
 	var out: Array = []
 	_roll(treasure, level, gold_find, out, 0)
 	return out
 
 
-func _roll(treasure: String, level: int, gold_find: float, out: Array, depth: int) -> void:
+## `quality`: the quality class a nesting entry hands down (-1 none).
+func _roll(treasure: String, level: int, gold_find: float, out: Array, depth: int, quality := -1) -> void:
 	if treasure.is_empty() or depth > MAX_DEPTH:
 		return
 	if not treasures.has(treasure):
@@ -251,20 +296,22 @@ func _roll(treasure: String, level: int, gold_find: float, out: Array, depth: in
 		for m: Dictionary in mods:
 			r -= maxi(0, int(m["weight"]))
 			if r < 0:
-				_modifier(m, level, gold_find, out, depth)
+				_modifier(m, level, gold_find, out, depth, quality)
 				return
 	elif choose == 1 or choose == 2:
 		for m: Dictionary in mods:
 			if randf() < float(m["chance"]):
-				_modifier(m, level, gold_find, out, depth)
+				_modifier(m, level, gold_find, out, depth, quality)
 
 
-func _modifier(m: Dictionary, level: int, gold_find: float, out: Array, depth: int) -> void:
+func _modifier(m: Dictionary, level: int, gold_find: float, out: Array, depth: int, quality := -1) -> void:
+	if int(m.get("quality", -1)) != -1:
+		quality = int(m["quality"])  # the entry's own quality class, else the one handed down
 	var count := maxi(1, int(m["quantity"]) + (randi() % (int(m["quantity_range"]) + 1) if int(m["quantity_range"]) > 0 else 0))
 	match int(m["kind"]):
 		KIND_TREASURE:
 			for i in count:
-				_roll(String(m["treasure"]), level, gold_find, out, depth + 1)
+				_roll(String(m["treasure"]), level, gold_find, out, depth + 1, quality)
 		KIND_LABEL:
 			var label := int(m["label"])
 			if label < 0:
@@ -274,11 +321,11 @@ func _modifier(m: Dictionary, level: int, gold_find: float, out: Array, depth: i
 				return
 			var pick := _item_by_label(label, level)
 			if not pick.is_empty():
-				out.append({"item": pick})
+				out.append({"item": pick, "quality_class": quality})
 		KIND_ITEM:
 			var it: Dictionary = by_gbid.get(int(m["item"]), {})
 			if not it.is_empty():
-				out.append({"item": it})
+				out.append({"item": it, "quality_class": quality})
 
 
 func _item_by_label(label: int, level: int) -> Dictionary:
@@ -374,7 +421,8 @@ func _read_affixes() -> void:
 	if not affix_by_gbid.is_empty():
 		return
 	# every affix table read for the legendaries' families (AFFIX_TABLE first: its rows win); the
-	# random affixes come from AFFIX_TABLE only
+	# random affixes come from AFFIX_TABLE only, every one that can roll (attributes the engine has no
+	# stat for give nothing: stat_name)
 	var files: Array = Array(g.call("list", "GameBalance" + char(92) + "*.gam")).filter(func(f: String) -> bool:
 		return f.get_file().to_lower().ends_with("affixlist.gam"))
 	files.sort_custom(func(a: String, b: String) -> bool: return a.get_file().to_lower() == AFFIX_TABLE.to_lower())
@@ -389,9 +437,7 @@ func _read_affixes() -> void:
 			by_family[int(a["family"])].append(a)
 			if not main_table:
 				continue
-			var attrs: Array = a["attributes"]
-			if int(a["frequency"]) > 0 and not attrs.is_empty() and not (a["allowed_types"] as PackedInt32Array).is_empty() \
-					and attrs.all(func(x: Dictionary) -> bool: return not stat_name(x).is_empty()):
+			if int(a["frequency"]) > 0 and not (a["allowed_types"] as PackedInt32Array).is_empty():
 				affixes.append(a)
 
 
@@ -452,23 +498,149 @@ static func is_legendary(row: Dictionary) -> bool:
 
 
 ## A dropped item: a wearable row is now and then a legendary instead (LEGENDARY_ODDS, ours, times the
-## globals' multiplier of the difficulty: 1.0 to Master, 1.15 at Torment I ... 8.29 at XIII), else rolled
-## normal, magic or rare (a copy with its affixes); any other row as it is.
-func enchant(row: Dictionary, level := 0) -> Dictionary:
+## globals' multiplier of the difficulty: 1.0 to Master, 1.15 at Torment I ... 8.29 at XIII), else its
+## quality rolled at the loot `level` (roll_quality, with the entry's `quality_class`) and its affixes
+## drawn (a copy with them); any other row as it is.
+func enchant(row: Dictionary, level := 0, quality_class := -1) -> Dictionary:
 	if not wearable(row):
 		return row
+	var loot_level := level if level > 0 else int(row.get("level", 1))
 	if randf() < legendary_chance() * legendary_factor:
-		var leg := legendary(level if level > 0 else int(row.get("level", 1)))
+		var leg := legendary(loot_level)
 		if not leg.is_empty():
 			return leg
-	var r := randf()
-	var count := 0 if r < QUALITY_ODDS[0] else (1 + randi() % 2 if r < QUALITY_ODDS[1] else 3 + randi() % 2)
-	if count == 0:
-		return row
-	var picked := _random_affixes(row, count, {})
+	var picked := quality_affixes(row, roll_quality(row, loot_level, quality_class), loot_level)
 	if picked.is_empty():
 		return row
 	return restore(row, picked, randi() & 0x7FFFFFFF)
+
+
+## The loot distribution row of `level`: the row of that level, else the highest when above the table,
+## the lowest when below.
+func loot_row(level: int) -> Dictionary:
+	var low: Dictionary = {}
+	var high: Dictionary = {}
+	for r: Dictionary in loot_rows:
+		if int(r["level"]) == level:
+			return r
+		if low.is_empty() or int(r["level"]) < int(low["level"]):
+			low = r
+		if high.is_empty() or int(r["level"]) > int(high["level"]):
+			high = r
+	return high if not high.is_empty() and level > int(high["level"]) else low
+
+
+## An item type's own flags (+0x28).
+func type_flags(type_gbid: int) -> int:
+	return int((item_types.get(type_gbid, {}) as Dictionary).get("flags", 0))
+
+
+## The quality of an item row dropped at `loot_level` (0 inferior ... 8 rare with 6 affixes, 10 special;
+## never 9: legendaries come from the treasure classes' own entries); see the top of the file.
+func roll_quality(row: Dictionary, loot_level: int, quality_class := -1) -> int:
+	var flags := type_flags(int(row.get("type", -1)))
+	var dist := loot_row(loot_level)
+	var scale: Variant = level_modifiers.get(loot_level - int(row.get("level", 1)))
+	if flags & NEVER_MAGIC != 0 or scale == null or not dist.has("quality"):
+		return QUALITY_NORMAL
+	var qc: Dictionary = quality_classes.get(quality_class, {})
+	var out := QUALITY_INFERIOR  # when reached, always
+	for q in range(QUALITIES - 1, QUALITY_INFERIOR, -1):
+		if q == QUALITY_LEGENDARY:
+			continue
+		var chance := float(dist["quality"][q]) * float(scale[q])
+		if not qc.is_empty():
+			chance = float(qc["scalar"][q]) * chance + float(qc["add"][q])
+		if randf() < chance * (1.0 + magic_find * float(MF_SHARE[q])):
+			out = q
+			break
+	if flags & ALWAYS_MAGIC != 0 and out < QUALITY_MAGIC_1:
+		out = QUALITY_MAGIC_1
+	return out
+
+
+## How a quality's `total` affixes split into [majors, minors] ("1/3": one draw of three).
+static func affix_split(total: int) -> Array:
+	var third := randi() % 3 == 0
+	match total:
+		1: return [0, 1] if third else [1, 0]
+		2: return [2, 0] if third else [1, 1]
+		3: return [2, 1]
+		4: return [2, 2] if third else [3, 1]
+		5: return [4, 1] if third else [3, 2]
+		6: return [4, 2]
+	return [0, 0]
+
+
+## The affixes (gbids) of an item of `quality` dropped at `loot_level`: its type's inherent ones, then
+## its quality's majors and minors with the row's bonus majors, minors and random ones.
+func quality_affixes(row: Dictionary, quality: int, loot_level: int) -> Array:
+	_read_affixes()
+	var split := affix_split(int(AFFIX_COUNTS[clampi(quality, 0, QUALITIES - 1)]))
+	var families := {}
+	var picked := _inherent_affixes(row, affix_level(row, loot_level), families)
+	picked.append_array(_draw_affixes(row, quality, int(split[0]) + int(row.get("bonus_major", 0)),
+			int(split[1]) + int(row.get("bonus_minor", 0)), int(row.get("bonus_affixes", 0)), loot_level, families,
+			MAX_AFFIXES - picked.size()))
+	return picked
+
+
+## The level an item's affixes roll at: its level plus the row's AffixLevel bonus (+0x30) or what the
+## loot level is above it, the larger.
+static func affix_level(row: Dictionary, loot_level: int) -> int:
+	var own := maxi(1, int(row.get("level", 1)))
+	return own + maxi(int(row.get("affix_level", 0)), loot_level - own)
+
+
+## The affix of a family for `level`: the one with the highest minimum level at most `level` (a tie at
+## random), else the lowest (ours); -1 for none.
+func family_affix(family: int, level: int) -> int:
+	var list: Array = by_family.get(family, [])
+	if family == -1 or family == 0 or list.is_empty():
+		return -1
+	var best: Array = []
+	var top := -(1 << 30)
+	for a: Dictionary in list:
+		var low := int(a["level_min"])
+		if low <= level and low > top:
+			top = low
+			best = [a]
+		elif low <= level and low == top:
+			best.append(a)
+	if best.is_empty():
+		var lowest: Dictionary = list[0]
+		for a: Dictionary in list:
+			if int(a["level_min"]) < int(lowest["level_min"]):
+				lowest = a
+		best = [lowest]
+	return int((best.pick_random() as Dictionary)["gbid"])
+
+
+## An item type's inherent affixes (+0x3C, three gbids) and, not on a legendary, its inherent family's
+## affix (+0x48) at `level`; their families go into `families`.
+func _inherent_affixes(row: Dictionary, level: int, families: Dictionary) -> Array:
+	var t: Dictionary = item_types.get(int(row.get("type", -1)), {})
+	var out: Array = []
+	for gbid: int in t.get("inherent_affixes", PackedInt32Array()):
+		if affix_by_gbid.has(gbid):
+			out.append(gbid)
+	if not is_legendary(row):
+		var own := family_affix(int(t.get("inherent_family", -1)), level)
+		if own != -1:
+			out.append(own)
+	for gbid: int in out:
+		_take_families(affix_by_gbid[gbid], families)
+	return out
+
+
+## An affix's two families marked taken in `families` (and its class, under the key "class").
+static func _take_families(a: Dictionary, families: Dictionary) -> void:
+	for k: String in ["family", "family2"]:
+		var fam := int(a.get(k, -1))
+		if fam != -1 and fam != 0:
+			families[fam] = true
+	if int(a.get("player_class", -1)) >= 0:
+		families["class"] = int(a["player_class"])
 
 
 ## The chance a dropped wearable item is a legendary: LEGENDARY_ODDS times the difficulty's multiplier.
@@ -528,8 +700,8 @@ func rolled_legendary(row: Dictionary) -> Dictionary:
 				best = a
 		picked.append(int(best["gbid"]))
 		families[fam] = true
-	var extra := int(row.get("bonus_affixes", 0)) + int(row.get("bonus_major", 0)) + int(row.get("bonus_minor", 0))
-	picked.append_array(_random_affixes(row, extra, families))
+	picked.append_array(_draw_affixes(row, QUALITY_LEGENDARY, int(row.get("bonus_major", 0)), int(row.get("bonus_minor", 0)),
+			int(row.get("bonus_affixes", 0)), own_level, families))
 	return restore(row, picked, randi() & 0x7FFFFFFF, ancient_roll())
 
 
@@ -544,37 +716,80 @@ func ancient_roll() -> int:
 	return 2 if rift_best >= primal_level and randf() < primal_chance else 1
 
 
-## `count` affixes for an item, by frequency, one per family (none of `families`), only of the
-## attributes the hero uses (AFFIX_STATS); fewer when not enough fit.
+## `count` random affixes (either group) for an item at its own level, as a rare's (ours: the artisans'
+## crafting and enchanting), none of `families`; fewer when not enough fit.
 func _random_affixes(row: Dictionary, count: int, families: Dictionary) -> Array:
-	if count <= 0:
+	return _draw_affixes(row, QUALITY_RARE_4, 0, 0, count, int(row.get("level", 1)), families)
+
+
+## Affixes for an item of `quality`: `majors` major draws, then `minors` minor ones, then `randoms` of
+## either group, at most `most` in all; each picked by its weight (affix_weight) among those that
+## qualify (the top of the file). The families taken go into `families`.
+func _draw_affixes(row: Dictionary, quality: int, majors: int, minors: int, randoms: int, loot_level: int,
+		families: Dictionary, most := MAX_AFFIXES) -> Array:
+	var draws: Array = []
+	for i in majors:
+		draws.append(GROUP_MAJOR)
+	for i in minors:
+		draws.append(GROUP_MINOR)
+	for i in randoms:
+		draws.append(-1)
+	if draws.is_empty() or most <= 0:
 		return []
 	_read_affixes()
-	var level := maxi(1, int(row.get("level", 1)))
+	var level := affix_level(row, loot_level)
 	var chain := type_chain(int(row.get("type", -1)))
-	var fit := affixes.filter(func(a: Dictionary) -> bool:
+	var bit := 1 << clampi(quality, 0, 31)
+	var cls := int(player.get("class", -1))
+	var pool := affixes.filter(func(a: Dictionary) -> bool:
 		return int(a["level_min"]) <= level and level <= maxi(int(a["level_max"]), int(a["level_min"])) \
+				and int(a["quality"]) & bit != 0 and affix_weight(a, cls) > 0 \
 				and Array(a["allowed_types"]).any(func(t: int) -> bool: return chain.has(t)))
-	fit = fit.filter(func(a: Dictionary) -> bool: return not families.has(int(a["family"])))
 	var picked: Array = []
-	while picked.size() < count and not fit.is_empty():
+	var first_type := -1
+	for group: int in draws:
+		if picked.size() >= most:
+			break
+		# the second affix of a magic item with 2 or 3: a prefix after a suffix, a suffix after a prefix
+		var second := picked.size() == 1 and quality > QUALITY_MAGIC_1 and quality < QUALITY_RARE_4
+		var fit := pool.filter(func(a: Dictionary) -> bool:
+			return (group < 0 or int(a["group"]) == group) and _fits(a, families) and not picked.has(int(a["gbid"])) \
+					and not (second and int(a["affix_type"]) == first_type))
+		if fit.is_empty():
+			continue
 		var total := 0
 		for a: Dictionary in fit:
-			total += int(a["frequency"])
+			total += affix_weight(a, cls)
 		var roll := randi() % maxi(total, 1)
 		var chosen: Dictionary = fit[0]
 		for a: Dictionary in fit:
-			roll -= int(a["frequency"])
+			roll -= affix_weight(a, cls)
 			if roll < 0:
 				chosen = a
 				break
+		if picked.is_empty():
+			first_type = int(chosen["affix_type"])
 		picked.append(int(chosen["gbid"]))
-		var fam := int(chosen["family"])
-		if fam != -1 and fam != 0:
-			families[fam] = true
-		fit = fit.filter(func(a: Dictionary) -> bool:
-			return a != chosen and not families.has(int(a["family"])))
+		_take_families(chosen, families)
 	return picked
+
+
+## An affix's weight for the hero class `cls` (Characters.gam order, -1 none): its frequency times the
+## class's weight (+0x20); no class: its frequency.
+static func affix_weight(a: Dictionary, cls: int) -> int:
+	var w: PackedInt32Array = a.get("class_frequency", PackedInt32Array())
+	return int(a["frequency"]) * (int(w[cls]) if cls >= 0 and cls < w.size() else 1)
+
+
+## Whether an affix may join an item whose taken families (and class) are `families`: neither of its
+## families taken, and its class (if any) the class of the class affixes there.
+static func _fits(a: Dictionary, families: Dictionary) -> bool:
+	for k: String in ["family", "family2"]:
+		var fam := int(a.get(k, -1))
+		if fam != -1 and fam != 0 and families.has(fam):
+			return false
+	var cls := int(a.get("player_class", -1))
+	return cls < 0 or int(families.get("class", cls)) == cls
 
 
 ## An item row with its affixes (gbids) and seed: a copy holding "affixes", "seed", "quality"
@@ -608,7 +823,7 @@ func restore(row: Dictionary, gbids: Array, seed_value: int, ancient := 0) -> Di
 				stats[name] = add_stat(stats, name, float(v.get("value", 0.0)) * scale)
 	it["affixes"] = gbids.map(func(x: Variant) -> int: return int(x))
 	it["seed"] = seed_value
-	it["quality"] = 3 if is_legendary(row) else (1 if gbids.size() <= 2 else 2)
+	it["quality"] = 3 if is_legendary(row) else shown_quality(gbids)
 	it["stats"] = stats
 	if ancient > 0:  # its damage and armour too
 		it["ancient"] = ancient
@@ -616,6 +831,16 @@ func restore(row: Dictionary, gbids: Array, seed_value: int, ancient := 0) -> Di
 			if float(it.get(k, 0.0)) > 0.0:
 				it[k] = float(it[k]) * scale
 	return it
+
+
+## The quality an item with these affixes shows (0 normal, 1 magic, 2 rare): its affixes that roll on
+## magic and rare items (quality mask bits 3 to 8) counted, up to three magic.
+func shown_quality(gbids: Array) -> int:
+	var count := 0
+	for gbid: Variant in gbids:
+		if int((affix_by_gbid.get(int(gbid), {}) as Dictionary).get("quality", 0)) & 0x1F8 != 0:
+			count += 1
+	return 0 if count == 0 else (1 if count <= 3 else 2)
 
 
 ## `stats[name]` plus `value`: shares kept as they are, other stats as whole numbers.

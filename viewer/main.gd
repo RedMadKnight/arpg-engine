@@ -6405,13 +6405,15 @@ func _gain_xp(g: Object, amount: int) -> void:
 ## A treasure class rolled (with the hero's gold find) and dropped around `at` DROP_DELAY later.
 func _drop_treasure(g: Object, tc: String, at: Vector3) -> void:
 	var hard := _difficulty_row()
+	# Magic_Find_Total: the difficulty's (a greater rift's tier's) plus gear and paragon at most 3.0
+	loot.set("magic_find", float(hard.get("magic_find", 0.0)) + minf(float(gear_stats().get("magic_find", 0.0)), 3.0))
 	var found: Array = loot.call("roll", tc, monster_level(),
 			float(hard.get("gold_find", 0.0)) + float(gear_stats().get("gold_find", 0.0))
 			+ (float(shrines.call("gold_find")) if shrines != null else 0.0))  # Fortune
 	loot.set("legendary_factor", maxf(1.0, float(hard.get("legendary_bonus", 1.0))) if in_greater_rift() else 1.0)
-	for d: Dictionary in found:  # a wearable item rolled normal, magic or rare (loot.gd enchant)
+	for d: Dictionary in found:  # a wearable item's quality and affixes rolled (loot.gd enchant)
 		if d.has("item"):
-			d["item"] = loot.call("enchant", d["item"], monster_level())
+			d["item"] = loot.call("enchant", d["item"], monster_level(), int(d.get("quality_class", -1)))
 			if int(d["item"].get("quality", 0)) == 3:  # a legendary falls unidentified
 				d["item"] = (d["item"] as Dictionary).duplicate()
 				d["item"]["unidentified"] = 1

@@ -22,7 +22,8 @@ const int BALANCE_GROUP = 20;
 const int32_t BALANCE_ITEM_TYPES = 1, BALANCE_ITEMS = 2, BALANCE_EXPERIENCE = 3, BALANCE_MONSTER_LEVELS = 5,
 		BALANCE_HEROES = 7, BALANCE_AFFIXES = 8, BALANCE_LABELS = 11, BALANCE_SOCKETED = 21, BALANCE_LOOT = 12, BALANCE_HANDICAPS = 28,
 		BALANCE_SALVAGE = 29, BALANCE_RECIPES = 32, BALANCE_ENCHANT_SCALARS = 46, BALANCE_RIFT_TIERS = 49,
-		BALANCE_SET_BONUSES = 33, BALANCE_PARAGON = 40, BALANCE_EXPERIENCE_ALT = 48, BALANCE_TRANSMUTE = 50;
+		BALANCE_SET_BONUSES = 33, BALANCE_PARAGON = 40, BALANCE_EXPERIENCE_ALT = 48, BALANCE_TRANSMUTE = 50,
+		BALANCE_ITEM_LEVEL_MODIFIERS = 26, BALANCE_QUALITY_CLASSES = 27;
 const int TREASURE_GROUP = 52;
 
 // A hero level (type 3, experience: slot 0x48, 496-byte rows, one per level from 1; d3sno
@@ -41,10 +42,25 @@ struct ExperienceLevel {
 
 // Gold by level (type 12, loot distribution: slot 0xC8, 92-byte rows; LootDistEntry): the level
 // (+0), the weights of no, small and large gold (+4, +8, +0xC), their minimums (+0x10..) and ranges
-// (+0x1C..).
+// (+0x1C..), and the item quality chances (+0x28, 11 floats: inferior, normal, superior, magic with 1,
+// 2 and 3 affixes, rare with 4, 5 and 6, legendary, special; d3sno LootDistEntry InferiorChance..).
+const int ITEM_QUALITIES = 11;
 struct LootLevel {
 	int32_t level = 0;
 	int32_t weight[3] = {}, min[3] = {}, delta[3] = {};
+	float quality[ITEM_QUALITIES] = {};
+};
+// An item level modifier (type 26, slot 0x128, 92-byte rows; d3sno ItemLevelModifier): the loot level
+// minus the item's level (+0) and a scalar per item quality (+4, 11 floats, the loot distribution's order).
+struct ItemLevelModifier {
+	int32_t level_difference = 0;
+	float scalar[ITEM_QUALITIES] = {};
+};
+// A quality class (type 27, slot 0x138, 120-byte rows; d3sno QualityClass): its name, a scalar per item
+// quality (+0x1C, 11 floats) and an amount added after it (+0x48, 11 floats).
+struct QualityClass {
+	std::string name;
+	float scalar[ITEM_QUALITIES] = {}, add[ITEM_QUALITIES] = {};
 };
 
 // A treasure class (.trs, group 52, d3sno layouts treasure_class; record at 0x10): the chance that
@@ -54,8 +70,10 @@ struct LootLevel {
 // item, 3 legendary, 4 class-targeted legendary), sub treasure class +4, chance +8, weight +0xC,
 // quality class row +0x10, item label +0x14, condition (group 51) +0x1C, item row (gbid) +0x20, quantity +0x58, label masks +0x60 (5 words) and its random extra +0x5C, gold
 // multiplier +0x7C.
+// The boss-specific-drop flag: the bool at +0x78 (d3sno drop_modifier boss_drop).
 struct DropModifier {
 	int32_t kind = -1, sub_treasure = -1, weight = 0, label = -1, condition = -1, quality = -1, item = -1, quantity = 0, quantity_range = 0;
+	bool boss_drop = false;
 	float chance = 0, gold_scale = 0;
 	uint32_t label_masks[5] = { 0, 0, 0, 0, 0 };  // +0x60
 };
@@ -109,6 +127,9 @@ struct ItemType {
 	int32_t body_slots[4] = { 0, 0, 0, 0 };  // gBodySlots values
 	int32_t labels[5] = { -1, -1, -1, -1, -1 };  // +0x4C
 	int32_t max_sockets = 0;  // +0x24 MaxSockets
+	// +0x3C InherentAffix1..3 (affix gbids) and +0x48 InherentAffixFamily1 (a family gbid); -1 or 0 none
+	int32_t inherent_affixes[3] = { -1, -1, -1 };
+	int32_t inherent_family = -1;
 };
 
 struct AffixAttribute {
@@ -133,6 +154,7 @@ struct Item {
 	int32_t max_stack = 0;  // +0x44: how many share one place (0 or 1: none)
 	int32_t cost = 0, sell_override = 0;  // +0x48 Cost, +0x54 SellOverrideCost (gold)
 	int32_t bonus_major = 0, bonus_minor = 0;  // +0x38, +0x3C: random primary and secondary affixes
+	int32_t affix_level = 0;  // +0x30 AffixLevel: the affix level bonus over the item's level
 	int32_t legendary_families[6] = { -1, -1, -1, -1, -1, -1 };
 	int32_t legendary_levels[6] = { 0, 0, 0, 0, 0, 0 };
 	// its own attributes (ptAttributes: the pair at +0x108, 24-byte specifiers as an affix's)
@@ -197,6 +219,11 @@ struct Affix {
 	int32_t frequency = 0, level_min = 0, level_max = 0, required_level = 0, family = -1;
 	int32_t cost = 0;  // +0x54 Cost: what the affix adds to an item's price
 	int32_t quality = 0, affix_type = 0, group = 0;
+	// the frequency weight per class (+0x20, 11: demon hunter, barbarian, wizard, witch doctor, monk,
+	// crusader, necromancer, no hireling, templar, scoundrel, enchantress), the legendary uprank affix
+	// (+0x70, a gbid), the second family (+0x80) and the class the affix is for (+0x84, gPlayerClasses, -1 any)
+	int32_t class_frequency[11] = {};
+	int32_t uprank = -1, family2 = -1, player_class = -1;
 	std::vector<int32_t> allowed_types;
 	std::vector<AffixAttribute> attributes;
 };
@@ -249,6 +276,8 @@ struct BalanceFile {
 	std::vector<float> monster_xp;            // type 5: each row's Exp (+0xAC)
 	std::vector<ExperienceLevel> experience;  // type 3
 	std::vector<LootLevel> loot;              // type 12
+	std::vector<ItemLevelModifier> level_modifiers;  // type 26
+	std::vector<QualityClass> quality_classes;       // type 27
 	std::vector<Label> labels;                // type 11
 	std::vector<Hero> heroes;                 // type 7
 	std::vector<Affix> affixes;               // type 8

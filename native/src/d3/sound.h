@@ -35,14 +35,33 @@ namespace d3 {
 
 const int SOUND_GROUP = 40, SOUND_BANK_GROUP = 41, MUSIC_GROUP = 62, AMBIENT_GROUP = 5;
 
+// A permutation row (64 bytes on switch and x360): bank +0, sample hash +4, weight +8, volume dB min
+// +0xC and delta +0x10, pitch semitones min +0x14 and delta +0x18, fade-in ticks +0x1C, fade-out ticks
+// +0x20, delay ticks +0x34 (braki 62; the ps3 rows of 44 bytes give only bank, hash and weight).
 struct SoundPermutation {
 	int32_t bank = -1;  // SNO handle of the bank (group 41)
 	uint32_t sample_hash = 0;
 	uint32_t weight = 0;
+	float volume_min = 0, volume_delta = 0, pitch_min = 0, pitch_delta = 0;
+	int32_t fade_in = 0, fade_out = 0, delay = 0;  // ticks (1/60 s)
+};
+
+// What a Sound record (.snd, group 40) decides at play time, file offsets (braki 62): flags 0x1C,
+// priority 0x20, falloff radius min 0x24 and delta 0x28, roll-off 0x2C, falloff type 0x30 (0 none,
+// 1 inverse, 2 linear, 3 linear in dB), Doppler 0x34, duck dB 0x38, volume dB 0x3C, pitch semitones
+// 0x40, impulse min 0x44 and delta 0x48, impulse attenuation dB at min 0x4C and at max 0x50, sound type
+// 0x68 (0 effect, 1 music, 2 narration, 3 ambient, 4 UI effect), instance limit 0x6C, limit rule 0x70
+// (0 refuse, 1 stop oldest, 2 newest, 3 quietest, 4 farthest), cooldown ticks 0x9C. Not read on ps3.
+struct SoundRecord {
+	uint32_t flags = 0;
+	int32_t priority = 0, falloff_type = 1, type = 0, limit = 0, limit_rule = 0, cooldown = 0;
+	float falloff_min = 10, falloff_delta = 150, rolloff = 1, doppler = 0, duck = 0, volume = 0, pitch = 0;
+	float impulse_min = 0, impulse_delta = 0, impulse_att_min = 0, impulse_att_max = 0;
+	bool known = false;  // the fields were read
 };
 
 bool parse_sound(const uint8_t *data, size_t size, const std::string &build, std::vector<SoundPermutation> &out,
-		std::string &error);
+		std::string &error, SoundRecord *record = nullptr);
 
 // The sample hash of every row, in row order (the row index names the sample's file).
 bool parse_sound_bank(const uint8_t *data, size_t size, const std::string &build, std::vector<uint32_t> &out,

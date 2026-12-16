@@ -98,6 +98,10 @@ func start_world(game: Object, world: Dictionary) -> void:
 	music = g.call("music_info", mus) if not mus.is_empty() else {}
 	var ams := String(world.get("ambient", ""))
 	ambient = g.call("ambient_info", ams) if not ams.is_empty() else {}
+	world_music = mus
+	world_ambient = ams
+	music_file = mus
+	ambient_file = ams
 	if not music.get("entries", []).is_empty():
 		music_wait = 0.0
 	var background := String(ambient.get("background", ""))
@@ -112,6 +116,59 @@ func start_world(game: Object, world: Dictionary) -> void:
 		random_wait[i] = _random_period(i)
 
 
+## The music and ambience follow the scene the hero stands in (braki 67): its scene specification's
+## music and ambience, a field left empty keeping the world's. Asking for the music already playing does
+## nothing; another fades the current one out over SCENE_FADE and starts its own playlist; another
+## ambience fades the background loop over SCENE_FADE (out, then the new one in: ours, the game cross-fades)
+## and restarts the two random-sound timers. Audio-volume markers (type 4), positional ambient markers
+## (type 6), reverb and overlay (non-looping) music are not done.
+const SCENE_FADE := 2.0
+var world_music := ""     # the world's own music and ambience files
+var world_ambient := ""
+var music_file := ""      # the music and ambience now asked for
+var ambient_file := ""
+var ambient_fade: Tween = null
+
+
+func scene_sound(mus: String, ams: String) -> void:
+	if menu_on or g == null:
+		return
+	var want_music := mus if not mus.is_empty() else world_music
+	var want_ambient := ams if not ams.is_empty() else world_ambient
+	if want_music != music_file:
+		music_file = want_music
+		var next: Dictionary = g.call("music_info", want_music) if not want_music.is_empty() else {}
+		if music_player.playing:
+			_fade_music(SILENT_DB, SCENE_FADE)
+			fade.tween_callback(music_player.stop)
+		music = next
+		music_end = -1.0
+		# (the next starts just after the old one's fade has stopped it)
+		music_wait = SCENE_FADE + 0.25 if not next.get("entries", []).is_empty() else -1.0
+	if want_ambient != ambient_file:
+		ambient_file = want_ambient
+		ambient = g.call("ambient_info", want_ambient) if not want_ambient.is_empty() else {}
+		var background := String(ambient.get("background", ""))
+		var s: AudioStream = sound_stream(background) if not background.is_empty() else null
+		if s != null:
+			_loop(s)
+		if ambient_fade != null:
+			ambient_fade.kill()
+		ambient_fade = create_tween()
+		if ambient_player.playing:
+			ambient_fade.tween_property(ambient_player, "volume_db", SILENT_DB, SCENE_FADE / 2.0)
+		ambient_fade.tween_callback(func() -> void:
+			ambient_player.stop()
+			ambient_player.stream = s
+			if s != null:
+				ambient_player.volume_db = SILENT_DB
+				ambient_player.play())
+		if s != null:
+			ambient_fade.tween_property(ambient_player, "volume_db", 0.0, SCENE_FADE / 2.0)
+		for i in 2:
+			random_wait[i] = _random_period(i)
+
+
 ## Everything stops, except the menus' music (it goes on through the loading screen).
 func stop() -> void:
 	for p: AudioStreamPlayer in [ambient_player, voice_player] + effect_players:
@@ -119,6 +176,10 @@ func stop() -> void:
 			p.stop()
 	random_wait = [-1.0, -1.0]
 	ambient = {}
+	if ambient_fade != null:
+		ambient_fade.kill()
+	if ambient_player != null:
+		ambient_player.volume_db = 0.0
 	if menu_on:
 		return
 	if music_player != null:
@@ -199,19 +260,73 @@ func _fade_music(to: float, seconds: float) -> void:
 	fade.tween_property(music_player, "volume_db", to, seconds)
 
 
-## Plays a sound (.snd) once on a free effects player; returns its length in seconds (0 if none).
+## Plays a sound (.snd) once on a free effects player (2D), by its record's rules (sound_pick):
+## its instance limit among the effects players, cooldown, volume and pitch with their random spread,
+## delay and fade-in. Returns its length in seconds (0 if none or refused).
 func play_sound(sound: String) -> float:
-	var s := sound_stream(sound)
-	if s == null:
+	var info := sound_rules(sound)
+	var free: AudioStreamPlayer = null
+	if int(info.get("flags", 0)) & SND_LIMIT and int(info.get("limit", 0)) > 0:
+		var copies: Array = []
+		for p in effect_players:
+			if p.playing and String(p.get_meta("sound", "")) == sound:
+				copies.append(p)
+		if copies.size() >= int(info["limit"]):
+			if int(info.get("limit_rule", 0)) == 0:
+				return 0.0
+			free = _limit_victim(copies, int(info.get("limit_rule", 0)), Callable())
+			free.stop()
+	var pick := sound_pick(sound)
+	if pick.is_empty():
 		return 0.0
-	for p in effect_players:
-		if not p.playing:
-			p.stream = s
-			p.play()
-			return s.get_length()
-	effect_players[0].stream = s
-	effect_players[0].play()
-	return s.get_length()
+	var s: AudioStream = pick["stream"]
+	if free == null:
+		for p in effect_players:
+			if not p.playing:
+				free = p
+				break
+	if free == null:
+		free = effect_players[0]
+	free.stream = s
+	free.set_meta("sound", sound)
+	free.set_meta("started", Time.get_ticks_msec())
+	_start(free, pick)
+	return s.get_length() + float(pick["delay"])
+
+
+## Starts a player on a sound_pick: its volume (dB, plus `gain_db`) and pitch, after its delay, faded in.
+func _start(p: Node, pick: Dictionary, gain_db := 0.0, offset := 0.0) -> void:
+	var volume := float(pick["volume_db"]) + gain_db
+	p.set("pitch_scale", float(pick["pitch"]))
+	p.set_meta("volume", volume)
+	var fade_in := float(pick["fade_in"])
+	p.set("volume_db", SILENT_DB if fade_in > 0.0 else volume)
+	var go := func() -> void:
+		if not is_instance_valid(p):
+			return
+		p.call("play", offset)
+		if fade_in > 0.0:
+			create_tween().tween_property(p, "volume_db", volume, fade_in)
+	if float(pick["delay"]) > 0.0:
+		get_tree().create_timer(float(pick["delay"])).timeout.connect(go)
+	else:
+		go.call()
+
+
+## Of the playing copies of a sound at its instance limit, the one to stop (rule 1 the oldest, 2 the
+## newest, 3 the quietest, 4 the farthest; `distance_of` (player) -> distance, for 4 and the falloff).
+static func _limit_victim(copies: Array, rule: int, distance_of: Callable) -> Node:
+	var best: Node = copies[0]
+	var best_v := INF
+	for c: Node in copies:
+		var started := float(c.get_meta("started", 0))
+		var d: float = distance_of.call(c) if distance_of.is_valid() else 0.0
+		var v := started if rule == 1 else -started if rule == 2 \
+				else float(c.get_meta("volume", 0.0)) + float(c.get_meta("falloff_db", 0.0)) if rule == 3 else -d
+		if v < best_v:
+			best_v = v
+			best = c
+	return best
 
 
 ## Speaks a voice line (a stream from voice_stream); the voice before it stops.
@@ -226,8 +341,135 @@ func stop_voice() -> void:
 	voice_player.stop()
 
 
-## One permutation of a sound, drawn by weight.
+## A Sound record's flags (sound_info "flags", braki 62): play each permutation once, loops, limit
+## instances, new permutation per loop, not near the player, play in order, follow the source, never
+## occluded, no back-to-back repeat, random start, not ducked, conversation.
+const SND_EACH_ONCE := 1 << 1
+const SND_LOOPS := 1 << 2
+const SND_LIMIT := 1 << 3
+const SND_NOT_NEAR := 1 << 5
+const SND_IN_ORDER := 1 << 6
+const SND_NO_REPEAT := 1 << 9
+const SND_RANDOM_START := 1 << 10
+const SND_NEAR := 25.0  # game units: "not near the player" sounds within it do not play
+var sound_infos := {}   # sound -> sound_info (cached)
+var sound_last := {}    # sound -> the permutation row played last (flag 9)
+var sound_cycle := {}   # sound -> {row: true} played in this cycle (flags 1 and 6)
+var sound_when := {}    # sound -> when it last played (seconds), for its cooldown (across all actors)
+
+
+## A sound's record (D3Game.sound_info, cached): "permutations" and, read from the module, its rules.
+func sound_rules(sound: String) -> Dictionary:
+	if g == null or sound.is_empty():
+		return {}
+	if not sound_infos.has(sound):
+		sound_infos[sound] = g.call("sound_info", sound)
+	return sound_infos[sound]
+
+
+## A sound asked to play, by its record (braki 62): {} when its cooldown (ticks, kept per .snd) has not
+## passed or nothing resolves; else {"stream", "volume_db" (global volume + `impulse`'s attenuation +
+## the permutation's random spread), "pitch" (linear: 2^(semitones/12) of global + random spread),
+## "delay", "fade_in", "fade_out" (seconds), "row", "info"}. The permutation: rows of weight > 0 that
+## resolve; flag 9 skips the row played last (unless it is the only one); flags 1 and 6 skip the rows
+## played in this cycle (cleared when none is left); flag 6 takes the first in order, else a weighted
+## random pick. An impulse of 0 (an animation key's events) gives 0 dB; a plain play uses 1.
+func sound_pick(sound: String, impulse := 1.0) -> Dictionary:
+	var info := sound_rules(sound)
+	var perms: Array = info.get("permutations", [])
+	if perms.is_empty():
+		return {}
+	var now := Time.get_ticks_msec() / 1000.0
+	var cooldown := float(info.get("cooldown", 0.0))
+	if cooldown > 0.0 and now - float(sound_when.get(sound, -1e9)) < cooldown:
+		return {}
+	var flags := int(info.get("flags", 0))
+	var rows: Array = []
+	for i in perms.size():
+		if int(perms[i].get("weight", 0)) > 0:
+			rows.append(i)
+	if rows.is_empty():  # no weights at all (an older reading): every row
+		for i in perms.size():
+			rows.append(i)
+	if flags & SND_NO_REPEAT and rows.size() > 1:
+		rows.erase(int(sound_last.get(sound, -1)))
+	if flags & (SND_EACH_ONCE | SND_IN_ORDER):
+		var done: Dictionary = sound_cycle.get(sound, {})
+		var left: Array = rows.filter(func(i: int) -> bool: return not done.has(i))
+		if left.is_empty():
+			done = {}
+			sound_cycle[sound] = done
+		else:
+			rows = left
+	var row := -1
+	var stream: AudioStream = null
+	while not rows.is_empty() and stream == null:
+		row = rows[0]
+		if not flags & SND_IN_ORDER:
+			var total := 0
+			for i in rows:
+				total += maxi(1, int(perms[i].get("weight", 0)))
+			var roll := randi() % maxi(1, total)
+			for i in rows:
+				roll -= maxi(1, int(perms[i].get("weight", 0)))
+				if roll < 0:
+					row = i
+					break
+		var p: Dictionary = perms[row]
+		stream = sample_stream(String(p.get("bank", "")), int(p.get("sample_hash", 0)))
+		rows.erase(row)
+	if stream == null:
+		return {}
+	sound_when[sound] = now
+	sound_last[sound] = row
+	if flags & (SND_EACH_ONCE | SND_IN_ORDER):
+		var done: Dictionary = sound_cycle.get(sound, {})
+		done[row] = true
+		sound_cycle[sound] = done
+	var p: Dictionary = perms[row]
+	var att := 0.0
+	if impulse != 0.0:
+		var f := clampf((impulse - float(info.get("impulse_min", 0.0))) / float(info["impulse_delta"]), 0.0, 1.0) \
+				if float(info.get("impulse_delta", 0.0)) > 0.0 else (1.0 if impulse >= float(info.get("impulse_min", 0.0)) else 0.0)
+		att = float(info.get("impulse_att_min", 0.0)) + f * (float(info.get("impulse_att_max", 0.0)) - float(info.get("impulse_att_min", 0.0)))
+	var volume := float(info.get("volume", 0.0)) + att + float(p.get("volume_min", 0.0)) + randf() * float(p.get("volume_delta", 0.0))
+	var semitones := float(info.get("pitch", 0.0)) + float(p.get("pitch_min", 0.0)) + randf() * float(p.get("pitch_delta", 0.0))
+	return {"stream": stream, "volume_db": volume, "pitch": clampf(pow(2.0, semitones / 12.0), 0.25, 4.0),
+			"delay": float(p.get("delay", 0.0)), "fade_in": float(p.get("fade_in", 0.0)),
+			"fade_out": float(p.get("fade_out", 0.0)), "row": row, "info": info}
+
+
+## The distance falloff of a sound (braki 62) as a gain 0..1 at `d` game units: full inside the
+## minimum, silent past the maximum; type 1 inverse 1 / (1 + rolloff (d - min) / min) (min at least 1),
+## 2 linear, 3 linear in dB (-50 dB at the maximum), 0 none.
+static func falloff_gain(info: Dictionary, d: float) -> float:
+	var low := float(info.get("falloff_min", 0.0))
+	var high := float(info.get("falloff_max", 0.0))
+	var kind := int(info.get("falloff_type", 1))
+	if kind == 0 or d <= low:
+		return 1.0
+	if d >= high:
+		return 0.0
+	var share := (d - low) / maxf(0.001, high - low)
+	match kind:
+		1:
+			return 1.0 / (1.0 + float(info.get("rolloff", 1.0)) * (d - low) / maxf(1.0, low))
+		2:
+			return 1.0 - share
+		_:
+			return db_to_linear(-50.0 * share)
+
+
+## One permutation of a sound, drawn by its record's rules (sound_pick); null when none.
 func sound_stream(sound: String) -> AudioStream:
+	var pick := sound_pick(sound)
+	if not pick.is_empty():
+		return pick["stream"]
+	return _any_stream(sound)
+
+
+## One permutation of a sound drawn by weight alone (no rules), for a record the rules refuse.
+func _any_stream(sound: String) -> AudioStream:
 	if g == null or sound.is_empty():
 		return null
 	var perms: Array = (g.call("sound_info", sound) as Dictionary).get("permutations", [])

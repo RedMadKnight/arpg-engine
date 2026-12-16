@@ -2,6 +2,7 @@
 #include "tags.h"
 #include "view.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 
@@ -102,7 +103,12 @@ void read_switch_data(const View &view, const View &r, AniPermutation &perm) {
 		AniEvent e;
 		e.keyframe = events.f32(at);
 		e.trigger = events.i32(at + 0x4);
-		e.chance = events.f32(at + 0x8);
+		// the chance byte (+8, three padding bytes after it): 0 never; else a random 0..254 <= byte, so
+		// (byte + 1) / 255 of the time, 255 always (the 0..254 range as described, ours)
+		e.chance_byte = uint8_t(events.u32(at + 0x8) & 0xFF);
+		e.chance = e.chance_byte == 0 ? 0.0f : std::min(1.0f, float(e.chance_byte + 1) / 255.0f);
+		e.delay_min = events.i32(at + 0xC);
+		e.delay_delta = events.i32(at + 0x10);
 		e.attach = events.i32(at + 0x2C);
 		e.look = events.u32(at + 0x60);
 		e.hardpoint = events.u32(at + 0x48);
@@ -501,6 +507,12 @@ bool parse_effect_group(const uint8_t *data, size_t size, const std::string &bui
 				e.hardpoint2 = view.u32(at + 92, "second hardpoint hash");
 				e.look = view.u32(at + 104, "look hash");
 				e.scale = view.f32(at + 148, "flScale");
+				if (e.trigger == 32) {  // hit flash: the event (at +8) ends with its colours and ticks
+					e.flash_add = view.u32(at + 8 + 0xB0, "flash add colour");
+					e.flash_add_ticks = view.i32(at + 8 + 0xB4, "flash add ticks");
+					e.flash_mul = view.u32(at + 8 + 0xB8, "flash multiply colour");
+					e.flash_mul_ticks = view.i32(at + 8 + 0xBC, "flash multiply ticks");
+				}
 				it.delay_min = view.i32(at + 20, "dwDelayMin") / 60.0f;
 				it.delay_delta = view.i32(at + 24, "dwDelayDelta") / 60.0f;
 				group.items.push_back(it);
@@ -553,6 +565,12 @@ bool parse_actor_links(const uint8_t *data, size_t size, const std::string &buil
 				e.hardpoint2 = view.u32(at + 0x54, "second hardpoint_hash");
 				e.look = view.u32(at + 0x60, "look_hash");  // TriggerEvent +0x5c (d3sno cov_layouts)
 				e.scale = view.f32(at + 0x8C, "scale");
+				if (e.trigger == 32) {  // hit flash
+					e.flash_add = view.u32(at + 0xB0, "flash add colour");
+					e.flash_add_ticks = view.i32(at + 0xB4, "flash add ticks");
+					e.flash_mul = view.u32(at + 0xB8, "flash multiply colour");
+					e.flash_mul_ticks = view.i32(at + 0xBC, "flash multiply ticks");
+				}
 				links.events.push_back(e);
 			}
 		}

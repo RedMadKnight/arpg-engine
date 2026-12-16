@@ -200,10 +200,13 @@ def switch_ani() -> bytes:
     struct.pack_into("<f", step, 0, 1.0)
     struct.pack_into("<i", step, 0x4, 8)
     struct.pack_into("<i", step, 0xA4, 1)
+    step[0x8] = 255  # chance: one byte, 255 always (the game's default)
     bell = bytearray(192)
     struct.pack_into("<f", bell, 0, 2.0)
     struct.pack_into("<i", bell, 0x2C, 3)
     struct.pack_into("<2i", bell, 0x30, 40, 100)
+    bell[0x8] = 255
+    struct.pack_into("<2i", bell, 0xC, 6, 12)  # delay 6 ticks + up to 12 more
     fields = {0x7C: struct.pack("<2I", 0x1000, 0x1001), 0xAC: translation, 0xC0: rotation, 0x138: bytes(36),
               0x124: bytes(step + bell)}
     for at, data in fields.items():
@@ -647,12 +650,19 @@ def switch_trs() -> bytes:
 
 def switch_snd() -> bytes:
     """A Switch sound (d3sno sound.py: permutations pair 0x54, count 0x5C, 64-byte records): one
-    permutation of bank 110 (TA_Bank), sample hash BELL_HASH, weight 100. Made up."""
+    permutation of bank 110 (TA_Bank), sample hash BELL_HASH, weight 100, volume -6 dB + up to 6,
+    pitch -1 semitone + up to 2, delay 6 ticks. The record (braki 62): flags 0x200 (no back-to-back
+    repeat), falloff 10 + 100 units, linear in dB, volume -5 dB, cooldown 12 ticks. Made up."""
     import struct
 
-    out = _sno(0, 0x60)
+    out = _sno(0, 0xA0)
+    struct.pack_into("<I", out, 0x1C, 0x200)
+    struct.pack_into("<3fi", out, 0x24, 10.0, 100.0, 1.0, 3)
+    struct.pack_into("<f", out, 0x3C, -5.0)
+    struct.pack_into("<i", out, 0x9C, 12)
     rec = bytearray(64)
-    struct.pack_into("<iII", rec, 0, 110, BELL_HASH, 100)
+    struct.pack_into("<iII4f", rec, 0, 110, BELL_HASH, 100, -6.0, 6.0, -1.0, 2.0)
+    struct.pack_into("<i", rec, 0x34, 6)
     struct.pack_into("<2I", out, 0x54, *_put(out, bytes(rec)))
     struct.pack_into("<i", out, 0x5C, 1)
     return bytes(out)

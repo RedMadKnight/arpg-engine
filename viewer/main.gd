@@ -126,11 +126,11 @@ const TAG_GET_HIT := 0x11020  # Get Hit (TAG_ACTOR_ANIMATION_GETHIT)
 const TAG_DEATH := 0x11010    # Death 1
 const TAG_DEAD := 0x11050     # Dead 1: the pose lying on the ground after Death 1
 ## A death in the game data is often one frame (the pose on the ground: the game lets physics drop
-## the body there). Ours: the body cross-fades into it over DEATH_FALL seconds; a corpse lies
-## CORPSE_TIME seconds, then sinks SINK_DEPTH game units into the ground over SINK_TIME and is gone.
+## the body there). Ours: the body cross-fades into it over DEATH_FALL seconds; a corpse then lives
+## as its actor's tags say (_corpse_life, braki 66) and fades (alpha) away. Remains of broken things
+## sink SINK_DEPTH game units into the ground over SINK_TIME.
 const DEATH_FALL := 0.7
 const BODY_REST := 0.3  # game units from the ground to a lying body's lowest bone (our choice)
-const CORPSE_TIME := 8.0
 const SINK_TIME := 2.0
 const SINK_DEPTH := 6.0
 ## Combat (milestone 6, begun). A monster's life is the game's: the monster levels table's health
@@ -524,6 +524,7 @@ func _process(_delta: float) -> void:
 	_arrive_landing()
 	_populate()
 	_watch_boss(_delta)
+	_target_bar()
 	_menu_music()
 	_check_ways()
 	_check_waypoints()
@@ -540,6 +541,7 @@ func _process(_delta: float) -> void:
 		if save_clock >= SAVE_EVERY:
 			save_clock = 0.0
 			_save_hero()
+	_pad_step(_delta)
 	_hover()
 	_step_channel(_delta)
 	_step_walker(_delta)
@@ -719,6 +721,7 @@ func _clear_model() -> void:
 	world_bound = {}
 	wanderers.clear()
 	world_actors.clear()
+	corpses = []
 	marked = []
 	by_actor_of = null
 	actor_cells_of = null
@@ -1270,7 +1273,8 @@ func _show_native_world(name: String) -> void:
 			box = b if first else box.merge(b)
 			first = false
 			var las: Array = s.get("level_areas", [])
-			area_boxes.append([b, String(las[0]) if not las.is_empty() else "", String(s.get("scene", ""))])
+			area_boxes.append([b, String(las[0]) if not las.is_empty() else "", String(s.get("scene", "")),
+					String(s.get("music", "")), String(s.get("ambient", ""))])  # its own music and ambience
 	var placed := 0
 	var no_mesh := 0
 	var others := 0
@@ -1530,7 +1534,7 @@ func _show_native_world(name: String) -> void:
 	holder.add_child(axes)
 	axes.add_child(root)
 	model = root
-	_use_observer(g, "observer")
+	_play_observer(g, name)
 	if walker != null:
 		surface_root = null
 		surface_at(walker)  # the world's surfaces listed now, while it loads
@@ -3342,6 +3346,14 @@ func _pick_slot_skill(i: int) -> void:
 ## (borderless at first), saved as the video options' Window Mode. Taken before the controls see the
 ## Enter (a focused button would be pressed).
 func _input(event: InputEvent) -> void:
+	if event is InputEventMouseMotion and pad_used and (event as InputEventMouseMotion).relative.length() > 2.0:
+		pad_used = false  # the mouse again: its hover
+	if event is InputEventJoypadButton and (event as InputEventJoypadButton).pressed \
+			and (event as InputEventJoypadButton).button_index == JOY_BUTTON_A and model != null \
+			and not (menus != null and bool(menus.call("is_open"))) and get_viewport().gui_get_focus_owner() == null:
+		get_viewport().set_input_as_handled()
+		_pad_press()
+		return
 	var k := event as InputEventKey
 	if k == null or not k.pressed or k.echo or not k.alt_pressed or k.keycode not in [KEY_ENTER, KEY_KP_ENTER]:
 		return
@@ -5948,7 +5960,13 @@ func _on_world_click(at: Vector2) -> void:
 		return
 	if model == null:
 		return
-	var hit := _pick_actor(at)
+	pad_used = false
+	_order(_pick_actor(at), at)
+
+
+## An order on `hit` (an actor) or, with none, on the ground: under the screen point `at` (a click), or
+## at `ground` (a game-space point: the gamepad's, braki 51).
+func _order(hit: Node3D, at: Vector2, ground: Variant = null) -> void:
 	if hit != null and hit.get_meta("looted", false) and _is_corpse(hit):
 		hit = null  # a searched body: the click walks over it, as on the ground
 	if hit != null and hit.has_meta("loot") and walker != null and walk_map != null:
@@ -6007,12 +6025,12 @@ func _on_world_click(at: Vector2) -> void:
 	_clear_pick()
 	if walker == null or walk_map == null:
 		return
-	var p := _ground_under(at)
+	var p: Vector3 = _ground_under(at) if ground == null else ground
 	if is_nan(p.x):
 		return
 	if _go_to_way(p):
 		return  # a click close to a way: the hero walks there and goes through
-	var shown := _way_on_screen(at)
+	var shown: Dictionary = _way_on_screen(at) if ground == null else {}
 	if not shown.is_empty() and _go_to_way(shown["position"], true):
 		return  # a click on a gate's arch or a portal's face, above the ground it stands on
 	walk_path = walk_map.find_path(walker.position, p)
@@ -6244,6 +6262,7 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 	if piece.get_meta("invulnerable", false):  # a script's ActorSetInvulnerable (a boss between phases)
 		if by_hero:
 			float_number(piece, FLOAT_IMMUNE)
+			_hit_shown(g, piece, kind, false, true, true)  # the immune woosh
 		return
 	var blow := by_hero and kind != "bleed" and not from_gem  # the hero's own blow
 	if by_hero:  # the monster's resistance to the kind, then its armour, against the hero's level
@@ -6306,7 +6325,10 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 	if scripting.get("g") != null and top > 0.0:  # the scripts' Actor Health Entered Range (bosses' phases)
 		scripting.call("health_changed", piece, before / top, maxf(life, 0.0) / top)
 	_show_target(piece, life, top)
+	if dealt > 0.0 and kind != "bleed":  # a blow landing (not a damage-over-time tick): its look and sound
+		_hit_shown(g, piece, kind, crit, by_hero and not from_gem, false)
 	if life <= 0.0:
+		piece.set_meta("death_blow", {"kind": kind, "crit": crit, "dot": kind == "bleed"})  # _death_pair
 		_die(g, piece)
 		_reward(g, piece)
 	else:
@@ -6949,7 +6971,8 @@ func _die(g: Object, piece: Node3D) -> void:
 	if affix_powers != null:
 		affix_powers.call("died", piece)  # Molten's blast, Avenger
 	_ally_died(piece)  # its allies' condition 7, and their flee rolls
-	_change_look(piece, MESSAGE_USED)
+	_change_look(piece, MESSAGE_DEAD)  # message 17, dead: its look, its sounds (22 is "re-create dead")
+	_actor_sounds(piece, MESSAGE_DEAD)
 	turn_targets.erase(piece)  # a body falls as it stood
 	if scripting != null and scripting.get("g") != null:
 		scripting.call("killed", piece)
@@ -6972,17 +6995,84 @@ func _die(g: Object, piece: Node3D) -> void:
 	world_actors.erase(piece)  # no longer pointed at, picked or hit
 	piece.set_meta("posed", false)
 	piece.set_meta("alive_tall", _tall(piece))
-	var fall := _act_once(g, piece, TAG_DEATH, true, DEATH_FALL, false)  # not turned: a turn would set
-	if fall < 0.0:                                                       # the tipping body upright again
+	var blow: Dictionary = piece.get_meta("death_blow") if piece.has_meta("death_blow") else {}
+	if _death_replacement(g, piece, blow):  # a rare's or a critical death: an effect group, no body
+		return
+	var pair := _death_pair(g, piece, blow)
+	piece.set_meta("dead_tag", pair[1])
+	var fall := _act_once(g, piece, pair[0], true, DEATH_FALL, false)  # not turned: a turn would set
+	if fall < 0.0:                                                     # the tipping body upright again
 		fall = 0.0
 	# A one-frame death with no Dead pose is the game's start of a physics fall (its bones stand as
 	# high as alive): its ragdoll falls from it (else ours tips the body over backwards, away from the
 	# hero, about its feet).
-	if piece.get_meta("posed", false) and _act_animation(g, piece, TAG_DEAD).is_empty():
+	if piece.get_meta("posed", false) and _act_animation(g, piece, pair[1]).is_empty():
 		if _ragdoll_falls(piece):
 			return
 		_tip_over(piece)
 	get_tree().create_timer(fall + 0.05).timeout.connect(_lie_dead.bind(g, piece))
+
+
+## How a monster dies (braki 64). The death animation and its dead pose: by the killing blow's
+## damage kind (fire 0x12010, lightning 0x12020, arcane 0x12030, poison 0x12040, cold 0x12120, holy
+## 0x12140; its dead pose 0x1000 above) when the actor's set has it; else (physical, or the set lacks
+## it) one at random among Death 1 0x11010, Death 2 0x14010, Death 3 0x14020, as many as exist counting
+## up from 1, with Dead 1 0x11050, Dead 2 0x14015, Dead 3 0x14025. [death tag, dead tag].
+const MESSAGE_DEAD := 17
+const DEATH_PLAIN := [0x11010, 0x14010, 0x14020]
+const DEAD_PLAIN := [0x11050, 0x14015, 0x14025]
+func _death_pair(g: Object, piece: Node3D, blow: Dictionary) -> Array:
+	var kind := String(blow.get("kind", "physical"))
+	if g != null and DEATH_BY_KIND.has(kind):
+		var tag: int = DEATH_BY_KIND[kind]
+		if not _act_animation(g, piece, tag).is_empty():
+			return [tag, tag + 0x1000]
+	var n := 0
+	while g != null and n < DEATH_PLAIN.size() and not _act_animation(g, piece, DEATH_PLAIN[n]).is_empty():
+		n += 1
+	var i := randi() % n if n > 0 else 0
+	return [DEATH_PLAIN[i], DEAD_PLAIN[i]]
+
+
+## A death replacement (braki 64): an effect group takes the body away (its model is gone the next
+## tick; the group plays on). A rare (yellow) monster always: its actor's "rare monster death" group
+## (tag 0x13550); else a critical blow that is not a damage-over-time tick: the critical death of the
+## blow's damage kind (0x13500 physical, 0x13501 fire, 0x13502 poison, 0x13503 arcane, 0x13504
+## lightning, 0x13505 cold, 0x13506 holy: gibs, burn-up, shatter). Not with the actor tag 0x12300
+## (prevent death replacement). An actor without the group's tag keeps its body (ours: the game would
+## show nothing). False when no replacement happens.
+const TAG_PREVENT_REPLACEMENT := 0x12300
+const TAG_RARE_DEATH := 0x13550
+const TAG_CRIT_DEATH := 0x13500
+const CRIT_DEATH_KINDS := ["physical", "fire", "poison", "arcane", "lightning", "cold", "holy"]
+const REPLACED_GONE := 5.0  # seconds before the emptied piece is put away (ours; its group plays on)
+func _death_replacement(g: Object, piece: Node3D, blow: Dictionary) -> bool:
+	if g == null or effect_groups == null:
+		return false
+	var info: Dictionary = g.call("actor_info", String(piece.get_meta("actor", "")))
+	if int((info.get("tags", {}) as Dictionary).get(TAG_PREVENT_REPLACEMENT, 0)) != 0:
+		return false
+	var tag := -1
+	if _rank(piece) == ElitesLib.RARE:
+		tag = TAG_RARE_DEATH
+	elif bool(blow.get("crit", false)) and not bool(blow.get("dot", false)):
+		tag = TAG_CRIT_DEATH + maxi(0, CRIT_DEATH_KINDS.find(String(blow.get("kind", "physical"))))
+	var sno: Dictionary = info.get("sno_tags", {})
+	if tag < 0 or not sno.has(tag):
+		return false
+	var group := String(g.call("sno_name", 14, int(sno[tag])))
+	if group.is_empty():
+		return false
+	var meshes: Array[Node] = piece.find_children("*", "MeshInstance3D", true, false)
+	if int(effect_groups.call("play", group, piece, piece.position)) == 0:
+		return false
+	piece.set_meta("replaced", true)
+	get_tree().create_timer(1.0 / 60.0).timeout.connect(func() -> void:  # the next tick: no body
+		for m: Node in meshes:
+			if is_instance_valid(m):
+				(m as MeshInstance3D).visible = false)
+	get_tree().create_timer(REPLACED_GONE).timeout.connect(_corpse_gone.bind(piece))
+	return true
 
 
 ## A body the game's physics drops (its death one frame, or it still stands after it): its ragdoll
@@ -6991,7 +7081,7 @@ func _die(g: Object, piece: Node3D) -> void:
 ## as bodies do. False when it has no ragdoll with joints (a body tips over then).
 const RAGDOLL_PUSH := 10.0   # game units a second, sideways (ours)
 const RAGDOLL_LIFT := 3.0    # upwards (ours)
-const RAGDOLL_LIE := 1.5     # seconds it is let fall before it lies as a body (then CORPSE_TIME, sunk)
+const RAGDOLL_LIE := 1.5     # seconds it is let fall before it lies as a body (then _corpse_life)
 func _ragdoll_falls(piece: Node3D) -> bool:
 	if piece.get_meta("ragdolled", false):
 		return true
@@ -7103,12 +7193,12 @@ func _lowest_bone(piece: Node3D) -> float:
 	return low - piece.position.z if low < INF else 0.0
 
 
-## After the fall: the Dead 1 pose when its set has one (else the death's last pose held), and after
-## CORPSE_TIME the corpse sinks into the ground and is gone.
+## After the fall: the Dead 1 pose when its set has one (else the death's last pose held); the corpse
+## then lives as _corpse_life says.
 func _lie_dead(g: Object, piece: Node3D) -> void:
 	if not is_instance_valid(piece):
 		return
-	var lie := _act_once(g, piece, TAG_DEAD, true, 0.2, false)
+	var lie := _act_once(g, piece, int(piece.get_meta("dead_tag", TAG_DEAD)), true, 0.2, false)
 	get_tree().create_timer(maxf(lie, 0.0) + 0.05).timeout.connect(_stand_check.bind(piece))
 
 
@@ -7139,8 +7229,8 @@ func _actor_sounds(piece: Node3D, message: int) -> void:
 			sfx.call("play_at", String(e["file"]), piece.global_position)
 
 
-## A lying body moved down (or up) so its lowest bone is BODY_REST above the ground, then left for
-## CORPSE_TIME, sunk and hidden.
+## A lying body moved down (or up) so its lowest bone is BODY_REST above the ground; then it lives as
+## _corpse_life says.
 func _settle_dead(piece: Node3D) -> void:
 	if not is_instance_valid(piece) or piece.get_meta("falls", false):
 		return
@@ -7149,18 +7239,197 @@ func _settle_dead(piece: Node3D) -> void:
 	if absf(low - BODY_REST) > 0.05 and not piece.get_meta("ragdolled", false):  # a ragdoll lies where it fell
 		var settle := create_tween()
 		settle.tween_property(piece, "position:z", piece.position.z - (low - BODY_REST), 0.15)
-	var sink := create_tween()
-	sink.tween_interval(CORPSE_TIME)
-	sink.tween_property(piece, "position:z", -SINK_DEPTH, SINK_TIME).as_relative()
-	sink.tween_callback(func() -> void:  # hidden, not freed: the lists of players and lights keep it
-		if not is_instance_valid(piece):  # its world was left meanwhile
-			return
-		piece.visible = false
-		piece.set_meta("sunk", true)  # gone for good: a script's ranges do not show it again
-		var player := _actor_player(piece)
-		if player != null:
-			player.active = false
-		piece.process_mode = Node.PROCESS_MODE_DISABLED)
+	_corpse_life(piece)
+
+
+## How long a corpse is drawn (braki 66), from its actor's tags: Fade Corpse On Dead (0x14021) gives
+## a time until it fades (0x14100, seconds) and a fade time (0x14180, seconds), else both 0. A monster
+## with a time until fade and Respects Monster Corpse Limit (0x14022) goes on the corpse list and stays
+## (the game's "life before fading" is -1, never) until more than CORPSE_LIMIT lie on the list: the
+## oldest then starts fading at once. Else one with Removes Corpse On Dead (0x100B0) fades after its
+## time until fade; any other stays as long as the game's server keeps a dead actor, CORPSE_KEPT
+## (18000 ticks), and is then removed. A fade takes the model's alpha from 1 to 0 linearly; a fade
+## time of 0 removes it at once. Sinking is not part of an ordinary death.
+const TAG_FADE_CORPSE := 0x14021
+const TAG_CORPSE_LIMITED := 0x14022
+const TAG_REMOVES_CORPSE := 0x100B0
+const TAG_UNTIL_FADE := 0x14100
+const TAG_CORPSE_FADE_TIME := 0x14180
+const CORPSE_LIMIT := 10
+const CORPSE_KEPT := 300.0
+var corpses: Array = []  # the corpse list, oldest first
+
+
+func _corpse_life(piece: Node3D) -> void:
+	var g := _native_game()
+	var info: Dictionary = g.call("actor_info", String(piece.get_meta("actor", ""))) if g != null else {}
+	var tags: Dictionary = info.get("tags", {})
+	var fades := int(tags.get(TAG_FADE_CORPSE, 0)) != 0
+	var until: float = float(tags.get(TAG_UNTIL_FADE, 0.0)) if fades else 0.0
+	var fade: float = float(tags.get(TAG_CORPSE_FADE_TIME, 0.0)) if fades else 0.0
+	piece.set_meta("corpse_fade", fade)
+	if until > 0.0 and int(tags.get(TAG_CORPSE_LIMITED, 0)) != 0 and not String(info.get("monster", "")).is_empty():
+		corpses = corpses.filter(func(c: Variant) -> bool:
+			return is_instance_valid(c) and not (c as Node3D).get_meta("sunk", false) and not (c as Node3D).get_meta("fading", false))
+		corpses.append(piece)
+		while corpses.size() > CORPSE_LIMIT:
+			var oldest: Node3D = corpses.pop_front()
+			_fade_corpse(oldest, float(oldest.get_meta("corpse_fade", 0.0)) if oldest.has_meta("corpse_fade") else 0.0)
+	elif int(tags.get(TAG_REMOVES_CORPSE, 0)) != 0:
+		get_tree().create_timer(until).timeout.connect(_fade_corpse.bind(piece, fade))
+	else:
+		get_tree().create_timer(CORPSE_KEPT).timeout.connect(_fade_corpse.bind(piece, 0.0))
+
+
+## A corpse fades away over `seconds` (its alpha 1 to 0), then is gone (at once with 0).
+func _fade_corpse(piece: Node3D, seconds: float) -> void:
+	if not is_instance_valid(piece) or piece.get_meta("sunk", false) or piece.get_meta("fading", false):
+		return
+	piece.set_meta("fading", true)
+	if seconds <= 0.0:
+		_corpse_gone(piece)
+		return
+	var tween := piece.create_tween().set_parallel(true)  # bound to the piece: gone with it
+	for m: Node in piece.find_children("*", "GeometryInstance3D", true, false):
+		tween.tween_property(m, "transparency", 1.0, seconds).from(0.0)
+	tween.chain().tween_callback(_corpse_gone.bind(piece))
+
+
+## Hidden, not freed: the lists of players and lights keep it.
+func _corpse_gone(piece: Node3D) -> void:
+	if not is_instance_valid(piece):  # its world was left meanwhile
+		return
+	piece.visible = false
+	piece.set_meta("sunk", true)  # gone for good: a script's ranges do not show it again
+	var player := _actor_player(piece)
+	if player != null:
+		player.active = false
+	piece.process_mode = Node.PROCESS_MODE_DISABLED
+
+
+## A blow landing on a creature, as the game shows it (braki 65):
+## 1. the target actor's hit effect group for the blow's damage kind (physical 0x12135; fire 0x12108,
+##    crit 0x12163; lightning 0x1210A / 0x12164; poison 0x12020 / 0x12162; cold 0x12000 / 0x12161;
+##    arcane 0x12160 / 0x12165; holy 0x12166 / 0x12167), then the hit flash group (the globals' slot
+##    462, not read: g_hitFlash.efg by name, ours);
+## 2. message 4 (hit) to the target, at most once a frame: its own sounds and hit flash events;
+## 3. the hit sound: the kind of the hero's blow (its main-hand weapon actor's tag 0x10079, no weapon
+##    3 hand to hand; 1 blade .. 8 poison) plays the target's actor tag 0x16000 + kind - 1; an immune
+##    target plays Combat_Immune_Woosh (the globals' slot 303, by name);
+## 4. a critical physical blow of the hero's on a target without the tag 0x13600: its critical-hit group
+##    (0x12134).
+## Our generic Combat_ sound (sfx.play_hit) is heard only when none of these gave a sound.
+const HIT_GROUP_TAGS := {"physical": [0x12135, 0x12135], "fire": [0x12108, 0x12163], "lightning": [0x1210A, 0x12164],
+		"poison": [0x12020, 0x12162], "cold": [0x12000, 0x12161], "arcane": [0x12160, 0x12165], "holy": [0x12166, 0x12167]}
+const HIT_FLASH_GROUP := "EffectGroup\\g_hitFlash.efg"
+const IMMUNE_SOUND := "Sound\\Combat_Immune_Woosh.snd"
+const MESSAGE_HIT := 4
+const TRIGGER_HIT_FLASH := 32
+const TAG_HIT_SOUNDS := 0x16000
+const TAG_WEAPON_HIT_SOUND := 0x10079
+const TAG_CRIT_BLOOD := 0x12134
+const TAG_NO_CRIT_BLOOD := 0x13600
+const HAND_TO_HAND := 3
+var hit_flash_events := {}  # effect group or actor -> its hit flash events' "flash" arrays
+
+
+func _hit_shown(g: Object, piece: Node3D, kind: String, crit: bool, by_hero: bool, immune: bool) -> void:
+	if g == null or sfx == null or not is_instance_valid(piece):
+		return
+	var at := piece.global_position
+	if immune:
+		sfx.call("play_at", IMMUNE_SOUND, at)
+		sfx.call("hit_heard", at)
+		return
+	var actor := String(piece.get_meta("actor", ""))
+	var info: Dictionary = g.call("actor_info", actor)
+	var sno: Dictionary = info.get("sno_tags", {})
+	var heard := false
+	var pair: Array = HIT_GROUP_TAGS.get(kind, HIT_GROUP_TAGS["physical"])
+	var tag: int = pair[1] if crit else pair[0]
+	if effect_groups != null and sno.has(tag):
+		heard = int(effect_groups.call("play", String(g.call("sno_name", 14, int(sno[tag]))), piece, piece.position)) != 0
+	for f: Array in _flash_events(g, HIT_FLASH_GROUP, []):
+		_hit_flash(piece, f)
+	if int(piece.get_meta("hit_frame", -1)) != Engine.get_process_frames():  # message 4, once a frame
+		piece.set_meta("hit_frame", Engine.get_process_frames())
+		for e: Dictionary in info.get("events", []):
+			if int(e["message"]) == MESSAGE_HIT and int(e["attach"]) == 3 and String(e["file"]).ends_with(".snd"):
+				heard = true
+		_actor_sounds(piece, MESSAGE_HIT)
+		for f: Array in _flash_events(g, actor, info.get("events", [])):
+			_hit_flash(piece, f)
+	var sound_kind := 0
+	if by_hero:
+		sound_kind = HAND_TO_HAND
+		if equipped.has(SLOT_RIGHT_HAND):
+			var weapon: Dictionary = g.call("actor_info", String((equipped[SLOT_RIGHT_HAND] as Dictionary).get("actor", "")))
+			sound_kind = int((weapon.get("tags", {}) as Dictionary).get(TAG_WEAPON_HIT_SOUND, HAND_TO_HAND))
+	if sound_kind > 0 and sno.has(TAG_HIT_SOUNDS + sound_kind - 1):
+		var name := String(g.call("sno_name", 40, int(sno[TAG_HIT_SOUNDS + sound_kind - 1])))
+		if not name.is_empty():
+			sfx.call("play_at", "Sound" + char(92) + name + ".snd", at)
+			heard = true
+	if crit and by_hero and kind == "physical" and int((info.get("tags", {}) as Dictionary).get(TAG_NO_CRIT_BLOOD, 0)) == 0 \
+			and sno.has(TAG_CRIT_BLOOD) and effect_groups != null:
+		effect_groups.call("play", String(g.call("sno_name", 14, int(sno[TAG_CRIT_BLOOD]))), piece, piece.position)
+	if heard:
+		sfx.call("hit_heard", at)
+
+
+## The hit flash events (trigger 32) of an effect group (`events` empty) or of an actor's events with
+## message 4: their [add colour, seconds, multiply colour, seconds] (cached by `key`).
+func _flash_events(g: Object, key: String, events: Array) -> Array:
+	if not hit_flash_events.has(key):
+		var found := []
+		var list: Array = events
+		if key.ends_with(".efg"):
+			list = (g.call("effect_group_info", key) as Dictionary).get("items", []) if bool(g.call("has", key)) else []
+		for e: Dictionary in list:
+			if int(e.get("trigger", -1)) == TRIGGER_HIT_FLASH and e.has("flash") \
+					and (key.ends_with(".efg") or int(e.get("message", -1)) == MESSAGE_HIT):
+				found.append(e["flash"])
+		hit_flash_events[key] = found
+	return hit_flash_events[key]
+
+
+## A hit flash on a creature (and what it carries): full at once, then eased out by a smoothstep of
+## the time left: added colour × s, multiplied colour × s + (1 - s), each over its own seconds. Drawn
+## as an overlay pass (additive, then multiplicative) on its meshes; an overlay already there (the
+## pointer's glow) returns after it.
+func _hit_flash(piece: Node3D, flash: Array) -> void:
+	var add: Color = flash[0]
+	var add_time: float = flash[1]
+	var mul: Color = flash[2]
+	var mul_time: float = flash[3]
+	var total := maxf(add_time, mul_time)
+	if total <= 0.0:
+		return
+	var add_mat := StandardMaterial3D.new()
+	add_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	add_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	add_mat.albedo_color = Color(0, 0, 0)
+	var mul_mat := StandardMaterial3D.new()
+	mul_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mul_mat.blend_mode = BaseMaterial3D.BLEND_MODE_MUL
+	mul_mat.albedo_color = Color(1, 1, 1)
+	add_mat.next_pass = mul_mat
+	var before := {}
+	for mi: Node in piece.find_children("*", "MeshInstance3D", true, false):
+		before[mi] = (mi as MeshInstance3D).material_overlay
+		(mi as MeshInstance3D).material_overlay = add_mat
+	var shade := func(t: float) -> void:
+		var sa := smoothstep(0.0, 1.0, clampf((add_time - t) / add_time, 0.0, 1.0)) if add_time > 0.0 else 0.0
+		var sm := smoothstep(0.0, 1.0, clampf((mul_time - t) / mul_time, 0.0, 1.0)) if mul_time > 0.0 else 0.0
+		add_mat.albedo_color = Color(add.r * sa, add.g * sa, add.b * sa)
+		mul_mat.albedo_color = Color(mul.r * sm + 1.0 - sm, mul.g * sm + 1.0 - sm, mul.b * sm + 1.0 - sm)
+	shade.call(0.0)
+	var tween := piece.create_tween()
+	tween.tween_method(shade, 0.0, total, total)
+	tween.tween_callback(func() -> void:
+		for mi: Variant in before:
+			if is_instance_valid(mi) and (mi as MeshInstance3D).material_overlay == add_mat:
+				(mi as MeshInstance3D).material_overlay = before[mi])
 
 
 ## Plays a creature's Get Hit once (it stops walking and turns to the hero). False when it has none.
@@ -7589,6 +7858,9 @@ func _start_world_sound(g: Object, w: Dictionary) -> void:
 	sfx.set("players", world_players)
 	sfx.set("surface_at", surface_at)
 	sfx.set("step_particles", _step_particle)
+	# the sounds' falloff is measured from the hero (braki 62), not from the camera
+	sfx.set("hero_at", func() -> Vector3:
+		return walker.global_position if is_instance_valid(walker) else camera.global_position)
 	talk.set("g", g)
 	talk.set("locale", name_locale)
 	talk.set("allowed", func(c: Dictionary, piece: Node3D) -> bool:
@@ -9495,11 +9767,17 @@ func area_at(at: Vector3) -> String:
 func _check_area(delta: float) -> void:
 	_minimap_frame(false, delta)
 	_area_wait -= delta
-	if _area_wait > 0.0 or walker == null or current_hero.is_empty() or scripting.get("g") == null:
+	if _area_wait > 0.0 or walker == null:
 		return
 	_area_wait = 0.25
 	var e := _scene_box_at(walker.position)
 	if e.is_empty():
+		return
+	# the music and ambience follow the scene the hero stands in (braki 67): its scene specification's,
+	# else the world's (audio.gd scene_sound)
+	if e.size() > 4 and world_sound_on:
+		audio.call("scene_sound", String(e[3]), String(e[4]))
+	if current_hero.is_empty() or scripting.get("g") == null:
 		return
 	if String(e[2]) != hero_scene:
 		hero_scene = String(e[2])
@@ -9930,10 +10208,110 @@ func _life_top(piece: Node3D) -> float:
 
 
 ## The bar at the top for a creature hit: its name, life, and (elites, uniques, bosses) colour, affixes.
+## A blow's life change on `piece`: the top bar shows the targeted monster, not the one last hit (braki
+## 53, _target_bar); a shown monster that dies leaves the bar at once.
 func _show_target(piece: Node3D, life: float, top: float) -> void:
+	if life <= 0.0 and piece == bar_piece:
+		bar_piece = null
+		hud.set_target("", 0.0, top)
+
+
+## The monster bar at the top (braki 53): it shows the monster the hero targets (with the mouse: the
+## hostile creature under the pointer, set when it is highlighted, cleared when the highlight leaves),
+## else the boss slot (ours: a boss within BOSS_NEAR stands in for the game's Using_Bossbar); none while
+## a full-screen menu is open. The frame: normal monsters the normal bar; champions and rare minions the
+## "minion" bar; rares, uniques and bosses the "special" bar. The fill is life / maximum, never below 1 %
+## while alive. The name: white for normal monsters and rare minions, the rank's colour for champions,
+## plain yellow for rares, the unique/boss colour (ElitesLib.COLOURS, ours: the font colour table's
+## "bonus" and "epic" colours are not in the data) for uniques and bosses. The line under it: _bar_line.
+var bar_piece: Node3D = null   # the monster the bar shows
+var boss_piece: Node3D = null  # the boss slot's monster (_watch_boss)
+const BAR_MIN := 0.01
+const BAR_FRAMES := {"": "normal", "champion": "minion", "minion": "minion", "rare": "special",
+		"unique": "special", "boss": "special"}
+func _target_bar() -> void:
+	if hud == null:
+		return
+	var piece: Node3D = null
+	if _bar_worthy(hovered):
+		piece = hovered
+	elif _bar_worthy(boss_piece):
+		piece = boss_piece
+	if menus != null and bool(menus.call("is_open")):
+		piece = null
+	if piece == null:
+		if bar_piece != null:
+			hud.set_target("", 0.0, 1.0)
+		bar_piece = null
+		return
+	bar_piece = piece
+	var top := _life_top(piece)
+	var life := float(piece.get_meta("life", top))
 	var rank := _rank(piece)
-	hud.set_target(_creature_name(piece), maxf(life, 0.0), top, ElitesLib.COLOURS.get(rank, Color.WHITE),
-			", ".join(piece.get_meta("affixes", [])), rank == ElitesLib.BOSS, rank)
+	var colour: Color = Color.YELLOW if rank == ElitesLib.RARE else Color.WHITE if rank in ["", ElitesLib.MINION] \
+			else ElitesLib.COLOURS.get(rank, Color.WHITE)
+	hud.set_target(_creature_name(piece), maxf(life, top * BAR_MIN), top, colour, _bar_line(piece, rank),
+			rank == ElitesLib.BOSS, rank, String(BAR_FRAMES.get(rank, "special")))
+
+
+func _bar_worthy(piece: Node3D) -> bool:
+	return piece != null and is_instance_valid(piece) and piece.visible and piece.get_meta("creature", false) \
+			and not piece.get_meta("dead", false) and _foe(piece)
+
+
+## The line under a monster's name on the bar (braki 53): a normal monster's type (Undead, Demon, Beast,
+## Human...: the MonsterTypes string list under the type's name, ours); an elite's shown affixes by
+## their MonsterAffixNames labels, a rare minion's "<affix>_Minion" label first and then the word
+## "Minion"; uniques and bosses their flavor text (not read: none). Two spaces apart. When that is empty:
+## its resistances, "Resistance_<kind>" of the General list for each kind its resistance is above 0
+## (immunities are not read).
+const MONSTER_TYPE_NAMES := ["Undead", "Demon", "Beast", "Human", "Breakable", "Scenery", "Ally", "Team", "Helper",
+		"CorruptedAngel", "Pandemonium", "Adria", "Blood Golem"]
+var bar_lists := {}   # string list name -> its texts by label hash
+var bar_types := {}   # actor -> its monster type (-1 none)
+func _bar_text(list: String, label: String) -> String:
+	var g := _native_game()
+	if g == null:
+		return ""
+	if not bar_lists.has(list):
+		bar_lists[list] = ElitesLib._list(g, list, name_locale)
+	return String((bar_lists[list] as Dictionary).get(ElitesLib._hash(label), ""))
+
+
+func _bar_line(piece: Node3D, rank: String) -> String:
+	var parts: Array = []
+	if rank.is_empty():
+		var actor := String(piece.get_meta("actor", ""))
+		if not bar_types.has(actor):
+			var g := _native_game()
+			var mon := String((g.call("actor_info", actor) as Dictionary).get("monster", "")) if g != null else ""
+			bar_types[actor] = int((g.call("monster_info", mon) as Dictionary).get("type", -1)) if not mon.is_empty() else -1
+		var t := int(bar_types[actor])
+		if t >= 0 and t < MONSTER_TYPE_NAMES.size():
+			var word := _bar_text("MonsterTypes", MONSTER_TYPE_NAMES[t])
+			if not word.is_empty():
+				parts.append(word)
+	elif rank not in [ElitesLib.UNIQUE, ElitesLib.BOSS]:
+		var keys: Array = piece.get_meta("affix_keys", [])
+		var texts: Array = piece.get_meta("affixes", [])
+		for i in texts.size():
+			var text := String(texts[i])
+			if rank == ElitesLib.MINION and i < keys.size():
+				var own := _bar_text("MonsterAffixNames", String(keys[i]) + "_Minion")
+				text = own if not own.is_empty() else text
+			parts.append(text)
+		if rank == ElitesLib.MINION and not parts.is_empty():
+			var word := _bar_text("MonsterAffixNames", "Minion")
+			parts.append(word if not word.is_empty() else "Minion")
+	var line := "  ".join(parts)
+	if line.is_empty():
+		for k: String in RESIST_KINDS:
+			if monster_resistance(piece, k) > 0.0:
+				var word := _bar_text("General", "Resistance_" + k.capitalize())
+				if not word.is_empty():
+					parts.append(word)
+		line = "  ".join(parts)
+	return line
 
 
 const ELITE_KILLED := "Sound\\UI_Elite_Killed.snd"
@@ -9958,9 +10336,9 @@ func _watch_boss(delta: float) -> void:
 			continue
 		if not _foe(piece) or _rank(piece) != ElitesLib.BOSS:
 			continue
-		var top := _life_top(piece)
-		_show_target(piece, float(piece.get_meta("life", top)), top)
+		boss_piece = piece  # the boss slot (_target_bar)
 		return
+	boss_piece = null
 
 
 ## A monster of a pack made an elite: its rank, name and affixes; its life (its monster file's for the
@@ -12727,15 +13105,72 @@ func _armour_reduction(level: int) -> float:
 	return armour_share(_armour() * float(_gem("armour_factor", [], 1.0)), level)
 
 
-## The hero's details for the inventory, in the game's words.
-## The hero's damage a second: the weapon's average hit (bare hands' without one) times its attacks a
-## second, times the main attribute's share (_damage_scale).
+## The character sheet's three numbers as the game computes them (braki 54).
+## Damage (DPS): per hand, the weapon's average hit (min + delta / 2) plus the flat weapon damage bonus
+## (Damage_Weapon_Bonus_Flat, our reading of "all flat bonuses"; bare hands' without a weapon) times
+## (1 + primary attribute / 100) (_damage_scale) times the crit expectation (1 - c) + c x s, c the crit
+## chance (base, capped, plus gear: hero_stats and gear_stats "crit_chance") within 0..1, s the globals'
+## player crit damage scalar plus gear "crit_damage"; the hand's attacks a second (_hand_speed). One
+## weapon: damage x attacks a second; two: (d1 + d2) / (t1 + t2), t = 1 / attacks a second (0: 1 s).
+## Not read (taken as 0): the class's own damage bonus, Damage_Percent_All_From_Skills, the weapon's own
+## crit chance, UI_Only_Percent_Damage_Increase.
 func hero_dps() -> float:
-	var w: Dictionary = equipped.get(3, {})
-	var low := float(w.get("damage_min", WEAPON_DAMAGE.x)) if float(w.get("damage_min", 0.0)) > 0.0 else WEAPON_DAMAGE.x
-	var high := low + float(w.get("damage_delta", 0.0)) if float(w.get("damage_min", 0.0)) > 0.0 else WEAPON_DAMAGE.y
-	var speed := float(w.get("attacks_per_second", 0.0)) if float(w.get("attacks_per_second", 0.0)) > 0.0 else 1.0
-	return (low + high) / 2.0 * speed * _damage_scale()
+	var gear := gear_stats()
+	var c := clampf(float(hero_stats.get("crit_chance", 0.0)) + float(gear.get("crit_chance", 0.0)), 0.0, 1.0)
+	var s := global_value("player_crit_damage", 1.0) + float(gear.get("crit_damage", 0.0))
+	var scale := _damage_scale() * ((1.0 - c) + c * s)
+	var hands: Array = []  # [average damage, attacks a second]
+	for slot: int in [SLOT_RIGHT_HAND, SLOT_LEFT_HAND]:
+		var w: Dictionary = equipped.get(slot, {})
+		if not w.is_empty() and not broken(w) and float(w.get("damage_min", 0.0)) > 0.0:
+			hands.append([(float(w["damage_min"]) + float(w.get("damage_delta", 0.0)) / 2.0
+					+ float(gear.get("damage_bonus", 0.0))) * scale, _hand_speed(w)])
+	if hands.is_empty():
+		hands.append([((WEAPON_DAMAGE.x + WEAPON_DAMAGE.y) / 2.0 + float(gear.get("damage_bonus", 0.0))) * scale,
+				_hand_speed({})])
+	if hands.size() == 1:
+		return float(hands[0][0]) * float(hands[0][1])
+	var t1: float = 1.0 / float(hands[0][1]) if float(hands[0][1]) > 0.0 else 1.0
+	var t2: float = 1.0 / float(hands[1][1]) if float(hands[1][1]) > 0.0 else 1.0
+	return (float(hands[0][0]) + float(hands[1][0])) / (t1 + t2)
+
+
+## A hand's attacks a second (Attacks_Per_Second_Total, as attacks_per_second): its weapon's (1 bare)
+## times one plus every attack speed bonus, within 0.01 and 5.
+func _hand_speed(w: Dictionary) -> float:
+	var base := float(w.get("attacks_per_second", 0.0)) if float(w.get("attacks_per_second", 0.0)) > 0.0 else 1.0
+	var bonus: float = ((shrines.call("attack_speed") if shrines != null else 1.0) - 1.0) \
+			+ (float(_gem("attack_speed", [], 1.0)) - 1.0) + float(gear_stats().get("attack_speed", 0.0))
+	return clampf(base * maxf(0.1, 1.0 + bonus), 0.01, 5.0)
+
+
+## Toughness (effective life): maximum life / (1 - R), R = 1 - (1 - armour share)(1 - dodge)(1 - resist
+## share)(1 - m)(1 - r) at the hero's own level: the armour share A / (A + 50 x level); the resist share
+## of the average resistance over physical, fire, lightning, cold, poison and arcane (holy left out),
+## R / (R + 5 x level); dodge the gear's dodge chance (the hero's own dodge from dexterity is not traced:
+## ours); m the average of the melee, ranged and elite reductions; r the reductions by damage type (not
+## read: 0). 0 when R >= 1.
+func hero_toughness() -> float:
+	var gear := gear_stats()
+	var level := maxi(1, hero_level)
+	var resist := 0.0
+	for k: String in ["physical", "fire", "lightning", "cold", "poison", "arcane"]:
+		resist += resistance(k)
+	var kept := (1.0 - armour_share(_armour(), level)) * (1.0 - clampf(float(gear.get("dodge_chance", 0.0)), 0.0, 1.0)) \
+			* (1.0 - resist_share(resist / 6.0, level)) * (1.0 - (float(gear.get("melee_reduction", 0.0))
+			+ float(gear.get("ranged_reduction", 0.0)) + float(gear.get("elite_reduction", 0.0))) / 3.0)
+	return life_max / kept if kept > 0.0 else 0.0
+
+
+## Recovery (healing as effective healing): Toughness x H / maximum life, H = life regenerated a second
+## (gear "life_regen", Hitpoints_Regen_Per_Second_Total) + life per hit x attacks a second. Not read
+## (0): life per kill (x 0.16), life steal, resource spending heals, health globe bonuses.
+func hero_recovery() -> float:
+	if life_max <= 0.0:
+		return 0.0
+	var gear := gear_stats()
+	var heal := float(gear.get("life_regen", 0.0)) + float(gear.get("life_on_hit", 0.0)) * attacks_per_second()
+	return hero_toughness() * heal / life_max
 
 
 func details_text() -> String:
@@ -12746,6 +13181,8 @@ func details_text() -> String:
 	lines.append("%s: [color=#f0c87a]%s[/color]" % [_word("Damage"), SkillsLib.number(snappedf(hero_dps(), 0.1))])
 	lines.append("%s: [color=#f0c87a]%d[/color]" % [_word("Armor"), int(_armour())])
 	lines.append("%s: [color=#f0c87a]%d[/color]" % [_word("Life"), int(life_max)])
+	lines.append("%s: [color=#f0c87a]%d[/color]" % [_word("Toughness"), roundi(hero_toughness())])
+	lines.append("%s: [color=#f0c87a]%d[/color]" % [_word("Recovery"), roundi(hero_recovery())])
 	lines.append("%s %d" % [_word("Level"), hero_level])
 	return "\n".join(lines)
 
@@ -13301,6 +13738,24 @@ func _step_particle(file: String, node: Node3D) -> void:
 ## The game's camera (Observer\<name>.obs) for the isometric view: its field of view, its angle above
 ## the ground and its distance (the yaw stays ours, 45 degrees as the game's). Clip planes are set per
 ## framing (orbit_camera.gd).
+## The play camera's Observers (braki 52): the console game plays with its "console default" Observer,
+## consoleObserver.obs (35 degrees, the offset vector 80 units out at 38 degrees; consoleObserverRetro
+## in the Darkening of Tristram's worlds, ours: a world named "retro"), not the PC default observer.obs,
+## and blends toward its "console wide" one (console_wide.obs, console_wide_retro.obs). A viewer.cfg
+## "camera_observer" of "pc" keeps the PC ones (read only, never written).
+var observer_world := ""  # the world whose play Observers are set (a script's camera reset goes back)
+func _play_observer(g: Object, world: String) -> void:
+	observer_world = world
+	var retro := world.containsn("retro")
+	var pc := String(_setting("camera_observer", "console")) == "pc"
+	var play := ("observerRetro" if retro else "observer") if pc else ("consoleObserverRetro" if retro else "consoleObserver")
+	if not _use_observer(g, play) and not _use_observer(g, "observer"):
+		camera.observer = {}
+	var wide := ("wide" if pc else "console_wide_retro" if retro else "console_wide")
+	var wide_path := "Observer" + char(92) + wide + ".obs"
+	camera.wide = g.call("observer_info", wide_path) if g != null and bool(g.call("has", wide_path)) else {}
+
+
 func _use_observer(g: Object, name: String) -> bool:
 	var path := "Observer" + char(92) + name + ".obs"
 	if g == null or not bool(g.call("has", path)):
@@ -13308,6 +13763,7 @@ func _use_observer(g: Object, name: String) -> bool:
 	var o: Dictionary = g.call("observer_info", path)
 	if float(o.get("distance", 0.0)) <= 0.0 or float(o.get("fov", 0.0)) <= 0.0:
 		return false
+	camera.observer = o  # its offsets, lens and spring (orbit_camera.gd)
 	camera.fov = rad_to_deg(float(o["fov"]))
 	camera.iso_pitch = -float(o["pitch"])
 	camera.follow_distance = float(o["distance"])
@@ -16435,14 +16891,24 @@ func _bumps(body: Node3D, from: Vector3, to: Vector3) -> bool:
 
 ## The placed actor whose feet-to-head line passes nearest the clicked point on screen (within
 ## PICK_PIXELS; what stands in front is not considered), or null.
+## The game's mouse rules (braki 51): a portal under the pointer is remembered but does not stop the
+## search (a monster before a portal's face wins); while "stand still" (Shift, as the game's PC key) is
+## held, objects (not creatures) are passed over. Which of the rest wins is ours: the one nearest the
+## pointer (a thing on the ground before the lectern beside it).
+const PICK_PORTAL_GIZMOS := [2, 11, 12, 20, 33]  # Portal, TownPortal, HearthPortal, Portal Destination, Page Of Fate Portal
 func _pick_actor(at: Vector2, fresh := true) -> Node3D:
 	var best: Node3D = null
 	var best_d := PICK_PIXELS
+	var portal: Node3D = null
+	var portal_d := PICK_PIXELS
+	var still := Input.is_key_pressed(KEY_SHIFT)
 	for one: Variant in _actors_on_screen(fresh):  # (untyped: a piece freed since is skipped)
 		if not is_instance_valid(one):
 			continue
 		var piece := one as Node3D
 		if not piece.is_visible_in_tree():
+			continue
+		if still and not piece.get_meta("creature", false):
 			continue
 		if walker != null and piece.get_meta("looted", false) and _spent(piece):
 			continue  # used up: clicked through, to the ground behind it
@@ -16461,10 +16927,249 @@ func _pick_actor(at: Vector2, fresh := true) -> Node3D:
 			if named != null:  # its name where the layout put it
 				spot.y -= named.offset.y * _label_pixels(named)
 			d = minf(d, spot.distance_to(at)) * 0.4
+		if piece.has_meta("hero_portal") or (piece.has_meta("actor") and _gizmo_of(piece) in PICK_PORTAL_GIZMOS):
+			if d < portal_d:
+				portal_d = d
+				portal = piece
+			continue
 		if d < best_d:
 			best_d = d
 			best = piece
+	return best if best != null else portal
+
+
+## Target selection with a gamepad (braki 51). The left stick's direction (game space, from the view;
+## at rest the hero's facing) and the shapes: a close circle (full while the stick rests, else
+## PAD_CLOSE_ANGLE wide), a cone of PAD_SEARCH_RANGE and PAD_SEARCH_ANGLE whose apex is pushed back
+## behind the hero by (near width / 2) / tan(half angle) (with the stick more than 90 degrees from the
+## facing: the secondary angle and near width), the secondary search. A candidate lies within the
+## radius plus its own radius, inside the shape from its apex and not behind the hero (the full circle
+## aside), and on the screen (the view grown by 15 %); one behind the hero counts its squared distance
+## doubled. Objects and items lie within PAD_WRECK_RANGE on the ground and PAD_WRECK_HEIGHT in height.
+## The order of one press (first match wins): objects that beat monsters in the close circle (shrines,
+## pylons, wells: _is_shrine); the hostiles: the close circle's nearest (radial), else the cone's (those
+## inside its preferred narrower angle first); unless a radial hostile was found, objects near the hero:
+## items on the ground (the highest quality, then the nearest), NPCs with something to say, the town
+## portal, waypoints, doors, other usable objects; the hostile; the sticky target (the last one fought);
+## breakable things (close circle, then cone), NPCs in the cone; the secondary search's hostile. Else the
+## ground in front (hero + direction). Objects only when the press may operate them (the attack button).
+## Ours, as the globals' numbers and the powers' flag bits are not read: every PAD_ value, a power both
+## radial and cone, radial winning, no growth while killing, no aim mode, no locked target, no trapped
+## chests before monsters, no inventory check for items, line of sight not tested.
+const PAD_CLOSE_RANGE := 12.0
+const PAD_CLOSE_ANGLE := 120.0
+const PAD_SEARCH_RANGE := 40.0
+const PAD_SEARCH_ANGLE := 60.0
+const PAD_NEAR_WIDTH := 6.0
+const PAD_SECOND_ANGLE := 120.0
+const PAD_SECOND_NEAR_WIDTH := 10.0
+const PAD_SECOND_RANGE := 50.0
+const PAD_PREFERRED := 0.5       # of the cone's angle
+const PAD_WRECK_RANGE := 12.0
+const PAD_WRECK_HEIGHT := 6.0
+const PAD_DEAD_ZONE := 0.3
+const PAD_SCREEN_GROW := 0.15
+const PAD_STEP := 8.0            # game units a stick walk aims ahead (ours)
+const PAD_WALK_EVERY := 0.2      # seconds between a stick walk's new paths (ours)
+var pad_used := false            # the gamepad gave the last order (the mouse's hover waits)
+var pad_walk_wait := 0.0
+
+
+## The left stick as a direction over the ground (game space, as the view shows it), or zero at rest.
+func _pad_direction() -> Vector2:
+	if Input.get_connected_joypads().is_empty() or camera == null:
+		return Vector2.ZERO
+	var stick := Vector2(Input.get_joy_axis(0, JOY_AXIS_LEFT_X), Input.get_joy_axis(0, JOY_AXIS_LEFT_Y))
+	if stick.length() < PAD_DEAD_ZONE:
+		return Vector2.ZERO
+	var right := camera.global_transform.basis.x
+	var ahead := -camera.global_transform.basis.z
+	var d := right * stick.x - ahead * stick.y  # our space (y up): game (x, y) = (x, -z)
+	var flat := Vector2(d.x, -d.z)
+	return flat.normalized() if flat.length() > 0.001 else Vector2.ZERO
+
+
+## Whether a candidate lies in a search shape: within `radius` (+ its own `extra`) of the hero, inside
+## the shape of `angle` degrees round `dir` seen from its apex (pushed back by the near width), and not
+## behind the hero (unless the shape is the full circle).
+static func _pad_in_shape(hero: Vector2, dir: Vector2, at: Vector2, radius: float, angle: float, near_width: float,
+		extra: float) -> bool:
+	var d := at - hero
+	if d.length() > radius + extra:
+		return false
+	if angle >= 360.0:
+		return true
+	if d.dot(dir) <= 0.0:
+		return false
+	var half := deg_to_rad(angle) / 2.0
+	var apex := hero
+	if near_width > 0.0 and half > 0.0 and half < PI:
+		apex = hero - dir * (near_width / 2.0) / tan(half)
+	var v := at - apex
+	return v.length() < 0.001 or absf(v.angle_to(dir)) <= half
+
+
+## Of `pieces`, those passing `test` in the shape: the nearest (squared distance, doubled behind the
+## hero); with `preferred` > 0 those within that narrower angle first.
+func _pad_nearest(pieces: Array, dir: Vector2, radius: float, angle: float, near_width: float, test: Callable,
+		preferred := 0.0) -> Node3D:
+	var hero := Vector2(walker.position.x, walker.position.y)
+	var best: Node3D = null
+	var best_score := INF
+	var best_in := false
+	for one: Variant in pieces:
+		if not is_instance_valid(one):
+			continue
+		var piece := one as Node3D
+		if piece == walker or not piece.is_visible_in_tree() or not test.call(piece):
+			continue
+		var at := Vector2(piece.position.x, piece.position.y)
+		if not _pad_in_shape(hero, dir, at, radius, angle, near_width, _pad_radius(piece)):
+			continue
+		var score := hero.distance_squared_to(at) * (2.0 if (at - hero).dot(dir) < 0.0 else 1.0)
+		var inside := preferred > 0.0 and _pad_in_shape(hero, dir, at, radius, preferred, near_width, _pad_radius(piece))
+		if (inside and not best_in) or (inside == best_in and score < best_score):
+			best = piece
+			best_score = score
+			best_in = inside
 	return best
+
+
+func _pad_radius(piece: Node3D) -> float:
+	var g := _native_game()
+	if g == null or not piece.has_meta("actor"):
+		return 0.0
+	return float((g.call("actor_info", String(piece.get_meta("actor"))) as Dictionary).get("cylinder_radius", 0.0)) \
+			* piece.basis.x.length()
+
+
+## The candidates: the actors the camera sees, within the view grown by PAD_SCREEN_GROW.
+func _pad_candidates() -> Array:
+	var view := get_viewport().get_visible_rect()
+	view = view.grow_individual(view.size.x * PAD_SCREEN_GROW / 2.0, view.size.y * PAD_SCREEN_GROW / 2.0,
+			view.size.x * PAD_SCREEN_GROW / 2.0, view.size.y * PAD_SCREEN_GROW / 2.0)
+	return _actors_on_screen(false).filter(func(one: Variant) -> bool:
+		if not is_instance_valid(one):
+			return false
+		var feet := (one as Node3D).global_position
+		return not camera.is_position_behind(feet) and view.has_point(camera.unproject_position(feet)))
+
+
+func _pad_hostile(piece: Node3D) -> bool:
+	return _bar_worthy(piece) and not _breakable(piece)
+
+
+## An object or item near enough to the hero (flat and in height).
+func _pad_near_object(piece: Node3D) -> bool:
+	var d := piece.position - walker.position
+	return Vector2(d.x, d.y).length() <= PAD_WRECK_RANGE + _pad_radius(piece) and absf(d.z) <= PAD_WRECK_HEIGHT
+
+
+## What one press acts on (null: the ground in front), `operate` when it may use objects.
+func _pad_target(dir: Vector2, operate: bool) -> Node3D:
+	if walker == null:
+		return null
+	var facing := Vector2(cos(walker.rotation.z), sin(walker.rotation.z))
+	var resting := dir == Vector2.ZERO
+	var aim := facing if resting else dir
+	var close := 360.0 if resting else PAD_CLOSE_ANGLE
+	var cone := PAD_SEARCH_ANGLE
+	var near_width := PAD_NEAR_WIDTH
+	if not resting and dir.dot(facing) < 0.0:
+		cone = PAD_SECOND_ANGLE
+		near_width = PAD_SECOND_NEAR_WIDTH
+	var pieces := _pad_candidates()
+	var near_object := func(rule: Callable) -> Callable:
+		return func(p: Node3D) -> bool: return not p.get_meta("dead", false) and _pad_near_object(p) and bool(rule.call(p))
+	if operate:  # objects that beat monsters, in the close circle only (any direction)
+		var first := _pad_nearest(pieces, aim, PAD_CLOSE_RANGE, 360.0, 0.0, near_object.call(_is_shrine))
+		if first != null:
+			return first
+	var radial := _pad_nearest(pieces, aim, PAD_CLOSE_RANGE, close, 0.0, _pad_hostile)
+	var hostile := radial if radial != null \
+			else _pad_nearest(pieces, aim, PAD_SEARCH_RANGE, cone, near_width, _pad_hostile, cone * PAD_PREFERRED)
+	if operate and radial == null:  # objects near the hero
+		var item := _pad_best_item(pieces)
+		if item != null:
+			return item
+		for kind: Callable in [_talker, func(p: Node3D) -> bool: return p.has_meta("hero_portal"),
+				func(p: Node3D) -> bool: return _is_waypoint(p), _is_door,
+				func(p: Node3D) -> bool: return not _use_item(p).is_empty() and not _breakable(p)]:
+			var near := _pad_nearest(pieces, aim, PAD_WRECK_RANGE, 360.0, 0.0, near_object.call(kind))
+			if near != null and not (near.get_meta("looted", false) and _spent(near)):
+				return near
+	if hostile != null:
+		return hostile
+	if attack_target != null and is_instance_valid(attack_target) and _pad_hostile(attack_target):
+		return attack_target  # the sticky target
+	if operate:
+		var wreck := _pad_nearest(pieces, aim, PAD_CLOSE_RANGE, close, 0.0, near_object.call(_breakable))
+		if wreck == null:
+			wreck = _pad_nearest(pieces, aim, PAD_SEARCH_RANGE, cone, near_width, near_object.call(_breakable))
+		if wreck != null:
+			return wreck
+		var npc := _pad_nearest(pieces, aim, PAD_SEARCH_RANGE, cone, near_width, _talker)
+		if npc != null:
+			return npc
+	return _pad_nearest(pieces, aim, PAD_SECOND_RANGE, PAD_SECOND_ANGLE, PAD_SECOND_NEAR_WIDTH, _pad_hostile)
+
+
+## Of the items on the ground near the hero, the one of the highest shown quality, then the nearest.
+func _pad_best_item(pieces: Array) -> Node3D:
+	var best: Node3D = null
+	var best_q := -1
+	var best_d := INF
+	for one: Variant in pieces:
+		if not is_instance_valid(one) or not (one as Node3D).has_meta("loot"):
+			continue
+		var piece := one as Node3D
+		if not piece.is_visible_in_tree() or not _pad_near_object(piece):
+			continue
+		var q := int((piece.get_meta("loot") as Dictionary).get("quality", 0))
+		var d := _flat_distance(piece.position, walker.position)
+		if q > best_q or (q == best_q and d < best_d):
+			best = piece
+			best_q = q
+			best_d = d
+	return best
+
+
+## The gamepad each frame: the highlight (and the top bar) is the basic attack's choice; the stick,
+## pushed while no order is under way, walks the hero that way (ours).
+func _pad_step(delta: float) -> void:
+	if walker == null or walk_map == null or hero_dead or Input.get_connected_joypads().is_empty():
+		return
+	var dir := _pad_direction()
+	if dir != Vector2.ZERO:
+		pad_used = true
+	if not pad_used or (menus != null and bool(menus.call("is_open"))):
+		return
+	_set_hovered(_pad_target(dir, false))
+	if hovered != null:
+		var head := hovered.global_transform * Vector3(0, 0, 7.0)
+		hover_label.position = camera.unproject_position(head) - Vector2(hover_label.size.x / 2, hover_label.size.y)
+	pad_walk_wait -= delta
+	if dir == Vector2.ZERO or attack_target != null or use_target != null or pad_walk_wait > 0.0:
+		return
+	pad_walk_wait = PAD_WALK_EVERY
+	var to := walker.position + Vector3(dir.x, dir.y, 0.0) * PAD_STEP
+	walk_path = walk_map.find_path(walker.position, to)
+	if walk_path.size() > 0:
+		walk_path.remove_at(0)
+
+
+## The gamepad's attack button (A): the press's target, else the ground in front.
+func _pad_press() -> void:
+	if walker == null or hero_dead or (script_view != null and script_view.call("scripted")) or model == null:
+		return
+	pad_used = true
+	var dir := _pad_direction()
+	var target := _pad_target(dir, true)
+	if target != null:
+		_order(target, Vector2(-1, -1), target.position)
+		return
+	var aim := dir if dir != Vector2.ZERO else Vector2(cos(walker.rotation.z), sin(walker.rotation.z))
+	_order(null, Vector2(-1, -1), walker.position + Vector3(aim.x, aim.y, 0.0))
 
 
 var on_screen: Array = []        # world actors whose feet or head the camera sees (_actors_on_screen)
@@ -16683,6 +17388,8 @@ func _set_name_locale(code: String) -> void:
 ## Lights and names the creature or usable object under the pointer (not over the panels, not while
 ## the view is dragged).
 func _hover() -> void:
+	if pad_used:  # the gamepad's highlight (_pad_step)
+		return
 	if world_actors.is_empty() or camera == null or camera._drag != MOUSE_BUTTON_NONE \
 			or get_viewport().gui_get_hovered_control() != null:
 		_set_hovered(null)
@@ -16724,6 +17431,8 @@ func _set_hovered(piece: Node3D) -> void:
 	var actor := String(piece.get_meta("actor", ""))
 	var name := _display_name(actor) if game_names else ""
 	hover_label.text = name if not name.is_empty() else actor.get_file().get_basename()
+	if piece.get_meta("creature", false) and _foe(piece):  # a hostile monster: the top bar names it (_target_bar)
+		return
 	var rank := _rank(piece) if piece.get_meta("creature", false) else ""
 	if not rank.is_empty():  # an elite, a unique or a boss: its name, its affixes, its rank's colour
 		colour = ElitesLib.COLOURS[rank]

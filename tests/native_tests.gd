@@ -296,7 +296,9 @@ func _check_animation(game: RefCounted) -> void:
 	var events: Array = perms[0].get("events", []) if perms.size() == 1 else []
 	check(events.size() == 2 and events[0]["trigger"] == 8 and events[0]["footstep"] == 1
 			and is_equal_approx(events[0]["time"], 1.0 / 30.0) and events[1]["attach"] == 3
-			and events[1]["file"] == "Sound\\TA_Bell.snd" and is_equal_approx(events[1]["time"], 2.0 / 30.0),
+			and events[1]["file"] == "Sound\\TA_Bell.snd" and is_equal_approx(events[1]["time"], 2.0 / 30.0)
+			and events[1].get("chance_byte") == 255 and is_equal_approx(events[1]["chance"], 1.0)
+			and is_equal_approx(events[1].get("delay_min", 0.0), 0.1) and is_equal_approx(events[1].get("delay_delta", 0.0), 0.2),
 			"animation events: " + str(events))
 	var heard: Array = SfxLib.sound_events(perms[0]) if perms.size() == 1 else []
 	check(heard.size() == 2 and heard[0][2] == 8 and heard[1][1] == "Sound\\TA_Bell.snd" and heard[1][4] == 1.0,
@@ -531,6 +533,10 @@ func _check_sound(game: RefCounted) -> void:
 	var perms: Array = bell.get("permutations", [])
 	check(perms.size() == 1 and perms[0].bank == "SoundBank\\TA_Bank.sbk" and perms[0].sample_hash == 0xBE11
 			and perms[0].weight == 100, "a sound's permutation: " + str(bell))
+	check(perms.size() == 1 and perms[0].get("volume_min") == -6.0 and perms[0].get("pitch_delta") == 2.0
+			and is_equal_approx(perms[0].get("delay", 0.0), 0.1) and bell.get("flags") == 0x200
+			and bell.get("falloff_max") == 110.0 and bell.get("falloff_type") == 3 and bell.get("volume") == -5.0
+			and is_equal_approx(bell.get("cooldown", 0.0), 0.2), "a sound's play rules: " + str(bell))
 	var s: Dictionary = game.sound_sample("SoundBank\\TA_Bank.sbk", 0xBE11)
 	var pcm: PackedByteArray = s.get("data", PackedByteArray())
 	check(s.get("format") == "pcm" and s.get("rate") == 44100 and s.get("channels") == 1 and pcm.size() == 512,

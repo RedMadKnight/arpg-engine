@@ -22,8 +22,13 @@ namespace d3 {
 // A keyed attachment: an actor event's 192 bytes (d3sno layouts nx actor_event) whose first word,
 // the message key, holds the key frame (f32): trigger kind +4 (8 footstep), attachment kind +0x2C (1
 // particle system, 3 sound), chance +8, target group and handle +0x30, footstep kind +0xA4 (0 run, 1 walk, 2 slide).
+// The chance is ONE BYTE at +8 (0..255; the three bytes after it are padding, zero in all 63,988
+// keyed attachments of the Switch .ani files; 255 in 90 % of them): the event goes ahead when the byte
+// is not 0 and a random 0..254 is <= it (braki 63). Delay min +0xC and delta +0x10, in ticks (1/60 s).
 struct AniEvent {
-	float keyframe = 0, chance = 1;  // chance +0x8 (0..1)
+	float keyframe = 0, chance = 1;  // chance: the byte as a share, 0 never .. 1 always
+	uint8_t chance_byte = 255;
+	int32_t delay_min = 0, delay_delta = 0;  // ticks
 	int32_t trigger = -1, attach = -1, group = -1, handle = -1, footstep = 0;
 	uint32_t look = 0;  // tLookLink.dwLookHash (TriggerEvent +0x5c): a change-look event's look
 	// the two hardpoint links' hashes (TriggerEvent +0x44, +0x50): a trail (eType 4) runs between them
@@ -95,6 +100,10 @@ struct ActorEvent {
 	uint32_t hardpoint2 = 0;  // the second (TriggerEvent +0x50): a trail's other end
 	uint32_t look = 0;        // tLookLink.dwLookHash: the look a change-look event (trigger 13) puts on
 	float scale = 1;          // scale
+	// a hit flash (trigger 32): the event's last four words (+0xB0): an additive colour (RGBA8) and its
+	// ticks, a multiplicative colour (RGBA8) and its ticks (braki 65, checked in g_hitFlash.efg)
+	uint32_t flash_add = 0, flash_mul = 0;
+	int32_t flash_add_ticks = 0, flash_mul_ticks = 0;
 };
 
 struct ActorLinks {

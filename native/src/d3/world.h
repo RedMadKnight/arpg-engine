@@ -71,6 +71,10 @@ struct SceneEntry {
 	float position[3] = { 0, 0, 0 };  // the scene's minimum corner
 	int32_t level_areas[4] = { 0, 0, 0, 0 };
 	int32_t cluster_id = 0;
+	// its scene specification's music (.mus), ambience (.ams) and reverb (d3sno cov_layouts
+	// SceneSpecification snoMusic 0x34, snoAmbient 0x38, snoReverb 0x3c, at chunk 0x24; braki 67). Not
+	// read on ps3 (its chunk is 16 bytes shorter; the places were not checked).
+	int32_t music = -1, ambient = -1, reverb = -1;
 };
 
 // d3sno 0.32 (stage 32): a generated world's generator. Tiles: the exits as bits (1 N, 2 S, 4 E, 8 W),

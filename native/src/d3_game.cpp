@@ -1114,8 +1114,9 @@ Dictionary D3Game::sound_info(const String &name) {
 		return out;
 	}
 	std::vector<d3::SoundPermutation> perms;
+	d3::SoundRecord r;
 	std::string message;
-	if (!d3::parse_sound(bytes.data(), bytes.size(), folder_->build(), perms, message)) {
+	if (!d3::parse_sound(bytes.data(), bytes.size(), folder_->build(), perms, message, &r)) {
 		error_ = from_latin1(message);
 		return out;
 	}
@@ -1125,9 +1126,36 @@ Dictionary D3Game::sound_info(const String &name) {
 		d["bank"] = from_latin1(path_of(d3::SOUND_BANK_GROUP, "SoundBank", "sbk", p.bank));
 		d["sample_hash"] = int64_t(p.sample_hash);
 		d["weight"] = int64_t(p.weight);
+		// its random spread (dB, semitones) and its delay and fades (seconds; ticks of 1/60 s in the file)
+		d["volume_min"] = p.volume_min;
+		d["volume_delta"] = p.volume_delta;
+		d["pitch_min"] = p.pitch_min;
+		d["pitch_delta"] = p.pitch_delta;
+		d["fade_in"] = p.fade_in / 60.0;
+		d["fade_out"] = p.fade_out / 60.0;
+		d["delay"] = p.delay / 60.0;
 		list.push_back(d);
 	}
 	out["permutations"] = list;
+	// the record's play rules (d3/sound.h SoundRecord); absent on ps3
+	if (r.known) {
+		out["flags"] = int64_t(r.flags);
+		out["priority"] = r.priority;
+		out["falloff_min"] = r.falloff_min;
+		out["falloff_max"] = r.falloff_min + r.falloff_delta;
+		out["rolloff"] = r.rolloff;
+		out["falloff_type"] = r.falloff_type;
+		out["volume"] = r.volume;
+		out["pitch"] = r.pitch;
+		out["impulse_min"] = r.impulse_min;
+		out["impulse_delta"] = r.impulse_delta;
+		out["impulse_att_min"] = r.impulse_att_min;
+		out["impulse_att_max"] = r.impulse_att_max;
+		out["type"] = r.type;
+		out["limit"] = r.limit;
+		out["limit_rule"] = r.limit_rule;
+		out["cooldown"] = r.cooldown / 60.0;
+	}
 	return out;
 }
 
@@ -2143,6 +2171,20 @@ const uint32_t GROUP_PHYSICS = 28;
 
 // An effect group (.efg): how many of its items are picked, and each item's event as actor_info's
 // "events" give them (the file by its attach kind), with its weight and delay.
+// A hit flash event's [additive colour, seconds, multiplicative colour, seconds] (RGBA8 read r, g, b, a
+// from the low byte up; ticks of 1/60 s).
+static Array flash_array(const d3::ActorEvent &e) {
+	auto colour = [](uint32_t v) {
+		return Color((v & 0xFF) / 255.0f, ((v >> 8) & 0xFF) / 255.0f, ((v >> 16) & 0xFF) / 255.0f, ((v >> 24) & 0xFF) / 255.0f);
+	};
+	Array a;
+	a.push_back(colour(e.flash_add));
+	a.push_back(e.flash_add_ticks / 60.0);
+	a.push_back(colour(e.flash_mul));
+	a.push_back(e.flash_mul_ticks / 60.0);
+	return a;
+}
+
 Dictionary D3Game::effect_group_info(const String &name) {
 	Dictionary out;
 	std::vector<uint8_t> bytes;
@@ -2185,6 +2227,9 @@ Dictionary D3Game::effect_group_info(const String &name) {
 		d["hardpoint"] = int64_t(e.hardpoint);
 		d["hardpoint2"] = int64_t(e.hardpoint2);
 		d["scale"] = e.scale;
+		if (e.trigger == 32) {
+			d["flash"] = flash_array(e);
+		}
 		d["delay"] = it.delay_min;
 		d["delay_delta"] = it.delay_delta;
 		items.push_back(d);
@@ -2350,6 +2395,9 @@ Dictionary D3Game::actor_info(const String &name) {
 		d["hardpoint2"] = int64_t(e.hardpoint2);
 		d["look"] = int64_t(e.look);
 		d["scale"] = e.scale;
+		if (e.trigger == 32) {
+			d["flash"] = flash_array(e);
+		}
 		events.push_back(d);
 	}
 	out["events"] = events;
@@ -2529,7 +2577,11 @@ Array D3Game::animation_info(const String &ani_name) {
 					: e.attach == 11 && e.group == 38 ? path_of(38, "Shakes", "shk", e.handle)
 				: e.trigger == 4 && e.group == 45 ? path_of(45, "Trail", "trl", e.handle) : std::string());
 			ev["footstep"] = e.footstep;
-			ev["chance"] = e.chance;
+			ev["chance"] = e.chance;  // 0..1, from the chance byte
+			ev["chance_byte"] = int64_t(e.chance_byte);
+			// its delay (ticks of 1/60 s in the file): a random whole tick count in [min, min + delta]
+			ev["delay_min"] = e.delay_min / 60.0;
+			ev["delay_delta"] = e.delay_delta / 60.0;
 			ev["look"] = int64_t(e.look);
 			ev["hardpoint"] = int64_t(e.hardpoint);
 			ev["hardpoint2"] = int64_t(e.hardpoint2);
@@ -2746,6 +2798,9 @@ Dictionary D3Game::world_info(const String &name, const Array &placed) {
 			}
 		}
 		d["level_areas"] = areas;
+		// the scene's own music and ambience ("" unset: the world's play)
+		d["music"] = from_latin1(e.music > 0 ? path_of(d3::MUSIC_GROUP, "Music", "mus", e.music) : std::string());
+		d["ambient"] = from_latin1(e.ambient > 0 ? path_of(d3::AMBIENT_GROUP, "AmbientSound", "ams", e.ambient) : std::string());
 		if (info != scenes.end()) {
 			const d3::Bounds &b = info->second.bounds;
 			d["centre"] = Vector3(b.centre[0], b.centre[1], b.centre[2]);

@@ -17,7 +17,7 @@ namespace d3 {
 namespace {
 
 const uint64_t CIPHER_SEED = 0x873AE8E53C11D761ull;
-const size_t SECTOR_CACHE = 8;
+const size_t SECTOR_CACHE = 16;  // per archive, shared by the D3Games that share the folder
 
 std::FILE *open_utf8(const std::string &path) {
 #ifdef _WIN32
@@ -171,6 +171,7 @@ bool CpkArchive::read_at(uint64_t pos, size_t size, std::vector<uint8_t> &out) {
 	if (size == 0) {
 		return true;
 	}
+	std::lock_guard<std::mutex> lock(file_mutex_);
 	if (seek64(file_, pos) != 0) {
 		return false;
 	}
@@ -340,7 +341,6 @@ bool CpkArchive::read_file(const CpkFile &file, uint64_t copy, std::vector<uint8
 		}
 		return false;
 	}
-	std::lock_guard<std::mutex> lock(mutex_);
 	return read_stream(locations_[size_t(index)], file.size, out, error);
 }
 
@@ -383,7 +383,8 @@ bool CpkArchive::read_stream(uint64_t offset, uint64_t size, std::vector<uint8_t
 			}
 			return false;
 		}
-		const Sector &s = sector(k);
+		std::shared_ptr<const Sector> held = sector(k);
+		const Sector &s = *held;
 		if (!s.error.empty()) {
 			if (error) {
 				*error = "sector " + std::to_string(k) + ": " + s.error;
@@ -409,18 +410,28 @@ bool CpkArchive::read_stream(uint64_t offset, uint64_t size, std::vector<uint8_t
 	return true;
 }
 
-const CpkArchive::Sector &CpkArchive::sector(uint64_t slot) {
-	for (auto it = cache_.begin(); it != cache_.end(); ++it) {
-		if (it->first == slot) {
-			cache_.splice(cache_.begin(), cache_, it);
-			return cache_.front().second;
+std::shared_ptr<const CpkArchive::Sector> CpkArchive::sector(uint64_t slot) {
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		for (auto it = cache_.begin(); it != cache_.end(); ++it) {
+			if (it->first == slot) {
+				cache_.splice(cache_.begin(), cache_, it);
+				return cache_.front().second;
+			}
 		}
 	}
-	cache_.emplace_front(slot, decode_sector(slot));
+	auto made = std::make_shared<const Sector>(decode_sector(slot));
+	std::lock_guard<std::mutex> lock(mutex_);
+	for (auto it = cache_.begin(); it != cache_.end(); ++it) {
+		if (it->first == slot) {  // inflated by another thread meanwhile
+			return it->second;
+		}
+	}
+	cache_.emplace_front(slot, made);
 	if (cache_.size() > SECTOR_CACHE) {
 		cache_.pop_back();
 	}
-	return cache_.front().second;
+	return made;
 }
 
 CpkArchive::Sector CpkArchive::decode_sector(uint64_t slot) {

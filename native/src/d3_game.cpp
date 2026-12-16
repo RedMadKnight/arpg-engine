@@ -1,6 +1,9 @@
 #include "d3_game.h"
 
 #include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
 #include <random>
 #include <set>
 #include "d3/balance.h"
@@ -61,12 +64,30 @@ std::string to_utf8(const String &s) {
 
 }  // namespace
 
+namespace {
+std::mutex open_folders_mutex;
+std::map<std::string, std::weak_ptr<d3::GameFolder>> open_folders;  // folder path -> its tables, while open
+}  // namespace
+
 bool D3Game::open(const String &dir) {
-	auto folder = std::make_unique<d3::GameFolder>();
-	if (!folder->open(to_utf8(dir))) {
-		error_ = String::utf8(folder->error().c_str());
-		folder_.reset();
-		return false;
+	std::string path = to_utf8(dir);
+	std::shared_ptr<d3::GameFolder> folder;
+	{
+		std::lock_guard<std::mutex> lock(open_folders_mutex);
+		auto it = open_folders.find(path);
+		if (it != open_folders.end()) {
+			folder = it->second.lock();
+		}
+	}
+	if (!folder) {
+		folder = std::make_shared<d3::GameFolder>();
+		if (!folder->open(path)) {
+			error_ = String::utf8(folder->error().c_str());
+			folder_.reset();
+			return false;
+		}
+		std::lock_guard<std::mutex> lock(open_folders_mutex);
+		open_folders[path] = folder;
 	}
 	folder_ = std::move(folder);
 	actors_read_ = false;

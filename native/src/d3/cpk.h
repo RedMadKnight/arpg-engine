@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <list>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -74,9 +75,11 @@ private:
 		std::string error;
 	};
 
-	bool read_at(uint64_t pos, size_t size, std::vector<uint8_t> &out);
+	bool read_at(uint64_t pos, size_t size, std::vector<uint8_t> &out);  // under file_mutex_
 	bool read_stream(uint64_t offset, uint64_t size, std::vector<uint8_t> &out, std::string *error);
-	const Sector &sector(uint64_t slot);
+	// The sector inflated, from the cache or inflated here (outside the cache's lock, so that
+	// threads reading one archive inflate side by side).
+	std::shared_ptr<const Sector> sector(uint64_t slot);
 	Sector decode_sector(uint64_t slot);
 	bool fail(const std::string &message);
 
@@ -88,8 +91,9 @@ private:
 	std::vector<uint64_t> sector_offsets_;
 	std::vector<std::string> names_;
 	std::unordered_map<uint64_t, uint32_t> by_hash_;  // hash -> first entry with it
-	std::mutex mutex_;
-	std::list<std::pair<uint64_t, Sector>> cache_;  // most recent first, a few sectors
+	std::mutex file_mutex_;  // the file's position: one seek and read at a time
+	std::mutex mutex_;       // the cache
+	std::list<std::pair<uint64_t, std::shared_ptr<const Sector>>> cache_;  // most recent first, a few sectors
 };
 
 }  // namespace d3

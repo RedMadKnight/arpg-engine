@@ -291,7 +291,9 @@ private:
 	bool actors_read_ = false;
 	std::map<std::string, std::vector<std::string>> actors_by_app_;  // lowered .app path -> actor paths
 
-	std::unique_ptr<d3::GameFolder> folder_;
+	// shared by the D3Games open on the same folder (open): its archives' tables are read once and
+	// held once (about 150 MB a copy); its reads are safe from several threads
+	std::shared_ptr<d3::GameFolder> folder_;
 	String error_;
 };
 

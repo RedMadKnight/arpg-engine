@@ -576,6 +576,11 @@ func _check_sound(game: RefCounted) -> void:
 	builder.build_conversation_index()
 	check(taker.adopt_conversation_index(builder), "the built index taken")
 	check(str(taker.conversations_with("Actor\\TA_Rig.acr")) == str(with), "the taken index gives the same conversations")
+	# the D3Games on one folder share its archives' tables: the one left still reads when the other goes
+	var files: int = builder.file_count()
+	builder = null
+	check(taker.file_count() == files and files > 0, "a shared folder kept by the D3Game left")
+	check(not (taker.file_bytes("Actor\\TA_Rig.acr") as PackedByteArray).is_empty(), "a shared folder still read")
 
 
 ## TA_Scene's navigation and TA_Phys (make_cpk_fixture.switch_scn, switch_phm), and the walk map of

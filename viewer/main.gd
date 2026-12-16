@@ -7676,8 +7676,14 @@ func _take(piece: Node3D, auto := false) -> void:
 		if effect_groups != null and piece.has_meta("globe_fx"):
 			effect_groups.call("remove", int(piece.get_meta("globe_fx")))
 	elif d.has("shards"):
+		if blood_shards + int(d["shards"]) > shard_cap():  # the whole pile or nothing
+			_pickup_refused(piece, auto, _item_name(d["item"]), blood_shards, shard_cap())
+			return
 		add_shards(int(d["shards"]))
 	elif d.has("gold"):
+		if gold_cap() > 0 and gold + int(d["gold"]) > gold_cap():
+			_pickup_refused(piece, auto, _word("Gold"), gold, gold_cap())
+			return
 		gold += int(d["gold"])
 		_gem("picked_gold", [], null)
 		if float(power_totals().get("gold_heals", 0.0)) > 0.0:  # a power: gold heals as much
@@ -7946,6 +7952,7 @@ func _play_hero(hero: Dictionary) -> void:
 	if not rift.is_empty() and (not adventure_mode or String(hero.get("world", "")) != String(rift["world"])):
 		rift = {}  # out of the rift: it closes (ours)
 	current_hero = hero
+	_account_rift = {}  # the account's best solo greater rift read again (shard_cap)
 	# a new game: the generated worlds are laid out afresh (new seeds, so their encounters and
 	# population roll again too) and their maps are unexplored; within one game a layout stays
 	var explored: Dictionary = current_hero.get("explored", {})
@@ -10549,8 +10556,11 @@ func _open_shop(piece: Node3D) -> bool:
 ## Blood Shards (the HoradricRelic item, kept as a count: the hero's "blood_shards") fall from a rift's
 ## guardian (RIFT_SHARDS; a greater rift's GREATER_RIFT_SHARDS times its tier's Blood Shard bonus,
 ## x1_TieredLootRunLevels.gam) and from a Horadric Cache (CACHE_SHARDS); the hero holds at most its
-## stack's size (500) plus SHARD_CAP_PER_TIER for each greater rift tier cleared (the game's words:
-## "Increase your maximum Blood Shard count by successfully completing solo Greater Rifts"). Kadala
+## stack's size (500) plus SHARD_CAP_PER_TIER for each tier of the account's Highest_Solo_Rift_Level
+## (account_rift_best; the game's words: "Increase your maximum Blood Shard count by successfully
+## completing solo Greater Rifts"). A currency pile (Blood Shards, gold: the Gold1 row's maximum stack,
+## 0 none) that would take the hero above its limit is not taken at all: it stays whole on the ground
+## and the hero is told (_pickup_refused). Kadala
 ## (X1_RandomItemNPC) sells her treasure class's mystery items (PH_Helm ... PH_Phylactery) for them:
 ## each, bought, is a random item of its type for the hero's level, rolled as a drop is (a legendary
 ## now and then). She buys nothing. A Nephalem Rift's guardian drops a Greater Rift Keystone
@@ -10574,7 +10584,38 @@ const MYSTERIES := [["PH_Helm", "Helm", "Armor", 25], ["PH_Shoulders", "Shoulder
 
 func shard_cap() -> int:
 	var row := _row_named(SHARD_ITEM)
-	return maxi(1, int(row.get("max_stack", 500))) + SHARD_CAP_PER_TIER * int(current_hero.get("rift_best", 0))
+	return maxi(1, int(row.get("max_stack", 500))) + SHARD_CAP_PER_TIER * account_rift_best()
+
+
+## Highest_Solo_Rift_Level: the account's best greater rift tier cleared (any of its heroes, of the
+## hero's partition: hardcore or not; ours: no seasons), read from the heroes once per hero played,
+## with the hero's own best now.
+var _account_rift := {}
+
+
+func account_rift_best() -> int:
+	var hard := hero_hardcore()
+	if not _account_rift.has(hard):
+		var best := 0
+		for h: Dictionary in HeroesLib.list():
+			if bool(h.get("hardcore", false)) == hard and String(h.get("id", "")) != String(current_hero.get("id", "?")):
+				best = maxi(best, int(h.get("rift_best", 0)))
+		_account_rift[hard] = best
+	return maxi(int(_account_rift[hard]), int(current_hero.get("rift_best", 0)))
+
+
+## The gold limit: the Gold1 row's maximum stack (0: none, as the game's data has it).
+func gold_cap() -> int:
+	var top := int(_row_named("Gold1").get("max_stack", 0))
+	return top if top > 1 else 0
+
+
+## A currency pile not taken (the hero's count plus the whole pile above its limit): said once while
+## the hero stays near it (_take_gold_near).
+func _pickup_refused(piece: Node3D, auto: bool, name: String, have: int, top: int) -> void:
+	if not auto or not piece.has_meta("pick_failed"):
+		_status("%s %d / %d" % [name, have, top])  # (ours: the game's message and sound are not read)
+	piece.set_meta("pick_failed", true)
 
 
 func add_shards(count: int) -> void:

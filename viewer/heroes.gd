@@ -346,6 +346,9 @@ static func _fill_record(rec: Dictionary, hero: Dictionary) -> Dictionary:
 			data["save_point"] = {"sno_world": _handle_of(world), "savepoint_number": int(save_point.get("number", -1)),
 					"creates_portal": int(data.get("save_point", {}).get("creates_portal", 0))}
 			side["save_point_world"] = world
+		elif data.has("save_point"):  # cleared (a main quest complete): none, as a new hero's
+			data["save_point"] = {"sno_world": -1, "savepoint_number": -1,
+					"creates_portal": int(data["save_point"].get("creates_portal", 0))}
 	side["skills"] = skills.map(func(s: Variant) -> String: return String(s))
 	# quests: saved_quest, the digest's history and its last quest
 	if hero.has("quests"):

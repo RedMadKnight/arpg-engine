@@ -60,10 +60,8 @@ var physics: Physics            # what the game leaves to its physics (falls, br
 var world_anims := {}           # "appearance|animation" -> AnimationLibrary bound to that mesh (null: none)
 var world_players: Array[AnimationPlayer] = []  # the animated actors of the world shown
 var world_bound := {}           # "appearance|animation" -> Animation bound to that mesh (null: none)
-var wanderers: Array = []       # [{piece, player, home, path, rest, area, scale}] (see _step_wanderers)
-const WANDER_SPEED := 7.0       # game units per second when the walk names no speed, and how far
-                                # from home (our own choices)
-const WANDER_REACH := 6         # squares
+var wanderers: Array = []       # [{piece, player, home, path, rest, area, scale, wander_at}] (see _step_wanderers)
+const WANDER_SPEED := 7.0       # game units per second when the walk names no speed (our own choice)
 const ACTOR_MONSTER := 1        # eType values (d3sno actor_kind)
 const BODY_RADIUS := 1.1        # game units: two characters keep twice this apart (our own choice)
 const BLEND_TIME := 0.25        # seconds of cross-fade between standing and walking
@@ -138,13 +136,13 @@ const SINK_DEPTH := 6.0
 ## Combat (milestone 6, begun). A monster's life is the game's: the monster levels table's health
 ## minimum at its level (GameBalance\MonsterLevels.gam, d3sno balance) times its GBA_HITPOINTS slot
 ## (the .mon's attribute modifier 4). Every monster is at the hero's level (monster_level; the
-## worlds' own levels are not read), the hero's damage (WEAPON_DAMAGE a swing, SKILL_SCALE times it for a skill) and
-## that the monster types Ally, Team and Helper (6 to 8: the townsfolk, vendors, followers) are not
-## foes, nor actors without a monster file.
+## worlds' own levels are not read), the hero's damage (WEAPON_DAMAGE a swing, SKILL_SCALE times it for a skill). Who
+## is a foe goes by teams (_foe, _team_of); the monster types Ally, Team and Helper (6 to 8: the
+## townsfolk, vendors, followers) without a DefaultTeam are not foes, nor actors without a monster file.
 const FRIENDLY_TYPES := [6, 7, 8]
 const WEAPON_DAMAGE := Vector2(2.0, 3.0)
 const SKILL_SCALE := 2.0
-var monster_specs := {}       # actor -> [foe, life maximum, idle radius, combat radius, flags, abandon time, LOS]
+var monster_specs := {}       # actor -> [fighter type, life maximum, idle radius, combat radius, flags, modifiers, experience, abandon time, LOS, warn radius, flee chance, flee cooldown, its random extra, default team, has a monster file]
 ## Foes fight back. When the hero comes within a foe's awareness (_hunts: the .mon's radii, abandon
 ## time and line of sight) or hits it, the foe hunts: it walks after the hero (CHASE times its wandering pace) and, within
 ## its power's reach (_attack_reach), uses it at the pace its .mon gives (_step_hunter); at the contact moment
@@ -179,6 +177,8 @@ var monster_damage := PackedFloat32Array()  # per level from 1: a blow's least (
 var monster_damage_delta := PackedFloat32Array()  # its spread (DmgDelta)
 var monster_rows: Array = []  # per level from 1: the row's 60 columns (column k at +4k; _level_column)
 var monster_health_delta := PackedFloat32Array()  # per level from 1: the life's spread (HPDelta, row 0x18), when read
+var monster_console_health := PackedFloat32Array()  # per level from 1: the console health scalar (Switch: live)
+var monster_console_damage := PackedFloat32Array()  # per level from 1: the console damage scalar
 ## The difficulty (GameBalance\HandicapLevels.gam, type 28: per level the monsters' health and damage
 ## scalars, and gold find and experience bonus, not used yet). Their names are ours, as the game shows
 ## them (the table has none); the first, Normal, at first.
@@ -1413,6 +1413,9 @@ func _show_native_world(name: String) -> void:
 		piece.set_meta("actor", actor)
 		piece.set_meta("app", app)
 		piece.set_meta("creature", actor_apps[actor][4])  # a monster or a critter
+		var team_index := int((m.get("tags", {}) as Dictionary).get(TAG_MARKER_TEAM, 0))
+		if team_index > 0:  # its marker's Team Index (0 or none: its actor's DefaultTeam, _natural_team)
+			piece.set_meta("team", team_index)
 		add_named(root, piece)  # its actor's name; the second and later ones numbered (Name2)
 		entry["piece"] = piece
 		if (actor_apps[actor][11] or actor_apps[actor][12] == BossLib.GIZMO_BOSS_PORTAL) and not actor_apps[actor][10] \
@@ -6275,7 +6278,7 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 			if w["piece"] == piece and not w.get("hunting", false):
 				w["hunting"] = true
 				w["hunt_since"] = _now()
-				_call_pack(piece)
+		_warn_others(piece)
 
 
 ## Whether a foe's hit of `dealt` life makes it flinch: its Get_Hit_Current decays by its
@@ -6401,10 +6404,21 @@ func _power_flag(power: String, tag: int) -> bool:
 	return bool(power_flags[key])
 
 
-## A thing the hero can break with a blow: gizmo Destructible (48), Breakable Chest (23) or a
-## barricade (56: trDun_Cath_Barricade_A, ...) with a death animation, not broken yet. What it gives
-## comes from its treasure class (_open_treasure).
-const BREAKABLE_GIZMOS := [23, 48, 56]
+## A thing the hero can break with a blow: gizmo Breakable Chest (23), Destroyable Object (48),
+## Breakable Door (56: trDun_Cath_Barricade_A, ...) or Reforming Destroyable Object (63) with a death
+## animation, not broken yet. What it gives comes from its treasure class (_open_treasure). Chests and
+## doors are operable (clicked, highlighted); the other two never are (_never_operable): only a
+## skill's blow that reaches them breaks them.
+const GIZMO_BREAKABLE_CHEST := 23
+const GIZMO_DESTROYABLE := 48
+const GIZMO_BREAKABLE_DOOR := 56
+const GIZMO_REFORMING := 63
+const BREAKABLE_GIZMOS := [GIZMO_BREAKABLE_CHEST, GIZMO_DESTROYABLE, GIZMO_BREAKABLE_DOOR, GIZMO_REFORMING]
+const TAG_DAMAGE_STATES := 0x10374         # Gizmo Num Damage States (default 0)
+const TAG_CONVERTS_TO_STATES := 0x40504    # Converts Damage To Damage States (default 0)
+const TAG_CHANCE_TO_SPAWN := 0x10375       # Gizmo Chance To Spawn Monster (default 0)
+const TAG_SPAWNED_ENCOUNTER := 0x10318     # Encounter To Spawn (Spawned Encounter)
+const DAMAGE_STATES_MOST := 15
 
 
 func _breakable(piece: Node3D) -> bool:
@@ -6422,9 +6436,21 @@ func _breakable(piece: Node3D) -> bool:
 					return i["map"] == "default" and String(i["tag"]).begins_with("Death"))
 		var r := maxf(float(info.get("cylinder_radius", 0.0)), maxf(float((info.get("box_extent", Vector3.ZERO) as Vector3).x),
 				float((info.get("box_extent", Vector3.ZERO) as Vector3).y)))
-		breakable_cache[actor] = [ok, r, info.get("box_min", Vector3.ZERO), info.get("box_extent", Vector3.ZERO)]
+		var tags: Dictionary = info.get("tags", {})
+		var gizmo := int(info.get("gizmo_type", -1))
+		var states := 0  # a breakable door (or one converting damage) counts hits, not life
+		if gizmo == GIZMO_BREAKABLE_DOOR or int(tags.get(TAG_CONVERTS_TO_STATES, 0)) != 0:
+			states = mini(maxi(int(tags.get(TAG_DAMAGE_STATES, 0)), 1), DAMAGE_STATES_MOST)
+		breakable_cache[actor] = [ok, r, info.get("box_min", Vector3.ZERO), info.get("box_extent", Vector3.ZERO),
+				gizmo, states, float(tags.get(TAG_CHANCE_TO_SPAWN, 0.0)), int(tags.get(TAG_SPAWNED_ENCOUNTER, -1))]
 	return bool(breakable_cache[actor][0])
-var breakable_cache := {}  # actor -> [breakable, radius, box centre, box half size (its own units)]
+var breakable_cache := {}  # actor -> [breakable, radius, box centre, box half size (its own units), gizmo type, damage states, chance to spawn a monster, encounter]
+
+
+## A Destroyable Object (48) or a Reforming one (63): never picked by the pointer (no highlight, no
+## name); a click walks past it.
+func _never_operable(piece: Node3D) -> bool:
+	return _breakable(piece) and int(breakable_cache[String(piece.get_meta("actor"))][4]) in [GIZMO_DESTROYABLE, GIZMO_REFORMING]
 
 
 ## The point of a breakable thing's footprint (its actor's box, as d3sno reads it: box_min the
@@ -6456,8 +6482,29 @@ func _break_thing(g: Object, piece: Node3D) -> void:
 			sfx.call("play_hit", SfxLib.hero_blow(player_choice), piece.global_position)
 		traps.spring(piece)
 		return
+	var spec: Array = breakable_cache.get(String(piece.get_meta("actor", "")), [])
+	if spec.size() > 7 and int(spec[5]) > 1:  # a door's damage states: each blow one, whatever its size
+		var state := mini(int(piece.get_meta("damage_state", 0)) + 1, int(spec[5]))
+		piece.set_meta("damage_state", state)
+		if state < int(spec[5]):
+			if sfx != null:
+				sfx.call("play_hit", SfxLib.hero_blow(player_choice), piece.global_position)
+			_act_once(g, piece, TAG_GET_HIT, false, 0.05, false)  # its next look (ours: its Get Hit, when it has one)
+			return
+	if spec.size() > 7 and int(spec[4]) == GIZMO_REFORMING:  # it collapses (its Death 1), then stands again
+		piece.set_meta("broken", true)
+		if sfx != null:
+			sfx.call("play_hit", SfxLib.hero_blow(player_choice), piece.global_position)
+		var length := _act_once(g, piece, TAG_DEATH, true, 0.05, false)
+		get_tree().create_timer(maxf(length, 0.5)).timeout.connect(func() -> void:
+			if is_instance_valid(piece):
+				piece.set_meta("broken", false)
+				_rest(piece))
+		return
 	piece.set_meta("broken", true)
 	_mark_used(piece, "broken")
+	if spec.size() > 7 and int(spec[4]) == GIZMO_BREAKABLE_CHEST:
+		_wreck_spawn(g, piece, float(spec[6]), int(spec[7]))
 	_open_treasure(piece)
 	piece.set_meta("looted", true)
 	if sfx != null:
@@ -6477,6 +6524,27 @@ func _break_thing(g: Object, piece: Node3D) -> void:
 			piece.process_mode = Node.PROCESS_MODE_DISABLED)
 
 
+## A breakable chest broken: below its Gizmo Chance To Spawn Monster (0x10375) a roll spawns one of
+## its Spawned Encounter's (0x10318) actors by weight at it ("nothing" may win). Not read: Spawn
+## Exact Location, its entrance anim tag (it rises as a spawned one does), the trap power roll.
+func _wreck_spawn(g: Object, piece: Node3D, chance: float, encounter: int) -> void:
+	if chance <= 0.0 or encounter < 0 or g == null or randf() >= chance:
+		return
+	var options := _encounter_options(g, encounter)
+	var total := 0
+	for o: Array in options:
+		total += int(o[1])
+	if total <= 0:
+		return
+	var roll := randi() % total
+	for o: Array in options:
+		roll -= int(o[1])
+		if roll < 0:
+			if not String(o[0]).is_empty():
+				spawn_monster(String(o[0]), piece.position)
+			return
+
+
 func _creature_name(piece: Node3D) -> String:
 	if piece.has_meta("elite_name"):
 		return String(piece.get_meta("elite_name"))
@@ -6493,12 +6561,19 @@ func _held_for_talk(piece: Node3D) -> bool:
 	return bool(scripting.call("held_for_talk", float(piece.get_meta("script_id"))))
 
 
-## Whether a placed actor is a living foe: a monster or critter whose monster file is not of the
-## friendly types (its life maximum looked up once per actor).
+## Whether a placed actor is a living foe: a monster or critter with a monster file whose current
+## team (_team_of) is hostile to the heroes' team 2 (its numbers looked up once per actor).
 func _foe(piece: Node3D) -> bool:
 	if not piece.get_meta("creature", false) or piece.get_meta("dead", false):
 		return false
 	var actor := String(piece.get_meta("actor", ""))
+	if not monster_specs.has(actor) and not _read_monster_spec(actor):
+		return false
+	return bool(monster_specs[actor][14]) and teams_hostile(_team_of(piece), TEAM_PLAYERS)
+
+
+## An actor's monster numbers (monster_specs), read once; false without the game.
+func _read_monster_spec(actor: String) -> bool:
 	if not monster_specs.has(actor):
 		var g := _native_game()
 		if g == null:
@@ -6518,8 +6593,107 @@ func _foe(piece: Node3D) -> bool:
 				int(m.get("flags", 0)), mods,
 				mods[58] if mods.size() > 58 else 1.0,  # its Experience modifier (GBA_EXPERIENCE, slot 58)
 				maxf(float(m.get("abandon_time", 0.0)), 0.0),  # +0x2C, seconds
-				int(m.get("require_los", 0)) != 0]  # +0x34
-	return monster_specs[actor][0]
+				int(m.get("require_los", 0)) != 0,  # +0x34
+				maxf(float(m.get("warn_radius", 0.0)), 0.0),  # +0x30, its warn-others radius
+				clampf(float(m.get("flee_chance", 0.0)), 0.0, 1.0),  # +0x3B4
+				maxf(float(m.get("flee_cooldown", 0.0)), 0.0),  # +0x3B8, seconds
+				maxf(float(m.get("flee_cooldown_delta", 0.0)), 0.0),  # +0x3BC
+				_default_team(actor, info, m),  # its team when nothing else names one
+				not m.is_empty()]  # it has a monster file
+	return true
+
+
+## Teams (23 of them): 0 scenery, 1 neutral, 2 to 9 the players' (every hero and follower on 2), 10 to
+## 13 the monsters', 14 the monsters' friend, 15 to 22 hating everyone but the players; -1 none.
+## Friendly, checked in order: the same team; either one scenery or neutral; 14 with a monster team;
+## 15-22 with a player team. Everything else is hostile; a team of -1 is neither.
+const TEAM_NONE := -1
+const TEAM_NEUTRAL := 1
+const TEAM_PLAYERS := 2
+const TEAM_MONSTERS := 10
+const TEAM_MONSTER_FRIEND := 14
+const TAG_DEFAULT_TEAM := 0x10014  # actor tag DefaultTeam (default 0)
+const TAG_MARKER_TEAM := 0x80001   # marker tag Team Index
+const MONSTER_TYPE_ALLY := 6
+static func teams_friendly(a: int, b: int) -> bool:
+	if a < 0 or b < 0:
+		return false
+	if a == b or a <= TEAM_NEUTRAL or b <= TEAM_NEUTRAL:
+		return true
+	var monster_a := a >= 10 and a <= 13
+	var monster_b := b >= 10 and b <= 13
+	if (a == TEAM_MONSTER_FRIEND and monster_b) or (b == TEAM_MONSTER_FRIEND and monster_a):
+		return true
+	var player_a := a >= 2 and a <= 9
+	var player_b := b >= 2 and b <= 9
+	return (a >= 15 and a <= 22 and player_b) or (b >= 15 and b <= 22 and player_a)
+
+
+static func teams_hostile(a: int, b: int) -> bool:
+	return a >= 0 and b >= 0 and not teams_friendly(a, b)
+
+
+## The scripts' team names (ours, from the names they compare with: TEAM_PLAYER_n, TEAM_MONSTER_n;
+## TEAM_MONSTER_FRIEND, TEAM_NEUTRAL, TEAM_TOWN, TEAM_SCENERY guessed): a team's id, -1 unknown.
+static func team_id(name: String) -> int:
+	var upper := name.to_upper()
+	for e: Array in [["TEAM_PLAYER_", 2, 7], ["TEAM_MONSTER_", 10, 3], ["TEAM_HOSTILE_", 15, 7]]:
+		var suffix := upper.trim_prefix(String(e[0]))
+		if suffix != upper and suffix.is_valid_int() and int(suffix) >= 0 and int(suffix) <= int(e[2]):
+			return int(e[1]) + int(suffix)
+	return {"TEAM_MONSTER_FRIEND": TEAM_MONSTER_FRIEND, "TEAM_NEUTRAL": TEAM_NEUTRAL, "TEAM_TOWN": TEAM_NEUTRAL,
+			"TEAM_SCENERY": 0}.get(upper, TEAM_NONE)
+
+
+## A placed actor's team as the scripts name it (team_id's names), "" for none.
+func team_name(piece: Node3D) -> String:
+	var t := _team_of(piece)
+	if t >= 2 and t <= 9:
+		return "TEAM_PLAYER_%d" % (t - 2)
+	if t >= 10 and t <= 13:
+		return "TEAM_MONSTER_%d" % (t - 10)
+	if t >= 15 and t <= 22:
+		return "TEAM_HOSTILE_%d" % (t - 15)
+	return {0: "TEAM_SCENERY", TEAM_NEUTRAL: "TEAM_TOWN", TEAM_MONSTER_FRIEND: "TEAM_MONSTER_FRIEND"}.get(t, "")
+
+
+## Whether two placed actors' current teams are friendly (the hero: team 2).
+func _pieces_friendly(a: Node3D, b: Node3D) -> bool:
+	return teams_friendly(_team_of(a), _team_of(b))
+
+
+## An actor's current team: its team override (a script's ActorSetTeam, meta "team_override") if
+## set, else its natural team (_natural_team). The hero's is 2.
+func _team_of(piece: Node3D) -> int:
+	if piece == walker:
+		return TEAM_PLAYERS
+	if piece.has_meta("team_override"):
+		return int(piece.get_meta("team_override"))
+	return _natural_team(piece)
+
+
+## An actor's natural team (meta "team"): its marker's Team Index, a level area spawn group's team, its
+## summoner's, set where it is placed; else (kept in the meta) its actor's default (_default_team).
+func _natural_team(piece: Node3D) -> int:
+	if not piece.has_meta("team"):
+		var actor := String(piece.get_meta("actor", ""))
+		var known := monster_specs.has(actor) or _read_monster_spec(actor)
+		piece.set_meta("team", int(monster_specs[actor][13]) if known else TEAM_NONE)
+	return int(piece.get_meta("team"))
+
+
+## The team of an actor no spawn names one for: a follower's and a monster file of type Ally (6) the
+## players' (2); else its actor tag DefaultTeam (0x10014) when above 0; else, as a placed marker
+## without a team: a monster team (10); a monster file of the types Team or Helper (7, 8), or none,
+## neutral (1; ours: as the engine treated them, not foes).
+func _default_team(actor: String, info: Dictionary, m: Dictionary) -> int:
+	var type := int(m.get("type", -1))
+	if FOLLOWERS.has(actor.get_file().get_basename()) or type == MONSTER_TYPE_ALLY:  # (the Scoundrel is typed Human)
+		return TEAM_PLAYERS
+	var tagged := int((info.get("tags", {}) as Dictionary).get(TAG_DEFAULT_TEAM, 0))
+	if tagged > 0:
+		return tagged
+	return TEAM_NEUTRAL if m.is_empty() or type in FRIENDLY_TYPES else TEAM_MONSTERS
 
 
 ## The monsters' level: the hero's (as Reaper of Souls scales them; the commonly described rule, the
@@ -6538,11 +6712,30 @@ func _monster_levels(g: Object) -> void:
 	monster_damage = b.get("monster_damage", PackedFloat32Array())
 	monster_damage_delta = b.get("monster_damage_delta", PackedFloat32Array())
 	monster_rows = b.get("monster_rows", [])
+	monster_console_health = b.get("monster_console_health", PackedFloat32Array())
+	monster_console_damage = b.get("monster_console_damage", PackedFloat32Array())
 	monster_health_delta = PackedFloat32Array()
 	for row: Variant in monster_rows:  # a level's columns, 4 bytes each: HPDelta the 7th
 		monster_health_delta.append(float(row[6]) if row.size() > 6 else 0.0)
 	if monster_health.is_empty():
 		monster_health = PackedFloat32Array([1.0])
+
+
+## A MonsterLevels console column at the monsters' level (this is the Switch build: the console
+## health and damage scalars are live); 1.0 where it is missing or not positive.
+func _console_scalar(column: PackedFloat32Array) -> float:
+	_monster_levels(_native_game())
+	var i := monster_level() - 1
+	return column[i] if i >= 0 and i < column.size() and column[i] > 0.0 else 1.0
+
+
+## What every monster's damage is multiplied by: the difficulty's damage scalar (HandicapLevels) times
+## the console damage scalar at the monsters' level; in a greater rift its tier's damage scalar alone.
+## (Solo: the per-player shares are 0.)
+func _monster_damage_scalar() -> float:
+	if in_greater_rift():
+		return _scalar("damage")
+	return _scalar("damage") * _console_scalar(monster_console_damage)
 
 
 ## A monster's blow at the monsters' level (MonsterLevels.gam Dmg plus up to DmgDelta; its middle
@@ -6714,10 +6907,7 @@ func _die(g: Object, piece: Node3D) -> void:
 		_body_falls(piece)
 	if affix_powers != null:
 		affix_powers.call("died", piece)  # Molten's blast, Avenger
-	for w: Dictionary in wanderers:  # an ally died (its brain's condition 7): the foes within PACK_CALL (ours)
-		var o: Node3D = w["piece"]
-		if o != piece and is_instance_valid(o) and o.position.distance_to(piece.position) <= PACK_CALL:
-			w["ally_died_at"] = _now()
+	_ally_died(piece)  # its allies' condition 7, and their flee rolls
 	_change_look(piece, MESSAGE_USED)
 	turn_targets.erase(piece)  # a body falls as it stood
 	if scripting != null and scripting.get("g") != null:
@@ -9578,9 +9768,12 @@ func _rank(piece: Node3D) -> String:
 	return ElitesLib.rank_of_flags(int(spec[4])) if spec.size() > 4 and bool(spec[0]) else ""
 
 
-## A foe's life maximum: its monster's (by level and Health modifier; a champion's, a rare's and a
-## minion's by its monster file's life factor for the rank instead, and its spread over the level's
-## life spread, where its roll falls), the difficulty's, its rank's (life_scale: the elite scalar).
+## A foe's life maximum: its monster's (by level and Health modifier 4, plus its roll over the level's
+## life spread times its HP range modifier 7; a champion's, a rare's and a minion's by its monster
+## file's life factor for the rank instead, and its spread over the level's life spread, where its
+## roll falls; the roll, meta "life_roll", made once), the difficulty's (a greater rift's tier's), the
+## console health scalar at the monsters' level, its rank's (life_scale: the elite scalar).
+const MOD_HP_RANGE := 7
 func _life_top(piece: Node3D) -> float:
 	_foe(piece)  # the monster's numbers, read once
 	var scale := float(piece.get_meta("life_scale", 1.0))
@@ -9588,12 +9781,19 @@ func _life_top(piece: Node3D) -> float:
 		var params: Dictionary = GlobalsLib.by_difficulty(game_globals().get("difficulty_params", []), difficulty, {})
 		scale = float(params.get("unique_boss_hp", 0.0)) if float(params.get("unique_boss_hp", 0.0)) > 0.0 else 1.0
 	var lv := monster_level() - 1
-	var base := monster_health[lv] * float(monster_specs[piece.get_meta("actor")][1])
+	if not piece.has_meta("life_roll"):
+		piece.set_meta("life_roll", randf())
+	var spec: Array = monster_specs[piece.get_meta("actor")]
+	var mods: PackedFloat32Array = spec[5]
+	var range_mod: float = maxf(mods[MOD_HP_RANGE], 0.0) if mods.size() > MOD_HP_RANGE else 0.0
+	var base := monster_health[lv] * float(spec[1])
+	if lv < monster_health_delta.size():
+		base += monster_health_delta[lv] * range_mod * float(piece.get_meta("life_roll"))
 	if piece.has_meta("rank_life"):
 		var rl: Array = piece.get_meta("rank_life")
 		var spread := monster_health_delta[lv] * float(rl[1]) if lv < monster_health_delta.size() else 0.0
 		base = monster_health[lv] * float(rl[0]) + spread * float(piece.get_meta("life_roll", 0.0))
-	return maxf(1.0, base) * _scalar("health") * scale
+	return maxf(1.0, base) * _scalar("health") * _console_scalar(monster_console_health) * scale
 
 
 ## The bar at the top for a creature hit: its name, life, and (elites, uniques, bosses) colour, affixes.
@@ -9736,6 +9936,7 @@ func _populate() -> void:
 	var made := {ElitesLib.CHAMPION: 0, ElitesLib.RARE: 0}
 	var uniques := {}
 	var packs := [0]
+	var group_team := [TEAM_MONSTERS]  # the team of the group being spawned (a level area group's)
 	var one := func(actor: String, at: Vector3, spread: float) -> Node3D:  # a monster within `spread` of `at`
 		var off := Vector3.ZERO
 		if spread > 0.0:
@@ -9744,6 +9945,8 @@ func _populate() -> void:
 		var piece := spawn_monster(actor, walk_map.centre_of(walk_map.nearest_walkable(at + off, 8)), false)
 		if piece != null:
 			placed[0] += 1
+			piece.set_meta("spawn_group", pack_count)  # the group it was spawned with (warnings, flee)
+			piece.set_meta("team", int(group_team[0]))  # the spawn group's team
 		return piece
 	# a spawn item of a pack at `at`; true when the group's walk stops there (after a champion item)
 	var put := func(at: Vector3, item: Dictionary, gr: Dictionary, pop: Dictionary) -> bool:
@@ -9818,6 +10021,7 @@ func _populate() -> void:
 	var pack := func(at: Vector3, gr: Dictionary, pop: Dictionary) -> void:
 		packs[0] += 1
 		pack_count += 1
+		group_team[0] = int(gr["team"]) if int(gr["team"]) > 0 else TEAM_MONSTERS
 		for item: Dictionary in gr["items"]:
 			if int(item["rarity"]) == LevelAreas.RARITY_MINION:
 				continue  # spawned only with the group's rare
@@ -11668,6 +11872,7 @@ func artisan_done() -> void:
 		inventory_panel.call("refresh")
 
 
+const MERCHANT_LEVEL_MIN := 4  # a merchant (actor tag NPC Trade) is at least level 4
 func _roll_stock(tc: String) -> Array:
 	var tabs: Array = []
 	var info: Dictionary = _native_game().call("treasure_class_info", tc)
@@ -11676,7 +11881,7 @@ func _roll_stock(tc: String) -> Array:
 		if sub.is_empty():
 			continue
 		var goods: Array = []
-		for d: Dictionary in loot.call("roll", sub, maxi(1, hero_level)):
+		for d: Dictionary in loot.call("roll", sub, maxi(MERCHANT_LEVEL_MIN, monster_level())):
 			if d.has("item"):
 				goods.append(d["item"])
 		if goods.is_empty():
@@ -13227,6 +13432,7 @@ func _off_ground_waits(w: Dictionary, piece: Node3D) -> bool:
 			w.erase("rooted")
 			w.erase("ground_rooted")
 		w["home"] = piece.position
+		w.erase("wander_at")
 		w["area"] = walk_map.component[key]
 		return false
 	if not piece.get_meta("script_ai", false):
@@ -13237,9 +13443,8 @@ func _off_ground_waits(w: Dictionary, piece: Node3D) -> bool:
 	return false
 
 
-## The wanderers near the camera rest a few seconds, then walk to a random walkable square of their
-## area within WANDER_REACH squares of home, playing their walk animation and turned along the way
-## (the model's +x forward). Our own behaviour, not the game's AI.
+## The wanderers near the camera rest, then walk a step about their wander centre (_wander: the actor's
+## wander tags), playing their walk animation and turned along the way (the model's +x forward).
 const SLEEP_FAR := 130.0  # game units from the hero beyond which a wanderer sleeps (ours)
 const WAKE_NEAR := 110.0  # and within which it wakes again
 func _step_wanderers(delta: float) -> void:
@@ -13263,6 +13468,11 @@ func _step_wanderers(delta: float) -> void:
 			continue
 		if not piece.is_visible_in_tree():
 			continue  # hidden (another mode's copy, one a script has not enabled yet): it does nothing
+		if float(piece.get_meta("feared_until", -INF)) > now:
+			w["feared"] = true
+		elif w.has("feared"):  # a fear ended: its wander centre moves to where it stands
+			w.erase("feared")
+			w["wander_at"] = piece.position
 		if w.get("off_ground", false) and _off_ground_waits(w, piece):
 			continue
 		if float(piece.get_meta("stunned_until", -INF)) > _now():
@@ -13304,26 +13514,9 @@ func _step_wanderers(delta: float) -> void:
 			piece.basis = Basis(Vector3(0, 0, 1), yaw).scaled(Vector3(s, s, s))
 			w["rest"] = 1.0 + randf() * 2.0  # once it leaves, a short pause before wandering on
 			continue
-		if path.is_empty():
-			if w.get("stay", false):  # a script put it here (Cain after his jump): it stands
-				continue
-			w["rest"] -= delta
-			if w["rest"] > 0.0:
-				continue
-			w["rest"] = 2.0 + randf() * 4.0
-			var home: Vector3 = w["home"]
-			for attempt in 8:
-				var to := home + Vector3(randf_range(-1, 1), randf_range(-1, 1), 0) * WANDER_REACH * walk_map.square
-				var key: Vector2i = walk_map.cell_of(to)
-				if walk_map.heights.has(key) and walk_map.component[key] == w["area"]:
-					path = walk_map.find_path(piece.position, walk_map.centre_of(key))
-					break
-			if path.size() > 1:
-				path.remove_at(0)
-				w["path"] = path
-				player.play(&"walk", BLEND_TIME)
+		if w.get("stay", false) and path.is_empty():  # a script put it here (Cain after his jump): it stands
 			continue
-		_advance(w, piece, player, _move_speed(player, WANDER_SPEED) * float(w["scale"]) * delta)
+		_wander(w, piece, player, delta)
 
 
 ## A wanderer far from the hero (SLEEP_FAR) sleeps: its animation player stops processing and it
@@ -13358,7 +13551,8 @@ func _sleep_or_wake(w: Dictionary, piece: Node3D, player: AnimationPlayer, hero_
 	var reach := WAKE_NEAR if w.get("asleep", false) else SLEEP_FAR
 	var far := hero_at != Vector3.INF and _flat_distance(piece.position, hero_at) > reach
 	var sleep: bool = far and not (piece.get_meta("follow", false) or piece.has_meta("go_to") \
-			or piece.get_meta("fights", false) or bool(w.get("hunting", false)) or piece.get_meta("acting", false))
+			or piece.get_meta("fights", false) or bool(w.get("hunting", false)) or w.has("warn_due") \
+			or piece.get_meta("acting", false))
 	if sleep == bool(w.get("asleep", false)):
 		return
 	w["asleep"] = sleep
@@ -13539,6 +13733,7 @@ func _step_follower(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta
 func _arrived(w: Dictionary, piece: Node3D) -> void:
 	piece.remove_meta("go_to")
 	w["home"] = piece.position
+	w.erase("wander_at")  # its wander centre is home again
 	w["stay"] = true
 	if walk_map != null and not walk_map.is_empty():
 		var key: Vector2i = walk_map.nearest_walkable(piece.position, 2)
@@ -13682,6 +13877,9 @@ func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: f
 			e = pick
 			var to := int(pick["state_switch"])
 			var switches := to >= 0 and to < slots.size() and not String(slots[to]).is_empty() and to != int(w["brain_slot"])
+			if switches and int(w["brain_slot"]) == BrainsLib.IDLE_SLOT and has \
+					and _rank(piece) in [ElitesLib.CHAMPION, ElitesLib.RARE, ElitesLib.MINION]:
+				_send_warnings(piece, -1.0)  # an elite leaving its idle state alerts its whole pack
 			if switches:
 				brains.call("enter", w, to, now)
 			if not switches or not String(pick["power"]).is_empty():
@@ -14131,34 +14329,111 @@ func _brain_summon(w: Dictionary, piece: Node3D, player: AnimationPlayer, to_her
 					at = piece.position
 			var kid := spawn_monster(String(kinds[randi() % kinds.size()]), at)
 			if kid != null:
+				kid.set_meta("team", _natural_team(piece))  # a summon is on its summoner's natural team
 				(w["summoned"] as Array).append(kid)
 				for other: Dictionary in wanderers:
 					if other["piece"] == kid:
 						other["hunting"] = true)
 
 
-## A wanderer's walk about home: rest a few seconds, then walk to a random walkable square of its area
-## within WANDER_REACH squares of home.
+## A wanderer's walk about its wander centre (w "wander_at": its spawn place, moved to where it stands
+## when it loses its target or a fear ends: no leash, no walk back; _wander_spec): it rests
+## idle timer min + random(0..delta) ticks, then walks one step:
+## - with no max angle, to a random point at random(radius min, radius) in a random direction from
+##   the centre, the step's length (from where it stands) clamped into [min distance, max distance];
+## - with a max angle, along its facing turned by random(-max/2, +max), bent back toward the centre
+##   the further it stands from it (at the wander radius straight back; the blend ours), a step of
+##   random(min distance, min(2 × radius, max distance)).
+## A wander radius of 0: it only stands. A rare's minion on a minion's wander (Brain Action Type 18)
+## wanders about its leader, within the max distance (ours: the same rules round the leader).
+## The goal is the nearest walkable square of its area (8 tries); walked with its walk animation.
+const BRAIN_MINION_WANDER := 18
 func _wander(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float) -> void:
 	var path: PackedVector3Array = w["path"]
-	if path.is_empty():
-		w["rest"] -= delta
-		if w["rest"] > 0.0:
-			return
-		w["rest"] = 2.0 + randf() * 4.0
-		var home: Vector3 = w["home"]
-		for attempt in 8:
-			var to := home + Vector3(randf_range(-1, 1), randf_range(-1, 1), 0) * WANDER_REACH * walk_map.square
-			var key: Vector2i = walk_map.cell_of(to)
-			if walk_map.heights.has(key) and walk_map.component[key] == w["area"]:
-				path = walk_map.find_path(piece.position, walk_map.centre_of(key))
-				break
-		if path.size() > 1:
-			path.remove_at(0)
-			w["path"] = path
-			player.play(&"walk", BLEND_TIME)
+	if not path.is_empty():
+		_advance(w, piece, player, _move_speed(player, WANDER_SPEED) * float(w["scale"]) * delta)
 		return
-	_advance(w, piece, player, _move_speed(player, WANDER_SPEED) * float(w["scale"]) * delta)
+	w["rest"] = float(w.get("rest", 0.0)) - delta
+	if float(w["rest"]) > 0.0 or walk_map == null or walk_map.is_empty():
+		return
+	var spec := _wander_spec(piece)
+	w["rest"] = (float(spec[0]) + randf() * float(spec[1])) / 60.0
+	var radius := float(spec[3])
+	if radius <= 0.0:
+		return
+	var centre: Vector3 = w.get("wander_at", w["home"])
+	var leader := _wander_leader(w, piece)
+	if leader != null:
+		centre = leader.position
+		radius = minf(radius, float(spec[5]))
+	var here := Vector2(piece.position.x, piece.position.y)
+	var mid := Vector2(centre.x, centre.y)
+	for attempt in 8:
+		var goal: Vector2
+		if float(spec[6]) != 0.0:
+			var turn := randf_range(-0.5 * float(spec[6]), float(spec[6]))
+			var dir := Vector2(piece.basis.x.x, piece.basis.x.y).normalized().rotated(turn)
+			var out := here - mid
+			if out.length() > 0.001:
+				var back := clampf(out.length() / radius, 0.0, 1.0)
+				dir = dir.lerp(-out.normalized(), back).normalized() if dir.dot(out) > 0.0 else dir
+			goal = here + dir * randf_range(float(spec[4]), minf(2.0 * radius, float(spec[5])))
+		else:
+			goal = mid + Vector2.RIGHT.rotated(randf() * TAU) * randf_range(minf(float(spec[2]), radius), radius)
+			var step := goal - here
+			if step.length() > 0.001:
+				goal = here + step.normalized() * clampf(step.length(), float(spec[4]), float(spec[5]))
+		var key: Vector2i = walk_map.cell_of(Vector3(goal.x, goal.y, piece.position.z))
+		if walk_map.heights.has(key) and walk_map.component[key] == w["area"]:
+			path = walk_map.find_path(piece.position, walk_map.centre_of(key))
+			break
+	if path.size() > 1:
+		path.remove_at(0)
+		w["path"] = path
+		player.play(&"walk", BLEND_TIME)
+
+
+## A wandering actor's numbers from its actor tags, once per actor: [idle timer min (0x10110, ticks,
+## default 79), its delta (0x10111, 199), wander radius min (0x10100, 0), wander radius (0x10112, 15),
+## min distance (0x1014A, 0), max distance (0x1014B, 1000), max angle (0x10149, degrees, 0;
+## kept in radians)].
+const TAG_WANDER_IDLE_MIN := 0x10110
+const TAG_WANDER_IDLE_DELTA := 0x10111
+const TAG_WANDER_RADIUS_MIN := 0x10100
+const TAG_WANDER_RADIUS := 0x10112
+const TAG_WANDER_MIN_DISTANCE := 0x1014A
+const TAG_WANDER_MAX_DISTANCE := 0x1014B
+const TAG_WANDER_MAX_ANGLE := 0x10149
+var wander_specs := {}
+func _wander_spec(piece: Node3D) -> Array:
+	var actor := String(piece.get_meta("actor", ""))
+	if not wander_specs.has(actor):
+		var g := _native_game()
+		var info: Dictionary = g.call("actor_info", actor) if g != null and not actor.is_empty() and g.call("has", actor) else {}
+		var tags: Dictionary = info.get("tags", {})
+		wander_specs[actor] = [maxf(float(tags.get(TAG_WANDER_IDLE_MIN, 79)), 0.0),
+				maxf(float(tags.get(TAG_WANDER_IDLE_DELTA, 199)), 0.0),
+				maxf(float(tags.get(TAG_WANDER_RADIUS_MIN, 0.0)), 0.0),
+				maxf(float(tags.get(TAG_WANDER_RADIUS, 15.0)), 0.0),
+				maxf(float(tags.get(TAG_WANDER_MIN_DISTANCE, 0.0)), 0.0),
+				maxf(float(tags.get(TAG_WANDER_MAX_DISTANCE, 1000.0)), 0.0),
+				deg_to_rad(float(tags.get(TAG_WANDER_MAX_ANGLE, 0.0)))]
+	return wander_specs[actor]
+
+
+## A minion on its brain's minion wander (Brain Action Type 18): its living rare (the same spawn
+## group), else null.
+func _wander_leader(w: Dictionary, piece: Node3D) -> Node3D:
+	if _rank(piece) != ElitesLib.MINION or not piece.has_meta("spawn_group") or String(w.get("power", "")).is_empty():
+		return null
+	if int(BrainsLib.power_spec(_native_game(), String(w["power"]))["action"]) != BRAIN_MINION_WANDER:
+		return null
+	for o: Dictionary in wanderers:
+		var p: Node3D = o["piece"]
+		if is_instance_valid(p) and not p.get_meta("dead", false) and _rank(p) == ElitesLib.RARE \
+				and p.has_meta("spawn_group") and p.get_meta("spawn_group") == piece.get_meta("spawn_group"):
+			return p
+	return null
 
 
 ## Moves a wanderer `left` game units along its path, turned the way it goes; stops (and rests a
@@ -14227,6 +14502,12 @@ func _hunts(w: Dictionary, piece: Node3D) -> bool:
 		w.erase("forced")
 		return false
 	var now := _now()
+	if w.has("warn_due") and now >= float(w["warn_due"]):  # an ally's warning arrives (_warn_others)
+		w.erase("warn_due")
+		w["warned_at"] = now  # (its brain's condition 8)
+		if not w.get("hunting", false):
+			w["hunting"] = true
+			w["hunt_since"] = now
 	if w.get("hunting", false) and not w.has("aware_seen"):  # put on its list by a hit, a warning, a script
 		w["aware_seen"] = now
 		w["forced"] = true
@@ -14253,11 +14534,12 @@ func _hunts(w: Dictionary, piece: Node3D) -> bool:
 			hunting = false
 	w["hunting"] = hunting
 	if hunting and not was:
-		w["hunt_since"] = now
-		_call_pack(piece)
+		w["hunt_since"] = now  # (noticing the hero warns nobody: only a hit, or an elite pack's alert)
 	if not hunting:
 		w.erase("forced")
 		w.erase("aware_seen")
+		if was:  # no leash: it wanders on about where its fight ended
+			w["wander_at"] = piece.position
 	return hunting
 
 
@@ -14271,20 +14553,79 @@ func _in_sight(piece: Node3D) -> bool:
 	return float(walk_map.missile_reach(from, to)) >= whole - walk_map.square
 
 
-## One that starts hunting or is hit wakes the foes within PACK_CALL (ours; not those whose AI a
-## script turned off, nor friends; a fleeing brain still flees): the hero goes on their lists as
-## forced (warned).
+## A brain's friend target without a pack: the foes within PACK_CALL (ours, _pack_of).
 const PACK_CALL := 30.0
-func _call_pack(piece: Node3D) -> void:
+
+
+## A monster hit warns others, at most once per WARN_EVERY ticks per victim (_send_warnings: those
+## within its .mon warn-others radius, +0x30, and its whole spawn group).
+const WARN_EVERY := 60.0        # ticks
+const WARN_DELAY_MIN := 30.0    # ticks before a warning arrives
+const WARN_DELAY_DELTA := 30.0  # and its random extra
+func _warn_others(piece: Node3D) -> void:
+	if not _foe(piece):
+		return
+	var now := _now()
+	if now < float(piece.get_meta("warn_next", -INF)):
+		return
+	piece.set_meta("warn_next", now + WARN_EVERY / 60.0)
+	_send_warnings(piece, float(monster_specs[String(piece.get_meta("actor"))][9]))
+
+
+## Warnings from `piece`: every living foe on its side within `radius` of it (measured from it, no
+## line of sight; none when negative) and every member of the group it was spawned with (meta
+## "spawn_group", wherever they are) gets the hero put on its target list WARN_DELAY_MIN +
+## random(0..WARN_DELAY_DELTA) ticks later (w "warn_due", _hunts), its "last warned" time set then.
+## Not those whose AI a script turned off, nor friends; a warned one's brain decides what it does.
+func _send_warnings(piece: Node3D, radius: float) -> void:
+	var now := _now()
+	var group: Variant = piece.get_meta("spawn_group") if piece.has_meta("spawn_group") else null
 	for other: Dictionary in wanderers:
 		var o: Node3D = other["piece"]
-		if o == piece or other.get("hunting", false) or not is_instance_valid(o) or o.get_meta("ai_off", false) \
-				or _held_for_talk(o) or not _foe(o) or o.position.distance_to(piece.position) > PACK_CALL:
+		if o == piece or not is_instance_valid(o) or o.get_meta("dead", false) or o.get_meta("ai_off", false) \
+				or _held_for_talk(o) or not _foe(o) or not _pieces_friendly(piece, o):
 			continue
-		other["hunting"] = true
-		other["forced"] = true
-		other["hunt_since"] = _now()
-		other["warned_at"] = _now()  # (its brain's condition 8)
+		var kin := group != null and o.has_meta("spawn_group") and o.get_meta("spawn_group") == group
+		if not kin and (radius < 0.0 or o.position.distance_to(piece.position) > radius):
+			continue
+		var due := now + (WARN_DELAY_MIN + randf() * WARN_DELAY_DELTA) / 60.0
+		other["warn_due"] = minf(due, float(other.get("warn_due", INF)))
+
+
+## A monster died: every living foe on its side within its warn-others radius, and the rest of its
+## spawn group, gets its "last ally death" time (its brain's condition 7) and tries to flee: unless
+## Fear_Immune (.mon modifier 97) or its flee cool-down still runs, a roll of [0, 1] at most its flee
+## chance (.mon +0x3B4) sends a brain with a fleeing state (slot 3) into it, and its next flee waits
+## the flee cool-down (+0x3B8) + random(0..+0x3BC) seconds. One without a fleeing state stays as it is.
+const FLEE_SLOT := 3
+const MOD_FEAR_IMMUNE := 97
+func _ally_died(piece: Node3D) -> void:
+	var dead_spec: Array = monster_specs.get(String(piece.get_meta("actor", "")), [])
+	if dead_spec.size() < 15 or not bool(dead_spec[14]):  # (it is dead now: its spec read while it lived)
+		return
+	var now := _now()
+	var radius := float(dead_spec[9])
+	var group: Variant = piece.get_meta("spawn_group") if piece.has_meta("spawn_group") else null
+	for w: Dictionary in wanderers:
+		var o: Node3D = w["piece"]
+		if o == piece or not is_instance_valid(o) or o.get_meta("dead", false) or not _foe(o) \
+				or not _pieces_friendly(piece, o):
+			continue
+		var kin := group != null and o.has_meta("spawn_group") and o.get_meta("spawn_group") == group
+		if not kin and o.position.distance_to(piece.position) > radius:
+			continue
+		w["ally_died_at"] = now
+		var spec: Array = monster_specs[String(o.get_meta("actor"))]
+		var mods: PackedFloat32Array = spec[5]
+		if mods.size() > MOD_FEAR_IMMUNE and mods[MOD_FEAR_IMMUNE] > 0.0:
+			continue
+		if now < float(w.get("flee_ready_at", -INF)) or float(spec[10]) <= 0.0 or randf() > float(spec[10]):
+			continue
+		var slots: Array = w.get("brain_slots", [])
+		if slots.size() > FLEE_SLOT and not String(slots[FLEE_SLOT]).is_empty() and int(w.get("brain_slot", -1)) != FLEE_SLOT:
+			brains.call("enter", w, FLEE_SLOT, now)
+			w["think"] = 0.0  # it thinks in its new state at once
+			w["flee_ready_at"] = now + float(spec[11]) + randf() * float(spec[12])
 
 
 ## A hunting foe and its power (w "power", "" its plain Normal Attack 1; a shot when its act is
@@ -14298,12 +14639,21 @@ func _call_pack(piece: Node3D) -> void:
 ## - an actor with a Server-Side Turning Speed (actor tag 0x14020) first faces the hero within 22.5°.
 ## Out of reach it walks after the hero, its path found again every half second; when its last power
 ## Causes Closing Cooldown (0x503b8), it first stands Closing_Cooldown_Min + random(0..Delta) (modifiers
-## 87, 88; not over its attacks a second). All .mon values are ticks (60 a second); the difficulties'
-## scales of these cooldowns (the server globals') are taken as 1 (ours: not read).
+## 87, 88; not over its attacks a second). All .mon values are ticks (60 a second), each times the
+## difficulty's scale of that cool-down (the server globals' difficulty params, _cooldown_scale).
 ## After a use its brain chooses again (_cast_done).
 const FACE_BEFORE_ATTACK := 0.3926991  # 22.5° (radians)
 const MONSTER_ATTACKS_PER_SECOND := 1.0  # a monster's Attacks_Per_Second (no change of it is kept here)
 const TAG_SERVER_TURNING_SPEED := 0x14020
+
+
+## The difficulty's scale of a monster cool-down (`which`: initial_cooldown_scale,
+## attack_cooldown_scale, closing_cooldown_scale; the server globals' difficulty params row), 1.0 when
+## missing or not positive.
+func _cooldown_scale(which: String) -> float:
+	var params: Dictionary = GlobalsLib.by_difficulty(game_globals().get("difficulty_params", []), difficulty, {})
+	var v := float(params.get(which, 1.0))
+	return v if v > 0.0 else 1.0
 
 
 ## A monster's attack timing, read once per actor: its .mon modifiers 83 to 88 in seconds
@@ -14377,14 +14727,16 @@ func _step_hunter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: 
 		if w.get("closed_in", false):
 			w["closed_in"] = false
 			if spec["warmup"]:
-				w["warm_until"] = now + (times[0] + randf() * times[1]) / MONSTER_ATTACKS_PER_SECOND
+				w["warm_until"] = now + (times[0] + randf() * times[1]) * _cooldown_scale("initial_cooldown_scale") \
+						/ MONSTER_ATTACKS_PER_SECOND
 		if now < float(w.get("warm_until", -INF)) or now < float(w.get("power_ready", -INF)):
 			return  # warming up, or cooling: it stands turned to the hero
 		if times[6] != 0.0 and absf(angle_difference(atan2(piece.basis.x.y, piece.basis.x.x),
 				atan2(to_hero.y, to_hero.x))) > FACE_BEFORE_ATTACK:
 			return
 		if spec["offensive"] or power.is_empty():  # (the plain attack taken as offensive: ours)
-			w["power_ready"] = now + (times[2] + randf() * times[3]) / MONSTER_ATTACKS_PER_SECOND
+			w["power_ready"] = now + (times[2] + randf() * times[3]) * _cooldown_scale("attack_cooldown_scale") \
+					/ MONSTER_ATTACKS_PER_SECOND
 		if spec["closing"]:
 			w["closing_due"] = true
 		var g := _native_game()
@@ -14398,7 +14750,7 @@ func _step_hunter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: 
 		return
 	if w.get("closing_due", false):
 		w["closing_due"] = false
-		w["closing_until"] = now + times[4] + randf() * times[5]
+		w["closing_until"] = now + (times[4] + randf() * times[5]) * _cooldown_scale("closing_cooldown_scale")
 	if now < float(w.get("closing_until", -INF)):
 		if not (w["path"] as PackedVector3Array).is_empty():
 			w["path"] = PackedVector3Array()
@@ -14604,7 +14956,7 @@ func _monster_lands(target: Variant, reach: float, power := "", shot := false) -
 		total += part
 		if float(blow[k]) > float(blow.get(kind, 0.0)):
 			kind = k
-	total *= _scalar("damage") * float(piece.get_meta("damage_scale", 1.0)) * _taken()
+	total *= _monster_damage_scalar() * float(piece.get_meta("damage_scale", 1.0)) * _taken()
 	total *= 1.0 - float(gear.get("ranged_reduction" if shot else "melee_reduction", 0.0))
 	if not _rank(piece).is_empty():
 		total *= 1.0 - float(gear.get("elite_reduction", 0.0))
@@ -14640,7 +14992,7 @@ func hurt_hero(damage: float, kind := "physical") -> void:
 	var worn: Array = equipped.keys().filter(func(sl: int) -> bool: return sl != 3 and sl != 4)
 	if not worn.is_empty():  # each blow taken wears one piece of armour (ours)
 		wear_item(equipped[worn.pick_random()], 1)
-	_hero_loses(damage * _scalar("damage") * (1.0 - _armour_reduction(monster_level()))
+	_hero_loses(damage * _monster_damage_scalar() * (1.0 - _armour_reduction(monster_level()))
 			* (1.0 - _resist_reduction(kind, monster_level())) * _taken()
 			* (1.0 - float(hero_stats.get("class_reduction", 0.0))), kind, null)
 
@@ -15477,6 +15829,8 @@ func _pick_actor(at: Vector2, fresh := true) -> Node3D:
 			continue
 		if walker != null and piece.get_meta("looted", false) and _spent(piece):
 			continue  # used up: clicked through, to the ground behind it
+		if _never_operable(piece):
+			continue  # a barrel, a reforming bone pile: not pointed at; a click walks past it
 		var feet := piece.global_position
 		if camera.is_position_behind(feet):
 			continue

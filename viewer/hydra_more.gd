@@ -121,6 +121,10 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 			var act: Dictionary = actors[id]
 			if act.has("team"):
 				return [act["team"]]
+			var piece: Node3D = piece_of.call(id)
+			var named := String(main.call("team_name", piece)) if piece != null else ""
+			if not named.is_empty():  # its team (main.gd _team_of)
+				return [named]
 			return ["TEAM_MONSTER_0" if act.get("spawned", false) else "TEAM_TOWN"]
 		return [null])
 	h.set_value("ActorSetTeam", func(a: Array) -> Array:  # a monster's team: it fights; the player's: it does not
@@ -131,9 +135,15 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 			var piece: Node3D = piece_of.call(id)
 			if piece != null:
 				var hostile := team.contains("MONSTER") or team.contains("HOSTILE")
-				if hostile and bool(main.call("_foe", piece)):
+				var foe := bool(main.call("_foe", piece))
+				var id_of := int(main.call("team_id", team))
+				# its team override (main.gd _team_of) when the name is known: a foe's, or any set to the
+				# players' team; a townsman set to a monster team keeps fighting the foes instead (ours)
+				if id_of >= 0 and (foe or id_of == main.TEAM_PLAYERS):
+					piece.set_meta("team_override", id_of)
+				if hostile and foe and bool(main.call("_foe", piece)):
 					main.call("set_foe_hunting", piece)  # a foe on the monsters' team: after the hero (the Skeleton King risen)
-				else:
+				elif not foe or not bool(main.call("_foe", piece)):
 					piece.set_meta("fights", hostile)  # a townsman or ally set fighting: it takes on the foes
 		return [])
 	h.set_value("ActorGetAIState", func(_a: Array) -> Array: return ["AISTATE_TYPE_IDLE"])

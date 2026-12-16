@@ -78,9 +78,12 @@ static func read(bytes: PackedByteArray) -> Dictionary:
 	for d in DIFFICULTY_PARAMS:
 		var p := at + 32 + DIFFICULTY_STRIDE * d
 		# and the trash items' chances to turn to gold, white, magic and rare (flTrashItemConvertChance*)
+		# (the monsters' cool-down scales: initial at +16, attack at +20, closing at +24)
 		params.append({"elite_hp": bytes.decode_float(p + 32), "unique_boss_hp": bytes.decode_float(p + 36),
 				"trash_white": bytes.decode_float(p + 40), "trash_magic": bytes.decode_float(p + 44),
-				"trash_rare": bytes.decode_float(p + 48)})
+				"trash_rare": bytes.decode_float(p + 48),
+				"initial_cooldown_scale": bytes.decode_float(p + 16), "attack_cooldown_scale": bytes.decode_float(p + 20),
+				"closing_cooldown_scale": bytes.decode_float(p + 24)})
 	out["difficulty_params"] = params
 	var legendary: Array = []
 	for d in LEGENDARY_MULTIPLIERS:

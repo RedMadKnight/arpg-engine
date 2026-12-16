@@ -877,6 +877,9 @@ Dictionary D3Game::monster_info(const String &name) {
 	out["abandon_time"] = m.abandon_time;
 	out["warn_radius"] = m.warn_radius;
 	out["require_los"] = m.require_los;
+	out["flee_chance"] = m.flee_chance;
+	out["flee_cooldown"] = m.flee_cooldown;
+	out["flee_cooldown_delta"] = m.flee_cooldown_delta;
 	PackedFloat32Array mods;
 	for (float f : m.modifiers) {
 		mods.push_back(f);

@@ -10394,10 +10394,12 @@ func _open_shop(piece: Node3D) -> bool:
 ## x1_TieredLootRunLevels.gam) and from a Horadric Cache (CACHE_SHARDS); the hero holds at most its
 ## stack's size (500) plus SHARD_CAP_PER_TIER for each greater rift tier cleared (the game's words:
 ## "Increase your maximum Blood Shard count by successfully completing solo Greater Rifts"). Kadala
-## (X1_RandomItemNPC) sells her treasure class's mystery items (PH_Helm ... PH_Phylactery) for them:
-## each, bought, is a random item of its type for the hero's level, rolled as a drop is (a legendary
-## now and then). She buys nothing. A Nephalem Rift's guardian drops a Greater Rift Keystone
-## (GreaterLootRunKey); opening a greater rift takes one. The counts and the prices are ours.
+## (X1_RandomItemNPC) sells her treasure class's mystery items (PH_Helm ... PH_Phylactery) for them,
+## each at its item definition's CostAlt (the special currency's price; MYSTERIES' own when the data
+## has none, ours): bought, it is its RandomItemTreasureClass rolled at max(hero level, its required
+## level), with Magic Find and the pity bonus suppressed and the crafter's ancient chance; the Blood
+## Shards are taken only when the roll gave an item. She buys nothing. A Nephalem Rift's guardian drops
+## a Greater Rift Keystone (GreaterLootRunKey); opening a greater rift takes one. The counts are ours.
 const KADALA := "X1_RandomItemNPC"
 const KEYSTONE := "GreaterLootRunKey"
 const SHARD_ITEM := "HoradricRelic"
@@ -10405,7 +10407,8 @@ const RIFT_SHARDS := Vector2i(5, 10)
 const GREATER_RIFT_SHARDS := 10.0
 const CACHE_SHARDS := Vector2i(10, 20)
 const SHARD_CAP_PER_TIER := 10
-## Kadala's mystery items: [item, its item type, the tab, the price in Blood Shards].
+## Kadala's mystery items: [item, its item type, the tab, the price in Blood Shards (ours: used only
+## when the item's CostAlt is not read)].
 const MYSTERIES := [["PH_Helm", "Helm", "Armor", 25], ["PH_Shoulders", "Shoulders", "Armor", 25],
 		["PH_ChestArmor", "ChestArmor", "Armor", 25], ["PH_Gloves", "Gloves", "Armor", 25],
 		["PH_Bracers", "Bracers", "Armor", 25], ["PH_Belt", "Belt", "Armor", 25], ["PH_Pants", "Legs", "Armor", 25],
@@ -10478,7 +10481,8 @@ func _open_kadala(piece: Node3D) -> bool:
 		var shown: Dictionary = (_mystery_rows(String(m[1]))[0] as Dictionary).duplicate()
 		shown["mystery"] = String(m[0])
 		shown["mystery_type"] = String(m[1])
-		shown["shard_cost"] = int(m[3])
+		var ph := _row_named(String(m[0]))
+		shown["shard_cost"] = int(ph["cost_alt"]) if int(ph.get("cost_alt", 0)) > 0 else int(m[3])
 		shown.erase("affixes")
 		if not tabs.has(m[2]):
 			tabs[m[2]] = []
@@ -10527,9 +10531,12 @@ static func is_mystery_kind(kind: String, chain: Array) -> bool:
 	return chain.has(kind)
 
 
-## A mystery item bought from Kadala: a random item of its type for the hero's level, rolled as a
-## drop is (a legendary of that type at the drops' chance).
+## A mystery item bought from Kadala: its RandomItemTreasureClass rolled (mystery_roll); without
+## one (older data), a random item of its type for the hero's level, rolled as a drop is (ours).
 func reveal_mystery(item: Dictionary) -> Dictionary:
+	var ph := _row_named(String(item.get("mystery", "")))
+	if not String(ph.get("random_item_treasure", "")).is_empty():
+		return mystery_roll(ph)
 	var rows := _mystery_rows(String(item.get("mystery_type", "")))
 	if randf() < float(loot.call("legendary_chance")):
 		var names := {}
@@ -10551,6 +10558,34 @@ func reveal_mystery(item: Dictionary) -> Dictionary:
 		it = it.duplicate()
 		it["unidentified"] = 1
 	return it
+
+
+## A mystery item's treasure class rolled for the hero: at max(hero level, its required level), Magic
+## Find and the pity bonus suppressed, the crafter's ancient chance; the first item is returned (a
+## legendary unidentified), any others go to the backpack or the ground; {} when it gave none.
+func mystery_roll(ph: Dictionary) -> Dictionary:
+	var kept := [loot.get("magic_find"), loot.get("unlucky_per_hour"), loot.get("rift_ancient_chance")]
+	loot.set("magic_find", 0.0)
+	loot.set("unlucky_per_hour", 0.0)
+	loot.set("rift_ancient_chance", float(loot.get("crafter_ancient_chance")))
+	var at_level := maxi(hero_level, int(ph.get("required_level", 1)))
+	var rolled: Array = loot.call("roll", String(ph["random_item_treasure"]), at_level)
+	var got: Array = rolled.filter(func(d: Dictionary) -> bool: return d.has("item"))
+	var out: Array = got.map(func(d: Dictionary) -> Dictionary:
+		var it: Dictionary = loot.call("enchant", d["item"], at_level, int(d.get("quality_class", -1)))
+		if int(it.get("quality", 0)) == 3:
+			it = it.duplicate()
+			it["unidentified"] = 1
+		return it)
+	loot.set("magic_find", kept[0])
+	loot.set("unlucky_per_hour", kept[1])
+	loot.set("rift_ancient_chance", kept[2])
+	if out.is_empty():
+		return {}
+	for k in range(1, out.size()):
+		if not add_carried(out[k]):
+			drop_item(out[k])
+	return out[0]
 
 
 ## The artisans a hero's story has reached, for a hero saved before the "crafters" key (ours, by the

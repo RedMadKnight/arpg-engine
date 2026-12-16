@@ -160,6 +160,8 @@ bool parse_balance(const uint8_t *data, size_t size, const std::string &build, B
 				it.max_stack = v.i32(row + 0x44);
 				it.cost = v.i32(row + 0x48);
 				it.sell_override = v.i32(row + 0x54);
+				it.cost_alt = v.i32(row + 0x4C);
+				it.random_item_treasure = v.i32(row + 0x84);
 				it.max_sockets = v.i32(row + 0x40);
 				it.enchant_cost = v.i32(row + 0x6C);
 				it.enchant_cost_x1 = v.i32(row + 0x70);

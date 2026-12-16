@@ -474,6 +474,9 @@ Dictionary D3Game::balance_info(const String &name) {
 			d["max_stack"] = it.max_stack;
 			d["cost"] = it.cost;
 			d["sell_override"] = it.sell_override;
+			d["cost_alt"] = it.cost_alt;  // the special currency's price (Blood Shards)
+			d["random_item_treasure"] = it.random_item_treasure == -1 || it.random_item_treasure == 0 ? String()
+					: from_latin1(path_of(d3::TREASURE_GROUP, "TreasureClass", "trs", it.random_item_treasure));
 			d["max_sockets"] = it.max_sockets;
 			d["enchant_cost"] = it.enchant_cost;
 			d["enchant_cost_x1"] = it.enchant_cost_x1;

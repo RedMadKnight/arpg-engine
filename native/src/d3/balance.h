@@ -153,6 +153,9 @@ struct Item {
 	int32_t bonus_affixes = 0, legendary_weight = 0;
 	int32_t max_stack = 0;  // +0x44: how many share one place (0 or 1: none)
 	int32_t cost = 0, sell_override = 0;  // +0x48 Cost, +0x54 SellOverrideCost (gold)
+	// +0x4C CostAlt: the price in a vendor's special currency (Kadala's Blood Shards); +0x84
+	// RandomItemTreasureClass (group 52, -1 none): a mystery item's roll (d3sno ItemDefinition)
+	int32_t cost_alt = 0, random_item_treasure = -1;
 	int32_t bonus_major = 0, bonus_minor = 0;  // +0x38, +0x3C: random primary and secondary affixes
 	int32_t affix_level = 0;  // +0x30 AffixLevel: the affix level bonus over the item's level
 	int32_t legendary_families[6] = { -1, -1, -1, -1, -1, -1 };

@@ -1,11 +1,19 @@
 ## The game's boss encounters (BossEncounter\*.bos) and the boss portals (gizmo type 66) that lead to
-## them. A .bos is 120 bytes; our reading of the game data (nothing describes the layout to us): after
-## the file's 16-byte header and its own fields, the 32-bit values at
-##   72  the entrance number the hero arrives at in the boss's world (172, 191 the Butcher's...)
+## them. A .bos is 120 bytes (BossEncounterDefinition, d3sno f62 layout; the offsets below count the
+## file's 16-byte header): the 32-bit values at
+##   28, 32, 36, 40  string labels (name, information, join instruction, taunt), 44 the mural (not read)
+##   48  Reset On Fail: a reset deletes the boss worlds, built afresh next time
+##   52  Work As Portal Before Quest Range: before its range the portal is a plain portal
+##   56  Cleanup Monsters And Powers: on completion the foes left die (no XP, no loot)
+##   60  Reset Quest Step: a reset with Reset On Fail moves the quest back to the range's first step
+##   64  Always Work As Portal In Open World: in Adventure Mode a plain portal
+##   68  Show UI In Single Player
+##   72  the entrance number the hero arrives at in the first world (172, 191 the Butcher's...)
+##   76  the warp's fade-in time (float, seconds)
 ##   80  the encounter's quest range (QuestRange: Diablo_Fight, Butcher_Fight...)
-##   84, 88, 92  the boss's worlds (the first the arena; Diablo's shadow realm and last phase after it)
-##   100 the boss world's script (A4_DiabloWorldScript...)
-##   112 the level area the encounter belongs to, the one the boss portal stands in (A1_trDun_Leoric03)
+##   84, 88, 92, 96  the boss worlds (the first the arena; Diablo's shadow realm and last phase after it)
+##   100, 104, 108  the scripts: Reset (OnReset), Complete (OnComplete), Start (OnStart)
+##   112 the waypoint level area the encounter belongs to (the waypoint map's, in Adventure Mode)
 ##   116 the boss actor (Butcher, Diablo...)
 ## -1 where unset. A boss portal's marker names no world; its encounter is found by the marker's quest
 ## range (the encounter's), else by the portal actor's name (Boss_Portal_Butcher -> Butcher.bos,
@@ -18,16 +26,26 @@ const GROUP_RANGE := 58
 const GROUP_AREA := 22
 const GROUP_ACTOR := 1
 const GROUP_SCRIPT := 35
+const AT_RESET_ON_FAIL := 48
+const AT_PORTAL_BEFORE_RANGE := 52
+const AT_CLEANUP := 56
+const AT_RESET_QUEST_STEP := 60
+const AT_PORTAL_IN_OPEN_WORLD := 64
+const AT_SHOW_UI := 68
 const AT_ENTRANCE := 72
+const AT_FADE_IN := 76
 const AT_RANGE := 80
-const AT_WORLDS := [84, 88, 92]
-const AT_SCRIPT := 100
+const AT_WORLDS := [84, 88, 92, 96]
+const AT_SCRIPTS := [100, 104, 108]  # Reset, Complete, Start
 const AT_AREA := 112
 const AT_BOSS := 116
 const NAME_WORDS := ["x1_boss_portal_", "boss_portal_", "bossportal_", "_boss_portal", "_bossportal", "_portal",
 		"x1_", "a1_", "a2_", "a3_", "a4_", "p1_", "p6_", "fight", "_"]
 
-static var encounters: Array = []  # read once: [{"name", "entrance", "range", "worlds", "script", "area", "boss"}]
+## read once: [{"name", "entrance", "fade", "range", "worlds", "reset", "complete", "start" (scripts),
+## "area", "boss", "reset_on_fail", "portal_before_range", "cleanup", "reset_quest_step",
+## "portal_in_open_world", "show_ui"}]
+static var encounters: Array = []
 
 
 ## One .bos read from its bytes: {} when it is too short.
@@ -39,11 +57,21 @@ static func parse(g: Object, name: String, bytes: PackedByteArray) -> Dictionary
 		var w := _named(g, GROUP_WORLD, bytes.decode_s32(at), "Worlds", "wrl")
 		if not w.is_empty():
 			worlds.append(w)
+	var scripts: Array = []
+	for at: int in AT_SCRIPTS:
+		scripts.append(_named(g, GROUP_SCRIPT, bytes.decode_s32(at), "Script", "scr"))
 	return {"name": name.get_file().get_basename(), "entrance": bytes.decode_s32(AT_ENTRANCE),
+			"fade": maxf(bytes.decode_float(AT_FADE_IN), 0.0),
 			"range": _named(g, GROUP_RANGE, bytes.decode_s32(AT_RANGE), "QuestRange", "qsr"), "worlds": worlds,
-			"script": _named(g, GROUP_SCRIPT, bytes.decode_s32(AT_SCRIPT), "Script", "scr"),
+			"reset": scripts[0], "complete": scripts[1], "start": scripts[2],
 			"area": _named(g, GROUP_AREA, bytes.decode_s32(AT_AREA), "LevelArea", "lvl"),
-			"boss": _named(g, GROUP_ACTOR, bytes.decode_s32(AT_BOSS), "Actor", "acr")}
+			"boss": _named(g, GROUP_ACTOR, bytes.decode_s32(AT_BOSS), "Actor", "acr"),
+			"reset_on_fail": bytes.decode_s32(AT_RESET_ON_FAIL) != 0,
+			"portal_before_range": bytes.decode_s32(AT_PORTAL_BEFORE_RANGE) != 0,
+			"cleanup": bytes.decode_s32(AT_CLEANUP) != 0,
+			"reset_quest_step": bytes.decode_s32(AT_RESET_QUEST_STEP) != 0,
+			"portal_in_open_world": bytes.decode_s32(AT_PORTAL_IN_OPEN_WORLD) != 0,
+			"show_ui": bytes.decode_s32(AT_SHOW_UI) != 0}
 
 
 static func _named(g: Object, group: int, handle: int, folder: String, ext: String) -> String:
@@ -60,6 +88,16 @@ static func all(g: Object) -> Array:
 			if not e.is_empty() and not (e["worlds"] as Array).is_empty():
 				encounters.append(e)
 	return encounters
+
+
+## The encounter named `name` (its file's: Butcher), {} none.
+static func named(g: Object, name: String) -> Dictionary:
+	if name.is_empty():
+		return {}
+	for e: Dictionary in all(g):
+		if String(e["name"]) == name:
+			return e
+	return {}
 
 
 ## A name cut down to compare a portal's with an encounter's (prefixes, "portal", "fight" left out).

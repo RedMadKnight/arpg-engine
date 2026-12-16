@@ -349,10 +349,16 @@ func _smooth_path_checks() -> void:
 	bos.resize(120)
 	bos.fill(0xff)
 	bos.encode_s32(72, 191)
+	bos.encode_s32(48, 1)
+	bos.encode_s32(52, 0)
+	bos.encode_float(76, 3.0)
 	var read := Boss.parse(null, "BossEncounter\\Butcher.bos", bos)
 	check(read["name"] == "Butcher" and read["entrance"] == 191 and (read["worlds"] as Array).is_empty()
 			and Boss.parse(null, "x.bos", PackedByteArray([1, 2])).is_empty(),
 			"a .bos: the entrance at 72, unset references (-1) left out, a short file not read")
+	check(read["reset_on_fail"] and not read["portal_before_range"] and read["cleanup"] and is_equal_approx(read["fade"], 3.0)
+			and read["reset"] == "" and read["complete"] == "" and read["start"] == "",
+			"a .bos: its flags from 48, the fade-in at 76, the Reset, Complete and Start scripts (none here)")
 	var Brains := preload("res://viewer/brains.gd")
 	check(Brains.kind_of("Power\\SkeletonKing_Laugh.pow") == "idle" and Brains.kind_of("Power\\TriuneSummoner_Shield.pow") == "idle"
 			and Brains.kind_of("Power\\Maghda_Projectile.pow") == "ranged" and Brains.kind_of("Power\\SkeletonKing_Cleave.pow") == "attack"

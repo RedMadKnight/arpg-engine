@@ -266,6 +266,15 @@ func _tags_of(g: Object, power: String) -> Dictionary:
 	return power_tags[power]
 
 
+## The effect group a power's tag `tag` names (Generic Effect Group 0 0x40205...): its name, "" none.
+func power_group(power: String, tag: int) -> String:
+	var g: Object = main.call("_native_game")
+	if g == null or not bool(g.call("has", power)):
+		return ""
+	var tags := _tags_of(g, power)
+	return _group_name(g, tags[tag]) if tags.has(tag) else ""
+
+
 func _group_name(g: Object, handle: int) -> String:
 	return String(g.call("sno_name", 14, handle))
 

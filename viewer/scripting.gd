@@ -17,6 +17,8 @@ const HydraMore := preload("res://viewer/hydra_more.gd")
 const EV_ACTOR_KILLED := 0
 const EV_SPAWNED := 4
 const EV_ACTIVATED := 7
+const EV_TOWN_PORTAL := 18     # Player Town Portal (d3sno cov_enums_core script_event)
+const EV_BOSS_RESET := 52      # Boss Encounter Reset (the same)
 const EV_CONV_STARTED := 9
 const EV_CONV_FINISHED := 10
 const EV_HEART_BEAT := 11
@@ -154,6 +156,58 @@ func entered_area(area: String) -> void:
 			_fire(id, EV_ENTERED_AREA, [id, PLAYER], fits)
 	for cn: String in conductors.keys():
 		_fire_conductor(cn, EV_ENTERED_AREA, [PLAYER], fits)
+
+
+## A user event (27) sent for the hero (EventSend, the town portal's StoneOfRecallUsed): the quests
+## waiting for it, the threads in WaitForUserEvent for it, and the scripts whose message's string hash
+## names it (filter 7); to the actor `to` only, and the scenes, when one is given.
+func user_event(name: String, to := -1.0) -> void:
+	_note("event " + name)
+	quests.happened("event", name)
+	_release("event|" + name.to_lower())
+	var hsh := hash33_ci(name)
+	for id: float in actors.keys():
+		if to >= 0.0 and id != to and not actors[id].has("conductor"):
+			continue
+		if _active(id):
+			_fire(id, EV_USER, [to if to >= 0.0 else id, PLAYER], func(msg: Dictionary) -> bool:
+				for f: Dictionary in msg["filters"]:
+					if int(f["kind"]) == FILTER_STRING_HASH:
+						return String(f["text"]).to_lower() == name.to_lower() or _signed(int(f["value"])) == hsh
+				return false)
+
+
+## The hero began the town portal's cast: Player Town Portal (18) to the scripts and the scenes.
+func town_portal_cast() -> void:
+	_note("town portal")
+	for id: float in actors.keys():
+		if _active(id):
+			_fire(id, EV_TOWN_PORTAL, [id, PLAYER])
+	for cn: String in conductors.keys():
+		_fire_conductor(cn, EV_TOWN_PORTAL, [PLAYER], Callable())
+
+
+## A boss encounter's script (its Reset, Complete or Start: boss_encounters.gd) run at `handler`
+## (OnReset, OnComplete, OnStart) with its players as a table: the hero, the one player.
+func encounter_script(path: String, handler: String) -> void:
+	if path.is_empty() or g == null:
+		return
+	var v := _vm(path)
+	if v.is_empty():
+		return
+	var label := "%s %s" % [path.get_file().get_basename(), handler]
+	_note(label)
+	_run(v["vm"], handler, [_table([PLAYER])], label)
+
+
+## A boss encounter reset (main _boss_reset): Boss Encounter Reset (52) to the scripts and the scenes.
+func boss_encounter_reset() -> void:
+	_note("boss encounter reset")
+	for id: float in actors.keys():
+		if _active(id):
+			_fire(id, EV_BOSS_RESET, [id, PLAYER])
+	for cn: String in conductors.keys():
+		_fire_conductor(cn, EV_BOSS_RESET, [PLAYER], Callable())
 
 
 ## Wakes the threads waiting for `reason` (WaitForUserEvent, WaitForActorKilled).
@@ -425,10 +479,10 @@ func _find_trigger_goals() -> void:
 ## spawner (how the conductor proxies' GenericConductorStartOnActorSpawned starts their scene). Once
 ## per showing. Our choice: those with no range are left out, as they hold the adventure mode's and
 ## the random events' scenes (X1_OpenWorld, bounties), which the story does not play; except, while a
-## boss fight is on in its arena, a conductor proxy whose scene is no such one (Azmodan's fight has
-## no range of its own: main _boss_lock).
+## boss encounter runs in its arena, a conductor proxy whose scene is no such one (Azmodan's fight has
+## no range of its own: main boss_encounter_running).
 func _appear() -> void:
-	var fight: bool = main.call("_boss_lock")
+	var fight: bool = main.call("boss_encounter_running")
 	for id: float in actors.keys():
 		var a: Dictionary = actors[id]
 		var on := _active(id)
@@ -1977,24 +2031,10 @@ func _build_hydra() -> void:
 		var q := _quest(a)
 		return [quests.state.has(q) and int(quests.state[q]) != quests.DONE])
 	h.set_value("EventSend", func(a: Array) -> Array:
-		var name := Lua.to_text(Lua._arg(a, 0))
-		_note("event " + name)
-		quests.happened("event", name)
-		_release("event|" + name.to_lower())  # the threads in WaitForUserEvent for it
-		var hsh := hash33_ci(name)
 		# (name, actor): sent to that actor; its own scripts hear it, and the scenes with it as the one
 		# it is about (Blacksmith_Wife: TRANSFORM to each villager, who turns into a zombie); else to all
 		var target: Variant = Lua._arg(a, 1)
-		var to: float = float(target) if target is float and actors.has(target) else -1.0
-		for id: float in actors.keys():
-			if to >= 0.0 and id != to and not actors[id].has("conductor"):
-				continue
-			if _active(id):
-				_fire(id, EV_USER, [to if to >= 0.0 else id, PLAYER], func(msg: Dictionary) -> bool:
-					for f: Dictionary in msg["filters"]:
-						if int(f["kind"]) == FILTER_STRING_HASH:
-							return String(f["text"]).to_lower() == name.to_lower() or _signed(int(f["value"])) == hsh
-					return false)
+		user_event(Lua.to_text(Lua._arg(a, 0)), float(target) if target is float and actors.has(target) else -1.0)
 		return [])
 	h.set_value("GameFlagSet", func(a: Array) -> Array:
 		var name := Lua.to_text(Lua._arg(a, 0))
@@ -2376,10 +2416,8 @@ func _build_hydra() -> void:
 ## or takes the wrong branch). Ours where the game's own rule is not known to us: one player; a
 ## reference is the name it was given; a world is the world shown.
 func _more_hydra(h: Lua.LuaTable) -> void:
-	h.set_value("BossEncounterGetPlayers", func(_a: Array) -> Array:
-		var list := Lua.LuaTable.new()
-		list.set_value(1.0, PLAYER)
-		return [list])
+	h.set_value("BossEncounterGetPlayers", func(_a: Array) -> Array:  # the running encounter's (main)
+		return [_table(main.call("boss_players"))])
 	h.set_value("GetRandomInt", func(a: Array) -> Array:  # (low, high), both included
 		var lo: Variant = Lua._arg(a, 0)
 		var hi: Variant = Lua._arg(a, 1)

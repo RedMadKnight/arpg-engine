@@ -7926,9 +7926,15 @@ const LevelAreas := preload("res://viewer/level_areas.gd")
 var level_area_cache := {}
 var population_due := {}  # {"world", "areas"} of a world not yet peopled
 var gizmo_spawned := 0     # gizmo location markers the world's level areas made into actors
-const DENSITY_AREA := 10000.0 # ours: walkable square units a density of 1.0 is one pack in
-const POPULATION_PACKS := 60  # ours: at most, a world
-const POPULATION_KEEP := 30.0 # ours: no pack this near the hero's arrival, or another pack
+const DENSITY_SQUARES := 1600.0  # spawnable navigation squares of a scene a density of 1.0 is one pack in
+const NAV_SQUARE := 2.5          # game units: the side of those squares (a scene's navigation grid)
+const SCENE_SQUARES_MOST := 45000  # a scene's squares counted, at most
+const DENSITY_MOST := 10.0       # a group's density, its farming multiplier taken in, at most
+const FARMING_LEVEL := 24        # the monster level from which the farming multipliers count
+const SPOT_TRIES := 60           # tries at a pack's spot before the pack is dropped
+const SPOT_EASY_OUTS := 40       # of which, at most, a square too near the scene's edge tried again
+const SPOT_ROOM := 1.25          # game units: the room a pack's spot needs (the spawn-area test's radius)
+const SPOT_REACH := 25.0         # game units: a free spot looked for this far from the square tried
 const RARE_MINIONS := Vector2i(2, 4) # ours: a rare's minions (the data gives the rare alone)
 const GIZMO_LOCATION_LAST := 101
 
@@ -8071,12 +8077,19 @@ func _make_elite(piece: Node3D, rank: String, rolled: Array, name := "") -> void
 
 
 ## A world's monsters, by its level areas' spawn populations (LevelArea .lvl): each area picks one
-## population by weight, that its spawn groups by type (pick counts), each group by its chance; a group
-## spawns its exact count of packs, or by its density over the walkable ground; a pack is the group's
-## monsters, each a count between its fewest and most, spread around the pack's spot, of its rarity
-## (champions share their affixes; a rare leads minions of its kind; a unique once a world). Only the
-## monster teams' groups whose condition is met (_spawn_condition_met). Ours: the ground a density of
-## 1.0 means a pack in, the spacing, the rare's minions, the seed (the hero, the world and its layout:
+## population by weight, that its spawn groups by type (pick counts) among those whose condition is met
+## (_spawn_condition_met). Then each placed scene, for the level area its ground is in: every density
+## group, by its chance (rolled again in each scene), spawns its density (times the population's
+## farming density multiplier from monster level 24, at most 10) times the scene's spawnable squares
+## over 1600 packs (the whole part, and one more by the fraction); an exact group spawns its count of
+## packs once a world, each in a scene of its level area (the next scenes tried when one has no room).
+## A pack stands at a spot picked in its scene (_pack_spot), or is dropped; it is the group's monsters,
+## each a count between its fewest and most (normal ones times the farming multipliers from level 24),
+## spread around the spot, of its rarity (champions share their affixes; a rare leads minions of its
+## kind; a unique once a world). Ours: only the monster teams' groups; only the ground the hero can
+## reach (the largest walkable area) counted, in a scene's first level area (the squares' own level
+## areas are not read), with no spawn mask beyond the walk flag; the distribution by experience
+## density counted as by density; the rare's minions; the seed (the hero, the world and its layout:
 ## the same packs each time it is built).
 func _populate() -> void:
 	if population_due.is_empty() or walker == null or walk_map == null or menus.call("is_loading"):
@@ -8089,53 +8102,44 @@ func _populate() -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash(String(current_hero.get("id", "")) + String(due["world"]) + "population") \
 			^ int((current_hero.get("dungeons", {}) as Dictionary).get(due["world"], 0))
-	var chosen: Array = []  # [group] of every area
-	var seen := {}  # populations already rolled: areas that share one (by an override) roll it once
+	var by_area := {}  # level area name -> {"population", "groups"}
 	var in_rift := not rift.is_empty() and String(due["world"]) == String(rift["world"])
 	for area: String in ([RIFT_POPULATION_AREA] if in_rift else due["areas"]):
 		var pops: Array = _level_area(g, area, "spawn_override").get("populations", [])
 		if in_rift:  # the dungeon finder's population for this level, by name
 			pops = pops.filter(func(p: Dictionary) -> bool: return String(p["name"]) == String(rift["population"]))
-		if pops.is_empty() or seen.has(pops):
+		if pops.is_empty():
 			continue
-		seen[pops] = true
-		for gr: Dictionary in LevelAreas.pick_groups(rng, LevelAreas.weighted(rng, pops)):
-			if int(gr["team"]) in LevelAreas.TEAM_MONSTERS and _spawn_condition_met(g, int(gr["condition"])) \
-					and (float(gr["chance"]) <= 0.0 or rng.randf() < float(gr["chance"])):
-				chosen.append(gr)
-	if chosen.is_empty():
+		var pop := LevelAreas.weighted(rng, pops).duplicate()
+		pop["groups"] = (pop.get("groups", []) as Array).filter(func(gr: Dictionary) -> bool:  # before the draw
+				return int(gr["team"]) in LevelAreas.TEAM_MONSTERS and _spawn_condition_met(g, int(gr["condition"])))
+		var groups := LevelAreas.pick_groups(rng, pop)
+		if groups.is_empty():
+			continue
+		groups.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return int(a["type"]) > int(b["type"]))  # uniques, rares, champions first
+		by_area[area] = {"population": pop, "groups": groups}
+	if by_area.is_empty():
 		return
-	chosen.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return int(a["type"]) > int(b["type"]))  # uniques, rares, champions first
 	var squares: Array = []
 	for key: Vector2i in walk_map.component:
 		if walk_map.component[key] == walk_map.largest:
 			squares.append(key)
 	if squares.is_empty():
 		return
-	var square := float(walk_map.square)
-	var ground := squares.size() * square * square / maxf(seen.size(), 1.0)
-	if in_rift:  # the level table's spawn density multiplier
-		ground *= maxf(float(rift.get("density", 1.0)), 1.0)
-	var taken: Array = [walker.position]
+	var scenes := _spawn_scenes(squares, String(by_area.keys()[0]), RIFT_POPULATION_AREA if in_rift else "")
+	var farming := monster_level() >= FARMING_LEVEL
+	var share := pow(float(walk_map.square) / NAV_SQUARE, 2.0)  # a walk square in navigation squares
+	var dense := maxf(float(rift.get("density", 1.0)), 1.0) if in_rift else 1.0  # the rift level's spawn density multiplier (ours: on the packs)
+	var spot_rng := RandomNumberGenerator.new()  # the spots' own: picking one does not move the other rolls
+	spot_rng.seed = rng.seed ^ 0x5bd1e995
+	var used := {}  # squares a pack stands on
 	var placed := [0]  # counted from the lambda below (it copies a plain number)
-	var spots := func() -> Vector3:
-		for attempt in 12:
-			var at: Vector3 = walk_map.centre_of(squares[rng.randi_range(0, squares.size() - 1)])
-			var clear := true
-			for p: Vector3 in taken:
-				if Vector2(p.x, p.y).distance_to(Vector2(at.x, at.y)) < POPULATION_KEEP:
-					clear = false
-					break
-			if clear:
-				taken.append(at)
-				return at
-		return Vector3.INF
 	if elites == null:
 		elites = ElitesLib.new(g, name_locale)
 	var made := {ElitesLib.CHAMPION: 0, ElitesLib.RARE: 0}
 	var uniques := {}
 	var packs := [0]
-	var put := func(at: Vector3, item: Dictionary) -> void:
+	var put := func(at: Vector3, item: Dictionary, pop: Dictionary) -> void:
 		var actor := _spawn_item_actor(g, rng, item)
 		if actor.is_empty():
 			return
@@ -8145,6 +8149,9 @@ func _populate() -> void:
 				return
 			uniques[actor] = true
 		var count := rng.randi_range(maxi(int(item["min"]), 1), maxi(maxi(int(item["max"]), int(item["min"])), 1))
+		if farming and rarity == LevelAreas.RARITY_NORMAL and int(item["group"]) == LevelAreas.GROUP_ACTOR:
+			var more := count * _farming(item, "farming_units") * _farming(pop, "farming_units")
+			count = int(more) + (1 if rng.randf() < more - floorf(more) else 0)
 		var rank: String = {LevelAreas.RARITY_CHAMPION: ElitesLib.CHAMPION, LevelAreas.RARITY_RARE: ElitesLib.RARE,
 				LevelAreas.RARITY_MINION: ElitesLib.MINION}.get(rarity, "")
 		if rank == ElitesLib.RARE:
@@ -8171,26 +8178,115 @@ func _populate() -> void:
 				_make_elite(piece, ElitesLib.MINION, [])
 		if rank in [ElitesLib.CHAMPION, ElitesLib.RARE]:
 			made[rank] += 1
-	for gr: Dictionary in chosen:
-		var count := int(gr["exact"])
-		if int(gr["distribution"]) != LevelAreas.DISTRIBUTION_EXACT:
-			var want := float(gr["density"]) * ground / DENSITY_AREA
-			count = int(want) + (1 if rng.randf() < want - floorf(want) else 0)
-		for k in count:
-			if packs[0] >= POPULATION_PACKS and int(gr["distribution"]) != LevelAreas.DISTRIBUTION_EXACT:
-				break  # the density groups stop at our most; exact counts are the data's
-			var at: Vector3 = spots.call()
-			if at == Vector3.INF:
-				break
-			packs[0] += 1
-			pack_count += 1
-			for item: Dictionary in gr["items"]:
-				put.call(at, item)
+	var pack := func(at: Vector3, gr: Dictionary, pop: Dictionary) -> void:
+		packs[0] += 1
+		pack_count += 1
+		for item: Dictionary in gr["items"]:
+			put.call(at, item, pop)
+	for scene: Dictionary in scenes:  # the density groups, scene by scene
+		var area: Dictionary = by_area.get(String(scene["area"]), {})
+		if area.is_empty():
+			continue
+		var pop: Dictionary = area["population"]
+		var ground := mini((scene["squares"] as Array).size(), SCENE_SQUARES_MOST) * share
+		for gr: Dictionary in area["groups"]:
+			if int(gr["distribution"]) == LevelAreas.DISTRIBUTION_EXACT or float(gr["density"]) <= 0.0:
+				continue
+			if float(gr["chance"]) < 1.0 and rng.randf() >= float(gr["chance"]):
+				continue
+			var density := minf(float(gr["density"]) * (_farming(pop, "farming_density") if farming else 1.0), DENSITY_MOST)
+			var want := density * ground / DENSITY_SQUARES * dense
+			for k in int(want) + (1 if rng.randf() < want - floorf(want) else 0):
+				var at := _pack_spot(spot_rng, scene, used)
+				if at != Vector3.INF:  # no room: the pack is dropped
+					pack.call(at, gr, pop)
+	for area_name: String in by_area:  # the exact groups, once a world
+		var mine := scenes.filter(func(sc: Dictionary) -> bool: return String(sc["area"]) == area_name)
+		if mine.is_empty():
+			continue
+		var pop: Dictionary = by_area[area_name]["population"]
+		for gr: Dictionary in by_area[area_name]["groups"]:
+			if int(gr["distribution"]) != LevelAreas.DISTRIBUTION_EXACT:
+				continue
+			if float(gr["chance"]) < 1.0 and rng.randf() >= float(gr["chance"]):
+				continue
+			for k in maxi(int(gr["exact"]), 0):
+				var first := rng.randi_range(0, mine.size() - 1)
+				for j in mine.size():  # a scene with no room: the next ones of its level area
+					var at := _pack_spot(spot_rng, mine[(first + j) % mine.size()], used)
+					if at != Vector3.INF:
+						pack.call(at, gr, pop)
+						break
 	_place_shrines_unless_gizmos(rng, squares)
 	if OS.has_environment("PROBE_POPULATION"):
-		print("POPULATION ground=%d groups=%d packs=%d" % [ground, chosen.size(), packs[0]])
+		print("POPULATION squares=%d scenes=%d areas=%d packs=%d" % [squares.size(), scenes.size(), by_area.size(), packs[0]])
 	_viewer_status("%d monsters in %d packs (%d champion, %d rare; the level areas' populations)" % [placed[0], packs[0],
 			made[ElitesLib.CHAMPION], made[ElitesLib.RARE]])
+
+
+## A population's or a spawn item's farming multiplier (`key`); 1 when the data gives none (ours).
+static func _farming(d: Dictionary, key: String) -> float:
+	var v := float(d.get(key, 1.0))
+	return v if v > 0.0 else 1.0
+
+
+## The ground each placed scene gives its level area's packs: the squares of `squares` (the walkable
+## ground counted) within the scene's bounds, a square in the first scene's whose bounds hold it (as
+## area_at), and the scene's first level area (`only` instead, when given). [{"area", "box",
+## "squares"}]; one scene of all the squares, of `fallback`'s area, when no scene has bounds.
+func _spawn_scenes(squares: Array, fallback: String, only := "") -> Array:
+	var walkable := {}
+	for key: Vector2i in squares:
+		walkable[key] = true
+	var claimed := {}
+	var out: Array = []
+	for e: Array in area_boxes:
+		var b: AABB = e[0]
+		var lo := walk_map.cell_of(b.position)
+		var hi := walk_map.cell_of(b.end)
+		var mine: Array = []
+		for y in range(lo.y, hi.y + 1):
+			for x in range(lo.x, hi.x + 1):
+				var key := Vector2i(x, y)
+				if not walkable.has(key) or claimed.has(key):
+					continue
+				var c := walk_map.centre_of(key)
+				if c.x >= b.position.x and c.x <= b.end.x and c.y >= b.position.y and c.y <= b.end.y:
+					claimed[key] = true
+					mine.append(key)
+		if not mine.is_empty():
+			out.append({"area": only if not only.is_empty() else String(e[1]).get_file().get_basename(),
+					"box": b, "squares": mine})
+	if out.is_empty():
+		out.append({"area": only if not only.is_empty() else fallback, "box": AABB(), "squares": squares})
+	return out
+
+
+## A pack's spot in a scene, as the game picks it: up to SPOT_TRIES tries, each a spawnable square
+## of the scene at random; one whose centre has not SPOT_ROOM of room inside the scene's bounds is an
+## easy out, tried again (SPOT_EASY_OUTS of them at most); else a free walkable square within
+## SPOT_REACH of it (ours: of the walk grid, not one another pack stands on) is the spot.
+## Vector3.INF when none is found.
+func _pack_spot(rng: RandomNumberGenerator, scene: Dictionary, used: Dictionary) -> Vector3:
+	var list: Array = scene["squares"]
+	var b: AABB = scene["box"]
+	var bounded := b.size.x > 0.0 and b.size.y > 0.0
+	var reach := maxi(1, ceili(SPOT_REACH / float(walk_map.square)))
+	var easy := 0
+	var tries := 0
+	while tries < SPOT_TRIES and not list.is_empty():
+		var at := walk_map.centre_of(list[rng.randi_range(0, list.size() - 1)])
+		if bounded and (at.x - SPOT_ROOM < b.position.x or at.x + SPOT_ROOM > b.end.x
+				or at.y - SPOT_ROOM < b.position.y or at.y + SPOT_ROOM > b.end.y):
+			if easy < SPOT_EASY_OUTS:
+				easy += 1
+				continue
+		tries += 1
+		var key := walk_map.nearest_walkable(at, reach)
+		if walk_map.is_open(key) and not used.has(key):
+			used[key] = true
+			return walk_map.centre_of(key)
+	return Vector3.INF
 
 
 ## Whether a level area's spawn condition (Condition .cnd; 0 or -1: none) holds: the game is in story

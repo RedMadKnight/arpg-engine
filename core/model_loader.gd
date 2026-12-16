@@ -113,7 +113,8 @@ static func bind_animations_from(source: Node, player_root: Node, skeleton: Skel
 		bones[joint_key(skeleton.get_bone_name(i))] = skeleton.get_bone_name(i)
 	var skeleton_path := String(player_root.get_path_to(skeleton))
 	var unbound := {}
-	var skinned := skinned_bones(player_root, skeleton)
+	# read only when a track asks (reparent_tracks): reading the meshes' bone weights is the slow part
+	var skinned := func() -> Dictionary: return skinned_bones(player_root, skeleton)
 	for player: AnimationPlayer in find_all(source, "AnimationPlayer"):
 		for anim_name in player.get_animation_list():
 			var anim := player.get_animation(anim_name)
@@ -188,9 +189,10 @@ static func skinned_bones(root: Node, skeleton: Skeleton3D) -> Dictionary:
 ## relative to that ancestor and turned into keys relative to its parent, frame by frame,
 ## through the animated bones between. Only bones in `skinned` (see skinned_bones) are
 ## changed: helper bones without vertices, such as weapon mounts, carry large
-## translations of their own, some by chance near an ancestor's offset. Returns the
+## translations of their own, some by chance near an ancestor's offset (`skinned`: those bones,
+## or a Callable that reads them, called only when a bone is far from its rest). Returns the
 ## names of the bones changed.
-static func reparent_tracks(anim: Animation, skeleton: Skeleton3D, skinned: Dictionary) -> Array:
+static func reparent_tracks(anim: Animation, skeleton: Skeleton3D, skinned: Variant) -> Array:
 	var tracks := {}  # bone index -> {track type: track}
 	for t in anim.get_track_count():
 		var bone := skeleton.find_bone(String(anim.track_get_path(t).get_subname(0)))
@@ -202,7 +204,7 @@ static func reparent_tracks(anim: Animation, skeleton: Skeleton3D, skinned: Dict
 	for bone: int in tracks:
 		var pos_track: int = tracks[bone].get(Animation.TYPE_POSITION_3D, -1)
 		var parent := skeleton.get_bone_parent(bone)
-		if pos_track < 0 or parent < 0 or not skinned.has(bone) or anim.track_get_key_count(pos_track) == 0:
+		if pos_track < 0 or parent < 0 or anim.track_get_key_count(pos_track) == 0:
 			continue
 		var mean := Vector3.ZERO
 		for k in anim.track_get_key_count(pos_track):
@@ -210,6 +212,10 @@ static func reparent_tracks(anim: Animation, skeleton: Skeleton3D, skinned: Dict
 		mean /= anim.track_get_key_count(pos_track)
 		var from_parent := mean.distance_to(skeleton.get_bone_rest(bone).origin)
 		if from_parent < REST_FAR:
+			continue
+		if skinned is Callable:
+			skinned = (skinned as Callable).call()  # (a Callable: read when first needed)
+		if not (skinned as Dictionary).has(bone):
 			continue
 		var chain := [parent]  # the bones between the ancestor and the bone, top first
 		var ancestor := skeleton.get_bone_parent(parent)

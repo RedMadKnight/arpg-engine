@@ -13195,10 +13195,10 @@ func _monster_shot(piece: Node3D, power: String, reach := RANGED_REACH) -> void:
 	var to := walker.position + Vector3(0, 0, PROJECTILE_HEIGHT)
 	var walled := false
 	if walk_map != null:
-		var reach: float = walk_map.missile_reach(from, to)
+		var clear: float = walk_map.missile_reach(from, to)
 		var whole := Vector2(to.x - from.x, to.y - from.y).length()
-		if reach < whole - walk_map.square:
-			to = from.lerp(to, reach / whole)
+		if clear < whole - walk_map.square:
+			to = from.lerp(to, clear / whole)
 			walled = true
 	var node: Node3D = effect_at(String(looks["projectile"]), from, atan2(to.y - from.y, to.x - from.x)) \
 			if looks.has("projectile") else null

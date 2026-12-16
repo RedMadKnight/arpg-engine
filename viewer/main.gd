@@ -16661,7 +16661,7 @@ func _checkpoint_spot() -> Vector3:
 	for i in range(reached_waypoints.size() - 1, -1, -1):
 		var area := String(reached_waypoints[i])
 		if here_waypoints.has(area):
-			return here_waypoints[area] + WAYPOINT_ARRIVAL
+			return here_waypoints[area]  # on its marker (P2 48)
 	return hero_spawn
 
 

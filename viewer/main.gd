@@ -8321,16 +8321,21 @@ func _drop_power_globe(g: Object) -> void:
 	if drops.size() <= before:
 		return
 	var piece: Node3D = drops.back()
-	get_tree().create_timer(GLORY_AUTO_AFTER).timeout.connect(func() -> void:
-		if is_instance_valid(piece) and drops.has(piece) and walker != null and not hero_dead and not hero_is_ghost() \
-				and _flat_distance(piece.position, walker.position) <= minf(GLORY_AUTO_REACH,
-						global_value("base_gold_pickup_radius", GOLD_REACH))):
-			_take(piece))
+	get_tree().create_timer(GLORY_AUTO_AFTER).timeout.connect(_glory_globe_auto.bind(piece))
 	get_tree().create_timer(GLORY_GLOBE_LIFE).timeout.connect(func() -> void:
 		if is_instance_valid(piece) and drops.has(piece):  # not taken in time: gone
 			drops.erase(piece)
 			world_actors.erase(piece)
 			piece.queue_free())
+
+
+## GLORY_AUTO_AFTER after it lands, a power globe still lying goes to a living hero within reach.
+func _glory_globe_auto(piece: Node3D) -> void:
+	if not is_instance_valid(piece) or not drops.has(piece) or walker == null or hero_dead or hero_is_ghost():
+		return
+	var reach := minf(GLORY_AUTO_REACH, global_value("base_gold_pickup_radius", GOLD_REACH))
+	if _flat_distance(piece.position, walker.position) <= reach:
+		_take(piece)
 
 
 ## A power globe taken: Nephalem Glory started on the hero, or a running one lengthened.

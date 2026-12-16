@@ -10377,10 +10377,21 @@ func _vendor_treasure(actor: String) -> String:
 ## does (meta "follow"); spoken to again in town they leave. The hireling spoken to opens its gear
 ## (follower_panel.gd), where it can be sent away too. The one hired and each follower's gear are kept
 ## with the hero; the hired one comes along into every world. Its blows: its own weapon's damage
-## (with the gear's flat bonus) when it has one, scaled by its gear's main attribute as the hero's
-## damage is; else COMPANION_SHARE of the hero's.
+## (with the gear's flat bonus) when it has one, scaled by its main attribute as the hero's damage is;
+## else COMPANION_SHARE of the hero's.
+## The game's rules (D3_opis braki 50): a follower is hired only by a hero alone, not in a greater
+## rift, not in a boss encounter. Its level is the hero's; its attributes are the Hirelings table's
+## base Str/Dex/Int/Vit of its class (GameBalance type 4) plus the Experience rows' follower awards of
+## each level reached (row offset 0x12C, by class 1 Templar, 2 Scoundrel, 3 Enchantress), plus its
+## gear's attributes times the globals' hireling core attribute bonus multiplier; its main attribute is
+## the table's primary damage attribute (as the heroes': 0 Str, 1 Dex, 2 Int). Ours: the award row
+## is the level reached (2 .. the hero's); no crit, no skills, no damage absorb (it is never hit), no
+## headstone or revive, no Magic Find or experience share to the hero.
 const FOLLOWERS := {"Templar": "Hireling_Templar", "Scoundrel": "Hireling_Scoundrel",
 		"Enchantress": "Hireling_Enchantress"}
+const FOLLOWER_CLASS := {"Templar": 1, "Scoundrel": 2, "Enchantress": 3}  # gHirelingClass
+const HIRELINGS_TABLE := "GameBalance\\Hirelings.gam"
+var hireling_rows: Array = []  # the Hirelings table's rows, read once
 var follower_kind := ""         # the FOLLOWERS key hired, "" for none (saved: hero "follower")
 var follower_piece: Node3D = null
 
@@ -10400,6 +10411,9 @@ func _hire_by(piece: Node3D) -> bool:
 		return true
 	if not FOLLOWERS.has(who):
 		return false
+	if in_greater_rift() or boss_encounter_running():  # the game hires none there
+		_status(_word("You cannot hire a follower right now."))
+		return true
 	if is_instance_valid(follower_piece):
 		_gone_follower()
 	follower_kind = who
@@ -10420,9 +10434,47 @@ func _follower_hit() -> float:
 		var s: Dictionary = loot.call("item_stats", it) if loot != null else {}
 		for k: String in s:
 			stats[k] = LootLib.add_stat(stats, k, float(s[k]))
-	var main_stat := float(stats.get(String(hero_stats.get("primary", "")), 0.0))
+	var own := _follower_attributes(stats)
+	var main_stat := float(own.get(String(own.get("primary", "")), 0.0))
 	var hit := randf_range(float(w["damage_min"]), float(w["damage_min"]) + float(w.get("damage_delta", 0.0)))
 	return (hit + float(stats.get("damage_bonus", 0.0))) * (1.0 + main_stat / 100.0)
+
+
+## The hired follower's attributes: {strength, dexterity, intelligence, vitality, primary}, from the
+## Hirelings table, the level awards up to the hero's level and `gear` (its items' stats) times the
+## globals' core attribute multiplier (1 when the globals are not read; ours).
+func _follower_attributes(gear: Dictionary) -> Dictionary:
+	var cls := int(FOLLOWER_CLASS.get(follower_kind, 0))
+	var row := _hireling_row(cls)
+	var base: PackedFloat32Array = row.get("stats", PackedFloat32Array([0.0, 0.0, 0.0, 0.0]))
+	var share := global_value("hireling_core_attribute_multiplier", 1.0)
+	var out := {"primary": LootLib.STAT_NAMES[clampi(int(row.get("primary_attribute", 0)), 0, 2)]}
+	var table: Array = loot.get("experience") if loot != null else []
+	for k in 4:
+		var v: float = base[k] if k < base.size() else 0.0
+		for level in range(2, mini(hero_level, table.size()) + 1):  # each level-up's award
+			var awards: Array = (table[level - 1] as Dictionary).get("hireling_stats", [])
+			if cls < awards.size():
+				v += float((awards[cls] as PackedInt32Array)[k])
+		out[LootLib.STAT_NAMES[k]] = v + float(gear.get(LootLib.STAT_NAMES[k], 0.0)) * share
+	return out
+
+
+## A follower class's Hirelings row (1 Templar, 2 Scoundrel, 3 Enchantress; by the table's order
+## after its "none" row, else by name), {} without the table.
+func _hireling_row(cls: int) -> Dictionary:
+	var g := _native_game()
+	if hireling_rows.is_empty() and g != null:
+		var files: Array = [HIRELINGS_TABLE] if g.call("has", HIRELINGS_TABLE) \
+				else Array(g.call("list", "GameBalance" + char(92) + "*Hireling*.gam"))
+		for f: String in files:
+			hireling_rows = (g.call("balance_info", f) as Dictionary).get("hirelings", [])
+			if not hireling_rows.is_empty():
+				break
+	for r: Dictionary in hireling_rows:
+		if String(r.get("name", "")).to_lower().contains(follower_kind.to_lower()) and not follower_kind.is_empty():
+			return r
+	return hireling_rows[cls] if cls >= 0 and cls < hireling_rows.size() else {}
 
 
 func _follower_name(kind: String) -> String:

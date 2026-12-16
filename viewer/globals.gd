@@ -28,6 +28,10 @@ const DEFINITION := {
 	"massacre_xp_bonus_3": [940, true], "massacre_xp_bonus_4": [944, true], "massacre_xp_bonus_5": [948, true],
 	"massacre_xp_bonus_6": [952, true], "massacre_xp_bonus_7": [956, true], "massacre_xp_bonus_8": [960, true],
 	"massacre_xp_bonus_9": [964, true],
+	# trash to gold, the gold piles' scalar and the label drops' class targeting (flGreyToGoldConversion
+	# Chance, flGoldReductionScalar, flTargetedClassItemChance)
+	"grey_to_gold_chance": [856, true], "gold_reduction_scalar": [860, true],
+	"targeted_class_item_chance": [864, true],
 }
 ## GlobalServerData: name -> [offset, is a float]
 const SERVER := {
@@ -36,7 +40,7 @@ const SERVER := {
 	"durability_loss_frequency": [380, true], "player_resurrection_timer": [384, true],
 	"hireling_resurrection_timer": [388, true], "player_ghost_duration": [392, true],
 	"health_globe_drop_distance": [448, true], "health_shrine_convert_chance": [456, true],
-	"base_gold_pickup_radius": [684, true], "cooldown_minimum": [696, true],
+	"base_gold_pickup_radius": [684, true], "vacuum_pickup_radius": [688, true], "cooldown_minimum": [696, true],
 	# flAttackSpeedItemPercentCap (a percent) and flMovementScalarCap (d3sno f62_layouts, switch)
 	"attack_speed_item_cap": [692, true], "movement_scalar_cap": [712, true],
 	"minutes_to_reroll_vendor": [604, false], "base_globe_drop_chance": [608, true],
@@ -51,6 +55,10 @@ const SERVER := {
 	# the legendary pity timer: the hours before it starts and its chance per hour after (just before
 	# the legendary chance multipliers at 512; 1.0 and 0.3 in the Switch data)
 	"unlucky_min_hours": [504, true], "unlucky_chance_per_hour": [508, true],
+	# smart loot: the targeted legendary chance's base, its increment and the increment's random extra
+	# (whole percents; nTargetedLegendaryDropChanceBase / Increment / IncrementDelta)
+	"targeted_legendary_base": [468, false], "targeted_legendary_increment": [472, false],
+	"targeted_legendary_delta": [476, false],
 }
 const ANCIENT_CHANCES := 13  # arAncientLegendaryChance at 764: 2% rising to 10% (by difficulty, our reading)
 
@@ -69,7 +77,10 @@ static func read(bytes: PackedByteArray) -> Dictionary:
 	var params: Array = []
 	for d in DIFFICULTY_PARAMS:
 		var p := at + 32 + DIFFICULTY_STRIDE * d
-		params.append({"elite_hp": bytes.decode_float(p + 32), "unique_boss_hp": bytes.decode_float(p + 36)})
+		# and the trash items' chances to turn to gold, white, magic and rare (flTrashItemConvertChance*)
+		params.append({"elite_hp": bytes.decode_float(p + 32), "unique_boss_hp": bytes.decode_float(p + 36),
+				"trash_white": bytes.decode_float(p + 40), "trash_magic": bytes.decode_float(p + 44),
+				"trash_rare": bytes.decode_float(p + 48)})
 	out["difficulty_params"] = params
 	var legendary: Array = []
 	for d in LEGENDARY_MULTIPLIERS:

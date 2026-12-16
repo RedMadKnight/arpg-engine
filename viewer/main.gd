@@ -168,6 +168,8 @@ const GHOST_SEEN := 0.45           # how much of the hero shows while a ghost (o
 var hero_ghost_until := 0.0        # after rising, a ghost until then (_now): not hurt, not noticed
 var hero_chill_until := 0.0  # a cold blow's chill on the hero ends then (_now)
 var blow_spends := false     # the hero's last blow was a skill that costs (a spender: globe chance)
+var blow_cast := 0            # the power use the hero's last blow came from (one globe per use)
+var globe_cast := -1          # the power use that last dropped a health globe
 var blow_primary := false    # the hero's last blow was a swing or a primary skill (legendary gem 013)
 var hero_dead := false
 var hero_spawn := Vector3.ZERO
@@ -4166,6 +4168,7 @@ func _start_channel(slot: int, power: String, key: StringName) -> void:
 			"fx": effect_groups.call("hero_cast", power, walker, _hero_female()) if effect_groups != null else []}
 	blow_skill = power
 	blow_spends = true
+	blow_cast += 1  # a channel: one use (ours)
 	blow_primary = _is_primary(power)
 	_status(_skill_name(power))
 
@@ -4492,6 +4495,7 @@ func _skill_lands(power: String, name: String, aim := Vector3(NAN, 0, 0), reach 
 	_new_blow(power)
 	blow_skill = power
 	blow_spends = g != null and SkillsLib.value(g, power, SkillsLib.TAG_COST, 1, []) > 0.0  # a spender (globes)
+	blow_cast += 1
 	blow_primary = _is_primary(power)
 	var share := _skill_share(g, power)
 	var kind := _skill_kind(g, power)
@@ -6144,6 +6148,7 @@ func _swing_lands() -> void:
 	_new_blow("")
 	blow_skill = ""
 	blow_spends = false
+	blow_cast += 1
 	blow_primary = true
 	var hit := _strike(_weapon_hit())
 	if hit > 0 and current_hero.is_empty():  # the viewer's count; a game says nothing
@@ -7419,9 +7424,13 @@ func _hero_progress(g: Object, full: bool) -> void:
 	hero_stats["crit_cap"] = maxf(float(cls.get("crit_percent_cap", 1.0)), 0.0) if cls.has("crit_percent_cap") else 1.0
 	hero_stats["crit_damage_cap"] = float(cls.get("crit_damage_cap", 0.0))
 	loot.set("rift_best", int(current_hero.get("rift_best", 0)))  # primal ancients from its tier on
+	loot.set("hardcore", hero_hardcore())  # hardcore-only legendaries
+	# smart loot's Targeted_Legendary_Chance, kept with the hero (-1: none yet; _drop_treasure keeps it)
+	loot.set("targeted_legendary", int(current_hero.get("targeted_legendary", -1)))
 	loot.set("player", {"class": (loot.get("heroes") as Array).find(cls), "level": hero_level,
 			"female": player_choice.to_lower().contains("female")})
 	life_max = float(hero_stats.get("life", 100.0)) * (1.0 + float(gear_stats().get("life_percent", 0.0)))
+	pickup_bonus = float(gear_stats().get("pickup_radius", 0.0))  # Gold_PickUp_Radius (_take_gold_near)
 	if full:
 		life = life_max
 	life = minf(life, life_max)
@@ -7474,35 +7483,52 @@ func _reward(g: Object, piece: Node3D) -> void:
 		_gain_xp(g, gem_xp)
 	if shrines != null:
 		shrines.call("killed", piece)  # Hoarder
-	var special := rank in [ElitesLib.BOSS, ElitesLib.UNIQUE, ElitesLib.CHAMPION, ElitesLib.RARE, ElitesLib.MINION]
-	var globe := global_value("special_monster_globe_drop_chance", 1.0) if special \
-			else global_value("base_globe_drop_chance", GLOBE_CHANCE)
-	if blow_spends:  # killed by a skill that costs: the spender's chance too
-		globe = 1.0 - (1.0 - globe) * (1.0 - global_value("spender_globe_drop_chance", 0.0))
-	if piece.get_meta("overkill", false):  # killed by far more than its life: the overkill chance too
-		globe = 1.0 - (1.0 - globe) * (1.0 - global_value("overkill_globe_drop_chance", 0.0))
-	if randf() < globe:
-		_drop_globe(g, piece.position)
+	_health_drop(g, piece, rank)
 	var mon := String((g.call("actor_info", String(piece.get_meta("actor", ""))) as Dictionary).get("monster", ""))
 	var m: Dictionary = g.call("monster_info", mon) if not mon.is_empty() and g.call("has", mon) else {}
 	var treasure: Array = m.get("treasure", [])
-	# a boss's or unique's first kill by this hero: its First Kill treasure too (kept with the hero)
-	if rank in [ElitesLib.BOSS, ElitesLib.UNIQUE] and not treasure.is_empty() and not String(treasure[0]).is_empty():
+	# the treasure class: a rare's, a champion's (its light one while others of its pack live), the
+	# normal one for the rest (a rare's minion, a unique, a boss)
+	var which := int(ElitesLib.TREASURE.get(rank, 1))
+	if rank == ElitesLib.CHAMPION and not _last_champion(piece):
+		which = ElitesLib.TREASURE_CHAMPION_LIGHT
+	# a story boss's first kill on this difficulty, in story mode: its First Kill treasure instead
+	# (kept with the hero as "<monster>@<difficulty>"; an older hero's plain entries say no difficulty
+	# and are not counted: ours)
+	if not adventure_mode and _first_kill_boss(mon) and not treasure.is_empty() and not String(treasure[0]).is_empty():
 		var firsts: Dictionary = current_hero.get("first_kills", {})
-		if not firsts.has(mon):
-			firsts[mon] = true
+		var key := "%s@%d" % [mon, difficulty]
+		if not firsts.has(key):
+			firsts[key] = true
 			current_hero["first_kills"] = firsts
-			_drop_treasure(g, String(treasure[0]), piece.position)
+			which = 0
+			if not current_hero.is_empty():
+				_save_hero()
 	if rank in [ElitesLib.BOSS, ElitesLib.UNIQUE]:
 		_viewer_status("%s: killed" % _creature_name(piece))
 	if rank in [ElitesLib.BOSS, ElitesLib.UNIQUE, ElitesLib.CHAMPION, ElitesLib.RARE] and audio != null:
 		audio.call("play_sound", ELITE_KILLED)  # the game's sound for an elite killed
-	var which := int(ElitesLib.TREASURE.get(rank, 1))
 	if treasure.size() <= which or String(treasure[which]).is_empty():
 		which = 1
 	if treasure.size() < 2 or String(treasure[which]).is_empty():
 		return
-	_drop_treasure(g, String(treasure[which]), piece.position)
+	var no_drop := float(_monster_spawns(g, String(piece.get_meta("actor", ""))).get("no_drop_scale", 1.0))
+	_drop_treasure(g, String(treasure[which]), piece.position, no_drop,
+			not (rank in [ElitesLib.CHAMPION, ElitesLib.RARE, ElitesLib.UNIQUE, ElitesLib.BOSS]))
+
+
+## The story bosses whose first kill drops their monster file's First Kill treasure class (the game's
+## list: the Skeleton King, the Butcher, Belial, Azmodan, Diablo, the Wretched Queen, the Spider Queen,
+## Maghda, Zoltun Kulle, Gluttony, the Siegebreaker, Cydaea, Despair, Izual, the Unburied, Malthael,
+## Greed, Adria, Urzael), as words in their monster files' names (ours: the names read as the files').
+const FIRST_KILL_BOSSES := ["skeletonking", "butcher", "belial", "azmodan", "diablo", "wretchedqueen",
+		"spiderqueen", "maghda", "zoltunkulle", "gluttony", "siegebreaker", "mistressofpain", "cydaea",
+		"despair", "izual", "unburied", "malthael", "greed", "adria", "urzael"]
+
+
+func _first_kill_boss(mon: String) -> bool:
+	var name := mon.get_file().get_basename().to_lower()
+	return FIRST_KILL_BOSSES.any(func(w: String) -> bool: return name.contains(w))
 
 
 ## The experience a kill gives the hero, in the game's order: the monster level table's experience at
@@ -7630,7 +7656,10 @@ func _gain_xp(g: Object, amount: int) -> void:
 
 
 ## A treasure class rolled (with the hero's gold find) and dropped around `at` DROP_DELAY later.
-func _drop_treasure(g: Object, tc: String, at: Vector3) -> void:
+## `no_drop`: the monster file's no-drop scale (loot.gd roll); `trash`: a kill that is no elite, unique
+## or boss, whose white, blue and yellow wearables may turn to gold (_trash_gold). Every gold pile is
+## then times the globals' gold reduction scalar (when below 1), one of 0 left out.
+func _drop_treasure(g: Object, tc: String, at: Vector3, no_drop := 1.0, trash := false) -> void:
 	var hard := _difficulty_row()
 	# Magic_Find_Total: the difficulty's (a greater rift's tier's) plus gear and paragon at most 3.0
 	loot.set("magic_find", float(hard.get("magic_find", 0.0)) + minf(float(gear_stats().get("magic_find", 0.0)), 3.0))
@@ -7638,18 +7667,51 @@ func _drop_treasure(g: Object, tc: String, at: Vector3) -> void:
 	loot.set("in_rift", not rift.is_empty() and String(current_hero.get("world", "")) == String(rift.get("world", "")))
 	loot.set("rift_legendary_bonus", float(hard.get("legendary_bonus", 0.0)) if in_greater_rift() else -1.0)
 	loot.set("rift_ancient_chance", float(hard.get("ancient_chance", 0.0)) if in_greater_rift() else -1.0)
-	var found: Array = loot.call("roll", tc, monster_level(),
-			float(hard.get("gold_find", 0.0)) + float(gear_stats().get("gold_find", 0.0))
-			+ (float(shrines.call("gold_find")) if shrines != null else 0.0))  # Fortune
+	# Gold_Find_Total: ((1 + the gear's and paragon's + Fortune's) x (1 + the difficulty's)) - 1; in a
+	# greater rift its tier's added instead
+	var own_find := float(gear_stats().get("gold_find", 0.0)) + (float(shrines.call("gold_find")) if shrines != null else 0.0)
+	var find: float = own_find + float(hard.get("gold_find", 0.0)) if in_greater_rift() \
+			else (1.0 + own_find) * (1.0 + float(hard.get("gold_find", 0.0))) - 1.0
+	var found: Array = loot.call("roll", tc, monster_level(), find, no_drop)
+	if not current_hero.is_empty() and int(loot.get("targeted_legendary")) >= 0:  # smart loot's chance, saved
+		current_hero["targeted_legendary"] = int(loot.get("targeted_legendary"))
 	for d: Dictionary in found:  # a wearable item's quality and affixes rolled (loot.gd enchant)
 		if d.has("item"):
 			d["item"] = loot.call("enchant", d["item"], monster_level(), int(d.get("quality_class", -1)))
 			if int(d["item"].get("quality", 0)) == 3:  # a legendary falls unidentified
 				d["item"] = (d["item"] as Dictionary).duplicate()
 				d["item"]["unidentified"] = 1
+			var worth := _trash_gold(d["item"]) if trash else 0
+			if worth > 0:
+				d.erase("item")
+				d["gold"] = worth
+	var gold_scalar := float(game_globals().get("gold_reduction_scalar", 1.0))
+	for d: Dictionary in found:
+		if d.has("gold") and gold_scalar > 0.0 and gold_scalar < 1.0:
+			d["gold"] = int(round(int(d["gold"]) * gold_scalar))
+	found = found.filter(func(d: Dictionary) -> bool: return not d.has("gold") or int(d["gold"]) > 0)
 	get_tree().create_timer(DROP_DELAY).timeout.connect(func() -> void:
 		for d: Dictionary in found:
 			_drop(g, d, at))
+
+
+## Trash to gold: a white, magic or rare wearable from a kill that is no elite (not legendary, not
+## flagged CannotBeSold, item flag 6) turns into a gold pile worth its Cost, at the globals' chance for
+## the difficulty and its quality (white 0: the grey-to-gold chance); 0 when it stays an item. Ours:
+## wearables stand for the game's list (not a gem, potion, utility, crafting material, plan or ornament).
+const ITEM_CANNOT_BE_SOLD := 1 << 6
+
+
+func _trash_gold(item: Dictionary) -> int:
+	if loot == null or LootLib.is_legendary(item) or not loot.call("wearable", item) \
+			or int(item.get("flags", 0)) & ITEM_CANNOT_BE_SOLD:
+		return 0
+	var params: Dictionary = GlobalsLib.by_difficulty(game_globals().get("difficulty_params", []), difficulty, {})
+	var quality := clampi(int(item.get("quality", 0)), 0, 2)
+	var chance := float(params.get(["trash_white", "trash_magic", "trash_rare"][quality], 0.0))
+	if quality == 0 and chance <= 0.0:
+		chance = float(game_globals().get("grey_to_gold_chance", 0.0))
+	return maxi(0, int(item.get("cost", 0))) if randf() < chance else 0
 
 
 ## The class's own line (`stem` + class + M/F: D_Hero_LevelUp_BarbM), when the game has it.
@@ -7711,8 +7773,9 @@ func _type_name(item: Dictionary) -> String:
 	return own
 
 
-## A drop lying near `at`: the item's (or gold's) actor, with its name over it.
-func _drop(g: Object, d: Dictionary, at: Vector3) -> void:
+## A drop lying near `at` (0.5 to `spread` away; 0: at it): the item's (or gold's) actor, with its
+## name over it.
+func _drop(g: Object, d: Dictionary, at: Vector3, spread := DROP_SPREAD) -> void:
 	if walker == null or not is_instance_valid(walker):
 		return
 	var it: Dictionary = d.get("item", {})
@@ -7737,7 +7800,7 @@ func _drop(g: Object, d: Dictionary, at: Vector3) -> void:
 		box.mesh = mesh
 		piece.add_child(box)
 	var turn := randf() * TAU
-	var spot := at + Vector3(cos(turn), sin(turn), 0.0) * randf_range(0.5, DROP_SPREAD)
+	var spot := at + Vector3(cos(turn), sin(turn), 0.0) * (randf_range(0.5, spread) if spread > 0.0 else 0.0)
 	var z := at.z
 	if walk_map != null and not walk_map.is_empty():  # on open ground the hero can walk to
 		var hero_cell: Vector2i = walk_map.nearest_walkable(walker.position)
@@ -7864,24 +7927,81 @@ func _fly_drop(piece: Node3D, from: Vector3) -> void:
 				sfx.call("play_at", "Sound" + char(92) + "INV_Gold.snd" if (piece.get_meta("loot") as Dictionary).has("gold") else "", piece.global_position))
 
 
-## Gold and health globes lying within GOLD_REACH of the hero are taken.
+## Auto pickup: what is walked over is taken (_auto_pick) within the globals' base gold pickup radius
+## (GOLD_REACH when not read) plus the gear's Gold_PickUp_Radius. A pickup that fails (a full bag, a
+## currency at its limit) says so once, until the hero has gone out of reach of it. Ours: no pickup
+## along a dash's path, no pets taking gold, no glyph ignoring the bonus radius.
+var pickup_bonus := 0.0  # the gear's Gold_PickUp_Radius (_hero_progress)
+
+
 func _take_gold_near() -> void:
 	if walker == null or hero_dead or drops.is_empty():
 		return
+	var reach := global_value("base_gold_pickup_radius", GOLD_REACH) + pickup_bonus
 	for piece: Node3D in drops.duplicate():
 		if not is_instance_valid(piece):
 			continue
 		var d: Dictionary = piece.get_meta("loot")
-		if (d.has("gold") or d.has("globe") or d.has("shards") or (d.has("power_globe") and not hero_is_ghost())) \
-				and _flat_distance(piece.position, walker.position) < global_value("base_gold_pickup_radius", GOLD_REACH):
-			_take(piece)
+		if not (_auto_pick(d) or (d.has("power_globe") and not hero_is_ghost())):
+			continue
+		if _flat_distance(piece.position, walker.position) < reach:
+			_take(piece, true)
+		elif piece.has_meta("pick_failed"):
+			piece.remove_meta("pick_failed")
 
 
-## A health globe (the game's HealthGlobe1 item and its HealthGlobe actor) falling where a foe died,
-## DROP_DELAY later: by the globals' chances (globals.glo: 1% from a foe, 10% from a special one: an
-## elite, a unique, a boss); walked over, it heals GLOBE_HEAL of the hero's life. The healing is ours,
-## and GLOBE_CHANCE when the globals are not read.
+## Whether walking over a drop takes it: gold, a health globe, a currency item whose CurrencyConversions
+## row has its auto pickup flag (Blood Shards too when the table is not read), a health potion that is
+## not legendary; never one the hero dropped from its bag (No_AutoPickup: "no_auto").
+func _auto_pick(d: Dictionary) -> bool:
+	if d.get("no_auto", false):
+		return false
+	if d.has("gold") or d.has("globe"):
+		return true
+	var it: Dictionary = d.get("item", {})
+	if it.is_empty() or loot == null:
+		return false
+	var currency := int(loot.call("currency_pickup", int(it.get("gbid", -1))))
+	if currency >= 0:
+		return currency == 1
+	if d.has("shards"):
+		return true
+	return _item_type_named(it, "HealthPotion") and not LootLib.is_legendary(it)
+
+
+## Vacuum pickup: an item whose Items row has VacuumPickup 1 (the same row) or 2 (any gem), taken by
+## hand, takes the items of that kind lying within the globals' vacuum pickup radius (VACUUM_REACH
+## when not read) of it too. Ours: no effects on the hero or the pulled items.
+const VACUUM_REACH := 40.0
+
+
+func _vacuum(item: Dictionary, at: Vector3, taken: Node3D) -> void:
+	if loot == null:
+		return
+	loot.call("_read_item_extras")
+	var kind := int(((loot.get("by_gbid") as Dictionary).get(int(item.get("gbid", -1)), {}) as Dictionary).get("vacuum", 0))
+	if kind != 1 and kind != 2:
+		return
+	var reach := global_value("vacuum_pickup_radius", VACUUM_REACH)
+	for piece: Node3D in drops.duplicate():
+		if not is_instance_valid(piece) or piece == taken or _flat_distance(piece.position, at) > reach:
+			continue
+		var d: Dictionary = piece.get_meta("loot")
+		var other: Dictionary = d.get("item", {})
+		if other.is_empty() or d.has("gold") or d.has("globe") or d.has("shards") or d.has("lore"):
+			continue
+		var pulled := int(other.get("gbid", -1)) == int(item.get("gbid", -2)) if kind == 1 else bool(loot.call("is_gem", other))
+		if pulled:
+			_take(piece, true)
+
+
+## A health globe (the game's HealthGlobe1 item and its HealthGlobe actor) falling near a foe that
+## died, DROP_DELAY later (_health_drop); walked over, it heals GLOBE_HEAL of the hero's life. The
+## healing is ours, and GLOBE_CHANCE and GLOBE_DISTANCE when the globals are not read.
 const GLOBE_CHANCE := 0.12
+const GLOBE_DISTANCE := 2.0
+const GLOBE_CROWD := 3        # no globe falls where this many lie within GLOBE_CROWD_REACH
+const GLOBE_CROWD_REACH := 20.0
 const GLOBE_HEAL := 0.2
 const GLOBE_EFFECT := "HealthBall"  # the effect group HealthGlobe's events play (group 14, handle 18852)
 ## The ball itself: HealthBall's first particle system (glyphOfHealing_healthOrb) emits this actor (a
@@ -7911,16 +8031,62 @@ func _globe_orb(g: Object, piece: Node3D, app: String) -> void:
 var globe_row := {}
 
 
-func _drop_globe(g: Object, at: Vector3) -> void:
-	if globe_row.is_empty() and loot != null:
-		for row: Dictionary in (loot.get("by_gbid") as Dictionary).values():
-			if String(row.get("name", "")) == "HealthGlobe1":
-				globe_row = row
-				break
-	if globe_row.is_empty():
+## A kill's health globe, as the game drops one: the monster file's health drop record for its rarity
+## (normal, champion, rare, minion; a unique's and a boss's the normal one): style 0 none, style 6 none
+## while others of its elite pack live (a monster with no pack: as on death, ours), the other styles as
+## on death. Only one globe per power use (blow_cast). The chance: the globals' base chance, at least
+## the spender one for a blow that costs and the special one for any but a normal monster (the
+## overkill chance not used), plus the gear's Health_Globe_Bonus_Chance, times 1 + its
+## Health_Globe_Bonus_Mult_Chance. The record's item falls (none when its chance is about 0 or it has
+## no item; a monster file not read: HealthGlobe1, ours).
+func _health_drop(g: Object, piece: Node3D, rank: String) -> void:
+	if globe_cast == blow_cast:
 		return
+	var records: Array = _monster_spawns(g, String(piece.get_meta("actor", ""))).get("health_drops", [])
+	var row := {}
+	if records.size() == 4:
+		var slot := {ElitesLib.CHAMPION: 1, ElitesLib.RARE: 2, ElitesLib.MINION: 3}.get(rank, 0) as int
+		var rec: Dictionary = records[slot]
+		var style := int(rec["style"])
+		if style == 0 or float(rec["chance"]) < 0.0001 or loot == null:
+			return
+		if style == 6 and piece.has_meta("pack") and not _pack_of(piece).is_empty():
+			return
+		row = (loot.get("by_gbid") as Dictionary).get(int(rec["item"]), {})
+		if row.is_empty():
+			return
+	var chance := global_value("base_globe_drop_chance", GLOBE_CHANCE)
+	if blow_spends:
+		chance = maxf(chance, global_value("spender_globe_drop_chance", 0.0))
+	if not rank.is_empty():
+		chance = maxf(chance, global_value("special_monster_globe_drop_chance", 0.0))
+	var gear := gear_stats()
+	chance = (chance + float(gear.get("globe_chance", 0.0))) * (1.0 + float(gear.get("globe_chance_mult", 0.0)))
+	if randf() < chance:
+		globe_cast = blow_cast
+		_drop_globe(g, piece.position, row)
+
+
+## A health globe (`row`; {}: HealthGlobe1) falling the globals' health globe drop distance from `at`
+## in a random direction, DROP_DELAY later, unless GLOBE_CROWD globes lie within GLOBE_CROWD_REACH of
+## that spot then.
+func _drop_globe(g: Object, at: Vector3, row := {}) -> void:
+	if globe_row.is_empty() and loot != null:
+		for r: Dictionary in (loot.get("by_gbid") as Dictionary).values():
+			if String(r.get("name", "")) == "HealthGlobe1":
+				globe_row = r
+				break
+	var item: Dictionary = row if not row.is_empty() else globe_row
+	if item.is_empty():
+		return
+	var turn := randf() * TAU
+	var spot := at + Vector3(cos(turn), sin(turn), 0.0) * global_value("health_globe_drop_distance", GLOBE_DISTANCE)
 	get_tree().create_timer(DROP_DELAY).timeout.connect(func() -> void:
-		_drop(g, {"globe": 1, "item": globe_row}, at))
+		var near := drops.filter(func(p: Variant) -> bool:
+			return is_instance_valid(p) and ((p as Node3D).get_meta("loot", {}) as Dictionary).has("globe") \
+					and _flat_distance((p as Node3D).position, spot) < GLOBE_CROWD_REACH)
+		if near.size() < GLOBE_CROWD:
+			_drop(g, {"globe": 1, "item": item}, spot, 0.0))
 
 
 ## --- Nephalem Glory (the console game's): the power globe and its buff ---
@@ -8070,8 +8236,9 @@ func _massacre_tick() -> void:
 		_gain_xp(_native_game(), xp)
 
 
-## The hero takes a drop: gold to its purse, a health globe to its life, an item to what it carries.
-func _take(piece: Node3D) -> void:
+## The hero takes a drop: gold to its purse, a health globe to its life, an item to what it carries
+## (`auto`: walked over, _take_gold_near; by hand, the items of its kind are pulled in too: _vacuum).
+func _take(piece: Node3D, auto := false) -> void:
 	var d: Dictionary = piece.get_meta("loot")
 	if d.has("power_globe"):  # used at once, never carried
 		_nephalem_glory()
@@ -8080,8 +8247,14 @@ func _take(piece: Node3D) -> void:
 		if effect_groups != null and piece.has_meta("globe_fx"):
 			effect_groups.call("remove", int(piece.get_meta("globe_fx")))
 	elif d.has("shards"):
+		if blood_shards + int(d["shards"]) > shard_cap():  # the whole pile or nothing
+			_pickup_refused(piece, auto, _item_name(d["item"]), blood_shards, shard_cap())
+			return
 		add_shards(int(d["shards"]))
 	elif d.has("gold"):
+		if gold_cap() > 0 and gold + int(d["gold"]) > gold_cap():
+			_pickup_refused(piece, auto, _word("Gold"), gold, gold_cap())
+			return
 		gold += int(d["gold"])
 		_gem("picked_gold", [], null)
 		if float(power_totals().get("gold_heals", 0.0)) > 0.0:  # a power: gold heals as much
@@ -8098,9 +8271,13 @@ func _take(piece: Node3D) -> void:
 		learn_lore(String(d.get("lore_name", "")))
 	else:
 		if not add_carried(d["item"]):
-			_status(_word("Not enough Inventory space to complete this operation."))
+			if not auto or not piece.has_meta("pick_failed"):
+				_status(_word("Not enough Inventory space to complete this operation."))
+			piece.set_meta("pick_failed", true)
 			return
 		_status(String(piece.get_meta("loot_name", "")))
+		if not auto:
+			_vacuum(d["item"], piece.position, piece)
 		if quests != null and d["item"] is Dictionary and not String(d["item"].get("name", "")).is_empty():
 			quests.call("happened", "item", String(d["item"]["name"]))  # objective 1, Possess Item (by GBID)
 	drops.erase(piece)
@@ -8349,6 +8526,7 @@ func _play_hero(hero: Dictionary) -> void:
 	if not rift.is_empty() and (not adventure_mode or String(hero.get("world", "")) != String(rift["world"])):
 		rift = {}  # out of the rift: it closes (ours)
 	current_hero = hero
+	_account_rift = {}  # the account's best solo greater rift read again (shard_cap)
 	# a new game: the generated worlds are laid out afresh (new seeds, so their encounters and
 	# population roll again too) and their maps are unexplored; within one game a layout stays
 	var explored: Dictionary = current_hero.get("explored", {})
@@ -10987,8 +11165,11 @@ func _open_shop(piece: Node3D) -> bool:
 ## Blood Shards (the HoradricRelic item, kept as a count: the hero's "blood_shards") fall from a rift's
 ## guardian (RIFT_SHARDS; a greater rift's GREATER_RIFT_SHARDS times its tier's Blood Shard bonus,
 ## x1_TieredLootRunLevels.gam) and from a Horadric Cache (CACHE_SHARDS); the hero holds at most its
-## stack's size (500) plus SHARD_CAP_PER_TIER for each greater rift tier cleared (the game's words:
-## "Increase your maximum Blood Shard count by successfully completing solo Greater Rifts"). Kadala
+## stack's size (500) plus SHARD_CAP_PER_TIER for each tier of the account's Highest_Solo_Rift_Level
+## (account_rift_best; the game's words: "Increase your maximum Blood Shard count by successfully
+## completing solo Greater Rifts"). A currency pile (Blood Shards, gold: the Gold1 row's maximum stack,
+## 0 none) that would take the hero above its limit is not taken at all: it stays whole on the ground
+## and the hero is told (_pickup_refused). Kadala
 ## (X1_RandomItemNPC) sells her treasure class's mystery items (PH_Helm ... PH_Phylactery) for them:
 ## each, bought, is a random item of its type for the hero's level, rolled as a drop is (a legendary
 ## now and then). She buys nothing. A Nephalem Rift's guardian drops a Greater Rift Keystone
@@ -11012,7 +11193,38 @@ const MYSTERIES := [["PH_Helm", "Helm", "Armor", 25], ["PH_Shoulders", "Shoulder
 
 func shard_cap() -> int:
 	var row := _row_named(SHARD_ITEM)
-	return maxi(1, int(row.get("max_stack", 500))) + SHARD_CAP_PER_TIER * int(current_hero.get("rift_best", 0))
+	return maxi(1, int(row.get("max_stack", 500))) + SHARD_CAP_PER_TIER * account_rift_best()
+
+
+## Highest_Solo_Rift_Level: the account's best greater rift tier cleared (any of its heroes, of the
+## hero's partition: hardcore or not; ours: no seasons), read from the heroes once per hero played,
+## with the hero's own best now.
+var _account_rift := {}
+
+
+func account_rift_best() -> int:
+	var hard := hero_hardcore()
+	if not _account_rift.has(hard):
+		var best := 0
+		for h: Dictionary in HeroesLib.list():
+			if bool(h.get("hardcore", false)) == hard and String(h.get("id", "")) != String(current_hero.get("id", "?")):
+				best = maxi(best, int(h.get("rift_best", 0)))
+		_account_rift[hard] = best
+	return maxi(int(_account_rift[hard]), int(current_hero.get("rift_best", 0)))
+
+
+## The gold limit: the Gold1 row's maximum stack (0: none, as the game's data has it).
+func gold_cap() -> int:
+	var top := int(_row_named("Gold1").get("max_stack", 0))
+	return top if top > 1 else 0
+
+
+## A currency pile not taken (the hero's count plus the whole pile above its limit): said once while
+## the hero stays near it (_take_gold_near).
+func _pickup_refused(piece: Node3D, auto: bool, name: String, have: int, top: int) -> void:
+	if not auto or not piece.has_meta("pick_failed"):
+		_status("%s %d / %d" % [name, have, top])  # (ours: the game's message and sound are not read)
+	piece.set_meta("pick_failed", true)
 
 
 func add_shards(count: int) -> void:
@@ -11788,10 +12000,11 @@ func give_quest_item(name: String) -> void:
 			return
 
 
+## An item put down from the bag: not taken again by walking over it (No_AutoPickup), only by hand.
 func drop_item(item: Dictionary) -> void:
 	var g := _native_game()
 	if g != null and walker != null and is_instance_valid(walker):
-		_drop(g, {"item": item}, walker.position)
+		_drop(g, {"item": item, "no_auto": true}, walker.position)
 
 
 ## The hero's look and numbers after its equipment changed: the weapons in its hands (the weapon

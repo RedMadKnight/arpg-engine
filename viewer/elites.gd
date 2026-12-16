@@ -59,8 +59,12 @@ const RANK_LIFE := {CHAMPION: 0, RARE: 2, MINION: 4}
 ## rank -> colour of its name, its bar, its light and its minimap dot (ours, as the game's look)
 const COLOURS := {CHAMPION: Color(0.45, 0.62, 1.0), RARE: Color(1.0, 0.88, 0.3), MINION: Color(0.95, 0.85, 0.55),
 		UNIQUE: Color(1.0, 0.6, 0.2), BOSS: Color(1.0, 0.45, 0.15)}
-## rank -> treasure class index of the monster file (first kill, normal, rare, champion, champion minion)
-const TREASURE := {CHAMPION: 3, RARE: 2, MINION: 4}
+## rank -> treasure class index of the monster file (first kill, normal, rare, champion, champion light):
+## a rare's minion, a unique and a boss use the normal one; a champion the champion light one while
+## others of its pack live (main.gd _reward)
+const TREASURE := {CHAMPION: 3, RARE: 2}
+const TREASURE_CHAMPION_LIGHT := 4
+const AFFIX_COUNT := {CHAMPION: 1, RARE: 2}  # ours, for the early levels
 ## MonsterLevels columns (the offset / 4) of the monster 1..4 affix weights (0xDC..0xE8)
 const AFFIX_WEIGHT_COLUMN := 0xDC / 4
 const FAST := "Fast"
@@ -289,8 +293,10 @@ static func _sexed(word: String, female: bool) -> String:
 ## its spread; of the level's life and life spread), its random affix count (0x42C), its own affixes
 ## (4 gbids at 0x430) and its disallowed ones (6 at 0x440; -1 none). {"minion_groups": [{weight,
 ## items [{handle, min, max, spread_min, spread_max}]}], "champion_groups": [{weight, items [{handle,
-## count}]}], "rank_life": [6 floats], "random_affixes", "affixes", "disallowed"}; {} for a short or
-## big-endian file.
+## count}]}], "rank_life": [6 floats], "random_affixes", "affixes", "disallowed", "no_drop_scale": the
+## power its treasure classes' no-drop chances take (0x3B0), "health_drops": its four health drop
+## records (0x2A8, 12 bytes each: normal, champion, rare, minion), [{chance, item (gbid), style (0
+## never, 1-4 every 20/25/33/50%, 5 on death, 6 on pack death)}]}; {} for a short or big-endian file.
 const MONSTER_HEADER := 0x10
 
 
@@ -322,8 +328,13 @@ static func monster_spawns(b: PackedByteArray) -> Dictionary:
 	for k in 6:
 		if b.decode_s32(r + 0x440 + 4 * k) != -1:
 			barred.append(b.decode_s32(r + 0x440 + 4 * k))
+	var drops: Array = []
+	for k in 4:
+		var at := r + 0x2A8 + 12 * k
+		drops.append({"chance": b.decode_float(at), "item": b.decode_s32(at + 4), "style": b.decode_s32(at + 8)})
 	return {"minion_groups": minions, "champion_groups": champions, "rank_life": life,
-			"random_affixes": b.decode_s32(r + 0x42C), "affixes": own, "disallowed": barred}
+			"random_affixes": b.decode_s32(r + 0x42C), "affixes": own, "disallowed": barred,
+			"no_drop_scale": b.decode_float(r + 0x3B0), "health_drops": drops}
 
 
 ## The starts of an array's elements of `size` bytes: the pair (offset from the 16-byte header,

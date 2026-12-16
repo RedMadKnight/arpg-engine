@@ -5971,6 +5971,7 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 		scripting.call("health_changed", piece, before / top, maxf(life, 0.0) / top)
 	_show_target(piece, life, top)
 	if life <= 0.0:
+		piece.set_meta("death_blow", {"kind": kind, "crit": crit, "dot": kind == "bleed"})  # _death_pair
 		_die(g, piece)
 		_reward(g, piece)
 	else:
@@ -6302,7 +6303,8 @@ func _die(g: Object, piece: Node3D) -> void:
 		var o: Node3D = w["piece"]
 		if o != piece and is_instance_valid(o) and o.position.distance_to(piece.position) <= PACK_CALL:
 			w["ally_died_at"] = _now()
-	_change_look(piece, MESSAGE_USED)
+	_change_look(piece, MESSAGE_DEAD)  # message 17, dead: its look, its sounds (22 is "re-create dead")
+	_actor_sounds(piece, MESSAGE_DEAD)
 	turn_targets.erase(piece)  # a body falls as it stood
 	if scripting != null and scripting.get("g") != null:
 		scripting.call("killed", piece)
@@ -6325,17 +6327,84 @@ func _die(g: Object, piece: Node3D) -> void:
 	world_actors.erase(piece)  # no longer pointed at, picked or hit
 	piece.set_meta("posed", false)
 	piece.set_meta("alive_tall", _tall(piece))
-	var fall := _act_once(g, piece, TAG_DEATH, true, DEATH_FALL, false)  # not turned: a turn would set
-	if fall < 0.0:                                                       # the tipping body upright again
+	var blow: Dictionary = piece.get_meta("death_blow") if piece.has_meta("death_blow") else {}
+	if _death_replacement(g, piece, blow):  # a rare's or a critical death: an effect group, no body
+		return
+	var pair := _death_pair(g, piece, blow)
+	piece.set_meta("dead_tag", pair[1])
+	var fall := _act_once(g, piece, pair[0], true, DEATH_FALL, false)  # not turned: a turn would set
+	if fall < 0.0:                                                     # the tipping body upright again
 		fall = 0.0
 	# A one-frame death with no Dead pose is the game's start of a physics fall (its bones stand as
 	# high as alive): its ragdoll falls from it (else ours tips the body over backwards, away from the
 	# hero, about its feet).
-	if piece.get_meta("posed", false) and _act_animation(g, piece, TAG_DEAD).is_empty():
+	if piece.get_meta("posed", false) and _act_animation(g, piece, pair[1]).is_empty():
 		if _ragdoll_falls(piece):
 			return
 		_tip_over(piece)
 	get_tree().create_timer(fall + 0.05).timeout.connect(_lie_dead.bind(g, piece))
+
+
+## How a monster dies (braki 64). The death animation and its dead pose: by the killing blow's
+## damage kind (fire 0x12010, lightning 0x12020, arcane 0x12030, poison 0x12040, cold 0x12120, holy
+## 0x12140; its dead pose 0x1000 above) when the actor's set has it; else (physical, or the set lacks
+## it) one at random among Death 1 0x11010, Death 2 0x14010, Death 3 0x14020, as many as exist counting
+## up from 1, with Dead 1 0x11050, Dead 2 0x14015, Dead 3 0x14025. [death tag, dead tag].
+const MESSAGE_DEAD := 17
+const DEATH_PLAIN := [0x11010, 0x14010, 0x14020]
+const DEAD_PLAIN := [0x11050, 0x14015, 0x14025]
+func _death_pair(g: Object, piece: Node3D, blow: Dictionary) -> Array:
+	var kind := String(blow.get("kind", "physical"))
+	if g != null and DEATH_BY_KIND.has(kind):
+		var tag: int = DEATH_BY_KIND[kind]
+		if not _act_animation(g, piece, tag).is_empty():
+			return [tag, tag + 0x1000]
+	var n := 0
+	while g != null and n < DEATH_PLAIN.size() and not _act_animation(g, piece, DEATH_PLAIN[n]).is_empty():
+		n += 1
+	var i := randi() % n if n > 0 else 0
+	return [DEATH_PLAIN[i], DEAD_PLAIN[i]]
+
+
+## A death replacement (braki 64): an effect group takes the body away (its model is gone the next
+## tick; the group plays on). A rare (yellow) monster always: its actor's "rare monster death" group
+## (tag 0x13550); else a critical blow that is not a damage-over-time tick: the critical death of the
+## blow's damage kind (0x13500 physical, 0x13501 fire, 0x13502 poison, 0x13503 arcane, 0x13504
+## lightning, 0x13505 cold, 0x13506 holy: gibs, burn-up, shatter). Not with the actor tag 0x12300
+## (prevent death replacement). An actor without the group's tag keeps its body (ours: the game would
+## show nothing). False when no replacement happens.
+const TAG_PREVENT_REPLACEMENT := 0x12300
+const TAG_RARE_DEATH := 0x13550
+const TAG_CRIT_DEATH := 0x13500
+const CRIT_DEATH_KINDS := ["physical", "fire", "poison", "arcane", "lightning", "cold", "holy"]
+const REPLACED_GONE := 5.0  # seconds before the emptied piece is put away (ours; its group plays on)
+func _death_replacement(g: Object, piece: Node3D, blow: Dictionary) -> bool:
+	if g == null or effect_groups == null:
+		return false
+	var info: Dictionary = g.call("actor_info", String(piece.get_meta("actor", "")))
+	if int((info.get("tags", {}) as Dictionary).get(TAG_PREVENT_REPLACEMENT, 0)) != 0:
+		return false
+	var tag := -1
+	if _rank(piece) == ElitesLib.RARE:
+		tag = TAG_RARE_DEATH
+	elif bool(blow.get("crit", false)) and not bool(blow.get("dot", false)):
+		tag = TAG_CRIT_DEATH + maxi(0, CRIT_DEATH_KINDS.find(String(blow.get("kind", "physical"))))
+	var sno: Dictionary = info.get("sno_tags", {})
+	if tag < 0 or not sno.has(tag):
+		return false
+	var group := String(g.call("sno_name", 14, int(sno[tag])))
+	if group.is_empty():
+		return false
+	var meshes: Array[Node] = piece.find_children("*", "MeshInstance3D", true, false)
+	if int(effect_groups.call("play", group, piece, piece.position)) == 0:
+		return false
+	piece.set_meta("replaced", true)
+	get_tree().create_timer(1.0 / 60.0).timeout.connect(func() -> void:  # the next tick: no body
+		for m: Node in meshes:
+			if is_instance_valid(m):
+				(m as MeshInstance3D).visible = false)
+	get_tree().create_timer(REPLACED_GONE).timeout.connect(_corpse_gone.bind(piece))
+	return true
 
 
 ## A body the game's physics drops (its death one frame, or it still stands after it): its ragdoll
@@ -6461,7 +6530,7 @@ func _lowest_bone(piece: Node3D) -> float:
 func _lie_dead(g: Object, piece: Node3D) -> void:
 	if not is_instance_valid(piece):
 		return
-	var lie := _act_once(g, piece, TAG_DEAD, true, 0.2, false)
+	var lie := _act_once(g, piece, int(piece.get_meta("dead_tag", TAG_DEAD)), true, 0.2, false)
 	get_tree().create_timer(maxf(lie, 0.0) + 0.05).timeout.connect(_stand_check.bind(piece))
 
 

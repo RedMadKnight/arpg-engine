@@ -11581,7 +11581,7 @@ func _area_damage(piece: Node3D, damage: float, kind: String) -> void:
 
 ## --- Setting gems in sockets: a right click on a gem picks it up, a left click on an item with a free
 ## socket sets one there (the item worn or carried); a right click or Esc puts the gem back. A gem
-## stays in its socket until the jeweler takes it out (artisan.gd remove_gem). ---
+## stays in its socket until the jeweler takes them all out (artisan.gd remove_gems). ---
 
 var socket_gem := {}  # the gem being set, {} when none
 

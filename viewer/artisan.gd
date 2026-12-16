@@ -12,8 +12,12 @@
 ## training, 0 known from the start, 1 learned from a plan). The blacksmith also repairs (main.gd
 ## repair_cost: the item's buy price, the share lost, the globals' repair scalars); the mystic also
 ## transmogrifies (an item shows another look the hero has unlocked, of the same kind, from the
-## look's TransmogUnlockCrafterLevel on, for the item's TransmogCost; "Default" puts its own back). Salvage gives the ItemSalvageLevels row of
-## the item's level (its quality's treasure class rolled). Enchanting replaces one affix of an item
+## look's TransmogUnlockCrafterLevel on, for the item's TransmogCost; "Default" puts its own back).
+## Salvage (salvage): the item's own salvage treasure class for its quality (a legendary's: its
+## normal one), else the ItemSalvageLevels row of its level requirement; rolled once per stack unit,
+## an ancient's AncientSalvageMultiplier times; the gems in it back to the backpack. Refused: items
+## without the CanSalvage flag, bought from a vendor, quest items. Salvage all (normal, magic or rare)
+## skips legendaries, transmogrified items and items with gems in them. Enchanting replaces one affix of an item
 ## (always the same one, once chosen) by one of two rolled for it, or keeps it; it costs the item's
 ## EnchantAffixCostX1 gold times the use count's multiplier (x1_EnchantItemAffixUseCountCostScalars)
 ## and its X1 enchant ingredients. The levels and use counts are the hero's (saved).
@@ -39,6 +43,8 @@ const TABS := {0: ["Crafting", "Salvage", "Repair", "Train"], 1: ["Crafting", "R
 		2: ["Enchant", "Transmogrify", "Train"]}
 const START_LEVEL := 1
 const SALVAGE_LEVELS := "GameBalance\\ItemSalvageLevels.gam"
+const FLAG_CAN_SALVAGE := 1 << 18      # ItemDefinition flags (d3sno order: CanSalvage)
+const ANCIENT_SALVAGE_MULTIPLIER := 3  # the globals' built-in default (server block 0x354, not read)
 const ENCHANT_SCALARS := "GameBalance\\x1_EnchantItemAffixUseCountCostScalars.gam"
 const SOUND_TAB := "UI_Panel_Crafting_TabMenu"
 const SOUND_CRAFT := "UI_Panel_Crafting_CraftItem"
@@ -558,13 +564,21 @@ func _dress_train(d: Control) -> void:
 
 ## The Salvage page's button: every normal (white) wearable item carried, salvaged.
 func salvage_normal() -> void:
-	var loot := _loot()
+	salvage_all(0)
+
+
+## Salvage all of a quality (0 normal, 1 magic, 2 rare; never legendaries): every carried item of it
+## that can be salvaged, not transmogrified and with no gem in it.
+func salvage_all(quality: int) -> void:
 	var done := 0
 	for item: Dictionary in _carried_items(func(it: Dictionary) -> bool:
-			return loot.call("wearable", it) and not loot.call("is_quest", it) and int(it.get("quality", 0)) == 0):
-		if salvage(item):
+			return int(it.get("quality", 0)) == quality and quality < 3 and salvage_refusal(it).is_empty() \
+					and not it.has("look") and (it.get("gems", []) as Array).is_empty()):
+		if salvage(item, false):
 			done += 1
 	note.text = "%s: %d" % [_word("Salvage"), done]
+	if done > 0:
+		_work(SOUND_SALVAGE)
 	refresh()
 
 
@@ -711,28 +725,81 @@ func _carried_items(filter: Callable) -> Array:
 
 func _show_salvage() -> void:
 	var loot := _loot()
+	for q: int in [0, 1, 2]:  # salvage all of a quality (ours: rows for the game's three buttons)
+		_row("%s: %s" % [_word("Salvage"), _word(["Normal", "Magic", "Rare"][q])], "", true, func() -> void: salvage_all(q))
 	for item: Dictionary in _carried_items(func(it: Dictionary) -> bool:
 			return loot.call("wearable", it) and not loot.call("is_quest", it)):
-		_item_row(item, "", true, func() -> void: salvage(item))
+		var why := salvage_refusal(item)
+		_item_row(item, _word(why), why.is_empty(), func() -> void: salvage(item))
 
 
-## Breaks a carried item into materials: the treasure class of its level's row for its quality.
-func salvage(item: Dictionary) -> bool:
+## The treasure class an item salvages into: its own field for its quality (a legendary or set item:
+## its normal one), else its level requirement's ItemSalvageLevels row's column for the quality
+## (normal, magic, rare, legendary); "" for none.
+func salvage_treasure(item: Dictionary) -> String:
+	var q := clampi(int(item.get("quality", 0)), 0, 3)
+	var own: Array = item.get("salvage", [])
+	var field := 0 if q == 3 else q
+	if field < own.size() and not String(own[field]).is_empty():
+		return String(own[field])
 	var rows := _salvage_rows()
 	if rows.is_empty():
+		return ""
+	var row: Array = rows[clampi(maxi(1, int(item.get("required_level", 1))) - 1, 0, rows.size() - 1)]
+	return String(row[q]) if q < row.size() else ""
+
+
+## Why an item cannot be salvaged ("" when it can).
+func salvage_refusal(item: Dictionary) -> String:
+	if int(item.get("flags", 0)) & FLAG_CAN_SALVAGE == 0 or _loot().call("is_quest", item):
+		return "That item cannot be salvaged."
+	if int(item.get("vendor_bought", 0)) > 0:
+		return "Items purchased from vendors cannot be salvaged."
+	if salvage_treasure(item).is_empty():
+		return "That item cannot be salvaged."
+	return ""
+
+
+## Breaks a carried item (its whole place) into materials: its treasure class (salvage_treasure)
+## rolled once per stack unit (x AncientSalvageMultiplier for an ancient; a primal once), the results
+## identified, into the backpack or on the ground; the gems in it back to the backpack first.
+func salvage(item: Dictionary, show := true) -> bool:
+	var why := salvage_refusal(item)
+	if not why.is_empty():
+		note.text = _word(why)
 		return false
-	var row: Array = rows[clampi(int(item.get("level", 1)) - 1, 0, rows.size() - 1)]
-	var tc := String(row[clampi(int(item.get("quality", 0)), 0, row.size() - 1)])
+	var tc := salvage_treasure(item)
+	var count := 1
+	for e: Dictionary in main.get("carried"):
+		if e["item"] == item:
+			count = maxi(1, int(e.get("count", 1)))
+	var rolls := count
+	if int(item.get("ancient", 0)) == 1:
+		rolls *= ANCIENT_SALVAGE_MULTIPLIER
+	elif int(item.get("ancient", 0)) == 2:
+		rolls = 1  # the game's own primal treasure class (global SNO 2015) is not read: its normal one, once
 	main.call("_take_from_bag", item, true)
-	var got: Array = []
-	for d: Dictionary in _loot().call("roll", tc, int(item.get("level", 1))):
-		if d.has("item"):
-			if not main.call("add_carried", d["item"]):
-				main.call("drop_carried", d["item"])
-			got.append(String(main.call("_item_name", d["item"])))
-	note.text = "%s: %s" % [_word("Salvage"), ", ".join(got)]
-	_work(SOUND_SALVAGE)
-	refresh()
+	var by: Dictionary = _loot().get("by_gbid")
+	for gem: Variant in item.get("gems", []):  # the gems come back
+		var gem_row: Dictionary = by.get(int(gem), {})
+		if not gem_row.is_empty() and not main.call("add_carried", gem_row):
+			main.call("drop_carried", gem_row)
+	var got := {}
+	for i in rolls:
+		for d: Dictionary in _loot().call("roll", tc, int(main.get("hero_level"))):
+			if d.has("item"):
+				var made: Dictionary = d["item"]
+				if made.has("unidentified"):
+					made = made.duplicate()
+					made.erase("unidentified")
+				if not main.call("add_carried", made):
+					main.call("drop_carried", made)
+				var name := String(main.call("_item_name", made))
+				got[name] = int(got.get(name, 0)) + 1
+	note.text = "%s: %s" % [_word("Salvage"), ", ".join(got.keys().map(func(n: String) -> String: return "%s x%d" % [n, int(got[n])]))]
+	if show:
+		_work(SOUND_SALVAGE)
+		refresh()
 	return true
 
 

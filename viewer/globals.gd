@@ -38,6 +38,16 @@ const SERVER := {
 	# the legendary pity timer: the hours before it starts and its chance per hour after (just before
 	# the legendary chance multipliers at 512; 1.0 and 0.3 in the Switch data)
 	"unlucky_min_hours": [504, true], "unlucky_chance_per_hour": [508, true],
+	# d3sno x360_struct_fields GlobalServerData (Switch offsets)
+	"callout_delay_after_conversation": [424, false], "act_transition_time": [428, false],
+	"multiplayer_quest_xp_multiplier": [440, true], "hireling_core_attribute_multiplier": [464, true],
+	# Adventure Mode's bounties per act (nOpenWorldBounties...): the total and each kind's minimum and delta
+	"bounties_total_min": [836, false], "bounties_total_delta": [840, false],
+	"bounties_kill_boss_min": [844, false], "bounties_kill_boss_delta": [848, false],
+	"bounties_clear_dungeon_min": [852, false], "bounties_clear_dungeon_delta": [856, false],
+	"bounties_event_min": [860, false], "bounties_event_delta": [864, false],
+	"bounties_kill_unique_min": [868, false], "bounties_kill_unique_delta": [872, false],
+	"bounties_camps_min": [876, false], "bounties_camps_delta": [880, false],
 }
 const ANCIENT_CHANCES := 13  # arAncientLegendaryChance at 764: 2% rising to 10% (by difficulty, our reading)
 

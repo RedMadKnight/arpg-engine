@@ -2504,48 +2504,82 @@ const CAMPAIGN_KEYS := ["world", "quests", "flags", "heard", "waypoints", "save_
 var adventure_mode := false
 
 
-## Adventure Mode's bounties: each game, BOUNTIES_PER_ACT per act, each from another zone of the act
-## (the bounty quests, type 5, of the open world's act 3000, named <x>_Bounty_A<act>_<zone>_...: one
-## zone, one bounty), picked at random. They wait until the hero enters their level area; their
-## steps give their own rewards (gold, experience, the bounty's treasure). All of an act's done: the
-## act's Horadric Cache is opened at the hero's feet (its contents' treasure class,
-## DoubleBountyBagAct<n><difficulty>). The count, the zones rule and opening the cache at once are ours.
-const BOUNTIES_PER_ACT := 5
+## Adventure Mode's bounties (D3_opis braki 47), picked once per game for each act: the bounty quests
+## (type 5) with a bounty block (quest_info bounty_act: 0..4 or 0, 100, .. 400; bounty_kind: 0 kill
+## unique, 1 kill boss, 2 event, 3 clear dungeon, 4 camps). The total is the globals' bounties total
+## min + 0..delta; each kind starts at its globals' minimum; the rest (total - the minimums) is
+## handed out from a shuffled pool holding each kind its delta times. The kinds are then filled in a
+## fixed order per act (Acts I-III: camps, kill boss, clear dungeon, event, kill unique; Act IV: clear
+## dungeon, kill boss, event, camps, kill unique; Act V: kill boss, clear dungeon, event, camps, kill
+## unique), each pick uniform among the act's bounties of that kind still in the pool, and every other
+## bounty of the same bounty level area leaves the pool. They wait until the hero enters their level
+## area; their steps pay the replay rewards (_quest_reward). All of an act's done: the act's Horadric
+## Cache is opened at the hero's feet (its contents' treasure class, DoubleBountyBagAct<n><difficulty>;
+## ours: the game gives it on turning the act in, whose quests are not resolved).
+const BOUNTIES_PER_ACT := 5  # ours: the total when the globals have none
 const BOUNTY_TYPE := 5
+const BOUNTY_KIND_KEYS := ["kill_unique", "kill_boss", "event", "clear_dungeon", "camps"]  # by bounty kind
+const BOUNTY_ORDER := [[4, 1, 3, 2, 0], [4, 1, 3, 2, 0], [4, 1, 3, 2, 0], [3, 1, 2, 4, 0], [1, 3, 2, 4, 0]]
 
 
 func _bounties_of_game(g: Object) -> Dictionary:
 	if current_hero.has("bounties"):
 		return current_hero["bounties"]
-	var by_act := {}  # act -> zone -> [quests]
+	var pool := {}  # act -> kind -> [quests]
+	var area_of := {}  # quest -> its bounty level area
 	for f: Variant in g.call("list", "Quest" + char(92) + "*Bounty*"):
 		var path := String(f)
-		var parts := path.get_file().get_basename().split("_")
-		if parts.size() < 5 or parts[1].to_lower() != "bounty" or not parts[2].begins_with("A"):
-			continue
-		var act := int(parts[2].substr(1)) - 1
-		if act < 0 or act > 4:
-			continue
 		var q: Dictionary = quests.call("info", path)
-		if int(q.get("type", -1)) != BOUNTY_TYPE or int(q.get("act", 0)) != OPEN_WORLD_ACT:
+		if int(q.get("type", -1)) != BOUNTY_TYPE:
 			continue
-		if not by_act.has(act):
-			by_act[act] = {}
-		var zone := parts[3].to_lower()
-		if not by_act[act].has(zone):
-			by_act[act][zone] = []
-		by_act[act][zone].append(path)
+		var act_value := int(q.get("bounty_act", -1))
+		var act := act_value / 100 if act_value >= 100 else act_value
+		var kind := int(q.get("bounty_kind", -1))
+		if act < 0 or act > 4 or kind < 0 or kind >= BOUNTY_KIND_KEYS.size():
+			continue
+		if not pool.has(act):
+			pool[act] = {}
+		if not pool[act].has(kind):
+			pool[act][kind] = []
+		pool[act][kind].append(path)
+		area_of[path] = String(q.get("level_area", "")).to_lower()
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash(String(current_hero.get("id", "")) + "bounties" + str(Time.get_ticks_usec()))
+	var globals := game_globals()
 	var out := {}
-	for act: int in by_act:
-		var zones: Array = (by_act[act] as Dictionary).keys()
-		zones.sort()
+	for act: int in pool:
+		var total := int(globals.get("bounties_total_min", 0))
+		total = (total if total > 0 else BOUNTIES_PER_ACT) + rng.randi_range(0, maxi(int(globals.get("bounties_total_delta", 0)), 0))
+		var counts: Array = []
+		var extra_pool: Array = []
+		for k in BOUNTY_KIND_KEYS.size():
+			counts.append(maxi(int(globals.get("bounties_%s_min" % BOUNTY_KIND_KEYS[k], 0)), 0))
+			for i in maxi(int(globals.get("bounties_%s_delta" % BOUNTY_KIND_KEYS[k], 0)), 0):
+				extra_pool.append(k)
+		var minimums: int = counts.reduce(func(x: int, y: int) -> int: return x + y, 0)
+		if minimums == 0 and extra_pool.is_empty():  # ours: no globals, any kind
+			for k in BOUNTY_KIND_KEYS.size():
+				extra_pool.append(k)
+		for i in range(extra_pool.size() - 1, 0, -1):  # shuffled with the game's random numbers
+			var j := rng.randi_range(0, i)
+			var t: Variant = extra_pool[i]
+			extra_pool[i] = extra_pool[j]
+			extra_pool[j] = t
+		for i in mini(maxi(total - minimums, 0), extra_pool.size()):
+			counts[int(extra_pool[i])] += 1
+		var left: Dictionary = (pool[act] as Dictionary).duplicate(true)
 		var picked: Array = []
-		while picked.size() < BOUNTIES_PER_ACT and not zones.is_empty():
-			var zone: String = zones.pop_at(rng.randi_range(0, zones.size() - 1))
-			var list: Array = by_act[act][zone]
-			picked.append(list[rng.randi_range(0, list.size() - 1)])
+		for kind: int in BOUNTY_ORDER[act]:
+			for n in int(counts[kind]):
+				var list: Array = left.get(kind, [])
+				if list.is_empty():
+					break
+				var chosen: String = list[rng.randi_range(0, list.size() - 1)]
+				picked.append(chosen)
+				var where := String(area_of.get(chosen, ""))
+				for k: int in left:  # the chosen one and every bounty of its level area leave the pool
+					left[k] = (left[k] as Array).filter(func(q: String) -> bool:
+						return q != chosen and (where.is_empty() or String(area_of.get(q, "")) != where))
 		out[act] = picked
 	current_hero["bounties"] = out
 	return out

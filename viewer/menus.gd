@@ -128,6 +128,7 @@ var level_label: Label            #   the difficulty's name
 var emblem: TextureRect           #   and its emblem
 var theme_art: Theme = null       # the game-art theme skin() made (main.gd gives it to its window)
 var difficulty_pick: Callable     # main.gd: called with the chosen difficulty's index
+var difficulty_open: Callable     # main.gd: whether a difficulty's index may be chosen now (none: all)
 var chosen_level := 0             # the difficulty window's choice before OK
 var words: RefCounted = null      # game_text.gd: the game's words in the chosen language
 var building_page := ""
@@ -376,7 +377,7 @@ func _build_difficulty() -> void:
 	row.add_theme_constant_override("separation", 30)
 	box.add_child(row)
 	row.add_child(_small_button("OK", func() -> void:
-		if difficulty_pick.is_valid() and has_meta("levels"):
+		if difficulty_pick.is_valid() and has_meta("levels") and _level_open(chosen_level):
 			difficulty_pick.call(chosen_level)
 			set_difficulties(get_meta("levels"), chosen_level, difficulty_pick)
 		difficulty_menu.visible = false
@@ -700,10 +701,16 @@ func set_difficulties(levels: Array, current: int, pick: Callable) -> void:
 	chosen_level = current
 	level_label.text = _level_name(levels, current)
 	emblem.texture = _emblem(current, true)
-	(game_menu.find_child("LowerDifficulty", true, false) as Button).disabled = current <= 0
-	(game_menu.find_child("RaiseDifficulty", true, false) as Button).disabled = current >= levels.size() - 1
+	(game_menu.find_child("LowerDifficulty", true, false) as Button).disabled = current <= 0 or not _level_open(current - 1)
+	(game_menu.find_child("RaiseDifficulty", true, false) as Button).disabled = current >= levels.size() - 1 \
+			or not _level_open(current + 1)
 	_build_cards()
 	_game_menu_settings()
+
+
+## Whether difficulty `i` may be chosen (main.gd's rules: difficulty_open); the one played now always.
+func _level_open(i: int) -> bool:
+	return not difficulty_open.is_valid() or i == int(get_meta("level", -1)) or bool(difficulty_open.call(i))
 
 
 func _level_name(levels: Array, i: int) -> String:
@@ -747,12 +754,15 @@ func _build_cards() -> void:
 			var plain := Button.new()
 			plain.text = String(levels[i][0])
 			plain.custom_minimum_size = Vector2(116, 400)
-			plain.disabled = i == chosen_level
+			plain.disabled = i == chosen_level or not _level_open(i)
 			plain.pressed.connect(_choose_level.bind(i))
 			column.add_child(plain)
 			card.queue_free()
 			continue
 		card.pressed.connect(_choose_level.bind(i))
+		if not _level_open(i):  # locked: greyed and not chosen (ours: the game's lock art is not used)
+			card.disabled = true
+			card.modulate = Color(0.4, 0.4, 0.4)
 		column.add_child(card)
 	_show_level_info()
 
@@ -787,6 +797,8 @@ func _step_difficulty(by: int) -> void:
 		return
 	var levels: Array = get_meta("levels")
 	var i := clampi(int(get_meta("level")) + by, 0, levels.size() - 1)
+	if not _level_open(i):
+		return
 	difficulty_pick.call(i)
 	set_difficulties(levels, i, difficulty_pick)
 

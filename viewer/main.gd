@@ -150,15 +150,14 @@ var monster_specs := {}       # actor -> [foe, life maximum, idle radius, combat
 ## its power's reach (_attack_reach), uses it at the pace its .mon gives (_step_hunter); at the contact moment
 ## the hero, if still in reach, loses MONSTER_DAMAGE life. Ours: MONSTER_REACH (a power with no Attack Radius), pace and damage,
 ## the hero's life regenerating LIFE_REGEN of its maximum a second after
-## REGEN_AFTER seconds unhurt, and at 0 the hero's Death 1 and a return to its start RESPAWN_AFTER
-## seconds later, at full life.
+## REGEN_AFTER seconds unhurt, and at 0 the hero's Death 1 and the death window's revives (_hero_dies).
 const MONSTER_REACH := 6.5
 const CHASE := 1.5
 const MONSTER_DAMAGE := Vector2(3.0, 6.0)
 const COMBAT_RADIUS_UNSET := 20.0  # a combat radius of 0 reads as this (at least the idle radius)
 const LIFE_REGEN := 0.02
 const REGEN_AFTER := 5.0
-const RESPAWN_AFTER := 4.0  # how long the hero lies dead (ours)
+const RESPAWN_AFTER := 4.0  # how long a Hardcore hero lies dead before Select Hero (ours)
 const TAG_RESURRECTION := 0x11390  # Resurrection: the hero rises (the heroes' sets have none: its fall backwards)
 ## A hero's fall by the kind of the blow that killed it (anim tags Death - Fire 0x12010, ...)
 const DEATH_BY_KIND := {"fire": 0x12010, "lightning": 0x12020, "arcane": 0x12030, "poison": 0x12040,
@@ -190,6 +189,27 @@ var difficulty := 0:
 const DIFFICULTY_NAMES := ["Normal", "Hard", "Expert", "Master", "Torment I", "Torment II", "Torment III",
 		"Torment IV", "Torment V", "Torment VI", "Torment VII", "Torment VIII", "Torment IX", "Torment X",
 		"Torment XI", "Torment XII", "Torment XIII", "Torment XIV", "Torment XV", "Torment XVI"]
+
+
+## Which difficulties a hero may choose (the game's fixed table, not in HandicapLevels.gam): from
+## Torment VII (DIFFICULTY_GATED) up the hero must be at the top level; the public game's highest solo
+## greater rift is not asked (one player: a private game). Below it every difficulty is open (Switch
+## 2.7.7; the PS4 1.47 build had level gates of its own there). In a running game the pick differs from
+## the difficulty the game started with (game_difficulty) by at most one step, and a Hardcore hero is
+## not offered a lower one. The difficulty the hero plays now always stays open (menus.gd): a hero
+## saved at a difficulty it would not reach now keeps it, only the change is limited.
+const DIFFICULTY_GATED := 10  # Torment VII
+var game_difficulty := 0      # the difficulty the running game started with
+
+
+func _difficulty_open(i: int) -> bool:
+	if current_hero.is_empty():  # the viewer: every one
+		return true
+	if i >= DIFFICULTY_GATED and hero_level < top_level():
+		return false
+	if absi(i - game_difficulty) > 1:
+		return false
+	return not (hero_hardcore() and i < game_difficulty)
 
 
 ## The chosen difficulty's scalar ("health" or "damage"); 1 without the table.
@@ -458,13 +478,16 @@ func _process(_delta: float) -> void:
 	_float_tick(_delta)
 	_recall_tick()
 	_boss_tick(_delta)
+	_massacre_tick()
 	drop_layout_left -= _delta
 	if drop_layout_left <= 0.0:
 		drop_layout_left = DROP_NAME_EVERY
 		_layout_drop_names()
-	if hero_dead and death_dialog != null and death_dialog.visible:  # the seconds until it stands again
+	if hero_dead and death_dialog != null and death_dialog.visible:  # the seconds until it can stand again
 		death_left = maxf(death_left - _delta, 0.0)
-		death_dialog.set_text("timer_text", "%d" % ceili(death_left))
+		corpse_left = maxf(corpse_left - _delta, 0.0)
+		death_dialog.set_text("timer_text", "%d" % ceili(death_left) if death_left > 0.0 else "")
+		_death_buttons()
 	if not current_hero.is_empty():
 		traps.tick()
 	if not through.is_empty() and walker != null and is_instance_valid(walker) and walker.is_inside_tree():
@@ -2367,6 +2390,7 @@ func _fill_player_box(g: Object, root: Node3D) -> void:
 			var h: Dictionary = handicaps[i]
 			levels.append([DIFFICULTY_NAMES[i] if i < DIFFICULTY_NAMES.size() else "Level %d" % (i + 1),
 					SkillsLib.number(snappedf(h["health"], 0.01)), SkillsLib.number(snappedf(h["damage"], 0.01))])
+		menus.set("difficulty_open", _difficulty_open)
 		menus.call("set_difficulties", levels, difficulty, func(i: int) -> void:
 			difficulty = i
 			_status("difficulty: " + String(levels[i][0]))
@@ -2614,18 +2638,23 @@ func _open_horadric_cache(act: int) -> void:
 ## A greater rift: the obelisk's menu offers the tiers up to one above the hero's best. Its levels are
 ## the greater rift dungeon finder's (out-of-tier tables left out), its tier's row (tiered loot run
 ## levels) stands for the difficulty (the monsters' health and damage, gold find, experience bonus),
-## each death lies longer (globals: 5 s more each, 30 at most), and the guardian killed within
-## GREATER_RIFT_TIME makes the tier the hero's best. Ours: which adventures are boss locations (their
-## names hold "boss"; the globals' field for it is not read), the closing, the time and one tier
-## unlocked per clear.
+## each death lies longer (the globals' flTieredLootRunDelayPerDeath times the deaths before it, at most
+## flTieredLootRunDelayDeathMax), and the guardian killed within the rift's time (_greater_rift_time: the
+## tiered rift TimedEvent's duration) makes the tier the hero's best. Reviving at the corpse before the
+## death's wait is over adds the rest of the wait to the rift's time and takes it off every cooldown.
+## Ours: which adventures are boss locations (their names hold "boss"; the globals' field for it is not
+## read), which TimedEvent is the rift's (the first whose name holds RIFT_TIMER_WORD: the globals' entry
+## naming it is not read; GREATER_RIFT_TIME without one), the closing and one tier unlocked per clear.
 const RiftsLib := preload("res://viewer/rifts.gd")
 const RIFT_OBELISK_WORD := "lootrunobelisk"
 const RIFT_POPULATION_AREA := "X1_LR_DungeonFinder"
 const RIFT_BOSS_REACH := 316.0  # game units: a boss location this near the filling kill (distance squared under 100000)
 const RIFT_BOSS_WORD := "boss"  # ours: an adventure whose name holds it is a boss location
-const GREATER_RIFT_TIME := 900.0  # seconds (ours)
+const GREATER_RIFT_TIME := 900.0  # seconds, without the rift's TimedEvent (ours)
+const RIFT_TIMER_WORD := "tiered"  # ours: the TimedEvent whose name holds it is the greater rift's clock
+var _rift_time := -1.0  # the greater rift's time (s), read once
 ## {world, table, level, population, density, progress, target, guardian, done, tier (0: a Nephalem
-## rift), started (ms), deaths}
+## rift), started (ms), deaths, added (s the clock jumped: corpse revives before their wait was over)}
 var rift := {}
 var rift_tables := {}  # dungeon finder path -> its tables
 var rift_tiers: Array = []  # tiered loot run levels, tier 1 first
@@ -2691,6 +2720,9 @@ func _start_rift(tier: int) -> void:
 	var percent := global_value("tiered_loot_run_xp_percent" if tier > 0 else "loot_run_xp_percent", 650.0)
 	rift = {"level": 0, "progress": 0.0, "target": RiftsLib.target(percent), "guardian": "",
 			"done": false, "tier": tier, "started": Time.get_ticks_msec(), "deaths": 0, "seed": rng.randi()}
+	if tier > 0:  # ported into a tiered rift: every cooldown reset and Nephalem Glory taken off
+		skill_ready.clear()
+		glory_until = 0.0
 	_rift_level(g, RiftsLib.weighted(rng, tables), rng)
 
 
@@ -2747,7 +2779,7 @@ func _rift_kill(piece: Node3D) -> void:
 			var took := _rift_seconds()
 			said = "Greater Rift %d: the guardian is dead in %d:%02d" % [tier, int(took) / 60, int(took) % 60]
 			_drop_legendary_gem(g, piece.position)
-			if took <= GREATER_RIFT_TIME:
+			if took <= _greater_rift_time():
 				if tier > int(current_hero.get("rift_best", 0)):
 					current_hero["rift_best"] = tier
 					said += ", Greater Rift %d is open" % mini(tier + 1, rift_tiers.size())
@@ -2874,13 +2906,30 @@ func _rift_name() -> String:
 
 
 func _rift_seconds() -> float:
-	return float(Time.get_ticks_msec() - int(rift.get("started", Time.get_ticks_msec()))) / 1000.0
+	return float(Time.get_ticks_msec() - int(rift.get("started", Time.get_ticks_msec()))) / 1000.0 \
+			+ float(rift.get("added", 0.0))
+
+
+## The greater rift's time in seconds: the duration (+0x0C, ticks at 60 a second) of the TimedEvent
+## whose name holds RIFT_TIMER_WORD, else GREATER_RIFT_TIME.
+func _greater_rift_time() -> float:
+	if _rift_time < 0.0:
+		_rift_time = GREATER_RIFT_TIME
+		var g := _native_game()
+		if g != null:
+			for f: Variant in g.call("list", "TimedEvent" + char(92) + "*.tme"):
+				if String(f).get_file().to_lower().contains(RIFT_TIMER_WORD):
+					var secs := LevelAreas.timed_seconds(g.call("read", String(f)))
+					if secs > 0.0:
+						_rift_time = secs
+						break
+	return _rift_time
 
 
 func _rift_status() -> void:
 	var tier := int(rift.get("tier", 0))
 	if tier > 0:
-		var left := maxf(GREATER_RIFT_TIME - _rift_seconds(), 0.0)
+		var left := maxf(_greater_rift_time() - _rift_seconds(), 0.0)
 		_status("Greater Rift %d, level %d: %d%%, %d:%02d left" % [tier, int(rift["level"]), int(rift_percent()),
 				int(left) / 60, int(left) % 60])
 	else:
@@ -6172,6 +6221,7 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 		crit = true
 	if blow:
 		damage *= float(_gem("damage_factor", [piece], 1.0))
+		damage *= glory_factor()  # Nephalem Glory: x its damage bonus on the skill damage
 		if not _rank(piece).is_empty():  # Damage Versus Elites (sets)
 			damage *= 1.0 + float(gear.get("elite_damage", 0.0))
 		# the skills group, one sum: Damage_Percent_All_From_Skills (sets) and the skill's own bonus (a
@@ -7356,11 +7406,13 @@ func _hero_progress(g: Object, full: bool) -> void:
 	if _bonus_game != g:  # the paragon and set tables, the account's paragon and cube files
 		_bonus_game = g
 		paragon.read_game(g)
+		paragon.set("reset_gold", maxi(0, int(game_globals().get("paragon_reset_cost", 0))))
 		paragon.load_file()
 		set_bonuses.read_game(g, name_locale)
 		legendary_powers.read_game(g, name_locale)
 		cube_panel.call("load_file")
-	_paragon_stats = paragon.stats(hero_hardcore(), paragon_class()) if hero_level >= top_level() else {}
+	# the account's paragon points count at any hero level (the game's paragon buff has no level test)
+	_paragon_stats = paragon.stats(hero_hardcore(), paragon_class())
 	hero_stats = loot.call("hero_stats", player_choice, hero_level, attribute_bonus(true))
 	var cls: Dictionary = loot.call("hero_class", player_choice)
 	# the class's caps: Crit_Percent_Cap (HeroData 0xB0) and Crit_Damage_Cap (0xA8)
@@ -7413,6 +7465,8 @@ func _reward(g: Object, piece: Node3D) -> void:
 	loot.call("note_kill")  # a kill that gives experience: the legendary pity time runs (loot.gd)
 	var rank := _rank(piece)
 	var xp := _kill_xp(piece, rank) if not hero_dead else 0  # a dead hero gets none (its loot still falls)
+	if not hero_dead:
+		_massacre_kill(g)  # the kill streak
 	if xp > 0:
 		_gain_xp(g, xp)
 	var gem_xp := int(_gem("killed", [piece], 0))  # Gem of Ease's experience
@@ -7556,16 +7610,19 @@ func _gain_xp(g: Object, amount: int) -> void:
 			_status("%s %d" % [_paragon_word(), paragon.level(hero_hardcore())])
 			paragon_changed()
 	if gained > 0:
-		_hero_progress(g, true)
+		# the game's level-up: the attributes of the rows reached, every skill's cooldown reset, the
+		# effect (alive only), the new skills; then, alive, life and resource refilled
+		_hero_progress(g, not hero_dead)
+		skill_ready.clear()
 		_unlock_skills(hero_level - gained)
 		_viewer_status("level %d: %s" % [hero_level, ", ".join(["strength %d" % int(hero_stats.get("strength", 0)),
 				"dexterity %d" % int(hero_stats.get("dexterity", 0)), "intelligence %d" % int(hero_stats.get("intelligence", 0)),
 				"vitality %d" % int(hero_stats.get("vitality", 0)), "life %d" % int(life_max)])])
 		_hero_line("D_Hero_LevelUp_")
-		_level_up_effect()
+		if not hero_dead:
+			_level_up_effect()
+			resource = _resource_top()
 		_gem("leveled", [], null)
-		if unspent_points() > 0:
-			_status("%s: %d (P)" % [_word("Primary Attributes"), unspent_points()])
 		if attributes_panel != null:
 			attributes_panel.call("refresh")
 	else:
@@ -7812,8 +7869,10 @@ func _take_gold_near() -> void:
 	if walker == null or hero_dead or drops.is_empty():
 		return
 	for piece: Node3D in drops.duplicate():
-		if is_instance_valid(piece) and ((piece.get_meta("loot") as Dictionary).has("gold")
-				or (piece.get_meta("loot") as Dictionary).has("globe") or (piece.get_meta("loot") as Dictionary).has("shards")) \
+		if not is_instance_valid(piece):
+			continue
+		var d: Dictionary = piece.get_meta("loot")
+		if (d.has("gold") or d.has("globe") or d.has("shards") or (d.has("power_globe") and not hero_is_ghost())) \
 				and _flat_distance(piece.position, walker.position) < global_value("base_gold_pickup_radius", GOLD_REACH):
 			_take(piece)
 
@@ -7864,10 +7923,159 @@ func _drop_globe(g: Object, at: Vector3) -> void:
 		_drop(g, {"globe": 1, "item": globe_row}, at))
 
 
+## --- Nephalem Glory (the console game's): the power globe and its buff ---
+## A power globe is the Items row PowerGlobe_v2_x1 (a shrine glyph), dropped by the hero's kill streak
+## (_massacre_kill) the globals' health globe drop distance from the hero. It lies GLORY_GLOBE_LIFE (600
+## ticks) and is then gone; it is taken walked over as gold is (not by a dead or ghost hero), and
+## GLORY_AUTO_AFTER (90 ticks) after it lands it goes once to the hero when within GLORY_AUTO_REACH and
+## its pickup radius. Taken, it starts the power Console_PowerGlobe_v2_x1 on the hero (one player: the
+## heroes within 50 units are the hero alone): Nephalem Glory, GLORY_TIME long (ours: the power's
+## formula for it is not identified; the PS4 port saw about 3 minutes); a glory already running is
+## lengthened by the power's Script Formula 27 (seconds, its "extra time" callout) instead. While it
+## runs the hero's skill damage is x Damage_Bonus_From_Nephalem_Glory: GLORY_DAMAGE (ours, the formula
+## that sets it is not identified). It ends at death and when the hero is ported into a greater rift.
+## Callouts: X1_ConsoleCallouts:NephalemGlory_Damage, then NephalemGlory_ExtraTime with the seconds.
+const POWER_GLOBE_ITEM := "PowerGlobe_v2_x1"
+const GLORY_POWER := "Console_PowerGlobe_v2_x1"
+const GLORY_GLOBE_LIFE := 10.0      # 600 ticks
+const GLORY_AUTO_AFTER := 1.5       # 90 ticks
+const GLORY_AUTO_REACH := 20.0
+const GLORY_TIME := 180.0           # seconds (ours)
+const GLORY_DAMAGE := 1.5           # Damage_Bonus_From_Nephalem_Glory (ours)
+const GLORY_EXTRA_FORMULA := 27
+var glory_until := 0.0              # Nephalem Glory runs until then (_now), 0 none
+var power_globe_row := {}
+
+
+func _drop_power_globe(g: Object) -> void:
+	if walker == null or not is_instance_valid(walker) or loot == null:
+		return
+	if power_globe_row.is_empty():
+		for row: Dictionary in (loot.get("by_gbid") as Dictionary).values():
+			if String(row.get("name", "")) == POWER_GLOBE_ITEM:
+				power_globe_row = row
+				break
+	if power_globe_row.is_empty():
+		return
+	var turn := randf() * TAU
+	var at := walker.position + Vector3(cos(turn), sin(turn), 0.0) * global_value("health_globe_drop_distance", 3.0)
+	var before := drops.size()
+	_drop(g, {"power_globe": 1, "item": power_globe_row}, at)
+	if drops.size() <= before:
+		return
+	var piece: Node3D = drops.back()
+	get_tree().create_timer(GLORY_AUTO_AFTER).timeout.connect(func() -> void:
+		if is_instance_valid(piece) and drops.has(piece) and walker != null and not hero_dead and not hero_is_ghost() \
+				and _flat_distance(piece.position, walker.position) <= minf(GLORY_AUTO_REACH,
+						global_value("base_gold_pickup_radius", GOLD_REACH))):
+			_take(piece))
+	get_tree().create_timer(GLORY_GLOBE_LIFE).timeout.connect(func() -> void:
+		if is_instance_valid(piece) and drops.has(piece):  # not taken in time: gone
+			drops.erase(piece)
+			world_actors.erase(piece)
+			piece.queue_free())
+
+
+## A power globe taken: Nephalem Glory started on the hero, or a running one lengthened.
+func _nephalem_glory() -> void:
+	var g := _native_game()
+	var now := _now()
+	if glory_until > now:
+		var power := SkillsLib.power_named(g, GLORY_POWER) if g != null else ""
+		var extra := SkillsLib.value(g, power, SkillsLib.formula_tag(GLORY_EXTRA_FORMULA), 1, []) \
+				if not power.is_empty() else 0.0
+		glory_until = maxf(now, glory_until + extra)
+		var words := UiDialogLib.text_of_key("X1_ConsoleCallouts:NephalemGlory_ExtraTime")
+		_status("%s +%d" % [words if not words.is_empty() else "Nephalem Glory", roundi(extra)])
+	else:
+		glory_until = now + GLORY_TIME
+		var words := UiDialogLib.text_of_key("X1_ConsoleCallouts:NephalemGlory_Damage")
+		_status(words if not words.is_empty() else "Nephalem Glory")
+
+
+## Damage_Bonus_From_Nephalem_Glory while the glory runs, else 1 (it counts only above 1).
+func glory_factor() -> float:
+	return maxf(GLORY_DAMAGE, 1.0) if glory_until > _now() else 1.0
+
+
+## The hero's kill streak ("Massacre"): every kill it is rewarded for counts (_reward). The streak breaks
+## when no kill comes within the tolerance after the last one: the globals' flMassacreStreakTimerMelee
+## or ...Ranged by the class's HeroData IsRanged (one player: never the co-op one). Once the count reaches
+## nMassacreMinCountSolo, flMassacreStartingTimer runs, in which it cannot break; the tolerance then counts
+## from its end. A streak of at least the minimum, broken, shows the Massacre callout and gives its tier's
+## flMassacreXPBonusLevel0..9 (ours: as that many kills of the monster level's experience a kill, the
+## value's unit not traced). Tiers by the count reached (MASSACRE_TIERS); on a counted kill, when the
+## monster level is at least the globals' nMinMonsterLevelForShrineGlobe and the streak has just reached
+## a higher tier than the one recorded (or the minimum exactly), a power globe drops (every tier's
+## chance is 1.0), and the tier is recorded.
+const MASSACRE_TIERS := [10, 20, 30, 40, 50, 75, 100, 150, 200, 300]
+var streak := 0
+var streak_last := 0.0       # the last counted kill (_now)
+var streak_grace_until := 0.0  # the starting timer's end (_now), 0 none
+var streak_tier := -1        # the tier the globe roll last recorded
+const HERO_IS_RANGED := (0x50 - 0x18) / 4  # HeroData IsRanged, in loot.gd's hero row "columns"
+
+
+func _massacre_min() -> int:
+	return int(global_value("massacre_min_solo", 10.0))
+
+
+func _massacre_tolerance() -> float:
+	var cls: Dictionary = loot.call("hero_class", player_choice) if loot != null else {}
+	var cols: PackedFloat32Array = cls.get("columns", PackedFloat32Array())
+	var ranged := cols.size() > HERO_IS_RANGED and cols[HERO_IS_RANGED] != 0.0
+	return global_value("massacre_timer_ranged", 2.0) if ranged else global_value("massacre_timer_melee", 2.5)
+
+
+## The streak's tier for `count` (-1 below the first).
+static func massacre_tier(count: int) -> int:
+	var tier := -1
+	for i in MASSACRE_TIERS.size():
+		if count >= int(MASSACRE_TIERS[i]):
+			tier = i
+	return tier
+
+
+func _massacre_kill(g: Object) -> void:
+	_massacre_tick()  # a streak whose time ran out ends first
+	var now := _now()
+	streak += 1
+	streak_last = now
+	var least := _massacre_min()
+	if streak == least:
+		streak_grace_until = now + global_value("massacre_starting_timer", 5.0)
+	if monster_level() < int(global_value("min_monster_level_shrine_globe", 1.0)):
+		return
+	var tier := massacre_tier(streak)
+	if tier >= 0 and (tier > streak_tier or streak == least):
+		_drop_power_globe(g)
+		streak_tier = tier
+
+
+## Every frame: a streak past its time ends (its Massacre callout and experience when long enough).
+func _massacre_tick() -> void:
+	if streak <= 0 or _now() <= maxf(streak_last, streak_grace_until) + _massacre_tolerance():
+		return
+	var count := streak
+	streak = 0
+	streak_grace_until = 0.0
+	streak_tier = -1
+	if count < _massacre_min() or hero_dead or loot == null:
+		return
+	var tier := clampi(massacre_tier(count), 0, MASSACRE_TIERS.size() - 1)
+	var bonus := global_value("massacre_xp_bonus_%d" % tier, 0.0)
+	var xp := roundi(bonus * float(loot.call("monster_xp_at", monster_level())))
+	_status("Massacre! %d%s" % [count, ("  +%d XP" % xp) if xp > 0 else ""])  # the callout's words (ours)
+	if xp > 0:
+		_gain_xp(_native_game(), xp)
+
+
 ## The hero takes a drop: gold to its purse, a health globe to its life, an item to what it carries.
 func _take(piece: Node3D) -> void:
 	var d: Dictionary = piece.get_meta("loot")
-	if d.has("globe"):
+	if d.has("power_globe"):  # used at once, never carried
+		_nephalem_glory()
+	elif d.has("globe"):
 		heal_hero(life_max * GLOBE_HEAL)
 		if effect_groups != null and piece.has_meta("globe_fx"):
 			effect_groups.call("remove", int(piece.get_meta("globe_fx")))
@@ -8120,6 +8328,9 @@ func _play_hero(hero: Dictionary) -> void:
 		hero_hidden_until = 0.0
 		boss_run = {}
 		bosses_won = {}
+		game_difficulty = int(hero.get("difficulty", 0))  # the difficulty the game starts with
+		# Corpse_Resurrection_Charges: the globals' nCorpseResurrectionMaxCharges when it enters the game
+		corpse_charges = int(global_value("corpse_charges_max", 3.0))
 	if String(hero.get("mode", "")) == "adventure" and not hero.has("campaign"):
 		var kept := {}  # the campaign as saved, written back by _save_hero
 		for k: String in CAMPAIGN_KEYS:
@@ -10221,16 +10432,15 @@ var potion_drunk := 0  # when the last potion was drunk (ticks ms), 0 never
 
 const AttributesLib := preload("res://viewer/attributes_panel.gd")
 var attributes_panel: PanelContainer = null
-var spent_points := {}  # attribute name -> points the player put in it (saved with the hero)
-## Points to spend a level gained (ours: the game raises the attributes by itself, which stays).
-const STAT_POINTS_PER_LEVEL := 5
+## Points an older engine let the player put in attributes (attribute name -> points): still read and
+## written back with the hero so its save is unchanged, but they count for nothing. The game gives no
+## attribute points on hero levels (the experience table raises the attributes by itself); the only
+## points to spend are paragon points.
+var spent_points := {}
 
 
 func unspent_points() -> int:
-	var used := 0
-	for k: String in spent_points:
-		used += int(spent_points[k])
-	return maxi(0, (hero_level - 1) * STAT_POINTS_PER_LEVEL - used)
+	return 0
 
 
 func spend_point(name: String) -> void:
@@ -10241,17 +10451,14 @@ func spend_point(name: String) -> void:
 	_save_hero()
 
 
-## What the hero has above its class's growth: the worn items' attributes and, with `points`, the
-## points spent (attribute name -> amount).
-func attribute_bonus(points := false) -> Dictionary:
+## What the hero has above its class's growth: the worn items' attributes (attribute name -> amount;
+## `_points` is kept for the callers: no points are spent on hero levels).
+func attribute_bonus(_points := false) -> Dictionary:
 	var out := {}
 	var gear := gear_stats()
 	for k: String in gear:
 		if k in LootLib.STAT_NAMES:
 			out[k] = int(gear[k])
-	if points:
-		for k: String in spent_points:
-			out[k] = int(out.get(k, 0)) + int(spent_points[k])
 	return out
 
 
@@ -10329,6 +10536,19 @@ func paragon_changed() -> void:
 		attributes_panel.call("refresh")
 	if paragon_panel != null:
 		paragon_panel.call("refresh")
+
+
+## Takes back a paragon category's points for the globals' nParagonCategoryResetCost in gold
+## (paragon.reset_gold): false, and nothing done, when the hero has less gold or none is spent there.
+func paragon_reset(hardcore: bool, category: int) -> bool:
+	var cost := int(paragon.get("reset_gold"))
+	if int(paragon.spent_in(hardcore, category, paragon_class())) <= 0 or gold < cost:
+		return false
+	gold -= cost
+	paragon.reset(hardcore, category)
+	paragon_changed()
+	_save_hero()
+	return true
 
 
 func _paragon_word() -> String:
@@ -11094,8 +11314,9 @@ func replace_item(item: Dictionary, made: Dictionary) -> void:
 ## --- Durability, plans and looks (the artisans' side of the items) ---
 ## An item's durability is its Base Durability (item +0x64) times the globals' nDurabilityScaleFactor
 ## (globals.glo +0x58, 10); "worn" counts the points it has lost. Wear (ours): each blow the hero
-## strikes, its weapon loses 1; each blow it takes, one worn piece of armour loses 1; dying costs each
-## worn item DEATH_WEAR of its durability. At 0 it is broken and gives nothing (no armour, no stats; a
+## strikes, its weapon loses 1; each blow it takes, one worn piece of armour loses 1. Dying costs each
+## worn item the experience table's DurabilityLossPct of the hero's level (_death_wear; DEATH_WEAR
+## without the table). At 0 it is broken and gives nothing (no armour, no stats; a
 ## weapon strikes as bare hands) until the blacksmith repairs it: the points lost times the globals'
 ## flRepairCostScalar (+0x50; flRepairCostScalarHighLevel +0x54 from REPAIR_HIGH_LEVEL, our reading)
 ## times the item's level (ours). Below flItemsDamagedThresh (+0x5C) of its durability it is damaged.
@@ -14607,15 +14828,22 @@ func _is_primary(power: String) -> bool:
 	return not mine.is_empty() and int(mine["category"]) == int(first["category"])
 
 
-## Life at 0: the hero plays Death 1 and holds it; nothing it does counts until it stands again at its
-## start, RESPAWN_AFTER seconds later, with full life (and the foes no longer hunting it).
+## Life at 0: the hero plays Death 1 and holds it; nothing it does counts until it stands again. Each
+## worn item loses the experience table's DurabilityLossPct (row of the hero's level) of its
+## durability. The hero is not raised by itself: the death window offers Revive at Checkpoint and in
+## Town after the globals' flPlayerBaseResurrectionDelay (0 in a boss encounter, the hero alone), and
+## at the Corpse after flPlayerDelayBeforeCorpseRevival while corpse charges are left (the globals'
+## nCorpseResurrectionMaxCharges each game; none in a boss encounter, no other player being alive).
+## Without the game's death window (the viewer, no hero) it stands again at its start by itself.
 func _hero_dies() -> void:
 	life = 0.0
 	hero_dead = true
+	glory_until = 0.0  # Nephalem Glory goes at death
 	if quests != null:
 		quests.call("happened", "hero_died", "")  # a quest's failure condition (Player Died)
-	for it: Dictionary in equipped.values():  # dying costs every worn item a tenth of its durability
-		wear_item(it, ceili(durability_max(it) * DEATH_WEAR))
+	var share := _death_wear()
+	for it: Dictionary in equipped.values():  # dying costs every worn item its share of durability
+		wear_item(it, ceili(durability_max(it) * share))
 	walk_path = PackedVector3Array()
 	attack_target = null
 	use_target = null
@@ -14626,46 +14854,101 @@ func _hero_dies() -> void:
 	if key != &"":
 		_play_blended(walker_player, key, ACT_BLEND)
 	# in a game the death window's own title says it (DeathMenu.ui, "You have died."), the line is cleared
-	var after := RESPAWN_AFTER
-	if in_greater_rift():  # each death in a greater rift lies longer (globals, up to their most)
-		rift["deaths"] = int(rift.get("deaths", 0)) + 1
-		after += minf(float(rift["deaths"]) * global_value("tiered_loot_run_death_delay", 5.0),
+	var in_boss := _in_boss_fight()
+	var after := 0.0 if in_boss else global_value("player_base_resurrection_delay", 5.0)
+	if in_greater_rift():  # each death in a greater rift lies longer: by the deaths before it, up to the most
+		after += minf(float(rift.get("deaths", 0)) * global_value("tiered_loot_run_death_delay", 5.0),
 				global_value("tiered_loot_run_death_delay_max", 30.0))
+		rift["deaths"] = int(rift.get("deaths", 0)) + 1  # Tiered_Loot_Run_Death_Count
 	_status("the hero has died: it stands again at its start in %d s" % int(after)
 			if current_hero.is_empty() else "")
 	deaths += 1
 	if bool(current_hero.get("hardcore", false)):  # one life: the hero is dead for good
 		_hardcore_death()
 		return
-	var this_death := deaths
 	death_left = after
+	corpse_left = 0.0 if in_boss else global_value("corpse_revival_delay", 5.0)
 	_show_death()
-	get_tree().create_timer(after).timeout.connect(func() -> void:
-		if this_death == deaths:
-			_hero_respawns())
+	if death_dialog == null or current_hero.is_empty():  # no window to choose in: it stands again by itself
+		var this_death := deaths
+		get_tree().create_timer(after).timeout.connect(func() -> void:
+			if this_death == deaths:
+				_hero_respawns())
 
 
 var deaths := 0                  # counts the deaths: a later one's timer is not an earlier one's
-var death_left := 0.0            # seconds until the hero stands again
+var death_left := 0.0            # seconds until Revive at Checkpoint and in Town can be chosen
+var corpse_left := 0.0           # seconds until Revive at Corpse can be chosen
+var corpse_charges := 3          # Corpse_Resurrection_Charges: set to the globals' most each game
 var death_dialog: Control = null  # the game's death window (DeathMenu.ui)
+var _death_wear_table := PackedFloat32Array()  # per hero level from 1: DurabilityLossPct as a share
+const EXPERIENCE_DURABILITY_AT := 0x10  # ExperienceLevel DurabilityLossPct (cov_gam_row_fields_switch)
 
 
-## The game's death window: its title, the seconds left, and Revive at Checkpoint (the start, now).
-## Resurrection by others, at the corpse and in town are left out: the engine has none of them.
+## The share of its durability every worn item loses at the hero's death: the experience table's
+## (ExperienceTable.gam) DurabilityLossPct of the hero's level row; a value above 1 read as a percent
+## (ours); DEATH_WEAR without the table.
+func _death_wear() -> float:
+	if _death_wear_table.is_empty():
+		var g := _native_game()
+		var path := "GameBalance" + char(92) + "ExperienceTable.gam"
+		var b: PackedByteArray = g.call("read", path) if g != null and bool(g.call("has", path)) else PackedByteArray()
+		if b.size() >= LootLib.EXPERIENCE_SLOT + 8 and b.decode_u32(0) == 0xDEADBEEF:
+			var at := b.decode_u32(LootLib.EXPERIENCE_SLOT) + 0x10
+			var size := b.decode_u32(LootLib.EXPERIENCE_SLOT + 4)
+			if size > 0 and size % LootLib.EXPERIENCE_ROW == 0 and at + size <= b.size():
+				for k in size / LootLib.EXPERIENCE_ROW:
+					var v := b.decode_float(at + k * LootLib.EXPERIENCE_ROW + EXPERIENCE_DURABILITY_AT)
+					_death_wear_table.append(v / 100.0 if v > 1.0 else v)
+		if _death_wear_table.is_empty():
+			_death_wear_table.append(DEATH_WEAR)
+	return clampf(_death_wear_table[clampi(hero_level, 1, _death_wear_table.size()) - 1], 0.0, 1.0)
+
+
+## Whether the hero is in a running boss encounter's worlds.
+func _in_boss_fight() -> bool:
+	return not boss_run.is_empty() and _in_boss_worlds(boss_run["e"])
+
+
+## The game's death window: its title, the seconds left, and the three revives: at Checkpoint and in
+## Town once death_left has run out, at the Corpse once corpse_left has and while charges are left.
+## Resurrection by another player is left out (one player).
 func _show_death() -> void:
 	if death_dialog == null:
-		death_dialog = UiDialogLib.build("DeathMenu", "", ["button_accept_resurrection", "button_revive_at_corpse",
-				"button_revive_in_town", "dueling_ondeath", "rest_xp_message_text"])
+		death_dialog = UiDialogLib.build("DeathMenu", "", ["button_accept_resurrection", "dueling_ondeath",
+				"rest_xp_message_text"])
 		if death_dialog == null:
 			return
 		menus.add_child(death_dialog)
-		death_dialog.show_node("button_revive_at_checkpoint", true)
-		death_dialog.on("button_revive_at_checkpoint", func() -> void:
-			if hero_dead:
-				deaths += 1  # the timer no longer counts
-				_hero_respawns())
+		for pair: Array in [["button_revive_at_checkpoint", "checkpoint"], ["button_revive_at_corpse", "corpse"],
+				["button_revive_in_town", "town"]]:
+			death_dialog.show_node(String(pair[0]), true)
+			var how := String(pair[1])
+			death_dialog.on(String(pair[0]), func() -> void:
+				if hero_dead and _revive_open(how):
+					deaths += 1  # an earlier timer no longer counts
+					_hero_respawns(how))
 	death_dialog.set_text("message_text", "")
 	death_dialog.visible = true
+	_death_buttons()
+
+
+## Whether a revive (checkpoint, corpse, town) can be chosen now.
+func _revive_open(how: String) -> bool:
+	if how == "corpse":
+		return corpse_charges > 0 and corpse_left <= 0.0 and not _in_boss_fight()
+	return death_left <= 0.0
+
+
+## The death window's buttons greyed while their revive cannot be chosen.
+func _death_buttons() -> void:
+	if death_dialog == null:
+		return
+	for pair: Array in [["button_revive_at_checkpoint", "checkpoint"], ["button_revive_at_corpse", "corpse"],
+			["button_revive_in_town", "town"]]:
+		var b: Control = death_dialog.call("node", String(pair[0]))
+		if b is BaseButton:
+			(b as BaseButton).disabled = not _revive_open(String(pair[1]))
 
 
 ## A Hardcore hero's death: it is saved as dead (player_flags Deceased), the game's Permanent Death
@@ -14684,17 +14967,29 @@ func _hardcore_death() -> void:
 		menus.call("notice", words))
 
 
-func _hero_respawns() -> void:
+## The hero stands again (`how`): "checkpoint" at the last checkpoint of the world shown (_checkpoint_spot;
+## out of a boss encounter's world to its save point), "corpse" where it fell (a corpse charge spent),
+## "town" at the checkpoint, then at once through a town portal to its act's town (the portal left at
+## the checkpoint to come back by).
+func _hero_respawns(how := "checkpoint") -> void:
 	if death_dialog != null:
 		death_dialog.visible = false
 	if walker == null or not is_instance_valid(walker):
 		return
-	if _boss_checkpoint():  # out of a boss encounter's world, to the checkpoint
+	if how != "corpse" and _boss_checkpoint():  # out of a boss encounter's world, to the checkpoint
 		return
 	for w: Dictionary in wanderers:
 		w["hunting"] = false
 		w.erase("act")
-	walker.position = hero_spawn
+	if how == "corpse":
+		corpse_charges = maxi(0, corpse_charges - 1)
+		if in_greater_rift() and death_left > 0.0:  # before the wait is over: the clock jumps by the rest,
+			rift["added"] = float(rift.get("added", 0.0)) + death_left  # every cooldown shortened as much
+			for power: String in skill_ready.keys():
+				skill_ready[power] = float(skill_ready[power]) - death_left
+			death_left = 0.0
+	else:
+		walker.position = _checkpoint_spot()
 	_move_body(walker)
 	life = life_max
 	if not resource_spec[3]:  # the gained ones (Fury, Wrath) are kept as they were
@@ -14711,7 +15006,25 @@ func _hero_respawns() -> void:
 	else:
 		walker_player.play(&"idle", 0.1)
 	_hero_ghost(global_value("player_ghost_duration", 3.0))
-	_viewer_status("the hero stands again at its start")
+	_viewer_status("the hero stands again (%s)" % how)
+	if how == "town" and not current_hero.is_empty() and recall.is_empty():
+		recall = {"stage": "enter", "wait": 0.0}  # the town portal's move, from the checkpoint (_recall_move)
+
+
+## Where Revive at Checkpoint puts the hero in the world shown: the save point it last reached here,
+## else the last waypoint it reached here, else its start (which of the two was reached last is not
+## kept: the save point first, ours).
+func _checkpoint_spot() -> Vector3:
+	var saved: Dictionary = current_hero.get("save_point", {})
+	if String(saved.get("world", "")) == String(current_hero.get("world", "")):
+		for sp: Dictionary in save_points:
+			if int(sp["number"]) == int(saved.get("number", -1)):
+				return sp["position"]
+	for i in range(reached_waypoints.size() - 1, -1, -1):
+		var area := String(reached_waypoints[i])
+		if here_waypoints.has(area):
+			return here_waypoints[area] + WAYPOINT_ARRIVAL
+	return hero_spawn
 
 
 ## For `seconds` after rising the hero is a ghost (the globals' player ghost duration, 3 s): drawn

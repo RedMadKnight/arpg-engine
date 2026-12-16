@@ -73,11 +73,6 @@ func refresh() -> void:
 	xp.text = "%s: %d / %d" % [_text(2, "To next level"), int((p.get("data") as Dictionary).get(
 			"hardcore" if hc else "normal", {}).get("xp", 0)), int(p.call("xp_to_next", hc))]
 	box.add_child(xp)
-	if int(main.get("hero_level")) < int(main.call("top_level")):
-		var wait := Label.new()
-		wait.text = "Punkty działają od poziomu %d" % int(main.call("top_level"))  # ours (the game's rule)
-		wait.add_theme_color_override("font_color", Color(0.9, 0.5, 0.4))
-		box.add_child(wait)
 	for cat in 4:
 		box.add_child(HSeparator.new())
 		var line := HBoxContainer.new()
@@ -87,11 +82,12 @@ func refresh() -> void:
 		name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		line.add_child(name)
 		var reset := Button.new()
-		reset.text = "Reset"
+		var cost := int(p.get("reset_gold"))  # the globals' nParagonCategoryResetCost
+		reset.text = "Reset (%d)" % cost if cost > 0 else "Reset"
+		reset.disabled = int(p.call("spent_in", hc, cat, cls)) <= 0 or int(main.get("gold")) < cost
 		var category := cat
 		reset.pressed.connect(func() -> void:
-			p.call("reset", hc, category)
-			main.call("paragon_changed")
+			main.call("paragon_reset", hc, category)
 			refresh())
 		line.add_child(reset)
 		box.add_child(line)

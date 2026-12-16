@@ -25,9 +25,9 @@
 ## Experience: a kill gives the monster levels table's Exp at the monster's level, times one plus the
 ## difficulty's bonus; a hero level ends after the experience table's DeltaXP. A hero class's
 ## (Characters.gam) strength, dexterity, intelligence and vitality start at its level-1 values and grow
-## each level by the experience table's row for its class; its life is its base, plus life per level
-## above 1, plus vitality times the level's life per vitality (our reading of the fields). Its damage
-## is scaled by one plus its primary attribute / 100 (our reading).
+## each level N reached by the experience table's row N for its class (no points to spend); its life
+## is its base, plus life per level above 1, plus vitality times the level's life per vitality (our
+## reading of the fields). Its damage is scaled by one plus its primary attribute / 100 (our reading).
 ##
 ## Item quality (roll_quality): the loot distribution row of the loot level (LootDistribution.gam,
 ## "quality": 11 chances, inferior, normal, superior, magic with 1-3 affixes, rare with 4-6, legendary,
@@ -551,16 +551,17 @@ func hero_class(actor: String) -> Dictionary:
 
 
 ## A hero's attributes at `level`: {strength, dexterity, intelligence, vitality, life, primary};
-## `bonus` (attribute name -> amount: the items worn, the points spent) is added before life is
-## counted from vitality.
+## `bonus` (attribute name -> amount: the items worn, the paragon points) is added before life is
+## counted from vitality. Reaching level N (2..) adds the experience table's row N (index N - 1) for
+## the class; row 1 is never given.
 func hero_stats(actor: String, level: int, bonus := {}) -> Dictionary:
 	var h := hero_class(actor)
 	if h.is_empty():
 		return {}
 	var index := heroes.find(h)
 	var s: PackedFloat32Array = (h["stats"] as PackedFloat32Array).duplicate()
-	for l in range(1, mini(level, experience.size() + 1)):
-		var gain: Array = experience[l - 1]["stats"]
+	for l in range(1, mini(level, experience.size())):
+		var gain: Array = experience[l]["stats"]
 		if index < gain.size():
 			for i in 4:
 				s[i] += float(gain[index][i])

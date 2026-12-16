@@ -12394,7 +12394,7 @@ func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: f
 		"attack", "ranged":
 			_step_hunter(w, piece, player, delta)
 		"close":
-			_go_near_hero(w, piece, player, delta, _attack_reach(piece, "", false))
+			_go_near_hero(w, piece, player, delta, _monster_reach(piece, "", false))
 		"follow":  # on past Follow Start Distance, until within Follow Stop Distance
 			var spec := _power_spec(String(w.get("power", "")))
 			if distance > float(spec["follow_start"]):
@@ -13006,7 +13006,7 @@ func _power_spec(power: String) -> Dictionary:
 ## How near a monster comes to use a power: its Attack Radius (0x50850) + its own radius + the hero's
 ## − 0.5, never below 0 (the two cylinders' distance; the hero's radius BODY_RADIUS, ours). A power
 ## with no Attack Radius: MONSTER_REACH times its size, RANGED_REACH for a shot (ours).
-func _attack_reach(piece: Node3D, power: String, shot: bool) -> float:
+func _monster_reach(piece: Node3D, power: String, shot: bool) -> float:
 	var radius := float(_power_spec(power)["radius"])
 	var s := piece.basis.x.length()
 	if radius <= 0.0:
@@ -13031,7 +13031,7 @@ func _step_hunter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: 
 	var to_hero := walker.position - piece.position
 	var power := String(w.get("power", ""))
 	var shot := String(w.get("act", "")) == "ranged"
-	var reach := _attack_reach(piece, power, shot)
+	var reach := _monster_reach(piece, power, shot)
 	var times := _monster_times(piece)
 	var now := _now()
 	if Vector2(to_hero.x, to_hero.y).length() <= reach:

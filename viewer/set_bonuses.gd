@@ -14,7 +14,8 @@ const STATS := {60: "magic_find", 1129: "elite_damage", 334: "thorns", 1124: "me
 		1123: "ranged_reduction", 1126: "elite_reduction", 158: "resource_regen", 203: "attack_speed",
 		210: "cooldown_reduction", 248: "crit_chance", 253: "crit_damage", 735: "cost_reduction",
 		171: "move_speed", 1350: "area_damage", 126: "life_regen", 152: "resource_max", 12: "intelligence",
-		13: "vitality", 221: "skills_damage"}  # Damage_Percent_All_From_Skills
+		13: "vitality", 221: "skills_damage",  # Damage_Percent_All_From_Skills
+		340: "life_steal", 342: "resource_on_hit", 348: "life_per_kill"}  # Steal_Health_Percent, Resource_On_Hit, Hitpoints_On_Kill
 
 var by_set := {}     # set gbid -> [{required, stats: {stat: amount}, powers: [power SNO handle]}]
 var names := {}      # set gbid -> its name in the chosen language ("" when none)

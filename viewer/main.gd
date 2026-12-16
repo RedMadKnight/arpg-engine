@@ -4019,7 +4019,9 @@ func _hurt_over_time(pieces: Array, per_second: float, ticks: int, kind: String)
 		var left := []
 		for p: Variant in pieces:
 			if is_instance_valid(p) and not (p as Node3D).get_meta("dead", false):
+				blow_over_time = true  # a damage over time: no life or resource on hit
 				hurt_foe(p, per_second, true, kind)
+				blow_over_time = false
 				left.append(p)
 		_hurt_over_time(left, per_second, ticks - 1, kind))
 
@@ -4122,6 +4124,7 @@ func _channel_tick() -> void:
 		return
 	resource -= cost
 	channel["ticks"] = int(channel.get("ticks", 0)) + 1
+	_new_blow(String(channel["power"]))  # a tick is one attack: its own life on hit
 	var share := float(channel["share"]) * float(channel["tick"])
 	if share <= 0.0:
 		return
@@ -4214,6 +4217,7 @@ func _fly_missile(missile: Dictionary, damage: float, kind := "", power := "") -
 			best_along = along
 	var to := from + way * best_along
 	var node := effect_at(String(missile["projectile"]), from, facing)
+	var cast := [blow_cast, blow_life_ok]  # the cast it belongs to (its life on hit)
 	var landed := func() -> void:
 		if node != null and is_instance_valid(node):
 			node.queue_free()
@@ -4228,7 +4232,12 @@ func _fly_missile(missile: Dictionary, damage: float, kind := "", power := "") -
 				sfx.call("play_hit", SfxLib.hero_blow(player_choice), best.global_position)
 			if not power.is_empty() and effect_groups != null:
 				effect_groups.call("hero_contact", power, best)
+			var now_cast := [blow_cast, blow_life_ok]
+			blow_cast = int(cast[0])
+			blow_life_ok = bool(cast[1])
 			hurt_foe(best, damage, true, kind if not kind.is_empty() else _blow_kind())
+			blow_cast = int(now_cast[0])
+			blow_life_ok = bool(now_cast[1])
 			if not power.is_empty():
 				_control(_native_game(), power, [best])
 	if node == null:
@@ -4245,6 +4254,7 @@ func _fly_missile(missile: Dictionary, damage: float, kind := "", power := "") -
 func _skill_lands(power: String, name: String, aim := Vector3(NAN, 0, 0), reach := HIT_REACH, stage := -1,
 		point := Vector3(NAN, 0, 0), clicked: Node3D = null) -> void:
 	var g := _native_game()
+	_new_blow(power)
 	blow_skill = power
 	blow_spends = g != null and SkillsLib.value(g, power, SkillsLib.TAG_COST, 1, []) > 0.0  # a spender (globes)
 	blow_primary = _is_primary(power)
@@ -5896,6 +5906,7 @@ const HIT_REACH := 9.0
 const HIT_ARC := 60.0
 const HIT_AT := 0.45
 func _swing_lands() -> void:
+	_new_blow("")
 	blow_skill = ""
 	blow_spends = false
 	blow_primary = true
@@ -5998,6 +6009,10 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 	var life := before - dealt
 	piece.set_meta("life", life)
 	piece.set_meta("hit_at", _now())  # (its brain's condition 9)
+	if blow and dealt > 0.0:
+		_on_hit_gains(dealt, gear)
+	if blow and life <= 0.0 and before > 0.0 and float(gear.get("life_per_kill", 0)) > 0.0:
+		heal_hero(float(gear["life_per_kill"]))  # Hitpoints_On_Kill_Total (no reduction kept: 0)
 	if life <= 0.0 and by_hero and -life >= top:  # overkill: beyond its life by its whole life (ours)
 		piece.set_meta("overkill", true)
 	if blow and life > 0.0:
@@ -6059,6 +6074,65 @@ func _gets_hit(piece: Node3D, dealt: float) -> bool:
 
 static func _mod_or_one(mods: PackedFloat32Array, slot: int) -> float:
 	return mods[slot] if slot < mods.size() and mods[slot] > 0.0 else 1.0
+
+
+## What a hero's blow that dealt `dealt` life gives back, after the damage: its life steal
+## (Steal_Health_Percent of the damage), its resource on hit (Resource_On_Hit times the power's On Hit
+## Proc Coefficient, each foe struck) and its life on hit (Hitpoints_On_Hit as it is, not scaled):
+## once a cast (the first foe it damages), only from a power with a proc coefficient that is the
+## class's primary skill or has a cooldown longer than the minimum (_pays_life_on_hit), once an attack
+## for a channelled one (each tick a cast). None from a damage over time. Ours: the free-cast
+## exception is not kept.
+var cast_count := 0             # casts and swings so far (each blow's own number)
+var blow_cast := 0              # the cast the blows being dealt belong to
+var blow_life_ok := true        # whether that cast may give life on hit
+var life_hit_cast := -1         # the last cast that gave its life on hit
+var blow_over_time := false     # a damage over time's tick is being dealt
+var life_hit_powers := {}       # power -> may give life on hit
+
+
+func _new_blow(power: String) -> void:
+	cast_count += 1
+	blow_cast = cast_count
+	blow_life_ok = _pays_life_on_hit(power)
+
+
+func _pays_life_on_hit(power: String) -> bool:
+	if power.is_empty():
+		return true  # the plain swing: the weapon's attack
+	if not life_hit_powers.has(power):
+		var g := _native_game()
+		var ok := g != null and _proc_coefficient(power) > 0.0
+		if ok and not _is_primary(power):
+			ok = SkillsLib.value(g, power, SkillsLib.TAG_COOLDOWN, 1, []) > global_value("cooldown_minimum", 0.0)
+		life_hit_powers[power] = ok
+	return bool(life_hit_powers[power])
+
+
+## A power's On Hit Proc Coefficient (1 when it has none; 1 for the plain swing), kept per power.
+var proc_coefficients := {}
+
+
+func _proc_coefficient(power: String) -> float:
+	if power.is_empty():
+		return 1.0
+	if not proc_coefficients.has(power):
+		var g := _native_game()
+		proc_coefficients[power] = SkillsLib.value_or(g, power, SkillsLib.TAG_PROC_COEFFICIENT, 1.0) if g != null else 1.0
+	return float(proc_coefficients[power])
+
+
+func _on_hit_gains(dealt: float, gear: Dictionary) -> void:
+	if blow_over_time:
+		return
+	if float(gear.get("life_steal", 0.0)) > 0.0:
+		heal_hero(float(gear["life_steal"]) * dealt)
+	var proc := _proc_coefficient(blow_skill)
+	if float(gear.get("resource_on_hit", 0)) > 0.0 and proc > 0.0:
+		resource = minf(_resource_top(), resource + float(gear["resource_on_hit"]) * proc)
+	if float(gear.get("life_on_hit", 0)) > 0.0 and blow_life_ok and life_hit_cast != blow_cast:
+		life_hit_cast = blow_cast
+		heal_hero(float(gear["life_on_hit"]))
 
 
 ## A critical hit's damage multiplier: the globals' player crit damage scalar plus Crit_Damage_Percent
@@ -10039,9 +10113,10 @@ func gear_stats() -> Dictionary:
 
 
 ## A source's stat summed into the gear's (LootLib.add_stat), the damage group shares (skills_damage:
-## Damage_Percent_All_From_Skills; damage_dealt_<type>: Damage_Dealt_Percent_Bonus) kept as shares.
+## Damage_Percent_All_From_Skills; damage_dealt_<type>: Damage_Dealt_Percent_Bonus) and life_steal
+## (Steal_Health_Percent) kept as shares.
 static func _add_stat(stats: Dictionary, name: String, value: float) -> Variant:
-	if name == "skills_damage" or name.begins_with("damage_dealt_"):
+	if name in ["skills_damage", "life_steal"] or name.begins_with("damage_dealt_"):
 		return float(stats.get(name, 0.0)) + value
 	return LootLib.add_stat(stats, name, value)
 
@@ -11389,8 +11464,6 @@ func _weapon_hit() -> float:
 	elif not w.is_empty():
 		wear_item(w, 1)  # each blow wears the weapon (ours)
 	var gear := gear_stats()
-	if float(gear.get("life_on_hit", 0)) > 0.0:  # life on hit: given back with each blow (ours: hit or not)
-		heal_hero(float(gear["life_on_hit"]))
 	var extra := float(gear.get("damage_bonus", 0))  # a weapon's flat bonus (a ruby set in it)
 	if float(w.get("damage_min", 0.0)) > 0.0:
 		return maxf(randf_range(float(w["damage_min"]), float(w["damage_min"]) + float(w.get("damage_delta", 0.0))), _bare_hands()) + extra  # never below the fist

@@ -301,6 +301,7 @@ const TAG_ICON := 0x50700           # Icon Normal (TAG_POWER_ICON_NORMAL): a fra
 const TAG_COOLDOWN := 0x50058       # Cooldown Time
 const TAG_COST := 0x50790           # Resource Cost
 const TAG_GAIN := 0x5079B           # Resource Gained On First Hit
+const TAG_PROC_COEFFICIENT := 0x508FF  # On Hit Proc Coefficient (default 1)
 const TAG_SPIRIT_GAIN := 0xA7380    # Spirit Gained (d3sno cov_tags power_tuning): the Monk's generators
 const RECALL := "UseStoneOfRecall"  # the town portal's power (its icon and animation)
 ## Each class's resource: name, maximum, colour, whether it fills by use (Fury, Wrath: from 0, they
@@ -416,6 +417,27 @@ static func int_tag(g: Object, power: String, tag: int, fallback := -1) -> int:
 		if int(r["tag"]) == tag and int(r["type"]) != 4:
 			return int(r["value"])
 	return fallback
+
+
+## A power's tag from any of its maps, worked out as `value` does; `fallback` (the tag's own default:
+## Projectile Speed and Count 1, On Hit Proc Coefficient 1, ...) when no map has it.
+static func value_or(g: Object, power: String, tag: int, fallback: float) -> float:
+	for records: Variant in (info_of(g, power).get("maps", {}) as Dictionary).values():
+		if _has_tag(records, tag):
+			return value(g, power, tag, 1, [])
+	return fallback
+
+
+## A power's SNO tag (an actor: Projectile Actor) from any of its maps, the General one last; -1 when none.
+static func sno_tag(g: Object, power: String, tag: int) -> int:
+	var maps: Dictionary = info_of(g, power).get("maps", {})
+	var names: Array = maps.keys()
+	names.sort_custom(func(a: Variant, b: Variant) -> bool: return String(b) == "General" and String(a) != "General")
+	for m: Variant in names:
+		for r: Dictionary in maps[m]:
+			if int(r["tag"]) == tag and int(r["type"]) != 4 and int(r["value"]) > 0:
+				return int(r["value"])
+	return -1
 
 
 ## A power's icon: the frame its Icon Normal hash names in the game's skills atlases

@@ -10984,6 +10984,8 @@ func _vendor_goods(piece: Node3D, actor: String) -> Array:
 	if not kept.is_empty() and _now() < float(kept["reroll_at"]):
 		return kept["tabs"]
 	var g := _native_game()
+	if g == null or not (actor.containsn("Vendor") or NAMED_VENDORS.has(actor.get_file().get_basename())):
+		return []  # not a vendor (ours, by the actor's name: other monsters' Inventory is their equipment)
 	var mon := String((g.call("actor_info", actor) as Dictionary).get("monster", ""))
 	var m: Dictionary = g.call("monster_info", mon) if not mon.is_empty() and g.call("has", mon) else {}
 	var primary := String(m.get("inventory", ""))

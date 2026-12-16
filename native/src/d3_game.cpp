@@ -815,6 +815,9 @@ Dictionary D3Game::monster_info(const String &name) {
 	out["race"] = m.race;
 	out["idle_radius"] = m.idle_radius;
 	out["combat_radius"] = m.combat_radius;
+	out["abandon_time"] = m.abandon_time;
+	out["warn_radius"] = m.warn_radius;
+	out["require_los"] = m.require_los;
 	PackedFloat32Array mods;
 	for (float f : m.modifiers) {
 		mods.push_back(f);

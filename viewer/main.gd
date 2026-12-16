@@ -144,19 +144,18 @@ const SINK_DEPTH := 6.0
 const FRIENDLY_TYPES := [6, 7, 8]
 const WEAPON_DAMAGE := Vector2(2.0, 3.0)
 const SKILL_SCALE := 2.0
-var monster_specs := {}       # actor -> [foe, life maximum, idle radius, combat radius]
-## Foes fight back. When the hero comes within a foe's awareness radius when idle (the .mon's, +0x24)
-## or hits it, the foe hunts: it walks after the hero (CHASE times its wandering pace) and, within
+var monster_specs := {}       # actor -> [foe, life maximum, idle radius, combat radius, flags, abandon time, LOS]
+## Foes fight back. When the hero comes within a foe's awareness (_hunts: the .mon's radii, abandon
+## time and line of sight) or hits it, the foe hunts: it walks after the hero (CHASE times its wandering pace) and, within
 ## its power's reach (_attack_reach), uses it at the pace its .mon gives (_step_hunter); at the contact moment
-## the hero, if still in reach, loses MONSTER_DAMAGE life. It gives up beyond its awareness radius in
-## combat (+0x28; the larger of the two). Ours: MONSTER_REACH (a power with no Attack Radius), pace and damage, AWARE_FALLBACK for a
-## monster whose radii are 0, the hero's life regenerating LIFE_REGEN of its maximum a second after
+## the hero, if still in reach, loses MONSTER_DAMAGE life. Ours: MONSTER_REACH (a power with no Attack Radius), pace and damage,
+## the hero's life regenerating LIFE_REGEN of its maximum a second after
 ## REGEN_AFTER seconds unhurt, and at 0 the hero's Death 1 and a return to its start RESPAWN_AFTER
 ## seconds later, at full life.
 const MONSTER_REACH := 6.5
 const CHASE := 1.5
 const MONSTER_DAMAGE := Vector2(3.0, 6.0)
-const AWARE_FALLBACK := 30.0
+const COMBAT_RADIUS_UNSET := 20.0  # a combat radius of 0 reads as this (at least the idle radius)
 const LIFE_REGEN := 0.02
 const REGEN_AFTER := 5.0
 const RESPAWN_AFTER := 4.0  # how long the hero lies dead (ours)
@@ -5317,6 +5316,8 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 		_flinch(g, piece)
 		_spill_gold(g, piece)
 		for w: Dictionary in wanderers:
+			if w["piece"] == piece:
+				w["forced"] = true  # hit: the hero stays on its list (_hunts)
 			if w["piece"] == piece and not w.get("hunting", false):
 				w["hunting"] = true
 				w["hunt_since"] = _now()
@@ -5430,13 +5431,16 @@ func _foe(piece: Node3D) -> bool:
 		var mon := String(info.get("monster", ""))
 		var m: Dictionary = g.call("monster_info", mon) if not mon.is_empty() and g.call("has", mon) else {}
 		var mods: PackedFloat32Array = m.get("modifiers", PackedFloat32Array())
-		var idle := float(m.get("idle_radius", 0.0))
+		var idle := maxf(float(m.get("idle_radius", 0.0)), 0.0)
+		var combat := float(m.get("combat_radius", 0.0))
 		monster_specs[actor] = [not m.is_empty() and int(m.get("type", -1)) not in FRIENDLY_TYPES \
 					and not FOLLOWERS.has(actor.get_file().get_basename()),  # the Scoundrel is typed Human
 				mods[4] if mods.size() > 4 and mods[4] > 0.0 else 1.0,  # its share of the level's life
-				idle if idle > 0.0 else AWARE_FALLBACK,
-				maxf(idle if idle > 0.0 else AWARE_FALLBACK, float(m.get("combat_radius", 0.0))),
-				int(m.get("flags", 0))]
+				idle,
+				maxf(combat if combat != 0.0 else COMBAT_RADIUS_UNSET, idle),
+				int(m.get("flags", 0)),
+				maxf(float(m.get("abandon_time", 0.0)), 0.0),  # +0x2C, seconds
+				int(m.get("require_los", 0)) != 0]  # +0x34
 	return monster_specs[actor][0]
 
 
@@ -12363,33 +12367,76 @@ func _advance(w: Dictionary, piece: Node3D, player: AnimationPlayer, left: float
 		player.play(&"idle", BLEND_TIME)
 
 
-## Whether a foe hunts the hero: it starts within its idle awareness radius (or when hit) and stops
-## beyond its combat one, or when the hero is dead.
+## Whether the hero is on a foe's target list (its .mon awareness block, d3sno monster +0x24..+0x37):
+## - it scans every SCAN_TICKS + random(0..SCAN_TICKS_DELTA) ticks, within its idle radius (+0x24)
+##   while in its idle state (a brain's idle slot; for a monster with no brain, while it hunts not),
+##   else within its combat radius (+0x28; 20 when 0, at least the idle radius), measured in 3D from
+##   its scan centre: SCAN_AHEAD of its idle radius before it along the world's screen-down
+##   diagonal (+X +Y)/√2 (worlds flagged as rotated, +X: not read here); with its Require Line Of
+##   Sight For All Targets (+0x34) only a hero in sight (walk_map.missile_reach) is seen;
+## - a hero seen goes on its list; it leaves when dead, a ghost, out of sight (that flag set), or at
+##   the combat radius or beyond from the scan centre more than its target abandon time (+0x2C,
+##   seconds) after last seen. One put on by a hit, a warning or a script (w "forced") stays until
+##   it is no longer valid.
+## Not read: the server globals' crowd throttle (attackers per player), the .mon's target styles (the
+## hero is the only target here).
+const SCAN_TICKS := 50.0
+const SCAN_TICKS_DELTA := 20.0
+const SCAN_AHEAD := 0.15
+const SCAN_DIAGONAL := Vector2(0.70710678, 0.70710678)
 func _hunts(w: Dictionary, piece: Node3D) -> bool:
-	if hero_dead or walker == null or not is_instance_valid(walker) or not _foe(piece):
+	if hero_dead or walker == null or not is_instance_valid(walker) or hero_is_ghost() or not _foe(piece):
 		w["hunting"] = false
+		w.erase("forced")
 		return false
+	var now := _now()
+	if w.get("hunting", false) and not w.has("aware_seen"):  # put on its list by a hit, a warning, a script
+		w["aware_seen"] = now
+		w["forced"] = true
+	if now < float(w.get("scan_at", -INF)):
+		return w.get("hunting", false)
+	w["scan_at"] = now + (SCAN_TICKS + randf() * SCAN_TICKS_DELTA) / 60.0
 	var spec: Array = monster_specs[piece.get_meta("actor")]
-	var d := walker.position - piece.position
-	var far := Vector2(d.x, d.y).length()
-	if absf(d.z) > 8.0:
-		far = INF  # another level of the place
+	var idle := float(spec[2])
+	var combat := float(spec[3])
 	var was: bool = w.get("hunting", false)
-	if was:
-		w["hunting"] = far <= maxf(maxf(spec[3], AGGRO_KEEP), float(w.get("sight", 0.0))) * 1.2
-	else:
-		w["hunting"] = far <= maxf(spec[2], AGGRO_NOTICE)
-		if w["hunting"]:
-			w["hunt_since"] = _now()
-			_call_pack(piece)
-	return w["hunting"]
+	var slots: Array = w.get("brain_slots", [])
+	var idle_state: bool = int(w.get("brain_slot", 0)) == BrainsLib.IDLE_SLOT if not slots.is_empty() else not was
+	var centre := piece.position + Vector3(SCAN_DIAGONAL.x, SCAN_DIAGONAL.y, 0.0) * SCAN_AHEAD * idle
+	var far := walker.position.distance_to(centre)
+	var sees := not bool(spec[6]) or _in_sight(piece)
+	var hunting := was
+	if sees and far < (idle if idle_state else combat):
+		hunting = true
+		w["aware_seen"] = now
+	elif was:
+		if not sees:
+			hunting = false
+		elif not w.get("forced", false) and far >= combat and now - float(w.get("aware_seen", now)) > float(spec[5]):
+			hunting = false
+	w["hunting"] = hunting
+	if hunting and not was:
+		w["hunt_since"] = now
+		_call_pack(piece)
+	if not hunting:
+		w.erase("forced")
+		w.erase("aware_seen")
+	return hunting
 
 
-## Monsters are keener than their idle radius alone makes them (ours): they see the hero from
-## AGGRO_NOTICE, keep after it to AGGRO_KEEP, and one that starts hunting or is hit wakes the foes
-## within PACK_CALL (not those whose AI a script turned off, nor friends; a fleeing brain still flees).
-const AGGRO_NOTICE := 40.0  # game units
-const AGGRO_KEEP := 90.0
+## Whether nothing that stops a missile stands between a monster and the hero (walk_map.missile_reach).
+func _in_sight(piece: Node3D) -> bool:
+	if walk_map == null:
+		return true
+	var from := piece.position + Vector3(0, 0, PROJECTILE_HEIGHT)
+	var to := walker.position + Vector3(0, 0, PROJECTILE_HEIGHT)
+	var whole := Vector2(to.x - from.x, to.y - from.y).length()
+	return float(walk_map.missile_reach(from, to)) >= whole - walk_map.square
+
+
+## One that starts hunting or is hit wakes the foes within PACK_CALL (ours; not those whose AI a
+## script turned off, nor friends; a fleeing brain still flees): the hero goes on their lists as
+## forced (warned).
 const PACK_CALL := 30.0
 func _call_pack(piece: Node3D) -> void:
 	for other: Dictionary in wanderers:
@@ -12398,6 +12445,7 @@ func _call_pack(piece: Node3D) -> void:
 				or _held_for_talk(o) or not _foe(o) or o.position.distance_to(piece.position) > PACK_CALL:
 			continue
 		other["hunting"] = true
+		other["forced"] = true
 		other["hunt_since"] = _now()
 		other["warned_at"] = _now()  # (its brain's condition 8)
 
@@ -13527,8 +13575,8 @@ func set_foe_hunting(piece: Node3D) -> void:
 	for w: Dictionary in wanderers:
 		if w["piece"] == piece:
 			w["hunting"] = true
+			w["forced"] = true
 			w["seen_at"] = _now()
-			w["sight"] = maxf(float(w.get("sight", 0.0)), 60.0)
 
 
 ## A script's ActorKill: a monster dies as if struck; anything else (the wagon barricade at the gate)

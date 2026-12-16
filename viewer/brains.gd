@@ -42,6 +42,7 @@ const SLOTS := 8
 const SETUP_SLOT := 7
 const IDLE_SLOT := 0
 const AGGRESSIVE_SLOT := 2
+const RECENT := ["ally_died", "warned", "hit", "hit_someone"]  # conditions 7 to 10 (seen "ago")
 const RECHOICES := 3  # a switch with no power is followed by up to 3 choices more in the same think
 const SkillsLib := preload("res://viewer/skills.gd")
 
@@ -313,7 +314,7 @@ func _holds(e: Dictionary, seen: Dictionary, w: Dictionary, now: float) -> bool:
 				var alone := float(seen.get("alone_for", 0.0))
 				ok = not bool(seen.get("has_target", false)) and alone >= p[0] and (p[1] <= 0.0 or alone <= p[1])
 			7, 8, 9, 10:
-				ok = float(ago.get(["ally_died", "warned", "hit", "hit_someone"][kind - 7], INF)) <= p[0]
+				ok = float(ago.get(RECENT[kind - 7], INF)) <= p[0]
 			11:
 				ok = now - float(w.get("state_since", now)) > p[0]
 			19, 20:
@@ -321,15 +322,15 @@ func _holds(e: Dictionary, seen: Dictionary, w: Dictionary, now: float) -> bool:
 			21:
 				ok = int(seen.get("summons", 0)) < p[0]
 			22:
-				var cap := power_tag(g, power, TAG_SUMMON_TOTAL, -1.0)
-				if cap == -1.0:  # (no tag: the .mon's; ours, as the tag table's default of 1 is not settled)
-					cap = float(seen.get("summon_cap", 0))
-				ok = cap > 0.0 and int(seen.get("summons", 0)) < cap
+				var total_cap := power_tag(g, power, TAG_SUMMON_TOTAL, -1.0)
+				if total_cap == -1.0:  # (no tag: the .mon's; ours, as the tag table's default of 1 is not settled)
+					total_cap = float(seen.get("summon_cap", 0))
+				ok = total_cap > 0.0 and int(seen.get("summons", 0)) < total_cap
 			23:
-				var cap := power_tag(g, power, TAG_SUMMON_ALIVE, -1.0)
-				if cap == -1.0:
-					cap = float(seen.get("summon_alive_cap", 0))
-				ok = int(seen.get("summons_near", 0)) < cap
+				var alive_cap := power_tag(g, power, TAG_SUMMON_ALIVE, -1.0)
+				if alive_cap == -1.0:
+					alive_cap = float(seen.get("summon_alive_cap", 0))
+				ok = int(seen.get("summons_near", 0)) < alive_cap
 			37:
 				ok = there and float(t.get("resource", 1.0)) >= lo and float(t.get("resource", 1.0)) <= hi
 			40, 41:

@@ -264,7 +264,8 @@ struct BalanceFile {
 
 // A monster (.mon, d3sno records "monster"; record at 0x10): its flags (+0xC: bit 0 unique, 1 large,
 // 2 elite, 3 hireling or pet, 4 female, 5 boss), actor (+0x10), monster type (+0x18), race (+0x1C),
-// awareness radius when idle (+0x24) and in combat (+0x28), and its attribute modifier slots (+0x44 on Switch and x360, 146 floats; +0x54 on ps3, 142),
+// awareness radius when idle (+0x24) and in combat (+0x28), target abandon time (+0x2C, seconds), warn-others
+// radius (+0x30) and require line of sight for all targets (+0x34, 0 or 1), and its attribute modifier slots (+0x44 on Switch and x360, 146 floats; +0x54 on ps3, 142),
 // indexed as d3sno's monster_attribute_indices.tsv (4 GBA_HITPOINTS, 5 GBA_HITPOINTS_FACTOR_LEVEL).
 struct Monster {
 	uint32_t flags = 0;
@@ -272,6 +273,8 @@ struct Monster {
 	int32_t type = -1;
 	int32_t race = -1;
 	float idle_radius = 0, combat_radius = 0;
+	float abandon_time = 0, warn_radius = 0;
+	int32_t require_los = 0;
 	std::vector<float> modifiers;
 	// Switch (d3sno layouts nx monster, record-relative): gold granted (+0x2A4) and the treasure
 	// classes (group 52, -1 none) first kill (+0x39C), normal (+0x3A0), rare (+0x3A4), champion

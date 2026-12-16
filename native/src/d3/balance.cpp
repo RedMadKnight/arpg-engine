@@ -529,6 +529,9 @@ bool parse_monster(const uint8_t *data, size_t size, const std::string &build, M
 		out.race = v.i32(0x10 + 0x1C);
 		out.idle_radius = v.f32(0x10 + 0x24);
 		out.combat_radius = v.f32(0x10 + 0x28);
+		out.abandon_time = v.f32(0x10 + 0x2C);
+		out.warn_radius = v.f32(0x10 + 0x30);
+		out.require_los = v.i32(0x10 + 0x34);
 		for (int i = 0; i < count; i++) {
 			out.modifiers.push_back(v.f32(at + 4 * uint64_t(i)));
 		}

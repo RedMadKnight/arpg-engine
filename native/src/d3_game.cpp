@@ -874,6 +874,9 @@ Dictionary D3Game::monster_info(const String &name) {
 	out["race"] = m.race;
 	out["idle_radius"] = m.idle_radius;
 	out["combat_radius"] = m.combat_radius;
+	out["abandon_time"] = m.abandon_time;
+	out["warn_radius"] = m.warn_radius;
+	out["require_los"] = m.require_los;
 	PackedFloat32Array mods;
 	for (float f : m.modifiers) {
 		mods.push_back(f);
@@ -957,7 +960,9 @@ Dictionary D3Game::ai_state_info(const String &name) {
 			e["weight"] = a.weight;
 			Array conditions;
 			for (const d3::AICondition &c : a.conditions) {
-				if (c.kind == 0 && c.target == 0 && (c.power == -1 || c.power == 0)) {
+				// an unused slot: all zero (a condition 0 on target 0 with parameters is kept)
+				if (c.kind == 0 && c.target == 0 && (c.power == -1 || c.power == 0) && c.params[0] == 0 &&
+						c.params[1] == 0 && c.params[2] == 0 && c.params[3] == 0) {
 					continue;
 				}
 				Dictionary d;

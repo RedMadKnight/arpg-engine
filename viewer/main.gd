@@ -191,6 +191,27 @@ const DIFFICULTY_NAMES := ["Normal", "Hard", "Expert", "Master", "Torment I", "T
 		"Torment XI", "Torment XII", "Torment XIII", "Torment XIV", "Torment XV", "Torment XVI"]
 
 
+## Which difficulties a hero may choose (the game's fixed table, not in HandicapLevels.gam): from
+## Torment VII (DIFFICULTY_GATED) up the hero must be at the top level; the public game's highest solo
+## greater rift is not asked (one player: a private game). Below it every difficulty is open (Switch
+## 2.7.7; the PS4 1.47 build had level gates of its own there). In a running game the pick differs from
+## the difficulty the game started with (game_difficulty) by at most one step, and a Hardcore hero is
+## not offered a lower one. The difficulty the hero plays now always stays open (menus.gd): a hero
+## saved at a difficulty it would not reach now keeps it, only the change is limited.
+const DIFFICULTY_GATED := 10  # Torment VII
+var game_difficulty := 0      # the difficulty the running game started with
+
+
+func _difficulty_open(i: int) -> bool:
+	if current_hero.is_empty():  # the viewer: every one
+		return true
+	if i >= DIFFICULTY_GATED and hero_level < top_level():
+		return false
+	if absi(i - game_difficulty) > 1:
+		return false
+	return not (hero_hardcore() and i < game_difficulty)
+
+
 ## The chosen difficulty's scalar ("health" or "damage"); 1 without the table.
 func _scalar(what: String) -> float:
 	return float(_difficulty_row().get(what, 1.0))
@@ -2369,6 +2390,7 @@ func _fill_player_box(g: Object, root: Node3D) -> void:
 			var h: Dictionary = handicaps[i]
 			levels.append([DIFFICULTY_NAMES[i] if i < DIFFICULTY_NAMES.size() else "Level %d" % (i + 1),
 					SkillsLib.number(snappedf(h["health"], 0.01)), SkillsLib.number(snappedf(h["damage"], 0.01))])
+		menus.set("difficulty_open", _difficulty_open)
 		menus.call("set_difficulties", levels, difficulty, func(i: int) -> void:
 			difficulty = i
 			_status("difficulty: " + String(levels[i][0]))
@@ -7944,6 +7966,7 @@ func _play_hero(hero: Dictionary) -> void:
 		hero_hidden_until = 0.0
 		boss_run = {}
 		bosses_won = {}
+		game_difficulty = int(hero.get("difficulty", 0))  # the difficulty the game starts with
 		# Corpse_Resurrection_Charges: the globals' nCorpseResurrectionMaxCharges when it enters the game
 		corpse_charges = int(global_value("corpse_charges_max", 3.0))
 	if String(hero.get("mode", "")) == "adventure" and not hero.has("campaign"):

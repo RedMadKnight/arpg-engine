@@ -497,6 +497,7 @@ func _process(_delta: float) -> void:
 	_arrive_landing()
 	_populate()
 	_watch_boss(_delta)
+	_target_bar()
 	_menu_music()
 	_check_ways()
 	_check_waypoints()
@@ -9101,10 +9102,110 @@ func _life_top(piece: Node3D) -> float:
 
 
 ## The bar at the top for a creature hit: its name, life, and (elites, uniques, bosses) colour, affixes.
+## A blow's life change on `piece`: the top bar shows the targeted monster, not the one last hit (braki
+## 53, _target_bar); a shown monster that dies leaves the bar at once.
 func _show_target(piece: Node3D, life: float, top: float) -> void:
+	if life <= 0.0 and piece == bar_piece:
+		bar_piece = null
+		hud.set_target("", 0.0, top)
+
+
+## The monster bar at the top (braki 53): it shows the monster the hero targets (with the mouse: the
+## hostile creature under the pointer, set when it is highlighted, cleared when the highlight leaves),
+## else the boss slot (ours: a boss within BOSS_NEAR stands in for the game's Using_Bossbar); none while
+## a full-screen menu is open. The frame: normal monsters the normal bar; champions and rare minions the
+## "minion" bar; rares, uniques and bosses the "special" bar. The fill is life / maximum, never below 1 %
+## while alive. The name: white for normal monsters and rare minions, the rank's colour for champions,
+## plain yellow for rares, the unique/boss colour (ElitesLib.COLOURS, ours: the font colour table's
+## "bonus" and "epic" colours are not in the data) for uniques and bosses. The line under it: _bar_line.
+var bar_piece: Node3D = null   # the monster the bar shows
+var boss_piece: Node3D = null  # the boss slot's monster (_watch_boss)
+const BAR_MIN := 0.01
+const BAR_FRAMES := {"": "normal", "champion": "minion", "minion": "minion", "rare": "special",
+		"unique": "special", "boss": "special"}
+func _target_bar() -> void:
+	if hud == null:
+		return
+	var piece: Node3D = null
+	if _bar_worthy(hovered):
+		piece = hovered
+	elif _bar_worthy(boss_piece):
+		piece = boss_piece
+	if menus != null and bool(menus.call("is_open")):
+		piece = null
+	if piece == null:
+		if bar_piece != null:
+			hud.set_target("", 0.0, 1.0)
+		bar_piece = null
+		return
+	bar_piece = piece
+	var top := _life_top(piece)
+	var life := float(piece.get_meta("life", top))
 	var rank := _rank(piece)
-	hud.set_target(_creature_name(piece), maxf(life, 0.0), top, ElitesLib.COLOURS.get(rank, Color.WHITE),
-			", ".join(piece.get_meta("affixes", [])), rank == ElitesLib.BOSS, rank)
+	var colour: Color = Color.YELLOW if rank == ElitesLib.RARE else Color.WHITE if rank in ["", ElitesLib.MINION] \
+			else ElitesLib.COLOURS.get(rank, Color.WHITE)
+	hud.set_target(_creature_name(piece), maxf(life, top * BAR_MIN), top, colour, _bar_line(piece, rank),
+			rank == ElitesLib.BOSS, rank, String(BAR_FRAMES.get(rank, "special")))
+
+
+func _bar_worthy(piece: Node3D) -> bool:
+	return piece != null and is_instance_valid(piece) and piece.visible and piece.get_meta("creature", false) \
+			and not piece.get_meta("dead", false) and _foe(piece)
+
+
+## The line under a monster's name on the bar (braki 53): a normal monster's type (Undead, Demon, Beast,
+## Human...: the MonsterTypes string list under the type's name, ours); an elite's shown affixes by
+## their MonsterAffixNames labels, a rare minion's "<affix>_Minion" label first and then the word
+## "Minion"; uniques and bosses their flavor text (not read: none). Two spaces apart. When that is empty:
+## its resistances, "Resistance_<kind>" of the General list for each kind its resistance is above 0
+## (immunities are not read).
+const MONSTER_TYPE_NAMES := ["Undead", "Demon", "Beast", "Human", "Breakable", "Scenery", "Ally", "Team", "Helper",
+		"CorruptedAngel", "Pandemonium", "Adria", "Blood Golem"]
+var bar_lists := {}   # string list name -> its texts by label hash
+var bar_types := {}   # actor -> its monster type (-1 none)
+func _bar_text(list: String, label: String) -> String:
+	var g := _native_game()
+	if g == null:
+		return ""
+	if not bar_lists.has(list):
+		bar_lists[list] = ElitesLib._list(g, list, name_locale)
+	return String((bar_lists[list] as Dictionary).get(ElitesLib._hash(label), ""))
+
+
+func _bar_line(piece: Node3D, rank: String) -> String:
+	var parts: Array = []
+	if rank.is_empty():
+		var actor := String(piece.get_meta("actor", ""))
+		if not bar_types.has(actor):
+			var g := _native_game()
+			var mon := String((g.call("actor_info", actor) as Dictionary).get("monster", "")) if g != null else ""
+			bar_types[actor] = int((g.call("monster_info", mon) as Dictionary).get("type", -1)) if not mon.is_empty() else -1
+		var t := int(bar_types[actor])
+		if t >= 0 and t < MONSTER_TYPE_NAMES.size():
+			var word := _bar_text("MonsterTypes", MONSTER_TYPE_NAMES[t])
+			if not word.is_empty():
+				parts.append(word)
+	elif rank not in [ElitesLib.UNIQUE, ElitesLib.BOSS]:
+		var keys: Array = piece.get_meta("affix_keys", [])
+		var texts: Array = piece.get_meta("affixes", [])
+		for i in texts.size():
+			var text := String(texts[i])
+			if rank == ElitesLib.MINION and i < keys.size():
+				var own := _bar_text("MonsterAffixNames", String(keys[i]) + "_Minion")
+				text = own if not own.is_empty() else text
+			parts.append(text)
+		if rank == ElitesLib.MINION and not parts.is_empty():
+			var word := _bar_text("MonsterAffixNames", "Minion")
+			parts.append(word if not word.is_empty() else "Minion")
+	var line := "  ".join(parts)
+	if line.is_empty():
+		for k: String in RESIST_KINDS:
+			if monster_resistance(piece, k) > 0.0:
+				var word := _bar_text("General", "Resistance_" + k.capitalize())
+				if not word.is_empty():
+					parts.append(word)
+		line = "  ".join(parts)
+	return line
 
 
 const ELITE_KILLED := "Sound\\UI_Elite_Killed.snd"
@@ -9129,9 +9230,9 @@ func _watch_boss(delta: float) -> void:
 			continue
 		if not _foe(piece) or _rank(piece) != ElitesLib.BOSS:
 			continue
-		var top := _life_top(piece)
-		_show_target(piece, float(piece.get_meta("life", top)), top)
+		boss_piece = piece  # the boss slot (_target_bar)
 		return
+	boss_piece = null
 
 
 ## A monster of a pack made an elite: its rank, name and affixes; its life (its monster file's for the
@@ -15115,6 +15216,8 @@ func _set_hovered(piece: Node3D) -> void:
 	var actor := String(piece.get_meta("actor", ""))
 	var name := _display_name(actor) if game_names else ""
 	hover_label.text = name if not name.is_empty() else actor.get_file().get_basename()
+	if piece.get_meta("creature", false) and _foe(piece):  # a hostile monster: the top bar names it (_target_bar)
+		return
 	var rank := _rank(piece) if piece.get_meta("creature", false) else ""
 	if not rank.is_empty():  # an elite, a unique or a boss: its name, its affixes, its rank's colour
 		colour = ElitesLib.COLOURS[rank]

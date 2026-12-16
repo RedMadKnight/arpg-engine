@@ -114,7 +114,7 @@ var target_bar: ProgressBar
 var target_line: Label          # an elite's affixes under its name
 var target_fill: StyleBoxFlat
 var target_until := 0.0
-const TARGET_SHOWN := 5.0      # seconds after the last update
+const TARGET_SHOWN := 0.5      # seconds after the last update (main.gd refreshes it every frame while targeted)
 var xp_bar: ProgressBar        # the experience to the next level, under the bar of skills
 var level_label: Label         # level and gold, above the bar of skills at its left
 
@@ -369,11 +369,11 @@ func set_resource(name: String, value: float, maximum: float, colour: Color) -> 
 	resource_globe.tooltip_text = "%s %d / %d" % [name, int(value), int(maximum)]
 
 
-## The attacked creature's name and life (shown for TARGET_SHOWN seconds; gone at once when it dies,
-## as in the game). An elite, a unique or a boss: its name in its rank's colour, its affixes under it,
-## a wider bar.
+## The targeted creature's name and life (main.gd _target_bar sets it every frame while it is targeted,
+## braki 53; gone TARGET_SHOWN after the last call, at once with a value of 0). Its name in `colour`,
+## the line under it, in the HUD layout's hp_bar_<frame> window (normal, minion, special; else by rank).
 func set_target(name: String, value: float, maximum: float, colour := Color.WHITE, line := "", big := false,
-		rank := "") -> void:
+		rank := "", frame := "") -> void:
 	if value <= 0.0:
 		for k: String in frame_bars:
 			(frame_bars[k]["bar"] as Control).visible = false
@@ -381,7 +381,8 @@ func set_target(name: String, value: float, maximum: float, colour := Color.WHIT
 		target_until = 0.0
 		return
 	if not frame_bars.is_empty():
-		var kind := "minion" if rank == "minion" else ("normal" if rank.is_empty() else "special")
+		var kind := frame if frame_bars.has(frame) else "minion" if rank == "minion" \
+				else ("normal" if rank.is_empty() else "special")
 		for k: String in frame_bars:
 			(frame_bars[k]["bar"] as Control).visible = k == kind
 		var parts: Dictionary = frame_bars.get(kind, frame_bars.values()[0])

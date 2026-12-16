@@ -3869,17 +3869,37 @@ func _hero_female() -> bool:
 	return player_choice.to_lower().contains("female")
 
 
-## The hero's attacks a second: the weapon's (1 bare-handed) times the attack speed of shrines, gems
-## and gear, as a swing's (_swing). The power formulas read it (Attacks_Per_Second_Total).
-## The hero's attacks a second (Attacks_Per_Second_Total): the weapon's (1 bare-handed) times one plus
-## every attack speed bonus added together (a shrine's, the gems', paragon, sets: shares added, not
-## multiplied source by source), within 0.01 and 5.
+## The hero's attacks a second (Attacks_Per_Second_Total), as a swing's (_swing); the power formulas
+## read it: the weapon's (1 bare-handed) times Max(0.1, 1 + Min(cap, Attacks_Per_Second_Percent)),
+## the percent every attack speed bonus added together (a shrine's, the gems', paragon, sets: shares
+## added, not multiplied source by source), the cap the globals' attack speed item percent cap / 100
+## (none when the globals give none); within 0.01 and 5. Ours: every source counted as capped (which
+## buffs are uncapped is not read); the off hand's speed when dual wielding not used.
 func attacks_per_second() -> float:
 	var w: Dictionary = equipped.get(3, {})
 	var base := float(w.get("attacks_per_second", 0.0)) if float(w.get("attacks_per_second", 0.0)) > 0.0 else 1.0
 	var bonus: float = ((shrines.call("attack_speed") if shrines != null else 1.0) - 1.0) \
 			+ (float(_gem("attack_speed", [], 1.0)) - 1.0) + float(gear_stats().get("attack_speed", 0.0))
+	var cap := global_value("attack_speed_item_cap", 0.0) / 100.0
+	if cap > 0.0:
+		bonus = minf(bonus, cap)
 	return clampf(base * maxf(0.1, 1.0 + bonus), 0.01, 5.0)
+
+
+## The hero's Movement_Scalar_Total: Movement_Scalar (1) times (1 + its movement bonus: paragon, sets
+## and the gems' added together) times (1 - a chill's slow x (1 - slow resistance: none kept)), the
+## whole at most Movement_Scalar_Cap (the globals' cap, at least 1; MOVE_CAP without it, ours). No
+## uncapped bonus is kept.
+const MOVE_CAP := 1.25
+
+
+func movement_scalar() -> float:
+	var bonus := float(gear_stats().get("move_speed", 0.0)) + (float(_gem("move_factor", [], 1.0)) - 1.0)
+	var slow := 0.0
+	if hero_chill_until > _now():  # chilled by a cold blow (the globals' player magnitude)
+		slow = clampf(global_value("chill_magnitude_player", 0.0), 0.0, 0.95)
+	var sub := maxf(0.1, 1.0) * (1.0 + bonus) * (1.0 - slow)
+	return minf(maxf(1.0, global_value("movement_scalar_cap", MOVE_CAP)), sub)
 
 
 ## The share of a weapon's blow a skill deals (SkillsLib.weapon_share on the English description,
@@ -7167,10 +7187,7 @@ func _step_walker(delta: float) -> void:
 		return
 	if walker_player != null and walker_player.current_animation != &"walk":
 		walker_player.play(&"walk", BLEND_TIME)
-	var left := _move_speed(walker_player, WALK_SPEED) * delta * float(_gem("move_factor", [], 1.0)) \
-			* (1.0 + minf(float(gear_stats().get("move_speed", 0.0)), 0.25))  # paragon, sets (the game's 25% cap)
-	if hero_chill_until > _now():  # chilled by a cold blow (the globals' player magnitude)
-		left *= 1.0 - clampf(global_value("chill_magnitude_player", 0.0), 0.0, 0.95)
+	var left := _move_speed(walker_player, WALK_SPEED) * delta * movement_scalar()
 	var detoured := false
 	if use_target != null and _in_act_reach(use_target):
 		walk_path = PackedVector3Array()  # near enough: act from here

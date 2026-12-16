@@ -600,9 +600,14 @@ func _level_area_checks() -> void:
 	var LGEM := load("res://viewer/legendary_gems.gd")
 	check(is_equal_approx(LGEM.value_at(500.0, 50.0, 20), 1500.0) and is_equal_approx(LGEM.value_at(0.8, 0.01, -3), 0.8),
 			"legendary gems: the value is the own value plus the rank times the upgrade's")
-	check(is_equal_approx(LGEM.upgrade_chance(40, 30), 1.0) and is_equal_approx(LGEM.upgrade_chance(1, 0), 0.64)
-			and is_equal_approx(LGEM.upgrade_chance(1, 60), 0.01) and LGEM.can_rise(49, 50) and not LGEM.can_rise(50, 50)
-			and LGEM.can_rise(500, -1), "legendary gems: the upgrade's chance and the highest rank")
+	check(is_equal_approx(LGEM.upgrade_chance(60, 60), 0.6) and is_equal_approx(LGEM.upgrade_chance(60, 61), 0.3)
+			and is_equal_approx(LGEM.upgrade_chance(60, 65), 0.02) and is_equal_approx(LGEM.upgrade_chance(60, 70), 0.01)
+			and LGEM.upgrade_chance(60, 76) == 0.0 and is_equal_approx(LGEM.upgrade_chance(60, 54), 0.6)
+			and is_equal_approx(LGEM.upgrade_chance(60, 53), 0.7) and is_equal_approx(LGEM.upgrade_chance(60, 50), 1.0)
+			and LGEM.upgrade_chance(150, 150) == 0.0 and LGEM.upgrade_tries(3, false, 0) == Vector2i(3, 1)
+			and LGEM.upgrade_tries(3, true, 2) == Vector2i(3, 1)
+			and LGEM.can_rise(49, 50) and not LGEM.can_rise(50, 50)
+			and LGEM.can_rise(500, -1), "legendary gems: the game's upgrade tables, the bonus tries, the highest rank")
 	check(LGEM.fill("Gain {c_magic}[{VALUE1}*100|1|]%{/c} for [{VALUE1}] s, +{VALUE1}.", 0.25) == "Gain 25.0% for 0.25 s, +0.25."
 			and LGEM.fill("[({VALUE1}*5)|2|]%", 1.1) == "5.50%" and LGEM.fill("[{VALUE1}*100]%", 0.3) == "30%", "legendary gems: a description's value filled in")
 	check(LGEM.is_legendary_gem({"name": "Unique_Gem_001_x1", "jewel_upgrade": {"attribute": 1288}})

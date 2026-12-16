@@ -2752,7 +2752,11 @@ func _rift_kill(piece: Node3D) -> void:
 					current_hero["rift_best"] = tier
 					said += ", Greater Rift %d is open" % mini(tier + 1, rift_tiers.size())
 				_save_hero()
-				var charges := int((rift_tiers[tier - 1] as Dictionary).get("gem_upgrades", 0))
+				# the tier's JewelUpgradeCharges (row tier - 1, clamped) and the bonus tries: +1 when
+				# no death in the rift (+1 for an empowered rift: the engine has none)
+				var tries := LegendaryGemsLib.upgrade_tries(int((rift_tiers[clampi(tier - 1, 0, rift_tiers.size() - 1)] \
+						as Dictionary).get("gem_upgrades", 0)), false, int(rift.get("deaths", 0)))
+				var charges := tries.x + tries.y
 				if charges > 0:
 					get_tree().create_timer(DROP_DELAY + 0.5).timeout.connect(func() -> void: offer_gem_upgrades(tier, charges))
 			else:
@@ -2833,7 +2837,8 @@ func _is_jewelry(item: Dictionary) -> bool:
 
 
 ## After a greater rift cleared in time: `charges` tries to raise a legendary gem's rank, each by the
-## chance for `tier` (legendary_gems.gd upgrade_chance, ours). A menu of the hero's gems each time.
+## chance for `tier` (legendary_gems.gd upgrade_chance, the game's tables). A menu of the hero's gems
+## each time; a try is spent even when its chance is 0 or it fails.
 func offer_gem_upgrades(tier: int, charges: int) -> void:
 	var had := _legendary_gems_had()
 	var names: Array = had.keys().filter(func(n: String) -> bool:
@@ -2859,7 +2864,7 @@ func offer_gem_upgrades(tier: int, charges: int) -> void:
 func upgrade_gem(row: Dictionary, tier: int) -> bool:
 	var ranks: Dictionary = current_hero.get("gem_ranks", {})
 	var rank := int(ranks.get(String(row["name"]), 0))
-	var rose := randf() < LegendaryGemsLib.upgrade_chance(tier, rank)
+	var rose := randf() <= LegendaryGemsLib.upgrade_chance(tier, rank) and LegendaryGemsLib.upgrade_chance(tier, rank) > 0.0
 	if rose:
 		ranks[String(row["name"])] = rank + 1
 		current_hero["gem_ranks"] = ranks

@@ -454,6 +454,7 @@ func _apply_view_args() -> void:
 func _process(_delta: float) -> void:
 	_check_range_portals(_delta)
 	_recall_tick()
+	_boss_tick(_delta)
 	drop_layout_left -= _delta
 	if drop_layout_left <= 0.0:
 		drop_layout_left = DROP_NAME_EVERY
@@ -1258,7 +1259,6 @@ func _show_native_world(name: String) -> void:
 	particle_counts = [0, 0]
 	hearth_spot = {}
 	range_portals.clear()
-	way_pieces.clear()
 	boss_fallen = false
 	boss_fight_of = ["", {}]
 	portal_piece = null
@@ -1388,10 +1388,9 @@ func _show_native_world(name: String) -> void:
 		if (actor_apps[actor][11] or actor_apps[actor][12] == BossLib.GIZMO_BOSS_PORTAL) and not actor_apps[actor][10] \
 				and not String(m.get("quest_range", "")).is_empty():
 			# a portal drawn as such (not a doorway's stand-in slab)
-			range_portals.append([piece, String(m["quest_range"])])  # shown while its quest range holds
-			piece.visible = _range_holds(String(m["quest_range"]))
-		elif not String(m.get("dest_world", "")).is_empty() and (actor_apps[actor][11] or actor_apps[actor][12] == BossLib.GIZMO_BOSS_PORTAL):
-			way_pieces.append([piece, String(m["dest_world"])])  # a portal: shut while a boss here lives
+			# shown while its quest range holds (a boss portal: while it leads somewhere)
+			range_portals.append([piece, String(m["quest_range"]), String(m.get("encounter", ""))])
+			piece.visible = _range_portal_shown(range_portals.back())
 		var listed := false  # in world_actors: a fresh piece is not, so no search of a long list
 		if traps.consider(g, piece, m) and _gizmo_of(piece) in BREAKABLE_GIZMOS:
 			world_actors.append(piece)  # a trap the hero breaks: pointed at and struck
@@ -3095,7 +3094,7 @@ const PORTAL_ACTOR := "g_Portal_TownPortal"
 const GIZMO_HEARTH := 12
 const HIDDEN_PORTAL_WORLDS := ["_qa_", "dev_hell", "uber_", "x1_lr_", "tieredrift", "p43_", "adventure_mode"]
 var hearth_spot: Dictionary = {}  # the town's portal spot in the world shown ({"position", "rotation"})
-var range_portals: Array = []     # [piece, quest range]: the story's portals, shown while it holds
+var range_portals: Array = []     # [piece, quest range, boss encounter]: the story's portals, shown while it holds
 var range_check := 0.0
 var arrival_spot: Variant = null  # where the hero comes out, back through its town portal
 var arrival_hearth := false       # the hero comes to the town through its town portal
@@ -4807,18 +4806,21 @@ func _portal_left_out(g: Object, actor: String, m: Dictionary) -> String:
 
 
 ## A boss portal's marker (gizmo 66) given its encounter's first world and entrance (BossEncounter,
-## boss_encounters.gd); a town portal the story opens (gizmo 11, with a quest range: Adria's in the
+## boss_encounters.gd) and the encounter's name (what it does is weighed when it is used:
+## _boss_portal_use); a town portal the story opens (gizmo 11, with a quest range: Adria's in the
 ## sewers) the town of the hero's act. Unchanged when none is found or the encounter's world is one
 ## of those left out (the Uber worlds...).
 func _boss_portal_mark(g: Object, actor: String, m: Dictionary, gizmo: int) -> Dictionary:
 	var to := ""
 	var entrance := -1
+	var encounter := ""
 	if gizmo == BossLib.GIZMO_BOSS_PORTAL:
 		var e := BossLib.of_portal(g, actor, String(m.get("quest_range", "")))
 		if e.is_empty():
 			return m
 		to = String(e["worlds"][0])
 		entrance = int(e["entrance"])
+		encounter = String(e["name"])
 	elif not String(m.get("quest_range", "")).is_empty():
 		to = String(_town_of_act(_hero_act()).get("world", ""))
 	if to.is_empty() or HIDDEN_PORTAL_WORLDS.any(func(w: String) -> bool: return to.to_lower().contains(w)):
@@ -4826,6 +4828,8 @@ func _boss_portal_mark(g: Object, actor: String, m: Dictionary, gizmo: int) -> D
 	var out := m.duplicate()
 	out["dest_world"] = to
 	out["entrance"] = entrance
+	if not encounter.is_empty():
+		out["encounter"] = encounter
 	return out
 
 
@@ -4834,38 +4838,267 @@ func _range_holds(range_path: String) -> bool:
 	return quests == null or (quests.get("state") as Dictionary).is_empty() or bool(quests.call("range_active", range_path))
 
 
-## Every few seconds: the story's portals are shown while their quest ranges hold.
+## Whether a quest range is over: it does not hold and the hero is past the end of each of its parts
+## (an act quest's place in the story after the part's end step, or a quest outside the act past it).
+## A range with no end, or no quests, is never over.
+func _range_passed(range_path: String) -> bool:
+	if range_path.is_empty() or quests == null or (quests.get("state") as Dictionary).is_empty() \
+			or bool(quests.call("range_active", range_path)):
+		return false
+	var parts: Array = quests.call("range_parts", range_path)
+	if parts.is_empty():
+		return false
+	var state: Dictionary = quests.get("state")
+	var story: Array = quests.get("story")
+	var now := int(quests.call("current_place"))
+	for part: Dictionary in parts:
+		var end_q := String(part["end_quest"])
+		if end_q.is_empty():
+			return false
+		if story.has(end_q):
+			if now <= int(quests.call("place", end_q, int(part["end_step"]))):
+				return false
+		elif not state.has(end_q) or (int(quests.call("_step_place", end_q, int(state[end_q])))
+				<= int(quests.call("_step_place", end_q, int(part["end_step"])))):
+			return false
+	return true
+
+
+## Every few seconds: the story's portals are shown while their quest ranges hold; a boss portal
+## while it leads somewhere (_boss_portal_use).
 func _check_range_portals(delta: float) -> void:
 	range_check -= delta
-	if range_check > 0.0 or (range_portals.is_empty() and way_pieces.is_empty()):
+	if range_check > 0.0 or range_portals.is_empty():
 		return
 	range_check = 2.0
 	for e: Array in range_portals:
 		if is_instance_valid(e[0]):
-			(e[0] as Node3D).visible = _range_holds(e[1])
-	var locked := _boss_lock()
-	for e: Array in way_pieces:
-		if is_instance_valid(e[0]):
-			(e[0] as Node3D).visible = not (locked and String(e[1]) != String(current_hero.get("came_from", "")))
+			(e[0] as Node3D).visible = _range_portal_shown(e)
 
 
-## Boss rooms (ours, as the game plays): in a world of a boss encounter (BossEncounter's worlds) the
-## ways out, but the one the hero came by, stay shut and their portals hidden while its boss lives:
-## in the campaign while the encounter's quest range holds (the fight not yet won), in Adventure Mode
-## until the boss falls in this visit. The Skeleton King's throne portal opens when he dies.
-var way_pieces: Array = []   # [portal piece, destination]
-var boss_fallen := false     # the encounter's boss died in this world, this visit
+## A story's portal [piece, quest range, encounter name] shown now.
+func _range_portal_shown(e: Array) -> bool:
+	var encounter := BossLib.named(_native_game(), String(e[2]))
+	return _range_holds(String(e[1])) if encounter.is_empty() else _boss_portal_use(encounter) != "none"
+
+
+## --- Boss encounters (BossEncounter .bos, boss_encounters.gd), as the game runs them; there is no
+## door locking in it: the scripts shut and open the ways. One runs at a time; the hero is its only
+## player. ---
+const BOSS_TICK := 0.5        # seconds between the running encounter's checks
+## The encounter running: {"e": its record, "in": the hero takes part (InBossEncounter; else a former
+## participant), "down": the hero lay dead in it at the last check}; {} none.
+var boss_run := {}
+var boss_wait := 0.0
+var bosses_won := {}          # the game's completed encounters (name -> true): their portals plain portals
+var boss_fallen := false      # the encounter's boss died in this world, this visit
 var boss_fight_of := ["", {}]  # [world, its encounter or {}]
 
 
+## What a boss portal does now: "plain" (to the first world at its entrance, no fight), "none"
+## (nothing), "start" (the encounter starts). Campaign: plain once its quest range is over or it is
+## completed; before its range plain with Work As Portal Before Quest Range, else nothing; while the
+## range holds it starts. Adventure Mode: plain with Always Work As Portal In Open World or completed
+## in this game, else it starts. While another one runs: plain (ours).
+func _boss_portal_use(e: Dictionary) -> String:
+	if not boss_run.is_empty() or bosses_won.has(String(e["name"])):
+		return "plain"
+	if adventure_mode:
+		return "plain" if bool(e["portal_in_open_world"]) else "start"
+	var range_path := String(e["range"])
+	if _range_passed(range_path):
+		return "plain"
+	if not _range_holds(range_path):
+		return "plain" if bool(e["portal_before_range"]) else "none"
+	return "start"
+
+
+## Whether the hero is in one of an encounter's boss worlds.
+func _in_boss_worlds(e: Dictionary) -> bool:
+	var here := String(current_hero.get("world", "")).replace("/", char(92))
+	for w: String in e["worlds"]:
+		if w.replace("/", char(92)).nocasecmp_to(here) == 0:
+			return true
+	return false
+
+
+## An encounter starts (no vote with one player): the hero takes part (InBossEncounter), its harmful
+## buffs are gone (a chill, an elite's hold or fear), its running power stops and its queue empties,
+## it stands idle; then it goes to the first world at the entrance (_take_way), faded in over the
+## record's fade-in time, and the Start script's OnStart runs (_boss_started).
+func _boss_begin(e: Dictionary) -> void:
+	boss_run = {"e": e, "in": true, "down": false}
+	boss_wait = BOSS_TICK
+	hero_chill_until = 0.0
+	if affix_powers != null:
+		affix_powers.set("held_until", 0.0)
+		affix_powers.set("feared_until", 0.0)
+	walk_path = PackedVector3Array()
+	attack_target = null
+	use_target = null
+	if walker_player != null and walker_player.has_animation(&"idle"):
+		walker_player.play(&"idle", 0.1)
+
+
+func _boss_started() -> void:
+	if boss_run.is_empty():
+		return
+	var e: Dictionary = boss_run["e"]
+	if not _in_boss_worlds(e):  # its world could not be built: no fight
+		boss_run = {}
+		return
+	if scripting != null:
+		scripting.call("encounter_script", String(e["start"]), "OnStart")
+	_fade_in(float(e["fade"]))
+
+
+## The screen comes up from black over `seconds` once the world shows (a boss encounter's warp).
+func _fade_in(seconds: float) -> void:
+	if seconds <= 0.0:
+		return
+	var layer := CanvasLayer.new()
+	layer.layer = 100
+	var black := ColorRect.new()
+	black.color = Color.BLACK
+	black.set_anchors_preset(Control.PRESET_FULL_RECT)
+	black.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(black)
+	add_child(layer)
+	while menus.call("is_loading"):
+		await get_tree().process_frame
+	var tween := create_tween()
+	tween.tween_property(black, "color:a", 0.0, seconds)
+	tween.tween_callback(layer.queue_free)
+
+
+## Every BOSS_TICK while an encounter runs: in the campaign it completes once its quest range is
+## over; the hero out of its boss worlds is a former participant, and with none taking part it
+## resets. While the hero lies dead in it, it does not rise where it fell (the corpse's revive timer
+## cancelled): the checkpoint takes it out (_hero_respawns). None running and the hero in a boss
+## world whose portal would start it (a save loaded there): it takes part at once (ours).
+func _boss_tick(delta: float) -> void:
+	if current_hero.is_empty() or menus.call("is_loading"):
+		return
+	boss_wait -= delta
+	if boss_wait > 0.0:
+		return
+	boss_wait = BOSS_TICK
+	if boss_run.is_empty():
+		var here := _boss_fight()
+		if not here.is_empty() and not hero_dead and _boss_portal_use(here) == "start":
+			boss_run = {"e": here, "in": true, "down": false}
+			if scripting != null:
+				scripting.call("encounter_script", String(here["start"]), "OnStart")
+		return
+	var e: Dictionary = boss_run["e"]
+	if not adventure_mode and _range_passed(String(e["range"])):
+		_boss_complete()
+		return
+	if bool(boss_run["in"]) and not _in_boss_worlds(e):
+		boss_run["in"] = false
+	if not bool(boss_run["in"]):
+		_boss_reset()
+		return
+	if hero_dead and not bool(boss_run["down"]):
+		boss_run["down"] = true
+		deaths += 1  # its timer no longer counts
+	elif not hero_dead:
+		boss_run["down"] = false
+
+
+## The encounter resets: the Reset script's OnReset (with the former participant), Boss Encounter
+## Reset (script event 52); with Reset On Fail its boss worlds are deleted (laid out and built afresh
+## next time) and, with Reset Quest Step too, the quest goes back to the first step of its range.
+func _boss_reset() -> void:
+	var e: Dictionary = boss_run["e"]
+	boss_run = {}
+	if scripting != null:
+		scripting.call("encounter_script", String(e["reset"]), "OnReset")
+		scripting.call("boss_encounter_reset")
+	if not bool(e["reset_on_fail"]):
+		return
+	var dungeons: Dictionary = current_hero.get("dungeons", {})
+	for w: String in e["worlds"]:
+		dungeons.erase(w)
+	var parts: Array = quests.call("range_parts", String(e["range"])) if quests != null and bool(e["reset_quest_step"]) else []
+	if not parts.is_empty():
+		var first: Dictionary = parts[0]
+		var quest := String(first["start_quest"]) if not String(first["start_quest"]).is_empty() else String(first["end_quest"])
+		if not quest.is_empty():
+			quests.call("set_step", quest, int(first["start_step"]))
+	_save_hero()
+
+
+## The encounter completes: the Complete script's OnComplete (with the participant and the former
+## one); with Cleanup Monsters And Powers the living hero is healed to full and every living foe in
+## the boss worlds dies with no experience, no loot and no globe, its harmful effects gone. Its portal
+## is a plain portal from then on (bosses_won).
+func _boss_complete() -> void:
+	var e: Dictionary = boss_run["e"]
+	boss_run = {}
+	bosses_won[String(e["name"])] = true
+	if scripting != null:
+		scripting.call("encounter_script", String(e["complete"]), "OnComplete")
+	if not bool(e["cleanup"]) or not _in_boss_worlds(e):
+		return
+	if not hero_dead:
+		life = life_max
+	var g := _native_game()
+	for w: Dictionary in wanderers.duplicate():
+		var piece: Node3D = w["piece"]
+		if is_instance_valid(piece) and piece.visible and _foe(piece):
+			piece.set_meta("life", 0.0)
+			_die(g, piece)  # not _reward: nothing is gained
+	if affix_powers != null:
+		affix_powers.call("clear")  # the foes' powers do no more harm
+
+
+## A boss died: in Adventure Mode, where no quest range ends the encounter, the running encounter's
+## boss dying in its world completes it (ours).
+func _boss_died(piece: Node3D) -> void:
+	if not boss_fallen and _is_fight_boss(piece):
+		boss_fallen = true
+		if adventure_mode and not boss_run.is_empty() and String((boss_run["e"] as Dictionary)["name"]) == String(_boss_fight().get("name", "")):
+			_boss_complete()
+
+
+## A boss encounter runs in the world shown (the scripts' fight proxies start: scripting._appear).
+func boss_encounter_running() -> bool:
+	return not boss_run.is_empty() and _in_boss_worlds(boss_run["e"])
+
+
+## The players of the running encounter (BossEncounterGetPlayers): the hero while it takes part.
+func boss_players() -> Array:
+	return [1.0] if not boss_run.is_empty() and bool(boss_run["in"]) else []
+
+
+## Revive at Checkpoint while an encounter runs and the hero lies in its boss world: back at the save
+## point it last reached, when that is outside the boss worlds (the encounter then resets). False
+## when there is none such.
+func _boss_checkpoint() -> bool:
+	if boss_run.is_empty() or not _in_boss_worlds(boss_run["e"]):
+		return false
+	var saved: Dictionary = current_hero.get("save_point", {})
+	var world := String(saved.get("world", ""))
+	if world.is_empty() or world == String(current_hero.get("world", "")):
+		return false
+	life = life_max
+	hero_dead = false
+	_travel_world(world, Callable())
+	return true
+
+
+## The encounter of the world shown ({} none): of two with that world (x1_Urzael and its open world
+## copy), the one whose quest range holds (ours).
 func _boss_fight() -> Dictionary:
 	var here := String(current_hero.get("world", ""))
 	if boss_fight_of[0] != here:
 		boss_fight_of = [here, {}]
 		for e: Dictionary in BossLib.all(_native_game()):
-			for w: String in e["worlds"]:
-				if w.replace("/", char(92)).nocasecmp_to(here.replace("/", char(92))) == 0:
-					boss_fight_of[1] = e
+			var best: Dictionary = boss_fight_of[1]
+			if _in_boss_worlds(e) and (best.is_empty() or (_range_holds(String(e["range"]))
+					and not _range_holds(String(best["range"])))):
+				boss_fight_of[1] = e
 	return boss_fight_of[1]
 
 
@@ -4877,21 +5110,12 @@ func _is_fight_boss(piece: Node3D) -> bool:
 	return not boss.is_empty() and (actor == boss or actor.begins_with(boss + "_"))
 
 
-func _boss_lock() -> bool:
-	var e := _boss_fight()
-	if e.is_empty() or boss_fallen or String(e.get("boss", "")).is_empty():
-		return false
-	if adventure_mode:
-		return true
-	var range_path := String(e.get("range", ""))
-	return quests != null and not (quests.get("state") as Dictionary).is_empty() and not range_path.is_empty() \
-			and bool(quests.call("range_active", range_path))
-
-
+## A way not taken: behind a closed passage, or a boss portal that does nothing now.
 func _way_shut(w: Dictionary) -> bool:
 	if _behind_closed_passage(w["position"]):
 		return true
-	return not (w["worlds"] as Array).has(String(current_hero.get("came_from", ""))) and _boss_lock()
+	var encounter := BossLib.named(_native_game(), String(w.get("encounter", "")))
+	return not encounter.is_empty() and _boss_portal_use(encounter) == "none"
 
 
 ## A way whose opening a closed passage stands in (the blacksmith's cellar door before he opens it, a
@@ -6057,9 +6281,7 @@ func spawn_monster(actor: String, at: Vector3, rise := true) -> Node3D:
 
 func _die(g: Object, piece: Node3D) -> void:
 	piece.set_meta("dead", true)
-	if not boss_fallen and _is_fight_boss(piece):
-		boss_fallen = true  # the way on opens
-		range_check = 0.0
+	_boss_died(piece)
 	if physics.gave_way_under(piece.position):  # the ground under it gave way (Cain's skeletons on the bridge)
 		_body_falls(piece)
 	if affix_powers != null:
@@ -7514,9 +7736,11 @@ func _hero_classes(g: Object) -> Array:
 ## hero's level, items, skills and difficulty as saved.
 func _play_hero(hero: Dictionary) -> void:
 	_save_hero()
-	if not is_same(hero, current_hero):  # another game: no town portal under way
+	if not is_same(hero, current_hero):  # another game: no town portal under way, no encounter run or won
 		recall = {}
 		hero_hidden_until = 0.0
+		boss_run = {}
+		bosses_won = {}
 	if String(hero.get("mode", "")) == "adventure" and not hero.has("campaign"):
 		var kept := {}  # the campaign as saved, written back by _save_hero
 		for k: String in CAMPAIGN_KEYS:
@@ -8425,7 +8649,7 @@ func _add_way(m: Dictionary) -> void:
 			w["area"] = maxf(float(w.get("area", WAY_CLICK)), area)
 			return
 	ways.append({"position": at, "worlds": [m["dest_world"]], "entrance": int(m.get("entrance", -1)),
-			"area": area, "actor": String(m.get("actor", ""))})
+			"area": area, "actor": String(m.get("actor", "")), "encounter": String(m.get("encounter", ""))})
 
 
 ## How far from a way's place a click on the ground takes it: the size of its marker's actor (the
@@ -9284,6 +9508,10 @@ func _take_way(way: Dictionary) -> void:
 	if not rift.is_empty() and String(current_hero.get("world", "")) == String(rift["world"]) and not way.has("rift"):
 		_rift_next_level()  # in a rift every way out leads one level on
 		return
+	var encounter := BossLib.named(_native_game(), String(way.get("encounter", "")))  # a boss portal
+	var use := _boss_portal_use(encounter) if not encounter.is_empty() else ""
+	if use == "none":
+		return
 	var world := _buildable(way["worlds"])
 	if world == String(current_hero.get("world", "")):  # another place of the same world
 		for m: Dictionary in start_points:
@@ -9296,6 +9524,8 @@ func _take_way(way: Dictionary) -> void:
 		_status("this way leads to %s, laid out by the game at play: not built yet" %
 				String(way["worlds"][0]).get_file().get_basename())
 		return
+	if use == "start":
+		_boss_begin(encounter)
 	menus.call("show_loading", "", _loading_act(world))
 	await get_tree().process_frame
 	await get_tree().process_frame
@@ -9307,6 +9537,8 @@ func _take_way(way: Dictionary) -> void:
 	_play_hero(current_hero)
 	arrival_entrance = -1
 	ways_armed = false  # the hero arrives beside the way back: taken only after stepping away
+	if use == "start":
+		_boss_started()
 
 
 ## --- The hero on the menus: a turning stage of its own (Select Hero, Create New Hero) ---
@@ -13669,6 +13901,8 @@ func _hero_respawns() -> void:
 	if death_dialog != null:
 		death_dialog.visible = false
 	if walker == null or not is_instance_valid(walker):
+		return
+	if _boss_checkpoint():  # out of a boss encounter's world, to the checkpoint
 		return
 	for w: Dictionary in wanderers:
 		w["hunting"] = false

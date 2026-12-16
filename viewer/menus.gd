@@ -453,6 +453,8 @@ func _build_options() -> void:
 				box.add_child(_check("Monster Health Bars", "monster_health_bars", false,
 						"Show a health bar over every hostile monster in view."))
 				box.add_child(_check("Player Names", "player_names", false, "Show your hero's name over it."))
+				box.add_child(_check("Disable Cutscenes", "cutscenes_off", false,
+						"Do not play the films at act changes or the acts' interstitials."))
 				box.add_child(_check("Show Clock", "show_clock", false, "Show the time at the top right.", func(on: bool) -> void:
 					clock.visible = on))
 			"Key Bindings":

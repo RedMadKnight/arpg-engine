@@ -518,6 +518,7 @@ func _process(_delta: float) -> void:
 		status_label.text = "%s... %d s" % [work_label, (Time.get_ticks_msec() - work_started) / 1000]
 	if player != null and player.current_animation != "":
 		time_label.text = "%.2f / %.2f s" % [player.current_animation_position, player.current_animation_length]
+	_attract_tick(_delta)
 	_hold_to_walk(_delta)
 	_step_turns(_delta)
 	_spin_preview(_delta)
@@ -1130,30 +1131,65 @@ func _hero_film(base: String) -> String:
 	return base
 
 
-## The films of a new act: the game's intro for a new hero, the films between the acts the first time
-## the hero reaches an act, then the act's first interstitial.
+## The films of a world shown (braki 81): after a campaign act change (_change_act: act_films_due) the
+## new act's film (ACT_FILMS; none for Act I) and then its first interstitial, forced, on every act
+## change; else the act's first interstitial the first time the hero reaches the act. None in the
+## adventure mode; none with the cutscenes disabled (_films_on). A new hero's first film is that
+## interstitial (the game's intro plays on the main screen, _attract_tick).
 func _act_films(_g: Object, world: String) -> void:
-	if cutscene == null or not videos_on:
+	var due := act_films_due
+	act_films_due = 0
+	if current_hero.is_empty() or adventure_mode:
 		return
 	var act := _act_of_world(world)
-	var reached := int(current_hero.get("act_reached", 0))
-	if reached == 0 and bool(current_hero.get("started", false)):
-		current_hero["act_reached"] = act  # a hero saved before the films: none played
+	var films: Array = []
+	if due > 0:
+		films.append_array(ACT_FILMS.get(due, []))
+		films.append(_hero_film("Interstitial_Act%d_00" % due))
+		current_hero["act_reached"] = maxi(due, int(current_hero.get("act_reached", 0)))
+	else:
+		var reached := int(current_hero.get("act_reached", 0))
+		if reached == 0 and bool(current_hero.get("started", false)):
+			current_hero["act_reached"] = act  # a hero saved before the films: none played
+			return
+		if act <= reached:
+			return
+		current_hero["act_reached"] = act
+		films.append(_hero_film("Interstitial_Act%d_00" % act))
+	if _films_on():
+		cutscene.call("play", films)
+
+
+## Whether films play: a film player, a window, and the cutscenes not disabled in the options.
+func _films_on() -> bool:
+	return cutscene != null and videos_on and not bool(_setting("cutscenes_off", false))
+
+
+## The console's start screen plays the game's intro after ATTRACT_IDLE seconds idle, again and again
+## (ours: the engine's main screen stands for it, its idle time counted while it is shown alone).
+const ATTRACT_IDLE := 30.0
+const ATTRACT_FILM := "Cinematic_1_Intro"
+var attract_idle := 0.0
+
+
+func _attract_tick(delta: float) -> void:
+	var start: Control = menus.get("start") if menus != null else null
+	var creating: Control = menus.get("create_screen") if menus != null else null
+	if start == null or not start.is_visible_in_tree() or (creating != null and creating.is_visible_in_tree()) \
+			or not current_hero.is_empty() or (cutscene != null and bool(cutscene.call("is_playing"))):
+		attract_idle = 0.0
 		return
-	if act <= reached:
-		return
-	current_hero["act_reached"] = act
-	var films: Array = ["Cinematic_1_Intro"] if reached == 0 and act == 1 else []
-	for a in range(maxi(reached + 1, 2), act + 1):
-		films.append_array(ACT_FILMS.get(a, []))
-	films.append(_hero_film("Interstitial_Act%d_00" % act))
-	cutscene.call("play", films)
+	attract_idle += delta
+	if attract_idle >= ATTRACT_IDLE:
+		attract_idle = 0.0
+		if _films_on():
+			cutscene.call("play", [ATTRACT_FILM])
 
 
 ## PlayAnniversaryCutsceneForPlayer (the anniversary's Diablo, p43_AD_DiabloFight): Diablo's ending of
 ## the first game (ours: the Rogue's for a heroine, the Warrior's for a hero).
 func play_anniversary() -> void:
-	if cutscene != null and videos_on:
+	if _films_on():
 		cutscene.call("play", ["D1_Outro_Rogue" if String(_film_hero()[1]) == "F" else "D1_Outro_Warrior"])
 
 
@@ -1165,7 +1201,7 @@ var outro_talks := {}
 
 func _maybe_outro(conversation: String) -> void:
 	var g := _native_game()
-	if g == null or cutscene == null or not videos_on:
+	if g == null or not _films_on():
 		return
 	if outro_talks.is_empty() and g.call("has", OUTRO_LIST):
 		for row: Dictionary in g.call("conversation_list_info", OUTRO_LIST):
@@ -1176,7 +1212,7 @@ func _maybe_outro(conversation: String) -> void:
 
 ## PlayCutsceneForPlayer (the game's scripts): the act's interstitial number `n`.
 func play_interstitial(n: int) -> void:
-	if cutscene == null or not videos_on:
+	if not _films_on() or adventure_mode:
 		return
 	var act := _act_of_world(String(current_hero.get("world", "")))
 	cutscene.call("play", [_hero_film("Interstitial_Act%d_%02d" % [act, n])])
@@ -2477,10 +2513,12 @@ var minimap: Control = null
 const Cutscene := preload("res://viewer/cutscene.gd")
 var cutscene: CanvasLayer = null  # the game's films (cutscene.gd)
 var videos_on := true             # off for test runs (no window to show them in)
-## The films between the acts, played the first time the hero reaches an act (ours: from their names,
-## in the story's order; the game starts them from its quests and its server).
+## The new act's film at a campaign act change (braki 81), by act (1 Act I .. 5 Act V): none for Act I;
+## Act V's is The Shadow of Death without the logo (_nl). Act IV's outro (Cinematic_5_Outro) is not
+## played at the change: only listed among the Cinematics.
 const ACT_FILMS := {2: ["Cinematic_2_DOC"], 3: ["Cinematic_3_BlackSoulstone"], 4: ["Cinematic_4_HeavensGate"],
-		5: ["Cinematic_5_Outro", "Cinematic_6_Intro"]}
+		5: ["Cinematic_6_Intro_nl"]}
+var act_films_due := 0  # the act (1..5) changed to: its films when its world is shown (_act_films)
 const AudioLib := preload("res://viewer/audio.gd")
 const TalkLib := preload("res://viewer/talk.gd")
 const QuestsLib := preload("res://viewer/quests.gd")
@@ -3350,6 +3388,7 @@ func _pick_slot_skill(i: int) -> void:
 ## (borderless at first), saved as the video options' Window Mode. Taken before the controls see the
 ## Enter (a focused button would be pressed).
 func _input(event: InputEvent) -> void:
+	attract_idle = 0.0  # any input: the main screen is not idle (_attract_tick)
 	if event is InputEventMouseMotion and pad_used and (event as InputEventMouseMotion).relative.length() > 2.0:
 		pad_used = false  # the mouse again: its hover
 	if event is InputEventJoypadButton and (event as InputEventJoypadButton).pressed \
@@ -9864,6 +9903,8 @@ func _change_act(act: int) -> void:
 	if current_hero.is_empty() or int(current_hero.get("act_change_due", -1)) != act:
 		return
 	current_hero.erase("act_change_due")
+	if int(current_hero.get("act", -1)) != act:  # a campaign act change: the new act's films (_act_films)
+		act_films_due = act + 1
 	current_hero["act"] = act
 	var start := _act_start(act)
 	_status("%s" % WaypointsLib.ACT_WORDS[act])

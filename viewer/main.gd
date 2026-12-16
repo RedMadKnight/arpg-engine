@@ -2697,6 +2697,9 @@ func _start_rift(tier: int) -> void:
 	var percent := global_value("tiered_loot_run_xp_percent" if tier > 0 else "loot_run_xp_percent", 650.0)
 	rift = {"level": 0, "progress": 0.0, "target": RiftsLib.target(percent), "guardian": "",
 			"done": false, "tier": tier, "started": Time.get_ticks_msec(), "deaths": 0, "seed": rng.randi()}
+	if tier > 0:  # ported into a tiered rift: every cooldown reset and Nephalem Glory taken off
+		skill_ready.clear()
+		glory_until = 0.0
 	_rift_level(g, RiftsLib.weighted(rng, tables), rng)
 
 
@@ -5967,6 +5970,7 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 		crit = true
 	if blow:
 		damage *= float(_gem("damage_factor", [piece], 1.0))
+		damage *= glory_factor()  # Nephalem Glory: x its damage bonus on the skill damage
 		if not _rank(piece).is_empty():  # Damage Versus Elites (sets)
 			damage *= 1.0 + float(gear.get("elite_damage", 0.0))
 		if not blow_skill.is_empty():  # a power: the skill's damage up
@@ -7478,8 +7482,10 @@ func _take_gold_near() -> void:
 	if walker == null or hero_dead or drops.is_empty():
 		return
 	for piece: Node3D in drops.duplicate():
-		if is_instance_valid(piece) and ((piece.get_meta("loot") as Dictionary).has("gold")
-				or (piece.get_meta("loot") as Dictionary).has("globe") or (piece.get_meta("loot") as Dictionary).has("shards")) \
+		if not is_instance_valid(piece):
+			continue
+		var d: Dictionary = piece.get_meta("loot")
+		if (d.has("gold") or d.has("globe") or d.has("shards") or (d.has("power_globe") and not hero_is_ghost())) \
 				and _flat_distance(piece.position, walker.position) < global_value("base_gold_pickup_radius", GOLD_REACH):
 			_take(piece)
 
@@ -7530,10 +7536,87 @@ func _drop_globe(g: Object, at: Vector3) -> void:
 		_drop(g, {"globe": 1, "item": globe_row}, at))
 
 
+## --- Nephalem Glory (the console game's): the power globe and its buff ---
+## A power globe is the Items row PowerGlobe_v2_x1 (a shrine glyph), dropped by the hero's kill streak
+## (_massacre_kill) the globals' health globe drop distance from the hero. It lies GLORY_GLOBE_LIFE (600
+## ticks) and is then gone; it is taken walked over as gold is (not by a dead or ghost hero), and
+## GLORY_AUTO_AFTER (90 ticks) after it lands it goes once to the hero when within GLORY_AUTO_REACH and
+## its pickup radius. Taken, it starts the power Console_PowerGlobe_v2_x1 on the hero (one player: the
+## heroes within 50 units are the hero alone): Nephalem Glory, GLORY_TIME long (ours: the power's
+## formula for it is not identified; the PS4 port saw about 3 minutes); a glory already running is
+## lengthened by the power's Script Formula 27 (seconds, its "extra time" callout) instead. While it
+## runs the hero's skill damage is x Damage_Bonus_From_Nephalem_Glory: GLORY_DAMAGE (ours, the formula
+## that sets it is not identified). It ends at death and when the hero is ported into a greater rift.
+## Callouts: X1_ConsoleCallouts:NephalemGlory_Damage, then NephalemGlory_ExtraTime with the seconds.
+const POWER_GLOBE_ITEM := "PowerGlobe_v2_x1"
+const GLORY_POWER := "Console_PowerGlobe_v2_x1"
+const GLORY_GLOBE_LIFE := 10.0      # 600 ticks
+const GLORY_AUTO_AFTER := 1.5       # 90 ticks
+const GLORY_AUTO_REACH := 20.0
+const GLORY_TIME := 180.0           # seconds (ours)
+const GLORY_DAMAGE := 1.5           # Damage_Bonus_From_Nephalem_Glory (ours)
+const GLORY_EXTRA_FORMULA := 27
+var glory_until := 0.0              # Nephalem Glory runs until then (_now), 0 none
+var power_globe_row := {}
+
+
+func _drop_power_globe(g: Object) -> void:
+	if walker == null or not is_instance_valid(walker) or loot == null:
+		return
+	if power_globe_row.is_empty():
+		for row: Dictionary in (loot.get("by_gbid") as Dictionary).values():
+			if String(row.get("name", "")) == POWER_GLOBE_ITEM:
+				power_globe_row = row
+				break
+	if power_globe_row.is_empty():
+		return
+	var turn := randf() * TAU
+	var at := walker.position + Vector3(cos(turn), sin(turn), 0.0) * global_value("health_globe_drop_distance", 3.0)
+	var before := drops.size()
+	_drop(g, {"power_globe": 1, "item": power_globe_row}, at)
+	if drops.size() <= before:
+		return
+	var piece: Node3D = drops.back()
+	get_tree().create_timer(GLORY_AUTO_AFTER).timeout.connect(func() -> void:
+		if is_instance_valid(piece) and drops.has(piece) and walker != null and not hero_dead and not hero_is_ghost() \
+				and _flat_distance(piece.position, walker.position) <= minf(GLORY_AUTO_REACH,
+						global_value("base_gold_pickup_radius", GOLD_REACH))):
+			_take(piece))
+	get_tree().create_timer(GLORY_GLOBE_LIFE).timeout.connect(func() -> void:
+		if is_instance_valid(piece) and drops.has(piece):  # not taken in time: gone
+			drops.erase(piece)
+			world_actors.erase(piece)
+			piece.queue_free())
+
+
+## A power globe taken: Nephalem Glory started on the hero, or a running one lengthened.
+func _nephalem_glory() -> void:
+	var g := _native_game()
+	var now := _now()
+	if glory_until > now:
+		var power := SkillsLib.power_named(g, GLORY_POWER) if g != null else ""
+		var extra := SkillsLib.value(g, power, SkillsLib.formula_tag(GLORY_EXTRA_FORMULA), 1, []) \
+				if not power.is_empty() else 0.0
+		glory_until = maxf(now, glory_until + extra)
+		var words := UiDialogLib.text_of_key("X1_ConsoleCallouts:NephalemGlory_ExtraTime")
+		_status("%s +%d" % [words if not words.is_empty() else "Nephalem Glory", roundi(extra)])
+	else:
+		glory_until = now + GLORY_TIME
+		var words := UiDialogLib.text_of_key("X1_ConsoleCallouts:NephalemGlory_Damage")
+		_status(words if not words.is_empty() else "Nephalem Glory")
+
+
+## Damage_Bonus_From_Nephalem_Glory while the glory runs, else 1 (it counts only above 1).
+func glory_factor() -> float:
+	return maxf(GLORY_DAMAGE, 1.0) if glory_until > _now() else 1.0
+
+
 ## The hero takes a drop: gold to its purse, a health globe to its life, an item to what it carries.
 func _take(piece: Node3D) -> void:
 	var d: Dictionary = piece.get_meta("loot")
-	if d.has("globe"):
+	if d.has("power_globe"):  # used at once, never carried
+		_nephalem_glory()
+	elif d.has("globe"):
 		heal_hero(life_max * GLOBE_HEAL)
 		if effect_groups != null and piece.has_meta("globe_fx"):
 			effect_groups.call("remove", int(piece.get_meta("globe_fx")))
@@ -14271,6 +14354,7 @@ func _is_primary(power: String) -> bool:
 func _hero_dies() -> void:
 	life = 0.0
 	hero_dead = true
+	glory_until = 0.0  # Nephalem Glory goes at death
 	if quests != null:
 		quests.call("happened", "hero_died", "")  # a quest's failure condition (Player Died)
 	var share := _death_wear()

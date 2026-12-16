@@ -137,8 +137,18 @@ var socketed := {}              # gem gbid -> its socketed effects (SocketedEffe
 var player := {"class": -1, "female": false, "level": 1}
 
 
-func _init(game: Object) -> void:
+var tables := {}  # balance file -> its balance_info, during _init (_balance)
+
+
+## A balance table's info: as read ahead, else read now.
+func _balance(f: String) -> Dictionary:
+	return tables[f] if tables.has(f) else g.call("balance_info", f)
+
+
+## `read`: balance file -> its balance_info, read ahead (main.gd's indexer); the rest read when wanted.
+func _init(game: Object, read := {}) -> void:
 	g = game
+	tables = read
 	var gpath := "Globals" + char(92) + "globals.glo"
 	if g != null and g.call("has", gpath):
 		var globals: Dictionary = preload("res://viewer/globals.gd").read(g.call("file_bytes", gpath))
@@ -149,7 +159,7 @@ func _init(game: Object) -> void:
 	var bs := char(92)
 	var types: Array = []
 	for f: String in g.call("list", "GameBalance" + bs + "*.gam"):
-		var b: Dictionary = g.call("balance_info", f)
+		var b: Dictionary = _balance(f)
 		match int(b.get("type", -1)):
 			1: types.append_array(b.get("item_types", []))
 			2:
@@ -182,6 +192,7 @@ func _init(game: Object) -> void:
 						gold_bits.append([k, b])
 	for it: Dictionary in items:
 		by_gbid[int(it["gbid"])] = it
+	tables = {}  # what is kept is taken out above; the whole tables held on cost about 200 MB
 
 
 ## Whether `player` meets a condition file ("" for none): d3sno evaluate_condition's tests (gender,

@@ -6848,10 +6848,6 @@ func _dress_menus() -> void:
 	hud.call("use_game")  # the game's bar under ours
 	if quest_tracker != null:
 		quest_tracker.call("use_game")  # the game's quest tracker (EventText.ui)
-	if loot == null:
-		loot = LootLib.new(native)
-		loot.set("difficulty", difficulty)
-	HeroesLib.use_game(native, loot.get("heroes"), Callable(loot, "level_xp"))  # heroes in the game's records
 	dev_window.theme = menus.theme_art
 	words = GameTextLib.new(native, name_locale)  # the menus in the chosen language, in the game's words
 	menus.call("localize", words)
@@ -6865,6 +6861,10 @@ func _dress_menus() -> void:
 	artisan_panel.call("dress", native)
 	if menus.get("hero_classes").is_empty():
 		menus.call("set_hero_classes", _hero_classes(native))
+	if loot == null:  # after the art above: the indexer reads the balance tables meanwhile
+		loot = LootLib.new(native, _read_balances())
+		loot.set("difficulty", difficulty)
+	HeroesLib.use_game(native, loot.get("heroes"), Callable(loot, "level_xp"))  # heroes in the game's records
 	_menus_stage()
 	if menu_backdrop == null:  # after the hero stage: under it
 		menu_backdrop = _menu_backdrop()
@@ -7222,6 +7222,24 @@ var indexer: Object = null
 var indexer_thread: Thread = null
 var indexer_dir := ""
 var indexer_quests := {}  # quest path -> quest_info, read by the indexer's thread for quests.gd
+var indexer_balances := {}  # balance file -> balance_info, read first by the indexer's thread (loot.gd)
+var balances_ready := false  # under ahead_lock
+
+
+## The balance tables the indexer read (waiting for them), for LootLib; empty without the indexer.
+func _read_balances() -> Dictionary:
+	if indexer_thread == null or indexer_dir != native_dir:
+		return {}
+	while true:
+		ahead_lock.lock()
+		var ready := balances_ready
+		ahead_lock.unlock()
+		if ready or not indexer_thread.is_alive():
+			break
+		OS.delay_msec(5)
+	var read := indexer_balances
+	indexer_balances = {}
+	return read
 
 
 func _start_indexer() -> void:
@@ -7235,8 +7253,18 @@ func _start_indexer() -> void:
 	indexer_quests = {}
 	var read := indexer_quests
 	indexer_thread = Thread.new()
+	indexer_balances = {}
+	balances_ready = false
+	var tables := indexer_balances
 	indexer_thread.start(func() -> void:
-		if h.call("open", dir):
+		var opened: bool = h.call("open", dir)
+		if opened:  # the balance tables first: the menus' dressing waits for them (_read_balances)
+			for f: Variant in h.call("list", "GameBalance" + char(92) + "*.gam"):
+				tables[String(f)] = h.call("balance_info", String(f))
+		ahead_lock.lock()
+		balances_ready = true
+		ahead_lock.unlock()
+		if opened:
 			h.call("build_conversation_index")
 			# every quest's info too (quests.gd reads them all at its setup, the first world's loading)
 			for q: Variant in h.call("list", "Quest" + char(92) + "*"):

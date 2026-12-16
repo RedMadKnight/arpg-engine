@@ -178,7 +178,8 @@ public:
 	// one need not read the conversations again; false when that one has none or is on another build.
 	bool adopt_conversation_index(const Ref<D3Game> &other);
 	// A quest (.qst): {type, uid, act, level_area (a bounty's, path), "unassigned": [sets],
-	// "unassigned_failures": [failure sets], "steps": [{name, uid, "sets": [{next_step,
+	// "unassigned_failures": [failure sets], "steps": [{name, uid, flags (bit 0 resumable, 1 save partial
+	// completion, 6 selectable), "sets": [{next_step,
 	// "objectives": [{uid, kind, param_1, param_2, "targets": [paths], item (row id +0x20: a GBID),
 	// row_2, text_1, text_2, hidden}]}], "bonus_sets": [sets, next_step -1], "failures": [[{kind,
 	// param_1, param_2, target (path), text_1}]]}], "completion_steps": [uids]}.

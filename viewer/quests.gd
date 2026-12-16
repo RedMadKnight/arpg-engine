@@ -29,6 +29,15 @@
 ## - The story is the five acts' quests one after the other (each act's act_info list, in act order):
 ##   the last quest of an act done, the next act's first quest waits, and act_reached tells main to
 ##   take the hero to that act's start.
+## - A new game (the game's rules, D3_opis braki 40): a story quest resumes at the last resumable
+##   step it reached (step flags bit 0 resumable or bit 6 selectable; the waiting state always), with
+##   that step's objective counters only when its flags have bit 1 (save partial completion). Events,
+##   pages of fate, challenges and bounties (NEVER_RESUMED) under way start over. Every story quest
+##   before the furthest one kept is complete, the game flags of the objectives (12) of every set
+##   passed are set again (and those of the current step counted), and the conversations of passed
+##   Had Conversation objectives are heard. Ours: the hero's file keeps the very step (the game keeps
+##   the resumable one), so a save from before reads the same; a quest outside the story (Adventure
+##   Mode's) keeps its step; a quest of those types complete stays complete.
 ## - Side quests: the quests of type 2 (EVENT_TYPE: the dungeons' and the roads' events, the NPCs met
 ##   on the way) wait, every one, for their unassigned set (a trigger entered, a script's event, a
 ##   conversation, a world entered); met, the quest starts and goes on as a story quest does, outside
@@ -61,6 +70,11 @@ const NO_STEP := -2
 const COUNTED := [1, 2, 3, 13, 14, 15, 16, 17]
 const WORLD_CLEARED := 18
 const HERO_DIED := 1  # failure condition kind: a hero died (its count also at least param_1)
+## Quest types whose steps are never resumable: events, pages of fate, challenges, bounties.
+const NEVER_RESUMED := [2, 3, 4, 5, 6]
+const STEP_RESUMABLE := 1      # step flags bit 0
+const STEP_SAVE_PARTIAL := 2   # bit 1: the save keeps the step's objective counters
+const STEP_SELECTABLE := 64    # bit 6
 
 var g: Object = null
 var story: Array = []          # quest paths in the acts' order
@@ -73,6 +87,7 @@ var infos := {}                # path -> quest_info
 var state := {}                # path -> step uid (-1 waiting for its unassigned set, -3 complete)
 var progress := {}             # "quest|step|set|objective" -> count (bonus sets "b<i>", failure sets "f<i>")
 var failed := {}               # quests failed (path -> true): they take no more events (ours: not saved)
+var resume := {}               # quest -> the last resumable step it reached (what the save keeps)
 ## The level area the hero stands in (scripting entered_area): told again with `world` after a step change.
 var area := ""
 var flags := {}                # game flags set (name -> true)
@@ -154,6 +169,7 @@ func begin() -> void:
 	state.clear()
 	progress.clear()
 	failed.clear()
+	resume.clear()
 	flags.clear()
 	heard.clear()
 	if not story.is_empty():
@@ -161,29 +177,149 @@ func begin() -> void:
 	changed.emit()
 
 
-## The state as the hero's save keeps it: [{quest, step}], and back.
+## The state as the hero keeps it: [{quest, step, counters (the step's objective counters, set
+## after set, when one is above 0)}], every quest at its very step (a world left for another keeps
+## it so); restore(.., new_game) makes of it what the game resumes.
 func saved() -> Array:
 	var out := []
 	for q: String in state:
-		out.append({"quest": q, "step": int(state[q])})
+		var step := int(state[q])
+		var e := {"quest": q, "step": step}
+		if step >= 0:
+			var kept := counters(q, step)
+			if kept.any(func(c: int) -> bool: return c > 0):
+				e["counters"] = kept
+		out.append(e)
 	return out
 
 
-func restore(quests: Array, game_flags: Array = []) -> void:
+## The quests as kept (saved()). A new game resumes them as the game does: a story quest at its last
+## resumable step (its counters kept only when that is its step and the step's flags have bit 1),
+## events and bounties under way dropped, every story quest before the furthest one complete, the
+## game flags and the conversations of the sets passed set again (_rebuild_flags; the saved game
+## flags are left, ours: the hero's own, with a ":" (player flags, lore, quest items), are kept). A
+## world changed in the same game keeps everything as it was.
+func restore(quests: Array, game_flags: Array = [], new_game := false) -> void:
 	state.clear()
 	progress.clear()
 	failed.clear()
+	resume.clear()
 	flags.clear()
+	if new_game:
+		heard.clear()  # (main adds the hero's own)
+	var kept := {}  # quest -> its saved counters, when its step is the one kept
 	for e: Dictionary in quests:
 		var q: Variant = e.get("quest", "")
-		if q is String and not String(q).is_empty():
-			state[q] = int(e.get("step", START))
-	for f: Variant in game_flags:
-		flags[String(f)] = true
+		if not (q is String) or String(q).is_empty():
+			continue
+		var step := int(e.get("step", START))
+		if new_game and int(info(q).get("type", 0)) in NEVER_RESUMED and step != DONE:
+			continue  # an event, a bounty under way: started over
+		state[q] = step
+		if new_game and step >= 0 and act_of.has(q):
+			state[q] = resume_step(q)
+		if int(state[q]) >= 0:
+			resume[q] = resume_step(q)
+		if e.has("counters") and int(state[q]) == step and (not new_game or not act_of.has(q) \
+				or (int(step_info(q, step).get("flags", 0)) & STEP_SAVE_PARTIAL) != 0):
+			kept[q] = e["counters"]
 	if state.is_empty():
 		begin()
 		return
+	for q: String in kept:
+		_set_counters(q, int(state[q]), kept[q])
+	if new_game:
+		var furthest := -1  # the game's start: every story quest before the one kept is complete
+		for q: String in state:
+			furthest = maxi(furthest, story.find(q))
+		for i in maxi(furthest, 0):
+			state[story[i]] = DONE
+		for f: Variant in game_flags:
+			if String(f).contains(":"):
+				flags[String(f)] = true
+		_rebuild_flags()
+	else:
+		for f: Variant in game_flags:
+			flags[String(f)] = true
 	changed.emit()
+
+
+## The step the save keeps for a quest: its step when resumable, else the last resumable one it
+## reached (a state from before: the nearest resumable step before it in the step order), else waiting.
+func resume_step(quest: String) -> int:
+	var step := int(state.get(quest, START))
+	if step < 0 or resumable(quest, step):
+		return step
+	if resume.has(quest):
+		return int(resume[quest])
+	var order := step_order(quest)
+	for i in range(order.find(step) - 1, -1, -1):
+		if resumable(quest, int(order[i])):
+			return int(order[i])
+	return START
+
+
+## Whether the game can resume a quest at a step (step flags bit 0 or 6; waiting, always).
+func resumable(quest: String, step: int) -> bool:
+	if step == START:
+		return true
+	if int(info(quest).get("type", 0)) in NEVER_RESUMED:
+		return false
+	var st := step_info(quest, step)
+	if not st.has("flags"):
+		return true  # (a reader without the step flags: every step, as before)
+	return (int(st["flags"]) & (STEP_RESUMABLE | STEP_SELECTABLE)) != 0
+
+
+## A step's objective counters, set after set (the save's objective_state).
+func counters(quest: String, step: int) -> Array:
+	var out := []
+	var sets := _sets_of(quest, step)
+	for si in sets.size():
+		for o: Dictionary in sets[si]["objectives"]:
+			out.append(int(progress.get(_key(quest, step, str(si), o), 0)))
+	return out
+
+
+func _set_counters(quest: String, step: int, values: Array) -> void:
+	var at := 0
+	var sets := _sets_of(quest, step)
+	for si in sets.size():
+		for o: Dictionary in sets[si]["objectives"]:
+			if at < values.size() and int(values[at]) > 0:
+				progress[_key(quest, step, str(si), o)] = mini(int(values[at]), _needed(o))
+			at += 1
+
+
+## The game flags and conversations the quests' state says were had (on load): for each main quest,
+## the Game Flag Set objectives (12) of every set passed (its next step reached; for a set leading to
+## no step, its own step passed) and those of the current step counted; the Had Conversation
+## objectives (0) of the sets passed, heard.
+func _rebuild_flags() -> void:
+	for q: String in state:
+		if int(info(q).get("type", -1)) != 0:
+			continue
+		var cur := int(state[q])
+		var here := _step_place(q, cur)
+		var owned: Array = [[START, info(q).get("unassigned", [])]]
+		for st: Dictionary in info(q).get("steps", []):
+			owned.append([int(st["uid"]), st["sets"]])
+		for pair: Array in owned:
+			var own: int = pair[0]
+			var sets: Array = pair[1]
+			for si in sets.size():
+				var next := int(sets[si]["next_step"])
+				var passed := false
+				if cur == DONE:
+					passed = true
+				elif cur != START:
+					passed = own != cur and (here > _step_place(q, own) if next < 0 else here >= _step_place(q, next))
+				for o: Dictionary in sets[si]["objectives"]:
+					var counted := own == cur and cur >= 0 and int(progress.get(_key(q, cur, str(si), o), 0)) > 0
+					if int(o["kind"]) == 12 and (passed or counted):
+						flags[String(o["text_1"])] = true
+					elif int(o["kind"]) == 0 and passed:
+						heard[String(o["targets"][0])] = true
 
 
 func info(quest: String) -> Dictionary:
@@ -640,6 +776,7 @@ func _enter(quest: String, step: int) -> void:
 	_moved = true
 	if step < 0 or not steps.has(step):
 		state[quest] = DONE
+		resume.erase(quest)
 		log.append("%s complete" % quest.get_file().get_basename())
 		var at := story.find(quest)
 		var next_act := -1
@@ -656,6 +793,8 @@ func _enter(quest: String, step: int) -> void:
 	if old < 0 and not act_of.has(quest):
 		side_world[quest] = world  # a side quest (an event) is shown where it began
 	state[quest] = step
+	if resumable(quest, step):
+		resume[quest] = step
 	log.append("%s: %s" % [quest.get_file().get_basename(), step_name(quest)])
 	changed.emit()
 	for e: String in act_ends_waiting():

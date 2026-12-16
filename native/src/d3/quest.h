@@ -3,7 +3,7 @@
 // data/f55_layouts.tsv: QuestRangeDefinition). The record starts at file 0x10.
 //
 // Quest: type (+0xC), uid (+0x18), act (+0x24), the unassigned step's objective sets (pair +0x38),
-// the steps (pair +0x58, 176 bytes: name text pair +8, uid +0x10, reward kind +0x18, reward treasure
+// the steps (pair +0x58, 176 bytes: name text pair +8, uid +0x10, flags +0x14, reward kind +0x18, reward treasure
 // class +0x38, experience tier +0x3C, gold tier +0x40, objective sets pair +0x88, bonus sets pair +0x98,
 // failure condition sets pair +0xA8), the unassigned step's failure sets (pair +0x48) and the bounty's
 // level area (+0xCC).
@@ -47,6 +47,7 @@ struct QuestFailure {
 struct QuestStep {
 	std::string name;
 	int32_t uid = -1;
+	uint32_t flags = 0;  // +0x14: bit 0 resumable, 1 save partial completion, 6 selectable
 	int32_t reward_kind = 0, reward_treasure = -1, reward_xp_tier = 0, reward_gold_tier = 0;
 	std::vector<QuestObjectiveSet> sets;
 	std::vector<QuestObjectiveSet> bonus_sets;  // next_step -1: they lead nowhere

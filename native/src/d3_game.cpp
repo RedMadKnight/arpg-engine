@@ -1473,6 +1473,7 @@ Dictionary D3Game::quest_info(const String &name) {
 		Dictionary d;
 		d["name"] = from_latin1(st.name);
 		d["uid"] = st.uid;
+		d["flags"] = int64_t(st.flags);
 		d["reward_kind"] = st.reward_kind;
 		d["reward_treasure"] = st.reward_treasure;
 		d["reward_xp_tier"] = st.reward_xp_tier;

@@ -6510,6 +6510,7 @@ func _start_world_sound(g: Object, w: Dictionary) -> void:
 		quests.connect("act_end_due", _act_end_due)
 		quests.connect("quest_done", _story_over)
 		quests.connect("quest_done", _bounty_done)
+		quests.connect("quest_done", _save_point_cleared)
 	if journal != null:
 		journal.call("setup", g, name_locale, quests)
 		journal.set("talk_node", talk)
@@ -7299,6 +7300,7 @@ func _hero_classes(g: Object) -> Array:
 ## Start Game with a hero: its world (the first place, or --native-world) at its start location, the
 ## hero's level, items, skills and difficulty as saved.
 func _play_hero(hero: Dictionary) -> void:
+	var new_game := not is_same(hero, current_hero)  # (a world changed in the game plays the same hero)
 	_save_hero()
 	if String(hero.get("mode", "")) == "adventure" and not hero.has("campaign"):
 		var kept := {}  # the campaign as saved, written back by _save_hero
@@ -7402,7 +7404,7 @@ func _play_hero(hero: Dictionary) -> void:
 		done[String(n)] = true
 	scripting.set("conductors_done", done)
 	if bool(current_hero.get("started", false)) and not (current_hero.get("quests", []) as Array).is_empty():
-		quests.call("restore", current_hero["quests"], current_hero.get("flags", []))
+		quests.call("restore", current_hero["quests"], current_hero.get("flags", []), new_game)
 		if not current_hero.has("crafters") and not adventure_mode:
 			current_hero["crafters"] = _crafters_from_story()  # a hero saved before the key: by its story
 		for e: String in quests.call("act_ends_waiting"):  # a hero saved after Diablo's death: sent now
@@ -7956,6 +7958,13 @@ func _check_save_points() -> void:
 		_save_hero()
 		_status(_word("Checkpoint Reached."))
 		return
+
+
+## A main quest complete: the hero's save point is cleared, as the game clears every hero's (the next
+## game starts at the act's or the quest's start, not at a checkpoint inside the finished quest).
+func _save_point_cleared(quest: String) -> void:
+	if quests != null and (quests.get("act_of") as Dictionary).has(quest) and not current_hero.is_empty():
+		current_hero.erase("save_point")
 
 
 ## --- Waypoints (waypoints.gd): reached by walking up to them, used to travel to any reached one ---

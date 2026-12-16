@@ -7935,7 +7935,7 @@ const SPOT_TRIES := 60           # tries at a pack's spot before the pack is dro
 const SPOT_EASY_OUTS := 40       # of which, at most, a square too near the scene's edge tried again
 const SPOT_ROOM := 1.25          # game units: the room a pack's spot needs (the spawn-area test's radius)
 const SPOT_REACH := 25.0         # game units: a free spot looked for this far from the square tried
-const RARE_MINIONS := Vector2i(2, 4) # ours: a rare's minions (the data gives the rare alone)
+const PACK_HUDDLE := 3.0         # game units: champions, and minions with no spread, stand this near their spot (ours)
 const GIZMO_LOCATION_LAST := 101
 
 
@@ -8083,14 +8083,16 @@ func _make_elite(piece: Node3D, rank: String, rolled: Array, name := "") -> void
 ## farming density multiplier from monster level 24, at most 10) times the scene's spawnable squares
 ## over 1600 packs (the whole part, and one more by the fraction); an exact group spawns its count of
 ## packs once a world, each in a scene of its level area (the next scenes tried when one has no room).
-## A pack stands at a spot picked in its scene (_pack_spot), or is dropped; it is the group's monsters,
-## each a count between its fewest and most (normal ones times the farming multipliers from level 24),
-## spread around the spot, of its rarity (champions share their affixes; a rare leads minions of its
-## kind; a unique once a world). Ours: only the monster teams' groups; only the ground the hero can
-## reach (the largest walkable area) counted, in a scene's first level area (the squares' own level
-## areas are not read), with no spawn mask beyond the walk flag; the distribution by experience
-## density counted as by density; the rare's minions; the seed (the hero, the world and its layout:
-## the same packs each time it is built).
+## A pack stands at a spot picked in its scene (_pack_spot), or is dropped; it is the group's monsters
+## in order, each a count between its fewest and most (normal ones times the farming multipliers from
+## level 24), spread around the spot: a champion item is instead one of its monster file's champion
+## groups by weight (champions sharing their affixes), and ends the group's walk; a rare item is one
+## rare, followed by one of its monster file's minion groups and the group's rare minion items (those
+## spawn only so); a unique once a world. Ours: only the monster teams' groups; only the ground the
+## hero can reach (the largest walkable area) counted, in a scene's first level area (the squares' own
+## level areas are not read), with no spawn mask beyond the walk flag; the distribution by experience
+## density counted as by density; where a pack's members stand; the seed (the hero, the world and its
+## layout: the same packs each time it is built).
 func _populate() -> void:
 	if population_due.is_empty() or walker == null or walk_map == null or menus.call("is_loading"):
 		return
@@ -8139,50 +8141,91 @@ func _populate() -> void:
 	var made := {ElitesLib.CHAMPION: 0, ElitesLib.RARE: 0}
 	var uniques := {}
 	var packs := [0]
-	var put := func(at: Vector3, item: Dictionary, pop: Dictionary) -> void:
+	var one := func(actor: String, at: Vector3, spread: float) -> Node3D:  # a monster within `spread` of `at`
+		var off := Vector3.ZERO
+		if spread > 0.0:
+			var turn := rng.randf() * TAU
+			off = Vector3(cos(turn), sin(turn), 0.0) * rng.randf_range(0.0, spread)
+		var piece := spawn_monster(actor, walk_map.centre_of(walk_map.nearest_walkable(at + off, 8)), false)
+		if piece != null:
+			placed[0] += 1
+		return piece
+	# a spawn item of a pack at `at`; true when the group's walk stops there (after a champion item)
+	var put := func(at: Vector3, item: Dictionary, gr: Dictionary, pop: Dictionary) -> bool:
 		var actor := _spawn_item_actor(g, rng, item)
 		if actor.is_empty():
-			return
+			return false
 		var rarity := int(item["rarity"])
 		if rarity in [LevelAreas.RARITY_UNIQUE, LevelAreas.RARITY_BOSS]:
 			if uniques.has(actor):
-				return
+				return false
 			uniques[actor] = true
-		var count := rng.randi_range(maxi(int(item["min"]), 1), maxi(maxi(int(item["max"]), int(item["min"])), 1))
+		var fewest := maxi(int(item["min"]), 0)  # a negative count or spread is none; a most below the fewest, the fewest
+		var count := rng.randi_range(fewest, maxi(int(item["max"]), fewest))
+		var near := maxi(int(item["spread_min"]), 0)
+		var spread := float(rng.randi_range(near, maxi(int(item["spread_max"]), near)))
+		if rarity == LevelAreas.RARITY_CHAMPION:  # the monster file's champion pack: one of its groups by weight
+			var spawns := _monster_spawns(g, actor)
+			var members: Array = []  # [actor, count]
+			if spawns.is_empty():  # its file not read (ours): the item's own actor and count
+				members.append([actor, count])
+			for e: Dictionary in ElitesLib.pick_group(rng, spawns.get("champion_groups", [])).get("items", []):
+				members.append([String(e["actor"]) if not String(e["actor"]).is_empty() else actor, maxi(int(e["count"]), 0)])
+			var shared: Array = elites.call("roll", rng, ElitesLib.CHAMPION)  # the first's affixes, the others copy them
+			for m: Array in members:
+				for k in int(m[1]):
+					var piece: Node3D = one.call(String(m[0]), at, PACK_HUDDLE)
+					if piece != null:
+						_make_elite(piece, ElitesLib.CHAMPION, shared)
+			made[ElitesLib.CHAMPION] += 1
+			return true
+		if rarity == LevelAreas.RARITY_RARE:  # one rare (the data's count is not used), its minions round it
+			var lead: Node3D = one.call(actor, at, spread)
+			if lead == null:
+				return false
+			var rolled: Array = elites.call("roll", rng, ElitesLib.RARE)
+			_foe(lead)
+			var female := (int(monster_specs[lead.get_meta("actor")][4]) & ElitesLib.FLAG_FEMALE) != 0
+			_make_elite(lead, ElitesLib.RARE, rolled, String(elites.call("rare_name", rng, rolled, female)))
+			made[ElitesLib.RARE] += 1
+			# its monster file's minions: one of its minion groups by weight, each item its fewest to most
+			# (times 1 + Minion_Count_Bonus_Percent, not kept here: 0), of its actor or else the rare's
+			for e: Dictionary in ElitesLib.pick_group(rng, _monster_spawns(g, actor).get("minion_groups", [])).get("items", []):
+				var low := maxi(int(e["min"]), 0)
+				var who := String(e["actor"]) if not String(e["actor"]).is_empty() else actor
+				for k in rng.randi_range(low, maxi(int(e["max"]), low)):
+					var m: Node3D = one.call(who, lead.position, maxf(float(e["spread_max"]), PACK_HUDDLE))
+					if m != null:
+						_make_elite(m, ElitesLib.MINION, [])
+			# and the group's rare minion items, each its own count and actor
+			for it: Dictionary in gr["items"]:
+				if int(it["rarity"]) != LevelAreas.RARITY_MINION:
+					continue
+				var who := _spawn_item_actor(g, rng, it)
+				if who.is_empty():
+					continue
+				var low := maxi(int(it["min"]), 0)
+				var wide := maxi(int(it["spread_min"]), 0)
+				var around := maxf(float(rng.randi_range(wide, maxi(int(it["spread_max"]), wide))), PACK_HUDDLE)
+				for k in rng.randi_range(low, maxi(int(it["max"]), low)):
+					var m: Node3D = one.call(who, lead.position, around)
+					if m != null:
+						_make_elite(m, ElitesLib.MINION, [])
+			return false
 		if farming and rarity == LevelAreas.RARITY_NORMAL and int(item["group"]) == LevelAreas.GROUP_ACTOR:
 			var more := count * _farming(item, "farming_units") * _farming(pop, "farming_units")
 			count = int(more) + (1 if rng.randf() < more - floorf(more) else 0)
-		var rank: String = {LevelAreas.RARITY_CHAMPION: ElitesLib.CHAMPION, LevelAreas.RARITY_RARE: ElitesLib.RARE,
-				LevelAreas.RARITY_MINION: ElitesLib.MINION}.get(rarity, "")
-		if rank == ElitesLib.RARE:
-			count = 1 + rng.randi_range(RARE_MINIONS.x, RARE_MINIONS.y) * count
-		var rolled: Array = elites.call("roll", rng, rank) if rank in [ElitesLib.CHAMPION, ElitesLib.RARE] else []
-		var spread := float(rng.randi_range(maxi(int(item["spread_min"]), 0), maxi(maxi(int(item["spread_max"]), int(item["spread_min"])), 0)))
 		for k in count:
-			var off := Vector3.ZERO
-			if spread > 0.0:
-				var turn := rng.randf() * TAU
-				off = Vector3(cos(turn), sin(turn), 0.0) * rng.randf_range(0.0, spread)
-			var spot: Vector3 = walk_map.centre_of(walk_map.nearest_walkable(at + off, 8))
-			var piece := spawn_monster(actor, spot, false)
-			if piece == null:
-				continue
-			placed[0] += 1
-			if rank == ElitesLib.CHAMPION:
-				_make_elite(piece, rank, rolled)
-			elif rank == ElitesLib.RARE and k == 0:  # the rare leads, its minions follow it
-				_foe(piece)
-				var female := (int(monster_specs[piece.get_meta("actor")][4]) & ElitesLib.FLAG_FEMALE) != 0
-				_make_elite(piece, rank, rolled, String(elites.call("rare_name", rng, rolled, female)))
-			elif rank != "":
-				_make_elite(piece, ElitesLib.MINION, [])
-		if rank in [ElitesLib.CHAMPION, ElitesLib.RARE]:
-			made[rank] += 1
+			one.call(actor, at, spread)
+		return false
 	var pack := func(at: Vector3, gr: Dictionary, pop: Dictionary) -> void:
 		packs[0] += 1
 		pack_count += 1
 		for item: Dictionary in gr["items"]:
-			put.call(at, item, pop)
+			if int(item["rarity"]) == LevelAreas.RARITY_MINION:
+				continue  # spawned only with the group's rare
+			if put.call(at, item, gr, pop):
+				break  # a champion item ends the group's walk
 	for scene: Dictionary in scenes:  # the density groups, scene by scene
 		var area: Dictionary = by_area.get(String(scene["area"]), {})
 		if area.is_empty():
@@ -8222,6 +8265,22 @@ func _populate() -> void:
 		print("POPULATION squares=%d scenes=%d areas=%d packs=%d" % [squares.size(), scenes.size(), by_area.size(), packs[0]])
 	_viewer_status("%d monsters in %d packs (%d champion, %d rare; the level areas' populations)" % [placed[0], packs[0],
 			made[ElitesLib.CHAMPION], made[ElitesLib.RARE]])
+
+
+## A monster's own packs (elites.gd monster_spawns), by its actor, each item's actor named ("" for
+## none); {} when its monster file cannot be read.
+var monster_spawn_cache := {}
+func _monster_spawns(g: Object, actor: String) -> Dictionary:
+	if not monster_spawn_cache.has(actor):
+		var mon := String((g.call("actor_info", actor) as Dictionary).get("monster", ""))
+		var d: Dictionary = ElitesLib.monster_spawns(g.call("read", mon)) if not mon.is_empty() and g.call("has", mon) else {}
+		for key: String in ["champion_groups", "minion_groups"]:
+			for gr: Dictionary in d.get(key, []):
+				for it: Dictionary in gr["items"]:
+					var n := String(g.call("sno_name", LevelAreas.GROUP_ACTOR, int(it["handle"]))) if int(it["handle"]) > 0 else ""
+					it["actor"] = "Actor\\" + n + ".acr" if not n.is_empty() and g.call("has", "Actor\\" + n + ".acr") else ""
+		monster_spawn_cache[actor] = d
+	return monster_spawn_cache[actor]
 
 
 ## A population's or a spawn item's farming multiplier (`key`); 1 when the data gives none (ours).

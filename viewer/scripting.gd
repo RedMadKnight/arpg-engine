@@ -17,6 +17,7 @@ const HydraMore := preload("res://viewer/hydra_more.gd")
 const EV_ACTOR_KILLED := 0
 const EV_SPAWNED := 4
 const EV_ACTIVATED := 7
+const EV_TOWN_PORTAL := 18     # Player Town Portal (d3sno cov_enums_core script_event)
 const EV_CONV_STARTED := 9
 const EV_CONV_FINISHED := 10
 const EV_HEART_BEAT := 11
@@ -153,6 +154,35 @@ func entered_area(area: String) -> void:
 			_fire(id, EV_ENTERED_AREA, [id, PLAYER], fits)
 	for cn: String in conductors.keys():
 		_fire_conductor(cn, EV_ENTERED_AREA, [PLAYER], fits)
+
+
+## A user event (27) sent for the hero (EventSend, the town portal's StoneOfRecallUsed): the quests
+## waiting for it, the threads in WaitForUserEvent for it, and the scripts whose message's string hash
+## names it (filter 7); to the actor `to` only, and the scenes, when one is given.
+func user_event(name: String, to := -1.0) -> void:
+	_note("event " + name)
+	quests.happened("event", name)
+	_release("event|" + name.to_lower())
+	var hsh := hash33_ci(name)
+	for id: float in actors.keys():
+		if to >= 0.0 and id != to and not actors[id].has("conductor"):
+			continue
+		if _active(id):
+			_fire(id, EV_USER, [to if to >= 0.0 else id, PLAYER], func(msg: Dictionary) -> bool:
+				for f: Dictionary in msg["filters"]:
+					if int(f["kind"]) == FILTER_STRING_HASH:
+						return String(f["text"]).to_lower() == name.to_lower() or _signed(int(f["value"])) == hsh
+				return false)
+
+
+## The hero began the town portal's cast: Player Town Portal (18) to the scripts and the scenes.
+func town_portal_cast() -> void:
+	_note("town portal")
+	for id: float in actors.keys():
+		if _active(id):
+			_fire(id, EV_TOWN_PORTAL, [id, PLAYER])
+	for cn: String in conductors.keys():
+		_fire_conductor(cn, EV_TOWN_PORTAL, [PLAYER], Callable())
 
 
 ## Wakes the threads waiting for `reason` (WaitForUserEvent, WaitForActorKilled).
@@ -1633,24 +1663,10 @@ func _build_hydra() -> void:
 		var q := _quest(a)
 		return [quests.state.has(q) and int(quests.state[q]) != quests.DONE])
 	h.set_value("EventSend", func(a: Array) -> Array:
-		var name := Lua.to_text(Lua._arg(a, 0))
-		_note("event " + name)
-		quests.happened("event", name)
-		_release("event|" + name.to_lower())  # the threads in WaitForUserEvent for it
-		var hsh := hash33_ci(name)
 		# (name, actor): sent to that actor; its own scripts hear it, and the scenes with it as the one
 		# it is about (Blacksmith_Wife: TRANSFORM to each villager, who turns into a zombie); else to all
 		var target: Variant = Lua._arg(a, 1)
-		var to: float = float(target) if target is float and actors.has(target) else -1.0
-		for id: float in actors.keys():
-			if to >= 0.0 and id != to and not actors[id].has("conductor"):
-				continue
-			if _active(id):
-				_fire(id, EV_USER, [to if to >= 0.0 else id, PLAYER], func(msg: Dictionary) -> bool:
-					for f: Dictionary in msg["filters"]:
-						if int(f["kind"]) == FILTER_STRING_HASH:
-							return String(f["text"]).to_lower() == name.to_lower() or _signed(int(f["value"])) == hsh
-					return false)
+		user_event(Lua.to_text(Lua._arg(a, 0)), float(target) if target is float and actors.has(target) else -1.0)
 		return [])
 	h.set_value("GameFlagSet", func(a: Array) -> Array:
 		var name := Lua.to_text(Lua._arg(a, 0))

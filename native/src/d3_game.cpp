@@ -1487,6 +1487,25 @@ Dictionary D3Game::act_info(const String &name) {
 		out["start_world"] = from_latin1(group_path(48, v.i32(0x10 + 4032)));
 		out["start_entrance"] = v.i32(0x10 + 4036);
 		out["start_area"] = from_latin1(group_path(22, v.i32(0x10 + 4040)));
+		// aStartLocOverride: 6 entries of 24 bytes from +4044 (start world, entrance, level area, quest
+		// range, hub world, disallow return to town); an entry with no start world is unused.
+		Array overrides;
+		for (int k = 0; k < 6 && bytes.size() >= 0x10 + 4044 + uint64_t(k + 1) * 24; ++k) {
+			const uint64_t at = 0x10 + 4044 + uint64_t(k) * 24;
+			const int32_t world = v.i32(at);
+			if (world == -1 || world == 0) {
+				continue;
+			}
+			Dictionary o;
+			o["world"] = from_latin1(group_path(48, world));
+			o["entrance"] = v.i32(at + 4);
+			o["area"] = from_latin1(group_path(22, v.i32(at + 8)));
+			o["quest_range"] = from_latin1(group_path(58, v.i32(at + 12)));
+			o["hub_world"] = from_latin1(group_path(48, v.i32(at + 16)));
+			o["disallow_return_to_town"] = v.i32(at + 20) != 0;
+			overrides.push_back(o);
+		}
+		out["start_overrides"] = overrides;
 		// aWaypointInfo: 100 entries of 40 bytes from +32 (flags, world, level area, three button
 		// handles, quest range, zone label); an entry with no world ends the list.
 		Array waypoints;

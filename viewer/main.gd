@@ -453,6 +453,7 @@ func _apply_view_args() -> void:
 
 func _process(_delta: float) -> void:
 	_check_range_portals(_delta)
+	_recall_tick()
 	drop_layout_left -= _delta
 	if drop_layout_left <= 0.0:
 		drop_layout_left = DROP_NAME_EVERY
@@ -2231,10 +2232,12 @@ func _overlay_box(text: String, root: Node3D, make: Callable) -> void:
 ## Start_Location_Team_0 numbered 0 (first_start). Otherwise the start location nearest the town
 ## waypoint (in the town), the first one in a world without a town; empty when it has none.
 func _start_marker() -> Dictionary:
-	if arrival_spot is Vector3:  # come through the hero's town portal: beside its other side
-		return {"position": arrival_spot, "rotation": Quaternion.IDENTITY}
-	if arrival_hearth and not hearth_spot.is_empty():  # come to the town through it: by the town's portal spot
-		return {"position": (hearth_spot["position"] as Vector3) + PORTAL_ARRIVAL, "rotation": Quaternion.IDENTITY}
+	if arrival_spot is Vector3:  # back through the hero's town portal: its return place, as it faced
+		return {"position": arrival_spot, "rotation": Quaternion(Vector3(0, 0, 1), arrival_facing)}
+	if arrival_hearth and not hearth_spot.is_empty():  # come to the town by it: at the HearthPortal spot,
+		# keeping its facing
+		return {"position": hearth_spot["position"], "rotation": Quaternion(Vector3(0, 0, 1), float(recall["facing"]))
+				if recall.has("facing") else hearth_spot["rotation"]}
 	if not arrival_waypoint.is_empty() and here_waypoints.has(arrival_waypoint):  # come by waypoint
 		return {"position": here_waypoints[arrival_waypoint] + WAYPOINT_ARRIVAL, "rotation": Quaternion.IDENTITY}
 	if arrival_entrance >= 0:  # come through a portal: the start location that bears its number
@@ -2726,7 +2729,7 @@ func _rift_kill(piece: Node3D) -> void:
 		rift["done"] = true
 		var g := _native_game()
 		current_hero["town_portal"] = {"world": String(current_hero.get("world", "")),
-				"position": [piece.position.x, piece.position.y, piece.position.z], "facing": 0.0, "act": 0}
+				"position": [piece.position.x, piece.position.y, piece.position.z], "facing": 0.0, "act": 0, "rift": true}
 		_portal_piece_at(g, piece.position, 0.0, "out", true)
 		var said := "Nephalem Rift: the guardian is dead"
 		var tier := int(rift.get("tier", 0))
@@ -3089,7 +3092,6 @@ const TrapsLib := preload("res://viewer/traps.gd")
 var traps := TrapsLib.new()  # the world's traps (traps.gd)
 var portal_config := PortalConfigLib.new()  # the developer tools' portals (portal_config.gd)
 const PORTAL_ACTOR := "g_Portal_TownPortal"
-const PORTAL_ARRIVAL := Vector3(0, -8, 0)  # where the hero comes out, beside a portal (ours)
 const GIZMO_HEARTH := 12
 const HIDDEN_PORTAL_WORLDS := ["_qa_", "dev_hell", "uber_", "x1_lr_", "tieredrift", "p43_", "adventure_mode"]
 var hearth_spot: Dictionary = {}  # the town's portal spot in the world shown ({"position", "rotation"})
@@ -3097,7 +3099,6 @@ var range_portals: Array = []     # [piece, quest range]: the story's portals, s
 var range_check := 0.0
 var arrival_spot: Variant = null  # where the hero comes out, back through its town portal
 var arrival_hearth := false       # the hero comes to the town through its town portal
-var portal_return_here := false   # its town side is in the same world (opened in the town's fields)
 const PORTAL_AHEAD := 7.0     # game units before the hero (our own choice)
 const REFILL := 0.06          # of the maximum a second, for the resources that refill by themselves
 
@@ -3134,9 +3135,9 @@ func _reset_bar(g: Object) -> void:
 		res_globe = SkillsLib.globe(g, SkillsLib.CLASSIC_GLOBE)
 	hud.set_globe(1, load.call(res_globe[0]) if not res_globe.is_empty() else null,
 			res_globe[1] if not res_globe.is_empty() else [])
-	var recall := SkillsLib.power_named(g, SkillsLib.RECALL)
-	hud.set_portal_icon(SkillsLib.icon(g, recall, func(n: String) -> Texture2D: return _cached_texture(g, n))
-			if not recall.is_empty() else null)
+	var recall_power := SkillsLib.power_named(g, SkillsLib.RECALL)
+	hud.set_portal_icon(SkillsLib.icon(g, recall_power, func(n: String) -> Texture2D: return _cached_texture(g, n))
+			if not recall_power.is_empty() else null)
 	_show_slots(g)
 
 
@@ -3590,7 +3591,7 @@ func _hero_tagged(g: Object, tags: Array) -> StringName:
 ## swing and take the skill's damage (_skill_lands), and a first hit gains Resource Gained On First
 ## Hit. The formulas see skill level 1. Its projectiles and effects come later.
 func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
-	if hero_dead:
+	if hero_dead or hero_hidden() or not recall.is_empty():  # the town portal's cast or its hiding
 		return
 	var power: String = skill_slots[i]
 	var g := _native_game()
@@ -4254,50 +4255,284 @@ func _skill_lands(power: String, name: String, aim := Vector3(NAN, 0, 0), reach 
 		_status(name)
 
 
-## T or the portal button: the hero plays the town portal power's animation (UseStoneOfRecall's
-## Animation Tag, when its anim set has it) and a town portal (the g_Portal_TownPortal actor, with its
-## particles and its opening) opens PORTAL_AHEAD units before it, facing it; an earlier one closes.
-## It can be opened once the hero has reached the waypoint of the town of the act it is in (the act's
-## first waypoint, WaypointMap order), not in that town. Through it the hero comes to the town's
-## portal spot (the hearthPortal marker), where its other side stands; through that one the hero goes
-## back, and both close. Kept in the hero's save ("town_portal"). Ours, after the game's way.
+## T or the portal button: the town portal (UseStoneOfRecall, the hero's town-portal key). Refused
+## where the level area the hero stands in has the "town portal not allowed" flag, and while its
+## Cooldown Time runs; there is no rule of the town's waypoint. Else the cast starts: Player Town
+## Portal (script event 18) is sent and the hero plays the power's Animation Tag for its Looping
+## Animation Time (0x40480); walking away or dying (a blow too, when CAST_HIT_STOPS) stops it, and
+## nothing else happens. Done: its cooldown starts and EnterStoneOfRecall takes the hero to the hub
+## world of its act (_recall_tick); no portal stays in the field. The game's unlock (the Skill
+## attribute keyed by the power, set by a "town portal unlock" item) is not kept by the engine:
+## every hero may cast it (ours).
+const RECALL_ENTER := "EnterStoneOfRecall"
+const RECALL_EXIT := "ExitStoneOfRecall"
+const RECALL_PORTAL_ENTER := "EnterRecallPortal"
+const RECALL_PORTAL_EXIT := "ExitRecallPortal"
+const TAG_LOOPING_TIME := 0x40480     # Looping Animation Time: the town portal's cast
+const TAG_GENERIC_GROUP_0 := 0x40205  # Generic Effect Group 0: the proxy plays it where the hero stood
+const PROXY_LIFE := 2.0               # the globals' generic proxy is removed after 2 s
+const STONE_USED_EVENT := "StoneOfRecallUsed"  # the user event sent for the hero in the town (quests wait for it)
+## The LevelArea flag "town portal not allowed" (dwFlags): bit 7 (ours: read over every .lvl, only
+## the boss arenas, Belial's, Azmodan's, Diablo's and Adria's, and the duel world carry it).
+const AREA_NO_TOWN_PORTAL := 0x80
+const CAST_HIT_STOPS := false  # whether a blow stops the cast: the power's tags do not say (ours: no)
+## The town portal under way: {"stage", "wait" (s), "until" (_now, set when the wait starts), ...}.
+## Stages: "cast", "enter", "moved", "show", "exit" to the town; "back", "going_home" from it.
+var recall := {}
+var hero_hidden_until := 0.0  # hidden, untargetable, invulnerable and still until then (_now): the recall's buff
+var arrival_facing := 0.0     # the hero's facing where arrival_spot puts it
+
+
 func _open_portal() -> void:
-	if hero_dead:
+	if hero_dead or not recall.is_empty() or hero_hidden():
 		return
 	var g := _native_game()
 	if g == null or walker == null or walker_player == null or current_hero.is_empty():
 		return
 	if String(walker_player.current_animation).begins_with("hero/"):
 		return
-	var town := _town_of_act(_hero_act())
-	if town.is_empty() or not reached_waypoints.has(String(town["area"])):
-		_status("%s: %s" % [_word("Town Portal"), "the town's waypoint is not reached yet"])
+	var power := SkillsLib.power_named(g, SkillsLib.RECALL)
+	if power.is_empty():
 		return
-	if _in_town(town):
-		_status("%s: %s" % [_word("Town Portal"), "the hero is in the town"])
+	if _town_portal_barred(g):
+		_status("%s: %s" % [_word("Town Portal"), "not allowed here"])
 		return
-	var recall := SkillsLib.power_named(g, SkillsLib.RECALL)
-	var key := _skill_animation(g, recall, false) if not recall.is_empty() else &""
-	var wait := 0.3
+	var now := _now()
+	if float(skill_ready.get(power, 0.0)) > now:
+		_status(_word("This skill is not ready."))
+		return
+	var key := _skill_animation(g, power, false)
+	walk_path = PackedVector3Array()
+	attack_target = null
+	use_target = null
 	if key != &"":
-		walk_path = PackedVector3Array()
-		use_target = null
 		_play_blended(walker_player, key, ACT_BLEND)
-		wait = walker_player.current_animation_length * 0.8
-	get_tree().create_timer(wait).timeout.connect(_place_portal.bind(g))
+	var length := SkillsLib.value(g, power, TAG_LOOPING_TIME, 1, [])
+	if length <= 0.0:
+		length = walker_player.current_animation_length if key != &"" else 0.3
+	recall = {"stage": "cast", "wait": length, "key": key, "power": power, "life": life}
+	if scripting != null:
+		scripting.call("town_portal_cast")
 
 
-func _place_portal(g: Object) -> void:
+## Whether the level area the hero stands in bars the town portal (AREA_NO_TOWN_PORTAL).
+func _town_portal_barred(g: Object) -> bool:
+	var area := hero_area if not hero_area.is_empty() else area_at(walker.position)
+	if area.is_empty():
+		return false
+	return (int(_level_area(g, area.get_file().get_basename()).get("flags", 0)) & AREA_NO_TOWN_PORTAL) != 0
+
+
+func hero_hidden() -> bool:
+	return hero_hidden_until > _now()
+
+
+## The recall's buff on (Invulnerable, Untargetable, Hidden, Power_Immobilize, CantStartDisplayedPowers)
+## or off: the hero unseen, not struck nor noticed (hero_is_ghost), and still.
+func _hide_hero(on: bool) -> void:
+	hero_hidden_until = INF if on else 0.0
+	if on:
+		walk_path = PackedVector3Array()
+		attack_target = null
+		use_target = null
+	if walker != null and is_instance_valid(walker):
+		walker.visible = not on
+
+
+## Script Formula `slot` of the power named `base` (EnterStoneOfRecall...), 0 when absent.
+func _recall_formula(base: String, slot: int) -> float:
+	var g := _native_game()
+	var power := SkillsLib.power_named(g, base) if g != null else ""
+	return SkillsLib.value(g, power, SkillsLib.formula_tag(slot), 1, []) if not power.is_empty() else 0.0
+
+
+## The proxy of a recall power at `at`: the power's Generic Effect Group 0, removed after PROXY_LIFE.
+func _recall_proxy(base: String, at: Vector3) -> void:
+	var g := _native_game()
+	var power := SkillsLib.power_named(g, base) if g != null else ""
+	if power.is_empty() or effect_groups == null:
+		return
+	var group := String(effect_groups.call("power_group", power, TAG_GENERIC_GROUP_0))
+	if group.is_empty():
+		return
+	var handle := int(effect_groups.call("play", group, null, at))
+	if handle != 0:
+		get_tree().create_timer(PROXY_LIFE).timeout.connect(func() -> void:
+			if effect_groups != null:
+				effect_groups.call("remove", handle))
+
+
+## Every frame, the town portal under way (the powers' numbers read from their files):
+## - "cast": UseStoneOfRecall's animation plays (again when it ends) until its Looping Animation Time;
+##   walking away, death (or a blow) stops it. Done: its Cooldown Time starts, then "enter".
+## - "enter": EnterStoneOfRecall: hidden (_hide_hero); its proxy where the hero stood; after its
+##   Script Formula 0 the return place is kept and the hero moved (_recall_move): "moved".
+## - "show": come to the hub (_recall_arrived, StoneOfRecallUsed sent); after EnterStoneOfRecall's
+##   Script Formula 3 the town side shows at the HearthPortal spot; "exit".
+## - "exit": after its Script Formula 4 the hero walks out (ExitStoneOfRecall: to its spot plus that
+##   power's Script Formulas 1, 2 on x and y), its own hiding lasting its Script Formula 0.
+## - "back": through the town side: EnterRecallPortal, hidden, its proxy; after its Script Formula 0
+##   the hero is put back at the return place and the portal is gone (_recall_back); "going_home"
+##   until it has arrived, where ExitRecallPortal's proxy plays.
+func _recall_tick() -> void:
 	if walker == null or not is_instance_valid(walker):
 		return
-	var facing := walker.rotation.z
-	var at := walker.position + Vector3(cos(facing), sin(facing), 0.0) * PORTAL_AHEAD
-	if walk_map != null:
-		at = walk_map.centre_of(walk_map.nearest_walkable(at, 10))
-	current_hero["town_portal"] = {"world": String(current_hero.get("world", "")), "position": [at.x, at.y, at.z],
-			"facing": facing, "act": _hero_act()}
-	_portal_piece_at(g, at, facing, "out", true)
+	if hero_hidden():
+		walk_path = PackedVector3Array()
+	if recall.is_empty() or menus.call("is_loading"):
+		return
+	var now := _now()
+	if not recall.has("until"):  # the wait starts once the world shows
+		recall["until"] = now + float(recall.get("wait", 0.0))
+	var stage := String(recall["stage"])
+	if stage == "cast":
+		if hero_dead or not walk_path.is_empty() or (CAST_HIT_STOPS and life < float(recall["life"])):
+			recall = {}  # stopped: nothing else happens
+			return
+		var key: StringName = recall["key"]
+		if now < float(recall["until"]):
+			if key != &"" and walker_player != null and walker_player.current_animation != key:
+				_play_blended(walker_player, key, ACT_BLEND)  # the cast's animation loops for its time
+			return
+		var g := _native_game()
+		var power := String(recall["power"])
+		var cooldown := SkillsLib.value(g, power, SkillsLib.TAG_COOLDOWN, 1, []) if g != null else 0.0
+		skill_cooldown[power] = cooldown
+		skill_ready[power] = now + cooldown
+		_hide_hero(true)
+		_recall_proxy(RECALL_ENTER, walker.position)
+		recall = {"stage": "enter", "wait": _recall_formula(RECALL_ENTER, 0)}
+		return
+	if now < float(recall["until"]):
+		return
+	match stage:
+		"enter":
+			_recall_move()
+		"back":
+			_recall_back()
+		"show":
+			_town_side()
+			recall = {"stage": "exit", "wait": _recall_formula(RECALL_ENTER, 4)}
+		"exit":
+			var out := Vector3(_recall_formula(RECALL_EXIT, 1), _recall_formula(RECALL_EXIT, 2), 0.0)
+			var hidden := _recall_formula(RECALL_EXIT, 0)
+			_hide_hero(false)
+			if hidden > 0.0:
+				hero_hidden_until = now + hidden
+			if walk_map != null and out != Vector3.ZERO:
+				walk_path = walk_map.find_path(walker.position,
+						walk_map.centre_of(walk_map.nearest_walkable(walker.position + out, 10)))
+			recall = {}
+
+
+## The hub world of an act, where the town portal comes out (the Act record's start locations,
+## D3Game.act_info): the first override whose quest range holds now and which names both a start
+## world and a hub world gives its hub world; else the default start world. In Adventure Mode the
+## open world's hub.
+func _hub_of_act(act: int) -> String:
+	if adventure_mode:
+		return ADVENTURE_HUB
+	var g := _native_game()
+	if g == null or act < 0 or act >= QuestsLib.ACTS.size():
+		return ""
+	var info: Dictionary = g.call("act_info", QuestsLib.ACTS[act])
+	for o: Dictionary in info.get("start_overrides", []):
+		if not String(o["world"]).is_empty() and not String(o["hub_world"]).is_empty() \
+				and _range_holds(String(o["quest_range"])):
+			return String(o["hub_world"])
+	return String(info.get("start_world", ""))
+
+
+## The hub world a town portal record leads to: the one kept with it, else (a save from before) its act's.
+func _portal_hub(rec: Dictionary) -> String:
+	var hub := String(rec.get("hub", ""))
+	return hub if not hub.is_empty() else _hub_of_act(int(rec.get("act", _hero_act())))
+
+
+## The move to the town: the hero's place (world, position, facing) kept as the return place (an
+## earlier one overwritten), then the hero put at the hub's HearthPortal spot keeping its facing.
+func _recall_move() -> void:
+	var here := String(current_hero.get("world", ""))
+	var act := _hero_act()
+	var hub := _hub_of_act(act)
+	if hub.is_empty():
+		_recall_end()
+		return
+	var p := walker.position
+	current_hero["town_portal"] = {"world": here, "position": [p.x, p.y, p.z], "facing": walker.rotation.z,
+			"act": act, "hub": hub}
+	_close_portal_piece()  # an earlier town side, when the hub is shown
 	_save_hero()
+	recall = {"stage": "moved", "facing": walker.rotation.z}
+	if hub == here:
+		if not hearth_spot.is_empty() and walk_map != null:
+			walker.position = walk_map.centre_of(walk_map.nearest_walkable(hearth_spot["position"], 60))
+		_recall_arrived()
+		return
+	_recall_travel(hub, Callable(self, "_arrive_by_hearth"))
+
+
+## Back from the town side: the hero put at the return place exactly (world, position, facing), the
+## record cleared (the portal is gone); when that world cannot be built, only the record goes.
+func _recall_back() -> void:
+	var rec: Dictionary = current_hero.get("town_portal", {})
+	current_hero.erase("town_portal")
+	_close_portal_piece()
+	var world := String(rec.get("world", ""))
+	var p: Array = rec.get("position", [0, 0, 0])
+	var at := Vector3(float(p[0]), float(p[1]), float(p[2]))
+	recall = {"stage": "going_home"}
+	if world.is_empty():
+		_save_hero()
+		_recall_end()
+		return
+	if world == String(current_hero.get("world", "")):
+		if walk_map != null:
+			walker.position = walk_map.centre_of(walk_map.nearest_walkable(at, 60))
+		walker.rotation.z = float(rec.get("facing", walker.rotation.z))
+		_save_hero()
+		_recall_arrived()
+		return
+	arrival_facing = float(rec.get("facing", 0.0))
+	_recall_travel(world, Callable(), at)
+
+
+## To another world for the recall; when it cannot be built the hero stays, shown again.
+func _recall_travel(world: String, setup: Callable, spot: Variant = null) -> void:
+	var from := String(current_hero.get("world", ""))
+	arrival_spot = spot
+	await _travel_world(world, setup)
+	arrival_spot = null
+	if String(current_hero.get("world", "")) == from:
+		_recall_end()
+
+
+## The hero has come where the recall took it (its world built, or moved within the one shown).
+func _recall_arrived() -> void:
+	var stage := String(recall.get("stage", ""))
+	if stage == "moved":
+		_hide_hero(true)  # a new world's hero is drawn afresh
+		if scripting != null:
+			scripting.call("user_event", STONE_USED_EVENT)
+		recall = {"stage": "show", "wait": _recall_formula(RECALL_ENTER, 3)}
+	elif stage == "going_home":
+		_recall_end()
+		_recall_proxy(RECALL_PORTAL_EXIT, walker.position)
+
+
+func _recall_end() -> void:
+	recall = {}
+	_hide_hero(false)
+
+
+## The town side of the hero's town portal at the hub's HearthPortal spot, turned as its marker.
+func _town_side() -> void:
+	var g := _native_game()
+	if g == null or hearth_spot.is_empty() or not current_hero.has("town_portal"):
+		return
+	var q: Variant = hearth_spot["rotation"]
+	var turn := 2.0 * atan2(float(q.z), float(q.w)) if q is Quaternion or q is Vector4 else 0.0
+	_portal_piece_at(g, hearth_spot["position"], turn, "back", true)
 
 
 ## The hero's town portal's piece at `at` facing `facing`: "out" where it was opened, "back" in the
@@ -4356,58 +4591,40 @@ func _portal_piece_at(g: Object, at: Vector3, facing: float, side: String, openi
 		_status(_word("Town Portal"))
 
 
-## The hero's town portal as the save keeps it, in the world shown: where it was opened, or at the
-## town's portal spot when this is the town of its act.
+## The hero's town portal as the save keeps it, in the world shown: its town side at the HearthPortal
+## spot of its hub world; a rift's portal where the guardian fell. A save from before, whose portal
+## stood in the field, keeps that place as the return place. A recall under way goes on.
 func _show_town_portal() -> void:
-	var rec: Dictionary = current_hero.get("town_portal", {})
 	var g := _native_game()
-	if rec.is_empty() or g == null or walker == null:
+	if g == null or walker == null:
 		return
-	var here := String(current_hero.get("world", ""))
-	var p: Array = rec.get("position", [0, 0, 0])
-	if String(rec.get("world", "")) == here:  # where it was opened (in the town's own world too: its
-		# town side is placed when the hero goes through)
-		_portal_piece_at(g, Vector3(float(p[0]), float(p[1]), float(p[2])), float(rec.get("facing", 0.0)), "out")
+	if String(recall.get("stage", "")) in ["moved", "going_home"]:
+		_recall_arrived()
 		return
-	var town := _town_of_act(int(rec.get("act", -1)))
-	if not town.is_empty() and String(town["world"]) == here and not hearth_spot.is_empty():
-		var q: Variant = hearth_spot["rotation"]
-		var turn := 2.0 * atan2(float(q.z), float(q.w)) if q is Quaternion or q is Vector4 else 0.0
-		_portal_piece_at(g, hearth_spot["position"], turn, "back")
-
-
-## Through the hero's town portal: from where it was opened to the town of its act (the town's portal
-## spot); from there back to where it was opened, and it closes (both sides).
-func _through_town_portal(piece: Node3D) -> void:
 	var rec: Dictionary = current_hero.get("town_portal", {})
 	if rec.is_empty():
 		return
-	var side := String(piece.get_meta("hero_portal", ""))
 	var here := String(current_hero.get("world", ""))
-	var p: Array = rec.get("position", [0, 0, 0])
-	var opened_at := Vector3(float(p[0]), float(p[1]), float(p[2]))
-	if side == "out":
-		var town := _town_of_act(int(rec.get("act", -1)))
-		if town.is_empty():
-			return
-		if String(town["world"]) == here and not hearth_spot.is_empty():  # opened in the town's own world
-			walker.position = walk_map.centre_of(walk_map.nearest_walkable((hearth_spot["position"] as Vector3) + PORTAL_ARRIVAL, 60))
-			_portal_piece_at(_native_game(), hearth_spot["position"], 0.0, "back")
-			portal_return_here = true
-			return
-		await _travel_world(String(town["world"]), Callable(self, "_arrive_by_hearth"))
+	if bool(rec.get("rift", false)) and String(rec.get("world", "")) == here:
+		var p: Array = rec.get("position", [0, 0, 0])
+		_portal_piece_at(g, Vector3(float(p[0]), float(p[1]), float(p[2])), float(rec.get("facing", 0.0)), "out")
 		return
-	# back: where it was opened, and it closes on both sides
-	current_hero.erase("town_portal")
-	if String(rec.get("world", "")) == here and portal_return_here:
-		portal_return_here = false
-		_close_portal_piece()
-		walker.position = walk_map.centre_of(walk_map.nearest_walkable(opened_at + PORTAL_ARRIVAL, 60))
-		_save_hero()
+	if _portal_hub(rec) == here:
+		_town_side()
+
+
+## Through the hero's town portal: its town side back to the return place (EnterRecallPortal, then
+## _recall_back); a rift's portal to the town as the cast's end takes the hero (EnterStoneOfRecall).
+func _through_town_portal(piece: Node3D) -> void:
+	if not current_hero.has("town_portal") or not recall.is_empty() or hero_dead:
 		return
-	arrival_spot = opened_at + PORTAL_ARRIVAL
-	await _travel_world(String(rec.get("world", "")), Callable())
-	arrival_spot = null
+	_hide_hero(true)
+	if String(piece.get_meta("hero_portal", "")) == "out":
+		_recall_proxy(RECALL_ENTER, walker.position)
+		recall = {"stage": "enter", "wait": _recall_formula(RECALL_ENTER, 0)}
+		return
+	_recall_proxy(RECALL_PORTAL_ENTER, walker.position)
+	recall = {"stage": "back", "wait": _recall_formula(RECALL_PORTAL_ENTER, 0)}
 
 
 ## The developer tools' portals of the world shown (portal_config.gd), placed with their ways.
@@ -4465,6 +4682,7 @@ func rebuild_world() -> void:
 	if current_hero.is_empty() or walker == null:
 		return
 	arrival_spot = walker.position
+	arrival_facing = walker.rotation.z
 	await _travel_world(String(current_hero.get("world", "")), Callable())
 	arrival_spot = null
 
@@ -7296,6 +7514,9 @@ func _hero_classes(g: Object) -> Array:
 ## hero's level, items, skills and difficulty as saved.
 func _play_hero(hero: Dictionary) -> void:
 	_save_hero()
+	if not is_same(hero, current_hero):  # another game: no town portal under way
+		recall = {}
+		hero_hidden_until = 0.0
 	if String(hero.get("mode", "")) == "adventure" and not hero.has("campaign"):
 		var kept := {}  # the campaign as saved, written back by _save_hero
 		for k: String in CAMPAIGN_KEYS:
@@ -13487,7 +13708,7 @@ func _hero_ghost(seconds: float) -> void:
 
 
 func hero_is_ghost() -> bool:
-	return hero_ghost_until > _now()
+	return hero_ghost_until > _now() or hero_hidden()  # the town portal's hiding too
 
 
 func _ghost_look(node: Node, transparency: float) -> void:

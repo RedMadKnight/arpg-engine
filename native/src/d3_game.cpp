@@ -2721,6 +2721,9 @@ Dictionary D3Game::world_info(const String &name, const Array &placed) {
 			}
 		}
 		d["level_areas"] = areas;
+		// the scene's own music and ambience ("" unset: the world's play)
+		d["music"] = from_latin1(e.music > 0 ? path_of(d3::MUSIC_GROUP, "Music", "mus", e.music) : std::string());
+		d["ambient"] = from_latin1(e.ambient > 0 ? path_of(d3::AMBIENT_GROUP, "AmbientSound", "ams", e.ambient) : std::string());
 		if (info != scenes.end()) {
 			const d3::Bounds &b = info->second.bounds;
 			d["centre"] = Vector3(b.centre[0], b.centre[1], b.centre[2]);

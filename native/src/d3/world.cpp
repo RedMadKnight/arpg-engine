@@ -115,6 +115,11 @@ std::vector<SceneEntry> read_entries(const View &view, const View &record, const
 			s.level_areas[k] = e.i32(0x30 + 4 * uint64_t(k));
 		}
 		s.cluster_id = e.i32(cluster_at);
+		if (build != "ps3") {
+			s.music = e.i32(0x24 + 0x34);
+			s.ambient = e.i32(0x24 + 0x38);
+			s.reverb = e.i32(0x24 + 0x3C);
+		}
 		out.push_back(s);
 	}
 	return out;

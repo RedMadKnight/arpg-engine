@@ -1245,7 +1245,8 @@ func _show_native_world(name: String) -> void:
 			box = b if first else box.merge(b)
 			first = false
 			var las: Array = s.get("level_areas", [])
-			area_boxes.append([b, String(las[0]) if not las.is_empty() else "", String(s.get("scene", ""))])
+			area_boxes.append([b, String(las[0]) if not las.is_empty() else "", String(s.get("scene", "")),
+					String(s.get("music", "")), String(s.get("ambient", ""))])  # its own music and ambience
 	var placed := 0
 	var no_mesh := 0
 	var others := 0
@@ -8750,11 +8751,17 @@ func area_at(at: Vector3) -> String:
 func _check_area(delta: float) -> void:
 	_minimap_frame(false, delta)
 	_area_wait -= delta
-	if _area_wait > 0.0 or walker == null or current_hero.is_empty() or scripting.get("g") == null:
+	if _area_wait > 0.0 or walker == null:
 		return
 	_area_wait = 0.25
 	var e := _scene_box_at(walker.position)
 	if e.is_empty():
+		return
+	# the music and ambience follow the scene the hero stands in (braki 67): its scene specification's,
+	# else the world's (audio.gd scene_sound)
+	if e.size() > 4 and world_sound_on:
+		audio.call("scene_sound", String(e[3]), String(e[4]))
+	if current_hero.is_empty() or scripting.get("g") == null:
 		return
 	if String(e[2]) != hero_scene:
 		hero_scene = String(e[2])

@@ -98,6 +98,10 @@ func start_world(game: Object, world: Dictionary) -> void:
 	music = g.call("music_info", mus) if not mus.is_empty() else {}
 	var ams := String(world.get("ambient", ""))
 	ambient = g.call("ambient_info", ams) if not ams.is_empty() else {}
+	world_music = mus
+	world_ambient = ams
+	music_file = mus
+	ambient_file = ams
 	if not music.get("entries", []).is_empty():
 		music_wait = 0.0
 	var background := String(ambient.get("background", ""))
@@ -112,6 +116,58 @@ func start_world(game: Object, world: Dictionary) -> void:
 		random_wait[i] = _random_period(i)
 
 
+## The music and ambience follow the scene the hero stands in (braki 67): its scene specification's
+## music and ambience, a field left empty keeping the world's. Asking for the music already playing does
+## nothing; another fades the current one out over SCENE_FADE and starts its own playlist; another
+## ambience fades the background loop over SCENE_FADE (out, then the new one in: ours, the game cross-fades)
+## and restarts the two random-sound timers. Audio-volume markers (type 4), positional ambient markers
+## (type 6), reverb and overlay (non-looping) music are not done.
+const SCENE_FADE := 2.0
+var world_music := ""     # the world's own music and ambience files
+var world_ambient := ""
+var music_file := ""      # the music and ambience now asked for
+var ambient_file := ""
+var ambient_fade: Tween = null
+
+
+func scene_sound(mus: String, ams: String) -> void:
+	if menu_on or g == null:
+		return
+	var want_music := mus if not mus.is_empty() else world_music
+	var want_ambient := ams if not ams.is_empty() else world_ambient
+	if want_music != music_file:
+		music_file = want_music
+		var next: Dictionary = g.call("music_info", want_music) if not want_music.is_empty() else {}
+		if music_player.playing:
+			_fade_music(SILENT_DB, SCENE_FADE)
+			fade.tween_callback(music_player.stop)
+		music = next
+		music_end = -1.0
+		music_wait = SCENE_FADE if not next.get("entries", []).is_empty() else -1.0
+	if want_ambient != ambient_file:
+		ambient_file = want_ambient
+		ambient = g.call("ambient_info", want_ambient) if not want_ambient.is_empty() else {}
+		var background := String(ambient.get("background", ""))
+		var s: AudioStream = sound_stream(background) if not background.is_empty() else null
+		if s != null:
+			_loop(s)
+		if ambient_fade != null:
+			ambient_fade.kill()
+		ambient_fade = create_tween()
+		if ambient_player.playing:
+			ambient_fade.tween_property(ambient_player, "volume_db", SILENT_DB, SCENE_FADE / 2.0)
+		ambient_fade.tween_callback(func() -> void:
+			ambient_player.stop()
+			ambient_player.stream = s
+			if s != null:
+				ambient_player.volume_db = SILENT_DB
+				ambient_player.play())
+		if s != null:
+			ambient_fade.tween_property(ambient_player, "volume_db", 0.0, SCENE_FADE / 2.0)
+		for i in 2:
+			random_wait[i] = _random_period(i)
+
+
 ## Everything stops, except the menus' music (it goes on through the loading screen).
 func stop() -> void:
 	for p: AudioStreamPlayer in [ambient_player, voice_player] + effect_players:
@@ -119,6 +175,10 @@ func stop() -> void:
 			p.stop()
 	random_wait = [-1.0, -1.0]
 	ambient = {}
+	if ambient_fade != null:
+		ambient_fade.kill()
+	if ambient_player != null:
+		ambient_player.volume_db = 0.0
 	if menu_on:
 		return
 	if music_player != null:

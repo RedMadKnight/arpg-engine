@@ -6899,9 +6899,9 @@ var use_target: Node3D = null
 
 ## The animation item an object plays when used, or {} for an actor that is not an object (a monster,
 ## a critter, a hero) or has none of USE_TAGS.
-## A shrine or a health well (shrines.gd): the hero walks up to it and uses it.
+## A shrine, a pylon or a health well (shrines.gd): the hero walks up to it and uses it.
 func _is_shrine(piece: Node3D) -> bool:
-	return shrines != null and not String(shrines.call("kind_of", String(piece.get_meta("actor", "")))).is_empty()
+	return shrines != null and bool(shrines.call("is_shrine", piece))
 
 
 func _use_item(piece: Node3D) -> Dictionary:
@@ -7833,6 +7833,8 @@ func _play_hero(hero: Dictionary) -> void:
 				equipped[int(slot)] = it
 		if not equipped.is_empty():
 			_equipment_look(g0)  # the weapon class and armour set the hero is built with
+	if shrines != null:
+		shrines.call("new_game")  # shrines and wells are fresh in a new game
 	_show_native_world(world)
 	menus.call("set_place", world.get_file().get_basename())
 	_dress_menus()
@@ -11637,6 +11639,8 @@ func _mark_used(piece: Node3D, how: String) -> void:
 
 ## On a world built: what was opened stands open (its use animation at its end), what was broken is gone.
 func _restore_used() -> void:
+	if shrines != null:
+		shrines.call("restore", world_actors)  # used shrines and empty wells stay dark
 	if used_things.is_empty():
 		return
 	for piece: Node3D in world_actors:

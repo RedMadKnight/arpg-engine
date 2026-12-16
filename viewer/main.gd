@@ -7016,6 +7016,7 @@ func _hero_progress(g: Object, full: bool) -> void:
 	loot.set("player", {"class": (loot.get("heroes") as Array).find(cls), "level": hero_level,
 			"female": player_choice.to_lower().contains("female")})
 	life_max = float(hero_stats.get("life", 100.0)) * (1.0 + float(gear_stats().get("life_percent", 0.0)))
+	pickup_bonus = float(gear_stats().get("pickup_radius", 0.0))  # Gold_PickUp_Radius (_take_gold_near)
 	if full:
 		life = life_max
 	life = minf(life, life_max)
@@ -7507,15 +7508,69 @@ func _fly_drop(piece: Node3D, from: Vector3) -> void:
 				sfx.call("play_at", "Sound" + char(92) + "INV_Gold.snd" if (piece.get_meta("loot") as Dictionary).has("gold") else "", piece.global_position))
 
 
-## Gold and health globes lying within GOLD_REACH of the hero are taken.
+## Auto pickup: what is walked over is taken (_auto_pick) within the globals' base gold pickup radius
+## (GOLD_REACH when not read) plus the gear's Gold_PickUp_Radius. A pickup that fails (a full bag, a
+## currency at its limit) says so once, until the hero has gone out of reach of it. Ours: no pickup
+## along a dash's path, no pets taking gold, no glyph ignoring the bonus radius.
+var pickup_bonus := 0.0  # the gear's Gold_PickUp_Radius (_hero_progress)
+
+
 func _take_gold_near() -> void:
 	if walker == null or hero_dead or drops.is_empty():
 		return
+	var reach := global_value("base_gold_pickup_radius", GOLD_REACH) + pickup_bonus
 	for piece: Node3D in drops.duplicate():
-		if is_instance_valid(piece) and ((piece.get_meta("loot") as Dictionary).has("gold")
-				or (piece.get_meta("loot") as Dictionary).has("globe") or (piece.get_meta("loot") as Dictionary).has("shards")) \
-				and _flat_distance(piece.position, walker.position) < global_value("base_gold_pickup_radius", GOLD_REACH):
-			_take(piece)
+		if not is_instance_valid(piece) or not _auto_pick(piece.get_meta("loot")):
+			continue
+		if _flat_distance(piece.position, walker.position) < reach:
+			_take(piece, true)
+		elif piece.has_meta("pick_failed"):
+			piece.remove_meta("pick_failed")
+
+
+## Whether walking over a drop takes it: gold, a health globe, a currency item whose CurrencyConversions
+## row has its auto pickup flag (Blood Shards too when the table is not read), a health potion that is
+## not legendary; never one the hero dropped from its bag (No_AutoPickup: "no_auto").
+func _auto_pick(d: Dictionary) -> bool:
+	if d.get("no_auto", false):
+		return false
+	if d.has("gold") or d.has("globe"):
+		return true
+	var it: Dictionary = d.get("item", {})
+	if it.is_empty() or loot == null:
+		return false
+	var currency := int(loot.call("currency_pickup", int(it.get("gbid", -1))))
+	if currency >= 0:
+		return currency == 1
+	if d.has("shards"):
+		return true
+	return _item_type_named(it, "HealthPotion") and not LootLib.is_legendary(it)
+
+
+## Vacuum pickup: an item whose Items row has VacuumPickup 1 (the same row) or 2 (any gem), taken by
+## hand, takes the items of that kind lying within the globals' vacuum pickup radius (VACUUM_REACH
+## when not read) of it too. Ours: no effects on the hero or the pulled items.
+const VACUUM_REACH := 40.0
+
+
+func _vacuum(item: Dictionary, at: Vector3, taken: Node3D) -> void:
+	if loot == null:
+		return
+	loot.call("_read_item_extras")
+	var kind := int(((loot.get("by_gbid") as Dictionary).get(int(item.get("gbid", -1)), {}) as Dictionary).get("vacuum", 0))
+	if kind != 1 and kind != 2:
+		return
+	var reach := global_value("vacuum_pickup_radius", VACUUM_REACH)
+	for piece: Node3D in drops.duplicate():
+		if not is_instance_valid(piece) or piece == taken or _flat_distance(piece.position, at) > reach:
+			continue
+		var d: Dictionary = piece.get_meta("loot")
+		var other: Dictionary = d.get("item", {})
+		if other.is_empty() or d.has("gold") or d.has("globe") or d.has("shards") or d.has("lore"):
+			continue
+		var pulled := int(other.get("gbid", -1)) == int(item.get("gbid", -2)) if kind == 1 else bool(loot.call("is_gem", other))
+		if pulled:
+			_take(piece, true)
 
 
 ## A health globe (the game's HealthGlobe1 item and its HealthGlobe actor) falling near a foe that
@@ -7612,8 +7667,9 @@ func _drop_globe(g: Object, at: Vector3, row := {}) -> void:
 			_drop(g, {"globe": 1, "item": item}, spot, 0.0))
 
 
-## The hero takes a drop: gold to its purse, a health globe to its life, an item to what it carries.
-func _take(piece: Node3D) -> void:
+## The hero takes a drop: gold to its purse, a health globe to its life, an item to what it carries
+## (`auto`: walked over, _take_gold_near; by hand, the items of its kind are pulled in too: _vacuum).
+func _take(piece: Node3D, auto := false) -> void:
 	var d: Dictionary = piece.get_meta("loot")
 	if d.has("globe"):
 		heal_hero(life_max * GLOBE_HEAL)
@@ -7638,9 +7694,13 @@ func _take(piece: Node3D) -> void:
 		learn_lore(String(d.get("lore_name", "")))
 	else:
 		if not add_carried(d["item"]):
-			_status(_word("Not enough Inventory space to complete this operation."))
+			if not auto or not piece.has_meta("pick_failed"):
+				_status(_word("Not enough Inventory space to complete this operation."))
+			piece.set_meta("pick_failed", true)
 			return
 		_status(String(piece.get_meta("loot_name", "")))
+		if not auto:
+			_vacuum(d["item"], piece.position, piece)
 		if quests != null and d["item"] is Dictionary and not String(d["item"].get("name", "")).is_empty():
 			quests.call("happened", "item", String(d["item"]["name"]))  # objective 1, Possess Item (by GBID)
 	drops.erase(piece)
@@ -11289,10 +11349,11 @@ func give_quest_item(name: String) -> void:
 			return
 
 
+## An item put down from the bag: not taken again by walking over it (No_AutoPickup), only by hand.
 func drop_item(item: Dictionary) -> void:
 	var g := _native_game()
 	if g != null and walker != null and is_instance_valid(walker):
-		_drop(g, {"item": item}, walker.position)
+		_drop(g, {"item": item, "no_auto": true}, walker.position)
 
 
 ## The hero's look and numbers after its equipment changed: the weapons in its hands (the weapon

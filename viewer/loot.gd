@@ -160,7 +160,9 @@ const AFFIX_STATS := {1203: "strength", 1204: "dexterity", 1205: "intelligence",
 		331: "thorns_percent", 332: "thorns_percent", 334: "thorns",
 		# health globes (Switch ids, d3sno's x360 attribute table): Health_Globe_Bonus_Chance and
 		# Health_Globe_Bonus_Mult_Chance (shares)
-		82: "globe_chance", 83: "globe_chance_mult"}
+		82: "globe_chance", 83: "globe_chance_mult",
+		# Gold_PickUp_Radius: the yards added to the gold and globe pickup radius
+		1071: "pickup_radius"}
 ## The stats an item row carries on its own (a shield's block chance and amount), counted for every
 ## item, not only a legendary's (base_stats).
 const BASE_ROW_STATS := ["block_chance", "block_uncapped", "block_min", "block_delta", "block_percent"]
@@ -308,6 +310,7 @@ func _init(game: Object, read := {}) -> void:
 			7: heroes = b.get("heroes", [])
 			12: loot_rows = b.get("loot", [])
 			25: drop_table_file = f
+			51: currency_file = f
 			26:
 				for m: Dictionary in b.get("level_modifiers", []):
 					level_modifiers[int(m["level_difference"])] = m["scalar"]
@@ -750,6 +753,42 @@ func _item_by_label(label: int, level: int) -> Dictionary:
 		if roll < 0:
 			return all[i]
 	return {}
+
+
+## The currencies (CurrencyConversions, GameBalance type 51, 64-byte rows: Linked Items at 0x1C, five
+## item gbids; bAutoPickup at 0x38), read on first use: item gbid -> whether walking over it takes it.
+## The table's slot: CURRENCY_SLOT (ours: the one after the transmute recipes' 0x228), else the first
+## pair of the file that holds whole rows.
+const CURRENCY_SLOT := 0x238
+const CURRENCY_ROW := 64
+var currency_file := ""
+var currencies := {}
+var _currencies_read := false
+
+
+func _read_currencies() -> void:
+	if _currencies_read or g == null or currency_file.is_empty():
+		return
+	_currencies_read = true
+	var b: PackedByteArray = g.call("read", currency_file)
+	var rows := raw_rows(b, CURRENCY_SLOT, CURRENCY_ROW)
+	var slot := 0x28
+	while rows.is_empty() and slot < 0x300:
+		rows = raw_rows(b, slot, CURRENCY_ROW)
+		slot += 0x10
+	for row: int in rows:
+		var auto := b.decode_s32(row + 0x38) != 0
+		for k in 5:
+			var gbid := b.decode_s32(row + 0x1C + 4 * k)
+			if gbid != -1 and gbid != 0:
+				currencies[gbid] = auto or bool(currencies.get(gbid, false))
+
+
+## Whether an item is a currency walked over and taken: 1 yes, 0 a currency that is not, -1 no
+## currency (or the table not read).
+func currency_pickup(gbid: int) -> int:
+	_read_currencies()
+	return -1 if not currencies.has(gbid) else (1 if bool(currencies[gbid]) else 0)
 
 
 ## The item drop table (GameBalance type 25, Switch slot 0x118, 904-byte rows: the name pair at 0x0,

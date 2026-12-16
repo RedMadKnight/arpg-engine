@@ -31,7 +31,7 @@ const SERVER := {
 	"durability_loss_frequency": [380, true], "player_resurrection_timer": [384, true],
 	"hireling_resurrection_timer": [388, true], "player_ghost_duration": [392, true],
 	"health_globe_drop_distance": [448, true], "health_shrine_convert_chance": [456, true],
-	"base_gold_pickup_radius": [684, true], "cooldown_minimum": [696, true],
+	"base_gold_pickup_radius": [684, true], "vacuum_pickup_radius": [688, true], "cooldown_minimum": [696, true],
 	"minutes_to_reroll_vendor": [604, false], "base_globe_drop_chance": [608, true],
 	"spender_globe_drop_chance": [612, true], "special_monster_globe_drop_chance": [616, true],
 	"overkill_globe_drop_chance": [620, true], "global_elite_density": [760, true],

@@ -1280,6 +1280,7 @@ Dictionary D3Game::conversation_info(const String &name) {
 		return out;
 	}
 	out["kind"] = c.kind;
+	out["icon"] = c.icon;
 	out["piggyback"] = c.piggyback == -1 ? String() : from_latin1(path_of(12, "Conversation", "cnv", c.piggyback));
 	Array unlocks;
 	for (int32_t h : c.unlocks) {
@@ -1433,6 +1434,8 @@ Dictionary D3Game::quest_info(const String &name) {
 					targets.push_back(from_latin1(group_path(o.target_group[k], o.target_handle[k])));
 				}
 				od["targets"] = targets;
+				od["item"] = o.row[0];  // the row ids: Possess Item's GBID
+				od["row_2"] = o.row[1];
 				od["text_1"] = from_latin1(o.text_1);
 				od["text_2"] = from_latin1(o.text_2);
 				od["hidden"] = o.hidden;
@@ -1443,20 +1446,42 @@ Dictionary D3Game::quest_info(const String &name) {
 		}
 		return a;
 	};
+	auto failures = [this](const std::vector<std::vector<d3::QuestFailure>> &list) {
+		Array a;
+		for (const std::vector<d3::QuestFailure> &set : list) {
+			Array conditions;
+			for (const d3::QuestFailure &f : set) {
+				Dictionary fd;
+				fd["kind"] = f.kind;
+				fd["param_1"] = f.param_1;
+				fd["param_2"] = f.param_2;
+				fd["target"] = from_latin1(group_path(f.target_group, f.target_handle));
+				fd["text_1"] = from_latin1(f.text_1);
+				conditions.push_back(fd);
+			}
+			a.push_back(conditions);
+		}
+		return a;
+	};
 	out["type"] = q.type;
 	out["uid"] = q.uid;
 	out["act"] = q.act;
+	out["level_area"] = from_latin1(group_path(22, q.level_area));
 	out["unassigned"] = sets(q.unassigned);
+	out["unassigned_failures"] = failures(q.unassigned_failures);
 	Array steps;
 	for (const d3::QuestStep &st : q.steps) {
 		Dictionary d;
 		d["name"] = from_latin1(st.name);
 		d["uid"] = st.uid;
+		d["flags"] = int64_t(st.flags);
 		d["reward_kind"] = st.reward_kind;
 		d["reward_treasure"] = st.reward_treasure;
 		d["reward_xp_tier"] = st.reward_xp_tier;
 		d["reward_gold_tier"] = st.reward_gold_tier;
 		d["sets"] = sets(st.sets);
+		d["bonus_sets"] = sets(st.bonus_sets);
+		d["failures"] = failures(st.failures);
 		steps.push_back(d);
 	}
 	out["steps"] = steps;
@@ -1668,6 +1693,17 @@ Array D3Game::conversation_list_info(const String &name) {
 		d["quest_active"] = from_latin1(group_path(31, e.quest_active));
 		d["quest_complete"] = from_latin1(group_path(31, e.quest_complete));
 		d["quest_range"] = from_latin1(group_path(58, e.quest_range));
+		d["crafter"] = e.crafter;
+		d["item"] = e.item;
+		Array areas;
+		for (int32_t h : e.level_areas) {
+			if (h != -1 && h != 0) {
+				areas.push_back(from_latin1(group_path(22, h)));
+			}
+		}
+		d["level_areas"] = areas;
+		d["special_event"] = e.special_event;
+		d["class_flags"] = int64_t(e.class_flags);
 		out.push_back(d);
 	}
 	return out;

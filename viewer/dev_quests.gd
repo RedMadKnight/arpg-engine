@@ -118,7 +118,7 @@ func _objective_lines(quests: Object, quest: String, step: int, set_index: int, 
 			text = "kind %d %s" % [int(o["kind"]), " ".join(what)]
 		var need := int(quests.call("_needed", o))
 		var have := int((quests.get("progress") as Dictionary).get("%s|%d|%d|%d" % [quest, step, set_index, int(o["uid"])], 0))
-		var met := have >= need or bool(quests.call("_met", o))
+		var met := have >= need
 		out.append("%s %s%s%s" % ["[x]" if met else "[ ]", text, " (%d/%d)" % [mini(have, need), need] if need > 1 else "",
 				"  (hidden)" if bool(o.get("hidden", false)) else ""])
 	return out

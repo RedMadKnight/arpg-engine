@@ -9,13 +9,14 @@
 ## The hero dictionary main.gd and menus.gd use: {id (the 16 hex digits), name, actor
 ## ("Actor\\Barbarian_Male.acr"), level, xp (towards the next level), gold, carried [{gbid, x, y, tall}],
 ## equipped {"slot": gbid} (body slots 1-13, inventory.gd), skills [5 power paths or ""], difficulty,
-## world, started, created, played, time_played, save_point {world, number}, quests [{quest, step}]}.
+## world, started, created, played, time_played, save_point {world, number}, quests [{quest, step,
+## counters (the step's objective counters, when kept)}]}.
 ##
 ## Where each key goes in the record: name, level, flags (female) and class (gbid_class of the class
 ## row) to the digest, with created / played as create_time / last_played_time and the last quest as
 ## last_played_quest; level (and the experience to the next level, when use_game gave a level_xp) to
 ## saved_attributes; skills to saved_data.active_skills, save_point to saved_data.save_point, quests to
-## saved_quest and the digest's quest_history; items to the item list (backpack slot 272, square
+## saved_quest (counters to its objective_state) and the digest's quest_history; items to the item list (backpack slot 272, square
 ## y * 10 + x; body slots 288-480), each with a generator of {Items, gbid}. Fields of a record we did
 ## not write (a game's save) are kept as they are.
 ##
@@ -190,7 +191,10 @@ static func read(id: String) -> Dictionary:
 			var named := _path_of(h, "", "Quest", "qst")
 			if not named.is_empty():
 				quest = named
-		quests.append({"quest": quest, "step": int(q.get("current_step_uid", -1))})
+		var entry := {"quest": quest, "step": int(q.get("current_step_uid", -1))}
+		if not (q.get("objective_state", []) as Array).is_empty():  # the step's objective counters (quests.gd)
+			entry["counters"] = (q["objective_state"] as Array).duplicate()
+		quests.append(entry)
 	hero["quests"] = quests
 	hero["flags"] = side.get("flags", [])  # the game flags the scripts set (ours: side file only)
 	hero["scenes_done"] = side.get("scenes_done", [])  # the scenes run to their end (conductors_done)
@@ -342,6 +346,9 @@ static func _fill_record(rec: Dictionary, hero: Dictionary) -> Dictionary:
 			data["save_point"] = {"sno_world": _handle_of(world), "savepoint_number": int(save_point.get("number", -1)),
 					"creates_portal": int(data.get("save_point", {}).get("creates_portal", 0))}
 			side["save_point_world"] = world
+		elif data.has("save_point"):  # cleared (a main quest complete): none, as a new hero's
+			data["save_point"] = {"sno_world": -1, "savepoint_number": -1,
+					"creates_portal": int(data["save_point"].get("creates_portal", 0))}
 	side["skills"] = skills.map(func(s: Variant) -> String: return String(s))
 	# quests: saved_quest, the digest's history and its last quest
 	if hero.has("quests"):
@@ -352,7 +359,10 @@ static func _fill_record(rec: Dictionary, hero: Dictionary) -> Dictionary:
 			var quest: Variant = q.get("quest", -1)
 			var h := int(quest) if quest is int else _handle_of(String(quest))
 			var step := int(q.get("step", -1))
-			saved.append({"sno_quest": h, "current_step_uid": step})
+			var kept := {"sno_quest": h, "current_step_uid": step}
+			if not (q.get("counters", []) as Array).is_empty():
+				kept["objective_state"] = (q["counters"] as Array).map(func(c: Variant) -> int: return int(c))
+			saved.append(kept)
 			history.append({"sno_quest": h, "highest_played_quest_step": step})
 			names.append(String(quest) if quest is String else "")
 		rec["saved_quest"] = saved

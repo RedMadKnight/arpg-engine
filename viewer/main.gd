@@ -306,9 +306,11 @@ func _ready() -> void:
 	weather.set("main", self)
 	add_child(weather)
 	talk.started.connect(func(c: String) -> void:
+		mark_wait = 0.0  # the icons over the NPCs looked at again
 		if scripting.get("g") != null:
 			scripting.call("conversation_started", c))
 	talk.played.connect(func(c: String) -> void:
+		mark_wait = 0.0
 		_maybe_outro(c)
 		if scripting.get("g") != null:
 			scripting.call("conversation_played", c))
@@ -1215,6 +1217,8 @@ func _show_native_world(name: String) -> void:
 	var built := 0
 	area_boxes.clear()
 	hero_area = ""
+	if quests != null:
+		quests.set("area", "")  # (the next one the hero stands in is told to the quests)
 	hero_scene = ""
 	_start_ahead(scenes, w.get("markers", []))
 	_start_navigation(scenes)
@@ -6504,6 +6508,8 @@ func _start_world_sound(g: Object, w: Dictionary) -> void:
 	talk.set("locale", name_locale)
 	talk.set("allowed", func(c: Dictionary, piece: Node3D) -> bool:
 		return scripting.get("g") == null or bool(scripting.call("conversation_allowed", c, piece)))
+	talk.set("npc_talk", func(piece: Node3D) -> Dictionary:
+		return {} if scripting.get("g") == null else scripting.call("npc_talk", piece))
 	_take_conversation_index(g)
 	_while_loading(func() -> void: g.call("conversations_with", ""), 0.97)
 	_loading_tick(0.98)
@@ -6515,6 +6521,7 @@ func _start_world_sound(g: Object, w: Dictionary) -> void:
 		quests.connect("act_end_due", _act_end_due)
 		quests.connect("quest_done", _story_over)
 		quests.connect("quest_done", _bounty_done)
+		quests.connect("quest_done", _save_point_cleared)
 	if journal != null:
 		journal.call("setup", g, name_locale, quests)
 		journal.set("talk_node", talk)
@@ -7084,6 +7091,8 @@ func _take(piece: Node3D) -> void:
 			_status(_word("Not enough Inventory space to complete this operation."))
 			return
 		_status(String(piece.get_meta("loot_name", "")))
+		if quests != null and d["item"] is Dictionary and not String(d["item"].get("name", "")).is_empty():
+			quests.call("happened", "item", String(d["item"]["name"]))  # objective 1, Possess Item (by GBID)
 	drops.erase(piece)
 	world_actors.erase(piece)
 	piece.queue_free()
@@ -7302,6 +7311,7 @@ func _hero_classes(g: Object) -> Array:
 ## Start Game with a hero: its world (the first place, or --native-world) at its start location, the
 ## hero's level, items, skills and difficulty as saved.
 func _play_hero(hero: Dictionary) -> void:
+	var new_game := not is_same(hero, current_hero)  # (a world changed in the game plays the same hero)
 	_save_hero()
 	if String(hero.get("mode", "")) == "adventure" and not hero.has("campaign"):
 		var kept := {}  # the campaign as saved, written back by _save_hero
@@ -7405,7 +7415,7 @@ func _play_hero(hero: Dictionary) -> void:
 		done[String(n)] = true
 	scripting.set("conductors_done", done)
 	if bool(current_hero.get("started", false)) and not (current_hero.get("quests", []) as Array).is_empty():
-		quests.call("restore", current_hero["quests"], current_hero.get("flags", []))
+		quests.call("restore", current_hero["quests"], current_hero.get("flags", []), new_game)
 		if not current_hero.has("crafters") and not adventure_mode:
 			current_hero["crafters"] = _crafters_from_story()  # a hero saved before the key: by its story
 		for e: String in quests.call("act_ends_waiting"):  # a hero saved after Diablo's death: sent now
@@ -7959,6 +7969,13 @@ func _check_save_points() -> void:
 		_save_hero()
 		_status(_word("Checkpoint Reached."))
 		return
+
+
+## A main quest complete: the hero's save point is cleared, as the game clears every hero's (the next
+## game starts at the act's or the quest's start, not at a checkpoint inside the finished quest).
+func _save_point_cleared(quest: String) -> void:
+	if quests != null and (quests.get("act_of") as Dictionary).has(quest) and not current_hero.is_empty():
+		current_hero.erase("save_point")
 
 
 ## --- Waypoints (waypoints.gd): reached by walking up to them, used to travel to any reached one ---
@@ -11026,8 +11043,14 @@ func _arrive_to_use() -> void:
 		_select_actor(piece)
 		_face_actor_to(piece, walker.position)
 		var listed: Array = []
-		if scripting.get("g") != null:  # a quest waiting for this conversation comes first
-			listed = scripting.call("quest_conversations", String(piece.get_meta("actor", "")))
+		if scripting.get("g") != null:
+			var offer: Dictionary = scripting.call("npc_talk", piece)
+			if bool(offer["lists"]):  # its lists: their important conversation plays at once (the game's)
+				listed = [] if String(offer["important"]).is_empty() else [String(offer["important"])]
+			# (ours) an actor with no list, or whose lists give no important one: a quest waiting for its
+			# conversation comes first (no step is left waiting on a test of ours that falls short)
+			if listed.is_empty():
+				listed = scripting.call("quest_conversations", String(piece.get_meta("actor", "")))
 		if listed.is_empty() and _hire_by(piece):
 			return  # a follower in town (or the one hired, at the hero's side): hired, or sent away
 		if listed.is_empty() and _heal_by(piece):
@@ -11463,13 +11486,20 @@ func _read_lore(cnv: String) -> bool:
 	return quests != null and (quests.get("heard") as Dictionary).has(cnv)
 
 
-## The game's "!" (its effects NPC_ExclamationPoint and its embers) over the people a quest wants
-## the hero to talk to now (a quest conversation of theirs not heard yet:
-## scripting.quest_conversations), checked every MARK_EVERY seconds. Ours: its height; a yellow "!"
-## of text when the effects cannot be read.
+## The icon over an NPC (the game's rules, D3_opis braki 41: scripting.npc_talk): its conversation's
+## icon field (1 "!", 2 "?", 3 "*", 4 gossip, 5 bonus "!"), as the globals' quest-info particles
+## (ours: by their files' names), shown while the NPC can be talked to and is not talking with the hero.
+## Ours: an actor with no conversation list, or whose lists give no icon, gets the "!" when a quest
+## step waits for its conversation (scripting.quest_talkers); the NPCs looked at are those within MARK_REACH of the hero, every
+## MARK_EVERY seconds and as a conversation starts or ends; a text mark when the effects cannot be read.
 const MARK_EVERY := 0.5
 const MARK_HEIGHT := 10.0  # game units above the feet
-const MARK_PARTS := ["Particle\\NPC_ExclamationPoint.prt", "Particle\\NPC_ExclamationPoint_embers.prt"]
+const MARK_REACH := 150.0  # game units from the hero (ours)
+const MARK_PARTS := {1: ["Particle\\NPC_ExclamationPoint.prt", "Particle\\NPC_ExclamationPoint_embers.prt"],
+		2: ["Particle\\NPC_QuestionMark.prt", "Particle\\NPC_QuestionMark_glow.prt"],
+		3: ["Particle\\NPC_Asterisk.prt", "Particle\\NPC_Asterisk_glow.prt"],
+		5: ["Particle\\NPC_bonusObjective_ExclamationPoint.prt", "Particle\\NPC_bonusObjective_ExclamationPoint_embers.prt"]}
+const MARK_TEXT := {1: "!", 2: "?", 3: "*", 4: "...", 5: "!"}
 var mark_wait := 0.0
 var marked: Array = []      # the world actors with a QuestMark
 var by_actor := {}          # actor name -> its world actors (made again when the count changes)
@@ -11478,11 +11508,11 @@ var by_actor_of: Variant = null
 
 func _step_quest_marks(delta: float) -> void:
 	mark_wait -= delta
-	if mark_wait > 0.0 or scripting == null or scripting.get("g") == null or current_hero.is_empty():
+	if mark_wait > 0.0 or scripting == null or scripting.get("g") == null or current_hero.is_empty() or walker == null:
 		return
 	mark_wait = MARK_EVERY
 	var talkers: Dictionary = scripting.call("quest_talkers")  # once for all (Tristram has hundreds of folk)
-	# only the talkers' pieces and those with a mark (a bog's thousands of critters are neither)
+	# only the talkers' pieces, the NPCs near and those with a mark (a bog's thousands of critters are neither)
 	if _actors_mark() != by_actor_of:
 		by_actor_of = _actors_mark()
 		by_actor = {}
@@ -11492,29 +11522,47 @@ func _step_quest_marks(delta: float) -> void:
 				if not by_actor.has(actor):
 					by_actor[actor] = []
 				by_actor[actor].append(piece)
+	var icons := {}  # piece -> its icon
+	for actor: Variant in talkers:
+		for piece: Variant in by_actor.get(String(actor), []):
+			icons[piece] = 1
+	var hero_at := Vector2(walker.position.x, walker.position.y)
+	for piece: Node3D in world_actors:
+		if not is_instance_valid(piece) or not piece.visible or not piece.get_meta("creature", false) \
+				or piece.get_meta("dead", false) \
+				or Vector2(piece.position.x, piece.position.y).distance_to(hero_at) > MARK_REACH or not _talker(piece):
+			continue
+		var t: Dictionary = scripting.call("npc_talk", piece)
+		if bool(t["lists"]) and (int(t["icon"]) > 0 or not icons.has(piece)):
+			icons[piece] = int(t["icon"])  # (a quest's "!" stays when its lists give no icon)
 	var tried := {}
 	for piece: Variant in marked:
 		tried[piece] = true
-	for actor: Variant in talkers:
-		for piece: Variant in by_actor.get(String(actor), []):
-			tried[piece] = true
+	for piece: Variant in icons:
+		tried[piece] = true
 	marked = []
 	for one: Variant in tried:  # (untyped: a piece freed since is skipped)
 		if not is_instance_valid(one):
 			continue
 		var piece := one as Node3D
+		var icon := int(icons.get(piece, 0))
+		if piece == talk.get("listener") and not String(talk.get("current")).is_empty():
+			icon = 0  # talking with the hero
+		if icon > 0 and not (piece.visible and _talker(piece)):
+			icon = 0
 		var mark := piece.get_node_or_null("QuestMark") as Node3D
-		if mark == null and not talkers.has(String(piece.get_meta("actor", ""))):
-			continue
-		var want := piece.visible and talkers.has(String(piece.get_meta("actor", ""))) and _talker(piece)
-		if want and mark == null:
-			mark = _game_quest_mark(piece)
-		if want and mark == null:
+		if mark != null and int(mark.get_meta("icon", 0)) != icon and icon > 0:
+			piece.remove_child(mark)
+			mark.queue_free()
+			mark = null
+		if icon > 0 and mark == null:
+			mark = _game_quest_mark(piece, icon)
+		if icon > 0 and mark == null:
 			var s := maxf(piece.basis.x.length(), 0.001)
 			var text := Label3D.new()
 			mark = text
 			text.name = "QuestMark"
-			text.text = "!"
+			text.text = String(MARK_TEXT.get(icon, "!"))
 			text.font_size = 160
 			text.outline_size = 36
 			text.modulate = Color(1.0, 0.82, 0.15)
@@ -11524,23 +11572,25 @@ func _step_quest_marks(delta: float) -> void:
 			text.pixel_size = 0.035
 			text.scale = Vector3.ONE / s
 			text.position = Vector3(0, 0, MARK_HEIGHT / s)
+			text.set_meta("icon", icon)
 			piece.add_child(text)
 		if mark != null:
-			mark.visible = want
+			mark.visible = icon > 0
 			marked.append(piece)
 
 
-## The game's "!" over `piece` (its effects, MARK_HEIGHT above the feet), or null when none is read.
-func _game_quest_mark(piece: Node3D) -> Node3D:
+## The game's icon over `piece` (its effects, MARK_HEIGHT above the feet), or null when none is read.
+func _game_quest_mark(piece: Node3D, icon: int) -> Node3D:
 	var g := _native_game()
-	if g == null:
+	if g == null or not MARK_PARTS.has(icon):
 		return null
 	var s := maxf(piece.basis.x.length(), 0.001)
 	var mark := Node3D.new()
 	mark.name = "QuestMark"
+	mark.set_meta("icon", icon)
 	mark.scale = Vector3.ONE / s
 	mark.position = Vector3(0, 0, MARK_HEIGHT / s)
-	for file: String in MARK_PARTS:
+	for file: String in MARK_PARTS[icon]:
 		if not bool(g.call("has", file)):
 			continue
 		var part := _particle_node(g, file, 1.0)
@@ -13723,6 +13773,8 @@ func _is_primary(power: String) -> bool:
 func _hero_dies() -> void:
 	life = 0.0
 	hero_dead = true
+	if quests != null:
+		quests.call("happened", "hero_died", "")  # a quest's failure condition (Player Died)
 	for it: Dictionary in equipped.values():  # dying costs every worn item a tenth of its durability
 		wear_item(it, ceili(durability_max(it) * DEATH_WEAR))
 	walk_path = PackedVector3Array()

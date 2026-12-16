@@ -221,7 +221,7 @@ func _objective_rows(quest: String, step: int, set_index: int, s: Dictionary, ro
 			continue
 		var need := int(quests.call("_needed", o))
 		var have := int(quests.get("progress").get("%s|%d|%d|%d" % [quest, step, set_index, int(o["uid"])], 0))
-		var met := all_done or have >= need or bool(quests.call("_met", o))
+		var met := all_done or have >= need
 		if need > 1 and not met:
 			text += " (%d/%d)" % [mini(have, need), need]
 		rows.append([text, met])

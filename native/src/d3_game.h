@@ -164,7 +164,7 @@ public:
 	// An .ams: {background, "random": [{sound, radius_min, radius_delta, period_min, period_delta}],
 	// fixed, interval_offset, interval_length} (sounds as "Sound\<name>.snd", times in seconds).
 	Dictionary ambient_info(const String &name);
-	// A conversation (.cnv): {kind, "npcs": [5 actor paths, primary first], "nodes": [{kind, uid,
+	// A conversation (.cnv): {kind, icon (over its NPC), "npcs": [5 actor paths, primary first], "nodes": [{kind, uid,
 	// speaker, listener, anim_tag, gender, class, "times": [i32 words], "true", "false", "children"}]}.
 	Dictionary conversation_info(const String &name);
 	Dictionary recipe_info(const String &name);
@@ -177,9 +177,12 @@ public:
 	// Takes the index another D3Game on the same folder built (build_conversation_index), so this
 	// one need not read the conversations again; false when that one has none or is on another build.
 	bool adopt_conversation_index(const Ref<D3Game> &other);
-	// A quest (.qst): {type, uid, act, "unassigned": [sets], "steps": [{name, uid, "sets": [{next_step,
-	// "objectives": [{uid, kind, param_1, param_2, "targets": [paths], text_1, text_2, hidden}]}]}],
-	// "completion_steps": [uids]}.
+	// A quest (.qst): {type, uid, act, level_area (a bounty's, path), "unassigned": [sets],
+	// "unassigned_failures": [failure sets], "steps": [{name, uid, flags (bit 0 resumable, 1 save partial
+	// completion, 6 selectable), "sets": [{next_step,
+	// "objectives": [{uid, kind, param_1, param_2, "targets": [paths], item (row id +0x20: a GBID),
+	// row_2, text_1, text_2, hidden}]}], "bonus_sets": [sets, next_step -1], "failures": [[{kind,
+	// param_1, param_2, target (path), text_1}]]}], "completion_steps": [uids]}.
 	// A target is its file path ("Actor\\X.acr"), "" when none. kind: d3sno's objective kinds (0 Had
 	// Conversation, 2 Kill Monster, 3 Interact With Actor, 4 Enter Level Area, 6 Enter World, 7 Enter
 	// Trigger, 8 Complete Quest, 12 Game Flag Set, 13 Event Received, ...).
@@ -197,7 +200,8 @@ public:
 	// A quest range (.qsr): [{start_quest, start_step, end_quest, end_step}], quests as paths.
 	Array quest_range_info(const String &name);
 	// A conversation list (.cnl): [{conversation, requirement, flags, label, player_flag, quest_current,
-	// quest_current_step, quest_assigned, quest_active, quest_complete, quest_range}], files as paths.
+	// quest_current_step, quest_assigned, quest_active, quest_complete, quest_range, crafter, item (a
+	// GBID), "level_areas": [paths], special_event, class_flags}], files as paths.
 	Array conversation_list_info(const String &name);
 	// d3sno's gbid: the game balance id of a name (case-insensitive hash, signed; -1 for "").
 	static int64_t gbid(const String &name);

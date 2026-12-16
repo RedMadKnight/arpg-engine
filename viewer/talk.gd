@@ -2,9 +2,11 @@
 ## their lines' texts (StringList Conv_<name>.stl, labels Line<uid> with class and gender suffixes,
 ## as d3sno text.line_labels) and voices (Audio.voice_stream).
 ##
-## A click on an actor with talk-menu conversations (kinds 10 talk menu gossip, 11 quest standard)
-## opens a menu above it, one entry per conversation; otherwise it speaks one of its other
-## conversations (2 ambient float, 9 ambient gossip, 12 quest float, 13 quest event); a conversation
+## An NPC with conversation lists (scripting.npc_talk, the game's rules): a click plays its important
+## conversation at once, else opens a menu of those of kinds 2, 6, 7, 10, 11, 12, 13. Ours, an actor
+## with no list: a click on one with talk-menu conversations (kinds 10 talk menu gossip, 11 quest
+## standard) opens a menu above it, one entry per conversation; otherwise it speaks one of its other
+## conversations (2 ambient float, 9 ambient gossip, 12 quest float, 13 quest event). A conversation
 ## with no line to show (no text in any locale, no voice) is left out. The lines
 ## of a conversation follow each other; each shows over its speaker's head for its display time (the
 ## English time of the line's variant for the hero's class and gender), with its voice when the
@@ -13,6 +15,7 @@ extends Node
 
 const QuestTrackerLib := preload("res://viewer/quest_tracker.gd")
 const MENU_KINDS := [10, 11]
+const LIST_MENU_KINDS := [2, 6, 7, 10, 11, 12, 13]  # an NPC with lists: its talk menu
 const SPOKEN_KINDS := [2, 9, 12, 13, 6]
 const NODE_CONDITIONAL := [1, 6]
 const NODE_LINE_GROUP := 3
@@ -74,13 +77,27 @@ func _hero_gender() -> String:
 ## `allowed` (set by the viewer: scripting.conversation_allowed) leaves out what the progress and the
 ## conversations heard do not offer yet.
 var allowed: Callable
+## `npc_talk` (set by the viewer: scripting.npc_talk): an NPC's conversations from its lists and the
+## important one; an NPC with no list goes by `allowed`.
+var npc_talk: Callable
 
 
 func offers(actor: String, piece: Node3D = null) -> Dictionary:
 	var menu_list := []
 	var spoken := []
 	if g == null:
-		return {"menu": menu_list, "spoken": spoken}
+		return {"menu": menu_list, "spoken": spoken, "important": ""}
+	if piece != null and npc_talk.is_valid():
+		var t: Dictionary = npc_talk.call(piece)
+		if bool(t.get("lists", false)):
+			for name: String in t["conversations"]:
+				var kind := int(t["kinds"].get(name, -1))
+				if kind in LIST_MENU_KINDS and _has_lines(name):
+					menu_list.append({"name": name, "kind": kind})
+			var important := String(t.get("important", ""))
+			if not important.is_empty() and not _has_lines(important):
+				important = ""
+			return {"menu": menu_list, "spoken": spoken, "important": important}
 	for c: Dictionary in g.call("conversations_with", actor):
 		if int(c.get("role", -1)) != 0:
 			continue
@@ -95,7 +112,7 @@ func offers(actor: String, piece: Node3D = null) -> Dictionary:
 			spoken.append(c)
 	spoken.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
 		return SPOKEN_KINDS.find(int(a["kind"])) < SPOKEN_KINDS.find(int(b["kind"])))
-	return {"menu": menu_list, "spoken": spoken}
+	return {"menu": menu_list, "spoken": spoken, "important": ""}
 
 
 ## The hero has reached `piece` and talks to it. Returns false when the actor has nothing to say.
@@ -106,6 +123,9 @@ func talk(piece: Node3D, the_hero: Node3D, the_hero_name: String, all_actors: Ar
 	hero_name = the_hero_name
 	actors = all_actors
 	var o := offers(String(piece.get_meta("actor", "")), piece)
+	if not String(o["important"]).is_empty():  # the game plays it at once, player-initiated
+		play(String(o["important"]))
+		return true
 	var quest_spoken: Array = o["spoken"].filter(func(c: Dictionary) -> bool: return int(c["kind"]) in [13, 12])
 	if not quest_spoken.is_empty():  # a quest's conversation the progress offers now comes first
 		play(String(quest_spoken[0]["name"]))

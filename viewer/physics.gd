@@ -296,6 +296,7 @@ func to_game_of(parent: Node3D) -> Transform3D:
 const BLAST_MOST := 50.0          # game units a second
 const BLAST_MOST_PARTIAL := 20.0
 var blasts: Array = []
+signal blasted(x: Dictionary)  # each blast, each tick it pushes (critters die by it, braki 79)
 
 
 func explode(centre: Vector3, info: Dictionary, frame := Basis.IDENTITY) -> void:
@@ -313,7 +314,8 @@ func explode(centre: Vector3, info: Dictionary, frame := Basis.IDENTITY) -> void
 ## nothing over its falloff past it. Radial ones push away from the centre (towards it when the speed
 ## is below 0), their direction added as a bias; the others along their direction, in the source's
 ## turn or the world's, a zero one counting as radial. A random scale in [scale, scale + scale_delta]
-## each time. ZERO beyond its reach.
+## each time. ZERO beyond its reach. The one impulse ragdolls and critters (blasted: main's
+## _blast_critters) take.
 func impulse(x: Dictionary, at: Vector3) -> Vector3:
 	var info: Dictionary = x["info"]
 	var radius := float(info.get("radius", 0.0))
@@ -358,6 +360,7 @@ func _blast(x: Dictionary, ticks: float) -> void:
 func _physics_process(delta: float) -> void:
 	for x: Dictionary in blasts:
 		_blast(x, 1.0 if x["once"] else minf(delta, 0.1) * TICKS)
+		blasted.emit(x)
 		x["left"] = float(x["left"]) - delta
 	blasts = blasts.filter(func(x: Dictionary) -> bool: return not x["once"] and float(x["left"]) > 0.0)
 	if bodies.is_empty():

@@ -292,6 +292,7 @@ func _ready() -> void:
 	_build_scene()
 	physics = Physics.new()
 	physics.main = self
+	physics.blasted.connect(_blast_critters)  # critters killed by blasts (braki 79)
 	add_child(physics)
 	_build_ui()
 	_load_game_settings()
@@ -5982,7 +5983,7 @@ func _order(hit: Node3D, at: Vector2, ground: Variant = null) -> void:
 		return
 	if hit != null and _foe(hit) and walker != null and walk_map != null and walker_player != null:
 		way_target = {}
-		_go_attack(hit, _generator_slot())  # a monster or a critter: the hero walks up to it and strikes
+		_go_attack(hit, _generator_slot())  # a monster: the hero walks up to it and strikes
 		return
 	if hit != null and walker != null and walk_map != null and not _talker(hit) and _use_item(hit).is_empty() \
 			and not _is_waypoint(hit) and not _is_shrine(hit) and not _breakable(hit) and not hit.has_meta("hero_portal") \
@@ -6629,10 +6630,11 @@ func _held_for_talk(piece: Node3D) -> bool:
 	return bool(scripting.call("held_for_talk", float(piece.get_meta("script_id"))))
 
 
-## Whether a placed actor is a living foe: a monster or critter with a monster file whose current
-## team (_team_of) is hostile to the heroes' team 2 (its numbers looked up once per actor).
+## Whether a placed actor is a living foe: a monster with a monster file whose current team
+## (_team_of) is hostile to the heroes' team 2 (its numbers looked up once per actor). Never a critter
+## (actor type 6): it lives on the client alone, no target, no XP, no loot (braki 79).
 func _foe(piece: Node3D) -> bool:
-	if not piece.get_meta("creature", false) or piece.get_meta("dead", false):
+	if not piece.get_meta("creature", false) or piece.get_meta("dead", false) or bool(_critter(piece)[0]):
 		return false
 	var actor := String(piece.get_meta("actor", ""))
 	if not monster_specs.has(actor) and not _read_monster_spec(actor):
@@ -7899,7 +7901,7 @@ func _use_item(piece: Node3D) -> Dictionary:
 ## Whether a placed actor is a living friendly creature the hero can talk to (townsfolk, vendors).
 func _talker(piece: Node3D) -> bool:
 	return piece.get_meta("creature", false) and not piece.get_meta("dead", false) and not _foe(piece) \
-			and talk != null and talk.get("g") != null
+			and talk != null and talk.get("g") != null and not bool(_critter(piece)[0])  # (a critter: no one to talk to)
 
 
 ## Turns an actor to face a point (its own z turn, as the hero's).
@@ -14691,19 +14693,13 @@ func _step_wanderers(delta: float) -> void:
 			continue
 		if piece.get_meta("ai_off", false) or _held_for_talk(piece):
 			continue  # its AI is off (the marker's AI Disabled, or ActorEnableAI): it stays as it stands
+		if bool(_critter(piece)[0]):
+			_step_critter(w, piece, player, delta)  # idle, wander, scared (braki 79)
+			continue
 		if _step_brain(w, piece, player, delta):
 			continue
 		if _hunts(w, piece):
 			_step_skills(w, piece, player, delta)
-			continue
-		if w.has("scared"):  # a critter running from the hero (_scare), then calming down
-			if not path.is_empty():
-				_advance(w, piece, player, float(w["run_speed"]) * delta)
-			else:
-				w["scared"] = float(w["scared"]) - delta
-				if float(w["scared"]) <= 0.0:
-					w.erase("scared")
-					w["rest"] = 1.0 + randf() * 2.0
 			continue
 		if _notices_hero(piece):
 			# the hero is near: stop, stand and turn to face it (slowly, as a head would follow)
@@ -16842,24 +16838,47 @@ func _move_body(body: Node3D) -> void:
 	body_square[body] = sq
 
 
-## A placed actor's critter kind, once per actor: [a critter (actor type 6), it can be squished (actor
-## tag 0x14016 Critter Can Be Squished), its cylinder radius].
+## A placed actor's critter kind, once per actor (braki 79): [a critter (actor type 6), it can be
+## squished (actor tag 0x14016 Critter Can Be Squished), its cylinder radius, Scared Of Players
+## (0x14005), Critter Scared Radius (0x14013, default 10), its wander speed (0x14006, game units a
+## tick, kept a second; -1 untagged: its walk's, ours), wander delay min and max (0x14008, 0x14009;
+## 30, 420 ticks, kept in seconds), Wander Too Long Time (0x14010; 600 ticks, kept in seconds),
+## wander radius min and max (0x14011, 0x14012; 5, 30), Lethal Explosion Magnitude (0x1401A; 0.2),
+## its actor's explosion factor].
 const TAG_CAN_BE_SQUISHED := 0x14016
+const TAG_SCARED_OF_PLAYERS := 0x14005
+const TAG_SCARED_RADIUS := 0x14013
+const TAG_CRITTER_WANDER_SPEED := 0x14006
+const TAG_CRITTER_WANDER_DELAY := [0x14008, 0x14009]
+const TAG_CRITTER_TOO_LONG := 0x14010
+const TAG_CRITTER_WANDER_RADIUS := [0x14011, 0x14012]
+const TAG_LETHAL_EXPLOSION := 0x1401A
 var critter_kinds := {}
 func _critter(piece: Node3D) -> Array:
 	var actor := String(piece.get_meta("actor", ""))
 	if not critter_kinds.has(actor):
 		var g := _native_game()
 		var info: Dictionary = g.call("actor_info", actor) if g != null and not actor.is_empty() and bool(g.call("has", actor)) else {}
+		var tags: Dictionary = info.get("tags", {})
 		var critter := int(info.get("type", 0)) == ACTOR_CRITTER
-		critter_kinds[actor] = [critter, critter and int((info.get("tags", {}) as Dictionary).get(TAG_CAN_BE_SQUISHED, 0)) != 0,
-				float(info.get("cylinder_radius", 0.5))]
+		critter_kinds[actor] = [critter, critter and int(tags.get(TAG_CAN_BE_SQUISHED, 0)) != 0,
+				float(info.get("cylinder_radius", 0.5)),
+				int(tags.get(TAG_SCARED_OF_PLAYERS, 0)) != 0,
+				float(tags.get(TAG_SCARED_RADIUS, 10.0)),
+				float(tags.get(TAG_CRITTER_WANDER_SPEED, 0.0)) * 60.0 if tags.has(TAG_CRITTER_WANDER_SPEED) else -1.0,
+				float(tags.get(TAG_CRITTER_WANDER_DELAY[0], 30)) / 60.0,
+				float(tags.get(TAG_CRITTER_WANDER_DELAY[1], 420)) / 60.0,
+				float(tags.get(TAG_CRITTER_TOO_LONG, 600)) / 60.0,
+				float(tags.get(TAG_CRITTER_WANDER_RADIUS[0], 5.0)),
+				float(tags.get(TAG_CRITTER_WANDER_RADIUS[1], 30.0)),
+				float(tags.get(TAG_LETHAL_EXPLOSION, 0.2)),
+				float(info.get("explosion_factor", 1.0))]
 	return critter_kinds[actor]
 
 
-## The hero steps on a critter that can be squished: it dies where it is (its Death 1, then Dead 1,
-## as a slain monster's), and the effect groups its death animation names play on it (the splat and
-## its sound). Within BODY_RADIUS and the critter's cylinder radius of the hero's place (ours).
+## The hero, moving, steps on a critter that can be squished: within SQUISH_REACH of the hero's
+## place it dies (_critter_dies). Called as the hero moves only: one standing on it does not squish it.
+const SQUISH_REACH := 2.0  # game units
 func _squish_under_hero() -> void:
 	var g := _native_game()
 	if g == null:
@@ -16872,48 +16891,104 @@ func _squish_under_hero() -> void:
 				if other == walker or not is_instance_valid(other) or not other.is_visible_in_tree() \
 						or other.get_meta("dead", false):
 					continue
-				var kind := _critter(other)
-				if not bool(kind[0]):
-					continue
-				var reach := BODY_RADIUS + float(kind[2]) * other.scale.x
-				if Vector2(other.position.x, other.position.y).distance_to(at) > reach:
-					continue
-				if bool(kind[1]):
-					_squish(g, other)
-				else:
-					_scare(g, other)  # a chicken or a frog the hero walks into runs off
+				if bool(_critter(other)[1]) and Vector2(other.position.x, other.position.y).distance_to(at) <= SQUISH_REACH:
+					_critter_dies(g, other)
 
 
-## A critter that cannot be squished runs from the hero that walks into it: away from the hero, its
-## Run-Away Distance (actor tags 0x14017..0x14018, else SCARED_RUN) to walkable ground of its area, at
-## its Critter Run Speed (0x14007, game units a tick) with its Run animation when 0x14019 Use Run Anim
-## When Scared is set (else its walk), and it keeps clear of the hero for its Scared Time (0x14014..
-## 0x14015 ticks, else SCARED_TIME) after it gets there. Only a wanderer (one that walks) runs.
-const SCARED_RUN := 25.0      # game units (the rats' own Run-Away Distance)
-const SCARED_TIME := 2.0      # seconds
+## A critter's frame (braki 79), in three states: idle, wander, dead (_critter_dies). Scared Of
+## Players (0x14005) with the hero within its Critter Scared Radius (0x14013) scares it (_scare): it
+## runs, and is not scared again nor wanders until its scared time is over. Idle: after a random
+## delay between its wander delays (0x14008..0x14009) it wanders (_critter_wander); a wander ends at
+## its goal or after its Wander Too Long Time (0x14010), and a new wait starts.
+func _step_critter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float) -> void:
+	var kind := _critter(piece)
+	var path: PackedVector3Array = w["path"]
+	var wait := randf_range(float(kind[6]), maxf(float(kind[6]), float(kind[7])))
+	if w.has("scared"):
+		w["scared"] = float(w["scared"]) - delta
+		if not path.is_empty():
+			_advance(w, piece, player, float(w["run_speed"]) * delta)
+		elif float(w["scared"]) <= 0.0:
+			w.erase("scared")
+			w["rest"] = wait
+		return
+	var g := _native_game()
+	if bool(kind[3]) and g != null and walker != null and is_instance_valid(walker) \
+			and _flat_distance(walker.position, piece.position) <= float(kind[4]):
+		_scare(g, piece, w)
+		if w.has("scared"):
+			return
+	if not path.is_empty():
+		w["wander_left"] = float(w.get("wander_left", 0.0)) - delta
+		if float(w["wander_left"]) <= 0.0:  # walked too long: it stops and waits again
+			w["path"] = PackedVector3Array()
+			player.play(&"idle", BLEND_TIME)
+			w["rest"] = wait
+			return
+		var speed := float(kind[5]) if float(kind[5]) > 0.0 else _move_speed(player, WANDER_SPEED) * float(w["scale"])
+		_advance(w, piece, player, speed * delta)
+		if (w["path"] as PackedVector3Array).is_empty():
+			w["rest"] = wait
+		return
+	w["rest"] = float(w.get("rest", 0.0)) - delta
+	if float(w["rest"]) > 0.0 or walk_map == null or walk_map.is_empty():
+		return
+	w["rest"] = wait  # (no goal found: it waits again)
+	_critter_wander(w, piece, player, kind)
+
+
+## A critter's wander goal: up to CRITTER_TRIES random spots, each `min + rand * max(max - min - 1,
+## 2.5)` (its wander radii, 0x14011, 0x14012) from where it stands, on open walkable ground of its
+## area (the 1-unit body's room: an open square, ours); one within the hero's Scared Radius is passed
+## over when it can be scared. It walks there with its Walk.
+const CRITTER_TRIES := 32
+func _critter_wander(w: Dictionary, piece: Node3D, player: AnimationPlayer, kind: Array) -> void:
+	var low := float(kind[9])
+	var span := maxf(float(kind[10]) - low - 1.0, 2.5)
+	var hero_at := walker.position if walker != null and is_instance_valid(walker) else Vector3.INF
+	for attempt in CRITTER_TRIES:
+		var d := Vector2.RIGHT.rotated(randf() * TAU) * (low + randf() * span)
+		var goal := piece.position + Vector3(d.x, d.y, 0.0)
+		var key: Vector2i = walk_map.cell_of(goal)
+		if not walk_map.heights.has(key) or not walk_map.is_open(key) \
+				or (int(w["area"]) >= 0 and walk_map.component[key] != w["area"]):
+			continue
+		if bool(kind[3]) and hero_at != Vector3.INF and _flat_distance(hero_at, goal) <= float(kind[4]):
+			continue
+		var path: PackedVector3Array = walk_map.find_path(piece.position, walk_map.centre_of(key))
+		if path.size() > 1:
+			path.remove_at(0)
+			w["path"] = path
+			w["wander_left"] = float(kind[8])
+			player.play(&"walk", BLEND_TIME)
+			return
+
+
+## A scared critter (_step_critter) runs off: to a point on the line from the hero through it, a random
+## distance between its Scared Run Away Distance min and max (0x14017, 0x14018; SCARED_RUN) from the
+## hero, on walkable ground of its area (else turned aside, ours), at its Critter Run Speed (0x14007,
+## game units a tick) with its Run animation when 0x14019 Use Run Anim When Scared is set (else its
+## walk). It stays scared for its Scared Time (0x14014..0x14015 ticks; SCARED_TIME) from now.
+const SCARED_RUN := [20.0, 30.0]    # game units, the defaults
+const SCARED_TIME := [120.0, 180.0]  # ticks, the defaults
 const TAG_RUN_SPEED := 0x14007
 const TAG_SCARED_TIME := [0x14014, 0x14015]
 const TAG_RUN_AWAY := [0x14017, 0x14018]
 const TAG_RUN_WHEN_SCARED := 0x14019
-func _scare(g: Object, piece: Node3D) -> void:
-	var w := {}
-	for x: Dictionary in wanderers:
-		if x["piece"] == piece:
-			w = x
-			break
-	if w.is_empty() or (w.has("scared") and not (w["path"] as PackedVector3Array).is_empty()) \
-			or walk_map == null or walk_map.is_empty():
-		return  # already running (one calming down runs again when the hero comes back)
+func _scare(g: Object, piece: Node3D, w: Dictionary) -> void:
+	if walk_map == null or walk_map.is_empty():
+		return
 	var tags: Dictionary = (g.call("actor_info", String(piece.get_meta("actor", ""))) as Dictionary).get("tags", {})
-	var run_min := float(tags.get(TAG_RUN_AWAY[0], SCARED_RUN))
-	var far := randf_range(run_min, float(tags.get(TAG_RUN_AWAY[1], run_min)))
-	var away := Vector2(piece.position.x - walker.position.x, piece.position.y - walker.position.y)
+	var run_min := float(tags.get(TAG_RUN_AWAY[0], SCARED_RUN[0]))
+	var far := randf_range(run_min, maxf(run_min, float(tags.get(TAG_RUN_AWAY[1], SCARED_RUN[1]))))
+	var from := Vector2(walker.position.x, walker.position.y)
+	var away := Vector2(piece.position.x, piece.position.y) - from
 	away = away.normalized() if away.length() > 0.01 else Vector2.RIGHT.rotated(randf() * TAU)
 	var path := PackedVector3Array()
 	for turn: float in [0.0, 0.5, -0.5, 1.0, -1.0, 1.5, -1.5]:  # straight away first, then aside
-		for part: float in [1.0, 0.6, 0.3]:
-			var d := away.rotated(turn) * far * part
-			var key: Vector2i = walk_map.cell_of(piece.position + Vector3(d.x, d.y, 0))
+		for part: float in [1.0, 0.75]:
+			var goal := from + away.rotated(turn) * far * part
+			var key: Vector2i = walk_map.cell_of(Vector3(goal.x, goal.y, piece.position.z))
 			if walk_map.heights.has(key) and (int(w["area"]) < 0 or walk_map.component[key] == w["area"]):
 				path = walk_map.find_path(piece.position, walk_map.centre_of(key))
 				if path.size() > 1:
@@ -16934,17 +17009,60 @@ func _scare(g: Object, piece: Node3D) -> void:
 				player.get_animation_library("").add_animation(&"run", bound)
 		if player.has_animation(&"run"):
 			run = &"run"
-	var time_of: Array = TAG_SCARED_TIME.map(func(t: int) -> float: return float(tags.get(t, -1)) / 60.0)
-	var calm := randf_range(time_of[0], maxf(time_of[0], time_of[1])) if time_of[0] > 0.0 else SCARED_TIME
+	var calm_min := float(tags.get(TAG_SCARED_TIME[0], SCARED_TIME[0]))
 	w["path"] = path
-	w["scared"] = calm
+	w["scared"] = randf_range(calm_min, maxf(calm_min, float(tags.get(TAG_SCARED_TIME[1], SCARED_TIME[1])))) / 60.0
 	w["run_speed"] = float(tags.get(TAG_RUN_SPEED, 0.0)) * 60.0 if tags.has(TAG_RUN_SPEED) \
 			else _move_speed(player, WANDER_SPEED) * 2.0
 	player.play(run, BLEND_TIME)
 
 
-func _squish(g: Object, piece: Node3D) -> void:
-	_die(g, piece)
+## An explosion's blast (Physics.blasted, each tick it pushes) kills the critters it reaches hard
+## enough (braki 79): never a melee one; its impulse at the critter (Physics.impulse, the one ragdolls
+## take, times the critter's explosion factor, ours), per tick, at least its Critter Lethal Explosion
+## Magnitude (0x1401A). Each critter with the blast's chance. Looked at within BLAST_LOOK of its centre.
+const BLAST_LOOK := 60.0  # game units (ours)
+func _blast_critters(x: Dictionary) -> void:
+	var info: Dictionary = x["info"]
+	var g := _native_game()
+	if g == null or bool(info.get("melee", false)):
+		return
+	var centre: Vector3 = x["centre"]
+	var reach := minf(float(info.get("radius", 0.0)) + float(info.get("falloff", 0.0)), BLAST_LOOK)
+	var low := Vector2i(floori((centre.x - reach) / 2.5), floori((centre.y - reach) / 2.5))
+	var high := Vector2i(floori((centre.x + reach) / 2.5), floori((centre.y + reach) / 2.5))
+	for sy in range(low.y, high.y + 1):
+		for sx in range(low.x, high.x + 1):
+			for other: Node3D in (bodies.get(Vector2i(sx, sy), []) as Array).duplicate():
+				if not is_instance_valid(other) or other.get_meta("dead", false) or not other.is_visible_in_tree():
+					continue
+				var kind := _critter(other)
+				if not bool(kind[0]) or randf() > float(info.get("chance", 1.0)):
+					continue
+				var push := physics.impulse(x, other.position + Vector3(0, 0, 1)) * float(kind[12])
+				if push.length() / 60.0 >= float(kind[11]):
+					_critter_dies(g, other)
+
+
+## A critter dies (squished, or a blast's): no XP, no loot, nothing counted (it lives on the client
+## alone). All its behaviour stops; its Death 1 plays and holds, with the effect groups its death
+## animation names (the splat and its sound); then it fades as its corpse tags say (_corpse_life).
+func _critter_dies(g: Object, piece: Node3D) -> void:
+	piece.set_meta("dead", true)
+	for w: Dictionary in wanderers.duplicate():
+		if w["piece"] == piece:
+			wanderers.erase(w)
+	var sq: Variant = body_square.get(piece)
+	if sq != null:
+		bodies[sq].erase(piece)
+		body_square.erase(piece)
+	world_actors.erase(piece)
+	_change_look(piece, MESSAGE_DEAD)
+	_actor_sounds(piece, MESSAGE_DEAD)
+	var length := _act_once(g, piece, TAG_DEATH, true, 0.05, false)
+	get_tree().create_timer(maxf(length, 0.0) + 0.05).timeout.connect(func() -> void:
+		if is_instance_valid(piece):
+			_corpse_life(piece))
 	var death := _act_animation(g, piece, TAG_DEATH)
 	if death.is_empty() or effect_groups == null:
 		return
@@ -17042,6 +17160,8 @@ func _pick_actor(at: Vector2, fresh := true) -> Node3D:
 			continue  # used up: clicked through, to the ground behind it
 		if _never_operable(piece):
 			continue  # a barrel, a reforming bone pile: not pointed at; a click walks past it
+		if bool(_critter(piece)[0]):
+			continue  # a critter (braki 79): no target for clicks
 		var feet := piece.global_position
 		if camera.is_position_behind(feet):
 			continue

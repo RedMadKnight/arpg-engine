@@ -39,8 +39,8 @@ const FRAME_SKIP := ["hp_bar_bounty", "hp_bar_avenger", "online",
 		"fastaccessmenu", "eventlist", "cooplootp1trail", "cooplootp1", "cooplootfx", "skillsparent",
 		"hudnotify", "potionwindow", "potionicon", "potioncooldownguttercover", "potioncooldowncover",
 		"potioncooldownspark", "anim_cooldownwhiteout", "potionbutton", "potioncountshadow", "potioncount", "death",
-		"divider", "lowhealth", "paragonxp", "apprenticewings", "crown", "mailnotifyp1solo",
-		"poolsofreflectionxpmarker", "lostfx", "expiredfx", "durability", "lowhp_glow", "resource2", "resource3",
+		"divider", "paragonxp", "apprenticewings", "crown", "mailnotifyp1solo",
+		"poolsofreflectionxpmarker", "lostfx", "expiredfx", "durability", "resource2", "resource3",
 		"player2", "player3", "player4"]
 
 const SLOT_KEYS := ["RMB", "1", "2", "3", "4", "R"]  # the last: the potion (main.gd: their bound keys)
@@ -52,6 +52,7 @@ const GLOBE_SHADER := """
 shader_type canvas_item;
 uniform vec4 colour : source_color = vec4(0.75, 0.08, 0.06, 1.0);
 uniform float fill = 1.0;
+uniform float forecast = 0.0;  // the heal forecast's level, drawn lighter above the fill
 void fragment() {
 	vec2 p = UV * 2.0 - 1.0;
 	float r = length(p);
@@ -59,7 +60,8 @@ void fragment() {
 		discard;
 	}
 	float level = 1.0 - UV.y;
-	vec3 c = level <= fill ? colour.rgb * (0.45 + 0.75 * (1.0 - r * r)) : vec3(0.04, 0.03, 0.03);
+	vec3 c = level <= fill ? colour.rgb * (0.45 + 0.75 * (1.0 - r * r))
+			: (level <= forecast ? mix(colour.rgb, vec3(1.0), 0.35) * 0.6 : vec3(0.04, 0.03, 0.03));
 	c += vec3(0.35) * smoothstep(0.55, 0.0, length(p - vec2(-0.35, -0.45)));  // a glint
 	c = mix(c, vec3(0.45, 0.35, 0.2), smoothstep(0.88, 0.97, r));               // the rim
 	COLOR = vec4(c, 1.0);
@@ -117,6 +119,52 @@ var target_until := 0.0
 const TARGET_SHOWN := 0.5      # seconds after the last update (main.gd refreshes it every frame while targeted)
 var xp_bar: ProgressBar        # the experience to the next level, under the bar of skills
 var level_label: Label         # level and gold, above the bar of skills at its left
+
+## The console HUD's life curve (braki 68): the life share f = current / maximum is shown as f x 0.9
+## below 0.5, 0.45 + (f - 0.5) x 0.75 up to 0.9, 0.75 + (f - 0.9) x 2.5 above (half life reads a
+## little under half; the last tenth fills the top quarter). The heal forecast goes through it too.
+static func life_shown(f: float) -> float:
+	f = clampf(f, 0.0, 1.0)
+	if f < 0.5:
+		return f * 0.9
+	if f < 0.9:
+		return 0.45 + (f - 0.5) * 0.75
+	return 0.75 + (f - 0.9) * 2.5
+
+
+## Low life: the shown life at or under this (real life under about 36.7 %) turns on the frame's
+## low-life bar and glow (lowhealth, lowhp_glow); off again above it.
+const LOW_LIFE_SHOWN := 0.33
+const LOW_LIFE_PULSE := 1.2  # without the frame: the life globe pulses this many times a second (ours)
+var life_low := false
+var low_nodes: Array = []  # the frame's low-life windows
+
+## A skill's cooldown on its slot (braki 68, the console's): a dark cover over the button and a ring just
+## outside its circle, from 12 o'clock clockwise with the elapsed share, of RING_STEPS steps of 3
+## degrees, a fifth of the button's radius wide (every other step pokes out to that width, ours: the
+## others half as wide), the UI timer's main colour at alpha 0xC4, its last RING_LEAD steps blending to
+## the timer's highlight colour, a spark on the leading edge. No seconds written. When it ends the
+## button flashes (FLASH_KEYS: seconds -> alpha, linear between).
+const RING_STEPS := 120
+const RING_LEAD := 13
+const RING_ALPHA := 196.0 / 255.0
+const RING_MAIN := Color(0.55, 0.72, 1.0)       # the UI timer's main colour: not read (ours)
+const RING_HIGHLIGHT := Color(1.0, 0.97, 0.85)  # its highlight colour: not read (ours)
+const FLASH_KEYS := [[0.0, 0.0], [0.15, 0.85], [0.2, 0.85], [0.3, 0.45], [0.35, 0.45], [0.45, 0.85],
+		[0.5, 0.85], [0.65, 0.0]]
+
+
+## The ready flash's alpha `t` seconds after a cooldown ended (0 past its last key).
+static func flash_alpha(t: float) -> float:
+	if t <= 0.0:
+		return 0.0
+	for k in range(1, FLASH_KEYS.size()):
+		var a: Array = FLASH_KEYS[k - 1]
+		var b: Array = FLASH_KEYS[k]
+		if t <= float(b[0]):
+			var span: float = float(b[0]) - float(a[0])
+			return lerpf(float(a[1]), float(b[1]), (t - float(a[0])) / span if span > 0.0 else 1.0)
+	return 0.0
 
 
 func _ready() -> void:
@@ -270,24 +318,70 @@ func _slot(i: int) -> Control:
 	icon.stretch_mode = TextureRect.STRETCH_SCALE
 	icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	b.add_child(icon)
-	var shade := ColorRect.new()  # a cooldown: darkened from the top, its seconds over it
+	var shade := ColorRect.new()  # a cooldown: a dark cover over the whole button
 	shade.color = Color(0, 0, 0, 0.65)
 	shade.position = Vector2(2, 2)
-	shade.size = Vector2(SLOT_SIZE - 4, 0)
+	shade.size = Vector2(SLOT_SIZE - 4, SLOT_SIZE - 4)
+	shade.visible = false
 	shade.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	b.add_child(shade)
-	var time := Label.new()
-	time.size = Vector2(SLOT_SIZE, SLOT_SIZE)
-	time.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	time.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	time.add_theme_color_override("font_outline_color", Color.BLACK)
-	time.add_theme_constant_override("outline_size", 4)
-	time.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	b.add_child(time)
+	var flash := ColorRect.new()  # the ready flash (white: ours)
+	flash.color = Color(1, 1, 1, 0)
+	flash.position = Vector2(2, 2)
+	flash.size = Vector2(SLOT_SIZE - 4, SLOT_SIZE - 4)
+	flash.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	b.add_child(flash)
+	var ring := Control.new()  # the cooldown ring, drawn just outside the button's circle
+	ring.size = Vector2(SLOT_SIZE, SLOT_SIZE)
+	ring.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	b.add_child(ring)
+	var buff := ColorRect.new()  # a buff's remaining duration: a small bar under the button
+	buff.color = Color(0.95, 0.8, 0.35)
+	buff.position = Vector2(2, SLOT_SIZE + 1)
+	buff.size = Vector2(0, 3)
+	buff.visible = false
+	buff.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	b.add_child(buff)
+	var count := Label.new()  # charges, or a buff's stacks (top right: ours)
+	count.size = Vector2(SLOT_SIZE - 4, 16)
+	count.position = Vector2(0, 1)
+	count.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	count.add_theme_font_size_override("font_size", 12)
+	count.add_theme_color_override("font_outline_color", Color.BLACK)
+	count.add_theme_constant_override("outline_size", 4)
+	count.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	b.add_child(count)
 	var key := _key_label(SLOT_KEYS[i])
 	b.add_child(key)
-	slots.append({"button": b, "icon": icon, "shade": shade, "time": time, "key": key, "key_text": SLOT_KEYS[i]})
+	var s := {"button": b, "icon": icon, "shade": shade, "flash": flash, "ring": ring, "buff": buff,
+			"count": count, "key": key, "key_text": SLOT_KEYS[i], "share": 0.0, "flash_at": -1.0}
+	ring.draw.connect(func() -> void: _draw_ring(ring, float(s["share"])))
+	slots.append(s)
 	return b
+
+
+## The cooldown ring on `ring` (a slot's size): `share` of the cooldown gone (0: none drawn).
+func _draw_ring(ring: Control, share: float) -> void:
+	var steps := int(clampf(share, 0.0, 1.0) * RING_STEPS)
+	if steps <= 0:
+		return
+	var c := ring.size / 2.0
+	var r := SLOT_SIZE / 2.0
+	var w := r / 5.0
+	var step := TAU / RING_STEPS
+	for k in steps:
+		var a0 := -PI / 2.0 + k * step
+		var a1 := a0 + step
+		var out: float = r + (w if k % 2 == 0 else w * 0.5)
+		var col := RING_MAIN
+		var lead := k - (steps - RING_LEAD)
+		if lead >= 0:
+			col = RING_MAIN.lerp(RING_HIGHLIGHT, float(lead + 1) / RING_LEAD)
+		col.a = RING_ALPHA
+		ring.draw_colored_polygon(PackedVector2Array([c + Vector2.from_angle(a0) * r, c + Vector2.from_angle(a1) * r,
+				c + Vector2.from_angle(a1) * out, c + Vector2.from_angle(a0) * out]), col)
+	var edge := -PI / 2.0 + steps * step  # the spark on the leading edge (a dot: ours)
+	ring.draw_circle(c + Vector2.from_angle(edge) * (r + w * 0.5), w * 0.6, Color(1.0, 1.0, 0.9, 0.9))
 
 
 ## The key shown on a slot (its bound key).
@@ -312,12 +406,29 @@ func set_slot(i: int, icon: Texture2D, name: String) -> void:
 			if not name.is_empty() else "empty (%s): click to pick a skill" % k
 
 
-## A slot's cooldown: `left` seconds of `total` (0: ready).
+## A slot's cooldown: `left` seconds of `total` (0: ready): the cover and the ring while it runs, the
+## flash when it ends.
 func set_cooldown(i: int, left: float, total: float) -> void:
-	var shade: ColorRect = slots[i]["shade"]
-	var f := clampf(left / total, 0.0, 1.0) if total > 0.0 else 0.0
-	shade.size.y = (SLOT_SIZE - 4) * f
-	slots[i]["time"].text = ("%.1f" % left if left < 10.0 else "%d" % int(left)) if left > 0.0 else ""
+	var s: Dictionary = slots[i]
+	var cooling := left > 0.0 and total > 0.0
+	if (s["shade"] as ColorRect).visible and not cooling:
+		s["flash_at"] = Time.get_ticks_msec() / 1000.0
+	(s["shade"] as ColorRect).visible = cooling
+	var share: float = 1.0 - clampf(left / total, 0.0, 1.0) if cooling else 0.0
+	if absf(share - float(s["share"])) * RING_STEPS >= 1.0 or (share == 0.0) != (float(s["share"]) == 0.0):
+		s["share"] = share
+		(s["ring"] as Control).queue_redraw()
+
+
+## A slot's counters: `charges` left (a power with a charge cost, Skill_Charges; -1: none), the stacks
+## of a buff on its skill (shown above 1, when it has no charges), and the share left of the longest
+## buff shown on the skill button (0: no bar).
+func set_slot_counts(i: int, charges: int, stacks: int, buff_left: float) -> void:
+	var s: Dictionary = slots[i]
+	(s["count"] as Label).text = str(charges) if charges >= 0 else (str(stacks) if stacks > 1 else "")
+	var bar: ColorRect = s["buff"]
+	bar.visible = buff_left > 0.0
+	bar.size.x = (SLOT_SIZE - 4) * clampf(buff_left, 0.0, 1.0)
 
 
 ## A globe's frames from the game (0 life, 1 resource): an atlas and its frames' rects (0..1); a null
@@ -340,10 +451,11 @@ func set_globe(which: int, atlas: Texture2D, frames: Array) -> void:
 	parts[1].texture = cut[0]
 
 
-func _fill_globe(rect: ColorRect, f: float) -> void:
+func _fill_globe(rect: ColorRect, f: float, ahead := 0.0) -> void:
 	var parts: Array = rect.get_meta("globe")
 	var shown: bool = parts[1].texture != null
 	rect.material.set_shader_parameter("fill", 0.0 if shown else f)
+	rect.material.set_shader_parameter("forecast", ahead)
 	var clip: Control = parts[0]
 	var cut := GLOBE_SIZE * (1.0 - clampf(f, 0.0, 1.0))
 	clip.position.y = cut
@@ -351,11 +463,22 @@ func _fill_globe(rect: ColorRect, f: float) -> void:
 	parts[1].position.y = -cut
 
 
-func set_life(value: float, maximum: float) -> void:
-	_fill_globe(life_globe, value / maximum if maximum > 0.0 else 0.0)
+## The hero's life through the life curve (life_shown), and the heal forecast: max(value, `healed`,
+## the life a heal in progress will reach: Hitpoints_Healed_Target) through it too, lighter.
+func set_life(value: float, maximum: float, healed := 0.0) -> void:
+	var f: float = life_shown(value / maximum) if maximum > 0.0 else 0.0
+	var ahead: float = life_shown(maxf(value, healed) / maximum) if maximum > 0.0 else 0.0
+	_fill_globe(life_globe, f, ahead)
+	var low := maximum > 0.0 and f <= LOW_LIFE_SHOWN
+	if low != life_low:
+		life_low = low
+		for n: Control in low_nodes:
+			n.visible = low
+		if not low:
+			life_globe.get_parent().modulate = Color.WHITE
 	if frame != null:
 		var bar: Control = frame.node("health")
-		_set_fill(bar, value / maximum if maximum > 0.0 else 0.0)
+		_set_fill(bar, f, ahead)
 		bar.mouse_filter = Control.MOUSE_FILTER_PASS
 		bar.tooltip_text = "Life %d / %d" % [int(value), int(maximum)]
 	life_label.text = "%d" % int(roundf(value))
@@ -519,7 +642,12 @@ func _use_frame() -> bool:
 	res_box.size = Vector2(GLOBE_SIZE, GLOBE_SIZE)
 	res_box.scale = globe_place.size / GLOBE_SIZE
 	life_globe.get_parent().visible = false
-	_bar_fill(bar, Color(0.72, 0.06, 0.04), Vector2(2, 3))
+	_bar_fill(bar, Color(0.72, 0.06, 0.04), Vector2(2, 3), true)
+	for n: String in ["lowhealth", "lowhp_glow"]:  # shown by set_life at low life
+		var low: Control = f.node(n)
+		if low != null:
+			low.visible = life_low
+			low_nodes.append(low)
 	var xp_place: Control = f.node("xp")
 	if xp_place != null:
 		_bar_fill(xp_place, Color(0.85, 0.55, 0.12), Vector2(1, 1))
@@ -551,8 +679,18 @@ func set_buffs(left: Dictionary) -> void:
 
 
 ## A fill of ours in one of the frame's bars (the game draws its fills with a shader of its own),
-## `inset` from its sides; _set_fill sets how much.
-func _bar_fill(bar: Control, colour: Color, inset: Vector2) -> void:
+## `inset` from its sides; _set_fill sets how much. `forecast`: a lighter fill behind it (the heal
+## forecast; its look is ours).
+func _bar_fill(bar: Control, colour: Color, inset: Vector2, forecast := false) -> void:
+	if forecast:
+		var ahead := ColorRect.new()
+		ahead.name = "Ahead"
+		ahead.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		ahead.color = colour.lerp(Color.WHITE, 0.35)
+		ahead.color.a = 0.6
+		ahead.position = inset
+		ahead.size = Vector2(0, bar.size.y - inset.y * 2.0)
+		bar.add_child(ahead)
 	var fill := ColorRect.new()
 	fill.name = "Fill"
 	fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -568,10 +706,13 @@ func _bar_fill(bar: Control, colour: Color, inset: Vector2) -> void:
 	bar.set_meta("fill_width", fill.size.x)
 
 
-func _set_fill(bar: Control, f: float) -> void:
+func _set_fill(bar: Control, f: float, ahead := 0.0) -> void:
 	var fill := bar.get_node_or_null("Fill") as Control
 	if fill != null:
 		fill.size.x = float(bar.get_meta("fill_width")) * clampf(f, 0.0, 1.0)
+	var lighter := bar.get_node_or_null("Ahead") as Control
+	if lighter != null:
+		lighter.size.x = float(bar.get_meta("fill_width")) * clampf(maxf(f, ahead), 0.0, 1.0)
 
 
 ## Puts one of ours on the game's bar at `r` (canvas), scaled from its own size `own`.
@@ -608,6 +749,18 @@ func _process(_delta: float) -> void:
 	for g: Array in globes:
 		if not g.is_empty():
 			g[1].texture = g[2][frame % g[2].size()]
+	var now := Time.get_ticks_msec() / 1000.0
+	for s: Dictionary in slots:  # the ready flashes
+		if float(s["flash_at"]) < 0.0:
+			continue
+		var t := now - float(s["flash_at"])
+		var flash: ColorRect = s["flash"]
+		flash.color.a = flash_alpha(t)
+		if t > float(FLASH_KEYS[FLASH_KEYS.size() - 1][0]):
+			s["flash_at"] = -1.0
+	if life_low and low_nodes.is_empty():  # no frame: the life globe pulses (ours)
+		life_globe.get_parent().modulate = Color(1, 1, 1).lerp(Color(1.6, 0.6, 0.6),
+				0.5 + 0.5 * sin(now * TAU * LOW_LIFE_PULSE))
 	if Time.get_ticks_msec() / 1000.0 > target_until:
 		target_box.visible = false
 		for k: String in frame_bars:
@@ -616,3 +769,95 @@ func _process(_delta: float) -> void:
 
 func set_portal_icon(icon: Texture2D) -> void:
 	portal_button.icon = icon
+
+
+## Floating health bars over actors (braki 83; main.gd _health_bars says which): up to 256 slots, handed
+## out again from the first each frame in the order given, the rest hidden. A slot's bar is the
+## foreground picture (HEALTH_BAR_FRIEND over a friend, HEALTH_BAR_FOE over a foe) at its frame's size,
+## the same picture darkened under it (ours: the template's back is not read), its centre on the
+## actor's point; its text (font size 16) centred on the point, its bottom edge HEALTH_TEXT_LIFT above.
+const HEALTH_BAR_FRIEND := "UI:PartyHealthBar4"
+const HEALTH_BAR_FOE := "UI:PartyHealthBar2"
+const HEALTH_TEXT_LIFT := 10.0
+const HEALTH_BAR_SIZE := Vector2(60, 8)  # without the game's pictures (ours)
+var health_layer: Control = null
+var health_slots: Array = []   # [TextureProgressBar, Label]
+var health_pictures := {}      # friendly -> the game's picture, once found
+var health_plain: Texture2D = null  # ours, without the game's pictures
+
+
+## The bars this frame: [screen point, fill 0..1, friendly, bar shown, text ("": none)] each.
+func set_health_bars(bars: Array) -> void:
+	if health_layer == null:
+		health_layer = Control.new()
+		health_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		health_layer.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		add_child(health_layer)
+		move_child(health_layer, 0)  # under the hero's bar
+	for i in bars.size():
+		if i >= health_slots.size():
+			health_slots.append(_health_slot())
+		var b: Array = bars[i]
+		var bar: TextureProgressBar = health_slots[i][0]
+		var label: Label = health_slots[i][1]
+		var at: Vector2 = b[0]
+		bar.visible = bool(b[3])
+		if bar.visible:
+			_health_look(bar, bool(b[2]))
+			bar.value = clampf(float(b[1]), 0.0, 1.0)
+			bar.position = at - bar.size / 2.0
+		var text := String(b[4])
+		label.visible = not text.is_empty()
+		if label.visible:
+			label.text = text
+			label.reset_size()
+			label.position = Vector2(at.x - label.size.x / 2.0, at.y - HEALTH_TEXT_LIFT - label.size.y)
+	for i in range(bars.size(), health_slots.size()):
+		(health_slots[i][0] as Control).visible = false
+		(health_slots[i][1] as Control).visible = false
+
+
+func _health_slot() -> Array:
+	var bar := TextureProgressBar.new()
+	bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	bar.min_value = 0.0
+	bar.max_value = 1.0
+	bar.step = 0.0
+	bar.tint_under = Color(0.18, 0.18, 0.18, 0.85)  # ours
+	bar.visible = false
+	health_layer.add_child(bar)
+	var label := Label.new()
+	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	label.add_theme_font_size_override("font_size", 16)
+	label.add_theme_color_override("font_outline_color", Color.BLACK)
+	label.add_theme_constant_override("outline_size", 4)
+	label.visible = false
+	health_layer.add_child(label)
+	return [bar, label]
+
+
+## A slot's pictures: the game's for a friend or a foe, sized to its frame; else ours, tinted.
+func _health_look(bar: TextureProgressBar, friendly: bool) -> void:
+	if not health_pictures.has(friendly):
+		var found: Texture2D = UiDialogLib.frame(HEALTH_BAR_FRIEND if friendly else HEALTH_BAR_FOE)
+		if found != null:
+			health_pictures[friendly] = found
+	var picture: Texture2D = health_pictures.get(friendly, null)
+	if picture != null:
+		if bar.texture_progress != picture:
+			bar.texture_progress = picture
+			bar.texture_under = picture
+			bar.nine_patch_stretch = false
+			bar.tint_progress = Color.WHITE
+			bar.size = picture.get_size()
+		return
+	if health_plain == null:
+		var img := Image.create(1, 1, false, Image.FORMAT_RGBA8)
+		img.fill(Color.WHITE)
+		health_plain = ImageTexture.create_from_image(img)
+	if bar.texture_progress != health_plain:
+		bar.texture_progress = health_plain
+		bar.texture_under = health_plain
+		bar.nine_patch_stretch = true
+		bar.size = HEALTH_BAR_SIZE
+	bar.tint_progress = Color(0.2, 0.75, 0.2) if friendly else Color(0.8, 0.1, 0.08)  # ours

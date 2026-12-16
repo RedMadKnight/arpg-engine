@@ -39,6 +39,22 @@ const GB_ITEMS := 2
 const FEMALE := 2  # player_flags bit 1
 const HARDCORE := 1  # player_flags bit 0: one life
 const DECEASED := 8  # player_flags bit 3: a hardcore hero that died
+## player_flags bits 25, 26, 27, 28 (Acts I-IV) and 30 (Act V): the hero has entered the act, so its
+## first interstitial has played (main.gd _act_films).
+const ACT_ENTERED := [1 << 25, 1 << 26, 1 << 27, 1 << 28, 1 << 30]
+
+
+## The "entered" flag of act `act` (1 Act I .. 5 Act V).
+static func act_entered(act: int) -> int:
+	return int(ACT_ENTERED[clampi(act - 1, 0, ACT_ENTERED.size() - 1)])
+
+
+## All the acts' "entered" flags.
+static func acts_mask() -> int:
+	var all := 0
+	for bit: int in ACT_ENTERED:
+		all |= bit
+	return all
 
 static var dir := "user://heroes"  # the heroes folder; account.dat and profile.dat go beside it
 static var native: Object = null  # an opened D3Game (SNO names and handles)
@@ -222,6 +238,12 @@ static func read(id: String) -> Dictionary:
 			levels[c] = int(side["artisans"][c])
 		hero["artisans"] = levels
 	hero["act_reached"] = int(side.get("act_reached", 0))  # the films of the acts played (main.gd)
+	# the acts entered (player_flags); a hero saved before the flags: the acts up to its act_reached
+	var entered := int(digest.get("player_flags", 0)) & acts_mask()
+	if entered == 0:
+		for a in mini(int(hero["act_reached"]), ACT_ENTERED.size()):
+			entered |= int(ACT_ENTERED[a])
+	hero["acts_entered"] = entered
 	hero["first_kills"] = side.get("first_kills", {})  # the story bosses killed, "<monster>@<difficulty>" (main.gd)
 	hero["follower"] = String(side.get("follower", ""))  # the follower hired (main.gd FOLLOWERS)
 	hero["follower_gear"] = side.get("follower_gear", {})  # each follower's gear (main.gd follower_gear)
@@ -310,6 +332,8 @@ static func _fill_record(rec: Dictionary, hero: Dictionary) -> Dictionary:
 		digest["player_flags"] = (int(digest.get("player_flags", 0)) & ~HARDCORE) | (HARDCORE if hero["hardcore"] else 0)
 	if hero.has("dead"):
 		digest["player_flags"] = (int(digest.get("player_flags", 0)) & ~DECEASED) | (DECEASED if hero["dead"] else 0)
+	if hero.has("acts_entered"):
+		digest["player_flags"] = (int(digest.get("player_flags", 0)) & ~acts_mask()) | (int(hero["acts_entered"]) & acts_mask())
 	digest["level"] = level
 	if hero.has("created"):
 		digest["create_time"] = int(hero["created"])

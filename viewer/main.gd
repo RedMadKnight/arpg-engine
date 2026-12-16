@@ -519,6 +519,7 @@ func _process(_delta: float) -> void:
 		status_label.text = "%s... %d s" % [work_label, (Time.get_ticks_msec() - work_started) / 1000]
 	if player != null and player.current_animation != "":
 		time_label.text = "%.2f / %.2f s" % [player.current_animation_position, player.current_animation_length]
+	_attract_tick(_delta)
 	_hold_to_walk(_delta)
 	_step_turns(_delta)
 	_spin_preview(_delta)
@@ -526,6 +527,7 @@ func _process(_delta: float) -> void:
 	_populate()
 	_watch_boss(_delta)
 	_target_bar()
+	_health_bars()
 	_menu_music()
 	_check_ways()
 	_check_waypoints()
@@ -1130,30 +1132,102 @@ func _hero_film(base: String) -> String:
 	return base
 
 
-## The films of a new act: the game's intro for a new hero, the films between the acts the first time
-## the hero reaches an act, then the act's first interstitial.
+## The films of a world shown (braki 81, 82): after a campaign act change (_change_act: act_films_due)
+## the new act's film (ACT_FILMS; none for Act I) and then its first interstitial, forced, on every act
+## change; else the act's first interstitial when the hero enters the act for the first time (its
+## "entered" flag, acts_entered: heroes.gd ACT_ENTERED, saved with the hero). None in the adventure
+## mode (its flags left as they are: ours); none with the cutscenes disabled (_films_on), the flags set
+## all the same. A new hero's first film is that interstitial (the game's intro plays on the main
+## screen, _attract_tick).
 func _act_films(_g: Object, world: String) -> void:
-	if cutscene == null or not videos_on:
+	var due := act_films_due
+	act_films_due = 0
+	if current_hero.is_empty() or adventure_mode:
 		return
 	var act := _act_of_world(world)
-	var reached := int(current_hero.get("act_reached", 0))
-	if reached == 0 and bool(current_hero.get("started", false)):
-		current_hero["act_reached"] = act  # a hero saved before the films: none played
+	var entered := int(current_hero.get("acts_entered", 0))
+	var films: Array = []
+	if due > 0:
+		films.append_array(ACT_FILMS.get(due, []))
+		films.append(_interstitial(due, 0))
+		entered |= HeroesLib.act_entered(due)
+	else:
+		var bit := HeroesLib.act_entered(act)
+		if (entered & bit) != 0:
+			return
+		if entered == 0 and bool(current_hero.get("started", false)):
+			current_hero["acts_entered"] = bit  # a hero saved before the films: none played
+			return
+		entered |= bit
+		films.append(_interstitial(act, 0))
+	current_hero["acts_entered"] = entered
+	if _films_on():
+		cutscene.call("play", films)
+
+
+## An act's interstitial `n` for this hero (braki 82): [film, audio track, subtitles] (cutscene.gd play).
+## Act I's first: the class-and-sex film (Interstitial_Act1_00_<word>_<M|F>), track 0, its own
+## subtitles. Act V's fourth (index 3): the one film, track 0 for a man, 1 for a woman, subtitles
+## <film>_M / _F. Crusader and Necromancer: their own film <film>_Crusader / _Necromancer, track 0 or 1
+## by sex, subtitles <that film>_M / _F. The five first classes: the shared film with one voice per
+## class and sex (VOICE_TRACKS, + 1 for a woman), subtitles <film>_<VOICE_WORDS word>_<M|F>. A film the
+## game lacks: the shared one, track 0, its own subtitles (ours).
+const VOICE_TRACKS := {"Barb": 0, "DHunter": 2, "Monk": 4, "WitchDoc": 6, "Wiz": 8}
+const VOICE_WORDS := {"Barb": "Barb", "DHunter": "DHunter", "Monk": "Monk", "WitchDoc": "WitchDoctor", "Wiz": "Wiz"}
+func _interstitial(act: int, n: int) -> Array:
+	var base := "Interstitial_Act%d_%02d" % [act, n]
+	var who := _film_hero()
+	var word := String(who[0])
+	var sex := String(who[1])
+	var woman := 1 if sex == "F" else 0
+	if act == 1 and n == 0:
+		# the class's word in these names: the engine's (WitchDoc) or the subtitles' (WitchDoctor)
+		for film: String in [base + "_" + word + "_" + sex, base + "_" + String(VOICE_WORDS.get(word, word)) + "_" + sex]:
+			if cutscene != null and bool(cutscene.call("has", film)):
+				return [film, 0, film]
+		return [base, 0, base]
+	if act == 5 and n == 3:
+		return [base, woman, base + "_" + sex]
+	if word in ["Crusader", "Necromancer"]:
+		var own := base + "_" + word
+		if cutscene != null and bool(cutscene.call("has", own)):
+			return [own, woman, own + "_" + sex]
+		return [base, 0, base]
+	if VOICE_TRACKS.has(word):
+		return [base, int(VOICE_TRACKS[word]) + woman, base + "_" + String(VOICE_WORDS[word]) + "_" + sex]
+	return [base, 0, base]
+
+
+## Whether films play: a film player, a window, and the cutscenes not disabled in the options.
+func _films_on() -> bool:
+	return cutscene != null and videos_on and not bool(_setting("cutscenes_off", false))
+
+
+## The console's start screen plays the game's intro after ATTRACT_IDLE seconds idle, again and again
+## (ours: the engine's main screen stands for it, its idle time counted while it is shown alone).
+const ATTRACT_IDLE := 30.0
+const ATTRACT_FILM := "Cinematic_1_Intro"
+var attract_idle := 0.0
+
+
+func _attract_tick(delta: float) -> void:
+	var start: Control = menus.get("start") if menus != null else null
+	var creating: Control = menus.get("create_screen") if menus != null else null
+	if start == null or not start.is_visible_in_tree() or (creating != null and creating.is_visible_in_tree()) \
+			or not current_hero.is_empty() or (cutscene != null and bool(cutscene.call("is_playing"))):
+		attract_idle = 0.0
 		return
-	if act <= reached:
-		return
-	current_hero["act_reached"] = act
-	var films: Array = ["Cinematic_1_Intro"] if reached == 0 and act == 1 else []
-	for a in range(maxi(reached + 1, 2), act + 1):
-		films.append_array(ACT_FILMS.get(a, []))
-	films.append(_hero_film("Interstitial_Act%d_00" % act))
-	cutscene.call("play", films)
+	attract_idle += delta
+	if attract_idle >= ATTRACT_IDLE:
+		attract_idle = 0.0
+		if _films_on():
+			cutscene.call("play", [ATTRACT_FILM])
 
 
 ## PlayAnniversaryCutsceneForPlayer (the anniversary's Diablo, p43_AD_DiabloFight): Diablo's ending of
 ## the first game (ours: the Rogue's for a heroine, the Warrior's for a hero).
 func play_anniversary() -> void:
-	if cutscene != null and videos_on:
+	if _films_on():
 		cutscene.call("play", ["D1_Outro_Rogue" if String(_film_hero()[1]) == "F" else "D1_Outro_Warrior"])
 
 
@@ -1165,7 +1239,7 @@ var outro_talks := {}
 
 func _maybe_outro(conversation: String) -> void:
 	var g := _native_game()
-	if g == null or cutscene == null or not videos_on:
+	if g == null or not _films_on():
 		return
 	if outro_talks.is_empty() and g.call("has", OUTRO_LIST):
 		for row: Dictionary in g.call("conversation_list_info", OUTRO_LIST):
@@ -1174,12 +1248,12 @@ func _maybe_outro(conversation: String) -> void:
 		cutscene.call("play", [_hero_film("Cinematic_7_Outro")])
 
 
-## PlayCutsceneForPlayer (the game's scripts): the act's interstitial number `n`.
+## PlayCutsceneForPlayer (the game's scripts): the interstitial number `n` of the game's current act
+## (_hero_act), this hero's voice and subtitles (_interstitial).
 func play_interstitial(n: int) -> void:
-	if cutscene == null or not videos_on:
+	if not _films_on() or adventure_mode:
 		return
-	var act := _act_of_world(String(current_hero.get("world", "")))
-	cutscene.call("play", [_hero_film("Interstitial_Act%d_%02d" % [act, n])])
+	cutscene.call("play", [_interstitial(_hero_act() + 1, n)])
 
 
 ## Adds `node` under `parent` with a readable name: its own, or a number after it when a sibling has it
@@ -2477,10 +2551,12 @@ var minimap: Control = null
 const Cutscene := preload("res://viewer/cutscene.gd")
 var cutscene: CanvasLayer = null  # the game's films (cutscene.gd)
 var videos_on := true             # off for test runs (no window to show them in)
-## The films between the acts, played the first time the hero reaches an act (ours: from their names,
-## in the story's order; the game starts them from its quests and its server).
+## The new act's film at a campaign act change (braki 81), by act (1 Act I .. 5 Act V): none for Act I;
+## Act V's is The Shadow of Death without the logo (_nl). Act IV's outro (Cinematic_5_Outro) is not
+## played at the change: only listed among the Cinematics.
 const ACT_FILMS := {2: ["Cinematic_2_DOC"], 3: ["Cinematic_3_BlackSoulstone"], 4: ["Cinematic_4_HeavensGate"],
-		5: ["Cinematic_5_Outro", "Cinematic_6_Intro"]}
+		5: ["Cinematic_6_Intro_nl"]}
+var act_films_due := 0  # the act (1..5) changed to: its films when its world is shown (_act_films)
 const AudioLib := preload("res://viewer/audio.gd")
 const TalkLib := preload("res://viewer/talk.gd")
 const QuestsLib := preload("res://viewer/quests.gd")
@@ -3310,9 +3386,12 @@ func _step_bar(delta: float) -> void:
 	if not hero_dead and legendary_gems != null:  # a gem's Life per Second, its timed effects
 		heal_hero(float(legendary_gems.call("life_regen")) * delta)
 		legendary_gems.call("tick", delta)
-	hud.set_life(life, life_max)
-	if life < life_max * 0.5 and not hero_dead and journal != null:  # hurt: the potion tip (once learnt, never)
-		journal.call("show_tutorial", "HealthPotions")
+	hud.set_life(life, life_max)  # no heal over time in the engine yet: no forecast above life
+	# hurt out of combat (the shown life at or under 0.75, braki 68): the potion tip, or the damage-taken
+	# one when the hero has no potion (its file name DamageTaken is ours); each once learnt, never
+	if life_max > 0.0 and hud.life_shown(life / life_max) <= 0.75 and not fighting and not hero_dead \
+			and journal != null:
+		journal.call("show_tutorial", "HealthPotions" if not _carried_potions().is_empty() else "DamageTaken")
 	_take_gold_near()
 	hud.set_resource(resource_spec[0], resource, top, resource_spec[2])
 	for i in skill_slots.size():
@@ -3348,6 +3427,7 @@ func _pick_slot_skill(i: int) -> void:
 ## (borderless at first), saved as the video options' Window Mode. Taken before the controls see the
 ## Enter (a focused button would be pressed).
 func _input(event: InputEvent) -> void:
+	attract_idle = 0.0  # any input: the main screen is not idle (_attract_tick)
 	if event is InputEventMouseMotion and pad_used and (event as InputEventMouseMotion).relative.length() > 2.0:
 		pad_used = false  # the mouse again: its hover
 	if event is InputEventJoypadButton and (event as InputEventJoypadButton).pressed \
@@ -3539,6 +3619,8 @@ func _on_setting_changed(key: String, value: Variant) -> void:
 			talk.subtitles = bool(value)
 		"damage_numbers", "crit_numbers", "heal_numbers", "defensive_numbers", "long_numbers":
 			float_options.clear()  # read again at the next number
+		"monster_health_bars", "player_health_bars", "player_names", "health_bar_numbers":
+			health_bar_options.clear()  # read again at the next frame
 		"low_fx":
 			if particles_box != null and is_instance_valid(particles_box):
 				particles_box.button_pressed = not bool(value)
@@ -9982,6 +10064,8 @@ func _change_act(act: int) -> void:
 	if current_hero.is_empty() or int(current_hero.get("act_change_due", -1)) != act:
 		return
 	current_hero.erase("act_change_due")
+	if int(current_hero.get("act", -1)) != act:  # a campaign act change: the new act's films (_act_films)
+		act_films_due = act + 1
 	current_hero["act"] = act
 	var start := _act_start(act)
 	_status("%s" % WaypointsLib.ACT_WORDS[act])
@@ -10376,6 +10460,109 @@ func _target_bar() -> void:
 			else ElitesLib.COLOURS.get(rank, Color.WHITE)
 	hud.set_target(_creature_name(piece), maxf(life, top * BAR_MIN), top, colour, _bar_line(piece, rank),
 			rank == ElitesLib.BOSS, rank, String(BAR_FRAMES.get(rank, "special")))
+
+
+## Floating health bars over actors (braki 83): the console's Gameplay options "Monster Health Bars"
+## (monster_health_bars), "Player Health Bars" (player_health_bars) and "Player Names" (player_names),
+## all off by default; the numbers on the bars (health_bar_numbers) are a fourth preference, off, with
+## no checkbox. Each frame, in this order (hud.gd set_health_bars hands the slots out so): every hostile
+## monster (_foe: alive, hostile), shown, in line of sight (_in_sight), its life above 0; then the hero
+## when not hidden, its bar with player bars on, its name with player names on (the hero's name: the
+## account's is not ours). The hero's pets with the console flag "show health bar with owner": none of
+## the engine's. The point: the actor's hp_aura hardpoint, else its place raised by its collision
+## cylinder's height + 1; off screen, no bar. Fill: current / maximum life. Text: the name, then with
+## the numbers "(current / maximum)", thousands grouped (by commas: ours), the current at least 1.
+const HEALTH_BAR_OPTIONS := {"monster_health_bars": false, "player_health_bars": false, "player_names": false,
+		"health_bar_numbers": false}
+const HEALTH_BAR_MOST := 256
+const HEALTH_LIFE_LEAST := 0.000001
+var health_bar_options := {}   # option -> on, read once (cleared when one changes)
+var bar_heights := {}          # actor -> its collision cylinder's height (actor_info), read once
+
+
+func _health_bars() -> void:
+	if hud == null:
+		return
+	if health_bar_options.is_empty():
+		for k: String in HEALTH_BAR_OPTIONS:
+			health_bar_options[k] = bool(_setting(k, HEALTH_BAR_OPTIONS[k]))
+	var bars: Array = []
+	var monsters := bool(health_bar_options["monster_health_bars"])
+	var players := bool(health_bar_options["player_health_bars"])
+	var names := bool(health_bar_options["player_names"])
+	var numbers := bool(health_bar_options["health_bar_numbers"])
+	var hero := walker != null and is_instance_valid(walker) and walker.is_inside_tree() and camera != null
+	if hero and monsters:
+		for p: Variant in world_actors:
+			if bars.size() >= HEALTH_BAR_MOST:
+				break
+			if not is_instance_valid(p):
+				continue
+			var piece := p as Node3D
+			if piece == walker or not piece.is_inside_tree() or not piece.is_visible_in_tree() or not _foe(piece):
+				continue
+			var top := _life_top(piece)
+			var now_life := float(piece.get_meta("life")) if piece.has_meta("life") else top
+			if now_life < HEALTH_LIFE_LEAST or top <= 0.0:
+				continue
+			var at: Variant = _health_point(piece)
+			if at == null or not _in_sight(piece):
+				continue
+			bars.append([at, now_life / top, false, true, _health_numbers(now_life, top) if numbers else ""])
+	if hero and (players or names) and _now() >= hero_hidden_until and life >= HEALTH_LIFE_LEAST:
+		var at: Variant = _health_point(walker)
+		if at != null:
+			var said := PackedStringArray()
+			if names:
+				said.append(String(current_hero.get("name", "")))
+			if numbers and players:
+				said.append(_health_numbers(life, life_max))
+			bars.append([at, life / life_max if life_max > 0.0 else 0.0, true, players,
+					" ".join(said).strip_edges()])
+	hud.call("set_health_bars", bars)
+
+
+## Where an actor's floating bar is centred on the screen (null: off the screen or behind the camera).
+func _health_point(piece: Node3D) -> Variant:
+	var app := String(hero_info.get("appearance", "")) if piece == walker else String(piece.get_meta("app", ""))
+	var g := _native_game()
+	var world := Vector3.ZERO
+	var aura := false
+	if not app.is_empty() and g != null and (app_hardpoints.has(app) or bool(g.call("has", app))):
+		var local := _hardpoint_position(g, app, AURA_HARDPOINT)
+		if (app_hardpoints[app] as Dictionary).has(AURA_HARDPOINT):
+			world = piece.to_global(local)
+			aura = true
+	if not aura:
+		var height := FLOAT_NO_AURA - 1.0  # (no actor read: ours)
+		if piece == walker:
+			height = float(hero_info.get("cylinder_height", height))
+		else:
+			var actor := String(piece.get_meta("actor", ""))
+			if not bar_heights.has(actor):
+				bar_heights[actor] = float((g.call("actor_info", actor) as Dictionary).get("cylinder_height", height)) \
+						if g != null and not actor.is_empty() else height
+			height = float(bar_heights[actor])
+		world = piece.to_global(Vector3(0, 0, height + 1.0))
+	if camera.is_position_behind(world):
+		return null
+	var at := camera.unproject_position(world)
+	if not get_viewport().get_visible_rect().has_point(at):
+		return null
+	return at
+
+
+## "(current / maximum)" with the thousands grouped, the current at least 1.
+static func _health_numbers(now_life: float, top: float) -> String:
+	var parts: Array = []
+	for v: int in [maxi(1, int(now_life)), int(top)]:
+		var digits := "%d" % v
+		var out := ""
+		while digits.length() > 3:
+			out = "," + digits.right(3) + out
+			digits = digits.left(-3)
+		parts.append(digits + out)
+	return "(%s / %s)" % parts
 
 
 func _bar_worthy(piece: Node3D) -> bool:

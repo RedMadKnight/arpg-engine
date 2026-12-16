@@ -16,11 +16,10 @@
 ## A label is a bit number into the five 32-bit label words (our reading: the label 46 of
 ## NormalGold is word 1 bit 14, the bit only the item type Gold sets; label 1 is Melee's bit): an item
 ## carries the labels of its item type and the types above it. Among the items with the bit, not
-## flagged as never dropping (NEVER_DROPS), one is picked
-## whose item level is at most LEVEL_SLACK above the monster's (else the lowest). Gold is the label
-## of the Gold item type: an amount from the loot distribution row of the level (small or large gold
-## by their weights, minimum plus a random part of the range), times the modifier's gold scale and
-## the difficulty's gold find.
+## flagged as never dropping, one is picked by its item drop table weight at the loot level
+## (_item_by_label). Gold is the label of the Gold item type: an amount from the loot distribution row
+## of the level (gold()), times the modifier's gold multiplier and the gold find. A treasure class's
+## no-drop chance is raised to the monster file's no-drop scale (roll).
 ##
 ## Experience: a kill gives the monster levels table's Exp at the monster's level, times one plus the
 ## difficulty's bonus; a hero level ends after the experience table's DeltaXP. A hero class's
@@ -286,6 +285,7 @@ func _init(game: Object, read := {}) -> void:
 		targeted_base = int(globals.get("targeted_legendary_base", 0))
 		targeted_increment = int(globals.get("targeted_legendary_increment", 0))
 		targeted_delta = int(globals.get("targeted_legendary_delta", 0))
+		targeted_class_item_chance = float(globals.get("targeted_class_item_chance", 0.0))
 	var bs := char(92)
 	var types: Array = []
 	for f: String in g.call("list", "GameBalance" + bs + "*.gam"):
@@ -303,6 +303,7 @@ func _init(game: Object, read := {}) -> void:
 			5: monster_xp = b.get("monster_xp", PackedFloat32Array())
 			7: heroes = b.get("heroes", [])
 			12: loot_rows = b.get("loot", [])
+			25: drop_table_file = f
 			26:
 				for m: Dictionary in b.get("level_modifiers", []):
 					level_modifiers[int(m["level_difference"])] = m["scalar"]
@@ -364,10 +365,17 @@ func passes(condition: String) -> bool:
 
 ## The drops of a treasure class for a monster of `level`: [{"gold": amount} or {"item": row,
 ## "quality_class": the entry's quality class gbid, -1 none}].
-func roll(treasure: String, level: int, gold_find := 0.0) -> Array:
+## `no_drop_scale`: the monster file's no-drop scale (elites.gd monster_spawns), the power each treasure
+## class's no-drop chance is raised to (1: as it is; ours: one of 0 or less as 1).
+func roll(treasure: String, level: int, gold_find := 0.0, no_drop_scale := 1.0) -> Array:
 	var out: Array = []
+	no_drop_power = no_drop_scale if no_drop_scale > 0.0 else 1.0
 	_roll(treasure, level, gold_find, out, 0)
+	no_drop_power = 1.0
 	return out
+
+
+var no_drop_power := 1.0  # the roll's no-drop scale (roll)
 
 
 ## `quality`: the quality class a nesting entry hands down (-1 none).
@@ -375,7 +383,8 @@ func _roll(treasure: String, level: int, gold_find: float, out: Array, depth: in
 	if treasure.is_empty() or depth > MAX_DEPTH:
 		return
 	var tc := _treasure(treasure)
-	if tc.is_empty() or randf() < float(tc["no_drop_chance"]):
+	var no_drop := float(tc.get("no_drop_chance", 0.0))
+	if tc.is_empty() or no_drop >= 1.0 or (no_drop > 0.0 and randf() < pow(no_drop, no_drop_power)):
 		return
 	var mods: Array = (tc["modifiers"] as Array).filter(func(m: Dictionary) -> bool: return passes(String(m.get("condition", ""))))
 	var choose := int(tc["choose"])
@@ -423,7 +432,7 @@ func _modifier(m: Dictionary, level: int, gold_find: float, out: Array, depth: i
 			if label < 0:
 				return
 			if [label / 32, label % 32] in gold_bits:
-				out.append({"gold": gold(level, float(m["gold_scale"]), gold_find)})
+				out.append({"gold": gold(level, float(m["gold_scale"]), gold_find, bool(m.get("ignore_gold", false)))})
 				return
 			for i in count:
 				var pick := _item_by_label(label, level)
@@ -685,13 +694,22 @@ func legendary_hit(natural: float) -> bool:
 	return hit
 
 
+## An item by label (kind 1) at the loot `level`: among the items with the label (not NEVER_DROPS but
+## for the hardcore-only, torment-only and tiered-rift-only ones, which legendary_allowed judges), with
+## the globals' targeted class item chance only those the looter's class can use, one by its item drop
+## table weight at the level (drop_weight; none or 0: it never drops so). Without the drop table: one
+## at most LEVEL_SLACK above the level, else the lowest (ours, as before).
+const NEVER_BY_LABEL := NEVER_DROPS & ~(FLAG_HARDCORE_ONLY | FLAG_TORMENT_ONLY | FLAG_TIERED_RIFT_ONLY)
+var targeted_class_item_chance := 0.0
+
+
 func _item_by_label(label: int, level: int) -> Dictionary:
 	if not by_label.has(label):
 		var list: Array = []
 		var word := label / 32
 		var bit := 1 << (label % 32)
 		for it: Dictionary in items:
-			if int(it["flags"]) & NEVER_DROPS:
+			if int(it["flags"]) & NEVER_BY_LABEL:
 				continue
 			var mask: Variant = type_masks.get(int(it["type"]))
 			if mask == null:
@@ -699,31 +717,118 @@ func _item_by_label(label: int, level: int) -> Dictionary:
 			if (int((mask as PackedInt64Array)[word]) | (int(it["labels"][word]) & 0xFFFFFFFF)) & bit:
 				list.append(it)
 		by_label[label] = list
-	var all: Array = by_label[label]
+	_read_item_extras()
+	var all: Array = (by_label[label] as Array).filter(legendary_allowed)
 	if all.is_empty():
 		return {}
-	var fit := all.filter(func(it: Dictionary) -> bool: return int(it["level"]) <= level + LEVEL_SLACK)
-	if fit.is_empty():
-		var low := 1 << 30
-		for it: Dictionary in all:
-			low = mini(low, int(it["level"]))
-		fit = all.filter(func(it: Dictionary) -> bool: return int(it["level"]) == low)
-	return fit[randi() % fit.size()]
+	_read_drop_table()
+	if drop_weights.is_empty():
+		var fit := all.filter(func(it: Dictionary) -> bool: return int(it["level"]) <= level + LEVEL_SLACK)
+		if fit.is_empty():
+			var low := 1 << 30
+			for it: Dictionary in all:
+				low = mini(low, int(it["level"]))
+			fit = all.filter(func(it: Dictionary) -> bool: return int(it["level"]) == low)
+		return fit[randi() % fit.size()]
+	var index := int(player.get("class", -1))
+	if index >= 0 and index < heroes.size() and randf() < targeted_class_item_chance:
+		var cls := String(heroes[index]["name"])
+		all = all.filter(func(it: Dictionary) -> bool: return usable_by(int(it.get("type", -1)), cls))
+	var weights: Array = all.map(func(it: Dictionary) -> int: return drop_weight(it, level))
+	var total := 0
+	for w: int in weights:
+		total += w
+	if total <= 0:
+		return {}
+	var roll := randi() % total
+	for i in all.size():
+		roll -= int(weights[i])
+		if roll < 0:
+			return all[i]
+	return {}
 
 
-## A gold amount at `level`: small or large gold of the loot distribution row by their weights.
-func gold(level: int, scale := 1.0, gold_find := 0.0) -> int:
-	var row: Dictionary = {}
-	for r: Dictionary in loot_rows:
-		if int(r["level"]) <= level:
-			row = r
-	if row.is_empty():
-		return maxi(1, int(round(scale * (1.0 + gold_find))))
-	var small := int(row["weight"][1])
-	var large := int(row["weight"][2])
-	var k := 2 if small + large > 0 and randi() % (small + large) >= small else 1
-	var amount := int(row["min"][k]) + randi_range(0, maxi(0, int(row["delta"][k])))
-	return maxi(1, int(round(amount * (scale if scale > 0.0 else 1.0) * (1.0 + gold_find))))
+## The item drop table (GameBalance type 25, Switch slot 0x118, 904-byte rows: the name pair at 0x0,
+## 110 drop weights by level from 0x18, 110 vendor weights after): item name (lower case) -> its drop
+## weights; read on first use.
+const DROP_TABLE_SLOT := 0x118
+const DROP_TABLE_ROW := 904
+const DROP_TABLE_LEVELS := 110
+var drop_table_file := ""
+var drop_weights := {}
+var _drop_table_read := false
+
+
+func _read_drop_table() -> void:
+	if _drop_table_read or g == null or drop_table_file.is_empty():
+		return
+	_drop_table_read = true
+	var b: PackedByteArray = g.call("read", drop_table_file)
+	for row: int in raw_rows(b, DROP_TABLE_SLOT, DROP_TABLE_ROW):
+		var name := raw_name(b, row).to_lower()
+		if name.is_empty():
+			continue
+		var w := PackedInt32Array()
+		for k in DROP_TABLE_LEVELS:
+			w.append(b.decode_s32(row + 0x18 + 4 * k))
+		drop_weights[name] = w
+	var by_name := {}  # the rows found again by the items' names
+	for it: Dictionary in items:
+		var key := String(it.get("name", "")).to_lower()
+		if drop_weights.has(key):
+			by_name[key] = drop_weights[key]
+	drop_weights = by_name
+
+
+## An item's drop table weight at the loot `level` (index level - 1, clamped); 0 when it has no row.
+func drop_weight(it: Dictionary, level: int) -> int:
+	var w: Variant = drop_weights.get(String(it.get("name", "")).to_lower())
+	if w == null:
+		return 0
+	var list: PackedInt32Array = w
+	return maxi(0, list[clampi(level, 1, list.size()) - 1]) if not list.is_empty() else 0
+
+
+## A balance row's name (the pair at the row's start, offset from the 16-byte header), "" when unreadable.
+static func raw_name(b: PackedByteArray, row: int) -> String:
+	if row + 8 > b.size():
+		return ""
+	var at := b.decode_u32(row) + 0x10
+	var n := b.decode_u32(row + 4)
+	if n <= 0 or at + n > b.size():
+		return ""
+	var out := ""
+	for i in n:
+		var c := b[at + i]
+		if c == 0:
+			break
+		if c < 0x20 or c >= 0x7F:
+			return ""
+		out += char(c)
+	return out
+
+
+## A gold amount at the loot `level`: one of the loot distribution row's three (minimum, range) pairs
+## by its three gold weights, minimum plus 0 to the range (1 when the entry ignores the gold ranges);
+## then round(the entry's gold multiplier x whole part of (that x (1 + gold find))). A multiplier of 0
+## or less counts as 1 (ours).
+func gold(level: int, scale := 1.0, gold_find := 0.0, ignore_ranges := false) -> int:
+	var row := loot_row(level)
+	var base := 1
+	if not ignore_ranges and not row.is_empty():
+		var total := 0
+		for k in 3:
+			total += maxi(0, int(row["weight"][k]))
+		var pick := 0
+		if total > 0:
+			var r := randi() % total
+			for k in 3:
+				r -= maxi(0, int(row["weight"][k]))
+				if r < 0:
+					pick = k
+					break
+		base = int(row["min"][pick]) + randi_range(0, maxi(0, int(row["delta"][pick])))
+	return int(round((scale if scale > 0.0 else 1.0) * floorf(base * (1.0 + gold_find))))
 
 
 ## The experience a kill of a monster of `level` gives.

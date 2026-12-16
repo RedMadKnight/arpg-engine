@@ -222,7 +222,7 @@ static func read(id: String) -> Dictionary:
 			levels[c] = int(side["artisans"][c])
 		hero["artisans"] = levels
 	hero["act_reached"] = int(side.get("act_reached", 0))  # the films of the acts played (main.gd)
-	hero["first_kills"] = side.get("first_kills", {})  # the bosses and uniques killed once (main.gd)
+	hero["first_kills"] = side.get("first_kills", {})  # the story bosses killed, "<monster>@<difficulty>" (main.gd)
 	hero["follower"] = String(side.get("follower", ""))  # the follower hired (main.gd FOLLOWERS)
 	hero["follower_gear"] = side.get("follower_gear", {})  # each follower's gear (main.gd follower_gear)
 	hero["explored"] = side.get("explored", {})  # world -> the squares seen, by tile (main.gd minimap)  # the world before this one (a ladder's way back)

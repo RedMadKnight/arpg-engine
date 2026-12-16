@@ -19,6 +19,10 @@ const DEFINITION := {
 	"health_potion_heal_percent": [496, true], "rest_xp_bonus_percent": [516, true],
 	"loot_run_xp_percent": [528, true], "tiered_loot_run_xp_percent": [532, true],
 	"tiered_loot_run_death_delay": [536, true], "tiered_loot_run_death_delay_max": [540, true],
+	# trash to gold, the gold piles' scalar and the label drops' class targeting (flGreyToGoldConversion
+	# Chance, flGoldReductionScalar, flTargetedClassItemChance)
+	"grey_to_gold_chance": [856, true], "gold_reduction_scalar": [860, true],
+	"targeted_class_item_chance": [864, true],
 }
 ## GlobalServerData: name -> [offset, is a float]
 const SERVER := {
@@ -60,7 +64,10 @@ static func read(bytes: PackedByteArray) -> Dictionary:
 	var params: Array = []
 	for d in DIFFICULTY_PARAMS:
 		var p := at + 32 + DIFFICULTY_STRIDE * d
-		params.append({"elite_hp": bytes.decode_float(p + 32), "unique_boss_hp": bytes.decode_float(p + 36)})
+		# and the trash items' chances to turn to gold, white, magic and rare (flTrashItemConvertChance*)
+		params.append({"elite_hp": bytes.decode_float(p + 32), "unique_boss_hp": bytes.decode_float(p + 36),
+				"trash_white": bytes.decode_float(p + 40), "trash_magic": bytes.decode_float(p + 44),
+				"trash_rare": bytes.decode_float(p + 48)})
 	out["difficulty_params"] = params
 	var legendary: Array = []
 	for d in LEGENDARY_MULTIPLIERS:

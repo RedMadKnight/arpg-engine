@@ -7073,23 +7073,48 @@ func _reward(g: Object, piece: Node3D) -> void:
 	var mon := String((g.call("actor_info", String(piece.get_meta("actor", ""))) as Dictionary).get("monster", ""))
 	var m: Dictionary = g.call("monster_info", mon) if not mon.is_empty() and g.call("has", mon) else {}
 	var treasure: Array = m.get("treasure", [])
-	# a boss's or unique's first kill by this hero: its First Kill treasure too (kept with the hero)
-	if rank in [ElitesLib.BOSS, ElitesLib.UNIQUE] and not treasure.is_empty() and not String(treasure[0]).is_empty():
+	# the treasure class: a rare's, a champion's (its light one while others of its pack live), the
+	# normal one for the rest (a rare's minion, a unique, a boss)
+	var which := int(ElitesLib.TREASURE.get(rank, 1))
+	if rank == ElitesLib.CHAMPION and not _last_champion(piece):
+		which = ElitesLib.TREASURE_CHAMPION_LIGHT
+	# a story boss's first kill on this difficulty, in story mode: its First Kill treasure instead
+	# (kept with the hero as "<monster>@<difficulty>"; an older hero's plain entries say no difficulty
+	# and are not counted: ours)
+	if not adventure_mode and _first_kill_boss(mon) and not treasure.is_empty() and not String(treasure[0]).is_empty():
 		var firsts: Dictionary = current_hero.get("first_kills", {})
-		if not firsts.has(mon):
-			firsts[mon] = true
+		var key := "%s@%d" % [mon, difficulty]
+		if not firsts.has(key):
+			firsts[key] = true
 			current_hero["first_kills"] = firsts
-			_drop_treasure(g, String(treasure[0]), piece.position)
+			which = 0
+			if not current_hero.is_empty():
+				_save_hero()
 	if rank in [ElitesLib.BOSS, ElitesLib.UNIQUE]:
 		_viewer_status("%s: killed" % _creature_name(piece))
 	if rank in [ElitesLib.BOSS, ElitesLib.UNIQUE, ElitesLib.CHAMPION, ElitesLib.RARE] and audio != null:
 		audio.call("play_sound", ELITE_KILLED)  # the game's sound for an elite killed
-	var which := int(ElitesLib.TREASURE.get(rank, 1))
 	if treasure.size() <= which or String(treasure[which]).is_empty():
 		which = 1
 	if treasure.size() < 2 or String(treasure[which]).is_empty():
 		return
-	_drop_treasure(g, String(treasure[which]), piece.position)
+	var no_drop := float(_monster_spawns(g, String(piece.get_meta("actor", ""))).get("no_drop_scale", 1.0))
+	_drop_treasure(g, String(treasure[which]), piece.position, no_drop,
+			not (rank in [ElitesLib.CHAMPION, ElitesLib.RARE, ElitesLib.UNIQUE, ElitesLib.BOSS]))
+
+
+## The story bosses whose first kill drops their monster file's First Kill treasure class (the game's
+## list: the Skeleton King, the Butcher, Belial, Azmodan, Diablo, the Wretched Queen, the Spider Queen,
+## Maghda, Zoltun Kulle, Gluttony, the Siegebreaker, Cydaea, Despair, Izual, the Unburied, Malthael,
+## Greed, Adria, Urzael), as words in their monster files' names (ours: the names read as the files').
+const FIRST_KILL_BOSSES := ["skeletonking", "butcher", "belial", "azmodan", "diablo", "wretchedqueen",
+		"spiderqueen", "maghda", "zoltunkulle", "gluttony", "siegebreaker", "mistressofpain", "cydaea",
+		"despair", "izual", "unburied", "malthael", "greed", "adria", "urzael"]
+
+
+func _first_kill_boss(mon: String) -> bool:
+	var name := mon.get_file().get_basename().to_lower()
+	return FIRST_KILL_BOSSES.any(func(w: String) -> bool: return name.contains(w))
 
 
 ## The experience a kill gives the hero, in the game's order: the monster level table's experience at
@@ -7214,7 +7239,10 @@ func _gain_xp(g: Object, amount: int) -> void:
 
 
 ## A treasure class rolled (with the hero's gold find) and dropped around `at` DROP_DELAY later.
-func _drop_treasure(g: Object, tc: String, at: Vector3) -> void:
+## `no_drop`: the monster file's no-drop scale (loot.gd roll); `trash`: a kill that is no elite, unique
+## or boss, whose white, blue and yellow wearables may turn to gold (_trash_gold). Every gold pile is
+## then times the globals' gold reduction scalar (when below 1), one of 0 left out.
+func _drop_treasure(g: Object, tc: String, at: Vector3, no_drop := 1.0, trash := false) -> void:
 	var hard := _difficulty_row()
 	# Magic_Find_Total: the difficulty's (a greater rift's tier's) plus gear and paragon at most 3.0
 	loot.set("magic_find", float(hard.get("magic_find", 0.0)) + minf(float(gear_stats().get("magic_find", 0.0)), 3.0))
@@ -7222,9 +7250,12 @@ func _drop_treasure(g: Object, tc: String, at: Vector3) -> void:
 	loot.set("in_rift", not rift.is_empty() and String(current_hero.get("world", "")) == String(rift.get("world", "")))
 	loot.set("rift_legendary_bonus", float(hard.get("legendary_bonus", 0.0)) if in_greater_rift() else -1.0)
 	loot.set("rift_ancient_chance", float(hard.get("ancient_chance", 0.0)) if in_greater_rift() else -1.0)
-	var found: Array = loot.call("roll", tc, monster_level(),
-			float(hard.get("gold_find", 0.0)) + float(gear_stats().get("gold_find", 0.0))
-			+ (float(shrines.call("gold_find")) if shrines != null else 0.0))  # Fortune
+	# Gold_Find_Total: ((1 + the gear's and paragon's + Fortune's) x (1 + the difficulty's)) - 1; in a
+	# greater rift its tier's added instead
+	var own_find := float(gear_stats().get("gold_find", 0.0)) + (float(shrines.call("gold_find")) if shrines != null else 0.0)
+	var find: float = own_find + float(hard.get("gold_find", 0.0)) if in_greater_rift() \
+			else (1.0 + own_find) * (1.0 + float(hard.get("gold_find", 0.0))) - 1.0
+	var found: Array = loot.call("roll", tc, monster_level(), find, no_drop)
 	if not current_hero.is_empty() and int(loot.get("targeted_legendary")) >= 0:  # smart loot's chance, saved
 		current_hero["targeted_legendary"] = int(loot.get("targeted_legendary"))
 	for d: Dictionary in found:  # a wearable item's quality and affixes rolled (loot.gd enchant)
@@ -7233,9 +7264,37 @@ func _drop_treasure(g: Object, tc: String, at: Vector3) -> void:
 			if int(d["item"].get("quality", 0)) == 3:  # a legendary falls unidentified
 				d["item"] = (d["item"] as Dictionary).duplicate()
 				d["item"]["unidentified"] = 1
+			var worth := _trash_gold(d["item"]) if trash else 0
+			if worth > 0:
+				d.erase("item")
+				d["gold"] = worth
+	var gold_scalar := float(game_globals().get("gold_reduction_scalar", 1.0))
+	for d: Dictionary in found:
+		if d.has("gold") and gold_scalar > 0.0 and gold_scalar < 1.0:
+			d["gold"] = int(round(int(d["gold"]) * gold_scalar))
+	found = found.filter(func(d: Dictionary) -> bool: return not d.has("gold") or int(d["gold"]) > 0)
 	get_tree().create_timer(DROP_DELAY).timeout.connect(func() -> void:
 		for d: Dictionary in found:
 			_drop(g, d, at))
+
+
+## Trash to gold: a white, magic or rare wearable from a kill that is no elite (not legendary, not
+## flagged CannotBeSold, item flag 6) turns into a gold pile worth its Cost, at the globals' chance for
+## the difficulty and its quality (white 0: the grey-to-gold chance); 0 when it stays an item. Ours:
+## wearables stand for the game's list (not a gem, potion, utility, crafting material, plan or ornament).
+const ITEM_CANNOT_BE_SOLD := 1 << 6
+
+
+func _trash_gold(item: Dictionary) -> int:
+	if loot == null or LootLib.is_legendary(item) or not loot.call("wearable", item) \
+			or int(item.get("flags", 0)) & ITEM_CANNOT_BE_SOLD:
+		return 0
+	var params: Dictionary = GlobalsLib.by_difficulty(game_globals().get("difficulty_params", []), difficulty, {})
+	var quality := clampi(int(item.get("quality", 0)), 0, 2)
+	var chance := float(params.get(["trash_white", "trash_magic", "trash_rare"][quality], 0.0))
+	if quality == 0 and chance <= 0.0:
+		chance = float(game_globals().get("grey_to_gold_chance", 0.0))
+	return maxi(0, int(item.get("cost", 0))) if randf() < chance else 0
 
 
 ## The class's own line (`stem` + class + M/F: D_Hero_LevelUp_BarbM), when the game has it.

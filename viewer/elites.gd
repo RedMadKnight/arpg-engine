@@ -46,8 +46,11 @@ const RANK_LIFE := {CHAMPION: 0, RARE: 2, MINION: 4}
 ## rank -> colour of its name, its bar, its light and its minimap dot (ours, as the game's look)
 const COLOURS := {CHAMPION: Color(0.45, 0.62, 1.0), RARE: Color(1.0, 0.88, 0.3), MINION: Color(0.95, 0.85, 0.55),
 		UNIQUE: Color(1.0, 0.6, 0.2), BOSS: Color(1.0, 0.45, 0.15)}
-## rank -> treasure class index of the monster file (first kill, normal, rare, champion, champion minion)
-const TREASURE := {CHAMPION: 3, RARE: 2, MINION: 4}
+## rank -> treasure class index of the monster file (first kill, normal, rare, champion, champion light):
+## a rare's minion, a unique and a boss use the normal one; a champion the champion light one while
+## others of its pack live (main.gd _reward)
+const TREASURE := {CHAMPION: 3, RARE: 2}
+const TREASURE_CHAMPION_LIGHT := 4
 const AFFIX_COUNT := {CHAMPION: 1, RARE: 2}  # ours, for the early levels
 const FAST := "Fast"
 const FAST_SPEED := 1.35  # ours
@@ -164,7 +167,8 @@ static func _sexed(word: String, female: bool) -> String:
 ## count 0x4), and its life by rank (0x28C to 0x2A0: champion, its spread, rare, its spread, minion,
 ## its spread; of the level's life and life spread). {"minion_groups": [{weight, items [{handle, min,
 ## max, spread_min, spread_max}]}], "champion_groups": [{weight, items [{handle, count}]}],
-## "rank_life": [6 floats]}; {} for a short or big-endian file.
+## "rank_life": [6 floats], "no_drop_scale": the power its treasure classes' no-drop chances take
+## (0x3B0)}; {} for a short or big-endian file.
 const MONSTER_HEADER := 0x10
 
 
@@ -188,7 +192,8 @@ static func monster_spawns(b: PackedByteArray) -> Dictionary:
 	var life: Array = []
 	for k in 6:
 		life.append(b.decode_float(r + 0x28C + 4 * k))
-	return {"minion_groups": minions, "champion_groups": champions, "rank_life": life}
+	return {"minion_groups": minions, "champion_groups": champions, "rank_life": life,
+			"no_drop_scale": b.decode_float(r + 0x3B0)}
 
 
 ## The starts of an array's elements of `size` bytes: the pair (offset from the 16-byte header,

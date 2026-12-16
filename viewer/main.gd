@@ -3779,7 +3779,7 @@ func _hero_female() -> bool:
 func attacks_per_second() -> float:
 	var w: Dictionary = equipped.get(3, {})
 	var base := float(w.get("attacks_per_second", 0.0)) if float(w.get("attacks_per_second", 0.0)) > 0.0 else 1.0
-	var bonus := ((shrines.call("attack_speed") if shrines != null else 1.0) - 1.0) \
+	var bonus: float = ((shrines.call("attack_speed") if shrines != null else 1.0) - 1.0) \
 			+ (float(_gem("attack_speed", [], 1.0)) - 1.0) + float(gear_stats().get("attack_speed", 0.0))
 	return clampf(base * maxf(0.1, 1.0 + bonus), 0.01, 5.0)
 

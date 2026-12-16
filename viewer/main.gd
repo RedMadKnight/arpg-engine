@@ -12577,12 +12577,12 @@ func _brain_target(type: int, w: Dictionary, piece: Node3D) -> Dictionary:
 ## (ours), itself left out.
 func _pack_of(piece: Node3D) -> Array:
 	var out: Array = []
-	var pack: Variant = piece.get_meta("pack", null)
+	var pack: Variant = piece.get_meta("pack") if piece.has_meta("pack") else null
 	for w: Dictionary in wanderers:
 		var o: Node3D = w["piece"]
 		if o == piece or not is_instance_valid(o) or o.get_meta("dead", false) or not _foe(o):
 			continue
-		if (pack != null and o.get_meta("pack", null) == pack) \
+		if (pack != null and o.has_meta("pack") and o.get_meta("pack") == pack) \
 				or (pack == null and o.position.distance_to(piece.position) <= PACK_CALL):
 			out.append(o)
 	return out

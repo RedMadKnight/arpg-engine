@@ -19,8 +19,15 @@ static func load_glb(path: String) -> Node3D:
 
 ## A glTF binary held in memory (the native reader's output) as a scene; null when it does not load.
 static func load_glb_buffer(bytes: PackedByteArray) -> Node3D:
+	return scene_of_parsed(parse_glb_buffer(bytes))
+
+
+## A glTF binary parsed but not built: [GLTFDocument, GLTFState], [] when it does not parse. Touches no
+## server (the native reader's files hold no materials or images), so it may run on another thread;
+## scene_of_parsed builds its scene (meshes: on the main thread).
+static func parse_glb_buffer(bytes: PackedByteArray) -> Array:
 	if bytes.is_empty():
-		return null
+		return []
 	if bytes.size() >= 20 and bytes.size() == 20 + bytes.decode_u32(12):
 		# no BIN chunk (optional in glTF: nothing to hold, a skeleton with no tracks); Godot's reader
 		# looks for one anyway and warns, so an empty one is put on
@@ -30,8 +37,13 @@ static func load_glb_buffer(bytes: PackedByteArray) -> Node3D:
 	var doc := GLTFDocument.new()
 	var state := GLTFState.new()
 	if doc.append_from_buffer(bytes, "", state) != OK:
-		return null
-	return _scene_of(doc, state)
+		return []
+	return [doc, state]
+
+
+## The scene of a parse_glb_buffer result, or null.
+static func scene_of_parsed(parsed: Array) -> Node3D:
+	return null if parsed.is_empty() else _scene_of(parsed[0], parsed[1])
 
 
 static func _scene_of(doc: GLTFDocument, state: GLTFState) -> Node3D:

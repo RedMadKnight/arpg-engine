@@ -7370,17 +7370,18 @@ func _ahead_work(i: int) -> void:
 					ahead_lock.lock()
 					ahead["prt:" + String(e[0])] = prt
 					ahead_lock.unlock()
-		# Only data is made here (the files' bytes, infos, decoded images): the meshes and animations
+		# Only data is made here (the files parsed, infos, decoded images): the meshes and animations
 		# are built from them on the main thread. Building them here (GLTF scenes, their meshes) used
 		# the rendering server from several threads at once, which now and then froze the loading of a
-		# world for good or crashed it (a wrong RID).
+		# world for good or crashed it (a wrong RID); parsing the glTF (ModelLoader.parse_glb_buffer)
+		# touches no server.
 		var own: Variant = null
 		if _ahead_claim("glb:" + app):
 			own = _ahead_appearance(h, app, i)
 		for ani: String in anis:  # its standing (and walking) animation, as _bound_animation makes them
 			if ani.is_empty() or not _ahead_claim("ani:%s|%s" % [ani, app]):
 				continue
-			var made: Variant = [h.call("animation_glb", ani, app), h.call("animation_info", ani)]
+			var made: Variant = [ModelLoader.parse_glb_buffer(h.call("animation_glb", ani, app)), h.call("animation_info", ani)]
 			ahead_lock.lock()
 			ahead["ani:%s|%s" % [ani, app]] = made
 			ahead_lock.unlock()
@@ -7392,15 +7393,26 @@ func _ahead_work(i: int) -> void:
 
 ## A helper's reading of an appearance: its info and textures published at once, the bytes of its
 ## mesh returned (published by the caller, built into a scene on the main thread).
-func _ahead_appearance(h: Object, app: String, _i: int) -> PackedByteArray:
+func _ahead_appearance(h: Object, app: String, _i: int) -> Array:
 	ahead_lock.lock()
 	ahead["info:" + app] = AHEAD_BUSY
 	ahead_lock.unlock()
-	var scene: PackedByteArray = h.call("appearance_glb", app, false)
+	var scene := ModelLoader.parse_glb_buffer(h.call("appearance_glb", app, false))
 	var info: Dictionary = h.call("appearance_info", app)
 	ahead_lock.lock()
 	ahead["info:" + app] = info
 	ahead_lock.unlock()
+	var lightmaps := {}  # their texture_info too (its lightmap_v_scale, _lightmapped_material)
+	for part: Dictionary in info.get("parts", []):
+		for look_slots: Variant in part.get("slots", []):
+			if look_slots is Dictionary and (look_slots as Dictionary).has(LIGHTMAP_SLOT):
+				lightmaps[String(look_slots[LIGHTMAP_SLOT])] = true
+	for name: String in lightmaps:
+		if _ahead_claim("tinfo:" + name):
+			var tinfo: Dictionary = h.call("texture_info", name) if h.call("has", name) else {}
+			ahead_lock.lock()
+			ahead["tinfo:" + name] = tinfo
+			ahead_lock.unlock()
 	for name: String in _textures_of(info):
 		if not _ahead_claim("tex:" + name):
 			continue
@@ -11206,7 +11218,8 @@ func _bound_animation(g: Object, piece: Node3D, app: String, ani: String) -> Ani
 	var ready: Variant = _ahead_take("ani:%s|%s" % [ani, app])
 	if skeletons.is_empty():
 		return null
-	var source: Node3D = ModelLoader.load_glb_buffer(ready[0] if ready is Array else g.call("animation_glb", ani, app))
+	var source: Node3D = ModelLoader.scene_of_parsed(ready[0]) if ready is Array \
+			else ModelLoader.load_glb_buffer(g.call("animation_glb", ani, app))
 	if source == null:
 		return null
 	var animations: Dictionary = ModelLoader.bind_animations_from(source, piece, skeletons[0])["animations"]  # frees source
@@ -14297,7 +14310,10 @@ func _lightmapped_material(g: Object, texture: Texture2D, lightmap_name: String,
 	if lightmap == null:
 		return null
 	if not lightmap_scales.has(lightmap_name):
-		var scale := float((g.call("texture_info", lightmap_name) as Dictionary).get("lightmap_v_scale", 0.0))
+		var read: Variant = _ahead_take("tinfo:" + lightmap_name)  # a helper's reading, else read here
+		var tinfo: Dictionary = read if read is Dictionary and not (read as Dictionary).is_empty() \
+				else g.call("texture_info", lightmap_name)
+		var scale := float(tinfo.get("lightmap_v_scale", 0.0))
 		lightmap_scales[lightmap_name] = scale if scale != 0.0 else 1.0  # d3sno Draw.uv2: 0 means 1
 	var m := ShaderMaterial.new()
 	m.shader = LIGHTMAPPED_FOLIAGE_SHADER if foliage and see_through else (
@@ -14637,7 +14653,8 @@ func _attach(hardpoint: String, actor_handle: int, actor_name: String) -> void:
 ## look 0 when none matches): parts not drawn in it hidden, the rest textured. null when unreadable.
 func _native_dressed(g: Object, app: String, looks: Array, alpha := false, armour := -1, hair := -1) -> Node3D:
 	var made: Variant = _ahead_take("glb:" + app)
-	var scene: Node3D = ModelLoader.load_glb_buffer(made if made is PackedByteArray else g.call("appearance_glb", app, false))
+	var scene: Node3D = ModelLoader.scene_of_parsed(made) if made is Array \
+			else ModelLoader.load_glb_buffer(g.call("appearance_glb", app, false))
 	if scene == null:
 		return null
 	var ready_info: Variant = _ahead_take("info:" + app)

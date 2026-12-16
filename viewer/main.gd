@@ -60,10 +60,8 @@ var physics: Physics            # what the game leaves to its physics (falls, br
 var world_anims := {}           # "appearance|animation" -> AnimationLibrary bound to that mesh (null: none)
 var world_players: Array[AnimationPlayer] = []  # the animated actors of the world shown
 var world_bound := {}           # "appearance|animation" -> Animation bound to that mesh (null: none)
-var wanderers: Array = []       # [{piece, player, home, path, rest, area, scale}] (see _step_wanderers)
-const WANDER_SPEED := 7.0       # game units per second when the walk names no speed, and how far
-                                # from home (our own choices)
-const WANDER_REACH := 6         # squares
+var wanderers: Array = []       # [{piece, player, home, path, rest, area, scale, wander_at}] (see _step_wanderers)
+const WANDER_SPEED := 7.0       # game units per second when the walk names no speed (our own choice)
 const ACTOR_MONSTER := 1        # eType values (d3sno actor_kind)
 const BODY_RADIUS := 1.1        # game units: two characters keep twice this apart (our own choice)
 const BLEND_TIME := 0.25        # seconds of cross-fade between standing and walking
@@ -12409,6 +12407,7 @@ func _off_ground_waits(w: Dictionary, piece: Node3D) -> bool:
 			w.erase("rooted")
 			w.erase("ground_rooted")
 		w["home"] = piece.position
+		w.erase("wander_at")
 		w["area"] = walk_map.component[key]
 		return false
 	if not piece.get_meta("script_ai", false):
@@ -12419,9 +12418,8 @@ func _off_ground_waits(w: Dictionary, piece: Node3D) -> bool:
 	return false
 
 
-## The wanderers near the camera rest a few seconds, then walk to a random walkable square of their
-## area within WANDER_REACH squares of home, playing their walk animation and turned along the way
-## (the model's +x forward). Our own behaviour, not the game's AI.
+## The wanderers near the camera rest, then walk a step about their wander centre (_wander: the actor's
+## wander tags), playing their walk animation and turned along the way (the model's +x forward).
 const SLEEP_FAR := 130.0  # game units from the hero beyond which a wanderer sleeps (ours)
 const WAKE_NEAR := 110.0  # and within which it wakes again
 func _step_wanderers(delta: float) -> void:
@@ -12445,6 +12443,11 @@ func _step_wanderers(delta: float) -> void:
 			continue
 		if not piece.is_visible_in_tree():
 			continue  # hidden (another mode's copy, one a script has not enabled yet): it does nothing
+		if float(piece.get_meta("feared_until", -INF)) > now:
+			w["feared"] = true
+		elif w.has("feared"):  # a fear ended: its wander centre moves to where it stands
+			w.erase("feared")
+			w["wander_at"] = piece.position
 		if w.get("off_ground", false) and _off_ground_waits(w, piece):
 			continue
 		if float(piece.get_meta("stunned_until", -INF)) > _now():
@@ -12486,26 +12489,9 @@ func _step_wanderers(delta: float) -> void:
 			piece.basis = Basis(Vector3(0, 0, 1), yaw).scaled(Vector3(s, s, s))
 			w["rest"] = 1.0 + randf() * 2.0  # once it leaves, a short pause before wandering on
 			continue
-		if path.is_empty():
-			if w.get("stay", false):  # a script put it here (Cain after his jump): it stands
-				continue
-			w["rest"] -= delta
-			if w["rest"] > 0.0:
-				continue
-			w["rest"] = 2.0 + randf() * 4.0
-			var home: Vector3 = w["home"]
-			for attempt in 8:
-				var to := home + Vector3(randf_range(-1, 1), randf_range(-1, 1), 0) * WANDER_REACH * walk_map.square
-				var key: Vector2i = walk_map.cell_of(to)
-				if walk_map.heights.has(key) and walk_map.component[key] == w["area"]:
-					path = walk_map.find_path(piece.position, walk_map.centre_of(key))
-					break
-			if path.size() > 1:
-				path.remove_at(0)
-				w["path"] = path
-				player.play(&"walk", BLEND_TIME)
+		if w.get("stay", false) and path.is_empty():  # a script put it here (Cain after his jump): it stands
 			continue
-		_advance(w, piece, player, _move_speed(player, WANDER_SPEED) * float(w["scale"]) * delta)
+		_wander(w, piece, player, delta)
 
 
 ## A wanderer far from the hero (SLEEP_FAR) sleeps: its animation player stops processing and it
@@ -12722,6 +12708,7 @@ func _step_follower(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta
 func _arrived(w: Dictionary, piece: Node3D) -> void:
 	piece.remove_meta("go_to")
 	w["home"] = piece.position
+	w.erase("wander_at")  # its wander centre is home again
 	w["stay"] = true
 	if walk_map != null and not walk_map.is_empty():
 		var key: Vector2i = walk_map.nearest_walkable(piece.position, 2)
@@ -13323,28 +13310,104 @@ func _brain_summon(w: Dictionary, piece: Node3D, player: AnimationPlayer, to_her
 						other["hunting"] = true)
 
 
-## A wanderer's walk about home: rest a few seconds, then walk to a random walkable square of its area
-## within WANDER_REACH squares of home.
+## A wanderer's walk about its wander centre (w "wander_at": its spawn place, moved to where it stands
+## when it loses its target or a fear ends: no leash, no walk back; _wander_spec): it rests
+## idle timer min + random(0..delta) ticks, then walks one step:
+## - with no max angle, to a random point at random(radius min, radius) in a random direction from
+##   the centre, the step's length (from where it stands) clamped into [min distance, max distance];
+## - with a max angle, along its facing turned by random(-max/2, +max), bent back toward the centre
+##   the further it stands from it (at the wander radius straight back; the blend ours), a step of
+##   random(min distance, min(2 × radius, max distance)).
+## A wander radius of 0: it only stands. A rare's minion on a minion's wander (Brain Action Type 18)
+## wanders about its leader, within the max distance (ours: the same rules round the leader).
+## The goal is the nearest walkable square of its area (8 tries); walked with its walk animation.
+const BRAIN_MINION_WANDER := 18
 func _wander(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float) -> void:
 	var path: PackedVector3Array = w["path"]
-	if path.is_empty():
-		w["rest"] -= delta
-		if w["rest"] > 0.0:
-			return
-		w["rest"] = 2.0 + randf() * 4.0
-		var home: Vector3 = w["home"]
-		for attempt in 8:
-			var to := home + Vector3(randf_range(-1, 1), randf_range(-1, 1), 0) * WANDER_REACH * walk_map.square
-			var key: Vector2i = walk_map.cell_of(to)
-			if walk_map.heights.has(key) and walk_map.component[key] == w["area"]:
-				path = walk_map.find_path(piece.position, walk_map.centre_of(key))
-				break
-		if path.size() > 1:
-			path.remove_at(0)
-			w["path"] = path
-			player.play(&"walk", BLEND_TIME)
+	if not path.is_empty():
+		_advance(w, piece, player, _move_speed(player, WANDER_SPEED) * float(w["scale"]) * delta)
 		return
-	_advance(w, piece, player, _move_speed(player, WANDER_SPEED) * float(w["scale"]) * delta)
+	w["rest"] = float(w.get("rest", 0.0)) - delta
+	if float(w["rest"]) > 0.0 or walk_map == null or walk_map.is_empty():
+		return
+	var spec := _wander_spec(piece)
+	w["rest"] = (float(spec[0]) + randf() * float(spec[1])) / 60.0
+	var radius := float(spec[3])
+	if radius <= 0.0:
+		return
+	var centre: Vector3 = w.get("wander_at", w["home"])
+	var leader := _wander_leader(w, piece)
+	if leader != null:
+		centre = leader.position
+		radius = minf(radius, float(spec[5]))
+	var here := Vector2(piece.position.x, piece.position.y)
+	var mid := Vector2(centre.x, centre.y)
+	for attempt in 8:
+		var goal: Vector2
+		if float(spec[6]) != 0.0:
+			var turn := randf_range(-0.5 * float(spec[6]), float(spec[6]))
+			var dir := Vector2(piece.basis.x.x, piece.basis.x.y).normalized().rotated(turn)
+			var out := here - mid
+			if out.length() > 0.001:
+				var back := clampf(out.length() / radius, 0.0, 1.0)
+				dir = dir.lerp(-out.normalized(), back).normalized() if dir.dot(out) > 0.0 else dir
+			goal = here + dir * randf_range(float(spec[4]), minf(2.0 * radius, float(spec[5])))
+		else:
+			goal = mid + Vector2.RIGHT.rotated(randf() * TAU) * randf_range(minf(float(spec[2]), radius), radius)
+			var step := goal - here
+			if step.length() > 0.001:
+				goal = here + step.normalized() * clampf(step.length(), float(spec[4]), float(spec[5]))
+		var key: Vector2i = walk_map.cell_of(Vector3(goal.x, goal.y, piece.position.z))
+		if walk_map.heights.has(key) and walk_map.component[key] == w["area"]:
+			path = walk_map.find_path(piece.position, walk_map.centre_of(key))
+			break
+	if path.size() > 1:
+		path.remove_at(0)
+		w["path"] = path
+		player.play(&"walk", BLEND_TIME)
+
+
+## A wandering actor's numbers from its actor tags, once per actor: [idle timer min (0x10110, ticks,
+## default 79), its delta (0x10111, 199), wander radius min (0x10100, 0), wander radius (0x10112, 15),
+## min distance (0x1014A, 0), max distance (0x1014B, 1000), max angle (0x10149, degrees, 0;
+## kept in radians)].
+const TAG_WANDER_IDLE_MIN := 0x10110
+const TAG_WANDER_IDLE_DELTA := 0x10111
+const TAG_WANDER_RADIUS_MIN := 0x10100
+const TAG_WANDER_RADIUS := 0x10112
+const TAG_WANDER_MIN_DISTANCE := 0x1014A
+const TAG_WANDER_MAX_DISTANCE := 0x1014B
+const TAG_WANDER_MAX_ANGLE := 0x10149
+var wander_specs := {}
+func _wander_spec(piece: Node3D) -> Array:
+	var actor := String(piece.get_meta("actor", ""))
+	if not wander_specs.has(actor):
+		var g := _native_game()
+		var info: Dictionary = g.call("actor_info", actor) if g != null and not actor.is_empty() and g.call("has", actor) else {}
+		var tags: Dictionary = info.get("tags", {})
+		wander_specs[actor] = [maxf(float(tags.get(TAG_WANDER_IDLE_MIN, 79)), 0.0),
+				maxf(float(tags.get(TAG_WANDER_IDLE_DELTA, 199)), 0.0),
+				maxf(float(tags.get(TAG_WANDER_RADIUS_MIN, 0.0)), 0.0),
+				maxf(float(tags.get(TAG_WANDER_RADIUS, 15.0)), 0.0),
+				maxf(float(tags.get(TAG_WANDER_MIN_DISTANCE, 0.0)), 0.0),
+				maxf(float(tags.get(TAG_WANDER_MAX_DISTANCE, 1000.0)), 0.0),
+				deg_to_rad(float(tags.get(TAG_WANDER_MAX_ANGLE, 0.0)))]
+	return wander_specs[actor]
+
+
+## A minion on its brain's minion wander (Brain Action Type 18): its living rare (the same spawn
+## group), else null.
+func _wander_leader(w: Dictionary, piece: Node3D) -> Node3D:
+	if _rank(piece) != ElitesLib.MINION or not piece.has_meta("spawn_group") or String(w.get("power", "")).is_empty():
+		return null
+	if int(BrainsLib.power_spec(_native_game(), String(w["power"]))["action"]) != BRAIN_MINION_WANDER:
+		return null
+	for o: Dictionary in wanderers:
+		var p: Node3D = o["piece"]
+		if is_instance_valid(p) and not p.get_meta("dead", false) and _rank(p) == ElitesLib.RARE \
+				and p.has_meta("spawn_group") and p.get_meta("spawn_group") == piece.get_meta("spawn_group"):
+			return p
+	return null
 
 
 ## Moves a wanderer `left` game units along its path, turned the way it goes; stops (and rests a
@@ -13449,6 +13512,8 @@ func _hunts(w: Dictionary, piece: Node3D) -> bool:
 	if not hunting:
 		w.erase("forced")
 		w.erase("aware_seen")
+		if was:  # no leash: it wanders on about where its fight ended
+			w["wander_at"] = piece.position
 	return hunting
 
 

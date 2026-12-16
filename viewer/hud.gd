@@ -769,3 +769,95 @@ func _process(_delta: float) -> void:
 
 func set_portal_icon(icon: Texture2D) -> void:
 	portal_button.icon = icon
+
+
+## Floating health bars over actors (braki 83; main.gd _health_bars says which): up to 256 slots, handed
+## out again from the first each frame in the order given, the rest hidden. A slot's bar is the
+## foreground picture (HEALTH_BAR_FRIEND over a friend, HEALTH_BAR_FOE over a foe) at its frame's size,
+## the same picture darkened under it (ours: the template's back is not read), its centre on the
+## actor's point; its text (font size 16) centred on the point, its bottom edge HEALTH_TEXT_LIFT above.
+const HEALTH_BAR_FRIEND := "UI:PartyHealthBar4"
+const HEALTH_BAR_FOE := "UI:PartyHealthBar2"
+const HEALTH_TEXT_LIFT := 10.0
+const HEALTH_BAR_SIZE := Vector2(60, 8)  # without the game's pictures (ours)
+var health_layer: Control = null
+var health_slots: Array = []   # [TextureProgressBar, Label]
+var health_pictures := {}      # friendly -> the game's picture, once found
+var health_plain: Texture2D = null  # ours, without the game's pictures
+
+
+## The bars this frame: [screen point, fill 0..1, friendly, bar shown, text ("": none)] each.
+func set_health_bars(bars: Array) -> void:
+	if health_layer == null:
+		health_layer = Control.new()
+		health_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		health_layer.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		add_child(health_layer)
+		move_child(health_layer, 0)  # under the hero's bar
+	for i in bars.size():
+		if i >= health_slots.size():
+			health_slots.append(_health_slot())
+		var b: Array = bars[i]
+		var bar: TextureProgressBar = health_slots[i][0]
+		var label: Label = health_slots[i][1]
+		var at: Vector2 = b[0]
+		bar.visible = bool(b[3])
+		if bar.visible:
+			_health_look(bar, bool(b[2]))
+			bar.value = clampf(float(b[1]), 0.0, 1.0)
+			bar.position = at - bar.size / 2.0
+		var text := String(b[4])
+		label.visible = not text.is_empty()
+		if label.visible:
+			label.text = text
+			label.reset_size()
+			label.position = Vector2(at.x - label.size.x / 2.0, at.y - HEALTH_TEXT_LIFT - label.size.y)
+	for i in range(bars.size(), health_slots.size()):
+		(health_slots[i][0] as Control).visible = false
+		(health_slots[i][1] as Control).visible = false
+
+
+func _health_slot() -> Array:
+	var bar := TextureProgressBar.new()
+	bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	bar.min_value = 0.0
+	bar.max_value = 1.0
+	bar.step = 0.0
+	bar.tint_under = Color(0.18, 0.18, 0.18, 0.85)  # ours
+	bar.visible = false
+	health_layer.add_child(bar)
+	var label := Label.new()
+	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	label.add_theme_font_size_override("font_size", 16)
+	label.add_theme_color_override("font_outline_color", Color.BLACK)
+	label.add_theme_constant_override("outline_size", 4)
+	label.visible = false
+	health_layer.add_child(label)
+	return [bar, label]
+
+
+## A slot's pictures: the game's for a friend or a foe, sized to its frame; else ours, tinted.
+func _health_look(bar: TextureProgressBar, friendly: bool) -> void:
+	if not health_pictures.has(friendly):
+		var found: Texture2D = UiDialogLib.frame(HEALTH_BAR_FRIEND if friendly else HEALTH_BAR_FOE)
+		if found != null:
+			health_pictures[friendly] = found
+	var picture: Texture2D = health_pictures.get(friendly, null)
+	if picture != null:
+		if bar.texture_progress != picture:
+			bar.texture_progress = picture
+			bar.texture_under = picture
+			bar.nine_patch_stretch = false
+			bar.tint_progress = Color.WHITE
+			bar.size = picture.get_size()
+		return
+	if health_plain == null:
+		var img := Image.create(1, 1, false, Image.FORMAT_RGBA8)
+		img.fill(Color.WHITE)
+		health_plain = ImageTexture.create_from_image(img)
+	if bar.texture_progress != health_plain:
+		bar.texture_progress = health_plain
+		bar.texture_under = health_plain
+		bar.nine_patch_stretch = true
+		bar.size = HEALTH_BAR_SIZE
+	bar.tint_progress = Color(0.2, 0.75, 0.2) if friendly else Color(0.8, 0.1, 0.08)  # ours

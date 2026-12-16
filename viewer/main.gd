@@ -525,6 +525,7 @@ func _process(_delta: float) -> void:
 	_populate()
 	_watch_boss(_delta)
 	_target_bar()
+	_health_bars()
 	_menu_music()
 	_check_ways()
 	_check_waypoints()
@@ -3540,6 +3541,8 @@ func _on_setting_changed(key: String, value: Variant) -> void:
 			talk.subtitles = bool(value)
 		"damage_numbers", "crit_numbers", "heal_numbers", "defensive_numbers", "long_numbers":
 			float_options.clear()  # read again at the next number
+		"monster_health_bars", "player_health_bars", "player_names", "health_bar_numbers":
+			health_bar_options.clear()  # read again at the next frame
 		"low_fx":
 			if particles_box != null and is_instance_valid(particles_box):
 				particles_box.button_pressed = not bool(value)
@@ -10255,6 +10258,109 @@ func _target_bar() -> void:
 			else ElitesLib.COLOURS.get(rank, Color.WHITE)
 	hud.set_target(_creature_name(piece), maxf(life, top * BAR_MIN), top, colour, _bar_line(piece, rank),
 			rank == ElitesLib.BOSS, rank, String(BAR_FRAMES.get(rank, "special")))
+
+
+## Floating health bars over actors (braki 83): the console's Gameplay options "Monster Health Bars"
+## (monster_health_bars), "Player Health Bars" (player_health_bars) and "Player Names" (player_names),
+## all off by default; the numbers on the bars (health_bar_numbers) are a fourth preference, off, with
+## no checkbox. Each frame, in this order (hud.gd set_health_bars hands the slots out so): every hostile
+## monster (_foe: alive, hostile), shown, in line of sight (_in_sight), its life above 0; then the hero
+## when not hidden, its bar with player bars on, its name with player names on (the hero's name: the
+## account's is not ours). The hero's pets with the console flag "show health bar with owner": none of
+## the engine's. The point: the actor's hp_aura hardpoint, else its place raised by its collision
+## cylinder's height + 1; off screen, no bar. Fill: current / maximum life. Text: the name, then with
+## the numbers "(current / maximum)", thousands grouped (by commas: ours), the current at least 1.
+const HEALTH_BAR_OPTIONS := {"monster_health_bars": false, "player_health_bars": false, "player_names": false,
+		"health_bar_numbers": false}
+const HEALTH_BAR_MOST := 256
+const HEALTH_LIFE_LEAST := 0.000001
+var health_bar_options := {}   # option -> on, read once (cleared when one changes)
+var bar_heights := {}          # actor -> its collision cylinder's height (actor_info), read once
+
+
+func _health_bars() -> void:
+	if hud == null:
+		return
+	if health_bar_options.is_empty():
+		for k: String in HEALTH_BAR_OPTIONS:
+			health_bar_options[k] = bool(_setting(k, HEALTH_BAR_OPTIONS[k]))
+	var bars: Array = []
+	var monsters := bool(health_bar_options["monster_health_bars"])
+	var players := bool(health_bar_options["player_health_bars"])
+	var names := bool(health_bar_options["player_names"])
+	var numbers := bool(health_bar_options["health_bar_numbers"])
+	var hero := walker != null and is_instance_valid(walker) and walker.is_inside_tree() and camera != null
+	if hero and monsters:
+		for p: Variant in world_actors:
+			if bars.size() >= HEALTH_BAR_MOST:
+				break
+			if not is_instance_valid(p):
+				continue
+			var piece := p as Node3D
+			if piece == walker or not piece.is_inside_tree() or not piece.is_visible_in_tree() or not _foe(piece):
+				continue
+			var top := _life_top(piece)
+			var now_life := float(piece.get_meta("life")) if piece.has_meta("life") else top
+			if now_life < HEALTH_LIFE_LEAST or top <= 0.0:
+				continue
+			var at: Variant = _health_point(piece)
+			if at == null or not _in_sight(piece):
+				continue
+			bars.append([at, now_life / top, false, true, _health_numbers(now_life, top) if numbers else ""])
+	if hero and (players or names) and _now() >= hero_hidden_until and life >= HEALTH_LIFE_LEAST:
+		var at: Variant = _health_point(walker)
+		if at != null:
+			var said := PackedStringArray()
+			if names:
+				said.append(String(current_hero.get("name", "")))
+			if numbers and players:
+				said.append(_health_numbers(life, life_max))
+			bars.append([at, life / life_max if life_max > 0.0 else 0.0, true, players,
+					" ".join(said).strip_edges()])
+	hud.call("set_health_bars", bars)
+
+
+## Where an actor's floating bar is centred on the screen (null: off the screen or behind the camera).
+func _health_point(piece: Node3D) -> Variant:
+	var app := String(hero_info.get("appearance", "")) if piece == walker else String(piece.get_meta("app", ""))
+	var g := _native_game()
+	var world := Vector3.ZERO
+	var aura := false
+	if not app.is_empty() and g != null and (app_hardpoints.has(app) or bool(g.call("has", app))):
+		var local := _hardpoint_position(g, app, AURA_HARDPOINT)
+		if (app_hardpoints[app] as Dictionary).has(AURA_HARDPOINT):
+			world = piece.to_global(local)
+			aura = true
+	if not aura:
+		var height := FLOAT_NO_AURA - 1.0  # (no actor read: ours)
+		if piece == walker:
+			height = float(hero_info.get("cylinder_height", height))
+		else:
+			var actor := String(piece.get_meta("actor", ""))
+			if not bar_heights.has(actor):
+				bar_heights[actor] = float((g.call("actor_info", actor) as Dictionary).get("cylinder_height", height)) \
+						if g != null and not actor.is_empty() else height
+			height = float(bar_heights[actor])
+		world = piece.to_global(Vector3(0, 0, height + 1.0))
+	if camera.is_position_behind(world):
+		return null
+	var at := camera.unproject_position(world)
+	if not get_viewport().get_visible_rect().has_point(at):
+		return null
+	return at
+
+
+## "(current / maximum)" with the thousands grouped, the current at least 1.
+static func _health_numbers(now_life: float, top: float) -> String:
+	var parts: Array = []
+	for v: int in [maxi(1, int(now_life)), int(top)]:
+		var digits := "%d" % v
+		var out := ""
+		while digits.length() > 3:
+			out = "," + digits.right(3) + out
+			digits = digits.left(-3)
+		parts.append(digits + out)
+	return "(%s / %s)" % parts
 
 
 func _bar_worthy(piece: Node3D) -> bool:

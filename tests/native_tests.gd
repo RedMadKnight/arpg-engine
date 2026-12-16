@@ -251,6 +251,8 @@ func _check_animation(game: RefCounted) -> void:
 	var locales: PackedStringArray = load("res://viewer/main.gd")._name_locales(game, "TA_Names")
 	check(locales == PackedStringArray(["enUS"]), "the locales a string list comes in: " + str(locales))
 	var main_script = load("res://viewer/main.gd")
+	check(main_script._health_numbers(1234.6, 1234567.0) == "(1,234 / 1,234,567)" and main_script._health_numbers(0.4, 50.0) == "(1 / 50)",
+			"a floating health bar's numbers: thousands grouped, the current at least 1")
 	check(main_script._designer_only({"type": 2, "gizmo_type": 28}) and main_script._designer_only({"type": 2, "gizmo_type": 44})
 			and main_script._designer_only({"type": 9}) and main_script._designer_only({"type": 4})
 			and main_script._designer_only({"type": 4, "appearance": "Appearance\\MarkerLocation.app"})

@@ -6,7 +6,10 @@
 ## its attributes' formulas once per point; the class bonuses (PlayerClass) show only for that class.
 ## Kept in user://paragon.json beside the heroes folder (ours: the game keeps it on its servers).
 ## Two bonuses read the game's formula table, which the engine does not read: Life Regeneration and
-## Life per Hit run to 0 and are left out of the choices.
+## Life per Hit run to 0 and are left out of the choices (their PointsMax still counts in their
+## category's most). A category takes at most the sum of its bonuses' PointsMax; the points a full
+## offense, defense or utility category cannot take go to core (itself held to its own sum). Taking
+## back a category's points costs the globals' nParagonCategoryResetCost in gold (reset_gold).
 extends RefCounted
 
 const HeroesLib := preload("res://viewer/heroes.gd")
@@ -28,6 +31,8 @@ const WORDS := {"strength": "Strength", "dexterity": "Dexterity", "intelligence"
 const CLASS_KEYS := ["demonhunter", "barbarian", "wizard", "witchdoctor", "monk", "crusader", "necro"]
 
 var bonuses: Array = []          # {name, category, index, class, max, stat, per_point}
+var category_max: Array = []     # every bonus row's [category, class, PointsMax], the left out ones too
+var reset_gold := 0              # gold to take back a category's points (globals' nParagonCategoryResetCost)
 var xp_table := PackedInt64Array()
 var data := {}                   # "normal" / "hardcore" -> {level, xp, spent: {bonus name: points}}
 var file_override := ""          # the tests' file
@@ -36,10 +41,12 @@ var file_override := ""          # the tests' file
 ## The paragon bonuses and the paragon experience table of the game.
 func read_game(g: Object) -> void:
 	bonuses.clear()
+	category_max.clear()
 	if g == null:
 		return
 	var path := "GameBalance" + char(92)
 	for b: Dictionary in (g.call("balance_info", path + "ParagonBonuses.gam") as Dictionary).get("paragon", []):
+		category_max.append([int(b["category"]), int(b["player_class"]), int(b["points_max"])])
 		var attrs: Array = b.get("attributes", [])
 		if attrs.is_empty():
 			continue
@@ -66,6 +73,33 @@ static func class_of(actor: String) -> int:
 ## giving its point to the next category in turn, core first.
 static func points_in(level: int, category: int) -> int:
 	return level / 4 + (1 if level % 4 > category else 0)
+
+
+## The most points `category` can hold for a hero of the class: the sum of its bonuses' PointsMax
+## (the class's own and the shared ones); -1 (no most) before the table is read.
+func category_cap(category: int, class_index: int) -> int:
+	if category_max.is_empty():
+		return -1
+	var n := 0
+	for row: Array in category_max:
+		if int(row[0]) == category and (int(row[1]) == -1 or int(row[1]) == class_index):
+			n += int(row[2])
+	return n
+
+
+## The points `level` paragon levels give `category` for a hero of the class: points_in held to the
+## category's most, with what full offense, defense and utility categories cannot take put in core.
+func points_for(level: int, category: int, class_index: int) -> int:
+	if category != 0:
+		var cap := category_cap(category, class_index)
+		return points_in(level, category) if cap < 0 else mini(points_in(level, category), cap)
+	var n := points_in(level, 0)
+	for c in range(1, 4):
+		var cap := category_cap(c, class_index)
+		if cap >= 0:
+			n += maxi(0, points_in(level, c) - cap)
+	var core_cap := category_cap(0, class_index)
+	return n if core_cap < 0 else mini(n, core_cap)
 
 
 func account(hardcore: bool) -> Dictionary:
@@ -118,7 +152,7 @@ func spent_in(hardcore: bool, category: int, class_index: int) -> int:
 
 
 func free_points(hardcore: bool, category: int, class_index: int) -> int:
-	return points_in(level(hardcore), category) - spent_in(hardcore, category, class_index)
+	return points_for(level(hardcore), category, class_index) - spent_in(hardcore, category, class_index)
 
 
 ## Puts up to `count` free points in a bonus (fewer at its most): how many went in.
@@ -135,7 +169,8 @@ func spend(hardcore: bool, name: String, class_index: int, count := 1) -> int:
 	return 0
 
 
-## Takes back the points of a category (the game asks gold for it; ours is free).
+## Takes back the points of a category (the gold, reset_gold, is taken by the caller: main.gd
+## paragon_reset).
 func reset(hardcore: bool, category: int) -> void:
 	var s: Dictionary = account(hardcore)["spent"]
 	for b: Dictionary in bonuses:

@@ -6997,11 +6997,13 @@ func _hero_progress(g: Object, full: bool) -> void:
 	if _bonus_game != g:  # the paragon and set tables, the account's paragon and cube files
 		_bonus_game = g
 		paragon.read_game(g)
+		paragon.set("reset_gold", maxi(0, int(game_globals().get("paragon_reset_cost", 0))))
 		paragon.load_file()
 		set_bonuses.read_game(g, name_locale)
 		legendary_powers.read_game(g, name_locale)
 		cube_panel.call("load_file")
-	_paragon_stats = paragon.stats(hero_hardcore(), paragon_class()) if hero_level >= top_level() else {}
+	# the account's paragon points count at any hero level (the game's paragon buff has no level test)
+	_paragon_stats = paragon.stats(hero_hardcore(), paragon_class())
 	hero_stats = loot.call("hero_stats", player_choice, hero_level, attribute_bonus(true))
 	var cls: Dictionary = loot.call("hero_class", player_choice)
 	loot.set("rift_best", int(current_hero.get("rift_best", 0)))  # primal ancients from its tier on
@@ -7194,16 +7196,19 @@ func _gain_xp(g: Object, amount: int) -> void:
 			_status("%s %d" % [_paragon_word(), paragon.level(hero_hardcore())])
 			paragon_changed()
 	if gained > 0:
-		_hero_progress(g, true)
+		# the game's level-up: the attributes of the rows reached, every skill's cooldown reset, the
+		# effect (alive only), the new skills; then, alive, life and resource refilled
+		_hero_progress(g, not hero_dead)
+		skill_ready.clear()
 		_unlock_skills(hero_level - gained)
 		_viewer_status("level %d: %s" % [hero_level, ", ".join(["strength %d" % int(hero_stats.get("strength", 0)),
 				"dexterity %d" % int(hero_stats.get("dexterity", 0)), "intelligence %d" % int(hero_stats.get("intelligence", 0)),
 				"vitality %d" % int(hero_stats.get("vitality", 0)), "life %d" % int(life_max)])])
 		_hero_line("D_Hero_LevelUp_")
-		_level_up_effect()
+		if not hero_dead:
+			_level_up_effect()
+			resource = _resource_top()
 		_gem("leveled", [], null)
-		if unspent_points() > 0:
-			_status("%s: %d (P)" % [_word("Primary Attributes"), unspent_points()])
 		if attributes_panel != null:
 			attributes_panel.call("refresh")
 	else:
@@ -9845,16 +9850,15 @@ var potion_drunk := 0  # when the last potion was drunk (ticks ms), 0 never
 
 const AttributesLib := preload("res://viewer/attributes_panel.gd")
 var attributes_panel: PanelContainer = null
-var spent_points := {}  # attribute name -> points the player put in it (saved with the hero)
-## Points to spend a level gained (ours: the game raises the attributes by itself, which stays).
-const STAT_POINTS_PER_LEVEL := 5
+## Points an older engine let the player put in attributes (attribute name -> points): still read and
+## written back with the hero so its save is unchanged, but they count for nothing. The game gives no
+## attribute points on hero levels (the experience table raises the attributes by itself); the only
+## points to spend are paragon points.
+var spent_points := {}
 
 
 func unspent_points() -> int:
-	var used := 0
-	for k: String in spent_points:
-		used += int(spent_points[k])
-	return maxi(0, (hero_level - 1) * STAT_POINTS_PER_LEVEL - used)
+	return 0
 
 
 func spend_point(name: String) -> void:
@@ -9865,17 +9869,14 @@ func spend_point(name: String) -> void:
 	_save_hero()
 
 
-## What the hero has above its class's growth: the worn items' attributes and, with `points`, the
-## points spent (attribute name -> amount).
-func attribute_bonus(points := false) -> Dictionary:
+## What the hero has above its class's growth: the worn items' attributes (attribute name -> amount;
+## `_points` is kept for the callers: no points are spent on hero levels).
+func attribute_bonus(_points := false) -> Dictionary:
 	var out := {}
 	var gear := gear_stats()
 	for k: String in gear:
 		if k in LootLib.STAT_NAMES:
 			out[k] = int(gear[k])
-	if points:
-		for k: String in spent_points:
-			out[k] = int(out.get(k, 0)) + int(spent_points[k])
 	return out
 
 
@@ -9941,6 +9942,19 @@ func paragon_changed() -> void:
 		attributes_panel.call("refresh")
 	if paragon_panel != null:
 		paragon_panel.call("refresh")
+
+
+## Takes back a paragon category's points for the globals' nParagonCategoryResetCost in gold
+## (paragon.reset_gold): false, and nothing done, when the hero has less gold or none is spent there.
+func paragon_reset(hardcore: bool, category: int) -> bool:
+	var cost := int(paragon.get("reset_gold"))
+	if int(paragon.spent_in(hardcore, category, paragon_class())) <= 0 or gold < cost:
+		return false
+	gold -= cost
+	paragon.reset(hardcore, category)
+	paragon_changed()
+	_save_hero()
+	return true
 
 
 func _paragon_word() -> String:

@@ -317,6 +317,9 @@ struct Monster {
 	// (+0x3A8) and champion minion (+0x3AC); left at their defaults in a shorter record.
 	int32_t gold = 0;
 	int32_t treasure[5] = { -1, -1, -1, -1, -1 };
+	// its flee roll when an ally dies near it (Switch): chance (+0x3B4, 0..1), cooldown min (+0x3B8,
+	// seconds) and its random extra (+0x3BC); 0 in a shorter record.
+	float flee_chance = 0, flee_cooldown = 0, flee_cooldown_delta = 0;
 	// its summons (Switch): per cast (+0x3C0), lifetime in seconds (+0x3C4), most alive at once
 	// (+0x3C8) and in all (+0x3CC), and up to six summoned actors (+0x414, group 1, -1 none)
 	int32_t summon_per_cast = 0, summon_max_alive = 0, summon_max_total = 0;

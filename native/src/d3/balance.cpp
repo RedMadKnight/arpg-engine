@@ -541,6 +541,11 @@ bool parse_monster(const uint8_t *data, size_t size, const std::string &build, M
 				out.treasure[i] = v.i32(0x10 + 0x39C + 4 * uint64_t(i));
 			}
 		}
+		if (build == "switch" && size >= 0x10 + 0x3C0) {
+			out.flee_chance = v.f32(0x10 + 0x3B4);
+			out.flee_cooldown = v.f32(0x10 + 0x3B8);
+			out.flee_cooldown_delta = v.f32(0x10 + 0x3BC);
+		}
 		if (build == "switch" && size >= 0x10 + 0x42C) {
 			out.summon_per_cast = v.i32(0x10 + 0x3C0);
 			out.summon_life = v.f32(0x10 + 0x3C4);

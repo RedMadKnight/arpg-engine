@@ -144,7 +144,7 @@ const SINK_DEPTH := 6.0
 const FRIENDLY_TYPES := [6, 7, 8]
 const WEAPON_DAMAGE := Vector2(2.0, 3.0)
 const SKILL_SCALE := 2.0
-var monster_specs := {}       # actor -> [foe, life maximum, idle radius, combat radius, flags, abandon time, LOS]
+var monster_specs := {}       # actor -> [foe, life maximum, idle radius, combat radius, flags, modifiers, experience, abandon time, LOS, warn radius, flee chance, flee cooldown, its random extra]
 ## Foes fight back. When the hero comes within a foe's awareness (_hunts: the .mon's radii, abandon
 ## time and line of sight) or hits it, the foe hunts: it walks after the hero (CHASE times its wandering pace) and, within
 ## its power's reach (_attack_reach), uses it at the pace its .mon gives (_step_hunter); at the contact moment
@@ -5981,7 +5981,7 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 			if w["piece"] == piece and not w.get("hunting", false):
 				w["hunting"] = true
 				w["hunt_since"] = _now()
-				_call_pack(piece)
+		_warn_others(piece)
 
 
 ## A thing the hero can break with a blow: gizmo Destructible (48), Breakable Chest (23) or a
@@ -6101,7 +6101,11 @@ func _foe(piece: Node3D) -> bool:
 				int(m.get("flags", 0)), mods,
 				mods[58] if mods.size() > 58 else 1.0,  # its Experience modifier (GBA_EXPERIENCE, slot 58)
 				maxf(float(m.get("abandon_time", 0.0)), 0.0),  # +0x2C, seconds
-				int(m.get("require_los", 0)) != 0]  # +0x34
+				int(m.get("require_los", 0)) != 0,  # +0x34
+				maxf(float(m.get("warn_radius", 0.0)), 0.0),  # +0x30, its warn-others radius
+				clampf(float(m.get("flee_chance", 0.0)), 0.0, 1.0),  # +0x3B4
+				maxf(float(m.get("flee_cooldown", 0.0)), 0.0),  # +0x3B8, seconds
+				maxf(float(m.get("flee_cooldown_delta", 0.0)), 0.0)]  # +0x3BC
 	return monster_specs[actor][0]
 
 
@@ -6297,10 +6301,7 @@ func _die(g: Object, piece: Node3D) -> void:
 		_body_falls(piece)
 	if affix_powers != null:
 		affix_powers.call("died", piece)  # Molten's blast, Avenger
-	for w: Dictionary in wanderers:  # an ally died (its brain's condition 7): the foes within PACK_CALL (ours)
-		var o: Node3D = w["piece"]
-		if o != piece and is_instance_valid(o) and o.position.distance_to(piece.position) <= PACK_CALL:
-			w["ally_died_at"] = _now()
+	_ally_died(piece)  # its allies' condition 7, and their flee rolls
 	_change_look(piece, MESSAGE_USED)
 	turn_targets.erase(piece)  # a body falls as it stood
 	if scripting != null and scripting.get("g") != null:
@@ -8993,6 +8994,7 @@ func _populate() -> void:
 		var piece := spawn_monster(actor, walk_map.centre_of(walk_map.nearest_walkable(at + off, 8)), false)
 		if piece != null:
 			placed[0] += 1
+			piece.set_meta("spawn_group", pack_count)  # the group it was spawned with (warnings, flee)
 		return piece
 	# a spawn item of a pack at `at`; true when the group's walk stops there (after a champion item)
 	var put := func(at: Vector3, item: Dictionary, gr: Dictionary, pop: Dictionary) -> bool:
@@ -12538,7 +12540,8 @@ func _sleep_or_wake(w: Dictionary, piece: Node3D, player: AnimationPlayer, hero_
 	var reach := WAKE_NEAR if w.get("asleep", false) else SLEEP_FAR
 	var far := hero_at != Vector3.INF and _flat_distance(piece.position, hero_at) > reach
 	var sleep: bool = far and not (piece.get_meta("follow", false) or piece.has_meta("go_to") \
-			or piece.get_meta("fights", false) or bool(w.get("hunting", false)) or piece.get_meta("acting", false))
+			or piece.get_meta("fights", false) or bool(w.get("hunting", false)) or w.has("warn_due") \
+			or piece.get_meta("acting", false))
 	if sleep == bool(w.get("asleep", false)):
 		return
 	w["asleep"] = sleep
@@ -12862,6 +12865,9 @@ func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: f
 			e = pick
 			var to := int(pick["state_switch"])
 			var switches := to >= 0 and to < slots.size() and not String(slots[to]).is_empty() and to != int(w["brain_slot"])
+			if switches and int(w["brain_slot"]) == BrainsLib.IDLE_SLOT and has \
+					and _rank(piece) in [ElitesLib.CHAMPION, ElitesLib.RARE, ElitesLib.MINION]:
+				_send_warnings(piece, -1.0)  # an elite leaving its idle state alerts its whole pack
 			if switches:
 				brains.call("enter", w, to, now)
 			if not switches or not String(pick["power"]).is_empty():
@@ -13407,6 +13413,12 @@ func _hunts(w: Dictionary, piece: Node3D) -> bool:
 		w.erase("forced")
 		return false
 	var now := _now()
+	if w.has("warn_due") and now >= float(w["warn_due"]):  # an ally's warning arrives (_warn_others)
+		w.erase("warn_due")
+		w["warned_at"] = now  # (its brain's condition 8)
+		if not w.get("hunting", false):
+			w["hunting"] = true
+			w["hunt_since"] = now
 	if w.get("hunting", false) and not w.has("aware_seen"):  # put on its list by a hit, a warning, a script
 		w["aware_seen"] = now
 		w["forced"] = true
@@ -13433,8 +13445,7 @@ func _hunts(w: Dictionary, piece: Node3D) -> bool:
 			hunting = false
 	w["hunting"] = hunting
 	if hunting and not was:
-		w["hunt_since"] = now
-		_call_pack(piece)
+		w["hunt_since"] = now  # (noticing the hero warns nobody: only a hit, or an elite pack's alert)
 	if not hunting:
 		w.erase("forced")
 		w.erase("aware_seen")
@@ -13451,20 +13462,78 @@ func _in_sight(piece: Node3D) -> bool:
 	return float(walk_map.missile_reach(from, to)) >= whole - walk_map.square
 
 
-## One that starts hunting or is hit wakes the foes within PACK_CALL (ours; not those whose AI a
-## script turned off, nor friends; a fleeing brain still flees): the hero goes on their lists as
-## forced (warned).
+## A brain's friend target without a pack: the foes within PACK_CALL (ours, _pack_of).
 const PACK_CALL := 30.0
-func _call_pack(piece: Node3D) -> void:
+
+
+## A monster hit warns others, at most once per WARN_EVERY ticks per victim (_send_warnings: those
+## within its .mon warn-others radius, +0x30, and its whole spawn group).
+const WARN_EVERY := 60.0        # ticks
+const WARN_DELAY_MIN := 30.0    # ticks before a warning arrives
+const WARN_DELAY_DELTA := 30.0  # and its random extra
+func _warn_others(piece: Node3D) -> void:
+	if not _foe(piece):
+		return
+	var now := _now()
+	if now < float(piece.get_meta("warn_next", -INF)):
+		return
+	piece.set_meta("warn_next", now + WARN_EVERY / 60.0)
+	_send_warnings(piece, float(monster_specs[String(piece.get_meta("actor"))][9]))
+
+
+## Warnings from `piece`: every living foe on its side within `radius` of it (measured from it, no
+## line of sight; none when negative) and every member of the group it was spawned with (meta
+## "spawn_group", wherever they are) gets the hero put on its target list WARN_DELAY_MIN +
+## random(0..WARN_DELAY_DELTA) ticks later (w "warn_due", _hunts), its "last warned" time set then.
+## Not those whose AI a script turned off, nor friends; a warned one's brain decides what it does.
+func _send_warnings(piece: Node3D, radius: float) -> void:
+	var now := _now()
+	var group: Variant = piece.get_meta("spawn_group") if piece.has_meta("spawn_group") else null
 	for other: Dictionary in wanderers:
 		var o: Node3D = other["piece"]
-		if o == piece or other.get("hunting", false) or not is_instance_valid(o) or o.get_meta("ai_off", false) \
-				or _held_for_talk(o) or not _foe(o) or o.position.distance_to(piece.position) > PACK_CALL:
+		if o == piece or not is_instance_valid(o) or o.get_meta("dead", false) or o.get_meta("ai_off", false) \
+				or _held_for_talk(o) or not _foe(o):
 			continue
-		other["hunting"] = true
-		other["forced"] = true
-		other["hunt_since"] = _now()
-		other["warned_at"] = _now()  # (its brain's condition 8)
+		var kin := group != null and o.has_meta("spawn_group") and o.get_meta("spawn_group") == group
+		if not kin and (radius < 0.0 or o.position.distance_to(piece.position) > radius):
+			continue
+		var due := now + (WARN_DELAY_MIN + randf() * WARN_DELAY_DELTA) / 60.0
+		other["warn_due"] = minf(due, float(other.get("warn_due", INF)))
+
+
+## A monster died: every living foe on its side within its warn-others radius, and the rest of its
+## spawn group, gets its "last ally death" time (its brain's condition 7) and tries to flee: unless
+## Fear_Immune (.mon modifier 97) or its flee cool-down still runs, a roll of [0, 1] at most its flee
+## chance (.mon +0x3B4) sends a brain with a fleeing state (slot 3) into it, and its next flee waits
+## the flee cool-down (+0x3B8) + random(0..+0x3BC) seconds. One without a fleeing state stays as it is.
+const FLEE_SLOT := 3
+const MOD_FEAR_IMMUNE := 97
+func _ally_died(piece: Node3D) -> void:
+	var dead_spec: Array = monster_specs.get(String(piece.get_meta("actor", "")), [])
+	if dead_spec.size() < 13 or not bool(dead_spec[0]):  # (it is dead now: its spec read while it lived)
+		return
+	var now := _now()
+	var radius := float(dead_spec[9])
+	var group: Variant = piece.get_meta("spawn_group") if piece.has_meta("spawn_group") else null
+	for w: Dictionary in wanderers:
+		var o: Node3D = w["piece"]
+		if o == piece or not is_instance_valid(o) or o.get_meta("dead", false) or not _foe(o):
+			continue
+		var kin := group != null and o.has_meta("spawn_group") and o.get_meta("spawn_group") == group
+		if not kin and o.position.distance_to(piece.position) > radius:
+			continue
+		w["ally_died_at"] = now
+		var spec: Array = monster_specs[String(o.get_meta("actor"))]
+		var mods: PackedFloat32Array = spec[5]
+		if mods.size() > MOD_FEAR_IMMUNE and mods[MOD_FEAR_IMMUNE] > 0.0:
+			continue
+		if now < float(w.get("flee_ready_at", -INF)) or float(spec[10]) <= 0.0 or randf() > float(spec[10]):
+			continue
+		var slots: Array = w.get("brain_slots", [])
+		if slots.size() > FLEE_SLOT and not String(slots[FLEE_SLOT]).is_empty() and int(w.get("brain_slot", -1)) != FLEE_SLOT:
+			brains.call("enter", w, FLEE_SLOT, now)
+			w["think"] = 0.0  # it thinks in its new state at once
+			w["flee_ready_at"] = now + float(spec[11]) + randf() * float(spec[12])
 
 
 ## A hunting foe and its power (w "power", "" its plain Normal Attack 1; a shot when its act is

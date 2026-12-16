@@ -1,30 +1,48 @@
 extends RefCounted
-## Monster brains: a monster's AI behaviour (.aib, from its .mon: `monster_info` "brains") holds eight
-## AI state slots (.ais); a state lists decisions (entries), each with a priority, a weight, cool-up
-## and cool-down times, up to five conditions, a power to use and a state slot to switch to
-## (`ai_behavior_info`, `ai_state_info`, read after d3sno's layouts).
+## Monster brains: a monster's AI behaviour (.aib, from its .mon: `monster_info` "brains", the first:
+## the normal one) holds eight AI state slots (.ais): 0 idle, 1 suspicious, 2 aggressive, 3 fleeing,
+## 4 to 6 custom, 7 setup; a brain whose idle slot is empty is not used. A state has two decision
+## lists; only the first is chosen from. A decision (entry) has a priority, a weight, cool-up and
+## cool-down times (ticks, 60 a second), a cool-down key (A to H, 0 to 7, shared by the monster's
+## entries of that letter in any state; -1 its own), up to five conditions, a power to use and a state
+## slot to switch to (`ai_behavior_info`, `ai_state_info`, read after d3sno's layouts).
 ##
-## d3sno names none of the AI enums, so what the numbers mean is our own reading of the data, from
-## how the 1120 states use them:
-## - a state switch names a slot of the brain (slot 0 holds idle and wander states, 2 the attack
-##   ones, 3 fleeing, 7 a setup; an empty slot is no switch);
-## - condition 0: the target is between param 0 and param 1 units away; condition 1: it is not;
-##   condition 2: the monster's own life is between param 0 and param 1 of its full life;
-##   condition 4: the monster has a target; condition 6: it has had none for param 0 seconds;
-##   conditions 22 and 23 (only on summoning entries): it may summon more (the caps are checked
-##   when it summons);
-## - an entry whose condition 0 found the hero makes the hero its target, kept out to that
-##   distance (`sight`);
-## - target types 0, 3, 5, 17, 18 and 32 (the commonest with conditions 0 and 4) are the monster's
-##   foe, here the hero; type 6 (corpses for the zombies) and the rest find nothing here;
-## - a condition we do not know holds no more: the entries that need it are not taken.
-## The entry taken: among those whose conditions hold and whose cool-down has passed, the highest
-## priority, ties chosen at random by weight. What its power does goes by the power's Brain Action
-## Type (`act_of`); how an ordinary power is cast (a blow, a shot, a summoning) by its name too
-## (`kind_of`, our reading).
+## A new monster starts in its setup slot (7) when it has one, else idle (0). At each think the
+## entries go by priority, highest first; within a priority every entry is tried, and when one or
+## more pass one of them is taken by weight, else the next priority is tried. An entry is passed over
+## when its weight is 0, it has no power and switches to an empty slot, its cool-up (rolled when its
+## state was entered) or its cool-down has not passed, its power is on cool-down (a pack's: AI Pack
+## Cooldown Time), its power wants a target there is not, or a condition fails. The cool-down of the
+## one taken starts when its power starts (`started`; at once for an AI action or a switch).
+## Conditions (`_holds`, params p0 to p3, times in seconds; on the condition's target, CONDITIONS):
+## 0 in range [p0, p1 + its radius) (p1 0: the monster's awareness radius), 1 not; 2 life fraction
+## in [p0, p1]; 3 random chance p0; 4 has a target, 58 has none; 5 the monster has the power as a
+## skill; 6 time with no enemy in [p0, p1] (p1 <= 0: no end); 7 to 10 an ally died, it was warned, it
+## was hit, it hit, within p0; 11 time in its state > p0; 19 / 20 the target rooted / not; 21
+## summons < p0; 22, 23 its summons' total, and those alive within its awareness, under the caps;
+## 37 resource fraction in [p0, p1]; 40 / 41 its power's buff not on / on the target; 64 / 65 its pack
+## alive more / fewer than p0; 68 / 69 story / adventure mode; 74 / 75 the target's level >= / < p0;
+## 76 time since it first turned aggressive; 43 never. Ours: 30 / 31 burrowed / not, 32 / 33
+## stealthed / not, 44 / 45 enraged / not read as "is" / "is not" (none is here); a condition not
+## read fails.
+## What its power does goes by the power's Brain Action Type (`act_of`); how an ordinary power is
+## cast (a blow, a shot, a summoning) by its name too (`kind_of`, our reading).
 
-const FOE_TARGETS := [0, 3, 5, 17, 18, 32]
+## Condition and power target types: those that are the monster's enemy (here the hero, when it is
+## on its target list): 0 primary enemy, 3 closest player, 5 player to follow, 14 closest enemy in
+## combat, 16 a spot behind the enemy, 17 closest enemy, 21 highest threat, 32 primary active enemy,
+## 40 in front of the primary enemy; 2 itself; 1, 23, 33, 34 a friend (closest friend, same team,
+## pack member, the pack's centre); 4, 15, 41 a spot of ground; 6, 30, 31 a corpse.
+const FOE_TARGETS := [0, 3, 5, 14, 16, 17, 21, 32, 40]
+const SELF_TARGET := 2
+const FRIEND_TARGETS := [1, 23, 33, 34]
+const GROUND_TARGETS := [4, 15, 41]
+const CORPSE_TARGETS := [6, 30, 31]
 const SLOTS := 8
+const SETUP_SLOT := 7
+const IDLE_SLOT := 0
+const AGGRESSIVE_SLOT := 2
+const RECHOICES := 3  # a switch with no power is followed by up to 3 choices more in the same think
 const SkillsLib := preload("res://viewer/skills.gd")
 
 ## Power tags a monster's use of a power goes by (d3sno's tag table, power general tags).
@@ -42,6 +60,9 @@ const TAG_FOLLOW_STOP := 0x88000       # Follow Stop Distance (default 9)
 const TAG_FOLLOW_START := 0x89000      # Follow Start Distance (default 15)
 const TAG_IN_FRONT := 0x8a000          # Run In Front Distance (default 3)
 const TAG_PROJECTILE := 0x40100        # Projectile Actor
+const TAG_PACK_COOLDOWN := 0x50059     # AI Pack Cooldown Time (seconds, default 0)
+const TAG_SUMMON_ALIVE := 0x512a1      # Skeleton Summon Max Count (default -1: the .mon's)
+const TAG_SUMMON_TOTAL := 0x512a2      # Skeleton Summon Max Total Count
 
 ## What a power with a Brain Action Type makes the monster do (it is never cast): 0 wander, 1 idle
 ## (turned to its target if it has one), 2 strafe (idles in this build), 3 circle the target, 4 run
@@ -56,15 +77,15 @@ const ACTIONS := {0: "wander", 1: "idle", 2: "idle", 3: "circle", 4: "away", 5: 
 
 ## A power's tag: its General (else Contact0) record, a formula evaluated at `level`; `fallback`
 ## (the tag table's default) when the power has none.
-static func power_tag(g: Object, power: String, tag: int, fallback: float, level := 1) -> float:
-	if power.is_empty() or not bool(g.call("has", power)):
+static func power_tag(game: Object, power: String, tag: int, fallback: float, level := 1) -> float:
+	if power.is_empty() or not bool(game.call("has", power)):
 		return fallback
-	var maps: Dictionary = SkillsLib.info_of(g, power).get("maps", {})
+	var maps: Dictionary = SkillsLib.info_of(game, power).get("maps", {})
 	for map: String in ["General", "Contact0"]:
 		for r: Dictionary in maps.get(map, []):
 			if int(r["tag"]) == tag:
 				if int(r["type"]) == TAG_FORMULA:
-					return SkillsLib.value(g, power, tag, level, [])
+					return SkillsLib.value(game, power, tag, level, [])
 				return float(r["value"])
 	return fallback
 
@@ -74,24 +95,26 @@ static func power_tag(g: Object, power: String, tag: int, fallback: float, level
 ## "offensive" whether it starts the attack cooldown, "closing" whether it causes the closing cooldown;
 ## "action" its Brain Action Type, "duration" and "duration_delta" how long such an action lasts at
 ## least and more at random (seconds), "nearby" and "nearby_delta", "follow_stop", "follow_start",
-## "in_front" its distances (game units), "shot" whether it has a Projectile Actor.
+## "in_front" its distances (game units), "shot" whether it has a Projectile Actor, "pack_cooldown"
+## the seconds the rest of its user's pack may not use it.
 static var power_specs := {}
-static func power_spec(g: Object, power: String, level := 1) -> Dictionary:
+static func power_spec(game: Object, power: String, level := 1) -> Dictionary:
 	if not power_specs.has(power):
 		power_specs[power] = {
-			"radius": power_tag(g, power, TAG_ATTACK_RADIUS, 0.0, level),
-			"warmup": power_tag(g, power, TAG_USES_WARMUP, 1.0) != 0.0,
-			"offensive": power_tag(g, power, TAG_IS_OFFENSIVE, 0.0) != 0.0,
-			"closing": power_tag(g, power, TAG_CLOSING_COOLDOWN, 0.0) != 0.0,
-			"action": int(power_tag(g, power, TAG_BRAIN_ACTION, -1.0)),
-			"duration": power_tag(g, power, TAG_ACTION_MIN, 1.0, level),
-			"duration_delta": power_tag(g, power, TAG_ACTION_DELTA, 0.0, level),
-			"nearby": power_tag(g, power, TAG_NEARBY_MIN, 10.0, level),
-			"nearby_delta": power_tag(g, power, TAG_NEARBY_DELTA, 0.0, level),
-			"follow_stop": power_tag(g, power, TAG_FOLLOW_STOP, 9.0, level),
-			"follow_start": power_tag(g, power, TAG_FOLLOW_START, 15.0, level),
-			"in_front": power_tag(g, power, TAG_IN_FRONT, 3.0, level),
-			"shot": power_tag(g, power, TAG_PROJECTILE, -1.0) > 0.0,
+			"radius": power_tag(game, power, TAG_ATTACK_RADIUS, 0.0, level),
+			"warmup": power_tag(game, power, TAG_USES_WARMUP, 1.0) != 0.0,
+			"offensive": power_tag(game, power, TAG_IS_OFFENSIVE, 0.0) != 0.0,
+			"closing": power_tag(game, power, TAG_CLOSING_COOLDOWN, 0.0) != 0.0,
+			"action": int(power_tag(game, power, TAG_BRAIN_ACTION, -1.0)),
+			"duration": power_tag(game, power, TAG_ACTION_MIN, 1.0, level),
+			"duration_delta": power_tag(game, power, TAG_ACTION_DELTA, 0.0, level),
+			"nearby": power_tag(game, power, TAG_NEARBY_MIN, 10.0, level),
+			"nearby_delta": power_tag(game, power, TAG_NEARBY_DELTA, 0.0, level),
+			"follow_stop": power_tag(game, power, TAG_FOLLOW_STOP, 9.0, level),
+			"follow_start": power_tag(game, power, TAG_FOLLOW_START, 15.0, level),
+			"in_front": power_tag(game, power, TAG_IN_FRONT, 3.0, level),
+			"shot": power_tag(game, power, TAG_PROJECTILE, -1.0) > 0.0,
+			"pack_cooldown": power_tag(game, power, TAG_PACK_COOLDOWN, 0.0, level),
 		}
 	return power_specs[power]
 
@@ -99,16 +122,14 @@ static func power_spec(g: Object, power: String, level := 1) -> Dictionary:
 ## What an entry's power makes the monster do: by its Brain Action Type (ACTIONS) when it has one;
 ## an ordinary power is cast: "ranged" when it has a Projectile Actor, else by its name (kind_of:
 ## a summoning, a treasure goblin's portal or cry, a buff on itself, a blow). "" for no power.
-static func act_of(g: Object, power: String) -> String:
+static func act_of(game: Object, power: String) -> String:
 	if power.is_empty():
 		return ""
-	var spec := power_spec(g, power)
+	var spec := power_spec(game, power)
 	var action := int(spec["action"])
 	if action >= 0:
 		return String(ACTIONS.get(action, "idle"))
-	var kind := kind_of(power)
-	if kind in ["wander", "close", "away", "circle"]:
-		kind = "attack"  # an ordinary power is cast, whatever its name
+	var kind := kind_of(power)  # (an AI_ power with no Brain Action Type still goes by its name)
 	if kind == "attack" and spec["shot"]:
 		kind = "ranged"
 	return kind
@@ -123,7 +144,8 @@ func _init(game: Object) -> void:
 	g = game
 
 
-## The slots of a monster's first brain, or [] when it has none that can be read.
+## The slots of a monster's first brain, or [] when it has none that can be read or its idle slot is
+## empty.
 func slots_of(monster_info: Dictionary) -> Array:
 	var list: Array = monster_info.get("brains", [])
 	if list.is_empty():
@@ -132,7 +154,7 @@ func slots_of(monster_info: Dictionary) -> Array:
 	if not brains.has(path):
 		var info: Dictionary = g.call("ai_behavior_info", path) if g.call("has", path) else {}
 		var slots: Array = Array(info.get("states", PackedStringArray()))
-		brains[path] = slots if slots.any(func(s: String) -> bool: return not s.is_empty()) else []
+		brains[path] = slots if slots.size() > IDLE_SLOT and not String(slots[IDLE_SLOT]).is_empty() else []
 	return brains[path]
 
 
@@ -146,62 +168,110 @@ func entries_of(state: String) -> Array:
 	return states[state]
 
 
-## The first slot that holds a state (where a monster starts), or -1.
+## The slot a monster starts in: its setup slot when filled, else idle (-1 when neither is).
 static func first_slot(slots: Array) -> int:
-	for k in slots.size():
-		if not String(slots[k]).is_empty():
-			return k
-	return -1
+	if slots.size() > SETUP_SLOT and not String(slots[SETUP_SLOT]).is_empty():
+		return SETUP_SLOT
+	return IDLE_SLOT if slots.size() > IDLE_SLOT and not String(slots[IDLE_SLOT]).is_empty() else -1
 
 
-## Enters slot `slot`: its entries wait out their cool-up from `now`.
+## Enters slot `slot`: its entries' cool-ups are rolled from `now` (the cool-downs, w "brain_cd",
+## outlast the change).
 func enter(w: Dictionary, slot: int, now: float) -> void:
 	w["brain_slot"] = slot
+	w["state_since"] = now
+	if slot == AGGRESSIVE_SLOT and not w.has("aggressive_at"):
+		w["aggressive_at"] = now  # (condition 76)
 	var ready := {}
 	var list := entries_of(String(w["brain_slots"][slot]))
 	for i in list.size():
 		var e: Dictionary = list[i]
 		ready[i] = now + (float(e["cool_up_min"]) + randf() * float(e["cool_up_delta"])) / 60.0
 	w["brain_ready"] = ready
+	if not w.has("brain_cd"):
+		w["brain_cd"] = {}
 
 
-## The entry taken now (`seen`: what the monster knows: has_target, distance, life (0 to 1),
-## alone_for seconds), or {} when none holds. Its cool-down starts.
+## The cool-down key of entry `i` of the monster's state: its letter's, shared, or its own.
+func _key(w: Dictionary, e: Dictionary, i: int) -> String:
+	var letter := int(e["cool_down_kind"])
+	if letter >= 0 and letter < 8:
+		return "letter %d" % letter
+	return "%s|%d" % [String(w["brain_slots"][int(w["brain_slot"])]), i]
+
+
+## The entry taken now, or {} when none passes. `seen`: what the monster knows (main.gd
+## _brain_seen): "target" (a Callable: a target type -> {there, distance, radius, life, rooted,
+## level}), "has_target", "alone_for", "aware" (its awareness radius now), "ago" (seconds since an
+## ally died, it was warned, hit, hit someone), "summons", "summons_near", "summon_cap",
+## "summon_alive_cap" (its .mon's), "skills" (its .mon skills' powers), "pack_alive", "adventure",
+## "aggressive_for" (-1: never). The one taken waits for `started` to begin its cool-down (an AI
+## action or a switch begins it at once).
 func decide(w: Dictionary, seen: Dictionary, now: float) -> Dictionary:
 	var list := entries_of(String(w["brain_slots"][int(w["brain_slot"])]))
 	var ready: Dictionary = w["brain_ready"]
+	var cool: Dictionary = w["brain_cd"]
+	var power_cd: Dictionary = w.get("power_cd", {})
+	var target: Callable = seen["target"]
 	var best := -2147483648
 	var picks: Array = []
 	for i in list.size():
 		var e: Dictionary = list[i]
-		if now < float(ready.get(i, 0.0)) or not _holds(e, seen) or _goes_nowhere(e, w["brain_slots"]):
+		if int(e["weight"]) <= 0 or int(e["priority"]) < best or _goes_nowhere(e, w["brain_slots"]):
+			continue
+		if now < float(ready.get(i, 0.0)) or now < float(cool.get(_key(w, e, i), -INF)):
+			continue
+		var power := String(e["power"])
+		if not power.is_empty():
+			if now < float(power_cd.get(power, -INF)):
+				continue
+			if _wants_target(power) and not bool((target.call(int(e["power_target"])) as Dictionary).get("there", false)):
+				continue
+		if not _holds(e, seen, w, now):
 			continue
 		var p := int(e["priority"])
 		if p > best:
 			best = p
 			picks = [i]
-		elif p == best:
+		else:
 			picks.append(i)
 	if picks.is_empty():
 		return {}
 	var total := 0
 	for i: int in picks:
-		total += maxi(int(list[i]["weight"]), 1)
+		total += int(list[i]["weight"])
 	var roll := randi() % total
 	var chosen: int = picks[0]
 	for i: int in picks:
-		roll -= maxi(int(list[i]["weight"]), 1)
+		roll -= int(list[i]["weight"])
 		if roll < 0:
 			chosen = i
 			break
 	var e: Dictionary = list[chosen]
-	ready[chosen] = now + (float(e["cool_down_min"]) + randf() * float(e["cool_down_delta"])) / 60.0
+	# its cool-down (times 1 - AI_Cooldown_Reduction_Percent, clamped to [0.1, 2]: no reduction is
+	# kept here, so 1)
+	w["brain_pending"] = [_key(w, e, chosen), (float(e["cool_down_min"]) + randf() * float(e["cool_down_delta"])) / 60.0]
+	var power := String(e["power"])
+	if power.is_empty() or int(power_spec(g, power)["action"]) >= 0:
+		started(w, now)
 	return e
 
 
-## An entry with no power whose state switch names an empty slot does nothing; taken, it would
-## shadow the lower entries (the Wretched Mother's wander state switches to slot 1, empty, before
-## slot 2, her attack): left out.
+## The entry taken last has started (its power used, at once for an AI action): its cool-down begins.
+func started(w: Dictionary, now: float) -> void:
+	var pending: Array = w.get("brain_pending", [])
+	if pending.size() == 2:
+		(w["brain_cd"] as Dictionary)[pending[0]] = now + float(pending[1])
+	w.erase("brain_pending")
+
+
+## Whether a power wants a target: an ordinary power and the AI actions that go by one (circle, away,
+## close, run nearby, strafe, follow, in front, orbit, backpedal).
+func _wants_target(power: String) -> bool:
+	return int(power_spec(g, power)["action"]) in [-1, 3, 4, 5, 6, 8, 9, 10, 13, 17, 19]
+
+
+## An entry with no power whose state switch names an empty slot does nothing (left out).
 static func _goes_nowhere(e: Dictionary, slots: Array) -> bool:
 	if not String(e["power"]).is_empty():
 		return false
@@ -209,53 +279,89 @@ static func _goes_nowhere(e: Dictionary, slots: Array) -> bool:
 	return to >= 0 and (to >= slots.size() or String(slots[to]).is_empty())
 
 
-func _holds(e: Dictionary, seen: Dictionary) -> bool:
+## Whether all of an entry's conditions pass (CONDITIONS in the header).
+func _holds(e: Dictionary, seen: Dictionary, w: Dictionary, now: float) -> bool:
+	var target: Callable = seen["target"]
+	var ago: Dictionary = seen.get("ago", {})
 	for c: Dictionary in e["conditions"]:
 		var kind := int(c["kind"])
 		if kind == -1:
 			continue
-		var params: PackedFloat32Array = c["params"]
-		var foe := int(c["target"]) in FOE_TARGETS
-		# the distance conditions see the hero wherever it is (alive, on the same level): the zombies'
-		# idle state turns to attack on a foe within 100 units, far beyond their idle radius
-		var near: bool = foe and seen["hero_there"] and float(seen["distance"]) >= params[0] \
-				and float(seen["distance"]) <= params[1]
+		var p: PackedFloat32Array = c["params"]
+		var t: Dictionary = target.call(int(c["target"]))
+		var there := bool(t.get("there", false))
+		var lo := minf(p[0], p[1])
+		var hi := maxf(p[0], p[1])
+		var power := String(c["power"]) if not String(c["power"]).is_empty() else String(e["power"])
+		var ok := true
 		match kind:
-			0:
-				if not near:
-					return false
-			1:
-				if near:
-					return false
+			0, 1:
+				var far := p[1] if p[1] != 0.0 else float(seen.get("aware", 0.0))
+				var d := float(t.get("distance", INF))
+				ok = (there and d >= p[0] and d < far + float(t.get("radius", 0.0))) == (kind == 0)
 			2:
-				if float(seen["life"]) < params[0] or float(seen["life"]) > params[1]:
-					return false
+				ok = there and float(t.get("life", 1.0)) >= lo and float(t.get("life", 1.0)) <= hi
+			3:
+				ok = randf() < p[0]
 			4:
-				if not (foe and seen["has_target"]):
-					return false
+				ok = there
+			58:
+				ok = not there
+			5:
+				ok = String(e["power"]) in (seen.get("skills", []) as Array)
 			6:
-				if seen["has_target"] or float(seen["alone_for"]) < params[0]:
-					return false
-			22, 23:  # on the summoning entries only (Summon_Zombie_Vomit): our reading, "may summon
-				pass  # more"; the summoning itself keeps to the monster's caps (main.gd _brain_summon)
+				var alone := float(seen.get("alone_for", 0.0))
+				ok = not bool(seen.get("has_target", false)) and alone >= p[0] and (p[1] <= 0.0 or alone <= p[1])
+			7, 8, 9, 10:
+				ok = float(ago.get(["ally_died", "warned", "hit", "hit_someone"][kind - 7], INF)) <= p[0]
+			11:
+				ok = now - float(w.get("state_since", now)) > p[0]
+			19, 20:
+				ok = (there and bool(t.get("rooted", false))) == (kind == 19)
+			21:
+				ok = int(seen.get("summons", 0)) < p[0]
+			22:
+				var cap := power_tag(g, power, TAG_SUMMON_TOTAL, -1.0)
+				if cap == -1.0:  # (no tag: the .mon's; ours, as the tag table's default of 1 is not settled)
+					cap = float(seen.get("summon_cap", 0))
+				ok = cap > 0.0 and int(seen.get("summons", 0)) < cap
+			23:
+				var cap := power_tag(g, power, TAG_SUMMON_ALIVE, -1.0)
+				if cap == -1.0:
+					cap = float(seen.get("summon_alive_cap", 0))
+				ok = int(seen.get("summons_near", 0)) < cap
+			37:
+				ok = there and float(t.get("resource", 1.0)) >= lo and float(t.get("resource", 1.0)) <= hi
+			40, 41:
+				ok = kind == 40  # no power's buff is kept on anyone here
+			30, 32, 44:
+				ok = false  # burrowed, stealthed, enraged: none is here (ours)
+			31, 33, 45:
+				ok = true
+			64:
+				ok = int(seen.get("pack_alive", 0)) > p[0]
+			65:
+				ok = int(seen.get("pack_alive", 0)) < p[0]
+			68, 69:
+				ok = bool(seen.get("adventure", false)) == (kind == 69)
+			74, 75:
+				ok = there and (float(t.get("level", 0)) >= p[0]) == (kind == 74)
+			76:  # (read as condition 6 does its time: ours)
+				var since := float(seen.get("aggressive_for", -1.0))
+				ok = since >= 0.0 and since >= p[0] and (p[1] <= 0.0 or since <= p[1])
+			43:
+				ok = false
 			_:
 				unknown[kind] = int(unknown.get(kind, 0)) + 1
-				return false
+				ok = false
+		if not ok:
+			return false
 	return true
 
 
 ## What an entry's power makes the monster do (our reading of the power names): "attack" (a melee
 ## weapon or skill), "ranged", "close" (go to the target), "wander", "away", "circle", "idle", or ""
 ## (no power: the entry only switches state), "portal" (a treasure goblin's portal out), "alert" (its cry).
-## How far an entry saw the hero (the far end of its condition 0 on a foe), or 0.
-static func sight(e: Dictionary) -> float:
-	var far := 0.0
-	for c: Dictionary in e["conditions"]:
-		if int(c["kind"]) == 0 and int(c["target"]) in FOE_TARGETS:
-			far = maxf(far, minf((c["params"] as PackedFloat32Array)[1], 200.0))
-	return far
-
-
 static func kind_of(power: String) -> String:
 	var n := power.get_file().get_basename().to_lower()
 	if n.is_empty():

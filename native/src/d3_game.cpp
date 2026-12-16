@@ -898,7 +898,9 @@ Dictionary D3Game::ai_state_info(const String &name) {
 			e["weight"] = a.weight;
 			Array conditions;
 			for (const d3::AICondition &c : a.conditions) {
-				if (c.kind == 0 && c.target == 0 && (c.power == -1 || c.power == 0)) {
+				// an unused slot: all zero (a condition 0 on target 0 with parameters is kept)
+				if (c.kind == 0 && c.target == 0 && (c.power == -1 || c.power == 0) && c.params[0] == 0 &&
+						c.params[1] == 0 && c.params[2] == 0 && c.params[3] == 0) {
 					continue;
 				}
 				Dictionary d;

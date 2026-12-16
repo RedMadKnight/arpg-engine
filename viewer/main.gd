@@ -5301,6 +5301,7 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 	var before := float(piece.get_meta("life", top))
 	var life := before - dealt
 	piece.set_meta("life", life)
+	piece.set_meta("hit_at", _now())  # (its brain's condition 9)
 	if life <= 0.0 and by_hero and -life >= top:  # overkill: beyond its life by its whole life (ours)
 		piece.set_meta("overkill", true)
 	if blow and life > 0.0:
@@ -5547,6 +5548,10 @@ func _die(g: Object, piece: Node3D) -> void:
 		_body_falls(piece)
 	if affix_powers != null:
 		affix_powers.call("died", piece)  # Molten's blast, Avenger
+	for w: Dictionary in wanderers:  # an ally died (its brain's condition 7): the foes within PACK_CALL (ours)
+		var o: Node3D = w["piece"]
+		if o != piece and is_instance_valid(o) and o.position.distance_to(piece.position) <= PACK_CALL:
+			w["ally_died_at"] = _now()
 	_change_look(piece, MESSAGE_USED)
 	turn_targets.erase(piece)  # a body falls as it stood
 	if scripting != null and scripting.get("g") != null:
@@ -11827,22 +11832,27 @@ func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: f
 	w["think"] = float(w.get("think", 0.0)) - delta
 	if w["think"] <= 0.0 or not w.has("act"):
 		w["think"] = (THINK_TICKS + randf() * THINK_TICKS_DELTA) / 60.0
-		var top: float = _life_top(piece)
-		var there := walker != null and not hero_dead and absf(to_hero.z) <= 8.0
-		var seen := {"has_target": has, "hero_there": there, "distance": distance,
-				"life": float(piece.get_meta("life", top)) / top,
-				"alone_for": now - float(w.get("seen_at", -INF)) if not has else 0.0}
-		var e: Dictionary = brains.call("decide", w, seen, now)
-		var saw := BrainsLib.sight(e) if not e.is_empty() else 0.0
-		if saw > 0.0 and _foe(piece):  # it found the hero: its target now (a foe's; townsfolk's brains look too)
-			w["hunting"] = true
-			w["sight"] = saw
-			has = true
-			w["seen_at"] = now
+		var seen := _brain_seen(w, piece, has, now)
+		var e: Dictionary = {}
+		for _attempt in BrainsLib.RECHOICES + 1:  # a switch with no power: chosen again in the new state
+			var pick: Dictionary = brains.call("decide", w, seen, now)
+			if pick.is_empty():
+				break
+			e = pick
+			var to := int(pick["state_switch"])
+			var switches := to >= 0 and to < slots.size() and not String(slots[to]).is_empty() and to != int(w["brain_slot"])
+			if switches:
+				brains.call("enter", w, to, now)
+			if not switches or not String(pick["power"]).is_empty():
+				break
 		if not e.is_empty():
 			var g := _native_game()
 			var power := String(e["power"])
 			var kind := BrainsLib.act_of(g, power)
+			if kind not in ["attack", "ranged", "summon"]:
+				brains.call("started", w, now)  # its cool-down from now (a cast's from its use: _cast_done)
+			if not power.is_empty():
+				_pack_cooldown(piece, power, float(BrainsLib.power_spec(g, power)["pack_cooldown"]), now)
 			if kind != "":
 				w["path"] = PackedVector3Array()
 				w["act"] = kind
@@ -11857,9 +11867,6 @@ func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: f
 					w["think"] = float(w["think"]) + float(spec["duration"]) + randf() * float(spec["duration_delta"])
 				elif kind in ["attack", "ranged"]:
 					w["think"] = POWER_HOLD
-			var to := int(e["state_switch"])
-			if to >= 0 and to < slots.size() and not String(slots[to]).is_empty() and to != int(w["brain_slot"]):
-				brains.call("enter", w, to, now)
 		elif not w.has("act"):
 			w["act"] = "idle"
 	var act := String(w.get("act", "idle"))
@@ -11976,6 +11983,117 @@ func _brain_spot(w: Dictionary, act: String, to_hero: Vector3, distance: float) 
 	return walker.position + Vector3(off.x, off.y, 0)
 
 
+## What a brain's monster knows at a think (brains.gd decide): its targets by type (_brain_target),
+## its awareness radius in its state (idle radius in the idle slot, else combat radius), how long ago
+## an ally died near it, it was warned, hit or hit the hero, its summons and their caps, its .mon
+## skills, its pack, the mode, since when it is aggressive.
+func _brain_seen(w: Dictionary, piece: Node3D, has: bool, now: float) -> Dictionary:
+	var spec: Array = monster_specs.get(String(piece.get_meta("actor", "")), [false, 1.0, 0.0, 0.0, 0])
+	var facts := _brain_facts(piece)
+	var aware := float(spec[2]) if int(w.get("brain_slot", 0)) == BrainsLib.IDLE_SLOT else float(spec[3])
+	var near := 0
+	for kid: Variant in w.get("summoned", []):  # (untyped: one may be freed)
+		if is_instance_valid(kid) and not (kid as Node3D).get_meta("dead", false) \
+				and (kid as Node3D).position.distance_to(piece.position) <= aware:
+			near += 1
+	return {"target": _brain_target.bind(w, piece), "has_target": has,
+			"alone_for": now - float(w.get("seen_at", -INF)) if not has else 0.0,
+			"aware": aware,
+			"ago": {"ally_died": now - float(w.get("ally_died_at", -INF)), "warned": now - float(w.get("warned_at", -INF)),
+				"hit": now - float(piece.get_meta("hit_at", -INF)), "hit_someone": now - float(piece.get_meta("hit_someone_at", -INF))},
+			"summons": int(w.get("summon_total", 0)), "summons_near": near,
+			"summon_cap": facts["summon_cap"], "summon_alive_cap": facts["summon_alive_cap"],
+			"skills": facts["skills"], "pack_alive": _pack_of(piece).size() + 1,
+			"adventure": adventure_mode,
+			"aggressive_for": now - float(w["aggressive_at"]) if w.has("aggressive_at") else -1.0}
+
+
+## A monster's .mon facts its brain's conditions read, once per actor: its skills' powers and its
+## summoning caps (max total, max alive).
+var brain_facts := {}
+func _brain_facts(piece: Node3D) -> Dictionary:
+	var actor := String(piece.get_meta("actor", ""))
+	if not brain_facts.has(actor):
+		var g := _native_game()
+		var mon := String((g.call("actor_info", actor) as Dictionary).get("monster", "")) if g != null else ""
+		var m: Dictionary = g.call("monster_info", mon) if not mon.is_empty() and g.call("has", mon) else {}
+		var skills: Array = []
+		for k: Dictionary in m.get("skills", []):
+			skills.append(String(k["power"]))
+		brain_facts[actor] = {"skills": skills, "summon_cap": int(m.get("summon_max_total", 0)),
+				"summon_alive_cap": int(m.get("summon_max_alive", 0))}
+	return brain_facts[actor]
+
+
+## A brain condition's or power's target of type `type` (brains.gd's target types): {} when there is
+## none, else {there, distance (3D), radius, life (a fraction), level, rooted}. Its enemy is the hero
+## while the hero is on its target list (w "hunting"); a friend the nearest of its pack (_pack_of;
+## the pack's centre read as that too, ours); a corpse the nearest fallen creature not yet sunk; a
+## spot of ground is always there, where it stands (ours). The other types find nothing here.
+func _brain_target(type: int, w: Dictionary, piece: Node3D) -> Dictionary:
+	if type in BrainsLib.FOE_TARGETS:
+		if not w.get("hunting", false) or walker == null or not is_instance_valid(walker) or hero_dead:
+			return {}
+		return {"there": true, "distance": walker.position.distance_to(piece.position), "radius": BODY_RADIUS,
+				"life": life / maxf(life_max, 1.0), "level": hero_level, "rooted": false}
+	if type == BrainsLib.SELF_TARGET:
+		var top: float = _life_top(piece)
+		return {"there": true, "distance": 0.0, "radius": _monster_times(piece)[7] * piece.basis.x.length(),
+				"life": float(piece.get_meta("life", top)) / top, "level": monster_level(),
+				"rooted": bool(w.get("rooted", false)) or float(piece.get_meta("rooted_until", -INF)) > _now()}
+	if type in BrainsLib.GROUND_TARGETS:
+		return {"there": true, "distance": 0.0}
+	var best: Node3D = null
+	var near := INF
+	if type in BrainsLib.FRIEND_TARGETS:
+		for o: Node3D in _pack_of(piece):
+			var d := o.position.distance_to(piece.position)
+			if d < near:
+				near = d
+				best = o
+	elif type in BrainsLib.CORPSE_TARGETS:
+		for o: Node3D in world_actors:
+			if o.get_meta("creature", false) and o.get_meta("dead", false) and not o.get_meta("sunk", false):
+				var d := o.position.distance_to(piece.position)
+				if d < near:
+					near = d
+					best = o
+	if best == null:
+		return {}
+	var dead := bool(best.get_meta("dead", false))
+	var top: float = _life_top(best) if not dead else 1.0
+	return {"there": true, "distance": near, "radius": _monster_times(best)[7] * best.basis.x.length(),
+			"life": 0.0 if dead else float(best.get_meta("life", top)) / top, "level": monster_level(), "rooted": false}
+
+
+## A monster's pack: the living foes of its elite pack (meta "pack"), else those within PACK_CALL
+## (ours), itself left out.
+func _pack_of(piece: Node3D) -> Array:
+	var out: Array = []
+	var pack: Variant = piece.get_meta("pack", null)
+	for w: Dictionary in wanderers:
+		var o: Node3D = w["piece"]
+		if o == piece or not is_instance_valid(o) or o.get_meta("dead", false) or not _foe(o):
+			continue
+		if (pack != null and o.get_meta("pack", null) == pack) \
+				or (pack == null and o.position.distance_to(piece.position) <= PACK_CALL):
+			out.append(o)
+	return out
+
+
+## A power with an AI Pack Cooldown Time (0x50059, seconds) taken by one monster: the rest of its
+## pack may not take it for that long.
+func _pack_cooldown(piece: Node3D, power: String, seconds: float, now: float) -> void:
+	if seconds <= 0.0:
+		return
+	var pack := _pack_of(piece)
+	for w: Dictionary in wanderers:
+		if w["piece"] in pack:
+			var cd: Dictionary = w.get("power_cd", {})
+			cd[power] = now + seconds
+			w["power_cd"] = cd
+
+
 ## The town's archers: friendly actors whose monster has a ranged skill (Monster_Ranged_Projectile
 ## and the like) shoot the nearest foe within GUARD_REACH, as their ranged brains say; a marker with
 ## Does Fake Damage (tag 0x8020d) only shows the shot. Reach, rate and damage are ours.
@@ -12084,6 +12202,7 @@ func _wound_foe(piece: Node3D, damage: float) -> void:
 	if life <= 1.0:
 		return
 	piece.set_meta("life", maxf(life - damage, 1.0))
+	piece.set_meta("hit_at", _now())
 	piece.set_meta("ai_off", false)
 	piece.set_meta("woken", true)
 	_flinch(_native_game(), piece)
@@ -12097,6 +12216,7 @@ func _hurt_foe(piece: Node3D, damage: float) -> void:
 		damage = affix_powers.call("hurt", piece, damage, false)
 	var life := float(piece.get_meta("life", top)) - damage
 	piece.set_meta("life", life)
+	piece.set_meta("hit_at", _now())
 	piece.set_meta("ai_off", false)  # hit, it wakes (our choice)
 	piece.set_meta("woken", true)  # even before a talk it waits for (_held_for_talk)
 	if life <= 0.0:
@@ -12148,6 +12268,8 @@ func _brain_summon(w: Dictionary, piece: Node3D, player: AnimationPlayer, to_her
 	if count <= 0:
 		return
 	w["summon_total"] = int(w.get("summon_total", 0)) + count
+	if brains != null:
+		brains.call("started", w, _now())  # its brain entry's cool-down from now
 	if not (w["path"] as PackedVector3Array).is_empty():
 		w["path"] = PackedVector3Array()
 	_face(w, piece, to_hero)
@@ -12277,6 +12399,7 @@ func _call_pack(piece: Node3D) -> void:
 			continue
 		other["hunting"] = true
 		other["hunt_since"] = _now()
+		other["warned_at"] = _now()  # (its brain's condition 8)
 
 
 ## A hunting foe and its power (w "power", "" its plain Normal Attack 1; a shot when its act is
@@ -12346,6 +12469,7 @@ func _cast_done(w: Dictionary, piece: Node3D) -> void:
 	if (w.get("brain_slots", []) as Array).is_empty():
 		w.erase("skill_taken")  # a brainless monster takes a skill again (_step_skills)
 		return
+	brains.call("started", w, _now())  # the entry's cool-down from its use
 	_foe(piece)
 	var spec: Array = monster_specs.get(String(piece.get_meta("actor", "")), [])
 	if spec.size() > 4 and (int(spec[4]) & ElitesLib.FLAG_BOSS) != 0:
@@ -12577,6 +12701,7 @@ func _monster_lands(target: Variant, reach: float, power := "", shot := false) -
 			* (1.0 - _resist_reduction(kind)) * float(piece.get_meta("damage_scale", 1.0)) * _taken(), kind, piece)
 	if sfx != null:
 		sfx.call("play_hit", "blunt", walker.global_position)
+	piece.set_meta("hit_someone_at", _now())  # (its brain's condition 10)
 	if hero_dead:
 		return
 	elif affix_powers != null:

@@ -5987,10 +5987,21 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 		_warn_others(piece)
 
 
-## A thing the hero can break with a blow: gizmo Destructible (48), Breakable Chest (23) or a
-## barricade (56: trDun_Cath_Barricade_A, ...) with a death animation, not broken yet. What it gives
-## comes from its treasure class (_open_treasure).
-const BREAKABLE_GIZMOS := [23, 48, 56]
+## A thing the hero can break with a blow: gizmo Breakable Chest (23), Destroyable Object (48),
+## Breakable Door (56: trDun_Cath_Barricade_A, ...) or Reforming Destroyable Object (63) with a death
+## animation, not broken yet. What it gives comes from its treasure class (_open_treasure). Chests and
+## doors are operable (clicked, highlighted); the other two never are (_never_operable): only a
+## skill's blow that reaches them breaks them.
+const GIZMO_BREAKABLE_CHEST := 23
+const GIZMO_DESTROYABLE := 48
+const GIZMO_BREAKABLE_DOOR := 56
+const GIZMO_REFORMING := 63
+const BREAKABLE_GIZMOS := [GIZMO_BREAKABLE_CHEST, GIZMO_DESTROYABLE, GIZMO_BREAKABLE_DOOR, GIZMO_REFORMING]
+const TAG_DAMAGE_STATES := 0x10374         # Gizmo Num Damage States (default 0)
+const TAG_CONVERTS_TO_STATES := 0x40504    # Converts Damage To Damage States (default 0)
+const TAG_CHANCE_TO_SPAWN := 0x10375       # Gizmo Chance To Spawn Monster (default 0)
+const TAG_SPAWNED_ENCOUNTER := 0x10318     # Encounter To Spawn (Spawned Encounter)
+const DAMAGE_STATES_MOST := 15
 
 
 func _breakable(piece: Node3D) -> bool:
@@ -6008,9 +6019,21 @@ func _breakable(piece: Node3D) -> bool:
 					return i["map"] == "default" and String(i["tag"]).begins_with("Death"))
 		var r := maxf(float(info.get("cylinder_radius", 0.0)), maxf(float((info.get("box_extent", Vector3.ZERO) as Vector3).x),
 				float((info.get("box_extent", Vector3.ZERO) as Vector3).y)))
-		breakable_cache[actor] = [ok, r, info.get("box_min", Vector3.ZERO), info.get("box_extent", Vector3.ZERO)]
+		var tags: Dictionary = info.get("tags", {})
+		var gizmo := int(info.get("gizmo_type", -1))
+		var states := 0  # a breakable door (or one converting damage) counts hits, not life
+		if gizmo == GIZMO_BREAKABLE_DOOR or int(tags.get(TAG_CONVERTS_TO_STATES, 0)) != 0:
+			states = mini(maxi(int(tags.get(TAG_DAMAGE_STATES, 0)), 1), DAMAGE_STATES_MOST)
+		breakable_cache[actor] = [ok, r, info.get("box_min", Vector3.ZERO), info.get("box_extent", Vector3.ZERO),
+				gizmo, states, float(tags.get(TAG_CHANCE_TO_SPAWN, 0.0)), int(tags.get(TAG_SPAWNED_ENCOUNTER, -1))]
 	return bool(breakable_cache[actor][0])
-var breakable_cache := {}  # actor -> [breakable, radius, box centre, box half size (its own units)]
+var breakable_cache := {}  # actor -> [breakable, radius, box centre, box half size (its own units), gizmo type, damage states, chance to spawn a monster, encounter]
+
+
+## A Destroyable Object (48) or a Reforming one (63): never picked by the pointer (no highlight, no
+## name); a click walks past it.
+func _never_operable(piece: Node3D) -> bool:
+	return _breakable(piece) and int(breakable_cache[String(piece.get_meta("actor"))][4]) in [GIZMO_DESTROYABLE, GIZMO_REFORMING]
 
 
 ## The point of a breakable thing's footprint (its actor's box, as d3sno reads it: box_min the
@@ -6042,8 +6065,29 @@ func _break_thing(g: Object, piece: Node3D) -> void:
 			sfx.call("play_hit", SfxLib.hero_blow(player_choice), piece.global_position)
 		traps.spring(piece)
 		return
+	var spec: Array = breakable_cache.get(String(piece.get_meta("actor", "")), [])
+	if spec.size() > 7 and int(spec[5]) > 1:  # a door's damage states: each blow one, whatever its size
+		var state := mini(int(piece.get_meta("damage_state", 0)) + 1, int(spec[5]))
+		piece.set_meta("damage_state", state)
+		if state < int(spec[5]):
+			if sfx != null:
+				sfx.call("play_hit", SfxLib.hero_blow(player_choice), piece.global_position)
+			_act_once(g, piece, TAG_GET_HIT, false, 0.05, false)  # its next look (ours: its Get Hit, when it has one)
+			return
+	if spec.size() > 7 and int(spec[4]) == GIZMO_REFORMING:  # it collapses (its Death 1), then stands again
+		piece.set_meta("broken", true)
+		if sfx != null:
+			sfx.call("play_hit", SfxLib.hero_blow(player_choice), piece.global_position)
+		var length := _act_once(g, piece, TAG_DEATH, true, 0.05, false)
+		get_tree().create_timer(maxf(length, 0.5)).timeout.connect(func() -> void:
+			if is_instance_valid(piece):
+				piece.set_meta("broken", false)
+				_rest(piece))
+		return
 	piece.set_meta("broken", true)
 	_mark_used(piece, "broken")
+	if spec.size() > 7 and int(spec[4]) == GIZMO_BREAKABLE_CHEST:
+		_wreck_spawn(g, piece, float(spec[6]), int(spec[7]))
 	_open_treasure(piece)
 	piece.set_meta("looted", true)
 	if sfx != null:
@@ -6061,6 +6105,27 @@ func _break_thing(g: Object, piece: Node3D) -> void:
 		if is_instance_valid(piece):
 			piece.visible = false
 			piece.process_mode = Node.PROCESS_MODE_DISABLED)
+
+
+## A breakable chest broken: below its Gizmo Chance To Spawn Monster (0x10375) a roll spawns one of
+## its Spawned Encounter's (0x10318) actors by weight at it ("nothing" may win). Not read: Spawn
+## Exact Location, its entrance anim tag (it rises as a spawned one does), the trap power roll.
+func _wreck_spawn(g: Object, piece: Node3D, chance: float, encounter: int) -> void:
+	if chance <= 0.0 or encounter < 0 or g == null or randf() >= chance:
+		return
+	var options := _encounter_options(g, encounter)
+	var total := 0
+	for o: Array in options:
+		total += int(o[1])
+	if total <= 0:
+		return
+	var roll := randi() % total
+	for o: Array in options:
+		roll -= int(o[1])
+		if roll < 0:
+			if not String(o[0]).is_empty():
+				spawn_monster(String(o[0]), piece.position)
+			return
 
 
 func _creature_name(piece: Node3D) -> String:
@@ -14852,6 +14917,8 @@ func _pick_actor(at: Vector2, fresh := true) -> Node3D:
 			continue
 		if walker != null and piece.get_meta("looted", false) and _spent(piece):
 			continue  # used up: clicked through, to the ground behind it
+		if _never_operable(piece):
+			continue  # a barrel, a reforming bone pile: not pointed at; a click walks past it
 		var feet := piece.global_position
 		if camera.is_position_behind(feet):
 			continue

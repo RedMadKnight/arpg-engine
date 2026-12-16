@@ -1500,7 +1500,7 @@ func _show_native_world(name: String) -> void:
 	holder.add_child(axes)
 	axes.add_child(root)
 	model = root
-	_use_observer(g, "observer")
+	_play_observer(g, name)
 	if walker != null:
 		surface_root = null
 		surface_at(walker)  # the world's surfaces listed now, while it loads
@@ -12126,6 +12126,24 @@ func _step_particle(file: String, node: Node3D) -> void:
 ## The game's camera (Observer\<name>.obs) for the isometric view: its field of view, its angle above
 ## the ground and its distance (the yaw stays ours, 45 degrees as the game's). Clip planes are set per
 ## framing (orbit_camera.gd).
+## The play camera's Observers (braki 52): the console game plays with its "console default" Observer,
+## consoleObserver.obs (35 degrees, the offset vector 80 units out at 38 degrees; consoleObserverRetro
+## in the Darkening of Tristram's worlds, ours: a world named "retro"), not the PC default observer.obs,
+## and blends toward its "console wide" one (console_wide.obs, console_wide_retro.obs). A viewer.cfg
+## "camera_observer" of "pc" keeps the PC ones (read only, never written).
+var observer_world := ""  # the world whose play Observers are set (a script's camera reset goes back)
+func _play_observer(g: Object, world: String) -> void:
+	observer_world = world
+	var retro := world.containsn("retro")
+	var pc := String(_setting("camera_observer", "console")) == "pc"
+	var play := ("observerRetro" if retro else "observer") if pc else ("consoleObserverRetro" if retro else "consoleObserver")
+	if not _use_observer(g, play) and not _use_observer(g, "observer"):
+		camera.observer = {}
+	var wide := ("wide" if pc else "console_wide_retro" if retro else "console_wide")
+	var wide_path := "Observer" + char(92) + wide + ".obs"
+	camera.wide = g.call("observer_info", wide_path) if g != null and bool(g.call("has", wide_path)) else {}
+
+
 func _use_observer(g: Object, name: String) -> bool:
 	var path := "Observer" + char(92) + name + ".obs"
 	if g == null or not bool(g.call("has", path)):
@@ -12133,6 +12151,7 @@ func _use_observer(g: Object, name: String) -> bool:
 	var o: Dictionary = g.call("observer_info", path)
 	if float(o.get("distance", 0.0)) <= 0.0 or float(o.get("fov", 0.0)) <= 0.0:
 		return false
+	camera.observer = o  # its offsets, lens and spring (orbit_camera.gd)
 	camera.fov = rad_to_deg(float(o["fov"]))
 	camera.iso_pitch = -float(o["pitch"])
 	camera.follow_distance = float(o["distance"])

@@ -459,7 +459,7 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 	for reset in ["SetCameraDefaults", "Console_SetCameraDefaults"]:
 		h.set_value(reset, func(_a: Array) -> Array:
 			view.call("clear", 0.5)
-			main.call("_use_observer", main.call("_native_game"), "observer")
+			main.call("_play_observer", main.call("_native_game"), String(main.get("observer_world")))  # the play camera's
 			return [])
 	h.set_value("SetCameraObserver", func(a: Array) -> Array:  # (name): the game's camera of that name
 		main.call("_use_observer", main.call("_native_game"), Lua.to_text(Lua._arg(a, 0)))

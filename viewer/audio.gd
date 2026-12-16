@@ -143,7 +143,8 @@ func scene_sound(mus: String, ams: String) -> void:
 			fade.tween_callback(music_player.stop)
 		music = next
 		music_end = -1.0
-		music_wait = SCENE_FADE if not next.get("entries", []).is_empty() else -1.0
+		# (the next starts just after the old one's fade has stopped it)
+		music_wait = SCENE_FADE + 0.25 if not next.get("entries", []).is_empty() else -1.0
 	if want_ambient != ambient_file:
 		ambient_file = want_ambient
 		ambient = g.call("ambient_info", want_ambient) if not want_ambient.is_empty() else {}

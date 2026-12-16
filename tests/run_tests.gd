@@ -513,8 +513,8 @@ func _level_area_checks() -> void:
 	check(tiered_out.size() == 1 and (tiered_out[0]["transitions"] as Array).size() == 1 and int(tiered_out[0]["transitions"][0]["world"]) == 3
 			and (tiered_out[0]["populations"] as Array).size() == 1 and (tiered_in[0]["transitions"] as Array).size() == 2,
 			"rifts: a greater rift leaves out the tables, ways and populations out of tiered rifts")
-	check(is_equal_approx(RF.target(650.0, 1000, 900), 6500.0) and is_equal_approx(RF.target(650.0, 0, 900), 5850.0),
-			"rifts: the progress needed is the globals' percent of the hero's level's experience")
+	check(is_equal_approx(RF.target(650.0), 650.0) and is_equal_approx(RF.target(0.0), 1.0),
+			"rifts: the progress needed is the globals' percent to complete, in summed Experience modifiers")
 	var MAINS := load("res://viewer/main.gd")
 	check(MAINS.is_mystery_kind("MysteryWeapon1H", ["Sword", "GenericSwingWeapon", "Swing", "Melee", "Weapon"])
 			and MAINS.is_mystery_kind("MysteryWeapon2H", ["Bow", "GenericBowWeapon", "BowClass", "Ranged", "Weapon"])

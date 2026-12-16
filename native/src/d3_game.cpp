@@ -1321,6 +1321,8 @@ Dictionary D3Game::conversation_info(const String &name) {
 	}
 	out["unlocks"] = unlocks;
 	out["flags"] = c.flags;
+	out["player_flag"] = from_latin1(c.player_flag);
+	out["boss_encounter"] = from_latin1(group_path(64, c.boss_encounter));
 	Array npcs;
 	for (int32_t h : c.npcs) {
 		npcs.push_back(from_latin1(path_of(1, "Actor", "acr", h)));

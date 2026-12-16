@@ -307,8 +307,11 @@ func _ready() -> void:
 	add_child(weather)
 	talk.started.connect(func(c: String) -> void:
 		mark_wait = 0.0  # the icons over the NPCs looked at again
+		_conversation_begun(c)
 		if scripting.get("g") != null:
 			scripting.call("conversation_started", c))
+	talk.set("was_heard", func(c: String) -> bool: return quests != null and (quests.get("heard") as Dictionary).has(c))
+	talk.connect("boss_due", func(e: String) -> void: _conversation_boss.call_deferred(e))
 	talk.played.connect(func(c: String) -> void:
 		mark_wait = 0.0
 		_maybe_outro(c)
@@ -11519,7 +11522,7 @@ func _arrive_to_use() -> void:
 		if listed.is_empty() and _open_artisan(piece):
 			return  # an artisan (or its station) with no quest talk waiting: its services
 		if not listed.is_empty():
-			talk.call("say", String(listed.pick_random()), walker, player_choice, world_actors, piece)
+			talk.call("say", String(listed.pick_random()), walker, player_choice, world_actors, piece, 0, true)
 		# else what the progress and the conversations heard offer (its list's, talk.offers)
 		elif not talk.call("talk", piece, walker, player_choice, world_actors):
 			_viewer_status("%s has nothing to say" % _creature_name(piece))
@@ -12292,6 +12295,29 @@ func _inverse_bonus_owed(quest: String, step: int, row: Dictionary, xp_scale: fl
 		if bool(s.get("inverse", false)) and not progress.has("%s|%d|b%d|done" % [quest, step, bi]):
 			out += _bonus_amount(s, row, xp_scale, gold_scale)
 	return out
+
+
+## A conversation starts (D3_opis braki 46): it is marked heard now, and its player flag (+0x28) is
+## set (objective 9). The quests' Had Conversation still comes at its end (talk.played).
+func _conversation_begun(c: String) -> void:
+	if quests == null:
+		return
+	(quests.get("heard") as Dictionary)[c] = true
+	var g := _native_game()
+	var flag := String((g.call("conversation_info", c) as Dictionary).get("player_flag", "")) if g != null else ""
+	if not flag.is_empty():
+		(quests.get("flags") as Dictionary)["player:" + flag] = true
+		quests.call("happened", "player_flag", flag)
+
+
+## A conversation with a boss encounter ended: the encounter starts (one at a time, not one won).
+func _conversation_boss(encounter: String) -> void:
+	var g := _native_game()
+	if g == null or walker == null or current_hero.is_empty() or not boss_run.is_empty():
+		return
+	var e: Dictionary = BossLib.named(g, encounter.get_file().get_basename())
+	if not e.is_empty() and not bosses_won.has(String(e["name"])):
+		_boss_begin(e)
 
 
 ## A script's ActorGizmoOperate: the gizmo (Tristram's gate when Rumford calls to open it) is used as

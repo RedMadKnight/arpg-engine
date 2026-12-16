@@ -6589,8 +6589,9 @@ func _break_thing(g: Object, piece: Node3D) -> void:
 
 ## A breakable chest broken: below its Gizmo Chance To Spawn Monster (0x10375) a roll spawns one of
 ## its Spawned Encounter's (0x10318) actors by weight at it ("nothing" may win). Not read: Spawn
-## Exact Location, its entrance anim tag (it rises as a spawned one does), the trap power roll.
-func _wreck_spawn(g: Object, piece: Node3D, chance: float, encounter: int) -> void:
+## Exact Location, the trap power roll. `entrance`: the chest's Spawned Monster Anim tag (0x10340)
+## the monster comes in with (else it rises as a spawned one does).
+func _wreck_spawn(g: Object, piece: Node3D, chance: float, encounter: int, entrance := -1) -> void:
 	if chance <= 0.0 or encounter < 0 or g == null or randf() >= chance:
 		return
 	var options := _encounter_options(g, encounter)
@@ -6604,7 +6605,11 @@ func _wreck_spawn(g: Object, piece: Node3D, chance: float, encounter: int) -> vo
 		roll -= int(o[1])
 		if roll < 0:
 			if not String(o[0]).is_empty():
-				spawn_monster(String(o[0]), piece.position)
+				var mon := spawn_monster(String(o[0]), piece.position, entrance < 0)
+				if mon != null and entrance >= 0 and _act_once(g, mon, entrance, false, 0.05, false) <= 0.0:
+					for tag: int in SPAWN_TAGS:  # the chest's entrance is not in its set: it rises
+						if _act_once(g, mon, tag, false, 0.05, false) > 0.0:
+							break
 			return
 
 
@@ -13403,11 +13408,13 @@ func _arrive_to_use() -> void:
 		_set_passage(twin, true)
 		_change_look(twin, MESSAGE_USED)
 	_select_actor(piece)
-	_play_on_picked(_use_item(piece))
+	var use_anim := _use_item(piece)
+	_play_on_picked(use_anim)
 	_set_passage(piece, true)
 	piece.set_meta("opened", true)
 	_change_look(piece, MESSAGE_USED)
-	_open_treasure(piece)
+	if not _open_chest(piece, use_anim):
+		_open_treasure(piece)
 	_spill(piece)
 	if not _is_door(piece) and not (_gizmo_of(piece) in [GIZMO_IDENTIFY_ALL, GIZMO_ACT_TRANSITION]):
 		piece.set_meta("looted", true)  # used up (ours): no second use, the pointer passes over it
@@ -13567,7 +13574,9 @@ func _settle_pose(piece: Node3D) -> void:
 		player.seek(player.current_animation_length, true)
 
 
-func _open_treasure(piece: Node3D) -> void:
+## A thing's treasure class (tag 0x10350) drops at it; `wait`: seconds after the use (a chest's
+## contact moment, _open_chest), the thing counted as looted at once.
+func _open_treasure(piece: Node3D, wait := 0.0) -> void:
 	var g := _native_game()
 	if g == null or piece.get_meta("looted", false):
 		return
@@ -13588,8 +13597,62 @@ func _open_treasure(piece: Node3D) -> void:
 		if g.call("has", lore):
 			talk.call("say", lore, walker, player_choice, world_actors)
 			return
-	if g.call("has", tc):
+	if not g.call("has", tc):
+		return
+	if wait <= 0.0:
 		_drop_treasure(g, tc, piece.position)
+		return
+	get_tree().create_timer(wait).timeout.connect(func() -> void:
+		if is_instance_valid(piece):
+			_drop_treasure(g, tc, piece.position))
+
+
+## A gizmo of the Chest kind (gizmo type 1: chests, corpses, weapon racks) opened (braki 37). Its
+## treasure drops at its opening's first contact keyframe (animation_info "contacts"), not at the
+## click; in a tiered (greater) rift nothing drops. Below its Gizmo Chance To Spawn Monster (0x10375)
+## a roll spawns one of its Spawned Encounter's (0x10318) actors at it, with the chest's Spawned
+## Monster Anim (0x10340) as its entrance: at that contact moment when Synchronize Spawn To Anim
+## (0x10362, default 1) is set, else at once. With Chest Removes Collision On Operation (0x103C7) its
+## blocker goes. Not done: the trap (Chest Chance To Trigger Trap 0x1030F: which power the chest
+## casts, its "first power slot", is not traced), the Nephalem Valor stack (0x103C9: no Valor here),
+## the drop toward the camera at its radius + 7. The monster stands at the chest's place, in a random
+## facing (ours: its contact point and Spawn Exact Location are not read). False for another gizmo.
+const GIZMO_CHEST := 1
+const TAG_SPAWNED_MONSTER_ANIM := 0x10340
+const TAG_SYNC_SPAWN_TO_ANIM := 0x10362
+const TAG_CHEST_REMOVES_COLLISION := 0x103C7
+func _open_chest(piece: Node3D, opening: Dictionary) -> bool:
+	var g := _native_game()
+	if g == null or piece.get_meta("looted", false) or _gizmo_of(piece) != GIZMO_CHEST:
+		return false
+	var info: Dictionary = g.call("actor_info", String(piece.get_meta("actor", "")))
+	var tags: Dictionary = info.get("tags", {})
+	var contact := 0.0
+	if opening.has("path"):
+		var perms: Array = g.call("animation_info", String(opening["path"]))
+		var hits: PackedFloat32Array = (perms[0] as Dictionary).get("contacts", PackedFloat32Array()) \
+				if not perms.is_empty() else PackedFloat32Array()
+		contact = hits[0] if not hits.is_empty() else 0.0
+	if int(rift.get("tier", 0)) > 0:  # a tiered run: no chest treasure
+		piece.set_meta("looted", true)
+		_mark_used(piece, "opened")
+	else:
+		_open_treasure(piece, contact)
+	var chance := float(tags.get(TAG_CHANCE_TO_SPAWN, 0.0))
+	var encounter := int((info.get("sno_tags", {}) as Dictionary).get(TAG_SPAWNED_ENCOUNTER,
+			tags.get(TAG_SPAWNED_ENCOUNTER, -1)))
+	if chance > 0.0 and encounter >= 0 and randf() < chance:
+		var entrance := int(tags.get(TAG_SPAWNED_MONSTER_ANIM, -1))
+		var wait := contact if int(tags.get(TAG_SYNC_SPAWN_TO_ANIM, 1)) != 0 else 0.0
+		get_tree().create_timer(maxf(wait, 0.01)).timeout.connect(func() -> void:
+			if is_instance_valid(piece):
+				_wreck_spawn(g, piece, 1.0, encounter, entrance))
+	if int(tags.get(TAG_CHEST_REMOVES_COLLISION, 0)) != 0:
+		for b: Dictionary in blockers:
+			if b["piece"] == piece:
+				b["gone"] = true
+				_sync_blocker(b)
+	return true
 
 
 ## A lore chest (a diary on a lectern, a book stand): its treasure class lists the pages it holds, in

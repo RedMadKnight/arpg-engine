@@ -11657,15 +11657,72 @@ func _armour_reduction(level: int) -> float:
 	return armour_share(_armour() * float(_gem("armour_factor", [], 1.0)), level)
 
 
-## The hero's details for the inventory, in the game's words.
-## The hero's damage a second: the weapon's average hit (bare hands' without one) times its attacks a
-## second, times the main attribute's share (_damage_scale).
+## The character sheet's three numbers as the game computes them (braki 54).
+## Damage (DPS): per hand, the weapon's average hit (min + delta / 2) plus the flat weapon damage bonus
+## (Damage_Weapon_Bonus_Flat, our reading of "all flat bonuses"; bare hands' without a weapon) times
+## (1 + primary attribute / 100) (_damage_scale) times the crit expectation (1 - c) + c x s, c the crit
+## chance (base, capped, plus gear: hero_stats and gear_stats "crit_chance") within 0..1, s the globals'
+## player crit damage scalar plus gear "crit_damage"; the hand's attacks a second (_hand_speed). One
+## weapon: damage x attacks a second; two: (d1 + d2) / (t1 + t2), t = 1 / attacks a second (0: 1 s).
+## Not read (taken as 0): the class's own damage bonus, Damage_Percent_All_From_Skills, the weapon's own
+## crit chance, UI_Only_Percent_Damage_Increase.
 func hero_dps() -> float:
-	var w: Dictionary = equipped.get(3, {})
-	var low := float(w.get("damage_min", WEAPON_DAMAGE.x)) if float(w.get("damage_min", 0.0)) > 0.0 else WEAPON_DAMAGE.x
-	var high := low + float(w.get("damage_delta", 0.0)) if float(w.get("damage_min", 0.0)) > 0.0 else WEAPON_DAMAGE.y
-	var speed := float(w.get("attacks_per_second", 0.0)) if float(w.get("attacks_per_second", 0.0)) > 0.0 else 1.0
-	return (low + high) / 2.0 * speed * _damage_scale()
+	var gear := gear_stats()
+	var c := clampf(float(hero_stats.get("crit_chance", 0.0)) + float(gear.get("crit_chance", 0.0)), 0.0, 1.0)
+	var s := global_value("player_crit_damage", 1.0) + float(gear.get("crit_damage", 0.0))
+	var scale := _damage_scale() * ((1.0 - c) + c * s)
+	var hands: Array = []  # [average damage, attacks a second]
+	for slot: int in [SLOT_RIGHT_HAND, SLOT_LEFT_HAND]:
+		var w: Dictionary = equipped.get(slot, {})
+		if not w.is_empty() and not broken(w) and float(w.get("damage_min", 0.0)) > 0.0:
+			hands.append([(float(w["damage_min"]) + float(w.get("damage_delta", 0.0)) / 2.0
+					+ float(gear.get("damage_bonus", 0.0))) * scale, _hand_speed(w)])
+	if hands.is_empty():
+		hands.append([((WEAPON_DAMAGE.x + WEAPON_DAMAGE.y) / 2.0 + float(gear.get("damage_bonus", 0.0))) * scale,
+				_hand_speed({})])
+	if hands.size() == 1:
+		return float(hands[0][0]) * float(hands[0][1])
+	var t1: float = 1.0 / float(hands[0][1]) if float(hands[0][1]) > 0.0 else 1.0
+	var t2: float = 1.0 / float(hands[1][1]) if float(hands[1][1]) > 0.0 else 1.0
+	return (float(hands[0][0]) + float(hands[1][0])) / (t1 + t2)
+
+
+## A hand's attacks a second (Attacks_Per_Second_Total, as attacks_per_second): its weapon's (1 bare)
+## times one plus every attack speed bonus, within 0.01 and 5.
+func _hand_speed(w: Dictionary) -> float:
+	var base := float(w.get("attacks_per_second", 0.0)) if float(w.get("attacks_per_second", 0.0)) > 0.0 else 1.0
+	var bonus: float = ((shrines.call("attack_speed") if shrines != null else 1.0) - 1.0) \
+			+ (float(_gem("attack_speed", [], 1.0)) - 1.0) + float(gear_stats().get("attack_speed", 0.0))
+	return clampf(base * maxf(0.1, 1.0 + bonus), 0.01, 5.0)
+
+
+## Toughness (effective life): maximum life / (1 - R), R = 1 - (1 - armour share)(1 - dodge)(1 - resist
+## share)(1 - m)(1 - r) at the hero's own level: the armour share A / (A + 50 x level); the resist share
+## of the average resistance over physical, fire, lightning, cold, poison and arcane (holy left out),
+## R / (R + 5 x level); dodge the gear's dodge chance (the hero's own dodge from dexterity is not traced:
+## ours); m the average of the melee, ranged and elite reductions; r the reductions by damage type (not
+## read: 0). 0 when R >= 1.
+func hero_toughness() -> float:
+	var gear := gear_stats()
+	var level := maxi(1, hero_level)
+	var resist := 0.0
+	for k: String in ["physical", "fire", "lightning", "cold", "poison", "arcane"]:
+		resist += resistance(k)
+	var kept := (1.0 - armour_share(_armour(), level)) * (1.0 - clampf(float(gear.get("dodge_chance", 0.0)), 0.0, 1.0)) \
+			* (1.0 - resist_share(resist / 6.0, level)) * (1.0 - (float(gear.get("melee_reduction", 0.0))
+			+ float(gear.get("ranged_reduction", 0.0)) + float(gear.get("elite_reduction", 0.0))) / 3.0)
+	return life_max / kept if kept > 0.0 else 0.0
+
+
+## Recovery (healing as effective healing): Toughness x H / maximum life, H = life regenerated a second
+## (gear "life_regen", Hitpoints_Regen_Per_Second_Total) + life per hit x attacks a second. Not read
+## (0): life per kill (x 0.16), life steal, resource spending heals, health globe bonuses.
+func hero_recovery() -> float:
+	if life_max <= 0.0:
+		return 0.0
+	var gear := gear_stats()
+	var heal := float(gear.get("life_regen", 0.0)) + float(gear.get("life_on_hit", 0.0)) * attacks_per_second()
+	return hero_toughness() * heal / life_max
 
 
 func details_text() -> String:
@@ -11676,6 +11733,8 @@ func details_text() -> String:
 	lines.append("%s: [color=#f0c87a]%s[/color]" % [_word("Damage"), SkillsLib.number(snappedf(hero_dps(), 0.1))])
 	lines.append("%s: [color=#f0c87a]%d[/color]" % [_word("Armor"), int(_armour())])
 	lines.append("%s: [color=#f0c87a]%d[/color]" % [_word("Life"), int(life_max)])
+	lines.append("%s: [color=#f0c87a]%d[/color]" % [_word("Toughness"), roundi(hero_toughness())])
+	lines.append("%s: [color=#f0c87a]%d[/color]" % [_word("Recovery"), roundi(hero_recovery())])
 	lines.append("%s %d" % [_word("Level"), hero_level])
 	return "\n".join(lines)
 

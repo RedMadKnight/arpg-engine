@@ -514,6 +514,7 @@ func _process(_delta: float) -> void:
 		if save_clock >= SAVE_EVERY:
 			save_clock = 0.0
 			_save_hero()
+	_pad_step(_delta)
 	_hover()
 	_step_channel(_delta)
 	_step_walker(_delta)
@@ -3248,6 +3249,14 @@ func _pick_slot_skill(i: int) -> void:
 ## (borderless at first), saved as the video options' Window Mode. Taken before the controls see the
 ## Enter (a focused button would be pressed).
 func _input(event: InputEvent) -> void:
+	if event is InputEventMouseMotion and pad_used and (event as InputEventMouseMotion).relative.length() > 2.0:
+		pad_used = false  # the mouse again: its hover
+	if event is InputEventJoypadButton and (event as InputEventJoypadButton).pressed \
+			and (event as InputEventJoypadButton).button_index == JOY_BUTTON_A and model != null \
+			and not (menus != null and bool(menus.call("is_open"))) and get_viewport().gui_get_focus_owner() == null:
+		get_viewport().set_input_as_handled()
+		_pad_press()
+		return
 	var k := event as InputEventKey
 	if k == null or not k.pressed or k.echo or not k.alt_pressed or k.keycode not in [KEY_ENTER, KEY_KP_ENTER]:
 		return
@@ -5633,7 +5642,13 @@ func _on_world_click(at: Vector2) -> void:
 		return
 	if model == null:
 		return
-	var hit := _pick_actor(at)
+	pad_used = false
+	_order(_pick_actor(at), at)
+
+
+## An order on `hit` (an actor) or, with none, on the ground: under the screen point `at` (a click), or
+## at `ground` (a game-space point: the gamepad's, braki 51).
+func _order(hit: Node3D, at: Vector2, ground: Variant = null) -> void:
 	if hit != null and hit.get_meta("looted", false) and _is_corpse(hit):
 		hit = null  # a searched body: the click walks over it, as on the ground
 	if hit != null and hit.has_meta("loot") and walker != null and walk_map != null:
@@ -5692,12 +5707,12 @@ func _on_world_click(at: Vector2) -> void:
 	_clear_pick()
 	if walker == null or walk_map == null:
 		return
-	var p := _ground_under(at)
+	var p: Vector3 = _ground_under(at) if ground == null else ground
 	if is_nan(p.x):
 		return
 	if _go_to_way(p):
 		return  # a click close to a way: the hero walks there and goes through
-	var shown := _way_on_screen(at)
+	var shown: Dictionary = _way_on_screen(at) if ground == null else {}
 	if not shown.is_empty() and _go_to_way(shown["position"], true):
 		return  # a click on a gate's arch or a portal's face, above the ground it stands on
 	walk_path = walk_map.find_path(walker.position, p)
@@ -14995,14 +15010,24 @@ func _bumps(body: Node3D, from: Vector3, to: Vector3) -> bool:
 
 ## The placed actor whose feet-to-head line passes nearest the clicked point on screen (within
 ## PICK_PIXELS; what stands in front is not considered), or null.
+## The game's mouse rules (braki 51): a portal under the pointer is remembered but does not stop the
+## search (a monster before a portal's face wins); while "stand still" (Shift, as the game's PC key) is
+## held, objects (not creatures) are passed over. Which of the rest wins is ours: the one nearest the
+## pointer (a thing on the ground before the lectern beside it).
+const PICK_PORTAL_GIZMOS := [2, 11, 12, 20, 33]  # Portal, TownPortal, HearthPortal, Portal Destination, Page Of Fate Portal
 func _pick_actor(at: Vector2, fresh := true) -> Node3D:
 	var best: Node3D = null
 	var best_d := PICK_PIXELS
+	var portal: Node3D = null
+	var portal_d := PICK_PIXELS
+	var still := Input.is_key_pressed(KEY_SHIFT)
 	for one: Variant in _actors_on_screen(fresh):  # (untyped: a piece freed since is skipped)
 		if not is_instance_valid(one):
 			continue
 		var piece := one as Node3D
 		if not piece.is_visible_in_tree():
+			continue
+		if still and not piece.get_meta("creature", false):
 			continue
 		if walker != null and piece.get_meta("looted", false) and _spent(piece):
 			continue  # used up: clicked through, to the ground behind it
@@ -15019,10 +15044,249 @@ func _pick_actor(at: Vector2, fresh := true) -> Node3D:
 			if named != null:  # its name where the layout put it
 				spot.y -= named.offset.y * _label_pixels(named)
 			d = minf(d, spot.distance_to(at)) * 0.4
+		if piece.has_meta("hero_portal") or (piece.has_meta("actor") and _gizmo_of(piece) in PICK_PORTAL_GIZMOS):
+			if d < portal_d:
+				portal_d = d
+				portal = piece
+			continue
 		if d < best_d:
 			best_d = d
 			best = piece
+	return best if best != null else portal
+
+
+## Target selection with a gamepad (braki 51). The left stick's direction (game space, from the view;
+## at rest the hero's facing) and the shapes: a close circle (full while the stick rests, else
+## PAD_CLOSE_ANGLE wide), a cone of PAD_SEARCH_RANGE and PAD_SEARCH_ANGLE whose apex is pushed back
+## behind the hero by (near width / 2) / tan(half angle) (with the stick more than 90 degrees from the
+## facing: the secondary angle and near width), the secondary search. A candidate lies within the
+## radius plus its own radius, inside the shape from its apex and not behind the hero (the full circle
+## aside), and on the screen (the view grown by 15 %); one behind the hero counts its squared distance
+## doubled. Objects and items lie within PAD_WRECK_RANGE on the ground and PAD_WRECK_HEIGHT in height.
+## The order of one press (first match wins): objects that beat monsters in the close circle (shrines,
+## pylons, wells: _is_shrine); the hostiles: the close circle's nearest (radial), else the cone's (those
+## inside its preferred narrower angle first); unless a radial hostile was found, objects near the hero:
+## items on the ground (the highest quality, then the nearest), NPCs with something to say, the town
+## portal, waypoints, doors, other usable objects; the hostile; the sticky target (the last one fought);
+## breakable things (close circle, then cone), NPCs in the cone; the secondary search's hostile. Else the
+## ground in front (hero + direction). Objects only when the press may operate them (the attack button).
+## Ours, as the globals' numbers and the powers' flag bits are not read: every PAD_ value, a power both
+## radial and cone, radial winning, no growth while killing, no aim mode, no locked target, no trapped
+## chests before monsters, no inventory check for items, line of sight not tested.
+const PAD_CLOSE_RANGE := 12.0
+const PAD_CLOSE_ANGLE := 120.0
+const PAD_SEARCH_RANGE := 40.0
+const PAD_SEARCH_ANGLE := 60.0
+const PAD_NEAR_WIDTH := 6.0
+const PAD_SECOND_ANGLE := 120.0
+const PAD_SECOND_NEAR_WIDTH := 10.0
+const PAD_SECOND_RANGE := 50.0
+const PAD_PREFERRED := 0.5       # of the cone's angle
+const PAD_WRECK_RANGE := 12.0
+const PAD_WRECK_HEIGHT := 6.0
+const PAD_DEAD_ZONE := 0.3
+const PAD_SCREEN_GROW := 0.15
+const PAD_STEP := 8.0            # game units a stick walk aims ahead (ours)
+const PAD_WALK_EVERY := 0.2      # seconds between a stick walk's new paths (ours)
+var pad_used := false            # the gamepad gave the last order (the mouse's hover waits)
+var pad_walk_wait := 0.0
+
+
+## The left stick as a direction over the ground (game space, as the view shows it), or zero at rest.
+func _pad_direction() -> Vector2:
+	if Input.get_connected_joypads().is_empty() or camera == null:
+		return Vector2.ZERO
+	var stick := Vector2(Input.get_joy_axis(0, JOY_AXIS_LEFT_X), Input.get_joy_axis(0, JOY_AXIS_LEFT_Y))
+	if stick.length() < PAD_DEAD_ZONE:
+		return Vector2.ZERO
+	var right := camera.global_transform.basis.x
+	var ahead := -camera.global_transform.basis.z
+	var d := right * stick.x - ahead * stick.y  # our space (y up): game (x, y) = (x, -z)
+	var flat := Vector2(d.x, -d.z)
+	return flat.normalized() if flat.length() > 0.001 else Vector2.ZERO
+
+
+## Whether a candidate lies in a search shape: within `radius` (+ its own `extra`) of the hero, inside
+## the shape of `angle` degrees round `dir` seen from its apex (pushed back by the near width), and not
+## behind the hero (unless the shape is the full circle).
+static func _pad_in_shape(hero: Vector2, dir: Vector2, at: Vector2, radius: float, angle: float, near_width: float,
+		extra: float) -> bool:
+	var d := at - hero
+	if d.length() > radius + extra:
+		return false
+	if angle >= 360.0:
+		return true
+	if d.dot(dir) <= 0.0:
+		return false
+	var half := deg_to_rad(angle) / 2.0
+	var apex := hero
+	if near_width > 0.0 and half > 0.0 and half < PI:
+		apex = hero - dir * (near_width / 2.0) / tan(half)
+	var v := at - apex
+	return v.length() < 0.001 or absf(v.angle_to(dir)) <= half
+
+
+## Of `pieces`, those passing `test` in the shape: the nearest (squared distance, doubled behind the
+## hero); with `preferred` > 0 those within that narrower angle first.
+func _pad_nearest(pieces: Array, dir: Vector2, radius: float, angle: float, near_width: float, test: Callable,
+		preferred := 0.0) -> Node3D:
+	var hero := Vector2(walker.position.x, walker.position.y)
+	var best: Node3D = null
+	var best_score := INF
+	var best_in := false
+	for one: Variant in pieces:
+		if not is_instance_valid(one):
+			continue
+		var piece := one as Node3D
+		if piece == walker or not piece.is_visible_in_tree() or not test.call(piece):
+			continue
+		var at := Vector2(piece.position.x, piece.position.y)
+		if not _pad_in_shape(hero, dir, at, radius, angle, near_width, _pad_radius(piece)):
+			continue
+		var score := hero.distance_squared_to(at) * (2.0 if (at - hero).dot(dir) < 0.0 else 1.0)
+		var inside := preferred > 0.0 and _pad_in_shape(hero, dir, at, radius, preferred, near_width, _pad_radius(piece))
+		if (inside and not best_in) or (inside == best_in and score < best_score):
+			best = piece
+			best_score = score
+			best_in = inside
 	return best
+
+
+func _pad_radius(piece: Node3D) -> float:
+	var g := _native_game()
+	if g == null or not piece.has_meta("actor"):
+		return 0.0
+	return float((g.call("actor_info", String(piece.get_meta("actor"))) as Dictionary).get("cylinder_radius", 0.0)) \
+			* piece.basis.x.length()
+
+
+## The candidates: the actors the camera sees, within the view grown by PAD_SCREEN_GROW.
+func _pad_candidates() -> Array:
+	var view := get_viewport().get_visible_rect()
+	view = view.grow_individual(view.size.x * PAD_SCREEN_GROW / 2.0, view.size.y * PAD_SCREEN_GROW / 2.0,
+			view.size.x * PAD_SCREEN_GROW / 2.0, view.size.y * PAD_SCREEN_GROW / 2.0)
+	return _actors_on_screen(false).filter(func(one: Variant) -> bool:
+		if not is_instance_valid(one):
+			return false
+		var feet := (one as Node3D).global_position
+		return not camera.is_position_behind(feet) and view.has_point(camera.unproject_position(feet)))
+
+
+func _pad_hostile(piece: Node3D) -> bool:
+	return _bar_worthy(piece) and not _breakable(piece)
+
+
+## An object or item near enough to the hero (flat and in height).
+func _pad_near_object(piece: Node3D) -> bool:
+	var d := piece.position - walker.position
+	return Vector2(d.x, d.y).length() <= PAD_WRECK_RANGE + _pad_radius(piece) and absf(d.z) <= PAD_WRECK_HEIGHT
+
+
+## What one press acts on (null: the ground in front), `operate` when it may use objects.
+func _pad_target(dir: Vector2, operate: bool) -> Node3D:
+	if walker == null:
+		return null
+	var facing := Vector2(cos(walker.rotation.z), sin(walker.rotation.z))
+	var resting := dir == Vector2.ZERO
+	var aim := facing if resting else dir
+	var close := 360.0 if resting else PAD_CLOSE_ANGLE
+	var cone := PAD_SEARCH_ANGLE
+	var near_width := PAD_NEAR_WIDTH
+	if not resting and dir.dot(facing) < 0.0:
+		cone = PAD_SECOND_ANGLE
+		near_width = PAD_SECOND_NEAR_WIDTH
+	var pieces := _pad_candidates()
+	var near_object := func(rule: Callable) -> Callable:
+		return func(p: Node3D) -> bool: return not p.get_meta("dead", false) and _pad_near_object(p) and bool(rule.call(p))
+	if operate:  # objects that beat monsters, in the close circle only (any direction)
+		var first := _pad_nearest(pieces, aim, PAD_CLOSE_RANGE, 360.0, 0.0, near_object.call(_is_shrine))
+		if first != null:
+			return first
+	var radial := _pad_nearest(pieces, aim, PAD_CLOSE_RANGE, close, 0.0, _pad_hostile)
+	var hostile := radial if radial != null \
+			else _pad_nearest(pieces, aim, PAD_SEARCH_RANGE, cone, near_width, _pad_hostile, cone * PAD_PREFERRED)
+	if operate and radial == null:  # objects near the hero
+		var item := _pad_best_item(pieces)
+		if item != null:
+			return item
+		for kind: Callable in [_talker, func(p: Node3D) -> bool: return p.has_meta("hero_portal"),
+				func(p: Node3D) -> bool: return _is_waypoint(p), _is_door,
+				func(p: Node3D) -> bool: return not _use_item(p).is_empty() and not _breakable(p)]:
+			var near := _pad_nearest(pieces, aim, PAD_WRECK_RANGE, 360.0, 0.0, near_object.call(kind))
+			if near != null and not (near.get_meta("looted", false) and _spent(near)):
+				return near
+	if hostile != null:
+		return hostile
+	if attack_target != null and is_instance_valid(attack_target) and _pad_hostile(attack_target):
+		return attack_target  # the sticky target
+	if operate:
+		var wreck := _pad_nearest(pieces, aim, PAD_CLOSE_RANGE, close, 0.0, near_object.call(_breakable))
+		if wreck == null:
+			wreck = _pad_nearest(pieces, aim, PAD_SEARCH_RANGE, cone, near_width, near_object.call(_breakable))
+		if wreck != null:
+			return wreck
+		var npc := _pad_nearest(pieces, aim, PAD_SEARCH_RANGE, cone, near_width, _talker)
+		if npc != null:
+			return npc
+	return _pad_nearest(pieces, aim, PAD_SECOND_RANGE, PAD_SECOND_ANGLE, PAD_SECOND_NEAR_WIDTH, _pad_hostile)
+
+
+## Of the items on the ground near the hero, the one of the highest shown quality, then the nearest.
+func _pad_best_item(pieces: Array) -> Node3D:
+	var best: Node3D = null
+	var best_q := -1
+	var best_d := INF
+	for one: Variant in pieces:
+		if not is_instance_valid(one) or not (one as Node3D).has_meta("loot"):
+			continue
+		var piece := one as Node3D
+		if not piece.is_visible_in_tree() or not _pad_near_object(piece):
+			continue
+		var q := int((piece.get_meta("loot") as Dictionary).get("quality", 0))
+		var d := _flat_distance(piece.position, walker.position)
+		if q > best_q or (q == best_q and d < best_d):
+			best = piece
+			best_q = q
+			best_d = d
+	return best
+
+
+## The gamepad each frame: the highlight (and the top bar) is the basic attack's choice; the stick,
+## pushed while no order is under way, walks the hero that way (ours).
+func _pad_step(delta: float) -> void:
+	if walker == null or walk_map == null or hero_dead or Input.get_connected_joypads().is_empty():
+		return
+	var dir := _pad_direction()
+	if dir != Vector2.ZERO:
+		pad_used = true
+	if not pad_used or (menus != null and bool(menus.call("is_open"))):
+		return
+	_set_hovered(_pad_target(dir, false))
+	if hovered != null:
+		var head := hovered.global_transform * Vector3(0, 0, 7.0)
+		hover_label.position = camera.unproject_position(head) - Vector2(hover_label.size.x / 2, hover_label.size.y)
+	pad_walk_wait -= delta
+	if dir == Vector2.ZERO or attack_target != null or use_target != null or pad_walk_wait > 0.0:
+		return
+	pad_walk_wait = PAD_WALK_EVERY
+	var to := walker.position + Vector3(dir.x, dir.y, 0.0) * PAD_STEP
+	walk_path = walk_map.find_path(walker.position, to)
+	if walk_path.size() > 0:
+		walk_path.remove_at(0)
+
+
+## The gamepad's attack button (A): the press's target, else the ground in front.
+func _pad_press() -> void:
+	if walker == null or hero_dead or (script_view != null and script_view.call("scripted")) or model == null:
+		return
+	pad_used = true
+	var dir := _pad_direction()
+	var target := _pad_target(dir, true)
+	if target != null:
+		_order(target, Vector2(-1, -1), target.position)
+		return
+	var aim := dir if dir != Vector2.ZERO else Vector2(cos(walker.rotation.z), sin(walker.rotation.z))
+	_order(null, Vector2(-1, -1), walker.position + Vector3(aim.x, aim.y, 0.0))
 
 
 var on_screen: Array = []        # world actors whose feet or head the camera sees (_actors_on_screen)
@@ -15241,6 +15505,8 @@ func _set_name_locale(code: String) -> void:
 ## Lights and names the creature or usable object under the pointer (not over the panels, not while
 ## the view is dragged).
 func _hover() -> void:
+	if pad_used:  # the gamepad's highlight (_pad_step)
+		return
 	if world_actors.is_empty() or camera == null or camera._drag != MOUSE_BUTTON_NONE \
 			or get_viewport().gui_get_hovered_control() != null:
 		_set_hovered(null)

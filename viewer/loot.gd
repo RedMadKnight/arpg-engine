@@ -157,7 +157,10 @@ const AFFIX_STATS := {1203: "strength", 1204: "dexterity", 1205: "intelligence",
 		273: "block_delta", 274: "block_min", 269: "block_percent", 275: "dodge_chance",
 		276: "dodge_melee", 277: "dodge_ranged", 278: "dodge_additive", 257: "absorb_physical",
 		752: "absorb_all", 1123: "ranged_reduction", 1124: "melee_reduction", 1126: "elite_reduction",
-		331: "thorns_percent", 332: "thorns_percent", 334: "thorns"}
+		331: "thorns_percent", 332: "thorns_percent", 334: "thorns",
+		# health globes (Switch ids, d3sno's x360 attribute table): Health_Globe_Bonus_Chance and
+		# Health_Globe_Bonus_Mult_Chance (shares)
+		82: "globe_chance", 83: "globe_chance_mult"}
 ## The stats an item row carries on its own (a shield's block chance and amount), counted for every
 ## item, not only a legendary's (base_stats).
 const BASE_ROW_STATS := ["block_chance", "block_uncapped", "block_min", "block_delta", "block_percent"]
@@ -188,7 +191,8 @@ const SHARE_STATS := ["life_percent", "xp_bonus", "gold_find", "bleed_chance",
 		"move_speed", "attack_speed", "cooldown_reduction", "crit_chance", "crit_damage", "armor_percent",
 		"area_damage", "cost_reduction", "elite_damage", "melee_reduction", "ranged_reduction", "elite_reduction",
 		"magic_find", "resource_regen", "block_chance", "block_uncapped", "block_percent", "dodge_chance",
-		"dodge_melee", "dodge_ranged", "dodge_additive", "absorb_physical", "absorb_all", "thorns_percent"]
+		"dodge_melee", "dodge_ranged", "dodge_additive", "absorb_physical", "absorb_all", "thorns_percent",
+		"globe_chance", "globe_chance_mult"]
 ## Item qualities (the loot distribution's order): 0 inferior, 1 normal, 2 superior, 3-5 magic with 1-3
 ## affixes, 6-8 rare with 4-6, 9 legendary, 10 special.
 const QUALITIES := 11

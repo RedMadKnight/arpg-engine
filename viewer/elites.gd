@@ -168,7 +168,9 @@ static func _sexed(word: String, female: bool) -> String:
 ## its spread; of the level's life and life spread). {"minion_groups": [{weight, items [{handle, min,
 ## max, spread_min, spread_max}]}], "champion_groups": [{weight, items [{handle, count}]}],
 ## "rank_life": [6 floats], "no_drop_scale": the power its treasure classes' no-drop chances take
-## (0x3B0)}; {} for a short or big-endian file.
+## (0x3B0), "health_drops": its four health drop records (0x2A8, 12 bytes each: normal, champion, rare,
+## minion), [{chance, item (gbid), style (0 never, 1-4 every 20/25/33/50%, 5 on death, 6 on pack
+## death)}]}; {} for a short or big-endian file.
 const MONSTER_HEADER := 0x10
 
 
@@ -192,8 +194,12 @@ static func monster_spawns(b: PackedByteArray) -> Dictionary:
 	var life: Array = []
 	for k in 6:
 		life.append(b.decode_float(r + 0x28C + 4 * k))
+	var drops: Array = []
+	for k in 4:
+		var at := r + 0x2A8 + 12 * k
+		drops.append({"chance": b.decode_float(at), "item": b.decode_s32(at + 4), "style": b.decode_s32(at + 8)})
 	return {"minion_groups": minions, "champion_groups": champions, "rank_life": life,
-			"no_drop_scale": b.decode_float(r + 0x3B0)}
+			"no_drop_scale": b.decode_float(r + 0x3B0), "health_drops": drops}
 
 
 ## The starts of an array's elements of `size` bytes: the pair (offset from the 16-byte header,

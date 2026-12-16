@@ -169,6 +169,8 @@ const GHOST_SEEN := 0.45           # how much of the hero shows while a ghost (o
 var hero_ghost_until := 0.0        # after rising, a ghost until then (_now): not hurt, not noticed
 var hero_chill_until := 0.0  # a cold blow's chill on the hero ends then (_now)
 var blow_spends := false     # the hero's last blow was a skill that costs (a spender: globe chance)
+var blow_cast := 0            # the power use the hero's last blow came from (one globe per use)
+var globe_cast := -1          # the power use that last dropped a health globe
 var blow_primary := false    # the hero's last blow was a swing or a primary skill (legendary gem 013)
 var hero_dead := false
 var hero_spawn := Vector3.ZERO
@@ -4029,6 +4031,7 @@ func _start_channel(slot: int, power: String, key: StringName) -> void:
 			"fx": effect_groups.call("hero_cast", power, walker, _hero_female()) if effect_groups != null else []}
 	blow_skill = power
 	blow_spends = true
+	blow_cast += 1  # a channel: one use (ours)
 	blow_primary = _is_primary(power)
 	_status(_skill_name(power))
 
@@ -4223,6 +4226,7 @@ func _skill_lands(power: String, name: String, aim := Vector3(NAN, 0, 0), reach 
 	var g := _native_game()
 	blow_skill = power
 	blow_spends = g != null and SkillsLib.value(g, power, SkillsLib.TAG_COST, 1, []) > 0.0  # a spender (globes)
+	blow_cast += 1
 	blow_primary = _is_primary(power)
 	var share := _skill_share(g, power)
 	var kind := _skill_kind(g, power)
@@ -5874,6 +5878,7 @@ const HIT_AT := 0.45
 func _swing_lands() -> void:
 	blow_skill = ""
 	blow_spends = false
+	blow_cast += 1
 	blow_primary = true
 	var hit := _strike(_weapon_hit())
 	if hit > 0 and current_hero.is_empty():  # the viewer's count; a game says nothing
@@ -7061,15 +7066,7 @@ func _reward(g: Object, piece: Node3D) -> void:
 		_gain_xp(g, gem_xp)
 	if shrines != null:
 		shrines.call("killed", piece)  # Hoarder
-	var special := rank in [ElitesLib.BOSS, ElitesLib.UNIQUE, ElitesLib.CHAMPION, ElitesLib.RARE, ElitesLib.MINION]
-	var globe := global_value("special_monster_globe_drop_chance", 1.0) if special \
-			else global_value("base_globe_drop_chance", GLOBE_CHANCE)
-	if blow_spends:  # killed by a skill that costs: the spender's chance too
-		globe = 1.0 - (1.0 - globe) * (1.0 - global_value("spender_globe_drop_chance", 0.0))
-	if piece.get_meta("overkill", false):  # killed by far more than its life: the overkill chance too
-		globe = 1.0 - (1.0 - globe) * (1.0 - global_value("overkill_globe_drop_chance", 0.0))
-	if randf() < globe:
-		_drop_globe(g, piece.position)
+	_health_drop(g, piece, rank)
 	var mon := String((g.call("actor_info", String(piece.get_meta("actor", ""))) as Dictionary).get("monster", ""))
 	var m: Dictionary = g.call("monster_info", mon) if not mon.is_empty() and g.call("has", mon) else {}
 	var treasure: Array = m.get("treasure", [])
@@ -7356,8 +7353,9 @@ func _type_name(item: Dictionary) -> String:
 	return own
 
 
-## A drop lying near `at`: the item's (or gold's) actor, with its name over it.
-func _drop(g: Object, d: Dictionary, at: Vector3) -> void:
+## A drop lying near `at` (0.5 to `spread` away; 0: at it): the item's (or gold's) actor, with its
+## name over it.
+func _drop(g: Object, d: Dictionary, at: Vector3, spread := DROP_SPREAD) -> void:
 	if walker == null or not is_instance_valid(walker):
 		return
 	var it: Dictionary = d.get("item", {})
@@ -7382,7 +7380,7 @@ func _drop(g: Object, d: Dictionary, at: Vector3) -> void:
 		box.mesh = mesh
 		piece.add_child(box)
 	var turn := randf() * TAU
-	var spot := at + Vector3(cos(turn), sin(turn), 0.0) * randf_range(0.5, DROP_SPREAD)
+	var spot := at + Vector3(cos(turn), sin(turn), 0.0) * (randf_range(0.5, spread) if spread > 0.0 else 0.0)
 	var z := at.z
 	if walk_map != null and not walk_map.is_empty():  # on open ground the hero can walk to
 		var hero_cell: Vector2i = walk_map.nearest_walkable(walker.position)
@@ -7520,11 +7518,13 @@ func _take_gold_near() -> void:
 			_take(piece)
 
 
-## A health globe (the game's HealthGlobe1 item and its HealthGlobe actor) falling where a foe died,
-## DROP_DELAY later: by the globals' chances (globals.glo: 1% from a foe, 10% from a special one: an
-## elite, a unique, a boss); walked over, it heals GLOBE_HEAL of the hero's life. The healing is ours,
-## and GLOBE_CHANCE when the globals are not read.
+## A health globe (the game's HealthGlobe1 item and its HealthGlobe actor) falling near a foe that
+## died, DROP_DELAY later (_health_drop); walked over, it heals GLOBE_HEAL of the hero's life. The
+## healing is ours, and GLOBE_CHANCE and GLOBE_DISTANCE when the globals are not read.
 const GLOBE_CHANCE := 0.12
+const GLOBE_DISTANCE := 2.0
+const GLOBE_CROWD := 3        # no globe falls where this many lie within GLOBE_CROWD_REACH
+const GLOBE_CROWD_REACH := 20.0
 const GLOBE_HEAL := 0.2
 const GLOBE_EFFECT := "HealthBall"  # the effect group HealthGlobe's events play (group 14, handle 18852)
 ## The ball itself: HealthBall's first particle system (glyphOfHealing_healthOrb) emits this actor (a
@@ -7554,16 +7554,62 @@ func _globe_orb(g: Object, piece: Node3D, app: String) -> void:
 var globe_row := {}
 
 
-func _drop_globe(g: Object, at: Vector3) -> void:
-	if globe_row.is_empty() and loot != null:
-		for row: Dictionary in (loot.get("by_gbid") as Dictionary).values():
-			if String(row.get("name", "")) == "HealthGlobe1":
-				globe_row = row
-				break
-	if globe_row.is_empty():
+## A kill's health globe, as the game drops one: the monster file's health drop record for its rarity
+## (normal, champion, rare, minion; a unique's and a boss's the normal one): style 0 none, style 6 none
+## while others of its elite pack live (a monster with no pack: as on death, ours), the other styles as
+## on death. Only one globe per power use (blow_cast). The chance: the globals' base chance, at least
+## the spender one for a blow that costs and the special one for any but a normal monster (the
+## overkill chance not used), plus the gear's Health_Globe_Bonus_Chance, times 1 + its
+## Health_Globe_Bonus_Mult_Chance. The record's item falls (none when its chance is about 0 or it has
+## no item; a monster file not read: HealthGlobe1, ours).
+func _health_drop(g: Object, piece: Node3D, rank: String) -> void:
+	if globe_cast == blow_cast:
 		return
+	var records: Array = _monster_spawns(g, String(piece.get_meta("actor", ""))).get("health_drops", [])
+	var row := {}
+	if records.size() == 4:
+		var slot := {ElitesLib.CHAMPION: 1, ElitesLib.RARE: 2, ElitesLib.MINION: 3}.get(rank, 0) as int
+		var rec: Dictionary = records[slot]
+		var style := int(rec["style"])
+		if style == 0 or float(rec["chance"]) < 0.0001 or loot == null:
+			return
+		if style == 6 and piece.has_meta("pack") and not _pack_of(piece).is_empty():
+			return
+		row = (loot.get("by_gbid") as Dictionary).get(int(rec["item"]), {})
+		if row.is_empty():
+			return
+	var chance := global_value("base_globe_drop_chance", GLOBE_CHANCE)
+	if blow_spends:
+		chance = maxf(chance, global_value("spender_globe_drop_chance", 0.0))
+	if not rank.is_empty():
+		chance = maxf(chance, global_value("special_monster_globe_drop_chance", 0.0))
+	var gear := gear_stats()
+	chance = (chance + float(gear.get("globe_chance", 0.0))) * (1.0 + float(gear.get("globe_chance_mult", 0.0)))
+	if randf() < chance:
+		globe_cast = blow_cast
+		_drop_globe(g, piece.position, row)
+
+
+## A health globe (`row`; {}: HealthGlobe1) falling the globals' health globe drop distance from `at`
+## in a random direction, DROP_DELAY later, unless GLOBE_CROWD globes lie within GLOBE_CROWD_REACH of
+## that spot then.
+func _drop_globe(g: Object, at: Vector3, row := {}) -> void:
+	if globe_row.is_empty() and loot != null:
+		for r: Dictionary in (loot.get("by_gbid") as Dictionary).values():
+			if String(r.get("name", "")) == "HealthGlobe1":
+				globe_row = r
+				break
+	var item: Dictionary = row if not row.is_empty() else globe_row
+	if item.is_empty():
+		return
+	var turn := randf() * TAU
+	var spot := at + Vector3(cos(turn), sin(turn), 0.0) * global_value("health_globe_drop_distance", GLOBE_DISTANCE)
 	get_tree().create_timer(DROP_DELAY).timeout.connect(func() -> void:
-		_drop(g, {"globe": 1, "item": globe_row}, at))
+		var near := drops.filter(func(p: Variant) -> bool:
+			return is_instance_valid(p) and ((p as Node3D).get_meta("loot", {}) as Dictionary).has("globe") \
+					and _flat_distance((p as Node3D).position, spot) < GLOBE_CROWD_REACH)
+		if near.size() < GLOBE_CROWD:
+			_drop(g, {"globe": 1, "item": item}, spot, 0.0))
 
 
 ## The hero takes a drop: gold to its purse, a health globe to its life, an item to what it carries.

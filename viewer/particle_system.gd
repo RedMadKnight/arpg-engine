@@ -169,6 +169,7 @@ static func build(g: Object, name: String, texture_of: Callable, info: Variant =
 
 func setup(data: Dictionary, tokens: Dictionary, albedo: Array, mask: Array) -> void:
 	info = data
+	still = int(data.get("kind", 0)) in STILL_KINDS
 	var blend: String = BLENDS.get(tokens["blend"], "blend_mix")
 	if not shaders.has(blend):
 		var shader := Shader.new()
@@ -361,9 +362,26 @@ func stop_and_free() -> void:
 	sim.call("stop")
 
 
-## Runs the file's prepump time (once the emitter is known).
+## Runs the file's prepump time (once the emitter is known). A system of the static kinds is filled at
+## once instead: stepped through its system duration (at least a second, at most STILL_FILL), then kept.
 func start() -> void:
 	sim.call("prepump")
+	if still:
+		var fill := clampf(float(info.get("duration", 1.0)), 1.0, STILL_FILL)
+		for i in int(fill * 30.0):
+			sim.call("step", 1.0 / 30.0)
+		multimesh.buffer = sim.call("buffer")
+		multimesh.visible_instance_count = sim.call("count")
+
+
+## The kinds 4 to 8 (d3sno 70_particles.md PA10.6: light shafts and mist, grass and cattail patches,
+## ground clutter) are not stepped as the other systems: their particles are not aged, moved or spawned
+## again once made; 6 and 8 only sway (the foliage shader). Stepped as cards they died and were born
+## elsewhere, so a bog's grass came and went in patches. How the game first fills them is not known:
+## here by stepping them through their system duration at once (ours).
+const STILL_KINDS := [4, 5, 6, 7, 8]
+const STILL_FILL := 10.0  # seconds
+var still := false
 
 
 var fan_unplaced := false
@@ -419,6 +437,11 @@ func _process(delta: float) -> void:
 	if foliage and is_visible_in_tree() and get_child_count() > 0:
 		((get_child(0) as MultiMeshInstance3D).material_override as ShaderMaterial).set_shader_parameter(
 				"push_from", centre)
+	if stopping and still:
+		queue_free()  # the static kinds go at once (PA10.6)
+		return
+	if still:
+		return  # made at start(), only swayed
 	if stopping and (bool(sim.call("finished")) or not is_visible_in_tree()
 			or global_position.distance_to(centre) > reach):
 		queue_free()  # its outro played (or unseen: nothing to fade)

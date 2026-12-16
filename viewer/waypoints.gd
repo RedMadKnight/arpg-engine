@@ -4,7 +4,9 @@
 ## flag 1); main.gd says which ones the hero has reached and travels on a choice.
 ##
 ## A place the hero has not reached is left out, unless main.gd's `waypoints_all` (the developer
-## tools' switch) lets every one be chosen. The place the hero stands at is shown, not clickable.
+## tools' switch) lets every one be chosen. The place the hero stands at is shown, not clickable. In
+## the campaign only the hero's act's places are shown (`only_act`; the game builds the list from the
+## current act only).
 extends PanelContainer
 
 signal chosen(place: Dictionary)  # {"act", "area", "world", "label"}
@@ -24,6 +26,7 @@ var dialog: Control = null   # the game's waypoint window (WaypointDialog.ui), o
 var act_shown := -1          # the act whose tab is open on it
 var notes := {}              # act -> [[a line under its places, lit]] (main.gd: Adventure Mode's bounties)
 var last_open: Array = []    # open()'s arguments, to show another act's tab
+var only_act := -1           # the campaign: the only act whose waypoints can be chosen (-1: any; main.gd)
 const UiDialogLib := preload("res://viewer/ui_dialog.gd")
 const TAB_FRAMES := "UI:Tab_Waypoint_Act%d_%s"
 # the file's entry button is a magenta stand-in ("Waypoint_Btn_TEMP"): drawn by its lightness in the
@@ -147,6 +150,8 @@ func _use_dialog() -> bool:
 		var n := i
 		tab.gui_input.connect(func(e: InputEvent) -> void:
 			if e is InputEventMouseButton and (e as InputEventMouseButton).pressed:
+				if only_act >= 0 and n != only_act:
+					return  # another act's tab: not choosable in the campaign
 				act_shown = n
 				callv("open", last_open))
 	var scroll := ScrollContainer.new()
@@ -212,7 +217,7 @@ func open(g: Object, wanted_locale: String, reached: Array, all: bool, here: Str
 	var shown := 0
 	for p: Dictionary in places:
 		var known := reached.has(p["area"])
-		if not known and not all:
+		if (not known and not all) or (only_act >= 0 and int(p["act"]) != only_act):
 			continue
 		if int(p["act"]) != act:
 			act = int(p["act"])
@@ -251,6 +256,8 @@ func _open_dialog(reached: Array, all: bool, here: String) -> void:
 		for p: Dictionary in places:
 			if p["area"] == here:
 				act_shown = int(p["act"])
+	if only_act >= 0:
+		act_shown = only_act
 	for i in ACTS.size():
 		var tab := dialog.node("tab_act%d" % (i + 1)) as TextureRect
 		if tab != null:

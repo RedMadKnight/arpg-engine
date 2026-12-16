@@ -1259,6 +1259,7 @@ func _show_native_world(name: String) -> void:
 	first_start = {}
 	town_waypoints.clear()
 	here_waypoints.clear()
+	here_waypoint_turns.clear()
 	ways.clear()
 	map_marks.clear()
 	way_target = {}
@@ -2245,8 +2246,9 @@ func _start_marker() -> Dictionary:
 		# keeping its facing
 		return {"position": hearth_spot["position"], "rotation": Quaternion(Vector3(0, 0, 1), float(recall["facing"]))
 				if recall.has("facing") else hearth_spot["rotation"]}
-	if not arrival_waypoint.is_empty() and here_waypoints.has(arrival_waypoint):  # come by waypoint
-		return {"position": here_waypoints[arrival_waypoint] + WAYPOINT_ARRIVAL, "rotation": Quaternion.IDENTITY}
+	if not arrival_waypoint.is_empty() and here_waypoints.has(arrival_waypoint):  # come by waypoint: on its marker
+		return {"position": here_waypoints[arrival_waypoint],
+				"rotation": here_waypoint_turns.get(arrival_waypoint, Quaternion.IDENTITY)}
 	if arrival_entrance >= 0:  # come through a portal: the start location that bears its number
 		for m: Dictionary in start_points:
 			if int(m.get("dest_entrance", -2)) == arrival_entrance:
@@ -4659,8 +4661,9 @@ func _show_town_portal() -> void:
 ## Through the hero's town portal: its town side back to the return place (EnterRecallPortal, then
 ## _recall_back); a rift's portal to the town as the cast's end takes the hero (EnterStoneOfRecall).
 func _through_town_portal(piece: Node3D) -> void:
-	if not current_hero.has("town_portal") or not recall.is_empty() or hero_dead:
+	if not current_hero.has("town_portal") or not recall.is_empty() or hero_dead or _now() < portal_next_time:
 		return
+	portal_next_time = _now() + PORTAL_LOCK
 	_hide_hero(true)
 	if String(piece.get_meta("hero_portal", "")) == "out":
 		_recall_proxy(RECALL_ENTER, walker.position)
@@ -8472,8 +8475,15 @@ var reached_waypoints: Array = []   # the level areas whose waypoint the hero ha
 var here_waypoints := {}            # level area -> the place of its waypoint in the world shown
 var waypoints_all := false          # the developer tools' switch: every waypoint can be chosen
 var arrival_waypoint := ""          # the level area the hero travels to, while its world is built
-const WAYPOINT_REACH := 14.0        # how near the hero must come to a waypoint to reach it
-const WAYPOINT_ARRIVAL := Vector3(0, -10, 0)  # where the hero stands on arrival, beside it (ours)
+const WAYPOINT_REACH := 14.0        # how near the hero must come to a waypoint to reach it (ours)
+## The game (D3_opis braki 48): in the campaign only the current act's waypoints can be chosen; the menu
+## opens only with at least two of them found, the clicked one among them (else "no other
+## waypoints"); a use locks portals and waypoints for PORTAL_LOCK (Portal Next Time, 30 ticks); the
+## hero arrives on the waypoint marker, facing as it faces; a waypoint found in the level area the
+## hero stands in becomes its last waypoint level area (kept with the hero).
+const PORTAL_LOCK := 0.5
+var here_waypoint_turns := {}       # level area -> the facing (Quaternion) of its waypoint marker
+var portal_next_time := 0.0          # Portal Next Time: no portal or waypoint before it
 
 
 ## Whether a placed actor is a waypoint (Waypoint, Waypoint_Town, Waypoint_OldTristram and the like).
@@ -8493,7 +8503,7 @@ func _find_waypoints(g: Object, world: String, scenes: Array, marks: Array) -> v
 		if not actor.begins_with("Waypoint") or int(m.get("scene", -1)) < 0 or int(m["scene"]) >= scenes.size():
 			continue
 		found.append([m["position"], (scenes[int(m["scene"])] as Dictionary).get("level_areas", []),
-				actor.begins_with(TOWN_WAYPOINT)])
+				actor.begins_with(TOWN_WAYPOINT), m.get("rotation", Quaternion.IDENTITY)])
 	for p: Dictionary in waypoint_panel.places:
 		if String(p["world"]) != world:
 			continue
@@ -8508,6 +8518,7 @@ func _find_waypoints(g: Object, world: String, scenes: Array, marks: Array) -> v
 		if best.is_empty():
 			continue
 		here_waypoints[p["area"]] = best[0]  # a town's too: reached when the hero comes up to it
+		here_waypoint_turns[p["area"]] = best[3]
 
 
 ## The level area and scene the hero stands in: the placed scene whose bounds hold it (the first, when
@@ -8604,6 +8615,8 @@ func _reach_waypoints(at: Vector3) -> void:
 		if reached_waypoints.has(area) or _flat_distance(w, at) > WAYPOINT_REACH or absf(w.z - at.z) > 20.0:
 			continue
 		reached_waypoints.append(area)
+		if hero_area == area:
+			current_hero["last_waypoint_area"] = area  # where a death or a town portal falls back to
 		_status(_word_filled("Waypoint {s1} found!", [waypoint_panel.call("area_name", area)]))
 		if not current_hero.is_empty():
 			_save_hero()
@@ -8624,6 +8637,18 @@ func _open_waypoints() -> void:
 	var g := _native_game()
 	if g == null:
 		return
+	var free := waypoints_all or adventure_mode
+	var act := -1 if free else _hero_act()
+	if not free:  # the campaign: this act's waypoints, two found at least, the one used among them
+		var found := 0
+		var here := _waypoint_here()
+		for p: Dictionary in waypoint_panel.places:
+			if int(p["act"]) == act and reached_waypoints.has(p["area"]):
+				found += 1
+		if found < 2 or (not here.is_empty() and not reached_waypoints.has(here)):
+			_status(_word("There are no other waypoints."))
+			return
+	waypoint_panel.set("only_act", act)
 	waypoint_panel.set("notes", _bounty_notes(g) if adventure_mode else {})
 	waypoint_panel.call("open", g, name_locale, reached_waypoints, waypoints_all or adventure_mode, _waypoint_here())
 
@@ -8636,8 +8661,14 @@ func _travel_to_waypoint(place: Dictionary) -> void:
 	if current_hero.is_empty() or walker == null:
 		_status("waypoints are used by a hero being played")
 		return
+	if _now() < portal_next_time:
+		return
+	portal_next_time = _now() + PORTAL_LOCK
 	if world == String(current_hero.get("world", "")) and here_waypoints.has(area):
-		walker.position = walk_map.centre_of(walk_map.nearest_walkable(here_waypoints[area] + WAYPOINT_ARRIVAL, 60))
+		walker.position = walk_map.centre_of(walk_map.nearest_walkable(here_waypoints[area], 60))
+		var q: Variant = here_waypoint_turns.get(area, null)
+		if q is Quaternion or q is Vector4:
+			walker.rotation.z = 2.0 * atan2(float(q.z), float(q.w))
 		walk_path = PackedVector3Array()
 		use_target = null
 		attack_target = null

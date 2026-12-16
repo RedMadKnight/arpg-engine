@@ -1081,6 +1081,7 @@ func _show_create() -> void:
 
 
 func open_create() -> void:
+	dress_now()
 	start.visible = true
 	heroes_screen.visible = false
 	start.get_node("Column").visible = false
@@ -1111,6 +1112,7 @@ func _create_hero() -> void:
 ## Select Hero: the saved heroes at the right, the chosen one's name at the left. No hero yet: the
 ## Create New Hero screen.
 func open_heroes() -> void:
+	dress_now()
 	close_all()
 	start.visible = true
 	start.get_node("Column").visible = false
@@ -1333,6 +1335,7 @@ var skin_game: Object = null  # the game the screens were skinned from (skin)
 
 
 func show_loading(place := "", act := 0) -> void:
+	dress_now()
 	loading_done = 0.0
 	act = clampi(act, 0, ACT_NUMERALS.size() - 1)
 	loading_place.text = place if not place.is_empty() else tr_word("Act " + ACT_NUMERALS[act])
@@ -1350,6 +1353,7 @@ func show_loading(place := "", act := 0) -> void:
 func toggle_game_menu() -> void:
 	if start.visible and not options.visible:
 		return
+	dress_now()
 	if options.visible:
 		for page: String in PAGES:
 			_restore(page, false)
@@ -1365,6 +1369,7 @@ func toggle_game_menu() -> void:
 
 
 func open_options(from: Control = null) -> void:
+	dress_now()
 	options_from = from if from != null else game_menu
 	if options_from == start:  # its background and the menu scene stay behind the options: only its buttons go
 		start.get_node("Column").visible = false
@@ -1579,18 +1584,46 @@ func skin(g: Object) -> int:
 		found += 1
 	(game_menu.find_child("Logo", true, false) as TextureRect).texture = logo.texture
 	(heroes_screen.find_child("Logo", true, false) as TextureRect).texture = logo.texture
-	(loading_screen.get_node("Art") as TextureRect).texture = game_frame(g, "2DUI_Bnet_LoadingScreen_ActI", 0)
-	(loading_screen.get_node("Left") as TextureRect).texture = game_frame(g, "2DUI_Bnet_LoadingScreen_Sides1", 1)
-	(loading_screen.get_node("Right") as TextureRect).texture = game_frame(g, "2DUI_Bnet_LoadingScreen_Sides1", 1)
-	(game_menu.find_child("Backdrop", true, false) as TextureRect).texture = \
-			game_frame(g, SKIN["emblem_back"][0], SKIN["emblem_back"][1])
-	_use_game_menu(logo.texture)
 	_use_game_options()
 	_use_game_start()
-	_use_game_heroes()
+	# the windows not on the start screen: dressed in the next frames (dress_rest), or at once when
+	# one is opened first
+	var later_logo := logo.texture
+	dress_later = [
+		func() -> void:
+			(loading_screen.get_node("Left") as TextureRect).texture = game_frame(g, "2DUI_Bnet_LoadingScreen_Sides1", 1)
+			(loading_screen.get_node("Right") as TextureRect).texture = \
+					(loading_screen.get_node("Left") as TextureRect).texture,
+		func() -> void:
+			(game_menu.find_child("Backdrop", true, false) as TextureRect).texture = \
+					game_frame(g, SKIN["emblem_back"][0], SKIN["emblem_back"][1])
+			_use_game_menu(later_logo),
+		func() -> void:
+			_use_game_heroes()
+			if not hero_classes.is_empty():
+				set_hero_classes(hero_classes),  # its buttons sized for the game's window
+	]
+	_dress_rest.call_deferred()
 	if difficulty_pick.is_valid() and has_meta("levels"):
 		set_difficulties(get_meta("levels"), int(get_meta("level")), difficulty_pick)
 	return found
+
+
+## The menus' dressing left for later (skin): one piece a frame while the start screen shows.
+var dress_later: Array[Callable] = []
+
+
+func _dress_rest() -> void:
+	while not dress_later.is_empty():
+		await get_tree().process_frame
+		if not dress_later.is_empty():
+			(dress_later.pop_front() as Callable).call()
+
+
+## What skin left for later, done now (a window not on the start screen is opened).
+func dress_now() -> void:
+	while not dress_later.is_empty():
+		(dress_later.pop_front() as Callable).call()
 
 
 ## The game menu as the game lays it out (GameMenu.ui) in place of ours: its buttons do what ours

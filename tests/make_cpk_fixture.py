@@ -200,10 +200,13 @@ def switch_ani() -> bytes:
     struct.pack_into("<f", step, 0, 1.0)
     struct.pack_into("<i", step, 0x4, 8)
     struct.pack_into("<i", step, 0xA4, 1)
+    step[0x8] = 255  # chance: one byte, 255 always (the game's default)
     bell = bytearray(192)
     struct.pack_into("<f", bell, 0, 2.0)
     struct.pack_into("<i", bell, 0x2C, 3)
     struct.pack_into("<2i", bell, 0x30, 40, 100)
+    bell[0x8] = 255
+    struct.pack_into("<2i", bell, 0xC, 6, 12)  # delay 6 ticks + up to 12 more
     fields = {0x7C: struct.pack("<2I", 0x1000, 0x1001), 0xAC: translation, 0xC0: rotation, 0x138: bytes(36),
               0x124: bytes(step + bell)}
     for at, data in fields.items():

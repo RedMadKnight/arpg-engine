@@ -2452,7 +2452,11 @@ Array D3Game::animation_info(const String &ani_name) {
 					: e.attach == 11 && e.group == 38 ? path_of(38, "Shakes", "shk", e.handle)
 				: e.trigger == 4 && e.group == 45 ? path_of(45, "Trail", "trl", e.handle) : std::string());
 			ev["footstep"] = e.footstep;
-			ev["chance"] = e.chance;
+			ev["chance"] = e.chance;  // 0..1, from the chance byte
+			ev["chance_byte"] = int64_t(e.chance_byte);
+			// its delay (ticks of 1/60 s in the file): a random whole tick count in [min, min + delta]
+			ev["delay_min"] = e.delay_min / 60.0;
+			ev["delay_delta"] = e.delay_delta / 60.0;
 			ev["look"] = int64_t(e.look);
 			ev["hardpoint"] = int64_t(e.hardpoint);
 			ev["hardpoint2"] = int64_t(e.hardpoint2);

@@ -5,8 +5,11 @@
 ## .srf), run 0x10200 + the surface's type, walk 0x11000 + type; with no surface known or no sound
 ## for it, dirt, then grass and stone, are tried. An actor with the tag 0x11200 (footstep particles)
 ## leaves the surface's footstep and footprint particles too. An event plays with its
-## chance (below 1% taken as always); an actor's same sound waits REPEAT_ACTOR to play again, any
-## actor's REPEAT_ANY. Sounds are positional: farther actors are quieter.
+## chance (the byte at +8: 0 never, 255 always; braki 63) after its delay (a random whole tick count in
+## [delay min, min + delta]); an animation started part-way plays the events it already passed with a
+## start offset (the time passed since the key), dropped past the sample's end. An actor's same sound
+## waits REPEAT_ACTOR to play again, any actor's REPEAT_ANY. Sounds are positional: farther actors are
+## quieter.
 extends Node
 
 const TRIGGER_FOOTSTEP := 8
@@ -55,7 +58,7 @@ func clear() -> void:
 
 
 ## The events of an animation_info permutation worth hearing: [time, sound file, trigger, footstep
-## kind, chance] each.
+## kind, chance, delay min (s), delay delta (s)] each.
 static func sound_events(perm: Dictionary) -> Array:
 	var out := []
 	for e: Dictionary in perm.get("events", []):
@@ -63,15 +66,25 @@ static func sound_events(perm: Dictionary) -> Array:
 		var trigger := int(e.get("trigger", -1))
 		if (int(e.get("attach", -1)) == ATTACH_SOUND and file.ends_with(".snd")) or trigger == TRIGGER_FOOTSTEP:
 			out.append([float(e.get("time", 0.0)), file if file.ends_with(".snd") else "", trigger,
-					int(e.get("footstep", 0)), _chance(float(e.get("chance", 1.0)))])
+					int(e.get("footstep", 0)), _chance(e), float(e.get("delay_min", 0.0)),
+					float(e.get("delay_delta", 0.0))])
 	return out
 
 
-## An event's chance; one below 1% (0 in most of the game's events, a denormal such as 3.6e-43, an
-## integer's bits, in the footsteps) is taken as "always": such events would never play, and the idle,
-## attack and death sounds of the monsters and every footstep have it (our reading).
-static func _chance(c: float) -> float:
-	return 1.0 if c < 0.01 or c > 1.0 else c
+## An event's chance (0..1). The keyed attachment's chance is one byte at +8 (three padding bytes after
+## it, zero in every Switch .ani; 255 in 90 % of the events): 0 never, else (byte + 1) / 255, 255
+## always (braki 63, checked in the data). A module without "chance_byte" (an older build) read the
+## word as a float, which says nothing: always then.
+static func _chance(e: Dictionary) -> float:
+	if not e.has("chance_byte"):
+		return 1.0
+	return clampf(float(e.get("chance", 1.0)), 0.0, 1.0)
+
+
+## A delay drawn in whole ticks (1/60 s) from [low, low + spread] (seconds).
+static func _delay(low: float, spread: float) -> float:
+	var ticks := roundi(low * 60.0) + (randi() % (roundi(spread * 60.0) + 1) if spread > 0.0 else 0)
+	return maxf(0.0, ticks / 60.0)
 
 
 func _process(_delta: float) -> void:
@@ -90,8 +103,9 @@ func _process(_delta: float) -> void:
 		var events: Array = anim.get_meta("events", [])
 		if events.is_empty():
 			continue
-		var from := float(before[1]) if before[0] == name else -0.001
-		if from < 0.0 and before[0] == name:
+		var fresh: bool = before[0] != name  # just started (maybe part-way)
+		var from := float(before[1]) if not fresh else -0.001
+		if from < 0.0 and not fresh:
 			from = -0.001
 		var piece := p.get_node_or_null(p.root_node) as Node3D
 		if piece == null or not piece.visible:
@@ -99,11 +113,20 @@ func _process(_delta: float) -> void:
 		for e: Array in events:
 			var t: float = e[0]
 			var passed := (t > from and t <= now) if now >= from else (t > from or t <= now)  # looped
-			if passed and randf() <= float(e[4]):
-				_play(e, piece)
+			if not passed or float(e[4]) <= 0.0 or randf() >= float(e[4]):
+				continue
+			# an animation started past the key: the sound starts that far into its sample
+			var offset := maxf(0.0, now - t) if fresh else 0.0
+			var wait := _delay(float(e[5]), float(e[6])) if e.size() > 6 else 0.0
+			if wait <= 0.0:
+				_play(e, piece, offset)
+			else:
+				get_tree().create_timer(wait).timeout.connect(func() -> void:
+					if is_instance_valid(piece) and piece.visible:
+						_play(e, piece, offset))
 
 
-func _play(e: Array, piece: Node3D) -> void:
+func _play(e: Array, piece: Node3D, offset := 0.0) -> void:
 	var file: String = e[1]
 	if int(e[2]) == TRIGGER_FOOTSTEP and file.is_empty():
 		var actor := String(piece.get_meta("actor", ""))
@@ -126,7 +149,7 @@ func _play(e: Array, piece: Node3D) -> void:
 		return
 	played[mine] = now
 	played[file] = now
-	play_at(file, piece.global_position)
+	play_at(file, piece.global_position, offset)
 
 
 ## The sounds of a blow landing, by the hit-by kind of the actor tags 0x16000..0x16007 (d3sno
@@ -155,16 +178,16 @@ func play_hit(kind: String, at: Vector3) -> void:
 	play_at("Sound" + char(92) + name + ".snd", at)
 
 
-## Plays a sound (.snd) at a point.
-func play_at(sound: String, at: Vector3) -> void:
+## Plays a sound (.snd) at a point, `offset` seconds into its sample (none past its end).
+func play_at(sound: String, at: Vector3, offset := 0.0) -> void:
 	var s: AudioStream = audio.call("sound_stream", sound)
-	if s == null:
+	if s == null or (offset > 0.0 and offset >= s.get_length()):
 		return
 	var v := voices[next_voice]
 	next_voice = (next_voice + 1) % voices.size()
 	v.stream = s
 	v.global_position = at
-	v.play()
+	v.play(offset)
 	heard.append(sound.get_file())
 	if heard.size() > 64:
 		heard.pop_front()

@@ -14807,7 +14807,7 @@ func _send_warnings(piece: Node3D, radius: float) -> void:
 		if o == piece or not is_instance_valid(o) or o.get_meta("dead", false) or o.get_meta("ai_off", false) \
 				or _held_for_talk(o) or not _foe(o) or not _pieces_friendly(piece, o):
 			continue
-		var kin := group != null and o.has_meta("spawn_group") and o.get_meta("spawn_group") == group
+		var kin: bool = group != null and o.has_meta("spawn_group") and o.get_meta("spawn_group") == group
 		if not kin and (radius < 0.0 or o.position.distance_to(piece.position) > radius):
 			continue
 		var due := now + (WARN_DELAY_MIN + randf() * WARN_DELAY_DELTA) / 60.0
@@ -14833,7 +14833,7 @@ func _ally_died(piece: Node3D) -> void:
 		if o == piece or not is_instance_valid(o) or o.get_meta("dead", false) or not _foe(o) \
 				or not _pieces_friendly(piece, o):
 			continue
-		var kin := group != null and o.has_meta("spawn_group") and o.get_meta("spawn_group") == group
+		var kin: bool = group != null and o.has_meta("spawn_group") and o.get_meta("spawn_group") == group
 		if not kin and o.position.distance_to(piece.position) > radius:
 			continue
 		w["ally_died_at"] = now

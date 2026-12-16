@@ -6957,6 +6957,8 @@ func _start_world_sound(g: Object, w: Dictionary) -> void:
 		quests.call("setup", g)
 		scripting.call("setup", self, g, quests)
 		quests.connect("step_completed", _quest_reward)
+		quests.connect("step_entered", _quest_step_entered)
+		quests.connect("bonus_completed", _bonus_reward)
 		quests.connect("act_reached", func(act: int) -> void: _on_act_reached.call_deferred(act))
 		quests.connect("act_end_due", _act_end_due)
 		quests.connect("quest_done", _story_over)
@@ -6997,8 +6999,6 @@ func _hero_progress(g: Object, full: bool) -> void:
 	if _bonus_game != g:  # the paragon and set tables, the account's paragon and cube files
 		_bonus_game = g
 		paragon.read_game(g)
-		quests.connect("step_entered", _quest_step_entered)
-		quests.connect("bonus_completed", _bonus_reward)
 		paragon.load_file()
 		set_bonuses.read_game(g, name_locale)
 		legendary_powers.read_game(g, name_locale)
@@ -12070,10 +12070,32 @@ func _game_quest_mark(piece: Node3D, icon: int) -> Node3D:
 ## A quest step done: its reward (quest_step reward fields, d3sno layouts): the experience and gold of
 ## its tiers at the hero's level (ExperienceTable QuestRewardTier1..7, QuestRewardGoldTier1..6) and,
 ## for reward kind 3, its treasure class dropped beside the hero. Said on the status line.
+## Quest step rewards (D3_opis braki 45): when a quest leaves a step, the step's reward. Main quests
+## (type 0) pay the first-time fields (+0x18..+0x40) the first time a step is rewarded on the current
+## difficulty, then the replay fields (+0x44..+0x6C); every other quest type always the replay fields.
+## The Experience row: min(monster level, hero level). XP = its quest tier column [tier - 1] (tiers
+## 1..7), gold its gold tier column [tier - 1] (1..6); a bounty: its bounty XP / gold column at the
+## bounty's reward tier (0..4) when the tier is above 0, paid only in the bounty's level area or one of
+## its additional ones (or in town through a town portal opened there); a Horadric quest (6) and the
+## other bounty kinds: none. Times 1 + the difficulty's XP bonus and gold find; for a main quest the
+## lower of the current difficulty and the one recorded when it began or reached a selectable step.
+## The item: 1 the first recipe, 2 the hero class's recipe (crafted into the bag), 3 the treasure
+## class's first item, identified, into the bag (spilled at the hero's feet when full; Adventure Mode:
+## every item of it). A step's inverse bonus sets still owed are paid with it. Ours: no rest XP, no
+## Nephalem Valor stack (step flag bit 9), no granted power (+0x70) and no challenge columns (the
+## engine has none of them); the gold the treasure class rolls is not given.
+const QUEST_MAIN := 0
+const QUEST_BOUNTY := 5
+const QUEST_HORADRIC := 6
+const BOUNTY_KINDS := 5             # kill unique, kill boss, event, clear dungeon, camps: the others pay none
+const STEP_SELECTABLE_FLAG := 64     # step flags bit 6
+
+
 func _quest_reward(quest: String, step: int) -> void:
 	var g := _native_game()
 	if g == null or loot == null:
 		return
+	var info: Dictionary = quests.call("info", quest)
 	var st: Dictionary = quests.call("step_info", quest, step)
 	var kind := int(info.get("type", -1))
 	var replay := kind != QUEST_MAIN
@@ -12136,6 +12158,140 @@ func _quest_reward(quest: String, step: int) -> void:
 	if quest_tracker != null:
 		quest_tracker.call("announce", said)
 	_show_progress()
+
+
+## The Experience table's row of a level (from 1), {} without the table.
+func _xp_row(level: int) -> Dictionary:
+	var table: Array = loot.get("experience") if loot != null else []
+	return table[clampi(level - 1, 0, table.size() - 1)] if not table.is_empty() else {}
+
+
+## The difficulty a quest's reward is scaled by: a main quest's the lower of the current one and the
+## one recorded when the main quest began or reached a selectable step (kept with the hero).
+func _quest_difficulty_row(kind: int) -> Dictionary:
+	if kind != QUEST_MAIN or in_greater_rift() or not current_hero.has("quest_difficulty"):
+		return _difficulty_row()
+	var d := mini(difficulty, int(current_hero["quest_difficulty"]))
+	return handicaps[d] if d >= 0 and d < handicaps.size() else {}
+
+
+## A quest moved on: a main quest that began, or reached a selectable step, records the difficulty.
+func _quest_step_entered(quest: String, step: int, old: int) -> void:
+	if int((quests.call("info", quest) as Dictionary).get("type", -1)) != QUEST_MAIN:
+		return
+	var flags := int((quests.call("step_info", quest, step) as Dictionary).get("flags", 0))
+	if old < 0 or (flags & STEP_SELECTABLE_FLAG) != 0:
+		current_hero["quest_difficulty"] = difficulty
+
+
+## Whether the hero may take a bounty's reward: standing in its level area or one of its additional
+## ones, or in town having opened its town portal in one.
+func _in_bounty_area(info: Dictionary) -> bool:
+	var areas: Array = [String(info.get("level_area", "")).to_lower()]
+	for a: String in info.get("extra_areas", PackedStringArray()):
+		areas.append(a.to_lower())
+	var here := hero_area.to_lower()
+	if here.is_empty() or areas.has(here):  # ours: where no scene names its area, the hero counts as there
+		return true
+	var tp: Dictionary = current_hero.get("town_portal", {})
+	return not tp.is_empty() and String(current_hero.get("world", "")) == String(tp.get("hub", "")) \
+			and areas.has(String(tp.get("area", "")).to_lower())
+
+
+## A recipe's item made for the hero, into the bag (artisan.gd craft, with no cost).
+func _reward_recipe(g: Object, recipe: String) -> void:
+	if recipe.is_empty() or not g.call("has", recipe):
+		return
+	var info: Dictionary = g.call("recipe_info", recipe)
+	var row: Dictionary = (loot.get("by_gbid") as Dictionary).get(int(info.get("item", -1)), {})
+	if row.is_empty():
+		return
+	var fixed: Array = Array(info.get("affixes", [])).filter(func(a: int) -> bool:
+		return (loot.get("affix_by_gbid") as Dictionary).has(a))
+	var families := {}
+	for a: int in fixed:
+		families[int(loot.get("affix_by_gbid")[a]["family"])] = true
+	var extra := int(info.get("random_affixes", 0)) + (randi() % (int(info.get("random_affixes_delta", 0)) + 1))
+	var affixes: Array = fixed + (loot.call("_random_affixes", row, extra, families) if loot.call("wearable", row) else [])
+	var item: Dictionary = loot.call("restore", row, affixes, randi() & 0x7FFFFFFF,
+			int(loot.call("ancient_roll", int(row.get("level", 1)), true)))
+	_reward_item(item)
+
+
+## A treasure class's reward: its first item (Adventure Mode: every item), identified, into the bag.
+func _reward_treasure(g: Object, tc: String, level: int) -> void:
+	var hard := _difficulty_row()
+	loot.set("magic_find", float(hard.get("magic_find", 0.0)) + minf(float(gear_stats().get("magic_find", 0.0)), 3.0))
+	var found: Array = loot.call("roll", tc, level, 0.0)
+	for d: Dictionary in found:
+		if not d.has("item"):
+			continue
+		var item: Dictionary = loot.call("enchant", d["item"], level, int(d.get("quality_class", -1)))
+		_reward_item(item)
+		if not adventure_mode:
+			return
+
+
+func _reward_item(item: Dictionary) -> void:
+	if item.is_empty():
+		return
+	if item.has("unidentified"):
+		item = item.duplicate()
+		item.erase("unidentified")
+	if not add_carried(item):
+		drop_carried(item)  # the bag full: at the hero's feet
+	_status("%s: %s" % [_word("Reward"), _item_name(item)])
+
+
+## A bonus objective set met (quests.gd bonus_completed): a plain or repeatable one pays at once,
+## its tier columns / max(divisor, 1) times 1 + the difficulty's bonuses; an inverse one is lost.
+## Ours: a repeatable set pays once (the game pays each new count), challenge quests' own columns
+## are not used.
+func _bonus_reward(quest: String, step: int, index: int) -> void:
+	var g := _native_game()
+	var sets: Array = (quests.call("step_info", quest, step) as Dictionary).get("bonus_sets", [])
+	if g == null or loot == null or index < 0 or index >= sets.size():
+		return
+	var s: Dictionary = sets[index]
+	if bool(s.get("inverse", false)):
+		return
+	var kind := int((quests.call("info", quest) as Dictionary).get("type", -1))
+	var hard := _quest_difficulty_row(kind)
+	var paid := _bonus_amount(s, _xp_row(mini(monster_level(), hero_level)),
+			1.0 + maxf(float(hard.get("xp_bonus", 0.0)), 0.0), 1.0 + maxf(float(hard.get("gold_find", 0.0)), 0.0))
+	if paid == Vector2i.ZERO:
+		return
+	gold += paid.y
+	_gain_xp(g, paid.x)
+	_status("%s: +%d %s, +%d %s" % [_word("Bonus"), paid.x, _word("Experience"), paid.y, _word("Gold")])
+	_show_progress()
+
+
+## A bonus set's amount: [XP, gold].
+func _bonus_amount(s: Dictionary, row: Dictionary, xp_scale: float, gold_scale: float) -> Vector2i:
+	var divisor := maxi(int(s.get("divisor", 0)), 1)
+	var xp_tier := int(s.get("xp_tier", 0))
+	var gold_tier := int(s.get("gold_tier", 0))
+	var xp := 0
+	var coins := 0
+	if xp_tier >= 1 and xp_tier <= 7 and row.has("quest_xp"):
+		xp = int(float((row["quest_xp"] as PackedInt32Array)[xp_tier - 1]) / divisor * xp_scale)
+	if gold_tier >= 1 and gold_tier <= 6 and row.has("quest_gold"):
+		coins = int(float((row["quest_gold"] as PackedInt32Array)[gold_tier - 1]) / divisor * gold_scale)
+	return Vector2i(xp, coins)
+
+
+## The inverse bonus sets of a step still owed when its reward is paid (their objectives never all
+## happened): [XP, gold].
+func _inverse_bonus_owed(quest: String, step: int, row: Dictionary, xp_scale: float, gold_scale: float) -> Vector2i:
+	var out := Vector2i.ZERO
+	var sets: Array = (quests.call("step_info", quest, step) as Dictionary).get("bonus_sets", [])
+	var progress: Dictionary = quests.get("progress")
+	for bi in sets.size():
+		var s: Dictionary = sets[bi]
+		if bool(s.get("inverse", false)) and not progress.has("%s|%d|b%d|done" % [quest, step, bi]):
+			out += _bonus_amount(s, row, xp_scale, gold_scale)
+	return out
 
 
 ## A script's ActorGizmoOperate: the gizmo (Tristram's gate when Rumford calls to open it) is used as
@@ -12277,32 +12433,10 @@ func _watch_looks(piece: Node3D, ani: String, at_end := false) -> void:
 	var steps: Array = (info[0] as Array).duplicate()
 	var opening := _act_animation(g, piece, TAG_OPENING)
 	if ani == opening:
-## Quest step rewards (D3_opis braki 45): when a quest leaves a step, the step's reward. Main quests
-## (type 0) pay the first-time fields (+0x18..+0x40) the first time a step is rewarded on the current
-## difficulty, then the replay fields (+0x44..+0x6C); every other quest type always the replay fields.
-## The Experience row: min(monster level, hero level). XP = its quest tier column [tier - 1] (tiers
-## 1..7), gold its gold tier column [tier - 1] (1..6); a bounty: its bounty XP / gold column at the
-## bounty's reward tier (0..4) when the tier is above 0, paid only in the bounty's level area or one of
-## its additional ones (or in town through a town portal opened there); a Horadric quest (6) and the
-## other bounty kinds: none. Times 1 + the difficulty's XP bonus and gold find; for a main quest the
-## lower of the current difficulty and the one recorded when it began or reached a selectable step.
-## The item: 1 the first recipe, 2 the hero class's recipe (crafted into the bag), 3 the treasure
-## class's first item, identified, into the bag (spilled at the hero's feet when full; Adventure Mode:
-## every item of it). A step's inverse bonus sets still owed are paid with it. Ours: no rest XP, no
-## Nephalem Valor stack (step flag bit 9), no granted power (+0x70) and no challenge columns (the
-## engine has none of them); the gold the treasure class rolls is not given.
-const QUEST_MAIN := 0
-const QUEST_BOUNTY := 5
-const QUEST_HORADRIC := 6
-const BOUNTY_KINDS := 5             # kill unique, kill boss, event, clear dungeon, camps: the others pay none
-const STEP_SELECTABLE_FLAG := 64     # step flags bit 6
-
-
 		var opened := _act_animation(g, piece, TAG_OPENED)
 		for e: Array in _ani_looks(opened)[0]:
 			steps.append([float(info[1]) + float(e[0]), e[1]])
 	for e: Array in steps:
-	var info: Dictionary = quests.call("info", quest)
 		if at_end or float(e[0]) <= 0.0:
 			_set_look(piece, int(e[1]))
 		else:
@@ -12332,140 +12466,6 @@ static func _tagged_animation(info: Dictionary, tags: Array, default_only := fal
 			for a: Dictionary in info.get("animations", []):
 				if int(a["tag"]) == tag and (any_map or a["map"] == "default") and not String(a["name"]).is_empty():
 					return a["name"]
-## The Experience table's row of a level (from 1), {} without the table.
-func _xp_row(level: int) -> Dictionary:
-	var table: Array = loot.get("experience") if loot != null else []
-	return table[clampi(level - 1, 0, table.size() - 1)] if not table.is_empty() else {}
-
-
-## The difficulty a quest's reward is scaled by: a main quest's the lower of the current one and the
-## one recorded when the main quest began or reached a selectable step (kept with the hero).
-func _quest_difficulty_row(kind: int) -> Dictionary:
-	if kind != QUEST_MAIN or in_greater_rift() or not current_hero.has("quest_difficulty"):
-		return _difficulty_row()
-	var d := mini(difficulty, int(current_hero["quest_difficulty"]))
-	return handicaps[d] if d >= 0 and d < handicaps.size() else {}
-
-
-## A quest moved on: a main quest that began, or reached a selectable step, records the difficulty.
-func _quest_step_entered(quest: String, step: int, old: int) -> void:
-	if int((quests.call("info", quest) as Dictionary).get("type", -1)) != QUEST_MAIN:
-		return
-	var flags := int((quests.call("step_info", quest, step) as Dictionary).get("flags", 0))
-	if old < 0 or (flags & STEP_SELECTABLE_FLAG) != 0:
-		current_hero["quest_difficulty"] = difficulty
-
-
-## Whether the hero may take a bounty's reward: standing in its level area or one of its additional
-## ones, or in town having opened its town portal in one.
-func _in_bounty_area(info: Dictionary) -> bool:
-	var areas: Array = [String(info.get("level_area", "")).to_lower()]
-	for a: String in info.get("extra_areas", PackedStringArray()):
-		areas.append(a.to_lower())
-	var here := hero_area.to_lower()
-	if here.is_empty() or areas.has(here):  # ours: where no scene names its area, the hero counts as there
-		return true
-	var tp: Dictionary = current_hero.get("town_portal", {})
-	return not tp.is_empty() and String(current_hero.get("world", "")) == String(tp.get("hub", "")) \
-			and areas.has(String(tp.get("area", "")).to_lower())
-
-
-## A recipe's item made for the hero, into the bag (artisan.gd craft, with no cost).
-func _reward_recipe(g: Object, recipe: String) -> void:
-	if recipe.is_empty() or not g.call("has", recipe):
-		return
-	var info: Dictionary = g.call("recipe_info", recipe)
-	var row: Dictionary = (loot.get("by_gbid") as Dictionary).get(int(info.get("item", -1)), {})
-	if row.is_empty():
-		return
-	var fixed: Array = Array(info.get("affixes", [])).filter(func(a: int) -> bool:
-		return (loot.get("affix_by_gbid") as Dictionary).has(a))
-	var families := {}
-	for a: int in fixed:
-		families[int(loot.get("affix_by_gbid")[a]["family"])] = true
-	var extra := int(info.get("random_affixes", 0)) + (randi() % (int(info.get("random_affixes_delta", 0)) + 1))
-	var affixes: Array = fixed + (loot.call("_random_affixes", row, extra, families) if loot.call("wearable", row) else [])
-	var item: Dictionary = loot.call("restore", row, affixes, randi() & 0x7FFFFFFF,
-			int(loot.call("ancient_roll", int(row.get("level", 1)), true)))
-	_reward_item(item)
-
-
-## A treasure class's reward: its first item (Adventure Mode: every item), identified, into the bag.
-func _reward_treasure(g: Object, tc: String, level: int) -> void:
-	var hard := _difficulty_row()
-	loot.set("magic_find", float(hard.get("magic_find", 0.0)) + minf(float(gear_stats().get("magic_find", 0.0)), 3.0))
-	var found: Array = loot.call("roll", tc, level, 0.0)
-	for d: Dictionary in found:
-		if not d.has("item"):
-			continue
-		var item: Dictionary = loot.call("enchant", d["item"], level, int(d.get("quality_class", -1)))
-		_reward_item(item)
-		if not adventure_mode:
-			return
-
-
-func _reward_item(item: Dictionary) -> void:
-	if item.is_empty():
-		return
-	if item.has("unidentified"):
-		item = item.duplicate()
-		item.erase("unidentified")
-	if not add_carried(item):
-		drop_carried(item)  # the bag full: at the hero's feet
-	_status("%s: %s" % [_word("Reward"), _item_name(item)])
-
-
-## A bonus objective set met (quests.gd bonus_completed): a plain or repeatable one pays at once,
-## its tier columns / max(divisor, 1) times 1 + the difficulty's bonuses; an inverse one is lost.
-## Ours: a repeatable set pays once (the game pays each new count), challenge quests' own columns
-## are not used.
-func _bonus_reward(quest: String, step: int, index: int) -> void:
-	var g := _native_game()
-	var sets: Array = (quests.call("step_info", quest, step) as Dictionary).get("bonus_sets", [])
-	if g == null or loot == null or index < 0 or index >= sets.size():
-		return
-	var s: Dictionary = sets[index]
-	if bool(s.get("inverse", false)):
-		return
-	var kind := int((quests.call("info", quest) as Dictionary).get("type", -1))
-	var hard := _quest_difficulty_row(kind)
-	var paid := _bonus_amount(s, _xp_row(mini(monster_level(), hero_level)),
-			1.0 + maxf(float(hard.get("xp_bonus", 0.0)), 0.0), 1.0 + maxf(float(hard.get("gold_find", 0.0)), 0.0))
-	if paid == Vector2i.ZERO:
-		return
-	gold += paid.y
-	_gain_xp(g, paid.x)
-	_status("%s: +%d %s, +%d %s" % [_word("Bonus"), paid.x, _word("Experience"), paid.y, _word("Gold")])
-	_show_progress()
-
-
-## A bonus set's amount: [XP, gold].
-func _bonus_amount(s: Dictionary, row: Dictionary, xp_scale: float, gold_scale: float) -> Vector2i:
-	var divisor := maxi(int(s.get("divisor", 0)), 1)
-	var xp_tier := int(s.get("xp_tier", 0))
-	var gold_tier := int(s.get("gold_tier", 0))
-	var xp := 0
-	var coins := 0
-	if xp_tier >= 1 and xp_tier <= 7 and row.has("quest_xp"):
-		xp = int(float((row["quest_xp"] as PackedInt32Array)[xp_tier - 1]) / divisor * xp_scale)
-	if gold_tier >= 1 and gold_tier <= 6 and row.has("quest_gold"):
-		coins = int(float((row["quest_gold"] as PackedInt32Array)[gold_tier - 1]) / divisor * gold_scale)
-	return Vector2i(xp, coins)
-
-
-## The inverse bonus sets of a step still owed when its reward is paid (their objectives never all
-## happened): [XP, gold].
-func _inverse_bonus_owed(quest: String, step: int, row: Dictionary, xp_scale: float, gold_scale: float) -> Vector2i:
-	var out := Vector2i.ZERO
-	var sets: Array = (quests.call("step_info", quest, step) as Dictionary).get("bonus_sets", [])
-	var progress: Dictionary = quests.get("progress")
-	for bi in sets.size():
-		var s: Dictionary = sets[bi]
-		if bool(s.get("inverse", false)) and not progress.has("%s|%d|b%d|done" % [quest, step, bi]):
-			out += _bonus_amount(s, row, xp_scale, gold_scale)
-	return out
-
-
 	return ""
 
 

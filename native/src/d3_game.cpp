@@ -1473,13 +1473,13 @@ Dictionary D3Game::quest_info(const String &name) {
 				obs.push_back(od);
 			}
 			sd["objectives"] = obs;
-			a.push_back(sd);
-		}
 			sd["xp_tier"] = set.xp_tier;  // bonus sets only (0 for the others)
 			sd["gold_tier"] = set.gold_tier;
 			sd["divisor"] = set.divisor;
 			sd["repeatable"] = set.repeatable;
 			sd["inverse"] = set.inverse;
+			a.push_back(sd);
+		}
 		return a;
 	};
 	auto failures = [this](const std::vector<std::vector<d3::QuestFailure>> &list) {
@@ -1503,8 +1503,6 @@ Dictionary D3Game::quest_info(const String &name) {
 	out["uid"] = q.uid;
 	out["act"] = q.act;
 	out["level_area"] = from_latin1(group_path(22, q.level_area));
-	out["unassigned"] = sets(q.unassigned);
-	out["unassigned_failures"] = failures(q.unassigned_failures);
 	PackedStringArray extra_areas;  // the 18 additional level areas (paths; none left out)
 	for (int32_t a : q.extra_areas) {
 		if (a != -1 && a != 0) {
@@ -1519,6 +1517,8 @@ Dictionary D3Game::quest_info(const String &name) {
 	out["bounty_actor"] = from_latin1(group_path(1, q.bounty_actor));
 	out["bounty_actor_world"] = from_latin1(group_path(48, q.bounty_actor_world));
 	out["bounty_actor_area"] = from_latin1(group_path(22, q.bounty_actor_area));
+	out["unassigned"] = sets(q.unassigned);
+	out["unassigned_failures"] = failures(q.unassigned_failures);
 	Array steps;
 	for (const d3::QuestStep &st : q.steps) {
 		Dictionary d;
@@ -1529,8 +1529,6 @@ Dictionary D3Game::quest_info(const String &name) {
 		d["reward_treasure"] = st.reward_treasure;
 		d["reward_xp_tier"] = st.reward_xp_tier;
 		d["reward_gold_tier"] = st.reward_gold_tier;
-		d["sets"] = sets(st.sets);
-		d["bonus_sets"] = sets(st.bonus_sets);
 		d["replay_kind"] = st.replay_kind;
 		d["replay_treasure"] = st.replay_treasure;
 		d["replay_xp_tier"] = st.replay_xp_tier;
@@ -1545,6 +1543,8 @@ Dictionary D3Game::quest_info(const String &name) {
 		d["power_granted"] = from_latin1(group_path(29, st.power_granted));
 		d["waypoint_areas"] = Array::make(from_latin1(group_path(22, st.waypoint_areas[0])),
 				from_latin1(group_path(22, st.waypoint_areas[1])));
+		d["sets"] = sets(st.sets);
+		d["bonus_sets"] = sets(st.bonus_sets);
 		d["failures"] = failures(st.failures);
 		steps.push_back(d);
 	}

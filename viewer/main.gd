@@ -453,6 +453,7 @@ func _apply_view_args() -> void:
 
 func _process(_delta: float) -> void:
 	_check_range_portals(_delta)
+	_float_tick(_delta)
 	drop_layout_left -= _delta
 	if drop_layout_left <= 0.0:
 		drop_layout_left = DROP_NAME_EVERY
@@ -3421,6 +3422,8 @@ func _on_setting_changed(key: String, value: Variant) -> void:
 					piece.get_node("Label").visible = bool(value)
 		"subtitles":
 			talk.subtitles = bool(value)
+		"damage_numbers", "crit_numbers", "heal_numbers", "defensive_numbers", "long_numbers":
+			float_options.clear()  # read again at the next number
 		"low_fx":
 			if particles_box != null and is_instance_valid(particles_box):
 				particles_box.button_pressed = not bool(value)
@@ -5474,6 +5477,8 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 	var g := _native_game()
 	var top: float = _life_top(piece)
 	if piece.get_meta("invulnerable", false):  # a script's ActorSetInvulnerable (a boss between phases)
+		if by_hero:
+			float_number(piece, FLOAT_IMMUNE)
 		return
 	var blow := by_hero and kind != "bleed" and not from_gem  # the hero's own blow
 	if by_hero:  # the monster's resistance to the kind, then its armour, against the hero's level
@@ -5504,6 +5509,8 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 				+ (float(_gem("chill_bonus", [], 0.0)) if by_hero else 0.0), 0.0, 0.95))
 		piece.set_meta("chill_until", _now() + global_value("chill_duration", 0.0))
 	var dealt: float = affix_powers.call("hurt", piece, damage, by_hero) if affix_powers != null else damage
+	if by_hero:  # its floating number (a trap's blow shows none): a bleed's ticks summed, a critical's own
+		float_number(piece, FLOAT_DOT_DONE if kind == "bleed" else (FLOAT_CRIT_DONE if crit else FLOAT_DONE), dealt)
 	var before := float(piece.get_meta("life", top))
 	var life := before - dealt
 	piece.set_meta("life", life)
@@ -13253,6 +13260,7 @@ func _monster_lands(target: Variant, reach: float, power := "", shot := false) -
 			* (1.0 - float(gear.get("dodge_ranged" if shot else "dodge_melee", 0.0)))
 	dodge = minf(1.0, dodge + float(gear.get("dodge_additive", 0.0)))
 	if dodge > 0.0 and randf() < dodge:
+		float_number(walker, FLOAT_DODGE)
 		_thorns(piece, 0.0, gear)
 		return
 	if looks.has("impact"):
@@ -13281,6 +13289,7 @@ func _monster_lands(target: Variant, reach: float, power := "", shot := false) -
 			* (1.0 - float(hero_stats.get("class_reduction", 0.0)))
 	var block := minf(1.0, minf(1.0, float(gear.get("block_chance", 0.0))) + float(gear.get("block_uncapped", 0.0)))
 	if block > 0.0 and randf() < block:
+		float_number(walker, FLOAT_BLOCK)
 		total = maxf(0.0, total - (float(gear.get("block_min", 0.0)) + randf() * float(gear.get("block_delta", 0.0)))
 				* (1.0 + float(gear.get("block_percent", 0.0))))
 	_hero_loses(total, kind, piece)
@@ -13321,7 +13330,7 @@ func _hero_loses(amount: float, kind: String, by: Variant) -> void:
 	last_hurt = _now()
 	last_hurt_kind = kind
 	amount *= 1.0 - minf(float(power_totals().get("taken", 0.0)), 0.75)  # a power: all damage taken down
-	drain_life(float(_gem("incoming", [amount, kind, by], amount)))
+	drain_life(float(_gem("incoming", [amount, kind, by], amount)), FLOAT_TAKEN)
 
 
 ## The hero's thorns answering a monster's blow (dodged too): its share of the damage just taken plus
@@ -13338,20 +13347,360 @@ func _thorns(foe: Node3D, taken: float, gear: Dictionary) -> void:
 	hurt_foe(foe, amount * (1.0 + primary / 100.0 * THORNS_PRIMARY), true, "thorns", true)
 
 
-## Life lost with nothing in between (a staggered blow's later part).
-func drain_life(amount: float) -> void:
+## Life lost with nothing in between (a staggered blow's later part), shown as floating type `what`
+## (a stagger's parts as damage over time taken, summed).
+func drain_life(amount: float, what := FLOAT_DOT_TAKEN) -> void:
 	if hero_dead or amount <= 0.0:
 		return
+	float_number(walker, what, amount)
 	life -= amount
 	if life <= 0.0:
 		_hero_dies()
 
 
 ## Life gained (a globe, a potion, regeneration, life on hit, a gem's): times the gems' healing factor.
+## Its floating number counts the life actually gained (ours: none at full life).
 func heal_hero(amount: float) -> void:
 	if hero_dead or amount <= 0.0:
 		return
+	var before := life
 	life = minf(life_max, life + amount * float(_gem("heal_factor", [], 1.0)))
+	if life > before:
+		float_number(walker, FLOAT_HEAL, life - before)
+
+
+## Floating combat text: a number (or a callout word) over an actor for each blow, heal, dodge or
+## block, as the game shows its floating numbers: the type's particle system (the global Damage
+## Numbers systems, Particle\g_damageNumbers_*.prt) started at the actor's aura hardpoint, the text
+## drawn where the system's one particle is, at its scale, alpha and colour, until it dies. Those
+## systems have no texture (text only): their curves (D3Game.particle_info) are played here for the
+## one particle as d3_particles.cpp moves one (cartesian position, velocity and acceleration, the
+## cylinder's radial velocity along a level way drawn at birth), on a Label3D from a pool (ours: at
+## most FLOAT_MOST at once, the oldest reused past it; none made while hits keep coming).
+const FLOAT_DONE := 0          # damage done
+const FLOAT_DOT_DONE := 1      # damage over time done (a bleed's ticks)
+const FLOAT_CRIT_DONE := 2     # a critical hit done
+const FLOAT_TAKEN := 3         # damage taken
+const FLOAT_DOT_TAKEN := 4     # damage over time taken
+const FLOAT_CRIT_TAKEN := 5    # a critical hit taken
+const FLOAT_DODGE := 6
+const FLOAT_BLOCK := 8
+const FLOAT_HEAL := 10         # "+N"
+const FLOAT_IMMUNE := 27
+## Each type's system (g_damageNumbers_<name>.prt); the callout words' system is not read (ours: done's).
+const FLOAT_SYSTEMS := {0: "done", 1: "done", 2: "crit_done", 3: "taken", 4: "taken", 5: "crit_taken", 10: "heal"}
+const FLOAT_WORD_SYSTEM := "done"
+const FLOAT_VERY_LARGE := "veryLarge"
+## The words of types 6-9 and 11-28: their labels in the Callouts string list.
+const FLOAT_CALLOUTS := {6: "Dodge", 7: "Dodged", 8: "Block", 9: "Parry", 11: "Absorb", 12: "Root", 13: "Stun",
+		14: "Blind", 15: "Frozen", 16: "Fear", 17: "Charm", 18: "Taunt", 19: "Snare", 20: "AttackSpeedSlow",
+		21: "BrokeFreeze", 22: "BrokeBlind", 23: "BrokeStun", 24: "BrokeRoot", 25: "BrokeSnare", 26: "BrokeFear",
+		27: "Immune", 28: "CrushingBlow"}
+## Aggregated for FLOAT_WINDOW (30 ticks): these summed per actor and type, shown once at the end ...
+const FLOAT_SUMMED := [1, 4, 10]
+## ... these shown once, a second one in the window dropped.
+const FLOAT_ONCE := [11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 27, 28]
+const FLOAT_WINDOW := 0.5
+const FLOAT_HEAL_RESET := 2.0  # a heal's fraction kept this long (120 ticks), shown once whole
+## A "very large" hit (types 0-2): over FLOAT_LARGE_OVER and FLOAT_LARGE_SHARE times the record of the
+## largest, which decays by FLOAT_LARGE_DECAY a whole second since the last hit and resets to 0 after
+## FLOAT_LARGE_RESET seconds without a new record; the next FLOAT_LARGE_QUIET numbers after a reset never are.
+const FLOAT_LARGE_OVER := 10000.0
+const FLOAT_LARGE_SHARE := 1.1
+const FLOAT_LARGE_DECAY := 0.97
+const FLOAT_LARGE_RESET := 10.0
+const FLOAT_LARGE_QUIET := 10
+## The options (menus.gd, Gameplay) and their defaults as the game's preference table has them.
+const FLOAT_OPTIONS := {"damage_numbers": false, "crit_numbers": true, "heal_numbers": false,
+		"defensive_numbers": true, "long_numbers": false}
+## The short forms: [unit, label in the General string list, its form if the list lacks it].
+const FLOAT_SHORT := [[1e3, "StatAbbr", "{s1}K"], [1e6, "StatAbbrMillions", "{s1}M"],
+		[1e9, "StatAbbrBillions", "{s1}B"], [1e12, "StatAbbrTrillions", "{s1}T"]]
+const AURA_HARDPOINT := 1373158976  # hp_aura's name hash: where the numbers' systems start
+const FLOAT_NO_AURA := 8.0     # an actor without it: this high over its feet (ours)
+const FLOAT_MOST := 40         # numbers shown at once (ours)
+const FLOAT_FONT_SIZE := 30    # in the label's pixels (ours; the game's font for them was not found)
+const FLOAT_PIXEL := 0.0009    # the label's pixel size at particle scale 1 (ours)
+var float_options := {}        # option -> on, read once (cleared when one changes)
+var float_live: Array = []     # the numbers shown: {label, piece, curves, age, life, r, across, anchor, move, gained}
+var float_pool: Array = []     # their hidden labels, to reuse
+var float_holder: Node3D = null  # their labels' parent, in the world (game space)
+var float_pending := {}        # "actor id|type" -> [piece, type, amount, until] (FLOAT_SUMMED)
+var float_seen := {}           # "actor id|type" -> until (FLOAT_ONCE)
+var float_heal_parts := {}     # actor id -> [fraction of a heal not shown, when]
+var float_record := 0.0
+var float_record_at := 0.0
+var float_last_hit := 0.0
+var float_quiet := FLOAT_LARGE_QUIET  # (ours: the start counted as a reset)
+var float_lists := {}          # "list|locale" -> the string list
+var float_font: Font = null
+var float_font_read := false
+
+
+## Whether the options show floating type `what`.
+func _float_option(what: int) -> bool:
+	if float_options.is_empty():
+		for k: String in FLOAT_OPTIONS:
+			float_options[k] = bool(_setting(k, FLOAT_OPTIONS[k]))
+	var key := ""
+	if what in [0, 1, 3, 4]:
+		key = "damage_numbers"
+	elif what in [2, 5, 28]:
+		key = "crit_numbers"
+	elif what == FLOAT_HEAL:
+		key = "heal_numbers"
+	elif what >= 6 and what <= 27:
+		key = "defensive_numbers"
+	return key.is_empty() or bool(float_options.get(key, false))
+
+
+## Shows floating type `what` over `piece` (the hero: walker): `amount` (types 0-5 below 1 dropped), or
+## its callout word. Nothing for an actor not shown.
+func float_number(piece: Node3D, what: int, amount := 0.0) -> void:
+	if piece == null or not is_instance_valid(piece) or not piece.is_inside_tree() or not piece.is_visible_in_tree():
+		return
+	if not _float_option(what):
+		return
+	var key := "%d|%d" % [piece.get_instance_id(), what]
+	var now := _now()
+	if what in FLOAT_SUMMED:
+		if float_pending.has(key):
+			var p: Array = float_pending[key]
+			p[2] = float(p[2]) + amount
+		else:
+			float_pending[key] = [piece, what, amount, now + FLOAT_WINDOW]
+		return
+	if what <= FLOAT_CRIT_TAKEN and amount < 1.0:
+		return
+	if what in FLOAT_ONCE:
+		if now < float(float_seen.get(key, 0.0)):
+			return
+		float_seen[key] = now + FLOAT_WINDOW
+	_float_show(piece, what, amount)
+
+
+## A heal's whole part, its fraction kept for the actor's next (FLOAT_HEAL_RESET).
+func _float_heal_whole(piece: Node3D, amount: float) -> float:
+	var id := piece.get_instance_id()
+	var now := _now()
+	var part: Array = float_heal_parts.get(id, [0.0, -INF])
+	var sum := amount + (float(part[0]) if now - float(part[1]) < FLOAT_HEAL_RESET else 0.0)
+	var whole := floorf(sum)
+	float_heal_parts[id] = [sum - whole, now]
+	return whole
+
+
+## Whether a number of types 0-2 is "very large" (the record kept as FLOAT_LARGE_* says).
+func _float_very_large(amount: float) -> bool:
+	var now := _now()
+	if float_record > 0.0:
+		if now - float_record_at >= FLOAT_LARGE_RESET:
+			float_record = 0.0
+			float_quiet = FLOAT_LARGE_QUIET
+		else:
+			float_record *= pow(FLOAT_LARGE_DECAY, floorf(now - float_last_hit))
+	float_last_hit = now
+	var large := float_quiet <= 0 and amount > FLOAT_LARGE_OVER and amount > float_record * FLOAT_LARGE_SHARE
+	if float_quiet > 0:
+		float_quiet -= 1
+	if amount > float_record:
+		float_record = amount
+		float_record_at = now
+	return large
+
+
+## A string list of the game in the chosen language (else enUS), by label hash; {} when absent.
+func _float_list(g: Object, list: String) -> Dictionary:
+	var key := list + "|" + name_locale
+	if not float_lists.has(key):
+		float_lists[key] = {}
+		for loc: String in [name_locale, "enUS"]:
+			var path := "StringList" + char(92) + list + ".stl|" + loc
+			if bool(g.call("has", path)):
+				float_lists[key] = g.call("string_list", path)
+				break
+	return float_lists[key]
+
+
+## An amount as the game writes it: short (the General list's StatAbbr forms) unless the long
+## numbers are chosen, then whole with its thousands grouped (ours: by commas).
+func _float_text(g: Object, amount: float) -> String:
+	var n := floorf(amount)
+	if bool(float_options.get("long_numbers", false)):
+		var digits := "%d" % int(n)
+		var out := ""
+		while digits.length() > 3:
+			out = "," + digits.right(3) + out
+			digits = digits.left(-3)
+		return digits + out
+	if n <= 10000.0:
+		return "%d" % int(n)
+	var i := 0  # thousands from 10 000, millions from 10^7, billions from 10^10, trillions from 10^13
+	while i < FLOAT_SHORT.size() - 1 and n >= float(FLOAT_SHORT[i + 1][0]) * 10.0:
+		i += 1
+	var unit := float(FLOAT_SHORT[i][0])
+	var shown := ""
+	if n <= unit * 100.0:  # one decimal (ours: cut, not rounded), else whole units
+		shown = "%.1f" % (floorf(n / unit * 10.0) / 10.0)
+	else:
+		shown = "%d" % int(floorf(n / unit))
+	var form := String(_float_list(g, "General").get(int(g.call("hash33", String(FLOAT_SHORT[i][1]))),
+			FLOAT_SHORT[i][2]))
+	return form.replace("{s1}", shown)
+
+
+## Where an actor's numbers start, in the world's space: its aura hardpoint (FLOAT_NO_AURA over its
+## feet when its appearance has none).
+func _float_anchor(piece: Node3D) -> Vector3:
+	var app := String(hero_info.get("appearance", "")) if piece == walker else String(piece.get_meta("app", ""))
+	var local := Vector3(0, 0, FLOAT_NO_AURA)
+	var g := _native_game()
+	if not app.is_empty() and (app_hardpoints.has(app) or (g != null and bool(g.call("has", app)))):
+		var at := _hardpoint_position(g, app, AURA_HARDPOINT)
+		if (app_hardpoints[app] as Dictionary).has(AURA_HARDPOINT):
+			local = at
+	var world: Node3D = null
+	if float_holder != null and is_instance_valid(float_holder):
+		world = float_holder.get_parent() as Node3D
+	return world.to_local(piece.to_global(local)) if world != null else piece.global_position + local
+
+
+## One number shown: its system's curves played on a label (FLOAT_MOST at most, the oldest reused).
+func _float_show(piece: Node3D, what: int, amount: float) -> void:
+	var g := _native_game()
+	if g == null or walker == null or not is_instance_valid(walker) or walker.get_parent() == null:
+		return
+	var system: String = FLOAT_SYSTEMS.get(what, FLOAT_WORD_SYSTEM)
+	var text := ""
+	if FLOAT_CALLOUTS.has(what):
+		text = String(_float_list(g, "Callouts").get(int(g.call("hash33", String(FLOAT_CALLOUTS[what]))), "")).strip_edges()
+	else:
+		if what <= FLOAT_CRIT_DONE and _float_very_large(amount):
+			system = FLOAT_VERY_LARGE
+		text = ("+" if what == FLOAT_HEAL else "") + _float_text(g, amount)
+	var curves := _float_curves(g, system)
+	if curves.is_empty() and system == FLOAT_VERY_LARGE:  # a build without it (PS3): the type's own
+		curves = _float_curves(g, String(FLOAT_SYSTEMS.get(what, FLOAT_WORD_SYSTEM)))
+	if text.is_empty() or curves.is_empty():
+		return
+	if float_holder == null or not is_instance_valid(float_holder) or float_holder.get_parent() != walker.get_parent():
+		if float_holder != null and is_instance_valid(float_holder):
+			float_holder.queue_free()
+		float_holder = Node3D.new()  # (a world built again: the old one went with it)
+		float_holder.name = "FloatingNumbers"
+		walker.get_parent().add_child(float_holder)
+		float_live.clear()
+		float_pool.clear()
+	var label: Label3D = null
+	if not float_pool.is_empty():
+		label = float_pool.pop_back()
+	elif float_holder.get_child_count() >= FLOAT_MOST and not float_live.is_empty():
+		var oldest: Dictionary = float_live.pop_front()
+		label = oldest["label"]
+	else:
+		label = Label3D.new()
+		label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		label.no_depth_test = true
+		label.fixed_size = true
+		label.font_size = FLOAT_FONT_SIZE
+		label.outline_size = 8
+		if not float_font_read and journal != null:  # the game's SansSerif, as the names on the ground (ours)
+			float_font_read = true
+			var font: Variant = journal.get("fonts").call("font", g, "SansSerif", float(FLOAT_FONT_SIZE))
+			if font is Font:
+				float_font = font
+		if float_font != null:
+			label.font = float_font
+		float_holder.add_child(label)
+	label.text = text
+	label.visible = true
+	var way := randf() * TAU
+	var n := {"label": label, "piece": piece, "curves": curves, "age": 0.0,
+			"life": maxf(float(ParticleSystem.sample(curves.get("particle_duration"), 0.0, randf(), 1.0)), 0.05),
+			"r": [randf(), randf(), randf(), randf(), randf()], "across": Vector3(cos(way), sin(way), 0.0),
+			"anchor": _float_anchor(piece), "move": Vector3.ZERO, "gained": Vector3.ZERO}
+	float_live.append(n)
+	_float_place(n, 0.0)
+
+
+## A numbers' system's curves (D3Game.particle_info), read once; {} when the build lacks it.
+func _float_curves(g: Object, system: String) -> Dictionary:
+	var file := "Particle" + char(92) + "g_damageNumbers_" + system + ".prt"
+	if not particle_infos.has(file):
+		particle_infos[file] = g.call("particle_info", file) if bool(g.call("has", file)) else {}
+	return (particle_infos[file] as Dictionary).get("curves", {})
+
+
+static func _float_vec(v: Variant) -> Vector3:
+	return v if v is Vector3 else Vector3.ZERO
+
+
+## A number's particle `dt` seconds on: moved as d3_particles.cpp moves one, scaled, faded, coloured.
+func _float_place(n: Dictionary, dt: float) -> void:
+	var curves: Dictionary = n["curves"]
+	var u := clampf(float(n["age"]) / float(n["life"]), 0.0, 1.0)
+	var r: Array = n["r"]
+	var piece: Variant = n["piece"]
+	if is_instance_valid(piece) and (piece as Node3D).is_inside_tree():  # its system on the hardpoint, as it moves
+		n["anchor"] = _float_anchor(piece)
+	var anchor: Vector3 = n["anchor"]
+	var across: Vector3 = n["across"]
+	var gained: Vector3 = n["gained"]  # what the acceleration added to its velocity
+	var velocity := gained + _float_vec(ParticleSystem.sample(curves.get("motion_cartesian_vel"), u, float(r[1]), Vector3.ZERO))
+	n["gained"] = gained + _float_vec(ParticleSystem.sample(curves.get("motion_cartesian_acc"), u, float(r[2]), Vector3.ZERO)) * dt
+	var radial := float(ParticleSystem.sample(curves.get("motion_cylinder_radial_vel"), u, float(r[3]), 0.0))
+	var move: Vector3 = n["move"]
+	move += (velocity + across * radial) * dt
+	n["move"] = move
+	var start := _float_vec(ParticleSystem.sample(curves.get("motion_cartesian_pos"), u, float(r[0]), Vector3.ZERO))
+	var label: Label3D = n["label"]
+	label.position = anchor + start + move
+	label.pixel_size = FLOAT_PIXEL * maxf(float(ParticleSystem.sample(curves.get("particle_scale"), u, 0.5, 1.0)), 0.0)
+	var c: Variant = ParticleSystem.sample(curves.get("particle_color"), u, float(r[4]), Color.WHITE)
+	var colour: Color = c if c is Color else Color.WHITE
+	colour.a *= clampf(float(ParticleSystem.sample(curves.get("particle_alpha"), u, 0.5, 1.0)), 0.0, 1.0)
+	label.modulate = colour
+	label.outline_modulate = Color(0, 0, 0, colour.a)
+
+
+## Each frame: the summed numbers whose window ended shown, the shown ones moved, the dead hidden for reuse.
+func _float_tick(delta: float) -> void:
+	if not float_pending.is_empty():
+		var now := _now()
+		for key: String in float_pending.keys():
+			var p: Array = float_pending[key]
+			if now < float(p[3]):
+				continue
+			float_pending.erase(key)
+			var piece: Variant = p[0]
+			if not is_instance_valid(piece) or not (piece as Node3D).is_inside_tree():
+				continue
+			var amount := float(p[2])
+			if int(p[1]) == FLOAT_HEAL:
+				amount = _float_heal_whole(piece, amount)
+			if amount >= 1.0:
+				_float_show(piece, int(p[1]), amount)
+	if float_seen.size() > 64:
+		var now := _now()
+		for key: String in float_seen.keys():
+			if now >= float(float_seen[key]):
+				float_seen.erase(key)
+	if float_live.is_empty():
+		return
+	if float_holder == null or not is_instance_valid(float_holder):  # gone with its world
+		float_live.clear()
+		float_pool.clear()
+		return
+	for i in range(float_live.size() - 1, -1, -1):
+		var n: Dictionary = float_live[i]
+		n["age"] = float(n["age"]) + delta
+		if float(n["age"]) >= float(n["life"]):
+			var label: Label3D = n["label"]
+			label.visible = false
+			float_pool.append(label)
+			float_live.remove_at(i)
+			continue
+		_float_place(n, delta)
 
 
 ## A primary skill (legendary gem 013): the kit's category of its level 1 skill (Bash, Magic Missile, ...).

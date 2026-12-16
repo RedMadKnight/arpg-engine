@@ -435,6 +435,17 @@ func _build_options() -> void:
 				box.add_child(_heading("Interface"))
 				box.add_child(_check("Item Labels", "item_labels", true, "Show the names of items on the ground."))
 				box.add_child(_check("Quest Dialog Subtitles", "subtitles", true, "Show what is said above the speaker."))
+				# the floating combat text (main.gd float_number): the game's options and defaults
+				box.add_child(_check("Display Damage Numbers", "damage_numbers", false,
+						"Display floating numbers above monsters, showing normal damage dealt by the player."))
+				box.add_child(_check("Display Critical Damage Numbers", "crit_numbers", true,
+						"Display floating numbers above monsters, showing critical damage dealt by the player."))
+				box.add_child(_check("Display Defensive Messages", "defensive_numbers", true,
+						"Display floating numbers above monsters, showing blocks, parries, and dodges."))
+				box.add_child(_check("Display Healing Numbers", "heal_numbers", false,
+						"Display floating health numbers above heroes, showing healing effects on player."))
+				box.add_child(_check("Display Long Floating Combat Numbers", "long_numbers", false,
+						"Toggles Abbreviated Floating Combat Numbers"))
 				box.add_child(_check("Show Clock", "show_clock", false, "Show the time at the top right.", func(on: bool) -> void:
 					clock.visible = on))
 			"Key Bindings":

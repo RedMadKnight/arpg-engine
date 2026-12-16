@@ -2502,7 +2502,7 @@ const OPEN_WORLD_QUEST := "Quest\\x1_OpenWorld_quest.qst"
 const OPEN_WORLD_STEP := 2  # Assigned
 const OPEN_WORLD_ACT := 3000
 const CAMPAIGN_KEYS := ["world", "quests", "flags", "heard", "waypoints", "save_point", "came_from",
-		"started", "scenes_done", "act_reached", "act"]
+		"started", "scenes_done", "act_reached", "act", "act_change_due"]
 var adventure_mode := false
 
 
@@ -7925,6 +7925,8 @@ func _play_hero(hero: Dictionary) -> void:
 		quests.call("use_bounties", waiting)
 	scripting.call("world_ready", script_entries)
 	quests.call("happened", "world", String(current_hero.get("world", "")))  # objective 6, Enter World
+	if current_hero.has("act_change_due"):  # an act change still due: its object, else at once (ours)
+		get_tree().create_timer(ACT_OBJECT_WAIT).timeout.connect(_act_change_unless_object)
 	current_hero["started"] = true
 	_save_hero()
 
@@ -8560,11 +8562,20 @@ func _check_area(delta: float) -> void:
 		scripting.call("entered_area", hero_area)
 
 
-## The story has gone on into another act: the hero is taken to its start (the act's start_world and
-## entrance). Act V's start_world is Westmarch's hub, but its first quest begins by entering
-## x1_westm_intro, whose only way in is from the overlook (X1_Westmarch_Overlook_D): there (our
-## reading of the data, the quest audit's).
+## The story has gone on into another act (D3_opis braki 49): the act does not change by itself. The
+## change is due (kept with the hero) until the hero operates an Act Transition Object (gizmo type
+## 62, the one the story places at the act's end); a solo hero has opted in at once, so the change
+## follows without the globals' countdown (act_transition_time, for games of more players). Then the
+## hero goes to the act's current start location: the first of the Act record's start overrides whose
+## quest range holds now and which names a start world, else its default start location. Ours: when
+## no such object stands in the hero's world ACT_OBJECT_WAIT seconds after the change fell due (one
+## the scripts place, our build may lack), the change happens as before, at once. ACT_START_WORLDS
+## (ours, the quest audit's reading: Act V begins on the overlook, the only way into x1_westm_intro)
+## is used only when no override holds.
 const ACT_START_WORLDS := {4: "Worlds\\X1_Westmarch_Overlook_D.wrl"}
+const GIZMO_ACT_TRANSITION := 62
+const ACT_OBJECT_WAIT := 3.0
+var act_object_used_at := -INF  # when the hero last operated an Act Transition Object
 
 
 ## An act's end the game sends itself (Act4Done once Diablo is dead, Act5Done once Malthael is):
@@ -8591,14 +8602,58 @@ func _story_over(quest: String) -> void:
 func _on_act_reached(act: int) -> void:
 	if current_hero.is_empty() or act < 0 or act >= (quests.get("act_starts") as Array).size():
 		return
-	current_hero["act"] = act
-	var start: Dictionary = quests.get("act_starts")[act]
-	var world := String(ACT_START_WORLDS.get(act, start["world"]))
-	var entrance := -1 if ACT_START_WORLDS.has(act) else int(start["entrance"])
-	_status("%s" % WaypointsLib.ACT_WORDS[act])
-	if world.is_empty():
+	current_hero["act_change_due"] = act
+	if _now() - act_object_used_at < ACT_OBJECT_WAIT:  # the object's use ended the act's last quest
+		_change_act(act)
 		return
-	_take_way({"worlds": [world], "entrance": entrance, "position": Vector3.ZERO})
+	_save_hero()
+	get_tree().create_timer(ACT_OBJECT_WAIT).timeout.connect(_act_change_unless_object)
+
+
+## An Act Transition Object operated: the act change due happens (solo: at once).
+func _act_object_used() -> void:
+	act_object_used_at = _now()
+	if current_hero.has("act_change_due"):
+		_change_act.call_deferred(int(current_hero["act_change_due"]))
+
+
+## Ours: a due act change with no Act Transition Object in the hero's world happens at once.
+func _act_change_unless_object() -> void:
+	if current_hero.is_empty() or not current_hero.has("act_change_due"):
+		return
+	for piece: Variant in world_actors:
+		if is_instance_valid(piece) and _gizmo_of(piece) == GIZMO_ACT_TRANSITION:
+			_status(_word("Act complete"))
+			return  # the hero goes to it
+	_change_act(int(current_hero["act_change_due"]))
+
+
+## The act change: the hero taken to the act's current start location.
+func _change_act(act: int) -> void:
+	if current_hero.is_empty() or int(current_hero.get("act_change_due", -1)) != act:
+		return
+	current_hero.erase("act_change_due")
+	current_hero["act"] = act
+	var start := _act_start(act)
+	_status("%s" % WaypointsLib.ACT_WORDS[act])
+	if String(start["world"]).is_empty():
+		return
+	_take_way({"worlds": [String(start["world"])], "entrance": int(start["entrance"]), "position": Vector3.ZERO})
+
+
+## An act's current start location: {"world", "entrance"} (act_info start_overrides, else the default).
+func _act_start(act: int) -> Dictionary:
+	var g := _native_game()
+	if g != null and act >= 0 and act < QuestsLib.ACTS.size():
+		var info: Dictionary = g.call("act_info", QuestsLib.ACTS[act])
+		for o: Dictionary in info.get("start_overrides", []):
+			if not String(o["world"]).is_empty() and _range_holds(String(o["quest_range"])):
+				return {"world": String(o["world"]), "entrance": int(o["entrance"])}
+	if ACT_START_WORLDS.has(act):
+		return {"world": String(ACT_START_WORLDS[act]), "entrance": -1}
+	var starts: Array = quests.get("act_starts")
+	var start: Dictionary = starts[act] if act >= 0 and act < starts.size() else {}
+	return {"world": String(start.get("world", "")), "entrance": int(start.get("entrance", -1))}
 
 
 ## Each frame of play: a waypoint the hero comes up to is reached.
@@ -11602,6 +11657,8 @@ func _arrive_to_use() -> void:
 		if not inventory_panel.visible:
 			inventory_panel.call("toggle")
 		return
+	if _gizmo_of(piece) == GIZMO_ACT_TRANSITION:
+		_act_object_used()  # the act change (its use is still told to the quests and the scripts)
 	if piece.get_meta("looted", false) and not _is_door(piece):
 		return  # used once already: no second drop, no second opening
 	for twin in _twins(piece):
@@ -11616,7 +11673,7 @@ func _arrive_to_use() -> void:
 	_change_look(piece, MESSAGE_USED)
 	_open_treasure(piece)
 	_spill(piece)
-	if not _is_door(piece) and _gizmo_of(piece) != GIZMO_IDENTIFY_ALL:
+	if not _is_door(piece) and not (_gizmo_of(piece) in [GIZMO_IDENTIFY_ALL, GIZMO_ACT_TRANSITION]):
 		piece.set_meta("looted", true)  # used up (ours): no second use, the pointer passes over it
 		if not used_things.has(_thing_key(piece)):
 			_mark_used(piece, "opened")

@@ -1214,6 +1214,8 @@ func _show_native_world(name: String) -> void:
 	var built := 0
 	area_boxes.clear()
 	hero_area = ""
+	if quests != null:
+		quests.set("area", "")  # (the next one the hero stands in is told to the quests)
 	hero_scene = ""
 	_start_ahead(scenes, w.get("markers", []))
 	_start_navigation(scenes)
@@ -7077,6 +7079,8 @@ func _take(piece: Node3D) -> void:
 			_status(_word("Not enough Inventory space to complete this operation."))
 			return
 		_status(String(piece.get_meta("loot_name", "")))
+		if quests != null and d["item"] is Dictionary and not String(d["item"].get("name", "")).is_empty():
+			quests.call("happened", "item", String(d["item"]["name"]))  # objective 1, Possess Item (by GBID)
 	drops.erase(piece)
 	world_actors.erase(piece)
 	piece.queue_free()
@@ -13374,6 +13378,8 @@ func _is_primary(power: String) -> bool:
 func _hero_dies() -> void:
 	life = 0.0
 	hero_dead = true
+	if quests != null:
+		quests.call("happened", "hero_died", "")  # a quest's failure condition (Player Died)
 	for it: Dictionary in equipped.values():  # dying costs every worn item a tenth of its durability
 		wear_item(it, ceili(durability_max(it) * DEATH_WEAR))
 	walk_path = PackedVector3Array()

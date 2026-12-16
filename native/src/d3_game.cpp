@@ -1433,6 +1433,8 @@ Dictionary D3Game::quest_info(const String &name) {
 					targets.push_back(from_latin1(group_path(o.target_group[k], o.target_handle[k])));
 				}
 				od["targets"] = targets;
+				od["item"] = o.row[0];  // the row ids: Possess Item's GBID
+				od["row_2"] = o.row[1];
 				od["text_1"] = from_latin1(o.text_1);
 				od["text_2"] = from_latin1(o.text_2);
 				od["hidden"] = o.hidden;
@@ -1443,10 +1445,29 @@ Dictionary D3Game::quest_info(const String &name) {
 		}
 		return a;
 	};
+	auto failures = [this](const std::vector<std::vector<d3::QuestFailure>> &list) {
+		Array a;
+		for (const std::vector<d3::QuestFailure> &set : list) {
+			Array conditions;
+			for (const d3::QuestFailure &f : set) {
+				Dictionary fd;
+				fd["kind"] = f.kind;
+				fd["param_1"] = f.param_1;
+				fd["param_2"] = f.param_2;
+				fd["target"] = from_latin1(group_path(f.target_group, f.target_handle));
+				fd["text_1"] = from_latin1(f.text_1);
+				conditions.push_back(fd);
+			}
+			a.push_back(conditions);
+		}
+		return a;
+	};
 	out["type"] = q.type;
 	out["uid"] = q.uid;
 	out["act"] = q.act;
+	out["level_area"] = from_latin1(group_path(22, q.level_area));
 	out["unassigned"] = sets(q.unassigned);
+	out["unassigned_failures"] = failures(q.unassigned_failures);
 	Array steps;
 	for (const d3::QuestStep &st : q.steps) {
 		Dictionary d;
@@ -1457,6 +1478,8 @@ Dictionary D3Game::quest_info(const String &name) {
 		d["reward_xp_tier"] = st.reward_xp_tier;
 		d["reward_gold_tier"] = st.reward_gold_tier;
 		d["sets"] = sets(st.sets);
+		d["bonus_sets"] = sets(st.bonus_sets);
+		d["failures"] = failures(st.failures);
 		steps.push_back(d);
 	}
 	out["steps"] = steps;

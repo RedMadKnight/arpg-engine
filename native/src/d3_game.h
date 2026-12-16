@@ -177,9 +177,11 @@ public:
 	// Takes the index another D3Game on the same folder built (build_conversation_index), so this
 	// one need not read the conversations again; false when that one has none or is on another build.
 	bool adopt_conversation_index(const Ref<D3Game> &other);
-	// A quest (.qst): {type, uid, act, "unassigned": [sets], "steps": [{name, uid, "sets": [{next_step,
-	// "objectives": [{uid, kind, param_1, param_2, "targets": [paths], text_1, text_2, hidden}]}]}],
-	// "completion_steps": [uids]}.
+	// A quest (.qst): {type, uid, act, level_area (a bounty's, path), "unassigned": [sets],
+	// "unassigned_failures": [failure sets], "steps": [{name, uid, "sets": [{next_step,
+	// "objectives": [{uid, kind, param_1, param_2, "targets": [paths], item (row id +0x20: a GBID),
+	// row_2, text_1, text_2, hidden}]}], "bonus_sets": [sets, next_step -1], "failures": [[{kind,
+	// param_1, param_2, target (path), text_1}]]}], "completion_steps": [uids]}.
 	// A target is its file path ("Actor\\X.acr"), "" when none. kind: d3sno's objective kinds (0 Had
 	// Conversation, 2 Kill Monster, 3 Interact With Actor, 4 Enter Level Area, 6 Enter World, 7 Enter
 	// Trigger, 8 Complete Quest, 12 Game Flag Set, 13 Event Received, ...).

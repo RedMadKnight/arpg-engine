@@ -8,6 +8,7 @@ namespace {
 
 const uint32_t SIGNATURE = 0xDEADBEEF;
 const uint64_t RECORD = 0x10, STEP = 176, SET = 24, OBJECTIVE = 88, RANGE = 16, ENTRY = 332;
+const uint64_t BONUS_SET = 40, FAILURE_SET = 16, FAILURE = 72;
 
 void check(const bin::View &v, uint64_t record_size, const char *what) {
 	v.need(0, RECORD + record_size, what);
@@ -49,24 +50,58 @@ std::vector<uint64_t> records(const bin::View &file, uint64_t pair_at, uint64_t 
 	return out;
 }
 
+void read_objectives(const bin::View &file, uint64_t pair_at, std::vector<QuestObjective> &out) {
+	for (uint64_t o : records(file, pair_at, OBJECTIVE, "objectives")) {
+		QuestObjective ob;
+		ob.uid = file.i32(o);
+		ob.kind = file.i32(o + 4);
+		ob.param_1 = file.i32(o + 8);
+		ob.param_2 = file.i32(o + 0xC);
+		for (int k = 0; k < 2; k++) {
+			ob.target_group[k] = file.i32(o + 0x10 + 8 * uint64_t(k));
+			ob.target_handle[k] = file.i32(o + 0x14 + 8 * uint64_t(k));
+			ob.row[k] = file.i32(o + 0x20 + 4 * uint64_t(k));
+		}
+		ob.text_1 = text(file, o + 0x30);
+		ob.text_2 = text(file, o + 0x40);
+		ob.hidden = file.i32(o + 0x48) != 0;
+		out.push_back(std::move(ob));
+	}
+}
+
 void read_sets(const bin::View &file, uint64_t pair_at, std::vector<QuestObjectiveSet> &out) {
 	for (uint64_t s : records(file, pair_at, SET, "objective sets")) {
 		QuestObjectiveSet set;
 		set.next_step = file.i32(s);
-		for (uint64_t o : records(file, s + 0x10, OBJECTIVE, "objectives")) {
-			QuestObjective ob;
-			ob.uid = file.i32(o);
-			ob.kind = file.i32(o + 4);
-			ob.param_1 = file.i32(o + 8);
-			ob.param_2 = file.i32(o + 0xC);
-			for (int k = 0; k < 2; k++) {
-				ob.target_group[k] = file.i32(o + 0x10 + 8 * uint64_t(k));
-				ob.target_handle[k] = file.i32(o + 0x14 + 8 * uint64_t(k));
-			}
-			ob.text_1 = text(file, o + 0x30);
-			ob.text_2 = text(file, o + 0x40);
-			ob.hidden = file.i32(o + 0x48) != 0;
-			set.objectives.push_back(std::move(ob));
+		read_objectives(file, s + 0x10, set.objectives);
+		out.push_back(std::move(set));
+	}
+}
+
+// Bonus objective sets (40 bytes: the objectives pair +0x20; they lead to no step).
+void read_bonus_sets(const bin::View &file, uint64_t pair_at, std::vector<QuestObjectiveSet> &out) {
+	for (uint64_t s : records(file, pair_at, BONUS_SET, "bonus sets")) {
+		QuestObjectiveSet set;
+		set.next_step = -1;
+		read_objectives(file, s + 0x20, set.objectives);
+		out.push_back(std::move(set));
+	}
+}
+
+// Failure condition sets (16 bytes: the conditions pair +8; a condition 72 bytes: kind +0, param 1
+// +4, param 2 +8, target 1 group and handle +0xC, text 1 pair +0x30).
+void read_failure_sets(const bin::View &file, uint64_t pair_at, std::vector<std::vector<QuestFailure>> &out) {
+	for (uint64_t s : records(file, pair_at, FAILURE_SET, "failure sets")) {
+		std::vector<QuestFailure> set;
+		for (uint64_t c : records(file, s + 8, FAILURE, "failure conditions")) {
+			QuestFailure f;
+			f.kind = file.i32(c);
+			f.param_1 = file.i32(c + 4);
+			f.param_2 = file.i32(c + 8);
+			f.target_group = file.i32(c + 0xC);
+			f.target_handle = file.i32(c + 0x10);
+			f.text_1 = text(file, c + 0x30);
+			set.push_back(std::move(f));
 		}
 		out.push_back(std::move(set));
 	}
@@ -97,6 +132,10 @@ bool parse_quest(const uint8_t *data, size_t size, const std::string &build, Que
 		out.uid = v.i32(RECORD + 0x18);
 		out.act = v.i32(RECORD + 0x24);
 		read_sets(v, RECORD + 0x38, out.unassigned);
+		read_failure_sets(v, RECORD + 0x48, out.unassigned_failures);
+		if (v.size >= RECORD + 0xD0) {
+			out.level_area = v.i32(RECORD + 0xCC);
+		}
 		for (uint64_t at : records(v, RECORD + 0x58, STEP, "quest steps")) {
 			QuestStep step;
 			step.name = text(v, at + 8);
@@ -106,6 +145,8 @@ bool parse_quest(const uint8_t *data, size_t size, const std::string &build, Que
 			step.reward_xp_tier = v.i32(at + 0x3C);
 			step.reward_gold_tier = v.i32(at + 0x40);
 			read_sets(v, at + 0x88, step.sets);
+			read_bonus_sets(v, at + 0x98, step.bonus_sets);
+			read_failure_sets(v, at + 0xA8, step.failures);
 			out.steps.push_back(std::move(step));
 		}
 		for (uint64_t at : records(v, RECORD + 0x68, 24, "completion steps")) {

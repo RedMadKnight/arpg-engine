@@ -141,6 +141,7 @@ func _on_quest_done(quest: String) -> void:
 ## The hero came into another level area (main: the scene it stands in): objective 4, and the
 ## scripts' Player Entered Level Area (filter 6: that area's handle; none: any).
 func entered_area(area: String) -> void:
+	quests.area = area  # told again to the quests after a step change
 	quests.happened("area", area)
 	var handle := int(g.call("sno_handle", 22, area.get_file().get_basename()))
 	var fits := func(msg: Dictionary) -> bool:
@@ -389,8 +390,13 @@ func _goal_groups() -> Array:
 	return out
 
 
+const ESCORT_REACH := 30.0  # game units: an Enter Trigger's escort is this near the one entering
+
+
 ## The triggers the quests' current steps wait for (objective 7, Enter Trigger, d3sno's name: the
-## trigger's marker name, which we match by its hash).
+## trigger's marker name, which we match by its hash): [id, name, escort]. An escort (the objective's
+## second target, an actor) must stand within ESCORT_REACH of the hero as it enters. Not done: the
+## name an adventure's markers take ("<adventure>:<name>").
 func _find_trigger_goals() -> void:
 	trigger_goals.clear()
 	var by_hash := {}  # the world's markers by their name's hash
@@ -401,14 +407,17 @@ func _find_trigger_goals() -> void:
 		by_hash[h].append(id)
 	for q: String in quests.open():  # a waiting quest's unassigned set too (a side quest's start)
 		for st: Dictionary in quests.open_sets(q):
+			if int(st["next_step"]) < 0:
+				continue
 			for o: Dictionary in st["objectives"]:
 				if int(o["kind"]) != 7:
 					continue
 				var text := String(o["text_1"])
+				var escort := String((o["targets"] as Array)[1]) if (o["targets"] as Array).size() > 1 else ""
 				var hashes := [hash33_ci(text), hash33(text)]
 				for h: int in (hashes if hashes[0] != hashes[1] else [hashes[0]]):
 					for id: float in by_hash.get(h, []):
-						trigger_goals.append([id, text])
+						trigger_goals.append([id, text, escort])
 
 
 ## A placed actor the story brings into the world (one with a quest range, when the range starts to
@@ -1069,10 +1078,22 @@ func _process(_delta: float) -> void:
 		var at := _position(tg[0])
 		var reach := _reach(actors[tg[0]], {"filters": []})
 		if Vector2(hero.position.x - at.x, hero.position.y - at.y).length() <= reach and absf(hero.position.z - at.z) < 25.0:
+			if not String(tg[2]).is_empty() and not _escort_near(String(tg[2]), hero.position):
+				continue  # the one escorted is not with the hero: the trigger does not count yet
 			_note("entered " + String(tg[1]))
 			trigger_goals.erase(tg)
 			quests.happened("trigger", String(tg[1]))
 	_spawn_ready()
+
+
+## Whether a living actor of `actor` stands within ESCORT_REACH of `at` (an Enter Trigger's escort).
+func _escort_near(actor: String, at: Vector3) -> bool:
+	for piece: Variant in main.get("world_actors"):
+		if is_instance_valid(piece) and String((piece as Node3D).get_meta("actor", "")) == actor \
+				and not bool((piece as Node3D).get_meta("dead", false)) \
+				and Vector2((piece as Node3D).position.x - at.x, (piece as Node3D).position.y - at.y).length() <= ESCORT_REACH:
+			return true
+	return false
 
 
 func _reach(a: Dictionary, msg: Dictionary) -> float:
@@ -1135,15 +1156,27 @@ func _conversation_event(conversation: String, event: int) -> void:
 			return is_npc)
 
 
-## A monster died: its kill, its group's when the group has none left, and the scripts.
+## A monster died: its kill, its group's when the group has none left, and the scripts. An illusion
+## (a monster's copy, meta "illusion") counts for no quest, as the game leaves out victims with
+## Illusion set. Not done: the game's player-team victims and summoned monsters (Summoned_By_ACDID)
+## left out of Kill Monster From Group, untargetable ones out of Kill Any Monster In Level Area.
 func killed(piece: Node3D) -> void:
 	var actor := String(piece.get_meta("actor", ""))
-	quests.happened("monster", actor)
+	var counts := not bool(piece.get_meta("illusion", false))
+	if counts:
+		quests.happened("monster", actor)
+		_group_members_killed(piece)
 	if piece.has_meta("script_id"):
 		_release("killed|%s" % float(piece.get_meta("script_id")))  # WaitForActorKilled
-	var area := String(main.call("area_at", piece.position))
-	if not area.is_empty():  # objective 17: a monster killed in a level area
-		quests.happened("monster_in_area", area)
+	var area := String(main.call("area_at", piece.position)) if counts else ""
+	if not area.is_empty():  # objectives 17 and 16: in a level area, or one below it (its parent's)
+		var elite := _elite_pack_done(piece)
+		for la: String in [area, _area_parent(area)]:
+			if la.is_empty():
+				continue
+			quests.happened("monster_in_area", la)
+			if elite:
+				quests.happened("elite_in_area", la)
 	if not conductors.is_empty():  # the scenes counting kills of an actor (filter: its actor SNO)
 		var handle := int(g.call("sno_handle", 1, actor.get_file().get_basename()))
 		for cn: String in conductors.keys():
@@ -1182,6 +1215,52 @@ func killed(piece: Node3D) -> void:
 						if int(f["kind"]) == FILTER_GROUP:
 							return _signed(int(f["value"])) == gh
 					return true)
+
+
+## Objective 14 (Kill Monster From Group): each group of the dead (its marker's primary and secondary
+## group, the groups it was spawned into) by name, once.
+func _group_members_killed(piece: Node3D) -> void:
+	if not piece.has_meta("script_id") or not actors.has(float(piece.get_meta("script_id"))):
+		return
+	var a: Dictionary = actors[float(piece.get_meta("script_id"))]
+	var hashes: Array = (a.get("groups", []) as Array).duplicate()
+	var tags: Dictionary = a["marker"].get("tags", {})
+	for t in [TAG_PRIMARY_GROUP, TAG_SECONDARY_GROUP]:
+		if tags.has(t) and not hashes.has(int(tags[t])):
+			hashes.append(int(tags[t]))
+	var told := {}
+	for gh: int in hashes:
+		var name := String(a.get("group_names", {}).get(gh, ""))
+		if name.is_empty():
+			name = _group_name(gh)
+		if not name.is_empty() and not told.has(name.to_lower()):
+			told[name.to_lower()] = true
+			quests.happened("group_member", name)
+
+
+## Objective 16: a rare counts at once, a champion when its pack has no member left alive.
+func _elite_pack_done(piece: Node3D) -> bool:
+	var rank := String(piece.get_meta("rank", ""))
+	if rank == "rare":
+		return true
+	if rank != "champion":
+		return false
+	for other: Variant in main.get("world_actors"):
+		if is_instance_valid(other) and other != piece and String((other as Node3D).get_meta("rank", "")) == "champion" \
+				and (other as Node3D).get_meta("pack", -1) == piece.get_meta("pack", -2) \
+				and not bool((other as Node3D).get_meta("dead", false)):
+			return false
+	return true
+
+
+## A level area's parent (its file's parent field, level_areas.gd), "" when none.
+func _area_parent(area: String) -> String:
+	var v: Dictionary = main.call("_level_area", g, area.get_file().get_basename())
+	var parent := int(v.get("parent", 0))
+	if parent == 0 or parent == -1:
+		return ""
+	var n := String(g.call("sno_name", 22, parent))
+	return "" if n.is_empty() or n == area.get_file().get_basename() else "LevelArea" + char(92) + n + ".lvl"
 
 
 ## Actor Killed on the actors whose markers link to `id` (the cultists' portal, linked to its summoners
@@ -1278,10 +1357,14 @@ var _first_npc := {}  # conversation -> its primary NPC's actor ("" none)
 func quest_talkers() -> Dictionary:
 	var out := {}
 	for q: String in quests.open():
-		for s: Dictionary in quests.open_sets(q):
-			for o: Dictionary in s["objectives"]:
+		var sets: Array = quests.open_sets(q)
+		for si in sets.size():
+			if int(sets[si]["next_step"]) < 0:
+				continue  # a set the game skips
+			for o: Dictionary in sets[si]["objectives"]:
 				var c := String(o["targets"][0])
-				if int(o["kind"]) != 0 or c.is_empty() or quests.heard.has(c):
+				# not had in this step (one heard before must be had again)
+				if int(o["kind"]) != 0 or c.is_empty() or quests.objective_met(q, si, o):
 					continue
 				if not _first_npc.has(c):
 					var npcs: Array = (g.call("conversation_info", c) as Dictionary).get("npcs", [])
@@ -1315,8 +1398,9 @@ func conversation_allowed(c: Dictionary, piece: Node3D) -> bool:
 	var locked_by: Array = c.get("locked_by", [])
 	if not locked_by.is_empty() and not locked_by.any(func(x: Variant) -> bool: return quests.heard.has(String(x))):
 		return false
-	if kind in QUEST_CONVERSATION_KINDS and quests.heard.has(name):
-		return false
+	if kind in QUEST_CONVERSATION_KINDS and quests.heard.has(name) \
+			and not quest_talkers().values().any(func(cs: Variant) -> bool: return (cs as Array).has(name)):
+		return false  # (one a quest step waits for is had again: heard before, it does not count)
 	var own_list := conversation_list_of(piece) if piece != null else ""
 	var entries: Array = _entries_of(name).filter(func(le: Array) -> bool:
 			return own_list.is_empty() or String(le[0]) == own_list)
@@ -1664,6 +1748,7 @@ func _build_hydra() -> void:
 			quests.flags.erase(flag)
 		else:
 			quests.flags[flag] = true
+			quests.happened("player_flag", flag.trim_prefix("player:"))  # objective 9
 		return [])
 	h.set_value("PlayCutsceneForPlayer", func(a: Array) -> Array:
 		var n := int(Lua._arg(a, 0))

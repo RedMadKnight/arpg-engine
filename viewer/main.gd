@@ -1297,7 +1297,8 @@ func _show_native_world(name: String) -> void:
 					_designer_only(info, actor), _blocking_box(info), _standing_particles(info), _standing_lights(info),
 					_hilight_particles(info), _proxy_portal(g, info),
 					int(info.get("type", 0)) == ACTOR_GIZMO and int(info.get("gizmo_type", -1)) in PORTAL_GIZMOS,
-					int(info.get("gizmo_type", -1)) if int(info.get("type", 0)) == ACTOR_GIZMO else -1]
+					int(info.get("gizmo_type", -1)) if int(info.get("type", 0)) == ACTOR_GIZMO else -1,
+					int(info.get("type", 0)) == ACTOR_CRITTER]
 		# a creature or thing of the other mode (tags Disabled in Story Mode Games 0x806, Disabled In
 		# Open World Games 0x80805, d3sno): left out, as the game leaves it (Gluttony's adventure copy
 		# beside the story's); portals are weighed below
@@ -1369,7 +1370,7 @@ func _show_native_world(name: String) -> void:
 			if template != null:
 				piece = Node3D.new()
 				piece.set_meta("far", true)
-				later_lib = _world_library(g, template, app, actor_apps[actor][2])
+				later_lib = _world_library(g, template, app, actor_apps[actor][2], actor_apps[actor][3])
 		else:
 			piece = _world_piece(g, app, actor_apps[actor][1], actor) if not app.is_empty() else null
 		if piece == null:
@@ -1421,7 +1422,7 @@ func _show_native_world(name: String) -> void:
 		if not actor_apps[actor][6].is_empty():
 			blockers.append({"piece": piece, "box": actor_apps[actor][6], "keys": []})
 		if later:
-			far_pieces.append([piece, app, actor, later_lib, listed, m["position"]])
+			far_pieces.append([piece, app, actor, later_lib, listed, m["position"], scale])
 			animated += int(later_lib != null)
 			placed += 1
 			conditional += int(bool(m.get("conditional", false)))
@@ -11247,6 +11248,18 @@ static func _tagged_animation(info: Dictionary, tags: Array, default_only := fal
 func _play_world_animation(g: Object, piece: Node3D, app: String, ani: String, walk := "") -> bool:
 	if ani.is_empty():
 		return false
+	var lib := _world_library(g, piece, app, ani, walk)
+	if lib == null:
+		return false
+	_start_world_player(piece, lib)
+	return true
+
+
+## The library _play_world_animation plays `ani` from (its copies' one), made on `piece` (the model or
+## its kept template) when first asked; null when `ani` cannot be bound.
+func _world_library(g: Object, piece: Node3D, app: String, ani: String, walk := "") -> AnimationLibrary:
+	if ani.is_empty():
+		return null
 	var key := app + "|" + ani + "|" + walk
 	if not world_anims.has(key):
 		world_anims[key] = null
@@ -11257,26 +11270,6 @@ func _play_world_animation(g: Object, piece: Node3D, app: String, ani: String, w
 			var walking := _bound_animation(g, piece, app, walk) if not walk.is_empty() else null
 			if walking != null:
 				library.add_animation(&"walk", walking)
-			world_anims[key] = library
-	var lib: AnimationLibrary = world_anims[key]
-	if lib == null:
-		return false
-	_start_world_player(piece, lib)
-	return true
-
-
-## The library _play_world_animation plays `ani` from (its copies' one), made on `piece` (the model or
-## its kept template) when first asked; null when `ani` cannot be bound.
-func _world_library(g: Object, piece: Node3D, app: String, ani: String) -> AnimationLibrary:
-	if ani.is_empty():
-		return null
-	var key := app + "|" + ani + "|"
-	if not world_anims.has(key):
-		world_anims[key] = null
-		var idle := _bound_animation(g, piece, app, ani)
-		if idle != null:
-			var library := AnimationLibrary.new()
-			library.add_animation(&"idle", idle)
 			world_anims[key] = library
 	return world_anims[key]
 
@@ -13847,9 +13840,10 @@ static func _basis_of(q: Quaternion) -> Basis:
 
 
 ## The placed actors whose models come when the camera comes near: [piece, appearance, actor (its
-## template's key), its standing animation's library or null, listed in world_actors, position (game
-## space)]. Ours: a bog's or a forest's thousands of swaying plants made at once took about 2 s of its
-## loading; now only those about the hero are, the rest as the camera comes (FILL_BUDGET a frame).
+## template's key), its standing (and walking) animations' library or null, listed in world_actors,
+## position (game space), scale]. Ours: a bog's or a forest's thousands of swaying plants and critters
+## made at once took seconds of its loading; now only those about the hero are, the rest as the camera
+## comes (FILL_BUDGET a frame).
 var far_pieces: Array = []
 var far_next := 0  # where the next frame's look along far_pieces starts
 const FILL_REACH := 170.0  # game units from the camera's target (at least: 1.5 times its distance)
@@ -13858,10 +13852,11 @@ const FILL_BUDGET := 3000  # microseconds of putting models in a frame
 
 
 ## Whether a placed actor's model may come later: one that only stands where it is placed or sways
-## there (a plant, a rock, a cart) and that nothing asks for by its model meanwhile: no creature, no
-## portal or gizmo, no trap, nothing attached to it, no script, scene or group of its own.
+## there (a plant, a rock, a cart) or a critter wandering about its place (a bog's thousands of flies,
+## snakes and centipedes), and that nothing asks for by its model meanwhile: no monster, no portal or
+## gizmo, no trap, nothing attached to it, no script, scene or group of its own.
 func _filled_later(g: Object, actor: String, a: Array, m: Dictionary) -> bool:
-	if a[4] or a[10] or a[11] or int(a[12]) >= 0 or not (a[7] as Array).is_empty() \
+	if a[4] and not a[13] or a[10] or a[11] or int(a[12]) >= 0 or not (a[7] as Array).is_empty() \
 			or not (a[8] as Array).is_empty() or not (a[9] as Array).is_empty() or not (a[6] as Array).is_empty():
 		return false
 	var tags: Dictionary = m.get("tags", {})
@@ -13940,8 +13935,18 @@ func _fill_piece(g: Object, e: Array) -> void:
 		copy.remove_child(c)
 		piece.add_child(c)
 	copy.free()
+	if bool(piece.get_meta("creature", false)):
+		_move_body(piece)
 	if e[3] != null:
 		_start_world_player(piece, e[3])
+		var lib: AnimationLibrary = e[3]
+		if lib.has_animation(&"walk"):  # a critter: it wanders about its place on the walkable ground
+			var w := {"piece": piece, "player": world_players.back(), "home": e[5],
+					"path": PackedVector3Array(), "rest": randf() * 4.0, "area": -1, "scale": e[6]}
+			var key: Vector2i = walk_map.nearest_walkable(e[5], 2) if walk_map != null else Vector2i.ZERO
+			if walk_map != null and walk_map.heights.has(key):
+				w["area"] = walk_map.component[key]
+				wanderers.append(w)
 	if not bool(e[4]) and not ModelLoader.find_all(piece, "Skeleton3D").is_empty():
 		world_actors.append(piece)
 

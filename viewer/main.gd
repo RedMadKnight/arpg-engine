@@ -147,15 +147,14 @@ const SKILL_SCALE := 2.0
 var monster_specs := {}       # actor -> [foe, life maximum, idle radius, combat radius]
 ## Foes fight back. When the hero comes within a foe's awareness radius when idle (the .mon's, +0x24)
 ## or hits it, the foe hunts: it walks after the hero (CHASE times its wandering pace) and, within
-## MONSTER_REACH, plays its Normal Attack 1 every MONSTER_ATTACK_EVERY seconds; at the contact moment
+## its power's reach (_attack_reach), uses it at the pace its .mon gives (_step_hunter); at the contact moment
 ## the hero, if still in reach, loses MONSTER_DAMAGE life. It gives up beyond its awareness radius in
-## combat (+0x28; the larger of the two). Ours: the reach, pace, rate and damage, AWARE_FALLBACK for a
+## combat (+0x28; the larger of the two). Ours: MONSTER_REACH (a power with no Attack Radius), pace and damage, AWARE_FALLBACK for a
 ## monster whose radii are 0, the hero's life regenerating LIFE_REGEN of its maximum a second after
 ## REGEN_AFTER seconds unhurt, and at 0 the hero's Death 1 and a return to its start RESPAWN_AFTER
 ## seconds later, at full life.
 const MONSTER_REACH := 6.5
 const CHASE := 1.5
-const MONSTER_ATTACK_EVERY := 1.8
 const MONSTER_DAMAGE := Vector2(3.0, 6.0)
 const AWARE_FALLBACK := 30.0
 const LIFE_REGEN := 0.02
@@ -11852,10 +11851,7 @@ func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: f
 			else:
 				_face(w, piece, to_hero)
 		"ranged":
-			if distance > RANGED_REACH:
-				_step_hunter(w, piece, player, delta)
-			else:
-				_brain_shoot(w, piece, player, to_hero, distance)
+			_step_hunter(w, piece, player, delta)
 		"away", "circle":
 			if (w["path"] as PackedVector3Array).is_empty():
 				var from := Vector2(-to_hero.x, -to_hero.y).normalized()  # from the hero to the monster
@@ -12084,20 +12080,6 @@ func _brain_summon(w: Dictionary, piece: Node3D, player: AnimationPlayer, to_her
 						other["hunting"] = true)
 
 
-func _brain_shoot(w: Dictionary, piece: Node3D, player: AnimationPlayer, to_hero: Vector3, distance: float) -> void:
-	if not (w["path"] as PackedVector3Array).is_empty():
-		w["path"] = PackedVector3Array()
-		player.play(&"idle", BLEND_TIME)
-	_face(w, piece, to_hero)
-	var now := _now()
-	if now >= float(w.get("next_attack", 0.0)):
-		w["next_attack"] = now + MONSTER_ATTACK_EVERY * randf_range(0.85, 1.15)
-		var g := _native_game()
-		var length := _power_act(g, piece, String(w.get("power", "")), TAG_ATTACK) if g != null else -1.0
-		if length > 0.0:
-			get_tree().create_timer(length * HIT_AT).timeout.connect(_monster_shot.bind(piece, String(w.get("power", ""))))
-
-
 ## A wanderer's walk about home: rest a few seconds, then walk to a random walkable square of its area
 ## within WANDER_REACH squares of home.
 func _wander(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float) -> void:
@@ -12203,27 +12185,123 @@ func _call_pack(piece: Node3D) -> void:
 		other["hunt_since"] = _now()
 
 
-## A hunting foe: in reach it turns to the hero and attacks (Normal Attack 1, every
-## MONSTER_ATTACK_EVERY seconds); otherwise it walks after it, its path to the hero found again
-## every half second.
+## A hunting foe and its power (w "power", "" its plain Normal Attack 1; a shot when its act is
+## "ranged"). Within the power's reach (_attack_reach) it stands turned to the hero and uses it:
+## - after closing in, a warm-up first when the power has Uses Attack Warmup Time (0x5039e, default 1):
+##   InitialCooldownMin + random(0..InitialCooldownDelta) (.mon modifiers 83, 84), over its attacks a
+##   second;
+## - an offensive power (IsOffensive 0x500a0) starts the general power cooldown: Attack_Cooldown_Min +
+##   random(0..Attack_Cooldown_Delta) (modifiers 85, 86) over its attacks a second, during which it
+##   stands turned to the hero;
+## - an actor with a Server-Side Turning Speed (actor tag 0x14020) first faces the hero within 22.5°.
+## Out of reach it walks after the hero, its path found again every half second; when its last power
+## Causes Closing Cooldown (0x503b8), it first stands Closing_Cooldown_Min + random(0..Delta) (modifiers
+## 87, 88; not over its attacks a second). All .mon values are ticks (60 a second); the difficulties'
+## scales of these cooldowns (the server globals') are taken as 1 (ours: not read).
+## After a use its brain chooses again (_cast_done).
+const FACE_BEFORE_ATTACK := 0.3926991  # 22.5° (radians)
+const MONSTER_ATTACKS_PER_SECOND := 1.0  # a monster's Attacks_Per_Second (no change of it is kept here)
+const TAG_SERVER_TURNING_SPEED := 0x14020
+
+
+## A monster's attack timing, read once per actor: its .mon modifiers 83 to 88 in seconds
+## (InitialCooldownMin, InitialCooldownDelta, Attack_Cooldown_Min, Attack_Cooldown_Delta,
+## Closing_Cooldown_Min, Closing_Cooldown_Delta), its actor's Server-Side Turning Speed and its
+## actor's cylinder radius (its own units).
+var monster_times := {}
+func _monster_times(piece: Node3D) -> PackedFloat32Array:
+	var actor := String(piece.get_meta("actor", ""))
+	if not monster_times.has(actor):
+		var out := PackedFloat32Array([0, 0, 0, 0, 0, 0, 0, 0])
+		var g := _native_game()
+		var info: Dictionary = g.call("actor_info", actor) if g != null and not actor.is_empty() and bool(g.call("has", actor)) else {}
+		var mon := String(info.get("monster", ""))
+		var m: Dictionary = g.call("monster_info", mon) if not mon.is_empty() and g.call("has", mon) else {}
+		var mods: PackedFloat32Array = m.get("modifiers", PackedFloat32Array())
+		for k in 6:
+			if mods.size() > 83 + k:
+				out[k] = maxf(mods[83 + k], 0.0) / 60.0
+		out[6] = float((info.get("tags", {}) as Dictionary).get(TAG_SERVER_TURNING_SPEED, 0.0))
+		out[7] = float(info.get("cylinder_radius", 0.0))
+		monster_times[actor] = out
+	return monster_times[actor]
+
+
+## How a monster uses a power (brains.gd power_spec), its formulas at the monster level.
+func _power_spec(power: String) -> Dictionary:
+	var g := _native_game()
+	if g == null:
+		return {"radius": 0.0, "warmup": true, "offensive": false, "closing": false}
+	return BrainsLib.power_spec(g, power, monster_level())
+
+
+## How near a monster comes to use a power: its Attack Radius (0x50850) + its own radius + the hero's
+## − 0.5, never below 0 (the two cylinders' distance; the hero's radius BODY_RADIUS, ours). A power
+## with no Attack Radius: MONSTER_REACH times its size, RANGED_REACH for a shot (ours).
+func _attack_reach(piece: Node3D, power: String, shot: bool) -> float:
+	var radius := float(_power_spec(power)["radius"])
+	var s := piece.basis.x.length()
+	if radius <= 0.0:
+		return RANGED_REACH if shot else MONSTER_REACH * maxf(1.0, s)
+	return maxf(radius + _monster_times(piece)[7] * s + BODY_RADIUS - 0.5, 0.0)
+
+
+## After a monster used its power its brain chooses again at once; a boss (.mon flag 5) may keep
+## using it.
+func _cast_done(w: Dictionary, piece: Node3D) -> void:
+	if (w.get("brain_slots", []) as Array).is_empty():
+		return
+	_foe(piece)
+	var spec: Array = monster_specs.get(String(piece.get_meta("actor", "")), [])
+	if spec.size() > 4 and (int(spec[4]) & ElitesLib.FLAG_BOSS) != 0:
+		return
+	w["think"] = 0.0
 func _step_hunter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float) -> void:
 	var s: float = w["scale"]
 	var to_hero := walker.position - piece.position
-	var reach := MONSTER_REACH * maxf(1.0, s)
+	var power := String(w.get("power", ""))
+	var shot := String(w.get("act", "")) == "ranged"
+	var reach := _attack_reach(piece, power, shot)
+	var times := _monster_times(piece)
+	var now := _now()
 	if Vector2(to_hero.x, to_hero.y).length() <= reach:
 		if not (w["path"] as PackedVector3Array).is_empty():
 			w["path"] = PackedVector3Array()
 			player.play(&"idle", BLEND_TIME)
 		_turn_to(piece, atan2(to_hero.y, to_hero.x))
-		var now := _now()
-		if now >= float(w.get("next_attack", 0.0)):
-			w["next_attack"] = now + MONSTER_ATTACK_EVERY * randf_range(0.85, 1.15)
-			var g := _native_game()
-			var length := _power_act(g, piece, String(w.get("power", "")), TAG_ATTACK) if g != null else -1.0
-			if length > 0.0:
-				get_tree().create_timer(length * HIT_AT).timeout.connect(_monster_lands.bind(piece, reach,
-						String(w.get("power", ""))))
+		var spec := _power_spec(power)
+		if w.get("closed_in", false):
+			w["closed_in"] = false
+			if spec["warmup"]:
+				w["warm_until"] = now + (times[0] + randf() * times[1]) / MONSTER_ATTACKS_PER_SECOND
+		if now < float(w.get("warm_until", -INF)) or now < float(w.get("power_ready", -INF)):
+			return  # warming up, or cooling: it stands turned to the hero
+		if times[6] != 0.0 and absf(angle_difference(atan2(piece.basis.x.y, piece.basis.x.x),
+				atan2(to_hero.y, to_hero.x))) > FACE_BEFORE_ATTACK:
+			return
+		if spec["offensive"] or power.is_empty():  # (the plain attack taken as offensive: ours)
+			w["power_ready"] = now + (times[2] + randf() * times[3]) / MONSTER_ATTACKS_PER_SECOND
+		if spec["closing"]:
+			w["closing_due"] = true
+		var g := _native_game()
+		var length := _power_act(g, piece, power, TAG_ATTACK) if g != null else -1.0
+		if length > 0.0:
+			if shot:
+				get_tree().create_timer(length * HIT_AT).timeout.connect(_monster_shot.bind(piece, power, reach))
+			else:
+				get_tree().create_timer(length * HIT_AT).timeout.connect(_monster_lands.bind(piece, reach, power))
+		_cast_done(w, piece)
 		return
+	if w.get("closing_due", false):
+		w["closing_due"] = false
+		w["closing_until"] = now + times[4] + randf() * times[5]
+	if now < float(w.get("closing_until", -INF)):
+		if not (w["path"] as PackedVector3Array).is_empty():
+			w["path"] = PackedVector3Array()
+			player.play(&"idle", BLEND_TIME)
+		_turn_to(piece, atan2(to_hero.y, to_hero.x))
+		return
+	w["closed_in"] = true
 	w["repath"] = float(w.get("repath", 0.0)) - delta
 	var path: PackedVector3Array = w["path"]
 	if w["repath"] <= 0.0:
@@ -12339,7 +12417,7 @@ func _power_effect(file: String, at: Vector3, yaw := 0.0, linger := 2.0) -> void
 ## A shooting foe's shot at its contact moment: its power's projectile flies to where the hero stands
 ## and the shot lands when it gets there (at once when the power has none); a wall on the way
 ## (walk_map.missile_reach) stops it there, the hero unhurt.
-func _monster_shot(piece: Node3D, power: String) -> void:
+func _monster_shot(piece: Node3D, power: String, reach := RANGED_REACH) -> void:
 	if hero_dead or not is_instance_valid(piece) or piece.get_meta("dead", false) or walker == null:
 		return
 	var looks := _power_looks(power)
@@ -12369,13 +12447,13 @@ func _monster_shot(piece: Node3D, power: String) -> void:
 		hit_wall.tween_callback(stop)
 		return
 	if node == null:
-		_monster_lands(piece, RANGED_REACH, power)
+		_monster_lands(piece, reach, power)
 		return
 	var fly := create_tween()
 	fly.tween_property(node, "position", to, clampf(from.distance_to(to) / PROJECTILE_SPEED, 0.1, 2.0))
 	fly.tween_callback(func() -> void:
 		node.queue_free()
-		_monster_lands(piece, RANGED_REACH, power, true))
+		_monster_lands(piece, reach, power, true))
 
 
 ## A foe's attack at its contact moment: the hero, still in reach and alive, loses life; its power's

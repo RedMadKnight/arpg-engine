@@ -24,6 +24,44 @@ extends RefCounted
 
 const FOE_TARGETS := [0, 3, 5, 17, 18, 32]
 const SLOTS := 8
+const SkillsLib := preload("res://viewer/skills.gd")
+
+## Power tags a monster's use of a power goes by (d3sno's tag table, power general tags).
+const TAG_ATTACK_RADIUS := 0x50850     # Attack Radius (formula)
+const TAG_USES_WARMUP := 0x5039e       # Uses Attack Warmup Time (default 1)
+const TAG_IS_OFFENSIVE := 0x500a0      # IsOffensive (default 0)
+const TAG_CLOSING_COOLDOWN := 0x503b8  # Causes Closing Cooldown (default 0)
+const TAG_FORMULA := 4                 # a tag record's type when it holds a formula
+
+
+## A power's tag: its General (else Contact0) record, a formula evaluated at `level`; `fallback`
+## (the tag table's default) when the power has none.
+static func power_tag(g: Object, power: String, tag: int, fallback: float, level := 1) -> float:
+	if power.is_empty() or not bool(g.call("has", power)):
+		return fallback
+	var maps: Dictionary = SkillsLib.info_of(g, power).get("maps", {})
+	for map: String in ["General", "Contact0"]:
+		for r: Dictionary in maps.get(map, []):
+			if int(r["tag"]) == tag:
+				if int(r["type"]) == TAG_FORMULA:
+					return SkillsLib.value(g, power, tag, level, [])
+				return float(r["value"])
+	return fallback
+
+
+## What a monster's use of a power goes by, read once per power (its formulas at `level`, the first
+## level asked for: ours): "radius" its Attack Radius, "warmup" whether a warm-up comes before it,
+## "offensive" whether it starts the attack cooldown, "closing" whether it causes the closing cooldown.
+static var power_specs := {}
+static func power_spec(g: Object, power: String, level := 1) -> Dictionary:
+	if not power_specs.has(power):
+		power_specs[power] = {
+			"radius": power_tag(g, power, TAG_ATTACK_RADIUS, 0.0, level),
+			"warmup": power_tag(g, power, TAG_USES_WARMUP, 1.0) != 0.0,
+			"offensive": power_tag(g, power, TAG_IS_OFFENSIVE, 0.0) != 0.0,
+			"closing": power_tag(g, power, TAG_CLOSING_COOLDOWN, 0.0) != 0.0,
+		}
+	return power_specs[power]
 
 var g: Object
 var states := {}   # AIState path -> its first decision list

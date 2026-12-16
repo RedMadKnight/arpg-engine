@@ -552,6 +552,8 @@ bool parse_monster(const uint8_t *data, size_t size, const std::string &build, M
 		}
 		if (size >= 0x10 + 0x3DC) {
 			out.lore = v.i32(0x10 + 0x3D8);
+			out.inventory = v.i32(0x10 + 0x3D0);
+			out.secondary_inventory = v.i32(0x10 + 0x3D4);
 		}
 	} catch (const bin::FormatError &e) {
 		error = e.what();

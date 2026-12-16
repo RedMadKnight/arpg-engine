@@ -4,13 +4,13 @@
 ## the item into the backpack), a right click on a carried item sells it. It closes with Esc, its
 ## Close button, or when the hero walks away.
 ##
-## The goods are the vendor's treasure class rolled (main.gd vendor_stock: the class named as the
-## vendor's actor, UniqueVendor read as GenericVendor; each of its treasure entries is a tab, named by
-## the class's last word: Weapon, Armor, Trinket, Misc), kept until the world is built again (ours:
-## the game rolls them anew every nMinutesToRerollVendorInventory, a server value not read).
-## Prices: the item's Cost (+0x48) and its affixes' Cost (+0x54) times the vendor's Price Markup
-## (actor tag 0x41000, 1 when absent); a sold item gives its SellOverrideCost when set, else a
-## fifth of that price (ours).
+## The goods are the vendor's Monster record's inventories rolled (main.gd _vendor_goods; each
+## treasure entry a tab, named by the class's last word: Weapon, Armor, Trinket, Misc), kept until
+## the vendor's reroll time. The primary inventory's goods never run out; the secondary's (a tab's
+## "once") are sold once. Prices: main.gd gold_price (Cost, sockets and gems, affixes' Cost, times the
+## vendor's Price Markup, actor tag 0x41000); a sold item gives the globals' SellPricePercent of that
+## (or its SellOverrideCost) and goes to the hero's buyback row (main.gd buyback), the Buyback tab,
+## where it is bought back for what it sold for. Unidentified, quest and CannotBeSold items are refused.
 extends PanelContainer
 
 const WindowArt := preload("res://viewer/window_art.gd")
@@ -23,7 +23,9 @@ const TOO_FAR := 30.0
 var main: Node = null
 var vendor: Node3D = null
 var vendor_left: Node3D = null  # the vendor whose shop just closed (main.shop_closed: it steps back)
-var stock: Array = []      # [{"name": tab word, "goods": [item, ...]}]
+var stock: Array = []      # [{"name": tab word, "goods": [item, ...], "once": [special goods]}]
+var last_bought: Dictionary = {}  # the item the last buy put in the backpack (inventory.gd places it)
+const BUYBACK_TAB := "Buyback"
 var tab := 0
 var markup := 1.0
 var title: Label
@@ -113,7 +115,7 @@ func _money_word() -> String:
 func open_shop(who: Node3D, name: String, goods: Array, price_markup: float, currency := "gold") -> void:
 	paid_in = currency
 	vendor = who
-	stock = goods
+	stock = goods.duplicate()  # the vendor's tabs (shared with main.gd's kept goods) and our Buyback tab
 	markup = price_markup
 	tab = 0
 	title.text = name
@@ -144,7 +146,30 @@ func _process(_delta: float) -> void:
 
 
 func price(item: Dictionary) -> int:
+	if _on_buyback():
+		return int(main.call("sell_price", item, 1.0, _buyback_count(item)))
 	return int(main.call("item_price", item, markup))
+
+
+func _on_buyback() -> bool:
+	return tab < stock.size() and bool((stock[tab] as Dictionary).get("buyback", false))
+
+
+func _buyback_count(item: Dictionary) -> int:
+	for e: Dictionary in main.get("buyback"):
+		if e["item"] == item:
+			return int(e["count"])
+	return 1
+
+
+## The Buyback tab after the vendor's own (a gold vendor's, while the row holds anything).
+func _sync_buyback() -> void:
+	stock = stock.filter(func(t: Dictionary) -> bool: return not bool(t.get("buyback", false)))
+	var row: Array = main.get("buyback") if main != null else []
+	if paid_in == "gold" and not row.is_empty():
+		stock.append({"name": BUYBACK_TAB, "goods": row.map(func(e: Dictionary) -> Dictionary: return e["item"]),
+				"once": [], "buyback": true})
+	tab = mini(tab, maxi(stock.size() - 1, 0))
 
 
 ## The game's shop window in place of ours: our tabs on its tabs' places, the goods two to a row in
@@ -243,6 +268,7 @@ func _refresh_dialog() -> void:
 func refresh() -> void:
 	if not visible:
 		return
+	_sync_buyback()
 	if _use_dialog():
 		_refresh_dialog()
 		return
@@ -292,40 +318,63 @@ func refresh() -> void:
 
 
 ## Buys an item of the shown tab: false (and a word why) when the gold or the backpack's room is short.
+## A vendor's item is marked vendor_bought (Is_Vendor_Bought); a special good leaves the vendor, a
+## primary one stays; an item bought back leaves the buyback row (its whole stack).
 func buy(item: Dictionary) -> bool:
 	var cost := price(item)
 	if _purse() < cost:
 		note.text = _word("Not enough gold.") if paid_in == "gold" else "%s: %d / %d" % [_money_word(), _purse(), cost]
 		return false
 	var got := item
+	var count := 1
+	var back := _on_buyback()
 	if paid_in == "shards":  # Kadala's mystery: what it is shows once bought
 		got = main.call("reveal_mystery", item)
 		if got.is_empty():
 			return false
-	if not main.call("add_carried", got):
+	elif back:
+		count = _buyback_count(item)
+	else:
+		got = item.duplicate()
+		got["vendor_bought"] = 1
+	if not main.call("add_carried", got, count):
 		note.text = _word("Not enough Inventory space to complete this operation.")
 		return false
+	last_bought = got
 	if paid_in == "shards":
 		main.set("blood_shards", _purse() - cost)
 	else:
 		main.set("gold", _purse() - cost)
-		(stock[tab]["goods"] as Array).erase(item)
+		if back:
+			var row: Array = main.get("buyback")
+			for e: Dictionary in row:
+				if e["item"] == item:
+					row.erase(e)
+					break
+		elif (stock[tab].get("once", []) as Array).has(item):  # a special good: sold once until the reroll
+			(stock[tab]["once"] as Array).erase(item)
+			(stock[tab]["goods"] as Array).erase(item)
 	main.call("shop_traded", got, -cost)
 	note.text = "%s: -%d" % [String(main.call("_item_name", got)), cost]
 	refresh()
 	return true
 
 
-## Sells a carried item to the vendor: it goes to the vendor's shown tab, its price to the gold.
+## Sells a carried item (its whole place) to the vendor: its price to the gold, the item to the
+## hero's buyback row.
 func sell(item: Dictionary) -> int:
-	if paid_in == "shards":  # Kadala buys nothing
-		note.text = "%s: %s" % [String(main.call("_item_name", item)), _word("Cannot sell this item")]
+	var why := String(main.call("can_sell", item))
+	if paid_in == "shards" or not why.is_empty():  # Kadala buys nothing
+		note.text = "%s: %s" % [String(main.call("_item_name", item)), _word(why if not why.is_empty() else "Cannot sell this item")]
 		return 0
-	var gain := int(main.call("sell_price", item, markup))
+	var count := 1
+	for e: Dictionary in main.get("carried"):
+		if e["item"] == item:
+			count = int(e.get("count", 1))
+	var gain := int(main.call("sell_price", item, 1.0, count))
 	main.call("_take_from_bag", item, true)
 	main.set("gold", int(main.get("gold")) + gain)
-	if tab < stock.size():
-		(stock[tab]["goods"] as Array).append(item)
+	main.call("to_buyback", item, count)
 	main.call("shop_traded", item, gain)
 	note.text = "%s: +%d" % [String(main.call("_item_name", item)), gain]
 	refresh()

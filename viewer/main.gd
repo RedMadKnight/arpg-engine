@@ -2067,7 +2067,7 @@ func _place_navigation(g: Object, root: Node3D, scenes: Array) -> String:
 	var collision: Array = read["collision"]
 	var no_nav := int(read["no_nav"])
 	walk_map = read["map"]
-	vendor_stocks.clear()  # the vendors' goods are rolled anew with each world built (ours)
+	# the vendors' goods are kept across worlds until each vendor's reroll time (_vendor_goods)
 	_restore_used()
 	_block_objects()
 	_aim_passage_rays()
@@ -10212,12 +10212,25 @@ func _slots_for(item: Dictionary) -> Array:
 	return slots
 
 
-## Shops (shop.gd). A vendor's treasure class is named as its actor (A1_UniqueVendor_Fence_InTown:
-## A1_GenericVendor_Fence_InTown; a trailing _01 dropped when only the shorter name exists); each of
-## its treasure entries is a tab, rolled at the hero's level once per built world (ours).
+## Shops (shop.gd). A vendor's goods come from its Monster record: its Inventory treasure class
+## (unlimited goods: buying one leaves it) and its Secondary Inventory (special goods, each sold once
+## until the next reroll), rolled at the vendor's level (the monster level, at least VENDOR_LEVEL_MIN)
+## with the vendor's own seed; each treasure entry of them is a tab. A vendor whose record names none:
+## the treasure class named as its actor (A1_UniqueVendor_Fence_InTown: A1_GenericVendor_Fence_InTown;
+## a trailing _01 dropped when only the shorter name exists; ours). The goods are rolled anew (a new
+## seed, the special goods back) once the globals' minutes to reroll vendor inventory have passed
+## (VENDOR_REROLL_MINUTES when not read), never within VENDOR_REROLL_HOLD seconds of the hero leaving it.
+## A sold item goes to the hero's buyback row (BUYBACK_PLACES, the oldest dropped), bought back for
+## what it sold for; an item bought is marked vendor_bought (it cannot be salvaged).
 const TAG_PRICE_MARKUP := 0x41000
 const SELL_SHARE := 0.2   # ours, without the globals: a sold item's share of its price (the game's: 6%)
-var vendor_stocks := {}   # vendor's place key -> [{"name", "goods"}]
+const VENDOR_LEVEL_MIN := 4
+const VENDOR_REROLL_MINUTES := 15.0  # the game's built-in default
+const VENDOR_REROLL_HOLD := 60.0
+const BUYBACK_PLACES := 12
+const FLAG_CANNOT_BE_SOLD := 1 << 6  # ItemDefinition flags (d3sno order: CannotBeSold)
+var vendor_stocks := {}   # vendor's place key -> {"tabs": [{"name", "goods", "once"}], "seed", "reroll_at"}
+var buyback: Array = []   # the hero's sold items, oldest first (ours: not saved)
 
 
 ## Vendors with no treasure class of their own name (ours, by their trade): Westmarch's as act 4's,
@@ -10361,19 +10374,14 @@ func _open_shop(piece: Node3D) -> bool:
 	var actor := String(piece.get_meta("actor", ""))
 	if actor.get_file().get_basename() == KADALA:
 		return _open_kadala(piece)
-	var tc := _vendor_treasure(actor)
-	if tc.is_empty():
-		return false
-	var key := _thing_key(piece)
-	if not vendor_stocks.has(key):
-		vendor_stocks[key] = _roll_stock(tc)
-	if (vendor_stocks[key] as Array).is_empty():
+	var goods := _vendor_goods(piece, actor)
+	if goods.is_empty():
 		return false  # nothing to sell (an innkeeper): it talks
 	var info: Dictionary = _native_game().call("actor_info", actor)
 	var markup := float((info.get("tags", {}) as Dictionary).get(TAG_PRICE_MARKUP, 1.0))
 	if markup <= 0.0:
 		markup = 1.0
-	shop_panel.call("open_shop", piece, _creature_name(piece), vendor_stocks[key], markup)
+	shop_panel.call("open_shop", piece, _creature_name(piece), goods, markup)
 	serve(piece, "open")
 	if not inventory_panel.visible:
 		inventory_panel.call("toggle")
@@ -10721,8 +10729,9 @@ func replace_item(item: Dictionary, made: Dictionary) -> void:
 ## item ("look": a gbid) another unlocked look of the same kind (not one flagged CannotBeTransmogged,
 ## bit 12), for its TransmogCost.
 const ITEM_STATE_KEYS := ["enchants", "enchanted_slot", "worn", "look", "unidentified", "no_level", "ancient",
-		"augment", "augment_stat", "item_level"]  # no_level, augment: Kanai's Cube; ancient: 1 ancient, 2 primal;
-		# item_level: a legendary's legendary item level (loot.gd restore)
+		"augment", "augment_stat", "item_level", "vendor_bought"]  # no_level, augment: Kanai's Cube; ancient: 1
+		# ancient, 2 primal; item_level: a legendary's legendary item level (loot.gd restore); vendor_bought:
+		# Is_Vendor_Bought (never salvaged)
 const DEATH_WEAR := 0.1
 const REPAIR_HIGH_LEVEL := 60
 const FLAG_CANNOT_TRANSMOG := 1 << 12
@@ -10852,7 +10861,45 @@ func artisan_done() -> void:
 		inventory_panel.call("refresh")
 
 
-func _roll_stock(tc: String) -> Array:
+## A vendor's tabs: its Inventory and Secondary Inventory treasure classes (its Monster record's; else
+## the one named as its actor), rolled with its seed when first seen and again past its reroll time.
+func _vendor_goods(piece: Node3D, actor: String) -> Array:
+	var key := _thing_key(piece)
+	var kept: Dictionary = vendor_stocks.get(key, {})
+	if not kept.is_empty() and _now() < float(kept["reroll_at"]):
+		return kept["tabs"]
+	var g := _native_game()
+	var mon := String((g.call("actor_info", actor) as Dictionary).get("monster", ""))
+	var m: Dictionary = g.call("monster_info", mon) if not mon.is_empty() and g.call("has", mon) else {}
+	var primary := String(m.get("inventory", ""))
+	var secondary := String(m.get("secondary_inventory", ""))
+	if primary.is_empty() and secondary.is_empty():
+		primary = _vendor_treasure(actor)
+	if primary.is_empty() and secondary.is_empty():
+		return []
+	var vendor_seed := randi()
+	seed(vendor_seed)  # the vendor's own seed: the same goods until a reroll
+	var level := maxi(VENDOR_LEVEL_MIN, monster_level())
+	var tabs: Array = _roll_stock(primary, level, false) if not primary.is_empty() else []
+	if not secondary.is_empty():
+		for t: Dictionary in _roll_stock(secondary, level, true):
+			var same: Array = tabs.filter(func(x: Dictionary) -> bool: return String(x["name"]) == String(t["name"]))
+			if same.is_empty():
+				tabs.append(t)
+			else:
+				(same[0]["goods"] as Array).append_array(t["goods"])
+				(same[0]["once"] as Array).append_array(t["once"])
+	randomize()
+	var minutes := global_value("minutes_to_reroll_vendor", VENDOR_REROLL_MINUTES)
+	if minutes > 24.0 * 60.0:
+		minutes = VENDOR_REROLL_MINUTES  # not a time (the globals' offset is uncertain; ours)
+	vendor_stocks[key] = {"tabs": tabs, "seed": vendor_seed, "reroll_at": _now() + minutes * 60.0}
+	return tabs
+
+
+## A vendor's treasure class rolled at `level`: a tab per treasure entry (named by its last word);
+## `special`: every good sold once (the tab's "once").
+func _roll_stock(tc: String, level: int, special: bool) -> Array:
 	var tabs: Array = []
 	var info: Dictionary = _native_game().call("treasure_class_info", tc)
 	for m: Dictionary in info.get("modifiers", []):
@@ -10860,31 +10907,84 @@ func _roll_stock(tc: String) -> Array:
 		if sub.is_empty():
 			continue
 		var goods: Array = []
-		for d: Dictionary in loot.call("roll", sub, maxi(1, hero_level)):
+		for d: Dictionary in loot.call("roll", sub, maxi(1, level)):
 			if d.has("item"):
 				goods.append(d["item"])
 		if goods.is_empty():
 			continue
 		var last := sub.get_file().get_basename().get_slice("_", sub.get_file().get_basename().get_slice_count("_") - 1)
-		tabs.append({"name": ShopLib.TAB_WORDS.get(last.to_lower(), "Items"), "goods": goods})
+		tabs.append({"name": ShopLib.TAB_WORDS.get(last.to_lower(), "Items"), "goods": goods,
+				"once": goods.duplicate() if special else []})
 	return tabs
 
 
-## What an item costs at a vendor: its Cost and its affixes' Cost, times the vendor's markup.
-func item_price(item: Dictionary, markup := 1.0) -> int:
-	if item.has("shard_cost"):  # Kadala's, in Blood Shards
-		return int(item["shard_cost"])
-	var cost := int(item.get("cost", 0))
+## The hero left a vendor: its reroll never within VENDOR_REROLL_HOLD seconds of that.
+func _hold_vendor_reroll(piece: Node3D) -> void:
+	if piece == null or not is_instance_valid(piece):
+		return
+	var kept: Dictionary = vendor_stocks.get(_thing_key(piece), {})
+	if not kept.is_empty():
+		kept["reroll_at"] = maxf(float(kept["reroll_at"]), _now() + VENDOR_REROLL_HOLD)
+
+
+## An item's gold price, one formula for buying ("buy", times the vendor's `markup`), selling and
+## buying back ("sell": the globals' SellPricePercent, or the item's SellOverrideCost): its Cost; with
+## sockets (unless `ignore_sockets`) x (1.1 + 0.05 x sockets) and, for at most 3, each gem's price
+## added; its affixes' Cost added; at least 1; x `stack`. The game's x 0.75 for an inferior and
+## x 1.25 for a superior item and Item_Cost_Percent_Bonus are left out: the engine's items keep
+## neither their rolled quality level nor that attribute.
+func gold_price(item: Dictionary, kind := "buy", markup := 1.0, ignore_sockets := false, stack := 1) -> int:
+	var price := float(item.get("cost", 0))
+	var sockets := int((item.get("stats", {}) as Dictionary).get("sockets", 0))
+	if sockets > 0 and not ignore_sockets:
+		price = roundf(price * (1.1 + 0.05 * sockets))
+		if sockets <= 3 and loot != null:
+			for gem: Variant in item.get("gems", []):
+				var gem_row: Dictionary = (loot.get("by_gbid") as Dictionary).get(int(gem), {})
+				if not gem_row.is_empty():
+					price += gold_price(gem_row, kind, markup)
 	if loot != null:
 		var by: Dictionary = loot.get("affix_by_gbid")
 		for a: Variant in item.get("affixes", []):
-			cost += int((by.get(int(a), {}) as Dictionary).get("cost", 0))
-	return maxi(1, roundi(cost * markup))
+			price += int((by.get(int(a), {}) as Dictionary).get("cost", 0))
+	if kind == "sell":
+		price = roundf(price * global_value("sell_price_percent", SELL_SHARE))
+		if int(item.get("sell_override", 0)) > 0:
+			price = int(item["sell_override"])
+	else:
+		price = roundf(price * markup)
+	return maxi(1, int(price)) * maxi(1, stack)
 
 
-func sell_price(item: Dictionary, _markup := 1.0) -> int:
-	var own := int(item.get("sell_override", 0))
-	return own if own > 0 else maxi(1, roundi(item_price(item) * global_value("sell_price_percent", SELL_SHARE)))
+## What an item costs at a vendor (Kadala's mystery items: their Blood Shard cost).
+func item_price(item: Dictionary, markup := 1.0) -> int:
+	if item.has("shard_cost"):  # Kadala's, in Blood Shards
+		return int(item["shard_cost"])
+	return gold_price(item, "buy", markup)
+
+
+## What a vendor gives for an item (and what buying it back costs); 0 when it cannot be sold
+## (can_sell).
+func sell_price(item: Dictionary, _markup := 1.0, stack := 1) -> int:
+	return gold_price(item, "sell", 1.0, false, stack) if can_sell(item).is_empty() else 0
+
+
+## Why an item cannot be sold ("" when it can): unidentified, a quest item, flagged CannotBeSold.
+func can_sell(item: Dictionary) -> String:
+	if int(item.get("unidentified", 0)) > 0:
+		return "Unidentified"
+	if loot != null and bool(loot.call("is_quest", item)):
+		return "Quest Items"
+	if int(item.get("flags", 0)) & FLAG_CANNOT_BE_SOLD:
+		return "Cannot sell this item"
+	return ""
+
+
+## An item sold: into the buyback row, the oldest dropped when it is full.
+func to_buyback(item: Dictionary, count: int) -> void:
+	buyback.append({"item": item, "count": maxi(1, count)})
+	while buyback.size() > BUYBACK_PLACES:
+		buyback.pop_front()
 
 
 func shop_traded(_item: Dictionary, gold_change: int) -> void:
@@ -10903,6 +11003,7 @@ func shop_closed() -> void:
 	var vendor: Node3D = shop_panel.get("vendor_left")
 	if vendor != null and is_instance_valid(vendor):
 		serve(vendor, "close")
+		_hold_vendor_reroll(vendor)
 
 
 ## Puts an item in the backpack's first free place. False when there is none.

@@ -319,11 +319,11 @@ func _let_go(put := true) -> void:
 			shop.call("buy", data["item"])
 		elif _over(bag):
 			var c := _bag_cell_at(bag, Vector2.ZERO)
-			if shop.call("buy", data["item"]):
-				main.call("move_carried", data["item"], c.x, c.y)
+			if shop.call("buy", data["item"]):  # the item bought (a copy: marked vendor_bought)
+				main.call("move_carried", shop.get("last_bought"), c.x, c.y)
 		elif slot >= 0 and slot in (main.call("_slots_for", data["item"]) as Array):
 			if shop.call("buy", data["item"]):
-				main.call("equip", data["item"], slot)
+				main.call("equip", shop.get("last_bought"), slot)
 		changed.emit()
 		refresh()
 		return

@@ -889,6 +889,11 @@ Dictionary D3Game::monster_info(const String &name) {
 		treasure.push_back(from_latin1(t == -1 ? std::string() : path_of(d3::TREASURE_GROUP, "TreasureClass", "trs", t)));
 	}
 	out["treasure"] = treasure;
+	// a vendor's goods: its Inventory and Secondary Inventory treasure classes ("" for none)
+	out["inventory"] = from_latin1(m.inventory == -1 || m.inventory == 0 ? std::string()
+			: path_of(d3::TREASURE_GROUP, "TreasureClass", "trs", m.inventory));
+	out["secondary_inventory"] = from_latin1(m.secondary_inventory == -1 || m.secondary_inventory == 0 ? std::string()
+			: path_of(d3::TREASURE_GROUP, "TreasureClass", "trs", m.secondary_inventory));
 	Array summons;  // the actors its summoning powers bring ("" slots left out)
 	for (int32_t a : m.summon_actors) {
 		if (a != -1) {

@@ -5437,7 +5437,8 @@ func _foe(piece: Node3D) -> bool:
 				mods[4] if mods.size() > 4 and mods[4] > 0.0 else 1.0,  # its share of the level's life
 				idle if idle > 0.0 else AWARE_FALLBACK,
 				maxf(idle if idle > 0.0 else AWARE_FALLBACK, float(m.get("combat_radius", 0.0))),
-				int(m.get("flags", 0))]
+				int(m.get("flags", 0)),
+				mods[58] if mods.size() > 58 else 1.0]  # its Experience modifier (GBA_EXPERIENCE, slot 58)
 	return monster_specs[actor][0]
 
 
@@ -6287,11 +6288,10 @@ func _reward(g: Object, piece: Node3D) -> void:
 		_hero_progress(g, false)
 	if loot == null:
 		return
-	var hard := _difficulty_row()
 	var rank := _rank(piece)
-	var scale: Array = ElitesLib.SCALES.get(rank, [1.0, 1.0, 1.0])
-	var shrine_xp: float = shrines.call("xp_bonus") if shrines != null else 0.0  # Enlightened
-	_gain_xp(g, int(float(loot.call("kill_xp", monster_level(), float(hard.get("xp_bonus", 0.0)) + float(gear_stats().get("xp_bonus", 0.0)) + shrine_xp)) * float(scale[2])))
+	var xp := _kill_xp(piece, rank) if not hero_dead else 0  # a dead hero gets none (its loot still falls)
+	if xp > 0:
+		_gain_xp(g, xp)
 	var gem_xp := int(_gem("killed", [piece], 0))  # Gem of Ease's experience
 	if gem_xp > 0:
 		_gain_xp(g, gem_xp)
@@ -6326,6 +6326,42 @@ func _reward(g: Object, piece: Node3D) -> void:
 	if treasure.size() < 2 or String(treasure[which]).is_empty():
 		return
 	_drop_treasure(g, String(treasure[which]), piece.position)
+
+
+## The experience a kill gives the hero, in the game's order: the monster level table's experience at
+## the monster's level times its monster file's Experience modifier (none at all when that is 0 or
+## less: Grants_No_XP), x3 a champion, x5 a rare; a monster above the hero's level brought down to one
+## of the hero's level (the table's experience at the hero's over at the monster's); times the level
+## difference's factor; plus the gear's experience per kill (Experience_Bonus) unless the monster is
+## more than 5 levels below; times 1 + the experience table's gear scalar at the hero's level times
+## the gear's experience bonus, and 1 + the difficulty's experience bonus (in a greater rift the tier's
+## instead); at least 1. Ours: the Enlightened shrine's bonus as one more factor (which attribute its
+## buff raises is not read).
+const XP_ABOVE := [1.0, 1.15, 1.2, 1.25]  # the monster 0, 1, 2, 3 or more levels above the hero
+const XP_BELOW := [1.0, 0.9, 0.8, 0.7, 0.6, 0.45, 0.3, 0.15, 0.05, 0.02, 0.0]  # 0 to 10 or more below
+
+
+func _kill_xp(piece: Node3D, rank: String) -> int:
+	_foe(piece)  # the monster's numbers, read once
+	var spec: Array = monster_specs.get(String(piece.get_meta("actor", "")), [])
+	var worth := float(spec[5]) if spec.size() > 5 else 1.0
+	if worth <= 0.0 or loot == null:
+		return 0
+	var v := monster_level()
+	var p := hero_level
+	var at_v := float(loot.call("monster_xp_at", v))
+	var xp := at_v * worth * float((ElitesLib.SCALES.get(rank, [1.0, 1.0, 1.0]) as Array)[2])
+	if v > p and at_v > 0.0:
+		xp *= float(loot.call("monster_xp_at", p)) / at_v
+	var d := v - p
+	xp *= float(XP_ABOVE[mini(d, XP_ABOVE.size() - 1)]) if d >= 0 else float(XP_BELOW[mini(-d, XP_BELOW.size() - 1)])
+	var gear := gear_stats()
+	if d >= -5:
+		xp += float(gear.get("xp_flat", 0.0))
+	xp *= 1.0 + float(loot.call("gear_xp_scalar", p)) * float(gear.get("xp_bonus", 0.0))
+	xp *= 1.0 + maxf(float(_difficulty_row().get("xp_bonus", 0.0)), 0.0)
+	xp *= 1.0 + (float(shrines.call("xp_bonus")) if shrines != null else 0.0)  # Enlightened
+	return maxi(1, int(xp))
 
 
 ## The game's level-up effect groups (player_levelUp_<n>): the one with the highest n at or below the
@@ -6373,7 +6409,8 @@ func _level_up_blast(reach: float) -> void:
 			hurt_foe(piece, damage, true)
 
 
-## Experience gained: levels reached, the hero's new attributes, the level-up line and effect.
+## Experience gained: levels reached, the hero's new attributes, the level-up line and effect; past
+## the top level, what is left of it goes on into paragon levels.
 func _gain_xp(g: Object, amount: int) -> void:
 	if loot != null and hero_level >= top_level():  # past the top level: paragon levels (paragon.gd)
 		var up := int(paragon.gain(hero_hardcore(), amount))
@@ -6389,6 +6426,12 @@ func _gain_xp(g: Object, amount: int) -> void:
 		hero_xp -= int(loot.call("level_xp", hero_level))
 		hero_level += 1
 		gained += 1
+	if hero_level >= top_level() and hero_xp > 0:  # the rest of the grant goes on into paragon levels
+		var rest := hero_xp
+		hero_xp = 0
+		if int(paragon.gain(hero_hardcore(), rest)) > 0:
+			_status("%s %d" % [_paragon_word(), paragon.level(hero_hardcore())])
+			paragon_changed()
 	if gained > 0:
 		_hero_progress(g, true)
 		_unlock_skills(hero_level - gained)

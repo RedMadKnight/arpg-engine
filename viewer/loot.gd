@@ -63,9 +63,9 @@ const AFFIX_TABLE := "1xx_AffixList.gam"
 ## Affix attributes the hero's numbers use (Switch attribute ids, d3sno ps3_attributes switch_id).
 ## life_percent: Hitpoints_Max_Percent_Bonus_Item (a share, 0.1 = 10%); damage_bonus:
 ## Damage_Weapon_Bonus_Flat; life_on_hit: Hitpoints_On_Hit; xp_bonus: Experience_Bonus_Percent (a
-## share); gold_find: Gold_Find (a share); sockets: Sockets.
+## share); xp_flat: Experience_Bonus (experience per kill); gold_find: Gold_Find (a share); sockets: Sockets.
 const AFFIX_STATS := {1203: "strength", 1204: "dexterity", 1205: "intelligence", 1206: "vitality",
-		34: "armor", 135: "life_percent", 239: "damage_bonus", 347: "life_on_hit", 78: "xp_bonus",
+		34: "armor", 135: "life_percent", 239: "damage_bonus", 347: "life_on_hit", 78: "xp_bonus", 77: "xp_flat",
 		50: "gold_find", 386: "sockets",
 		# a weapon's bleed on hit (Switch attribute ids, d3sno's attribute table): its chance, damage
 		# base and delta (Weapon_On_Hit_Bleed_Proc_Chance / _Damage_Base / _Damage_Delta)
@@ -125,6 +125,7 @@ var loot_rows: Array = []
 var experience: Array = []
 var heroes: Array = []
 var monster_xp := PackedFloat32Array()
+var gear_xp := PackedFloat32Array()  # per hero level from 1: the experience table's GearXPScalar
 var treasures := {}             # path -> treasure_class_info
 var by_label := {}              # label -> items
 var conditions := {}            # path -> condition_info
@@ -168,6 +169,7 @@ func _init(game: Object, read := {}) -> void:
 			3:
 				if experience.is_empty() or f.get_file().to_lower() == "experiencetable.gam":
 					experience = b.get("experience", [])
+					gear_xp = gear_xp_scalars(g.call("read", f))
 			5: monster_xp = b.get("monster_xp", PackedFloat32Array())
 			7: heroes = b.get("heroes", [])
 			12: loot_rows = b.get("loot", [])
@@ -327,6 +329,36 @@ func kill_xp(level: int, bonus := 0.0) -> int:
 	if monster_xp.is_empty():
 		return 0
 	return int(round(monster_xp[clampi(level, 1, monster_xp.size()) - 1] * (1.0 + bonus)))
+
+
+## The monster level table's experience for a monster of `level` (its Exp column), 0 without the table.
+func monster_xp_at(level: int) -> float:
+	return monster_xp[clampi(level, 1, monster_xp.size()) - 1] if not monster_xp.is_empty() else 0.0
+
+
+## The experience table's (ExperienceTable.gam, type 3, Switch: slot 0x48, 496-byte rows) GearXPScalar
+## (row 0x1EC) of each hero level: how much the gear's experience bonus counts at that level.
+const EXPERIENCE_SLOT := 0x48
+const EXPERIENCE_ROW := 496
+const GEAR_XP_AT := 0x1EC
+
+
+static func gear_xp_scalars(b: PackedByteArray) -> PackedFloat32Array:
+	var out := PackedFloat32Array()
+	if b.size() < EXPERIENCE_SLOT + 8 or b.decode_u32(0) != 0xDEADBEEF:
+		return out
+	var at := b.decode_u32(EXPERIENCE_SLOT) + 0x10
+	var size := b.decode_u32(EXPERIENCE_SLOT + 4)
+	if size <= 0 or size % EXPERIENCE_ROW != 0 or at + size > b.size():
+		return out
+	for k in size / EXPERIENCE_ROW:
+		out.append(b.decode_float(at + k * EXPERIENCE_ROW + GEAR_XP_AT))
+	return out
+
+
+## The gear experience scalar at hero `level`; 1 when the table gives none (ours).
+func gear_xp_scalar(level: int) -> float:
+	return gear_xp[clampi(level, 1, gear_xp.size()) - 1] if not gear_xp.is_empty() else 1.0
 
 
 ## The experience from `level` to the next (0 at the last).

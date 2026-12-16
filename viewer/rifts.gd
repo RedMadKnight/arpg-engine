@@ -71,10 +71,10 @@ static func tiered(tables: Array) -> Array:
 	return out
 
 
-## The progress a rift needs: `percent` (the globals' loot run experience percent to complete) of the
-## experience of the hero's level (`level_xp`; of the last level that has one at the top).
-static func target(percent: float, level_xp: int, last_level_xp: int) -> float:
-	return maxf(percent, 1.0) / 100.0 * float(level_xp if level_xp > 0 else maxi(last_level_xp, 1))
+## The progress a rift needs: the globals' loot run experience percent to complete, in the units the
+## kills add (their monster files' Experience modifiers summed; 650 is 650 of them), not experience.
+static func target(percent: float) -> float:
+	return maxf(percent, 1.0)
 
 
 ## One of `options` by its "weight" (all equal when none has one); {} for none.

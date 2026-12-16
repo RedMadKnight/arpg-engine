@@ -2595,23 +2595,27 @@ func _open_horadric_cache(act: int) -> void:
 ## The obelisk (x1_OpenWorld_LootRunObelisk) opens one: its first level is a level table picked by
 ## weight, the table's tileset world built with one of its populations (of the level area
 ## X1_LR_DungeonFinder, by name) at the table's density. Every way out of a level leads one level on:
-## a transition picked by weight, the table of its world. Each kill fills the rift's progress by its
-## experience before bonuses (as of a monster of the hero's level); a champion, a rare or a treasure goblin adds its progress globes too
-## (globals: their count, each worth its experience times the globe scalar; given at once, ours). The
-## rift needs the globals' loot run experience percent of the hero's level's experience (650: six and
-## a half levels' worth). Full, the rift guardian comes (the table's boss encounter, an option picked
-## by weight) near the hero. Its death opens a town portal there, back to the adventure town; leaving
-## the rift closes it.
+## a transition picked by weight, the table of its world. Each kill of a foe that grants experience
+## adds its monster file's Experience modifier to the rift's progress (no rank factor); a rare, the
+## last champion of a champion pack and a treasure goblin add their progress globes too (globals:
+## their count, each worth the globe scalar, flat; given at once, ours: no globes fall). The rift is
+## full at the globals' loot run experience percent to complete (650 summed modifiers; the tiered one
+## in a greater rift). Full, the rift guardian comes once (the table's boss encounter, an option picked
+## by weight with the rift's own seed) at the placed boss location adventure nearest the kill that
+## filled it, within RIFT_BOSS_REACH, else at the hero. Its death opens a town portal there, back to
+## the adventure town; leaving the rift closes it.
 ## A greater rift: the obelisk's menu offers the tiers up to one above the hero's best. Its levels are
 ## the greater rift dungeon finder's (out-of-tier tables left out), its tier's row (tiered loot run
 ## levels) stands for the difficulty (the monsters' health and damage, gold find, experience bonus),
 ## each death lies longer (globals: 5 s more each, 30 at most), and the guardian killed within
-## GREATER_RIFT_TIME makes the tier the hero's best. Ours: the guardian's place, the closing, the time
-## and one tier unlocked per clear.
+## GREATER_RIFT_TIME makes the tier the hero's best. Ours: which adventures are boss locations (their
+## names hold "boss"; the globals' field for it is not read), the closing, the time and one tier
+## unlocked per clear.
 const RiftsLib := preload("res://viewer/rifts.gd")
 const RIFT_OBELISK_WORD := "lootrunobelisk"
 const RIFT_POPULATION_AREA := "X1_LR_DungeonFinder"
-const RIFT_GUARDIAN_AWAY := 18.0  # game units from the hero
+const RIFT_BOSS_REACH := 316.0  # game units: a boss location this near the filling kill (distance squared under 100000)
+const RIFT_BOSS_WORD := "boss"  # ours: an adventure whose name holds it is a boss location
 const GREATER_RIFT_TIME := 900.0  # seconds (ours)
 ## {world, table, level, population, density, progress, target, guardian, done, tier (0: a Nephalem
 ## rift), started (ms), deaths}
@@ -2678,14 +2682,8 @@ func _start_rift(tier: int) -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.randomize()
 	var percent := global_value("tiered_loot_run_xp_percent" if tier > 0 else "loot_run_xp_percent", 650.0)
-	var last := 0
-	for lv in range(hero_level, 0, -1):
-		last = int(loot.call("level_xp", lv)) if loot != null else 0
-		if last > 0:
-			break
-	var level_xp := int(loot.call("level_xp", hero_level)) if loot != null else 0
-	rift = {"level": 0, "progress": 0.0, "target": RiftsLib.target(percent, level_xp, last), "guardian": "",
-			"done": false, "tier": tier, "started": Time.get_ticks_msec(), "deaths": 0}
+	rift = {"level": 0, "progress": 0.0, "target": RiftsLib.target(percent), "guardian": "",
+			"done": false, "tier": tier, "started": Time.get_ticks_msec(), "deaths": 0, "seed": rng.randi()}
 	_rift_level(g, RiftsLib.weighted(rng, tables), rng)
 
 
@@ -2758,22 +2756,35 @@ func _rift_kill(piece: Node3D) -> void:
 		return
 	if not String(rift.get("guardian", "")).is_empty():
 		return
+	if rift_percent() >= 100.0:  # full: nothing more of note (the guardian, should it not have come)
+		_rift_guardian(piece.position)
+		return
+	var spec: Array = monster_specs.get(String(piece.get_meta("actor", "")), [])
+	if spec.size() < 6 or not bool(spec[0]) or float(spec[5]) <= 0.0 or piece.get_meta("illusion", false):
+		return  # not a foe, or one that grants no experience
+	var worth := float(spec[5])  # its Experience modifier, whatever its rank
 	var rank := _rank(piece)
-	# measured at the hero's level, as the target is (the engine's monsters are all of level 1)
-	var xp := float(loot.call("kill_xp", hero_level, 0.0)) if loot != null else 1.0
-	var worth := xp * float((ElitesLib.SCALES.get(rank, [1.0, 1.0, 1.0]) as Array)[2])
 	var globes := 0
-	if rank == ElitesLib.CHAMPION:
-		globes = int(global_value("loot_run_champion_globes", 0.0))
-	elif rank == ElitesLib.RARE:
+	if rank == ElitesLib.RARE:
 		globes = int(global_value("loot_run_rare_globes", 0.0))
+	elif rank == ElitesLib.CHAMPION and _last_champion(piece):  # only the pack's last champion
+		globes = int(global_value("loot_run_champion_globes", 0.0))
 	elif String(piece.get_meta("actor", "")).to_lower().contains("treasuregoblin"):
 		globes = int(global_value("loot_run_goblin_globes", 0.0))
-	worth += globes * xp * global_value("loot_run_globe_xp_scalar", 1.0)
-	rift["progress"] = float(rift["progress"]) + maxf(worth, 1.0)
+	worth += globes * global_value("loot_run_globe_xp_scalar", 0.0)
+	rift["progress"] = float(rift["progress"]) + worth
 	_rift_status()
 	if rift_percent() >= 100.0:
-		_rift_guardian()
+		_rift_guardian(piece.position)
+
+
+## Whether a champion is the last of its pack alive.
+func _last_champion(piece: Node3D) -> bool:
+	for p: Node3D in world_actors:
+		if is_instance_valid(p) and p != piece and not p.get_meta("dead", false) \
+				and String(p.get_meta("rank", "")) == ElitesLib.CHAMPION and p.get_meta("pack", -1) == piece.get_meta("pack", -2):
+			return false
+	return true
 
 
 ## A legendary gem dropped by a greater rift's guardian: one the hero has none of, else any (ours:
@@ -2869,9 +2880,12 @@ func _rift_status() -> void:
 		_status("Nephalem Rift %d: %d%%" % [int(rift["level"]), int(rift_percent())])
 
 
-func _rift_guardian() -> void:
+## The rift guardian, once: its actor by the table's boss encounter with the rift's own seed (the same
+## rift, the same guardian), at the placed boss location nearest `near` (the kill that filled the bar)
+## within RIFT_BOSS_REACH, else at the hero.
+func _rift_guardian(near: Vector3) -> void:
 	var g := _native_game()
-	if g == null or walker == null:
+	if g == null or walker == null or not String(rift.get("guardian", "")).is_empty():
 		return
 	var options := _encounter_options(g, int((rift.get("table", {}) as Dictionary).get("boss_encounter", -1)))
 	var total := 0
@@ -2879,15 +2893,23 @@ func _rift_guardian() -> void:
 		total += maxi(int(o[1]), 0)
 	if total <= 0:
 		return
-	var roll := randi_range(0, total - 1)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = int(rift.get("seed", 0)) ^ int(rift.get("level", 0))
+	var roll := rng.randi_range(0, total - 1)
 	var actor := ""
 	for o: Array in options:
 		roll -= maxi(int(o[1]), 0)
 		if roll < 0:
 			actor = String(o[0])
 			break
-	var facing := walker.rotation.z
-	var at := walker.position + Vector3(cos(facing), sin(facing), 0.0) * RIFT_GUARDIAN_AWAY
+	var at := walker.position
+	var best := RIFT_BOSS_REACH * RIFT_BOSS_REACH
+	for spot: Array in adventure_spots:
+		var p: Vector3 = spot[1]
+		var d := Vector2(p.x - near.x, p.y - near.y).length_squared()
+		if d < best and String(g.call("sno_name", LevelAreas.GROUP_ADVENTURE, int(spot[0]))).to_lower().contains(RIFT_BOSS_WORD):
+			best = d
+			at = p
 	if walk_map != null:
 		at = walk_map.centre_of(walk_map.nearest_walkable(at, 20))
 	var piece := spawn_monster(actor, at)
@@ -8471,6 +8493,7 @@ func _spawn_item_actor(g: Object, rng: RandomNumberGenerator, item: Dictionary) 
 func _resolve_gizmo_locations(g: Object, world: String, scenes: Array, marks: Array) -> Array:
 	gizmo_spawned = 0
 	adventures_placed = 0
+	adventure_spots.clear()
 	var by_place := {}  # "area|location" -> [index into out]
 	var out: Array = []
 	for m: Dictionary in marks:
@@ -8537,6 +8560,7 @@ func _resolve_gizmo_locations(g: Object, world: String, scenes: Array, marks: Ar
 						continue
 					for p: Dictionary in placed:
 						p["gizmo_location"] = loc
+					adventure_spots.append([int(c["handle"]), a.get("position", Vector3.ZERO)])
 					out[i] = placed[0]
 					out.append_array(placed.slice(1))
 					gizmo_spawned += 1
@@ -8556,6 +8580,7 @@ func _resolve_gizmo_locations(g: Object, world: String, scenes: Array, marks: Ar
 ## scene. Its actors stand there and its encounters are rolled as the world's own. [] for none.
 var adventure_cache := {}  # handle -> [adventure, its marker set's markers]
 var adventures_placed := 0
+var adventure_spots: Array = []  # [adventure handle, where it stands] of the world's gizmo locations
 
 
 func _adventure_markers(g: Object, handle: int, at: Dictionary, rng: RandomNumberGenerator) -> Array:

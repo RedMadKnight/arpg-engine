@@ -174,14 +174,37 @@ static func hero_blow(actor: String) -> String:
 	return "hand" if n.begins_with("monk") else "arrow" if n.begins_with("demonhunter") else "blade"
 
 
-## A blow of `kind` (a HIT_SOUNDS key) landing at a point.
+## A blow of `kind` (a HIT_SOUNDS key) landing at a point. Held to the frame's end: when the game's
+## own hit sound or hit effects were heard there meanwhile (hit_heard, main.gd _hit_shown, braki 65),
+## this stand-in is dropped.
+var pending_hits: Array = []   # [kind, at] waiting for the frame's end
+var heard_hits: Array = []     # the points whose blow the game's own hit look and sound covered
 func play_hit(kind: String, at: Vector3) -> void:
-	var name: String = HIT_SOUNDS.get(kind, HIT_SOUNDS["blunt"])
+	if pending_hits.is_empty():
+		_flush_hits.call_deferred()
+	pending_hits.append([kind, at])
+
+
+## The game's own hit sound or effect played at `at` this frame.
+func hit_heard(at: Vector3) -> void:
+	if pending_hits.is_empty() and heard_hits.is_empty():
+		_flush_hits.call_deferred()  # cleared at the frame's end even with no stand-in waiting
+	heard_hits.append(at)
+
+
+func _flush_hits() -> void:
 	var now := Time.get_ticks_msec() / 1000.0
-	if now - float(played.get(name, -100.0)) < REPEAT_ANY:
-		return
-	played[name] = now
-	play_at("Sound" + char(92) + name + ".snd", at)
+	for h: Array in pending_hits:
+		var at: Vector3 = h[1]
+		if heard_hits.any(func(p: Vector3) -> bool: return p.distance_to(at) < 0.5):
+			continue
+		var name: String = HIT_SOUNDS.get(String(h[0]), HIT_SOUNDS["blunt"])
+		if now - float(played.get(name, -100.0)) < REPEAT_ANY:
+			continue
+		played[name] = now
+		play_at("Sound" + char(92) + name + ".snd", at)
+	pending_hits.clear()
+	heard_hits.clear()
 
 
 ## Plays a sound (.snd) at a point, `offset` seconds into its sample (none past its end), with an

@@ -507,6 +507,12 @@ bool parse_effect_group(const uint8_t *data, size_t size, const std::string &bui
 				e.hardpoint2 = view.u32(at + 92, "second hardpoint hash");
 				e.look = view.u32(at + 104, "look hash");
 				e.scale = view.f32(at + 148, "flScale");
+				if (e.trigger == 32) {  // hit flash: the event (at +8) ends with its colours and ticks
+					e.flash_add = view.u32(at + 8 + 0xB0, "flash add colour");
+					e.flash_add_ticks = view.i32(at + 8 + 0xB4, "flash add ticks");
+					e.flash_mul = view.u32(at + 8 + 0xB8, "flash multiply colour");
+					e.flash_mul_ticks = view.i32(at + 8 + 0xBC, "flash multiply ticks");
+				}
 				it.delay_min = view.i32(at + 20, "dwDelayMin") / 60.0f;
 				it.delay_delta = view.i32(at + 24, "dwDelayDelta") / 60.0f;
 				group.items.push_back(it);
@@ -559,6 +565,12 @@ bool parse_actor_links(const uint8_t *data, size_t size, const std::string &buil
 				e.hardpoint2 = view.u32(at + 0x54, "second hardpoint_hash");
 				e.look = view.u32(at + 0x60, "look_hash");  // TriggerEvent +0x5c (d3sno cov_layouts)
 				e.scale = view.f32(at + 0x8C, "scale");
+				if (e.trigger == 32) {  // hit flash
+					e.flash_add = view.u32(at + 0xB0, "flash add colour");
+					e.flash_add_ticks = view.i32(at + 0xB4, "flash add ticks");
+					e.flash_mul = view.u32(at + 0xB8, "flash multiply colour");
+					e.flash_mul_ticks = view.i32(at + 0xBC, "flash multiply ticks");
+				}
 				links.events.push_back(e);
 			}
 		}

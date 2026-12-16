@@ -5926,6 +5926,7 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 	if piece.get_meta("invulnerable", false):  # a script's ActorSetInvulnerable (a boss between phases)
 		if by_hero:
 			float_number(piece, FLOAT_IMMUNE)
+			_hit_shown(g, piece, kind, false, true, true)  # the immune woosh
 		return
 	var blow := by_hero and kind != "bleed" and not from_gem  # the hero's own blow
 	if by_hero:  # the monster's resistance to the kind, then its armour, against the hero's level
@@ -5970,6 +5971,8 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 	if scripting.get("g") != null and top > 0.0:  # the scripts' Actor Health Entered Range (bosses' phases)
 		scripting.call("health_changed", piece, before / top, maxf(life, 0.0) / top)
 	_show_target(piece, life, top)
+	if dealt > 0.0 and kind != "bleed":  # a blow landing (not a damage-over-time tick): its look and sound
+		_hit_shown(g, piece, kind, crit, by_hero and not from_gem, false)
 	if life <= 0.0:
 		piece.set_meta("death_blow", {"kind": kind, "crit": crit, "dot": kind == "bleed"})  # _death_pair
 		_die(g, piece)
@@ -6637,6 +6640,131 @@ func _corpse_gone(piece: Node3D) -> void:
 	if player != null:
 		player.active = false
 	piece.process_mode = Node.PROCESS_MODE_DISABLED
+
+
+## A blow landing on a creature, as the game shows it (braki 65):
+## 1. the target actor's hit effect group for the blow's damage kind (physical 0x12135; fire 0x12108,
+##    crit 0x12163; lightning 0x1210A / 0x12164; poison 0x12020 / 0x12162; cold 0x12000 / 0x12161;
+##    arcane 0x12160 / 0x12165; holy 0x12166 / 0x12167), then the hit flash group (the globals' slot
+##    462, not read: g_hitFlash.efg by name, ours);
+## 2. message 4 (hit) to the target, at most once a frame: its own sounds and hit flash events;
+## 3. the hit sound: the kind of the hero's blow (its main-hand weapon actor's tag 0x10079, no weapon
+##    3 hand to hand; 1 blade .. 8 poison) plays the target's actor tag 0x16000 + kind - 1; an immune
+##    target plays Combat_Immune_Woosh (the globals' slot 303, by name);
+## 4. a critical physical blow of the hero's on a target without the tag 0x13600: its critical-hit group
+##    (0x12134).
+## Our generic Combat_ sound (sfx.play_hit) is heard only when none of these gave a sound.
+const HIT_GROUP_TAGS := {"physical": [0x12135, 0x12135], "fire": [0x12108, 0x12163], "lightning": [0x1210A, 0x12164],
+		"poison": [0x12020, 0x12162], "cold": [0x12000, 0x12161], "arcane": [0x12160, 0x12165], "holy": [0x12166, 0x12167]}
+const HIT_FLASH_GROUP := "EffectGroup\\g_hitFlash.efg"
+const IMMUNE_SOUND := "Sound\\Combat_Immune_Woosh.snd"
+const MESSAGE_HIT := 4
+const TRIGGER_HIT_FLASH := 32
+const TAG_HIT_SOUNDS := 0x16000
+const TAG_WEAPON_HIT_SOUND := 0x10079
+const TAG_CRIT_BLOOD := 0x12134
+const TAG_NO_CRIT_BLOOD := 0x13600
+const HAND_TO_HAND := 3
+var hit_flash_events := {}  # effect group or actor -> its hit flash events' "flash" arrays
+
+
+func _hit_shown(g: Object, piece: Node3D, kind: String, crit: bool, by_hero: bool, immune: bool) -> void:
+	if g == null or sfx == null or not is_instance_valid(piece):
+		return
+	var at := piece.global_position
+	if immune:
+		sfx.call("play_at", IMMUNE_SOUND, at)
+		sfx.call("hit_heard", at)
+		return
+	var actor := String(piece.get_meta("actor", ""))
+	var info: Dictionary = g.call("actor_info", actor)
+	var sno: Dictionary = info.get("sno_tags", {})
+	var heard := false
+	var pair: Array = HIT_GROUP_TAGS.get(kind, HIT_GROUP_TAGS["physical"])
+	var tag: int = pair[1] if crit else pair[0]
+	if effect_groups != null and sno.has(tag):
+		heard = int(effect_groups.call("play", String(g.call("sno_name", 14, int(sno[tag]))), piece, piece.position)) != 0
+	for f: Array in _flash_events(g, HIT_FLASH_GROUP, []):
+		_hit_flash(piece, f)
+	if int(piece.get_meta("hit_frame", -1)) != Engine.get_process_frames():  # message 4, once a frame
+		piece.set_meta("hit_frame", Engine.get_process_frames())
+		for e: Dictionary in info.get("events", []):
+			if int(e["message"]) == MESSAGE_HIT and int(e["attach"]) == 3 and String(e["file"]).ends_with(".snd"):
+				heard = true
+		_actor_sounds(piece, MESSAGE_HIT)
+		for f: Array in _flash_events(g, actor, info.get("events", [])):
+			_hit_flash(piece, f)
+	var sound_kind := 0
+	if by_hero:
+		sound_kind = HAND_TO_HAND
+		if equipped.has(SLOT_RIGHT_HAND):
+			var weapon: Dictionary = g.call("actor_info", String((equipped[SLOT_RIGHT_HAND] as Dictionary).get("actor", "")))
+			sound_kind = int((weapon.get("tags", {}) as Dictionary).get(TAG_WEAPON_HIT_SOUND, HAND_TO_HAND))
+	if sound_kind > 0 and sno.has(TAG_HIT_SOUNDS + sound_kind - 1):
+		var name := String(g.call("sno_name", 40, int(sno[TAG_HIT_SOUNDS + sound_kind - 1])))
+		if not name.is_empty():
+			sfx.call("play_at", "Sound" + char(92) + name + ".snd", at)
+			heard = true
+	if crit and by_hero and kind == "physical" and int((info.get("tags", {}) as Dictionary).get(TAG_NO_CRIT_BLOOD, 0)) == 0 \
+			and sno.has(TAG_CRIT_BLOOD) and effect_groups != null:
+		effect_groups.call("play", String(g.call("sno_name", 14, int(sno[TAG_CRIT_BLOOD]))), piece, piece.position)
+	if heard:
+		sfx.call("hit_heard", at)
+
+
+## The hit flash events (trigger 32) of an effect group (`events` empty) or of an actor's events with
+## message 4: their [add colour, seconds, multiply colour, seconds] (cached by `key`).
+func _flash_events(g: Object, key: String, events: Array) -> Array:
+	if not hit_flash_events.has(key):
+		var found := []
+		var list: Array = events
+		if key.ends_with(".efg"):
+			list = (g.call("effect_group_info", key) as Dictionary).get("items", []) if bool(g.call("has", key)) else []
+		for e: Dictionary in list:
+			if int(e.get("trigger", -1)) == TRIGGER_HIT_FLASH and e.has("flash") \
+					and (key.ends_with(".efg") or int(e.get("message", -1)) == MESSAGE_HIT):
+				found.append(e["flash"])
+		hit_flash_events[key] = found
+	return hit_flash_events[key]
+
+
+## A hit flash on a creature (and what it carries): full at once, then eased out by a smoothstep of
+## the time left: added colour × s, multiplied colour × s + (1 - s), each over its own seconds. Drawn
+## as an overlay pass (additive, then multiplicative) on its meshes; an overlay already there (the
+## pointer's glow) returns after it.
+func _hit_flash(piece: Node3D, flash: Array) -> void:
+	var add: Color = flash[0]
+	var add_time: float = flash[1]
+	var mul: Color = flash[2]
+	var mul_time: float = flash[3]
+	var total := maxf(add_time, mul_time)
+	if total <= 0.0:
+		return
+	var add_mat := StandardMaterial3D.new()
+	add_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	add_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	add_mat.albedo_color = Color(0, 0, 0)
+	var mul_mat := StandardMaterial3D.new()
+	mul_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mul_mat.blend_mode = BaseMaterial3D.BLEND_MODE_MUL
+	mul_mat.albedo_color = Color(1, 1, 1)
+	add_mat.next_pass = mul_mat
+	var before := {}
+	for mi: Node in piece.find_children("*", "MeshInstance3D", true, false):
+		before[mi] = (mi as MeshInstance3D).material_overlay
+		(mi as MeshInstance3D).material_overlay = add_mat
+	var shade := func(t: float) -> void:
+		var sa := smoothstep(0.0, 1.0, clampf((add_time - t) / add_time, 0.0, 1.0)) if add_time > 0.0 else 0.0
+		var sm := smoothstep(0.0, 1.0, clampf((mul_time - t) / mul_time, 0.0, 1.0)) if mul_time > 0.0 else 0.0
+		add_mat.albedo_color = Color(add.r * sa, add.g * sa, add.b * sa)
+		mul_mat.albedo_color = Color(mul.r * sm + 1.0 - sm, mul.g * sm + 1.0 - sm, mul.b * sm + 1.0 - sm)
+	shade.call(0.0)
+	var tween := piece.create_tween()
+	tween.tween_method(shade, 0.0, total, total)
+	tween.tween_callback(func() -> void:
+		for mi: Variant in before:
+			if is_instance_valid(mi) and (mi as MeshInstance3D).material_overlay == add_mat:
+				(mi as MeshInstance3D).material_overlay = before[mi])
 
 
 ## Plays a creature's Get Hit once (it stops walking and turns to the hero). False when it has none.

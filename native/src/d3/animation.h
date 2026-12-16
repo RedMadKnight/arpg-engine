@@ -100,6 +100,10 @@ struct ActorEvent {
 	uint32_t hardpoint2 = 0;  // the second (TriggerEvent +0x50): a trail's other end
 	uint32_t look = 0;        // tLookLink.dwLookHash: the look a change-look event (trigger 13) puts on
 	float scale = 1;          // scale
+	// a hit flash (trigger 32): the event's last four words (+0xB0): an additive colour (RGBA8) and its
+	// ticks, a multiplicative colour (RGBA8) and its ticks (braki 65, checked in g_hitFlash.efg)
+	uint32_t flash_add = 0, flash_mul = 0;
+	int32_t flash_add_ticks = 0, flash_mul_ticks = 0;
 };
 
 struct ActorLinks {

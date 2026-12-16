@@ -2094,6 +2094,20 @@ const uint32_t GROUP_PHYSICS = 28;
 
 // An effect group (.efg): how many of its items are picked, and each item's event as actor_info's
 // "events" give them (the file by its attach kind), with its weight and delay.
+// A hit flash event's [additive colour, seconds, multiplicative colour, seconds] (RGBA8 read r, g, b, a
+// from the low byte up; ticks of 1/60 s).
+static Array flash_array(const d3::ActorEvent &e) {
+	auto colour = [](uint32_t v) {
+		return Color((v & 0xFF) / 255.0f, ((v >> 8) & 0xFF) / 255.0f, ((v >> 16) & 0xFF) / 255.0f, ((v >> 24) & 0xFF) / 255.0f);
+	};
+	Array a;
+	a.push_back(colour(e.flash_add));
+	a.push_back(e.flash_add_ticks / 60.0);
+	a.push_back(colour(e.flash_mul));
+	a.push_back(e.flash_mul_ticks / 60.0);
+	return a;
+}
+
 Dictionary D3Game::effect_group_info(const String &name) {
 	Dictionary out;
 	std::vector<uint8_t> bytes;
@@ -2136,6 +2150,9 @@ Dictionary D3Game::effect_group_info(const String &name) {
 		d["hardpoint"] = int64_t(e.hardpoint);
 		d["hardpoint2"] = int64_t(e.hardpoint2);
 		d["scale"] = e.scale;
+		if (e.trigger == 32) {
+			d["flash"] = flash_array(e);
+		}
 		d["delay"] = it.delay_min;
 		d["delay_delta"] = it.delay_delta;
 		items.push_back(d);
@@ -2301,6 +2318,9 @@ Dictionary D3Game::actor_info(const String &name) {
 		d["hardpoint2"] = int64_t(e.hardpoint2);
 		d["look"] = int64_t(e.look);
 		d["scale"] = e.scale;
+		if (e.trigger == 32) {
+			d["flash"] = flash_array(e);
+		}
 		events.push_back(d);
 	}
 	out["events"] = events;

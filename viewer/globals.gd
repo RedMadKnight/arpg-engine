@@ -20,6 +20,7 @@ const DEFINITION := {
 	"loot_run_xp_percent": [528, true], "tiered_loot_run_xp_percent": [532, true],
 	"tiered_loot_run_death_delay": [536, true], "tiered_loot_run_death_delay_max": [540, true],
 	"paragon_reset_cost": [868, false],  # nParagonCategoryResetCost
+	"corpse_revival_delay": [504, true], "corpse_charges_max": [508, false],
 }
 ## GlobalServerData: name -> [offset, is a float]
 const SERVER := {
@@ -36,6 +37,7 @@ const SERVER := {
 	"loot_run_goblin_globes": [736, false], "loot_run_globe_xp_scalar": [740, true],
 	"primal_ancient_chance": [816, true], "crafter_ancient_chance": [820, true],
 	"primal_rift_level": [824, false],
+	"player_base_resurrection_delay": [396, true],  # flPlayerBaseResurrectionDelay
 	# the legendary pity timer: the hours before it starts and its chance per hour after (just before
 	# the legendary chance multipliers at 512; 1.0 and 0.3 in the Switch data)
 	"unlucky_min_hours": [504, true], "unlucky_chance_per_hour": [508, true],

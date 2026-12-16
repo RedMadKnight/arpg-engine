@@ -150,15 +150,14 @@ var monster_specs := {}       # actor -> [foe, life maximum, idle radius, combat
 ## its power's reach (_attack_reach), uses it at the pace its .mon gives (_step_hunter); at the contact moment
 ## the hero, if still in reach, loses MONSTER_DAMAGE life. Ours: MONSTER_REACH (a power with no Attack Radius), pace and damage,
 ## the hero's life regenerating LIFE_REGEN of its maximum a second after
-## REGEN_AFTER seconds unhurt, and at 0 the hero's Death 1 and a return to its start RESPAWN_AFTER
-## seconds later, at full life.
+## REGEN_AFTER seconds unhurt, and at 0 the hero's Death 1 and the death window's revives (_hero_dies).
 const MONSTER_REACH := 6.5
 const CHASE := 1.5
 const MONSTER_DAMAGE := Vector2(3.0, 6.0)
 const COMBAT_RADIUS_UNSET := 20.0  # a combat radius of 0 reads as this (at least the idle radius)
 const LIFE_REGEN := 0.02
 const REGEN_AFTER := 5.0
-const RESPAWN_AFTER := 4.0  # how long the hero lies dead (ours)
+const RESPAWN_AFTER := 4.0  # how long a Hardcore hero lies dead before Select Hero (ours)
 const TAG_RESURRECTION := 0x11390  # Resurrection: the hero rises (the heroes' sets have none: its fall backwards)
 ## A hero's fall by the kind of the blow that killed it (anim tags Death - Fire 0x12010, ...)
 const DEATH_BY_KIND := {"fire": 0x12010, "lightning": 0x12020, "arcane": 0x12030, "poison": 0x12040,
@@ -462,9 +461,11 @@ func _process(_delta: float) -> void:
 	if drop_layout_left <= 0.0:
 		drop_layout_left = DROP_NAME_EVERY
 		_layout_drop_names()
-	if hero_dead and death_dialog != null and death_dialog.visible:  # the seconds until it stands again
+	if hero_dead and death_dialog != null and death_dialog.visible:  # the seconds until it can stand again
 		death_left = maxf(death_left - _delta, 0.0)
-		death_dialog.set_text("timer_text", "%d" % ceili(death_left))
+		corpse_left = maxf(corpse_left - _delta, 0.0)
+		death_dialog.set_text("timer_text", "%d" % ceili(death_left) if death_left > 0.0 else "")
+		_death_buttons()
 	if not current_hero.is_empty():
 		traps.tick()
 	if not through.is_empty() and walker != null and is_instance_valid(walker) and walker.is_inside_tree():
@@ -7763,6 +7764,8 @@ func _play_hero(hero: Dictionary) -> void:
 		hero_hidden_until = 0.0
 		boss_run = {}
 		bosses_won = {}
+		# Corpse_Resurrection_Charges: the globals' nCorpseResurrectionMaxCharges when it enters the game
+		corpse_charges = int(global_value("corpse_charges_max", 3.0))
 	if String(hero.get("mode", "")) == "adventure" and not hero.has("campaign"):
 		var kept := {}  # the campaign as saved, written back by _save_hero
 		for k: String in CAMPAIGN_KEYS:
@@ -10720,8 +10723,9 @@ func replace_item(item: Dictionary, made: Dictionary) -> void:
 ## --- Durability, plans and looks (the artisans' side of the items) ---
 ## An item's durability is its Base Durability (item +0x64) times the globals' nDurabilityScaleFactor
 ## (globals.glo +0x58, 10); "worn" counts the points it has lost. Wear (ours): each blow the hero
-## strikes, its weapon loses 1; each blow it takes, one worn piece of armour loses 1; dying costs each
-## worn item DEATH_WEAR of its durability. At 0 it is broken and gives nothing (no armour, no stats; a
+## strikes, its weapon loses 1; each blow it takes, one worn piece of armour loses 1. Dying costs each
+## worn item the experience table's DurabilityLossPct of the hero's level (_death_wear; DEATH_WEAR
+## without the table). At 0 it is broken and gives nothing (no armour, no stats; a
 ## weapon strikes as bare hands) until the blacksmith repairs it: the points lost times the globals'
 ## flRepairCostScalar (+0x50; flRepairCostScalarHighLevel +0x54 from REPAIR_HIGH_LEVEL, our reading)
 ## times the item's level (ours). Below flItemsDamagedThresh (+0x5C) of its durability it is damaged.
@@ -14235,15 +14239,21 @@ func _is_primary(power: String) -> bool:
 	return not mine.is_empty() and int(mine["category"]) == int(first["category"])
 
 
-## Life at 0: the hero plays Death 1 and holds it; nothing it does counts until it stands again at its
-## start, RESPAWN_AFTER seconds later, with full life (and the foes no longer hunting it).
+## Life at 0: the hero plays Death 1 and holds it; nothing it does counts until it stands again. Each
+## worn item loses the experience table's DurabilityLossPct (row of the hero's level) of its
+## durability. The hero is not raised by itself: the death window offers Revive at Checkpoint and in
+## Town after the globals' flPlayerBaseResurrectionDelay (0 in a boss encounter, the hero alone), and
+## at the Corpse after flPlayerDelayBeforeCorpseRevival while corpse charges are left (the globals'
+## nCorpseResurrectionMaxCharges each game; none in a boss encounter, no other player being alive).
+## Without the game's death window (the viewer, no hero) it stands again at its start by itself.
 func _hero_dies() -> void:
 	life = 0.0
 	hero_dead = true
 	if quests != null:
 		quests.call("happened", "hero_died", "")  # a quest's failure condition (Player Died)
-	for it: Dictionary in equipped.values():  # dying costs every worn item a tenth of its durability
-		wear_item(it, ceili(durability_max(it) * DEATH_WEAR))
+	var share := _death_wear()
+	for it: Dictionary in equipped.values():  # dying costs every worn item its share of durability
+		wear_item(it, ceili(durability_max(it) * share))
 	walk_path = PackedVector3Array()
 	attack_target = null
 	use_target = null
@@ -14254,7 +14264,8 @@ func _hero_dies() -> void:
 	if key != &"":
 		_play_blended(walker_player, key, ACT_BLEND)
 	# in a game the death window's own title says it (DeathMenu.ui, "You have died."), the line is cleared
-	var after := RESPAWN_AFTER
+	var in_boss := _in_boss_fight()
+	var after := 0.0 if in_boss else global_value("player_base_resurrection_delay", 5.0)
 	if in_greater_rift():  # each death in a greater rift lies longer (globals, up to their most)
 		rift["deaths"] = int(rift.get("deaths", 0)) + 1
 		after += minf(float(rift["deaths"]) * global_value("tiered_loot_run_death_delay", 5.0),
@@ -14265,35 +14276,89 @@ func _hero_dies() -> void:
 	if bool(current_hero.get("hardcore", false)):  # one life: the hero is dead for good
 		_hardcore_death()
 		return
-	var this_death := deaths
 	death_left = after
+	corpse_left = 0.0 if in_boss else global_value("corpse_revival_delay", 5.0)
 	_show_death()
-	get_tree().create_timer(after).timeout.connect(func() -> void:
-		if this_death == deaths:
-			_hero_respawns())
+	if death_dialog == null or current_hero.is_empty():  # no window to choose in: it stands again by itself
+		var this_death := deaths
+		get_tree().create_timer(after).timeout.connect(func() -> void:
+			if this_death == deaths:
+				_hero_respawns())
 
 
 var deaths := 0                  # counts the deaths: a later one's timer is not an earlier one's
-var death_left := 0.0            # seconds until the hero stands again
+var death_left := 0.0            # seconds until Revive at Checkpoint and in Town can be chosen
+var corpse_left := 0.0           # seconds until Revive at Corpse can be chosen
+var corpse_charges := 3          # Corpse_Resurrection_Charges: set to the globals' most each game
 var death_dialog: Control = null  # the game's death window (DeathMenu.ui)
+var _death_wear_table := PackedFloat32Array()  # per hero level from 1: DurabilityLossPct as a share
+const EXPERIENCE_DURABILITY_AT := 0x10  # ExperienceLevel DurabilityLossPct (cov_gam_row_fields_switch)
 
 
-## The game's death window: its title, the seconds left, and Revive at Checkpoint (the start, now).
-## Resurrection by others, at the corpse and in town are left out: the engine has none of them.
+## The share of its durability every worn item loses at the hero's death: the experience table's
+## (ExperienceTable.gam) DurabilityLossPct of the hero's level row; a value above 1 read as a percent
+## (ours); DEATH_WEAR without the table.
+func _death_wear() -> float:
+	if _death_wear_table.is_empty():
+		var g := _native_game()
+		var path := "GameBalance" + char(92) + "ExperienceTable.gam"
+		var b: PackedByteArray = g.call("read", path) if g != null and bool(g.call("has", path)) else PackedByteArray()
+		if b.size() >= LootLib.EXPERIENCE_SLOT + 8 and b.decode_u32(0) == 0xDEADBEEF:
+			var at := b.decode_u32(LootLib.EXPERIENCE_SLOT) + 0x10
+			var size := b.decode_u32(LootLib.EXPERIENCE_SLOT + 4)
+			if size > 0 and size % LootLib.EXPERIENCE_ROW == 0 and at + size <= b.size():
+				for k in size / LootLib.EXPERIENCE_ROW:
+					var v := b.decode_float(at + k * LootLib.EXPERIENCE_ROW + EXPERIENCE_DURABILITY_AT)
+					_death_wear_table.append(v / 100.0 if v > 1.0 else v)
+		if _death_wear_table.is_empty():
+			_death_wear_table.append(DEATH_WEAR)
+	return clampf(_death_wear_table[clampi(hero_level, 1, _death_wear_table.size()) - 1], 0.0, 1.0)
+
+
+## Whether the hero is in a running boss encounter's worlds.
+func _in_boss_fight() -> bool:
+	return not boss_run.is_empty() and _in_boss_worlds(boss_run["e"])
+
+
+## The game's death window: its title, the seconds left, and the three revives: at Checkpoint and in
+## Town once death_left has run out, at the Corpse once corpse_left has and while charges are left.
+## Resurrection by another player is left out (one player).
 func _show_death() -> void:
 	if death_dialog == null:
-		death_dialog = UiDialogLib.build("DeathMenu", "", ["button_accept_resurrection", "button_revive_at_corpse",
-				"button_revive_in_town", "dueling_ondeath", "rest_xp_message_text"])
+		death_dialog = UiDialogLib.build("DeathMenu", "", ["button_accept_resurrection", "dueling_ondeath",
+				"rest_xp_message_text"])
 		if death_dialog == null:
 			return
 		menus.add_child(death_dialog)
-		death_dialog.show_node("button_revive_at_checkpoint", true)
-		death_dialog.on("button_revive_at_checkpoint", func() -> void:
-			if hero_dead:
-				deaths += 1  # the timer no longer counts
-				_hero_respawns())
+		for pair: Array in [["button_revive_at_checkpoint", "checkpoint"], ["button_revive_at_corpse", "corpse"],
+				["button_revive_in_town", "town"]]:
+			death_dialog.show_node(String(pair[0]), true)
+			var how := String(pair[1])
+			death_dialog.on(String(pair[0]), func() -> void:
+				if hero_dead and _revive_open(how):
+					deaths += 1  # an earlier timer no longer counts
+					_hero_respawns(how))
 	death_dialog.set_text("message_text", "")
 	death_dialog.visible = true
+	_death_buttons()
+
+
+## Whether a revive (checkpoint, corpse, town) can be chosen now.
+func _revive_open(how: String) -> bool:
+	if how == "corpse":
+		return corpse_charges > 0 and corpse_left <= 0.0 and not _in_boss_fight()
+	return death_left <= 0.0
+
+
+## The death window's buttons greyed while their revive cannot be chosen.
+func _death_buttons() -> void:
+	if death_dialog == null:
+		return
+	for pair: Array in [["button_revive_at_checkpoint", "checkpoint"], ["button_revive_at_corpse", "corpse"],
+			["button_revive_in_town", "town"]]:
+		var b: Control = death_dialog.call("node", String(pair[0]))
+		if b is BaseButton:
+			(b as BaseButton).disabled = not _revive_open(String(pair[1]))
 
 
 ## A Hardcore hero's death: it is saved as dead (player_flags Deceased), the game's Permanent Death
@@ -14312,17 +14377,24 @@ func _hardcore_death() -> void:
 		menus.call("notice", words))
 
 
-func _hero_respawns() -> void:
+## The hero stands again (`how`): "checkpoint" at the last checkpoint of the world shown (_checkpoint_spot;
+## out of a boss encounter's world to its save point), "corpse" where it fell (a corpse charge spent),
+## "town" at the checkpoint, then at once through a town portal to its act's town (the portal left at
+## the checkpoint to come back by).
+func _hero_respawns(how := "checkpoint") -> void:
 	if death_dialog != null:
 		death_dialog.visible = false
 	if walker == null or not is_instance_valid(walker):
 		return
-	if _boss_checkpoint():  # out of a boss encounter's world, to the checkpoint
+	if how != "corpse" and _boss_checkpoint():  # out of a boss encounter's world, to the checkpoint
 		return
 	for w: Dictionary in wanderers:
 		w["hunting"] = false
 		w.erase("act")
-	walker.position = hero_spawn
+	if how == "corpse":
+		corpse_charges = maxi(0, corpse_charges - 1)
+	else:
+		walker.position = _checkpoint_spot()
 	_move_body(walker)
 	life = life_max
 	if not resource_spec[3]:  # the gained ones (Fury, Wrath) are kept as they were
@@ -14339,7 +14411,25 @@ func _hero_respawns() -> void:
 	else:
 		walker_player.play(&"idle", 0.1)
 	_hero_ghost(global_value("player_ghost_duration", 3.0))
-	_viewer_status("the hero stands again at its start")
+	_viewer_status("the hero stands again (%s)" % how)
+	if how == "town" and not current_hero.is_empty() and recall.is_empty():
+		recall = {"stage": "enter", "wait": 0.0}  # the town portal's move, from the checkpoint (_recall_move)
+
+
+## Where Revive at Checkpoint puts the hero in the world shown: the save point it last reached here,
+## else the last waypoint it reached here, else its start (which of the two was reached last is not
+## kept: the save point first, ours).
+func _checkpoint_spot() -> Vector3:
+	var saved: Dictionary = current_hero.get("save_point", {})
+	if String(saved.get("world", "")) == String(current_hero.get("world", "")):
+		for sp: Dictionary in save_points:
+			if int(sp["number"]) == int(saved.get("number", -1)):
+				return sp["position"]
+	for i in range(reached_waypoints.size() - 1, -1, -1):
+		var area := String(reached_waypoints[i])
+		if here_waypoints.has(area):
+			return here_waypoints[area] + WAYPOINT_ARRIVAL
+	return hero_spawn
 
 
 ## For `seconds` after rising the hero is a ghost (the globals' player ghost duration, 3 s): drawn

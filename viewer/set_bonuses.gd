@@ -14,7 +14,7 @@ const STATS := {60: "magic_find", 1129: "elite_damage", 334: "thorns", 1124: "me
 		1123: "ranged_reduction", 1126: "elite_reduction", 158: "resource_regen", 203: "attack_speed",
 		210: "cooldown_reduction", 248: "crit_chance", 253: "crit_damage", 735: "cost_reduction",
 		171: "move_speed", 1350: "area_damage", 126: "life_regen", 152: "resource_max", 12: "intelligence",
-		13: "vitality"}
+		13: "vitality", 221: "skills_damage"}  # Damage_Percent_All_From_Skills
 
 var by_set := {}     # set gbid -> [{required, stats: {stat: amount}, powers: [power SNO handle]}]
 var names := {}      # set gbid -> its name in the chosen language ("" when none)
@@ -58,7 +58,12 @@ func read_game(g: Object, language := "enUS") -> void:
 
 
 ## A set bonus attribute's stat name: the affixes' names first, then STATS ("" when neither).
+## Damage_Dealt_Percent_Bonus (244) has the damage type as its parameter: damage_dealt_<type>.
+const DAMAGE_DEALT_BONUS := 244
 static func stat_name(attr: Dictionary) -> String:
+	if int(attr["attribute"]) == DAMAGE_DEALT_BONUS:
+		var p := int(attr.get("param", -1))
+		return "damage_dealt_" + LootLib.RESIST_KINDS[p] if p >= 0 and p < LootLib.RESIST_KINDS.size() else ""
 	var name := LootLib.stat_name(attr)
 	return name if not name.is_empty() else String(STATS.get(int(attr["attribute"]), ""))
 

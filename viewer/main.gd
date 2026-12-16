@@ -5934,20 +5934,33 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 	var crit := false
 	var gear := gear_stats() if blow else {}
 	var powers := power_totals() if blow else {}
-	var crit_chance := float(hero_stats.get("crit_chance", 0.0)) + (float(_gem("crit_bonus", [piece], 0.0)) if blow else 0.0) \
-			+ float(gear.get("crit_chance", 0.0))  # paragon, sets
+	# the critical chance: the hero's own (the class's base, paragon, sets) capped at the class's
+	# Crit_Percent_Cap (HeroData 0xB0), then the target's chance to be crit (a gem's against chilled
+	# ones; ours: counted as the target's, outside the cap); none for a power with Doesn't Crit
+	var crit_chance := 0.0
+	if blow:
+		crit_chance = minf(float(hero_stats.get("crit_chance", 0.0)) + float(gear.get("crit_chance", 0.0)),
+				float(hero_stats.get("crit_cap", 1.0))) + float(_gem("crit_bonus", [piece], 0.0))
 	if blow and life < life_max * float(powers.get("low_life_crit", 0.0)):
 		crit_chance = 1.0  # a power: every blow critical below a share of life
+	if blow and not blow_skill.is_empty() and _power_flag(blow_skill, TAG_DOESNT_CRIT):
+		crit_chance = 0.0
 	if blow and randf() < crit_chance:  # a critical hit (the class's chance; not a bleed's tick)
-		damage *= global_value("player_crit_damage", 1.0) + float(gear.get("crit_damage", 0.0))  # the globals' 1.5
+		damage *= _crit_multiplier(gear)
 		piece.set_meta("crit_at", _now())
 		crit = true
 	if blow:
 		damage *= float(_gem("damage_factor", [piece], 1.0))
 		if not _rank(piece).is_empty():  # Damage Versus Elites (sets)
 			damage *= 1.0 + float(gear.get("elite_damage", 0.0))
-		if not blow_skill.is_empty():  # a power: the skill's damage up
-			damage *= 1.0 + LegendaryPowersLib.for_skill(powers, "skill_damage", _skill_en(blow_skill))
+		# the skills group, one sum: Damage_Percent_All_From_Skills (sets) and the skill's own bonus (a
+		# power's "+x% damage of <skill>"), added together, not multiplied
+		var skills := float(gear.get("skills_damage", 0.0))
+		if not blow_skill.is_empty():
+			skills += LegendaryPowersLib.for_skill(powers, "skill_damage", _skill_en(blow_skill))
+		damage *= 1.0 + skills
+		# the elemental group: Damage_Dealt_Percent_Bonus for the blow's damage type (sets)
+		damage *= 1.0 + float(gear.get("damage_dealt_" + (kind if not kind.is_empty() else "physical"), 0.0))
 		_area_damage(piece, damage, kind)
 		_power_procs(piece, powers)
 	if kind == "cold":  # a cold blow chills: slower by the globals' magnitude, for their duration
@@ -5982,6 +5995,31 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 				w["hunting"] = true
 				w["hunt_since"] = _now()
 				_call_pack(piece)
+
+
+## A critical hit's damage multiplier: the globals' player crit damage scalar plus Crit_Damage_Percent
+## (paragon, sets), at most the class's Crit_Damage_Cap (HeroData 0xA8) when that is set. Ours: a cap
+## below the globals' scalar is taken for another unit and not applied.
+func _crit_multiplier(gear: Dictionary) -> float:
+	var base := global_value("player_crit_damage", 1.0)  # the globals' 1.5
+	var times := base + float(gear.get("crit_damage", 0.0))
+	var cap := float(hero_stats.get("crit_damage_cap", 0.0))
+	if cap >= base:
+		times = minf(times, cap)
+	return times
+
+
+## A power's flag tag (a bool: Doesn't Crit, ...) set, kept per power and tag.
+const TAG_DOESNT_CRIT := 0x9C200  # Doesn't Crit (d3sno cov_tags power_tuning)
+var power_flags := {}
+
+
+func _power_flag(power: String, tag: int) -> bool:
+	var key := "%s|%x" % [power, tag]
+	if not power_flags.has(key):
+		var g := _native_game()
+		power_flags[key] = g != null and SkillsLib.value(g, power, tag, 1, []) > 0.0
+	return bool(power_flags[key])
 
 
 ## A thing the hero can break with a blow: gizmo Destructible (48), Breakable Chest (23) or a
@@ -7004,6 +7042,9 @@ func _hero_progress(g: Object, full: bool) -> void:
 	_paragon_stats = paragon.stats(hero_hardcore(), paragon_class()) if hero_level >= top_level() else {}
 	hero_stats = loot.call("hero_stats", player_choice, hero_level, attribute_bonus(true))
 	var cls: Dictionary = loot.call("hero_class", player_choice)
+	# the class's caps: Crit_Percent_Cap (HeroData 0xB0) and Crit_Damage_Cap (0xA8)
+	hero_stats["crit_cap"] = maxf(float(cls.get("crit_percent_cap", 1.0)), 0.0) if cls.has("crit_percent_cap") else 1.0
+	hero_stats["crit_damage_cap"] = float(cls.get("crit_damage_cap", 0.0))
 	loot.set("rift_best", int(current_hero.get("rift_best", 0)))  # primal ancients from its tier on
 	loot.set("player", {"class": (loot.get("heroes") as Array).find(cls), "level": hero_level,
 			"female": player_choice.to_lower().contains("female")})
@@ -9924,13 +9965,21 @@ func gear_stats() -> Dictionary:
 		worn.append(it)
 		var s: Dictionary = loot.call("item_stats", it)
 		for k: String in s:
-			out[k] = LootLib.add_stat(out, k, float(s[k]))
+			out[k] = _add_stat(out, k, float(s[k]))
 	var sets: Dictionary = set_bonuses.earned(worn)["stats"]
 	for k: String in sets:
-		out[k] = LootLib.add_stat(out, k, float(sets[k]))
+		out[k] = _add_stat(out, k, float(sets[k]))
 	for k: String in _paragon_stats:
-		out[k] = LootLib.add_stat(out, k, float(_paragon_stats[k]))
+		out[k] = _add_stat(out, k, float(_paragon_stats[k]))
 	return out
+
+
+## A source's stat summed into the gear's (LootLib.add_stat), the damage group shares (skills_damage:
+## Damage_Percent_All_From_Skills; damage_dealt_<type>: Damage_Dealt_Percent_Bonus) kept as shares.
+static func _add_stat(stats: Dictionary, name: String, value: float) -> Variant:
+	if name == "skills_damage" or name.begins_with("damage_dealt_"):
+		return float(stats.get(name, 0.0)) + value
+	return LootLib.add_stat(stats, name, value)
 
 
 ## --- Paragon levels, set bonuses and Kanai's Cube (paragon.gd, set_bonuses.gd, kanai_cube.gd) ---

@@ -2615,18 +2615,23 @@ func _open_horadric_cache(act: int) -> void:
 ## A greater rift: the obelisk's menu offers the tiers up to one above the hero's best. Its levels are
 ## the greater rift dungeon finder's (out-of-tier tables left out), its tier's row (tiered loot run
 ## levels) stands for the difficulty (the monsters' health and damage, gold find, experience bonus),
-## each death lies longer (globals: 5 s more each, 30 at most), and the guardian killed within
-## GREATER_RIFT_TIME makes the tier the hero's best. Ours: which adventures are boss locations (their
-## names hold "boss"; the globals' field for it is not read), the closing, the time and one tier
-## unlocked per clear.
+## each death lies longer (the globals' flTieredLootRunDelayPerDeath times the deaths before it, at most
+## flTieredLootRunDelayDeathMax), and the guardian killed within the rift's time (_greater_rift_time: the
+## tiered rift TimedEvent's duration) makes the tier the hero's best. Reviving at the corpse before the
+## death's wait is over adds the rest of the wait to the rift's time and takes it off every cooldown.
+## Ours: which adventures are boss locations (their names hold "boss"; the globals' field for it is not
+## read), which TimedEvent is the rift's (the first whose name holds RIFT_TIMER_WORD: the globals' entry
+## naming it is not read; GREATER_RIFT_TIME without one), the closing and one tier unlocked per clear.
 const RiftsLib := preload("res://viewer/rifts.gd")
 const RIFT_OBELISK_WORD := "lootrunobelisk"
 const RIFT_POPULATION_AREA := "X1_LR_DungeonFinder"
 const RIFT_BOSS_REACH := 316.0  # game units: a boss location this near the filling kill (distance squared under 100000)
 const RIFT_BOSS_WORD := "boss"  # ours: an adventure whose name holds it is a boss location
-const GREATER_RIFT_TIME := 900.0  # seconds (ours)
+const GREATER_RIFT_TIME := 900.0  # seconds, without the rift's TimedEvent (ours)
+const RIFT_TIMER_WORD := "tiered"  # ours: the TimedEvent whose name holds it is the greater rift's clock
+var _rift_time := -1.0  # the greater rift's time (s), read once
 ## {world, table, level, population, density, progress, target, guardian, done, tier (0: a Nephalem
-## rift), started (ms), deaths}
+## rift), started (ms), deaths, added (s the clock jumped: corpse revives before their wait was over)}
 var rift := {}
 var rift_tables := {}  # dungeon finder path -> its tables
 var rift_tiers: Array = []  # tiered loot run levels, tier 1 first
@@ -2748,7 +2753,7 @@ func _rift_kill(piece: Node3D) -> void:
 			var took := _rift_seconds()
 			said = "Greater Rift %d: the guardian is dead in %d:%02d" % [tier, int(took) / 60, int(took) % 60]
 			_drop_legendary_gem(g, piece.position)
-			if took <= GREATER_RIFT_TIME:
+			if took <= _greater_rift_time():
 				if tier > int(current_hero.get("rift_best", 0)):
 					current_hero["rift_best"] = tier
 					said += ", Greater Rift %d is open" % mini(tier + 1, rift_tiers.size())
@@ -2875,13 +2880,30 @@ func _rift_name() -> String:
 
 
 func _rift_seconds() -> float:
-	return float(Time.get_ticks_msec() - int(rift.get("started", Time.get_ticks_msec()))) / 1000.0
+	return float(Time.get_ticks_msec() - int(rift.get("started", Time.get_ticks_msec()))) / 1000.0 \
+			+ float(rift.get("added", 0.0))
+
+
+## The greater rift's time in seconds: the duration (+0x0C, ticks at 60 a second) of the TimedEvent
+## whose name holds RIFT_TIMER_WORD, else GREATER_RIFT_TIME.
+func _greater_rift_time() -> float:
+	if _rift_time < 0.0:
+		_rift_time = GREATER_RIFT_TIME
+		var g := _native_game()
+		if g != null:
+			for f: Variant in g.call("list", "TimedEvent" + char(92) + "*.tme"):
+				if String(f).get_file().to_lower().contains(RIFT_TIMER_WORD):
+					var secs := LevelAreas.timed_seconds(g.call("read", String(f)))
+					if secs > 0.0:
+						_rift_time = secs
+						break
+	return _rift_time
 
 
 func _rift_status() -> void:
 	var tier := int(rift.get("tier", 0))
 	if tier > 0:
-		var left := maxf(GREATER_RIFT_TIME - _rift_seconds(), 0.0)
+		var left := maxf(_greater_rift_time() - _rift_seconds(), 0.0)
 		_status("Greater Rift %d, level %d: %d%%, %d:%02d left" % [tier, int(rift["level"]), int(rift_percent()),
 				int(left) / 60, int(left) % 60])
 	else:
@@ -14266,10 +14288,10 @@ func _hero_dies() -> void:
 	# in a game the death window's own title says it (DeathMenu.ui, "You have died."), the line is cleared
 	var in_boss := _in_boss_fight()
 	var after := 0.0 if in_boss else global_value("player_base_resurrection_delay", 5.0)
-	if in_greater_rift():  # each death in a greater rift lies longer (globals, up to their most)
-		rift["deaths"] = int(rift.get("deaths", 0)) + 1
-		after += minf(float(rift["deaths"]) * global_value("tiered_loot_run_death_delay", 5.0),
+	if in_greater_rift():  # each death in a greater rift lies longer: by the deaths before it, up to the most
+		after += minf(float(rift.get("deaths", 0)) * global_value("tiered_loot_run_death_delay", 5.0),
 				global_value("tiered_loot_run_death_delay_max", 30.0))
+		rift["deaths"] = int(rift.get("deaths", 0)) + 1  # Tiered_Loot_Run_Death_Count
 	_status("the hero has died: it stands again at its start in %d s" % int(after)
 			if current_hero.is_empty() else "")
 	deaths += 1
@@ -14393,6 +14415,11 @@ func _hero_respawns(how := "checkpoint") -> void:
 		w.erase("act")
 	if how == "corpse":
 		corpse_charges = maxi(0, corpse_charges - 1)
+		if in_greater_rift() and death_left > 0.0:  # before the wait is over: the clock jumps by the rest,
+			rift["added"] = float(rift.get("added", 0.0)) + death_left  # every cooldown shortened as much
+			for power: String in skill_ready.keys():
+				skill_ready[power] = float(skill_ready[power]) - death_left
+			death_left = 0.0
 	else:
 		walker.position = _checkpoint_spot()
 	_move_body(walker)

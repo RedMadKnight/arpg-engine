@@ -568,6 +568,10 @@ func _level_area_checks() -> void:
 			and KC.power_of({"attributes": []}) == -1 and KC.is_altar("Actor\\p4_Ruins_Frost_KanaiCube_Altar.acr")
 			and KC.is_stand("Actor\\KanaiCube_Stand.acr") and not KC.is_altar("Actor\\p4_Ruins_Frost_KanaiCube_Altar_Shield.acr"),
 			"Kanai's Cube: a power's slot, a legendary's power, its altar and stand")
+	var cube_recipe := {"ingredients": [PackedInt32Array([8, -1, 1]), PackedInt32Array([1, 77, 50]), PackedInt32Array([9, -1, 3])]}
+	check(KC.ingredient_quantity(cube_recipe, 1, [77]) == 50 and KC.ingredient_quantity(cube_recipe, 1, [78]) == 0
+			and KC.ingredient_quantity(cube_recipe, 9) == 3 and KC.item_level_of({"level": 61, "item_level": 70}) == 70
+			and KC.item_level_of({"level": 61}) == 61, "Kanai's Cube: a recipe's ingredient quantity, an item's level for it")
 	var GT := load("res://viewer/game_text.gd")
 	check(GT.forms("[ms]starożytny legendarny[fs]starożytna legendarna[ah]Starożytne legendarne") == "Starożytne legendarne"
 			and GT.forms("[ms]pierwotny[fs]pierwotna") == "pierwotny" and GT.forms("plain") == "plain",

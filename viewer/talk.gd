@@ -30,8 +30,40 @@ const HERO_CLASSES := {"demonhunter": 0, "barbarian": 1, "wizard": 2, "witchdoct
 		"crusader": 5, "necromancer": 6}
 const MENU_TEXT := 48        # characters of a line shown as a menu entry
 const LABEL_PIXEL := 0.02
-const TOO_FAR := 40.0        # the conversation stops when the hero walks this far from the speaker
+## Priority, interruption and range (D3_opis braki 46; the game's fixed rules by conversation kind):
+## a kind's priority (TYPE_PRIORITY by kind 0..13); a start carries a number priority (a click: 0)
+## and whether the player started it. A start beside a running conversation: kinds 7, 12, 13 skip the
+## test; otherwise the running one is kept and the new one refused when the new kind's priority is
+## lower, or equal while the running kind does not interrupt its equal (only 1 does) and the running
+## number priority is at least the new one, unless the start is forced, or player-started while the
+## running kind yields to the player (YIELDS_TO_PLAYER). A conversation heard ends: close-range kinds
+## (9, 10, 11) when the hero is farther than CLOSE_REACH from the primary NPC, long-range kinds (2..7)
+## farther than LONG_REACH, the others farther than FAR_REACH (no limit when the NPC is the hero).
+## Flags: bit 14 never repeat (refused once heard), the player flag (+0x28) set as it starts, when it
+## is marked heard; at its end, finished or cut short, its piggyback conversation starts with the same
+## number priority (its primary NPC present) and its boss encounter (+0x108) is due (`boss_due`).
+## Ours: one conversation at a time (the game runs several: a kept one with no shared speaker goes on
+## beside the new one, here the new one takes its place); the global kinds (1, 6, 7, 12, 13) never end
+## by distance; a script's lines (`scripted_line`, a hero in a scripted sequence) are always in range;
+## conditional branches take their true side (the conversations' own ConvConditional functions are
+## not run); no cancel for combat (bit 15), no operate speaker on begin (bit 11), no callout cooldowns.
+const TYPE_PRIORITY := [0, 0, 1, 1, 2, 2, 3, 3, 4, 5, 5, 5, 6, 6]
+const BESIDE_ANYTHING := [7, 12, 13]
+const INTERRUPTS_EQUAL := [1]
+const YIELDS_TO_PLAYER := [0, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13]
+const GLOBAL_KINDS := [1, 6, 7, 12, 13]
+const CLOSE_RANGE_KINDS := [9, 10, 11]
+const LONG_RANGE_KINDS := [2, 3, 4, 5, 6, 7]
+const CLOSE_REACH := 20.0
+const LONG_REACH := 60.0
+const FAR_REACH := 90.0
+const FLAG_NEVER_REPEAT := 1 << 14
 var scripted_line := false  # a script's conversation (a scene's line): plays out wherever the hero is
+var current_kind := -1      # the running conversation's kind
+var current_priority := 0   # its number priority
+var was_heard: Callable     # main.gd: whether the hero has heard a conversation (quests.heard)
+
+signal boss_due(encounter: String)  # a conversation with a boss encounter ended: the fight begins
 
 signal finished
 signal started(conversation: String)  # a conversation begins
@@ -117,28 +149,66 @@ func offers(actor: String, piece: Node3D = null) -> Dictionary:
 
 ## The hero has reached `piece` and talks to it. Returns false when the actor has nothing to say.
 func talk(piece: Node3D, the_hero: Node3D, the_hero_name: String, all_actors: Array[Node3D]) -> bool:
-	stop()
-	listener = piece
-	hero = the_hero
-	hero_name = the_hero_name
-	actors = all_actors
+	if current.is_empty() or not _refused(10, 0, true):
+		stop()
+		listener = piece
+		hero = the_hero
+		hero_name = the_hero_name
+		actors = all_actors
+	elif listener != piece:
+		return true  # a running conversation that does not yield to the player goes on
 	var o := offers(String(piece.get_meta("actor", "")), piece)
+	var chosen := ""
 	if not String(o["important"]).is_empty():  # the game plays it at once, player-initiated
-		play(String(o["important"]))
-		return true
+		chosen = String(o["important"])
 	var quest_spoken: Array = o["spoken"].filter(func(c: Dictionary) -> bool: return int(c["kind"]) in [13, 12])
-	if not quest_spoken.is_empty():  # a quest's conversation the progress offers now comes first
-		play(String(quest_spoken[0]["name"]))
-		return true
-	if not o["menu"].is_empty():
+	if chosen.is_empty() and not quest_spoken.is_empty():  # a quest's conversation the progress offers now comes first
+		chosen = String(quest_spoken[0]["name"])
+	if chosen.is_empty() and not o["menu"].is_empty():
+		if _refused(10, 0, true):
+			return true
 		_open_menu(piece, o["menu"], o["spoken"])
 		return true
-	if not o["spoken"].is_empty():
+	if chosen.is_empty() and not o["spoken"].is_empty():
 		var first_kind := int(o["spoken"][0]["kind"])
 		var same: Array = o["spoken"].filter(func(c: Dictionary) -> bool: return int(c["kind"]) == first_kind)
-		play(String(same[randi() % same.size()]["name"]))
+		chosen = String(same[randi() % same.size()]["name"])
+	if not chosen.is_empty():
+		var kind := int((g.call("conversation_info", chosen) as Dictionary).get("kind", -1))
+		if _refused(kind, 0, true) or _never_again(chosen):
+			return true  # the running one is kept
+		play(chosen, 0)
 		return true
 	return false
+
+
+## Whether a conversation of `kind` starting now (number priority `priority`, started by the player or
+## not, `forced`) is refused beside the running one.
+func _refused(kind: int, priority: int, player: bool, forced := false) -> bool:
+	if current.is_empty() or kind in BESIDE_ANYTHING or forced:
+		return false
+	if player and current_kind in YIELDS_TO_PLAYER:
+		return false
+	var new_rank: int = TYPE_PRIORITY[kind] if kind >= 0 and kind < TYPE_PRIORITY.size() else 0
+	var old_rank: int = TYPE_PRIORITY[current_kind] if current_kind >= 0 and current_kind < TYPE_PRIORITY.size() else 0
+	if new_rank < old_rank:
+		return true
+	return new_rank == old_rank and not (current_kind in INTERRUPTS_EQUAL) and current_priority >= priority
+
+
+## Flag bit 14 "never repeat": refused once the hero has heard it.
+func _never_again(conversation: String) -> bool:
+	var flags := int((g.call("conversation_info", conversation) as Dictionary).get("flags", 0))
+	return (flags & FLAG_NEVER_REPEAT) != 0 and was_heard.is_valid() and bool(was_heard.call(conversation))
+
+
+## How far the hero may be from the primary NPC while a conversation of `kind` goes on (INF: any).
+func _reach(kind: int) -> float:
+	if kind in GLOBAL_KINDS or scripted_line:
+		return INF
+	if kind in CLOSE_RANGE_KINDS:
+		return CLOSE_REACH
+	return LONG_REACH if kind in LONG_RANGE_KINDS else FAR_REACH
 
 
 func stop() -> void:
@@ -190,9 +260,9 @@ func _on_menu(id: int) -> void:
 	if menu != null:
 		menu.queue_free()
 		menu = null
-	if not chosen.is_empty():
+	if not chosen.is_empty() and not _never_again(chosen):
 		boxed = true
-		play(chosen)
+		play(chosen, 0)
 
 
 ## A menu entry: the text of the conversation's first line the NPC speaks.
@@ -220,18 +290,47 @@ func _has_lines(conversation: String) -> bool:
 	return line_counts[conversation] > 0
 
 
-## Plays a conversation's lines in turn.
+## A conversation ends, finished or cut short: it counts as heard to the quests and scripts; its
+## piggyback starts after it with the same number priority (when its primary NPC is there) and its
+## boss encounter is due.
 func _played() -> void:
 	if not current.is_empty():
 		var c := current
+		var priority := current_priority
 		current = ""
+		current_kind = -1
 		played.emit(c)
+		var info: Dictionary = g.call("conversation_info", c) if g != null else {}
+		var boss := String(info.get("boss_encounter", ""))
+		if not boss.is_empty():
+			boss_due.emit(boss)
+		var next := String(info.get("piggyback", ""))
+		if not next.is_empty():
+			_piggyback.call_deferred(next, priority)
+
+
+func _piggyback(conversation: String, priority: int) -> void:
+	if hero == null or not is_instance_valid(hero) or not hero.is_inside_tree() or g == null:
+		return
+	var npcs: Array = (g.call("conversation_info", conversation) as Dictionary).get("npcs", [])
+	var primary := String(npcs[0]) if not npcs.is_empty() else ""
+	var there: Node3D = null
+	for a in actors:
+		if a != null and is_instance_valid(a) and a.visible and String(a.get_meta("actor", "")) == primary:
+			there = a
+			break
+	if not primary.is_empty() and there == null:
+		return  # its speaker is not here
+	say(conversation, hero, hero_name, actors, there, priority)
 
 
 ## A conversation a script starts: said by its primary NPC (the speaker given, else the nearest placed
 ## copy of that actor to the hero, else the hero).
 func say(conversation: String, the_hero: Node3D, the_hero_name: String, all_actors: Array[Node3D],
-		speaker: Node3D = null) -> void:
+		speaker: Node3D = null, priority := 0, player := false, forced := false) -> void:
+	var kind := int((g.call("conversation_info", conversation) as Dictionary).get("kind", -1))
+	if _refused(kind, priority, player, forced) or _never_again(conversation):
+		return
 	stop()
 	hero = the_hero
 	hero_name = the_hero_name
@@ -249,14 +348,16 @@ func say(conversation: String, the_hero: Node3D, the_hero_name: String, all_acto
 					listener = a
 	if listener == null:
 		listener = hero
-	play(conversation)
+	play(conversation, priority)
 
 
-func play(conversation: String) -> void:
+func play(conversation: String, priority := 0) -> void:
 	var info: Dictionary = g.call("conversation_info", conversation)
 	if info.is_empty():
 		return
 	current = conversation
+	current_kind = int(info.get("kind", -1))
+	current_priority = priority
 	started.emit(conversation)
 	var npcs: Array = info.get("npcs", [])
 	var used := {}
@@ -290,8 +391,8 @@ func play(conversation: String) -> void:
 func _process(delta: float) -> void:
 	if line_left < 0.0:
 		return
-	if not scripted_line and hero != null and is_instance_valid(hero) and listener != null and is_instance_valid(listener) \
-			and hero.position.distance_to(listener.position) > TOO_FAR:
+	if hero != null and is_instance_valid(hero) and listener != null and is_instance_valid(listener) \
+			and listener != hero and hero.position.distance_to(listener.position) > _reach(current_kind):
 		stop()
 		finished.emit()
 		return

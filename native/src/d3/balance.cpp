@@ -32,6 +32,8 @@ const size_t TRANSMUTE_SLOT = 0x228, TRANSMUTE_ROW = 136;
 const size_t LEVEL_MODIFIERS_SLOT = 0x128, LEVEL_MODIFIER_ROW = 92;  // d3sno balance.TABLES 26
 const size_t QUALITY_CLASSES_SLOT = 0x138, QUALITY_CLASS_ROW = 120;  // d3sno balance.TABLES 27
 const size_t CLASS_STATS_AT = 0xBC;
+const size_t HIRELINGS_SLOT = 0x168, HIRELING_ROW = 88;  // d3sno balance.TABLES 4
+const size_t HIRELING_STATS_AT = 0x12C, HIRELING_ABSORB_AT = 0x16C;
 const size_t TREASURE_MODIFIER = 132;
 
 // The row's name: the text its first pair addresses, up to the first zero (d3sno _name_text:
@@ -266,7 +268,37 @@ bool parse_balance(const uint8_t *data, size_t size, const std::string &build, B
 						e.stats[c][s] = v.i32(row + CLASS_STATS_AT + 16 * c + 4 * s);
 					}
 				}
+				for (int t = 0; t < 5; t++) {
+					e.challenge_xp[t] = v.i32(row + 0x58 + 4 * t);
+					e.challenge_gold[t] = v.i32(row + 0x6C + 4 * t);
+					e.bounty_xp[t] = v.i32(row + 0x80 + 4 * t);
+					e.bounty_gold[t] = v.i32(row + 0x94 + 4 * t);
+				}
+				for (int c = 0; c < 4; c++) {
+					for (int s = 0; s < 4; s++) {
+						e.hireling_stats[c][s] = v.i32(row + HIRELING_STATS_AT + 16 * c + 4 * s);
+					}
+					e.hireling_absorb[c] = v.f32(row + HIRELING_ABSORB_AT + 4 * c);
+				}
 				out.experience.push_back(e);
+			}
+		} else if (out.type == BALANCE_HIRELINGS) {
+			for (uint64_t row : rows_of(v, HIRELINGS_SLOT, HIRELING_ROW, "hirelings")) {
+				v.need(row, HIRELING_ROW, "hireling row");
+				Hireling h;
+				h.name = row_name(v, row);
+				h.actor = v.i32(row + 0x18);
+				h.proxy = v.i32(row + 0x1C);
+				h.summoned = v.i32(row + 0x20);
+				h.inventory = v.i32(row + 0x24);
+				h.primary_attribute = v.i32(row + 0x28);
+				for (int k = 0; k < 4; k++) {
+					h.stats[k] = v.f32(row + 0x2C + 4 * k);
+				}
+				h.crit_damage_cap = v.f32(row + 0x3C);
+				h.crit_base = v.f32(row + 0x40);
+				h.crit_cap = v.f32(row + 0x44);
+				out.hirelings.push_back(h);
 			}
 		} else if (out.type == BALANCE_HEROES) {
 			for (uint64_t row : rows_of(v, HEROES_SLOT, HERO_ROW, "heroes")) {

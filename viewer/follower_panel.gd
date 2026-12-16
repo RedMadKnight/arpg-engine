@@ -3,9 +3,11 @@
 ## and the follower's own special item (TemplarSpecial / ScoundrelSpecial / EnchantressSpecial, body
 ## slot 22). Items are held and put as in the backpack (inventory.gd): one let go over a place that
 ## takes it is worn there (what was there goes to the backpack), a click on a worn one takes it back
-## to the backpack. Which weapons each follower takes is the players' common knowledge (ours): the
-## Templar one-handed weapons and a shield, the Scoundrel bows and crossbows (no off hand), the
-## Enchantress staves and one-handed weapons (no off hand). A button sends the follower away.
+## to the backpack. What a follower may use is the game's rule (D3_opis braki 50): the item type (or
+## its nearest parent type with any follower bit) has the follower's usable bit in its flags (bit 14
+## Templar, 15 Scoundrel, 16 Enchantress); a weapon goes in the weapon place, a shield in the off hand
+## (ours: which place takes which), and an item above the follower's level (the hero's) is refused. A
+## button sends the follower away.
 ## Each follower's gear is kept with the hero (main.gd follower_gear, saved as the stash's entries).
 extends PanelContainer
 
@@ -14,8 +16,8 @@ const PLACES := ["weapon", "off_hand", "ring_left", "ring_right", "amulet", "spe
 const PLACE_WORDS := {"weapon": "Main Hand", "off_hand": "Off-Hand", "ring_left": "Ring", "ring_right": "Ring",
 		"amulet": "Amulet", "special": "Special"}
 const SPECIAL := {"Templar": "TemplarSpecial", "Scoundrel": "ScoundrelSpecial", "Enchantress": "EnchantressSpecial"}
-# weapon classes (main.gd WEAPON_CLASSES) each follower takes
-const WEAPONS := {"Templar": [1, 2], "Scoundrel": [6, 7, 17], "Enchantress": [1, 2, 5]}
+# the item type flags' usable bit of each follower
+const FOLLOWER_BITS := {"Templar": 14, "Scoundrel": 15, "Enchantress": 16}
 
 var main: Node = null
 var who: Node3D = null
@@ -94,16 +96,33 @@ func gear() -> Dictionary:
 	return all[kind]
 
 
+## Whether this follower may use an item: the nearest type in its chain with any follower bit decides;
+## none (a ring, an amulet): any follower.
+func usable(item: Dictionary) -> bool:
+	var loot: Object = main.get("loot")
+	if loot == null or not FOLLOWER_BITS.has(kind):
+		return true
+	var types: Dictionary = loot.get("item_types")
+	var mask := 0
+	for b: int in FOLLOWER_BITS.values():
+		mask |= 1 << b
+	for t: int in loot.call("type_chain", int(item.get("type", -1))):
+		var flags := int((types[t] as Dictionary).get("flags", 0))
+		if flags & mask:
+			return (flags >> int(FOLLOWER_BITS[kind])) & 1 == 1
+	return true
+
+
 ## Whether `item` can be worn by this follower in `place`.
 func fits(item: Dictionary, place: String) -> bool:
-	if item.is_empty() or main == null:
+	if item.is_empty() or main == null or not usable(item):
 		return false
 	var cls := int(main.call("_weapon_class", item))
 	match place:
 		"weapon":
-			return cls in (WEAPONS.get(kind, []) as Array)
+			return cls > 0
 		"off_hand":
-			return kind == "Templar" and bool(main.call("_item_type_named", item, "Shield"))
+			return bool(main.call("_item_type_named", item, "Shield"))
 		"ring_left", "ring_right":
 			return bool(main.call("_item_type_named", item, "Ring"))
 		"amulet":
@@ -116,6 +135,9 @@ func fits(item: Dictionary, place: String) -> bool:
 ## Puts a carried item on the follower; what was in that place goes back to the backpack.
 func wear(item: Dictionary, place: String) -> bool:
 	if not fits(item, place):
+		return false
+	if int(item.get("required_level", 0)) > int(main.get("hero_level")) and int(item.get("no_level", 0)) == 0:
+		main.call("_status", _word("Follower does not meet the required level to equip that item."))
 		return false
 	var g := gear()
 	if not (main.get("carried") as Array).any(func(e: Dictionary) -> bool: return e["item"] == item):

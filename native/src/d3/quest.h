@@ -5,8 +5,13 @@
 // Quest: type (+0xC), uid (+0x18), act (+0x24), the unassigned step's objective sets (pair +0x38),
 // the steps (pair +0x58, 176 bytes: name text pair +8, uid +0x10, flags +0x14, reward kind +0x18, reward treasure
 // class +0x38, experience tier +0x3C, gold tier +0x40, objective sets pair +0x88, bonus sets pair +0x98,
-// failure condition sets pair +0xA8), the unassigned step's failure sets (pair +0x48) and the bounty's
-// level area (+0xCC).
+// failure condition sets pair +0xA8; the replay reward: kind +0x44, recipes +0x48, treasure class +0x64,
+// experience tier +0x68, gold tier +0x6C; the first reward's recipes +0x1C (7, one per hero class); the
+// power granted +0x70; two waypoint level areas +0x74), the unassigned step's failure sets (pair +0x48),
+// the 18 additional level areas (+0x70) and the bounty block (+0xC0, d3sno layouts quest: act +0xC0,
+// kind +0xC4, reward tier +0xC8, level area +0xCC, world +0xD0, required actor +0xDC with its world +0xE0
+// and level area +0xE4). A bonus set (40 bytes): experience tier +0, gold tier +4, divisor +8,
+// repeatable +0xC, inverse +0x10, the objectives pair +0x20.
 // Objective set (24 bytes): the step uid entered when it completes (+0, -1 ends the quest), the
 // objectives (pair +0x10, 88 bytes: uid +0, kind +4, param 1 +8, param 2 +0xC, target 1 group and
 // handle +0x10, target 2 +0x18, row ids +0x20 and +0x24 (Possess Item: the item's GBID), text 1 pair
@@ -36,6 +41,9 @@ struct QuestObjective {
 struct QuestObjectiveSet {
 	int32_t next_step = -1;
 	std::vector<QuestObjective> objectives;
+	// bonus sets only
+	int32_t xp_tier = 0, gold_tier = 0, divisor = 0;
+	bool repeatable = false, inverse = false;
 };
 
 // A failure condition (0 monster died, 1 player died, 2 actor died, 3 timed event expired, 4 item used,
@@ -50,6 +58,11 @@ struct QuestStep {
 	int32_t uid = -1;
 	uint32_t flags = 0;  // +0x14: bit 0 resumable, 1 save partial completion, 6 selectable
 	int32_t reward_kind = 0, reward_treasure = -1, reward_xp_tier = 0, reward_gold_tier = 0;
+	int32_t reward_recipes[7] = { -1, -1, -1, -1, -1, -1, -1 };
+	int32_t replay_kind = 0, replay_treasure = -1, replay_xp_tier = 0, replay_gold_tier = 0;
+	int32_t replay_recipes[7] = { -1, -1, -1, -1, -1, -1, -1 };
+	int32_t power_granted = -1;
+	int32_t waypoint_areas[2] = { -1, -1 };
 	std::vector<QuestObjectiveSet> sets;
 	std::vector<QuestObjectiveSet> bonus_sets;  // next_step -1: they lead nowhere
 	std::vector<std::vector<QuestFailure>> failures;
@@ -57,6 +70,9 @@ struct QuestStep {
 
 struct Quest {
 	int32_t type = -1, uid = -1, act = -1, level_area = -1;
+	int32_t extra_areas[18] = {};
+	int32_t bounty_act = -1, bounty_kind = -1, bounty_reward_tier = 0, bounty_world = -1;
+	int32_t bounty_actor = -1, bounty_actor_world = -1, bounty_actor_area = -1;
 	std::vector<QuestObjectiveSet> unassigned;
 	std::vector<std::vector<QuestFailure>> unassigned_failures;
 	std::vector<QuestStep> steps;

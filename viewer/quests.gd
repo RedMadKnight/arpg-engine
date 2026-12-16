@@ -52,6 +52,7 @@ signal act_end_due(event: String)  # a step waits for the game's own end of an a
 signal quest_done(quest: String)  # a quest complete (the scripts' Quest Completed)  # the story has gone on into another act (0 Act I .. 4 Act V)
 signal quest_failed(quest: String)  # a failure set of its step happened whole: it takes no more events
 signal bonus_completed(quest: String, step: int, index: int)  # a bonus set of the step met
+signal step_entered(quest: String, step: int, old: int)  # a quest moved on to a step (not on load)
 
 const ACTS := ["Act\\A1.act", "Act\\A2.act", "Act\\A3.act", "Act\\A4.act", "Act\\A5.act"]
 
@@ -793,6 +794,7 @@ func _enter(quest: String, step: int) -> void:
 	if old < 0 and not act_of.has(quest):
 		side_world[quest] = world  # a side quest (an event) is shown where it began
 	state[quest] = step
+	step_entered.emit(quest, step, old)
 	if resumable(quest, step):
 		resume[quest] = step
 	log.append("%s: %s" % [quest.get_file().get_basename(), step_name(quest)])

@@ -328,8 +328,11 @@ func _ready() -> void:
 	add_child(weather)
 	talk.started.connect(func(c: String) -> void:
 		mark_wait = 0.0  # the icons over the NPCs looked at again
+		_conversation_begun(c)
 		if scripting.get("g") != null:
 			scripting.call("conversation_started", c))
+	talk.set("was_heard", func(c: String) -> bool: return quests != null and (quests.get("heard") as Dictionary).has(c))
+	talk.connect("boss_due", func(e: String) -> void: _conversation_boss.call_deferred(e))
 	talk.played.connect(func(c: String) -> void:
 		mark_wait = 0.0
 		_maybe_outro(c)
@@ -1280,6 +1283,7 @@ func _show_native_world(name: String) -> void:
 	first_start = {}
 	town_waypoints.clear()
 	here_waypoints.clear()
+	here_waypoint_turns.clear()
 	ways.clear()
 	map_marks.clear()
 	way_target = {}
@@ -2269,8 +2273,9 @@ func _start_marker() -> Dictionary:
 		# keeping its facing
 		return {"position": hearth_spot["position"], "rotation": Quaternion(Vector3(0, 0, 1), float(recall["facing"]))
 				if recall.has("facing") else hearth_spot["rotation"]}
-	if not arrival_waypoint.is_empty() and here_waypoints.has(arrival_waypoint):  # come by waypoint
-		return {"position": here_waypoints[arrival_waypoint] + WAYPOINT_ARRIVAL, "rotation": Quaternion.IDENTITY}
+	if not arrival_waypoint.is_empty() and here_waypoints.has(arrival_waypoint):  # come by waypoint: on its marker
+		return {"position": here_waypoints[arrival_waypoint],
+				"rotation": here_waypoint_turns.get(arrival_waypoint, Quaternion.IDENTITY)}
 	if arrival_entrance >= 0:  # come through a portal: the start location that bears its number
 		for m: Dictionary in start_points:
 			if int(m.get("dest_entrance", -2)) == arrival_entrance:
@@ -2525,52 +2530,86 @@ const OPEN_WORLD_QUEST := "Quest\\x1_OpenWorld_quest.qst"
 const OPEN_WORLD_STEP := 2  # Assigned
 const OPEN_WORLD_ACT := 3000
 const CAMPAIGN_KEYS := ["world", "quests", "flags", "heard", "waypoints", "save_point", "came_from",
-		"started", "scenes_done", "act_reached", "act"]
+		"started", "scenes_done", "act_reached", "act", "act_change_due"]
 var adventure_mode := false
 
 
-## Adventure Mode's bounties: each game, BOUNTIES_PER_ACT per act, each from another zone of the act
-## (the bounty quests, type 5, of the open world's act 3000, named <x>_Bounty_A<act>_<zone>_...: one
-## zone, one bounty), picked at random. They wait until the hero enters their level area; their
-## steps give their own rewards (gold, experience, the bounty's treasure). All of an act's done: the
-## act's Horadric Cache is opened at the hero's feet (its contents' treasure class,
-## DoubleBountyBagAct<n><difficulty>). The count, the zones rule and opening the cache at once are ours.
-const BOUNTIES_PER_ACT := 5
+## Adventure Mode's bounties (D3_opis braki 47), picked once per game for each act: the bounty quests
+## (type 5) with a bounty block (quest_info bounty_act: 0..4 or 0, 100, .. 400; bounty_kind: 0 kill
+## unique, 1 kill boss, 2 event, 3 clear dungeon, 4 camps). The total is the globals' bounties total
+## min + 0..delta; each kind starts at its globals' minimum; the rest (total - the minimums) is
+## handed out from a shuffled pool holding each kind its delta times. The kinds are then filled in a
+## fixed order per act (Acts I-III: camps, kill boss, clear dungeon, event, kill unique; Act IV: clear
+## dungeon, kill boss, event, camps, kill unique; Act V: kill boss, clear dungeon, event, camps, kill
+## unique), each pick uniform among the act's bounties of that kind still in the pool, and every other
+## bounty of the same bounty level area leaves the pool. They wait until the hero enters their level
+## area; their steps pay the replay rewards (_quest_reward). All of an act's done: the act's Horadric
+## Cache is opened at the hero's feet (its contents' treasure class, DoubleBountyBagAct<n><difficulty>;
+## ours: the game gives it on turning the act in, whose quests are not resolved).
+const BOUNTIES_PER_ACT := 5  # ours: the total when the globals have none
 const BOUNTY_TYPE := 5
+const BOUNTY_KIND_KEYS := ["kill_unique", "kill_boss", "event", "clear_dungeon", "camps"]  # by bounty kind
+const BOUNTY_ORDER := [[4, 1, 3, 2, 0], [4, 1, 3, 2, 0], [4, 1, 3, 2, 0], [3, 1, 2, 4, 0], [1, 3, 2, 4, 0]]
 
 
 func _bounties_of_game(g: Object) -> Dictionary:
 	if current_hero.has("bounties"):
 		return current_hero["bounties"]
-	var by_act := {}  # act -> zone -> [quests]
+	var pool := {}  # act -> kind -> [quests]
+	var area_of := {}  # quest -> its bounty level area
 	for f: Variant in g.call("list", "Quest" + char(92) + "*Bounty*"):
 		var path := String(f)
-		var parts := path.get_file().get_basename().split("_")
-		if parts.size() < 5 or parts[1].to_lower() != "bounty" or not parts[2].begins_with("A"):
-			continue
-		var act := int(parts[2].substr(1)) - 1
-		if act < 0 or act > 4:
-			continue
 		var q: Dictionary = quests.call("info", path)
-		if int(q.get("type", -1)) != BOUNTY_TYPE or int(q.get("act", 0)) != OPEN_WORLD_ACT:
+		if int(q.get("type", -1)) != BOUNTY_TYPE:
 			continue
-		if not by_act.has(act):
-			by_act[act] = {}
-		var zone := parts[3].to_lower()
-		if not by_act[act].has(zone):
-			by_act[act][zone] = []
-		by_act[act][zone].append(path)
+		var act_value := int(q.get("bounty_act", -1))
+		var act := act_value / 100 if act_value >= 100 else act_value
+		var kind := int(q.get("bounty_kind", -1))
+		if act < 0 or act > 4 or kind < 0 or kind >= BOUNTY_KIND_KEYS.size():
+			continue
+		if not pool.has(act):
+			pool[act] = {}
+		if not pool[act].has(kind):
+			pool[act][kind] = []
+		pool[act][kind].append(path)
+		area_of[path] = String(q.get("level_area", "")).to_lower()
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash(String(current_hero.get("id", "")) + "bounties" + str(Time.get_ticks_usec()))
+	var globals := game_globals()
 	var out := {}
-	for act: int in by_act:
-		var zones: Array = (by_act[act] as Dictionary).keys()
-		zones.sort()
+	for act: int in pool:
+		var total := int(globals.get("bounties_total_min", 0))
+		total = (total if total > 0 else BOUNTIES_PER_ACT) + rng.randi_range(0, maxi(int(globals.get("bounties_total_delta", 0)), 0))
+		var counts: Array = []
+		var extra_pool: Array = []
+		for k in BOUNTY_KIND_KEYS.size():
+			counts.append(maxi(int(globals.get("bounties_%s_min" % BOUNTY_KIND_KEYS[k], 0)), 0))
+			for i in maxi(int(globals.get("bounties_%s_delta" % BOUNTY_KIND_KEYS[k], 0)), 0):
+				extra_pool.append(k)
+		var minimums: int = counts.reduce(func(x: int, y: int) -> int: return x + y, 0)
+		if minimums == 0 and extra_pool.is_empty():  # ours: no globals, any kind
+			for k in BOUNTY_KIND_KEYS.size():
+				extra_pool.append(k)
+		for i in range(extra_pool.size() - 1, 0, -1):  # shuffled with the game's random numbers
+			var j := rng.randi_range(0, i)
+			var t: Variant = extra_pool[i]
+			extra_pool[i] = extra_pool[j]
+			extra_pool[j] = t
+		for i in mini(maxi(total - minimums, 0), extra_pool.size()):
+			counts[int(extra_pool[i])] += 1
+		var left: Dictionary = (pool[act] as Dictionary).duplicate(true)
 		var picked: Array = []
-		while picked.size() < BOUNTIES_PER_ACT and not zones.is_empty():
-			var zone: String = zones.pop_at(rng.randi_range(0, zones.size() - 1))
-			var list: Array = by_act[act][zone]
-			picked.append(list[rng.randi_range(0, list.size() - 1)])
+		for kind: int in BOUNTY_ORDER[act]:
+			for n in int(counts[kind]):
+				var list: Array = left.get(kind, [])
+				if list.is_empty():
+					break
+				var chosen: String = list[rng.randi_range(0, list.size() - 1)]
+				picked.append(chosen)
+				var where := String(area_of.get(chosen, ""))
+				for k: int in left:  # the chosen one and every bounty of its level area leave the pool
+					left[k] = (left[k] as Array).filter(func(q: String) -> bool:
+						return q != chosen and (where.is_empty() or String(area_of.get(q, "")) != where))
 		out[act] = picked
 	current_hero["bounties"] = out
 	return out
@@ -4744,7 +4783,7 @@ func _recall_move() -> void:
 		return
 	var p := walker.position
 	current_hero["town_portal"] = {"world": here, "position": [p.x, p.y, p.z], "facing": walker.rotation.z,
-			"act": act, "hub": hub}
+			"act": act, "hub": hub, "area": hero_area}  # the area: a bounty's reward in town
 	_close_portal_piece()  # an earlier town side, when the hub is shown
 	_save_hero()
 	recall = {"stage": "moved", "facing": walker.rotation.z}
@@ -4900,8 +4939,9 @@ func _show_town_portal() -> void:
 ## Through the hero's town portal: its town side back to the return place (EnterRecallPortal, then
 ## _recall_back); a rift's portal to the town as the cast's end takes the hero (EnterStoneOfRecall).
 func _through_town_portal(piece: Node3D) -> void:
-	if not current_hero.has("town_portal") or not recall.is_empty() or hero_dead:
+	if not current_hero.has("town_portal") or not recall.is_empty() or hero_dead or _now() < portal_next_time:
 		return
+	portal_next_time = _now() + PORTAL_LOCK
 	_hide_hero(true)
 	if String(piece.get_meta("hero_portal", "")) == "out":
 		_recall_proxy(RECALL_ENTER, walker.position)
@@ -7504,9 +7544,9 @@ var use_target: Node3D = null
 
 ## The animation item an object plays when used, or {} for an actor that is not an object (a monster,
 ## a critter, a hero) or has none of USE_TAGS.
-## A shrine or a health well (shrines.gd): the hero walks up to it and uses it.
+## A shrine, a pylon or a health well (shrines.gd): the hero walks up to it and uses it.
 func _is_shrine(piece: Node3D) -> bool:
-	return shrines != null and not String(shrines.call("kind_of", String(piece.get_meta("actor", "")))).is_empty()
+	return shrines != null and bool(shrines.call("is_shrine", piece))
 
 
 func _use_item(piece: Node3D) -> Dictionary:
@@ -7562,6 +7602,8 @@ func _start_world_sound(g: Object, w: Dictionary) -> void:
 		quests.call("setup", g)
 		scripting.call("setup", self, g, quests)
 		quests.connect("step_completed", _quest_reward)
+		quests.connect("step_entered", _quest_step_entered)
+		quests.connect("bonus_completed", _bonus_reward)
 		quests.connect("act_reached", func(act: int) -> void: _on_act_reached.call_deferred(act))
 		quests.connect("act_end_due", _act_end_due)
 		quests.connect("quest_done", _story_over)
@@ -8780,6 +8822,8 @@ func _play_hero(hero: Dictionary) -> void:
 				equipped[int(slot)] = it
 		if not equipped.is_empty():
 			_equipment_look(g0)  # the weapon class and armour set the hero is built with
+	if shrines != null:
+		shrines.call("new_game")  # shrines and wells are fresh in a new game
 	_show_native_world(world)
 	menus.call("set_place", world.get_file().get_basename())
 	_dress_menus()
@@ -8828,6 +8872,8 @@ func _play_hero(hero: Dictionary) -> void:
 		quests.call("use_bounties", waiting)
 	scripting.call("world_ready", script_entries)
 	quests.call("happened", "world", String(current_hero.get("world", "")))  # objective 6, Enter World
+	if current_hero.has("act_change_due"):  # an act change still due: its object, else at once (ours)
+		get_tree().create_timer(ACT_OBJECT_WAIT).timeout.connect(_act_change_unless_object)
 	current_hero["started"] = true
 	_save_hero()
 
@@ -9378,8 +9424,15 @@ var reached_waypoints: Array = []   # the level areas whose waypoint the hero ha
 var here_waypoints := {}            # level area -> the place of its waypoint in the world shown
 var waypoints_all := false          # the developer tools' switch: every waypoint can be chosen
 var arrival_waypoint := ""          # the level area the hero travels to, while its world is built
-const WAYPOINT_REACH := 14.0        # how near the hero must come to a waypoint to reach it
-const WAYPOINT_ARRIVAL := Vector3(0, -10, 0)  # where the hero stands on arrival, beside it (ours)
+const WAYPOINT_REACH := 14.0        # how near the hero must come to a waypoint to reach it (ours)
+## The game (D3_opis braki 48): in the campaign only the current act's waypoints can be chosen; the menu
+## opens only with at least two of them found, the clicked one among them (else "no other
+## waypoints"); a use locks portals and waypoints for PORTAL_LOCK (Portal Next Time, 30 ticks); the
+## hero arrives on the waypoint marker, facing as it faces; a waypoint found in the level area the
+## hero stands in becomes its last waypoint level area (kept with the hero).
+const PORTAL_LOCK := 0.5
+var here_waypoint_turns := {}       # level area -> the facing (Quaternion) of its waypoint marker
+var portal_next_time := 0.0          # Portal Next Time: no portal or waypoint before it
 
 
 ## Whether a placed actor is a waypoint (Waypoint, Waypoint_Town, Waypoint_OldTristram and the like).
@@ -9399,7 +9452,7 @@ func _find_waypoints(g: Object, world: String, scenes: Array, marks: Array) -> v
 		if not actor.begins_with("Waypoint") or int(m.get("scene", -1)) < 0 or int(m["scene"]) >= scenes.size():
 			continue
 		found.append([m["position"], (scenes[int(m["scene"])] as Dictionary).get("level_areas", []),
-				actor.begins_with(TOWN_WAYPOINT)])
+				actor.begins_with(TOWN_WAYPOINT), m.get("rotation", Quaternion.IDENTITY)])
 	for p: Dictionary in waypoint_panel.places:
 		if String(p["world"]) != world:
 			continue
@@ -9414,6 +9467,7 @@ func _find_waypoints(g: Object, world: String, scenes: Array, marks: Array) -> v
 		if best.is_empty():
 			continue
 		here_waypoints[p["area"]] = best[0]  # a town's too: reached when the hero comes up to it
+		here_waypoint_turns[p["area"]] = best[3]
 
 
 ## The level area and scene the hero stands in: the placed scene whose bounds hold it (the first, when
@@ -9455,11 +9509,20 @@ func _check_area(delta: float) -> void:
 		scripting.call("entered_area", hero_area)
 
 
-## The story has gone on into another act: the hero is taken to its start (the act's start_world and
-## entrance). Act V's start_world is Westmarch's hub, but its first quest begins by entering
-## x1_westm_intro, whose only way in is from the overlook (X1_Westmarch_Overlook_D): there (our
-## reading of the data, the quest audit's).
+## The story has gone on into another act (D3_opis braki 49): the act does not change by itself. The
+## change is due (kept with the hero) until the hero operates an Act Transition Object (gizmo type
+## 62, the one the story places at the act's end); a solo hero has opted in at once, so the change
+## follows without the globals' countdown (act_transition_time, for games of more players). Then the
+## hero goes to the act's current start location: the first of the Act record's start overrides whose
+## quest range holds now and which names a start world, else its default start location. Ours: when
+## no such object stands in the hero's world ACT_OBJECT_WAIT seconds after the change fell due (one
+## the scripts place, our build may lack), the change happens as before, at once. ACT_START_WORLDS
+## (ours, the quest audit's reading: Act V begins on the overlook, the only way into x1_westm_intro)
+## is used only when no override holds.
 const ACT_START_WORLDS := {4: "Worlds\\X1_Westmarch_Overlook_D.wrl"}
+const GIZMO_ACT_TRANSITION := 62
+const ACT_OBJECT_WAIT := 3.0
+var act_object_used_at := -INF  # when the hero last operated an Act Transition Object
 
 
 ## An act's end the game sends itself (Act4Done once Diablo is dead, Act5Done once Malthael is):
@@ -9486,14 +9549,58 @@ func _story_over(quest: String) -> void:
 func _on_act_reached(act: int) -> void:
 	if current_hero.is_empty() or act < 0 or act >= (quests.get("act_starts") as Array).size():
 		return
-	current_hero["act"] = act
-	var start: Dictionary = quests.get("act_starts")[act]
-	var world := String(ACT_START_WORLDS.get(act, start["world"]))
-	var entrance := -1 if ACT_START_WORLDS.has(act) else int(start["entrance"])
-	_status("%s" % WaypointsLib.ACT_WORDS[act])
-	if world.is_empty():
+	current_hero["act_change_due"] = act
+	if _now() - act_object_used_at < ACT_OBJECT_WAIT:  # the object's use ended the act's last quest
+		_change_act(act)
 		return
-	_take_way({"worlds": [world], "entrance": entrance, "position": Vector3.ZERO})
+	_save_hero()
+	get_tree().create_timer(ACT_OBJECT_WAIT).timeout.connect(_act_change_unless_object)
+
+
+## An Act Transition Object operated: the act change due happens (solo: at once).
+func _act_object_used() -> void:
+	act_object_used_at = _now()
+	if current_hero.has("act_change_due"):
+		_change_act.call_deferred(int(current_hero["act_change_due"]))
+
+
+## Ours: a due act change with no Act Transition Object in the hero's world happens at once.
+func _act_change_unless_object() -> void:
+	if current_hero.is_empty() or not current_hero.has("act_change_due"):
+		return
+	for piece: Variant in world_actors:
+		if is_instance_valid(piece) and _gizmo_of(piece) == GIZMO_ACT_TRANSITION:
+			_status(_word("Act complete"))
+			return  # the hero goes to it
+	_change_act(int(current_hero["act_change_due"]))
+
+
+## The act change: the hero taken to the act's current start location.
+func _change_act(act: int) -> void:
+	if current_hero.is_empty() or int(current_hero.get("act_change_due", -1)) != act:
+		return
+	current_hero.erase("act_change_due")
+	current_hero["act"] = act
+	var start := _act_start(act)
+	_status("%s" % WaypointsLib.ACT_WORDS[act])
+	if String(start["world"]).is_empty():
+		return
+	_take_way({"worlds": [String(start["world"])], "entrance": int(start["entrance"]), "position": Vector3.ZERO})
+
+
+## An act's current start location: {"world", "entrance"} (act_info start_overrides, else the default).
+func _act_start(act: int) -> Dictionary:
+	var g := _native_game()
+	if g != null and act >= 0 and act < QuestsLib.ACTS.size():
+		var info: Dictionary = g.call("act_info", QuestsLib.ACTS[act])
+		for o: Dictionary in info.get("start_overrides", []):
+			if not String(o["world"]).is_empty() and _range_holds(String(o["quest_range"])):
+				return {"world": String(o["world"]), "entrance": int(o["entrance"])}
+	if ACT_START_WORLDS.has(act):
+		return {"world": String(ACT_START_WORLDS[act]), "entrance": -1}
+	var starts: Array = quests.get("act_starts")
+	var start: Dictionary = starts[act] if act >= 0 and act < starts.size() else {}
+	return {"world": String(start.get("world", "")), "entrance": int(start.get("entrance", -1))}
 
 
 ## Each frame of play: a waypoint the hero comes up to is reached.
@@ -9510,6 +9617,8 @@ func _reach_waypoints(at: Vector3) -> void:
 		if reached_waypoints.has(area) or _flat_distance(w, at) > WAYPOINT_REACH or absf(w.z - at.z) > 20.0:
 			continue
 		reached_waypoints.append(area)
+		if hero_area == area:
+			current_hero["last_waypoint_area"] = area  # where a death or a town portal falls back to
 		_status(_word_filled("Waypoint {s1} found!", [waypoint_panel.call("area_name", area)]))
 		if not current_hero.is_empty():
 			_save_hero()
@@ -9530,6 +9639,18 @@ func _open_waypoints() -> void:
 	var g := _native_game()
 	if g == null:
 		return
+	var free := waypoints_all or adventure_mode
+	var act := -1 if free else _hero_act()
+	if not free:  # the campaign: this act's waypoints, two found at least, the one used among them
+		var found := 0
+		var here := _waypoint_here()
+		for p: Dictionary in waypoint_panel.places:
+			if int(p["act"]) == act and reached_waypoints.has(p["area"]):
+				found += 1
+		if found < 2 or (not here.is_empty() and not reached_waypoints.has(here)):
+			_status(_word("There are no other waypoints."))
+			return
+	waypoint_panel.set("only_act", act)
 	waypoint_panel.set("notes", _bounty_notes(g) if adventure_mode else {})
 	waypoint_panel.call("open", g, name_locale, reached_waypoints, waypoints_all or adventure_mode, _waypoint_here())
 
@@ -9542,8 +9663,14 @@ func _travel_to_waypoint(place: Dictionary) -> void:
 	if current_hero.is_empty() or walker == null:
 		_status("waypoints are used by a hero being played")
 		return
+	if _now() < portal_next_time:
+		return
+	portal_next_time = _now() + PORTAL_LOCK
 	if world == String(current_hero.get("world", "")) and here_waypoints.has(area):
-		walker.position = walk_map.centre_of(walk_map.nearest_walkable(here_waypoints[area] + WAYPOINT_ARRIVAL, 60))
+		walker.position = walk_map.centre_of(walk_map.nearest_walkable(here_waypoints[area], 60))
+		var q: Variant = here_waypoint_turns.get(area, null)
+		if q is Quaternion or q is Vector4:
+			walker.rotation.z = 2.0 * atan2(float(q.z), float(q.w))
 		walk_path = PackedVector3Array()
 		use_target = null
 		attack_target = null
@@ -11259,10 +11386,21 @@ func _vendor_treasure(actor: String) -> String:
 ## does (meta "follow"); spoken to again in town they leave. The hireling spoken to opens its gear
 ## (follower_panel.gd), where it can be sent away too. The one hired and each follower's gear are kept
 ## with the hero; the hired one comes along into every world. Its blows: its own weapon's damage
-## (with the gear's flat bonus) when it has one, scaled by its gear's main attribute as the hero's
-## damage is; else COMPANION_SHARE of the hero's.
+## (with the gear's flat bonus) when it has one, scaled by its main attribute as the hero's damage is;
+## else COMPANION_SHARE of the hero's.
+## The game's rules (D3_opis braki 50): a follower is hired only by a hero alone, not in a greater
+## rift, not in a boss encounter. Its level is the hero's; its attributes are the Hirelings table's
+## base Str/Dex/Int/Vit of its class (GameBalance type 4) plus the Experience rows' follower awards of
+## each level reached (row offset 0x12C, by class 1 Templar, 2 Scoundrel, 3 Enchantress), plus its
+## gear's attributes times the globals' hireling core attribute bonus multiplier; its main attribute is
+## the table's primary damage attribute (as the heroes': 0 Str, 1 Dex, 2 Int). Ours: the award row
+## is the level reached (2 .. the hero's); no crit, no skills, no damage absorb (it is never hit), no
+## headstone or revive, no Magic Find or experience share to the hero.
 const FOLLOWERS := {"Templar": "Hireling_Templar", "Scoundrel": "Hireling_Scoundrel",
 		"Enchantress": "Hireling_Enchantress"}
+const FOLLOWER_CLASS := {"Templar": 1, "Scoundrel": 2, "Enchantress": 3}  # gHirelingClass
+const HIRELINGS_TABLE := "GameBalance\\Hirelings.gam"
+var hireling_rows: Array = []  # the Hirelings table's rows, read once
 var follower_kind := ""         # the FOLLOWERS key hired, "" for none (saved: hero "follower")
 var follower_piece: Node3D = null
 
@@ -11282,6 +11420,9 @@ func _hire_by(piece: Node3D) -> bool:
 		return true
 	if not FOLLOWERS.has(who):
 		return false
+	if in_greater_rift() or boss_encounter_running():  # the game hires none there
+		_status(_word("You cannot hire a follower right now."))
+		return true
 	if is_instance_valid(follower_piece):
 		_gone_follower()
 	follower_kind = who
@@ -11302,9 +11443,47 @@ func _follower_hit() -> float:
 		var s: Dictionary = loot.call("item_stats", it) if loot != null else {}
 		for k: String in s:
 			stats[k] = LootLib.add_stat(stats, k, float(s[k]))
-	var main_stat := float(stats.get(String(hero_stats.get("primary", "")), 0.0))
+	var own := _follower_attributes(stats)
+	var main_stat := float(own.get(String(own.get("primary", "")), 0.0))
 	var hit := randf_range(float(w["damage_min"]), float(w["damage_min"]) + float(w.get("damage_delta", 0.0)))
 	return (hit + float(stats.get("damage_bonus", 0.0))) * (1.0 + main_stat / 100.0)
+
+
+## The hired follower's attributes: {strength, dexterity, intelligence, vitality, primary}, from the
+## Hirelings table, the level awards up to the hero's level and `gear` (its items' stats) times the
+## globals' core attribute multiplier (1 when the globals are not read; ours).
+func _follower_attributes(gear: Dictionary) -> Dictionary:
+	var cls := int(FOLLOWER_CLASS.get(follower_kind, 0))
+	var row := _hireling_row(cls)
+	var base: PackedFloat32Array = row.get("stats", PackedFloat32Array([0.0, 0.0, 0.0, 0.0]))
+	var share := global_value("hireling_core_attribute_multiplier", 1.0)
+	var out := {"primary": LootLib.STAT_NAMES[clampi(int(row.get("primary_attribute", 0)), 0, 2)]}
+	var table: Array = loot.get("experience") if loot != null else []
+	for k in 4:
+		var v: float = base[k] if k < base.size() else 0.0
+		for level in range(2, mini(hero_level, table.size()) + 1):  # each level-up's award
+			var awards: Array = (table[level - 1] as Dictionary).get("hireling_stats", [])
+			if cls < awards.size():
+				v += float((awards[cls] as PackedInt32Array)[k])
+		out[LootLib.STAT_NAMES[k]] = v + float(gear.get(LootLib.STAT_NAMES[k], 0.0)) * share
+	return out
+
+
+## A follower class's Hirelings row (1 Templar, 2 Scoundrel, 3 Enchantress; by the table's order
+## after its "none" row, else by name), {} without the table.
+func _hireling_row(cls: int) -> Dictionary:
+	var g := _native_game()
+	if hireling_rows.is_empty() and g != null:
+		var files: Array = [HIRELINGS_TABLE] if g.call("has", HIRELINGS_TABLE) \
+				else Array(g.call("list", "GameBalance" + char(92) + "*Hireling*.gam"))
+		for f: String in files:
+			hireling_rows = (g.call("balance_info", f) as Dictionary).get("hirelings", [])
+			if not hireling_rows.is_empty():
+				break
+	for r: Dictionary in hireling_rows:
+		if String(r.get("name", "")).to_lower().contains(follower_kind.to_lower()) and not follower_kind.is_empty():
+			return r
+	return hireling_rows[cls] if cls >= 0 and cls < hireling_rows.size() else {}
 
 
 func _follower_name(kind: String) -> String:
@@ -12762,7 +12941,7 @@ func _arrive_to_use() -> void:
 		if listed.is_empty() and _open_artisan(piece):
 			return  # an artisan (or its station) with no quest talk waiting: its services
 		if not listed.is_empty():
-			talk.call("say", String(listed.pick_random()), walker, player_choice, world_actors, piece)
+			talk.call("say", String(listed.pick_random()), walker, player_choice, world_actors, piece, 0, true)
 		# else what the progress and the conversations heard offer (its list's, talk.offers)
 		elif not talk.call("talk", piece, walker, player_choice, world_actors):
 			_viewer_status("%s has nothing to say" % _creature_name(piece))
@@ -12777,6 +12956,8 @@ func _arrive_to_use() -> void:
 		if not inventory_panel.visible:
 			inventory_panel.call("toggle")
 		return
+	if _gizmo_of(piece) == GIZMO_ACT_TRANSITION:
+		_act_object_used()  # the act change (its use is still told to the quests and the scripts)
 	if piece.get_meta("looted", false) and not _is_door(piece):
 		return  # used once already: no second drop, no second opening
 	for twin in _twins(piece):
@@ -12791,7 +12972,7 @@ func _arrive_to_use() -> void:
 	_change_look(piece, MESSAGE_USED)
 	_open_treasure(piece)
 	_spill(piece)
-	if not _is_door(piece) and _gizmo_of(piece) != GIZMO_IDENTIFY_ALL:
+	if not _is_door(piece) and not (_gizmo_of(piece) in [GIZMO_IDENTIFY_ALL, GIZMO_ACT_TRANSITION]):
 		piece.set_meta("looted", true)  # used up (ours): no second use, the pointer passes over it
 		if not used_things.has(_thing_key(piece)):
 			_mark_used(piece, "opened")
@@ -12884,6 +13065,8 @@ func _mark_used(piece: Node3D, how: String) -> void:
 
 ## On a world built: what was opened stands open (its use animation at its end), what was broken is gone.
 func _restore_used() -> void:
+	if shrines != null:
+		shrines.call("restore", world_actors)  # used shrines and empty wells stay dark
 	if used_things.is_empty():
 		return
 	for piece: Node3D in world_actors:
@@ -13311,26 +13494,83 @@ func _game_quest_mark(piece: Node3D, icon: int) -> Node3D:
 ## A quest step done: its reward (quest_step reward fields, d3sno layouts): the experience and gold of
 ## its tiers at the hero's level (ExperienceTable QuestRewardTier1..7, QuestRewardGoldTier1..6) and,
 ## for reward kind 3, its treasure class dropped beside the hero. Said on the status line.
+## Quest step rewards (D3_opis braki 45): when a quest leaves a step, the step's reward. Main quests
+## (type 0) pay the first-time fields (+0x18..+0x40) the first time a step is rewarded on the current
+## difficulty, then the replay fields (+0x44..+0x6C); every other quest type always the replay fields.
+## The Experience row: min(monster level, hero level). XP = its quest tier column [tier - 1] (tiers
+## 1..7), gold its gold tier column [tier - 1] (1..6); a bounty: its bounty XP / gold column at the
+## bounty's reward tier (0..4) when the tier is above 0, paid only in the bounty's level area or one of
+## its additional ones (or in town through a town portal opened there); a Horadric quest (6) and the
+## other bounty kinds: none. Times 1 + the difficulty's XP bonus and gold find; for a main quest the
+## lower of the current difficulty and the one recorded when it began or reached a selectable step.
+## The item: 1 the first recipe, 2 the hero class's recipe (crafted into the bag), 3 the treasure
+## class's first item, identified, into the bag (spilled at the hero's feet when full; Adventure Mode:
+## every item of it). A step's inverse bonus sets still owed are paid with it. Ours: no rest XP, no
+## Nephalem Valor stack (step flag bit 9), no granted power (+0x70) and no challenge columns (the
+## engine has none of them); the gold the treasure class rolls is not given.
+const QUEST_MAIN := 0
+const QUEST_BOUNTY := 5
+const QUEST_HORADRIC := 6
+const BOUNTY_KINDS := 5             # kill unique, kill boss, event, clear dungeon, camps: the others pay none
+const STEP_SELECTABLE_FLAG := 64     # step flags bit 6
+
+
 func _quest_reward(quest: String, step: int) -> void:
 	var g := _native_game()
 	if g == null or loot == null:
 		return
+	var info: Dictionary = quests.call("info", quest)
 	var st: Dictionary = quests.call("step_info", quest, step)
-	var xp_tier := int(st.get("reward_xp_tier", 0))
-	var gold_tier := int(st.get("reward_gold_tier", 0))
-	var table: Array = loot.get("experience")
-	var row: Dictionary = table[clampi(hero_level - 1, 0, table.size() - 1)] if not table.is_empty() else {}
+	var kind := int(info.get("type", -1))
+	var replay := kind != QUEST_MAIN
+	if not replay:  # the hero's history: this step rewarded on this difficulty before
+		var rewarded: Dictionary = current_hero.get("rewarded", {})
+		var key := "%s|%d|%d" % [quest, step, difficulty]
+		replay = rewarded.has(key)
+		rewarded[key] = true
+		current_hero["rewarded"] = rewarded
+	var pre := "replay_" if replay else "reward_"
+	var xp_tier := int(st.get(pre + "xp_tier", 0))
+	var gold_tier := int(st.get(pre + "gold_tier", 0))
+	var item_kind := int(st.get("replay_kind" if replay else "reward_kind", 0))
+	var treasure := int(st.get(pre + "treasure", -1))
+	var recipes: Array = st.get(pre + "recipes", [])
+	if kind == QUEST_BOUNTY and not _in_bounty_area(info):
+		return  # not where the bounty is: no reward
+	var level := mini(monster_level(), hero_level)
+	var row := _xp_row(level)
 	var xp := 0
 	var coins := 0
-	if xp_tier >= 1 and xp_tier <= 7 and row.has("quest_xp"):
-		xp = int((row["quest_xp"] as PackedInt32Array)[xp_tier - 1])
-	if gold_tier >= 1 and gold_tier <= 6 and row.has("quest_gold"):
-		coins = int((row["quest_gold"] as PackedInt32Array)[gold_tier - 1])
-	if int(st.get("reward_kind", 0)) == 3 and int(st.get("reward_treasure", -1)) > 0 and walker != null:
-		var stem := String(g.call("sno_name", 52, int(st["reward_treasure"])))
+	if kind == QUEST_BOUNTY:
+		var tier := clampi(int(info.get("bounty_reward_tier", 0)), 0, 4)
+		var bounty_kind := int(info.get("bounty_kind", -1))
+		if bounty_kind >= 0 and bounty_kind < BOUNTY_KINDS:
+			if xp_tier > 0 and row.has("bounty_xp"):
+				xp = int((row["bounty_xp"] as PackedInt32Array)[tier])
+			if gold_tier > 0 and row.has("bounty_gold"):
+				coins = int((row["bounty_gold"] as PackedInt32Array)[tier])
+	elif kind != QUEST_HORADRIC:
+		if xp_tier >= 1 and xp_tier <= 7 and row.has("quest_xp"):
+			xp = int((row["quest_xp"] as PackedInt32Array)[xp_tier - 1])
+		if gold_tier >= 1 and gold_tier <= 6 and row.has("quest_gold"):
+			coins = int((row["quest_gold"] as PackedInt32Array)[gold_tier - 1])
+	var hard := _quest_difficulty_row(kind)
+	var xp_scale := 1.0 + maxf(float(hard.get("xp_bonus", 0.0)), 0.0)
+	var gold_scale := 1.0 + maxf(float(hard.get("gold_find", 0.0)), 0.0)
+	xp = int(xp * xp_scale)
+	coins = int(coins * gold_scale)
+	var owed := _inverse_bonus_owed(quest, step, row, xp_scale, gold_scale)  # inverse bonus sets still owed
+	xp += int(owed.x)
+	coins += int(owed.y)
+	if item_kind == 1 or item_kind == 2:
+		var cls := int((loot.get("player") as Dictionary).get("class", 0)) if item_kind == 2 else 0
+		if cls >= 0 and cls < recipes.size():
+			_reward_recipe(g, String(recipes[cls]))
+	elif item_kind == 3 and treasure > 0:
+		var stem := String(g.call("sno_name", 52, treasure))
 		var tc := "TreasureClass" + char(92) + stem + ".trs"
 		if not stem.is_empty() and g.call("has", tc):
-			_drop_treasure(g, tc, walker.position + walker.basis.x.normalized() * 4.0)
+			_reward_treasure(g, tc, level)
 	if xp <= 0 and coins <= 0:
 		return
 	gold += coins
@@ -13342,6 +13582,163 @@ func _quest_reward(quest: String, step: int) -> void:
 	if quest_tracker != null:
 		quest_tracker.call("announce", said)
 	_show_progress()
+
+
+## The Experience table's row of a level (from 1), {} without the table.
+func _xp_row(level: int) -> Dictionary:
+	var table: Array = loot.get("experience") if loot != null else []
+	return table[clampi(level - 1, 0, table.size() - 1)] if not table.is_empty() else {}
+
+
+## The difficulty a quest's reward is scaled by: a main quest's the lower of the current one and the
+## one recorded when the main quest began or reached a selectable step (kept with the hero).
+func _quest_difficulty_row(kind: int) -> Dictionary:
+	if kind != QUEST_MAIN or in_greater_rift() or not current_hero.has("quest_difficulty"):
+		return _difficulty_row()
+	var d := mini(difficulty, int(current_hero["quest_difficulty"]))
+	return handicaps[d] if d >= 0 and d < handicaps.size() else {}
+
+
+## A quest moved on: a main quest that began, or reached a selectable step, records the difficulty.
+func _quest_step_entered(quest: String, step: int, old: int) -> void:
+	if int((quests.call("info", quest) as Dictionary).get("type", -1)) != QUEST_MAIN:
+		return
+	var flags := int((quests.call("step_info", quest, step) as Dictionary).get("flags", 0))
+	if old < 0 or (flags & STEP_SELECTABLE_FLAG) != 0:
+		current_hero["quest_difficulty"] = difficulty
+
+
+## Whether the hero may take a bounty's reward: standing in its level area or one of its additional
+## ones, or in town having opened its town portal in one.
+func _in_bounty_area(info: Dictionary) -> bool:
+	var areas: Array = [String(info.get("level_area", "")).to_lower()]
+	for a: String in info.get("extra_areas", PackedStringArray()):
+		areas.append(a.to_lower())
+	var here := hero_area.to_lower()
+	if here.is_empty() or areas.has(here):  # ours: where no scene names its area, the hero counts as there
+		return true
+	var tp: Dictionary = current_hero.get("town_portal", {})
+	return not tp.is_empty() and String(current_hero.get("world", "")) == String(tp.get("hub", "")) \
+			and areas.has(String(tp.get("area", "")).to_lower())
+
+
+## A recipe's item made for the hero, into the bag (artisan.gd craft, with no cost).
+func _reward_recipe(g: Object, recipe: String) -> void:
+	if recipe.is_empty() or not g.call("has", recipe):
+		return
+	var info: Dictionary = g.call("recipe_info", recipe)
+	var row: Dictionary = (loot.get("by_gbid") as Dictionary).get(int(info.get("item", -1)), {})
+	if row.is_empty():
+		return
+	var fixed: Array = Array(info.get("affixes", [])).filter(func(a: int) -> bool:
+		return (loot.get("affix_by_gbid") as Dictionary).has(a))
+	var families := {}
+	for a: int in fixed:
+		families[int(loot.get("affix_by_gbid")[a]["family"])] = true
+	var extra := int(info.get("random_affixes", 0)) + (randi() % (int(info.get("random_affixes_delta", 0)) + 1))
+	var affixes: Array = fixed + (loot.call("_random_affixes", row, extra, families) if loot.call("wearable", row) else [])
+	var item: Dictionary = loot.call("restore", row, affixes, randi() & 0x7FFFFFFF,
+			int(loot.call("ancient_roll", int(row.get("level", 1)), true)))
+	_reward_item(item)
+
+
+## A treasure class's reward: its first item (Adventure Mode: every item), identified, into the bag.
+func _reward_treasure(g: Object, tc: String, level: int) -> void:
+	var hard := _difficulty_row()
+	loot.set("magic_find", float(hard.get("magic_find", 0.0)) + minf(float(gear_stats().get("magic_find", 0.0)), 3.0))
+	var found: Array = loot.call("roll", tc, level, 0.0)
+	for d: Dictionary in found:
+		if not d.has("item"):
+			continue
+		var item: Dictionary = loot.call("enchant", d["item"], level, int(d.get("quality_class", -1)))
+		_reward_item(item)
+		if not adventure_mode:
+			return
+
+
+func _reward_item(item: Dictionary) -> void:
+	if item.is_empty():
+		return
+	if item.has("unidentified"):
+		item = item.duplicate()
+		item.erase("unidentified")
+	if not add_carried(item):
+		drop_carried(item)  # the bag full: at the hero's feet
+	_status("%s: %s" % [_word("Reward"), _item_name(item)])
+
+
+## A bonus objective set met (quests.gd bonus_completed): a plain or repeatable one pays at once,
+## its tier columns / max(divisor, 1) times 1 + the difficulty's bonuses; an inverse one is lost.
+## Ours: a repeatable set pays once (the game pays each new count), challenge quests' own columns
+## are not used.
+func _bonus_reward(quest: String, step: int, index: int) -> void:
+	var g := _native_game()
+	var sets: Array = (quests.call("step_info", quest, step) as Dictionary).get("bonus_sets", [])
+	if g == null or loot == null or index < 0 or index >= sets.size():
+		return
+	var s: Dictionary = sets[index]
+	if bool(s.get("inverse", false)):
+		return
+	var kind := int((quests.call("info", quest) as Dictionary).get("type", -1))
+	var hard := _quest_difficulty_row(kind)
+	var paid := _bonus_amount(s, _xp_row(mini(monster_level(), hero_level)),
+			1.0 + maxf(float(hard.get("xp_bonus", 0.0)), 0.0), 1.0 + maxf(float(hard.get("gold_find", 0.0)), 0.0))
+	if paid == Vector2i.ZERO:
+		return
+	gold += paid.y
+	_gain_xp(g, paid.x)
+	_status("%s: +%d %s, +%d %s" % [_word("Bonus"), paid.x, _word("Experience"), paid.y, _word("Gold")])
+	_show_progress()
+
+
+## A bonus set's amount: [XP, gold].
+func _bonus_amount(s: Dictionary, row: Dictionary, xp_scale: float, gold_scale: float) -> Vector2i:
+	var divisor := maxi(int(s.get("divisor", 0)), 1)
+	var xp_tier := int(s.get("xp_tier", 0))
+	var gold_tier := int(s.get("gold_tier", 0))
+	var xp := 0
+	var coins := 0
+	if xp_tier >= 1 and xp_tier <= 7 and row.has("quest_xp"):
+		xp = int(float((row["quest_xp"] as PackedInt32Array)[xp_tier - 1]) / divisor * xp_scale)
+	if gold_tier >= 1 and gold_tier <= 6 and row.has("quest_gold"):
+		coins = int(float((row["quest_gold"] as PackedInt32Array)[gold_tier - 1]) / divisor * gold_scale)
+	return Vector2i(xp, coins)
+
+
+## The inverse bonus sets of a step still owed when its reward is paid (their objectives never all
+## happened): [XP, gold].
+func _inverse_bonus_owed(quest: String, step: int, row: Dictionary, xp_scale: float, gold_scale: float) -> Vector2i:
+	var out := Vector2i.ZERO
+	var sets: Array = (quests.call("step_info", quest, step) as Dictionary).get("bonus_sets", [])
+	var progress: Dictionary = quests.get("progress")
+	for bi in sets.size():
+		var s: Dictionary = sets[bi]
+		if bool(s.get("inverse", false)) and not progress.has("%s|%d|b%d|done" % [quest, step, bi]):
+			out += _bonus_amount(s, row, xp_scale, gold_scale)
+	return out
+
+
+## A conversation starts (D3_opis braki 46): it is marked heard now, and its player flag (+0x28) is
+## set (objective 9). The quests' Had Conversation still comes at its end (talk.played).
+func _conversation_begun(c: String) -> void:
+	if quests == null:
+		return
+	(quests.get("heard") as Dictionary)[c] = true
+	var g := _native_game()
+	var flag := String((g.call("conversation_info", c) as Dictionary).get("player_flag", "")) if g != null else ""
+	if not flag.is_empty():
+		(quests.get("flags") as Dictionary)["player:" + flag] = true
+		quests.call("happened", "player_flag", flag)
+
+
+## A conversation with a boss encounter ended: the encounter starts (one at a time, not one won).
+func _conversation_boss(encounter: String) -> void:
+	var g := _native_game()
+	if g == null or walker == null or current_hero.is_empty() or not boss_run.is_empty():
+		return
+	var e: Dictionary = BossLib.named(g, encounter.get_file().get_basename())
+	if not e.is_empty() and not bosses_won.has(String(e["name"])):
+		_boss_begin(e)
 
 
 ## A script's ActorGizmoOperate: the gizmo (Tristram's gate when Rumford calls to open it) is used as

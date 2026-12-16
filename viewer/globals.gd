@@ -60,6 +60,16 @@ const SERVER := {
 	# (whole percents; nTargetedLegendaryDropChanceBase / Increment / IncrementDelta)
 	"targeted_legendary_base": [468, false], "targeted_legendary_increment": [472, false],
 	"targeted_legendary_delta": [476, false],
+	# d3sno x360_struct_fields GlobalServerData (Switch offsets)
+	"callout_delay_after_conversation": [424, false], "act_transition_time": [428, false],
+	"multiplayer_quest_xp_multiplier": [440, true], "hireling_core_attribute_multiplier": [464, true],
+	# Adventure Mode's bounties per act (nOpenWorldBounties...): the total and each kind's minimum and delta
+	"bounties_total_min": [836, false], "bounties_total_delta": [840, false],
+	"bounties_kill_boss_min": [844, false], "bounties_kill_boss_delta": [848, false],
+	"bounties_clear_dungeon_min": [852, false], "bounties_clear_dungeon_delta": [856, false],
+	"bounties_event_min": [860, false], "bounties_event_delta": [864, false],
+	"bounties_kill_unique_min": [868, false], "bounties_kill_unique_delta": [872, false],
+	"bounties_camps_min": [876, false], "bounties_camps_delta": [880, false],
 }
 const ANCIENT_CHANCES := 13  # arAncientLegendaryChance at 764: 2% rising to 10% (by difficulty, our reading)
 

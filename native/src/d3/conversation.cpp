@@ -55,6 +55,12 @@ void read_head(const bin::View &v, Conversation &out) {
 	for (int i = 0; i < 5; i++) {
 		out.npcs[i] = v.i32(RECORD + 0xA8 + 4 * uint64_t(i));
 	}
+	for (uint64_t i = 0; i < 128 && v.data[RECORD + 0x28 + i] != 0; i++) {
+		out.player_flag.push_back(char(v.data[RECORD + 0x28 + i]));
+	}
+	if (v.size >= RECORD + 0x10C) {
+		out.boss_encounter = v.i32(RECORD + 0x108);
+	}
 }
 
 }  // namespace

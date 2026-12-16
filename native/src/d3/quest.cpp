@@ -83,6 +83,11 @@ void read_bonus_sets(const bin::View &file, uint64_t pair_at, std::vector<QuestO
 	for (uint64_t s : records(file, pair_at, BONUS_SET, "bonus sets")) {
 		QuestObjectiveSet set;
 		set.next_step = -1;
+		set.xp_tier = file.i32(s);
+		set.gold_tier = file.i32(s + 4);
+		set.divisor = file.i32(s + 8);
+		set.repeatable = file.i32(s + 0xC) != 0;
+		set.inverse = file.i32(s + 0x10) != 0;
 		read_objectives(file, s + 0x20, set.objectives);
 		out.push_back(std::move(set));
 	}
@@ -135,6 +140,18 @@ bool parse_quest(const uint8_t *data, size_t size, const std::string &build, Que
 		read_failure_sets(v, RECORD + 0x48, out.unassigned_failures);
 		if (v.size >= RECORD + 0xD0) {
 			out.level_area = v.i32(RECORD + 0xCC);
+			for (int k = 0; k < 18; k++) {
+				out.extra_areas[k] = v.i32(RECORD + 0x70 + 4 * uint64_t(k));
+			}
+			out.bounty_act = v.i32(RECORD + 0xC0);
+			out.bounty_kind = v.i32(RECORD + 0xC4);
+			out.bounty_reward_tier = v.i32(RECORD + 0xC8);
+		}
+		if (v.size >= RECORD + 0xE8) {
+			out.bounty_world = v.i32(RECORD + 0xD0);
+			out.bounty_actor = v.i32(RECORD + 0xDC);
+			out.bounty_actor_world = v.i32(RECORD + 0xE0);
+			out.bounty_actor_area = v.i32(RECORD + 0xE4);
 		}
 		for (uint64_t at : records(v, RECORD + 0x58, STEP, "quest steps")) {
 			QuestStep step;
@@ -145,6 +162,17 @@ bool parse_quest(const uint8_t *data, size_t size, const std::string &build, Que
 			step.reward_treasure = v.i32(at + 0x38);
 			step.reward_xp_tier = v.i32(at + 0x3C);
 			step.reward_gold_tier = v.i32(at + 0x40);
+			step.replay_kind = v.i32(at + 0x44);
+			for (int k = 0; k < 7; k++) {
+				step.reward_recipes[k] = v.i32(at + 0x1C + 4 * uint64_t(k));
+				step.replay_recipes[k] = v.i32(at + 0x48 + 4 * uint64_t(k));
+			}
+			step.replay_treasure = v.i32(at + 0x64);
+			step.replay_xp_tier = v.i32(at + 0x68);
+			step.replay_gold_tier = v.i32(at + 0x6C);
+			step.power_granted = v.i32(at + 0x70);
+			step.waypoint_areas[0] = v.i32(at + 0x74);
+			step.waypoint_areas[1] = v.i32(at + 0x78);
 			read_sets(v, at + 0x88, step.sets);
 			read_bonus_sets(v, at + 0x98, step.bonus_sets);
 			read_failure_sets(v, at + 0xA8, step.failures);

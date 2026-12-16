@@ -1131,33 +1131,70 @@ func _hero_film(base: String) -> String:
 	return base
 
 
-## The films of a world shown (braki 81): after a campaign act change (_change_act: act_films_due) the
-## new act's film (ACT_FILMS; none for Act I) and then its first interstitial, forced, on every act
-## change; else the act's first interstitial the first time the hero reaches the act. None in the
-## adventure mode; none with the cutscenes disabled (_films_on). A new hero's first film is that
-## interstitial (the game's intro plays on the main screen, _attract_tick).
+## The films of a world shown (braki 81, 82): after a campaign act change (_change_act: act_films_due)
+## the new act's film (ACT_FILMS; none for Act I) and then its first interstitial, forced, on every act
+## change; else the act's first interstitial when the hero enters the act for the first time (its
+## "entered" flag, acts_entered: heroes.gd ACT_ENTERED, saved with the hero). None in the adventure
+## mode (its flags left as they are: ours); none with the cutscenes disabled (_films_on), the flags set
+## all the same. A new hero's first film is that interstitial (the game's intro plays on the main
+## screen, _attract_tick).
 func _act_films(_g: Object, world: String) -> void:
 	var due := act_films_due
 	act_films_due = 0
 	if current_hero.is_empty() or adventure_mode:
 		return
 	var act := _act_of_world(world)
+	var entered := int(current_hero.get("acts_entered", 0))
 	var films: Array = []
 	if due > 0:
 		films.append_array(ACT_FILMS.get(due, []))
-		films.append(_hero_film("Interstitial_Act%d_00" % due))
-		current_hero["act_reached"] = maxi(due, int(current_hero.get("act_reached", 0)))
+		films.append(_interstitial(due, 0))
+		entered |= HeroesLib.act_entered(due)
 	else:
-		var reached := int(current_hero.get("act_reached", 0))
-		if reached == 0 and bool(current_hero.get("started", false)):
-			current_hero["act_reached"] = act  # a hero saved before the films: none played
+		var bit := HeroesLib.act_entered(act)
+		if (entered & bit) != 0:
 			return
-		if act <= reached:
+		if entered == 0 and bool(current_hero.get("started", false)):
+			current_hero["acts_entered"] = bit  # a hero saved before the films: none played
 			return
-		current_hero["act_reached"] = act
-		films.append(_hero_film("Interstitial_Act%d_00" % act))
+		entered |= bit
+		films.append(_interstitial(act, 0))
+	current_hero["acts_entered"] = entered
 	if _films_on():
 		cutscene.call("play", films)
+
+
+## An act's interstitial `n` for this hero (braki 82): [film, audio track, subtitles] (cutscene.gd play).
+## Act I's first: the class-and-sex film (Interstitial_Act1_00_<word>_<M|F>), track 0, its own
+## subtitles. Act V's fourth (index 3): the one film, track 0 for a man, 1 for a woman, subtitles
+## <film>_M / _F. Crusader and Necromancer: their own film <film>_Crusader / _Necromancer, track 0 or 1
+## by sex, subtitles <that film>_M / _F. The five first classes: the shared film with one voice per
+## class and sex (VOICE_TRACKS, + 1 for a woman), subtitles <film>_<VOICE_WORDS word>_<M|F>. A film the
+## game lacks: the shared one, track 0, its own subtitles (ours).
+const VOICE_TRACKS := {"Barb": 0, "DHunter": 2, "Monk": 4, "WitchDoc": 6, "Wiz": 8}
+const VOICE_WORDS := {"Barb": "Barb", "DHunter": "DHunter", "Monk": "Monk", "WitchDoc": "WitchDoctor", "Wiz": "Wiz"}
+func _interstitial(act: int, n: int) -> Array:
+	var base := "Interstitial_Act%d_%02d" % [act, n]
+	var who := _film_hero()
+	var word := String(who[0])
+	var sex := String(who[1])
+	var woman := 1 if sex == "F" else 0
+	if act == 1 and n == 0:
+		# the class's word in these names: the engine's (WitchDoc) or the subtitles' (WitchDoctor)
+		for film: String in [base + "_" + word + "_" + sex, base + "_" + String(VOICE_WORDS.get(word, word)) + "_" + sex]:
+			if cutscene != null and bool(cutscene.call("has", film)):
+				return [film, 0, film]
+		return [base, 0, base]
+	if act == 5 and n == 3:
+		return [base, woman, base + "_" + sex]
+	if word in ["Crusader", "Necromancer"]:
+		var own := base + "_" + word
+		if cutscene != null and bool(cutscene.call("has", own)):
+			return [own, woman, own + "_" + sex]
+		return [base, 0, base]
+	if VOICE_TRACKS.has(word):
+		return [base, int(VOICE_TRACKS[word]) + woman, base + "_" + String(VOICE_WORDS[word]) + "_" + sex]
+	return [base, 0, base]
 
 
 ## Whether films play: a film player, a window, and the cutscenes not disabled in the options.
@@ -1210,12 +1247,12 @@ func _maybe_outro(conversation: String) -> void:
 		cutscene.call("play", [_hero_film("Cinematic_7_Outro")])
 
 
-## PlayCutsceneForPlayer (the game's scripts): the act's interstitial number `n`.
+## PlayCutsceneForPlayer (the game's scripts): the interstitial number `n` of the game's current act
+## (_hero_act), this hero's voice and subtitles (_interstitial).
 func play_interstitial(n: int) -> void:
 	if not _films_on() or adventure_mode:
 		return
-	var act := _act_of_world(String(current_hero.get("world", "")))
-	cutscene.call("play", [_hero_film("Interstitial_Act%d_%02d" % [act, n])])
+	cutscene.call("play", [_interstitial(_hero_act() + 1, n)])
 
 
 ## Adds `node` under `parent` with a readable name: its own, or a number after it when a sibling has it

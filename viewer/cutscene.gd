@@ -17,8 +17,11 @@ const BACKDROP_FILE := "user://backdrop.ogv"
 const LISTED := ["Cinematic_1_Intro", "Cinematic_2_DOC", "Cinematic_3_BlackSoulstone", "Cinematic_4_HeavensGate",
 		"Cinematic_5_Outro", "Cinematic_6_Intro", "Cinematic_6_Intro_nl"]
 
+## An interstitial fades in over this many seconds (ours).
+const FADE_IN := 1.0
+
 var main: Node = null          # main.gd: the game folder it reads
-var queue: Array = []          # film names still to play
+var queue: Array = []          # [film name, audio track, subtitles' name] still to play
 var playing := ""
 var lines: Array = []          # [[from, to, text]] of the film playing
 var player: VideoStreamPlayer
@@ -69,11 +72,14 @@ func has(name: String) -> bool:
 	return g != null and g.call("has", FOLDER + name + ".ogv")
 
 
-## Plays the films in turn (the ones the game lacks are left out).
+## Plays the films in turn (the ones the game lacks are left out): each a film's name (its first audio
+## track, its own subtitles), or [name, audio track, subtitles' name] (an interstitial's voice and its
+## subtitles, main.gd _interstitial).
 func play(names: Array) -> void:
 	for n: Variant in names:
-		if has(String(n)):
-			queue.append(String(n))
+		var entry: Array = n if n is Array else [String(n), 0, String(n)]
+		if has(String(entry[0])):
+			queue.append(entry)
 	if playing.is_empty():
 		_next()
 
@@ -88,7 +94,8 @@ func _next() -> void:
 	if queue.is_empty():
 		_end()
 		return
-	playing = String(queue.pop_front())
+	var entry: Array = queue.pop_front()
+	playing = String(entry[0])
 	var bytes: PackedByteArray = _game().call("read", FOLDER + playing + ".ogv")
 	var f := FileAccess.open(FILE, FileAccess.WRITE)
 	if f == null or bytes.is_empty():
@@ -96,10 +103,17 @@ func _next() -> void:
 		return
 	f.store_buffer(bytes)
 	f.close()
-	lines = _subtitles(FOLDER + playing + ".sbt")
+	lines = _subtitles(FOLDER + String(entry[2]) + ".sbt")
+	if lines.is_empty() and String(entry[2]) != playing:  # without the voice's own: the film's (ours)
+		lines = _subtitles(FOLDER + playing + ".sbt")
 	var stream := VideoStreamTheora.new()
 	stream.file = FILE
 	player.stream = stream
+	player.audio_track = int(entry[1])  # the Vorbis stream of the voice (an interstitial's class and sex)
+	player.modulate = Color.WHITE
+	if playing.begins_with("Interstitial_"):  # interstitials fade in
+		player.modulate = Color(1, 1, 1, 0)
+		create_tween().tween_property(player, "modulate:a", 1.0, FADE_IN)
 	visible = true
 	player.visible = true
 	if list_panel != null:

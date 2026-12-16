@@ -3176,20 +3176,24 @@ func _step_bar(delta: float) -> void:
 	var gear := gear_stats()
 	var top := _resource_top() + float(gear.get("resource_max", 0.0))  # paragon, sets
 	var fighting := now - last_hurt < REGEN_AFTER or now - last_cast < REGEN_AFTER
-	if hero_stats.has("resource_regen"):
-		# the class's regeneration a second (HeroData; below 0 the resource ebbs), out of combat its
-		# share of the maximum a second besides; life: its regeneration always, out of combat its share
-		resource = clampf(resource + float(hero_stats["resource_regen"]) * delta, 0.0, top)
+	# the class's regeneration a second (HeroData; below 0 the resource ebbs), out of combat its share
+	# of the maximum a second besides; life: its regeneration always, out of combat its share. Where
+	# the row gives none (or there is no row), our own refill: REFILL of the maximum for a resource
+	# that refills by itself, LIFE_REGEN of life after REGEN_AFTER seconds unhurt
+	var regen := float(hero_stats.get("resource_regen", 0.0))
+	var ooc_resource := float(hero_stats.get("ooc_resource", 0.0))
+	if regen != 0.0 or ooc_resource > 0.0:
+		resource = clampf(resource + regen * delta, 0.0, top)
 		if not fighting:
-			resource = minf(top, resource + top * float(hero_stats.get("ooc_resource", 0.0)) * delta)
-		if not hero_dead:
-			heal_hero(float(hero_stats.get("base_life_regen", 0.0)) * delta)
-			if not fighting:
-				heal_hero(life_max * float(hero_stats.get("ooc_life", 0.0)) * delta)
-	else:  # without the class's row: our own refill
-		if not resource_spec[3]:  # Fury and Wrath, once gained, stay until a skill spends them
-			resource = minf(top, resource + REFILL * top * delta)
-		if not hero_dead and now - last_hurt > REGEN_AFTER:
+			resource = minf(top, resource + top * ooc_resource * delta)
+	elif not resource_spec[3]:  # Fury, Wrath and Spirit, once gained, stay until a skill spends them
+		resource = minf(top, resource + REFILL * top * delta)
+	var ooc_life := float(hero_stats.get("ooc_life", 0.0))
+	if not hero_dead:
+		heal_hero(float(hero_stats.get("base_life_regen", 0.0)) * delta)
+		if ooc_life > 0.0 and not fighting:
+			heal_hero(life_max * ooc_life * delta)
+		elif ooc_life <= 0.0 and now - last_hurt > REGEN_AFTER:
 			heal_hero(LIFE_REGEN * life_max * delta)
 	resource = minf(top, resource + float(gear.get("resource_regen", 0.0)) * delta)  # sets
 	if not hero_dead:

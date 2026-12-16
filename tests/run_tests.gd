@@ -601,6 +601,11 @@ func _level_area_checks() -> void:
 	check(DC.matches("Skeleton_A", "skel") and DC.matches("Skeleton_A", "*_a") and not DC.matches("Zombie", "skel")
 			and DC.complete("spa") == "spawn " and DC.complete("s") == "s" and DC.complete("q") == "quest " and DC.complete("quest x") == "quest x",
 			"dev console: names by part or wildcard; a command's name completed when only one begins so")
+	var STASH := load("res://viewer/stash.gd")
+	check(STASH.slots_after(20) == 40 and STASH.slots_after(300) == 320 and STASH.slots_after(320) == 350
+			and STASH.purchase_cost(20) == STASH.SLOTS_COST and STASH.purchase_cost(60) == STASH.TAB_COSTS[0]
+			and STASH.purchase_cost(99) == STASH.TAB_COSTS[0] and STASH.purchase_cost(100) == STASH.TAB_COSTS[1]
+			and STASH.purchase_cost(340) == STASH.TAB_COSTS[4], "stash: 20 cells a purchase up to 350, the price by the cells owned")
 	var ART := load("res://viewer/artisan.gd")
 	check(is_equal_approx(ART.use_count_scalar([[1, 1.0], [3, 2.0], [5, 4.0]], 0), 1.0)
 			and is_equal_approx(ART.use_count_scalar([[1, 1.0], [3, 2.0], [5, 4.0]], 2), 1.5)

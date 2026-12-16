@@ -7221,6 +7221,7 @@ func _open_helpers() -> void:
 var indexer: Object = null
 var indexer_thread: Thread = null
 var indexer_dir := ""
+var indexer_quests := {}  # quest path -> quest_info, read by the indexer's thread for quests.gd
 
 
 func _start_indexer() -> void:
@@ -7231,10 +7232,15 @@ func _start_indexer() -> void:
 	var dir := indexer_dir
 	var h: Object = ClassDB.instantiate("D3Game")
 	indexer = h
+	indexer_quests = {}
+	var read := indexer_quests
 	indexer_thread = Thread.new()
 	indexer_thread.start(func() -> void:
 		if h.call("open", dir):
-			h.call("build_conversation_index"))
+			h.call("build_conversation_index")
+			# every quest's info too (quests.gd reads them all at its setup, the first world's loading)
+			for q: Variant in h.call("list", "Quest" + char(92) + "*"):
+				read[String(q)] = h.call("quest_info", String(q)))
 
 
 ## The indexer's thread done and the indexer let go.
@@ -7256,6 +7262,9 @@ func _take_conversation_index(g: Object) -> void:
 	var built := indexer
 	_join_indexer()
 	g.call("adopt_conversation_index", built)
+	if quests != null and (quests.get("infos") as Dictionary).is_empty():
+		quests.set("infos", indexer_quests)
+	indexer_quests = {}
 
 
 ## The opening threads done (all of them when `wait`, else those finished).

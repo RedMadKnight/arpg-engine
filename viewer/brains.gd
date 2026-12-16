@@ -19,8 +19,9 @@ extends RefCounted
 ##   foe, here the hero; type 6 (corpses for the zombies) and the rest find nothing here;
 ## - a condition we do not know holds no more: the entries that need it are not taken.
 ## The entry taken: among those whose conditions hold and whose cool-down has passed, the highest
-## priority, ties chosen at random by weight. What its power does (`kind_of`) goes by the power's
-## name: our own reading too.
+## priority, ties chosen at random by weight. What its power does goes by the power's Brain Action
+## Type (`act_of`); how an ordinary power is cast (a blow, a shot, a summoning) by its name too
+## (`kind_of`, our reading).
 
 const FOE_TARGETS := [0, 3, 5, 17, 18, 32]
 const SLOTS := 8
@@ -32,6 +33,25 @@ const TAG_USES_WARMUP := 0x5039e       # Uses Attack Warmup Time (default 1)
 const TAG_IS_OFFENSIVE := 0x500a0      # IsOffensive (default 0)
 const TAG_CLOSING_COOLDOWN := 0x503b8  # Causes Closing Cooldown (default 0)
 const TAG_FORMULA := 4                 # a tag record's type when it holds a formula
+const TAG_BRAIN_ACTION := 0x50400      # Brain Action Type (default -1: an ordinary power)
+const TAG_ACTION_MIN := 0x51440        # AI Action Duration Min (seconds, default 1)
+const TAG_ACTION_DELTA := 0x51450      # AI Action Duration Delta (default 0)
+const TAG_NEARBY_MIN := 0x51280        # Run Nearby Distance Min (default 10)
+const TAG_NEARBY_DELTA := 0x51290      # Run Nearby Distance Delta (default 0)
+const TAG_FOLLOW_STOP := 0x88000       # Follow Stop Distance (default 9)
+const TAG_FOLLOW_START := 0x89000      # Follow Start Distance (default 15)
+const TAG_IN_FRONT := 0x8a000          # Run In Front Distance (default 3)
+const TAG_PROJECTILE := 0x40100        # Projectile Actor
+
+## What a power with a Brain Action Type makes the monster do (it is never cast): 0 wander, 1 idle
+## (turned to its target if it has one), 2 strafe (idles in this build), 3 circle the target, 4 run
+## away from it, 5 close on it, 6 run to a spot near it, 7 wander (run), 8 circle it facing it,
+## 9 and 19 follow it, 10 run in front of it, 11 and 12 a scripted path (not read here: it idles),
+## 13 orbit (as 3), 14 stand looking at it, 15 return to its guard object (its home here), 16 wander
+## (town walk), 17 back away facing it, 18 a minion's wander (about its home here).
+const ACTIONS := {0: "wander", 1: "idle", 2: "idle", 3: "circle", 4: "away", 5: "close", 6: "nearby",
+		7: "wander", 8: "strafe", 9: "follow", 10: "in_front", 11: "idle", 12: "idle", 13: "circle",
+		14: "idle", 15: "home", 16: "wander", 17: "backpedal", 18: "wander", 19: "follow"}
 
 
 ## A power's tag: its General (else Contact0) record, a formula evaluated at `level`; `fallback`
@@ -51,7 +71,10 @@ static func power_tag(g: Object, power: String, tag: int, fallback: float, level
 
 ## What a monster's use of a power goes by, read once per power (its formulas at `level`, the first
 ## level asked for: ours): "radius" its Attack Radius, "warmup" whether a warm-up comes before it,
-## "offensive" whether it starts the attack cooldown, "closing" whether it causes the closing cooldown.
+## "offensive" whether it starts the attack cooldown, "closing" whether it causes the closing cooldown;
+## "action" its Brain Action Type, "duration" and "duration_delta" how long such an action lasts at
+## least and more at random (seconds), "nearby" and "nearby_delta", "follow_stop", "follow_start",
+## "in_front" its distances (game units), "shot" whether it has a Projectile Actor.
 static var power_specs := {}
 static func power_spec(g: Object, power: String, level := 1) -> Dictionary:
 	if not power_specs.has(power):
@@ -60,8 +83,35 @@ static func power_spec(g: Object, power: String, level := 1) -> Dictionary:
 			"warmup": power_tag(g, power, TAG_USES_WARMUP, 1.0) != 0.0,
 			"offensive": power_tag(g, power, TAG_IS_OFFENSIVE, 0.0) != 0.0,
 			"closing": power_tag(g, power, TAG_CLOSING_COOLDOWN, 0.0) != 0.0,
+			"action": int(power_tag(g, power, TAG_BRAIN_ACTION, -1.0)),
+			"duration": power_tag(g, power, TAG_ACTION_MIN, 1.0, level),
+			"duration_delta": power_tag(g, power, TAG_ACTION_DELTA, 0.0, level),
+			"nearby": power_tag(g, power, TAG_NEARBY_MIN, 10.0, level),
+			"nearby_delta": power_tag(g, power, TAG_NEARBY_DELTA, 0.0, level),
+			"follow_stop": power_tag(g, power, TAG_FOLLOW_STOP, 9.0, level),
+			"follow_start": power_tag(g, power, TAG_FOLLOW_START, 15.0, level),
+			"in_front": power_tag(g, power, TAG_IN_FRONT, 3.0, level),
+			"shot": power_tag(g, power, TAG_PROJECTILE, -1.0) > 0.0,
 		}
 	return power_specs[power]
+
+
+## What an entry's power makes the monster do: by its Brain Action Type (ACTIONS) when it has one;
+## an ordinary power is cast: "ranged" when it has a Projectile Actor, else by its name (kind_of:
+## a summoning, a treasure goblin's portal or cry, a buff on itself, a blow). "" for no power.
+static func act_of(g: Object, power: String) -> String:
+	if power.is_empty():
+		return ""
+	var spec := power_spec(g, power)
+	var action := int(spec["action"])
+	if action >= 0:
+		return String(ACTIONS.get(action, "idle"))
+	var kind := kind_of(power)
+	if kind in ["wander", "close", "away", "circle"]:
+		kind = "attack"  # an ordinary power is cast, whatever its name
+	if kind == "attack" and spec["shot"]:
+		kind = "ranged"
+	return kind
 
 var g: Object
 var states := {}   # AIState path -> its first decision list

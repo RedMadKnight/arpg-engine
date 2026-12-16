@@ -11435,7 +11435,7 @@ func _step_wanderers(delta: float) -> void:
 		if _step_brain(w, piece, player, delta):
 			continue
 		if _hunts(w, piece):
-			_step_hunter(w, piece, player, delta)
+			_step_skills(w, piece, player, delta)
 			continue
 		if w.has("scared"):  # a critter running from the hero (_scare), then calming down
 			if not path.is_empty():
@@ -11716,11 +11716,10 @@ func _brain_slots(piece: Node3D) -> Array:
 	return monster_brains[actor]
 
 
-## A monster's skills (its .mon's list: the power, its reach, weight and timer) that are blows: an
-## attack, a shot or a summoning (brains.gd kind_of), read once per actor.
+## A monster's skills (its .mon's list: the power, its use range min and max, weight and timer), those
+## with a weight above 0 that are cast (brains.gd act_of: an attack, a shot or a summoning), read once
+## per actor. Only a monster with no brain uses them; a brain's powers are its states' entries'.
 var monster_skills := {}
-const SKILL_CHANCE := 0.5   # a think's chance to use a ready skill when the brain only moves (ours)
-const SKILL_EVERY := 3.0    # seconds a skill with no timer of its own waits between uses (ours)
 
 
 func _monster_skills(piece: Node3D) -> Array:
@@ -11731,48 +11730,81 @@ func _monster_skills(piece: Node3D) -> Array:
 		var mon := String((g.call("actor_info", actor) as Dictionary).get("monster", "")) if g != null else ""
 		if not mon.is_empty() and g.call("has", mon):
 			for k: Dictionary in (g.call("monster_info", mon) as Dictionary).get("skills", []):
-				var kind := BrainsLib.kind_of(String(k["power"]))
-				if kind in ["attack", "ranged", "summon"] and (int(k["weight"]) > 0 or float(k["timer"]) > 0.0) \
-						and not String(k["power"]).get_file().to_lower().begins_with("ai_"):
+				var kind := BrainsLib.act_of(g, String(k["power"]))
+				if kind in ["attack", "ranged", "summon"] and int(k["weight"]) > 0:
 					out.append({"power": String(k["power"]), "kind": kind, "min": float(k["range_min"]),
-							"max": float(k["range_max"]), "weight": maxi(int(k["weight"]), 10), "timer": float(k["timer"])})
+							"max": float(k["range_max"]), "weight": int(k["weight"])})
 		monster_skills[actor] = out
 	return monster_skills[actor]
 
 
-## A skill of the monster's in reach and off its timer, by weight; {} none (or not this think).
-func _pick_skill(w: Dictionary, piece: Node3D, distance: float, now: float) -> Dictionary:
-	var skills := _monster_skills(piece)
-	if skills.is_empty() or randf() >= SKILL_CHANCE:
-		return {}
-	var ready: Dictionary = w.get("skill_ready", {})
+## The skill a brainless monster uses next: by weight among those whose use range (when its min or
+## max is not 0) holds the hero's distance, [min, max); none in range: by weight among all, closing in
+## to it (ours). {} when it has none (its plain attack then).
+func _pick_skill(w: Dictionary, piece: Node3D, distance: float) -> Dictionary:
 	var options: Array = []
-	var total := 0
-	for k: Dictionary in skills:
-		var reach := float(k["max"]) if float(k["max"]) > 0.0 else MONSTER_REACH * maxf(1.0, float(w["scale"]))
-		if distance < float(k["min"]) or distance > maxf(reach, MONSTER_REACH) or now < float(ready.get(k["power"], 0.0)):
+	var all: Array = []
+	for k: Dictionary in _monster_skills(piece):
+		if k["kind"] == "summon" and w.get("summons_spent", false):
 			continue
-		options.append(k)
-		total += int(k["weight"])
+		all.append(k)
+		if (float(k["min"]) == 0.0 and float(k["max"]) == 0.0) \
+				or (distance >= float(k["min"]) and distance < float(k["max"])):
+			options.append(k)
 	if options.is_empty():
+		options = all
+	var total := 0
+	for k: Dictionary in options:
+		total += int(k["weight"])
+	if total <= 0:
 		return {}
 	var roll := randi() % total
 	for k: Dictionary in options:
 		roll -= int(k["weight"])
 		if roll < 0:
-			ready[k["power"]] = now + (float(k["timer"]) if float(k["timer"]) > 0.0 else SKILL_EVERY)
-			w["skill_ready"] = ready
 			return k
 	return {}
 
 
-## A foe moved by its brain (brains.gd): every half second (or when its last act ends) it takes an
-## entry of its state, switches state when the entry says so, and does what the entry's power is:
-## attack (in reach, else go to the hero), shoot from afar, go to the hero, wander about home, back
-## away, circle the hero, or stand. Its target is the hero, taken and lost by the monster's own idle
-## and combat radii (`_hunts`). False when the piece has no brain (the older behaviour then).
-const BRAIN_THINK := 0.5   # seconds between choices (ours)
-const RANGED_REACH := 45.0  # game units a shooting foe shoots from (ours)
+## A hunting monster with no brain: it takes a skill of its .mon (_pick_skill) and uses it once
+## (_step_hunter, _brain_summon), then takes one again.
+func _step_skills(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float) -> void:
+	var to_hero := walker.position - piece.position
+	if not w.has("skill_taken"):
+		var k := _pick_skill(w, piece, Vector2(to_hero.x, to_hero.y).length())
+		w["skill_taken"] = true
+		w["power"] = String(k.get("power", ""))
+		w["act"] = String(k.get("kind", "attack"))
+	if String(w["act"]) == "summon":
+		var before := int(w.get("summon_total", 0))
+		_brain_summon(w, piece, player, to_hero)
+		if int(w.get("summon_total", 0)) == before:
+			w["summons_spent"] = true  # no more to bring
+		w.erase("skill_taken")
+		return
+	_step_hunter(w, piece, player, delta)
+
+
+## A foe moved by its brain (brains.gd). At each think it takes an entry of its state and switches
+## state when the entry says so; the entry's power is what it does next (brains.gd act_of):
+## - a power with a Brain Action Type is an AI action, never cast: wander about home, stand (turned
+##   to the hero), circle the hero (a way taken once at random; "strafe": facing it), run away from it
+##   (to about AWAY_DISTANCE from it; "backpedal": facing it), close on it, run to a spot near it (Run
+##   Nearby Distance Min + random up to its Delta), follow it (Follow Stop and Start Distance), run in
+##   front of it (Run In Front Distance), go home; the next think comes after the think interval
+##   (THINK_TICKS + random up to THINK_TICKS_DELTA) and the action's duration (AI Action Duration Min
+##   + random up to its Delta, seconds);
+## - an ordinary power is cast (_step_hunter: closing to its reach; a summoning, _brain_summon); the
+##   next think comes after its use (_cast_done), or POWER_HOLD seconds if it was not used (ours).
+## Its target is the hero, taken and lost by the monster's own idle and combat radii (`_hunts`).
+## False when the piece has no brain (the older behaviour then).
+const THINK_TICKS := 30.0
+const THINK_TICKS_DELTA := 20.0
+const AWAY_DISTANCE := 25.0
+const CIRCLE_STEP := 0.8    # radians round the hero a circling step goes (ours)
+const POWER_HOLD := 4.0     # seconds (ours)
+const RANGED_REACH := 45.0  # game units a shooting foe shoots from when its power has no Attack Radius (ours)
+const MOVE_ACTS := ["close", "away", "circle", "strafe", "backpedal", "nearby", "follow", "in_front"]
 func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float) -> bool:
 	if not w.has("brain_slots"):
 		var slots := _brain_slots(piece)
@@ -11794,7 +11826,7 @@ func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: f
 	var distance := Vector2(to_hero.x, to_hero.y).length()
 	w["think"] = float(w.get("think", 0.0)) - delta
 	if w["think"] <= 0.0 or not w.has("act"):
-		w["think"] = BRAIN_THINK
+		w["think"] = (THINK_TICKS + randf() * THINK_TICKS_DELTA) / 60.0
 		var top: float = _life_top(piece)
 		var there := walker != null and not hero_dead and absf(to_hero.z) <= 8.0
 		var seen := {"has_target": has, "hero_there": there, "distance": distance,
@@ -11808,26 +11840,28 @@ func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: f
 			has = true
 			w["seen_at"] = now
 		if not e.is_empty():
-			var kind := BrainsLib.kind_of(String(e["power"]))
+			var g := _native_game()
+			var power := String(e["power"])
+			var kind := BrainsLib.act_of(g, power)
 			if kind != "":
-				if kind != String(w.get("act", "")):
-					w["path"] = PackedVector3Array()
+				w["path"] = PackedVector3Array()
 				w["act"] = kind
-				if kind in ["attack", "ranged"]:
-					w["power"] = String(e["power"])  # its looks: projectile, impact (_power_looks)
+				w["moved"] = false
+				w["power"] = power
+				if kind in ["circle", "strafe"]:
+					w["circle_way"] = 1.0 if randf() < 0.5 else -1.0
 				if kind == "alert":
-					w["alert_power"] = String(e["power"])
+					w["alert_power"] = power
+				var spec := BrainsLib.power_spec(g, power)
+				if int(spec["action"]) >= 0:  # an AI action lasts its duration
+					w["think"] = float(w["think"]) + float(spec["duration"]) + randf() * float(spec["duration_delta"])
+				elif kind in ["attack", "ranged"]:
+					w["think"] = POWER_HOLD
 			var to := int(e["state_switch"])
 			if to >= 0 and to < slots.size() and not String(slots[to]).is_empty() and to != int(w["brain_slot"]):
 				brains.call("enter", w, to, now)
 		elif not w.has("act"):
 			w["act"] = "idle"
-		if has and _foe(piece) and String(w.get("act", "idle")) in ["close", "away", "circle", "idle"]:
-			var skill := _pick_skill(w, piece, distance, now)
-			if not skill.is_empty():  # its moves the brain's, its blows its skills' (Maghda's bolts)
-				w["act"] = skill["kind"]
-				w["power"] = skill["power"]
-				w["path"] = PackedVector3Array()
 	var act := String(w.get("act", "idle"))
 	if float(piece.get_meta("feared_until", -INF)) > now and has:  # afraid: it runs from the hero
 		act = "away"
@@ -11840,46 +11874,106 @@ func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: f
 		act = "away" if act in ["attack", "close", "ranged", "portal"] else act  # it never fights
 		if now - float(w.get("hunt_since", now)) > ESCAPE_AFTER or w.has("portal"):
 			act = "portal"
-	if (act in ["attack", "close", "ranged", "away", "circle", "summon", "portal"]) and not has:
+	if (act in MOVE_ACTS or act in ["attack", "ranged", "summon", "portal"]) and not has:
 		act = "idle"
 	match act:
-		"attack":
+		"attack", "ranged":
 			_step_hunter(w, piece, player, delta)
 		"close":
-			if distance > MONSTER_REACH * maxf(1.0, float(w["scale"])):
-				_step_hunter(w, piece, player, delta)
+			_go_near_hero(w, piece, player, delta, _attack_reach(piece, "", false))
+		"follow":  # on past Follow Start Distance, until within Follow Stop Distance
+			var spec := _power_spec(String(w.get("power", "")))
+			if distance > float(spec["follow_start"]):
+				w["following"] = true
+			if w.get("following", false) and distance > float(spec["follow_stop"]):
+				_go_near_hero(w, piece, player, delta, float(spec["follow_stop"]))
 			else:
-				_face(w, piece, to_hero)
-		"ranged":
-			_step_hunter(w, piece, player, delta)
-		"away", "circle":
-			if (w["path"] as PackedVector3Array).is_empty():
-				var from := Vector2(-to_hero.x, -to_hero.y).normalized()  # from the hero to the monster
-				var spot := walker.position + Vector3(from.x, from.y, 0) * maxf(distance, 10.0) * 1.6
-				if act == "circle":  # a step round the hero, either way
-					var round := from.rotated(0.8 if randf() < 0.5 else -0.8)
-					spot = walker.position + Vector3(round.x, round.y, 0) * maxf(distance, MONSTER_REACH)
+				w["following"] = false
+				_stand(w, piece, player, to_hero)
+		"away", "backpedal", "circle", "strafe", "nearby", "in_front":
+			if not w.get("moved", false):
+				w["moved"] = true
+				var spot := _brain_spot(w, act, to_hero, distance)
 				var path := walk_map.find_path(piece.position, spot) if walk_map != null else PackedVector3Array()
 				if path.size() > 1:
 					path.remove_at(0)
 					w["path"] = path
 					player.play(&"walk", BLEND_TIME)
-				else:
-					w["act"] = "idle"
-			_advance(w, piece, player, _move_speed(player, WANDER_SPEED) * float(w["scale"]) * delta)
+			if (w["path"] as PackedVector3Array).is_empty():
+				_stand(w, piece, player, to_hero)
+			else:
+				var pace := CHASE if act in ["away", "nearby", "in_front"] else 1.0  # a run (ours: CHASE)
+				_advance(w, piece, player, _move_speed(player, WANDER_SPEED) * float(w["scale"]) * pace * delta)
+				if act in ["backpedal", "strafe"]:
+					_turn_to(piece, atan2(to_hero.y, to_hero.x))  # it keeps facing the hero
 		"summon":
 			_brain_summon(w, piece, player, to_hero)
 		"portal":
 			_escape(w, piece, player, delta)
 		"wander":
 			_wander(w, piece, player, delta)
-		_:
+		"home":
+			if not w.get("moved", false):
+				w["moved"] = true
+				var path := walk_map.find_path(piece.position, w["home"]) if walk_map != null else PackedVector3Array()
+				if path.size() > 1:
+					path.remove_at(0)
+					w["path"] = path
+					player.play(&"walk", BLEND_TIME)
 			if not (w["path"] as PackedVector3Array).is_empty():
-				w["path"] = PackedVector3Array()
-				player.play(&"idle", BLEND_TIME)
-			if has:
-				_face(w, piece, to_hero)
+				_advance(w, piece, player, _move_speed(player, WANDER_SPEED) * float(w["scale"]) * delta)
+		_:
+			_stand(w, piece, player, to_hero if has else Vector3.ZERO)
 	return true
+
+
+## A brain's monster stands, turned to `to` (not when zero).
+func _stand(w: Dictionary, piece: Node3D, player: AnimationPlayer, to: Vector3) -> void:
+	if not (w["path"] as PackedVector3Array).is_empty():
+		w["path"] = PackedVector3Array()
+		player.play(&"idle", BLEND_TIME)
+	if not to.is_zero_approx():
+		_face(w, piece, to)
+
+
+## A brain's monster walks after the hero until within `stop` (its path found again every half
+## second), then stands turned to it.
+func _go_near_hero(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float, stop: float) -> void:
+	var to_hero := walker.position - piece.position
+	if Vector2(to_hero.x, to_hero.y).length() <= stop:
+		_stand(w, piece, player, to_hero)
+		return
+	w["repath"] = float(w.get("repath", 0.0)) - delta
+	if w["repath"] <= 0.0:
+		w["repath"] = 0.5
+		var path := walk_map.find_path(piece.position, walker.position) if walk_map != null else PackedVector3Array()
+		if path.size() > 0:
+			path.remove_at(0)
+		w["path"] = path
+		if path.is_empty():
+			return
+		if player.current_animation != &"walk":
+			player.play(&"walk", BLEND_TIME)
+	_advance(w, piece, player, _move_speed(player, WANDER_SPEED) * float(w["scale"]) * CHASE * delta)
+
+
+## Where a brain's move goes, by its act (`to_hero` from the monster to the hero): "away" and
+## "backpedal" AWAY_DISTANCE from the hero on the monster's side; "circle" and "strafe" a CIRCLE_STEP
+## round the hero the way taken; "nearby" a spot Run Nearby Distance (+ its Delta at random) from the
+## hero, which way at random (ours); "in_front" Run In Front Distance before the hero's face.
+func _brain_spot(w: Dictionary, act: String, to_hero: Vector3, distance: float) -> Vector3:
+	var from := Vector2(-to_hero.x, -to_hero.y).normalized() if distance > 0.01 else Vector2.RIGHT
+	var spec := _power_spec(String(w.get("power", "")))
+	var off := from * AWAY_DISTANCE
+	match act:
+		"circle", "strafe":
+			off = from.rotated(CIRCLE_STEP * float(w.get("circle_way", 1.0))) * maxf(distance, MONSTER_REACH)
+		"nearby":
+			off = Vector2.RIGHT.rotated(randf() * TAU) * (float(spec["nearby"]) + randf() * float(spec["nearby_delta"]))
+		"in_front":
+			var face := Vector2(walker.basis.x.x, walker.basis.x.y).normalized()
+			off = face * float(spec["in_front"])
+	return walker.position + Vector3(off.x, off.y, 0)
 
 
 ## The town's archers: friendly actors whose monster has a ranged skill (Monster_Ranged_Projectile
@@ -12247,9 +12341,10 @@ func _attack_reach(piece: Node3D, power: String, shot: bool) -> float:
 
 
 ## After a monster used its power its brain chooses again at once; a boss (.mon flag 5) may keep
-## using it.
+## using it. A monster with no brain takes a skill again.
 func _cast_done(w: Dictionary, piece: Node3D) -> void:
 	if (w.get("brain_slots", []) as Array).is_empty():
+		w.erase("skill_taken")  # a brainless monster takes a skill again (_step_skills)
 		return
 	_foe(piece)
 	var spec: Array = monster_specs.get(String(piece.get_meta("actor", "")), [])

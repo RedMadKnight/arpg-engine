@@ -3616,13 +3616,15 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 	var warnings := []
 	SkillsLib.attacks_per_second = attacks_per_second()
 	var channelled := SkillsLib.value(g, power, SkillsLib.TAG_IS_CHANNELLED, 1, []) > 0.0
-	var cost := SkillsLib.value(g, power, SkillsLib.TAG_COST, 1, warnings)
-	if (shrines != null and shrines.call("free_skills")) or bool(_gem("free_costs", [], false)):
-		cost = 0.0  # a Reloaded shrine's buff; a gem's after a level gained
-	cost *= 1.0 - minf(float(gear_stats().get("cost_reduction", 0.0)), 0.75)  # paragon, sets
 	var powers := power_totals()
-	cost *= 1.0 - minf(LegendaryPowersLib.for_skill(powers, "skill_cost", _skill_en(power)), 1.0)  # a power
-	var needs := maxf(cost, SkillsLib.value(g, power, SkillsLib.TAG_COST_MIN, 1, [])) if channelled else cost
+	# a channelled power is checked by its Continual Resource Cost and pays it each tick (_channel_tick);
+	# Resource Cost Min To Cast, after the same percent reductions, is needed to start any power
+	var cost := _skill_cost(g, power, channelled, powers, warnings)
+	var needs := maxf(cost, _cost_share(power, powers) * SkillsLib.value(g, power, SkillsLib.TAG_COST_MIN, 1, []))
+	if _free_cost():
+		needs = 0.0  # a Reloaded shrine's buff; a gem's after a level gained
+	if channelled:
+		cost = 0.0
 	if needs > resource + 0.001:
 		_status(_word("Not enough %s to use this skill." % resource_spec[0]))
 		return
@@ -3645,13 +3647,7 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 	last_cast = now
 	_gem("attacked", [], null)
 	_gem("cast", [SkillsLib.value(g, power, TAG_IS_CHANNELLED, 1, []) > 0.0, cost], null)
-	var cooldown := SkillsLib.value(g, power, SkillsLib.TAG_COOLDOWN, 1, warnings) * float(_gem("cooldown_factor", [], 1.0)) \
-			* (1.0 - minf(float(gear_stats().get("cooldown_reduction", 0.0)), 0.75)) \
-			* (1.0 - minf(LegendaryPowersLib.for_skill(powers, "skill_cooldown_share", _skill_en(power)), 0.9))  # paragon, sets, powers
-	if cooldown > 0.0:  # a power: seconds off the cooldown
-		cooldown = maxf(0.0, cooldown - LegendaryPowersLib.for_skill(powers, "skill_cooldown_seconds", _skill_en(power)))
-	if cooldown > 0.0:  # no cooldown shorter than the globals' minimum (0.5 s)
-		cooldown = maxf(cooldown, global_value("cooldown_minimum", 0.0))
+	var cooldown := _skill_cooldown_time(g, power, powers, warnings)
 	skill_cooldown[power] = cooldown
 	skill_ready[power] = now + cooldown
 	if target != null:
@@ -3701,6 +3697,52 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 		var ahead := walker.rotation.z
 		point = walker.position + Vector3(cos(ahead), sin(ahead), 0.0) * maxf(radius, HIT_REACH)
 	get_tree().create_timer(contact).timeout.connect(_skill_lands.bind(power, name, aim, reach, stage, point, target))
+
+
+## A skill's resource cost as the game pays it: its Resource Cost (a channelled one's Continual
+## Resource Cost) times (1 - Resource_Cost_Reduction_Percent: paragon, sets, combined as 1 - (1 - a)(1
+## - b)) times (1 - the power's own reduction: a legendary power's), no cap; then at least 1 for a
+## one-shot power that costs anything (a channel's tick may cost 0). 0 while costs are free (a
+## Reloaded shrine, a gem). Not kept here: the flat cost reductions, the damage-type reduction.
+func _skill_cost(g: Object, power: String, channelled: bool, powers: Dictionary, warnings := []) -> float:
+	if _free_cost():
+		return 0.0
+	var base := SkillsLib.value(g, power, SkillsLib.TAG_CONTINUAL_COST if channelled else SkillsLib.TAG_COST, 1, warnings)
+	if base <= 0.0:
+		return 0.0
+	var cost := base * _cost_share(power, powers)
+	return maxf(cost, 0.0) if channelled else maxf(cost, 1.0)
+
+
+## The share of a cost left after the percent reductions (they multiply, not add).
+func _cost_share(power: String, powers: Dictionary) -> float:
+	return (1.0 - clampf(float(gear_stats().get("cost_reduction", 0.0)), 0.0, 1.0)) \
+			* (1.0 - clampf(LegendaryPowersLib.for_skill(powers, "skill_cost", _skill_en(power)), 0.0, 1.0))
+
+
+func _free_cost() -> bool:
+	return (shrines != null and bool(shrines.call("free_skills"))) or bool(_gem("free_costs", [], false))
+
+
+## A skill's cooldown as the game sets it: its Cooldown Time, unless the power has Dont Allow Cooldown
+## Reduction first less the flat seconds (a legendary power's), then times (1 - the power's own share)
+## (1 - Power_Cooldown_Reduction_Percent_All: paragon, sets, combined as 1 - (1 - a)(1 - b)) and a
+## gem's factor, no cap; at least the globals' cooldown minimum when it had one; in whole ticks
+## (1/60 s).
+const TAG_DONT_REDUCE_COOLDOWN := 0x507D0  # Dont Allow Cooldown Reduction (d3sno cov_tags)
+
+
+func _skill_cooldown_time(g: Object, power: String, powers: Dictionary, warnings := []) -> float:
+	var start := SkillsLib.value(g, power, SkillsLib.TAG_COOLDOWN, 1, warnings)
+	if start <= 0.0:
+		return 0.0
+	var t := start
+	if SkillsLib.value(g, power, TAG_DONT_REDUCE_COOLDOWN, 1, []) <= 0.0:
+		t -= LegendaryPowersLib.for_skill(powers, "skill_cooldown_seconds", _skill_en(power))
+		t *= (1.0 - clampf(LegendaryPowersLib.for_skill(powers, "skill_cooldown_share", _skill_en(power)), 0.0, 1.0)) \
+				* (1.0 - clampf(float(gear_stats().get("cooldown_reduction", 0.0)), 0.0, 1.0)) * float(_gem("cooldown_factor", [], 1.0))
+	t = maxf(t, global_value("cooldown_minimum", 0.0))
+	return floorf(t * 60.0) / 60.0
 
 
 ## A combo power's next stage and when it was used (power -> [stage, time]); a use within COMBO_KEEP
@@ -4048,7 +4090,7 @@ func _start_channel(slot: int, power: String, key: StringName) -> void:
 	var speed := maxf(float(anim.get_meta("speed", 0.0)) if anim != null else 0.0,
 			_move_speed(walker_player, WALK_SPEED)) * CHANNEL_DASH
 	channel = {"power": power, "slot": slot, "anim": loop, "tick": 1.0 / maxf(aps, 0.2), "next": 0.0,
-			"cost": SkillsLib.value(g, power, SkillsLib.TAG_CONTINUAL_COST, 1, []),
+			"cost": _skill_cost(g, power, true, power_totals()),
 			"share": _skill_share(g, power), "kind": _skill_kind(g, power), "missile": _skill_missile(g, power),
 			"translate": SkillsLib.value(g, power, SkillsLib.TAG_IS_TRANSLATE, 1, []) > 0.0,
 			"speed": speed * maxf(SkillsLib.value(g, power, SkillsLib.TAG_WALK_MULTIPLIER, 1, []), 1.0),
@@ -4115,8 +4157,8 @@ func _step_channel(delta: float) -> void:
 
 
 func _channel_tick() -> void:
-	var cost := float(channel["cost"])
-	if (shrines != null and shrines.call("free_skills")) or bool(_gem("free_costs", [], false)):
+	var cost := float(channel["cost"])  # its Continual Resource Cost after the reductions (_skill_cost)
+	if _free_cost():
 		cost = 0.0
 	if cost > resource + 0.001:
 		_status(_word("Not enough %s to use this skill." % resource_spec[0]))
@@ -10114,10 +10156,13 @@ func gear_stats() -> Dictionary:
 
 ## A source's stat summed into the gear's (LootLib.add_stat), the damage group shares (skills_damage:
 ## Damage_Percent_All_From_Skills; damage_dealt_<type>: Damage_Dealt_Percent_Bonus) and life_steal
-## (Steal_Health_Percent) kept as shares.
+## (Steal_Health_Percent) kept as shares; the cost and cooldown reductions (Resource_Cost_Reduction_
+## Percent_All, Power_Cooldown_Reduction_Percent_All) combined between sources as 1 - (1 - a)(1 - b).
 static func _add_stat(stats: Dictionary, name: String, value: float) -> Variant:
 	if name in ["skills_damage", "life_steal"] or name.begins_with("damage_dealt_"):
 		return float(stats.get(name, 0.0)) + value
+	if name in ["cost_reduction", "cooldown_reduction"]:  # aggregation 7: 1 - (1 - a)(1 - b)
+		return 1.0 - (1.0 - float(stats.get(name, 0.0))) * (1.0 - value)
 	return LootLib.add_stat(stats, name, value)
 
 

@@ -166,7 +166,6 @@ const GHOST_SEEN := 0.45           # how much of the hero shows while a ghost (o
 var hero_ghost_until := 0.0        # after rising, a ghost until then (_now): not hurt, not noticed
 var hero_chill_until := 0.0  # a cold blow's chill on the hero ends then (_now)
 var blow_spends := false     # the hero's last blow was a skill that costs (a spender: globe chance)
-var blow_cast := 0            # the power use the hero's last blow came from (one globe per use)
 var globe_cast := -1          # the power use that last dropped a health globe
 var blow_primary := false    # the hero's last blow was a swing or a primary skill (legendary gem 013)
 var hero_dead := false
@@ -4176,7 +4175,6 @@ func _start_channel(slot: int, power: String, key: StringName) -> void:
 			"fx": effect_groups.call("hero_cast", power, walker, _hero_female()) if effect_groups != null else []}
 	blow_skill = power
 	blow_spends = true
-	blow_cast += 1  # a channel: one use (ours)
 	blow_primary = _is_primary(power)
 	_status(_skill_name(power))
 
@@ -4503,7 +4501,6 @@ func _skill_lands(power: String, name: String, aim := Vector3(NAN, 0, 0), reach 
 	_new_blow(power)
 	blow_skill = power
 	blow_spends = g != null and SkillsLib.value(g, power, SkillsLib.TAG_COST, 1, []) > 0.0  # a spender (globes)
-	blow_cast += 1
 	blow_primary = _is_primary(power)
 	var share := _skill_share(g, power)
 	var kind := _skill_kind(g, power)
@@ -6156,7 +6153,6 @@ func _swing_lands() -> void:
 	_new_blow("")
 	blow_skill = ""
 	blow_spends = false
-	blow_cast += 1
 	blow_primary = true
 	var hit := _strike(_weapon_hit())
 	if hit > 0 and current_hero.is_empty():  # the viewer's count; a game says nothing

@@ -3228,6 +3228,7 @@ func _reset_bar(g: Object) -> void:
 		resource_kind = resource_spec[0]
 		resource = 0.0 if resource_spec[3] else _resource_top()
 	skill_ready.clear()
+	skill_buffs.clear()  # the last hero's skill buffs
 	var open: Array = hero_powers.filter(func(s: Dictionary) -> bool: return int(s["unlock_level"]) <= hero_level)
 	for i in skill_slots.size():  # the skills the hero's level has unlocked, in unlock order
 		skill_slots[i] = String(open[i]["power"]) if i < open.size() else ""
@@ -3760,6 +3761,7 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 	var cooldown := _skill_cooldown_time(g, power, powers, warnings)
 	skill_cooldown[power] = cooldown
 	skill_ready[power] = now + cooldown
+	_skill_buff(g, power)  # its Generic Buff on the hero, when it has one
 	if target != null:
 		_face_toward(target.position)
 	else:
@@ -3940,6 +3942,64 @@ func _control(g: Object, power: String, struck: Array, stage := -1) -> void:
 						to = walk_map.centre_of(walk_map.nearest_walkable(to, 4))
 						to.z = piece.position.z if is_nan(to.z) else to.z
 					create_tween().tween_property(piece, "position", to, KNOCKBACK_TIME)
+
+
+## --- A skill's own buff on the hero (SkillsLib.generic_buff, stack_buff): a power that sets Generic
+## Buff Attributes gives the hero those attributes (the ones the engine uses: LootLib.stat_name) for its
+## Buff Duration from each use, kept per power and buff index. Ours: the generic buff is buff index 0;
+## the hero is the caster and the buff level is the skill level the formulas see (1); the stack rule is
+## Refresh (SKILL_BUFF_RULE: a power's own rule is set in its script, which is not run) up to its
+## Generic Buff Max Stack 0; stacked instances add their amounts (how the game combines them was not
+## traced); every one ends at death (the game's "remove on death"; a script's PersistAfterDeath is not
+## read). The foes' controls (_control) keep the longest end, as BUFF_STACK_LONGEST. ---
+var skill_buffs := {}  # "power|buff index" -> [{"source", "level", "until", "stats"}]
+const SKILL_BUFF_RULE := SkillsLib.BUFF_STACK_REFRESH
+const SKILL_BUFF_SOURCE := 0  # the hero as the caster
+
+
+func _skill_buff(g: Object, power: String) -> void:
+	var buff := SkillsLib.generic_buff(g, power)
+	if buff.is_empty():
+		return
+	var gives := {}
+	for a: Dictionary in buff["attributes"]:
+		var stat := LootLib.stat_name({"attribute": int(a["attribute"]), "param": int(a["param"])})
+		if not stat.is_empty():
+			gives[stat] = LootLib.add_stat(gives, stat, float(a["amount"]))
+	if gives.is_empty():
+		return
+	var key := "%s|0" % power
+	var instances: Array = skill_buffs.get(key, [])
+	var seconds := float(buff["seconds"])
+	var made := {"source": SKILL_BUFF_SOURCE, "level": 1, "until": _now() + seconds, "stats": gives}
+	if not SkillsLib.stack_buff(instances, made, SKILL_BUFF_RULE, int(buff["max_stack"])):
+		return
+	skill_buffs[key] = instances
+	_hero_progress(g, false)
+	get_tree().create_timer(seconds + 0.05).timeout.connect(_skill_buffs_ended)
+
+
+## What the skills' buffs give now (stat -> amount); the ended ones are taken away first.
+func skill_buff_stats() -> Dictionary:
+	var out := {}
+	var now := _now()
+	for key: String in skill_buffs.keys():
+		var left: Array = (skill_buffs[key] as Array).filter(func(b: Dictionary) -> bool: return float(b["until"]) > now)
+		if left.is_empty():
+			skill_buffs.erase(key)
+			continue
+		skill_buffs[key] = left
+		for b: Dictionary in left:
+			var gives: Dictionary = b["stats"]
+			for k: String in gives:
+				out[k] = LootLib.add_stat(out, k, float(gives[k]))
+	return out
+
+
+## A skill's buff may have ended: the hero's numbers again without it.
+func _skill_buffs_ended() -> void:
+	if walker != null and is_instance_valid(walker):
+		_hero_progress(_native_game(), false)
 
 
 ## A knockback of `magnitude` on a foe after its elite class's Elite Modifiers row (ElitesLib
@@ -11438,7 +11498,8 @@ func _type_gbid(name: String) -> int:
 
 
 ## What the worn items and the gems in them give together (stat name -> amount, loot.gd item_stats).
-## With them, what the sets worn together give (set_bonuses.gd) and the paragon points (paragon.gd).
+## With them, what the sets worn together give (set_bonuses.gd), the paragon points (paragon.gd) and the
+## skills' buffs on the hero (skill_buff_stats).
 func gear_stats() -> Dictionary:
 	var out := {}
 	if loot == null:
@@ -11456,6 +11517,9 @@ func gear_stats() -> Dictionary:
 		out[k] = _add_stat(out, k, float(sets[k]))
 	for k: String in _paragon_stats:
 		out[k] = _add_stat(out, k, float(_paragon_stats[k]))
+	var buffed := skill_buff_stats()
+	for k: String in buffed:
+		out[k] = _add_stat(out, k, float(buffed[k]))
 	return out
 
 
@@ -11645,7 +11709,7 @@ func _area_damage(piece: Node3D, damage: float, kind: String) -> void:
 
 ## --- Setting gems in sockets: a right click on a gem picks it up, a left click on an item with a free
 ## socket sets one there (the item worn or carried); a right click or Esc puts the gem back. A gem
-## stays in its socket until the jeweler takes it out (artisan.gd remove_gem). ---
+## stays in its socket until the jeweler takes them all out (artisan.gd remove_gems). ---
 
 var socket_gem := {}  # the gem being set, {} when none
 
@@ -16601,6 +16665,7 @@ func _hero_dies() -> void:
 	life = 0.0
 	hero_dead = true
 	glory_until = 0.0  # Nephalem Glory goes at death
+	skill_buffs.clear()  # the skills' buffs too (removed on death)
 	if quests != null:
 		quests.call("happened", "hero_died", "")  # a quest's failure condition (Player Died)
 	var share := _death_wear()

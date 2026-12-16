@@ -469,3 +469,119 @@ static func icon(g: Object, power: String, load_texture: Callable) -> Texture2D:
 static func power_named(g: Object, base: String) -> String:
 	var name := "Power" + char(92) + base + ".pow"
 	return name if g.call("has", name) else ""
+
+
+## --- Buffs of a power and how a new one stacks (d3sno cov_tags power_tuning; script_constants
+## BUFF_STACKTYPE_*). A buff instance: {"source" (the caster), "level" (its buff level), "until" (its
+## end, INF when infinite)}; a buff of the same power and buff index met on the same actor is decided by
+## the stack rule (stack_buff). Which rule, max stack and duration a power's own buffs use is set in its
+## script, which is not run: only the tags below are read. ---
+const BUFF_STACK_NEVER := 0                    # the new one replaces the old, a lower buff level refused
+const BUFF_STACK_ALWAYS := 1                   # another instance below the max; at the max the first replaced
+const BUFF_STACK_ONE_PER_SOURCE := 2           # as Always, counted per caster
+const BUFF_STACK_LONGEST := 3                  # refused when it ends sooner, else it replaces
+const BUFF_STACK_REFRESH := 4                  # every instance refreshed; another one below the max
+const BUFF_STACK_EXTEND := 5                   # same caster: the duration set anew; another: as Longest
+const BUFF_STACK_EXISTING := 6                 # refused when one is there
+const BUFF_STACK_ONE_PER_SOURCE_REFRESH := 7   # as Refresh, the caster's own instances only
+const TAG_DOT_STACKING := 0x508FB              # Dot Stacking Method (default 1, Always)
+const TAG_DOT_MAX_STACK := 0x508FD             # Dot Max Stack Count (default 0x10000)
+const DOT_MAX_STACK_DEFAULT := 0x10000         # DEFAULT_DOT_MAX_STACK_COUNT
+const TAG_BUFF_MAX_STACK := 0x513E8            # Generic Buff Max Stack 0 (formula; default 1)
+const TAG_BUFF_SECONDS_MIN := 0x513C0          # Buff Duration Min (formula, seconds; default 15)
+const TAG_BUFF_SECONDS_DELTA := 0x513D0        # Buff Duration Delta (formula, seconds)
+const BUFF_SECONDS_DEFAULT := 15.0
+## Generic Buff Attribute N (an actor attribute, Switch id; none 0xFFFFFFFF) at 0xA0100 + 0x10 * N for N
+## 0..3, its Formula (the amount; default 0) at +1, its And Parameter (formula: the attribute's
+## parameter, none when absent) at +2.
+const TAG_GENERIC_ATTRIBUTE := 0xA0100
+const GENERIC_ATTRIBUTES := 4
+const NO_ATTRIBUTE := 0xFFFFFFFF
+
+
+## Puts `buff` in `list` (the instances of one power's buff index on one actor) by `rule`, at most
+## `max_stack` instances (the per-caster count for the one-per-source rules). False when it is refused
+## (nothing changed). Ours: when a buff level is equal the new one wins; "the first found" is the
+## oldest (the list's order).
+static func stack_buff(list: Array, buff: Dictionary, rule: int, max_stack: int) -> bool:
+	var most := maxi(max_stack, 1)
+	var source: Variant = buff.get("source", 0)
+	var mine: Array = list.filter(func(b: Dictionary) -> bool: return b.get("source", 0) == source)
+	match rule:
+		BUFF_STACK_ALWAYS, BUFF_STACK_ONE_PER_SOURCE:
+			var counted: Array = list if rule == BUFF_STACK_ALWAYS else mine
+			if counted.size() < most:
+				list.append(buff)
+				return true
+			var old: Dictionary = counted[0]
+			if int(buff.get("level", 0)) < int(old.get("level", 0)):
+				return false
+			list[list.find(old)] = buff
+			return true
+		BUFF_STACK_REFRESH, BUFF_STACK_ONE_PER_SOURCE_REFRESH:
+			var refreshed: Array = list if rule == BUFF_STACK_REFRESH else mine
+			for b: Dictionary in refreshed:
+				b["until"] = buff["until"]
+			if refreshed.size() < most:
+				list.append(buff)
+			return true
+		BUFF_STACK_EXISTING:
+			if not list.is_empty():
+				return false
+			list.append(buff)
+			return true
+		BUFF_STACK_EXTEND:
+			if not mine.is_empty():
+				var first: Dictionary = mine[0]
+				first["until"] = buff["until"]
+				return true
+			return _longest(list, buff)
+		BUFF_STACK_LONGEST:
+			return _longest(list, buff)
+	# Never stack (and an unknown rule)
+	if not list.is_empty() and int(buff.get("level", 0)) < int((list[0] as Dictionary).get("level", 0)):
+		return false
+	list.clear()
+	list.append(buff)
+	return true
+
+
+static func _longest(list: Array, buff: Dictionary) -> bool:
+	if not list.is_empty() and float(buff["until"]) < float((list[0] as Dictionary)["until"]):
+		return false
+	list.clear()
+	list.append(buff)
+	return true
+
+
+## A power's Generic Buff: [{attribute, param, amount}] for each Generic Buff Attribute it sets (param
+## -1: none), its max stack (Generic Buff Max Stack 0) and seconds (Buff Duration Min + a random part of
+## its Delta). {} when the power sets no Generic Buff Attribute.
+static func generic_buff(g: Object, power: String) -> Dictionary:
+	var attributes: Array = []
+	for n: int in GENERIC_ATTRIBUTES:
+		var tag := TAG_GENERIC_ATTRIBUTE + 0x10 * n
+		var id := _number_tag(g, power, tag)
+		if id < 0 or id == NO_ATTRIBUTE:
+			continue
+		var param := -1
+		for records: Variant in (info_of(g, power).get("maps", {}) as Dictionary).values():
+			if _has_tag(records, tag + 2):
+				param = int(value(g, power, tag + 2, 1, []))
+				break
+		attributes.append({"attribute": id, "param": param, "amount": value_or(g, power, tag + 1, 0.0)})
+	if attributes.is_empty():
+		return {}
+	var seconds: float = value_or(g, power, TAG_BUFF_SECONDS_MIN, BUFF_SECONDS_DEFAULT) \
+			+ randf() * maxf(value_or(g, power, TAG_BUFF_SECONDS_DELTA, 0.0), 0.0)
+	return {"attributes": attributes, "max_stack": maxi(int(value_or(g, power, TAG_BUFF_MAX_STACK, 1.0)), 1),
+			"seconds": seconds if seconds > 0.0 else BUFF_SECONDS_DEFAULT}
+
+
+## A tag stored as a number (not a formula) in any of a power's maps, -1 when none.
+static func _number_tag(g: Object, power: String, tag: int) -> int:
+	for records: Variant in (info_of(g, power).get("maps", {}) as Dictionary).values():
+		for r: Dictionary in records:
+			if int(r["tag"]) == tag and int(r["type"]) != 4:
+				return int(r["value"]) & 0xFFFFFFFF
+	return -1

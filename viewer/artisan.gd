@@ -1046,26 +1046,35 @@ func _socketed() -> Array:
 func _show_gems() -> void:
 	var by: Dictionary = _loot().get("by_gbid")
 	for item: Dictionary in _socketed():
-		var gems: Array = item["gems"]
-		for i in gems.size():
-			_item_row(by.get(int(gems[i]), {}), String(main.call("_item_name", item)), true,
-					func() -> void: remove_gem(item, i))
+		var names: Array = []
+		for g: Variant in item["gems"]:
+			names.append(String(main.call("_item_name", by.get(int(g), {}))))
+		_item_row(item, ", ".join(names), true, func() -> void: remove_gems(item))
 
 
-## Takes the i-th gem out of an item into the backpack.
-func remove_gem(item: Dictionary, i: int) -> bool:
-	var gems: Array = (item.get("gems", []) as Array).duplicate()
-	if i >= gems.size():
+## The jeweler's remove action works on an item: every socketed gem comes out in one go (each socket
+## in turn), for 0 gold (the removal cost is always zero on this build). Each gem goes to the backpack
+## (onto its stack when there is one); with no room it falls on the ground at the hero instead of the
+## action failing. A legendary gem keeps its rank (the ranks are the hero's, by gem name). Then the
+## item is replaced by its gemless copy (worn: the hero's stats are refreshed).
+## (The game's per-gem "unsocket" achievement event: no achievements in the engine.)
+func remove_gems(item: Dictionary) -> bool:
+	var gems: Array = item.get("gems", [])
+	if gems.is_empty():
 		return false
-	var gem: Dictionary = (_loot().get("by_gbid") as Dictionary).get(int(gems[i]), {})
-	if gem.is_empty() or not main.call("add_carried", gem):
-		note.text = _word("Not enough Inventory space to complete this operation.")
-		return false
-	gems.remove_at(i)
+	var by: Dictionary = _loot().get("by_gbid")
+	var names: Array = []
+	for g: Variant in gems:
+		var gem: Dictionary = by.get(int(g), {})
+		if gem.is_empty():
+			continue  # an unknown gbid: lost with the socket (ours)
+		names.append(String(main.call("_item_name", gem)))
+		if not main.call("add_carried", gem):
+			main.call("drop_item", gem)  # no room: on the ground beside the hero
 	var made := item.duplicate()
-	made["gems"] = gems
+	made["gems"] = []
 	main.call("replace_item", item, made)
-	note.text = "%s: %s" % [_word("Remove Gem"), String(main.call("_item_name", gem))]
+	note.text = "%s: %s" % [_word("Remove Gem"), ", ".join(names)]
 	_work(SOUND_REMOVE_GEM)
 	refresh()
 	return true

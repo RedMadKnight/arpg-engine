@@ -136,13 +136,13 @@ const SINK_DEPTH := 6.0
 ## Combat (milestone 6, begun). A monster's life is the game's: the monster levels table's health
 ## minimum at its level (GameBalance\MonsterLevels.gam, d3sno balance) times its GBA_HITPOINTS slot
 ## (the .mon's attribute modifier 4). Every monster is at the hero's level (monster_level; the
-## worlds' own levels are not read), the hero's damage (WEAPON_DAMAGE a swing, SKILL_SCALE times it for a skill) and
-## that the monster types Ally, Team and Helper (6 to 8: the townsfolk, vendors, followers) are not
-## foes, nor actors without a monster file.
+## worlds' own levels are not read), the hero's damage (WEAPON_DAMAGE a swing, SKILL_SCALE times it for a skill). Who
+## is a foe goes by teams (_foe, _team_of); the monster types Ally, Team and Helper (6 to 8: the
+## townsfolk, vendors, followers) without a DefaultTeam are not foes, nor actors without a monster file.
 const FRIENDLY_TYPES := [6, 7, 8]
 const WEAPON_DAMAGE := Vector2(2.0, 3.0)
 const SKILL_SCALE := 2.0
-var monster_specs := {}       # actor -> [foe, life maximum, idle radius, combat radius, flags, modifiers, experience, abandon time, LOS, warn radius, flee chance, flee cooldown, its random extra]
+var monster_specs := {}       # actor -> [fighter type, life maximum, idle radius, combat radius, flags, modifiers, experience, abandon time, LOS, warn radius, flee chance, flee cooldown, its random extra, default team, has a monster file]
 ## Foes fight back. When the hero comes within a foe's awareness (_hunts: the .mon's radii, abandon
 ## time and line of sight) or hits it, the foe hunts: it walks after the hero (CHASE times its wandering pace) and, within
 ## its power's reach (_attack_reach), uses it at the pace its .mon gives (_step_hunter); at the contact moment
@@ -1388,6 +1388,9 @@ func _show_native_world(name: String) -> void:
 		piece.set_meta("actor", actor)
 		piece.set_meta("app", app)
 		piece.set_meta("creature", actor_apps[actor][4])  # a monster or a critter
+		var team_index := int((m.get("tags", {}) as Dictionary).get(TAG_MARKER_TEAM, 0))
+		if team_index > 0:  # its marker's Team Index (0 or none: its actor's DefaultTeam, _natural_team)
+			piece.set_meta("team", team_index)
 		add_named(root, piece)  # its actor's name; the second and later ones numbered (Name2)
 		entry["piece"] = piece
 		if (actor_apps[actor][11] or actor_apps[actor][12] == BossLib.GIZMO_BOSS_PORTAL) and not actor_apps[actor][10] \
@@ -6076,12 +6079,19 @@ func _held_for_talk(piece: Node3D) -> bool:
 	return bool(scripting.call("held_for_talk", float(piece.get_meta("script_id"))))
 
 
-## Whether a placed actor is a living foe: a monster or critter whose monster file is not of the
-## friendly types (its life maximum looked up once per actor).
+## Whether a placed actor is a living foe: a monster or critter with a monster file whose current
+## team (_team_of) is hostile to the heroes' team 2 (its numbers looked up once per actor).
 func _foe(piece: Node3D) -> bool:
 	if not piece.get_meta("creature", false) or piece.get_meta("dead", false):
 		return false
 	var actor := String(piece.get_meta("actor", ""))
+	if not monster_specs.has(actor) and not _read_monster_spec(actor):
+		return false
+	return bool(monster_specs[actor][14]) and teams_hostile(_team_of(piece), TEAM_PLAYERS)
+
+
+## An actor's monster numbers (monster_specs), read once; false without the game.
+func _read_monster_spec(actor: String) -> bool:
 	if not monster_specs.has(actor):
 		var g := _native_game()
 		if g == null:
@@ -6105,8 +6115,103 @@ func _foe(piece: Node3D) -> bool:
 				maxf(float(m.get("warn_radius", 0.0)), 0.0),  # +0x30, its warn-others radius
 				clampf(float(m.get("flee_chance", 0.0)), 0.0, 1.0),  # +0x3B4
 				maxf(float(m.get("flee_cooldown", 0.0)), 0.0),  # +0x3B8, seconds
-				maxf(float(m.get("flee_cooldown_delta", 0.0)), 0.0)]  # +0x3BC
-	return monster_specs[actor][0]
+				maxf(float(m.get("flee_cooldown_delta", 0.0)), 0.0),  # +0x3BC
+				_default_team(actor, info, m),  # its team when nothing else names one
+				not m.is_empty()]  # it has a monster file
+	return true
+
+
+## Teams (23 of them): 0 scenery, 1 neutral, 2 to 9 the players' (every hero and follower on 2), 10 to
+## 13 the monsters', 14 the monsters' friend, 15 to 22 hating everyone but the players; -1 none.
+## Friendly, checked in order: the same team; either one scenery or neutral; 14 with a monster team;
+## 15-22 with a player team. Everything else is hostile; a team of -1 is neither.
+const TEAM_NONE := -1
+const TEAM_NEUTRAL := 1
+const TEAM_PLAYERS := 2
+const TEAM_MONSTERS := 10
+const TEAM_MONSTER_FRIEND := 14
+const TAG_DEFAULT_TEAM := 0x10014  # actor tag DefaultTeam (default 0)
+const TAG_MARKER_TEAM := 0x80001   # marker tag Team Index
+const MONSTER_TYPE_ALLY := 6
+static func teams_friendly(a: int, b: int) -> bool:
+	if a < 0 or b < 0:
+		return false
+	if a == b or a <= TEAM_NEUTRAL or b <= TEAM_NEUTRAL:
+		return true
+	var monster_a := a >= 10 and a <= 13
+	var monster_b := b >= 10 and b <= 13
+	if (a == TEAM_MONSTER_FRIEND and monster_b) or (b == TEAM_MONSTER_FRIEND and monster_a):
+		return true
+	var player_a := a >= 2 and a <= 9
+	var player_b := b >= 2 and b <= 9
+	return (a >= 15 and a <= 22 and player_b) or (b >= 15 and b <= 22 and player_a)
+
+
+static func teams_hostile(a: int, b: int) -> bool:
+	return a >= 0 and b >= 0 and not teams_friendly(a, b)
+
+
+## The scripts' team names (ours, from the names they compare with: TEAM_PLAYER_n, TEAM_MONSTER_n;
+## TEAM_MONSTER_FRIEND, TEAM_NEUTRAL, TEAM_TOWN, TEAM_SCENERY guessed): a team's id, -1 unknown.
+static func team_id(name: String) -> int:
+	var upper := name.to_upper()
+	for e: Array in [["TEAM_PLAYER_", 2, 7], ["TEAM_MONSTER_", 10, 3], ["TEAM_HOSTILE_", 15, 7]]:
+		var suffix := upper.trim_prefix(String(e[0]))
+		if suffix != upper and suffix.is_valid_int() and int(suffix) >= 0 and int(suffix) <= int(e[2]):
+			return int(e[1]) + int(suffix)
+	return {"TEAM_MONSTER_FRIEND": TEAM_MONSTER_FRIEND, "TEAM_NEUTRAL": TEAM_NEUTRAL, "TEAM_TOWN": TEAM_NEUTRAL,
+			"TEAM_SCENERY": 0}.get(upper, TEAM_NONE)
+
+
+## A placed actor's team as the scripts name it (team_id's names), "" for none.
+func team_name(piece: Node3D) -> String:
+	var t := _team_of(piece)
+	if t >= 2 and t <= 9:
+		return "TEAM_PLAYER_%d" % (t - 2)
+	if t >= 10 and t <= 13:
+		return "TEAM_MONSTER_%d" % (t - 10)
+	if t >= 15 and t <= 22:
+		return "TEAM_HOSTILE_%d" % (t - 15)
+	return {0: "TEAM_SCENERY", TEAM_NEUTRAL: "TEAM_TOWN", TEAM_MONSTER_FRIEND: "TEAM_MONSTER_FRIEND"}.get(t, "")
+
+
+## Whether two placed actors' current teams are friendly (the hero: team 2).
+func _pieces_friendly(a: Node3D, b: Node3D) -> bool:
+	return teams_friendly(_team_of(a), _team_of(b))
+
+
+## An actor's current team: its team override (a script's ActorSetTeam, meta "team_override") if
+## set, else its natural team (_natural_team). The hero's is 2.
+func _team_of(piece: Node3D) -> int:
+	if piece == walker:
+		return TEAM_PLAYERS
+	if piece.has_meta("team_override"):
+		return int(piece.get_meta("team_override"))
+	return _natural_team(piece)
+
+
+## An actor's natural team (meta "team"): its marker's Team Index, a level area spawn group's team, its
+## summoner's, set where it is placed; else (kept in the meta) its actor's default (_default_team).
+func _natural_team(piece: Node3D) -> int:
+	if not piece.has_meta("team"):
+		var actor := String(piece.get_meta("actor", ""))
+		var known := monster_specs.has(actor) or _read_monster_spec(actor)
+		piece.set_meta("team", int(monster_specs[actor][13]) if known else TEAM_NONE)
+	return int(piece.get_meta("team"))
+
+
+## The team of an actor no spawn names one for: a follower's and a monster file of type Ally (6) the
+## players' (2); else its actor tag DefaultTeam (0x10014) when above 0; else, as a placed marker
+## without a team: a monster team (10); a monster file of the types Team or Helper (7, 8), or none,
+## neutral (1; ours: as the engine treated them, not foes).
+func _default_team(actor: String, info: Dictionary, m: Dictionary) -> int:
+	var type := int(m.get("type", -1))
+	if FOLLOWERS.has(actor.get_file().get_basename()) or type == MONSTER_TYPE_ALLY:  # (the Scoundrel is typed Human)
+		return TEAM_PLAYERS
+	var tagged := int((info.get("tags", {}) as Dictionary).get(TAG_DEFAULT_TEAM, 0))
+	if tagged > 0:
+		return tagged
+	return TEAM_NEUTRAL if m.is_empty() or type in FRIENDLY_TYPES else TEAM_MONSTERS
 
 
 ## The monsters' level: the hero's (as Reaper of Souls scales them; the commonly described rule, the
@@ -9015,6 +9120,7 @@ func _populate() -> void:
 	var made := {ElitesLib.CHAMPION: 0, ElitesLib.RARE: 0}
 	var uniques := {}
 	var packs := [0]
+	var group_team := [TEAM_MONSTERS]  # the team of the group being spawned (a level area group's)
 	var one := func(actor: String, at: Vector3, spread: float) -> Node3D:  # a monster within `spread` of `at`
 		var off := Vector3.ZERO
 		if spread > 0.0:
@@ -9024,6 +9130,7 @@ func _populate() -> void:
 		if piece != null:
 			placed[0] += 1
 			piece.set_meta("spawn_group", pack_count)  # the group it was spawned with (warnings, flee)
+			piece.set_meta("team", int(group_team[0]))  # the spawn group's team
 		return piece
 	# a spawn item of a pack at `at`; true when the group's walk stops there (after a champion item)
 	var put := func(at: Vector3, item: Dictionary, gr: Dictionary, pop: Dictionary) -> bool:
@@ -9096,6 +9203,7 @@ func _populate() -> void:
 	var pack := func(at: Vector3, gr: Dictionary, pop: Dictionary) -> void:
 		packs[0] += 1
 		pack_count += 1
+		group_team[0] = int(gr["team"]) if int(gr["team"]) > 0 else TEAM_MONSTERS
 		for item: Dictionary in gr["items"]:
 			if int(item["rarity"]) == LevelAreas.RARITY_MINION:
 				continue  # spawned only with the group's rare
@@ -13336,6 +13444,7 @@ func _brain_summon(w: Dictionary, piece: Node3D, player: AnimationPlayer, to_her
 					at = piece.position
 			var kid := spawn_monster(String(kinds[randi() % kinds.size()]), at)
 			if kid != null:
+				kid.set_meta("team", _natural_team(piece))  # a summon is on its summoner's natural team
 				(w["summoned"] as Array).append(kid)
 				for other: Dictionary in wanderers:
 					if other["piece"] == kid:
@@ -13589,7 +13698,7 @@ func _send_warnings(piece: Node3D, radius: float) -> void:
 	for other: Dictionary in wanderers:
 		var o: Node3D = other["piece"]
 		if o == piece or not is_instance_valid(o) or o.get_meta("dead", false) or o.get_meta("ai_off", false) \
-				or _held_for_talk(o) or not _foe(o):
+				or _held_for_talk(o) or not _foe(o) or not _pieces_friendly(piece, o):
 			continue
 		var kin := group != null and o.has_meta("spawn_group") and o.get_meta("spawn_group") == group
 		if not kin and (radius < 0.0 or o.position.distance_to(piece.position) > radius):
@@ -13607,14 +13716,15 @@ const FLEE_SLOT := 3
 const MOD_FEAR_IMMUNE := 97
 func _ally_died(piece: Node3D) -> void:
 	var dead_spec: Array = monster_specs.get(String(piece.get_meta("actor", "")), [])
-	if dead_spec.size() < 13 or not bool(dead_spec[0]):  # (it is dead now: its spec read while it lived)
+	if dead_spec.size() < 15 or not bool(dead_spec[14]):  # (it is dead now: its spec read while it lived)
 		return
 	var now := _now()
 	var radius := float(dead_spec[9])
 	var group: Variant = piece.get_meta("spawn_group") if piece.has_meta("spawn_group") else null
 	for w: Dictionary in wanderers:
 		var o: Node3D = w["piece"]
-		if o == piece or not is_instance_valid(o) or o.get_meta("dead", false) or not _foe(o):
+		if o == piece or not is_instance_valid(o) or o.get_meta("dead", false) or not _foe(o) \
+				or not _pieces_friendly(piece, o):
 			continue
 		var kin := group != null and o.has_meta("spawn_group") and o.get_meta("spawn_group") == group
 		if not kin and o.position.distance_to(piece.position) > radius:

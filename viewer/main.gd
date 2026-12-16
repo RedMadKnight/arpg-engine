@@ -10767,9 +10767,9 @@ func replace_item(item: Dictionary, made: Dictionary) -> void:
 ## item ("look": a gbid) another unlocked look of the same kind (not one flagged CannotBeTransmogged,
 ## bit 12), for its TransmogCost.
 const ITEM_STATE_KEYS := ["enchants", "enchanted_slot", "worn", "look", "unidentified", "no_level", "ancient",
-		"augment", "augment_stat", "item_level", "vendor_bought"]  # no_level, augment: Kanai's Cube; ancient: 1
-		# ancient, 2 primal; item_level: a legendary's legendary item level (loot.gd restore); vendor_bought:
-		# Is_Vendor_Bought (never salvaged)
+		"augment", "augment_stat", "item_level", "vendor_bought", "crafted"]  # no_level, augment: Kanai's Cube;
+		# ancient: 1 ancient, 2 primal; item_level: a legendary's legendary item level (loot.gd restore);
+		# vendor_bought: Is_Vendor_Bought (never salvaged); crafted: made by an artisan
 const DEATH_WEAR := 0.1
 const REPAIR_BLEND_FROM := 50     # the high-level repair scalar blends in from this item level ...
 const REPAIR_BLEND_LEVELS := 8.0  # ... over these levels (complete at 58)
@@ -10893,6 +10893,54 @@ func unlock_look(item: Dictionary) -> void:
 	if not looks.has(int(item.get("gbid", -1))):
 		looks.append(int(item.get("gbid", -1)))
 		current_hero["looks"] = looks
+	_account_learn("looks", [int(item.get("gbid", -1))])
+
+
+## --- The account's artisans ---
+## The artisans' data is the account's, per game mode (the account partition's crafter data, kept in
+## the stash file: stash.gd partition "crafters"): {"levels": {crafter: level}, "recipes": [recipe
+## gbids learned], "looks": [item gbids unlocked], "merged": [hero ids]}. Each hero's own data of the
+## earlier form (its "artisans", "recipes", "looks") is merged in once (levels: the higher; lists:
+## joined), so nothing a hero had is lost; the hero's keys are still written.
+func account_crafters() -> Dictionary:
+	if stash_panel == null or current_hero.is_empty() or loot == null:  # the stash's items need the loot tables
+		return {"levels": current_hero.get("artisans", {}), "recipes": current_hero.get("recipes", []),
+				"looks": current_hero.get("looks", [])}
+	var c: Dictionary = stash_panel.call("partition", hero_hardcore())["crafters"]
+	for k: String in ["recipes", "looks", "merged"]:
+		if not c.get(k) is Array:
+			c[k] = []
+		c[k] = (c[k] as Array).map(func(x: Variant) -> Variant: return String(x) if k == "merged" else int(x))
+	if not c.get("levels") is Dictionary:
+		c["levels"] = {}
+	var id := String(current_hero.get("id", ""))
+	if id.is_empty() or not (c["merged"] as Array).has(id):
+		var levels: Dictionary = c["levels"]
+		var own: Dictionary = current_hero.get("artisans", {})
+		for k: Variant in own:
+			levels[str(k)] = maxi(int(levels.get(str(k), 0)), int(own[k]))
+		for k: String in ["recipes", "looks"]:
+			for x: Variant in current_hero.get(k, []):
+				if not (c[k] as Array).has(int(x)):
+					(c[k] as Array).append(int(x))
+		if not id.is_empty():  # a hero not yet written (no id) is merged again until it has one
+			(c["merged"] as Array).append(id)
+			stash_panel.call("save_stash")
+	return c
+
+
+## Adds `gbids` to the account's crafter list `key` ("recipes" or "looks"), saved.
+func _account_learn(key: String, gbids: Array) -> void:
+	var c := account_crafters()
+	var list: Array = c.get(key, [])
+	var added := false
+	for x: Variant in gbids:
+		if int(x) != -1 and not list.has(int(x)):
+			list.append(int(x))
+			added = true
+	c[key] = list
+	if added and stash_panel != null:
+		stash_panel.call("save_stash")
 
 
 ## Uses a plan: its recipes learned (the hero's "recipes"), its looks unlocked; the plan is used up.
@@ -10909,6 +10957,8 @@ func learn_plan(item: Dictionary) -> void:
 		if not looks.has(t):
 			looks.append(t)
 	current_hero["looks"] = looks
+	_account_learn("recipes", Array(item.get("recipes_granted", PackedInt32Array())))
+	_account_learn("looks", Array(item.get("transmogs_granted", PackedInt32Array())))
 	_take_from_bag(item, false)
 	var kind := String(_item_type(item).get("name", ""))
 	var sound := "INV_CraftingPlan_Jeweler" if kind.containsn("Jeweler") else \

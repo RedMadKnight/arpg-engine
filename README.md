@@ -948,7 +948,9 @@ recipes flagged 1 are offered only once learned) and unlocks its looks (INV_Craf
 An item worn unlocks its own look unless flagged CannotUnlockTransmog; the mystic's Transmogrify tab
 gives a worn item (not flagged CannotBeTransmogged) another unlocked look of the same kind, from the
 look's TransmogUnlockCrafterLevel, for the item's TransmogCost (X1_UI_Panel_Mystic_Transmog); the
-hero is dressed in the looks. Wear, looks and learned recipes are saved with the hero. A legendary
+hero is dressed in the looks. Wear is saved with the hero; the artisans' levels, the learned recipes and
+the looks are the account's per game mode (kept in the stash file's partitions, each hero's earlier own data
+merged in once). A legendary
 that a monster drops falls unidentified. (An item's tooltip names its type in the game's words:
 `StringList\ItemTypeNames.stl` by the type's name or its nearest parent's, "Hełm" for GenericHelm.)
 Its tooltip shows its name, type, armour or damage and

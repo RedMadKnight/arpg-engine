@@ -5,7 +5,12 @@
 ##  - the jeweler: Crafting (the gem combines of RecipesJeweler.gam), Remove Gem, Train;
 ##  - the mystic: Enchant, Train.
 ## A recipe (RecipeEntry: crafter, level, gold cost, ingredients) makes the item its .rcp names
-## (tSpecificItem: the item, its fixed affixes, random affixes added). The artisan's level starts at 1;
+## (tSpecificItem: the item, its fixed affixes, random affixes added): rolled at the item's Crafter
+## Required Level (else its item level); a legendary as a crafted one (the crafter's ancient chance from
+## crafted level 70, its fixed affixes upranked), others with the fixed and random affixes split into
+## major and minor as loot does; flagged crafted, its look unlocked, into the backpack or on the ground.
+## The levels, learned recipes and looks are the account's per game mode (main.gd account_crafters).
+## Reagents are counted and taken from the backpack and the stash together. The artisan's level starts at 1;
 ## each Train row (level 0, "<artisan>_Train_LevelN", its cost) raises it by one; a recipe is offered
 ## from its level on; those flagged 1 only once the hero has learned them from a plan or design (an
 ## item whose RecipeToGrant names them, used from the backpack; our reading of the flags: 2 taught by
@@ -238,15 +243,27 @@ func _process(_delta: float) -> void:
 # --- the hero's artisans ---
 
 func level() -> int:
-	var levels: Dictionary = (main.get("current_hero") as Dictionary).get("artisans", {})
-	return int(levels.get(str(crafter), START_LEVEL))
+	var levels: Dictionary = (main.call("account_crafters") as Dictionary).get("levels", {})
+	return maxi(int(levels.get(str(crafter), START_LEVEL)), START_LEVEL)
 
 
 func _set_level(n: int) -> void:
-	var hero: Dictionary = main.get("current_hero")
-	var levels: Dictionary = hero.get("artisans", {})
+	var levels: Dictionary = (main.call("account_crafters") as Dictionary).get("levels", {})
 	levels[str(crafter)] = n
-	hero["artisans"] = levels
+	var hero: Dictionary = main.get("current_hero")  # the hero's copy too (its earlier form)
+	var own: Dictionary = hero.get("artisans", {})
+	own[str(crafter)] = n
+	hero["artisans"] = own
+	_save_stash()
+
+
+func _stash() -> Object:
+	return main.get("stash_panel")
+
+
+func _save_stash() -> void:
+	if _stash() != null:
+		_stash().call("save_stash")
 
 
 func _recipes() -> Array:
@@ -258,10 +275,15 @@ func _recipes() -> Array:
 
 ## The Train rows in order: the cost of going from level N to N+1 is the row "..._Train_LevelN".
 func _train_cost(from_level: int) -> int:
+	var r := _train_row(from_level)
+	return int(r["cost"]) if not r.is_empty() else -1
+
+
+func _train_row(from_level: int) -> Dictionary:
 	for r: Dictionary in _recipes():
 		if int(r["level"]) == 0 and String(r["name"]).to_lower().ends_with("_train_level%d" % from_level):
-			return int(r["cost"])
-	return -1
+			return r
+	return {}
 
 
 func _offered_recipes() -> Array:
@@ -269,7 +291,8 @@ func _offered_recipes() -> Array:
 	var out: Array = []
 	for r: Dictionary in _recipes():
 		if int(r["level"]) < 1 or int(r["level"]) > level() \
-				or (int(r["flags"]) == 1 and not (main.get("current_hero") as Dictionary).get("recipes", []).has(int(r["gbid"]))) or String(r["recipe"]).is_empty():
+				or (int(r["flags"]) == 1 and not ((main.call("account_crafters") as Dictionary).get("recipes", []) as Array).has(int(r["gbid"]))) \
+				or String(r["recipe"]).is_empty():
 			continue
 		var info: Dictionary = _g().call("recipe_info", r["recipe"])
 		if not by.has(int(info.get("item", -1))):
@@ -283,20 +306,55 @@ func _offered_recipes() -> Array:
 
 # --- what the hero has ---
 
+## The stash entries of the hero's game mode (its partition's tabs).
+func _stash_entries() -> Array:
+	var out: Array = []
+	if _stash() == null:
+		return out
+	var part: Dictionary = _stash().call("partition", bool((main.get("current_hero") as Dictionary).get("hardcore", false)))
+	for t: Array in part.get("tabs", []):
+		out.append_array(t)
+	return out
+
+
+## How many of an item the hero has: the backpack's and the stash's.
 func _count(gbid: int) -> int:
 	var n := 0
-	for e: Dictionary in main.get("carried"):
+	for e: Dictionary in main.get("carried") + _stash_entries():
 		if int(e["item"].get("gbid", -1)) == gbid:
 			n += int(e.get("count", 1))
 	return n
 
 
+## Takes `quantity` of an item: from the backpack's stacks first, then the stash's.
 func _take(gbid: int, quantity: int) -> void:
-	for i in quantity:
+	var left := quantity
+	while left > 0:
+		var found := false
 		for e: Dictionary in main.get("carried"):
 			if int(e["item"].get("gbid", -1)) == gbid:
 				main.call("_take_from_bag", e["item"], false)
+				left -= 1
+				found = true
 				break
+		if found:
+			continue
+		var part: Dictionary = _stash().call("partition", bool((main.get("current_hero") as Dictionary).get("hardcore", false))) \
+				if _stash() != null else {}
+		for t: Array in part.get("tabs", []):
+			for e: Dictionary in t:
+				if not found and int(e["item"].get("gbid", -1)) == gbid:
+					if int(e.get("count", 1)) > 1:
+						e["count"] = int(e["count"]) - 1
+					else:
+						t.erase(e)
+					left -= 1
+					found = true
+					break
+		if not found:
+			break
+	if left < quantity and _stash() != null:
+		_save_stash()
 
 
 func _has_all(ingredients: Array) -> bool:
@@ -670,26 +728,62 @@ func _show_recipes() -> void:
 				func() -> void: craft(r, pair[1]))
 
 
-## Makes a recipe's item: its fixed affixes and its random ones rolled, into the backpack.
+## Makes a recipe's item at its crafted level (Crafter Required Level, else its item level): a
+## legendary rolled as a crafted one (its own families and random affixes, ancient at the crafter's
+## chance from level 70) with the recipe's fixed affixes added, upranked; another item with the fixed
+## affixes and the random ones (the recipe's count + 0..delta), the total split into major and minor
+## as loot does, the fixed ones counted against it. Flagged crafted, its look unlocked; into the
+## backpack, else on the ground at the hero.
 func craft(r: Dictionary, info: Dictionary) -> bool:
 	var loot := _loot()
 	var row: Dictionary = (loot.get("by_gbid") as Dictionary).get(int(info.get("item", -1)), {})
 	if row.is_empty():
 		return false
-	var fixed: Array = Array(info.get("affixes", [])).filter(func(a: int) -> bool:
-		return (loot.get("affix_by_gbid") as Dictionary).has(a))
-	var families := {}
-	for a: int in fixed:
-		families[int(loot.get("affix_by_gbid")[a]["family"])] = true
+	var by_affix: Dictionary = loot.get("affix_by_gbid")
+	var fixed: Array = Array(info.get("affixes", [])).filter(func(a: int) -> bool: return by_affix.has(a))
+	var crafted_level := int(row["crafter_level"]) if int(row.get("crafter_level", 0)) > 0 else maxi(1, int(row.get("level", 1)))
 	var extra := int(info.get("random_affixes", 0)) + (randi() % (int(info.get("random_affixes_delta", 0)) + 1))
-	var affixes: Array = fixed + (loot.call("_random_affixes", row, extra, families) if loot.call("wearable", row) else [])
-	# a crafted legendary: ancient at the globals' crafter chance (loot.gd ancient_roll)
-	var item: Dictionary = loot.call("restore", row, affixes, randi() & 0x7FFFFFFF,
-			int(loot.call("ancient_roll", int(row.get("level", 1)), true)))
+	var item: Dictionary = {}
+	if LootLib.is_legendary(row) and loot.call("wearable", row):
+		var rolled: Dictionary = loot.call("rolled_legendary", row, crafted_level, true)
+		var ancient := int(rolled.get("ancient", 0))
+		var gbids: Array = (rolled.get("affixes", []) as Array).duplicate()
+		var taken := {}
+		for a: Variant in gbids:
+			LootLib._take_families(by_affix.get(int(a), {}), taken)
+		for a: int in fixed:
+			if LootLib._fits(by_affix[a], taken):
+				gbids.append(int(loot.call("uprank", a, ancient)))
+				LootLib._take_families(by_affix[a], taken)
+		item = loot.call("restore", row, gbids, int(rolled.get("seed", randi() & 0x7FFFFFFF)), ancient,
+				int(rolled.get("item_level", 0)))
+	else:
+		var families := {}
+		var majors := 0
+		var minors := 0
+		for a: int in fixed:
+			LootLib._take_families(by_affix[a], families)
+			if int(by_affix[a].get("group", -1)) == LootLib.GROUP_MAJOR:
+				majors += 1
+			elif int(by_affix[a].get("group", -1)) == LootLib.GROUP_MINOR:
+				minors += 1
+		var affixes: Array = fixed.duplicate()
+		if loot.call("wearable", row) and extra > 0:
+			var split: Array = LootLib.affix_split(clampi(fixed.size() + extra, 1, LootLib.MAX_AFFIXES))
+			var want_major := maxi(int(split[0]) - majors, 0)
+			var want_minor := maxi(int(split[1]) - minors, 0)
+			var rest := maxi(extra - want_major - want_minor, 0)
+			affixes.append_array(loot.call("_draw_affixes", row, LootLib.QUALITY_RARE_4, mini(want_major, extra),
+					mini(want_minor, maxi(extra - want_major, 0)), rest, crafted_level, families, extra))
+		item = loot.call("restore", row, affixes, randi() & 0x7FFFFFFF)
 	if not _pay(int(r["cost"]), r["ingredients"]):
 		return false
+	item = item.duplicate()
+	item["crafted"] = 1
+	item.erase("unidentified")
+	main.call("unlock_look", item)
 	if not main.call("add_carried", item):
-		main.call("drop_carried", item)
+		main.call("drop_item", item)
 	note.text = "%s: %s" % [_word("Crafting"), String(main.call("_item_name", item))]
 	_work(SOUND_CRAFT)
 	refresh()
@@ -703,13 +797,16 @@ func _show_train() -> void:
 		top.text = _word("Max Level")
 		list.add_child(top)
 		return
-	_row("%s %d  (%d %s)" % [_word("Train"), level() + 1, cost, _word("Gold")], "", int(main.get("gold")) >= cost,
-			func() -> void: train())
+	var ings: Array = _train_row(level()).get("ingredients", [])
+	_row("%s %d  (%d %s%s)" % [_word("Train"), level() + 1, cost, _word("Gold"),
+			"; " + _ingredients_text(ings) if not ings.is_empty() else ""], "",
+			int(main.get("gold")) >= cost and _has_all(ings), func() -> void: train())
 
 
+## Raises the artisan a level: the training row's gold and ingredients, as a recipe's.
 func train() -> bool:
 	var cost := _train_cost(level())
-	if cost < 0 or not _pay(cost, []):
+	if cost < 0 or not _pay(cost, _train_row(level()).get("ingredients", [])):
 		return false
 	_set_level(level() + 1)
 	note.text = "%s %d" % [_word("Level"), level()]
@@ -904,7 +1001,7 @@ func looks_for(item: Dictionary) -> Array:
 	var by: Dictionary = _loot().get("by_gbid")
 	var slots: Array = main.call("_slots_for", item)
 	var out: Array = []
-	for gbid: Variant in (main.get("current_hero") as Dictionary).get("looks", []):
+	for gbid: Variant in (main.call("account_crafters") as Dictionary).get("looks", []):
 		var row: Dictionary = by.get(int(gbid), {})
 		if row.is_empty() or int(row["gbid"]) == int(item.get("gbid", -1)) or int(row.get("transmog_level", 0)) > level():
 			continue

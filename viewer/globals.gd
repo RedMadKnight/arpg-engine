@@ -38,6 +38,10 @@ const SERVER := {
 	# the legendary pity timer: the hours before it starts and its chance per hour after (just before
 	# the legendary chance multipliers at 512; 1.0 and 0.3 in the Switch data)
 	"unlucky_min_hours": [504, true], "unlucky_chance_per_hour": [508, true],
+	# smart loot: the targeted legendary chance's base, its increment and the increment's random extra
+	# (whole percents; nTargetedLegendaryDropChanceBase / Increment / IncrementDelta)
+	"targeted_legendary_base": [468, false], "targeted_legendary_increment": [472, false],
+	"targeted_legendary_delta": [476, false],
 }
 const ANCIENT_CHANCES := 13  # arAncientLegendaryChance at 764: 2% rising to 10% (by difficulty, our reading)
 

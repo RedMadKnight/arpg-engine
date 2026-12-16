@@ -205,6 +205,8 @@ static func read(id: String) -> Dictionary:
 		hero["adventure_world"] = String(side["adventure_world"])
 	if side.has("rift_best"):
 		hero["rift_best"] = int(side["rift_best"])
+	if side.has("targeted_legendary"):  # smart loot's Targeted_Legendary_Chance (loot.gd; none in older heroes)
+		hero["targeted_legendary"] = int(side["targeted_legendary"])
 	if side.has("gem_ranks"):
 		hero["gem_ranks"] = (side["gem_ranks"] as Dictionary).duplicate()
 	# the artisans: their levels (artisan.gd), the recipes learned from plans, the looks unlocked
@@ -399,6 +401,8 @@ static func _fill_record(rec: Dictionary, hero: Dictionary) -> Dictionary:
 		side["adventure_world"] = String(hero["adventure_world"])
 	if hero.has("rift_best"):  # the highest greater rift tier cleared in time (main.gd)
 		side["rift_best"] = int(hero["rift_best"])
+	if hero.has("targeted_legendary"):  # smart loot's chance, a whole percent (loot.gd)
+		side["targeted_legendary"] = int(hero["targeted_legendary"])
 	if hero.has("gem_ranks"):  # the legendary gems' ranks, by item name (legendary_gems.gd)
 		side["gem_ranks"] = (hero["gem_ranks"] as Dictionary).duplicate()
 	if int(hero.get("blood_shards", 0)) > 0:  # the Blood Shards (main.gd)

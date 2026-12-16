@@ -7005,6 +7005,9 @@ func _hero_progress(g: Object, full: bool) -> void:
 	hero_stats = loot.call("hero_stats", player_choice, hero_level, attribute_bonus(true))
 	var cls: Dictionary = loot.call("hero_class", player_choice)
 	loot.set("rift_best", int(current_hero.get("rift_best", 0)))  # primal ancients from its tier on
+	loot.set("hardcore", hero_hardcore())  # hardcore-only legendaries
+	# smart loot's Targeted_Legendary_Chance, kept with the hero (-1: none yet; _drop_treasure keeps it)
+	loot.set("targeted_legendary", int(current_hero.get("targeted_legendary", -1)))
 	loot.set("player", {"class": (loot.get("heroes") as Array).find(cls), "level": hero_level,
 			"female": player_choice.to_lower().contains("female")})
 	life_max = float(hero_stats.get("life", 100.0)) * (1.0 + float(gear_stats().get("life_percent", 0.0)))
@@ -7222,6 +7225,8 @@ func _drop_treasure(g: Object, tc: String, at: Vector3) -> void:
 	var found: Array = loot.call("roll", tc, monster_level(),
 			float(hard.get("gold_find", 0.0)) + float(gear_stats().get("gold_find", 0.0))
 			+ (float(shrines.call("gold_find")) if shrines != null else 0.0))  # Fortune
+	if not current_hero.is_empty() and int(loot.get("targeted_legendary")) >= 0:  # smart loot's chance, saved
+		current_hero["targeted_legendary"] = int(loot.get("targeted_legendary"))
 	for d: Dictionary in found:  # a wearable item's quality and affixes rolled (loot.gd enchant)
 		if d.has("item"):
 			d["item"] = loot.call("enchant", d["item"], monster_level(), int(d.get("quality_class", -1)))

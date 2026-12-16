@@ -52,13 +52,23 @@
 ## gbids and seed (kept in the save's base_affixes and seed) give the same values when read again.
 ##
 ## Legendary and unique items (item flags 0 and 2) never drop by label; a legendary entry (above)
-## drops one of them, picked by its legendary drop weight (+0x164) among those
-## not above the monster's level by more than LEVEL_SLACK (else the lowest). Its affixes are its own:
-## for each of its legendary affix families (+0x188) the family's affix (of any affix table) whose
-## level range holds the family's level (+0x1A0; 0: the item's level), plus its bonus affixes (+0x34)
-## and its major and minor ones (+0x38, +0x3C) rolled as a magic item's; its own attributes
-## (ptAttributes) count too. Quest items (type Quest) never drop; the quest
-## scripts give them (main.gd give_quest_item).
+## drops one of them (legendary_drop). Its target class: a class-targeted entry (kind 4) the looter's;
+## a random one (kind 3) by smart loot: below the hero's Targeted_Legendary_Chance (a whole percent)
+## the looter's, and the chance goes back to the globals' base; else one of the 7 classes at random
+## and the chance grows by the globals' increment plus 0 to its delta. Among the rows with a legendary
+## drop weight (+0x164), at most the loot level (no slack), with the entry's labels (+0x14, +0x18,
+## when set), not test or deprecated, hardcore-only only for a hardcore hero, torment-only only from
+## Torment or in a greater rift, not season-locked (+0x25C; ours: no seasons), one is picked by its
+## weight times its class weight for the target (+0x168, 7 ints: DemonHunter, Barbarian, Wizard,
+## WitchDoctor, Monk, Crusader, Necromancer). None: again with no class and no class weights; none
+## still: an item by the entry's label. A legendary for another class than the looter's (not a
+## follower's special item) is never primal. Its item level: legendary_level of the loot level.
+## Its affixes are its own: for each of its legendary affix families (+0x188) the family's affix (of
+## any affix table) with the highest minimum level at most the legendary item level (family_affix;
+## the row's family level +0x1A0 only when made with no loot level: crafted, Kadala's), plus its bonus
+## affixes (+0x34) and its major and minor ones (+0x38, +0x3C) drawn with the target class's affix
+## class weights; each upranked; its own attributes (ptAttributes) count too. Quest items (type Quest)
+## never drop; the quest scripts give them (main.gd give_quest_item).
 extends RefCounted
 
 ## Kadala's mystery items' legendary chance (main.gd reveal_mystery; ours), times the difficulty's
@@ -98,9 +108,35 @@ var primal_chance := 0.0
 var primal_level := 70
 var rift_best := 0   # the hero's best greater rift tier (main.gd sets it)
 var difficulty := 0
-## Never a legendary drop: test only 8, deprecated 9, hardcore only 19, torment only 21, tiered loot
-## run only 23 (as NEVER_DROPS).
-const NEVER_LEGENDARY := (1 << 8) | (1 << 9) | (1 << 19) | (1 << 21) | (1 << 23)
+## Never a legendary drop: test only 8, deprecated 9 (as NEVER_DROPS). Hardcore only 19, torment only
+## 21 and tiered loot run only 23 by the game (legendary_allowed; 23 ours: in a greater rift only).
+const NEVER_LEGENDARY := (1 << 8) | (1 << 9)
+const FLAG_HARDCORE_ONLY := 1 << 19
+const FLAG_TORMENT_ONLY := 1 << 21
+const FLAG_TIERED_RIFT_ONLY := 1 << 23
+## Smart loot (legendary_drop): the hero's Targeted_Legendary_Chance, a whole percent (main.gd keeps it
+## with the hero; -1: not set yet, the base then, ours), and the globals' base, increment and its random
+## extra (server data +468, +472, +476).
+var targeted_legendary := -1
+var targeted_base := 0
+var targeted_increment := 0
+var targeted_delta := 0
+var hardcore := false  # the hero's (hardcore-only legendaries; main.gd sets it)
+## The per-class legendary drop weights' order in an item row (ItemDefinition +0x168, 7 ints:
+## DemonHunterDropWeight ... NecromancerDropWeight), by class_key of the HeroData name.
+const CLASS_WEIGHT_ORDER := ["demonhunter", "barbarian", "wizard", "witchdoctor", "monk", "crusader", "necromancer"]
+## The followers' special items' types: a legendary of one is never primal-locked.
+const FOLLOWER_SPECIALS := ["TemplarSpecial", "ScoundrelSpecial", "EnchantressSpecial"]
+## Item rows read from the Items tables' bytes (item_extras: fields the balance reader leaves out;
+## Switch: slot 0x38, 696-byte rows): the class weights (+0x168), nSeasonRequiredToDrop (+0x25C),
+## VacuumPickup (+0x2A4).
+const ITEMS_SLOT := 0x38
+const ITEM_ROW := 696
+const ITEM_CLASS_WEIGHTS := 0x168
+const ITEM_SEASON := 0x25C
+const ITEM_VACUUM := 0x2A4
+var item_files: Array = []  # [file, first index in items, its row count]
+var _extras_read := false
 
 const AFFIX_TABLE := "1xx_AffixList.gam"
 ## Affix attributes the hero's numbers use (Switch attribute ids, d3sno ps3_attributes switch_id).
@@ -247,6 +283,9 @@ func _init(game: Object, read := {}) -> void:
 		primal_chance = float(globals.get("primal_ancient_chance", 0.0))
 		crafter_ancient_chance = float(globals.get("crafter_ancient_chance", 0.0))
 		primal_level = int(globals.get("primal_rift_level", 70)) if int(globals.get("primal_rift_level", 0)) > 0 else 70
+		targeted_base = int(globals.get("targeted_legendary_base", 0))
+		targeted_increment = int(globals.get("targeted_legendary_increment", 0))
+		targeted_delta = int(globals.get("targeted_legendary_delta", 0))
 	var bs := char(92)
 	var types: Array = []
 	for f: String in g.call("list", "GameBalance" + bs + "*.gam"):
@@ -255,6 +294,7 @@ func _init(game: Object, read := {}) -> void:
 			1: types.append_array(b.get("item_types", []))
 			2:
 				if not SKIPPED_TABLES.any(func(t: String) -> bool: return f.get_file().to_lower().contains(t)):
+					item_files.append([f, items.size(), (b.get("items", []) as Array).size()])
 					items.append_array(b.get("items", []))
 			3:
 				if experience.is_empty() or f.get_file().to_lower() == "experiencetable.gam":
@@ -334,9 +374,7 @@ func roll(treasure: String, level: int, gold_find := 0.0) -> Array:
 func _roll(treasure: String, level: int, gold_find: float, out: Array, depth: int, quality := -1) -> void:
 	if treasure.is_empty() or depth > MAX_DEPTH:
 		return
-	if not treasures.has(treasure):
-		treasures[treasure] = g.call("treasure_class_info", treasure) if g.call("has", treasure) else {}
-	var tc: Dictionary = treasures[treasure]
+	var tc := _treasure(treasure)
 	if tc.is_empty() or randf() < float(tc["no_drop_chance"]):
 		return
 	var mods: Array = (tc["modifiers"] as Array).filter(func(m: Dictionary) -> bool: return passes(String(m.get("condition", ""))))
@@ -397,11 +435,199 @@ func _modifier(m: Dictionary, level: int, gold_find: float, out: Array, depth: i
 				out.append({"item": it, "quality_class": quality})
 		KIND_LEGENDARY, KIND_CLASS_LEGENDARY:
 			for i in count:
-				var leg := legendary(level, _class_filter()) if int(m["kind"]) == KIND_CLASS_LEGENDARY else {}
-				if leg.is_empty():
-					leg = legendary(level)
+				var leg := legendary_drop(m, level)
 				if not leg.is_empty():
-					out.append({"item": leg})
+					# (an item by label, when no legendary fits, rolls its quality as one)
+					out.append({"item": leg} if leg.has("seed") else {"item": leg, "quality_class": quality})
+
+
+## A treasure class's info (treasure_class_info), read once, with what its drop modifiers' bytes add
+## (d3sno drop_modifier, 132 bytes, the pair at record +0x28): the second item label (+0x18, "label2")
+## and the ignore-gold-ranges flag (+0x80, "ignore_gold").
+const TREASURE_MODIFIERS := 0x10 + 0x28
+const MODIFIER_SIZE := 132
+
+
+func _treasure(treasure: String) -> Dictionary:
+	if not treasures.has(treasure):
+		var tc: Dictionary = g.call("treasure_class_info", treasure) if g.call("has", treasure) else {}
+		if not tc.is_empty():
+			var b: PackedByteArray = g.call("read", treasure)
+			var mods: Array = tc.get("modifiers", [])
+			var raw := raw_array(b, TREASURE_MODIFIERS, MODIFIER_SIZE)
+			if raw.size() == mods.size():
+				for k in mods.size():
+					mods[k]["label2"] = b.decode_s32(int(raw[k]) + 0x18)
+					mods[k]["ignore_gold"] = b.decode_s32(int(raw[k]) + 0x80) != 0
+		treasures[treasure] = tc
+	return treasures[treasure]
+
+
+## The starts of an array's elements of `size` bytes in a file read whole: the pair (offset from the
+## 16-byte header, size) at `at`; [] when it does not fit.
+static func raw_array(b: PackedByteArray, at: int, size: int) -> Array:
+	var out: Array = []
+	if at < 0 or at + 8 > b.size() or b.decode_u32(0) != 0xDEADBEEF:
+		return out
+	var o := b.decode_u32(at) + 0x10
+	var n := b.decode_u32(at + 4)
+	if n <= 0 or n % size != 0 or o + n > b.size():
+		return out
+	for k in n / size:
+		out.append(o + k * size)
+	return out
+
+
+## The rows of a balance table read from its file's bytes (its pair at `slot`, rows of `row_size`).
+static func raw_rows(b: PackedByteArray, slot: int, row_size: int) -> Array:
+	var out: Array = []
+	if b.size() < slot + 8 or b.decode_u32(0) != 0xDEADBEEF:
+		return out
+	var at := b.decode_u32(slot) + 0x10
+	var size := b.decode_u32(slot + 4)
+	if size <= 0 or size % row_size != 0 or at + size > b.size():
+		return out
+	for k in size / row_size:
+		out.append(at + k * row_size)
+	return out
+
+
+## The item rows' fields the balance reader leaves out (ITEMS_SLOT): "class_weights" (7 ints),
+## "season" and "vacuum", read once from the Items tables' bytes, row by row as `items` holds them.
+func _read_item_extras() -> void:
+	if _extras_read or g == null:
+		return
+	_extras_read = true
+	for entry: Array in item_files:
+		var b: PackedByteArray = g.call("read", String(entry[0]))
+		var rows := raw_rows(b, ITEMS_SLOT, ITEM_ROW)
+		if rows.size() != int(entry[2]):
+			continue
+		for k in rows.size():
+			var it: Dictionary = items[int(entry[1]) + k]
+			var at := int(rows[k])
+			var w := PackedInt32Array()
+			for c in CLASS_WEIGHT_ORDER.size():
+				w.append(b.decode_s32(at + ITEM_CLASS_WEIGHTS + 4 * c))
+			it["class_weights"] = w
+			it["season"] = b.decode_s32(at + ITEM_SEASON)
+			it["vacuum"] = b.decode_s32(at + ITEM_VACUUM)
+
+
+## A HeroData class name as a key ("Demon Hunter" -> "demonhunter").
+static func class_key(name: String) -> String:
+	return name.to_lower().replace(" ", "").replace("_", "")
+
+
+## The looter's class key ("" when not known).
+func looter_class() -> String:
+	var index := int(player.get("class", -1))
+	return class_key(String(heroes[index]["name"])) if index >= 0 and index < heroes.size() else ""
+
+
+## A class key's place in `heroes` (Characters.gam order: the affixes' class weights), -1 none.
+func hero_index(key: String) -> int:
+	for i in heroes.size():
+		if class_key(String(heroes[i]["name"])) == key:
+			return i
+	return -1
+
+
+## The item a legendary entry (kind 3 or 4) drops at the loot `level`; see the top of the file.
+func legendary_drop(m: Dictionary, level: int) -> Dictionary:
+	var own := looter_class()
+	var target := own
+	if int(m["kind"]) == KIND_LEGENDARY:
+		if targeted_legendary < 0:
+			targeted_legendary = targeted_base
+		if not own.is_empty() and randf() < targeted_legendary / 100.0:
+			targeted_legendary = targeted_base
+		else:
+			targeted_legendary += targeted_increment + randi_range(0, maxi(0, targeted_delta))
+			target = String(CLASS_WEIGHT_ORDER.pick_random())
+	var labels := [int(m.get("label", -1)), int(m.get("label2", -1))]
+	var row := _pick_legendary(level, target, labels)
+	if row.is_empty() and not target.is_empty():  # (a random legendary's retry too: ours)
+		row = _pick_legendary(level, "", labels)
+	if row.is_empty():
+		var label := int(m.get("label", -1))
+		return _item_by_label(label, level) if label >= 0 else {}
+	var lock := target != own and not _follower_special(row)
+	return rolled_legendary(row, level, false, lock, target)
+
+
+## The legendary and unique rows that may ever drop (read on first use).
+func _legendary_pool() -> Array:
+	if legendaries.is_empty():
+		for it: Dictionary in items:
+			if is_legendary(it) and int(it.get("legendary_weight", 0)) > 0 and not int(it["flags"]) & NEVER_LEGENDARY \
+					and wearable(it) and not is_quest(it):
+				legendaries.append(it)
+	return legendaries
+
+
+## Whether a legendary row may drop now: hardcore-only for a hardcore hero, torment-only from Torment
+## or in a greater rift, tiered-rift-only in a greater rift (ours), no season lock (ours: no seasons).
+func legendary_allowed(it: Dictionary) -> bool:
+	var flags := int(it.get("flags", 0))
+	var greater := rift_legendary_bonus >= 0.0
+	if flags & FLAG_HARDCORE_ONLY and not hardcore:
+		return false
+	if flags & FLAG_TORMENT_ONLY and difficulty < TORMENT_1 and not greater:
+		return false
+	if flags & FLAG_TIERED_RIFT_ONLY and not greater:
+		return false
+	return int(it.get("season", 0)) <= 0
+
+
+## Whether an item carries a label (a bit of its type's labels or its own); a label below 1 is none
+## (ours: the entries' unset labels).
+func has_label(it: Dictionary, label: int) -> bool:
+	if label < 1:
+		return true
+	var word := label / 32
+	if word >= 5:
+		return false
+	var mask: Variant = type_masks.get(int(it.get("type", -1)))
+	var own := int(it["labels"][word]) & 0xFFFFFFFF if it.has("labels") else 0
+	var types := int((mask as PackedInt64Array)[word]) if mask != null else 0
+	return (types | own) & (1 << (label % 32)) != 0
+
+
+## A legendary row for `target` (a class key; "": no class, no class weights) at most `level`, with
+## the `labels`, by its legendary drop weight times its class weight; {} when none fits.
+func _pick_legendary(level: int, target: String, labels: Array) -> Dictionary:
+	_read_item_extras()
+	var col := CLASS_WEIGHT_ORDER.find(target)
+	var fit: Array = []
+	var weights: Array = []
+	var total := 0
+	for it: Dictionary in _legendary_pool():
+		if int(it["level"]) > level or not legendary_allowed(it) \
+				or not labels.all(func(l: int) -> bool: return has_label(it, l)):
+			continue
+		var w := int(it["legendary_weight"])
+		if col >= 0:
+			var cw: PackedInt32Array = it.get("class_weights", PackedInt32Array())
+			w *= int(cw[col]) if col < cw.size() else 1
+		if w > 0:
+			fit.append(it)
+			weights.append(w)
+			total += w
+	if fit.is_empty():
+		return {}
+	var roll := randi() % total
+	for i in fit.size():
+		roll -= int(weights[i])
+		if roll < 0:
+			return fit[i]
+	return fit[-1]
+
+
+## Whether an item is a follower's special item (FOLLOWER_SPECIALS).
+func _follower_special(row: Dictionary) -> bool:
+	return type_chain(int(row.get("type", -1))).any(func(t: int) -> bool:
+		return String(item_types[t]["name"]) in FOLLOWER_SPECIALS)
 
 
 ## Whether a modifier is a legendary entry of an "all of" class: kind 3 or 4, a kind-2 legendary item,
@@ -834,12 +1060,10 @@ func legendary_chance() -> float:
 ## A legendary or unique item for a monster of `level`, with its affixes; {} when none fits. `only`:
 ## the rows it may be (Kadala's: of one type).
 func legendary(level: int, only := Callable()) -> Dictionary:
-	if legendaries.is_empty():
-		for it: Dictionary in items:
-			if is_legendary(it) and int(it.get("legendary_weight", 0)) > 0 and not int(it["flags"]) & NEVER_LEGENDARY \
-					and wearable(it) and not is_quest(it):
-				legendaries.append(it)
-	var pool := legendaries if not only.is_valid() else legendaries.filter(only)
+	_read_item_extras()
+	var pool := _legendary_pool().filter(legendary_allowed)
+	if only.is_valid():
+		pool = pool.filter(only)
 	var fit := pool.filter(func(it: Dictionary) -> bool: return int(it["level"]) <= level + LEVEL_SLACK)
 	if fit.is_empty() and not pool.is_empty():
 		var low := 1 << 30
@@ -863,8 +1087,9 @@ func legendary(level: int, only := Callable()) -> Dictionary:
 
 ## A legendary row made an item: its own families' affixes and its random ones (a fresh roll), each
 ## upranked (uprank), dropped at `loot_level` (0: its own level; legendary_level), ancient or primal by
-## ancient_roll (`crafted`: at the crafter's chance; `primal_lock`: never primal).
-func rolled_legendary(row: Dictionary, loot_level := 0, crafted := false, primal_lock := false) -> Dictionary:
+## ancient_roll (`crafted`: at the crafter's chance; `primal_lock`: never primal). `target`: the class
+## key whose affix class weights the random affixes are drawn with ("": the looter's).
+func rolled_legendary(row: Dictionary, loot_level := 0, crafted := false, primal_lock := false, target := "") -> Dictionary:
 	_read_affixes()
 	var picked: Array = []
 	var families := {}
@@ -876,18 +1101,17 @@ func rolled_legendary(row: Dictionary, loot_level := 0, crafted := false, primal
 		var list: Array = by_family.get(fam, [])
 		if fam == -1 or fam == 0 or list.is_empty():
 			continue
-		var at := int(row["legendary_levels"][k]) if int(row["legendary_levels"][k]) > 0 else own_level
-		var best: Dictionary = list[0]
-		for a: Dictionary in list:  # the tier whose range holds the level, else the highest below it
-			if int(a["level_min"]) <= at and at <= maxi(int(a["level_max"]), int(a["level_min"])):
-				best = a
-				break
-			if int(a["level_min"]) <= at and int(a["level_min"]) > int(best["level_min"]):
-				best = a
-		picked.append(int(best["gbid"]))
+		# the family's level: the legendary item level (it overrides the row's), else the row's
+		var at := item_level if item_level > 0 else \
+				(int(row["legendary_levels"][k]) if int(row["legendary_levels"][k]) > 0 else own_level)
+		var best := family_affix(fam, at)
+		if best == -1:
+			continue
+		picked.append(best)
 		families[fam] = true
+	var cls := hero_index(target) if not target.is_empty() else -2
 	picked.append_array(_draw_affixes(row, QUALITY_LEGENDARY, int(row.get("bonus_major", 0)), int(row.get("bonus_minor", 0)),
-			int(row.get("bonus_affixes", 0)), item_level if item_level > 0 else own_level, families))
+			int(row.get("bonus_affixes", 0)), item_level if item_level > 0 else own_level, families, MAX_AFFIXES, cls))
 	picked = picked.map(func(gbid: int) -> int: return uprank(gbid, ancient))
 	return restore(row, picked, randi() & 0x7FFFFFFF, ancient, item_level)
 
@@ -931,10 +1155,11 @@ func _random_affixes(row: Dictionary, count: int, families: Dictionary) -> Array
 
 
 ## Affixes for an item of `quality`: `majors` major draws, then `minors` minor ones, then `randoms` of
-## either group, at most `most` in all; each picked by its weight (affix_weight) among those that
-## qualify (the top of the file). The families taken go into `families`.
+## either group, at most `most` in all; each picked by its weight (affix_weight, with the class weights
+## of `class_index`: -2 the looter's, -1 none) among those that qualify (the top of the file). The
+## families taken go into `families`.
 func _draw_affixes(row: Dictionary, quality: int, majors: int, minors: int, randoms: int, loot_level: int,
-		families: Dictionary, most := MAX_AFFIXES) -> Array:
+		families: Dictionary, most := MAX_AFFIXES, class_index := -2) -> Array:
 	var draws: Array = []
 	for i in majors:
 		draws.append(GROUP_MAJOR)
@@ -948,7 +1173,7 @@ func _draw_affixes(row: Dictionary, quality: int, majors: int, minors: int, rand
 	var level := affix_level(row, loot_level)
 	var chain := type_chain(int(row.get("type", -1)))
 	var bit := 1 << clampi(quality, 0, 31)
-	var cls := int(player.get("class", -1))
+	var cls := int(player.get("class", -1)) if class_index == -2 else class_index  # -2: the looter's
 	var pool := affixes.filter(func(a: Dictionary) -> bool:
 		return int(a["level_min"]) <= level and level <= maxi(int(a["level_max"]), int(a["level_min"])) \
 				and int(a["quality"]) & bit != 0 and affix_weight(a, cls) > 0 \

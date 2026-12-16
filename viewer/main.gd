@@ -513,6 +513,7 @@ func _process(_delta: float) -> void:
 	_step_walker(_delta)
 	_update_live()
 	_stream_particles()
+	_fill_far_step()
 	_update_world_players(_delta)
 	_step_wanderers(_delta)
 	_step_guards(_delta)
@@ -682,6 +683,7 @@ func _clear_model() -> void:
 	camera.follow_node(null)
 	world_anims = {}
 	world_players.clear()
+	far_pieces.clear()
 	world_bound = {}
 	wanderers.clear()
 	world_actors.clear()
@@ -1357,7 +1359,19 @@ func _show_native_world(name: String) -> void:
 			symbols += 1  # its mesh (a large clear sphere and the like) would hide the place
 			continue
 		var app: String = actor_apps[actor][0]
-		var piece := _world_piece(g, app, actor_apps[actor][1], actor) if not app.is_empty() else null
+		# a plant or a thing that only stands (or sways): its model is put in when the camera comes
+		# near (_fill_far); its node, where it stands, is there from the start for all that asks
+		var later := not app.is_empty() and _filled_later(g, actor, actor_apps[actor], m)
+		var later_lib: AnimationLibrary = null
+		var piece: Node3D = null
+		if later:
+			var template := _piece_template(g, app, actor_apps[actor][1], actor)
+			if template != null:
+				piece = Node3D.new()
+				piece.set_meta("far", true)
+				later_lib = _world_library(g, template, app, actor_apps[actor][2])
+		else:
+			piece = _world_piece(g, app, actor_apps[actor][1], actor) if not app.is_empty() else null
 		if piece == null:
 			no_mesh += 1
 			continue
@@ -1406,6 +1420,12 @@ func _show_native_world(name: String) -> void:
 					"position": piece.transform * _hardpoint_position(g, app, e[1])})
 		if not actor_apps[actor][6].is_empty():
 			blockers.append({"piece": piece, "box": actor_apps[actor][6], "keys": []})
+		if later:
+			far_pieces.append([piece, app, actor, later_lib, listed, m["position"]])
+			animated += int(later_lib != null)
+			placed += 1
+			conditional += int(bool(m.get("conditional", false)))
+			continue
 		if not listed and not ModelLoader.find_all(piece, "Skeleton3D").is_empty():
 			world_actors.append(piece)
 		var walk: String = actor_apps[actor][3]
@@ -1448,6 +1468,8 @@ func _show_native_world(name: String) -> void:
 	_loading_tick(0.92)
 	_stop_ahead()
 	lines.append(_place_navigation(g, root, scenes))
+	if walker != null:  # the models about where the hero stands, before the world shows
+		_fill_far(walker.position, FILL_REACH)
 	_settle_wanderers()
 	if not wanderers.is_empty():
 		lines.append("Wandering: %d monsters and critters walk around their place on the walkable ground" %
@@ -11239,6 +11261,27 @@ func _play_world_animation(g: Object, piece: Node3D, app: String, ani: String, w
 	var lib: AnimationLibrary = world_anims[key]
 	if lib == null:
 		return false
+	_start_world_player(piece, lib)
+	return true
+
+
+## The library _play_world_animation plays `ani` from (its copies' one), made on `piece` (the model or
+## its kept template) when first asked; null when `ani` cannot be bound.
+func _world_library(g: Object, piece: Node3D, app: String, ani: String) -> AnimationLibrary:
+	if ani.is_empty():
+		return null
+	var key := app + "|" + ani + "|"
+	if not world_anims.has(key):
+		world_anims[key] = null
+		var idle := _bound_animation(g, piece, app, ani)
+		if idle != null:
+			var library := AnimationLibrary.new()
+			library.add_animation(&"idle", idle)
+			world_anims[key] = library
+	return world_anims[key]
+
+
+func _start_world_player(piece: Node3D, lib: AnimationLibrary) -> void:
 	var player := AnimationPlayer.new()
 	player.name = "Idle"
 	piece.add_child(player)
@@ -11247,7 +11290,6 @@ func _play_world_animation(g: Object, piece: Node3D, app: String, ani: String, w
 	player.play(&"idle")
 	player.seek(randf() * lib.get_animation(&"idle").length, true)
 	world_players.append(player)
-	return true
 
 
 ## `ani` bound to the skeleton of `piece` (a copy of `app`), looped; cached per mesh and animation.
@@ -13804,6 +13846,106 @@ static func _basis_of(q: Quaternion) -> Basis:
 	return Basis.IDENTITY if q.length_squared() < 1e-12 else Basis(q.normalized())
 
 
+## The placed actors whose models come when the camera comes near: [piece, appearance, actor (its
+## template's key), its standing animation's library or null, listed in world_actors, position (game
+## space)]. Ours: a bog's or a forest's thousands of swaying plants made at once took about 2 s of its
+## loading; now only those about the hero are, the rest as the camera comes (FILL_BUDGET a frame).
+var far_pieces: Array = []
+var far_next := 0  # where the next frame's look along far_pieces starts
+const FILL_REACH := 170.0  # game units from the camera's target (at least: 1.5 times its distance)
+const FILL_LOOK := 400     # far pieces looked at a frame
+const FILL_BUDGET := 3000  # microseconds of putting models in a frame
+
+
+## Whether a placed actor's model may come later: one that only stands where it is placed or sways
+## there (a plant, a rock, a cart) and that nothing asks for by its model meanwhile: no creature, no
+## portal or gizmo, no trap, nothing attached to it, no script, scene or group of its own.
+func _filled_later(g: Object, actor: String, a: Array, m: Dictionary) -> bool:
+	if a[4] or a[10] or a[11] or int(a[12]) >= 0 or not (a[7] as Array).is_empty() \
+			or not (a[8] as Array).is_empty() or not (a[9] as Array).is_empty() or not (a[6] as Array).is_empty():
+		return false
+	var tags: Dictionary = m.get("tags", {})
+	for t: int in [0x80208, 0x85000, 0x85001, 0x85002, 0x85003, 0x85004, 0x80f04, 0x8020e, 0x8020f]:
+		if tags.has(t):  # its scripts, its scene (a conductor's), its groups (d3sno's tag names)
+			return false
+	var name := actor.get_file().to_lower()
+	return not (name.contains("trap") or bool(traps.call("_spec", g, actor)[0]))
+
+
+## Each frame: the far pieces within reach of the camera's target get their models, nearest first
+## among those looked at, within FILL_BUDGET.
+func _fill_far_step() -> void:
+	if far_pieces.is_empty() or camera == null or not is_instance_valid(far_pieces[0][0]) \
+			or not (far_pieces[0][0] as Node3D).is_inside_tree():
+		return
+	var root := (far_pieces[0][0] as Node3D).get_parent() as Node3D
+	if root == null:
+		return
+	_fill_far(root.to_local(camera.target), maxf(FILL_REACH, camera.distance * 1.5), FILL_BUDGET)
+
+
+## The far pieces within `reach` of `at` (game space) get their models: all of them with no
+## `budget`, else as many as `budget` microseconds allow (FILL_LOOK of them looked at).
+func _fill_far(at: Vector3, reach: float, budget := -1) -> void:
+	var t0 := Time.get_ticks_usec()
+	var reach2 := reach * reach
+	var look := far_pieces.size() if budget < 0 else mini(FILL_LOOK, far_pieces.size())
+	var g := _native_game()
+	var i := far_next if budget >= 0 else 0
+	while look > 0 and not far_pieces.is_empty():
+		look -= 1
+		if i >= far_pieces.size():
+			i = 0
+		var e: Array = far_pieces[i]
+		if not is_instance_valid(e[0]):
+			far_pieces[i] = far_pieces.back()
+			far_pieces.pop_back()
+			continue
+		if (e[5] as Vector3).distance_squared_to(at) > reach2:
+			i += 1
+			continue
+		far_pieces[i] = far_pieces.back()
+		far_pieces.pop_back()
+		_fill_piece(g, e)
+		if budget >= 0 and Time.get_ticks_usec() - t0 > budget:
+			break
+	far_next = i
+
+
+## `piece`'s model put in now when it is still to come (a script moving, hiding or speaking through
+## it wherever the camera is).
+func fill_piece(piece: Node3D) -> void:
+	if piece == null or not piece.has_meta("far"):
+		return
+	for i in far_pieces.size():
+		if far_pieces[i][0] == piece:
+			var e: Array = far_pieces[i]
+			far_pieces[i] = far_pieces.back()
+			far_pieces.pop_back()
+			_fill_piece(_native_game(), e)
+			return
+
+
+## A far piece's model put in: the template's copy's nodes moved under the piece (which stays the node
+## all hold), its standing animation started.
+func _fill_piece(g: Object, e: Array) -> void:
+	var piece: Node3D = e[0]
+	piece.remove_meta("far")
+	var copy := _world_piece(g, String(e[1]), [], String(e[2]))
+	if copy == null:
+		return
+	for n: Node in copy.find_children("*", "", true, false):
+		n.owner = null  # (made from a pack, owned by the copy freed below)
+	for c: Node in copy.get_children():
+		copy.remove_child(c)
+		piece.add_child(c)
+	copy.free()
+	if e[3] != null:
+		_start_world_player(piece, e[3])
+	if not bool(e[4]) and not ModelLoader.find_all(piece, "Skeleton3D").is_empty():
+		world_actors.append(piece)
+
+
 ## The meshes kept for copying are outside the scene tree: freed by hand.
 func _free_world_pieces() -> void:
 	for piece in world_pieces.values():
@@ -13823,9 +13965,7 @@ func _world_piece(g: Object, app: String, looks: Array, key := "", armour := -1,
 	if app.is_empty():
 		return null
 	key = app if key.is_empty() else key
-	if not world_pieces.has(key):
-		world_pieces[key] = _native_dressed(g, app, looks, true, armour, hair)
-	var template: Node3D = world_pieces[key]
+	var template := _piece_template(g, app, looks, key, armour, hair)
 	if template == null:
 		return null
 	# copied again and again (a bog's thousands of reeds): packed once, then made from the pack, about
@@ -13842,6 +13982,14 @@ func _world_piece(g: Object, app: String, looks: Array, key := "", armour := -1,
 		var packed := PackedScene.new()
 		world_packs[key] = packed if packed.pack(copy) == OK else true  # true: duplicated always
 	return copy
+
+
+## The kept model _world_piece copies (`key`: app when empty), made when first asked; null when unreadable.
+func _piece_template(g: Object, app: String, looks: Array, key := "", armour := -1, hair := -1) -> Node3D:
+	key = app if key.is_empty() else key
+	if not world_pieces.has(key):
+		world_pieces[key] = _native_dressed(g, app, looks, true, armour, hair)
+	return world_pieces[key]
 
 
 ## Look `look` on a mesh read directly: each part gets its diffuse texture, decoded by the native

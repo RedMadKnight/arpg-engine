@@ -2141,6 +2141,8 @@ func _piece(id: Variant) -> Node3D:
 	if id is float and actors.has(id):
 		var piece: Node3D = actors[id]["piece"]
 		if piece != null and is_instance_valid(piece):
+			if main.has_method("fill_piece"):  # its model, when it was to come as the camera came near
+				main.call("fill_piece", piece)
 			return piece
 	return null
 
@@ -2211,6 +2213,8 @@ func _say(conversation: String, id: Variant) -> void:
 	if id is float and actors.has(id):
 		var piece: Node3D = actors[id]["piece"]
 		if piece != null and is_instance_valid(piece):
+			if main.has_method("fill_piece"):
+				main.call("fill_piece", piece)
 			speaker = piece
 	_note("says " + conversation.get_file().get_basename())
 	main.talk.call("say", conversation, main.walker, main.player_choice, main.world_actors, speaker)

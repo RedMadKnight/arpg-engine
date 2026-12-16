@@ -32,8 +32,11 @@ extends RefCounted
 ## on its target list): 0 primary enemy, 3 closest player, 5 player to follow, 14 closest enemy in
 ## combat, 16 a spot behind the enemy, 17 closest enemy, 21 highest threat, 32 primary active enemy,
 ## 40 in front of the primary enemy; 2 itself; 1, 23, 33, 34 a friend (closest friend, same team,
-## pack member, the pack's centre); 4, 15, 41 a spot of ground; 6, 30, 31 a corpse.
-const FOE_TARGETS := [0, 3, 5, 14, 16, 17, 21, 32, 40]
+## pack member, the pack's centre); 4, 15, 41 a spot of ground; 6, 30, 31 a corpse. Type 18 is not in
+## the described table, but the idle states use it with conditions 0, 1 and 4 as they use 0 and 17
+## (the brains' data, our reading): an enemy too. Read as nothing, a "foe in range" switch to the
+## attack state never passed and its "foe not in range" wander always did.
+const FOE_TARGETS := [0, 3, 5, 14, 16, 17, 18, 21, 32, 40]
 const SELF_TARGET := 2
 const FRIEND_TARGETS := [1, 23, 33, 34]
 const GROUND_TARGETS := [4, 15, 41]

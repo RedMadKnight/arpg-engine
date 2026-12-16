@@ -2036,39 +2036,42 @@ func _place_navigation(g: Object, root: Node3D, scenes: Array) -> String:
 	_restore_used()
 	_block_objects()
 	_aim_passage_rays()
+	# the developer overlays: built when first switched on (building them cost about half a second of
+	# every large world's loading, for views seldom opened)
 	if not walk_map.is_empty():
-		var ground := MeshInstance3D.new()
-		ground.name = "Navigation"
-		ground.mesh = walk_map.overlay_mesh()
-		ground.material_override = _overlay_material(Color(0.2, 0.95, 0.3, 0.35))
-		ground.visible = false
-		root.add_child(ground)
-		_overlay_box("Walkable squares (%d)" % walk_map.heights.size(), ground)
+		var map := walk_map
+		_overlay_box("Walkable squares (%d)" % walk_map.heights.size(), root, func() -> Node3D:
+			var ground := MeshInstance3D.new()
+			ground.name = "Navigation"
+			ground.mesh = map.overlay_mesh()
+			ground.material_override = _overlay_material(Color(0.2, 0.95, 0.3, 0.35))
+			return ground)
 	if not collision.is_empty():
-		var walls := Node3D.new()
-		walls.name = "Collision"
-		walls.visible = false
-		var meshes := {}  # mesh name -> its ArrayMesh, shared by the scenes that use it
-		var material := _overlay_material(Color(1.0, 0.2, 0.15, 0.3))
 		var count := 0
 		for c: Array in collision:
-			var tris: PackedVector3Array = c[2]
-			if tris.size() < 3:
-				continue
-			if not meshes.has(c[1]):
-				var arrays := []
-				arrays.resize(Mesh.ARRAY_MAX)
-				arrays[Mesh.ARRAY_VERTEX] = tris
-				meshes[c[1]] = ArrayMesh.new()
-				(meshes[c[1]] as ArrayMesh).add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
-			var part := MeshInstance3D.new()
-			part.mesh = meshes[c[1]]
-			part.transform = c[0]
-			part.material_override = material
-			walls.add_child(part)
-			count += tris.size() / 3
-		root.add_child(walls)
-		_overlay_box("Collision (%d triangles)" % count, walls)
+			if (c[2] as PackedVector3Array).size() >= 3:
+				count += (c[2] as PackedVector3Array).size() / 3
+		_overlay_box("Collision (%d triangles)" % count, root, func() -> Node3D:
+			var walls := Node3D.new()
+			walls.name = "Collision"
+			var meshes := {}  # mesh name -> its ArrayMesh, shared by the scenes that use it
+			var material := _overlay_material(Color(1.0, 0.2, 0.15, 0.3))
+			for c: Array in collision:
+				var tris: PackedVector3Array = c[2]
+				if tris.size() < 3:
+					continue
+				if not meshes.has(c[1]):
+					var arrays := []
+					arrays.resize(Mesh.ARRAY_MAX)
+					arrays[Mesh.ARRAY_VERTEX] = tris
+					meshes[c[1]] = ArrayMesh.new()
+					(meshes[c[1]] as ArrayMesh).add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+				var part := MeshInstance3D.new()
+				part.mesh = meshes[c[1]]
+				part.transform = c[0]
+				part.material_override = material
+				walls.add_child(part)
+			return walls)
 	physics.set_world_collision(collision, root)  # the floor and walls of what falls
 	if not walk_map.is_empty():
 		_place_walker(g, root)
@@ -2177,11 +2180,18 @@ func _overlay_material(colour: Color) -> StandardMaterial3D:
 	return m
 
 
-func _overlay_box(text: String, node: Node3D) -> void:
+## A check box showing an overlay under `root`, made by `make` when first switched on.
+func _overlay_box(text: String, root: Node3D, make: Callable) -> void:
 	var box := CheckBox.new()
 	box.text = text
 	box.button_pressed = false
-	box.toggled.connect(func(on: bool) -> void: node.visible = on)
+	var made: Array = [null]
+	box.toggled.connect(func(on: bool) -> void:
+		if made[0] == null and on and is_instance_valid(root):
+			made[0] = make.call()
+			root.add_child(made[0])
+		if made[0] != null and is_instance_valid(made[0]):
+			(made[0] as Node3D).visible = on)
 	world_box.add_child(box)
 
 

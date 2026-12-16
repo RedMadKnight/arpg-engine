@@ -3778,13 +3778,37 @@ func _control(g: Object, power: String, struck: Array, stage := -1) -> void:
 					piece.set_meta("chill", clampf(maxf(float(c["amount"]), float(piece.get_meta("chill", 0.0))), 0.0, 0.95))
 					piece.set_meta("chill_until", maxf(until, float(piece.get_meta("chill_until", 0.0))))
 				"knockback":
+					var far := _knockback(piece, KNOCKBACK)
+					if far <= 0.0:
+						continue  # resisted
 					var away := piece.position - walker.position
 					away.z = 0.0
-					var to := piece.position + (away.normalized() if away.length() > 0.01 else Vector3.RIGHT) * KNOCKBACK
+					var to := piece.position + (away.normalized() if away.length() > 0.01 else Vector3.RIGHT) * far
 					if walk_map != null:
 						to = walk_map.centre_of(walk_map.nearest_walkable(to, 4))
 						to.z = piece.position.z if is_nan(to.z) else to.z
 					create_tween().tween_property(piece, "position", to, KNOCKBACK_TIME)
+
+
+## A knockback of `magnitude` on a foe after its elite class's Elite Modifiers row (ElitesLib
+## elite_modifier, by its rank): a roll under its Knockback Resist stops it, else it is cut by its
+## Knockback ER, and none below its Knockback Min. 0 when resisted. Ours: the magnitude is our
+## distance (KNOCKBACK), compared with the row's minimum as it is.
+var elite_modifier_rows := {}
+var elite_modifiers_read := false
+
+
+func _knockback(piece: Node3D, magnitude: float) -> float:
+	if not elite_modifiers_read:
+		elite_modifiers_read = true
+		elite_modifier_rows = ElitesLib.elite_modifiers(_native_game())
+	var row := ElitesLib.elite_modifier(elite_modifier_rows, _rank(piece))
+	if row.is_empty():
+		return magnitude
+	if randf() < float(row["resist"]):
+		return 0.0
+	var out := magnitude * (1.0 - float(row["er"]))
+	return 0.0 if out < float(row["min"]) else out
 
 
 ## The hero carried to `to` in `seconds` (a leap, a charge: over the foes), on the ground there.
@@ -5986,7 +6010,8 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 		_die(g, piece)
 		_reward(g, piece)
 	else:
-		_flinch(g, piece)
+		if _gets_hit(piece, dealt):
+			_flinch(g, piece)
 		_spill_gold(g, piece)
 		for w: Dictionary in wanderers:
 			if w["piece"] == piece:
@@ -5995,6 +6020,45 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 				w["hunting"] = true
 				w["hunt_since"] = _now()
 				_call_pack(piece)
+
+
+## Whether a foe's hit of `dealt` life makes it flinch: its Get_Hit_Current decays by its
+## Get_Hit_Recovery a second since the last hit, grows by the hit times the attacker's
+## Get_Hit_Damage_Scalar plus its Get_Hit_Damage, and when above its Get_Hit_Max it flinches and starts
+## again from 0. The foe's max and recovery: MonsterLevels GetHit Max / Recovery at its level times its
+## modifiers (slots 38, 39; 1 when unset, ours). The attacker's damage and scalar: the same table's
+## GetHit Damage / Scalar at the monster level (ours: the hero's own are not in its data). Without the
+## table every hit flinches.
+const ML_GET_HIT_DAMAGE := 0x84 / 4
+const ML_GET_HIT_SCALAR := 0x88 / 4
+const ML_GET_HIT_MAX := 0x8C / 4
+const ML_GET_HIT_RECOVERY := 0x90 / 4
+const MOD_GET_HIT_MAX := 38
+const MOD_GET_HIT_RECOVERY := 39
+
+
+func _gets_hit(piece: Node3D, dealt: float) -> bool:
+	if dealt <= 0.0:
+		return false
+	var mods := _monster_mods(piece)
+	var most := _level_column(ML_GET_HIT_MAX) * _mod_or_one(mods, MOD_GET_HIT_MAX)
+	if most <= 0.0:
+		return true
+	var now := _now()
+	var recovery := _level_column(ML_GET_HIT_RECOVERY) * _mod_or_one(mods, MOD_GET_HIT_RECOVERY)
+	var since := now - float(piece.get_meta("get_hit_at", now))
+	var current := maxf(0.0, float(piece.get_meta("get_hit", 0.0)) - recovery * since)
+	current += dealt * _level_column(ML_GET_HIT_SCALAR) + _level_column(ML_GET_HIT_DAMAGE)
+	piece.set_meta("get_hit_at", now)
+	if current > most:
+		piece.set_meta("get_hit", 0.0)
+		return true
+	piece.set_meta("get_hit", current)
+	return false
+
+
+static func _mod_or_one(mods: PackedFloat32Array, slot: int) -> float:
+	return mods[slot] if slot < mods.size() and mods[slot] > 0.0 else 1.0
 
 
 ## A critical hit's damage multiplier: the globals' player crit damage scalar plus Crit_Damage_Percent

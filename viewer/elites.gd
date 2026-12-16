@@ -362,6 +362,44 @@ static func pick_group(rng: RandomNumberGenerator, groups: Array) -> Dictionary:
 	return last
 
 
+## The Elite Modifiers table (GameBalance, type 34: the type word at 0x1C; switch slot 0x188, 112-byte
+## rows, d3sno x360_gam_tables / cov_gam_row_fields_switch): per elite class its Knockback Resist
+## (0x60), Knockback ER (0x64) and Knockback Min (0x68). Row name (lower case) -> {"resist", "er",
+## "min"}; {} when no balance file holds the table. The file is found by its type (the files named
+## with "lite" tried first, ours).
+const ELITE_MODIFIERS := 34
+const ELITE_MODIFIER_SLOT := 0x188
+const ELITE_MODIFIER_ROW := 112
+
+
+static func elite_modifiers(g: Object) -> Dictionary:
+	var out := {}
+	if g == null:
+		return out
+	var files: Array = Array(g.call("list", "GameBalance\\*lite*.gam")) + Array(g.call("list", "GameBalance\\*.gam"))
+	for f: Variant in files:
+		var b: PackedByteArray = g.call("read", String(f))
+		if b.size() < 0x20 or b.decode_s32(0x1C) != ELITE_MODIFIERS:
+			continue
+		for at: int in _rows(b, ELITE_MODIFIER_SLOT, ELITE_MODIFIER_ROW):
+			out[_text(b, at).to_lower()] = {"resist": b.decode_float(at + 0x60), "er": b.decode_float(at + 0x64),
+					"min": b.decode_float(at + 0x68)}
+		break
+	return out
+
+
+## An elite class's Elite Modifiers row for a monster `rank`: the row named after it ("normal" for a
+## plain monster; a unique's and a boss's, else "tough": ours), {} when none.
+static func elite_modifier(table: Dictionary, rank: String) -> Dictionary:
+	var names: Array = [rank if not rank.is_empty() else "normal"]
+	if rank in [UNIQUE, BOSS]:
+		names.append("tough")
+	for n: String in names:
+		if table.has(n):
+			return table[n]
+	return {}
+
+
 ## The rank a monster file gives (its flags): boss, unique or "".
 static func rank_of_flags(flags: int) -> String:
 	if flags & FLAG_BOSS:

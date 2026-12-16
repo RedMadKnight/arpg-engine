@@ -2,16 +2,23 @@
 ## monster files give (Monster flags: bit 0 Is Unique, bit 5 Is Boss, bit 4 Is Female; d3sno's names).
 ##
 ## From the data (GameBalance, d3sno's row layouts, switch build):
-## - MonsterAffixes.gam (table type 18, slot 0xE8, 664-byte rows): the row name (pair at 0x0), Frequency
-##   (0x18), ValidFor (0x24: 2 only on the ranged-only affixes, our reading), AffixType (0x2C: 9 the
-##   elite affixes), Shown (0x34), and the power a champion and a rare get (On_Spawn_Power_Champion
-##   0x228, On_Spawn_Power_Rare 0x22C, power SNOs). Their names: MonsterAffixNames.stl under the row name.
+## - MonsterAffixes.gam (table type 18, slot 0xE8, 664-byte rows; d3sno cov_gam_row_fields_switch):
+##   the row name (pair at 0x0), gbid (0x10), Frequency (0x18), AffixLevelMin / Max (0x1C, 0x20),
+##   ValidFor (0x24: 0 all, 1 rares only, 2 ranged monsters only, 3 champions only), BaseElement (0x28,
+##   a damage type, -1 none), AffixType (0x2C: 9 the random elite affixes), AvailableForUniques (0x30),
+##   Shown (0x34), Defensive (0x38), CrowdControl (0x3C), the minion attribute formulas (10 x 24 bytes
+##   from 0x130, the formula pair at +0x10), the powers a rare minion, a champion and a rare get
+##   (On_Spawn_Power 0x224, 0x228, 0x22C, power SNOs) and the allowed-by-level bytes (99 at 0x230).
+##   Their names: MonsterAffixNames.stl under the row name.
 ## - MonsterNames.gam (type 19, slot 0xF8, 160-byte rows): the row name (pair at 0x0: ColdAuraPrefix001),
 ##   AffixType (0x18: 0 prefix, 1 suffix) and AffixEffect (0x1C, text: the affix the name goes with, or
 ##   Generic). Their words: MonsterNames.stl under the row name, "[m]...[f]..." when they differ by sex.
 ##
-## Ours: how many affixes, the life, damage, speed and experience multipliers, the
-## colours. What the affixes do is ours too (affixes.gd), after their names.
+## How many and which affixes an elite gets is the game's rule (roll): the count from the monster
+## level's four affix weights (MonsterLevels 0xDC..0xE8), the eligible rows by their frequencies.
+## Ours: the life, damage, speed and experience multipliers (the rank's base affix rows and the
+## affixes' attribute formulas are not applied), the colours. What the affixes do is ours too
+## (affixes.gd), after their names.
 extends RefCounted
 
 const AFFIX_FILE := "GameBalance\\MonsterAffixes.gam"
@@ -21,7 +28,13 @@ const AFFIX_ROW := 664
 const NAME_SLOT := 0xF8
 const NAME_ROW := 160
 const ELITE_AFFIX := 9
+const VALID_ALL := 0
+const VALID_RARE := 1
 const RANGED_ONLY := 2
+const VALID_CHAMPION := 3
+const LEVEL_BYTES := 0x230  # 99 bytes: may a monster of level n have it (index n - 1)
+const LEVELS := 99
+const MOST_AFFIXES := 8
 
 const FLAG_UNIQUE := 1
 const FLAG_FEMALE := 16
@@ -48,13 +61,19 @@ const COLOURS := {CHAMPION: Color(0.45, 0.62, 1.0), RARE: Color(1.0, 0.88, 0.3),
 		UNIQUE: Color(1.0, 0.6, 0.2), BOSS: Color(1.0, 0.45, 0.15)}
 ## rank -> treasure class index of the monster file (first kill, normal, rare, champion, champion minion)
 const TREASURE := {CHAMPION: 3, RARE: 2, MINION: 4}
-const AFFIX_COUNT := {CHAMPION: 1, RARE: 2}  # ours, for the early levels
+## MonsterLevels columns (the offset / 4) of the monster 1..4 affix weights (0xDC..0xE8)
+const AFFIX_WEIGHT_COLUMN := 0xDC / 4
 const FAST := "Fast"
 const FAST_SPEED := 1.35  # ours
 const JUGGERNAUT := "Juggernaut"
 const JUGGERNAUT_LIFE := 1.5  # ours
 
-var affixes: Array = []     # {"key", "text", "frequency", "champion", "rare"}
+## every row: {"key", "gbid", "text" ("" when it has no name), "frequency", "level_min", "level_max",
+## "levels" (PackedByteArray), "valid_for", "element", "type", "uniques", "shown", "defensive",
+## "crowd_control", "champion", "rare" (has the rank's on-spawn power), "for_minions" (has minion
+## attributes or a rare minion's on-spawn power)}
+var affixes: Array = []
+var by_gbid := {}           # gbid -> its row
 var prefixes := {}          # affix key or "Generic" -> [word]
 var suffixes := {}
 
@@ -64,14 +83,20 @@ func _init(g: Object, locale: String) -> void:
 	var b: PackedByteArray = g.call("read", AFFIX_FILE) if g.call("has", AFFIX_FILE) else PackedByteArray()
 	for at: int in _rows(b, AFFIX_SLOT, AFFIX_ROW):
 		var key := _text(b, at)
-		if b.decode_s32(at + 0x2C) != ELITE_AFFIX or b.decode_s32(at + 0x18) <= 0 or b.decode_s32(at + 0x34) == 0 \
-				or b.decode_s32(at + 0x24) == RANGED_ONLY or key.contains("Don't Use"):
-			continue
-		var text := String(texts.get(_hash(key), ""))
-		if text.is_empty():
-			continue
-		affixes.append({"key": key, "text": text, "frequency": b.decode_s32(at + 0x18),
-				"champion": b.decode_s32(at + 0x228) > 0, "rare": b.decode_s32(at + 0x22C) > 0})
+		var minion_attrs := false
+		for k in 10:  # a minion attribute formula there (its pair's size)
+			minion_attrs = minion_attrs or b.decode_u32(at + 0x130 + 24 * k + 0x14) > 0
+		var a := {"key": key, "gbid": b.decode_s32(at + 0x10), "text": String(texts.get(_hash(key), "")),
+				"frequency": b.decode_s32(at + 0x18), "level_min": b.decode_s32(at + 0x1C),
+				"level_max": b.decode_s32(at + 0x20), "levels": b.slice(at + LEVEL_BYTES, at + LEVEL_BYTES + LEVELS),
+				"valid_for": b.decode_s32(at + 0x24), "element": b.decode_s32(at + 0x28),
+				"type": b.decode_s32(at + 0x2C), "uniques": b.decode_s32(at + 0x30) != 0,
+				"shown": b.decode_s32(at + 0x34) != 0, "defensive": b.decode_s32(at + 0x38) != 0,
+				"crowd_control": b.decode_s32(at + 0x3C) != 0,
+				"champion": b.decode_s32(at + 0x228) > 0, "rare": b.decode_s32(at + 0x22C) > 0,
+				"for_minions": minion_attrs or b.decode_s32(at + 0x224) > 0}
+		affixes.append(a)
+		by_gbid[int(a["gbid"])] = a
 	var words := _list(g, "MonsterNames", locale)
 	var n: PackedByteArray = g.call("read", NAME_FILE) if g.call("has", NAME_FILE) else PackedByteArray()
 	for at: int in _rows(n, NAME_SLOT, NAME_ROW):
@@ -117,23 +142,121 @@ static func _text(b: PackedByteArray, at: int) -> String:
 	return b.slice(o, o + size).get_string_from_ascii() if size > 0 and o + size <= b.size() else ""
 
 
-## `count` different affixes a `rank` can have, by their frequencies.
-func roll(rng: RandomNumberGenerator, rank: String) -> Array:
-	var pool := affixes.filter(func(a: Dictionary) -> bool: return bool(a[rank]))
+## A champion's or a rare's affixes, as the game builds them: the monster file's own (`monster`
+## "affixes", gbids), then random ones. Their count is one to four by the monster level's four affix
+## weights (`weights`, MonsterLevels "Monster 1..4 Affix Weight"), each own Shown affix shifting the
+## weights down a slot (all 0: one). Each is picked by Frequency among the rows that may go on it
+## (_eligible), none twice; with one to pick the Defensive rows are left out. After a pick, an
+## elemental one leaves out the rows of other elements, a Defensive one the other Defensive ones, a
+## Crowd Control one the other Crowd Control ones. Not here: the rank's hidden base affix row (its
+## name is not in the data we read), the game's affix-choosing script. `ranged`: the monster shoots
+## (the ranged-only rows); `level` the monster level.
+func roll(rng: RandomNumberGenerator, rank: String, level: int, weights: Array, monster := {}, ranged := false) -> Array:
 	var out: Array = []
-	for k in int(AFFIX_COUNT.get(rank, 1)):
+	var element := -1
+	for gbid: int in monster.get("affixes", []):
+		if by_gbid.has(gbid) and not by_gbid[gbid] in out:
+			out.append(by_gbid[gbid])
+			if element < 0 and int(by_gbid[gbid]["element"]) >= 0:
+				element = int(by_gbid[gbid]["element"])
+	var w: Array = []
+	for k in 4:
+		w.append(maxf(float(weights[k]), 0.0) if k < weights.size() else 0.0)
+	for a: Dictionary in out:
+		if bool(a["shown"]):
+			w.pop_front()
+			w.append(0.0)
+	var count := 1
+	var sum := 0.0
+	for x: float in w:
+		sum += x
+	if sum > 0.0:
+		var r := rng.randf() * sum
+		for k in 4:
+			r -= float(w[k])
+			if r < 0.0:
+				count = k + 1
+				break
+	count = mini(count, MOST_AFFIXES - out.size())
+	var disallowed: Array = monster.get("disallowed", [])
+	var pool := affixes.filter(func(a: Dictionary) -> bool:
+		return not a in out and _eligible(a, rank, level, element, disallowed, ranged))
+	if count == 1:
+		pool = pool.filter(func(a: Dictionary) -> bool: return not bool(a["defensive"]))
+	for k in count:
 		var total := 0
 		for a: Dictionary in pool:
 			total += int(a["frequency"])
 		if total <= 0:
 			break
 		var r := rng.randi_range(0, total - 1)
+		var got: Dictionary = {}
 		for a: Dictionary in pool:
 			r -= int(a["frequency"])
 			if r < 0:
-				out.append(a)
-				pool.erase(a)
+				got = a
 				break
+		if got.is_empty():
+			break
+		out.append(got)
+		pool.erase(got)
+		var e := int(got["element"])
+		if e >= 0:
+			pool = pool.filter(func(a: Dictionary) -> bool: return int(a["element"]) < 0 or int(a["element"]) == e)
+		if bool(got["defensive"]):
+			pool = pool.filter(func(a: Dictionary) -> bool: return not bool(a["defensive"]))
+		if bool(got["crowd_control"]):
+			pool = pool.filter(func(a: Dictionary) -> bool: return not bool(a["crowd_control"]))
+	return out
+
+
+## Whether a MonsterAffixes row may be rolled on a monster of `rank` and `level` whose base element
+## is `element` (-1 none): a random elite affix (AffixType 9) with a frequency, not in the monster's
+## disallowed list, of no element or the same, within its levels (both bounds set: between them;
+## else its allowed-by-level byte), of its ValidFor (rares, champions, ranged monsters), a unique's
+## or a boss's only when available for uniques. Ours: rows named "Don't Use" left out.
+static func _eligible(a: Dictionary, rank: String, level: int, element: int, disallowed: Array, ranged: bool) -> bool:
+	if int(a["type"]) != ELITE_AFFIX or int(a["frequency"]) <= 0 or int(a["gbid"]) in disallowed \
+			or String(a["key"]).contains("Don't Use"):
+		return false
+	if element >= 0 and int(a["element"]) >= 0 and int(a["element"]) != element:
+		return false
+	var lo := int(a["level_min"])
+	var hi := int(a["level_max"])
+	if lo >= 0 and hi >= 0:
+		if level < lo or level > hi:
+			return false
+	else:
+		var bytes: PackedByteArray = a["levels"]
+		var i := clampi(level, 1, LEVELS) - 1
+		if i >= bytes.size() or bytes[i] == 0:
+			return false
+	match int(a["valid_for"]):
+		VALID_RARE:
+			if rank != RARE:
+				return false
+		VALID_CHAMPION:
+			if rank != CHAMPION:
+				return false
+		RANGED_ONLY:
+			if not ranged:
+				return false
+	if rank in [UNIQUE, BOSS] and not bool(a["uniques"]):
+		return false
+	return true
+
+
+## The affixes a rare's minions take from it: those with minion attributes or a rare minion's power.
+static func for_minions(rolled: Array) -> Array:
+	return rolled.filter(func(a: Dictionary) -> bool: return bool(a["for_minions"]))
+
+
+## The names shown for `rolled`: the Shown ones that have a name.
+static func shown_names(rolled: Array) -> Array:
+	var out: Array = []
+	for a: Dictionary in rolled:
+		if bool(a.get("shown", true)) and not String(a.get("text", "")).is_empty():
+			out.append(String(a["text"]))
 	return out
 
 
@@ -141,7 +264,8 @@ func roll(rng: RandomNumberGenerator, rank: String) -> Array:
 ## generic ones; in the monster's sex where the words differ.
 func rare_name(rng: RandomNumberGenerator, rolled: Array, female: bool) -> String:
 	var pick := func(by: Dictionary) -> String:
-		var key := String(rolled[0]["key"]) if not rolled.is_empty() else ""
+		var shown := rolled.filter(func(a: Dictionary) -> bool: return bool(a.get("shown", true)))
+		var key := String(shown[0]["key"]) if not shown.is_empty() else ""
 		var list: Array = by.get(key, []) if rng.randf() < 0.5 else []
 		if list.is_empty():
 			list = by.get("Generic", [])
@@ -162,9 +286,11 @@ static func _sexed(word: String, female: bool) -> String:
 ## actor 0x0, count min 0x4, count max 0x8, spread min 0xC, spread max 0x10) and its champion spawn
 ## groups (pair at 0x4B8; 24 bytes each: weight 0x4, items pair 0x10; an item 8 bytes: actor 0x0,
 ## count 0x4), and its life by rank (0x28C to 0x2A0: champion, its spread, rare, its spread, minion,
-## its spread; of the level's life and life spread). {"minion_groups": [{weight, items [{handle, min,
-## max, spread_min, spread_max}]}], "champion_groups": [{weight, items [{handle, count}]}],
-## "rank_life": [6 floats]}; {} for a short or big-endian file.
+## its spread; of the level's life and life spread), its random affix count (0x42C), its own affixes
+## (4 gbids at 0x430) and its disallowed ones (6 at 0x440; -1 none). {"minion_groups": [{weight,
+## items [{handle, min, max, spread_min, spread_max}]}], "champion_groups": [{weight, items [{handle,
+## count}]}], "rank_life": [6 floats], "random_affixes", "affixes", "disallowed"}; {} for a short or
+## big-endian file.
 const MONSTER_HEADER := 0x10
 
 
@@ -188,7 +314,16 @@ static func monster_spawns(b: PackedByteArray) -> Dictionary:
 	var life: Array = []
 	for k in 6:
 		life.append(b.decode_float(r + 0x28C + 4 * k))
-	return {"minion_groups": minions, "champion_groups": champions, "rank_life": life}
+	var own: Array = []
+	for k in 4:
+		if b.decode_s32(r + 0x430 + 4 * k) != -1:
+			own.append(b.decode_s32(r + 0x430 + 4 * k))
+	var barred: Array = []
+	for k in 6:
+		if b.decode_s32(r + 0x440 + 4 * k) != -1:
+			barred.append(b.decode_s32(r + 0x440 + 4 * k))
+	return {"minion_groups": minions, "champion_groups": champions, "rank_life": life,
+			"random_affixes": b.decode_s32(r + 0x42C), "affixes": own, "disallowed": barred}
 
 
 ## The starts of an array's elements of `size` bytes: the pair (offset from the 16-byte header,

@@ -52,6 +52,8 @@ AniPermutation read_permutation(const View &r) {
 	}
 	p.speed_min = r.f32(0x68);
 	p.speed_delta = r.f32(0x6C);
+	p.ragdoll_velocity = r.f32(0x70);
+	p.ragdoll_momentum = r.f32(0x74);
 	for (int i = 0; i < 4; i++) {
 		p.contact_keyframes[i] = r.f32(0xE0 + 4 * i);
 	}

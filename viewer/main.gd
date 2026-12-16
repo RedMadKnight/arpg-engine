@@ -7008,9 +7008,12 @@ func _die(g: Object, piece: Node3D) -> void:
 	var fall := _act_once(g, piece, pair[0], true, DEATH_FALL, false)  # not turned: a turn would set
 	if fall < 0.0:                                                     # the tipping body upright again
 		fall = 0.0
+	var start := _ragdoll_event(g, piece)  # an enable-ragdoll event (kind 27) in its death or on message 17
+	if start >= 0.0 and _ragdoll_falls(piece, start):
+		return
 	# A one-frame death with no Dead pose is the game's start of a physics fall (its bones stand as
-	# high as alive): its ragdoll falls from it (else ours tips the body over backwards, away from the
-	# hero, about its feet).
+	# high as alive): its ragdoll falls from it (ours, for a death with no enable-ragdoll event; else
+	# ours tips the body over backwards, away from the hero, about its feet).
 	if piece.get_meta("posed", false) and _act_animation(g, piece, pair[1]).is_empty():
 		if _ragdoll_falls(piece):
 			return
@@ -7080,55 +7083,109 @@ func _death_replacement(g: Object, piece: Node3D, blow: Dictionary) -> bool:
 	return true
 
 
-## A body the game's physics drops (its death one frame, or it still stands after it): its ragdoll
-## (its Appearance's shapes and joints, its .phy) falls from the pose it holds, pushed away from the
-## hero, as hard as its actor's ragdoll response says (RAGDOLL_PUSH at 1); it lies there, then sinks
-## as bodies do. False when it has no ragdoll with joints (a body tips over then).
-const RAGDOLL_PUSH := 10.0   # game units a second, sideways (ours)
-const RAGDOLL_LIFT := 3.0    # upwards (ours)
+## When a dying actor's ragdoll starts (braki 69): at once when its own events have an enable-ragdoll
+## event (trigger kind 27) on message 17 (dead), else at its death animation's first such keyed event
+## (seconds from now, at the speed it plays). -1 when neither has one.
+const TRIGGER_RAGDOLL := 27
+func _ragdoll_event(g: Object, piece: Node3D) -> float:
+	if g == null:
+		return -1.0
+	for e: Dictionary in (g.call("actor_info", String(piece.get_meta("actor", ""))) as Dictionary).get("events", []):
+		if int(e.get("message", -1)) == MESSAGE_DEAD and int(e.get("trigger", -1)) == TRIGGER_RAGDOLL:
+			return 0.0
+	var player := _actor_player(piece)
+	if player == null or player.current_animation == &"" or not player.has_animation(player.current_animation):
+		return -1.0
+	var at: PackedFloat32Array = player.get_animation(player.current_animation).get_meta("ragdoll_at", PackedFloat32Array())
+	if at.is_empty():
+		return -1.0
+	return maxf(at[0] - player.current_animation_position, 0.0) / maxf(player.speed_scale, 0.01)
+
+
+## A body the game's physics drops (an enable-ragdoll event, _ragdoll_event, `wait` seconds from now;
+## ours also: its death one frame, or it still stands after it): its ragdoll (its Appearance's shapes
+## and joints, its .phy) falls from the pose it holds, when its Appearance allows one (structure flag
+## 2). Its bones start moving as the animation moved them (_ragdoll_start); nothing pushes it away from
+## the hero. It lies there, then sinks as bodies do. False when it has no ragdoll with joints (a body
+## tips over then).
 const RAGDOLL_LIE := 1.5     # seconds it is let fall before it lies as a body (then _corpse_life)
-func _ragdoll_falls(piece: Node3D) -> bool:
+func _ragdoll_falls(piece: Node3D, wait := 0.05) -> bool:
 	if piece.get_meta("ragdolled", false):
 		return true
 	var skel := ModelLoader.find_all(piece, "Skeleton3D")
 	var rd := _ragdoll_of(piece)
-	if skel.is_empty() or (rd.get("joints", []) as Array).is_empty():
+	if skel.is_empty() or (rd.get("joints", []) as Array).is_empty() or not bool(rd.get("allowed", false)):
 		return false
 	var sk: Skeleton3D = skel[0]
 	var shaped: Array = rd.get("bones", [])
 	if shaped.size() != sk.get_bone_count():
 		return false
 	var g := _native_game()
-	var response := float((g.call("actor_info", String(piece.get_meta("actor", ""))) as Dictionary).get("ragdoll_response", 0.5)) \
-			if g != null else 0.5
+	var blast := float((g.call("actor_info", String(piece.get_meta("actor", ""))) as Dictionary).get("explosion_factor", 1.0)) \
+			if g != null else 1.0
 	piece.set_meta("ragdolled", true)
 	piece.set_meta("tipped", true)
 	var player := _actor_player(piece)
-	get_tree().create_timer(0.05).timeout.connect(func() -> void:  # from the death's pose, once it is shown
+	get_tree().create_timer(maxf(wait, 0.01)).timeout.connect(func() -> void:  # from the pose shown then
 		if not is_instance_valid(piece) or not is_instance_valid(sk):
 			return
+		physics.space = piece.get_parent() as Node3D
+		var parts := _ragdoll_start(sk, shaped, player)
+		for part: Dictionary in parts:
+			part["explosion"] = blast  # the actor's explosion factor (the render actor's force multiplier: 1, ours)
 		if player != null:
 			player.stop(true)
 			player.active = false
-		physics.space = piece.get_parent() as Node3D
-		var to_game := physics.to_game_of(sk)
-		var away := piece.position - walker.position if walker != null else Vector3.ZERO
-		away.z = 0.0
-		away = away.normalized() if away.length() > 0.01 else Vector3(randf_range(-1, 1), randf_range(-1, 1), 0).normalized()
-		var push := away * RAGDOLL_PUSH * response * randf_range(0.8, 1.2) + Vector3(0, 0, RAGDOLL_LIFT * response)
-		var parts: Array = []
-		for b in sk.get_bone_count():
-			var info: Dictionary = shaped[b]
-			if not info.get("piece", false):
-				continue
-			var pose := sk.get_bone_global_pose(b)
-			var scale := (to_game.basis * pose.basis).get_scale().x
-			parts.append({"bone": b, "centre": info["centre"], "velocity": push * float(info.get("velocity", 1.0)),
-					"spin": away.cross(Vector3(0, 0, 1)).normalized() * -randf_range(1.0, 2.5),  # tips over backwards
-					"low": float(info["half"]) * scale, "reach": float(info["reach"]) * scale, "mass": float(info["mass"])})
 		physics.drop_bones(sk, parts, 0.25, Callable(), rd.get("mat", {}), rd["joints"]))
-	get_tree().create_timer(RAGDOLL_LIE).timeout.connect(_settle_dead.bind(piece))
+	get_tree().create_timer(maxf(wait, 0.0) + RAGDOLL_LIE).timeout.connect(_settle_dead.bind(piece))
 	return true
+
+
+## A ragdoll's bones as it starts (Physics.drop_bones parts): the playing animation sampled where it
+## stands and one tick earlier (1/60 s times its play speed: the "scaled tick", ours); each bone's
+## shape centre moves and turns as the pose changed, times 60, the permutation's ragdoll velocity
+## factor (animation_info "ragdoll_velocity", .ani +0x70) and the bone's own (the mean of its shapes'
+## velocity factors); then every bone gets (momentum factor - 1) times the body's momentum over its
+## mass added (+0x74). A body whose animation stood still falls straight down.
+func _ragdoll_start(sk: Skeleton3D, shaped: Array, player: AnimationPlayer) -> Array:
+	var to_game := physics.to_game_of(sk)
+	var now: Array = []
+	for b in sk.get_bone_count():
+		now.append(to_game * sk.get_bone_global_pose(b))
+	var before: Array = now
+	var factors := Vector2.ONE
+	if player != null and player.current_animation != &"" and player.has_animation(player.current_animation):
+		factors = player.get_animation(player.current_animation).get_meta("ragdoll", Vector2.ONE)
+		var t := player.current_animation_position
+		var tick := maxf(player.speed_scale, 0.0) / 60.0
+		if t > 0.0 and tick > 0.0:
+			player.seek(maxf(t - tick, 0.0), true)
+			before = []
+			for b in sk.get_bone_count():
+				before.append(to_game * sk.get_bone_global_pose(b))
+			player.seek(t, true)
+	var parts: Array = []
+	var momentum := Vector3.ZERO
+	var mass := 0.0
+	for b in sk.get_bone_count():
+		var info: Dictionary = shaped[b]
+		if not info.get("piece", false):
+			continue
+		var pose: Transform3D = now[b]
+		var was: Transform3D = before[b]
+		var scale := pose.basis.get_scale().x
+		var k := 60.0 * factors.x * float(info.get("velocity", 1.0))
+		var v := (pose * (info["centre"] as Vector3) - was * (info["centre"] as Vector3)) * k
+		var spin := Physics._rotation_between(was.basis.orthonormalized(), pose.basis.orthonormalized()) * k
+		parts.append({"bone": b, "centre": info["centre"], "velocity": v, "spin": spin,
+				"low": float(info["half"]) * scale, "reach": float(info["reach"]) * scale, "mass": float(info["mass"])})
+		momentum += v * float(info["mass"])
+		mass += float(info["mass"])
+	if mass > 0.0 and factors.y != 1.0:
+		var add := momentum / mass * (factors.y - 1.0)
+		for part: Dictionary in parts:
+			part["velocity"] = (part["velocity"] as Vector3) + add
+	return parts
 
 
 ## A body tipped over backwards about its feet, away from the hero, over DEATH_FALL (once).
@@ -7201,7 +7258,7 @@ func _lowest_bone(piece: Node3D) -> float:
 ## After the fall: the Dead 1 pose when its set has one (else the death's last pose held); the corpse
 ## then lives as _corpse_life says.
 func _lie_dead(g: Object, piece: Node3D) -> void:
-	if not is_instance_valid(piece):
+	if not is_instance_valid(piece) or piece.get_meta("ragdolled", false):
 		return
 	var lie := _act_once(g, piece, int(piece.get_meta("dead_tag", TAG_DEAD)), true, 0.2, false)
 	get_tree().create_timer(maxf(lie, 0.0) + 0.05).timeout.connect(_stand_check.bind(piece))
@@ -14519,6 +14576,14 @@ static func _chosen_animation(animations: Dictionary, ani: String, perms: Array)
 			anim.set_meta("events", SfxLib.sound_events(perm))  # its sounds and footsteps (sfx.gd)
 			# its hit moments (contact keyframes, seconds at its own speed), when the reader gives them
 			anim.set_meta("contacts", perm.get("contacts", PackedFloat32Array()))
+			# a ragdoll started in it: its bone speed and momentum factors, and its enable-ragdoll
+			# events (trigger kind 27, seconds at its own speed) (braki 69)
+			anim.set_meta("ragdoll", Vector2(float(perm.get("ragdoll_velocity", 1.0)), float(perm.get("ragdoll_momentum", 1.0))))
+			var starts := PackedFloat32Array()
+			for e: Dictionary in perm.get("events", []):
+				if int(e.get("trigger", -1)) == TRIGGER_RAGDOLL:
+					starts.append(float(e.get("time", 0.0)))
+			anim.set_meta("ragdoll_at", starts)
 	return anim
 
 
@@ -17988,6 +18053,7 @@ func _shatter(g: Object, piece: Node3D, as_it_stands := false, throw := true, la
 ## Physics.drop_bones takes them) and its .phy's behaviour (Physics.material). Empty when the actor
 ## has neither.
 var ragdolls := {}
+const RAGDOLL_ALLOWED := 0x3
 func _ragdoll_of(piece: Node3D) -> Dictionary:
 	var actor := String(piece.get_meta("actor", ""))
 	if actor.is_empty():
@@ -18037,10 +18103,17 @@ func _ragdoll_of(piece: Node3D) -> Dictionary:
 					half = 0.5 * minf(box.size.x, minf(box.size.y, box.size.z))
 					reach = (box.size.x + box.size.y + box.size.z) / 6.0
 					volume = float(best["volume"])
-			bones.append({"piece": true, "centre": centre, "half": half, "reach": reach, "velocity": float(best["velocity"]),
+			var speeds := 0.0  # the bone's velocity factor: the mean of its shapes' (braki 69)
+			for sh: Dictionary in bd["shapes"]:
+				speeds += float(sh["velocity"])
+			bones.append({"piece": true, "centre": centre, "half": half, "reach": reach,
+					"velocity": speeds / float((bd["shapes"] as Array).size()),
 					"mass": maxf(volume * float(best["density"]), 0.0001)})
 		if bones.any(func(b: Dictionary) -> bool: return b["piece"]):
 			out["bones"] = bones
+			# whether its Appearance lets it ragdoll (braki 69: structure flag 2; the reader names bit 1
+			# "can ragdoll" and 2 "partial", so either is taken, ours)
+			out["allowed"] = (int(rd.get("flags", 0)) & RAGDOLL_ALLOWED) != 0
 			var joints: Array = []  # each bone's joint to its other bone, then the loops'
 			var given: Array = []
 			for bd: Dictionary in rd.get("bones", []):

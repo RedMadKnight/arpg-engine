@@ -47,6 +47,10 @@ struct AniPermutation {
 	float speed_min = 1, speed_delta = 0;
 	float contact_keyframes[4] = { -1, -1, -1, -1 };
 	float earliest_interrupt = -1;
+	// a ragdoll started in this animation: its bones' speeds from the pose change times this (+0x70),
+	// then the whole body's momentum times this (+0x74) (d3sno AnimPermutation flRagdollVelocityFactor,
+	// flRagdollMomentumFactor)
+	float ragdoll_velocity = 1, ragdoll_momentum = 1;
 	bool has_data = false;  // false on ps3 and x360 until the .can is merged
 	std::vector<uint32_t> track_hashes;
 	std::vector<AniEvent> events;  // the keyed attachments (Switch)

@@ -2557,6 +2557,8 @@ Array D3Game::animation_info(const String &ani_name) {
 		}
 		d["contacts"] = contacts;
 		d["interrupt"] = p.earliest_interrupt >= 0 && p.fps() > 0 ? p.earliest_interrupt / p.fps() : -1.0;
+		d["ragdoll_velocity"] = p.ragdoll_velocity;  // a ragdoll's start: bone speed and momentum factors
+		d["ragdoll_momentum"] = p.ragdoll_momentum;
 		d["speed_min"] = p.speed_min;
 		d["speed_delta"] = p.speed_delta;
 		// per tick (60 a second): the root motion an in-place animation stands for (d3sno export W19-5)

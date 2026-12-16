@@ -251,7 +251,8 @@ func drop_bones(sk: Skeleton3D, parts: Array, low := 0.25, landed := Callable(),
 				"dx": Vector3.ZERO, "dturn": Vector3.ZERO,
 				"start_z": at.z, "landed": landed, "gone": Callable(), "rested": Callable(), "resting": false,
 				"on": null, "hit": false, "mat": mat if not mat.is_empty() else material({}),
-				"wait": float(p.get("wait", 0.0))}
+				"wait": float(p.get("wait", 0.0)), "explosion": float(p.get("explosion", 1.0)),
+				"partial": bool(p.get("partial", false))}
 		(group["bodies"] as Array).append(b)
 		group["by_bone"][int(p["bone"])] = b
 		bodies.append(b)
@@ -286,12 +287,14 @@ func to_game_of(parent: Node3D) -> Transform3D:
 
 
 ## An explosion (D3Game.explosion_info) at `centre` (game space) pushes the bodies still moving or
-## lying on something that may give way (those on the ground for good are let be): inside its radius
-## fully, fading to nothing over its falloff past it. Radial ones push away from the centre (towards it
-## when the speed is below 0), their direction added as a bias; the others along their direction,
-## in `frame` (the source's turn) or the world's, a zero one counting as radial. Each body takes a random
-## scale in [scale, scale + scale_delta] and is pushed with its chance; one lasting `duration` pushes
-## again every tick until then (each tick its chance again).
+## lying on something that may give way (those on the ground for good are let be): by impulse(), times
+## a ragdoll bone's explosion factor (its actor's, drop_bones "explosion"); one blast changes a bone's
+## speed by at most BLAST_MOST (BLAST_MOST_PARTIAL for a partial ragdoll). A "melee" explosion pushes a
+## full ragdoll only once (the first melee blast after it falls), never a partial one or a loose body
+## (drop). Each body is pushed with its chance; one lasting `duration` pushes again every tick until
+## then (each tick its chance again; the cap is per tick, ours) (braki 69).
+const BLAST_MOST := 50.0          # game units a second
+const BLAST_MOST_PARTIAL := 20.0
 var blasts: Array = []
 
 
@@ -305,24 +308,50 @@ func explode(centre: Vector3, info: Dictionary, frame := Basis.IDENTITY) -> void
 			"left": float(info.get("duration", 0.0)), "once": float(info.get("duration", 0.0)) <= 0.0})
 
 
-func _blast(x: Dictionary, ticks: float) -> void:
+## The speed change (game units a second, one tick's) an explosion blast (explode's) gives at `at`
+## (game space), before the chance and the target's own factor: inside its radius fully, fading to
+## nothing over its falloff past it. Radial ones push away from the centre (towards it when the speed
+## is below 0), their direction added as a bias; the others along their direction, in the source's
+## turn or the world's, a zero one counting as radial. A random scale in [scale, scale + scale_delta]
+## each time. ZERO beyond its reach.
+func impulse(x: Dictionary, at: Vector3) -> Vector3:
 	var info: Dictionary = x["info"]
 	var radius := float(info.get("radius", 0.0))
 	var falloff := float(info.get("falloff", 0.0))
 	var speed := float(info.get("speed", 0.0))
 	var radial := int(info.get("type", 0)) == 0 or (x["dir"] as Vector3) == Vector3.ZERO
+	var away: Vector3 = at - (x["centre"] as Vector3)
+	var d := away.length()
+	if d > radius + falloff:
+		return Vector3.ZERO
+	var strength := 1.0 if d <= radius or falloff <= 0.0 else 1.0 - (d - radius) / falloff
+	var way: Vector3 = (away.normalized() if d > 0.0001 else Vector3(0, 0, 1)) * signf(speed) + (x["dir"] as Vector3) \
+			if radial else x["dir"]
+	var scale := float(info.get("scale", 1.0)) + randf() * float(info.get("scale_delta", 0.0))
+	return way.normalized() * absf(speed) * strength * scale
+
+
+func _blast(x: Dictionary, ticks: float) -> void:
+	var info: Dictionary = x["info"]
+	var melee := bool(info.get("melee", false))
+	var pushed := {}  # the ragdolls (their skeletons' ids) a melee blast pushed now: each only once
 	for b: Dictionary in bodies:
 		if b.get("done", false) or randf() > float(info.get("chance", 1.0)):
 			continue
-		var away: Vector3 = (b["at"] as Vector3) - (x["centre"] as Vector3)
-		var d := away.length()
-		if d > radius + falloff:
+		if b.has("sk") and not is_instance_valid(b["sk"]):
 			continue
-		var strength := 1.0 if d <= radius or falloff <= 0.0 else 1.0 - (d - radius) / falloff
-		var way: Vector3 = (away.normalized() if d > 0.0001 else Vector3(0, 0, 1)) * signf(speed) + (x["dir"] as Vector3) \
-				if radial else x["dir"]
-		var scale := float(info.get("scale", 1.0)) + randf() * float(info.get("scale_delta", 0.0))
-		b["v"] = (b["v"] as Vector3) + way.normalized() * absf(speed) * strength * scale * ticks
+		if melee and (not b.has("sk") or bool(b.get("partial", false)) \
+				or (bool((b["group"] as Dictionary).get("melee_hit", false)) and not pushed.has((b["sk"] as Object).get_instance_id()))):
+			continue
+		var dv := impulse(x, b["at"]) * float(b.get("explosion", 1.0)) * ticks
+		if dv == Vector3.ZERO:
+			continue
+		if b.has("sk"):  # a ragdoll bone (a loose body is not held back)
+			dv = dv.limit_length(BLAST_MOST_PARTIAL if bool(b.get("partial", false)) else BLAST_MOST)
+		if melee:
+			(b["group"] as Dictionary)["melee_hit"] = true
+			pushed[(b["sk"] as Object).get_instance_id()] = true
+		b["v"] = (b["v"] as Vector3) + dv
 		b["resting"] = false
 
 

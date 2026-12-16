@@ -4192,101 +4192,225 @@ func _end_channel() -> void:
 		walker_player.play(&"idle", ACT_BLEND)
 
 
-## A skill's own missile: the actor named after its power with "_projectile" (Wizard_MagicMissile ->
-## Wizard_magicMissile_projectile.acr; "_impact" and "_explosion" likewise for where it strikes),
-## only for a skill that deals damage and is not an area around the hero: its English description
-## sends something (Launch, Hurl, Throw, Shoot, Lob) or names no "within". The names are the
-## game's; pairing them by name and these words are ours. {} for the others.
+## A skill's own missile: its Projectile Actor tag (0x40100, any of its maps), else the actor named
+## after its power with "_projectile" (Wizard_MagicMissile -> Wizard_magicMissile_projectile.acr;
+## "_impact" and "_explosion" likewise for where it strikes), only for a skill that deals damage; one
+## without the tag also only when it is not an area around the hero: its English description sends
+## something (Launch, Hurl, Throw, Shoot, Lob) or names no "within" (pairing by name and these words
+## are ours). Its flight from the power's tags: Projectile Speed (0x50DB0, units a tick, default 1),
+## Projectile Scale Velocity (0x40123), Projectile Count (0x50DB9, default 1), Projectile Spread Angle
+## (0x50DBA, default 90 degrees), Pierce Chance (0x50D20), Projectile Min Target Distance (0x50DB8),
+## IsLobbed (0x500C0), Projectile Throw Over Guys (0x40108) and Projectile Wall/Floor Explosion
+## (0x4010A, the "wall" actor). {} for the others.
 var skill_missiles := {}
 static var _sends := RegEx.create_from_string("(?i)\\b(launch|hurl|throw|shoot|lob)\\b")
+const TAG_PROJECTILE_ACTOR := 0x40100
+const TAG_PROJECTILE_THROW_OVER := 0x40108
+const TAG_PROJECTILE_WALL := 0x4010A
+const TAG_PROJECTILE_SCALE_VELOCITY := 0x40123
+const TAG_IS_LOBBED := 0x500C0
+const TAG_PIERCE_CHANCE := 0x50D20
+const TAG_PROJECTILE_SPEED := 0x50DB0
+const TAG_PROJECTILE_MIN_DISTANCE := 0x50DB8
+const TAG_PROJECTILE_COUNT := 0x50DB9
+const TAG_PROJECTILE_SPREAD := 0x50DBA
 
 
 func _skill_missile(g: Object, power: String) -> Dictionary:
 	if skill_missiles.has(power):
 		return skill_missiles[power]
 	var out := {}
+	if g == null or _skill_share(g, power) <= 0.0:
+		skill_missiles[power] = out
+		return out
 	var base := power.get_file().get_basename()
+	var tagged := _actor_of(g, SkillsLib.sno_tag(g, power, TAG_PROJECTILE_ACTOR))
+	if not tagged.is_empty():
+		out["projectile"] = tagged
 	var list := "StringList" + char(92) + "Powers.stl|enUS"
-	var texts: Dictionary = g.call("string_list", list) if g != null and g.call("has", list) else {}
+	var texts: Dictionary = g.call("string_list", list) if g.call("has", list) else {}
 	var said := SkillsLib.describe(g, power, texts) if not texts.is_empty() else ""
-	if g != null and _skill_share(g, power) > 0.0 and (_sends.search(said) != null or not said.contains("within")):
+	if out.has("projectile") or _sends.search(said) != null or not said.contains("within"):
 		for kind: String in ["projectile", "impact", "explosion"]:
+			if out.has(kind):
+				continue
 			var want := ("Actor" + char(92) + base + "_" + kind + ".acr").to_lower()
 			for f: String in g.call("list", "Actor" + char(92) + base + "_" + kind + ".acr"):
 				if f.to_lower() == want:
 					out[kind] = f
-		if not out.has("projectile"):
-			out = {}
+	if not out.has("projectile"):
+		out = {}
+	else:
+		var wall := _actor_of(g, SkillsLib.sno_tag(g, power, TAG_PROJECTILE_WALL))
+		if not wall.is_empty():
+			out["wall"] = wall
+		out["speed"] = SkillsLib.value_or(g, power, TAG_PROJECTILE_SPEED, 1.0) * 60.0  # units a second
+		out["scale_velocity"] = SkillsLib.value_or(g, power, TAG_PROJECTILE_SCALE_VELOCITY, 0.0) > 0.0
+		out["count"] = maxi(roundi(SkillsLib.value_or(g, power, TAG_PROJECTILE_COUNT, 1.0)), 1)
+		out["spread"] = SkillsLib.value_or(g, power, TAG_PROJECTILE_SPREAD, PROJECTILE_SPREAD_DEFAULT)
+		out["pierce"] = SkillsLib.value_or(g, power, TAG_PIERCE_CHANCE, 0.0)
+		out["min_distance"] = SkillsLib.value_or(g, power, TAG_PROJECTILE_MIN_DISTANCE, 0.0)
+		out["lobbed"] = SkillsLib.value_or(g, power, TAG_IS_LOBBED, 0.0) > 0.0
+		out["throw_over"] = SkillsLib.value_or(g, power, TAG_PROJECTILE_THROW_OVER, 0.0) > 0.0
 	skill_missiles[power] = out
 	return out
 
 
-const SKILL_RANGE := 50.0  # how far a skill's missile flies, game units (ours)
-const MISSILE_WIDTH := 3.0  # how near its line a foe is struck, besides the foe's own size (ours)
+## An actor's file for its SNO handle, "" when none or absent.
+func _actor_of(g: Object, handle: int) -> String:
+	if handle <= 0:
+		return ""
+	var n := String(g.call("sno_name", LevelAreas.GROUP_ACTOR, handle))
+	var path := "Actor" + char(92) + n + ".acr"
+	return path if not n.is_empty() and g.call("has", path) else ""
 
 
-## A skill's missile flies from the hero the way it faces, up to SKILL_RANGE or the first square that
-## stops missiles (walk_map.missile_reach: a wall); the first foe within MISSILE_WIDTH of its line
-## takes `damage` and the missile's impact and explosion show where it stops.
-func _fly_missile(missile: Dictionary, damage: float, kind := "", power := "") -> void:
+## A skill projectile's flight: MISSILE_RANGE game units (a standard projectile lives 75 / speed
+## ticks), then it ends; aimed at the clicked foe or the ground point, straight ahead (at the minimum
+## target distance, else MISSILE_AHEAD) when there is none, the foe is dead or nearer than the
+## minimum. Its extra projectiles (count - 1) turn by spread x 0.125 x (floor(i / 2) + 1), right and
+## left in turn. Each flies step by step and strikes the foes whose footprint (PAYLOAD_SIZE times
+## their scale, ours) comes within MISSILE_RADIUS (ours: the projectile actor's cylinder is not read)
+## of its path, each once; a foe struck stops it unless the Pierce Chance roll passes. A wall ends it
+## (with its Wall/Floor Explosion actor); a thing that breaks in its way breaks and stops it. A lobbed
+## one flies on an arc of LOB_HEIGHT and, thrown over the foes, strikes only where it comes down.
+const MISSILE_RANGE := 75.0
+const MISSILE_AHEAD := 200.0
+const MISSILE_RADIUS := 1.0  # ours
+const PROJECTILE_SPREAD_DEFAULT := 90.0  # degrees (the tag's default; ours: its value is not in the data we read)
+const LOB_HEIGHT := 8.0  # ours: the arc's top above the line
+
+
+func _fly_missile(missile: Dictionary, damage: float, kind := "", power := "", point := Vector3(NAN, 0, 0),
+		clicked: Node3D = null) -> void:
 	if walker == null or not is_instance_valid(walker):
 		return
-	var facing := walker.rotation.z
-	var way := Vector3(cos(facing), sin(facing), 0.0)
-	var from := walker.position + Vector3(0, 0, PROJECTILE_HEIGHT)
-	var best: Node3D = null
-	var best_along := SKILL_RANGE
-	if walk_map != null:
-		best_along = walk_map.missile_reach(walker.position, walker.position + way * SKILL_RANGE)
-	for piece: Node3D in world_actors:
-		if not _foe(piece) or not piece.visible or piece.get_meta("dead", false):
-			continue
-		var d := piece.position - walker.position
-		var along := Vector2(d.x, d.y).dot(Vector2(way.x, way.y))
-		var aside := absf(Vector2(d.x, d.y).cross(Vector2(way.x, way.y)))
-		if along > 0.0 and along < best_along and aside < MISSILE_WIDTH + 2.0 * maxf(1.0, piece.basis.x.length()):
-			best = piece
-			best_along = along
-	for piece: Node3D in world_actors:  # a thing that breaks in its way (its nearest part to the line)
-		if not piece.visible or not _breakable(piece):
-			continue
-		var c := piece.position - walker.position
-		var on_line := walker.position + way * maxf(0.0, Vector2(c.x, c.y).dot(Vector2(way.x, way.y)))
-		var d := _thing_nearest(piece, on_line) - walker.position
-		var along := Vector2(d.x, d.y).dot(Vector2(way.x, way.y))
-		if along > 0.0 and along < best_along and absf(Vector2(d.x, d.y).cross(Vector2(way.x, way.y))) < MISSILE_WIDTH:
-			best = piece
-			best_along = along
-	var to := from + way * best_along
-	var node := effect_at(String(missile["projectile"]), from, facing)
+	var start := walker.position
+	var aim := Vector2.ZERO
+	if is_instance_valid(clicked) and not clicked.get_meta("dead", false):
+		aim = Vector2(clicked.position.x - start.x, clicked.position.y - start.y)
+	elif not is_nan(point.x):
+		aim = Vector2(point.x - start.x, point.y - start.y)
+	var least := float(missile.get("min_distance", 0.0))
+	var facing := Vector2(cos(walker.rotation.z), sin(walker.rotation.z))
+	if aim.length() < maxf(least, 0.01):
+		aim = facing * (least if least > 0.0 else MISSILE_AHEAD)
+	var speed := maxf(float(missile.get("speed", PROJECTILE_SPEED)), 1.0)
+	if bool(missile.get("scale_velocity", false)):
+		speed *= lerpf(0.75, 1.75, clampf(aim.length() / 40.0, 0.0, 1.0))
+	var lobbed := bool(missile.get("lobbed", false))
+	var reach: float = minf(aim.length(), MISSILE_RANGE) if lobbed else MISSILE_RANGE
+	var turn := atan2(aim.y, aim.x)
+	var spread := deg_to_rad(float(missile.get("spread", PROJECTILE_SPREAD_DEFAULT)))
 	var cast := [blow_cast, blow_life_ok]  # the cast it belongs to (its life on hit)
-	var landed := func() -> void:
+	for i in int(missile.get("count", 1)):
+		var yaw := turn
+		if i > 0:
+			var k := i - 1
+			yaw += spread * 0.125 * (floori(k / 2.0) + 1) * (1.0 if k % 2 == 0 else -1.0)
+		_launch_missile(missile, damage, kind, power, start, yaw, reach, speed, cast)
+
+
+func _launch_missile(missile: Dictionary, damage: float, kind: String, power: String, start: Vector3, yaw: float,
+		reach: float, speed: float, cast: Array) -> void:
+	var way := Vector3(cos(yaw), sin(yaw), 0.0)
+	var far := reach
+	var walled := false
+	if walk_map != null:
+		far = walk_map.missile_reach(start, start + way * reach)
+		walled = far < reach - 0.01
+	var lift := Vector3(0, 0, PROJECTILE_HEIGHT)
+	var node := effect_at(String(missile["projectile"]), start + lift, yaw)
+	var m := {"at": 0.0, "done": false, "struck": [], "node": node, "tween": null}
+	var throw_over := bool(missile.get("throw_over", false)) and bool(missile.get("lobbed", false))
+	var arc := LOB_HEIGHT if bool(missile.get("lobbed", false)) else 0.0
+	var finish := func(spot: Vector3, wall: bool) -> void:
+		m["done"] = true
+		if m["tween"] != null:
+			(m["tween"] as Tween).kill()
 		if node != null and is_instance_valid(node):
 			node.queue_free()
 		for look: String in ["impact", "explosion"]:
 			if missile.has(look):
-				_power_effect(String(missile[look]), to)
-		if best != null and is_instance_valid(best) and not best.get_meta("dead", false):
-			if _breakable(best):  # a barrel, a balustrade: it breaks
-				_break_thing(_native_game(), best)
+				_power_effect(String(missile[look]), spot)
+		if wall and missile.has("wall"):
+			_power_effect(String(missile["wall"]), spot)
+	var strike := func(piece: Node3D) -> void:
+		if sfx != null:
+			sfx.call("play_hit", SfxLib.hero_blow(player_choice), piece.global_position)
+		if not power.is_empty() and effect_groups != null:
+			effect_groups.call("hero_contact", power, piece)
+		var now_cast := [blow_cast, blow_life_ok]
+		blow_cast = int(cast[0])
+		blow_life_ok = bool(cast[1])
+		hurt_foe(piece, damage, true, kind if not kind.is_empty() else _blow_kind())
+		blow_cast = int(now_cast[0])
+		blow_life_ok = bool(now_cast[1])
+		if not power.is_empty():
+			_control(_native_game(), power, [piece])
+	# the foes and breakables met between `a` and `b` along the way (game units from the start); false
+	# when it ends there
+	var step := func(b: float) -> bool:
+		var a := float(m["at"])
+		m["at"] = b
+		var p0 := Vector2(start.x, start.y) + Vector2(way.x, way.y) * a
+		var dir := Vector2(way.x, way.y)
+		var met: Array = []  # [along, piece]
+		for piece: Node3D in world_actors.duplicate():
+			if not piece.visible or piece in m["struck"]:
+				continue
+			var breaks := _breakable(piece)
+			if not breaks and (not _foe(piece) or piece.get_meta("dead", false)):
+				continue
+			var c := Vector2(piece.position.x, piece.position.y)
+			if breaks:
+				var near: Vector3 = _thing_nearest(piece, start + way * clampf((c - Vector2(start.x, start.y)).dot(dir), a, b))
+				c = Vector2(near.x, near.y)
+			var size: float = MISSILE_RADIUS + (0.0 if breaks else _size(piece))
+			var d := c - p0
+			if _off_segment(d, dir, b - a) <= size:
+				met.append([clampf(d.dot(dir), 0.0, b - a) + a, piece])
+		met.sort_custom(func(x: Array, y: Array) -> bool: return float(x[0]) < float(y[0]))
+		for e: Array in met:
+			var piece: Node3D = e[1]
+			if not is_instance_valid(piece):
+				continue
+			m["struck"].append(piece)
+			var spot := start + way * float(e[0])
+			if _breakable(piece):  # a barrel, a balustrade: it breaks, the missile ends
+				_break_thing(_native_game(), piece)
+				finish.call(spot, false)
+				return false
+			strike.call(piece)
+			if randf() >= float(missile.get("pierce", 0.0)):
+				finish.call(spot, false)
+				return false
+		return true
+	var move := func(d: float) -> void:
+		if bool(m["done"]):
+			return
+		var t := d / maxf(far, 0.01)
+		if node != null and is_instance_valid(node):
+			node.position = start + lift + way * d + Vector3(0, 0, arc * 4.0 * t * (1.0 - t))
+		if throw_over:
+			m["at"] = d
+			return
+		step.call(d)
+	var landed := func() -> void:
+		if bool(m["done"]):
+			return
+		var spot := start + way * far
+		if throw_over:  # it comes down: what stands there
+			m["at"] = maxf(far - MISSILE_RADIUS * 2.0, 0.0)
+			if not bool(step.call(far + MISSILE_RADIUS)):
 				return
-			if sfx != null:
-				sfx.call("play_hit", SfxLib.hero_blow(player_choice), best.global_position)
-			if not power.is_empty() and effect_groups != null:
-				effect_groups.call("hero_contact", power, best)
-			var now_cast := [blow_cast, blow_life_ok]
-			blow_cast = int(cast[0])
-			blow_life_ok = bool(cast[1])
-			hurt_foe(best, damage, true, kind if not kind.is_empty() else _blow_kind())
-			blow_cast = int(now_cast[0])
-			blow_life_ok = bool(now_cast[1])
-			if not power.is_empty():
-				_control(_native_game(), power, [best])
-	if node == null:
+		finish.call(spot, walled)
+	if far <= 0.01:
 		landed.call()
 		return
 	var fly := create_tween()
-	fly.tween_property(node, "position", to, clampf(from.distance_to(to) / PROJECTILE_SPEED, 0.05, 2.0))
+	m["tween"] = fly
+	fly.tween_method(move, 0.0, far, far / speed)
 	fly.tween_callback(landed)
 
 
@@ -4305,7 +4429,7 @@ func _skill_lands(power: String, name: String, aim := Vector3(NAN, 0, 0), reach 
 	var over := _skill_over(g, power)  # damage dealt over seconds: a second's share now, the rest each second
 	var missile := _skill_missile(g, power)
 	if not missile.is_empty():
-		_fly_missile(missile, _weapon_hit() * share * _damage_scale(), kind, power)
+		_fly_missile(missile, _weapon_hit() * share * _damage_scale(), kind, power, point, clicked)
 		resource = minf(_resource_top(), resource + SkillsLib.gain(g, power))
 		_status(name)
 		return

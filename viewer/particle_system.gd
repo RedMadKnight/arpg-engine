@@ -38,6 +38,7 @@ const NEAR := 120.0                       # the reach when the viewer sets none
 
 static var shaders := {}                  # blend render mode -> Shader
 static var tinting := {}                  # alpha texture -> whether it is coloured (tinted_mask)
+static var masks_alpha := {}              # alpha texture -> whether it has an alpha channel (mask_alpha)
 const TINT_SATURATION := 0.2              # a coloured alpha texture: its pixels' mean saturation over this (ours)
 static var live := true                   # set by the viewer: false while the camera is free (all wait)
 static var centre := Vector3.ZERO         # and where the world runs: systems farther than reach wait
@@ -82,6 +83,14 @@ static func blend_tokens(name: String) -> Dictionary:
 ## Whether an alpha texture is coloured, not grey (the blacksmith's wife's puke: PukeSplatter, yellow, green and red
 ## under BloodSplatter1's grey spray): then it colours the card as well as shaping it (ours: d3sno names
 ## the slot alpha only; a grey one would only darken the card, so only a coloured one is used so).
+## Whether an alpha texture has an alpha channel of its own (else its red is the alpha), read once per
+## texture: reading it back for every system (a bog's 1300 fireflies) cost most of a second.
+static func mask_alpha(tex: Texture2D) -> bool:
+	if not masks_alpha.has(tex):
+		masks_alpha[tex] = tex.get_image().detect_alpha() != Image.ALPHA_NONE
+	return masks_alpha[tex]
+
+
 static func tinted_mask(tex: Texture2D) -> bool:
 	if not tinting.has(tex):
 		var img := tex.get_image()
@@ -210,7 +219,7 @@ func setup(data: Dictionary, tokens: Dictionary, albedo: Array, mask: Array) -> 
 	if not mask.is_empty() and mask[0] != null:
 		material.set_shader_parameter("mask_tex", mask[0])
 		material.set_shader_parameter("use_mask", true)
-		material.set_shader_parameter("mask_from_alpha", (mask[0] as Texture2D).get_image().detect_alpha() != Image.ALPHA_NONE)
+		material.set_shader_parameter("mask_from_alpha", mask_alpha(mask[0] as Texture2D))
 		material.set_shader_parameter("mask_tints", tinted_mask(mask[0] as Texture2D))
 	var facing := int(data["facing"])
 	material.set_shader_parameter("facing", 1 if facing in FLAT_FACINGS or ORIGIN_FACINGS.has(facing) else 2 if facing in UPRIGHT_FACINGS

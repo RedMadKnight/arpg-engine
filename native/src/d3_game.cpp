@@ -449,6 +449,8 @@ Dictionary D3Game::balance_info(const String &name) {
 			d["body_slots"] = slots;
 			d["labels"] = PackedInt32Array({ t.labels[0], t.labels[1], t.labels[2], t.labels[3], t.labels[4] });
 			d["max_sockets"] = t.max_sockets;
+			d["inherent_affixes"] = PackedInt32Array({ t.inherent_affixes[0], t.inherent_affixes[1], t.inherent_affixes[2] });
+			d["inherent_family"] = t.inherent_family;
 			types.push_back(d);
 		}
 		out["item_types"] = types;
@@ -500,6 +502,7 @@ Dictionary D3Game::balance_info(const String &name) {
 			d["enchant_ingredients_x1"] = pairs_array(it.enchant_ingredients_x1);
 			d["bonus_major"] = it.bonus_major;
 			d["bonus_minor"] = it.bonus_minor;
+			d["affix_level"] = it.affix_level;
 			d["legendary_weight"] = it.legendary_weight;
 			d["legendary_families"] = PackedInt32Array({ it.legendary_families[0], it.legendary_families[1],
 					it.legendary_families[2], it.legendary_families[3], it.legendary_families[4], it.legendary_families[5] });
@@ -632,6 +635,14 @@ Dictionary D3Game::balance_info(const String &name) {
 			d["quality"] = a.quality;
 			d["affix_type"] = a.affix_type;
 			d["group"] = a.group;
+			PackedInt32Array weights;
+			for (int32_t w : a.class_frequency) {
+				weights.push_back(w);
+			}
+			d["class_frequency"] = weights;
+			d["uprank"] = a.uprank;
+			d["family2"] = a.family2;
+			d["player_class"] = a.player_class;
 			PackedInt32Array types;
 			for (int32_t t : a.allowed_types) {
 				types.push_back(t);
@@ -728,9 +739,43 @@ Dictionary D3Game::balance_info(const String &name) {
 			d["weight"] = PackedInt32Array({ l.weight[0], l.weight[1], l.weight[2] });
 			d["min"] = PackedInt32Array({ l.min[0], l.min[1], l.min[2] });
 			d["delta"] = PackedInt32Array({ l.delta[0], l.delta[1], l.delta[2] });
+			PackedFloat32Array quality;
+			for (float q : l.quality) {
+				quality.push_back(q);
+			}
+			d["quality"] = quality;  // inferior, normal, superior, magic 1-3, rare 4-6, legendary, special
 			rows.push_back(d);
 		}
 		out["loot"] = rows;
+	} else if (file.type == d3::BALANCE_ITEM_LEVEL_MODIFIERS) {
+		Array rows;  // {level_difference: loot level - item level, scalar: per item quality}
+		for (const d3::ItemLevelModifier &m : file.level_modifiers) {
+			Dictionary d;
+			d["level_difference"] = m.level_difference;
+			PackedFloat32Array scalar;
+			for (float f : m.scalar) {
+				scalar.push_back(f);
+			}
+			d["scalar"] = scalar;
+			rows.push_back(d);
+		}
+		out["level_modifiers"] = rows;
+	} else if (file.type == d3::BALANCE_QUALITY_CLASSES) {
+		Array rows;  // {name, gbid, scalar, add: per item quality}
+		for (const d3::QualityClass &q : file.quality_classes) {
+			Dictionary d;
+			d["name"] = from_latin1(q.name);
+			d["gbid"] = d3::gbid(q.name);
+			PackedFloat32Array scalar, add;
+			for (int i = 0; i < d3::ITEM_QUALITIES; i++) {
+				scalar.push_back(q.scalar[i]);
+				add.push_back(q.add[i]);
+			}
+			d["scalar"] = scalar;
+			d["add"] = add;
+			rows.push_back(d);
+		}
+		out["quality_classes"] = rows;
 	} else if (file.type == d3::BALANCE_HANDICAPS) {
 		Array rows;
 		for (const d3::Handicap &h : file.handicaps) {
@@ -1007,6 +1052,7 @@ Dictionary D3Game::treasure_class_info(const String &name) {
 		d["quantity"] = m.quantity;
 		d["quantity_range"] = m.quantity_range;
 		d["gold_scale"] = m.gold_scale;
+		d["boss_drop"] = m.boss_drop;
 		d["label_masks"] = PackedInt64Array({ m.label_masks[0], m.label_masks[1], m.label_masks[2], m.label_masks[3], m.label_masks[4] });
 		mods.push_back(d);
 	}

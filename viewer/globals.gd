@@ -35,6 +35,9 @@ const SERVER := {
 	"loot_run_goblin_globes": [736, false], "loot_run_globe_xp_scalar": [740, true],
 	"primal_ancient_chance": [816, true], "crafter_ancient_chance": [820, true],
 	"primal_rift_level": [824, false],
+	# the legendary pity timer: the hours before it starts and its chance per hour after (just before
+	# the legendary chance multipliers at 512; 1.0 and 0.3 in the Switch data)
+	"unlucky_min_hours": [504, true], "unlucky_chance_per_hour": [508, true],
 }
 const ANCIENT_CHANCES := 13  # arAncientLegendaryChance at 764: 2% rising to 10% (by difficulty, our reading)
 

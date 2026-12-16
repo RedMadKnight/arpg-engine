@@ -6582,6 +6582,7 @@ func _reward(g: Object, piece: Node3D) -> void:
 		_hero_progress(g, false)
 	if loot == null:
 		return
+	loot.call("note_kill")  # a kill that gives experience: the legendary pity time runs (loot.gd)
 	var rank := _rank(piece)
 	var xp := _kill_xp(piece, rank) if not hero_dead else 0  # a dead hero gets none (its loot still falls)
 	if xp > 0:
@@ -6746,13 +6747,18 @@ func _gain_xp(g: Object, amount: int) -> void:
 ## A treasure class rolled (with the hero's gold find) and dropped around `at` DROP_DELAY later.
 func _drop_treasure(g: Object, tc: String, at: Vector3) -> void:
 	var hard := _difficulty_row()
+	# Magic_Find_Total: the difficulty's (a greater rift's tier's) plus gear and paragon at most 3.0
+	loot.set("magic_find", float(hard.get("magic_find", 0.0)) + minf(float(gear_stats().get("magic_find", 0.0)), 3.0))
+	# the legendary entries' factors: x2 in any rift; a greater rift's tier bonus (loot.gd legendary_scale)
+	loot.set("in_rift", not rift.is_empty() and String(current_hero.get("world", "")) == String(rift.get("world", "")))
+	loot.set("rift_legendary_bonus", float(hard.get("legendary_bonus", 0.0)) if in_greater_rift() else -1.0)
+	loot.set("rift_ancient_chance", float(hard.get("ancient_chance", 0.0)) if in_greater_rift() else -1.0)
 	var found: Array = loot.call("roll", tc, monster_level(),
 			float(hard.get("gold_find", 0.0)) + float(gear_stats().get("gold_find", 0.0))
 			+ (float(shrines.call("gold_find")) if shrines != null else 0.0))  # Fortune
-	loot.set("legendary_factor", maxf(1.0, float(hard.get("legendary_bonus", 1.0))) if in_greater_rift() else 1.0)
-	for d: Dictionary in found:  # a wearable item rolled normal, magic or rare (loot.gd enchant)
+	for d: Dictionary in found:  # a wearable item's quality and affixes rolled (loot.gd enchant)
 		if d.has("item"):
-			d["item"] = loot.call("enchant", d["item"], monster_level())
+			d["item"] = loot.call("enchant", d["item"], monster_level(), int(d.get("quality_class", -1)))
 			if int(d["item"].get("quality", 0)) == 3:  # a legendary falls unidentified
 				d["item"] = (d["item"] as Dictionary).duplicate()
 				d["item"]["unidentified"] = 1
@@ -9641,7 +9647,8 @@ func _saved_item(saved: Variant) -> Dictionary:
 		return row
 	var it := row
 	if not (saved.get("affixes", []) as Array).is_empty() or LootLib.is_legendary(row):
-		it = loot.call("restore", row, saved.get("affixes", []), int(saved.get("seed", 0)), int(saved.get("ancient", 0)))
+		it = loot.call("restore", row, saved.get("affixes", []), int(saved.get("seed", 0)), int(saved.get("ancient", 0)),
+				int(saved.get("item_level", 0)))
 	if not (saved.get("gems", []) as Array).is_empty():  # the gems set in it
 		it = it.duplicate()
 		it["gems"] = (saved["gems"] as Array).map(func(x: Variant) -> int: return int(x))
@@ -10037,9 +10044,7 @@ func reveal_mystery(item: Dictionary) -> Dictionary:
 		fit = plain.slice(0, 1)
 	if fit.is_empty():
 		return {}
-	loot.set("legendary_factor", 0.0)  # its legendary chance was had above
 	var it: Dictionary = loot.call("enchant", fit.pick_random(), hero_level)
-	loot.set("legendary_factor", 1.0)
 	if int(it.get("quality", 0)) == 3:
 		it = it.duplicate()
 		it["unidentified"] = 1
@@ -10222,7 +10227,8 @@ func replace_item(item: Dictionary, made: Dictionary) -> void:
 ## item ("look": a gbid) another unlocked look of the same kind (not one flagged CannotBeTransmogged,
 ## bit 12), for its TransmogCost.
 const ITEM_STATE_KEYS := ["enchants", "enchanted_slot", "worn", "look", "unidentified", "no_level", "ancient",
-		"augment", "augment_stat"]  # no_level, augment: Kanai's Cube; ancient: 1 ancient, 2 primal
+		"augment", "augment_stat", "item_level"]  # no_level, augment: Kanai's Cube; ancient: 1 ancient, 2 primal;
+		# item_level: a legendary's legendary item level (loot.gd restore)
 const DEATH_WEAR := 0.1
 const REPAIR_HIGH_LEVEL := 60
 const FLAG_CANNOT_TRANSMOG := 1 << 12

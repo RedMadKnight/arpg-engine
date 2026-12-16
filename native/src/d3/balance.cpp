@@ -29,6 +29,8 @@ const size_t SET_BONUSES_SLOT = 0x178, SET_BONUS_ROW = 224;
 const size_t PARAGON_SLOT = 0x1E8, PARAGON_ROW = 400;
 const size_t EXPERIENCE_ALT_SLOT = 0x58, EXPERIENCE_ALT_ROW = 128;
 const size_t TRANSMUTE_SLOT = 0x228, TRANSMUTE_ROW = 136;
+const size_t LEVEL_MODIFIERS_SLOT = 0x128, LEVEL_MODIFIER_ROW = 92;  // d3sno balance.TABLES 26
+const size_t QUALITY_CLASSES_SLOT = 0x138, QUALITY_CLASS_ROW = 120;  // d3sno balance.TABLES 27
 const size_t CLASS_STATS_AT = 0xBC;
 const size_t TREASURE_MODIFIER = 132;
 
@@ -130,6 +132,10 @@ bool parse_balance(const uint8_t *data, size_t size, const std::string &build, B
 					t.labels[i] = v.i32(row + 0x4C + 4 * i);
 				}
 				t.max_sockets = v.i32(row + 0x24);
+				for (int i = 0; i < 3; i++) {
+					t.inherent_affixes[i] = v.i32(row + 0x3C + 4 * i);
+				}
+				t.inherent_family = v.i32(row + 0x48);
 				out.item_types.push_back(t);
 			}
 		} else if (out.type == BALANCE_ITEMS) {
@@ -189,6 +195,7 @@ bool parse_balance(const uint8_t *data, size_t size, const std::string &build, B
 					}
 				}
 				it.bonus_major = v.i32(row + 0x38);
+				it.affix_level = v.i32(row + 0x30);
 				it.bonus_minor = v.i32(row + 0x3C);
 				it.legendary_weight = v.i32(row + 0x164);
 				for (int i = 0; i < 6; i++) {
@@ -303,6 +310,12 @@ bool parse_balance(const uint8_t *data, size_t size, const std::string &build, B
 				a.quality = v.i32(row + 0x164);
 				a.affix_type = v.i32(row + 0x168);
 				a.group = v.i32(row + 0x218);
+				for (int i = 0; i < 11; i++) {
+					a.class_frequency[i] = v.i32(row + 0x20 + 4 * i);
+				}
+				a.uprank = v.i32(row + 0x70);
+				a.family2 = v.i32(row + 0x80);
+				a.player_class = v.i32(row + 0x84);
 				for (int i = 0; i < 4; i++) {
 					const uint64_t at = row + 0x170 + 24 * uint64_t(i);
 					AffixAttribute attr;
@@ -393,7 +406,31 @@ bool parse_balance(const uint8_t *data, size_t size, const std::string &build, B
 					l.min[i] = v.i32(row + 0x10 + 4 * i);
 					l.delta[i] = v.i32(row + 0x1C + 4 * i);
 				}
+				for (int i = 0; i < ITEM_QUALITIES; i++) {
+					l.quality[i] = v.f32(row + 0x28 + 4 * i);
+				}
 				out.loot.push_back(l);
+			}
+		} else if (out.type == BALANCE_ITEM_LEVEL_MODIFIERS) {
+			for (uint64_t row : rows_of(v, LEVEL_MODIFIERS_SLOT, LEVEL_MODIFIER_ROW, "item level modifiers")) {
+				v.need(row, LEVEL_MODIFIER_ROW, "item level modifier row");
+				ItemLevelModifier m;
+				m.level_difference = v.i32(row);
+				for (int i = 0; i < ITEM_QUALITIES; i++) {
+					m.scalar[i] = v.f32(row + 0x4 + 4 * i);
+				}
+				out.level_modifiers.push_back(m);
+			}
+		} else if (out.type == BALANCE_QUALITY_CLASSES) {
+			for (uint64_t row : rows_of(v, QUALITY_CLASSES_SLOT, QUALITY_CLASS_ROW, "quality classes")) {
+				v.need(row, QUALITY_CLASS_ROW, "quality class row");
+				QualityClass q;
+				q.name = row_name(v, row);
+				for (int i = 0; i < ITEM_QUALITIES; i++) {
+					q.scalar[i] = v.f32(row + 0x1C + 4 * i);
+					q.add[i] = v.f32(row + 0x48 + 4 * i);
+				}
+				out.quality_classes.push_back(q);
 			}
 		} else if (out.type == BALANCE_HANDICAPS) {
 			for (uint64_t row : rows_of(v, HANDICAPS_SLOT, HANDICAP_ROW, "handicap levels")) {
@@ -616,6 +653,7 @@ bool parse_treasure_class(const uint8_t *data, size_t size, const std::string &b
 			m.quantity = mods.i32(at + 0x58);
 			m.quantity_range = mods.i32(at + 0x5C);
 			m.gold_scale = mods.f32(at + 0x7C);
+			m.boss_drop = mods.i32(at + 0x78) != 0;
 			for (int k = 0; k < 5; k++) {
 				m.label_masks[k] = mods.u32(at + 0x60 + 4 * uint64_t(k));
 			}

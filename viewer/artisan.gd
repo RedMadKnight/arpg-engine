@@ -658,7 +658,9 @@ func craft(r: Dictionary, info: Dictionary) -> bool:
 		families[int(loot.get("affix_by_gbid")[a]["family"])] = true
 	var extra := int(info.get("random_affixes", 0)) + (randi() % (int(info.get("random_affixes_delta", 0)) + 1))
 	var affixes: Array = fixed + (loot.call("_random_affixes", row, extra, families) if loot.call("wearable", row) else [])
-	var item: Dictionary = loot.call("restore", row, affixes, randi() & 0x7FFFFFFF)
+	# a crafted legendary: ancient at the globals' crafter chance (loot.gd ancient_roll)
+	var item: Dictionary = loot.call("restore", row, affixes, randi() & 0x7FFFFFFF,
+			int(loot.call("ancient_roll", int(row.get("level", 1)), true)))
 	if not _pay(int(r["cost"]), r["ingredients"]):
 		return false
 	if not main.call("add_carried", item):
@@ -1000,7 +1002,8 @@ func choose_enchant(gbid: int) -> void:
 	var affixes: Array = (item.get("affixes", []) as Array).duplicate()
 	affixes[int(item["enchanted_slot"])] = gbid
 	var row: Dictionary = (_loot().get("by_gbid") as Dictionary).get(int(item.get("gbid", -1)), item)
-	var made: Dictionary = _loot().call("restore", row, affixes, int(item.get("seed", 0)), int(item.get("ancient", 0)))
+	var made: Dictionary = _loot().call("restore", row, affixes, int(item.get("seed", 0)), int(item.get("ancient", 0)),
+			int(item.get("item_level", 0)))
 	for k: String in ["gems", "enchanted_slot", "enchants", "augment", "augment_stat", "worn", "look", "no_level"]:
 		if item.has(k):
 			made[k] = item[k]

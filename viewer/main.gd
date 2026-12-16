@@ -462,8 +462,15 @@ func _process(_delta: float) -> void:
 		death_dialog.set_text("timer_text", "%d" % ceili(death_left))
 	if not current_hero.is_empty():
 		traps.tick()
-	if through != null and walker != null and is_instance_valid(walker) and walker.is_inside_tree():
-		through.set_shader_parameter("hero_at", walker.global_position)
+	if not through.is_empty() and walker != null and is_instance_valid(walker) and walker.is_inside_tree():
+		for i in through.size():
+			through[i].set_shader_parameter("hero_at", walker.global_position)
+			var mi: MeshInstance3D = through_parts[i]
+			if is_instance_valid(mi):  # its texture as worn now (gear changes it)
+				var texture := _albedo_of(mi)
+				if texture != through[i].get_shader_parameter("albedo_tex"):
+					through[i].set_shader_parameter("albedo_tex", texture)
+					through[i].set_shader_parameter("use_albedo", texture != null)
 	if not below_veils.is_empty() and walker != null and is_instance_valid(walker) and walker.is_inside_tree() \
 			and absf(walker.global_position.y - below_height) > 0.5:
 		below_height = walker.global_position.y
@@ -13990,10 +13997,12 @@ const VEIL_SHADER := preload("res://viewer/veil.gdshader")
 const SILHOUETTE_SHADER := preload("res://viewer/silhouette.gdshader")
 
 
-## The hero's meshes get an overlay that shows them through roofs and walls (viewer/silhouette.gdshader).
+## The hero's meshes get an overlay that shows them, whole and opaque in their own texture, through
+## roofs, walls and branches (viewer/silhouette.gdshader).
 ## Its own body (an upright cylinder around it, from its meshes' bounds) does not hide it: kept up to
 ## date where it stands in `_process`.
-var through: ShaderMaterial = null
+var through: Array[ShaderMaterial] = []
+var through_parts: Array[MeshInstance3D] = []  # the part each draws over
 
 
 ## The location's parts between the camera and the ground about the hero fade out, so a wall, an
@@ -14161,20 +14170,45 @@ func _fade_between() -> void:
 
 
 func _show_through(piece: Node3D) -> void:
-	var overlay := ShaderMaterial.new()
-	overlay.shader = SILHOUETTE_SHADER
+	through = []
+	through_parts = []
 	# its own cylinder measured in the world (the shader's units; the model is z-up inside, scaled by
 	# its class): from its feet to the top of its meshes' bounds
 	var top := 0.0
 	for mesh: Node in piece.find_children("*", "MeshInstance3D", true, false):
 		var mi := mesh as MeshInstance3D
+		var overlay := ShaderMaterial.new()  # one per part: each with the part's own texture
+		overlay.shader = SILHOUETTE_SHADER
+		var texture := _albedo_of(mi)
+		if texture != null:
+			overlay.set_shader_parameter("albedo_tex", texture)
+			overlay.set_shader_parameter("use_albedo", true)
 		mi.material_overlay = overlay
+		through.append(overlay)
+		through_parts.append(mi)
 		if piece.is_inside_tree():
 			top = maxf(top, (mi.global_transform * mi.get_aabb()).end.y - piece.global_position.y)
 	var height := (top if top > 0.0 else 9.0) + 0.5
-	overlay.set_shader_parameter("hero_reach", height * 0.35 + 0.5)  # its arms' span (ours)
-	overlay.set_shader_parameter("hero_height", height)
-	through = overlay
+	for overlay: ShaderMaterial in through:
+		overlay.set_shader_parameter("hero_reach", height * 0.35 + 0.5)  # its arms' span (ours)
+		overlay.set_shader_parameter("hero_height", height)
+
+
+## A part's colour texture, as its material holds it; null when none.
+static func _albedo_of(mi: MeshInstance3D) -> Texture2D:
+	var m: Material = mi.get_surface_override_material(0) if mi.mesh != null and mi.mesh.get_surface_count() > 0 else null
+	if m == null:
+		m = mi.material_override
+	if m is BaseMaterial3D:
+		return (m as BaseMaterial3D).albedo_texture
+	if m is ShaderMaterial:
+		for p in ["albedo_tex", "diffuse_tex"]:
+			var v: Variant = (m as ShaderMaterial).get_shader_parameter(p)
+			if v is Texture2D:
+				return v
+			if v is Array and not (v as Array).is_empty() and v[0] is Texture2D:
+				return v[0]
+	return null
 
 
 

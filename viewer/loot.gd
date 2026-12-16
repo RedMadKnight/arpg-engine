@@ -4,9 +4,15 @@
 ## A monster's drop is its normal treasure class (.mon, d3sno layouts monster +0x3A0). A treasure
 ## class drops nothing with its no-drop chance; otherwise it picks one of its modifiers by weight
 ## (choose kinds 0 and 3) or rolls each by its chance (1 and 2). A modifier is a nested treasure class
-## (kind 0), a random item by label (1) or one item (2); kinds 3 and 4 (legendaries) are left out. A
-## modifier with a condition file (+0x1C) takes part only when the player meets it (passes()). The art
-## test, beta quest and placeholder item tables are left out.
+## (kind 0), a random item by label (1), one item (2), a random legendary (3) or one the looter's class
+## can use (4; none: any). It runs its quantity (+0x58) plus a random 0 to its extra (+0x5C) times (a
+## kind-2 item once). A modifier with a condition file (+0x1C) takes part only when the player meets it
+## (passes()). The art test, beta quest and placeholder item tables are left out.
+## Legendaries come only from these entries: in a "one of" class each legendary entry is tried first,
+## in order, at its weight's share of all the weights times legendary_scale() plus the pity bonus
+## (pity_bonus); one that fails drops out of the weighted pick. In an "all of" class a legendary entry
+## (kind 3 or 4, a kind-2 legendary, or the boss-specific-drop flag +0x78) rolls its own chance the
+## same way. A legendary that drops resets the pity time unless its chance was a sure one.
 ## A label is a bit number into the five 32-bit label words (our reading: the label 46 of
 ## NormalGold is word 1 bit 14, the bit only the item type Gold sets; label 1 is Melee's bit): an item
 ## carries the labels of its item type and the types above it. Among the items with the bit, not
@@ -45,8 +51,8 @@
 ## formula run with the item level (formula class 2) and the item's seed, so that the item's affix
 ## gbids and seed (kept in the save's base_affixes and seed) give the same values when read again.
 ##
-## Legendary and unique items (item flags 0 and 2) never drop by label; instead a wearable drop is
-## one of them with LEGENDARY_ODDS (ours), picked by its legendary drop weight (+0x164) among those
+## Legendary and unique items (item flags 0 and 2) never drop by label; a legendary entry (above)
+## drops one of them, picked by its legendary drop weight (+0x164) among those
 ## not above the monster's level by more than LEVEL_SLACK (else the lowest). Its affixes are its own:
 ## for each of its legendary affix families (+0x188) the family's affix (of any affix table) whose
 ## level range holds the family's level (+0x1A0; 0: the item's level), plus its bonus affixes (+0x34)
@@ -55,9 +61,25 @@
 ## scripts give them (main.gd give_quest_item).
 extends RefCounted
 
+## Kadala's mystery items' legendary chance (main.gd reveal_mystery; ours), times the difficulty's
+## multiplier. Drops have no flat chance: their treasure classes' legendary entries give them.
 const LEGENDARY_ODDS := 0.02
 ## The globals' legendary chance multipliers by difficulty (globals.gd), set by main; the difficulty.
 var legendary_multipliers: Array = []
+## The legendary entries' factors (main.gd sets them as items drop): whether the hero is in a rift (x2,
+## a Nephalem or a greater one), and in a greater rift its tier's legendary drop bonus (tiered loot run
+## levels; the factor is 1 + it, and the difficulty's multiplier is not used there), -1 outside.
+var in_rift := false
+var rift_legendary_bonus := -1.0
+## The pity timer (Item_Unlucky_Bonus_Secs / _Allow): every durability loss tick (globals' durability
+## loss frequency, seconds) with a kill that gave experience adds the tick; the bonus is the globals'
+## unlucky chance per hour (server data +508) times the hours past the unlucky minimum (+504; the two
+## fields just before the legendary multipliers). Kept for the session only (ours: not saved).
+var unlucky_secs := 0.0
+var unlucky_tick := 1.0
+var unlucky_min_hours := 1.0
+var unlucky_per_hour := 0.0
+var _unlucky_window := -1
 ## Ancient legendaries (globals: arAncientLegendaryChance by difficulty, flPrimalAncientLegendaryChance
 ## of an ancient being primal once nMinimumAchievedRiftLevelToRollPrimalAncients is reached). An
 ## ancient's affixes, damage and armour are ANCIENT_SCALE times a normal roll's; a primal's at their
@@ -67,7 +89,6 @@ var ancient_chances: Array = []
 var primal_chance := 0.0
 var primal_level := 70
 var rift_best := 0   # the hero's best greater rift tier (main.gd sets it)
-var legendary_factor := 1.0  # a greater rift tier's legendary bonus (main.gd sets it as items drop)
 var difficulty := 0
 ## Never a legendary drop: test only 8, deprecated 9, hardcore only 19, torment only 21, tiered loot
 ## run only 23 (as NEVER_DROPS).
@@ -150,6 +171,8 @@ const SKIPPED_TABLES := ["arttest", "quests_beta", "randomplaceholder"]
 const KIND_TREASURE := 0
 const KIND_LABEL := 1
 const KIND_ITEM := 2
+const KIND_LEGENDARY := 3
+const KIND_CLASS_LEGENDARY := 4
 const STAT_NAMES := ["strength", "dexterity", "intelligence", "vitality"]
 
 var g: Object = null
@@ -190,6 +213,9 @@ func _init(game: Object, read := {}) -> void:
 	if g != null and g.call("has", gpath):
 		var globals: Dictionary = preload("res://viewer/globals.gd").read(g.call("file_bytes", gpath))
 		legendary_multipliers = globals.get("legendary_multipliers", [])
+		unlucky_tick = maxf(float(globals.get("durability_loss_frequency", 1.0)), 0.001)
+		unlucky_min_hours = float(globals.get("unlucky_min_hours", 1.0))
+		unlucky_per_hour = float(globals.get("unlucky_chance_per_hour", 0.0))
 		ancient_chances = globals.get("ancient_chances", [])
 		primal_chance = float(globals.get("primal_ancient_chance", 0.0))
 		primal_level = int(globals.get("primal_rift_level", 70)) if int(globals.get("primal_rift_level", 0)) > 0 else 70
@@ -287,27 +313,40 @@ func _roll(treasure: String, level: int, gold_find: float, out: Array, depth: in
 	var mods: Array = (tc["modifiers"] as Array).filter(func(m: Dictionary) -> bool: return passes(String(m.get("condition", ""))))
 	var choose := int(tc["choose"])
 	if choose == 0 or choose == 3:
+		var weights: Array = mods.map(func(m: Dictionary) -> int: return maxi(0, int(m["weight"])))
 		var total := 0
-		for m: Dictionary in mods:
-			total += maxi(0, int(m["weight"]))
+		for w: int in weights:
+			total += w
 		if total <= 0:
 			return
-		var r := randi() % total
-		for m: Dictionary in mods:
-			r -= maxi(0, int(m["weight"]))
+		for i in mods.size():  # the legendary entries first, each at its share of all the weights
+			if int(mods[i]["kind"]) in [KIND_LEGENDARY, KIND_CLASS_LEGENDARY] and int(weights[i]) > 0:
+				if legendary_hit(float(weights[i]) / total):
+					_modifier(mods[i], level, gold_find, out, depth, quality)
+					return
+				weights[i] = 0
+		var left := 0
+		for w: int in weights:
+			left += w
+		if left <= 0:
+			return
+		var r := randi() % left
+		for i in mods.size():
+			r -= int(weights[i])
 			if r < 0:
-				_modifier(m, level, gold_find, out, depth, quality)
+				_modifier(mods[i], level, gold_find, out, depth, quality)
 				return
 	elif choose == 1 or choose == 2:
 		for m: Dictionary in mods:
-			if randf() < float(m["chance"]):
+			var hit := legendary_hit(float(m["chance"])) if _legendary_entry(m) else randf() < float(m["chance"])
+			if hit:
 				_modifier(m, level, gold_find, out, depth, quality)
 
 
 func _modifier(m: Dictionary, level: int, gold_find: float, out: Array, depth: int, quality := -1) -> void:
 	if int(m.get("quality", -1)) != -1:
 		quality = int(m["quality"])  # the entry's own quality class, else the one handed down
-	var count := maxi(1, int(m["quantity"]) + (randi() % (int(m["quantity_range"]) + 1) if int(m["quantity_range"]) > 0 else 0))
+	var count := maxi(0, int(m["quantity"]) + randi_range(0, maxi(0, int(m["quantity_range"]))))
 	match int(m["kind"]):
 		KIND_TREASURE:
 			for i in count:
@@ -319,13 +358,76 @@ func _modifier(m: Dictionary, level: int, gold_find: float, out: Array, depth: i
 			if [label / 32, label % 32] in gold_bits:
 				out.append({"gold": gold(level, float(m["gold_scale"]), gold_find)})
 				return
-			var pick := _item_by_label(label, level)
-			if not pick.is_empty():
-				out.append({"item": pick, "quality_class": quality})
+			for i in count:
+				var pick := _item_by_label(label, level)
+				if not pick.is_empty():
+					out.append({"item": pick, "quality_class": quality})
 		KIND_ITEM:
 			var it: Dictionary = by_gbid.get(int(m["item"]), {})
-			if not it.is_empty():
+			if not it.is_empty() and count > 0:
 				out.append({"item": it, "quality_class": quality})
+		KIND_LEGENDARY, KIND_CLASS_LEGENDARY:
+			for i in count:
+				var leg := legendary(level, _class_filter()) if int(m["kind"]) == KIND_CLASS_LEGENDARY else {}
+				if leg.is_empty():
+					leg = legendary(level)
+				if not leg.is_empty():
+					out.append({"item": leg})
+
+
+## Whether a modifier is a legendary entry of an "all of" class: kind 3 or 4, a kind-2 legendary item,
+## or one with the boss-specific-drop flag.
+func _legendary_entry(m: Dictionary) -> bool:
+	var kind := int(m["kind"])
+	return kind == KIND_LEGENDARY or kind == KIND_CLASS_LEGENDARY or bool(m.get("boss_drop", false)) \
+			or (kind == KIND_ITEM and is_legendary(by_gbid.get(int(m["item"]), {})))
+
+
+## The rows a hero of the looter's class can use (Callable() when its class is not known).
+func _class_filter() -> Callable:
+	var index := int(player.get("class", -1))
+	if index < 0 or index >= heroes.size():
+		return Callable()
+	var cls := String(heroes[index]["name"])
+	return func(r: Dictionary) -> bool: return usable_by(int(r.get("type", -1)), cls)
+
+
+## The legendary entries' factor: Magic Find (1 + 0.1 x Magic_Find_Total), the difficulty's multiplier
+## (not in a greater rift), x2 in a rift, 1 + a greater rift tier's legendary bonus.
+func legendary_scale() -> float:
+	var greater := rift_legendary_bonus >= 0.0
+	var scale := 1.0 + float(MF_SHARE[QUALITY_LEGENDARY]) * magic_find
+	if not greater and not legendary_multipliers.is_empty():
+		scale *= float(legendary_multipliers[clampi(difficulty, 0, legendary_multipliers.size() - 1)])
+	if in_rift:
+		scale *= 2.0
+	if greater:
+		scale *= 1.0 + rift_legendary_bonus
+	return scale
+
+
+## The pity bonus added to a legendary entry's chance.
+func pity_bonus() -> float:
+	return unlucky_per_hour * maxf(0.0, unlucky_secs / 3600.0 - unlucky_min_hours)
+
+
+## A kill that gave experience: its durability loss tick counts toward the pity time (once a tick).
+func note_kill() -> void:
+	var window := int(Time.get_ticks_msec() / 1000.0 / unlucky_tick)
+	if window != _unlucky_window:
+		_unlucky_window = window
+		unlucky_secs += unlucky_tick
+
+
+## A legendary entry of `natural` chance (its weight's share, or its own chance) tried: with the
+## factors and the pity bonus; a hit resets the pity time unless the chance was a sure one.
+func legendary_hit(natural: float) -> bool:
+	if natural <= 0.0:
+		return false
+	var hit := randf() < natural * legendary_scale() + pity_bonus()
+	if hit and natural < 0.999:
+		unlucky_secs = 0.0
+	return hit
 
 
 func _item_by_label(label: int, level: int) -> Dictionary:
@@ -497,18 +599,15 @@ static func is_legendary(row: Dictionary) -> bool:
 	return int(row.get("flags", 0)) & (FLAG_LEGENDARY | FLAG_UNIQUE) != 0
 
 
-## A dropped item: a wearable row is now and then a legendary instead (LEGENDARY_ODDS, ours, times the
-## globals' multiplier of the difficulty: 1.0 to Master, 1.15 at Torment I ... 8.29 at XIII), else its
-## quality rolled at the loot `level` (roll_quality, with the entry's `quality_class`) and its affixes
-## drawn (a copy with them); any other row as it is.
+## A dropped item: its quality rolled at the loot `level` (roll_quality, with the entry's
+## `quality_class`) and its affixes drawn (a copy with them); a legendary row (a kind-2 entry's) its own
+## roll; an item rolled already (a legendary entry's) and any row not worn as it is.
 func enchant(row: Dictionary, level := 0, quality_class := -1) -> Dictionary:
-	if not wearable(row):
+	if not wearable(row) or row.has("seed"):
 		return row
 	var loot_level := level if level > 0 else int(row.get("level", 1))
-	if randf() < legendary_chance() * legendary_factor:
-		var leg := legendary(loot_level)
-		if not leg.is_empty():
-			return leg
+	if is_legendary(row):
+		return rolled_legendary(row)
 	var picked := quality_affixes(row, roll_quality(row, loot_level, quality_class), loot_level)
 	if picked.is_empty():
 		return row
@@ -643,7 +742,7 @@ static func _take_families(a: Dictionary, families: Dictionary) -> void:
 		families["class"] = int(a["player_class"])
 
 
-## The chance a dropped wearable item is a legendary: LEGENDARY_ODDS times the difficulty's multiplier.
+## The chance a mystery item is a legendary: LEGENDARY_ODDS times the difficulty's multiplier.
 func legendary_chance() -> float:
 	return LEGENDARY_ODDS * (float(legendary_multipliers[clampi(difficulty, 0, legendary_multipliers.size() - 1)])
 			if not legendary_multipliers.is_empty() else 1.0)

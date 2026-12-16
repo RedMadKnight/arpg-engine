@@ -6283,6 +6283,7 @@ func _reward(g: Object, piece: Node3D) -> void:
 		_hero_progress(g, false)
 	if loot == null:
 		return
+	loot.call("note_kill")  # a kill that gives experience: the legendary pity time runs (loot.gd)
 	var hard := _difficulty_row()
 	var rank := _rank(piece)
 	var scale: Array = ElitesLib.SCALES.get(rank, [1.0, 1.0, 1.0])
@@ -6407,10 +6408,12 @@ func _drop_treasure(g: Object, tc: String, at: Vector3) -> void:
 	var hard := _difficulty_row()
 	# Magic_Find_Total: the difficulty's (a greater rift's tier's) plus gear and paragon at most 3.0
 	loot.set("magic_find", float(hard.get("magic_find", 0.0)) + minf(float(gear_stats().get("magic_find", 0.0)), 3.0))
+	# the legendary entries' factors: x2 in any rift; a greater rift's tier bonus (loot.gd legendary_scale)
+	loot.set("in_rift", not rift.is_empty() and String(current_hero.get("world", "")) == String(rift.get("world", "")))
+	loot.set("rift_legendary_bonus", float(hard.get("legendary_bonus", 0.0)) if in_greater_rift() else -1.0)
 	var found: Array = loot.call("roll", tc, monster_level(),
 			float(hard.get("gold_find", 0.0)) + float(gear_stats().get("gold_find", 0.0))
 			+ (float(shrines.call("gold_find")) if shrines != null else 0.0))  # Fortune
-	loot.set("legendary_factor", maxf(1.0, float(hard.get("legendary_bonus", 1.0))) if in_greater_rift() else 1.0)
 	for d: Dictionary in found:  # a wearable item's quality and affixes rolled (loot.gd enchant)
 		if d.has("item"):
 			d["item"] = loot.call("enchant", d["item"], monster_level(), int(d.get("quality_class", -1)))
@@ -9524,9 +9527,7 @@ func reveal_mystery(item: Dictionary) -> Dictionary:
 		fit = plain.slice(0, 1)
 	if fit.is_empty():
 		return {}
-	loot.set("legendary_factor", 0.0)  # its legendary chance was had above
 	var it: Dictionary = loot.call("enchant", fit.pick_random(), hero_level)
-	loot.set("legendary_factor", 1.0)
 	if int(it.get("quality", 0)) == 3:
 		it = it.duplicate()
 		it["unidentified"] = 1

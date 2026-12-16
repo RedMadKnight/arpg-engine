@@ -128,11 +128,11 @@ const TAG_GET_HIT := 0x11020  # Get Hit (TAG_ACTOR_ANIMATION_GETHIT)
 const TAG_DEATH := 0x11010    # Death 1
 const TAG_DEAD := 0x11050     # Dead 1: the pose lying on the ground after Death 1
 ## A death in the game data is often one frame (the pose on the ground: the game lets physics drop
-## the body there). Ours: the body cross-fades into it over DEATH_FALL seconds; a corpse lies
-## CORPSE_TIME seconds, then sinks SINK_DEPTH game units into the ground over SINK_TIME and is gone.
+## the body there). Ours: the body cross-fades into it over DEATH_FALL seconds; a corpse then lives
+## as its actor's tags say (_corpse_life, braki 66) and fades (alpha) away. Remains of broken things
+## sink SINK_DEPTH game units into the ground over SINK_TIME.
 const DEATH_FALL := 0.7
 const BODY_REST := 0.3  # game units from the ground to a lying body's lowest bone (our choice)
-const CORPSE_TIME := 8.0
 const SINK_TIME := 2.0
 const SINK_DEPTH := 6.0
 ## Combat (milestone 6, begun). A monster's life is the game's: the monster levels table's health
@@ -692,6 +692,7 @@ func _clear_model() -> void:
 	world_bound = {}
 	wanderers.clear()
 	world_actors.clear()
+	corpses = []
 	marked = []
 	by_actor_of = null
 	actor_cells_of = null
@@ -6343,7 +6344,7 @@ func _die(g: Object, piece: Node3D) -> void:
 ## as bodies do. False when it has no ragdoll with joints (a body tips over then).
 const RAGDOLL_PUSH := 10.0   # game units a second, sideways (ours)
 const RAGDOLL_LIFT := 3.0    # upwards (ours)
-const RAGDOLL_LIE := 1.5     # seconds it is let fall before it lies as a body (then CORPSE_TIME, sunk)
+const RAGDOLL_LIE := 1.5     # seconds it is let fall before it lies as a body (then _corpse_life)
 func _ragdoll_falls(piece: Node3D) -> bool:
 	if piece.get_meta("ragdolled", false):
 		return true
@@ -6455,8 +6456,8 @@ func _lowest_bone(piece: Node3D) -> float:
 	return low - piece.position.z if low < INF else 0.0
 
 
-## After the fall: the Dead 1 pose when its set has one (else the death's last pose held), and after
-## CORPSE_TIME the corpse sinks into the ground and is gone.
+## After the fall: the Dead 1 pose when its set has one (else the death's last pose held); the corpse
+## then lives as _corpse_life says.
 func _lie_dead(g: Object, piece: Node3D) -> void:
 	if not is_instance_valid(piece):
 		return
@@ -6491,8 +6492,8 @@ func _actor_sounds(piece: Node3D, message: int) -> void:
 			sfx.call("play_at", String(e["file"]), piece.global_position)
 
 
-## A lying body moved down (or up) so its lowest bone is BODY_REST above the ground, then left for
-## CORPSE_TIME, sunk and hidden.
+## A lying body moved down (or up) so its lowest bone is BODY_REST above the ground; then it lives as
+## _corpse_life says.
 func _settle_dead(piece: Node3D) -> void:
 	if not is_instance_valid(piece) or piece.get_meta("falls", false):
 		return
@@ -6501,18 +6502,72 @@ func _settle_dead(piece: Node3D) -> void:
 	if absf(low - BODY_REST) > 0.05 and not piece.get_meta("ragdolled", false):  # a ragdoll lies where it fell
 		var settle := create_tween()
 		settle.tween_property(piece, "position:z", piece.position.z - (low - BODY_REST), 0.15)
-	var sink := create_tween()
-	sink.tween_interval(CORPSE_TIME)
-	sink.tween_property(piece, "position:z", -SINK_DEPTH, SINK_TIME).as_relative()
-	sink.tween_callback(func() -> void:  # hidden, not freed: the lists of players and lights keep it
-		if not is_instance_valid(piece):  # its world was left meanwhile
-			return
-		piece.visible = false
-		piece.set_meta("sunk", true)  # gone for good: a script's ranges do not show it again
-		var player := _actor_player(piece)
-		if player != null:
-			player.active = false
-		piece.process_mode = Node.PROCESS_MODE_DISABLED)
+	_corpse_life(piece)
+
+
+## How long a corpse is drawn (braki 66), from its actor's tags: Fade Corpse On Dead (0x14021) gives
+## a time until it fades (0x14100, seconds) and a fade time (0x14180, seconds), else both 0. A monster
+## with a time until fade and Respects Monster Corpse Limit (0x14022) goes on the corpse list and stays
+## (the game's "life before fading" is -1, never) until more than CORPSE_LIMIT lie on the list: the
+## oldest then starts fading at once. Else one with Removes Corpse On Dead (0x100B0) fades after its
+## time until fade; any other stays as long as the game's server keeps a dead actor, CORPSE_KEPT
+## (18000 ticks), and is then removed. A fade takes the model's alpha from 1 to 0 linearly; a fade
+## time of 0 removes it at once. Sinking is not part of an ordinary death.
+const TAG_FADE_CORPSE := 0x14021
+const TAG_CORPSE_LIMITED := 0x14022
+const TAG_REMOVES_CORPSE := 0x100B0
+const TAG_UNTIL_FADE := 0x14100
+const TAG_CORPSE_FADE_TIME := 0x14180
+const CORPSE_LIMIT := 10
+const CORPSE_KEPT := 300.0
+var corpses: Array = []  # the corpse list, oldest first
+
+
+func _corpse_life(piece: Node3D) -> void:
+	var g := _native_game()
+	var info: Dictionary = g.call("actor_info", String(piece.get_meta("actor", ""))) if g != null else {}
+	var tags: Dictionary = info.get("tags", {})
+	var fades := int(tags.get(TAG_FADE_CORPSE, 0)) != 0
+	var until: float = float(tags.get(TAG_UNTIL_FADE, 0.0)) if fades else 0.0
+	var fade: float = float(tags.get(TAG_CORPSE_FADE_TIME, 0.0)) if fades else 0.0
+	piece.set_meta("corpse_fade", fade)
+	if until > 0.0 and int(tags.get(TAG_CORPSE_LIMITED, 0)) != 0 and not String(info.get("monster", "")).is_empty():
+		corpses = corpses.filter(func(c: Variant) -> bool:
+			return is_instance_valid(c) and not (c as Node3D).get_meta("sunk", false) and not (c as Node3D).get_meta("fading", false))
+		corpses.append(piece)
+		while corpses.size() > CORPSE_LIMIT:
+			var oldest: Node3D = corpses.pop_front()
+			_fade_corpse(oldest, float(oldest.get_meta("corpse_fade", 0.0)) if oldest.has_meta("corpse_fade") else 0.0)
+	elif int(tags.get(TAG_REMOVES_CORPSE, 0)) != 0:
+		get_tree().create_timer(until).timeout.connect(_fade_corpse.bind(piece, fade))
+	else:
+		get_tree().create_timer(CORPSE_KEPT).timeout.connect(_fade_corpse.bind(piece, 0.0))
+
+
+## A corpse fades away over `seconds` (its alpha 1 to 0), then is gone (at once with 0).
+func _fade_corpse(piece: Node3D, seconds: float) -> void:
+	if not is_instance_valid(piece) or piece.get_meta("sunk", false) or piece.get_meta("fading", false):
+		return
+	piece.set_meta("fading", true)
+	if seconds <= 0.0:
+		_corpse_gone(piece)
+		return
+	var tween := piece.create_tween().set_parallel(true)  # bound to the piece: gone with it
+	for m: Node in piece.find_children("*", "GeometryInstance3D", true, false):
+		tween.tween_property(m, "transparency", 1.0, seconds).from(0.0)
+	tween.chain().tween_callback(_corpse_gone.bind(piece))
+
+
+## Hidden, not freed: the lists of players and lights keep it.
+func _corpse_gone(piece: Node3D) -> void:
+	if not is_instance_valid(piece):  # its world was left meanwhile
+		return
+	piece.visible = false
+	piece.set_meta("sunk", true)  # gone for good: a script's ranges do not show it again
+	var player := _actor_player(piece)
+	if player != null:
+		player.active = false
+	piece.process_mode = Node.PROCESS_MODE_DISABLED
 
 
 ## Plays a creature's Get Hit once (it stops walking and turns to the hero). False when it has none.

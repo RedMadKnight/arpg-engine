@@ -758,6 +758,18 @@ func _load_library(vm: Lua) -> void:
 			_note("%s: %s" % [LIBRARY.get_file(), th.failed])
 
 
+## Whether the actor `id` holds back until a talk is had (quests.waits_for_talk): by its own quest
+## range, or the range of the spawner that put it out.
+func held_for_talk(id: float) -> bool:
+	var a: Dictionary = actors.get(id, {})
+	if a.is_empty():
+		return false
+	var r := String(a["range"])
+	if r.is_empty():
+		r = String((a["marker"] as Dictionary).get("quest_range", ""))
+	return quests.waits_for_talk(r)
+
+
 func _active(id: float) -> bool:
 	var a: Dictionary = actors.get(id, {})
 	return not a.is_empty() and not a["deleted"] and quests.range_active(a["range"]) \

@@ -5385,6 +5385,14 @@ func _creature_name(piece: Node3D) -> String:
 	return shown if not shown.is_empty() else actor.get_file().get_basename()
 
 
+## A foe of the story that holds back until the hero has a talk its quest step waits for
+## (quests.waits_for_talk); one the hero hits fights back.
+func _held_for_talk(piece: Node3D) -> bool:
+	if scripting == null or quests == null or piece.get_meta("woken", false) or not piece.has_meta("script_id"):
+		return false
+	return bool(scripting.call("held_for_talk", float(piece.get_meta("script_id"))))
+
+
 ## Whether a placed actor is a living foe: a monster or critter whose monster file is not of the
 ## friendly types (its life maximum looked up once per actor).
 func _foe(piece: Node3D) -> bool:
@@ -11381,7 +11389,7 @@ func _step_wanderers(delta: float) -> void:
 		if piece.has_meta("go_to") or piece.get_meta("follow", false):
 			_step_follower(w, piece, player, delta)
 			continue
-		if piece.get_meta("ai_off", false):
+		if piece.get_meta("ai_off", false) or _held_for_talk(piece):
 			continue  # its AI is off (the marker's AI Disabled, or ActorEnableAI): it stays as it stands
 		if _step_brain(w, piece, player, delta):
 			continue
@@ -11945,6 +11953,7 @@ func _wound_foe(piece: Node3D, damage: float) -> void:
 		return
 	piece.set_meta("life", maxf(life - damage, 1.0))
 	piece.set_meta("ai_off", false)
+	piece.set_meta("woken", true)
 	_flinch(_native_game(), piece)
 
 
@@ -11957,6 +11966,7 @@ func _hurt_foe(piece: Node3D, damage: float) -> void:
 	var life := float(piece.get_meta("life", top)) - damage
 	piece.set_meta("life", life)
 	piece.set_meta("ai_off", false)  # hit, it wakes (our choice)
+	piece.set_meta("woken", true)  # even before a talk it waits for (_held_for_talk)
 	if life <= 0.0:
 		_die(g, piece)
 		_reward(g, piece)
@@ -12145,7 +12155,7 @@ func _call_pack(piece: Node3D) -> void:
 	for other: Dictionary in wanderers:
 		var o: Node3D = other["piece"]
 		if o == piece or other.get("hunting", false) or not is_instance_valid(o) or o.get_meta("ai_off", false) \
-				or not _foe(o) or o.position.distance_to(piece.position) > PACK_CALL:
+				or _held_for_talk(o) or not _foe(o) or o.position.distance_to(piece.position) > PACK_CALL:
 			continue
 		other["hunting"] = true
 		other["hunt_since"] = _now()

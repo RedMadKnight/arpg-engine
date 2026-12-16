@@ -62,6 +62,7 @@ var log: Array[String] = []
 var _orders := {}              # quest -> step_order, cached
 var _place_now := -1           # current_place, cached until the state changes
 var _active := {}              # range path -> range_active, cached until the state changes
+var _talk_waits := {}          # range path -> waits_for_talk, cached until the state changes
 
 
 func _init() -> void:
@@ -71,6 +72,7 @@ func _init() -> void:
 func _forget() -> void:
 	_place_now = -1
 	_active.clear()
+	_talk_waits.clear()
 
 
 func setup(game: Object, acts: Array = ACTS) -> void:
@@ -241,6 +243,35 @@ func range_parts(path: String) -> Array:
 	if not ranges.has(path):
 		ranges[path] = g.call("quest_range_info", path) if g != null else []
 	return ranges[path]
+
+
+## Whether a quest range has just begun at a step that waits for a conversation: its quest stands at
+## the range's start step (a step of its own: not -1, the quest's very beginning) and that step's
+## objectives ask for a conversation not yet heard. Its monsters then hold back until the talk is
+## had (main _held_for_talk): the game puts them out when the talk is offered (the Wretched Mother
+## outside New Tristram's gate with the captain's talk, both from GotToBarricade), the player meets
+## them after it. Ours: no rule of the game's is known to us.
+func waits_for_talk(path: String) -> bool:
+	if path.is_empty():
+		return false
+	if not _talk_waits.has(path):
+		_talk_waits[path] = _waits_for_talk(path)
+	return _talk_waits[path]
+
+
+func _waits_for_talk(path: String) -> bool:
+	for part: Dictionary in range_parts(path):
+		var q := String(part["start_quest"])
+		if q.is_empty():
+			q = String(part["end_quest"])
+		var step := int(part["start_step"])
+		if q.is_empty() or step < 0 or int(state.get(q, START)) != step:
+			continue
+		for st: Dictionary in _sets_of(q, step):
+			for o: Dictionary in st["objectives"]:
+				if int(o["kind"]) == 0 and not heard.has(String((o["targets"] as Array)[0])):
+					return true
+	return false
 
 
 ## Whether a quest range holds now. A quest outside the act counts by its own state.

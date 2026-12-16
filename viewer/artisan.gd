@@ -10,7 +10,7 @@
 ## from its level on; those flagged 1 only once the hero has learned them from a plan or design (an
 ## item whose RecipeToGrant names them, used from the backpack; our reading of the flags: 2 taught by
 ## training, 0 known from the start, 1 learned from a plan). The blacksmith also repairs (main.gd
-## repair_cost: the points lost, the globals' repair scalar, the item's level); the mystic also
+## repair_cost: the item's buy price, the share lost, the globals' repair scalars); the mystic also
 ## transmogrifies (an item shows another look the hero has unlocked, of the same kind, from the
 ## look's TransmogUnlockCrafterLevel on, for the item's TransmogCost; "Default" puts its own back). Salvage gives the ItemSalvageLevels row of
 ## the item's level (its quality's treasure class rolled). Enchanting replaces one affix of an item
@@ -738,10 +738,11 @@ func salvage(item: Dictionary) -> bool:
 
 # --- the blacksmith's repairs ---
 
+## The items that can be repaired (main.gd repairable: their shown durability below its maximum).
 func _worn_items() -> Array:
 	var out: Array = (main.get("equipped") as Dictionary).values()
-	out = out.filter(func(it: Dictionary) -> bool: return int(it.get("worn", 0)) > 0)
-	for it: Dictionary in _carried_items(func(x: Dictionary) -> bool: return int(x.get("worn", 0)) > 0):
+	out = out.filter(func(it: Dictionary) -> bool: return bool(main.call("repairable", it)))
+	for it: Dictionary in _carried_items(func(x: Dictionary) -> bool: return bool(main.call("repairable", x))):
 		out.append(it)
 	return out
 

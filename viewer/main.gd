@@ -10718,12 +10718,15 @@ func replace_item(item: Dictionary, made: Dictionary) -> void:
 
 ## --- Durability, plans and looks (the artisans' side of the items) ---
 ## An item's durability is its Base Durability (item +0x64) times the globals' nDurabilityScaleFactor
-## (globals.glo +0x58, 10); "worn" counts the points it has lost. Wear (ours): each blow the hero
-## strikes, its weapon loses 1; each blow it takes, one worn piece of armour loses 1; dying costs each
-## worn item DEATH_WEAR of its durability. At 0 it is broken and gives nothing (no armour, no stats; a
-## weapon strikes as bare hands) until the blacksmith repairs it: the points lost times the globals'
-## flRepairCostScalar (+0x50; flRepairCostScalarHighLevel +0x54 from REPAIR_HIGH_LEVEL, our reading)
-## times the item's level (ours). Below flItemsDamagedThresh (+0x5C) of its durability it is damaged.
+## (globals.glo +0x58, 10; shown as the raw points integer-divided by it); "worn" counts the points it
+## has lost. Wear in combat (_combat_wear): when the hero deals or takes damage, at most once per the
+## globals' durability loss frequency (DURABILITY_LOSS_SECONDS by default), every worn item loses 1
+## raw point; never below hero level DURABILITY_MIN_LEVEL. Dying costs each worn item DEATH_WEAR of its
+## durability. At 0 it is broken and gives nothing (no armour, no stats; a weapon strikes as bare
+## hands) until the blacksmith repairs it. An item can be repaired when its shown durability is below
+## its shown maximum; the cost (repair_cost): its buy price without markup or sockets, times the share
+## lost, times the globals' RepairCostScalar (+0x50), blended towards RepairCostScalarHighLevel (+0x54)
+## from item level 50 to 58. Below flItemsDamagedThresh (+0x5C) of its durability it is damaged.
 ## A plan (RecipeToGrant, TransmogsToGrant) used from the backpack teaches its recipes and looks.
 ## An item worn unlocks its look (unless flagged CannotUnlockTransmog, bit 13); the mystic gives an
 ## item ("look": a gbid) another unlocked look of the same kind (not one flagged CannotBeTransmogged,
@@ -10733,7 +10736,11 @@ const ITEM_STATE_KEYS := ["enchants", "enchanted_slot", "worn", "look", "unident
 		# ancient, 2 primal; item_level: a legendary's legendary item level (loot.gd restore); vendor_bought:
 		# Is_Vendor_Bought (never salvaged)
 const DEATH_WEAR := 0.1
-const REPAIR_HIGH_LEVEL := 60
+const REPAIR_BLEND_FROM := 50     # the high-level repair scalar blends in from this item level ...
+const REPAIR_BLEND_LEVELS := 8.0  # ... over these levels (complete at 58)
+const DURABILITY_LOSS_SECONDS := 60.0  # the globals' built-in default
+const DURABILITY_MIN_LEVEL := 10
+var durability_last_loss := -INF  # Durability_Last_Damage: the hero's last combat wear (_now)
 const FLAG_CANNOT_TRANSMOG := 1 << 12
 const FLAG_CANNOT_UNLOCK_LOOK := 1 << 13
 var _globals_read := {}
@@ -10741,7 +10748,7 @@ var _globals_read := {}
 
 func item_globals() -> Dictionary:
 	if _globals_read.is_empty():
-		_globals_read = {"scale": 10, "repair": 0.02, "repair_high": 0.06, "damaged": 0.3}
+		_globals_read = {"scale": 10, "repair": 1.0, "repair_high": 1.0, "damaged": 0.3}  # the built-in defaults
 		var gl := game_globals()
 		if not gl.is_empty():
 			_globals_read = {"scale": int(gl["durability_scale"]), "repair": float(gl["repair_cost"]),
@@ -10769,11 +10776,16 @@ func durability_max(item: Dictionary) -> int:
 	return int(item.get("durability", 0)) * int(item_globals()["scale"])
 
 
-## Durability as shown: the stored points over the scale factor (the scale lets a blow wear a
-## fraction of a shown point; ours), rounded up so an item shows 0 only when broken.
+## Durability as shown: the raw points integer-divided by the scale factor (1 when it is 0).
 func durability_shown(item: Dictionary) -> Vector2i:
 	var scale := maxi(1, int(item_globals()["scale"]))
-	return Vector2i(ceili(float(durability_now(item)) / scale), ceili(float(durability_max(item)) / scale))
+	return Vector2i(durability_now(item) / scale, durability_max(item) / scale)
+
+
+## Whether the blacksmith can repair an item: its shown durability differs from its shown maximum.
+func repairable(item: Dictionary) -> bool:
+	var shown := durability_shown(item)
+	return durability_max(item) > 0 and shown.x != shown.y
 
 
 func durability_now(item: Dictionary) -> int:
@@ -10803,13 +10815,31 @@ func wear_item(item: Dictionary, points: int) -> void:
 		_hero_progress(_native_game(), false)
 
 
+## Combat wear (the hero dealt or took damage): at most once per the globals' durability loss
+## frequency, every worn item loses 1 raw point; nothing below hero level DURABILITY_MIN_LEVEL.
+func _combat_wear() -> void:
+	if hero_level < DURABILITY_MIN_LEVEL:
+		return
+	if _now() - durability_last_loss < global_value("durability_loss_frequency", DURABILITY_LOSS_SECONDS):
+		return
+	durability_last_loss = _now()
+	for it: Dictionary in equipped.values():
+		wear_item(it, 1)
+
+
+## The gold to repair an item: floor(0.5 + its buy price (no markup, sockets ignored) x the share of
+## its shown durability lost x the repair scalar (blended to the high-level one from item level 50 to
+## 58)), at least 1 (Repair_Discount_Percent: the engine has none); 0 when it cannot be repaired.
 func repair_cost(item: Dictionary) -> int:
-	var lost := int(item.get("worn", 0))
-	if lost <= 0:
+	if not repairable(item):
 		return 0
-	var lvl := maxi(1, int(item.get("level", 1)))
-	var scalar := float(item_globals()["repair_high" if lvl >= REPAIR_HIGH_LEVEL else "repair"])
-	return maxi(1, ceili(lost * scalar * lvl))
+	var shown := durability_shown(item)
+	var fraction := float(shown.x) / float(maxi(shown.y, 1))
+	var scalar := float(item_globals()["repair"])
+	var t := clampf(float(int(item.get("level", 1)) - REPAIR_BLEND_FROM) / REPAIR_BLEND_LEVELS, 0.0, 1.0)
+	scalar += maxf(0.0, float(item_globals()["repair_high"]) - scalar) * t
+	var price := gold_price(item, "buy", 1.0, true)
+	return maxi(1, floori(0.5 + price * (1.0 - fraction) * scalar))
 
 
 ## The look an item shows: the item its transmogrification names, else itself.
@@ -11366,7 +11396,7 @@ func _weapon_hit() -> float:
 	if broken(w):
 		w = {}  # a broken weapon: bare hands
 	elif not w.is_empty():
-		wear_item(w, 1)  # each blow wears the weapon (ours)
+		_combat_wear()  # damage dealt: the timed wear of every worn item
 	var gear := gear_stats()
 	if float(gear.get("life_on_hit", 0)) > 0.0:  # life on hit: given back with each blow (ours: hit or not)
 		heal_hero(float(gear["life_on_hit"]))
@@ -13923,9 +13953,7 @@ func hurt_hero(damage: float, kind := "physical") -> void:
 		return
 	if kind == "cold" and not bool(_gem("control_immune", [], false)):
 		hero_chill_until = _now() + global_value("chill_duration_player", 0.0)
-	var worn: Array = equipped.keys().filter(func(sl: int) -> bool: return sl != 3 and sl != 4)
-	if not worn.is_empty():  # each blow taken wears one piece of armour (ours)
-		wear_item(equipped[worn.pick_random()], 1)
+	_combat_wear()  # damage taken: the timed wear of every worn item
 	_hero_loses(damage * _scalar("damage") * (1.0 - _armour_reduction(monster_level()))
 			* (1.0 - _resist_reduction(kind, monster_level())) * _taken()
 			* (1.0 - float(hero_stats.get("class_reduction", 0.0))), kind, null)

@@ -6,7 +6,8 @@ extends RefCounted
 ## 0 to 51 may become: a choice of actors and encounters, weighted, with spawn counts, a chance of
 ## nothing and a quest it needs) and its spawn populations (weighted; each with how many spawn groups of
 ## each type it picks, and its groups: a distribution by density or an exact count, a chance, a team, a
-## type and the monsters each spawns, with rarity, count and spread).
+## type and the monsters each spawns, with rarity, count and spread; the population's and each monster's
+## farming multipliers, for the higher monster levels).
 
 const GROUP_ACTOR := 1
 const GROUP_ADVENTURE := 2
@@ -133,11 +134,13 @@ func _parse(bytes: PackedByteArray) -> Dictionary:
 			var items: Array = []
 			for it: int in _list(gp + 0x20, ITEM_SIZE):
 				items.append({"group": _i(it), "handle": _i(it + 4), "rarity": _i(it + 8), "min": _i(it + 0x0C),
-						"max": _i(it + 0x10), "spread_min": _i(it + 0x14), "spread_max": _i(it + 0x18)})
+						"max": _i(it + 0x10), "spread_min": _i(it + 0x14), "spread_max": _i(it + 0x18),
+						"farming_units": _f(it + 0x1C)})  # flFarmingUnitMult
 			groups.append({"distribution": _i(gp), "density": _f(gp + 4), "chance": _f(gp + 8),
 					"exact": _i(gp + 0x0C), "team": _i(gp + 0x28), "type": _i(gp + 0x2C),
 					"condition": _i(gp + 0x30), "items": items})
 		out["populations"].append({"name": name, "weight": _i(p + 0x40), "picks": picks, "most": most,
+				"farming_density": _f(p + 0x44), "farming_units": _f(p + 0x48),  # flFarmingDensityMult, flFarmingUnitMult
 				"groups": groups})
 	return out
 

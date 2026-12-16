@@ -179,6 +179,7 @@ var monster_health := PackedFloat32Array()  # per level from 1
 var monster_damage := PackedFloat32Array()  # per level from 1: a blow's least (Dmg)
 var monster_damage_delta := PackedFloat32Array()  # its spread (DmgDelta)
 var monster_rows: Array = []  # per level from 1: the row's 60 columns (column k at +4k; _level_column)
+var monster_health_delta := PackedFloat32Array()  # per level from 1: the life's spread (HPDelta, row 0x18), when read
 ## The difficulty (GameBalance\HandicapLevels.gam, type 28: per level the monsters' health and damage
 ## scalars, and gold find and experience bonus, not used yet). Their names are ours, as the game shows
 ## them (the table has none); the first, Normal, at first.
@@ -2596,23 +2597,27 @@ func _open_horadric_cache(act: int) -> void:
 ## The obelisk (x1_OpenWorld_LootRunObelisk) opens one: its first level is a level table picked by
 ## weight, the table's tileset world built with one of its populations (of the level area
 ## X1_LR_DungeonFinder, by name) at the table's density. Every way out of a level leads one level on:
-## a transition picked by weight, the table of its world. Each kill fills the rift's progress by its
-## experience before bonuses (as of a monster of the hero's level); a champion, a rare or a treasure goblin adds its progress globes too
-## (globals: their count, each worth its experience times the globe scalar; given at once, ours). The
-## rift needs the globals' loot run experience percent of the hero's level's experience (650: six and
-## a half levels' worth). Full, the rift guardian comes (the table's boss encounter, an option picked
-## by weight) near the hero. Its death opens a town portal there, back to the adventure town; leaving
-## the rift closes it.
+## a transition picked by weight, the table of its world. Each kill of a foe that grants experience
+## adds its monster file's Experience modifier to the rift's progress (no rank factor); a rare, the
+## last champion of a champion pack and a treasure goblin add their progress globes too (globals:
+## their count, each worth the globe scalar, flat; given at once, ours: no globes fall). The rift is
+## full at the globals' loot run experience percent to complete (650 summed modifiers; the tiered one
+## in a greater rift). Full, the rift guardian comes once (the table's boss encounter, an option picked
+## by weight with the rift's own seed) at the placed boss location adventure nearest the kill that
+## filled it, within RIFT_BOSS_REACH, else at the hero. Its death opens a town portal there, back to
+## the adventure town; leaving the rift closes it.
 ## A greater rift: the obelisk's menu offers the tiers up to one above the hero's best. Its levels are
 ## the greater rift dungeon finder's (out-of-tier tables left out), its tier's row (tiered loot run
 ## levels) stands for the difficulty (the monsters' health and damage, gold find, experience bonus),
 ## each death lies longer (globals: 5 s more each, 30 at most), and the guardian killed within
-## GREATER_RIFT_TIME makes the tier the hero's best. Ours: the guardian's place, the closing, the time
-## and one tier unlocked per clear.
+## GREATER_RIFT_TIME makes the tier the hero's best. Ours: which adventures are boss locations (their
+## names hold "boss"; the globals' field for it is not read), the closing, the time and one tier
+## unlocked per clear.
 const RiftsLib := preload("res://viewer/rifts.gd")
 const RIFT_OBELISK_WORD := "lootrunobelisk"
 const RIFT_POPULATION_AREA := "X1_LR_DungeonFinder"
-const RIFT_GUARDIAN_AWAY := 18.0  # game units from the hero
+const RIFT_BOSS_REACH := 316.0  # game units: a boss location this near the filling kill (distance squared under 100000)
+const RIFT_BOSS_WORD := "boss"  # ours: an adventure whose name holds it is a boss location
 const GREATER_RIFT_TIME := 900.0  # seconds (ours)
 ## {world, table, level, population, density, progress, target, guardian, done, tier (0: a Nephalem
 ## rift), started (ms), deaths}
@@ -2679,14 +2684,8 @@ func _start_rift(tier: int) -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.randomize()
 	var percent := global_value("tiered_loot_run_xp_percent" if tier > 0 else "loot_run_xp_percent", 650.0)
-	var last := 0
-	for lv in range(hero_level, 0, -1):
-		last = int(loot.call("level_xp", lv)) if loot != null else 0
-		if last > 0:
-			break
-	var level_xp := int(loot.call("level_xp", hero_level)) if loot != null else 0
-	rift = {"level": 0, "progress": 0.0, "target": RiftsLib.target(percent, level_xp, last), "guardian": "",
-			"done": false, "tier": tier, "started": Time.get_ticks_msec(), "deaths": 0}
+	rift = {"level": 0, "progress": 0.0, "target": RiftsLib.target(percent), "guardian": "",
+			"done": false, "tier": tier, "started": Time.get_ticks_msec(), "deaths": 0, "seed": rng.randi()}
 	_rift_level(g, RiftsLib.weighted(rng, tables), rng)
 
 
@@ -2759,22 +2758,35 @@ func _rift_kill(piece: Node3D) -> void:
 		return
 	if not String(rift.get("guardian", "")).is_empty():
 		return
+	if rift_percent() >= 100.0:  # full: nothing more of note (the guardian, should it not have come)
+		_rift_guardian(piece.position)
+		return
+	var spec: Array = monster_specs.get(String(piece.get_meta("actor", "")), [])
+	if spec.size() < 7 or not bool(spec[0]) or float(spec[6]) <= 0.0 or piece.get_meta("illusion", false):
+		return  # not a foe, or one that grants no experience
+	var worth := float(spec[6])  # its Experience modifier, whatever its rank
 	var rank := _rank(piece)
-	# measured at the hero's level, as the target is (the engine's monsters are all of level 1)
-	var xp := float(loot.call("kill_xp", hero_level, 0.0)) if loot != null else 1.0
-	var worth := xp * float((ElitesLib.SCALES.get(rank, [1.0, 1.0, 1.0]) as Array)[2])
 	var globes := 0
-	if rank == ElitesLib.CHAMPION:
-		globes = int(global_value("loot_run_champion_globes", 0.0))
-	elif rank == ElitesLib.RARE:
+	if rank == ElitesLib.RARE:
 		globes = int(global_value("loot_run_rare_globes", 0.0))
+	elif rank == ElitesLib.CHAMPION and _last_champion(piece):  # only the pack's last champion
+		globes = int(global_value("loot_run_champion_globes", 0.0))
 	elif String(piece.get_meta("actor", "")).to_lower().contains("treasuregoblin"):
 		globes = int(global_value("loot_run_goblin_globes", 0.0))
-	worth += globes * xp * global_value("loot_run_globe_xp_scalar", 1.0)
-	rift["progress"] = float(rift["progress"]) + maxf(worth, 1.0)
+	worth += globes * global_value("loot_run_globe_xp_scalar", 0.0)
+	rift["progress"] = float(rift["progress"]) + worth
 	_rift_status()
 	if rift_percent() >= 100.0:
-		_rift_guardian()
+		_rift_guardian(piece.position)
+
+
+## Whether a champion is the last of its pack alive.
+func _last_champion(piece: Node3D) -> bool:
+	for p: Node3D in world_actors:
+		if is_instance_valid(p) and p != piece and not p.get_meta("dead", false) \
+				and String(p.get_meta("rank", "")) == ElitesLib.CHAMPION and p.get_meta("pack", -1) == piece.get_meta("pack", -2):
+			return false
+	return true
 
 
 ## A legendary gem dropped by a greater rift's guardian: one the hero has none of, else any (ours:
@@ -2870,9 +2882,12 @@ func _rift_status() -> void:
 		_status("Nephalem Rift %d: %d%%" % [int(rift["level"]), int(rift_percent())])
 
 
-func _rift_guardian() -> void:
+## The rift guardian, once: its actor by the table's boss encounter with the rift's own seed (the same
+## rift, the same guardian), at the placed boss location nearest `near` (the kill that filled the bar)
+## within RIFT_BOSS_REACH, else at the hero.
+func _rift_guardian(near: Vector3) -> void:
 	var g := _native_game()
-	if g == null or walker == null:
+	if g == null or walker == null or not String(rift.get("guardian", "")).is_empty():
 		return
 	var options := _encounter_options(g, int((rift.get("table", {}) as Dictionary).get("boss_encounter", -1)))
 	var total := 0
@@ -2880,15 +2895,23 @@ func _rift_guardian() -> void:
 		total += maxi(int(o[1]), 0)
 	if total <= 0:
 		return
-	var roll := randi_range(0, total - 1)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = int(rift.get("seed", 0)) ^ int(rift.get("level", 0))
+	var roll := rng.randi_range(0, total - 1)
 	var actor := ""
 	for o: Array in options:
 		roll -= maxi(int(o[1]), 0)
 		if roll < 0:
 			actor = String(o[0])
 			break
-	var facing := walker.rotation.z
-	var at := walker.position + Vector3(cos(facing), sin(facing), 0.0) * RIFT_GUARDIAN_AWAY
+	var at := walker.position
+	var best := RIFT_BOSS_REACH * RIFT_BOSS_REACH
+	for spot: Array in adventure_spots:
+		var p: Vector3 = spot[1]
+		var d := Vector2(p.x - near.x, p.y - near.y).length_squared()
+		if d < best and String(g.call("sno_name", LevelAreas.GROUP_ADVENTURE, int(spot[0]))).to_lower().contains(RIFT_BOSS_WORD):
+			best = d
+			at = p
 	if walk_map != null:
 		at = walk_map.centre_of(walk_map.nearest_walkable(at, 20))
 	var piece := spawn_monster(actor, at)
@@ -5616,7 +5639,8 @@ func _foe(piece: Node3D) -> bool:
 				mods[4] if mods.size() > 4 and mods[4] > 0.0 else 1.0,  # its share of the level's life
 				idle if idle > 0.0 else AWARE_FALLBACK,
 				maxf(idle if idle > 0.0 else AWARE_FALLBACK, float(m.get("combat_radius", 0.0))),
-				int(m.get("flags", 0)), mods]
+				int(m.get("flags", 0)), mods,
+				mods[58] if mods.size() > 58 else 1.0]  # its Experience modifier (GBA_EXPERIENCE, slot 58)
 	return monster_specs[actor][0]
 
 
@@ -5636,6 +5660,9 @@ func _monster_levels(g: Object) -> void:
 	monster_damage = b.get("monster_damage", PackedFloat32Array())
 	monster_damage_delta = b.get("monster_damage_delta", PackedFloat32Array())
 	monster_rows = b.get("monster_rows", [])
+	monster_health_delta = PackedFloat32Array()
+	for row: Variant in monster_rows:  # a level's columns, 4 bytes each: HPDelta the 7th
+		monster_health_delta.append(float(row[6]) if row.size() > 6 else 0.0)
 	if monster_health.is_empty():
 		monster_health = PackedFloat32Array([1.0])
 
@@ -6555,11 +6582,10 @@ func _reward(g: Object, piece: Node3D) -> void:
 		_hero_progress(g, false)
 	if loot == null:
 		return
-	var hard := _difficulty_row()
 	var rank := _rank(piece)
-	var scale: Array = ElitesLib.SCALES.get(rank, [1.0, 1.0, 1.0])
-	var shrine_xp: float = shrines.call("xp_bonus") if shrines != null else 0.0  # Enlightened
-	_gain_xp(g, int(float(loot.call("kill_xp", monster_level(), float(hard.get("xp_bonus", 0.0)) + float(gear_stats().get("xp_bonus", 0.0)) + shrine_xp)) * float(scale[2])))
+	var xp := _kill_xp(piece, rank) if not hero_dead else 0  # a dead hero gets none (its loot still falls)
+	if xp > 0:
+		_gain_xp(g, xp)
 	var gem_xp := int(_gem("killed", [piece], 0))  # Gem of Ease's experience
 	if gem_xp > 0:
 		_gain_xp(g, gem_xp)
@@ -6594,6 +6620,42 @@ func _reward(g: Object, piece: Node3D) -> void:
 	if treasure.size() < 2 or String(treasure[which]).is_empty():
 		return
 	_drop_treasure(g, String(treasure[which]), piece.position)
+
+
+## The experience a kill gives the hero, in the game's order: the monster level table's experience at
+## the monster's level times its monster file's Experience modifier (none at all when that is 0 or
+## less: Grants_No_XP), x3 a champion, x5 a rare; a monster above the hero's level brought down to one
+## of the hero's level (the table's experience at the hero's over at the monster's); times the level
+## difference's factor; plus the gear's experience per kill (Experience_Bonus) unless the monster is
+## more than 5 levels below; times 1 + the experience table's gear scalar at the hero's level times
+## the gear's experience bonus, and 1 + the difficulty's experience bonus (in a greater rift the tier's
+## instead); at least 1. Ours: the Enlightened shrine's bonus as one more factor (which attribute its
+## buff raises is not read).
+const XP_ABOVE := [1.0, 1.15, 1.2, 1.25]  # the monster 0, 1, 2, 3 or more levels above the hero
+const XP_BELOW := [1.0, 0.9, 0.8, 0.7, 0.6, 0.45, 0.3, 0.15, 0.05, 0.02, 0.0]  # 0 to 10 or more below
+
+
+func _kill_xp(piece: Node3D, rank: String) -> int:
+	_foe(piece)  # the monster's numbers, read once
+	var spec: Array = monster_specs.get(String(piece.get_meta("actor", "")), [])
+	var worth := float(spec[6]) if spec.size() > 6 else 1.0
+	if worth <= 0.0 or loot == null:
+		return 0
+	var v := monster_level()
+	var p := hero_level
+	var at_v := float(loot.call("monster_xp_at", v))
+	var xp := at_v * worth * float((ElitesLib.SCALES.get(rank, [1.0, 1.0, 1.0]) as Array)[2])
+	if v > p and at_v > 0.0:
+		xp *= float(loot.call("monster_xp_at", p)) / at_v
+	var d := v - p
+	xp *= float(XP_ABOVE[mini(d, XP_ABOVE.size() - 1)]) if d >= 0 else float(XP_BELOW[mini(-d, XP_BELOW.size() - 1)])
+	var gear := gear_stats()
+	if d >= -5:
+		xp += float(gear.get("xp_flat", 0.0))
+	xp *= 1.0 + float(loot.call("gear_xp_scalar", p)) * float(gear.get("xp_bonus", 0.0))
+	xp *= 1.0 + maxf(float(_difficulty_row().get("xp_bonus", 0.0)), 0.0)
+	xp *= 1.0 + (float(shrines.call("xp_bonus")) if shrines != null else 0.0)  # Enlightened
+	return maxi(1, int(xp))
 
 
 ## The game's level-up effect groups (player_levelUp_<n>): the one with the highest n at or below the
@@ -6641,7 +6703,8 @@ func _level_up_blast(reach: float) -> void:
 			hurt_foe(piece, damage, true)
 
 
-## Experience gained: levels reached, the hero's new attributes, the level-up line and effect.
+## Experience gained: levels reached, the hero's new attributes, the level-up line and effect; past
+## the top level, what is left of it goes on into paragon levels.
 func _gain_xp(g: Object, amount: int) -> void:
 	if loot != null and hero_level >= top_level():  # past the top level: paragon levels (paragon.gd)
 		var up := int(paragon.gain(hero_hardcore(), amount))
@@ -6657,6 +6720,12 @@ func _gain_xp(g: Object, amount: int) -> void:
 		hero_xp -= int(loot.call("level_xp", hero_level))
 		hero_level += 1
 		gained += 1
+	if hero_level >= top_level() and hero_xp > 0:  # the rest of the grant goes on into paragon levels
+		var rest := hero_xp
+		hero_xp = 0
+		if int(paragon.gain(hero_hardcore(), rest)) > 0:
+			_status("%s %d" % [_paragon_word(), paragon.level(hero_hardcore())])
+			paragon_changed()
 	if gained > 0:
 		_hero_progress(g, true)
 		_unlock_skills(hero_level - gained)
@@ -8198,10 +8267,16 @@ const LevelAreas := preload("res://viewer/level_areas.gd")
 var level_area_cache := {}
 var population_due := {}  # {"world", "areas"} of a world not yet peopled
 var gizmo_spawned := 0     # gizmo location markers the world's level areas made into actors
-const DENSITY_AREA := 10000.0 # ours: walkable square units a density of 1.0 is one pack in
-const POPULATION_PACKS := 60  # ours: at most, a world
-const POPULATION_KEEP := 30.0 # ours: no pack this near the hero's arrival, or another pack
-const RARE_MINIONS := Vector2i(2, 4) # ours: a rare's minions (the data gives the rare alone)
+const DENSITY_SQUARES := 1600.0  # spawnable navigation squares of a scene a density of 1.0 is one pack in
+const NAV_SQUARE := 2.5          # game units: the side of those squares (a scene's navigation grid)
+const SCENE_SQUARES_MOST := 45000  # a scene's squares counted, at most
+const DENSITY_MOST := 10.0       # a group's density, its farming multiplier taken in, at most
+const FARMING_LEVEL := 24        # the monster level from which the farming multipliers count
+const SPOT_TRIES := 60           # tries at a pack's spot before the pack is dropped
+const SPOT_EASY_OUTS := 40       # of which, at most, a square too near the scene's edge tried again
+const SPOT_ROOM := 1.25          # game units: the room a pack's spot needs (the spawn-area test's radius)
+const SPOT_REACH := 25.0         # game units: a free spot looked for this far from the square tried
+const PACK_HUDDLE := 3.0         # game units: champions, and minions with no spread, stand this near their spot (ours)
 const GIZMO_LOCATION_LAST := 101
 
 
@@ -8265,15 +8340,22 @@ func _rank(piece: Node3D) -> String:
 	return ElitesLib.rank_of_flags(int(spec[4])) if spec.size() > 4 and bool(spec[0]) else ""
 
 
-## A foe's life maximum: its monster's (by level and Health modifier), the difficulty's, its rank's.
+## A foe's life maximum: its monster's (by level and Health modifier; a champion's, a rare's and a
+## minion's by its monster file's life factor for the rank instead, and its spread over the level's
+## life spread, where its roll falls), the difficulty's, its rank's (life_scale: the elite scalar).
 func _life_top(piece: Node3D) -> float:
 	_foe(piece)  # the monster's numbers, read once
 	var scale := float(piece.get_meta("life_scale", 1.0))
 	if not piece.has_meta("life_scale") and _rank(piece) in [ElitesLib.UNIQUE, ElitesLib.BOSS]:
 		var params: Dictionary = GlobalsLib.by_difficulty(game_globals().get("difficulty_params", []), difficulty, {})
 		scale = float(params.get("unique_boss_hp", 0.0)) if float(params.get("unique_boss_hp", 0.0)) > 0.0 else 1.0
-	return maxf(1.0, monster_health[monster_level() - 1] * float(monster_specs[piece.get_meta("actor")][1])) \
-			* _scalar("health") * scale
+	var lv := monster_level() - 1
+	var base := monster_health[lv] * float(monster_specs[piece.get_meta("actor")][1])
+	if piece.has_meta("rank_life"):
+		var rl: Array = piece.get_meta("rank_life")
+		var spread := monster_health_delta[lv] * float(rl[1]) if lv < monster_health_delta.size() else 0.0
+		base = monster_health[lv] * float(rl[0]) + spread * float(piece.get_meta("life_roll", 0.0))
+	return maxf(1.0, base) * _scalar("health") * scale
 
 
 ## The bar at the top for a creature hit: its name, life, and (elites, uniques, bosses) colour, affixes.
@@ -8310,13 +8392,22 @@ func _watch_boss(delta: float) -> void:
 		return
 
 
-## A monster of a pack made an elite: its rank, name and affixes; its life, damage (and with Fast, its
-## speed) scaled; a light of its rank's colour at its feet (ours, as the game's glow).
+## A monster of a pack made an elite: its rank, name and affixes; its life (its monster file's for the
+## rank, times the elite scalar), damage (and with Fast, its speed) scaled; a light of its rank's
+## colour at its feet (ours, as the game's glow).
 func _make_elite(piece: Node3D, rank: String, rolled: Array, name := "") -> void:
 	var scale: Array = (ElitesLib.SCALES[rank] as Array).duplicate()
 	var params: Dictionary = GlobalsLib.by_difficulty(game_globals().get("difficulty_params", []), difficulty, {})
-	if rank in [ElitesLib.CHAMPION, ElitesLib.RARE] and float(params.get("elite_hp", 0.0)) > 0.0:
-		scale[0] = float(params["elite_hp"])  # the globals' elite life scalar of the difficulty
+	var elite_hp := float(params.get("elite_hp", 0.0))  # the globals' elite life scalar of the difficulty
+	var g := _native_game()
+	var life: Array = (_monster_spawns(g, String(piece.get_meta("actor", ""))).get("rank_life", []) as Array) if g != null else []
+	var at := int(ElitesLib.RANK_LIFE.get(rank, -1))
+	if at >= 0 and at + 1 < life.size() and float(life[at]) > 0.0:  # the monster file's life for the rank
+		piece.set_meta("rank_life", [float(life[at]), maxf(float(life[at + 1]), 0.0)])
+		piece.set_meta("life_roll", randf())
+		scale[0] = elite_hp if elite_hp > 0.0 else 1.0
+	elif rank in [ElitesLib.CHAMPION, ElitesLib.RARE] and elite_hp > 0.0:
+		scale[0] = elite_hp
 	piece.set_meta("rank", rank)
 	piece.set_meta("affixes", rolled.map(func(a: Dictionary) -> String: return String(a["text"])))
 	piece.set_meta("life_scale", float(scale[0]))
@@ -8343,13 +8434,22 @@ func _make_elite(piece: Node3D, rank: String, rolled: Array, name := "") -> void
 
 
 ## A world's monsters, by its level areas' spawn populations (LevelArea .lvl): each area picks one
-## population by weight, that its spawn groups by type (pick counts), each group by its chance; a group
-## spawns its exact count of packs, or by its density over the walkable ground; a pack is the group's
-## monsters, each a count between its fewest and most, spread around the pack's spot, of its rarity
-## (champions share their affixes; a rare leads minions of its kind; a unique once a world). Only the
-## monster teams' groups whose condition is met (_spawn_condition_met). Ours: the ground a density of
-## 1.0 means a pack in, the spacing, the rare's minions, the seed (the hero, the world and its layout:
-## the same packs each time it is built).
+## population by weight, that its spawn groups by type (pick counts) among those whose condition is met
+## (_spawn_condition_met). Then each placed scene, for the level area its ground is in: every density
+## group, by its chance (rolled again in each scene), spawns its density (times the population's
+## farming density multiplier from monster level 24, at most 10) times the scene's spawnable squares
+## over 1600 packs (the whole part, and one more by the fraction); an exact group spawns its count of
+## packs once a world, each in a scene of its level area (the next scenes tried when one has no room).
+## A pack stands at a spot picked in its scene (_pack_spot), or is dropped; it is the group's monsters
+## in order, each a count between its fewest and most (normal ones times the farming multipliers from
+## level 24), spread around the spot: a champion item is instead one of its monster file's champion
+## groups by weight (champions sharing their affixes), and ends the group's walk; a rare item is one
+## rare, followed by one of its monster file's minion groups and the group's rare minion items (those
+## spawn only so); a unique once a world. Ours: only the monster teams' groups; only the ground the
+## hero can reach (the largest walkable area) counted, in a scene's first level area (the squares' own
+## level areas are not read), with no spawn mask beyond the walk flag; the distribution by experience
+## density counted as by density; where a pack's members stand; the seed (the hero, the world and its
+## layout: the same packs each time it is built).
 func _populate() -> void:
 	if population_due.is_empty() or walker == null or walk_map == null or menus.call("is_loading"):
 		return
@@ -8361,108 +8461,248 @@ func _populate() -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash(String(current_hero.get("id", "")) + String(due["world"]) + "population") \
 			^ int((current_hero.get("dungeons", {}) as Dictionary).get(due["world"], 0))
-	var chosen: Array = []  # [group] of every area
-	var seen := {}  # populations already rolled: areas that share one (by an override) roll it once
+	var by_area := {}  # level area name -> {"population", "groups"}
 	var in_rift := not rift.is_empty() and String(due["world"]) == String(rift["world"])
 	for area: String in ([RIFT_POPULATION_AREA] if in_rift else due["areas"]):
 		var pops: Array = _level_area(g, area, "spawn_override").get("populations", [])
 		if in_rift:  # the dungeon finder's population for this level, by name
 			pops = pops.filter(func(p: Dictionary) -> bool: return String(p["name"]) == String(rift["population"]))
-		if pops.is_empty() or seen.has(pops):
+		if pops.is_empty():
 			continue
-		seen[pops] = true
-		for gr: Dictionary in LevelAreas.pick_groups(rng, LevelAreas.weighted(rng, pops)):
-			if int(gr["team"]) in LevelAreas.TEAM_MONSTERS and _spawn_condition_met(g, int(gr["condition"])) \
-					and (float(gr["chance"]) <= 0.0 or rng.randf() < float(gr["chance"])):
-				chosen.append(gr)
-	if chosen.is_empty():
+		var pop := LevelAreas.weighted(rng, pops).duplicate()
+		pop["groups"] = (pop.get("groups", []) as Array).filter(func(gr: Dictionary) -> bool:  # before the draw
+				return int(gr["team"]) in LevelAreas.TEAM_MONSTERS and _spawn_condition_met(g, int(gr["condition"])))
+		var groups := LevelAreas.pick_groups(rng, pop)
+		if groups.is_empty():
+			continue
+		groups.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return int(a["type"]) > int(b["type"]))  # uniques, rares, champions first
+		by_area[area] = {"population": pop, "groups": groups}
+	if by_area.is_empty():
 		return
-	chosen.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return int(a["type"]) > int(b["type"]))  # uniques, rares, champions first
 	var squares: Array = []
 	for key: Vector2i in walk_map.component:
 		if walk_map.component[key] == walk_map.largest:
 			squares.append(key)
 	if squares.is_empty():
 		return
-	var square := float(walk_map.square)
-	var ground := squares.size() * square * square / maxf(seen.size(), 1.0)
-	if in_rift:  # the level table's spawn density multiplier
-		ground *= maxf(float(rift.get("density", 1.0)), 1.0)
-	var taken: Array = [walker.position]
+	var scenes := _spawn_scenes(squares, String(by_area.keys()[0]), RIFT_POPULATION_AREA if in_rift else "")
+	var farming := monster_level() >= FARMING_LEVEL
+	var share := pow(float(walk_map.square) / NAV_SQUARE, 2.0)  # a walk square in navigation squares
+	var dense := maxf(float(rift.get("density", 1.0)), 1.0) if in_rift else 1.0  # the rift level's spawn density multiplier (ours: on the packs)
+	var spot_rng := RandomNumberGenerator.new()  # the spots' own: picking one does not move the other rolls
+	spot_rng.seed = rng.seed ^ 0x5bd1e995
+	var used := {}  # squares a pack stands on
 	var placed := [0]  # counted from the lambda below (it copies a plain number)
-	var spots := func() -> Vector3:
-		for attempt in 12:
-			var at: Vector3 = walk_map.centre_of(squares[rng.randi_range(0, squares.size() - 1)])
-			var clear := true
-			for p: Vector3 in taken:
-				if Vector2(p.x, p.y).distance_to(Vector2(at.x, at.y)) < POPULATION_KEEP:
-					clear = false
-					break
-			if clear:
-				taken.append(at)
-				return at
-		return Vector3.INF
 	if elites == null:
 		elites = ElitesLib.new(g, name_locale)
 	var made := {ElitesLib.CHAMPION: 0, ElitesLib.RARE: 0}
 	var uniques := {}
 	var packs := [0]
-	var put := func(at: Vector3, item: Dictionary) -> void:
+	var one := func(actor: String, at: Vector3, spread: float) -> Node3D:  # a monster within `spread` of `at`
+		var off := Vector3.ZERO
+		if spread > 0.0:
+			var turn := rng.randf() * TAU
+			off = Vector3(cos(turn), sin(turn), 0.0) * rng.randf_range(0.0, spread)
+		var piece := spawn_monster(actor, walk_map.centre_of(walk_map.nearest_walkable(at + off, 8)), false)
+		if piece != null:
+			placed[0] += 1
+		return piece
+	# a spawn item of a pack at `at`; true when the group's walk stops there (after a champion item)
+	var put := func(at: Vector3, item: Dictionary, gr: Dictionary, pop: Dictionary) -> bool:
 		var actor := _spawn_item_actor(g, rng, item)
 		if actor.is_empty():
-			return
+			return false
 		var rarity := int(item["rarity"])
 		if rarity in [LevelAreas.RARITY_UNIQUE, LevelAreas.RARITY_BOSS]:
 			if uniques.has(actor):
-				return
+				return false
 			uniques[actor] = true
-		var count := rng.randi_range(maxi(int(item["min"]), 1), maxi(maxi(int(item["max"]), int(item["min"])), 1))
-		var rank: String = {LevelAreas.RARITY_CHAMPION: ElitesLib.CHAMPION, LevelAreas.RARITY_RARE: ElitesLib.RARE,
-				LevelAreas.RARITY_MINION: ElitesLib.MINION}.get(rarity, "")
-		if rank == ElitesLib.RARE:
-			count = 1 + rng.randi_range(RARE_MINIONS.x, RARE_MINIONS.y) * count
-		var rolled: Array = elites.call("roll", rng, rank) if rank in [ElitesLib.CHAMPION, ElitesLib.RARE] else []
-		var spread := float(rng.randi_range(maxi(int(item["spread_min"]), 0), maxi(maxi(int(item["spread_max"]), int(item["spread_min"])), 0)))
+		var fewest := maxi(int(item["min"]), 0)  # a negative count or spread is none; a most below the fewest, the fewest
+		var count := rng.randi_range(fewest, maxi(int(item["max"]), fewest))
+		var near := maxi(int(item["spread_min"]), 0)
+		var spread := float(rng.randi_range(near, maxi(int(item["spread_max"]), near)))
+		if rarity == LevelAreas.RARITY_CHAMPION:  # the monster file's champion pack: one of its groups by weight
+			var spawns := _monster_spawns(g, actor)
+			var members: Array = []  # [actor, count]
+			if spawns.is_empty():  # its file not read (ours): the item's own actor and count
+				members.append([actor, count])
+			for e: Dictionary in ElitesLib.pick_group(rng, spawns.get("champion_groups", [])).get("items", []):
+				members.append([String(e["actor"]) if not String(e["actor"]).is_empty() else actor, maxi(int(e["count"]), 0)])
+			var shared: Array = elites.call("roll", rng, ElitesLib.CHAMPION)  # the first's affixes, the others copy them
+			for m: Array in members:
+				for k in int(m[1]):
+					var piece: Node3D = one.call(String(m[0]), at, PACK_HUDDLE)
+					if piece != null:
+						_make_elite(piece, ElitesLib.CHAMPION, shared)
+			made[ElitesLib.CHAMPION] += 1
+			return true
+		if rarity == LevelAreas.RARITY_RARE:  # one rare (the data's count is not used), its minions round it
+			var lead: Node3D = one.call(actor, at, spread)
+			if lead == null:
+				return false
+			var rolled: Array = elites.call("roll", rng, ElitesLib.RARE)
+			_foe(lead)
+			var female := (int(monster_specs[lead.get_meta("actor")][4]) & ElitesLib.FLAG_FEMALE) != 0
+			_make_elite(lead, ElitesLib.RARE, rolled, String(elites.call("rare_name", rng, rolled, female)))
+			made[ElitesLib.RARE] += 1
+			# its monster file's minions: one of its minion groups by weight, each item its fewest to most
+			# (times 1 + Minion_Count_Bonus_Percent, not kept here: 0), of its actor or else the rare's
+			for e: Dictionary in ElitesLib.pick_group(rng, _monster_spawns(g, actor).get("minion_groups", [])).get("items", []):
+				var low := maxi(int(e["min"]), 0)
+				var who := String(e["actor"]) if not String(e["actor"]).is_empty() else actor
+				for k in rng.randi_range(low, maxi(int(e["max"]), low)):
+					var m: Node3D = one.call(who, lead.position, maxf(float(e["spread_max"]), PACK_HUDDLE))
+					if m != null:
+						_make_elite(m, ElitesLib.MINION, [])
+			# and the group's rare minion items, each its own count and actor
+			for it: Dictionary in gr["items"]:
+				if int(it["rarity"]) != LevelAreas.RARITY_MINION:
+					continue
+				var who := _spawn_item_actor(g, rng, it)
+				if who.is_empty():
+					continue
+				var low := maxi(int(it["min"]), 0)
+				var wide := maxi(int(it["spread_min"]), 0)
+				var around := maxf(float(rng.randi_range(wide, maxi(int(it["spread_max"]), wide))), PACK_HUDDLE)
+				for k in rng.randi_range(low, maxi(int(it["max"]), low)):
+					var m: Node3D = one.call(who, lead.position, around)
+					if m != null:
+						_make_elite(m, ElitesLib.MINION, [])
+			return false
+		if farming and rarity == LevelAreas.RARITY_NORMAL and int(item["group"]) == LevelAreas.GROUP_ACTOR:
+			var more := count * _farming(item, "farming_units") * _farming(pop, "farming_units")
+			count = int(more) + (1 if rng.randf() < more - floorf(more) else 0)
 		for k in count:
-			var off := Vector3.ZERO
-			if spread > 0.0:
-				var turn := rng.randf() * TAU
-				off = Vector3(cos(turn), sin(turn), 0.0) * rng.randf_range(0.0, spread)
-			var spot: Vector3 = walk_map.centre_of(walk_map.nearest_walkable(at + off, 8))
-			var piece := spawn_monster(actor, spot, false)
-			if piece == null:
+			one.call(actor, at, spread)
+		return false
+	var pack := func(at: Vector3, gr: Dictionary, pop: Dictionary) -> void:
+		packs[0] += 1
+		pack_count += 1
+		for item: Dictionary in gr["items"]:
+			if int(item["rarity"]) == LevelAreas.RARITY_MINION:
+				continue  # spawned only with the group's rare
+			if put.call(at, item, gr, pop):
+				break  # a champion item ends the group's walk
+	for scene: Dictionary in scenes:  # the density groups, scene by scene
+		var area: Dictionary = by_area.get(String(scene["area"]), {})
+		if area.is_empty():
+			continue
+		var pop: Dictionary = area["population"]
+		var ground := mini((scene["squares"] as Array).size(), SCENE_SQUARES_MOST) * share
+		for gr: Dictionary in area["groups"]:
+			if int(gr["distribution"]) == LevelAreas.DISTRIBUTION_EXACT or float(gr["density"]) <= 0.0:
 				continue
-			placed[0] += 1
-			if rank == ElitesLib.CHAMPION:
-				_make_elite(piece, rank, rolled)
-			elif rank == ElitesLib.RARE and k == 0:  # the rare leads, its minions follow it
-				_foe(piece)
-				var female := (int(monster_specs[piece.get_meta("actor")][4]) & ElitesLib.FLAG_FEMALE) != 0
-				_make_elite(piece, rank, rolled, String(elites.call("rare_name", rng, rolled, female)))
-			elif rank != "":
-				_make_elite(piece, ElitesLib.MINION, [])
-		if rank in [ElitesLib.CHAMPION, ElitesLib.RARE]:
-			made[rank] += 1
-	for gr: Dictionary in chosen:
-		var count := int(gr["exact"])
-		if int(gr["distribution"]) != LevelAreas.DISTRIBUTION_EXACT:
-			var want := float(gr["density"]) * ground / DENSITY_AREA
-			count = int(want) + (1 if rng.randf() < want - floorf(want) else 0)
-		for k in count:
-			if packs[0] >= POPULATION_PACKS and int(gr["distribution"]) != LevelAreas.DISTRIBUTION_EXACT:
-				break  # the density groups stop at our most; exact counts are the data's
-			var at: Vector3 = spots.call()
-			if at == Vector3.INF:
-				break
-			packs[0] += 1
-			pack_count += 1
-			for item: Dictionary in gr["items"]:
-				put.call(at, item)
+			if float(gr["chance"]) < 1.0 and rng.randf() >= float(gr["chance"]):
+				continue
+			var density := minf(float(gr["density"]) * (_farming(pop, "farming_density") if farming else 1.0), DENSITY_MOST)
+			var want := density * ground / DENSITY_SQUARES * dense
+			for k in int(want) + (1 if rng.randf() < want - floorf(want) else 0):
+				var at := _pack_spot(spot_rng, scene, used)
+				if at != Vector3.INF:  # no room: the pack is dropped
+					pack.call(at, gr, pop)
+	for area_name: String in by_area:  # the exact groups, once a world
+		var mine := scenes.filter(func(sc: Dictionary) -> bool: return String(sc["area"]) == area_name)
+		if mine.is_empty():
+			continue
+		var pop: Dictionary = by_area[area_name]["population"]
+		for gr: Dictionary in by_area[area_name]["groups"]:
+			if int(gr["distribution"]) != LevelAreas.DISTRIBUTION_EXACT:
+				continue
+			if float(gr["chance"]) < 1.0 and rng.randf() >= float(gr["chance"]):
+				continue
+			for k in maxi(int(gr["exact"]), 0):
+				var first := rng.randi_range(0, mine.size() - 1)
+				for j in mine.size():  # a scene with no room: the next ones of its level area
+					var at := _pack_spot(spot_rng, mine[(first + j) % mine.size()], used)
+					if at != Vector3.INF:
+						pack.call(at, gr, pop)
+						break
 	_place_shrines_unless_gizmos(rng, squares)
 	if OS.has_environment("PROBE_POPULATION"):
-		print("POPULATION ground=%d groups=%d packs=%d" % [ground, chosen.size(), packs[0]])
+		print("POPULATION squares=%d scenes=%d areas=%d packs=%d" % [squares.size(), scenes.size(), by_area.size(), packs[0]])
 	_viewer_status("%d monsters in %d packs (%d champion, %d rare; the level areas' populations)" % [placed[0], packs[0],
 			made[ElitesLib.CHAMPION], made[ElitesLib.RARE]])
+
+
+## A monster's own packs (elites.gd monster_spawns), by its actor, each item's actor named ("" for
+## none); {} when its monster file cannot be read.
+var monster_spawn_cache := {}
+func _monster_spawns(g: Object, actor: String) -> Dictionary:
+	if not monster_spawn_cache.has(actor):
+		var mon := String((g.call("actor_info", actor) as Dictionary).get("monster", ""))
+		var d: Dictionary = ElitesLib.monster_spawns(g.call("read", mon)) if not mon.is_empty() and g.call("has", mon) else {}
+		for key: String in ["champion_groups", "minion_groups"]:
+			for gr: Dictionary in d.get(key, []):
+				for it: Dictionary in gr["items"]:
+					var n := String(g.call("sno_name", LevelAreas.GROUP_ACTOR, int(it["handle"]))) if int(it["handle"]) > 0 else ""
+					it["actor"] = "Actor\\" + n + ".acr" if not n.is_empty() and g.call("has", "Actor\\" + n + ".acr") else ""
+		monster_spawn_cache[actor] = d
+	return monster_spawn_cache[actor]
+
+
+## A population's or a spawn item's farming multiplier (`key`); 1 when the data gives none (ours).
+static func _farming(d: Dictionary, key: String) -> float:
+	var v := float(d.get(key, 1.0))
+	return v if v > 0.0 else 1.0
+
+
+## The ground each placed scene gives its level area's packs: the squares of `squares` (the walkable
+## ground counted) within the scene's bounds, a square in the first scene's whose bounds hold it (as
+## area_at), and the scene's first level area (`only` instead, when given). [{"area", "box",
+## "squares"}]; one scene of all the squares, of `fallback`'s area, when no scene has bounds.
+func _spawn_scenes(squares: Array, fallback: String, only := "") -> Array:
+	var walkable := {}
+	for key: Vector2i in squares:
+		walkable[key] = true
+	var claimed := {}
+	var out: Array = []
+	for e: Array in area_boxes:
+		var b: AABB = e[0]
+		var lo := walk_map.cell_of(b.position)
+		var hi := walk_map.cell_of(b.end)
+		var mine: Array = []
+		for y in range(lo.y, hi.y + 1):
+			for x in range(lo.x, hi.x + 1):
+				var key := Vector2i(x, y)
+				if not walkable.has(key) or claimed.has(key):
+					continue
+				var c := walk_map.centre_of(key)
+				if c.x >= b.position.x and c.x <= b.end.x and c.y >= b.position.y and c.y <= b.end.y:
+					claimed[key] = true
+					mine.append(key)
+		if not mine.is_empty():
+			out.append({"area": only if not only.is_empty() else String(e[1]).get_file().get_basename(),
+					"box": b, "squares": mine})
+	if out.is_empty():
+		out.append({"area": only if not only.is_empty() else fallback, "box": AABB(), "squares": squares})
+	return out
+
+
+## A pack's spot in a scene, as the game picks it: up to SPOT_TRIES tries, each a spawnable square
+## of the scene at random; one whose centre has not SPOT_ROOM of room inside the scene's bounds is an
+## easy out, tried again (SPOT_EASY_OUTS of them at most); else a free walkable square within
+## SPOT_REACH of it (ours: of the walk grid, not one another pack stands on) is the spot.
+## Vector3.INF when none is found.
+func _pack_spot(rng: RandomNumberGenerator, scene: Dictionary, used: Dictionary) -> Vector3:
+	var list: Array = scene["squares"]
+	var b: AABB = scene["box"]
+	var bounded := b.size.x > 0.0 and b.size.y > 0.0
+	var reach := maxi(1, ceili(SPOT_REACH / float(walk_map.square)))
+	var easy := 0
+	var tries := 0
+	while tries < SPOT_TRIES and not list.is_empty():
+		var at := walk_map.centre_of(list[rng.randi_range(0, list.size() - 1)])
+		if bounded and (at.x - SPOT_ROOM < b.position.x or at.x + SPOT_ROOM > b.end.x
+				or at.y - SPOT_ROOM < b.position.y or at.y + SPOT_ROOM > b.end.y):
+			if easy < SPOT_EASY_OUTS:
+				easy += 1
+				continue
+		tries += 1
+		var key := walk_map.nearest_walkable(at, reach)
+		if walk_map.is_open(key) and not used.has(key):
+			used[key] = true
+			return walk_map.centre_of(key)
+	return Vector3.INF
 
 
 ## Whether a level area's spawn condition (Condition .cnd; 0 or -1: none) holds: the game is in story
@@ -8525,6 +8765,7 @@ func _spawn_item_actor(g: Object, rng: RandomNumberGenerator, item: Dictionary) 
 func _resolve_gizmo_locations(g: Object, world: String, scenes: Array, marks: Array) -> Array:
 	gizmo_spawned = 0
 	adventures_placed = 0
+	adventure_spots.clear()
 	var by_place := {}  # "area|location" -> [index into out]
 	var out: Array = []
 	for m: Dictionary in marks:
@@ -8591,6 +8832,7 @@ func _resolve_gizmo_locations(g: Object, world: String, scenes: Array, marks: Ar
 						continue
 					for p: Dictionary in placed:
 						p["gizmo_location"] = loc
+					adventure_spots.append([int(c["handle"]), a.get("position", Vector3.ZERO)])
 					out[i] = placed[0]
 					out.append_array(placed.slice(1))
 					gizmo_spawned += 1
@@ -8610,6 +8852,7 @@ func _resolve_gizmo_locations(g: Object, world: String, scenes: Array, marks: Ar
 ## scene. Its actors stand there and its encounters are rolled as the world's own. [] for none.
 var adventure_cache := {}  # handle -> [adventure, its marker set's markers]
 var adventures_placed := 0
+var adventure_spots: Array = []  # [adventure handle, where it stands] of the world's gizmo locations
 
 
 func _adventure_markers(g: Object, handle: int, at: Dictionary, rng: RandomNumberGenerator) -> Array:

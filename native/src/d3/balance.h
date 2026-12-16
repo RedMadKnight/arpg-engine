@@ -23,7 +23,7 @@ const int32_t BALANCE_ITEM_TYPES = 1, BALANCE_ITEMS = 2, BALANCE_EXPERIENCE = 3,
 		BALANCE_HEROES = 7, BALANCE_AFFIXES = 8, BALANCE_LABELS = 11, BALANCE_SOCKETED = 21, BALANCE_LOOT = 12, BALANCE_HANDICAPS = 28,
 		BALANCE_SALVAGE = 29, BALANCE_RECIPES = 32, BALANCE_ENCHANT_SCALARS = 46, BALANCE_RIFT_TIERS = 49,
 		BALANCE_SET_BONUSES = 33, BALANCE_PARAGON = 40, BALANCE_EXPERIENCE_ALT = 48, BALANCE_TRANSMUTE = 50,
-		BALANCE_ITEM_LEVEL_MODIFIERS = 26, BALANCE_QUALITY_CLASSES = 27;
+		BALANCE_ITEM_LEVEL_MODIFIERS = 26, BALANCE_QUALITY_CLASSES = 27, BALANCE_HIRELINGS = 4;
 const int TREASURE_GROUP = 52;
 
 // A hero level (type 3, experience: slot 0x48, 496-byte rows, one per level from 1; d3sno
@@ -31,13 +31,31 @@ const int TREASURE_GROUP = 52;
 // i64 +0), life per vitality (+0x14), and per hero class strength, dexterity, intelligence and
 // vitality (+0xBC demon hunter, +0xCC barbarian, +0xDC wizard, +0xEC witch doctor, +0xFC monk,
 // +0x10C crusader, +0x11C necromancer; 4 i32 each), the quest rewards by tier: experience
-// (QuestRewardTier1..7, +0x18..) and gold (QuestRewardGoldTier1..6, +0x34..).
+// (QuestRewardTier1..7, +0x18..) and gold (QuestRewardGoldTier1..6, +0x34..); the challenge bonus
+// experience (+0x58, 5) and gold (+0x6C, 5); the bounty experience (+0x80, 5: kill unique, kill boss,
+// event, clear dungeon, camps) and gold (+0x94, 5); per follower class (none, templar, scoundrel,
+// enchantress) the attributes awarded at this level (+0x12C, 4 records of str, dex, int, vit) and the
+// damage absorbed (+0x16C, 4 floats).
 const int HERO_CLASSES = 7;
 struct ExperienceLevel {
 	int64_t delta_xp = 0;
 	float life_per_vitality = 0;
 	int32_t stats[HERO_CLASSES][4] = {};
 	int32_t quest_xp[7] = {}, quest_gold[6] = {};
+	int32_t challenge_xp[5] = {}, challenge_gold[5] = {}, bounty_xp[5] = {}, bounty_gold[5] = {};
+	int32_t hireling_stats[4][4] = {};
+	float hireling_absorb[4] = {};
+};
+
+// A follower class (type 4, hirelings: slot 0x168, 88-byte rows; d3sno HirelingEntry): its name, actor
+// (+0x18), proxy (+0x1C), summoned actor (+0x20), inventory (+0x24), primary damage attribute (+0x28),
+// base strength, dexterity, intelligence, vitality (+0x2C.., floats), crit damage cap (+0x3C), crit
+// percent base (+0x40) and cap (+0x44).
+struct Hireling {
+	std::string name;
+	int32_t actor = -1, proxy = -1, summoned = -1, inventory = -1, primary_attribute = -1;
+	float stats[4] = {};
+	float crit_damage_cap = 0, crit_base = 0, crit_cap = 0;
 };
 
 // Gold by level (type 12, loot distribution: slot 0xC8, 92-byte rows; LootDistEntry): the level
@@ -282,6 +300,7 @@ struct BalanceFile {
 	// cov_gam_row_fields_switch.tsv names them: Armor +0x28, DmgFire +0x34, ResistPhysical +0xB0, ...)
 	std::vector<std::vector<float>> monster_rows;
 	std::vector<ExperienceLevel> experience;  // type 3
+	std::vector<Hireling> hirelings;          // type 4
 	std::vector<LootLevel> loot;              // type 12
 	std::vector<ItemLevelModifier> level_modifiers;  // type 26
 	std::vector<QualityClass> quality_classes;       // type 27

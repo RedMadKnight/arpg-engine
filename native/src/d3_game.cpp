@@ -594,9 +594,40 @@ Dictionary D3Game::balance_info(const String &name) {
 				stats.push_back(PackedInt32Array({ e.stats[c][0], e.stats[c][1], e.stats[c][2], e.stats[c][3] }));
 			}
 			d["stats"] = stats;
+			auto five = [](const int32_t *a) { return PackedInt32Array({ a[0], a[1], a[2], a[3], a[4] }); };
+			d["challenge_xp"] = five(e.challenge_xp);
+			d["challenge_gold"] = five(e.challenge_gold);
+			d["bounty_xp"] = five(e.bounty_xp);  // kill unique, kill boss, event, clear dungeon, camps
+			d["bounty_gold"] = five(e.bounty_gold);
+			Array hireling_stats;  // per follower class (none, templar, scoundrel, enchantress) [str, dex, int, vit]
+			PackedFloat32Array absorb;
+			for (int c = 0; c < 4; c++) {
+				hireling_stats.push_back(PackedInt32Array({ e.hireling_stats[c][0], e.hireling_stats[c][1],
+						e.hireling_stats[c][2], e.hireling_stats[c][3] }));
+				absorb.push_back(e.hireling_absorb[c]);
+			}
+			d["hireling_stats"] = hireling_stats;
+			d["hireling_absorb"] = absorb;
 			rows.push_back(d);
 		}
 		out["experience"] = rows;
+	} else if (file.type == d3::BALANCE_HIRELINGS) {
+		Array rows;
+		for (const d3::Hireling &h : file.hirelings) {
+			Dictionary d;
+			d["name"] = from_latin1(h.name);
+			d["actor"] = from_latin1(path_of(1, "Actor", "acr", h.actor));
+			d["proxy"] = from_latin1(path_of(1, "Actor", "acr", h.proxy));
+			d["summoned"] = from_latin1(path_of(1, "Actor", "acr", h.summoned));
+			d["inventory"] = from_latin1(path_of(1, "Actor", "acr", h.inventory));
+			d["primary_attribute"] = h.primary_attribute;
+			d["stats"] = PackedFloat32Array({ h.stats[0], h.stats[1], h.stats[2], h.stats[3] });
+			d["crit_damage_cap"] = h.crit_damage_cap;
+			d["crit_base"] = h.crit_base;
+			d["crit_cap"] = h.crit_cap;
+			rows.push_back(d);
+		}
+		out["hirelings"] = rows;
 	} else if (file.type == d3::BALANCE_HEROES) {
 		Array rows;
 		for (const d3::Hero &h : file.heroes) {
@@ -1383,7 +1414,7 @@ std::string D3Game::group_path(int32_t group, int32_t handle) const {
 		{ 4, "AIState", "ais" }, { 12, "Conversation", "cnv" },
 		{ 13, "ConversationList", "cnl" }, { 15, "Encounter", "enc" }, { 22, "LevelArea", "lvl" },
 		{ 25, "Monster", "mon" }, { 28, "Physics", "phy" }, { 29, "Power", "pow" }, { 31, "Quest", "qst" }, { 33, "Scene", "scn" },
-		{ 35, "Script", "scr" }, { 48, "Worlds", "wrl" }, { 52, "TreasureClass", "trs" },
+		{ 35, "Script", "scr" }, { 48, "Worlds", "wrl" }, { 49, "Recipe", "rcp" }, { 52, "TreasureClass", "trs" },
 		{ 55, "TimedEvent", "tme" }, { 58, "QuestRange", "qsr" }, { 64, "BossEncounter", "bos" } };
 	for (const G &g : GROUPS) {
 		if (g.id == group) {
@@ -1444,6 +1475,11 @@ Dictionary D3Game::quest_info(const String &name) {
 			sd["objectives"] = obs;
 			a.push_back(sd);
 		}
+			sd["xp_tier"] = set.xp_tier;  // bonus sets only (0 for the others)
+			sd["gold_tier"] = set.gold_tier;
+			sd["divisor"] = set.divisor;
+			sd["repeatable"] = set.repeatable;
+			sd["inverse"] = set.inverse;
 		return a;
 	};
 	auto failures = [this](const std::vector<std::vector<d3::QuestFailure>> &list) {
@@ -1469,6 +1505,20 @@ Dictionary D3Game::quest_info(const String &name) {
 	out["level_area"] = from_latin1(group_path(22, q.level_area));
 	out["unassigned"] = sets(q.unassigned);
 	out["unassigned_failures"] = failures(q.unassigned_failures);
+	PackedStringArray extra_areas;  // the 18 additional level areas (paths; none left out)
+	for (int32_t a : q.extra_areas) {
+		if (a != -1 && a != 0) {
+			extra_areas.push_back(from_latin1(group_path(22, a)));
+		}
+	}
+	out["extra_areas"] = extra_areas;
+	out["bounty_act"] = q.bounty_act;
+	out["bounty_kind"] = q.bounty_kind;
+	out["bounty_reward_tier"] = q.bounty_reward_tier;
+	out["bounty_world"] = from_latin1(group_path(48, q.bounty_world));
+	out["bounty_actor"] = from_latin1(group_path(1, q.bounty_actor));
+	out["bounty_actor_world"] = from_latin1(group_path(48, q.bounty_actor_world));
+	out["bounty_actor_area"] = from_latin1(group_path(22, q.bounty_actor_area));
 	Array steps;
 	for (const d3::QuestStep &st : q.steps) {
 		Dictionary d;
@@ -1481,6 +1531,20 @@ Dictionary D3Game::quest_info(const String &name) {
 		d["reward_gold_tier"] = st.reward_gold_tier;
 		d["sets"] = sets(st.sets);
 		d["bonus_sets"] = sets(st.bonus_sets);
+		d["replay_kind"] = st.replay_kind;
+		d["replay_treasure"] = st.replay_treasure;
+		d["replay_xp_tier"] = st.replay_xp_tier;
+		d["replay_gold_tier"] = st.replay_gold_tier;
+		Array recipes, replay_recipes;  // per hero class (recipe paths, "" for none)
+		for (int k = 0; k < 7; k++) {
+			recipes.push_back(from_latin1(group_path(49, st.reward_recipes[k])));
+			replay_recipes.push_back(from_latin1(group_path(49, st.replay_recipes[k])));
+		}
+		d["reward_recipes"] = recipes;
+		d["replay_recipes"] = replay_recipes;
+		d["power_granted"] = from_latin1(group_path(29, st.power_granted));
+		d["waypoint_areas"] = Array::make(from_latin1(group_path(22, st.waypoint_areas[0])),
+				from_latin1(group_path(22, st.waypoint_areas[1])));
 		d["failures"] = failures(st.failures);
 		steps.push_back(d);
 	}

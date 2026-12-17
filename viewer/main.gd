@@ -4512,7 +4512,7 @@ func _strike_at(spot: Vector3, radius: float, damage: float, kind: String, power
 		struck.append(piece)
 		hit += 1
 	var g := _native_game()
-	for piece: Node3D in world_actors.duplicate():
+	for piece: Node3D in (world_actors.duplicate() if not _ignores_wreckables(power) else []):
 		if piece.visible and _breakable(piece) and Vector2(piece.position.x - spot.x, piece.position.y - spot.y).length() <= radius:
 			_break_thing(g, piece)
 			hit += 1
@@ -4618,11 +4618,12 @@ func _hit_foes(foes: Array, damage: float, kind: String, power: String, struck: 
 	return struck.size()
 
 
-## The things that break (tables, barrels) within `radius` of `spot` break.
-func _break_in_reach(spot: Vector3, radius: float) -> int:
+## The things that break (tables, barrels) within `radius` of `spot` break (none for a `power` that
+## ignores wreckables).
+func _break_in_reach(spot: Vector3, radius: float, power := "") -> int:
 	var g := _native_game()
 	var hit := 0
-	for piece: Node3D in world_actors.duplicate():
+	for piece: Node3D in (world_actors.duplicate() if not _ignores_wreckables(power) else []):
 		if piece.visible and _breakable(piece) and Vector2(piece.position.x - spot.x, piece.position.y - spot.y).length() <= radius:
 			_break_thing(g, piece)
 			hit += 1
@@ -4940,7 +4941,7 @@ func _launch_missile(missile: Dictionary, damage: float, kind: String, power: St
 		for piece: Node3D in world_actors.duplicate():
 			if not piece.visible or piece in m["struck"]:
 				continue
-			var breaks := _breakable(piece)
+			var breaks := _breakable(piece) and not _ignores_wreckables(power)
 			if not breaks and (not _foe(piece) or piece.get_meta("dead", false)):
 				continue
 			var c := Vector2(piece.position.x, piece.position.y)
@@ -4958,7 +4959,7 @@ func _launch_missile(missile: Dictionary, damage: float, kind: String, power: St
 				continue
 			m["struck"].append(piece)
 			var spot := start + way * float(e[0])
-			if _breakable(piece):  # a barrel, a balustrade: it breaks, the missile ends
+			if _breakable(piece) and not _ignores_wreckables(power):  # a barrel, a balustrade: it breaks, the missile ends
 				_break_thing(_native_game(), piece)
 				finish.call(spot, false)
 				return false
@@ -5026,7 +5027,7 @@ func _skill_lands(power: String, name: String, aim := Vector3(NAN, 0, 0), reach 
 		var source := aim if not is_nan(aim.x) else walker.position  # reaching afar: where it lands
 		var foes := _payload_foes(shape, source, point, clicked, radius)
 		hit = _hit_foes(foes, _weapon_hit() * share, kind, power, struck)
-		hit += _break_in_reach(source, maxf(float(shape["p0"]), reach))
+		hit += _break_in_reach(source, maxf(float(shape["p0"]), reach), power)
 	elif share > 0.0 and not is_nan(aim.x):  # a skill reaching afar: what stands about the spot it lands on
 		hit = _strike_at(aim, AREA_SPLASH, _weapon_hit() * share, kind, power, struck)
 	elif share > 0.0:
@@ -6698,7 +6699,7 @@ func _strike(damage: float, kind := "", reach_of := HIT_REACH, arc := HIT_ARC, p
 		hurt_foe(piece, damage, true, kind if not kind.is_empty() else _blow_kind())
 		struck.append(piece)
 		hit += 1
-	for piece: Node3D in world_actors.duplicate():  # and the things that break (tables, barrels, pews)
+	for piece: Node3D in (world_actors.duplicate() if not _ignores_wreckables(power) else []):  # and the things that break
 		if not piece.visible or not _breakable(piece):
 			continue
 		var d := _thing_nearest(piece, walker.position) - walker.position  # its nearest part
@@ -6765,6 +6766,15 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 		piece.set_meta("chill", clampf(global_value("chill_magnitude", 0.0)
 				+ (float(_gem("chill_bonus", [], 0.0)) if by_hero else 0.0), 0.0, 0.95))
 		piece.set_meta("chill_until", _now() + global_value("chill_duration", 0.0))
+	var most := _damage_state_most(piece)
+	if most >= 0:  # Converts Damage To Damage States (braki2 134): hits counted, not life
+		if kind == "bleed":
+			return  # (no damage over time on such a target)
+		var state := int(piece.get_meta("damage_state", 0))
+		if state < mini(DAMAGE_STATES_MOST, most) and not (blow and _ignores_wreckables(blow_skill)):
+			state += 1
+			piece.set_meta("damage_state", state)
+		damage = float(piece.get_meta("life", top)) + 1.0 if state >= most else 0.0
 	var dealt: float = affix_powers.call("hurt", piece, damage, by_hero) if affix_powers != null else damage
 	if by_hero:  # its floating number (a trap's blow shows none): a bleed's ticks summed, a critical's own
 		float_number(piece, FLOAT_DOT_DONE if kind == "bleed" else (FLOAT_CRIT_DONE if crit else FLOAT_DONE), dealt)
@@ -6805,6 +6815,20 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 				w["hunting"] = true
 				w["hunt_since"] = _now()
 		_warn_others(piece)
+
+
+## A monster's damage state maximum (braki2 134): its Max Monster Damage States (0x40500, default 0)
+## when it Converts Damage To Damage States (0x40504); -1 for one that does not (it loses life).
+const TAG_MAX_MONSTER_DAMAGE_STATES := 0x40500
+var damage_state_most := {}  # actor -> its maximum or -1
+func _damage_state_most(piece: Node3D) -> int:
+	var actor := String(piece.get_meta("actor", ""))
+	if not damage_state_most.has(actor):
+		var g := _native_game()
+		var tags: Dictionary = (g.call("actor_info", actor) as Dictionary).get("tags", {}) if g != null else {}
+		damage_state_most[actor] = maxi(int(tags.get(TAG_MAX_MONSTER_DAMAGE_STATES, 0)), 0) \
+				if int(tags.get(TAG_CONVERTS_TO_STATES, 0)) != 0 else -1
+	return int(damage_state_most[actor])
 
 
 ## Whether a foe's hit of `dealt` life makes it flinch: its Get_Hit_Current decays by its
@@ -6919,7 +6943,14 @@ func _crit_multiplier(gear: Dictionary) -> float:
 
 ## A power's flag tag (a bool: Doesn't Crit, ...) set, kept per power and tag.
 const TAG_DOESNT_CRIT := 0x9C200  # Doesn't Crit (d3sno cov_tags power_tuning)
+const TAG_TARGET_IGNORE_WRECKABLES := 0x501E8  # TargetIgnoreWreckables (power_tuning, bool; braki2 134)
 var power_flags := {}
+
+
+## Whether `power` passes wreckables by (TargetIgnoreWreckables): its areas, cones, missiles and
+## swings break no barrel, door or coffin, and its hits raise no damage state.
+func _ignores_wreckables(power: String) -> bool:
+	return not power.is_empty() and _power_flag(power, TAG_TARGET_IGNORE_WRECKABLES)
 
 
 func _power_flag(power: String, tag: int) -> bool:
@@ -6964,9 +6995,11 @@ func _breakable(piece: Node3D) -> bool:
 				float((info.get("box_extent", Vector3.ZERO) as Vector3).y)))
 		var tags: Dictionary = info.get("tags", {})
 		var gizmo := int(info.get("gizmo_type", -1))
-		var states := 0  # a breakable door (or one converting damage) counts hits, not life
-		if gizmo == GIZMO_BREAKABLE_DOOR or int(tags.get(TAG_CONVERTS_TO_STATES, 0)) != 0:
-			states = mini(maxi(int(tags.get(TAG_DAMAGE_STATES, 0)), 1), DAMAGE_STATES_MOST)
+		# a breakable door counts hits, not life, up to its Gizmo Num Damage States; another gizmo
+		# converting damage (0x40504) has no maximum set: its first hit breaks it (braki2 134)
+		var states := 0
+		if gizmo == GIZMO_BREAKABLE_DOOR:
+			states = mini(maxi(int(tags.get(TAG_DAMAGE_STATES, 0)), 0), DAMAGE_STATES_MOST)
 		# its Spawned Encounter is an SNO tag (record type 2): the reader keeps it in sno_tags (braki2 133)
 		var encounter := int((info.get("sno_tags", {}) as Dictionary).get(TAG_SPAWNED_ENCOUNTER,
 				tags.get(TAG_SPAWNED_ENCOUNTER, -1)))
@@ -7019,7 +7052,10 @@ func _break_thing(g: Object, piece: Node3D) -> void:
 		if state < int(spec[5]):
 			if sfx != null:
 				sfx.call("play_hit", SfxLib.hero_blow(player_choice), piece.global_position)
-			_act_once(g, piece, TAG_GET_HIT, false, 0.05, false)  # its next look (ours: its Get Hit, when it has one)
+			# its next look: the change damage state message 2510 + n - 1 (no get-hit animation), kept
+			# so that the door is shown in it again (braki2 134)
+			_change_look(piece, MESSAGE_DAMAGE_STATE + state - 1)
+			_mark_used(piece, "%s%d" % [DAMAGED_PREFIX, state])
 			return
 	if spec.size() > 7 and int(spec[4]) == GIZMO_REFORMING:  # it collapses (its Death 1), then stands again
 		piece.set_meta("broken", true)
@@ -14983,6 +15019,12 @@ func _restore_used() -> void:
 		var how := String(used_things.get(_thing_key(piece), ""))
 		if how.is_empty():
 			continue
+		if how.begins_with(DAMAGED_PREFIX):  # a door hit before: its damage state recreated (braki2 134)
+			var state := int(how.trim_prefix(DAMAGED_PREFIX))
+			piece.set_meta("damage_state", state)
+			if state > 0:
+				_change_look(piece, MESSAGE_RECREATE_DAMAGE_STATE + state - 1)
+			continue
 		piece.set_meta("looted", true)
 		if how == "collapsed":  # a floor that gave way: in its Dead pose
 			piece.set_meta("collapsed", true)
@@ -15751,6 +15793,9 @@ func operate_scripted(piece: Node3D) -> void:
 ## change-look events are on it, on doors, chests, lecterns, breakables and monsters). Only for an
 ## actor whose animations change no look: those do it at their own times (_watch_looks).
 const MESSAGE_USED := 22
+const MESSAGE_DAMAGE_STATE := 2510           # + n - 1: a damage state raised to n (braki2 134)
+const MESSAGE_RECREATE_DAMAGE_STATE := 2550  # + n - 1: shown again in damage state n
+const DAMAGED_PREFIX := "damaged:"           # a used thing's entry for a door in damage state n
 const TRIGGER_CHANGE_LOOK := 13
 ## Two events of this trigger mark a swing's stroke in the attack animations (Monk_Male_1HS_Attack_01:
 ## 0.26 s and 0.48 s, the sword's sweep; our reading): its weapon trail is laid between them.

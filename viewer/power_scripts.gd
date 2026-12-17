@@ -510,7 +510,8 @@ func _gather(inst: Dictionary, inside: Callable) -> Array:
 	for p: Node3D in main.world_actors.duplicate():
 		if not is_instance_valid(p) or (hostile and _piece(inst["owner"]) == p):
 			continue
-		var take := (foes_wanted and _is_foe(p)) or (bool(inst["wreckables"]) and _is_thing(p))
+		var take := (foes_wanted and _is_foe(p)) or (bool(inst["wreckables"]) and _is_thing(p)
+				and not bool(main.call("_ignores_wreckables", String(inst["power"]))))
 		if take and bool(inside.call(p, float(main.call("_size", p)) if _is_foe(p) else 1.0)):
 			out.append(_id(p))
 	if (bool(inst["enemies"]) if hostile else bool(inst["allies"])) and main.walker != null \

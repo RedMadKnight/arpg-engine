@@ -158,12 +158,14 @@ func refresh() -> void:
 			var r: Rect2 = dialog.call("canvas_rect", DOLL_BUTTONS[slot])
 			cell = _cell(r.position, r.size + Vector2(2, 2), true)
 		cell.set_meta("slot", slot)
+		cell.set_meta("pad_pick", true)  # the pad's cursor goes over it (main.gd, braki2 194)
 		doll.add_child(cell)
 		var it: Dictionary = equipped.get(slot, {})
 		if it.is_empty():
 			cell.tooltip_text = _word(spec[0])
 			continue
 		_fill(cell, it)
+		cell.set_meta("doll_item", it)
 		cell.gui_input.connect(func(e: InputEvent) -> void:
 			var mb := e as InputEventMouseButton
 			if mb != null and mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
@@ -184,6 +186,8 @@ func refresh() -> void:
 				Vector2(cell_size.x, cell_size.y * (2 if tall else 1)) + (Vector2(2, 2) if game else Vector2.ZERO), game)
 		bag.add_child(cell)
 		_fill(cell, entry["item"])
+		cell.set_meta("pad_pick", true)
+		cell.set_meta("bag_item", entry["item"])
 		if int(entry.get("count", 1)) > 1:  # a stack: how many, at the corner
 			var n := Label.new()
 			n.text = str(int(entry["count"]))
@@ -209,6 +213,7 @@ func refresh() -> void:
 			"    %s: %d" % [String(main.call("_item_name", {"name": "HoradricRelic"})), int(main.get("blood_shards"))]
 			if int(main.get("blood_shards")) > 0 else "")
 	details.text = String(main.call("details_text"))
+	_pad_card()
 	if game:
 		dialog.set_text("inventory_dynamictext_gold", "%d" % int(main.get("gold")))
 		var stats: Dictionary = main.get("hero_stats")
@@ -220,6 +225,110 @@ func refresh() -> void:
 			dialog.set_text(path + "val", String(values.get(row[0], "%d" % int(stats.get(row[0], 0)))))
 		# the window's own Healing row (its name as the window has it): Recovery (main.gd hero_recovery)
 		dialog.set_text("inventory_dialog_mainpage.healing.val", "%d" % roundi(float(main.call("hero_recovery"))))
+
+
+## --- The pad (braki2 194): main.gd's cursor goes over the doll's slots and the backpack's items (the
+## "pad_pick" cells). button1 is a click (a backpack item put on, a worn one taken off), button3 shows
+## the worn items of the chosen one's slots under its card (the game's Compare; again: the card alone),
+## button4 drops the chosen item after the confirmation (a worn one taken off first), button2 leaves
+## the comparison first. The card shows the chosen item's text, left of the window. Ours: the card's
+## box and place; the game's console ring round the hero (the stick picking a slot by its angle, the
+## right stick turning the model, L3 unequip, R3 junk, L2 / R2 scrolling, the affix ranges) is not ours.
+var pad_card: PanelContainer = null
+var pad_card_text: Label = null
+var pad_comparing := false
+var pad_chosen: Control = null
+
+
+func _pad_item(c: Control) -> Dictionary:
+	if c == null or not is_instance_valid(c):
+		return {}
+	if c.has_meta("bag_item"):
+		return c.get_meta("bag_item")
+	if c.has_meta("doll_item"):
+		return c.get_meta("doll_item")
+	return {}
+
+
+func pad_focus(c: Control) -> void:
+	pad_chosen = c
+	_pad_card()
+
+
+func _pad_card() -> void:
+	var item := _pad_item(pad_chosen)
+	if pad_card == null:
+		if item.is_empty():
+			return
+		pad_card = PanelContainer.new()
+		pad_card.top_level = true  # not laid out by the window
+		pad_card.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		pad_card.custom_minimum_size = Vector2(300, 0)
+		pad_card_text = Label.new()
+		pad_card_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		pad_card_text.custom_minimum_size = Vector2(290, 0)
+		pad_card.add_child(pad_card_text)
+		add_child(pad_card)
+	pad_card.visible = visible and not item.is_empty() and bool(main.get("pad_used"))
+	if not pad_card.visible:
+		return
+	var text := String(main.call("item_text", item))
+	if pad_comparing and pad_chosen.has_meta("bag_item"):
+		var equipped: Dictionary = main.get("equipped")
+		for slot: int in (main.call("_slots_for", item) as Array):
+			var worn: Dictionary = equipped.get(slot, {})
+			if not worn.is_empty():
+				text += "\n\n-- %s --\n%s" % [_word("Equipped"), String(main.call("item_text", worn))]
+	pad_card_text.text = text
+	pad_card.reset_size()
+	pad_card.global_position = get_global_rect().position - Vector2(pad_card.size.x + 10.0, 0.0)
+
+
+func pad_accept(c: Control) -> void:
+	if c.has_meta("bag_item"):
+		var item: Dictionary = c.get_meta("bag_item")
+		if not main.call("socket_into", item):
+			main.call("equip", item)
+	elif c.has_meta("doll_item"):
+		main.call("unequip", int(c.get_meta("slot")))
+	else:
+		return
+	changed.emit()
+	refresh()
+
+
+func pad_compare(_c: Control) -> void:
+	pad_comparing = not pad_comparing
+	_pad_card()
+
+
+func pad_drop(c: Control) -> void:
+	var item := _pad_item(c)
+	if item.is_empty():
+		return
+	var slot := int(c.get_meta("slot")) if c.has_meta("doll_item") else -1
+	var drop := func() -> void:
+		if slot >= 0:
+			main.call("unequip", slot)
+			if not (((main.get("equipped") as Dictionary).get(slot, {})) as Dictionary).is_empty():
+				return  # no room in the backpack: it stays worn
+		main.call("drop_carried", item)
+		changed.emit()
+		refresh()
+	var menus: Object = main.get("menus")
+	var question := "%s: %s?" % [_word("Drop"), String(main.call("_item_name", item))]
+	if menus != null:
+		menus.call("confirm", question, drop)
+	else:
+		drop.call()
+
+
+func pad_back() -> bool:
+	if not pad_comparing:
+		return false
+	pad_comparing = false
+	_pad_card()
+	return true
 
 
 ## The item held: its image follows the pointer every frame (over everything, its own layer).

@@ -1411,6 +1411,13 @@ func open_options(from: Control = null) -> void:
 	options.visible = true
 
 
+## The options' page before or after the shown one (the pad's L1 / R1, braki2 194).
+func step_page(by: int) -> void:
+	if options == null or not options.visible:
+		return
+	show_page(PAGES[posmod(PAGES.find(shown_page) + by, PAGES.size())])
+
+
 func start_screen() -> void:
 	close_all()
 	start.visible = true

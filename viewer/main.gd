@@ -18319,7 +18319,7 @@ func _pad_step(delta: float) -> void:
 	var dir := _pad_direction()
 	if dir != Vector2.ZERO:
 		pad_used = true
-	if not pad_used or (menus != null and bool(menus.call("is_open"))):
+	if not pad_used or _screen_open():  # a screen takes the stick (braki2 194)
 		return
 	_set_hovered(pad_locked if _pad_lock_alive() else _pad_target(dir, false))
 	if hovered != null:
@@ -18489,6 +18489,7 @@ func _pad_poll(delta: float) -> void:
 			pad_triggers[t] = down
 			_pad_button(t, down)
 	_pad_hold_step(delta)
+	_pad_menu_step()
 
 
 ## A logical button pressed or let go; true when it was used.
@@ -18501,6 +18502,8 @@ func _pad_button(name: String, pressed: bool) -> bool:
 		return _fast_equip_button(name)
 	if action == "pause" and menus != null:
 		menus.call("toggle_game_menu")
+		return true
+	if _screen_open() and _pad_menu_button(name):  # the screens' own (braki2 194)
 		return true
 	if action == "close_all" and hud != null and hud.visible:
 		var closed := _close_panels()
@@ -18787,6 +18790,315 @@ func _fast_equip_button(name: String) -> bool:
 			fast_equip_index = posmod(fast_equip_index + (1 if name == "down" else -1), fast_equip_items.size())
 			_fast_equip_show()
 	return true
+
+
+## --- Screens by pad (braki2 194). Whatever screen is open (the menus, the side panels, the map, the
+## lore, the confirmation) takes the pad: a cursor (a frame round the chosen control: ours) moves over
+## its buttons, sliders, option lists and the cells a panel marks ("pad_pick" meta: the inventory's)
+## by the left stick and the d-pad. The stick: a radial dead zone of PAD_MENU_DEAD_ZONE (0.3), outside
+## it one of four bands by the larger axis (pad_stick_band); entering a band moves one step at once,
+## staying in it one more each PAD_MENU_REPEAT (200 ms); back in the dead zone it starts again. The
+## d-pad: a step a press, repeated at the same pace while held. The step goes to the nearest control
+## that way (pad_nav_pick: its distance along the way plus twice its distance across). button1 (Cross)
+## accepts (a button pressed, a check box or toggle turned, an option list's next item; a marked cell
+## the panel's pad_accept), button2 (Circle) goes back one level (the panel's pad_back first, then the
+## lore, the map, the side panels, the menus); a slider moves by left / right. l1 / r1 change the
+## screen of the gameplay set (Inventory, Skills, Paragon from level 70, the lore journal: the game's
+## Follower and Party screens are not ours) or the options' page; button3 / button4 call the panel's
+## pad_compare / pad_drop (the inventory: compare, drop). The panel's pad_focus is told of each new
+## choice (the inventory shows the item's card).
+## Ours: the cursor's frame, the order of the screens set from what the engine has, a cell rebuilt
+## under the cursor found again by its place.
+const PAD_MENU_DEAD_ZONE := 0.3
+const PAD_MENU_REPEAT := 0.2
+const PAD_SCREEN_SET := ["inventory", "skills", "paragon", "lore"]
+const PARAGON_LEVEL := 70
+var pad_cursor: Control = null
+var pad_cursor_at := Vector2(-1, -1)  # its centre when chosen (a rebuilt panel's cell found again)
+var pad_cursor_frame: Panel = null
+var pad_cursor_layer: CanvasLayer = null
+var pad_band := Vector2i.ZERO
+var pad_band_next := 0.0
+var pad_dpad_next := 0.0
+
+
+## The stick's band: zero inside the radial dead zone, else the larger axis's way (y down).
+static func pad_stick_band(v: Vector2, dead: float) -> Vector2i:
+	if v.length() < dead:
+		return Vector2i.ZERO
+	if absf(v.x) >= absf(v.y):
+		return Vector2i(1 if v.x > 0.0 else -1, 0)
+	return Vector2i(0, 1 if v.y > 0.0 else -1)
+
+
+## Of `points`, the index of the nearest one from `from` along `way` (its distance along the way plus
+## twice its distance across, those ahead only), -1 when none.
+static func pad_nav_pick(from: Vector2, way: Vector2, points: Array) -> int:
+	var best := -1
+	var best_score := INF
+	var dir := way.normalized()
+	for i in points.size():
+		var d: Vector2 = points[i] - from
+		var along := d.dot(dir)
+		if along <= 1.0:
+			continue
+		var score := along + 2.0 * absf(d.cross(dir))
+		if score < best_score:
+			best_score = score
+			best = i
+	return best
+
+
+## The open screens the cursor goes over (the topmost alone when it is modal).
+func _pad_menu_roots() -> Array:
+	var confirm: Control = menus.get("confirm_dialog") if menus != null else null
+	if confirm != null and confirm.visible:
+		return [confirm]
+	if menus != null and bool(menus.call("is_open")):
+		return [menus]
+	if fast_equip != null and fast_equip.visible:
+		return []
+	var lore: Control = journal.get("lore_dialog") if journal != null else null
+	if lore != null and lore.visible:
+		return [lore]
+	if map_dialog != null and map_dialog.visible:
+		return [map_dialog]
+	var out := []
+	for p: Control in [cube_panel, paragon_panel, artisan_panel, shop_panel, stash_panel, waypoint_panel, follower_panel,
+			attributes_panel, skills_panel, inventory_panel]:
+		if p != null and p.visible:
+			out.append(p)
+	return out
+
+
+## The controls the cursor may choose in `roots`: buttons, sliders and marked cells shown on the screen.
+func _pad_menu_items(roots: Array) -> Array:
+	var out := []
+	var view := get_viewport().get_visible_rect()
+	var walk := func(again: Callable, n: Node) -> void:
+		for child: Node in n.get_children():
+			var c := child as Control
+			if c == null:
+				if child is CanvasLayer or child is Node2D:
+					again.call(again, child)
+				continue
+			if not c.visible:
+				continue
+			var usable: bool = (c is BaseButton and not (c as BaseButton).disabled) \
+					or (c is Range and not (c is ProgressBar) and not (c is ScrollBar)) or c.has_meta("pad_pick")
+			if usable and c.mouse_filter != Control.MOUSE_FILTER_IGNORE and view.intersects(_pad_rect(c)):
+				out.append(c)
+			again.call(again, c)
+	for r: Control in roots:
+		walk.call(walk, r)
+	return out
+
+
+## A control's rectangle on the screen.
+func _pad_rect(c: Control) -> Rect2:
+	var t := c.get_global_transform_with_canvas()
+	return Rect2(t.origin, c.size * t.get_scale())
+
+
+## The panel (one of the roots) a control belongs to.
+func _pad_owner(c: Control) -> Node:
+	var n: Node = c
+	while n != null:
+		if n.has_method("pad_accept"):
+			return n
+		n = n.get_parent()
+	return null
+
+
+func _pad_choose(c: Control) -> void:
+	pad_cursor = c
+	pad_cursor_at = _pad_rect(c).get_center() if c != null else Vector2(-1, -1)
+	if c == null:
+		return
+	var n := c.get_parent()
+	while n != null:  # shown in its scrolled list
+		if n is ScrollContainer:
+			(n as ScrollContainer).ensure_control_visible(c)
+			break
+		n = n.get_parent()
+	var owner_panel := _pad_owner(c)
+	if owner_panel != null and owner_panel.has_method("pad_focus"):
+		owner_panel.call("pad_focus", c)
+
+
+## The cursor each frame: kept on a shown control (else the nearest to where it was, else the first),
+## moved by the stick's bands and the held d-pad, its frame drawn round it.
+func _pad_menu_step() -> void:
+	var stick := Vector2(Input.get_joy_axis(pad_device, JOY_AXIS_LEFT_X), Input.get_joy_axis(pad_device, JOY_AXIS_LEFT_Y))
+	if stick.length() >= PAD_MENU_DEAD_ZONE:
+		pad_used = true
+	var roots: Array = _pad_menu_roots() if pad_used else []
+	if roots.is_empty():
+		pad_cursor = null
+		if pad_cursor_frame != null:
+			pad_cursor_frame.visible = false
+		return
+	var items := _pad_menu_items(roots)
+	if items.is_empty():
+		if pad_cursor_frame != null:
+			pad_cursor_frame.visible = false
+		return
+	if pad_cursor == null or not is_instance_valid(pad_cursor) or not items.has(pad_cursor):
+		var pick: Control = items[0]
+		var best := INF
+		for c: Control in items:
+			var at := _pad_rect(c).get_center()
+			var score := at.distance_to(pad_cursor_at) if pad_cursor_at.x >= 0.0 else at.y * 4.0 + at.x
+			if score < best:
+				best = score
+				pick = c
+		_pad_choose(pick)
+	var now := _now()
+	var band := pad_stick_band(stick, PAD_MENU_DEAD_ZONE)
+	if band != Vector2i.ZERO and (band != pad_band or now >= pad_band_next):
+		pad_band_next = now + PAD_MENU_REPEAT
+		_pad_menu_move(band, items)
+	pad_band = band
+	var held := Vector2i(int(Input.is_joy_button_pressed(pad_device, JOY_BUTTON_DPAD_RIGHT))
+			- int(Input.is_joy_button_pressed(pad_device, JOY_BUTTON_DPAD_LEFT)),
+			int(Input.is_joy_button_pressed(pad_device, JOY_BUTTON_DPAD_DOWN))
+			- int(Input.is_joy_button_pressed(pad_device, JOY_BUTTON_DPAD_UP)))
+	if held != Vector2i.ZERO and now >= pad_dpad_next:
+		pad_dpad_next = now + PAD_MENU_REPEAT
+		_pad_menu_move(held, items)
+	if pad_cursor_frame == null:
+		pad_cursor_layer = CanvasLayer.new()
+		pad_cursor_layer.layer = 120
+		add_child(pad_cursor_layer)
+		pad_cursor_frame = Panel.new()
+		pad_cursor_frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var look := StyleBoxFlat.new()
+		look.bg_color = Color(1.0, 0.85, 0.4, 0.08)
+		look.border_color = Color(1.0, 0.85, 0.4)
+		look.set_border_width_all(2)
+		look.set_corner_radius_all(3)
+		pad_cursor_frame.add_theme_stylebox_override("panel", look)
+		pad_cursor_layer.add_child(pad_cursor_frame)
+	if pad_cursor != null and is_instance_valid(pad_cursor):
+		var r := _pad_rect(pad_cursor).grow(2.0)
+		pad_cursor_frame.position = r.position
+		pad_cursor_frame.size = r.size
+		pad_cursor_frame.visible = true
+
+
+func _pad_menu_move(way: Vector2i, items: Array) -> void:
+	if pad_cursor == null or not is_instance_valid(pad_cursor):
+		return
+	var slider := pad_cursor as Range
+	if slider != null and way.y == 0:  # a slider moves left and right
+		var step := slider.step if slider.step > 0.0 else (slider.max_value - slider.min_value) / 20.0
+		slider.value += step * way.x
+		return
+	var points := []
+	for c: Control in items:
+		points.append(_pad_rect(c).get_center())
+	var i := pad_nav_pick(_pad_rect(pad_cursor).get_center(), Vector2(way), points)
+	if i >= 0:
+		_pad_choose(items[i])
+
+
+## A button pressed while a screen is open; true when used.
+func _pad_menu_button(name: String) -> bool:
+	var roots := _pad_menu_roots()
+	if roots.is_empty():
+		return false
+	var c: Control = pad_cursor if pad_cursor != null and is_instance_valid(pad_cursor) else null
+	var owner_panel: Node = _pad_owner(c) if c != null else null
+	match name:
+		"up", "down", "left", "right":
+			var way := {"up": Vector2i(0, -1), "down": Vector2i(0, 1), "left": Vector2i(-1, 0), "right": Vector2i(1, 0)}
+			pad_dpad_next = _now() + PAD_MENU_REPEAT
+			_pad_menu_move(way[name], _pad_menu_items(roots))
+			return true
+		"button1":
+			if c == null:
+				return true
+			if c.has_meta("pad_pick") and owner_panel != null:
+				owner_panel.call("pad_accept", c)
+			elif c is OptionButton:
+				var ob := c as OptionButton
+				if ob.item_count > 0:
+					var next := (ob.selected + 1) % ob.item_count
+					ob.select(next)
+					ob.item_selected.emit(next)
+			elif c is MenuButton:
+				(c as MenuButton).show_popup()
+			elif c is BaseButton:
+				var b := c as BaseButton
+				if b.toggle_mode:
+					b.button_pressed = not b.button_pressed
+				else:
+					b.pressed.emit()
+			return true
+		"button2":
+			if owner_panel != null and owner_panel.has_method("pad_back") and bool(owner_panel.call("pad_back")):
+				return true
+			var confirm: Control = menus.get("confirm_dialog") if menus != null else null
+			var lore: Control = journal.get("lore_dialog") if journal != null else null
+			if confirm != null and confirm.visible:
+				confirm.visible = false
+			elif lore != null and lore.visible:
+				journal.call("toggle_lore")
+			elif map_dialog != null and map_dialog.visible:
+				toggle_map()
+			elif not _close_panels() and menus != null and bool(menus.call("is_open")):
+				menus.call("toggle_game_menu")
+			return true
+		"button3", "button4":
+			var method := "pad_compare" if name == "button3" else "pad_drop"
+			if c != null and owner_panel != null and owner_panel.has_method(method):
+				owner_panel.call(method, c)
+			return true
+		"l1", "r1":
+			var by := -1 if name == "l1" else 1
+			if menus != null and bool(menus.call("is_open")):
+				menus.call("step_page", by)
+			else:
+				_pad_screen_step(by)
+			return true
+	return false
+
+
+## The gameplay screen set: the open one closes, the next (or previous) one shown opens.
+func _pad_screen_step(by: int) -> void:
+	var lore: Control = journal.get("lore_dialog") if journal != null else null
+	var open := {"inventory": inventory_panel.visible, "skills": skills_panel.visible, "paragon": paragon_panel.visible,
+			"lore": lore != null and lore.visible}
+	var at := -1
+	for i in PAD_SCREEN_SET.size():
+		if bool(open[PAD_SCREEN_SET[i]]):
+			at = i
+			break
+	if at < 0:
+		return  # another screen (a shop, the stash, the map): no set
+	var next := at
+	for k in PAD_SCREEN_SET.size():
+		next = posmod(next + by, PAD_SCREEN_SET.size())
+		if PAD_SCREEN_SET[next] != "paragon" or hero_level >= PARAGON_LEVEL:
+			break
+	if next == at:
+		return
+	_pad_screen_toggle(PAD_SCREEN_SET[at])
+	_pad_screen_toggle(PAD_SCREEN_SET[next])
+	pad_cursor = null
+	pad_cursor_at = Vector2(-1, -1)
+
+
+func _pad_screen_toggle(screen: String) -> void:
+	match screen:
+		"inventory":
+			inventory_panel.call("toggle")
+		"skills":
+			skills_panel.call("toggle")
+		"paragon":
+			paragon_panel.call("toggle")
+		"lore":
+			journal.call("toggle_lore")
 
 
 ## A logical button's name as the pad shows it (ours, braki2 195 draws glyphs).

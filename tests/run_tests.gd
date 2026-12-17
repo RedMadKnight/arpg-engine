@@ -325,6 +325,13 @@ func _pad_checks() -> void:
 			and M.pad_action("r1") == "potion" and M.pad_action("l1") == "lock" and M.pad_action("right") == "portal"
 			and M.pad_action("up") == "fast_equip" and M.pad_action("down") == "map" and M.pad_action("left") == ""
 			and M.pad_action("r3") == "beam", "pad: the default scheme (skills on Cross Square Triangle Circle L2 R2)")
+	check(M.pad_stick_band(Vector2(0.2, 0.2), 0.3) == Vector2i.ZERO and M.pad_stick_band(Vector2(0.5, -0.2), 0.3) == Vector2i(1, 0)
+			and M.pad_stick_band(Vector2(-0.1, -0.9), 0.3) == Vector2i(0, -1) and M.pad_stick_band(Vector2(-0.6, 0.4), 0.3) == Vector2i(-1, 0),
+			"pad menus: a radial dead zone of 0.3, then four bands by the larger axis")
+	var spots := [Vector2(100, 0), Vector2(50, 40), Vector2(0, 100), Vector2(-80, 0)]
+	check(M.pad_nav_pick(Vector2.ZERO, Vector2(1, 0), spots) == 0 and M.pad_nav_pick(Vector2.ZERO, Vector2(0, 1), spots) == 2
+			and M.pad_nav_pick(Vector2.ZERO, Vector2(-1, 0), spots) == 3 and M.pad_nav_pick(Vector2.ZERO, Vector2(0, -1), spots) == -1,
+			"pad menus: the next control that way, its distance along plus twice across")
 
 
 func _smooth_path_checks() -> void:

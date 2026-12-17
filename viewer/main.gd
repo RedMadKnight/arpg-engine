@@ -11148,7 +11148,8 @@ func _populate() -> void:
 			if lead == null:
 				return false
 			var rolled: Array = _elite_roll(g, rng, ElitesLib.RARE, actor)
-			var shared_down := ElitesLib.for_minions(rolled)  # what its minions take from it
+			# what its minions take from it: not its monster file's own affixes (those stay with it)
+			var shared_down := ElitesLib.for_minions(rolled, _monster_spawns(g, actor).get("affixes", []))
 			_foe(lead)
 			var female := (int(monster_specs[lead.get_meta("actor")][4]) & ElitesLib.FLAG_FEMALE) != 0
 			_make_elite(lead, ElitesLib.RARE, rolled, String(elites.call("rare_name", rng, rolled, female)))
@@ -11163,8 +11164,8 @@ func _populate() -> void:
 				var who := String(e["actor"]) if not String(e["actor"]).is_empty() else actor
 				for k in int(rng.randi_range(low, maxi(int(e["max"]), low)) * more_minions):
 					var m: Node3D = one.call(who, lead.position, maxf(float(e["spread_max"]), PACK_HUDDLE))
-					if m != null:
-						_make_elite(m, ElitesLib.MINION, shared_down)
+					if m != null:  # the share, then its own monster file's affixes and random ones
+						_make_elite(m, ElitesLib.MINION, _elite_roll(g, rng, ElitesLib.MINION, who, shared_down))
 			# and the group's rare minion items, each its own count and actor
 			for it: Dictionary in gr["items"]:
 				if int(it["rarity"]) != LevelAreas.RARITY_MINION:
@@ -11178,13 +11179,20 @@ func _populate() -> void:
 				for k in int(rng.randi_range(low, maxi(int(it["max"]), low)) * more_minions):
 					var m: Node3D = one.call(who, lead.position, around)
 					if m != null:
-						_make_elite(m, ElitesLib.MINION, shared_down)
+						_make_elite(m, ElitesLib.MINION, _elite_roll(g, rng, ElitesLib.MINION, who, shared_down))
 			return false
 		if farming and rarity == LevelAreas.RARITY_NORMAL and int(item["group"]) == LevelAreas.GROUP_ACTOR:
 			var more := count * _farming(item, "farming_units") * _farming(pop, "farming_units")
 			count = int(more) + (1 if rng.randf() < more - floorf(more) else 0)
+		var rank := ElitesLib.NORMAL  # a normal monster's, a unique's and a boss's own affixes too
+		if rarity == LevelAreas.RARITY_UNIQUE:
+			rank = ElitesLib.UNIQUE
+		elif rarity == LevelAreas.RARITY_BOSS:
+			rank = ElitesLib.BOSS
 		for k in count:
-			one.call(actor, at, spread)
+			var piece: Node3D = one.call(actor, at, spread)
+			if piece != null:
+				_give_affixes(g, rng, piece, rank, actor)
 		return false
 	var pack := func(at: Vector3, gr: Dictionary, pop: Dictionary) -> void:
 		packs[0] += 1
@@ -11236,16 +11244,42 @@ func _populate() -> void:
 			made[ElitesLib.CHAMPION], made[ElitesLib.RARE]])
 
 
-## An elite's affixes (elites.gd roll) for a monster of `actor`: its monster file's own and
-## disallowed affixes, the monster level's four affix weights (MonsterLevels 0xDC..0xE8). Ours: no
-## monster counts as ranged (the ranged-only affixes never come; the monster's category is not read).
-func _elite_roll(g: Object, rng: RandomNumberGenerator, rank: String, actor: String) -> Array:
+## A monster's affixes (elites.gd roll) for a monster of `actor` and `rank`: `given` (a rare minion's
+## share of its rare's), its monster file's own, random and disallowed affixes, the monster level's
+## four affix weights (MonsterLevels 0xDC..0xE8). Ours: no monster counts as ranged (the ranged-only
+## affixes never come; the monster's category is not read).
+func _elite_roll(g: Object, rng: RandomNumberGenerator, rank: String, actor: String, given := []) -> Array:
 	_monster_levels(g)
 	var level := monster_level()
 	var weights: Array = []
 	for k in 4:
 		weights.append(_level_column(ElitesLib.AFFIX_WEIGHT_COLUMN + k, level))
-	return elites.call("roll", rng, rank, level, weights, _monster_spawns(g, actor), false)
+	return elites.call("roll", rng, rank, level, weights, _monster_spawns(g, actor), false, given)
+
+
+## A population's normal monster, unique or boss (`rank` ElitesLib NORMAL, UNIQUE, BOSS) of `actor`
+## gets its affixes as the game gives every rank (braki2 126): its monster file's own (0x430) and its
+## random affix count's (0x42C; _elite_roll), a unique's and a boss's after its rank's base row
+## (base_row "Unique"); their names, keys and attributes kept as an elite's (_make_elite: Movement_Scalar
+## its speed) and their powers registered. Its rank, life and light are left as they are. Nothing when
+## it has neither affixes nor a base row.
+func _give_affixes(g: Object, rng: RandomNumberGenerator, piece: Node3D, rank: String, actor: String) -> void:
+	var spawns := _monster_spawns(g, actor)
+	var base: Dictionary = elites.call("base_row", rank) if elites != null else {}
+	if base.is_empty() and (spawns.get("affixes", []) as Array).is_empty() and int(spawns.get("random_affixes", 0)) < 1:
+		return
+	var rolled: Array = _elite_roll(g, rng, rank, actor)
+	var rows: Array = rolled.duplicate()
+	if not base.is_empty():
+		rows.push_front(base)
+	var attrs := ElitesLib.attributes_of(g, rows, monster_level(), false)
+	piece.set_meta("affixes", ElitesLib.shown_names(rolled))
+	piece.set_meta("affix_keys", rolled.map(func(a: Dictionary) -> String: return String(a["key"])))
+	piece.set_meta("affix_attributes", attrs)
+	if attrs.has("Movement_Scalar"):
+		piece.set_meta("speed", maxf(0.1, 1.0 + float(attrs["Movement_Scalar"])))
+	if affix_powers != null and not rolled.is_empty():
+		affix_powers.call("register", piece)
 
 
 ## A monster's own packs (elites.gd monster_spawns), by its actor, each item's actor named ("" for

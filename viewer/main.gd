@@ -8599,6 +8599,7 @@ func _kill_xp(piece: Node3D, rank: String) -> int:
 		xp += float(gear.get("xp_flat", 0.0))
 	xp *= 1.0 + float(loot.call("gear_xp_scalar", p)) * float(gear.get("xp_bonus", 0.0))
 	xp *= 1.0 + maxf(float(_difficulty_row().get("xp_bonus", 0.0)), 0.0)
+	xp *= 1.0 + float(gear.get("xp_super", 0.0))  # Experience_Bonus_Percent_Super_Scalar (a shrine's; ours: its own factor)
 	xp *= 1.0 + (float(shrines.call("xp_bonus")) if shrines != null else 0.0)  # Enlightened by its name only (ours)
 	return maxi(1, int(xp))
 

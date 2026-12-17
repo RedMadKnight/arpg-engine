@@ -52,6 +52,11 @@ const TAG_GENERIC_BUFF_ATTRIBUTE := 0xa0100  # power: Generic Buff Attribute n a
 const TAG_GENERIC_BUFF_FORMULA := 0xa0101    # its Formula n at 0xa0101 + 0x10 n
 const GENERIC_BUFFS := 4
 const NO_ATTRIBUTE := -1                     # the attribute tags' default (0xffffffff)
+## Shrine attributes the engine's stat names lack (Switch ids; ours: the closest engine stat):
+## Gold_Find_Uncapped, Magic_Find_Uncapped (the Desecrated Fortune shrine's) and
+## Experience_Bonus_Percent_Super_Scalar (the Desecrated Enlightened shrine's: its own factor, main.gd
+## _kill_xp).
+const SHRINE_STATS := {51: "gold_find", 61: "magic_find", 1326: "xp_super"}
 const SkillsLib := preload("res://viewer/skills.gd")
 const SetBonusesLib := preload("res://viewer/set_bonuses.gd")
 const PowerScriptsLib := preload("res://viewer/power_scripts.gd")
@@ -140,7 +145,7 @@ func _power_of(info: Dictionary) -> String:
 	if handle <= 0 or g == null:
 		return ""
 	var name := String(g.call("sno_name", POWER_GROUP, handle))
-	return "" if name.is_empty() else "Powers\\%s.pow" % name
+	return "" if name.is_empty() else "Power\\%s.pow" % name
 
 
 func _tag(info: Dictionary, tag: int, default: float) -> float:
@@ -185,8 +190,8 @@ func _power_formula(power: String, tag: int) -> float:
 
 ## The attributes a shrine power's tags set: [[attribute, param, value]]; the Shrine Buff pair, else the
 ## Generic Buff pairs. [] when none is set or a set one is invalid (the whole buff cancelled). An
-## attribute tag's value is the attribute's key: its id in the low 12 bits, its parameter above
-## (0xfffff: none; ours: the key's packing as read from the attribute tags).
+## attribute tag's value is the attribute's key: its id in the low 12 bits, its parameter above (0 or
+## 0xfffff: none; ours: the shrine powers' tags hold plain ids).
 func _buff_attributes(power: String) -> Array:
 	var out: Array = []
 	var shrine := _power_tag(power, TAG_SHRINE_BUFF_ATTRIBUTE)
@@ -212,7 +217,7 @@ static func _attribute_key(value: int) -> Array:
 	if id == 0 or id == 0xfff:
 		return []
 	var param := (value >> 12) & 0xfffff
-	return [id, -1 if param == 0xfffff else param]
+	return [id, -1 if param == 0xfffff or param == 0 else param]
 
 
 ## The stats the running data buffs give (stat -> amount), for main.gd gear_stats.
@@ -306,7 +311,7 @@ func use(piece: Node3D) -> bool:
 		for a: Array in attrs:
 			var stat := SetBonusesLib.stat_name({"attribute": int(a[0]), "param": int(a[1])})
 			if stat.is_empty():
-				stat = String(PowerScriptsLib.EXTRA_STATS.get(int(a[0]), ""))
+				stat = String(PowerScriptsLib.EXTRA_STATS.get(int(a[0]), SHRINE_STATS.get(int(a[0]), "")))
 			if not stat.is_empty():
 				gives[stat] = float(gives.get(stat, 0.0)) + float(a[2])
 	buffs[kind] = {"until": _now() + time, "fx": _on_hero(ON_HERO, 0.0), "data": data, "stats": gives}

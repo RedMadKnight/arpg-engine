@@ -17540,6 +17540,13 @@ func _closing_move(power: String) -> StringName:
 	return MOVE_OF_TAG.get(tag, &"walk")
 
 
+## Whether a monster closes in for `power` with no animation of its own (no Animation Tag): only such a
+## move takes its movement style's walk / stop / sprint switching (braki2 222).
+func _closing_plain(power: String) -> bool:
+	var g := _native_game()
+	return g == null or power.is_empty() or int(BrainsLib.power_tag(g, power, TAG_POWER_ANIMATION, -1.0)) <= 0
+
+
 const FOE_SETTLE := 15
 const FOE_SETTLE_BOSS := 40  # how far a boss's den may lie beside its arena (the Spider Queen's, 31 squares)
 ## Each wanderer's walkable area (from its home square); those standing on no walkable ground stay.
@@ -18069,7 +18076,8 @@ func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: f
 		"attack", "ranged":
 			_step_hunter(w, piece, player, delta)
 		"close":  # with its power's Animation Tag (braki2 116)
-			_go_near_hero(w, piece, player, delta, _monster_reach(piece, "", false), _closing_move(String(w.get("power", ""))))
+			_go_near_hero(w, piece, player, delta, _monster_reach(piece, "", false), _closing_move(String(w.get("power", ""))),
+					_closing_plain(String(w.get("power", ""))))
 		"follow":  # on past Follow Start Distance, until within Follow Stop Distance
 			var spec := _power_spec(String(w.get("power", "")))
 			if distance > float(spec["follow_start"]):
@@ -18082,7 +18090,7 @@ func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: f
 		"circle", "strafe":  # each update a goal nearly sideways of the hero (_circle_goal, braki2 192)
 			w["path"] = PackedVector3Array([_circle_goal(w, piece, to_hero)])
 			_play_move(w, piece, player, _brain_move(w, act))
-			_advance(w, piece, player, _foe_speed(w, piece, player, _brain_move(w, act)) * delta)
+			_advance(w, piece, player, _foe_speed(w, piece, player, _brain_move(w, act)) * _style_speed(_movement_style(w, piece)) * delta)
 			if act == "strafe":
 				_turn_to(piece, atan2(to_hero.y, to_hero.x))  # it keeps facing the hero
 		"away", "backpedal", "nearby", "in_front":
@@ -18105,7 +18113,7 @@ func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: f
 						player.play(&"idle", BLEND_TIME)
 				else:
 					_play_move(w, piece, player, gait)
-					_advance(w, piece, player, _foe_speed(w, piece, player, gait) * (1.0 + float(style.get("speed_scalar", 0.0))) * delta)
+					_advance(w, piece, player, _foe_speed(w, piece, player, gait) * _style_speed(style) * delta)
 				if act == "backpedal":
 					_turn_to(piece, atan2(to_hero.y, to_hero.x))  # it keeps facing the hero
 		"summon":
@@ -18157,21 +18165,21 @@ func _stand(w: Dictionary, piece: Node3D, player: AnimationPlayer, to: Vector3) 
 ## A brain's monster goes after the hero on `move` (braki2 116: a run unless told) until within `stop`
 ## (its path found again every half second), then stands turned to it.
 func _go_near_hero(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float, stop: float,
-		move: StringName = &"run") -> void:
+		move: StringName = &"run", plain := true) -> void:
 	var to_hero := walker.position - piece.position
 	if Vector2(to_hero.x, to_hero.y).length() <= stop:
 		_stand(w, piece, player, to_hero)
 		return
-	_chase(w, piece, player, delta, move)
+	_chase(w, piece, player, delta, move, plain)
 
 
 ## Goes after the hero (braki2 116, 192): its path to the hero, or to its flank spot (_flank_goal),
-## found again every half second; on `move` as its movement style turns it (_style_move): a stop stands
-## turned to the hero (its path kept), a walk, run or sprint goes at that rate times 1 + the style's
-## Speed Scalar.
-func _chase(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float, move: StringName) -> void:
+## found again every half second; on `move` as its movement style turns it (_style_move; `plain`: a
+## move started with no animation of its own): a stop stands turned to the hero (its path kept), a walk,
+## run or sprint goes at that rate times the style's speed (_style_speed).
+func _chase(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float, move: StringName, plain := true) -> void:
 	var style := _movement_style(w, piece)
-	var gait := _style_move(w, piece, style, move)
+	var gait := _style_move(w, piece, style, move, plain)
 	w["repath"] = float(w.get("repath", 0.0)) - delta
 	if w["repath"] <= 0.0:
 		w["repath"] = 0.5
@@ -18187,7 +18195,7 @@ func _chase(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float,
 		_face(w, piece, walker.position - piece.position)
 		return
 	_play_move(w, piece, player, gait)
-	_advance(w, piece, player, _foe_speed(w, piece, player, gait) * (1.0 + float(style.get("speed_scalar", 0.0))) * delta)
+	_advance(w, piece, player, _foe_speed(w, piece, player, gait) * _style_speed(style) * delta)
 
 
 ## Monster movement styles (braki2 192): GameBalance MovementStyles rows (d3sno
@@ -18239,7 +18247,8 @@ func _load_movement_styles() -> void:
 				"flank_max": b.decode_float(r + 0x70), "speed_scalar": b.decode_float(r + 0x88)}
 
 
-## A monster's movement style in its current AI state, {} for none.
+## A monster's movement style in its current AI state, {} for none. Not read: a brain entry's own style
+## (it replaces the current one when the entry wins).
 func _movement_style(w: Dictionary, piece: Node3D) -> Dictionary:
 	_load_movement_styles()
 	if movement_styles.is_empty():
@@ -18258,38 +18267,65 @@ func _movement_style(w: Dictionary, piece: Node3D) -> Dictionary:
 		monster_style_ids[actor] = ids
 	var styles: PackedInt32Array = monster_style_ids[actor]
 	var slot := int(w.get("brain_slot", BrainsLib.AGGRESSIVE_SLOT if w.get("hunting", false) else BrainsLib.IDLE_SLOT))
-	if slot < 0 or slot >= styles.size():
-		return {}
-	return movement_styles.get(styles[slot], {})
+	# a state whose style is none takes the idle state's; that none too: the style it had (braki2 222)
+	var id: int = styles[slot] if slot >= 0 and slot < styles.size() else -1
+	if not movement_styles.has(id) and styles.size() > BrainsLib.IDLE_SLOT:
+		id = styles[BrainsLib.IDLE_SLOT]
+	if movement_styles.has(id):
+		w["style_kept"] = movement_styles[id]
+	var kept: Dictionary = w.get("style_kept", {})
+	return kept
 
 
-## How a monster under `style` goes on a run (`move` &"run"; any other move stays): its Sprint flag
-## always sprints; SprintRunRandom sprints or runs, chosen once per monster at random; a SwitchChance of
-## 0 always walks; else it runs RunTimer + random × RunDeltaTimer seconds, then, when the style walks
-## (WalkSwitch) or stops (StopSwitch) and a roll is at most SwitchChance, walks or stands (&"stop")
-## Stop/WalkTimer + random × its Delta seconds, then runs again (a failed roll: another run period).
-func _style_move(w: Dictionary, piece: Node3D, style: Dictionary, move: StringName) -> StringName:
-	if move != &"run" or style.is_empty():
+## How a monster under `style` goes on `move` (braki2 192, 222). A run started with no animation of its
+## own (`plain`) when the style has WalkSwitch, StopSwitch or Sprint: WalkSwitch with a SwitchChance
+## below STYLE_EPSILON always walks; else Sprint always sprints; else it runs RunTimer + random ×
+## RunDeltaTimer seconds, then walks (WalkSwitch) or stands (&"stop", StopSwitch) Stop/WalkTimer + random
+## × its Delta seconds; in the first STYLE_ROLL_WINDOW seconds of that period every update rolls, and a
+## roll above SwitchChance ends it (a new run period). Then for any run, walk or sprint (not a stop)
+## SprintRunRandom: a roll kept per monster, above SwitchChance a run, else a sprint. Not read: WalkBlock /
+## StopBlock, Accel. Circling and strafing keep their own move (ours).
+const STYLE_EPSILON := 0.000001
+const STYLE_ROLL_WINDOW := 0.25
+func _style_move(w: Dictionary, piece: Node3D, style: Dictionary, move: StringName, plain := true) -> StringName:
+	if style.is_empty() or not (move in [&"run", &"walk", &"sprint"]):
 		return move
-	if bool(style["sprint"]):
-		return &"sprint"
-	if bool(style["sprint_run_random"]):
-		if not piece.has_meta("sprints"):
-			piece.set_meta("sprints", randf() < 0.5)
-		return &"sprint" if bool(piece.get_meta("sprints")) else &"run"
-	if float(style["switch_chance"]) <= 0.0:
-		return &"walk"
-	var now := _now()
-	if now >= float(w.get("style_until", -INF)):
-		var other: StringName = &"stop" if bool(style["stop_switch"]) else (&"walk" if bool(style["walk_switch"]) else &"run")
-		if StringName(w.get("style_phase", &"run")) == &"run" and w.has("style_until") and other != &"run" \
-				and randf() <= float(style["switch_chance"]):
-			w["style_phase"] = other
-			w["style_until"] = now + float(style["stop_timer"]) + randf() * float(style["stop_delta"])
+	var gait := move
+	var walks := bool(style["walk_switch"])
+	var stops := bool(style["stop_switch"])
+	var chance := float(style["switch_chance"])
+	if plain and move == &"run" and (walks or stops or bool(style["sprint"])):
+		if walks and chance < STYLE_EPSILON:
+			gait = &"walk"
+		elif bool(style["sprint"]):
+			gait = &"sprint"
 		else:
-			w["style_phase"] = &"run"
-			w["style_until"] = now + float(style["run_timer"]) + randf() * float(style["run_delta"])
-	return StringName(w["style_phase"])
+			var now := _now()
+			var phase := StringName(w.get("style_phase", &"run"))
+			if now >= float(w.get("style_until", -INF)):
+				if phase == &"run" and w.has("style_until"):
+					phase = &"stop" if stops else &"walk"
+					w["style_since"] = now
+					w["style_until"] = now + float(style["stop_timer"]) + randf() * float(style["stop_delta"])
+				else:
+					phase = &"run"
+					w["style_until"] = now + float(style["run_timer"]) + randf() * float(style["run_delta"])
+			if phase != &"run" and now - float(w.get("style_since", now)) < STYLE_ROLL_WINDOW and randf() > chance:
+				phase = &"run"
+				w["style_until"] = now + float(style["run_timer"]) + randf() * float(style["run_delta"])
+			w["style_phase"] = phase
+			gait = phase
+	if bool(style["sprint_run_random"]) and gait != &"stop":
+		if not piece.has_meta("sprints"):
+			piece.set_meta("sprints", randf() <= chance)
+		gait = &"sprint" if bool(piece.get_meta("sprints")) else &"run"
+	return gait
+
+
+## A style's speed factor for every styled move (braki2 222): 1 + Speed Scalar when above STYLE_EPSILON.
+func _style_speed(style: Dictionary) -> float:
+	var scalar := float(style.get("speed_scalar", 0.0))
+	return 1.0 + scalar if scalar > STYLE_EPSILON else 1.0
 
 
 ## Where a monster under `style` heads for `goal` (braki2 192, 221): with the Flank flag the vector from

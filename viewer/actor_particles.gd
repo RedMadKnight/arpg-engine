@@ -2,7 +2,9 @@
 ## an orb's light; main.gd _particle_node): its actor shown as the particles that live at once: the spawn
 ## rate times a particle's life, 1 to MAX_COPIES (ours: the game sends out each one). Each copy is a
 ## particle of its own age, a particle's life apart: its opacity is the particle alpha curve at that age
-## times the system's alpha, and its glow materials' wipes move with that age (viewer/glow.gdshader).
+## times the system's alpha, and its glow materials' wipes move with that age (viewer/glow.gdshader): every
+## part main.gd _glow_materials drew (a shape of light's or a projectile's, an effect shader map's FX part),
+## whatever its blend.
 ## At each birth a copy draws, as d3sno says a particle does (70_particles.md PA10): its own r for its
 ## curves, its place in the emitter's shape (a ring in the radius range with a height in the height range,
 ## a sphere, a box between two corners) and moves by its position curves over its age. So the copies of
@@ -57,7 +59,7 @@ func _ready() -> void:
 			if mi.mesh != null:
 				for s in mi.mesh.get_surface_count():
 					var m := mi.get_surface_override_material(s) as ShaderMaterial
-					if m != null and m.shader == GLOW:
+					if m != null and (m.shader == GLOW or m.has_meta("glow")):  # main.gd _glow_materials, any blend
 						own.append(m)
 		materials.append(own)
 		births.append([INF, 0.5, Vector3.ZERO])

@@ -235,7 +235,7 @@ func drop(node: Node3D, velocity := Vector3.ZERO, spin := Vector3.ZERO, low := 0
 ## joint space), cone, twist_low, twist_high, hinge_low, hinge_high (radians), friction, strength}.
 func drop_bones(sk: Skeleton3D, parts: Array, low := 0.25, landed := Callable(), mat := {}, joints := []) -> void:
 	var to_game := to_game_of(sk)
-	var group := {"sk": sk, "bodies": [], "by_bone": {}, "joints": [], "to_game": to_game,
+	var group := {"sk": sk, "bodies": [], "by_bone": {}, "joints": [], "to_game": to_game, "left": GROUP_MOST,
 			"iterations": int((mat if not mat.is_empty() else material({}))["iterations"])}
 	parts.sort_custom(func(x: Dictionary, y: Dictionary) -> bool:
 		return _depth(sk, int(x["bone"])) < _depth(sk, int(y["bone"])))
@@ -374,6 +374,7 @@ func _physics_process(delta: float) -> void:
 				_step(b, dt)
 		for g: Dictionary in jointed:
 			_solve(g, dt)
+	_still_groups(delta)
 	var groups := {}
 	var keep: Array = []
 	for b: Dictionary in bodies:
@@ -392,6 +393,32 @@ func _physics_process(delta: float) -> void:
 	bodies = keep
 	jointed = jointed.filter(func(g: Dictionary) -> bool:
 		return is_instance_valid(g["sk"]) and (g["bodies"] as Array).any(func(b: Dictionary) -> bool: return not b.get("done", false)))
+
+
+## A body of bones (a ragdoll) lies still for good once all its bones rest, or GROUP_MOST seconds after
+## it fell whatever they do (ours: its joints kept nudging resting bones awake, and every body that ever
+## fell was solved and written into its skeleton each frame, the game slower with every kill): its
+## bones done, written once more as they lie.
+const GROUP_MOST := 4.0
+func _still_groups(delta: float) -> void:
+	var seen := {}
+	for b: Dictionary in bodies:
+		if not b.has("group") or b.get("done", false):
+			continue
+		var g: Dictionary = b["group"]
+		if not is_instance_valid(g["sk"]):
+			continue
+		var id := (g["sk"] as Object).get_instance_id()
+		if seen.has(id):
+			continue
+		seen[id] = true
+		g["left"] = float(g.get("left", GROUP_MOST)) - delta
+		var still := float(g["left"]) <= 0.0 or (g["bodies"] as Array).all(func(x: Dictionary) -> bool:
+				return x.get("done", false) or x["resting"])
+		if still:
+			for x: Dictionary in g["bodies"]:
+				x["done"] = true
+				x["resting"] = true
 
 
 func _step(b: Dictionary, dt: float) -> void:

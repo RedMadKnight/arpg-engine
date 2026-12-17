@@ -61,6 +61,11 @@ func _ready() -> void:
 					var m := mi.get_surface_override_material(s) as ShaderMaterial
 					if m != null and (m.shader == GLOW or m.has_meta("glow")):  # main.gd _glow_materials, any blend
 						own.append(m)
+						# an edge-alpha glow sphere (edge_alpha_additive_unlit: a fire's g_LightGlow_*) is not
+						# shown: the game draws it (by the reference projects), but ours, without its material's
+						# falloff power, stood as a solid orange ball over the fire (the user's choice: hidden)
+						if int(m.get_shader_parameter("edge_mode")) == 1:
+							mi.visible = false
 		materials.append(own)
 		births.append([INF, 0.5, Vector3.ZERO])
 		sizes.append((copy as Node3D).scale if copy is Node3D else Vector3.ONE)

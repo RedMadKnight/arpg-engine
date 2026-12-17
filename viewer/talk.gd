@@ -661,7 +661,21 @@ func _aim_portrait(speaker: Node3D, cam: Camera3D = null) -> void:
 	cam.global_position = parent.global_transform * eye
 	cam.look_at(parent.global_transform * aim, up)
 	if view != null:
-		view.render_target_update_mode = SubViewport.UPDATE_ONCE
+		_still_after(view)
+
+
+## A portrait drawn for its first PORTRAIT_LIVE_FRAMES frames (the box laid out, its size known, the
+## pose taken), then kept as it was: a still picture, not a live view (the user's choice).
+const PORTRAIT_LIVE_FRAMES := 4
+var portrait_takes := {}  # view -> the take now (a newer line's take wins)
+func _still_after(view: SubViewport) -> void:
+	var take := int(portrait_takes.get(view, 0)) + 1
+	portrait_takes[view] = take
+	view.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	for _i in PORTRAIT_LIVE_FRAMES:
+		await get_tree().process_frame
+	if is_instance_valid(view) and int(portrait_takes.get(view, 0)) == take:
+		view.render_target_update_mode = SubViewport.UPDATE_DISABLED
 
 
 ## Every other line (not of a conversation chosen in the talk menu) in a strip at the bottom, over the

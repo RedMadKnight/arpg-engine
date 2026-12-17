@@ -1747,15 +1747,34 @@ func _hardpoint_position(g: Object, app: String, hash: int) -> Vector3:
 	return app_hardpoints[app].get(hash, {}).get("position", Vector3.ZERO)
 
 
+## A hardpoint's place and turn in the appearance's model space (by its name hash; 0: the one named
+## "Default"); null when the appearance lacks it, as the game then makes no attachment (the clean-room
+## description's point 9.3 and its addendum). No appearance: the actor's own place.
+const HARDPOINT_DEFAULT := 0x04C5B725
+func _hardpoint_local(g: Object, app: String, hash: int) -> Variant:
+	if app.is_empty():
+		return Transform3D.IDENTITY
+	if hash == 0:
+		hash = HARDPOINT_DEFAULT
+	_hardpoint_position(g, app, hash)  # the appearance's hardpoints read
+	var hp: Dictionary = app_hardpoints[app].get(hash, {})
+	if hp.is_empty():
+		return null
+	return Transform3D(Basis(hp.get("rotation", Quaternion.IDENTITY) as Quaternion), hp.get("position", Vector3.ZERO))
+
+
 ## A stand-in for one of those particles, at its hardpoint's place on the actor (upright; at the
 ## actor's own place when the appearance lacks the hardpoint). `stand_in`: our own stand-in
 ## (StandIns) when the file cannot be drawn, for the world's placed actors only (_particle_node).
 func _attach_stand_in(g: Object, piece: Node3D, app: String, e: Array, stand_in := false) -> Node3D:
-	var scale: float = e[2] if e[2] > 0.0 else 1.0
-	var node := _particle_node(g, String(e[0]), scale, stand_in)
+	var spot: Variant = _hardpoint_local(g, app, int(e[1]))
+	if spot == null:
+		return null
+	# the event's scale is not the system's (point 9.4: only a particle scalar, on curves that take one)
+	var node := _particle_node(g, String(e[0]), 1.0, stand_in)
 	if node == null:
 		return null
-	node.position = _hardpoint_position(g, app, int(e[1]))
+	node.transform = spot
 	piece.add_child(node)
 	if node.get_script() == ParticleSystem:
 		if String(e[0]).get_file().to_lower().contains("lightrays"):  # a passage's rays (g_Portal_*Lightrays)
@@ -2026,10 +2045,13 @@ func effect_at(file: String, at: Vector3, yaw := 0.0, scale := 1.0, quiet := fal
 					and sound.ends_with(".snd") and sfx != null and not quiet:
 				sfx.call("play_at", sound, root.global_position)
 		for e: Array in _standing_particles(info):
-			var node := _particle_node(g, String(e[0]), e[2] if e[2] > 0.0 else 1.0)
+			var spot: Variant = _hardpoint_local(g, app, int(e[1])) if piece != null else Transform3D.IDENTITY
+			if spot == null:
+				continue  # a hardpoint the appearance lacks: no attachment (point 9.3)
+			var node := _particle_node(g, String(e[0]), 1.0)  # the event's scale is not the system's (9.4)
 			if node == null:
 				continue
-			node.position = _hardpoint_position(g, app, int(e[1])) if piece != null else Vector3.ZERO
+			node.transform = spot
 			(piece if piece != null else root).add_child(node)
 			if node.get_script() == ParticleSystem:
 				if piece != null:
@@ -10020,15 +10042,19 @@ func _hardpoint_now(g: Object, piece: Node3D, app: String, hash: int) -> Transfo
 ## Puts `node` on an actor's hardpoint so that it moves with it: on the hardpoint's bone, turned as the
 ## hardpoint is, when it has one (Tempest Rush's glowing staff in the monk's twirling hand), else where
 ## the appearance puts it on the actor.
-func _mount_on_hardpoint(g: Object, piece: Node3D, app: String, hash: int, node: Node3D) -> void:
-	var at := _hardpoint_position(g, app, hash) if not app.is_empty() else Vector3.ZERO
+## False (nothing put on) when the appearance lacks the hardpoint (point 9.3); the caller frees `node`.
+func _mount_on_hardpoint(g: Object, piece: Node3D, app: String, hash: int, node: Node3D) -> bool:
+	var spot: Variant = _hardpoint_local(g, app, hash)
+	if spot == null:
+		return false
+	var at := (spot as Transform3D).origin
 	var hp: Dictionary = app_hardpoints.get(app, {}).get(hash, {})
 	var bone := int(hp.get("bone", -1))
 	var skels := ModelLoader.find_all(piece, "Skeleton3D") if bone >= 0 else []
 	if skels.is_empty() or bone >= (skels[0] as Skeleton3D).get_bone_count():
-		node.position = at
+		node.transform = spot  # where the appearance puts it, turned as it is
 		piece.add_child(node)
-		return
+		return true
 	var skel := skels[0] as Skeleton3D
 	var mount := BoneAttachment3D.new()
 	mount.bone_idx = bone
@@ -10037,6 +10063,7 @@ func _mount_on_hardpoint(g: Object, piece: Node3D, app: String, hash: int, node:
 			* Transform3D(Basis(hp.get("rotation", Quaternion.IDENTITY) as Quaternion), at)
 	mount.add_child(node)
 	node.tree_exited.connect(mount.queue_free, CONNECT_ONE_SHOT)  # gone with what it holds
+	return true
 
 
 func _watch_sprays(g: Object, piece: Node3D, ani: String) -> void:

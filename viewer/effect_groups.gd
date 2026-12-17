@@ -95,7 +95,15 @@ func play_rope(file: String, from: Variant, from_height: float, to: Variant, to_
 	return handle
 
 
+var buff_ends := {}  # a channelled power's buff handle -> how long after its removal it ends
+
+
 func remove(handle: int) -> void:
+	if buff_ends.has(handle):
+		var after := float(buff_ends[handle])
+		buff_ends.erase(handle)
+		get_tree().create_timer(after).timeout.connect(func() -> void: remove(handle))
+		return
 	for sub: int in nested.get(handle, []):
 		remove(sub)
 	nested.erase(handle)
@@ -220,12 +228,14 @@ func _item(g: Object, handle: int, item: Dictionary, piece: Node3D, app: String,
 		ATTACH_PARTICLE:
 			if file.is_empty():
 				return
-			var scale := float(item.get("scale", 1.0))
-			var node: Node3D = main.call("_particle_node", g, file, scale if scale > 0.0 else 1.0)
+			# the item's scale is not the system's (the clean-room description's point 9.4)
+			var node: Node3D = main.call("_particle_node", g, file, 1.0)
 			if node == null:
 				return
 			if piece != null:
-				main.call("_mount_on_hardpoint", g, piece, app, int(item.get("hardpoint", 0)), node)
+				if not bool(main.call("_mount_on_hardpoint", g, piece, app, int(item.get("hardpoint", 0)), node)):
+					node.free()  # a hardpoint its appearance lacks: no attachment (point 9.3)
+					return
 			else:
 				if main.walker == null or not is_instance_valid(main.walker):
 					node.queue_free()  # the world is being changed: nowhere to put it
@@ -276,11 +286,10 @@ func _item(g: Object, handle: int, item: Dictionary, piece: Node3D, app: String,
 # What is shown, from the power's tags (d3sno cov_tags names): the caster plays its Animation Tag
 # (0x40200); its casting and generic effect groups play on the caster, its Contact Frame effect group
 # and Target Impact effect group on the target CONTACT_TIME later, its buffs' effect groups (Buff 0..31)
-# on the target for BUFF_TIME; its Projectile Actor flies from the caster to the target at
+# on the target for their buff's time (buff_seconds); its Projectile Actor flies from the caster to the target at
 # PROJECTILE_SPEED, and its Explosion and Ground Impact actors show where it lands (or at the contact
 # time when it has none). What the power does (damage, buffs' numbers) is not done: its formulas are
-# not read. The female casting groups are played when the male ones are missing. CONTACT_TIME and
-# BUFF_TIME are ours.
+# not read. The female casting groups are played when the male ones are missing. CONTACT_TIME is ours.
 const TAG_ANIMATION := 0x40200
 const CASTER_GROUPS := [0x40204, 0x40801, 0x40205, 0x40600, 0x40203]
 const CASTER_GROUPS_FEMALE := [0x40851, 0x40854]
@@ -290,7 +299,19 @@ const TAG_PROJECTILE := 0x40100
 const LANDING_ACTORS := [0x40101, 0x40102]
 const BUFF_FIRST := 0x42000           # Buff 0 .. 9 are 0x42000 .. 0x42009, Buff 10 .. 31 0x42010 .. 0x42031
 const CONTACT_TIME := 0.5
-const BUFF_TIME := 8.0
+# A buff's look lasts as its buff (the clean-room description of buffs): its time from its power's Buff
+# Duration Min + a draw of Delta (seconds, formulas; 0 lasts on), a harmful one's else from its longest
+# crowd control or damage-over-time tag; else the game's own default, 15 s. A channelled power's own
+# buffs end with its channel (their caller), 0.1 s after. The scripts' own times (their formulas named in
+# their Lua) are not read: ours.
+const BUFF_DEFAULT := 15.0
+const TAG_BUFF_MIN := 0x513C0
+const TAG_BUFF_DELTA := 0x513D0
+const TAG_CHANNELLED := 0x502D0
+const BUFF_CHANNEL_AFTER := 0.1
+const CC_TIMES := [[0x50C20, 0x50C30], [0x50F60, 0x50F70], [0xA9010, 0xA9020], [0x50C70, 0x50C80],
+		[0x50C90, 0x50CA0], [0xA7221, 0xA7222], [0x50C50, 0x50C60], [0x51410, 0], [0x86000, 0]]
+const SkillsLib := preload("res://viewer/skills.gd")
 const PROJECTILE_SPEED := 60.0
 const PROJECTILE_HEIGHT := 4.0
 var power_tags := {}                  # power file -> {tag: value}
@@ -319,6 +340,29 @@ func power_group(power: String, tag: int) -> String:
 
 func _group_name(g: Object, handle: int) -> String:
 	return String(g.call("sno_name", 14, handle))
+
+
+## How long a buff of `power` lasts (seconds; INF: on until removed).
+func buff_seconds(g: Object, power: String, harmful: bool) -> float:
+	var lo := SkillsLib.value_or(g, power, TAG_BUFF_MIN, -1.0)
+	if lo >= 0.0:
+		var t := lo + randf() * maxf(SkillsLib.value_or(g, power, TAG_BUFF_DELTA, 0.0), 0.0)
+		return INF if t <= 0.0 else maxf(t, 1.0 / 60.0)
+	if harmful:
+		var most := 0.0
+		for pair: Array in CC_TIMES:
+			var t := SkillsLib.value_or(g, power, int(pair[0]), 0.0)
+			if t >= 1.0 / 60.0:
+				var extra := randf() * maxf(SkillsLib.value_or(g, power, int(pair[1]), 0.0), 0.0) if int(pair[1]) != 0 else 0.0
+				most = maxf(most, t + extra)
+		if most > 0.0:
+			return most
+	return BUFF_DEFAULT
+
+
+func _end_buff_later(handle: int, seconds: float) -> void:
+	if handle != 0 and seconds < INF:
+		get_tree().create_timer(seconds).timeout.connect(func() -> void: remove(handle))
 
 
 static func _is_buff_tag(tag: int) -> bool:
@@ -351,9 +395,8 @@ func cast(name: String, caster: Node3D, from: Vector3, target: Node3D, to: Vecto
 		hits = TARGET_GROUPS_FEMALE.filter(func(t: int) -> bool: return tags.has(t))
 	for t: int in tags:
 		if _is_buff_tag(t):
-			var h := play(_group_name(g, tags[t]), target, to)
-			if h != 0:
-				get_tree().create_timer(BUFF_TIME).timeout.connect(func() -> void: remove(h))
+			_end_buff_later(play(_group_name(g, tags[t]), target, to),
+					buff_seconds(g, power, int(tags.get(t + BUFF_HARMFUL, 0)) == 1))
 	var land := func() -> void:
 		var spot: Vector3 = target.position if target != null and is_instance_valid(target) else to
 		for t: int in hits:
@@ -383,8 +426,8 @@ func cast(name: String, caster: Node3D, from: Vector3, target: Node3D, to: Vecto
 
 ## The hero's own power `power` used: its casting effect groups on the hero (the female ones for a
 ## heroine, when the power has them), and its buffs that are not harmful (Buff N Is Harmful, 0x42200 +
-## the buff's offset, not 1) on the hero. Their handles: the caller removes them (a channelled power's
-## when it ends; else after BUFF_TIME, ours).
+## the buff's offset, not 1) on the hero. The handles returned: the caller removes them (a
+## channelled power's when it ends, its buffs BUFF_CHANNEL_AFTER later); others' buffs end by their time.
 const BUFF_HARMFUL := 0x200  # Buff N Is Harmful is Buff N's tag + 0x200
 
 
@@ -401,14 +444,20 @@ func hero_cast(power: String, hero: Node3D, female: bool) -> Array:
 	for t: int in casting:
 		if tags.has(t):
 			out.append(play(_group_name(g, tags[t]), hero, hero.position))
+	var channelled := SkillsLib.value_or(g, power, TAG_CHANNELLED, 0.0) != 0.0
 	for t: int in tags:
 		if _is_buff_tag(t) and int(tags.get(t + BUFF_HARMFUL, 0)) != 1:
-			out.append(play(_group_name(g, tags[t]), hero, hero.position))
+			var h := play(_group_name(g, tags[t]), hero, hero.position)
+			if channelled and h != 0:
+				buff_ends[h] = BUFF_CHANNEL_AFTER
+				out.append(h)
+			else:
+				_end_buff_later(h, buff_seconds(g, power, false))
 	return out.filter(func(h: int) -> bool: return h != 0)
 
 
 ## A foe struck by the hero's power `power`: its contact and target impact effect groups on the foe,
-## and its harmful buffs (Buff N Is Harmful 1) on it for BUFF_TIME.
+## and its harmful buffs (Buff N Is Harmful 1) on it for their buff's time (buff_seconds).
 ## The contact group of stage `stage` (0..) of a combo power on `target`.
 func combo_contact(power: String, stage: int, target: Node3D, female: bool) -> void:
 	var g: Object = main.call("_native_game")
@@ -432,9 +481,7 @@ func hero_contact(power: String, target: Node3D) -> void:
 		play(_group_name(g, tags[t]), target, target.position)
 	for t: int in tags:
 		if _is_buff_tag(t) and int(tags.get(t + BUFF_HARMFUL, 0)) == 1:
-			var h := play(_group_name(g, tags[t]), target, target.position)
-			if h != 0:
-				get_tree().create_timer(BUFF_TIME).timeout.connect(func() -> void: remove(h))
+			_end_buff_later(play(_group_name(g, tags[t]), target, target.position), buff_seconds(g, power, true))
 
 
 ## A system of its own length: told to stop at its end, it plays its outro and goes once its last

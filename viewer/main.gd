@@ -19168,8 +19168,9 @@ func _power_spec(power: String) -> Dictionary:
 ## Weapon Range (0x5039F) the Attack Radius of its basic attack (_basic_attack); R at most 1e-6 is no
 ## limit (INF: used from where it stands; out of sight it still walks at the hero, _step_hunter); else
 ## R + its own radius + the hero's − 0.5, never below 0 (the two cylinders' distance; the hero's
-## radius BODY_RADIUS, ours). Not read: Power_Bonus_Attack_Radius, a taunt's 3.2. The plain attack
-## (`power` "", no power file; a basic attack it has none of): MONSTER_REACH times its size (ours).
+## radius BODY_RADIUS, ours); with no basic attack R is 0, no limit (braki2 225). Not read:
+## Power_Bonus_Attack_Radius, a taunt's 3.2. The plain attack (`power` "", no power file):
+## MONSTER_REACH times its size (ours).
 ## (`_shot`: no longer read; a shot with no radius is unlimited too.)
 func _monster_reach(piece: Node3D, power: String, _shot: bool) -> float:
 	var s := piece.basis.x.length()
@@ -19179,22 +19180,35 @@ func _monster_reach(piece: Node3D, power: String, _shot: bool) -> float:
 	var radius := float(spec["radius"])
 	if bool(spec.get("weapon_range", false)):
 		var basic := _basic_attack(piece)
-		if basic.is_empty() or basic == power:
-			return MONSTER_REACH * maxf(1.0, s)
-		radius = float(_power_spec(basic)["radius"])
+		radius = float(_power_spec(basic)["radius"]) if not basic.is_empty() else 0.0
 	if radius <= 0.000001:
 		return INF
 	return maxf(radius + _monster_times(piece)[7] * s + BODY_RADIUS - 0.5, 0.0)
 
 
-## A monster's basic attack (the power its Uses Weapon Range powers take their radius from): ours, the
-## first blow or shot of its monster file's skill list (the flag marking it there is not traced); ""
-## when it has none.
+## A monster's basic attack (braki2 225; the power its Uses Weapon Range powers take their radius
+## from): of the powers of its monster file's skill list (every entry, whatever its weight or kind), the
+## one whose IsBasicAttack (power general tag 0x50080, default 0) is set; several: the first (the game
+## keeps the better of them, the rule not read: ours); "" when it has none. Kept per actor.
+const TAG_IS_BASIC_ATTACK := 0x50080
+var basic_attacks := {}  # actor -> its basic attack power ("" none)
 func _basic_attack(piece: Node3D) -> String:
-	for k: Dictionary in _monster_skills(piece):
-		if String(k["kind"]) in ["attack", "ranged"]:
-			return String(k["power"])
-	return ""
+	var actor := String(piece.get_meta("actor", ""))
+	if basic_attacks.has(actor):
+		return String(basic_attacks[actor])
+	var g := _native_game()
+	if g == null:
+		return ""
+	var found := ""
+	var mon := String((g.call("actor_info", actor) as Dictionary).get("monster", "")) if not actor.is_empty() and bool(g.call("has", actor)) else ""
+	if not mon.is_empty() and bool(g.call("has", mon)):
+		for k: Dictionary in (g.call("monster_info", mon) as Dictionary).get("skills", []):
+			var power := String(k.get("power", ""))
+			if not power.is_empty() and BrainsLib.power_tag(g, power, TAG_IS_BASIC_ATTACK, 0.0) != 0.0:
+				found = power
+				break
+	basic_attacks[actor] = found
+	return found
 
 
 ## After a monster used its power its brain chooses again at once; a boss (.mon flag 5) may keep

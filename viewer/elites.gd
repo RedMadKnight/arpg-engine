@@ -1,5 +1,6 @@
 ## Elite monsters: champions, rares and the rares' minions, from the game's data, and the ranks the
-## monster files give (Monster flags: bit 0 Is Unique, bit 5 Is Boss, bit 4 Is Female; d3sno's names).
+## monster files give (Monster flags: bit 0 Is Unique, bit 2 Is Elite, bit 5 Is Boss, bit 4 Is Female;
+## d3sno's names).
 ##
 ## From the data (GameBalance, d3sno's row layouts, switch build):
 ## - MonsterAffixes.gam (table type 18, slot 0xE8, 664-byte rows; d3sno cov_gam_row_fields_switch):
@@ -41,6 +42,7 @@ const LEVELS := 99
 const MOST_AFFIXES := 8
 
 const FLAG_UNIQUE := 1
+const FLAG_ELITE := 4
 const FLAG_FEMALE := 16
 const FLAG_BOSS := 32
 
@@ -473,17 +475,30 @@ static func elite_modifiers(g: Object) -> Dictionary:
 	return out
 
 
-## An elite class's Elite Modifiers row for a monster `rank`: the row named after its class (the
-## data's names, lower case): "Normal Normal" a plain monster, "Normal Champion", "Normal Rare",
-## "Normal Minion", "Normal Tough" a unique and a boss, "Player" a hero (`rank` PLAYER_CLASS); {} when
-## none. The other difficulties' rows (Nightmare, Hell, Inferno, X1, Dynamic) are not used.
+## An actor's Elite Modifiers row (braki2 208), by its elite class (the data's names, lower case):
+## a player in a PvP game or a duel (`pvp_player`) "Player"; a champion, a rare, a rare's minion
+## "Normal Champion", "Normal Rare", "Normal Minion"; any other monster whose monster file has Is
+## Elite (`flags` bit 2) "Normal Tough"; else none: an actor of normal rank ("", a hero outside PvP
+## too) "Normal Normal", a unique or a boss without Is Elite no row ({}). {} too when the table lacks
+## the row. Always the "Normal" prefix: the other difficulties' rows (Nightmare, Hell, Inferno, X1,
+## Dynamic) are not used.
 const PLAYER_CLASS := "player"
 const ELITE_MODIFIER_NAMES := {"": "normal normal", CHAMPION: "normal champion", RARE: "normal rare",
-		MINION: "normal minion", UNIQUE: "normal tough", BOSS: "normal tough", PLAYER_CLASS: "player"}
+		MINION: "normal minion", PLAYER_CLASS: "player"}
+const ELITE_MODIFIER_TOUGH := "normal tough"
 
 
-static func elite_modifier(table: Dictionary, rank: String) -> Dictionary:
-	return table.get(String(ELITE_MODIFIER_NAMES.get(rank, "normal normal")), {})
+static func elite_modifier(table: Dictionary, rank: String, flags := 0, pvp_player := false) -> Dictionary:
+	var row := ""
+	if pvp_player:
+		row = String(ELITE_MODIFIER_NAMES[PLAYER_CLASS])
+	elif rank in [CHAMPION, RARE, MINION]:
+		row = String(ELITE_MODIFIER_NAMES[rank])
+	elif flags & FLAG_ELITE:
+		row = ELITE_MODIFIER_TOUGH
+	elif rank.is_empty() or rank == PLAYER_CLASS:
+		row = String(ELITE_MODIFIER_NAMES[""])
+	return table.get(row, {}) if not row.is_empty() else {}
 
 
 ## The rank a monster file gives (its flags): boss, unique or "".

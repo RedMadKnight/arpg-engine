@@ -4314,7 +4314,8 @@ func _skill_buffs_ended() -> void:
 
 
 ## A knockback of `magnitude` on a foe after its elite class's Elite Modifiers row (ElitesLib
-## elite_modifier, by its rank): a roll under its Knockback Resist stops it, else it is cut by its
+## elite_modifier, by its rank and its monster file's Is Elite flag; a unique or a boss without the
+## flag has no row: the full knockback): a roll under its Knockback Resist stops it, else it is cut by its
 ## Knockback ER, and none below its Knockback Min. 0 when resisted. Ours: the magnitude is our
 ## distance (KNOCKBACK), compared with the row's minimum as it is.
 var elite_modifier_rows := {}
@@ -4325,7 +4326,10 @@ func _knockback(piece: Node3D, magnitude: float) -> float:
 	if not elite_modifiers_read:
 		elite_modifiers_read = true
 		elite_modifier_rows = ElitesLib.elite_modifiers(_native_game())
-	var row := ElitesLib.elite_modifier(elite_modifier_rows, _rank(piece))
+	var rank := _rank(piece)  # (reads the monster's file once)
+	var spec: Array = monster_specs.get(String(piece.get_meta("actor", "")), [])
+	var flags := int(spec[4]) if spec.size() > 4 else 0
+	var row := ElitesLib.elite_modifier(elite_modifier_rows, rank, flags)
 	if row.is_empty():
 		return magnitude
 	if randf() < float(row["resist"]):

@@ -242,14 +242,20 @@ func setup(data: Dictionary, tokens: Dictionary, albedo: Array, mask: Array) -> 
 		# mode 2 moves the UV (d3sno PA7): a start offset (or a random one), a speed of base + r x random
 		# extra (r drawn once: here once for the system), wrapped or clamped; a start turn and a turn speed
 		var moving := int(t["mode"]) == 2
+		# each particle draws its own start (where the block says random), speeds and turn speed (the
+		# shader, from its draw and age: the clean-room description's point 8)
 		var start: Vector2 = t["uv_start"]
 		var random_start: Vector2 = t["uv_random_start"]
-		start = Vector2(randf() if random_start.x != 0.0 else start.x, randf() if random_start.y != 0.0 else start.y)
+		var random_at := Vector2(1.0 if random_start.x != 0.0 else 0.0, 1.0 if random_start.y != 0.0 else 0.0)
 		var speed := Vector2.ZERO
+		var extra := Vector2.ZERO
 		var turn := Vector2(float(t["rotation_start"]), 0.0)
+		var turn_extra := 0.0
 		if moving:
-			speed = (t["uv_speed"] as Vector2) + randf() * (t["uv_speed_random"] as Vector2)
-			turn.y = float(t["rotation_speed"]) + randf() * float(t["rotation_speed_random"])
+			speed = t["uv_speed"]
+			extra = t["uv_speed_random"]
+			turn.y = float(t["rotation_speed"])
+			turn_extra = float(t["rotation_speed_random"])
 		var flipbook: bool = t["texture"] == (mask_name if on_mask else albedo_name)
 		if flipbook and int(t["mode"]) == 3:
 			flip = {"start": int(t["start_frame"]), "start_random": int(t["start_frame_random"]),
@@ -267,6 +273,9 @@ func setup(data: Dictionary, tokens: Dictionary, albedo: Array, mask: Array) -> 
 		material.set_shader_parameter(prefix + "scroll_start", start)
 		material.set_shader_parameter(prefix + "scroll_clamp", bool(t["uv_clamp"]))
 		material.set_shader_parameter(prefix + "uv_turn", turn)
+		material.set_shader_parameter(prefix + "scroll_random", extra)
+		material.set_shader_parameter(prefix + "uv_turn_random", turn_extra)
+		material.set_shader_parameter(prefix + "scroll_random_start", random_at)
 		# word 35 bit 3: turned and tiled about the texture's middle, else its corner (PA7)
 		material.set_shader_parameter(prefix + "uv_pivot", 0.5 if bool(t.get("rotate_about_centre", false)) else 0.0)
 	# a weather's sheets (weather.gd's hold_frames) when the block gives no random start: one frame each,
@@ -353,6 +362,25 @@ static func _relative(node: Node3D, ancestor: Node3D) -> Transform3D:
 ## its last particles are gone.
 var stopping := false
 var foliage := false  # pushed by the hero: push_from kept at the camera's target (the hero)
+
+
+## What it was on is gone (a missile struck, an actor removed): the game lets its particle systems go
+## (the clean-room description's point 2), each left where it stands in the world, following nothing, playing
+## its outro; its particles live on. `node` is then freed; anything else under it goes with it.
+static func let_go(node: Node) -> void:
+	if node == null or not is_instance_valid(node):
+		return
+	var keep: Node = node.get_parent()
+	if keep != null:
+		for sys: Node in node.find_children("*", "Node3D", true, false):
+			if sys.has_method("stop_and_free") and not bool(sys.get("still")) and sys.is_inside_tree():
+				var at := (sys as Node3D).global_transform
+				sys.get_parent().remove_child(sys)
+				keep.add_child(sys)
+				(sys as Node3D).global_transform = at
+				sys.set("follow", Callable())
+				sys.call("stop_and_free")
+	node.queue_free()
 
 
 func stop_and_free() -> void:
@@ -458,6 +486,11 @@ func _process(delta: float) -> void:
 	if not live or not is_visible_in_tree() or global_position.distance_to(centre) > reach:
 		idle = IDLE_FRAMES
 		return  # waits as it is (global space, as the camera's target)
+	if is_inside_tree():
+		sim.call("set_frame", global_transform)  # its particles stay in the world as it moves (native)
 	sim.call("step", minf(delta, 0.1))
+	if not stopping and bool(sim.call("finished")):
+		queue_free()  # a finite system at its duration's end: gone with its particles
+		return
 	multimesh.buffer = sim.call("buffer")
 	multimesh.visible_instance_count = sim.call("count")

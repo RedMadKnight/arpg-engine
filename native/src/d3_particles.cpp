@@ -16,6 +16,16 @@ namespace {
 const float TAU = 6.2831853f;
 const uint32_t ATTRACTOR_VEL_WORLD_SPACE = 1u << 30;  // d3sno PA10.3
 const uint32_t RANDOM_LAUNCH_SPIN = 1u << 12;
+// the definition's flags (+0x10), the clean-room description's points 1, 3, 4
+const uint32_t STICK_TO_SYSTEM = 1u << 8;
+const uint32_t DIE_AT_FLIPBOOK_END = 1u << 9;
+const uint32_t DIE_AT_LIFE_END = 1u << 10;
+const uint32_t DIE_OUTSIDE_RADIUS = 1u << 26;
+const uint32_t NO_SPEED_SPAWN_FAST = 1u << 28;
+const uint32_t IGNORE_SYSTEM_TURN = 1u << 29;
+const float FAST = 300.0f;      // game units a second: bit 28's limit
+const float TELEPORT = 60.0f;   // game units in one step: a jump (a skipped wait, a teleport), not a way (ours)
+const float TICK = 1.0f / 60;
 
 // d3sno PA10.1: the distribution turns a uniform u into r (clamped to 0..1).
 float distribute(float u, int distribution) {
@@ -62,7 +72,8 @@ const char *const D3Particles::KEY_NAMES[KEY_COUNT] = {
 	"motion_relative_cartesian_pos", "motion_relative_cartesian_vel", "ext_initial_source_relative_velocity",
 	"ext_initial_world_relative_velocity", "ext_motion_sphere_radial_vel", "motion_cylinder_axis",
 	"ext_motion_cylinder_radial_pos", "ext_motion_sphere_radial_pos", "ext_motion_relative_cartesian_acc",
-	"ext_motion_attractor_vel", "ext_motion_attractor_pos",
+	"ext_motion_attractor_vel", "ext_motion_attractor_pos", "ext_system_speed_spawn_rate",
+	"system_speed_duration_factor",
 };
 
 // d3sno PA10.1: t = x until the loop's end, then it wraps inside [loop start, loop end].
@@ -159,6 +170,12 @@ void D3Particles::setup(const Dictionary &info, const Dictionary &flipbook, int 
 	infinite_ = bool(info.get("infinite", true));
 	const uint32_t flags = uint32_t(int64_t(info.get("flags", 0)));
 	attract_world_ = flags & ATTRACTOR_VEL_WORLD_SPACE;
+	flags_ = flags;
+	bound_radius_ = float(info.get("bounding_radius", 0.0));
+	has_frame_ = false;
+	finite_done_ = false;
+	speed_ = 0;
+	from_[0] = from_[1] = from_[2] = 0;
 	launch_spin_ = flags & RANDOM_LAUNCH_SPIN;
 	{
 		const int kind = int(info.get("kind", 0));
@@ -195,11 +212,53 @@ void D3Particles::draw(float (*r)[3]) {
 	}
 }
 
+// At least a tick, at most the system's duration less a tick (when finite) and 1000 s, in ticks.
 void D3Particles::prepump() {
-	for (float t = 0; t < prepump_; t += 1.0f / 30) {
-		step(1.0f / 30);
+	float most = std::min(prepump_, 1000.0f);
+	if (!infinite_) {
+		most = std::min(most, duration_ - TICK);
+	}
+	most = std::max(most, TICK);
+	for (float t = 0; t < most; t += TICK) {
+		step(TICK);
 	}
 	prepump_ = 0;
+}
+
+void D3Particles::set_frame(const Transform3D &xf) {
+	frame_ = xf;
+	if (!has_frame_) {
+		last_frame_ = xf;
+		has_frame_ = true;
+	}
+}
+
+float D3Particles::part_x(const Part &p) const {
+	return p.life > TICK + 1e-6f ? p.age / p.life : 0.0f;
+}
+
+void D3Particles::pc(int key, const Part &p, float a, float *out) const {
+	const Curve &c = curves_[key];
+	c.sample(a, p.r[key], out);
+	if (!stopped_) {
+		return;
+	}
+	const float f = outro_share();
+	float b[4];
+	c.sample_at(c.loop_end + f * (1.0f - c.loop_end), p.r[key], b);
+	for (int i = 0; i < c.width; i++) {
+		out[i] += (b[i] - out[i]) * f;
+	}
+}
+
+float D3Particles::tail(int key, float fallback) const {
+	const Curve &c = curves_[key];
+	if (c.width == 0 || c.nodes.empty()) {
+		return fallback;
+	}
+	float b;
+	c.sample_at(1.0f, sr_[key], &b);
+	return b;
 }
 
 void D3Particles::set_emitter_triangles(const PackedVector3Array &points) {
@@ -228,7 +287,12 @@ void D3Particles::spawn(float sx, int k, int n) {
 	Part p;
 	draw(p.r);
 	// lifetime (1 tick when absent), at least one tick (PA10.4)
-	p.life = std::max(sys(PARTICLE_DURATION, sx, 1.0f / 60), 1.0f / 60);
+	p.life = std::max(sys(PARTICLE_DURATION, sx, TICK), TICK);
+	if (curves_[SPEED_LIFE].width && speed_ > 0) {  // its value as it is (the reader's x60 taken off)
+		const float k = sys(SPEED_LIFE, sx, 0.0f) / 60.0f;
+		p.life = std::clamp(p.life * (1.0f - speed_ * k * last_dt_), TICK, p.life);
+	}
+	p.seed = rand01();
 	// the emitter's shape (PA10.5): radius and height are ranges (their min and max), the box two corners
 	const float zero[3] = { 0, 0, 0 }, one[3] = { 1, 1, 1 };
 	float r_lo = curves_[EMITTER_RADIUS].scalar(sx, zero, 0.0f);
@@ -297,6 +361,10 @@ void D3Particles::spawn(float sx, int k, int n) {
 		}
 		default: break;  // 1: a point
 	}
+	{  // born along the system's way this frame: at a random share of it from the last frame's origin
+		const float back = 1.0f - rand01();
+		for (int i = 0; i < 3; i++) p.pos[i] += from_[i] * back;
+	}
 	// position curves: their value at birth places it, their change afterwards moves it
 	for (int key : { CART_POS, REL_POS }) {
 		if (curves_[key].width == 3) {
@@ -349,19 +417,72 @@ void D3Particles::step(float dt) {
 		return;  // static decoration: no motion, age or spawning after its first particles
 	}
 	time_ += dt;
+	last_dt_ = dt;
 	if (stopped_) {
 		outro_time_ += dt;
 	}
+	// a finite system ends with all its particles at its duration's end; one in its outro at the outro's
+	// end (the description's point 6)
+	if ((!infinite_ && time_ >= duration_) || (stopped_ && outro_ > 0 && outro_share() >= 1.0f)) {
+		parts_.clear();
+		finite_done_ = true;
+		return;
+	}
+	// the system's move since the last step: the particles stay where they are in the world (their
+	// system-space places moved back by it), unless stuck to it; its speed; the way the new ones are born on
+	speed_ = 0;
+	from_[0] = from_[1] = from_[2] = 0;
+	if (has_frame_) {
+		const Vector3 moved = frame_.origin - last_frame_.origin;
+		const float way = moved.length();
+		if (way < TELEPORT) {
+			speed_ = dt > 0 ? way / dt : 0.0f;
+			const Vector3 back = frame_.affine_inverse().xform(last_frame_.origin);
+			from_[0] = back.x; from_[1] = back.y; from_[2] = back.z;
+		}
+		const bool stick = flags_ & STICK_TO_SYSTEM;
+		Basis turn;  // last space -> this space, for directions
+		Transform3D carry;  // last space -> this space, for places
+		bool any = false;
+		if (!stick && way < TELEPORT) {
+			carry = frame_.affine_inverse() * last_frame_;
+			turn = carry.basis;
+			any = true;
+		} else if (stick && (flags_ & IGNORE_SYSTEM_TURN)) {  // with it, but not turned with it
+			turn = frame_.basis.inverse() * last_frame_.basis;
+			carry = Transform3D(turn, Vector3());
+			any = true;
+		}
+		if (any && !carry.is_equal_approx(Transform3D())) {
+			for (Part &p : parts_) {
+				const Vector3 at = carry.xform(Vector3(p.pos[0], p.pos[1], p.pos[2]));
+				p.pos[0] = at.x; p.pos[1] = at.y; p.pos[2] = at.z;
+				for (float *d : { p.vel, p.dir, p.across }) {
+					const Vector3 w = turn.xform(Vector3(d[0], d[1], d[2]));
+					d[0] = w.x; d[1] = w.y; d[2] = w.z;
+				}
+			}
+		}
+		last_frame_ = frame_;
+	}
 	const float sx = system_x();
+	const float end_frame = float(frames_) - 0.0001f;
 	for (size_t i = 0; i < parts_.size();) {
 		Part &p = parts_[i];
 		p.age += dt;
-		if (p.age >= p.life) {
+		// a particle dies at its life's end only with flag bit 10; else its curves loop on and it lives as
+		// long as its system (the description's point 4); bit 9 at its flipbook's last frame (played once),
+		// bit 26 out of the bounding radius (level, from the system)
+		const bool dies = ((flags_ & DIE_AT_LIFE_END) && p.age >= p.life)
+				|| ((flags_ & DIE_AT_FLIPBOOK_END) && !frame_loop_ && frames_ > 1 && p.frame >= end_frame)
+				|| ((flags_ & DIE_OUTSIDE_RADIUS) && bound_radius_ > 0
+						&& p.pos[0] * p.pos[0] + p.pos[1] * p.pos[1] > bound_radius_ * bound_radius_);
+		if (dies) {
 			p = parts_.back();
 			parts_.pop_back();
 			continue;
 		}
-		const float a = p.age / p.life;
+		const float a = part_x(p);
 		float v[3] = { p.vel[0], p.vel[1], p.vel[2] }, w[3], move[3] = { 0, 0, 0 };
 		for (int key : { CART_VEL, REL_VEL }) {
 			if (curves_[key].width == 3) {
@@ -456,7 +577,12 @@ void D3Particles::step(float dt) {
 	if ((infinite_ || time_ < duration_) && (!stopped_ || outro_share() < 1.0f)) {
 		// spawn rate, and the count as a minimum alive (1 when absent) (PA10.4); in the outro by their
 		// curves' tails (no count kept up once the count curve is absent: ours)
-		carry_ += std::max(sys(SPAWN_RATE, sx, 0.0f), 0.0f) * dt;
+		// in the outro the spawn rate is its tail's, unblended (the count blended); a system's speed adds
+		// its speed spawn rate x speed x dt x dt, not at FAST and over with bit 28 (point 3)
+		carry_ += std::max(stopped_ ? tail(SPAWN_RATE, 0.0f) : sys(SPAWN_RATE, sx, 0.0f), 0.0f) * dt;
+		if (curves_[SPEED_SPAWN].width && speed_ > 0 && !((flags_ & NO_SPEED_SPAWN_FAST) && speed_ >= FAST)) {
+			carry_ += std::max(sys(SPEED_SPAWN, sx, 0.0f), 0.0f) * dt * speed_ * dt;
+		}
 		int n = int(carry_);
 		carry_ -= float(n);
 		const int least = int(sys(SYSTEM_COUNT, sx, stopped_ ? 0.0f : 1.0f));
@@ -477,13 +603,17 @@ PackedFloat32Array D3Particles::buffer() {
 	const float system_alpha = sys(SYSTEM_ALPHA, sx, 1.0f);
 	for (size_t i = 0; i < parts_.size(); i++) {
 		const Part &p = parts_[i];
-		const float a = p.age / p.life;
-		float size = std::max(curves_[SCALE].scalar(a, p.r[SCALE], 1.0f) * p.start * system_scale, 0.001f);
+		const float a = part_x(p);
+		float sc = 1.0f, al = 1.0f, st = 1.0f;
+		if (curves_[SCALE].width) pc(SCALE, p, a, &sc);
+		if (curves_[ALPHA].width) pc(ALPHA, p, a, &al);
+		if (curves_[STRETCH].width) pc(STRETCH, p, a, &st);
+		float size = std::max(sc * p.start * system_scale, 0.001f);
 		float c[4] = { 1, 1, 1, 1 };
 		if (curves_[COLOR].width == 4) {
-			curves_[COLOR].sample(a, p.r[COLOR], c);
+			pc(COLOR, p, a, c);
 		}
-		c[3] = curves_[ALPHA].scalar(a, p.r[ALPHA], 1.0f) * system_alpha;  // the colour's 4th byte is not opacity
+		c[3] = al * system_alpha;  // the colour's 4th byte is not opacity
 		const float *pos = p.pos;
 		const int frame = std::min(int(p.frame), frames_ - 1);
 		// the basis's columns: x, y, z (z along the motion for arrow cards); rows of the 3x4 buffer
@@ -517,7 +647,9 @@ PackedFloat32Array D3Particles::buffer() {
 		d[4] = x[1] * size; d[5] = y[1] * size; d[6] = z[1] * size; d[7] = pos[1];
 		d[8] = x[2] * size; d[9] = y[2] * size; d[10] = z[2] * size; d[11] = pos[2];
 		d[12] = c[0]; d[13] = c[1]; d[14] = c[2]; d[15] = c[3];
-		d[16] = p.roll; d[17] = curves_[STRETCH].scalar(a, p.r[STRETCH], 1.0f); d[18] = float(frame); d[19] = 0;
+		// custom: roll, stretch, the frame with the particle's own draw in its fraction (under 0.45: the
+		// shader rounds it to the frame), its age (its texture's scroll and turn, the description's point 8)
+		d[16] = p.roll; d[17] = st; d[18] = float(frame) + p.seed * 0.45f; d[19] = p.age;
 	}
 	return out;
 }
@@ -552,7 +684,7 @@ void D3Particles::stop() {
 
 // Stopped, its outro played and its last particles gone (or eType 4 to 8, at once).
 bool D3Particles::finished() const {
-	return stopped_ && (parts_.empty() && (outro_share() >= 1.0f || (kind_ >= 4 && kind_ <= 8)));
+	return finite_done_ || (stopped_ && (parts_.empty() && (outro_share() >= 1.0f || (kind_ >= 4 && kind_ <= 8))));
 }
 
 void D3Particles::_bind_methods() {
@@ -564,6 +696,7 @@ void D3Particles::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("buffer"), &D3Particles::buffer);
 	ClassDB::bind_method(D_METHOD("prepump"), &D3Particles::prepump);
 	ClassDB::bind_method(D_METHOD("set_arrow", "on"), &D3Particles::set_arrow);
+	ClassDB::bind_method(D_METHOD("set_frame", "xf"), &D3Particles::set_frame);
 	ClassDB::bind_method(D_METHOD("count"), &D3Particles::count);
 }
 

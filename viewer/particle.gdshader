@@ -34,6 +34,16 @@ uniform vec2 mask_scroll = vec2(0.0);
 uniform vec2 mask_scroll_start = vec2(0.0);
 uniform bool mask_scroll_clamp = false;
 uniform vec2 mask_uv_turn = vec2(0.0);
+// each particle's own scroll and turn (the description's point 8): speeds of base + its draw x these extras, a
+// random start where the block says so (x, y: 1 random), by its age (or the clock, the block's bit 2)
+uniform vec2 scroll_random = vec2(0.0);
+uniform float uv_turn_random = 0.0;
+uniform vec2 scroll_random_start = vec2(0.0);
+uniform bool scroll_client_time = false;
+uniform vec2 mask_scroll_random = vec2(0.0);
+uniform float mask_uv_turn_random = 0.0;
+uniform vec2 mask_scroll_random_start = vec2(0.0);
+uniform bool mask_scroll_client_time = false;
 uniform float alpha_multiplier = 1.0;
 uniform float length_scale = 1.0;  // the cards' height times this (ours: a passage's rays drawn longer)
 uniform float fan_angle = 0.0;     // upright cards: each turned up to this (radians) about the vertical, by its
@@ -61,17 +71,21 @@ varying vec2 mask_uv;
 
 // A texture's UV under its animation block (d3sno PA7): tiled and turned about the pivot (the corner, or
 // the middle with word 35 bit 3), then offset by start + speed x time, wrapped or clamped to 0..1.
-vec2 moved(vec2 uv, vec2 scale, vec2 start, vec2 speed, bool held, vec2 turn, float pivot) {
-	vec2 off = start + speed * TIME;
+vec2 moved(vec2 uv, vec2 scale, vec2 start, vec2 speed, bool held, vec2 turn, float pivot, vec2 extra,
+		float turn_extra, vec2 random_start, bool clock, float seed, float age) {
+	float t = clock ? TIME : age;
+	vec2 s0 = mix(start, fract(vec2(seed * 7.13, seed * 3.71) + vec2(0.17, 0.53)), random_start);
+	vec2 off = s0 + (speed + seed * extra) * t;
 	off = held ? clamp(off, 0.0, 1.0) : fract(off);
-	float a = turn.x + turn.y * TIME;
+	float a = turn.x + (turn.y + seed * turn_extra) * t;
 	vec2 q = (uv - pivot) * scale;
 	q = vec2(cos(a) * q.x - sin(a) * q.y, sin(a) * q.x + cos(a) * q.y) + pivot;
 	return q + off;
 }
 
 void vertex() {
-	// INSTANCE_CUSTOM: roll (radians), stretch (height / width), frame index, unused
+	// INSTANCE_CUSTOM: roll (radians), stretch (height / width), frame index (its fraction x 1/0.45: the
+// particle's own draw), its age (seconds)
 	float size = length(MODEL_MATRIX[0].xyz);
 	vec2 q = VERTEX.xy;
 	q.x *= 1.0 + fan_widen * abs(VERTEX.y) * 2.0;
@@ -135,20 +149,22 @@ void vertex() {
 	VERTEX = (VIEW_MATRIX * vec4(world, 1.0)).xyz;
 	NORMAL = vec3(0.0, 0.0, 1.0);
 	int f = clamp(int(INSTANCE_CUSTOM.z + 0.5), 0, max(frame_count - 1, 0));
+	float seed = clamp((INSTANCE_CUSTOM.z - floor(INSTANCE_CUSTOM.z + 0.5)) / 0.45, 0.0, 1.0);
+	float age = INSTANCE_CUSTOM.w;
 	vec4 rect = frame_count > 0 ? frames[f] : vec4(0.0, 0.0, 1.0, 1.0);
 	vec2 uv = vec2(UV.x, UV.y);
 	if (frames_on_mask) {
-		frame_uv = moved(uv, uv_scale, scroll_start, scroll, scroll_clamp, uv_turn, uv_pivot);
+		frame_uv = moved(uv, uv_scale, scroll_start, scroll, scroll_clamp, uv_turn, uv_pivot, scroll_random, uv_turn_random, scroll_random_start, scroll_client_time, seed, age);
 		mask_uv = rect.xy + uv * rect.zw;
 	} else {
-		frame_uv = frame_count > 1 ? rect.xy + uv * rect.zw : moved(uv, uv_scale, scroll_start, scroll, scroll_clamp, uv_turn, uv_pivot);
+		frame_uv = frame_count > 1 ? rect.xy + uv * rect.zw : moved(uv, uv_scale, scroll_start, scroll, scroll_clamp, uv_turn, uv_pivot, scroll_random, uv_turn_random, scroll_random_start, scroll_client_time, seed, age);
 		if (mask_frame_count > 1) {
 			// its own frames, kept in step with the colour's (the same share of the run)
 			int mf = clamp(f * mask_frame_count / max(frame_count, 1), 0, mask_frame_count - 1);
 			vec4 mrect = mask_frames[mf];
 			mask_uv = mrect.xy + uv * mrect.zw;
 		} else {
-			mask_uv = moved(uv, mask_uv_scale, mask_scroll_start, mask_scroll, mask_scroll_clamp, mask_uv_turn, mask_uv_pivot);  // all of it over the card
+			mask_uv = moved(uv, mask_uv_scale, mask_scroll_start, mask_scroll, mask_scroll_clamp, mask_uv_turn, mask_uv_pivot, mask_scroll_random, mask_uv_turn_random, mask_scroll_random_start, mask_scroll_client_time, seed, age);  // all of it over the card
 		}
 	}
 }

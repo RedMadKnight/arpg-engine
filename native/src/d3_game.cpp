@@ -2257,6 +2257,7 @@ Dictionary D3Game::effect_group_info(const String &name) {
 		}
 		d["delay"] = it.delay_min;
 		d["delay_delta"] = it.delay_delta;
+		d["chance_byte"] = int64_t(e.chance_byte);  // played when a draw of 0..254 is at most this (0: never)
 		items.push_back(d);
 	}
 	out["items"] = items;
@@ -2404,6 +2405,7 @@ Dictionary D3Game::actor_info(const String &name) {
 	for (const d3::ActorEvent &e : links.events) {
 		Dictionary d;
 		d["message"] = e.message;
+		d["chance_byte"] = int64_t(e.chance_byte);  // 0 never, else a random 0..254 <= it
 		d["trigger"] = e.trigger;
 		d["attach"] = e.attach;
 		// the target file by its attach kind: a particle system (1), a light (2), a sound (3), an

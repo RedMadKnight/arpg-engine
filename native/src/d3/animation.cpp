@@ -502,6 +502,7 @@ bool parse_effect_group(const uint8_t *data, size_t size, const std::string &bui
 				it.weight = view.i32(at, "dwWeight");
 				ActorEvent &e = it.event;
 				e.message = view.i32(at + 8, "dwMsgKey");
+				e.chance_byte = uint8_t(view.u32(at + 8 + 8, "chance") & 0xFF);
 				e.trigger = view.i32(at + 12, "eType");
 				e.attach = view.i32(at + 52, "eAttachmentType");
 				e.group = view.i32(at + 56, "snoname group");
@@ -560,6 +561,7 @@ bool parse_actor_links(const uint8_t *data, size_t size, const std::string &buil
 			for (uint64_t at = events.file_offset(); at < events.file_offset() + events.size; at += 192) {
 				ActorEvent e;
 				e.message = view.i32(at, "message_key");
+				e.chance_byte = uint8_t(view.u32(at + 8, "chance") & 0xFF);
 				e.trigger = view.i32(at + 0x4, "trigger_kind");
 				e.attach = view.i32(at + 0x2C, "attach_kind");
 				e.group = view.i32(at + 0x30, "target group");

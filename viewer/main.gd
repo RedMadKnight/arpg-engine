@@ -1695,7 +1695,7 @@ static func _standing_particles(info: Dictionary) -> Array:
 	var out: Array = []
 	for e: Dictionary in info.get("events", []):
 		if int(e["message"]) == MESSAGE_FROM_START and int(e["trigger"]) == 0 and int(e["attach"]) == 1 \
-				and not String(e["file"]).is_empty():
+				and not String(e["file"]).is_empty() and EffectGroupsLib.chance_passes(int(e.get("chance_byte", 255))):
 			out.append([String(e["file"]), int(e["hardpoint"]), float(e["scale"])])
 	return out
 
@@ -6354,7 +6354,7 @@ func _launch_missile(missile: Dictionary, damage: float, kind: String, power: St
 		if m["tween"] != null:
 			(m["tween"] as Tween).kill()
 		if node != null and is_instance_valid(node):
-			node.queue_free()
+			ParticleSystem.let_go(node)  # its trail stays and fades where it was
 		for look: String in ["impact", "explosion"]:
 			if missile.has(look):
 				_power_effect(String(missile[look]), spot)
@@ -20409,7 +20409,7 @@ func _monster_shot(piece: Node3D, power: String, reach := RANGED_REACH) -> void:
 	if walled:
 		var stop := func() -> void:
 			if node != null and is_instance_valid(node):
-				node.queue_free()
+				ParticleSystem.let_go(node)
 			for kind: String in ["explosion", "ground"]:
 				if looks.has(kind):
 					_power_effect(String(looks[kind]), to)
@@ -20426,7 +20426,7 @@ func _monster_shot(piece: Node3D, power: String, reach := RANGED_REACH) -> void:
 	var fly := create_tween()
 	fly.tween_property(node, "position", to, clampf(from.distance_to(to) / PROJECTILE_SPEED, 0.1, 2.0))
 	fly.tween_callback(func() -> void:
-		node.queue_free()
+		ParticleSystem.let_go(node)
 		_monster_lands(piece, reach, power, true))
 
 

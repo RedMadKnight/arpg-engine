@@ -14,6 +14,7 @@
 #include <godot_cpp/variant/dictionary.hpp>
 #include <godot_cpp/variant/packed_float32_array.hpp>
 #include <godot_cpp/variant/packed_vector3_array.hpp>
+#include <godot_cpp/variant/transform3d.hpp>
 
 #include <cstdint>
 #include <random>
@@ -37,6 +38,11 @@ public:
 	// it moves (side or poster of arrow, spiky ball); 2 a frisbee's: its y along that way, its x the level
 	// side across it, its z their cross (flat along its flight); 0 the system's axes.
 	void set_arrow(int mode) { arrow_ = mode; }
+	// Where the system stands now (its node's global transform). Its particles live in the world (the
+	// system's earlier frames carried over: d3sno 70_particles.md, the clean-room description's point 1),
+	// unless the file's flag bit 8 sticks them to it (bit 29: its moves only, not its turns); the new ones
+	// of a frame are born along its way since the last; its speed feeds spawning and shortens lives.
+	void set_frame(const Transform3D &xf);
 	void stop();
 	bool finished() const;
 	void prepump();  // runs the file's prepump time, once (after the emitter is set)
@@ -66,6 +72,7 @@ private:
 		INITIAL_SCALE, SPAWN_RATE, COLOR, ALPHA, SCALE, STRETCH, ANGLE, ANGULAR_VELOCITY, CYL_RADIAL_VEL,
 		CYL_ANGLE_VEL, CART_POS, CART_VEL, CART_ACC, REL_POS, REL_VEL, INIT_SOURCE_VEL, INIT_WORLD_VEL,
 		SPHERE_RADIAL_VEL, CYL_AXIS, CYL_RADIAL_POS, SPHERE_RADIAL_POS, REL_ACC, ATTRACTOR_VEL, ATTRACTOR_POS,
+		SPEED_SPAWN, SPEED_LIFE,
 		KEY_COUNT
 	};
 	struct Part {
@@ -76,6 +83,7 @@ private:
 		float r[KEY_COUNT][3] = {};  // each curve's own draw (three for a vector)
 		float last[KEY_COUNT][3] = {};  // position curves' last value: their change moves it
 		float frame = 0, frame_rate = 0;  // flipbook position and speed (frames per second)
+		float seed = 0;  // its own draw for the texture's scroll and turn (the shader's)
 	};
 	static const char *const KEY_NAMES[KEY_COUNT];
 
@@ -92,7 +100,7 @@ private:
 	std::mt19937 rng_{ 12345 };
 	float sr_[KEY_COUNT][3] = {};  // the system's draws
 	double time_ = 0;
-	float duration_ = 1, carry_ = 0, carry_angle_ = 0;  // carry_angle_: shape 9's start angle this frame
+	float duration_ = 1, carry_ = 0, carry_angle_ = 0, last_dt_ = 0;  // carry_angle_: shape 9's start angle this frame
 	bool infinite_ = true, attract_world_ = false, launch_spin_ = false;
 	bool no_roll_ = false;
 	bool frozen_ = false;
@@ -100,7 +108,16 @@ private:
 	bool stopped_ = false;  // told to stop: the system curves play their outro (PA10.1)
 	float outro_ = 0, outro_time_ = 0;
 	float outro_share() const { return outro_ > 0 ? std::min(outro_time_ / outro_, 1.0f) : 1.0f; }
-	float sys(int key, float sx, float fallback) const;  // a system curve, blended into its outro once stopped  // eType 4, 5 and 7: not stepped once spawned, static decoration (PA10.6)  // eType 6 and 8 cards never roll (d3sno 70_particles.md PA10.3, PA10.6)
+	float sys(int key, float sx, float fallback) const;
+	float tail(int key, float fallback) const;  // a system curve's value at its end (the outro's spawn rate)
+	float part_x(const Part &p) const;  // a particle's curve time: age / life, 0 for a life of a tick or less
+	void pc(int key, const Part &p, float a, float *out) const;  // a particle curve, blended into its outro
+	bool has_frame_ = false, finite_done_ = false;
+	Transform3D frame_, last_frame_;
+	float speed_ = 0;  // the system's speed this frame (game units a second)
+	float from_[3] = {};  // last frame's origin in this frame's system space (new particles along the way)
+	uint32_t flags_ = 0;
+	float bound_radius_ = 0;  // a system curve, blended into its outro once stopped  // eType 4, 5 and 7: not stepped once spawned, static decoration (PA10.6)  // eType 6 and 8 cards never roll (d3sno 70_particles.md PA10.3, PA10.6)
 	int arrow_ = 0;
 	int max_ = 200, emitter_ = 1, walk_ = 0;
 	int frames_ = 1, start_frame_ = 0, start_random_ = 0;

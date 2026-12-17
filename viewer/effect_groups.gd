@@ -12,6 +12,13 @@ extends Node
 ## script removes the group (ActorRemoveComplexEffect: it plays its outro) or its actor goes; one that
 ## ends is told to stop at its duration, plays its outro and goes with its last particles.
 
+const ParticleSystemLib := preload("res://viewer/particle_system.gd")
+
+
+## An event's chance byte: 0 never; else it happens when a random whole 0..254 is at most it (255 always).
+static func chance_passes(byte: int) -> bool:
+	return byte > 0 and randi_range(0, 254) <= byte
+
 const ACTOR_LINGER := 5.0     # an effect actor's longest time (ours, as a power's effect; main.gd effect_release)
 const ATTACH_ACTOR := 0
 const ATTACH_PARTICLE := 1
@@ -64,6 +71,8 @@ func play(name: String, piece: Node3D, at: Vector3, other: Node3D = null, ends :
 	if piece != null:
 		app = String((g.call("actor_info", String(piece.get_meta("actor", ""))) as Dictionary).get("appearance", ""))
 	for item: Dictionary in _picked(info, piece):
+		if not chance_passes(int(item.get("chance_byte", 255))):
+			continue  # its chance byte: 0 never, else a draw of 0..254 at most it (the description's 9.9)
 		var wait := float(item.get("delay", 0.0)) + randf() * float(item.get("delay_delta", 0.0))
 		if wait <= 0.0:
 			_item(g, handle, item, piece, app, at, other, ends)
@@ -376,7 +385,7 @@ func cast(name: String, caster: Node3D, from: Vector3, target: Node3D, to: Vecto
 		t.tween_property(flying, "position", to + lift, time)
 		t.tween_callback(func() -> void:
 			if is_instance_valid(flying):
-				flying.queue_free()
+				ParticleSystemLib.let_go(flying)  # its trail stays and fades where it was
 			land.call())
 	else:
 		get_tree().create_timer(CONTACT_TIME).timeout.connect(land)

@@ -5,7 +5,10 @@
 // the albedo's colour, its alpha times the wipe's alpha; the wipe's UV is the mesh's, tiled by its block's
 // scale and moved by its scroll over the particle's age (actor_particles.gd sets `age`, else the clock),
 // wrapped in U and clamped in V (the wipe's V edges are clear, so past them nothing shows). The sign of
-// the move is d3sno's inferred +; `wipe_sign` keeps it switchable.
+// the move is d3sno's inferred +; `wipe_sign` keeps it switchable. The albedo is tiled and moved by its own
+// scroll the same way (`diffuse_uv`: a fireball's flowing flame). The blend below is the additive one; the
+// viewer makes copies with blend_mix, blend_premul_alpha or blend_sub for other shader maps (main.gd
+// _glow_blend).
 shader_type spatial;
 render_mode unshaded, cull_disabled, depth_draw_never, fog_disabled, blend_add;
 
@@ -14,15 +17,17 @@ uniform sampler2D wipe_tex : filter_linear_mipmap, repeat_disable;  // V clamped
 uniform bool use_wipe = false;
 uniform bool wipe_from_alpha = true;   // the wipe's shape is in its alpha (else in its red)
 uniform vec4 wipe_uv = vec4(1.0, 1.0, 0.0, 0.0);  // xy scale, zw scroll in texture lengths a second
+uniform vec4 diffuse_uv = vec4(1.0, 1.0, 0.0, 0.0);  // the albedo's: xy scale, zw scroll a second
 uniform float age = -1.0;              // the particle's age in seconds; below 0 the clock
 uniform float fade = 1.0;              // the particle's opacity
 uniform float wipe_sign = 1.0;         // the wipe's way along its scroll (d3sno: + inferred)
 
 void fragment() {
-	vec4 t = texture(albedo_tex, UV);
+	float clock = age >= 0.0 ? age : TIME;
+	vec4 t = texture(albedo_tex, UV * diffuse_uv.xy + diffuse_uv.zw * clock);
 	float a = t.a * fade;
 	if (use_wipe) {
-		vec2 at = UV * wipe_uv.xy + wipe_sign * wipe_uv.zw * (age >= 0.0 ? age : TIME);
+		vec2 at = UV * wipe_uv.xy + wipe_sign * wipe_uv.zw * clock;
 		// U wrapped by hand (the sampler clamps both): the unwrapped UV's slopes keep the mip level
 		vec4 w = textureGrad(wipe_tex, vec2(fract(at.x), at.y), dFdx(at), dFdy(at));
 		a *= (at.y < 0.0 || at.y > 1.0) ? 0.0 : (wipe_from_alpha ? w.a : w.r);

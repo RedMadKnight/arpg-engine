@@ -1790,6 +1790,28 @@ static func _effect_shader(shader: String) -> bool:
 
 
 const GLOW_SHADER := preload("res://viewer/glow.gdshader")
+const DIFFUSE_SLOT := 1  # SHADERTEX_DIFFUSE (d3sno f58_enums)
+var glow_shaders := {}  # render blend mode -> the glow shader drawn so
+
+
+## A texture slot's tiling and scroll from a part's "scrolling" (D3Game appearance_info: per slot its
+## scale and its speed per tick): xy scale, zw texture lengths a second.
+static func _slot_uv(scrolls: Dictionary, slot: int) -> Vector4:
+	var sc: Dictionary = scrolls.get(slot, {})
+	var at: Vector2 = sc.get("scale", Vector2.ONE)
+	var speed: Vector2 = sc.get("speed", Vector2.ZERO) * 60.0  # per tick
+	return Vector4(at.x if at.x != 0.0 else 1.0, at.y if at.y != 0.0 else 1.0, speed.x, speed.y)
+
+
+## The glow's render blend for a part's shader map, as ParticleSystem.BLENDS maps the blend token:
+## additive added, alpha (transparent) mixed, pma premultiplied, subtractive taken away. A name with no
+## blend token is added on a shape of light or a projectile (`whole`, as before) and mixed on the FX
+## parts of other actors (ours).
+static func _glow_blend(shader: String, whole: bool) -> String:
+	var token := String(ParticleSystem.blend_tokens(shader)["blend"])
+	if token == "unknown" or token == "distortion":
+		return "blend_add" if whole else "blend_mix"
+	return String(ParticleSystem.BLENDS.get(token, "blend_mix"))
 ## An alpha layer (the second of a LAYER_SLOTS pair) whose colour layer is not in the material is a wipe
 ## across the glow (viewer/glow.gdshader), moved by its scroll. `only_fx`: only the parts whose shader map
 ## is an effect's (_effect_shader); else every part. A part already drawn by a shader of ours (the layered
@@ -1820,15 +1842,25 @@ func _glow_materials(piece: Node3D, only_fx := false) -> void:
 					wipe = _texture_ready(g, String(slots[pair[1]]))
 					if wipe != null:
 						texture_cache[slots[pair[1]]] = wipe
-				var sc: Dictionary = scrolls.get(pair[1], {})
-				var at: Vector2 = sc.get("scale", Vector2.ONE)
-				var speed: Vector2 = sc.get("speed", Vector2.ZERO) * 60.0  # per tick
-				wipe_uv = Vector4(at.x if at.x != 0.0 else 1.0, at.y if at.y != 0.0 else 1.0, speed.x, speed.y)
+				wipe_uv = _slot_uv(scrolls, pair[1])
+		# the diffuse's own tiling and scroll (a fireball's flowing flame, a ring's turning glow)
+		var diffuse_uv := _slot_uv(scrolls, DIFFUSE_SLOT)
+		var tiles: Dictionary = mi.get_meta("tiling", {}) if mi.has_meta("tiling") else {}
+		if not scrolls.has(DIFFUSE_SLOT) and tiles.has(DIFFUSE_SLOT):
+			var t: Vector2 = tiles[DIFFUSE_SLOT]
+			diffuse_uv = Vector4(t.x if t.x != 0.0 else 1.0, t.y if t.y != 0.0 else 1.0, 0.0, 0.0)
+		var blend := _glow_blend(shader_map, not only_fx)
+		if not glow_shaders.has(blend):
+			var variant := Shader.new()
+			variant.code = GLOW_SHADER.code.replace("blend_add;", blend + ";")
+			glow_shaders[blend] = variant
 		for s in mi.mesh.get_surface_count():
 			var m := mi.get_surface_override_material(s)
 			var glow := ShaderMaterial.new()
-			glow.shader = GLOW_SHADER
+			glow.shader = GLOW_SHADER if blend == "blend_add" else glow_shaders[blend]
+			glow.set_meta("glow", true)  # ActorParticles fades it (actor_particles.gd)
 			glow.set_shader_parameter("albedo_tex", (m as StandardMaterial3D).albedo_texture if m is StandardMaterial3D else null)
+			glow.set_shader_parameter("diffuse_uv", diffuse_uv)
 			if wipe != null:
 				glow.set_shader_parameter("use_wipe", true)
 				glow.set_shader_parameter("wipe_tex", wipe)

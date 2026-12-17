@@ -3222,6 +3222,95 @@ func _unlock_skills(from_level: int) -> void:
 				skill_slots[free] = String(s["power"])
 	if g != null:
 		_show_slots(g)
+## The passive skills (braki2 182): four slots, opened at hero levels 10, 20, 30 and 70 (fixed in the
+## game, not in its data); each chosen passive's power runs from its script (power_scripts.gd
+## apply_passives: OnStart once, its buffs without end), in the kit's order.
+const PASSIVE_SLOT_LEVELS := [10, 20, 30, 70]
+var passive_slots := ["", "", "", ""]  # the chosen passives (Power paths), kept in the save ("passives")
+var hero_passive_kit: Array = []  # its class's passive skills (skills.gd passives)
+var passive_kit_of := ""          # the hero (player_choice) hero_passive_kit was read for
+
+
+func passive_kit() -> Array:
+	var g := _native_game()
+	if g != null and passive_kit_of != player_choice:
+		passive_kit_of = player_choice
+		var kit := SkillsLib.kit_for(g, player_choice)
+		hero_passive_kit = SkillsLib.passives(g, kit, _skill_texts(g)) if not kit.is_empty() else []
+	return hero_passive_kit
+
+
+func passive_slot_level(slot: int) -> int:
+	return int(PASSIVE_SLOT_LEVELS[slot]) if slot >= 0 and slot < PASSIVE_SLOT_LEVELS.size() else 0
+
+
+func passive_slot_open(slot: int) -> bool:
+	return slot >= 0 and slot < PASSIVE_SLOT_LEVELS.size() and hero_level >= int(PASSIVE_SLOT_LEVELS[slot])
+
+
+## Passive `power` goes in passive slot `slot` ("" empties it), refused whole (with a status line, false)
+## as the game refuses it: the hero dead, the slot not open, a power not one of the kit's or above the
+## hero's level, the power coming in or going out still on cooldown. One already in another slot
+## moves (the two swap). The power coming in starts its cooldown (its Cooldown Time; ours: the game's
+## swap cost was not checked), then the passives are applied again.
+func assign_passive(slot: int, power: String) -> bool:
+	var g := _native_game()
+	if slot < 0 or slot >= passive_slots.size() or g == null:
+		return false
+	if hero_dead:
+		return false
+	if not passive_slot_open(slot):
+		_status(_word_filled("Required Level {c_white}{s1}{/c}", [PASSIVE_SLOT_LEVELS[slot]]))
+		return false
+	if not power.is_empty():
+		var row := {}
+		for t: Dictionary in passive_kit():
+			if String(t["power"]) == power:
+				row = t
+		if row.is_empty():
+			return false
+		if int(row["unlock_level"]) > hero_level:
+			_status("%s: %s" % [_skill_name(power), _word_filled("Required Level {c_white}{s1}{/c}", [int(row["unlock_level"])])])
+			return false
+	var out_power: String = passive_slots[slot]
+	if out_power == power:
+		return true
+	var now := _now()
+	for p: String in [power, out_power]:
+		if not p.is_empty() and float(skill_ready.get(p, 0.0)) > now:
+			_status("%s: %s" % [_skill_name(p), _word("This skill is not ready.")])
+			return false
+	var was := passive_slots.find(power) if not power.is_empty() else -1
+	if was >= 0:
+		passive_slots[was] = out_power
+	passive_slots[slot] = power
+	if not power.is_empty() and was < 0:
+		var cooldown := SkillsLib.value(g, power, SkillsLib.TAG_COOLDOWN, 1, [])
+		if cooldown > 0.0:
+			skill_ready[power] = now + cooldown
+			skill_cooldown[power] = cooldown
+	if not current_hero.is_empty():
+		current_hero["passives"] = passive_slots.duplicate()
+	_apply_passives()
+	_hero_progress(g, false)
+	return true
+
+
+## The powers applied as passives, in order (power_scripts.gd apply_passives: [power, is item power,
+## value]): the chosen passives in the kit's order (182), then the item powers (185).
+func passive_list() -> Array:
+	var out: Array = []
+	for t: Dictionary in passive_kit():
+		if passive_slots.has(String(t["power"])) and int(t["unlock_level"]) <= hero_level:
+			out.append([String(t["power"]), false, 0.0])
+	return out
+
+
+## Applies the passives again when they changed (`force`: at a revive), for a living hero in a world.
+func _apply_passives(force := false) -> void:
+	if power_scripts == null or hero_dead or walker == null or current_hero.is_empty():
+		return
+	power_scripts.call("apply_passives", passive_list(), force)
 var skill_ready := {}         # power -> the time (s) it can be used again
 var skill_cooldown := {}      # power -> its whole cooldown (s)
 var skill_runes := {}         # power -> its chosen rune (0 .. 4 for A .. E), kept in the save ("skill_runes")
@@ -8171,6 +8260,7 @@ func _hero_progress(g: Object, full: bool) -> void:
 	if g == null:
 		return
 	_read_loot(g)
+	_apply_passives()  # the passives (182) and item powers (185) when they changed: their stats count below
 	if _bonus_game != g:  # the paragon and set tables, the account's paragon and cube files
 		_bonus_game = g
 		paragon.read_game(g)
@@ -9370,6 +9460,12 @@ func _play_hero(hero: Dictionary) -> void:
 	for i in mini(skills.size(), skill_slots.size()):
 		if not String(skills[i]).is_empty() and skill_unlocked(String(skills[i])):
 			_put_skill(i, String(skills[i]))  # a save from before kept no skill twice
+	passive_slots = ["", "", "", ""]  # a hero saved before the passives: none chosen
+	var chosen: Array = hero.get("passives", [])
+	for i in mini(chosen.size(), passive_slots.size()):
+		var p := String(chosen[i])
+		if not p.is_empty() and not passive_slots.has(p):
+			passive_slots[i] = p
 	_show_slots(g)
 	_hero_progress(g, true)
 	dev_window.visible = false
@@ -11612,6 +11708,7 @@ func _save_hero() -> void:
 	current_hero["difficulty"] = difficulty
 	current_hero["skills"] = skill_slots.duplicate()
 	current_hero["skill_runes"] = skill_runes.duplicate()
+	current_hero["passives"] = passive_slots.duplicate()
 	current_hero["waypoints"] = reached_waypoints.duplicate()
 	current_hero["carried"] = carried.map(func(e: Dictionary) -> Dictionary:
 		var out := {"gbid": int(e["item"].get("gbid", 0)), "x": e["x"], "y": e["y"], "tall": e["tall"]}
@@ -17068,6 +17165,7 @@ func _hero_respawns(how := "checkpoint") -> void:
 	if not resource_spec[3]:  # the gained ones (Fury, Wrath) are kept as they were
 		resource = _resource_top()
 	hero_dead = false
+	_apply_passives(true)  # at the revive the passives start again (their buffs ended at the death)
 	var g := _native_game()
 	var rise := _hero_tagged(g, [TAG_RESURRECTION]) if g != null else &""
 	if rise != &"":  # it rises (Resurrection), then stands

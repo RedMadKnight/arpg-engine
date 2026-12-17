@@ -15,7 +15,7 @@
 ## Where each key goes in the record: name, level, flags (female) and class (gbid_class of the class
 ## row) to the digest, with created / played as create_time / last_played_time and the last quest as
 ## last_played_quest; level (and the experience to the next level, when use_game gave a level_xp) to
-## saved_attributes; skills to saved_data.active_skills, save_point to saved_data.save_point, quests to
+## saved_attributes; skills to saved_data.active_skills, passives to saved_data.sno_traits, save_point to saved_data.save_point, quests to
 ## saved_quest (counters to its objective_state) and the digest's quest_history; items to the item list (backpack slot 272, square
 ## y * 10 + x; body slots 288-480), each with a generator of {Items, gbid}. Fields of a record we did
 ## not write (a game's save) are kept as they are.
@@ -189,6 +189,16 @@ static func read(id: String) -> Dictionary:
 		var known := String(skill_names[i]) if i < skill_names.size() else ""
 		skills.append(_path_of(h, known, "Power", "pow"))
 	hero["skills"] = skills
+	# the chosen passives (182): saved_data.sno_traits (the game's own), names from the side file; a hero
+	# saved before them has none (an empty list)
+	var trait_names: Array = side.get("passives", [])
+	var traits: Array = data.get("sno_traits", [])
+	var passives := []
+	for i in maxi(traits.size(), trait_names.size()):
+		var h := int(traits[i]) if i < traits.size() else -1
+		var known := String(trait_names[i]) if i < trait_names.size() else ""
+		passives.append(_path_of(h, known, "Power", "pow"))
+	hero["passives"] = passives
 	if data.has("save_point") or side.has("save_point_world"):
 		var sp: Dictionary = data.get("save_point", {})
 		hero["save_point"] = {"world": _path_of(int(sp.get("sno_world", -1)), String(side.get("save_point_world", "")),
@@ -356,8 +366,9 @@ static func _fill_record(rec: Dictionary, hero: Dictionary) -> Dictionary:
 	var side := {"actor": actor, "world": String(hero.get("world", "")), "started": bool(hero.get("started", false)),
 			"xp": int(hero.get("xp", 0)), "gold": int(hero.get("gold", 0)), "difficulty": int(hero.get("difficulty", 0))}
 	var skills: Array = hero.get("skills", [])
+	var passives: Array = hero.get("passives", [])
 	var save_point: Dictionary = hero.get("save_point", {})
-	if bool(hero.get("started", false)) or not skills.is_empty() or not save_point.is_empty():
+	if bool(hero.get("started", false)) or not skills.is_empty() or not passives.is_empty() or not save_point.is_empty():
 		if not rec.has("saved_data"):
 			rec["saved_data"] = {}
 		var data: Dictionary = rec["saved_data"]
@@ -367,6 +378,8 @@ static func _fill_record(rec: Dictionary, hero: Dictionary) -> Dictionary:
 		for s in skills:
 			active.append({"sno_skill": _handle_of(String(s)), "rune_type": -1})
 		data["active_skills"] = active
+		if hero.has("passives"):  # sno_traits: the four passive slots (-1 an empty one)
+			data["sno_traits"] = passives.map(func(s: Variant) -> int: return _handle_of(String(s)))
 		if not save_point.is_empty():
 			var world := String(save_point.get("world", ""))
 			data["save_point"] = {"sno_world": _handle_of(world), "savepoint_number": int(save_point.get("number", -1)),
@@ -376,6 +389,8 @@ static func _fill_record(rec: Dictionary, hero: Dictionary) -> Dictionary:
 			data["save_point"] = {"sno_world": -1, "savepoint_number": -1,
 					"creates_portal": int(data["save_point"].get("creates_portal", 0))}
 	side["skills"] = skills.map(func(s: Variant) -> String: return String(s))
+	if hero.has("passives"):
+		side["passives"] = passives.map(func(s: Variant) -> String: return String(s))
 	# quests: saved_quest, the digest's history and its last quest
 	if hero.has("quests"):
 		var saved := []

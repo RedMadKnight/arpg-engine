@@ -7,6 +7,9 @@
 ## A rune clicked, once the hero's level has unlocked it, becomes the skill's rune (main.set_skill_rune:
 ## the power's formulas see it, its damage type follows it); clicked again, the skill has none. The
 ## chosen rune is marked and named on the skill's plate.
+## The kit's passive skills (braki2 182) are a category of their own; a chosen one goes in one of the
+## four passive slots (the P1-P4 buttons; on the game's window the four passive buttons below its
+## plates, ours: the file's SelectedPassive plates are not built), as main.assign_passive allows it.
 extends PanelContainer
 
 ## Each class's three own categories, in the order of the kit's category numbers above 2 (the
@@ -21,6 +24,8 @@ const CLASS_CATEGORIES := {
 }
 const BASE_CATEGORIES := ["Primary", "Secondary", "Defensive"]
 const SLOT_NAMES := ["RMB", "1", "2", "3", "4"]
+const PASSIVE_NAMES := ["P1", "P2", "P3", "P4"]
+const PASSIVE_PICK := 5  # picking at or above it: passive slot picking - PASSIVE_PICK is being chosen
 
 var main: Node = null
 var tree: Tree
@@ -28,6 +33,8 @@ var text: RichTextLabel
 var title: Label
 var assign_row: HBoxContainer
 var chosen := ""   # the chosen skill's power
+var chosen_passive := false  # the chosen skill is a passive (it goes to a passive slot, not the bar)
+var passive_buttons: Array = []  # on the game's window: the four passive slots' buttons
 var dialog: Control = null  # the game's skills window (SkillPane.ui), once the game is open
 var picking := -1           # on it: the slot whose skill is being chosen (-1: the plates shown)
 var chooser: Control        # on it: our list and text, over the plates while a slot is chosen
@@ -80,10 +87,22 @@ func _ready() -> void:
 		b.custom_minimum_size = Vector2(96, 46)
 		b.focus_mode = Control.FOCUS_NONE
 		b.pressed.connect(func() -> void:
-			if not chosen.is_empty():
+			if not chosen.is_empty() and not chosen_passive:
 				main.call("assign_skill", i, chosen)
 				refresh())
 		assign_row.add_child(b)
+	var passive_row := HBoxContainer.new()
+	right.add_child(passive_row)
+	for i in PASSIVE_NAMES.size():
+		var b := Button.new()
+		b.text = PASSIVE_NAMES[i]
+		b.custom_minimum_size = Vector2(96, 46)
+		b.focus_mode = Control.FOCUS_NONE
+		b.pressed.connect(func() -> void:
+			if not chosen.is_empty() and chosen_passive:
+				main.call("assign_passive", i, chosen)
+				refresh())
+		passive_row.add_child(b)
 
 
 func toggle() -> void:
@@ -184,10 +203,28 @@ func _use_dialog() -> bool:
 	text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	split.add_child(text)
 	tree.item_activated.connect(func() -> void:
-		if picking >= 0 and not chosen.is_empty():
+		if chosen.is_empty():
+			return
+		if picking >= PASSIVE_PICK and chosen_passive:
+			main.call("assign_passive", picking - PASSIVE_PICK, chosen)
+		elif picking >= 0 and picking < PASSIVE_PICK and not chosen_passive:
 			main.call("assign_skill", picking, chosen)
-			picking = -1
+		else:
+			return
+		picking = -1
+		refresh())
+	# the passive slots: a row of buttons below the list's place (ours: where on the window)
+	var width := (r.size.x - 132.0) / PASSIVE_NAMES.size()
+	for i in PASSIVE_NAMES.size():
+		var b := Button.new()
+		b.focus_mode = Control.FOCUS_NONE
+		b.clip_text = true
+		var slot := PASSIVE_PICK + i
+		b.pressed.connect(func() -> void:
+			picking = slot
 			refresh())
+		dialog.place(b, Rect2(r.position + Vector2(66.0 + i * width, 416.0), Vector2(width - 4.0, 24.0)))
+		passive_buttons.append(b)
 	return true
 
 
@@ -221,6 +258,16 @@ func _refresh_dialog(names: Dictionary) -> void:
 		if rune_label != null and rune >= 0:
 			rune_label.text = _rune_word(power, rune)
 			rune_label.visible = true
+	var chosen_slots: Array = main.get("passive_slots")
+	for i in passive_buttons.size():
+		var b: Button = passive_buttons[i]
+		var power: String = chosen_slots[i] if i < chosen_slots.size() else ""
+		var open := bool(main.call("passive_slot_open", i))
+		b.disabled = not open
+		if open:
+			b.text = "%s: %s" % [PASSIVE_NAMES[i], _passive_name(power)]
+		else:
+			b.text = "%s: %s %d" % [PASSIVE_NAMES[i], _word("Level"), int(main.call("passive_slot_level", i))]
 	chooser.visible = picking >= 0
 
 
@@ -291,8 +338,33 @@ func refresh() -> void:
 					else (Color(0.95, 0.85, 0.5) if r == picked else Color(0.75, 0.7, 0.6)))
 			if r == picked:
 				item.collapsed = false
+	var passive_head := tree.create_item(root)
+	passive_head.set_text(0, _word("Passive Skills"))
+	passive_head.set_custom_color(0, Color(0.94, 0.78, 0.48))
+	passive_head.set_selectable(0, false)
+	var chosen_slots: Array = main.get("passive_slots")
+	for t: Dictionary in main.call("passive_kit"):
+		var item := tree.create_item(passive_head)
+		var at := chosen_slots.find(t["power"])
+		item.set_text(0, "%s  (%s %d)%s" % [t["name"], _word("Level"), int(t["unlock_level"]),
+				"  [%s]" % PASSIVE_NAMES[at] if at >= 0 else ""])
+		item.set_icon(0, main.call("skill_icon", t["power"]))
+		item.set_icon_max_width(0, 32)
+		item.set_metadata(0, {"passive": String(t["power"])})
+		if int(t["unlock_level"]) > level:
+			item.set_custom_color(0, Color(0.45, 0.42, 0.38))
 	if game:
 		_refresh_dialog(names)
+
+
+## A passive's name as the list shows it ("-" an empty slot).
+func _passive_name(power: String) -> String:
+	if power.is_empty():
+		return "-"
+	for t: Dictionary in main.call("passive_kit"):
+		if String(t["power"]) == power:
+			return String(t["name"])
+	return power.get_file().get_basename()
 
 
 func _on_selected() -> void:
@@ -300,6 +372,12 @@ func _on_selected() -> void:
 	if item == null or item.get_metadata(0) == null:
 		return
 	var meta: Variant = item.get_metadata(0)
+	if meta is Dictionary and (meta as Dictionary).has("passive"):  # a passive skill
+		chosen = String(meta["passive"])
+		chosen_passive = true
+		text.text = String(main.call("skill_text", chosen))
+		return
+	chosen_passive = false
 	if meta is Dictionary:  # a rune: chosen for its skill, or put away when it was the chosen one
 		var power := String(meta["power"])
 		var r := int(meta["rune"])

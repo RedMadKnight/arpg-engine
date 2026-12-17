@@ -828,6 +828,7 @@ func _check_heroes(game: RefCounted) -> void:
 	hero["equipped"] = {"1": 333, "3": {"gbid": 444, "affixes": [9], "seed": 42}, "12": 555}
 	hero["attributes"] = {"strength": 2, "vitality": 1}
 	hero["skills"] = ["Actor" + bs + "TA_Box.acr", "", "Power" + bs + "Unknown.pow", "", ""]
+	hero["passives"] = ["Actor" + bs + "TA_Box.acr", "", "", ""]
 	hero["save_point"] = {"world": "Scene" + bs + "TA_Scene.scn", "number": 2}
 	hero["quests"] = [{"quest": "Actor" + bs + "TA_Box.acr", "step": 7}, {"quest": 4242, "step": 1}]
 	hero["played"] = 1700000500
@@ -835,7 +836,7 @@ func _check_heroes(game: RefCounted) -> void:
 
 	var back: Dictionary = HeroesLib.read(id)
 	for key in ["name", "actor", "level", "xp", "gold", "difficulty", "world", "started", "created", "played",
-			"carried", "equipped", "skills", "save_point", "quests", "attributes"]:
+			"carried", "equipped", "skills", "passives", "save_point", "quests", "attributes"]:
 		check(back.get(key) == hero.get(key), "hero %s read back: %s, wrote %s" % [key, str(back.get(key)), str(hero.get(key))])
 
 	# the record itself
@@ -852,6 +853,8 @@ func _check_heroes(game: RefCounted) -> void:
 			"save point as the world's SNO handle: " + str(data.get("save_point")))
 	var active: Array = data.get("active_skills", [])
 	check(active.size() == 5 and active[0]["sno_skill"] == 10 and active[2]["sno_skill"] == -1, "active skills: " + str(active))
+	var traits: Array = Array(data.get("sno_traits", []))
+	check(traits.map(func(v: Variant) -> int: return int(v)) == [10, -1, -1, -1], "passives as sno_traits: " + str(traits))
 	var sq: Array = rec.get("saved_quest", [])
 	check(sq.size() == 2 and sq[0]["sno_quest"] == 10 and sq[0]["current_step_uid"] == 7 and sq[1]["sno_quest"] == 4242,
 			"saved_quest: " + str(sq))
@@ -896,6 +899,7 @@ func _check_heroes(game: RefCounted) -> void:
 	var teo: Array = listed.filter(func(h: Dictionary) -> bool: return h["name"] == "Teo")
 	check(listed.size() == 2 and teo.size() == 1 and teo[0]["level"] == 5 and teo[0]["equipped"] == {"2": 9}
 			and teo[0]["started"] == true, "old hero converted: " + str(teo))
+	check((teo[0].get("passives", []) as Array).is_empty(), "a hero saved before the passives has none")
 	check(FileAccess.file_exists(HERO_TEST_DIR + "/1700000000_0042.json.old")
 			and not FileAccess.file_exists(HERO_TEST_DIR + "/1700000000_0042.json"), "old file kept as .json.old")
 	check(HeroesLib.list().size() == 2, "converted once")

@@ -71,6 +71,21 @@ static func actives(g: Object, kit: String, texts: Dictionary) -> Array:
 	return out
 
 
+## The kit's passive skills (its trait list, braki2 182) in kit order: [{"power", "name", "unlock_level"}];
+## the hidden ones (the entry's hidden flag) left out (ours: what grants them is not read).
+static func passives(g: Object, kit: String, texts: Dictionary) -> Array:
+	var out := []
+	var info: Dictionary = g.call("skill_kit_info", kit)
+	for t: Dictionary in info.get("traits", []):
+		var power := String(t["power"])
+		if power.is_empty() or bool(t.get("hidden", false)):
+			continue
+		var base := power.get_file().get_basename()
+		out.append({"power": power, "name": String(texts.get(label_hash(base + "_name"), base)),
+				"unlock_level": int(t["unlock_level"])})
+	return out
+
+
 static func label_hash(label: String) -> int:
 	return ClassDB.class_call_static("D3Game", "hash33", label)
 

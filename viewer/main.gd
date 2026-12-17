@@ -1334,6 +1334,7 @@ func _show_native_world(name: String) -> void:
 	var first := true
 	var built := 0
 	area_boxes.clear()
+	spawn_circles.clear()
 	hero_area = ""
 	if quests != null:
 		quests.set("area", "")  # (the next one the hero stands in is told to the quests)
@@ -1343,6 +1344,10 @@ func _show_native_world(name: String) -> void:
 	for s: Dictionary in scenes:
 		built += 1
 		_loading_tick(0.45 * built / maxf(scenes.size(), 1.0))
+		var scene_xf := Transform3D(_basis_of(s["rotation"]), s["position"])
+		for c: Vector3 in s.get("no_spawn", []):  # its marker sets' no-spawn circles, moved as the scene
+			var mid := scene_xf * Vector3(c.x, c.y, 0.0)
+			spawn_circles.append(Vector3(mid.x, mid.y, c.z))
 		var piece := _world_piece(g, String(s.get("appearance", "")), [])
 		if piece == null:
 			continue
@@ -1360,7 +1365,8 @@ func _show_native_world(name: String) -> void:
 			first = false
 			var las: Array = s.get("level_areas", [])
 			area_boxes.append([b, String(las[0]) if not las.is_empty() else "", String(s.get("scene", "")),
-					String(s.get("music", "")), String(s.get("ambient", ""))])  # its own music and ambience
+					String(s.get("music", "")), String(s.get("ambient", "")),  # its own music and ambience
+					s.get("level_area_slots", [])])  # its four level areas by slot ("" unset)
 	var placed := 0
 	var no_mesh := 0
 	var others := 0
@@ -2258,6 +2264,7 @@ static func _read_navigation(g: Object, scenes: Array) -> Dictionary:
 			collision.append([xf, phm, phm_cache[phm]])
 	var map := WalkMap.new()
 	map.build(navs)
+	map.mark_spawnable(navs)
 	return {"map": map, "collision": collision, "no_nav": no_nav}
 
 
@@ -10283,7 +10290,8 @@ func _find_waypoints(g: Object, world: String, scenes: Array, marks: Array) -> v
 ## The level area and scene the hero stands in: the placed scene whose bounds hold it (the first, when
 ## bounds overlap). A change is said to the story (objectives 4 and 5) and the scripts (Player Entered
 ## Level Area), a few times a second.
-var area_boxes: Array = []  # [AABB, level area path, scene path] of the world shown
+var area_boxes: Array = []  # [AABB, level area path, scene path, music, ambience, level areas by slot] of the world shown
+var spawn_circles: Array = []  # Vector3(x, y, radius): the world's no-spawn circles (_populate; braki2 129)
 var hero_area := ""
 var hero_scene := ""
 var _area_wait := 0.0
@@ -11048,9 +11056,10 @@ func _make_elite(piece: Node3D, rank: String, rolled: Array, name := "") -> void
 ## level 24), spread around the spot: a champion item is instead one of its monster file's champion
 ## groups by weight (champions sharing their affixes), and ends the group's walk; a rare item is one
 ## rare, followed by one of its monster file's minion groups and the group's rare minion items (those
-## spawn only so); a unique once a world. Ours: only the monster teams' groups; only the ground the
-## hero can reach (the largest walkable area) counted, in a scene's first level area (the squares' own
-## level areas are not read), with no spawn mask beyond the walk flag; the distribution by experience
+## spawn only so); a unique once a world. The squares counted are the spawnable ones (walk bit, no
+## NoSpawn bit, outside the no-spawn circles), each in its own level area (_spawn_scenes; braki2 129).
+## Ours: only the monster teams' groups; only the ground the hero can reach (the largest walkable
+## area) counted; the distribution by experience
 ## density counted as by density; where a pack's members stand; the seed (the hero, the world and its
 ## layout: the same packs each time it is built).
 func _populate() -> void:
@@ -11083,8 +11092,11 @@ func _populate() -> void:
 	if by_area.is_empty():
 		return
 	var squares: Array = []
+	var barred := _spawn_circle_squares()
+	var masked := not walk_map.spawn_slots.is_empty()  # (no navigation flags read: every walkable square)
 	for key: Vector2i in walk_map.component:
-		if walk_map.component[key] == walk_map.largest:
+		if walk_map.component[key] == walk_map.largest and (not masked or walk_map.spawn_slots.has(key)) \
+				and not barred.has(key):
 			squares.append(key)
 	if squares.is_empty():
 		return
@@ -11304,10 +11316,13 @@ static func _farming(d: Dictionary, key: String) -> float:
 	return v if v > 0.0 else 1.0
 
 
-## The ground each placed scene gives its level area's packs: the squares of `squares` (the walkable
-## ground counted) within the scene's bounds, a square in the first scene's whose bounds hold it (as
-## area_at), and the scene's first level area (`only` instead, when given). [{"area", "box",
-## "squares"}]; one scene of all the squares, of `fallback`'s area, when no scene has bounds.
+## The ground each placed scene gives its level areas' packs (braki2 129): the squares of `squares`
+## (the spawnable ground counted) within the scene's bounds, a square in the first scene's whose bounds
+## hold it (as area_at), split by the level area its navigation names (WalkMap spawn_slots: a slot of
+## the scene's four; a slot with no level area gives none; ours: a scene without the slot list, its
+## first level area) or `only`'s, when given. [{"area", "box", "squares", "scene", "slot",
+## "spawnable" (every square of `squares`, the spawn-area test's)}], a scene once per level area; one
+## scene of all the squares, of `fallback`'s area, when no scene has bounds.
 func _spawn_scenes(squares: Array, fallback: String, only := "") -> Array:
 	var walkable := {}
 	for key: Vector2i in squares:
@@ -11316,9 +11331,10 @@ func _spawn_scenes(squares: Array, fallback: String, only := "") -> Array:
 	var out: Array = []
 	for e: Array in area_boxes:
 		var b: AABB = e[0]
+		var slots: Array = e[5] if e.size() > 5 else []
 		var lo := walk_map.cell_of(b.position)
 		var hi := walk_map.cell_of(b.end)
-		var mine: Array = []
+		var mine := {}  # slot -> its squares
 		for y in range(lo.y, hi.y + 1):
 			for x in range(lo.x, hi.x + 1):
 				var key := Vector2i(x, y)
@@ -11327,35 +11343,80 @@ func _spawn_scenes(squares: Array, fallback: String, only := "") -> Array:
 				var c := walk_map.centre_of(key)
 				if c.x >= b.position.x and c.x <= b.end.x and c.y >= b.position.y and c.y <= b.end.y:
 					claimed[key] = true
-					mine.append(key)
-		if not mine.is_empty():
-			out.append({"area": only if not only.is_empty() else String(e[1]).get_file().get_basename(),
-					"box": b, "squares": mine})
+					var slot := int(walk_map.spawn_slots.get(key, 0))
+					if not mine.has(slot):
+						mine[slot] = []
+					mine[slot].append(key)
+		var slot_list: Array = mine.keys()
+		slot_list.sort()
+		for slot: int in slot_list:
+			var area := only
+			if area.is_empty():
+				if slots.is_empty():
+					area = String(e[1]).get_file().get_basename()
+				elif slot < slots.size():
+					area = String(slots[slot]).get_file().get_basename()
+			if area.is_empty():
+				continue
+			out.append({"area": area, "box": b, "squares": mine[slot], "scene": String(e[2]), "slot": slot,
+					"spawnable": walkable})
 	if out.is_empty():
-		out.append({"area": only if not only.is_empty() else fallback, "box": AABB(), "squares": squares})
+		out.append({"area": only if not only.is_empty() else fallback, "box": AABB(), "squares": squares,
+				"scene": "", "slot": 0, "spawnable": walkable})
 	return out
 
 
-## A pack's spot in a scene, as the game picks it: up to SPOT_TRIES tries, each a spawnable square
-## of the scene at random; one whose centre has not SPOT_ROOM of room inside the scene's bounds is an
-## easy out, tried again (SPOT_EASY_OUTS of them at most); else a free walkable square within
-## SPOT_REACH of it (ours: of the walk grid, not one another pack stands on) is the spot.
-## Vector3.INF when none is found.
+## The walk squares inside the world's no-spawn circles (spawn_circles: its scenes' marker sets', its
+## adventures', its gizmo location actors' No Spawn Radius; braki2 129): a square whose centre lies in
+## one. Vector2i -> true.
+func _spawn_circle_squares() -> Dictionary:
+	var out := {}
+	for c: Vector3 in spawn_circles:
+		if c.z <= 0.0:
+			continue
+		var lo := walk_map.cell_of(Vector3(c.x - c.z, c.y - c.z, 0.0))
+		var hi := walk_map.cell_of(Vector3(c.x + c.z, c.y + c.z, 0.0))
+		for y in range(lo.y, hi.y + 1):
+			for x in range(lo.x, hi.x + 1):
+				var key := Vector2i(x, y)
+				var p := walk_map.centre_of(key)
+				if Vector2(p.x - c.x, p.y - c.y).length_squared() <= c.z * c.z:
+					out[key] = true
+	return out
+
+
+## A pack's spot in a scene, as the game picks it (braki2 129): while fewer than SPOT_EASY_OUTS easy
+## outs and fewer than SPOT_TRIES tries are used, a spawnable square of the scene at random; one whose
+## centre has not SPOT_ROOM of room inside the scene's bounds is an easy out (the last one drops the
+## pack); else a try, which needs every square within SPOT_ROOM of it spawnable (the spawn-area test,
+## scene "spawnable"), then a free walkable square within SPOT_REACH of it (ours: of the walk grid,
+## not one another pack stands on) is the spot. Vector3.INF when none is found.
 func _pack_spot(rng: RandomNumberGenerator, scene: Dictionary, used: Dictionary) -> Vector3:
 	var list: Array = scene["squares"]
 	var b: AABB = scene["box"]
 	var bounded := b.size.x > 0.0 and b.size.y > 0.0
 	var reach := maxi(1, ceili(SPOT_REACH / float(walk_map.square)))
+	var room := ceili(SPOT_ROOM / float(walk_map.square))
+	var spawnable: Dictionary = scene.get("spawnable", {})
 	var easy := 0
 	var tries := 0
-	while tries < SPOT_TRIES and not list.is_empty():
-		var at := walk_map.centre_of(list[rng.randi_range(0, list.size() - 1)])
+	while easy < SPOT_EASY_OUTS and tries < SPOT_TRIES and not list.is_empty():
+		var square: Vector2i = list[rng.randi_range(0, list.size() - 1)]
+		var at := walk_map.centre_of(square)
 		if bounded and (at.x - SPOT_ROOM < b.position.x or at.x + SPOT_ROOM > b.end.x
 				or at.y - SPOT_ROOM < b.position.y or at.y + SPOT_ROOM > b.end.y):
-			if easy < SPOT_EASY_OUTS:
-				easy += 1
-				continue
+			easy += 1
+			continue
 		tries += 1
+		var roomy := true
+		for dy in range(-room, room + 1):
+			for dx in range(-room, room + 1):
+				var near := square + Vector2i(dx, dy)
+				if Vector2(dx, dy).length() * walk_map.square <= SPOT_ROOM and not spawnable.is_empty() \
+						and not spawnable.has(near):
+					roomy = false
+		if not roomy:
+			continue
 		var key := walk_map.nearest_walkable(at, reach)
 		if walk_map.is_open(key) and not used.has(key):
 			used[key] = true
@@ -11413,6 +11474,7 @@ func _spawn_item_actor(g: Object, rng: RandomNumberGenerator, item: Dictionary) 
 	return actor if int((g.call("actor_info", actor) as Dictionary).get("type", 0)) == ACTOR_MONSTER else ""
 
 
+const TAG_NO_SPAWN_RADIUS := 0x40000  # actor tag, float: no population within it of the actor (braki2 129)
 ## The world's gizmo location markers (types 50 to 101: locations 0 to 51) made what their scene's level
 ## area spawns there (its gizmo spawns, or another area's it names): each entry of a location takes a
 ## count of its markers between its fewest and most (none when both are 0), each kept by its
@@ -11501,6 +11563,12 @@ func _resolve_gizmo_locations(g: Object, world: String, scenes: Array, marks: Ar
 				a["gizmo_location"] = loc
 				out[i] = a
 				gizmo_spawned += 1
+				if a.has("actor"):  # its No Spawn Radius keeps the population off round it
+					var reach := float((g.call("actor_info", String(a["actor"])).get("tags", {}) as Dictionary)
+							.get(TAG_NO_SPAWN_RADIUS, 0.0))
+					if reach > 0.0:
+						var mid: Vector3 = a.get("position", Vector3.ZERO)
+						spawn_circles.append(Vector3(mid.x, mid.y, reach))
 	return out
 
 
@@ -11508,21 +11576,22 @@ func _resolve_gizmo_locations(g: Object, world: String, scenes: Array, marks: Ar
 ## of the set (.mrk, the native marker_set_info) moved from the adventure's origin to the location, turned
 ## as the location's marker and then by the adventure's turn (LevelAreas.adventure_turn), in the location's
 ## scene. Its actors stand there and its encounters are rolled as the world's own. [] for none.
-var adventure_cache := {}  # handle -> [adventure, its marker set's markers]
+var adventure_cache := {}  # handle -> [adventure, its marker set's markers, its no-spawn circles]
 var adventures_placed := 0
 var adventure_spots: Array = []  # [adventure handle, where it stands] of the world's gizmo locations
 
 
 func _adventure_markers(g: Object, handle: int, at: Dictionary, rng: RandomNumberGenerator) -> Array:
 	if not adventure_cache.has(handle):
-		var entry: Array = [{}, []]
+		var entry: Array = [{}, [], []]
 		var name := String(g.call("sno_name", LevelAreas.GROUP_ADVENTURE, handle))
 		if not name.is_empty():
 			var adv := LevelAreas.adventure(g.call("file_bytes", "Adventure\\" + name + ".adv"))
 			var set_name := String(g.call("sno_name", LevelAreas.GROUP_MARKER_SET, int(adv.get("marker_set", -1)))) \
 					if not adv.is_empty() else ""
 			if not set_name.is_empty():
-				entry = [adv, (g.call("marker_set_info", "MarkerSet\\" + set_name + ".mrk") as Dictionary).get("markers", [])]
+				var set_info: Dictionary = g.call("marker_set_info", "MarkerSet\\" + set_name + ".mrk")
+				entry = [adv, set_info.get("markers", []), set_info.get("no_spawn", [])]
 		adventure_cache[handle] = entry
 	var adv: Dictionary = adventure_cache[handle][0]
 	var marks: Array = adventure_cache[handle][1]
@@ -11531,6 +11600,9 @@ func _adventure_markers(g: Object, handle: int, at: Dictionary, rng: RandomNumbe
 	var turn := LevelAreas.adventure_turn(rng, adv)
 	var origin: Vector3 = at.get("position", Vector3.ZERO)
 	var base: Quaternion = at.get("rotation", Quaternion.IDENTITY)
+	for c: Vector3 in adventure_cache[handle][2]:  # its set's no-spawn circles, placed as its markers
+		var mid: Vector3 = LevelAreas.adventure_place({"position": Vector3(c.x, c.y, 0.0)}, origin, base, turn)["position"]
+		spawn_circles.append(Vector3(mid.x, mid.y, c.z))
 	var out: Array = []
 	for m: Dictionary in marks:
 		var p := LevelAreas.adventure_place(m, origin, base, turn)

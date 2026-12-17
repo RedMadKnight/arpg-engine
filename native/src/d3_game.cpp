@@ -2829,6 +2829,11 @@ Dictionary D3Game::world_info(const String &name, const Array &placed) {
 			}
 		}
 		d["level_areas"] = areas;
+		Array slots;  // the same by slot (0..3, "" unset): a navigation square's level area bits name one (braki2 129)
+		for (int32_t area : e.level_areas) {
+			slots.push_back(from_latin1(area > 0 ? path_of(22, "LevelArea", "lvl", area) : std::string()));
+		}
+		d["level_area_slots"] = slots;
 		// the scene's own music and ambience ("" unset: the world's play)
 		d["music"] = from_latin1(e.music > 0 ? path_of(d3::MUSIC_GROUP, "Music", "mus", e.music) : std::string());
 		d["ambient"] = from_latin1(e.ambient > 0 ? path_of(d3::AMBIENT_GROUP, "AmbientSound", "ams", e.ambient) : std::string());
@@ -2838,6 +2843,28 @@ Dictionary D3Game::world_info(const String &name, const Array &placed) {
 			d["half_extent"] = Vector3(b.half_extent[0], b.half_extent[1], b.half_extent[2]);
 			d["collision"] = from_latin1(path_of(d3::COLLISION_GROUP, "PhysMesh", "phm", info->second.collision_mesh));
 		}
+		// its no-spawn circles (x, y, radius; scene space): those of its marker sets that are always
+		// active (label -1) or whose label its sub-scene fill switched on (braki2 129)
+		Array circles;
+		if (info != scenes.end()) {
+			int32_t on = -1;
+			for (const d3::SubSceneFill &f : fills) {
+				if (f.label != -1 && f.entry.handle == e.handle && f.entry.position[0] == e.position[0]
+						&& f.entry.position[1] == e.position[1]) {
+					on = f.label;
+				}
+			}
+			for (uint32_t h : info->second.marker_sets) {
+				auto set = sets.find(h);
+				if (set == sets.end() || !(set->second.always_active() || (on != -1 && set->second.label == on))) {
+					continue;
+				}
+				for (const std::vector<float> &c : set->second.circles) {
+					circles.push_back(Vector3(c.size() > 0 ? c[0] : 0.0f, c.size() > 1 ? c[1] : 0.0f, c.size() > 2 ? c[2] : 0.0f));
+				}
+			}
+		}
+		d["no_spawn"] = circles;
 		scene_list.push_back(d);
 	}
 	std::map<int32_t, std::string> actor_paths, light_paths;

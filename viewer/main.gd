@@ -6712,6 +6712,11 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 			float_number(piece, FLOAT_IMMUNE)
 			_hit_shown(g, piece, kind, false, true, true)  # the immune woosh
 		return
+	if monster_immune(piece, kind):  # its monster file's immunity to the kind (braki2 104): none of it
+		if by_hero:
+			float_number(piece, FLOAT_IMMUNE)
+			_hit_shown(g, piece, kind, false, true, true)
+		return
 	var blow := by_hero and kind != "bleed" and not from_gem  # the hero's own blow
 	# its to-hit roll (braki2 103; not for a damage over time's tick): a miss deals nothing, the foe
 	# only knows it was attacked
@@ -6721,8 +6726,7 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 		_warn_others(piece)
 		return
 	if by_hero:  # the monster's resistance to the kind, then its armour, against the hero's level
-		var k := kind if kind in RESIST_KINDS else "physical"
-		damage *= (1.0 - resist_share(monster_resistance(piece, k), hero_level)) \
+		damage *= (1.0 - resist_share(monster_resistance(piece, _resist_kind(kind)), hero_level)) \
 				* (1.0 - armour_share(monster_armour(piece), hero_level))
 	var crit := false
 	var gear := gear_stats() if blow else {}
@@ -7417,9 +7421,10 @@ func monster_armour(piece: Node3D) -> float:
 			+ _level_column(ML_DEX) * _mod(mods, MOD_DEX))
 
 
-## A monster's resistance to `kind`: the table's at the monsters' level times its own modifier.
+## A monster's resistance to `kind`: the table's at the monsters' level times its own modifier. Holy has
+## no slot or column of its own: the arcane ones (slot 71 feeds Resistance#5 and #6; braki2 104).
 func monster_resistance(piece: Node3D, kind: String) -> float:
-	var i := RESIST_KINDS.find(kind)
+	var i := RESIST_KINDS.find("arcane" if kind == "holy" else kind)
 	if i < 0:
 		return 0.0
 	return _level_column(ML_RESIST + i) * _mod(_monster_mods(piece), MOD_RESIST + i)
@@ -7427,6 +7432,25 @@ func monster_resistance(piece: Node3D, kind: String) -> float:
 
 ## The share of a blow that armour `a` takes from an attacker of `level`: a / (a + 50 x level); and that
 ## resistance `r` takes: r / (r + 5 x level) (the attacker's level, not the defender's).
+## The kind a blow is resisted as: its own (holy too), any other (a thorns hit, a bleed, the weapon's
+## "") as physical.
+func _resist_kind(kind: String) -> String:
+	return kind if kind in RESIST_KINDS or kind == "holy" else "physical"
+
+
+## A monster's immunity to `kind` (_resist_kind): its monster file's slots 75..80 (Immunity#0 physical
+## .. #5 arcane; slot 80 also gives Immunity#6 holy; d3sno monster_attribute_indices) above 0. An
+## immune target takes none of that kind (hurt_foe). The "easy kill" exception for physical is not
+## read.
+const MOD_IMMUNITY := 75
+
+
+func monster_immune(piece: Node3D, kind: String) -> bool:
+	var k := _resist_kind(kind)
+	var i := RESIST_KINDS.find("arcane" if k == "holy" else k)
+	return i >= 0 and _mod(_monster_mods(piece), MOD_IMMUNITY + i) > 0.0
+
+
 static func armour_share(a: float, level: int) -> float:
 	return a / (a + 50.0 * maxi(1, level)) if a > 0.0 else 0.0
 
@@ -11004,7 +11028,7 @@ func _bar_worthy(piece: Node3D) -> bool:
 ## their MonsterAffixNames labels, a rare minion's "<affix>_Minion" label first and then the word
 ## "Minion"; uniques and bosses their flavor text (not read: none). Two spaces apart. When that is empty:
 ## its resistances, "Resistance_<kind>" of the General list for each kind its resistance is above 0
-## (immunities are not read).
+## (immunities are not listed).
 const MONSTER_TYPE_NAMES := ["Undead", "Demon", "Beast", "Human", "Breakable", "Scenery", "Ally", "Team", "Helper",
 		"CorruptedAngel", "Pandemonium", "Adria", "Blood Golem"]
 var bar_lists := {}   # string list name -> its texts by label hash
@@ -13035,8 +13059,7 @@ func _pet_blow(e: Dictionary, foe: Node3D) -> void:
 		damage *= 1.0 + float(a.get("elite_damage", 0.0))
 	damage *= 1.0 + float(a.get("skills_damage", 0.0))
 	damage *= 1.0 + float(a.get("damage_dealt_" + (kind if not kind.is_empty() else "physical"), 0.0))
-	var k := kind if kind in RESIST_KINDS else "physical"
-	damage *= (1.0 - resist_share(monster_resistance(foe, k), hero_level)) \
+	damage *= (1.0 - resist_share(monster_resistance(foe, _resist_kind(kind)), hero_level)) \
 			* (1.0 - armour_share(monster_armour(foe), hero_level))
 	hurt_foe(foe, damage * float(_gem("pet_factor", [], 1.0)), false, kind)
 

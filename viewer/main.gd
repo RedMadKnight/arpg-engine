@@ -9475,6 +9475,8 @@ func _step_walker(delta: float) -> void:
 	if attack_target != null:
 		_step_attack()
 	if walker == null or walk_path.is_empty():
+		if walker != null and walker_player != null and walker_player.current_animation == &"walk":
+			walker_player.play(&"idle", BLEND_TIME)  # no way left (the stick let go, an order dropped): he stands
 		return
 	if opening_due and talk != null and String(talk.get("current")).is_empty():
 		opening_due = false

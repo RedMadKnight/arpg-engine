@@ -6967,10 +6967,14 @@ func _breakable(piece: Node3D) -> bool:
 		var states := 0  # a breakable door (or one converting damage) counts hits, not life
 		if gizmo == GIZMO_BREAKABLE_DOOR or int(tags.get(TAG_CONVERTS_TO_STATES, 0)) != 0:
 			states = mini(maxi(int(tags.get(TAG_DAMAGE_STATES, 0)), 1), DAMAGE_STATES_MOST)
+		# its Spawned Encounter is an SNO tag (record type 2): the reader keeps it in sno_tags (braki2 133)
+		var encounter := int((info.get("sno_tags", {}) as Dictionary).get(TAG_SPAWNED_ENCOUNTER,
+				tags.get(TAG_SPAWNED_ENCOUNTER, -1)))
 		breakable_cache[actor] = [ok, r, info.get("box_min", Vector3.ZERO), info.get("box_extent", Vector3.ZERO),
-				gizmo, states, float(tags.get(TAG_CHANCE_TO_SPAWN, 0.0)), int(tags.get(TAG_SPAWNED_ENCOUNTER, -1))]
+				gizmo, states, float(tags.get(TAG_CHANCE_TO_SPAWN, 0.0)), encounter,
+				int(tags.get(TAG_SPAWNED_MONSTER_ANIM, -1))]
 	return bool(breakable_cache[actor][0])
-var breakable_cache := {}  # actor -> [breakable, radius, box centre, box half size (its own units), gizmo type, damage states, chance to spawn a monster, encounter]
+var breakable_cache := {}  # actor -> [breakable, radius, box centre, box half size (its own units), gizmo type, damage states, chance to spawn a monster, encounter, spawned monster anim]
 
 
 ## A Destroyable Object (48) or a Reforming one (63): never picked by the pointer (no highlight, no
@@ -7029,8 +7033,8 @@ func _break_thing(g: Object, piece: Node3D) -> void:
 		return
 	piece.set_meta("broken", true)
 	_mark_used(piece, "broken")
-	if spec.size() > 7 and int(spec[4]) == GIZMO_BREAKABLE_CHEST:
-		_wreck_spawn(g, piece, float(spec[6]), int(spec[7]))
+	if spec.size() > 8 and int(spec[4]) == GIZMO_BREAKABLE_CHEST:  # its monster, with its Spawned Monster Anim
+		_wreck_spawn(g, piece, float(spec[6]), int(spec[7]), int(spec[8]))
 	_open_treasure(piece)
 	piece.set_meta("looted", true)
 	if sfx != null:
@@ -7050,10 +7054,14 @@ func _break_thing(g: Object, piece: Node3D) -> void:
 			piece.process_mode = Node.PROCESS_MODE_DISABLED)
 
 
-## A breakable chest broken: below its Gizmo Chance To Spawn Monster (0x10375) a roll spawns one of
-## its Spawned Encounter's (0x10318) actors by weight at it ("nothing" may win). Not read: Spawn
-## Exact Location, the trap power roll. `entrance`: the chest's Spawned Monster Anim tag (0x10340)
-## the monster comes in with (else it rises as a spawned one does).
+## A chest's monster (a breakable chest broken, a chest opened): below its Gizmo Chance To Spawn
+## Monster (0x10375) a roll spawns one of its Spawned Encounter's (0x10318) actors by weight at it
+## ("nothing" may win). With Spawn Exact Location (0x1FF31) it stands right at the gizmo, facing as the
+## gizmo does; else on the nearest free walkable square, in a random facing (braki2 133). Ours: at the
+## gizmo's place (its contact point is not traced); its scale rolled from its own Scale Min and Delta
+## (as an opened chest's; a broken one's stored default is not known). `entrance`: the chest's Spawned
+## Monster Anim tag (0x10340) the monster comes in with (else it rises as a spawned one does).
+const TAG_SPAWN_EXACT_LOCATION := 0x1FF31  # Spawn At Exact Location (bool, default 0)
 func _wreck_spawn(g: Object, piece: Node3D, chance: float, encounter: int, entrance := -1) -> void:
 	if chance <= 0.0 or encounter < 0 or g == null or randf() >= chance:
 		return
@@ -7068,7 +7076,15 @@ func _wreck_spawn(g: Object, piece: Node3D, chance: float, encounter: int, entra
 		roll -= int(o[1])
 		if roll < 0:
 			if not String(o[0]).is_empty():
-				var mon := spawn_monster(String(o[0]), piece.position, entrance < 0)
+				var own: Dictionary = (g.call("actor_info", String(piece.get_meta("actor", ""))) as Dictionary).get("tags", {})
+				var exact := int(own.get(TAG_SPAWN_EXACT_LOCATION, 0)) != 0
+				var where := piece.position
+				if not exact and walk_map != null and not walk_map.is_empty():
+					where = walk_map.centre_of(walk_map.nearest_walkable(piece.position, 8))
+				var mon := spawn_monster(String(o[0]), where, entrance < 0)
+				if mon != null and exact:  # the gizmo's facing
+					var turn := atan2(piece.basis.x.y, piece.basis.x.x)
+					mon.transform.basis = Basis(Vector3(0, 0, 1), turn).scaled(Vector3.ONE * mon.basis.x.length())
 				if mon != null and entrance >= 0 and _act_once(g, mon, entrance, false, 0.05, false) <= 0.0:
 					for tag: int in SPAWN_TAGS:  # the chest's entrance is not in its set: it rises
 						if _act_once(g, mon, tag, false, 0.05, false) > 0.0:
@@ -15007,8 +15023,8 @@ func _open_treasure(piece: Node3D, wait := 0.0) -> void:
 ## (0x10362, default 1) is set, else at once. With Chest Removes Collision On Operation (0x103C7) its
 ## blocker goes. Not done: the trap (Chest Chance To Trigger Trap 0x1030F: which power the chest
 ## casts, its "first power slot", is not traced), the Nephalem Valor stack (0x103C9: no Valor here),
-## the drop toward the camera at its radius + 7. The monster stands at the chest's place, in a random
-## facing (ours: its contact point and Spawn Exact Location are not read). False for another gizmo.
+## the drop toward the camera at its radius + 7. Where the monster stands: _wreck_spawn. False for
+## another gizmo.
 const GIZMO_CHEST := 1
 const TAG_SPAWNED_MONSTER_ANIM := 0x10340
 const TAG_SYNC_SPAWN_TO_ANIM := 0x10362

@@ -296,6 +296,8 @@ func _ready() -> void:
 	add_child(physics)
 	_build_ui()
 	_load_game_settings()
+	Input.joy_connection_changed.connect(_on_joy_connection_changed)  # the gamepad played with (braki2 193)
+	_pick_pad()
 	audio = AudioLib.new()
 	add_child(audio)
 	talk = TalkLib.new()
@@ -548,6 +550,7 @@ func _process(_delta: float) -> void:
 		if save_clock >= SAVE_EVERY:
 			save_clock = 0.0
 			_save_hero()
+	_pad_poll(_delta)
 	_pad_step(_delta)
 	_hover()
 	_step_channel(_delta)
@@ -3449,6 +3452,9 @@ func _show_slots(g: Object) -> void:
 	for i in 4:
 		hud.set_key(i + 1, OS.get_keycode_string(key_of("skill%d" % (i + 1))))
 	hud.set_key(hud.POTION_SLOT, OS.get_keycode_string(key_of("potion")))
+	for i in skill_slots.size():  # the pad's glyphs in place of the keys while it is used (braki2 195)
+		hud.call("set_key_glyph", i, pad_slot_button(i) if pad_prompts else "", pad_kind_now)
+	hud.call("set_key_glyph", hud.POTION_SLOT, "r1" if pad_prompts else "", pad_kind_now)
 	_show_potion()
 	for i in skill_slots.size():
 		var power: String = skill_slots[i]
@@ -3551,11 +3557,13 @@ func _input(event: InputEvent) -> void:
 	attract_idle = 0.0  # any input: the main screen is not idle (_attract_tick)
 	if event is InputEventMouseMotion and pad_used and (event as InputEventMouseMotion).relative.length() > 2.0:
 		pad_used = false  # the mouse again: its hover
-	if event is InputEventJoypadButton and (event as InputEventJoypadButton).pressed \
-			and (event as InputEventJoypadButton).button_index == JOY_BUTTON_A and model != null \
-			and not (menus != null and bool(menus.call("is_open"))) and get_viewport().gui_get_focus_owner() == null:
-		get_viewport().set_input_as_handled()
-		_pad_press()
+	var jb := event as InputEventJoypadButton
+	if jb != null:  # the gamepad's buttons by their logical names (_pad_button)
+		if pad_device < 0:
+			_pick_pad()
+		var logical := String(PAD_BUTTONS.get(jb.button_index, ""))
+		if jb.device == pad_device and not logical.is_empty() and _pad_button(logical, jb.pressed):
+			get_viewport().set_input_as_handled()
 		return
 	var k := event as InputEventKey
 	if k == null or not k.pressed or k.echo or not k.alt_pressed or k.keycode not in [KEY_ENTER, KEY_KP_ENTER]:
@@ -3567,6 +3575,25 @@ func _input(event: InputEvent) -> void:
 	_set_setting("display_mode", 0 if mode != 0 else int(_setting("fullscreen_mode", 1)))
 	if menus != null:
 		menus.call("apply_video")
+
+
+## Closes the side panels (Esc's first step, the pad's back); false when none was open.
+func _close_panels() -> bool:
+	if not (shop_panel.visible or inventory_panel.visible or skills_panel.visible or waypoint_panel.visible
+			or attributes_panel.visible or stash_panel.visible or artisan_panel.visible or follower_panel.visible
+			or paragon_panel.visible or cube_panel.visible):
+		return false
+	paragon_panel.visible = false
+	cube_panel.visible = false
+	follower_panel.call("close_follower")
+	shop_panel.call("close_shop")
+	artisan_panel.call("close_artisan")
+	stash_panel.call("close_stash")
+	inventory_panel.visible = false
+	skills_panel.visible = false
+	waypoint_panel.visible = false
+	attributes_panel.visible = false
+	return true
 
 
 func _unhandled_key_input(event: InputEvent) -> void:
@@ -3584,20 +3611,7 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			toggle_map()
 			get_viewport().set_input_as_handled()
 			return
-		if shop_panel.visible or inventory_panel.visible or skills_panel.visible or waypoint_panel.visible \
-				or attributes_panel.visible or stash_panel.visible or artisan_panel.visible or follower_panel.visible \
-				or paragon_panel.visible or cube_panel.visible:
-			paragon_panel.visible = false
-			cube_panel.visible = false
-			follower_panel.call("close_follower")
-			shop_panel.call("close_shop")
-			artisan_panel.call("close_artisan")
-			stash_panel.call("close_stash")
-			inventory_panel.visible = false  # Esc closes the panels first
-			skills_panel.visible = false
-			waypoint_panel.visible = false
-			attributes_panel.visible = false
-		else:
+		if not _close_panels():  # Esc closes the panels first
 			menus.call("toggle_game_menu")
 		get_viewport().set_input_as_handled()
 		return
@@ -3749,6 +3763,10 @@ func _on_setting_changed(key: String, value: Variant) -> void:
 			float_options.clear()  # read again at the next number
 		"monster_health_bars", "player_health_bars", "player_names", "health_bar_numbers":
 			health_bar_options.clear()  # read again at the next frame
+		"vibration":  # the pad's rumble on or off (ours, braki2 197)
+			vibration_option = 1 if bool(value) else 0
+			if not bool(value):
+				vibrations.clear()
 		"low_fx":
 			if particles_box != null and is_instance_valid(particles_box):
 				particles_box.button_pressed = not bool(value)
@@ -4665,6 +4683,8 @@ func _channel_held() -> bool:
 	if channel_hold:
 		return true
 	var slot := int(channel["slot"])
+	if _pad_slot_held(slot):  # a pad's skill button held (braki2 193)
+		return true
 	if slot == 0:
 		return Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)
 	return Input.is_key_pressed(key_of("skill%d" % slot) as Key)
@@ -4682,6 +4702,9 @@ func _step_channel(delta: float) -> void:
 	if walker_player.current_animation != StringName(channel["anim"]):
 		walker_player.play(StringName(channel["anim"]), ACT_BLEND)
 	var p := _ground_under(get_viewport().get_mouse_position()) if not channel_hold else Vector3(NAN, 0, 0)
+	if pad_used and not channel_hold:  # with the pad: along the left stick, else ahead
+		var pd := _pad_direction()
+		p = walker.position + Vector3(pd.x, pd.y, 0.0) * 10.0 if pd != Vector2.ZERO else Vector3(NAN, 0, 0)
 	if channel.has("toward"):  # a probe's aim
 		p = channel["toward"]
 	var d := p - walker.position
@@ -6385,6 +6408,7 @@ func _on_world_click(at: Vector2) -> void:
 	if model == null:
 		return
 	pad_used = false
+	pad_steering = false
 	_order(_pick_actor(at), at)
 
 
@@ -8172,7 +8196,13 @@ func _step_turns(delta: float) -> void:
 		var want: float = turn_targets[piece]
 		var yaw := atan2(piece.basis.x.y, piece.basis.x.x)
 		var left := angle_difference(yaw, want)
-		yaw = want if absf(left) < 0.005 else lerp_angle(yaw, want, 1.0 - exp(-delta * SMOOTH_TURN))
+		if piece == walker and pad_steering and pad_used:  # the stick's turn rate (braki2 196)
+			yaw += pad_turn_step(left, delta, global_value("controller_normal_turn_speed", PAD_TURN_SPEED),
+					global_value("controller_fast_turn_speed", PAD_FAST_TURN_SPEED),
+					global_value("controller_fast_turn_threshold", PAD_FAST_TURN_THRESHOLD))
+			left = angle_difference(yaw, want)
+		else:
+			yaw = want if absf(left) < 0.005 else lerp_angle(yaw, want, 1.0 - exp(-delta * SMOOTH_TURN))
 		piece.basis = Basis(Vector3(0, 0, 1), yaw).scaled(piece.basis.get_scale())
 		if absf(left) < 0.005:
 			turn_targets.erase(piece)
@@ -8238,6 +8268,8 @@ func _step_walker(delta: float) -> void:
 	if walker_player != null and walker_player.current_animation != &"walk":
 		walker_player.play(&"walk", BLEND_TIME)
 	var left := _move_speed(walker_player, WALK_SPEED) * delta * movement_scalar()
+	if pad_steering and pad_used:
+		left *= pad_speed  # the stick's share of the speed (braki2 196)
 	var detoured := false
 	if use_target != null and _in_act_reach(use_target):
 		walk_path = PackedVector3Array()  # near enough: act from here
@@ -8379,8 +8411,10 @@ func _start_world_sound(g: Object, w: Dictionary) -> void:
 	if journal != null:
 		journal.call("setup", g, name_locale, quests)
 		journal.set("talk_node", talk)
-		# the console's button in the tips, as our key (the potion's, R1 in its texts)
-		journal.set("icon_keys", {"r1": OS.get_keycode_string(key_of("potion"))})
+		# the console's button in the tips, as our key (the potion's, R1 in its texts); the pad's own
+		# names while it is used (_pad_prompts_step)
+		journal.set("icon_keys", HudScript.pad_glyph_set(pad_kind_now) if pad_prompts
+				else {"r1": OS.get_keycode_string(key_of("potion"))})
 		journal.set("listen", func(name: String) -> void:
 			var cnv := String(journal.call("lore_conversation", name))
 			if not cnv.is_empty() and walker != null:
@@ -18219,12 +18253,13 @@ func _pick_actor(at: Vector2, fresh := true) -> Node3D:
 
 ## Target selection with a gamepad (braki 51). The left stick's direction (game space, from the view;
 ## at rest the hero's facing) and the shapes: a close circle (full while the stick rests, else
-## PAD_CLOSE_ANGLE wide), a cone of PAD_SEARCH_RANGE and PAD_SEARCH_ANGLE whose apex is pushed back
+## the close angle wide), a cone of the search range and angle whose apex is pushed back
 ## behind the hero by (near width / 2) / tan(half angle) (with the stick more than 90 degrees from the
 ## facing: the secondary angle and near width), the secondary search. A candidate lies within the
 ## radius plus its own radius, inside the shape from its apex and not behind the hero (the full circle
 ## aside), and on the screen (the view grown by 15 %); one behind the hero counts its squared distance
-## doubled. Objects and items lie within PAD_WRECK_RANGE on the ground and PAD_WRECK_HEIGHT in height.
+## doubled. Objects and items lie within PAD_WRECK_RANGE on the ground and PAD_WRECK_HEIGHT in height,
+## breakables within the globals' wreckables range and height (braki2 196).
 ## The order of one press (first match wins): objects that beat monsters in the close circle (shrines,
 ## pylons, wells: _is_shrine); the hostiles: the close circle's nearest (radial), else the cone's (those
 ## inside its preferred narrower angle first); unless a radial hostile was found, objects near the hero:
@@ -18232,21 +18267,25 @@ func _pick_actor(at: Vector2, fresh := true) -> Node3D:
 ## portal, waypoints, doors, other usable objects; the hostile; the sticky target (the last one fought);
 ## breakable things (close circle, then cone), NPCs in the cone; the secondary search's hostile. Else the
 ## ground in front (hero + direction). Objects only when the press may operate them (the attack button).
-## Ours, as the globals' numbers and the powers' flag bits are not read: every PAD_ value, a power both
-## radial and cone, radial winning, no growth while killing, no aim mode, no locked target, no trapped
-## chests before monsters, no inventory check for items, line of sight not tested.
-const PAD_CLOSE_RANGE := 12.0
-const PAD_CLOSE_ANGLE := 120.0
-const PAD_SEARCH_RANGE := 40.0
-const PAD_SEARCH_ANGLE := 60.0
-const PAD_NEAR_WIDTH := 6.0
-const PAD_SECOND_ANGLE := 120.0
-const PAD_SECOND_NEAR_WIDTH := 10.0
-const PAD_SECOND_RANGE := 50.0
+## The shapes' numbers are the globals' (braki2 196; PAD_SEARCH holds the Switch data's values for
+## when the globals are not read): the close circle flControllerAutoTargetingCloseRange / CloseAngle
+## (756 / 760: 8, 180 degrees), the cone SearchRange / SearchAngle / SearchNearWidth (704 / 700 / 696:
+## 70, 20 degrees, 0), widened by SearchAngleGrowthRate (764: 5 degrees) at most nMaxTimesToGrow (772:
+## 8) times while it finds no hostile, the secondary search SearchRangeSecondary / AngleSecondary /
+## NearWidthSecondary (788 / 792 / 796: 80, 40 degrees, 10), the sticky target kept within StickyAngle
+## (720: 90 degrees) of the aim, the breakables within WreckablesRange / Height (708 / 712: 30, 20).
+## Ours: a power both radial and cone, radial winning, no range growth while a button is held, no aim
+## mode, no trapped chests before monsters, no inventory check for items, line of sight not tested,
+## PAD_WRECK_RANGE / HEIGHT for the other objects and items, PAD_PREFERRED.
+const PAD_SEARCH := {"target_close_range": 8.0, "target_close_angle": 180.0, "target_search_range": 70.0,
+		"target_search_angle": 20.0, "target_search_near_width": 0.0, "target_angle_growth": 5.0,
+		"target_max_grow": 8.0, "target_second_range": 80.0, "target_second_angle": 40.0,
+		"target_second_near_width": 10.0, "target_sticky_angle": 90.0, "target_wreck_range": 30.0,
+		"target_wreck_height": 20.0}
 const PAD_PREFERRED := 0.5       # of the cone's angle
 const PAD_WRECK_RANGE := 12.0
 const PAD_WRECK_HEIGHT := 6.0
-const PAD_DEAD_ZONE := 0.3
+const PAD_DEAD_ZONE := 0.25      # flControllerDeadZone when the globals give none
 const PAD_SCREEN_GROW := 0.15
 const PAD_STEP := 8.0            # game units a stick walk aims ahead (ours)
 const PAD_WALK_EVERY := 0.2      # seconds between a stick walk's new paths (ours)
@@ -18254,12 +18293,76 @@ var pad_used := false            # the gamepad gave the last order (the mouse's 
 var pad_walk_wait := 0.0
 
 
+## --- The left stick (braki2 196), the globals' numbers (the Switch data's in the fallbacks): at rest
+## below flControllerDeadZone (724, 0.25); between it and flControllerMoveFacingZone (728, 0.52) the
+## hero only turns to the stick; beyond, it walks at flControllerMinMoveSpeed (732, 0.2) of its speed
+## rising linearly to the full speed at flControllerMaxMoveThreshold (736, 0.9) (pad_move_speed). A
+## stick that was beyond flControllerReboundDetectionZone (744, 0.75) has the dead zone
+## flControllerReboundDeadZone (752, 0.7) for nControllerReboundDuration (748, 50 ms) after it drops
+## (a released stick springing past the centre does not turn the hero back). The hero turns at most
+## flControllerNormalTurnSpeed (816, 225 degrees a second), flControllerFastTurnSpeed (820, 900) when the
+## turn wanted is beyond flControllerFastTurnThreshold (824, 90 degrees) (pad_turn_step). A walk keeps
+## its way while the stick stays within flControllerPersistenceStickAngle (828, 8 degrees: 4 each side)
+## of it. Released, the hero stops. Ours: the walk still goes by short paths (PAD_STEP ahead, a new one
+## every PAD_WALK_EVERY or when the way changes), the 180-degree turn animation not played.
+const PAD_MOVE_FACING_ZONE := 0.52
+const PAD_MIN_MOVE_SPEED := 0.2
+const PAD_MAX_MOVE_THRESHOLD := 0.9
+const PAD_REBOUND_ZONE := 0.75
+const PAD_REBOUND_MS := 50.0
+const PAD_REBOUND_DEAD_ZONE := 0.7
+const PAD_TURN_SPEED := 225.0
+const PAD_FAST_TURN_SPEED := 900.0
+const PAD_FAST_TURN_THRESHOLD := 90.0
+const PAD_PERSISTENCE := 8.0
+var pad_rebound_at := -1000.0    # when the stick was last beyond the rebound detection zone (_now)
+var pad_steering := false        # the stick walks or turns the hero (its speed and turn rate apply)
+var pad_speed := 1.0             # the stick walk's share of the run speed
+var pad_walk_way := Vector2.ZERO # the way the stick walk keeps
+
+
+## The left stick's zone: 0 at rest (below `dead`), 1 turning in place (below `facing`), 2 walking.
+static func pad_stick_zone(magnitude: float, dead: float, facing: float) -> int:
+	if magnitude < dead:
+		return 0
+	return 1 if magnitude < facing else 2
+
+
+## A stick walk's share of the run speed: `min_speed` at the facing zone, 1 at `max_threshold` and
+## beyond, linear between.
+static func pad_move_speed(magnitude: float, facing: float, min_speed: float, max_threshold: float) -> float:
+	var span := max_threshold - facing
+	var f := clampf((magnitude - facing) / span, 0.0, 1.0) if span > 0.0 else 1.0
+	return min_speed + (1.0 - min_speed) * f
+
+
+## The turn (radians, signed) made this frame toward `left` radians more: at most `normal` degrees a
+## second, `fast` when the turn left is beyond `threshold` degrees.
+static func pad_turn_step(left: float, delta: float, normal: float, fast: float, threshold: float) -> float:
+	var rate := deg_to_rad(fast if absf(left) > deg_to_rad(threshold) else normal) * delta
+	return clampf(left, -rate, rate)
+
+
+## The left stick's raw position (clamped to 1).
+func _pad_left_stick() -> Vector2:
+	if pad_device < 0:
+		return Vector2.ZERO
+	return Vector2(Input.get_joy_axis(pad_device, JOY_AXIS_LEFT_X), Input.get_joy_axis(pad_device, JOY_AXIS_LEFT_Y)).limit_length(1.0)
+
+
+## The dead zone now: the rebound one shortly after the stick was far out.
+func _pad_dead_zone() -> float:
+	if (_now() - pad_rebound_at) * 1000.0 <= global_value("controller_rebound_duration", PAD_REBOUND_MS):
+		return global_value("controller_rebound_dead_zone", PAD_REBOUND_DEAD_ZONE)
+	return global_value("controller_dead_zone", PAD_DEAD_ZONE)
+
+
 ## The left stick as a direction over the ground (game space, as the view shows it), or zero at rest.
 func _pad_direction() -> Vector2:
-	if Input.get_connected_joypads().is_empty() or camera == null:
+	if pad_device < 0 or camera == null:
 		return Vector2.ZERO
-	var stick := Vector2(Input.get_joy_axis(0, JOY_AXIS_LEFT_X), Input.get_joy_axis(0, JOY_AXIS_LEFT_Y))
-	if stick.length() < PAD_DEAD_ZONE:
+	var stick := _pad_left_stick()
+	if stick.length() < _pad_dead_zone():
 		return Vector2.ZERO
 	var right := camera.global_transform.basis.x
 	var ahead := -camera.global_transform.basis.z
@@ -18339,9 +18442,14 @@ func _pad_hostile(piece: Node3D) -> bool:
 
 
 ## An object or item near enough to the hero (flat and in height).
-func _pad_near_object(piece: Node3D) -> bool:
+func _pad_near_object(piece: Node3D, reach := PAD_WRECK_RANGE, height := PAD_WRECK_HEIGHT) -> bool:
 	var d := piece.position - walker.position
-	return Vector2(d.x, d.y).length() <= PAD_WRECK_RANGE + _pad_radius(piece) and absf(d.z) <= PAD_WRECK_HEIGHT
+	return Vector2(d.x, d.y).length() <= reach + _pad_radius(piece) and absf(d.z) <= height
+
+
+## A target search number of the globals (PAD_SEARCH's when they are not read).
+func _pad_value(key: String) -> float:
+	return global_value(key, float(PAD_SEARCH[key]))
 
 
 ## What one press acts on (null: the ground in front), `operate` when it may use objects.
@@ -18351,22 +18459,36 @@ func _pad_target(dir: Vector2, operate: bool) -> Node3D:
 	var facing := Vector2(cos(walker.rotation.z), sin(walker.rotation.z))
 	var resting := dir == Vector2.ZERO
 	var aim := facing if resting else dir
-	var close := 360.0 if resting else PAD_CLOSE_ANGLE
-	var cone := PAD_SEARCH_ANGLE
-	var near_width := PAD_NEAR_WIDTH
+	var close_range := _pad_value("target_close_range")
+	var close := 360.0 if resting else _pad_value("target_close_angle")
+	var search := _pad_value("target_search_range")
+	var cone := _pad_value("target_search_angle")
+	var near_width := global_value("target_search_near_width", 0.0)
+	var second_angle := _pad_value("target_second_angle")
+	var second_width := _pad_value("target_second_near_width")
 	if not resting and dir.dot(facing) < 0.0:
-		cone = PAD_SECOND_ANGLE
-		near_width = PAD_SECOND_NEAR_WIDTH
+		cone = second_angle
+		near_width = second_width
 	var pieces := _pad_candidates()
 	var near_object := func(rule: Callable) -> Callable:
 		return func(p: Node3D) -> bool: return not p.get_meta("dead", false) and _pad_near_object(p) and bool(rule.call(p))
+	var wreck_range := _pad_value("target_wreck_range")
+	var wreck_height := _pad_value("target_wreck_height")
+	var near_wreck := func(p: Node3D) -> bool:
+		return not p.get_meta("dead", false) and _pad_near_object(p, wreck_range, wreck_height) and _breakable(p)
 	if operate:  # objects that beat monsters, in the close circle only (any direction)
-		var first := _pad_nearest(pieces, aim, PAD_CLOSE_RANGE, 360.0, 0.0, near_object.call(_is_shrine))
+		var first := _pad_nearest(pieces, aim, close_range, 360.0, 0.0, near_object.call(_is_shrine))
 		if first != null:
 			return first
-	var radial := _pad_nearest(pieces, aim, PAD_CLOSE_RANGE, close, 0.0, _pad_hostile)
-	var hostile := radial if radial != null \
-			else _pad_nearest(pieces, aim, PAD_SEARCH_RANGE, cone, near_width, _pad_hostile, cone * PAD_PREFERRED)
+	var radial := _pad_nearest(pieces, aim, close_range, close, 0.0, _pad_hostile)
+	var hostile := radial
+	if hostile == null:  # the cone, widened while it is empty
+		var grow := _pad_value("target_angle_growth")
+		for k in int(_pad_value("target_max_grow")) + 1:
+			var angle := minf(cone + grow * k, 360.0)
+			hostile = _pad_nearest(pieces, aim, search, angle, near_width, _pad_hostile, angle * PAD_PREFERRED)
+			if hostile != null or grow <= 0.0:
+				break
 	if operate and radial == null:  # objects near the hero
 		var item := _pad_best_item(pieces)
 		if item != null:
@@ -18380,17 +18502,19 @@ func _pad_target(dir: Vector2, operate: bool) -> Node3D:
 	if hostile != null:
 		return hostile
 	if attack_target != null and is_instance_valid(attack_target) and _pad_hostile(attack_target):
-		return attack_target  # the sticky target
+		var to := Vector2(attack_target.position.x - walker.position.x, attack_target.position.y - walker.position.y)
+		if to.length() < 0.001 or rad_to_deg(absf(aim.angle_to(to))) <= _pad_value("target_sticky_angle"):
+			return attack_target  # the sticky target
 	if operate:
-		var wreck := _pad_nearest(pieces, aim, PAD_CLOSE_RANGE, close, 0.0, near_object.call(_breakable))
+		var wreck := _pad_nearest(pieces, aim, wreck_range, close, 0.0, near_wreck)
 		if wreck == null:
-			wreck = _pad_nearest(pieces, aim, PAD_SEARCH_RANGE, cone, near_width, near_object.call(_breakable))
+			wreck = _pad_nearest(pieces, aim, search, cone, near_width, near_wreck)
 		if wreck != null:
 			return wreck
-		var npc := _pad_nearest(pieces, aim, PAD_SEARCH_RANGE, cone, near_width, _talker)
+		var npc := _pad_nearest(pieces, aim, search, cone, near_width, _talker)
 		if npc != null:
 			return npc
-	return _pad_nearest(pieces, aim, PAD_SECOND_RANGE, PAD_SECOND_ANGLE, PAD_SECOND_NEAR_WIDTH, _pad_hostile)
+	return _pad_nearest(pieces, aim, _pad_value("target_second_range"), second_angle, second_width, _pad_hostile)
 
 
 ## Of the items on the ground near the hero, the one of the highest shown quality, then the nearest.
@@ -18416,21 +18540,45 @@ func _pad_best_item(pieces: Array) -> Node3D:
 ## The gamepad each frame: the highlight (and the top bar) is the basic attack's choice; the stick,
 ## pushed while no order is under way, walks the hero that way (ours).
 func _pad_step(delta: float) -> void:
-	if walker == null or walk_map == null or hero_dead or Input.get_connected_joypads().is_empty():
+	if walker == null or walk_map == null or hero_dead or pad_device < 0:
 		return
 	_evade_step()
 	var dir := _pad_direction()
 	if dir != Vector2.ZERO:
 		pad_used = true
-	if not pad_used or (menus != null and bool(menus.call("is_open"))):
+	if not pad_used or _screen_open():  # a screen takes the stick (braki2 194)
+		pad_steering = false
 		return
-	_set_hovered(_pad_target(dir, false))
+	_set_hovered(pad_locked if _pad_lock_alive() else _pad_target(dir, false))
 	if hovered != null:
 		var head := hovered.global_transform * Vector3(0, 0, 7.0)
 		hover_label.position = camera.unproject_position(head) - Vector2(hover_label.size.x / 2, hover_label.size.y)
 	pad_walk_wait -= delta
-	if dir == Vector2.ZERO or attack_target != null or use_target != null or pad_walk_wait > 0.0 or _rolling():
+	var busy := attack_target != null or use_target != null or _rolling() or not is_nan(pad_reticle_at.x) \
+			or (walker_player != null and String(walker_player.current_animation).begins_with("hero/"))
+	var zone := 0 if dir == Vector2.ZERO else pad_stick_zone(_pad_left_stick().length(), 0.0,
+			global_value("controller_move_facing_zone", PAD_MOVE_FACING_ZONE))
+	if zone < 2 and pad_steering and not busy:
+		walk_path = PackedVector3Array()  # let go (or only turning): the hero stops
+	if busy or zone == 0:
+		pad_steering = false
+		pad_walk_way = Vector2.ZERO
 		return
+	pad_steering = true
+	if zone == 1:  # turning in place toward the stick
+		_turn_to(walker, atan2(dir.y, dir.x))
+		pad_walk_way = Vector2.ZERO
+		return
+	pad_speed = pad_move_speed(_pad_left_stick().length(), global_value("controller_move_facing_zone", PAD_MOVE_FACING_ZONE),
+			global_value("controller_min_move_speed", PAD_MIN_MOVE_SPEED),
+			global_value("controller_max_move_threshold", PAD_MAX_MOVE_THRESHOLD))
+	var keep := pad_walk_way != Vector2.ZERO and rad_to_deg(absf(pad_walk_way.angle_to(dir))) \
+			<= global_value("controller_persistence_angle", PAD_PERSISTENCE) / 2.0
+	if keep and pad_walk_wait > 0.0 and not walk_path.is_empty():
+		return
+	if keep:
+		dir = pad_walk_way
+	pad_walk_way = dir
 	pad_walk_wait = PAD_WALK_EVERY
 	var to := walker.position + Vector3(dir.x, dir.y, 0.0) * PAD_STEP
 	walk_path = walk_map.find_path(walker.position, to)
@@ -18438,18 +18586,1012 @@ func _pad_step(delta: float) -> void:
 		walk_path.remove_at(0)
 
 
-## The gamepad's attack button (A): the press's target, else the ground in front.
-func _pad_press() -> void:
+## The gamepad's attack button (Cross, the game's button1): the locked target, else the press's
+## target, else the ground in front. `again` (the button held, braki2 193): only a blow repeats.
+func _pad_press(again := false) -> void:
 	if walker == null or hero_dead or (script_view != null and script_view.call("scripted")) or model == null:
 		return
 	pad_used = true
 	var dir := _pad_direction()
-	var target := _pad_target(dir, true)
+	var target: Node3D = pad_locked if _pad_lock_alive() else _pad_target(dir, not again)
+	if again and (target == null or not _foe(target)):
+		return
 	if target != null:
 		_order(target, Vector2(-1, -1), target.position)
 		return
 	var aim := dir if dir != Vector2.ZERO else Vector2(cos(walker.rotation.z), sin(walker.rotation.z))
 	_order(null, Vector2(-1, -1), walker.position + Vector3(aim.x, aim.y, 0.0))
+
+
+## --- The gamepad in play (braki2 193). The pad played with: the first connected one Godot knows
+## (Input.is_joy_known), else the first connected (ours); chosen again whenever one comes or goes
+## (joy_connection_changed). Its kind (pad_kind): Sony's vendor 054C with the DualShock 4's products
+## 05C4 and 09CC, the DualSense's 0CE6 and the DualSense Edge's 0DF2, else by its name. Its buttons
+## are read by their logical names, by position as the game names them (PAD_BUTTONS: Cross button1,
+## Circle button2, Square button3, Triangle button4, L1 l1, R1 r1, the d-pad up / down / left /
+## right, the touchpad's click back, Options start, L3 l3, R3 r3; Share / Create also back: ours),
+## the triggers l2 / r2 as buttons above PAD_TRIGGER_SLACK, then through the game's default control
+## scheme (PAD_SCHEME; the game has no remapping, only the choice of the skill on each button, made
+## on the skills panel and the bar): button1 the left button's blow (and it uses objects), button3 /
+## button4 / button2 / l2 the bar's keys 1 to 4 (the HUD's Skill 2 to 5), r2 the right button's slot
+## (Skill 6), r1 a potion, l1 held the target lock, right the town portal, up the fast equip, down
+## the map, back closes every screen or opens the inventory, start the game menu, r3 held the player
+## indicator beam. The season journey (left) is not ours: left out. A skill button held is pressed
+## again every PAD_REPEAT (6 game ticks) while the hero is free; its power's tags change that:
+## Controller Fires On Button Up (0xae204) casts on the release; Controller Uses Target Reticle When
+## Held (0xae205), held past the globals' holdTime (784, 135 ms), shows a reticle on the ground that
+## the left stick moves, the cast goes there on the release; Fires At Max Range When Held (0xae206)
+## held past holdTime casts at the ground at Controller Max Range When Held (0x98004; 80 when 0) along
+## the stick or the facing. The lock: held, the press's target (the basic attack's choice) stays the
+## one every skill button aims at, until it dies or the button is let go.
+## Ours: an unknown pad used when none is known, the reticle's speed (PAD_RETICLE_SPEED) and look, the
+## beam's look, the fast equip's candidates (the backpack's items that fit a slot, newest first, not
+## compared with what is worn) and its box.
+const PAD_BUTTONS := {JOY_BUTTON_A: "button1", JOY_BUTTON_B: "button2", JOY_BUTTON_X: "button3",
+		JOY_BUTTON_Y: "button4", JOY_BUTTON_LEFT_SHOULDER: "l1", JOY_BUTTON_RIGHT_SHOULDER: "r1",
+		JOY_BUTTON_DPAD_UP: "up", JOY_BUTTON_DPAD_DOWN: "down", JOY_BUTTON_DPAD_LEFT: "left",
+		JOY_BUTTON_DPAD_RIGHT: "right", JOY_BUTTON_TOUCHPAD: "back", JOY_BUTTON_BACK: "back",
+		JOY_BUTTON_START: "start", JOY_BUTTON_LEFT_STICK: "l3", JOY_BUTTON_RIGHT_STICK: "r3"}
+const PAD_SCHEME := {"button1": "attack", "button3": "slot1", "button4": "slot2", "button2": "slot3",
+		"l2": "slot4", "r2": "slot0", "r1": "potion", "l1": "lock", "right": "portal", "up": "fast_equip",
+		"down": "map", "back": "close_all", "start": "pause", "r3": "beam"}
+const PAD_TRIGGER_SLACK := 10.0 / 255.0  # the Switch's trigger slack (10 of 255; the PS4's is not in the data)
+const PAD_REPEAT := 6.0 / 60.0   # a held skill button's repeat: 6 game ticks
+const PAD_HOLD_TIME := 135.0     # holdTime (ms) when the globals give none
+const PAD_MAX_RANGE_HELD := 80.0 # Controller Max Range When Held's default formula
+const PAD_RETICLE_SPEED := 40.0  # game units a second at full stick (ours)
+const TAG_FIRES_ON_BUTTON_UP := 0xae204    # Controller Fires On Button Up (d3sno cov_tags)
+const TAG_RETICLE_WHEN_HELD := 0xae205     # Controller Uses Target Reticle When Held
+const TAG_MAX_RANGE_WHEN_HELD := 0xae206   # Fires At Max Range When Held
+const TAG_CONTROLLER_MAX_RANGE := 0x98004  # Controller Max Range When Held
+var pad_device := -1             # the gamepad played with (-1: none)
+var pad_kind_now := ""           # its kind (pad_kind): "ps5", "ps4" or ""
+var pad_triggers := {"l2": false, "r2": false}  # the triggers pressed (above the slack)
+var pad_held := {}               # logical button -> {"at", "next", "slot", "on_release", "reticle", "max_range"}
+var pad_locked: Node3D = null    # the target lock (l1 held)
+var pad_reticle: MeshInstance3D = null
+var pad_reticle_at := Vector3(NAN, 0, 0)  # the held reticle's place (game space), NAN when none
+var pad_beam: MeshInstance3D = null
+var fast_equip: PanelContainer = null
+var fast_equip_items: Array = []  # the candidates (items), the shown one at fast_equip_index
+var fast_equip_index := 0
+
+
+## Godot's pad id (vendor_id, product_id: decimal, or 0x hex) as a number, -1 when unreadable.
+static func _pad_id(v: Variant) -> int:
+	var s := str(v).strip_edges().to_lower()
+	if s.begins_with("0x"):
+		return s.substr(2).hex_to_int()
+	return s.to_int() if s.is_valid_int() else -1
+
+
+## A pad's kind from Godot's joy info and name: "ps5" (DualSense, DualSense Edge), "ps4" (DualShock
+## 4, another Sony pad), "" for any other.
+static func pad_kind(info: Dictionary, name: String) -> String:
+	var vendor := _pad_id(info.get("vendor_id", ""))
+	var product := _pad_id(info.get("product_id", ""))
+	if vendor == 0x054C:
+		if product == 0x0CE6 or product == 0x0DF2:
+			return "ps5"
+		if product == 0x05C4 or product == 0x09CC:
+			return "ps4"
+	var n := name.to_lower()
+	if n.contains("dualsense") or n.contains("ps5"):
+		return "ps5"
+	if n.contains("dualshock") or n.contains("ps4") or n.contains("playstation") or vendor == 0x054C:
+		return "ps4"
+	return ""
+
+
+## A Godot pad button's logical name ("" for one the game does not use).
+static func pad_logical(button: int) -> String:
+	return String(PAD_BUTTONS.get(button, ""))
+
+
+## The default scheme's action of a logical button ("" none): attack, slot0..slot4, potion, lock,
+## portal, fast_equip, map, close_all, pause, beam.
+static func pad_action(logical: String) -> String:
+	return String(PAD_SCHEME.get(logical, ""))
+
+
+func _pick_pad() -> void:
+	var pads := Input.get_connected_joypads()
+	pad_device = -1
+	for d: int in pads:
+		if Input.is_joy_known(d):
+			pad_device = d
+			break
+	if pad_device < 0 and not pads.is_empty():
+		pad_device = int(pads[0])
+	pad_kind_now = pad_kind(Input.get_joy_info(pad_device), Input.get_joy_name(pad_device)) if pad_device >= 0 else ""
+
+
+func _on_joy_connection_changed(device: int, connected: bool) -> void:
+	var was := pad_device
+	_pick_pad()
+	if pad_device != was or (not connected and device == was):
+		for name: String in pad_held.keys():  # what the old pad held is let go
+			_pad_release(name)
+		pad_held.clear()
+		pad_triggers = {"l2": false, "r2": false}
+		vibrations.clear()  # a new pad starts still
+		vibration_sent = 0.0
+
+
+## Whether a screen (the menus, a side panel, the map, the lore, the fast equip) takes the pad.
+func _screen_open() -> bool:
+	if menus != null and bool(menus.call("is_open")):
+		return true
+	for p: Control in [inventory_panel, skills_panel, waypoint_panel, attributes_panel, stash_panel, shop_panel,
+			artisan_panel, follower_panel, paragon_panel, cube_panel, map_dialog, fast_equip]:
+		if p != null and p.visible:
+			return true
+	var lore: Control = journal.get("lore_dialog") if journal != null else null
+	return lore != null and lore.visible
+
+
+## Each frame: the triggers as buttons, the held buttons.
+func _pad_poll(delta: float) -> void:
+	_pad_prompts_step()
+	if pad_device < 0:
+		return
+	if _pad_left_stick().length() > global_value("controller_rebound_detection_zone", PAD_REBOUND_ZONE):
+		pad_rebound_at = _now()  # the rebound filter's clock (braki2 196)
+	for t: String in ["l2", "r2"]:
+		var v := Input.get_joy_axis(pad_device, JOY_AXIS_TRIGGER_LEFT if t == "l2" else JOY_AXIS_TRIGGER_RIGHT)
+		var down := v > PAD_TRIGGER_SLACK
+		if down != bool(pad_triggers[t]):
+			pad_triggers[t] = down
+			_pad_button(t, down)
+	_pad_hold_step(delta)
+	_pad_menu_step()
+	_vibration_step()
+
+
+## A logical button pressed or let go; true when it was used.
+func _pad_button(name: String, pressed: bool) -> bool:
+	if not pressed:
+		return _pad_release(name)
+	pad_used = true
+	var action := pad_action(name)
+	if fast_equip != null and fast_equip.visible:
+		return _fast_equip_button(name)
+	if action == "pause" and menus != null:
+		menus.call("toggle_game_menu")
+		return true
+	if _screen_open() and _pad_menu_button(name):  # the screens' own (braki2 194)
+		return true
+	if action == "close_all" and hud != null and hud.visible:
+		var closed := _close_panels()
+		if map_dialog != null and map_dialog.visible:
+			toggle_map()
+			closed = true
+		var lore: Control = journal.get("lore_dialog") if journal != null else null
+		if lore != null and lore.visible:
+			journal.call("toggle_lore")
+			closed = true
+		if not closed and not bool(menus.call("is_open")):
+			inventory_panel.call("toggle")
+		return true
+	if _screen_open() or model == null or walker == null or current_hero.is_empty() or hud == null or not hud.visible:
+		return false
+	match action:
+		"attack":
+			pad_held[name] = {"at": _now(), "next": _now() + PAD_REPEAT}
+			_pad_press()
+		"slot0", "slot1", "slot2", "slot3", "slot4":
+			_pad_skill_down(name, int(action.substr(4)))
+		"potion":
+			_drink_potion()
+		"lock":
+			pad_held[name] = {"at": _now()}
+			var t := _pad_target(_pad_direction(), false)
+			pad_locked = t if t != null and _foe(t) else null
+		"portal":
+			_open_portal()
+		"fast_equip":
+			_fast_equip_open()
+		"map":
+			toggle_map()
+		"beam":
+			pad_held[name] = {"at": _now()}
+			_pad_show_beam(true)
+		_:
+			return false
+	return true
+
+
+func _pad_release(name: String) -> bool:
+	if not pad_held.has(name):
+		return false
+	var held: Dictionary = pad_held[name]
+	pad_held.erase(name)
+	var action := pad_action(name)
+	if action == "lock":
+		pad_locked = null
+	elif action == "beam":
+		_pad_show_beam(false)
+	elif action.begins_with("slot"):
+		var slot := int(held.get("slot", 0))
+		if not is_nan(pad_reticle_at.x):  # the reticle held: the cast goes there
+			var at := pad_reticle_at
+			_pad_reticle_hide()
+			_pad_skill(slot, at)
+		elif bool(held.get("on_release", false)):
+			_pad_skill(slot)
+	return true
+
+
+## Whether a skill slot's button is held on the pad (a channel goes on while it is).
+func _pad_slot_held(slot: int) -> bool:
+	for name: String in pad_held:
+		if pad_action(name) == "slot%d" % slot:
+			return true
+	return false
+
+
+func _pad_lock_alive() -> bool:
+	if pad_locked != null and (not is_instance_valid(pad_locked) or pad_locked.get_meta("dead", false)):
+		pad_locked = null
+	return pad_locked != null
+
+
+## The hero is free for a held button's repeat: no cast, roll, walk to a target or channel under way.
+func _pad_free() -> bool:
+	return walker_player != null and not String(walker_player.current_animation).begins_with("hero/") \
+			and not _rolling() and attack_target == null and use_target == null and channel.is_empty()
+
+
+func _pad_skill_down(name: String, slot: int) -> void:
+	var g := _native_game()
+	var power: String = skill_slots[slot]
+	var tagged := func(tag: int) -> bool:
+		return g != null and not power.is_empty() and SkillsLib.value(g, power, tag, 1, []) > 0.0
+	var held := {"at": _now(), "next": _now() + PAD_REPEAT, "slot": slot,
+			"on_release": bool(tagged.call(TAG_FIRES_ON_BUTTON_UP)), "reticle": bool(tagged.call(TAG_RETICLE_WHEN_HELD)),
+			"max_range": bool(tagged.call(TAG_MAX_RANGE_WHEN_HELD))}
+	pad_held[name] = held
+	if not bool(held["on_release"]) and not bool(held["reticle"]):
+		_pad_skill(slot)
+
+
+## The held buttons each frame: the repeats, the reticle, the max range.
+func _pad_hold_step(delta: float) -> void:
+	if pad_held.is_empty() or walker == null:
+		return
+	var now := _now()
+	var hold := global_value("hold_time", PAD_HOLD_TIME) / 1000.0
+	for name: String in pad_held.keys():
+		var h: Dictionary = pad_held[name]
+		var action := pad_action(name)
+		if action == "attack":
+			if now >= float(h["next"]) and _pad_free():
+				h["next"] = now + PAD_REPEAT
+				_pad_press(true)
+			continue
+		if not action.begins_with("slot"):
+			continue
+		var slot := int(h["slot"])
+		var long := now - float(h["at"]) >= hold
+		if bool(h["reticle"]):
+			if long:
+				_pad_reticle_move(slot, delta)
+			continue
+		if bool(h["on_release"]) or now < float(h["next"]) or not _pad_free():
+			continue
+		h["next"] = now + PAD_REPEAT
+		_pad_skill(slot, _pad_max_range_point(slot) if bool(h["max_range"]) and long else Vector3(NAN, 0, 0))
+
+
+## A skill slot's power from the pad: at the locked target, else the press's target (walked up to
+## when out of its range), else on the ground ahead (along the stick, else the facing) within its
+## Attack Radius; at `point` when one is given (the reticle, the max range).
+func _pad_skill(slot: int, point := Vector3(NAN, 0, 0)) -> void:
+	if walker == null or hero_dead or slot < 0 or slot >= skill_slots.size() or String(skill_slots[slot]).is_empty() \
+			or (script_view != null and script_view.call("scripted")):
+		return
+	pad_used = true
+	var dir := _pad_direction()
+	if is_nan(point.x):
+		var target: Node3D = pad_locked if _pad_lock_alive() else _pad_target(dir, false)
+		if target != null:
+			if _foe(target) and walk_map != null and walker_player != null and not _in_use_range(target, slot):
+				_go_attack(target, slot)
+			else:
+				_cast(slot, Vector2.ZERO, target)
+			return
+		var aim := dir if dir != Vector2.ZERO else Vector2(cos(walker.rotation.z), sin(walker.rotation.z))
+		var g := _native_game()
+		var reach := SkillsLib.value(g, String(skill_slots[slot]), SkillsLib.TAG_ATTACK_RADIUS, 1, []) if g != null else 0.0
+		point = walker.position + Vector3(aim.x, aim.y, 0.0) * maxf(reach, HIT_REACH)
+	_cast(slot, _pad_screen_point(point))
+
+
+## Where a game-space point is on the screen.
+func _pad_screen_point(p: Vector3) -> Vector2:
+	var holder := walker.get_parent() as Node3D
+	var seen: Vector3 = holder.to_global(p) if holder != null else p
+	return camera.unproject_position(seen) if camera != null else Vector2.ZERO
+
+
+## The power's Controller Max Range When Held, along the stick (else the facing).
+func _pad_max_range(slot: int) -> float:
+	var g := _native_game()
+	var r := SkillsLib.value(g, String(skill_slots[slot]), TAG_CONTROLLER_MAX_RANGE, 1, []) if g != null else 0.0
+	return r if r > 0.0 else PAD_MAX_RANGE_HELD
+
+
+func _pad_max_range_point(slot: int) -> Vector3:
+	var dir := _pad_direction()
+	if dir == Vector2.ZERO:
+		dir = Vector2(cos(walker.rotation.z), sin(walker.rotation.z))
+	return walker.position + Vector3(dir.x, dir.y, 0.0) * _pad_max_range(slot)
+
+
+## The held reticle: put ahead of the hero at first, then moved by the left stick within the power's
+## max range; a ring on the ground (ours).
+func _pad_reticle_move(slot: int, delta: float) -> void:
+	if is_nan(pad_reticle_at.x):
+		var facing := Vector2(cos(walker.rotation.z), sin(walker.rotation.z))
+		pad_reticle_at = walker.position + Vector3(facing.x, facing.y, 0.0) * HIT_REACH
+	var stick := Vector2(Input.get_joy_axis(pad_device, JOY_AXIS_LEFT_X), Input.get_joy_axis(pad_device, JOY_AXIS_LEFT_Y))
+	var push := minf(stick.length(), 1.0) if stick.length() >= _pad_dead_zone() else 0.0
+	var way := _pad_world_direction(stick) * push * PAD_RETICLE_SPEED * delta
+	var off := pad_reticle_at + Vector3(way.x, way.y, 0.0) - walker.position
+	var most := _pad_max_range(slot)
+	if Vector2(off.x, off.y).length() > most:
+		off = Vector3(off.x, off.y, 0.0).normalized() * most
+	pad_reticle_at = walker.position + Vector3(off.x, off.y, 0.0)
+	if walk_map != null:
+		var z: float = walk_map.height_at(pad_reticle_at)
+		if not is_nan(z):
+			pad_reticle_at.z = z
+	if pad_reticle == null or not is_instance_valid(pad_reticle):
+		var ring := TorusMesh.new()
+		ring.inner_radius = 2.6
+		ring.outer_radius = 3.0
+		var look := StandardMaterial3D.new()
+		look.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		look.albedo_color = Color(1.0, 0.85, 0.4)
+		ring.material = look
+		pad_reticle = MeshInstance3D.new()
+		pad_reticle.mesh = ring
+		pad_reticle.rotation.x = PI / 2.0  # the ring's plane on the game's ground (z up)
+	if pad_reticle.get_parent() != walker.get_parent():
+		if pad_reticle.get_parent() != null:
+			pad_reticle.get_parent().remove_child(pad_reticle)
+		walker.get_parent().add_child(pad_reticle)
+	pad_reticle.position = pad_reticle_at + Vector3(0, 0, 0.3)
+	pad_reticle.visible = true
+
+
+func _pad_reticle_hide() -> void:
+	pad_reticle_at = Vector3(NAN, 0, 0)
+	if pad_reticle != null and is_instance_valid(pad_reticle):
+		pad_reticle.visible = false
+
+
+## The player indicator beam (r3 held): a column of light over the hero (its look ours).
+func _pad_show_beam(on: bool) -> void:
+	if not on or walker == null:
+		if pad_beam != null and is_instance_valid(pad_beam):
+			pad_beam.visible = false
+		return
+	if pad_beam == null or not is_instance_valid(pad_beam):
+		var column := CylinderMesh.new()
+		column.top_radius = 1.2
+		column.bottom_radius = 1.2
+		column.height = 60.0
+		var look := StandardMaterial3D.new()
+		look.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		look.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		look.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		look.albedo_color = Color(0.5, 0.75, 1.0, 0.5)
+		column.material = look
+		pad_beam = MeshInstance3D.new()
+		pad_beam.mesh = column
+		pad_beam.rotation.x = PI / 2.0  # upright in the game's space (z up)
+	if pad_beam.get_parent() != walker.get_parent():
+		if pad_beam.get_parent() != null:
+			pad_beam.get_parent().remove_child(pad_beam)
+		walker.get_parent().add_child(pad_beam)
+	pad_beam.position = walker.position + Vector3(0, 0, 30.0)
+	pad_beam.visible = true
+
+
+## The fast equip (d-pad up): a box with the newest backpack item that fits a slot, its card; button1
+## puts it on, button2 closes the box, up / down show the next candidate.
+func _fast_equip_open() -> void:
+	fast_equip_items = []
+	for i in range(carried.size() - 1, -1, -1):
+		var item: Dictionary = carried[i]["item"]
+		if not (_slots_for(item) as Array).is_empty():
+			fast_equip_items.append(item)
+	if fast_equip_items.is_empty():
+		_status(_word("You cannot do that right now."))
+		return
+	fast_equip_index = 0
+	if fast_equip == null:
+		fast_equip = PanelContainer.new()
+		fast_equip.set_anchors_and_offsets_preset(Control.PRESET_CENTER_RIGHT)
+		fast_equip.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+		fast_equip.custom_minimum_size = Vector2(320, 0)
+		var text := Label.new()
+		text.name = "Text"
+		text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		fast_equip.add_child(text)
+		hud.add_child(fast_equip)
+	_fast_equip_show()
+	fast_equip.visible = true
+
+
+func _fast_equip_show() -> void:
+	var item: Dictionary = fast_equip_items[fast_equip_index]
+	(fast_equip.get_node("Text") as Label).text = "%s\n\n[%s] %s   [%s] %s   [%s/%s] %d/%d" % [item_text(item),
+			pad_button_name("button1"), _word("Equip"), pad_button_name("button2"), _word("Close"),
+			pad_button_name("up"), pad_button_name("down"), fast_equip_index + 1, fast_equip_items.size()]
+
+
+func _fast_equip_button(name: String) -> bool:
+	match name:
+		"button1":
+			var item: Dictionary = fast_equip_items[fast_equip_index]
+			fast_equip.visible = false
+			equip(item)
+			if inventory_panel != null:
+				inventory_panel.call("refresh")
+		"button2", "back":
+			fast_equip.visible = false
+		"up", "down":
+			fast_equip_index = posmod(fast_equip_index + (1 if name == "down" else -1), fast_equip_items.size())
+			_fast_equip_show()
+	return true
+
+
+## --- Pad vibration (braki2 197). The Vibration SNOs (group 68, Vibrations\*.vib; VibrationDefinition,
+## Switch record offsets, read by vibration_read): dwFlags 0x0c (bit1: for every local player, not only
+## the effect's owner), tSystemDuration 0x10 and tOutroDuration 0x14 (ticks, 60 a second), wdMinRange
+## 0x18 and wdMaxRange 0x1c, flPriority 0x20, the intensity curve (its FloatNodes: the pair at 0x50,
+## 12 bytes each: value min, value max, time 0..1 of the duration) and the outro curve (the pair at
+## 0x80). An effect group's item of attachment type 12 starts one (effect_groups.gd, vibrate) when the
+## effect is on the hero or the vibration is for every player. Its strength each frame: the intensity
+## curve at the time (then the outro curve over the outro) times the distance factor from the effect's
+## place (1 within the min range, 0 beyond the max range, linear between); the running one of the
+## highest priority wins (no sum); a strength lasting VIBRATION_SAFETY (2 s) without a new start is
+## cleared. Below VIBRATION_LOW_LIFE (30 %) of life Console_LowHealth (priority 9) is started again
+## each time it ends (the game plays it in actor_lowHealth.efg; here from the life: ours). The pad
+## gets weak = the value, strong = half of it (the Switch's output halves it; the split between the two
+## motors: ours). The options' Gameplay page turns it off (ours: the game has no such option).
+## Ours: a node's value the mean of its min and max, the continuous flag (bit0, in no file) not looped.
+const VIBRATION_GROUP := 68
+const VIBRATION_SAFETY := 2.0
+const VIBRATION_LOW_LIFE := 0.3
+const VIBRATION_LOW_HEALTH := "Console_LowHealth"
+var vibration_infos := {}        # file -> vibration_read
+var vibrations: Array = []       # the running ones: {"info", "start" (_now), "factor"}
+var vibration_sent := 0.0        # the strength the pad was last given
+var vibration_started := 0.0     # the last start (_now)
+var vibration_low_next := 0.0    # the low-life one starts again then
+var vibration_option := -1       # the option (1 on, 0 off), -1 not read yet
+
+
+## A VibrationDefinition's fields, {} when the file is too short: flags, ticks, outro (ticks),
+## min_range, max_range, priority, curve and outro_curve ([[time, value], ...]).
+static func vibration_read(bytes: PackedByteArray) -> Dictionary:
+	const R := 0x10
+	if bytes.size() < R + 136:
+		return {}
+	var nodes := func(pair: int) -> Array:
+		var out := []
+		var at := R + bytes.decode_s32(R + pair)
+		var count := bytes.decode_s32(R + pair + 4) / 12
+		for i in maxi(count, 0):
+			var p := at + i * 12
+			if p < R or p + 12 > bytes.size():
+				break
+			out.append([bytes.decode_float(p + 8), (bytes.decode_float(p) + bytes.decode_float(p + 4)) / 2.0])
+		return out
+	return {"flags": bytes.decode_u32(R + 0x0c), "ticks": bytes.decode_s32(R + 0x10), "outro": bytes.decode_s32(R + 0x14),
+			"min_range": bytes.decode_float(R + 0x18), "max_range": bytes.decode_float(R + 0x1c),
+			"priority": bytes.decode_float(R + 0x20), "curve": nodes.call(0x50), "outro_curve": nodes.call(0x80)}
+
+
+## A curve's value at `f` (0..1): linear between its nodes ([time, value]), the end nodes' beyond them.
+static func vibration_value(curve: Array, f: float) -> float:
+	if curve.is_empty():
+		return 0.0
+	if f <= float(curve[0][0]):
+		return float(curve[0][1])
+	for i in range(1, curve.size()):
+		var a: Array = curve[i - 1]
+		var b: Array = curve[i]
+		if f <= float(b[0]):
+			var span := float(b[0]) - float(a[0])
+			return float(b[1]) if span <= 0.0 else lerpf(float(a[1]), float(b[1]), (f - float(a[0])) / span)
+	return float(curve[curve.size() - 1][1])
+
+
+## The distance factor: 1 within `near`, 0 beyond `far`, linear between.
+static func vibration_falloff(distance: float, near: float, far: float) -> float:
+	if distance <= near:
+		return 1.0
+	if distance >= far or far <= near:
+		return 0.0
+	return 1.0 - (distance - near) / (far - near)
+
+
+## An effect group's vibration item (attachment type 12): the Vibration SNO `handle`, at `at` (game
+## space), on `piece` (the hero's own when it is the walker).
+func vibrate(handle: int, at: Vector3, piece: Node3D = null) -> void:
+	var g := _native_game()
+	if g == null or walker == null:
+		return
+	var name := String(g.call("sno_name", VIBRATION_GROUP, handle))
+	if not name.is_empty():
+		_vibrate_named(name, at, piece == walker)
+
+
+func _vibrate_named(name: String, at: Vector3, own: bool) -> void:
+	if vibration_option < 0:
+		vibration_option = 1 if bool(_setting("vibration", true)) else 0
+	var g := _native_game()
+	if pad_device < 0 or vibration_option == 0 or g == null or walker == null:
+		return
+	var file := "Vibrations" + char(92) + name + ".vib"
+	if not vibration_infos.has(file):
+		vibration_infos[file] = vibration_read(g.call("file_bytes", file)) if bool(g.call("has", file)) else {}
+	var info: Dictionary = vibration_infos[file]
+	if info.is_empty() or int(info["ticks"]) <= 0 or (not own and not (int(info["flags"]) & 2)):
+		return
+	var factor := vibration_falloff(_flat_distance(walker.position, at), float(info["min_range"]), float(info["max_range"]))
+	if factor <= 0.0:
+		return
+	vibrations.append({"info": info, "start": _now(), "factor": factor})
+	vibration_started = _now()
+
+
+## Each frame: the low-life pulse, the strongest-priority vibration's value sent to the pad.
+func _vibration_step() -> void:
+	var now := _now()
+	if walker != null and not hero_dead and not current_hero.is_empty() and life_max > 0.0 \
+			and life / life_max < VIBRATION_LOW_LIFE and now >= vibration_low_next:
+		_vibrate_named(VIBRATION_LOW_HEALTH, walker.position, true)
+		var low: Dictionary = vibration_infos.get("Vibrations" + char(92) + VIBRATION_LOW_HEALTH + ".vib", {})
+		vibration_low_next = now + (float(int(low.get("ticks", 60)) + int(low.get("outro", 0))) / 60.0)
+	var best := -INF
+	var value := 0.0
+	var keep := []
+	for v: Dictionary in vibrations:
+		var info: Dictionary = v["info"]
+		var t := now - float(v["start"])
+		var length := float(info["ticks"]) / 60.0
+		var outro := float(info["outro"]) / 60.0
+		if t > length + outro:
+			continue
+		keep.append(v)
+		var at := vibration_value(info["curve"], t / length) if t <= length \
+				else vibration_value(info["outro_curve"], (t - length) / maxf(outro, 0.001))
+		at *= float(v["factor"])
+		var priority := float(info["priority"])
+		if priority > best or (priority == best and at > value):
+			best = priority
+			value = at
+	vibrations = keep
+	if value > 0.0 and now - vibration_started > VIBRATION_SAFETY:
+		value = 0.0
+		vibrations.clear()
+	value = clampf(value, 0.0, 1.0)
+	if absf(value - vibration_sent) < 0.01 and not (value == 0.0 and vibration_sent > 0.0):
+		return
+	vibration_sent = value
+	if value <= 0.0:
+		Input.stop_joy_vibration(pad_device)
+	else:
+		Input.start_joy_vibration(pad_device, value, value * 0.5, 0.0)
+
+
+## --- Screens by pad (braki2 194). Whatever screen is open (the menus, the side panels, the map, the
+## lore, the confirmation) takes the pad: a cursor (a frame round the chosen control: ours) moves over
+## its buttons, sliders, option lists and the cells a panel marks ("pad_pick" meta: the inventory's)
+## by the left stick and the d-pad. The stick: a radial dead zone of PAD_MENU_DEAD_ZONE (0.3), outside
+## it one of four bands by the larger axis (pad_stick_band); entering a band moves one step at once,
+## staying in it one more each PAD_MENU_REPEAT (200 ms); back in the dead zone it starts again. The
+## d-pad: a step a press, repeated at the same pace while held. The step goes to the nearest control
+## that way (pad_nav_pick: its distance along the way plus twice its distance across). button1 (Cross)
+## accepts (a button pressed, a check box or toggle turned, an option list's next item; a marked cell
+## the panel's pad_accept), button2 (Circle) goes back one level (the panel's pad_back first, then the
+## lore, the map, the side panels, the menus); a slider moves by left / right. l1 / r1 change the
+## screen of the gameplay set (Inventory, Skills, Paragon from level 70, the lore journal: the game's
+## Follower and Party screens are not ours) or the options' page; button3 / button4 call the panel's
+## pad_compare / pad_drop (the inventory: compare, drop). The panel's pad_focus is told of each new
+## choice (the inventory shows the item's card).
+## Ours: the cursor's frame, the order of the screens set from what the engine has, a cell rebuilt
+## under the cursor found again by its place.
+const PAD_MENU_DEAD_ZONE := 0.3
+const PAD_MENU_REPEAT := 0.2
+const PAD_SCREEN_SET := ["inventory", "skills", "paragon", "lore"]
+const PARAGON_LEVEL := 70
+var pad_cursor: Control = null
+var pad_cursor_at := Vector2(-1, -1)  # its centre when chosen (a rebuilt panel's cell found again)
+var pad_cursor_frame: Panel = null
+var pad_cursor_layer: CanvasLayer = null
+var pad_band := Vector2i.ZERO
+var pad_band_next := 0.0
+var pad_dpad_next := 0.0
+
+
+## The stick's band: zero inside the radial dead zone, else the larger axis's way (y down).
+static func pad_stick_band(v: Vector2, dead: float) -> Vector2i:
+	if v.length() < dead:
+		return Vector2i.ZERO
+	if absf(v.x) >= absf(v.y):
+		return Vector2i(1 if v.x > 0.0 else -1, 0)
+	return Vector2i(0, 1 if v.y > 0.0 else -1)
+
+
+## Of `points`, the index of the nearest one from `from` along `way` (its distance along the way plus
+## twice its distance across, those ahead only), -1 when none.
+static func pad_nav_pick(from: Vector2, way: Vector2, points: Array) -> int:
+	var best := -1
+	var best_score := INF
+	var dir := way.normalized()
+	for i in points.size():
+		var d: Vector2 = points[i] - from
+		var along := d.dot(dir)
+		if along <= 1.0:
+			continue
+		var score := along + 2.0 * absf(d.cross(dir))
+		if score < best_score:
+			best_score = score
+			best = i
+	return best
+
+
+## The open screens the cursor goes over (the topmost alone when it is modal).
+func _pad_menu_roots() -> Array:
+	var confirm: Control = menus.get("confirm_dialog") if menus != null else null
+	if confirm != null and confirm.visible:
+		return [confirm]
+	if menus != null and bool(menus.call("is_open")):
+		return [menus]
+	if fast_equip != null and fast_equip.visible:
+		return []
+	var lore: Control = journal.get("lore_dialog") if journal != null else null
+	if lore != null and lore.visible:
+		return [lore]
+	if map_dialog != null and map_dialog.visible:
+		return [map_dialog]
+	var out := []
+	for p: Control in [cube_panel, paragon_panel, artisan_panel, shop_panel, stash_panel, waypoint_panel, follower_panel,
+			attributes_panel, skills_panel, inventory_panel]:
+		if p != null and p.visible:
+			out.append(p)
+	return out
+
+
+## The controls the cursor may choose in `roots`: buttons, sliders and marked cells shown on the screen.
+func _pad_menu_items(roots: Array) -> Array:
+	var out := []
+	var view := get_viewport().get_visible_rect()
+	var walk := func(again: Callable, n: Node) -> void:
+		for child: Node in n.get_children():
+			var c := child as Control
+			if c == null:
+				if child is CanvasLayer or child is Node2D:
+					again.call(again, child)
+				continue
+			if not c.visible:
+				continue
+			var usable: bool = (c is BaseButton and not (c as BaseButton).disabled) \
+					or (c is Range and not (c is ProgressBar) and not (c is ScrollBar)) or c.has_meta("pad_pick")
+			if usable and c.mouse_filter != Control.MOUSE_FILTER_IGNORE and view.intersects(_pad_rect(c)):
+				out.append(c)
+			again.call(again, c)
+	for r: Control in roots:
+		walk.call(walk, r)
+	return out
+
+
+## A control's rectangle on the screen.
+func _pad_rect(c: Control) -> Rect2:
+	var t := c.get_global_transform_with_canvas()
+	return Rect2(t.origin, c.size * t.get_scale())
+
+
+## The panel (one of the roots) a control belongs to.
+func _pad_owner(c: Control) -> Node:
+	var n: Node = c
+	while n != null:
+		if n.has_method("pad_accept"):
+			return n
+		n = n.get_parent()
+	return null
+
+
+func _pad_choose(c: Control) -> void:
+	pad_cursor = c
+	pad_cursor_at = _pad_rect(c).get_center() if c != null else Vector2(-1, -1)
+	if c == null:
+		return
+	var n := c.get_parent()
+	while n != null:  # shown in its scrolled list
+		if n is ScrollContainer:
+			(n as ScrollContainer).ensure_control_visible(c)
+			break
+		n = n.get_parent()
+	var owner_panel := _pad_owner(c)
+	if owner_panel != null and owner_panel.has_method("pad_focus"):
+		owner_panel.call("pad_focus", c)
+
+
+## The cursor each frame: kept on a shown control (else the nearest to where it was, else the first),
+## moved by the stick's bands and the held d-pad, its frame drawn round it.
+func _pad_menu_step() -> void:
+	var stick := Vector2(Input.get_joy_axis(pad_device, JOY_AXIS_LEFT_X), Input.get_joy_axis(pad_device, JOY_AXIS_LEFT_Y))
+	if stick.length() >= PAD_MENU_DEAD_ZONE:
+		pad_used = true
+	var roots: Array = _pad_menu_roots() if pad_used else []
+	_pad_legend_step(roots)
+	if roots.is_empty():
+		pad_cursor = null
+		if pad_cursor_frame != null:
+			pad_cursor_frame.visible = false
+		return
+	var items := _pad_menu_items(roots)
+	if items.is_empty():
+		if pad_cursor_frame != null:
+			pad_cursor_frame.visible = false
+		return
+	if pad_cursor == null or not is_instance_valid(pad_cursor) or not items.has(pad_cursor):
+		var pick: Control = items[0]
+		var best := INF
+		for c: Control in items:
+			var at := _pad_rect(c).get_center()
+			var score := at.distance_to(pad_cursor_at) if pad_cursor_at.x >= 0.0 else at.y * 4.0 + at.x
+			if score < best:
+				best = score
+				pick = c
+		_pad_choose(pick)
+	var now := _now()
+	var band := pad_stick_band(stick, PAD_MENU_DEAD_ZONE)
+	if band != Vector2i.ZERO and (band != pad_band or now >= pad_band_next):
+		pad_band_next = now + PAD_MENU_REPEAT
+		_pad_menu_move(band, items)
+	pad_band = band
+	var held := Vector2i(int(Input.is_joy_button_pressed(pad_device, JOY_BUTTON_DPAD_RIGHT))
+			- int(Input.is_joy_button_pressed(pad_device, JOY_BUTTON_DPAD_LEFT)),
+			int(Input.is_joy_button_pressed(pad_device, JOY_BUTTON_DPAD_DOWN))
+			- int(Input.is_joy_button_pressed(pad_device, JOY_BUTTON_DPAD_UP)))
+	if held != Vector2i.ZERO and now >= pad_dpad_next:
+		pad_dpad_next = now + PAD_MENU_REPEAT
+		_pad_menu_move(held, items)
+	if pad_cursor_frame == null:
+		pad_cursor_frame = Panel.new()
+		pad_cursor_frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var look := StyleBoxFlat.new()
+		look.bg_color = Color(1.0, 0.85, 0.4, 0.08)
+		look.border_color = Color(1.0, 0.85, 0.4)
+		look.set_border_width_all(2)
+		look.set_corner_radius_all(3)
+		pad_cursor_frame.add_theme_stylebox_override("panel", look)
+		_pad_layer().add_child(pad_cursor_frame)
+	if pad_cursor != null and is_instance_valid(pad_cursor):
+		var r := _pad_rect(pad_cursor).grow(2.0)
+		pad_cursor_frame.position = r.position
+		pad_cursor_frame.size = r.size
+		pad_cursor_frame.visible = true
+
+
+func _pad_menu_move(way: Vector2i, items: Array) -> void:
+	if pad_cursor == null or not is_instance_valid(pad_cursor):
+		return
+	var slider := pad_cursor as Range
+	if slider != null and way.y == 0:  # a slider moves left and right
+		var step := slider.step if slider.step > 0.0 else (slider.max_value - slider.min_value) / 20.0
+		slider.value += step * way.x
+		return
+	var points := []
+	for c: Control in items:
+		points.append(_pad_rect(c).get_center())
+	var i := pad_nav_pick(_pad_rect(pad_cursor).get_center(), Vector2(way), points)
+	if i >= 0:
+		_pad_choose(items[i])
+
+
+## A button pressed while a screen is open; true when used.
+func _pad_menu_button(name: String) -> bool:
+	var roots := _pad_menu_roots()
+	if roots.is_empty():
+		return false
+	var c: Control = pad_cursor if pad_cursor != null and is_instance_valid(pad_cursor) else null
+	var owner_panel: Node = _pad_owner(c) if c != null else null
+	match name:
+		"up", "down", "left", "right":
+			var way := {"up": Vector2i(0, -1), "down": Vector2i(0, 1), "left": Vector2i(-1, 0), "right": Vector2i(1, 0)}
+			pad_dpad_next = _now() + PAD_MENU_REPEAT
+			_pad_menu_move(way[name], _pad_menu_items(roots))
+			return true
+		"button1":
+			if c == null:
+				return true
+			if c.has_meta("pad_pick") and owner_panel != null:
+				owner_panel.call("pad_accept", c)
+			elif c is OptionButton:
+				var ob := c as OptionButton
+				if ob.item_count > 0:
+					var next := (ob.selected + 1) % ob.item_count
+					ob.select(next)
+					ob.item_selected.emit(next)
+			elif c is MenuButton:
+				(c as MenuButton).show_popup()
+			elif c is BaseButton:
+				var b := c as BaseButton
+				if b.toggle_mode:
+					b.button_pressed = not b.button_pressed
+				else:
+					b.pressed.emit()
+			return true
+		"button2":
+			if owner_panel != null and owner_panel.has_method("pad_back") and bool(owner_panel.call("pad_back")):
+				return true
+			var confirm: Control = menus.get("confirm_dialog") if menus != null else null
+			var lore: Control = journal.get("lore_dialog") if journal != null else null
+			if confirm != null and confirm.visible:
+				confirm.visible = false
+			elif lore != null and lore.visible:
+				journal.call("toggle_lore")
+			elif map_dialog != null and map_dialog.visible:
+				toggle_map()
+			elif not _close_panels() and menus != null and bool(menus.call("is_open")):
+				menus.call("toggle_game_menu")
+			return true
+		"button3", "button4":
+			var method := "pad_compare" if name == "button3" else "pad_drop"
+			if c != null and owner_panel != null and owner_panel.has_method(method):
+				owner_panel.call(method, c)
+			return true
+		"l1", "r1":
+			var by := -1 if name == "l1" else 1
+			if menus != null and bool(menus.call("is_open")):
+				menus.call("step_page", by)
+			else:
+				_pad_screen_step(by)
+			return true
+	return false
+
+
+## The gameplay screen set: the open one closes, the next (or previous) one shown opens.
+func _pad_screen_step(by: int) -> void:
+	var lore: Control = journal.get("lore_dialog") if journal != null else null
+	var open := {"inventory": inventory_panel.visible, "skills": skills_panel.visible, "paragon": paragon_panel.visible,
+			"lore": lore != null and lore.visible}
+	var at := -1
+	for i in PAD_SCREEN_SET.size():
+		if bool(open[PAD_SCREEN_SET[i]]):
+			at = i
+			break
+	if at < 0:
+		return  # another screen (a shop, the stash, the map): no set
+	var next := at
+	for k in PAD_SCREEN_SET.size():
+		next = posmod(next + by, PAD_SCREEN_SET.size())
+		if PAD_SCREEN_SET[next] != "paragon" or hero_level >= PARAGON_LEVEL:
+			break
+	if next == at:
+		return
+	_pad_screen_toggle(PAD_SCREEN_SET[at])
+	_pad_screen_toggle(PAD_SCREEN_SET[next])
+	pad_cursor = null
+	pad_cursor_at = Vector2(-1, -1)
+
+
+func _pad_screen_toggle(screen: String) -> void:
+	match screen:
+		"inventory":
+			inventory_panel.call("toggle")
+		"skills":
+			skills_panel.call("toggle")
+		"paragon":
+			paragon_panel.call("toggle")
+		"lore":
+			journal.call("toggle_lore")
+
+
+## A logical button's name as the pad shows it (hud.gd pad_glyph_name by the pad's kind, braki2 195).
+func pad_button_name(logical: String) -> String:
+	return HudScript.pad_glyph_name(logical, pad_kind_now)
+
+
+## --- Pad prompts (braki2 195): while the pad is in use the HUD's slots show the pad's glyphs (hud.gd
+## set_key_glyph: Square, Triangle, Circle, L2 on the bar's keys 1 to 4, R2 on the right button's
+## slot, R1 on the potion) and the tips' {icon:NAME} tokens the pad's names (journal.gd icon_keys);
+## the mouse again: the keys. While a screen takes the pad, a legend bar at the bottom (ours: its look
+## and words) shows the buttons that do something there: Cross select, Circle back, L1 / R1 the screens
+## (a set's screen or the options), Square compare and Triangle drop on a panel that has them.
+var pad_prompts := false         # the HUD and the tips show the pad's buttons
+var pad_legend: PanelContainer = null
+var pad_legend_key := ""         # what the legend shows now (built again when it changes)
+
+
+## The logical button of a skill slot in the default scheme ("" none).
+static func pad_slot_button(slot: int) -> String:
+	for name: String in PAD_SCHEME:
+		if String(PAD_SCHEME[name]) == "slot%d" % slot:
+			return name
+	return ""
+
+
+## The pad's prompts on or off as the pad is used or not.
+func _pad_prompts_step() -> void:
+	var on := pad_used and pad_device >= 0
+	if on == pad_prompts:
+		return
+	pad_prompts = on
+	var g := _native_game()
+	if hud != null and g != null and not current_hero.is_empty():
+		_show_slots(g)
+	if journal != null:
+		var names := HudScript.pad_glyph_set(pad_kind_now) if on else {"r1": OS.get_keycode_string(key_of("potion"))}
+		journal.set("icon_keys", names)
+
+
+func _pad_layer() -> CanvasLayer:
+	if pad_cursor_layer == null:
+		pad_cursor_layer = CanvasLayer.new()
+		pad_cursor_layer.layer = 120
+		add_child(pad_cursor_layer)
+	return pad_cursor_layer
+
+
+## The legend bar for the open screens (`roots`; none: hidden).
+func _pad_legend_step(roots: Array) -> void:
+	var entries := []
+	if not roots.is_empty():
+		entries = [["button1", "Select"], ["button2", "Back"]]
+		var lore: Control = journal.get("lore_dialog") if journal != null else null
+		var options: Control = menus.get("options") if menus != null else null
+		var set_open := current_hero.size() > 0 and (inventory_panel.visible or skills_panel.visible or paragon_panel.visible)
+		if set_open or (lore != null and lore.visible) or (options != null and options.visible):
+			entries.append(["l1", ""])
+			entries.append(["r1", "Change Screen"])
+		var owner_panel: Node = _pad_owner(pad_cursor) if pad_cursor != null and is_instance_valid(pad_cursor) else null
+		if owner_panel != null and owner_panel.has_method("pad_compare"):
+			entries.append(["button3", "Compare"])
+		if owner_panel != null and owner_panel.has_method("pad_drop"):
+			entries.append(["button4", "Drop"])
+	var key := str(entries) + pad_kind_now
+	if key == pad_legend_key:
+		return
+	pad_legend_key = key
+	if pad_legend != null:
+		pad_legend.queue_free()
+		pad_legend = null
+	if entries.is_empty():
+		return
+	pad_legend = PanelContainer.new()
+	pad_legend.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var look := StyleBoxFlat.new()
+	look.bg_color = Color(0.0, 0.0, 0.0, 0.7)
+	look.set_content_margin_all(6)
+	look.set_corner_radius_all(4)
+	pad_legend.add_theme_stylebox_override("panel", look)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 6)
+	pad_legend.add_child(row)
+	for e: Array in entries:
+		row.add_child(HudScript.pad_glyph(String(e[0]), pad_kind_now, 22.0))
+		if not String(e[1]).is_empty():
+			var l := Label.new()
+			l.text = _word(String(e[1]))
+			l.add_theme_font_size_override("font_size", 14)
+			row.add_child(l)
+			var gap := Control.new()
+			gap.custom_minimum_size = Vector2(12, 0)
+			row.add_child(gap)
+	_pad_layer().add_child(pad_legend)
+	pad_legend.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	pad_legend.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	pad_legend.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM, Control.PRESET_MODE_MINSIZE, 8)
 
 
 ## --- The console evade roll (braki2 183). Every hero rolls in any direction, outside the skill bar:
@@ -18458,34 +19600,43 @@ func _pad_press() -> void:
 ## 16) is the roll's length, its Cooldown Time its cooldown (0), its Animation Tag (0x8000E Evade) and
 ## Attack Speed (1.3) the move, its Cannot Die During (0x530AE) keeps the hero alive while it rolls.
 ## Input: the right stick crossing the globals' flControllerEvadeZone (GlobalDefinition 740, 0.35 in
-## the Switch data) outward (a push, not a held stick) rolls toward the stick's direction in the world;
-## a flick of the left stick rolls along it, backwards (against the facing) when no direction is left.
+## the Switch data) outward (a push, not a held stick) rolls toward the stick's direction in the world.
+## The game's other evade, a shake of the controller (a Joy-Con motion gesture, braki2 196 and 209), is
+## not ours: Godot reads no pad's motion sensors; there is no left-stick flick in the game.
 ## The aim point is hero + direction x EVADE_AIM, the destination hero + direction x the range, stopped
 ## at the first closed cell. Refused with the generic "You cannot do that right now." (Errors list):
 ## the hero's Skill_Override_Active or Prevent_Evade_During (kept as metas of those names on the hero,
 ## set by the powers' scripts), a destination the camera does not show, the power's cooldown. During a
 ## cast the roll is queued and done when the cast ends (the queued one skips the cancel checks); a
-## channel ends. After the roll the attack target is kept (the hero goes on with it). A roll more than
-## the globals' flEvadeBackAngle (852, 45 degrees) from the facing keeps the facing and plays Evade
-## Back (0x80100) when the hero has it (our reading of that angle), else it turns and rolls forward.
-## Ours: the flick's detection (EVADE_FLICK_*: a push past EVADE_FLICK_ZONE from rest and back within
-## EVADE_FLICK_TIME; the game's gesture input was not read), the roll's length when the power gives
-## none (EVADE_RANGE), its time without an animation (EVADE_SPEED), no soft-lock direction kept.
+## channel ends. After the roll the attack target is kept (the hero goes on with it). Its animation
+## (braki2 210, evade_kind): with c the cosine of the globals' flEvadeBackAngle (852, 45 degrees), the
+## facing f and the roll's way d, Evade Back (0x80100) when f.d < -c (more than 135 degrees from the
+## facing), else Evade Right (0x80103) when the upward part of f x d is below -c, Evade Left (0x80104)
+## when above c, else the power's own (Evade, 0x8000E); in town (the hero at an act's town waypoint)
+## each one's town version first (Town Evade 0x80101, Town Evade Back 0x80102, Town Evade Right
+## 0x80105, Town Evade Left 0x80106). The hero then faces so that the animation carries it toward the
+## point (evade_facing): away from it for Back, a quarter turn from it for Right / Left, at it for
+## Evade; a variant the hero has not: the power's animation facing the point.
+## Ours: the roll's length when the power gives none (EVADE_RANGE), its time without an animation
+## (EVADE_SPEED), no soft-lock direction kept.
 const EVADE_POWER := "Console_Prototype_Evade"
 const EVADE_AIM := 100.0
 const EVADE_ZONE := 0.35         # flControllerEvadeZone when the globals give none
 const EVADE_BACK_ANGLE := 45.0   # flEvadeBackAngle (degrees) when the globals give none
 const EVADE_RANGE := 16.0
 const EVADE_SPEED := 40.0        # game units a second without an animation (ours)
-const EVADE_FLICK_ZONE := 0.9
-const EVADE_FLICK_TIME := 0.15
-const TAG_EVADE_BACK := 0x80100  # anim tag Evade Back (d3sno cov_tags)
+## The evade's animation tags by evade_kind (plain, back, right, left): [its own, its town version]
+## (d3sno cov_tags; 0: the power's Animation Tag).
+const EVADE_TAGS := [[0, 0x80101], [0x80100, 0x80102], [0x80103, 0x80105], [0x80104, 0x80106]]
+const EVADE_PLAIN := 0
+const EVADE_BACK := 1
+const EVADE_RIGHT := 2
+const EVADE_LEFT := 3
 const TAG_CANNOT_DIE_DURING := 0x530AE
 var evade_stick_out := false     # the right stick is beyond the evade zone (a roll waits for it to come back)
 var evade_queued := Vector2.ZERO # a roll pressed during a cast, done when the cast ends
 var evade_until := 0.0           # the roll under way ends then (_now)
 var evade_kept: Node3D = null    # the attack target kept through the roll
-var evade_flick := {}            # the left stick's swing: {"start" (_now), "peak": Vector2}
 var hero_cannot_die_until := 0.0 # a power's Cannot Die During holds the hero at 1 life until then
 
 
@@ -18504,27 +19655,50 @@ func _rolling() -> bool:
 	return evade_until > _now()
 
 
-## Each frame with a gamepad: the right stick's push, the left stick's flick, a queued roll.
+## The evade's animation for a roll along `dir` with the facing `facing` (both unit, game space, z up):
+## EVADE_BACK within `back_angle` degrees of straight back, else EVADE_RIGHT / EVADE_LEFT when the
+## upward part of facing x dir is below -c / above c (c = cos(back_angle)), else EVADE_PLAIN.
+static func evade_kind(facing: Vector2, dir: Vector2, back_angle: float) -> int:
+	var c := cos(deg_to_rad(back_angle))
+	if facing.dot(dir) < -c:
+		return EVADE_BACK
+	var s := facing.cross(dir)
+	if s < -c:
+		return EVADE_RIGHT
+	if s > c:
+		return EVADE_LEFT
+	return EVADE_PLAIN
+
+
+## The facing that makes the evade's animation of `kind` go along `dir`: away from it (back), a
+## quarter turn so the side roll goes there (right: dir turned left, left: dir turned right), along it.
+static func evade_facing(kind: int, dir: Vector2) -> Vector2:
+	if kind == EVADE_BACK:
+		return -dir
+	if kind == EVADE_RIGHT:
+		return Vector2(-dir.y, dir.x)
+	if kind == EVADE_LEFT:
+		return Vector2(dir.y, -dir.x)
+	return dir
+
+
+## Whether the hero stands in an act's town (_in_town of each act's town).
+func _hero_in_town() -> bool:
+	for act in range(0, 6):
+		if _in_town(_town_of_act(act)):
+			return true
+	return false
+
+
+## Each frame with a gamepad: the right stick's push, a queued roll.
 func _evade_step() -> void:
-	var right := Vector2(Input.get_joy_axis(0, JOY_AXIS_RIGHT_X), Input.get_joy_axis(0, JOY_AXIS_RIGHT_Y))
+	var right := Vector2(Input.get_joy_axis(pad_device, JOY_AXIS_RIGHT_X), Input.get_joy_axis(pad_device, JOY_AXIS_RIGHT_Y))
 	var zone := global_value("controller_evade_zone", EVADE_ZONE)
 	var out := right.length() >= zone
 	if out and not evade_stick_out:  # crossed outward: one roll
 		pad_used = true
 		_evade(_pad_world_direction(right), false)
 	evade_stick_out = out
-	var left := Vector2(Input.get_joy_axis(0, JOY_AXIS_LEFT_X), Input.get_joy_axis(0, JOY_AXIS_LEFT_Y))
-	var now := _now()
-	if left.length() < PAD_DEAD_ZONE:
-		if not evade_flick.is_empty() and now - float(evade_flick["start"]) <= EVADE_FLICK_TIME \
-				and (evade_flick["peak"] as Vector2).length() >= EVADE_FLICK_ZONE:
-			_evade(_pad_world_direction(evade_flick["peak"]), false)
-		evade_flick = {"start": now, "peak": Vector2.ZERO}  # at rest: a swing may start
-	elif not evade_flick.is_empty():
-		if now - float(evade_flick["start"]) > EVADE_FLICK_TIME:
-			evade_flick = {}  # held: a walk, not a flick (until it rests again)
-		elif left.length() > (evade_flick["peak"] as Vector2).length():
-			evade_flick["peak"] = left
 	if evade_queued != Vector2.ZERO and walker_player != null \
 			and not String(walker_player.current_animation).begins_with("hero/"):
 		var dir := evade_queued
@@ -18589,12 +19763,15 @@ func _evade(dir: Vector2, queued: bool) -> bool:
 	var cooldown := _skill_cooldown_time(g, power, power_totals())
 	skill_cooldown[power] = cooldown
 	skill_ready[power] = now + cooldown
-	var back := rad_to_deg(absf(facing.angle_to(dir))) > global_value("evade_back_angle", EVADE_BACK_ANGLE)
-	var key: StringName = _hero_tagged(g, [TAG_EVADE_BACK]) if back else &""
-	if key == &"":
-		turn_targets.erase(walker)
-		walker.rotation.z = atan2(dir.y, dir.x)
+	var kind := evade_kind(facing, dir.normalized(), global_value("evade_back_angle", EVADE_BACK_ANGLE))
+	var tags: Array = [EVADE_TAGS[kind][1], EVADE_TAGS[kind][0]] if _hero_in_town() else [EVADE_TAGS[kind][0]]
+	var key: StringName = _hero_tagged(g, tags)
+	var face := evade_facing(kind, dir.normalized())
+	if key == &"":  # no such variant: the power's own, facing the point
+		face = dir
 		key = _skill_animation(g, power, false)
+	turn_targets.erase(walker)
+	walker.rotation.z = atan2(face.y, face.x)
 	var seconds := walker.position.distance_to(to) / EVADE_SPEED
 	if key != &"":
 		_play_blended(walker_player, key, ACT_BLEND)

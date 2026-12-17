@@ -457,6 +457,8 @@ func _build_options() -> void:
 						"Do not play the films at act changes or the acts' interstitials."))
 				box.add_child(_check("Show Clock", "show_clock", false, "Show the time at the top right.", func(on: bool) -> void:
 					clock.visible = on))
+				# the pad's rumble (main.gd vibrate, braki2 197; ours: the console game has no such option)
+				box.add_child(_check("Vibration", "vibration", true, "Let the gamepad vibrate."))
 			"Key Bindings":
 				_keys_tab(box)
 	building_page = ""
@@ -1409,6 +1411,13 @@ func open_options(from: Control = null) -> void:
 	kept = _current_settings()
 	show_page(PAGES[0])
 	options.visible = true
+
+
+## The options' page before or after the shown one (the pad's L1 / R1, braki2 194).
+func step_page(by: int) -> void:
+	if options == null or not options.visible:
+		return
+	show_page(PAGES[posmod(PAGES.find(shown_page) + by, PAGES.size())])
 
 
 func start_screen() -> void:

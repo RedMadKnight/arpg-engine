@@ -5604,13 +5604,19 @@ func _break_in_reach(spot: Vector3, radius: float, power := "") -> int:
 ## (SkillsLib.stack_buff). Every DOT_TICK (20 game ticks) each instance deals its damage per second
 ## times the time since its last tick, summed per kind, as a damage over time (hurt_foe with
 ## blow_over_time: no crit, no on-hit effects, no to-hit roll); an instance replaced or ended deals
-## what it owes first; a dead foe's are dropped. Ours: the crit is kept for nothing but the record. ---
+## what it owes first; a dead foe's are dropped. Braki2 242: the crit of the original hit is carried
+## into each tick's damage record (dot_crit: the death blow's record; the ticks' numbers stay DoT
+## numbers, ours). Not changed (the description asks for a check in the game first): the game's DoTs
+## are instances of one global DoT debuff power, so their stack rule would meet every DoT on the target
+## (by source for rules 2 and 7), while the remaining-damage test looks under the originating power;
+## the engine keeps them per originating power. ---
 const DOT_TICK := 20.0 / 60.0
 const DOT_STACK_DEFAULT := SkillsLib.BUFF_STACK_ALWAYS
 const DOT_MAX_DEFAULT := SkillsLib.DOT_MAX_STACK_DEFAULT
 var dot_hit := {}           # while a skill's hit is dealt: {seconds, power, rule, max} turns it into a DoT
 var dot_pieces: Array = []  # the foes with DoTs running
 var dot_next := 0.0
+var dot_crit := false       # the DoT tick being dealt comes from a critical hit (braki2 242)
 
 
 func add_dot(piece: Node3D, total: float, seconds: float, kind: String, power: String, rule := DOT_STACK_DEFAULT,
@@ -5644,13 +5650,14 @@ func add_dot(piece: Node3D, total: float, seconds: float, kind: String, power: S
 
 ## The instances of `list` deal what they owe up to `now` (summed per kind); the ended ones go.
 func _dot_settle(piece: Node3D, list: Array, now: float) -> void:
-	var owed := {}
+	var owed := {}  # "kind|crit (0/1)" -> amount
 	for d: Dictionary in list:
 		var to := minf(now, float(d["until"]))
 		var amount := float(d["dps"]) * maxf(to - float(d["last"]), 0.0)
 		d["last"] = to
 		if amount > 0.0:
-			owed[d["kind"]] = float(owed.get(d["kind"], 0.0)) + amount
+			var owed_key := "%s|%d" % [String(d["kind"]), 1 if bool(d.get("crit", false)) else 0]
+			owed[owed_key] = float(owed.get(owed_key, 0.0)) + amount
 	for i in range(list.size() - 1, -1, -1):
 		if float((list[i] as Dictionary)["until"]) <= now:
 			list.remove_at(i)
@@ -5658,7 +5665,9 @@ func _dot_settle(piece: Node3D, list: Array, now: float) -> void:
 		if not is_instance_valid(piece) or piece.get_meta("dead", false):
 			return  # nothing more after death
 		blow_over_time = true
-		hurt_foe(piece, float(owed[k]), true, String(k), true)
+		dot_crit = String(k).get_slice("|", 1) == "1"
+		hurt_foe(piece, float(owed[k]), true, String(k).get_slice("|", 0), true)
+		dot_crit = false
 		blow_over_time = false
 
 
@@ -7852,7 +7861,7 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 	if by_hero and not blow_over_time:  # the monster's resistance to the kind, then its armour, against the hero's level (a DoT's tick: taken at its start)
 		damage *= (1.0 - resist_share(monster_resistance(piece, _resist_kind(kind)), hero_level)) \
 				* (1.0 - armour_share(monster_armour(piece), hero_level))
-	var crit := false
+	var crit := blow_over_time and dot_crit  # a DoT tick: its hit's crit, for the record (braki2 242)
 	var gear := gear_stats() if blow else {}
 	var powers := power_totals() if blow else {}
 	# the critical chance: the hero's own (the class's base, paragon, sets) capped at the class's

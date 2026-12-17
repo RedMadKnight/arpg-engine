@@ -1885,21 +1885,21 @@ var effect_once := {}  # a looped bound Animation -> its library played once (sh
 func effect_release(node: Node3D, cap: float) -> void:
 	if node == null or not is_instance_valid(node):
 		return
-	var life := cap
+	var lasts := cap
 	if node.has_meta("effect_life"):
-		life = minf(float(node.get_meta("effect_life")), cap)
+		lasts = minf(float(node.get_meta("effect_life")), cap)
 	else:
-		_fade_effect(node, life)
-	get_tree().create_timer(maxf(life, 0.05)).timeout.connect(func() -> void:
+		_fade_effect(node, lasts)
+	get_tree().create_timer(maxf(lasts, 0.05)).timeout.connect(func() -> void:
 		if is_instance_valid(node):
 			node.queue_free())
 
 
 ## An effect with no animation to end it: its glow materials (_glow_materials) fade out over the last
-## EFFECT_FADE_PART of its `life` seconds, not cut off while bright (ours: the game's fade-out for such
+## EFFECT_FADE_PART of its `lasts` seconds, not cut off while bright (ours: the game's fade-out for such
 ## actors is not read).
 const EFFECT_FADE_PART := 0.4
-func _fade_effect(node: Node3D, life: float) -> void:
+func _fade_effect(node: Node3D, lasts: float) -> void:
 	var glows: Array[ShaderMaterial] = []
 	for mi: MeshInstance3D in node.find_children("*", "MeshInstance3D", true, false):
 		if mi.mesh == null:
@@ -1908,11 +1908,11 @@ func _fade_effect(node: Node3D, life: float) -> void:
 			var m := mi.get_surface_override_material(k) as ShaderMaterial
 			if m != null and m.has_meta("glow"):
 				glows.append(m)
-	if glows.is_empty() or life <= 0.0:
+	if glows.is_empty() or lasts <= 0.0:
 		return
-	var span := life * EFFECT_FADE_PART
+	var span := lasts * EFFECT_FADE_PART
 	var fading := node.create_tween()
-	fading.tween_interval(life - span)
+	fading.tween_interval(lasts - span)
 	var set_fade := func(v: float) -> void:
 		for m: ShaderMaterial in glows:
 			m.set_shader_parameter("fade", v)

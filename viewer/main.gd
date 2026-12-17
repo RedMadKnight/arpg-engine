@@ -1818,7 +1818,7 @@ static func _glow_blend(shader: String, whole: bool) -> String:
 ## is an effect's (_effect_shader); else every part. A part already drawn by a shader of ours (the layered
 ## one: its own blend and scroll) keeps it; a distortion part (a heat haze, actor_distortion*) is hidden,
 ## as ParticleSystem does not draw distortion (ours: drawn plain it was an opaque shell).
-func _glow_materials(piece: Node3D, only_fx := false) -> int:
+func _glow_materials(piece: Node3D, only_fx := false, keep_alpha := false) -> int:
 	var g := _native_game()
 	var done := 0
 	for mi: MeshInstance3D in piece.find_children("*", "MeshInstance3D", true, false):
@@ -1827,10 +1827,14 @@ func _glow_materials(piece: Node3D, only_fx := false) -> int:
 		var shader_map := String(mi.get_meta("shader", "")) if mi.has_meta("shader") else ""
 		if only_fx and not _effect_shader(shader_map):
 			continue
+		if keep_alpha and String(ParticleSystem.blend_tokens(shader_map)["blend"]) == "alpha":
+			continue  # (a world piece's plain see-through part, a leaf or a glass, stays lit)
 		if String(ParticleSystem.blend_tokens(shader_map)["blend"]) == "distortion":
 			mi.visible = false
 			continue
 		if mi.mesh.get_surface_count() > 0 and mi.get_surface_override_material(0) is ShaderMaterial:
+			if (mi.get_surface_override_material(0) as ShaderMaterial).has_meta("glow"):
+				done += 1  # (glowing already: its template's, _piece_template)
 			continue
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		var slots: Dictionary = mi.get_meta("slots", {})
@@ -23907,7 +23911,16 @@ func _world_piece(g: Object, app: String, looks: Array, key := "", armour := -1,
 func _piece_template(g: Object, app: String, looks: Array, key := "", armour := -1, hair := -1) -> Node3D:
 	key = app if key.is_empty() else key
 	if not world_pieces.has(key):
-		world_pieces[key] = _native_dressed(g, app, looks, true, armour, hair)
+		var made := _native_dressed(g, app, looks, true, armour, hair)
+		if made != null:
+			# its effect parts drawn as effects (glowing, blended, scrolling: a fireplace's fire, a candle's
+			# flame, a lantern's glow), not as lit solid meshes: a shape of light or a projectile all of it,
+			# any other actor its parts of an effect's shader map; once here, so every copy has it
+			var type := int((g.call("actor_info", key) as Dictionary).get("type", 0)) \
+					if key.ends_with(".acr") and bool(g.call("has", key)) else 0
+			var fx_only := type not in [EFFECT_GEO_ACTOR, EFFECT_MISSILE_ACTOR]
+			_glow_materials(made, fx_only, fx_only)
+		world_pieces[key] = made
 	return world_pieces[key]
 
 

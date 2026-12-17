@@ -3510,6 +3510,7 @@ func _step_bar(delta: float) -> void:
 	if not hero_dead:
 		heal_hero(float(gear.get("life_regen", 0.0)) * delta)  # sets
 	_globe_regen_tick(delta)
+	_revive_regen_tick(delta)
 	_power_burn(power_totals())
 	if not hero_dead and legendary_gems != null:  # a gem's Life per Second, its timed effects
 		heal_hero(float(legendary_gems.call("life_regen")) * delta)
@@ -17896,7 +17897,7 @@ func _hero_respawns(how := "checkpoint") -> void:
 	else:
 		walker.position = _checkpoint_spot()
 	_move_body(walker)
-	life = life_max
+	_revive_life()
 	if not resource_spec[3]:  # the gained ones (Fury, Wrath) are kept as they were
 		resource = _resource_top()
 	hero_dead = false
@@ -17915,6 +17916,51 @@ func _hero_respawns(how := "checkpoint") -> void:
 	_viewer_status("the hero stands again (%s)" % how)
 	if how == "town" and not current_hero.is_empty() and recall.is_empty():
 		recall = {"stage": "enter", "wait": 0.0}  # the town portal's move, from the checkpoint (_recall_move)
+
+
+## The resurrection buff every revive starts (braki2 143): the power carrying Resurrection Buff Time
+## (0x9e000, a formula, default 60 s) and Resurrection Health Multiplier To Start (0x9f000, default
+## 0.1), found by those tags among the power files (Resurrection_Buff; the game's global SNO list
+## naming it is not read). The hero's life is set to its maximum x the start share; the rest comes back
+## evenly over the seconds (revive_regen), a running one's time extended to the new end.
+const RESURRECTION_POWER := "Power\\Resurrection_Buff.pow"
+const TAG_RESURRECTION_BUFF_TIME := 0x9e000
+const TAG_RESURRECTION_START := 0x9f000
+const RESURRECTION_TIME_DEFAULT := 60.0
+const RESURRECTION_START_DEFAULT := 0.1
+var revive_regen: Array = []  # [life a second, until (_now)], [] when none runs
+
+
+func _revive_life() -> void:
+	var g := _native_game()
+	var seconds := RESURRECTION_TIME_DEFAULT
+	var share := RESURRECTION_START_DEFAULT
+	if g != null and bool(g.call("has", RESURRECTION_POWER)):
+		if not String(g.call("power_disassemble", RESURRECTION_POWER, TAG_RESURRECTION_BUFF_TIME)).is_empty():
+			seconds = float((g.call("power_evaluate", RESURRECTION_POWER, TAG_RESURRECTION_BUFF_TIME, {}, "maximum", 0)
+					as Dictionary).get("value", seconds))
+		if not String(g.call("power_disassemble", RESURRECTION_POWER, TAG_RESURRECTION_START)).is_empty():
+			share = float((g.call("power_evaluate", RESURRECTION_POWER, TAG_RESURRECTION_START, {}, "maximum", 0)
+					as Dictionary).get("value", share))
+	life = clampf(life_max * share, 0.0, life_max)
+	var rest := life_max - life
+	if seconds > 0.0 and rest > 0.0:
+		revive_regen = [rest / seconds, _now() + seconds]
+	elif seconds <= 0.0:
+		life = life_max  # no time to give it back over: all at once (ours)
+	if life <= 0.0:
+		life = minf(1.0, life_max)  # never revived dead (ours)
+
+
+## Every frame: the resurrection buff's regeneration, until it ends.
+func _revive_regen_tick(delta: float) -> void:
+	if revive_regen.is_empty():
+		return
+	var now := _now()
+	if not hero_dead:
+		heal_hero(float(revive_regen[0]) * minf(delta, maxf(0.0, float(revive_regen[1]) - now + delta)))
+	if now >= float(revive_regen[1]):
+		revive_regen = []
 
 
 ## Where Revive at Checkpoint puts the hero in the world shown: the save point it last reached here,

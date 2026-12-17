@@ -3251,11 +3251,13 @@ func passive_slot_open(slot: int) -> bool:
 	return slot >= 0 and slot < PASSIVE_SLOT_LEVELS.size() and hero_level >= int(PASSIVE_SLOT_LEVELS[slot])
 
 
-## Passive `power` goes in passive slot `slot` ("" empties it), refused whole (with a status line, false)
-## as the game refuses it: the hero dead, the slot not open, a power not one of the kit's or above the
-## hero's level, the power coming in or going out still on cooldown. One already in another slot
-## moves (the two swap). The power coming in starts its cooldown (its Cooldown Time; ours: the game's
-## swap cost was not checked), then the passives are applied again.
+## Passive `power` goes in passive slot `slot`, refused whole (with a status line, false) as the game
+## refuses it: the hero dead, the slot not open, a power not one of the kit's or above the hero's level,
+## the power coming in or going out still on cooldown, and a filled slot emptied ("" for a slot that
+## holds a power, or a power moved out of its slot into an empty one): a filled slot can be changed,
+## not emptied (braki2 203). One already in another slot moves (the two swap). The swap adds no
+## cooldown (the game's swap cooldown is zero ticks: a passive put in is ready at once), then the
+## passives are applied again.
 func assign_passive(slot: int, power: String) -> bool:
 	var g := _native_game()
 	if slot < 0 or slot >= passive_slots.size() or g == null:
@@ -3278,20 +3280,17 @@ func assign_passive(slot: int, power: String) -> bool:
 	var out_power: String = passive_slots[slot]
 	if out_power == power:
 		return true
+	var was := passive_slots.find(power) if not power.is_empty() else -1
+	if (power.is_empty() and not out_power.is_empty()) or (was >= 0 and out_power.is_empty()):
+		return false  # a filled slot is not emptied
 	var now := _now()
 	for p: String in [power, out_power]:
 		if not p.is_empty() and float(skill_ready.get(p, 0.0)) > now:
 			_status("%s: %s" % [_skill_name(p), _word("This skill is not ready.")])
 			return false
-	var was := passive_slots.find(power) if not power.is_empty() else -1
 	if was >= 0:
 		passive_slots[was] = out_power
 	passive_slots[slot] = power
-	if not power.is_empty() and was < 0:
-		var cooldown := SkillsLib.value(g, power, SkillsLib.TAG_COOLDOWN, 1, [])
-		if cooldown > 0.0:
-			skill_ready[power] = now + cooldown
-			skill_cooldown[power] = cooldown
 	if not current_hero.is_empty():
 		current_hero["passives"] = passive_slots.duplicate()
 	_apply_passives()

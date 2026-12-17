@@ -7932,6 +7932,8 @@ var opening_due := false
 
 
 func _step_walker(delta: float) -> void:
+	if _rolling():
+		return  # the evade roll carries the hero (_evade)
 	_face_pointer(delta)
 	if attack_target != null:
 		_step_attack()
@@ -16477,6 +16479,8 @@ func drain_life(amount: float, what := FLOAT_DOT_TAKEN) -> void:
 		return
 	float_number(walker, what, amount)
 	life -= amount
+	if life <= 0.0 and hero_cannot_die_until > _now():
+		life = 1.0  # a power's Cannot Die During (the evade roll)
 	if life <= 0.0:
 		_hero_dies()
 
@@ -17639,6 +17643,7 @@ func _pad_best_item(pieces: Array) -> Node3D:
 func _pad_step(delta: float) -> void:
 	if walker == null or walk_map == null or hero_dead or Input.get_connected_joypads().is_empty():
 		return
+	_evade_step()
 	var dir := _pad_direction()
 	if dir != Vector2.ZERO:
 		pad_used = true
@@ -17649,7 +17654,7 @@ func _pad_step(delta: float) -> void:
 		var head := hovered.global_transform * Vector3(0, 0, 7.0)
 		hover_label.position = camera.unproject_position(head) - Vector2(hover_label.size.x / 2, hover_label.size.y)
 	pad_walk_wait -= delta
-	if dir == Vector2.ZERO or attack_target != null or use_target != null or pad_walk_wait > 0.0:
+	if dir == Vector2.ZERO or attack_target != null or use_target != null or pad_walk_wait > 0.0 or _rolling():
 		return
 	pad_walk_wait = PAD_WALK_EVERY
 	var to := walker.position + Vector3(dir.x, dir.y, 0.0) * PAD_STEP
@@ -17670,6 +17675,172 @@ func _pad_press() -> void:
 		return
 	var aim := dir if dir != Vector2.ZERO else Vector2(cos(walker.rotation.z), sin(walker.rotation.z))
 	_order(null, Vector2(-1, -1), walker.position + Vector3(aim.x, aim.y, 0.0))
+
+
+## --- The console evade roll (braki2 183). Every hero rolls in any direction, outside the skill bar:
+## the power Console_Prototype_Evade (found by its name among Power\*; the global SNO list's slot 1385
+## that names it is filled in code and not read), used as a power: its Attack Radius (Script Formula 3,
+## 16) is the roll's length, its Cooldown Time its cooldown (0), its Animation Tag (0x8000E Evade) and
+## Attack Speed (1.3) the move, its Cannot Die During (0x530AE) keeps the hero alive while it rolls.
+## Input: the right stick crossing the globals' flControllerEvadeZone (GlobalDefinition 740, 0.35 in
+## the Switch data) outward (a push, not a held stick) rolls toward the stick's direction in the world;
+## a flick of the left stick rolls along it, backwards (against the facing) when no direction is left.
+## The aim point is hero + direction x EVADE_AIM, the destination hero + direction x the range, stopped
+## at the first closed cell. Refused with the generic "You cannot do that right now." (Errors list):
+## the hero's Skill_Override_Active or Prevent_Evade_During (kept as metas of those names on the hero,
+## set by the powers' scripts), a destination the camera does not show, the power's cooldown. During a
+## cast the roll is queued and done when the cast ends (the queued one skips the cancel checks); a
+## channel ends. After the roll the attack target is kept (the hero goes on with it). A roll more than
+## the globals' flEvadeBackAngle (852, 45 degrees) from the facing keeps the facing and plays Evade
+## Back (0x80100) when the hero has it (our reading of that angle), else it turns and rolls forward.
+## Ours: the flick's detection (EVADE_FLICK_*: a push past EVADE_FLICK_ZONE from rest and back within
+## EVADE_FLICK_TIME; the game's gesture input was not read), the roll's length when the power gives
+## none (EVADE_RANGE), its time without an animation (EVADE_SPEED), no soft-lock direction kept.
+const EVADE_POWER := "Console_Prototype_Evade"
+const EVADE_AIM := 100.0
+const EVADE_ZONE := 0.35         # flControllerEvadeZone when the globals give none
+const EVADE_BACK_ANGLE := 45.0   # flEvadeBackAngle (degrees) when the globals give none
+const EVADE_RANGE := 16.0
+const EVADE_SPEED := 40.0        # game units a second without an animation (ours)
+const EVADE_FLICK_ZONE := 0.9
+const EVADE_FLICK_TIME := 0.15
+const TAG_EVADE_BACK := 0x80100  # anim tag Evade Back (d3sno cov_tags)
+const TAG_CANNOT_DIE_DURING := 0x530AE
+var evade_stick_out := false     # the right stick is beyond the evade zone (a roll waits for it to come back)
+var evade_queued := Vector2.ZERO # a roll pressed during a cast, done when the cast ends
+var evade_until := 0.0           # the roll under way ends then (_now)
+var evade_kept: Node3D = null    # the attack target kept through the roll
+var evade_flick := {}            # the left stick's swing: {"start" (_now), "peak": Vector2}
+var hero_cannot_die_until := 0.0 # a power's Cannot Die During holds the hero at 1 life until then
+
+
+## The game-space direction (as the view shows it) of a stick's raw axes, zero when (nearly) still.
+func _pad_world_direction(stick: Vector2) -> Vector2:
+	if camera == null or stick.length() < 0.001:
+		return Vector2.ZERO
+	var right := camera.global_transform.basis.x
+	var ahead := -camera.global_transform.basis.z
+	var d := right * stick.x - ahead * stick.y  # our space (y up): game (x, y) = (x, -z)
+	var flat := Vector2(d.x, -d.z)
+	return flat.normalized() if flat.length() > 0.001 else Vector2.ZERO
+
+
+func _rolling() -> bool:
+	return evade_until > _now()
+
+
+## Each frame with a gamepad: the right stick's push, the left stick's flick, a queued roll.
+func _evade_step() -> void:
+	var right := Vector2(Input.get_joy_axis(0, JOY_AXIS_RIGHT_X), Input.get_joy_axis(0, JOY_AXIS_RIGHT_Y))
+	var zone := global_value("controller_evade_zone", EVADE_ZONE)
+	var out := right.length() >= zone
+	if out and not evade_stick_out:  # crossed outward: one roll
+		pad_used = true
+		_evade(_pad_world_direction(right), false)
+	evade_stick_out = out
+	var left := Vector2(Input.get_joy_axis(0, JOY_AXIS_LEFT_X), Input.get_joy_axis(0, JOY_AXIS_LEFT_Y))
+	var now := _now()
+	if left.length() < PAD_DEAD_ZONE:
+		if not evade_flick.is_empty() and now - float(evade_flick["start"]) <= EVADE_FLICK_TIME \
+				and (evade_flick["peak"] as Vector2).length() >= EVADE_FLICK_ZONE:
+			_evade(_pad_world_direction(evade_flick["peak"]), false)
+		evade_flick = {"start": now, "peak": Vector2.ZERO}  # at rest: a swing may start
+	elif not evade_flick.is_empty():
+		if now - float(evade_flick["start"]) > EVADE_FLICK_TIME:
+			evade_flick = {}  # held: a walk, not a flick (until it rests again)
+		elif left.length() > (evade_flick["peak"] as Vector2).length():
+			evade_flick["peak"] = left
+	if evade_queued != Vector2.ZERO and walker_player != null \
+			and not String(walker_player.current_animation).begins_with("hero/"):
+		var dir := evade_queued
+		evade_queued = Vector2.ZERO
+		_evade(dir, true)
+
+
+## A roll toward `dir` (game space; zero: backwards); `queued` skips the cancel checks. False when
+## refused or put off.
+func _evade(dir: Vector2, queued: bool) -> bool:
+	var g := _native_game()
+	if g == null or walker == null or walker_player == null or walk_map == null or hero_dead or hero_hidden() \
+			or not recall.is_empty() or (script_view != null and script_view.call("scripted")) \
+			or (menus != null and bool(menus.call("is_open"))):
+		return false
+	var power := "Power" + char(92) + EVADE_POWER + ".pow"
+	if not bool(g.call("has", power)):
+		return false
+	var facing := Vector2(cos(walker.rotation.z), sin(walker.rotation.z))
+	if dir == Vector2.ZERO:
+		dir = -facing  # the left stick rests: backwards
+	if not queued:
+		for attribute: String in ["Skill_Override_Active", "Prevent_Evade_During"]:
+			if walker.has_meta(attribute) and bool(walker.get_meta(attribute)):
+				_status(_word("You cannot do that right now."))
+				return false
+		if _rolling():
+			return false
+		if String(walker_player.current_animation).begins_with("hero/") and channel.is_empty():
+			evade_queued = dir  # a cast plays to its end; the roll follows it
+			return false
+	var now := _now()
+	if float(skill_ready.get(power, 0.0)) > now:
+		_status(_word("You cannot do that right now."))
+		return false
+	var reach := SkillsLib.value(g, power, SkillsLib.TAG_ATTACK_RADIUS, 1, [])
+	if reach <= 0.0:
+		reach = EVADE_RANGE
+	var goal := walker.position + Vector3(dir.x, dir.y, 0.0) * reach
+	var holder := walker.get_parent() as Node3D
+	var seen: Vector3 = holder.to_global(goal) if holder != null else goal  # game space -> the view's
+	if camera == null or camera.is_position_behind(seen) \
+			or not get_viewport().get_visible_rect().has_point(camera.unproject_position(seen)):
+		_status(_word("You cannot do that right now."))  # no rolling off the screen
+		return false
+	# the way along the ground, stopped before the first closed cell or step
+	var to := walker.position
+	var steps := maxi(1, ceili(reach / 2.0))
+	for i in range(1, steps + 1):
+		var next := walker.position + Vector3(dir.x, dir.y, 0.0) * reach * float(i) / float(steps)
+		var z: float = walk_map.height_at(next)
+		if is_nan(z) or not walk_map.is_open(walk_map.cell_of(next)) or absf(z - to.z) > 4.0:
+			break
+		to = Vector3(next.x, next.y, z)
+	_end_channel()  # a channel ends
+	# the target lock kept through the roll (aim point: hero + direction x EVADE_AIM)
+	if attack_target != null and is_instance_valid(attack_target):
+		evade_kept = attack_target
+	attack_target = null
+	use_target = null
+	walk_path = PackedVector3Array()
+	var cooldown := _skill_cooldown_time(g, power, power_totals())
+	skill_cooldown[power] = cooldown
+	skill_ready[power] = now + cooldown
+	var back := rad_to_deg(absf(facing.angle_to(dir))) > global_value("evade_back_angle", EVADE_BACK_ANGLE)
+	var key: StringName = _hero_tagged(g, [TAG_EVADE_BACK]) if back else &""
+	if key == &"":
+		turn_targets.erase(walker)
+		walker.rotation.z = atan2(dir.y, dir.x)
+		key = _skill_animation(g, power, false)
+	var seconds := walker.position.distance_to(to) / EVADE_SPEED
+	if key != &"":
+		_play_blended(walker_player, key, ACT_BLEND)
+		var pace := _power_pace(g, power)
+		_pace_player(walker_player, pace)
+		seconds = walker_player.current_animation_length / pace
+	seconds = maxf(seconds, 0.1)
+	evade_until = now + seconds
+	if SkillsLib.value(g, power, TAG_CANNOT_DIE_DURING, 1, []) > 0.0:
+		hero_cannot_die_until = evade_until
+	_leap(to, seconds)
+	get_tree().create_timer(seconds).timeout.connect(_evade_done)
+	return true
+
+
+## The roll ended: the kept target is the attack's again.
+func _evade_done() -> void:
+	if evade_kept != null and is_instance_valid(evade_kept) and not evade_kept.get_meta("dead", false) \
+			and attack_target == null and not hero_dead:
+		attack_target = evade_kept
+	evade_kept = null
 
 
 var on_screen: Array = []        # world actors whose feet or head the camera sees (_actors_on_screen)

@@ -6713,6 +6713,13 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 			_hit_shown(g, piece, kind, false, true, true)  # the immune woosh
 		return
 	var blow := by_hero and kind != "bleed" and not from_gem  # the hero's own blow
+	# its to-hit roll (braki2 103; not for a damage over time's tick): a miss deals nothing, the foe
+	# only knows it was attacked
+	if blow and not blow_over_time and not _unavoidable(blow_skill, _delivery(blow_skill, false)) \
+			and not _hit_roll(blow_skill):
+		piece.set_meta("hit_at", _now())
+		_warn_others(piece)
+		return
 	if by_hero:  # the monster's resistance to the kind, then its armour, against the hero's level
 		var k := kind if kind in RESIST_KINDS else "physical"
 		damage *= (1.0 - resist_share(monster_resistance(piece, k), hero_level)) \
@@ -6934,6 +6941,65 @@ func _power_flag(power: String, tag: int) -> bool:
 		var g := _native_game()
 		power_flags[key] = g != null and SkillsLib.value(g, power, tag, 1, []) > 0.0
 	return bool(power_flags[key])
+
+
+## A power's tag worked out (SkillsLib.value_or), `fallback` (the tag's default) when none of its maps
+## has it or there is no power; kept per power and tag.
+var power_values := {}
+
+
+func _power_value(power: String, tag: int, fallback: float) -> float:
+	if power.is_empty():
+		return fallback
+	var key := "%s|%x" % [power, tag]
+	if not power_values.has(key):
+		var g := _native_game()
+		power_values[key] = SkillsLib.value_or(g, power, tag, fallback) \
+				if g != null and bool(g.call("has", power)) else fallback
+	return float(power_values[key])
+
+
+## A blow's delivery and payload from its power's tags (braki2 103; d3sno cov_tags power_tuning):
+## Delivery Mechanism (0x50B80: 1 melee, 2 ranged, 3 magic, 4 damage over time, 5 thorns; 0 unknown,
+## then ours: ranged for a projectile, else melee), Triggers Hit Procs and Thorns (0x50B90, default 1),
+## AlwaysHits (0x500E0) and Hit Chance (0x50880). A thorns delivery, AlwaysHits and a Payload Type 2
+## (AOE) or 3 (AOE_ALL) are unavoidable: no dodge, no to-hit roll. The roll: the power's Hit Chance (1
+## when unset or about 0) times the attacker's Hit_Percent, the globals' server hit chance (0x174;
+## HIT_CHANCE_DEFAULT, the code's default, without it) for monsters and heroes alike.
+const TAG_DELIVERY := 0x50B80
+const TAG_TRIGGERS_HIT_PROCS := 0x50B90
+const TAG_ALWAYS_HITS := 0x500E0
+const TAG_HIT_CHANCE := 0x50880
+const DELIVERY_MELEE := 1
+const DELIVERY_RANGED := 2
+const DELIVERY_MAGIC := 3
+const DELIVERY_DOT := 4
+const DELIVERY_THORNS := 5
+const HIT_CHANCE_DEFAULT := 0.95
+
+
+func _delivery(power: String, shot: bool) -> int:
+	var d := int(_power_value(power, TAG_DELIVERY, 0.0))
+	if d <= 0:
+		return DELIVERY_RANGED if shot else DELIVERY_MELEE
+	return d
+
+
+func _unavoidable(power: String, delivery: int) -> bool:
+	if delivery == DELIVERY_THORNS or _power_value(power, TAG_ALWAYS_HITS, 0.0) > 0.0:
+		return true
+	var g := _native_game()
+	if power.is_empty() or g == null or not bool(g.call("has", power)):
+		return false
+	var t := int(SkillsLib.payload(g, power).get("type", -1))
+	return t == SkillsLib.PAYLOAD_AOE or t == SkillsLib.PAYLOAD_AOE_ALL
+
+
+func _hit_roll(power: String) -> bool:
+	var chance := _power_value(power, TAG_HIT_CHANCE, 1.0)
+	if chance < 0.000001:
+		chance = 1.0
+	return randf() < chance * global_value("hit_chance", HIT_CHANCE_DEFAULT)
 
 
 ## A thing the hero can break with a blow: gizmo Breakable Chest (23), Destroyable Object (48),
@@ -17216,14 +17282,23 @@ func _monster_lands(target: Variant, reach: float, power := "", shot := false) -
 	if Vector2(d.x, d.y).length() > reach * 1.3:
 		return
 	var gear := gear_stats()
-	# dodge first: a dodged blow does nothing, but the hero's thorns still answer it
-	var dodge := 1.0 - (1.0 - float(gear.get("dodge_chance", 0.0))) \
-			* (1.0 - float(gear.get("dodge_ranged" if shot else "dodge_melee", 0.0)))
-	dodge = minf(1.0, dodge + float(gear.get("dodge_additive", 0.0)))
-	if dodge > 0.0 and randf() < dodge:
-		float_number(walker, FLOAT_DODGE)
-		_thorns(piece, 0.0, gear)
-		return
+	# the blow's delivery and payload (_delivery, _unavoidable): an unavoidable one skips the dodge and
+	# the to-hit roll; thorns answer only a melee or ranged delivery that triggers hit procs
+	var delivery := _delivery(power, shot)
+	var thorny := delivery in [DELIVERY_MELEE, DELIVERY_RANGED] and _power_value(power, TAG_TRIGGERS_HIT_PROCS, 1.0) > 0.0
+	if not _unavoidable(power, delivery):
+		# dodge first (the ranged bonus for a ranged delivery, the melee one for any other): a dodged
+		# blow does nothing, but the hero's thorns still answer it
+		var dodge := 1.0 - (1.0 - float(gear.get("dodge_chance", 0.0))) \
+				* (1.0 - float(gear.get("dodge_ranged" if delivery == DELIVERY_RANGED else "dodge_melee", 0.0)))
+		dodge = minf(1.0, dodge + float(gear.get("dodge_additive", 0.0)))
+		if dodge > 0.0 and randf() < dodge:
+			float_number(walker, FLOAT_DODGE)
+			if thorny:
+				_thorns(piece, 0.0, gear)
+			return
+		if not _hit_roll(power):  # missed: nothing (ours: the hero's Parry / Deflect animation not played)
+			return
 	if looks.has("impact"):
 		_power_effect(String(looks["impact"]), walker.position + Vector3(0, 0, PROJECTILE_HEIGHT * 0.5))
 	if effect_groups != null and not power.is_empty():  # the power's contact groups and harmful buffs on the hero
@@ -17243,7 +17318,10 @@ func _monster_lands(target: Variant, reach: float, power := "", shot := false) -
 		if float(blow[k]) > float(blow.get(kind, 0.0)):
 			kind = k
 	total *= _monster_damage_scalar() * float(piece.get_meta("damage_scale", 1.0)) * _taken()  # (an Avenger's)
-	total *= 1.0 - float(gear.get("ranged_reduction" if shot else "melee_reduction", 0.0))
+	if delivery == DELIVERY_MELEE:  # magic and damage over time get neither reduction
+		total *= 1.0 - float(gear.get("melee_reduction", 0.0))
+	elif delivery == DELIVERY_RANGED:
+		total *= 1.0 - float(gear.get("ranged_reduction", 0.0))
 	if _is_elite(piece):
 		total *= 1.0 - float(gear.get("elite_reduction", 0.0))
 	total *= (1.0 - _armour_reduction(level)) * (1.0 - float(gear.get("absorb_all", 0.0))) \
@@ -17254,7 +17332,8 @@ func _monster_lands(target: Variant, reach: float, power := "", shot := false) -
 		total = maxf(0.0, total - (float(gear.get("block_min", 0.0)) + randf() * float(gear.get("block_delta", 0.0)))
 				* (1.0 + float(gear.get("block_percent", 0.0))))
 	_hero_loses(total, kind, piece)
-	_thorns(piece, total, gear)
+	if thorny:
+		_thorns(piece, total, gear)
 	if sfx != null:
 		sfx.call("play_hit", "blunt", walker.global_position)
 	piece.set_meta("hit_someone_at", _now())  # (its brain's condition 10)

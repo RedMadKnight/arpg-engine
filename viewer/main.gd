@@ -4297,7 +4297,7 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 	use_target = null
 	attack_target = null
 	if channelled:
-		_start_channel(i, power, key)
+		_start_channel(i, power, key, target, at)
 		return
 	_play_blended(walker_player, _hero_variant(key), ACT_BLEND)  # one of its file's permutations, by weight
 	var reach := HIT_REACH
@@ -5185,28 +5185,42 @@ func _hurt_over_time(pieces: Array, per_second: float, ticks: int, kind: String)
 
 
 ## A channelled skill (its IsChannelled tag) goes on while its button is held and the hero has the
-## resource: its animation loops, its casting and buff effect groups stay on the hero, and each tick
-## (one attack: 1 / attacks a second) costs its Continual Resource Cost and deals its share of a
-## weapon's blow for that tick (the description's share as a second's) to the foes in reach, or sends
-## its missile. One that moves the hero (IsTranslate: a charge, a whirlwind) carries it toward the
-## pointer at CHANNEL_DASH times the faster of its animation's speed and the run's, times its Walking
-## Speed Multiplier, through the foes (they do not stop it: the game's special walk), striking those
-## it passes all round. The tick and the dash are ours.
+## resource: its animation loops, its casting and buff effect groups stay on the hero, and each pulse
+## costs its continual cost (channel_pay) and deals its share of a weapon's blow for that pulse (the
+## description's share as a second's) to the foes in reach, or sends its missile. One that moves the
+## hero (IsTranslate: a charge, a whirlwind) carries it toward the pointer at CHANNEL_DASH times the
+## faster of its animation's speed and the run's, times its Walking Speed Multiplier, through the foes
+## (they do not stop it: the game's special walk), striking those it passes all round. The dash is
+## ours. Braki2 190: the pulse period is the power's Buff Duration Between Pulses (0x513E0) when it has
+## one (ours: the scripts' period stands behind it), else one attack (1 / attacks a second, ours); the
+## hero's channel lockout (Power_Channel_Lockout_Time, channel_lockout) is set to the pulse's time plus
+## its period, and a pulse due while it runs waits for its end, so stopping and starting again gives
+## no extra pulses. A power that runs from its script (power_scripts.gd) is cast as such: its
+## OnCreate / OnStart, its animation's contacts on the first loop, its channelled buff's pulses
+## (PowerBuffSetChanneled, PowerDoChanneledContinualCosts); the engine then only keeps the hold, the
+## loop and the move, and the end runs the script's OnEnd and OnInterrupt (end_channel).
 var channel := {}
 var channel_hold := false  # kept on without a button (a probe's)
+var channel_lockout := 0.0  # Power_Channel_Lockout_Time of the hero (s)
 const CHANNEL_DASH := 1.5
+const TAG_PULSE_PERIOD := 0x513E0  # Buff Duration Between Pulses
 
 
-func _start_channel(slot: int, power: String, key: StringName) -> void:
+## A channel's pulse period (above).
+func _channel_period(g: Object, power: String) -> float:
+	var period := SkillsLib.value_or(g, power, TAG_PULSE_PERIOD, 0.0) if g != null else 0.0
+	return period if period > 0.0 else 1.0 / maxf(attacks_per_second(), 0.2)
+
+
+func _start_channel(slot: int, power: String, key: StringName, target: Node3D = null, at := Vector2.ZERO) -> void:
 	var g := _native_game()
 	var loop := _looped(key)
 	_play_blended(walker_player, loop, ACT_BLEND)
-	var aps := attacks_per_second()
 	var anim := walker_player.get_animation(loop)
 	var speed := maxf(float(anim.get_meta("speed", 0.0)) if anim != null else 0.0,
 			_move_speed(walker_player, WALK_SPEED)) * CHANNEL_DASH
-	channel = {"power": power, "slot": slot, "anim": loop, "tick": 1.0 / maxf(aps, 0.2), "next": 0.0,
-			"cost": _skill_cost(g, power, true, power_totals()), "secondary": _pays_secondary(g, power),
+	channel = {"power": power, "slot": slot, "anim": loop, "tick": _channel_period(g, power),
+			"next": maxf(0.0, channel_lockout - _now()), "secondary": _pays_secondary(g, power),
 			"dual": SkillsLib.value(g, power, TAG_AFFECTED_BY_DUAL_WIELD, 1, []) > 0.0,
 			"share": _skill_share(g, power), "kind": _skill_kind(g, power), "missile": _skill_missile(g, power),
 			"translate": SkillsLib.value(g, power, SkillsLib.TAG_IS_TRANSLATE, 1, []) > 0.0,
@@ -5216,6 +5230,40 @@ func _start_channel(slot: int, power: String, key: StringName) -> void:
 	blow_spends = true
 	blow_primary = _is_primary(power)
 	_status(_skill_name(power))
+	# a scripted channel: its instance, and its first loop's contacts (braki2 190)
+	var point: Vector3 = target.position if target != null else _ground_under(at)
+	if is_nan(point.x):
+		point = walker.position + Vector3(cos(walker.rotation.z), sin(walker.rotation.z), 0.0) * HIT_REACH
+	var run: Dictionary = power_scripts.call("cast", power, target, point) if power_scripts != null else {}
+	if run.is_empty():
+		return
+	channel["run"] = run
+	var name := _skill_name(power)
+	for moment: Array in _contact_moments(walker_player):
+		if bool(power_scripts.call("contact_enabled", power, int(moment[0]))):
+			get_tree().create_timer(float(moment[1])).timeout.connect(_script_lands.bind(power, name, run, int(moment[0])))
+
+
+## The continual cost of one pulse of the channelled `power` (braki2 190), for the engine's pulses
+## and the scripts' PowerDoChanneledContinualCosts: _skill_cost's channel cost (the Continual Resource
+## Cost, the Power_Channel_Cost_Override, the percent reductions, the flat ones times the Resource Cost
+## Reduction Coefficient, free casts), the OnCostEffect events with it, then spent from its pool
+## without Resource Cost Min To Cast. False (the channel fails) when the hero is dead or the pool is
+## short (ours: the spend is refused, the rest not taken).
+func channel_pay(power: String) -> bool:
+	if hero_dead:
+		return false
+	var g := _native_game()
+	var secondary := _pays_secondary(g, power)
+	var cost := _skill_cost(g, power, true, power_totals())
+	if power_scripts != null:
+		power_scripts.call("spent", power, cost, resource2_kind if secondary else -1)
+	if cost <= 0.0:
+		return true
+	if cost > _pool(secondary) + 0.001:
+		return false
+	_spend(cost, secondary)
+	return true
 
 
 ## A looping copy of the hero's skill animation `key` ("hero/loop_<tag>"), made once.
@@ -5279,16 +5327,19 @@ func _step_channel(delta: float) -> void:
 
 
 func _channel_tick() -> void:
-	var cost := float(channel["cost"])  # its Continual Resource Cost after the reductions (_skill_cost)
-	if _free_cost():
-		cost = 0.0
+	if channel.has("run"):
+		return  # a scripted channel pulses through its own buff (power_scripts.gd)
+	var now := _now()
+	if now < channel_lockout:
+		channel["next"] = channel_lockout - now  # the lockout still runs: the pulse waits for its end
+		return
 	var secondary := bool(channel.get("secondary", false))
-	if cost > _pool(secondary) + 0.001:
+	if not channel_pay(String(channel["power"])):
 		_status(_word("Not enough %s to use this skill." % _pool_name(secondary)))
 		_end_channel()
 		return
-	_spend(cost, secondary)
-	last_attack = _now()
+	channel_lockout = now + float(channel["tick"])
+	last_attack = now
 	if bool(channel.get("dual", false)):
 		switch_hand()  # an affected channel's pulse takes the other hand (braki2 113, ours)
 	channel["ticks"] = int(channel.get("ticks", 0)) + 1
@@ -5313,7 +5364,10 @@ func _end_channel() -> void:
 	for h: int in channel.get("fx", []):
 		if effect_groups != null:
 			effect_groups.call("remove", h)
+	var run: Dictionary = channel.get("run", {})
 	channel = {}
+	if not run.is_empty() and power_scripts != null:
+		power_scripts.call("end_channel", run)  # its OnEnd, then OnInterrupt (braki2 190)
 	if walker_player != null and String(walker_player.current_animation).begins_with("hero/loop_"):
 		walker_player.play(&"idle", ACT_BLEND)
 

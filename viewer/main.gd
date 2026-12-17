@@ -3509,6 +3509,7 @@ func _step_bar(delta: float) -> void:
 	resource = minf(top, resource + float(gear.get("resource_regen", 0.0)) * delta)  # sets
 	if not hero_dead:
 		heal_hero(float(gear.get("life_regen", 0.0)) * delta)  # sets
+	_globe_regen_tick(delta)
 	_power_burn(power_totals())
 	if not hero_dead and legendary_gems != null:  # a gem's Life per Second, its timed effects
 		heal_hero(float(legendary_gems.call("life_regen")) * delta)
@@ -9031,13 +9032,21 @@ func _vacuum(item: Dictionary, at: Vector3, taken: Node3D) -> void:
 
 
 ## A health globe (the game's HealthGlobe1 item and its HealthGlobe actor) falling near a foe that
-## died, DROP_DELAY later (_health_drop); walked over, it heals GLOBE_HEAL of the hero's life. The
-## healing is ours, and GLOBE_CHANCE and GLOBE_DISTANCE when the globals are not read.
+## died, DROP_DELAY later (_health_drop); walked over, it heals by its item row's own attributes
+## (_globe_heal; GLOBE_HEAL of the hero's life for a row with none, ours). GLOBE_CHANCE and
+## GLOBE_DISTANCE are ours when the globals are not read.
 const GLOBE_CHANCE := 0.12
 const GLOBE_DISTANCE := 2.0
 const GLOBE_CROWD := 3        # no globe falls where this many lie within GLOBE_CROWD_REACH
 const GLOBE_CROWD_REACH := 20.0
 const GLOBE_HEAL := 0.2
+const GLOBE_REGEN_MOST := 128  # the globe regenerations running at once (Hitpoints_Regen_Per_Second_Health_Globe)
+## The globe row's attributes (Switch ids, d3sno's attribute table): Hitpoints_Granted,
+## Hitpoints_Granted_Duration (ticks) and Hitpoints_Percent
+const ATTR_HITPOINTS_GRANTED := 120
+const ATTR_HITPOINTS_DURATION := 121
+const ATTR_HITPOINTS_PERCENT := 125
+var globe_regens: Array = []  # [life a second, until (_now)] per globe healing over time
 const GLOBE_EFFECT := "HealthBall"  # the effect group HealthGlobe's events play (group 14, handle 18852)
 ## The ball itself: HealthBall's first particle system (glyphOfHealing_healthOrb) emits this actor (a
 ## particle system of kind 1, which particle_system.gd does not draw), at hardpoint ORB_HARDPOINT.
@@ -9064,6 +9073,70 @@ func _globe_orb(g: Object, piece: Node3D, app: String) -> void:
 	if _play_world_animation(g, orb, orb_app, ani):
 		world_players.pop_back()  # its own: freed with the globe
 var globe_row := {}
+
+
+## A health globe taken (braki2 141), by its item row's own attributes rolled at the monsters' level
+## (ours: the drop's level is not kept): Hitpoints_Granted a flat heal, Hitpoints_Percent x 0.01 of the
+## maximum life, Hitpoints_Granted_Duration the time. The gear adds Health_Globe_Bonus_Health to the
+## heal; with a percent part the whole heal is x (1 + Increased_Health_From_Globes_Percent_Total). With
+## a time: the percent a second is percent / seconds + Bonus_Health_Percent_Per_Second_From_Globes_Total
+## and the seconds become percent / that, then / (1 + Faster_Healing_Percent). No time: at once; else a
+## regeneration of heal / seconds (globe_regens, up to GLOBE_REGEN_MOST). A mana hero gains
+## Mana_Gained_From_Globes + Mana_Gained_From_Globes_Percent x its mana maximum. Only the hero is
+## healed: the follower has no life in the engine (the 50-unit share to friends not done).
+func _globe_heal(row: Dictionary) -> void:
+	var granted := 0.0
+	var percent := 0.0
+	var ticks := 0.0
+	var found := false
+	var g := _native_game()
+	var own: Array = row.get("attributes", [])
+	for j in own.size():
+		var a: Dictionary = own[j]
+		var id := int(a.get("attribute", -1))
+		var code: PackedByteArray = a.get("code", PackedByteArray())
+		if id not in [ATTR_HITPOINTS_GRANTED, ATTR_HITPOINTS_DURATION, ATTR_HITPOINTS_PERCENT] \
+				or code.is_empty() or g == null:
+			continue
+		found = true
+		var v := float((g.call("formula_run", code, {2: monster_level()}, "", 0) as Dictionary).get("value", 0.0))
+		if id == ATTR_HITPOINTS_GRANTED:
+			granted += v
+		elif id == ATTR_HITPOINTS_PERCENT:
+			percent += v
+		else:
+			ticks += v
+	var gear := gear_stats()
+	if resource_spec[0] == "Mana":
+		var top := _resource_top() + float(gear.get("resource_max", 0.0))
+		var mana := float(gear.get("globe_mana", 0.0)) + float(gear.get("globe_mana_percent", 0.0)) * top
+		resource = minf(top, resource + mana)
+	if not found:
+		heal_hero(life_max * GLOBE_HEAL)
+		return
+	var heal := granted + float(gear.get("globe_health", 0.0))
+	if percent > 0.0:
+		heal += percent * 0.01 * life_max
+		heal *= 1.0 + float(gear.get("globe_heal_bonus", 0.0))
+	var seconds := ticks / 60.0
+	if seconds > 0.0:
+		var rate := percent / seconds + float(gear.get("globe_heal_rate", 0.0))
+		if rate > 0.0:
+			seconds = percent / rate
+		seconds /= 1.0 + float(gear.get("faster_healing", 0.0))
+	if seconds <= 0.0:
+		heal_hero(heal)
+	elif heal > 0.0 and globe_regens.size() < GLOBE_REGEN_MOST:
+		globe_regens.append([heal / seconds, _now() + seconds])
+
+
+## Every frame: the globes' regenerations heal, the ended ones go.
+func _globe_regen_tick(delta: float) -> void:
+	var now := _now()
+	for r: Array in globe_regens:
+		if not hero_dead:
+			heal_hero(float(r[0]) * minf(delta, maxf(0.0, float(r[1]) - now + delta)))
+	globe_regens = globe_regens.filter(func(r: Array) -> bool: return float(r[1]) > now)
 
 
 ## A kill's health globe, as the game drops one: the monster file's health drop record for its rarity
@@ -9283,7 +9356,7 @@ func _take(piece: Node3D, auto := false) -> void:
 	if d.has("power_globe"):  # used at once, never carried
 		_nephalem_glory()
 	elif d.has("globe"):
-		heal_hero(life_max * GLOBE_HEAL)
+		_globe_heal(d.get("item", {}))
 		if effect_groups != null and piece.has_meta("globe_fx"):
 			effect_groups.call("remove", int(piece.get_meta("globe_fx")))
 	elif d.has("shards"):

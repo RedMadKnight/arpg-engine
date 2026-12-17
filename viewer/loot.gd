@@ -161,6 +161,12 @@ const AFFIX_STATS := {1203: "strength", 1204: "dexterity", 1205: "intelligence",
 		# health globes (Switch ids, d3sno's x360 attribute table): Health_Globe_Bonus_Chance and
 		# Health_Globe_Bonus_Mult_Chance (shares)
 		82: "globe_chance", 83: "globe_chance_mult",
+		# what a health globe gives (braki2 141): Health_Globe_Bonus_Health (life per globe),
+		# Increased_Health_From_Globes_Percent (and its _Total), Bonus_Health_Percent_Per_Second_From_
+		# Globes (and its _Total), Mana_Gained_From_Globes_Percent, Mana_Gained_From_Globes and
+		# Faster_Healing_Percent
+		86: "globe_health", 87: "globe_heal_bonus", 88: "globe_heal_bonus", 89: "globe_heal_rate",
+		90: "globe_heal_rate", 91: "globe_mana_percent", 92: "globe_mana", 72: "faster_healing",
 		# Gold_PickUp_Radius: the yards added to the gold and globe pickup radius
 		1071: "pickup_radius"}
 ## The stats an item row carries on its own (a shield's block chance and amount), counted for every
@@ -194,7 +200,8 @@ const SHARE_STATS := ["life_percent", "xp_bonus", "gold_find", "bleed_chance",
 		"area_damage", "cost_reduction", "elite_damage", "melee_reduction", "ranged_reduction", "elite_reduction",
 		"magic_find", "resource_regen", "block_chance", "block_uncapped", "block_percent", "dodge_chance",
 		"dodge_melee", "dodge_ranged", "dodge_additive", "absorb_physical", "absorb_all", "thorns_percent",
-		"globe_chance", "globe_chance_mult"]
+		"globe_chance", "globe_chance_mult", "globe_heal_bonus", "globe_heal_rate", "globe_mana_percent",
+		"faster_healing"]
 ## Item qualities (the loot distribution's order): 0 inferior, 1 normal, 2 superior, 3-5 magic with 1-3
 ## affixes, 6-8 rare with 4-6, 9 legendary, 10 special.
 const QUALITIES := 11

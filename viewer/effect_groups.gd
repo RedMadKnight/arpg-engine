@@ -133,9 +133,9 @@ func _picked(info: Dictionary, piece: Node3D = null) -> Array:
 	if int(info.get("weight_method", 0)) == WEIGHT_BY_RUNE and not items.is_empty():
 		# by the rune of the group's power the hero has chosen (a power not the hero's has none): the
 		# item at a fixed index, 0 with no rune, 1 .. 5 for A .. E (the clean-room description's point 10);
-		# a group with fewer items: its last
+		# a group with fewer items: nothing
 		var rune := int((main.get("skill_runes") as Dictionary).get(String(info.get("power", "")), -1))
-		return [items[clampi(rune + 1, 0, items.size() - 1)]]
+		return [items[rune + 1]] if rune + 1 >= 0 and rune + 1 < items.size() else []
 	if int(info.get("weight_method", 0)) == WEIGHT_BY_TOPOLOGY and not items.is_empty():
 		var topology := 0
 		var g: Object = main.call("_native_game")

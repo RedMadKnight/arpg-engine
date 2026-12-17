@@ -215,9 +215,7 @@ void D3Particles::draw(float (*r)[3]) {
 // At least a tick, at most the system's duration less a tick (when finite) and 1000 s, in ticks.
 void D3Particles::prepump() {
 	float most = std::min(prepump_, 1000.0f);
-	if (!infinite_) {
-		most = std::min(most, duration_ - TICK);
-	}
+	most = std::min(most, duration_ - TICK);
 	most = std::max(most, TICK);
 	for (float t = 0; t < most; t += TICK) {
 		step(TICK);
@@ -240,7 +238,7 @@ float D3Particles::part_x(const Part &p) const {
 void D3Particles::pc(int key, const Part &p, float a, float *out) const {
 	const Curve &c = curves_[key];
 	c.sample(a, p.r[key], out);
-	if (!stopped_) {
+	if (!stopped_ || (flags_ & DIE_AT_LIFE_END)) {
 		return;
 	}
 	const float f = outro_share();
@@ -257,7 +255,7 @@ float D3Particles::tail(int key, float fallback) const {
 		return fallback;
 	}
 	float b;
-	c.sample_at(1.0f, sr_[key], &b);
+	c.sample_at(c.loop_end + outro_share() * (1.0f - c.loop_end), sr_[key], &b);
 	return b;
 }
 
@@ -437,8 +435,10 @@ void D3Particles::step(float dt) {
 		const float way = moved.length();
 		if (way < TELEPORT) {
 			speed_ = dt > 0 ? way / dt : 0.0f;
-			const Vector3 back = frame_.affine_inverse().xform(last_frame_.origin);
-			from_[0] = back.x; from_[1] = back.y; from_[2] = back.z;
+			if (!(flags_ & STICK_TO_SYSTEM)) {  // stuck ones are born where it is now
+				const Vector3 back = frame_.affine_inverse().xform(last_frame_.origin);
+				from_[0] = back.x; from_[1] = back.y; from_[2] = back.z;
+			}
 		}
 		const bool stick = flags_ & STICK_TO_SYSTEM;
 		Basis turn;  // last space -> this space, for directions
@@ -678,8 +678,13 @@ void D3Particles::stop() {
 		parts_.clear();
 		frozen_ = false;
 		outro_ = 0;  // no outro: nothing more is spawned
+		stopped_ = true;
+		return;
 	}
-	stopped_ = true;
+	// a finite system plays on to its duration's end; only an infinite one takes the outro (audit)
+	if (infinite_) {
+		stopped_ = true;
+	}
 }
 
 // Stopped, its outro played and its last particles gone (or eType 4 to 8, at once).

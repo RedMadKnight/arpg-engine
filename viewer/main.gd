@@ -4822,7 +4822,12 @@ static func _contact_moments(player: AnimationPlayer) -> Array:
 ## Causes Knockback tag (0x50FB1) is set knocks back by its tags (braki2 105): Knockback Magnitude
 ## (0x50FB0, default 15), Height Min (0x50FB8, default 5) plus up to Height Delta (0x50FB9), Gravity
 ## Min (0x50FBC, default -0.05) plus up to Gravity Delta (0x50FBD); its description's knockback is then
-## not counted again. A description's knockback alone (ours) uses the defaults.
+## not counted again. A description's knockback alone (ours) uses the defaults. Braki2 220: Causes
+## Knockback counts when not 0 (a negative value too); magnitude and height are x (1 + the attacker's
+## Knockback_Attack_Scalar: gear "knockback_scalar", sets and script buffs; a monster's its script
+## buffs') before the target's Elite Modifiers row. Not kept (no state for them in the engine): the
+## refusal while the target's brain stance is "play animation" (a scripted animation; dying and dead
+## are refused through "dead"), and the reset of the target's power cooldown after a knockback.
 var skill_controls := {}
 const TAG_CAUSES_KNOCKBACK := 0x50FB1
 const TAG_KNOCKBACK_MAGNITUDE := 0x50FB0
@@ -4843,13 +4848,14 @@ func _control(g: Object, power: String, struck: Array, stage := -1) -> void:
 		var list := "StringList" + char(92) + "Powers.stl|enUS"
 		var texts: Dictionary = g.call("string_list", list) if g.call("has", list) else {}
 		skill_controls[power] = SkillsLib.controls(g, power, texts) if not texts.is_empty() else []
-	var tagged := _power_value(power, TAG_CAUSES_KNOCKBACK, 0.0) > 0.0
+	var tagged := _power_value(power, TAG_CAUSES_KNOCKBACK, 0.0) != 0.0
 	if tagged:
+		var scalar := 1.0 + float(gear_stats().get("knockback_scalar", 0.0))  # Knockback_Attack_Scalar (braki2 220)
 		for piece: Node3D in struck:
 			if is_instance_valid(piece) and not piece.get_meta("dead", false):
-				knock_back(piece, _power_value(power, TAG_KNOCKBACK_MAGNITUDE, KNOCKBACK),
-						_power_value(power, TAG_KNOCKBACK_HEIGHT, KNOCKBACK_HEIGHT)
-						+ randf() * maxf(_power_value(power, TAG_KNOCKBACK_HEIGHT_DELTA, 0.0), 0.0),
+				knock_back(piece, _power_value(power, TAG_KNOCKBACK_MAGNITUDE, KNOCKBACK) * scalar,
+						(_power_value(power, TAG_KNOCKBACK_HEIGHT, KNOCKBACK_HEIGHT)
+						+ randf() * maxf(_power_value(power, TAG_KNOCKBACK_HEIGHT_DELTA, 0.0), 0.0)) * scalar,
 						_power_value(power, TAG_KNOCKBACK_GRAVITY, KNOCKBACK_GRAVITY)
 						+ randf() * _power_value(power, TAG_KNOCKBACK_GRAVITY_DELTA, 0.0))
 	var listed := _tag_controls(power)  # its tags' controls first; its description's other kinds after
@@ -19536,8 +19542,10 @@ func _monster_lands(target: Variant, reach: float, power := "", shot := false) -
 	for c: Dictionary in _tag_controls(power):
 		if randf() < float(c["chance"]):
 			control_hero(String(c["kind"]), float(c["seconds"]), float(c["amount"]), piece.position)
-	if _power_value(power, TAG_CAUSES_KNOCKBACK, 0.0) > 0.0 and affix_powers != null:
-		var far := control_hero("knockback", 0.0, _power_value(power, TAG_KNOCKBACK_MAGNITUDE, KNOCKBACK))
+	if _power_value(power, TAG_CAUSES_KNOCKBACK, 0.0) != 0.0 and affix_powers != null:  # not 0 (braki2 220)
+		var foe_scalar: float = 1.0 + float((power_scripts.call("foe_stats", piece) as Dictionary).get("knockback_scalar", 0.0)) \
+				if power_scripts != null else 1.0
+		var far := control_hero("knockback", 0.0, _power_value(power, TAG_KNOCKBACK_MAGNITUDE, KNOCKBACK) * foe_scalar)
 		if far > 0.0:
 			affix_powers.call("push_hero", piece.position, far)
 	if affix_powers != null and not hero_dead:

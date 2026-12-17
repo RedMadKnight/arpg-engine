@@ -228,7 +228,8 @@ const SHARE_STATS := ["life_percent", "xp_bonus", "gold_find", "bleed_chance",
 		"globe_chance", "globe_chance_mult", "cc_reduction", "debuff_reduction",
 		"globe_heal_bonus", "globe_heal_rate", "globe_mana_percent", "faster_healing", "xp_super",
 		"resource_gain_bonus",  # Resource_Gain_Bonus_Percent (set_bonuses.gd STATS, braki2 110)
-		"cost_reduction_flat"]  # Resource_Cost_Reduction_Amount (set_bonuses.gd STATS, braki2 111)
+		"cost_reduction_flat",  # Resource_Cost_Reduction_Amount (set_bonuses.gd STATS, braki2 111)
+		"knockback_scalar"]  # Knockback_Attack_Scalar (set_bonuses.gd STATS, braki2 220)
 ## Item qualities (the loot distribution's order): 0 inferior, 1 normal, 2 superior, 3-5 magic with 1-3
 ## affixes, 6-8 rare with 4-6, 9 legendary, 10 special.
 const QUALITIES := 11

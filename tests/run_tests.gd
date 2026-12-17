@@ -195,12 +195,13 @@ func _open_world() -> void:
 
 
 ## Our layout of a generated world (dungeon.gd) on a made-up generator: an entrance tile (set 200, one
-## exit S), a hub and a spoke of plain tiles (set 100, every combination of exits), a dead-end room
-## (set 101) and an exit (set 300), plus a filler tile (no exits).
+## exit S), a hub and a spoke of plain tiles (set 100, every combination of exits; their Border N and S
+## tags ask for the filler's set), a dead-end room (set 101) and an exit (set 300), plus a filler tile
+## (set 401, no exits).
 func _dungeon() -> void:
 	var tiles: Array = [{"exits": 0, "tile_set": 401, "handle": 1, "weight": 100}]
 	for x in range(1, 16):
-		tiles.append({"exits": x, "tile_set": 100, "handle": 100 + x, "weight": 100})
+		tiles.append({"exits": x, "tile_set": 100, "handle": 100 + x, "weight": 100, "tags": {0xf0001: 401, 0xf0005: 401}})
 	for x in [1, 2, 4, 8]:
 		tiles.append({"exits": x, "tile_set": 101, "handle": 200 + x, "weight": 100})
 		tiles.append({"exits": x, "tile_set": 300, "handle": 300 + x, "weight": 100})
@@ -255,7 +256,7 @@ func _dungeon() -> void:
 				queue.append(c + step[d])
 	var walkable := exit_of.keys().filter(func(c: Vector2i) -> bool: return int(exit_of[c]) != 0)
 	check(seen.size() == walkable.size(), "every tile is reached from the entrance (%d of %d)" % [seen.size(), walkable.size()])
-	check(walkable.size() < made["placed"].size(), "filler tiles border the layout")
+	check(walkable.size() < made["placed"].size(), "border tiles stand where the placed scenes' Border tags ask")
 	var again := Dungeon.generate(gen, 5)
 	check(str(again["placed"]) == str(made["placed"]), "the same seed gives the same layout")
 

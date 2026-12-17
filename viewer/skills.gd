@@ -271,11 +271,12 @@ static func summon_words(g: Object, power: String, texts: Dictionary) -> Diction
 ## What a skill does to the creatures it strikes besides damage, from its English description (the
 ## hero's powers carry no Stun, Slow or Knockback tags: their scripts do it; the numbers are the
 ## description's, worked out from the power's formulas): each sentence naming a control gives
-## {"kind": stun | slow | immobilize | fear | knockback, "amount": the slow's share (0..1), "seconds",
-## "chance" (0..1), "stage": a combo's stage it comes with (2: "every third hit"; -1 any)}. Frozen and blinded creatures stand as stunned ones do. Seconds the text does not
+## {"kind": stun | freeze | blind | slow | immobilize | fear | knockback, "amount": the slow's share
+## (0..1), "seconds", "chance" (0..1), "stage": a combo's stage it comes with (2: "every third hit"; -1
+## any)}. Frozen and blinded creatures stand as stunned ones do (main.gd control_foe). Seconds the text does not
 ## give are CONTROL_SECONDS (ours).
 const CONTROL_SECONDS := 2.0
-const CONTROL_WORDS := {"stun": "stun", "freez": "stun", "frozen": "stun", "blind": "stun",
+const CONTROL_WORDS := {"stun": "stun", "freez": "freeze", "frozen": "freeze", "blind": "blind",
 		"immobiliz": "immobilize", "fear": "fear", "horrif": "fear", "knock": "knockback",
 		"slow": "slow", "dazes": "slow"}
 

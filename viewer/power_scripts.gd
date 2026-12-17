@@ -1492,7 +1492,7 @@ func _hydra_payloads() -> void:
 	_h("PowerPayloadAddFreeze", func(a: Array) -> Array:  # (payload, seconds)
 		var p := _payload(_arg(a, 0))
 		if not p.is_empty():
-			(p["cc"] as Array).append(["stun", _num(a, 1), 0.0, 1.0])
+			(p["cc"] as Array).append(["freeze", _num(a, 1), 0.0, 1.0])
 		return [])
 	_h("PowerPayloadAddSlow", func(a: Array) -> Array:  # (payload, magnitude, seconds)
 		var p := _payload(_arg(a, 0))
@@ -1583,9 +1583,10 @@ func _hydra_buffs() -> void:
 			value = _num(a, 3)
 		(t["attrs"] as Array).append([int(_num(a, 1)), param, value])
 		return [])
-	for cc: Array in [["PowerBuffAddStun", "stun"], ["PowerBuffAddFreeze", "stun"], ["PowerBuffAddFear", "fear"],
-			["PowerBuffAddImmobilize", "immobilize"], ["PowerBuffAddCharm", "stun"], ["PowerBuffAddTaunt", "stun"],
-			["PowerBuffAddBlind", "stun"]]:  # ours: charm, taunt and blind hold the foe, as a stun
+	# the controls go through main.gd control_foe (the Elite Modifiers rows, immunities, resistance)
+	for cc: Array in [["PowerBuffAddStun", "stun"], ["PowerBuffAddFreeze", "freeze"], ["PowerBuffAddFear", "fear"],
+			["PowerBuffAddImmobilize", "immobilize"], ["PowerBuffAddCharm", "charm"], ["PowerBuffAddTaunt", "stun"],
+			["PowerBuffAddBlind", "blind"]]:  # ours: charm, taunt and blind hold the foe, as a stun
 		var kind := String(cc[1])
 		_h(String(cc[0]), func(a: Array) -> Array:
 			(_template(current, _index(_arg(a, 0)))["cc"] as Array).append([kind, 0.0])

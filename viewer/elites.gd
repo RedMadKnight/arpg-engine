@@ -464,10 +464,14 @@ static func pick_group(rng: RandomNumberGenerator, groups: Array) -> Dictionary:
 
 
 ## The Elite Modifiers table (GameBalance, type 34: the type word at 0x1C; switch slot 0x188, 112-byte
-## rows, d3sno x360_gam_tables / cov_gam_row_fields_switch): per elite class its Knockback Resist
-## (0x60), Knockback ER (0x64) and Knockback Min (0x68). Row name (lower case) -> {"resist", "er",
-## "min"}; {} when no balance file holds the table. The file is found by its type (the files named
-## with "lite" tried first, ours).
+## rows, d3sno x360_gam_tables / cov_gam_row_fields_switch): per elite class its crowd-control
+## reductions (braki2 186), each a DR share and a DM time (ticks, given here in seconds): Stun (0x18,
+## 0x1C), Charm (0x20, 0x24), Fear (0x38, 0x3C), Root (0x40, 0x44), Movement Slow (0x48, 0x4C, its
+## ER 0x50), Attack Speed (0x54, 0x58, its ER 0x5C); and its Knockback Resist (0x60), Knockback ER
+## (0x64) and Knockback Min (0x68). Consumption and Sessile (0x28..0x34) are not read (which controls
+## use them was not seen). Row name (lower case) -> {"stun": [DR, DM], "charm", "fear", "root",
+## "slow": [DR, DM, ER], "attack_speed": [DR, DM, ER], "resist", "er", "min"}; {} when no balance file
+## holds the table. The file is found by its type (the files named with "lite" tried first, ours).
 const ELITE_MODIFIERS := 34
 const ELITE_MODIFIER_SLOT := 0x188
 const ELITE_MODIFIER_ROW := 112
@@ -484,7 +488,14 @@ static func elite_modifiers(g: Object) -> Dictionary:
 			continue
 		for at: int in _rows(b, ELITE_MODIFIER_SLOT, ELITE_MODIFIER_ROW):
 			out[_text(b, at).to_lower()] = {"resist": b.decode_float(at + 0x60), "er": b.decode_float(at + 0x64),
-					"min": b.decode_float(at + 0x68)}
+					"min": b.decode_float(at + 0x68),
+					"stun": [b.decode_float(at + 0x18), b.decode_s32(at + 0x1C) / 60.0],
+					"charm": [b.decode_float(at + 0x20), b.decode_s32(at + 0x24) / 60.0],
+					"fear": [b.decode_float(at + 0x38), b.decode_s32(at + 0x3C) / 60.0],
+					"root": [b.decode_float(at + 0x40), b.decode_s32(at + 0x44) / 60.0],
+					"slow": [b.decode_float(at + 0x48), b.decode_s32(at + 0x4C) / 60.0, b.decode_float(at + 0x50)],
+					"attack_speed": [b.decode_float(at + 0x54), b.decode_s32(at + 0x58) / 60.0,
+							b.decode_float(at + 0x5C)]}
 		break
 	return out
 

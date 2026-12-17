@@ -4297,7 +4297,14 @@ func _control(g: Object, power: String, struck: Array, stage := -1) -> void:
 						+ randf() * maxf(_power_value(power, TAG_KNOCKBACK_HEIGHT_DELTA, 0.0), 0.0),
 						_power_value(power, TAG_KNOCKBACK_GRAVITY, KNOCKBACK_GRAVITY)
 						+ randf() * _power_value(power, TAG_KNOCKBACK_GRAVITY_DELTA, 0.0))
+	var listed := _tag_controls(power)  # its tags' controls first; its description's other kinds after
+	var own := {}
+	for c: Dictionary in listed:
+		own[String(c["kind"])] = true
 	for c: Dictionary in skill_controls[power]:
+		if not own.has(String(c["kind"])):
+			listed.append(c)
+	for c: Dictionary in listed:
 		if int(c["stage"]) >= 0 and int(c["stage"]) != stage:
 			continue
 		if tagged and String(c["kind"]) == "knockback":
@@ -4308,25 +4315,171 @@ func _control(g: Object, power: String, struck: Array, stage := -1) -> void:
 			control_foe(piece, String(c["kind"]), float(c["seconds"]), float(c["amount"]))
 
 
-## One control on a foe for `seconds` (a skill's, a power script's payload or buff): stun (a freeze, a
-## blinding), immobilize, fear, slow (a chill: `amount` the share it slows), knockback (knock_back with
-## `amount` as its magnitude when a script gives one, else KNOCKBACK).
+## A non-scripted power's controls from its tags (braki2 186; d3sno cov_tags power_tuning), each
+## {kind, seconds, amount, chance, stage -1}: Stun Duration Min / Delta (0x50C20 / 0x50C30) with Stun
+## Chance (0x50C40; none without it), Fear (0x50F60 / 0x50F70), Freeze (0xA9010 / 0xA9020),
+## Immobilize (0x50C70 / 0x50C80), Slow (0x50C90 / 0x50CA0, its Slow Amount 0x50CB0), Blind (0xA7221 /
+## 0xA7222). A kind counts only when its min is at least a tick; the length is the min plus a random
+## part of the delta. The attacker's own Stun_Chance and Stun_Length are not kept (none read).
+const TAG_CONTROLS := [["stun", 0x50C20, 0x50C30], ["fear", 0x50F60, 0x50F70], ["freeze", 0xA9010, 0xA9020],
+		["immobilize", 0x50C70, 0x50C80], ["slow", 0x50C90, 0x50CA0], ["blind", 0xA7221, 0xA7222]]
+const TAG_STUN_CHANCE := 0x50C40
+const TAG_SLOW_AMOUNT := 0x50CB0
+const CC_TICK := 1.0 / 60.0
+
+
+func _tag_controls(power: String) -> Array:
+	var out: Array = []
+	for t: Array in TAG_CONTROLS:
+		var kind := String(t[0])
+		var low := _power_value(power, int(t[1]), 0.0)
+		if low < CC_TICK:
+			continue
+		var chance := 1.0
+		if kind == "stun":
+			chance = _power_value(power, TAG_STUN_CHANCE, 0.0)
+			if chance <= 0.0:
+				continue
+		out.append({"kind": kind, "seconds": low + randf() * maxf(_power_value(power, int(t[2]), 0.0), 0.0),
+				"amount": _power_value(power, TAG_SLOW_AMOUNT, 0.0) if kind == "slow" else 0.0, "chance": chance,
+				"stage": -1})
+	return out
+
+
+## --- Crowd control on an actor (braki2 186, 187): the same rules for a foe (control_foe) and the hero
+## (control_hero). `state` keeps the actor's Crowd_Control_Resistance ("resist", as of "at") and its
+## Crowd_Control_Projected_End_Time ("end"). A control's length (cc_length): the target's Elite
+## Modifiers row (_elite_row; a hero's the "Player" row) by the kind's columns (CC_COLUMN: a stun, a
+## freeze and a blinding the Stun ones, an immobilizing Root, a fear Fear, a charm Charm, a slow and a
+## chill Movement Slow): length x (1 - min(row DR, resistance)) (a slow: x (1 - its DR)), immune by
+## rank (0) below the row's DM; then x (1 - CrowdControl_Reduction) (not a slow's length: its amount,
+## x (1 - Movement Slow ER) x (1 - reduction), cc_amount). The resistance builds (_cc_build, only with
+## a row, for the stun, root, fear and charm kinds) by 0.1 a second the projected end moves on (at
+## least 0.2 when already at 0.9 or more), and a knockback adds 0.4 (_cc_knockback; one at 0.65 or more
+## is ignored). It decays by 0.05 a second while the actor is free (ours: worked out when next read,
+## from the later of its last reading and the projected end, not every 20 ticks). Ours: an immunity by
+## rank refuses the control (no buff events are sent); the duration bonuses of the caster's powers, item
+## crowd-control procs and Debuff_Duration_Reduction_Percent on monsters are not kept. ---
+const CC_COLUMN := {"stun": "stun", "freeze": "stun", "blind": "stun", "charm": "charm", "immobilize": "root",
+		"fear": "fear", "slow": "slow"}
+const CC_BUILDS := ["stun", "freeze", "blind", "charm", "immobilize", "fear"]
+const CC_RESIST_PER_SECOND := 0.1
+const CC_RESIST_HIGH := 0.9
+const CC_RESIST_HIGH_GAIN := 0.2
+const CC_RESIST_DECAY := 0.05      # a second
+const CC_KNOCKBACK_GAIN := 0.4
+const CC_KNOCKBACK_IGNORED := 0.65
+## A foe's immunity to a kind: its monster file's slot (d3sno monster_attribute_indices): Stun_Immune
+## 107, Freeze_Immune 106, Immune_To_Blind 104, Immune_To_Charm 103, Root_Immune 130, Fear_Immune 97,
+## Slowdown_Immune 99.
+const CC_IMMUNE_SLOT := {"stun": 107, "freeze": 106, "blind": 104, "charm": 103, "immobilize": 130, "fear": 97,
+		"slow": 99}
+
+
+func _cc_resistance(state: Dictionary) -> float:
+	var now := _now()
+	var r := float(state.get("resist", 0.0))
+	var from := maxf(float(state.get("at", now)), float(state.get("end", -INF)))
+	if now > from:
+		r = maxf(0.0, r - CC_RESIST_DECAY * (now - from))
+	state["resist"] = r
+	state["at"] = now
+	return r
+
+
+func cc_length(state: Dictionary, row: Dictionary, kind: String, seconds: float, reduction: float) -> float:
+	var col := String(CC_COLUMN.get(kind, ""))
+	if not row.is_empty() and row.has(col):
+		var cell: Array = row[col]
+		var dr: float = float(cell[0]) if kind == "slow" else minf(float(cell[0]), _cc_resistance(state))
+		seconds *= 1.0 - dr
+		if seconds < float(cell[1]):
+			return 0.0  # immune by rank
+	return seconds if kind == "slow" else seconds * (1.0 - clampf(reduction, 0.0, 1.0))
+
+
+func cc_amount(row: Dictionary, amount: float, reduction: float) -> float:
+	var er: float = float((row["slow"] as Array)[2]) if row.has("slow") else 0.0
+	return amount * (1.0 - er) * (1.0 - clampf(reduction, 0.0, 1.0))
+
+
+func _cc_build(state: Dictionary, row: Dictionary, kind: String, until: float) -> void:
+	if row.is_empty() or kind not in CC_BUILDS:
+		return
+	var now := _now()
+	var r := _cc_resistance(state)
+	var end := maxf(float(state.get("end", now)), now)
+	if until <= end:
+		return
+	var gain := CC_RESIST_PER_SECOND * (until - end)
+	if r >= CC_RESIST_HIGH:
+		gain = maxf(gain, CC_RESIST_HIGH_GAIN)
+	state["resist"] = minf(r + gain, 1.0)  # (ours: at most 1)
+	state["end"] = until
+
+
+func _cc_knockback(state: Dictionary, row: Dictionary) -> bool:
+	if row.is_empty():
+		return true
+	var r := _cc_resistance(state)
+	if r >= CC_KNOCKBACK_IGNORED:
+		return false
+	state["resist"] = minf(r + CC_KNOCKBACK_GAIN, 1.0)
+	return true
+
+
+## A foe's Elite Modifiers row (ElitesLib.elite_modifier: by its rank and its monster file's Is Elite
+## flag), the table read once.
+var elite_modifier_rows := {}
+var elite_modifiers_read := false
+
+
+func _elite_row(piece: Node3D) -> Dictionary:
+	if not elite_modifiers_read:
+		elite_modifiers_read = true
+		elite_modifier_rows = ElitesLib.elite_modifiers(_native_game())
+	return ElitesLib.elite_modifier(elite_modifier_rows, _rank(piece), _monster_flags(piece))
+
+
+func _cc_state(piece: Node3D) -> Dictionary:
+	if not piece.has_meta("cc_state"):
+		piece.set_meta("cc_state", {})
+	return piece.get_meta("cc_state")
+
+
+## One control on a foe for `seconds` (a skill's, a power's tags, a power script's payload or buff, a
+## cold blow's chill), by the rules above: stun, freeze, blind and charm (ours: the charmed and the
+## blinded stand as the stunned), immobilize, fear, slow (a chill: `amount` the share it slows),
+## knockback (knock_back with `amount` as its magnitude when a script gives one, else KNOCKBACK). Its
+## monster file's immunity (CC_IMMUNE_SLOT) refuses it with the immune callout. A control of a kind
+## already on it keeps the later end, a slow the larger amount.
 func control_foe(piece: Node3D, kind: String, seconds: float, amount := 0.0) -> void:
 	if not is_instance_valid(piece) or piece.get_meta("dead", false):
 		return
-	var until := _now() + seconds
+	if kind == "knockback":
+		knock_back(piece, amount if amount > 0.0 else KNOCKBACK)
+		return
+	if CC_IMMUNE_SLOT.has(kind) and _mod(_monster_mods(piece), int(CC_IMMUNE_SLOT[kind])) > 0.0:
+		float_number(piece, FLOAT_IMMUNE)
+		return
+	var state := _cc_state(piece)
+	var row := _elite_row(piece)
+	var got := cc_length(state, row, kind, seconds, 0.0)
+	if got <= 0.0:
+		return
+	var until := _now() + got
+	_cc_build(state, row, kind, until)
 	match kind:
-		"stun":
+		"stun", "freeze", "blind", "charm":
 			piece.set_meta("stunned_until", maxf(until, float(piece.get_meta("stunned_until", -INF))))
 		"immobilize":
 			piece.set_meta("rooted_until", maxf(until, float(piece.get_meta("rooted_until", -INF))))
 		"fear":
 			piece.set_meta("feared_until", maxf(until, float(piece.get_meta("feared_until", -INF))))
 		"slow":
-			piece.set_meta("chill", clampf(maxf(amount, float(piece.get_meta("chill", 0.0))), 0.0, 0.95))
+			var slow := cc_amount(row, amount, 0.0)
+			piece.set_meta("chill", clampf(maxf(slow, float(piece.get_meta("chill", 0.0))), 0.0, 0.95))
 			piece.set_meta("chill_until", maxf(until, float(piece.get_meta("chill_until", 0.0))))
-		"knockback":
-			knock_back(piece, amount if amount > 0.0 else KNOCKBACK)
 
 
 ## A knockback of `magnitude` on a foe, away from the hero (braki2 105): none when its monster file
@@ -4345,6 +4498,9 @@ func knock_back(piece: Node3D, magnitude: float, height := KNOCKBACK_HEIGHT, gra
 	var mods := _monster_mods(piece)
 	var weight := _mod(mods, MOD_KNOCKBACK_WEIGHT) if not mods.is_empty() else 1.0
 	if _mod(mods, MOD_IMMUNE_TO_KNOCKBACK) > 0.0 or weight <= 0.0:
+		return
+	var state := _cc_state(piece)
+	if not _cc_knockback(state, _elite_row(piece)):  # its crowd-control resistance (braki2 186)
 		return
 	var far := _knockback(piece, magnitude) * weight
 	if far <= 0.0:
@@ -4428,18 +4584,8 @@ func _skill_buffs_ended() -> void:
 ## flag has no row: the full knockback): a roll under its Knockback Resist stops it, else it is cut by its
 ## Knockback ER, and none below its Knockback Min. 0 when resisted. The magnitude is compared with the
 ## row's minimum before the target's Knockback Weight (knock_back).
-var elite_modifier_rows := {}
-var elite_modifiers_read := false
-
-
 func _knockback(piece: Node3D, magnitude: float) -> float:
-	if not elite_modifiers_read:
-		elite_modifiers_read = true
-		elite_modifier_rows = ElitesLib.elite_modifiers(_native_game())
-	var rank := _rank(piece)  # (reads the monster's file once)
-	var spec: Array = monster_specs.get(String(piece.get_meta("actor", "")), [])
-	var flags := int(spec[4]) if spec.size() > 4 else 0
-	var row := ElitesLib.elite_modifier(elite_modifier_rows, rank, flags)
+	var row := _elite_row(piece)
 	if row.is_empty():
 		return magnitude
 	if randf() < float(row["resist"]):
@@ -6812,9 +6958,8 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 		_area_damage(piece, damage, kind)
 		_power_procs(piece, powers)
 	if kind == "cold":  # a cold blow chills: slower by the globals' magnitude, for their duration
-		piece.set_meta("chill", clampf(global_value("chill_magnitude", 0.0)
-				+ (float(_gem("chill_bonus", [], 0.0)) if by_hero else 0.0), 0.0, 0.95))
-		piece.set_meta("chill_until", _now() + global_value("chill_duration", 0.0))
+		control_foe(piece, "slow", global_value("chill_duration", 0.0), global_value("chill_magnitude", 0.0)
+				+ (float(_gem("chill_bonus", [], 0.0)) if by_hero else 0.0))
 	var dealt: float = affix_powers.call("hurt", piece, damage, by_hero) if affix_powers != null else damage
 	if by_hero:  # its floating number (a trap's blow shows none): a bleed's ticks summed, a critical's own
 		float_number(piece, FLOAT_DOT_DONE if kind == "bleed" else (FLOAT_CRIT_DONE if crit else FLOAT_DONE), dealt)

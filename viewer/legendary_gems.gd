@@ -220,7 +220,7 @@ func hit(piece: Node3D, crit: bool) -> void:
 		invigorated = stacked(invigorated, invigorated_until, now, INVIGORATE_MOST)
 		invigorated_until = now + INVIGORATE_SECONDS
 	if gems.has("012") and _s(gems, "012") > 0.0 and randf() < _s(gems, "012"):  # 012 secondary: stun
-		piece.set_meta("stunned_until", now + STUN_SECONDS)
+		main.call("control_foe", piece, "stun", STUN_SECONDS)  # (the engine's one crowd control)
 	if gems.has("013") and _s(gems, "013") > 0.0 and bool(main.get("blow_primary")):  # 013 secondary
 		main.call("heal_hero", _s(gems, "013") * float(main.life_max))
 	if crit and gems.has("006"):  # 006: critical hits make it bleed, over 3 s

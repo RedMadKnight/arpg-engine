@@ -541,7 +541,8 @@ func _apply_buff(inst: Dictionary, n: int, holder: float) -> bool:
 
 
 ## What a buff does to a foe holding it at once: its controls (main.gd control_foe) and its damage over
-## time (main.gd _hurt_over_time, once a second for the buff's whole seconds).
+## time (main.gd add_dot: its damage a second for the buff's whole seconds, by the buff's stack rule and
+## max, kept per power and buff index).
 func _buff_effects(rec: Dictionary, t: Dictionary) -> void:
 	var p := _piece(rec["holder"])
 	if p == null or p == main.walker:
@@ -550,8 +551,10 @@ func _buff_effects(rec: Dictionary, t: Dictionary) -> void:
 	for c: Array in t["cc"]:
 		main.call("control_foe", p, String(c[0]), seconds if seconds > 0.0 else 1.0, float(c[1]))
 	for d: Array in t["dot"]:
-		if seconds >= 1.0:
-			main.call("_hurt_over_time", [p], float(d[1]) * float(main.call("_damage_scale")), floori(seconds), String(d[0]))
+		if seconds > 0.0:
+			main.call("add_dot", p, float(d[1]) * float(main.call("_damage_scale")) * seconds, seconds, String(d[0]),
+					"%s|%d" % [String((rec["inst"] as Dictionary).get("power", "")), int(rec["n"])], int(t["rule"]),
+					int(t["max"]))
 
 
 func _tick_buff(rec: Dictionary, now: float) -> void:

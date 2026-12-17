@@ -485,6 +485,7 @@ func _apply_view_args() -> void:
 
 func _process(_delta: float) -> void:
 	_check_range_portals(_delta)
+	_dot_tick()
 	_float_tick(_delta)
 	_recall_tick()
 	_boss_tick(_delta)
@@ -4895,19 +4896,98 @@ func _break_in_reach(spot: Vector3, radius: float) -> int:
 	return hit
 
 
-## Damage dealt over time: each of `pieces` still alive loses `per_second` once a second, `ticks` times.
-func _hurt_over_time(pieces: Array, per_second: float, ticks: int, kind: String) -> void:
-	if ticks <= 0 or pieces.is_empty():
+## --- Damage over time (braki2 188): a DoT debuff on a foe per application (add_dot), kept on the foe
+## (meta "dots": power -> its instances {"source", "level", "until", "dps", "kind", "crit", "last"}).
+## A hero's hit with a duration (dot_hit: a skill whose description deals its damage "over M seconds";
+## its tags Dot Stacking Method 0x508FB, default 1 Always, and Dot Max Stack Count 0x508FD, default
+## 0x10000) is turned into one after its resistance, armour, crit and bonuses (hurt_foe), and deals
+## nothing at once. A DoT from elsewhere (an item's bleed, a power script's DoT buff, a legendary gem's)
+## is taken down at its start by the foe's resistance to its kind and its armour (ours: no crit roll, no
+## bonuses for those). None of a kind the foe is immune to. With a max stack of 1 a new one whose
+## damage is less than what the running one has left is dropped; otherwise the stack rule decides
+## (SkillsLib.stack_buff). Every DOT_TICK (20 game ticks) each instance deals its damage per second
+## times the time since its last tick, summed per kind, as a damage over time (hurt_foe with
+## blow_over_time: no crit, no on-hit effects, no to-hit roll); an instance replaced or ended deals
+## what it owes first; a dead foe's are dropped. Ours: the crit is kept for nothing but the record. ---
+const DOT_TICK := 20.0 / 60.0
+const DOT_STACK_DEFAULT := SkillsLib.BUFF_STACK_ALWAYS
+const DOT_MAX_DEFAULT := SkillsLib.DOT_MAX_STACK_DEFAULT
+var dot_hit := {}           # while a skill's hit is dealt: {seconds, power, rule, max} turns it into a DoT
+var dot_pieces: Array = []  # the foes with DoTs running
+var dot_next := 0.0
+
+
+func add_dot(piece: Node3D, total: float, seconds: float, kind: String, power: String, rule := DOT_STACK_DEFAULT,
+		max_stack := DOT_MAX_DEFAULT, crit := false, mitigate := true) -> void:
+	if not is_instance_valid(piece) or piece.get_meta("dead", false) or total <= 0.0 or seconds <= 0.0:
 		return
-	get_tree().create_timer(1.0).timeout.connect(func() -> void:
-		var left := []
-		for p: Variant in pieces:
-			if is_instance_valid(p) and not (p as Node3D).get_meta("dead", false):
-				blow_over_time = true  # a damage over time: no life or resource on hit
-				hurt_foe(p, per_second, true, kind)
-				blow_over_time = false
-				left.append(p)
-		_hurt_over_time(left, per_second, ticks - 1, kind))
+	if monster_immune(piece, kind):
+		return
+	if mitigate:
+		total *= (1.0 - resist_share(monster_resistance(piece, _resist_kind(kind)), hero_level)) \
+				* (1.0 - armour_share(monster_armour(piece), hero_level))
+	var now := _now()
+	var dots: Dictionary = piece.get_meta("dots") if piece.has_meta("dots") else {}
+	var list: Array = dots.get(power, [])
+	_dot_settle(piece, list, now)
+	if max_stack <= 1:
+		for d: Dictionary in list:
+			if (float(d["until"]) - now) * float(d["dps"]) > total:
+				return
+	var made := {"source": 0, "level": 1, "until": now + seconds, "dps": total / seconds, "kind": kind,
+			"crit": crit, "last": now}
+	if not SkillsLib.stack_buff(list, made, rule, max_stack):
+		return
+	if not is_instance_valid(piece) or piece.get_meta("dead", false):
+		return  # killed by what the old ones owed
+	dots[power] = list
+	piece.set_meta("dots", dots)
+	if piece not in dot_pieces:
+		dot_pieces.append(piece)
+
+
+## The instances of `list` deal what they owe up to `now` (summed per kind); the ended ones go.
+func _dot_settle(piece: Node3D, list: Array, now: float) -> void:
+	var owed := {}
+	for d: Dictionary in list:
+		var to := minf(now, float(d["until"]))
+		var amount := float(d["dps"]) * maxf(to - float(d["last"]), 0.0)
+		d["last"] = to
+		if amount > 0.0:
+			owed[d["kind"]] = float(owed.get(d["kind"], 0.0)) + amount
+	for i in range(list.size() - 1, -1, -1):
+		if float((list[i] as Dictionary)["until"]) <= now:
+			list.remove_at(i)
+	for k: Variant in owed:
+		if not is_instance_valid(piece) or piece.get_meta("dead", false):
+			return  # nothing more after death
+		blow_over_time = true
+		hurt_foe(piece, float(owed[k]), true, String(k), true)
+		blow_over_time = false
+
+
+func _dot_tick() -> void:
+	if dot_pieces.is_empty():
+		return
+	var now := _now()
+	if now < dot_next:
+		return
+	dot_next = now + DOT_TICK
+	for p: Variant in dot_pieces.duplicate():
+		if not is_instance_valid(p) or (p as Node3D).get_meta("dead", false) or not (p as Node3D).has_meta("dots"):
+			dot_pieces.erase(p)
+			continue
+		var piece: Node3D = p
+		var dots: Dictionary = piece.get_meta("dots")
+		for power: Variant in dots.keys():
+			var list: Array = dots[power]
+			_dot_settle(piece, list, now)
+			if list.is_empty():
+				dots.erase(power)
+		if dots.is_empty() or not is_instance_valid(piece) or piece.get_meta("dead", false):
+			if is_instance_valid(piece):
+				piece.remove_meta("dots")
+			dot_pieces.erase(p)
 
 
 ## A channelled skill (its IsChannelled tag) goes on while its button is held and the hero has the
@@ -5277,7 +5357,7 @@ func _skill_lands(power: String, name: String, aim := Vector3(NAN, 0, 0), reach 
 		return
 	var share := _skill_share(g, power)
 	var kind := _skill_kind(g, power)
-	var over := _skill_over(g, power)  # damage dealt over seconds: a second's share now, the rest each second
+	var over := _skill_over(g, power)  # damage dealt over seconds: the whole a damage over time (dot_hit)
 	var missile := _skill_missile(g, power)
 	if not missile.is_empty():
 		_fly_missile(missile, _weapon_hit() * share * _damage_scale(), kind, power, point, clicked)
@@ -5286,6 +5366,11 @@ func _skill_lands(power: String, name: String, aim := Vector3(NAN, 0, 0), reach 
 		return
 	var struck := []
 	var hit := 0
+	if over > 1.0 and share > 0.0:  # each foe struck takes the whole (a second's share x the seconds) over time
+		share *= over
+		dot_hit = {"seconds": over, "power": power,
+				"rule": int(_power_value(power, SkillsLib.TAG_DOT_STACKING, DOT_STACK_DEFAULT)),
+				"max": int(_power_value(power, SkillsLib.TAG_DOT_MAX_STACK, DOT_MAX_DEFAULT))}
 	var shape := SkillsLib.payload(g, power, stage) if g != null and share > 0.0 else {}
 	if not shape.is_empty() and walker != null:  # its contact map's Payload Type: the shape it hits
 		var radius := SkillsLib.value(g, power, SkillsLib.TAG_ATTACK_RADIUS, 1, [])
@@ -5300,9 +5385,8 @@ func _skill_lands(power: String, name: String, aim := Vector3(NAN, 0, 0), reach 
 	if stage >= 0 and effect_groups != null:
 		for piece: Node3D in struck:
 			effect_groups.call("combo_contact", power, stage, piece, _hero_female())
+	dot_hit = {}
 	_control(g, power, struck, stage)
-	if over > 1.0 and share > 0.0:
-		_hurt_over_time(struck, _weapon_hit() * share * _damage_scale(), ceili(over) - 1, kind)
 	var gain := SkillsLib.gain(g, power) if g != null and (hit > 0 or share == 0.0) else 0.0
 	resource = minf(_resource_top(), resource + gain)
 	if hit > 0 and current_hero.is_empty():  # the viewer's count; a game shows the skill's name
@@ -6414,9 +6498,10 @@ static var element_rx := RegEx.create_from_string("(Fire|Cold|Lightning|Poison|A
 
 
 ## A blow of the hero's may make the foe bleed: the worn weapons' bleed chance (affix 1xx_Bleed), its
-## damage from base to base + delta, spread over the globals' bleed duration (2 s) in ticks of
-## BLEED_TICK. A new bleed replaces the one running.
-const BLEED_TICK := 0.5  # seconds (ours)
+## damage from base to base + delta, over the globals' bleed duration (2 s): a damage over time
+## (add_dot) of its own, max stack 1 (ours: a new bleed replaces the running one unless that one has
+## more damage left).
+const BLEED_DOT := "bleed"  # its DoT's key (add_dot)
 
 
 func _maybe_bleed(piece: Node3D) -> void:
@@ -6425,17 +6510,11 @@ func _maybe_bleed(piece: Node3D) -> void:
 	if chance <= 0.0 or randf() >= chance:
 		return
 	var total := float(gear.get("bleed_damage", 0)) + randf() * float(gear.get("bleed_delta", 0))
-	var seconds := maxf(global_value("bleed_duration", 2.0), BLEED_TICK)
+	var seconds := maxf(global_value("bleed_duration", 2.0), DOT_TICK)
 	if total <= 0.0:
 		return
-	var ticks := maxi(1, int(round(seconds / BLEED_TICK)))
-	var id := int(piece.get_meta("bleed_id", 0)) + 1
-	piece.set_meta("bleed_id", id)
 	piece.set_meta("bleeding_until", _now() + seconds)
-	for i in ticks:
-		get_tree().create_timer(BLEED_TICK * (i + 1)).timeout.connect(func() -> void:
-			if is_instance_valid(piece) and not piece.get_meta("dead", false) and int(piece.get_meta("bleed_id", 0)) == id:
-				hurt_foe(piece, total / ticks, true, "bleed"))
+	add_dot(piece, total, seconds, "bleed", BLEED_DOT, SkillsLib.BUFF_STACK_NEVER, 1)
 
 
 ## The kind of damage the hero's blow deals: its weapons' (the first of the hands' that is not physical).
@@ -7002,7 +7081,7 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 		piece.set_meta("hit_at", _now())
 		_warn_others(piece)
 		return
-	if by_hero:  # the monster's resistance to the kind, then its armour, against the hero's level
+	if by_hero and not blow_over_time:  # the monster's resistance to the kind, then its armour, against the hero's level (a DoT's tick: taken at its start)
 		damage *= (1.0 - resist_share(monster_resistance(piece, _resist_kind(kind)), hero_level)) \
 				* (1.0 - armour_share(monster_armour(piece), hero_level))
 	var crit := false
@@ -7043,9 +7122,15 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 	if kind == "cold":  # a cold blow chills: slower by the globals' magnitude, for their duration
 		control_foe(piece, "slow", global_value("chill_duration", 0.0), global_value("chill_magnitude", 0.0)
 				+ (float(_gem("chill_bonus", [], 0.0)) if by_hero else 0.0))
+	if blow and not dot_hit.is_empty() and not blow_over_time:  # the hit turned into a damage over time (braki2 188)
+		add_dot(piece, damage, float(dot_hit["seconds"]), kind, String(dot_hit["power"]), int(dot_hit["rule"]),
+				int(dot_hit["max"]), crit, false)
+		piece.set_meta("hit_at", _now())
+		_warn_others(piece)
+		return
 	var dealt: float = affix_powers.call("hurt", piece, damage, by_hero) if affix_powers != null else damage
 	if by_hero:  # its floating number (a trap's blow shows none): a bleed's ticks summed, a critical's own
-		float_number(piece, FLOAT_DOT_DONE if kind == "bleed" else (FLOAT_CRIT_DONE if crit else FLOAT_DONE), dealt)
+		float_number(piece, FLOAT_DOT_DONE if kind == "bleed" or blow_over_time else (FLOAT_CRIT_DONE if crit else FLOAT_DONE), dealt)
 	var before := float(piece.get_meta("life", top))
 	var life := before - dealt
 	piece.set_meta("life", life)
@@ -7064,10 +7149,10 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 	if scripting.get("g") != null and top > 0.0:  # the scripts' Actor Health Entered Range (bosses' phases)
 		scripting.call("health_changed", piece, before / top, maxf(life, 0.0) / top)
 	_show_target(piece, life, top)
-	if dealt > 0.0 and kind != "bleed":  # a blow landing (not a damage-over-time tick): its look and sound
+	if dealt > 0.0 and kind != "bleed" and not blow_over_time:  # a blow landing (not a damage-over-time tick): its look and sound
 		_hit_shown(g, piece, kind, crit, by_hero and not from_gem, false)
 	if life <= 0.0:
-		piece.set_meta("death_blow", {"kind": kind, "crit": crit, "dot": kind == "bleed"})  # _death_pair
+		piece.set_meta("death_blow", {"kind": kind, "crit": crit, "dot": kind == "bleed" or blow_over_time})  # _death_pair
 		_die(g, piece)
 		_reward(g, piece)
 		if by_hero and power_scripts != null:  # the script buffs' OnDeathEffect and OnKillEffect

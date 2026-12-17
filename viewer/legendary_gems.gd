@@ -473,13 +473,8 @@ func _foes_near(at: Vector3, reach: float) -> Array:
 func _over_time(piece: Node3D, total: float, seconds: float, kind: String, id_key: String) -> void:
 	if total <= 0.0:
 		return
-	var ticks := maxi(1, int(round(seconds / TICK)))
-	var id := int(piece.get_meta(id_key, 0)) + 1
-	piece.set_meta(id_key, id)
-	for i in ticks:
-		get_tree().create_timer(TICK * (i + 1)).timeout.connect(func() -> void:
-			if is_instance_valid(piece) and not piece.get_meta("dead", false) and int(piece.get_meta(id_key, 0)) == id:
-				main.call("hurt_foe", piece, total / ticks, true, kind, true))
+	# the engine's one damage over time (main.gd add_dot), its own per gem: a new one replaces it (max 1)
+	main.call("add_dot", piece, total, seconds, kind, id_key, 0, 1)
 
 
 func _wreath(per_tick: float, left: int) -> void:

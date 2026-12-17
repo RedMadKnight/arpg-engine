@@ -8090,7 +8090,9 @@ func _power_value(power: String, tag: int, fallback: float) -> float:
 
 ## A blow's delivery and payload from its power's tags (braki2 103; d3sno cov_tags power_tuning):
 ## Delivery Mechanism (0x50B80: 1 melee, 2 ranged, 3 magic, 4 damage over time, 5 thorns; 0 unknown,
-## then ours: ranged for a projectile, else melee), Triggers Hit Procs and Thorns (0x50B90, default 1),
+## the default, kept as 0: neither melee nor ranged, so no thorns and no melee or ranged reduction, the
+## melee dodge bonus; braki2 218. Ours: a blow with no power file at all, the engine's own, stays
+## ranged for a projectile, else melee), Triggers Hit Procs and Thorns (0x50B90, default 1),
 ## AlwaysHits (0x500E0) and Hit Chance (0x50880). A thorns delivery, AlwaysHits and a Payload Type 2
 ## (AOE) or 3 (AOE_ALL) are unavoidable: no dodge, no to-hit roll. The roll: the power's Hit Chance (1
 ## when unset or about 0) times the attacker's Hit_Percent, the globals' server hit chance (0x174;
@@ -8099,6 +8101,7 @@ const TAG_DELIVERY := 0x50B80
 const TAG_TRIGGERS_HIT_PROCS := 0x50B90
 const TAG_ALWAYS_HITS := 0x500E0
 const TAG_HIT_CHANCE := 0x50880
+const DELIVERY_UNKNOWN := 0
 const DELIVERY_MELEE := 1
 const DELIVERY_RANGED := 2
 const DELIVERY_MAGIC := 3
@@ -8108,10 +8111,11 @@ const HIT_CHANCE_DEFAULT := 0.95
 
 
 func _delivery(power: String, shot: bool) -> int:
-	var d := int(_power_value(power, TAG_DELIVERY, 0.0))
-	if d <= 0:
+	var g := _native_game()
+	if power.is_empty() or g == null or not bool(g.call("has", power)):  # the engine's own blow (ours)
 		return DELIVERY_RANGED if shot else DELIVERY_MELEE
-	return d
+	var d := int(_power_value(power, TAG_DELIVERY, 0.0))
+	return d if d > 0 else DELIVERY_UNKNOWN
 
 
 func _unavoidable(power: String, delivery: int) -> bool:

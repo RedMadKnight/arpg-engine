@@ -239,7 +239,10 @@ func decide(w: Dictionary, seen: Dictionary, now: float) -> Dictionary:
 		if not power.is_empty():
 			if now < float(power_cd.get(power, -INF)):
 				continue
-			if _wants_target(power) and not bool((target.call(int(e["power_target"])) as Dictionary).get("there", false)):
+			# an entry naming no target type (-1: the town zombies' ZombieMaleAttack melee) goes at its
+			# primary enemy (ours; read as none, they stood by the hero and never struck)
+			var aim := int(e["power_target"]) if int(e["power_target"]) >= 0 else 0
+			if _wants_target(power) and not bool((target.call(aim) as Dictionary).get("there", false)):
 				continue
 		if not _holds(e, seen, w, now):
 			continue

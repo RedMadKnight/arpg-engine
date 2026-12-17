@@ -399,16 +399,17 @@ static func elite_modifiers(g: Object) -> Dictionary:
 	return out
 
 
-## An elite class's Elite Modifiers row for a monster `rank`: the row named after it ("normal" for a
-## plain monster; a unique's and a boss's, else "tough": ours), {} when none.
+## An elite class's Elite Modifiers row for a monster `rank`: the row named after its class (the
+## data's names, lower case): "Normal Normal" a plain monster, "Normal Champion", "Normal Rare",
+## "Normal Minion", "Normal Tough" a unique and a boss, "Player" a hero (`rank` PLAYER_CLASS); {} when
+## none. The other difficulties' rows (Nightmare, Hell, Inferno, X1, Dynamic) are not used.
+const PLAYER_CLASS := "player"
+const ELITE_MODIFIER_NAMES := {"": "normal normal", CHAMPION: "normal champion", RARE: "normal rare",
+		MINION: "normal minion", UNIQUE: "normal tough", BOSS: "normal tough", PLAYER_CLASS: "player"}
+
+
 static func elite_modifier(table: Dictionary, rank: String) -> Dictionary:
-	var names: Array = [rank if not rank.is_empty() else "normal"]
-	if rank in [UNIQUE, BOSS]:
-		names.append("tough")
-	for n: String in names:
-		if table.has(n):
-			return table[n]
-	return {}
+	return table.get(String(ELITE_MODIFIER_NAMES.get(rank, "normal normal")), {})
 
 
 ## The rank a monster file gives (its flags): boss, unique or "".

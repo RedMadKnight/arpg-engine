@@ -12810,11 +12810,13 @@ func _monster_spawns(g: Object, actor: String) -> Dictionary:
 	return monster_spawn_cache[actor]
 
 
-## A spawn group's least experience (braki2 131): its exact count times the sum over its items of a
-## normal, unique or boss item's fewest times its monster's Experience modifier; a champion item's
-## smallest positive sum over its monster file's champion groups of each member's count times its
-## Experience modifier; a rare item's own modifier plus the smallest positive sum over its minion
-## groups of each item's fewest times its modifier. Ours: an encounter item counted by its first actor.
+## A spawn group's least experience (braki2 131, 231): its exact count times the sum over its items that
+## name an actor (an encounter item gives 0) of: a champion item's smallest positive sum over its
+## monster file's champion groups weighing above 1e-6 of each member's count times its Experience
+## modifier (members naming no actor skipped; no such group: INF, the pick uses up the whole budget); a
+## rare item's own modifier plus the smallest positive sum over its minion groups weighing above 0 of
+## each item's fewest times its modifier (an item naming no actor: the rare's, ours); any other item's
+## fewest times its monster's modifier.
 var group_xp_cache := {}
 func _group_min_xp(g: Object, gr: Dictionary) -> float:
 	if group_xp_cache.has(gr):
@@ -12825,30 +12827,35 @@ func _group_min_xp(g: Object, gr: Dictionary) -> float:
 		return float(monster_specs[actor][6])
 	var sum := 0.0
 	for it: Dictionary in gr["items"]:
-		var actor := ""
-		if int(it["group"]) == LevelAreas.GROUP_ACTOR:
-			var name := String(g.call("sno_name", LevelAreas.GROUP_ACTOR, int(it["handle"])))
-			actor = "Actor\\" + name + ".acr" if not name.is_empty() else ""
-		elif int(it["group"]) == LevelAreas.GROUP_ENCOUNTER:
-			var options := _encounter_options(g, int(it["handle"]))
-			actor = String(options[0][0]) if not options.is_empty() else ""
+		if int(it["group"]) != LevelAreas.GROUP_ACTOR:
+			continue
+		var name := String(g.call("sno_name", LevelAreas.GROUP_ACTOR, int(it["handle"])))
+		var actor := "Actor\\" + name + ".acr" if not name.is_empty() else ""
 		if actor.is_empty():
 			continue
 		var rarity := int(it["rarity"])
-		if rarity in [LevelAreas.RARITY_NORMAL, LevelAreas.RARITY_UNIQUE, LevelAreas.RARITY_BOSS]:
-			sum += maxi(int(it["min"]), 0) * float(xp.call(actor))
-		elif rarity in [LevelAreas.RARITY_CHAMPION, LevelAreas.RARITY_RARE]:
+		if rarity in [LevelAreas.RARITY_CHAMPION, LevelAreas.RARITY_RARE]:
+			var champion := rarity == LevelAreas.RARITY_CHAMPION
 			var spawns := _monster_spawns(g, actor)
 			var least := 0.0
-			for cg: Dictionary in spawns.get("champion_groups" if rarity == LevelAreas.RARITY_CHAMPION else "minion_groups", []):
+			for cg: Dictionary in spawns.get("champion_groups" if champion else "minion_groups", []):
+				if float(cg.get("weight", 0.0)) <= (0.000001 if champion else 0.0):
+					continue
 				var part := 0.0
 				for e: Dictionary in cg["items"]:
+					if champion and String(e["actor"]).is_empty():
+						continue
 					var who := String(e["actor"]) if not String(e["actor"]).is_empty() else actor
-					var n := int(e["count"]) if rarity == LevelAreas.RARITY_CHAMPION else int(e["min"])
+					var n := int(e["count"]) if champion else int(e["min"])
 					part += maxi(n, 0) * float(xp.call(who))
 				if part > 0.0 and (least <= 0.0 or part < least):
 					least = part
-			sum += least + (float(xp.call(actor)) if rarity == LevelAreas.RARITY_RARE else 0.0)
+			if champion and least <= 0.0:
+				group_xp_cache[gr] = INF
+				return INF
+			sum += least + (float(xp.call(actor)) if not champion else 0.0)
+		else:
+			sum += maxi(int(it["min"]), 0) * float(xp.call(actor))
 	var out := maxi(int(gr["exact"]), 0) * sum
 	group_xp_cache[gr] = out
 	return out

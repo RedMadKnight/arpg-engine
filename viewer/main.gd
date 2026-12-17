@@ -1374,6 +1374,7 @@ func _show_native_world(name: String) -> void:
 	town_waypoints.clear()
 	here_waypoints.clear()
 	here_waypoint_turns.clear()
+	here_waypoint_detect.clear()
 	ways.clear()
 	map_marks.clear()
 	way_target = {}
@@ -1471,7 +1472,7 @@ func _show_native_world(name: String) -> void:
 				_add_way(back)
 		if marker_name == "Savepoint" and (m.get("tags", {}) as Dictionary).has(0x80a80):
 			save_points.append({"position": m["position"], "number": int(m["tags"][0x80a80]),
-					"quest_range": String(m.get("quest_range", ""))})
+					"quest_range": String(m.get("quest_range", "")), "detect": _detector(g, m)})
 		if marker_name == START_MARKER:
 			start_points.append(m)
 		elif marker_name == FIRST_START_MARKER and int((m.get("tags", {}) as Dictionary).get(0x80a04, -1)) == 0:
@@ -10266,8 +10267,49 @@ func _while_loading(work: Callable, done: float) -> Variant:
 
 ## --- Save points: the hero's progress through a world ---
 
-var save_points: Array[Dictionary] = []  # {"position", "number" (tag 0x80a80), "quest_range"}
-const SAVE_POINT_REACH := 8.0
+var save_points: Array[Dictionary] = []  # {"position", "number" (tag 0x80a80), "quest_range", "detect" (_detector)}
+
+
+## A gizmo's proximity detector (braki2 145; waypoints, save points): its shape, Proximity Detector
+## Type (marker 0x81005, actor 0x1014c: 0 a sphere, 1 a box; ours: none or another as a sphere); a
+## sphere's Proximity Detector Radius (marker 0x81000, actor 0x10119, the actor tag's default 15); a
+## box's OBB X / Y / Z (actor 0x1011a, 0x1011b, 0x1011c, default 10; ours: half sizes) round the placed
+## transform. A tag the placed marker sets wins over the actor's. {"shape", "radius", "box", "turn"}.
+const TAG_DETECT_TYPE_MARKER := 0x81005
+const TAG_DETECT_TYPE_ACTOR := 0x1014c
+const TAG_DETECT_RADIUS_MARKER := 0x81000
+const TAG_DETECT_RADIUS_ACTOR := 0x10119
+const TAG_DETECT_OBB := [0x1011a, 0x1011b, 0x1011c]
+const DETECT_RADIUS_DEFAULT := 15.0
+const DETECT_OBB_DEFAULT := 10.0
+const DETECT_BOX := 1
+func _detector(g: Object, m: Dictionary) -> Dictionary:
+	var own: Dictionary = m.get("tags", {})
+	var actor := String(m.get("actor", ""))
+	var info: Dictionary = g.call("actor_info", actor) if g != null and not actor.is_empty() and bool(g.call("has", actor)) else {}
+	var tags: Dictionary = info.get("tags", {})
+	var shape := int(own.get(TAG_DETECT_TYPE_MARKER, tags.get(TAG_DETECT_TYPE_ACTOR, -1)))
+	var radius := float(tags.get(TAG_DETECT_RADIUS_ACTOR, DETECT_RADIUS_DEFAULT))
+	if own.has(TAG_DETECT_RADIUS_MARKER) and float(own[TAG_DETECT_RADIUS_MARKER]) > 0.0:
+		radius = float(own[TAG_DETECT_RADIUS_MARKER])
+	var box := Vector3(float(tags.get(TAG_DETECT_OBB[0], DETECT_OBB_DEFAULT)),
+			float(tags.get(TAG_DETECT_OBB[1], DETECT_OBB_DEFAULT)), float(tags.get(TAG_DETECT_OBB[2], DETECT_OBB_DEFAULT)))
+	var q: Variant = m.get("rotation", Quaternion.IDENTITY)
+	var turn := Quaternion.IDENTITY
+	if q is Quaternion:
+		turn = q
+	elif q is Vector4:
+		turn = Quaternion(q.x, q.y, q.z, q.w).normalized()
+	return {"shape": shape, "radius": radius, "box": box, "turn": turn}
+
+
+## Whether a detector (_detector, {}: the actor tag's default sphere) placed at `place` holds `at`.
+func _detects(det: Dictionary, place: Vector3, at: Vector3) -> bool:
+	if int(det.get("shape", -1)) == DETECT_BOX:
+		var local: Vector3 = (det["turn"] as Quaternion).inverse() * (at - place)
+		var box: Vector3 = det["box"]
+		return absf(local.x) <= box.x and absf(local.y) <= box.y and absf(local.z) <= box.z
+	return place.distance_to(at) <= float(det.get("radius", DETECT_RADIUS_DEFAULT))
 
 
 ## Each frame of play: a hero over a Savepoint marker it has not reached yet records it (the world and
@@ -10282,9 +10324,7 @@ func _check_save_points() -> void:
 	for sp: Dictionary in save_points:
 		if not String(sp["quest_range"]).is_empty():
 			continue
-		var at: Vector3 = sp["position"]
-		if Vector2(at.x, at.y).distance_to(Vector2(walker.position.x, walker.position.y)) > SAVE_POINT_REACH \
-				or absf(at.z - walker.position.z) > 8.0:
+		if not _detects(sp.get("detect", {}), sp["position"], walker.position):
 			continue
 		if String(saved.get("world", "")) == world and int(saved.get("number", -1)) == int(sp["number"]):
 			return
@@ -10309,7 +10349,9 @@ var reached_waypoints: Array = []   # the level areas whose waypoint the hero ha
 var here_waypoints := {}            # level area -> the place of its waypoint in the world shown
 var waypoints_all := false          # the developer tools' switch: every waypoint can be chosen
 var arrival_waypoint := ""          # the level area the hero travels to, while its world is built
-const WAYPOINT_REACH := 14.0        # how near the hero must come to a waypoint to reach it (ours)
+const WAYPOINT_USE := 20.0          # how near the hero must be to use a waypoint gizmo (distance² <= 400)
+const WAYPOINT_TOO_CLOSE := 80.0    # a destination in this world nearer than this (2D) is refused
+var here_waypoint_detect := {}      # level area -> its waypoint's proximity detector (_detector)
 ## The game (D3_opis braki 48): in the campaign only the current act's waypoints can be chosen; the menu
 ## opens only with at least two of them found, the clicked one among them (else "no other
 ## waypoints"); a use locks portals and waypoints for PORTAL_LOCK (Portal Next Time, 30 ticks); the
@@ -10337,7 +10379,7 @@ func _find_waypoints(g: Object, world: String, scenes: Array, marks: Array) -> v
 		if not actor.begins_with("Waypoint") or int(m.get("scene", -1)) < 0 or int(m["scene"]) >= scenes.size():
 			continue
 		found.append([m["position"], (scenes[int(m["scene"])] as Dictionary).get("level_areas", []),
-				actor.begins_with(TOWN_WAYPOINT), m.get("rotation", Quaternion.IDENTITY)])
+				actor.begins_with(TOWN_WAYPOINT), m.get("rotation", Quaternion.IDENTITY), _detector(g, m)])
 	for p: Dictionary in waypoint_panel.places:
 		if String(p["world"]) != world:
 			continue
@@ -10353,6 +10395,7 @@ func _find_waypoints(g: Object, world: String, scenes: Array, marks: Array) -> v
 			continue
 		here_waypoints[p["area"]] = best[0]  # a town's too: reached when the hero comes up to it
 		here_waypoint_turns[p["area"]] = best[3]
+		here_waypoint_detect[p["area"]] = best[4]
 
 
 ## The level area and scene the hero stands in: the placed scene whose bounds hold it (the first, when
@@ -10507,7 +10550,7 @@ func _check_waypoints() -> void:
 func _reach_waypoints(at: Vector3) -> void:
 	for area: String in here_waypoints:
 		var w: Vector3 = here_waypoints[area]
-		if reached_waypoints.has(area) or _flat_distance(w, at) > WAYPOINT_REACH or absf(w.z - at.z) > 20.0:
+		if reached_waypoints.has(area) or not _detects(here_waypoint_detect.get(area, {}), w, at):
 			continue
 		reached_waypoints.append(area)
 		if hero_area == area:
@@ -10520,7 +10563,7 @@ func _reach_waypoints(at: Vector3) -> void:
 ## The level area of the waypoint the hero stands nearest to in this world ("" far from any).
 func _waypoint_here() -> String:
 	var best := ""
-	var near := WAYPOINT_REACH * 2.0
+	var near := WAYPOINT_USE
 	for area: String in here_waypoints:
 		if walker != null and _flat_distance(here_waypoints[area], walker.position) < near:
 			near = _flat_distance(here_waypoints[area], walker.position)
@@ -10557,6 +10600,10 @@ func _travel_to_waypoint(place: Dictionary) -> void:
 		_status("waypoints are used by a hero being played")
 		return
 	if _now() < portal_next_time:
+		return
+	if world == String(current_hero.get("world", "")) and here_waypoints.has(area) \
+			and _flat_distance(here_waypoints[area], walker.position) < WAYPOINT_TOO_CLOSE:
+		_status(_word("That waypoint is too close."))  # the game's "waypoint too close" error (its words ours)
 		return
 	portal_next_time = _now() + PORTAL_LOCK
 	if world == String(current_hero.get("world", "")) and here_waypoints.has(area):

@@ -8255,7 +8255,9 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 	_show_target(piece, life, top)
 	if dealt > 0.0 and kind != "bleed" and not blow_over_time:  # a blow landing (not a damage-over-time tick): its look and sound
 		_hit_shown(g, piece, kind, crit, by_hero and not from_gem, false)
-	if life <= 0.0:
+	if life <= 0.0 and _death_replaced(g, piece):
+		pass  # its power plays instead; it dies when the power ends (_replaced_death)
+	elif life <= 0.0:
 		piece.set_meta("death_blow", {"kind": kind, "crit": crit, "dot": kind == "bleed" or blow_over_time})  # _death_pair
 		_die(g, piece)
 		_reward(g, piece)
@@ -8665,7 +8667,7 @@ func _chest_trap(g: Object, piece: Node3D, opener: Node3D) -> void:
 	var name := String(g.call("sno_name", 29, handle))
 	if name.is_empty():
 		return
-	var power := "Powers\\%s.pow" % name
+	var power := "Power\\%s.pow" % name  # (the folder is Power: "Powers" found none, no trap ever went off)
 	piece.set_meta("team_override", TEAM_MONSTER_FRIEND)
 	piece.set_meta("invulnerable", true)  # untargetable (ours: nothing hurts it, the hero's thorns included)
 	var run: Dictionary = power_scripts.call("cast_by", power, piece, opener, opener.position) \
@@ -9125,6 +9127,203 @@ func _death_proxy_tag(g: Object, piece: Node3D, power: String) -> int:
 	return 0
 
 
+## Powers a monster's death sets off (braki2 _opis_monster_death_summon A, B, C), from its actor's tags:
+## - Power Instead Of Death (sno tag 0x10282) with its chance (0x1028A, rolled once per monster): the
+##   blow that would kill leaves it a sliver of life, invulnerable and still, and the power plays
+##   instead (_death_replaced): a power whose script runs here is cast on itself; one with none (the
+##   Corpulent's CorpulentExplode, a hard-coded power in the game) plays its animation, at its contact
+##   hits around (its payload as a monster's blow, at the power's reach), its body is hidden, and its
+##   .mon's first summon comes out, one every DEATH_SPAWN_EVERY, Corpulent Crypt Kid Spawn Count
+##   (power tag 0x512C0) of them; then it dies, its experience and loot given (_replaced_death);
+## - Power On Death (0x10280; a rare's 0x10281 instead): cast as it dies, where it stood;
+## - Proxy Power On Death (0x10283) with its proxy actor (0x10284): the proxy put where it stood after
+##   Proxy Power On Death Delay (0x10285) seconds, the power cast from there;
+## - Spawn Actor On Death (0x10290): that actor where it stood, its facing (a monster on its team);
+## - a zombie (brain 66, actor tag 0x10023) with a special death (anim tag 0x11700): on a 50 % roll that
+##   death plays and at its first contact its .mon's first summon (the crawler) comes out where it lay,
+##   giving no experience or loot (_crawler_death).
+## Ours: a power with no script of ours shows its cast effects only (its other harm is not done); the
+## Corpulent's spawned ones hunt at once (the game puts them in their brain's state Custom A, a crypt
+## kid's leap out); the proxy is cast from by the dying monster.
+const TAG_POWER_INSTEAD_OF_DEATH := 0x10282
+const TAG_POWER_INSTEAD_CHANCE := 0x1028A
+const TAG_POWER_ON_DEATH := 0x10280
+const TAG_POWER_ON_RARE_DEATH := 0x10281
+const TAG_PROXY_DEATH_POWER := 0x10283
+const TAG_PROXY_DEATH_ACTOR := 0x10284
+const TAG_PROXY_DEATH_DELAY := 0x10285
+const TAG_SPAWN_ON_DEATH := 0x10290
+const TAG_DEFAULT_BRAIN := 0x10023
+const BRAIN_ZOMBIE := 66
+const TAG_DEATH_SPECIAL := 0x11700
+const TAG_DEATH_SPAWN_COUNT := 0x512C0
+const DEATH_SPAWN_EVERY := 4.0 / 60.0
+const SNO_GROUP_ACTOR := 1
+const SNO_GROUP_POWER := 29
+func _death_power(g: Object, piece: Node3D, tag: int) -> String:
+	var info: Dictionary = g.call("actor_info", String(piece.get_meta("actor", "")))
+	var handle := int((info.get("sno_tags", {}) as Dictionary).get(tag, -1))
+	if handle <= 0:
+		return ""
+	var name := String(g.call("sno_name", SNO_GROUP_POWER, handle))
+	var power := "Power\%s.pow" % name
+	return power if not name.is_empty() and bool(g.call("has", power)) else ""
+
+
+## Whether a death is put off by the monster's power instead of death (it then plays: see above).
+func _death_replaced(g: Object, piece: Node3D) -> bool:
+	if g == null or not is_instance_valid(piece) or not piece.has_meta("actor"):
+		return false
+	if piece.get_meta("replacing_death", false):
+		piece.set_meta("life", 0.001)
+		return true
+	var power := _death_power(g, piece, TAG_POWER_INSTEAD_OF_DEATH)
+	if power.is_empty():
+		return false
+	if not piece.has_meta("instead_rolled"):
+		var tags: Dictionary = (g.call("actor_info", String(piece.get_meta("actor"))) as Dictionary).get("tags", {})
+		var chance := float(tags.get(TAG_POWER_INSTEAD_CHANCE, 1.0))
+		piece.set_meta("instead_rolled", chance >= 1.0 or randf() <= chance)
+	if not piece.get_meta("instead_rolled"):
+		return false
+	piece.set_meta("life", 0.001)
+	piece.set_meta("replacing_death", true)
+	piece.set_meta("invulnerable", true)
+	piece.set_meta("ai_off", true)  # its moving and its power cut off
+	for w: Dictionary in wanderers:
+		if w["piece"] == piece:
+			w["path"] = PackedVector3Array()
+	if power_scripts != null and bool(power_scripts.call("runs", power)):
+		power_scripts.call("cast_by", power, piece, piece, piece.position)
+		var length := _power_act(g, piece, "", SkillsLib.int_tag(g, power, SkillsLib.TAG_ANIMATION, -1))
+		get_tree().create_timer(maxf(length, 0.5)).timeout.connect(_replaced_death.bind(piece))
+		return true
+	var length := _power_act(g, piece, power, SkillsLib.int_tag(g, power, SkillsLib.TAG_ANIMATION, -1))
+	var at := _contact_of(piece, length) if length > 0.0 else 0.0
+	get_tree().create_timer(maxf(at, 0.05)).timeout.connect(_death_burst.bind(piece, power))
+	return true
+
+
+## The power instead of death bursts: its blow around, its body hidden, its spawned ones out.
+func _death_burst(target: Variant, power: String) -> void:
+	if not is_instance_valid(target):
+		return
+	var piece: Node3D = target
+	var g := _native_game()
+	_monster_lands(piece, _monster_reach(piece, power, false), power)
+	piece.visible = false
+	var count := int(BrainsLib.power_tag(g, power, TAG_DEATH_SPAWN_COUNT, 0.0)) if g != null else 0
+	var mon := String((g.call("actor_info", String(piece.get_meta("actor", ""))) as Dictionary).get("monster", "")) if g != null else ""
+	var kinds: Array = (g.call("monster_info", mon) as Dictionary).get("summons", []) if not mon.is_empty() and bool(g.call("has", mon)) else []
+	var kid := String(kinds[0]) if not kinds.is_empty() else ""
+	for i in count if not kid.is_empty() else 0:
+		get_tree().create_timer(DEATH_SPAWN_EVERY * i + 0.01).timeout.connect(_death_spawn.bind(piece, kid))
+	get_tree().create_timer(DEATH_SPAWN_EVERY * maxi(count, 1) + 0.05).timeout.connect(_replaced_death.bind(piece))
+
+
+func _death_spawn(target: Variant, kid: String) -> void:
+	if not is_instance_valid(target) or walker == null:
+		return
+	var piece: Node3D = target
+	var made := spawn_monster(kid, piece.position, false)
+	if made == null:
+		return
+	made.rotation.z = randf() * TAU
+	made.set_meta("summoner", piece)
+	for w: Dictionary in wanderers:
+		if w["piece"] == made:
+			w["hunting"] = true
+
+
+## The power instead of death has ended: the monster really dies (experience and loot given).
+func _replaced_death(target: Variant) -> void:
+	if not is_instance_valid(target) or target.get_meta("dead", false):
+		return
+	var piece: Node3D = target
+	var g := _native_game()
+	piece.set_meta("invulnerable", false)
+	piece.set_meta("life", 0.0)
+	_die(g, piece)
+	_reward(g, piece)
+
+
+## The powers and the actor a monster's death sets off (Power On Death, the proxy's, Spawn Actor On
+## Death; see _death_power's notes).
+func _death_actor_powers(g: Object, piece: Node3D) -> void:
+	if g == null or not piece.has_meta("actor"):
+		return
+	var on := _death_power(g, piece, TAG_POWER_ON_RARE_DEATH if _rank(piece) == ElitesLib.RARE else TAG_POWER_ON_DEATH)
+	if not on.is_empty():
+		_cast_on_death(on, piece, piece.position)
+	var info: Dictionary = g.call("actor_info", String(piece.get_meta("actor")))
+	var sno: Dictionary = info.get("sno_tags", {})
+	var proxy_power := _death_power(g, piece, TAG_PROXY_DEATH_POWER)
+	var proxy := String(g.call("sno_name", SNO_GROUP_ACTOR, int(sno.get(TAG_PROXY_DEATH_ACTOR, -1)))) \
+			if int(sno.get(TAG_PROXY_DEATH_ACTOR, -1)) > 0 else ""
+	if not proxy_power.is_empty() and not proxy.is_empty():
+		var delay := float((info.get("tags", {}) as Dictionary).get(TAG_PROXY_DEATH_DELAY, 0.0))
+		get_tree().create_timer(maxf(delay, 0.01)).timeout.connect(
+				_proxy_on_death.bind(piece, "Actor\%s.acr" % proxy, proxy_power, piece.position, piece.rotation.z))
+	var spawn := int(sno.get(TAG_SPAWN_ON_DEATH, -1))
+	var spawned := String(g.call("sno_name", SNO_GROUP_ACTOR, spawn)) if spawn > 0 else ""
+	if not spawned.is_empty():
+		var actor := "Actor\%s.acr" % spawned
+		if bool(g.call("has", actor)):
+			if not String((g.call("actor_info", actor) as Dictionary).get("monster", "")).is_empty():
+				var made := spawn_monster(actor, piece.position, false)
+				if made != null:
+					made.rotation.z = piece.rotation.z
+					made.set_meta("team", piece.get_meta("team", made.get_meta("team", 0)))
+			else:
+				effect_at(actor, piece.position, piece.rotation.z)
+
+
+func _cast_on_death(power: String, piece: Node3D, at: Vector3) -> void:
+	if power_scripts != null and bool(power_scripts.call("runs", power)):
+		power_scripts.call("cast_by", power, piece, null, at)
+	elif effect_groups != null:
+		effect_groups.call("hero_cast", power, piece, false)
+
+
+func _proxy_on_death(target: Variant, actor: String, power: String, at: Vector3, yaw: float) -> void:
+	if not is_instance_valid(target):
+		return
+	effect_at(actor, at, yaw)
+	_cast_on_death(power, target, at)
+
+
+## Whether a dying zombie tears in half (see _death_power's notes); its crawler then comes out at the
+## special death's first contact (_crawler_out).
+func _crawler_death(g: Object, piece: Node3D) -> bool:
+	if g == null or not piece.has_meta("actor") or piece.get_meta("no_crawler", false):
+		return false
+	var info: Dictionary = g.call("actor_info", String(piece.get_meta("actor")))
+	if int((info.get("tags", {}) as Dictionary).get(TAG_DEFAULT_BRAIN, -1)) != BRAIN_ZOMBIE \
+			or _act_animation(g, piece, TAG_DEATH_SPECIAL).is_empty() or randf() >= 0.5:
+		return false
+	var mon := String(info.get("monster", ""))
+	var kinds: Array = (g.call("monster_info", mon) as Dictionary).get("summons", []) if not mon.is_empty() and bool(g.call("has", mon)) else []
+	if kinds.is_empty() or not bool(g.call("has", String(kinds[0]))):
+		return false
+	piece.set_meta("crawler", String(kinds[0]))
+	return true
+
+
+func _crawler_out(target: Variant) -> void:
+	if not is_instance_valid(target) or walker == null:
+		return
+	var piece: Node3D = target
+	var made := spawn_monster(String(piece.get_meta("crawler", "")), piece.position, false)
+	if made == null:
+		return
+	made.rotation.z = piece.rotation.z
+	made.set_meta("no_reward", true)
+	made.set_meta("no_crawler", true)
+	for w: Dictionary in wanderers:
+		if w["piece"] == made:
+			w["hunting"] = true
+
+
 func _die(g: Object, piece: Node3D) -> void:
 	piece.set_meta("dead", true)
 	_boss_died(piece)
@@ -9136,6 +9335,7 @@ func _die(g: Object, piece: Node3D) -> void:
 		for power: String in piece.get_meta("death_powers"):  # a rare's affixes' On Death Powers (braki2 243)
 			if _death_proxy_tag(g, piece, power) > 0:
 				power_scripts.call("cast_by", power, piece, null, piece.position)
+	_death_actor_powers(g, piece)
 	_ally_died(piece)  # its allies' condition 7, and their flee rolls
 	_change_look(piece, MESSAGE_DEAD)  # message 17, dead: its look, its sounds (22 is "re-create dead")
 	_actor_sounds(piece, MESSAGE_DEAD)
@@ -9165,10 +9365,15 @@ func _die(g: Object, piece: Node3D) -> void:
 	if _death_replacement(g, piece, blow):  # a rare's or a critical death: an effect group, no body
 		return
 	var pair := _death_pair(g, piece, blow)
+	var crawls := _crawler_death(g, piece)
+	if crawls:
+		pair = [TAG_DEATH_SPECIAL, TAG_DEATH_SPECIAL + 0x10]
 	piece.set_meta("dead_tag", pair[1])
 	var fall := _act_once(g, piece, pair[0], true, DEATH_FALL, false)  # not turned: a turn would set
 	if fall < 0.0:                                                     # the tipping body upright again
 		fall = 0.0
+	if crawls:  # the top half crawls on at the special death's first contact
+		get_tree().create_timer(_contact_of(piece, fall)).timeout.connect(_crawler_out.bind(piece))
 	var start := _ragdoll_event(g, piece)  # an enable-ragdoll event (kind 27) in its death or on message 17
 	if start >= 0.0 and _ragdoll_falls(piece, start):
 		return
@@ -10211,8 +10416,8 @@ func _difficulty_row() -> Dictionary:
 ## A foe the hero killed: its experience (with the difficulty's bonus), levels gained, and its loot
 ## falling DROP_DELAY seconds later.
 func _reward(g: Object, piece: Node3D) -> void:
-	if piece.get_meta("illusion", false):
-		return  # an Illusionist's copy gives nothing
+	if piece.get_meta("illusion", false) or piece.get_meta("no_reward", false):
+		return  # an Illusionist's copy gives nothing, nor a zombie's crawler
 	if loot == null:
 		_hero_progress(g, false)
 	if loot == null:
@@ -19324,7 +19529,9 @@ func _hurt_foe(piece: Node3D, damage: float) -> void:
 	piece.set_meta("hit_at", _now())
 	piece.set_meta("ai_off", false)  # hit, it wakes (our choice)
 	piece.set_meta("woken", true)  # even before a talk it waits for (_held_for_talk)
-	if life <= 0.0:
+	if life <= 0.0 and _death_replaced(g, piece):
+		pass
+	elif life <= 0.0:
 		_die(g, piece)
 		_reward(g, piece)
 	else:

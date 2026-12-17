@@ -18088,7 +18088,7 @@ func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: f
 		"away", "backpedal", "nearby", "in_front":
 			if not w.get("moved", false):
 				w["moved"] = true
-				var spot := _brain_spot(w, act, to_hero, distance)
+				var spot := _flank_goal(w, piece, _movement_style(w, piece), _brain_spot(w, act, to_hero, distance))
 				var path := walk_map.find_path(piece.position, spot) if walk_map != null else PackedVector3Array()
 				if path.size() > 1:
 					path.remove_at(0)
@@ -18175,7 +18175,7 @@ func _chase(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float,
 	w["repath"] = float(w.get("repath", 0.0)) - delta
 	if w["repath"] <= 0.0:
 		w["repath"] = 0.5
-		var path := walk_map.find_path(piece.position, _flank_goal(w, piece, style)) if walk_map != null else PackedVector3Array()
+		var path := walk_map.find_path(piece.position, _flank_goal(w, piece, style, walker.position)) if walk_map != null else PackedVector3Array()
 		if path.size() > 0:
 			path.remove_at(0)
 		w["path"] = path
@@ -18292,29 +18292,32 @@ func _style_move(w: Dictionary, piece: Node3D, style: Dictionary, move: StringNa
 	return StringName(w["style_phase"])
 
 
-## Where a monster under `style` heads for the hero: with the Flank flag, within FlankMaxDistance, a
-## spot round the hero turned from the monster's side by its flank angle (FlankAngle ± random
-## FlankDeltaAngle, to the left or the right, chosen once per monster: ours), at most FlankPeakDistance
-## from the hero, the angle shrinking to 0 as it comes within FlankPeakDistance (so packs fan out and
-## arrive straight; the spot's reading is ours); else the hero itself.
-func _flank_goal(w: Dictionary, piece: Node3D, style: Dictionary) -> Vector3:
-	var to := walker.position
+## Where a monster under `style` heads for `goal` (braki2 192, 221): with the Flank flag the vector from
+## the monster to its goal turned about the vertical by its flank angle and added to the monster's own
+## position (the same distance, off to one side as seen from the monster, so it heads off at an angle
+## and curves in). The angle, chosen once per monster: FlankAngle + random × FlankDeltaAngle, mirrored
+## (the other side) at a 50 % chance. Each move, by the distance d to the goal: beyond FlankMaxDistance
+## no turn; within FlankPeakDistance the turn × d² / Peak²; between them the full angle. A turned goal
+## off the walkable ground: the goal itself (ours).
+func _flank_goal(w: Dictionary, piece: Node3D, style: Dictionary, goal: Vector3) -> Vector3:
 	if style.is_empty() or not bool(style["flank"]):
-		return to
-	var off := Vector2(piece.position.x - to.x, piece.position.y - to.y)
+		return goal
+	var off := Vector2(goal.x - piece.position.x, goal.y - piece.position.y)
 	var d := off.length()
 	if d < 0.01 or d > float(style["flank_max"]):
-		return to
+		return goal
 	if not w.has("flank_deg"):
-		w["flank_deg"] = (float(style["flank_angle"]) + randf_range(-1.0, 1.0) * float(style["flank_delta"])) \
+		w["flank_deg"] = (float(style["flank_angle"]) + randf() * float(style["flank_delta"])) \
 				* (1.0 if randf() < 0.5 else -1.0)
-	var peak := maxf(float(style["flank_peak"]), 0.01)
-	var turn := deg_to_rad(float(w["flank_deg"])) * clampf((d - peak) / peak, 0.0, 1.0)
-	var spot := off.normalized().rotated(turn) * minf(d, peak)
-	var goal := Vector3(to.x + spot.x, to.y + spot.y, to.z)
-	if walk_map != null and not walk_map.is_empty() and not walk_map.heights.has(walk_map.cell_of(goal)):
-		return to
-	return goal
+	var peak := float(style["flank_peak"])
+	var share := 1.0
+	if peak > 0.0 and d < peak:
+		share = (d * d) / (peak * peak)
+	var spot := off.rotated(deg_to_rad(float(w["flank_deg"])) * share)
+	var turned := Vector3(piece.position.x + spot.x, piece.position.y + spot.y, goal.z)
+	if walk_map != null and not walk_map.is_empty() and not walk_map.heights.has(walk_map.cell_of(turned)):
+		return goal
+	return turned
 
 
 ## A circling monster's goal each update (braki2 192): its position plus its vector to the hero turned

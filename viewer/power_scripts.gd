@@ -124,6 +124,8 @@ var applied: Dictionary = {}  # the blow a damage event is about: {"amount", "fa
 var passives := {}       # power path -> its running passive instance
 var passive_key := ""
 var passives_due := INF  # when a listed power skipped for its cooldown is ready: the passives are applied again
+var channel_lockouts := {}  # actor number -> its Power_Channel_Lockout_Time (s; the hero's: main.gd channel_lockout)
+var buff_lockouts := {}     # "power|n|holder" -> Power_Buff_<n>_Lockout_Time (s) of a buff that uses the lockout (braki2 244)
 var running_handles := {}  # power SNO handle -> true while it runs as a passive script (legendary_powers.gd skips it)
 var library_chunk: Variant = null
 var library_needs := {}  # a library function's name -> the Hydra names it (and the library functions it calls) read
@@ -625,14 +627,27 @@ func _tick_buff(rec: Dictionary, now: float) -> void:
 	if now >= float(rec["next_tick"]):
 		var periodic: Array = rec["events"].get("PeriodicEffect", [])
 		var period := maxf(float(periodic[1]) if periodic.size() > 1 else 1.0, TICK)
-		# a channelled buff's pulse on the hero (braki2 190), or one that uses the lockout: postponed while
-		# the hero's channel lockout (main.gd channel_lockout) runs, which each pulse sets to now + period
-		if holder == HERO and (bool(rec.get("channel", false)) or bool(rec.get("lockout", false))):
-			var lock := float(main.channel_lockout)
+		# a channelled buff's pulse (braki2 190, 244): postponed while its holder's channel lockout runs
+		# (Power_Channel_Lockout_Time: the hero's main.gd channel_lockout, another actor's
+		# channel_lockouts), which each pulse sets to now + period; a buff that uses the lockout and is
+		# not channelled has its own (Power_Buff_<n>_Lockout_Time with the power as parameter:
+		# buff_lockouts), the same rule, never touching the channel lockout; on any holder
+		if bool(rec.get("channel", false)):
+			var lock := float(main.channel_lockout) if holder == HERO else float(channel_lockouts.get(holder, 0.0))
 			if now < lock:
 				rec["next_tick"] = lock
 				return
-			main.channel_lockout = now + period
+			if holder == HERO:
+				main.channel_lockout = now + period
+			else:
+				channel_lockouts[holder] = now + period
+		elif bool(rec.get("lockout", false)):
+			var own_key := _key(String(rec["inst"]["power"]), int(rec["n"]), holder)
+			var own_lock := float(buff_lockouts.get(own_key, 0.0))
+			if now < own_lock:
+				rec["next_tick"] = own_lock
+				return
+			buff_lockouts[own_key] = now + period
 		rec["next_tick"] = now + period
 		_buff_event(rec, "PeriodicEffect", [holder])
 
@@ -848,6 +863,10 @@ func world_changed() -> void:
 	actor_ids.clear()
 	actor_pieces.clear()
 	proxies.clear()
+	channel_lockouts.clear()  # the old world's actors' lockouts (braki2 244); the hero's kept
+	for lock_key: String in buff_lockouts.keys():
+		if not lock_key.ends_with("|%s" % HERO):
+			buff_lockouts.erase(lock_key)
 
 
 # --- passives (182, 185): started once as buffs without end ---
@@ -1763,17 +1782,24 @@ func _hydra_buffs() -> void:
 	_h("PowerBuffSetUsesLockout", func(a: Array) -> Array:  # (n)
 		_template(current, _index(_arg(a, 0)))["lockout"] = true
 		return [])
-	_h("PowerBuffSetPeriodicRefreshRate", func(a: Array) -> Array:  # (n, seconds, actor)
+	# (n, seconds, actor): only the live buff of that index on that actor cast by the current power's
+	# owner; the pulse already due keeps its time, the new rate counts from the next (braki2 244). Ours:
+	# with no such live buff the instance's template takes it, for a buff made after the call
+	_h("PowerBuffSetPeriodicRefreshRate", func(a: Array) -> Array:
 		var n := _index(_arg(a, 0))
 		var period := maxf(_num(a, 1, 1.0), TICK)
-		var events: Dictionary = _template(current, n)["events"]
-		if events.has("PeriodicEffect"):
-			events["PeriodicEffect"] = [bool(events["PeriodicEffect"][0]), period]
+		var changed := false
 		for r: Dictionary in _records(String(current.get("power", "")), n, _num(a, 2, HERO)):
+			if float(r["source"]) != float(current.get("owner", HERO)):
+				continue
 			var own: Dictionary = r["events"]
 			if own.has("PeriodicEffect"):
 				own["PeriodicEffect"] = [bool(own["PeriodicEffect"][0]), period]
-				r["next_tick"] = minf(float(r["next_tick"]), _now() + period)
+				changed = true
+		if not changed:
+			var events: Dictionary = _template(current, n)["events"]
+			if events.has("PeriodicEffect"):
+				events["PeriodicEffect"] = [bool(events["PeriodicEffect"][0]), period]
 		return [])
 	_h("PowerDoChanneledContinualCosts", func(_a: Array) -> Array:  # (): paid (main.gd channel_pay)
 		if current.is_empty():

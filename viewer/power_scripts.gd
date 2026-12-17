@@ -1,0 +1,1897 @@
+## The powers' own scripts (07_scripts.md, braki2 181): a scripted power (its `scripted` word and a Lua
+## chunk at its script pair, D3Game.power_script_info) does what its chunk says. Each power file gets a
+## machine of its own (lua_vm.gd) with the shared library (Script\HydraInit.scr) run first, and the
+## power family of the Hydra calls below; each use of the power is an instance (its cursors, target
+## areas, payloads, buffs, stored values, tracked actors) whose entry points the engine calls by name,
+## each as its own coroutine: OnStart, OnContact0..3, OnEnd, OnInterrupt and Buff<n><Event> once the
+## script enabled that event (PowerBuffEnable<Event>).
+##
+## Which powers run here: a power whose chunk calls only Hydra functions this file has (the chunk's
+## constant tables read statically, `missing`), with a dispatcher the engine has (Template 0x50000,
+## default 6: animation 3 and 6, non-animation 7, 8, 9, 11, 24, 25, 35). The others keep the engine's
+## older path (main.gd _skill_lands: the description's numbers), so nothing stops working.
+##
+## Actors are numbers: the hero is 1 (as in scripting.gd), the foes and things the engine shows get a
+## number on first sight, proxies (PowerCreateProxyActorOnCursor) are points of our own. Distances are
+## on the ground (x, y), as main.gd measures them.
+##
+## Our readings (ours), where the data and the description stop:
+##   - the arguments of the calls are read from how the scripts use them (a survey of the hero powers'
+##     chunks): PowerCreateBuff(n, flag, seconds) or (flag, seconds), 0 seconds a buff without end;
+##     PowerPayloadAddStun(p, chance, seconds), AddFreeze(p, seconds), AddSlow(p, magnitude, seconds),
+##     AddChill(p, magnitude, seconds), SetKnockback(p, magnitude, ...); PowerCreateTargetAreaPie(radius,
+##     angle) from the owner toward the cast target, the angle the pie's whole width;
+##   - the melee target area (PowerCreateTargetAreaMelee) is the hero's blow (main.gd _strike): every
+##     foe within HIT_REACH (9) and HIT_ARC (60 degrees each side) of its facing, the user's rule, not the
+##     game's single target;
+##   - PowerCreateTargetAreaAOE(radius) is round the cast target point (else the owner);
+##   - a payload's damage is the weapon's blow (main.gd _weapon_hit) times its scalar, the blow then
+##     taken through main.gd _hit_foes (the main attribute's share, crits, resistances);
+##   - PowerBuffAppliedDamageModifyByPercent(p) multiplies the blow by 1 + p;
+##   - attributes a buff adds count on the hero through the engine's stat names (set_bonuses.gd
+##     stat_name, EXTRA_STATS); an attribute the engine has no name for is kept and does nothing;
+##   - ActorGetAttribute answers the attributes the engine keeps (ATTRIBUTES), 0 for the others.
+extends Node
+
+const Lua := preload("res://viewer/lua_vm.gd")
+const SkillsLib := preload("res://viewer/skills.gd")
+const SetBonusesLib := preload("res://viewer/set_bonuses.gd")
+
+const HERO := 1.0
+const NO_ACTOR := -1.0                 # ACDID_INVALID
+const TAG_TEMPLATE := 0x50000          # TAG_POWER_TEMPLATE (d3sno power_events TEMPLATE_TAG)
+const TEMPLATE_DEFAULT := 6
+const ANIMATION_TEMPLATES := [3, 6]
+const NON_ANIMATION_TEMPLATES := [7, 8, 9, 11, 24, 25, 35]
+const TAG_PASSIVE_LATE := 0xAF300      # Apply Passive After Item Passives (General)
+const LIBRARY := "Script\\HydraInit.scr"
+const DAMAGE_KINDS := ["physical", "fire", "lightning", "cold", "poison", "arcane", "holy"]  # DAMAGE_TYPE_* 0..6
+const TEAM_PLAYER := 2.0               # TEAM_PLAYER_0
+const TEAM_MONSTER := 10.0             # TEAM_MONSTER_0
+const PDM_MELEE := 1.0
+const REASON_EXPIRED := 1              # BUFF_REMOVAL_REASON_*
+const REASON_REPLACED := 2
+const REASON_RESPECCED := 3
+const REASON_DEATH := 5
+const REASON_ITEM_REMOVED := 7
+const TICK := 1.0 / 60.0
+const ATTR_ITEM_POWER_PASSIVE := 1288
+## The hero's blow (main.gd HIT_REACH, HIT_ARC): the melee target area by the user's rule.
+const MELEE_REACH := 9.0
+const MELEE_ARC := 60.0
+## Buff attributes the engine counts beyond set_bonuses.gd stat_name (Switch ids; ours: the closest
+## engine stat): Movement_Scalar_Uncapped_Bonus, Attacks_Per_Second_Percent_Uncapped,
+## Hitpoints_Regen_Per_Second_Bonus, Hitpoints_Max_Percent_Bonus, Armor_Bonus_Percent.
+const EXTRA_STATS := {184: "move_speed", 204: "attack_speed", 127: "life_regen", 134: "life_percent",
+		32: "armor_percent"}
+## The 36 buff events in the engine's order (07_scripts.md "Buff events").
+const BUFF_EVENTS := ["PeriodicEffect", "OnDoDamageEffect", "OnHitEffect", "OnFirstHitAttemptEffect",
+		"OnGetHitEffect", "OnAttackEffect", "OnDodgeEffect", "OnCostEffect", "OnHealFromSkillEffect",
+		"OnKillEffect", "OnAssistEffect", "OnItemPickupEffect", "DamageShieldEffect", "OnExpirationEffect",
+		"OnRemovalEffect", "OnDeathEffect", "OnReflectEffect", "OnProjectileCreateEffect",
+		"OnKnockbackLandEffect", "OnPetAddEffect", "OnMessageEffect", "OnResourceGainEffect",
+		"OnGetHitWithCrowdControlEffect", "OnHitWithCrowdControlEffect", "OnEquipmentChangeEffect",
+		"OnSkillChangeEffect", "OnCalloutEventEffect", "OnGizmoOperatedEffect", "OnWreckableDestroyedEffect",
+		"OnTeleportedEffect", "OnPowerDamageInitEffect", "OnLootDropEffect", "OnItemSoldEffect", "OnLevelEffect",
+		"OnCorpseConsumedEffect", "OnPetDismissEffect"]
+## The events the engine sends (the others' Enable calls are missing on purpose: a power needing one
+## keeps the older path).
+const SENT_EVENTS := ["PeriodicEffect", "OnDoDamageEffect", "OnHitEffect", "OnGetHitEffect", "OnAttackEffect",
+		"OnCostEffect", "OnKillEffect", "OnExpirationEffect", "OnRemovalEffect", "OnDeathEffect", "OnMessageEffect",
+		"OnPetAddEffect"]  # OnPetAddEffect: the engine's hero has no pets, so it never comes
+## PlayerGetClass's answers (the strings the scripts compare it with) and PlayerGetClassEnum's
+## (PLAYER_CLASS_*), by the hero's class (skills.gd RESOURCES keys); the class's primary resource
+## (RESOURCE_TYPE_*) for OnCostEffect.
+const CLASSES := {"barbarian": ["Barb", 1, 2], "crusader": ["Crusader", 5, 7], "demonhunter": ["DHunter", 0, 5],
+		"monk": ["Monk", 4, 3], "necromancer": ["Necromancer", 6, 8], "witchdoctor": ["WitchDoc", 3, 0],
+		"wizard": ["Wiz", 2, 1]}
+const OP_GETGLOBAL := 5                # Lua 5.1 opcodes (lua_vm.gd)
+const OP_GETTABLE := 6
+const OP_SELF := 11
+const OP_SETGLOBAL := 7
+const OP_CLOSURE := 36
+const NO_WRITE_OPS := [7, 8, 9, 22, 23, 24, 25, 26, 30, 31, 32, 33, 34, 35]
+
+var main: Node = null
+var hydra := Lua.LuaTable.new()
+var files := {}          # power path -> {"ok", "template", "missing": [names], "vm", "handle", "late"}
+var instances := {}      # instance id -> instance
+var next_instance := 1
+var current: Dictionary = {}  # the instance whose handler runs
+var threads: Array = []  # [{"thread", "vm", "inst", "until" (s)}]
+var live := {}           # "power|n|holder" -> [buff records] (skills.gd stack_buff lists)
+var actor_ids := {}      # piece instance id -> actor number
+var actor_pieces := {}   # actor number -> piece
+var proxies := {}        # actor number -> {"at", "facing", "until"}
+var next_actor := 1000000.0
+var applied: Dictionary = {}  # the blow a damage event is about: {"amount", "factor", "target", "kind", ...}
+var passives := {}       # power path -> its running passive instance
+var passive_key := ""
+var running_handles := {}  # power SNO handle -> true while it runs as a passive script (legendary_powers.gd skips it)
+var library_chunk: Variant = null
+var library_needs := {}  # a library function's name -> the Hydra names it (and the library functions it calls) read
+var notes: Array[String] = []  # what failed, for the dev panel
+var hero_changed := false
+
+
+func setup(the_main: Node) -> void:
+	main = the_main
+	_build_hydra()
+
+
+func _g() -> Object:
+	return main.call("_native_game") if main != null else null
+
+
+func _now() -> float:
+	return Time.get_ticks_msec() / 1000.0
+
+
+func _note(text: String) -> void:
+	notes.append(text)
+	if notes.size() > 200:
+		notes.remove_at(0)
+
+
+# --- which powers run here ---
+
+## Whether `power` runs from its script ({"ok"} of its file); its file read and checked once.
+func runs(power: String) -> bool:
+	return bool(_file(power).get("ok", false))
+
+
+## The Hydra names a power's chunk uses that this file does not have ([] when it runs here).
+func missing(power: String) -> Array:
+	return _file(power).get("missing", [])
+
+
+func _file(power: String) -> Dictionary:
+	if files.has(power):
+		return files[power]
+	var f := {"ok": false, "template": TEMPLATE_DEFAULT, "missing": [], "vm": null, "handle": -1, "late": false}
+	files[power] = f
+	var g := _g()
+	if g == null or power.is_empty() or not bool(g.call("has", power)):
+		f["missing"] = ["(no power file)"]
+		return f
+	var info: Dictionary = SkillsLib.info_of(g, power)
+	f["handle"] = int(info.get("handle", -1))
+	f["template"] = SkillsLib.int_tag(g, power, TAG_TEMPLATE, TEMPLATE_DEFAULT)
+	f["late"] = SkillsLib.int_tag(g, power, TAG_PASSIVE_LATE, 0) != 0
+	var chunk: Dictionary = (g.call("power_script_info", power) as Dictionary).get("chunk", {})
+	if chunk.is_empty() or not bool(info.get("scripted", false)):
+		f["missing"] = ["(no script)"]
+		return f
+	var need: Array = []
+	var globals_read: Array = []
+	_scan(chunk, need, globals_read)
+	_load_library_needs()
+	for fn_name: String in globals_read:
+		for n: String in library_needs.get(fn_name, []):
+			if not need.has(n):
+				need.append(n)
+	var lacking: Array = need.filter(func(n: String) -> bool:
+		return not hydra.hash.has(n) and not CONSTANTS.has(n))
+	var template := int(f["template"])
+	if not (template in ANIMATION_TEMPLATES or template in NON_ANIMATION_TEMPLATES):
+		lacking.append("(template %d)" % template)
+	f["missing"] = lacking
+	if not lacking.is_empty():
+		return f
+	var vm := Lua.new()
+	vm.globals.set_value("Hydra", hydra)
+	_load_library(vm)
+	vm.globals.set_value("LockGlobals", func(_a: Array) -> Array: return [])  # its getfenv / setfenv: not ours
+	var th := vm.start(vm.load_chunk(chunk), [], power)
+	vm.resume(th)
+	if th.failed != "" or th.suspended != null:
+		f["missing"] = ["(chunk: %s)" % (th.failed if th.failed != "" else "waits")]
+		return f
+	f["vm"] = vm
+	f["ok"] = true
+	return f
+
+
+## The Hydra names a chunk reads: GETTABLE / SELF on a register GETGLOBAL "Hydra" filled, with a
+## constant key (07_scripts.md: the scripts' constant tables).
+static func _scan(fn: Dictionary, out: Array, globals_read: Array) -> void:
+	var code: PackedInt64Array = fn.get("code", PackedInt64Array())
+	var k: Array = fn.get("constants", [])
+	var marks := {}
+	for w: int in code:
+		var op := w & 0x3F
+		var a := (w >> 6) & 0xFF
+		var b := (w >> 23) & 0x1FF
+		var c := (w >> 14) & 0x1FF
+		if op == OP_GETGLOBAL:
+			var bx := (w >> 14) & 0x3FFFF
+			marks[a] = bx < k.size() and k[bx] is String and String(k[bx]) == "Hydra"
+			if bx < k.size() and k[bx] is String and not globals_read.has(k[bx]):
+				globals_read.append(k[bx])
+			continue
+		if (op == OP_GETTABLE or op == OP_SELF) and bool(marks.get(b, false)) and (c & 0x100) != 0:
+			var key: Variant = k[c & 0xFF] if (c & 0xFF) < k.size() else null
+			if key is String and not out.has(key):
+				out.append(key)
+		if not op in NO_WRITE_OPS:
+			marks[a] = false
+	for p: Dictionary in fn.get("protos", []):
+		_scan(p, out, globals_read)
+
+
+## The library's functions (Script\HydraInit.scr: each a CLOSURE its main function stores in a global)
+## and the Hydra names each reads, with those of the library functions it reads; LockGlobals left out
+## (replaced, its getfenv / setfenv not ours).
+func _load_library_needs() -> void:
+	if not library_needs.is_empty():
+		return
+	library_needs["(read)"] = []
+	var chunk: Variant = _library()
+	if not chunk is Dictionary:
+		return
+	var code: PackedInt64Array = chunk.get("code", PackedInt64Array())
+	var k: Array = chunk.get("constants", [])
+	var protos: Array = chunk.get("protos", [])
+	var own := {}  # name -> [hydra names, globals read]
+	for i in code.size():
+		if (code[i] & 0x3F) != OP_CLOSURE:
+			continue
+		for j in range(i + 1, mini(i + 8, code.size())):
+			if (code[j] & 0x3F) == OP_SETGLOBAL:
+				var bx := (code[j] >> 14) & 0x3FFFF
+				var proto := (code[i] >> 14) & 0x3FFFF
+				if bx < k.size() and k[bx] is String and proto < protos.size():
+					var names: Array = []
+					var reads: Array = []
+					_scan(protos[proto], names, reads)
+					own[String(k[bx])] = [names, reads]
+				break
+	for fn_name: String in own:
+		if fn_name == "LockGlobals":
+			continue
+		var out: Array = []
+		var seen := {}
+		var todo: Array = [fn_name]
+		while not todo.is_empty():
+			var at: String = todo.pop_back()
+			if seen.has(at) or at == "LockGlobals" or not own.has(at):
+				continue
+			seen[at] = true
+			for n: String in own[at][0]:
+				if not out.has(n):
+					out.append(n)
+			todo.append_array(own[at][1])
+		library_needs[fn_name] = out
+
+
+func _library() -> Variant:
+	var g := _g()
+	if library_chunk == null and g != null:
+		var info: Dictionary = g.call("script_info", LIBRARY) if bool(g.call("has", LIBRARY)) else {}
+		library_chunk = info.get("chunk", false)
+	return library_chunk
+
+
+func _load_library(vm: Lua) -> void:
+	if _library() is Dictionary:
+		var th := vm.start(vm.load_chunk(library_chunk), [], LIBRARY)
+		vm.resume(th)
+		if th.failed != "":
+			_note("%s: %s" % [LIBRARY.get_file(), th.failed])
+
+
+# --- instances and their handlers ---
+
+func _instance(power: String, owner: float, target: float, point: Vector3) -> Dictionary:
+	var f := _file(power)
+	var inst := {"id": next_instance, "power": power, "handle": int(f["handle"]), "owner": owner, "target": target,
+			"point": point, "passive": false, "item": false, "value": 0.0, "cursors": [], "areas": [], "payloads": [],
+			"templates": {}, "made": 0, "stored": {}, "tracked": [], "enemies": true, "allies": false,
+			"wreckables": false, "hits": 0, "formulas": {}, "ended": false, "interrupted": false}
+	instances[next_instance] = inst
+	next_instance += 1
+	return inst
+
+
+## A hero's cast of `power` at `target` (or the ground `point`): its instance after OnStart, {} when the
+## power does not run here (the caller takes the older path). A non-animation power (Template 7, 8, 9,
+## 11, 24, 25, 35) is all OnStart; its contact finds no OnContact handler and does nothing.
+func cast(power: String, target: Node3D, point: Vector3) -> Dictionary:
+	if not bool(_file(power)["ok"]):
+		return {}
+	var inst := _instance(power, HERO, _id(target) if target != null else NO_ACTOR, point)
+	_call(inst, "OnStart", [])
+	return inst
+
+
+## The cast's contact `n` (its animation's contact keyframe): OnContact<n>, else OnContact0. The foes and
+## things its payloads reached.
+func contact(inst: Dictionary, n: int) -> int:
+	if inst.is_empty():
+		return 0
+	var before := int(inst["hits"])
+	var vm: Lua = _file(String(inst["power"]))["vm"]
+	var name := "OnContact%d" % n
+	if vm.globals.get_value(name) == null:
+		name = "OnContact0"
+	_call(inst, name, [])
+	return int(inst["hits"]) - before
+
+
+## The cast is over (its animation done): OnEnd (the End route; the instance lives on in its buffs
+## and waiting handlers).
+func finish(inst: Dictionary) -> void:
+	if inst.is_empty() or bool(inst["ended"]):
+		return
+	inst["ended"] = true
+	_call(inst, "OnEnd", [])
+
+
+## The Interrupt route: OnInterrupt once, then every waiting handler of the instance stops.
+func interrupt(inst: Dictionary) -> void:
+	if inst.is_empty() or bool(inst["interrupted"]):
+		return
+	inst["interrupted"] = true
+	inst["ended"] = true
+	_call(inst, "OnInterrupt", [])
+	threads = threads.filter(func(t: Dictionary) -> bool: return not is_same(t["inst"], inst))
+
+
+## Runs handler `name` of the instance as a coroutine (a missing one is skipped).
+func _call(inst: Dictionary, name: String, args: Array) -> void:
+	var f := _file(String(inst["power"]))
+	var vm: Lua = f.get("vm")
+	if vm == null:
+		return
+	var fn: Variant = vm.globals.get_value(name)
+	if fn == null:
+		return
+	var th: Lua.LuaThread = vm.start(fn, args, "%s %s" % [String(inst["power"]).get_file().get_basename(), name])
+	var outer := current
+	var outer_error := vm._error
+	current = inst
+	vm.resume(th)
+	current = outer
+	if not outer.is_empty():
+		vm._error = outer_error  # a nested handler's failure is its own
+	_after(vm, th, inst)
+
+
+func _after(vm: Lua, th: Lua.LuaThread, inst: Dictionary) -> void:
+	if th.failed != "":
+		_note(th.failed)
+		return
+	if th.suspended != null:
+		threads.append({"thread": th, "vm": vm, "inst": inst, "until": _now() + maxf(th.suspended.seconds, 0.0)})
+
+
+func _process(_delta: float) -> void:
+	if main == null:
+		return
+	var now := _now()
+	for t: Dictionary in threads.duplicate():
+		if now < float(t["until"]) or not threads.has(t):
+			continue
+		threads.erase(t)
+		var outer := current
+		current = t["inst"]
+		(t["vm"] as Lua).resume(t["thread"], [])
+		current = outer
+		_after(t["vm"], t["thread"], t["inst"])
+	for key: String in live.keys():
+		if not live.has(key):
+			continue
+		for rec: Dictionary in (live[key] as Array).duplicate():
+			_tick_buff(rec, now)
+	for id: float in proxies.keys():
+		if float(proxies[id]["until"]) < now:
+			proxies.erase(id)
+	if hero_changed:
+		hero_changed = false
+		var g := _g()
+		if g != null and main.walker != null:
+			main.call("_hero_progress", g, false)
+
+
+# --- actors ---
+
+func _id(piece: Node3D) -> float:
+	if piece == null or not is_instance_valid(piece):
+		return NO_ACTOR
+	if piece == main.walker:
+		return HERO
+	var key := piece.get_instance_id()
+	if not actor_ids.has(key):
+		actor_ids[key] = next_actor
+		actor_pieces[next_actor] = piece
+		next_actor += 1.0
+	return float(actor_ids[key])
+
+
+func _piece(id: Variant) -> Node3D:
+	if not (id is float or id is int):
+		return null
+	var n := float(id)
+	if n == HERO:
+		return main.walker if main.walker != null and is_instance_valid(main.walker) else null
+	var p: Variant = actor_pieces.get(n)
+	return p if p != null and is_instance_valid(p) else null
+
+
+func _valid(id: Variant) -> bool:
+	return _piece(id) != null or ((id is float or id is int) and proxies.has(float(id)))
+
+
+func _alive(id: Variant) -> bool:
+	var p := _piece(id)
+	if p == null:
+		return (id is float or id is int) and proxies.has(float(id))
+	if p == main.walker:
+		return not bool(main.hero_dead)
+	return not p.get_meta("dead", false)
+
+
+func _pos(id: Variant) -> Vector3:
+	var p := _piece(id)
+	if p != null:
+		return p.position
+	if (id is float or id is int) and proxies.has(float(id)):
+		return proxies[float(id)]["at"]
+	return Vector3(NAN, 0, 0)
+
+
+func _facing(id: Variant) -> float:
+	var p := _piece(id)
+	if p != null:
+		return p.rotation.z
+	if (id is float or id is int) and proxies.has(float(id)):
+		return float(proxies[float(id)]["facing"])
+	return 0.0
+
+
+func _is_foe(p: Node3D) -> bool:
+	return p != null and p != main.walker and bool(main.call("_foe", p)) and p.visible and not p.get_meta("dead", false)
+
+
+func _is_thing(p: Node3D) -> bool:
+	return p != null and p != main.walker and p.visible and bool(main.call("_breakable", p))
+
+
+static func _flat(a: Vector3, b: Vector3) -> float:
+	return Vector2(a.x - b.x, a.y - b.y).length()
+
+
+## The actors the instance may target (foes, things that break, the hero as its ally) passing `inside`
+## (a Callable (piece, size) -> bool), as numbers.
+func _gather(inst: Dictionary, inside: Callable) -> Array:
+	var out: Array = []
+	for p: Node3D in main.world_actors.duplicate():
+		if not is_instance_valid(p):
+			continue
+		var take := (bool(inst["enemies"]) and _is_foe(p)) or (bool(inst["wreckables"]) and _is_thing(p))
+		if take and bool(inside.call(p, float(main.call("_size", p)) if _is_foe(p) else 1.0)):
+			out.append(_id(p))
+	if bool(inst["allies"]) and main.walker != null and not bool(main.hero_dead) \
+			and bool(inside.call(main.walker, 1.0)):
+		out.append(HERO)
+	return out
+
+
+# --- buffs ---
+
+func _template(inst: Dictionary, n: int) -> Dictionary:
+	if inst.is_empty():
+		return {"seconds": 0.0, "rule": 0, "max": 1, "attrs": [], "events": {}, "cc": [], "dot": [], "respec": false,
+				"passive_app": true, "persist": false, "icd": 0.0, "ui": {}, "stored": {}}
+	var t: Dictionary = inst["templates"]
+	if not t.has(n):
+		t[n] = {"seconds": 0.0, "rule": SkillsLib.BUFF_STACK_NEVER, "max": 1, "attrs": [], "events": {}, "cc": [],
+				"dot": [], "respec": false, "passive_app": true, "persist": false, "icd": 0.0, "ui": {}, "stored": {}}
+	return t[n]
+
+
+func _key(power: String, n: int, holder: float) -> String:
+	return "%s|%d|%s" % [power, n, holder]
+
+
+## Buff `n` of the instance put on `holder` by its stack rule (skills.gd stack_buff); false when refused.
+func _apply_buff(inst: Dictionary, n: int, holder: float) -> bool:
+	if not _alive(holder):
+		return false
+	var t := _template(inst, n)
+	var now := _now()
+	var seconds := float(t["seconds"])
+	var rec := {"inst": inst, "n": n, "holder": holder, "source": inst["owner"], "level": 1,
+			"until": now + seconds if seconds > 0.0 else INF, "start": now, "attrs": (t["attrs"] as Array).duplicate(true),
+			"events": (t["events"] as Dictionary).duplicate(), "respec": t["respec"], "passive_app": t["passive_app"],
+			"persist": t["persist"], "next_tick": INF, "icd_until": 0.0}
+	var periodic: Array = rec["events"].get("PeriodicEffect", [])
+	if not periodic.is_empty() and float(periodic[1]) > 0.0:
+		rec["next_tick"] = now + (TICK if bool(periodic[0]) else float(periodic[1]))
+	var key := _key(String(inst["power"]), n, holder)
+	var list: Array = live.get(key, [])
+	if not SkillsLib.stack_buff(list, rec, int(t["rule"]), int(t["max"])):
+		return false
+	live[key] = list
+	_buff_effects(rec, t)
+	if holder == HERO:
+		hero_changed = true
+	return true
+
+
+## What a buff does to a foe holding it at once: its controls (main.gd control_foe) and its damage over
+## time (main.gd _hurt_over_time, once a second for the buff's whole seconds).
+func _buff_effects(rec: Dictionary, t: Dictionary) -> void:
+	var p := _piece(rec["holder"])
+	if p == null or p == main.walker:
+		return
+	var seconds := float(rec["until"]) - float(rec["start"]) if float(rec["until"]) < INF else 0.0
+	for c: Array in t["cc"]:
+		main.call("control_foe", p, String(c[0]), seconds if seconds > 0.0 else 1.0, float(c[1]))
+	for d: Array in t["dot"]:
+		if seconds >= 1.0:
+			main.call("_hurt_over_time", [p], float(d[1]) * float(main.call("_damage_scale")), floori(seconds), String(d[0]))
+
+
+func _tick_buff(rec: Dictionary, now: float) -> void:
+	if not _is_live(rec):
+		return  # removed by an earlier handler this frame
+	var holder := float(rec["holder"])
+	if not _alive(holder):
+		_remove_record(rec, REASON_DEATH, false)
+		return
+	if now >= float(rec["until"]):
+		_buff_event(rec, "OnExpirationEffect", [holder])
+		_remove_record(rec, REASON_EXPIRED, true)
+		return
+	if now >= float(rec["next_tick"]):
+		var periodic: Array = rec["events"].get("PeriodicEffect", [])
+		rec["next_tick"] = now + maxf(float(periodic[1]) if periodic.size() > 1 else 1.0, TICK)
+		_buff_event(rec, "PeriodicEffect", [holder])
+
+
+## Sends event `name` of a live buff to its Buff<n><name> handler, when the script enabled it.
+func _buff_event(rec: Dictionary, name: String, args: Array) -> void:
+	if not (rec["events"] as Dictionary).has(name):
+		return
+	_call(rec["inst"], "Buff%d%s" % [int(rec["n"]), name], args)
+
+
+func _is_live(rec: Dictionary) -> bool:
+	var inst: Dictionary = rec["inst"]
+	var list: Array = live.get(_key(String(inst["power"]), int(rec["n"]), float(rec["holder"])), [])
+	return list.any(func(r: Dictionary) -> bool: return is_same(r, rec))
+
+
+func _remove_record(rec: Dictionary, reason: int, tell: bool) -> void:
+	var inst: Dictionary = rec["inst"]
+	var key := _key(String(inst["power"]), int(rec["n"]), float(rec["holder"]))
+	var list: Array = live.get(key, [])
+	var at := -1
+	for i in list.size():
+		if is_same(list[i], rec):
+			at = i
+	if at < 0:
+		return
+	list.remove_at(at)
+	if list.is_empty():
+		live.erase(key)
+	if float(rec["holder"]) == HERO:
+		hero_changed = true
+	if tell:
+		_buff_event(rec, "OnRemovalEffect", [float(rec["holder"]), float(reason)])
+
+
+## Every live buff of `power` (index `n`, -1 all) on `holder`.
+func _records(power: String, n: int, holder: float) -> Array:
+	var out: Array = []
+	for key: String in live:
+		var list: Array = live[key]
+		if list.is_empty():
+			continue
+		var r: Dictionary = list[0]
+		if String(r["inst"]["power"]) == power and (n < 0 or int(r["n"]) == n) and float(r["holder"]) == holder:
+			out.append_array(list)
+	return out
+
+
+## Every live buff on `holder` with event `name` enabled.
+func _listening(holder: float, name: String) -> Array:
+	var out: Array = []
+	for key: String in live:
+		for r: Dictionary in live[key]:
+			if float(r["holder"]) == holder and (r["events"] as Dictionary).has(name):
+				out.append(r)
+	return out
+
+
+## The stats the script buffs on the hero give (stat -> amount), for main.gd gear_stats.
+func hero_stats() -> Dictionary:
+	var out := {}
+	for key: String in live:
+		for r: Dictionary in live[key]:
+			if float(r["holder"]) != HERO:
+				continue
+			for a: Array in r["attrs"]:
+				var id := int(a[0])
+				var stat := SetBonusesLib.stat_name({"attribute": id, "param": int(a[1])})
+				if stat.is_empty():
+					stat = String(EXTRA_STATS.get(id, ""))
+				if not stat.is_empty():
+					out[stat] = float(out.get(stat, 0.0)) + float(a[2])
+	return out
+
+
+# --- the engine's events ---
+
+## A blow of the hero's about to land on `piece` (main.gd hurt_foe): OnDoDamageEffect of the hero's
+## buffs, which may change it (PowerBuffAppliedDamageModifyByPercent). The blow as it now is.
+func dealing(piece: Node3D, amount: float, kind: String, crit: bool, power: String) -> float:
+	var list := _listening(HERO, "OnDoDamageEffect")
+	if list.is_empty() or not applied.is_empty():
+		return amount  # none, or a blow a buff event itself dealt (no chain of procs, ours)
+	var outer := applied
+	applied = {"amount": amount, "factor": 1.0, "target": _id(piece), "kind": kind, "crit": crit, "power": power}
+	for r: Dictionary in list:
+		_buff_event(r, "OnDoDamageEffect", [HERO, _id(piece)])
+	var out := amount * float(applied["factor"])
+	applied = outer
+	return out
+
+
+## A blow of the hero's landed (`dealt` life): OnHitEffect of the hero's buffs, OnGetHitEffect of the
+## foe's.
+func dealt(piece: Node3D, amount: float, kind: String, crit: bool, power: String) -> void:
+	if not applied.is_empty():
+		return  # a blow a buff event itself dealt (no chain of procs, ours)
+	var target := _id(piece)
+	var outer := applied
+	applied = {"amount": amount, "factor": 1.0, "target": target, "kind": kind, "crit": crit, "power": power}
+	for r: Dictionary in _listening(HERO, "OnHitEffect"):
+		_buff_event(r, "OnHitEffect", [HERO, target, amount, PDM_MELEE, HERO])
+	for r: Dictionary in _listening(target, "OnGetHitEffect"):
+		_buff_event(r, "OnGetHitEffect", [target, HERO, amount, PDM_MELEE])
+	applied = outer
+
+
+## The hero killed `piece`: OnDeathEffect of its buffs (then the ones removed on death), OnKillEffect
+## of the hero's.
+func killed(piece: Node3D) -> void:
+	var victim := _id(piece)
+	for r: Dictionary in _listening(victim, "OnDeathEffect"):
+		_buff_event(r, "OnDeathEffect", [victim, HERO])
+	for key: String in live.keys():
+		for r: Dictionary in (live.get(key, []) as Array).duplicate():
+			if float(r["holder"]) == victim:
+				_remove_record(r, REASON_DEATH, true)
+	for r: Dictionary in _listening(HERO, "OnKillEffect"):
+		_buff_event(r, "OnKillEffect", [HERO, victim])
+
+
+## The hero lost `amount` life to `by` (a foe's piece or null): OnGetHitEffect of the hero's buffs.
+func hero_hit(amount: float, by: Variant) -> void:
+	var attacker := _id(by) if by is Node3D else NO_ACTOR
+	for r: Dictionary in _listening(HERO, "OnGetHitEffect"):
+		_buff_event(r, "OnGetHitEffect", [HERO, attacker, amount, PDM_MELEE])
+
+
+## The hero starts an attack with `power` at `target`: OnAttackEffect of the hero's buffs.
+func attacking(power: String, target: Node3D) -> void:
+	var f := _file(power) if not power.is_empty() else {}
+	for r: Dictionary in _listening(HERO, "OnAttackEffect"):
+		_buff_event(r, "OnAttackEffect", [HERO, _id(target) if target != null else NO_ACTOR,
+				float(f.get("handle", -1)), 0.0])
+
+
+## The hero paid `cost` of its resource for `power`: OnCostEffect of the hero's buffs (the class's
+## primary resource; ours: the numbers 4 and 7 the cost again).
+func spent(power: String, cost: float) -> void:
+	var list := _listening(HERO, "OnCostEffect")
+	if list.is_empty() or cost <= 0.0:
+		return
+	var row := _class_row()
+	var kind := float(row[2]) if not row.is_empty() else -1.0
+	var handle := float(_file(power)["handle"])
+	for r: Dictionary in list:
+		_buff_event(r, "OnCostEffect", [HERO, handle, cost, kind, cost, 0.0, 0.0, cost])
+
+
+## The hero died: OnDeathEffect of its buffs, then every buff not kept after death goes (DEATH).
+func hero_died() -> void:
+	for r: Dictionary in _listening(HERO, "OnDeathEffect"):
+		_buff_event(r, "OnDeathEffect", [HERO, NO_ACTOR])
+	for key: String in live.keys():
+		for r: Dictionary in (live.get(key, []) as Array).duplicate():
+			if float(r["holder"]) == HERO and not bool(r["persist"]):
+				_remove_record(r, REASON_DEATH, true)
+	passive_key = ""  # applied again at the revive
+
+
+## A new world: every foe and proxy of the old one is gone (their buffs and numbers with them).
+func world_changed() -> void:
+	for key: String in live.keys():
+		for r: Dictionary in (live.get(key, []) as Array).duplicate():
+			if float(r["holder"]) != HERO:
+				_remove_record(r, REASON_DEATH, false)
+	actor_ids.clear()
+	actor_pieces.clear()
+	proxies.clear()
+
+
+# --- passives (182, 185): started once as buffs without end ---
+
+## Applies the passives (braki2 182, 185): `list` the powers in order, each [power path, is item power,
+## its value (Item_Power_Passive)]. Done again only when the list changed (or `force`): every buff of
+## a running passive flagged "remove on passive application" goes (ITEM_REMOVED for an item power no
+## longer in the list, else REPLACED), the powers no longer chosen lose the rest of their buffs
+## (RESPECCED, ITEM_REMOVED for an item's), and each listed power that runs here starts again
+## (OnStart), the ones with Apply Passive After Item Passives last. Answers the powers that run here.
+func apply_passives(list: Array, force := false) -> Array:
+	var key := str(list)
+	if key == passive_key and not force:
+		return passives.keys()
+	passive_key = key
+	var wanted := {}
+	for e: Array in list:
+		wanted[String(e[0])] = e
+	for power: String in passives.keys():
+		var inst: Dictionary = passives[power]
+		var gone := not wanted.has(power)
+		for k: String in live.keys():
+			for r: Dictionary in (live.get(k, []) as Array).duplicate():
+				if not is_same(r["inst"], inst):
+					continue
+				if bool(r["passive_app"]):
+					_remove_record(r, REASON_ITEM_REMOVED if gone and bool(inst["item"]) else REASON_REPLACED, true)
+				elif gone:
+					_remove_record(r, REASON_ITEM_REMOVED if bool(inst["item"]) else REASON_RESPECCED, true)
+		if gone:
+			interrupt(inst)
+		passives.erase(power)
+	running_handles.clear()
+	var order: Array = list.filter(func(e: Array) -> bool: return not bool(_file(String(e[0]))["late"]))
+	order.append_array(list.filter(func(e: Array) -> bool: return bool(_file(String(e[0]))["late"])))
+	for e: Array in order:
+		var power := String(e[0])
+		if passives.has(power) or not runs(power):
+			continue
+		var inst := _instance(power, HERO, NO_ACTOR, Vector3(NAN, 0, 0))
+		inst["passive"] = true
+		inst["item"] = bool(e[1])
+		inst["value"] = float(e[2])
+		passives[power] = inst
+		running_handles[int(inst["handle"])] = true
+		_call(inst, "OnStart", [])
+	hero_changed = true
+	return passives.keys()
+
+
+func runs_handle(handle: int) -> bool:
+	return running_handles.has(handle)
+
+
+# --- the Hydra table ---
+
+static func _arg(a: Array, i: int) -> Variant:
+	return a[i] if i < a.size() else null
+
+
+static func _num(a: Array, i: int, fallback := 0.0) -> float:
+	var v: Variant = _arg(a, i)
+	if v is float or v is int:
+		return float(v)
+	if v is bool:
+		return 1.0 if v else 0.0
+	return fallback
+
+
+static func _truth(a: Array, i: int) -> bool:
+	return Lua.truthy(_arg(a, i))
+
+
+static func _list(ids: Array) -> Lua.LuaTable:
+	var t := Lua.LuaTable.new()
+	for i in ids.size():
+		t.set_value(float(i + 1), ids[i])
+	return t
+
+
+## A power named by a script: a path from a name ("Barbarian_Bash"), a handle, or a path.
+func _power_ref(x: Variant) -> String:
+	if x is String:
+		var s := String(x)
+		return s if s.contains("\\") else "Power\\%s.pow" % s
+	if x is float or x is int:
+		var g := _g()
+		var group := int(g.call("sno_group", "Power\\*.pow")) if g != null else -1
+		var name := String(g.call("sno_name", group, int(x))) if group >= 0 else ""
+		return "" if name.is_empty() else "Power\\%s.pow" % name
+	return String(current.get("power", ""))
+
+
+func _handle_of(name: String) -> float:
+	var g := _g()
+	if g == null:
+		return -1.0
+	var group := int(g.call("sno_group", "Power\\*.pow"))
+	return float(int(g.call("sno_handle", group, name.get_file().get_basename()))) if group >= 0 else -1.0
+
+
+## Script Formula `slot` of the running power (skills.gd's context: the runes, the attacks a second;
+## an item power's value as its own Item_Power_Passive), kept per instance.
+func _formula(slot: int) -> float:
+	if current.is_empty():
+		return 0.0
+	var cache: Dictionary = current["formulas"]
+	if cache.has(slot):
+		return float(cache[slot])
+	var g := _g()
+	var power := String(current["power"])
+	var values: Dictionary = SkillsLib.context(power, 1)
+	values["0,%d,-2,0" % ATTR_ITEM_POWER_PASSIVE] = float(current["value"])
+	values["0,%d,%d,0" % [ATTR_ITEM_POWER_PASSIVE, int(current["handle"])]] = float(current["value"])
+	var r: Dictionary = g.call("power_evaluate", power, SkillsLib.formula_tag(slot), values, "maximum", 0) if g != null else {}
+	var v := float(r.get("value", 0.0))
+	cache[slot] = v
+	return v
+
+
+func _cursor(x: Variant) -> Dictionary:
+	if current.is_empty():
+		return {}
+	var list: Array = current["cursors"]
+	var i := int(_num([x], 0, 0.0)) - 1
+	return list[i] if i >= 0 and i < list.size() else {}
+
+
+func _owner_pos() -> Vector3:
+	return _pos(current.get("owner", HERO))
+
+
+func _cast_point() -> Vector3:
+	var pt: Vector3 = current.get("point", Vector3(NAN, 0, 0))
+	if is_nan(pt.x) and _valid(current.get("target", NO_ACTOR)):
+		pt = _pos(current["target"])
+	return pt if not is_nan(pt.x) else _owner_pos()
+
+
+func _area(ids: Array) -> float:
+	if current.is_empty():
+		return 0.0
+	(current["areas"] as Array).append(ids)
+	return float((current["areas"] as Array).size())
+
+
+func _area_ids(x: Variant) -> Array:
+	if current.is_empty():
+		return []
+	var list: Array = current["areas"]
+	var i := int(_num([x], 0, 0.0)) - 1
+	return (list[i] as Array).filter(func(id: float) -> bool: return _alive(id)) if i >= 0 and i < list.size() else []
+
+
+func _round_area(at: Vector3, radius: float) -> float:
+	if is_nan(at.x):
+		return _area([])
+	return _area(_gather(current, func(p: Node3D, size: float) -> bool: return _flat(p.position, at) <= radius + size))
+
+
+func _pie_area(at: Vector3, facing: float, radius: float, degrees: float) -> float:
+	var half := (degrees if degrees > 0.0 else 60.0) / 2.0
+	var axis := Vector2(cos(facing), sin(facing))
+	return _area(_gather(current, func(p: Node3D, size: float) -> bool:
+		var d := Vector2(p.position.x - at.x, p.position.y - at.y)
+		return d.length() <= radius + size and (d.length() < size or absf(rad_to_deg(axis.angle_to(d))) <= half)))
+
+
+func _capsule_area(a: Vector3, b: Vector3, radius: float) -> float:
+	var from := Vector2(a.x, a.y)
+	var seg := Vector2(b.x, b.y) - from
+	return _area(_gather(current, func(p: Node3D, size: float) -> bool:
+		var d := Vector2(p.position.x, p.position.y) - from
+		var along := clampf(d.dot(seg.normalized()) if seg.length() > 0.001 else 0.0, 0.0, seg.length())
+		return d.distance_to(seg.normalized() * along if seg.length() > 0.001 else Vector2.ZERO) <= radius + size))
+
+
+## The user's melee rule: every foe (and thing) within HIT_REACH times its scale and HIT_ARC degrees of
+## the owner's facing (main.gd _strike).
+func _melee_area() -> float:
+	var at := _owner_pos()
+	var facing := _facing(current.get("owner", HERO))
+	var reach := MELEE_REACH
+	var arc := MELEE_ARC
+	return _area(_gather(current, func(p: Node3D, _size: float) -> bool:
+		var d := p.position - at
+		var far := Vector2(d.x, d.y).length()
+		if far > reach * maxf(1.0, p.basis.x.length()):
+			return false
+		return far <= 2.0 or absf(rad_to_deg(angle_difference(facing, atan2(d.y, d.x)))) <= arc))
+
+
+func _payload(x: Variant) -> Dictionary:
+	if current.is_empty():
+		return {}
+	var list: Array = current["payloads"]
+	var i := int(_num([x], 0, 0.0)) - 1
+	return list[i] if i >= 0 and i < list.size() else {}
+
+
+## A payload reaches actor `id`: a thing breaks; a foe takes the weapon's blow times the scalar (and
+## each added damage) of its kind, then the payload's controls.
+func _deliver(p: Dictionary, id: Variant) -> void:
+	var piece := _piece(id)
+	if p.is_empty() or piece == null or piece == main.walker:
+		return
+	var g := _g()
+	if _is_thing(piece):
+		main.call("_break_thing", g, piece)
+		current["hits"] = int(current["hits"]) + 1
+		return
+	if not _is_foe(piece):
+		return
+	var struck: Array = []
+	var weapon := float(main.call("_weapon_hit"))
+	if float(p["scalar"]) > 0.0:
+		main.call("_hit_foes", [piece], weapon * float(p["scalar"]), String(p["kind"]), String(current["power"]), struck)
+	for e: Array in p["extra"]:
+		if float(e[1]) > 0.0 and is_instance_valid(piece) and not piece.get_meta("dead", false):
+			main.call("_hit_foes", [piece], weapon * float(e[1]), String(e[0]), String(current["power"]), struck)
+	current["hits"] = int(current["hits"]) + 1
+	if not is_instance_valid(piece) or piece.get_meta("dead", false):
+		return
+	for c: Array in p["cc"]:
+		if randf() < float(c[3]):
+			main.call("control_foe", piece, String(c[0]), float(c[1]), float(c[2]))
+
+
+func _kind(type: Variant) -> String:
+	var i := int(_num([type], 0, -1.0))
+	return DAMAGE_KINDS[i] if i >= 0 and i < DAMAGE_KINDS.size() else ""
+
+
+func _h(name: String, fn: Callable) -> void:
+	hydra.set_value(name, fn)
+
+
+func _build_hydra() -> void:
+	for k: String in CONSTANTS:
+		hydra.set_value(k, float(CONSTANTS[k]))
+	hydra.fallback = func(k: Variant) -> Variant:
+		var name := str(k)
+		return func(_a: Array) -> Array:
+			_note("Hydra.%s: not done" % name)
+			return [null]
+	_hydra_game()
+	_hydra_power()
+	_hydra_actors()
+	_hydra_cursors()
+	_hydra_areas()
+	_hydra_payloads()
+	_hydra_buffs()
+	_hydra_buff_events()
+	_hydra_looks()
+
+
+## The game, time and chance.
+func _hydra_game() -> void:
+	_h("Wait", func(a: Array) -> Variant: return Lua.Suspend.new("", _num(a, 0)))
+	_h("GetRandomFloat", func(a: Array) -> Array:
+		return [randf_range(_num(a, 0, 0.0), _num(a, 1, 1.0)) if a.size() >= 2 else randf()])
+	_h("GetRandomInt", func(a: Array) -> Array:
+		var lo := int(_num(a, 0))
+		var hi := int(_num(a, 1, float(lo)))
+		return [float(randi_range(mini(lo, hi), maxi(lo, hi)))])
+	_h("GameIsConsole", func(_a: Array) -> Array: return [true])
+	_h("GameFlagIsSet", func(_a: Array) -> Array: return [false])
+	_h("TimeGetGameTime", func(_a: Array) -> Array: return [floorf(_now() * 60.0)])
+	_h("GetSetDungeonOwner", func(_a: Array) -> Array: return [NO_ACTOR])
+	_h("DisplayGameMessage", func(_a: Array) -> Array: return [])
+	_h("AchievementSendEvent", func(_a: Array) -> Array: return [])
+	for ref: String in ["ReferencePower", "ReferenceActor", "ReferenceEffectGroup", "ReferenceRope", "ReferenceMonster"]:
+		_h(ref, func(a: Array) -> Array: return [_arg(a, 0)])
+
+
+## The running power: its owner, numbers, runes, stored values, tracked actors, cooldown.
+func _hydra_power() -> void:
+	_h("PowerGetOwner", func(_a: Array) -> Array: return [float(current.get("owner", HERO))])
+	_h("PowerGetTargetActor", func(_a: Array) -> Array:
+		var t := float(current.get("target", NO_ACTOR))
+		return [t if _valid(t) else NO_ACTOR])
+	_h("PowerGetFormulaValue", func(a: Array) -> Array: return [_formula(int(_num(a, 0)))])
+	_h("PowerGetRuneLevelForRuneType", func(a: Array) -> Array:
+		var rune := int(SkillsLib.runes.get(String(current.get("power", "")), -1))
+		return [1.0 if rune >= 0 and rune == int(_num(a, 0, -1.0)) else 0.0])
+	_h("PowerGetLevel", func(_a: Array) -> Array: return [1.0])
+	_h("PowerGetCasterLevel", func(_a: Array) -> Array: return [float(main.hero_level)])
+	_h("PowerGetSNO", func(_a: Array) -> Array: return [float(current.get("handle", -1))])
+	_h("PowerGetID", func(_a: Array) -> Array: return [float(current.get("id", 0))])
+	_h("PowerInstanceIsValid", func(a: Array) -> Array: return [instances.has(int(_num(a, 0)))])
+	_h("PowerGetNameFromID", func(a: Array) -> Array:
+		var inst: Dictionary = instances.get(int(_num(a, 0)), {})
+		return [String(inst.get("power", "")).get_file().get_basename() if not inst.is_empty() else ""])
+	_h("PowerSNOFromName", func(a: Array) -> Array: return [_handle_of(String(_arg(a, 0)))] if _arg(a, 0) is String else [_arg(a, 0)])
+	_h("PowerIsAutoCastInstance", func(_a: Array) -> Array: return [false])
+	_h("PowerDoFirstTimeCosts", func(_a: Array) -> Array: return [true])  # main.gd _cast paid them
+	_h("PowerUpdateSnapshotAttributes", func(_a: Array) -> Array: return [])
+	_h("PowerSetStoredInt", func(a: Array) -> Array:
+		if not current.is_empty():
+			var stored: Dictionary = current["stored"]
+			stored[Lua.to_text(_arg(a, 0))] = _arg(a, 1)
+		return [])
+	_h("PowerGetStoredInt", func(a: Array) -> Array:
+		return [current.get("stored", {}).get(Lua.to_text(_arg(a, 0)), 0.0)])
+	hydra.set_value("PowerSetStoredFloat", hydra.get_value("PowerSetStoredInt"))
+	hydra.set_value("PowerGetStoredFloat", hydra.get_value("PowerGetStoredInt"))
+	_h("PowerSetTargetsEnemies", func(a: Array) -> Array:
+		if not current.is_empty():
+			current["enemies"] = _truth(a, 0)
+		return [])
+	_h("PowerSetTargetsAllies", func(a: Array) -> Array:
+		if not current.is_empty():
+			current["allies"] = _truth(a, 0)
+		return [])
+	_h("PowerSetTargetsWreckables", func(a: Array) -> Array:
+		if not current.is_empty():
+			current["wreckables"] = _truth(a, 0)
+		return [])
+	_h("PowerAddTrackedActor", func(a: Array) -> Array:
+		if not current.is_empty() and not (current["tracked"] as Array).has(_arg(a, 0)):
+			(current["tracked"] as Array).append(_arg(a, 0))
+		return [])
+	_h("PowerIsTrackedActor", func(a: Array) -> Array: return [(current.get("tracked", []) as Array).has(_arg(a, 0))])
+	_h("PowerRemoveTrackedActor", func(a: Array) -> Array:
+		(current.get("tracked", []) as Array).erase(_arg(a, 0))
+		return [])
+	_h("PowerClearTrackedActors", func(_a: Array) -> Array:
+		(current.get("tracked", []) as Array).clear()
+		return [])
+	_h("PowerGetTrackedActors", func(_a: Array) -> Array: return [_list(current.get("tracked", []))])
+	_h("PowerSetCooldown", func(a: Array) -> Array:  # (seconds, flag): the running power's
+		var power := String(current.get("power", ""))
+		if not power.is_empty():
+			main.skill_ready[power] = _now() + _num(a, 0)
+			main.skill_cooldown[power] = _num(a, 0)
+		return [])
+	_h("PowerReduceCooldown", func(a: Array) -> Array:  # (actor, power, seconds)
+		var power := _power_ref(_arg(a, 1))
+		if main.skill_ready.has(power):
+			main.skill_ready[power] = float(main.skill_ready[power]) - _num(a, 2)
+		return [])
+	_h("PowerGetRemainingCooldown", func(a: Array) -> Array:  # (actor, power)
+		return [maxf(0.0, float(main.skill_ready.get(_power_ref(_arg(a, 1)), 0.0)) - _now())])
+	_h("PowerGetOwnerWeaponAverageDamage", func(_a: Array) -> Array: return [float(main.call("_weapon_hit"))])
+	_h("PowerGetOwnerWeaponDPS", func(_a: Array) -> Array:
+		return [float(main.call("_weapon_hit")) * float(main.call("attacks_per_second"))])
+	_h("PowerGetOwnerAttacksPerSecondTotal", func(_a: Array) -> Array: return [float(main.call("attacks_per_second"))])
+	_h("PowerGetOwnerWeaponRange", func(_a: Array) -> Array: return [MELEE_REACH])
+	_h("PowerPlayerGetPets", func(_a: Array) -> Array: return [Lua.LuaTable.new()])  # the engine's hero has no pets
+	_h("PowerPlayerIsDualWielding", func(_a: Array) -> Array:
+		return [(main.equipped as Dictionary).has(4) and float((main.equipped[4] as Dictionary).get("damage_min", 0.0)) > 0.0])
+
+
+## The hero's class row of CLASSES ([] for none).
+func _class_row() -> Array:
+	return CLASSES.get(String(main.player_choice).get_file().get_basename().get_slice("_", 0).to_lower(), [])
+
+
+## Actors: life, resource, place, kind.
+func _hydra_actors() -> void:
+	_h("PlayerGetClass", func(a: Array) -> Array:
+		var row := _class_row()
+		return [String(row[0]) if _num(a, 0, NO_ACTOR) == HERO and not row.is_empty() else ""])
+	_h("PlayerGetClassEnum", func(a: Array) -> Array:
+		var row := _class_row()
+		return [float(row[1]) if _num(a, 0, NO_ACTOR) == HERO and not row.is_empty() else -1.0])
+	_h("ActorIsGhost", func(_a: Array) -> Array: return [false])
+	_h("ActorHasItemByName", func(a: Array) -> Array:  # (actor, item name, flag, flag): worn, or in the cube (ours)
+		if _num(a, 0, NO_ACTOR) != HERO or main.loot == null:
+			return [false]
+		var by: Dictionary = main.loot.get("by_gbid")
+		var want := Lua.to_text(_arg(a, 1)).to_lower()
+		var gbids: Array = []
+		for it: Dictionary in (main.equipped as Dictionary).values():
+			gbids.append(int(it.get("gbid", 0)))
+		if _truth(a, 3):
+			gbids.append_array(main.current_hero.get("cube_slots", []))
+		return [gbids.any(func(gb: Variant) -> bool:
+			return String((by.get(int(gb), {}) as Dictionary).get("name", "")).to_lower() == want)])
+	_h("PowerIsAssigned", func(a: Array) -> Array:  # (power, actor): on the skill bar or a chosen passive
+		var power := _power_ref(_arg(a, 0))
+		return [_num(a, 1, NO_ACTOR) == HERO and ((main.skill_slots as Array).has(power) or passives.has(power))])
+	_h("ActorIsValid", func(a: Array) -> Array: return [_valid(_arg(a, 0))])
+	_h("ActorIsAlive", func(a: Array) -> Array: return [_alive(_arg(a, 0))])
+	_h("ActorsInSameWorld", func(a: Array) -> Array: return [_valid(_arg(a, 0)) and _valid(_arg(a, 1))])
+	_h("IsPlayer", func(a: Array) -> Array: return [_num(a, 0, NO_ACTOR) == HERO])
+	_h("ActorIsPet", func(_a: Array) -> Array: return [false])
+	_h("ActorIsHireling", func(_a: Array) -> Array: return [false])
+	_h("ActorGetPetOwner", func(_a: Array) -> Array: return [NO_ACTOR])
+	_h("ActorIsElite", func(a: Array) -> Array:
+		var p := _piece(_arg(a, 0))
+		return [p != null and p != main.walker and not String(main.call("_rank", p)).is_empty()])
+	_h("ActorGetTeam", func(a: Array) -> Array: return [TEAM_PLAYER if _num(a, 0, NO_ACTOR) == HERO else TEAM_MONSTER])
+	_h("IsWreckableObject", func(a: Array) -> Array: return [_is_thing(_piece(_arg(a, 0)))])
+	_h("ActorIsKnockbackable", func(a: Array) -> Array: return [_is_foe(_piece(_arg(a, 0)))])
+	_h("ActorGetGender", func(a: Array) -> Array:
+		return ["F" if _num(a, 0, NO_ACTOR) == HERO and bool(main.call("_hero_female")) else "M"])
+	_h("PlayerGetGender", func(_a: Array) -> Array: return ["F" if bool(main.call("_hero_female")) else "M"])
+	_h("ActorGetRadius", func(a: Array) -> Array:
+		var p := _piece(_arg(a, 0))
+		return [float(main.call("_size", p)) if p != null and p != main.walker else 1.0])
+	_h("ActorGetSNOName", func(a: Array) -> Array:
+		var p := _piece(_arg(a, 0))
+		if p == main.walker and p != null:
+			return [String(main.player_choice).get_file().get_basename()]
+		return [String(p.get_meta("actor", "")).get_file().get_basename() if p != null else ""])
+	_h("ActorDistanceBetweenActors", func(a: Array) -> Array: return [_flat(_pos(_arg(a, 0)), _pos(_arg(a, 1)))])
+	_h("ActorDistanceSquaredBetweenActors", func(a: Array) -> Array:
+		var d := _flat(_pos(_arg(a, 0)), _pos(_arg(a, 1)))
+		return [d * d])
+	_h("ActorGetHitPoints", func(a: Array) -> Array: return [_life(_arg(a, 0))[0]])
+	_h("ActorGetHitPointsMax", func(a: Array) -> Array: return [_life(_arg(a, 0))[1]])
+	_h("ActorGetHitPointsPercent", func(a: Array) -> Array:
+		var l := _life(_arg(a, 0))
+		return [l[0] / l[1] if l[1] > 0.0 else 0.0])
+	hydra.set_value("PowerActorGetHitPoints", hydra.get_value("ActorGetHitPoints"))
+	hydra.set_value("PowerActorGetHitPointsMax", hydra.get_value("ActorGetHitPointsMax"))
+	hydra.set_value("PowerActorGetHitPointsPercent", hydra.get_value("ActorGetHitPointsPercent"))
+	_h("PowerActorSetHitPointsPercent", func(a: Array) -> Array:
+		var p := _piece(_arg(a, 0))
+		if p == main.walker and p != null:
+			main.life = clampf(_num(a, 1), 0.0, 1.0) * float(main.life_max)
+		elif p != null:
+			p.set_meta("life", clampf(_num(a, 1), 0.0, 1.0) * float(main.call("_life_top", p)))
+		return [])
+	_h("ActorGetAttribute", func(a: Array) -> Array: return [_attribute(_arg(a, 0), int(_num(a, 1, -1.0)), _arg(a, 2))])
+	_h("PowerActorHeal", func(a: Array) -> Array:
+		if _num(a, 0, NO_ACTOR) == HERO:
+			main.call("heal_hero", _num(a, 1))
+		return [])
+	_h("PowerActorAddResource", func(a: Array) -> Array:
+		if _num(a, 0, NO_ACTOR) == HERO:
+			main.resource = minf(float(main.call("_resource_top")), float(main.resource) + _num(a, 1))
+		return [])
+	hydra.set_value("ActorAddResource", hydra.get_value("PowerActorAddResource"))
+	_h("PowerActorSpendResource", func(a: Array) -> Array:
+		if _num(a, 0, NO_ACTOR) == HERO:
+			main.resource = maxf(0.0, float(main.resource) - _num(a, 1))
+		return [])
+	_h("PowerDamageActor", func(a: Array) -> Array:  # (actor, amount): life lost as it is
+		var p := _piece(_arg(a, 0))
+		if p == main.walker and p != null:
+			main.call("drain_life", _num(a, 1))
+		elif _is_foe(p):
+			main.call("hurt_foe", p, _num(a, 1), true, "", true)
+		return [])
+	_h("ActorKill", func(a: Array) -> Array:
+		var p := _piece(_arg(a, 0))
+		if _is_foe(p):
+			main.call("hurt_foe", p, float(p.get_meta("life", main.call("_life_top", p))) + 1.0, true, "", true)
+		return [])
+	hydra.set_value("PowerActorKill", hydra.get_value("ActorKill"))
+	_h("ActorDelete", func(a: Array) -> Array:
+		proxies.erase(_num(a, 0, NO_ACTOR))
+		return [])
+	_h("PowerCreateProxyActorOnCursor", func(a: Array) -> Array:  # (actor name, cursor, seconds, flag)
+		var c := _cursor(_arg(a, 1))
+		if c.is_empty():
+			return [NO_ACTOR]
+		var id := next_actor
+		next_actor += 1.0
+		var life := _num(a, 2, 1.0)
+		proxies[id] = {"at": c["at"], "facing": c["facing"], "until": _now() + (life if life > 0.0 else 1.0)}
+		return [id])
+	_h("PowerTeleportActorToCursor", func(a: Array) -> Array:  # (actor, cursor, ...)
+		var c := _cursor(_arg(a, 1))
+		var p := _piece(_arg(a, 0))
+		if c.is_empty() or p == null:
+			return []
+		var to: Vector3 = c["at"]
+		if main.walk_map != null:
+			var spot: Vector3 = main.walk_map.centre_of(main.walk_map.nearest_walkable(to, 8))
+			if not is_nan(spot.x):
+				to = Vector3(spot.x, spot.y, to.z if is_nan(spot.z) else spot.z)
+		if p == main.walker:
+			main.call("_leap", to, 0.1)
+		else:
+			p.position = to
+		return [])
+
+
+## [life, its maximum] of an actor.
+func _life(id: Variant) -> Array:
+	var p := _piece(id)
+	if p == null:
+		return [0.0, 0.0]
+	if p == main.walker:
+		return [float(main.life), float(main.life_max)]
+	var top := float(main.call("_life_top", p))
+	return [float(p.get_meta("life", top)), top]
+
+
+func _attribute(id: Variant, attr: int, param: Variant) -> float:
+	match attr:
+		115:  # Hitpoints_Cur
+			return _life(id)[0]
+		150:  # Resource_Cur
+			return float(main.resource) if float(_num([id], 0, NO_ACTOR)) == HERO else 0.0
+		201:  # Attacks_Per_Second_Total
+			return float(main.call("attacks_per_second")) if float(_num([id], 0, NO_ACTOR)) == HERO else 1.0
+		ATTR_ITEM_POWER_PASSIVE:  # the item power's value: the worn power's (the running instance's)
+			var handle := int(_num([param], 0, -1.0))
+			for inst: Dictionary in passives.values():
+				if int(inst["handle"]) == handle:
+					return float(inst["value"])
+			return 0.0
+	return 0.0
+
+
+## Cursors: points with a facing (radians, as the pieces' rotation.z), made and moved by the script.
+func _hydra_cursors() -> void:
+	_h("PowerCreateCursor", func(_a: Array) -> Array:
+		if current.is_empty():
+			return [0.0]
+		var owner: float = current["owner"]
+		(current["cursors"] as Array).append({"at": _pos(owner), "facing": _facing(owner)})
+		return [float((current["cursors"] as Array).size())])
+	_h("PowerCursorDeleteLastCreated", func(_a: Array) -> Array: return [])  # numbers stay valid: kept
+	_h("PowerCursorSetToActor", func(a: Array) -> Array:
+		var c := _cursor(_arg(a, 0))
+		if not c.is_empty() and _valid(_arg(a, 1)):
+			c["at"] = _pos(_arg(a, 1))
+			c["facing"] = _facing(_arg(a, 1))
+		return [])
+	_h("PowerCursorSetToCastTarget", func(a: Array) -> Array:
+		var c := _cursor(_arg(a, 0))
+		if not c.is_empty():
+			var at := _cast_point()
+			var from := _owner_pos()
+			c["at"] = at
+			if _flat(at, from) > 0.01:
+				c["facing"] = atan2(at.y - from.y, at.x - from.x)
+		return [])
+	hydra.set_value("PowerCursorSetToProjectileCastTarget", hydra.get_value("PowerCursorSetToCastTarget"))
+	_h("PowerCursorSetToPowerSource", func(a: Array) -> Array:
+		var c := _cursor(_arg(a, 0))
+		if not c.is_empty():
+			c["at"] = _owner_pos()
+			c["facing"] = _facing(current["owner"])
+		return [])
+	_h("PowerCursorSetToContactOffset", func(a: Array) -> Array:  # ours: half a blow ahead of the owner
+		var c := _cursor(_arg(a, 0))
+		if not c.is_empty():
+			var f := _facing(current["owner"])
+			c["at"] = _owner_pos() + Vector3(cos(f), sin(f), 0.0) * MELEE_REACH * 0.5
+			c["facing"] = f
+		return [])
+	_h("PowerCursorSetToCursor", func(a: Array) -> Array:
+		var c := _cursor(_arg(a, 0))
+		var o := _cursor(_arg(a, 1))
+		if not c.is_empty() and not o.is_empty():
+			c["at"] = o["at"]
+			c["facing"] = o["facing"]
+		return [])
+	_h("PowerCursorSetToOpenLocationNearCursor", func(a: Array) -> Array:
+		var c := _cursor(_arg(a, 0))
+		var o := _cursor(_arg(a, 1))
+		if c.is_empty() or o.is_empty():
+			return [false]
+		c["at"] = o["at"]
+		c["facing"] = o["facing"]
+		return [true])
+	_h("PowerCursorOffset", func(a: Array) -> Array:
+		var c := _cursor(_arg(a, 0))
+		if not c.is_empty():
+			var f := float(c["facing"])
+			c["at"] = (c["at"] as Vector3) + Vector3(cos(f), sin(f), 0.0) * _num(a, 1)
+		return [])
+	_h("PowerCursorOffsetFromOwner", func(a: Array) -> Array:  # ours: `d` from the owner toward the cursor
+		var c := _cursor(_arg(a, 0))
+		if not c.is_empty():
+			var from := _owner_pos()
+			var d := Vector2((c["at"] as Vector3).x - from.x, (c["at"] as Vector3).y - from.y)
+			var f := _facing(current["owner"]) if d.length() < 0.01 else d.angle()
+			c["at"] = from + Vector3(cos(f), sin(f), 0.0) * _num(a, 1)
+		return [])
+	_h("PowerCursorOffsetVertically", func(_a: Array) -> Array: return [])
+	_h("PowerCursorSnapToGround", func(_a: Array) -> Array: return [])
+	_h("PowerCursorIsOnNavMesh", func(_a: Array) -> Array: return [true])
+	_h("PowerCursorRotate", func(a: Array) -> Array:
+		var c := _cursor(_arg(a, 0))
+		if not c.is_empty():
+			c["facing"] = float(c["facing"]) + deg_to_rad(_num(a, 1))
+		return [])
+	_h("PowerCursorRotateAbsolute", func(a: Array) -> Array:
+		var c := _cursor(_arg(a, 0))
+		if not c.is_empty():
+			c["facing"] = deg_to_rad(_num(a, 1))
+		return [])
+	_h("PowerCursorRotateTowardsActor", func(a: Array) -> Array:
+		var c := _cursor(_arg(a, 0))
+		var to := _pos(_arg(a, 1))
+		if not c.is_empty() and not is_nan(to.x) and _flat(to, c["at"]) > 0.01:
+			c["facing"] = atan2(to.y - (c["at"] as Vector3).y, to.x - (c["at"] as Vector3).x)
+		return [])
+	_h("PowerCursorRotateTowardsCursor", func(a: Array) -> Array:
+		var c := _cursor(_arg(a, 0))
+		var o := _cursor(_arg(a, 1))
+		if not c.is_empty() and not o.is_empty() and _flat(o["at"], c["at"]) > 0.01:
+			c["facing"] = atan2((o["at"] as Vector3).y - (c["at"] as Vector3).y, (o["at"] as Vector3).x - (c["at"] as Vector3).x)
+		return [])
+	_h("PowerCursorRotateAroundOwner", func(a: Array) -> Array:
+		_turn_round(_cursor(_arg(a, 0)), _owner_pos(), _num(a, 1))
+		return [])
+	_h("PowerCursorRotateAroundActor", func(a: Array) -> Array:
+		_turn_round(_cursor(_arg(a, 0)), _pos(_arg(a, 1)), _num(a, 2))
+		return [])
+	_h("PowerCursorRollToCursor", func(a: Array) -> Array:  # ours: it goes there, facing the way it went
+		var c := _cursor(_arg(a, 0))
+		var o := _cursor(_arg(a, 1))
+		if not c.is_empty() and not o.is_empty():
+			if _flat(o["at"], c["at"]) > 0.01:
+				c["facing"] = atan2((o["at"] as Vector3).y - (c["at"] as Vector3).y, (o["at"] as Vector3).x - (c["at"] as Vector3).x)
+			c["at"] = o["at"]
+		return [])
+	_h("PowerCursorDistanceBetweenCursors", func(a: Array) -> Array:
+		var c := _cursor(_arg(a, 0))
+		var o := _cursor(_arg(a, 1))
+		return [_flat(c["at"], o["at"]) if not c.is_empty() and not o.is_empty() else 0.0])
+	_h("PowerCursorDistanceSquaredBetweenCursors", func(a: Array) -> Array:
+		var c := _cursor(_arg(a, 0))
+		var o := _cursor(_arg(a, 1))
+		var d := _flat(c["at"], o["at"]) if not c.is_empty() and not o.is_empty() else 0.0
+		return [d * d])
+	_h("PowerCursorAngleToCursor", func(a: Array) -> Array:
+		var c := _cursor(_arg(a, 0))
+		var o := _cursor(_arg(a, 1))
+		if c.is_empty() or o.is_empty():
+			return [0.0]
+		return [rad_to_deg(atan2((o["at"] as Vector3).y - (c["at"] as Vector3).y, (o["at"] as Vector3).x - (c["at"] as Vector3).x))])
+	_h("PowerActorDistanceToCursor", func(a: Array) -> Array:
+		var c := _cursor(_arg(a, 1))
+		return [_flat(_pos(_arg(a, 0)), c["at"]) if not c.is_empty() else 0.0])
+	_h("PowerActorDistanceSquaredToCursor", func(a: Array) -> Array:
+		var c := _cursor(_arg(a, 1))
+		var d := _flat(_pos(_arg(a, 0)), c["at"]) if not c.is_empty() else 0.0
+		return [d * d])
+
+
+func _turn_round(c: Dictionary, centre: Vector3, degrees: float) -> void:
+	if c.is_empty() or is_nan(centre.x):
+		return
+	var d := Vector2((c["at"] as Vector3).x - centre.x, (c["at"] as Vector3).y - centre.y).rotated(deg_to_rad(degrees))
+	c["at"] = Vector3(centre.x + d.x, centre.y + d.y, (c["at"] as Vector3).z)
+	c["facing"] = float(c["facing"]) + deg_to_rad(degrees)
+
+
+## Target areas: the actors inside, taken when the area is made.
+func _hydra_areas() -> void:
+	_h("PowerCreateTargetAreaMelee", func(_a: Array) -> Array: return [_melee_area()])
+	_h("PowerCreateTargetAreaAOE", func(a: Array) -> Array: return [_round_area(_cast_point(), _num(a, 0))])
+	_h("PowerCreateTargetAreaAOEAroundActor", func(a: Array) -> Array: return [_round_area(_pos(_arg(a, 0)), _num(a, 1))])
+	_h("PowerCreateTargetAreaAOEAroundCursor", func(a: Array) -> Array:
+		var c := _cursor(_arg(a, 0))
+		return [_round_area(c["at"] if not c.is_empty() else Vector3(NAN, 0, 0), _num(a, 1))])
+	_h("PowerCreateTargetAreaPie", func(a: Array) -> Array:  # (radius, angle) toward the cast target
+		var from := _owner_pos()
+		var to := _cast_point()
+		var f := atan2(to.y - from.y, to.x - from.x) if _flat(to, from) > 0.01 else _facing(current.get("owner", HERO))
+		return [_pie_area(from, f, _num(a, 0), _num(a, 1))])
+	_h("PowerCreateTargetAreaPieAroundCursor", func(a: Array) -> Array:
+		var c := _cursor(_arg(a, 0))
+		if c.is_empty():
+			return [_area([])]
+		return [_pie_area(c["at"], float(c["facing"]), _num(a, 1), _num(a, 2))])
+	_h("PowerCreateTargetAreaCapsuleAroundCursors", func(a: Array) -> Array:
+		var c := _cursor(_arg(a, 0))
+		var o := _cursor(_arg(a, 1))
+		if c.is_empty() or o.is_empty():
+			return [_area([])]
+		return [_capsule_area(c["at"], o["at"], _num(a, 2))])
+	_h("PowerCreateTargetAreaCapsuleAroundActors", func(a: Array) -> Array:
+		if not _valid(_arg(a, 0)) or not _valid(_arg(a, 1)):
+			return [_area([])]
+		return [_capsule_area(_pos(_arg(a, 0)), _pos(_arg(a, 1)), _num(a, 2))])
+	_h("PowerCreateTargetAreaBoxAroundCursor", func(a: Array) -> Array:  # (cursor, length, width) along its facing
+		var c := _cursor(_arg(a, 0))
+		if c.is_empty():
+			return [_area([])]
+		var at: Vector3 = c["at"]
+		var dir := Vector2(cos(float(c["facing"])), sin(float(c["facing"])))
+		var length := _num(a, 1)
+		var width := _num(a, 2, length)
+		return [_area(_gather(current, func(p: Node3D, size: float) -> bool:
+			var d := Vector2(p.position.x - at.x, p.position.y - at.y)
+			var along := d.dot(dir)
+			return along >= -size and along <= length + size and absf(d.cross(dir)) <= width / 2.0 + size))])
+	_h("PowerTargetAreaDeleteLastCreated", func(_a: Array) -> Array: return [])
+	for flag: String in ["PowerTargetAreaSetIgnoreLOS", "PowerTargetAreaSetUseMeleeSnapshot", "PowerTargetAreaSetUseProjectileLOS"]:
+		_h(flag, func(_a: Array) -> Array: return [])
+	_h("PowerGetTargets", func(a: Array) -> Array: return [_list(_area_ids(_arg(a, 0)))])
+	_h("PowerGetTargetsSortedByDistance", func(a: Array) -> Array:
+		var ids := _area_ids(_arg(a, 0))
+		var from := _owner_pos()
+		ids.sort_custom(func(x: float, y: float) -> bool: return _flat(_pos(x), from) < _flat(_pos(y), from))
+		return [_list(ids)])
+
+
+## Payloads: a blow's damage and what it does besides.
+func _hydra_payloads() -> void:
+	_h("PowerCreatePayloadNew", func(a: Array) -> Array:  # (damage mode, scalar, flag)
+		if current.is_empty():
+			return [0.0]
+		(current["payloads"] as Array).append({"mode": _num(a, 0, PDM_MELEE), "scalar": _num(a, 1), "kind": "",
+				"extra": [], "cc": []})
+		return [float((current["payloads"] as Array).size())])
+	_h("PowerPayloadDeleteLastCreated", func(_a: Array) -> Array: return [])
+	_h("PowerPayloadConvertToDamageType", func(a: Array) -> Array:
+		var p := _payload(_arg(a, 0))
+		if not p.is_empty():
+			p["kind"] = _kind(_arg(a, 1))
+		return [])
+	_h("PowerPayloadAddDamage", func(a: Array) -> Array:  # (payload, damage type, scalar, ...)
+		var p := _payload(_arg(a, 0))
+		if not p.is_empty():
+			(p["extra"] as Array).append([_kind(_arg(a, 1)), _num(a, 2)])
+		return [])
+	# controls: [kind, seconds, amount, chance]
+	_h("PowerPayloadAddStun", func(a: Array) -> Array:  # (payload, chance, seconds)
+		var p := _payload(_arg(a, 0))
+		if not p.is_empty():
+			(p["cc"] as Array).append(["stun", _num(a, 2), 0.0, _num(a, 1, 1.0)])
+		return [])
+	_h("PowerPayloadAddFreeze", func(a: Array) -> Array:  # (payload, seconds)
+		var p := _payload(_arg(a, 0))
+		if not p.is_empty():
+			(p["cc"] as Array).append(["stun", _num(a, 1), 0.0, 1.0])
+		return [])
+	_h("PowerPayloadAddSlow", func(a: Array) -> Array:  # (payload, magnitude, seconds)
+		var p := _payload(_arg(a, 0))
+		if not p.is_empty():
+			(p["cc"] as Array).append(["slow", _num(a, 2, 1.0), _num(a, 1), 1.0])
+		return [])
+	hydra.set_value("PowerPayloadAddChill", hydra.get_value("PowerPayloadAddSlow"))
+	_h("PowerPayloadAddFear", func(a: Array) -> Array:  # (payload, seconds, ...)
+		var p := _payload(_arg(a, 0))
+		if not p.is_empty():
+			(p["cc"] as Array).append(["fear", _num(a, 1), 0.0, 1.0])
+		return [])
+	_h("PowerPayloadSetKnockback", func(a: Array) -> Array:  # (payload, magnitude, ...)
+		var p := _payload(_arg(a, 0))
+		if not p.is_empty() and _num(a, 1) > 0.0:
+			(p["cc"] as Array).append(["knockback", 0.0, _num(a, 1), 1.0])
+		return [])
+	for flag: String in ["PowerPayloadSetKnockbackStyle", "PowerPayloadSetKnockbackFromPlacePositionFromCursorPosition",
+			"PowerPayloadSetKnockbackDirectionFromCursorFacing", "PowerPayloadSetProcScalar", "PowerPayloadSetAlwaysHits",
+			"PowerPayloadSetCanCrit", "PowerPayloadSetAdditionalCritChance", "PowerPayloadDisableHitEffects",
+			"PowerPayloadSetTriggersHitProcs"]:
+		_h(flag, func(_a: Array) -> Array: return [])
+	_h("PowerPayloadApplyToTarget", func(a: Array) -> Array:
+		_deliver(_payload(_arg(a, 0)), _arg(a, 1))
+		return [])
+	_h("PowerPayloadApplyToTargets", func(a: Array) -> Array:
+		var p := _payload(_arg(a, 0))
+		var targets: Variant = _arg(a, 1)
+		var ids: Array = []
+		if targets is Lua.LuaTable:
+			for i in range(1, (targets as Lua.LuaTable).border() + 1):
+				ids.append((targets as Lua.LuaTable).get_value(i))
+		else:
+			ids = _area_ids(targets)
+		for id: Variant in ids:
+			_deliver(p, id)
+		return [])
+
+
+## A buff index from a script argument (a number, else the instance's newest).
+func _index(x: Variant) -> int:
+	return int(_num([x], 0, float(int(current.get("made", 1)) - 1)))
+
+
+## Buffs: made by the instance, filled, put on actors.
+func _hydra_buffs() -> void:
+	_h("PowerCreateBuff", func(a: Array) -> Array:  # (n, flag, seconds) or (flag, seconds)
+		if current.is_empty():
+			return [0.0]
+		var n := int(current["made"])
+		var seconds := 0.0
+		if _arg(a, 0) is bool:
+			seconds = _num(a, 1)
+		else:
+			n = int(_num(a, 0))
+			seconds = _num(a, 2)
+		current["made"] = maxi(int(current["made"]), n + 1)
+		(current["templates"] as Dictionary).erase(n)
+		_template(current, n)["seconds"] = seconds
+		return [float(n)])
+	_h("PowerBuffSetStackType", func(a: Array) -> Array:  # (n, rule, max)
+		var t := _template(current, _index(_arg(a, 0)))
+		t["rule"] = int(_num(a, 1))
+		t["max"] = maxi(int(_num(a, 2, 1.0)), 1)
+		return [])
+	_h("PowerBuffSetDuration", func(a: Array) -> Array:  # (n, seconds) on the template, (n, actor, seconds) live
+		if a.size() >= 3:
+			for r: Dictionary in _records(String(current.get("power", "")), _index(_arg(a, 0)), _num(a, 1, NO_ACTOR)):
+				r["until"] = _now() + _num(a, 2) if _num(a, 2) > 0.0 else INF
+		else:
+			_template(current, _index(_arg(a, 0)))["seconds"] = _num(a, 1)
+		return [])
+	_h("PowerBuffGetDuration", func(a: Array) -> Array:  # (n, actor): seconds left
+		for r: Dictionary in _records(String(current.get("power", "")), _index(_arg(a, 0)), _num(a, 1, HERO)):
+			return [maxf(0.0, float(r["until"]) - _now()) if float(r["until"]) < INF else 0.0]
+		return [float(_template(current, _index(_arg(a, 0)))["seconds"])])
+	_h("PowerBuffRefreshDuration", func(a: Array) -> Array:  # (n, actor)
+		var t := _template(current, _index(_arg(a, 0)))
+		for r: Dictionary in _records(String(current.get("power", "")), _index(_arg(a, 0)), _num(a, 1, HERO)):
+			r["until"] = _now() + float(t["seconds"]) if float(t["seconds"]) > 0.0 else INF
+		return [])
+	_h("PowerBuffAddAttributeModifier", func(a: Array) -> Array:  # (n, attribute, value) or (n, attribute, param, value)
+		var t := _template(current, _index(_arg(a, 0)))
+		var param := -1
+		var value := _num(a, 2)
+		if a.size() >= 4:
+			param = int(_num(a, 2, -1.0))
+			value = _num(a, 3)
+		(t["attrs"] as Array).append([int(_num(a, 1)), param, value])
+		return [])
+	for cc: Array in [["PowerBuffAddStun", "stun"], ["PowerBuffAddFreeze", "stun"], ["PowerBuffAddFear", "fear"],
+			["PowerBuffAddImmobilize", "immobilize"], ["PowerBuffAddCharm", "stun"], ["PowerBuffAddTaunt", "stun"],
+			["PowerBuffAddBlind", "stun"]]:  # ours: charm, taunt and blind hold the foe, as a stun
+		var kind := String(cc[1])
+		_h(String(cc[0]), func(a: Array) -> Array:
+			(_template(current, _index(_arg(a, 0)))["cc"] as Array).append([kind, 0.0])
+			return [])
+	_h("PowerBuffAddSlow", func(a: Array) -> Array:  # (n, magnitude, flag)
+		(_template(current, _index(_arg(a, 0)))["cc"] as Array).append(["slow", _num(a, 1)])
+		return [])
+	hydra.set_value("PowerBuffAddChill", hydra.get_value("PowerBuffAddSlow"))
+	_h("PowerBuffAddCCImmunity", func(_a: Array) -> Array: return [])
+	_h("PowerBuffSetDOTDPS", func(a: Array) -> Array:  # (n, damage type, per second, ...)
+		(_template(current, _index(_arg(a, 0)))["dot"] as Array).append([_kind(_arg(a, 1)), _num(a, 2)])
+		return [])
+	_h("PowerBuffSetRemoveOnRespec", func(a: Array) -> Array:
+		_template(current, _index(_arg(a, 0)))["respec"] = _truth(a, 1)
+		return [])
+	_h("PowerBuffSetRemoveOnPassiveApplication", func(a: Array) -> Array:
+		_template(current, _index(_arg(a, 0)))["passive_app"] = _truth(a, 1)
+		return [])
+	_h("PowerBuffEnablePersistAfterDeath", func(a: Array) -> Array:
+		_template(current, _index(_arg(a, 0)))["persist"] = _truth(a, 1) if a.size() > 1 else true
+		return [])
+	_h("PowerBuffSetSaveCooldown", func(_a: Array) -> Array: return [])
+	_h("PowerBuffSetAsAura", func(_a: Array) -> Array: return [])
+	_h("PowerBuffSetUINumber", func(a: Array) -> Array:  # (actor, power, n, number)
+		var ui: Dictionary = _template(current, int(_num(a, 2)))["ui"]
+		ui[_power_ref(_arg(a, 1))] = _num(a, 3)
+		return [])
+	_h("PowerBuffGetUINumber", func(a: Array) -> Array:  # (actor, power, n)
+		var ui: Dictionary = _template(current, int(_num(a, 2)))["ui"]
+		return [float(ui.get(_power_ref(_arg(a, 1)), 0.0))])
+	_h("PowerBuffApplyToTarget", func(a: Array) -> Array:  # (n, actor)
+		if not current.is_empty():
+			_apply_buff(current, _index(_arg(a, 0)), _num(a, 1, NO_ACTOR))
+		return [])
+	_h("PowerBuffApplyToTargets", func(a: Array) -> Array:  # (n, target area)
+		if not current.is_empty():
+			for id: float in _area_ids(_arg(a, 1)):
+				_apply_buff(current, _index(_arg(a, 0)), id)
+		return [])
+	_h("PowerBuffIsOnActor", func(a: Array) -> Array:  # (power, n, actor)
+		return [not _records(_power_ref(_arg(a, 0)), int(_num(a, 1, -1.0)), _num(a, 2, NO_ACTOR)).is_empty()])
+	_h("PowerBuffIsOnActorFromActor", func(a: Array) -> Array:  # (power, n, actor, from)
+		var from := _num(a, 3, NO_ACTOR)
+		return [_records(_power_ref(_arg(a, 0)), int(_num(a, 1, -1.0)), _num(a, 2, NO_ACTOR)).any(
+				func(r: Dictionary) -> bool: return float(r["source"]) == from)])
+	_h("PowerBuffGetNumStacks", func(a: Array) -> Array:  # (n, actor)
+		return [float(_records(String(current.get("power", "")), _index(_arg(a, 0)), _num(a, 1, HERO)).size())])
+	_h("PowerBuffRemove", func(a: Array) -> Array:  # (n, actor)
+		for r: Dictionary in _records(String(current.get("power", "")), _index(_arg(a, 0)), _num(a, 1, HERO)):
+			_remove_record(r, 0, true)
+		return [])
+	hydra.set_value("PowerBuffRemoveDuringCallback", func(_a: Array) -> Array: return [])
+	_h("PowerRemoveBuffs", func(a: Array) -> Array:  # (actor, power[, n])
+		for r: Dictionary in _records(_power_ref(_arg(a, 1)), int(_num(a, 2, -1.0)) if a.size() > 2 else -1, _num(a, 0, HERO)):
+			_remove_record(r, 0, true)
+		return [])
+	_h("PowerBuffInternalCooldownSet", func(a: Array) -> Array:  # (n, seconds)
+		_template(current, _index(_arg(a, 0)))["icd"] = _num(a, 1)
+		return [])
+	_h("PowerBuffInternalCooldownIsReady", func(a: Array) -> Array:  # (n, actor)
+		for r: Dictionary in _records(String(current.get("power", "")), _index(_arg(a, 0)), _num(a, 1, HERO)):
+			return [_now() >= float(r["icd_until"])]
+		return [true])
+	_h("PowerBuffInternalCooldownTrigger", func(a: Array) -> Array:  # (n, actor)
+		var t := _template(current, _index(_arg(a, 0)))
+		for r: Dictionary in _records(String(current.get("power", "")), _index(_arg(a, 0)), _num(a, 1, HERO)):
+			r["icd_until"] = _now() + float(t["icd"])
+		return [])
+	_h("PowerSendMessageToBuff", func(a: Array) -> Array:  # (power, n, value, ...): its OnMessageEffect
+		for key: String in live.keys():
+			for r: Dictionary in (live.get(key, []) as Array).duplicate():
+				if String(r["inst"]["power"]) == _power_ref(_arg(a, 0)) and int(r["n"]) == int(_num(a, 1)):
+					_buff_event(r, "OnMessageEffect", [float(r["holder"]), _arg(a, 2), _arg(a, 3), _arg(a, 4)])
+		return [])
+	# the blow a damage event is about (dealing / dealt)
+	_h("PowerBuffAppliedDamageModifyByPercent", func(a: Array) -> Array:
+		if not applied.is_empty():
+			applied["factor"] = float(applied["factor"]) * (1.0 + _num(a, 0))
+		return [])
+	_h("PowerBuffAppliedDamageGetTotal", func(_a: Array) -> Array: return [float(applied.get("amount", 0.0))])
+	_h("PowerBuffAppliedDamageIsCrit", func(_a: Array) -> Array: return [bool(applied.get("crit", false))])
+	_h("PowerBuffAppliedDamageIsThorns", func(_a: Array) -> Array: return [String(applied.get("kind", "")) == "thorns"])
+	_h("PowerBuffAppliedDamageIsDOT", func(_a: Array) -> Array:
+		return [String(applied.get("kind", "")) == "bleed" or bool(main.get("blow_over_time"))])
+	_h("PowerBuffAppliedDamageIsMelee", func(_a: Array) -> Array: return [true])
+	_h("PowerBuffAppliedDamageGetPower", func(_a: Array) -> Array:
+		var power := String(applied.get("power", ""))
+		return [float(_file(power)["handle"]) if not power.is_empty() else -1.0])
+	_h("PowerBuffAppliedDamageGetPowerID", func(_a: Array) -> Array: return [0.0])
+	_h("PowerBuffAppliedDamageGetAttackSpeed", func(_a: Array) -> Array: return [float(main.call("attacks_per_second"))])
+	_h("PowerBuffAppliedDamageGetDamageTypeAmount", func(a: Array) -> Array:
+		var kind := String(applied.get("kind", ""))
+		return [float(applied.get("amount", 0.0)) if _kind(_arg(a, 0)) == (kind if not kind.is_empty() else "physical") else 0.0])
+	_h("PowerBuffAppliedDamageWasBlocked", func(_a: Array) -> Array: return [false])  # the engine has no block
+	_h("PowerBuffAppliedDamageGetProcCoefficient", func(_a: Array) -> Array: return [1.0])
+	_h("PowerBuffAppliedDamageDoRollAgainstProcCoefficient", func(a: Array) -> Array: return [randf() < _num(a, 0, 1.0)])
+
+
+## PowerBuffEnable<Event>(n[, flag]) (PeriodicEffect: (n, seconds, flag)) for the events the engine sends.
+func _hydra_buff_events() -> void:
+	for ev: String in SENT_EVENTS:
+		var event := ev
+		_h("PowerBuffEnable" + event, func(a: Array) -> Array:
+			var events: Dictionary = _template(current, _index(_arg(a, 0)))["events"]
+			if event == "PeriodicEffect":
+				events[event] = [_truth(a, 2), _num(a, 1, 1.0)]
+			else:
+				events[event] = [_truth(a, 1), 0.0]
+			return [])
+
+
+## Looks and sounds the scripts play: not ours yet (the engine's cast and contact effects play
+## instead, main.gd effect_groups); they do nothing and the power still runs.
+func _hydra_looks() -> void:
+	for name: String in ["ActorPlayEffectGroup", "ActorPlayEffectGroupActorToActor", "ActorPlayEffectGroupRopeActorToActor",
+			"ActorPlayResourceGainedEffectGroup", "PowerBuffAddLookSwitch", "PowerPlayRopeActorToActor",
+			"PowerPlayExplosionOnActor", "PowerPlayExplosionOnCursor", "ActorRemoveComplexEffect",
+			"PowerTriggerOnAttackCallbacks"]:
+		_h(name, func(_a: Array) -> Array: return [])
+	_h("PowerActorDoesNotHaveHeadHardpoint", func(_a: Array) -> Array: return [false])
+
+
+## The Hydra constants the power chunks and the shared library read (D3_opis data/script_constants.tsv:
+## the engine's script constant table; attributes by their Switch ids).
+const CONSTANTS := {
+	"ACDID_INVALID": -1, "ACTORGIZMO_CHEST": 1, "ACTORGIZMO_HEALING_WELL": 9,
+	"ACTORGIZMO_POOL_OF_REFLECTION": 79, "ACTORGIZMO_POWERUP": 10, "ACTORID_INVALID": -1, "ACT_INVALID": -1,
+	"AIBEHAVIOR_TYPE_NORMAL": 0, "AIBEHAVIOR_TYPE_STATIONARY": 5, "AISTATE_TYPE_AGGRESSIVE": 2,
+	"AISTATE_TYPE_CUSTOM_A": 4, "AISTATE_TYPE_CUSTOM_B": 5, "AISTATE_TYPE_IDLE": 0, "AISTATE_TYPE_SETUP": 7,
+	"ATTRIBUTE_ACTOR_FORWARDS_BUFFS": 1305, "ATTRIBUTE_AI_COOLDOWN_REDUCTION_PERCENT": 207,
+	"ATTRIBUTE_AI_IN_SPECIAL_STATE": 729, "ATTRIBUTE_AI_USED_SPAWN_ANIM": 730,
+	"ATTRIBUTE_ALLOW_2H_AND_SHIELD": 1307, "ATTRIBUTE_ALPHA_ATTACHMENTS": 436,
+	"ATTRIBUTE_AMPLIFYDAMAGE_PERCENT": 374, "ATTRIBUTE_AMPLIFYDAMAGE_SKILL_PERCENT": 373,
+	"ATTRIBUTE_AMPLIFYDAMAGE_TYPE_PERCENT": 372, "ATTRIBUTE_ARMOR": 31, "ATTRIBUTE_ARMOR_BONUS_PERCENT": 32,
+	"ATTRIBUTE_ARMOR_TOTAL": 38, "ATTRIBUTE_ATTACKSPEED_REDUCTION_IMMUNE": 328,
+	"ATTRIBUTE_ATTACKS_PER_SECOND": 199, "ATTRIBUTE_ATTACKS_PER_SECOND_BONUS": 200,
+	"ATTRIBUTE_ATTACKS_PER_SECOND_ITEM_MAINHAND": 533, "ATTRIBUTE_ATTACKS_PER_SECOND_ITEM_OFFHAND": 534,
+	"ATTRIBUTE_ATTACKS_PER_SECOND_PERCENT": 203, "ATTRIBUTE_ATTACKS_PER_SECOND_PERCENT_REDUCTION": 205,
+	"ATTRIBUTE_ATTACKS_PER_SECOND_PERCENT_UNCAPPED": 204, "ATTRIBUTE_ATTACKS_PER_SECOND_TOTAL": 201,
+	"ATTRIBUTE_ATTACK_COOLDOWN_MIN": 439, "ATTRIBUTE_BLEEDING": 305, "ATTRIBUTE_BLIND": 324,
+	"ATTRIBUTE_BLIND_IMMUNE": 707, "ATTRIBUTE_BLOCK_AMOUNT": 268, "ATTRIBUTE_BLOCK_AMOUNT_BONUS_PERCENT": 269,
+	"ATTRIBUTE_BLOCK_AMOUNT_ITEM_DELTA": 273, "ATTRIBUTE_BLOCK_AMOUNT_ITEM_MIN": 272,
+	"ATTRIBUTE_BLOCK_CHANCE": 261, "ATTRIBUTE_BLOCK_CHANCE_CAPPED_TOTAL": 267,
+	"ATTRIBUTE_BLOCK_CHANCE_ITEM_TOTAL": 265, "ATTRIBUTE_BLOCK_CHANCE_UNCAPPPED_BONUS": 266,
+	"ATTRIBUTE_BONUS_CHANCE_TO_BE_CRIT_HIT": 1332, "ATTRIBUTE_BONUS_CHANCE_TO_BE_CRIT_HIT_BY_ACTOR": 1333,
+	"ATTRIBUTE_BONUS_HEALING_RECEIVED_PERCENT": 74, "ATTRIBUTE_BURROWED": 798,
+	"ATTRIBUTE_CANNOT_BE_ADDED_TO_AI_TARGET_LIST": 704, "ATTRIBUTE_CANNOT_DIE_DURING": 1134,
+	"ATTRIBUTE_CANNOT_DODGE": 280, "ATTRIBUTE_CANT_START_DISPLAYED_POWERS": 671,
+	"ATTRIBUTE_CASTING_SPEED_BONUS": 189, "ATTRIBUTE_CASTING_SPEED_PERCENT": 806, "ATTRIBUTE_CHARMED": 1294,
+	"ATTRIBUTE_CHARM_IMMUNE": 706, "ATTRIBUTE_CHILLED": 307, "ATTRIBUTE_COSMETIC_PET_ACTOR": 1427,
+	"ATTRIBUTE_CRIT_DAMAGE_PERCENT": 253, "ATTRIBUTE_CRIT_PERCENT_BASE": 247,
+	"ATTRIBUTE_CRIT_PERCENT_BONUS_CAPPED": 248, "ATTRIBUTE_CRIT_PERCENT_BONUS_UNCAPPED": 249,
+	"ATTRIBUTE_CROWD_CONTROL_REDUCTION": 702, "ATTRIBUTE_CROWD_CONTROL_RESISTANCE": 1291,
+	"ATTRIBUTE_CUSTOM_TARGET_WEIGHT": 458, "ATTRIBUTE_DAMAGE_ABSORB_PERCENT": 257,
+	"ATTRIBUTE_DAMAGE_BONUS_FROM_NEPHALEM_GLORY": 1381, "ATTRIBUTE_DAMAGE_CAP_PERCENT": 681,
+	"ATTRIBUTE_DAMAGE_DEALT_PERCENT_BONUS": 244, "ATTRIBUTE_DAMAGE_DELTA_TOTAL": 213,
+	"ATTRIBUTE_DAMAGE_DONE_REDUCTION_PERCENT": 1060, "ATTRIBUTE_DAMAGE_MIN_TOTAL": 216,
+	"ATTRIBUTE_DAMAGE_PERCENT_ALL_FROM_SKILLS": 221, "ATTRIBUTE_DAMAGE_PERCENT_BONUS_VS_ELITES": 1129,
+	"ATTRIBUTE_DAMAGE_PERCENT_REDUCTION_FROM_ELITES": 1126,
+	"ATTRIBUTE_DAMAGE_PERCENT_REDUCTION_FROM_MELEE": 1124,
+	"ATTRIBUTE_DAMAGE_PERCENT_REDUCTION_FROM_RANGED": 1123,
+	"ATTRIBUTE_DAMAGE_PERCENT_REDUCTION_FROM_TYPE": 1127, "ATTRIBUTE_DAMAGE_TYPE_COST_REDUCTION_PERCENT": 736,
+	"ATTRIBUTE_DAMAGE_TYPE_OVERRIDE": 561, "ATTRIBUTE_DEXTERITY": 11, "ATTRIBUTE_DEXTERITY_BONUS": 19,
+	"ATTRIBUTE_DEXTERITY_BONUS_PERCENT": 23, "ATTRIBUTE_DEXTERITY_TOTAL": 15, "ATTRIBUTE_DISABLED": 851,
+	"ATTRIBUTE_DODGE_CHANCE_BONUS": 275, "ATTRIBUTE_DOES_NO_DAMAGE": 659,
+	"ATTRIBUTE_DONT_UPDATE_CAMERA_WHILE_ATTACHED": 1361, "ATTRIBUTE_DROPS_NO_LOOT": 476,
+	"ATTRIBUTE_DUELING": 1296, "ATTRIBUTE_ELEMENTAL_EFFECT_AMPLITUDE_BONUS": 1347,
+	"ATTRIBUTE_ELEMENTAL_EFFECT_DURATION_BONUS": 1348, "ATTRIBUTE_ELEMENTAL_EFFECT_PROC_CHANCE_BONUS": 1349,
+	"ATTRIBUTE_ELITE_ENGAGED": 1283, "ATTRIBUTE_ENRAGED": 325, "ATTRIBUTE_EXPERIENCE_BONUS_NO_PENALTY": 81,
+	"ATTRIBUTE_EXPERIENCE_BONUS_PCT": 78, "ATTRIBUTE_EXPERIENCE_BONUS_PCT_HANDICAP": 79,
+	"ATTRIBUTE_EXPERIENCE_BONUS_PCT_SUPER_SCALAR": 1326, "ATTRIBUTE_FEARED": 555, "ATTRIBUTE_FEAR_IMMUNE": 556,
+	"ATTRIBUTE_FORCED_MOVE": 1396, "ATTRIBUTE_FORCE_NO_DEATH_ANIMATION": 857,
+	"ATTRIBUTE_FRAILTY_HEALTH_THRESHOLD": 748, "ATTRIBUTE_FREEZE_IMMUNE": 309, "ATTRIBUTE_FREE_CAST": 744,
+	"ATTRIBUTE_FREE_CAST_ALL": 745, "ATTRIBUTE_FROZEN": 663, "ATTRIBUTE_GETHIT_IMMUNE": 327,
+	"ATTRIBUTE_GHOSTED": 1214, "ATTRIBUTE_GIZMOS_IGNORE_CANT_START_DISPLAYED_POWERS": 672, "ATTRIBUTE_GOLD": 49,
+	"ATTRIBUTE_GOLD_FIND": 50, "ATTRIBUTE_GOLD_FIND_UNCAPPED": 51, "ATTRIBUTE_GOLD_PICKUP_RADIUS": 1071,
+	"ATTRIBUTE_GRANTS_NO_XP": 477, "ATTRIBUTE_HAS_DROPPED_SPECIAL_LOOT": 1301,
+	"ATTRIBUTE_HAS_INFINITE_SHRINE_BUFFS": 1358, "ATTRIBUTE_HEALING_SUPPRESSED": 139,
+	"ATTRIBUTE_HEALING_WELL_RESTORES_RESOURCE": 76, "ATTRIBUTE_HEALTH_COST_DISCOUNT": 746,
+	"ATTRIBUTE_HEALTH_GLOBE_BONUS_CHANCE": 82, "ATTRIBUTE_HEALTH_GLOBE_BONUS_HEALTH": 86,
+	"ATTRIBUTE_HEALTH_POTION_AFFECTS_ALLIES_PERCENT": 743, "ATTRIBUTE_HIDDEN": 434,
+	"ATTRIBUTE_HITPOINTS_CUR": 115, "ATTRIBUTE_HITPOINTS_FROZEN": 138,
+	"ATTRIBUTE_HITPOINTS_MAX_PERCENT_BONUS": 134, "ATTRIBUTE_HITPOINTS_MAX_PERCENT_BONUS_ITEM": 135,
+	"ATTRIBUTE_HITPOINTS_MAX_PERCENT_BONUS_MULTIPLICATIVE": 136, "ATTRIBUTE_HITPOINTS_MAX_TOTAL": 124,
+	"ATTRIBUTE_HITPOINTS_ON_HIT": 347, "ATTRIBUTE_HITPOINTS_ON_KILL": 348,
+	"ATTRIBUTE_HITPOINTS_ON_KILL_REDUCTION_PERCENT": 349, "ATTRIBUTE_HITPOINTS_ON_KILL_TOTAL": 350,
+	"ATTRIBUTE_HITPOINTS_REGEN_BONUS_PERCENT": 129, "ATTRIBUTE_HITPOINTS_REGEN_PER_SECOND": 126,
+	"ATTRIBUTE_HITPOINTS_REGEN_PER_SECOND_BONUS": 127,
+	"ATTRIBUTE_HITPOINTS_REGEN_PER_SECOND_BONUS_FROM_SKILLS": 128,
+	"ATTRIBUTE_HITPOINTS_REGEN_PER_SECOND_SUBTOTAL": 130, "ATTRIBUTE_HITPOINTS_REGEN_REDUCTION_PERCENT": 131,
+	"ATTRIBUTE_HIT_PERCENT": 192, "ATTRIBUTE_HUNTER": 1407, "ATTRIBUTE_IGNORE_LURE": 1281,
+	"ATTRIBUTE_ILLUSION": 1378, "ATTRIBUTE_IMMOBOLIZED": 295, "ATTRIBUTE_IMMUNE_TO_KNOCKBACK": 296,
+	"ATTRIBUTE_IMMUNITY": 293, "ATTRIBUTE_INTELLIGENCE": 12, "ATTRIBUTE_INTELLIGENCE_BONUS": 20,
+	"ATTRIBUTE_INTELLIGENCE_BONUS_PERCENT": 24, "ATTRIBUTE_INTELLIGENCE_TOTAL": 16,
+	"ATTRIBUTE_INVULNERABLE": 105, "ATTRIBUTE_IN_COMBAT": 546, "ATTRIBUTE_IN_TIERED_LOOT_RUN_LEVEL": 1394,
+	"ATTRIBUTE_IS_LURE_ENABLED": 1280, "ATTRIBUTE_IS_ROOTED": 684, "ATTRIBUTE_IS_VENDOR_BOUGHT": 402,
+	"ATTRIBUTE_ITEM_POWER_PASSIVE": 1288, "ATTRIBUTE_LEVEL": 57, "ATTRIBUTE_LEVEL_CAP": 58,
+	"ATTRIBUTE_MAGIC_FIND_UNCAPPED": 61, "ATTRIBUTE_MAIN_HAND_WEAPON_HIDDEN": 1105,
+	"ATTRIBUTE_MANA_GAINED_FROM_GLOBES_PERCENT": 91, "ATTRIBUTE_MAX_TURN_ACCEL_SCALAR": 1090,
+	"ATTRIBUTE_MAX_TURN_DECCEL_SCALAR": 1091, "ATTRIBUTE_MONSTER_PLAY_GETHIT_BONUS": 760,
+	"ATTRIBUTE_MOVEMENT_BONUS_RUN_SPEED": 186, "ATTRIBUTE_MOVEMENT_SCALAR": 171,
+	"ATTRIBUTE_MOVEMENT_SCALAR_CAP": 187, "ATTRIBUTE_MOVEMENT_SCALAR_REDUCTION_PERCENT": 750,
+	"ATTRIBUTE_MOVEMENT_SCALAR_TOTAL": 185, "ATTRIBUTE_MOVEMENT_SCALAR_UNCAPPED_BONUS": 184,
+	"ATTRIBUTE_MULTIPLICATIVE_DAMAGE_PERCENT_BONUS": 1442,
+	"ATTRIBUTE_MULTIPLICATIVE_DAMAGE_PERCENT_BONUS_AGAINST_CC_TARGET": 1447,
+	"ATTRIBUTE_MULTIPLICATIVE_DAMAGE_PERCENT_BONUS_AGAINST_SLOWED_TARGET": 1448,
+	"ATTRIBUTE_MULTIPLICATIVE_DAMAGE_PERCENT_BONUS_FOR_SKILL": 1443,
+	"ATTRIBUTE_MULTIPLICATIVE_DAMAGE_PERCENT_BONUS_NO_PETS": 1446,
+	"ATTRIBUTE_NECROMANCER_CORPSE_FREE_CASTING": 1456, "ATTRIBUTE_NECROMANCER_CURSED": 1459,
+	"ATTRIBUTE_NEGATIVE_HEALTH_GLOBE_SPAWN_CHANCE": 1356, "ATTRIBUTE_NEVER_DEACTIVATES": 1254,
+	"ATTRIBUTE_NO_DAMAGE": 112, "ATTRIBUTE_NO_HEALTH_DROP": 1092, "ATTRIBUTE_OFF_HAND_WEAPON_HIDDEN": 1106,
+	"ATTRIBUTE_ON_FIRST_HIT_THORNS_PERCENT": 339, "ATTRIBUTE_OVERRIDE_ATTACHED_ANIM": 1357,
+	"ATTRIBUTE_PET_TYPE": 475, "ATTRIBUTE_PIERCE_CHARGE": 1386, "ATTRIBUTE_PLATINUM_CAP_REMAINING": 1428,
+	"ATTRIBUTE_PLAYER_ALL_ITEMS_INDESTRUCTIBLE": 1211, "ATTRIBUTE_PLAYER_WEAPONCLASS_ANIM_OVERRIDE": 858,
+	"ATTRIBUTE_POWERUP_GLOBE_BONUS_CHANCE": 84, "ATTRIBUTE_POWER_BONUS_ATTACK_RADIUS": 1336,
+	"ATTRIBUTE_POWER_BUFF_0_VISUAL_EFFECT": 808, "ATTRIBUTE_POWER_CHANNEL_COST_OVERRIDE": 1341,
+	"ATTRIBUTE_POWER_COOLDOWN": 357, "ATTRIBUTE_POWER_COOLDOWN_REDUCTION": 1195,
+	"ATTRIBUTE_POWER_COOLDOWN_REDUCTION_ALL": 1196, "ATTRIBUTE_POWER_COOLDOWN_REDUCTION_PERCENT": 209,
+	"ATTRIBUTE_POWER_COOLDOWN_REDUCTION_PERCENT_ALL": 210,
+	"ATTRIBUTE_POWER_COOLDOWN_REDUCTION_PERCENT_ALL_CAPPED": 211, "ATTRIBUTE_POWER_DAMAGE_PERCENT_BONUS": 1191,
+	"ATTRIBUTE_POWER_DISABLED": 1065, "ATTRIBUTE_POWER_DURATION_INCREASE": 1197,
+	"ATTRIBUTE_POWER_IMMOBILIZED": 297, "ATTRIBUTE_POWER_PRIMARY_RESOURCE_COST_OVERRIDE": 1339,
+	"ATTRIBUTE_POWER_RESOURCE_REDUCTION_PERCENT": 1194,
+	"ATTRIBUTE_POWER_SECONDARY_RESOURCE_COST_OVERRIDE": 1340, "ATTRIBUTE_PROJECTILE_AMOUNT_BONUS_PERCENT": 579,
+	"ATTRIBUTE_PROJECTILE_PASS_THROUGH": 1354, "ATTRIBUTE_PROJECTILE_UNCAPPED_LIFETIME": 1257,
+	"ATTRIBUTE_QUEUE_DEATH": 670, "ATTRIBUTE_REDUCED_HEALING_RECEIVED_PERCENT": 75, "ATTRIBUTE_RESISTANCE": 93,
+	"ATTRIBUTE_RESISTANCE_PERCENT": 94, "ATTRIBUTE_RESISTANCE_TOTAL": 95, "ATTRIBUTE_RESIST_ALL": 96,
+	"ATTRIBUTE_RESIST_PERCENT_ALL": 97, "ATTRIBUTE_RESOURCE_COST_REDUCTION_AMOUNT": 69,
+	"ATTRIBUTE_RESOURCE_COST_REDUCTION_PERCENT": 733, "ATTRIBUTE_RESOURCE_COST_REDUCTION_PERCENT_ALL": 735,
+	"ATTRIBUTE_RESOURCE_COST_REDUCTION_PERCENT_TOTAL": 734, "ATTRIBUTE_RESOURCE_CUR": 150,
+	"ATTRIBUTE_RESOURCE_DEGENERATION_STOPPED": 847, "ATTRIBUTE_RESOURCE_GAIN_BONUS_PERCENT": 1074,
+	"ATTRIBUTE_RESOURCE_MAX": 151, "ATTRIBUTE_RESOURCE_MAX_BONUS": 152, "ATTRIBUTE_RESOURCE_MAX_TOTAL": 153,
+	"ATTRIBUTE_RESOURCE_ON_HIT_BONUS_PCT": 343, "ATTRIBUTE_RESOURCE_PERCENT": 157,
+	"ATTRIBUTE_RESOURCE_REGEN_BONUS_PERCENT": 159, "ATTRIBUTE_RESOURCE_REGEN_PERCENT_PER_SECOND": 165,
+	"ATTRIBUTE_RESOURCE_REGEN_PER_SECOND": 158, "ATTRIBUTE_RESOURCE_REGEN_STOP_REGEN": 161,
+	"ATTRIBUTE_RESOURCE_TYPE_SECONDARY": 149, "ATTRIBUTE_ROOT_IMMUNE": 759, "ATTRIBUTE_RUNE_A": 690,
+	"ATTRIBUTE_RUNE_A_OVERRIDE": 1342, "ATTRIBUTE_RUNE_B": 691, "ATTRIBUTE_RUNE_B_OVERRIDE": 1343,
+	"ATTRIBUTE_RUNE_C": 692, "ATTRIBUTE_RUNE_C_OVERRIDE": 1344, "ATTRIBUTE_RUNE_D": 693,
+	"ATTRIBUTE_RUNE_D_OVERRIDE": 1345, "ATTRIBUTE_RUNE_E": 694, "ATTRIBUTE_RUNE_E_OVERRIDE": 1346,
+	"ATTRIBUTE_RUNNING_RATE": 173, "ATTRIBUTE_SCALE_BONUS": 655, "ATTRIBUTE_SCALE_BONUS_IS_IMMEDIATE": 656,
+	"ATTRIBUTE_SET_BONUS_COUNT": 1062, "ATTRIBUTE_SET_ITEM_DISCOUNT": 1355, "ATTRIBUTE_SKILL": 100,
+	"ATTRIBUTE_SKILL_BUTTON_FLASH": 1435, "ATTRIBUTE_SKILL_CHARGES": 365, "ATTRIBUTE_SKILL_FROM_ITEM": 101,
+	"ATTRIBUTE_SLOW": 319, "ATTRIBUTE_SLOWDOWN_IMMUNE": 326, "ATTRIBUTE_SLOWTIME_DEBUFF": 661,
+	"ATTRIBUTE_SPENDING_RESOURCE_HEALS_PERCENT": 73, "ATTRIBUTE_SPRINTING_RATE": 174,
+	"ATTRIBUTE_STAGGERED_DAMAGE_DURATION": 147, "ATTRIBUTE_STAGGERED_DAMAGE_FRACTION": 146,
+	"ATTRIBUTE_STEALTHED": 720, "ATTRIBUTE_STEAL_HEALTH_PERCENT": 340, "ATTRIBUTE_STRENGTH": 10,
+	"ATTRIBUTE_STRENGTH_BONUS": 18, "ATTRIBUTE_STRENGTH_BONUS_PERCENT": 22, "ATTRIBUTE_STRENGTH_TOTAL": 14,
+	"ATTRIBUTE_STUNNED": 302, "ATTRIBUTE_STUN_DURATION_BONUS_PERCENT": 312, "ATTRIBUTE_STUN_IMMUNE": 303,
+	"ATTRIBUTE_SUMMONED_BY_ACDID": 526, "ATTRIBUTE_SUMMON_COUNT": 668, "ATTRIBUTE_TEAM_OVERRIDE": 104,
+	"ATTRIBUTE_THORNS_AOE_RADIUS": 337, "ATTRIBUTE_THORNS_FIXED": 334,
+	"ATTRIBUTE_THORNS_FIXED_BONUS_PERCENT": 335, "ATTRIBUTE_THORNS_FIXED_TOTAL": 336,
+	"ATTRIBUTE_THORNS_HAS_DAMAGE_TYPE": 338, "ATTRIBUTE_TORNADO_STRAIGHTEN": 1379,
+	"ATTRIBUTE_UNINTERRUPTIBLE": 669, "ATTRIBUTE_UNTARGETABLE": 294, "ATTRIBUTE_UNTARGETABLE_BY_PETS": 454,
+	"ATTRIBUTE_VITALITY": 13, "ATTRIBUTE_VITALITY_BONUS": 21, "ATTRIBUTE_VITALITY_BONUS_PERCENT": 25,
+	"ATTRIBUTE_VITALITY_TOTAL": 17, "ATTRIBUTE_WALKING_RATE": 172, "ATTRIBUTE_WEAPONS_HIDDEN": 1104,
+	"ATTRIBUTE_WEAPON_EFFECT_OVERRIDE": 1066, "BUFF_EXCLUSIVE_TYPE_ADVENTURE_MODE_SCROLL": 4,
+	"BUFF_EXCLUSIVE_TYPE_COLLECTORS_EDITION_BANNER": 2, "BUFF_EXCLUSIVE_TYPE_COLLECTORS_EDITION_WINGS": 1,
+	"BUFF_REMOVAL_REASON_DEATH": 5, "BUFF_REMOVAL_REASON_DEFAULT": 0, "BUFF_REMOVAL_REASON_EXPIRED": 1,
+	"BUFF_REMOVAL_REASON_INVALID": -1, "BUFF_REMOVAL_REASON_ITEM_REMOVED": 7,
+	"BUFF_REMOVAL_REASON_PLAYER_CANCELLED": 4, "BUFF_REMOVAL_REASON_REPLACED": 2,
+	"BUFF_REMOVAL_REASON_RESPECCED": 3, "BUFF_STACKTYPE_ALWAYS": 1, "BUFF_STACKTYPE_EXISTING": 6,
+	"BUFF_STACKTYPE_EXTEND": 5, "BUFF_STACKTYPE_LONGEST": 3, "BUFF_STACKTYPE_NEVER": 0,
+	"BUFF_STACKTYPE_ONE_PER_SOURCE": 2, "BUFF_STACKTYPE_ONE_PER_SOURCE_REFRESH": 7, "BUFF_STACKTYPE_REFRESH": 4,
+	"CET_KILL_MONSTER": 1, "CET_LOW_HEALTH_SURVIVAL": 6, "CROWD_CONTROL_BLIND": 4, "CROWD_CONTROL_CHARM": 5,
+	"CROWD_CONTROL_CHILL": 7, "CROWD_CONTROL_FEAR": 2, "CROWD_CONTROL_FORCE_GRIP": 10,
+	"CROWD_CONTROL_FREEZE": 3, "CROWD_CONTROL_IMMOBILIZE": 1, "CROWD_CONTROL_KNOCKBACK": 11,
+	"CROWD_CONTROL_SLOW": 6, "CROWD_CONTROL_STUN": 0, "DAMAGE_TYPE_ARCANE": 5, "DAMAGE_TYPE_COLD": 3,
+	"DAMAGE_TYPE_FIRE": 1, "DAMAGE_TYPE_HOLY": 6, "DAMAGE_TYPE_LIGHTNING": 2, "DAMAGE_TYPE_PHYSICAL": 0,
+	"DAMAGE_TYPE_POISON": 4, "DEATH_01": 0, "DEATH_02": 1, "DEATH_FIRE": 4, "DEATH_LIGHTNING": 6,
+	"DEATH_POISON": 9, "DEATH_REPLACEMENT_DECAPITATION": 9, "DEATH_REPLACEMENT_FATALITY": 2,
+	"DEATH_REPLACEMENT_SPIRIT": 12, "DEATH_SPECIAL": 3, "EC_REASON_UNEQUIPPED": 1, "GEM_AMETHYST": 1,
+	"GEM_DIAMOND": 5, "GEM_EMERALD": 2, "GEM_NONE": 0, "GEM_RUBY": 3, "GEM_TOPAZ": 4,
+	"GENERIC_AOE_NOVA_DAMAGE_SCALAR": 34, "GENERIC_AOE_NOVA_DAMAGE_TYPE": 33,
+	"GENERIC_AOE_NOVA_DOT_DAMAGE_SCALAR": 37, "GENERIC_AOE_NOVA_DOT_DURATION": 38,
+	"GENERIC_AOE_NOVA_DOT_PROXY_ACTOR": 39, "GENERIC_AOE_NOVA_EFFECT_GROUP": 36,
+	"GENERIC_AOE_NOVA_MAX_CONCURRENT": 40, "GENERIC_AOE_NOVA_RADIUS": 35,
+	"GENERIC_AOE_RANDOM_DAMAGE_SCALAR": 80, "GENERIC_AOE_RANDOM_DAMAGE_TYPE": 79,
+	"GENERIC_AOE_RANDOM_DOT_DAMAGE_SCALAR": 83, "GENERIC_AOE_RANDOM_DOT_DURATION": 84,
+	"GENERIC_AOE_RANDOM_DOT_PROXY_ACTOR": 85, "GENERIC_AOE_RANDOM_EFFECT_GROUP": 82,
+	"GENERIC_AOE_RANDOM_MAX_CONCURRENT": 92, "GENERIC_AOE_RANDOM_RADIUS": 81,
+	"GENERIC_AOE_RANDOM_SPAWN_COUNT_DELTA": 89, "GENERIC_AOE_RANDOM_SPAWN_COUNT_MIN": 88,
+	"GENERIC_AOE_RANDOM_SPAWN_INTERVAL_DELTA": 91, "GENERIC_AOE_RANDOM_SPAWN_INTERVAL_MIN": 90,
+	"GENERIC_AOE_RANDOM_SPAWN_RANGE_DELTA": 87, "GENERIC_AOE_RANDOM_SPAWN_RANGE_MIN": 86,
+	"GENERIC_AOE_TARGETED_DAMAGE_SCALAR": 50, "GENERIC_AOE_TARGETED_DAMAGE_TYPE": 49,
+	"GENERIC_AOE_TARGETED_DOT_DAMAGE_SCALAR": 53, "GENERIC_AOE_TARGETED_DOT_DURATION": 54,
+	"GENERIC_AOE_TARGETED_DOT_PROXY_ACTOR": 55, "GENERIC_AOE_TARGETED_EFFECT_GROUP": 52,
+	"GENERIC_AOE_TARGETED_MAX_CONCURRENT": 56, "GENERIC_AOE_TARGETED_RADIUS": 51,
+	"GENERIC_PIE_SHOCKWAVE_ANGLE": 19, "GENERIC_PIE_SHOCKWAVE_DAMAGE_SCALAR": 18,
+	"GENERIC_PIE_SHOCKWAVE_DAMAGE_TYPE": 17, "GENERIC_PIE_SHOCKWAVE_EFFECT_GROUP": 25,
+	"GENERIC_PIE_SHOCKWAVE_KNOCKBACK_HEIGHT": 24, "GENERIC_PIE_SHOCKWAVE_KNOCKBACK_MAGNITUDE": 23,
+	"GENERIC_PIE_SHOCKWAVE_PULSE_COUNT": 21, "GENERIC_PIE_SHOCKWAVE_PULSE_INTERVAL": 22,
+	"GENERIC_PIE_SHOCKWAVE_RADIUS": 20, "GENERIC_PROJECTILE2_COUNT": 8, "GENERIC_PROJECTILE2_DAMAGE_SCALAR": 14,
+	"GENERIC_PROJECTILE2_DAMAGE_TYPE": 13, "GENERIC_PROJECTILE2_SPEED": 9,
+	"GENERIC_PROJECTILE2_SPREAD_ANGLE": 10, "GENERIC_PROJECTILE2_TRAVEL_DISTANCE": 15,
+	"GENERIC_PROJECTILE2_WAVE_COUNT": 11, "GENERIC_PROJECTILE2_WAVE_INTERVAL": 12,
+	"GENERIC_PROJECTILE_COUNT": 0, "GENERIC_PROJECTILE_DAMAGE_SCALAR": 6, "GENERIC_PROJECTILE_DAMAGE_TYPE": 5,
+	"GENERIC_PROJECTILE_SPEED": 1, "GENERIC_PROJECTILE_SPREAD_ANGLE": 2,
+	"GENERIC_PROJECTILE_TRAVEL_DISTANCE": 7, "GENERIC_PROJECTILE_WAVE_COUNT": 3,
+	"GENERIC_PROJECTILE_WAVE_INTERVAL": 4, "HC_ENCHANTRESS": 3, "HC_NONE": 0, "HC_SCOUNDREL": 2,
+	"HC_TEMPLAR": 1, "HEAL_TYPE_DIRECT": 0, "HEAL_TYPE_DIRECT_OVER_TIME": 1, "HEAL_TYPE_ON_HIT": 10,
+	"HEAL_TYPE_REGEN": 8, "ITEM_EFFECT_TYPE_ARCANE": 5, "ITEM_EFFECT_TYPE_CAST_SPEED_BONUS": 12,
+	"ITEM_EFFECT_TYPE_FIRE": 3, "ITEM_EFFECT_TYPE_LIGHTNING": 1, "ITEM_EFFECT_TYPE_WIZARD_DAMAGE": 14,
+	"ITL_1_HAND": 9, "ITL_2_HAND": 10, "ITL_AXE": 3, "ITL_BOW": 13, "ITL_COMBAT_STAFF": 78, "ITL_CROSSBOW": 14,
+	"ITL_DAGGER": 7, "ITL_GEM": 37, "ITL_GOLD": 46, "ITL_HAND_CROSSBOW": 86, "ITL_HEALTH_GLYPH": 83,
+	"ITL_MACE": 5, "ITL_MIGHTY_WEAPON": 93, "ITL_POLEARM": 8, "ITL_SCYTHE": 133, "ITL_SHIELD": 26,
+	"ITL_SHIELD_CRUSADER": 119, "ITL_SHRINE_GLYPH": 117, "ITL_SPEAR": 24, "ITL_SWORD": 4,
+	"KNOCKBACK_DIRECTION": 2, "KNOCKBACK_FROM_ATTACKER": 1, "KNOCKBACK_FROM_PLACE": 3, "KNOCKBACK_NONE": 0,
+	"MF_FALLEN": 1, "MR_CHAMPION": 1, "MT_BEAST": 2, "MT_DEMON": 1, "MT_UNDEAD": 0, "NUM_DAMAGE_TYPES": 7,
+	"NUM_HIRELING_CLASSES": 4, "PDM_DOT": 4, "PDM_MAGIC": 3, "PDM_MELEE": 1, "PDM_RANGED": 2, "PDM_THORNS": 5,
+	"PDM_UNKNOWN": 0, "PETTYPE_COMPANION": 25, "PETTYPE_GENERIC_PET_0": 10, "PETTYPE_GENERIC_PET_1": 11,
+	"PETTYPE_GENERIC_PET_2": 12, "PETTYPE_GENERIC_PET_3": 13, "PETTYPE_GENERIC_PET_4": 14,
+	"PETTYPE_GENERIC_PET_5": 15, "PETTYPE_GENERIC_PET_6": 16, "PETTYPE_GENERIC_STATIC_PET_0": 17,
+	"PETTYPE_GENERIC_STATIC_PET_1": 18, "PETTYPE_GENERIC_STATIC_PET_2": 19, "PETTYPE_GENERIC_STATIC_PET_3": 20,
+	"PETTYPE_GENERIC_STATIC_PET_4": 21, "PETTYPE_GENERIC_STATIC_PET_5": 22, "PETTYPE_GENERIC_STATIC_PET_6": 23,
+	"PETTYPE_HIRELING_PROXY": 26, "PETTYPE_ITEM_PROC_PET_0": 28, "PETTYPE_ITEM_PROC_PET_1": 29,
+	"PETTYPE_ITEM_PROC_PET_SET_05": 54, "PETTYPE_ITEM_PROC_PET_SET_11": 60, "PETTYPE_ITEM_PROC_PET_SET_13": 62,
+	"PETTYPE_ITEM_PROC_PET_SET_14": 63, "PETTYPE_ITEM_PROC_PET_SET_15": 64, "PETTYPE_ITEM_PROC_PET_SET_17": 66,
+	"PETTYPE_ITEM_PROC_PET_SET_18": 67, "PETTYPE_ITEM_PROC_PET_SLOT_PLAYER_LEFT_HAND": 33,
+	"PETTYPE_ITEM_PROC_PET_SLOT_PLAYER_RIGHT_FINGER": 40, "PETTYPE_NECROMANCER_SIMULACRUM": 6,
+	"PETTYPE_NECROMANCER_SKELETON_MAGE_DECAY": 7, "PETTYPE_NONE": -1, "PETTYPE_WIZARDMIRRORIMAGE": 1,
+	"PLAYER_CLASS_BARBARIAN": 1, "PLAYER_CLASS_CRUSADER": 5, "PLAYER_CLASS_DEMONHUNTER": 0,
+	"PLAYER_CLASS_MONK": 4, "PLAYER_CLASS_NECROMANCER": 6, "PLAYER_CLASS_WITCHDOCTOR": 3,
+	"PLAYER_CLASS_WIZARD": 2, "PROJECTILE_HIT_ALL_ACTORS": 2, "PROJECTILE_HIT_NO_ACTORS": 0,
+	"PROJECTILE_HIT_NO_MONSTERS": 1, "RESOURCE_TYPE_ARCANUM": 1, "RESOURCE_TYPE_COUNT": 9,
+	"RESOURCE_TYPE_DISCIPLINE": 6, "RESOURCE_TYPE_ESSENCE": 8, "RESOURCE_TYPE_FAITH": 7,
+	"RESOURCE_TYPE_FURY": 2, "RESOURCE_TYPE_HATRED": 5, "RESOURCE_TYPE_INVALID": -1, "RESOURCE_TYPE_MANA": 0,
+	"RESOURCE_TYPE_SPIRIT": 3, "ROPE_POSITION_CHEST": 1, "ROPE_POSITION_DEFAULT": 0,
+	"ROPE_POSITION_EXPLOSION": 15, "ROPE_POSITION_HEAD": 7, "ROPE_POSITION_LEFT_HAND": 3,
+	"ROPE_POSITION_MOUTH": 2, "ROPE_POSITION_PELVIS": 10, "ROPE_POSITION_RIGHT_HAND": 4, "RUNE_TYPE_A": 0,
+	"RUNE_TYPE_B": 1, "RUNE_TYPE_C": 2, "RUNE_TYPE_D": 3, "RUNE_TYPE_E": 4, "RUNE_TYPE_INVALID": -1,
+	"RUNE_TYPE_NONE": 6, "SLOT_HIRELING_LEFT_FINGER": 25, "SLOT_HIRELING_LEFT_HAND": 21,
+	"SLOT_HIRELING_NECK": 23, "SLOT_HIRELING_RIGHT_FINGER": 24, "SLOT_HIRELING_SPECIAL": 22,
+	"SLOT_PLAYER_BODYSLOT_END": 14, "SLOT_PLAYER_BODYSLOT_START": 1, "SLOT_PLAYER_HEAD": 1,
+	"SLOT_PLAYER_LEFT_FINGER": 12, "SLOT_PLAYER_LEFT_HAND": 4, "SLOT_PLAYER_NECK": 13,
+	"SLOT_PLAYER_RIGHT_FINGER": 11, "SLOT_PLAYER_RIGHT_HAND": 3, "SNO_NONE": -1,
+	"TAG_ACTOR_ANIMATION_BURROW_OUT": 410624, "TAG_ACTOR_ANIMATION_CLOSING": 70448,
+	"TAG_ACTOR_ANIMATION_EMOTE_01": 86016, "TAG_ACTOR_ANIMATION_EMOTE_IDLE": 410120,
+	"TAG_ACTOR_ANIMATION_EMOTE_LOOK_1": 426720, "TAG_ACTOR_ANIMATION_GETTING_SUMMONED": 70097,
+	"TAG_ACTOR_ANIMATION_GETTING_SUMMONED_03": 409664, "TAG_ACTOR_ANIMATION_GETTING_SUMMONED_04": 409680,
+	"TAG_ACTOR_ANIMATION_GIZMO_STATE_1": 70160, "TAG_ACTOR_ANIMATION_GRAB_IDLE": 71200,
+	"TAG_ACTOR_ANIMATION_INVALID": -1, "TAG_ACTOR_ANIMATION_KNOCK_BACK": 71168,
+	"TAG_ACTOR_ANIMATION_NEUTRAL": 69632, "TAG_ACTOR_ANIMATION_NORMAL_ATTACK_01": 69776,
+	"TAG_ACTOR_ANIMATION_NORMAL_ATTACK_02": 69792, "TAG_ACTOR_ANIMATION_NORMAL_ATTACK_02_END": 69794,
+	"TAG_ACTOR_ANIMATION_NORMAL_ATTACK_03_END": 69810, "TAG_ACTOR_ANIMATION_NORMAL_ATTACK_03_START": 69809,
+	"TAG_ACTOR_ANIMATION_SCRIPTED_EVENT_1": 70912, "TAG_ACTOR_ANIMATION_SCRIPTED_EVENT_3": 70944,
+	"TAG_ACTOR_ANIMATION_SCRIPTED_EVENT_5": 70976, "TAG_ACTOR_ANIMATION_SPAWN_1": 411648,
+	"TAG_ACTOR_ANIMATION_SPAWN_2": 411653, "TAG_ACTOR_ANIMATION_SPAWN_3": 411664,
+	"TAG_ACTOR_ANIMATION_SPAWN_4": 411669, "TAG_ACTOR_ANIMATION_SPAWN_FROM_GROUND": 291072,
+	"TAG_ACTOR_ANIMATION_SPECIAL_ATTACK_01": 69904, "TAG_ACTOR_ANIMATION_SPECIAL_ATTACK_03": 69936,
+	"TAG_ACTOR_ANIMATION_SPECIAL_ATTACK_11": 90208, "TAG_ACTOR_ANIMATION_SPECIAL_ATTACK_12": 90224,
+	"TAG_ACTOR_ANIMATION_SPECIAL_ATTACK_13": 90240, "TAG_ACTOR_ANIMATION_SPECIAL_ATTACK_14": 90256,
+	"TAG_ACTOR_ANIMATION_SPECIAL_ATTACK_15": 90368, "TAG_ACTOR_ANIMATION_SPECIAL_ATTACK_22": 90480,
+	"TAG_ACTOR_ANIMATION_SPECIAL_ATTACK_32": 90656, "TAG_ACTOR_ANIMATION_SPECIAL_ATTACK_34": 90688,
+	"TAG_ACTOR_ANIMATION_SPECIAL_ATTACK_35": 90704, "TAG_ACTOR_ANIMATION_SPECIAL_ATTACK_36": 90720,
+	"TAG_ACTOR_ANIMATION_TURN": 79168, "TEAM_MONSTER_0": 10, "TEAM_MONSTER_1": 11, "TEAM_MONSTER_FIRST": 10,
+	"TEAM_NEUTRAL": 1, "TEAM_PLAYER_0": 2, "TEAM_PLAYER_FIRST": 2, "TEAM_PLAYER_LAST": 9, "TEAM_SCENERY": 0,
+	"WEAPONCLASS_1HSWING": 1, "WEAPONCLASS_1HTHRUST": 2, "WEAPONCLASS_DUALWIELD": 9,
+	"WEAPONCLASS_DUALWIELD_FIST_FIST": 14, "WEAPONCLASS_HTH": 0, "WEAPONCLASS_ON_HORSE": 27
+}

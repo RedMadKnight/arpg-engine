@@ -196,6 +196,15 @@ func _init() -> void:
 		if a.size() == 1:
 			return [float(randi_range(1, int(a[0])))]
 		return [float(randi_range(int(a[0]), int(a[1])))])
+	# the rest the power scripts use (Lua 5.1 math: pow, the angles in radians, mod as fmod)
+	math.set_value("pow", func(a: Array) -> Array: return [pow(float(_arg(a, 0)), float(_arg(a, 1)))])
+	math.set_value("cos", func(a: Array) -> Array: return [cos(float(_arg(a, 0)))])
+	math.set_value("sin", func(a: Array) -> Array: return [sin(float(_arg(a, 0)))])
+	math.set_value("tan", func(a: Array) -> Array: return [tan(float(_arg(a, 0)))])
+	math.set_value("rad", func(a: Array) -> Array: return [deg_to_rad(float(_arg(a, 0)))])
+	math.set_value("deg", func(a: Array) -> Array: return [rad_to_deg(float(_arg(a, 0)))])
+	math.set_value("fmod", func(a: Array) -> Array: return [fmod(float(_arg(a, 0)), float(_arg(a, 1)))])
+	math.set_value("mod", math.get_value("fmod"))
 	math.set_value("pi", PI)
 	math.set_value("huge", INF)
 	globals.set_value("math", math)

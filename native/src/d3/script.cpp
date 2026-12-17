@@ -12,6 +12,7 @@ const uint32_t SIGNATURE = 0xDEADBEEF;
 const uint64_t ENTRY = 192, FILTER_AT = 8, FILTER_SIZE = 24, STRINGS_AT = 0x68, HANDLER_AT = 0xA8;
 const uint64_t PHASE_SIZE = 32, SEQUENCE_SIZE = 32;  // d3sno ConductorPhase, ConductorSequence
 const int MAX_NESTING = 200;
+const uint64_t POWER_SCRIPT_PAIR = 0x310;  // a power's script pair (Switch; 07_scripts.md)
 
 bool no_value(int32_t kind) { return kind == -1 || kind == 0 || kind == 12 || kind == 20 || kind == 25; }
 
@@ -195,6 +196,19 @@ bool parse_script(const uint8_t *data, size_t size, const std::string &build, Sc
 		bin::View v = checked(data, size, build, 0x48, "scripts");
 		read_messages(v, v.pair(0x30, "message map"), v.i32(0x40), out.messages);
 		out.chunk = read_chunk(v, 0x20);
+	} catch (const bin::FormatError &e) {
+		error = e.what();
+		return false;
+	}
+	return true;
+}
+
+bool parse_power_script(const uint8_t *data, size_t size, const std::string &build, std::unique_ptr<LuaFunction> &out,
+		std::string &error) {
+	out.reset();
+	try {
+		bin::View v = checked(data, size, build, POWER_SCRIPT_PAIR + 0x10, "powers");
+		out = read_chunk(v, POWER_SCRIPT_PAIR);
 	} catch (const bin::FormatError &e) {
 		error = e.what();
 		return false;

@@ -310,6 +310,9 @@ func _ready() -> void:
 	quests = QuestsLib.new()
 	scripting = ScriptingLib.new()
 	add_child(scripting)
+	power_scripts = PowerScriptsLib.new()
+	add_child(power_scripts)
+	power_scripts.call("setup", self)
 	script_view = ScriptViewLib.new()
 	add_child(script_view)
 	script_view.call("setup", self)
@@ -1296,6 +1299,8 @@ func _show_native_world(name: String) -> void:
 	_clear_model()
 	shown_world = name
 	script_entries = []
+	if power_scripts != null:
+		power_scripts.call("world_changed")
 	population_due = {}
 	var due_areas := {}  # its level areas' populations, once the hero stands in it
 	if w.has("dungeon"):  # a generated level: the level areas of its placed pieces
@@ -2564,6 +2569,8 @@ const AudioLib := preload("res://viewer/audio.gd")
 const TalkLib := preload("res://viewer/talk.gd")
 const QuestsLib := preload("res://viewer/quests.gd")
 const ScriptingLib := preload("res://viewer/scripting.gd")
+const PowerScriptsLib := preload("res://viewer/power_scripts.gd")
+var power_scripts: Node = null      # the powers' own scripts (power_scripts.gd)
 const ScriptViewLib := preload("res://viewer/script_view.gd")
 const EffectGroupsLib := preload("res://viewer/effect_groups.gd")
 const ShakesLib := preload("res://viewer/shakes.gd")
@@ -3218,6 +3225,105 @@ func _unlock_skills(from_level: int) -> void:
 				skill_slots[free] = String(s["power"])
 	if g != null:
 		_show_slots(g)
+## The passive skills (braki2 182): four slots, opened at hero levels 10, 20, 30 and 70 (fixed in the
+## game, not in its data); each chosen passive's power runs from its script (power_scripts.gd
+## apply_passives: OnStart once, its buffs without end), in the kit's order.
+const PASSIVE_SLOT_LEVELS := [10, 20, 30, 70]
+var passive_slots := ["", "", "", ""]  # the chosen passives (Power paths), kept in the save ("passives")
+var hero_passive_kit: Array = []  # its class's passive skills (skills.gd passives)
+var passive_kit_of := ""          # the hero (player_choice) hero_passive_kit was read for
+
+
+func passive_kit() -> Array:
+	var g := _native_game()
+	if g != null and passive_kit_of != player_choice:
+		passive_kit_of = player_choice
+		var kit := SkillsLib.kit_for(g, player_choice)
+		hero_passive_kit = SkillsLib.passives(g, kit, _skill_texts(g)) if not kit.is_empty() else []
+	return hero_passive_kit
+
+
+func passive_slot_level(slot: int) -> int:
+	return int(PASSIVE_SLOT_LEVELS[slot]) if slot >= 0 and slot < PASSIVE_SLOT_LEVELS.size() else 0
+
+
+func passive_slot_open(slot: int) -> bool:
+	return slot >= 0 and slot < PASSIVE_SLOT_LEVELS.size() and hero_level >= int(PASSIVE_SLOT_LEVELS[slot])
+
+
+## Passive `power` goes in passive slot `slot` ("" empties it), refused whole (with a status line, false)
+## as the game refuses it: the hero dead, the slot not open, a power not one of the kit's or above the
+## hero's level, the power coming in or going out still on cooldown. One already in another slot
+## moves (the two swap). The power coming in starts its cooldown (its Cooldown Time; ours: the game's
+## swap cost was not checked), then the passives are applied again.
+func assign_passive(slot: int, power: String) -> bool:
+	var g := _native_game()
+	if slot < 0 or slot >= passive_slots.size() or g == null:
+		return false
+	if hero_dead:
+		return false
+	if not passive_slot_open(slot):
+		_status(_word_filled("Required Level {c_white}{s1}{/c}", [PASSIVE_SLOT_LEVELS[slot]]))
+		return false
+	if not power.is_empty():
+		var row := {}
+		for t: Dictionary in passive_kit():
+			if String(t["power"]) == power:
+				row = t
+		if row.is_empty():
+			return false
+		if int(row["unlock_level"]) > hero_level:
+			_status("%s: %s" % [_skill_name(power), _word_filled("Required Level {c_white}{s1}{/c}", [int(row["unlock_level"])])])
+			return false
+	var out_power: String = passive_slots[slot]
+	if out_power == power:
+		return true
+	var now := _now()
+	for p: String in [power, out_power]:
+		if not p.is_empty() and float(skill_ready.get(p, 0.0)) > now:
+			_status("%s: %s" % [_skill_name(p), _word("This skill is not ready.")])
+			return false
+	var was := passive_slots.find(power) if not power.is_empty() else -1
+	if was >= 0:
+		passive_slots[was] = out_power
+	passive_slots[slot] = power
+	if not power.is_empty() and was < 0:
+		var cooldown := SkillsLib.value(g, power, SkillsLib.TAG_COOLDOWN, 1, [])
+		if cooldown > 0.0:
+			skill_ready[power] = now + cooldown
+			skill_cooldown[power] = cooldown
+	if not current_hero.is_empty():
+		current_hero["passives"] = passive_slots.duplicate()
+	_apply_passives()
+	_hero_progress(g, false)
+	return true
+
+
+## The powers applied as passives, in order (power_scripts.gd apply_passives: [power, is item power,
+## value]): the chosen passives in the kit's order (182), then the item powers (185): each worn item's
+## Item_Power_Passive, the complete set tiers' powers, the cube's, a power already listed (an item worn
+## and cubed) not again.
+func passive_list() -> Array:
+	var out: Array = []
+	for t: Dictionary in passive_kit():
+		if passive_slots.has(String(t["power"])) and int(t["unlock_level"]) <= hero_level:
+			out.append([String(t["power"]), false, 0.0])
+	var seen := {}
+	for p: Array in worn_powers():
+		var handle := int(p[0])
+		var name: String = legendary_powers.power_name(handle) if legendary_powers != null else ""
+		if handle < 0 or name.is_empty() or seen.has(handle):
+			continue
+		seen[handle] = true
+		out.append(["Power" + char(92) + name + ".pow", true, float(p[1])])
+	return out
+
+
+## Applies the passives again when they changed (`force`: at a revive), for a living hero in a world.
+func _apply_passives(force := false) -> void:
+	if power_scripts == null or hero_dead or walker == null or current_hero.is_empty():
+		return
+	power_scripts.call("apply_passives", passive_list(), force)
 var skill_ready := {}         # power -> the time (s) it can be used again
 var skill_cooldown := {}      # power -> its whole cooldown (s)
 var skill_runes := {}         # power -> its chosen rune (0 .. 4 for A .. E), kept in the save ("skill_runes")
@@ -3927,6 +4033,9 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 	skill_cooldown[power] = cooldown
 	skill_ready[power] = now + cooldown
 	_skill_buff(g, power)  # its Generic Buff on the hero, when it has one
+	if power_scripts != null:
+		power_scripts.call("attacking", power, target)  # the script buffs' OnAttackEffect
+		power_scripts.call("spent", power, cost)  # and their OnCostEffect
 	if target != null:
 		_face_toward(target.position)
 	else:
@@ -3973,7 +4082,33 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 	if is_nan(point.x):
 		var ahead := walker.rotation.z
 		point = walker.position + Vector3(cos(ahead), sin(ahead), 0.0) * maxf(radius, HIT_REACH)
+	# a power that runs from its script (power_scripts.gd): OnStart now, its contact at the contact
+	# keyframe, OnEnd when its animation is done; the others land as the engine guesses (_skill_lands)
+	var run: Dictionary = power_scripts.call("cast", power, target, point if is_nan(aim.x) else aim) \
+			if power_scripts != null else {}
+	if not run.is_empty():
+		get_tree().create_timer(contact).timeout.connect(_script_lands.bind(power, name, run, stage))
+		get_tree().create_timer(maxf(walker_player.current_animation_length / pace, contact)).timeout.connect(
+				func() -> void: power_scripts.call("finish", run))
+		return
 	get_tree().create_timer(contact).timeout.connect(_skill_lands.bind(power, name, aim, reach, stage, point, target))
+
+
+## A scripted power's contact (power_scripts.gd contact): its OnContact handler deals the blows; the
+## resource a blow of it gains (SkillsLib.gain) once it reached something, as _skill_lands gives it.
+func _script_lands(power: String, name: String, run: Dictionary, stage: int) -> void:
+	var g := _native_game()
+	_new_blow(power)
+	blow_skill = power
+	blow_spends = g != null and SkillsLib.value(g, power, SkillsLib.TAG_COST, 1, []) > 0.0
+	blow_primary = _is_primary(power)
+	var hit := int(power_scripts.call("contact", run, maxi(stage, 0)))
+	var gain := SkillsLib.gain(g, power) if g != null and hit > 0 else 0.0
+	resource = minf(_resource_top(), resource + gain)
+	if hit > 0 and current_hero.is_empty():
+		_status("%s reaches %d %s (script)" % [name, hit, "creature" if hit == 1 else "creatures"])
+	else:
+		_status(name)
 
 
 ## A skill's resource cost as the game pays it: its Resource Cost (a channelled one's Continual
@@ -4078,35 +4213,45 @@ func _control(g: Object, power: String, struck: Array, stage := -1) -> void:
 		var list := "StringList" + char(92) + "Powers.stl|enUS"
 		var texts: Dictionary = g.call("string_list", list) if g.call("has", list) else {}
 		skill_controls[power] = SkillsLib.controls(g, power, texts) if not texts.is_empty() else []
-	var now := _now()
 	for c: Dictionary in skill_controls[power]:
 		if int(c["stage"]) >= 0 and int(c["stage"]) != stage:
 			continue
 		for piece: Node3D in struck:
 			if not is_instance_valid(piece) or piece.get_meta("dead", false) or randf() >= float(c["chance"]):
 				continue
-			var until := now + float(c["seconds"])
-			match String(c["kind"]):
-				"stun":
-					piece.set_meta("stunned_until", maxf(until, float(piece.get_meta("stunned_until", -INF))))
-				"immobilize":
-					piece.set_meta("rooted_until", maxf(until, float(piece.get_meta("rooted_until", -INF))))
-				"fear":
-					piece.set_meta("feared_until", maxf(until, float(piece.get_meta("feared_until", -INF))))
-				"slow":
-					piece.set_meta("chill", clampf(maxf(float(c["amount"]), float(piece.get_meta("chill", 0.0))), 0.0, 0.95))
-					piece.set_meta("chill_until", maxf(until, float(piece.get_meta("chill_until", 0.0))))
-				"knockback":
-					var far := _knockback(piece, KNOCKBACK)
-					if far <= 0.0:
-						continue  # resisted
-					var away := piece.position - walker.position
-					away.z = 0.0
-					var to := piece.position + (away.normalized() if away.length() > 0.01 else Vector3.RIGHT) * far
-					if walk_map != null:
-						to = walk_map.centre_of(walk_map.nearest_walkable(to, 4))
-						to.z = piece.position.z if is_nan(to.z) else to.z
-					create_tween().tween_property(piece, "position", to, KNOCKBACK_TIME)
+			control_foe(piece, String(c["kind"]), float(c["seconds"]), float(c["amount"]))
+
+
+## One control on a foe for `seconds` (a skill's, a power script's payload or buff): stun (a freeze, a
+## blinding), immobilize, fear, slow (a chill: `amount` the share it slows), knockback (pushed
+## KNOCKBACK units from the hero, or `amount` when a script gives its magnitude).
+func control_foe(piece: Node3D, kind: String, seconds: float, amount := 0.0) -> void:
+	if not is_instance_valid(piece) or piece.get_meta("dead", false):
+		return
+	var until := _now() + seconds
+	match kind:
+		"stun":
+			piece.set_meta("stunned_until", maxf(until, float(piece.get_meta("stunned_until", -INF))))
+		"immobilize":
+			piece.set_meta("rooted_until", maxf(until, float(piece.get_meta("rooted_until", -INF))))
+		"fear":
+			piece.set_meta("feared_until", maxf(until, float(piece.get_meta("feared_until", -INF))))
+		"slow":
+			piece.set_meta("chill", clampf(maxf(amount, float(piece.get_meta("chill", 0.0))), 0.0, 0.95))
+			piece.set_meta("chill_until", maxf(until, float(piece.get_meta("chill_until", 0.0))))
+		"knockback":
+			if walker == null:
+				return
+			var far := _knockback(piece, amount if amount > 0.0 else KNOCKBACK)
+			if far <= 0.0:
+				return  # resisted
+			var away := piece.position - walker.position
+			away.z = 0.0
+			var to := piece.position + (away.normalized() if away.length() > 0.01 else Vector3.RIGHT) * far
+			if walk_map != null:
+				to = walk_map.centre_of(walk_map.nearest_walkable(to, 4))
+				to.z = piece.position.z if is_nan(to.z) else to.z
+			create_tween().tween_property(piece, "position", to, KNOCKBACK_TIME)
 
 
 ## --- A skill's own buff on the hero (SkillsLib.generic_buff, stack_buff): a power that sets Generic
@@ -6530,6 +6675,8 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 		damage *= 1.0 + skills
 		# the elemental group: Damage_Dealt_Percent_Bonus for the blow's damage type (sets)
 		damage *= 1.0 + float(gear.get("damage_dealt_" + (kind if not kind.is_empty() else "physical"), 0.0))
+		if power_scripts != null:  # the script buffs' OnDoDamageEffect (a passive's bonus) may change it
+			damage = float(power_scripts.call("dealing", piece, damage, kind, crit, blow_skill))
 		_area_damage(piece, damage, kind)
 		_power_procs(piece, powers)
 	if kind == "cold":  # a cold blow chills: slower by the globals' magnitude, for their duration
@@ -6545,6 +6692,8 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 	piece.set_meta("hit_at", _now())  # (its brain's condition 9)
 	if blow and dealt > 0.0:
 		_on_hit_gains(dealt, gear)
+		if power_scripts != null:  # the script buffs' OnHitEffect (the hero's) and OnGetHitEffect (the foe's)
+			power_scripts.call("dealt", piece, dealt, kind, crit, blow_skill)
 	if blow and life <= 0.0 and before > 0.0 and float(gear.get("life_per_kill", 0)) > 0.0:
 		heal_hero(float(gear["life_per_kill"]))  # Hitpoints_On_Kill_Total (no reduction kept: 0)
 	if life <= 0.0 and by_hero and -life >= top:  # overkill: beyond its life by its whole life (ours)
@@ -6561,6 +6710,8 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 		piece.set_meta("death_blow", {"kind": kind, "crit": crit, "dot": kind == "bleed"})  # _death_pair
 		_die(g, piece)
 		_reward(g, piece)
+		if by_hero and power_scripts != null:  # the script buffs' OnDeathEffect and OnKillEffect
+			power_scripts.call("killed", piece)
 	else:
 		if _gets_hit(piece, dealt):
 			_flinch(g, piece)
@@ -8208,6 +8359,7 @@ func _hero_progress(g: Object, full: bool) -> void:
 	if g == null:
 		return
 	_read_loot(g)
+	_apply_passives()  # the passives (182) and item powers (185) when they changed: their stats count below
 	if _bonus_game != g:  # the paragon and set tables, the account's paragon and cube files
 		_bonus_game = g
 		paragon.read_game(g)
@@ -9409,6 +9561,12 @@ func _play_hero(hero: Dictionary) -> void:
 	for i in mini(skills.size(), skill_slots.size()):
 		if not String(skills[i]).is_empty() and skill_unlocked(String(skills[i])):
 			_put_skill(i, String(skills[i]))  # a save from before kept no skill twice
+	passive_slots = ["", "", "", ""]  # a hero saved before the passives: none chosen
+	var chosen: Array = hero.get("passives", [])
+	for i in mini(chosen.size(), passive_slots.size()):
+		var p := String(chosen[i])
+		if not p.is_empty() and not passive_slots.has(p):
+			passive_slots[i] = p
 	_show_slots(g)
 	_hero_progress(g, true)
 	dev_window.visible = false
@@ -11665,6 +11823,7 @@ func _save_hero() -> void:
 	current_hero["difficulty"] = difficulty
 	current_hero["skills"] = skill_slots.duplicate()
 	current_hero["skill_runes"] = skill_runes.duplicate()
+	current_hero["passives"] = passive_slots.duplicate()
 	current_hero["waypoints"] = reached_waypoints.duplicate()
 	current_hero["carried"] = carried.map(func(e: Dictionary) -> Dictionary:
 		var out := {"gbid": int(e["item"].get("gbid", 0)), "x": e["x"], "y": e["y"], "tall": e["tall"]}
@@ -11812,6 +11971,9 @@ func gear_stats() -> Dictionary:
 	var buffed := skill_buff_stats()
 	for k: String in buffed:
 		out[k] = _add_stat(out, k, float(buffed[k]))
+	var scripted: Dictionary = power_scripts.call("hero_stats") if power_scripts != null else {}
+	for k: String in scripted:  # the power scripts' buffs on the hero (power_scripts.gd)
+		out[k] = _add_stat(out, k, float(scripted[k]))
 	return out
 
 
@@ -11905,7 +12067,10 @@ func worn_powers() -> Array:
 
 
 func power_totals() -> Dictionary:
-	var list := worn_powers()
+	# a power that runs from its script (power_scripts.gd, 185) is not guessed from its words as well;
+	# the words stay for the others
+	var list := worn_powers().filter(func(p: Array) -> bool:
+		return power_scripts == null or not bool(power_scripts.call("runs_handle", int(p[0]))))
 	var key := str(list)
 	if key != _power_key:
 		_power_key = key
@@ -16942,6 +17107,8 @@ func _hero_loses(amount: float, kind: String, by: Variant) -> void:
 	last_hurt_kind = kind
 	amount *= 1.0 - minf(float(power_totals().get("taken", 0.0)), 0.75)  # a power: all damage taken down
 	drain_life(float(_gem("incoming", [amount, kind, by], amount)), FLOAT_TAKEN)
+	if power_scripts != null:  # the script buffs' OnGetHitEffect
+		power_scripts.call("hero_hit", amount, by)
 
 
 ## The hero's thorns answering a monster's blow (dodged too): its share of the damage just taken plus
@@ -17343,6 +17510,8 @@ func _hero_dies() -> void:
 	hero_dead = true
 	glory_until = 0.0  # Nephalem Glory goes at death
 	skill_buffs.clear()  # the skills' buffs too (removed on death)
+	if power_scripts != null:
+		power_scripts.call("hero_died")  # the script buffs not kept after death
 	if quests != null:
 		quests.call("happened", "hero_died", "")  # a quest's failure condition (Player Died)
 	var share := _death_wear()
@@ -17499,6 +17668,7 @@ func _hero_respawns(how := "checkpoint") -> void:
 	if not resource_spec[3]:  # the gained ones (Fury, Wrath) are kept as they were
 		resource = _resource_top()
 	hero_dead = false
+	_apply_passives(true)  # at the revive the passives start again (their buffs ended at the death)
 	var g := _native_game()
 	var rise := _hero_tagged(g, [TAG_RESURRECTION]) if g != null else &""
 	if rise != &"":  # it rises (Resurrection), then stands

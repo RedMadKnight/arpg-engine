@@ -196,6 +196,8 @@ public:
 	// "chunk": function} with function = {upvalues, params, vararg, max_stack, "code" (instruction
 	// words), "constants" (null, bool, float or String), "protos": [functions]}; {} when unreadable.
 	Dictionary script_info(const String &name);
+	// A power's Lua chunk: {"chunk": the parsed function as script_info's} ({} when it has none).
+	Dictionary power_script_info(const String &name);
 	Dictionary conductor_info(const String &name);  // phases, their sequences' messages, the chunk
 	// A quest range (.qsr): [{start_quest, start_step, end_quest, end_step}], quests as paths.
 	Array quest_range_info(const String &name);

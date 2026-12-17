@@ -7,7 +7,9 @@ extends RefCounted
 ## the power's file name (ItemPassive_Unique_Boots_007_x1 -> "Burn the ground you walk on, ..."),
 ## [{VALUE1} * 100] filled in from the value. What a power does is read from its English words by
 ## the patterns below (EFFECTS): our reading of the descriptions, not the game's power scripts.
-## Powers whose words fit none of them are shown but do nothing.
+## Powers whose words fit none of them are shown but do nothing. A power that runs from its own script
+## (power_scripts.gd, braki2 185: its chunk uses only what the engine has) is not read from its words:
+## main.gd power_totals leaves it out; the words stay the fallback for the others.
 
 const ITEM_POWER_PASSIVE := 1288
 const POWER_GROUP := 29

@@ -12,7 +12,7 @@ extends Node
 ## script removes the group (ActorRemoveComplexEffect: it plays its outro) or its actor goes; one that
 ## ends is told to stop at its duration, plays its outro and goes with its last particles.
 
-const ACTOR_LINGER := 5.0     # an effect actor's time (ours, as a power's effect)
+const ACTOR_LINGER := 5.0     # an effect actor's longest time (ours, as a power's effect; main.gd effect_release)
 const ATTACH_ACTOR := 0
 const ATTACH_PARTICLE := 1
 const ATTACH_LIGHT := 2
@@ -221,10 +221,10 @@ func _item(g: Object, handle: int, item: Dictionary, piece: Node3D, app: String,
 				main.sfx.call("play_at", file, piece.global_position if piece != null else main.walker.get_parent().to_global(at))
 		ATTACH_ACTOR:
 			if file.ends_with(".acr"):
-				var node: Node3D = main.call("effect_at", file, place)
+				var node: Node3D = main.call("effect_at", file, place, 0.0, 1.0, false, true)
 				if node != null:
 					playing[handle].append(node)
-					_free_later(node, ACTOR_LINGER)
+					main.call("effect_release", node, ACTOR_LINGER)  # its animation's length, at most this
 		ATTACH_VIBRATION:  # a Vibration SNO (group 68) for the pad
 			main.call("vibrate", int(item.get("handle", 0)), place, piece)
 		ATTACH_SHAKE, ATTACH_EXPLOSION:
@@ -323,9 +323,9 @@ func cast(name: String, caster: Node3D, from: Vector3, target: Node3D, to: Vecto
 		for t: int in LANDING_ACTORS:
 			if tags.has(t):
 				var actor := "Actor\\" + String(g.call("sno_name", 1, tags[t])) + ".acr"
-				var node: Node3D = main.call("effect_at", actor, spot)
+				var node: Node3D = main.call("effect_at", actor, spot, 0.0, 1.0, false, true)
 				if node != null:
-					_free_later(node, ACTOR_LINGER)
+					main.call("effect_release", node, ACTOR_LINGER)  # its animation's length, at most this
 	var shot := "Actor\\" + String(g.call("sno_name", 1, tags[TAG_PROJECTILE])) + ".acr" if tags.has(TAG_PROJECTILE) else ""
 	var lift := Vector3(0, 0, PROJECTILE_HEIGHT)
 	var flying: Node3D = main.call("effect_at", shot, from + lift, atan2(to.y - from.y, to.x - from.x)) \

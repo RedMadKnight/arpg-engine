@@ -1867,7 +1867,49 @@ func _glow_materials(piece: Node3D, only_fx := false) -> void:
 				glow.set_shader_parameter("wipe_from_alpha", wipe.get_image() != null and wipe.get_image().detect_alpha() != Image.ALPHA_NONE)
 				glow.set_shader_parameter("wipe_uv", wipe_uv)
 			mi.set_surface_override_material(s, glow)
-func effect_at(file: String, at: Vector3, yaw := 0.0, scale := 1.0, quiet := false) -> Node3D:
+
+
+## An effect actor put down once (`once` in effect_at: an impact's, an explosion's, a group's) plays its
+## animation once, not looped, and lives as long as it (effect_release; the caller's time the upper bound).
+## An animation shorter than EFFECT_MIN_ANIM (a still pose of a frame or two) is taken as none (ours).
+const EFFECT_MIN_ANIM := 0.25
+var effect_once := {}  # a looped bound Animation -> its library played once (shared by every copy)
+
+
+## Frees an effect from effect_at after its life: its animation's length when put down `once` and
+## animated, else `cap` seconds; never later than `cap`.
+func effect_release(node: Node3D, cap: float) -> void:
+	if node == null or not is_instance_valid(node):
+		return
+	var life := cap
+	if node.has_meta("effect_life"):
+		life = minf(float(node.get_meta("effect_life")), cap)
+	get_tree().create_timer(maxf(life, 0.05)).timeout.connect(func() -> void:
+		if is_instance_valid(node):
+			node.queue_free())
+
+
+## Turns an effect's player to its animation played once (a copy of the looped one, made once per
+## animation) from the start, and returns that animation's length.
+func _play_effect_once(player: AnimationPlayer) -> float:
+	var looped := player.get_animation(&"idle")
+	if looped == null:
+		return 0.0
+	if not effect_once.has(looped):
+		var copy := looped.duplicate() as Animation
+		copy.loop_mode = Animation.LOOP_NONE
+		var lib := AnimationLibrary.new()
+		lib.add_animation(&"idle", copy)
+		effect_once[looped] = lib
+	player.stop()
+	player.remove_animation_library(&"")
+	player.add_animation_library(&"", effect_once[looped])
+	player.play(&"idle")
+	player.seek(0.0, true)
+	return looped.length
+
+
+func effect_at(file: String, at: Vector3, yaw := 0.0, scale := 1.0, quiet := false, once := false) -> Node3D:
 	var g := _native_game()
 	if g == null or walker == null or not is_instance_valid(walker) or not g.call("has", file):
 		return null
@@ -1899,6 +1941,10 @@ func effect_at(file: String, at: Vector3, yaw := 0.0, scale := 1.0, quiet := fal
 			if _play_world_animation(g, piece, app, ani):
 				var player: AnimationPlayer = world_players.pop_back()  # its own: it is freed with the effect
 				player.seek(0.0, true)
+				if once:
+					var length := _play_effect_once(player)
+					if length >= EFFECT_MIN_ANIM:
+						root.set_meta("effect_life", length)
 		for e: Dictionary in info.get("events", []):  # its sounds as it comes (message 1000, trigger 0 or 25)
 			var sound := String(e["file"])
 			if int(e["message"]) == MESSAGE_FROM_START and int(e["attach"]) == 3 and int(e["trigger"]) in [0, 25] \
@@ -19781,12 +19827,11 @@ func _power_looks(power: String) -> Dictionary:
 
 
 ## A power's effect shown a moment at `at` (freed after `linger` seconds).
+## Its animation plays once and it goes when that ends (effect_release), `linger` the upper bound.
 func _power_effect(file: String, at: Vector3, yaw := 0.0, linger := 2.0) -> void:
-	var node := effect_at(file, at, yaw)
+	var node := effect_at(file, at, yaw, 1.0, false, true)
 	if node != null:
-		get_tree().create_timer(linger).timeout.connect(func() -> void:
-			if is_instance_valid(node):
-				node.queue_free())
+		effect_release(node, linger)
 
 
 ## A shooting foe's shot at its contact moment: its power's projectile flies to where the hero stands

@@ -2857,6 +2857,7 @@ func _start_rift(tier: int) -> void:
 	if tier > 0:  # ported into a tiered rift: every cooldown reset and Nephalem Glory taken off
 		skill_ready.clear()
 		glory_until = 0.0
+		_kill_hero_pets(true)  # and the pets killed (but those kept by Pet_Dont_Kill_When_Entering_Rifts)
 	_rift_level(g, RiftsLib.weighted(rng, tables), rng)
 
 
@@ -12509,6 +12510,10 @@ func _keep_follower() -> void:
 ## already on it, -10 for the pet's current target. With none a pet follows its owner (FOLLOW_GAP, put
 ## beside it past FOLLOW_WARP). Travel: when the world changes every pet that may travel (all but
 ## the static types and the ones without a walk) comes along beside the owner, its time left kept.
+## Deaths (braki2 205): the owner's death kills all its pets (the follower is kept); a greater rift's
+## start kills them all but those added with the "don't kill when entering rifts" option
+## (Pet_Dont_Kill_When_Entering_Rifts, spawn_hero_pet's rift_kept); a change of act kills them all;
+## a pet replaced because its type is full dies (its death animation), it does not just vanish.
 ## Ours: one owner, the hero; the pets are not struck by the monsters (their life and the copied
 ## defences are kept for when they are); the swing every FIGHT_EVERY and the reach of a melee one
 ## (FIGHT_CLOSE), PET_STATIC_REACH of one that stands, PET_RETARGET_EVERY, PET_SPAWN_*; the pet procs
@@ -12523,9 +12528,10 @@ const PET_STATIC_REACH := 40.0
 const PET_SPAWN_NEAR := 4.0
 const PET_SPAWN_FAR := 9.0
 const TAG_PET_SEARCH_RADIUS := 0x58800  # Pet Search Radius (d3sno cov_tags power_tuning)
-## The pet types that stand where they are put and do not travel: the Witch Doctor's statue totems (3,
-## 4) and the generic static pets (17 .. 23).
-const PET_STATIC_KINDS := [3, 4, 17, 18, 19, 20, 21, 22, 23]
+## The pet types that stand where they are put and do not travel (they die at a world change): the
+## Witch Doctor's death and fire statue totems (3, 4), the Necromancer's Skeleton Mage Decay (7) and the
+## generic static pets (17 .. 23).
+const PET_STATIC_KINDS := [3, 4, 7, 17, 18, 19, 20, 21, 22, 23]
 ## The summoning skills until their scripts run (ours: the actors by their names in Actor\*, the pet
 ## types by name where one fits, else a generic pet type per skill): power -> {"actors" (one cast puts
 ## out the description's count, these in turn; their number when it gives none), "female" (the
@@ -12551,15 +12557,16 @@ const SUMMON_SKILLS := {
 }
 ## The pets out: [{"piece", "owner", "kind", "power", "actor", "born", "until" (_now; INF: until
 ## dismissed), "max", "scalar", "damage" (its damage type), "search", "w" (its wanderer, {} for one that
-## stands), "travels", "target", "retarget"}].
+## stands), "travels", "target", "retarget", "rift_kept" (not killed when a greater rift starts),
+## "act" (the act it was put out in: _hero_act)}].
 var hero_pets: Array = []
 var pets_travelling: Array = []  # the pets that come along into the next world (the entries' numbers)
 var pet_update_left := 0.0
 
 
 func spawn_hero_pet(pet_owner: Node3D, actor_sno: Variant, power: String, kind: int, max_count := -1,
-		seconds := 0.0, scalar := -1.0, compare := Callable()) -> Node3D:
-	return _put_out_pet(pet_owner, actor_sno, power, kind, max_count, seconds, scalar, compare, true)
+		seconds := 0.0, scalar := -1.0, compare := Callable(), rift_kept := false) -> Node3D:
+	return _put_out_pet(pet_owner, actor_sno, power, kind, max_count, seconds, scalar, compare, true, rift_kept)
 
 
 ## The hero's pets (pieces) of pet type `kind`, every type for -2.
@@ -12583,7 +12590,7 @@ func _pet_actor_path(g: Object, actor_sno: Variant) -> String:
 
 
 func _put_out_pet(pet_owner: Node3D, actor_sno: Variant, power: String, kind: int, max_count: int, seconds: float,
-		scalar: float, compare: Callable, announce: bool) -> Node3D:
+		scalar: float, compare: Callable, announce: bool, rift_kept := false) -> Node3D:
 	var g := _native_game()
 	if g == null or walker == null or not is_instance_valid(walker) or walk_map == null or walk_map.is_empty():
 		return null
@@ -12605,7 +12612,7 @@ func _put_out_pet(pet_owner: Node3D, actor_sno: Variant, power: String, kind: in
 				elif float(o["born"]) < float(out["born"]):
 					out = o
 			same.erase(out)
-			_dismiss_hero_pet(out)
+			_dismiss_hero_pet(out, true)  # the replaced one dies
 	var turn := randf() * TAU
 	var near := pet_owner.position + Vector3(cos(turn), sin(turn), 0.0) * randf_range(PET_SPAWN_NEAR, PET_SPAWN_FAR)
 	var piece := spawn_monster(actor, walk_map.centre_of(walk_map.nearest_walkable(near, 20)))
@@ -12628,7 +12635,7 @@ func _put_out_pet(pet_owner: Node3D, actor_sno: Variant, power: String, kind: in
 			"until": now + seconds if seconds > 0.0 else INF, "max": max_count,
 			"scalar": scalar if scalar >= 0.0 else (_skill_share(g, power) if known else COMPANION_SHARE),
 			"damage": _skill_kind(g, power) if known else "", "search": search if search > 0.0 else PET_SEARCH_RANGE,
-			"w": w, "travels": not fixed, "target": null, "retarget": 0.0}
+			"w": w, "travels": not fixed, "target": null, "retarget": 0.0, "rift_kept": rift_kept, "act": _hero_act()}
 	hero_pets.append(e)
 	_pet_attributes(e, _pet_owner_attributes(), power_totals())
 	if scripting != null and scripting.has_method("adopt_piece"):
@@ -12638,7 +12645,9 @@ func _put_out_pet(pet_owner: Node3D, actor_sno: Variant, power: String, kind: in
 	return piece
 
 
-func _dismiss_hero_pet(e: Dictionary) -> void:
+## A pet goes: taken out at once, or (dies) it falls by its death animation first, already off the
+## wanderers, the pickable actors and the bodies in the way.
+func _dismiss_hero_pet(e: Dictionary, dies := false) -> void:
 	hero_pets.erase(e)
 	if not is_instance_valid(e["piece"]):
 		return
@@ -12649,7 +12658,36 @@ func _dismiss_hero_pet(e: Dictionary) -> void:
 		if not a.is_empty():
 			a["alive"] = false
 			a["deleted"] = true
-	_take_out_piece(piece)
+	var g := _native_game()
+	if not dies or g == null or piece.get_meta("dead", false):
+		_take_out_piece(piece)
+		return
+	piece.set_meta("dead", true)
+	for w: Dictionary in wanderers.duplicate():
+		if w["piece"] == piece:
+			wanderers.erase(w)
+	world_actors.erase(piece)
+	var sq: Variant = body_square.get(piece)
+	if sq != null:
+		bodies[sq].erase(piece)
+		body_square.erase(piece)
+	var fall := _act_once(g, piece, int(_death_pair(g, piece, {})[0]), true, DEATH_FALL, false)
+	if fall <= 0.0:
+		_take_out_piece(piece)
+		return
+	get_tree().create_timer(fall + 0.05).timeout.connect(func() -> void:
+		if is_instance_valid(piece):
+			_take_out_piece(piece))
+
+
+## The hero's pets die (braki2 205): at its death all of them, at a greater rift's start (rift) all but
+## those added with the "don't kill when entering rifts" option. The follower is not a pet: kept.
+func _kill_hero_pets(rift_start := false) -> void:
+	for e: Dictionary in hero_pets.duplicate():
+		if not (rift_start and bool(e.get("rift_kept", false))):
+			_dismiss_hero_pet(e, true)
+	if not rift_start:
+		pets_travelling = []
 
 
 ## The owner's numbers a pet copies (the hero's totals now).
@@ -12806,13 +12844,15 @@ func _pets_leave_world() -> void:
 			continue
 		if bool(e["travels"]) and float(e["until"]) > now and not (e["piece"] as Node3D).get_meta("dead", false):
 			pets_travelling.append({"actor": e["actor"], "power": e["power"], "kind": e["kind"], "until": e["until"],
-					"max": e["max"], "scalar": e["scalar"]})
+					"max": e["max"], "scalar": e["scalar"], "rift_kept": e.get("rift_kept", false),
+					"act": e.get("act", -1)})
 		else:
 			hero_pet_dismissed.emit(e["owner"] if is_instance_valid(e["owner"]) else null, e["piece"])
 	hero_pets = []
 
 
-## Once the next world stands, the travelling pets are put out beside the hero, their time left kept.
+## Once the next world stands, the travelling pets are put out beside the hero, their time left kept;
+## in another act than the one they were put out in they are dead (an act change kills every pet).
 func _pets_arrive() -> void:
 	if pets_travelling.is_empty() or walker == null or not is_instance_valid(walker) or walk_map == null \
 			or walk_map.is_empty() or hero_dead:
@@ -12820,12 +12860,13 @@ func _pets_arrive() -> void:
 	var going := pets_travelling
 	pets_travelling = []
 	var now := _now()
+	var act := _hero_act()
 	for t: Dictionary in going:
 		var until := float(t["until"])
-		if until <= now:
+		if until <= now or int(t.get("act", act)) != act:
 			continue
 		_put_out_pet(walker, t["actor"], String(t["power"]), int(t["kind"]), int(t["max"]),
-				until - now if until != INF else 0.0, float(t["scalar"]), Callable(), false)
+				until - now if until != INF else 0.0, float(t["scalar"]), Callable(), false, bool(t.get("rift_kept", false)))
 
 
 ## A summoning skill's moment of contact (SUMMON_SKILLS): its pets put out (spawn_hero_pet). False when
@@ -17510,6 +17551,7 @@ func _hero_dies() -> void:
 	hero_dead = true
 	glory_until = 0.0  # Nephalem Glory goes at death
 	skill_buffs.clear()  # the skills' buffs too (removed on death)
+	_kill_hero_pets()  # its pets die with it (summoned again after the revive)
 	if power_scripts != null:
 		power_scripts.call("hero_died")  # the script buffs not kept after death
 	if quests != null:

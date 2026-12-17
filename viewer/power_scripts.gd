@@ -643,6 +643,23 @@ func hero_stats() -> Dictionary:
 	return out
 
 
+## An attribute the script buffs on the hero give (Switch id `id`, with parameter `param`: -1 for one
+## without, a power's SNO handle for a per-power one, a damage or resource type), summed; `fallback`
+## when no buff gives it (braki2 111: the cost overrides and reductions the scripts set).
+func hero_attribute(id: int, param := -1, fallback := 0.0) -> float:
+	var found := false
+	var total := 0.0
+	for key: String in live:
+		for r: Dictionary in live[key]:
+			if float(r["holder"]) != HERO:
+				continue
+			for a: Array in r["attrs"]:
+				if int(a[0]) == id and int(a[1]) == param:
+					found = true
+					total += float(a[2])
+	return total if found else fallback
+
+
 # --- the engine's events ---
 
 ## A blow of the hero's about to land on `piece` (main.gd hurt_foe): OnDoDamageEffect of the hero's
@@ -1060,6 +1077,10 @@ func _hydra_power() -> void:
 	_h("PowerSNOFromName", func(a: Array) -> Array: return [_handle_of(String(_arg(a, 0)))] if _arg(a, 0) is String else [_arg(a, 0)])
 	_h("PowerIsAutoCastInstance", func(_a: Array) -> Array: return [false])
 	_h("PowerDoFirstTimeCosts", func(_a: Array) -> Array: return [true])  # main.gd _cast paid them
+	_h("PowerDoHealthCostsForTargets", func(a: Array) -> Array:  # (targets): the power's Health Cost Per Target
+		# (main.gd pay_health_per_target, braki2 111); ours: true when life paid for every one
+		var n := int(_num(a, 0, 1.0))
+		return [int(main.call("pay_health_per_target", String(current.get("power", "")), n)) >= n])
 	_h("PowerUpdateSnapshotAttributes", func(_a: Array) -> Array: return [])
 	_h("PowerSetStoredInt", func(a: Array) -> Array:
 		if not current.is_empty():

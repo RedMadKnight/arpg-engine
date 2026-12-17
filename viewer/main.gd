@@ -3360,6 +3360,7 @@ func set_skill_rune(power: String, rune: int) -> void:
 	skill_shares.erase(power)  # its numbers are worked out again
 	skill_missiles.erase(power)
 	skill_kinds.erase(power)
+	charge_specs.erase(power)  # its charges by the new rune
 	if not current_hero.is_empty():
 		current_hero["skill_runes"] = skill_runes.duplicate()
 		_save_hero()
@@ -3673,9 +3674,12 @@ func _step_bar(delta: float) -> void:
 	_take_gold_near()
 	hud.set_resource(resource_spec[0], resource, top, resource_spec[2],
 			_pool_name(true) if resource2_kind >= 0 else "", resource2, top2)
+	var g := _native_game()
+	_step_charges(g)
 	for i in skill_slots.size():
 		var power: String = skill_slots[i]
 		hud.set_cooldown(i, maxf(0.0, float(skill_ready.get(power, 0.0)) - now), float(skill_cooldown.get(power, 0.0)))
+		hud.set_slot_counts(i, charges_left(g, power) if not power.is_empty() and g != null else -1, 0, 0.0)  # braki2 111
 	var wait := POTION_COOLDOWN - (Time.get_ticks_msec() - potion_drunk) / 1000.0 if potion_drunk > 0 else 0.0
 	hud.set_cooldown(hud.POTION_SLOT, maxf(0.0, wait), POTION_COOLDOWN)
 	potion_shown -= delta
@@ -4241,6 +4245,18 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 	if needs > _pool(secondary) + 0.001:
 		_status(_word("Not enough %s to use this skill." % _pool_name(secondary)))
 		return
+	# its charges, its life cost and its free-cast-only flag (braki2 111)
+	var charge_cost := int(_charge_spec(g, power)[0])
+	if charge_cost > 0 and charges_left(g, power) < charge_cost:
+		_status(_word("This skill is not ready."))
+		return
+	if SkillsLib.value(g, power, TAG_COST_ONLY_FREE_CAST, 1, []) != 0.0 and not _free_cast(g, power):
+		_status(_word("You cannot do that right now."))
+		return
+	var life_cost := _health_cost(g, power)
+	if life_cost > 0.0 and life - life_cost < 1.0:
+		_status(_word("Not enough %s to use this skill." % "Life"))
+		return
 	var stages := SkillsLib.combo_stages(g, power)
 	var stage := -1
 	var key: StringName
@@ -4257,6 +4273,9 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 	if stage >= 0:
 		combo_stage[power] = [(stage + 1) % stages, now]
 	_spend(cost, secondary)
+	if life_cost > 0.0:
+		life = maxf(1.0, life - life_cost)
+	_take_charges(g, power, powers)
 	last_cast = now
 	last_attack = now
 	_gem("attacked", [], null)
@@ -4360,41 +4379,117 @@ func _script_lands(power: String, name: String, run: Dictionary, n: int) -> void
 		_status(name)
 
 
-## A skill's resource cost as the game pays it: its Resource Cost (a channelled one's Continual
-## Resource Cost) times (1 - Resource_Cost_Reduction_Percent: paragon, sets, combined as 1 - (1 - a)(1
-## - b)) times (1 - the power's own reduction: a legendary power's), no cap; then at least 1 for a
-## one-shot power that costs anything (a channel's tick may cost 0). 0 while costs are free (a
-## Reloaded shrine, a gem). Not kept here: the flat cost reductions, the damage-type reduction.
+## A skill's resource cost as the game pays it (braki2 111): its Resource Cost (a channelled one's
+## Continual Resource Cost), replaced by the hero's Power_Primary / Secondary_Resource_Cost_Override
+## (a channel's Power_Channel_Cost_Override) for the power when a script buff sets one; times the share
+## the percent reductions leave (_cost_share); less the flat ones (_cost_flat: Resource_Cost_Reduction_
+## Total of the resource plus the power's Power_Resource_Reduction), for a channel's pulse times its
+## Resource Cost Reduction Coefficient (0x50799, default 1); then at least 1 for a one-shot power that
+## costs anything (a channel's pulse may cost 0). 0 on a free cast (_free_cast).
+const TAG_COST_COEFFICIENT := 0x50799      # Resource Cost Reduction Coefficient
+const ATTR_PRIMARY_COST_OVERRIDE := 1339   # Power_Primary_Resource_Cost_Override (param: the power)
+const ATTR_SECONDARY_COST_OVERRIDE := 1340 # Power_Secondary_Resource_Cost_Override
+const ATTR_CHANNEL_COST_OVERRIDE := 1341   # Power_Channel_Cost_Override
+const ATTR_COST_REDUCTION_TOTAL := 70      # Resource_Cost_Reduction_Total (param: the resource type)
+const ATTR_POWER_REDUCTION := 1193         # Power_Resource_Reduction (param: the power)
+const ATTR_COST_PERCENT := 733             # Resource_Cost_Reduction_Percent (param: the resource type)
+const ATTR_DAMAGE_TYPE_COST_PERCENT := 736 # Damage_Type_Cost_Reduction_Percent (param: the damage type)
+const ATTR_POWER_PERCENT := 1194           # Power_Resource_Reduction_Percent (param: the power)
+const ATTR_FREE_CAST := 744                # Free_Cast (param: the power)
+const ATTR_FREE_CAST_ALL := 745            # Free_Cast_All
+const NO_OVERRIDE := 3.0e38                # the overrides' default: the float maximum
+
+
 func _skill_cost(g: Object, power: String, channelled: bool, powers: Dictionary, warnings := []) -> float:
-	if _free_cost():
+	if _free_cast(g, power):
 		return 0.0
 	var base := SkillsLib.value(g, power, SkillsLib.TAG_CONTINUAL_COST if channelled else SkillsLib.TAG_COST, 1, warnings)
+	var secondary := _pays_secondary(g, power)
+	var override := _script_attr(ATTR_CHANNEL_COST_OVERRIDE if channelled
+			else ATTR_SECONDARY_COST_OVERRIDE if secondary else ATTR_PRIMARY_COST_OVERRIDE, _power_handle(g, power), INF)
+	if override < NO_OVERRIDE:
+		base = override
 	if base <= 0.0:
 		return 0.0
-	var cost := base * _cost_share(power, powers)
-	return maxf(cost, 0.0) if channelled else maxf(cost, 1.0)
+	var flat := _cost_flat(g, power, secondary)
+	if channelled:
+		return maxf(base * _cost_share(power, powers) - flat * SkillsLib.value_or(g, power, TAG_COST_COEFFICIENT, 1.0), 0.0)
+	return maxf(base * _cost_share(power, powers) - flat, 1.0)
 
 
-## The share of a cost left after the percent reductions (they multiply, not add).
+## The share of a cost left after the percent reductions (braki2 111; they multiply, not add): of the
+## resource (Resource_Cost_Reduction_Percent_Total: gear's Percent_All "cost_reduction" (paragon, sets)
+## with the script buffs' Percent for the resource, 1 - (1 - a)(1 - b)), of the power's damage type
+## under its rune (Damage_Type_Cost_Reduction_Percent: the script buffs'), and of the power itself
+## (Power_Resource_Reduction_Percent: a legendary power's skill share, the script buffs').
 func _cost_share(power: String, powers: Dictionary) -> float:
-	return (1.0 - clampf(float(gear_stats().get("cost_reduction", 0.0)), 0.0, 1.0)) \
-			* (1.0 - clampf(LegendaryPowersLib.for_skill(powers, "skill_cost", _skill_en(power)), 0.0, 1.0))
+	var g := _native_game()
+	var secondary := _pays_secondary(g, power)
+	var handle := _power_handle(g, power)
+	var of_resource := 1.0 - (1.0 - clampf(float(gear_stats().get("cost_reduction", 0.0)), 0.0, 1.0)) \
+			* (1.0 - clampf(_script_attr(ATTR_COST_PERCENT, _resource_type(secondary)), 0.0, 1.0))
+	var kind := maxi(DAMAGE_TYPES.find(_skill_kind(g, power)), 0) if g != null else 0
+	var of_kind := clampf(_script_attr(ATTR_DAMAGE_TYPE_COST_PERCENT, kind), 0.0, 1.0)
+	var of_power := 1.0 - (1.0 - clampf(LegendaryPowersLib.for_skill(powers, "skill_cost", _skill_en(power)), 0.0, 1.0)) \
+			* (1.0 - clampf(_script_attr(ATTR_POWER_PERCENT, handle), 0.0, 1.0))
+	return (1.0 - clampf(of_resource, 0.0, 1.0)) * (1.0 - of_kind) * (1.0 - clampf(of_power, 0.0, 1.0))
+
+
+## The flat cost reduction (braki2 111): Resource_Cost_Reduction_Total of the resource paid (gear
+## "cost_reduction_flat": Resource_Cost_Reduction_Amount, and the script buffs') plus the power's
+## Power_Resource_Reduction (the script buffs').
+func _cost_flat(g: Object, power: String, secondary: bool) -> float:
+	return float(gear_stats().get("cost_reduction_flat", 0.0)) \
+			+ _script_attr(ATTR_COST_REDUCTION_TOTAL, _resource_type(secondary)) \
+			+ _script_attr(ATTR_POWER_REDUCTION, _power_handle(g, power))
+
+
+## DAMAGE_TYPE_* by index (0 physical .. 6 holy), the engine's kind names.
+const DAMAGE_TYPES := ["physical", "fire", "lightning", "cold", "poison", "arcane", "holy"]
+
+
+## An attribute the power scripts' buffs give the hero (power_scripts.gd hero_attribute), else `fallback`.
+func _script_attr(id: int, param := -1, fallback := 0.0) -> float:
+	return float(power_scripts.call("hero_attribute", id, param, fallback)) if power_scripts != null else fallback
+
+
+## A power's SNO handle (its power_info), -1 when unknown.
+func _power_handle(g: Object, power: String) -> int:
+	return int(SkillsLib.info_of(g, power).get("handle", -1)) if g != null and not power.is_empty() else -1
+
+
+## The RESOURCE_TYPE_* of the pool a cost comes from: the secondary's, else the class's primary
+## (power_scripts.gd CLASSES).
+func _resource_type(secondary: bool) -> int:
+	if secondary:
+		return resource2_kind
+	var row: Array = power_scripts.call("_class_row") if power_scripts != null else []
+	return int(row[2]) if row.size() > 2 else -1
 
 
 func _free_cost() -> bool:
 	return (shrines != null and bool(shrines.call("free_skills"))) or bool(_gem("free_costs", [], false))
 
 
+## A free cast of `power` (braki2 111): costs free (a Reloaded shrine, a gem), or the script buffs'
+## Free_Cast_All, or their Free_Cast for the power.
+func _free_cast(g: Object, power: String) -> bool:
+	return _free_cost() or _script_attr(ATTR_FREE_CAST_ALL) > 0.0 or _script_attr(ATTR_FREE_CAST, _power_handle(g, power)) > 0.0
+
+
 ## A skill's cooldown as the game sets it: its Cooldown Time, unless the power has Dont Allow Cooldown
 ## Reduction first less the flat seconds (a legendary power's), then times (1 - the power's own share)
 ## (1 - Power_Cooldown_Reduction_Percent_All: paragon, sets, combined as 1 - (1 - a)(1 - b)) and a
 ## gem's factor, no cap; at least the globals' cooldown minimum when it had one; in whole ticks
-## (1/60 s).
+## (1/60 s). A charge's Recharge Time is reduced the same way (braki2 111, _reduced_time).
 const TAG_DONT_REDUCE_COOLDOWN := 0x507D0  # Dont Allow Cooldown Reduction (d3sno cov_tags)
 
 
 func _skill_cooldown_time(g: Object, power: String, powers: Dictionary, warnings := []) -> float:
-	var start := SkillsLib.value(g, power, SkillsLib.TAG_COOLDOWN, 1, warnings)
+	return _reduced_time(g, power, SkillsLib.value(g, power, SkillsLib.TAG_COOLDOWN, 1, warnings), powers)
+
+
+func _reduced_time(g: Object, power: String, start: float, powers: Dictionary) -> float:
 	if start <= 0.0:
 		return 0.0
 	var t := start
@@ -4404,6 +4499,97 @@ func _skill_cooldown_time(g: Object, power: String, powers: Dictionary, warnings
 				* (1.0 - clampf(float(gear_stats().get("cooldown_reduction", 0.0)), 0.0, 1.0)) * float(_gem("cooldown_factor", [], 1.0))
 	t = maxf(t, global_value("cooldown_minimum", 0.0))
 	return floorf(t * 60.0) / 60.0
+
+
+## --- Charges (braki2 111): a power with a Charge Cost (0x507E0) and Max Charges (0x507E1) is used only
+## while its Skill_Charges (skill_charges; full at first) are at least round(Charge Cost), and each use
+## takes them; one comes back every Recharge Time (0x507E2), reduced as a cooldown (_reduced_time), up
+## to the maximum. The slot shows the charges left (hud.gd set_slot_counts). Kept per power, its
+## numbers read once per rune (charge_specs: [cost, max]). ---
+const TAG_CHARGE_COST := 0x507E0
+const TAG_MAX_CHARGES := 0x507E1
+const TAG_RECHARGE_TIME := 0x507E2
+var skill_charges := {}   # power -> charges left
+var charge_due := {}      # power -> when the next charge comes back
+var charge_specs := {}
+
+
+func _charge_spec(g: Object, power: String) -> Array:
+	if not charge_specs.has(power):
+		var cost := roundi(SkillsLib.value(g, power, TAG_CHARGE_COST, 1, [])) if g != null else 0
+		var most := roundi(SkillsLib.value(g, power, TAG_MAX_CHARGES, 1, [])) if g != null else 0
+		charge_specs[power] = [cost, most] if cost > 0 and most > 0 else [0, 0]
+	return charge_specs[power]
+
+
+## The charges `power` has left (its maximum when never used); -1 for a power without charges.
+func charges_left(g: Object, power: String) -> int:
+	var spec := _charge_spec(g, power)
+	if int(spec[0]) <= 0:
+		return -1
+	return int(skill_charges.get(power, int(spec[1])))
+
+
+## A use takes its charges and starts the recharge when none runs.
+func _take_charges(g: Object, power: String, powers: Dictionary) -> void:
+	var spec := _charge_spec(g, power)
+	if int(spec[0]) <= 0:
+		return
+	skill_charges[power] = maxi(charges_left(g, power) - int(spec[0]), 0)
+	if not charge_due.has(power):
+		charge_due[power] = _now() + maxf(_reduced_time(g, power, SkillsLib.value(g, power, TAG_RECHARGE_TIME, 1, []), powers), 1.0 / 60.0)
+
+
+## Every frame: the charges that came back.
+func _step_charges(g: Object) -> void:
+	var now := _now()
+	for power: String in charge_due.keys():
+		if now < float(charge_due[power]):
+			continue
+		var most := int(_charge_spec(g, power)[1])
+		skill_charges[power] = mini(int(skill_charges.get(power, 0)) + 1, most)
+		if int(skill_charges[power]) >= most:
+			charge_due.erase(power)
+		else:
+			charge_due[power] = float(charge_due[power]) + maxf(_reduced_time(g, power,
+					SkillsLib.value(g, power, TAG_RECHARGE_TIME, 1, []), power_totals()), 1.0 / 60.0)
+
+
+## --- Life costs (braki2 111): Health Cost (0x507A0) is a share of Hitpoints_Max_Total, times (1 + the
+## power's Health_Cost_Scalar) times (1 - Health_Cost_Discount, held to 0..1); none on a free cast or
+## with a discount of 0.999999 or more. The power cannot be used when life less the cost would fall
+## below 1; paying leaves max(1, life - cost). Health Cost Per Target (0x507E3) is paid the same way
+## for each target, as many as life can afford (pay_health_per_target). Cost Only Free Cast (0x507A2)
+## lets the power be used only on a free cast. ---
+const TAG_HEALTH_COST := 0x507A0
+const TAG_COST_ONLY_FREE_CAST := 0x507A2
+const TAG_HEALTH_COST_PER_TARGET := 0x507E3
+const ATTR_HEALTH_COST_DISCOUNT := 746      # Health_Cost_Discount (Switch, script_constants)
+const ATTR_HEALTH_COST_SCALAR := 747        # Health_Cost_Scalar (param: the power)
+
+
+func _health_cost(g: Object, power: String, tag := TAG_HEALTH_COST) -> float:
+	if g == null or power.is_empty():
+		return 0.0
+	var share := SkillsLib.value(g, power, tag, 1, [])
+	if share <= 0.0 or _free_cast(g, power):
+		return 0.0
+	var discount := clampf(_script_attr(ATTR_HEALTH_COST_DISCOUNT), 0.0, 1.0)
+	if discount >= 0.999999:
+		return 0.0
+	return share * life_max * (1.0 + _script_attr(ATTR_HEALTH_COST_SCALAR, _power_handle(g, power))) * (1.0 - discount)
+
+
+## Pays `power`'s Health Cost Per Target for up to `targets` targets: how many were paid for.
+func pay_health_per_target(power: String, targets: int) -> int:
+	var cost := _health_cost(_native_game(), power, TAG_HEALTH_COST_PER_TARGET)
+	if cost <= 0.0:
+		return targets
+	var paid := 0
+	while paid < targets and life - cost >= 1.0:
+		life = maxf(1.0, life - cost)
+		paid += 1
+	return paid
 
 
 ## A combo power's next stage and when it was used (power -> [stage, time]); a use within COMBO_KEEP

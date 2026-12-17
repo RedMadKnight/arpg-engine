@@ -17,7 +17,8 @@ const STATS := {60: "magic_find", 1129: "elite_damage", 334: "thorns", 1124: "me
 		171: "move_speed", 1350: "area_damage", 126: "life_regen", 152: "resource_max", 12: "intelligence",
 		13: "vitality", 221: "skills_damage",  # Damage_Percent_All_From_Skills
 		340: "life_steal", 342: "resource_on_hit", 348: "life_per_kill",  # Steal_Health_Percent, Resource_On_Hit, Hitpoints_On_Kill
-		1074: "resource_gain_bonus"}  # Resource_Gain_Bonus_Percent (braki2 110: every resource gain raised by it)
+		1074: "resource_gain_bonus",  # Resource_Gain_Bonus_Percent (braki2 110: every resource gain raised by it)
+		69: "cost_reduction_flat"}  # Resource_Cost_Reduction_Amount (braki2 111: a flat cost reduction)
 
 var by_set := {}     # set gbid -> [{required, stats: {stat: amount}, powers: [power SNO handle]}]
 var names := {}      # set gbid -> its name in the chosen language ("" when none)

@@ -195,7 +195,8 @@ const SHARE_STATS := ["life_percent", "xp_bonus", "gold_find", "bleed_chance",
 		"magic_find", "resource_regen", "block_chance", "block_uncapped", "block_percent", "dodge_chance",
 		"dodge_melee", "dodge_ranged", "dodge_additive", "absorb_physical", "absorb_all", "thorns_percent",
 		"globe_chance", "globe_chance_mult",
-		"resource_gain_bonus"]  # Resource_Gain_Bonus_Percent (set_bonuses.gd STATS, braki2 110)
+		"resource_gain_bonus",  # Resource_Gain_Bonus_Percent (set_bonuses.gd STATS, braki2 110)
+		"cost_reduction_flat"]  # Resource_Cost_Reduction_Amount (set_bonuses.gd STATS, braki2 111)
 ## Item qualities (the loot distribution's order): 0 inferior, 1 normal, 2 superior, 3-5 magic with 1-3
 ## affixes, 6-8 rare with 4-6, 9 legendary, 10 special.
 const QUALITIES := 11

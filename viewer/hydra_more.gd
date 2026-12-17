@@ -632,11 +632,18 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 			sky.call("strike")
 		return [])
 
+	# (actor): its Using_Bossbar set, the boss bar shows it (main.gd set_boss_bar; braki2 146); no actor
+	# known: the bar cleared
+	h.set_value("SetBossBarTarget", func(a: Array) -> Array:
+		var id: Variant = Lua._arg(a, 0)
+		main.call("set_boss_bar", piece_of.call(id) if id is float else null)
+		return [])
+
 	# --- done as nothing (said once in the notes): achievements, rifts, set dungeons, hirelings ---
 	for n in ["ActorInterruptPrimaryPower", "ActorPowerForceInterruptPrimary",
 			"ActorCancelPowerBuff", "PowerRemoveBuffs", "PowerRemoveNegativeBuffs", "PowerRemoveCCBuffs",
 			"PowerIncrementLockGlobalsCounter",
-			"MinimapSetUseAltIcon", "SetBossBarTarget", "ActorClearAITether", "ActorClearEnemyTarget",
+			"MinimapSetUseAltIcon", "ActorClearAITether", "ActorClearEnemyTarget",
 			"ActorSetWeaponClass", "ActorSetDamageState", "ActorSilenceCallouts", "ActorBroadcastLookAt",
 			"ActorScaleHPAndDamageToTieredRiftLevel", "ActorClearBuffsFlaggedForGreaterRiftEntry", "MusicStopOverlays",
 			"AchievementSendEvent", "AchievementSendSetDungeonEvent", "AchievementSendCursedChestCompletedEvent",

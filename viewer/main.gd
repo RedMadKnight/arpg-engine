@@ -10880,7 +10880,7 @@ func _show_target(piece: Node3D, life: float, top: float) -> void:
 
 ## The monster bar at the top (braki 53): it shows the monster the hero targets (with the mouse: the
 ## hostile creature under the pointer, set when it is highlighted, cleared when the highlight leaves),
-## else the boss slot (ours: a boss within BOSS_NEAR stands in for the game's Using_Bossbar); none while
+## else the boss slot (the monster whose Using_Bossbar a script set, set_boss_bar); none while
 ## a full-screen menu is open. The frame: normal monsters the normal bar; champions and rare minions the
 ## "minion" bar; rares, uniques and bosses the "special" bar. The fill is life / maximum, never below 1 %
 ## while alive. The name: white for normal monsters and rare minions, the rank's colour for champions,
@@ -11082,28 +11082,18 @@ func _bar_line(piece: Node3D, rank: String) -> String:
 const ELITE_KILLED := "Sound\\UI_Elite_Killed.snd"
 
 
-## A boss near the hero, alive and in sight: its bar stays at the top (a big one) while it is near.
-const BOSS_NEAR := 70.0  # game units (ours)
-var boss_clock := 0.0
-func _watch_boss(delta: float) -> void:
-	boss_clock -= delta
-	if boss_clock > 0.0 or walker == null or hud == null or menus.call("is_loading"):
-		return
-	boss_clock = 0.25
-	var near := walker.position
-	for piece: Node3D in world_actors:
-		if not is_instance_valid(piece):
-			continue
-		var at := piece.position  # the distance first: the cheapest test
-		if Vector2(at.x - near.x, at.y - near.y).length_squared() > BOSS_NEAR * BOSS_NEAR:
-			continue
-		if not piece.visible or piece.get_meta("dead", false) or not piece.get_meta("creature", false):
-			continue
-		if not _foe(piece) or _rank(piece) != ElitesLib.BOSS:
-			continue
-		boss_piece = piece  # the boss slot (_target_bar)
-		return
-	boss_piece = null
+## The boss bar (braki2 146): the monster whose Using_Bossbar is 1 holds the boss slot, and the only
+## thing that sets it is a script's SetBossBarTarget(actor) (hydra_more.gd): the last one set wins, not
+## a boss's rank or nearness. The slot is cleared when its monster is gone (its actor removed) or a
+## script clears it (set_boss_bar(null)).
+func set_boss_bar(piece: Node3D) -> void:
+	boss_piece = piece if piece != null and is_instance_valid(piece) else null
+
+
+## Every frame: a boss slot whose monster is gone is emptied.
+func _watch_boss(_delta: float) -> void:
+	if boss_piece != null and not is_instance_valid(boss_piece):
+		boss_piece = null
 
 
 ## A monster of a pack made an elite: its rank, name and affixes; its life (its monster file's for the

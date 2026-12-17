@@ -126,11 +126,11 @@ func _check_animation(game: RefCounted) -> void:
 	for i in 20:
 		sim.call("step", 0.1)
 	var lives_on: int = sim.call("count")
-	var moving := lived.duplicate(true)  # its particles stay in the world as the system moves; bit 8 sticks them
+	var travelling := lived.duplicate(true)  # its particles stay in the world as the system moves; bit 8 sticks them
 	var shifts := []
 	for flags: int in [1 << 10, (1 << 10) | (1 << 8)]:
-		moving["flags"] = flags
-		sim.call("setup", moving, {}, 200)
+		travelling["flags"] = flags
+		sim.call("setup", travelling, {}, 200)
 		sim.call("set_frame", Transform3D.IDENTITY)
 		sim.call("step", 0.1)
 		var before: PackedFloat32Array = sim.call("buffer")

@@ -2857,6 +2857,7 @@ func _start_rift(tier: int) -> void:
 	if tier > 0:  # ported into a tiered rift: every cooldown reset and Nephalem Glory taken off
 		skill_ready.clear()
 		glory_until = 0.0
+		_kill_hero_pets(true)  # and the pets killed (but those kept by Pet_Dont_Kill_When_Entering_Rifts)
 	_rift_level(g, RiftsLib.weighted(rng, tables), rng)
 
 
@@ -3811,10 +3812,13 @@ func _attack_reach(piece: Node3D) -> float:
 
 
 ## How far a power reaches before the hero walks up (its use range): its Attack Radius (a combo's next
-## stage: its Combo Attack Radius N, else the Attack Radius), with Uses Weapon Range the basic attack's
-## (HIT_REACH: ours, the weapon powers' radii are not read), plus Power_Bonus_Attack_Radius (not kept
-## here: 0); INF (unlimited) when 0. The plain swing (`power` ""): HIT_REACH.
+## stage: its Combo Attack Radius N instead, even when that is 0; braki2 213), with Uses Weapon Range
+## the basic attack's (HIT_REACH: ours, the weapon powers' radii are not read), plus
+## Power_Bonus_Attack_Radius (not kept here: 0); INF (unlimited) when 0. The plain swing (`power` ""):
+## HIT_REACH. Ours: the formulas at level 1, as everywhere the hero's skills are evaluated here.
 const TAG_USES_WEAPON_RANGE := 0x5039F  # Uses Weapon Range (d3sno cov_tags)
+## The margin the start range keeps (range + both collision radii - it): the hero stops just inside.
+const USE_RANGE_MARGIN := 0.5
 
 
 func _use_range(power: String) -> float:
@@ -3826,11 +3830,11 @@ func _use_range(power: String) -> float:
 		radius = HIT_REACH
 	else:
 		var stage := _next_combo_stage(g, power)
-		if stage >= 0:
+		if stage >= 0:  # the stage's own radius replaces the Attack Radius, a 0 too (unlimited)
 			radius = SkillsLib.value(g, power, SkillsLib.TAG_COMBO_RADIUS + stage, 1, [])
-		if radius <= 0.0:
+		else:
 			radius = SkillsLib.value(g, power, SkillsLib.TAG_ATTACK_RADIUS, 1, [])
-	return radius if radius > 0.0 else INF
+	return radius if radius > 0.000001 else INF
 
 
 ## The stage a combo power's next use plays (as _cast picks it), -1 for a power that is no combo.
@@ -3843,8 +3847,9 @@ func _next_combo_stage(g: Object, power: String) -> int:
 
 ## Whether `piece` is close enough for the hero's `slot` (-1 the plain swing): the gap between the two
 ## (the centres' distance less the hero's and its collision radii, _actor_radius, not below 0) at most
-## the power's use range (_use_range). An unlimited one, or one aimed at the creature where it is (an
-## Attack Radius beyond AREA_BEYOND blows, _cast), needs no more. A blow struck about the hero (the
+## the power's use range (_use_range) less USE_RANGE_MARGIN (not below 0; ours: flat, the cylinders'
+## heights and the long-reach term left out). An unlimited one, or one aimed at the creature where it
+## is (an Attack Radius beyond AREA_BEYOND blows, _cast), needs no more. A blow struck about the hero (the
 ## swing, any other skill) must also have it within the blow's own reach as _cast and _swing strike it
 ## (HIT_REACH, a combo stage's Combo Attack Radius when larger, times its scale; ATTACK_NEAR of it:
 ## ours), as that blow's area (HIT_REACH, HIT_ARC) stays as it is.
@@ -3852,7 +3857,7 @@ func _in_use_range(piece: Node3D, slot: int) -> bool:
 	var power: String = skill_slots[slot] if slot >= 0 and slot < skill_slots.size() else ""
 	var range_of := _use_range(power)
 	var far := _flat_distance(walker.position, piece.position)
-	if maxf(0.0, far - _actor_radius(walker) - _actor_radius(piece)) > range_of:
+	if maxf(0.0, far - _actor_radius(walker) - _actor_radius(piece)) > maxf(range_of - USE_RANGE_MARGIN, 0.0):
 		return false
 	if is_inf(range_of):
 		return true
@@ -4353,7 +4358,8 @@ func _skill_buffs_ended() -> void:
 
 
 ## A knockback of `magnitude` on a foe after its elite class's Elite Modifiers row (ElitesLib
-## elite_modifier, by its rank): a roll under its Knockback Resist stops it, else it is cut by its
+## elite_modifier, by its rank and its monster file's Is Elite flag; a unique or a boss without the
+## flag has no row: the full knockback): a roll under its Knockback Resist stops it, else it is cut by its
 ## Knockback ER, and none below its Knockback Min. 0 when resisted. Ours: the magnitude is our
 ## distance (KNOCKBACK), compared with the row's minimum as it is.
 var elite_modifier_rows := {}
@@ -4364,7 +4370,10 @@ func _knockback(piece: Node3D, magnitude: float) -> float:
 	if not elite_modifiers_read:
 		elite_modifiers_read = true
 		elite_modifier_rows = ElitesLib.elite_modifiers(_native_game())
-	var row := ElitesLib.elite_modifier(elite_modifier_rows, _rank(piece))
+	var rank := _rank(piece)  # (reads the monster's file once)
+	var spec: Array = monster_specs.get(String(piece.get_meta("actor", "")), [])
+	var flags := int(spec[4]) if spec.size() > 4 else 0
+	var row := ElitesLib.elite_modifier(elite_modifier_rows, rank, flags)
 	if row.is_empty():
 		return magnitude
 	if randf() < float(row["resist"]):
@@ -12543,12 +12552,20 @@ func _keep_follower() -> void:
 ## _Bonus by type); its blow is the owner's weapon hit raised by the primary attribute, times the pet
 ## damage scalar (by default the summoning skill's description's share of a weapon's blow, per pet),
 ## then crit, elites, skills, damage type, the monster's resistance and armour and the gems' pet
-## factor, dealt as the hero's (the kill counts as the hero's). Target: among the foes within the
-## power's Pet Search Radius (0x58800; PET_SEARCH_RANGE without it) of the owner, the lowest score of
-## 0.75 x its distance to the owner + 0.25 x its distance to the pet + 10 x the pets (and the hero)
-## already on it, -10 for the pet's current target. With none a pet follows its owner (FOLLOW_GAP, put
+## factor, dealt as the hero's (the kill counts as the hero's). Target (braki2 207): by the AI target
+## style of the pet's monster file (eAITargetStyleNormal, monster_info "target_styles"[0]; "closest"
+## without a monster file), among the foes within the power's Pet Search Radius (0x58800;
+## PET_SEARCH_RANGE without it) of the owner, the lowest score: style 10 (melee pet) 0.75 x its
+## distance to the owner + 0.25 x its distance to the pet + 10 x the pets (and the hero) already on
+## it, -10 for the pet's current target; style 1 (closest) its distance to the pet; style 0 (closest
+## plus threatened, also the other styles: ours) its distance to the pet + 10 x those already on it,
+## the current target -1 and one fewer of them. With none a pet follows its owner (FOLLOW_GAP, put
 ## beside it past FOLLOW_WARP). Travel: when the world changes every pet that may travel (all but
 ## the static types and the ones without a walk) comes along beside the owner, its time left kept.
+## Deaths (braki2 205): the owner's death kills all its pets (the follower is kept); a greater rift's
+## start kills them all but those added with the "don't kill when entering rifts" option
+## (Pet_Dont_Kill_When_Entering_Rifts, spawn_hero_pet's rift_kept); a change of act kills them all;
+## a pet replaced because its type is full dies (its death animation), it does not just vanish.
 ## Ours: one owner, the hero; the pets are not struck by the monsters (their life and the copied
 ## defences are kept for when they are); the swing every FIGHT_EVERY and the reach of a melee one
 ## (FIGHT_CLOSE), PET_STATIC_REACH of one that stands, PET_RETARGET_EVERY, PET_SPAWN_*; the pet procs
@@ -12563,9 +12580,10 @@ const PET_STATIC_REACH := 40.0
 const PET_SPAWN_NEAR := 4.0
 const PET_SPAWN_FAR := 9.0
 const TAG_PET_SEARCH_RADIUS := 0x58800  # Pet Search Radius (d3sno cov_tags power_tuning)
-## The pet types that stand where they are put and do not travel: the Witch Doctor's statue totems (3,
-## 4) and the generic static pets (17 .. 23).
-const PET_STATIC_KINDS := [3, 4, 17, 18, 19, 20, 21, 22, 23]
+## The pet types that stand where they are put and do not travel (they die at a world change): the
+## Witch Doctor's death and fire statue totems (3, 4), the Necromancer's Skeleton Mage Decay (7) and the
+## generic static pets (17 .. 23).
+const PET_STATIC_KINDS := [3, 4, 7, 17, 18, 19, 20, 21, 22, 23]
 ## The summoning skills until their scripts run (ours: the actors by their names in Actor\*, the pet
 ## types by name where one fits, else a generic pet type per skill): power -> {"actors" (one cast puts
 ## out the description's count, these in turn; their number when it gives none), "female" (the
@@ -12591,15 +12609,16 @@ const SUMMON_SKILLS := {
 }
 ## The pets out: [{"piece", "owner", "kind", "power", "actor", "born", "until" (_now; INF: until
 ## dismissed), "max", "scalar", "damage" (its damage type), "search", "w" (its wanderer, {} for one that
-## stands), "travels", "target", "retarget"}].
+## stands), "travels", "target", "retarget", "style" (its AI target style), "rift_kept" (not killed
+## when a greater rift starts), "act" (the act it was put out in: _hero_act)}].
 var hero_pets: Array = []
 var pets_travelling: Array = []  # the pets that come along into the next world (the entries' numbers)
 var pet_update_left := 0.0
 
 
 func spawn_hero_pet(pet_owner: Node3D, actor_sno: Variant, power: String, kind: int, max_count := -1,
-		seconds := 0.0, scalar := -1.0, compare := Callable()) -> Node3D:
-	return _put_out_pet(pet_owner, actor_sno, power, kind, max_count, seconds, scalar, compare, true)
+		seconds := 0.0, scalar := -1.0, compare := Callable(), rift_kept := false) -> Node3D:
+	return _put_out_pet(pet_owner, actor_sno, power, kind, max_count, seconds, scalar, compare, true, rift_kept)
 
 
 ## The hero's pets (pieces) of pet type `kind`, every type for -2.
@@ -12623,7 +12642,7 @@ func _pet_actor_path(g: Object, actor_sno: Variant) -> String:
 
 
 func _put_out_pet(pet_owner: Node3D, actor_sno: Variant, power: String, kind: int, max_count: int, seconds: float,
-		scalar: float, compare: Callable, announce: bool) -> Node3D:
+		scalar: float, compare: Callable, announce: bool, rift_kept := false) -> Node3D:
 	var g := _native_game()
 	if g == null or walker == null or not is_instance_valid(walker) or walk_map == null or walk_map.is_empty():
 		return null
@@ -12645,7 +12664,7 @@ func _put_out_pet(pet_owner: Node3D, actor_sno: Variant, power: String, kind: in
 				elif float(o["born"]) < float(out["born"]):
 					out = o
 			same.erase(out)
-			_dismiss_hero_pet(out)
+			_dismiss_hero_pet(out, true)  # the replaced one dies
 	var turn := randf() * TAU
 	var near := pet_owner.position + Vector3(cos(turn), sin(turn), 0.0) * randf_range(PET_SPAWN_NEAR, PET_SPAWN_FAR)
 	var piece := spawn_monster(actor, walk_map.centre_of(walk_map.nearest_walkable(near, 20)))
@@ -12668,7 +12687,8 @@ func _put_out_pet(pet_owner: Node3D, actor_sno: Variant, power: String, kind: in
 			"until": now + seconds if seconds > 0.0 else INF, "max": max_count,
 			"scalar": scalar if scalar >= 0.0 else (_skill_share(g, power) if known else COMPANION_SHARE),
 			"damage": _skill_kind(g, power) if known else "", "search": search if search > 0.0 else PET_SEARCH_RANGE,
-			"w": w, "travels": not fixed, "target": null, "retarget": 0.0}
+			"w": w, "travels": not fixed, "target": null, "retarget": 0.0, "style": _pet_target_style(g, actor),
+			"rift_kept": rift_kept, "act": _hero_act()}
 	hero_pets.append(e)
 	_pet_attributes(e, _pet_owner_attributes(), power_totals())
 	if scripting != null and scripting.has_method("adopt_piece"):
@@ -12678,7 +12698,9 @@ func _put_out_pet(pet_owner: Node3D, actor_sno: Variant, power: String, kind: in
 	return piece
 
 
-func _dismiss_hero_pet(e: Dictionary) -> void:
+## A pet goes: taken out at once, or (dies) it falls by its death animation first, already off the
+## wanderers, the pickable actors and the bodies in the way.
+func _dismiss_hero_pet(e: Dictionary, dies := false) -> void:
 	hero_pets.erase(e)
 	if not is_instance_valid(e["piece"]):
 		return
@@ -12689,7 +12711,36 @@ func _dismiss_hero_pet(e: Dictionary) -> void:
 		if not a.is_empty():
 			a["alive"] = false
 			a["deleted"] = true
-	_take_out_piece(piece)
+	var g := _native_game()
+	if not dies or g == null or piece.get_meta("dead", false):
+		_take_out_piece(piece)
+		return
+	piece.set_meta("dead", true)
+	for w: Dictionary in wanderers.duplicate():
+		if w["piece"] == piece:
+			wanderers.erase(w)
+	world_actors.erase(piece)
+	var sq: Variant = body_square.get(piece)
+	if sq != null:
+		bodies[sq].erase(piece)
+		body_square.erase(piece)
+	var fall := _act_once(g, piece, int(_death_pair(g, piece, {})[0]), true, DEATH_FALL, false)
+	if fall <= 0.0:
+		_take_out_piece(piece)
+		return
+	get_tree().create_timer(fall + 0.05).timeout.connect(func() -> void:
+		if is_instance_valid(piece):
+			_take_out_piece(piece))
+
+
+## The hero's pets die (braki2 205): at its death all of them, at a greater rift's start (rift) all but
+## those added with the "don't kill when entering rifts" option. The follower is not a pet: kept.
+func _kill_hero_pets(rift_start := false) -> void:
+	for e: Dictionary in hero_pets.duplicate():
+		if not (rift_start and bool(e.get("rift_kept", false))):
+			_dismiss_hero_pet(e, true)
+	if not rift_start:
+		pets_travelling = []
 
 
 ## The owner's numbers a pet copies (the hero's totals now).
@@ -12775,10 +12826,24 @@ func _pet_target_ok(t: Variant) -> bool:
 	return is_instance_valid(t) and not (t as Node3D).get_meta("dead", false) and _foe(t as Node3D)
 
 
-## The foe a pet goes for: the lowest score (see above); null when none is in reach.
+## A pet's AI target style (see above): its monster file's eAITargetStyleNormal (a pet has no elite
+## rank); 1 (closest) without a monster file; 0 when the field is not read (ours).
+const PET_STYLE_CLOSEST_THREATENED := 0
+const PET_STYLE_CLOSEST := 1
+const PET_STYLE_MELEE_PET := 10
+func _pet_target_style(g: Object, actor: String) -> int:
+	var mon := String((g.call("actor_info", actor) as Dictionary).get("monster", "")) if g != null else ""
+	if mon.is_empty() or not bool(g.call("has", mon)):
+		return PET_STYLE_CLOSEST
+	var styles: PackedInt32Array = (g.call("monster_info", mon) as Dictionary).get("target_styles", PackedInt32Array())
+	return styles[0] if not styles.is_empty() and styles[0] >= 0 else PET_STYLE_CLOSEST_THREATENED
+
+
+## The foe a pet goes for: the lowest score of its target style (see above); null when none is in reach.
 func _pet_target(e: Dictionary) -> Node3D:
 	var piece: Node3D = e["piece"]
 	var fixed := (e["w"] as Dictionary).is_empty()
+	var style := int(e.get("style", PET_STYLE_MELEE_PET))
 	var best: Node3D = null
 	var best_score := INF
 	for foe: Node3D in world_actors:
@@ -12793,7 +12858,14 @@ func _pet_target(e: Dictionary) -> Node3D:
 		for o: Dictionary in hero_pets:
 			if not is_same(o, e) and is_same(o["target"], foe):
 				busy += 1
-		var score := 0.75 * to_owner + 0.25 * to_pet + 10.0 * busy - (10.0 if is_same(e["target"], foe) else 0.0)
+		var current := is_same(e["target"], foe)
+		var score := 0.0
+		if style == PET_STYLE_MELEE_PET:
+			score = 0.75 * to_owner + 0.25 * to_pet + 10.0 * busy - (10.0 if current else 0.0)
+		elif style == PET_STYLE_CLOSEST:
+			score = to_pet
+		else:  # closest plus threatened: measured from the pet
+			score = to_pet + 10.0 * (busy - (1 if current else 0)) - (1.0 if current else 0.0)
 		if score < best_score:
 			best_score = score
 			best = foe
@@ -12846,13 +12918,15 @@ func _pets_leave_world() -> void:
 			continue
 		if bool(e["travels"]) and float(e["until"]) > now and not (e["piece"] as Node3D).get_meta("dead", false):
 			pets_travelling.append({"actor": e["actor"], "power": e["power"], "kind": e["kind"], "until": e["until"],
-					"max": e["max"], "scalar": e["scalar"]})
+					"max": e["max"], "scalar": e["scalar"], "rift_kept": e.get("rift_kept", false),
+					"act": e.get("act", -1)})
 		else:
 			hero_pet_dismissed.emit(e["owner"] if is_instance_valid(e["owner"]) else null, e["piece"])
 	hero_pets = []
 
 
-## Once the next world stands, the travelling pets are put out beside the hero, their time left kept.
+## Once the next world stands, the travelling pets are put out beside the hero, their time left kept;
+## in another act than the one they were put out in they are dead (an act change kills every pet).
 func _pets_arrive() -> void:
 	if pets_travelling.is_empty() or walker == null or not is_instance_valid(walker) or walk_map == null \
 			or walk_map.is_empty() or hero_dead:
@@ -12860,12 +12934,13 @@ func _pets_arrive() -> void:
 	var going := pets_travelling
 	pets_travelling = []
 	var now := _now()
+	var act := _hero_act()
 	for t: Dictionary in going:
 		var until := float(t["until"])
-		if until <= now:
+		if until <= now or int(t.get("act", act)) != act:
 			continue
 		_put_out_pet(walker, t["actor"], String(t["power"]), int(t["kind"]), int(t["max"]),
-				until - now if until != INF else 0.0, float(t["scalar"]), Callable(), false)
+				until - now if until != INF else 0.0, float(t["scalar"]), Callable(), false, bool(t.get("rift_kept", false)))
 
 
 ## A summoning skill's moment of contact (SUMMON_SKILLS): its pets put out (spawn_hero_pet). False when
@@ -16783,20 +16858,21 @@ func _monster_attack_speed(piece: Node3D) -> float:
 	return maxf(0.01, MONSTER_ATTACKS_PER_SECOND + float(attrs.get("Attacks_Per_Second_Bonus", 0.0)))
 
 
-## The globals' difficulty tuning row of this game: row 3 for Master and every Torment, and with
-## `hp_scalars` (the elite and unique-and-boss life scalars) row 3 in a greater rift whatever the
-## difficulty (GlobalsLib.difficulty_params). The cool-downs and the trash conversion take the
-## difficulty's row even in a greater rift (ours: the game's case for them was not traced).
-func _tuning_params(hp_scalars := false) -> Dictionary:
+## The globals' difficulty tuning row of this game: row 3 for Master and every Torment; for what a
+## monster takes when it is made (`at_creation`: the elite and unique-and-boss life scalars and the
+## three monster cool-down scales) row 3 in a greater rift whatever the difficulty, the "from tiered
+## rift" case (GlobalsLib.difficulty_params; braki2 211). The trash conversion, the per-player health
+## globe reduction and the kill experience per player take the game's row even in a greater rift.
+func _tuning_params(at_creation := false) -> Dictionary:
 	return GlobalsLib.difficulty_params(game_globals().get("difficulty_params", []), difficulty,
-			hp_scalars and in_greater_rift())
+			at_creation and in_greater_rift())
 
 
 ## The difficulty's scale of a monster cool-down (`which`: initial_cooldown_scale,
-## attack_cooldown_scale, closing_cooldown_scale; the server globals' difficulty params row), 1.0 when
-## missing or not positive.
+## attack_cooldown_scale, closing_cooldown_scale; the server globals' difficulty params row, row 3 in a
+## greater rift), 1.0 when missing or not positive.
 func _cooldown_scale(which: String) -> float:
-	var params := _tuning_params()
+	var params := _tuning_params(true)
 	var v := float(params.get(which, 1.0))
 	return v if v > 0.0 else 1.0
 
@@ -17552,6 +17628,7 @@ func _hero_dies() -> void:
 	hero_dead = true
 	glory_until = 0.0  # Nephalem Glory goes at death
 	skill_buffs.clear()  # the skills' buffs too (removed on death)
+	_kill_hero_pets()  # its pets die with it (summoned again after the revive)
 	if power_scripts != null:
 		power_scripts.call("hero_died")  # the script buffs not kept after death
 	if quests != null:

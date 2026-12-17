@@ -943,6 +943,11 @@ Dictionary D3Game::monster_info(const String &name) {
 	out["summon_max_alive"] = m.summon_max_alive;
 	out["summon_max_total"] = m.summon_max_total;
 	out["lore"] = from_latin1(m.lore == -1 ? std::string() : path_of(d3::LORE_GROUP, "Lore", "lor", m.lore));
+	PackedInt32Array styles;  // AI target style: normal, champion, rare (-1 when not read)
+	for (int32_t s : m.target_styles) {
+		styles.push_back(s);
+	}
+	out["target_styles"] = styles;
 	d3::MonsterAI ai;  // the brains and skills (Switch), left out when they cannot be read
 	if (d3::parse_monster_ai(bytes.data(), bytes.size(), folder_->build(), ai, message)) {
 		Array brains, skills;

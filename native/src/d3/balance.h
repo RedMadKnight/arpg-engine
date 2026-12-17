@@ -352,6 +352,9 @@ struct Monster {
 	int32_t summon_actors[6] = { -1, -1, -1, -1, -1, -1 };
 	// the bestiary lore entry learnt by killing it (group 59, -1 none): record +0x3D8 in every build
 	int32_t lore = -1;
+	// its AI target styles (Switch, d3sno layouts nx MonsterDefinition eAITargetStyleNormal 1112 = +0x458,
+	// Champion +0x45C, Rare +0x460): 0 closest plus threatened .. 10 melee pet; -1 when not read
+	int32_t target_styles[3] = { -1, -1, -1 };
 };
 
 bool parse_monster(const uint8_t *data, size_t size, const std::string &build, Monster &out, std::string &error);

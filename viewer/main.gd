@@ -1884,9 +1884,35 @@ func effect_release(node: Node3D, cap: float) -> void:
 	var life := cap
 	if node.has_meta("effect_life"):
 		life = minf(float(node.get_meta("effect_life")), cap)
+	else:
+		_fade_effect(node, life)
 	get_tree().create_timer(maxf(life, 0.05)).timeout.connect(func() -> void:
 		if is_instance_valid(node):
 			node.queue_free())
+
+
+## An effect with no animation to end it: its glow materials (_glow_materials) fade out over the last
+## EFFECT_FADE_PART of its `life` seconds, not cut off while bright (ours: the game's fade-out for such
+## actors is not read).
+const EFFECT_FADE_PART := 0.4
+func _fade_effect(node: Node3D, life: float) -> void:
+	var glows: Array[ShaderMaterial] = []
+	for mi: MeshInstance3D in node.find_children("*", "MeshInstance3D", true, false):
+		if mi.mesh == null:
+			continue
+		for k in mi.mesh.get_surface_count():
+			var m := mi.get_surface_override_material(k) as ShaderMaterial
+			if m != null and m.has_meta("glow"):
+				glows.append(m)
+	if glows.is_empty() or life <= 0.0:
+		return
+	var span := life * EFFECT_FADE_PART
+	var fading := node.create_tween()
+	fading.tween_interval(life - span)
+	var set_fade := func(v: float) -> void:
+		for m: ShaderMaterial in glows:
+			m.set_shader_parameter("fade", v)
+	fading.tween_method(set_fade, 1.0, 0.0, span)
 
 
 ## Turns an effect's player to its animation played once (a copy of the looped one, made once per

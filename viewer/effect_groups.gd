@@ -539,7 +539,8 @@ func hero_contact(power: String, target: Node3D) -> void:
 	for t: int in hits:
 		play(_group_name(g, tags[t]), target, target.position)
 	for t: int in tags:
-		if _is_buff_tag(t) and int(tags.get(t + BUFF_HARMFUL, 0)) == 1 and not _scripted(power):
+		# (a monster's blow on the hero runs no script: its looks by the data's times)
+		if _is_buff_tag(t) and int(tags.get(t + BUFF_HARMFUL, 0)) == 1 and not (target != main.walker and _scripted(power)):
 			_buff(g, power, t, _group_name(g, tags[t]), target, target.position, buff_seconds(g, power, true))
 
 

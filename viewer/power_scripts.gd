@@ -116,7 +116,7 @@ var next_instance := 1
 var current: Dictionary = {}  # the instance whose handler runs
 var threads: Array = []  # [{"thread", "vm", "inst", "until" (s)}]
 var live := {}           # "power|n|holder" -> [buff records] (skills.gd stack_buff lists)
-var looks := {}          # the same -> the handle of its Buff n Effect Group on the holder (effect_groups.gd)
+var looks := {}          # the same -> [the handle of its Buff n Effect Group (effect_groups.gd), the node it is on]
 var actor_ids := {}      # piece instance id -> actor number
 var actor_pieces := {}   # actor number -> piece
 var proxies := {}        # actor number -> {"at", "facing", "until"}
@@ -450,6 +450,7 @@ func _process(_delta: float) -> void:
 			continue
 		for rec: Dictionary in (live[key] as Array).duplicate():
 			_tick_buff(rec, now)
+	_keep_hero_looks()
 	for id: float in proxies.keys():
 		if float(proxies[id]["until"]) < now:
 			proxies.erase(id)
@@ -599,7 +600,7 @@ func _apply_buff(inst: Dictionary, n: int, holder: float) -> bool:
 		if on != null and fx != null:
 			var h := int(fx.call("buff_look", String(inst["power"]), n, on))
 			if h != 0:
-				looks[key] = h
+				looks[key] = [h, on]
 	_buff_effects(rec, t)
 	if holder == HERO:
 		hero_changed = true
@@ -621,6 +622,24 @@ func _buff_effects(rec: Dictionary, t: Dictionary) -> void:
 			main.call("add_dot", p, float(d[1]) * float(main.call("_damage_scale")) * seconds, seconds, String(d[0]),
 					"%s|%d" % [String((rec["inst"] as Dictionary).get("power", "")), int(rec["n"])], int(t["rule"]),
 					int(t["max"]))
+
+
+## The hero's buffs' looks put on again on a new hero node (another world, a model rebuilt), as the
+## buffs live on.
+func _keep_hero_looks() -> void:
+	var hero := _piece(HERO)
+	var fx: Node = main.get("effect_groups")
+	if hero == null or fx == null:
+		return
+	for key: String in looks:
+		var held: Array = looks[key]
+		if (is_instance_valid(held[1]) and held[1] == hero) or not live.has(key):
+			continue
+		var rec: Dictionary = (live[key] as Array)[0]
+		if float(rec["holder"]) != HERO:
+			continue
+		fx.call("remove", int(held[0]))
+		looks[key] = [int(fx.call("buff_look", String(rec["inst"]["power"]), int(rec["n"]), hero)), hero]
 
 
 func _tick_buff(rec: Dictionary, now: float) -> void:
@@ -691,7 +710,7 @@ func _remove_record(rec: Dictionary, reason: int, tell: bool) -> void:
 		if looks.has(key):
 			var fx: Node = main.get("effect_groups")
 			if fx != null:
-				fx.call("remove", int(looks[key]))  # its look's outro
+				fx.call("remove", int(looks[key][0]))  # its look's outro
 			looks.erase(key)
 	if float(rec["holder"]) == HERO:
 		hero_changed = true

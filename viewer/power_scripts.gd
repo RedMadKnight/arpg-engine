@@ -1731,8 +1731,8 @@ func _hydra_buffs() -> void:
 		return [])
 	# the controls go through main.gd control_foe (the Elite Modifiers rows, immunities, resistance)
 	for cc: Array in [["PowerBuffAddStun", "stun"], ["PowerBuffAddFreeze", "freeze"], ["PowerBuffAddFear", "fear"],
-			["PowerBuffAddImmobilize", "immobilize"], ["PowerBuffAddCharm", "charm"], ["PowerBuffAddTaunt", "stun"],
-			["PowerBuffAddBlind", "blind"]]:  # ours: charm, taunt and blind hold the foe, as a stun
+			["PowerBuffAddImmobilize", "immobilize"], ["PowerBuffAddCharm", "charm"], ["PowerBuffAddTaunt", "charm"],
+			["PowerBuffAddBlind", "blind"]]:  # ours: charm and blind hold the foe, as a stun; a taunt is a charm (braki2 224)
 		var kind := String(cc[1])
 		_h(String(cc[0]), func(a: Array) -> Array:
 			(_template(current, _index(_arg(a, 0)))["cc"] as Array).append([kind, 0.0])

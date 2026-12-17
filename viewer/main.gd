@@ -4916,8 +4916,12 @@ func _tag_controls(power: String) -> Array:
 ## rank (0) below the row's DM; then x (1 - CrowdControl_Reduction) (not a slow's length: its amount,
 ## x (1 - Movement Slow ER) x (1 - reduction), cc_amount). The resistance builds (_cc_build, only with
 ## a row, for the stun, root, fear and charm kinds) by 0.1 a second the projected end moves on (at
-## least 0.2 when already at 0.9 or more), and a knockback adds 0.4 (_cc_knockback; one at 0.65 or more
-## is ignored). It decays by 0.05 a second while the actor is free (ours: worked out when next read,
+## least 0.2 when already at 0.9 or more), and a knockback adds 0.4 (_cc_knockback, braki2 224: on
+## every actor, with or without a row; one at 0.65 or more is refused unless it comes from the same
+## continuous knockback power as the last, which adds 0.2, or 0.05 at 0.65 or more; the knockback sets
+## the projected end to its landing). The resistance is not capped at 1. A taunt is handled as a charm
+## (power_scripts.gd). An immunity by rank shows no number, except a fear's. It decays by 0.05 a second
+## while the actor is free (ours: worked out when next read,
 ## from the later of its last reading and the projected end, not every 20 ticks). Ours: an immunity by
 ## rank refuses the control (no buff events are sent); the duration bonuses of the caster's powers, item
 ## crowd-control procs and Debuff_Duration_Reduction_Percent on monsters are not kept. ---
@@ -4930,6 +4934,9 @@ const CC_RESIST_HIGH_GAIN := 0.2
 const CC_RESIST_DECAY := 0.05      # a second
 const CC_KNOCKBACK_GAIN := 0.4
 const CC_KNOCKBACK_IGNORED := 0.65
+const CC_KNOCKBACK_CONTINUOUS_GAIN := 0.2        # a continuous knockback power's (braki2 224)
+const CC_KNOCKBACK_CONTINUOUS_HIGH_GAIN := 0.05  # ... when the resistance is already at 0.65 or more
+const CC_KNOCKBACK_FLAT_END := 1.0  # 60 ticks: the projected end of a knockback with no gravity
 ## A foe's immunity to a kind: its monster file's slot (d3sno monster_attribute_indices): Stun_Immune
 ## 107, Freeze_Immune 106, Immune_To_Blind 104, Immune_To_Charm 103, Root_Immune 130, Fear_Immune 97,
 ## Slowdown_Immune 99.
@@ -4975,18 +4982,31 @@ func _cc_build(state: Dictionary, row: Dictionary, kind: String, until: float) -
 	var gain := CC_RESIST_PER_SECOND * (until - end)
 	if r >= CC_RESIST_HIGH:
 		gain = maxf(gain, CC_RESIST_HIGH_GAIN)
-	state["resist"] = minf(r + gain, 1.0)  # (ours: at most 1)
+	state["resist"] = r + gain  # not capped (braki2 224)
 	state["end"] = until
 
 
-func _cc_knockback(state: Dictionary, row: Dictionary) -> bool:
-	if row.is_empty():
-		return true
+## A knockback against the actor's crowd-control resistance (braki2 224; no Elite Modifiers row needed):
+## false when refused. `power` and `continuous`: a continuous knockback power (ours: the power flag
+## that marks one is not read, so the engine's callers give none yet); its id is kept as the actor's
+## Last_Continuous_Knockback_Power_ID.
+func _cc_knockback(state: Dictionary, power := "", continuous := false) -> bool:
 	var r := _cc_resistance(state)
-	if r >= CC_KNOCKBACK_IGNORED:
+	var same := not power.is_empty() and String(state.get("last_continuous", "")) == power
+	if r >= CC_KNOCKBACK_IGNORED and not same:
 		return false
-	state["resist"] = minf(r + CC_KNOCKBACK_GAIN, 1.0)
+	if continuous:
+		state["resist"] = r + (CC_KNOCKBACK_CONTINUOUS_HIGH_GAIN if r >= CC_KNOCKBACK_IGNORED else CC_KNOCKBACK_CONTINUOUS_GAIN)
+		state["last_continuous"] = power
+	else:
+		state["resist"] = r + CC_KNOCKBACK_GAIN
 	return true
+
+
+## A knockback that went ahead: the projected end is its landing, `seconds` from now (braki2 224; ours:
+## no Knock Back Land animation time added).
+func _cc_knockback_lands(state: Dictionary, seconds: float) -> void:
+	state["end"] = _now() + seconds
 
 
 ## A foe's Elite Modifiers row (ElitesLib.elite_modifier: by its rank and its monster file's Is Elite
@@ -5035,6 +5055,8 @@ func control_foe(piece: Node3D, kind: String, seconds: float, amount := 0.0) -> 
 	var row := _elite_row(piece)
 	var got := cc_length(state, row, kind, seconds, 0.0)
 	if got <= 0.0:
+		if kind == "fear":
+			float_number(piece, FLOAT_IMMUNE)  # immune by rank: shown for a fear only (braki2 224)
 		return
 	var until := _now() + got
 	_cc_build(state, row, kind, until)
@@ -5075,9 +5097,12 @@ func control_hero(kind: String, seconds: float, amount := 0.0, from := Vector3(N
 		return 0.0
 	var row := _player_row()
 	if kind == "knockback":
-		if not _cc_knockback(hero_cc_state, row):
+		if not _cc_knockback(hero_cc_state):
 			return 0.0
-		return _knock_rolled(row, amount if amount > 0.0 else KNOCKBACK)
+		var pushed := _knock_rolled(row, amount if amount > 0.0 else KNOCKBACK)
+		if pushed > 0.0:
+			_cc_knockback_lands(hero_cc_state, CC_KNOCKBACK_FLAT_END)  # (ours: the push's flight not timed)
+		return pushed
 	var gear := gear_stats()
 	seconds = maxf(seconds * (1.0 - clampf(float(gear.get("debuff_reduction", 0.0)), 0.0, 1.0)), CC_TICK)
 	var reduction := float(gear.get("cc_reduction", 0.0))
@@ -5137,7 +5162,7 @@ func knock_back(piece: Node3D, magnitude: float, height := KNOCKBACK_HEIGHT, gra
 	if _mod(mods, MOD_IMMUNE_TO_KNOCKBACK) > 0.0 or weight <= 0.0:
 		return
 	var state := _cc_state(piece)
-	if not _cc_knockback(state, _elite_row(piece)):  # its crowd-control resistance (braki2 186)
+	if not _cc_knockback(state):  # its crowd-control resistance (braki2 186, 224)
 		return
 	var far := _knockback(piece, magnitude) * weight
 	if far <= 0.0:
@@ -5153,6 +5178,7 @@ func knock_back(piece: Node3D, magnitude: float, height := KNOCKBACK_HEIGHT, gra
 	var seconds := KNOCKBACK_TIME
 	if gravity < 0.0 and top > 0.0:
 		seconds = 2.0 * sqrt(2.0 * top / -gravity) / 60.0
+	_cc_knockback_lands(state, seconds if gravity < 0.0 and top > 0.0 else CC_KNOCKBACK_FLAT_END)
 	create_tween().tween_method(func(t: float) -> void:
 		if is_instance_valid(piece):
 			piece.position = from.lerp(to, t) + Vector3(0, 0, 4.0 * top * t * (1.0 - t)), 0.0, 1.0, seconds)

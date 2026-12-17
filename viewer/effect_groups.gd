@@ -228,14 +228,15 @@ func _item(g: Object, handle: int, item: Dictionary, piece: Node3D, app: String,
 		ATTACH_PARTICLE:
 			if file.is_empty():
 				return
+			# a hardpoint its appearance lacks: no attachment (point 9.3)
+			if piece != null and main.call("_hardpoint_local", g, app, int(item.get("hardpoint", 0))) == null:
+				return
 			# the item's scale is not the system's (the clean-room description's point 9.4)
 			var node: Node3D = main.call("_particle_node", g, file, 1.0)
 			if node == null:
 				return
 			if piece != null:
-				if not bool(main.call("_mount_on_hardpoint", g, piece, app, int(item.get("hardpoint", 0)), node)):
-					node.free()  # a hardpoint its appearance lacks: no attachment (point 9.3)
-					return
+				main.call("_mount_on_hardpoint", g, piece, app, int(item.get("hardpoint", 0)), node)
 			else:
 				if main.walker == null or not is_instance_valid(main.walker):
 					node.queue_free()  # the world is being changed: nowhere to put it
@@ -255,7 +256,11 @@ func _item(g: Object, handle: int, item: Dictionary, piece: Node3D, app: String,
 			if light == null:
 				return
 			if piece != null:
-				light.position = main.call("_hardpoint_position", g, app, int(item.get("hardpoint", 0))) if not app.is_empty() else Vector3.ZERO
+				var spot: Variant = main.call("_hardpoint_local", g, app, int(item.get("hardpoint", 0)))
+				if spot == null:
+					light.queue_free()  # as a particle: none on a hardpoint its appearance lacks
+					return
+				light.position = (spot as Transform3D).origin
 				piece.add_child(light)
 			else:
 				light.position = at
@@ -310,7 +315,9 @@ const TAG_BUFF_DELTA := 0x513D0
 const TAG_CHANNELLED := 0x502D0
 const BUFF_CHANNEL_AFTER := 0.1
 const CC_TIMES := [[0x50C20, 0x50C30], [0x50F60, 0x50F70], [0xA9010, 0xA9020], [0x50C70, 0x50C80],
-		[0x50C90, 0x50CA0], [0xA7221, 0xA7222], [0x50C50, 0x50C60], [0x51410, 0], [0x86000, 0]]
+		[0x50C90, 0x50CA0], [0xA7221, 0xA7222], [0x50C50, 0x50C60], [0x51410, 0], [0x86000, 0],
+		[0x508B8, 0], [0x508C8, 0], [0x508D8, 0], [0x508E8, 0], [0x508F8, 0],
+		[0x20505, 0], [0x20515, 0], [0x20605, 0], [0x20805, 0]]
 const SkillsLib := preload("res://viewer/skills.gd")
 const PROJECTILE_SPEED := 60.0
 const PROJECTILE_HEIGHT := 4.0
@@ -344,10 +351,6 @@ func _group_name(g: Object, handle: int) -> String:
 
 ## How long a buff of `power` lasts (seconds; INF: on until removed).
 func buff_seconds(g: Object, power: String, harmful: bool) -> float:
-	var lo := SkillsLib.value_or(g, power, TAG_BUFF_MIN, -1.0)
-	if lo >= 0.0:
-		var t := lo + randf() * maxf(SkillsLib.value_or(g, power, TAG_BUFF_DELTA, 0.0), 0.0)
-		return INF if t <= 0.0 else maxf(t, 1.0 / 60.0)
 	if harmful:
 		var most := 0.0
 		for pair: Array in CC_TIMES:
@@ -357,12 +360,47 @@ func buff_seconds(g: Object, power: String, harmful: bool) -> float:
 				most = maxf(most, t + extra)
 		if most > 0.0:
 			return most
+	var lo := SkillsLib.value_or(g, power, TAG_BUFF_MIN, NAN)
+	if not is_nan(lo):
+		if lo < 0.0:
+			return 1.0 / 60.0  # a negative time: one tick
+		var t := lo + randf() * maxf(SkillsLib.value_or(g, power, TAG_BUFF_DELTA, 0.0), 0.0)
+		return INF if t <= 0.0 else maxf(t, 1.0 / 60.0)
 	return BUFF_DEFAULT
 
 
-func _end_buff_later(handle: int, seconds: float) -> void:
-	if handle != 0 and seconds < INF:
-		get_tree().create_timer(seconds).timeout.connect(func() -> void: remove(handle))
+## A buff's look on `on` (one per actor, power and buff, as the game keeps one buff: a new cast refreshes
+## its time), ended after `seconds` (INF: kept).
+var buff_on := {}     # "actor id|power|tag" -> its handle
+var buff_until := {}  # the same -> when it ends (seconds, the engine's clock)
+
+
+func _buff(g: Object, power: String, tag: int, group: String, on: Node3D, at: Vector3, seconds: float) -> void:
+	var key := "%d|%s|%x" % [on.get_instance_id() if on != null else 0, power, tag]
+	var now := Time.get_ticks_msec() / 1000.0
+	if buff_on.has(key) and playing.has(buff_on[key]):
+		buff_until[key] = maxf(float(buff_until[key]), now + seconds)
+		return
+	var h := play(group, on, at)
+	if h == 0:
+		return
+	buff_on[key] = h
+	buff_until[key] = now + seconds
+	if seconds < INF:
+		_end_buff_at(key, h, seconds)
+
+
+func _end_buff_at(key: String, h: int, seconds: float) -> void:
+	get_tree().create_timer(seconds).timeout.connect(func() -> void:
+		if buff_on.get(key, 0) != h:
+			return
+		var left := float(buff_until.get(key, 0.0)) - Time.get_ticks_msec() / 1000.0
+		if left > 0.01 and left < INF:
+			_end_buff_at(key, h, left)  # refreshed meanwhile
+			return
+		buff_on.erase(key)
+		buff_until.erase(key)
+		remove(h))
 
 
 static func _is_buff_tag(tag: int) -> bool:
@@ -395,8 +433,10 @@ func cast(name: String, caster: Node3D, from: Vector3, target: Node3D, to: Vecto
 		hits = TARGET_GROUPS_FEMALE.filter(func(t: int) -> bool: return tags.has(t))
 	for t: int in tags:
 		if _is_buff_tag(t):
-			_end_buff_later(play(_group_name(g, tags[t]), target, to),
-					buff_seconds(g, power, int(tags.get(t + BUFF_HARMFUL, 0)) == 1))
+			# a harmful one on the target, the others on the caster (when there is one)
+			var harmful := int(tags.get(t + BUFF_HARMFUL, 0)) == 1
+			var on := target if harmful or caster == null else caster
+			_buff(g, power, t, _group_name(g, tags[t]), on, to if on == target else from, buff_seconds(g, power, harmful))
 	var land := func() -> void:
 		var spot: Vector3 = target.position if target != null and is_instance_valid(target) else to
 		for t: int in hits:
@@ -431,7 +471,7 @@ func cast(name: String, caster: Node3D, from: Vector3, target: Node3D, to: Vecto
 const BUFF_HARMFUL := 0x200  # Buff N Is Harmful is Buff N's tag + 0x200
 
 
-func hero_cast(power: String, hero: Node3D, female: bool) -> Array:
+func hero_cast(power: String, hero: Node3D, female: bool, may_channel := true) -> Array:
 	var g: Object = main.call("_native_game")
 	var out := []
 	if g == null or hero == null or not bool(g.call("has", power)):
@@ -444,15 +484,16 @@ func hero_cast(power: String, hero: Node3D, female: bool) -> Array:
 	for t: int in casting:
 		if tags.has(t):
 			out.append(play(_group_name(g, tags[t]), hero, hero.position))
-	var channelled := SkillsLib.value_or(g, power, TAG_CHANNELLED, 0.0) != 0.0
+	var channelled := may_channel and SkillsLib.value_or(g, power, TAG_CHANNELLED, 0.0) > 0.0
 	for t: int in tags:
 		if _is_buff_tag(t) and int(tags.get(t + BUFF_HARMFUL, 0)) != 1:
-			var h := play(_group_name(g, tags[t]), hero, hero.position)
-			if channelled and h != 0:
-				buff_ends[h] = BUFF_CHANNEL_AFTER
-				out.append(h)
+			if channelled:
+				var h := play(_group_name(g, tags[t]), hero, hero.position)
+				if h != 0:
+					buff_ends[h] = BUFF_CHANNEL_AFTER
+					out.append(h)
 			else:
-				_end_buff_later(h, buff_seconds(g, power, false))
+				_buff(g, power, t, _group_name(g, tags[t]), hero, hero.position, buff_seconds(g, power, false))
 	return out.filter(func(h: int) -> bool: return h != 0)
 
 
@@ -481,7 +522,7 @@ func hero_contact(power: String, target: Node3D) -> void:
 		play(_group_name(g, tags[t]), target, target.position)
 	for t: int in tags:
 		if _is_buff_tag(t) and int(tags.get(t + BUFF_HARMFUL, 0)) == 1:
-			_end_buff_later(play(_group_name(g, tags[t]), target, target.position), buff_seconds(g, power, true))
+			_buff(g, power, t, _group_name(g, tags[t]), target, target.position, buff_seconds(g, power, true))
 
 
 ## A system of its own length: told to stop at its end, it plays its outro and goes once its last

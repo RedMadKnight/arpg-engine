@@ -1751,11 +1751,17 @@ func _hardpoint_position(g: Object, app: String, hash: int) -> Vector3:
 ## "Default"); null when the appearance lacks it, as the game then makes no attachment (the clean-room
 ## description's point 9.3 and its addendum). No appearance: the actor's own place.
 const HARDPOINT_DEFAULT := 0x04C5B725
+const HARDPOINT_DONT_OVERRIDE := 0x2D20D01C  # "Don't Override": the caller's hardpoint; we keep none: Default
+
+
+static func _hardpoint_hash(hash: int) -> int:
+	return HARDPOINT_DEFAULT if hash == 0 or hash == HARDPOINT_DONT_OVERRIDE else hash
+
+
 func _hardpoint_local(g: Object, app: String, hash: int) -> Variant:
 	if app.is_empty():
 		return Transform3D.IDENTITY
-	if hash == 0:
-		hash = HARDPOINT_DEFAULT
+	hash = _hardpoint_hash(hash)
 	_hardpoint_position(g, app, hash)  # the appearance's hardpoints read
 	var hp: Dictionary = app_hardpoints[app].get(hash, {})
 	if hp.is_empty():
@@ -1763,8 +1769,8 @@ func _hardpoint_local(g: Object, app: String, hash: int) -> Variant:
 	return Transform3D(Basis(hp.get("rotation", Quaternion.IDENTITY) as Quaternion), hp.get("position", Vector3.ZERO))
 
 
-## A stand-in for one of those particles, at its hardpoint's place on the actor (upright; at the
-## actor's own place when the appearance lacks the hardpoint). `stand_in`: our own stand-in
+## A stand-in for one of those particles, at its hardpoint's place and turn on the actor (none when the
+## appearance lacks the hardpoint). `stand_in`: our own stand-in
 ## (StandIns) when the file cannot be drawn, for the world's placed actors only (_particle_node).
 func _attach_stand_in(g: Object, piece: Node3D, app: String, e: Array, stand_in := false) -> Node3D:
 	var spot: Variant = _hardpoint_local(g, app, int(e[1]))
@@ -9327,7 +9333,7 @@ func _cast_on_death(power: String, piece: Node3D, at: Vector3) -> void:
 	if power_scripts != null and bool(power_scripts.call("runs", power)):
 		power_scripts.call("cast_by", power, piece, null, at)
 	elif effect_groups != null:
-		effect_groups.call("hero_cast", power, piece, false)
+		effect_groups.call("hero_cast", power, piece, false, false)  # no channel: its buffs end by their time
 
 
 func _proxy_on_death(target: Variant, actor: String, power: String, at: Vector3, yaw: float) -> void:
@@ -10026,6 +10032,7 @@ const ANIM_SPRAY_LASTS := 4.0
 func _hardpoint_now(g: Object, piece: Node3D, app: String, hash: int) -> Transform3D:
 	if app.is_empty():
 		return Transform3D(piece.global_transform.basis.orthonormalized(), piece.global_position)
+	hash = _hardpoint_hash(hash)
 	var at := _hardpoint_position(g, app, hash)
 	var hp: Dictionary = app_hardpoints[app].get(hash, {})
 	var own := Transform3D(Basis(hp.get("rotation", Quaternion.IDENTITY) as Quaternion), at)
@@ -10047,6 +10054,7 @@ func _mount_on_hardpoint(g: Object, piece: Node3D, app: String, hash: int, node:
 	var spot: Variant = _hardpoint_local(g, app, hash)
 	if spot == null:
 		return false
+	hash = _hardpoint_hash(hash)
 	var at := (spot as Transform3D).origin
 	var hp: Dictionary = app_hardpoints.get(app, {}).get(hash, {})
 	var bone := int(hp.get("bone", -1))

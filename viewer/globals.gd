@@ -38,6 +38,18 @@ const DEFINITION := {
 	"controller_evade_zone": [740, true], "evade_back_angle": [852, true],
 	# a pad button held this long (ms) is held: the reticle, the max range (holdTime; 135 in the data)
 	"hold_time": [784, false],
+	# the left stick and the pad's target search (braki2 196; d3sno f62_layouts, switch)
+	"controller_dead_zone": [724, true], "controller_move_facing_zone": [728, true],
+	"controller_min_move_speed": [732, true], "controller_max_move_threshold": [736, true],
+	"controller_rebound_detection_zone": [744, true], "controller_rebound_duration": [748, false],
+	"controller_rebound_dead_zone": [752, true], "controller_normal_turn_speed": [816, true],
+	"controller_fast_turn_speed": [820, true], "controller_fast_turn_threshold": [824, true],
+	"controller_persistence_angle": [828, true],
+	"target_search_near_width": [696, true], "target_search_angle": [700, true], "target_search_range": [704, true],
+	"target_wreck_range": [708, true], "target_wreck_height": [712, true], "target_sticky_angle": [720, true],
+	"target_close_range": [756, true], "target_close_angle": [760, true], "target_angle_growth": [764, true],
+	"target_max_grow": [772, false], "target_second_range": [788, true], "target_second_angle": [792, true],
+	"target_second_near_width": [796, true],
 }
 ## GlobalServerData: name -> [offset, is a float]
 const SERVER := {

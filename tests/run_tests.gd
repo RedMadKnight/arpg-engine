@@ -332,6 +332,15 @@ func _pad_checks() -> void:
 	check(M.pad_nav_pick(Vector2.ZERO, Vector2(1, 0), spots) == 0 and M.pad_nav_pick(Vector2.ZERO, Vector2(0, 1), spots) == 2
 			and M.pad_nav_pick(Vector2.ZERO, Vector2(-1, 0), spots) == 3 and M.pad_nav_pick(Vector2.ZERO, Vector2(0, -1), spots) == -1,
 			"pad menus: the next control that way, its distance along plus twice across")
+	check(M.pad_stick_zone(0.2, 0.25, 0.52) == 0 and M.pad_stick_zone(0.3, 0.25, 0.52) == 1 and M.pad_stick_zone(0.6, 0.25, 0.52) == 2
+			and M.pad_stick_zone(0.6, 0.7, 0.52) == 0, "pad stick: rest below the dead zone (the rebound one too), turning to 0.52, then walking")
+	check(is_equal_approx(M.pad_move_speed(0.52, 0.52, 0.2, 0.9), 0.2) and is_equal_approx(M.pad_move_speed(0.71, 0.52, 0.2, 0.9), 0.6)
+			and is_equal_approx(M.pad_move_speed(0.9, 0.52, 0.2, 0.9), 1.0) and is_equal_approx(M.pad_move_speed(1.0, 0.52, 0.2, 0.9), 1.0),
+			"pad stick: 20 % of the speed at 0.52 rising linearly to the full speed at 0.9")
+	check(is_equal_approx(M.pad_turn_step(PI / 4.0, 0.1, 225.0, 900.0, 90.0), deg_to_rad(22.5))
+			and is_equal_approx(M.pad_turn_step(-PI, 0.1, 225.0, 900.0, 90.0), -deg_to_rad(90.0))
+			and is_equal_approx(M.pad_turn_step(0.01, 0.1, 225.0, 900.0, 90.0), 0.01),
+			"pad stick: the turn at 225 degrees a second, 900 beyond a 90-degree turn")
 
 
 func _smooth_path_checks() -> void:

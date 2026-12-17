@@ -6352,6 +6352,7 @@ func _on_world_click(at: Vector2) -> void:
 	if model == null:
 		return
 	pad_used = false
+	pad_steering = false
 	_order(_pick_actor(at), at)
 
 
@@ -8139,7 +8140,13 @@ func _step_turns(delta: float) -> void:
 		var want: float = turn_targets[piece]
 		var yaw := atan2(piece.basis.x.y, piece.basis.x.x)
 		var left := angle_difference(yaw, want)
-		yaw = want if absf(left) < 0.005 else lerp_angle(yaw, want, 1.0 - exp(-delta * SMOOTH_TURN))
+		if piece == walker and pad_steering and pad_used:  # the stick's turn rate (braki2 196)
+			yaw += pad_turn_step(left, delta, global_value("controller_normal_turn_speed", PAD_TURN_SPEED),
+					global_value("controller_fast_turn_speed", PAD_FAST_TURN_SPEED),
+					global_value("controller_fast_turn_threshold", PAD_FAST_TURN_THRESHOLD))
+			left = angle_difference(yaw, want)
+		else:
+			yaw = want if absf(left) < 0.005 else lerp_angle(yaw, want, 1.0 - exp(-delta * SMOOTH_TURN))
 		piece.basis = Basis(Vector3(0, 0, 1), yaw).scaled(piece.basis.get_scale())
 		if absf(left) < 0.005:
 			turn_targets.erase(piece)
@@ -8205,6 +8212,8 @@ func _step_walker(delta: float) -> void:
 	if walker_player != null and walker_player.current_animation != &"walk":
 		walker_player.play(&"walk", BLEND_TIME)
 	var left := _move_speed(walker_player, WALK_SPEED) * delta * movement_scalar()
+	if pad_steering and pad_used:
+		left *= pad_speed  # the stick's share of the speed (braki2 196)
 	var detoured := false
 	if use_target != null and _in_act_reach(use_target):
 		walk_path = PackedVector3Array()  # near enough: act from here
@@ -18116,12 +18125,13 @@ func _pick_actor(at: Vector2, fresh := true) -> Node3D:
 
 ## Target selection with a gamepad (braki 51). The left stick's direction (game space, from the view;
 ## at rest the hero's facing) and the shapes: a close circle (full while the stick rests, else
-## PAD_CLOSE_ANGLE wide), a cone of PAD_SEARCH_RANGE and PAD_SEARCH_ANGLE whose apex is pushed back
+## the close angle wide), a cone of the search range and angle whose apex is pushed back
 ## behind the hero by (near width / 2) / tan(half angle) (with the stick more than 90 degrees from the
 ## facing: the secondary angle and near width), the secondary search. A candidate lies within the
 ## radius plus its own radius, inside the shape from its apex and not behind the hero (the full circle
 ## aside), and on the screen (the view grown by 15 %); one behind the hero counts its squared distance
-## doubled. Objects and items lie within PAD_WRECK_RANGE on the ground and PAD_WRECK_HEIGHT in height.
+## doubled. Objects and items lie within PAD_WRECK_RANGE on the ground and PAD_WRECK_HEIGHT in height,
+## breakables within the globals' wreckables range and height (braki2 196).
 ## The order of one press (first match wins): objects that beat monsters in the close circle (shrines,
 ## pylons, wells: _is_shrine); the hostiles: the close circle's nearest (radial), else the cone's (those
 ## inside its preferred narrower angle first); unless a radial hostile was found, objects near the hero:
@@ -18129,21 +18139,25 @@ func _pick_actor(at: Vector2, fresh := true) -> Node3D:
 ## portal, waypoints, doors, other usable objects; the hostile; the sticky target (the last one fought);
 ## breakable things (close circle, then cone), NPCs in the cone; the secondary search's hostile. Else the
 ## ground in front (hero + direction). Objects only when the press may operate them (the attack button).
-## Ours, as the globals' numbers and the powers' flag bits are not read: every PAD_ value, a power both
-## radial and cone, radial winning, no growth while killing, no aim mode, no locked target, no trapped
-## chests before monsters, no inventory check for items, line of sight not tested.
-const PAD_CLOSE_RANGE := 12.0
-const PAD_CLOSE_ANGLE := 120.0
-const PAD_SEARCH_RANGE := 40.0
-const PAD_SEARCH_ANGLE := 60.0
-const PAD_NEAR_WIDTH := 6.0
-const PAD_SECOND_ANGLE := 120.0
-const PAD_SECOND_NEAR_WIDTH := 10.0
-const PAD_SECOND_RANGE := 50.0
+## The shapes' numbers are the globals' (braki2 196; PAD_SEARCH holds the Switch data's values for
+## when the globals are not read): the close circle flControllerAutoTargetingCloseRange / CloseAngle
+## (756 / 760: 8, 180 degrees), the cone SearchRange / SearchAngle / SearchNearWidth (704 / 700 / 696:
+## 70, 20 degrees, 0), widened by SearchAngleGrowthRate (764: 5 degrees) at most nMaxTimesToGrow (772:
+## 8) times while it finds no hostile, the secondary search SearchRangeSecondary / AngleSecondary /
+## NearWidthSecondary (788 / 792 / 796: 80, 40 degrees, 10), the sticky target kept within StickyAngle
+## (720: 90 degrees) of the aim, the breakables within WreckablesRange / Height (708 / 712: 30, 20).
+## Ours: a power both radial and cone, radial winning, no range growth while a button is held, no aim
+## mode, no trapped chests before monsters, no inventory check for items, line of sight not tested,
+## PAD_WRECK_RANGE / HEIGHT for the other objects and items, PAD_PREFERRED.
+const PAD_SEARCH := {"target_close_range": 8.0, "target_close_angle": 180.0, "target_search_range": 70.0,
+		"target_search_angle": 20.0, "target_search_near_width": 0.0, "target_angle_growth": 5.0,
+		"target_max_grow": 8.0, "target_second_range": 80.0, "target_second_angle": 40.0,
+		"target_second_near_width": 10.0, "target_sticky_angle": 90.0, "target_wreck_range": 30.0,
+		"target_wreck_height": 20.0}
 const PAD_PREFERRED := 0.5       # of the cone's angle
 const PAD_WRECK_RANGE := 12.0
 const PAD_WRECK_HEIGHT := 6.0
-const PAD_DEAD_ZONE := 0.3
+const PAD_DEAD_ZONE := 0.25      # flControllerDeadZone when the globals give none
 const PAD_SCREEN_GROW := 0.15
 const PAD_STEP := 8.0            # game units a stick walk aims ahead (ours)
 const PAD_WALK_EVERY := 0.2      # seconds between a stick walk's new paths (ours)
@@ -18151,12 +18165,76 @@ var pad_used := false            # the gamepad gave the last order (the mouse's 
 var pad_walk_wait := 0.0
 
 
+## --- The left stick (braki2 196), the globals' numbers (the Switch data's in the fallbacks): at rest
+## below flControllerDeadZone (724, 0.25); between it and flControllerMoveFacingZone (728, 0.52) the
+## hero only turns to the stick; beyond, it walks at flControllerMinMoveSpeed (732, 0.2) of its speed
+## rising linearly to the full speed at flControllerMaxMoveThreshold (736, 0.9) (pad_move_speed). A
+## stick that was beyond flControllerReboundDetectionZone (744, 0.75) has the dead zone
+## flControllerReboundDeadZone (752, 0.7) for nControllerReboundDuration (748, 50 ms) after it drops
+## (a released stick springing past the centre does not turn the hero back). The hero turns at most
+## flControllerNormalTurnSpeed (816, 225 degrees a second), flControllerFastTurnSpeed (820, 900) when the
+## turn wanted is beyond flControllerFastTurnThreshold (824, 90 degrees) (pad_turn_step). A walk keeps
+## its way while the stick stays within flControllerPersistenceStickAngle (828, 8 degrees: 4 each side)
+## of it. Released, the hero stops. Ours: the walk still goes by short paths (PAD_STEP ahead, a new one
+## every PAD_WALK_EVERY or when the way changes), the 180-degree turn animation not played.
+const PAD_MOVE_FACING_ZONE := 0.52
+const PAD_MIN_MOVE_SPEED := 0.2
+const PAD_MAX_MOVE_THRESHOLD := 0.9
+const PAD_REBOUND_ZONE := 0.75
+const PAD_REBOUND_MS := 50.0
+const PAD_REBOUND_DEAD_ZONE := 0.7
+const PAD_TURN_SPEED := 225.0
+const PAD_FAST_TURN_SPEED := 900.0
+const PAD_FAST_TURN_THRESHOLD := 90.0
+const PAD_PERSISTENCE := 8.0
+var pad_rebound_at := -1000.0    # when the stick was last beyond the rebound detection zone (_now)
+var pad_steering := false        # the stick walks or turns the hero (its speed and turn rate apply)
+var pad_speed := 1.0             # the stick walk's share of the run speed
+var pad_walk_way := Vector2.ZERO # the way the stick walk keeps
+
+
+## The left stick's zone: 0 at rest (below `dead`), 1 turning in place (below `facing`), 2 walking.
+static func pad_stick_zone(magnitude: float, dead: float, facing: float) -> int:
+	if magnitude < dead:
+		return 0
+	return 1 if magnitude < facing else 2
+
+
+## A stick walk's share of the run speed: `min_speed` at the facing zone, 1 at `max_threshold` and
+## beyond, linear between.
+static func pad_move_speed(magnitude: float, facing: float, min_speed: float, max_threshold: float) -> float:
+	var span := max_threshold - facing
+	var f := clampf((magnitude - facing) / span, 0.0, 1.0) if span > 0.0 else 1.0
+	return min_speed + (1.0 - min_speed) * f
+
+
+## The turn (radians, signed) made this frame toward `left` radians more: at most `normal` degrees a
+## second, `fast` when the turn left is beyond `threshold` degrees.
+static func pad_turn_step(left: float, delta: float, normal: float, fast: float, threshold: float) -> float:
+	var rate := deg_to_rad(fast if absf(left) > deg_to_rad(threshold) else normal) * delta
+	return clampf(left, -rate, rate)
+
+
+## The left stick's raw position (clamped to 1).
+func _pad_left_stick() -> Vector2:
+	if pad_device < 0:
+		return Vector2.ZERO
+	return Vector2(Input.get_joy_axis(pad_device, JOY_AXIS_LEFT_X), Input.get_joy_axis(pad_device, JOY_AXIS_LEFT_Y)).limit_length(1.0)
+
+
+## The dead zone now: the rebound one shortly after the stick was far out.
+func _pad_dead_zone() -> float:
+	if (_now() - pad_rebound_at) * 1000.0 <= global_value("controller_rebound_duration", PAD_REBOUND_MS):
+		return global_value("controller_rebound_dead_zone", PAD_REBOUND_DEAD_ZONE)
+	return global_value("controller_dead_zone", PAD_DEAD_ZONE)
+
+
 ## The left stick as a direction over the ground (game space, as the view shows it), or zero at rest.
 func _pad_direction() -> Vector2:
 	if pad_device < 0 or camera == null:
 		return Vector2.ZERO
-	var stick := Vector2(Input.get_joy_axis(pad_device, JOY_AXIS_LEFT_X), Input.get_joy_axis(pad_device, JOY_AXIS_LEFT_Y))
-	if stick.length() < PAD_DEAD_ZONE:
+	var stick := _pad_left_stick()
+	if stick.length() < _pad_dead_zone():
 		return Vector2.ZERO
 	var right := camera.global_transform.basis.x
 	var ahead := -camera.global_transform.basis.z
@@ -18236,9 +18314,14 @@ func _pad_hostile(piece: Node3D) -> bool:
 
 
 ## An object or item near enough to the hero (flat and in height).
-func _pad_near_object(piece: Node3D) -> bool:
+func _pad_near_object(piece: Node3D, reach := PAD_WRECK_RANGE, height := PAD_WRECK_HEIGHT) -> bool:
 	var d := piece.position - walker.position
-	return Vector2(d.x, d.y).length() <= PAD_WRECK_RANGE + _pad_radius(piece) and absf(d.z) <= PAD_WRECK_HEIGHT
+	return Vector2(d.x, d.y).length() <= reach + _pad_radius(piece) and absf(d.z) <= height
+
+
+## A target search number of the globals (PAD_SEARCH's when they are not read).
+func _pad_value(key: String) -> float:
+	return global_value(key, float(PAD_SEARCH[key]))
 
 
 ## What one press acts on (null: the ground in front), `operate` when it may use objects.
@@ -18248,22 +18331,36 @@ func _pad_target(dir: Vector2, operate: bool) -> Node3D:
 	var facing := Vector2(cos(walker.rotation.z), sin(walker.rotation.z))
 	var resting := dir == Vector2.ZERO
 	var aim := facing if resting else dir
-	var close := 360.0 if resting else PAD_CLOSE_ANGLE
-	var cone := PAD_SEARCH_ANGLE
-	var near_width := PAD_NEAR_WIDTH
+	var close_range := _pad_value("target_close_range")
+	var close := 360.0 if resting else _pad_value("target_close_angle")
+	var search := _pad_value("target_search_range")
+	var cone := _pad_value("target_search_angle")
+	var near_width := global_value("target_search_near_width", 0.0)
+	var second_angle := _pad_value("target_second_angle")
+	var second_width := _pad_value("target_second_near_width")
 	if not resting and dir.dot(facing) < 0.0:
-		cone = PAD_SECOND_ANGLE
-		near_width = PAD_SECOND_NEAR_WIDTH
+		cone = second_angle
+		near_width = second_width
 	var pieces := _pad_candidates()
 	var near_object := func(rule: Callable) -> Callable:
 		return func(p: Node3D) -> bool: return not p.get_meta("dead", false) and _pad_near_object(p) and bool(rule.call(p))
+	var wreck_range := _pad_value("target_wreck_range")
+	var wreck_height := _pad_value("target_wreck_height")
+	var near_wreck := func(p: Node3D) -> bool:
+		return not p.get_meta("dead", false) and _pad_near_object(p, wreck_range, wreck_height) and _breakable(p)
 	if operate:  # objects that beat monsters, in the close circle only (any direction)
-		var first := _pad_nearest(pieces, aim, PAD_CLOSE_RANGE, 360.0, 0.0, near_object.call(_is_shrine))
+		var first := _pad_nearest(pieces, aim, close_range, 360.0, 0.0, near_object.call(_is_shrine))
 		if first != null:
 			return first
-	var radial := _pad_nearest(pieces, aim, PAD_CLOSE_RANGE, close, 0.0, _pad_hostile)
-	var hostile := radial if radial != null \
-			else _pad_nearest(pieces, aim, PAD_SEARCH_RANGE, cone, near_width, _pad_hostile, cone * PAD_PREFERRED)
+	var radial := _pad_nearest(pieces, aim, close_range, close, 0.0, _pad_hostile)
+	var hostile := radial
+	if hostile == null:  # the cone, widened while it is empty
+		var grow := _pad_value("target_angle_growth")
+		for k in int(_pad_value("target_max_grow")) + 1:
+			var angle := minf(cone + grow * k, 360.0)
+			hostile = _pad_nearest(pieces, aim, search, angle, near_width, _pad_hostile, angle * PAD_PREFERRED)
+			if hostile != null or grow <= 0.0:
+				break
 	if operate and radial == null:  # objects near the hero
 		var item := _pad_best_item(pieces)
 		if item != null:
@@ -18277,17 +18374,19 @@ func _pad_target(dir: Vector2, operate: bool) -> Node3D:
 	if hostile != null:
 		return hostile
 	if attack_target != null and is_instance_valid(attack_target) and _pad_hostile(attack_target):
-		return attack_target  # the sticky target
+		var to := Vector2(attack_target.position.x - walker.position.x, attack_target.position.y - walker.position.y)
+		if to.length() < 0.001 or rad_to_deg(absf(aim.angle_to(to))) <= _pad_value("target_sticky_angle"):
+			return attack_target  # the sticky target
 	if operate:
-		var wreck := _pad_nearest(pieces, aim, PAD_CLOSE_RANGE, close, 0.0, near_object.call(_breakable))
+		var wreck := _pad_nearest(pieces, aim, wreck_range, close, 0.0, near_wreck)
 		if wreck == null:
-			wreck = _pad_nearest(pieces, aim, PAD_SEARCH_RANGE, cone, near_width, near_object.call(_breakable))
+			wreck = _pad_nearest(pieces, aim, search, cone, near_width, near_wreck)
 		if wreck != null:
 			return wreck
-		var npc := _pad_nearest(pieces, aim, PAD_SEARCH_RANGE, cone, near_width, _talker)
+		var npc := _pad_nearest(pieces, aim, search, cone, near_width, _talker)
 		if npc != null:
 			return npc
-	return _pad_nearest(pieces, aim, PAD_SECOND_RANGE, PAD_SECOND_ANGLE, PAD_SECOND_NEAR_WIDTH, _pad_hostile)
+	return _pad_nearest(pieces, aim, _pad_value("target_second_range"), second_angle, second_width, _pad_hostile)
 
 
 ## Of the items on the ground near the hero, the one of the highest shown quality, then the nearest.
@@ -18320,15 +18419,38 @@ func _pad_step(delta: float) -> void:
 	if dir != Vector2.ZERO:
 		pad_used = true
 	if not pad_used or _screen_open():  # a screen takes the stick (braki2 194)
+		pad_steering = false
 		return
 	_set_hovered(pad_locked if _pad_lock_alive() else _pad_target(dir, false))
 	if hovered != null:
 		var head := hovered.global_transform * Vector3(0, 0, 7.0)
 		hover_label.position = camera.unproject_position(head) - Vector2(hover_label.size.x / 2, hover_label.size.y)
 	pad_walk_wait -= delta
-	if dir == Vector2.ZERO or attack_target != null or use_target != null or pad_walk_wait > 0.0 or _rolling() \
-			or not is_nan(pad_reticle_at.x):  # a held reticle takes the left stick
+	var busy := attack_target != null or use_target != null or _rolling() or not is_nan(pad_reticle_at.x) \
+			or (walker_player != null and String(walker_player.current_animation).begins_with("hero/"))
+	var zone := 0 if dir == Vector2.ZERO else pad_stick_zone(_pad_left_stick().length(), 0.0,
+			global_value("controller_move_facing_zone", PAD_MOVE_FACING_ZONE))
+	if zone < 2 and pad_steering and not busy:
+		walk_path = PackedVector3Array()  # let go (or only turning): the hero stops
+	if busy or zone == 0:
+		pad_steering = false
+		pad_walk_way = Vector2.ZERO
 		return
+	pad_steering = true
+	if zone == 1:  # turning in place toward the stick
+		_turn_to(walker, atan2(dir.y, dir.x))
+		pad_walk_way = Vector2.ZERO
+		return
+	pad_speed = pad_move_speed(_pad_left_stick().length(), global_value("controller_move_facing_zone", PAD_MOVE_FACING_ZONE),
+			global_value("controller_min_move_speed", PAD_MIN_MOVE_SPEED),
+			global_value("controller_max_move_threshold", PAD_MAX_MOVE_THRESHOLD))
+	var keep := pad_walk_way != Vector2.ZERO and rad_to_deg(absf(pad_walk_way.angle_to(dir))) \
+			<= global_value("controller_persistence_angle", PAD_PERSISTENCE) / 2.0
+	if keep and pad_walk_wait > 0.0 and not walk_path.is_empty():
+		return
+	if keep:
+		dir = pad_walk_way
+	pad_walk_way = dir
 	pad_walk_wait = PAD_WALK_EVERY
 	var to := walker.position + Vector3(dir.x, dir.y, 0.0) * PAD_STEP
 	walk_path = walk_map.find_path(walker.position, to)
@@ -18482,6 +18604,8 @@ func _screen_open() -> bool:
 func _pad_poll(delta: float) -> void:
 	if pad_device < 0:
 		return
+	if _pad_left_stick().length() > global_value("controller_rebound_detection_zone", PAD_REBOUND_ZONE):
+		pad_rebound_at = _now()  # the rebound filter's clock (braki2 196)
 	for t: String in ["l2", "r2"]:
 		var v := Input.get_joy_axis(pad_device, JOY_AXIS_TRIGGER_LEFT if t == "l2" else JOY_AXIS_TRIGGER_RIGHT)
 		var down := v > PAD_TRIGGER_SLACK
@@ -18679,7 +18803,7 @@ func _pad_reticle_move(slot: int, delta: float) -> void:
 		var facing := Vector2(cos(walker.rotation.z), sin(walker.rotation.z))
 		pad_reticle_at = walker.position + Vector3(facing.x, facing.y, 0.0) * HIT_REACH
 	var stick := Vector2(Input.get_joy_axis(pad_device, JOY_AXIS_LEFT_X), Input.get_joy_axis(pad_device, JOY_AXIS_LEFT_Y))
-	var push := minf(stick.length(), 1.0) if stick.length() >= PAD_DEAD_ZONE else 0.0
+	var push := minf(stick.length(), 1.0) if stick.length() >= _pad_dead_zone() else 0.0
 	var way := _pad_world_direction(stick) * push * PAD_RETICLE_SPEED * delta
 	var off := pad_reticle_at + Vector3(way.x, way.y, 0.0) - walker.position
 	var most := _pad_max_range(slot)
@@ -19112,8 +19236,9 @@ func pad_button_name(logical: String) -> String:
 ## 16) is the roll's length, its Cooldown Time its cooldown (0), its Animation Tag (0x8000E Evade) and
 ## Attack Speed (1.3) the move, its Cannot Die During (0x530AE) keeps the hero alive while it rolls.
 ## Input: the right stick crossing the globals' flControllerEvadeZone (GlobalDefinition 740, 0.35 in
-## the Switch data) outward (a push, not a held stick) rolls toward the stick's direction in the world;
-## a flick of the left stick rolls along it, backwards (against the facing) when no direction is left.
+## the Switch data) outward (a push, not a held stick) rolls toward the stick's direction in the world.
+## The game's other evade, a shake of the controller (a Joy-Con motion gesture, braki2 196 and 209), is
+## not ours: Godot reads no pad's motion sensors; there is no left-stick flick in the game.
 ## The aim point is hero + direction x EVADE_AIM, the destination hero + direction x the range, stopped
 ## at the first closed cell. Refused with the generic "You cannot do that right now." (Errors list):
 ## the hero's Skill_Override_Active or Prevent_Evade_During (kept as metas of those names on the hero,
@@ -19122,24 +19247,20 @@ func pad_button_name(logical: String) -> String:
 ## channel ends. After the roll the attack target is kept (the hero goes on with it). A roll more than
 ## the globals' flEvadeBackAngle (852, 45 degrees) from the facing keeps the facing and plays Evade
 ## Back (0x80100) when the hero has it (our reading of that angle), else it turns and rolls forward.
-## Ours: the flick's detection (EVADE_FLICK_*: a push past EVADE_FLICK_ZONE from rest and back within
-## EVADE_FLICK_TIME; the game's gesture input was not read), the roll's length when the power gives
-## none (EVADE_RANGE), its time without an animation (EVADE_SPEED), no soft-lock direction kept.
+## Ours: the roll's length when the power gives none (EVADE_RANGE), its time without an animation
+## (EVADE_SPEED), no soft-lock direction kept.
 const EVADE_POWER := "Console_Prototype_Evade"
 const EVADE_AIM := 100.0
 const EVADE_ZONE := 0.35         # flControllerEvadeZone when the globals give none
 const EVADE_BACK_ANGLE := 45.0   # flEvadeBackAngle (degrees) when the globals give none
 const EVADE_RANGE := 16.0
 const EVADE_SPEED := 40.0        # game units a second without an animation (ours)
-const EVADE_FLICK_ZONE := 0.9
-const EVADE_FLICK_TIME := 0.15
 const TAG_EVADE_BACK := 0x80100  # anim tag Evade Back (d3sno cov_tags)
 const TAG_CANNOT_DIE_DURING := 0x530AE
 var evade_stick_out := false     # the right stick is beyond the evade zone (a roll waits for it to come back)
 var evade_queued := Vector2.ZERO # a roll pressed during a cast, done when the cast ends
 var evade_until := 0.0           # the roll under way ends then (_now)
 var evade_kept: Node3D = null    # the attack target kept through the roll
-var evade_flick := {}            # the left stick's swing: {"start" (_now), "peak": Vector2}
 var hero_cannot_die_until := 0.0 # a power's Cannot Die During holds the hero at 1 life until then
 
 
@@ -19158,7 +19279,7 @@ func _rolling() -> bool:
 	return evade_until > _now()
 
 
-## Each frame with a gamepad: the right stick's push, the left stick's flick, a queued roll.
+## Each frame with a gamepad: the right stick's push, a queued roll.
 func _evade_step() -> void:
 	var right := Vector2(Input.get_joy_axis(pad_device, JOY_AXIS_RIGHT_X), Input.get_joy_axis(pad_device, JOY_AXIS_RIGHT_Y))
 	var zone := global_value("controller_evade_zone", EVADE_ZONE)
@@ -19167,18 +19288,6 @@ func _evade_step() -> void:
 		pad_used = true
 		_evade(_pad_world_direction(right), false)
 	evade_stick_out = out
-	var left := Vector2(Input.get_joy_axis(pad_device, JOY_AXIS_LEFT_X), Input.get_joy_axis(pad_device, JOY_AXIS_LEFT_Y))
-	var now := _now()
-	if left.length() < PAD_DEAD_ZONE:
-		if not evade_flick.is_empty() and now - float(evade_flick["start"]) <= EVADE_FLICK_TIME \
-				and (evade_flick["peak"] as Vector2).length() >= EVADE_FLICK_ZONE:
-			_evade(_pad_world_direction(evade_flick["peak"]), false)
-		evade_flick = {"start": now, "peak": Vector2.ZERO}  # at rest: a swing may start
-	elif not evade_flick.is_empty():
-		if now - float(evade_flick["start"]) > EVADE_FLICK_TIME:
-			evade_flick = {}  # held: a walk, not a flick (until it rests again)
-		elif left.length() > (evade_flick["peak"] as Vector2).length():
-			evade_flick["peak"] = left
 	if evade_queued != Vector2.ZERO and walker_player != null \
 			and not String(walker_player.current_animation).begins_with("hero/"):
 		var dir := evade_queued

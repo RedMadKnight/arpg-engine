@@ -4309,7 +4309,8 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 	# a channelled power is checked by its Continual Resource Cost and pays it each tick (_channel_tick);
 	# Resource Cost Min To Cast, after the same percent reductions, is needed to start any power
 	var cost := _skill_cost(g, power, channelled, powers, warnings)
-	var needs := maxf(cost, _cost_share(power, powers) * SkillsLib.value(g, power, SkillsLib.TAG_COST_MIN, 1, []))
+	var needs := maxf(_skill_cost(g, power, channelled, powers, [], true),  # the check: no coefficient (braki2 216)
+			_cost_share(power, powers) * SkillsLib.value(g, power, SkillsLib.TAG_COST_MIN, 1, []))
 	if _free_cost():
 		needs = 0.0  # a Reloaded shrine's buff; a gem's after a level gained
 	if channelled:
@@ -4458,9 +4459,13 @@ func _script_lands(power: String, name: String, run: Dictionary, n: int) -> void
 ## Continual Resource Cost), replaced by the hero's Power_Primary / Secondary_Resource_Cost_Override
 ## (a channel's Power_Channel_Cost_Override) for the power when a script buff sets one; times the share
 ## the percent reductions leave (_cost_share); less the flat ones (_cost_flat: Resource_Cost_Reduction_
-## Total of the resource plus the power's Power_Resource_Reduction), for a channel's pulse times its
-## Resource Cost Reduction Coefficient (0x50799, default 1); then at least 1 for a one-shot power that
-## costs anything (a channel's pulse may cost 0). 0 on a free cast (_free_cast).
+## Total of the resource plus the power's Power_Resource_Reduction) times the power's Resource Cost
+## Reduction Coefficient (0x50799, default 1; every power, braki2 216). Nothing is paid when the base
+## or the result is not above COST_EPSILON (a cost brought to 0 costs nothing); otherwise at least 1,
+## except for a channelled power or an overridden cost (ours: the game's exception for powers that use
+## client walking is not kept). 0 on a free cast (_free_cast). With `check` (the "can I cast" test):
+## the percent share less the flat sum without the coefficient, held at 0.
+const COST_EPSILON := 0.000001  # (ours: the game's tiny epsilon, its value not read)
 const TAG_COST_COEFFICIENT := 0x50799      # Resource Cost Reduction Coefficient
 const ATTR_PRIMARY_COST_OVERRIDE := 1339   # Power_Primary_Resource_Cost_Override (param: the power)
 const ATTR_SECONDARY_COST_OVERRIDE := 1340 # Power_Secondary_Resource_Cost_Override
@@ -4475,21 +4480,26 @@ const ATTR_FREE_CAST_ALL := 745            # Free_Cast_All
 const NO_OVERRIDE := 3.0e38                # the overrides' default: the float maximum
 
 
-func _skill_cost(g: Object, power: String, channelled: bool, powers: Dictionary, warnings := []) -> float:
+func _skill_cost(g: Object, power: String, channelled: bool, powers: Dictionary, warnings := [],
+		check := false) -> float:
 	if _free_cast(g, power):
 		return 0.0
 	var base := SkillsLib.value(g, power, SkillsLib.TAG_CONTINUAL_COST if channelled else SkillsLib.TAG_COST, 1, warnings)
 	var secondary := _pays_secondary(g, power)
 	var override := _script_attr(ATTR_CHANNEL_COST_OVERRIDE if channelled
 			else ATTR_SECONDARY_COST_OVERRIDE if secondary else ATTR_PRIMARY_COST_OVERRIDE, _power_handle(g, power), INF)
-	if override < NO_OVERRIDE:
+	var overridden := override < NO_OVERRIDE
+	if overridden:
 		base = override
-	if base <= 0.0:
+	if base <= COST_EPSILON:
 		return 0.0
 	var flat := _cost_flat(g, power, secondary)
-	if channelled:
-		return maxf(base * _cost_share(power, powers) - flat * SkillsLib.value_or(g, power, TAG_COST_COEFFICIENT, 1.0), 0.0)
-	return maxf(base * _cost_share(power, powers) - flat, 1.0)
+	if check:
+		return maxf(base * _cost_share(power, powers) - flat, 0.0)
+	var cost := base * _cost_share(power, powers) - flat * SkillsLib.value_or(g, power, TAG_COST_COEFFICIENT, 1.0)
+	if cost <= COST_EPSILON:
+		return 0.0  # fully reduced: free (braki2 216)
+	return cost if channelled or overridden else maxf(cost, 1.0)
 
 
 ## The share of a cost left after the percent reductions (braki2 111; they multiply, not add): of the

@@ -12504,10 +12504,14 @@ func _keep_follower() -> void:
 ## _Bonus by type); its blow is the owner's weapon hit raised by the primary attribute, times the pet
 ## damage scalar (by default the summoning skill's description's share of a weapon's blow, per pet),
 ## then crit, elites, skills, damage type, the monster's resistance and armour and the gems' pet
-## factor, dealt as the hero's (the kill counts as the hero's). Target: among the foes within the
-## power's Pet Search Radius (0x58800; PET_SEARCH_RANGE without it) of the owner, the lowest score of
-## 0.75 x its distance to the owner + 0.25 x its distance to the pet + 10 x the pets (and the hero)
-## already on it, -10 for the pet's current target. With none a pet follows its owner (FOLLOW_GAP, put
+## factor, dealt as the hero's (the kill counts as the hero's). Target (braki2 207): by the AI target
+## style of the pet's monster file (eAITargetStyleNormal, monster_info "target_styles"[0]; "closest"
+## without a monster file), among the foes within the power's Pet Search Radius (0x58800;
+## PET_SEARCH_RANGE without it) of the owner, the lowest score: style 10 (melee pet) 0.75 x its
+## distance to the owner + 0.25 x its distance to the pet + 10 x the pets (and the hero) already on
+## it, -10 for the pet's current target; style 1 (closest) its distance to the pet; style 0 (closest
+## plus threatened, also the other styles: ours) its distance to the pet + 10 x those already on it,
+## the current target -1 and one fewer of them. With none a pet follows its owner (FOLLOW_GAP, put
 ## beside it past FOLLOW_WARP). Travel: when the world changes every pet that may travel (all but
 ## the static types and the ones without a walk) comes along beside the owner, its time left kept.
 ## Deaths (braki2 205): the owner's death kills all its pets (the follower is kept); a greater rift's
@@ -12557,8 +12561,8 @@ const SUMMON_SKILLS := {
 }
 ## The pets out: [{"piece", "owner", "kind", "power", "actor", "born", "until" (_now; INF: until
 ## dismissed), "max", "scalar", "damage" (its damage type), "search", "w" (its wanderer, {} for one that
-## stands), "travels", "target", "retarget", "rift_kept" (not killed when a greater rift starts),
-## "act" (the act it was put out in: _hero_act)}].
+## stands), "travels", "target", "retarget", "style" (its AI target style), "rift_kept" (not killed
+## when a greater rift starts), "act" (the act it was put out in: _hero_act)}].
 var hero_pets: Array = []
 var pets_travelling: Array = []  # the pets that come along into the next world (the entries' numbers)
 var pet_update_left := 0.0
@@ -12635,7 +12639,8 @@ func _put_out_pet(pet_owner: Node3D, actor_sno: Variant, power: String, kind: in
 			"until": now + seconds if seconds > 0.0 else INF, "max": max_count,
 			"scalar": scalar if scalar >= 0.0 else (_skill_share(g, power) if known else COMPANION_SHARE),
 			"damage": _skill_kind(g, power) if known else "", "search": search if search > 0.0 else PET_SEARCH_RANGE,
-			"w": w, "travels": not fixed, "target": null, "retarget": 0.0, "rift_kept": rift_kept, "act": _hero_act()}
+			"w": w, "travels": not fixed, "target": null, "retarget": 0.0, "style": _pet_target_style(g, actor),
+			"rift_kept": rift_kept, "act": _hero_act()}
 	hero_pets.append(e)
 	_pet_attributes(e, _pet_owner_attributes(), power_totals())
 	if scripting != null and scripting.has_method("adopt_piece"):
@@ -12773,10 +12778,24 @@ func _pet_target_ok(t: Variant) -> bool:
 	return is_instance_valid(t) and not (t as Node3D).get_meta("dead", false) and _foe(t as Node3D)
 
 
-## The foe a pet goes for: the lowest score (see above); null when none is in reach.
+## A pet's AI target style (see above): its monster file's eAITargetStyleNormal (a pet has no elite
+## rank); 1 (closest) without a monster file; 0 when the field is not read (ours).
+const PET_STYLE_CLOSEST_THREATENED := 0
+const PET_STYLE_CLOSEST := 1
+const PET_STYLE_MELEE_PET := 10
+func _pet_target_style(g: Object, actor: String) -> int:
+	var mon := String((g.call("actor_info", actor) as Dictionary).get("monster", "")) if g != null else ""
+	if mon.is_empty() or not bool(g.call("has", mon)):
+		return PET_STYLE_CLOSEST
+	var styles: PackedInt32Array = (g.call("monster_info", mon) as Dictionary).get("target_styles", PackedInt32Array())
+	return styles[0] if not styles.is_empty() and styles[0] >= 0 else PET_STYLE_CLOSEST_THREATENED
+
+
+## The foe a pet goes for: the lowest score of its target style (see above); null when none is in reach.
 func _pet_target(e: Dictionary) -> Node3D:
 	var piece: Node3D = e["piece"]
 	var fixed := (e["w"] as Dictionary).is_empty()
+	var style := int(e.get("style", PET_STYLE_MELEE_PET))
 	var best: Node3D = null
 	var best_score := INF
 	for foe: Node3D in world_actors:
@@ -12791,7 +12810,14 @@ func _pet_target(e: Dictionary) -> Node3D:
 		for o: Dictionary in hero_pets:
 			if not is_same(o, e) and is_same(o["target"], foe):
 				busy += 1
-		var score := 0.75 * to_owner + 0.25 * to_pet + 10.0 * busy - (10.0 if is_same(e["target"], foe) else 0.0)
+		var current := is_same(e["target"], foe)
+		var score := 0.0
+		if style == PET_STYLE_MELEE_PET:
+			score = 0.75 * to_owner + 0.25 * to_pet + 10.0 * busy - (10.0 if current else 0.0)
+		elif style == PET_STYLE_CLOSEST:
+			score = to_pet
+		else:  # closest plus threatened: measured from the pet
+			score = to_pet + 10.0 * (busy - (1 if current else 0)) - (1.0 if current else 0.0)
 		if score < best_score:
 			best_score = score
 			best = foe

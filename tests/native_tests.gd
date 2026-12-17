@@ -692,6 +692,8 @@ func _check_loot(game: Object) -> void:
 			"monster levels give an Exp per level: " + str(levels.get("monster_xp")))
 	var mon: Dictionary = game.monster_info("Monster\\TA_Foe.mon")
 	check(mon.get("treasure", []).size() == 5 and mon.get("gold", -1) is int, "monster_info treasure: " + str(mon.get("treasure")))
+	check((mon.get("target_styles", PackedInt32Array()) as PackedInt32Array).size() == 3,
+			"monster_info target styles (normal, champion, rare): " + str(mon.get("target_styles")))
 
 
 ## The save files (spec save_cleanroom_spec.md 13: synthetic vectors with made-up ids).

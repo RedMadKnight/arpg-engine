@@ -24,7 +24,10 @@
 ##   - the melee target area (PowerCreateTargetAreaMelee) is the hero's blow (main.gd _strike): every
 ##     foe within HIT_REACH (9) and HIT_ARC (60 degrees each side) of its facing, the user's rule, not the
 ##     game's single target;
-##   - PowerCreateTargetAreaAOE(radius) is round the cast target point (else the owner);
+##   - PowerCreateTargetAreaAOE(radius) is round the power's source (braki2 201): the owner's place, or
+##     where the power started when the owner is gone; never the cast target point (a script wanting
+##     the area there makes a cursor or a proxy and uses the AroundCursor / AroundActor form). The
+##     plain pie and the melee area start from the same source;
 ##   - a payload's damage is the weapon's blow (main.gd _weapon_hit) times its scalar, the blow then
 ##     taken through main.gd _hit_foes (the main attribute's share, crits, resistances);
 ##   - PowerBuffAppliedDamageModifyByPercent(p) multiplies the blow by 1 + p;
@@ -285,7 +288,7 @@ func _load_library(vm: Lua) -> void:
 func _instance(power: String, owner: float, target: float, point: Vector3) -> Dictionary:
 	var f := _file(power)
 	var inst := {"id": next_instance, "power": power, "handle": int(f["handle"]), "owner": owner, "target": target,
-			"point": point, "passive": false, "item": false, "value": 0.0, "cursors": [], "areas": [], "payloads": [],
+			"point": point, "from": _pos(owner), "passive": false, "item": false, "value": 0.0, "cursors": [], "areas": [], "payloads": [],
 			"templates": {}, "made": 0, "stored": {}, "tracked": [], "enemies": true, "allies": false,
 			"wreckables": false, "hits": 0, "formulas": {}, "ended": false, "interrupted": false}
 	instances[next_instance] = inst
@@ -848,11 +851,21 @@ func _owner_pos() -> Vector3:
 	return _pos(current.get("owner", HERO))
 
 
+## The power's source (braki2 201): its owner's place, else (the owner gone) where the power started.
+func _source_pos() -> Vector3:
+	if current.is_empty():
+		return Vector3(NAN, 0, 0)
+	var at := _owner_pos()
+	if is_nan(at.x):
+		at = current.get("from", Vector3(NAN, 0, 0))
+	return at
+
+
 func _cast_point() -> Vector3:
 	var pt: Vector3 = current.get("point", Vector3(NAN, 0, 0))
 	if is_nan(pt.x) and _valid(current.get("target", NO_ACTOR)):
 		pt = _pos(current["target"])
-	return pt if not is_nan(pt.x) else _owner_pos()
+	return pt if not is_nan(pt.x) else _source_pos()
 
 
 func _area(ids: Array) -> float:
@@ -896,7 +909,7 @@ func _capsule_area(a: Vector3, b: Vector3, radius: float) -> float:
 ## The user's melee rule: every foe (and thing) within HIT_REACH times its scale and HIT_ARC degrees of
 ## the owner's facing (main.gd _strike).
 func _melee_area() -> float:
-	var at := _owner_pos()
+	var at := _source_pos()
 	var facing := _facing(current.get("owner", HERO))
 	var reach := MELEE_REACH
 	var arc := MELEE_ARC
@@ -1371,13 +1384,13 @@ func _turn_round(c: Dictionary, centre: Vector3, degrees: float) -> void:
 ## Target areas: the actors inside, taken when the area is made.
 func _hydra_areas() -> void:
 	_h("PowerCreateTargetAreaMelee", func(_a: Array) -> Array: return [_melee_area()])
-	_h("PowerCreateTargetAreaAOE", func(a: Array) -> Array: return [_round_area(_cast_point(), _num(a, 0))])
+	_h("PowerCreateTargetAreaAOE", func(a: Array) -> Array: return [_round_area(_source_pos(), _num(a, 0))])
 	_h("PowerCreateTargetAreaAOEAroundActor", func(a: Array) -> Array: return [_round_area(_pos(_arg(a, 0)), _num(a, 1))])
 	_h("PowerCreateTargetAreaAOEAroundCursor", func(a: Array) -> Array:
 		var c := _cursor(_arg(a, 0))
 		return [_round_area(c["at"] if not c.is_empty() else Vector3(NAN, 0, 0), _num(a, 1))])
 	_h("PowerCreateTargetAreaPie", func(a: Array) -> Array:  # (radius, angle) toward the cast target
-		var from := _owner_pos()
+		var from := _source_pos()
 		var to := _cast_point()
 		var f := atan2(to.y - from.y, to.x - from.x) if _flat(to, from) > 0.01 else _facing(current.get("owner", HERO))
 		return [_pie_area(from, f, _num(a, 0), _num(a, 1))])

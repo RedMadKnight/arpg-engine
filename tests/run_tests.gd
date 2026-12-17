@@ -377,6 +377,16 @@ func _pad_checks() -> void:
 	var JR := load("res://viewer/journal.gd")
 	check(JR.plain("Press {icon:button2} or {icon:r1,1.2}", ps4) == "Press [Circle] or [R1]"
 			and JR.plain("Press {icon:button2}") == "Press [RMB]", "pad glyphs: a tip's icons by the pad's names, the keys' without it")
+	var ahead := Vector2(1, 0)
+	check(M.evade_kind(ahead, Vector2(1, 0), 45.0) == M.EVADE_PLAIN and M.evade_kind(ahead, Vector2(-1, 0), 45.0) == M.EVADE_BACK
+			and M.evade_kind(ahead, Vector2(0, 1), 45.0) == M.EVADE_LEFT and M.evade_kind(ahead, Vector2(0, -1), 45.0) == M.EVADE_RIGHT
+			and M.evade_kind(ahead, Vector2.from_angle(deg_to_rad(120.0)), 45.0) == M.EVADE_LEFT
+			and M.evade_kind(ahead, Vector2.from_angle(deg_to_rad(30.0)), 45.0) == M.EVADE_PLAIN,
+			"evade: Back only beyond 135 degrees from the facing, Left / Right to the sides, else Evade")
+	check(M.evade_facing(M.EVADE_BACK, Vector2(0, 1)).is_equal_approx(Vector2(0, -1))
+			and M.evade_facing(M.EVADE_LEFT, Vector2(0, 1)).is_equal_approx(Vector2(1, 0))
+			and M.evade_facing(M.EVADE_RIGHT, Vector2(0, -1)).is_equal_approx(Vector2(1, 0)),
+			"evade: the hero faces so that the animation goes toward the point")
 
 
 func _smooth_path_checks() -> void:

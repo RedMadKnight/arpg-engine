@@ -19489,9 +19489,15 @@ func _pad_legend_step(roots: Array) -> void:
 ## the hero's Skill_Override_Active or Prevent_Evade_During (kept as metas of those names on the hero,
 ## set by the powers' scripts), a destination the camera does not show, the power's cooldown. During a
 ## cast the roll is queued and done when the cast ends (the queued one skips the cancel checks); a
-## channel ends. After the roll the attack target is kept (the hero goes on with it). A roll more than
-## the globals' flEvadeBackAngle (852, 45 degrees) from the facing keeps the facing and plays Evade
-## Back (0x80100) when the hero has it (our reading of that angle), else it turns and rolls forward.
+## channel ends. After the roll the attack target is kept (the hero goes on with it). Its animation
+## (braki2 210, evade_kind): with c the cosine of the globals' flEvadeBackAngle (852, 45 degrees), the
+## facing f and the roll's way d, Evade Back (0x80100) when f.d < -c (more than 135 degrees from the
+## facing), else Evade Right (0x80103) when the upward part of f x d is below -c, Evade Left (0x80104)
+## when above c, else the power's own (Evade, 0x8000E); in town (the hero at an act's town waypoint)
+## each one's town version first (Town Evade 0x80101, Town Evade Back 0x80102, Town Evade Right
+## 0x80105, Town Evade Left 0x80106). The hero then faces so that the animation carries it toward the
+## point (evade_facing): away from it for Back, a quarter turn from it for Right / Left, at it for
+## Evade; a variant the hero has not: the power's animation facing the point.
 ## Ours: the roll's length when the power gives none (EVADE_RANGE), its time without an animation
 ## (EVADE_SPEED), no soft-lock direction kept.
 const EVADE_POWER := "Console_Prototype_Evade"
@@ -19500,7 +19506,13 @@ const EVADE_ZONE := 0.35         # flControllerEvadeZone when the globals give n
 const EVADE_BACK_ANGLE := 45.0   # flEvadeBackAngle (degrees) when the globals give none
 const EVADE_RANGE := 16.0
 const EVADE_SPEED := 40.0        # game units a second without an animation (ours)
-const TAG_EVADE_BACK := 0x80100  # anim tag Evade Back (d3sno cov_tags)
+## The evade's animation tags by evade_kind (plain, back, right, left): [its own, its town version]
+## (d3sno cov_tags; 0: the power's Animation Tag).
+const EVADE_TAGS := [[0, 0x80101], [0x80100, 0x80102], [0x80103, 0x80105], [0x80104, 0x80106]]
+const EVADE_PLAIN := 0
+const EVADE_BACK := 1
+const EVADE_RIGHT := 2
+const EVADE_LEFT := 3
 const TAG_CANNOT_DIE_DURING := 0x530AE
 var evade_stick_out := false     # the right stick is beyond the evade zone (a roll waits for it to come back)
 var evade_queued := Vector2.ZERO # a roll pressed during a cast, done when the cast ends
@@ -19522,6 +19534,41 @@ func _pad_world_direction(stick: Vector2) -> Vector2:
 
 func _rolling() -> bool:
 	return evade_until > _now()
+
+
+## The evade's animation for a roll along `dir` with the facing `facing` (both unit, game space, z up):
+## EVADE_BACK within `back_angle` degrees of straight back, else EVADE_RIGHT / EVADE_LEFT when the
+## upward part of facing x dir is below -c / above c (c = cos(back_angle)), else EVADE_PLAIN.
+static func evade_kind(facing: Vector2, dir: Vector2, back_angle: float) -> int:
+	var c := cos(deg_to_rad(back_angle))
+	if facing.dot(dir) < -c:
+		return EVADE_BACK
+	var s := facing.cross(dir)
+	if s < -c:
+		return EVADE_RIGHT
+	if s > c:
+		return EVADE_LEFT
+	return EVADE_PLAIN
+
+
+## The facing that makes the evade's animation of `kind` go along `dir`: away from it (back), a
+## quarter turn so the side roll goes there (right: dir turned left, left: dir turned right), along it.
+static func evade_facing(kind: int, dir: Vector2) -> Vector2:
+	if kind == EVADE_BACK:
+		return -dir
+	if kind == EVADE_RIGHT:
+		return Vector2(-dir.y, dir.x)
+	if kind == EVADE_LEFT:
+		return Vector2(dir.y, -dir.x)
+	return dir
+
+
+## Whether the hero stands in an act's town (_in_town of each act's town).
+func _hero_in_town() -> bool:
+	for act in range(0, 6):
+		if _in_town(_town_of_act(act)):
+			return true
+	return false
 
 
 ## Each frame with a gamepad: the right stick's push, a queued roll.
@@ -19597,12 +19644,15 @@ func _evade(dir: Vector2, queued: bool) -> bool:
 	var cooldown := _skill_cooldown_time(g, power, power_totals())
 	skill_cooldown[power] = cooldown
 	skill_ready[power] = now + cooldown
-	var back := rad_to_deg(absf(facing.angle_to(dir))) > global_value("evade_back_angle", EVADE_BACK_ANGLE)
-	var key: StringName = _hero_tagged(g, [TAG_EVADE_BACK]) if back else &""
-	if key == &"":
-		turn_targets.erase(walker)
-		walker.rotation.z = atan2(dir.y, dir.x)
+	var kind := evade_kind(facing, dir.normalized(), global_value("evade_back_angle", EVADE_BACK_ANGLE))
+	var tags: Array = [EVADE_TAGS[kind][1], EVADE_TAGS[kind][0]] if _hero_in_town() else [EVADE_TAGS[kind][0]]
+	var key: StringName = _hero_tagged(g, tags)
+	var face := evade_facing(kind, dir.normalized())
+	if key == &"":  # no such variant: the power's own, facing the point
+		face = dir
 		key = _skill_animation(g, power, false)
+	turn_targets.erase(walker)
+	walker.rotation.z = atan2(face.y, face.x)
 	var seconds := walker.position.distance_to(to) / EVADE_SPEED
 	if key != &"":
 		_play_blended(walker_player, key, ACT_BLEND)

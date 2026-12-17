@@ -1370,7 +1370,8 @@ func _show_native_world(name: String) -> void:
 					String(s.get("music", "")), String(s.get("ambient", "")),  # its own music and ambience
 					s.get("level_area_slots", []),  # its four level areas by slot ("" unset)
 					s.get("dist_nodes", PackedInt32Array()),  # its spawnable nodes by slot (braki2 130)
-					float(s.get("xp_density", 1.0))])  # its XP density multiplier (braki2 131)
+					float(s.get("xp_density", 1.0)),  # its XP density multiplier (braki2 131)
+					bool(s.get("no_distribution", false))])  # its "disable distribution spawning" flag (braki2 229)
 	var placed := 0
 	var no_mesh := 0
 	var others := 0
@@ -11619,7 +11620,7 @@ func _find_waypoints(g: Object, world: String, scenes: Array, marks: Array) -> v
 ## The level area and scene the hero stands in: the placed scene whose bounds hold it (the first, when
 ## bounds overlap). A change is said to the story (objectives 4 and 5) and the scripts (Player Entered
 ## Level Area), a few times a second.
-var area_boxes: Array = []  # [AABB, level area path, scene path, music, ambience, level areas by slot, nodes by slot, XP density] of the world shown
+var area_boxes: Array = []  # [AABB, level area path, scene path, music, ambience, level areas by slot, nodes by slot, XP density, no distribution] of the world shown
 var spawn_circles: Array = []  # Vector3(x, y, radius): the world's no-spawn circles (_populate; braki2 129)
 var hero_area := ""
 var hero_scene := ""
@@ -12657,9 +12658,9 @@ func _populate() -> void:
 				return true
 		return false
 	for area_name: String in by_area:  # the exact groups, once a world (braki2 130)
-		var mine: Array = []
+		var mine: Array = []  # (a scene flagged "disable distribution spawning" weighs 0: left out, braki2 229)
 		for i in scenes.size():
-			if String(scenes[i]["area"]) == area_name:
+			if String(scenes[i]["area"]) == area_name and not bool(scenes[i].get("no_distribution", false)):
 				mine.append(i)
 		if mine.is_empty():
 			continue
@@ -12706,8 +12707,8 @@ func _populate() -> void:
 		var tiles := 0.0
 		for i in scenes.size():
 			var sc: Dictionary = scenes[i]
-			if String(sc["area"]) != area_name:
-				continue
+			if String(sc["area"]) != area_name or bool(sc.get("no_distribution", false)):
+				continue  # (a "disable distribution spawning" scene: no packs, no tiles; braki2 229)
 			mine.append(i)
 			var n := int(sc.get("nodes", -1))
 			tiles += (float(n) if n >= 0 else (sc["squares"] as Array).size() * share) * float(sc.get("xp", 1.0))
@@ -12865,7 +12866,8 @@ static func _farming(d: Dictionary, key: String) -> float:
 ## the scene's four; a slot with no level area gives none; ours: a scene without the slot list, its
 ## first level area) or `only`'s, when given. [{"area", "box", "squares", "scene", "slot",
 ## "spawnable" (every square of `squares`, the spawn-area test's), "nodes" (the scene's spawnable node
-## count for that slot, its file's; -1 unknown), "xp" (its XP density multiplier)}], a scene once per
+## count for that slot, its file's; -1 unknown), "xp" (its XP density multiplier), "no_distribution" (its
+## "disable distribution spawning" flag, braki2 229)}], a scene once per
 ## level area; one
 ## scene of all the squares, of `fallback`'s area, when no scene has bounds.
 func _spawn_scenes(squares: Array, fallback: String, only := "") -> Array:
@@ -12879,6 +12881,7 @@ func _spawn_scenes(squares: Array, fallback: String, only := "") -> Array:
 		var slots: Array = e[5] if e.size() > 5 else []
 		var nodes: PackedInt32Array = e[6] if e.size() > 6 else PackedInt32Array()
 		var xp_scale: float = e[7] if e.size() > 7 else 1.0
+		var undistributed: bool = e[8] if e.size() > 8 else false
 		var lo := walk_map.cell_of(b.position)
 		var hi := walk_map.cell_of(b.end)
 		var mine := {}  # slot -> its squares
@@ -12906,7 +12909,8 @@ func _spawn_scenes(squares: Array, fallback: String, only := "") -> Array:
 			if area.is_empty():
 				continue
 			out.append({"area": area, "box": b, "squares": mine[slot], "scene": String(e[2]), "slot": slot,
-					"spawnable": walkable, "nodes": nodes[slot] if slot < nodes.size() else -1, "xp": xp_scale})
+					"spawnable": walkable, "nodes": nodes[slot] if slot < nodes.size() else -1, "xp": xp_scale,
+					"no_distribution": undistributed})
 	if out.is_empty():
 		out.append({"area": only if not only.is_empty() else fallback, "box": AABB(), "squares": squares,
 				"scene": "", "slot": 0, "spawnable": walkable, "nodes": -1, "xp": 1.0})

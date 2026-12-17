@@ -423,7 +423,7 @@ void D3Particles::step(float dt) {
 	}
 	// a finite system ends with all its particles at its duration's end; one in its outro at the outro's
 	// end (the description's point 6)
-	if ((!infinite_ && time_ >= duration_) || (stopped_ && outro_ > 0 && outro_share() >= 1.0f)) {
+	if ((!infinite_ && time_ >= duration_) || (stopped_ && outro_share() >= 1.0f)) {
 		parts_.clear();
 		finite_done_ = true;
 		return;

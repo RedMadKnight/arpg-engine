@@ -131,22 +131,11 @@ const TAG_TOPOLOGY := 0x10450
 func _picked(info: Dictionary, piece: Node3D = null) -> Array:
 	var items: Array = info.get("items", [])
 	if int(info.get("weight_method", 0)) == WEIGHT_BY_RUNE and not items.is_empty():
-		# by the rune of the group's power the hero has chosen (a power not the hero's has none): with
-		# none the item not named for a rune (the first whose file says no "rune", or "unruned": most
-		# groups' first, Monk_male_bronzeMen_masterFX's last), else the others in their order A .. E
-		# (Barbarian_BattleCry_fxSwitch's crimson, indigo, obsidian, golden, alabaster). Our reading.
+		# by the rune of the group's power the hero has chosen (a power not the hero's has none): the
+		# item at a fixed index, 0 with no rune, 1 .. 5 for A .. E (the clean-room description's point 10);
+		# a group with fewer items: its last
 		var rune := int((main.get("skill_runes") as Dictionary).get(String(info.get("power", "")), -1))
-		var base := 0
-		for i in items.size():
-			var n := String(items[i].get("file", "")).get_file().to_lower()
-			if not n.contains("rune") or n.contains("unrune"):
-				base = i
-				break
-		if rune < 0:
-			return [items[base]]
-		var runed := items.duplicate()
-		runed.remove_at(base)
-		return [runed[clampi(rune, 0, runed.size() - 1)]] if not runed.is_empty() else [items[base]]
+		return [items[clampi(rune + 1, 0, items.size() - 1)]]
 	if int(info.get("weight_method", 0)) == WEIGHT_BY_TOPOLOGY and not items.is_empty():
 		var topology := 0
 		var g: Object = main.call("_native_game")

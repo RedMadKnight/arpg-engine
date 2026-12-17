@@ -269,14 +269,15 @@ func _draw_tip() -> void:
 
 
 ## The game's text markup made plain: colours dropped, button icons as words (ours; `keys`: an icon
-## that stands for one of our keys, by its name).
+## that stands for one of our keys, by its name; with the pad in use main.gd gives every logical name
+## the pad's own, hud.gd pad_glyph_set, braki2 195). An icon's "_label" style is the icon itself.
 static func plain(text: String, keys := {}) -> String:
 	var re := RegEx.create_from_string("\\{/?c_[a-z]+\\}|\\{/?c:[0-9a-fA-F]+\\}|\\{/c\\}")
 	text = re.sub(text, "", true)
-	var icon := RegEx.create_from_string("\\{icon:([a-z0-9_]+)[^}]*\\}")
+	var icon := RegEx.create_from_string("\\{icon:([A-Za-z0-9_]+)[^}]*\\}")
 	var names := {"lmb": "LMB", "rmb": "RMB", "button1": "LMB", "button2": "RMB", "plus": "Esc"}
 	for m: RegExMatch in icon.search_all(text):
-		var key := m.get_string(1)
+		var key := m.get_string(1).to_lower().trim_suffix("_label")
 		text = text.replace(m.get_string(), "[" + String(keys.get(key, names.get(key, key.to_upper()))) + "]")
 	return text.replace("\\n", "\n").strip_edges()
 

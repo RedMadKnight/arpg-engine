@@ -3440,6 +3440,9 @@ func _show_slots(g: Object) -> void:
 	for i in 4:
 		hud.set_key(i + 1, OS.get_keycode_string(key_of("skill%d" % (i + 1))))
 	hud.set_key(hud.POTION_SLOT, OS.get_keycode_string(key_of("potion")))
+	for i in skill_slots.size():  # the pad's glyphs in place of the keys while it is used (braki2 195)
+		hud.call("set_key_glyph", i, pad_slot_button(i) if pad_prompts else "", pad_kind_now)
+	hud.call("set_key_glyph", hud.POTION_SLOT, "r1" if pad_prompts else "", pad_kind_now)
 	_show_potion()
 	for i in skill_slots.size():
 		var power: String = skill_slots[i]
@@ -8359,8 +8362,10 @@ func _start_world_sound(g: Object, w: Dictionary) -> void:
 	if journal != null:
 		journal.call("setup", g, name_locale, quests)
 		journal.set("talk_node", talk)
-		# the console's button in the tips, as our key (the potion's, R1 in its texts)
-		journal.set("icon_keys", {"r1": OS.get_keycode_string(key_of("potion"))})
+		# the console's button in the tips, as our key (the potion's, R1 in its texts); the pad's own
+		# names while it is used (_pad_prompts_step)
+		journal.set("icon_keys", HudScript.pad_glyph_set(pad_kind_now) if pad_prompts
+				else {"r1": OS.get_keycode_string(key_of("potion"))})
 		journal.set("listen", func(name: String) -> void:
 			var cnv := String(journal.call("lore_conversation", name))
 			if not cnv.is_empty() and walker != null:
@@ -18608,6 +18613,7 @@ func _screen_open() -> bool:
 
 ## Each frame: the triggers as buttons, the held buttons.
 func _pad_poll(delta: float) -> void:
+	_pad_prompts_step()
 	if pad_device < 0:
 		return
 	if _pad_left_stick().length() > global_value("controller_rebound_detection_zone", PAD_REBOUND_ZONE):
@@ -19206,6 +19212,7 @@ func _pad_menu_step() -> void:
 	if stick.length() >= PAD_MENU_DEAD_ZONE:
 		pad_used = true
 	var roots: Array = _pad_menu_roots() if pad_used else []
+	_pad_legend_step(roots)
 	if roots.is_empty():
 		pad_cursor = null
 		if pad_cursor_frame != null:
@@ -19240,9 +19247,6 @@ func _pad_menu_step() -> void:
 		pad_dpad_next = now + PAD_MENU_REPEAT
 		_pad_menu_move(held, items)
 	if pad_cursor_frame == null:
-		pad_cursor_layer = CanvasLayer.new()
-		pad_cursor_layer.layer = 120
-		add_child(pad_cursor_layer)
 		pad_cursor_frame = Panel.new()
 		pad_cursor_frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		var look := StyleBoxFlat.new()
@@ -19251,7 +19255,7 @@ func _pad_menu_step() -> void:
 		look.set_border_width_all(2)
 		look.set_corner_radius_all(3)
 		pad_cursor_frame.add_theme_stylebox_override("panel", look)
-		pad_cursor_layer.add_child(pad_cursor_frame)
+		_pad_layer().add_child(pad_cursor_frame)
 	if pad_cursor != null and is_instance_valid(pad_cursor):
 		var r := _pad_rect(pad_cursor).grow(2.0)
 		pad_cursor_frame.position = r.position
@@ -19374,9 +19378,101 @@ func _pad_screen_toggle(screen: String) -> void:
 			journal.call("toggle_lore")
 
 
-## A logical button's name as the pad shows it (ours, braki2 195 draws glyphs).
+## A logical button's name as the pad shows it (hud.gd pad_glyph_name by the pad's kind, braki2 195).
 func pad_button_name(logical: String) -> String:
-	return logical.to_upper()
+	return HudScript.pad_glyph_name(logical, pad_kind_now)
+
+
+## --- Pad prompts (braki2 195): while the pad is in use the HUD's slots show the pad's glyphs (hud.gd
+## set_key_glyph: Square, Triangle, Circle, L2 on the bar's keys 1 to 4, R2 on the right button's
+## slot, R1 on the potion) and the tips' {icon:NAME} tokens the pad's names (journal.gd icon_keys);
+## the mouse again: the keys. While a screen takes the pad, a legend bar at the bottom (ours: its look
+## and words) shows the buttons that do something there: Cross select, Circle back, L1 / R1 the screens
+## (a set's screen or the options), Square compare and Triangle drop on a panel that has them.
+var pad_prompts := false         # the HUD and the tips show the pad's buttons
+var pad_legend: PanelContainer = null
+var pad_legend_key := ""         # what the legend shows now (built again when it changes)
+
+
+## The logical button of a skill slot in the default scheme ("" none).
+static func pad_slot_button(slot: int) -> String:
+	for name: String in PAD_SCHEME:
+		if String(PAD_SCHEME[name]) == "slot%d" % slot:
+			return name
+	return ""
+
+
+## The pad's prompts on or off as the pad is used or not.
+func _pad_prompts_step() -> void:
+	var on := pad_used and pad_device >= 0
+	if on == pad_prompts:
+		return
+	pad_prompts = on
+	var g := _native_game()
+	if hud != null and g != null and not current_hero.is_empty():
+		_show_slots(g)
+	if journal != null:
+		var names := HudScript.pad_glyph_set(pad_kind_now) if on else {"r1": OS.get_keycode_string(key_of("potion"))}
+		journal.set("icon_keys", names)
+
+
+func _pad_layer() -> CanvasLayer:
+	if pad_cursor_layer == null:
+		pad_cursor_layer = CanvasLayer.new()
+		pad_cursor_layer.layer = 120
+		add_child(pad_cursor_layer)
+	return pad_cursor_layer
+
+
+## The legend bar for the open screens (`roots`; none: hidden).
+func _pad_legend_step(roots: Array) -> void:
+	var entries := []
+	if not roots.is_empty():
+		entries = [["button1", "Select"], ["button2", "Back"]]
+		var lore: Control = journal.get("lore_dialog") if journal != null else null
+		var options: Control = menus.get("options") if menus != null else null
+		var set_open := current_hero.size() > 0 and (inventory_panel.visible or skills_panel.visible or paragon_panel.visible)
+		if set_open or (lore != null and lore.visible) or (options != null and options.visible):
+			entries.append(["l1", ""])
+			entries.append(["r1", "Change Screen"])
+		var owner_panel: Node = _pad_owner(pad_cursor) if pad_cursor != null and is_instance_valid(pad_cursor) else null
+		if owner_panel != null and owner_panel.has_method("pad_compare"):
+			entries.append(["button3", "Compare"])
+		if owner_panel != null and owner_panel.has_method("pad_drop"):
+			entries.append(["button4", "Drop"])
+	var key := str(entries) + pad_kind_now
+	if key == pad_legend_key:
+		return
+	pad_legend_key = key
+	if pad_legend != null:
+		pad_legend.queue_free()
+		pad_legend = null
+	if entries.is_empty():
+		return
+	pad_legend = PanelContainer.new()
+	pad_legend.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var look := StyleBoxFlat.new()
+	look.bg_color = Color(0.0, 0.0, 0.0, 0.7)
+	look.set_content_margin_all(6)
+	look.set_corner_radius_all(4)
+	pad_legend.add_theme_stylebox_override("panel", look)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 6)
+	pad_legend.add_child(row)
+	for e: Array in entries:
+		row.add_child(HudScript.pad_glyph(String(e[0]), pad_kind_now, 22.0))
+		if not String(e[1]).is_empty():
+			var l := Label.new()
+			l.text = _word(String(e[1]))
+			l.add_theme_font_size_override("font_size", 14)
+			row.add_child(l)
+			var gap := Control.new()
+			gap.custom_minimum_size = Vector2(12, 0)
+			row.add_child(gap)
+	_pad_layer().add_child(pad_legend)
+	pad_legend.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	pad_legend.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	pad_legend.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM, Control.PRESET_MODE_MINSIZE, 8)
 
 
 ## --- The console evade roll (braki2 183). Every hero rolls in any direction, outside the skill bar:

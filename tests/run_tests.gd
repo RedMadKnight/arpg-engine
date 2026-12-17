@@ -365,6 +365,18 @@ func _pad_checks() -> void:
 			and is_equal_approx(M.vibration_value([[0.5, 0.4]], 0.9), 0.4), "vibration: the curve linear between its nodes")
 	check(M.vibration_falloff(10.0, 20.0, 40.0) == 1.0 and is_equal_approx(M.vibration_falloff(30.0, 20.0, 40.0), 0.5)
 			and M.vibration_falloff(50.0, 20.0, 40.0) == 0.0, "vibration: full within the min range, none beyond the max")
+	var HUD := load("res://viewer/hud.gd")
+	var ps5: Dictionary = HUD.pad_glyph_set(M.pad_kind({"vendor_id": "1356", "product_id": "3302"}, ""))
+	var ps4: Dictionary = HUD.pad_glyph_set(M.pad_kind({"vendor_id": "1356", "product_id": "2508"}, ""))
+	check(String(ps5["share"]) == "Create" and String(ps4["share"]) == "Share" and String(ps5["back"]) == "Touchpad"
+			and String(ps4["start"]) == "Options" and String(ps4["button2"]) == "Circle"
+			and HUD.pad_glyph_name("button3_label", "ps4") == "Square" and HUD.pad_glyph_name("r2", "ps5") == "R2",
+			"pad glyphs: the set by the pad's ids (Create on a DualSense, Share on a DualShock 4), touchpad for back")
+	check(M.pad_slot_button(0) == "r2" and M.pad_slot_button(1) == "button3" and M.pad_slot_button(4) == "l2"
+			and M.pad_slot_button(5) == "", "pad glyphs: the bar's slots on R2, Square .. L2")
+	var JR := load("res://viewer/journal.gd")
+	check(JR.plain("Press {icon:button2} or {icon:r1,1.2}", ps4) == "Press [Circle] or [R1]"
+			and JR.plain("Press {icon:button2}") == "Press [RMB]", "pad glyphs: a tip's icons by the pad's names, the keys' without it")
 
 
 func _smooth_path_checks() -> void:

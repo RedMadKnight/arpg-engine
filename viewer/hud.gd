@@ -384,6 +384,101 @@ func _draw_ring(ring: Control, share: float) -> void:
 	ring.draw_circle(c + Vector2.from_angle(edge) * (r + w * 0.5), w * 0.6, Color(1.0, 1.0, 0.9, 0.9))
 
 
+## The pad's glyph on a slot in place of its key's name (`logical` "": the key's name again).
+func set_key_glyph(i: int, logical: String, kind: String) -> void:
+	var s: Dictionary = slots[i]
+	if s.has("glyph") and is_instance_valid(s["glyph"]):
+		(s["glyph"] as Node).queue_free()
+	s.erase("glyph")
+	(s["key"] as Label).visible = logical.is_empty()
+	if logical.is_empty():
+		return
+	var glyph := pad_glyph(logical, kind, 18.0)
+	glyph.position = Vector2(2, SLOT_SIZE - 20)
+	(s["button"] as Control).add_child(glyph)
+	s["glyph"] = glyph
+
+
+## --- Pad button glyphs (braki2 195). The game draws a {icon:NAME} token and its button legend from
+## one glyph atlas per platform (2DUIFontIcons_<platform>.tex); the PS4 one exists only in the Xbox
+## 360 data, which the engine does not read, so these glyphs are our own (ours): the face buttons as
+## the PS symbols drawn on a dark disc (Cross blue, Circle red, Square pink, Triangle green, as the
+## PS4 atlas colours them), the other buttons as their PS names on a dark plate. The set by the pad's
+## kind (main.gd pad_kind): Share on a DualShock 4 and any other pad, Create on a DualSense ("ps5");
+## the touchpad for the logical back (and the Switch texts' plus), Options for start (and minus). A
+## token's NAME is the game's logical one (button1..4, l1 r1 l2 r2 l3 r3, up down left right, back
+## start, l_stick r_stick, the PS4 atlas's own options, share, touchpad_left / right, Dpad_H_Button,
+## Dpad_V_Button); its "_label" style is the same glyph here.
+const PAD_FACE := {"button1": Color(0.45, 0.62, 0.95), "button2": Color(0.92, 0.33, 0.35),
+		"button3": Color(0.9, 0.5, 0.78), "button4": Color(0.3, 0.8, 0.6)}
+
+
+## The glyphs' names by logical name for a pad's kind ("ps5", "ps4", "").
+static func pad_glyph_set(kind: String) -> Dictionary:
+	return {"button1": "Cross", "button2": "Circle", "button3": "Square", "button4": "Triangle",
+			"l1": "L1", "r1": "R1", "l2": "L2", "r2": "R2", "l3": "L3", "r3": "R3",
+			"up": "Up", "down": "Down", "left": "Left", "right": "Right",
+			"back": "Touchpad", "plus": "Touchpad", "touchpad_left": "Touchpad", "touchpad_right": "Touchpad",
+			"start": "Options", "minus": "Options", "options": "Options", "share": "Create" if kind == "ps5" else "Share",
+			"l_stick": "L Stick", "r_stick": "R Stick", "dpad_h_button": "Left/Right", "dpad_v_button": "Up/Down"}
+
+
+## A token's glyph name (its "_label" style the same; an unknown one upper-cased).
+static func pad_glyph_name(logical: String, kind: String) -> String:
+	var n := logical.to_lower().trim_suffix("_label")
+	return String(pad_glyph_set(kind).get(n, n.to_upper()))
+
+
+## A drawn glyph `px` pixels high (a plate as wide as its name).
+static func pad_glyph(logical: String, kind: String, px: float) -> Control:
+	var c := Control.new()
+	c.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	c.custom_minimum_size = Vector2(px, px)
+	c.size = c.custom_minimum_size
+	var n := logical.to_lower().trim_suffix("_label")
+	var text := pad_glyph_name(n, kind)
+	if not PAD_FACE.has(n):
+		var font := ThemeDB.fallback_font
+		var w := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, int(px * 0.55)).x
+		c.custom_minimum_size.x = maxf(px, w + px * 0.6)
+		c.size = c.custom_minimum_size
+	c.draw.connect(func() -> void: _draw_pad_glyph(c, n, text))
+	return c
+
+
+static func _draw_pad_glyph(c: Control, n: String, text: String) -> void:
+	var s := c.size
+	var mid := s / 2.0
+	var r := minf(s.x, s.y) / 2.0
+	if PAD_FACE.has(n):
+		c.draw_circle(mid, r, Color(0.08, 0.08, 0.1, 0.92))
+		var col: Color = PAD_FACE[n]
+		var k := r * 0.5
+		var w := maxf(1.5, r * 0.18)
+		match n:
+			"button1":  # the cross
+				c.draw_line(mid + Vector2(-k, -k), mid + Vector2(k, k), col, w, true)
+				c.draw_line(mid + Vector2(-k, k), mid + Vector2(k, -k), col, w, true)
+			"button2":  # the circle
+				c.draw_arc(mid, k, 0.0, TAU, 32, col, w, true)
+			"button3":  # the square
+				c.draw_rect(Rect2(mid - Vector2(k, k) * 0.85, Vector2(k, k) * 1.7), col, false, w)
+			"button4":  # the triangle
+				c.draw_polyline(PackedVector2Array([mid + Vector2(0, -k), mid + Vector2(k, k * 0.75),
+						mid + Vector2(-k, k * 0.75), mid + Vector2(0, -k)]), col, w, true)
+		return
+	var plate := StyleBoxFlat.new()
+	plate.bg_color = Color(0.08, 0.08, 0.1, 0.92)
+	plate.border_color = Color(0.7, 0.7, 0.75)
+	plate.set_border_width_all(1)
+	plate.set_corner_radius_all(int(r * 0.6))
+	c.draw_style_box(plate, Rect2(Vector2.ZERO, s))
+	var font := ThemeDB.fallback_font
+	var fs := int(s.y * 0.55)
+	var tw := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+	c.draw_string(font, Vector2((s.x - tw) / 2.0, s.y / 2.0 + fs * 0.36), text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color.WHITE)
+
+
 ## The key shown on a slot (its bound key).
 func set_key(i: int, text: String) -> void:
 	slots[i]["key"].text = text

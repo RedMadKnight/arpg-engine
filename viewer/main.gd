@@ -1367,7 +1367,8 @@ func _show_native_world(name: String) -> void:
 			area_boxes.append([b, String(las[0]) if not las.is_empty() else "", String(s.get("scene", "")),
 					String(s.get("music", "")), String(s.get("ambient", "")),  # its own music and ambience
 					s.get("level_area_slots", []),  # its four level areas by slot ("" unset)
-					s.get("dist_nodes", PackedInt32Array())])  # its spawnable nodes by slot (braki2 130)
+					s.get("dist_nodes", PackedInt32Array()),  # its spawnable nodes by slot (braki2 130)
+					float(s.get("xp_density", 1.0))])  # its XP density multiplier (braki2 131)
 	var placed := 0
 	var no_mesh := 0
 	var others := 0
@@ -10291,7 +10292,7 @@ func _find_waypoints(g: Object, world: String, scenes: Array, marks: Array) -> v
 ## The level area and scene the hero stands in: the placed scene whose bounds hold it (the first, when
 ## bounds overlap). A change is said to the story (objectives 4 and 5) and the scripts (Player Entered
 ## Level Area), a few times a second.
-var area_boxes: Array = []  # [AABB, level area path, scene path, music, ambience, level areas by slot, nodes by slot] of the world shown
+var area_boxes: Array = []  # [AABB, level area path, scene path, music, ambience, level areas by slot, nodes by slot, XP density] of the world shown
 var spawn_circles: Array = []  # Vector3(x, y, radius): the world's no-spawn circles (_populate; braki2 129)
 var hero_area := ""
 var hero_scene := ""
@@ -10668,6 +10669,7 @@ const PACK_HUDDLE := 3.0         # game units: champions, and minions with no sp
 const GROUP_TYPE_NORMAL := 0     # a spawn group's type: normal; champion 1, rare 2, unique 3 the special ones
 const GROUP_TYPES_SPECIAL := [1, 2, 3]
 const EXACT_SURE := 0.999999     # an exact group's chance from which it is not rolled
+const XP_PACKS_MOST := 500       # XP density placements (and rift elite packs) per level area, at most (ours)
 const GIZMO_LOCATION_LAST := 101
 
 
@@ -11065,8 +11067,7 @@ func _make_elite(piece: Node3D, rank: String, rolled: Array, name := "") -> void
 ## spawn only so); a unique once a world. The squares counted are the spawnable ones (walk bit, no
 ## NoSpawn bit, outside the no-spawn circles), each in its own level area (_spawn_scenes; braki2 129).
 ## Ours: only the monster teams' groups; only the ground the hero can reach (the largest walkable
-## area) counted; the distribution by experience
-## density counted as by density; where a pack's members stand; the seed (the hero, the world and its
+## area) counted; where a pack's members stand; the seed (the hero, the world and its
 ## layout: the same packs each time it is built).
 func _populate() -> void:
 	if population_due.is_empty() or walker == null or walk_map == null or menus.call("is_loading"):
@@ -11228,8 +11229,8 @@ func _populate() -> void:
 		var pop: Dictionary = area["population"]
 		var ground := mini((scene["squares"] as Array).size(), SCENE_SQUARES_MOST) * share
 		for gr: Dictionary in area["groups"]:
-			if int(gr["distribution"]) == LevelAreas.DISTRIBUTION_EXACT or float(gr["density"]) <= 0.0:
-				continue
+			if int(gr["distribution"]) != LevelAreas.DISTRIBUTION_DENSITY or float(gr["density"]) <= 0.0:
+				continue  # (exact and XP density groups are placed once a world, below)
 			if float(gr["chance"]) < 1.0 and rng.randf() >= float(gr["chance"]):
 				continue
 			var density := minf(float(gr["density"]) * (_farming(pop, "farming_density") if farming else 1.0), DENSITY_MOST)
@@ -11293,6 +11294,79 @@ func _populate() -> void:
 				count = maxi(int(more) + (1 if rng.randf() < more - floorf(more) else 0), 1)
 			for k in count:
 				place_exact.call(mine, gr, pop, int(gr["type"]) in GROUP_TYPES_SPECIAL)
+	# the XP density budget, once per level area (braki2 131): its walkable tiles are the sum over its
+	# scenes of their spawnable nodes (ours: their walk squares when the file gives none) times their XP
+	# density multiplier. In a rift level whose table names an elite population, first
+	# floor(global elite density x the level's elite density multiplier / 1000 x tiles) elite packs: each
+	# a population of it at random, its XP density group by weight (exact count field), placed once
+	# (its chance rolled; one per scene first when special). Then the level area's own XP density
+	# groups, by the same weight, while the budget (tiles x a random X between the globals' XP density
+	# min and max / 1000, x the rift's density multiplier) lasts, each placed as an exact group (never
+	# special) and taking its least experience (_group_min_xp, at least 0.01) off it. Ours: a placement
+	# that finds no room is dropped (the game lays the level again); at most XP_PACKS_MOST groups.
+	var by_xp_weight := func(list: Array) -> Dictionary:  # a group by its exact count field (> 0)
+		var total := 0
+		for gr: Dictionary in list:
+			total += int(gr["exact"])
+		if total <= 0:
+			return {}
+		var r := rng.randi_range(0, total - 1)
+		var run := 0
+		for gr: Dictionary in list:
+			run += int(gr["exact"])
+			if run >= r:  # (reached: the first one has one unit more, as the game's)
+				return gr
+		return list[-1]
+	var xp_density := func(gr: Dictionary) -> bool:
+		return int(gr["distribution"]) == LevelAreas.DISTRIBUTION_XP_DENSITY and int(gr["exact"]) > 0
+	var table: Dictionary = rift.get("table", {}) if in_rift else {}
+	for area_name: String in by_area:
+		var mine: Array = []
+		var tiles := 0.0
+		for i in scenes.size():
+			var sc: Dictionary = scenes[i]
+			if String(sc["area"]) != area_name:
+				continue
+			mine.append(i)
+			var n := int(sc.get("nodes", -1))
+			tiles += (float(n) if n >= 0 else (sc["squares"] as Array).size() * share) * float(sc.get("xp", 1.0))
+		if mine.is_empty():
+			continue
+		var walkable_tiles := roundi(tiles)
+		var elite_area := int(table.get("elite_area", -1))
+		if elite_area > 0:
+			var elite_name := String(g.call("sno_name", LevelAreas.GROUP_AREA, elite_area))
+			var elite_pops: Array = _level_area(g, elite_name).get("populations", []) if not elite_name.is_empty() else []
+			var n := floori(global_value("global_elite_density", 0.0) * float(table.get("elite_density", 0.0)) / 1000.0
+					* walkable_tiles)
+			for k in (mini(n, XP_PACKS_MOST) if not elite_pops.is_empty() else 0):
+				var epop: Dictionary = elite_pops[rng.randi_range(0, elite_pops.size() - 1)]
+				var egroups: Array = (epop.get("groups", []) as Array).filter(func(gr: Dictionary) -> bool:
+						return xp_density.call(gr) and int(gr["team"]) in LevelAreas.TEAM_MONSTERS \
+								and _spawn_condition_met(g, int(gr["condition"])))
+				var egr: Dictionary = by_xp_weight.call(egroups)
+				if egr.is_empty():
+					continue
+				if float(egr["chance"]) < EXACT_SURE and rng.randf() >= float(egr["chance"]):
+					continue
+				place_exact.call(mine, egr, epop, int(egr["type"]) in GROUP_TYPES_SPECIAL)
+		var pop: Dictionary = by_area[area_name]["population"]
+		var own: Array = (by_area[area_name]["groups"] as Array).filter(func(gr: Dictionary) -> bool: return xp_density.call(gr))
+		if own.is_empty():
+			continue
+		var low := global_value("monster_xp_density_min", 0.0)
+		var x := low + rng.randf() * maxf(global_value("monster_xp_density_max", 0.0) - low, 0.0)
+		var budget := walkable_tiles * x / 1000.0 * (dense if in_rift else 1.0)
+		var guard := 0
+		while budget > 0.000001 and guard < XP_PACKS_MOST:
+			guard += 1
+			var gr: Dictionary = by_xp_weight.call(own)
+			if gr.is_empty():
+				break
+			if float(gr["chance"]) >= EXACT_SURE or rng.randf() < float(gr["chance"]):
+				for k in maxi(int(gr["exact"]), 0):
+					place_exact.call(mine, gr, pop, false)
+			budget -= maxf(_group_min_xp(g, gr), 0.01)
 	_place_shrines_unless_gizmos(rng, squares)
 	if OS.has_environment("PROBE_POPULATION"):
 		print("POPULATION squares=%d scenes=%d areas=%d packs=%d" % [squares.size(), scenes.size(), by_area.size(), packs[0]])
@@ -11354,6 +11428,50 @@ func _monster_spawns(g: Object, actor: String) -> Dictionary:
 	return monster_spawn_cache[actor]
 
 
+## A spawn group's least experience (braki2 131): its exact count times the sum over its items of a
+## normal, unique or boss item's fewest times its monster's Experience modifier; a champion item's
+## smallest positive sum over its monster file's champion groups of each member's count times its
+## Experience modifier; a rare item's own modifier plus the smallest positive sum over its minion
+## groups of each item's fewest times its modifier. Ours: an encounter item counted by its first actor.
+var group_xp_cache := {}
+func _group_min_xp(g: Object, gr: Dictionary) -> float:
+	if group_xp_cache.has(gr):
+		return group_xp_cache[gr]
+	var xp := func(actor: String) -> float:
+		if actor.is_empty() or not _read_monster_spec(actor):
+			return 0.0
+		return float(monster_specs[actor][6])
+	var sum := 0.0
+	for it: Dictionary in gr["items"]:
+		var actor := ""
+		if int(it["group"]) == LevelAreas.GROUP_ACTOR:
+			var name := String(g.call("sno_name", LevelAreas.GROUP_ACTOR, int(it["handle"])))
+			actor = "Actor\\" + name + ".acr" if not name.is_empty() else ""
+		elif int(it["group"]) == LevelAreas.GROUP_ENCOUNTER:
+			var options := _encounter_options(g, int(it["handle"]))
+			actor = String(options[0][0]) if not options.is_empty() else ""
+		if actor.is_empty():
+			continue
+		var rarity := int(it["rarity"])
+		if rarity in [LevelAreas.RARITY_NORMAL, LevelAreas.RARITY_UNIQUE, LevelAreas.RARITY_BOSS]:
+			sum += maxi(int(it["min"]), 0) * float(xp.call(actor))
+		elif rarity in [LevelAreas.RARITY_CHAMPION, LevelAreas.RARITY_RARE]:
+			var spawns := _monster_spawns(g, actor)
+			var least := 0.0
+			for cg: Dictionary in spawns.get("champion_groups" if rarity == LevelAreas.RARITY_CHAMPION else "minion_groups", []):
+				var part := 0.0
+				for e: Dictionary in cg["items"]:
+					var who := String(e["actor"]) if not String(e["actor"]).is_empty() else actor
+					var n := int(e["count"]) if rarity == LevelAreas.RARITY_CHAMPION else int(e["min"])
+					part += maxi(n, 0) * float(xp.call(who))
+				if part > 0.0 and (least <= 0.0 or part < least):
+					least = part
+			sum += least + (float(xp.call(actor)) if rarity == LevelAreas.RARITY_RARE else 0.0)
+	var out := maxi(int(gr["exact"]), 0) * sum
+	group_xp_cache[gr] = out
+	return out
+
+
 ## A population's or a spawn item's farming multiplier (`key`); 1 when the data gives none (ours).
 static func _farming(d: Dictionary, key: String) -> float:
 	var v := float(d.get(key, 1.0))
@@ -11366,7 +11484,8 @@ static func _farming(d: Dictionary, key: String) -> float:
 ## the scene's four; a slot with no level area gives none; ours: a scene without the slot list, its
 ## first level area) or `only`'s, when given. [{"area", "box", "squares", "scene", "slot",
 ## "spawnable" (every square of `squares`, the spawn-area test's), "nodes" (the scene's spawnable node
-## count for that slot, its file's; -1 unknown)}], a scene once per level area; one
+## count for that slot, its file's; -1 unknown), "xp" (its XP density multiplier)}], a scene once per
+## level area; one
 ## scene of all the squares, of `fallback`'s area, when no scene has bounds.
 func _spawn_scenes(squares: Array, fallback: String, only := "") -> Array:
 	var walkable := {}
@@ -11378,6 +11497,7 @@ func _spawn_scenes(squares: Array, fallback: String, only := "") -> Array:
 		var b: AABB = e[0]
 		var slots: Array = e[5] if e.size() > 5 else []
 		var nodes: PackedInt32Array = e[6] if e.size() > 6 else PackedInt32Array()
+		var xp_scale: float = e[7] if e.size() > 7 else 1.0
 		var lo := walk_map.cell_of(b.position)
 		var hi := walk_map.cell_of(b.end)
 		var mine := {}  # slot -> its squares
@@ -11405,10 +11525,10 @@ func _spawn_scenes(squares: Array, fallback: String, only := "") -> Array:
 			if area.is_empty():
 				continue
 			out.append({"area": area, "box": b, "squares": mine[slot], "scene": String(e[2]), "slot": slot,
-					"spawnable": walkable, "nodes": nodes[slot] if slot < nodes.size() else -1})
+					"spawnable": walkable, "nodes": nodes[slot] if slot < nodes.size() else -1, "xp": xp_scale})
 	if out.is_empty():
 		out.append({"area": only if not only.is_empty() else fallback, "box": AABB(), "squares": squares,
-				"scene": "", "slot": 0, "spawnable": walkable, "nodes": -1})
+				"scene": "", "slot": 0, "spawnable": walkable, "nodes": -1, "xp": 1.0})
 	return out
 
 

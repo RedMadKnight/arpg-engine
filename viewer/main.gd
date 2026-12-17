@@ -8267,6 +8267,7 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 				w["forced"] = true  # hit: the hero stays on its list (_hunts)
 			if w["piece"] == piece and not w.get("hunting", false):
 				w["hunting"] = true
+				_wake_stand(_native_game(), w["piece"])
 				w["hunt_since"] = _now()
 		_warn_others(piece)
 
@@ -9658,6 +9659,7 @@ func _flinch(g: Object, piece: Node3D) -> bool:
 ## is held that long, so the cross-fade is seen whole. Its length, or -1 when it has none.
 ## `falling`: a pose reached as a thing falls (gathering speed), not evenly.
 func _act_once(g: Object, piece: Node3D, tag: int, hold: bool, blend := 0.05, turn := true, falling := false) -> float:
+	_wake_stand(g, piece)
 	var ani := _act_animation(g, piece, tag)
 	var anim := _bound_animation(g, piece, piece.get_meta("app"), ani) if not ani.is_empty() else null
 	if anim == null or anim.length < 0.0:
@@ -15145,6 +15147,7 @@ func _pet_walk(w: Dictionary, piece: Node3D, delta: float, to: Vector3) -> void:
 		else:
 			path = PackedVector3Array([to])
 		w["path"] = path
+		_wake_stand(_native_game(), w["piece"])  # a sleeper that walks is up for good
 		if player.current_animation != &"walk":
 			player.play(&"walk", BLEND_TIME)
 	_advance(w, piece, player, maxf(_move_speed(player, WANDER_SPEED), WALK_SPEED) * float(w["scale"]) * delta)
@@ -18333,6 +18336,7 @@ func _step_fighter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta:
 			else:
 				path = PackedVector3Array([best.position])
 			w["path"] = path
+			_wake_stand(_native_game(), w["piece"])  # a sleeper that walks is up for good
 			if player.current_animation != &"walk":
 				player.play(&"walk", BLEND_TIME)
 		_advance(w, piece, player, maxf(_move_speed(player, WANDER_SPEED), WALK_SPEED * 0.8) * float(w["scale"]) * delta)
@@ -18446,6 +18450,7 @@ func _step_follower(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta
 		else:
 			path = PackedVector3Array([target])
 		w["path"] = path
+		_wake_stand(_native_game(), w["piece"])  # a sleeper that walks is up for good
 		if player.current_animation != &"walk":
 			player.play(&"walk", BLEND_TIME)
 	var speed := _move_speed(player, WANDER_SPEED) * float(w["scale"])
@@ -18711,6 +18716,7 @@ func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: f
 				if path.size() > 1:
 					path.remove_at(0)
 					w["path"] = path
+					_wake_stand(_native_game(), w["piece"])  # a sleeper that walks is up for good
 					player.play(&"walk", BLEND_TIME)
 			if not (w["path"] as PackedVector3Array).is_empty():
 				_advance(w, piece, player, _move_speed(player, WANDER_SPEED) * float(w["scale"]) * delta)
@@ -19566,6 +19572,7 @@ func _hunts(w: Dictionary, piece: Node3D) -> bool:
 		w["warned_at"] = now  # (its brain's condition 8)
 		if not w.get("hunting", false):
 			w["hunting"] = true
+			_wake_stand(_native_game(), w["piece"])
 			w["hunt_since"] = now
 	if w.get("hunting", false) and not w.has("aware_seen"):  # put on its list by a hit, a warning, a script
 		w["aware_seen"] = now
@@ -20969,6 +20976,7 @@ func _critter_wander(w: Dictionary, piece: Node3D, player: AnimationPlayer, kind
 			path.remove_at(0)
 			w["path"] = path
 			w["wander_left"] = float(kind[8])
+			_wake_stand(_native_game(), piece)  # a sleeper that walks is up for good
 			player.play(&"walk", BLEND_TIME)
 			return
 
@@ -23136,10 +23144,38 @@ func set_idle_animation(piece: Node3D, tag: int) -> bool:
 	var g := _native_game()
 	var ani := _act_animation(g, piece, tag) if g != null else ""
 	var anim := _bound_animation(g, piece, piece.get_meta("app", ""), ani) if not ani.is_empty() else null
-	var player := _actor_player(piece)
 	if anim == null and tag == TAG_NEUTRAL and piece.has_meta("first_idle"):
 		anim = piece.get_meta("first_idle")  # no Neutral of its own (Cain): back to how it stood
-	if anim == null:
+	return _stand_in(piece, anim)
+
+
+## A creature whose standing is its Job only (the town's sleeping zombies, Zombie_A: a sleep on the
+## ground) wakes for good once it hunts or acts: between its blows and steps it no longer lies down
+## again (it looked dead, then rose and struck). It stands in its set's idle, the animation whose name
+## says "idle" and is no transition ("_to_"); ours: the data binds Zombie_A's idle_01 to Knockdown
+## Cycle, no standing tag. Kept as it was when the set has none.
+const TAG_JOB := 0x11160
+func _wake_stand(g: Object, piece: Node3D) -> void:
+	if g == null or not is_instance_valid(piece) or piece.get_meta("woke_stand", false) \
+			or not piece.get_meta("creature", false) or not piece.has_meta("actor"):
+		return
+	piece.set_meta("woke_stand", true)
+	var info: Dictionary = g.call("actor_info", String(piece.get_meta("actor")))
+	var stands := _tagged_animation(info, STANDING_TAGS)
+	if stands.is_empty() or stands != _tagged_animation(info, [TAG_JOB]):
+		return
+	for a: Dictionary in info.get("animations", []):
+		var name := String(a["name"]).get_file().to_lower()
+		if name.contains("idle") and not name.contains("_to_") and String(a["name"]) != stands:
+			_stand_in(piece, _bound_animation(g, piece, piece.get_meta("app", ""), String(a["name"])))
+			return
+
+
+## The piece stands playing `anim`, looped; its walk stays. Its own library: the shared one is every
+## copy's. False without one.
+func _stand_in(piece: Node3D, anim: Animation) -> bool:
+	var player := _actor_player(piece)
+	if anim == null or player == null:
 		return false
 	if not piece.has_meta("first_idle") and player.has_animation(&"idle"):
 		piece.set_meta("first_idle", player.get_animation(&"idle"))
@@ -23165,6 +23201,7 @@ func set_foe_hunting(piece: Node3D) -> void:
 	for w: Dictionary in wanderers:
 		if w["piece"] == piece:
 			w["hunting"] = true
+			_wake_stand(_native_game(), w["piece"])
 			w["forced"] = true
 			w["seen_at"] = _now()
 

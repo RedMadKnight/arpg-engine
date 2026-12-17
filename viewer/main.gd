@@ -310,6 +310,9 @@ func _ready() -> void:
 	quests = QuestsLib.new()
 	scripting = ScriptingLib.new()
 	add_child(scripting)
+	power_scripts = PowerScriptsLib.new()
+	add_child(power_scripts)
+	power_scripts.call("setup", self)
 	script_view = ScriptViewLib.new()
 	add_child(script_view)
 	script_view.call("setup", self)
@@ -1293,6 +1296,8 @@ func _show_native_world(name: String) -> void:
 	_clear_model()
 	shown_world = name
 	script_entries = []
+	if power_scripts != null:
+		power_scripts.call("world_changed")
 	population_due = {}
 	var due_areas := {}  # its level areas' populations, once the hero stands in it
 	if w.has("dungeon"):  # a generated level: the level areas of its placed pieces
@@ -2561,6 +2566,8 @@ const AudioLib := preload("res://viewer/audio.gd")
 const TalkLib := preload("res://viewer/talk.gd")
 const QuestsLib := preload("res://viewer/quests.gd")
 const ScriptingLib := preload("res://viewer/scripting.gd")
+const PowerScriptsLib := preload("res://viewer/power_scripts.gd")
+var power_scripts: Node = null      # the powers' own scripts (power_scripts.gd)
 const ScriptViewLib := preload("res://viewer/script_view.gd")
 const EffectGroupsLib := preload("res://viewer/effect_groups.gd")
 const ShakesLib := preload("res://viewer/shakes.gd")
@@ -3844,6 +3851,9 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 	skill_cooldown[power] = cooldown
 	skill_ready[power] = now + cooldown
 	_skill_buff(g, power)  # its Generic Buff on the hero, when it has one
+	if power_scripts != null:
+		power_scripts.call("attacking", power, target)  # the script buffs' OnAttackEffect
+		power_scripts.call("spent", power, cost)  # and their OnCostEffect
 	if target != null:
 		_face_toward(target.position)
 	else:
@@ -3890,7 +3900,33 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 	if is_nan(point.x):
 		var ahead := walker.rotation.z
 		point = walker.position + Vector3(cos(ahead), sin(ahead), 0.0) * maxf(radius, HIT_REACH)
+	# a power that runs from its script (power_scripts.gd): OnStart now, its contact at the contact
+	# keyframe, OnEnd when its animation is done; the others land as the engine guesses (_skill_lands)
+	var run: Dictionary = power_scripts.call("cast", power, target, point if is_nan(aim.x) else aim) \
+			if power_scripts != null else {}
+	if not run.is_empty():
+		get_tree().create_timer(contact).timeout.connect(_script_lands.bind(power, name, run, stage))
+		get_tree().create_timer(maxf(walker_player.current_animation_length / pace, contact)).timeout.connect(
+				func() -> void: power_scripts.call("finish", run))
+		return
 	get_tree().create_timer(contact).timeout.connect(_skill_lands.bind(power, name, aim, reach, stage, point, target))
+
+
+## A scripted power's contact (power_scripts.gd contact): its OnContact handler deals the blows; the
+## resource a blow of it gains (SkillsLib.gain) once it reached something, as _skill_lands gives it.
+func _script_lands(power: String, name: String, run: Dictionary, stage: int) -> void:
+	var g := _native_game()
+	_new_blow(power)
+	blow_skill = power
+	blow_spends = g != null and SkillsLib.value(g, power, SkillsLib.TAG_COST, 1, []) > 0.0
+	blow_primary = _is_primary(power)
+	var hit := int(power_scripts.call("contact", run, maxi(stage, 0)))
+	var gain := SkillsLib.gain(g, power) if g != null and hit > 0 else 0.0
+	resource = minf(_resource_top(), resource + gain)
+	if hit > 0 and current_hero.is_empty():
+		_status("%s reaches %d %s (script)" % [name, hit, "creature" if hit == 1 else "creatures"])
+	else:
+		_status(name)
 
 
 ## A skill's resource cost as the game pays it: its Resource Cost (a channelled one's Continual
@@ -3995,35 +4031,45 @@ func _control(g: Object, power: String, struck: Array, stage := -1) -> void:
 		var list := "StringList" + char(92) + "Powers.stl|enUS"
 		var texts: Dictionary = g.call("string_list", list) if g.call("has", list) else {}
 		skill_controls[power] = SkillsLib.controls(g, power, texts) if not texts.is_empty() else []
-	var now := _now()
 	for c: Dictionary in skill_controls[power]:
 		if int(c["stage"]) >= 0 and int(c["stage"]) != stage:
 			continue
 		for piece: Node3D in struck:
 			if not is_instance_valid(piece) or piece.get_meta("dead", false) or randf() >= float(c["chance"]):
 				continue
-			var until := now + float(c["seconds"])
-			match String(c["kind"]):
-				"stun":
-					piece.set_meta("stunned_until", maxf(until, float(piece.get_meta("stunned_until", -INF))))
-				"immobilize":
-					piece.set_meta("rooted_until", maxf(until, float(piece.get_meta("rooted_until", -INF))))
-				"fear":
-					piece.set_meta("feared_until", maxf(until, float(piece.get_meta("feared_until", -INF))))
-				"slow":
-					piece.set_meta("chill", clampf(maxf(float(c["amount"]), float(piece.get_meta("chill", 0.0))), 0.0, 0.95))
-					piece.set_meta("chill_until", maxf(until, float(piece.get_meta("chill_until", 0.0))))
-				"knockback":
-					var far := _knockback(piece, KNOCKBACK)
-					if far <= 0.0:
-						continue  # resisted
-					var away := piece.position - walker.position
-					away.z = 0.0
-					var to := piece.position + (away.normalized() if away.length() > 0.01 else Vector3.RIGHT) * far
-					if walk_map != null:
-						to = walk_map.centre_of(walk_map.nearest_walkable(to, 4))
-						to.z = piece.position.z if is_nan(to.z) else to.z
-					create_tween().tween_property(piece, "position", to, KNOCKBACK_TIME)
+			control_foe(piece, String(c["kind"]), float(c["seconds"]), float(c["amount"]))
+
+
+## One control on a foe for `seconds` (a skill's, a power script's payload or buff): stun (a freeze, a
+## blinding), immobilize, fear, slow (a chill: `amount` the share it slows), knockback (pushed
+## KNOCKBACK units from the hero, or `amount` when a script gives its magnitude).
+func control_foe(piece: Node3D, kind: String, seconds: float, amount := 0.0) -> void:
+	if not is_instance_valid(piece) or piece.get_meta("dead", false):
+		return
+	var until := _now() + seconds
+	match kind:
+		"stun":
+			piece.set_meta("stunned_until", maxf(until, float(piece.get_meta("stunned_until", -INF))))
+		"immobilize":
+			piece.set_meta("rooted_until", maxf(until, float(piece.get_meta("rooted_until", -INF))))
+		"fear":
+			piece.set_meta("feared_until", maxf(until, float(piece.get_meta("feared_until", -INF))))
+		"slow":
+			piece.set_meta("chill", clampf(maxf(amount, float(piece.get_meta("chill", 0.0))), 0.0, 0.95))
+			piece.set_meta("chill_until", maxf(until, float(piece.get_meta("chill_until", 0.0))))
+		"knockback":
+			if walker == null:
+				return
+			var far := _knockback(piece, amount if amount > 0.0 else KNOCKBACK)
+			if far <= 0.0:
+				return  # resisted
+			var away := piece.position - walker.position
+			away.z = 0.0
+			var to := piece.position + (away.normalized() if away.length() > 0.01 else Vector3.RIGHT) * far
+			if walk_map != null:
+				to = walk_map.centre_of(walk_map.nearest_walkable(to, 4))
+				to.z = piece.position.z if is_nan(to.z) else to.z
+			create_tween().tween_property(piece, "position", to, KNOCKBACK_TIME)
 
 
 ## --- A skill's own buff on the hero (SkillsLib.generic_buff, stack_buff): a power that sets Generic
@@ -6443,6 +6489,8 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 		damage *= 1.0 + skills
 		# the elemental group: Damage_Dealt_Percent_Bonus for the blow's damage type (sets)
 		damage *= 1.0 + float(gear.get("damage_dealt_" + (kind if not kind.is_empty() else "physical"), 0.0))
+		if power_scripts != null:  # the script buffs' OnDoDamageEffect (a passive's bonus) may change it
+			damage = float(power_scripts.call("dealing", piece, damage, kind, crit, blow_skill))
 		_area_damage(piece, damage, kind)
 		_power_procs(piece, powers)
 	if kind == "cold":  # a cold blow chills: slower by the globals' magnitude, for their duration
@@ -6458,6 +6506,8 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 	piece.set_meta("hit_at", _now())  # (its brain's condition 9)
 	if blow and dealt > 0.0:
 		_on_hit_gains(dealt, gear)
+		if power_scripts != null:  # the script buffs' OnHitEffect (the hero's) and OnGetHitEffect (the foe's)
+			power_scripts.call("dealt", piece, dealt, kind, crit, blow_skill)
 	if blow and life <= 0.0 and before > 0.0 and float(gear.get("life_per_kill", 0)) > 0.0:
 		heal_hero(float(gear["life_per_kill"]))  # Hitpoints_On_Kill_Total (no reduction kept: 0)
 	if life <= 0.0 and by_hero and -life >= top:  # overkill: beyond its life by its whole life (ours)
@@ -6474,6 +6524,8 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 		piece.set_meta("death_blow", {"kind": kind, "crit": crit, "dot": kind == "bleed"})  # _death_pair
 		_die(g, piece)
 		_reward(g, piece)
+		if by_hero and power_scripts != null:  # the script buffs' OnDeathEffect and OnKillEffect
+			power_scripts.call("killed", piece)
 	else:
 		if _gets_hit(piece, dealt):
 			_flinch(g, piece)
@@ -11707,6 +11759,9 @@ func gear_stats() -> Dictionary:
 	var buffed := skill_buff_stats()
 	for k: String in buffed:
 		out[k] = _add_stat(out, k, float(buffed[k]))
+	var scripted: Dictionary = power_scripts.call("hero_stats") if power_scripts != null else {}
+	for k: String in scripted:  # the power scripts' buffs on the hero (power_scripts.gd)
+		out[k] = _add_stat(out, k, float(scripted[k]))
 	return out
 
 
@@ -16454,6 +16509,8 @@ func _hero_loses(amount: float, kind: String, by: Variant) -> void:
 	last_hurt_kind = kind
 	amount *= 1.0 - minf(float(power_totals().get("taken", 0.0)), 0.75)  # a power: all damage taken down
 	drain_life(float(_gem("incoming", [amount, kind, by], amount)), FLOAT_TAKEN)
+	if power_scripts != null:  # the script buffs' OnGetHitEffect
+		power_scripts.call("hero_hit", amount, by)
 
 
 ## The hero's thorns answering a monster's blow (dodged too): its share of the damage just taken plus
@@ -16853,6 +16910,8 @@ func _hero_dies() -> void:
 	hero_dead = true
 	glory_until = 0.0  # Nephalem Glory goes at death
 	skill_buffs.clear()  # the skills' buffs too (removed on death)
+	if power_scripts != null:
+		power_scripts.call("hero_died")  # the script buffs not kept after death
 	if quests != null:
 		quests.call("happened", "hero_died", "")  # a quest's failure condition (Player Died)
 	var share := _death_wear()

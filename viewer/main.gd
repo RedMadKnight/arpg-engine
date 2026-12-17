@@ -9166,7 +9166,7 @@ func _death_power(g: Object, piece: Node3D, tag: int) -> String:
 	if handle <= 0:
 		return ""
 	var name := String(g.call("sno_name", SNO_GROUP_POWER, handle))
-	var power := "Power\%s.pow" % name
+	var power := "Power\\%s.pow" % name
 	return power if not name.is_empty() and bool(g.call("has", power)) else ""
 
 
@@ -9263,11 +9263,11 @@ func _death_actor_powers(g: Object, piece: Node3D) -> void:
 	if not proxy_power.is_empty() and not proxy.is_empty():
 		var delay := float((info.get("tags", {}) as Dictionary).get(TAG_PROXY_DEATH_DELAY, 0.0))
 		get_tree().create_timer(maxf(delay, 0.01)).timeout.connect(
-				_proxy_on_death.bind(piece, "Actor\%s.acr" % proxy, proxy_power, piece.position, piece.rotation.z))
+				_proxy_on_death.bind(piece, "Actor\\%s.acr" % proxy, proxy_power, piece.position, piece.rotation.z))
 	var spawn := int(sno.get(TAG_SPAWN_ON_DEATH, -1))
 	var spawned := String(g.call("sno_name", SNO_GROUP_ACTOR, spawn)) if spawn > 0 else ""
 	if not spawned.is_empty():
-		var actor := "Actor\%s.acr" % spawned
+		var actor := "Actor\\%s.acr" % spawned
 		if bool(g.call("has", actor)):
 			if not String((g.call("actor_info", actor) as Dictionary).get("monster", "")).is_empty():
 				var made := spawn_monster(actor, piece.position, false)

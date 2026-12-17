@@ -2,7 +2,8 @@ extends Node
 ## The game's effect groups (.efg, D3Game.effect_group_info) played on an actor or at a place, for the
 ## scripts' ActorPlayEffectGroup and its kin: each item after its delay, by its attach kind, a particle
 ## system and a light (on the actor's hardpoint, when the actor has a body), a sound, an effect actor, a
-## camera shake, another effect group (an actor or particle item of group 14, played with this one and
+## camera shake, a pad vibration (attachment type 12: main.gd vibrate, braki2 197), another effect
+## group (an actor or particle item of group 14, played with this one and
 ## removed with it, at most NESTING deep) and a rope (group 32, ropes.gd) from the actor to the other one
 ## a script names (a rope effect group, an actor-to-actor one); an explosion (.xpl: a push for the
 ## bodies falling about, physics.gd) and a camera shake (.shk, shakes.gd) through main.jolt. When the
@@ -18,6 +19,7 @@ const ATTACH_LIGHT := 2
 const ATTACH_SOUND := 3
 const ATTACH_EXPLOSION := 6
 const ATTACH_SHAKE := 11
+const ATTACH_VIBRATION := 12
 const GROUP_EFFECT_GROUP := 14
 const GROUP_ROPE := 32
 const NESTING := 4
@@ -223,6 +225,8 @@ func _item(g: Object, handle: int, item: Dictionary, piece: Node3D, app: String,
 				if node != null:
 					playing[handle].append(node)
 					_free_later(node, ACTOR_LINGER)
+		ATTACH_VIBRATION:  # a Vibration SNO (group 68) for the pad
+			main.call("vibrate", int(item.get("handle", 0)), place, piece)
 		ATTACH_SHAKE, ATTACH_EXPLOSION:
 			if file.ends_with(".shk") or file.ends_with(".xpl"):
 				main.call("jolt", file, piece, at)

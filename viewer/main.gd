@@ -3748,6 +3748,10 @@ func _on_setting_changed(key: String, value: Variant) -> void:
 			float_options.clear()  # read again at the next number
 		"monster_health_bars", "player_health_bars", "player_names", "health_bar_numbers":
 			health_bar_options.clear()  # read again at the next frame
+		"vibration":  # the pad's rumble on or off (ours, braki2 197)
+			vibration_option = 1 if bool(value) else 0
+			if not bool(value):
+				vibrations.clear()
 		"low_fx":
 			if particles_box != null and is_instance_valid(particles_box):
 				particles_box.button_pressed = not bool(value)
@@ -18586,6 +18590,8 @@ func _on_joy_connection_changed(device: int, connected: bool) -> void:
 			_pad_release(name)
 		pad_held.clear()
 		pad_triggers = {"l2": false, "r2": false}
+		vibrations.clear()  # a new pad starts still
+		vibration_sent = 0.0
 
 
 ## Whether a screen (the menus, a side panel, the map, the lore, the fast equip) takes the pad.
@@ -18614,6 +18620,7 @@ func _pad_poll(delta: float) -> void:
 			_pad_button(t, down)
 	_pad_hold_step(delta)
 	_pad_menu_step()
+	_vibration_step()
 
 
 ## A logical button pressed or let go; true when it was used.
@@ -18914,6 +18921,148 @@ func _fast_equip_button(name: String) -> bool:
 			fast_equip_index = posmod(fast_equip_index + (1 if name == "down" else -1), fast_equip_items.size())
 			_fast_equip_show()
 	return true
+
+
+## --- Pad vibration (braki2 197). The Vibration SNOs (group 68, Vibrations\*.vib; VibrationDefinition,
+## Switch record offsets, read by vibration_read): dwFlags 0x0c (bit1: for every local player, not only
+## the effect's owner), tSystemDuration 0x10 and tOutroDuration 0x14 (ticks, 60 a second), wdMinRange
+## 0x18 and wdMaxRange 0x1c, flPriority 0x20, the intensity curve (its FloatNodes: the pair at 0x50,
+## 12 bytes each: value min, value max, time 0..1 of the duration) and the outro curve (the pair at
+## 0x80). An effect group's item of attachment type 12 starts one (effect_groups.gd, vibrate) when the
+## effect is on the hero or the vibration is for every player. Its strength each frame: the intensity
+## curve at the time (then the outro curve over the outro) times the distance factor from the effect's
+## place (1 within the min range, 0 beyond the max range, linear between); the running one of the
+## highest priority wins (no sum); a strength lasting VIBRATION_SAFETY (2 s) without a new start is
+## cleared. Below VIBRATION_LOW_LIFE (30 %) of life Console_LowHealth (priority 9) is started again
+## each time it ends (the game plays it in actor_lowHealth.efg; here from the life: ours). The pad
+## gets weak = the value, strong = half of it (the Switch's output halves it; the split between the two
+## motors: ours). The options' Gameplay page turns it off (ours: the game has no such option).
+## Ours: a node's value the mean of its min and max, the continuous flag (bit0, in no file) not looped.
+const VIBRATION_GROUP := 68
+const VIBRATION_SAFETY := 2.0
+const VIBRATION_LOW_LIFE := 0.3
+const VIBRATION_LOW_HEALTH := "Console_LowHealth"
+var vibration_infos := {}        # file -> vibration_read
+var vibrations: Array = []       # the running ones: {"info", "start" (_now), "factor"}
+var vibration_sent := 0.0        # the strength the pad was last given
+var vibration_started := 0.0     # the last start (_now)
+var vibration_low_next := 0.0    # the low-life one starts again then
+var vibration_option := -1       # the option (1 on, 0 off), -1 not read yet
+
+
+## A VibrationDefinition's fields, {} when the file is too short: flags, ticks, outro (ticks),
+## min_range, max_range, priority, curve and outro_curve ([[time, value], ...]).
+static func vibration_read(bytes: PackedByteArray) -> Dictionary:
+	const R := 0x10
+	if bytes.size() < R + 136:
+		return {}
+	var nodes := func(pair: int) -> Array:
+		var out := []
+		var at := R + bytes.decode_s32(R + pair)
+		var count := bytes.decode_s32(R + pair + 4) / 12
+		for i in maxi(count, 0):
+			var p := at + i * 12
+			if p < R or p + 12 > bytes.size():
+				break
+			out.append([bytes.decode_float(p + 8), (bytes.decode_float(p) + bytes.decode_float(p + 4)) / 2.0])
+		return out
+	return {"flags": bytes.decode_u32(R + 0x0c), "ticks": bytes.decode_s32(R + 0x10), "outro": bytes.decode_s32(R + 0x14),
+			"min_range": bytes.decode_float(R + 0x18), "max_range": bytes.decode_float(R + 0x1c),
+			"priority": bytes.decode_float(R + 0x20), "curve": nodes.call(0x50), "outro_curve": nodes.call(0x80)}
+
+
+## A curve's value at `f` (0..1): linear between its nodes ([time, value]), the end nodes' beyond them.
+static func vibration_value(curve: Array, f: float) -> float:
+	if curve.is_empty():
+		return 0.0
+	if f <= float(curve[0][0]):
+		return float(curve[0][1])
+	for i in range(1, curve.size()):
+		var a: Array = curve[i - 1]
+		var b: Array = curve[i]
+		if f <= float(b[0]):
+			var span := float(b[0]) - float(a[0])
+			return float(b[1]) if span <= 0.0 else lerpf(float(a[1]), float(b[1]), (f - float(a[0])) / span)
+	return float(curve[curve.size() - 1][1])
+
+
+## The distance factor: 1 within `near`, 0 beyond `far`, linear between.
+static func vibration_falloff(distance: float, near: float, far: float) -> float:
+	if distance <= near:
+		return 1.0
+	if distance >= far or far <= near:
+		return 0.0
+	return 1.0 - (distance - near) / (far - near)
+
+
+## An effect group's vibration item (attachment type 12): the Vibration SNO `handle`, at `at` (game
+## space), on `piece` (the hero's own when it is the walker).
+func vibrate(handle: int, at: Vector3, piece: Node3D = null) -> void:
+	var g := _native_game()
+	if g == null or walker == null:
+		return
+	var name := String(g.call("sno_name", VIBRATION_GROUP, handle))
+	if not name.is_empty():
+		_vibrate_named(name, at, piece == walker)
+
+
+func _vibrate_named(name: String, at: Vector3, own: bool) -> void:
+	if vibration_option < 0:
+		vibration_option = 1 if bool(_setting("vibration", true)) else 0
+	var g := _native_game()
+	if pad_device < 0 or vibration_option == 0 or g == null or walker == null:
+		return
+	var file := "Vibrations" + char(92) + name + ".vib"
+	if not vibration_infos.has(file):
+		vibration_infos[file] = vibration_read(g.call("file_bytes", file)) if bool(g.call("has", file)) else {}
+	var info: Dictionary = vibration_infos[file]
+	if info.is_empty() or int(info["ticks"]) <= 0 or (not own and not (int(info["flags"]) & 2)):
+		return
+	var factor := vibration_falloff(_flat_distance(walker.position, at), float(info["min_range"]), float(info["max_range"]))
+	if factor <= 0.0:
+		return
+	vibrations.append({"info": info, "start": _now(), "factor": factor})
+	vibration_started = _now()
+
+
+## Each frame: the low-life pulse, the strongest-priority vibration's value sent to the pad.
+func _vibration_step() -> void:
+	var now := _now()
+	if walker != null and not hero_dead and not current_hero.is_empty() and life_max > 0.0 \
+			and life / life_max < VIBRATION_LOW_LIFE and now >= vibration_low_next:
+		_vibrate_named(VIBRATION_LOW_HEALTH, walker.position, true)
+		var low: Dictionary = vibration_infos.get("Vibrations" + char(92) + VIBRATION_LOW_HEALTH + ".vib", {})
+		vibration_low_next = now + (float(int(low.get("ticks", 60)) + int(low.get("outro", 0))) / 60.0)
+	var best := -INF
+	var value := 0.0
+	var keep := []
+	for v: Dictionary in vibrations:
+		var info: Dictionary = v["info"]
+		var t := now - float(v["start"])
+		var length := float(info["ticks"]) / 60.0
+		var outro := float(info["outro"]) / 60.0
+		if t > length + outro:
+			continue
+		keep.append(v)
+		var at := vibration_value(info["curve"], t / length) if t <= length \
+				else vibration_value(info["outro_curve"], (t - length) / maxf(outro, 0.001))
+		at *= float(v["factor"])
+		var priority := float(info["priority"])
+		if priority > best or (priority == best and at > value):
+			best = priority
+			value = at
+	vibrations = keep
+	if value > 0.0 and now - vibration_started > VIBRATION_SAFETY:
+		value = 0.0
+		vibrations.clear()
+	value = clampf(value, 0.0, 1.0)
+	if absf(value - vibration_sent) < 0.01 and not (value == 0.0 and vibration_sent > 0.0):
+		return
+	vibration_sent = value
+	if value <= 0.0:
+		Input.stop_joy_vibration(pad_device)
+	else:
+		Input.start_joy_vibration(pad_device, value, value * 0.5, 0.0)
 
 
 ## --- Screens by pad (braki2 194). Whatever screen is open (the menus, the side panels, the map, the

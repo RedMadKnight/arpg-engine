@@ -341,6 +341,30 @@ func _pad_checks() -> void:
 			and is_equal_approx(M.pad_turn_step(-PI, 0.1, 225.0, 900.0, 90.0), -deg_to_rad(90.0))
 			and is_equal_approx(M.pad_turn_step(0.01, 0.1, 225.0, 900.0, 90.0), 0.01),
 			"pad stick: the turn at 225 degrees a second, 900 beyond a 90-degree turn")
+	var vib := PackedByteArray()
+	vib.resize(0x10 + 160 + 24)
+	vib.encode_u32(0, 0xDEADBEEF)
+	vib.encode_u32(0x10 + 0x0c, 2)
+	vib.encode_s32(0x10 + 0x10, 7)
+	vib.encode_float(0x10 + 0x18, 20.0)
+	vib.encode_float(0x10 + 0x1c, 40.0)
+	vib.encode_float(0x10 + 0x20, 1.0)
+	vib.encode_s32(0x10 + 0x50, 160)  # the intensity curve's two nodes at record 160
+	vib.encode_s32(0x10 + 0x54, 24)
+	vib.encode_float(0x10 + 160, 1.0)
+	vib.encode_float(0x10 + 164, 1.0)
+	vib.encode_float(0x10 + 168, 0.0)
+	vib.encode_float(0x10 + 172, 0.2)
+	vib.encode_float(0x10 + 176, 0.4)
+	vib.encode_float(0x10 + 180, 1.0)
+	var vr: Dictionary = M.vibration_read(vib)
+	check(int(vr.get("flags", 0)) == 2 and int(vr.get("ticks", 0)) == 7 and float(vr.get("max_range", 0.0)) == 40.0
+			and (vr.get("curve", []) as Array).size() == 2 and is_equal_approx(float(vr["curve"][1][1]), 0.3)
+			and (vr.get("outro_curve", []) as Array).is_empty(), "vibration: a VibrationDefinition's fields and its curve's nodes")
+	check(is_equal_approx(M.vibration_value([[0.0, 1.0], [1.0, 0.0]], 0.25), 0.75) and M.vibration_value([], 0.5) == 0.0
+			and is_equal_approx(M.vibration_value([[0.5, 0.4]], 0.9), 0.4), "vibration: the curve linear between its nodes")
+	check(M.vibration_falloff(10.0, 20.0, 40.0) == 1.0 and is_equal_approx(M.vibration_falloff(30.0, 20.0, 40.0), 0.5)
+			and M.vibration_falloff(50.0, 20.0, 40.0) == 0.0, "vibration: full within the min range, none beyond the max")
 
 
 func _smooth_path_checks() -> void:

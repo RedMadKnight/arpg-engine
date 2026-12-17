@@ -457,6 +457,8 @@ func _build_options() -> void:
 						"Do not play the films at act changes or the acts' interstitials."))
 				box.add_child(_check("Show Clock", "show_clock", false, "Show the time at the top right.", func(on: bool) -> void:
 					clock.visible = on))
+				# the pad's rumble (main.gd vibrate, braki2 197; ours: the console game has no such option)
+				box.add_child(_check("Vibration", "vibration", true, "Let the gamepad vibrate."))
 			"Key Bindings":
 				_keys_tab(box)
 	building_page = ""

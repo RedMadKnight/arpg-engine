@@ -11495,30 +11495,35 @@ func _while_loading(work: Callable, done: float) -> Variant:
 var save_points: Array[Dictionary] = []  # {"position", "number" (tag 0x80a80), "quest_range", "detect" (_detector)}
 
 
-## A gizmo's proximity detector (braki2 145; waypoints, save points): its shape, Proximity Detector
-## Type (marker 0x81005, actor 0x1014c: 0 a sphere, 1 a box; ours: none or another as a sphere); a
-## sphere's Proximity Detector Radius (marker 0x81000, actor 0x10119, the actor tag's default 15); a
-## box's OBB X / Y / Z (actor 0x1011a, 0x1011b, 0x1011c, default 10; ours: half sizes) round the placed
-## transform. A tag the placed marker sets wins over the actor's. {"shape", "radius", "box", "turn"}.
+## A gizmo's proximity detector (braki2 145, 238; waypoints, save points): its shape, Proximity
+## Detector Type (marker 0x81005, actor 0x1014c: 0 a sphere, 1 a box; the tags' default -1: none, which
+## detects nothing); a sphere's Proximity Detector Radius (marker 0x81000, actor 0x10119, the actor
+## tag's default 15); a box's half sizes per axis, the marker's OBB Radius X / Y / Z (0x80004, 0x80005,
+## 0x80006) else the actor's Proximity Detector OBB X / Y / Z (0x1011a, 0x1011b, 0x1011c, default 10),
+## round the placed transform. A tag the placed marker sets wins over the actor's, even 0.
+## {"shape", "radius", "box", "turn"}.
 const TAG_DETECT_TYPE_MARKER := 0x81005
 const TAG_DETECT_TYPE_ACTOR := 0x1014c
 const TAG_DETECT_RADIUS_MARKER := 0x81000
 const TAG_DETECT_RADIUS_ACTOR := 0x10119
 const TAG_DETECT_OBB := [0x1011a, 0x1011b, 0x1011c]
+const TAG_DETECT_OBB_MARKER := [0x80004, 0x80005, 0x80006]
 const DETECT_RADIUS_DEFAULT := 15.0
 const DETECT_OBB_DEFAULT := 10.0
+const DETECT_SPHERE := 0
 const DETECT_BOX := 1
+const DETECT_MOVER_RADIUS := 0.25  # a mover tested against a box: a sphere this big at its position
 func _detector(g: Object, m: Dictionary) -> Dictionary:
 	var own: Dictionary = m.get("tags", {})
 	var actor := String(m.get("actor", ""))
 	var info: Dictionary = g.call("actor_info", actor) if g != null and not actor.is_empty() and bool(g.call("has", actor)) else {}
 	var tags: Dictionary = info.get("tags", {})
 	var shape := int(own.get(TAG_DETECT_TYPE_MARKER, tags.get(TAG_DETECT_TYPE_ACTOR, -1)))
-	var radius := float(tags.get(TAG_DETECT_RADIUS_ACTOR, DETECT_RADIUS_DEFAULT))
-	if own.has(TAG_DETECT_RADIUS_MARKER) and float(own[TAG_DETECT_RADIUS_MARKER]) > 0.0:
-		radius = float(own[TAG_DETECT_RADIUS_MARKER])
-	var box := Vector3(float(tags.get(TAG_DETECT_OBB[0], DETECT_OBB_DEFAULT)),
-			float(tags.get(TAG_DETECT_OBB[1], DETECT_OBB_DEFAULT)), float(tags.get(TAG_DETECT_OBB[2], DETECT_OBB_DEFAULT)))
+	var radius := float(own.get(TAG_DETECT_RADIUS_MARKER, tags.get(TAG_DETECT_RADIUS_ACTOR, DETECT_RADIUS_DEFAULT)))
+	var half := [0.0, 0.0, 0.0]
+	for k in 3:
+		half[k] = float(own.get(TAG_DETECT_OBB_MARKER[k], tags.get(TAG_DETECT_OBB[k], DETECT_OBB_DEFAULT)))
+	var box := Vector3(float(half[0]), float(half[1]), float(half[2]))
 	var q: Variant = m.get("rotation", Quaternion.IDENTITY)
 	var turn := Quaternion.IDENTITY
 	if q is Quaternion:
@@ -11528,13 +11533,21 @@ func _detector(g: Object, m: Dictionary) -> Dictionary:
 	return {"shape": shape, "radius": radius, "box": box, "turn": turn}
 
 
-## Whether a detector (_detector, {}: the actor tag's default sphere) placed at `place` holds `at`.
+## Whether a detector (_detector; {}: none recorded, the actor tag's default sphere, ours) placed at
+## `place` holds `at`: a sphere flat (x / y only, no height), a box against a small sphere at `at`; a
+## detector of no shape (or an unknown one) holds nothing.
 func _detects(det: Dictionary, place: Vector3, at: Vector3) -> bool:
-	if int(det.get("shape", -1)) == DETECT_BOX:
+	var shape := int(det.get("shape", DETECT_SPHERE))
+	if shape == DETECT_BOX:
 		var local: Vector3 = (det["turn"] as Quaternion).inverse() * (at - place)
 		var box: Vector3 = det["box"]
-		return absf(local.x) <= box.x and absf(local.y) <= box.y and absf(local.z) <= box.z
-	return place.distance_to(at) <= float(det.get("radius", DETECT_RADIUS_DEFAULT))
+		var outside := Vector3(maxf(0.0, absf(local.x) - box.x), maxf(0.0, absf(local.y) - box.y),
+				maxf(0.0, absf(local.z) - box.z))
+		return outside.length() <= DETECT_MOVER_RADIUS
+	if shape != DETECT_SPHERE:
+		return false
+	var r := float(det.get("radius", DETECT_RADIUS_DEFAULT))
+	return Vector2(at.x - place.x, at.y - place.y).length_squared() <= r * r
 
 
 ## Each frame of play: a hero over a Savepoint marker it has not reached yet records it (the world and

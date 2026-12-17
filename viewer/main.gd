@@ -3297,12 +3297,22 @@ func assign_passive(slot: int, power: String) -> bool:
 
 
 ## The powers applied as passives, in order (power_scripts.gd apply_passives: [power, is item power,
-## value]): the chosen passives in the kit's order (182), then the item powers (185).
+## value]): the chosen passives in the kit's order (182), then the item powers (185): each worn item's
+## Item_Power_Passive, the complete set tiers' powers, the cube's, a power already listed (an item worn
+## and cubed) not again.
 func passive_list() -> Array:
 	var out: Array = []
 	for t: Dictionary in passive_kit():
 		if passive_slots.has(String(t["power"])) and int(t["unlock_level"]) <= hero_level:
 			out.append([String(t["power"]), false, 0.0])
+	var seen := {}
+	for p: Array in worn_powers():
+		var handle := int(p[0])
+		var name: String = legendary_powers.power_name(handle) if legendary_powers != null else ""
+		if handle < 0 or name.is_empty() or seen.has(handle):
+			continue
+		seen[handle] = true
+		out.append(["Power" + char(92) + name + ".pow", true, float(p[1])])
 	return out
 
 
@@ -11952,7 +11962,10 @@ func worn_powers() -> Array:
 
 
 func power_totals() -> Dictionary:
-	var list := worn_powers()
+	# a power that runs from its script (power_scripts.gd, 185) is not guessed from its words as well;
+	# the words stay for the others
+	var list := worn_powers().filter(func(p: Array) -> bool:
+		return power_scripts == null or not bool(power_scripts.call("runs_handle", int(p[0]))))
 	var key := str(list)
 	if key != _power_key:
 		_power_key = key

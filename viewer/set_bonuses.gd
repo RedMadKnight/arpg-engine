@@ -3,7 +3,8 @@
 ## attributes each). The set's own row (its name, Set -1) names it: ItemSets.stl, keyed by the
 ## case-sensitive hash33 of that name. The attributes the engine counts become stats (STATS below and
 ## loot.gd stat_name); a bonus's legendary power (Item_Power_Passive, its power as the parameter) is
-## named in the tooltip and kept in `powers`, but the engine does not run legendary powers yet.
+## named in the tooltip and kept in `powers`, run from its script as the worn items' powers are
+## (main.gd passive_list, power_scripts.gd; braki2 185).
 extends RefCounted
 
 const LootLib := preload("res://viewer/loot.gd")

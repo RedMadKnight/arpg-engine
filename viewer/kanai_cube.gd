@@ -16,7 +16,7 @@
 ## kind; 9 a legendary below the hero's level rerolled at it; 13 augment an ancient item with a
 ## legendary gem's rank (at least 30 weapon or off-hand, 40 jewellery, 50 armour: 5 per rank). The
 ## engine has no Greed's realm: that recipe says so. A power taken out (Extract Legendary Power) is
-## kept and can be worn in its slot, but the engine does not run legendary powers yet.
+## kept and can be worn in its slot; it runs as the worn items' powers do (main.gd passive_list).
 extends PanelContainer
 
 const HeroesLib := preload("res://viewer/heroes.gd")
@@ -282,7 +282,8 @@ func _powers_rows() -> void:
 			var now: Array = (hero.get("cube_slots", [-1, -1, -1]) as Array).duplicate()
 			now[slot] = pick.get_item_id(at)
 			hero["cube_slots"] = now
-			main.call("_save_hero"))
+			main.call("_save_hero")
+			main.call("_hero_progress", main.call("_native_game"), false))  # the powers applied again (185)
 		line.add_child(pick)
 		box.add_child(line)
 

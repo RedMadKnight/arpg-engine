@@ -657,7 +657,7 @@ func _aim_portrait(speaker: Node3D, cam: Camera3D = null) -> void:
 	var up := parent.global_transform.basis.z.normalized()
 	var view := cam.get_viewport() as SubViewport
 	if view != null:  # the speaker's world (the stage's for a stand-in); one still picture a line
-		view.world_3d = speaker.get_viewport().world_3d
+		view.world_3d = speaker.get_viewport().find_world_3d()
 	cam.global_position = parent.global_transform * eye
 	cam.look_at(parent.global_transform * aim, up)
 	if view != null:

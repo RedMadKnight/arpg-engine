@@ -88,8 +88,11 @@ const AFFIX_ATTRIBUTES := {96: "Resistance_All", 125: "Hitpoints_Percent", 171: 
 		200: "Attacks_Per_Second_Bonus", 293: "Immunity", 450: "Removes_Body_On_Death",
 		561: "Damage_Type_Override", 562: "Minion_Count_Bonus_Percent", 578: "Base_Element",
 		579: "Projectile_Amount_Bonus_Percent"}
-## the integer ones (truncated) and those a later row sets rather than adds to
+## the integer ones (truncated): merged by the largest of the value there and the new one; the others
+## (floats) added (braki2 212)
 const INT_ATTRIBUTES := ["Immunity", "Base_Element", "Removes_Body_On_Death", "Damage_Type_Override"]
+const INT_DEFAULTS := {"Base_Element": -1.0, "Damage_Type_Override": -1.0}  # the others 0
+const ATTRIBUTE_NONE := -1  # an entry naming no attribute ends the list
 const ATTRIBUTE_ENTRIES := 10
 const ATTRIBUTE_ENTRY := 24
 const ATTRIBUTES_AT := 0x40
@@ -122,7 +125,8 @@ func _init(g: Object, locale: String) -> void:
 				"shown": b.decode_s32(at + 0x34) != 0, "defensive": b.decode_s32(at + 0x38) != 0,
 				"crowd_control": b.decode_s32(at + 0x3C) != 0,
 				"champion": b.decode_s32(at + 0x228) > 0, "rare": b.decode_s32(at + 0x22C) > 0,
-				"for_minions": not minion_list.is_empty() or b.decode_s32(at + 0x224) > 0,
+				"for_minions": minion_list.any(func(e: Dictionary) -> bool: return not (e["code"] as PackedByteArray).is_empty()) \
+						or b.decode_s32(at + 0x224) > 0,
 				"attributes": _attribute_entries(b, at + ATTRIBUTES_AT), "minion_attributes": minion_list}
 		affixes.append(a)
 		by_gbid[int(a["gbid"])] = a
@@ -139,17 +143,18 @@ func _init(g: Object, locale: String) -> void:
 		into[effect].append(word)
 
 
-## A row's attribute entries from `at`: [{"attribute", "param", "code" (the formula's bytes)}], up to
-## the first without a formula.
+## A row's attribute entries from `at`: [{"attribute", "param", "code" (the formula's bytes, empty
+## when it has none)}], up to the first whose attribute is -1 (none).
 static func _attribute_entries(b: PackedByteArray, at: int) -> Array:
 	var out: Array = []
 	for k in ATTRIBUTE_ENTRIES:
 		var e := at + ATTRIBUTE_ENTRY * k
+		if e + ATTRIBUTE_ENTRY > b.size() or b.decode_s32(e) == ATTRIBUTE_NONE:
+			break
 		var o := b.decode_u32(e + 0x10) + 0x10
 		var size := b.decode_u32(e + 0x14)
-		if size == 0 or o + size > b.size():
-			break
-		out.append({"attribute": b.decode_s32(e), "param": b.decode_s32(e + 4), "code": b.slice(o, o + size)})
+		var code := b.slice(o, o + size) if size > 0 and o + size <= b.size() else PackedByteArray()
+		out.append({"attribute": b.decode_s32(e), "param": b.decode_s32(e + 4), "code": code})
 	return out
 
 
@@ -164,29 +169,38 @@ func base_row(rank: String) -> Dictionary:
 	return {}
 
 
-## The attributes `rows` (MonsterAffixes rows) give a monster of `level`: each row's entries (a rare
-## minion's, `minion`, its minion list instead) run with the level as the item and the monster level
-## inputs (formula classes 2 and 3), an integer one truncated; a row with a base element sets
-## Base_Element. Name (AFFIX_ATTRIBUTES, "Name#param" with a parameter) -> value. Ours: the rows'
-## values added together (the game merges each row into the base attributes; not traced whether it
-## adds or replaces), the integer ones replaced; entries of other attributes left out.
-static func attributes_of(g: Object, rows: Array, level: int, minion: bool) -> Dictionary:
-	var out := {}
+## The attributes `rows` (MonsterAffixes rows) give a monster of `level` (braki2 212): each row's
+## entries (a rare minion's, `minion`, its minion list instead) run with the level as the item and the
+## monster level inputs (formula classes 2 and 3), an integer one truncated, into a set of the row's own
+## where an attribute named twice keeps the last value; a row with a base element sets Base_Element
+## in it. Each row's set is then merged into the monster's (from `base`, its own attributes when
+## known; ours: the caller gives none) by the attribute's rule: the floats added, the integer ones
+## (INT_ATTRIBUTES) the largest of the value there (INT_DEFAULTS, else 0) and the row's. Name
+## (AFFIX_ATTRIBUTES, "Name#param" with a parameter) -> value; entries of other attributes left out.
+static func attributes_of(g: Object, rows: Array, level: int, minion: bool, base := {}) -> Dictionary:
+	var out := base.duplicate()
 	if g == null:
 		return out
 	for a: Dictionary in rows:
+		var row := {}
 		for e: Dictionary in a.get("minion_attributes" if minion else "attributes", []):
 			var name := String(AFFIX_ATTRIBUTES.get(int(e["attribute"]), ""))
 			if name.is_empty():
 				continue
 			var key := name if int(e["param"]) < 0 else "%s#%d" % [name, int(e["param"])]
-			var v := float((g.call("formula_run", e["code"], {2: level, 3: level}, "", 0) as Dictionary).get("value", 0.0))
-			if name in INT_ATTRIBUTES:
-				out[key] = float(int(v))
-			else:
-				out[key] = float(out.get(key, 0.0)) + v
+			var code: PackedByteArray = e["code"]
+			var v := 0.0
+			if not code.is_empty():
+				v = float((g.call("formula_run", code, {2: level, 3: level}, "", 0) as Dictionary).get("value", 0.0))
+			row[key] = float(int(v)) if name in INT_ATTRIBUTES else v
 		if int(a.get("element", -1)) >= 0:
-			out["Base_Element"] = float(int(a["element"]))
+			row["Base_Element"] = float(int(a["element"]))
+		for key: String in row:
+			var name := key.get_slice("#", 0)
+			if name in INT_ATTRIBUTES:
+				out[key] = maxf(float(out.get(key, INT_DEFAULTS.get(name, 0.0))), float(row[key]))
+			else:
+				out[key] = float(out.get(key, 0.0)) + float(row[key])
 	return out
 
 

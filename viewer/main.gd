@@ -16889,21 +16889,33 @@ func _spill(piece: Node3D, settled := false) -> void:
 			_settle_pose.call_deferred(spilled)
 
 
+## An actor's gizmo type and whether its animation set is a corpse's, read once per actor: the pointer
+## asks for every actor on the screen every frame, and actor_info builds the whole record each time
+## (about 0.35 ms an actor: 9 ms a frame in the town).
+var gizmo_kinds := {}  # actor -> [gizmo type, corpse]
+func _gizmo_kind(piece: Node3D) -> Array:
+	var actor := String(piece.get_meta("actor", ""))
+	if not gizmo_kinds.has(actor):
+		var g := _native_game()
+		if g == null:
+			return [-1, false]
+		var info: Dictionary = g.call("actor_info", actor)
+		gizmo_kinds[actor] = [int(info.get("gizmo_type", -1)),
+				String(info.get("anim_set", "")).get_file().to_lower().contains("corpse")]
+	return gizmo_kinds[actor]
+
+
 func _gizmo_of(piece: Node3D) -> int:
-	var g := _native_game()
-	return int((g.call("actor_info", String(piece.get_meta("actor", ""))) as Dictionary).get("gizmo_type", -1)) if g != null else -1
+	return int(_gizmo_kind(piece)[0])
 
 
 ## A lootable body: a chest kind with a corpse's animation set (Adventurer_A_Corpse_01: OmniNPC_male_corpse_01).
 func _is_corpse(piece: Node3D) -> bool:
-	var g := _native_game()
-	return g != null and String((g.call("actor_info", String(piece.get_meta("actor", ""))) as Dictionary) \
-			.get("anim_set", "")).get_file().to_lower().contains("corpse")
+	return bool(_gizmo_kind(piece)[1])
 
 
 func _is_door(piece: Node3D) -> bool:
-	var g := _native_game()
-	return g != null and int((g.call("actor_info", String(piece.get_meta("actor", ""))) as Dictionary).get("gizmo_type", -1)) == GIZMO_DOOR
+	return int(_gizmo_kind(piece)[0]) == GIZMO_DOOR
 
 
 ## Things opened or broken stay so: saved with the hero by place (world, actor, where it stands), so

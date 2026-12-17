@@ -1934,6 +1934,22 @@ func _spawn_actor(monster: String, at: Vector3, marker: Dictionary, groups: Arra
 	return nid
 
 
+## A piece the engine put out itself (a hero's pet, main.gd spawn_hero_pet) as a script actor: its id,
+## kept on the piece (made once; again after a world's actors were cleared). On the players' team, not
+## counted as spawned (the scripts' kill-all-monsters leaves it).
+func adopt_piece(piece: Node3D) -> float:
+	if piece.has_meta("script_id") and actors.has(float(piece.get_meta("script_id"))):
+		return float(piece.get_meta("script_id"))
+	var actor := String(piece.get_meta("actor", ""))
+	var nid := next_id
+	next_id += 1.0
+	piece.set_meta("script_id", nid)
+	actors[nid] = {"marker": {"position": piece.position}, "piece": piece, "actor": actor, "hosts": [], "range": "",
+			"alive": true, "deleted": false, "spawned": false, "groups": [], "group_names": {},
+			"name": actor.get_file().get_basename(), "team": "TEAM_PLAYER_0", "enabled": true}
+	return nid
+
+
 func _join_group(id: float, gh: int) -> void:
 	var a: Dictionary = actors[id]
 	if not a.has("groups"):

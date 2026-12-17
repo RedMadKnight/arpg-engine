@@ -207,6 +207,31 @@ static func _damage_words(g: Object, power: String, texts: Dictionary) -> Array:
 			over.get_string(1).to_float() if over != null else 0.0]
 
 
+## A summoning skill's numbers from its English description (worked out from the power's formulas,
+## as `describe` gives them): {"count": how many one cast summons ("Summon 3 Zombie Dogs", "an army of
+## 5"; 0 when it names no number), "seconds": how long they last ("last(s) for 7 seconds", else the
+## summoning sentence's "for 20 seconds"; 0 until destroyed), "max": how many may be out at once ("You
+## may have 2 turrets"; "Only one" 1; 0 when it names none)}.
+static func summon_words(g: Object, power: String, texts: Dictionary) -> Dictionary:
+	var plain := RegEx.create_from_string("\\[/?[a-z]+[^\\]]*\\]").sub(describe(g, power, texts), "", true)
+	plain = plain.replace("\n", " ")
+	var out := {"count": 0, "seconds": 0.0, "max": 0}
+	var count := RegEx.create_from_string("(?i)\\bsummons?\\s+(?:an army of\\s+)?([0-9]+)\\b").search(plain)
+	if count != null:
+		out["count"] = count.get_string(1).to_int()
+	var lasts := RegEx.create_from_string("(?i)\\blasts?\\s+(?:for\\s+)?([0-9.]+)\\s+seconds?").search(plain)
+	if lasts == null:
+		lasts = RegEx.create_from_string("(?i)\\bsummons?\\b[^.]*?\\bfor\\s+([0-9.]+)\\s+seconds?").search(plain)
+	if lasts != null:
+		out["seconds"] = lasts.get_string(1).to_float()
+	var most := RegEx.create_from_string("(?i)\\byou may have\\s+([0-9]+)").search(plain)
+	if most != null:
+		out["max"] = most.get_string(1).to_int()
+	elif RegEx.create_from_string("(?i)\\bonly one\\b").search(plain) != null:
+		out["max"] = 1
+	return out
+
+
 ## What a skill does to the creatures it strikes besides damage, from its English description (the
 ## hero's powers carry no Stun, Slow or Knockback tags: their scripts do it; the numbers are the
 ## description's, worked out from the power's formulas): each sentence naming a control gives

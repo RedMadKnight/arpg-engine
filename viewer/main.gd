@@ -8119,6 +8119,14 @@ func _thing_radius(piece: Node3D) -> float:
 
 ## A blow breaks a thing: its death plays, its treasure drops, its squares free, and after
 ## REMAINS_TIME its remains sink away.
+## Whether the world on show is a set dungeon (braki2 235). Ours: by its file name (the shipped set
+## dungeons' Worlds\p4_SetDung_*.wrl; no World flag marks them: uFlags 0xB8 of them is 0 or 0x800, as
+## of other worlds).
+const SET_DUNGEON_WORD := "setdung"
+func _in_set_dungeon() -> bool:
+	return shown_world.get_file().to_lower().contains(SET_DUNGEON_WORD)
+
+
 func _break_thing(g: Object, piece: Node3D) -> void:
 	if traps.is_trap(piece):  # a trap: it falls or rolls, then flies apart (traps.gd)
 		if sfx != null:
@@ -8151,7 +8159,8 @@ func _break_thing(g: Object, piece: Node3D) -> void:
 	_mark_used(piece, "broken")
 	if spec.size() > 8 and int(spec[4]) == GIZMO_BREAKABLE_CHEST:  # its monster, with its Spawned Monster Anim
 		_wreck_spawn(g, piece, float(spec[6]), int(spec[7]), int(spec[8]))
-	_open_treasure(piece)
+	if not (spec.size() > 8 and int(spec[4]) == GIZMO_BREAKABLE_CHEST and _in_set_dungeon()):
+		_open_treasure(piece)  # a breakable chest drops nothing in a set dungeon (braki2 235)
 	if spec.size() > 8 and int(spec[4]) == GIZMO_BREAKABLE_CHEST and walker != null:
 		# its trap, after the monster and the treasure: at its Death 1's first contact when it has one
 		var info: Dictionary = g.call("actor_info", String(piece.get_meta("actor", "")))

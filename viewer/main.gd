@@ -8599,7 +8599,7 @@ func _kill_xp(piece: Node3D, rank: String) -> int:
 		xp += float(gear.get("xp_flat", 0.0))
 	xp *= 1.0 + float(loot.call("gear_xp_scalar", p)) * float(gear.get("xp_bonus", 0.0))
 	xp *= 1.0 + maxf(float(_difficulty_row().get("xp_bonus", 0.0)), 0.0)
-	xp *= 1.0 + (float(shrines.call("xp_bonus")) if shrines != null else 0.0)  # Enlightened
+	xp *= 1.0 + (float(shrines.call("xp_bonus")) if shrines != null else 0.0)  # Enlightened by its name only (ours)
 	return maxi(1, int(xp))
 
 
@@ -12130,6 +12130,9 @@ func gear_stats() -> Dictionary:
 	var scripted: Dictionary = power_scripts.call("hero_stats") if power_scripts != null else {}
 	for k: String in scripted:  # the power scripts' buffs on the hero (power_scripts.gd)
 		out[k] = _add_stat(out, k, float(scripted[k]))
+	var shrined: Dictionary = shrines.call("stats") if shrines != null else {}
+	for k: String in shrined:  # the shrine and pylon buffs' attributes (shrines.gd, braki2 142)
+		out[k] = _add_stat(out, k, float(shrined[k]))
 	return out
 
 

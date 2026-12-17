@@ -25,6 +25,14 @@ uniform float wipe_sign = 1.0;         // the wipe's way along its scroll (d3sno
 // falls to nothing where the surface turns away from the eye, a soft halo with no rim; 2 (invEdgeAlpha):
 // the other way, clear facing the eye, seen at its rim (ours: the falloff linear in the facing)
 uniform int edge_mode = 0;
+// the particle colour's tint (actor_particles.gd, as D3Particles colours a card: its rgb; its 4th byte is not
+// opacity); white when the glow is no particle's
+uniform vec3 tint = vec3(1.0);
+// an edge-alpha glow sphere is drawn by its facing half only (both halves added doubled it: a solid ball) and
+// fades where it goes into the walls and the floor over `soft_range` (ours: a sphere cut by them stood with a
+// hard rim)
+uniform float soft_range = 1.0;
+uniform sampler2D depth_tex : hint_depth_texture, filter_nearest;
 
 void fragment() {
 	float clock = age >= 0.0 ? age : TIME;
@@ -39,7 +47,16 @@ void fragment() {
 	if (edge_mode != 0) {
 		float facing = abs(dot(normalize(NORMAL), normalize(VIEW)));
 		a *= edge_mode == 1 ? facing : 1.0 - facing;
+		if (!FRONT_FACING) {
+			a = 0.0;
+		}
+		if (soft_range > 0.0) {
+			float d = texture(depth_tex, SCREEN_UV).r;
+			vec4 at_scene = INV_PROJECTION_MATRIX * vec4(SCREEN_UV * 2.0 - 1.0, d, 1.0);
+			float behind = (-at_scene.z / at_scene.w) - (-VERTEX.z);
+			a *= clamp(behind / soft_range, 0.0, 1.0);
+		}
 	}
-	ALBEDO = t.rgb;
+	ALBEDO = t.rgb * tint;
 	ALPHA = a;
 }

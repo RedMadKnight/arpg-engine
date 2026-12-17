@@ -10166,14 +10166,21 @@ func _gain_xp(g: Object, amount: int) -> void:
 		_show_progress()
 
 
+## Magic_Find_Total: the difficulty's (a greater rift's tier's) plus Magic_Find_Uncapped (a desecrated
+## Fortune shrine's; braki2 237) plus gear and paragon at most 3.0.
+func _magic_find_total(hard: Dictionary) -> float:
+	var gear := gear_stats()
+	return float(hard.get("magic_find", 0.0)) + float(gear.get("magic_find_uncapped", 0.0)) \
+			+ minf(float(gear.get("magic_find", 0.0)), 3.0)
+
+
 ## A treasure class rolled (with the hero's gold find) and dropped around `at` DROP_DELAY later.
 ## `no_drop`: the monster file's no-drop scale (loot.gd roll); `trash`: a kill that is no elite, unique
 ## or boss, whose white, blue and yellow wearables may turn to gold (_trash_gold). Every gold pile is
 ## then times the globals' gold reduction scalar (when below 1), one of 0 left out.
 func _drop_treasure(g: Object, tc: String, at: Vector3, no_drop := 1.0, trash := false) -> void:
 	var hard := _difficulty_row()
-	# Magic_Find_Total: the difficulty's (a greater rift's tier's) plus gear and paragon at most 3.0
-	loot.set("magic_find", float(hard.get("magic_find", 0.0)) + minf(float(gear_stats().get("magic_find", 0.0)), 3.0))
+	loot.set("magic_find", _magic_find_total(hard))
 	# the legendary entries' factors: x2 in any rift; a greater rift's tier bonus (loot.gd legendary_scale)
 	loot.set("in_rift", not rift.is_empty() and String(current_hero.get("world", "")) == String(rift.get("world", "")))
 	loot.set("rift_legendary_bonus", float(hard.get("legendary_bonus", 0.0)) if in_greater_rift() else -1.0)
@@ -11743,30 +11750,35 @@ func _while_loading(work: Callable, done: float) -> Variant:
 var save_points: Array[Dictionary] = []  # {"position", "number" (tag 0x80a80), "quest_range", "detect" (_detector)}
 
 
-## A gizmo's proximity detector (braki2 145; waypoints, save points): its shape, Proximity Detector
-## Type (marker 0x81005, actor 0x1014c: 0 a sphere, 1 a box; ours: none or another as a sphere); a
-## sphere's Proximity Detector Radius (marker 0x81000, actor 0x10119, the actor tag's default 15); a
-## box's OBB X / Y / Z (actor 0x1011a, 0x1011b, 0x1011c, default 10; ours: half sizes) round the placed
-## transform. A tag the placed marker sets wins over the actor's. {"shape", "radius", "box", "turn"}.
+## A gizmo's proximity detector (braki2 145, 238; waypoints, save points): its shape, Proximity
+## Detector Type (marker 0x81005, actor 0x1014c: 0 a sphere, 1 a box; the tags' default -1: none, which
+## detects nothing); a sphere's Proximity Detector Radius (marker 0x81000, actor 0x10119, the actor
+## tag's default 15); a box's half sizes per axis, the marker's OBB Radius X / Y / Z (0x80004, 0x80005,
+## 0x80006) else the actor's Proximity Detector OBB X / Y / Z (0x1011a, 0x1011b, 0x1011c, default 10),
+## round the placed transform. A tag the placed marker sets wins over the actor's, even 0.
+## {"shape", "radius", "box", "turn"}.
 const TAG_DETECT_TYPE_MARKER := 0x81005
 const TAG_DETECT_TYPE_ACTOR := 0x1014c
 const TAG_DETECT_RADIUS_MARKER := 0x81000
 const TAG_DETECT_RADIUS_ACTOR := 0x10119
 const TAG_DETECT_OBB := [0x1011a, 0x1011b, 0x1011c]
+const TAG_DETECT_OBB_MARKER := [0x80004, 0x80005, 0x80006]
 const DETECT_RADIUS_DEFAULT := 15.0
 const DETECT_OBB_DEFAULT := 10.0
+const DETECT_SPHERE := 0
 const DETECT_BOX := 1
+const DETECT_MOVER_RADIUS := 0.25  # a mover tested against a box: a sphere this big at its position
 func _detector(g: Object, m: Dictionary) -> Dictionary:
 	var own: Dictionary = m.get("tags", {})
 	var actor := String(m.get("actor", ""))
 	var info: Dictionary = g.call("actor_info", actor) if g != null and not actor.is_empty() and bool(g.call("has", actor)) else {}
 	var tags: Dictionary = info.get("tags", {})
 	var shape := int(own.get(TAG_DETECT_TYPE_MARKER, tags.get(TAG_DETECT_TYPE_ACTOR, -1)))
-	var radius := float(tags.get(TAG_DETECT_RADIUS_ACTOR, DETECT_RADIUS_DEFAULT))
-	if own.has(TAG_DETECT_RADIUS_MARKER) and float(own[TAG_DETECT_RADIUS_MARKER]) > 0.0:
-		radius = float(own[TAG_DETECT_RADIUS_MARKER])
-	var box := Vector3(float(tags.get(TAG_DETECT_OBB[0], DETECT_OBB_DEFAULT)),
-			float(tags.get(TAG_DETECT_OBB[1], DETECT_OBB_DEFAULT)), float(tags.get(TAG_DETECT_OBB[2], DETECT_OBB_DEFAULT)))
+	var radius := float(own.get(TAG_DETECT_RADIUS_MARKER, tags.get(TAG_DETECT_RADIUS_ACTOR, DETECT_RADIUS_DEFAULT)))
+	var half := [0.0, 0.0, 0.0]
+	for k in 3:
+		half[k] = float(own.get(TAG_DETECT_OBB_MARKER[k], tags.get(TAG_DETECT_OBB[k], DETECT_OBB_DEFAULT)))
+	var box := Vector3(float(half[0]), float(half[1]), float(half[2]))
 	var q: Variant = m.get("rotation", Quaternion.IDENTITY)
 	var turn := Quaternion.IDENTITY
 	if q is Quaternion:
@@ -11776,13 +11788,21 @@ func _detector(g: Object, m: Dictionary) -> Dictionary:
 	return {"shape": shape, "radius": radius, "box": box, "turn": turn}
 
 
-## Whether a detector (_detector, {}: the actor tag's default sphere) placed at `place` holds `at`.
+## Whether a detector (_detector; {}: none recorded, the actor tag's default sphere, ours) placed at
+## `place` holds `at`: a sphere flat (x / y only, no height), a box against a small sphere at `at`; a
+## detector of no shape (or an unknown one) holds nothing.
 func _detects(det: Dictionary, place: Vector3, at: Vector3) -> bool:
-	if int(det.get("shape", -1)) == DETECT_BOX:
+	var shape := int(det.get("shape", DETECT_SPHERE))
+	if shape == DETECT_BOX:
 		var local: Vector3 = (det["turn"] as Quaternion).inverse() * (at - place)
 		var box: Vector3 = det["box"]
-		return absf(local.x) <= box.x and absf(local.y) <= box.y and absf(local.z) <= box.z
-	return place.distance_to(at) <= float(det.get("radius", DETECT_RADIUS_DEFAULT))
+		var outside := Vector3(maxf(0.0, absf(local.x) - box.x), maxf(0.0, absf(local.y) - box.y),
+				maxf(0.0, absf(local.z) - box.z))
+		return outside.length() <= DETECT_MOVER_RADIUS
+	if shape != DETECT_SPHERE:
+		return false
+	var r := float(det.get("radius", DETECT_RADIUS_DEFAULT))
+	return Vector2(at.x - place.x, at.y - place.y).length_squared() <= r * r
 
 
 ## Each frame of play: a hero over a Savepoint marker it has not reached yet records it (the world and
@@ -15292,6 +15312,8 @@ func mystery_roll(ph: Dictionary) -> Dictionary:
 	loot.set("unlucky_per_hour", kept[1])
 	loot.set("suppress_find", false)
 	loot.set("rift_ancient_chance", kept[2])
+	if not current_hero.is_empty() and int(loot.get("targeted_legendary")) >= 0:  # moved by a kind-3 pick (braki2 236)
+		current_hero["targeted_legendary"] = int(loot.get("targeted_legendary"))
 	if out.is_empty():
 		return {}
 	for k in range(1, out.size()):
@@ -16119,28 +16141,36 @@ func give_quest_item(name: String) -> void:
 			return
 
 
-## A script's ItemGiveToPlayerStash (braki2 147): the Items row named `name` with the named affixes
-## (their gbids; unknown names left out), rolled with a new seed, put into the stash of the hero's
-## partition. False when no row has the name or the stash has no room.
+## A script's ItemGiveToPlayerStash (braki2 147, 240): the Items row named `name` made as for a drop at
+## the hero's level (affix level and a legendary's item level), its inherent affixes first, then the
+## named affixes (their gbids; one the Affixes lack left out), quality from its affixes, identified,
+## rolled with a new seed; put into the stash of the hero's partition, else the backpack, else onto
+## the ground at the hero (never lost). False only when no row has the name.
 func give_to_stash(name: String, affix_names: Array) -> bool:
-	if loot == null or stash_panel == null or current_hero.is_empty():
+	if loot == null or current_hero.is_empty():
 		return false
 	for row: Dictionary in loot.get("items"):
 		if String(row["name"]).to_lower() != name.to_lower():
 			continue
-		var gbids: Array = []
+		loot.call("_read_affixes")
+		var level := maxi(1, hero_level)
+		var families := {}
+		var gbids: Array = loot.call("_inherent_affixes", row, level, families)
 		for a: Variant in affix_names:
 			var gb := int(ClassDB.class_call_static("D3Game", "gbid", String(a)))
 			if (loot.get("affix_by_gbid") as Dictionary).has(gb):
 				gbids.append(gb)
-		var it: Dictionary = row
-		if not gbids.is_empty() or LootLib.is_legendary(row):
-			it = loot.call("restore", row, gbids, randi())
-		stash_panel.call("use_mode", hero_hardcore())
-		var put := bool(stash_panel.call("give", it))
-		if not put:
-			_status(_word("Not enough Inventory space to complete this operation."))
-		return put
+		var it: Dictionary = loot.call("restore", row, gbids.slice(0, LootLib.MAX_AFFIXES), randi() & 0x7FFFFFFF, 0,
+				level if LootLib.is_legendary(row) else 0)
+		var put := false
+		if stash_panel != null:
+			stash_panel.call("use_mode", hero_hardcore())
+			put = bool(stash_panel.call("give", it))
+		if not put and not add_carried(it):  # the stash full: the bag, else the ground
+			var g := _native_game()
+			if g != null and walker != null and is_instance_valid(walker):
+				_drop(g, {"item": it}, walker.position)
+		return true
 	return false
 
 
@@ -17333,7 +17363,7 @@ func _reward_recipe(g: Object, recipe: String) -> void:
 ## A treasure class's reward: its first item (Adventure Mode: every item), identified, into the bag.
 func _reward_treasure(g: Object, tc: String, level: int) -> void:
 	var hard := _difficulty_row()
-	loot.set("magic_find", float(hard.get("magic_find", 0.0)) + minf(float(gear_stats().get("magic_find", 0.0)), 3.0))
+	loot.set("magic_find", _magic_find_total(hard))
 	var found: Array = loot.call("roll", tc, level, 0.0)
 	for d: Dictionary in found:
 		if not d.has("item"):

@@ -52,11 +52,32 @@ const TAG_GENERIC_BUFF_ATTRIBUTE := 0xa0100  # power: Generic Buff Attribute n a
 const TAG_GENERIC_BUFF_FORMULA := 0xa0101    # its Formula n at 0xa0101 + 0x10 n
 const GENERIC_BUFFS := 4
 const NO_ATTRIBUTE := -1                     # the attribute tags' default (0xffffffff)
-## Shrine attributes the engine's stat names lack (Switch ids; ours: the closest engine stat):
-## Gold_Find_Uncapped, Magic_Find_Uncapped (the Desecrated Fortune shrine's) and
+## Shrine attributes the engine's stat names lack (Switch ids): Gold_Find_Uncapped (in Gold_Find_Total
+## it is added as Gold_Find is, uncapped: ours, the engine's gold_find), Magic_Find_Uncapped (the
+## Desecrated Fortune shrine's: added outside the 3.0 cap of Magic_Find_Total, main.gd) and
 ## Experience_Bonus_Percent_Super_Scalar (the Desecrated Enlightened shrine's: its own factor, main.gd
 ## _kill_xp).
-const SHRINE_STATS := {51: "gold_find", 61: "magic_find", 1326: "xp_super"}
+const SHRINE_STATS := {51: "gold_find", 61: "magic_find_uncapped", 1326: "xp_super"}
+## The attributes' count (Switch: the largest id, 1401, + 1; d3sno x360_attributes switch_id): a shrine
+## or generic buff attribute at or past it is invalid.
+const ATTRIBUTE_COUNT := 1402
+## The integer attributes (data type 1) as inclusive Switch id ranges [first, last, ...] (d3sno
+## x360_attributes by switch_id); every other id is a float one (an id the table lacks too: ours).
+const INT_ATTRIBUTE_RANGES := [
+		1, 9, 30, 30, 41, 46, 48, 49, 57, 59, 66, 66, 69, 69, 76, 76, 100, 100, 102, 113,
+		121, 121, 138, 138, 141, 141, 143, 143, 145, 145, 148, 149, 156, 156, 191, 191, 255, 255, 260, 260,
+		280, 280, 290, 297, 302, 303, 305, 305, 307, 307, 309, 309, 318, 328, 338, 338, 352, 352, 355, 360,
+		363, 365, 368, 369, 371, 371, 375, 379, 381, 381, 386, 387, 389, 396, 398, 404, 418, 422, 424, 426,
+		433, 434, 436, 452, 454, 457, 459, 466, 470, 479, 481, 486, 488, 492, 523, 528, 530, 532, 544, 549,
+		553, 553, 555, 560, 563, 563, 566, 566, 571, 571, 577, 578, 581, 581, 583, 583, 588, 654, 656, 660,
+		662, 663, 667, 671, 673, 673, 675, 675, 682, 685, 688, 694, 703, 708, 710, 717, 720, 721, 723, 723,
+		725, 725, 727, 732, 741, 741, 744, 745, 753, 759, 761, 803, 805, 805, 807, 845, 847, 1058, 1061, 1061,
+		1064, 1066, 1068, 1070, 1072, 1073, 1075, 1088, 1092, 1096, 1098, 1109, 1111, 1111, 1130, 1134, 1207, 1207, 1210, 1211,
+		1213, 1218, 1220, 1263, 1269, 1286, 1289, 1290, 1292, 1292, 1294, 1298, 1301, 1307, 1309, 1310, 1312, 1321, 1328, 1331,
+		1335, 1335, 1337, 1338, 1342, 1346, 1352, 1352, 1354, 1355, 1357, 1364, 1371, 1372, 1375, 1375, 1377, 1380, 1382, 1388,
+		1390, 1393, 1396, 1397, 1399, 1401]
+const HAS_INFINITE_SHRINE_BUFFS := 1358  # attribute Has_Infinite_Shrine_Buffs (Switch id)
+const INFINITE_SHRINE_TIME := 36000.0 / 60.0  # its shrine buff's 36000 ticks
 const SkillsLib := preload("res://viewer/skills.gd")
 const SetBonusesLib := preload("res://viewer/set_bonuses.gd")
 const PowerScriptsLib := preload("res://viewer/power_scripts.gd")
@@ -188,36 +209,56 @@ func _power_formula(power: String, tag: int) -> float:
 	return float((g.call("power_evaluate", power, tag, {}, "maximum", 0) as Dictionary).get("value", 0.0))
 
 
-## The attributes a shrine power's tags set: [[attribute, param, value]]; the Shrine Buff pair, else the
-## Generic Buff pairs. [] when none is set or a set one is invalid (the whole buff cancelled). An
+## The attributes a shrine power's tags set: {"set": whether any attribute tag is set, "attrs":
+## [[attribute, param, value]], "shrine": from the Shrine Buff pair}. The Shrine Buff pair wins, else the
+## Generic Buff pairs; an integer attribute's value rounded. "attrs" is empty (the buff not started)
+## when a set one is invalid, or when the generic ones hold no float attribute (braki2 237). An
 ## attribute tag's value is the attribute's key: its id in the low 12 bits, its parameter above (0 or
 ## 0xfffff: none; ours: the shrine powers' tags hold plain ids).
-func _buff_attributes(power: String) -> Array:
+func _buff_attributes(power: String) -> Dictionary:
 	var out: Array = []
 	var shrine := _power_tag(power, TAG_SHRINE_BUFF_ATTRIBUTE)
 	if not shrine.is_empty() and int(shrine.get("value", NO_ATTRIBUTE)) != NO_ATTRIBUTE:
 		var key := _attribute_key(int(shrine["value"]))
 		if key.is_empty():
-			return []
-		return [[key[0], key[1], _power_formula(power, TAG_SHRINE_BUFF_BONUS)]]
+			return {"set": true, "attrs": [], "shrine": true}
+		var bonus := _power_formula(power, TAG_SHRINE_BUFF_BONUS)
+		var one: float = bonus if _float_attribute(int(key[0])) else roundf(bonus)
+		return {"set": true, "attrs": [[key[0], key[1], one]], "shrine": true}
+	var any_float := false
+	var any_set := false
 	for n in GENERIC_BUFFS:
 		var rec := _power_tag(power, TAG_GENERIC_BUFF_ATTRIBUTE + 0x10 * n)
 		if rec.is_empty() or int(rec.get("value", NO_ATTRIBUTE)) == NO_ATTRIBUTE:
 			continue
+		any_set = true
 		var key := _attribute_key(int(rec["value"]))
 		if key.is_empty():
-			return []
-		out.append([key[0], key[1], _power_formula(power, TAG_GENERIC_BUFF_FORMULA + 0x10 * n)])
-	return out
+			return {"set": true, "attrs": [], "shrine": false}
+		var value := _power_formula(power, TAG_GENERIC_BUFF_FORMULA + 0x10 * n)
+		if _float_attribute(int(key[0])):
+			any_float = true
+		else:
+			value = roundf(value)
+		out.append([key[0], key[1], value])
+	return {"set": any_set, "attrs": out if any_float else [], "shrine": false}
 
 
-## [id, param] of an attribute key, [] when it names no attribute (id 0 or 0xfff).
+## [id, param] of an attribute key, [] when it names no attribute (id 0, 0xfff or past the count).
 static func _attribute_key(value: int) -> Array:
 	var id := value & 0xfff
-	if id == 0 or id == 0xfff:
+	if id <= 0 or id == 0xfff or id >= ATTRIBUTE_COUNT:
 		return []
 	var param := (value >> 12) & 0xfffff
 	return [id, -1 if param == 0xfffff or param == 0 else param]
+
+
+## Whether a Switch attribute id is a float one (not in INT_ATTRIBUTE_RANGES).
+static func _float_attribute(id: int) -> bool:
+	for i in range(0, INT_ATTRIBUTE_RANGES.size(), 2):
+		if id >= int(INT_ATTRIBUTE_RANGES[i]) and id <= int(INT_ATTRIBUTE_RANGES[i + 1]):
+			return false
+	return true
 
 
 ## The stats the running data buffs give (stat -> amount), for main.gd gear_stats.
@@ -296,18 +337,26 @@ func use(piece: Node3D) -> bool:
 		_on_hero(HEAL_ON_HERO, 2.0)
 	var power := _power_of(info)
 	var time := _duration(power)
-	if buffs.has(kind):
-		_free(buffs[kind]["fx"])
 	var scripts: Node = main.get("power_scripts")
 	var data := false
 	var gives := {}
 	if scripts != null and not power.is_empty() and bool(scripts.call("runs", power)):
+		if buffs.has(kind):
+			_free(buffs[kind]["fx"])
 		var walker: Node3D = main.get("walker")
 		scripts.call("cast", power, null, walker.position if walker != null else piece.position)
 		data = true
 	else:
-		var attrs := _buff_attributes(power)
-		data = not attrs.is_empty()
+		var tagged := _buff_attributes(power)
+		var attrs: Array = tagged["attrs"]
+		data = bool(tagged["set"])
+		if data and attrs.is_empty():  # an invalid attribute, or generic ones with no float: no buff
+			return true
+		if buffs.has(kind):
+			_free(buffs[kind]["fx"])
+		if bool(tagged["shrine"]) and scripts != null \
+				and float(scripts.call("hero_attribute", HAS_INFINITE_SHRINE_BUFFS)) > 0.0:
+			time = INFINITE_SHRINE_TIME
 		for a: Array in attrs:
 			var stat := SetBonusesLib.stat_name({"attribute": int(a[0]), "param": int(a[1])})
 			if stat.is_empty():

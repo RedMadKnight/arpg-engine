@@ -12668,8 +12668,8 @@ func _populate() -> void:
 		for gr: Dictionary in by_area[area_name]["groups"]:
 			if int(gr["distribution"]) != LevelAreas.DISTRIBUTION_EXACT:
 				continue
-			if float(gr["chance"]) < EXACT_SURE and rng.randf() >= float(gr["chance"]):
-				continue  # one roll for the whole group
+			if float(gr["chance"]) < EXACT_SURE and not _bounty_needs_group(g, gr) and rng.randf() >= float(gr["chance"]):
+				continue  # one roll for the whole group (none for a unique an open bounty needs, braki2 230)
 			var count := maxi(int(gr["exact"]), 0)
 			if in_rift and int(gr["type"]) == GROUP_TYPE_NORMAL:  # a rift level's spawn density multiplier
 				var more := count * dense
@@ -13317,6 +13317,48 @@ func _world_layout(g: Object, name: String) -> Dictionary:
 		if String(m.get("dest_world", "")) == next_world and next_entrance >= 0 and not m.has("entrance"):
 			m["entrance"] = next_entrance
 	return laid
+
+
+## The open bounties' quest records (braki2 136, 230): of the open quests (those under way, then this
+## game's bounties) those that are not complete and are bounties (type BOUNTY_TYPE).
+func _open_bounty_infos() -> Array:
+	var out: Array = []
+	if quests == null:
+		return out
+	var open: Array = quests.state.keys()
+	for act: Variant in (current_hero.get("bounties", {}) as Dictionary):
+		for q: Variant in current_hero["bounties"][act]:
+			if not open.has(String(q)):
+				open.append(String(q))
+	for q: Variant in open:
+		var path := String(q)
+		if quests.call("is_complete", path):
+			continue
+		var info: Dictionary = quests.call("info", path)
+		if int(info.get("type", -1)) == BOUNTY_TYPE:
+			out.append(info)
+	return out
+
+
+## Whether an exact group's chance is not rolled (braki2 230): in Adventure Mode, a Unique group (type
+## GROUP_TYPE_UNIQUE) one of whose Unique actor items names the required actor of an open bounty (its
+## bounty data's, quest +0xDC). Not done: the placed unique registered for the bounty's map marker.
+const GROUP_TYPE_UNIQUE := 3
+func _bounty_needs_group(g: Object, gr: Dictionary) -> bool:
+	if not adventure_mode or int(gr["type"]) != GROUP_TYPE_UNIQUE:
+		return false
+	var wanted := {}
+	for info: Dictionary in _open_bounty_infos():
+		var stem := String(info.get("bounty_actor", "")).get_file().get_basename().to_lower()
+		if not stem.is_empty():
+			wanted[stem] = true
+	if wanted.is_empty():
+		return false
+	for it: Dictionary in gr["items"]:
+		if int(it["rarity"]) == LevelAreas.RARITY_UNIQUE and int(it["group"]) == LevelAreas.GROUP_ACTOR \
+				and wanted.has(String(g.call("sno_name", LevelAreas.GROUP_ACTOR, int(it["handle"]))).to_lower()):
+			return true
+	return false
 
 
 ## The scene an open bounty needs in the generated world `world` (braki2 136): of the open quests (those

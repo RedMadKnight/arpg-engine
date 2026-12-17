@@ -112,6 +112,7 @@ var next_actor := 1000000.0
 var applied: Dictionary = {}  # the blow a damage event is about: {"amount", "factor", "target", "kind", ...}
 var passives := {}       # power path -> its running passive instance
 var passive_key := ""
+var passives_due := INF  # when a listed power skipped for its cooldown is ready: the passives are applied again
 var running_handles := {}  # power SNO handle -> true while it runs as a passive script (legendary_powers.gd skips it)
 var library_chunk: Variant = null
 var library_needs := {}  # a library function's name -> the Hydra names it (and the library functions it calls) read
@@ -403,6 +404,9 @@ func _process(_delta: float) -> void:
 	for id: float in proxies.keys():
 		if float(proxies[id]["until"]) < now:
 			proxies.erase(id)
+	if now >= passives_due:
+		passives_due = INF
+		main.call("_apply_passives", true)
 	if hero_changed:
 		hero_changed = false
 		var g := _g()
@@ -742,7 +746,11 @@ func world_changed() -> void:
 ## a running passive flagged "remove on passive application" goes (ITEM_REMOVED for an item power no
 ## longer in the list, else REPLACED), the powers no longer chosen lose the rest of their buffs
 ## (RESPECCED, ITEM_REMOVED for an item's), and each listed power that runs here starts again
-## (OnStart), the ones with Apply Passive After Item Passives last. Answers the powers that run here.
+## (OnStart), the ones with Apply Passive After Item Passives last, only when its own cooldown is done
+## (main.skill_ready, braki2 204): one still on cooldown stays off, and the passives are applied again
+## when that cooldown ends (ours: the game does so for a cooldown added with "reapply passives when
+## finished"; which cooldowns have it is not listed, so every skipped power's counts). Answers the
+## powers that run here.
 func apply_passives(list: Array, force := false) -> Array:
 	var key := str(list)
 	if key == passive_key and not force:
@@ -766,11 +774,17 @@ func apply_passives(list: Array, force := false) -> Array:
 			interrupt(inst)
 		passives.erase(power)
 	running_handles.clear()
+	passives_due = INF
 	var order: Array = list.filter(func(e: Array) -> bool: return not bool(_file(String(e[0]))["late"]))
 	order.append_array(list.filter(func(e: Array) -> bool: return bool(_file(String(e[0]))["late"])))
 	for e: Array in order:
 		var power := String(e[0])
 		if passives.has(power) or not runs(power):
+			continue
+		var ready_at := float(main.skill_ready.get(power, 0.0))
+		if ready_at > _now():  # off for now, but still a power of its script (not the words' guess)
+			running_handles[int(_file(power)["handle"])] = true
+			passives_due = minf(passives_due, ready_at)
 			continue
 		var inst := _instance(power, HERO, NO_ACTOR, Vector3(NAN, 0, 0))
 		inst["passive"] = true

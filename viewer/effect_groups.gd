@@ -160,7 +160,7 @@ func _picked(info: Dictionary, piece: Node3D = null) -> Array:
 		WEIGHT_BY_HARDWARE:  # the high class: the last variant
 			return [items[items.size() - 1]]
 		WEIGHT_BY_TEAM, WEIGHT_BY_FRIENDLY:  # 0 friendly to the player, 1 hostile
-			var hostile := piece != null and piece != main.get("walker") and bool(piece.get_meta("creature", false)) \
+			var hostile: bool = piece != null and piece != main.get("walker") and bool(piece.get_meta("creature", false)) \
 					and bool(main.call("_foe", piece))
 			return [items[clampi(1 if hostile else 0, 0, items.size() - 1)]]
 		WEIGHT_BY_RESOURCE, WEIGHT_BY_RARITY, WEIGHT_BY_WEAPON, WEIGHT_BY_LOOK, WEIGHT_BY_DAMAGE_TYPE, \

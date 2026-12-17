@@ -143,7 +143,8 @@ static func generate(generator: Dictionary, seed_value: int, tries := ATTEMPTS, 
 
 
 ## The bounty tile of `required` (a Scene handle): the type and set of the generator's tile with that
-## scene; a type of 0 (none defined) leaves the rule out.
+## scene, the whole list walked and the last such entry kept (braki2 234; custom tiles left out: ours);
+## a type of 0 (none defined) leaves the rule out.
 func _bounty_tile(required: int) -> void:
 	required_scene = required
 	if required <= 0:
@@ -152,7 +153,6 @@ func _bounty_tile(required: int) -> void:
 		if int(t.get("handle", 0)) == required and int(t.get("custom", 0)) == 0:
 			bounty_exits = int(t.get("exits", 0))
 			bounty_set = int(t.get("tile_set", 0))
-			return
 
 
 ## The commands in their tree's order, depth first (a command, then its children in their order):
@@ -917,6 +917,14 @@ func _pick_scene(tiles: Array, at: Vector2i, uses: Dictionary) -> Dictionary:
 	var options: Array = []
 	var weights: Array = []
 	var total := 0
+	# the bounty's scene is forced when the cell's wanted tile type (a fixed tile's exits, else its
+	# links) and set are the bounty tile's (braki2 234)
+	var forced := false
+	if required_scene > 0 and not required_placed and bounty_exits != 0 and cells.has(at):
+		var c: Dictionary = cells[at]
+		var fixed: Dictionary = c["tile"]
+		var want_exits: int = int(fixed.get("exits", 0)) if not fixed.is_empty() else int(c["links"])
+		forced = want_exits == bounty_exits and int(c.get("set", -1)) == bounty_set
 	for t: Dictionary in tiles:
 		var tt: Dictionary = t.get("tags", {})
 		var h := int(t.get("handle", 0))
@@ -925,8 +933,7 @@ func _pick_scene(tiles: Array, at: Vector2i, uses: Dictionary) -> Dictionary:
 			continue
 		if not _transition_fits(tt, at):
 			continue
-		if h == required_scene and not required_placed and bounty_exits != 0 \
-				and int(t.get("exits", 0)) == bounty_exits and int(t.get("tile_set", 0)) == bounty_set:
+		if forced and h == required_scene:
 			required_placed = true  # an open bounty's scene, whatever the weights (braki2 136)
 			return t
 		var w := maxi(int(t.get("weight", 1)), 0)

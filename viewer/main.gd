@@ -13327,8 +13327,9 @@ func _world_layout(g: Object, name: String) -> Dictionary:
 	return laid
 
 
+const BOUNTY_TYPES := [5, 6]  # the quest types that are bounties: Bounty, Horadric Quest (braki2 234)
 ## The open bounties' quest records (braki2 136, 230): of the open quests (those under way, then this
-## game's bounties) those that are not complete and are bounties (type BOUNTY_TYPE).
+## game's bounties) those that are not complete and are of a bounty type (BOUNTY_TYPES).
 func _open_bounty_infos() -> Array:
 	var out: Array = []
 	if quests == null:
@@ -13343,7 +13344,7 @@ func _open_bounty_infos() -> Array:
 		if quests.call("is_complete", path):
 			continue
 		var info: Dictionary = quests.call("info", path)
-		if int(info.get("type", -1)) == BOUNTY_TYPE:
+		if int(info.get("type", -1)) in BOUNTY_TYPES:
 			out.append(info)
 	return out
 
@@ -13369,25 +13370,14 @@ func _bounty_needs_group(g: Object, gr: Dictionary) -> bool:
 	return false
 
 
-## The scene an open bounty needs in the generated world `world` (braki2 136): of the open quests (those
-## under way, then this game's bounties) the first that is not complete, is a bounty (type 5) and whose
-## bounty data names `world` its Required Scene World gives its Required Scene (quest +0xE8, a Scene
-## handle). -1 for none. Its Required Scene 2 and required labels are not used here (as the game's layout).
+## The scene an open bounty needs in the generated world `world` (braki2 136, 234): of the open
+## bounties (_open_bounty_infos: Bounty or Horadric Quest, not complete) the first whose bounty data names
+## `world` its Required Scene World gives its Required Scene (quest +0xE8, a Scene handle). -1 for none.
+## Its Required Scene 2 and required labels are not used here (as the game's layout).
 func _bounty_required_scene(world: String) -> int:
-	if quests == null:
-		return -1
-	var open: Array = quests.state.keys()
-	for act: Variant in (current_hero.get("bounties", {}) as Dictionary):
-		for q: Variant in current_hero["bounties"][act]:
-			if not open.has(String(q)):
-				open.append(String(q))
 	var stem := world.get_file().get_basename().to_lower()
-	for q: Variant in open:
-		var path := String(q)
-		if quests.call("is_complete", path):
-			continue
-		var info: Dictionary = quests.call("info", path)
-		if int(info.get("type", -1)) != BOUNTY_TYPE or int(info.get("bounty_required_scene", -1)) <= 0:
+	for info: Dictionary in _open_bounty_infos():
+		if int(info.get("bounty_required_scene", -1)) <= 0:
 			continue
 		if String(info.get("bounty_required_scene_world", "")).get_file().get_basename().to_lower() == stem:
 			return int(info["bounty_required_scene"])

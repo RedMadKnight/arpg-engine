@@ -1607,6 +1607,7 @@ func _show_native_world(name: String) -> void:
 	_language_row(g)
 	_loading_tick(0.92)
 	_stop_ahead()
+	_warm_flash(root)
 	lines.append(_place_navigation(g, root, scenes))
 	if walker != null:  # the models about where the hero stands, before the world shows
 		_fill_far(walker.position, FILL_REACH)
@@ -9864,6 +9865,21 @@ func _hit_flash(piece: Node3D, flash: Array) -> void:
 		for mi: Variant in before:
 			if is_instance_valid(mi) and (mi as MeshInstance3D).material_overlay == add_mat:
 				(mi as MeshInstance3D).material_overlay = before[mi])
+
+
+## The hit flash's shaders compiled while the world loads, not at the first blow (that held a frame up
+## about 270 ms): a small quad wearing them, far below the ground, drawn for a moment.
+func _warm_flash(root: Node3D) -> void:
+	var quad := MeshInstance3D.new()
+	var mesh := QuadMesh.new()
+	mesh.size = Vector2(0.01, 0.01)
+	quad.mesh = mesh
+	quad.material_overlay = _flash_material()
+	quad.position = Vector3(0, 0, -10000)
+	root.add_child(quad)
+	get_tree().create_timer(2.0).timeout.connect(func() -> void:
+		if is_instance_valid(quad):
+			quad.queue_free())
 
 
 var flash_material: ShaderMaterial = null
@@ -20035,13 +20051,15 @@ func _ally_died(piece: Node3D) -> void:
 		return
 	var now := _now()
 	var radius := float(dead_spec[9])
+	var radius2 := radius * radius
 	for w: Dictionary in wanderers:
 		var o: Node3D = w["piece"]
-		if o == piece or not is_instance_valid(o) or o.get_meta("dead", false) or not _foe(o) \
-				or not _pieces_friendly(piece, o):
+		if o == piece or not is_instance_valid(o) or o.get_meta("dead", false):
 			continue
-		var kin := _same_pack(piece, o)
-		if not kin and o.position.distance_to(piece.position) > radius:
+		# the distance first (cheap): of a world's hundreds of monsters few are near
+		if o.position.distance_squared_to(piece.position) > radius2 and not _same_pack(piece, o):
+			continue
+		if not _foe(o) or not _pieces_friendly(piece, o):
 			continue
 		w["ally_died_at"] = now
 		var spec: Array = monster_specs[String(o.get_meta("actor"))]

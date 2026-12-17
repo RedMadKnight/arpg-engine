@@ -1257,7 +1257,7 @@ func _hydra_power() -> void:
 		return [_list(ids)])
 	_h("PowerPlayerIsDualWielding", func(_a: Array) -> Array: return [bool(main.call("dual_wielding"))])  # braki2 113
 	_h("PowerSwitchDualWieldHand", func(_a: Array) -> Array:  # ([actor]): the hero's current hand flipped
-		main.call("switch_hand")  # (main.gd switch_hand, braki2 113; ours: the hand the next blow uses)
+		main.call("switch_hand", String(current.get("power", "")))  # (main.gd switch_hand: only an affected power, braki2 113, 217)
 		return [])
 
 

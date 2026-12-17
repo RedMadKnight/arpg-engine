@@ -5295,6 +5295,15 @@ const TAG_MAINHAND_ONLY_COMBO := 0x50867  # + stage (Combo Level 1..3)
 const ONE_HANDED := 1                     # WEAPON_CLASSES: a one-handed weapon
 var dual_hand := 0       # DualWield_Hand: 0 the main hand, 1 the off hand
 var dual_hand_next := 0  # DualWield_Hand_Next
+## The both-hands strike (braki2 217): whenever the next hand is set, a roll against HeroData's
+## DualWieldBothAttackChance (loot.gd hero_stats "dual_both_chance"; ours: read as a share) above
+## 0.000001, while no replacement waits, makes the next basic attack the globals' "weapon melee
+## instant, both hands" (GlobalSNO 1401). Ours: the global SNO list is not read, so the engine's plain
+## swing stands in for it, keeps the hand (the both-hands power does not flip it) and deals both
+## hands' weapon hits added together (how the game sums them was not traced).
+const DUAL_BOTH_EPSILON := 0.000001
+var dual_both_next := false  # the next basic attack strikes with both weapons
+var swing_both := false      # the swing under way is that both-hands strike
 
 
 func dual_wielding() -> bool:
@@ -5313,7 +5322,8 @@ func _hand_weapon() -> Dictionary:
 func _choose_hand(g: Object, power: String, stage := -1) -> void:
 	var off_only := not equipped.has(3) and equipped.has(4) and _weapon_class(equipped[4]) == ONE_HANDED
 	if not dual_wielding():
-		dual_hand = 1 if off_only else 0
+		if off_only:  # ours: the only weapon is the off hand's; else the hand is left as it is (braki2 217)
+			dual_hand = 1
 		return
 	var main_only := false
 	var affected := power.is_empty()
@@ -5326,13 +5336,35 @@ func _choose_hand(g: Object, power: String, stage := -1) -> void:
 	elif affected:
 		dual_hand = dual_hand_next
 		dual_hand_next = 1 - dual_hand
-	else:
-		dual_hand = 0
+		_roll_both_hands()
+	# a power neither main-hand only nor affected by dual wield leaves the hand alone (braki2 217)
 
 
-## The current hand flipped (a script's PowerSwitchDualWieldHand, a channel's pulse): only while dual
-## wielding; the next power takes the other one.
-func switch_hand() -> void:
+## The both-hands roll made whenever the next hand is set (see dual_both_next).
+func _roll_both_hands() -> void:
+	var chance := float(hero_stats.get("dual_both_chance", 0.0))
+	if not dual_both_next and chance > DUAL_BOTH_EPSILON and randf() <= chance:
+		dual_both_next = true
+
+
+## The off hand's weapon taken off (braki2 217): dual wielding starts over, the main hand current and
+## the off hand next, with the both-hands roll.
+func _off_hand_weapon_gone(item: Dictionary) -> void:
+	if _weapon_class(item) == 0:
+		return
+	dual_hand = 0
+	dual_hand_next = 1
+	_roll_both_hands()
+
+
+## The current hand flipped (a script's PowerSwitchDualWieldHand, a channel's pulse): only for a power
+## Affected By Dual Wield (`power` "" : the caller has checked) while dual wielding; the next power takes
+## the other one (braki2 217).
+func switch_hand(power := "") -> void:
+	if not power.is_empty():
+		var g := _native_game()
+		if g == null or SkillsLib.value(g, power, TAG_AFFECTED_BY_DUAL_WIELD, 1, []) <= 0.0:
+			return
 	if dual_wielding():
 		dual_hand = 1 - dual_hand
 		dual_hand_next = 1 - dual_hand
@@ -7681,7 +7713,10 @@ func _swing(toward: Vector3) -> void:
 	walk_path = PackedVector3Array()
 	use_target = null
 	attack_target = null
-	_choose_hand(_native_game(), "")  # dual wielding: the hand this swing takes (braki2 113)
+	swing_both = dual_both_next and dual_wielding()  # the both-hands strike keeps the hand (braki2 217)
+	dual_both_next = false
+	if not swing_both:
+		_choose_hand(_native_game(), "")  # dual wielding: the hand this swing takes (braki2 113)
 	_play_blended(walker_player, &"hero/attack", ACT_BLEND)
 	last_attack = _now()
 	_gem("attacked", [], null)
@@ -7708,7 +7743,14 @@ func _swing_lands() -> void:
 	blow_skill = ""
 	blow_spends = false
 	blow_primary = true
-	var hit := _strike(_weapon_hit())
+	var damage := _weapon_hit()
+	if swing_both and dual_wielding():  # both weapons strike (braki2 217; ours: their hits added)
+		var kept := dual_hand
+		dual_hand = 1 - kept
+		damage += _weapon_hit()
+		dual_hand = kept
+	swing_both = false
+	var hit := _strike(damage)
 	if hit > 0 and current_hero.is_empty():  # the viewer's count; a game says nothing
 		_status("the swing reaches %d %s" % [hit, "creature" if hit == 1 else "creatures"])
 
@@ -15670,7 +15712,10 @@ func equip(item: Dictionary, want_slot := -1) -> void:
 	var cls := _weapon_class(item)
 	if slot == 3 and cls in TWO_HANDED and equipped.has(4):
 		back.append(equipped[4])
+		_off_hand_weapon_gone(equipped[4])
 		equipped.erase(4)
+	elif slot == 4 and equipped.has(4):
+		_off_hand_weapon_gone(equipped[4])
 	if slot == 4 and equipped.has(3) and _weapon_class(equipped[3]) in TWO_HANDED:
 		back.append(equipped[3])
 		equipped.erase(3)
@@ -15690,6 +15735,8 @@ func unequip(slot: int, x := -1, y := -1) -> void:
 		_status(_word("Not enough Inventory space to complete this operation."))
 		return
 	equipped.erase(slot)
+	if slot == 4:
+		_off_hand_weapon_gone(item)  # braki2 217
 	if x >= 0:
 		move_carried(item, x, y)  # dragged to that place of the backpack
 	_equipment_changed()

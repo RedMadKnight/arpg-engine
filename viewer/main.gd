@@ -3484,16 +3484,46 @@ func _spend(amount: float, secondary: bool) -> void:
 		resource2 = maxf(0.0, resource2 - amount)
 	else:
 		resource -= amount
+	_spent_heals(amount, resource2_kind if secondary else _primary_kind())
 
 
-## A resource gained (a blow's, a skill's, a script's, Fury from damage): raised by
-## Resource_Gain_Bonus_Percent (gear "resource_gain_bonus"; ours: for every resource, its parameter
-## not read) before the cap (braki2 110). Fury reaching its maximum starts the full-Fury buff.
-func gain_resource(amount: float, secondary := false) -> void:
+## Resource_Gain_Bonus_Percent for resource type `kind` (gear "resource_gain_bonus_<type>", plus the
+## plain "resource_gain_bonus" of a source that names no type): every rise of that resource, its
+## regeneration included, is raised by this share (braki2 215).
+func _gain_share(gear: Dictionary, kind: int) -> float:
+	var share := float(gear.get("resource_gain_bonus", 0.0))
+	return share + float(gear.get("resource_gain_bonus_%d" % kind, 0.0)) if kind >= 0 else share
+
+
+## The hero's primary resource type (RESOURCE_TYPE_*, RESOURCE_NAMES' index), -1 when unknown.
+func _primary_kind() -> int:
+	return RESOURCE_NAMES.find(String(resource_spec[0])) if not resource_spec.is_empty() else -1
+
+
+## Resource spent heals: `amount` of resource type `kind` paid (a cost, Fury lost by decay) heals
+## the hero by its Spending_Resource_Heals_Percent for that type (gear "spend_heals_<type>"; ours:
+## read as life per point spent; braki2 214).
+func _spent_heals(amount: float, kind: int) -> void:
+	if amount <= 0.0 or kind < 0 or hero_dead:
+		return
+	var per := float(gear_stats().get("spend_heals_%d" % kind, 0.0))
+	if per > 0.0:
+		heal_hero(amount * per)
+
+
+## A resource gained (a blow's, a skill's, a script's, Fury from damage): a gain made `on_hit` is first
+## amount x (1 + Resource_On_Hit_Bonus_Pct) + Resource_On_Hit_Bonus of its type (ours: only the gear's
+## resource on hit is such a gain); then raised by Resource_Gain_Bonus_Percent of its type
+## (_gain_share) before the cap (braki2 110, 215). Fury reaching its maximum starts the full-Fury buff.
+func gain_resource(amount: float, secondary := false, on_hit := false) -> void:
 	if amount <= 0.0:
 		return
 	var gear := gear_stats()
-	amount *= 1.0 + float(gear.get("resource_gain_bonus", 0.0))
+	var kind := resource2_kind if secondary else _primary_kind()
+	if on_hit and kind >= 0:
+		amount = amount * (1.0 + float(gear.get("resource_on_hit_pct_%d" % kind, 0.0))) \
+				+ float(gear.get("resource_on_hit_bonus_%d" % kind, 0.0))
+	amount *= 1.0 + _gain_share(gear, kind)
 	if secondary:
 		resource2 = minf(_secondary_top(), resource2 + amount)
 		return
@@ -3508,8 +3538,10 @@ func gain_resource(amount: float, secondary := false) -> void:
 ## being read) whose tags give, with the defaults where the data leaves one unset: the tick (Fury Time
 ## Between Updates, 0.25 s); after the hero's last attack and last damage taken are both older than
 ## Fury Degeneration Start (1 s), Fury falls by Fury Degeneration Out of Combat a second (below Fury
-## Reduced Degen. threshold x the maximum by Fury Reduced Degen.; ours: the full rate when that tag is
-## absent), never below 0 (the engine keeps no Resource_Degeneration_Stopped / Stop_Point); otherwise
+## Reduced Degen. threshold x the maximum by Fury Reduced Degen., 0x5199B, default 0: no decay there
+## when the power gives none; braki2 214), never below 0 (the engine keeps no Resource_Degeneration_
+## Stopped / Stop_Point, so both are left out); the Fury so lost counts as Fury spent (_spend: the
+## life per Fury spent heals); otherwise
 ## Fury Add Per Interval a second is gained. Damage taken gains min(1, damage / max life) x 100 x Fury
 ## Gained Per Percent Health Lost. Full Fury gives buff 1 of the power for 5 s (Refresh) with
 ## Damage_Percent_All_From_Skills = Fury Max Damage Bonus. The Fury power stands in for HeroData's
@@ -3520,7 +3552,7 @@ const TAG_FURY_START := 0x51195         # Fury Degeneration Start (in seconds)
 const TAG_FURY_DEGEN := 0x51191         # Fury Degeneration Out of Combat (per second)
 const TAG_FURY_ADD := 0x51192           # Fury Add Per Interval
 const TAG_FURY_REDUCED_AT := 0x5119A    # Fury Reduced Degen. threshold (fraction)
-const TAG_FURY_REDUCED := 0x5119B       # Fury Reduced Degen. (Per second)
+const TAG_FURY_REDUCED := 0x5199B       # Fury Reduced Degen. (Per second; d3sno cov_tags, braki2 214)
 const TAG_FURY_PER_PERCENT := 0x51140   # Fury Gained Per Percent Health Lost
 const TAG_FURY_FULL_BONUS := 0x51199    # Fury Max Damage Bonus
 const FURY_FULL_SECONDS := 300.0 / 60.0
@@ -3554,9 +3586,11 @@ func _fury_step(delta: float, top: float) -> bool:
 		fury_clock -= every
 		if _now() - maxf(last_attack, last_hurt) > _fury_tag(TAG_FURY_START, 1.0):
 			var rate := _fury_tag(TAG_FURY_DEGEN, 0.0)
-			if resource < _fury_tag(TAG_FURY_REDUCED_AT, 0.0) * top:
-				rate = _fury_tag(TAG_FURY_REDUCED, rate)
-			resource = maxf(0.0, resource - rate * every)
+			var reduced_at := _fury_tag(TAG_FURY_REDUCED_AT, 0.0)
+			if reduced_at > 0.0 and resource < reduced_at * top:
+				rate = _fury_tag(TAG_FURY_REDUCED, 0.0)
+			if resource > 0.0 and rate > 0.0:  # Fury lost by decay is Fury spent (braki2 214)
+				_spend(minf(resource, rate * every), false)
 		else:
 			gain_resource(_fury_tag(TAG_FURY_ADD, 0.0) * every)
 	return true
@@ -3664,14 +3698,16 @@ func _step_bar(delta: float) -> void:
 	# that refills by itself, LIFE_REGEN of life after REGEN_AFTER seconds unhurt
 	var regen := float(hero_stats.get("resource_regen", 0.0))
 	var ooc_resource := float(hero_stats.get("ooc_resource", 0.0))
+	# every rise of a resource is raised by its Resource_Gain_Bonus_Percent (braki2 215); an ebb is not
+	var raise1 := 1.0 + _gain_share(gear, _primary_kind())
 	if _fury_step(delta, top):  # the Barbarian's Fury: its power's ticks (braki2 110)
 		pass
 	elif regen != 0.0 or ooc_resource > 0.0:
-		resource = clampf(resource + regen * delta, 0.0, top)
+		resource = clampf(resource + regen * (raise1 if regen > 0.0 else 1.0) * delta, 0.0, top)
 		if not fighting:
-			resource = minf(top, resource + top * ooc_resource * delta)
+			resource = minf(top, resource + top * ooc_resource * raise1 * delta)
 	elif not resource_spec[3]:  # Fury, Wrath and Spirit, once gained, stay until a skill spends them
-		resource = minf(top, resource + REFILL * top * delta)
+		resource = minf(top, resource + REFILL * top * raise1 * delta)
 	var ooc_life := float(hero_stats.get("ooc_life", 0.0))
 	if not hero_dead:
 		heal_hero(float(hero_stats.get("base_life_regen", 0.0)) * delta)
@@ -3679,7 +3715,8 @@ func _step_bar(delta: float) -> void:
 			heal_hero(life_max * ooc_life * delta)
 		elif ooc_life <= 0.0 and now - last_hurt > REGEN_AFTER:
 			heal_hero(LIFE_REGEN * life_max * delta)
-	resource = minf(top, resource + float(gear.get("resource_regen", 0.0)) * delta)  # sets
+	var set_regen := float(gear.get("resource_regen", 0.0))
+	resource = minf(top, resource + set_regen * (raise1 if set_regen > 0.0 else 1.0) * delta)  # sets
 	# the secondary resource (braki2 110): full at first (a new hero or class), its own regeneration
 	var kind2 := int(hero_stats.get("secondary_type", -1))
 	if kind2 != resource2_kind:
@@ -3687,7 +3724,10 @@ func _step_bar(delta: float) -> void:
 		resource2 = _secondary_top()
 	var top2 := _secondary_top()
 	if resource2_kind >= 0:
-		resource2 = clampf(resource2 + float(hero_stats.get("secondary_regen", 0.0)) * delta, 0.0, top2)
+		var regen2 := float(hero_stats.get("secondary_regen", 0.0))
+		if regen2 > 0.0:
+			regen2 *= 1.0 + _gain_share(gear, resource2_kind)
+		resource2 = clampf(resource2 + regen2 * delta, 0.0, top2)
 	if not hero_dead:
 		heal_hero(float(gear.get("life_regen", 0.0)) * delta)  # sets
 	_globe_regen_tick(delta)
@@ -4269,7 +4309,8 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 	# a channelled power is checked by its Continual Resource Cost and pays it each tick (_channel_tick);
 	# Resource Cost Min To Cast, after the same percent reductions, is needed to start any power
 	var cost := _skill_cost(g, power, channelled, powers, warnings)
-	var needs := maxf(cost, _cost_share(power, powers) * SkillsLib.value(g, power, SkillsLib.TAG_COST_MIN, 1, []))
+	var needs := maxf(_skill_cost(g, power, channelled, powers, [], true),  # the check: no coefficient (braki2 216)
+			_cost_share(power, powers) * SkillsLib.value(g, power, SkillsLib.TAG_COST_MIN, 1, []))
 	if _free_cost():
 		needs = 0.0  # a Reloaded shrine's buff; a gem's after a level gained
 	if channelled:
@@ -4418,9 +4459,13 @@ func _script_lands(power: String, name: String, run: Dictionary, n: int) -> void
 ## Continual Resource Cost), replaced by the hero's Power_Primary / Secondary_Resource_Cost_Override
 ## (a channel's Power_Channel_Cost_Override) for the power when a script buff sets one; times the share
 ## the percent reductions leave (_cost_share); less the flat ones (_cost_flat: Resource_Cost_Reduction_
-## Total of the resource plus the power's Power_Resource_Reduction), for a channel's pulse times its
-## Resource Cost Reduction Coefficient (0x50799, default 1); then at least 1 for a one-shot power that
-## costs anything (a channel's pulse may cost 0). 0 on a free cast (_free_cast).
+## Total of the resource plus the power's Power_Resource_Reduction) times the power's Resource Cost
+## Reduction Coefficient (0x50799, default 1; every power, braki2 216). Nothing is paid when the base
+## or the result is not above COST_EPSILON (a cost brought to 0 costs nothing); otherwise at least 1,
+## except for a channelled power or an overridden cost (ours: the game's exception for powers that use
+## client walking is not kept). 0 on a free cast (_free_cast). With `check` (the "can I cast" test):
+## the percent share less the flat sum without the coefficient, held at 0.
+const COST_EPSILON := 0.000001  # (ours: the game's tiny epsilon, its value not read)
 const TAG_COST_COEFFICIENT := 0x50799      # Resource Cost Reduction Coefficient
 const ATTR_PRIMARY_COST_OVERRIDE := 1339   # Power_Primary_Resource_Cost_Override (param: the power)
 const ATTR_SECONDARY_COST_OVERRIDE := 1340 # Power_Secondary_Resource_Cost_Override
@@ -4435,21 +4480,26 @@ const ATTR_FREE_CAST_ALL := 745            # Free_Cast_All
 const NO_OVERRIDE := 3.0e38                # the overrides' default: the float maximum
 
 
-func _skill_cost(g: Object, power: String, channelled: bool, powers: Dictionary, warnings := []) -> float:
+func _skill_cost(g: Object, power: String, channelled: bool, powers: Dictionary, warnings := [],
+		check := false) -> float:
 	if _free_cast(g, power):
 		return 0.0
 	var base := SkillsLib.value(g, power, SkillsLib.TAG_CONTINUAL_COST if channelled else SkillsLib.TAG_COST, 1, warnings)
 	var secondary := _pays_secondary(g, power)
 	var override := _script_attr(ATTR_CHANNEL_COST_OVERRIDE if channelled
 			else ATTR_SECONDARY_COST_OVERRIDE if secondary else ATTR_PRIMARY_COST_OVERRIDE, _power_handle(g, power), INF)
-	if override < NO_OVERRIDE:
+	var overridden := override < NO_OVERRIDE
+	if overridden:
 		base = override
-	if base <= 0.0:
+	if base <= COST_EPSILON:
 		return 0.0
 	var flat := _cost_flat(g, power, secondary)
-	if channelled:
-		return maxf(base * _cost_share(power, powers) - flat * SkillsLib.value_or(g, power, TAG_COST_COEFFICIENT, 1.0), 0.0)
-	return maxf(base * _cost_share(power, powers) - flat, 1.0)
+	if check:
+		return maxf(base * _cost_share(power, powers) - flat, 0.0)
+	var cost := base * _cost_share(power, powers) - flat * SkillsLib.value_or(g, power, TAG_COST_COEFFICIENT, 1.0)
+	if cost <= COST_EPSILON:
+		return 0.0  # fully reduced: free (braki2 216)
+	return cost if channelled or overridden else maxf(cost, 1.0)
 
 
 ## The share of a cost left after the percent reductions (braki2 111; they multiply, not add): of the
@@ -4772,7 +4822,12 @@ static func _contact_moments(player: AnimationPlayer) -> Array:
 ## Causes Knockback tag (0x50FB1) is set knocks back by its tags (braki2 105): Knockback Magnitude
 ## (0x50FB0, default 15), Height Min (0x50FB8, default 5) plus up to Height Delta (0x50FB9), Gravity
 ## Min (0x50FBC, default -0.05) plus up to Gravity Delta (0x50FBD); its description's knockback is then
-## not counted again. A description's knockback alone (ours) uses the defaults.
+## not counted again. A description's knockback alone (ours) uses the defaults. Braki2 220: Causes
+## Knockback counts when not 0 (a negative value too); magnitude and height are x (1 + the attacker's
+## Knockback_Attack_Scalar: gear "knockback_scalar", sets and script buffs; a monster's its script
+## buffs') before the target's Elite Modifiers row. Not kept (no state for them in the engine): the
+## refusal while the target's brain stance is "play animation" (a scripted animation; dying and dead
+## are refused through "dead"), and the reset of the target's power cooldown after a knockback.
 var skill_controls := {}
 const TAG_CAUSES_KNOCKBACK := 0x50FB1
 const TAG_KNOCKBACK_MAGNITUDE := 0x50FB0
@@ -4793,13 +4848,14 @@ func _control(g: Object, power: String, struck: Array, stage := -1) -> void:
 		var list := "StringList" + char(92) + "Powers.stl|enUS"
 		var texts: Dictionary = g.call("string_list", list) if g.call("has", list) else {}
 		skill_controls[power] = SkillsLib.controls(g, power, texts) if not texts.is_empty() else []
-	var tagged := _power_value(power, TAG_CAUSES_KNOCKBACK, 0.0) > 0.0
+	var tagged := _power_value(power, TAG_CAUSES_KNOCKBACK, 0.0) != 0.0
 	if tagged:
+		var scalar := 1.0 + float(gear_stats().get("knockback_scalar", 0.0))  # Knockback_Attack_Scalar (braki2 220)
 		for piece: Node3D in struck:
 			if is_instance_valid(piece) and not piece.get_meta("dead", false):
-				knock_back(piece, _power_value(power, TAG_KNOCKBACK_MAGNITUDE, KNOCKBACK),
-						_power_value(power, TAG_KNOCKBACK_HEIGHT, KNOCKBACK_HEIGHT)
-						+ randf() * maxf(_power_value(power, TAG_KNOCKBACK_HEIGHT_DELTA, 0.0), 0.0),
+				knock_back(piece, _power_value(power, TAG_KNOCKBACK_MAGNITUDE, KNOCKBACK) * scalar,
+						(_power_value(power, TAG_KNOCKBACK_HEIGHT, KNOCKBACK_HEIGHT)
+						+ randf() * maxf(_power_value(power, TAG_KNOCKBACK_HEIGHT_DELTA, 0.0), 0.0)) * scalar,
 						_power_value(power, TAG_KNOCKBACK_GRAVITY, KNOCKBACK_GRAVITY)
 						+ randf() * _power_value(power, TAG_KNOCKBACK_GRAVITY_DELTA, 0.0))
 	var listed := _tag_controls(power)  # its tags' controls first; its description's other kinds after
@@ -4860,8 +4916,12 @@ func _tag_controls(power: String) -> Array:
 ## rank (0) below the row's DM; then x (1 - CrowdControl_Reduction) (not a slow's length: its amount,
 ## x (1 - Movement Slow ER) x (1 - reduction), cc_amount). The resistance builds (_cc_build, only with
 ## a row, for the stun, root, fear and charm kinds) by 0.1 a second the projected end moves on (at
-## least 0.2 when already at 0.9 or more), and a knockback adds 0.4 (_cc_knockback; one at 0.65 or more
-## is ignored). It decays by 0.05 a second while the actor is free (ours: worked out when next read,
+## least 0.2 when already at 0.9 or more), and a knockback adds 0.4 (_cc_knockback, braki2 224: on
+## every actor, with or without a row; one at 0.65 or more is refused unless it comes from the same
+## continuous knockback power as the last, which adds 0.2, or 0.05 at 0.65 or more; the knockback sets
+## the projected end to its landing). The resistance is not capped at 1. A taunt is handled as a charm
+## (power_scripts.gd). An immunity by rank shows no number, except a fear's. It decays by 0.05 a second
+## while the actor is free (ours: worked out when next read,
 ## from the later of its last reading and the projected end, not every 20 ticks). Ours: an immunity by
 ## rank refuses the control (no buff events are sent); the duration bonuses of the caster's powers, item
 ## crowd-control procs and Debuff_Duration_Reduction_Percent on monsters are not kept. ---
@@ -4874,6 +4934,9 @@ const CC_RESIST_HIGH_GAIN := 0.2
 const CC_RESIST_DECAY := 0.05      # a second
 const CC_KNOCKBACK_GAIN := 0.4
 const CC_KNOCKBACK_IGNORED := 0.65
+const CC_KNOCKBACK_CONTINUOUS_GAIN := 0.2        # a continuous knockback power's (braki2 224)
+const CC_KNOCKBACK_CONTINUOUS_HIGH_GAIN := 0.05  # ... when the resistance is already at 0.65 or more
+const CC_KNOCKBACK_FLAT_END := 1.0  # 60 ticks: the projected end of a knockback with no gravity
 ## A foe's immunity to a kind: its monster file's slot (d3sno monster_attribute_indices): Stun_Immune
 ## 107, Freeze_Immune 106, Immune_To_Blind 104, Immune_To_Charm 103, Root_Immune 130, Fear_Immune 97,
 ## Slowdown_Immune 99.
@@ -4919,18 +4982,31 @@ func _cc_build(state: Dictionary, row: Dictionary, kind: String, until: float) -
 	var gain := CC_RESIST_PER_SECOND * (until - end)
 	if r >= CC_RESIST_HIGH:
 		gain = maxf(gain, CC_RESIST_HIGH_GAIN)
-	state["resist"] = minf(r + gain, 1.0)  # (ours: at most 1)
+	state["resist"] = r + gain  # not capped (braki2 224)
 	state["end"] = until
 
 
-func _cc_knockback(state: Dictionary, row: Dictionary) -> bool:
-	if row.is_empty():
-		return true
+## A knockback against the actor's crowd-control resistance (braki2 224; no Elite Modifiers row needed):
+## false when refused. `power` and `continuous`: a continuous knockback power (ours: the power flag
+## that marks one is not read, so the engine's callers give none yet); its id is kept as the actor's
+## Last_Continuous_Knockback_Power_ID.
+func _cc_knockback(state: Dictionary, power := "", continuous := false) -> bool:
 	var r := _cc_resistance(state)
-	if r >= CC_KNOCKBACK_IGNORED:
+	var same := not power.is_empty() and String(state.get("last_continuous", "")) == power
+	if r >= CC_KNOCKBACK_IGNORED and not same:
 		return false
-	state["resist"] = minf(r + CC_KNOCKBACK_GAIN, 1.0)
+	if continuous:
+		state["resist"] = r + (CC_KNOCKBACK_CONTINUOUS_HIGH_GAIN if r >= CC_KNOCKBACK_IGNORED else CC_KNOCKBACK_CONTINUOUS_GAIN)
+		state["last_continuous"] = power
+	else:
+		state["resist"] = r + CC_KNOCKBACK_GAIN
 	return true
+
+
+## A knockback that went ahead: the projected end is its landing, `seconds` from now (braki2 224; ours:
+## no Knock Back Land animation time added).
+func _cc_knockback_lands(state: Dictionary, seconds: float) -> void:
+	state["end"] = _now() + seconds
 
 
 ## A foe's Elite Modifiers row (ElitesLib.elite_modifier: by its rank and its monster file's Is Elite
@@ -4979,6 +5055,8 @@ func control_foe(piece: Node3D, kind: String, seconds: float, amount := 0.0) -> 
 	var row := _elite_row(piece)
 	var got := cc_length(state, row, kind, seconds, 0.0)
 	if got <= 0.0:
+		if kind == "fear":
+			float_number(piece, FLOAT_IMMUNE)  # immune by rank: shown for a fear only (braki2 224)
 		return
 	var until := _now() + got
 	_cc_build(state, row, kind, until)
@@ -5019,9 +5097,12 @@ func control_hero(kind: String, seconds: float, amount := 0.0, from := Vector3(N
 		return 0.0
 	var row := _player_row()
 	if kind == "knockback":
-		if not _cc_knockback(hero_cc_state, row):
+		if not _cc_knockback(hero_cc_state):
 			return 0.0
-		return _knock_rolled(row, amount if amount > 0.0 else KNOCKBACK)
+		var pushed := _knock_rolled(row, amount if amount > 0.0 else KNOCKBACK)
+		if pushed > 0.0:
+			_cc_knockback_lands(hero_cc_state, CC_KNOCKBACK_FLAT_END)  # (ours: the push's flight not timed)
+		return pushed
 	var gear := gear_stats()
 	seconds = maxf(seconds * (1.0 - clampf(float(gear.get("debuff_reduction", 0.0)), 0.0, 1.0)), CC_TICK)
 	var reduction := float(gear.get("cc_reduction", 0.0))
@@ -5081,7 +5162,7 @@ func knock_back(piece: Node3D, magnitude: float, height := KNOCKBACK_HEIGHT, gra
 	if _mod(mods, MOD_IMMUNE_TO_KNOCKBACK) > 0.0 or weight <= 0.0:
 		return
 	var state := _cc_state(piece)
-	if not _cc_knockback(state, _elite_row(piece)):  # its crowd-control resistance (braki2 186)
+	if not _cc_knockback(state):  # its crowd-control resistance (braki2 186, 224)
 		return
 	var far := _knockback(piece, magnitude) * weight
 	if far <= 0.0:
@@ -5097,6 +5178,7 @@ func knock_back(piece: Node3D, magnitude: float, height := KNOCKBACK_HEIGHT, gra
 	var seconds := KNOCKBACK_TIME
 	if gravity < 0.0 and top > 0.0:
 		seconds = 2.0 * sqrt(2.0 * top / -gravity) / 60.0
+	_cc_knockback_lands(state, seconds if gravity < 0.0 and top > 0.0 else CC_KNOCKBACK_FLAT_END)
 	create_tween().tween_method(func(t: float) -> void:
 		if is_instance_valid(piece):
 			piece.position = from.lerp(to, t) + Vector3(0, 0, 4.0 * top * t * (1.0 - t)), 0.0, 1.0, seconds)
@@ -5106,44 +5188,48 @@ func knock_back(piece: Node3D, magnitude: float, height := KNOCKBACK_HEIGHT, gra
 ## Buff Attributes gives the hero those attributes (the ones the engine uses: LootLib.stat_name), kept
 ## per power and buff index 0, the hero the caster, the buff level the skill level the formulas see (1).
 ## Braki2 114: a power whose SpellFunc tags name the generic attribute buff spell effect (0xE2100) gives
-## them as the game's effect does: stack rule Never, no end, kept through death; another power's use
-## (the engine's older path; ours: the game applies the tags only through that effect, shrines and
-## monster brains) gives them for its Buff Duration Min + Delta under the default rule, Never stack too.
-## The amounts count only while the hands pass the weapon checks (Generic Buff Weapon Class Requirement
-## for the main hand, ... Offhand for the off hand: the item labels, loot.gd has_label); else they are 0.
+## them as the game's effect does: stack rule Never, no end, kept through death. Braki2 219: a power
+## that does not name that effect gives nothing from its Generic Buff tags (the game reads them only in
+## that effect, shrine buffs and monster brains; such a power's buff, if any, comes from its script).
+## The weapon checks (Generic Buff Weapon Class Requirement for the main hand, ... Offhand for the off
+## hand: the item labels, loot.gd has_label) are made once, when the buff is made: a hand failing
+## stores the amounts as 0 in that buff, and swapping weapons later changes nothing until it is made
+## again. An amount of a whole-number stat is truncated (ours: the engine's whole-number stats stand
+## for the game's integer attributes).
 ## The foes' controls (_control) keep the longest end, as BUFF_STACK_LONGEST. ---
-var skill_buffs := {}  # "power|buff index" -> [{"source", "level", "until", "stats", "persist", "weapon", "offhand"}]
+var skill_buffs := {}  # "power|buff index" -> [{"source", "level", "until", "stats", "persist"}]
 const SKILL_BUFF_RULE := SkillsLib.BUFF_STACK_NEVER
 const SKILL_BUFF_SOURCE := 0  # the hero as the caster
 
 
 func _skill_buff(g: Object, power: String) -> void:
 	var buff := SkillsLib.generic_buff(g, power)
-	if buff.is_empty():
-		return
+	if buff.is_empty() or not bool(buff.get("spell", false)):
+		return  # without the generic attribute buff spell effect the tags give nothing (braki2 219)
+	var checks := {"weapon": int(buff.get("weapon", -1)), "offhand": int(buff.get("offhand", -1))}
+	var armed := _buff_weapons_pass(checks)  # evaluated once, now (braki2 219)
 	var gives := {}
 	for a: Dictionary in buff["attributes"]:
 		var stat := LootLib.stat_name({"attribute": int(a["attribute"]), "param": int(a["param"])})
-		if not stat.is_empty():
-			gives[stat] = LootLib.add_stat(gives, stat, float(a["amount"]))
+		if stat.is_empty():
+			continue
+		var amount := float(a["amount"]) if armed else 0.0
+		if not (stat in LootLib.SHARE_STATS or stat in LootLib.COMBINED_STATS):
+			amount = float(int(amount))  # an integer attribute: truncated
+		gives[stat] = LootLib.add_stat(gives, stat, amount)
 	if gives.is_empty():
 		return
 	var key := "%s|0" % power
 	var instances: Array = skill_buffs.get(key, [])
-	var spell := bool(buff.get("spell", false))
-	var seconds := float(buff["seconds"])
-	var made := {"source": SKILL_BUFF_SOURCE, "level": 1, "until": INF if spell else _now() + seconds, "stats": gives,
-			"persist": spell, "weapon": int(buff.get("weapon", -1)), "offhand": int(buff.get("offhand", -1))}
+	var made := {"source": SKILL_BUFF_SOURCE, "level": 1, "until": INF, "stats": gives, "persist": true}
 	if not SkillsLib.stack_buff(instances, made, SKILL_BUFF_RULE, int(buff["max_stack"])):
 		return
 	skill_buffs[key] = instances
 	_hero_progress(g, false)
-	if not spell:
-		get_tree().create_timer(seconds + 0.05).timeout.connect(_skill_buffs_ended)
 
 
 ## Whether a skill buff's weapon checks pass (braki2 114): each hand's item carries the label its
-## check names (none named: passes).
+## check names (none named: passes). Asked once, when the buff is made (braki2 219).
 func _buff_weapons_pass(b: Dictionary) -> bool:
 	if loot == null:
 		return true
@@ -5165,9 +5251,7 @@ func skill_buff_stats() -> Dictionary:
 			continue
 		skill_buffs[key] = left
 		for b: Dictionary in left:
-			if not _buff_weapons_pass(b):
-				continue  # a hand fails its weapon check: the amounts are 0 (braki2 114)
-			var gives: Dictionary = b["stats"]
+			var gives: Dictionary = b["stats"]  # (a failed weapon check made them 0: _skill_buff)
 			for k: String in gives:
 				out[k] = _add_stat(out, k, float(gives[k]))  # skills_damage kept as a share
 	return out
@@ -5245,6 +5329,15 @@ const TAG_MAINHAND_ONLY_COMBO := 0x50867  # + stage (Combo Level 1..3)
 const ONE_HANDED := 1                     # WEAPON_CLASSES: a one-handed weapon
 var dual_hand := 0       # DualWield_Hand: 0 the main hand, 1 the off hand
 var dual_hand_next := 0  # DualWield_Hand_Next
+## The both-hands strike (braki2 217): whenever the next hand is set, a roll against HeroData's
+## DualWieldBothAttackChance (loot.gd hero_stats "dual_both_chance"; ours: read as a share) above
+## 0.000001, while no replacement waits, makes the next basic attack the globals' "weapon melee
+## instant, both hands" (GlobalSNO 1401). Ours: the global SNO list is not read, so the engine's plain
+## swing stands in for it, keeps the hand (the both-hands power does not flip it) and deals both
+## hands' weapon hits added together (how the game sums them was not traced).
+const DUAL_BOTH_EPSILON := 0.000001
+var dual_both_next := false  # the next basic attack strikes with both weapons
+var swing_both := false      # the swing under way is that both-hands strike
 
 
 func dual_wielding() -> bool:
@@ -5263,7 +5356,8 @@ func _hand_weapon() -> Dictionary:
 func _choose_hand(g: Object, power: String, stage := -1) -> void:
 	var off_only := not equipped.has(3) and equipped.has(4) and _weapon_class(equipped[4]) == ONE_HANDED
 	if not dual_wielding():
-		dual_hand = 1 if off_only else 0
+		if off_only:  # ours: the only weapon is the off hand's; else the hand is left as it is (braki2 217)
+			dual_hand = 1
 		return
 	var main_only := false
 	var affected := power.is_empty()
@@ -5276,13 +5370,35 @@ func _choose_hand(g: Object, power: String, stage := -1) -> void:
 	elif affected:
 		dual_hand = dual_hand_next
 		dual_hand_next = 1 - dual_hand
-	else:
-		dual_hand = 0
+		_roll_both_hands()
+	# a power neither main-hand only nor affected by dual wield leaves the hand alone (braki2 217)
 
 
-## The current hand flipped (a script's PowerSwitchDualWieldHand, a channel's pulse): only while dual
-## wielding; the next power takes the other one.
-func switch_hand() -> void:
+## The both-hands roll made whenever the next hand is set (see dual_both_next).
+func _roll_both_hands() -> void:
+	var chance := float(hero_stats.get("dual_both_chance", 0.0))
+	if not dual_both_next and chance > DUAL_BOTH_EPSILON and randf() <= chance:
+		dual_both_next = true
+
+
+## The off hand's weapon taken off (braki2 217): dual wielding starts over, the main hand current and
+## the off hand next, with the both-hands roll.
+func _off_hand_weapon_gone(item: Dictionary) -> void:
+	if _weapon_class(item) == 0:
+		return
+	dual_hand = 0
+	dual_hand_next = 1
+	_roll_both_hands()
+
+
+## The current hand flipped (a script's PowerSwitchDualWieldHand, a channel's pulse): only for a power
+## Affected By Dual Wield (`power` "" : the caller has checked) while dual wielding; the next power takes
+## the other one (braki2 217).
+func switch_hand(power := "") -> void:
+	if not power.is_empty():
+		var g := _native_game()
+		if g == null or SkillsLib.value(g, power, TAG_AFFECTED_BY_DUAL_WIELD, 1, []) <= 0.0:
+			return
 	if dual_wielding():
 		dual_hand = 1 - dual_hand
 		dual_hand_next = 1 - dual_hand
@@ -5488,13 +5604,98 @@ func _break_in_reach(spot: Vector3, radius: float, power := "") -> int:
 ## (SkillsLib.stack_buff). Every DOT_TICK (20 game ticks) each instance deals its damage per second
 ## times the time since its last tick, summed per kind, as a damage over time (hurt_foe with
 ## blow_over_time: no crit, no on-hit effects, no to-hit roll); an instance replaced or ended deals
-## what it owes first; a dead foe's are dropped. Ours: the crit is kept for nothing but the record. ---
+## what it owes first; a dead foe's are dropped. Braki2 242: the crit of the original hit is carried
+## into each tick's damage record (dot_crit: the death blow's record; the ticks' numbers stay DoT
+## numbers, ours). Not changed (the description asks for a check in the game first): the game's DoTs
+## are instances of one global DoT debuff power, so their stack rule would meet every DoT on the target
+## (by source for rules 2 and 7), while the remaining-damage test looks under the originating power;
+## the engine keeps them per originating power. ---
 const DOT_TICK := 20.0 / 60.0
 const DOT_STACK_DEFAULT := SkillsLib.BUFF_STACK_ALWAYS
 const DOT_MAX_DEFAULT := SkillsLib.DOT_MAX_STACK_DEFAULT
 var dot_hit := {}           # while a skill's hit is dealt: {seconds, power, rule, max} turns it into a DoT
 var dot_pieces: Array = []  # the foes with DoTs running
 var dot_next := 0.0
+var dot_crit := false       # the DoT tick being dealt comes from a critical hit (braki2 242)
+
+
+## --- Damage over time from a power's duration tags (braki2 241), whoever casts it: a non-scripted
+## power's duration per element is Bleed Duration (0x508C0) for physical, Fire Duration (0x508F8),
+## Arcane Duration (0x508E0), Holy Duration (0x508F0); the other elements none (ours: the power's
+## Bleed_Duration attribute is not read). A monster's blow landing on the hero with such a duration
+## turns that element's amount, after the hero's resistance, reductions, armour and absorbs (ours:
+## before the block, which then takes from the rest), into a DoT debuff on the hero: amount / duration
+## a second for the duration x (1 - Debuff_Duration_Reduction_Percent), ticking every DOT_TICK, its
+## stack rule and max the power's Dot Stacking Method / Max Stack Count (per power, as the foes' DoTs,
+## the remaining-damage test with a max of 1); the hit deals 0 of it. Death drops them, nothing more
+## dealt. The hero's own skills take their duration from these tags first (_skill_over: the
+## description's "over M seconds" only when the tags give none, ours). ---
+const TAG_DOT_DURATION := {"physical": 0x508C0, "fire": 0x508F8, "arcane": 0x508E0, "holy": 0x508F0}
+var hero_dots := {}  # power -> [{"source", "level", "until", "dps", "kind", "last"}]
+var hero_dot_next := 0.0
+
+
+## A power's DoT duration for an element (seconds; 0: dealt at once).
+func _dot_seconds(power: String, kind: String) -> float:
+	if power.is_empty() or not TAG_DOT_DURATION.has(kind):
+		return 0.0
+	return maxf(_power_value(power, int(TAG_DOT_DURATION[kind]), 0.0), 0.0)
+
+
+func _hero_add_dot(power: String, kind: String, total: float, seconds: float) -> void:
+	if hero_dead or total <= 0.0:
+		return
+	seconds *= 1.0 - clampf(float(gear_stats().get("debuff_reduction", 0.0)), 0.0, 1.0)
+	if seconds < CC_TICK:
+		_hero_loses(total, kind, null, FLOAT_DOT_TAKEN)  # (ours: too short to tick: dealt at once)
+		return
+	var now := _now()
+	var list: Array = hero_dots.get(power, [])
+	_hero_dot_settle(list, now)
+	var max_stack := int(_power_value(power, SkillsLib.TAG_DOT_MAX_STACK, DOT_MAX_DEFAULT))
+	if max_stack <= 1:
+		for d: Dictionary in list:
+			if (float(d["until"]) - now) * float(d["dps"]) > total:
+				return
+	var made := {"source": 0, "level": 1, "until": now + seconds, "dps": total / seconds, "kind": kind, "last": now}
+	if not SkillsLib.stack_buff(list, made, int(_power_value(power, SkillsLib.TAG_DOT_STACKING, DOT_STACK_DEFAULT)), max_stack):
+		return
+	hero_dots[power] = list
+
+
+## The hero's DoT instances of `list` deal what they owe up to `now`, summed per kind; ended ones go.
+func _hero_dot_settle(list: Array, now: float) -> void:
+	var owed := {}
+	for d: Dictionary in list:
+		var to := minf(now, float(d["until"]))
+		var amount := float(d["dps"]) * maxf(to - float(d["last"]), 0.0)
+		d["last"] = to
+		if amount > 0.0:
+			owed[String(d["kind"])] = float(owed.get(String(d["kind"]), 0.0)) + amount
+	for i in range(list.size() - 1, -1, -1):
+		if float((list[i] as Dictionary)["until"]) <= now:
+			list.remove_at(i)
+	for k: String in owed:
+		if hero_dead:
+			return
+		_hero_loses(float(owed[k]), k, null, FLOAT_DOT_TAKEN)
+
+
+func _hero_dot_tick() -> void:
+	if hero_dots.is_empty():
+		return
+	if hero_dead or walker == null:
+		hero_dots.clear()  # death drops them, nothing more dealt
+		return
+	var now := _now()
+	if now < hero_dot_next:
+		return
+	hero_dot_next = now + DOT_TICK
+	for power: Variant in hero_dots.keys():
+		var list: Array = hero_dots[power]
+		_hero_dot_settle(list, now)
+		if list.is_empty():
+			hero_dots.erase(power)
 
 
 func add_dot(piece: Node3D, total: float, seconds: float, kind: String, power: String, rule := DOT_STACK_DEFAULT,
@@ -5528,13 +5729,14 @@ func add_dot(piece: Node3D, total: float, seconds: float, kind: String, power: S
 
 ## The instances of `list` deal what they owe up to `now` (summed per kind); the ended ones go.
 func _dot_settle(piece: Node3D, list: Array, now: float) -> void:
-	var owed := {}
+	var owed := {}  # "kind|crit (0/1)" -> amount
 	for d: Dictionary in list:
 		var to := minf(now, float(d["until"]))
 		var amount := float(d["dps"]) * maxf(to - float(d["last"]), 0.0)
 		d["last"] = to
 		if amount > 0.0:
-			owed[d["kind"]] = float(owed.get(d["kind"], 0.0)) + amount
+			var owed_key := "%s|%d" % [String(d["kind"]), 1 if bool(d.get("crit", false)) else 0]
+			owed[owed_key] = float(owed.get(owed_key, 0.0)) + amount
 	for i in range(list.size() - 1, -1, -1):
 		if float((list[i] as Dictionary)["until"]) <= now:
 			list.remove_at(i)
@@ -5542,11 +5744,14 @@ func _dot_settle(piece: Node3D, list: Array, now: float) -> void:
 		if not is_instance_valid(piece) or piece.get_meta("dead", false):
 			return  # nothing more after death
 		blow_over_time = true
-		hurt_foe(piece, float(owed[k]), true, String(k), true)
+		dot_crit = String(k).get_slice("|", 1) == "1"
+		hurt_foe(piece, float(owed[k]), true, String(k).get_slice("|", 0), true)
+		dot_crit = false
 		blow_over_time = false
 
 
 func _dot_tick() -> void:
+	_hero_dot_tick()
 	if dot_pieces.is_empty():
 		return
 	var now := _now()
@@ -5996,7 +6201,9 @@ func _skill_lands(power: String, name: String, aim := Vector3(NAN, 0, 0), reach 
 		return
 	var share := _skill_share(g, power)
 	var kind := _skill_kind(g, power)
-	var over := _skill_over(g, power)  # damage dealt over seconds: the whole a damage over time (dot_hit)
+	var over := _dot_seconds(power, kind)  # its duration tag for the element first (braki2 241)
+	if over <= 0.0:
+		over = _skill_over(g, power)  # damage dealt over seconds: the whole a damage over time (dot_hit)
 	var missile := _skill_missile(g, power)
 	if not missile.is_empty():
 		_fly_missile(missile, _weapon_hit() * share * _damage_scale(), kind, power, point, clicked)
@@ -7631,7 +7838,10 @@ func _swing(toward: Vector3) -> void:
 	walk_path = PackedVector3Array()
 	use_target = null
 	attack_target = null
-	_choose_hand(_native_game(), "")  # dual wielding: the hand this swing takes (braki2 113)
+	swing_both = dual_both_next and dual_wielding()  # the both-hands strike keeps the hand (braki2 217)
+	dual_both_next = false
+	if not swing_both:
+		_choose_hand(_native_game(), "")  # dual wielding: the hand this swing takes (braki2 113)
 	_play_blended(walker_player, &"hero/attack", ACT_BLEND)
 	last_attack = _now()
 	_gem("attacked", [], null)
@@ -7658,7 +7868,14 @@ func _swing_lands() -> void:
 	blow_skill = ""
 	blow_spends = false
 	blow_primary = true
-	var hit := _strike(_weapon_hit())
+	var damage := _weapon_hit()
+	if swing_both and dual_wielding():  # both weapons strike (braki2 217; ours: their hits added)
+		var kept := dual_hand
+		dual_hand = 1 - kept
+		damage += _weapon_hit()
+		dual_hand = kept
+	swing_both = false
+	var hit := _strike(damage)
 	if hit > 0 and current_hero.is_empty():  # the viewer's count; a game says nothing
 		_status("the swing reaches %d %s" % [hit, "creature" if hit == 1 else "creatures"])
 
@@ -7726,7 +7943,7 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 	if by_hero and not blow_over_time:  # the monster's resistance to the kind, then its armour, against the hero's level (a DoT's tick: taken at its start)
 		damage *= (1.0 - resist_share(monster_resistance(piece, _resist_kind(kind)), hero_level)) \
 				* (1.0 - armour_share(monster_armour(piece), hero_level))
-	var crit := false
+	var crit := blow_over_time and dot_crit  # a DoT tick: its hit's crit, for the record (braki2 242)
 	var gear := gear_stats() if blow else {}
 	var powers := power_totals() if blow else {}
 	# the critical chance: the hero's own (the class's base, paragon, sets) capped at the class's
@@ -7942,7 +8159,7 @@ func _on_hit_gains(dealt: float, gear: Dictionary) -> void:
 		heal_hero(float(gear["life_steal"]) * dealt)
 	var proc := _proc_coefficient(blow_skill)
 	if float(gear.get("resource_on_hit", 0)) > 0.0 and proc > 0.0:
-		gain_resource(float(gear["resource_on_hit"]) * proc)
+		gain_resource(float(gear["resource_on_hit"]) * proc, false, true)
 	if float(gear.get("life_on_hit", 0)) > 0.0 and blow_life_ok and life_hit_cast != blow_cast:
 		life_hit_cast = blow_cast
 		heal_hero(float(gear["life_on_hit"]))
@@ -7998,7 +8215,9 @@ func _power_value(power: String, tag: int, fallback: float) -> float:
 
 ## A blow's delivery and payload from its power's tags (braki2 103; d3sno cov_tags power_tuning):
 ## Delivery Mechanism (0x50B80: 1 melee, 2 ranged, 3 magic, 4 damage over time, 5 thorns; 0 unknown,
-## then ours: ranged for a projectile, else melee), Triggers Hit Procs and Thorns (0x50B90, default 1),
+## the default, kept as 0: neither melee nor ranged, so no thorns and no melee or ranged reduction, the
+## melee dodge bonus; braki2 218. Ours: a blow with no power file at all, the engine's own, stays
+## ranged for a projectile, else melee), Triggers Hit Procs and Thorns (0x50B90, default 1),
 ## AlwaysHits (0x500E0) and Hit Chance (0x50880). A thorns delivery, AlwaysHits and a Payload Type 2
 ## (AOE) or 3 (AOE_ALL) are unavoidable: no dodge, no to-hit roll. The roll: the power's Hit Chance (1
 ## when unset or about 0) times the attacker's Hit_Percent, the globals' server hit chance (0x174;
@@ -8007,6 +8226,7 @@ const TAG_DELIVERY := 0x50B80
 const TAG_TRIGGERS_HIT_PROCS := 0x50B90
 const TAG_ALWAYS_HITS := 0x500E0
 const TAG_HIT_CHANCE := 0x50880
+const DELIVERY_UNKNOWN := 0
 const DELIVERY_MELEE := 1
 const DELIVERY_RANGED := 2
 const DELIVERY_MAGIC := 3
@@ -8016,10 +8236,11 @@ const HIT_CHANCE_DEFAULT := 0.95
 
 
 func _delivery(power: String, shot: bool) -> int:
-	var d := int(_power_value(power, TAG_DELIVERY, 0.0))
-	if d <= 0:
+	var g := _native_game()
+	if power.is_empty() or g == null or not bool(g.call("has", power)):  # the engine's own blow (ours)
 		return DELIVERY_RANGED if shot else DELIVERY_MELEE
-	return d
+	var d := int(_power_value(power, TAG_DELIVERY, 0.0))
+	return d if d > 0 else DELIVERY_UNKNOWN
 
 
 func _unavoidable(power: String, delivery: int) -> bool:
@@ -15622,7 +15843,10 @@ func equip(item: Dictionary, want_slot := -1) -> void:
 	var cls := _weapon_class(item)
 	if slot == 3 and cls in TWO_HANDED and equipped.has(4):
 		back.append(equipped[4])
+		_off_hand_weapon_gone(equipped[4])
 		equipped.erase(4)
+	elif slot == 4 and equipped.has(4):
+		_off_hand_weapon_gone(equipped[4])
 	if slot == 4 and equipped.has(3) and _weapon_class(equipped[3]) in TWO_HANDED:
 		back.append(equipped[3])
 		equipped.erase(3)
@@ -15642,6 +15866,8 @@ func unequip(slot: int, x := -1, y := -1) -> void:
 		_status(_word("Not enough Inventory space to complete this operation."))
 		return
 	equipped.erase(slot)
+	if slot == 4:
+		_off_hand_weapon_gone(item)  # braki2 217
 	if x >= 0:
 		move_carried(item, x, y)  # dragged to that place of the backpack
 	_equipment_changed()
@@ -19400,10 +19626,12 @@ func _monster_lands(target: Variant, reach: float, power := "", shot := false) -
 	var blow := monster_blow(piece)
 	var total := 0.0
 	var kind := "physical"
+	var dot_parts := {}  # kind -> its part after resistance (braki2 241)
 	for k: String in blow:
 		var part := float(blow[k]) * (1.0 - _resist_reduction(k, level))
 		if k == "physical":
 			part *= 1.0 - float(gear.get("absorb_physical", 0.0))
+		dot_parts[k] = part
 		total += part
 		if float(blow[k]) > float(blow.get(kind, 0.0)):
 			kind = k
@@ -19416,12 +19644,27 @@ func _monster_lands(target: Variant, reach: float, power := "", shot := false) -
 		total *= 1.0 - float(gear.get("elite_reduction", 0.0))
 	total *= (1.0 - _armour_reduction(level)) * (1.0 - float(gear.get("absorb_all", 0.0))) \
 			* (1.0 - float(hero_stats.get("class_reduction", 0.0)))
+	# the elements with a duration in its power's tags become DoTs on the hero (braki2 241)
+	var dot_over := {}  # kind -> [amount, seconds]
+	var raw_sum := 0.0
+	for k: String in dot_parts:
+		raw_sum += float(dot_parts[k])
+	if total > 0.0 and raw_sum > 0.0:
+		for k: String in dot_parts:
+			var secs := _dot_seconds(power, k)
+			if secs > 0.0:
+				dot_over[k] = [total * float(dot_parts[k]) / raw_sum, secs]
+		for k: String in dot_over:
+			total -= float((dot_over[k] as Array)[0])
+		total = maxf(total, 0.0)
 	var block := minf(1.0, minf(1.0, float(gear.get("block_chance", 0.0))) + float(gear.get("block_uncapped", 0.0)))
 	if block > 0.0 and randf() < block:
 		float_number(walker, FLOAT_BLOCK)
 		total = maxf(0.0, total - (float(gear.get("block_min", 0.0)) + randf() * float(gear.get("block_delta", 0.0)))
 				* (1.0 + float(gear.get("block_percent", 0.0))))
 	_hero_loses(total, kind, piece)
+	for k: String in dot_over:
+		_hero_add_dot(power, k, float((dot_over[k] as Array)[0]), float((dot_over[k] as Array)[1]))
 	if thorny:
 		_thorns(piece, total, gear)
 	if sfx != null:
@@ -19435,8 +19678,10 @@ func _monster_lands(target: Variant, reach: float, power := "", shot := false) -
 	for c: Dictionary in _tag_controls(power):
 		if randf() < float(c["chance"]):
 			control_hero(String(c["kind"]), float(c["seconds"]), float(c["amount"]), piece.position)
-	if _power_value(power, TAG_CAUSES_KNOCKBACK, 0.0) > 0.0 and affix_powers != null:
-		var far := control_hero("knockback", 0.0, _power_value(power, TAG_KNOCKBACK_MAGNITUDE, KNOCKBACK))
+	if _power_value(power, TAG_CAUSES_KNOCKBACK, 0.0) != 0.0 and affix_powers != null:  # not 0 (braki2 220)
+		var foe_scalar: float = 1.0 + float((power_scripts.call("foe_stats", piece) as Dictionary).get("knockback_scalar", 0.0)) \
+				if power_scripts != null else 1.0
+		var far := control_hero("knockback", 0.0, _power_value(power, TAG_KNOCKBACK_MAGNITUDE, KNOCKBACK) * foe_scalar)
 		if far > 0.0:
 			affix_powers.call("push_hero", piece.position, far)
 	if affix_powers != null and not hero_dead:
@@ -19462,14 +19707,14 @@ func hurt_hero(damage: float, kind := "physical") -> void:
 
 ## Life lost to a blow, `amount` after armour and resistances, of `kind`, from the foe `by` (or null):
 ## the legendary gems' share of it first (legendary_gems.gd incoming: a dodge, a shield, a stagger).
-func _hero_loses(amount: float, kind: String, by: Variant) -> void:
+func _hero_loses(amount: float, kind: String, by: Variant, what := FLOAT_TAKEN) -> void:
 	if dev_god:
 		return
 	last_hurt = _now()
 	last_hurt_kind = kind
 	amount *= 1.0 - minf(float(power_totals().get("taken", 0.0)), 0.75)  # a power: all damage taken down
 	var lost := float(_gem("incoming", [amount, kind, by], amount))
-	drain_life(lost, FLOAT_TAKEN)
+	drain_life(lost, what)  # (a DoT's tick: FLOAT_DOT_TAKEN, braki2 241)
 	_fury_hurt(lost)  # the Fury power: Fury from life lost (braki2 110)
 	if power_scripts != null:  # the script buffs' OnGetHitEffect
 		power_scripts.call("hero_hit", amount, by)

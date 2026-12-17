@@ -188,6 +188,16 @@ const COMBINED_STATS := ["melee_reduction", "ranged_reduction", "elite_reduction
 ## 3 cold, 4 poison, 5 arcane, 6 holy: read from the affixes' names, PhysicalResist ... ArcaneResist),
 ## and 96 for every type (ResistAll). Stat names resist_<type> and resist_all.
 const RESIST_KINDS := ["physical", "fire", "lightning", "cold", "poison", "arcane", "holy"]
+## Spending_Resource_Heals_Percent (Switch id 73, d3sno x360_attributes; its parameter the resource
+## type): life healed per point of that resource spent (ours: read as life per point), stat
+## spend_heals_<type>, kept as a share.
+const SPENDING_HEALS := 73
+## Attributes with the resource type as their parameter (Switch ids, d3sno x360_attributes; braki2
+## 215): Resource_Gain_Bonus_Percent (1074), Resource_On_Hit_Bonus_Pct (343), Resource_On_Hit_Bonus
+## (344). Stat <name>_<type>, or the plain name when no type is given.
+const RESOURCE_PARAM_STATS := {1074: "resource_gain_bonus", 343: "resource_on_hit_pct", 344: "resource_on_hit_bonus"}
+## Stats named by a prefix and a parameter that are kept as shares (not rounded).
+const SHARE_PREFIXES := ["spend_heals_", "resource_gain_bonus", "resource_on_hit_pct", "resource_on_hit_bonus"]
 
 
 ## A stat name for an affix attribute ({attribute, param}), "" when the engine has no use for it.
@@ -198,6 +208,13 @@ static func stat_name(attr: Dictionary) -> String:
 		return "resist_" + RESIST_KINDS[p] if p >= 0 and p < RESIST_KINDS.size() else ""
 	if id == 96:
 		return "resist_all"
+	if id == SPENDING_HEALS:  # per resource type (braki2 214): spend_heals_<type>
+		var kind := int(attr.get("param", -1))
+		return "spend_heals_%d" % kind if kind >= 0 else ""
+	if id in RESOURCE_PARAM_STATS:  # per resource type (braki2 215): <stat>_<type>; no type: the plain stat
+		var rtype := int(attr.get("param", -1))
+		var stem := String(RESOURCE_PARAM_STATS[id])
+		return "%s_%d" % [stem, rtype] if rtype >= 0 else stem
 	return AFFIX_STATS.get(id, "")
 
 
@@ -211,7 +228,8 @@ const SHARE_STATS := ["life_percent", "xp_bonus", "gold_find", "bleed_chance",
 		"globe_chance", "globe_chance_mult", "cc_reduction", "debuff_reduction",
 		"globe_heal_bonus", "globe_heal_rate", "globe_mana_percent", "faster_healing", "xp_super",
 		"resource_gain_bonus",  # Resource_Gain_Bonus_Percent (set_bonuses.gd STATS, braki2 110)
-		"cost_reduction_flat"]  # Resource_Cost_Reduction_Amount (set_bonuses.gd STATS, braki2 111)
+		"cost_reduction_flat",  # Resource_Cost_Reduction_Amount (set_bonuses.gd STATS, braki2 111)
+		"knockback_scalar"]  # Knockback_Attack_Scalar (set_bonuses.gd STATS, braki2 220)
 ## Item qualities (the loot distribution's order): 0 inferior, 1 normal, 2 superior, 3-5 magic with 1-3
 ## affixes, 6-8 rare with 4-6, 9 legendary, 10 special.
 const QUALITIES := 11
@@ -1467,7 +1485,7 @@ func shown_quality(gbids: Array) -> int:
 static func add_stat(stats: Dictionary, name: String, value: float) -> Variant:
 	if name in COMBINED_STATS:
 		return 1.0 - (1.0 - float(stats.get(name, 0.0))) * (1.0 - value)
-	if name in SHARE_STATS:
+	if name in SHARE_STATS or SHARE_PREFIXES.any(func(p: String) -> bool: return name.begins_with(p)):
 		return float(stats.get(name, 0.0)) + value
 	return int(stats.get(name, 0)) + int(round(value))
 

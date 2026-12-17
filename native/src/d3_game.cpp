@@ -2849,6 +2849,8 @@ Dictionary D3Game::world_info(const String &name, const Array &placed) {
 					info->second.dist_nodes[2], info->second.dist_nodes[3] });  // braki2 130
 			// its XP density multiplier (flXPDensityMultiplier, Switch 0x208; 1 where not read; braki2 131)
 			d["xp_density"] = info->second.has_xp_density ? info->second.xp_density : 1.0f;
+			// its "disable distribution spawning" flag (dwFlags bit 1, braki2 229)
+			d["no_distribution"] = (info->second.flags & 2u) != 0;
 		}
 		// its no-spawn circles (x, y, radius; scene space): those of its marker sets that are always
 		// active (label -1) or whose label its sub-scene fill switched on (braki2 129)

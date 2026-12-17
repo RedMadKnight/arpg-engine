@@ -34,6 +34,9 @@ struct SceneInfo {
 	Bounds bounds, marker_bounds;
 	std::vector<uint32_t> exclusions, inclusions, marker_sets;
 	uint32_t look_hash = 0;
+	// dwFlags (SceneDefinition 0x0C; bit 1 "disable distribution spawning": no exact, rift elite or XP
+	// density packs, braki2 229)
+	uint32_t flags = 0;
 	bool has_xp_density = false;  // Switch only
 	float xp_density = 0;
 	// its navigation's spawnable node count per level area slot (tNavMeshData.arNumNodesForDistByLevelArea,

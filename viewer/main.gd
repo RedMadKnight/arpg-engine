@@ -1370,7 +1370,8 @@ func _show_native_world(name: String) -> void:
 					String(s.get("music", "")), String(s.get("ambient", "")),  # its own music and ambience
 					s.get("level_area_slots", []),  # its four level areas by slot ("" unset)
 					s.get("dist_nodes", PackedInt32Array()),  # its spawnable nodes by slot (braki2 130)
-					float(s.get("xp_density", 1.0))])  # its XP density multiplier (braki2 131)
+					float(s.get("xp_density", 1.0)),  # its XP density multiplier (braki2 131)
+					bool(s.get("no_distribution", false))])  # its "disable distribution spawning" flag (braki2 229)
 	var placed := 0
 	var no_mesh := 0
 	var others := 0
@@ -7986,10 +7987,11 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 		if kind == "bleed":
 			return  # (no damage over time on such a target)
 		var state := int(piece.get_meta("damage_state", 0))
-		if state < mini(DAMAGE_STATES_MOST, most) and not (blow and _ignores_wreckables(blow_skill)):
+		var counts := not (blow and _ignores_wreckables(blow_skill))  # an ignoring blow: no state, no death (braki2 232)
+		if counts and state < mini(DAMAGE_STATES_MOST, most):
 			state += 1
 			piece.set_meta("damage_state", state)
-		damage = float(piece.get_meta("life", top)) + 1.0 if state >= most else 0.0
+		damage = float(piece.get_meta("life", top)) + 1.0 if counts and state >= most else 0.0
 	if blow and most < 0 and not dot_hit.is_empty() and not blow_over_time:  # the hit turned into a damage over time (braki2 188; a damage-state target counts the hit instead)
 		add_dot(piece, damage, float(dot_hit["seconds"]), kind, String(dot_hit["power"]), int(dot_hit["rule"]),
 				int(dot_hit["max"]), crit, false)
@@ -8338,6 +8340,14 @@ func _thing_radius(piece: Node3D) -> float:
 
 ## A blow breaks a thing: its death plays, its treasure drops, its squares free, and after
 ## REMAINS_TIME its remains sink away.
+## Whether the world on show is a set dungeon (braki2 235). Ours: by its file name (the shipped set
+## dungeons' Worlds\p4_SetDung_*.wrl; no World flag marks them: uFlags 0xB8 of them is 0 or 0x800, as
+## of other worlds).
+const SET_DUNGEON_WORD := "setdung"
+func _in_set_dungeon() -> bool:
+	return shown_world.get_file().to_lower().contains(SET_DUNGEON_WORD)
+
+
 func _break_thing(g: Object, piece: Node3D) -> void:
 	if traps.is_trap(piece):  # a trap: it falls or rolls, then flies apart (traps.gd)
 		if sfx != null:
@@ -8370,7 +8380,8 @@ func _break_thing(g: Object, piece: Node3D) -> void:
 	_mark_used(piece, "broken")
 	if spec.size() > 8 and int(spec[4]) == GIZMO_BREAKABLE_CHEST:  # its monster, with its Spawned Monster Anim
 		_wreck_spawn(g, piece, float(spec[6]), int(spec[7]), int(spec[8]))
-	_open_treasure(piece)
+	if not (spec.size() > 8 and int(spec[4]) == GIZMO_BREAKABLE_CHEST and _in_set_dungeon()):
+		_open_treasure(piece)  # a breakable chest drops nothing in a set dungeon (braki2 235)
 	if spec.size() > 8 and int(spec[4]) == GIZMO_BREAKABLE_CHEST and walker != null:
 		# its trap, after the monster and the treasure: at its Death 1's first contact when it has one
 		var info: Dictionary = g.call("actor_info", String(piece.get_meta("actor", "")))
@@ -8859,6 +8870,26 @@ func spawn_monster(actor: String, at: Vector3, rise := true) -> Node3D:
 	return piece
 
 
+## A rare's affix On Death Power (MonsterAffixes +0x220; braki2 243): cast only when it is one of the six
+## elemental on-death powers and the dying actor names that element's proxy actor (actor sno tags On Death
+## Fire / Lightning / Cold / Arcane / Poison / Holy Proxy Actor 0x38001..0x38006). The game's list of the six
+## is not read: ours, the element word in the power's name. Ours: cast with the monster itself as owner
+## at its place (the proxy actor is not placed) and its death not replaced. (No Switch MonsterAffixes row
+## sets the field.) The proxy tag, 0 for none.
+const DEATH_PROXY_TAGS := {"fire": 0x38001, "lightning": 0x38002, "cold": 0x38003, "arcane": 0x38004,
+		"poison": 0x38005, "holy": 0x38006}
+func _death_proxy_tag(g: Object, piece: Node3D, power: String) -> int:
+	if g == null:
+		return 0
+	var word := power.replace("\\", "/").get_file().get_basename().to_lower()
+	var sno: Dictionary = (g.call("actor_info", String(piece.get_meta("actor", ""))) as Dictionary).get("sno_tags", {})
+	for element: String in DEATH_PROXY_TAGS:
+		if word.contains(element):
+			var tag := int(DEATH_PROXY_TAGS[element])
+			return tag if int(sno.get(tag, 0)) > 0 else 0
+	return 0
+
+
 func _die(g: Object, piece: Node3D) -> void:
 	piece.set_meta("dead", true)
 	_boss_died(piece)
@@ -8866,9 +8897,10 @@ func _die(g: Object, piece: Node3D) -> void:
 		_body_falls(piece)
 	if affix_powers != null:
 		affix_powers.call("died", piece)  # Molten's blast, Avenger
-	if power_scripts != null and piece.has_meta("death_powers"):  # its affixes' On Death Powers, where it fell
-		for power: String in piece.get_meta("death_powers"):
-			power_scripts.call("cast_by", power, piece, null, piece.position)
+	if power_scripts != null and piece.has_meta("death_powers") and _rank(piece) == ElitesLib.RARE:
+		for power: String in piece.get_meta("death_powers"):  # a rare's affixes' On Death Powers (braki2 243)
+			if _death_proxy_tag(g, piece, power) > 0:
+				power_scripts.call("cast_by", power, piece, null, piece.position)
 	_ally_died(piece)  # its allies' condition 7, and their flee rolls
 	_change_look(piece, MESSAGE_DEAD)  # message 17, dead: its look, its sounds (22 is "re-create dead")
 	_actor_sounds(piece, MESSAGE_DEAD)
@@ -11842,7 +11874,7 @@ func _find_waypoints(g: Object, world: String, scenes: Array, marks: Array) -> v
 ## The level area and scene the hero stands in: the placed scene whose bounds hold it (the first, when
 ## bounds overlap). A change is said to the story (objectives 4 and 5) and the scripts (Player Entered
 ## Level Area), a few times a second.
-var area_boxes: Array = []  # [AABB, level area path, scene path, music, ambience, level areas by slot, nodes by slot, XP density] of the world shown
+var area_boxes: Array = []  # [AABB, level area path, scene path, music, ambience, level areas by slot, nodes by slot, XP density, no distribution] of the world shown
 var spawn_circles: Array = []  # Vector3(x, y, radius): the world's no-spawn circles (_populate; braki2 129)
 var hero_area := ""
 var hero_scene := ""
@@ -12592,8 +12624,8 @@ func _watch_boss(delta: float) -> void:
 ## rare's minion count (_populate), the rest kept. No rank damage multiplier (the game has none). Each
 ## row's on-spawn power for the rank (elites.gd spawn_power) is started on it when its script runs
 ## (power_scripts.gd cast_by, braki2 189; by our scan of their chunks Fast, Juggernaut and Vampiric run, the
-## others want Hydra calls not written yet, PowerBuffAddAIStateMerge the most); its on-death powers are
-## kept (meta "death_powers", run in _die). Ours: Fast's speed and Juggernaut's life when their powers
+## others want Hydra calls not written yet, PowerBuffAddAIStateMerge the most); a rare's on-death powers
+## are kept (meta "death_powers", run in _die; no other rank's, braki2 243). Ours: Fast's speed and Juggernaut's life when their powers
 ## do not run; a light of its rank's colour at its feet (as the game's glow).
 func _make_elite(piece: Node3D, rank: String, rolled: Array, name := "") -> void:
 	var scale: Array = (ElitesLib.SCALES[rank] as Array).duplicate()
@@ -12629,7 +12661,7 @@ func _make_elite(piece: Node3D, rank: String, rolled: Array, name := "") -> void
 		if power_scripts != null and not power.is_empty() and bool(power_scripts.call("runs", power)):
 			power_scripts.call("cast_by", power, piece, null, piece.position)
 			scripted.append(String(a["key"]))
-		if not String(a.get("death_power", "")).is_empty():
+		if rank == ElitesLib.RARE and not String(a.get("death_power", "")).is_empty():  # a rare's only (braki2 243)
 			deaths.append(String(a["death_power"]))
 	piece.set_meta("scripted_affixes", scripted)
 	piece.set_meta("death_powers", deaths)
@@ -12880,9 +12912,9 @@ func _populate() -> void:
 				return true
 		return false
 	for area_name: String in by_area:  # the exact groups, once a world (braki2 130)
-		var mine: Array = []
+		var mine: Array = []  # (a scene flagged "disable distribution spawning" weighs 0: left out, braki2 229)
 		for i in scenes.size():
-			if String(scenes[i]["area"]) == area_name:
+			if String(scenes[i]["area"]) == area_name and not bool(scenes[i].get("no_distribution", false)):
 				mine.append(i)
 		if mine.is_empty():
 			continue
@@ -12890,8 +12922,8 @@ func _populate() -> void:
 		for gr: Dictionary in by_area[area_name]["groups"]:
 			if int(gr["distribution"]) != LevelAreas.DISTRIBUTION_EXACT:
 				continue
-			if float(gr["chance"]) < EXACT_SURE and rng.randf() >= float(gr["chance"]):
-				continue  # one roll for the whole group
+			if float(gr["chance"]) < EXACT_SURE and not _bounty_needs_group(g, gr) and rng.randf() >= float(gr["chance"]):
+				continue  # one roll for the whole group (none for a unique an open bounty needs, braki2 230)
 			var count := maxi(int(gr["exact"]), 0)
 			if in_rift and int(gr["type"]) == GROUP_TYPE_NORMAL:  # a rift level's spawn density multiplier
 				var more := count * dense
@@ -12929,8 +12961,8 @@ func _populate() -> void:
 		var tiles := 0.0
 		for i in scenes.size():
 			var sc: Dictionary = scenes[i]
-			if String(sc["area"]) != area_name:
-				continue
+			if String(sc["area"]) != area_name or bool(sc.get("no_distribution", false)):
+				continue  # (a "disable distribution spawning" scene: no packs, no tiles; braki2 229)
 			mine.append(i)
 			var n := int(sc.get("nodes", -1))
 			tiles += (float(n) if n >= 0 else (sc["squares"] as Array).size() * share) * float(sc.get("xp", 1.0))
@@ -13032,11 +13064,13 @@ func _monster_spawns(g: Object, actor: String) -> Dictionary:
 	return monster_spawn_cache[actor]
 
 
-## A spawn group's least experience (braki2 131): its exact count times the sum over its items of a
-## normal, unique or boss item's fewest times its monster's Experience modifier; a champion item's
-## smallest positive sum over its monster file's champion groups of each member's count times its
-## Experience modifier; a rare item's own modifier plus the smallest positive sum over its minion
-## groups of each item's fewest times its modifier. Ours: an encounter item counted by its first actor.
+## A spawn group's least experience (braki2 131, 231): its exact count times the sum over its items that
+## name an actor (an encounter item gives 0) of: a champion item's smallest positive sum over its
+## monster file's champion groups weighing above 1e-6 of each member's count times its Experience
+## modifier (members naming no actor skipped; no such group: INF, the pick uses up the whole budget); a
+## rare item's own modifier plus the smallest positive sum over its minion groups weighing above 0 of
+## each item's fewest times its modifier (an item naming no actor: the rare's, ours); any other item's
+## fewest times its monster's modifier.
 var group_xp_cache := {}
 func _group_min_xp(g: Object, gr: Dictionary) -> float:
 	if group_xp_cache.has(gr):
@@ -13047,30 +13081,35 @@ func _group_min_xp(g: Object, gr: Dictionary) -> float:
 		return float(monster_specs[actor][6])
 	var sum := 0.0
 	for it: Dictionary in gr["items"]:
-		var actor := ""
-		if int(it["group"]) == LevelAreas.GROUP_ACTOR:
-			var name := String(g.call("sno_name", LevelAreas.GROUP_ACTOR, int(it["handle"])))
-			actor = "Actor\\" + name + ".acr" if not name.is_empty() else ""
-		elif int(it["group"]) == LevelAreas.GROUP_ENCOUNTER:
-			var options := _encounter_options(g, int(it["handle"]))
-			actor = String(options[0][0]) if not options.is_empty() else ""
+		if int(it["group"]) != LevelAreas.GROUP_ACTOR:
+			continue
+		var name := String(g.call("sno_name", LevelAreas.GROUP_ACTOR, int(it["handle"])))
+		var actor := "Actor\\" + name + ".acr" if not name.is_empty() else ""
 		if actor.is_empty():
 			continue
 		var rarity := int(it["rarity"])
-		if rarity in [LevelAreas.RARITY_NORMAL, LevelAreas.RARITY_UNIQUE, LevelAreas.RARITY_BOSS]:
-			sum += maxi(int(it["min"]), 0) * float(xp.call(actor))
-		elif rarity in [LevelAreas.RARITY_CHAMPION, LevelAreas.RARITY_RARE]:
+		if rarity in [LevelAreas.RARITY_CHAMPION, LevelAreas.RARITY_RARE]:
+			var champion := rarity == LevelAreas.RARITY_CHAMPION
 			var spawns := _monster_spawns(g, actor)
 			var least := 0.0
-			for cg: Dictionary in spawns.get("champion_groups" if rarity == LevelAreas.RARITY_CHAMPION else "minion_groups", []):
+			for cg: Dictionary in spawns.get("champion_groups" if champion else "minion_groups", []):
+				if float(cg.get("weight", 0.0)) <= (0.000001 if champion else 0.0):
+					continue
 				var part := 0.0
 				for e: Dictionary in cg["items"]:
+					if champion and String(e["actor"]).is_empty():
+						continue
 					var who := String(e["actor"]) if not String(e["actor"]).is_empty() else actor
-					var n := int(e["count"]) if rarity == LevelAreas.RARITY_CHAMPION else int(e["min"])
+					var n := int(e["count"]) if champion else int(e["min"])
 					part += maxi(n, 0) * float(xp.call(who))
 				if part > 0.0 and (least <= 0.0 or part < least):
 					least = part
-			sum += least + (float(xp.call(actor)) if rarity == LevelAreas.RARITY_RARE else 0.0)
+			if champion and least <= 0.0:
+				group_xp_cache[gr] = INF
+				return INF
+			sum += least + (float(xp.call(actor)) if not champion else 0.0)
+		else:
+			sum += maxi(int(it["min"]), 0) * float(xp.call(actor))
 	var out := maxi(int(gr["exact"]), 0) * sum
 	group_xp_cache[gr] = out
 	return out
@@ -13088,7 +13127,8 @@ static func _farming(d: Dictionary, key: String) -> float:
 ## the scene's four; a slot with no level area gives none; ours: a scene without the slot list, its
 ## first level area) or `only`'s, when given. [{"area", "box", "squares", "scene", "slot",
 ## "spawnable" (every square of `squares`, the spawn-area test's), "nodes" (the scene's spawnable node
-## count for that slot, its file's; -1 unknown), "xp" (its XP density multiplier)}], a scene once per
+## count for that slot, its file's; -1 unknown), "xp" (its XP density multiplier), "no_distribution" (its
+## "disable distribution spawning" flag, braki2 229)}], a scene once per
 ## level area; one
 ## scene of all the squares, of `fallback`'s area, when no scene has bounds.
 func _spawn_scenes(squares: Array, fallback: String, only := "") -> Array:
@@ -13102,6 +13142,7 @@ func _spawn_scenes(squares: Array, fallback: String, only := "") -> Array:
 		var slots: Array = e[5] if e.size() > 5 else []
 		var nodes: PackedInt32Array = e[6] if e.size() > 6 else PackedInt32Array()
 		var xp_scale: float = e[7] if e.size() > 7 else 1.0
+		var undistributed: bool = e[8] if e.size() > 8 else false
 		var lo := walk_map.cell_of(b.position)
 		var hi := walk_map.cell_of(b.end)
 		var mine := {}  # slot -> its squares
@@ -13129,7 +13170,8 @@ func _spawn_scenes(squares: Array, fallback: String, only := "") -> Array:
 			if area.is_empty():
 				continue
 			out.append({"area": area, "box": b, "squares": mine[slot], "scene": String(e[2]), "slot": slot,
-					"spawnable": walkable, "nodes": nodes[slot] if slot < nodes.size() else -1, "xp": xp_scale})
+					"spawnable": walkable, "nodes": nodes[slot] if slot < nodes.size() else -1, "xp": xp_scale,
+					"no_distribution": undistributed})
 	if out.is_empty():
 		out.append({"area": only if not only.is_empty() else fallback, "box": AABB(), "squares": squares,
 				"scene": "", "slot": 0, "spawnable": walkable, "nodes": -1, "xp": 1.0})
@@ -13538,25 +13580,57 @@ func _world_layout(g: Object, name: String) -> Dictionary:
 	return laid
 
 
-## The scene an open bounty needs in the generated world `world` (braki2 136): of the open quests (those
-## under way, then this game's bounties) the first that is not complete, is a bounty (type 5) and whose
-## bounty data names `world` its Required Scene World gives its Required Scene (quest +0xE8, a Scene
-## handle). -1 for none. Its Required Scene 2 and required labels are not used here (as the game's layout).
-func _bounty_required_scene(world: String) -> int:
+const BOUNTY_TYPES := [5, 6]  # the quest types that are bounties: Bounty, Horadric Quest (braki2 234)
+## The open bounties' quest records (braki2 136, 230): of the open quests (those under way, then this
+## game's bounties) those that are not complete and are of a bounty type (BOUNTY_TYPES).
+func _open_bounty_infos() -> Array:
+	var out: Array = []
 	if quests == null:
-		return -1
+		return out
 	var open: Array = quests.state.keys()
 	for act: Variant in (current_hero.get("bounties", {}) as Dictionary):
 		for q: Variant in current_hero["bounties"][act]:
 			if not open.has(String(q)):
 				open.append(String(q))
-	var stem := world.get_file().get_basename().to_lower()
 	for q: Variant in open:
 		var path := String(q)
 		if quests.call("is_complete", path):
 			continue
 		var info: Dictionary = quests.call("info", path)
-		if int(info.get("type", -1)) != BOUNTY_TYPE or int(info.get("bounty_required_scene", -1)) <= 0:
+		if int(info.get("type", -1)) in BOUNTY_TYPES:
+			out.append(info)
+	return out
+
+
+## Whether an exact group's chance is not rolled (braki2 230): in Adventure Mode, a Unique group (type
+## GROUP_TYPE_UNIQUE) one of whose Unique actor items names the required actor of an open bounty (its
+## bounty data's, quest +0xDC). Not done: the placed unique registered for the bounty's map marker.
+const GROUP_TYPE_UNIQUE := 3
+func _bounty_needs_group(g: Object, gr: Dictionary) -> bool:
+	if not adventure_mode or int(gr["type"]) != GROUP_TYPE_UNIQUE:
+		return false
+	var wanted := {}
+	for info: Dictionary in _open_bounty_infos():
+		var stem := String(info.get("bounty_actor", "")).get_file().get_basename().to_lower()
+		if not stem.is_empty():
+			wanted[stem] = true
+	if wanted.is_empty():
+		return false
+	for it: Dictionary in gr["items"]:
+		if int(it["rarity"]) == LevelAreas.RARITY_UNIQUE and int(it["group"]) == LevelAreas.GROUP_ACTOR \
+				and wanted.has(String(g.call("sno_name", LevelAreas.GROUP_ACTOR, int(it["handle"]))).to_lower()):
+			return true
+	return false
+
+
+## The scene an open bounty needs in the generated world `world` (braki2 136, 234): of the open
+## bounties (_open_bounty_infos: Bounty or Horadric Quest, not complete) the first whose bounty data names
+## `world` its Required Scene World gives its Required Scene (quest +0xE8, a Scene handle). -1 for none.
+## Its Required Scene 2 and required labels are not used here (as the game's layout).
+func _bounty_required_scene(world: String) -> int:
+	var stem := world.get_file().get_basename().to_lower()
+	for info: Dictionary in _open_bounty_infos():
+		if int(info.get("bounty_required_scene", -1)) <= 0:
 			continue
 		if String(info.get("bounty_required_scene_world", "")).get_file().get_basename().to_lower() == stem:
 			return int(info["bounty_required_scene"])
@@ -17678,10 +17752,13 @@ static func _move_speed(player: AnimationPlayer, fallback: float) -> float:
 ## Movement_Scalar_Total (an elite's Fast, chill, a gem's slow) is applied where it moves (_advance).
 ## A move's rate goes by the animation it plays (MOVE_GAITS): its walk (Walk, Town Walk) the walking
 ## rate; Run, Town Run and every Circle the running rate; Sprint the sprinting rate; Strafe the
-## strafing rate; any other (Backpedal) the walking rate. A monster whose file gives no rate moves at
-## its walk animation's own speed (the older rule, _move_speed; any other move CHASE times it: ours).
+## strafing rate; any other (Backpedal) the walking rate. A move whose rate is not above 1e-6 (braki2
+## 227) goes at the own speed of the actor's animation for that move (its root motion × its scale;
+## not read: the Walk power's animation speed for the actor), MOVE_NO_RATE_SPEED when the actor has no
+## animation for it (or one that stands still: ours).
 const GAIT_RATES := {&"walk": [37, 54], &"run": [38, 55], &"sprint": [39, 43], &"strafe": [40, 129]}
 const RATE_TICKS_A_SECOND := 60.0
+const MOVE_NO_RATE_SPEED := 0.3 * RATE_TICKS_A_SECOND  # 0.3 units a tick (braki2 227)
 ## Each move but the walk (the actor's MOVING_TAGS animation): its animations, the first the actor has
 ## (anim tags, d3sno's names), and the rate it moves at. One the actor lacks is shown with its walk.
 ## Run: Town Run first in its idle or setup state (_play_move).
@@ -17718,9 +17795,13 @@ func _monster_rate(piece: Node3D, rate: StringName) -> float:
 func _foe_speed(w: Dictionary, piece: Node3D, player: AnimationPlayer, move: StringName) -> float:
 	var rate: StringName = (MOVE_GAITS[move] as Array)[1] if MOVE_GAITS.has(move) else &"walk"
 	var speed := _monster_rate(piece, rate)
-	if speed > 0.0:
+	if speed > 0.000001:
 		return speed
-	return _move_speed(player, WANDER_SPEED) * float(w["scale"]) * (1.0 if rate == &"walk" else CHASE)
+	if player != null and _has_move(piece, player, move):
+		var own := float(player.get_animation(move).get_meta("speed", 0.0))
+		if own > 0.0:
+			return own * float(w["scale"])
+	return MOVE_NO_RATE_SPEED
 
 
 ## Plays a monster's `move` (&"walk" or a MOVE_GAITS key; a run as its Town Run in its idle or setup
@@ -17766,6 +17847,13 @@ func _closing_move(power: String) -> StringName:
 	if tag <= 0:
 		return &"run"
 	return MOVE_OF_TAG.get(tag, &"walk")
+
+
+## Whether a monster closes in for `power` with no animation of its own (no Animation Tag): only such a
+## move takes its movement style's walk / stop / sprint switching (braki2 222).
+func _closing_plain(power: String) -> bool:
+	var g := _native_game()
+	return g == null or power.is_empty() or int(BrainsLib.power_tag(g, power, TAG_POWER_ANIMATION, -1.0)) <= 0
 
 
 const FOE_SETTLE := 15
@@ -18297,7 +18385,8 @@ func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: f
 		"attack", "ranged":
 			_step_hunter(w, piece, player, delta)
 		"close":  # with its power's Animation Tag (braki2 116)
-			_go_near_hero(w, piece, player, delta, _monster_reach(piece, "", false), _closing_move(String(w.get("power", ""))))
+			_go_near_hero(w, piece, player, delta, _monster_reach(piece, "", false), _closing_move(String(w.get("power", ""))),
+					_closing_plain(String(w.get("power", ""))))
 		"follow":  # on past Follow Start Distance, until within Follow Stop Distance
 			var spec := _power_spec(String(w.get("power", "")))
 			if distance > float(spec["follow_start"]):
@@ -18308,15 +18397,18 @@ func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: f
 				w["following"] = false
 				_stand(w, piece, player, to_hero)
 		"circle", "strafe":  # each update a goal nearly sideways of the hero (_circle_goal, braki2 192)
+			if _is_walk_power(String(w.get("power", ""))):  # a circle on the plain Walk power never moves (223)
+				_stand(w, piece, player, to_hero)
+				return true
 			w["path"] = PackedVector3Array([_circle_goal(w, piece, to_hero)])
 			_play_move(w, piece, player, _brain_move(w, act))
-			_advance(w, piece, player, _foe_speed(w, piece, player, _brain_move(w, act)) * delta)
+			_advance(w, piece, player, _foe_speed(w, piece, player, _brain_move(w, act)) * _style_speed(_movement_style(w, piece)) * delta)
 			if act == "strafe":
 				_turn_to(piece, atan2(to_hero.y, to_hero.x))  # it keeps facing the hero
 		"away", "backpedal", "nearby", "in_front":
 			if not w.get("moved", false):
 				w["moved"] = true
-				var spot := _brain_spot(w, act, to_hero, distance)
+				var spot := _flank_goal(w, piece, _movement_style(w, piece), _brain_spot(w, act, to_hero, distance))
 				var path := walk_map.find_path(piece.position, spot) if walk_map != null else PackedVector3Array()
 				if path.size() > 1:
 					path.remove_at(0)
@@ -18333,7 +18425,7 @@ func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: f
 						player.play(&"idle", BLEND_TIME)
 				else:
 					_play_move(w, piece, player, gait)
-					_advance(w, piece, player, _foe_speed(w, piece, player, gait) * (1.0 + float(style.get("speed_scalar", 0.0))) * delta)
+					_advance(w, piece, player, _foe_speed(w, piece, player, gait) * _style_speed(style) * delta)
 				if act == "backpedal":
 					_turn_to(piece, atan2(to_hero.y, to_hero.x))  # it keeps facing the hero
 		"summon":
@@ -18357,20 +18449,25 @@ func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: f
 	return true
 
 
-## The move of a brain's moving act (braki2 116): running away, near or in front a run (started with
-## no animation); circling the Circle Left / Right of its way (counter-clockwise round the hero: the
-## hero on its left), strafing the Strafe Right / Left (facing the hero, counter-clockwise it steps
-## right); backpedalling its Backpedal.
+## The move of a brain's moving act (braki2 116, 223): running away, near or in front a run (started
+## with no animation); circling and strafing take the same side for a way: counter-clockwise (the 280
+## degree turn) Circle Right, or Strafe Right when it faces the hero, clockwise Circle Left / Strafe
+## Left; backpedalling its Backpedal.
 func _brain_move(w: Dictionary, act: String) -> StringName:
 	var ccw := float(w.get("circle_way", 1.0)) > 0.0
 	match act:
 		"circle":
-			return &"circle_left" if ccw else &"circle_right"
+			return &"circle_right" if ccw else &"circle_left"
 		"strafe":
 			return &"strafe_right" if ccw else &"strafe_left"
 		"backpedal":
 			return &"backpedal"
 	return &"run"
+
+
+## Whether `power` is the plain Walk power (by its file name: ours).
+func _is_walk_power(power: String) -> bool:
+	return power.replace("\\", "/").get_file().get_basename().to_lower() == "walk"
 
 
 ## A brain's monster stands, turned to `to` (not when zero).
@@ -18385,25 +18482,25 @@ func _stand(w: Dictionary, piece: Node3D, player: AnimationPlayer, to: Vector3) 
 ## A brain's monster goes after the hero on `move` (braki2 116: a run unless told) until within `stop`
 ## (its path found again every half second), then stands turned to it.
 func _go_near_hero(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float, stop: float,
-		move: StringName = &"run") -> void:
+		move: StringName = &"run", plain := true) -> void:
 	var to_hero := walker.position - piece.position
 	if Vector2(to_hero.x, to_hero.y).length() <= stop:
 		_stand(w, piece, player, to_hero)
 		return
-	_chase(w, piece, player, delta, move)
+	_chase(w, piece, player, delta, move, plain)
 
 
 ## Goes after the hero (braki2 116, 192): its path to the hero, or to its flank spot (_flank_goal),
-## found again every half second; on `move` as its movement style turns it (_style_move): a stop stands
-## turned to the hero (its path kept), a walk, run or sprint goes at that rate times 1 + the style's
-## Speed Scalar.
-func _chase(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float, move: StringName) -> void:
+## found again every half second; on `move` as its movement style turns it (_style_move; `plain`: a
+## move started with no animation of its own): a stop stands turned to the hero (its path kept), a walk,
+## run or sprint goes at that rate times the style's speed (_style_speed).
+func _chase(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float, move: StringName, plain := true) -> void:
 	var style := _movement_style(w, piece)
-	var gait := _style_move(w, piece, style, move)
+	var gait := _style_move(w, piece, style, move, plain)
 	w["repath"] = float(w.get("repath", 0.0)) - delta
 	if w["repath"] <= 0.0:
 		w["repath"] = 0.5
-		var path := walk_map.find_path(piece.position, _flank_goal(w, piece, style)) if walk_map != null else PackedVector3Array()
+		var path := walk_map.find_path(piece.position, _flank_goal(w, piece, style, walker.position)) if walk_map != null else PackedVector3Array()
 		if path.size() > 0:
 			path.remove_at(0)
 		w["path"] = path
@@ -18415,7 +18512,7 @@ func _chase(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float,
 		_face(w, piece, walker.position - piece.position)
 		return
 	_play_move(w, piece, player, gait)
-	_advance(w, piece, player, _foe_speed(w, piece, player, gait) * (1.0 + float(style.get("speed_scalar", 0.0))) * delta)
+	_advance(w, piece, player, _foe_speed(w, piece, player, gait) * _style_speed(style) * delta)
 
 
 ## Monster movement styles (braki2 192): GameBalance MovementStyles rows (d3sno
@@ -18467,7 +18564,8 @@ func _load_movement_styles() -> void:
 				"flank_max": b.decode_float(r + 0x70), "speed_scalar": b.decode_float(r + 0x88)}
 
 
-## A monster's movement style in its current AI state, {} for none.
+## A monster's movement style in its current AI state, {} for none. Not read: a brain entry's own style
+## (it replaces the current one when the entry wins).
 func _movement_style(w: Dictionary, piece: Node3D) -> Dictionary:
 	_load_movement_styles()
 	if movement_styles.is_empty():
@@ -18486,63 +18584,93 @@ func _movement_style(w: Dictionary, piece: Node3D) -> Dictionary:
 		monster_style_ids[actor] = ids
 	var styles: PackedInt32Array = monster_style_ids[actor]
 	var slot := int(w.get("brain_slot", BrainsLib.AGGRESSIVE_SLOT if w.get("hunting", false) else BrainsLib.IDLE_SLOT))
-	if slot < 0 or slot >= styles.size():
-		return {}
-	return movement_styles.get(styles[slot], {})
+	# a state whose style is none takes the idle state's; that none too: the style it had (braki2 222)
+	var id: int = styles[slot] if slot >= 0 and slot < styles.size() else -1
+	if not movement_styles.has(id) and styles.size() > BrainsLib.IDLE_SLOT:
+		id = styles[BrainsLib.IDLE_SLOT]
+	if movement_styles.has(id):
+		w["style_kept"] = movement_styles[id]
+	var kept: Dictionary = w.get("style_kept", {})
+	return kept
 
 
-## How a monster under `style` goes on a run (`move` &"run"; any other move stays): its Sprint flag
-## always sprints; SprintRunRandom sprints or runs, chosen once per monster at random; a SwitchChance of
-## 0 always walks; else it runs RunTimer + random × RunDeltaTimer seconds, then, when the style walks
-## (WalkSwitch) or stops (StopSwitch) and a roll is at most SwitchChance, walks or stands (&"stop")
-## Stop/WalkTimer + random × its Delta seconds, then runs again (a failed roll: another run period).
-func _style_move(w: Dictionary, piece: Node3D, style: Dictionary, move: StringName) -> StringName:
-	if move != &"run" or style.is_empty():
+## How a monster under `style` goes on `move` (braki2 192, 222). A run started with no animation of its
+## own (`plain`) when the style has WalkSwitch, StopSwitch or Sprint: WalkSwitch with a SwitchChance
+## below STYLE_EPSILON always walks; else Sprint always sprints; else it runs RunTimer + random ×
+## RunDeltaTimer seconds, then walks (WalkSwitch) or stands (&"stop", StopSwitch) Stop/WalkTimer + random
+## × its Delta seconds; in the first STYLE_ROLL_WINDOW seconds of that period every update rolls, and a
+## roll above SwitchChance ends it (a new run period). Then for any run, walk or sprint (not a stop)
+## SprintRunRandom: a roll kept per monster, above SwitchChance a run, else a sprint. Not read: WalkBlock /
+## StopBlock, Accel. Circling and strafing keep their own move (ours).
+const STYLE_EPSILON := 0.000001
+const STYLE_ROLL_WINDOW := 0.25
+func _style_move(w: Dictionary, piece: Node3D, style: Dictionary, move: StringName, plain := true) -> StringName:
+	if style.is_empty() or not (move in [&"run", &"walk", &"sprint"]):
 		return move
-	if bool(style["sprint"]):
-		return &"sprint"
-	if bool(style["sprint_run_random"]):
-		if not piece.has_meta("sprints"):
-			piece.set_meta("sprints", randf() < 0.5)
-		return &"sprint" if bool(piece.get_meta("sprints")) else &"run"
-	if float(style["switch_chance"]) <= 0.0:
-		return &"walk"
-	var now := _now()
-	if now >= float(w.get("style_until", -INF)):
-		var other: StringName = &"stop" if bool(style["stop_switch"]) else (&"walk" if bool(style["walk_switch"]) else &"run")
-		if StringName(w.get("style_phase", &"run")) == &"run" and w.has("style_until") and other != &"run" \
-				and randf() <= float(style["switch_chance"]):
-			w["style_phase"] = other
-			w["style_until"] = now + float(style["stop_timer"]) + randf() * float(style["stop_delta"])
+	var gait := move
+	var walks := bool(style["walk_switch"])
+	var stops := bool(style["stop_switch"])
+	var chance := float(style["switch_chance"])
+	if plain and move == &"run" and (walks or stops or bool(style["sprint"])):
+		if walks and chance < STYLE_EPSILON:
+			gait = &"walk"
+		elif bool(style["sprint"]):
+			gait = &"sprint"
 		else:
-			w["style_phase"] = &"run"
-			w["style_until"] = now + float(style["run_timer"]) + randf() * float(style["run_delta"])
-	return StringName(w["style_phase"])
+			var now := _now()
+			var phase := StringName(w.get("style_phase", &"run"))
+			if now >= float(w.get("style_until", -INF)):
+				if phase == &"run" and w.has("style_until"):
+					phase = &"stop" if stops else &"walk"
+					w["style_since"] = now
+					w["style_until"] = now + float(style["stop_timer"]) + randf() * float(style["stop_delta"])
+				else:
+					phase = &"run"
+					w["style_until"] = now + float(style["run_timer"]) + randf() * float(style["run_delta"])
+			if phase != &"run" and now - float(w.get("style_since", now)) < STYLE_ROLL_WINDOW and randf() > chance:
+				phase = &"run"
+				w["style_until"] = now + float(style["run_timer"]) + randf() * float(style["run_delta"])
+			w["style_phase"] = phase
+			gait = phase
+	if bool(style["sprint_run_random"]) and gait != &"stop":
+		if not piece.has_meta("sprints"):
+			piece.set_meta("sprints", randf() <= chance)
+		gait = &"sprint" if bool(piece.get_meta("sprints")) else &"run"
+	return gait
 
 
-## Where a monster under `style` heads for the hero: with the Flank flag, within FlankMaxDistance, a
-## spot round the hero turned from the monster's side by its flank angle (FlankAngle ± random
-## FlankDeltaAngle, to the left or the right, chosen once per monster: ours), at most FlankPeakDistance
-## from the hero, the angle shrinking to 0 as it comes within FlankPeakDistance (so packs fan out and
-## arrive straight; the spot's reading is ours); else the hero itself.
-func _flank_goal(w: Dictionary, piece: Node3D, style: Dictionary) -> Vector3:
-	var to := walker.position
+## A style's speed factor for every styled move (braki2 222): 1 + Speed Scalar when above STYLE_EPSILON.
+func _style_speed(style: Dictionary) -> float:
+	var scalar := float(style.get("speed_scalar", 0.0))
+	return 1.0 + scalar if scalar > STYLE_EPSILON else 1.0
+
+
+## Where a monster under `style` heads for `goal` (braki2 192, 221): with the Flank flag the vector from
+## the monster to its goal turned about the vertical by its flank angle and added to the monster's own
+## position (the same distance, off to one side as seen from the monster, so it heads off at an angle
+## and curves in). The angle, chosen once per monster: FlankAngle + random × FlankDeltaAngle, mirrored
+## (the other side) at a 50 % chance. Each move, by the distance d to the goal: beyond FlankMaxDistance
+## no turn; within FlankPeakDistance the turn × d² / Peak²; between them the full angle. A turned goal
+## off the walkable ground: the goal itself (ours).
+func _flank_goal(w: Dictionary, piece: Node3D, style: Dictionary, goal: Vector3) -> Vector3:
 	if style.is_empty() or not bool(style["flank"]):
-		return to
-	var off := Vector2(piece.position.x - to.x, piece.position.y - to.y)
+		return goal
+	var off := Vector2(goal.x - piece.position.x, goal.y - piece.position.y)
 	var d := off.length()
 	if d < 0.01 or d > float(style["flank_max"]):
-		return to
+		return goal
 	if not w.has("flank_deg"):
-		w["flank_deg"] = (float(style["flank_angle"]) + randf_range(-1.0, 1.0) * float(style["flank_delta"])) \
+		w["flank_deg"] = (float(style["flank_angle"]) + randf() * float(style["flank_delta"])) \
 				* (1.0 if randf() < 0.5 else -1.0)
-	var peak := maxf(float(style["flank_peak"]), 0.01)
-	var turn := deg_to_rad(float(w["flank_deg"])) * clampf((d - peak) / peak, 0.0, 1.0)
-	var spot := off.normalized().rotated(turn) * minf(d, peak)
-	var goal := Vector3(to.x + spot.x, to.y + spot.y, to.z)
-	if walk_map != null and not walk_map.is_empty() and not walk_map.heights.has(walk_map.cell_of(goal)):
-		return to
-	return goal
+	var peak := float(style["flank_peak"])
+	var share := 1.0
+	if peak > 0.0 and d < peak:
+		share = (d * d) / (peak * peak)
+	var spot := off.rotated(deg_to_rad(float(w["flank_deg"])) * share)
+	var turned := Vector3(piece.position.x + spot.x, piece.position.y + spot.y, goal.z)
+	if walk_map != null and not walk_map.is_empty() and not walk_map.heights.has(walk_map.cell_of(turned)):
+		return goal
+	return turned
 
 
 ## A circling monster's goal each update (braki2 192): its position plus its vector to the hero turned
@@ -18692,7 +18820,7 @@ func _brain_target(type: int, w: Dictionary, piece: Node3D) -> Dictionary:
 ## part in a running boss encounter: InBossEncounter).
 func _target_facts(piece: Node3D, who: Node3D, out: Dictionary) -> Dictionary:
 	var hero := who == walker
-	out["normal"] = not hero and not (_rank(who) in [ElitesLib.CHAMPION, ElitesLib.RARE, ElitesLib.MINION])
+	out["normal"] = not hero and _normal_target(who, 0)
 	var flags := 0
 	if not hero:
 		var spec: Array = monster_specs.get(String(who.get_meta("actor", "")), [])
@@ -18711,6 +18839,19 @@ func _target_facts(piece: Node3D, who: Node3D, out: Dictionary) -> Dictionary:
 			else angle_difference(atan2(piece.basis.x.y, piece.basis.x.x), atan2(to.y, to.x))
 	out["boss_fight"] = hero and not boss_run.is_empty() and bool(boss_run.get("in", false))
 	return out
+
+
+## Condition 14's "normal monster" (braki2 226): rarity not champion, rare, unique or boss (a plain
+## monster and a rare minion are normal); a summon is normal only if its summoner is too (meta
+## "summoner"; one that no longer exists: by its own rarity).
+func _normal_target(who: Node3D, depth: int) -> bool:
+	if who == walker or _rank(who) in [ElitesLib.CHAMPION, ElitesLib.RARE, ElitesLib.UNIQUE, ElitesLib.BOSS]:
+		return false
+	if depth < 4 and who.has_meta("summoner"):
+		var by: Variant = who.get_meta("summoner")
+		if is_instance_valid(by) and by is Node3D:
+			return _normal_target(by as Node3D, depth + 1)
+	return true
 
 
 ## A monster's pack (braki2 119): the living members of its elite pack (meta "pack": champions, a
@@ -18956,6 +19097,7 @@ func _brain_summon(w: Dictionary, piece: Node3D, player: AnimationPlayer, to_her
 			var kid := spawn_monster(String(kinds[randi() % kinds.size()]), at)
 			if kid != null:
 				kid.set_meta("team", _natural_team(piece))  # a summon is on its summoner's natural team
+				kid.set_meta("summoner", piece)
 				(w["summoned"] as Array).append(kid)
 				for other: Dictionary in wanderers:
 					if other["piece"] == kid:
@@ -19349,8 +19491,9 @@ func _power_spec(power: String) -> Dictionary:
 ## Weapon Range (0x5039F) the Attack Radius of its basic attack (_basic_attack); R at most 1e-6 is no
 ## limit (INF: used from where it stands; out of sight it still walks at the hero, _step_hunter); else
 ## R + its own radius + the hero's − 0.5, never below 0 (the two cylinders' distance; the hero's
-## radius BODY_RADIUS, ours). Not read: Power_Bonus_Attack_Radius, a taunt's 3.2. The plain attack
-## (`power` "", no power file; a basic attack it has none of): MONSTER_REACH times its size (ours).
+## radius BODY_RADIUS, ours); with no basic attack R is 0, no limit (braki2 225). Not read:
+## Power_Bonus_Attack_Radius, a taunt's 3.2. The plain attack (`power` "", no power file):
+## MONSTER_REACH times its size (ours).
 ## (`_shot`: no longer read; a shot with no radius is unlimited too.)
 func _monster_reach(piece: Node3D, power: String, _shot: bool) -> float:
 	var s := piece.basis.x.length()
@@ -19360,22 +19503,35 @@ func _monster_reach(piece: Node3D, power: String, _shot: bool) -> float:
 	var radius := float(spec["radius"])
 	if bool(spec.get("weapon_range", false)):
 		var basic := _basic_attack(piece)
-		if basic.is_empty() or basic == power:
-			return MONSTER_REACH * maxf(1.0, s)
-		radius = float(_power_spec(basic)["radius"])
+		radius = float(_power_spec(basic)["radius"]) if not basic.is_empty() else 0.0
 	if radius <= 0.000001:
 		return INF
 	return maxf(radius + _monster_times(piece)[7] * s + BODY_RADIUS - 0.5, 0.0)
 
 
-## A monster's basic attack (the power its Uses Weapon Range powers take their radius from): ours, the
-## first blow or shot of its monster file's skill list (the flag marking it there is not traced); ""
-## when it has none.
+## A monster's basic attack (braki2 225; the power its Uses Weapon Range powers take their radius
+## from): of the powers of its monster file's skill list (every entry, whatever its weight or kind), the
+## one whose IsBasicAttack (power general tag 0x50080, default 0) is set; several: the first (the game
+## keeps the better of them, the rule not read: ours); "" when it has none. Kept per actor.
+const TAG_IS_BASIC_ATTACK := 0x50080
+var basic_attacks := {}  # actor -> its basic attack power ("" none)
 func _basic_attack(piece: Node3D) -> String:
-	for k: Dictionary in _monster_skills(piece):
-		if String(k["kind"]) in ["attack", "ranged"]:
-			return String(k["power"])
-	return ""
+	var actor := String(piece.get_meta("actor", ""))
+	if basic_attacks.has(actor):
+		return String(basic_attacks[actor])
+	var g := _native_game()
+	if g == null:
+		return ""
+	var found := ""
+	var mon := String((g.call("actor_info", actor) as Dictionary).get("monster", "")) if not actor.is_empty() and bool(g.call("has", actor)) else ""
+	if not mon.is_empty() and bool(g.call("has", mon)):
+		for k: Dictionary in (g.call("monster_info", mon) as Dictionary).get("skills", []):
+			var power := String(k.get("power", ""))
+			if not power.is_empty() and BrainsLib.power_tag(g, power, TAG_IS_BASIC_ATTACK, 0.0) != 0.0:
+				found = power
+				break
+	basic_attacks[actor] = found
+	return found
 
 
 ## After a monster used its power its brain chooses again at once; a boss (.mon flag 5) may keep

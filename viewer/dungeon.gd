@@ -143,7 +143,8 @@ static func generate(generator: Dictionary, seed_value: int, tries := ATTEMPTS, 
 
 
 ## The bounty tile of `required` (a Scene handle): the type and set of the generator's tile with that
-## scene; a type of 0 (none defined) leaves the rule out.
+## scene, the whole list walked and the last such entry kept (braki2 234; custom tiles left out: ours);
+## a type of 0 (none defined) leaves the rule out.
 func _bounty_tile(required: int) -> void:
 	required_scene = required
 	if required <= 0:
@@ -152,7 +153,6 @@ func _bounty_tile(required: int) -> void:
 		if int(t.get("handle", 0)) == required and int(t.get("custom", 0)) == 0:
 			bounty_exits = int(t.get("exits", 0))
 			bounty_set = int(t.get("tile_set", 0))
-			return
 
 
 ## The commands in their tree's order, depth first (a command, then its children in their order):
@@ -909,7 +909,7 @@ func _pick(tiles: Array) -> Dictionary:
 
 ## A cell's scene among `tiles`, as the game picks it (braki2 135; an open bounty's required scene
 ## first while it is not placed, _bounty_tile): a tile used its Max Frequency
-## times (0xF0101, -1 none) is out; weight = its weight, and only for a weight above 1 and a tile with
+## times (0xF0101, -1 none; uses counted per tile list entry, _entry_key) is out; weight = its weight, and only for a weight above 1 and a tile with
 ## a scene: + MUST_HAVE while it is used fewer times than its Min Frequency (0xF0100, -1 none), else 1
 ## when a neighbouring cell already has the same scene. A tile of weight 0 is never picked; {} when the
 ## weights total 0 (the attempt fails). Its use is counted by the caller.
@@ -917,21 +917,28 @@ func _pick_scene(tiles: Array, at: Vector2i, uses: Dictionary) -> Dictionary:
 	var options: Array = []
 	var weights: Array = []
 	var total := 0
+	# the bounty's scene is forced when the cell's wanted tile type (a fixed tile's exits, else its
+	# links) and set are the bounty tile's (braki2 234)
+	var forced := false
+	if required_scene > 0 and not required_placed and bounty_exits != 0 and cells.has(at):
+		var c: Dictionary = cells[at]
+		var fixed: Dictionary = c["tile"]
+		var want_exits: int = int(fixed.get("exits", 0)) if not fixed.is_empty() else int(c["links"])
+		forced = want_exits == bounty_exits and int(c.get("set", -1)) == bounty_set
 	for t: Dictionary in tiles:
 		var tt: Dictionary = t.get("tags", {})
 		var h := int(t.get("handle", 0))
 		var most := int(tt.get(TAG_MAX_FREQUENCY, -1))
-		if most != -1 and int(uses.get(h, 0)) >= most:
+		if most != -1 and int(uses.get(_entry_key(t), 0)) >= most:
 			continue
 		if not _transition_fits(tt, at):
 			continue
-		if h == required_scene and not required_placed and bounty_exits != 0 \
-				and int(t.get("exits", 0)) == bounty_exits and int(t.get("tile_set", 0)) == bounty_set:
+		if forced and h == required_scene:
 			required_placed = true  # an open bounty's scene, whatever the weights (braki2 136)
 			return t
 		var w := maxi(int(t.get("weight", 1)), 0)
 		if w > 1 and h > 0:
-			if int(uses.get(h, 0)) < int(tt.get(TAG_MIN_FREQUENCY, -1)):
+			if int(uses.get(_entry_key(t), 0)) < int(tt.get(TAG_MIN_FREQUENCY, -1)):
 				w += MUST_HAVE
 			else:
 				for d: int in DIRS:
@@ -1471,6 +1478,15 @@ func _superset(tile_set: int, links: int) -> Array:
 	return best
 
 
+## The key a tile's Min / Max Frequency uses are counted under (braki2 233): its entry of the World's tile
+## list (its index, "entry", set in _place), so two entries naming one scene count apart; a tile from
+## no entry: its scene handle.
+static func _entry_key(t: Dictionary) -> Variant:
+	if t.has("entry"):
+		return int(t["entry"])
+	return "scene %d" % int(t.get("handle", 0))
+
+
 static func _bits(x: int) -> int:
 	var n := 0
 	while x:
@@ -1483,7 +1499,10 @@ func _place() -> Array:
 	var size_x := float(gen.get("tags", {}).get(TAG_TILE_X, 240))
 	var size_y := float(gen.get("tags", {}).get(TAG_TILE_Y, 240))
 	var placed: Array = []
-	var uses := {}  # tile handle -> times used (Min / Max Frequency), counted as the cells are visited
+	var uses := {}  # tile entry (_entry_key) -> times used (Min / Max Frequency), counted as the cells are visited
+	var all_tiles: Array = gen.get("tiles", [])
+	for i in all_tiles.size():  # each entry of the tile list its own count (braki2 233)
+		(all_tiles[i] as Dictionary)["entry"] = i
 	var border := {}  # Vector2i -> tile set: the border cells the placed scenes ask for, the lowest set kept
 	var order: Array = cells.keys()
 	_shuffle(order)  # every cell picks its scene in a random order, a fixed tile's among its type's
@@ -1530,7 +1549,7 @@ func _place() -> Array:
 				else:
 					tile = again
 					c["tile"] = tile
-		uses[int(tile.get("handle", 0))] = int(uses.get(int(tile.get("handle", 0)), 0)) + 1
+		uses[_entry_key(tile)] = int(uses.get(_entry_key(tile), 0)) + 1
 		placed.append_array(_entries(tile, at, size_x, size_y, area, kind))
 		var tt: Dictionary = tile.get("tags", {})  # its border tiles (braki2 191): each Border tag's cell
 		for b: Array in TAG_BORDERS:
@@ -1571,7 +1590,7 @@ func _place() -> Array:
 		var t := _pick_scene(of_set, m, uses)
 		if t.is_empty():
 			continue
-		uses[int(t.get("handle", 0))] = int(uses.get(int(t.get("handle", 0)), 0)) + 1
+		uses[_entry_key(t)] = int(uses.get(_entry_key(t), 0)) + 1
 		for e: Dictionary in _entries(t, m, size_x, size_y, area, -1):  # a custom filler: its cells
 			e["filler"] = true
 			placed.append(e)

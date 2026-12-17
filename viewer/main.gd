@@ -18515,26 +18515,28 @@ func _monster_skills(piece: Node3D) -> Array:
 				var kind := BrainsLib.act_of(g, String(k["power"]))
 				if kind in ["attack", "ranged", "summon"] and int(k["weight"]) > 0:
 					out.append({"power": String(k["power"]), "kind": kind, "min": float(k["range_min"]),
-							"max": float(k["range_max"]), "weight": int(k["weight"])})
+							"max": float(k["range_max"]), "weight": int(k["weight"]), "timer": float(k.get("timer", 0.0))})
 		monster_skills[actor] = out
 	return monster_skills[actor]
 
 
 ## The skill a brainless monster uses next: by weight among those whose use range (when its min or
-## max is not 0) holds the hero's distance, [min, max); none in range: by weight among all, closing in
-## to it (ours). {} when it has none (its plain attack then).
+## max is not 0) holds the hero's distance, [min, max), and whose timer (seconds, from its last use) has
+## run out; none: nothing is cast (braki2 _opis_monster_death_summon 21: no fall back to skills out of
+## range; a summoning was cast at any distance, in the middle of a fight). {} then (its plain attack,
+## which closes in to the hero: ours).
 func _pick_skill(w: Dictionary, piece: Node3D, distance: float) -> Dictionary:
 	var options: Array = []
-	var all: Array = []
+	var now := _now()
+	var timers: Dictionary = w.get("skill_timers", {})
 	for k: Dictionary in _monster_skills(piece):
 		if k["kind"] == "summon" and w.get("summons_spent", false):
 			continue
-		all.append(k)
+		if now < float(timers.get(String(k["power"]), -INF)):
+			continue
 		if (float(k["min"]) == 0.0 and float(k["max"]) == 0.0) \
 				or (distance >= float(k["min"]) and distance < float(k["max"])):
 			options.append(k)
-	if options.is_empty():
-		options = all
 	var total := 0
 	for k: Dictionary in options:
 		total += int(k["weight"])
@@ -18554,6 +18556,10 @@ func _step_skills(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: 
 	var to_hero := walker.position - piece.position
 	if not w.has("skill_taken"):
 		var k := _pick_skill(w, piece, Vector2(to_hero.x, to_hero.y).length())
+		if not k.is_empty() and float(k.get("timer", 0.0)) > 0.0:
+			if not w.has("skill_timers"):
+				w["skill_timers"] = {}
+			(w["skill_timers"] as Dictionary)[String(k["power"])] = _now() + float(k["timer"])
 		w["skill_taken"] = true
 		w["power"] = String(k.get("power", ""))
 		w["act"] = String(k.get("kind", "attack"))
@@ -23984,6 +23990,7 @@ func _world_piece(g: Object, app: String, looks: Array, key := "", armour := -1,
 
 
 ## The kept model _world_piece copies (`key`: app when empty), made when first asked; null when unreadable.
+const TAG_RENDER_ONLY_IN_EDIT := 0x10072  # 65650
 func _piece_template(g: Object, app: String, looks: Array, key := "", armour := -1, hair := -1) -> Node3D:
 	key = app if key.is_empty() else key
 	if not world_pieces.has(key):
@@ -23996,6 +24003,13 @@ func _piece_template(g: Object, app: String, looks: Array, key := "", armour := 
 					if key.ends_with(".acr") and bool(g.call("has", key)) else 0
 			var fx_only := type not in [EFFECT_GEO_ACTOR, EFFECT_MISSILE_ACTOR]
 			_glow_materials(made, fx_only, fx_only)
+			# a placeholder shown only in the editor (actor tag Render Only In Edit Mode, braki2
+			# _opis_power_visuals 10: often a plain sphere where a missile or proxy sits): its own model is
+			# never drawn; what is attached to it later (particles, trails, lights) still shows
+			if key.ends_with(".acr") and bool(g.call("has", key)) \
+					and int(((g.call("actor_info", key) as Dictionary).get("tags", {}) as Dictionary).get(TAG_RENDER_ONLY_IN_EDIT, 0)) != 0:
+				for mi: MeshInstance3D in made.find_children("*", "MeshInstance3D", true, false):
+					mi.visible = false
 		world_pieces[key] = made
 	return world_pieces[key]
 

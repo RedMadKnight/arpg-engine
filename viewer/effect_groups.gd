@@ -103,6 +103,20 @@ func remove(handle: int) -> void:
 ## actor's Topology, actor tag 0x10450, as master_phys_death's ten: a rat's 6 is red_tiny, a ghost's 9
 ## ghost_death; our reading of the order), else all, or nMinToPick..nMaxToPick of them drawn by weight.
 const WEIGHT_BY_TOPOLOGY := 12
+const WEIGHT_PICK_ONE := 0
+const WEIGHT_PICK_SOME := 1
+const WEIGHT_PICK_ALL := 2
+const WEIGHT_BY_RESOURCE := 3
+const WEIGHT_BY_TEAM := 5
+const WEIGHT_BY_RARITY := 7
+const WEIGHT_BY_HARDWARE := 8
+const WEIGHT_BY_WEAPON := 9
+const WEIGHT_BY_LOOK := 10
+const WEIGHT_BY_DAMAGE_TYPE := 11
+const WEIGHT_BY_GENDER := 13
+const WEIGHT_BY_FRIENDLY := 14
+const WEIGHT_BY_CLASS := 16
+const WEIGHT_BY_GAME_TYPE := 17
 const WEIGHT_BY_RUNE := 15  # EFFECT_WEIGHT_BY_RUNE (d3sno f58_enums EffectWeightMethod)
 const TAG_TOPOLOGY := 0x10450
 func _picked(info: Dictionary, piece: Node3D = null) -> Array:
@@ -132,10 +146,36 @@ func _picked(info: Dictionary, piece: Node3D = null) -> Array:
 			if not actor.is_empty() and bool(g.call("has", actor)):
 				topology = int(((g.call("actor_info", actor) as Dictionary).get("tags", {}) as Dictionary).get(TAG_TOPOLOGY, 0))
 		return [items[clampi(topology, 0, items.size() - 1)]]
+	if items.is_empty():
+		return []
+	# the other weight methods (braki2 _opis_power_visuals 6): one item, never all of them (playing every
+	# variant stacked a hardware class's low-end stand-ins, a friendly and a hostile tint, under the effect)
+	match int(info.get("weight_method", 0)):
+		WEIGHT_PICK_ONE:
+			return _by_weight(items, 1)
+		WEIGHT_PICK_SOME:
+			pass
+		WEIGHT_PICK_ALL:
+			return items
+		WEIGHT_BY_HARDWARE:  # the high class: the last variant
+			return [items[items.size() - 1]]
+		WEIGHT_BY_TEAM, WEIGHT_BY_FRIENDLY:  # 0 friendly to the player, 1 hostile
+			var hostile := piece != null and piece != main.get("walker") and bool(piece.get_meta("creature", false)) \
+					and bool(main.call("_foe", piece))
+			return [items[clampi(1 if hostile else 0, 0, items.size() - 1)]]
+		WEIGHT_BY_RESOURCE, WEIGHT_BY_RARITY, WEIGHT_BY_WEAPON, WEIGHT_BY_LOOK, WEIGHT_BY_DAMAGE_TYPE, \
+				WEIGHT_BY_GENDER, WEIGHT_BY_CLASS, WEIGHT_BY_GAME_TYPE:
+			return [items[0]]  # (ours: the value it goes by is not kept here; the first variant)
+		_:
+			return []  # an unknown method plays nothing
 	var most := int(info.get("max_pick", 0))
 	if most <= 0 or most >= items.size():
 		return items
-	var count := randi_range(maxi(int(info.get("min_pick", 0)), 1), most)
+	return _by_weight(items, randi_range(maxi(int(info.get("min_pick", 0)), 1), most))
+
+
+## `count` of `items` drawn by weight, none twice (all weights 0: evenly).
+func _by_weight(items: Array, count: int) -> Array:
 	var left := items.duplicate()
 	var out := []
 	while out.size() < count and not left.is_empty():
@@ -143,8 +183,8 @@ func _picked(info: Dictionary, piece: Node3D = null) -> Array:
 		for it: Dictionary in left:
 			total += maxf(float(it.get("weight", 0)), 0.0)
 		var roll := randf() * total
-		var pick := 0
-		for i in left.size():
+		var pick := randi() % left.size() if total <= 0.0 else 0
+		for i in left.size() if total > 0.0 else 0:
 			roll -= maxf(float(left[i].get("weight", 0)), 0.0)
 			if roll <= 0.0:
 				pick = i

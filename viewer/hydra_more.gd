@@ -23,6 +23,7 @@ const PLAYER := 1.0  # the hero's id, as scripting.gd gives it to the scripts
 ## Diablo's shadow clones (an achievement only) with "Necro"; the well's is taken.
 const CLASS_WORDS := {"barbarian": "Barb", "demonhunter": "DHunter", "monk": "Monk", "witchdoctor": "WitchDoc",
 		"wizard": "Wiz", "crusader": "Crusader", "necro": "Necromancer"}
+const HIRELING_NUMBERS := ["Templar", "Scoundrel", "Enchantress"]  # PlayerUnlockHireling's class by number (ours)
 const FEMALE_WORDS := ["female", "woman", "girl", "wife", "mother", "lady", "_f_", "maiden", "daughter", "sister"]
 
 
@@ -74,7 +75,8 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 			"GameIsWeeklyChallenge", "GameIsLastGenConsole", "GameRiftIsOrphaned", "GameRiftIsDynamicPylonSpawningDisabled"]:
 		h.set_value(n, no)
 	h.set_value("PlayerHasPlayedAdventureModeTutorial", func(_a: Array) -> Array: return [true])
-	h.set_value("PlayerHasUnlockedConversation", func(a: Array) -> Array: return [_heard(quests, a)])
+	h.set_value("PlayerHasUnlockedConversation", func(a: Array) -> Array:
+		return [_heard(quests, a) or _unlocked_conversation(main, a)])
 	h.set_value("PlayerHasHeardConversation", func(a: Array) -> Array: return [_heard(quests, a)])
 	h.set_value("PlayerConversationSetHeard", func(a: Array) -> Array:
 		for x in a:
@@ -639,6 +641,67 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 		main.call("set_boss_bar", piece_of.call(id) if id is float else null)
 		return [])
 
+	# --- the script calls of braki2 147 ---
+	# (list, heard, player): every conversation of the ConversationList marked heard (true) or not
+	h.set_value("PlayerConversationListSetHeard", func(a: Array) -> Array:
+		var list := ""
+		var hear := true
+		for x in a:
+			if x is String and list.is_empty():
+				list = x
+			elif x is bool:
+				hear = x
+		var path := list if list.contains("\\") else "ConversationList\\" + list + ".cnl"
+		if list.is_empty() or not bool(g.call("has", path)):
+			return []
+		var heard: Dictionary = quests.get("heard")
+		for e: Dictionary in g.call("conversation_list_info", path):
+			var conv := String(e.get("conversation", ""))
+			if conv.is_empty():
+				continue
+			if hear:
+				heard[conv] = true
+			else:
+				heard.erase(conv)
+		return [])
+	# (player, conversation): kept by the hero as unlocked, not played ("unlocked_conversations")
+	h.set_value("PlayerUnlockConversation", func(a: Array) -> Array:
+		for x in a:
+			if x is String:
+				var conv: String = x if x.contains("\\") else "Conversation\\" + x + ".cnv"
+				var hero: Dictionary = main.current_hero
+				if hero.is_empty():
+					break
+				if not hero.get("unlocked_conversations") is Array:
+					hero["unlocked_conversations"] = []
+				if not (hero["unlocked_conversations"] as Array).has(conv):
+					(hero["unlocked_conversations"] as Array).append(conv)
+				break
+		return [])
+	# (player, class): the follower made available ("HC_TEMPLAR" ...; a number: 1 Templar, 2 Scoundrel,
+	# 3 Enchantress, ours), "follower unlocked" said the first time
+	h.set_value("PlayerUnlockHireling", func(a: Array) -> Array:
+		var name := ""
+		for x in a:
+			if x is String and main.HIRELING_CLASSES.has(x):
+				name = String(main.HIRELING_CLASSES[x])
+			elif x is float and x != PLAYER and int(x) >= 1 and int(x) <= HIRELING_NUMBERS.size():
+				name = HIRELING_NUMBERS[int(x) - 1]
+		if not name.is_empty() and not (main.current_hero.get("followers", []) as Array).has(name):
+			main.call("unlock_follower", name)
+			main.call("_status", "%s: %s" % [name, main.call("_word", "Follower Unlocked")])
+		return [])
+	# (name): the TimedEvent of that name becomes the rift's clock (main.gd set_rift_timed_event)
+	h.set_value("DungeonFinderSetTimedEvent", func(a: Array) -> Array:
+		main.call("set_rift_timed_event", Lua.to_text(Lua._arg(a, 0)))
+		return [])
+	# (player, item, affix 1..6): the named item with the named affixes into the account's stash
+	h.set_value("ItemGiveToPlayerStash", func(a: Array) -> Array:
+		var names: Array = a.filter(func(x: Variant) -> bool: return x is String)
+		if not names.is_empty():
+			main.call("give_to_stash", String(names[0]), names.slice(1, 7))
+		return [])
+
 	# --- done as nothing (said once in the notes): achievements, rifts, set dungeons, hirelings ---
 	for n in ["ActorInterruptPrimaryPower", "ActorPowerForceInterruptPrimary",
 			"ActorCancelPowerBuff", "PowerRemoveBuffs", "PowerRemoveNegativeBuffs", "PowerRemoveCCBuffs",
@@ -652,12 +715,12 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 			"GameSetLootRunBossActive", "GameSetLootRunBossKilled", "GameUpdateRiftStats", "GameUnlockRiftLevelsForParticipants",
 			"GameLootRunNotifyClientsPreloadLeaderboardData", "GameBlizzconShowGreaterRiftEndScreen", "DungeonFinderReset",
 			"TriggerTrialEnd", "TriggerDemoEnd", "StartChallengeRiftTimer", "StartBountyConductors",
-			"QuestShowTieredRiftReward", "QuestShowTieredRiftEndScreen", "PlayerUnlockHireling", "PlayerUnlockConversation",
-			"PlayerTagMonsterForXP", "PlayerPlayAdventureModeTutorial", "PlayerConversationListSetHeard",
-			"PlayerClearReturnPointsInWorld", "ItemGiveToPlayerStash", "GreedRealmClosingTriggered",
+			"QuestShowTieredRiftReward", "QuestShowTieredRiftEndScreen",
+			"PlayerTagMonsterForXP", "PlayerPlayAdventureModeTutorial",
+			"PlayerClearReturnPointsInWorld", "GreedRealmClosingTriggered",
 			"GameSetPlayersLastStartedRiftLevel", "GameSetLootRunChallengeCompleted", "GameRiftRecordDynamicPylonSpawn",
 			"GamePostRiftTime", "GamePostChallengeRiftTime", "GameKillAllTieredLootRunMonsters",
-			"GameEvaluateTieredLootRunBossFirstKill", "GameChallengeRiftHandleCompletion", "DungeonFinderSetTimedEvent",
+			"GameEvaluateTieredLootRunBossFirstKill", "GameChallengeRiftHandleCompletion",
 			"DungeonFinderGivePlayersRewardChoices", "DungeonFinderClosingTriggered", "DungeonFinderChallengeReset",
 			"DebugBreakMessage", "Assert"]:
 		h.set_value(n, noted.call(n))
@@ -668,6 +731,15 @@ static func _is_foe(main: Node, piece: Node3D) -> bool:
 	if piece.has_meta("life"):
 		return true
 	return bool(main.call("_foe", piece)) and (main.get("monster_specs") as Dictionary).has(piece.get_meta("actor", ""))
+
+
+## Whether a conversation named in `a` is one the hero keeps as unlocked (PlayerUnlockConversation).
+static func _unlocked_conversation(main: Node, a: Array) -> bool:
+	var kept: Array = main.current_hero.get("unlocked_conversations", []) if main.current_hero.get("unlocked_conversations") is Array else []
+	for x in a:
+		if x is String and kept.has(x if x.contains("\\") else "Conversation\\" + x + ".cnv"):
+			return true
+	return false
 
 
 static func _heard(quests: RefCounted, a: Array) -> bool:

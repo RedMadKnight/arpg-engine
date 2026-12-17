@@ -347,6 +347,18 @@ func put(item: Dictionary, c := Vector2i(-1, -1)) -> bool:
 	return true
 
 
+## An item a script gives (main.gd give_to_stash): into the first free cell of any tab; false when full.
+func give(item: Dictionary) -> bool:
+	var tall: bool = main.get("inventory_panel").call("is_tall", item)
+	var c := _first_free(tall, true)
+	if c.x < 0:
+		return false
+	(tabs[tab] as Array).append({"item": item, "x": c.x, "y": c.y, "tall": tall, "count": 1})
+	save_stash()
+	refresh()
+	return true
+
+
 ## Moves a stash entry within the shown tab to `c`: onto one other entry they swap places when it
 ## fits where the moved one was.
 func move(entry: Dictionary, c: Vector2i) -> bool:

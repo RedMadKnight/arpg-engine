@@ -3070,6 +3070,18 @@ func _greater_rift_time() -> float:
 	return _rift_time
 
 
+## A script's DungeonFinderSetTimedEvent(name) (braki2 147): the TimedEvent of that name is the rift's
+## clock, its duration the greater rift's time (in place of the RIFT_TIMER_WORD guess).
+func set_rift_timed_event(name: String) -> void:
+	var g := _native_game()
+	var path := name if name.contains("\\") else "TimedEvent\\" + name + ".tme"
+	if g == null or name.is_empty() or not bool(g.call("has", path)):
+		return
+	var secs := LevelAreas.timed_seconds(g.call("read", path))
+	if secs > 0.0:
+		_rift_time = secs
+
+
 func _rift_status() -> void:
 	var tier := int(rift.get("tier", 0))
 	if tier > 0:
@@ -14198,6 +14210,31 @@ func give_quest_item(name: String) -> void:
 			else:
 				_status(_word("Not enough Inventory space to complete this operation."))
 			return
+
+
+## A script's ItemGiveToPlayerStash (braki2 147): the Items row named `name` with the named affixes
+## (their gbids; unknown names left out), rolled with a new seed, put into the stash of the hero's
+## partition. False when no row has the name or the stash has no room.
+func give_to_stash(name: String, affix_names: Array) -> bool:
+	if loot == null or stash_panel == null or current_hero.is_empty():
+		return false
+	for row: Dictionary in loot.get("items"):
+		if String(row["name"]).to_lower() != name.to_lower():
+			continue
+		var gbids: Array = []
+		for a: Variant in affix_names:
+			var gb := int(ClassDB.class_call_static("D3Game", "gbid", String(a)))
+			if (loot.get("affix_by_gbid") as Dictionary).has(gb):
+				gbids.append(gb)
+		var it: Dictionary = row
+		if not gbids.is_empty() or LootLib.is_legendary(row):
+			it = loot.call("restore", row, gbids, randi())
+		stash_panel.call("use_mode", hero_hardcore())
+		var put := bool(stash_panel.call("give", it))
+		if not put:
+			_status(_word("Not enough Inventory space to complete this operation."))
+		return put
+	return false
 
 
 ## An item put down from the bag: not taken again by walking over it (No_AutoPickup), only by hand.

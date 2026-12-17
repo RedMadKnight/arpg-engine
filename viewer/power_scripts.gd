@@ -3,8 +3,9 @@
 ## machine of its own (lua_vm.gd) with the shared library (Script\HydraInit.scr) run first, and the
 ## power family of the Hydra calls below; each use of the power is an instance (its cursors, target
 ## areas, payloads, buffs, stored values, tracked actors) whose entry points the engine calls by name,
-## each as its own coroutine: OnStart, OnContact0..3, OnEnd, OnInterrupt and Buff<n><Event> once the
-## script enabled that event (PowerBuffEnable<Event>).
+## each as its own coroutine: OnCreate (once, when the instance is made), OnStart, OnContact0..3 (one
+## per enabled contact keyframe of the animation, by its index, braki2 202), OnEnd, OnInterrupt and
+## Buff<n><Event> once the script enabled that event (PowerBuffEnable<Event>).
 ##
 ## Which powers run here: a power whose chunk calls only Hydra functions this file has (the chunk's
 ## constant tables read statically, `missing`), with a dispatcher the engine has (Template 0x50000,
@@ -47,6 +48,7 @@ const TEMPLATE_DEFAULT := 6
 const ANIMATION_TEMPLATES := [3, 6]
 const NON_ANIMATION_TEMPLATES := [7, 8, 9, 11, 24, 25, 35]
 const TAG_PASSIVE_LATE := 0xAF300      # Apply Passive After Item Passives (General)
+const CONTACT_BIT := 2                 # powerBits (power +0xD0) bits 2..5: contact keyframes 0..3 enabled
 const LIBRARY := "Script\\HydraInit.scr"
 const DAMAGE_KINDS := ["physical", "fire", "lightning", "cold", "poison", "arcane", "holy"]  # DAMAGE_TYPE_* 0..6
 const TEAM_PLAYER := 2.0               # TEAM_PLAYER_0
@@ -151,7 +153,8 @@ func missing(power: String) -> Array:
 func _file(power: String) -> Dictionary:
 	if files.has(power):
 		return files[power]
-	var f := {"ok": false, "template": TEMPLATE_DEFAULT, "missing": [], "vm": null, "handle": -1, "late": false}
+	var f := {"ok": false, "template": TEMPLATE_DEFAULT, "missing": [], "vm": null, "handle": -1, "late": false,
+			"contacts": 0xF}
 	files[power] = f
 	var g := _g()
 	if g == null or power.is_empty() or not bool(g.call("has", power)):
@@ -159,6 +162,8 @@ func _file(power: String) -> Dictionary:
 		return f
 	var info: Dictionary = SkillsLib.info_of(g, power)
 	f["handle"] = int(info.get("handle", -1))
+	if info.has("power_bits"):
+		f["contacts"] = (int(info["power_bits"]) >> CONTACT_BIT) & 0xF
 	f["template"] = SkillsLib.int_tag(g, power, TAG_TEMPLATE, TEMPLATE_DEFAULT)
 	f["late"] = SkillsLib.int_tag(g, power, TAG_PASSIVE_LATE, 0) != 0
 	var chunk: Dictionary = (g.call("power_script_info", power) as Dictionary).get("chunk", {})
@@ -303,21 +308,30 @@ func cast(power: String, target: Node3D, point: Vector3) -> Dictionary:
 	if not bool(_file(power)["ok"]):
 		return {}
 	var inst := _instance(power, HERO, _id(target) if target != null else NO_ACTOR, point)
-	_call(inst, "OnStart", [])
+	_begin(inst)
 	return inst
 
 
-## The cast's contact `n` (its animation's contact keyframe): OnContact<n>, else OnContact0. The foes and
-## things its payloads reached.
+## A new instance's first handlers: OnCreate (its stored values, criteria, buffs), then OnStart.
+func _begin(inst: Dictionary) -> void:
+	_call(inst, "OnCreate", [])
+	_call(inst, "OnStart", [])
+
+
+## Whether the power enables its animation's contact keyframe `n` (powerBits bit 2 + n; every one when
+## the power file gives no bits).
+func contact_enabled(power: String, n: int) -> bool:
+	return n >= 0 and n < 4 and ((int(_file(power).get("contacts", 0xF)) >> n) & 1) == 1
+
+
+## The cast's contact `n` (the index of its animation's contact keyframe): OnContact<n>, nothing when the
+## script has no such handler (no fallback) or the cast was interrupted. The foes and things its payloads
+## reached.
 func contact(inst: Dictionary, n: int) -> int:
-	if inst.is_empty():
+	if inst.is_empty() or bool(inst["interrupted"]):
 		return 0
 	var before := int(inst["hits"])
-	var vm: Lua = _file(String(inst["power"]))["vm"]
-	var name := "OnContact%d" % n
-	if vm.globals.get_value(name) == null:
-		name = "OnContact0"
-	_call(inst, name, [])
+	_call(inst, "OnContact%d" % n, [])
 	return int(inst["hits"]) - before
 
 
@@ -764,7 +778,7 @@ func apply_passives(list: Array, force := false) -> Array:
 		inst["value"] = float(e[2])
 		passives[power] = inst
 		running_handles[int(inst["handle"])] = true
-		_call(inst, "OnStart", [])
+		_begin(inst)
 	hero_changed = true
 	return passives.keys()
 

@@ -4082,28 +4082,39 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 	if is_nan(point.x):
 		var ahead := walker.rotation.z
 		point = walker.position + Vector3(cos(ahead), sin(ahead), 0.0) * maxf(radius, HIT_REACH)
-	# a power that runs from its script (power_scripts.gd): OnStart now, its contact at the contact
-	# keyframe, OnEnd when its animation is done; the others land as the engine guesses (_skill_lands)
+	# a power that runs from its script (power_scripts.gd): OnCreate and OnStart now, OnContact<n> at
+	# each contact keyframe n of the playing animation the power enables (braki2 202: a combo stage's
+	# animation counts its own keyframes from 0), OnEnd when its animation is done; the others land as
+	# the engine guesses (_skill_lands)
 	var run: Dictionary = power_scripts.call("cast", power, target, point if is_nan(aim.x) else aim) \
 			if power_scripts != null else {}
 	if not run.is_empty():
-		get_tree().create_timer(contact).timeout.connect(_script_lands.bind(power, name, run, stage))
+		for moment: Array in _contact_moments(walker_player):
+			if bool(power_scripts.call("contact_enabled", power, int(moment[0]))):
+				get_tree().create_timer(float(moment[1]) / pace).timeout.connect(
+						_script_lands.bind(power, name, run, int(moment[0])))
 		get_tree().create_timer(maxf(walker_player.current_animation_length / pace, contact)).timeout.connect(
 				func() -> void: power_scripts.call("finish", run))
 		return
 	get_tree().create_timer(contact).timeout.connect(_skill_lands.bind(power, name, aim, reach, stage, point, target))
 
 
-## A scripted power's contact (power_scripts.gd contact): its OnContact handler deals the blows; the
-## resource a blow of it gains (SkillsLib.gain) once it reached something, as _skill_lands gives it.
-func _script_lands(power: String, name: String, run: Dictionary, stage: int) -> void:
+## A scripted power's contact `n` (power_scripts.gd contact): its OnContact<n> handler deals the blows;
+## the resource a blow of it gains (SkillsLib.gain) once per use, at the first contact that reached
+## something, as _skill_lands gives it (ours: one gain a use however many contacts).
+func _script_lands(power: String, name: String, run: Dictionary, n: int) -> void:
 	var g := _native_game()
-	_new_blow(power)
+	if not run.has("landed"):
+		run["landed"] = true
+		_new_blow(power)
 	blow_skill = power
 	blow_spends = g != null and SkillsLib.value(g, power, SkillsLib.TAG_COST, 1, []) > 0.0
 	blow_primary = _is_primary(power)
-	var hit := int(power_scripts.call("contact", run, maxi(stage, 0)))
-	var gain := SkillsLib.gain(g, power) if g != null and hit > 0 else 0.0
+	var hit := int(power_scripts.call("contact", run, n))
+	var gain := 0.0
+	if g != null and hit > 0 and not run.has("gained"):
+		run["gained"] = true
+		gain = SkillsLib.gain(g, power)
 	resource = minf(_resource_top(), resource + gain)
 	if hit > 0 and current_hero.is_empty():
 		_status("%s reaches %d %s (script)" % [name, hit, "creature" if hit == 1 else "creatures"])
@@ -4196,6 +4207,24 @@ static func _first_contact(player: AnimationPlayer) -> float:
 		if not contacts.is_empty():
 			return minf(contacts[0], length)
 	return length * HIT_AT
+
+
+## The playing animation's contact keyframes by index (braki2 202): [[n, seconds at its own speed]] for
+## each n of 0..3 the animation has (animation_info "contact_slots", kept by _chosen_animation); an
+## animation without any gives [[0, _first_contact]] (ours: the engine's guessed hit moment).
+static func _contact_moments(player: AnimationPlayer) -> Array:
+	var out: Array = []
+	var length := player.current_animation_length
+	if player.current_animation != &"" and player.has_animation(player.current_animation):
+		var anim := player.get_animation(player.current_animation)
+		var slots: PackedFloat32Array = anim.get_meta("contact_slots", PackedFloat32Array()) \
+				if anim.has_meta("contact_slots") else PackedFloat32Array()
+		for n in mini(slots.size(), 4):
+			if slots[n] >= 0.0:
+				out.append([n, minf(slots[n], length)])
+	if out.is_empty():
+		out.append([0, _first_contact(player)])
+	return out
 
 
 ## A skill's controls (SkillsLib.controls, kept per power) on the creatures it struck: a stun (and a
@@ -15464,6 +15493,7 @@ static func _chosen_animation(animations: Dictionary, ani: String, perms: Array)
 			anim.set_meta("events", SfxLib.sound_events(perm))  # its sounds and footsteps (sfx.gd)
 			# its hit moments (contact keyframes, seconds at its own speed), when the reader gives them
 			anim.set_meta("contacts", perm.get("contacts", PackedFloat32Array()))
+			anim.set_meta("contact_slots", perm.get("contact_slots", PackedFloat32Array()))  # by index (braki2 202)
 			# a ragdoll started in it: its bone speed and momentum factors, and its enable-ragdoll
 			# events (trigger kind 27, seconds at its own speed) (braki 69)
 			anim.set_meta("ragdoll", Vector2(float(perm.get("ragdoll_velocity", 1.0)), float(perm.get("ragdoll_momentum", 1.0))))

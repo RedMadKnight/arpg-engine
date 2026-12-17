@@ -2574,6 +2574,12 @@ Array D3Game::animation_info(const String &ani_name) {
 			}
 		}
 		d["contacts"] = contacts;
+		// the same by index (contact keyframe 0..3, the power's Contact0..3; -1: none at that index)
+		PackedFloat32Array contact_slots;
+		for (float k : p.contact_keyframes) {
+			contact_slots.push_back(k >= 0 && p.fps() > 0 ? float(k / p.fps()) : -1.0f);
+		}
+		d["contact_slots"] = contact_slots;
 		d["interrupt"] = p.earliest_interrupt >= 0 && p.fps() > 0 ? p.earliest_interrupt / p.fps() : -1.0;
 		d["ragdoll_velocity"] = p.ragdoll_velocity;  // a ragdoll's start: bone speed and momentum factors
 		d["ragdoll_momentum"] = p.ragdoll_momentum;

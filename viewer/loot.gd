@@ -162,14 +162,17 @@ const AFFIX_STATS := {1203: "strength", 1204: "dexterity", 1205: "intelligence",
 		# Health_Globe_Bonus_Mult_Chance (shares)
 		82: "globe_chance", 83: "globe_chance_mult",
 		# Gold_PickUp_Radius: the yards added to the gold and globe pickup radius
-		1071: "pickup_radius"}
+		1071: "pickup_radius",
+		# crowd control on the hero (braki2 187; Switch ids): CrowdControl_Reduction (combined as the
+		# reductions) and Debuff_Duration_Reduction_Percent (added)
+		702: "cc_reduction", 1067: "debuff_reduction"}
 ## The stats an item row carries on its own (a shield's block chance and amount), counted for every
 ## item, not only a legendary's (base_stats).
 const BASE_ROW_STATS := ["block_chance", "block_uncapped", "block_min", "block_delta", "block_percent"]
 ## The reductions and chances that sum between sources as 1 - (1 - a)(1 - b) (the attribute table's
 ## aggregation 7), not by adding.
 const COMBINED_STATS := ["melee_reduction", "ranged_reduction", "elite_reduction", "dodge_chance",
-		"dodge_melee", "dodge_ranged", "absorb_physical", "absorb_all"]
+		"dodge_melee", "dodge_ranged", "absorb_physical", "absorb_all", "cc_reduction"]
 ## Resistances: attribute 93 with the damage type as its parameter (0 physical, 1 fire, 2 lightning,
 ## 3 cold, 4 poison, 5 arcane, 6 holy: read from the affixes' names, PhysicalResist ... ArcaneResist),
 ## and 96 for every type (ResistAll). Stat names resist_<type> and resist_all.
@@ -194,7 +197,7 @@ const SHARE_STATS := ["life_percent", "xp_bonus", "gold_find", "bleed_chance",
 		"area_damage", "cost_reduction", "elite_damage", "melee_reduction", "ranged_reduction", "elite_reduction",
 		"magic_find", "resource_regen", "block_chance", "block_uncapped", "block_percent", "dodge_chance",
 		"dodge_melee", "dodge_ranged", "dodge_additive", "absorb_physical", "absorb_all", "thorns_percent",
-		"globe_chance", "globe_chance_mult"]
+		"globe_chance", "globe_chance_mult", "cc_reduction", "debuff_reduction"]
 ## Item qualities (the loot distribution's order): 0 inferior, 1 normal, 2 superior, 3-5 magic with 1-3
 ## affixes, 6-8 rare with 4-6, 9 legendary, 10 special.
 const QUALITIES := 11

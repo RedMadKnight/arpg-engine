@@ -21,7 +21,7 @@ extends Node
 var main: Node                 # viewer/main.gd
 var elites: Array = []         # the living pieces with affixes
 var effects: Array = []        # {"node", "at", "radius", "until", "start", "tick", "next", "damage", ...}
-var held_until := 0.0          # the hero cannot walk (Jailer, Frozen)
+var held_until := 0.0          # the hero cannot walk (ours, kept: Jailer and Frozen go through main.gd control_hero)
 var feared_until := 0.0        # the hero runs (Nightmarish)
 var fear_to := Vector3.INF
 var walls: Array = []          # {"keys", "until", "nodes"}
@@ -632,8 +632,8 @@ func _step_effects(now: float) -> void:
 			if hero_ok and _inside(hero, e):
 				if float(e["damage"]) > 0.0:
 					_hurt(float(e["damage"]), String(e.get("of", e.get("kind", ""))))
-				if float(e.get("hold", 0.0)) > 0.0:
-					held_until = maxf(held_until, now + float(e["hold"]))
+				if float(e.get("hold", 0.0)) > 0.0:  # Frozen freezes, Jailer roots (main.gd control_hero)
+					main.control_hero("freeze" if String(e.get("kind", "")) == "Frozen" else "immobilize", float(e["hold"]))
 					main.walk_path = PackedVector3Array()
 			_free(e.get("warn", []))
 			if not _fx_once(String(e.get("kind", "")), e["at"], 0.0, float(e.get("linger", FX_LINGER))):
@@ -844,13 +844,36 @@ func landed(piece: Node3D) -> void:
 	if d.length() < 0.01:
 		d = Vector3(1, 0, 0)
 	d = d.normalized()
-	if "Knockback" in keys:
-		_put_hero(main.walker.position + d * PUSH)
+	if "Knockback" in keys:  # PUSH as its magnitude, after the hero's row and resistance (main.gd control_hero)
+		var far: float = main.control_hero("knockback", 0.0, PUSH)
+		if far > 0.0:
+			_put_hero(main.walker.position + d * far)
 	if "Nightmarish" in keys and randf() < FEAR_CHANCE:
-		feared_until = _now() + FEAR
-		fear_to = _ground(main.walker.position + d * 25.0)
-		main._status("the hero is terrified")
-		_fx_on("Nightmarish", main.walker, FEAR)
+		var seconds: float = main.control_hero("fear", FEAR, 0.0, piece.position)
+		if seconds > 0.0:
+			main._status("the hero is terrified")
+			_fx_on("Nightmarish", main.walker, seconds)
+
+
+## A fear on the hero (main.gd control_hero) for `seconds`: it runs 25 units away from `from`.
+func frighten(from: Vector3, seconds: float) -> void:
+	if not _hero_ok():
+		return
+	var d: Vector3 = main.walker.position - from
+	d.z = 0.0
+	d = d.normalized() if d.length() > 0.01 else Vector3(1, 0, 0)
+	feared_until = maxf(feared_until, _now() + seconds)
+	fear_to = _ground(main.walker.position + d * 25.0)
+
+
+## A knockback on the hero (main.gd control_hero gave the distance `far`): pushed away from `from`.
+func push_hero(from: Vector3, far: float) -> void:
+	if not _hero_ok():
+		return
+	var d: Vector3 = main.walker.position - from
+	d.z = 0.0
+	d = d.normalized() if d.length() > 0.01 else Vector3(1, 0, 0)
+	_put_hero(main.walker.position + d * far)
 
 
 ## A monster died: Molten bursts where it fell; Avenger's pack mates grow stronger.

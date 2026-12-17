@@ -4015,6 +4015,8 @@ func _hero_tagged(g: Object, tags: Array) -> StringName:
 func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 	if hero_dead or hero_hidden() or not recall.is_empty():  # the town portal's cast or its hiding
 		return
+	if _hero_stunned():  # stunned, frozen, blinded (control_hero)
+		return
 	var power: String = skill_slots[i]
 	var g := _native_game()
 	if power.is_empty() or g == null or walker == null or walker_player == null or walk_map == null:
@@ -4429,16 +4431,24 @@ func _cc_knockback(state: Dictionary, row: Dictionary) -> bool:
 
 
 ## A foe's Elite Modifiers row (ElitesLib.elite_modifier: by its rank and its monster file's Is Elite
-## flag), the table read once.
+## flag); the hero's, the "Player" row (_player_row); the table read once.
 var elite_modifier_rows := {}
 var elite_modifiers_read := false
 
 
-func _elite_row(piece: Node3D) -> Dictionary:
+func _elite_rows() -> Dictionary:
 	if not elite_modifiers_read:
 		elite_modifiers_read = true
 		elite_modifier_rows = ElitesLib.elite_modifiers(_native_game())
-	return ElitesLib.elite_modifier(elite_modifier_rows, _rank(piece), _monster_flags(piece))
+	return elite_modifier_rows
+
+
+func _elite_row(piece: Node3D) -> Dictionary:
+	return ElitesLib.elite_modifier(_elite_rows(), _rank(piece), _monster_flags(piece))
+
+
+func _player_row() -> Dictionary:
+	return ElitesLib.elite_modifier(_elite_rows(), "", 0, true)
 
 
 func _cc_state(piece: Node3D) -> Dictionary:
@@ -4480,6 +4490,74 @@ func control_foe(piece: Node3D, kind: String, seconds: float, amount := 0.0) -> 
 			var slow := cc_amount(row, amount, 0.0)
 			piece.set_meta("chill", clampf(maxf(slow, float(piece.get_meta("chill", 0.0))), 0.0, 0.95))
 			piece.set_meta("chill_until", maxf(until, float(piece.get_meta("chill_until", 0.0))))
+
+
+## --- Crowd control on the hero (braki2 187), by the same rules as on a foe (cc_length, _cc_build,
+## _cc_knockback) with the "Player" Elite Modifiers row, the hero's CrowdControl_Reduction (gear
+## "cc_reduction") and, first, its Debuff_Duration_Reduction_Percent (gear "debuff_reduction"; at least
+## a tick). A worn gem's control immunity refuses every control. Monsters' controls reach it from their
+## powers' tags (_monster_lands: _tag_controls, Causes Knockback), a cold blow's chill (the globals'
+## player chill duration and magnitude) and the elites' affixes (affixes.gd: Frozen's freeze, Jailer's
+## root, Nightmarish's fear, Knockback). A stun, a freeze, a blinding or a charm stands the hero: its
+## channel ends, its queued attack, use and walk are cleared, and it neither walks, attacks nor casts
+## until the end (ours: a cast whose animation already plays still lands); a root keeps it from walking
+## only; a fear makes it run from `from` (affixes.gd frighten); a slow (a chill) slows it by its amount
+## (cc_amount); a knockback gives the distance (`amount` its magnitude) after the row's knockback
+## columns. Returns the seconds it lasts (a knockback's distance), 0 when refused. Ours: the hero's
+## immunity attributes (Stun_Immune ...) and the crowd-control buff events are not kept. ---
+var hero_cc_state := {}
+var hero_stunned_until := 0.0
+var hero_rooted_until := 0.0
+var hero_chill := 0.0  # a chill's slow share while hero_chill_until is ahead
+
+
+func control_hero(kind: String, seconds: float, amount := 0.0, from := Vector3(NAN, 0, 0)) -> float:
+	if hero_dead or walker == null or bool(_gem("control_immune", [], false)):
+		return 0.0
+	var row := _player_row()
+	if kind == "knockback":
+		if not _cc_knockback(hero_cc_state, row):
+			return 0.0
+		return _knock_rolled(row, amount if amount > 0.0 else KNOCKBACK)
+	var gear := gear_stats()
+	seconds = maxf(seconds * (1.0 - clampf(float(gear.get("debuff_reduction", 0.0)), 0.0, 1.0)), CC_TICK)
+	var reduction := float(gear.get("cc_reduction", 0.0))
+	var got := cc_length(hero_cc_state, row, kind, seconds, reduction)
+	if got <= 0.0:
+		return 0.0
+	var now := _now()
+	var until := now + got
+	_cc_build(hero_cc_state, row, kind, until)
+	match kind:
+		"stun", "freeze", "blind", "charm":
+			hero_stunned_until = maxf(hero_stunned_until, until)
+			_hero_interrupted()
+		"immobilize":
+			hero_rooted_until = maxf(hero_rooted_until, until)
+			walk_path = PackedVector3Array()
+		"fear":
+			if affix_powers != null:
+				affix_powers.call("frighten", from if not is_nan(from.x) else walker.position, got)
+		"slow":
+			var was: float = hero_chill if hero_chill_until > now else 0.0
+			hero_chill = clampf(maxf(cc_amount(row, amount, reduction), was), 0.0, 0.95)
+			hero_chill_until = maxf(hero_chill_until, until)
+	return got
+
+
+func _hero_stunned() -> bool:
+	return hero_stunned_until > _now()
+
+
+## A stun's interrupt: the channel ends, the queue empties, the hero stands.
+func _hero_interrupted() -> void:
+	if not channel.is_empty():
+		_end_channel()
+	attack_target = null
+	use_target = null
+	walk_path = PackedVector3Array()
+	if walker_player != null and walker_player.current_animation == &"walk":
+		walker_player.play(&"idle", BLEND_TIME)
 
 
 ## A knockback of `magnitude` on a foe, away from the hero (braki2 105): none when its monster file
@@ -4585,7 +4663,10 @@ func _skill_buffs_ended() -> void:
 ## Knockback ER, and none below its Knockback Min. 0 when resisted. The magnitude is compared with the
 ## row's minimum before the target's Knockback Weight (knock_back).
 func _knockback(piece: Node3D, magnitude: float) -> float:
-	var row := _elite_row(piece)
+	return _knock_rolled(_elite_row(piece), magnitude)
+
+
+func _knock_rolled(row: Dictionary, magnitude: float) -> float:
 	if row.is_empty():
 		return magnitude
 	if randf() < float(row["resist"]):
@@ -4637,8 +4718,8 @@ const MOVE_CAP := 1.25
 func movement_scalar() -> float:
 	var bonus := float(gear_stats().get("move_speed", 0.0)) + (float(_gem("move_factor", [], 1.0)) - 1.0)
 	var slow := 0.0
-	if hero_chill_until > _now():  # chilled by a cold blow (the globals' player magnitude)
-		slow = clampf(global_value("chill_magnitude_player", 0.0), 0.0, 0.95)
+	if hero_chill_until > _now():  # chilled or slowed (control_hero: the row's and the reduction's share)
+		slow = hero_chill
 	var sub := maxf(0.1, 1.0) * (1.0 + bonus) * (1.0 - slow)
 	return minf(maxf(1.0, global_value("movement_scalar_cap", MOVE_CAP)), sub)
 
@@ -5908,6 +5989,8 @@ func _boss_begin(e: Dictionary) -> void:
 	boss_run = {"e": e, "in": true, "down": false}
 	boss_wait = BOSS_TICK
 	hero_chill_until = 0.0
+	hero_stunned_until = 0.0
+	hero_rooted_until = 0.0
 	if affix_powers != null:
 		affix_powers.set("held_until", 0.0)
 		affix_powers.set("feared_until", 0.0)
@@ -8549,6 +8632,8 @@ var opening_due := false
 func _step_walker(delta: float) -> void:
 	if _rolling():
 		return  # the evade roll carries the hero (_evade)
+	if _hero_stunned():  # stunned, frozen, blinded (control_hero): it does nothing
+		return
 	_face_pointer(delta)
 	if attack_target != null:
 		_step_attack()
@@ -8559,7 +8644,7 @@ func _step_walker(delta: float) -> void:
 		var g := _native_game()
 		if g != null and g.call("has", OPENING_LINE) and not _read_lore(OPENING_LINE):
 			talk.call("say", OPENING_LINE, walker, player_choice, world_actors)
-	if affix_powers != null and affix_powers.call("holds_hero"):  # Jailer, Frozen: it stands
+	if hero_rooted_until > _now() or (affix_powers != null and affix_powers.call("holds_hero")):  # rooted: it stands
 		if walker_player != null and walker_player.current_animation == &"walk":
 			walker_player.play(&"idle", BLEND_TIME)
 		return
@@ -17555,7 +17640,17 @@ func _monster_lands(target: Variant, reach: float, power := "", shot := false) -
 	piece.set_meta("hit_someone_at", _now())  # (its brain's condition 10)
 	if hero_dead:
 		return
-	elif affix_powers != null:
+	# its controls on the hero (control_hero): a cold blow's chill, its power's tags' controls and knockback
+	if kind == "cold":
+		control_hero("slow", global_value("chill_duration_player", 0.0), global_value("chill_magnitude_player", 0.0))
+	for c: Dictionary in _tag_controls(power):
+		if randf() < float(c["chance"]):
+			control_hero(String(c["kind"]), float(c["seconds"]), float(c["amount"]), piece.position)
+	if _power_value(power, TAG_CAUSES_KNOCKBACK, 0.0) > 0.0 and affix_powers != null:
+		var far := control_hero("knockback", 0.0, _power_value(power, TAG_KNOCKBACK_MAGNITUDE, KNOCKBACK))
+		if far > 0.0:
+			affix_powers.call("push_hero", piece.position, far)
+	if affix_powers != null and not hero_dead:
 		affix_powers.call("landed", piece)  # Knockback, Nightmarish
 
 
@@ -17568,8 +17663,8 @@ func _taken() -> float:
 func hurt_hero(damage: float, kind := "physical") -> void:
 	if hero_dead or walker == null or hero_is_ghost():
 		return
-	if kind == "cold" and not bool(_gem("control_immune", [], false)):
-		hero_chill_until = _now() + global_value("chill_duration_player", 0.0)
+	if kind == "cold":  # a chill: the globals' player duration and magnitude (control_hero)
+		control_hero("slow", global_value("chill_duration_player", 0.0), global_value("chill_magnitude_player", 0.0))
 	_combat_wear()  # damage taken: the timed wear of every worn item
 	_hero_loses(damage * _monster_damage_scalar() * (1.0 - _armour_reduction(monster_level()))
 			* (1.0 - _resist_reduction(kind, monster_level())) * _taken()

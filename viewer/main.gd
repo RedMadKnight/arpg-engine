@@ -8649,6 +8649,26 @@ func spawn_monster(actor: String, at: Vector3, rise := true) -> Node3D:
 	return piece
 
 
+## A rare's affix On Death Power (MonsterAffixes +0x220; braki2 243): cast only when it is one of the six
+## elemental on-death powers and the dying actor names that element's proxy actor (actor sno tags On Death
+## Fire / Lightning / Cold / Arcane / Poison / Holy Proxy Actor 0x38001..0x38006). The game's list of the six
+## is not read: ours, the element word in the power's name. Ours: cast with the monster itself as owner
+## at its place (the proxy actor is not placed) and its death not replaced. (No Switch MonsterAffixes row
+## sets the field.) The proxy tag, 0 for none.
+const DEATH_PROXY_TAGS := {"fire": 0x38001, "lightning": 0x38002, "cold": 0x38003, "arcane": 0x38004,
+		"poison": 0x38005, "holy": 0x38006}
+func _death_proxy_tag(g: Object, piece: Node3D, power: String) -> int:
+	if g == null:
+		return 0
+	var word := power.replace("\\", "/").get_file().get_basename().to_lower()
+	var sno: Dictionary = (g.call("actor_info", String(piece.get_meta("actor", ""))) as Dictionary).get("sno_tags", {})
+	for element: String in DEATH_PROXY_TAGS:
+		if word.contains(element):
+			var tag := int(DEATH_PROXY_TAGS[element])
+			return tag if int(sno.get(tag, 0)) > 0 else 0
+	return 0
+
+
 func _die(g: Object, piece: Node3D) -> void:
 	piece.set_meta("dead", true)
 	_boss_died(piece)
@@ -8656,9 +8676,10 @@ func _die(g: Object, piece: Node3D) -> void:
 		_body_falls(piece)
 	if affix_powers != null:
 		affix_powers.call("died", piece)  # Molten's blast, Avenger
-	if power_scripts != null and piece.has_meta("death_powers"):  # its affixes' On Death Powers, where it fell
-		for power: String in piece.get_meta("death_powers"):
-			power_scripts.call("cast_by", power, piece, null, piece.position)
+	if power_scripts != null and piece.has_meta("death_powers") and _rank(piece) == ElitesLib.RARE:
+		for power: String in piece.get_meta("death_powers"):  # a rare's affixes' On Death Powers (braki2 243)
+			if _death_proxy_tag(g, piece, power) > 0:
+				power_scripts.call("cast_by", power, piece, null, piece.position)
 	_ally_died(piece)  # its allies' condition 7, and their flee rolls
 	_change_look(piece, MESSAGE_DEAD)  # message 17, dead: its look, its sounds (22 is "re-create dead")
 	_actor_sounds(piece, MESSAGE_DEAD)
@@ -12380,8 +12401,8 @@ func _watch_boss(delta: float) -> void:
 ## rare's minion count (_populate), the rest kept. No rank damage multiplier (the game has none). Each
 ## row's on-spawn power for the rank (elites.gd spawn_power) is started on it when its script runs
 ## (power_scripts.gd cast_by, braki2 189; by our scan of their chunks Fast, Juggernaut and Vampiric run, the
-## others want Hydra calls not written yet, PowerBuffAddAIStateMerge the most); its on-death powers are
-## kept (meta "death_powers", run in _die). Ours: Fast's speed and Juggernaut's life when their powers
+## others want Hydra calls not written yet, PowerBuffAddAIStateMerge the most); a rare's on-death powers
+## are kept (meta "death_powers", run in _die; no other rank's, braki2 243). Ours: Fast's speed and Juggernaut's life when their powers
 ## do not run; a light of its rank's colour at its feet (as the game's glow).
 func _make_elite(piece: Node3D, rank: String, rolled: Array, name := "") -> void:
 	var scale: Array = (ElitesLib.SCALES[rank] as Array).duplicate()
@@ -12417,7 +12438,7 @@ func _make_elite(piece: Node3D, rank: String, rolled: Array, name := "") -> void
 		if power_scripts != null and not power.is_empty() and bool(power_scripts.call("runs", power)):
 			power_scripts.call("cast_by", power, piece, null, piece.position)
 			scripted.append(String(a["key"]))
-		if not String(a.get("death_power", "")).is_empty():
+		if rank == ElitesLib.RARE and not String(a.get("death_power", "")).is_empty():  # a rare's only (braki2 243)
 			deaths.append(String(a["death_power"]))
 	piece.set_meta("scripted_affixes", scripted)
 	piece.set_meta("death_powers", deaths)

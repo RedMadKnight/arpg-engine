@@ -105,6 +105,7 @@ func _check_animation(game: RefCounted) -> void:
 	var tick: int = sim.call("count")  # no lifetime curve: one tick (d3sno PA10.4): only this step's 3 new ones
 	var lived := prt.duplicate(true)
 	lived["curves"]["particle_duration"] = {"loop": Vector2(0, 1), "distribution": 0, "nodes": [[0.0, 1.0, 1.0]]}
+	lived["flags"] = 1 << 10  # dies at its life's end (else it lives on with its system)
 	sim.call("setup", lived, {"frames": 4, "start": 1, "start_random": 0, "rate": 10.0, "loop": false}, 200)
 	for i in 10:
 		sim.call("step", 0.1)
@@ -112,12 +113,33 @@ func _check_animation(game: RefCounted) -> void:
 	var buf: PackedFloat32Array = sim.call("buffer")
 	var frames_ok := true  # started on frame 1 at 10 a second, played once: the older stopped on the last (3)
 	var last := 0.0
-	for i in alive:
-		frames_ok = frames_ok and buf[i * 20 + 18] >= 1.0 and buf[i * 20 + 18] <= 3.0
-		last = maxf(last, buf[i * 20 + 18])
+	for i in alive:  # the frame, its fraction the particle's own draw (under 0.45)
+		var fr := float(roundi(buf[i * 20 + 18]))
+		frames_ok = frames_ok and fr >= 1.0 and fr <= 3.0 and buf[i * 20 + 18] - fr < 0.45
+		last = maxf(last, fr)
 	check(tick == 3 and alive >= 25 and alive <= 30 and buf.size() == 200 * 20 and frames_ok and last == 3.0,
 			"the simulation: one tick without a lifetime (only the new shown); 30 a second living 1 s, 1 s on; the flipbook: "
 			+ str([tick, alive, last]))
+	var on := lived.duplicate(true)  # without bit 10 a particle lives on with its system, its curves looping
+	on["flags"] = 0
+	sim.call("setup", on, {}, 200)
+	for i in 20:
+		sim.call("step", 0.1)
+	var lives_on: int = sim.call("count")
+	var moving := lived.duplicate(true)  # its particles stay in the world as the system moves; bit 8 sticks them
+	var shifts := []
+	for flags: int in [1 << 10, (1 << 10) | (1 << 8)]:
+		moving["flags"] = flags
+		sim.call("setup", moving, {}, 200)
+		sim.call("set_frame", Transform3D.IDENTITY)
+		sim.call("step", 0.1)
+		var before: PackedFloat32Array = sim.call("buffer")
+		sim.call("set_frame", Transform3D(Basis.IDENTITY, Vector3(5, 0, 0)))
+		sim.call("step", 0.1)
+		var after: PackedFloat32Array = sim.call("buffer")
+		shifts.append(snappedf(after[3] - before[3], 0.01))
+	check(lives_on >= 55 and shifts == [-5.0, 0.0],
+			"particles without bit 10 live on: %d; they stay in the world as the system moves 5 (bit 8: with it): %s" % [lives_on, shifts])
 	var flat := lived.duplicate(true)  # eType 6 and 8 never roll, a random launch spin and all (d3sno PA10.6)
 	flat["flags"] = int(flat.get("flags", 0)) | (1 << 12)
 	var rolls := []
@@ -169,8 +191,8 @@ func _check_animation(game: RefCounted) -> void:
 	sim.call("setup", clutter, {}, 200)
 	sim.call("step", 0.1)
 	sim.call("stop")
-	check(steps >= 10 and steps <= 17 and bool(sim.call("finished")) and sim.call("count") == 0,
-			"a stopped system plays its 0.5 s outro, then its last 1 s particles go; clutter at once: " + str(steps))
+	check(steps >= 4 and steps <= 6 and bool(sim.call("finished")) and sim.call("count") == 0,
+			"a stopped system plays its 0.5 s outro and goes with its particles at its end; clutter at once: " + str(steps))
 	check(rolls[0] > 0.0 and rolls[1] == 0.0, "eType 6 cards never roll; eType 0 ones spin at launch: " + str(rolls))
 	check(load("res://viewer/particle_system.gd").blend_tokens("particle_additive_am4x") == {"blend": "additive",
 			"soft": false, "alpha_multiplier": 4, "colour_multiplier": 1}, "blend tokens of a shader map's name")

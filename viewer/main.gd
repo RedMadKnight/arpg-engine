@@ -19182,7 +19182,7 @@ func _step_guards(delta: float) -> void:
 	var looked := false
 	# the world runs within LIVE_REACH of the camera's target (_update_live): guards farther off wait,
 	# and only foes a near guard could reach are looked at
-	var centre := walker.get_parent().to_local(camera.target) if walker.get_parent() is Node3D else walker.position
+	var centre: Vector3 = (walker.get_parent() as Node3D).to_local(camera.target) if walker.get_parent() is Node3D else walker.position
 	var guard_reach2 := LIVE_REACH * LIVE_REACH
 	var foe_reach2 := (LIVE_REACH + GUARD_REACH) * (LIVE_REACH + GUARD_REACH)
 	for entry: Array in guards:

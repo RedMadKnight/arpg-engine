@@ -702,6 +702,13 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 			main.call("give_to_stash", String(names[0]), names.slice(1, 7))
 		return [])
 
+	# (tier): the greater rift tiers unlocked up to tier + 1 for the account's partition (braki2 152)
+	h.set_value("GameUnlockRiftLevelsForParticipants", func(a: Array) -> Array:
+		var tier: Variant = Lua._arg(a, 0)
+		if tier is float:
+			main.call("unlock_rift_levels", int(tier))
+		return [])
+
 	# --- done as nothing (said once in the notes): achievements, rifts, set dungeons, hirelings ---
 	for n in ["ActorInterruptPrimaryPower", "ActorPowerForceInterruptPrimary",
 			"ActorCancelPowerBuff", "PowerRemoveBuffs", "PowerRemoveNegativeBuffs", "PowerRemoveCCBuffs",
@@ -712,7 +719,7 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 			"AchievementSendEvent", "AchievementSendSetDungeonEvent", "AchievementSendCursedChestCompletedEvent",
 			"SetDungeonStatsRecordFailure", "SetDungeonReset", "SetDungeonComplete", "SetDungeonClosingTriggered",
 			"GameDestroyDeathPortalWorld", "SetSpecialEventFlag", "GateIncrementTriggeringCount", "GateDecrementTriggeringCount",
-			"GameSetLootRunBossActive", "GameSetLootRunBossKilled", "GameUpdateRiftStats", "GameUnlockRiftLevelsForParticipants",
+			"GameSetLootRunBossActive", "GameSetLootRunBossKilled", "GameUpdateRiftStats",
 			"GameLootRunNotifyClientsPreloadLeaderboardData", "GameBlizzconShowGreaterRiftEndScreen", "DungeonFinderReset",
 			"TriggerTrialEnd", "TriggerDemoEnd", "StartChallengeRiftTimer", "StartBountyConductors",
 			"QuestShowTieredRiftReward", "QuestShowTieredRiftEndScreen",

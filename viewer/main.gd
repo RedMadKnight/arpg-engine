@@ -2833,9 +2833,8 @@ func _open_rift() -> void:
 		return
 	var menu := PopupMenu.new()
 	menu.add_item("Nephalem Rift", 0)
-	var best := int(current_hero.get("rift_best", 0))
 	var keys := keystones()
-	for tier in range(1, mini(best + 1, rift_tiers.size()) + 1):
+	for tier in range(1, mini(rift_unlocked(), rift_tiers.size()) + 1):
 		menu.add_item("Greater Rift %d" % tier + ("" if keys > 0 else " (%s)" % _item_name({"name": KEYSTONE})), tier)
 		menu.set_item_disabled(menu.item_count - 1, keys <= 0)
 	menu.id_pressed.connect(_start_rift)
@@ -2921,7 +2920,13 @@ func _rift_kill(piece: Node3D) -> void:
 			if took <= _greater_rift_time():
 				if tier > int(current_hero.get("rift_best", 0)):
 					current_hero["rift_best"] = tier
-					said += ", Greater Rift %d is open" % mini(tier + 1, rift_tiers.size())
+				_rift_solo_clear(tier)
+				# the tier the script would report (GameUnlockRiftLevelsForParticipants): ours, the tier
+				# played, while the greater rift's script is not run
+				var was := rift_unlocked()
+				unlock_rift_levels(tier)
+				if rift_unlocked() > was:
+					said += ", Greater Rift %d is open" % rift_unlocked()
 				_save_hero()
 				# the tier's JewelUpgradeCharges (row tier - 1, clamped) and the bonus tries: +1 when
 				# no death in the rift (+1 for an empowered rift: the engine has none)
@@ -8473,7 +8478,7 @@ func _hero_progress(g: Object, full: bool) -> void:
 	# the class's caps: Crit_Percent_Cap (HeroData 0xB0) and Crit_Damage_Cap (0xA8)
 	hero_stats["crit_cap"] = maxf(float(cls.get("crit_percent_cap", 1.0)), 0.0) if cls.has("crit_percent_cap") else 1.0
 	hero_stats["crit_damage_cap"] = float(cls.get("crit_damage_cap", 0.0))
-	loot.set("rift_best", int(current_hero.get("rift_best", 0)))  # primal ancients from its tier on
+	loot.set("rift_best", account_rift_best())  # primal ancients from the partition's solo tier on (braki2 152)
 	loot.set("hardcore", hero_hardcore())  # hardcore-only legendaries
 	# smart loot's Targeted_Legendary_Chance, kept with the hero (-1: none yet; _drop_treasure keeps it)
 	loot.set("targeted_legendary", int(current_hero.get("targeted_legendary", -1)))
@@ -13207,6 +13212,12 @@ var _account_rift := {}
 
 
 func account_rift_best() -> int:
+	var levels := _rift_levels()
+	return int(levels["rift_solo"]) if not levels.is_empty() else _heroes_rift_best()
+
+
+## The partition's best over its heroes' own rift_best (the engine's earlier per-hero value).
+func _heroes_rift_best() -> int:
 	var hard := hero_hardcore()
 	if not _account_rift.has(hard):
 		var best := 0
@@ -13215,6 +13226,52 @@ func account_rift_best() -> int:
 				best = maxi(best, int(h.get("rift_best", 0)))
 		_account_rift[hard] = best
 	return maxi(int(_account_rift[hard]), int(current_hero.get("rift_best", 0)))
+
+
+## The account partition's greater rift levels (braki2 152), saved attributes of the partition kept in
+## the stash file with it (stash.gd partition): "rift_solo" (Highest_Solo_Rift_Level: the primal gate,
+## the Blood Shard cap) and "rift_unlocked" (Highest_Unlocked_Rift_Level: the highest tier the
+## obelisk's menu offers). A partition saved before them takes the best of its heroes' rift_best and the
+## tier above it (what the menu offered then); the unlocked level is at least the solo one (and 1).
+## {} while the stash cannot be read (no loot tables, no hero).
+func _rift_levels() -> Dictionary:
+	if stash_panel == null or loot == null or current_hero.is_empty():
+		return {}
+	var part: Dictionary = stash_panel.call("partition", hero_hardcore())
+	if not part.has("rift_solo"):
+		part["rift_solo"] = _heroes_rift_best()
+	if not part.has("rift_unlocked"):
+		part["rift_unlocked"] = int(part["rift_solo"]) + 1
+	part["rift_solo"] = maxi(int(part["rift_solo"]), int(current_hero.get("rift_best", 0)))
+	part["rift_unlocked"] = maxi(maxi(int(part["rift_unlocked"]), int(part["rift_solo"])), 1)
+	return part
+
+
+## The highest greater rift tier the obelisk offers (the hero's best + 1 while the stash cannot be read).
+func rift_unlocked() -> int:
+	var levels := _rift_levels()
+	return int(levels["rift_unlocked"]) if not levels.is_empty() else int(current_hero.get("rift_best", 0)) + 1
+
+
+## A script's GameUnlockRiftLevelsForParticipants(tier) (hydra_more.gd): the unlocked level becomes at
+## least tier + 1, at most the tiered loot run table's last tier.
+func unlock_rift_levels(tier: int) -> void:
+	var levels := _rift_levels()
+	if levels.is_empty() or tier <= 0:
+		return
+	var top := rift_tiers.size() if not rift_tiers.is_empty() else tier + 1
+	levels["rift_unlocked"] = maxi(int(levels["rift_unlocked"]), mini(tier + 1, top))
+	stash_panel.call("save_stash")
+
+
+## A greater rift cleared alone in time: the partition's solo best at least `tier`.
+func _rift_solo_clear(tier: int) -> void:
+	var levels := _rift_levels()
+	if levels.is_empty():
+		return
+	levels["rift_solo"] = maxi(int(levels["rift_solo"]), tier)
+	stash_panel.call("save_stash")
+	loot.set("rift_best", int(levels["rift_solo"]))
 
 
 ## The gold limit: the Gold1 row's maximum stack (0: none, as the game's data has it).

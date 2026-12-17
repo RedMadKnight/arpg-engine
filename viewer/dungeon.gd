@@ -13,7 +13,9 @@ extends RefCounted
 ## among the eligible tiles; an entrance or an exit attached the same way (not the farthest), with
 ## Retry Anywhere; a hub laid as a ring round a length by width rectangle; Remove Dead Ends; a failed
 ## command throws the whole layout away (up to 100 attempts); scenes picked visiting the cells in a
-## random order, by weight, Min Frequency first, Max Frequency kept, a scene beside itself weight 1.
+## random order (fixed tiles too, among the tiles of their type), by weight (0 never), Min Frequency
+## first and a scene beside itself weight 1 (both for weights above 1), Max Frequency kept, the attempt
+## failed when no candidate weighs anything (braki2 135).
 ## Not yet: Max Exit Cnt, Start Group Num, Spoke No Repeat Types / Connect End, the free-chain check
 ## of a spoke, Patch Exits, the swastika check, label rules, special-tile spacing; plain cells still
 ## take their exits from their links at the end (the game decides a tile's type when it is placed).
@@ -833,56 +835,76 @@ static func loose_sides(nav: Dictionary, exits: int) -> int:
 	return out & ~exits
 
 
-## One of `tiles` by weight, those without loose sides first (a tile with them only when no other
-## will do: ours, as layouts that avoid such tiles).
+## One of `tiles` by weight, a tile of weight 0 never (braki2 135); when every one weighs 0, any of
+## them (ours: this picks a laid tile's type, its scene is picked again by _pick_scene when placed).
 func _pick(tiles: Array) -> Dictionary:
-	var tight := tiles.filter(func(t: Dictionary) -> bool: return int(t.get("loose", 0)) == 0)
-	if not tight.is_empty():
-		tiles = tight
 	var total := 0
 	for t: Dictionary in tiles:
-		total += maxi(int(t.get("weight", 1)), 1)
-	var roll := rng.randi_range(0, maxi(total - 1, 0))
+		total += maxi(int(t.get("weight", 1)), 0)
+	if total <= 0:
+		return tiles[rng.randi_range(0, tiles.size() - 1)] if not tiles.is_empty() else {}
+	var roll := rng.randi_range(0, total - 1)
 	for t: Dictionary in tiles:
-		roll -= maxi(int(t.get("weight", 1)), 1)
+		roll -= maxi(int(t.get("weight", 1)), 0)
 		if roll < 0:
 			return t
-	return tiles[0] if not tiles.is_empty() else {}
+	return tiles[0]
 
 
-## A plain cell's scene among `tiles` (those without loose sides first, ours): a tile used its Max
-## Frequency times (0xF0101, -1 none) is out; weight = its weight, + MUST_HAVE while it is used fewer
-## times than its Min Frequency (0xF0100), else 1 when a neighbouring cell already has the same scene
-## (weights of 0 or 1 stay). Its use is counted by the caller.
+## A cell's scene among `tiles`, as the game picks it (braki2 135): a tile used its Max Frequency
+## times (0xF0101, -1 none) is out; weight = its weight, and only for a weight above 1 and a tile with
+## a scene: + MUST_HAVE while it is used fewer times than its Min Frequency (0xF0100, -1 none), else 1
+## when a neighbouring cell already has the same scene. A tile of weight 0 is never picked; {} when the
+## weights total 0 (the attempt fails). Its use is counted by the caller.
 func _pick_scene(tiles: Array, at: Vector2i, uses: Dictionary) -> Dictionary:
-	var tight := tiles.filter(func(t: Dictionary) -> bool: return int(t.get("loose", 0)) == 0)
-	if not tight.is_empty():
-		tiles = tight
-	var allowed := tiles.filter(func(t: Dictionary) -> bool:
-		var most := int((t.get("tags", {}) as Dictionary).get(TAG_MAX_FREQUENCY, -1))
-		return most < 0 or int(uses.get(int(t.get("handle", 0)), 0)) < most)
-	if not allowed.is_empty():  # (all used up: the plain weights, ours, rather than a hole)
-		tiles = allowed
+	var options: Array = []
 	var weights: Array = []
 	var total := 0
 	for t: Dictionary in tiles:
+		var tt: Dictionary = t.get("tags", {})
 		var h := int(t.get("handle", 0))
-		var w := maxi(int(t.get("weight", 1)), 1)
-		if int(uses.get(h, 0)) < int((t.get("tags", {}) as Dictionary).get(TAG_MIN_FREQUENCY, -1)):
-			w += MUST_HAVE
-		elif w > 1:
-			for d: int in DIRS:
-				var m: Vector2i = at + STEP[d]
-				if cells.has(m) and int((cells[m]["tile"] as Dictionary).get("handle", -1)) == h:
-					w = 1
+		var most := int(tt.get(TAG_MAX_FREQUENCY, -1))
+		if most != -1 and int(uses.get(h, 0)) >= most:
+			continue
+		var w := maxi(int(t.get("weight", 1)), 0)
+		if w > 1 and h > 0:
+			if int(uses.get(h, 0)) < int(tt.get(TAG_MIN_FREQUENCY, -1)):
+				w += MUST_HAVE
+			else:
+				for d: int in DIRS:
+					var m: Vector2i = at + STEP[d]
+					if cells.has(m) and int((cells[m]["tile"] as Dictionary).get("handle", -1)) == h:
+						w = 1
+		options.append(t)
 		weights.append(w)
 		total += w
-	var roll := rng.randi_range(0, maxi(total - 1, 0))
-	for k in tiles.size():
+	if total <= 0:
+		return {}
+	var roll := rng.randi_range(0, total - 1)
+	for k in options.size():
 		roll -= int(weights[k])
 		if roll < 0:
-			return tiles[k]
-	return tiles[0] if not tiles.is_empty() else {}
+			return options[k]
+	return {}
+
+
+## The tiles a laid fixed tile's scene is picked among when it is placed (braki2 135): the plain tiles
+## of its type (its exits, tile set and Edge Type tags). [] for a custom tile or one not of the
+## generator's list (a custom tile's cell): it keeps its own.
+func _same_type(tile: Dictionary) -> Array:
+	var all: Array = gen.get("tiles", [])
+	if int(tile.get("custom", 0)) != 0 or not all.has(tile):
+		return []
+	var tags: Dictionary = tile.get("tags", {})
+	return all.filter(func(t: Dictionary) -> bool:
+		if int(t.get("custom", 0)) != 0 or int(t.get("exits", 0)) != int(tile.get("exits", 0)) \
+				or int(t.get("tile_set", 0)) != int(tile.get("tile_set", 0)):
+			return false
+		var own: Dictionary = t.get("tags", {})
+		for d: int in DIRS:
+			if int(own.get(TILE_EDGE[d], 0)) != int(tags.get(TILE_EDGE[d], 0)):
+				return false
+		return true)
 
 
 ## The entrance: the first tile, or (a layout grown from its exit, a1trDun_Level04) joined to what
@@ -1328,13 +1350,9 @@ func _place() -> Array:
 	var size_x := float(gen.get("tags", {}).get(TAG_TILE_X, 240))
 	var size_y := float(gen.get("tags", {}).get(TAG_TILE_Y, 240))
 	var placed: Array = []
-	var uses := {}  # tile handle -> times used (Min / Max Frequency)
-	for at: Vector2i in cells:
-		if _fixed(at):
-			var h := int(cells[at]["tile"].get("handle", 0))
-			uses[h] = int(uses.get(h, 0)) + 1
+	var uses := {}  # tile handle -> times used (Min / Max Frequency), counted as the cells are visited
 	var order: Array = cells.keys()
-	_shuffle(order)  # the cells pick their scenes in a random order
+	_shuffle(order)  # every cell picks its scene in a random order, a fixed tile's among its type's
 	for at: Vector2i in order:
 		var c: Dictionary = cells[at]
 		var tile: Dictionary = c["tile"]
@@ -1358,11 +1376,22 @@ func _place() -> Array:
 			if options.is_empty():  # no tile with exactly these exits: the fewest extra ones (walled by filler)
 				options = _superset(int(c["set"]), links)
 			tile = _pick_scene(options, at, uses)
+			if tile.is_empty():  # every candidate of weight 0 or used up: the attempt fails (ours: the
+				failed.append("no scene for exits %d" % links)  # best attempt still gets one by weight)
+				tile = _pick(options)
 			if tile.is_empty():
-				failed.append("no tile with exits %d" % links)
 				continue
 			c["tile"] = tile
-			uses[int(tile.get("handle", 0))] = int(uses.get(int(tile.get("handle", 0)), 0)) + 1
+		else:
+			var same := _same_type(tile)
+			if not same.is_empty():
+				var again := _pick_scene(same, at, uses)
+				if again.is_empty():
+					failed.append("no scene for a fixed tile of exits %d" % int(tile.get("exits", 0)))
+				else:
+					tile = again
+					c["tile"] = tile
+		uses[int(tile.get("handle", 0))] = int(uses.get(int(tile.get("handle", 0)), 0)) + 1
 		placed.append_array(_entries(tile, at, size_x, size_y, area, kind))
 	# a loose side (loose_sides: a floor reaching a side with no exit, the entrance's west) with no
 	# cell beyond gets a tile whose one exit faces it, a dead end (ours), not the filler: the room's

@@ -8264,7 +8264,7 @@ func _kill_xp(piece: Node3D, rank: String) -> int:
 	var v := monster_level()
 	var p := hero_level
 	var at_v := float(loot.call("monster_xp_at", v))
-	var xp := at_v * worth * float((ElitesLib.SCALES.get(rank, [1.0, 1.0, 1.0]) as Array)[2])
+	var xp := at_v * worth * float((ElitesLib.SCALES.get(rank, [1.0, 1.0]) as Array)[1])
 	if v > p and at_v > 0.0:
 		xp *= float(loot.call("monster_xp_at", p)) / at_v
 	var d := v - p
@@ -10653,8 +10653,13 @@ func _watch_boss(delta: float) -> void:
 
 
 ## A monster of a pack made an elite: its rank, name and affixes; its life (its monster file's for the
-## rank, times the elite scalar), damage (and with Fast, its speed) scaled; a light of its rank's
-## colour at its feet (ours, as the game's glow).
+## rank, times the elite scalar) scaled; the attributes its affixes and its rank's base row set at the
+## monster level (ElitesLib attributes_of, meta "affix_attributes"; a rare minion's from their minion
+## lists): Movement_Scalar its speed (1 + it, at least 0.1; ours: the monster's own taken as 1),
+## Attacks_Per_Second_Bonus its attack speed (_monster_attack_speed), Minion_Count_Bonus_Percent a
+## rare's minion count (_populate), the rest kept. No rank damage multiplier (the game has none). Ours:
+## Fast's speed and Juggernaut's life (their on-spawn powers are not run); a light of its rank's colour
+## at its feet (as the game's glow). The affixes' on-spawn powers are not started.
 func _make_elite(piece: Node3D, rank: String, rolled: Array, name := "") -> void:
 	var scale: Array = (ElitesLib.SCALES[rank] as Array).duplicate()
 	var params := _tuning_params(true)
@@ -10671,12 +10676,18 @@ func _make_elite(piece: Node3D, rank: String, rolled: Array, name := "") -> void
 	piece.set_meta("rank", rank)
 	piece.set_meta("affixes", ElitesLib.shown_names(rolled))  # the Shown ones (a hidden one has no name)
 	piece.set_meta("life_scale", float(scale[0]))
-	piece.set_meta("damage_scale", float(scale[1]))
 	piece.set_meta("pack", pack_count)
 	piece.set_meta("affix_keys", rolled.map(func(a: Dictionary) -> String: return String(a["key"])))
+	var rows: Array = rolled.duplicate()
+	var base: Dictionary = elites.call("base_row", rank) if elites != null else {}
+	if not base.is_empty():
+		rows.push_front(base)
+	var attrs := ElitesLib.attributes_of(g, rows, monster_level(), rank == ElitesLib.MINION)
+	piece.set_meta("affix_attributes", attrs)
+	piece.set_meta("speed", maxf(0.1, 1.0 + float(attrs.get("Movement_Scalar", 0.0))))
 	for a: Dictionary in rolled:
 		if String(a["key"]) == ElitesLib.FAST:
-			piece.set_meta("speed", ElitesLib.FAST_SPEED)
+			piece.set_meta("speed", float(piece.get_meta("speed", 1.0)) * ElitesLib.FAST_SPEED)
 		if String(a["key"]) == ElitesLib.JUGGERNAUT:
 			piece.set_meta("life_scale", float(scale[0]) * ElitesLib.JUGGERNAUT_LIFE)
 	if not name.is_empty():
@@ -10811,11 +10822,14 @@ func _populate() -> void:
 			_make_elite(lead, ElitesLib.RARE, rolled, String(elites.call("rare_name", rng, rolled, female)))
 			made[ElitesLib.RARE] += 1
 			# its monster file's minions: one of its minion groups by weight, each item its fewest to most
-			# (times 1 + Minion_Count_Bonus_Percent, not kept here: 0), of its actor or else the rare's
+			# times 1 + the rare's Minion_Count_Bonus_Percent (never below 0; ours: the whole part), of
+			# its actor or else the rare's
+			var more_minions := maxf(0.0, 1.0 + float((lead.get_meta("affix_attributes", {}) as Dictionary)
+					.get("Minion_Count_Bonus_Percent", 0.0)))
 			for e: Dictionary in ElitesLib.pick_group(rng, _monster_spawns(g, actor).get("minion_groups", [])).get("items", []):
 				var low := maxi(int(e["min"]), 0)
 				var who := String(e["actor"]) if not String(e["actor"]).is_empty() else actor
-				for k in rng.randi_range(low, maxi(int(e["max"]), low)):
+				for k in int(rng.randi_range(low, maxi(int(e["max"]), low)) * more_minions):
 					var m: Node3D = one.call(who, lead.position, maxf(float(e["spread_max"]), PACK_HUDDLE))
 					if m != null:
 						_make_elite(m, ElitesLib.MINION, shared_down)
@@ -10829,7 +10843,7 @@ func _populate() -> void:
 				var low := maxi(int(it["min"]), 0)
 				var wide := maxi(int(it["spread_min"]), 0)
 				var around := maxf(float(rng.randi_range(wide, maxi(int(it["spread_max"]), wide))), PACK_HUDDLE)
-				for k in rng.randi_range(low, maxi(int(it["max"]), low)):
+				for k in int(rng.randi_range(low, maxi(int(it["max"]), low)) * more_minions):
 					var m: Node3D = one.call(who, lead.position, around)
 					if m != null:
 						_make_elite(m, ElitesLib.MINION, shared_down)
@@ -16097,6 +16111,13 @@ const MONSTER_ATTACKS_PER_SECOND := 1.0  # a monster's Attacks_Per_Second (no ch
 const TAG_SERVER_TURNING_SPEED := 0x14020
 
 
+## A monster's attacks a second (Attacks_Per_Second_Total without items): its Attacks_Per_Second
+## (MONSTER_ATTACKS_PER_SECOND) plus its affixes' Attacks_Per_Second_Bonus, at least 0.01.
+func _monster_attack_speed(piece: Node3D) -> float:
+	var attrs: Dictionary = piece.get_meta("affix_attributes", {})
+	return maxf(0.01, MONSTER_ATTACKS_PER_SECOND + float(attrs.get("Attacks_Per_Second_Bonus", 0.0)))
+
+
 ## The globals' difficulty tuning row of this game: row 3 for Master and every Torment, and with
 ## `hp_scalars` (the elite and unique-and-boss life scalars) row 3 in a greater rift whatever the
 ## difficulty (GlobalsLib.difficulty_params). The cool-downs and the trash conversion take the
@@ -16187,7 +16208,7 @@ func _step_hunter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: 
 			w["closed_in"] = false
 			if spec["warmup"]:
 				w["warm_until"] = now + (times[0] + randf() * times[1]) * _cooldown_scale("initial_cooldown_scale") \
-						/ MONSTER_ATTACKS_PER_SECOND
+						/ _monster_attack_speed(piece)
 		if now < float(w.get("warm_until", -INF)) or now < float(w.get("power_ready", -INF)):
 			return  # warming up, or cooling: it stands turned to the hero
 		if times[6] != 0.0 and absf(angle_difference(atan2(piece.basis.x.y, piece.basis.x.x),
@@ -16195,7 +16216,7 @@ func _step_hunter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: 
 			return
 		if spec["offensive"] or power.is_empty():  # (the plain attack taken as offensive: ours)
 			w["power_ready"] = now + (times[2] + randf() * times[3]) * _cooldown_scale("attack_cooldown_scale") \
-					/ MONSTER_ATTACKS_PER_SECOND
+					/ _monster_attack_speed(piece)
 		if spec["closing"]:
 			w["closing_due"] = true
 		var g := _native_game()
@@ -16415,7 +16436,7 @@ func _monster_lands(target: Variant, reach: float, power := "", shot := false) -
 		total += part
 		if float(blow[k]) > float(blow.get(kind, 0.0)):
 			kind = k
-	total *= _monster_damage_scalar() * float(piece.get_meta("damage_scale", 1.0)) * _taken()
+	total *= _monster_damage_scalar() * float(piece.get_meta("damage_scale", 1.0)) * _taken()  # (an Avenger's)
 	total *= 1.0 - float(gear.get("ranged_reduction" if shot else "melee_reduction", 0.0))
 	if not _rank(piece).is_empty():
 		total *= 1.0 - float(gear.get("elite_reduction", 0.0))

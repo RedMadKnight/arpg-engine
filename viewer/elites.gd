@@ -6,19 +6,23 @@
 ##   the row name (pair at 0x0), gbid (0x10), Frequency (0x18), AffixLevelMin / Max (0x1C, 0x20),
 ##   ValidFor (0x24: 0 all, 1 rares only, 2 ranged monsters only, 3 champions only), BaseElement (0x28,
 ##   a damage type, -1 none), AffixType (0x2C: 9 the random elite affixes), AvailableForUniques (0x30),
-##   Shown (0x34), Defensive (0x38), CrowdControl (0x3C), the minion attribute formulas (10 x 24 bytes
-##   from 0x130, the formula pair at +0x10), the powers a rare minion, a champion and a rare get
+##   Shown (0x34), Defensive (0x38), CrowdControl (0x3C), the attribute formulas (10 x 24 bytes from
+##   0x40: the attribute 0x0, its parameter 0x4, the formula pair at +0x10) and a rare minion's own
+##   ones (10 x 24 bytes from 0x130, the same), the powers a rare minion, a champion and a rare get
 ##   (On_Spawn_Power 0x224, 0x228, 0x22C, power SNOs) and the allowed-by-level bytes (99 at 0x230).
 ##   Their names: MonsterAffixNames.stl under the row name.
 ## - MonsterNames.gam (type 19, slot 0xF8, 160-byte rows): the row name (pair at 0x0: ColdAuraPrefix001),
 ##   AffixType (0x18: 0 prefix, 1 suffix) and AffixEffect (0x1C, text: the affix the name goes with, or
 ##   Generic). Their words: MonsterNames.stl under the row name, "[m]...[f]..." when they differ by sex.
 ##
+## The Switch rows store gbid 0: a row's gbid is then the game balance id of its name (D3Game gbid).
+##
 ## How many and which affixes an elite gets is the game's rule (roll): the count from the monster
-## level's four affix weights (MonsterLevels 0xDC..0xE8), the eligible rows by their frequencies.
-## Ours: the life, damage, speed and experience multipliers (the rank's base affix rows and the
-## affixes' attribute formulas are not applied), the colours. What the affixes do is ours too
-## (affixes.gd), after their names.
+## level's four affix weights (MonsterLevels 0xDC..0xE8), the eligible rows by their frequencies. Each
+## affix's attribute formulas and its rank's base row are applied as the game's (attributes_of,
+## base_row; main.gd _make_elite); there is no rank damage multiplier. Ours: the life multiplier when
+## the monster file gives none, the colours, Fast and Juggernaut (their rows have no formulas: their
+## on-spawn powers, not run here). What the affixes do is ours too (affixes.gd), after their names.
 extends RefCounted
 
 const AFFIX_FILE := "GameBalance\\MonsterAffixes.gam"
@@ -46,13 +50,12 @@ const MINION := "minion"
 const UNIQUE := "unique"
 const BOSS := "boss"
 
-## rank -> [life, damage, experience] multipliers. The experience a kill gives: x3 a champion, x5 a
-## rare, x1 the rest (the game's). The life (ours) only when the monster file gives none for the rank:
-## a champion's, a rare's and a minion's is its file's (RANK_LIFE) times the globals' elite life scalar
+## rank -> [life, experience] multipliers. The experience a kill gives: x3 a champion, x5 a rare, x1
+## the rest (the game's). The life (ours) only when the monster file gives none for the rank: a
+## champion's, a rare's and a minion's is its file's (RANK_LIFE) times the globals' elite life scalar
 ## of the difficulty, a unique's and a boss's the unique and boss scalar (main.gd _make_elite,
-## _life_top). The damage is ours.
-const SCALES := {CHAMPION: [3.0, 1.5, 3.0], RARE: [4.0, 1.75, 5.0], MINION: [1.5, 1.2, 1.0],
-		UNIQUE: [1.0, 1.5, 1.0], BOSS: [1.0, 2.0, 1.0]}
+## _life_top). No damage multiplier: a rank's extra stats are its base row's formulas (base_row).
+const SCALES := {CHAMPION: [3.0, 3.0], RARE: [4.0, 5.0], MINION: [1.5, 1.0], UNIQUE: [1.0, 1.0], BOSS: [1.0, 1.0]}
 ## rank -> where its life factor is in a monster file's rank life (monster_spawns "rank_life"; its
 ## spread the next)
 const RANK_LIFE := {CHAMPION: 0, RARE: 2, MINION: 4}
@@ -68,14 +71,32 @@ const AFFIX_COUNT := {CHAMPION: 1, RARE: 2}  # ours, for the early levels
 ## MonsterLevels columns (the offset / 4) of the monster 1..4 affix weights (0xDC..0xE8)
 const AFFIX_WEIGHT_COLUMN := 0xDC / 4
 const FAST := "Fast"
-const FAST_SPEED := 1.35  # ours
+const FAST_SPEED := 1.35  # ours (its row has no formulas; its on-spawn power is not run)
 const JUGGERNAUT := "Juggernaut"
-const JUGGERNAUT_LIFE := 1.5  # ours
+const JUGGERNAUT_LIFE := 1.5  # ours (as Fast)
+## The rank base rows (the game's global GBIDs 83 champion, 84 rare minion, 85 rare, 86 unique and
+## boss): added to every monster of the rank after its own affixes. Their global GBID list is not in
+## the data we read; the rows are the non-random ones (AffixType not 9) of these names (ours, from the
+## Switch MonsterAffixes.gam: Movement_Scalar formulas and the rank's on-spawn power). A normal monster
+## gets none.
+const BASE_ROWS := {CHAMPION: "ChampionBase", MINION: "Minion", RARE: "Rare", UNIQUE: "Unique", BOSS: "Unique"}
+## The attributes the affix formulas set (Switch attribute ids, d3sno x360_attributes switch_id) ->
+## name; an entry with a parameter is kept as "Name#param" (Immunity#1: fire).
+const AFFIX_ATTRIBUTES := {96: "Resistance_All", 125: "Hitpoints_Percent", 171: "Movement_Scalar",
+		200: "Attacks_Per_Second_Bonus", 293: "Immunity", 450: "Removes_Body_On_Death",
+		561: "Damage_Type_Override", 562: "Minion_Count_Bonus_Percent", 578: "Base_Element",
+		579: "Projectile_Amount_Bonus_Percent"}
+## the integer ones (truncated) and those a later row sets rather than adds to
+const INT_ATTRIBUTES := ["Immunity", "Base_Element", "Removes_Body_On_Death", "Damage_Type_Override"]
+const ATTRIBUTE_ENTRIES := 10
+const ATTRIBUTE_ENTRY := 24
+const ATTRIBUTES_AT := 0x40
+const MINION_ATTRIBUTES_AT := 0x130
 
 ## every row: {"key", "gbid", "text" ("" when it has no name), "frequency", "level_min", "level_max",
 ## "levels" (PackedByteArray), "valid_for", "element", "type", "uniques", "shown", "defensive",
 ## "crowd_control", "champion", "rare" (has the rank's on-spawn power), "for_minions" (has minion
-## attributes or a rare minion's on-spawn power)}
+## attributes or a rare minion's on-spawn power), "attributes", "minion_attributes" (_attribute_entries)}
 var affixes: Array = []
 var by_gbid := {}           # gbid -> its row
 var prefixes := {}          # affix key or "Generic" -> [word]
@@ -87,10 +108,11 @@ func _init(g: Object, locale: String) -> void:
 	var b: PackedByteArray = g.call("read", AFFIX_FILE) if g.call("has", AFFIX_FILE) else PackedByteArray()
 	for at: int in _rows(b, AFFIX_SLOT, AFFIX_ROW):
 		var key := _text(b, at)
-		var minion_attrs := false
-		for k in 10:  # a minion attribute formula there (its pair's size)
-			minion_attrs = minion_attrs or b.decode_u32(at + 0x130 + 24 * k + 0x14) > 0
-		var a := {"key": key, "gbid": b.decode_s32(at + 0x10), "text": String(texts.get(_hash(key), "")),
+		var minion_list := _attribute_entries(b, at + MINION_ATTRIBUTES_AT)
+		var gbid := b.decode_s32(at + 0x10)
+		if gbid == 0 and not key.is_empty():
+			gbid = int(ClassDB.class_call_static("D3Game", "gbid", key))
+		var a := {"key": key, "gbid": gbid, "text": String(texts.get(_hash(key), "")),
 				"frequency": b.decode_s32(at + 0x18), "level_min": b.decode_s32(at + 0x1C),
 				"level_max": b.decode_s32(at + 0x20), "levels": b.slice(at + LEVEL_BYTES, at + LEVEL_BYTES + LEVELS),
 				"valid_for": b.decode_s32(at + 0x24), "element": b.decode_s32(at + 0x28),
@@ -98,7 +120,8 @@ func _init(g: Object, locale: String) -> void:
 				"shown": b.decode_s32(at + 0x34) != 0, "defensive": b.decode_s32(at + 0x38) != 0,
 				"crowd_control": b.decode_s32(at + 0x3C) != 0,
 				"champion": b.decode_s32(at + 0x228) > 0, "rare": b.decode_s32(at + 0x22C) > 0,
-				"for_minions": minion_attrs or b.decode_s32(at + 0x224) > 0}
+				"for_minions": not minion_list.is_empty() or b.decode_s32(at + 0x224) > 0,
+				"attributes": _attribute_entries(b, at + ATTRIBUTES_AT), "minion_attributes": minion_list}
 		affixes.append(a)
 		by_gbid[int(a["gbid"])] = a
 	var words := _list(g, "MonsterNames", locale)
@@ -112,6 +135,57 @@ func _init(g: Object, locale: String) -> void:
 		if not into.has(effect):
 			into[effect] = []
 		into[effect].append(word)
+
+
+## A row's attribute entries from `at`: [{"attribute", "param", "code" (the formula's bytes)}], up to
+## the first without a formula.
+static func _attribute_entries(b: PackedByteArray, at: int) -> Array:
+	var out: Array = []
+	for k in ATTRIBUTE_ENTRIES:
+		var e := at + ATTRIBUTE_ENTRY * k
+		var o := b.decode_u32(e + 0x10) + 0x10
+		var size := b.decode_u32(e + 0x14)
+		if size == 0 or o + size > b.size():
+			break
+		out.append({"attribute": b.decode_s32(e), "param": b.decode_s32(e + 4), "code": b.slice(o, o + size)})
+	return out
+
+
+## The base row of a monster `rank` (BASE_ROWS), {} for a normal monster or when the data has none.
+func base_row(rank: String) -> Dictionary:
+	var key := String(BASE_ROWS.get(rank, ""))
+	if key.is_empty():
+		return {}
+	for a: Dictionary in affixes:
+		if int(a["type"]) != ELITE_AFFIX and String(a["key"]) == key:
+			return a
+	return {}
+
+
+## The attributes `rows` (MonsterAffixes rows) give a monster of `level`: each row's entries (a rare
+## minion's, `minion`, its minion list instead) run with the level as the item and the monster level
+## inputs (formula classes 2 and 3), an integer one truncated; a row with a base element sets
+## Base_Element. Name (AFFIX_ATTRIBUTES, "Name#param" with a parameter) -> value. Ours: the rows'
+## values added together (the game merges each row into the base attributes; not traced whether it
+## adds or replaces), the integer ones replaced; entries of other attributes left out.
+static func attributes_of(g: Object, rows: Array, level: int, minion: bool) -> Dictionary:
+	var out := {}
+	if g == null:
+		return out
+	for a: Dictionary in rows:
+		for e: Dictionary in a.get("minion_attributes" if minion else "attributes", []):
+			var name := String(AFFIX_ATTRIBUTES.get(int(e["attribute"]), ""))
+			if name.is_empty():
+				continue
+			var key := name if int(e["param"]) < 0 else "%s#%d" % [name, int(e["param"])]
+			var v := float((g.call("formula_run", e["code"], {2: level, 3: level}, "", 0) as Dictionary).get("value", 0.0))
+			if name in INT_ATTRIBUTES:
+				out[key] = float(int(v))
+			else:
+				out[key] = float(out.get(key, 0.0)) + v
+		if int(a.get("element", -1)) >= 0:
+			out["Base_Element"] = float(int(a["element"]))
+	return out
 
 
 static func _list(g: Object, name: String, locale: String) -> Dictionary:
@@ -152,8 +226,8 @@ static func _text(b: PackedByteArray, at: int) -> String:
 ## weights down a slot (all 0: one). Each is picked by Frequency among the rows that may go on it
 ## (_eligible), none twice; with one to pick the Defensive rows are left out. After a pick, an
 ## elemental one leaves out the rows of other elements, a Defensive one the other Defensive ones, a
-## Crowd Control one the other Crowd Control ones. Not here: the rank's hidden base affix row (its
-## name is not in the data we read), the game's affix-choosing script. `ranged`: the monster shoots
+## Crowd Control one the other Crowd Control ones. Not here: the rank's hidden base affix row (added
+## when the monster is made: base_row), the game's affix-choosing script. `ranged`: the monster shoots
 ## (the ranged-only rows); `level` the monster level.
 func roll(rng: RandomNumberGenerator, rank: String, level: int, weights: Array, monster := {}, ranged := false) -> Array:
 	var out: Array = []

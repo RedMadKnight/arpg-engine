@@ -88,6 +88,11 @@ var unlucky_secs := 0.0
 var unlucky_tick := 1.0
 var unlucky_min_hours := 1.0
 var unlucky_per_hour := 0.0
+## A roll with magic and gold find suppressed (a mystery item's, Kadala's; braki2 144, main.gd sets it
+## for the roll): a legendary entry takes its natural chance with none of the factors (legendary_scale
+## 1), no pity bonus and no pity reset (legendary_hit), and its legendary is a plain pick by the rows'
+## legendary weights, no class weights and no smart-loot targeting (legendary_drop).
+var suppress_find := false
 var _unlucky_window := -1
 ## Ancient legendaries (ancient_roll): only when the legendary item level is at least ANCIENT_LEVEL
 ## (the drop's level, not the hero's). The chance: a greater rift's tier's (rift_ancient_chance), else
@@ -161,6 +166,12 @@ const AFFIX_STATS := {1203: "strength", 1204: "dexterity", 1205: "intelligence",
 		# health globes (Switch ids, d3sno's x360 attribute table): Health_Globe_Bonus_Chance and
 		# Health_Globe_Bonus_Mult_Chance (shares)
 		82: "globe_chance", 83: "globe_chance_mult",
+		# what a health globe gives (braki2 141): Health_Globe_Bonus_Health (life per globe),
+		# Increased_Health_From_Globes_Percent (and its _Total), Bonus_Health_Percent_Per_Second_From_
+		# Globes (and its _Total), Mana_Gained_From_Globes_Percent, Mana_Gained_From_Globes and
+		# Faster_Healing_Percent
+		86: "globe_health", 87: "globe_heal_bonus", 88: "globe_heal_bonus", 89: "globe_heal_rate",
+		90: "globe_heal_rate", 91: "globe_mana_percent", 92: "globe_mana", 72: "faster_healing",
 		# Gold_PickUp_Radius: the yards added to the gold and globe pickup radius
 		1071: "pickup_radius",
 		# crowd control on the hero (braki2 187; Switch ids): CrowdControl_Reduction (combined as the
@@ -198,6 +209,7 @@ const SHARE_STATS := ["life_percent", "xp_bonus", "gold_find", "bleed_chance",
 		"magic_find", "resource_regen", "block_chance", "block_uncapped", "block_percent", "dodge_chance",
 		"dodge_melee", "dodge_ranged", "dodge_additive", "absorb_physical", "absorb_all", "thorns_percent",
 		"globe_chance", "globe_chance_mult", "cc_reduction", "debuff_reduction",
+		"globe_heal_bonus", "globe_heal_rate", "globe_mana_percent", "faster_healing", "xp_super",
 		"resource_gain_bonus",  # Resource_Gain_Bonus_Percent (set_bonuses.gd STATS, braki2 110)
 		"cost_reduction_flat"]  # Resource_Cost_Reduction_Amount (set_bonuses.gd STATS, braki2 111)
 ## Item qualities (the loot distribution's order): 0 inferior, 1 normal, 2 superior, 3-5 magic with 1-3
@@ -558,7 +570,9 @@ func hero_index(key: String) -> int:
 func legendary_drop(m: Dictionary, level: int) -> Dictionary:
 	var own := looter_class()
 	var target := own
-	if int(m["kind"]) == KIND_LEGENDARY:
+	if suppress_find:
+		target = ""
+	elif int(m["kind"]) == KIND_LEGENDARY:
 		if targeted_legendary < 0:
 			targeted_legendary = targeted_base
 		if not own.is_empty() and randf() < targeted_legendary / 100.0:
@@ -573,7 +587,7 @@ func legendary_drop(m: Dictionary, level: int) -> Dictionary:
 	if row.is_empty():
 		var label := int(m.get("label", -1))
 		return _item_by_label(label, level) if label >= 0 else {}
-	var lock := target != own and not _follower_special(row)
+	var lock := target != own and not _follower_special(row) and not suppress_find
 	return rolled_legendary(row, level, false, lock, target)
 
 
@@ -671,6 +685,8 @@ func _class_filter() -> Callable:
 ## The legendary entries' factor: Magic Find (1 + 0.1 x Magic_Find_Total), the difficulty's multiplier
 ## (not in a greater rift), x2 in a rift, 1 + a greater rift tier's legendary bonus.
 func legendary_scale() -> float:
+	if suppress_find:
+		return 1.0
 	var greater := rift_legendary_bonus >= 0.0
 	var scale := 1.0 + float(MF_SHARE[QUALITY_LEGENDARY]) * magic_find
 	if not greater and not legendary_multipliers.is_empty():
@@ -700,6 +716,8 @@ func note_kill() -> void:
 func legendary_hit(natural: float) -> bool:
 	if natural <= 0.0:
 		return false
+	if suppress_find:
+		return randf() < natural
 	var hit := randf() < natural * legendary_scale() + pity_bonus()
 	if hit and natural < 0.999:
 		unlucky_secs = 0.0

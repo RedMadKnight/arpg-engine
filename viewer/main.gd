@@ -1383,6 +1383,7 @@ func _show_native_world(name: String) -> void:
 	town_waypoints.clear()
 	here_waypoints.clear()
 	here_waypoint_turns.clear()
+	here_waypoint_detect.clear()
 	ways.clear()
 	map_marks.clear()
 	way_target = {}
@@ -1480,7 +1481,7 @@ func _show_native_world(name: String) -> void:
 				_add_way(back)
 		if marker_name == "Savepoint" and (m.get("tags", {}) as Dictionary).has(0x80a80):
 			save_points.append({"position": m["position"], "number": int(m["tags"][0x80a80]),
-					"quest_range": String(m.get("quest_range", ""))})
+					"quest_range": String(m.get("quest_range", "")), "detect": _detector(g, m)})
 		if marker_name == START_MARKER:
 			start_points.append(m)
 		elif marker_name == FIRST_START_MARKER and int((m.get("tags", {}) as Dictionary).get(0x80a04, -1)) == 0:
@@ -2842,9 +2843,8 @@ func _open_rift() -> void:
 		return
 	var menu := PopupMenu.new()
 	menu.add_item("Nephalem Rift", 0)
-	var best := int(current_hero.get("rift_best", 0))
 	var keys := keystones()
-	for tier in range(1, mini(best + 1, rift_tiers.size()) + 1):
+	for tier in range(1, mini(rift_unlocked(), rift_tiers.size()) + 1):
 		menu.add_item("Greater Rift %d" % tier + ("" if keys > 0 else " (%s)" % _item_name({"name": KEYSTONE})), tier)
 		menu.set_item_disabled(menu.item_count - 1, keys <= 0)
 	menu.id_pressed.connect(_start_rift)
@@ -2930,7 +2930,13 @@ func _rift_kill(piece: Node3D) -> void:
 			if took <= _greater_rift_time():
 				if tier > int(current_hero.get("rift_best", 0)):
 					current_hero["rift_best"] = tier
-					said += ", Greater Rift %d is open" % mini(tier + 1, rift_tiers.size())
+				_rift_solo_clear(tier)
+				# the tier the script would report (GameUnlockRiftLevelsForParticipants): ours, the tier
+				# played, while the greater rift's script is not run
+				var was := rift_unlocked()
+				unlock_rift_levels(tier)
+				if rift_unlocked() > was:
+					said += ", Greater Rift %d is open" % rift_unlocked()
 				_save_hero()
 				# the tier's JewelUpgradeCharges (row tier - 1, clamped) and the bonus tries: +1 when
 				# no death in the rift (+1 for an empowered rift: the engine has none)
@@ -3077,6 +3083,18 @@ func _greater_rift_time() -> float:
 						_rift_time = secs
 						break
 	return _rift_time
+
+
+## A script's DungeonFinderSetTimedEvent(name) (braki2 147): the TimedEvent of that name is the rift's
+## clock, its duration the greater rift's time (in place of the RIFT_TIMER_WORD guess).
+func set_rift_timed_event(name: String) -> void:
+	var g := _native_game()
+	var path := name if name.contains("\\") else "TimedEvent\\" + name + ".tme"
+	if g == null or name.is_empty() or not bool(g.call("has", path)):
+		return
+	var secs := LevelAreas.timed_seconds(g.call("read", path))
+	if secs > 0.0:
+		_rift_time = secs
 
 
 func _rift_status() -> void:
@@ -3671,6 +3689,8 @@ func _step_bar(delta: float) -> void:
 		resource2 = clampf(resource2 + float(hero_stats.get("secondary_regen", 0.0)) * delta, 0.0, top2)
 	if not hero_dead:
 		heal_hero(float(gear.get("life_regen", 0.0)) * delta)  # sets
+	_globe_regen_tick(delta)
+	_revive_regen_tick(delta)
 	_power_burn(power_totals())
 	if not hero_dead and legendary_gems != null:  # a gem's Life per Second, its timed effects
 		heal_hero(float(legendary_gems.call("life_regen")) * delta)
@@ -9657,7 +9677,7 @@ func _hero_progress(g: Object, full: bool) -> void:
 	# the class's caps: Crit_Percent_Cap (HeroData 0xB0) and Crit_Damage_Cap (0xA8)
 	hero_stats["crit_cap"] = maxf(float(cls.get("crit_percent_cap", 1.0)), 0.0) if cls.has("crit_percent_cap") else 1.0
 	hero_stats["crit_damage_cap"] = float(cls.get("crit_damage_cap", 0.0))
-	loot.set("rift_best", int(current_hero.get("rift_best", 0)))  # primal ancients from its tier on
+	loot.set("rift_best", account_rift_best())  # primal ancients from the partition's solo tier on (braki2 152)
 	loot.set("hardcore", hero_hardcore())  # hardcore-only legendaries
 	# smart loot's Targeted_Legendary_Chance, kept with the hero (-1: none yet; _drop_treasure keeps it)
 	loot.set("targeted_legendary", int(current_hero.get("targeted_legendary", -1)))
@@ -9797,7 +9817,8 @@ func _kill_xp(piece: Node3D, rank: String) -> int:
 		xp += float(gear.get("xp_flat", 0.0))
 	xp *= 1.0 + float(loot.call("gear_xp_scalar", p)) * float(gear.get("xp_bonus", 0.0))
 	xp *= 1.0 + maxf(float(_difficulty_row().get("xp_bonus", 0.0)), 0.0)
-	xp *= 1.0 + (float(shrines.call("xp_bonus")) if shrines != null else 0.0)  # Enlightened
+	xp *= 1.0 + float(gear.get("xp_super", 0.0))  # Experience_Bonus_Percent_Super_Scalar (a shrine's; ours: its own factor)
+	xp *= 1.0 + (float(shrines.call("xp_bonus")) if shrines != null else 0.0)  # Enlightened by its name only (ours)
 	return maxi(1, int(xp))
 
 
@@ -10230,13 +10251,21 @@ func _vacuum(item: Dictionary, at: Vector3, taken: Node3D) -> void:
 
 
 ## A health globe (the game's HealthGlobe1 item and its HealthGlobe actor) falling near a foe that
-## died, DROP_DELAY later (_health_drop); walked over, it heals GLOBE_HEAL of the hero's life. The
-## healing is ours, and GLOBE_CHANCE and GLOBE_DISTANCE when the globals are not read.
+## died, DROP_DELAY later (_health_drop); walked over, it heals by its item row's own attributes
+## (_globe_heal; GLOBE_HEAL of the hero's life for a row with none, ours). GLOBE_CHANCE and
+## GLOBE_DISTANCE are ours when the globals are not read.
 const GLOBE_CHANCE := 0.12
 const GLOBE_DISTANCE := 2.0
 const GLOBE_CROWD := 3        # no globe falls where this many lie within GLOBE_CROWD_REACH
 const GLOBE_CROWD_REACH := 20.0
 const GLOBE_HEAL := 0.2
+const GLOBE_REGEN_MOST := 128  # the globe regenerations running at once (Hitpoints_Regen_Per_Second_Health_Globe)
+## The globe row's attributes (Switch ids, d3sno's attribute table): Hitpoints_Granted,
+## Hitpoints_Granted_Duration (ticks) and Hitpoints_Percent
+const ATTR_HITPOINTS_GRANTED := 120
+const ATTR_HITPOINTS_DURATION := 121
+const ATTR_HITPOINTS_PERCENT := 125
+var globe_regens: Array = []  # [life a second, until (_now)] per globe healing over time
 const GLOBE_EFFECT := "HealthBall"  # the effect group HealthGlobe's events play (group 14, handle 18852)
 ## The ball itself: HealthBall's first particle system (glyphOfHealing_healthOrb) emits this actor (a
 ## particle system of kind 1, which particle_system.gd does not draw), at hardpoint ORB_HARDPOINT.
@@ -10263,6 +10292,70 @@ func _globe_orb(g: Object, piece: Node3D, app: String) -> void:
 	if _play_world_animation(g, orb, orb_app, ani):
 		world_players.pop_back()  # its own: freed with the globe
 var globe_row := {}
+
+
+## A health globe taken (braki2 141), by its item row's own attributes rolled at the monsters' level
+## (ours: the drop's level is not kept): Hitpoints_Granted a flat heal, Hitpoints_Percent x 0.01 of the
+## maximum life, Hitpoints_Granted_Duration the time. The gear adds Health_Globe_Bonus_Health to the
+## heal; with a percent part the whole heal is x (1 + Increased_Health_From_Globes_Percent_Total). With
+## a time: the percent a second is percent / seconds + Bonus_Health_Percent_Per_Second_From_Globes_Total
+## and the seconds become percent / that, then / (1 + Faster_Healing_Percent). No time: at once; else a
+## regeneration of heal / seconds (globe_regens, up to GLOBE_REGEN_MOST). A mana hero gains
+## Mana_Gained_From_Globes + Mana_Gained_From_Globes_Percent x its mana maximum. Only the hero is
+## healed: the follower has no life in the engine (the 50-unit share to friends not done).
+func _globe_heal(row: Dictionary) -> void:
+	var granted := 0.0
+	var percent := 0.0
+	var ticks := 0.0
+	var found := false
+	var g := _native_game()
+	var own: Array = row.get("attributes", [])
+	for j in own.size():
+		var a: Dictionary = own[j]
+		var id := int(a.get("attribute", -1))
+		var code: PackedByteArray = a.get("code", PackedByteArray())
+		if id not in [ATTR_HITPOINTS_GRANTED, ATTR_HITPOINTS_DURATION, ATTR_HITPOINTS_PERCENT] \
+				or code.is_empty() or g == null:
+			continue
+		found = true
+		var v := float((g.call("formula_run", code, {2: monster_level()}, "", 0) as Dictionary).get("value", 0.0))
+		if id == ATTR_HITPOINTS_GRANTED:
+			granted += v
+		elif id == ATTR_HITPOINTS_PERCENT:
+			percent += v
+		else:
+			ticks += v
+	var gear := gear_stats()
+	if resource_spec[0] == "Mana":
+		var top := _resource_top() + float(gear.get("resource_max", 0.0))
+		var mana := float(gear.get("globe_mana", 0.0)) + float(gear.get("globe_mana_percent", 0.0)) * top
+		resource = minf(top, resource + mana)
+	if not found:
+		heal_hero(life_max * GLOBE_HEAL)
+		return
+	var heal := granted + float(gear.get("globe_health", 0.0))
+	if percent > 0.0:
+		heal += percent * 0.01 * life_max
+		heal *= 1.0 + float(gear.get("globe_heal_bonus", 0.0))
+	var seconds := ticks / 60.0
+	if seconds > 0.0:
+		var rate := percent / seconds + float(gear.get("globe_heal_rate", 0.0))
+		if rate > 0.0:
+			seconds = percent / rate
+		seconds /= 1.0 + float(gear.get("faster_healing", 0.0))
+	if seconds <= 0.0:
+		heal_hero(heal)
+	elif heal > 0.0 and globe_regens.size() < GLOBE_REGEN_MOST:
+		globe_regens.append([heal / seconds, _now() + seconds])
+
+
+## Every frame: the globes' regenerations heal, the ended ones go.
+func _globe_regen_tick(delta: float) -> void:
+	var now := _now()
+	for r: Array in globe_regens:
+		if not hero_dead:
+			heal_hero(float(r[0]) * minf(delta, maxf(0.0, float(r[1]) - now + delta)))
+	globe_regens = globe_regens.filter(func(r: Array) -> bool: return float(r[1]) > now)
 
 
 ## A kill's health globe, as the game drops one: the monster file's health drop record for its rarity
@@ -10482,7 +10575,7 @@ func _take(piece: Node3D, auto := false) -> void:
 	if d.has("power_globe"):  # used at once, never carried
 		_nephalem_glory()
 	elif d.has("globe"):
-		heal_hero(life_max * GLOBE_HEAL)
+		_globe_heal(d.get("item", {}))
 		if effect_groups != null and piece.has_meta("globe_fx"):
 			effect_groups.call("remove", int(piece.get_meta("globe_fx")))
 	elif d.has("shards"):
@@ -11391,8 +11484,49 @@ func _while_loading(work: Callable, done: float) -> Variant:
 
 ## --- Save points: the hero's progress through a world ---
 
-var save_points: Array[Dictionary] = []  # {"position", "number" (tag 0x80a80), "quest_range"}
-const SAVE_POINT_REACH := 8.0
+var save_points: Array[Dictionary] = []  # {"position", "number" (tag 0x80a80), "quest_range", "detect" (_detector)}
+
+
+## A gizmo's proximity detector (braki2 145; waypoints, save points): its shape, Proximity Detector
+## Type (marker 0x81005, actor 0x1014c: 0 a sphere, 1 a box; ours: none or another as a sphere); a
+## sphere's Proximity Detector Radius (marker 0x81000, actor 0x10119, the actor tag's default 15); a
+## box's OBB X / Y / Z (actor 0x1011a, 0x1011b, 0x1011c, default 10; ours: half sizes) round the placed
+## transform. A tag the placed marker sets wins over the actor's. {"shape", "radius", "box", "turn"}.
+const TAG_DETECT_TYPE_MARKER := 0x81005
+const TAG_DETECT_TYPE_ACTOR := 0x1014c
+const TAG_DETECT_RADIUS_MARKER := 0x81000
+const TAG_DETECT_RADIUS_ACTOR := 0x10119
+const TAG_DETECT_OBB := [0x1011a, 0x1011b, 0x1011c]
+const DETECT_RADIUS_DEFAULT := 15.0
+const DETECT_OBB_DEFAULT := 10.0
+const DETECT_BOX := 1
+func _detector(g: Object, m: Dictionary) -> Dictionary:
+	var own: Dictionary = m.get("tags", {})
+	var actor := String(m.get("actor", ""))
+	var info: Dictionary = g.call("actor_info", actor) if g != null and not actor.is_empty() and bool(g.call("has", actor)) else {}
+	var tags: Dictionary = info.get("tags", {})
+	var shape := int(own.get(TAG_DETECT_TYPE_MARKER, tags.get(TAG_DETECT_TYPE_ACTOR, -1)))
+	var radius := float(tags.get(TAG_DETECT_RADIUS_ACTOR, DETECT_RADIUS_DEFAULT))
+	if own.has(TAG_DETECT_RADIUS_MARKER) and float(own[TAG_DETECT_RADIUS_MARKER]) > 0.0:
+		radius = float(own[TAG_DETECT_RADIUS_MARKER])
+	var box := Vector3(float(tags.get(TAG_DETECT_OBB[0], DETECT_OBB_DEFAULT)),
+			float(tags.get(TAG_DETECT_OBB[1], DETECT_OBB_DEFAULT)), float(tags.get(TAG_DETECT_OBB[2], DETECT_OBB_DEFAULT)))
+	var q: Variant = m.get("rotation", Quaternion.IDENTITY)
+	var turn := Quaternion.IDENTITY
+	if q is Quaternion:
+		turn = q
+	elif q is Vector4:
+		turn = Quaternion(q.x, q.y, q.z, q.w).normalized()
+	return {"shape": shape, "radius": radius, "box": box, "turn": turn}
+
+
+## Whether a detector (_detector, {}: the actor tag's default sphere) placed at `place` holds `at`.
+func _detects(det: Dictionary, place: Vector3, at: Vector3) -> bool:
+	if int(det.get("shape", -1)) == DETECT_BOX:
+		var local: Vector3 = (det["turn"] as Quaternion).inverse() * (at - place)
+		var box: Vector3 = det["box"]
+		return absf(local.x) <= box.x and absf(local.y) <= box.y and absf(local.z) <= box.z
+	return place.distance_to(at) <= float(det.get("radius", DETECT_RADIUS_DEFAULT))
 
 
 ## Each frame of play: a hero over a Savepoint marker it has not reached yet records it (the world and
@@ -11407,9 +11541,7 @@ func _check_save_points() -> void:
 	for sp: Dictionary in save_points:
 		if not String(sp["quest_range"]).is_empty():
 			continue
-		var at: Vector3 = sp["position"]
-		if Vector2(at.x, at.y).distance_to(Vector2(walker.position.x, walker.position.y)) > SAVE_POINT_REACH \
-				or absf(at.z - walker.position.z) > 8.0:
+		if not _detects(sp.get("detect", {}), sp["position"], walker.position):
 			continue
 		if String(saved.get("world", "")) == world and int(saved.get("number", -1)) == int(sp["number"]):
 			return
@@ -11434,7 +11566,9 @@ var reached_waypoints: Array = []   # the level areas whose waypoint the hero ha
 var here_waypoints := {}            # level area -> the place of its waypoint in the world shown
 var waypoints_all := false          # the developer tools' switch: every waypoint can be chosen
 var arrival_waypoint := ""          # the level area the hero travels to, while its world is built
-const WAYPOINT_REACH := 14.0        # how near the hero must come to a waypoint to reach it (ours)
+const WAYPOINT_USE := 20.0          # how near the hero must be to use a waypoint gizmo (distance² <= 400)
+const WAYPOINT_TOO_CLOSE := 80.0    # a destination in this world nearer than this (2D) is refused
+var here_waypoint_detect := {}      # level area -> its waypoint's proximity detector (_detector)
 ## The game (D3_opis braki 48): in the campaign only the current act's waypoints can be chosen; the menu
 ## opens only with at least two of them found, the clicked one among them (else "no other
 ## waypoints"); a use locks portals and waypoints for PORTAL_LOCK (Portal Next Time, 30 ticks); the
@@ -11462,7 +11596,7 @@ func _find_waypoints(g: Object, world: String, scenes: Array, marks: Array) -> v
 		if not actor.begins_with("Waypoint") or int(m.get("scene", -1)) < 0 or int(m["scene"]) >= scenes.size():
 			continue
 		found.append([m["position"], (scenes[int(m["scene"])] as Dictionary).get("level_areas", []),
-				actor.begins_with(TOWN_WAYPOINT), m.get("rotation", Quaternion.IDENTITY)])
+				actor.begins_with(TOWN_WAYPOINT), m.get("rotation", Quaternion.IDENTITY), _detector(g, m)])
 	for p: Dictionary in waypoint_panel.places:
 		if String(p["world"]) != world:
 			continue
@@ -11478,6 +11612,7 @@ func _find_waypoints(g: Object, world: String, scenes: Array, marks: Array) -> v
 			continue
 		here_waypoints[p["area"]] = best[0]  # a town's too: reached when the hero comes up to it
 		here_waypoint_turns[p["area"]] = best[3]
+		here_waypoint_detect[p["area"]] = best[4]
 
 
 ## The level area and scene the hero stands in: the placed scene whose bounds hold it (the first, when
@@ -11633,7 +11768,7 @@ func _check_waypoints() -> void:
 func _reach_waypoints(at: Vector3) -> void:
 	for area: String in here_waypoints:
 		var w: Vector3 = here_waypoints[area]
-		if reached_waypoints.has(area) or _flat_distance(w, at) > WAYPOINT_REACH or absf(w.z - at.z) > 20.0:
+		if reached_waypoints.has(area) or not _detects(here_waypoint_detect.get(area, {}), w, at):
 			continue
 		reached_waypoints.append(area)
 		if hero_area == area:
@@ -11646,7 +11781,7 @@ func _reach_waypoints(at: Vector3) -> void:
 ## The level area of the waypoint the hero stands nearest to in this world ("" far from any).
 func _waypoint_here() -> String:
 	var best := ""
-	var near := WAYPOINT_REACH * 2.0
+	var near := WAYPOINT_USE
 	for area: String in here_waypoints:
 		if walker != null and _flat_distance(here_waypoints[area], walker.position) < near:
 			near = _flat_distance(here_waypoints[area], walker.position)
@@ -11683,6 +11818,10 @@ func _travel_to_waypoint(place: Dictionary) -> void:
 		_status("waypoints are used by a hero being played")
 		return
 	if _now() < portal_next_time:
+		return
+	if world == String(current_hero.get("world", "")) and here_waypoints.has(area) \
+			and _flat_distance(here_waypoints[area], walker.position) < WAYPOINT_TOO_CLOSE:
+		_status(_word("That waypoint is too close."))  # the game's "waypoint too close" error (its words ours)
 		return
 	portal_next_time = _now() + PORTAL_LOCK
 	if world == String(current_hero.get("world", "")) and here_waypoints.has(area):
@@ -11979,7 +12118,7 @@ func _show_target(piece: Node3D, life: float, top: float) -> void:
 
 ## The monster bar at the top (braki 53): it shows the monster the hero targets (with the mouse: the
 ## hostile creature under the pointer, set when it is highlighted, cleared when the highlight leaves),
-## else the boss slot (ours: a boss within BOSS_NEAR stands in for the game's Using_Bossbar); none while
+## else the boss slot (the monster whose Using_Bossbar a script set, set_boss_bar); none while
 ## a full-screen menu is open. The frame: normal monsters the normal bar; champions and rare minions the
 ## "minion" bar; rares, uniques and bosses the "special" bar. The fill is life / maximum, never below 1 %
 ## while alive. The name: white for normal monsters and rare minions, the rank's colour for champions,
@@ -12181,28 +12320,18 @@ func _bar_line(piece: Node3D, rank: String) -> String:
 const ELITE_KILLED := "Sound\\UI_Elite_Killed.snd"
 
 
-## A boss near the hero, alive and in sight: its bar stays at the top (a big one) while it is near.
-const BOSS_NEAR := 70.0  # game units (ours)
-var boss_clock := 0.0
-func _watch_boss(delta: float) -> void:
-	boss_clock -= delta
-	if boss_clock > 0.0 or walker == null or hud == null or menus.call("is_loading"):
-		return
-	boss_clock = 0.25
-	var near := walker.position
-	for piece: Node3D in world_actors:
-		if not is_instance_valid(piece):
-			continue
-		var at := piece.position  # the distance first: the cheapest test
-		if Vector2(at.x - near.x, at.y - near.y).length_squared() > BOSS_NEAR * BOSS_NEAR:
-			continue
-		if not piece.visible or piece.get_meta("dead", false) or not piece.get_meta("creature", false):
-			continue
-		if not _foe(piece) or _rank(piece) != ElitesLib.BOSS:
-			continue
-		boss_piece = piece  # the boss slot (_target_bar)
-		return
-	boss_piece = null
+## The boss bar (braki2 146): the monster whose Using_Bossbar is 1 holds the boss slot, and the only
+## thing that sets it is a script's SetBossBarTarget(actor) (hydra_more.gd): the last one set wins, not
+## a boss's rank or nearness. The slot is cleared when its monster is gone (its actor removed) or a
+## script clears it (set_boss_bar(null)).
+func set_boss_bar(piece: Node3D) -> void:
+	boss_piece = piece if piece != null and is_instance_valid(piece) else null
+
+
+## Every frame: a boss slot whose monster is gone is emptied.
+func _watch_boss(_delta: float) -> void:
+	if boss_piece != null and not is_instance_valid(boss_piece):
+		boss_piece = null
 
 
 ## A monster of a pack made an elite: its rank, name and affixes; its life (its monster file's for the
@@ -13579,6 +13708,9 @@ func gear_stats() -> Dictionary:
 	var scripted: Dictionary = power_scripts.call("hero_stats") if power_scripts != null else {}
 	for k: String in scripted:  # the power scripts' buffs on the hero (power_scripts.gd)
 		out[k] = _add_stat(out, k, float(scripted[k]))
+	var shrined: Dictionary = shrines.call("stats") if shrines != null else {}
+	for k: String in shrined:  # the shrine and pylon buffs' attributes (shrines.gd, braki2 142)
+		out[k] = _add_stat(out, k, float(shrined[k]))
 	return out
 
 
@@ -14601,6 +14733,12 @@ var _account_rift := {}
 
 
 func account_rift_best() -> int:
+	var levels := _rift_levels()
+	return int(levels["rift_solo"]) if not levels.is_empty() else _heroes_rift_best()
+
+
+## The partition's best over its heroes' own rift_best (the engine's earlier per-hero value).
+func _heroes_rift_best() -> int:
 	var hard := hero_hardcore()
 	if not _account_rift.has(hard):
 		var best := 0
@@ -14609,6 +14747,52 @@ func account_rift_best() -> int:
 				best = maxi(best, int(h.get("rift_best", 0)))
 		_account_rift[hard] = best
 	return maxi(int(_account_rift[hard]), int(current_hero.get("rift_best", 0)))
+
+
+## The account partition's greater rift levels (braki2 152), saved attributes of the partition kept in
+## the stash file with it (stash.gd partition): "rift_solo" (Highest_Solo_Rift_Level: the primal gate,
+## the Blood Shard cap) and "rift_unlocked" (Highest_Unlocked_Rift_Level: the highest tier the
+## obelisk's menu offers). A partition saved before them takes the best of its heroes' rift_best and the
+## tier above it (what the menu offered then); the unlocked level is at least the solo one (and 1).
+## {} while the stash cannot be read (no loot tables, no hero).
+func _rift_levels() -> Dictionary:
+	if stash_panel == null or loot == null or current_hero.is_empty():
+		return {}
+	var part: Dictionary = stash_panel.call("partition", hero_hardcore())
+	if not part.has("rift_solo"):
+		part["rift_solo"] = _heroes_rift_best()
+	if not part.has("rift_unlocked"):
+		part["rift_unlocked"] = int(part["rift_solo"]) + 1
+	part["rift_solo"] = maxi(int(part["rift_solo"]), int(current_hero.get("rift_best", 0)))
+	part["rift_unlocked"] = maxi(maxi(int(part["rift_unlocked"]), int(part["rift_solo"])), 1)
+	return part
+
+
+## The highest greater rift tier the obelisk offers (the hero's best + 1 while the stash cannot be read).
+func rift_unlocked() -> int:
+	var levels := _rift_levels()
+	return int(levels["rift_unlocked"]) if not levels.is_empty() else int(current_hero.get("rift_best", 0)) + 1
+
+
+## A script's GameUnlockRiftLevelsForParticipants(tier) (hydra_more.gd): the unlocked level becomes at
+## least tier + 1, at most the tiered loot run table's last tier.
+func unlock_rift_levels(tier: int) -> void:
+	var levels := _rift_levels()
+	if levels.is_empty() or tier <= 0:
+		return
+	var top := rift_tiers.size() if not rift_tiers.is_empty() else tier + 1
+	levels["rift_unlocked"] = maxi(int(levels["rift_unlocked"]), mini(tier + 1, top))
+	stash_panel.call("save_stash")
+
+
+## A greater rift cleared alone in time: the partition's solo best at least `tier`.
+func _rift_solo_clear(tier: int) -> void:
+	var levels := _rift_levels()
+	if levels.is_empty():
+		return
+	levels["rift_solo"] = maxi(int(levels["rift_solo"]), tier)
+	stash_panel.call("save_stash")
+	loot.set("rift_best", int(levels["rift_solo"]))
 
 
 ## The gold limit: the Gold1 row's maximum stack (0: none, as the game's data has it).
@@ -14769,6 +14953,7 @@ func mystery_roll(ph: Dictionary) -> Dictionary:
 	var kept := [loot.get("magic_find"), loot.get("unlucky_per_hour"), loot.get("rift_ancient_chance")]
 	loot.set("magic_find", 0.0)
 	loot.set("unlucky_per_hour", 0.0)
+	loot.set("suppress_find", true)  # no legendary factors, pity kept, a plain pick (braki2 144)
 	loot.set("rift_ancient_chance", float(loot.get("crafter_ancient_chance")))
 	var at_level := maxi(hero_level, int(ph.get("required_level", 1)))
 	var rolled: Array = loot.call("roll", String(ph["random_item_treasure"]), at_level)
@@ -14781,6 +14966,7 @@ func mystery_roll(ph: Dictionary) -> Dictionary:
 		return it)
 	loot.set("magic_find", kept[0])
 	loot.set("unlucky_per_hour", kept[1])
+	loot.set("suppress_find", false)
 	loot.set("rift_ancient_chance", kept[2])
 	if out.is_empty():
 		return {}
@@ -15602,6 +15788,31 @@ func give_quest_item(name: String) -> void:
 			else:
 				_status(_word("Not enough Inventory space to complete this operation."))
 			return
+
+
+## A script's ItemGiveToPlayerStash (braki2 147): the Items row named `name` with the named affixes
+## (their gbids; unknown names left out), rolled with a new seed, put into the stash of the hero's
+## partition. False when no row has the name or the stash has no room.
+func give_to_stash(name: String, affix_names: Array) -> bool:
+	if loot == null or stash_panel == null or current_hero.is_empty():
+		return false
+	for row: Dictionary in loot.get("items"):
+		if String(row["name"]).to_lower() != name.to_lower():
+			continue
+		var gbids: Array = []
+		for a: Variant in affix_names:
+			var gb := int(ClassDB.class_call_static("D3Game", "gbid", String(a)))
+			if (loot.get("affix_by_gbid") as Dictionary).has(gb):
+				gbids.append(gb)
+		var it: Dictionary = row
+		if not gbids.is_empty() or LootLib.is_legendary(row):
+			it = loot.call("restore", row, gbids, randi())
+		stash_panel.call("use_mode", hero_hardcore())
+		var put := bool(stash_panel.call("give", it))
+		if not put:
+			_status(_word("Not enough Inventory space to complete this operation."))
+		return put
+	return false
 
 
 ## An item put down from the bag: not taken again by walking over it (No_AutoPickup), only by hand.
@@ -19795,7 +20006,7 @@ func _hero_respawns(how := "checkpoint") -> void:
 	else:
 		walker.position = _checkpoint_spot()
 	_move_body(walker)
-	life = life_max
+	_revive_life()
 	if not resource_spec[3]:  # the gained ones (Fury, Wrath) are kept as they were
 		resource = _resource_top()
 	hero_dead = false
@@ -19814,6 +20025,51 @@ func _hero_respawns(how := "checkpoint") -> void:
 	_viewer_status("the hero stands again (%s)" % how)
 	if how == "town" and not current_hero.is_empty() and recall.is_empty():
 		recall = {"stage": "enter", "wait": 0.0}  # the town portal's move, from the checkpoint (_recall_move)
+
+
+## The resurrection buff every revive starts (braki2 143): the power carrying Resurrection Buff Time
+## (0x9e000, a formula, default 60 s) and Resurrection Health Multiplier To Start (0x9f000, default
+## 0.1), found by those tags among the power files (Resurrection_Buff; the game's global SNO list
+## naming it is not read). The hero's life is set to its maximum x the start share; the rest comes back
+## evenly over the seconds (revive_regen), a running one's time extended to the new end.
+const RESURRECTION_POWER := "Power\\Resurrection_Buff.pow"
+const TAG_RESURRECTION_BUFF_TIME := 0x9e000
+const TAG_RESURRECTION_START := 0x9f000
+const RESURRECTION_TIME_DEFAULT := 60.0
+const RESURRECTION_START_DEFAULT := 0.1
+var revive_regen: Array = []  # [life a second, until (_now)], [] when none runs
+
+
+func _revive_life() -> void:
+	var g := _native_game()
+	var seconds := RESURRECTION_TIME_DEFAULT
+	var share := RESURRECTION_START_DEFAULT
+	if g != null and bool(g.call("has", RESURRECTION_POWER)):
+		if not String(g.call("power_disassemble", RESURRECTION_POWER, TAG_RESURRECTION_BUFF_TIME)).is_empty():
+			seconds = float((g.call("power_evaluate", RESURRECTION_POWER, TAG_RESURRECTION_BUFF_TIME, {}, "maximum", 0)
+					as Dictionary).get("value", seconds))
+		if not String(g.call("power_disassemble", RESURRECTION_POWER, TAG_RESURRECTION_START)).is_empty():
+			share = float((g.call("power_evaluate", RESURRECTION_POWER, TAG_RESURRECTION_START, {}, "maximum", 0)
+					as Dictionary).get("value", share))
+	life = clampf(life_max * share, 0.0, life_max)
+	var rest := life_max - life
+	if seconds > 0.0 and rest > 0.0:
+		revive_regen = [rest / seconds, _now() + seconds]
+	elif seconds <= 0.0:
+		life = life_max  # no time to give it back over: all at once (ours)
+	if life <= 0.0:
+		life = minf(1.0, life_max)  # never revived dead (ours)
+
+
+## Every frame: the resurrection buff's regeneration, until it ends.
+func _revive_regen_tick(delta: float) -> void:
+	if revive_regen.is_empty():
+		return
+	var now := _now()
+	if not hero_dead:
+		heal_hero(float(revive_regen[0]) * minf(delta, maxf(0.0, float(revive_regen[1]) - now + delta)))
+	if now >= float(revive_regen[1]):
+		revive_regen = []
 
 
 ## Where Revive at Checkpoint puts the hero in the world shown: the save point it last reached here,

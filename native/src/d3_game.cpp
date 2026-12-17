@@ -1769,6 +1769,24 @@ Dictionary D3Game::script_info(const String &name) {
 	return out;
 }
 
+Dictionary D3Game::power_script_info(const String &name) {
+	Dictionary out;
+	std::vector<uint8_t> bytes;
+	if (!read_bytes(to_latin1(name), bytes)) {
+		return out;
+	}
+	std::unique_ptr<d3::LuaFunction> chunk;
+	std::string message;
+	if (!d3::parse_power_script(bytes.data(), bytes.size(), folder_->build(), chunk, message)) {
+		error_ = from_latin1(message);
+		return out;
+	}
+	if (chunk) {
+		out["chunk"] = lua_function_dict(*chunk);
+	}
+	return out;
+}
+
 Array D3Game::quest_range_info(const String &name) {
 	Array out;
 	std::vector<uint8_t> bytes;
@@ -4339,6 +4357,7 @@ void D3Game::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("quest_info", "name"), &D3Game::quest_info);
 	ClassDB::bind_method(D_METHOD("act_info", "name"), &D3Game::act_info);
 	ClassDB::bind_method(D_METHOD("script_info", "name"), &D3Game::script_info);
+	ClassDB::bind_method(D_METHOD("power_script_info", "name"), &D3Game::power_script_info);
 	ClassDB::bind_method(D_METHOD("conductor_info", "name"), &D3Game::conductor_info);
 	ClassDB::bind_method(D_METHOD("quest_range_info", "name"), &D3Game::quest_range_info);
 	ClassDB::bind_method(D_METHOD("conversation_list_info", "name"), &D3Game::conversation_list_info);

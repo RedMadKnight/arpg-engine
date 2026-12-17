@@ -47,6 +47,10 @@ struct Script {
 };
 
 bool parse_script(const uint8_t *data, size_t size, const std::string &build, Script &out, std::string &error);
+// A power's compiled chunk (.pow, Switch: the script pair at 0x310, the chunk at its offset + 0x10); null
+// when the power has none.
+bool parse_power_script(const uint8_t *data, size_t size, const std::string &build, std::unique_ptr<LuaFunction> &out,
+		std::string &error);
 
 // A conductor (.con, group 54; d3sno ConductorDefinition): phases (pair +0x20 of the record, count
 // +0x0C, 32 bytes each: hash +0, sequences pair +16, count +24), each sequence (32 bytes: repeatable

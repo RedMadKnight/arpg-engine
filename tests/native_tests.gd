@@ -189,6 +189,8 @@ func _check_animation(game: RefCounted) -> void:
 			and bare["warnings"].size() == 1 and is_equal_approx(cooldown.get("value", 0.0), 1.5),
 			"formulas: 2 * 3, a slot read plus the skill level, a missing value (0 and a warning), a float: "
 			+ str([slot0, slot1, bare, cooldown]))
+	check((game.call("power_script_info", pow_name) as Dictionary).is_empty(),
+			"a power without a script chunk at its pair (0x310): none handed out")
 	check(String(game.call("power_disassemble", pow_name, 0x41100)).begins_with("0000  PUSHF 2"),
 			"a formula disassembled")
 	var kit: Dictionary = game.call("skill_kit_info", "SkillKit" + char(92) + "TA_Hero.skl")

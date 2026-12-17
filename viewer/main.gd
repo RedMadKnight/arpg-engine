@@ -16394,6 +16394,7 @@ func _brain_seen(w: Dictionary, piece: Node3D, has: bool, now: float) -> Diction
 			"summon_cap": facts["summon_cap"], "summon_alive_cap": facts["summon_alive_cap"],
 			"skills": facts["skills"], "pack_alive": _pack_of(piece).size() + 1,
 			"adventure": adventure_mode,
+			"in_rift": not rift.is_empty() and String(current_hero.get("world", "")) == String(rift.get("world", "")),
 			"aggressive_for": now - float(w["aggressive_at"]) if w.has("aggressive_at") else -1.0}
 
 
@@ -16421,16 +16422,27 @@ func _brain_facts(piece: Node3D) -> Dictionary:
 ## it (_friends_near); a corpse the nearest fallen creature not yet sunk; a
 ## spot of ground is always there, where it stands (ours). The other types find nothing here.
 func _brain_target(type: int, w: Dictionary, piece: Node3D) -> Dictionary:
+	if type == BrainsLib.CLOSEST_PLAYER:  # not from its list: the hero within its awareness (braki2 123)
+		if walker == null or not is_instance_valid(walker) or hero_dead or hero_is_ghost():
+			return {}  # (ours: a dead hero is none)
+		var spec: Array = monster_specs.get(String(piece.get_meta("actor", "")), [])
+		var idle_state := int(w.get("brain_slot", 0)) == BrainsLib.IDLE_SLOT
+		var aware := (float(spec[2]) if idle_state else float(spec[3])) if spec.size() > 3 else 0.0
+		if walker.position.distance_to(piece.position) > aware:
+			return {}
+		return _target_facts(piece, walker, {"there": true, "distance": walker.position.distance_to(piece.position),
+				"radius": BODY_RADIUS, "life": life / maxf(life_max, 1.0), "level": hero_level, "rooted": false})
 	if type in BrainsLib.FOE_TARGETS:
 		if not w.get("hunting", false) or walker == null or not is_instance_valid(walker) or hero_dead:
 			return {}
-		return {"there": true, "distance": walker.position.distance_to(piece.position), "radius": BODY_RADIUS,
-				"life": life / maxf(life_max, 1.0), "level": hero_level, "rooted": false}
+		return _target_facts(piece, walker, {"there": true, "distance": walker.position.distance_to(piece.position),
+				"radius": BODY_RADIUS, "life": life / maxf(life_max, 1.0), "level": hero_level, "rooted": false})
 	if type == BrainsLib.SELF_TARGET:
 		var top: float = _life_top(piece)
-		return {"there": true, "distance": 0.0, "radius": _monster_times(piece)[7] * piece.basis.x.length(),
+		return _target_facts(piece, piece, {"there": true, "distance": 0.0,
+				"radius": _monster_times(piece)[7] * piece.basis.x.length(),
 				"life": float(piece.get_meta("life", top)) / top, "level": monster_level(),
-				"rooted": bool(w.get("rooted", false)) or float(piece.get_meta("rooted_until", -INF)) > _now()}
+				"rooted": bool(w.get("rooted", false)) or float(piece.get_meta("rooted_until", -INF)) > _now()})
 	if type in BrainsLib.GROUND_TARGETS:
 		return {"there": true, "distance": 0.0}
 	var best: Node3D = null
@@ -16452,8 +16464,37 @@ func _brain_target(type: int, w: Dictionary, piece: Node3D) -> Dictionary:
 		return {}
 	var dead := bool(best.get_meta("dead", false))
 	var top: float = _life_top(best) if not dead else 1.0
-	return {"there": true, "distance": near, "radius": _monster_times(best)[7] * best.basis.x.length(),
-			"life": 0.0 if dead else float(best.get_meta("life", top)) / top, "level": monster_level(), "rooted": false}
+	return _target_facts(piece, best, {"there": true, "distance": near, "radius": _monster_times(best)[7] * best.basis.x.length(),
+			"life": 0.0 if dead else float(best.get_meta("life", top)) / top, "level": monster_level(), "rooted": false})
+
+
+## A brain target's facts the conditions read (braki2 123), added to `out`: "normal" (a monster that is
+## no champion, rare or minion; the hero never), "large" (its monster file's large-monster flag, bit 1),
+## "active" (the hero always; a monster not in its idle or setup state; ours: one with no brain is),
+## "walkable" (on the walk map's walkable ground, ours for the navmesh's static flag 0), "bearing"
+## (radians from the monster's facing to it, counter-clockwise), "boss_fight" (the hero while it takes
+## part in a running boss encounter: InBossEncounter).
+func _target_facts(piece: Node3D, who: Node3D, out: Dictionary) -> Dictionary:
+	var hero := who == walker
+	out["normal"] = not hero and not (_rank(who) in [ElitesLib.CHAMPION, ElitesLib.RARE, ElitesLib.MINION])
+	var flags := 0
+	if not hero:
+		var spec: Array = monster_specs.get(String(who.get_meta("actor", "")), [])
+		flags = int(spec[4]) if spec.size() > 4 else 0
+	out["large"] = (flags & 2) != 0
+	var active := true
+	if not hero:
+		for o: Dictionary in wanderers:
+			if o["piece"] == who and not (o.get("brain_slots", []) as Array).is_empty():
+				active = not (int(o.get("brain_slot", -1)) in [BrainsLib.IDLE_SLOT, BrainsLib.SETUP_SLOT])
+				break
+	out["active"] = active
+	out["walkable"] = walk_map == null or walk_map.is_empty() or walk_map.heights.has(walk_map.cell_of(who.position))
+	var to := who.position - piece.position
+	out["bearing"] = 0.0 if who == piece or Vector2(to.x, to.y).length() < 0.001 \
+			else angle_difference(atan2(piece.basis.x.y, piece.basis.x.x), atan2(to.y, to.x))
+	out["boss_fight"] = hero and not boss_run.is_empty() and bool(boss_run.get("in", false))
+	return out
 
 
 ## A monster's pack (braki2 119): the living members of its elite pack (meta "pack": champions, a

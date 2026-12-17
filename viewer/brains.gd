@@ -22,22 +22,29 @@ extends RefCounted
 ## summons < p0; 22, 23 its summons' total, and those alive within its awareness, under the caps;
 ## 37 resource fraction in [p0, p1]; 40 / 41 its power's buff not on / on the target; 64 / 65 its pack
 ## alive more / fewer than p0; 68 / 69 story / adventure mode; 74 / 75 the target's level >= / < p0;
-## 76 time since it first turned aggressive; 43 never. Ours: 30 / 31 burrowed / not, 32 / 33
-## stealthed / not, 44 / 45 enraged / not read as "is" / "is not" (none is here); a condition not
-## read fails.
+## 76 time since it first turned aggressive at least p0 (no upper bound); 43 never. On the target's
+## facts (main.gd _target_facts; braki2 123): 14 a normal monster (the hero: no), 15 not a large
+## monster, 16 / 17 on walkable ground / not, 35 within p0 degrees of its facing turned by p1 degrees,
+## 47 not a wreckable object (any target), 62 / 63 active / not (the hero: active), 73 on walkable
+## ground, not burrowed or stealthed, 78 not in a rift (none inside a rift), 79 not in a boss
+## encounter; 77 "in China" never. Ours: 61 no attacker slot reserved always passes (no slots are
+## kept); 30 / 31 burrowed / not, 32 / 33 stealthed / not, 44 / 45 enraged / not read as "is" / "is
+## not" (none is here); a condition not read fails.
 ## What its power does goes by the power's Brain Action Type (`act_of`); how an ordinary power is
 ## cast (a blow, a shot, a summoning) by its name too (`kind_of`, our reading).
 
 ## Condition and power target types: those that are the monster's enemy (here the hero, when it is
-## on its target list): 0 primary enemy, 3 closest player, 5 player to follow, 14 closest enemy in
-## combat, 16 a spot behind the enemy, 17 closest enemy, 21 highest threat, 32 primary active enemy,
-## 40 in front of the primary enemy; 2 itself; 1, 23, 33, 34 a friend (closest friend, same team,
+## on its target list): 0 primary enemy, 3 closest player (braki2 123: the hero within the monster's
+## awareness radius in its state, on its list or not), 5 player to follow, 14 closest enemy in combat,
+## 16 a spot behind the enemy, 17 closest enemy, 21 highest threat, 32 primary active enemy, 40 in
+## front of the primary enemy; 2 itself; 1, 23, 33, 34 a friend (closest friend, same team,
 ## pack member, the pack's centre); 4, 15, 41 a spot of ground; 6, 30, 31 a corpse. Type 18 is not in
 ## the described table, but the idle states use it with conditions 0, 1 and 4 as they use 0 and 17
 ## (the brains' data, our reading): an enemy too. Read as nothing, a "foe in range" switch to the
 ## attack state never passed and its "foe not in range" wander always did.
 const FOE_TARGETS := [0, 3, 5, 14, 16, 17, 18, 21, 32, 40]
 const SELF_TARGET := 2
+const CLOSEST_PLAYER := 3  # not from the target list: the nearest player within its awareness radius (main.gd)
 const FRIEND_TARGETS := [1, 23, 33, 34]
 const PACK_TARGETS := [33, 34]  # of these, from the monster's elite pack only (braki2 119)
 const GROUND_TARGETS := [4, 15, 41]
@@ -212,7 +219,7 @@ func _key(w: Dictionary, e: Dictionary, i: int) -> String:
 ## level}), "has_target", "alone_for", "aware" (its awareness radius now), "ago" (seconds since an
 ## ally died, it was warned, hit, hit someone), "summons", "summons_near", "summon_cap",
 ## "summon_alive_cap" (its .mon's), "skills" (its .mon skills' powers), "pack_alive", "adventure",
-## "aggressive_for" (-1: never). The one taken waits for `started` to begin its cool-down (an AI
+## "in_rift", "aggressive_for" (-1: never). The one taken waits for `started` to begin its cool-down (an AI
 ## action or a switch begins it at once).
 func decide(w: Dictionary, seen: Dictionary, now: float) -> Dictionary:
 	var list := entries_of(String(w["brain_slots"][int(w["brain_slot"])]))
@@ -353,9 +360,31 @@ func _holds(e: Dictionary, seen: Dictionary, w: Dictionary, now: float) -> bool:
 				ok = bool(seen.get("adventure", false)) == (kind == 69)
 			74, 75:
 				ok = there and (float(t.get("level", 0)) >= p[0]) == (kind == 74)
-			76:  # (read as condition 6 does its time: ours)
+			76:  # no upper bound; p1 is not used (braki2 123)
 				var since := float(seen.get("aggressive_for", -1.0))
-				ok = since >= 0.0 and since >= p[0] and (p[1] <= 0.0 or since <= p[1])
+				ok = since >= 0.0 and since >= p[0]
+			14:
+				ok = there and bool(t.get("normal", false))
+			15:
+				ok = there and not bool(t.get("large", false))
+			16, 17:
+				ok = there and bool(t.get("walkable", true)) == (kind == 16)
+			35:
+				ok = there and absf(angle_difference(deg_to_rad(p[1]), float(t.get("bearing", 0.0)))) <= deg_to_rad(p[0])
+			47:
+				ok = there
+			61:
+				ok = true  # no attacker slots are kept here (ours)
+			62, 63:
+				ok = there and bool(t.get("active", true)) == (kind == 62)
+			73:
+				ok = there and bool(t.get("walkable", true))
+			77:
+				ok = false
+			78:
+				ok = there and not bool(seen.get("in_rift", false))
+			79:
+				ok = there and not bool(t.get("boss_fight", false))
 			43:
 				ok = false
 			_:

@@ -1305,6 +1305,7 @@ func _show_native_world(name: String) -> void:
 	script_entries = []
 	if power_scripts != null:
 		power_scripts.call("world_changed")
+	boss_scripted = false  # (the boss bar's fallback, _watch_boss; braki2 146)
 	population_due = {}
 	var due_areas := {}  # its level areas' populations, once the hero stands in it
 	if w.has("dungeon"):  # a generated level: the level areas of its placed pieces
@@ -12320,18 +12321,44 @@ func _bar_line(piece: Node3D, rank: String) -> String:
 const ELITE_KILLED := "Sound\\UI_Elite_Killed.snd"
 
 
-## The boss bar (braki2 146): the monster whose Using_Bossbar is 1 holds the boss slot, and the only
-## thing that sets it is a script's SetBossBarTarget(actor) (hydra_more.gd): the last one set wins, not
-## a boss's rank or nearness. The slot is cleared when its monster is gone (its actor removed) or a
-## script clears it (set_boss_bar(null)).
+## The boss bar (braki2 146): the monster whose Using_Bossbar is 1 holds the boss slot, and what sets it
+## is a script's SetBossBarTarget(actor) (hydra_more.gd): the last one set wins, not a boss's rank or
+## nearness. The slot is cleared when its monster is gone (its actor removed) or a script clears it
+## (set_boss_bar(null)). Ours, as a fallback for encounters whose scripts the engine does not run: until a
+## script in this world has set the bar (boss_scripted, cleared with the world), a boss near the hero,
+## alive and in sight, holds the slot as before.
+const BOSS_NEAR := 70.0  # game units (ours, the fallback)
+var boss_clock := 0.0
+var boss_scripted := false
 func set_boss_bar(piece: Node3D) -> void:
+	boss_scripted = true
 	boss_piece = piece if piece != null and is_instance_valid(piece) else null
 
 
-## Every frame: a boss slot whose monster is gone is emptied.
-func _watch_boss(_delta: float) -> void:
+## Every frame: a boss slot whose monster is gone is emptied; without a script's bar, the near boss.
+func _watch_boss(delta: float) -> void:
 	if boss_piece != null and not is_instance_valid(boss_piece):
 		boss_piece = null
+	if boss_scripted:
+		return
+	boss_clock -= delta
+	if boss_clock > 0.0 or walker == null or hud == null or menus.call("is_loading"):
+		return
+	boss_clock = 0.25
+	var near := walker.position
+	for piece: Node3D in world_actors:
+		if not is_instance_valid(piece):
+			continue
+		var at := piece.position  # the distance first: the cheapest test
+		if Vector2(at.x - near.x, at.y - near.y).length_squared() > BOSS_NEAR * BOSS_NEAR:
+			continue
+		if not piece.visible or piece.get_meta("dead", false) or not piece.get_meta("creature", false):
+			continue
+		if not _foe(piece) or _rank(piece) != ElitesLib.BOSS:
+			continue
+		boss_piece = piece  # the boss slot (_target_bar)
+		return
+	boss_piece = null
 
 
 ## A monster of a pack made an elite: its rank, name and affixes; its life (its monster file's for the

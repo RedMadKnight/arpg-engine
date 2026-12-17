@@ -5156,44 +5156,48 @@ func knock_back(piece: Node3D, magnitude: float, height := KNOCKBACK_HEIGHT, gra
 ## Buff Attributes gives the hero those attributes (the ones the engine uses: LootLib.stat_name), kept
 ## per power and buff index 0, the hero the caster, the buff level the skill level the formulas see (1).
 ## Braki2 114: a power whose SpellFunc tags name the generic attribute buff spell effect (0xE2100) gives
-## them as the game's effect does: stack rule Never, no end, kept through death; another power's use
-## (the engine's older path; ours: the game applies the tags only through that effect, shrines and
-## monster brains) gives them for its Buff Duration Min + Delta under the default rule, Never stack too.
-## The amounts count only while the hands pass the weapon checks (Generic Buff Weapon Class Requirement
-## for the main hand, ... Offhand for the off hand: the item labels, loot.gd has_label); else they are 0.
+## them as the game's effect does: stack rule Never, no end, kept through death. Braki2 219: a power
+## that does not name that effect gives nothing from its Generic Buff tags (the game reads them only in
+## that effect, shrine buffs and monster brains; such a power's buff, if any, comes from its script).
+## The weapon checks (Generic Buff Weapon Class Requirement for the main hand, ... Offhand for the off
+## hand: the item labels, loot.gd has_label) are made once, when the buff is made: a hand failing
+## stores the amounts as 0 in that buff, and swapping weapons later changes nothing until it is made
+## again. An amount of a whole-number stat is truncated (ours: the engine's whole-number stats stand
+## for the game's integer attributes).
 ## The foes' controls (_control) keep the longest end, as BUFF_STACK_LONGEST. ---
-var skill_buffs := {}  # "power|buff index" -> [{"source", "level", "until", "stats", "persist", "weapon", "offhand"}]
+var skill_buffs := {}  # "power|buff index" -> [{"source", "level", "until", "stats", "persist"}]
 const SKILL_BUFF_RULE := SkillsLib.BUFF_STACK_NEVER
 const SKILL_BUFF_SOURCE := 0  # the hero as the caster
 
 
 func _skill_buff(g: Object, power: String) -> void:
 	var buff := SkillsLib.generic_buff(g, power)
-	if buff.is_empty():
-		return
+	if buff.is_empty() or not bool(buff.get("spell", false)):
+		return  # without the generic attribute buff spell effect the tags give nothing (braki2 219)
+	var checks := {"weapon": int(buff.get("weapon", -1)), "offhand": int(buff.get("offhand", -1))}
+	var armed := _buff_weapons_pass(checks)  # evaluated once, now (braki2 219)
 	var gives := {}
 	for a: Dictionary in buff["attributes"]:
 		var stat := LootLib.stat_name({"attribute": int(a["attribute"]), "param": int(a["param"])})
-		if not stat.is_empty():
-			gives[stat] = LootLib.add_stat(gives, stat, float(a["amount"]))
+		if stat.is_empty():
+			continue
+		var amount := float(a["amount"]) if armed else 0.0
+		if not (stat in LootLib.SHARE_STATS or stat in LootLib.COMBINED_STATS):
+			amount = float(int(amount))  # an integer attribute: truncated
+		gives[stat] = LootLib.add_stat(gives, stat, amount)
 	if gives.is_empty():
 		return
 	var key := "%s|0" % power
 	var instances: Array = skill_buffs.get(key, [])
-	var spell := bool(buff.get("spell", false))
-	var seconds := float(buff["seconds"])
-	var made := {"source": SKILL_BUFF_SOURCE, "level": 1, "until": INF if spell else _now() + seconds, "stats": gives,
-			"persist": spell, "weapon": int(buff.get("weapon", -1)), "offhand": int(buff.get("offhand", -1))}
+	var made := {"source": SKILL_BUFF_SOURCE, "level": 1, "until": INF, "stats": gives, "persist": true}
 	if not SkillsLib.stack_buff(instances, made, SKILL_BUFF_RULE, int(buff["max_stack"])):
 		return
 	skill_buffs[key] = instances
 	_hero_progress(g, false)
-	if not spell:
-		get_tree().create_timer(seconds + 0.05).timeout.connect(_skill_buffs_ended)
 
 
 ## Whether a skill buff's weapon checks pass (braki2 114): each hand's item carries the label its
-## check names (none named: passes).
+## check names (none named: passes). Asked once, when the buff is made (braki2 219).
 func _buff_weapons_pass(b: Dictionary) -> bool:
 	if loot == null:
 		return true
@@ -5215,9 +5219,7 @@ func skill_buff_stats() -> Dictionary:
 			continue
 		skill_buffs[key] = left
 		for b: Dictionary in left:
-			if not _buff_weapons_pass(b):
-				continue  # a hand fails its weapon check: the amounts are 0 (braki2 114)
-			var gives: Dictionary = b["stats"]
+			var gives: Dictionary = b["stats"]  # (a failed weapon check made them 0: _skill_buff)
 			for k: String in gives:
 				out[k] = _add_stat(out, k, float(gives[k]))  # skills_damage kept as a share
 	return out

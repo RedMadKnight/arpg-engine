@@ -17450,10 +17450,13 @@ static func _move_speed(player: AnimationPlayer, fallback: float) -> float:
 ## Movement_Scalar_Total (an elite's Fast, chill, a gem's slow) is applied where it moves (_advance).
 ## A move's rate goes by the animation it plays (MOVE_GAITS): its walk (Walk, Town Walk) the walking
 ## rate; Run, Town Run and every Circle the running rate; Sprint the sprinting rate; Strafe the
-## strafing rate; any other (Backpedal) the walking rate. A monster whose file gives no rate moves at
-## its walk animation's own speed (the older rule, _move_speed; any other move CHASE times it: ours).
+## strafing rate; any other (Backpedal) the walking rate. A move whose rate is not above 1e-6 (braki2
+## 227) goes at the own speed of the actor's animation for that move (its root motion × its scale;
+## not read: the Walk power's animation speed for the actor), MOVE_NO_RATE_SPEED when the actor has no
+## animation for it (or one that stands still: ours).
 const GAIT_RATES := {&"walk": [37, 54], &"run": [38, 55], &"sprint": [39, 43], &"strafe": [40, 129]}
 const RATE_TICKS_A_SECOND := 60.0
+const MOVE_NO_RATE_SPEED := 0.3 * RATE_TICKS_A_SECOND  # 0.3 units a tick (braki2 227)
 ## Each move but the walk (the actor's MOVING_TAGS animation): its animations, the first the actor has
 ## (anim tags, d3sno's names), and the rate it moves at. One the actor lacks is shown with its walk.
 ## Run: Town Run first in its idle or setup state (_play_move).
@@ -17490,9 +17493,13 @@ func _monster_rate(piece: Node3D, rate: StringName) -> float:
 func _foe_speed(w: Dictionary, piece: Node3D, player: AnimationPlayer, move: StringName) -> float:
 	var rate: StringName = (MOVE_GAITS[move] as Array)[1] if MOVE_GAITS.has(move) else &"walk"
 	var speed := _monster_rate(piece, rate)
-	if speed > 0.0:
+	if speed > 0.000001:
 		return speed
-	return _move_speed(player, WANDER_SPEED) * float(w["scale"]) * (1.0 if rate == &"walk" else CHASE)
+	if player != null and _has_move(piece, player, move):
+		var own := float(player.get_animation(move).get_meta("speed", 0.0))
+		if own > 0.0:
+			return own * float(w["scale"])
+	return MOVE_NO_RATE_SPEED
 
 
 ## Plays a monster's `move` (&"walk" or a MOVE_GAITS key; a run as its Town Run in its idle or setup

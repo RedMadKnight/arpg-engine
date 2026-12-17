@@ -563,6 +563,7 @@ func _process(_delta: float) -> void:
 	_step_wanderers(_delta)
 	_step_hero_pets(_delta)
 	_step_guards(_delta)
+	_prepare_fights()
 	_step_bar(_delta)
 
 
@@ -9833,24 +9834,12 @@ func _hit_flash(piece: Node3D, flash: Array) -> void:
 	var total := maxf(add_time, mul_time)
 	if total <= 0.0:
 		return
-	# the pair made once per creature and kept (a new pair at every blow cost about 12 ms each)
-	var pair: Array = piece.get_meta("flash_mats") if piece.has_meta("flash_mats") else []
-	if pair.is_empty():
-		var made_add := StandardMaterial3D.new()
-		made_add.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		made_add.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-		var made_mul := StandardMaterial3D.new()
-		made_mul.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		made_mul.blend_mode = BaseMaterial3D.BLEND_MODE_MUL
-		made_add.next_pass = made_mul
-		pair = [made_add, made_mul]
-		piece.set_meta("flash_mats", pair)
-	var add_mat: StandardMaterial3D = pair[0]
-	var mul_mat: StandardMaterial3D = pair[1]
-	add_mat.albedo_color = Color(0, 0, 0)
-	mul_mat.albedo_color = Color(1, 1, 1)
+	# one pair of materials shared by every creature, its colours each mesh's own (instance uniforms): a
+	# new pair at every blow cost about 12 ms, the GPU's pipeline for it made again
+	var add_mat := _flash_material()
+	var meshes: Array = piece.find_children("*", "MeshInstance3D", true, false)
 	var before := {}
-	for mi: Node in piece.find_children("*", "MeshInstance3D", true, false):
+	for mi: Node in meshes:
 		var was := (mi as MeshInstance3D).material_overlay
 		before[mi] = was if was != add_mat else piece.get_meta("flash_before", {}).get(mi)
 		(mi as MeshInstance3D).material_overlay = add_mat
@@ -9858,8 +9847,12 @@ func _hit_flash(piece: Node3D, flash: Array) -> void:
 	var shade := func(t: float) -> void:
 		var sa := smoothstep(0.0, 1.0, clampf((add_time - t) / add_time, 0.0, 1.0)) if add_time > 0.0 else 0.0
 		var sm := smoothstep(0.0, 1.0, clampf((mul_time - t) / mul_time, 0.0, 1.0)) if mul_time > 0.0 else 0.0
-		add_mat.albedo_color = Color(add.r * sa, add.g * sa, add.b * sa)
-		mul_mat.albedo_color = Color(mul.r * sm + 1.0 - sm, mul.g * sm + 1.0 - sm, mul.b * sm + 1.0 - sm)
+		var a := Color(add.r * sa, add.g * sa, add.b * sa)
+		var m := Color(mul.r * sm + 1.0 - sm, mul.g * sm + 1.0 - sm, mul.b * sm + 1.0 - sm)
+		for mi: Variant in meshes:
+			if is_instance_valid(mi):
+				(mi as MeshInstance3D).set_instance_shader_parameter("flash_add", a)
+				(mi as MeshInstance3D).set_instance_shader_parameter("flash_mul", m)
 	shade.call(0.0)
 	var old: Variant = piece.get_meta("flash_tween") if piece.has_meta("flash_tween") else null
 	if old is Tween and (old as Tween).is_valid():
@@ -9871,6 +9864,25 @@ func _hit_flash(piece: Node3D, flash: Array) -> void:
 		for mi: Variant in before:
 			if is_instance_valid(mi) and (mi as MeshInstance3D).material_overlay == add_mat:
 				(mi as MeshInstance3D).material_overlay = before[mi])
+
+
+var flash_material: ShaderMaterial = null
+func _flash_material() -> ShaderMaterial:
+	if flash_material == null:
+		var add_shader := Shader.new()
+		add_shader.code = "shader_type spatial;\nrender_mode unshaded, blend_add, depth_draw_never, cull_back;\n" \
+				+ "instance uniform vec4 flash_add : source_color = vec4(0.0, 0.0, 0.0, 1.0);\n" \
+				+ "void fragment() { ALBEDO = flash_add.rgb; }\n"
+		var mul_shader := Shader.new()
+		mul_shader.code = "shader_type spatial;\nrender_mode unshaded, blend_mul, depth_draw_never, cull_back;\n" \
+				+ "instance uniform vec4 flash_mul : source_color = vec4(1.0, 1.0, 1.0, 1.0);\n" \
+				+ "void fragment() { ALBEDO = flash_mul.rgb; }\n"
+		flash_material = ShaderMaterial.new()
+		flash_material.shader = add_shader
+		var mul_mat := ShaderMaterial.new()
+		mul_mat.shader = mul_shader
+		flash_material.next_pass = mul_mat
+	return flash_material
 
 
 ## Plays a creature's Get Hit once (it stops walking and turns to the hero). False when it has none.
@@ -12009,6 +12021,7 @@ func _join_openers(wait: bool) -> void:
 
 
 func _stop_ahead() -> void:
+	_stop_fights()
 	ahead_lock.lock()
 	ahead_stop = true
 	ahead_lock.unlock()
@@ -12095,6 +12108,106 @@ func _ahead_work(i: int) -> void:
 			ahead_lock.unlock()
 
 
+## --- A fight's animations prepared ahead (in play) ---
+## The world's reading ahead ends when it is built (_stop_ahead), and the monsters a world spawns later
+## (its groups', the scripts') were never in it: a monster's attack, get hit and deaths were read at their
+## first use in a fight, 8 to 25 ms each, holding the frame up. Every FIGHT_LOOK_MS the monsters within
+## FIGHT_REACH of the hero not looked at yet have those animations parsed on a thread of their own (the
+## last helper's game: the helpers are idle once the world is built), into `ahead` as _bound_animation
+## takes them.
+const FIGHT_LOOK_MS := 500
+const FIGHT_REACH := 150.0
+var fight_queue: Array = []   # [ani, app]
+var fight_thread: Thread = null
+var fight_seen := {}          # actor -> true
+var fight_look_at := 0
+var fight_stop := false
+
+
+func _prepare_fights() -> void:
+	if fight_thread != null and not fight_thread.is_alive():
+		fight_thread.wait_to_finish()
+		fight_thread = null
+	var now := Time.get_ticks_msec()
+	if now < fight_look_at or walker == null or not is_instance_valid(walker) or not ahead_threads.is_empty() \
+			or helpers.size() < AHEAD_THREADS:
+		return
+	fight_look_at = now + FIGHT_LOOK_MS
+	ahead_lock.lock()
+	var open := String(helper_state[AHEAD_THREADS - 1]) == "open" if helper_state.size() >= AHEAD_THREADS else false
+	ahead_lock.unlock()
+	var g := _native_game()
+	if not open or g == null:
+		return
+	var jobs: Array = []
+	var reach2 := FIGHT_REACH * FIGHT_REACH
+	for w: Dictionary in wanderers:
+		var piece: Node3D = w["piece"]
+		if not is_instance_valid(piece) or not piece.has_meta("actor"):
+			continue
+		var actor := String(piece.get_meta("actor"))
+		if fight_seen.has(actor) or piece.position.distance_squared_to(walker.position) > reach2:
+			continue
+		fight_seen[actor] = true
+		var info: Dictionary = g.call("actor_info", actor)
+		var app := String(piece.get_meta("app", info.get("appearance", "")))
+		if app.is_empty():
+			continue
+		for tag: int in [TAG_ATTACK, TAG_GET_HIT, TAG_DEATH_SPECIAL] + DEATH_PLAIN + DEATH_BY_KIND.values():
+			var ani := _tagged_animation(info, [tag])
+			if ani.is_empty() or world_bound.has(app + "|" + ani):
+				continue
+			var key := "ani:%s|%s" % [ani, app]
+			ahead_lock.lock()
+			var free := not ahead.has(key)
+			if free:
+				ahead[key] = AHEAD_BUSY
+			ahead_lock.unlock()
+			if free:
+				jobs.append([ani, app])
+	if jobs.is_empty():
+		return
+	ahead_lock.lock()
+	fight_queue.append_array(jobs)
+	ahead_lock.unlock()
+	if fight_thread == null:
+		fight_thread = Thread.new()
+		fight_thread.start(_fight_work)
+
+
+func _fight_work() -> void:
+	var h: Object = helpers[AHEAD_THREADS - 1]
+	while true:
+		ahead_lock.lock()
+		if fight_stop or fight_queue.is_empty():
+			ahead_lock.unlock()
+			return
+		var job: Array = fight_queue.pop_front()
+		ahead_lock.unlock()
+		var made: Variant = [ModelLoader.parse_glb_buffer(h.call("animation_glb", job[0], job[1])), h.call("animation_info", job[0])]
+		ahead_lock.lock()
+		ahead["ani:%s|%s" % [job[0], job[1]]] = made
+		ahead_lock.unlock()
+
+
+## The fight's preparing stopped (a world built again): its thread done, its jobs dropped (their busy
+## marks with them), its monsters looked at again in the next world.
+func _stop_fights() -> void:
+	ahead_lock.lock()
+	fight_stop = true
+	ahead_lock.unlock()
+	if fight_thread != null:
+		fight_thread.wait_to_finish()
+		fight_thread = null
+	ahead_lock.lock()
+	for job: Array in fight_queue:
+		ahead.erase("ani:%s|%s" % [job[0], job[1]])
+	fight_queue = []
+	fight_stop = false
+	ahead_lock.unlock()
+	fight_seen = {}
+
+
 ## A helper's reading of an appearance: its info and textures published at once, the bytes of its
 ## mesh returned (published by the caller, built into a scene on the main thread).
 func _ahead_appearance(h: Object, app: String, _i: int) -> Array:
@@ -12172,8 +12285,18 @@ func _ahead_take(key: String) -> Variant:
 			return null
 		if not (v is String and v == AHEAD_BUSY):
 			return v
+		if key.begins_with("ani:"):  # a fight's job not started yet: taken back, read here (no wait)
+			ahead_lock.lock()
+			for i in fight_queue.size():
+				if "ani:%s|%s" % [fight_queue[i][0], fight_queue[i][1]] == key:
+					fight_queue.remove_at(i)
+					ahead.erase(key)
+					ahead_lock.unlock()
+					return null
+			ahead_lock.unlock()
 		OS.delay_msec(2)
-		_loading_tick(float(menus.get("loading_done")))
+		if menus != null and bool(menus.call("is_loading")):
+			_loading_tick(float(menus.get("loading_done")))
 	return null
 
 

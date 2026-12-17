@@ -1818,8 +1818,9 @@ static func _glow_blend(shader: String, whole: bool) -> String:
 ## is an effect's (_effect_shader); else every part. A part already drawn by a shader of ours (the layered
 ## one: its own blend and scroll) keeps it; a distortion part (a heat haze, actor_distortion*) is hidden,
 ## as ParticleSystem does not draw distortion (ours: drawn plain it was an opaque shell).
-func _glow_materials(piece: Node3D, only_fx := false) -> void:
+func _glow_materials(piece: Node3D, only_fx := false) -> int:
 	var g := _native_game()
+	var done := 0
 	for mi: MeshInstance3D in piece.find_children("*", "MeshInstance3D", true, false):
 		if mi.mesh == null:
 			continue
@@ -1862,12 +1863,14 @@ func _glow_materials(piece: Node3D, only_fx := false) -> void:
 			glow.set_meta("glow", true)  # ActorParticles fades it (actor_particles.gd)
 			glow.set_shader_parameter("albedo_tex", (m as StandardMaterial3D).albedo_texture if m is StandardMaterial3D else null)
 			glow.set_shader_parameter("diffuse_uv", diffuse_uv)
+			done += 1
 			if wipe != null:
 				glow.set_shader_parameter("use_wipe", true)
 				glow.set_shader_parameter("wipe_tex", wipe)
 				glow.set_shader_parameter("wipe_from_alpha", wipe.get_image() != null and wipe.get_image().detect_alpha() != Image.ALPHA_NONE)
 				glow.set_shader_parameter("wipe_uv", wipe_uv)
 			mi.set_surface_override_material(s, glow)
+	return done
 
 
 ## An effect actor put down once (`once` in effect_at: an impact's, an explosion's, a group's) plays its
@@ -1961,7 +1964,8 @@ func effect_at(file: String, at: Vector3, yaw := 0.0, scale := 1.0, quiet := fal
 			root.add_child(piece)
 			# a shape of light or a projectile: all of it the FX material; any other effect actor (an
 			# impact's, an explosion's, a group's): its parts of an effect's shader map
-			_glow_materials(piece, int(info.get("type", 0)) not in [EFFECT_GEO_ACTOR, EFFECT_MISSILE_ACTOR])
+			var glowing := _glow_materials(piece, int(info.get("type", 0)) not in [EFFECT_GEO_ACTOR, EFFECT_MISSILE_ACTOR])
+			effect_actor_counts[0 if glowing > 0 else 1] += 1
 			var ani := _tagged_animation(info, STANDING_TAGS)
 			if ani.is_empty() and not (info.get("animations", []) as Array).is_empty():
 				ani = String(info["animations"][0]["name"])
@@ -2007,6 +2011,33 @@ var actor_particle_depth := 0
 
 
 var particle_failures := {}  # particle file -> [times, reason, kind, blend, texture not read] (fx_report)
+var effect_actor_counts := [0, 0]  # effect actors drawn (effect_at): with glow parts, with none
+
+
+## What the effects drew, for a probe: the game's particle systems and our stand-ins of the world shown
+## (particle_counts), the files ParticleSystem.build could not draw since the start (their reasons
+## summed and the 20 most often asked, with kind, blend and the texture not read), and the effect actors
+## drawn with glow materials and without.
+func fx_report() -> Dictionary:
+	var reasons := {}
+	var files: Array = []
+	var failed := 0
+	for file: String in particle_failures:
+		var f: Array = particle_failures[file]
+		failed += int(f[0])
+		reasons[f[1]] = int(reasons.get(f[1], 0)) + int(f[0])
+		files.append({"file": file, "times": int(f[0]), "reason": f[1], "kind": f[2], "blend": f[3], "texture": f[4]})
+	files.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return int(a["times"]) > int(b["times"]))
+	return {
+		"systems": int(particle_counts[0]),
+		"stand_ins": int(particle_counts[1]),
+		"failed": failed,
+		"failed_files": particle_failures.size(),
+		"failed_reasons": reasons,
+		"failed_top": files.slice(0, 20),
+		"effect_actors_glow": int(effect_actor_counts[0]),
+		"effect_actors_plain": int(effect_actor_counts[1]),
+	}
 
 
 func _particle_node(g: Object, file: String, scale: float, stand_in := false) -> Node3D:

@@ -39,6 +39,7 @@ extends RefCounted
 const FOE_TARGETS := [0, 3, 5, 14, 16, 17, 18, 21, 32, 40]
 const SELF_TARGET := 2
 const FRIEND_TARGETS := [1, 23, 33, 34]
+const PACK_TARGETS := [33, 34]  # of these, from the monster's elite pack only (braki2 119)
 const GROUND_TARGETS := [4, 15, 41]
 const CORPSE_TARGETS := [6, 30, 31]
 const SLOTS := 8

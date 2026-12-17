@@ -11110,7 +11110,7 @@ func _populate() -> void:
 		var piece := spawn_monster(actor, walk_map.centre_of(walk_map.nearest_walkable(at + off, 8)), false)
 		if piece != null:
 			placed[0] += 1
-			piece.set_meta("spawn_group", pack_count)  # the group it was spawned with (warnings, flee)
+			piece.set_meta("spawn_group", pack_count)  # the group it was spawned with (a rare's minions' leader)
 			piece.set_meta("team", int(group_team[0]))  # the spawn group's team
 		return piece
 	# a spawn item of a pack at `at`; true when the group's walk stops there (after a champion item)
@@ -16416,8 +16416,9 @@ func _brain_facts(piece: Node3D) -> Dictionary:
 
 ## A brain condition's or power's target of type `type` (brains.gd's target types): {} when there is
 ## none, else {there, distance (3D), radius, life (a fraction), level, rooted}. Its enemy is the hero
-## while the hero is on its target list (w "hunting"); a friend the nearest of its pack (_pack_of;
-## the pack's centre read as that too, ours); a corpse the nearest fallen creature not yet sunk; a
+## while the hero is on its target list (w "hunting"); a pack member the nearest of its pack (_pack_of;
+## the pack's centre read as that too, ours; none without a pack), another friend the nearest foe near
+## it (_friends_near); a corpse the nearest fallen creature not yet sunk; a
 ## spot of ground is always there, where it stands (ours). The other types find nothing here.
 func _brain_target(type: int, w: Dictionary, piece: Node3D) -> Dictionary:
 	if type in BrainsLib.FOE_TARGETS:
@@ -16435,7 +16436,7 @@ func _brain_target(type: int, w: Dictionary, piece: Node3D) -> Dictionary:
 	var best: Node3D = null
 	var near := INF
 	if type in BrainsLib.FRIEND_TARGETS:
-		for o: Node3D in _pack_of(piece):
+		for o: Node3D in (_pack_of(piece) if type in BrainsLib.PACK_TARGETS else _friends_near(piece)):
 			var d := o.position.distance_to(piece.position)
 			if d < near:
 				near = d
@@ -16455,17 +16456,35 @@ func _brain_target(type: int, w: Dictionary, piece: Node3D) -> Dictionary:
 			"life": 0.0 if dead else float(best.get_meta("life", top)) / top, "level": monster_level(), "rooted": false}
 
 
-## A monster's pack: the living foes of its elite pack (meta "pack"), else those within PACK_CALL
-## (ours), itself left out.
+## A monster's pack (braki2 119): the living members of its elite pack (meta "pack": champions, a
+## rare and its minions, set when made elite), itself left out; a normal monster, a unique or a boss
+## has none (its pack count is 1, its pack cooldown blocks nobody, it finds no pack member).
 func _pack_of(piece: Node3D) -> Array:
 	var out: Array = []
-	var pack: Variant = piece.get_meta("pack") if piece.has_meta("pack") else null
+	if not piece.has_meta("pack"):
+		return out
 	for w: Dictionary in wanderers:
 		var o: Node3D = w["piece"]
 		if o == piece or not is_instance_valid(o) or o.get_meta("dead", false) or not _foe(o):
 			continue
-		if (pack != null and o.has_meta("pack") and o.get_meta("pack") == pack) \
-				or (pack == null and o.position.distance_to(piece.position) <= PACK_CALL):
+		if _same_pack(piece, o):
+			out.append(o)
+	return out
+
+
+## Whether two monsters are of one elite pack (meta "pack").
+static func _same_pack(a: Node3D, b: Node3D) -> bool:
+	return a.has_meta("pack") and b.has_meta("pack") and a.get_meta("pack") == b.get_meta("pack")
+
+
+## A monster's friends for the friend target types 1 (closest friend) and 23 (closest same team),
+## which need no pack: the living foes within PACK_CALL (ours), itself left out.
+func _friends_near(piece: Node3D) -> Array:
+	var out: Array = []
+	for w: Dictionary in wanderers:
+		var o: Node3D = w["piece"]
+		if o != piece and is_instance_valid(o) and not o.get_meta("dead", false) and _foe(o) \
+				and o.position.distance_to(piece.position) <= PACK_CALL:
 			out.append(o)
 	return out
 
@@ -16915,12 +16934,12 @@ func _in_sight(piece: Node3D) -> bool:
 	return float(walk_map.missile_reach(from, to)) >= whole - walk_map.square
 
 
-## A brain's friend target without a pack: the foes within PACK_CALL (ours, _pack_of).
+## A brain's closest friend (target types 1, 23): the foes within PACK_CALL (ours, _friends_near).
 const PACK_CALL := 30.0
 
 
 ## A monster hit warns others, at most once per WARN_EVERY ticks per victim (_send_warnings: those
-## within its .mon warn-others radius, +0x30, and its whole spawn group).
+## within its .mon warn-others radius, +0x30, and its whole elite pack).
 const WARN_EVERY := 60.0        # ticks
 const WARN_DELAY_MIN := 30.0    # ticks before a warning arrives
 const WARN_DELAY_DELTA := 30.0  # and its random extra
@@ -16935,19 +16954,18 @@ func _warn_others(piece: Node3D) -> void:
 
 
 ## Warnings from `piece`: every living foe on its side within `radius` of it (measured from it, no
-## line of sight; none when negative) and every member of the group it was spawned with (meta
-## "spawn_group", wherever they are) gets the hero put on its target list WARN_DELAY_MIN +
+## line of sight; none when negative) and every member of its elite pack (_same_pack, wherever they
+## are; a normal monster's spawn group is no pack: braki2 119) gets the hero put on its target list WARN_DELAY_MIN +
 ## random(0..WARN_DELAY_DELTA) ticks later (w "warn_due", _hunts), its "last warned" time set then.
 ## Not those whose AI a script turned off, nor friends; a warned one's brain decides what it does.
 func _send_warnings(piece: Node3D, radius: float) -> void:
 	var now := _now()
-	var group: Variant = piece.get_meta("spawn_group") if piece.has_meta("spawn_group") else null
 	for other: Dictionary in wanderers:
 		var o: Node3D = other["piece"]
 		if o == piece or not is_instance_valid(o) or o.get_meta("dead", false) or o.get_meta("ai_off", false) \
 				or _held_for_talk(o) or not _foe(o) or not _pieces_friendly(piece, o):
 			continue
-		var kin: bool = group != null and o.has_meta("spawn_group") and o.get_meta("spawn_group") == group
+		var kin := _same_pack(piece, o)
 		if not kin and (radius < 0.0 or o.position.distance_to(piece.position) > radius):
 			continue
 		var due := now + (WARN_DELAY_MIN + randf() * WARN_DELAY_DELTA) / 60.0
@@ -16955,7 +16973,7 @@ func _send_warnings(piece: Node3D, radius: float) -> void:
 
 
 ## A monster died: every living foe on its side within its warn-others radius, and the rest of its
-## spawn group, gets its "last ally death" time (its brain's condition 7) and tries to flee: unless
+## elite pack (_same_pack; braki2 119), gets its "last ally death" time (its brain's condition 7) and tries to flee: unless
 ## Fear_Immune (.mon modifier 97) or its flee cool-down still runs, a roll of [0, 1] at most its flee
 ## chance (.mon +0x3B4) sends a brain with a fleeing state (slot 3) into it, and its next flee waits
 ## the flee cool-down (+0x3B8) + random(0..+0x3BC) seconds. One without a fleeing state stays as it is.
@@ -16967,13 +16985,12 @@ func _ally_died(piece: Node3D) -> void:
 		return
 	var now := _now()
 	var radius := float(dead_spec[9])
-	var group: Variant = piece.get_meta("spawn_group") if piece.has_meta("spawn_group") else null
 	for w: Dictionary in wanderers:
 		var o: Node3D = w["piece"]
 		if o == piece or not is_instance_valid(o) or o.get_meta("dead", false) or not _foe(o) \
 				or not _pieces_friendly(piece, o):
 			continue
-		var kin: bool = group != null and o.has_meta("spawn_group") and o.get_meta("spawn_group") == group
+		var kin := _same_pack(piece, o)
 		if not kin and o.position.distance_to(piece.position) > radius:
 			continue
 		w["ally_died_at"] = now

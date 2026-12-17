@@ -1026,6 +1026,11 @@ func _after(vm: Lua, th: Lua.LuaThread) -> void:
 				"wait": s.reason})
 
 
+## The spawners are looked at SPAWN_LOOK_MS apart, not every frame (ours).
+const SPAWN_LOOK_MS := 100
+var spawn_look_at := 0
+
+
 func _process(_delta: float) -> void:
 	if main == null or g == null:
 		return
@@ -1137,7 +1142,9 @@ func _process(_delta: float) -> void:
 			_note("entered " + String(tg[1]))
 			trigger_goals.erase(tg)
 			quests.happened("trigger", String(tg[1]))
-	_spawn_ready()
+	if now >= spawn_look_at:  # (every frame it took ~3 ms in a town; its waits are seconds)
+		spawn_look_at = now + SPAWN_LOOK_MS
+		_spawn_ready()
 
 
 ## Whether a living actor of `actor` stands within ESCORT_REACH of `at` (an Enter Trigger's escort).

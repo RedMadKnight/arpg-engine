@@ -92,10 +92,23 @@ static func _delay(low: float, spread: float) -> float:
 	return maxf(0.0, ticks / 60.0)
 
 
-func _process(_delta: float) -> void:
+## The players that run (main.gd turns the far ones off four times a second): looked over again as often,
+## or at once when one comes or goes. A town has ~1600 players and only tens run.
+const AWAKE_EVERY := 0.25
+var awake: Array = []
+var awake_left := 0.0
+var awake_of := -1
+
+
+func _process(delta: float) -> void:
 	if g == null or audio == null:
 		return
-	for p: AnimationPlayer in players:
+	awake_left -= delta
+	if awake_left <= 0.0 or players.size() != awake_of:
+		awake_left = AWAKE_EVERY
+		awake_of = players.size()
+		awake = players.filter(func(p: Variant) -> bool: return is_instance_valid(p) and (p as AnimationPlayer).active)
+	for p: AnimationPlayer in awake:
 		if not is_instance_valid(p) or not p.active or not p.is_playing():
 			continue
 		var name := p.current_animation

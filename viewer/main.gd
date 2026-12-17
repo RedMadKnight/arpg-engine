@@ -19178,16 +19178,27 @@ func _step_guards(delta: float) -> void:
 	if guards.is_empty():
 		return
 	var now := _now()
+	var foes: Array = []  # the living foes, sorted out once a look (not once per guard: a town has ~1800 actors)
+	var looked := false
+	# the world runs within LIVE_REACH of the camera's target (_update_live): guards farther off wait,
+	# and only foes a near guard could reach are looked at
+	var centre := walker.get_parent().to_local(camera.target) if walker.get_parent() is Node3D else walker.position
+	var guard_reach2 := LIVE_REACH * LIVE_REACH
+	var foe_reach2 := (LIVE_REACH + GUARD_REACH) * (LIVE_REACH + GUARD_REACH)
 	for entry: Array in guards:
 		var guard: Node3D = entry[0]
 		if not is_instance_valid(guard) or not guard.visible or now < float(guard.get_meta("next_shot", 0.0)) \
-				or guard.get_meta("acting", false):
+				or guard.get_meta("acting", false) or guard.position.distance_squared_to(centre) > guard_reach2:
 			continue
+		if not looked:
+			looked = true
+			for foe: Node3D in world_actors:  # walking or not (a guard aims only when ready to shoot)
+				if foe.visible and foe.position.distance_squared_to(centre) <= foe_reach2 \
+						and foe.get_meta("creature", false) and _foe(foe):
+					foes.append(foe)
 		var best: Node3D = null
 		var near := GUARD_REACH
-		for foe: Node3D in world_actors:  # walking or not (a guard aims only when ready to shoot)
-			if not foe.get_meta("creature", false) or not _foe(foe) or not foe.visible:
-				continue
+		for foe: Node3D in foes:
 			var d := foe.position - guard.position
 			if absf(d.z) > 12.0:
 				continue

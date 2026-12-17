@@ -408,7 +408,16 @@ var near_at := -1.0        # the last share of the lengthening applied
 var follow := Callable()
 
 
+## A system that waits (too far, unseen, or the world held) looks again only IDLE_FRAMES later: a town
+## holds ~1000 systems near the hero and only tens of them run (ours).
+const IDLE_FRAMES := 8
+var idle := 0
+
+
 func _process(delta: float) -> void:
+	if idle > 0 and not follow.is_valid():
+		idle -= 1
+		return
 	if follow.is_valid():
 		var at: Variant = follow.call()
 		if at is Transform3D:
@@ -447,6 +456,7 @@ func _process(delta: float) -> void:
 		queue_free()  # its outro played (or unseen: nothing to fade)
 		return
 	if not live or not is_visible_in_tree() or global_position.distance_to(centre) > reach:
+		idle = IDLE_FRAMES
 		return  # waits as it is (global space, as the camera's target)
 	sim.call("step", minf(delta, 0.1))
 	multimesh.buffer = sim.call("buffer")

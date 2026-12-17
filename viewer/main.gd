@@ -4263,10 +4263,22 @@ static func _contact_moments(player: AnimationPlayer) -> Array:
 
 ## A skill's controls (SkillsLib.controls, kept per power) on the creatures it struck: a stun (and a
 ## freeze, a blinding) stands them, a slow slows them as a chill does, an immobilizing keeps them in
-## place, a fear sends them away, a knockback pushes them KNOCKBACK units from the hero.
+## place, a fear sends them away, a knockback pushes them from the hero (knock_back). A power whose
+## Causes Knockback tag (0x50FB1) is set knocks back by its tags (braki2 105): Knockback Magnitude
+## (0x50FB0, default 15), Height Min (0x50FB8, default 5) plus up to Height Delta (0x50FB9), Gravity
+## Min (0x50FBC, default -0.05) plus up to Gravity Delta (0x50FBD); its description's knockback is then
+## not counted again. A description's knockback alone (ours) uses the defaults.
 var skill_controls := {}
-const KNOCKBACK := 8.0      # game units (ours: the hero's powers give no Knockback Magnitude)
-const KNOCKBACK_TIME := 0.25
+const TAG_CAUSES_KNOCKBACK := 0x50FB1
+const TAG_KNOCKBACK_MAGNITUDE := 0x50FB0
+const TAG_KNOCKBACK_HEIGHT := 0x50FB8
+const TAG_KNOCKBACK_HEIGHT_DELTA := 0x50FB9
+const TAG_KNOCKBACK_GRAVITY := 0x50FBC
+const TAG_KNOCKBACK_GRAVITY_DELTA := 0x50FBD
+const KNOCKBACK := 15.0           # TAG_VALUE_DEFAULT_KNOCKBACK_MAGNITUDE
+const KNOCKBACK_HEIGHT := 5.0     # TAG_VALUE_DEFAULT_KNOCKBACK_HEIGHT
+const KNOCKBACK_GRAVITY := -0.05  # TAG_VALUE_DEFAULT_KNOCKBACK_GRAVITY
+const KNOCKBACK_TIME := 0.25      # a flight's seconds when its gravity gives none (ours)
 
 
 func _control(g: Object, power: String, struck: Array, stage := -1) -> void:
@@ -4276,8 +4288,19 @@ func _control(g: Object, power: String, struck: Array, stage := -1) -> void:
 		var list := "StringList" + char(92) + "Powers.stl|enUS"
 		var texts: Dictionary = g.call("string_list", list) if g.call("has", list) else {}
 		skill_controls[power] = SkillsLib.controls(g, power, texts) if not texts.is_empty() else []
+	var tagged := _power_value(power, TAG_CAUSES_KNOCKBACK, 0.0) > 0.0
+	if tagged:
+		for piece: Node3D in struck:
+			if is_instance_valid(piece) and not piece.get_meta("dead", false):
+				knock_back(piece, _power_value(power, TAG_KNOCKBACK_MAGNITUDE, KNOCKBACK),
+						_power_value(power, TAG_KNOCKBACK_HEIGHT, KNOCKBACK_HEIGHT)
+						+ randf() * maxf(_power_value(power, TAG_KNOCKBACK_HEIGHT_DELTA, 0.0), 0.0),
+						_power_value(power, TAG_KNOCKBACK_GRAVITY, KNOCKBACK_GRAVITY)
+						+ randf() * _power_value(power, TAG_KNOCKBACK_GRAVITY_DELTA, 0.0))
 	for c: Dictionary in skill_controls[power]:
 		if int(c["stage"]) >= 0 and int(c["stage"]) != stage:
+			continue
+		if tagged and String(c["kind"]) == "knockback":
 			continue
 		for piece: Node3D in struck:
 			if not is_instance_valid(piece) or piece.get_meta("dead", false) or randf() >= float(c["chance"]):
@@ -4286,8 +4309,8 @@ func _control(g: Object, power: String, struck: Array, stage := -1) -> void:
 
 
 ## One control on a foe for `seconds` (a skill's, a power script's payload or buff): stun (a freeze, a
-## blinding), immobilize, fear, slow (a chill: `amount` the share it slows), knockback (pushed
-## KNOCKBACK units from the hero, or `amount` when a script gives its magnitude).
+## blinding), immobilize, fear, slow (a chill: `amount` the share it slows), knockback (knock_back with
+## `amount` as its magnitude when a script gives one, else KNOCKBACK).
 func control_foe(piece: Node3D, kind: String, seconds: float, amount := 0.0) -> void:
 	if not is_instance_valid(piece) or piece.get_meta("dead", false):
 		return
@@ -4303,18 +4326,43 @@ func control_foe(piece: Node3D, kind: String, seconds: float, amount := 0.0) -> 
 			piece.set_meta("chill", clampf(maxf(amount, float(piece.get_meta("chill", 0.0))), 0.0, 0.95))
 			piece.set_meta("chill_until", maxf(until, float(piece.get_meta("chill_until", 0.0))))
 		"knockback":
-			if walker == null:
-				return
-			var far := _knockback(piece, amount if amount > 0.0 else KNOCKBACK)
-			if far <= 0.0:
-				return  # resisted
-			var away := piece.position - walker.position
-			away.z = 0.0
-			var to := piece.position + (away.normalized() if away.length() > 0.01 else Vector3.RIGHT) * far
-			if walk_map != null:
-				to = walk_map.centre_of(walk_map.nearest_walkable(to, 4))
-				to.z = piece.position.z if is_nan(to.z) else to.z
-			create_tween().tween_property(piece, "position", to, KNOCKBACK_TIME)
+			knock_back(piece, amount if amount > 0.0 else KNOCKBACK)
+
+
+## A knockback of `magnitude` on a foe, away from the hero (braki2 105): none when its monster file
+## has Immune_To_Knockback (slot 82) or a Knockback_Weight (slot 90) of 0 or less (a monster without a
+## monster file weighs 1, ours); its elite class's row may resist or cut it (_knockback); the distance
+## is the rest times its weight, on walkable ground, along an arc of `height` and `gravity` (ours: the
+## height is the arc's top, the gravity game units a tick squared, the flight 2 x sqrt(2 x height /
+## -gravity) ticks; KNOCKBACK_TIME without gravity).
+const MOD_IMMUNE_TO_KNOCKBACK := 82
+const MOD_KNOCKBACK_WEIGHT := 90
+
+
+func knock_back(piece: Node3D, magnitude: float, height := KNOCKBACK_HEIGHT, gravity := KNOCKBACK_GRAVITY) -> void:
+	if walker == null or not is_instance_valid(piece) or piece.get_meta("dead", false):
+		return
+	var mods := _monster_mods(piece)
+	var weight := _mod(mods, MOD_KNOCKBACK_WEIGHT) if not mods.is_empty() else 1.0
+	if _mod(mods, MOD_IMMUNE_TO_KNOCKBACK) > 0.0 or weight <= 0.0:
+		return
+	var far := _knockback(piece, magnitude) * weight
+	if far <= 0.0:
+		return  # resisted
+	var away := piece.position - walker.position
+	away.z = 0.0
+	var from := piece.position
+	var to := from + (away.normalized() if away.length() > 0.01 else Vector3.RIGHT) * far
+	if walk_map != null:
+		to = walk_map.centre_of(walk_map.nearest_walkable(to, 4))
+		to.z = from.z if is_nan(to.z) else to.z
+	var top := maxf(height, 0.0)
+	var seconds := KNOCKBACK_TIME
+	if gravity < 0.0 and top > 0.0:
+		seconds = 2.0 * sqrt(2.0 * top / -gravity) / 60.0
+	create_tween().tween_method(func(t: float) -> void:
+		if is_instance_valid(piece):
+			piece.position = from.lerp(to, t) + Vector3(0, 0, 4.0 * top * t * (1.0 - t)), 0.0, 1.0, seconds)
 
 
 ## --- A skill's own buff on the hero (SkillsLib.generic_buff, stack_buff): a power that sets Generic
@@ -4378,8 +4426,8 @@ func _skill_buffs_ended() -> void:
 ## A knockback of `magnitude` on a foe after its elite class's Elite Modifiers row (ElitesLib
 ## elite_modifier, by its rank and its monster file's Is Elite flag; a unique or a boss without the
 ## flag has no row: the full knockback): a roll under its Knockback Resist stops it, else it is cut by its
-## Knockback ER, and none below its Knockback Min. 0 when resisted. Ours: the magnitude is our
-## distance (KNOCKBACK), compared with the row's minimum as it is.
+## Knockback ER, and none below its Knockback Min. 0 when resisted. The magnitude is compared with the
+## row's minimum before the target's Knockback Weight (knock_back).
 var elite_modifier_rows := {}
 var elite_modifiers_read := false
 

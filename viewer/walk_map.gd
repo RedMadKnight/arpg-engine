@@ -9,6 +9,8 @@ extends RefCounted
 
 const WALK := 1  # navigation flag bit 0 (d3sno navigation.FLAG_NAMES)
 const PROJECTILE := 1 << 10  # bit 10, ALLOW_PROJECTILE (d3sno's collision flag names)
+const NO_SPAWN := 1 << 6  # bit 6: NoSpawn (no monster population on the square; braki2 129)
+const AREA_SLOT_SHIFT := 3  # bits 3 and 4: the square's level area, a slot of its scene's four
 
 var square := 2.5
 var heights := {}  # Vector2i world square -> height of its walkable ground
@@ -20,6 +22,7 @@ var sizes := PackedInt32Array()  # squares per area
 var largest := -1  # the biggest area
 var blocked := {}  # Vector2i -> how many objects stand on it (a chest, a log, a closed gate)
 var native := true  # built by the native module (D3WalkGrid) when it has it; the script's own otherwise
+var spawn_slots := {}  # Vector2i -> level area slot (0..3) of a square the population may use (mark_spawnable)
 
 
 ## scenes: [[Transform3D of the scene (game space), scene_navigation dictionary], ...]
@@ -87,6 +90,34 @@ func _fill_astar() -> void:
 	astar.fill_solid_region(region, true)
 	for key: Vector2i in heights:
 		astar.set_point_solid(key, false)
+
+
+## The squares the monster population may use (braki2 129): those a scene's navigation marks with the
+## walk bit and without the NoSpawn bit (NO_SPAWN), each with its level area slot (flag bits 3 and 4:
+## (flags >> 3) & 3); a later scene's square (a sub-scene's, painted over its scene's) replaces an
+## earlier one's. scenes as build's.
+func mark_spawnable(scenes: Array) -> void:
+	spawn_slots.clear()
+	for pair: Array in scenes:
+		var xf: Transform3D = pair[0]
+		var nav: Dictionary = pair[1]
+		var w := int(nav.get("width", 0))
+		var h := int(nav.get("height", 0))
+		var flags: PackedInt32Array = nav.get("flags", PackedInt32Array())
+		var side := float(nav.get("square", square))
+		if flags.size() != w * h:
+			continue
+		for y in h:
+			for x in w:
+				var f := flags[y * w + x]
+				if f & WALK == 0:
+					continue
+				var p := xf * Vector3((x + 0.5) * side, (y + 0.5) * side, 0.0)
+				var key := Vector2i(floori(p.x / square), floori(p.y / square))
+				if f & NO_SPAWN:
+					spawn_slots.erase(key)
+				else:
+					spawn_slots[key] = (f >> AREA_SLOT_SHIFT) & 3
 
 
 ## Numbers the connected walkable areas (steps to the four side neighbours, as A* can always take).

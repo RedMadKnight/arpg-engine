@@ -257,46 +257,69 @@ static func _text(b: PackedByteArray, at: int) -> String:
 	return b.slice(o, o + size).get_string_from_ascii() if size > 0 and o + size <= b.size() else ""
 
 
-## A champion's or a rare's affixes, as the game builds them: the monster file's own (`monster`
-## "affixes", gbids), then random ones. Their count is one to four by the monster level's four affix
-## weights (`weights`, MonsterLevels "Monster 1..4 Affix Weight"), each own Shown affix shifting the
-## weights down a slot (all 0: one). Each is picked by Frequency among the rows that may go on it
-## (_eligible), none twice; with one to pick the Defensive rows are left out. After a pick, an
-## elemental one leaves out the rows of other elements, a Defensive one the other Defensive ones, a
-## Crowd Control one the other Crowd Control ones. Not here: the rank's hidden base affix row (added
-## when the monster is made: base_row), the game's affix-choosing script. `ranged`: the monster shoots
-## (the ranged-only rows); `level` the monster level.
-func roll(rng: RandomNumberGenerator, rank: String, level: int, weights: Array, monster := {}, ranged := false) -> Array:
+## A monster's affixes, as the game builds them for every rank (braki2 126): `given` first (a rare
+## minion's share of its rare's list, for_minions; a spawner's), then the monster file's own
+## (`monster` "affixes", gbids), then random ones. A champion's and a rare's count is one to four by
+## the monster level's four affix weights (`weights`, MonsterLevels "Monster 1..4 Affix Weight"), each
+## own Shown affix shifting the weights down a slot (all 0: one), at most MOST_AFFIXES in all. A normal
+## monster's, a unique's, a boss's and a rare minion's (`rank` NORMAL, UNIQUE, BOSS, MINION) is its
+## monster file's random affix count (`monster` "random_affixes", 0x42C; no spawner's extra here)
+## clamped to 1 .. MOST_AFFIXES less those present, none when that count is below 1. The count is
+## first lowered to the rows that may go on it (_eligible); with one or none to pick the Defensive
+## rows are left out. Each is picked by Frequency, none twice. After a pick, an elemental one leaves
+## out the rows of other elements, a Defensive one the other Defensive ones, a Crowd Control one the
+## other Crowd Control ones. Not here: the rank's hidden base affix row (added when the monster is made:
+## base_row), the game's affix-choosing script. `ranged`: the monster shoots (the ranged-only rows);
+## `level` the monster level.
+const NORMAL := ""
+func roll(rng: RandomNumberGenerator, rank: String, level: int, weights: Array, monster := {}, ranged := false,
+		given := []) -> Array:
 	var out: Array = []
 	var element := -1
+	for a: Dictionary in given:
+		if not a in out:
+			out.append(a)
+			if element < 0 and int(a["element"]) >= 0:
+				element = int(a["element"])
+	var own: Array = []
 	for gbid: int in monster.get("affixes", []):
 		if by_gbid.has(gbid) and not by_gbid[gbid] in out:
 			out.append(by_gbid[gbid])
+			own.append(by_gbid[gbid])
 			if element < 0 and int(by_gbid[gbid]["element"]) >= 0:
 				element = int(by_gbid[gbid]["element"])
-	var w: Array = []
-	for k in 4:
-		w.append(maxf(float(weights[k]), 0.0) if k < weights.size() else 0.0)
-	for a: Dictionary in out:
-		if bool(a["shown"]):
-			w.pop_front()
-			w.append(0.0)
-	var count := 1
-	var sum := 0.0
-	for x: float in w:
-		sum += x
-	if sum > 0.0:
-		var r := rng.randf() * sum
+	var count := 0
+	if rank in [CHAMPION, RARE]:
+		var w: Array = []
 		for k in 4:
-			r -= float(w[k])
-			if r < 0.0:
-				count = k + 1
-				break
-	count = mini(count, MOST_AFFIXES - out.size())
+			w.append(maxf(float(weights[k]), 0.0) if k < weights.size() else 0.0)
+		for a: Dictionary in own:
+			if bool(a["shown"]):
+				w.pop_front()
+				w.append(0.0)
+		count = 1
+		var sum := 0.0
+		for x: float in w:
+			sum += x
+		if sum > 0.0:
+			var r := rng.randf() * sum
+			for k in 4:
+				r -= float(w[k])
+				if r < 0.0:
+					count = k + 1
+					break
+		count = mini(count, MOST_AFFIXES - out.size())
+	else:
+		var asked := int(monster.get("random_affixes", 0))
+		if asked >= 1:
+			count = mini(asked, maxi(MOST_AFFIXES - out.size(), 0))
+	if count <= 0:
+		return out
 	var disallowed: Array = monster.get("disallowed", [])
 	var pool := affixes.filter(func(a: Dictionary) -> bool:
 		return not a in out and _eligible(a, rank, level, element, disallowed, ranged))
-	if count == 1:
+	count = mini(count, pool.size())  # lowered to the rows there are first
+	if count <= 1:
 		pool = pool.filter(func(a: Dictionary) -> bool: return not bool(a["defensive"]))
 	for k in count:
 		var total := 0
@@ -361,9 +384,10 @@ static func _eligible(a: Dictionary, rank: String, level: int, element: int, dis
 	return true
 
 
-## The affixes a rare's minions take from it: those with minion attributes or a rare minion's power.
-static func for_minions(rolled: Array) -> Array:
-	return rolled.filter(func(a: Dictionary) -> bool: return bool(a["for_minions"]))
+## The affixes a rare's minions take from it: those with minion attributes or a rare minion's power,
+## of its list without its monster file's own (`own`, gbids: those stay with the rare; braki2 126).
+static func for_minions(rolled: Array, own := []) -> Array:
+	return rolled.filter(func(a: Dictionary) -> bool: return bool(a["for_minions"]) and not int(a["gbid"]) in own)
 
 
 ## The names shown for `rolled`: the Shown ones that have a name.
@@ -432,9 +456,10 @@ static func monster_spawns(b: PackedByteArray) -> Dictionary:
 	for k in 6:
 		life.append(b.decode_float(r + 0x28C + 4 * k))
 	var own: Array = []
-	for k in 4:
-		if b.decode_s32(r + 0x430 + 4 * k) != -1:
-			own.append(b.decode_s32(r + 0x430 + 4 * k))
+	for k in 4:  # the list ends at the first empty one
+		if b.decode_s32(r + 0x430 + 4 * k) == -1:
+			break
+		own.append(b.decode_s32(r + 0x430 + 4 * k))
 	var barred: Array = []
 	for k in 6:
 		if b.decode_s32(r + 0x440 + 4 * k) != -1:

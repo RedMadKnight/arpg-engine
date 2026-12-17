@@ -324,7 +324,7 @@ func cast(power: String, target: Node3D, point: Vector3) -> Dictionary:
 	return inst
 
 
-## A monster's use of `power` (braki2 189: an elite affix's on-spawn power, where it stands; its on-death
+## A monster's or a placed actor's use of `power` (braki2 189, a chest's trap 132: an elite affix's on-spawn power, where it stands; its on-death
 ## power where it fell): the instance after OnStart, {} when the power does not run here (the caller
 ## keeps the engine's own way). `target` may be null, `point` the ground it aims at.
 func cast_by(power: String, owner: Node3D, target: Node3D, point: Vector3) -> Dictionary:
@@ -338,6 +338,11 @@ func cast_by(power: String, owner: Node3D, target: Node3D, point: Vector3) -> Di
 ## Whether an instance is the hero's (its owner the hero): else a monster's.
 static func _hero_side(inst: Dictionary) -> bool:
 	return float(inst.get("owner", HERO)) == HERO
+
+
+## Whether the instance's owner is not the hero (a monster, a trapped chest): its enemy the hero.
+func _hostile_owner(inst: Dictionary) -> bool:
+	return not inst.is_empty() and not _hero_side(inst)
 
 
 ## A new instance's first handlers: OnCreate (its stored values, criteria, buffs), then OnStart.
@@ -534,7 +539,8 @@ func _gather(inst: Dictionary, inside: Callable) -> Array:
 		if not is_instance_valid(p):
 			continue
 		var foe := _is_foe(p)
-		var take := (hero_side and bool(inst["enemies"]) and foe) or (hero_side and bool(inst["wreckables"]) and _is_thing(p)) \
+		var take := (hero_side and bool(inst["enemies"]) and foe) or (hero_side and bool(inst["wreckables"]) and _is_thing(p)
+				and not bool(main.call("_ignores_wreckables", String(inst["power"])))) \
 				or (not hero_side and bool(inst["allies"]) and foe and p != owner)
 		if take and bool(inside.call(p, float(main.call("_size", p)) if foe else 1.0)):
 			out.append(_id(p))

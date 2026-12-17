@@ -64,6 +64,8 @@ const SERVER := {
 	"minutes_to_reroll_vendor": [604, false], "base_globe_drop_chance": [608, true],
 	"spender_globe_drop_chance": [612, true], "special_monster_globe_drop_chance": [616, true],
 	"overkill_globe_drop_chance": [620, true], "global_elite_density": [760, true],
+	# the XP density spawn budget's range (flGlobalMonsterXPDensityMin, Max; d3sno f62_layouts, switch; braki2 131)
+	"monster_xp_density_min": [752, true], "monster_xp_density_max": [756, true],
 	"loot_run_champion_globes": [728, false], "loot_run_rare_globes": [732, false],
 	"loot_run_goblin_globes": [736, false], "loot_run_globe_xp_scalar": [740, true],
 	"primal_ancient_chance": [816, true], "crafter_ancient_chance": [820, true],

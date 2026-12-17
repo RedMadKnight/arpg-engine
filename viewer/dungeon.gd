@@ -6,16 +6,20 @@ extends RefCounted
 ## own algorithm is not in the data; this one is ours. It works on a grid of cells one tile wide: the
 ## commands run in order, each growing from the cells its parent made, a tile of a fixed set (an
 ## entrance, a room, an exit) keeps its exits, and every other cell becomes a tile of the main set whose
-## exits are exactly the cell's links. Empty cells next to the layout get the border filler tile.
+## exits are exactly the cell's links. Empty cells next to the layout get a border tile where a placed
+## scene's Border tags ask for one (braki2 191).
 ## The game's rules (D3_opis braki 36) followed so far: a command's Chance and a select's Select Num +
 ## Delta children by weight; Room Count + Delta rooms (spokes likewise), each room's tile type decided
 ## first (Tile Type or one of its alts), a direction by the command's weights, then a parent uniform
 ## among the eligible tiles; an entrance or an exit attached the same way (not the farthest), with
 ## Retry Anywhere; a hub laid as a ring round a length by width rectangle; Remove Dead Ends; a failed
 ## command throws the whole layout away (up to 100 attempts); scenes picked visiting the cells in a
-## random order, by weight, Min Frequency first, Max Frequency kept, a scene beside itself weight 1.
-## Not yet: Max Exit Cnt, Start Group Num, Spoke No Repeat Types / Connect End, the free-chain check
-## of a spoke, Patch Exits, the swastika check, label rules, special-tile spacing; plain cells still
+## random order (fixed tiles too, among the tiles of their type), by weight (0 never), Min Frequency
+## first and a scene beside itself weight 1 (both for weights above 1), Max Frequency kept, the attempt
+## failed when no candidate weighs anything (braki2 135).
+## Patch Exits' dead-end caps, Fix Repeats, the swastika check and Transition tags (braki2 191). Not
+## yet: Max Exit Cnt, Start Group Num, Spoke No Repeat Types / Connect End, the free-chain check of a
+## spoke, label rules, special-tile spacing, a command's search for a transition tile; plain cells still
 ## take their exits from their links at the end (the game decides a tile's type when it is placed).
 
 const N := 1
@@ -86,6 +90,18 @@ const TAG_SHAPE_PARAM := 0xf9310
 const TAG_ENTRANCE_LABEL := 0xf9600
 const TAG_EXIT_LABEL := 0xf9601
 const TILE_EDGE := {N: 0xf000e, S: 0xf000f, E: 0xf0010, W: 0xf0011}  # a tile's Edge Type N, S, E, W
+## a tile's Border N, NE, E, SE, S, SW, W, NW tags (a tile set, 0 none) and the cell each asks for
+## (braki2 191: N is -x, E +y)
+const TAG_BORDERS := [[0xf0001, Vector2i(-1, 0)], [0xf0002, Vector2i(-1, 1)], [0xf0003, Vector2i(0, 1)],
+		[0xf0004, Vector2i(1, 1)], [0xf0005, Vector2i(1, 0)], [0xf0006, Vector2i(1, -1)], [0xf0007, Vector2i(0, -1)],
+		[0xf0008, Vector2i(-1, -1)]]
+const TAG_TRANSITION := {N: 0xf0009, E: 0xf000a, S: 0xf000b, W: 0xf000c}  # a tile's Transition N, E, S, W (a tile set)
+const TAG_DEAD_END_CAP := 0xf000d  # a tile that caps a patched exit
+const TAG_PATCH_EXITS := 0xd0042   # the generator's: Patch Exits
+const TAG_FIX_REPEATS := 0xd0050   # Fix Repeats
+const TAG_REPEATS_SET := 0xd0051   # Repeats Tile Set
+const TAG_SWASTIKAS := 0xd0056     # Check For Swastikas
+const REPEATS := -2                # the made list of the tiles Fix Repeats adds (no command of its own)
 const MAIN_SET := 100
 
 var gen: Dictionary
@@ -96,15 +112,26 @@ var entrance := Vector2i.ZERO
 var area := 0
 var failed: Array = []        # names of commands that could not place their tiles
 var late_exits: Array = []    # entrance-and-exit commands whose exit is placed at the end
+## An open bounty's required scene (braki2 136): its Scene handle (-1 none), the type (exits) and tile
+## set of the tile that has it (the bounty tile; bounty_exits 0: none), whether a select was forced to
+## it and whether it is placed.
+var required_scene := -1
+var bounty_exits := 0
+var bounty_set := 0
+var bounty_selected := false
+var required_placed := false
 
 
-## The placed scenes ([{"handle", "position", "area"}]) for world_info, and a report.
-static func generate(generator: Dictionary, seed_value: int, tries := ATTEMPTS) -> Dictionary:
+## The placed scenes ([{"handle", "position", "area"}]) for world_info, and a report. `required`: the
+## Scene handle an open bounty needs in this world (-1 none; braki2 136): the select child of its
+## tile's type and set is forced first, and the first cell of that type and set that may take it does.
+static func generate(generator: Dictionary, seed_value: int, tries := ATTEMPTS, required := -1) -> Dictionary:
 	var best: Dictionary = {}
 	for attempt in tries:
 		var d := Dungeon.new()
 		d.gen = generator
 		d.rng.seed = seed_value + attempt * 7919
+		d._bounty_tile(required)
 		var placed := d._run()
 		var result := {"placed": placed, "failed": d.failed, "seed": d.rng.seed, "cells": d.cells.size(),
 				"attempt": attempt}
@@ -113,6 +140,19 @@ static func generate(generator: Dictionary, seed_value: int, tries := ATTEMPTS) 
 		if best.is_empty() or d.failed.size() < best["failed"].size():
 			best = result
 	return best
+
+
+## The bounty tile of `required` (a Scene handle): the type and set of the generator's tile with that
+## scene; a type of 0 (none defined) leaves the rule out.
+func _bounty_tile(required: int) -> void:
+	required_scene = required
+	if required <= 0:
+		return
+	for t: Dictionary in gen.get("tiles", []):
+		if int(t.get("handle", 0)) == required and int(t.get("custom", 0)) == 0:
+			bounty_exits = int(t.get("exits", 0))
+			bounty_set = int(t.get("tile_set", 0))
+			return
 
 
 ## The commands in their tree's order, depth first (a command, then its children in their order):
@@ -211,6 +251,12 @@ func _run() -> Array:
 			cells[made[i][-1]]["exit"] = true
 	if laid_by_commands:  # (a lone custom tile's outer ways lead nowhere: nothing is grown beyond them)
 		_close_exits()
+		var gtags: Dictionary = gen.get("tags", {})
+		if int(gtags.get(TAG_FIX_REPEATS, 0)) != 0 and int(gtags.get(TAG_REPEATS_SET, 0)) != 0:
+			_fix_repeats(int(gtags[TAG_REPEATS_SET]))
+			_close_exits()
+		if int(gtags.get(TAG_SWASTIKAS, 0)) != 0 and _has_swastika():
+			failed.append("swastika")
 	return _place()
 
 
@@ -707,7 +753,9 @@ func _attach_custom(i: int, anchors: Array, tags: Dictionary) -> void:
 
 
 ## A select keeps Select Num + random(0..Select Delta) of its enabled children (at most all of them),
-## each picked by its Select Weight without repeats; they run in file order.
+## each picked by its Select Weight without repeats; they run in file order. While an open bounty's
+## tile is not yet selected, a child with Select Weight > 0 of its type and set (Tile Type 0xF8006, Tile
+## Set 0xF8005) is the first pick, in place of a weighted one (braki2 136).
 func _select(i: int, commands: Array, skipped: Dictionary) -> void:
 	var children: Array = []
 	for k in commands.size():
@@ -718,6 +766,16 @@ func _select(i: int, commands: Array, skipped: Dictionary) -> void:
 			children.size())
 	var left: Array = children.duplicate()
 	var keep := {}
+	if bounty_exits != 0 and not bounty_selected and want > 0:
+		for k: int in children:
+			var ct: Dictionary = commands[k].get("tags", {})
+			if int(ct.get(TAG_SELECT, 1)) > 0 and int(ct.get(TAG_TYPE, 0)) == bounty_exits \
+					and int(ct.get(TAG_SET, MAIN_SET)) == bounty_set:
+				keep[k] = true
+				left.erase(k)
+				want -= 1
+				bounty_selected = true
+				break
 	for _n in want:
 		var total := 0
 		for k: int in left:
@@ -833,56 +891,97 @@ static func loose_sides(nav: Dictionary, exits: int) -> int:
 	return out & ~exits
 
 
-## One of `tiles` by weight, those without loose sides first (a tile with them only when no other
-## will do: ours, as layouts that avoid such tiles).
+## One of `tiles` by weight, a tile of weight 0 never (braki2 135); when every one weighs 0, any of
+## them (ours: this picks a laid tile's type, its scene is picked again by _pick_scene when placed).
 func _pick(tiles: Array) -> Dictionary:
-	var tight := tiles.filter(func(t: Dictionary) -> bool: return int(t.get("loose", 0)) == 0)
-	if not tight.is_empty():
-		tiles = tight
 	var total := 0
 	for t: Dictionary in tiles:
-		total += maxi(int(t.get("weight", 1)), 1)
-	var roll := rng.randi_range(0, maxi(total - 1, 0))
+		total += maxi(int(t.get("weight", 1)), 0)
+	if total <= 0:
+		return tiles[rng.randi_range(0, tiles.size() - 1)] if not tiles.is_empty() else {}
+	var roll := rng.randi_range(0, total - 1)
 	for t: Dictionary in tiles:
-		roll -= maxi(int(t.get("weight", 1)), 1)
+		roll -= maxi(int(t.get("weight", 1)), 0)
 		if roll < 0:
 			return t
-	return tiles[0] if not tiles.is_empty() else {}
+	return tiles[0]
 
 
-## A plain cell's scene among `tiles` (those without loose sides first, ours): a tile used its Max
-## Frequency times (0xF0101, -1 none) is out; weight = its weight, + MUST_HAVE while it is used fewer
-## times than its Min Frequency (0xF0100), else 1 when a neighbouring cell already has the same scene
-## (weights of 0 or 1 stay). Its use is counted by the caller.
+## A cell's scene among `tiles`, as the game picks it (braki2 135; an open bounty's required scene
+## first while it is not placed, _bounty_tile): a tile used its Max Frequency
+## times (0xF0101, -1 none) is out; weight = its weight, and only for a weight above 1 and a tile with
+## a scene: + MUST_HAVE while it is used fewer times than its Min Frequency (0xF0100, -1 none), else 1
+## when a neighbouring cell already has the same scene. A tile of weight 0 is never picked; {} when the
+## weights total 0 (the attempt fails). Its use is counted by the caller.
 func _pick_scene(tiles: Array, at: Vector2i, uses: Dictionary) -> Dictionary:
-	var tight := tiles.filter(func(t: Dictionary) -> bool: return int(t.get("loose", 0)) == 0)
-	if not tight.is_empty():
-		tiles = tight
-	var allowed := tiles.filter(func(t: Dictionary) -> bool:
-		var most := int((t.get("tags", {}) as Dictionary).get(TAG_MAX_FREQUENCY, -1))
-		return most < 0 or int(uses.get(int(t.get("handle", 0)), 0)) < most)
-	if not allowed.is_empty():  # (all used up: the plain weights, ours, rather than a hole)
-		tiles = allowed
+	var options: Array = []
 	var weights: Array = []
 	var total := 0
 	for t: Dictionary in tiles:
+		var tt: Dictionary = t.get("tags", {})
 		var h := int(t.get("handle", 0))
-		var w := maxi(int(t.get("weight", 1)), 1)
-		if int(uses.get(h, 0)) < int((t.get("tags", {}) as Dictionary).get(TAG_MIN_FREQUENCY, -1)):
-			w += MUST_HAVE
-		elif w > 1:
-			for d: int in DIRS:
-				var m: Vector2i = at + STEP[d]
-				if cells.has(m) and int((cells[m]["tile"] as Dictionary).get("handle", -1)) == h:
-					w = 1
+		var most := int(tt.get(TAG_MAX_FREQUENCY, -1))
+		if most != -1 and int(uses.get(h, 0)) >= most:
+			continue
+		if not _transition_fits(tt, at):
+			continue
+		if h == required_scene and not required_placed and bounty_exits != 0 \
+				and int(t.get("exits", 0)) == bounty_exits and int(t.get("tile_set", 0)) == bounty_set:
+			required_placed = true  # an open bounty's scene, whatever the weights (braki2 136)
+			return t
+		var w := maxi(int(t.get("weight", 1)), 0)
+		if w > 1 and h > 0:
+			if int(uses.get(h, 0)) < int(tt.get(TAG_MIN_FREQUENCY, -1)):
+				w += MUST_HAVE
+			else:
+				for d: int in DIRS:
+					var m: Vector2i = at + STEP[d]
+					if cells.has(m) and int((cells[m]["tile"] as Dictionary).get("handle", -1)) == h:
+						w = 1
+		options.append(t)
 		weights.append(w)
 		total += w
-	var roll := rng.randi_range(0, maxi(total - 1, 0))
-	for k in tiles.size():
+	if total <= 0:
+		return {}
+	var roll := rng.randi_range(0, total - 1)
+	for k in options.size():
 		roll -= int(weights[k])
 		if roll < 0:
-			return tiles[k]
-	return tiles[0] if not tiles.is_empty() else {}
+			return options[k]
+	return {}
+
+
+## Whether a tile with Transition tags `tags` may stand at `at` (braki2 191): on each linked side its
+## Transition tag names (a tile set, 0 none), the neighbour there is of exactly that set.
+func _transition_fits(tags: Dictionary, at: Vector2i) -> bool:
+	var links := int(cells[at]["links"]) if cells.has(at) else 0
+	for d: int in DIRS:
+		var want := int(tags.get(TAG_TRANSITION[d], 0))
+		if want == 0 or not (links & d):
+			continue
+		var m: Vector2i = at + STEP[d]
+		if not cells.has(m) or int(cells[m]["set"]) != want:
+			return false
+	return true
+
+
+## The tiles a laid fixed tile's scene is picked among when it is placed (braki2 135): the plain tiles
+## of its type (its exits, tile set and Edge Type tags). [] for a custom tile or one not of the
+## generator's list (a custom tile's cell): it keeps its own.
+func _same_type(tile: Dictionary) -> Array:
+	var all: Array = gen.get("tiles", [])
+	if int(tile.get("custom", 0)) != 0 or not all.has(tile):
+		return []
+	var tags: Dictionary = tile.get("tags", {})
+	return all.filter(func(t: Dictionary) -> bool:
+		if int(t.get("custom", 0)) != 0 or int(t.get("exits", 0)) != int(tile.get("exits", 0)) \
+				or int(t.get("tile_set", 0)) != int(tile.get("tile_set", 0)):
+			return false
+		var own: Dictionary = t.get("tags", {})
+		for d: int in DIRS:
+			if int(own.get(TILE_EDGE[d], 0)) != int(tags.get(TILE_EDGE[d], 0)):
+				return false
+		return true)
 
 
 ## The entrance: the first tile, or (a layout grown from its exit, a1trDun_Level04) joined to what
@@ -1286,7 +1385,10 @@ func _depths() -> Dictionary:
 
 
 ## Every exit of a fixed tile leads somewhere: into the cell beyond it, or a new plain cell (a dead end).
+## With the generator's Patch Exits (0xD0042) the new cell is the game's patched dead end: of the main
+## set, flagged "dead_end", its scene only from the Dead End Cap tiles (braki2 191).
 func _close_exits() -> void:
+	var patch := int((gen.get("tags", {}) as Dictionary).get(TAG_PATCH_EXITS, 0)) != 0
 	var fixed: Array = cells.keys().filter(func(at: Vector2i) -> bool: return _fixed(at))
 	for at: Vector2i in fixed:
 		for d: int in DIRS:
@@ -1295,8 +1397,61 @@ func _close_exits() -> void:
 			var m: Vector2i = at + STEP[d]
 			if not cells.has(m):
 				_put(m, {}, int(cells[at]["cmd"]))
+				if patch:
+					cells[m]["dead_end"] = true
 			if not _fixed(m) or _exits_of(m) & int(BACK[d]):
 				_link(at, d)
+
+
+## A cell's exits as they stand: a fixed tile's, a plain cell's links.
+func _exits_now(at: Vector2i) -> int:
+	return _exits_of(at) if _fixed(at) else int(cells[at]["links"])
+
+
+## Fix Repeats (0xD0050, braki2 191): the main set's plain tiles counted by exits ("variations"); a
+## laid cell of two or three exits whose pattern has at most 2 variations, linked to a neighbour of the
+## same pattern, gets a tile of the Repeats Tile Set (`repeat_set`) attached (any way, 100 each),
+## else the neighbour does, so two identical scenes do not stand side by side. Ours: the new tile is not
+## kept within the cell's room.
+func _fix_repeats(repeat_set: int) -> void:
+	var variations := {}
+	for t: Dictionary in gen.get("tiles", []):
+		if int(t.get("tile_set", 0)) == MAIN_SET and int(t.get("custom", 0)) == 0:
+			variations[int(t.get("exits", 0))] = int(variations.get(int(t.get("exits", 0)), 0)) + 1
+	made[REPEATS] = []
+	var join := {TAG_SET: repeat_set, TAG_RETRY_ANYWHERE: 0}
+	for at: Vector2i in cells.keys():
+		if not cells.has(at):
+			continue
+		for d: int in DIRS:
+			var x := _exits_now(at)
+			var m: Vector2i = at + STEP[d]
+			if _bits(x) < 2 or _bits(x) > 3 or int(variations.get(x, 0)) > 2:
+				break
+			if not (int(cells[at]["links"]) & d) or not cells.has(m) or _exits_now(m) != x:
+				continue
+			var before := cells.size()
+			_attach(REPEATS, [at], join, false, true)
+			if cells.size() == before:
+				_attach(REPEATS, [m], join, false, true)
+
+
+## Check For Swastikas (0xD0056, braki2 191): a four-way cell whose N neighbour has exits S and E,
+## E neighbour S and W, S neighbour N and W, W neighbour N and E (a pinwheel of four elbows).
+func _has_swastika() -> bool:
+	for at: Vector2i in cells:
+		if _exits_now(at) != 15:
+			continue
+		var want := {N: S | E, E: S | W, S: N | W, W: N | E}
+		var all := true
+		for d: int in DIRS:
+			var m: Vector2i = at + STEP[d]
+			if not cells.has(m) or _exits_now(m) != int(want[d]):
+				all = false
+				break
+		if all:
+			return true
+	return false
 	# a plain cell next to a fixed tile's exit is linked to it above; plain neighbours stay walled
 
 
@@ -1328,13 +1483,10 @@ func _place() -> Array:
 	var size_x := float(gen.get("tags", {}).get(TAG_TILE_X, 240))
 	var size_y := float(gen.get("tags", {}).get(TAG_TILE_Y, 240))
 	var placed: Array = []
-	var uses := {}  # tile handle -> times used (Min / Max Frequency)
-	for at: Vector2i in cells:
-		if _fixed(at):
-			var h := int(cells[at]["tile"].get("handle", 0))
-			uses[h] = int(uses.get(h, 0)) + 1
+	var uses := {}  # tile handle -> times used (Min / Max Frequency), counted as the cells are visited
+	var border := {}  # Vector2i -> tile set: the border cells the placed scenes ask for, the lowest set kept
 	var order: Array = cells.keys()
-	_shuffle(order)  # the cells pick their scenes in a random order
+	_shuffle(order)  # every cell picks its scene in a random order, a fixed tile's among its type's
 	for at: Vector2i in order:
 		var c: Dictionary = cells[at]
 		var tile: Dictionary = c["tile"]
@@ -1350,6 +1502,11 @@ func _place() -> Array:
 		if tile.is_empty():
 			var links := int(c["links"])
 			var options := _tiles(int(c["set"]), links, 0)
+			if c.has("dead_end"):  # a patched exit: only the Dead End Cap tiles with its exit (ours: else as any cell)
+				var caps := (gen.get("tiles", []) as Array).filter(func(t: Dictionary) -> bool:
+					return int(t.get("exits", 0)) == links and int((t.get("tags", {}) as Dictionary).get(TAG_DEAD_END_CAP, 0)) != 0)
+				if not caps.is_empty():
+					options = caps
 			if options.is_empty():
 				options = _tiles(MAIN_SET, links, 0)
 			if options.is_empty():
@@ -1358,12 +1515,30 @@ func _place() -> Array:
 			if options.is_empty():  # no tile with exactly these exits: the fewest extra ones (walled by filler)
 				options = _superset(int(c["set"]), links)
 			tile = _pick_scene(options, at, uses)
+			if tile.is_empty():  # every candidate of weight 0 or used up: the attempt fails (ours: the
+				failed.append("no scene for exits %d" % links)  # best attempt still gets one by weight)
+				tile = _pick(options)
 			if tile.is_empty():
-				failed.append("no tile with exits %d" % links)
 				continue
 			c["tile"] = tile
-			uses[int(tile.get("handle", 0))] = int(uses.get(int(tile.get("handle", 0)), 0)) + 1
+		else:
+			var same := _same_type(tile)
+			if not same.is_empty():
+				var again := _pick_scene(same, at, uses)
+				if again.is_empty():
+					failed.append("no scene for a fixed tile of exits %d" % int(tile.get("exits", 0)))
+				else:
+					tile = again
+					c["tile"] = tile
+		uses[int(tile.get("handle", 0))] = int(uses.get(int(tile.get("handle", 0)), 0)) + 1
 		placed.append_array(_entries(tile, at, size_x, size_y, area, kind))
+		var tt: Dictionary = tile.get("tags", {})  # its border tiles (braki2 191): each Border tag's cell
+		for b: Array in TAG_BORDERS:
+			var want := int(tt.get(int(b[0]), 0))
+			var m: Vector2i = at + (b[1] as Vector2i)
+			if want == 0 or cells.has(m):
+				continue
+			border[m] = mini(int(border[m]), want) if border.has(m) else want
 	# a loose side (loose_sides: a floor reaching a side with no exit, the entrance's west) with no
 	# cell beyond gets a tile whose one exit faces it, a dead end (ours), not the filler: the room's
 	# floor runs on into it instead of ending in the void
@@ -1385,19 +1560,19 @@ func _place() -> Array:
 			for ce: Dictionary in _entries(cap, beyond, size_x, size_y, area, -1):
 				ce["cap"] = true
 				placed.append(ce)
-	var filler: Array = (gen.get("tiles", []) as Array).filter(func(t: Dictionary) -> bool:
-		return int(t.get("exits", 0)) == 0)
-	if not filler.is_empty():
-		var border := {}
-		for at: Vector2i in cells:
-			for dx in [-1, 0, 1]:
-				for dy in [-1, 0, 1]:
-					var m: Vector2i = at + Vector2i(dx, dy)
-					if not cells.has(m):
-						border[m] = true
-		for m: Vector2i in border:
-			var t := _pick(filler)
-			for e: Dictionary in _entries(t, m, size_x, size_y, area, -1):  # a custom filler: its cells
-				e["filler"] = true
-				placed.append(e)
+	# the border tiles, after every layout tile (braki2 191): each a tile of its set with no exits,
+	# picked as a cell's scene; they make no borders of their own. Cells next to the layout no placed
+	# scene asks for stay empty.
+	for m: Vector2i in border:
+		if cells.has(m):  # (a loose side's cap took it)
+			continue
+		var of_set := (gen.get("tiles", []) as Array).filter(func(t: Dictionary) -> bool:
+			return int(t.get("exits", 0)) == 0 and int(t.get("tile_set", 0)) == int(border[m]))
+		var t := _pick_scene(of_set, m, uses)
+		if t.is_empty():
+			continue
+		uses[int(t.get("handle", 0))] = int(uses.get(int(t.get("handle", 0)), 0)) + 1
+		for e: Dictionary in _entries(t, m, size_x, size_y, area, -1):  # a custom filler: its cells
+			e["filler"] = true
+			placed.append(e)
 	return placed

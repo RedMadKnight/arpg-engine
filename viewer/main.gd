@@ -1335,6 +1335,7 @@ func _show_native_world(name: String) -> void:
 	var first := true
 	var built := 0
 	area_boxes.clear()
+	spawn_circles.clear()
 	hero_area = ""
 	if quests != null:
 		quests.set("area", "")  # (the next one the hero stands in is told to the quests)
@@ -1344,6 +1345,10 @@ func _show_native_world(name: String) -> void:
 	for s: Dictionary in scenes:
 		built += 1
 		_loading_tick(0.45 * built / maxf(scenes.size(), 1.0))
+		var scene_xf := Transform3D(_basis_of(s["rotation"]), s["position"])
+		for c: Vector3 in s.get("no_spawn", []):  # its marker sets' no-spawn circles, moved as the scene
+			var mid := scene_xf * Vector3(c.x, c.y, 0.0)
+			spawn_circles.append(Vector3(mid.x, mid.y, c.z))
 		var piece := _world_piece(g, String(s.get("appearance", "")), [])
 		if piece == null:
 			continue
@@ -1361,7 +1366,10 @@ func _show_native_world(name: String) -> void:
 			first = false
 			var las: Array = s.get("level_areas", [])
 			area_boxes.append([b, String(las[0]) if not las.is_empty() else "", String(s.get("scene", "")),
-					String(s.get("music", "")), String(s.get("ambient", ""))])  # its own music and ambience
+					String(s.get("music", "")), String(s.get("ambient", "")),  # its own music and ambience
+					s.get("level_area_slots", []),  # its four level areas by slot ("" unset)
+					s.get("dist_nodes", PackedInt32Array()),  # its spawnable nodes by slot (braki2 130)
+					float(s.get("xp_density", 1.0))])  # its XP density multiplier (braki2 131)
 	var placed := 0
 	var no_mesh := 0
 	var others := 0
@@ -2259,6 +2267,7 @@ static func _read_navigation(g: Object, scenes: Array) -> Dictionary:
 			collision.append([xf, phm, phm_cache[phm]])
 	var map := WalkMap.new()
 	map.build(navs)
+	map.mark_spawnable(navs)
 	return {"map": map, "collision": collision, "no_nav": no_nav}
 
 
@@ -5328,7 +5337,7 @@ func _strike_at(spot: Vector3, radius: float, damage: float, kind: String, power
 		struck.append(piece)
 		hit += 1
 	var g := _native_game()
-	for piece: Node3D in world_actors.duplicate():
+	for piece: Node3D in (world_actors.duplicate() if not _ignores_wreckables(power) else []):
 		if piece.visible and _breakable(piece) and Vector2(piece.position.x - spot.x, piece.position.y - spot.y).length() <= radius:
 			_break_thing(g, piece)
 			hit += 1
@@ -5434,11 +5443,12 @@ func _hit_foes(foes: Array, damage: float, kind: String, power: String, struck: 
 	return struck.size()
 
 
-## The things that break (tables, barrels) within `radius` of `spot` break.
-func _break_in_reach(spot: Vector3, radius: float) -> int:
+## The things that break (tables, barrels) within `radius` of `spot` break (none for a `power` that
+## ignores wreckables).
+func _break_in_reach(spot: Vector3, radius: float, power := "") -> int:
 	var g := _native_game()
 	var hit := 0
-	for piece: Node3D in world_actors.duplicate():
+	for piece: Node3D in (world_actors.duplicate() if not _ignores_wreckables(power) else []):
 		if piece.visible and _breakable(piece) and Vector2(piece.position.x - spot.x, piece.position.y - spot.y).length() <= radius:
 			_break_thing(g, piece)
 			hit += 1
@@ -5894,7 +5904,7 @@ func _launch_missile(missile: Dictionary, damage: float, kind: String, power: St
 		for piece: Node3D in world_actors.duplicate():
 			if not piece.visible or piece in m["struck"]:
 				continue
-			var breaks := _breakable(piece)
+			var breaks := _breakable(piece) and not _ignores_wreckables(power)
 			if not breaks and (not _foe(piece) or piece.get_meta("dead", false)):
 				continue
 			var c := Vector2(piece.position.x, piece.position.y)
@@ -5912,7 +5922,7 @@ func _launch_missile(missile: Dictionary, damage: float, kind: String, power: St
 				continue
 			m["struck"].append(piece)
 			var spot := start + way * float(e[0])
-			if _breakable(piece):  # a barrel, a balustrade: it breaks, the missile ends
+			if _breakable(piece) and not _ignores_wreckables(power):  # a barrel, a balustrade: it breaks, the missile ends
 				_break_thing(_native_game(), piece)
 				finish.call(spot, false)
 				return false
@@ -5985,7 +5995,7 @@ func _skill_lands(power: String, name: String, aim := Vector3(NAN, 0, 0), reach 
 		var source := aim if not is_nan(aim.x) else walker.position  # reaching afar: where it lands
 		var foes := _payload_foes(shape, source, point, clicked, radius)
 		hit = _hit_foes(foes, _weapon_hit() * share, kind, power, struck)
-		hit += _break_in_reach(source, maxf(float(shape["p0"]), reach))
+		hit += _break_in_reach(source, maxf(float(shape["p0"]), reach), power)
 	elif share > 0.0 and not is_nan(aim.x):  # a skill reaching afar: what stands about the spot it lands on
 		hit = _strike_at(aim, AREA_SPLASH, _weapon_hit() * share, kind, power, struck)
 	elif share > 0.0:
@@ -7656,7 +7666,7 @@ func _strike(damage: float, kind := "", reach_of := HIT_REACH, arc := HIT_ARC, p
 		hurt_foe(piece, damage, true, kind if not kind.is_empty() else _blow_kind())
 		struck.append(piece)
 		hit += 1
-	for piece: Node3D in world_actors.duplicate():  # and the things that break (tables, barrels, pews)
+	for piece: Node3D in (world_actors.duplicate() if not _ignores_wreckables(power) else []):  # and the things that break
 		if not piece.visible or not _breakable(piece):
 			continue
 		var d := _thing_nearest(piece, walker.position) - walker.position  # its nearest part
@@ -7733,7 +7743,16 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 	if kind == "cold":  # a cold blow chills: slower by the globals' magnitude, for their duration
 		control_foe(piece, "slow", global_value("chill_duration", 0.0), global_value("chill_magnitude", 0.0)
 				+ (float(_gem("chill_bonus", [], 0.0)) if by_hero else 0.0))
-	if blow and not dot_hit.is_empty() and not blow_over_time:  # the hit turned into a damage over time (braki2 188)
+	var most := _damage_state_most(piece)
+	if most >= 0:  # Converts Damage To Damage States (braki2 134): hits counted, not life
+		if kind == "bleed":
+			return  # (no damage over time on such a target)
+		var state := int(piece.get_meta("damage_state", 0))
+		if state < mini(DAMAGE_STATES_MOST, most) and not (blow and _ignores_wreckables(blow_skill)):
+			state += 1
+			piece.set_meta("damage_state", state)
+		damage = float(piece.get_meta("life", top)) + 1.0 if state >= most else 0.0
+	if blow and most < 0 and not dot_hit.is_empty() and not blow_over_time:  # the hit turned into a damage over time (braki2 188; a damage-state target counts the hit instead)
 		add_dot(piece, damage, float(dot_hit["seconds"]), kind, String(dot_hit["power"]), int(dot_hit["rule"]),
 				int(dot_hit["max"]), crit, false)
 		piece.set_meta("hit_at", _now())
@@ -7782,6 +7801,20 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 				w["hunting"] = true
 				w["hunt_since"] = _now()
 		_warn_others(piece)
+
+
+## A monster's damage state maximum (braki2 134): its Max Monster Damage States (0x40500, default 0)
+## when it Converts Damage To Damage States (0x40504); -1 for one that does not (it loses life).
+const TAG_MAX_MONSTER_DAMAGE_STATES := 0x40500
+var damage_state_most := {}  # actor -> its maximum or -1
+func _damage_state_most(piece: Node3D) -> int:
+	var actor := String(piece.get_meta("actor", ""))
+	if not damage_state_most.has(actor):
+		var g := _native_game()
+		var tags: Dictionary = (g.call("actor_info", actor) as Dictionary).get("tags", {}) if g != null else {}
+		damage_state_most[actor] = maxi(int(tags.get(TAG_MAX_MONSTER_DAMAGE_STATES, 0)), 0) \
+				if int(tags.get(TAG_CONVERTS_TO_STATES, 0)) != 0 else -1
+	return int(damage_state_most[actor])
 
 
 ## Whether a foe's hit of `dealt` life makes it flinch: its Get_Hit_Current decays by its
@@ -7908,7 +7941,14 @@ func _crit_multiplier(gear: Dictionary) -> float:
 
 ## A power's flag tag (a bool: Doesn't Crit, ...) set, kept per power and tag.
 const TAG_DOESNT_CRIT := 0x9C200  # Doesn't Crit (d3sno cov_tags power_tuning)
+const TAG_TARGET_IGNORE_WRECKABLES := 0x501E8  # TargetIgnoreWreckables (power_tuning, bool; braki2 134)
 var power_flags := {}
+
+
+## Whether `power` passes wreckables by (TargetIgnoreWreckables): its areas, cones, missiles and
+## swings break no barrel, door or coffin, and its hits raise no damage state.
+func _ignores_wreckables(power: String) -> bool:
+	return not power.is_empty() and _power_flag(power, TAG_TARGET_IGNORE_WRECKABLES)
 
 
 func _power_flag(power: String, tag: int) -> bool:
@@ -8012,13 +8052,19 @@ func _breakable(piece: Node3D) -> bool:
 				float((info.get("box_extent", Vector3.ZERO) as Vector3).y)))
 		var tags: Dictionary = info.get("tags", {})
 		var gizmo := int(info.get("gizmo_type", -1))
-		var states := 0  # a breakable door (or one converting damage) counts hits, not life
-		if gizmo == GIZMO_BREAKABLE_DOOR or int(tags.get(TAG_CONVERTS_TO_STATES, 0)) != 0:
-			states = mini(maxi(int(tags.get(TAG_DAMAGE_STATES, 0)), 1), DAMAGE_STATES_MOST)
+		# a breakable door counts hits, not life, up to its Gizmo Num Damage States; another gizmo
+		# converting damage (0x40504) has no maximum set: its first hit breaks it (braki2 134)
+		var states := 0
+		if gizmo == GIZMO_BREAKABLE_DOOR:
+			states = mini(maxi(int(tags.get(TAG_DAMAGE_STATES, 0)), 0), DAMAGE_STATES_MOST)
+		# its Spawned Encounter is an SNO tag (record type 2): the reader keeps it in sno_tags (braki2 133)
+		var encounter := int((info.get("sno_tags", {}) as Dictionary).get(TAG_SPAWNED_ENCOUNTER,
+				tags.get(TAG_SPAWNED_ENCOUNTER, -1)))
 		breakable_cache[actor] = [ok, r, info.get("box_min", Vector3.ZERO), info.get("box_extent", Vector3.ZERO),
-				gizmo, states, float(tags.get(TAG_CHANCE_TO_SPAWN, 0.0)), int(tags.get(TAG_SPAWNED_ENCOUNTER, -1))]
+				gizmo, states, float(tags.get(TAG_CHANCE_TO_SPAWN, 0.0)), encounter,
+				int(tags.get(TAG_SPAWNED_MONSTER_ANIM, -1))]
 	return bool(breakable_cache[actor][0])
-var breakable_cache := {}  # actor -> [breakable, radius, box centre, box half size (its own units), gizmo type, damage states, chance to spawn a monster, encounter]
+var breakable_cache := {}  # actor -> [breakable, radius, box centre, box half size (its own units), gizmo type, damage states, chance to spawn a monster, encounter, spawned monster anim]
 
 
 ## A Destroyable Object (48) or a Reforming one (63): never picked by the pointer (no highlight, no
@@ -8063,7 +8109,10 @@ func _break_thing(g: Object, piece: Node3D) -> void:
 		if state < int(spec[5]):
 			if sfx != null:
 				sfx.call("play_hit", SfxLib.hero_blow(player_choice), piece.global_position)
-			_act_once(g, piece, TAG_GET_HIT, false, 0.05, false)  # its next look (ours: its Get Hit, when it has one)
+			# its next look: the change damage state message 2510 + n - 1 (no get-hit animation), kept
+			# so that the door is shown in it again (braki2 134)
+			_change_look(piece, MESSAGE_DAMAGE_STATE + state - 1)
+			_mark_used(piece, "%s%d" % [DAMAGED_PREFIX, state])
 			return
 	if spec.size() > 7 and int(spec[4]) == GIZMO_REFORMING:  # it collapses (its Death 1), then stands again
 		piece.set_meta("broken", true)
@@ -8077,9 +8126,19 @@ func _break_thing(g: Object, piece: Node3D) -> void:
 		return
 	piece.set_meta("broken", true)
 	_mark_used(piece, "broken")
-	if spec.size() > 7 and int(spec[4]) == GIZMO_BREAKABLE_CHEST:
-		_wreck_spawn(g, piece, float(spec[6]), int(spec[7]))
+	if spec.size() > 8 and int(spec[4]) == GIZMO_BREAKABLE_CHEST:  # its monster, with its Spawned Monster Anim
+		_wreck_spawn(g, piece, float(spec[6]), int(spec[7]), int(spec[8]))
 	_open_treasure(piece)
+	if spec.size() > 8 and int(spec[4]) == GIZMO_BREAKABLE_CHEST and walker != null:
+		# its trap, after the monster and the treasure: at its Death 1's first contact when it has one
+		var info: Dictionary = g.call("actor_info", String(piece.get_meta("actor", "")))
+		var wait := _tag_contact(g, info, TAG_DEATH)
+		if wait <= 0.0:
+			_chest_trap(g, piece, walker)
+		else:
+			get_tree().create_timer(wait).timeout.connect(func() -> void:
+				if is_instance_valid(piece):
+					_chest_trap(g, piece, walker))
 	piece.set_meta("looted", true)
 	if sfx != null:
 		sfx.call("play_hit", SfxLib.hero_blow(player_choice), piece.global_position)
@@ -8098,10 +8157,60 @@ func _break_thing(g: Object, piece: Node3D) -> void:
 			piece.process_mode = Node.PROCESS_MODE_DISABLED)
 
 
-## A breakable chest broken: below its Gizmo Chance To Spawn Monster (0x10375) a roll spawns one of
-## its Spawned Encounter's (0x10318) actors by weight at it ("nothing" may win). Not read: Spawn
-## Exact Location, the trap power roll. `entrance`: the chest's Spawned Monster Anim tag (0x10340)
-## the monster comes in with (else it rises as a spawned one does).
+## A chest's trap (braki2 132), checked when a Chest (1) is opened and a Breakable Chest (23) broken by
+## the hero `opener`: its Power On Operate (0x10360, the gizmo's power slot 0) is the trap; none, no
+## trap. Below its Chest Chance To Trigger Trap (0x1030F, default 0.15) a roll fires it: the chest
+## joins the monsters' friend team (14; it is already used or broken, so nothing targets it) and casts
+## the power at the opener (the opener's spot for a power that wants none). A power that runs from its
+## script (power_scripts.gd runs) is cast there with the chest as its owner, its contact 0 at once
+## (when enabled) and its end; another (ours) lands as a monster's shot from the chest (_monster_shot).
+func _chest_trap(g: Object, piece: Node3D, opener: Node3D) -> void:
+	if g == null or opener == null or not is_instance_valid(opener):
+		return
+	var info: Dictionary = g.call("actor_info", String(piece.get_meta("actor", "")))
+	var handle := int((info.get("sno_tags", {}) as Dictionary).get(TAG_POWER_ON_OPERATE, -1))
+	if handle <= 0:
+		return
+	var chance := float((info.get("tags", {}) as Dictionary).get(TAG_TRAP_CHANCE, TRAP_CHANCE_DEFAULT))
+	if randf() >= chance:
+		return
+	var name := String(g.call("sno_name", 29, handle))
+	if name.is_empty():
+		return
+	var power := "Powers\\%s.pow" % name
+	piece.set_meta("team_override", TEAM_MONSTER_FRIEND)
+	piece.set_meta("invulnerable", true)  # untargetable (ours: nothing hurts it, the hero's thorns included)
+	var run: Dictionary = power_scripts.call("cast_by", power, piece, opener, opener.position) \
+			if power_scripts != null and bool(power_scripts.call("runs", power)) else {}
+	if not run.is_empty():
+		if bool(power_scripts.call("contact_enabled", power, 0)):
+			power_scripts.call("contact", run, 0)
+		power_scripts.call("finish", run)
+		return
+	_monster_shot(piece, power, INF)
+
+
+## The first contact keyframe (seconds) of the actor's animation of `tag` (its default map), 0 when it
+## has none.
+func _tag_contact(g: Object, info: Dictionary, tag: int) -> float:
+	for a: Dictionary in info.get("animations", []):
+		if int(a["tag"]) != tag or String(a.get("map", "default")) != "default":
+			continue
+		var perms: Array = g.call("animation_info", String(a["name"]))
+		var hits: PackedFloat32Array = (perms[0] as Dictionary).get("contacts", PackedFloat32Array()) \
+				if not perms.is_empty() else PackedFloat32Array()
+		return hits[0] if not hits.is_empty() else 0.0
+	return 0.0
+
+
+## A chest's monster (a breakable chest broken, a chest opened): below its Gizmo Chance To Spawn
+## Monster (0x10375) a roll spawns one of its Spawned Encounter's (0x10318) actors by weight at it
+## ("nothing" may win). With Spawn Exact Location (0x1FF31) it stands right at the gizmo, facing as the
+## gizmo does; else on the nearest free walkable square, in a random facing (braki2 133). Ours: at the
+## gizmo's place (its contact point is not traced); its scale rolled from its own Scale Min and Delta
+## (as an opened chest's; a broken one's stored default is not known). `entrance`: the chest's Spawned
+## Monster Anim tag (0x10340) the monster comes in with (else it rises as a spawned one does).
+const TAG_SPAWN_EXACT_LOCATION := 0x1FF31  # Spawn At Exact Location (bool, default 0)
 func _wreck_spawn(g: Object, piece: Node3D, chance: float, encounter: int, entrance := -1) -> void:
 	if chance <= 0.0 or encounter < 0 or g == null or randf() >= chance:
 		return
@@ -8116,7 +8225,15 @@ func _wreck_spawn(g: Object, piece: Node3D, chance: float, encounter: int, entra
 		roll -= int(o[1])
 		if roll < 0:
 			if not String(o[0]).is_empty():
-				var mon := spawn_monster(String(o[0]), piece.position, entrance < 0)
+				var own: Dictionary = (g.call("actor_info", String(piece.get_meta("actor", ""))) as Dictionary).get("tags", {})
+				var exact := int(own.get(TAG_SPAWN_EXACT_LOCATION, 0)) != 0
+				var where := piece.position
+				if not exact and walk_map != null and not walk_map.is_empty():
+					where = walk_map.centre_of(walk_map.nearest_walkable(piece.position, 8))
+				var mon := spawn_monster(String(o[0]), where, entrance < 0)
+				if mon != null and exact:  # the gizmo's facing
+					var turn := atan2(piece.basis.x.y, piece.basis.x.x)
+					mon.transform.basis = Basis(Vector3(0, 0, 1), turn).scaled(Vector3.ONE * mon.basis.x.length())
 				if mon != null and entrance >= 0 and _act_once(g, mon, entrance, false, 0.05, false) <= 0.0:
 					for tag: int in SPAWN_TAGS:  # the chest's entrance is not in its set: it rises
 						if _act_once(g, mon, tag, false, 0.05, false) > 0.0:
@@ -11366,7 +11483,8 @@ func _find_waypoints(g: Object, world: String, scenes: Array, marks: Array) -> v
 ## The level area and scene the hero stands in: the placed scene whose bounds hold it (the first, when
 ## bounds overlap). A change is said to the story (objectives 4 and 5) and the scripts (Player Entered
 ## Level Area), a few times a second.
-var area_boxes: Array = []  # [AABB, level area path, scene path] of the world shown
+var area_boxes: Array = []  # [AABB, level area path, scene path, music, ambience, level areas by slot, nodes by slot, XP density] of the world shown
+var spawn_circles: Array = []  # Vector3(x, y, radius): the world's no-spawn circles (_populate; braki2 129)
 var hero_area := ""
 var hero_scene := ""
 var _area_wait := 0.0
@@ -11739,6 +11857,10 @@ const SPOT_EASY_OUTS := 40       # of which, at most, a square too near the scen
 const SPOT_ROOM := 1.25          # game units: the room a pack's spot needs (the spawn-area test's radius)
 const SPOT_REACH := 25.0         # game units: a free spot looked for this far from the square tried
 const PACK_HUDDLE := 3.0         # game units: champions, and minions with no spread, stand this near their spot (ours)
+const GROUP_TYPE_NORMAL := 0     # a spawn group's type: normal; champion 1, rare 2, unique 3 the special ones
+const GROUP_TYPES_SPECIAL := [1, 2, 3]
+const EXACT_SURE := 0.999999     # an exact group's chance from which it is not rolled
+const XP_PACKS_MOST := 500       # XP density placements (and rift elite packs) per level area, at most (ours)
 const GIZMO_LOCATION_LAST := 101
 
 
@@ -12158,17 +12280,19 @@ func _make_elite(piece: Node3D, rank: String, rolled: Array, name := "") -> void
 ## (_spawn_condition_met). Then each placed scene, for the level area its ground is in: every density
 ## group, by its chance (rolled again in each scene), spawns its density (times the population's
 ## farming density multiplier from monster level 24, at most 10) times the scene's spawnable squares
-## over 1600 packs (the whole part, and one more by the fraction); an exact group spawns its count of
-## packs once a world, each in a scene of its level area (the next scenes tried when one has no room).
+## over 1600 packs (the whole part, and one more by the fraction; never the rift's density multiplier);
+## an exact group, by one chance roll, spawns its count of packs once a world (a normal group's in a
+## rift times the rift level's spawn density multiplier), each in a scene of its level area drawn by
+## the scenes' spawnable node counts, a champion, rare or unique group's one per scene first (braki2 130).
 ## A pack stands at a spot picked in its scene (_pack_spot), or is dropped; it is the group's monsters
 ## in order, each a count between its fewest and most (normal ones times the farming multipliers from
 ## level 24), spread around the spot: a champion item is instead one of its monster file's champion
 ## groups by weight (champions sharing their affixes), and ends the group's walk; a rare item is one
 ## rare, followed by one of its monster file's minion groups and the group's rare minion items (those
-## spawn only so); a unique once a world. Ours: only the monster teams' groups; only the ground the
-## hero can reach (the largest walkable area) counted, in a scene's first level area (the squares' own
-## level areas are not read), with no spawn mask beyond the walk flag; the distribution by experience
-## density counted as by density; where a pack's members stand; the seed (the hero, the world and its
+## spawn only so); a unique once a world. The squares counted are the spawnable ones (walk bit, no
+## NoSpawn bit, outside the no-spawn circles), each in its own level area (_spawn_scenes; braki2 129).
+## Ours: only the monster teams' groups; only the ground the hero can reach (the largest walkable
+## area) counted; where a pack's members stand; the seed (the hero, the world and its
 ## layout: the same packs each time it is built).
 func _populate() -> void:
 	if population_due.is_empty() or walker == null or walk_map == null or menus.call("is_loading"):
@@ -12200,15 +12324,18 @@ func _populate() -> void:
 	if by_area.is_empty():
 		return
 	var squares: Array = []
+	var barred := _spawn_circle_squares()
+	var masked := not walk_map.spawn_slots.is_empty()  # (no navigation flags read: every walkable square)
 	for key: Vector2i in walk_map.component:
-		if walk_map.component[key] == walk_map.largest:
+		if walk_map.component[key] == walk_map.largest and (not masked or walk_map.spawn_slots.has(key)) \
+				and not barred.has(key):
 			squares.append(key)
 	if squares.is_empty():
 		return
 	var scenes := _spawn_scenes(squares, String(by_area.keys()[0]), RIFT_POPULATION_AREA if in_rift else "")
 	var farming := monster_level() >= FARMING_LEVEL
 	var share := pow(float(walk_map.square) / NAV_SQUARE, 2.0)  # a walk square in navigation squares
-	var dense := maxf(float(rift.get("density", 1.0)), 1.0) if in_rift else 1.0  # the rift level's spawn density multiplier (ours: on the packs)
+	var dense := maxf(float(rift.get("density", 1.0)), 1.0) if in_rift else 1.0  # the rift level's spawn density multiplier (exact normal groups)
 	var spot_rng := RandomNumberGenerator.new()  # the spots' own: picking one does not move the other rolls
 	spot_rng.seed = rng.seed ^ 0x5bd1e995
 	var used := {}  # squares a pack stands on
@@ -12265,7 +12392,8 @@ func _populate() -> void:
 			if lead == null:
 				return false
 			var rolled: Array = _elite_roll(g, rng, ElitesLib.RARE, actor)
-			var shared_down := ElitesLib.for_minions(rolled)  # what its minions take from it
+			# what its minions take from it: not its monster file's own affixes (those stay with it)
+			var shared_down := ElitesLib.for_minions(rolled, _monster_spawns(g, actor).get("affixes", []))
 			_foe(lead)
 			var female := (int(monster_specs[lead.get_meta("actor")][4]) & ElitesLib.FLAG_FEMALE) != 0
 			_make_elite(lead, ElitesLib.RARE, rolled, String(elites.call("rare_name", rng, rolled, female)))
@@ -12280,8 +12408,8 @@ func _populate() -> void:
 				var who := String(e["actor"]) if not String(e["actor"]).is_empty() else actor
 				for k in int(rng.randi_range(low, maxi(int(e["max"]), low)) * more_minions):
 					var m: Node3D = one.call(who, lead.position, maxf(float(e["spread_max"]), PACK_HUDDLE))
-					if m != null:
-						_make_elite(m, ElitesLib.MINION, shared_down)
+					if m != null:  # the share, then its own monster file's affixes and random ones
+						_make_elite(m, ElitesLib.MINION, _elite_roll(g, rng, ElitesLib.MINION, who, shared_down))
 			# and the group's rare minion items, each its own count and actor
 			for it: Dictionary in gr["items"]:
 				if int(it["rarity"]) != LevelAreas.RARITY_MINION:
@@ -12295,13 +12423,20 @@ func _populate() -> void:
 				for k in int(rng.randi_range(low, maxi(int(it["max"]), low)) * more_minions):
 					var m: Node3D = one.call(who, lead.position, around)
 					if m != null:
-						_make_elite(m, ElitesLib.MINION, shared_down)
+						_make_elite(m, ElitesLib.MINION, _elite_roll(g, rng, ElitesLib.MINION, who, shared_down))
 			return false
 		if farming and rarity == LevelAreas.RARITY_NORMAL and int(item["group"]) == LevelAreas.GROUP_ACTOR:
 			var more := count * _farming(item, "farming_units") * _farming(pop, "farming_units")
 			count = int(more) + (1 if rng.randf() < more - floorf(more) else 0)
+		var rank := ElitesLib.NORMAL  # a normal monster's, a unique's and a boss's own affixes too
+		if rarity == LevelAreas.RARITY_UNIQUE:
+			rank = ElitesLib.UNIQUE
+		elif rarity == LevelAreas.RARITY_BOSS:
+			rank = ElitesLib.BOSS
 		for k in count:
-			one.call(actor, at, spread)
+			var piece: Node3D = one.call(actor, at, spread)
+			if piece != null:
+				_give_affixes(g, rng, piece, rank, actor)
 		return false
 	var pack := func(at: Vector3, gr: Dictionary, pop: Dictionary) -> void:
 		packs[0] += 1
@@ -12319,33 +12454,144 @@ func _populate() -> void:
 		var pop: Dictionary = area["population"]
 		var ground := mini((scene["squares"] as Array).size(), SCENE_SQUARES_MOST) * share
 		for gr: Dictionary in area["groups"]:
-			if int(gr["distribution"]) == LevelAreas.DISTRIBUTION_EXACT or float(gr["density"]) <= 0.0:
-				continue
+			if int(gr["distribution"]) != LevelAreas.DISTRIBUTION_DENSITY or float(gr["density"]) <= 0.0:
+				continue  # (exact and XP density groups are placed once a world, below)
 			if float(gr["chance"]) < 1.0 and rng.randf() >= float(gr["chance"]):
 				continue
 			var density := minf(float(gr["density"]) * (_farming(pop, "farming_density") if farming else 1.0), DENSITY_MOST)
-			var want := density * ground / DENSITY_SQUARES * dense
+			var want := density * ground / DENSITY_SQUARES  # (never the rift's density multiplier)
 			for k in int(want) + (1 if rng.randf() < want - floorf(want) else 0):
 				var at := _pack_spot(spot_rng, scene, used)
 				if at != Vector3.INF:  # no room: the pack is dropped
 					pack.call(at, gr, pop)
-	for area_name: String in by_area:  # the exact groups, once a world
-		var mine := scenes.filter(func(sc: Dictionary) -> bool: return String(sc["area"]) == area_name)
+	# a pack of an exact group put in a scene of its level area (`mine`, indexes into scenes) drawn by
+	# the scenes' spawnable node counts (ours: a scene's walk squares when its file gives none; all
+	# alike when none weighs anything); a special group's (`special`: champion, rare, unique) among
+	# the scenes that have none yet while there are some. No room there: the next scenes of its level
+	# area (ours, for the game's list of failed packs retried in the later scenes).
+	var special_scenes := {}  # index into scenes -> true: a special group was put there
+	var place_exact := func(mine: Array, gr: Dictionary, pop: Dictionary, special: bool) -> bool:
+		var pool: Array = mine
+		if special:
+			var fresh := mine.filter(func(i: int) -> bool: return not special_scenes.has(i))
+			if not fresh.is_empty():
+				pool = fresh
+		var weights: Array = []
+		var total := 0
+		for i: int in pool:
+			var n := int((scenes[i] as Dictionary).get("nodes", -1))
+			var w := n if n >= 0 else ((scenes[i] as Dictionary)["squares"] as Array).size()
+			weights.append(maxi(w, 0))
+			total += maxi(w, 0)
+		var chosen: int = pool[rng.randi_range(0, pool.size() - 1)]
+		if total > 0:
+			var r := rng.randi_range(0, total - 1)
+			for j in pool.size():
+				r -= int(weights[j])
+				if r < 0:
+					chosen = pool[j]
+					break
+		if special:
+			special_scenes[chosen] = true
+		var start := mine.find(chosen)
+		for j in mine.size():
+			var at := _pack_spot(spot_rng, scenes[mine[(start + j) % mine.size()]], used)
+			if at != Vector3.INF:
+				pack.call(at, gr, pop)
+				return true
+		return false
+	for area_name: String in by_area:  # the exact groups, once a world (braki2 130)
+		var mine: Array = []
+		for i in scenes.size():
+			if String(scenes[i]["area"]) == area_name:
+				mine.append(i)
 		if mine.is_empty():
 			continue
 		var pop: Dictionary = by_area[area_name]["population"]
 		for gr: Dictionary in by_area[area_name]["groups"]:
 			if int(gr["distribution"]) != LevelAreas.DISTRIBUTION_EXACT:
 				continue
-			if float(gr["chance"]) < 1.0 and rng.randf() >= float(gr["chance"]):
+			if float(gr["chance"]) < EXACT_SURE and rng.randf() >= float(gr["chance"]):
+				continue  # one roll for the whole group
+			var count := maxi(int(gr["exact"]), 0)
+			if in_rift and int(gr["type"]) == GROUP_TYPE_NORMAL:  # a rift level's spawn density multiplier
+				var more := count * dense
+				count = maxi(int(more) + (1 if rng.randf() < more - floorf(more) else 0), 1)
+			for k in count:
+				place_exact.call(mine, gr, pop, int(gr["type"]) in GROUP_TYPES_SPECIAL)
+	# the XP density budget, once per level area (braki2 131): its walkable tiles are the sum over its
+	# scenes of their spawnable nodes (ours: their walk squares when the file gives none) times their XP
+	# density multiplier. In a rift level whose table names an elite population, first
+	# floor(global elite density x the level's elite density multiplier / 1000 x tiles) elite packs: each
+	# a population of it at random, its XP density group by weight (exact count field), placed once
+	# (its chance rolled; one per scene first when special). Then the level area's own XP density
+	# groups, by the same weight, while the budget (tiles x a random X between the globals' XP density
+	# min and max / 1000, x the rift's density multiplier) lasts, each placed as an exact group (never
+	# special) and taking its least experience (_group_min_xp, at least 0.01) off it. Ours: a placement
+	# that finds no room is dropped (the game lays the level again); at most XP_PACKS_MOST groups.
+	var by_xp_weight := func(list: Array) -> Dictionary:  # a group by its exact count field (> 0)
+		var total := 0
+		for gr: Dictionary in list:
+			total += int(gr["exact"])
+		if total <= 0:
+			return {}
+		var r := rng.randi_range(0, total - 1)
+		var run := 0
+		for gr: Dictionary in list:
+			run += int(gr["exact"])
+			if run >= r:  # (reached: the first one has one unit more, as the game's)
+				return gr
+		return list[-1]
+	var xp_density := func(gr: Dictionary) -> bool:
+		return int(gr["distribution"]) == LevelAreas.DISTRIBUTION_XP_DENSITY and int(gr["exact"]) > 0
+	var table: Dictionary = rift.get("table", {}) if in_rift else {}
+	for area_name: String in by_area:
+		var mine: Array = []
+		var tiles := 0.0
+		for i in scenes.size():
+			var sc: Dictionary = scenes[i]
+			if String(sc["area"]) != area_name:
 				continue
-			for k in maxi(int(gr["exact"]), 0):
-				var first := rng.randi_range(0, mine.size() - 1)
-				for j in mine.size():  # a scene with no room: the next ones of its level area
-					var at := _pack_spot(spot_rng, mine[(first + j) % mine.size()], used)
-					if at != Vector3.INF:
-						pack.call(at, gr, pop)
-						break
+			mine.append(i)
+			var n := int(sc.get("nodes", -1))
+			tiles += (float(n) if n >= 0 else (sc["squares"] as Array).size() * share) * float(sc.get("xp", 1.0))
+		if mine.is_empty():
+			continue
+		var walkable_tiles := roundi(tiles)
+		var elite_area := int(table.get("elite_area", -1))
+		if elite_area > 0:
+			var elite_name := String(g.call("sno_name", LevelAreas.GROUP_AREA, elite_area))
+			var elite_pops: Array = _level_area(g, elite_name).get("populations", []) if not elite_name.is_empty() else []
+			var n := floori(global_value("global_elite_density", 0.0) * float(table.get("elite_density", 0.0)) / 1000.0
+					* walkable_tiles)
+			for k in (mini(n, XP_PACKS_MOST) if not elite_pops.is_empty() else 0):
+				var epop: Dictionary = elite_pops[rng.randi_range(0, elite_pops.size() - 1)]
+				var egroups: Array = (epop.get("groups", []) as Array).filter(func(gr: Dictionary) -> bool:
+						return xp_density.call(gr) and int(gr["team"]) in LevelAreas.TEAM_MONSTERS \
+								and _spawn_condition_met(g, int(gr["condition"])))
+				var egr: Dictionary = by_xp_weight.call(egroups)
+				if egr.is_empty():
+					continue
+				if float(egr["chance"]) < EXACT_SURE and rng.randf() >= float(egr["chance"]):
+					continue
+				place_exact.call(mine, egr, epop, int(egr["type"]) in GROUP_TYPES_SPECIAL)
+		var pop: Dictionary = by_area[area_name]["population"]
+		var own: Array = (by_area[area_name]["groups"] as Array).filter(func(gr: Dictionary) -> bool: return xp_density.call(gr))
+		if own.is_empty():
+			continue
+		var low := global_value("monster_xp_density_min", 0.0)
+		var x := low + rng.randf() * maxf(global_value("monster_xp_density_max", 0.0) - low, 0.0)
+		var budget := walkable_tiles * x / 1000.0 * (dense if in_rift else 1.0)
+		var guard := 0
+		while budget > 0.000001 and guard < XP_PACKS_MOST:
+			guard += 1
+			var gr: Dictionary = by_xp_weight.call(own)
+			if gr.is_empty():
+				break
+			if float(gr["chance"]) >= EXACT_SURE or rng.randf() < float(gr["chance"]):
+				for k in maxi(int(gr["exact"]), 0):
+					place_exact.call(mine, gr, pop, false)
+			budget -= maxf(_group_min_xp(g, gr), 0.01)
 	_place_shrines_unless_gizmos(rng, squares)
 	if OS.has_environment("PROBE_POPULATION"):
 		print("POPULATION squares=%d scenes=%d areas=%d packs=%d" % [squares.size(), scenes.size(), by_area.size(), packs[0]])
@@ -12353,16 +12599,42 @@ func _populate() -> void:
 			made[ElitesLib.CHAMPION], made[ElitesLib.RARE]])
 
 
-## An elite's affixes (elites.gd roll) for a monster of `actor`: its monster file's own and
-## disallowed affixes, the monster level's four affix weights (MonsterLevels 0xDC..0xE8). Ours: no
-## monster counts as ranged (the ranged-only affixes never come; the monster's category is not read).
-func _elite_roll(g: Object, rng: RandomNumberGenerator, rank: String, actor: String) -> Array:
+## A monster's affixes (elites.gd roll) for a monster of `actor` and `rank`: `given` (a rare minion's
+## share of its rare's), its monster file's own, random and disallowed affixes, the monster level's
+## four affix weights (MonsterLevels 0xDC..0xE8). Ours: no monster counts as ranged (the ranged-only
+## affixes never come; the monster's category is not read).
+func _elite_roll(g: Object, rng: RandomNumberGenerator, rank: String, actor: String, given := []) -> Array:
 	_monster_levels(g)
 	var level := monster_level()
 	var weights: Array = []
 	for k in 4:
 		weights.append(_level_column(ElitesLib.AFFIX_WEIGHT_COLUMN + k, level))
-	return elites.call("roll", rng, rank, level, weights, _monster_spawns(g, actor), false)
+	return elites.call("roll", rng, rank, level, weights, _monster_spawns(g, actor), false, given)
+
+
+## A population's normal monster, unique or boss (`rank` ElitesLib NORMAL, UNIQUE, BOSS) of `actor`
+## gets its affixes as the game gives every rank (braki2 126): its monster file's own (0x430) and its
+## random affix count's (0x42C; _elite_roll), a unique's and a boss's after its rank's base row
+## (base_row "Unique"); their names, keys and attributes kept as an elite's (_make_elite: Movement_Scalar
+## its speed) and their powers registered. Its rank, life and light are left as they are. Nothing when
+## it has neither affixes nor a base row.
+func _give_affixes(g: Object, rng: RandomNumberGenerator, piece: Node3D, rank: String, actor: String) -> void:
+	var spawns := _monster_spawns(g, actor)
+	var base: Dictionary = elites.call("base_row", rank) if elites != null else {}
+	if base.is_empty() and (spawns.get("affixes", []) as Array).is_empty() and int(spawns.get("random_affixes", 0)) < 1:
+		return
+	var rolled: Array = _elite_roll(g, rng, rank, actor)
+	var rows: Array = rolled.duplicate()
+	if not base.is_empty():
+		rows.push_front(base)
+	var attrs := ElitesLib.attributes_of(g, rows, monster_level(), false)
+	piece.set_meta("affixes", ElitesLib.shown_names(rolled))
+	piece.set_meta("affix_keys", rolled.map(func(a: Dictionary) -> String: return String(a["key"])))
+	piece.set_meta("affix_attributes", attrs)
+	if attrs.has("Movement_Scalar"):
+		piece.set_meta("speed", maxf(0.1, 1.0 + float(attrs["Movement_Scalar"])))
+	if affix_powers != null and not rolled.is_empty():
+		affix_powers.call("register", piece)
 
 
 ## A monster's own packs (elites.gd monster_spawns), by its actor, each item's actor named ("" for
@@ -12381,16 +12653,65 @@ func _monster_spawns(g: Object, actor: String) -> Dictionary:
 	return monster_spawn_cache[actor]
 
 
+## A spawn group's least experience (braki2 131): its exact count times the sum over its items of a
+## normal, unique or boss item's fewest times its monster's Experience modifier; a champion item's
+## smallest positive sum over its monster file's champion groups of each member's count times its
+## Experience modifier; a rare item's own modifier plus the smallest positive sum over its minion
+## groups of each item's fewest times its modifier. Ours: an encounter item counted by its first actor.
+var group_xp_cache := {}
+func _group_min_xp(g: Object, gr: Dictionary) -> float:
+	if group_xp_cache.has(gr):
+		return group_xp_cache[gr]
+	var xp := func(actor: String) -> float:
+		if actor.is_empty() or not _read_monster_spec(actor):
+			return 0.0
+		return float(monster_specs[actor][6])
+	var sum := 0.0
+	for it: Dictionary in gr["items"]:
+		var actor := ""
+		if int(it["group"]) == LevelAreas.GROUP_ACTOR:
+			var name := String(g.call("sno_name", LevelAreas.GROUP_ACTOR, int(it["handle"])))
+			actor = "Actor\\" + name + ".acr" if not name.is_empty() else ""
+		elif int(it["group"]) == LevelAreas.GROUP_ENCOUNTER:
+			var options := _encounter_options(g, int(it["handle"]))
+			actor = String(options[0][0]) if not options.is_empty() else ""
+		if actor.is_empty():
+			continue
+		var rarity := int(it["rarity"])
+		if rarity in [LevelAreas.RARITY_NORMAL, LevelAreas.RARITY_UNIQUE, LevelAreas.RARITY_BOSS]:
+			sum += maxi(int(it["min"]), 0) * float(xp.call(actor))
+		elif rarity in [LevelAreas.RARITY_CHAMPION, LevelAreas.RARITY_RARE]:
+			var spawns := _monster_spawns(g, actor)
+			var least := 0.0
+			for cg: Dictionary in spawns.get("champion_groups" if rarity == LevelAreas.RARITY_CHAMPION else "minion_groups", []):
+				var part := 0.0
+				for e: Dictionary in cg["items"]:
+					var who := String(e["actor"]) if not String(e["actor"]).is_empty() else actor
+					var n := int(e["count"]) if rarity == LevelAreas.RARITY_CHAMPION else int(e["min"])
+					part += maxi(n, 0) * float(xp.call(who))
+				if part > 0.0 and (least <= 0.0 or part < least):
+					least = part
+			sum += least + (float(xp.call(actor)) if rarity == LevelAreas.RARITY_RARE else 0.0)
+	var out := maxi(int(gr["exact"]), 0) * sum
+	group_xp_cache[gr] = out
+	return out
+
+
 ## A population's or a spawn item's farming multiplier (`key`); 1 when the data gives none (ours).
 static func _farming(d: Dictionary, key: String) -> float:
 	var v := float(d.get(key, 1.0))
 	return v if v > 0.0 else 1.0
 
 
-## The ground each placed scene gives its level area's packs: the squares of `squares` (the walkable
-## ground counted) within the scene's bounds, a square in the first scene's whose bounds hold it (as
-## area_at), and the scene's first level area (`only` instead, when given). [{"area", "box",
-## "squares"}]; one scene of all the squares, of `fallback`'s area, when no scene has bounds.
+## The ground each placed scene gives its level areas' packs (braki2 129): the squares of `squares`
+## (the spawnable ground counted) within the scene's bounds, a square in the first scene's whose bounds
+## hold it (as area_at), split by the level area its navigation names (WalkMap spawn_slots: a slot of
+## the scene's four; a slot with no level area gives none; ours: a scene without the slot list, its
+## first level area) or `only`'s, when given. [{"area", "box", "squares", "scene", "slot",
+## "spawnable" (every square of `squares`, the spawn-area test's), "nodes" (the scene's spawnable node
+## count for that slot, its file's; -1 unknown), "xp" (its XP density multiplier)}], a scene once per
+## level area; one
+## scene of all the squares, of `fallback`'s area, when no scene has bounds.
 func _spawn_scenes(squares: Array, fallback: String, only := "") -> Array:
 	var walkable := {}
 	for key: Vector2i in squares:
@@ -12399,9 +12720,12 @@ func _spawn_scenes(squares: Array, fallback: String, only := "") -> Array:
 	var out: Array = []
 	for e: Array in area_boxes:
 		var b: AABB = e[0]
+		var slots: Array = e[5] if e.size() > 5 else []
+		var nodes: PackedInt32Array = e[6] if e.size() > 6 else PackedInt32Array()
+		var xp_scale: float = e[7] if e.size() > 7 else 1.0
 		var lo := walk_map.cell_of(b.position)
 		var hi := walk_map.cell_of(b.end)
-		var mine: Array = []
+		var mine := {}  # slot -> its squares
 		for y in range(lo.y, hi.y + 1):
 			for x in range(lo.x, hi.x + 1):
 				var key := Vector2i(x, y)
@@ -12410,35 +12734,80 @@ func _spawn_scenes(squares: Array, fallback: String, only := "") -> Array:
 				var c := walk_map.centre_of(key)
 				if c.x >= b.position.x and c.x <= b.end.x and c.y >= b.position.y and c.y <= b.end.y:
 					claimed[key] = true
-					mine.append(key)
-		if not mine.is_empty():
-			out.append({"area": only if not only.is_empty() else String(e[1]).get_file().get_basename(),
-					"box": b, "squares": mine})
+					var slot := int(walk_map.spawn_slots.get(key, 0))
+					if not mine.has(slot):
+						mine[slot] = []
+					mine[slot].append(key)
+		var slot_list: Array = mine.keys()
+		slot_list.sort()
+		for slot: int in slot_list:
+			var area := only
+			if area.is_empty():
+				if slots.is_empty():
+					area = String(e[1]).get_file().get_basename()
+				elif slot < slots.size():
+					area = String(slots[slot]).get_file().get_basename()
+			if area.is_empty():
+				continue
+			out.append({"area": area, "box": b, "squares": mine[slot], "scene": String(e[2]), "slot": slot,
+					"spawnable": walkable, "nodes": nodes[slot] if slot < nodes.size() else -1, "xp": xp_scale})
 	if out.is_empty():
-		out.append({"area": only if not only.is_empty() else fallback, "box": AABB(), "squares": squares})
+		out.append({"area": only if not only.is_empty() else fallback, "box": AABB(), "squares": squares,
+				"scene": "", "slot": 0, "spawnable": walkable, "nodes": -1, "xp": 1.0})
 	return out
 
 
-## A pack's spot in a scene, as the game picks it: up to SPOT_TRIES tries, each a spawnable square
-## of the scene at random; one whose centre has not SPOT_ROOM of room inside the scene's bounds is an
-## easy out, tried again (SPOT_EASY_OUTS of them at most); else a free walkable square within
-## SPOT_REACH of it (ours: of the walk grid, not one another pack stands on) is the spot.
-## Vector3.INF when none is found.
+## The walk squares inside the world's no-spawn circles (spawn_circles: its scenes' marker sets', its
+## adventures', its gizmo location actors' No Spawn Radius; braki2 129): a square whose centre lies in
+## one. Vector2i -> true.
+func _spawn_circle_squares() -> Dictionary:
+	var out := {}
+	for c: Vector3 in spawn_circles:
+		if c.z <= 0.0:
+			continue
+		var lo := walk_map.cell_of(Vector3(c.x - c.z, c.y - c.z, 0.0))
+		var hi := walk_map.cell_of(Vector3(c.x + c.z, c.y + c.z, 0.0))
+		for y in range(lo.y, hi.y + 1):
+			for x in range(lo.x, hi.x + 1):
+				var key := Vector2i(x, y)
+				var p := walk_map.centre_of(key)
+				if Vector2(p.x - c.x, p.y - c.y).length_squared() <= c.z * c.z:
+					out[key] = true
+	return out
+
+
+## A pack's spot in a scene, as the game picks it (braki2 129): while fewer than SPOT_EASY_OUTS easy
+## outs and fewer than SPOT_TRIES tries are used, a spawnable square of the scene at random; one whose
+## centre has not SPOT_ROOM of room inside the scene's bounds is an easy out (the last one drops the
+## pack); else a try, which needs every square within SPOT_ROOM of it spawnable (the spawn-area test,
+## scene "spawnable"), then a free walkable square within SPOT_REACH of it (ours: of the walk grid,
+## not one another pack stands on) is the spot. Vector3.INF when none is found.
 func _pack_spot(rng: RandomNumberGenerator, scene: Dictionary, used: Dictionary) -> Vector3:
 	var list: Array = scene["squares"]
 	var b: AABB = scene["box"]
 	var bounded := b.size.x > 0.0 and b.size.y > 0.0
 	var reach := maxi(1, ceili(SPOT_REACH / float(walk_map.square)))
+	var room := ceili(SPOT_ROOM / float(walk_map.square))
+	var spawnable: Dictionary = scene.get("spawnable", {})
 	var easy := 0
 	var tries := 0
-	while tries < SPOT_TRIES and not list.is_empty():
-		var at := walk_map.centre_of(list[rng.randi_range(0, list.size() - 1)])
+	while easy < SPOT_EASY_OUTS and tries < SPOT_TRIES and not list.is_empty():
+		var square: Vector2i = list[rng.randi_range(0, list.size() - 1)]
+		var at := walk_map.centre_of(square)
 		if bounded and (at.x - SPOT_ROOM < b.position.x or at.x + SPOT_ROOM > b.end.x
 				or at.y - SPOT_ROOM < b.position.y or at.y + SPOT_ROOM > b.end.y):
-			if easy < SPOT_EASY_OUTS:
-				easy += 1
-				continue
+			easy += 1
+			continue
 		tries += 1
+		var roomy := true
+		for dy in range(-room, room + 1):
+			for dx in range(-room, room + 1):
+				var near := square + Vector2i(dx, dy)
+				if Vector2(dx, dy).length() * walk_map.square <= SPOT_ROOM and not spawnable.is_empty() \
+						and not spawnable.has(near):
+					roomy = false
+		if not roomy:
+			continue
 		var key := walk_map.nearest_walkable(at, reach)
 		if walk_map.is_open(key) and not used.has(key):
 			used[key] = true
@@ -12496,6 +12865,7 @@ func _spawn_item_actor(g: Object, rng: RandomNumberGenerator, item: Dictionary) 
 	return actor if int((g.call("actor_info", actor) as Dictionary).get("type", 0)) == ACTOR_MONSTER else ""
 
 
+const TAG_NO_SPAWN_RADIUS := 0x40000  # actor tag, float: no population within it of the actor (braki2 129)
 ## The world's gizmo location markers (types 50 to 101: locations 0 to 51) made what their scene's level
 ## area spawns there (its gizmo spawns, or another area's it names): each entry of a location takes a
 ## count of its markers between its fewest and most (none when both are 0), each kept by its
@@ -12584,6 +12954,12 @@ func _resolve_gizmo_locations(g: Object, world: String, scenes: Array, marks: Ar
 				a["gizmo_location"] = loc
 				out[i] = a
 				gizmo_spawned += 1
+				if a.has("actor"):  # its No Spawn Radius keeps the population off round it
+					var reach := float((g.call("actor_info", String(a["actor"])).get("tags", {}) as Dictionary)
+							.get(TAG_NO_SPAWN_RADIUS, 0.0))
+					if reach > 0.0:
+						var mid: Vector3 = a.get("position", Vector3.ZERO)
+						spawn_circles.append(Vector3(mid.x, mid.y, reach))
 	return out
 
 
@@ -12591,21 +12967,22 @@ func _resolve_gizmo_locations(g: Object, world: String, scenes: Array, marks: Ar
 ## of the set (.mrk, the native marker_set_info) moved from the adventure's origin to the location, turned
 ## as the location's marker and then by the adventure's turn (LevelAreas.adventure_turn), in the location's
 ## scene. Its actors stand there and its encounters are rolled as the world's own. [] for none.
-var adventure_cache := {}  # handle -> [adventure, its marker set's markers]
+var adventure_cache := {}  # handle -> [adventure, its marker set's markers, its no-spawn circles]
 var adventures_placed := 0
 var adventure_spots: Array = []  # [adventure handle, where it stands] of the world's gizmo locations
 
 
 func _adventure_markers(g: Object, handle: int, at: Dictionary, rng: RandomNumberGenerator) -> Array:
 	if not adventure_cache.has(handle):
-		var entry: Array = [{}, []]
+		var entry: Array = [{}, [], []]
 		var name := String(g.call("sno_name", LevelAreas.GROUP_ADVENTURE, handle))
 		if not name.is_empty():
 			var adv := LevelAreas.adventure(g.call("file_bytes", "Adventure\\" + name + ".adv"))
 			var set_name := String(g.call("sno_name", LevelAreas.GROUP_MARKER_SET, int(adv.get("marker_set", -1)))) \
 					if not adv.is_empty() else ""
 			if not set_name.is_empty():
-				entry = [adv, (g.call("marker_set_info", "MarkerSet\\" + set_name + ".mrk") as Dictionary).get("markers", [])]
+				var set_info: Dictionary = g.call("marker_set_info", "MarkerSet\\" + set_name + ".mrk")
+				entry = [adv, set_info.get("markers", []), set_info.get("no_spawn", [])]
 		adventure_cache[handle] = entry
 	var adv: Dictionary = adventure_cache[handle][0]
 	var marks: Array = adventure_cache[handle][1]
@@ -12614,6 +12991,9 @@ func _adventure_markers(g: Object, handle: int, at: Dictionary, rng: RandomNumbe
 	var turn := LevelAreas.adventure_turn(rng, adv)
 	var origin: Vector3 = at.get("position", Vector3.ZERO)
 	var base: Quaternion = at.get("rotation", Quaternion.IDENTITY)
+	for c: Vector3 in adventure_cache[handle][2]:  # its set's no-spawn circles, placed as its markers
+		var mid: Vector3 = LevelAreas.adventure_place({"position": Vector3(c.x, c.y, 0.0)}, origin, base, turn)["position"]
+		spawn_circles.append(Vector3(mid.x, mid.y, c.z))
 	var out: Array = []
 	for m: Dictionary in marks:
 		var p := LevelAreas.adventure_place(m, origin, base, turn)
@@ -12749,7 +13129,7 @@ func _world_layout(g: Object, name: String) -> Dictionary:
 			loose_cache[scene] = Dungeon.loose_sides(g.call("scene_navigation", scene), int(t.get("exits", 0))) \
 					if not scene.is_empty() else 0
 		t["loose"] = loose_cache[scene]
-	var made: Dictionary = Dungeon.generate(gen, seed_value)
+	var made: Dictionary = Dungeon.generate(gen, seed_value, Dungeon.ATTEMPTS, _bounty_required_scene(name))
 	if not (made.get("failed", []) as Array).is_empty():
 		push_warning("%s: generated without %s" % [name, made["failed"]])
 	var laid: Dictionary = _while_loading(func() -> Dictionary: return g.call("world_info", name, made["placed"]), 0.0)
@@ -12777,6 +13157,31 @@ func _world_layout(g: Object, name: String) -> Dictionary:
 		if String(m.get("dest_world", "")) == next_world and next_entrance >= 0 and not m.has("entrance"):
 			m["entrance"] = next_entrance
 	return laid
+
+
+## The scene an open bounty needs in the generated world `world` (braki2 136): of the open quests (those
+## under way, then this game's bounties) the first that is not complete, is a bounty (type 5) and whose
+## bounty data names `world` its Required Scene World gives its Required Scene (quest +0xE8, a Scene
+## handle). -1 for none. Its Required Scene 2 and required labels are not used here (as the game's layout).
+func _bounty_required_scene(world: String) -> int:
+	if quests == null:
+		return -1
+	var open: Array = quests.state.keys()
+	for act: Variant in (current_hero.get("bounties", {}) as Dictionary):
+		for q: Variant in current_hero["bounties"][act]:
+			if not open.has(String(q)):
+				open.append(String(q))
+	var stem := world.get_file().get_basename().to_lower()
+	for q: Variant in open:
+		var path := String(q)
+		if quests.call("is_complete", path):
+			continue
+		var info: Dictionary = quests.call("info", path)
+		if int(info.get("type", -1)) != BOUNTY_TYPE or int(info.get("bounty_required_scene", -1)) <= 0:
+			continue
+		if String(info.get("bounty_required_scene_world", "")).get_file().get_basename().to_lower() == stem:
+			return int(info["bounty_required_scene"])
+	return -1
 
 
 ## Through a way: the loading screen, the hero saved, the next world built and the hero standing at
@@ -15731,6 +16136,12 @@ func _restore_used() -> void:
 		var how := String(used_things.get(_thing_key(piece), ""))
 		if how.is_empty():
 			continue
+		if how.begins_with(DAMAGED_PREFIX):  # a door hit before: its damage state recreated (braki2 134)
+			var state := int(how.trim_prefix(DAMAGED_PREFIX))
+			piece.set_meta("damage_state", state)
+			if state > 0:
+				_change_look(piece, MESSAGE_RECREATE_DAMAGE_STATE + state - 1)
+			continue
 		piece.set_meta("looted", true)
 		if how == "collapsed":  # a floor that gave way: in its Dead pose
 			piece.set_meta("collapsed", true)
@@ -15827,10 +16238,13 @@ func _open_treasure(piece: Node3D, wait := 0.0) -> void:
 ## (0x10362, default 1) is set, else at once. With Chest Removes Collision On Operation (0x103C7) its
 ## blocker goes. Not done: the trap (Chest Chance To Trigger Trap 0x1030F: which power the chest
 ## casts, its "first power slot", is not traced), the Nephalem Valor stack (0x103C9: no Valor here),
-## the drop toward the camera at its radius + 7. The monster stands at the chest's place, in a random
-## facing (ours: its contact point and Spawn Exact Location are not read). False for another gizmo.
+## the drop toward the camera at its radius + 7. Where the monster stands: _wreck_spawn. Its trap
+## (_chest_trap) is checked at the same contact moment, outside a tiered rift. False for another gizmo.
 const GIZMO_CHEST := 1
 const TAG_SPAWNED_MONSTER_ANIM := 0x10340
+const TAG_POWER_ON_OPERATE := 0x10360  # a gizmo's power slot 0: a chest's trap (Power SNO, group 29)
+const TAG_TRAP_CHANCE := 0x1030F       # Chest Chance To Trigger Trap (float, default 0.15)
+const TRAP_CHANCE_DEFAULT := 0.15
 const TAG_SYNC_SPAWN_TO_ANIM := 0x10362
 const TAG_CHEST_REMOVES_COLLISION := 0x103C7
 func _open_chest(piece: Node3D, opening: Dictionary) -> bool:
@@ -15845,11 +16259,14 @@ func _open_chest(piece: Node3D, opening: Dictionary) -> bool:
 		var hits: PackedFloat32Array = (perms[0] as Dictionary).get("contacts", PackedFloat32Array()) \
 				if not perms.is_empty() else PackedFloat32Array()
 		contact = hits[0] if not hits.is_empty() else 0.0
-	if int(rift.get("tier", 0)) > 0:  # a tiered run: no chest treasure
+	if int(rift.get("tier", 0)) > 0:  # a tiered run: no chest treasure (and no trap check)
 		piece.set_meta("looted", true)
 		_mark_used(piece, "opened")
 	else:
 		_open_treasure(piece, contact)
+		get_tree().create_timer(maxf(contact, 0.01)).timeout.connect(func() -> void:  # with the treasure
+			if is_instance_valid(piece):
+				_chest_trap(g, piece, walker))
 	var chance := float(tags.get(TAG_CHANCE_TO_SPAWN, 0.0))
 	var encounter := int((info.get("sno_tags", {}) as Dictionary).get(TAG_SPAWNED_ENCOUNTER,
 			tags.get(TAG_SPAWNED_ENCOUNTER, -1)))
@@ -16493,6 +16910,9 @@ func operate_scripted(piece: Node3D) -> void:
 ## change-look events are on it, on doors, chests, lecterns, breakables and monsters). Only for an
 ## actor whose animations change no look: those do it at their own times (_watch_looks).
 const MESSAGE_USED := 22
+const MESSAGE_DAMAGE_STATE := 2510           # + n - 1: a damage state raised to n (braki2 134)
+const MESSAGE_RECREATE_DAMAGE_STATE := 2550  # + n - 1: shown again in damage state n
+const DAMAGED_PREFIX := "damaged:"           # a used thing's entry for a door in damage state n
 const TRIGGER_CHANGE_LOOK := 13
 ## Two events of this trigger mark a swing's stroke in the attack animations (Monk_Male_1HS_Attack_01:
 ## 0.26 s and 0.48 s, the sword's sweep; our reading): its weapon trail is laid between them.

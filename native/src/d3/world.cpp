@@ -385,6 +385,9 @@ bool parse_scene_info(const uint8_t *data, size_t size, const std::string &build
 		out.inclusions = u32_list(view, 0xE0, "inclusions");
 		out.marker_sets = u32_list(view, 0x120, "marker sets");
 		out.look_hash = view.u32(body(0x160));
+		for (int k = 0; k < 4; k++) {
+			out.dist_nodes[k] = view.i32(body(0x70 + 4 * k));
+		}
 	});
 	if (!ok) {
 		out = SceneInfo();

@@ -1064,7 +1064,12 @@ func _hydra_power() -> void:
 		return [float(main.call("_weapon_hit")) * float(main.call("attacks_per_second"))])
 	_h("PowerGetOwnerAttacksPerSecondTotal", func(_a: Array) -> Array: return [float(main.call("attacks_per_second"))])
 	_h("PowerGetOwnerWeaponRange", func(_a: Array) -> Array: return [MELEE_REACH])
-	_h("PowerPlayerGetPets", func(_a: Array) -> Array: return [Lua.LuaTable.new()])  # the engine's hero has no pets
+	_h("PowerPlayerGetPets", func(a: Array) -> Array:  # (player[, pet type]): the hero's pets (main.gd hero_pets_of)
+		var kind: Variant = _arg(a, 1)
+		var ids := []
+		for piece: Node3D in main.call("hero_pets_of", int(kind) if kind is float else -2):
+			ids.append(_id(piece))
+		return [_list(ids)])
 	_h("PowerPlayerIsDualWielding", func(_a: Array) -> Array:
 		return [(main.equipped as Dictionary).has(4) and float((main.equipped[4] as Dictionary).get("damage_min", 0.0)) > 0.0])
 

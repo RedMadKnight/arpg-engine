@@ -116,6 +116,7 @@ var next_instance := 1
 var current: Dictionary = {}  # the instance whose handler runs
 var threads: Array = []  # [{"thread", "vm", "inst", "until" (s)}]
 var live := {}           # "power|n|holder" -> [buff records] (skills.gd stack_buff lists)
+var looks := {}          # the same -> the handle of its Buff n Effect Group on the holder (effect_groups.gd)
 var actor_ids := {}      # piece instance id -> actor number
 var actor_pieces := {}   # actor number -> piece
 var proxies := {}        # actor number -> {"at", "facing", "until"}
@@ -590,6 +591,15 @@ func _apply_buff(inst: Dictionary, n: int, holder: float) -> bool:
 	if not SkillsLib.stack_buff(list, rec, int(t["rule"]), int(t["max"])):
 		return false
 	live[key] = list
+	if not looks.has(key):
+		# its look (Buff n Effect Group) is on the holder while the buff is: the game's Power Buff n
+		# Visual Effect attribute, put by the buff itself (the clean-room description of buffs)
+		var on := _piece(holder)
+		var fx: Node = main.get("effect_groups")
+		if on != null and fx != null:
+			var h := int(fx.call("buff_look", String(inst["power"]), n, on))
+			if h != 0:
+				looks[key] = h
 	_buff_effects(rec, t)
 	if holder == HERO:
 		hero_changed = true
@@ -678,6 +688,11 @@ func _remove_record(rec: Dictionary, reason: int, tell: bool) -> void:
 	list.remove_at(at)
 	if list.is_empty():
 		live.erase(key)
+		if looks.has(key):
+			var fx: Node = main.get("effect_groups")
+			if fx != null:
+				fx.call("remove", int(looks[key]))  # its look's outro
+			looks.erase(key)
 	if float(rec["holder"]) == HERO:
 		hero_changed = true
 	if tell:

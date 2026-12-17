@@ -403,6 +403,24 @@ func _end_buff_at(key: String, h: int, seconds: float) -> void:
 		remove(h))
 
 
+## Buff `n`'s look of `power` on `on` (its Buff n Effect Group: 0x42000 + the tens x 0x10 + the units),
+## for a power's script holding the buff (power_scripts.gd); its handle, 0 none.
+func buff_look(power: String, n: int, on: Node3D) -> int:
+	var g: Object = main.call("_native_game")
+	if g == null or n < 0 or n > 31 or not bool(g.call("has", power)):
+		return 0
+	var tags := _tags_of(g, power)
+	var tag := BUFF_FIRST + (n / 10) * 0x10 + n % 10
+	return play(_group_name(g, tags[tag]), on, on.position) if tags.has(tag) else 0
+
+
+## A power whose script runs (the hero's: cast and its contacts run it; a monster's act does not): its
+## buffs' looks come with its script's buffs (buff_look), not by our times.
+func _scripted(power: String) -> bool:
+	var ps: Node = main.get("power_scripts")
+	return ps != null and bool(ps.call("runs", power))
+
+
 static func _is_buff_tag(tag: int) -> bool:
 	return (tag >= 0x42000 and tag <= 0x42009) or (tag >= 0x42010 and tag <= 0x42019) \
 			or (tag >= 0x42020 and tag <= 0x42029) or (tag >= 0x42030 and tag <= 0x42031)
@@ -432,7 +450,7 @@ func cast(name: String, caster: Node3D, from: Vector3, target: Node3D, to: Vecto
 	if hits.is_empty():
 		hits = TARGET_GROUPS_FEMALE.filter(func(t: int) -> bool: return tags.has(t))
 	for t: int in tags:
-		if _is_buff_tag(t):
+		if _is_buff_tag(t):  # (a script's cast: its power's script is not run here)
 			# a harmful one on the target, the others on the caster (when there is one)
 			var harmful := int(tags.get(t + BUFF_HARMFUL, 0)) == 1
 			var on := target if harmful or caster == null else caster
@@ -486,7 +504,7 @@ func hero_cast(power: String, hero: Node3D, female: bool, may_channel := true) -
 			out.append(play(_group_name(g, tags[t]), hero, hero.position))
 	var channelled := may_channel and SkillsLib.value_or(g, power, TAG_CHANNELLED, 0.0) > 0.0
 	for t: int in tags:
-		if _is_buff_tag(t) and int(tags.get(t + BUFF_HARMFUL, 0)) != 1:
+		if _is_buff_tag(t) and int(tags.get(t + BUFF_HARMFUL, 0)) != 1 and not (hero == main.walker and _scripted(power)):
 			if channelled:
 				var h := play(_group_name(g, tags[t]), hero, hero.position)
 				if h != 0:
@@ -521,7 +539,7 @@ func hero_contact(power: String, target: Node3D) -> void:
 	for t: int in hits:
 		play(_group_name(g, tags[t]), target, target.position)
 	for t: int in tags:
-		if _is_buff_tag(t) and int(tags.get(t + BUFF_HARMFUL, 0)) == 1:
+		if _is_buff_tag(t) and int(tags.get(t + BUFF_HARMFUL, 0)) == 1 and not _scripted(power):
 			_buff(g, power, t, _group_name(g, tags[t]), target, target.position, buff_seconds(g, power, true))
 
 

@@ -4272,6 +4272,8 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 		return
 	if stage >= 0:
 		combo_stage[power] = [(stage + 1) % stages, now]
+	_choose_hand(g, power, stage)  # dual wielding: the hand this use takes (braki2 113)
+	SkillsLib.attacks_per_second = attacks_per_second()
 	_spend(cost, secondary)
 	if life_cost > 0.0:
 		life = maxf(1.0, life - life_cost)
@@ -4891,9 +4893,10 @@ func _hero_female() -> bool:
 ## the percent every attack speed bonus added together (a shrine's, the gems', paragon, sets: shares
 ## added, not multiplied source by source), the cap the globals' attack speed item percent cap / 100
 ## (none when the globals give none); within 0.01 and 5. Ours: every source counted as capped (which
-## buffs are uncapped is not read); the off hand's speed when dual wielding not used.
+## buffs are uncapped is not read). The weapon is the current hand's (Attacks_Per_Second_Item_
+## CurrentHand, braki2 113: a dual wielder's off hand when DualWield_Hand says so).
 func attacks_per_second() -> float:
-	var w: Dictionary = equipped.get(3, {})
+	var w := _hand_weapon()
 	var base := float(w.get("attacks_per_second", 0.0)) if float(w.get("attacks_per_second", 0.0)) > 0.0 else 1.0
 	var bonus: float = ((shrines.call("attack_speed") if shrines != null else 1.0) - 1.0) \
 			+ (float(_gem("attack_speed", [], 1.0)) - 1.0) + float(gear_stats().get("attack_speed", 0.0))
@@ -4901,6 +4904,63 @@ func attacks_per_second() -> float:
 	if cap > 0.0:
 		bonus = minf(bonus, cap)
 	return clampf(base * maxf(0.1, 1.0 + bonus), 0.01, 5.0)
+
+
+## --- Dual wielding (braki2 113): a one-handed weapon in each hand. Whenever such a hero starts a
+## power: one that Uses Mainhand Only (0x503D0; a combo stage also Combo Level N Uses Main Hand Only,
+## 0x50867 + stage) takes the main hand (the off hand when there is no main-hand weapon but a one-handed
+## one in the off hand); else one Affected By Dual Wield (0x50300) takes DualWield_Hand_Next, which
+## then flips; the others the main hand. The chosen hand (DualWield_Hand) gives the weapon speed
+## (attacks_per_second) and the blow's damage (_weapon_hit). Ours: the plain swing counts as affected
+## by dual wield; a channel's pulse of an affected power flips the hand (the scripts'
+## PowerSwitchDualWieldHand). ---
+const TAG_AFFECTED_BY_DUAL_WIELD := 0x50300
+const TAG_MAINHAND_ONLY := 0x503D0
+const TAG_MAINHAND_ONLY_COMBO := 0x50867  # + stage (Combo Level 1..3)
+const ONE_HANDED := 1                     # WEAPON_CLASSES: a one-handed weapon
+var dual_hand := 0       # DualWield_Hand: 0 the main hand, 1 the off hand
+var dual_hand_next := 0  # DualWield_Hand_Next
+
+
+func dual_wielding() -> bool:
+	return equipped.has(3) and equipped.has(4) and _weapon_class(equipped[3]) == ONE_HANDED \
+			and _weapon_class(equipped[4]) == ONE_HANDED
+
+
+## The weapon of the current hand ({} bare-handed).
+func _hand_weapon() -> Dictionary:
+	if dual_hand == 1 and equipped.has(4) and _weapon_class(equipped[4]) == ONE_HANDED:
+		return equipped[4]
+	return equipped.get(3, {})
+
+
+## A power started (`power` "" for the plain swing; `stage` a combo's): the hand it uses.
+func _choose_hand(g: Object, power: String, stage := -1) -> void:
+	var off_only := not equipped.has(3) and equipped.has(4) and _weapon_class(equipped[4]) == ONE_HANDED
+	if not dual_wielding():
+		dual_hand = 1 if off_only else 0
+		return
+	var main_only := false
+	var affected := power.is_empty()
+	if g != null and not power.is_empty():
+		main_only = SkillsLib.value(g, power, TAG_MAINHAND_ONLY, 1, []) > 0.0 or (stage >= 0 and stage < 3
+				and SkillsLib.value(g, power, TAG_MAINHAND_ONLY_COMBO + stage, 1, []) > 0.0)
+		affected = SkillsLib.value(g, power, TAG_AFFECTED_BY_DUAL_WIELD, 1, []) > 0.0
+	if main_only:
+		dual_hand = 0
+	elif affected:
+		dual_hand = dual_hand_next
+		dual_hand_next = 1 - dual_hand
+	else:
+		dual_hand = 0
+
+
+## The current hand flipped (a script's PowerSwitchDualWieldHand, a channel's pulse): only while dual
+## wielding; the next power takes the other one.
+func switch_hand() -> void:
+	if dual_wielding():
+		dual_hand = 1 - dual_hand
+		dual_hand_next = 1 - dual_hand
 
 
 ## The hero's Movement_Scalar_Total: Movement_Scalar (1) times (1 + its movement bonus: paragon, sets
@@ -5128,6 +5188,7 @@ func _start_channel(slot: int, power: String, key: StringName) -> void:
 			_move_speed(walker_player, WALK_SPEED)) * CHANNEL_DASH
 	channel = {"power": power, "slot": slot, "anim": loop, "tick": 1.0 / maxf(aps, 0.2), "next": 0.0,
 			"cost": _skill_cost(g, power, true, power_totals()), "secondary": _pays_secondary(g, power),
+			"dual": SkillsLib.value(g, power, TAG_AFFECTED_BY_DUAL_WIELD, 1, []) > 0.0,
 			"share": _skill_share(g, power), "kind": _skill_kind(g, power), "missile": _skill_missile(g, power),
 			"translate": SkillsLib.value(g, power, SkillsLib.TAG_IS_TRANSLATE, 1, []) > 0.0,
 			"speed": speed * maxf(SkillsLib.value(g, power, SkillsLib.TAG_WALK_MULTIPLIER, 1, []), 1.0),
@@ -5209,6 +5270,8 @@ func _channel_tick() -> void:
 		return
 	_spend(cost, secondary)
 	last_attack = _now()
+	if bool(channel.get("dual", false)):
+		switch_hand()  # an affected channel's pulse takes the other hand (braki2 113, ours)
 	channel["ticks"] = int(channel.get("ticks", 0)) + 1
 	_new_blow(String(channel["power"]))  # a tick is one attack: its own life on hit
 	var share := float(channel["share"]) * float(channel["tick"])
@@ -7108,6 +7171,7 @@ func _swing(toward: Vector3) -> void:
 	walk_path = PackedVector3Array()
 	use_target = null
 	attack_target = null
+	_choose_hand(_native_game(), "")  # dual wielding: the hand this swing takes (braki2 113)
 	_play_blended(walker_player, &"hero/attack", ACT_BLEND)
 	last_attack = _now()
 	_gem("attacked", [], null)
@@ -14634,9 +14698,10 @@ func _replace_hero() -> void:
 		camera.follow = walker
 
 
-## A blow's damage: the equipped weapon's range (the item's damage minimum and range), or bare hands.
+## A blow's damage: the current hand's weapon's range (the item's damage minimum and range; braki2 113:
+## a dual wielder's off hand on its turn), or bare hands.
 func _weapon_hit() -> float:
-	var w: Dictionary = equipped.get(3, {})
+	var w := _hand_weapon()
 	if broken(w):
 		w = {}  # a broken weapon: bare hands
 	elif not w.is_empty():

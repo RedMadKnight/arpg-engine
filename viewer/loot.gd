@@ -968,6 +968,10 @@ func hero_stats(actor: String, level: int, bonus := {}) -> Dictionary:
 		out["secondary_type"] = int(cols[HERO_SECONDARY_TYPE])
 		out["secondary_max"] = maxf(0.0, cols[HERO_SECONDARY_BASE] + (level - 1) * cols[HERO_SECONDARY_LEVEL])
 		out["secondary_regen"] = cols[HERO_SECONDARY_REGEN]
+	if cols.size() > HERO_DUAL_BOTH:
+		# the class's chance that both weapons of a dual wielder strike at once (DualWieldBothAttackChance,
+		# braki2 113; read only: what it starts was not traced)
+		out["dual_both_chance"] = cols[HERO_DUAL_BOTH]
 	return out
 
 
@@ -984,6 +988,7 @@ const HERO_SECONDARY_TYPE := (0x44 - 0x18) / 4   # SecondaryResourceType (an int
 const HERO_SECONDARY_BASE := (0x84 - 0x18) / 4   # SecondaryResourceBase
 const HERO_SECONDARY_LEVEL := (0x88 - 0x18) / 4  # SecondaryResourceFactorLevel
 const HERO_SECONDARY_REGEN := (0x8C - 0x18) / 4  # SecondaryResourceRegen
+const HERO_DUAL_BOTH := (0xFC - 0x18) / 4        # DualWieldBothAttackChance
 
 
 ## --- Affixes ---

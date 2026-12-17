@@ -1139,8 +1139,10 @@ func _hydra_power() -> void:
 		for piece: Node3D in main.call("hero_pets_of", int(kind) if kind is float else -2):
 			ids.append(_id(piece))
 		return [_list(ids)])
-	_h("PowerPlayerIsDualWielding", func(_a: Array) -> Array:
-		return [(main.equipped as Dictionary).has(4) and float((main.equipped[4] as Dictionary).get("damage_min", 0.0)) > 0.0])
+	_h("PowerPlayerIsDualWielding", func(_a: Array) -> Array: return [bool(main.call("dual_wielding"))])  # braki2 113
+	_h("PowerSwitchDualWieldHand", func(_a: Array) -> Array:  # ([actor]): the hero's current hand flipped
+		main.call("switch_hand")  # (main.gd switch_hand, braki2 113; ours: the hand the next blow uses)
+		return [])
 
 
 ## The hero's class row of CLASSES ([] for none).

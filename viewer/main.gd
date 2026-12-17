@@ -9911,14 +9911,21 @@ func _gain_xp(g: Object, amount: int) -> void:
 		_show_progress()
 
 
+## Magic_Find_Total: the difficulty's (a greater rift's tier's) plus Magic_Find_Uncapped (a desecrated
+## Fortune shrine's; braki2 237) plus gear and paragon at most 3.0.
+func _magic_find_total(hard: Dictionary) -> float:
+	var gear := gear_stats()
+	return float(hard.get("magic_find", 0.0)) + float(gear.get("magic_find_uncapped", 0.0)) \
+			+ minf(float(gear.get("magic_find", 0.0)), 3.0)
+
+
 ## A treasure class rolled (with the hero's gold find) and dropped around `at` DROP_DELAY later.
 ## `no_drop`: the monster file's no-drop scale (loot.gd roll); `trash`: a kill that is no elite, unique
 ## or boss, whose white, blue and yellow wearables may turn to gold (_trash_gold). Every gold pile is
 ## then times the globals' gold reduction scalar (when below 1), one of 0 left out.
 func _drop_treasure(g: Object, tc: String, at: Vector3, no_drop := 1.0, trash := false) -> void:
 	var hard := _difficulty_row()
-	# Magic_Find_Total: the difficulty's (a greater rift's tier's) plus gear and paragon at most 3.0
-	loot.set("magic_find", float(hard.get("magic_find", 0.0)) + minf(float(gear_stats().get("magic_find", 0.0)), 3.0))
+	loot.set("magic_find", _magic_find_total(hard))
 	# the legendary entries' factors: x2 in any rift; a greater rift's tier bonus (loot.gd legendary_scale)
 	loot.set("in_rift", not rift.is_empty() and String(current_hero.get("world", "")) == String(rift.get("world", "")))
 	loot.set("rift_legendary_bonus", float(hard.get("legendary_bonus", 0.0)) if in_greater_rift() else -1.0)
@@ -17033,7 +17040,7 @@ func _reward_recipe(g: Object, recipe: String) -> void:
 ## A treasure class's reward: its first item (Adventure Mode: every item), identified, into the bag.
 func _reward_treasure(g: Object, tc: String, level: int) -> void:
 	var hard := _difficulty_row()
-	loot.set("magic_find", float(hard.get("magic_find", 0.0)) + minf(float(gear_stats().get("magic_find", 0.0)), 3.0))
+	loot.set("magic_find", _magic_find_total(hard))
 	var found: Array = loot.call("roll", tc, level, 0.0)
 	for d: Dictionary in found:
 		if not d.has("item"):

@@ -207,7 +207,7 @@ const SHARE_STATS := ["life_percent", "xp_bonus", "gold_find", "bleed_chance",
 		# paragon and set bonuses (paragon.gd, set_bonuses.gd); resource and life regeneration are per second
 		"move_speed", "attack_speed", "cooldown_reduction", "crit_chance", "crit_damage", "armor_percent",
 		"area_damage", "cost_reduction", "elite_damage", "melee_reduction", "ranged_reduction", "elite_reduction",
-		"magic_find", "resource_regen", "block_chance", "block_uncapped", "block_percent", "dodge_chance",
+		"magic_find", "magic_find_uncapped", "resource_regen", "block_chance", "block_uncapped", "block_percent", "dodge_chance",
 		"dodge_melee", "dodge_ranged", "dodge_additive", "absorb_physical", "absorb_all", "thorns_percent",
 		"globe_chance", "globe_chance_mult", "cc_reduction", "debuff_reduction",
 		"globe_heal_bonus", "globe_heal_rate", "globe_mana_percent", "faster_healing", "xp_super",

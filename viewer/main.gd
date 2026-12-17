@@ -18511,7 +18511,7 @@ func _brain_target(type: int, w: Dictionary, piece: Node3D) -> Dictionary:
 ## part in a running boss encounter: InBossEncounter).
 func _target_facts(piece: Node3D, who: Node3D, out: Dictionary) -> Dictionary:
 	var hero := who == walker
-	out["normal"] = not hero and not (_rank(who) in [ElitesLib.CHAMPION, ElitesLib.RARE, ElitesLib.MINION])
+	out["normal"] = not hero and _normal_target(who, 0)
 	var flags := 0
 	if not hero:
 		var spec: Array = monster_specs.get(String(who.get_meta("actor", "")), [])
@@ -18530,6 +18530,19 @@ func _target_facts(piece: Node3D, who: Node3D, out: Dictionary) -> Dictionary:
 			else angle_difference(atan2(piece.basis.x.y, piece.basis.x.x), atan2(to.y, to.x))
 	out["boss_fight"] = hero and not boss_run.is_empty() and bool(boss_run.get("in", false))
 	return out
+
+
+## Condition 14's "normal monster" (braki2 226): rarity not champion, rare, unique or boss (a plain
+## monster and a rare minion are normal); a summon is normal only if its summoner is too (meta
+## "summoner"; one that no longer exists: by its own rarity).
+func _normal_target(who: Node3D, depth: int) -> bool:
+	if who == walker or _rank(who) in [ElitesLib.CHAMPION, ElitesLib.RARE, ElitesLib.UNIQUE, ElitesLib.BOSS]:
+		return false
+	if depth < 4 and who.has_meta("summoner"):
+		var by: Variant = who.get_meta("summoner")
+		if is_instance_valid(by) and by is Node3D:
+			return _normal_target(by as Node3D, depth + 1)
+	return true
 
 
 ## A monster's pack (braki2 119): the living members of its elite pack (meta "pack": champions, a
@@ -18775,6 +18788,7 @@ func _brain_summon(w: Dictionary, piece: Node3D, player: AnimationPlayer, to_her
 			var kid := spawn_monster(String(kinds[randi() % kinds.size()]), at)
 			if kid != null:
 				kid.set_meta("team", _natural_team(piece))  # a summon is on its summoner's natural team
+				kid.set_meta("summoner", piece)
 				(w["summoned"] as Array).append(kid)
 				for other: Dictionary in wanderers:
 					if other["piece"] == kid:

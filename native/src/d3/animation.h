@@ -45,6 +45,8 @@ struct AniPermutation {
 	// moments (+0xE0, four keyframes, negative: none) and the earliest interrupt (+0x120, negative:
 	// none), d3sno's Permutation
 	float speed_min = 1, speed_delta = 0;
+	// how often it is picked among the file's permutations (dwWeight, +0x64; all 0: permutation 0)
+	int32_t weight = 0;
 	float contact_keyframes[4] = { -1, -1, -1, -1 };
 	float earliest_interrupt = -1;
 	// a ragdoll started in this animation: its bones' speeds from the pose change times this (+0x70),

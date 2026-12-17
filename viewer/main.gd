@@ -3923,7 +3923,7 @@ func _generator_slot() -> int:
 func _go_attack(piece: Node3D, slot: int) -> void:
 	if hero_dead:
 		return
-	if String(walker_player.current_animation).begins_with("hero/"):
+	if _hero_busy():
 		return
 	use_target = null
 	attack_target = piece
@@ -4002,9 +4002,53 @@ func _hero_tagged(g: Object, tags: Array) -> StringName:
 			walker_player.add_animation_library(&"hero", AnimationLibrary.new())
 		var once := anim.duplicate() as Animation
 		once.loop_mode = Animation.LOOP_NONE
+		# the file's other permutations, played once each under "<key>_p<n>" (braki2 108: a play picks
+		# one by weight, _hero_variant): [[library key, weight]] in the file's order
+		if anim.has_meta("variants"):
+			var picks: Array = []
+			var variants: Array = anim.get_meta("variants")
+			for n in variants.size():
+				var v: Animation = variants[n][0]
+				var vkey := key if v == anim else StringName("%s_p%d" % [key, n])
+				if v != anim:
+					var copy := v.duplicate() as Animation
+					copy.loop_mode = Animation.LOOP_NONE
+					walker_player.get_animation_library(&"hero").add_animation(vkey, copy)
+				picks.append([StringName("hero/" + vkey), int(variants[n][1])])
+			once.set_meta("variants", picks)
 		walker_player.get_animation_library(&"hero").add_animation(key, once)
 		return StringName("hero/" + key)
 	return &""
+
+
+## The permutation a play of the hero's animation `key` takes (braki2 108): one of its file's by their
+## weights (permutation_pick), `key` itself when the file has one.
+func _hero_variant(key: StringName) -> StringName:
+	if key == &"" or not walker_player.has_animation(key):
+		return key
+	var anim := walker_player.get_animation(key)
+	if not anim.has_meta("variants"):
+		return key
+	var picks: Array = anim.get_meta("variants")
+	var weights: Array = []
+	for p: Array in picks:
+		weights.append(int(p[1]))
+	var chosen: StringName = picks[permutation_pick(weights, randf())][0]
+	return chosen if walker_player.has_animation(chosen) else key
+
+
+## A play's speed roll (braki2 108): a random speed in [speed_min, speed_min + speed_delta] of the
+## permutation playing (speed_min 1 when the data gives none or 0, ours), times the global animation
+## speed scale (taken as 1).
+func _speed_roll(player: AnimationPlayer) -> float:
+	if player == null or player.current_animation == &"" or not player.has_animation(player.current_animation):
+		return 1.0
+	var anim := player.get_animation(player.current_animation)
+	var low := float(anim.get_meta("speed_min", 1.0)) if anim.has_meta("speed_min") else 1.0
+	var delta := float(anim.get_meta("speed_delta", 0.0)) if anim.has_meta("speed_delta") else 0.0
+	if low <= 0.0:
+		low = 1.0
+	return low + randf() * maxf(delta, 0.0)
 
 
 ## A skill used (its slot's key, or the right button): when ready and paid for (Resource Cost), the
@@ -4022,8 +4066,8 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 	if not skill_unlocked(power):  # a skill the hero's level has not reached
 		_status("%s: %s" % [_skill_name(power), _word_filled("Required Level {c_white}{s1}{/c}", [skill_level(power)])])
 		return
-	if String(walker_player.current_animation).begins_with("hero/"):
-		return  # a cast plays to its end
+	if _hero_busy():
+		return  # a cast plays until its earliest interrupt (braki2 108)
 	var name := _skill_name(power)
 	var now := _now()
 	if float(skill_ready.get(power, 0.0)) > now:
@@ -4080,20 +4124,15 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 	if channelled:
 		_start_channel(i, power, key)
 		return
-	_play_blended(walker_player, key, ACT_BLEND)
-	# the animation plays at the power's Attack Speed (a combo stage's Combo Attack Speed N), whose
-	# default is the hero's attacks a second: 1.5 attacks a second plays it half as fast again
-	var pace := _power_pace(g, power, stage)
+	_play_blended(walker_player, _hero_variant(key), ACT_BLEND)  # one of its file's permutations, by weight
 	var reach := HIT_REACH
 	if stage >= 0:
 		reach = maxf(HIT_REACH, SkillsLib.value(g, power, SkillsLib.TAG_COMBO_RADIUS + stage, 1, []))
-	_pace_player(walker_player, pace)
 	var shown: Array = effect_groups.call("hero_cast", power, walker, _hero_female()) if effect_groups != null else []
 	get_tree().create_timer(maxf(cooldown, SKILL_FX_TIME)).timeout.connect(func() -> void:
 		for h: int in shown:
 			if effect_groups != null:
 				effect_groups.call("remove", h))
-	var contact := _first_contact(walker_player) / pace
 	# a skill reaching beyond a blow (its Attack Radius): it lands where the pointer (or the target) is,
 	# within that range; one that moves the hero (IsTranslate: a leap, a charge) takes it there first
 	var radius := SkillsLib.value(g, power, SkillsLib.TAG_ATTACK_RADIUS, 1, [])
@@ -4108,14 +4147,23 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 			aim = walker.position + Vector3(off.x, off.y, 0.0).normalized() * radius
 		if walk_map != null:
 			aim = walk_map.centre_of(walk_map.nearest_walkable(aim, 8))
-		if SkillsLib.value(g, power, SkillsLib.TAG_IS_TRANSLATE, 1, []) > 0.0:
-			_leap(aim, contact)
 	# where the power is aimed (the target, the ground under the pointer, else ahead within its radius):
 	# its payload's shape points there
 	var point: Vector3 = target.position if target != null else _ground_under(at)
 	if is_nan(point.x):
 		var ahead := walker.rotation.z
 		point = walker.position + Vector3(cos(ahead), sin(ahead), 0.0) * maxf(radius, HIT_REACH)
+	# the animation plays at the power's Attack Speed (a combo stage's Combo Attack Speed N), whose
+	# default is the hero's attacks a second: 1.5 attacks a second plays it half as fast again; a
+	# ScaledAnimTiming power at the speed that makes its own travel cover the way to its point; times
+	# the permutation's speed roll (braki2 108)
+	var pace := _power_pace(g, power, stage)
+	pace = _scaled_pace(g, power, pace, point if is_nan(aim.x) else aim) * _speed_roll(walker_player)
+	_pace_player(walker_player, pace)
+	_set_interruptible(pace)
+	var contact := _first_contact(walker_player) / pace
+	if not is_nan(aim.x) and SkillsLib.value(g, power, SkillsLib.TAG_IS_TRANSLATE, 1, []) > 0.0:
+		_leap(aim, contact)
 	# a power that runs from its script (power_scripts.gd): OnCreate and OnStart now, OnContact<n> at
 	# each contact keyframe n of the playing animation the power enables (braki2 202: a combo stage's
 	# animation counts its own keyframes from 0), OnEnd when its animation is done; the others land as
@@ -4124,6 +4172,8 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 			if power_scripts != null else {}
 	if not run.is_empty():
 		for moment: Array in _contact_moments(walker_player):
+			if stage >= 0 and int(moment[0]) != 0:
+				continue  # a combo stage uses only its animation's contact 0 (braki2 108)
 			if bool(power_scripts.call("contact_enabled", power, int(moment[0]))):
 				get_tree().create_timer(float(moment[1]) / pace).timeout.connect(
 						_script_lands.bind(power, name, run, int(moment[0])))
@@ -4210,7 +4260,9 @@ const COMBO_KEEP := 2.0
 
 ## The speed a power's animation plays at: its Attack Speed tag (a combo stage's Combo Attack Speed
 ## N), the hero's attacks a second when the tag is not there or gives nothing we can work out; below
-## a millionth it is 0.3, and never under 0.1.
+## a millionth it is 0.3; a power that moves the hero (IsTranslate) then times max(Movement_Scalar_Total,
+## 0.75) (braki2 108: a leap or a charge plays faster with movement speed, never slower than 0.75);
+## never under 0.1.
 func _power_pace(g: Object, power: String, stage := -1) -> float:
 	var tag := SkillsLib.TAG_COMBO_SPEED + stage if stage >= 0 else SkillsLib.TAG_ATTACK_SPEED
 	var pace := SkillsLib.value(g, power, tag, 1, []) if g != null and not power.is_empty() else 0.0
@@ -4218,34 +4270,112 @@ func _power_pace(g: Object, power: String, stage := -1) -> float:
 		pace = attacks_per_second()
 	if pace < 0.000001:
 		pace = 0.3
+	if g != null and not power.is_empty() and SkillsLib.value(g, power, SkillsLib.TAG_IS_TRANSLATE, 1, []) > 0.0:
+		pace *= maxf(movement_scalar(), 0.75)
 	return maxf(pace, 0.1)
 
 
-## Plays `player`'s current animation `pace` times as fast, back to 1 when it has played once.
+## A ScaledAnimTiming power's speed (braki2 108: leaps, charges): the one at which the playing
+## animation's own travel (its average velocity, meta "speed", times its length) covers the way to
+## `to`, held between Scaled Animation Timing Min and Max (defaults 0.75, 1.25) times `pace` (ours:
+## the bounds scale with the power's speed scalar, the travel ratio itself does not); `pace` for the
+## other powers, or when the animation does not move or the point is under the hero.
+const TAG_SCALED_TIMING := 0x50200      # ScaledAnimTiming (bool)
+const TAG_SCALED_TIMING_MIN := 0x40436  # Scaled Animation Timing Min
+const TAG_SCALED_TIMING_MAX := 0x40437  # Scaled Animation Timing Max
+
+
+func _scaled_pace(g: Object, power: String, pace: float, to: Vector3) -> float:
+	if g == null or power.is_empty() or is_nan(to.x) or walker == null or SkillsLib.int_tag(g, power, TAG_SCALED_TIMING, 0) == 0:
+		return pace
+	var playing := walker_player.current_animation
+	if playing == &"" or not walker_player.has_animation(playing):
+		return pace
+	var anim := walker_player.get_animation(playing)
+	var travel := (float(anim.get_meta("speed", 0.0)) if anim.has_meta("speed") else 0.0) * walker_player.current_animation_length
+	var far := Vector2(to.x - walker.position.x, to.y - walker.position.y).length()
+	if travel <= 0.0 or far < 0.01:
+		return pace
+	var low := SkillsLib.value_or(g, power, TAG_SCALED_TIMING_MIN, 0.75)
+	var high := SkillsLib.value_or(g, power, TAG_SCALED_TIMING_MAX, 1.25)
+	return clampf(travel / far, low * pace, maxf(high, low) * pace)
+
+
+## Plays `player`'s current animation `pace` times as fast, back to 1 when it has played once (not when
+## another play has taken over the player meanwhile: its own pace stays).
+var pace_serial := 0
+
+
 func _pace_player(player: AnimationPlayer, pace: float) -> void:
-	if player == null or is_equal_approx(pace, 1.0):
+	if player == null:
 		return
+	pace_serial += 1
+	var mine := pace_serial
+	player.set_meta("pace_serial", mine)
 	player.speed_scale = pace
-	get_tree().create_timer(player.current_animation_length / pace).timeout.connect(
-			func() -> void: if is_instance_valid(player): player.speed_scale = 1.0)
+	if is_equal_approx(pace, 1.0):
+		return
+	get_tree().create_timer(player.current_animation_length / pace).timeout.connect(func() -> void:
+		if is_instance_valid(player) and player.has_meta("pace_serial") and int(player.get_meta("pace_serial")) == mine:
+			player.speed_scale = 1.0)
 
 
-## When the playing animation's first hit comes, in seconds at its own speed: its first contact
-## keyframe (animation_info "contacts", kept on the animation by _chosen_animation), else HIT_AT of
-## its length (ours).
+## When the hero may start its next power while the playing one goes on (braki2 108): the playing
+## animation's earliest interrupt keyframe (+0x120, meta "interrupt") at `pace`, held between its last
+## contact moment and its full length; its full length when it has none. Kept with the animation's key:
+## [key, time].
+var hero_free: Array = [&"", 0.0]
+
+
+func _set_interruptible(pace: float) -> void:
+	var playing := walker_player.current_animation
+	var length := walker_player.current_animation_length
+	var at := length
+	var anim: Animation = walker_player.get_animation(playing) if playing != &"" and walker_player.has_animation(playing) else null
+	var cut := float(anim.get_meta("interrupt", -1.0)) if anim != null and anim.has_meta("interrupt") else -1.0
+	if cut >= 0.0:
+		var last := 0.0
+		var slots: PackedFloat32Array = anim.get_meta("contact_slots", PackedFloat32Array()) \
+				if anim.has_meta("contact_slots") else PackedFloat32Array()
+		for k: float in slots:
+			last = maxf(last, k)
+		if slots.is_empty() or last <= 0.0:
+			last = _first_contact(walker_player)
+		at = clampf(cut, minf(last, length), length)
+	hero_free = [playing, _now() + at / maxf(pace, 0.01)]
+
+
+## Whether a hero animation still holds the next power back: one playing ("hero/...") before the moment
+## _set_interruptible kept for it (any other hero animation: until its end, as before).
+func _hero_busy() -> bool:
+	if walker_player == null or not String(walker_player.current_animation).begins_with("hero/"):
+		return false
+	return not (walker_player.current_animation == StringName(hero_free[0]) and _now() >= float(hero_free[1]))
+
+
+## When the playing animation's first hit comes, in seconds at its own speed: its contact keyframe 0
+## (animation_info "contact_slots", kept on the animation by _chosen_animation; braki2 108: by index,
+## and a negative one, none at that index, is the end of the animation), else its first contact
+## ("contacts", an older reading), else HIT_AT of its length (ours: an animation without any contact
+## keyframe).
 static func _first_contact(player: AnimationPlayer) -> float:
 	var length := player.current_animation_length
 	if player.current_animation != &"" and player.has_animation(player.current_animation):
-		var contacts: PackedFloat32Array = player.get_animation(player.current_animation).get_meta(
-				"contacts", PackedFloat32Array())
+		var anim := player.get_animation(player.current_animation)
+		var slots: PackedFloat32Array = anim.get_meta("contact_slots", PackedFloat32Array()) \
+				if anim.has_meta("contact_slots") else PackedFloat32Array()
+		if not slots.is_empty() and Array(slots).any(func(k: float) -> bool: return k >= 0.0):
+			return minf(slots[0], length) if slots[0] >= 0.0 else length
+		var contacts: PackedFloat32Array = anim.get_meta("contacts", PackedFloat32Array())
 		if not contacts.is_empty():
 			return minf(contacts[0], length)
 	return length * HIT_AT
 
 
 ## The playing animation's contact keyframes by index (braki2 202): [[n, seconds at its own speed]] for
-## each n of 0..3 the animation has (animation_info "contact_slots", kept by _chosen_animation); an
-## animation without any gives [[0, _first_contact]] (ours: the engine's guessed hit moment).
+## each n of 0..3 (animation_info "contact_slots", kept by _chosen_animation); a negative one (no contact
+## at that index) is the end of the animation (braki2 108). An animation without any contact keyframe
+## gives [[0, _first_contact]] (ours: the engine's guessed hit moment).
 static func _contact_moments(player: AnimationPlayer) -> Array:
 	var out: Array = []
 	var length := player.current_animation_length
@@ -4253,9 +4383,9 @@ static func _contact_moments(player: AnimationPlayer) -> Array:
 		var anim := player.get_animation(player.current_animation)
 		var slots: PackedFloat32Array = anim.get_meta("contact_slots", PackedFloat32Array()) \
 				if anim.has_meta("contact_slots") else PackedFloat32Array()
-		for n in mini(slots.size(), 4):
-			if slots[n] >= 0.0:
-				out.append([n, minf(slots[n], length)])
+		if Array(slots).any(func(k: float) -> bool: return k >= 0.0):
+			for n in mini(slots.size(), 4):
+				out.append([n, minf(slots[n], length) if slots[n] >= 0.0 else length])
 	if out.is_empty():
 		out.append([0, _first_contact(player)])
 	return out
@@ -6630,8 +6760,8 @@ func _on_world_right_click(at: Vector2) -> void:
 func _swing(toward: Vector3) -> void:
 	if walker == null or walk_map == null or walker_player == null or not walker_player.has_animation(&"hero/attack"):
 		return
-	if String(walker_player.current_animation).begins_with("hero/"):
-		return  # a swing is not cut short: a press counts only once the last swing has ended
+	if _hero_busy():
+		return  # a swing is cut short only from its earliest interrupt on (braki2 108)
 	_face_toward(_aim(toward))
 	walk_path = PackedVector3Array()
 	use_target = null
@@ -6639,11 +6769,12 @@ func _swing(toward: Vector3) -> void:
 	_play_blended(walker_player, &"hero/attack", ACT_BLEND)
 	_gem("attacked", [], null)
 	# the basic attack plays at the hero's attacks a second (the weapon's, Frenzied, the gems' Swiftness
-	# and Blood Frenzy, paragon, sets), its blow at the animation's contact moment
-	var fast := attacks_per_second()
+	# and Blood Frenzy, paragon, sets) times its speed roll, its blow at the animation's contact moment
+	var fast := attacks_per_second() * _speed_roll(walker_player)
 	_swing_trails(fast)
 	var contact := _first_contact(walker_player) / fast
 	_pace_player(walker_player, fast)
+	_set_interruptible(fast)
 	get_tree().create_timer(contact).timeout.connect(_swing_lands)
 
 
@@ -15595,7 +15726,9 @@ func _bound_animation(g: Object, piece: Node3D, app: String, ani: String) -> Ani
 
 ## Of a file's bound permutations (the game picks among them) the main one: named as the file
 ## (zombie_male_skinny_idle_neutral among two taunts), else the first; looped, with its speed and
-## sound events. Null when none.
+## sound events. Null when none. Every bound permutation keeps its own numbers (_permutation_metas),
+## and the main one lists them all in the file's order with their weights ("variants": [[Animation,
+## dwWeight]]), for a one-off play that picks among them (braki2 108, _hero_variant).
 static func _chosen_animation(animations: Dictionary, ani: String, perms: Array) -> Animation:
 	if animations.is_empty():
 		return null
@@ -15606,24 +15739,55 @@ static func _chosen_animation(animations: Dictionary, ani: String, perms: Array)
 			chosen = n
 	var anim: Animation = animations[chosen]
 	anim.loop_mode = Animation.LOOP_LINEAR
+	var variants: Array = []
+	for perm: Dictionary in perms:
+		var name := String(perm["name"])
+		if animations.has(name):
+			_permutation_metas(animations[name] as Animation, perm)
+			variants.append([animations[name], int(perm.get("weight", 0))])
+	if variants.size() > 1:
+		anim.set_meta("variants", variants)
+	return anim
+
+
+## A bound permutation's numbers from its animation_info row, kept on its animation.
+static func _permutation_metas(anim: Animation, perm: Dictionary) -> void:
 	# How fast it moves: the permutation's average velocity per tick (60 a second), the root motion
 	# the in-place animation stands for (d3sno export W19-5); 0 when it stands still.
-	for perm: Dictionary in perms:
-		if String(perm["name"]) == chosen:
-			anim.set_meta("speed", (perm.get("average_velocity", Vector3.ZERO) as Vector3).length() * 60.0)
-			anim.set_meta("events", SfxLib.sound_events(perm))  # its sounds and footsteps (sfx.gd)
-			# its hit moments (contact keyframes, seconds at its own speed), when the reader gives them
-			anim.set_meta("contacts", perm.get("contacts", PackedFloat32Array()))
-			anim.set_meta("contact_slots", perm.get("contact_slots", PackedFloat32Array()))  # by index (braki2 202)
-			# a ragdoll started in it: its bone speed and momentum factors, and its enable-ragdoll
-			# events (trigger kind 27, seconds at its own speed) (braki 69)
-			anim.set_meta("ragdoll", Vector2(float(perm.get("ragdoll_velocity", 1.0)), float(perm.get("ragdoll_momentum", 1.0))))
-			var starts := PackedFloat32Array()
-			for e: Dictionary in perm.get("events", []):
-				if int(e.get("trigger", -1)) == TRIGGER_RAGDOLL:
-					starts.append(float(e.get("time", 0.0)))
-			anim.set_meta("ragdoll_at", starts)
-	return anim
+	anim.set_meta("speed", (perm.get("average_velocity", Vector3.ZERO) as Vector3).length() * 60.0)
+	anim.set_meta("events", SfxLib.sound_events(perm))  # its sounds and footsteps (sfx.gd)
+	# its hit moments (contact keyframes, seconds at its own speed), when the reader gives them
+	anim.set_meta("contacts", perm.get("contacts", PackedFloat32Array()))
+	anim.set_meta("contact_slots", perm.get("contact_slots", PackedFloat32Array()))  # by index (braki2 202)
+	# a play's speed roll (speed_min +0x68, speed_delta +0x6C) and its earliest interrupt (+0x120,
+	# seconds at its own speed; -1: none) (braki2 108)
+	anim.set_meta("speed_min", float(perm.get("speed_min", 1.0)))
+	anim.set_meta("speed_delta", float(perm.get("speed_delta", 0.0)))
+	anim.set_meta("interrupt", float(perm.get("interrupt", -1.0)))
+	# a ragdoll started in it: its bone speed and momentum factors, and its enable-ragdoll
+	# events (trigger kind 27, seconds at its own speed) (braki 69)
+	anim.set_meta("ragdoll", Vector2(float(perm.get("ragdoll_velocity", 1.0)), float(perm.get("ragdoll_momentum", 1.0))))
+	var starts := PackedFloat32Array()
+	for e: Dictionary in perm.get("events", []):
+		if int(e.get("trigger", -1)) == TRIGGER_RAGDOLL:
+			starts.append(float(e.get("time", 0.0)))
+	anim.set_meta("ragdoll_at", starts)
+
+
+## Which of a file's permutations a play takes (braki2 108): by their weights (dwWeight), `roll` in
+## [0, 1); permutation 0 when every weight is 0.
+static func permutation_pick(weights: Array, roll: float) -> int:
+	var total := 0
+	for w: int in weights:
+		total += maxi(w, 0)
+	if total <= 0:
+		return 0
+	var at := roll * float(total)
+	for i in weights.size():
+		at -= float(maxi(int(weights[i]), 0))
+		if at < 0.0:
+			return i
+	return weights.size() - 1
 
 
 ## How fast a character moves: the speed its walk (or run) animation names, else `fallback`.
@@ -19699,8 +19863,7 @@ func _evade_step() -> void:
 		pad_used = true
 		_evade(_pad_world_direction(right), false)
 	evade_stick_out = out
-	if evade_queued != Vector2.ZERO and walker_player != null \
-			and not String(walker_player.current_animation).begins_with("hero/"):
+	if evade_queued != Vector2.ZERO and walker_player != null and not _hero_busy():
 		var dir := evade_queued
 		evade_queued = Vector2.ZERO
 		_evade(dir, true)
@@ -19727,8 +19890,8 @@ func _evade(dir: Vector2, queued: bool) -> bool:
 				return false
 		if _rolling():
 			return false
-		if String(walker_player.current_animation).begins_with("hero/") and channel.is_empty():
-			evade_queued = dir  # a cast plays to its end; the roll follows it
+		if _hero_busy() and channel.is_empty():
+			evade_queued = dir  # a cast plays until its earliest interrupt; the roll follows it
 			return false
 	var now := _now()
 	if float(skill_ready.get(power, 0.0)) > now:

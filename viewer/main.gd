@@ -18088,6 +18088,9 @@ func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: f
 				w["following"] = false
 				_stand(w, piece, player, to_hero)
 		"circle", "strafe":  # each update a goal nearly sideways of the hero (_circle_goal, braki2 192)
+			if _is_walk_power(String(w.get("power", ""))):  # a circle on the plain Walk power never moves (223)
+				_stand(w, piece, player, to_hero)
+				return true
 			w["path"] = PackedVector3Array([_circle_goal(w, piece, to_hero)])
 			_play_move(w, piece, player, _brain_move(w, act))
 			_advance(w, piece, player, _foe_speed(w, piece, player, _brain_move(w, act)) * _style_speed(_movement_style(w, piece)) * delta)
@@ -18137,20 +18140,25 @@ func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: f
 	return true
 
 
-## The move of a brain's moving act (braki2 116): running away, near or in front a run (started with
-## no animation); circling the Circle Left / Right of its way (counter-clockwise round the hero: the
-## hero on its left), strafing the Strafe Right / Left (facing the hero, counter-clockwise it steps
-## right); backpedalling its Backpedal.
+## The move of a brain's moving act (braki2 116, 223): running away, near or in front a run (started
+## with no animation); circling and strafing take the same side for a way: counter-clockwise (the 280
+## degree turn) Circle Right, or Strafe Right when it faces the hero, clockwise Circle Left / Strafe
+## Left; backpedalling its Backpedal.
 func _brain_move(w: Dictionary, act: String) -> StringName:
 	var ccw := float(w.get("circle_way", 1.0)) > 0.0
 	match act:
 		"circle":
-			return &"circle_left" if ccw else &"circle_right"
+			return &"circle_right" if ccw else &"circle_left"
 		"strafe":
 			return &"strafe_right" if ccw else &"strafe_left"
 		"backpedal":
 			return &"backpedal"
 	return &"run"
+
+
+## Whether `power` is the plain Walk power (by its file name: ours).
+func _is_walk_power(power: String) -> bool:
+	return power.replace("\\", "/").get_file().get_basename().to_lower() == "walk"
 
 
 ## A brain's monster stands, turned to `to` (not when zero).

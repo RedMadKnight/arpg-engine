@@ -3484,6 +3484,23 @@ func _spend(amount: float, secondary: bool) -> void:
 		resource2 = maxf(0.0, resource2 - amount)
 	else:
 		resource -= amount
+	_spent_heals(amount, resource2_kind if secondary else _primary_kind())
+
+
+## The hero's primary resource type (RESOURCE_TYPE_*, RESOURCE_NAMES' index), -1 when unknown.
+func _primary_kind() -> int:
+	return RESOURCE_NAMES.find(String(resource_spec[0])) if not resource_spec.is_empty() else -1
+
+
+## Resource spent heals: `amount` of resource type `kind` paid (a cost, Fury lost by decay) heals
+## the hero by its Spending_Resource_Heals_Percent for that type (gear "spend_heals_<type>"; ours:
+## read as life per point spent; braki2 214).
+func _spent_heals(amount: float, kind: int) -> void:
+	if amount <= 0.0 or kind < 0 or hero_dead:
+		return
+	var per := float(gear_stats().get("spend_heals_%d" % kind, 0.0))
+	if per > 0.0:
+		heal_hero(amount * per)
 
 
 ## A resource gained (a blow's, a skill's, a script's, Fury from damage): raised by
@@ -3508,8 +3525,10 @@ func gain_resource(amount: float, secondary := false) -> void:
 ## being read) whose tags give, with the defaults where the data leaves one unset: the tick (Fury Time
 ## Between Updates, 0.25 s); after the hero's last attack and last damage taken are both older than
 ## Fury Degeneration Start (1 s), Fury falls by Fury Degeneration Out of Combat a second (below Fury
-## Reduced Degen. threshold x the maximum by Fury Reduced Degen.; ours: the full rate when that tag is
-## absent), never below 0 (the engine keeps no Resource_Degeneration_Stopped / Stop_Point); otherwise
+## Reduced Degen. threshold x the maximum by Fury Reduced Degen., 0x5199B, default 0: no decay there
+## when the power gives none; braki2 214), never below 0 (the engine keeps no Resource_Degeneration_
+## Stopped / Stop_Point, so both are left out); the Fury so lost counts as Fury spent (_spend: the
+## life per Fury spent heals); otherwise
 ## Fury Add Per Interval a second is gained. Damage taken gains min(1, damage / max life) x 100 x Fury
 ## Gained Per Percent Health Lost. Full Fury gives buff 1 of the power for 5 s (Refresh) with
 ## Damage_Percent_All_From_Skills = Fury Max Damage Bonus. The Fury power stands in for HeroData's
@@ -3520,7 +3539,7 @@ const TAG_FURY_START := 0x51195         # Fury Degeneration Start (in seconds)
 const TAG_FURY_DEGEN := 0x51191         # Fury Degeneration Out of Combat (per second)
 const TAG_FURY_ADD := 0x51192           # Fury Add Per Interval
 const TAG_FURY_REDUCED_AT := 0x5119A    # Fury Reduced Degen. threshold (fraction)
-const TAG_FURY_REDUCED := 0x5119B       # Fury Reduced Degen. (Per second)
+const TAG_FURY_REDUCED := 0x5199B       # Fury Reduced Degen. (Per second; d3sno cov_tags, braki2 214)
 const TAG_FURY_PER_PERCENT := 0x51140   # Fury Gained Per Percent Health Lost
 const TAG_FURY_FULL_BONUS := 0x51199    # Fury Max Damage Bonus
 const FURY_FULL_SECONDS := 300.0 / 60.0
@@ -3554,9 +3573,11 @@ func _fury_step(delta: float, top: float) -> bool:
 		fury_clock -= every
 		if _now() - maxf(last_attack, last_hurt) > _fury_tag(TAG_FURY_START, 1.0):
 			var rate := _fury_tag(TAG_FURY_DEGEN, 0.0)
-			if resource < _fury_tag(TAG_FURY_REDUCED_AT, 0.0) * top:
-				rate = _fury_tag(TAG_FURY_REDUCED, rate)
-			resource = maxf(0.0, resource - rate * every)
+			var reduced_at := _fury_tag(TAG_FURY_REDUCED_AT, 0.0)
+			if reduced_at > 0.0 and resource < reduced_at * top:
+				rate = _fury_tag(TAG_FURY_REDUCED, 0.0)
+			if resource > 0.0 and rate > 0.0:  # Fury lost by decay is Fury spent (braki2 214)
+				_spend(minf(resource, rate * every), false)
 		else:
 			gain_resource(_fury_tag(TAG_FURY_ADD, 0.0) * every)
 	return true

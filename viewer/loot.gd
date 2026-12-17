@@ -188,6 +188,12 @@ const COMBINED_STATS := ["melee_reduction", "ranged_reduction", "elite_reduction
 ## 3 cold, 4 poison, 5 arcane, 6 holy: read from the affixes' names, PhysicalResist ... ArcaneResist),
 ## and 96 for every type (ResistAll). Stat names resist_<type> and resist_all.
 const RESIST_KINDS := ["physical", "fire", "lightning", "cold", "poison", "arcane", "holy"]
+## Spending_Resource_Heals_Percent (Switch id 73, d3sno x360_attributes; its parameter the resource
+## type): life healed per point of that resource spent (ours: read as life per point), stat
+## spend_heals_<type>, kept as a share.
+const SPENDING_HEALS := 73
+## Stats named by a prefix and a parameter that are kept as shares (not rounded).
+const SHARE_PREFIXES := ["spend_heals_"]
 
 
 ## A stat name for an affix attribute ({attribute, param}), "" when the engine has no use for it.
@@ -198,6 +204,9 @@ static func stat_name(attr: Dictionary) -> String:
 		return "resist_" + RESIST_KINDS[p] if p >= 0 and p < RESIST_KINDS.size() else ""
 	if id == 96:
 		return "resist_all"
+	if id == SPENDING_HEALS:  # per resource type (braki2 214): spend_heals_<type>
+		var kind := int(attr.get("param", -1))
+		return "spend_heals_%d" % kind if kind >= 0 else ""
 	return AFFIX_STATS.get(id, "")
 
 
@@ -1467,7 +1476,7 @@ func shown_quality(gbids: Array) -> int:
 static func add_stat(stats: Dictionary, name: String, value: float) -> Variant:
 	if name in COMBINED_STATS:
 		return 1.0 - (1.0 - float(stats.get(name, 0.0))) * (1.0 - value)
-	if name in SHARE_STATS:
+	if name in SHARE_STATS or SHARE_PREFIXES.any(func(p: String) -> bool: return name.begins_with(p)):
 		return float(stats.get(name, 0.0)) + value
 	return int(stats.get(name, 0)) + int(round(value))
 

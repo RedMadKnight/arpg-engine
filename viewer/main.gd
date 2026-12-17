@@ -12112,11 +12112,11 @@ func _ahead_work(i: int) -> void:
 ## The world's reading ahead ends when it is built (_stop_ahead), and the monsters a world spawns later
 ## (its groups', the scripts') were never in it: a monster's attack, get hit and deaths were read at their
 ## first use in a fight, 8 to 25 ms each, holding the frame up. Every FIGHT_LOOK_MS the monsters within
-## FIGHT_REACH of the hero not looked at yet have those animations parsed on a thread of their own (the
+## FIGHT_PREPARE_REACH of the hero not looked at yet have those animations parsed on a thread of their own (the
 ## last helper's game: the helpers are idle once the world is built), into `ahead` as _bound_animation
 ## takes them.
 const FIGHT_LOOK_MS := 500
-const FIGHT_REACH := 150.0
+const FIGHT_PREPARE_REACH := 150.0
 var fight_queue: Array = []   # [ani, app]
 var fight_thread: Thread = null
 var fight_seen := {}          # actor -> true
@@ -12140,7 +12140,7 @@ func _prepare_fights() -> void:
 	if not open or g == null:
 		return
 	var jobs: Array = []
-	var reach2 := FIGHT_REACH * FIGHT_REACH
+	var reach2 := FIGHT_PREPARE_REACH * FIGHT_PREPARE_REACH
 	for w: Dictionary in wanderers:
 		var piece: Node3D = w["piece"]
 		if not is_instance_valid(piece) or not piece.has_meta("actor"):

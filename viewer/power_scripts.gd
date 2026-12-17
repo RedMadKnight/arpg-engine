@@ -75,6 +75,9 @@ const ATTR_ITEM_POWER_PASSIVE := 1288
 ## The hero's blow (main.gd HIT_REACH, HIT_ARC): the melee target area by the user's rule.
 const MELEE_REACH := 9.0
 const MELEE_ARC := 60.0
+const CONTACT_HEIGHT := 3.0            # ours: a contact point's height over the feet (no contact offsets read)
+const BUFF_EFFECT_TAG := 0x42000       # Buff 0 Effect Group; + (n/10)*0x10 + n%10 for buff n
+const BUFF_HARMFUL_OFFSET := 0x200     # the same buff's Is Harmful tag
 ## Buff attributes the engine counts beyond set_bonuses.gd stat_name (Switch ids; ours: the closest
 ## engine stat): Movement_Scalar_Uncapped_Bonus, Attacks_Per_Second_Percent_Uncapped,
 ## Hitpoints_Regen_Per_Second_Bonus, Hitpoints_Max_Percent_Bonus, Armor_Bonus_Percent.
@@ -121,6 +124,7 @@ var actor_ids := {}      # piece instance id -> actor number
 var actor_pieces := {}   # actor number -> piece
 var proxies := {}        # actor number -> {"at", "facing", "until"}
 var next_actor := 1000000.0
+var callback_rec: Dictionary = {}  # the buff whose event handler runs (PowerBuffCallbackGetStoredData)
 var applied: Dictionary = {}  # the blow a damage event is about: {"amount", "factor", "target", "kind", ...}
 var passives := {}       # power path -> its running passive instance
 var passive_key := ""
@@ -559,12 +563,13 @@ func _gather(inst: Dictionary, inside: Callable) -> Array:
 func _template(inst: Dictionary, n: int) -> Dictionary:
 	if inst.is_empty():
 		return {"seconds": 0.0, "rule": 0, "max": 1, "attrs": [], "events": {}, "cc": [], "dot": [], "respec": false,
-				"passive_app": true, "persist": false, "icd": 0.0, "ui": {}, "stored": {}, "channel": false, "lockout": false}
+				"passive_app": true, "persist": false, "icd": 0.0, "ui": {}, "stored": {}, "channel": false, "lockout": false,
+				"data": 0.0, "data_f": 0.0}
 	var t: Dictionary = inst["templates"]
 	if not t.has(n):
 		t[n] = {"seconds": 0.0, "rule": SkillsLib.BUFF_STACK_NEVER, "max": 1, "attrs": [], "events": {}, "cc": [],
 				"dot": [], "respec": false, "passive_app": true, "persist": false, "icd": 0.0, "ui": {}, "stored": {},
-				"channel": false, "lockout": false}
+				"channel": false, "lockout": false, "data": 0.0, "data_f": 0.0}
 	return t[n]
 
 
@@ -583,7 +588,8 @@ func _apply_buff(inst: Dictionary, n: int, holder: float) -> bool:
 			"until": now + seconds if seconds > 0.0 else INF, "start": now, "attrs": (t["attrs"] as Array).duplicate(true),
 			"events": (t["events"] as Dictionary).duplicate(), "respec": t["respec"], "passive_app": t["passive_app"],
 			"persist": t["persist"], "next_tick": INF, "icd_until": 0.0,
-			"channel": bool(t.get("channel", false)), "lockout": bool(t.get("lockout", false))}
+			"channel": bool(t.get("channel", false)), "lockout": bool(t.get("lockout", false)),
+			"data": float(t.get("data", 0.0)), "data_f": float(t.get("data_f", 0.0))}  # its stored values (a new one's)
 	var periodic: Array = rec["events"].get("PeriodicEffect", [])
 	if not periodic.is_empty() and float(periodic[1]) > 0.0:
 		rec["next_tick"] = now + (TICK if bool(periodic[0]) else float(periodic[1]))
@@ -685,7 +691,10 @@ func _tick_buff(rec: Dictionary, now: float) -> void:
 func _buff_event(rec: Dictionary, name: String, args: Array) -> void:
 	if not (rec["events"] as Dictionary).has(name):
 		return
+	var outer := callback_rec
+	callback_rec = rec
 	_call(rec["inst"], "Buff%d%s" % [int(rec["n"]), name], args)
+	callback_rec = outer
 
 
 func _is_live(rec: Dictionary) -> bool:
@@ -716,6 +725,16 @@ func _remove_record(rec: Dictionary, reason: int, tell: bool) -> void:
 		hero_changed = true
 	if tell:
 		_buff_event(rec, "OnRemovalEffect", [float(rec["holder"]), float(reason)])
+
+
+## The live buff a PowerBuffGetStoredData call means: (actor, n[, from the owner only (1), removed too]) of
+## the running power ({} for none).
+func _stored_rec(a: Array) -> Dictionary:
+	var owner_only := a.size() < 3 or _truth(a, 2)
+	for r: Dictionary in _records(String(current.get("power", "")), _index(_arg(a, 1)), _num(a, 0, NO_ACTOR)):
+		if not owner_only or float(r["source"]) == float(current.get("owner", HERO)):
+			return r
+	return {}
 
 
 ## Every live buff of `power` (index `n`, -1 all) on `holder`.
@@ -1148,6 +1167,16 @@ func _deliver(p: Dictionary, id: Variant) -> void:
 		return
 	var struck: Array = []
 	var weapon := float(main.call("_weapon_hit"))
+	if float(p.get("dot_seconds", 0.0)) > 0.0:
+		# a payload turned into damage over time (PowerPayloadConvertToDOTDamageType): its whole blow
+		# dealt evenly over the seconds, by the payload's power (main.gd add_dot: one per power by its rules)
+		var total := float(p["scalar"])
+		for e: Array in p["extra"]:
+			total += float(e[1])
+		main.call("add_dot", piece, weapon * total * float(main.call("_damage_scale")), float(p["dot_seconds"]),
+				String(p["kind"]) if not String(p["kind"]).is_empty() else "physical", String(current["power"]))
+		current["hits"] = int(current["hits"]) + 1
+		return
 	if float(p["scalar"]) > 0.0:
 		main.call("_hit_foes", [piece], weapon * float(p["scalar"]), String(p["kind"]), String(current["power"]), struck)
 	for e: Array in p["extra"]:
@@ -1244,6 +1273,25 @@ func _hydra_power() -> void:
 		var inst: Dictionary = instances.get(int(_num(a, 0)), {})
 		return [String(inst.get("power", "")).get_file().get_basename() if not inst.is_empty() else ""])
 	_h("PowerSNOFromName", func(a: Array) -> Array: return [_handle_of(String(_arg(a, 0)))] if _arg(a, 0) is String else [_arg(a, 0)])
+	_h("PowerGetRuneTypeFromID", func(a: Array) -> Array:  # (instance id): its rune 0..4 (A..E), 6 none, -1 no instance
+		var inst: Dictionary = instances.get(int(_num(a, 0, -1.0)), {})
+		if inst.is_empty():
+			return [-1.0]
+		var rune := int(SkillsLib.runes.get(String(inst.get("runes_of", inst["power"])), -1))
+		return [float(rune) if rune >= 0 and rune <= 4 else 6.0])
+	_h("PowerIsComboPower", func(a: Array) -> Array:  # (power handle)
+		var power := _power_ref(_arg(a, 0))
+		return [not power.is_empty() and SkillsLib.combo_stages(_g(), power) > 0])
+	_h("PowerGetComboLevel", func(a: Array) -> Array:  # (instance id; a bad one the running): its strike 0, 1, 2
+		var inst: Dictionary = instances.get(int(_num(a, 0, -1.0)), current)
+		var power := String(inst.get("power", ""))
+		if power.is_empty() or not inst.has("combo"):
+			var stages := SkillsLib.combo_stages(_g(), power) if not power.is_empty() else 0
+			if stages <= 0:
+				return [0.0]
+			# the stage main.gd _cast played (combo_stage holds the next)
+			inst["combo"] = posmod(int((main.combo_stage.get(power, [1, 0.0]) as Array)[0]) - 1, stages)
+		return [float(inst["combo"])])
 	_h("PowerIsAutoCastInstance", func(_a: Array) -> Array: return [false])
 	_h("PowerDoFirstTimeCosts", func(_a: Array) -> Array: return [true])  # main.gd _cast paid them
 	_h("PowerDoHealthCostsForTargets", func(a: Array) -> Array:  # (targets): the power's Health Cost Per Target
@@ -1386,6 +1434,53 @@ func _hydra_actors() -> void:
 		elif p != null:
 			p.set_meta("life", clampf(_num(a, 1), 0.0, 1.0) * float(main.call("_life_top", p)))
 		return [])
+	_h("ActorSetAttribute", func(a: Array) -> Array:  # (actor, value, attribute[, param])
+		var id := _num(a, 0, NO_ACTOR)
+		var value := _num(a, 1)
+		match int(_num(a, 2, -1.0)):
+			115:  # Hitpoints_Cur
+				var p := _piece(id)
+				if p == main.walker:
+					main.life = clampf(value, 0.0, float(main.life_max))
+				elif p != null:
+					p.set_meta("life", value)
+			150:  # Resource_Cur
+				if id == HERO:
+					main.resource = maxf(0.0, value)
+		return [])  # ours: other attributes are not kept per actor
+	_h("PowerRemoveNegativeBuffs", func(a: Array) -> Array:  # (actor): free of its controls, its harmful buffs gone
+		var id := _num(a, 0, NO_ACTOR)
+		var p := _piece(id)
+		if p == null:
+			return []
+		if p == main.walker:
+			main.hero_stunned_until = 0.0
+			main.hero_rooted_until = 0.0
+			main.hero_chill_until = 0.0
+		else:
+			for m: String in ["stunned_until", "rooted_until", "feared_until", "chill_until"]:
+				if p.has_meta(m):
+					p.set_meta(m, -INF)
+		var g := _g()
+		for key: String in live.keys():
+			for r: Dictionary in (live.get(key, []) as Array).duplicate():
+				var n := int(r["n"])
+				if float(r["holder"]) == id and SkillsLib.int_tag(g, String(r["inst"]["power"]),
+						BUFF_EFFECT_TAG + (n / 10) * 0x10 + n % 10 + BUFF_HARMFUL_OFFSET, 0) == 1:
+					_remove_record(r, 0, true)
+		return [])
+	_h("ActorRemoveStaggeredDamage", func(_a: Array) -> Array: return [])  # the engine staggers no damage
+	_h("PowerActorGetCritChance", func(a: Array) -> Array:  # (actor): 0..1
+		if _num(a, 0, NO_ACTOR) != HERO:
+			return [0.0]
+		var gear: Dictionary = main.call("gear_stats") if main.has_method("gear_stats") else {}
+		var st: Dictionary = main.hero_stats
+		return [clampf(minf(float(st.get("crit_chance", 0.0)) + float(gear.get("crit_chance", 0.0)),
+				float(st.get("crit_cap", 1.0))), 0.0, 1.0)])
+	_h("PowerGetVerticalDistanceOfContactOffset", func(a: Array) -> Array:  # (contact 0..3)
+		var n := int(_num(a, 0, -1.0))
+		return [CONTACT_HEIGHT if n >= 0 and n <= 3 and _valid(current.get("owner", NO_ACTOR)) else 0.0])
+	_h("EventSend", func(_a: Array) -> Array: return [])  # (name, actor, value): no world script listens to a power's
 	_h("ActorGetAttribute", func(a: Array) -> Array: return [_attribute(_arg(a, 0), int(_num(a, 1, -1.0)), _arg(a, 2))])
 	_h("PowerActorHeal", func(a: Array) -> Array:
 		var who := _piece(_arg(a, 0))
@@ -1580,6 +1675,7 @@ func _hydra_cursors() -> void:
 				c["facing"] = atan2((o["at"] as Vector3).y - (c["at"] as Vector3).y, (o["at"] as Vector3).x - (c["at"] as Vector3).x)
 			c["at"] = o["at"]
 		return [])
+	hydra.set_value("PowerCursorPathToCursor", hydra.get_value("PowerCursorRollToCursor"))  # (a straight roll, the clean-room inference)
 	_h("PowerCursorDistanceBetweenCursors", func(a: Array) -> Array:
 		var c := _cursor(_arg(a, 0))
 		var o := _cursor(_arg(a, 1))
@@ -1652,6 +1748,27 @@ func _hydra_areas() -> void:
 			var d := Vector2(p.position.x - at.x, p.position.y - at.y)
 			var along := d.dot(dir)
 			return along >= -size and along <= length + size and absf(d.cross(dir)) <= width / 2.0 + size))])
+	_h("PowerCreateTargetAreaCapsuleAroundActorAndCursor", func(a: Array) -> Array:  # (actor, cursor, radius[, height])
+		var c := _cursor(_arg(a, 1))
+		if not _valid(_arg(a, 0)) or c.is_empty():
+			return [_round_area(_source_pos(), _num(a, 2))]
+		return [_capsule_area(_pos(_arg(a, 0)), c["at"], _num(a, 2))])
+	_h("PowerCreateTargetAreaSingleTargetAroundActor", func(a: Array) -> Array:  # (actor, search radius)
+		var id := _num(a, 0, NO_ACTOR)
+		if _valid(id):
+			var p := _piece(id)
+			var fits := _gather(current, func(q: Node3D, _size: float) -> bool: return q == p)
+			return [_area(fits)]
+		var from := _source_pos()
+		var near := _gather(current, func(q: Node3D, size: float) -> bool:
+			return _flat(q.position, from) <= _num(a, 1) + size)
+		near.sort_custom(func(x: float, y: float) -> bool: return _flat(_pos(x), from) < _flat(_pos(y), from))
+		return [_area(near.slice(0, 1))])
+	_h("PowerCreateTargetAreaPieAroundActor", func(a: Array) -> Array:  # (actor, radius, degrees[, height]) toward the cast target
+		var from := _pos(_arg(a, 0)) if _valid(_arg(a, 0)) else _source_pos()
+		var to := _cast_point()
+		var f := atan2(to.y - from.y, to.x - from.x) if _flat(to, from) > 0.01 else _facing(current.get("owner", HERO))
+		return [_pie_area(from, f, _num(a, 1), _num(a, 2))])
 	_h("PowerTargetAreaDeleteLastCreated", func(_a: Array) -> Array: return [])
 	for flag: String in ["PowerTargetAreaSetIgnoreLOS", "PowerTargetAreaSetUseMeleeSnapshot", "PowerTargetAreaSetUseProjectileLOS"]:
 		_h(flag, func(_a: Array) -> Array: return [])
@@ -1676,6 +1793,17 @@ func _hydra_payloads() -> void:
 		var p := _payload(_arg(a, 0))
 		if not p.is_empty():
 			p["kind"] = _kind(_arg(a, 1))
+		return [])
+	_h("PowerPayloadConvertToDOTDamageType", func(a: Array) -> Array:  # (payload, damage type, seconds[, procs])
+		var p := _payload(_arg(a, 0))
+		if not p.is_empty() and _num(a, 2) > 0.0:
+			var total := float(p["scalar"])
+			for e: Array in p["extra"]:
+				total += float(e[1])
+			p["scalar"] = total  # every kind's damage moved onto the one kind
+			p["extra"] = []
+			p["kind"] = _kind(_arg(a, 1))
+			p["dot_seconds"] = _num(a, 2)
 		return [])
 	_h("PowerPayloadAddDamage", func(a: Array) -> Array:  # (payload, damage type, scalar, ...)
 		var p := _payload(_arg(a, 0))
@@ -1853,6 +1981,39 @@ func _hydra_buffs() -> void:
 			interrupt(current)
 		return [])
 	_h("PowerBuffSetAsAura", func(_a: Array) -> Array: return [])
+	# stored values (a template's, copied by each new buff of it; a refreshed one keeps its own)
+	_h("PowerBuffSetStoredData", func(a: Array) -> Array:  # (n, integer)
+		_template(current, _index(_arg(a, 0)))["data"] = float(int(_num(a, 1)))
+		return [])
+	_h("PowerBuffSetStoredDataFloat", func(a: Array) -> Array:  # (n, number)
+		_template(current, _index(_arg(a, 0)))["data_f"] = _num(a, 1)
+		return [])
+	_h("PowerBuffGetStoredData", func(a: Array) -> Array:  # (actor, n[, owner's only, removed too])
+		var r := _stored_rec(a)
+		return [float(r.get("data", 0.0))])
+	_h("PowerBuffGetStoredDataFloat", func(a: Array) -> Array:
+		var r := _stored_rec(a)
+		return [float(r.get("data_f", 0.0))])
+	_h("PowerBuffCallbackGetStoredData", func(_a: Array) -> Array: return [float(callback_rec.get("data", 0.0))])
+	_h("ActorCancelPowerBuff", func(a: Array) -> Array:  # (actor, power, n): its first live buff, from any source
+		for r: Dictionary in _records(_power_ref(_arg(a, 1)), int(_num(a, 2, -1.0)), _num(a, 0, NO_ACTOR)):
+			_remove_record(r, 0, true)
+			break
+		return [])
+	_h("PowerBuffGetDurationByPowerName", func(a: Array) -> Array:  # (power, n, actor, source (-1 any)): seconds left
+		var from := _num(a, 3, NO_ACTOR)
+		for r: Dictionary in _records(_power_ref(_arg(a, 0)), int(_num(a, 1, -1.0)), _num(a, 2, NO_ACTOR)):
+			if from == NO_ACTOR or float(r["source"]) == from:
+				return [maxf(0.0, float(r["until"]) - _now()) if float(r["until"]) < INF else 0.0]
+		return [0.0])
+	_h("PowerBuffAddAttackSpeedReduction", func(a: Array) -> Array:  # (n, share, fail when immune)
+		# ours: the holder's attacks slowed as a chill of that share (main.gd control_foe's slow and its
+		# elite rules); the game's own attack speed attribute is not kept for monsters
+		(_template(current, _index(_arg(a, 0)))["cc"] as Array).append(["slow", _num(a, 1)])
+		return [])
+	# the engine has no proc coefficients nor passability maps: accepted, nothing changes (ours)
+	for flag: String in ["PowerBuffSetProcScalar", "PowerBuffAddWalkPassabilityOverride", "PowerBuffAddPassabilityOverride"]:
+		_h(flag, func(_a: Array) -> Array: return [])
 	_h("PowerBuffSetUINumber", func(a: Array) -> Array:  # (actor, power, n, number)
 		var ui: Dictionary = _template(current, int(_num(a, 2)))["ui"]
 		ui[_power_ref(_arg(a, 1))] = _num(a, 3)

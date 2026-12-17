@@ -144,7 +144,7 @@ const WEAPON_DAMAGE := Vector2(2.0, 3.0)
 const SKILL_SCALE := 2.0
 var monster_specs := {}       # actor -> [fighter type, life maximum, idle radius, combat radius, flags, modifiers, experience, abandon time, LOS, warn radius, flee chance, flee cooldown, its random extra, default team, has a monster file]
 ## Foes fight back. When the hero comes within a foe's awareness (_hunts: the .mon's radii, abandon
-## time and line of sight) or hits it, the foe hunts: it walks after the hero (CHASE times its wandering pace) and, within
+## time and line of sight) or hits it, the foe hunts: it runs after the hero (at its Running_Rate, _foe_speed) and, within
 ## its power's reach (_attack_reach), uses it at the pace its .mon gives (_step_hunter); at the contact moment
 ## the hero, if still in reach, loses MONSTER_DAMAGE life. Ours: MONSTER_REACH (a power with no Attack Radius), pace and damage,
 ## the hero's life regenerating LIFE_REGEN of its maximum a second after
@@ -15634,6 +15634,104 @@ static func _move_speed(player: AnimationPlayer, fallback: float) -> float:
 	return speed if speed > 0.0 else fallback
 
 
+## A monster's movement rates (braki2 116), each the monster levels table's column at the monsters'
+## level times its monster file's modifier slot (the rule of its life and damage): Walking_Rate WalkSpd
+## (0x94) × GBA_WALKSPEED (54), Running_Rate RunSpd (0x98) × GBA_RUNSPEED (55), Sprinting_Rate SprintSpd
+## (0x9C) × GBA_SPRINTSPEED (43), Strafing_Rate StrafeSpd (0xA0) × GBA_STRAFESPEED (129) (d3sno
+## cov_gam_row_fields_switch, monster_attribute_indices); game units a tick, 60 ticks a second. Their
+## Movement_Scalar_Total (an elite's Fast, chill, a gem's slow) is applied where it moves (_advance).
+## A move's rate goes by the animation it plays (MOVE_GAITS): its walk (Walk, Town Walk) the walking
+## rate; Run, Town Run and every Circle the running rate; Sprint the sprinting rate; Strafe the
+## strafing rate; any other (Backpedal) the walking rate. A monster whose file gives no rate moves at
+## its walk animation's own speed (the older rule, _move_speed; any other move CHASE times it: ours).
+const GAIT_RATES := {&"walk": [37, 54], &"run": [38, 55], &"sprint": [39, 43], &"strafe": [40, 129]}
+const RATE_TICKS_A_SECOND := 60.0
+## Each move but the walk (the actor's MOVING_TAGS animation): its animations, the first the actor has
+## (anim tags, d3sno's names), and the rate it moves at. One the actor lacks is shown with its walk.
+## Run: Town Run first in its idle or setup state (_play_move).
+const TAG_TOWN_RUN := 0x11068
+const MOVE_GAITS := {&"run": [[TAG_RUN], &"run"], &"town_run": [[TAG_TOWN_RUN], &"run"],
+		&"sprint": [[0x11084], &"sprint"],
+		&"strafe_left": [[0x64701, 0x64700], &"strafe"], &"strafe_right": [[0x64702, 0x64700], &"strafe"],
+		&"circle_left": [[0x64711, 0x64710], &"run"], &"circle_right": [[0x64712, 0x64710], &"run"],
+		&"backpedal": [[0x11088], &"walk"]}
+## A power's Animation Tag (power tag 0x40200) as a move: the walks walk; Run, its start / end / warm-up
+## / cool-down, Town Run (and its start / end / cool-down), Run Away and Charging Run run; Sprint
+## (start, end) and Bull Rush (start, end) sprint; the Strafe and Circle tags strafe and circle; any
+## other walks. Shown with the move's own animation (Run, Sprint, ...; ours: not the tag's variant).
+const TAG_POWER_ANIMATION := 0x40200
+const MOVE_OF_TAG := {0x11060: &"run", 0x11061: &"run", 0x11062: &"run", 0x11450: &"run", 0x11460: &"run",
+		0x11068: &"town_run", 0x11069: &"town_run", 0x1106a: &"town_run", 0x11461: &"town_run",
+		0x11470: &"run", 0x111f0: &"run",
+		0x11084: &"sprint", 0x11085: &"sprint", 0x11086: &"sprint",
+		0x48000: &"sprint", 0x48001: &"sprint", 0x48002: &"sprint",
+		0x64700: &"strafe_left", 0x64701: &"strafe_left", 0x64702: &"strafe_right",
+		0x64710: &"circle_left", 0x64711: &"circle_left", 0x64712: &"circle_right", 0x11088: &"backpedal"}
+var move_missing := {}  # "actor|move" -> true: the actor has no animation for that move
+
+
+## A monster's rate `rate` (a GAIT_RATES key), game units a second; 0 when its file gives none.
+func _monster_rate(piece: Node3D, rate: StringName) -> float:
+	var cols: Array = GAIT_RATES.get(rate, GAIT_RATES[&"walk"])
+	_monster_levels(_native_game())
+	return _level_column(int(cols[0])) * _mod(_monster_mods(piece), int(cols[1])) * RATE_TICKS_A_SECOND
+
+
+## How fast a monster goes on `move` (&"walk" or a MOVE_GAITS key), game units a second, before its
+## Movement_Scalar_Total.
+func _foe_speed(w: Dictionary, piece: Node3D, player: AnimationPlayer, move: StringName) -> float:
+	var rate: StringName = (MOVE_GAITS[move] as Array)[1] if MOVE_GAITS.has(move) else &"walk"
+	var speed := _monster_rate(piece, rate)
+	if speed > 0.0:
+		return speed
+	return _move_speed(player, WANDER_SPEED) * float(w["scale"]) * (1.0 if rate == &"walk" else CHASE)
+
+
+## Plays a monster's `move` (&"walk" or a MOVE_GAITS key; a run as its Town Run in its idle or setup
+## state when it has one), its walk when it has no animation for it.
+func _play_move(w: Dictionary, piece: Node3D, player: AnimationPlayer, move: StringName) -> void:
+	var shown: StringName = &"walk"
+	if move == &"run" and int(w.get("brain_slot", -1)) in [BrainsLib.IDLE_SLOT, BrainsLib.SETUP_SLOT] \
+			and _has_move(piece, player, &"town_run"):
+		shown = &"town_run"
+	elif move != &"walk" and _has_move(piece, player, move):
+		shown = move
+	if player.current_animation != shown:
+		player.play(shown, BLEND_TIME)
+
+
+## Whether a monster's player has its `move` animation: bound from its actor's anim set the first
+## time it is wanted (_tagged_animation, _bound_animation) and kept in its library.
+func _has_move(piece: Node3D, player: AnimationPlayer, move: StringName) -> bool:
+	if player.has_animation(move):
+		return true
+	var actor := String(piece.get_meta("actor", ""))
+	var key := actor + "|" + String(move)
+	if move_missing.has(key) or not MOVE_GAITS.has(move) or not player.has_animation_library(""):
+		return false
+	var g := _native_game()
+	var bound: Animation = null
+	if g != null and not actor.is_empty():
+		var ani := _tagged_animation(g.call("actor_info", actor), (MOVE_GAITS[move] as Array)[0])
+		bound = _bound_animation(g, piece, String(piece.get_meta("app", "")), ani) if not ani.is_empty() else null
+	if bound == null:
+		move_missing[key] = true
+		return false
+	bound.loop_mode = Animation.LOOP_LINEAR
+	player.get_animation_library("").add_animation(move, bound)
+	return true
+
+
+## The move a monster closes in with for `power`: its Animation Tag (MOVE_OF_TAG; a walk tag or any
+## other one walks), a run when it names none (a closing move started with no animation).
+func _closing_move(power: String) -> StringName:
+	var g := _native_game()
+	var tag := int(BrainsLib.power_tag(g, power, TAG_POWER_ANIMATION, -1.0)) if g != null and not power.is_empty() else -1
+	if tag <= 0:
+		return &"run"
+	return MOVE_OF_TAG.get(tag, &"walk")
+
+
 const FOE_SETTLE := 15
 const FOE_SETTLE_BOSS := 40  # how far a boss's den may lie beside its arena (the Spider Queen's, 31 squares)
 ## Each wanderer's walkable area (from its home square); those standing on no walkable ground stay.
@@ -16163,8 +16261,8 @@ func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: f
 	match act:
 		"attack", "ranged":
 			_step_hunter(w, piece, player, delta)
-		"close":
-			_go_near_hero(w, piece, player, delta, _monster_reach(piece, "", false))
+		"close":  # with its power's Animation Tag (braki2 116)
+			_go_near_hero(w, piece, player, delta, _monster_reach(piece, "", false), _closing_move(String(w.get("power", ""))))
 		"follow":  # on past Follow Start Distance, until within Follow Stop Distance
 			var spec := _power_spec(String(w.get("power", "")))
 			if distance > float(spec["follow_start"]):
@@ -16182,12 +16280,11 @@ func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: f
 				if path.size() > 1:
 					path.remove_at(0)
 					w["path"] = path
-					player.play(&"walk", BLEND_TIME)
+					_play_move(w, piece, player, _brain_move(w, act))
 			if (w["path"] as PackedVector3Array).is_empty():
 				_stand(w, piece, player, to_hero)
 			else:
-				var pace := CHASE if act in ["away", "nearby", "in_front"] else 1.0  # a run (ours: CHASE)
-				_advance(w, piece, player, _move_speed(player, WANDER_SPEED) * float(w["scale"]) * pace * delta)
+				_advance(w, piece, player, _foe_speed(w, piece, player, _brain_move(w, act)) * delta)
 				if act in ["backpedal", "strafe"]:
 					_turn_to(piece, atan2(to_hero.y, to_hero.x))  # it keeps facing the hero
 		"summon":
@@ -16211,6 +16308,21 @@ func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: f
 	return true
 
 
+## The move of a brain's moving act (braki2 116): running away, near or in front a run (started with
+## no animation); circling the Circle Left / Right of its way, strafing the Strafe Left / Right (facing
+## the hero); backpedalling its Backpedal.
+func _brain_move(w: Dictionary, act: String) -> StringName:
+	var left := float(w.get("circle_way", 1.0)) > 0.0
+	match act:
+		"circle":
+			return &"circle_left" if left else &"circle_right"
+		"strafe":
+			return &"strafe_left" if left else &"strafe_right"
+		"backpedal":
+			return &"backpedal"
+	return &"run"
+
+
 ## A brain's monster stands, turned to `to` (not when zero).
 func _stand(w: Dictionary, piece: Node3D, player: AnimationPlayer, to: Vector3) -> void:
 	if not (w["path"] as PackedVector3Array).is_empty():
@@ -16220,9 +16332,10 @@ func _stand(w: Dictionary, piece: Node3D, player: AnimationPlayer, to: Vector3) 
 		_face(w, piece, to)
 
 
-## A brain's monster walks after the hero until within `stop` (its path found again every half
-## second), then stands turned to it.
-func _go_near_hero(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float, stop: float) -> void:
+## A brain's monster goes after the hero on `move` (braki2 116: a run unless told) until within `stop`
+## (its path found again every half second), then stands turned to it.
+func _go_near_hero(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float, stop: float,
+		move: StringName = &"run") -> void:
 	var to_hero := walker.position - piece.position
 	if Vector2(to_hero.x, to_hero.y).length() <= stop:
 		_stand(w, piece, player, to_hero)
@@ -16236,9 +16349,8 @@ func _go_near_hero(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta:
 		w["path"] = path
 		if path.is_empty():
 			return
-		if player.current_animation != &"walk":
-			player.play(&"walk", BLEND_TIME)
-	_advance(w, piece, player, _move_speed(player, WANDER_SPEED) * float(w["scale"]) * CHASE * delta)
+		_play_move(w, piece, player, move)
+	_advance(w, piece, player, _foe_speed(w, piece, player, move) * delta)
 
 
 ## Where a brain's move goes, by its act (`to_hero` from the monster to the hero): "away" and
@@ -16586,10 +16698,11 @@ func _brain_summon(w: Dictionary, piece: Node3D, player: AnimationPlayer, to_her
 ## wanders about its leader, within the max distance (ours: the same rules round the leader).
 ## The goal is the nearest walkable square of its area (8 tries); walked with its walk animation.
 const BRAIN_MINION_WANDER := 18
+const BRAIN_RUN_WANDER := 7
 func _wander(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float) -> void:
 	var path: PackedVector3Array = w["path"]
 	if not path.is_empty():
-		_advance(w, piece, player, _move_speed(player, WANDER_SPEED) * float(w["scale"]) * delta)
+		_advance(w, piece, player, _foe_speed(w, piece, player, StringName(w.get("wander_move", &"walk"))) * delta)
 		return
 	w["rest"] = float(w.get("rest", 0.0)) - delta
 	if float(w["rest"]) > 0.0 or walk_map == null or walk_map.is_empty():
@@ -16628,7 +16741,13 @@ func _wander(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float
 	if path.size() > 1:
 		path.remove_at(0)
 		w["path"] = path
-		player.play(&"walk", BLEND_TIME)
+		# its walk; a brain's wander of Brain Action Type 7 runs when the actor has a Run (braki2 116)
+		var move: StringName = &"walk"
+		if not String(w.get("power", "")).is_empty() and int(BrainsLib.power_spec(_native_game(), String(w["power"]))["action"]) == BRAIN_RUN_WANDER \
+				and _has_move(piece, player, &"run"):
+			move = &"run"
+		w["wander_move"] = move
+		_play_move(w, piece, player, move)
 
 
 ## A wandering actor's numbers from its actor tags, once per actor: [idle timer min (0x10110, ticks,
@@ -16966,7 +17085,6 @@ func _cast_done(w: Dictionary, piece: Node3D) -> void:
 		return
 	w["think"] = 0.0
 func _step_hunter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float) -> void:
-	var s: float = w["scale"]
 	var to_hero := walker.position - piece.position
 	var power := String(w.get("power", ""))
 	var shot := String(w.get("act", "")) == "ranged"
@@ -17023,9 +17141,8 @@ func _step_hunter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: 
 		w["path"] = path
 		if path.is_empty():
 			return
-		if player.current_animation != &"walk":
-			player.play(&"walk", BLEND_TIME)
-	_advance(w, piece, player, _move_speed(player, WANDER_SPEED) * s * CHASE * delta)
+		_play_move(w, piece, player, &"run")  # closing in for a power: a run (braki2 116)
+	_advance(w, piece, player, _foe_speed(w, piece, player, &"run") * delta)
 
 
 ## A treasure goblin (a brain that throws a portal out): it never fights; hit, it spills gold
@@ -17067,10 +17184,10 @@ func _escape(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float
 		if path.size() > 1:
 			path.remove_at(0)
 		w["path"] = path
-		player.play(&"walk", BLEND_TIME)
+		_play_move(w, piece, player, &"run")
 	var at: Vector3 = w["portal_at"]
 	if Vector2(at.x - piece.position.x, at.y - piece.position.y).length() > 2.5 and not (w["path"] as PackedVector3Array).is_empty():
-		_advance(w, piece, player, _move_speed(player, WANDER_SPEED) * float(w["scale"]) * CHASE * delta)
+		_advance(w, piece, player, _foe_speed(w, piece, player, &"run") * delta)
 		return
 	# in: gone, the portal closing behind it
 	if sfx != null:

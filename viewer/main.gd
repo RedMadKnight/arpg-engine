@@ -5712,7 +5712,7 @@ func _strike_at(spot: Vector3, radius: float, damage: float, kind: String, power
 		hit += 1
 	var g := _native_game()
 	for piece: Node3D in (world_actors.duplicate() if not _ignores_wreckables(power) else []):
-		if piece.visible and _breakable(piece) and Vector2(piece.position.x - spot.x, piece.position.y - spot.y).length() <= radius:
+		if piece.visible and Vector2(piece.position.x - spot.x, piece.position.y - spot.y).length() <= radius and _breakable(piece):
 			_break_thing(g, piece)
 			hit += 1
 	return hit
@@ -5823,7 +5823,7 @@ func _break_in_reach(spot: Vector3, radius: float, power := "") -> int:
 	var g := _native_game()
 	var hit := 0
 	for piece: Node3D in (world_actors.duplicate() if not _ignores_wreckables(power) else []):
-		if piece.visible and _breakable(piece) and Vector2(piece.position.x - spot.x, piece.position.y - spot.y).length() <= radius:
+		if piece.visible and Vector2(piece.position.x - spot.x, piece.position.y - spot.y).length() <= radius and _breakable(piece):
 			_break_thing(g, piece)
 			hit += 1
 	return hit
@@ -8142,7 +8142,10 @@ func _strike(damage: float, kind := "", reach_of := HIT_REACH, arc := HIT_ARC, p
 		struck.append(piece)
 		hit += 1
 	for piece: Node3D in (world_actors.duplicate() if not _ignores_wreckables(power) else []):  # and the things that break
-		if not piece.visible or not _breakable(piece):
+		# far things passed over before asking whether they break (asked of every actor in the world at
+		# the first blow, each kind read anew, it held that frame up about 230 ms)
+		if not piece.visible or Vector2(piece.position.x - walker.position.x, piece.position.y - walker.position.y).length() \
+				> reach_of + BREAKABLE_REACH_MARGIN or not _breakable(piece):
 			continue
 		var d := _thing_nearest(piece, walker.position) - walker.position  # its nearest part
 		var far := Vector2(d.x, d.y).length()
@@ -8516,6 +8519,7 @@ const TAG_CONVERTS_TO_STATES := 0x40504    # Converts Damage To Damage States (d
 const TAG_CHANCE_TO_SPAWN := 0x10375       # Gizmo Chance To Spawn Monster (default 0)
 const TAG_SPAWNED_ENCOUNTER := 0x10318     # Encounter To Spawn (Spawned Encounter)
 const DAMAGE_STATES_MOST := 15
+const BREAKABLE_REACH_MARGIN := 100.0  # more than a breakable's half size (its centre to its nearest part)
 
 
 func _breakable(piece: Node3D) -> bool:
@@ -20026,13 +20030,15 @@ func _warn_others(piece: Node3D) -> void:
 ## Not those whose AI a script turned off, nor friends; a warned one's brain decides what it does.
 func _send_warnings(piece: Node3D, radius: float) -> void:
 	var now := _now()
+	var radius2 := radius * radius
 	for other: Dictionary in wanderers:
 		var o: Node3D = other["piece"]
-		if o == piece or not is_instance_valid(o) or o.get_meta("dead", false) or o.get_meta("ai_off", false) \
-				or _held_for_talk(o) or not _foe(o) or not _pieces_friendly(piece, o):
+		if o == piece or not is_instance_valid(o) or o.get_meta("dead", false) or o.get_meta("ai_off", false):
 			continue
-		var kin := _same_pack(piece, o)
-		if not kin and (radius < 0.0 or o.position.distance_to(piece.position) > radius):
+		# the distance first (cheap): of a world's hundreds of monsters few are near
+		if (radius < 0.0 or o.position.distance_squared_to(piece.position) > radius2) and not _same_pack(piece, o):
+			continue
+		if _held_for_talk(o) or not _foe(o) or not _pieces_friendly(piece, o):
 			continue
 		var due := now + (WARN_DELAY_MIN + randf() * WARN_DELAY_DELTA) / 60.0
 		other["warn_due"] = minf(due, float(other.get("warn_due", INF)))

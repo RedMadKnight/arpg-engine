@@ -90,8 +90,9 @@ var unlucky_min_hours := 1.0
 var unlucky_per_hour := 0.0
 ## A roll with magic and gold find suppressed (a mystery item's, Kadala's; braki2 144, main.gd sets it
 ## for the roll): a legendary entry takes its natural chance with none of the factors (legendary_scale
-## 1), no pity bonus and no pity reset (legendary_hit), and its legendary is a plain pick by the rows'
-## legendary weights, no class weights and no smart-loot targeting (legendary_drop).
+## 1), no pity bonus and no pity reset (legendary_hit); a kind-3 entry's legendary is a plain pick by
+## the rows' legendary weights with no class weights, though its smart-loot counter still moves; a kind-4
+## entry keeps the hero's class weights (legendary_drop; braki2 236).
 var suppress_find := false
 var _unlucky_window := -1
 ## Ancient legendaries (ancient_roll): only when the legendary item level is at least ANCIENT_LEVEL
@@ -570,9 +571,8 @@ func hero_index(key: String) -> int:
 func legendary_drop(m: Dictionary, level: int) -> Dictionary:
 	var own := looter_class()
 	var target := own
-	if suppress_find:
-		target = ""
-	elif int(m["kind"]) == KIND_LEGENDARY:
+	if int(m["kind"]) == KIND_LEGENDARY:
+		# smart loot's Targeted_Legendary_Chance moves on every kind-3 roll, a Kadala purchase's too
 		if targeted_legendary < 0:
 			targeted_legendary = targeted_base
 		if not own.is_empty() and randf() < targeted_legendary / 100.0:
@@ -580,6 +580,9 @@ func legendary_drop(m: Dictionary, level: int) -> Dictionary:
 		else:
 			targeted_legendary += targeted_increment + randi_range(0, maxi(0, targeted_delta))
 			target = String(CLASS_WEIGHT_ORDER.pick_random())
+		if suppress_find:  # Kadala's "ignore the class legendary drop weight": the class plays no part
+			target = ""  # (the item's affixes then for no class either: ours)
+	# a kind-4 (class-targeted) entry keeps the hero's class and its weights even for Kadala (braki2 236)
 	var labels := [int(m.get("label", -1)), int(m.get("label2", -1))]
 	var row := _pick_legendary(level, target, labels)
 	if row.is_empty() and not target.is_empty():  # (a random legendary's retry too: ours)

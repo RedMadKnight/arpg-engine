@@ -14995,6 +14995,8 @@ func mystery_roll(ph: Dictionary) -> Dictionary:
 	loot.set("unlucky_per_hour", kept[1])
 	loot.set("suppress_find", false)
 	loot.set("rift_ancient_chance", kept[2])
+	if not current_hero.is_empty() and int(loot.get("targeted_legendary")) >= 0:  # moved by a kind-3 pick (braki2 236)
+		current_hero["targeted_legendary"] = int(loot.get("targeted_legendary"))
 	if out.is_empty():
 		return {}
 	for k in range(1, out.size()):

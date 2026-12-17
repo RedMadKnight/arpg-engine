@@ -1768,13 +1768,45 @@ const EFFECT_STAND_INS := ["emitter", "mrhardpoint"]
 const EFFECT_GEO_ACTOR := 3
 
 
+## Actor type 10 (a projectile: a fireball, an arrow's glow): drawn as the shapes of light are, its look
+## is the game's FX material too (ours, as type 3).
+const EFFECT_MISSILE_ACTOR := 10
+
+
+## Whether a part's shader map (its name, d3sno ShaderMap) is an effect's: a blend token of
+## ParticleSystem.blend_tokens (additive, add2x, blendadd, pma, subtractive, distortion) or an alpha
+## multiplier (alphamult, am4x), an FX or blend name (appfx, energytornado_blend). Our reading of the
+## names: drawn plain, lit and opaque, such parts stood as still grey or white balls.
+static func _effect_shader(shader: String) -> bool:
+	if shader.is_empty():
+		return false
+	var tokens := ParticleSystem.blend_tokens(shader)
+	if String(tokens["blend"]) != "unknown" or int(tokens["alpha_multiplier"]) != 1:
+		return true
+	for t: String in shader.to_lower().split("_", false):
+		if t.begins_with("alphamult") or t.ends_with("fx") or t.begins_with("blend"):
+			return true
+	return false
+
+
 const GLOW_SHADER := preload("res://viewer/glow.gdshader")
 ## An alpha layer (the second of a LAYER_SLOTS pair) whose colour layer is not in the material is a wipe
-## across the glow (viewer/glow.gdshader), moved by its scroll.
-func _glow_materials(piece: Node3D) -> void:
+## across the glow (viewer/glow.gdshader), moved by its scroll. `only_fx`: only the parts whose shader map
+## is an effect's (_effect_shader); else every part. A part already drawn by a shader of ours (the layered
+## one: its own blend and scroll) keeps it; a distortion part (a heat haze, actor_distortion*) is hidden,
+## as ParticleSystem does not draw distortion (ours: drawn plain it was an opaque shell).
+func _glow_materials(piece: Node3D, only_fx := false) -> void:
 	var g := _native_game()
 	for mi: MeshInstance3D in piece.find_children("*", "MeshInstance3D", true, false):
 		if mi.mesh == null:
+			continue
+		var shader_map := String(mi.get_meta("shader", "")) if mi.has_meta("shader") else ""
+		if only_fx and not _effect_shader(shader_map):
+			continue
+		if String(ParticleSystem.blend_tokens(shader_map)["blend"]) == "distortion":
+			mi.visible = false
+			continue
+		if mi.mesh.get_surface_count() > 0 and mi.get_surface_override_material(0) is ShaderMaterial:
 			continue
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		var slots: Dictionary = mi.get_meta("slots", {})
@@ -1826,8 +1858,9 @@ func effect_at(file: String, at: Vector3, yaw := 0.0, scale := 1.0, quiet := fal
 			piece = _world_piece(g, app, info.get("looks", []), file)
 		if piece != null:
 			root.add_child(piece)
-			if int(info.get("type", 0)) == EFFECT_GEO_ACTOR:
-				_glow_materials(piece)
+			# a shape of light or a projectile: all of it the FX material; any other effect actor (an
+			# impact's, an explosion's, a group's): its parts of an effect's shader map
+			_glow_materials(piece, int(info.get("type", 0)) not in [EFFECT_GEO_ACTOR, EFFECT_MISSILE_ACTOR])
 			var ani := _tagged_animation(info, STANDING_TAGS)
 			if ani.is_empty() and not (info.get("animations", []) as Array).is_empty():
 				ani = String(info["animations"][0]["name"])

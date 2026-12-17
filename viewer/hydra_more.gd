@@ -695,11 +695,22 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 	h.set_value("DungeonFinderSetTimedEvent", func(a: Array) -> Array:
 		main.call("set_rift_timed_event", Lua.to_text(Lua._arg(a, 0)))
 		return [])
-	# (player, item, affix 1..6): the named item with the named affixes into the account's stash
+	# (player, item, affix 1..6): the named item with the named affixes (up to the first missing one)
+	# into the account's stash, else the bag, else the ground (braki2 240)
 	h.set_value("ItemGiveToPlayerStash", func(a: Array) -> Array:
-		var names: Array = a.filter(func(x: Variant) -> bool: return x is String)
-		if not names.is_empty():
-			main.call("give_to_stash", String(names[0]), names.slice(1, 7))
+		var at := -1
+		for k in a.size():
+			if a[k] is String:
+				at = k
+				break
+		if at < 0:
+			return []
+		var affixes: Array = []
+		for k in range(at + 1, mini(at + 7, a.size())):
+			if not (a[k] is String) or String(a[k]).is_empty():
+				break
+			affixes.append(String(a[k]))
+		main.call("give_to_stash", String(a[at]), affixes)
 		return [])
 
 	# (tier): the greater rift tiers unlocked up to tier + 1 for the account's partition (braki2 152)

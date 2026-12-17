@@ -15839,28 +15839,36 @@ func give_quest_item(name: String) -> void:
 			return
 
 
-## A script's ItemGiveToPlayerStash (braki2 147): the Items row named `name` with the named affixes
-## (their gbids; unknown names left out), rolled with a new seed, put into the stash of the hero's
-## partition. False when no row has the name or the stash has no room.
+## A script's ItemGiveToPlayerStash (braki2 147, 240): the Items row named `name` made as for a drop at
+## the hero's level (affix level and a legendary's item level), its inherent affixes first, then the
+## named affixes (their gbids; one the Affixes lack left out), quality from its affixes, identified,
+## rolled with a new seed; put into the stash of the hero's partition, else the backpack, else onto
+## the ground at the hero (never lost). False only when no row has the name.
 func give_to_stash(name: String, affix_names: Array) -> bool:
-	if loot == null or stash_panel == null or current_hero.is_empty():
+	if loot == null or current_hero.is_empty():
 		return false
 	for row: Dictionary in loot.get("items"):
 		if String(row["name"]).to_lower() != name.to_lower():
 			continue
-		var gbids: Array = []
+		loot.call("_read_affixes")
+		var level := maxi(1, hero_level)
+		var families := {}
+		var gbids: Array = loot.call("_inherent_affixes", row, level, families)
 		for a: Variant in affix_names:
 			var gb := int(ClassDB.class_call_static("D3Game", "gbid", String(a)))
 			if (loot.get("affix_by_gbid") as Dictionary).has(gb):
 				gbids.append(gb)
-		var it: Dictionary = row
-		if not gbids.is_empty() or LootLib.is_legendary(row):
-			it = loot.call("restore", row, gbids, randi())
-		stash_panel.call("use_mode", hero_hardcore())
-		var put := bool(stash_panel.call("give", it))
-		if not put:
-			_status(_word("Not enough Inventory space to complete this operation."))
-		return put
+		var it: Dictionary = loot.call("restore", row, gbids.slice(0, LootLib.MAX_AFFIXES), randi() & 0x7FFFFFFF, 0,
+				level if LootLib.is_legendary(row) else 0)
+		var put := false
+		if stash_panel != null:
+			stash_panel.call("use_mode", hero_hardcore())
+			put = bool(stash_panel.call("give", it))
+		if not put and not add_carried(it):  # the stash full: the bag, else the ground
+			var g := _native_game()
+			if g != null and walker != null and is_instance_valid(walker):
+				_drop(g, {"item": it}, walker.position)
+		return true
 	return false
 
 

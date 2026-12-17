@@ -6786,7 +6786,10 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 		if by_hero and power_scripts != null:  # the script buffs' OnDeathEffect and OnKillEffect
 			power_scripts.call("killed", piece)
 	else:
-		if _gets_hit(piece, dealt):
+		# no get-hit from a thorns hit, nor from a power with NeverCausesRecoil (0x50120)
+		var no_recoil := kind == "thorns" or (by_hero and not blow_skill.is_empty()
+				and _power_flag(blow_skill, TAG_NEVER_CAUSES_RECOIL))
+		if _gets_hit(piece, dealt, no_recoil):
 			_flinch(g, piece)
 		_spill_gold(g, piece)
 		for w: Dictionary in wanderers:
@@ -6804,7 +6807,11 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 ## again from 0. The foe's max and recovery: MonsterLevels GetHit Max / Recovery at its level times its
 ## modifiers (slots 38, 39; 1 when unset, ours). The attacker's damage and scalar: the same table's
 ## GetHit Damage / Scalar at the monster level (ours: the hero's own are not in its data). Without the
-## table every hit flinches.
+## table every hit flinches. Before the accumulator (braki2 101): no get-hit when `no_recoil` (a thorns
+## hit, a power with NeverCausesRecoil), when the foe is Gethit_Immune (_gethit_immune: its spawn rarity
+## is champion, rare, rare minion, unique or boss), or when it cannot play one now (stunned). The
+## monster file's Always_Plays_GetHit is not read (no slot for it in the monster file).
+const TAG_NEVER_CAUSES_RECOIL := 0x50120  # NeverCausesRecoil (d3sno cov_tags power_tuning)
 const ML_GET_HIT_DAMAGE := 0x84 / 4
 const ML_GET_HIT_SCALAR := 0x88 / 4
 const ML_GET_HIT_MAX := 0x8C / 4
@@ -6813,8 +6820,10 @@ const MOD_GET_HIT_MAX := 38
 const MOD_GET_HIT_RECOVERY := 39
 
 
-func _gets_hit(piece: Node3D, dealt: float) -> bool:
-	if dealt <= 0.0:
+func _gets_hit(piece: Node3D, dealt: float, no_recoil := false) -> bool:
+	if dealt <= 0.0 or no_recoil or _gethit_immune(piece):
+		return false
+	if float(piece.get_meta("stunned_until", -INF)) > _now():
 		return false
 	var mods := _monster_mods(piece)
 	var most := _level_column(ML_GET_HIT_MAX) * _mod_or_one(mods, MOD_GET_HIT_MAX)
@@ -6831,6 +6840,12 @@ func _gets_hit(piece: Node3D, dealt: float) -> bool:
 		return true
 	piece.set_meta("get_hit", current)
 	return false
+
+
+## Gethit_Immune as the game sets it at a monster's set-up: every spawn rarity other than normal (and
+## hireling), so champions, rares, rare minions, uniques and bosses (_rank not "").
+func _gethit_immune(piece: Node3D) -> bool:
+	return not _rank(piece).is_empty()
 
 
 static func _mod_or_one(mods: PackedFloat32Array, slot: int) -> float:

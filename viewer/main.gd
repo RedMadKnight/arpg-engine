@@ -9833,26 +9833,39 @@ func _hit_flash(piece: Node3D, flash: Array) -> void:
 	var total := maxf(add_time, mul_time)
 	if total <= 0.0:
 		return
-	var add_mat := StandardMaterial3D.new()
-	add_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	add_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	# the pair made once per creature and kept (a new pair at every blow cost about 12 ms each)
+	var pair: Array = piece.get_meta("flash_mats") if piece.has_meta("flash_mats") else []
+	if pair.is_empty():
+		var made_add := StandardMaterial3D.new()
+		made_add.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		made_add.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		var made_mul := StandardMaterial3D.new()
+		made_mul.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		made_mul.blend_mode = BaseMaterial3D.BLEND_MODE_MUL
+		made_add.next_pass = made_mul
+		pair = [made_add, made_mul]
+		piece.set_meta("flash_mats", pair)
+	var add_mat: StandardMaterial3D = pair[0]
+	var mul_mat: StandardMaterial3D = pair[1]
 	add_mat.albedo_color = Color(0, 0, 0)
-	var mul_mat := StandardMaterial3D.new()
-	mul_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mul_mat.blend_mode = BaseMaterial3D.BLEND_MODE_MUL
 	mul_mat.albedo_color = Color(1, 1, 1)
-	add_mat.next_pass = mul_mat
 	var before := {}
 	for mi: Node in piece.find_children("*", "MeshInstance3D", true, false):
-		before[mi] = (mi as MeshInstance3D).material_overlay
+		var was := (mi as MeshInstance3D).material_overlay
+		before[mi] = was if was != add_mat else piece.get_meta("flash_before", {}).get(mi)
 		(mi as MeshInstance3D).material_overlay = add_mat
+	piece.set_meta("flash_before", before)
 	var shade := func(t: float) -> void:
 		var sa := smoothstep(0.0, 1.0, clampf((add_time - t) / add_time, 0.0, 1.0)) if add_time > 0.0 else 0.0
 		var sm := smoothstep(0.0, 1.0, clampf((mul_time - t) / mul_time, 0.0, 1.0)) if mul_time > 0.0 else 0.0
 		add_mat.albedo_color = Color(add.r * sa, add.g * sa, add.b * sa)
 		mul_mat.albedo_color = Color(mul.r * sm + 1.0 - sm, mul.g * sm + 1.0 - sm, mul.b * sm + 1.0 - sm)
 	shade.call(0.0)
+	var old: Variant = piece.get_meta("flash_tween") if piece.has_meta("flash_tween") else null
+	if old is Tween and (old as Tween).is_valid():
+		(old as Tween).kill()  # the shared pair: the newer flash takes over
 	var tween := piece.create_tween()
+	piece.set_meta("flash_tween", tween)
 	tween.tween_method(shade, 0.0, total, total)
 	tween.tween_callback(func() -> void:
 		for mi: Variant in before:
@@ -12044,8 +12057,14 @@ func _ahead_work(i: int) -> void:
 			if int(actor_info.get("type", 0)) in [ACTOR_MONSTER, ACTOR_CRITTER]:
 				anis.append(_tagged_animation(actor_info, MOVING_TAGS))
 			# its Death too (a monster struck, a script's falling rocks): read at its first death it
-			# held the frame up
+			# held the frame up; a monster's attack, get hit and other deaths as well (each read at its
+			# first use in a fight held a frame up 10 to 25 ms)
 			anis.append(_tagged_animation(actor_info, [TAG_DEATH]))
+			if int(actor_info.get("type", 0)) == ACTOR_MONSTER:
+				for tag: int in [TAG_ATTACK, TAG_GET_HIT, TAG_DEATH_SPECIAL] + DEATH_PLAIN:
+					var extra := _tagged_animation(actor_info, [tag])
+					if not extra.is_empty() and extra not in anis:
+						anis.append(extra)
 		if app.is_empty():
 			continue
 		if job[0] == "actor":

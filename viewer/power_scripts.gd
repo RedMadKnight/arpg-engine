@@ -49,6 +49,7 @@
 extends Node
 
 const Lua := preload("res://viewer/lua_vm.gd")
+const ParticleSystemLib := preload("res://viewer/particle_system.gd")
 const SkillsLib := preload("res://viewer/skills.gd")
 const SetBonusesLib := preload("res://viewer/set_bonuses.gd")
 
@@ -75,7 +76,19 @@ const ATTR_ITEM_POWER_PASSIVE := 1288
 ## The hero's blow (main.gd HIT_REACH, HIT_ARC): the melee target area by the user's rule.
 const MELEE_REACH := 9.0
 const MELEE_ARC := 60.0
-const CONTACT_HEIGHT := 3.0            # ours: a contact point's height over the feet (no contact offsets read)
+const CONTACT_HEIGHT := 3.0
+# script projectiles (the clean-room description of the missing Hydra functions, A0)
+const TICKS := 60.0                    # speeds are units a tick
+const PROJECTILE_LIFE_TICKS := 75.0    # a projectile with no distance lives 75 / speed ticks; a lob 75 ticks
+const PROJECTILE_CAP := 30.0           # seconds: removed with no impact past it
+const PROJECTILE_HITS := 64            # actors a projectile tells its script of
+const PROJECTILE_A_TICK := 5           # collisions in one tick at most
+const PROJECTILE_RADIUS := 1.0         # ours: the projectile's own width when meeting actors
+const PROJECTILE_LIFT := 4.0           # ours: a straight one flies this high over the feet it left (main.gd PROJECTILE_HEIGHT)
+const LOB_SPEED_CAP := 20.0            # units a tick
+const LOB_REACH := 500.0
+const HIT_NO_ACTORS := 0               # PROJECTILE_HIT_*
+const HIT_NO_MONSTERS := 1            # ours: a contact point's height over the feet (no contact offsets read)
 const BUFF_EFFECT_TAG := 0x42000       # Buff 0 Effect Group; + (n/10)*0x10 + n%10 for buff n
 const BUFF_HARMFUL_OFFSET := 0x200     # the same buff's Is Harmful tag
 ## Buff attributes the engine counts beyond set_bonuses.gd stat_name (Switch ids; ours: the closest
@@ -124,7 +137,9 @@ var actor_ids := {}      # piece instance id -> actor number
 var actor_pieces := {}   # actor number -> piece
 var proxies := {}        # actor number -> {"at", "facing", "until"}
 var next_actor := 1000000.0
-var callback_rec: Dictionary = {}  # the buff whose event handler runs (PowerBuffCallbackGetStoredData)
+var shield_hit: Array = []  # the 7 kinds' amounts of the blow the damage shields work on (empty outside)
+var callback_rec: Dictionary = {}
+var projectiles := {}    # actor number -> a script projectile (_launch)  # the buff whose event handler runs (PowerBuffCallbackGetStoredData)
 var applied: Dictionary = {}  # the blow a damage event is about: {"amount", "factor", "target", "kind", ...}
 var passives := {}       # power path -> its running passive instance
 var passive_key := ""
@@ -455,6 +470,7 @@ func _process(_delta: float) -> void:
 		for rec: Dictionary in (live[key] as Array).duplicate():
 			_tick_buff(rec, now)
 	_keep_hero_looks()
+	_fly(now, _delta)
 	for id: float in proxies.keys():
 		if float(proxies[id]["until"]) < now:
 			proxies.erase(id)
@@ -564,12 +580,12 @@ func _template(inst: Dictionary, n: int) -> Dictionary:
 	if inst.is_empty():
 		return {"seconds": 0.0, "rule": 0, "max": 1, "attrs": [], "events": {}, "cc": [], "dot": [], "respec": false,
 				"passive_app": true, "persist": false, "icd": 0.0, "ui": {}, "stored": {}, "channel": false, "lockout": false,
-				"data": 0.0, "data_f": 0.0}
+				"data": 0.0, "data_f": 0.0, "shield": 0.0}
 	var t: Dictionary = inst["templates"]
 	if not t.has(n):
 		t[n] = {"seconds": 0.0, "rule": SkillsLib.BUFF_STACK_NEVER, "max": 1, "attrs": [], "events": {}, "cc": [],
 				"dot": [], "respec": false, "passive_app": true, "persist": false, "icd": 0.0, "ui": {}, "stored": {},
-				"channel": false, "lockout": false, "data": 0.0, "data_f": 0.0}
+				"channel": false, "lockout": false, "data": 0.0, "data_f": 0.0, "shield": 0.0}
 	return t[n]
 
 
@@ -589,7 +605,7 @@ func _apply_buff(inst: Dictionary, n: int, holder: float) -> bool:
 			"events": (t["events"] as Dictionary).duplicate(), "respec": t["respec"], "passive_app": t["passive_app"],
 			"persist": t["persist"], "next_tick": INF, "icd_until": 0.0,
 			"channel": bool(t.get("channel", false)), "lockout": bool(t.get("lockout", false)),
-			"data": float(t.get("data", 0.0)), "data_f": float(t.get("data_f", 0.0))}  # its stored values (a new one's)
+			"data": float(t.get("data", 0.0)), "data_f": float(t.get("data_f", 0.0)), "shield": float(t.get("shield", 0.0))}  # its stored values (a new one's)
 	var periodic: Array = rec["events"].get("PeriodicEffect", [])
 	if not periodic.is_empty() and float(periodic[1]) > 0.0:
 		rec["next_tick"] = now + (TICK if bool(periodic[0]) else float(periodic[1]))
@@ -870,6 +886,45 @@ func hero_hit(amount: float, by: Variant) -> void:
 	for r: Dictionary in list:
 		_buff_event(r, "OnHitEffect", [attacker, HERO, amount, PDM_MELEE, attacker])
 	applied = outer
+
+
+## A blow of `amount` (`kind`) about to take the hero's life, from `by`: each of the hero's damage shields
+## (buffs with DamageShieldEffect) in turn, the higher priority first, then the sooner to end, takes its
+## share through its Buff<n>DamageShieldEffect handler; the rest comes back (the clean-room description
+## of the missing Hydra functions, B0).
+func shield(amount: float, kind: String, by: Variant) -> float:
+	var list := _listening(HERO, "DamageShieldEffect")
+	if list.is_empty() or amount <= 0.0 or not shield_hit.is_empty():
+		return amount
+	list.sort_custom(func(x: Dictionary, y: Dictionary) -> bool:
+		var px := float(x["events"]["DamageShieldEffect"][1])
+		var py := float(y["events"]["DamageShieldEffect"][1])
+		return px > py if px != py else float(x["until"]) < float(y["until"]))
+	var at := maxi(DAMAGE_KINDS.find(kind), 0)
+	shield_hit = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+	shield_hit[at] = amount
+	var attacker := _id(by) if by is Node3D else NO_ACTOR
+	for r: Dictionary in list:
+		if _is_live(r):
+			_buff_event(r, "DamageShieldEffect", [HERO, attacker])
+	var left := 0.0
+	for v: float in shield_hit:
+		left += v
+	shield_hit = []
+	return maxf(left, 0.0)
+
+
+## Takes up to `amount` off the shielded blow, kind by kind (0..6); what it took.
+func _absorb(amount: float, show: bool) -> float:
+	var took := 0.0
+	for i in shield_hit.size():
+		var t := minf(float(shield_hit[i]), amount - took)
+		if t > 0.0:
+			shield_hit[i] = float(shield_hit[i]) - t
+			took += t
+	if show and took > 0.0 and main.walker != null:
+		main.call("float_number", main.walker, 11)  # the Absorb callout
+	return took
 
 
 ## The hero starts an attack with `power` at `target`: OnAttackEffect of the hero's buffs.
@@ -1216,6 +1271,311 @@ func _h(name: String, fn: Callable) -> void:
 	hydra.set_value(name, fn)
 
 
+## An actor file from a script's name or SNO handle ("" for none).
+func _actor_file(x: Variant) -> String:
+	var g := _g()
+	if g == null:
+		return ""
+	var name := ""
+	if x is String:
+		name = String(x).get_file().get_basename()
+	elif x is float or x is int:
+		var group := int(g.call("sno_group", "Actor\\*.acr"))
+		name = String(g.call("sno_name", group, int(x))) if group >= 0 else ""
+	var file := "Actor\\%s.acr" % name
+	return file if not name.is_empty() and bool(g.call("has", file)) else ""
+
+
+## A projectile of the running instance from cursor `from` toward cursor `to`: its actor number, -1 when
+## it cannot be made (A0). `how`: "speed" (units a tick), "life" (s), "wall_bounce", "hug", "no_monsters",
+## "hits" (PROJECTILE_HIT_*), "gravity" (a lob's, units a tick squared), "high" (over the start),
+## "bounce", "keep" (not destroyed on impact), "wave" [oscillations a second, width, full width distance,
+## start distance, side].
+func _launch(a_from: Variant, a_to: Variant, actor: Variant, how: Dictionary) -> float:
+	var c := _cursor(a_from)
+	var o := _cursor(a_to)
+	var file := _actor_file(actor)
+	if current.is_empty() or c.is_empty() or o.is_empty() or file.is_empty():
+		return NO_ACTOR
+	var start: Vector3 = c["at"]
+	var aim: Vector3 = o["at"]
+	if is_nan(start.x) or is_nan(aim.x) or _flat(start, aim) < 0.0001 and not how.has("gravity"):
+		return NO_ACTOR
+	var id := next_actor
+	next_actor += 1.0
+	var way := Vector3(aim.x - start.x, aim.y - start.y, 0.0).normalized()
+	var vel := Vector3.ZERO
+	var life := 0.0
+	if how.has("gravity"):  # a lob: lands at the target point (A5)
+		var flat := _flat(start, aim)
+		if flat >= LOB_REACH:
+			return NO_ACTOR
+		var g_tick := minf(float(how["gravity"]), -0.0001)
+		var h := maxf(maxf(float(how.get("high", 0.0)) + 1.0, aim.z - start.z), 1.0)
+		var up := sqrt(-2.0 * g_tick * h)
+		# ticks until it falls back to the target's height: up*t + g/2 t^2 = dz
+		var dz := aim.z - start.z
+		var t := (-up - sqrt(maxf(up * up + 2.0 * g_tick * dz, 0.0))) / g_tick
+		t = maxf(t, 1.0)
+		vel = way * (flat / t) + Vector3(0, 0, up)
+		if vel.length() > LOB_SPEED_CAP:
+			vel = vel.normalized() * LOB_SPEED_CAP
+		vel *= TICKS
+		life = float(how.get("life", 0.0))
+		life = life if life > 0.0 else (t + 1.0) / TICKS if float(how.get("bounce", 0.0)) <= 0.0 else PROJECTILE_LIFE_TICKS / TICKS
+	else:
+		var speed := float(how.get("speed", 0.0))
+		if speed < 0.000001:
+			return NO_ACTOR
+		vel = way * speed * TICKS
+		if how.has("life"):
+			life = float(how["life"])
+		else:
+			var dist := float(how.get("distance", 0.0))
+			life = floorf(dist / speed) / TICKS if dist > 0.0 else PROJECTILE_LIFE_TICKS / speed / TICKS
+	var now := _now()
+	var pr := {"inst": current, "start": start, "at": start, "vel": vel, "way": way, "born": now,
+			"until": now + maxf(life, TICK), "hit": [], "told": 0, "pierce": 0.0, "how": how, "gone": false,
+			"ground": aim.z if how.has("gravity") else start.z, "node": null}
+	var node: Node3D = main.call("effect_at", file, start + Vector3(0, 0, 0.0 if how.has("gravity") else PROJECTILE_LIFT),
+			atan2(way.y, way.x))
+	pr["node"] = node
+	projectiles[id] = pr
+	proxies[id] = {"at": start, "facing": atan2(way.y, way.x), "until": INF}
+	for r: Dictionary in _listening(float(current.get("owner", HERO)), "OnProjectileCreateEffect"):
+		_buff_event(r, "OnProjectileCreateEffect", [float(r["holder"]), id])
+	return id
+
+
+## Every script projectile one frame on: its way, walls and ground, the actors it meets (A0).
+func _fly(now: float, dt: float) -> void:
+	for id: float in projectiles.keys():
+		var pr: Dictionary = projectiles.get(id, {})
+		if pr.is_empty() or bool(pr["gone"]):
+			continue
+		var how: Dictionary = pr["how"]
+		if now - float(pr["born"]) > PROJECTILE_CAP:
+			_land(id, false)
+			continue
+		var was: Vector3 = pr["at"]
+		var next: Vector3
+		if how.has("wave"):  # A9: forward by speed, a sine to the side
+			var w: Array = how["wave"]
+			var t := (now - float(pr["born"])) * TICKS
+			var d := float(how["speed"]) * t
+			var phase := t * float(w[0]) * TAU / TICKS + (PI if bool(w[4]) else 0.0)
+			var full := float(w[2]) if absf(float(w[2])) > 0.0001 else 1.0
+			var side := sin(phase) * float(w[1]) * clampf((d - float(w[3])) / full, 0.0, 1.0)
+			var way: Vector3 = pr["way"]
+			next = (pr["start"] as Vector3) + way * d + Vector3(-way.y, way.x, 0.0) * side
+		else:
+			var vel: Vector3 = pr["vel"]
+			if how.has("gravity"):
+				vel.z += float(how["gravity"]) * TICKS * TICKS * dt
+				pr["vel"] = vel
+			next = was + vel * dt
+		# walls (not for a lob: the ground ends it)
+		if not how.has("gravity") and main.get("walk_map") != null:
+			var whole := _flat(was, next)
+			var far := float(main.walk_map.call("missile_reach", was, next)) if whole > 0.0 else 0.0
+			if far < whole - 0.01:
+				if bool(how.get("wall_bounce", false)):
+					pr["vel"] = -(pr["vel"] as Vector3)  # ours: sent back the way it came (no wall normal read)
+					if pr.has("way"):
+						pr["way"] = -(pr["way"] as Vector3)
+					_call(pr["inst"], "OnProjectileWallBounce", [id])
+					continue
+				next = was + (next - was) * (far / whole)
+				_move(id, pr, next)
+				_land(id, true)
+				continue
+		if how.has("gravity") and next.z <= float(pr["ground"]) and (pr["vel"] as Vector3).z < 0.0:
+			next.z = float(pr["ground"])
+			var bounce := float(how.get("bounce", 0.0))
+			if bounce > 0.0 and (pr["vel"] as Vector3).length() > 1.0:
+				var v: Vector3 = pr["vel"]
+				pr["vel"] = Vector3(v.x, v.y, -v.z) * bounce
+				_move(id, pr, next)
+				continue
+			_move(id, pr, next)
+			if not _impact(id, NO_ACTOR):
+				continue
+		_move(id, pr, next)
+		if int(how.get("hits", 2)) != HIT_NO_ACTORS:
+			_meet(id, pr, was, next)
+		if projectiles.has(id) and not bool(pr["gone"]) and now >= float(pr["until"]):
+			_land(id, false)
+
+
+func _move(id: float, pr: Dictionary, at: Vector3) -> void:
+	var was: Vector3 = pr["at"]
+	pr["at"] = at
+	if proxies.has(id):
+		proxies[id]["at"] = at
+		if _flat(was, at) > 0.0001:
+			proxies[id]["facing"] = atan2(at.y - was.y, at.x - was.x)
+	var node: Node3D = pr["node"]
+	if node != null and is_instance_valid(node):
+		node.position = at + Vector3(0, 0, 0.0 if (pr["how"] as Dictionary).has("gravity") else PROJECTILE_LIFT)
+		node.rotation.z = float(proxies.get(id, {}).get("facing", node.rotation.z))
+
+
+## The actors met between `a` and `b` (the power's targets, not met before), nearest first, at most
+## PROJECTILE_A_TICK.
+func _meet(id: float, pr: Dictionary, a: Vector3, b: Vector3) -> void:
+	var inst: Dictionary = pr["inst"]
+	var seg := Vector2(b.x - a.x, b.y - a.y)
+	var len2 := seg.length_squared()
+	var no_monsters := bool(pr["how"].get("no_monsters", false)) or int(pr["how"].get("hits", 2)) == HIT_NO_MONSTERS
+	var met: Array = []
+	for t: float in _gather(inst, func(p: Node3D, size: float) -> bool:
+		if no_monsters and _is_foe(p):
+			return false
+		var d := Vector2(p.position.x - a.x, p.position.y - a.y)
+		var u := clampf(d.dot(seg) / len2, 0.0, 1.0) if len2 > 0.0 else 0.0
+		return (d - seg * u).length() <= size + PROJECTILE_RADIUS):
+		if not (pr["hit"] as Array).has(t) and t != float(inst.get("owner", HERO)):
+			met.append(t)
+	met.sort_custom(func(x: float, y: float) -> bool: return _flat(_pos(x), a) < _flat(_pos(y), a))
+	for t: float in met.slice(0, PROJECTILE_A_TICK):
+		if not projectiles.has(id) or bool(pr["gone"]):
+			return
+		(pr["hit"] as Array).append(t)
+		if not _impact(id, t):
+			return
+
+
+## Impact of projectile `id` on `hit` (-1: a wall, the ground, its end): its script told (OnProjectileImpact),
+## then pierce or its end. False when it is gone.
+func _impact(id: float, hit: float) -> bool:
+	var pr: Dictionary = projectiles[id]
+	var inst: Dictionary = pr["inst"]
+	var hits_before := int(inst.get("hits", 0))
+	if hit == NO_ACTOR or int(pr["told"]) < PROJECTILE_HITS:
+		if hit != NO_ACTOR:
+			pr["told"] = int(pr["told"]) + 1
+		_call(inst, "OnProjectileImpact", [id, hit])
+	_gain(inst, hits_before)
+	if not projectiles.has(id) or bool(pr["gone"]):
+		return false
+	if hit != NO_ACTOR:
+		var chance := _pierce_chance(inst, pr)
+		if chance > 0.0 and randf() <= chance:
+			return true
+	if bool(pr["how"].get("keep", false)):
+		return true
+	_drop(id)
+	return false
+
+
+## The first of the power's own Pierce Chance (Script Formula 331040 tag) and the projectile's.
+const TAG_PIERCE_CHANCE := 0x50D20       # Pierce Chance (331040)
+func _pierce_chance(inst: Dictionary, pr: Dictionary) -> float:
+	var g := _g()
+	var own := SkillsLib.value(g, String(inst["power"]), TAG_PIERCE_CHANCE, 1, []) if g != null else 0.0
+	return own if own > 0.0 else float(pr["pierce"])
+
+
+## A hero's projectile reaching something: the resource its blows gain, once a use (as main.gd
+## _script_lands gives it at a contact).
+func _gain(inst: Dictionary, hits_before: int) -> void:
+	if int(inst.get("hits", 0)) <= hits_before or inst.has("gained") or float(inst.get("owner", HERO)) != HERO:
+		return
+	inst["gained"] = true
+	var g := _g()
+	if g != null:
+		main.call("gain_resource", SkillsLib.gain(g, String(inst["power"])))
+
+
+## Its end: an impact with nothing where it is when `wall` or its time is up, then gone.
+func _land(id: float, _wall: bool) -> void:
+	if projectiles.has(id) and not bool(projectiles[id]["gone"]):
+		if _impact(id, NO_ACTOR):
+			_drop(id)
+
+
+func _drop(id: float) -> void:
+	var pr: Dictionary = projectiles.get(id, {})
+	if pr.is_empty():
+		return
+	pr["gone"] = true
+	projectiles.erase(id)
+	proxies.erase(id)
+	var node: Node3D = pr["node"]
+	if node != null and is_instance_valid(node):
+		ParticleSystemLib.let_go(node)  # its trail stays and fades where it was
+
+
+func _hydra_projectiles() -> void:
+	_h("PowerCreateProjectile", func(a: Array) -> Array:  # (from, to, actor, speed, distance[, hug, -, wall bounce, -, no monsters])
+		return [_launch(_arg(a, 0), _arg(a, 1), _arg(a, 2), {"speed": _num(a, 3), "distance": _num(a, 4),
+				"hug": _truth(a, 5), "wall_bounce": _truth(a, 7), "no_monsters": _truth(a, 9)})])
+	_h("PowerCreateLobbedProjectile", func(a: Array) -> Array:  # (from, to, actor, gravity, height, hits)
+		return [_launch(_arg(a, 0), _arg(a, 1), _arg(a, 2), {"gravity": _num(a, 3, -0.1), "high": _num(a, 4),
+				"hits": int(_num(a, 5, 2.0))})])
+	_h("PowerCreateLobbedProjectileWithBounce", func(a: Array) -> Array:
+		# (from, to, actor, gravity, height, bounciness, life s, hits, not destroyed on impact)
+		return [_launch(_arg(a, 0), _arg(a, 1), _arg(a, 2), {"gravity": _num(a, 3, -0.1), "high": _num(a, 4),
+				"bounce": _num(a, 5), "life": _num(a, 6), "hits": int(_num(a, 7, 2.0)), "keep": _truth(a, 8)})])
+	_h("PowerCreateSinWaveProjectile", func(a: Array) -> Array:
+		# (from, to, actor, speed, life s, oscillations a second, width, full width distance[, start distance, -, hug, -, no monsters])
+		return [_launch(_arg(a, 0), _arg(a, 1), _arg(a, 2), {"speed": _num(a, 3), "life": _num(a, 4),
+				"wave": [_num(a, 5), _num(a, 6), _num(a, 7), _num(a, 8), randf() < 0.5], "no_monsters": _truth(a, 12)})])
+	_h("PowerCreateDeterministicProjectile", func(a: Array) -> Array:
+		# (from, to, actor, speed, life s, path[, -, hug, wall bounce]); ours: every path flies straight
+		var how := {"speed": _num(a, 3), "life": _num(a, 4), "wall_bounce": _truth(a, 8)}
+		return [_launch(_arg(a, 0), _arg(a, 1), _arg(a, 2), how)])
+	_h("PowerProjectileGetImpactTarget", func(a: Array) -> Array:  # (projectile, hit)
+		return [_arg(a, 1) if _valid(_arg(a, 1)) and _num(a, 1, NO_ACTOR) != NO_ACTOR else _arg(a, 0)])
+	_h("PowerProjectileSetPierceChance", func(a: Array) -> Array:
+		var pr: Dictionary = projectiles.get(_num(a, 0, NO_ACTOR), {})
+		if not pr.is_empty():
+			pr["pierce"] = clampf(_num(a, 1), 0.0, 1.0)
+		return [])
+	_h("PowerProjectileAddActorToHitList", func(a: Array) -> Array:
+		var pr: Dictionary = projectiles.get(_num(a, 0, NO_ACTOR), {})
+		if not pr.is_empty() and not (pr["hit"] as Array).has(_num(a, 1, NO_ACTOR)):
+			(pr["hit"] as Array).append(_num(a, 1, NO_ACTOR))
+		return [])
+	_h("PowerProjectileSeekActor", func(a: Array) -> Array:  # (projectile, actor, most degrees[, yaw only])
+		var pr: Dictionary = projectiles.get(_num(a, 0, NO_ACTOR), {})
+		if pr.is_empty() or not _valid(_arg(a, 1)) or (pr["how"] as Dictionary).has("wave"):
+			return []
+		var vel: Vector3 = pr["vel"]
+		var to := _pos(_arg(a, 1))
+		var at: Vector3 = pr["at"]
+		var want := atan2(to.y - at.y, to.x - at.x)
+		var has := atan2(vel.y, vel.x)
+		var turn := clampf(wrapf(want - has, -PI, PI), -deg_to_rad(_num(a, 2)), deg_to_rad(_num(a, 2)))
+		var flat := Vector2(vel.x, vel.y).rotated(turn)
+		pr["vel"] = Vector3(flat.x, flat.y, vel.z)
+		pr["way"] = Vector3(flat.x, flat.y, 0.0).normalized()
+		return [])
+	_h("PowerPlayProjectileExplosion", func(a: Array) -> Array:  # (projectile, hit, explosion, on the ground)
+		var at := _pos(_arg(a, 0))
+		var file := _actor_file(_arg(a, 2))
+		if is_nan(at.x) or file.is_empty():
+			return []
+		var hit := _num(a, 1, NO_ACTOR)
+		if hit != NO_ACTOR and _alive(hit):
+			var h := _pos(hit)
+			at = Vector3((at.x + h.x) / 2.0, (at.y + h.y) / 2.0, at.z)
+		else:
+			var ground := _actor_file(_arg(a, 3))
+			if not ground.is_empty():
+				file = ground
+		main.call("_power_effect", file, at, 0.0, 1.0)
+		return [])
+	_h("PowerGetProjectileTargets", func(_a: Array) -> Array:  # (area): the foes' projectiles inside (none here)
+		return [_list([])])
+	_h("PowerCursorSetToLobbedProjectileCastTarget", func(a: Array) -> Array:
+		var c := _cursor(_arg(a, 0))
+		var to := _cast_point()
+		if not c.is_empty() and not is_nan(to.x):
+			c["at"] = to
+		return [])
+
+
 func _build_hydra() -> void:
 	for k: String in CONSTANTS:
 		hydra.set_value(k, float(CONSTANTS[k]))
@@ -1230,6 +1590,7 @@ func _build_hydra() -> void:
 	_hydra_cursors()
 	_hydra_areas()
 	_hydra_payloads()
+	_hydra_projectiles()
 	_hydra_buffs()
 	_hydra_buff_events()
 	_hydra_looks()
@@ -1513,6 +1874,8 @@ func _hydra_actors() -> void:
 		return [])
 	hydra.set_value("PowerActorKill", hydra.get_value("ActorKill"))
 	_h("ActorDelete", func(a: Array) -> Array:
+		if projectiles.has(_num(a, 0, NO_ACTOR)):
+			_drop(_num(a, 0, NO_ACTOR))  # a projectile taken away: no impact (ours)
 		proxies.erase(_num(a, 0, NO_ACTOR))
 		return [])
 	_h("PowerCreateProxyActorOnCursor", func(a: Array) -> Array:  # (actor name, cursor, seconds, flag)
@@ -1981,6 +2344,41 @@ func _hydra_buffs() -> void:
 			interrupt(current)
 		return [])
 	_h("PowerBuffSetAsAura", func(_a: Array) -> Array: return [])
+	# damage shields (shield): the event, the blow's amounts while it runs, the buff's own store
+	_h("PowerBuffEnableDamageShieldEffect", func(a: Array) -> Array:  # (n[, priority, stagger too])
+		(_template(current, _index(_arg(a, 0)))["events"] as Dictionary)["DamageShieldEffect"] = [_truth(a, 2), _num(a, 1)]
+		return [])
+	_h("PowerBuffDamageShieldGetIncomingDamageTotal", func(_a: Array) -> Array:
+		var sum := 0.0
+		for v: float in shield_hit:
+			sum += v
+		return [sum])
+	_h("PowerBuffDamageShieldAbsorb", func(a: Array) -> Array:  # (amount[, show]): the amount not used
+		var amount := maxf(_num(a, 0), 0.0)
+		return [amount - _absorb(amount, a.size() < 2 or _truth(a, 1))])
+	_h("PowerBuffDamageShieldReduceDamageByPercent", func(a: Array) -> Array:  # (share): the amount taken off
+		var share := clampf(_num(a, 0), -10000.0, 10000.0)
+		var before := 0.0
+		for i in shield_hit.size():
+			before += float(shield_hit[i])
+			shield_hit[i] = float(shield_hit[i]) * (1.0 - share)
+		return [share * before])
+	_h("PowerBuffDamageShieldAbsorbFromBuff", func(a: Array) -> Array:  # (show): the store left on the buff
+		if callback_rec.is_empty() or float(callback_rec.get("shield", 0.0)) <= 0.0:
+			return [0.0]
+		if shield_hit.is_empty():
+			return [float(callback_rec["shield"])]
+		callback_rec["shield"] = float(callback_rec["shield"]) - _absorb(float(callback_rec["shield"]), _truth(a, 0))
+		return [float(callback_rec["shield"])])
+	_h("PowerBuffDamageShieldSetAmountOnBuff", func(a: Array) -> Array:  # (n, store): the next buffs'
+		_template(current, _index(_arg(a, 0)))["shield"] = _num(a, 1)
+		return [true])
+	_h("PowerBuffDamageShieldGetRemainingAmountOnBuff", func(a: Array) -> Array:  # (n, actor)
+		if _num(a, 0, -1.0) < 0.0 or _num(a, 1, NO_ACTOR) == NO_ACTOR:
+			return [float(callback_rec.get("shield", 0.0))]
+		for r: Dictionary in _records(String(current.get("power", "")), _index(_arg(a, 0)), _num(a, 1, NO_ACTOR)):
+			return [float(r.get("shield", 0.0))]
+		return [0.0])
 	# stored values (a template's, copied by each new buff of it; a refreshed one keeps its own)
 	_h("PowerBuffSetStoredData", func(a: Array) -> Array:  # (n, integer)
 		_template(current, _index(_arg(a, 0)))["data"] = float(int(_num(a, 1)))

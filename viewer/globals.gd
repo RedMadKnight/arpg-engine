@@ -36,6 +36,8 @@ const DEFINITION := {
 	# the console evade roll: the right stick's push threshold and the backwards roll's angle in degrees
 	# (flControllerEvadeZone, flEvadeBackAngle; d3sno f62_layouts, switch: 0.35 and 45 in the data)
 	"controller_evade_zone": [740, true], "evade_back_angle": [852, true],
+	# a pad button held this long (ms) is held: the reticle, the max range (holdTime; 135 in the data)
+	"hold_time": [784, false],
 }
 ## GlobalServerData: name -> [offset, is a float]
 const SERVER := {

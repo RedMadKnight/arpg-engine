@@ -296,6 +296,8 @@ func _ready() -> void:
 	add_child(physics)
 	_build_ui()
 	_load_game_settings()
+	Input.joy_connection_changed.connect(_on_joy_connection_changed)  # the gamepad played with (braki2 193)
+	_pick_pad()
 	audio = AudioLib.new()
 	add_child(audio)
 	talk = TalkLib.new()
@@ -548,6 +550,7 @@ func _process(_delta: float) -> void:
 		if save_clock >= SAVE_EVERY:
 			save_clock = 0.0
 			_save_hero()
+	_pad_poll(_delta)
 	_pad_step(_delta)
 	_hover()
 	_step_channel(_delta)
@@ -3539,11 +3542,13 @@ func _input(event: InputEvent) -> void:
 	attract_idle = 0.0  # any input: the main screen is not idle (_attract_tick)
 	if event is InputEventMouseMotion and pad_used and (event as InputEventMouseMotion).relative.length() > 2.0:
 		pad_used = false  # the mouse again: its hover
-	if event is InputEventJoypadButton and (event as InputEventJoypadButton).pressed \
-			and (event as InputEventJoypadButton).button_index == JOY_BUTTON_A and model != null \
-			and not (menus != null and bool(menus.call("is_open"))) and get_viewport().gui_get_focus_owner() == null:
-		get_viewport().set_input_as_handled()
-		_pad_press()
+	var jb := event as InputEventJoypadButton
+	if jb != null:  # the gamepad's buttons by their logical names (_pad_button)
+		if pad_device < 0:
+			_pick_pad()
+		var logical := String(PAD_BUTTONS.get(jb.button_index, ""))
+		if jb.device == pad_device and not logical.is_empty() and _pad_button(logical, jb.pressed):
+			get_viewport().set_input_as_handled()
 		return
 	var k := event as InputEventKey
 	if k == null or not k.pressed or k.echo or not k.alt_pressed or k.keycode not in [KEY_ENTER, KEY_KP_ENTER]:
@@ -3555,6 +3560,25 @@ func _input(event: InputEvent) -> void:
 	_set_setting("display_mode", 0 if mode != 0 else int(_setting("fullscreen_mode", 1)))
 	if menus != null:
 		menus.call("apply_video")
+
+
+## Closes the side panels (Esc's first step, the pad's back); false when none was open.
+func _close_panels() -> bool:
+	if not (shop_panel.visible or inventory_panel.visible or skills_panel.visible or waypoint_panel.visible
+			or attributes_panel.visible or stash_panel.visible or artisan_panel.visible or follower_panel.visible
+			or paragon_panel.visible or cube_panel.visible):
+		return false
+	paragon_panel.visible = false
+	cube_panel.visible = false
+	follower_panel.call("close_follower")
+	shop_panel.call("close_shop")
+	artisan_panel.call("close_artisan")
+	stash_panel.call("close_stash")
+	inventory_panel.visible = false
+	skills_panel.visible = false
+	waypoint_panel.visible = false
+	attributes_panel.visible = false
+	return true
 
 
 func _unhandled_key_input(event: InputEvent) -> void:
@@ -3572,20 +3596,7 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			toggle_map()
 			get_viewport().set_input_as_handled()
 			return
-		if shop_panel.visible or inventory_panel.visible or skills_panel.visible or waypoint_panel.visible \
-				or attributes_panel.visible or stash_panel.visible or artisan_panel.visible or follower_panel.visible \
-				or paragon_panel.visible or cube_panel.visible:
-			paragon_panel.visible = false
-			cube_panel.visible = false
-			follower_panel.call("close_follower")
-			shop_panel.call("close_shop")
-			artisan_panel.call("close_artisan")
-			stash_panel.call("close_stash")
-			inventory_panel.visible = false  # Esc closes the panels first
-			skills_panel.visible = false
-			waypoint_panel.visible = false
-			attributes_panel.visible = false
-		else:
+		if not _close_panels():  # Esc closes the panels first
 			menus.call("toggle_game_menu")
 		get_viewport().set_input_as_handled()
 		return
@@ -4616,6 +4627,8 @@ func _channel_held() -> bool:
 	if channel_hold:
 		return true
 	var slot := int(channel["slot"])
+	if _pad_slot_held(slot):  # a pad's skill button held (braki2 193)
+		return true
 	if slot == 0:
 		return Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)
 	return Input.is_key_pressed(key_of("skill%d" % slot) as Key)
@@ -4633,6 +4646,9 @@ func _step_channel(delta: float) -> void:
 	if walker_player.current_animation != StringName(channel["anim"]):
 		walker_player.play(StringName(channel["anim"]), ACT_BLEND)
 	var p := _ground_under(get_viewport().get_mouse_position()) if not channel_hold else Vector3(NAN, 0, 0)
+	if pad_used and not channel_hold:  # with the pad: along the left stick, else ahead
+		var pd := _pad_direction()
+		p = walker.position + Vector3(pd.x, pd.y, 0.0) * 10.0 if pd != Vector2.ZERO else Vector3(NAN, 0, 0)
 	if channel.has("toward"):  # a probe's aim
 		p = channel["toward"]
 	var d := p - walker.position
@@ -18137,9 +18153,9 @@ var pad_walk_wait := 0.0
 
 ## The left stick as a direction over the ground (game space, as the view shows it), or zero at rest.
 func _pad_direction() -> Vector2:
-	if Input.get_connected_joypads().is_empty() or camera == null:
+	if pad_device < 0 or camera == null:
 		return Vector2.ZERO
-	var stick := Vector2(Input.get_joy_axis(0, JOY_AXIS_LEFT_X), Input.get_joy_axis(0, JOY_AXIS_LEFT_Y))
+	var stick := Vector2(Input.get_joy_axis(pad_device, JOY_AXIS_LEFT_X), Input.get_joy_axis(pad_device, JOY_AXIS_LEFT_Y))
 	if stick.length() < PAD_DEAD_ZONE:
 		return Vector2.ZERO
 	var right := camera.global_transform.basis.x
@@ -18297,7 +18313,7 @@ func _pad_best_item(pieces: Array) -> Node3D:
 ## The gamepad each frame: the highlight (and the top bar) is the basic attack's choice; the stick,
 ## pushed while no order is under way, walks the hero that way (ours).
 func _pad_step(delta: float) -> void:
-	if walker == null or walk_map == null or hero_dead or Input.get_connected_joypads().is_empty():
+	if walker == null or walk_map == null or hero_dead or pad_device < 0:
 		return
 	_evade_step()
 	var dir := _pad_direction()
@@ -18305,12 +18321,13 @@ func _pad_step(delta: float) -> void:
 		pad_used = true
 	if not pad_used or (menus != null and bool(menus.call("is_open"))):
 		return
-	_set_hovered(_pad_target(dir, false))
+	_set_hovered(pad_locked if _pad_lock_alive() else _pad_target(dir, false))
 	if hovered != null:
 		var head := hovered.global_transform * Vector3(0, 0, 7.0)
 		hover_label.position = camera.unproject_position(head) - Vector2(hover_label.size.x / 2, hover_label.size.y)
 	pad_walk_wait -= delta
-	if dir == Vector2.ZERO or attack_target != null or use_target != null or pad_walk_wait > 0.0 or _rolling():
+	if dir == Vector2.ZERO or attack_target != null or use_target != null or pad_walk_wait > 0.0 or _rolling() \
+			or not is_nan(pad_reticle_at.x):  # a held reticle takes the left stick
 		return
 	pad_walk_wait = PAD_WALK_EVERY
 	var to := walker.position + Vector3(dir.x, dir.y, 0.0) * PAD_STEP
@@ -18319,18 +18336,462 @@ func _pad_step(delta: float) -> void:
 		walk_path.remove_at(0)
 
 
-## The gamepad's attack button (A): the press's target, else the ground in front.
-func _pad_press() -> void:
+## The gamepad's attack button (Cross, the game's button1): the locked target, else the press's
+## target, else the ground in front. `again` (the button held, braki2 193): only a blow repeats.
+func _pad_press(again := false) -> void:
 	if walker == null or hero_dead or (script_view != null and script_view.call("scripted")) or model == null:
 		return
 	pad_used = true
 	var dir := _pad_direction()
-	var target := _pad_target(dir, true)
+	var target: Node3D = pad_locked if _pad_lock_alive() else _pad_target(dir, not again)
+	if again and (target == null or not _foe(target)):
+		return
 	if target != null:
 		_order(target, Vector2(-1, -1), target.position)
 		return
 	var aim := dir if dir != Vector2.ZERO else Vector2(cos(walker.rotation.z), sin(walker.rotation.z))
 	_order(null, Vector2(-1, -1), walker.position + Vector3(aim.x, aim.y, 0.0))
+
+
+## --- The gamepad in play (braki2 193). The pad played with: the first connected one Godot knows
+## (Input.is_joy_known), else the first connected (ours); chosen again whenever one comes or goes
+## (joy_connection_changed). Its kind (pad_kind): Sony's vendor 054C with the DualShock 4's products
+## 05C4 and 09CC, the DualSense's 0CE6 and the DualSense Edge's 0DF2, else by its name. Its buttons
+## are read by their logical names, by position as the game names them (PAD_BUTTONS: Cross button1,
+## Circle button2, Square button3, Triangle button4, L1 l1, R1 r1, the d-pad up / down / left /
+## right, the touchpad's click back, Options start, L3 l3, R3 r3; Share / Create also back: ours),
+## the triggers l2 / r2 as buttons above PAD_TRIGGER_SLACK, then through the game's default control
+## scheme (PAD_SCHEME; the game has no remapping, only the choice of the skill on each button, made
+## on the skills panel and the bar): button1 the left button's blow (and it uses objects), button3 /
+## button4 / button2 / l2 the bar's keys 1 to 4 (the HUD's Skill 2 to 5), r2 the right button's slot
+## (Skill 6), r1 a potion, l1 held the target lock, right the town portal, up the fast equip, down
+## the map, back closes every screen or opens the inventory, start the game menu, r3 held the player
+## indicator beam. The season journey (left) is not ours: left out. A skill button held is pressed
+## again every PAD_REPEAT (6 game ticks) while the hero is free; its power's tags change that:
+## Controller Fires On Button Up (0xae204) casts on the release; Controller Uses Target Reticle When
+## Held (0xae205), held past the globals' holdTime (784, 135 ms), shows a reticle on the ground that
+## the left stick moves, the cast goes there on the release; Fires At Max Range When Held (0xae206)
+## held past holdTime casts at the ground at Controller Max Range When Held (0x98004; 80 when 0) along
+## the stick or the facing. The lock: held, the press's target (the basic attack's choice) stays the
+## one every skill button aims at, until it dies or the button is let go.
+## Ours: an unknown pad used when none is known, the reticle's speed (PAD_RETICLE_SPEED) and look, the
+## beam's look, the fast equip's candidates (the backpack's items that fit a slot, newest first, not
+## compared with what is worn) and its box.
+const PAD_BUTTONS := {JOY_BUTTON_A: "button1", JOY_BUTTON_B: "button2", JOY_BUTTON_X: "button3",
+		JOY_BUTTON_Y: "button4", JOY_BUTTON_LEFT_SHOULDER: "l1", JOY_BUTTON_RIGHT_SHOULDER: "r1",
+		JOY_BUTTON_DPAD_UP: "up", JOY_BUTTON_DPAD_DOWN: "down", JOY_BUTTON_DPAD_LEFT: "left",
+		JOY_BUTTON_DPAD_RIGHT: "right", JOY_BUTTON_TOUCHPAD: "back", JOY_BUTTON_BACK: "back",
+		JOY_BUTTON_START: "start", JOY_BUTTON_LEFT_STICK: "l3", JOY_BUTTON_RIGHT_STICK: "r3"}
+const PAD_SCHEME := {"button1": "attack", "button3": "slot1", "button4": "slot2", "button2": "slot3",
+		"l2": "slot4", "r2": "slot0", "r1": "potion", "l1": "lock", "right": "portal", "up": "fast_equip",
+		"down": "map", "back": "close_all", "start": "pause", "r3": "beam"}
+const PAD_TRIGGER_SLACK := 10.0 / 255.0  # the Switch's trigger slack (10 of 255; the PS4's is not in the data)
+const PAD_REPEAT := 6.0 / 60.0   # a held skill button's repeat: 6 game ticks
+const PAD_HOLD_TIME := 135.0     # holdTime (ms) when the globals give none
+const PAD_MAX_RANGE_HELD := 80.0 # Controller Max Range When Held's default formula
+const PAD_RETICLE_SPEED := 40.0  # game units a second at full stick (ours)
+const TAG_FIRES_ON_BUTTON_UP := 0xae204    # Controller Fires On Button Up (d3sno cov_tags)
+const TAG_RETICLE_WHEN_HELD := 0xae205     # Controller Uses Target Reticle When Held
+const TAG_MAX_RANGE_WHEN_HELD := 0xae206   # Fires At Max Range When Held
+const TAG_CONTROLLER_MAX_RANGE := 0x98004  # Controller Max Range When Held
+var pad_device := -1             # the gamepad played with (-1: none)
+var pad_kind_now := ""           # its kind (pad_kind): "ps5", "ps4" or ""
+var pad_triggers := {"l2": false, "r2": false}  # the triggers pressed (above the slack)
+var pad_held := {}               # logical button -> {"at", "next", "slot", "on_release", "reticle", "max_range"}
+var pad_locked: Node3D = null    # the target lock (l1 held)
+var pad_reticle: MeshInstance3D = null
+var pad_reticle_at := Vector3(NAN, 0, 0)  # the held reticle's place (game space), NAN when none
+var pad_beam: MeshInstance3D = null
+var fast_equip: PanelContainer = null
+var fast_equip_items: Array = []  # the candidates (items), the shown one at fast_equip_index
+var fast_equip_index := 0
+
+
+## Godot's pad id (vendor_id, product_id: decimal, or 0x hex) as a number, -1 when unreadable.
+static func _pad_id(v: Variant) -> int:
+	var s := str(v).strip_edges().to_lower()
+	if s.begins_with("0x"):
+		return s.substr(2).hex_to_int()
+	return s.to_int() if s.is_valid_int() else -1
+
+
+## A pad's kind from Godot's joy info and name: "ps5" (DualSense, DualSense Edge), "ps4" (DualShock
+## 4, another Sony pad), "" for any other.
+static func pad_kind(info: Dictionary, name: String) -> String:
+	var vendor := _pad_id(info.get("vendor_id", ""))
+	var product := _pad_id(info.get("product_id", ""))
+	if vendor == 0x054C:
+		if product == 0x0CE6 or product == 0x0DF2:
+			return "ps5"
+		if product == 0x05C4 or product == 0x09CC:
+			return "ps4"
+	var n := name.to_lower()
+	if n.contains("dualsense") or n.contains("ps5"):
+		return "ps5"
+	if n.contains("dualshock") or n.contains("ps4") or n.contains("playstation") or vendor == 0x054C:
+		return "ps4"
+	return ""
+
+
+## A Godot pad button's logical name ("" for one the game does not use).
+static func pad_logical(button: int) -> String:
+	return String(PAD_BUTTONS.get(button, ""))
+
+
+## The default scheme's action of a logical button ("" none): attack, slot0..slot4, potion, lock,
+## portal, fast_equip, map, close_all, pause, beam.
+static func pad_action(logical: String) -> String:
+	return String(PAD_SCHEME.get(logical, ""))
+
+
+func _pick_pad() -> void:
+	var pads := Input.get_connected_joypads()
+	pad_device = -1
+	for d: int in pads:
+		if Input.is_joy_known(d):
+			pad_device = d
+			break
+	if pad_device < 0 and not pads.is_empty():
+		pad_device = int(pads[0])
+	pad_kind_now = pad_kind(Input.get_joy_info(pad_device), Input.get_joy_name(pad_device)) if pad_device >= 0 else ""
+
+
+func _on_joy_connection_changed(device: int, connected: bool) -> void:
+	var was := pad_device
+	_pick_pad()
+	if pad_device != was or (not connected and device == was):
+		for name: String in pad_held.keys():  # what the old pad held is let go
+			_pad_release(name)
+		pad_held.clear()
+		pad_triggers = {"l2": false, "r2": false}
+
+
+## Whether a screen (the menus, a side panel, the map, the lore, the fast equip) takes the pad.
+func _screen_open() -> bool:
+	if menus != null and bool(menus.call("is_open")):
+		return true
+	for p: Control in [inventory_panel, skills_panel, waypoint_panel, attributes_panel, stash_panel, shop_panel,
+			artisan_panel, follower_panel, paragon_panel, cube_panel, map_dialog, fast_equip]:
+		if p != null and p.visible:
+			return true
+	var lore: Control = journal.get("lore_dialog") if journal != null else null
+	return lore != null and lore.visible
+
+
+## Each frame: the triggers as buttons, the held buttons.
+func _pad_poll(delta: float) -> void:
+	if pad_device < 0:
+		return
+	for t: String in ["l2", "r2"]:
+		var v := Input.get_joy_axis(pad_device, JOY_AXIS_TRIGGER_LEFT if t == "l2" else JOY_AXIS_TRIGGER_RIGHT)
+		var down := v > PAD_TRIGGER_SLACK
+		if down != bool(pad_triggers[t]):
+			pad_triggers[t] = down
+			_pad_button(t, down)
+	_pad_hold_step(delta)
+
+
+## A logical button pressed or let go; true when it was used.
+func _pad_button(name: String, pressed: bool) -> bool:
+	if not pressed:
+		return _pad_release(name)
+	pad_used = true
+	var action := pad_action(name)
+	if fast_equip != null and fast_equip.visible:
+		return _fast_equip_button(name)
+	if action == "pause" and menus != null:
+		menus.call("toggle_game_menu")
+		return true
+	if action == "close_all" and hud != null and hud.visible:
+		var closed := _close_panels()
+		if map_dialog != null and map_dialog.visible:
+			toggle_map()
+			closed = true
+		var lore: Control = journal.get("lore_dialog") if journal != null else null
+		if lore != null and lore.visible:
+			journal.call("toggle_lore")
+			closed = true
+		if not closed and not bool(menus.call("is_open")):
+			inventory_panel.call("toggle")
+		return true
+	if _screen_open() or model == null or walker == null or current_hero.is_empty() or hud == null or not hud.visible:
+		return false
+	match action:
+		"attack":
+			pad_held[name] = {"at": _now(), "next": _now() + PAD_REPEAT}
+			_pad_press()
+		"slot0", "slot1", "slot2", "slot3", "slot4":
+			_pad_skill_down(name, int(action.substr(4)))
+		"potion":
+			_drink_potion()
+		"lock":
+			pad_held[name] = {"at": _now()}
+			var t := _pad_target(_pad_direction(), false)
+			pad_locked = t if t != null and _foe(t) else null
+		"portal":
+			_open_portal()
+		"fast_equip":
+			_fast_equip_open()
+		"map":
+			toggle_map()
+		"beam":
+			pad_held[name] = {"at": _now()}
+			_pad_show_beam(true)
+		_:
+			return false
+	return true
+
+
+func _pad_release(name: String) -> bool:
+	if not pad_held.has(name):
+		return false
+	var held: Dictionary = pad_held[name]
+	pad_held.erase(name)
+	var action := pad_action(name)
+	if action == "lock":
+		pad_locked = null
+	elif action == "beam":
+		_pad_show_beam(false)
+	elif action.begins_with("slot"):
+		var slot := int(held.get("slot", 0))
+		if not is_nan(pad_reticle_at.x):  # the reticle held: the cast goes there
+			var at := pad_reticle_at
+			_pad_reticle_hide()
+			_pad_skill(slot, at)
+		elif bool(held.get("on_release", false)):
+			_pad_skill(slot)
+	return true
+
+
+## Whether a skill slot's button is held on the pad (a channel goes on while it is).
+func _pad_slot_held(slot: int) -> bool:
+	for name: String in pad_held:
+		if pad_action(name) == "slot%d" % slot:
+			return true
+	return false
+
+
+func _pad_lock_alive() -> bool:
+	if pad_locked != null and (not is_instance_valid(pad_locked) or pad_locked.get_meta("dead", false)):
+		pad_locked = null
+	return pad_locked != null
+
+
+## The hero is free for a held button's repeat: no cast, roll, walk to a target or channel under way.
+func _pad_free() -> bool:
+	return walker_player != null and not String(walker_player.current_animation).begins_with("hero/") \
+			and not _rolling() and attack_target == null and use_target == null and channel.is_empty()
+
+
+func _pad_skill_down(name: String, slot: int) -> void:
+	var g := _native_game()
+	var power: String = skill_slots[slot]
+	var tagged := func(tag: int) -> bool:
+		return g != null and not power.is_empty() and SkillsLib.value(g, power, tag, 1, []) > 0.0
+	var held := {"at": _now(), "next": _now() + PAD_REPEAT, "slot": slot,
+			"on_release": bool(tagged.call(TAG_FIRES_ON_BUTTON_UP)), "reticle": bool(tagged.call(TAG_RETICLE_WHEN_HELD)),
+			"max_range": bool(tagged.call(TAG_MAX_RANGE_WHEN_HELD))}
+	pad_held[name] = held
+	if not bool(held["on_release"]) and not bool(held["reticle"]):
+		_pad_skill(slot)
+
+
+## The held buttons each frame: the repeats, the reticle, the max range.
+func _pad_hold_step(delta: float) -> void:
+	if pad_held.is_empty() or walker == null:
+		return
+	var now := _now()
+	var hold := global_value("hold_time", PAD_HOLD_TIME) / 1000.0
+	for name: String in pad_held.keys():
+		var h: Dictionary = pad_held[name]
+		var action := pad_action(name)
+		if action == "attack":
+			if now >= float(h["next"]) and _pad_free():
+				h["next"] = now + PAD_REPEAT
+				_pad_press(true)
+			continue
+		if not action.begins_with("slot"):
+			continue
+		var slot := int(h["slot"])
+		var long := now - float(h["at"]) >= hold
+		if bool(h["reticle"]):
+			if long:
+				_pad_reticle_move(slot, delta)
+			continue
+		if bool(h["on_release"]) or now < float(h["next"]) or not _pad_free():
+			continue
+		h["next"] = now + PAD_REPEAT
+		_pad_skill(slot, _pad_max_range_point(slot) if bool(h["max_range"]) and long else Vector3(NAN, 0, 0))
+
+
+## A skill slot's power from the pad: at the locked target, else the press's target (walked up to
+## when out of its range), else on the ground ahead (along the stick, else the facing) within its
+## Attack Radius; at `point` when one is given (the reticle, the max range).
+func _pad_skill(slot: int, point := Vector3(NAN, 0, 0)) -> void:
+	if walker == null or hero_dead or slot < 0 or slot >= skill_slots.size() or String(skill_slots[slot]).is_empty() \
+			or (script_view != null and script_view.call("scripted")):
+		return
+	pad_used = true
+	var dir := _pad_direction()
+	if is_nan(point.x):
+		var target: Node3D = pad_locked if _pad_lock_alive() else _pad_target(dir, false)
+		if target != null:
+			if _foe(target) and walk_map != null and walker_player != null and not _in_use_range(target, slot):
+				_go_attack(target, slot)
+			else:
+				_cast(slot, Vector2.ZERO, target)
+			return
+		var aim := dir if dir != Vector2.ZERO else Vector2(cos(walker.rotation.z), sin(walker.rotation.z))
+		var g := _native_game()
+		var reach := SkillsLib.value(g, String(skill_slots[slot]), SkillsLib.TAG_ATTACK_RADIUS, 1, []) if g != null else 0.0
+		point = walker.position + Vector3(aim.x, aim.y, 0.0) * maxf(reach, HIT_REACH)
+	_cast(slot, _pad_screen_point(point))
+
+
+## Where a game-space point is on the screen.
+func _pad_screen_point(p: Vector3) -> Vector2:
+	var holder := walker.get_parent() as Node3D
+	var seen: Vector3 = holder.to_global(p) if holder != null else p
+	return camera.unproject_position(seen) if camera != null else Vector2.ZERO
+
+
+## The power's Controller Max Range When Held, along the stick (else the facing).
+func _pad_max_range(slot: int) -> float:
+	var g := _native_game()
+	var r := SkillsLib.value(g, String(skill_slots[slot]), TAG_CONTROLLER_MAX_RANGE, 1, []) if g != null else 0.0
+	return r if r > 0.0 else PAD_MAX_RANGE_HELD
+
+
+func _pad_max_range_point(slot: int) -> Vector3:
+	var dir := _pad_direction()
+	if dir == Vector2.ZERO:
+		dir = Vector2(cos(walker.rotation.z), sin(walker.rotation.z))
+	return walker.position + Vector3(dir.x, dir.y, 0.0) * _pad_max_range(slot)
+
+
+## The held reticle: put ahead of the hero at first, then moved by the left stick within the power's
+## max range; a ring on the ground (ours).
+func _pad_reticle_move(slot: int, delta: float) -> void:
+	if is_nan(pad_reticle_at.x):
+		var facing := Vector2(cos(walker.rotation.z), sin(walker.rotation.z))
+		pad_reticle_at = walker.position + Vector3(facing.x, facing.y, 0.0) * HIT_REACH
+	var stick := Vector2(Input.get_joy_axis(pad_device, JOY_AXIS_LEFT_X), Input.get_joy_axis(pad_device, JOY_AXIS_LEFT_Y))
+	var push := minf(stick.length(), 1.0) if stick.length() >= PAD_DEAD_ZONE else 0.0
+	var way := _pad_world_direction(stick) * push * PAD_RETICLE_SPEED * delta
+	var off := pad_reticle_at + Vector3(way.x, way.y, 0.0) - walker.position
+	var most := _pad_max_range(slot)
+	if Vector2(off.x, off.y).length() > most:
+		off = Vector3(off.x, off.y, 0.0).normalized() * most
+	pad_reticle_at = walker.position + Vector3(off.x, off.y, 0.0)
+	if walk_map != null:
+		var z: float = walk_map.height_at(pad_reticle_at)
+		if not is_nan(z):
+			pad_reticle_at.z = z
+	if pad_reticle == null or not is_instance_valid(pad_reticle):
+		var ring := TorusMesh.new()
+		ring.inner_radius = 2.6
+		ring.outer_radius = 3.0
+		var look := StandardMaterial3D.new()
+		look.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		look.albedo_color = Color(1.0, 0.85, 0.4)
+		ring.material = look
+		pad_reticle = MeshInstance3D.new()
+		pad_reticle.mesh = ring
+		pad_reticle.rotation.x = PI / 2.0  # the ring's plane on the game's ground (z up)
+	if pad_reticle.get_parent() != walker.get_parent():
+		if pad_reticle.get_parent() != null:
+			pad_reticle.get_parent().remove_child(pad_reticle)
+		walker.get_parent().add_child(pad_reticle)
+	pad_reticle.position = pad_reticle_at + Vector3(0, 0, 0.3)
+	pad_reticle.visible = true
+
+
+func _pad_reticle_hide() -> void:
+	pad_reticle_at = Vector3(NAN, 0, 0)
+	if pad_reticle != null and is_instance_valid(pad_reticle):
+		pad_reticle.visible = false
+
+
+## The player indicator beam (r3 held): a column of light over the hero (its look ours).
+func _pad_show_beam(on: bool) -> void:
+	if not on or walker == null:
+		if pad_beam != null and is_instance_valid(pad_beam):
+			pad_beam.visible = false
+		return
+	if pad_beam == null or not is_instance_valid(pad_beam):
+		var column := CylinderMesh.new()
+		column.top_radius = 1.2
+		column.bottom_radius = 1.2
+		column.height = 60.0
+		var look := StandardMaterial3D.new()
+		look.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		look.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		look.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		look.albedo_color = Color(0.5, 0.75, 1.0, 0.5)
+		column.material = look
+		pad_beam = MeshInstance3D.new()
+		pad_beam.mesh = column
+		pad_beam.rotation.x = PI / 2.0  # upright in the game's space (z up)
+	if pad_beam.get_parent() != walker.get_parent():
+		if pad_beam.get_parent() != null:
+			pad_beam.get_parent().remove_child(pad_beam)
+		walker.get_parent().add_child(pad_beam)
+	pad_beam.position = walker.position + Vector3(0, 0, 30.0)
+	pad_beam.visible = true
+
+
+## The fast equip (d-pad up): a box with the newest backpack item that fits a slot, its card; button1
+## puts it on, button2 closes the box, up / down show the next candidate.
+func _fast_equip_open() -> void:
+	fast_equip_items = []
+	for i in range(carried.size() - 1, -1, -1):
+		var item: Dictionary = carried[i]["item"]
+		if not (_slots_for(item) as Array).is_empty():
+			fast_equip_items.append(item)
+	if fast_equip_items.is_empty():
+		_status(_word("You cannot do that right now."))
+		return
+	fast_equip_index = 0
+	if fast_equip == null:
+		fast_equip = PanelContainer.new()
+		fast_equip.set_anchors_and_offsets_preset(Control.PRESET_CENTER_RIGHT)
+		fast_equip.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+		fast_equip.custom_minimum_size = Vector2(320, 0)
+		var text := Label.new()
+		text.name = "Text"
+		text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		fast_equip.add_child(text)
+		hud.add_child(fast_equip)
+	_fast_equip_show()
+	fast_equip.visible = true
+
+
+func _fast_equip_show() -> void:
+	var item: Dictionary = fast_equip_items[fast_equip_index]
+	(fast_equip.get_node("Text") as Label).text = "%s\n\n[%s] %s   [%s] %s   [%s/%s] %d/%d" % [item_text(item),
+			pad_button_name("button1"), _word("Equip"), pad_button_name("button2"), _word("Close"),
+			pad_button_name("up"), pad_button_name("down"), fast_equip_index + 1, fast_equip_items.size()]
+
+
+func _fast_equip_button(name: String) -> bool:
+	match name:
+		"button1":
+			var item: Dictionary = fast_equip_items[fast_equip_index]
+			fast_equip.visible = false
+			equip(item)
+			if inventory_panel != null:
+				inventory_panel.call("refresh")
+		"button2", "back":
+			fast_equip.visible = false
+		"up", "down":
+			fast_equip_index = posmod(fast_equip_index + (1 if name == "down" else -1), fast_equip_items.size())
+			_fast_equip_show()
+	return true
+
+
+## A logical button's name as the pad shows it (ours, braki2 195 draws glyphs).
+func pad_button_name(logical: String) -> String:
+	return logical.to_upper()
 
 
 ## --- The console evade roll (braki2 183). Every hero rolls in any direction, outside the skill bar:
@@ -18387,14 +18848,14 @@ func _rolling() -> bool:
 
 ## Each frame with a gamepad: the right stick's push, the left stick's flick, a queued roll.
 func _evade_step() -> void:
-	var right := Vector2(Input.get_joy_axis(0, JOY_AXIS_RIGHT_X), Input.get_joy_axis(0, JOY_AXIS_RIGHT_Y))
+	var right := Vector2(Input.get_joy_axis(pad_device, JOY_AXIS_RIGHT_X), Input.get_joy_axis(pad_device, JOY_AXIS_RIGHT_Y))
 	var zone := global_value("controller_evade_zone", EVADE_ZONE)
 	var out := right.length() >= zone
 	if out and not evade_stick_out:  # crossed outward: one roll
 		pad_used = true
 		_evade(_pad_world_direction(right), false)
 	evade_stick_out = out
-	var left := Vector2(Input.get_joy_axis(0, JOY_AXIS_LEFT_X), Input.get_joy_axis(0, JOY_AXIS_LEFT_Y))
+	var left := Vector2(Input.get_joy_axis(pad_device, JOY_AXIS_LEFT_X), Input.get_joy_axis(pad_device, JOY_AXIS_LEFT_Y))
 	var now := _now()
 	if left.length() < PAD_DEAD_ZONE:
 		if not evade_flick.is_empty() and now - float(evade_flick["start"]) <= EVADE_FLICK_TIME \

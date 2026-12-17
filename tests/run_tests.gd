@@ -40,6 +40,7 @@ func _run() -> void:
 	_lua_checks()
 	_smooth_path_checks()
 	_buff_stack_checks()
+	_pad_checks()
 	check(ExportIndex.link(null).is_empty(), "a null link is empty")
 	check(ExportIndex.missing_data(index.read_json("acr", 9101), app_json) == "", "the fixture export has every field the viewer uses")
 	check(ExportIndex.missing_data({"looks": []}, null).contains("0.29"), "no appearance JSON: older than 0.29")
@@ -301,6 +302,29 @@ func _buff_stack_checks() -> void:
 			"Extend: the caster's duration set anew, another caster's as Longest")
 	list = [a.duplicate()]
 	check(not SK.stack_buff(list, a.duplicate(), SK.BUFF_STACK_EXISTING, 5) and list.size() == 1, "Existing: refused when one is there")
+
+
+## The gamepad (main.gd, braki2 193-196): the pad's kind by Godot's vendor / product ids or its name,
+## the buttons' logical names and the default scheme's actions.
+func _pad_checks() -> void:
+	var M := load("res://viewer/main.gd")
+	check(M.pad_kind({"vendor_id": "1356", "product_id": "3302"}, "DualSense Wireless Controller") == "ps5"
+			and M.pad_kind({"vendor_id": "1356", "product_id": "3570"}, "") == "ps5"
+			and M.pad_kind({"vendor_id": "1356", "product_id": "1476"}, "") == "ps4"
+			and M.pad_kind({"vendor_id": "0x054c", "product_id": "0x09cc"}, "") == "ps4"
+			and M.pad_kind({}, "PS5 Controller") == "ps5" and M.pad_kind({}, "Sony DualShock 4") == "ps4"
+			and M.pad_kind({"vendor_id": "1118", "product_id": "736"}, "Xbox Controller") == "",
+			"pad: DualSense 054C:0CE6 / 0DF2, DualShock 4 05C4 / 09CC, else by name")
+	check(M.pad_logical(JOY_BUTTON_A) == "button1" and M.pad_logical(JOY_BUTTON_B) == "button2"
+			and M.pad_logical(JOY_BUTTON_X) == "button3" and M.pad_logical(JOY_BUTTON_Y) == "button4"
+			and M.pad_logical(JOY_BUTTON_TOUCHPAD) == "back" and M.pad_logical(JOY_BUTTON_START) == "start"
+			and M.pad_logical(JOY_BUTTON_RIGHT_STICK) == "r3" and M.pad_logical(JOY_BUTTON_GUIDE) == "",
+			"pad: Cross, Circle, Square, Triangle are button1..4, the touchpad's click back, Options start")
+	check(M.pad_action("button1") == "attack" and M.pad_action("button3") == "slot1" and M.pad_action("button4") == "slot2"
+			and M.pad_action("button2") == "slot3" and M.pad_action("l2") == "slot4" and M.pad_action("r2") == "slot0"
+			and M.pad_action("r1") == "potion" and M.pad_action("l1") == "lock" and M.pad_action("right") == "portal"
+			and M.pad_action("up") == "fast_equip" and M.pad_action("down") == "map" and M.pad_action("left") == ""
+			and M.pad_action("r3") == "beam", "pad: the default scheme (skills on Cross Square Triangle Circle L2 R2)")
 
 
 func _smooth_path_checks() -> void:

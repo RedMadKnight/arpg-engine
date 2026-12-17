@@ -3392,6 +3392,16 @@ const DROP_NAME_EVERY := 0.1  # seconds between two layouts of the names on the 
 var resource := 0.0
 var resource_spec: Array = ["Resource", 100.0, Color.GRAY, false]  # skills.gd RESOURCES
 var resource_kind := ""       # the resource `resource` holds ("" none yet)
+## The secondary resource (braki2 110: the Demon Hunter's Discipline): HeroData's SecondaryResourceType
+## (loot.gd hero_stats "secondary_type", RESOURCE_TYPE_*; -1 none), its own pool, maximum and
+## regeneration; a power whose file says it uses the secondary resource (power_info
+## uses_secondary_resource) pays from it. It starts full (ours: as the resources that refill by
+## themselves). The game's out-of-combat share of it is not in HeroData's fields read here.
+var resource2 := 0.0
+var resource2_kind := -1
+const RESOURCE_NAMES := ["Mana", "Arcane Power", "Fury", "Spirit", "Power", "Hatred", "Discipline", "Wrath",
+		"Essence"]  # RESOURCE_TYPE_* 0..8 (FAITH 7: the Crusader's Wrath)
+var last_attack := -100.0     # when the hero last attacked (a swing, a cast, a channel's pulse): the Fury power's grace
 var portal_piece: Node3D      # the hero's town portal's piece in the world shown, one at a time
 const PortalConfigLib := preload("res://viewer/portal_config.gd")
 const TrapsLib := preload("res://viewer/traps.gd")
@@ -3414,6 +3424,137 @@ const REFILL := 0.06          # of the maximum a second, for the resources that 
 func _resource_top() -> float:
 	var top := float(hero_stats.get("resource_max", 0.0))
 	return top if top > 0.0 else float(resource_spec[1]) if not resource_spec.is_empty() else 100.0
+
+
+## The secondary resource's maximum at the hero's level (0 without one).
+func _secondary_top() -> float:
+	return float(hero_stats.get("secondary_max", 0.0))
+
+
+## Whether `power` pays from the secondary resource: its file's uses_secondary_resource, for a hero
+## that has one (braki2 110: the Demon Hunter's Discipline skills).
+func _pays_secondary(g: Object, power: String) -> bool:
+	return resource2_kind >= 0 and g != null and not power.is_empty() \
+			and bool(SkillsLib.info_of(g, power).get("uses_secondary_resource", false))
+
+
+## What the pool a cost comes from holds, its name, and a payment from it.
+func _pool(secondary: bool) -> float:
+	return resource2 if secondary else resource
+
+
+func _pool_name(secondary: bool) -> String:
+	if secondary and resource2_kind >= 0 and resource2_kind < RESOURCE_NAMES.size():
+		return String(RESOURCE_NAMES[resource2_kind])
+	return String(resource_spec[0])
+
+
+func _spend(amount: float, secondary: bool) -> void:
+	if secondary:
+		resource2 = maxf(0.0, resource2 - amount)
+	else:
+		resource -= amount
+
+
+## A resource gained (a blow's, a skill's, a script's, Fury from damage): raised by
+## Resource_Gain_Bonus_Percent (gear "resource_gain_bonus"; ours: for every resource, its parameter
+## not read) before the cap (braki2 110). Fury reaching its maximum starts the full-Fury buff.
+func gain_resource(amount: float, secondary := false) -> void:
+	if amount <= 0.0:
+		return
+	var gear := gear_stats()
+	amount *= 1.0 + float(gear.get("resource_gain_bonus", 0.0))
+	if secondary:
+		resource2 = minf(_secondary_top(), resource2 + amount)
+		return
+	var top := _resource_top() + float(gear.get("resource_max", 0.0))
+	resource = minf(top, resource + amount)
+	if resource >= top - 0.001:
+		_fury_full()
+
+
+## --- The Barbarian's Fury (braki2 110): run by an always-on power (the globals' "Barbarian Fury",
+## GlobalSNO entry 1404; ours: found by its file name, Trait_Barbarian_Fury, the global SNO list not
+## being read) whose tags give, with the defaults where the data leaves one unset: the tick (Fury Time
+## Between Updates, 0.25 s); after the hero's last attack and last damage taken are both older than
+## Fury Degeneration Start (1 s), Fury falls by Fury Degeneration Out of Combat a second (below Fury
+## Reduced Degen. threshold x the maximum by Fury Reduced Degen.; ours: the full rate when that tag is
+## absent), never below 0 (the engine keeps no Resource_Degeneration_Stopped / Stop_Point); otherwise
+## Fury Add Per Interval a second is gained. Damage taken gains min(1, damage / max life) x 100 x Fury
+## Gained Per Percent Health Lost. Full Fury gives buff 1 of the power for 5 s (Refresh) with
+## Damage_Percent_All_From_Skills = Fury Max Damage Bonus. The Fury power stands in for HeroData's
+## primary regeneration. ---
+const FURY_POWER := "Power\\Trait_Barbarian_Fury.pow"
+const TAG_FURY_EVERY := 0x51500         # Fury Time Between Updates
+const TAG_FURY_START := 0x51195         # Fury Degeneration Start (in seconds)
+const TAG_FURY_DEGEN := 0x51191         # Fury Degeneration Out of Combat (per second)
+const TAG_FURY_ADD := 0x51192           # Fury Add Per Interval
+const TAG_FURY_REDUCED_AT := 0x5119A    # Fury Reduced Degen. threshold (fraction)
+const TAG_FURY_REDUCED := 0x5119B       # Fury Reduced Degen. (Per second)
+const TAG_FURY_PER_PERCENT := 0x51140   # Fury Gained Per Percent Health Lost
+const TAG_FURY_FULL_BONUS := 0x51199    # Fury Max Damage Bonus
+const FURY_FULL_SECONDS := 300.0 / 60.0
+var fury_tags := {}
+var fury_clock := 0.0
+
+
+func _fury_runs() -> bool:
+	if resource_spec.is_empty() or String(resource_spec[0]) != "Fury":
+		return false
+	var g := _native_game()
+	return g != null and bool(g.call("has", FURY_POWER))
+
+
+func _fury_tag(tag: int, fallback: float) -> float:
+	if not fury_tags.has(tag):
+		var g := _native_game()
+		if g == null:
+			return fallback
+		fury_tags[tag] = SkillsLib.value_or(g, FURY_POWER, tag, fallback)
+	return float(fury_tags[tag])
+
+
+## One frame of the Fury power: its ticks (see above). False when the hero's resource is not Fury.
+func _fury_step(delta: float, top: float) -> bool:
+	if not _fury_runs():
+		return false
+	var every := maxf(_fury_tag(TAG_FURY_EVERY, 0.25), 1.0 / 60.0)
+	fury_clock += delta
+	while fury_clock >= every:
+		fury_clock -= every
+		if _now() - maxf(last_attack, last_hurt) > _fury_tag(TAG_FURY_START, 1.0):
+			var rate := _fury_tag(TAG_FURY_DEGEN, 0.0)
+			if resource < _fury_tag(TAG_FURY_REDUCED_AT, 0.0) * top:
+				rate = _fury_tag(TAG_FURY_REDUCED, rate)
+			resource = maxf(0.0, resource - rate * every)
+		else:
+			gain_resource(_fury_tag(TAG_FURY_ADD, 0.0) * every)
+	return true
+
+
+## Fury from `amount` life lost.
+func _fury_hurt(amount: float) -> void:
+	if amount > 0.0 and life_max > 0.0 and _fury_runs():
+		gain_resource(minf(1.0, amount / life_max) * 100.0 * _fury_tag(TAG_FURY_PER_PERCENT, 0.0))
+
+
+## Fury at its maximum: the full-Fury buff (buff 1 of the Fury power, Refresh) for FURY_FULL_SECONDS,
+## its skills damage share the power's Fury Max Damage Bonus (none given when it is 0).
+func _fury_full() -> void:
+	if not _fury_runs():
+		return
+	var bonus := _fury_tag(TAG_FURY_FULL_BONUS, 1.0)
+	if bonus <= 0.0:
+		return
+	var key := "%s|1" % FURY_POWER
+	var list: Array = skill_buffs.get(key, [])
+	var fresh := list.is_empty()
+	SkillsLib.stack_buff(list, {"source": SKILL_BUFF_SOURCE, "level": 1, "until": _now() + FURY_FULL_SECONDS,
+			"stats": {"skills_damage": bonus}}, SkillsLib.BUFF_STACK_REFRESH, 1)
+	skill_buffs[key] = list
+	if fresh:
+		_hero_progress(_native_game(), false)
+	get_tree().create_timer(FURY_FULL_SECONDS + 0.05).timeout.connect(_skill_buffs_ended)
 
 
 func _now() -> float:
@@ -3493,7 +3634,9 @@ func _step_bar(delta: float) -> void:
 	# that refills by itself, LIFE_REGEN of life after REGEN_AFTER seconds unhurt
 	var regen := float(hero_stats.get("resource_regen", 0.0))
 	var ooc_resource := float(hero_stats.get("ooc_resource", 0.0))
-	if regen != 0.0 or ooc_resource > 0.0:
+	if _fury_step(delta, top):  # the Barbarian's Fury: its power's ticks (braki2 110)
+		pass
+	elif regen != 0.0 or ooc_resource > 0.0:
 		resource = clampf(resource + regen * delta, 0.0, top)
 		if not fighting:
 			resource = minf(top, resource + top * ooc_resource * delta)
@@ -3507,6 +3650,14 @@ func _step_bar(delta: float) -> void:
 		elif ooc_life <= 0.0 and now - last_hurt > REGEN_AFTER:
 			heal_hero(LIFE_REGEN * life_max * delta)
 	resource = minf(top, resource + float(gear.get("resource_regen", 0.0)) * delta)  # sets
+	# the secondary resource (braki2 110): full at first (a new hero or class), its own regeneration
+	var kind2 := int(hero_stats.get("secondary_type", -1))
+	if kind2 != resource2_kind:
+		resource2_kind = kind2
+		resource2 = _secondary_top()
+	var top2 := _secondary_top()
+	if resource2_kind >= 0:
+		resource2 = clampf(resource2 + float(hero_stats.get("secondary_regen", 0.0)) * delta, 0.0, top2)
 	if not hero_dead:
 		heal_hero(float(gear.get("life_regen", 0.0)) * delta)  # sets
 	_power_burn(power_totals())
@@ -3520,7 +3671,8 @@ func _step_bar(delta: float) -> void:
 			and journal != null:
 		journal.call("show_tutorial", "HealthPotions" if not _carried_potions().is_empty() else "DamageTaken")
 	_take_gold_near()
-	hud.set_resource(resource_spec[0], resource, top, resource_spec[2])
+	hud.set_resource(resource_spec[0], resource, top, resource_spec[2],
+			_pool_name(true) if resource2_kind >= 0 else "", resource2, top2)
 	for i in skill_slots.size():
 		var power: String = skill_slots[i]
 		hud.set_cooldown(i, maxf(0.0, float(skill_ready.get(power, 0.0)) - now), float(skill_cooldown.get(power, 0.0)))
@@ -4085,8 +4237,9 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 		needs = 0.0  # a Reloaded shrine's buff; a gem's after a level gained
 	if channelled:
 		cost = 0.0
-	if needs > resource + 0.001:
-		_status(_word("Not enough %s to use this skill." % resource_spec[0]))
+	var secondary := _pays_secondary(g, power)  # Discipline skills pay Discipline (braki2 110)
+	if needs > _pool(secondary) + 0.001:
+		_status(_word("Not enough %s to use this skill." % _pool_name(secondary)))
 		return
 	var stages := SkillsLib.combo_stages(g, power)
 	var stage := -1
@@ -4103,8 +4256,9 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 		return
 	if stage >= 0:
 		combo_stage[power] = [(stage + 1) % stages, now]
-	resource -= cost
+	_spend(cost, secondary)
 	last_cast = now
+	last_attack = now
 	_gem("attacked", [], null)
 	_gem("cast", [SkillsLib.value(g, power, TAG_IS_CHANNELLED, 1, []) > 0.0, cost], null)
 	var cooldown := _skill_cooldown_time(g, power, powers, warnings)
@@ -4113,7 +4267,7 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 	_skill_buff(g, power)  # its Generic Buff on the hero, when it has one
 	if power_scripts != null:
 		power_scripts.call("attacking", power, target)  # the script buffs' OnAttackEffect
-		power_scripts.call("spent", power, cost)  # and their OnCostEffect
+		power_scripts.call("spent", power, cost, resource2_kind if secondary else -1)  # and their OnCostEffect
 	if target != null:
 		_face_toward(target.position)
 	else:
@@ -4199,7 +4353,7 @@ func _script_lands(power: String, name: String, run: Dictionary, n: int) -> void
 	if g != null and hit > 0 and not run.has("gained"):
 		run["gained"] = true
 		gain = SkillsLib.gain(g, power)
-	resource = minf(_resource_top(), resource + gain)
+	gain_resource(gain)
 	if hit > 0 and current_hero.is_empty():
 		_status("%s reaches %d %s (script)" % [name, hit, "creature" if hit == 1 else "creatures"])
 	else:
@@ -4495,7 +4649,7 @@ func skill_buff_stats() -> Dictionary:
 		for b: Dictionary in left:
 			var gives: Dictionary = b["stats"]
 			for k: String in gives:
-				out[k] = LootLib.add_stat(out, k, float(gives[k]))
+				out[k] = _add_stat(out, k, float(gives[k]))  # skills_damage kept as a share
 	return out
 
 
@@ -4787,7 +4941,7 @@ func _start_channel(slot: int, power: String, key: StringName) -> void:
 	var speed := maxf(float(anim.get_meta("speed", 0.0)) if anim != null else 0.0,
 			_move_speed(walker_player, WALK_SPEED)) * CHANNEL_DASH
 	channel = {"power": power, "slot": slot, "anim": loop, "tick": 1.0 / maxf(aps, 0.2), "next": 0.0,
-			"cost": _skill_cost(g, power, true, power_totals()),
+			"cost": _skill_cost(g, power, true, power_totals()), "secondary": _pays_secondary(g, power),
 			"share": _skill_share(g, power), "kind": _skill_kind(g, power), "missile": _skill_missile(g, power),
 			"translate": SkillsLib.value(g, power, SkillsLib.TAG_IS_TRANSLATE, 1, []) > 0.0,
 			"speed": speed * maxf(SkillsLib.value(g, power, SkillsLib.TAG_WALK_MULTIPLIER, 1, []), 1.0),
@@ -4862,11 +5016,13 @@ func _channel_tick() -> void:
 	var cost := float(channel["cost"])  # its Continual Resource Cost after the reductions (_skill_cost)
 	if _free_cost():
 		cost = 0.0
-	if cost > resource + 0.001:
-		_status(_word("Not enough %s to use this skill." % resource_spec[0]))
+	var secondary := bool(channel.get("secondary", false))
+	if cost > _pool(secondary) + 0.001:
+		_status(_word("Not enough %s to use this skill." % _pool_name(secondary)))
 		_end_channel()
 		return
-	resource -= cost
+	_spend(cost, secondary)
+	last_attack = _now()
 	channel["ticks"] = int(channel.get("ticks", 0)) + 1
 	_new_blow(String(channel["power"]))  # a tick is one attack: its own life on hit
 	var share := float(channel["share"]) * float(channel["tick"])
@@ -4880,7 +5036,7 @@ func _channel_tick() -> void:
 	var moving := bool(channel["translate"])
 	var hit := _strike(_weapon_hit() * share, String(channel["kind"]), HIT_REACH, 180.0 if moving else HIT_ARC, power)
 	if hit > 0:
-		resource = minf(_resource_top(), resource + SkillsLib.gain(_native_game(), power))
+		gain_resource(SkillsLib.gain(_native_game(), power))
 
 
 func _end_channel() -> void:
@@ -5127,7 +5283,7 @@ func _skill_lands(power: String, name: String, aim := Vector3(NAN, 0, 0), reach 
 	blow_spends = g != null and SkillsLib.value(g, power, SkillsLib.TAG_COST, 1, []) > 0.0  # a spender (globes)
 	blow_primary = _is_primary(power)
 	if _summon_skill(g, power):  # its pets deal its damage (braki2 184)
-		resource = minf(_resource_top(), resource + SkillsLib.gain(g, power))
+		gain_resource(SkillsLib.gain(g, power))
 		_status(name)
 		return
 	var share := _skill_share(g, power)
@@ -5136,7 +5292,7 @@ func _skill_lands(power: String, name: String, aim := Vector3(NAN, 0, 0), reach 
 	var missile := _skill_missile(g, power)
 	if not missile.is_empty():
 		_fly_missile(missile, _weapon_hit() * share * _damage_scale(), kind, power, point, clicked)
-		resource = minf(_resource_top(), resource + SkillsLib.gain(g, power))
+		gain_resource(SkillsLib.gain(g, power))
 		_status(name)
 		return
 	var struck := []
@@ -5159,7 +5315,7 @@ func _skill_lands(power: String, name: String, aim := Vector3(NAN, 0, 0), reach 
 	if over > 1.0 and share > 0.0:
 		_hurt_over_time(struck, _weapon_hit() * share * _damage_scale(), ceili(over) - 1, kind)
 	var gain := SkillsLib.gain(g, power) if g != null and (hit > 0 or share == 0.0) else 0.0
-	resource = minf(_resource_top(), resource + gain)
+	gain_resource(gain)
 	if hit > 0 and current_hero.is_empty():  # the viewer's count; a game shows the skill's name
 		_status("%s reaches %d %s%s" % [name, hit, "creature" if hit == 1 else "creatures",
 				" (+%d %s)" % [int(gain), resource_spec[0]] if gain > 0.0 else ""])
@@ -6767,6 +6923,7 @@ func _swing(toward: Vector3) -> void:
 	use_target = null
 	attack_target = null
 	_play_blended(walker_player, &"hero/attack", ACT_BLEND)
+	last_attack = _now()
 	_gem("attacked", [], null)
 	# the basic attack plays at the hero's attacks a second (the weapon's, Frenzied, the gems' Swiftness
 	# and Blood Frenzy, paragon, sets) times its speed roll, its blow at the animation's contact moment
@@ -7021,7 +7178,7 @@ func _on_hit_gains(dealt: float, gear: Dictionary) -> void:
 		heal_hero(float(gear["life_steal"]) * dealt)
 	var proc := _proc_coefficient(blow_skill)
 	if float(gear.get("resource_on_hit", 0)) > 0.0 and proc > 0.0:
-		resource = minf(_resource_top(), resource + float(gear["resource_on_hit"]) * proc)
+		gain_resource(float(gear["resource_on_hit"]) * proc)
 	if float(gear.get("life_on_hit", 0)) > 0.0 and blow_life_ok and life_hit_cast != blow_cast:
 		life_hit_cast = blow_cast
 		heal_hero(float(gear["life_on_hit"]))
@@ -9708,6 +9865,7 @@ func _play_hero(hero: Dictionary) -> void:
 	current_hero["dungeons"] = {}
 	_status("")  # a viewer note left from before (click an actor...) has no place in the game
 	resource_kind = ""  # another hero: its resource starts afresh (_reset_bar)
+	resource2_kind = -2  # and its secondary resource (_step_bar)
 	opening_due = true
 	if scripting != null:
 		scripting.set("said_this_game", {})
@@ -17422,7 +17580,9 @@ func _hero_loses(amount: float, kind: String, by: Variant) -> void:
 	last_hurt = _now()
 	last_hurt_kind = kind
 	amount *= 1.0 - minf(float(power_totals().get("taken", 0.0)), 0.75)  # a power: all damage taken down
-	drain_life(float(_gem("incoming", [amount, kind, by], amount)), FLOAT_TAKEN)
+	var lost := float(_gem("incoming", [amount, kind, by], amount))
+	drain_life(lost, FLOAT_TAKEN)
+	_fury_hurt(lost)  # the Fury power: Fury from life lost (braki2 110)
 	if power_scripts != null:  # the script buffs' OnGetHitEffect
 		power_scripts.call("hero_hit", amount, by)
 

@@ -705,13 +705,16 @@ func attacking(power: String, target: Node3D) -> void:
 
 
 ## The hero paid `cost` of its resource for `power`: OnCostEffect of the hero's buffs (the class's
-## primary resource; ours: the numbers 4 and 7 the cost again).
-func spent(power: String, cost: float) -> void:
+## primary resource, or `resource_type` when the power paid another, braki2 110; ours: the numbers 4
+## and 7 the cost again).
+func spent(power: String, cost: float, resource_type := -1) -> void:
 	var list := _listening(HERO, "OnCostEffect")
 	if list.is_empty() or cost <= 0.0:
 		return
 	var row := _class_row()
 	var kind := float(row[2]) if not row.is_empty() else -1.0
+	if resource_type >= 0:
+		kind = float(resource_type)
 	var handle := float(_file(power)["handle"])
 	for r: Dictionary in list:
 		_buff_event(r, "OnCostEffect", [HERO, handle, cost, kind, cost, 0.0, 0.0, cost])
@@ -1196,9 +1199,9 @@ func _hydra_actors() -> void:
 		if _num(a, 0, NO_ACTOR) == HERO:
 			main.call("heal_hero", _num(a, 1))
 		return [])
-	_h("PowerActorAddResource", func(a: Array) -> Array:
+	_h("PowerActorAddResource", func(a: Array) -> Array:  # through main.gd gain_resource (its gain bonus, braki2 110)
 		if _num(a, 0, NO_ACTOR) == HERO:
-			main.resource = minf(float(main.call("_resource_top")), float(main.resource) + _num(a, 1))
+			main.call("gain_resource", _num(a, 1))
 		return [])
 	hydra.set_value("ActorAddResource", hydra.get_value("PowerActorAddResource"))
 	_h("PowerActorSpendResource", func(a: Array) -> Array:

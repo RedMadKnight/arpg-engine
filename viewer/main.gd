@@ -1537,14 +1537,14 @@ func _show_native_world(name: String) -> void:
 			world_actors.append(piece)  # the stash: pointed at and clicked
 			listed = true
 		for e: Array in actor_apps[actor][7]:
-			_attach_stand_in(g, piece, app, e)
+			_attach_stand_in(g, piece, app, e, true)  # the world's own: a stand-in where it cannot be drawn
 		if actor_apps[actor][10]:  # the slab is not drawn; the piece stays to be pointed at
 			for mi: MeshInstance3D in ModelLoader.find_all(piece, "MeshInstance3D"):
 				mi.visible = false
 			piece.set_meta("proxy", true)
 		var hilights: Array = []
 		for e: Array in actor_apps[actor][9]:
-			var node := _attach_stand_in(g, piece, app, e)
+			var node := _attach_stand_in(g, piece, app, e, true)
 			if node != null:
 				event_stand_ins.erase(node)  # shown only under the pointer, not by the particles switch
 				node.visible = false
@@ -1729,10 +1729,11 @@ func _hardpoint_position(g: Object, app: String, hash: int) -> Vector3:
 
 
 ## A stand-in for one of those particles, at its hardpoint's place on the actor (upright; at the
-## actor's own place when the appearance lacks the hardpoint).
-func _attach_stand_in(g: Object, piece: Node3D, app: String, e: Array) -> Node3D:
+## actor's own place when the appearance lacks the hardpoint). `stand_in`: our own stand-in
+## (StandIns) when the file cannot be drawn, for the world's placed actors only (_particle_node).
+func _attach_stand_in(g: Object, piece: Node3D, app: String, e: Array, stand_in := false) -> Node3D:
 	var scale: float = e[2] if e[2] > 0.0 else 1.0
-	var node := _particle_node(g, String(e[0]), scale)
+	var node := _particle_node(g, String(e[0]), scale, stand_in)
 	if node == null:
 		return null
 	node.position = _hardpoint_position(g, app, int(e[1]))
@@ -1996,13 +1997,19 @@ var particle_counts := [0, 0]  # game systems, our stand-ins: of the world shown
 
 
 ## A particle file's effect: the game's own system (viewer/particle_system.gd, read natively as d3sno's
-## render view) when it can be drawn, else our stand-in chosen by its name, else null.
+## render view) when it can be drawn, else (`stand_in`: the world's particle markers and placed actors
+## only) our stand-in chosen by its name, else null. A power's or a hit's effect that cannot be drawn
+## shows nothing: our soft glowing dots stood there as still balls (ours). Why a file could not be drawn
+## is counted in particle_failures (fx_report).
 const PARTICLE_ACTORS := 1  # a particle system's kind whose particles are actors (d3sno particle kind)
 const ActorParticles := preload("res://viewer/actor_particles.gd")
 var actor_particle_depth := 0
 
 
-func _particle_node(g: Object, file: String, scale: float) -> Node3D:
+var particle_failures := {}  # particle file -> [times, reason, kind, blend, texture not read] (fx_report)
+
+
+func _particle_node(g: Object, file: String, scale: float, stand_in := false) -> Node3D:
 	if not particle_infos.has(file):  # read once per file (a torch's flame is on every torch)
 		var ready: Variant = _ahead_take("prt:" + file)
 		particle_infos[file] = ready if ready is Dictionary else g.call("particle_info", file)
@@ -2037,7 +2044,8 @@ func _particle_node(g: Object, file: String, scale: float) -> Node3D:
 	if node != null:
 		particle_counts[0] += 1
 	else:
-		node = StandIns.make(StandIns.kind_of(file.get_file()), scale)
+		_note_failed_particle(g, file, info)
+		node = StandIns.make(StandIns.kind_of(file.get_file()), scale) if stand_in else null
 		if node == null:
 			return null
 		particle_counts[1] += 1
@@ -2045,6 +2053,39 @@ func _particle_node(g: Object, file: String, scale: float) -> Node3D:
 		node.scale = Vector3.ONE * scale
 	node.name = file.get_file().get_basename().validate_node_name()
 	return node
+
+
+## Why ParticleSystem.build gave no system for `file` (its checks in order), counted per file.
+func _note_failed_particle(g: Object, file: String, info: Dictionary) -> void:
+	if particle_failures.has(file):
+		particle_failures[file][0] += 1
+		return
+	var kind := int(info.get("kind", -1))
+	var blend := String(ParticleSystem.blend_tokens(String(info.get("shader_map", "")))["blend"])
+	var reason := "other"
+	var missing := ""
+	if info.is_empty():
+		reason = "unreadable"
+	elif kind == PARTICLE_ACTORS:
+		reason = "actor particles: no actor" if String(info.get("actor", "")).is_empty() \
+				else "actor particles: actor not drawn"
+	elif blend == "distortion":
+		reason = "distortion"
+	else:
+		var names: Array[String] = []
+		for t: Dictionary in info.get("textures", []):
+			if not String(t["texture"]).is_empty() and int(t["slot"]) in [ParticleSystem.SLOT_DIFFUSE, ParticleSystem.SLOT_ALPHA]:
+				names.append(String(t["texture"]))
+		if names.is_empty():
+			reason = "no texture"
+		else:
+			for n in names:
+				var read := _particle_texture(g, n)
+				if read.is_empty() or read[0] == null:
+					missing = n
+					break
+			reason = "texture not read" if not missing.is_empty() else "other"
+	particle_failures[file] = [1, reason, kind, blend, missing]
 
 
 func _particle_texture(g: Object, name: String) -> Array:
@@ -2130,7 +2171,7 @@ func _stream_particles() -> void:
 					return
 			var made: Array = []
 			for e: Array in particle_cells[cell]:
-				var node := _particle_node(g, String(e[0]), float(e[1]))
+				var node := _particle_node(g, String(e[0]), float(e[1]), true)
 				if node == null:
 					continue
 				node.position = e[2]

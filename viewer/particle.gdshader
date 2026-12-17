@@ -16,7 +16,6 @@ uniform bool bottom_aligned = false;  // the card grows from its bottom edge (fl
 uniform sampler2D depth_tex : hint_depth_texture, filter_linear;
 uniform float soft_range = 0.0;    // soft particles (the map's name says soft): fade within this of what is behind
 uniform float aspect = 1.0;
-uniform bool projected = false;  // a projection pass's blend (layer 15 *_pma: colour + behind x alpha)
 uniform bool premultiply = false;  // blend_premul_alpha: the colour times its alpha here (straight textures)        // the frame's height / width in pixels (a 32x128 ray: 4)
 uniform vec4 frames[64];           // the texture's frames: x, y, width, height in 0..1
 uniform vec4 mask_frames[64];      // the alpha texture's own frames, when it has some and the flipbook is the colour's
@@ -188,12 +187,7 @@ void fragment() {
 		soft = clamp((-behind.z / behind.w - -VERTEX.z) / soft_range, 0.0, 1.0);
 	}
 	ALPHA = clamp(a * COLOR.a * alpha_multiplier * soft * far_fade, 0.0, 1.0);
-	if (projected) {
-		// a projection shader's blend (the constant (1, 1, 1, 0), source alpha): its colour added, what is
-		// behind kept by its alpha; blend_premul_alpha with the alpha turned (and faded out by distance)
-		ALBEDO *= soft * far_fade;
-		ALPHA = clamp((1.0 - clamp(a * COLOR.a * alpha_multiplier, 0.0, 1.0)) * soft * far_fade, 0.0, 1.0);
-	} else if (premultiply) {
+	if (premultiply) {
 		ALBEDO *= ALPHA;
 	}
 }

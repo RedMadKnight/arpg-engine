@@ -33,6 +33,9 @@ const DEFINITION := {
 	# Chance, flGoldReductionScalar, flTargetedClassItemChance)
 	"grey_to_gold_chance": [856, true], "gold_reduction_scalar": [860, true],
 	"targeted_class_item_chance": [864, true],
+	# the console evade roll: the right stick's push threshold and the backwards roll's angle in degrees
+	# (flControllerEvadeZone, flEvadeBackAngle; d3sno f62_layouts, switch: 0.35 and 45 in the data)
+	"controller_evade_zone": [740, true], "evade_back_angle": [852, true],
 }
 ## GlobalServerData: name -> [offset, is a float]
 const SERVER := {

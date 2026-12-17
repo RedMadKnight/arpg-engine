@@ -323,13 +323,13 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 			if piece != null:
 				piece.set_meta("follow", pn != "ActorRemoveFollowerPet")
 			return [])
-	h.set_value("ActorIsPet", func(a: Array) -> Array:
+	h.set_value("ActorIsPet", func(a: Array) -> Array:  # an escort, or a hero's pet (main.gd spawn_hero_pet)
 		var piece: Node3D = piece_of.call(Lua._arg(a, 0))
-		return [piece != null and bool(piece.get_meta("follow", false))])
+		return [piece != null and (bool(piece.get_meta("follow", false)) or piece.has_meta("hero_pet"))])
 	for owner in ["ActorGetPetOwner", "ActorGetFollowTarget"]:
 		h.set_value(owner, func(a: Array) -> Array:
 			var piece: Node3D = piece_of.call(Lua._arg(a, 0))
-			return [PLAYER if piece != null and bool(piece.get_meta("follow", false)) else null])
+			return [PLAYER if piece != null and (bool(piece.get_meta("follow", false)) or piece.has_meta("hero_pet")) else null])
 	h.set_value("ActorGetNearbyFollower", func(_a: Array) -> Array:
 		var f := _followers(s, actors)
 		return [f[0] if not f.is_empty() else null])
@@ -425,7 +425,13 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 	for ref in ["ReferenceWorld", "ReferenceRope", "ReferenceConversationList", "ReferenceTreasureClass",
 			"ReferenceQuestRange", "ReferenceConductor", "PowerSNOFromName"]:
 		h.set_value(ref, same)
-	h.set_value("PowerPlayerGetPets", func(_a: Array) -> Array: return [Lua.LuaTable.new()])
+	# (player[, pet type]): the hero's pets (main.gd hero_pets_of), of that PETTYPE_ number when one is given
+	h.set_value("PowerPlayerGetPets", func(a: Array) -> Array:
+		var kind: Variant = Lua._arg(a, 1)
+		var ids := []
+		for piece: Node3D in main.call("hero_pets_of", int(kind) if kind is float else -2):
+			ids.append(s.call("adopt_piece", piece))
+		return [s.call("_table", ids)])
 	h.set_value("PowerGetDamageType", zero)
 	h.set_value("ActorGetAnimContactFrameTime", func(_a: Array) -> Array: return [0.5])
 	h.set_value("DungeonFinderGetTieredLevel", zero)

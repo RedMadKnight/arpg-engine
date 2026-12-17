@@ -514,6 +514,7 @@ func _process(_delta: float) -> void:
 		fade_left = FADE_EVERY
 		_fade_between()
 		_keep_follower()
+		_pets_arrive()
 	loading_input_off = false  # a frame of the main loop: the build is over
 	if worker != null:
 		status_label.text = "%s... %d s" % [work_label, (Time.get_ticks_msec() - work_started) / 1000]
@@ -553,6 +554,7 @@ func _process(_delta: float) -> void:
 	_fill_far_step()
 	_update_world_players(_delta)
 	_step_wanderers(_delta)
+	_step_hero_pets(_delta)
 	_step_guards(_delta)
 	_step_bar(_delta)
 
@@ -722,6 +724,7 @@ func _clear_model() -> void:
 	world_players.clear()
 	far_pieces.clear()
 	world_bound = {}
+	_pets_leave_world()  # the hero's pets that travel come along into the next world
 	wanderers.clear()
 	world_actors.clear()
 	corpses = []
@@ -4776,6 +4779,10 @@ func _skill_lands(power: String, name: String, aim := Vector3(NAN, 0, 0), reach 
 	blow_skill = power
 	blow_spends = g != null and SkillsLib.value(g, power, SkillsLib.TAG_COST, 1, []) > 0.0  # a spender (globes)
 	blow_primary = _is_primary(power)
+	if _summon_skill(g, power):  # its pets deal its damage (braki2 184)
+		resource = minf(_resource_top(), resource + SkillsLib.gain(g, power))
+		_status(name)
+		return
 	var share := _skill_share(g, power)
 	var kind := _skill_kind(g, power)
 	var over := _skill_over(g, power)  # damage dealt over seconds: a second's share now, the rest each second
@@ -8012,6 +8019,8 @@ var opening_due := false
 
 
 func _step_walker(delta: float) -> void:
+	if _rolling():
+		return  # the evade roll carries the hero (_evade)
 	_face_pointer(delta)
 	if attack_target != null:
 		_step_attack()
@@ -9301,6 +9310,8 @@ func _play_hero(hero: Dictionary) -> void:
 		hero_hidden_until = 0.0
 		boss_run = {}
 		bosses_won = {}
+		hero_pets = []  # no pets come from another game
+		pets_travelling = []
 		game_difficulty = int(hero.get("difficulty", 0))  # the difficulty the game starts with
 		# Corpse_Resurrection_Charges: the globals' nCorpseResurrectionMaxCharges when it enters the game
 		corpse_charges = int(global_value("corpse_charges_max", 3.0))
@@ -12278,20 +12289,26 @@ func _follower_name(kind: String) -> String:
 
 
 func _gone_follower() -> void:
-	for w: Dictionary in wanderers.duplicate():
-		if w["piece"] == follower_piece:
-			wanderers.erase(w)
-	world_actors.erase(follower_piece)
-	for p: AnimationPlayer in world_players.duplicate():  # its animations, its sounds' players
-		if p.get_parent() == follower_piece:
-			world_players.erase(p)
-	var sq: Variant = body_square.get(follower_piece)  # no longer in anyone's way
-	if sq != null:
-		bodies[sq].erase(follower_piece)
-		body_square.erase(follower_piece)
-	turn_targets.erase(follower_piece)
-	follower_piece.queue_free()
+	_take_out_piece(follower_piece)
 	follower_piece = null
+
+
+## A put-out actor taken out of the world (a follower sent away, a pet dismissed): off the wanderers,
+## the pickable actors, the animated ones, the bodies in the way, then freed.
+func _take_out_piece(piece: Node3D) -> void:
+	for w: Dictionary in wanderers.duplicate():
+		if w["piece"] == piece:
+			wanderers.erase(w)
+	world_actors.erase(piece)
+	for p: AnimationPlayer in world_players.duplicate():  # its animations, its sounds' players
+		if p.get_parent() == piece:
+			world_players.erase(p)
+	var sq: Variant = body_square.get(piece)  # no longer in anyone's way
+	if sq != null:
+		bodies[sq].erase(piece)
+		body_square.erase(piece)
+	turn_targets.erase(piece)
+	piece.queue_free()
 
 
 ## The hired follower is put out beside the hero once a world stands (and again when it is gone).
@@ -12306,6 +12323,365 @@ func _keep_follower() -> void:
 		follower_piece.set_meta("hireling", follower_kind)
 	else:
 		follower_kind = ""  # its actor is missing: no follower
+
+
+## --- The hero's pets (braki2 184). One way in, spawn_hero_pet(owner, actor, power, kind, ...), for the
+## summoning powers' scripts and, until those run, for the summoning skills (SUMMON_SKILLS). A pet is
+## registered under its pet type (`kind`, PETTYPE_* of script_constants.tsv, -1 .. 68) with a maximum
+## for that type: when the type is full one of it is dismissed first, the one the caller's compare
+## rule puts first (compare.call(a, b): a goes before b), else the oldest. hero_pet_added (the owner's
+## buffs' OnPetAddEffect: owner, pet, pet type, actor) and hero_pet_dismissed (OnPetDismissEffect) are
+## sent for the powers' scripts. Stats: every 20 game ticks (PET_UPDATE_EVERY) a pet copies its
+## owner's (meta "owner_attributes": Str, Dex, Int, Vit and the primary one, crit chance, its cap and
+## crit damage, dodge, damage vs elites, resistances, armour, life, life on hit / per kill / steal /
+## regen, Damage_Percent_All_From_Skills plus the summoning skill's own bonus, Damage_Dealt_Percent
+## _Bonus by type); its blow is the owner's weapon hit raised by the primary attribute, times the pet
+## damage scalar (by default the summoning skill's description's share of a weapon's blow, per pet),
+## then crit, elites, skills, damage type, the monster's resistance and armour and the gems' pet
+## factor, dealt as the hero's (the kill counts as the hero's). Target: among the foes within the
+## power's Pet Search Radius (0x58800; PET_SEARCH_RANGE without it) of the owner, the lowest score of
+## 0.75 x its distance to the owner + 0.25 x its distance to the pet + 10 x the pets (and the hero)
+## already on it, -10 for the pet's current target. With none a pet follows its owner (FOLLOW_GAP, put
+## beside it past FOLLOW_WARP). Travel: when the world changes every pet that may travel (all but
+## the static types and the ones without a walk) comes along beside the owner, its time left kept.
+## Ours: one owner, the hero; the pets are not struck by the monsters (their life and the copied
+## defences are kept for when they are); the swing every FIGHT_EVERY and the reach of a melee one
+## (FIGHT_CLOSE), PET_STATIC_REACH of one that stands, PET_RETARGET_EVERY, PET_SPAWN_*; the pet procs
+## (buff events "for pets") wait for the powers' scripts; Actor_Updates_Attributes_From_Owner is not
+## read (every pet copies).
+signal hero_pet_added(pet_owner: Node3D, pet: Node3D, kind: int, actor: String)
+signal hero_pet_dismissed(pet_owner: Node3D, pet: Node3D)
+const PET_UPDATE_EVERY := 20.0 / 60.0
+const PET_RETARGET_EVERY := 0.25
+const PET_SEARCH_RANGE := 35.0
+const PET_STATIC_REACH := 40.0
+const PET_SPAWN_NEAR := 4.0
+const PET_SPAWN_FAR := 9.0
+const TAG_PET_SEARCH_RADIUS := 0x58800  # Pet Search Radius (d3sno cov_tags power_tuning)
+## The pet types that stand where they are put and do not travel: the Witch Doctor's statue totems (3,
+## 4) and the generic static pets (17 .. 23).
+const PET_STATIC_KINDS := [3, 4, 17, 18, 19, 20, 21, 22, 23]
+## The summoning skills until their scripts run (ours: the actors by their names in Actor\*, the pet
+## types by name where one fits, else a generic pet type per skill): power -> {"actors" (one cast puts
+## out the description's count, these in turn; their number when it gives none), "female" (the
+## heroine's), "kind", "count" (when the description gives none: Command Skeletons' 7, its Script
+## Formula 0)}. The count, the time they last and how many may be out come from the description
+## (SkillsLib.summon_words). Not here: the Necromancer's Skeletal Mages and Golem and the Crusader's
+## Phalanx (their pets' actors were not found by name).
+const SUMMON_SKILLS := {
+	"Witchdoctor_SummonZombieDog": {"actors": ["WD_ZombieDog"], "kind": 5},  # PETTYPE_WITCHDOCTOR_ZOMBIE
+	"Witchdoctor_Gargantuan": {"actors": ["WD_Gargantuan"], "kind": 10},
+	"Witchdoctor_FetishArmy": {"actors": ["Fetish_Melee_A"], "kind": 11},
+	"Wizard_MirrorImage": {"actors": ["Wizard_MirrorImage_Male"], "female": ["Wizard_MirrorImage_Female"],
+			"kind": 1},  # PETTYPE_WIZARDMIRRORIMAGE
+	"Wizard_Hydra": {"actors": ["Wizard_HydraHead_Default_1", "Wizard_HydraHead_Default_2",
+			"Wizard_HydraHead_Default_3"], "kind": 17},
+	"X1_Monk_MysticAlly_v2": {"actors": ["Monk_male_mysticAlly"], "female": ["Monk_female_mysticAlly"], "kind": 12},
+	"Barbarian_CallOfTheAncients": {"actors": ["Barbarian_CallOfTheAncients_1", "Barbarian_CallOfTheAncients_2",
+			"Barbarian_CallOfTheAncients_3"], "kind": 13},
+	"P6_Necro_CommandSkeletons": {"actors": ["p6_necro_commandSkeletons_A"], "kind": 14, "count": 7},
+	"P6_Necro_Simulacrum": {"actors": ["p6_Necro_simulacrum_male"], "kind": 6},  # PETTYPE_NECROMANCER_SIMULACRUM
+	"DemonHunter_Sentry": {"actors": ["DH_sentry"], "kind": 18},
+	"X1_DemonHunter_Companion": {"actors": ["DH_Companion"], "kind": 25},  # PETTYPE_COMPANION
+}
+## The pets out: [{"piece", "owner", "kind", "power", "actor", "born", "until" (_now; INF: until
+## dismissed), "max", "scalar", "damage" (its damage type), "search", "w" (its wanderer, {} for one that
+## stands), "travels", "target", "retarget"}].
+var hero_pets: Array = []
+var pets_travelling: Array = []  # the pets that come along into the next world (the entries' numbers)
+var pet_update_left := 0.0
+
+
+func spawn_hero_pet(pet_owner: Node3D, actor_sno: Variant, power: String, kind: int, max_count := -1,
+		seconds := 0.0, scalar := -1.0, compare := Callable()) -> Node3D:
+	return _put_out_pet(pet_owner, actor_sno, power, kind, max_count, seconds, scalar, compare, true)
+
+
+## The hero's pets (pieces) of pet type `kind`, every type for -2.
+func hero_pets_of(kind := -2) -> Array:
+	var out := []
+	for e: Dictionary in hero_pets:
+		if is_instance_valid(e["piece"]) and (kind == -2 or int(e["kind"]) == kind):
+			out.append(e["piece"])
+	return out
+
+
+## An actor named by path, by name or by SNO handle as its path ("" when none).
+func _pet_actor_path(g: Object, actor_sno: Variant) -> String:
+	if actor_sno is int or actor_sno is float:
+		var n := String(g.call("sno_name", 1, int(actor_sno)))
+		return "" if n.is_empty() else "Actor" + char(92) + n + ".acr"
+	var text := String(actor_sno)
+	if text.is_empty() or text.contains(char(92)):
+		return text
+	return "Actor" + char(92) + text + ".acr"
+
+
+func _put_out_pet(pet_owner: Node3D, actor_sno: Variant, power: String, kind: int, max_count: int, seconds: float,
+		scalar: float, compare: Callable, announce: bool) -> Node3D:
+	var g := _native_game()
+	if g == null or walker == null or not is_instance_valid(walker) or walk_map == null or walk_map.is_empty():
+		return null
+	if pet_owner == null or not is_instance_valid(pet_owner):
+		pet_owner = walker
+	if pet_owner != walker:
+		return null  # only the hero has pets (one player)
+	var actor := _pet_actor_path(g, actor_sno)
+	if actor.is_empty() or not bool(g.call("has", actor)):
+		return null
+	if max_count > 0:  # the type full: one of it goes first (the compare rule's first, else the oldest)
+		var same := hero_pets.filter(func(o: Dictionary) -> bool: return int(o["kind"]) == kind)
+		while same.size() >= max_count:
+			var out: Dictionary = same[0]
+			for o: Dictionary in same:
+				if compare.is_valid():
+					if is_instance_valid(o["piece"]) and is_instance_valid(out["piece"]) and bool(compare.call(o["piece"], out["piece"])):
+						out = o
+				elif float(o["born"]) < float(out["born"]):
+					out = o
+			same.erase(out)
+			_dismiss_hero_pet(out)
+	var turn := randf() * TAU
+	var near := pet_owner.position + Vector3(cos(turn), sin(turn), 0.0) * randf_range(PET_SPAWN_NEAR, PET_SPAWN_FAR)
+	var piece := spawn_monster(actor, walk_map.centre_of(walk_map.nearest_walkable(near, 20)))
+	if piece == null:
+		return null
+	piece.set_meta("hero_pet", kind)
+	piece.set_meta("pet_owner", pet_owner)
+	piece.set_meta("team", TEAM_PLAYERS)
+	piece.set_meta("team_override", TEAM_PLAYERS)
+	var w: Dictionary = {}
+	if not wanderers.is_empty() and (wanderers.back() as Dictionary)["piece"] == piece:
+		w = wanderers.back()
+	var fixed: bool = kind in PET_STATIC_KINDS or w.is_empty()
+	if fixed:
+		w = {}  # it stands where it was put (stepped by _step_hero_pets, never walked)
+	var known := not power.is_empty() and bool(g.call("has", power))
+	var search := SkillsLib.value_or(g, power, TAG_PET_SEARCH_RADIUS, 0.0) if known else 0.0
+	var now := _now()
+	var e := {"piece": piece, "owner": pet_owner, "kind": kind, "power": power, "actor": actor, "born": now,
+			"until": now + seconds if seconds > 0.0 else INF, "max": max_count,
+			"scalar": scalar if scalar >= 0.0 else (_skill_share(g, power) if known else COMPANION_SHARE),
+			"damage": _skill_kind(g, power) if known else "", "search": search if search > 0.0 else PET_SEARCH_RANGE,
+			"w": w, "travels": not fixed, "target": null, "retarget": 0.0}
+	hero_pets.append(e)
+	_pet_attributes(e, _pet_owner_attributes(), power_totals())
+	if scripting != null and scripting.has_method("adopt_piece"):
+		scripting.call("adopt_piece", piece)
+	if announce:
+		hero_pet_added.emit(pet_owner, piece, kind, actor)
+	return piece
+
+
+func _dismiss_hero_pet(e: Dictionary) -> void:
+	hero_pets.erase(e)
+	if not is_instance_valid(e["piece"]):
+		return
+	var piece: Node3D = e["piece"]
+	hero_pet_dismissed.emit(e["owner"] if is_instance_valid(e["owner"]) else null, piece)
+	if scripting != null and piece.has_meta("script_id"):
+		var a: Dictionary = (scripting.get("actors") as Dictionary).get(float(piece.get_meta("script_id")), {})
+		if not a.is_empty():
+			a["alive"] = false
+			a["deleted"] = true
+	_take_out_piece(piece)
+
+
+## The owner's numbers a pet copies (the hero's totals now).
+func _pet_owner_attributes() -> Dictionary:
+	var gear := gear_stats()
+	var primary := String(hero_stats.get("primary", ""))
+	var out := {"primary": primary, "primary_value": float(hero_stats.get(primary, 0.0)),
+			"crit_chance": float(hero_stats.get("crit_chance", 0.0)) + float(gear.get("crit_chance", 0.0)),
+			"crit_cap": float(hero_stats.get("crit_cap", 1.0)), "crit_damage": _crit_multiplier(gear),
+			"dodge": float(gear.get("dodge_chance", 0.0)), "elite_damage": float(gear.get("elite_damage", 0.0)),
+			"armor": _armour(), "life_max": life_max, "life_percent": float(gear.get("life_percent", 0.0)),
+			"life_on_hit": float(gear.get("life_on_hit", 0.0)), "life_per_kill": float(gear.get("life_per_kill", 0.0)),
+			"life_steal": float(gear.get("life_steal", 0.0)),
+			"life_regen": float(hero_stats.get("base_life_regen", 0.0)) + float(gear.get("life_regen", 0.0)),
+			"resist_all": float(gear.get("resist_all", 0.0)), "skills_damage": float(gear.get("skills_damage", 0.0))}
+	for k: String in LootLib.STAT_NAMES:
+		out[k] = float(hero_stats.get(k, 0.0))
+	for k: String in RESIST_KINDS:
+		out["resist_" + k] = float(gear.get("resist_" + k, 0.0))
+		out["damage_dealt_" + k] = float(gear.get("damage_dealt_" + k, 0.0))
+	return out
+
+
+## A pet's copy of its owner's numbers, its summoning skill's own damage bonus added to the skills'.
+func _pet_attributes(e: Dictionary, base: Dictionary, powers: Dictionary) -> void:
+	if not is_instance_valid(e["piece"]):
+		return
+	var a := base.duplicate()
+	if not String(e["power"]).is_empty():
+		a["skills_damage"] = float(a["skills_damage"]) + LegendaryPowersLib.for_skill(powers, "skill_damage",
+				_skill_en(String(e["power"])))
+	(e["piece"] as Node3D).set_meta("owner_attributes", a)
+
+
+## Each frame: the pets' times, their copied numbers, their targets, their blows and their following.
+func _step_hero_pets(delta: float) -> void:
+	if hero_pets.is_empty():
+		return
+	var now := _now()
+	pet_update_left -= delta
+	var base := {}
+	var powers := {}
+	if pet_update_left <= 0.0:
+		pet_update_left = PET_UPDATE_EVERY
+		base = _pet_owner_attributes()
+		powers = power_totals()
+	for e: Dictionary in hero_pets.duplicate():
+		if not is_instance_valid(e["piece"]) or (e["piece"] as Node3D).get_meta("dead", false) or float(e["until"]) <= now:
+			_dismiss_hero_pet(e)
+			continue
+		var piece: Node3D = e["piece"]
+		if not base.is_empty():
+			_pet_attributes(e, base, powers)
+		if walker == null or not is_instance_valid(walker) or hero_dead or piece.get_meta("acting", false) \
+				or float(piece.get_meta("stunned_until", -INF)) > now:
+			continue
+		e["retarget"] = float(e["retarget"]) - delta
+		if float(e["retarget"]) <= 0.0 or not _pet_target_ok(e["target"]):
+			e["retarget"] = PET_RETARGET_EVERY
+			e["target"] = _pet_target(e)
+		var w: Dictionary = e["w"]
+		if not _pet_target_ok(e["target"]):
+			if not w.is_empty():
+				_step_follower(w, piece, w["player"], delta)  # none to fight: after its owner
+			continue
+		var foe: Node3D = e["target"]
+		var d := _flat_distance(piece.position, foe.position)
+		if not w.is_empty() and d > FIGHT_CLOSE + _pad_radius(foe):
+			_pet_walk(w, piece, delta, foe.position)
+			continue
+		if not w.is_empty() and not (w["path"] as PackedVector3Array).is_empty():
+			w["path"] = PackedVector3Array()
+			(w["player"] as AnimationPlayer).play(&"idle", BLEND_TIME)
+		_turn_to(piece, atan2(foe.position.y - piece.position.y, foe.position.x - piece.position.x))
+		if now < float(piece.get_meta("next_swing", 0.0)):
+			continue
+		piece.set_meta("next_swing", now + FIGHT_EVERY * randf_range(0.85, 1.15))
+		var length := _act_once(_native_game(), piece, TAG_ATTACK, false, 0.05, false)
+		get_tree().create_timer(_contact_of(piece, length)).timeout.connect(_pet_blow.bind(e, foe))
+
+
+func _pet_target_ok(t: Variant) -> bool:
+	return is_instance_valid(t) and not (t as Node3D).get_meta("dead", false) and _foe(t as Node3D)
+
+
+## The foe a pet goes for: the lowest score (see above); null when none is in reach.
+func _pet_target(e: Dictionary) -> Node3D:
+	var piece: Node3D = e["piece"]
+	var fixed := (e["w"] as Dictionary).is_empty()
+	var best: Node3D = null
+	var best_score := INF
+	for foe: Node3D in world_actors:
+		if not is_instance_valid(foe) or foe == piece or not foe.get_meta("creature", false) or not foe.visible \
+				or foe.get_meta("dead", false) or absf(foe.position.z - piece.position.z) > 12.0 or not _foe(foe):
+			continue
+		var to_pet := _flat_distance(foe.position, piece.position)
+		var to_owner := _flat_distance(foe.position, walker.position)
+		if (fixed and to_pet > PET_STATIC_REACH) or (not fixed and to_owner > float(e["search"])):
+			continue
+		var busy := 1 if is_same(attack_target, foe) else 0
+		for o: Dictionary in hero_pets:
+			if not is_same(o, e) and is_same(o["target"], foe):
+				busy += 1
+		var score := 0.75 * to_owner + 0.25 * to_pet + 10.0 * busy - (10.0 if is_same(e["target"], foe) else 0.0)
+		if score < best_score:
+			best_score = score
+			best = foe
+	return best
+
+
+## A walking pet goes toward `to` (a path, made again now and then).
+func _pet_walk(w: Dictionary, piece: Node3D, delta: float, to: Vector3) -> void:
+	var player: AnimationPlayer = w["player"]
+	w["replan"] = float(w.get("replan", 0.0)) - delta
+	var path: PackedVector3Array = w["path"]
+	if path.is_empty() or float(w["replan"]) <= 0.0:
+		w["replan"] = 0.4
+		path = walk_map.find_path(piece.position, to) if walk_map != null and not walk_map.is_empty() else PackedVector3Array()
+		if path.size() > 1:
+			path.remove_at(0)
+		else:
+			path = PackedVector3Array([to])
+		w["path"] = path
+		if player.current_animation != &"walk":
+			player.play(&"walk", BLEND_TIME)
+	_advance(w, piece, player, maxf(_move_speed(player, WANDER_SPEED), WALK_SPEED) * float(w["scale"]) * delta)
+
+
+## A pet's blow landing on `foe` (see above).
+func _pet_blow(e: Dictionary, foe: Node3D) -> void:
+	if not is_instance_valid(e["piece"]) or not _pet_target_ok(foe) or not hero_pets.has(e):
+		return
+	var piece: Node3D = e["piece"]
+	var a: Dictionary = piece.get_meta("owner_attributes") if piece.has_meta("owner_attributes") else {}
+	var kind := String(e["damage"])
+	var damage := _weapon_hit() * (1.0 + float(a.get("primary_value", 0.0)) / 100.0) * float(e["scalar"])
+	if randf() < minf(float(a.get("crit_chance", 0.0)), float(a.get("crit_cap", 1.0))):
+		damage *= float(a.get("crit_damage", 1.0))
+	if not _rank(foe).is_empty():
+		damage *= 1.0 + float(a.get("elite_damage", 0.0))
+	damage *= 1.0 + float(a.get("skills_damage", 0.0))
+	damage *= 1.0 + float(a.get("damage_dealt_" + (kind if not kind.is_empty() else "physical"), 0.0))
+	var k := kind if kind in RESIST_KINDS else "physical"
+	damage *= (1.0 - resist_share(monster_resistance(foe, k), hero_level)) \
+			* (1.0 - armour_share(monster_armour(foe), hero_level))
+	hurt_foe(foe, damage * float(_gem("pet_factor", [], 1.0)), false, kind)
+
+
+## The world is left: the pets that travel are kept to come along (_pets_arrive); the others go.
+func _pets_leave_world() -> void:
+	var now := _now()
+	for e: Dictionary in hero_pets:
+		if not is_instance_valid(e["piece"]):
+			continue
+		if bool(e["travels"]) and float(e["until"]) > now and not (e["piece"] as Node3D).get_meta("dead", false):
+			pets_travelling.append({"actor": e["actor"], "power": e["power"], "kind": e["kind"], "until": e["until"],
+					"max": e["max"], "scalar": e["scalar"]})
+		else:
+			hero_pet_dismissed.emit(e["owner"] if is_instance_valid(e["owner"]) else null, e["piece"])
+	hero_pets = []
+
+
+## Once the next world stands, the travelling pets are put out beside the hero, their time left kept.
+func _pets_arrive() -> void:
+	if pets_travelling.is_empty() or walker == null or not is_instance_valid(walker) or walk_map == null \
+			or walk_map.is_empty() or hero_dead:
+		return
+	var going := pets_travelling
+	pets_travelling = []
+	var now := _now()
+	for t: Dictionary in going:
+		var until := float(t["until"])
+		if until <= now:
+			continue
+		_put_out_pet(walker, t["actor"], String(t["power"]), int(t["kind"]), int(t["max"]),
+				until - now if until != INF else 0.0, float(t["scalar"]), Callable(), false)
+
+
+## A summoning skill's moment of contact (SUMMON_SKILLS): its pets put out (spawn_hero_pet). False when
+## the skill is none of them or none could be put out (it then strikes as any skill).
+func _summon_skill(g: Object, power: String) -> bool:
+	var stem := power.get_file().get_basename()
+	if g == null or walker == null or not SUMMON_SKILLS.has(stem):
+		return false
+	var spec: Dictionary = SUMMON_SKILLS[stem]
+	var actors: Array = spec["female"] if _hero_female() and spec.has("female") else spec["actors"]
+	var list := "StringList" + char(92) + "Powers.stl|enUS"
+	var texts: Dictionary = g.call("string_list", list) if g.call("has", list) else {}
+	var words: Dictionary = SkillsLib.summon_words(g, power, texts) if not texts.is_empty() else {"count": 0, "seconds": 0.0, "max": 0}
+	var count := int(words["count"]) if int(words["count"]) > 0 else int(spec.get("count", actors.size()))
+	var most := (int(words["max"]) if int(words["max"]) > 0 else 1) * count
+	var made := 0
+	for i in count:
+		var actor := "Actor" + char(92) + String(actors[i % actors.size()]) + ".acr"
+		if spawn_hero_pet(walker, actor, power, int(spec["kind"]), most, float(words["seconds"])) != null:
+			made += 1
+	return made > 0
 
 
 ## Healers: the actors tagged 0x70003 (Brother Malachi in New Tristram, the keep's, Caldeum's and
@@ -15018,6 +15394,8 @@ func _step_wanderers(delta: float) -> void:
 			continue
 		if not piece.is_visible_in_tree():
 			continue  # hidden (another mode's copy, one a script has not enabled yet): it does nothing
+		if piece.has_meta("hero_pet"):
+			continue  # a hero's pet: _step_hero_pets
 		if float(piece.get_meta("feared_until", -INF)) > now:
 			w["feared"] = true
 		elif w.has("feared"):  # a fear ended: its wander centre moves to where it stands
@@ -15094,7 +15472,7 @@ func _sync_awake() -> void:
 func _sleep_or_wake(w: Dictionary, piece: Node3D, player: AnimationPlayer, hero_at: Vector3) -> void:
 	var reach := WAKE_NEAR if w.get("asleep", false) else SLEEP_FAR
 	var far := hero_at != Vector3.INF and _flat_distance(piece.position, hero_at) > reach
-	var sleep: bool = far and not (piece.get_meta("follow", false) or piece.has_meta("go_to") \
+	var sleep: bool = far and not (piece.get_meta("follow", false) or piece.has_meta("go_to") or piece.has_meta("hero_pet") \
 			or piece.get_meta("fights", false) or bool(w.get("hunting", false)) or w.has("warn_due") \
 			or piece.get_meta("acting", false))
 	if sleep == bool(w.get("asleep", false)):
@@ -16587,6 +16965,8 @@ func drain_life(amount: float, what := FLOAT_DOT_TAKEN) -> void:
 		return
 	float_number(walker, what, amount)
 	life -= amount
+	if life <= 0.0 and hero_cannot_die_until > _now():
+		life = 1.0  # a power's Cannot Die During (the evade roll)
 	if life <= 0.0:
 		_hero_dies()
 
@@ -17749,6 +18129,7 @@ func _pad_best_item(pieces: Array) -> Node3D:
 func _pad_step(delta: float) -> void:
 	if walker == null or walk_map == null or hero_dead or Input.get_connected_joypads().is_empty():
 		return
+	_evade_step()
 	var dir := _pad_direction()
 	if dir != Vector2.ZERO:
 		pad_used = true
@@ -17759,7 +18140,7 @@ func _pad_step(delta: float) -> void:
 		var head := hovered.global_transform * Vector3(0, 0, 7.0)
 		hover_label.position = camera.unproject_position(head) - Vector2(hover_label.size.x / 2, hover_label.size.y)
 	pad_walk_wait -= delta
-	if dir == Vector2.ZERO or attack_target != null or use_target != null or pad_walk_wait > 0.0:
+	if dir == Vector2.ZERO or attack_target != null or use_target != null or pad_walk_wait > 0.0 or _rolling():
 		return
 	pad_walk_wait = PAD_WALK_EVERY
 	var to := walker.position + Vector3(dir.x, dir.y, 0.0) * PAD_STEP
@@ -17780,6 +18161,172 @@ func _pad_press() -> void:
 		return
 	var aim := dir if dir != Vector2.ZERO else Vector2(cos(walker.rotation.z), sin(walker.rotation.z))
 	_order(null, Vector2(-1, -1), walker.position + Vector3(aim.x, aim.y, 0.0))
+
+
+## --- The console evade roll (braki2 183). Every hero rolls in any direction, outside the skill bar:
+## the power Console_Prototype_Evade (found by its name among Power\*; the global SNO list's slot 1385
+## that names it is filled in code and not read), used as a power: its Attack Radius (Script Formula 3,
+## 16) is the roll's length, its Cooldown Time its cooldown (0), its Animation Tag (0x8000E Evade) and
+## Attack Speed (1.3) the move, its Cannot Die During (0x530AE) keeps the hero alive while it rolls.
+## Input: the right stick crossing the globals' flControllerEvadeZone (GlobalDefinition 740, 0.35 in
+## the Switch data) outward (a push, not a held stick) rolls toward the stick's direction in the world;
+## a flick of the left stick rolls along it, backwards (against the facing) when no direction is left.
+## The aim point is hero + direction x EVADE_AIM, the destination hero + direction x the range, stopped
+## at the first closed cell. Refused with the generic "You cannot do that right now." (Errors list):
+## the hero's Skill_Override_Active or Prevent_Evade_During (kept as metas of those names on the hero,
+## set by the powers' scripts), a destination the camera does not show, the power's cooldown. During a
+## cast the roll is queued and done when the cast ends (the queued one skips the cancel checks); a
+## channel ends. After the roll the attack target is kept (the hero goes on with it). A roll more than
+## the globals' flEvadeBackAngle (852, 45 degrees) from the facing keeps the facing and plays Evade
+## Back (0x80100) when the hero has it (our reading of that angle), else it turns and rolls forward.
+## Ours: the flick's detection (EVADE_FLICK_*: a push past EVADE_FLICK_ZONE from rest and back within
+## EVADE_FLICK_TIME; the game's gesture input was not read), the roll's length when the power gives
+## none (EVADE_RANGE), its time without an animation (EVADE_SPEED), no soft-lock direction kept.
+const EVADE_POWER := "Console_Prototype_Evade"
+const EVADE_AIM := 100.0
+const EVADE_ZONE := 0.35         # flControllerEvadeZone when the globals give none
+const EVADE_BACK_ANGLE := 45.0   # flEvadeBackAngle (degrees) when the globals give none
+const EVADE_RANGE := 16.0
+const EVADE_SPEED := 40.0        # game units a second without an animation (ours)
+const EVADE_FLICK_ZONE := 0.9
+const EVADE_FLICK_TIME := 0.15
+const TAG_EVADE_BACK := 0x80100  # anim tag Evade Back (d3sno cov_tags)
+const TAG_CANNOT_DIE_DURING := 0x530AE
+var evade_stick_out := false     # the right stick is beyond the evade zone (a roll waits for it to come back)
+var evade_queued := Vector2.ZERO # a roll pressed during a cast, done when the cast ends
+var evade_until := 0.0           # the roll under way ends then (_now)
+var evade_kept: Node3D = null    # the attack target kept through the roll
+var evade_flick := {}            # the left stick's swing: {"start" (_now), "peak": Vector2}
+var hero_cannot_die_until := 0.0 # a power's Cannot Die During holds the hero at 1 life until then
+
+
+## The game-space direction (as the view shows it) of a stick's raw axes, zero when (nearly) still.
+func _pad_world_direction(stick: Vector2) -> Vector2:
+	if camera == null or stick.length() < 0.001:
+		return Vector2.ZERO
+	var right := camera.global_transform.basis.x
+	var ahead := -camera.global_transform.basis.z
+	var d := right * stick.x - ahead * stick.y  # our space (y up): game (x, y) = (x, -z)
+	var flat := Vector2(d.x, -d.z)
+	return flat.normalized() if flat.length() > 0.001 else Vector2.ZERO
+
+
+func _rolling() -> bool:
+	return evade_until > _now()
+
+
+## Each frame with a gamepad: the right stick's push, the left stick's flick, a queued roll.
+func _evade_step() -> void:
+	var right := Vector2(Input.get_joy_axis(0, JOY_AXIS_RIGHT_X), Input.get_joy_axis(0, JOY_AXIS_RIGHT_Y))
+	var zone := global_value("controller_evade_zone", EVADE_ZONE)
+	var out := right.length() >= zone
+	if out and not evade_stick_out:  # crossed outward: one roll
+		pad_used = true
+		_evade(_pad_world_direction(right), false)
+	evade_stick_out = out
+	var left := Vector2(Input.get_joy_axis(0, JOY_AXIS_LEFT_X), Input.get_joy_axis(0, JOY_AXIS_LEFT_Y))
+	var now := _now()
+	if left.length() < PAD_DEAD_ZONE:
+		if not evade_flick.is_empty() and now - float(evade_flick["start"]) <= EVADE_FLICK_TIME \
+				and (evade_flick["peak"] as Vector2).length() >= EVADE_FLICK_ZONE:
+			_evade(_pad_world_direction(evade_flick["peak"]), false)
+		evade_flick = {"start": now, "peak": Vector2.ZERO}  # at rest: a swing may start
+	elif not evade_flick.is_empty():
+		if now - float(evade_flick["start"]) > EVADE_FLICK_TIME:
+			evade_flick = {}  # held: a walk, not a flick (until it rests again)
+		elif left.length() > (evade_flick["peak"] as Vector2).length():
+			evade_flick["peak"] = left
+	if evade_queued != Vector2.ZERO and walker_player != null \
+			and not String(walker_player.current_animation).begins_with("hero/"):
+		var dir := evade_queued
+		evade_queued = Vector2.ZERO
+		_evade(dir, true)
+
+
+## A roll toward `dir` (game space; zero: backwards); `queued` skips the cancel checks. False when
+## refused or put off.
+func _evade(dir: Vector2, queued: bool) -> bool:
+	var g := _native_game()
+	if g == null or walker == null or walker_player == null or walk_map == null or hero_dead or hero_hidden() \
+			or not recall.is_empty() or (script_view != null and script_view.call("scripted")) \
+			or (menus != null and bool(menus.call("is_open"))):
+		return false
+	var power := "Power" + char(92) + EVADE_POWER + ".pow"
+	if not bool(g.call("has", power)):
+		return false
+	var facing := Vector2(cos(walker.rotation.z), sin(walker.rotation.z))
+	if dir == Vector2.ZERO:
+		dir = -facing  # the left stick rests: backwards
+	if not queued:
+		for attribute: String in ["Skill_Override_Active", "Prevent_Evade_During"]:
+			if walker.has_meta(attribute) and bool(walker.get_meta(attribute)):
+				_status(_word("You cannot do that right now."))
+				return false
+		if _rolling():
+			return false
+		if String(walker_player.current_animation).begins_with("hero/") and channel.is_empty():
+			evade_queued = dir  # a cast plays to its end; the roll follows it
+			return false
+	var now := _now()
+	if float(skill_ready.get(power, 0.0)) > now:
+		_status(_word("You cannot do that right now."))
+		return false
+	var reach := SkillsLib.value(g, power, SkillsLib.TAG_ATTACK_RADIUS, 1, [])
+	if reach <= 0.0:
+		reach = EVADE_RANGE
+	var goal := walker.position + Vector3(dir.x, dir.y, 0.0) * reach
+	var holder := walker.get_parent() as Node3D
+	var seen: Vector3 = holder.to_global(goal) if holder != null else goal  # game space -> the view's
+	if camera == null or camera.is_position_behind(seen) \
+			or not get_viewport().get_visible_rect().has_point(camera.unproject_position(seen)):
+		_status(_word("You cannot do that right now."))  # no rolling off the screen
+		return false
+	# the way along the ground, stopped before the first closed cell or step
+	var to := walker.position
+	var steps := maxi(1, ceili(reach / 2.0))
+	for i in range(1, steps + 1):
+		var next := walker.position + Vector3(dir.x, dir.y, 0.0) * reach * float(i) / float(steps)
+		var z: float = walk_map.height_at(next)
+		if is_nan(z) or not walk_map.is_open(walk_map.cell_of(next)) or absf(z - to.z) > 4.0:
+			break
+		to = Vector3(next.x, next.y, z)
+	_end_channel()  # a channel ends
+	# the target lock kept through the roll (aim point: hero + direction x EVADE_AIM)
+	if attack_target != null and is_instance_valid(attack_target):
+		evade_kept = attack_target
+	attack_target = null
+	use_target = null
+	walk_path = PackedVector3Array()
+	var cooldown := _skill_cooldown_time(g, power, power_totals())
+	skill_cooldown[power] = cooldown
+	skill_ready[power] = now + cooldown
+	var back := rad_to_deg(absf(facing.angle_to(dir))) > global_value("evade_back_angle", EVADE_BACK_ANGLE)
+	var key: StringName = _hero_tagged(g, [TAG_EVADE_BACK]) if back else &""
+	if key == &"":
+		turn_targets.erase(walker)
+		walker.rotation.z = atan2(dir.y, dir.x)
+		key = _skill_animation(g, power, false)
+	var seconds := walker.position.distance_to(to) / EVADE_SPEED
+	if key != &"":
+		_play_blended(walker_player, key, ACT_BLEND)
+		var pace := _power_pace(g, power)
+		_pace_player(walker_player, pace)
+		seconds = walker_player.current_animation_length / pace
+	seconds = maxf(seconds, 0.1)
+	evade_until = now + seconds
+	if SkillsLib.value(g, power, TAG_CANNOT_DIE_DURING, 1, []) > 0.0:
+		hero_cannot_die_until = evade_until
+	_leap(to, seconds)
+	get_tree().create_timer(seconds).timeout.connect(_evade_done)
+	return true
+
+
+## The roll ended: the kept target is the attack's again.
+func _evade_done() -> void:
+	if evade_kept != null and is_instance_valid(evade_kept) and not evade_kept.get_meta("dead", false) \
+			and attack_target == null and not hero_dead:
+		attack_target = evade_kept
+	evade_kept = null
 
 
 var on_screen: Array = []        # world actors whose feet or head the camera sees (_actors_on_screen)

@@ -2189,6 +2189,79 @@ std::string D3Game::path_of(uint32_t group, const char *folder, const char *ext,
 	return std::string(folder) + "\\" + name + "." + ext;
 }
 
+// A shader map (group 36, .shm; record at file 0x10: its tag map pair at +0x10, records of 12 bytes: type,
+// tag, Shader handle) to the pass a particle system draws with (our clean-room description): the shader
+// picked by tag 197890, 198736, 198704, 198144, then 197888 (the Switch's order, no MSAA); a Shader (group
+// 37, .shd; record +0x0C its layers' mask, +0x14 its pass count, +0x18 the pair of its 0xE0-byte passes):
+// pass 0's layer (+0), colour and alpha writes (+0x4C, +0x50), blend on, op, source and target factors
+// (+0x54 .. +0x60). Distortion: the 197888 entry's shader has layer 3 in its mask. Empty when unreadable.
+Dictionary D3Game::shader_pass(int32_t shader_map) {
+	Dictionary out;
+	if (shader_map == -1 || shader_map == 0 || !folder_) {
+		return out;
+	}
+	std::vector<uint8_t> bytes;
+	if (!read_bytes(path_of(36, "ShaderMap", "shm", shader_map), bytes) || bytes.size() < 0x30) {
+		return out;
+	}
+	try {
+		const d3::bin::View m{ bytes.data(), bytes.size(), folder_->build() != "switch" };
+		const d3::bin::Pair tags = m.pair(0x10 + 0x10, "tag map pair");
+		const uint64_t at = tags.file_offset();
+		const uint32_t n = tags.size >= 4 ? m.u32(at, "tag count") : 0;
+		std::vector<std::pair<uint32_t, int32_t>> entries;
+		for (uint32_t i = 0; i < n && 4 + uint64_t(i + 1) * 12 <= tags.size; i++) {
+			entries.emplace_back(m.u32(at + 4 + i * 12 + 4, "tag"), m.i32(at + 4 + i * 12 + 8, "shader"));
+		}
+		auto of = [&](uint32_t tag) -> int32_t {
+			for (const auto &e : entries) {
+				if (e.first == tag) {
+					return e.second;
+				}
+			}
+			return -1;
+		};
+		int32_t picked = -1;
+		for (uint32_t tag : { 197890u, 198736u, 198704u, 198144u, 197888u }) {
+			if ((picked = of(tag)) != -1) {
+				break;
+			}
+		}
+		auto read_shader = [&](int32_t handle, std::vector<uint8_t> &into) -> bool {
+			return handle != -1 && read_bytes(path_of(37, "Shaders", "shd", handle), into) && into.size() >= 0x10 + 0x38;
+		};
+		std::vector<uint8_t> medium;
+		bool distortion = false;
+		if (read_shader(of(197888), medium)) {
+			const d3::bin::View v{ medium.data(), medium.size(), folder_->build() != "switch" };
+			distortion = (v.u32(0x10 + 0x0C, "layer mask") >> 3) & 1;
+		}
+		out["distortion"] = distortion;
+		std::vector<uint8_t> sh;
+		if (!read_shader(picked, sh)) {
+			return out;
+		}
+		const d3::bin::View v{ sh.data(), sh.size(), folder_->build() != "switch" };
+		out["mask"] = int64_t(v.u32(0x10 + 0x0C, "layer mask"));
+		const int32_t count = v.i32(0x10 + 0x14, "pass count");
+		out["passes"] = count;
+		const d3::bin::Pair passes = v.pair(0x10 + 0x18, "passes pair");
+		if (count >= 1 && passes.size >= 0xE0) {
+			const uint64_t p = passes.file_offset();
+			out["layer"] = v.i32(p, "layer");
+			out["write_rgb"] = v.i32(p + 0x4C, "colour write") != 0;
+			out["write_alpha"] = v.i32(p + 0x50, "alpha write") != 0;
+			out["blend_on"] = v.i32(p + 0x54, "blend on") != 0;
+			out["op"] = v.i32(p + 0x58, "blend op");
+			out["src"] = v.i32(p + 0x5C, "source factor");
+			out["dst"] = v.i32(p + 0x60, "target factor");
+		}
+	} catch (const std::exception &) {
+		return Dictionary();
+	}
+	return out;
+}
+
 namespace {
 const uint32_t GROUP_ACTOR = 1, GROUP_ANIM = 6, GROUP_ANIM_SET = 8, GROUP_APPEARANCE = 9;
 const uint32_t GROUP_PHYSICS = 28;
@@ -3133,6 +3206,7 @@ Dictionary D3Game::particle_info(const String &name) {
 	std::string shm;
 	out["shader_map"] = from_latin1(p.shader_map != -1 && p.shader_map != 0 && folder_->sno_name(36, uint32_t(p.shader_map), shm)
 			? shm : std::string());
+	out["shader_pass"] = shader_pass(p.shader_map);
 	out["sort_priority"] = p.sort_priority;
 	out["actor"] = from_latin1(p.actor == -1 || p.actor == 0 ? std::string() : path_of(1, "Actor", "acr", p.actor));
 	out["emitter_type"] = p.emitter_type;

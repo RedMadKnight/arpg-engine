@@ -20,7 +20,8 @@ const SHADER := preload("res://viewer/particle.gdshader")
 const MAX_PARTICLES := 200
 const MAX_FRAMES := 64                    # a flipbook's frames the shader holds (some fires have 36 or 64)
 const BLENDS := {"additive": "blend_add", "alpha": "blend_mix", "premultiplied": "blend_premul_alpha",
-		"subtractive": "blend_sub", "unknown": "blend_mix"}
+		"subtractive": "blend_sub", "multiply": "blend_mul", "unknown": "blend_mix"}
+const LAYER_INTERACTIVE_FOG := 16  # drawn only into the fog planes' ripple map (we have none): not drawn
 const FLAT_FACINGS := [1, 3, 7, 9, 10, 12]  # UP, POSTER_ON_ARROW, STATIC (the system's axes: d3sno PA10.7,
                                             # their order inferred), GROUND, GROUND_PROJECTION, FRISBEE
 const UPRIGHT_FACINGS := [2, 6, 11]       # SIDE_OF_ARROW, CYLINDER_BILLBOARD, SPIKY_BALL
@@ -48,6 +49,29 @@ var info: Dictionary
 var sim: Object                           # D3Particles: the simulation, native
 var multimesh: MultiMesh
 var frame_count := 1
+
+
+## A shader pass's blend (on, op, source and target factors: 1 zero, 2 one, 3 srccolor, 5 srcalpha, 6 1-srcalpha,
+## 7 dstcolor, 11 the constant (1, 1, 1, 0)) as our blends; `fallback` (from the map's name) for the rest.
+static func pass_blend(sp: Dictionary, fallback: String) -> String:
+	if not bool(sp.get("blend_on", true)):
+		return "alpha"
+	var op := int(sp.get("op", 1))
+	var src := int(sp.get("src", 5))
+	var dst := int(sp.get("dst", 6))
+	if op == 3:
+		return "subtractive"  # target - source
+	if op > 1:
+		return fallback
+	if dst == 2 and src in [2, 5]:
+		return "additive"
+	if dst == 6 and src == 5:
+		return "alpha"
+	if (dst == 6 and src == 2) or (src == 11 and dst == 5):
+		return "premultiplied"
+	if src == 7 or (src == 1 and dst == 3):
+		return "multiply"
+	return fallback
 
 
 ## The shader map's name split into d3sno particle.blend_tokens: blend, alpha and colour multipliers.
@@ -142,7 +166,15 @@ static func build(g: Object, name: String, texture_of: Callable, info: Variant =
 	if data.is_empty() or int(data["kind"]) == 1:
 		return null
 	var tokens := blend_tokens(String(data["shader_map"]))
-	if tokens["blend"] == "distortion":
+	var drawn: Dictionary = data.get("shader_pass", {})
+	if not drawn.is_empty():
+		# the shader's pass decides (the clean-room description's point 5): not drawn with other than one
+		# pass, as distortion (its medium entry's layer 3) or into the interactive fog; else its blend
+		if bool(drawn.get("distortion", false)) or int(drawn.get("passes", 1)) != 1 \
+				or int(drawn.get("layer", 0)) == LAYER_INTERACTIVE_FOG:
+			return null
+		tokens["blend"] = pass_blend(drawn, String(tokens["blend"]))
+	elif tokens["blend"] == "distortion":
 		return null
 	var diffuse := ""
 	var mask := ""

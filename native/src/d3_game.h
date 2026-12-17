@@ -282,6 +282,7 @@ private:
 	bool read_bytes(const std::string &name, std::vector<uint8_t> &out);
 	bool read_ani(const String &name, d3::AniFile &ani);
 	std::string path_of(uint32_t group, const char *folder, const char *ext, int32_t handle) const;
+	Dictionary shader_pass(int32_t shader_map);  // a particle shader map's drawn pass (clean-room description)
 	std::string group_path(int32_t group, int32_t handle) const;  // by d3sno's group table
 	const d3::Power *power_by_handle(int32_t handle);  // read once and kept, for class 22 reads
 	const d3::Power *power_named(const String &name);

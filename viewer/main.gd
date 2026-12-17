@@ -4790,15 +4790,17 @@ func control_foe(piece: Node3D, kind: String, seconds: float, amount := 0.0) -> 
 
 
 ## --- A skill's own buff on the hero (SkillsLib.generic_buff, stack_buff): a power that sets Generic
-## Buff Attributes gives the hero those attributes (the ones the engine uses: LootLib.stat_name) for its
-## Buff Duration from each use, kept per power and buff index. Ours: the generic buff is buff index 0;
-## the hero is the caster and the buff level is the skill level the formulas see (1); the stack rule is
-## Refresh (SKILL_BUFF_RULE: a power's own rule is set in its script, which is not run) up to its
-## Generic Buff Max Stack 0; stacked instances add their amounts (how the game combines them was not
-## traced); every one ends at death (the game's "remove on death"; a script's PersistAfterDeath is not
-## read). The foes' controls (_control) keep the longest end, as BUFF_STACK_LONGEST. ---
-var skill_buffs := {}  # "power|buff index" -> [{"source", "level", "until", "stats"}]
-const SKILL_BUFF_RULE := SkillsLib.BUFF_STACK_REFRESH
+## Buff Attributes gives the hero those attributes (the ones the engine uses: LootLib.stat_name), kept
+## per power and buff index 0, the hero the caster, the buff level the skill level the formulas see (1).
+## Braki2 114: a power whose SpellFunc tags name the generic attribute buff spell effect (0xE2100) gives
+## them as the game's effect does: stack rule Never, no end, kept through death; another power's use
+## (the engine's older path; ours: the game applies the tags only through that effect, shrines and
+## monster brains) gives them for its Buff Duration Min + Delta under the default rule, Never stack too.
+## The amounts count only while the hands pass the weapon checks (Generic Buff Weapon Class Requirement
+## for the main hand, ... Offhand for the off hand: the item labels, loot.gd has_label); else they are 0.
+## The foes' controls (_control) keep the longest end, as BUFF_STACK_LONGEST. ---
+var skill_buffs := {}  # "power|buff index" -> [{"source", "level", "until", "stats", "persist", "weapon", "offhand"}]
+const SKILL_BUFF_RULE := SkillsLib.BUFF_STACK_NEVER
 const SKILL_BUFF_SOURCE := 0  # the hero as the caster
 
 
@@ -4815,13 +4817,28 @@ func _skill_buff(g: Object, power: String) -> void:
 		return
 	var key := "%s|0" % power
 	var instances: Array = skill_buffs.get(key, [])
+	var spell := bool(buff.get("spell", false))
 	var seconds := float(buff["seconds"])
-	var made := {"source": SKILL_BUFF_SOURCE, "level": 1, "until": _now() + seconds, "stats": gives}
+	var made := {"source": SKILL_BUFF_SOURCE, "level": 1, "until": INF if spell else _now() + seconds, "stats": gives,
+			"persist": spell, "weapon": int(buff.get("weapon", -1)), "offhand": int(buff.get("offhand", -1))}
 	if not SkillsLib.stack_buff(instances, made, SKILL_BUFF_RULE, int(buff["max_stack"])):
 		return
 	skill_buffs[key] = instances
 	_hero_progress(g, false)
-	get_tree().create_timer(seconds + 0.05).timeout.connect(_skill_buffs_ended)
+	if not spell:
+		get_tree().create_timer(seconds + 0.05).timeout.connect(_skill_buffs_ended)
+
+
+## Whether a skill buff's weapon checks pass (braki2 114): each hand's item carries the label its
+## check names (none named: passes).
+func _buff_weapons_pass(b: Dictionary) -> bool:
+	if loot == null:
+		return true
+	var main_label := int(b.get("weapon", -1))
+	var off_label := int(b.get("offhand", -1))
+	if main_label >= 1 and not bool(loot.call("has_label", equipped.get(3, {}), main_label)):
+		return false
+	return off_label < 1 or bool(loot.call("has_label", equipped.get(4, {}), off_label))
 
 
 ## What the skills' buffs give now (stat -> amount); the ended ones are taken away first.
@@ -4835,6 +4852,8 @@ func skill_buff_stats() -> Dictionary:
 			continue
 		skill_buffs[key] = left
 		for b: Dictionary in left:
+			if not _buff_weapons_pass(b):
+				continue  # a hand fails its weapon check: the amounts are 0 (braki2 114)
 			var gives: Dictionary = b["stats"]
 			for k: String in gives:
 				out[k] = _add_stat(out, k, float(gives[k]))  # skills_damage kept as a share
@@ -18236,7 +18255,13 @@ func _hero_dies() -> void:
 	life = 0.0
 	hero_dead = true
 	glory_until = 0.0  # Nephalem Glory goes at death
-	skill_buffs.clear()  # the skills' buffs too (removed on death)
+	for buff_key: String in skill_buffs.keys():  # the skills' buffs too (removed on death), but the generic
+		# attribute buff spell effect's, kept through death (braki2 114)
+		var kept: Array = (skill_buffs[buff_key] as Array).filter(func(b: Dictionary) -> bool: return bool(b.get("persist", false)))
+		if kept.is_empty():
+			skill_buffs.erase(buff_key)
+		else:
+			skill_buffs[buff_key] = kept
 	_kill_hero_pets()  # its pets die with it (summoned again after the revive)
 	if power_scripts != null:
 		power_scripts.call("hero_died")  # the script buffs not kept after death

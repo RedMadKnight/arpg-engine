@@ -313,6 +313,25 @@ func cast(power: String, target: Node3D, point: Vector3) -> Dictionary:
 	return inst
 
 
+## A cast of `power` by a placed actor `owner` (a chest's trap, braki2 132) at `target` (or the ground
+## `point`): its instance after OnStart, {} when the power does not run here. An owner on a team hostile
+## to the heroes (_hostile_owner) has the hero for its enemy and the foes for its allies.
+func cast_by(power: String, owner: Node3D, target: Node3D, point: Vector3) -> Dictionary:
+	if not bool(_file(power)["ok"]) or owner == null:
+		return {}
+	var inst := _instance(power, _id(owner), _id(target) if target != null else NO_ACTOR, point)
+	_begin(inst)
+	return inst
+
+
+## Whether the instance's owner is a placed actor (not the hero) on a team hostile to the heroes'.
+func _hostile_owner(inst: Dictionary) -> bool:
+	if inst.is_empty() or float(inst.get("owner", HERO)) == HERO:
+		return false
+	var p := _piece(inst["owner"])
+	return p != null and bool(main.call("teams_hostile", int(main.call("_team_of", p)), int(TEAM_PLAYER)))
+
+
 ## A new instance's first handlers: OnCreate (its stored values, criteria, buffs), then OnStart.
 func _begin(inst: Dictionary) -> void:
 	_call(inst, "OnCreate", [])
@@ -486,14 +505,16 @@ static func _flat(a: Vector3, b: Vector3) -> float:
 ## (a Callable (piece, size) -> bool), as numbers.
 func _gather(inst: Dictionary, inside: Callable) -> Array:
 	var out: Array = []
+	var hostile := _hostile_owner(inst)  # (a trapped chest's power: the hero its enemy, the foes its allies)
+	var foes_wanted := bool(inst["allies"]) if hostile else bool(inst["enemies"])
 	for p: Node3D in main.world_actors.duplicate():
-		if not is_instance_valid(p):
+		if not is_instance_valid(p) or (hostile and _piece(inst["owner"]) == p):
 			continue
-		var take := (bool(inst["enemies"]) and _is_foe(p)) or (bool(inst["wreckables"]) and _is_thing(p))
+		var take := (foes_wanted and _is_foe(p)) or (bool(inst["wreckables"]) and _is_thing(p))
 		if take and bool(inside.call(p, float(main.call("_size", p)) if _is_foe(p) else 1.0)):
 			out.append(_id(p))
-	if bool(inst["allies"]) and main.walker != null and not bool(main.hero_dead) \
-			and bool(inside.call(main.walker, 1.0)):
+	if (bool(inst["enemies"]) if hostile else bool(inst["allies"])) and main.walker != null \
+			and not bool(main.hero_dead) and bool(inside.call(main.walker, 1.0)):
 		out.append(HERO)
 	return out
 
@@ -965,6 +986,12 @@ func _payload(x: Variant) -> Dictionary:
 ## each added damage) of its kind, then the payload's controls.
 func _deliver(p: Dictionary, id: Variant) -> void:
 	var piece := _piece(id)
+	if not p.is_empty() and piece != null and piece == main.walker and _hostile_owner(current):
+		# a hostile owner's payload on the hero (braki2 132): its owner's blow as a monster's lands
+		# (ours: main.gd _monster_lands, the payload's scalar not applied)
+		main.call("_monster_lands", _piece(current["owner"]), INF, String(current["power"]))
+		current["hits"] = int(current["hits"]) + 1
+		return
 	if p.is_empty() or piece == null or piece == main.walker:
 		return
 	var g := _g()

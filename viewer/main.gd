@@ -7036,6 +7036,16 @@ func _break_thing(g: Object, piece: Node3D) -> void:
 	if spec.size() > 8 and int(spec[4]) == GIZMO_BREAKABLE_CHEST:  # its monster, with its Spawned Monster Anim
 		_wreck_spawn(g, piece, float(spec[6]), int(spec[7]), int(spec[8]))
 	_open_treasure(piece)
+	if spec.size() > 8 and int(spec[4]) == GIZMO_BREAKABLE_CHEST and walker != null:
+		# its trap, after the monster and the treasure: at its Death 1's first contact when it has one
+		var info: Dictionary = g.call("actor_info", String(piece.get_meta("actor", "")))
+		var wait := _tag_contact(g, info, TAG_DEATH)
+		if wait <= 0.0:
+			_chest_trap(g, piece, walker)
+		else:
+			get_tree().create_timer(wait).timeout.connect(func() -> void:
+				if is_instance_valid(piece):
+					_chest_trap(g, piece, walker))
 	piece.set_meta("looted", true)
 	if sfx != null:
 		sfx.call("play_hit", SfxLib.hero_blow(player_choice), piece.global_position)
@@ -7052,6 +7062,52 @@ func _break_thing(g: Object, piece: Node3D) -> void:
 		if is_instance_valid(piece):
 			piece.visible = false
 			piece.process_mode = Node.PROCESS_MODE_DISABLED)
+
+
+## A chest's trap (braki2 132), checked when a Chest (1) is opened and a Breakable Chest (23) broken by
+## the hero `opener`: its Power On Operate (0x10360, the gizmo's power slot 0) is the trap; none, no
+## trap. Below its Chest Chance To Trigger Trap (0x1030F, default 0.15) a roll fires it: the chest
+## joins the monsters' friend team (14; it is already used or broken, so nothing targets it) and casts
+## the power at the opener (the opener's spot for a power that wants none). A power that runs from its
+## script (power_scripts.gd runs) is cast there with the chest as its owner, its contact 0 at once
+## (when enabled) and its end; another (ours) lands as a monster's shot from the chest (_monster_shot).
+func _chest_trap(g: Object, piece: Node3D, opener: Node3D) -> void:
+	if g == null or opener == null or not is_instance_valid(opener):
+		return
+	var info: Dictionary = g.call("actor_info", String(piece.get_meta("actor", "")))
+	var handle := int((info.get("sno_tags", {}) as Dictionary).get(TAG_POWER_ON_OPERATE, -1))
+	if handle <= 0:
+		return
+	var chance := float((info.get("tags", {}) as Dictionary).get(TAG_TRAP_CHANCE, TRAP_CHANCE_DEFAULT))
+	if randf() >= chance:
+		return
+	var name := String(g.call("sno_name", 29, handle))
+	if name.is_empty():
+		return
+	var power := "Powers\\%s.pow" % name
+	piece.set_meta("team_override", TEAM_MONSTER_FRIEND)
+	piece.set_meta("invulnerable", true)  # untargetable (ours: nothing hurts it, the hero's thorns included)
+	var run: Dictionary = power_scripts.call("cast_by", power, piece, opener, opener.position) \
+			if power_scripts != null and bool(power_scripts.call("runs", power)) else {}
+	if not run.is_empty():
+		if bool(power_scripts.call("contact_enabled", power, 0)):
+			power_scripts.call("contact", run, 0)
+		power_scripts.call("finish", run)
+		return
+	_monster_shot(piece, power, INF)
+
+
+## The first contact keyframe (seconds) of the actor's animation of `tag` (its default map), 0 when it
+## has none.
+func _tag_contact(g: Object, info: Dictionary, tag: int) -> float:
+	for a: Dictionary in info.get("animations", []):
+		if int(a["tag"]) != tag or String(a.get("map", "default")) != "default":
+			continue
+		var perms: Array = g.call("animation_info", String(a["name"]))
+		var hits: PackedFloat32Array = (perms[0] as Dictionary).get("contacts", PackedFloat32Array()) \
+				if not perms.is_empty() else PackedFloat32Array()
+		return hits[0] if not hits.is_empty() else 0.0
+	return 0.0
 
 
 ## A chest's monster (a breakable chest broken, a chest opened): below its Gizmo Chance To Spawn
@@ -15023,10 +15079,13 @@ func _open_treasure(piece: Node3D, wait := 0.0) -> void:
 ## (0x10362, default 1) is set, else at once. With Chest Removes Collision On Operation (0x103C7) its
 ## blocker goes. Not done: the trap (Chest Chance To Trigger Trap 0x1030F: which power the chest
 ## casts, its "first power slot", is not traced), the Nephalem Valor stack (0x103C9: no Valor here),
-## the drop toward the camera at its radius + 7. Where the monster stands: _wreck_spawn. False for
-## another gizmo.
+## the drop toward the camera at its radius + 7. Where the monster stands: _wreck_spawn. Its trap
+## (_chest_trap) is checked at the same contact moment, outside a tiered rift. False for another gizmo.
 const GIZMO_CHEST := 1
 const TAG_SPAWNED_MONSTER_ANIM := 0x10340
+const TAG_POWER_ON_OPERATE := 0x10360  # a gizmo's power slot 0: a chest's trap (Power SNO, group 29)
+const TAG_TRAP_CHANCE := 0x1030F       # Chest Chance To Trigger Trap (float, default 0.15)
+const TRAP_CHANCE_DEFAULT := 0.15
 const TAG_SYNC_SPAWN_TO_ANIM := 0x10362
 const TAG_CHEST_REMOVES_COLLISION := 0x103C7
 func _open_chest(piece: Node3D, opening: Dictionary) -> bool:
@@ -15041,11 +15100,14 @@ func _open_chest(piece: Node3D, opening: Dictionary) -> bool:
 		var hits: PackedFloat32Array = (perms[0] as Dictionary).get("contacts", PackedFloat32Array()) \
 				if not perms.is_empty() else PackedFloat32Array()
 		contact = hits[0] if not hits.is_empty() else 0.0
-	if int(rift.get("tier", 0)) > 0:  # a tiered run: no chest treasure
+	if int(rift.get("tier", 0)) > 0:  # a tiered run: no chest treasure (and no trap check)
 		piece.set_meta("looted", true)
 		_mark_used(piece, "opened")
 	else:
 		_open_treasure(piece, contact)
+		get_tree().create_timer(maxf(contact, 0.01)).timeout.connect(func() -> void:  # with the treasure
+			if is_instance_valid(piece):
+				_chest_trap(g, piece, walker))
 	var chance := float(tags.get(TAG_CHANCE_TO_SPAWN, 0.0))
 	var encounter := int((info.get("sno_tags", {}) as Dictionary).get(TAG_SPAWNED_ENCOUNTER,
 			tags.get(TAG_SPAWNED_ENCOUNTER, -1)))

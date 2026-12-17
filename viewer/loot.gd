@@ -88,6 +88,11 @@ var unlucky_secs := 0.0
 var unlucky_tick := 1.0
 var unlucky_min_hours := 1.0
 var unlucky_per_hour := 0.0
+## A roll with magic and gold find suppressed (a mystery item's, Kadala's; braki2 144, main.gd sets it
+## for the roll): a legendary entry takes its natural chance with none of the factors (legendary_scale
+## 1), no pity bonus and no pity reset (legendary_hit), and its legendary is a plain pick by the rows'
+## legendary weights, no class weights and no smart-loot targeting (legendary_drop).
+var suppress_find := false
 var _unlucky_window := -1
 ## Ancient legendaries (ancient_roll): only when the legendary item level is at least ANCIENT_LEVEL
 ## (the drop's level, not the hero's). The chance: a greater rift's tier's (rift_ancient_chance), else
@@ -560,7 +565,9 @@ func hero_index(key: String) -> int:
 func legendary_drop(m: Dictionary, level: int) -> Dictionary:
 	var own := looter_class()
 	var target := own
-	if int(m["kind"]) == KIND_LEGENDARY:
+	if suppress_find:
+		target = ""
+	elif int(m["kind"]) == KIND_LEGENDARY:
 		if targeted_legendary < 0:
 			targeted_legendary = targeted_base
 		if not own.is_empty() and randf() < targeted_legendary / 100.0:
@@ -575,7 +582,7 @@ func legendary_drop(m: Dictionary, level: int) -> Dictionary:
 	if row.is_empty():
 		var label := int(m.get("label", -1))
 		return _item_by_label(label, level) if label >= 0 else {}
-	var lock := target != own and not _follower_special(row)
+	var lock := target != own and not _follower_special(row) and not suppress_find
 	return rolled_legendary(row, level, false, lock, target)
 
 
@@ -673,6 +680,8 @@ func _class_filter() -> Callable:
 ## The legendary entries' factor: Magic Find (1 + 0.1 x Magic_Find_Total), the difficulty's multiplier
 ## (not in a greater rift), x2 in a rift, 1 + a greater rift tier's legendary bonus.
 func legendary_scale() -> float:
+	if suppress_find:
+		return 1.0
 	var greater := rift_legendary_bonus >= 0.0
 	var scale := 1.0 + float(MF_SHARE[QUALITY_LEGENDARY]) * magic_find
 	if not greater and not legendary_multipliers.is_empty():
@@ -702,6 +711,8 @@ func note_kill() -> void:
 func legendary_hit(natural: float) -> bool:
 	if natural <= 0.0:
 		return false
+	if suppress_find:
+		return randf() < natural
 	var hit := randf() < natural * legendary_scale() + pity_bonus()
 	if hit and natural < 0.999:
 		unlucky_secs = 0.0

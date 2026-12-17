@@ -13324,6 +13324,7 @@ func mystery_roll(ph: Dictionary) -> Dictionary:
 	var kept := [loot.get("magic_find"), loot.get("unlucky_per_hour"), loot.get("rift_ancient_chance")]
 	loot.set("magic_find", 0.0)
 	loot.set("unlucky_per_hour", 0.0)
+	loot.set("suppress_find", true)  # no legendary factors, pity kept, a plain pick (braki2 144)
 	loot.set("rift_ancient_chance", float(loot.get("crafter_ancient_chance")))
 	var at_level := maxi(hero_level, int(ph.get("required_level", 1)))
 	var rolled: Array = loot.call("roll", String(ph["random_item_treasure"]), at_level)
@@ -13336,6 +13337,7 @@ func mystery_roll(ph: Dictionary) -> Dictionary:
 		return it)
 	loot.set("magic_find", kept[0])
 	loot.set("unlucky_per_hour", kept[1])
+	loot.set("suppress_find", false)
 	loot.set("rift_ancient_chance", kept[2])
 	if out.is_empty():
 		return {}

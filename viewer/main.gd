@@ -3801,10 +3801,13 @@ func _attack_reach(piece: Node3D) -> float:
 
 
 ## How far a power reaches before the hero walks up (its use range): its Attack Radius (a combo's next
-## stage: its Combo Attack Radius N, else the Attack Radius), with Uses Weapon Range the basic attack's
-## (HIT_REACH: ours, the weapon powers' radii are not read), plus Power_Bonus_Attack_Radius (not kept
-## here: 0); INF (unlimited) when 0. The plain swing (`power` ""): HIT_REACH.
+## stage: its Combo Attack Radius N instead, even when that is 0; braki2 213), with Uses Weapon Range
+## the basic attack's (HIT_REACH: ours, the weapon powers' radii are not read), plus
+## Power_Bonus_Attack_Radius (not kept here: 0); INF (unlimited) when 0. The plain swing (`power` ""):
+## HIT_REACH. Ours: the formulas at level 1, as everywhere the hero's skills are evaluated here.
 const TAG_USES_WEAPON_RANGE := 0x5039F  # Uses Weapon Range (d3sno cov_tags)
+## The margin the start range keeps (range + both collision radii - it): the hero stops just inside.
+const USE_RANGE_MARGIN := 0.5
 
 
 func _use_range(power: String) -> float:
@@ -3816,11 +3819,11 @@ func _use_range(power: String) -> float:
 		radius = HIT_REACH
 	else:
 		var stage := _next_combo_stage(g, power)
-		if stage >= 0:
+		if stage >= 0:  # the stage's own radius replaces the Attack Radius, a 0 too (unlimited)
 			radius = SkillsLib.value(g, power, SkillsLib.TAG_COMBO_RADIUS + stage, 1, [])
-		if radius <= 0.0:
+		else:
 			radius = SkillsLib.value(g, power, SkillsLib.TAG_ATTACK_RADIUS, 1, [])
-	return radius if radius > 0.0 else INF
+	return radius if radius > 0.000001 else INF
 
 
 ## The stage a combo power's next use plays (as _cast picks it), -1 for a power that is no combo.
@@ -3833,8 +3836,9 @@ func _next_combo_stage(g: Object, power: String) -> int:
 
 ## Whether `piece` is close enough for the hero's `slot` (-1 the plain swing): the gap between the two
 ## (the centres' distance less the hero's and its collision radii, _actor_radius, not below 0) at most
-## the power's use range (_use_range). An unlimited one, or one aimed at the creature where it is (an
-## Attack Radius beyond AREA_BEYOND blows, _cast), needs no more. A blow struck about the hero (the
+## the power's use range (_use_range) less USE_RANGE_MARGIN (not below 0; ours: flat, the cylinders'
+## heights and the long-reach term left out). An unlimited one, or one aimed at the creature where it
+## is (an Attack Radius beyond AREA_BEYOND blows, _cast), needs no more. A blow struck about the hero (the
 ## swing, any other skill) must also have it within the blow's own reach as _cast and _swing strike it
 ## (HIT_REACH, a combo stage's Combo Attack Radius when larger, times its scale; ATTACK_NEAR of it:
 ## ours), as that blow's area (HIT_REACH, HIT_ARC) stays as it is.
@@ -3842,7 +3846,7 @@ func _in_use_range(piece: Node3D, slot: int) -> bool:
 	var power: String = skill_slots[slot] if slot >= 0 and slot < skill_slots.size() else ""
 	var range_of := _use_range(power)
 	var far := _flat_distance(walker.position, piece.position)
-	if maxf(0.0, far - _actor_radius(walker) - _actor_radius(piece)) > range_of:
+	if maxf(0.0, far - _actor_radius(walker) - _actor_radius(piece)) > maxf(range_of - USE_RANGE_MARGIN, 0.0):
 		return false
 	if is_inf(range_of):
 		return true

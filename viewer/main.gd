@@ -16199,7 +16199,6 @@ func _step_skills(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: 
 const THINK_TICKS := 30.0
 const THINK_TICKS_DELTA := 20.0
 const AWAY_DISTANCE := 25.0
-const CIRCLE_STEP := 0.8    # radians round the hero a circling step goes (ours)
 const POWER_HOLD := 4.0     # seconds (ours)
 const RANGED_REACH := 45.0  # game units: a shot's reach when none is given (_monster_shot; ours)
 const MOVE_ACTS := ["close", "away", "circle", "strafe", "backpedal", "nearby", "follow", "in_front"]
@@ -16293,7 +16292,13 @@ func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: f
 			else:
 				w["following"] = false
 				_stand(w, piece, player, to_hero)
-		"away", "backpedal", "circle", "strafe", "nearby", "in_front":
+		"circle", "strafe":  # each update a goal nearly sideways of the hero (_circle_goal, braki2 192)
+			w["path"] = PackedVector3Array([_circle_goal(w, piece, to_hero)])
+			_play_move(w, piece, player, _brain_move(w, act))
+			_advance(w, piece, player, _foe_speed(w, piece, player, _brain_move(w, act)) * delta)
+			if act == "strafe":
+				_turn_to(piece, atan2(to_hero.y, to_hero.x))  # it keeps facing the hero
+		"away", "backpedal", "nearby", "in_front":
 			if not w.get("moved", false):
 				w["moved"] = true
 				var spot := _brain_spot(w, act, to_hero, distance)
@@ -16305,8 +16310,16 @@ func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: f
 			if (w["path"] as PackedVector3Array).is_empty():
 				_stand(w, piece, player, to_hero)
 			else:
-				_advance(w, piece, player, _foe_speed(w, piece, player, _brain_move(w, act)) * delta)
-				if act in ["backpedal", "strafe"]:
+				var move := _brain_move(w, act)
+				var style := _movement_style(w, piece)
+				var gait := _style_move(w, piece, style, move)  # a run as its movement style has it
+				if gait == &"stop":
+					if player.current_animation != &"idle":
+						player.play(&"idle", BLEND_TIME)
+				else:
+					_play_move(w, piece, player, gait)
+					_advance(w, piece, player, _foe_speed(w, piece, player, gait) * (1.0 + float(style.get("speed_scalar", 0.0))) * delta)
+				if act == "backpedal":
 					_turn_to(piece, atan2(to_hero.y, to_hero.x))  # it keeps facing the hero
 		"summon":
 			_brain_summon(w, piece, player, to_hero)
@@ -16330,15 +16343,16 @@ func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: f
 
 
 ## The move of a brain's moving act (braki2 116): running away, near or in front a run (started with
-## no animation); circling the Circle Left / Right of its way, strafing the Strafe Left / Right (facing
-## the hero); backpedalling its Backpedal.
+## no animation); circling the Circle Left / Right of its way (counter-clockwise round the hero: the
+## hero on its left), strafing the Strafe Right / Left (facing the hero, counter-clockwise it steps
+## right); backpedalling its Backpedal.
 func _brain_move(w: Dictionary, act: String) -> StringName:
-	var left := float(w.get("circle_way", 1.0)) > 0.0
+	var ccw := float(w.get("circle_way", 1.0)) > 0.0
 	match act:
 		"circle":
-			return &"circle_left" if left else &"circle_right"
+			return &"circle_left" if ccw else &"circle_right"
 		"strafe":
-			return &"strafe_left" if left else &"strafe_right"
+			return &"strafe_right" if ccw else &"strafe_left"
 		"backpedal":
 			return &"backpedal"
 	return &"run"
@@ -16361,30 +16375,196 @@ func _go_near_hero(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta:
 	if Vector2(to_hero.x, to_hero.y).length() <= stop:
 		_stand(w, piece, player, to_hero)
 		return
+	_chase(w, piece, player, delta, move)
+
+
+## Goes after the hero (braki2 116, 192): its path to the hero, or to its flank spot (_flank_goal),
+## found again every half second; on `move` as its movement style turns it (_style_move): a stop stands
+## turned to the hero (its path kept), a walk, run or sprint goes at that rate times 1 + the style's
+## Speed Scalar.
+func _chase(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float, move: StringName) -> void:
+	var style := _movement_style(w, piece)
+	var gait := _style_move(w, piece, style, move)
 	w["repath"] = float(w.get("repath", 0.0)) - delta
 	if w["repath"] <= 0.0:
 		w["repath"] = 0.5
-		var path := walk_map.find_path(piece.position, walker.position) if walk_map != null else PackedVector3Array()
+		var path := walk_map.find_path(piece.position, _flank_goal(w, piece, style)) if walk_map != null else PackedVector3Array()
 		if path.size() > 0:
 			path.remove_at(0)
 		w["path"] = path
-		if path.is_empty():
-			return
-		_play_move(w, piece, player, move)
-	_advance(w, piece, player, _foe_speed(w, piece, player, move) * delta)
+	if (w["path"] as PackedVector3Array).is_empty():
+		return
+	if gait == &"stop":
+		if player.current_animation != &"idle":
+			player.play(&"idle", BLEND_TIME)
+		_face(w, piece, walker.position - piece.position)
+		return
+	_play_move(w, piece, player, gait)
+	_advance(w, piece, player, _foe_speed(w, piece, player, gait) * (1.0 + float(style.get("speed_scalar", 0.0))) * delta)
+
+
+## Monster movement styles (braki2 192): GameBalance MovementStyles rows (d3sno
+## cov_gam_row_fields_switch: table slot 0xA8, 152-byte rows; the row's gbid that of its name, the
+## Switch rows storing 0): WalkSwitch 0x18, StopSwitch 0x1C, Flank 0x28, Sprint 0x30, SprintRunRandom
+## 0x34 (flags); RunTimer 0x38, RunDeltaTimer 0x3C, Stop/WalkTimer 0x40, its Delta 0x44 (seconds),
+## SwitchChance 0x48; FlankAngle 0x64, FlankDeltaAngle 0x68 (degrees), FlankPeakDistance 0x6C,
+## FlankMaxDistance 0x70; SpeedScalar 0x88. A monster file holds one style row id per AI state (8,
+## record +0x3F4, file 0x404); its brain's state picks it (a brainless monster: the aggressive slot while
+## it hunts, else the idle one). Not read: ZigZag (0x2C, 0x74..0x84) and WalkBlock / StopBlock (0x20,
+## 0x24, 0x4C..0x60), whose behaviour is not described, Accel (0x8C), snoPowerToBreakObjects (0x90:
+## the engine's monsters do not attack barricades), an AI state's own override.
+const MOVEMENT_STYLES := "GameBalance\\MovementStyles.gam"
+const STYLE_SLOT := 0xA8
+const STYLE_ROW := 152
+const MON_STYLES_AT := 0x404
+var movement_styles := {}     # style gbid -> its fields (_load_movement_styles)
+var movement_styles_read := false
+var monster_style_ids := {}   # actor -> its monster file's 8 style row ids
+
+
+func _load_movement_styles() -> void:
+	var g := _native_game()
+	if movement_styles_read or g == null:
+		return
+	movement_styles_read = true
+	var b: PackedByteArray = g.call("file_bytes", MOVEMENT_STYLES) if bool(g.call("has", MOVEMENT_STYLES)) else PackedByteArray()
+	if b.size() < STYLE_SLOT + 8:
+		return
+	var at := b.decode_u32(STYLE_SLOT) + 0x10
+	var size := b.decode_u32(STYLE_SLOT + 4)
+	if at + size > b.size() or size < STYLE_ROW:
+		return
+	for k in range(0, size - STYLE_ROW + 1, STYLE_ROW):
+		var r := at + k
+		var o := b.decode_u32(r) + 0x10
+		var n := b.decode_u32(r + 4)
+		var row_name := b.slice(o, o + n).get_string_from_ascii() if n > 0 and o + n <= b.size() else ""
+		var gbid := b.decode_s32(r + 0x10)
+		if gbid == 0 and not row_name.is_empty():
+			gbid = int(ClassDB.class_call_static("D3Game", "gbid", row_name))
+		movement_styles[gbid] = {"name": row_name, "walk_switch": b.decode_s32(r + 0x18) != 0,
+				"stop_switch": b.decode_s32(r + 0x1C) != 0, "flank": b.decode_s32(r + 0x28) != 0,
+				"sprint": b.decode_s32(r + 0x30) != 0, "sprint_run_random": b.decode_s32(r + 0x34) != 0,
+				"run_timer": b.decode_float(r + 0x38), "run_delta": b.decode_float(r + 0x3C),
+				"stop_timer": b.decode_float(r + 0x40), "stop_delta": b.decode_float(r + 0x44),
+				"switch_chance": b.decode_float(r + 0x48), "flank_angle": b.decode_float(r + 0x64),
+				"flank_delta": b.decode_float(r + 0x68), "flank_peak": b.decode_float(r + 0x6C),
+				"flank_max": b.decode_float(r + 0x70), "speed_scalar": b.decode_float(r + 0x88)}
+
+
+## A monster's movement style in its current AI state, {} for none.
+func _movement_style(w: Dictionary, piece: Node3D) -> Dictionary:
+	_load_movement_styles()
+	if movement_styles.is_empty():
+		return {}
+	var actor := String(piece.get_meta("actor", ""))
+	if not monster_style_ids.has(actor):
+		var ids := PackedInt32Array()
+		var g := _native_game()
+		var info: Dictionary = g.call("actor_info", actor) if g != null and not actor.is_empty() and bool(g.call("has", actor)) else {}
+		var mon := String(info.get("monster", ""))
+		if not mon.is_empty() and bool(g.call("has", mon)):
+			var b: PackedByteArray = g.call("file_bytes", mon)
+			if b.size() >= MON_STYLES_AT + 32:
+				for k in 8:
+					ids.append(b.decode_s32(MON_STYLES_AT + 4 * k))
+		monster_style_ids[actor] = ids
+	var styles: PackedInt32Array = monster_style_ids[actor]
+	var slot := int(w.get("brain_slot", BrainsLib.AGGRESSIVE_SLOT if w.get("hunting", false) else BrainsLib.IDLE_SLOT))
+	if slot < 0 or slot >= styles.size():
+		return {}
+	return movement_styles.get(styles[slot], {})
+
+
+## How a monster under `style` goes on a run (`move` &"run"; any other move stays): its Sprint flag
+## always sprints; SprintRunRandom sprints or runs, chosen once per monster at random; a SwitchChance of
+## 0 always walks; else it runs RunTimer + random × RunDeltaTimer seconds, then, when the style walks
+## (WalkSwitch) or stops (StopSwitch) and a roll is at most SwitchChance, walks or stands (&"stop")
+## Stop/WalkTimer + random × its Delta seconds, then runs again (a failed roll: another run period).
+func _style_move(w: Dictionary, piece: Node3D, style: Dictionary, move: StringName) -> StringName:
+	if move != &"run" or style.is_empty():
+		return move
+	if bool(style["sprint"]):
+		return &"sprint"
+	if bool(style["sprint_run_random"]):
+		if not piece.has_meta("sprints"):
+			piece.set_meta("sprints", randf() < 0.5)
+		return &"sprint" if bool(piece.get_meta("sprints")) else &"run"
+	if float(style["switch_chance"]) <= 0.0:
+		return &"walk"
+	var now := _now()
+	if now >= float(w.get("style_until", -INF)):
+		var other: StringName = &"stop" if bool(style["stop_switch"]) else (&"walk" if bool(style["walk_switch"]) else &"run")
+		if StringName(w.get("style_phase", &"run")) == &"run" and w.has("style_until") and other != &"run" \
+				and randf() <= float(style["switch_chance"]):
+			w["style_phase"] = other
+			w["style_until"] = now + float(style["stop_timer"]) + randf() * float(style["stop_delta"])
+		else:
+			w["style_phase"] = &"run"
+			w["style_until"] = now + float(style["run_timer"]) + randf() * float(style["run_delta"])
+	return StringName(w["style_phase"])
+
+
+## Where a monster under `style` heads for the hero: with the Flank flag, within FlankMaxDistance, a
+## spot round the hero turned from the monster's side by its flank angle (FlankAngle ± random
+## FlankDeltaAngle, to the left or the right, chosen once per monster: ours), at most FlankPeakDistance
+## from the hero, the angle shrinking to 0 as it comes within FlankPeakDistance (so packs fan out and
+## arrive straight; the spot's reading is ours); else the hero itself.
+func _flank_goal(w: Dictionary, piece: Node3D, style: Dictionary) -> Vector3:
+	var to := walker.position
+	if style.is_empty() or not bool(style["flank"]):
+		return to
+	var off := Vector2(piece.position.x - to.x, piece.position.y - to.y)
+	var d := off.length()
+	if d < 0.01 or d > float(style["flank_max"]):
+		return to
+	if not w.has("flank_deg"):
+		w["flank_deg"] = (float(style["flank_angle"]) + randf_range(-1.0, 1.0) * float(style["flank_delta"])) \
+				* (1.0 if randf() < 0.5 else -1.0)
+	var peak := maxf(float(style["flank_peak"]), 0.01)
+	var turn := deg_to_rad(float(w["flank_deg"])) * clampf((d - peak) / peak, 0.0, 1.0)
+	var spot := off.normalized().rotated(turn) * minf(d, peak)
+	var goal := Vector3(to.x + spot.x, to.y + spot.y, to.z)
+	if walk_map != null and not walk_map.is_empty() and not walk_map.heights.has(walk_map.cell_of(goal)):
+		return to
+	return goal
+
+
+## A circling monster's goal each update (braki2 192): its position plus its vector to the hero turned
+## by 280 degrees (counter-clockwise round the hero) or 80 (clockwise): nearly sideways, a little
+## inward, so the circle slowly tightens; closer than CIRCLE_NEAR to the hero, CIRCLE_NEAR straight
+## ahead. Pulled back into its line of sight (walk_map.missile_reach); a goal off the walkable ground
+## is moved to the nearest walkable square.
+const CIRCLE_TURN := 80.0
+const CIRCLE_NEAR := 5.0
+func _circle_goal(w: Dictionary, piece: Node3D, to_hero: Vector3) -> Vector3:
+	var flat := Vector2(to_hero.x, to_hero.y)
+	var step := Vector2(piece.basis.x.x, piece.basis.x.y).normalized() * CIRCLE_NEAR
+	if flat.length() >= CIRCLE_NEAR:
+		step = flat.rotated(deg_to_rad(-CIRCLE_TURN if float(w.get("circle_way", 1.0)) > 0.0 else CIRCLE_TURN))
+	var goal := piece.position + Vector3(step.x, step.y, 0.0)
+	if walk_map == null or walk_map.is_empty():
+		return goal
+	var up := Vector3(0, 0, PROJECTILE_HEIGHT)
+	var clear := float(walk_map.missile_reach(piece.position + up, goal + up))
+	if clear < step.length():
+		goal = piece.position + Vector3(step.x, step.y, 0.0) * maxf(clear / step.length(), 0.0)
+	if not walk_map.heights.has(walk_map.cell_of(goal)):
+		var key: Vector2i = walk_map.nearest_walkable(goal, 2)
+		if walk_map.heights.has(key):
+			goal = walk_map.centre_of(key)
+	return goal
 
 
 ## Where a brain's move goes, by its act (`to_hero` from the monster to the hero): "away" and
-## "backpedal" AWAY_DISTANCE from the hero on the monster's side; "circle" and "strafe" a CIRCLE_STEP
-## round the hero the way taken; "nearby" a spot Run Nearby Distance (+ its Delta at random) from the
+## "backpedal" AWAY_DISTANCE from the hero on the monster's side ("circle" and "strafe": _circle_goal);
+## "nearby" a spot Run Nearby Distance (+ its Delta at random) from the
 ## hero, which way at random (ours); "in_front" Run In Front Distance before the hero's face.
 func _brain_spot(w: Dictionary, act: String, to_hero: Vector3, distance: float) -> Vector3:
 	var from := Vector2(-to_hero.x, -to_hero.y).normalized() if distance > 0.01 else Vector2.RIGHT
 	var spec := _power_spec(String(w.get("power", "")))
 	var off := from * AWAY_DISTANCE
 	match act:
-		"circle", "strafe":
-			off = from.rotated(CIRCLE_STEP * float(w.get("circle_way", 1.0))) * maxf(distance, MONSTER_REACH)
 		"nearby":
 			off = Vector2.RIGHT.rotated(randf() * TAU) * (float(spec["nearby"]) + randf() * float(spec["nearby_delta"]))
 		"in_front":
@@ -17243,18 +17423,7 @@ func _step_hunter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: 
 		_turn_to(piece, atan2(to_hero.y, to_hero.x))
 		return
 	w["closed_in"] = true
-	w["repath"] = float(w.get("repath", 0.0)) - delta
-	var path: PackedVector3Array = w["path"]
-	if w["repath"] <= 0.0:
-		w["repath"] = 0.5
-		path = walk_map.find_path(piece.position, walker.position)
-		if path.size() > 0:
-			path.remove_at(0)
-		w["path"] = path
-		if path.is_empty():
-			return
-		_play_move(w, piece, player, &"run")  # closing in for a power: a run (braki2 116)
-	_advance(w, piece, player, _foe_speed(w, piece, player, &"run") * delta)
+	_chase(w, piece, player, delta, &"run")  # closing in for a power: a run (braki2 116), styled (192)
 
 
 ## A treasure goblin (a brain that throws a portal out): it never fights; hit, it spills gold

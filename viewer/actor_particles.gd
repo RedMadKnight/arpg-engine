@@ -125,10 +125,7 @@ func _process(delta: float) -> void:
 			copy.position = at
 			if curves.has("particle_scale") and absf(first_size) > 1e-4:
 				copy.scale = (sizes[k] as Vector3) * float(ParticleSystem.sample(curves["particle_scale"], u, r, first_size)) / first_size
-		# the particle colour tints the glow (its rgb; its 4th byte is not opacity, as D3Particles reads it)
-		var c: Variant = ParticleSystem.sample(curves.get("particle_color"), u, r, Color.WHITE)
-		var tint := Vector3(c.r, c.g, c.b) if c is Color else Vector3.ONE
+		# (the particle colour is not the actor's: an actor is drawn white with the particle's alpha only)
 		for m: ShaderMaterial in materials[k]:
 			m.set_shader_parameter("fade", fade)
-			m.set_shader_parameter("tint", tint)
 			m.set_shader_parameter("age", age if life > 0.0 else -1.0)

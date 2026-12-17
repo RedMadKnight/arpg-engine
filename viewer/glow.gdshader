@@ -25,9 +25,6 @@ uniform float wipe_sign = 1.0;         // the wipe's way along its scroll (d3sno
 // falls to nothing where the surface turns away from the eye, a soft halo with no rim; 2 (invEdgeAlpha):
 // the other way, clear facing the eye, seen at its rim (ours: the falloff linear in the facing)
 uniform int edge_mode = 0;
-// the particle colour's tint (actor_particles.gd, as D3Particles colours a card: its rgb; its 4th byte is not
-// opacity); white when the glow is no particle's
-uniform vec3 tint = vec3(1.0);
 // an edge-alpha glow sphere is drawn by its facing half only (both halves added doubled it: a solid ball) and
 // fades where it goes into the walls and the floor over `soft_range` (ours: a sphere cut by them stood with a
 // hard rim)
@@ -57,6 +54,6 @@ void fragment() {
 			a *= clamp(behind / soft_range, 0.0, 1.0);
 		}
 	}
-	ALBEDO = t.rgb * tint;
+	ALBEDO = t.rgb;
 	ALPHA = a;
 }

@@ -16841,8 +16841,9 @@ func _advance(w: Dictionary, piece: Node3D, player: AnimationPlayer, left: float
 ##   while in its idle state (a brain's idle slot; for a monster with no brain, while it hunts not),
 ##   else within its combat radius (+0x28; 20 when 0, at least the idle radius), measured in 3D from
 ##   its scan centre: SCAN_AHEAD of its idle radius before it along the world's screen-down
-##   diagonal (+X +Y)/√2 (worlds flagged as rotated, +X: not read here); with its Require Line Of
-##   Sight For All Targets (+0x34) only a hero in sight (walk_map.missile_reach) is seen;
+##   diagonal (+X +Y)/√2 (worlds flagged as rotated, +X: not read here); a game that is not PvP tests
+##   line of sight from the monster itself whatever its Require Line Of Sight For All Targets (+0x34)
+##   says, so only a hero in sight (walk_map.missile_reach) is seen (braki2 117);
 ## - a hero seen goes on its list; it leaves when dead, a ghost, out of sight (that flag set), or at
 ##   the combat radius or beyond from the scan centre more than its target abandon time (+0x2C,
 ##   seconds) after last seen. One put on by a hit, a warning or a script (w "forced") stays until
@@ -16879,13 +16880,17 @@ func _hunts(w: Dictionary, piece: Node3D) -> bool:
 	var idle_state: bool = int(w.get("brain_slot", 0)) == BrainsLib.IDLE_SLOT if not slots.is_empty() else not was
 	var centre := piece.position + Vector3(SCAN_DIAGONAL.x, SCAN_DIAGONAL.y, 0.0) * SCAN_AHEAD * idle
 	var far := walker.position.distance_to(centre)
-	var sees := not bool(spec[8]) or _in_sight(piece)
+	var within := far < (idle if idle_state else combat)
+	var needs_sight := bool(spec[8])
+	# offline (no PvP) the scan adds the hero only in sight, whatever the flag (braki2 117); the flag
+	# only drops a hero already on the list when out of sight (tested only when it can matter)
+	var sees := _in_sight(piece) if within or (was and needs_sight) else false
 	var hunting := was
-	if sees and far < (idle if idle_state else combat):
+	if sees and within:
 		hunting = true
 		w["aware_seen"] = now
 	elif was:
-		if not sees:
+		if needs_sight and not sees:
 			hunting = false
 		elif not w.get("forced", false) and far >= combat and now - float(w.get("aware_seen", now)) > float(spec[7]):
 			hunting = false

@@ -1941,12 +1941,17 @@ func _play_effect_once(player: AnimationPlayer) -> float:
 
 func effect_at(file: String, at: Vector3, yaw := 0.0, scale := 1.0, quiet := false, once := false) -> Node3D:
 	var g := _native_game()
-	if g == null or walker == null or not is_instance_valid(walker) or not g.call("has", file):
+	# its parent: the hero's world; inside a system whose particles are actors (_particle_node, which takes
+	# the copies out at once) this node while the world is still being built, before the hero stands in it
+	# (the lanterns' and shrines' glows of a world fell to our stand-in dots)
+	var parent: Node = walker.get_parent() if walker != null and is_instance_valid(walker) \
+			else (self as Node if actor_particle_depth > 0 else null)
+	if g == null or parent == null or not g.call("has", file):
 		return null
 	var root := Node3D.new()
 	root.name = file.get_file().get_basename().validate_node_name()
 	root.transform = Transform3D(Basis(Vector3(0, 0, 1), yaw).scaled(Vector3.ONE * scale), at)
-	walker.get_parent().add_child(root)
+	parent.add_child(root)
 	if file.ends_with(".prt"):
 		var node := _particle_node(g, file, 1.0)
 		if node != null:

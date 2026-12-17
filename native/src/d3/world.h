@@ -36,6 +36,9 @@ struct SceneInfo {
 	uint32_t look_hash = 0;
 	bool has_xp_density = false;  // Switch only
 	float xp_density = 0;
+	// its navigation's spawnable node count per level area slot (tNavMeshData.arNumNodesForDistByLevelArea,
+	// SceneDefinition 0x70: d3sno cov_layouts NavMeshDef 0x30 at 0x40; braki2 130)
+	int32_t dist_nodes[4] = { 0, 0, 0, 0 };
 	int32_t appearance = -1;
 	int32_t collision_mesh = -1;
 	std::vector<std::string> warnings;

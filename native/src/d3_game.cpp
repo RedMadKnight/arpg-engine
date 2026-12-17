@@ -2844,6 +2844,8 @@ Dictionary D3Game::world_info(const String &name, const Array &placed) {
 			d["centre"] = Vector3(b.centre[0], b.centre[1], b.centre[2]);
 			d["half_extent"] = Vector3(b.half_extent[0], b.half_extent[1], b.half_extent[2]);
 			d["collision"] = from_latin1(path_of(d3::COLLISION_GROUP, "PhysMesh", "phm", info->second.collision_mesh));
+			d["dist_nodes"] = PackedInt32Array({ info->second.dist_nodes[0], info->second.dist_nodes[1],
+					info->second.dist_nodes[2], info->second.dist_nodes[3] });  // braki2 130
 		}
 		// its no-spawn circles (x, y, radius; scene space): those of its marker sets that are always
 		// active (label -1) or whose label its sub-scene fill switched on (braki2 129)

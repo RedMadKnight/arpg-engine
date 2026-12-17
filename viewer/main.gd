@@ -8417,7 +8417,7 @@ func _trash_gold(item: Dictionary) -> int:
 	if loot == null or LootLib.is_legendary(item) or not loot.call("wearable", item) \
 			or int(item.get("flags", 0)) & ITEM_CANNOT_BE_SOLD:
 		return 0
-	var params: Dictionary = GlobalsLib.by_difficulty(game_globals().get("difficulty_params", []), difficulty, {})
+	var params := _tuning_params()
 	var quality := clampi(int(item.get("quality", 0)), 0, 2)
 	var chance := float(params.get(["trash_white", "trash_magic", "trash_rare"][quality], 0.0))
 	if quality == 0 and chance <= 0.0:
@@ -10397,7 +10397,7 @@ func _life_top(piece: Node3D) -> float:
 	_foe(piece)  # the monster's numbers, read once
 	var scale := float(piece.get_meta("life_scale", 1.0))
 	if not piece.has_meta("life_scale") and _rank(piece) in [ElitesLib.UNIQUE, ElitesLib.BOSS]:
-		var params: Dictionary = GlobalsLib.by_difficulty(game_globals().get("difficulty_params", []), difficulty, {})
+		var params := _tuning_params(true)
 		scale = float(params.get("unique_boss_hp", 0.0)) if float(params.get("unique_boss_hp", 0.0)) > 0.0 else 1.0
 	var lv := monster_level() - 1
 	if not piece.has_meta("life_roll"):
@@ -10657,7 +10657,7 @@ func _watch_boss(delta: float) -> void:
 ## colour at its feet (ours, as the game's glow).
 func _make_elite(piece: Node3D, rank: String, rolled: Array, name := "") -> void:
 	var scale: Array = (ElitesLib.SCALES[rank] as Array).duplicate()
-	var params: Dictionary = GlobalsLib.by_difficulty(game_globals().get("difficulty_params", []), difficulty, {})
+	var params := _tuning_params(true)
 	var elite_hp := float(params.get("elite_hp", 0.0))  # the globals' elite life scalar of the difficulty
 	var g := _native_game()
 	var life: Array = (_monster_spawns(g, String(piece.get_meta("actor", ""))).get("rank_life", []) as Array) if g != null else []
@@ -16097,11 +16097,20 @@ const MONSTER_ATTACKS_PER_SECOND := 1.0  # a monster's Attacks_Per_Second (no ch
 const TAG_SERVER_TURNING_SPEED := 0x14020
 
 
+## The globals' difficulty tuning row of this game: row 3 for Master and every Torment, and with
+## `hp_scalars` (the elite and unique-and-boss life scalars) row 3 in a greater rift whatever the
+## difficulty (GlobalsLib.difficulty_params). The cool-downs and the trash conversion take the
+## difficulty's row even in a greater rift (ours: the game's case for them was not traced).
+func _tuning_params(hp_scalars := false) -> Dictionary:
+	return GlobalsLib.difficulty_params(game_globals().get("difficulty_params", []), difficulty,
+			hp_scalars and in_greater_rift())
+
+
 ## The difficulty's scale of a monster cool-down (`which`: initial_cooldown_scale,
 ## attack_cooldown_scale, closing_cooldown_scale; the server globals' difficulty params row), 1.0 when
 ## missing or not positive.
 func _cooldown_scale(which: String) -> float:
-	var params: Dictionary = GlobalsLib.by_difficulty(game_globals().get("difficulty_params", []), difficulty, {})
+	var params := _tuning_params()
 	var v := float(params.get(which, 1.0))
 	return v if v > 0.0 else 1.0
 

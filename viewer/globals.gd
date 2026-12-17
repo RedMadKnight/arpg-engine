@@ -116,3 +116,15 @@ static func by_difficulty(list: Array, difficulty: int, fallback: Variant) -> Va
 	if list.is_empty():
 		return fallback
 	return list[clampi(difficulty, 0, list.size() - 1)]
+
+
+## The difficulty tuning row (tDifficultyParams) a game uses: the handicap level's own row for Normal,
+## Hard and Expert (0..2); Master and every Torment (3 and up) row 3, the old Inferno slot (rows 4 and 5,
+## X1 and Dynamic, are never chosen); `tiered_rift` (a greater rift monster's elite and unique-and-boss
+## HP scalars) row 3 whatever the difficulty. {} when the row is missing.
+const DIFFICULTY_ROW_TOP := 3
+static func difficulty_params(params: Array, handicap: int, tiered_rift := false) -> Dictionary:
+	var row: int = DIFFICULTY_ROW_TOP if tiered_rift else clampi(handicap, 0, DIFFICULTY_ROW_TOP)
+	if row >= params.size() or not params[row] is Dictionary:
+		return {}
+	return params[row]

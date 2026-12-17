@@ -501,6 +501,13 @@ func _level_area_checks() -> void:
 			and is_equal_approx(float(GL.by_difficulty(gv["legendary_multipliers"], 4, 1.0)), 1.15)
 			and is_equal_approx(float(GL.by_difficulty(gv["legendary_multipliers"], 40, 1.0)), 0.0),
 			"globals: the definition's and the server data's fields, by difficulty (the last for a higher one)")
+	var rows: Array = [{"elite_hp": 1.0}, {"elite_hp": 1.1}, {"elite_hp": 1.2}, {"elite_hp": 3.0}, {"elite_hp": 4.0}, {"elite_hp": 5.0}]
+	check(is_equal_approx(float(GL.difficulty_params(rows, 2).get("elite_hp", 0.0)), 1.2)
+			and is_equal_approx(float(GL.difficulty_params(rows, 4).get("elite_hp", 0.0)), 3.0)
+			and is_equal_approx(float(GL.difficulty_params(rows, 19).get("elite_hp", 0.0)), 3.0)
+			and is_equal_approx(float(GL.difficulty_params(rows, 0, true).get("elite_hp", 0.0)), 3.0)
+			and GL.difficulty_params([], 4).is_empty(),
+			"globals: the tuning row is the handicap's up to Master, row 3 above it and in a greater rift")
 	check(GL.read(PackedByteArray([1, 2])).is_empty(), "globals: a short file is not read")
 	var QS := load("res://viewer/quests.gd")
 	var qs = QS.new()

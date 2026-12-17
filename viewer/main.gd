@@ -3232,6 +3232,7 @@ const PASSIVE_SLOT_LEVELS := [10, 20, 30, 70]
 var passive_slots := ["", "", "", ""]  # the chosen passives (Power paths), kept in the save ("passives")
 var hero_passive_kit: Array = []  # its class's passive skills (skills.gd passives)
 var passive_kit_of := ""          # the hero (player_choice) hero_passive_kit was read for
+var hero_synergies: Array = []    # its class's active skills with a Synergy Power (skills.gd synergies)
 
 
 func passive_kit() -> Array:
@@ -3240,6 +3241,7 @@ func passive_kit() -> Array:
 		passive_kit_of = player_choice
 		var kit := SkillsLib.kit_for(g, player_choice)
 		hero_passive_kit = SkillsLib.passives(g, kit, _skill_texts(g)) if not kit.is_empty() else []
+		hero_synergies = SkillsLib.synergies(g, kit) if not kit.is_empty() else []
 	return hero_passive_kit
 
 
@@ -3301,7 +3303,8 @@ func assign_passive(slot: int, power: String) -> bool:
 ## The powers applied as passives, in order (power_scripts.gd apply_passives: [power, is item power,
 ## value]): the chosen passives in the kit's order (182), then the item powers (185): each worn item's
 ## Item_Power_Passive, the complete set tiers' powers, the cube's, a power already listed (an item worn
-## and cubed) not again.
+## and cubed) not again; last the Synergy Power of each active skill of the kit on the bar (206, kit
+## order; [power, false, 0, the active skill, its rune]: the synergy power reads the skill's rune).
 func passive_list() -> Array:
 	var out: Array = []
 	for t: Dictionary in passive_kit():
@@ -3315,6 +3318,14 @@ func passive_list() -> Array:
 			continue
 		seen[handle] = true
 		out.append(["Power" + char(92) + name + ".pow", true, float(p[1])])
+	for e: Dictionary in hero_synergies:
+		var skill := String(e["power"])
+		var synergy := String(e["synergy"])
+		if not skill_slots.has(skill) or not skill_unlocked(skill):
+			continue  # the game's skill-level check: only a trained (slotted) skill's
+		if out.any(func(x: Array) -> bool: return String(x[0]) == synergy):
+			continue
+		out.append([synergy, false, 0.0, skill, int(skill_runes.get(skill, -1))])
 	return out
 
 
@@ -3348,6 +3359,7 @@ func set_skill_rune(power: String, rune: int) -> void:
 	if not current_hero.is_empty():
 		current_hero["skill_runes"] = skill_runes.duplicate()
 		_save_hero()
+	_apply_passives()  # a Synergy Power reads its skill's rune (braki2 206)
 var last_cast := -100.0       # when a skill was last used (s): Fury ebbs only after a while
 var life := 100.0             # the hero's life
 var life_max := 100.0         # its maximum: its hero class's at its level (loot.gd hero_stats)
@@ -14273,6 +14285,7 @@ func assign_skill(slot: int, power: String) -> void:
 		return
 	_put_skill(slot, power)
 	_show_slots(g)
+	_apply_passives()  # the bar's Synergy Powers (braki2 206)
 
 
 ## A skill goes in a slot; one already in another slot swaps places with what the slot held, so no

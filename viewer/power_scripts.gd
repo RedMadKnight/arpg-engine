@@ -294,7 +294,7 @@ func _load_library(vm: Lua) -> void:
 func _instance(power: String, owner: float, target: float, point: Vector3) -> Dictionary:
 	var f := _file(power)
 	var inst := {"id": next_instance, "power": power, "handle": int(f["handle"]), "owner": owner, "target": target,
-			"point": point, "from": _pos(owner), "passive": false, "item": false, "value": 0.0, "cursors": [], "areas": [], "payloads": [],
+			"point": point, "from": _pos(owner), "passive": false, "item": false, "value": 0.0, "runes_of": power, "cursors": [], "areas": [], "payloads": [],
 			"templates": {}, "made": 0, "stored": {}, "tracked": [], "enemies": true, "allies": false,
 			"wreckables": false, "hits": 0, "formulas": {}, "ended": false, "interrupted": false}
 	instances[next_instance] = inst
@@ -741,8 +741,9 @@ func world_changed() -> void:
 
 # --- passives (182, 185): started once as buffs without end ---
 
-## Applies the passives (braki2 182, 185): `list` the powers in order, each [power path, is item power,
-## its value (Item_Power_Passive)]. Done again only when the list changed (or `force`): every buff of
+## Applies the passives (braki2 182, 185, 206): `list` the powers in order, each [power path, is item
+## power, its value (Item_Power_Passive)], an active skill's Synergy Power with [.., the skill, its rune]
+## (its formulas read that skill's rune). Done again only when the list changed (or `force`): every buff of
 ## a running passive flagged "remove on passive application" goes (ITEM_REMOVED for an item power no
 ## longer in the list, else REPLACED), the powers no longer chosen lose the rest of their buffs
 ## (RESPECCED, ITEM_REMOVED for an item's), and each listed power that runs here starts again
@@ -790,6 +791,8 @@ func apply_passives(list: Array, force := false) -> Array:
 		inst["passive"] = true
 		inst["item"] = bool(e[1])
 		inst["value"] = float(e[2])
+		if e.size() > 3:
+			inst["runes_of"] = String(e[3])
 		passives[power] = inst
 		running_handles[int(inst["handle"])] = true
 		_begin(inst)
@@ -848,8 +851,9 @@ func _handle_of(name: String) -> float:
 	return float(int(g.call("sno_handle", group, name.get_file().get_basename()))) if group >= 0 else -1.0
 
 
-## Script Formula `slot` of the running power (skills.gd's context: the runes, the attacks a second;
-## an item power's value as its own Item_Power_Passive), kept per instance.
+## Script Formula `slot` of the running power (skills.gd's context: the runes (a synergy power's those of
+## its active skill), the attacks a second; an item power's value as its own Item_Power_Passive), kept
+## per instance.
 func _formula(slot: int) -> float:
 	if current.is_empty():
 		return 0.0
@@ -858,7 +862,7 @@ func _formula(slot: int) -> float:
 		return float(cache[slot])
 	var g := _g()
 	var power := String(current["power"])
-	var values: Dictionary = SkillsLib.context(power, 1)
+	var values: Dictionary = SkillsLib.context(String(current.get("runes_of", power)), 1)
 	values["0,%d,-2,0" % ATTR_ITEM_POWER_PASSIVE] = float(current["value"])
 	values["0,%d,%d,0" % [ATTR_ITEM_POWER_PASSIVE, int(current["handle"])]] = float(current["value"])
 	var r: Dictionary = g.call("power_evaluate", power, SkillsLib.formula_tag(slot), values, "maximum", 0) if g != null else {}

@@ -71,6 +71,27 @@ static func actives(g: Object, kit: String, texts: Dictionary) -> Array:
 	return out
 
 
+## The kit's active skills that carry a Synergy Power (General 0x50054, braki2 206), in kit order:
+## [{"power": the active skill, "synergy": the power it names (a path)}]. While the active skill is on the
+## bar its synergy power is applied with the passives (its passive part: an aura, a bonus, an on-hit).
+const TAG_SYNERGY_POWER := 0x50054
+
+
+static func synergies(g: Object, kit: String) -> Array:
+	var out := []
+	var info: Dictionary = g.call("skill_kit_info", kit)
+	var group := int(g.call("sno_group", "Power" + char(92) + "*.pow"))
+	for a: Dictionary in info.get("actives", []):
+		var power := String(a["power"])
+		if power.is_empty() or group < 0:
+			continue
+		var handle := int_tag(g, power, TAG_SYNERGY_POWER, -1)
+		var name := String(g.call("sno_name", group, handle)) if handle > 0 else ""
+		if not name.is_empty():
+			out.append({"power": power, "synergy": "Power" + char(92) + name + ".pow"})
+	return out
+
+
 ## The kit's passive skills (its trait list, braki2 182) in kit order: [{"power", "name", "unlock_level"}];
 ## the hidden ones (the entry's hidden flag) left out (ours: what grants them is not read).
 static func passives(g: Object, kit: String, texts: Dictionary) -> Array:

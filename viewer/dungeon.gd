@@ -112,15 +112,26 @@ var entrance := Vector2i.ZERO
 var area := 0
 var failed: Array = []        # names of commands that could not place their tiles
 var late_exits: Array = []    # entrance-and-exit commands whose exit is placed at the end
+## An open bounty's required scene (braki2 136): its Scene handle (-1 none), the type (exits) and tile
+## set of the tile that has it (the bounty tile; bounty_exits 0: none), whether a select was forced to
+## it and whether it is placed.
+var required_scene := -1
+var bounty_exits := 0
+var bounty_set := 0
+var bounty_selected := false
+var required_placed := false
 
 
-## The placed scenes ([{"handle", "position", "area"}]) for world_info, and a report.
-static func generate(generator: Dictionary, seed_value: int, tries := ATTEMPTS) -> Dictionary:
+## The placed scenes ([{"handle", "position", "area"}]) for world_info, and a report. `required`: the
+## Scene handle an open bounty needs in this world (-1 none; braki2 136): the select child of its
+## tile's type and set is forced first, and the first cell of that type and set that may take it does.
+static func generate(generator: Dictionary, seed_value: int, tries := ATTEMPTS, required := -1) -> Dictionary:
 	var best: Dictionary = {}
 	for attempt in tries:
 		var d := Dungeon.new()
 		d.gen = generator
 		d.rng.seed = seed_value + attempt * 7919
+		d._bounty_tile(required)
 		var placed := d._run()
 		var result := {"placed": placed, "failed": d.failed, "seed": d.rng.seed, "cells": d.cells.size(),
 				"attempt": attempt}
@@ -129,6 +140,19 @@ static func generate(generator: Dictionary, seed_value: int, tries := ATTEMPTS) 
 		if best.is_empty() or d.failed.size() < best["failed"].size():
 			best = result
 	return best
+
+
+## The bounty tile of `required` (a Scene handle): the type and set of the generator's tile with that
+## scene; a type of 0 (none defined) leaves the rule out.
+func _bounty_tile(required: int) -> void:
+	required_scene = required
+	if required <= 0:
+		return
+	for t: Dictionary in gen.get("tiles", []):
+		if int(t.get("handle", 0)) == required and int(t.get("custom", 0)) == 0:
+			bounty_exits = int(t.get("exits", 0))
+			bounty_set = int(t.get("tile_set", 0))
+			return
 
 
 ## The commands in their tree's order, depth first (a command, then its children in their order):
@@ -729,7 +753,9 @@ func _attach_custom(i: int, anchors: Array, tags: Dictionary) -> void:
 
 
 ## A select keeps Select Num + random(0..Select Delta) of its enabled children (at most all of them),
-## each picked by its Select Weight without repeats; they run in file order.
+## each picked by its Select Weight without repeats; they run in file order. While an open bounty's
+## tile is not yet selected, a child with Select Weight > 0 of its type and set (Tile Type 0xF8006, Tile
+## Set 0xF8005) is the first pick, in place of a weighted one (braki2 136).
 func _select(i: int, commands: Array, skipped: Dictionary) -> void:
 	var children: Array = []
 	for k in commands.size():
@@ -740,6 +766,16 @@ func _select(i: int, commands: Array, skipped: Dictionary) -> void:
 			children.size())
 	var left: Array = children.duplicate()
 	var keep := {}
+	if bounty_exits != 0 and not bounty_selected and want > 0:
+		for k: int in children:
+			var ct: Dictionary = commands[k].get("tags", {})
+			if int(ct.get(TAG_SELECT, 1)) > 0 and int(ct.get(TAG_TYPE, 0)) == bounty_exits \
+					and int(ct.get(TAG_SET, MAIN_SET)) == bounty_set:
+				keep[k] = true
+				left.erase(k)
+				want -= 1
+				bounty_selected = true
+				break
 	for _n in want:
 		var total := 0
 		for k: int in left:
@@ -871,7 +907,8 @@ func _pick(tiles: Array) -> Dictionary:
 	return tiles[0]
 
 
-## A cell's scene among `tiles`, as the game picks it (braki2 135): a tile used its Max Frequency
+## A cell's scene among `tiles`, as the game picks it (braki2 135; an open bounty's required scene
+## first while it is not placed, _bounty_tile): a tile used its Max Frequency
 ## times (0xF0101, -1 none) is out; weight = its weight, and only for a weight above 1 and a tile with
 ## a scene: + MUST_HAVE while it is used fewer times than its Min Frequency (0xF0100, -1 none), else 1
 ## when a neighbouring cell already has the same scene. A tile of weight 0 is never picked; {} when the
@@ -888,6 +925,10 @@ func _pick_scene(tiles: Array, at: Vector2i, uses: Dictionary) -> Dictionary:
 			continue
 		if not _transition_fits(tt, at):
 			continue
+		if h == required_scene and not required_placed and bounty_exits != 0 \
+				and int(t.get("exits", 0)) == bounty_exits and int(t.get("tile_set", 0)) == bounty_set:
+			required_placed = true  # an open bounty's scene, whatever the weights (braki2 136)
+			return t
 		var w := maxi(int(t.get("weight", 1)), 0)
 		if w > 1 and h > 0:
 			if int(uses.get(h, 0)) < int(tt.get(TAG_MIN_FREQUENCY, -1)):

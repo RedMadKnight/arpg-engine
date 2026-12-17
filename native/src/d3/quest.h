@@ -10,7 +10,8 @@
 // power granted +0x70; two waypoint level areas +0x74), the unassigned step's failure sets (pair +0x48),
 // the 18 additional level areas (+0x70) and the bounty block (+0xC0, d3sno layouts quest: act +0xC0,
 // kind +0xC4, reward tier +0xC8, level area +0xCC, world +0xD0, required actor +0xDC with its world +0xE0
-// and level area +0xE4). A bonus set (40 bytes): experience tier +0, gold tier +4, divisor +8,
+// and level area +0xE4, required scene +0xE8 with its world +0xEC: d3sno f58 tBountyData.snoRequiredScene,
+// snoRequiredSceneWorld; braki2 136). A bonus set (40 bytes): experience tier +0, gold tier +4, divisor +8,
 // repeatable +0xC, inverse +0x10, the objectives pair +0x20.
 // Objective set (24 bytes): the step uid entered when it completes (+0, -1 ends the quest), the
 // objectives (pair +0x10, 88 bytes: uid +0, kind +4, param 1 +8, param 2 +0xC, target 1 group and
@@ -73,6 +74,7 @@ struct Quest {
 	int32_t extra_areas[18] = {};
 	int32_t bounty_act = -1, bounty_kind = -1, bounty_reward_tier = 0, bounty_world = -1;
 	int32_t bounty_actor = -1, bounty_actor_world = -1, bounty_actor_area = -1;
+	int32_t bounty_required_scene = -1, bounty_required_scene_world = -1;
 	std::vector<QuestObjectiveSet> unassigned;
 	std::vector<std::vector<QuestFailure>> unassigned_failures;
 	std::vector<QuestStep> steps;

@@ -11738,7 +11738,7 @@ func _world_layout(g: Object, name: String) -> Dictionary:
 			loose_cache[scene] = Dungeon.loose_sides(g.call("scene_navigation", scene), int(t.get("exits", 0))) \
 					if not scene.is_empty() else 0
 		t["loose"] = loose_cache[scene]
-	var made: Dictionary = Dungeon.generate(gen, seed_value)
+	var made: Dictionary = Dungeon.generate(gen, seed_value, Dungeon.ATTEMPTS, _bounty_required_scene(name))
 	if not (made.get("failed", []) as Array).is_empty():
 		push_warning("%s: generated without %s" % [name, made["failed"]])
 	var laid: Dictionary = _while_loading(func() -> Dictionary: return g.call("world_info", name, made["placed"]), 0.0)
@@ -11766,6 +11766,31 @@ func _world_layout(g: Object, name: String) -> Dictionary:
 		if String(m.get("dest_world", "")) == next_world and next_entrance >= 0 and not m.has("entrance"):
 			m["entrance"] = next_entrance
 	return laid
+
+
+## The scene an open bounty needs in the generated world `world` (braki2 136): of the open quests (those
+## under way, then this game's bounties) the first that is not complete, is a bounty (type 5) and whose
+## bounty data names `world` its Required Scene World gives its Required Scene (quest +0xE8, a Scene
+## handle). -1 for none. Its Required Scene 2 and required labels are not used here (as the game's layout).
+func _bounty_required_scene(world: String) -> int:
+	if quests == null:
+		return -1
+	var open: Array = quests.state.keys()
+	for act: Variant in (current_hero.get("bounties", {}) as Dictionary):
+		for q: Variant in current_hero["bounties"][act]:
+			if not open.has(String(q)):
+				open.append(String(q))
+	var stem := world.get_file().get_basename().to_lower()
+	for q: Variant in open:
+		var path := String(q)
+		if quests.call("is_complete", path):
+			continue
+		var info: Dictionary = quests.call("info", path)
+		if int(info.get("type", -1)) != BOUNTY_TYPE or int(info.get("bounty_required_scene", -1)) <= 0:
+			continue
+		if String(info.get("bounty_required_scene_world", "")).get_file().get_basename().to_lower() == stem:
+			return int(info["bounty_required_scene"])
+	return -1
 
 
 ## Through a way: the loading screen, the hero saved, the next world built and the hero standing at

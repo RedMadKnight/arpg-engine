@@ -1563,6 +1563,8 @@ Dictionary D3Game::quest_info(const String &name) {
 	out["bounty_actor"] = from_latin1(group_path(1, q.bounty_actor));
 	out["bounty_actor_world"] = from_latin1(group_path(48, q.bounty_actor_world));
 	out["bounty_actor_area"] = from_latin1(group_path(22, q.bounty_actor_area));
+	out["bounty_required_scene"] = int64_t(q.bounty_required_scene);  // a Scene handle (-1 none; braki2 136)
+	out["bounty_required_scene_world"] = from_latin1(group_path(48, q.bounty_required_scene_world));
 	out["unassigned"] = sets(q.unassigned);
 	out["unassigned_failures"] = failures(q.unassigned_failures);
 	Array steps;

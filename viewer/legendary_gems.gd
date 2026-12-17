@@ -169,8 +169,9 @@ func _s(gems: Dictionary, n: String) -> float:
 	return float((gems[n] as Dictionary)["secondary"]) if gems.has(n) and (gems[n] as Dictionary)["secondary"] != null else 0.0
 
 
+## The game's elite test (main.gd _is_elite: champion, rare, minion, or the monster file's Is Elite).
 func _elite(piece: Node3D) -> bool:
-	return String(main.call("_rank", piece)) in ["champion", "rare", "minion", "unique", "boss"]
+	return bool(main.call("_is_elite", piece))
 
 
 ## The factor on a blow of the hero's against `piece` (before it lands).

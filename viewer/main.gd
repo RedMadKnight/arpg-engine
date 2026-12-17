@@ -6738,7 +6738,7 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 	if blow:
 		damage *= float(_gem("damage_factor", [piece], 1.0))
 		damage *= glory_factor()  # Nephalem Glory: x its damage bonus on the skill damage
-		if not _rank(piece).is_empty():  # Damage Versus Elites (sets)
+		if _is_elite(piece):  # Damage Versus Elites (sets)
 			damage *= 1.0 + float(gear.get("elite_damage", 0.0))
 		# the skills group, one sum: Damage_Percent_All_From_Skills (sets) and the skill's own bonus (a
 		# power's "+x% damage of <skill>"), added together, not multiplied
@@ -10734,6 +10734,22 @@ func _rank(piece: Node3D) -> String:
 	return ElitesLib.rank_of_flags(int(spec[4])) if spec.size() > 4 and bool(spec[0]) else ""
 
 
+## A foe's monster file flags (MonsterDefinition +0x0C: bit 0 Is Unique, bit 2 Is Elite, bit 5 Is Boss),
+## 0 for anything else.
+func _monster_flags(piece: Node3D) -> int:
+	_foe(piece)  # reads the monster's file once
+	var spec: Array = monster_specs.get(String(piece.get_meta("actor", "")), [])
+	return int(spec[4]) if spec.size() > 4 and bool(spec[0]) else 0
+
+
+## The game's one elite test (braki2 102), for every "versus elites" rule (Damage Versus Elites, the
+## reduction from elites): a champion, a rare or a rare's minion, or a monster whose file has Is Elite
+## (flags bit 2, the "tough" class). A unique or a boss is elite only with that flag too.
+func _is_elite(piece: Node3D) -> bool:
+	return _rank(piece) in [ElitesLib.CHAMPION, ElitesLib.RARE, ElitesLib.MINION] \
+			or (_monster_flags(piece) & ElitesLib.FLAG_ELITE) != 0
+
+
 ## A foe's life maximum: its monster's (by level and Health modifier 4, plus its roll over the level's
 ## life spread times its HP range modifier 7; a champion's, a rare's and a minion's by its monster
 ## file's life factor for the rank instead, and its spread over the level's life spread, where its
@@ -12949,7 +12965,7 @@ func _pet_blow(e: Dictionary, foe: Node3D) -> void:
 	var damage := _weapon_hit() * (1.0 + float(a.get("primary_value", 0.0)) / 100.0) * float(e["scalar"])
 	if randf() < minf(float(a.get("crit_chance", 0.0)), float(a.get("crit_cap", 1.0))):
 		damage *= float(a.get("crit_damage", 1.0))
-	if not _rank(foe).is_empty():
+	if _is_elite(foe):
 		damage *= 1.0 + float(a.get("elite_damage", 0.0))
 	damage *= 1.0 + float(a.get("skills_damage", 0.0))
 	damage *= 1.0 + float(a.get("damage_dealt_" + (kind if not kind.is_empty() else "physical"), 0.0))
@@ -17228,7 +17244,7 @@ func _monster_lands(target: Variant, reach: float, power := "", shot := false) -
 			kind = k
 	total *= _monster_damage_scalar() * float(piece.get_meta("damage_scale", 1.0)) * _taken()  # (an Avenger's)
 	total *= 1.0 - float(gear.get("ranged_reduction" if shot else "melee_reduction", 0.0))
-	if not _rank(piece).is_empty():
+	if _is_elite(piece):
 		total *= 1.0 - float(gear.get("elite_reduction", 0.0))
 	total *= (1.0 - _armour_reduction(level)) * (1.0 - float(gear.get("absorb_all", 0.0))) \
 			* (1.0 - float(hero_stats.get("class_reduction", 0.0)))

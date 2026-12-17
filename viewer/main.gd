@@ -3504,7 +3504,14 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		return
 	var bar := [key_of("skill1"), key_of("skill2"), key_of("skill3"), key_of("skill4")].find(key)
 	if bar >= 0:
-		_cast(bar + 1, get_viewport().get_mouse_position())
+		# aimed at a creature outside the power's use range: the hero walks up first, as for any button
+		var pointer := get_viewport().get_mouse_position()
+		var aimed: Node3D = _pick_actor(pointer) if model != null else null
+		if aimed != null and _foe(aimed) and walker != null and walk_map != null and walker_player != null \
+				and not skill_slots[bar + 1].is_empty() and not _in_use_range(aimed, bar + 1):
+			_go_attack(aimed, bar + 1)
+		else:
+			_cast(bar + 1, pointer)
 		get_viewport().set_input_as_handled()
 	elif key == key_of("potion"):
 		_drink_potion()
@@ -3670,9 +3677,10 @@ func _face_toward(p: Vector3) -> void:
 		_turn_to(walker, atan2(d.y, d.x))
 
 
-## A click on a creature (left: the swing, right: the right button's skill, `slot` 0; -1 the swing):
-## the hero walks until it is in reach (HIT_REACH, times the creature's scale), then turns to it and
-## attacks. A creature wandering off is followed: its place is looked up again on the way.
+## A click on a creature (left: the swing, right: the right button's skill, `slot` 0; -1 the swing;
+## a skill key aimed at it, its slot): the hero walks until it is in the power's use range
+## (_in_use_range), then turns to it and attacks. A creature wandering off is followed: its place is
+## looked up again on the way.
 var attack_target: Node3D = null
 var attack_slot := -1
 const ATTACK_NEAR := 0.75  # of the reach: the hero stops this close (our own choice)
@@ -3680,6 +3688,78 @@ const ATTACK_NEAR := 0.75  # of the reach: the hero stops this close (our own ch
 
 func _attack_reach(piece: Node3D) -> float:
 	return HIT_REACH * maxf(1.0, piece.basis.x.length())
+
+
+## How far a power reaches before the hero walks up (its use range): its Attack Radius (a combo's next
+## stage: its Combo Attack Radius N, else the Attack Radius), with Uses Weapon Range the basic attack's
+## (HIT_REACH: ours, the weapon powers' radii are not read), plus Power_Bonus_Attack_Radius (not kept
+## here: 0); INF (unlimited) when 0. The plain swing (`power` ""): HIT_REACH.
+const TAG_USES_WEAPON_RANGE := 0x5039F  # Uses Weapon Range (d3sno cov_tags)
+
+
+func _use_range(power: String) -> float:
+	var g := _native_game()
+	if power.is_empty() or g == null:
+		return HIT_REACH
+	var radius := 0.0
+	if SkillsLib.value(g, power, TAG_USES_WEAPON_RANGE, 1, []) > 0.0:
+		radius = HIT_REACH
+	else:
+		var stage := _next_combo_stage(g, power)
+		if stage >= 0:
+			radius = SkillsLib.value(g, power, SkillsLib.TAG_COMBO_RADIUS + stage, 1, [])
+		if radius <= 0.0:
+			radius = SkillsLib.value(g, power, SkillsLib.TAG_ATTACK_RADIUS, 1, [])
+	return radius if radius > 0.0 else INF
+
+
+## The stage a combo power's next use plays (as _cast picks it), -1 for a power that is no combo.
+func _next_combo_stage(g: Object, power: String) -> int:
+	if SkillsLib.combo_stages(g, power) <= 0:
+		return -1
+	var last: Array = combo_stage.get(power, [0, -INF])
+	return int(last[0]) if _now() - float(last[1]) < COMBO_KEEP else 0
+
+
+## Whether `piece` is close enough for the hero's `slot` (-1 the plain swing): the gap between the two
+## (the centres' distance less the hero's and its collision radii, _actor_radius, not below 0) at most
+## the power's use range (_use_range). An unlimited one, or one aimed at the creature where it is (an
+## Attack Radius beyond AREA_BEYOND blows, _cast), needs no more. A blow struck about the hero (the
+## swing, any other skill) must also have it within the blow's own reach as _cast and _swing strike it
+## (HIT_REACH, a combo stage's Combo Attack Radius when larger, times its scale; ATTACK_NEAR of it:
+## ours), as that blow's area (HIT_REACH, HIT_ARC) stays as it is.
+func _in_use_range(piece: Node3D, slot: int) -> bool:
+	var power: String = skill_slots[slot] if slot >= 0 and slot < skill_slots.size() else ""
+	var range_of := _use_range(power)
+	var far := _flat_distance(walker.position, piece.position)
+	if maxf(0.0, far - _actor_radius(walker) - _actor_radius(piece)) > range_of:
+		return false
+	if is_inf(range_of):
+		return true
+	var reach := HIT_REACH
+	var g := _native_game()
+	if g != null and not power.is_empty():
+		if SkillsLib.value(g, power, SkillsLib.TAG_ATTACK_RADIUS, 1, []) > HIT_REACH * AREA_BEYOND:
+			return true  # aimed at the creature where it is
+		var stage := _next_combo_stage(g, power)
+		if stage >= 0:
+			reach = maxf(HIT_REACH, SkillsLib.value(g, power, SkillsLib.TAG_COMBO_RADIUS + stage, 1, []))
+	return far <= reach * maxf(1.0, piece.basis.x.length()) * ATTACK_NEAR
+
+
+## An actor's collision radius: its actor's bound cylinder (actor_info cylinder_radius, read once per
+## actor) times its scale; 0 without an actor.
+var actor_radius_cache := {}
+func _actor_radius(piece: Node3D) -> float:
+	var actor := String(piece.get_meta("actor", ""))
+	if actor.is_empty():
+		return 0.0
+	if not actor_radius_cache.has(actor):
+		var g := _native_game()
+		if g == null:
+			return 0.0
+		actor_radius_cache[actor] = maxf(float((g.call("actor_info", actor) as Dictionary).get("cylinder_radius", 0.0)), 0.0)
+	return float(actor_radius_cache[actor]) * piece.basis.x.length()
 
 
 ## The left button's blow on a monster: the first slotted skill that costs nothing and gains the
@@ -3705,7 +3785,7 @@ func _go_attack(piece: Node3D, slot: int) -> void:
 	use_target = null
 	attack_target = piece
 	attack_slot = slot
-	if _flat_distance(walker.position, piece.position) <= _attack_reach(piece) * ATTACK_NEAR:
+	if _in_use_range(piece, slot):
 		_attack_now()
 		return
 	_path_to_attack()
@@ -3729,7 +3809,7 @@ func _step_attack() -> void:
 	if not is_instance_valid(piece) or walker == null or piece.get_meta("dead", false):
 		attack_target = null
 		return
-	if _flat_distance(walker.position, piece.position) <= _attack_reach(piece) * ATTACK_NEAR:
+	if _in_use_range(piece, attack_slot):
 		walk_path = PackedVector3Array()
 		_attack_now()
 	elif walk_path.is_empty():

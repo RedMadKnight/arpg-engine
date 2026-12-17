@@ -55,6 +55,7 @@ const TAG_ATTACK_RADIUS := 0x50850     # Attack Radius (formula)
 const TAG_USES_WARMUP := 0x5039e       # Uses Attack Warmup Time (default 1)
 const TAG_IS_OFFENSIVE := 0x500a0      # IsOffensive (default 0)
 const TAG_CLOSING_COOLDOWN := 0x503b8  # Causes Closing Cooldown (default 0)
+const TAG_USES_WEAPON_RANGE := 0x5039f  # Uses Weapon Range (default 0)
 const TAG_FORMULA := 4                 # a tag record's type when it holds a formula
 const TAG_BRAIN_ACTION := 0x50400      # Brain Action Type (default -1: an ordinary power)
 const TAG_ACTION_MIN := 0x51440        # AI Action Duration Min (seconds, default 1)
@@ -110,6 +111,7 @@ static func power_spec(game: Object, power: String, level := 1) -> Dictionary:
 			"warmup": power_tag(game, power, TAG_USES_WARMUP, 1.0) != 0.0,
 			"offensive": power_tag(game, power, TAG_IS_OFFENSIVE, 0.0) != 0.0,
 			"closing": power_tag(game, power, TAG_CLOSING_COOLDOWN, 0.0) != 0.0,
+			"weapon_range": power_tag(game, power, TAG_USES_WEAPON_RANGE, 0.0) != 0.0,
 			"action": int(power_tag(game, power, TAG_BRAIN_ACTION, -1.0)),
 			"duration": power_tag(game, power, TAG_ACTION_MIN, 1.0, level),
 			"duration_delta": power_tag(game, power, TAG_ACTION_DELTA, 0.0, level),

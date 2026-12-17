@@ -16180,7 +16180,7 @@ const THINK_TICKS_DELTA := 20.0
 const AWAY_DISTANCE := 25.0
 const CIRCLE_STEP := 0.8    # radians round the hero a circling step goes (ours)
 const POWER_HOLD := 4.0     # seconds (ours)
-const RANGED_REACH := 45.0  # game units a shooting foe shoots from when its power has no Attack Radius (ours)
+const RANGED_REACH := 45.0  # game units: a shot's reach when none is given (_monster_shot; ours)
 const MOVE_ACTS := ["close", "away", "circle", "strafe", "backpedal", "nearby", "follow", "in_front"]
 func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float) -> bool:
 	if not w.has("brain_slots"):
@@ -17083,15 +17083,37 @@ func _power_spec(power: String) -> Dictionary:
 	return BrainsLib.power_spec(g, power, monster_level())
 
 
-## How near a monster comes to use a power: its Attack Radius (0x50850) + its own radius + the hero's
-## − 0.5, never below 0 (the two cylinders' distance; the hero's radius BODY_RADIUS, ours). A power
-## with no Attack Radius: MONSTER_REACH times its size, RANGED_REACH for a shot (ours).
-func _monster_reach(piece: Node3D, power: String, shot: bool) -> float:
-	var radius := float(_power_spec(power)["radius"])
+## How near a monster comes to use a power (braki2 120): R its Attack Radius (0x50850); with Uses
+## Weapon Range (0x5039F) the Attack Radius of its basic attack (_basic_attack); R at most 1e-6 is no
+## limit (INF: used from where it stands; out of sight it still walks at the hero, _step_hunter); else
+## R + its own radius + the hero's − 0.5, never below 0 (the two cylinders' distance; the hero's
+## radius BODY_RADIUS, ours). Not read: Power_Bonus_Attack_Radius, a taunt's 3.2. The plain attack
+## (`power` "", no power file; a basic attack it has none of): MONSTER_REACH times its size (ours).
+## (`_shot`: no longer read; a shot with no radius is unlimited too.)
+func _monster_reach(piece: Node3D, power: String, _shot: bool) -> float:
 	var s := piece.basis.x.length()
-	if radius <= 0.0:
-		return RANGED_REACH if shot else MONSTER_REACH * maxf(1.0, s)
+	if power.is_empty():
+		return MONSTER_REACH * maxf(1.0, s)
+	var spec := _power_spec(power)
+	var radius := float(spec["radius"])
+	if bool(spec.get("weapon_range", false)):
+		var basic := _basic_attack(piece)
+		if basic.is_empty() or basic == power:
+			return MONSTER_REACH * maxf(1.0, s)
+		radius = float(_power_spec(basic)["radius"])
+	if radius <= 0.000001:
+		return INF
 	return maxf(radius + _monster_times(piece)[7] * s + BODY_RADIUS - 0.5, 0.0)
+
+
+## A monster's basic attack (the power its Uses Weapon Range powers take their radius from): ours, the
+## first blow or shot of its monster file's skill list (the flag marking it there is not traced); ""
+## when it has none.
+func _basic_attack(piece: Node3D) -> String:
+	for k: Dictionary in _monster_skills(piece):
+		if String(k["kind"]) in ["attack", "ranged"]:
+			return String(k["power"])
+	return ""
 
 
 ## After a monster used its power its brain chooses again at once; a boss (.mon flag 5) may keep
@@ -17113,7 +17135,8 @@ func _step_hunter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: 
 	var reach := _monster_reach(piece, power, shot)
 	var times := _monster_times(piece)
 	var now := _now()
-	if Vector2(to_hero.x, to_hero.y).length() <= reach:
+	# an unlimited power is used from where it stands, but a hero out of sight is still walked at
+	if Vector2(to_hero.x, to_hero.y).length() <= reach and (not is_inf(reach) or _in_sight(piece)):
 		if not (w["path"] as PackedVector3Array).is_empty():
 			w["path"] = PackedVector3Array()
 			player.play(&"idle", BLEND_TIME)

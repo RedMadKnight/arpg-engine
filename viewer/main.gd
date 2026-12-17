@@ -7430,6 +7430,9 @@ func _die(g: Object, piece: Node3D) -> void:
 		_body_falls(piece)
 	if affix_powers != null:
 		affix_powers.call("died", piece)  # Molten's blast, Avenger
+	if power_scripts != null and piece.has_meta("death_powers"):  # its affixes' On Death Powers, where it fell
+		for power: String in piece.get_meta("death_powers"):
+			power_scripts.call("cast_by", power, piece, null, piece.position)
 	_ally_died(piece)  # its allies' condition 7, and their flee rolls
 	_change_look(piece, MESSAGE_DEAD)  # message 17, dead: its look, its sounds (22 is "re-create dead")
 	_actor_sounds(piece, MESSAGE_DEAD)
@@ -10989,9 +10992,12 @@ func _watch_boss(delta: float) -> void:
 ## monster level (ElitesLib attributes_of, meta "affix_attributes"; a rare minion's from their minion
 ## lists): Movement_Scalar its speed (1 + it, at least 0.1; ours: the monster's own taken as 1),
 ## Attacks_Per_Second_Bonus its attack speed (_monster_attack_speed), Minion_Count_Bonus_Percent a
-## rare's minion count (_populate), the rest kept. No rank damage multiplier (the game has none). Ours:
-## Fast's speed and Juggernaut's life (their on-spawn powers are not run); a light of its rank's colour
-## at its feet (as the game's glow). The affixes' on-spawn powers are not started.
+## rare's minion count (_populate), the rest kept. No rank damage multiplier (the game has none). Each
+## row's on-spawn power for the rank (elites.gd spawn_power) is started on it when its script runs
+## (power_scripts.gd cast_by, braki2 189; by our scan of their chunks Fast, Juggernaut and Vampiric run, the
+## others want Hydra calls not written yet, PowerBuffAddAIStateMerge the most); its on-death powers are
+## kept (meta "death_powers", run in _die). Ours: Fast's speed and Juggernaut's life when their powers
+## do not run; a light of its rank's colour at its feet (as the game's glow).
 func _make_elite(piece: Node3D, rank: String, rolled: Array, name := "") -> void:
 	var scale: Array = (ElitesLib.SCALES[rank] as Array).duplicate()
 	var params := _tuning_params(true)
@@ -11017,7 +11023,22 @@ func _make_elite(piece: Node3D, rank: String, rolled: Array, name := "") -> void
 	var attrs := ElitesLib.attributes_of(g, rows, monster_level(), rank == ElitesLib.MINION)
 	piece.set_meta("affix_attributes", attrs)
 	piece.set_meta("speed", maxf(0.1, 1.0 + float(attrs.get("Movement_Scalar", 0.0))))
+	# each row's on-spawn power for its rank, started on it where it stands when its script runs here
+	# (braki2 189); those affixes are then theirs alone (meta "scripted_affixes": affixes.gd leaves them)
+	var scripted: Array = []
+	var deaths: Array = []
+	for a: Dictionary in rows:
+		var power := ElitesLib.spawn_power(a, rank)
+		if power_scripts != null and not power.is_empty() and bool(power_scripts.call("runs", power)):
+			power_scripts.call("cast_by", power, piece, null, piece.position)
+			scripted.append(String(a["key"]))
+		if not String(a.get("death_power", "")).is_empty():
+			deaths.append(String(a["death_power"]))
+	piece.set_meta("scripted_affixes", scripted)
+	piece.set_meta("death_powers", deaths)
 	for a: Dictionary in rolled:
+		if String(a["key"]) in scripted:
+			continue
 		if String(a["key"]) == ElitesLib.FAST:
 			piece.set_meta("speed", float(piece.get_meta("speed", 1.0)) * ElitesLib.FAST_SPEED)
 		if String(a["key"]) == ElitesLib.JUGGERNAUT:
@@ -16860,6 +16881,8 @@ func _advance(w: Dictionary, piece: Node3D, player: AnimationPlayer, left: float
 		w["path"] = PackedVector3Array()
 		return
 	left *= float(piece.get_meta("speed", 1.0)) * float(_gem("foe_slow", [piece], 1.0))  # an elite's Fast; a gem's aura
+	if power_scripts != null and piece.has_meta("scripted_affixes"):  # an affix power's buff (braki2 189)
+		left *= maxf(0.1, 1.0 + float((power_scripts.call("foe_stats", piece) as Dictionary).get("move_speed", 0.0)))
 	if float(piece.get_meta("chill_until", 0.0)) > _now():  # chilled by a cold blow
 		left *= 1.0 - float(piece.get_meta("chill", 0.0))
 	var path: PackedVector3Array = w["path"]
@@ -17071,7 +17094,10 @@ const TAG_SERVER_TURNING_SPEED := 0x14020
 ## (MONSTER_ATTACKS_PER_SECOND) plus its affixes' Attacks_Per_Second_Bonus, at least 0.01.
 func _monster_attack_speed(piece: Node3D) -> float:
 	var attrs: Dictionary = piece.get_meta("affix_attributes", {})
-	return maxf(0.01, MONSTER_ATTACKS_PER_SECOND + float(attrs.get("Attacks_Per_Second_Bonus", 0.0)))
+	var scripted := 0.0  # an affix power's buff: Attacks_Per_Second_Percent_Uncapped (braki2 189)
+	if power_scripts != null and piece.has_meta("scripted_affixes"):
+		scripted = float((power_scripts.call("foe_stats", piece) as Dictionary).get("attack_speed", 0.0))
+	return maxf(0.01, (MONSTER_ATTACKS_PER_SECOND + float(attrs.get("Attacks_Per_Second_Bonus", 0.0))) * (1.0 + scripted))
 
 
 ## The globals' difficulty tuning row of this game: row 3 for Master and every Torment; for what a

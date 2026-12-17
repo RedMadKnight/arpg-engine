@@ -16,6 +16,13 @@
 ## number on first sight, proxies (PowerCreateProxyActorOnCursor) are points of our own. Distances are
 ## on the ground (x, y), as main.gd measures them.
 ##
+## A power's owner is the hero (cast, the passives) or a monster (cast_by: an elite affix's on-spawn or
+## on-death power, braki2 189). A monster's power takes the hero as its enemy and the other monsters as
+## its allies (_gather); its payloads hurt the hero with the owner's blow (main.gd monster_blow) times
+## their scalar (main.gd hurt_hero); its buffs' attributes count on the monster holding them (stats_of:
+## main.gd _advance, _monster_attack_speed); its buffs' OnHitEffect comes when the monster's blow lands
+## on the hero (hero_hit). Ours: its formulas are evaluated as the hero's (skills.gd context).
+##
 ## Our readings (ours), where the data and the description stop:
 ##   - the arguments of the calls are read from how the scripts use them (a survey of the hero powers'
 ##     chunks): PowerCreateBuff(n, flag, seconds) or (flag, seconds), 0 seconds a buff without end;
@@ -313,6 +320,22 @@ func cast(power: String, target: Node3D, point: Vector3) -> Dictionary:
 	return inst
 
 
+## A monster's use of `power` (braki2 189: an elite affix's on-spawn power, where it stands; its on-death
+## power where it fell): the instance after OnStart, {} when the power does not run here (the caller
+## keeps the engine's own way). `target` may be null, `point` the ground it aims at.
+func cast_by(power: String, owner: Node3D, target: Node3D, point: Vector3) -> Dictionary:
+	if owner == null or not is_instance_valid(owner) or not bool(_file(power)["ok"]):
+		return {}
+	var inst := _instance(power, _id(owner), _id(target) if target != null else NO_ACTOR, point)
+	_begin(inst)
+	return inst
+
+
+## Whether an instance is the hero's (its owner the hero): else a monster's.
+static func _hero_side(inst: Dictionary) -> bool:
+	return float(inst.get("owner", HERO)) == HERO
+
+
 ## A new instance's first handlers: OnCreate (its stored values, criteria, buffs), then OnStart.
 func _begin(inst: Dictionary) -> void:
 	_call(inst, "OnCreate", [])
@@ -482,18 +505,23 @@ static func _flat(a: Vector3, b: Vector3) -> float:
 	return Vector2(a.x - b.x, a.y - b.y).length()
 
 
-## The actors the instance may target (foes, things that break, the hero as its ally) passing `inside`
-## (a Callable (piece, size) -> bool), as numbers.
+## The actors the instance may target passing `inside` (a Callable (piece, size) -> bool), as numbers:
+## the hero's power the foes as enemies, things that break, the hero as its ally; a monster's power the
+## hero as its enemy, the other monsters (not itself) as its allies.
 func _gather(inst: Dictionary, inside: Callable) -> Array:
 	var out: Array = []
+	var hero_side := _hero_side(inst)
+	var owner := _piece(inst.get("owner", HERO))
 	for p: Node3D in main.world_actors.duplicate():
 		if not is_instance_valid(p):
 			continue
-		var take := (bool(inst["enemies"]) and _is_foe(p)) or (bool(inst["wreckables"]) and _is_thing(p))
-		if take and bool(inside.call(p, float(main.call("_size", p)) if _is_foe(p) else 1.0)):
+		var foe := _is_foe(p)
+		var take := (hero_side and bool(inst["enemies"]) and foe) or (hero_side and bool(inst["wreckables"]) and _is_thing(p)) \
+				or (not hero_side and bool(inst["allies"]) and foe and p != owner)
+		if take and bool(inside.call(p, float(main.call("_size", p)) if foe else 1.0)):
 			out.append(_id(p))
-	if bool(inst["allies"]) and main.walker != null and not bool(main.hero_dead) \
-			and bool(inside.call(main.walker, 1.0)):
+	var hero_wanted := bool(inst["allies"]) if hero_side else bool(inst["enemies"])
+	if hero_wanted and main.walker != null and not bool(main.hero_dead) and bool(inside.call(main.walker, 1.0)):
 		out.append(HERO)
 	return out
 
@@ -628,10 +656,24 @@ func _listening(holder: float, name: String) -> Array:
 
 ## The stats the script buffs on the hero give (stat -> amount), for main.gd gear_stats.
 func hero_stats() -> Dictionary:
+	return stats_of(HERO)
+
+
+## The stats the script buffs on a monster give (stats_of), {} for one that holds none (braki2 189:
+## an affix power's buff on its elite; main.gd _advance, _monster_attack_speed).
+func foe_stats(piece: Node3D) -> Dictionary:
+	if piece == null or not is_instance_valid(piece) or live.is_empty() or not actor_ids.has(piece.get_instance_id()):
+		return {}
+	return stats_of(float(actor_ids[piece.get_instance_id()]))
+
+
+## The stats the script buffs on `holder` give (stat -> amount): each attribute by its engine name
+## (set_bonuses.gd stat_name, EXTRA_STATS).
+func stats_of(holder: float) -> Dictionary:
 	var out := {}
 	for key: String in live:
 		for r: Dictionary in live[key]:
-			if float(r["holder"]) != HERO:
+			if float(r["holder"]) != holder:
 				continue
 			for a: Array in r["attrs"]:
 				var id := int(a[0])
@@ -689,11 +731,22 @@ func killed(piece: Node3D) -> void:
 		_buff_event(r, "OnKillEffect", [HERO, victim])
 
 
-## The hero lost `amount` life to `by` (a foe's piece or null): OnGetHitEffect of the hero's buffs.
+## The hero lost `amount` life to `by` (a foe's piece or null): OnGetHitEffect of the hero's buffs, and
+## OnHitEffect of the attacker's own buffs (an affix power's: Vampiric, braki2 189).
 func hero_hit(amount: float, by: Variant) -> void:
 	var attacker := _id(by) if by is Node3D else NO_ACTOR
 	for r: Dictionary in _listening(HERO, "OnGetHitEffect"):
 		_buff_event(r, "OnGetHitEffect", [HERO, attacker, amount, PDM_MELEE])
+	if attacker == NO_ACTOR or not applied.is_empty():
+		return
+	var list := _listening(attacker, "OnHitEffect")
+	if list.is_empty():
+		return
+	var outer := applied
+	applied = {"amount": amount, "factor": 1.0, "target": HERO, "kind": "", "crit": false, "power": ""}
+	for r: Dictionary in list:
+		_buff_event(r, "OnHitEffect", [attacker, HERO, amount, PDM_MELEE, attacker])
+	applied = outer
 
 
 ## The hero starts an attack with `power` at `target`: OnAttackEffect of the hero's buffs.
@@ -962,10 +1015,18 @@ func _payload(x: Variant) -> Dictionary:
 
 
 ## A payload reaches actor `id`: a thing breaks; a foe takes the weapon's blow times the scalar (and
-## each added damage) of its kind, then the payload's controls.
+## each added damage) of its kind, then the payload's controls. A monster's payload reaches only the
+## hero: the owner's blow (main.gd monster_blow, its whole; monster_hit when the owner is gone) times
+## the scalar (and each added damage), through main.gd hurt_hero (its controls not read: ours).
 func _deliver(p: Dictionary, id: Variant) -> void:
 	var piece := _piece(id)
-	if p.is_empty() or piece == null or piece == main.walker:
+	if p.is_empty() or piece == null:
+		return
+	if not _hero_side(current):
+		if piece == main.walker:
+			_deliver_to_hero(p)
+		return
+	if piece == main.walker:
 		return
 	var g := _g()
 	if _is_thing(piece):
@@ -987,6 +1048,23 @@ func _deliver(p: Dictionary, id: Variant) -> void:
 	for c: Array in p["cc"]:
 		if randf() < float(c[3]):
 			main.call("control_foe", piece, String(c[0]), float(c[1]), float(c[2]))
+
+
+func _deliver_to_hero(p: Dictionary) -> void:
+	var owner := _piece(current.get("owner", NO_ACTOR))
+	var base := 0.0
+	if owner != null and owner != main.walker:
+		var blow: Dictionary = main.call("monster_blow", owner, true)
+		for k: String in blow:
+			base += float(blow[k])
+	if base <= 0.0:
+		base = float(main.call("monster_hit", true))
+	if float(p["scalar"]) > 0.0:
+		main.call("hurt_hero", base * float(p["scalar"]), String(p["kind"]) if not String(p["kind"]).is_empty() else "physical")
+	for e: Array in p["extra"]:
+		if float(e[1]) > 0.0:
+			main.call("hurt_hero", base * float(e[1]), String(e[0]) if not String(e[0]).is_empty() else "physical")
+	current["hits"] = int(current["hits"]) + 1
 
 
 func _kind(type: Variant) -> String:
@@ -1193,8 +1271,12 @@ func _hydra_actors() -> void:
 		return [])
 	_h("ActorGetAttribute", func(a: Array) -> Array: return [_attribute(_arg(a, 0), int(_num(a, 1, -1.0)), _arg(a, 2))])
 	_h("PowerActorHeal", func(a: Array) -> Array:
+		var who := _piece(_arg(a, 0))
 		if _num(a, 0, NO_ACTOR) == HERO:
 			main.call("heal_hero", _num(a, 1))
+		elif who != null and not who.get_meta("dead", false):  # a monster (an affix power's: Vampiric)
+			var top := float(main.call("_life_top", who))
+			who.set_meta("life", minf(top, float(who.get_meta("life", top)) + maxf(_num(a, 1), 0.0)))
 		return [])
 	_h("PowerActorAddResource", func(a: Array) -> Array:
 		if _num(a, 0, NO_ACTOR) == HERO:

@@ -9,8 +9,9 @@
 ##   a damage type, -1 none), AffixType (0x2C: 9 the random elite affixes), AvailableForUniques (0x30),
 ##   Shown (0x34), Defensive (0x38), CrowdControl (0x3C), the attribute formulas (10 x 24 bytes from
 ##   0x40: the attribute 0x0, its parameter 0x4, the formula pair at +0x10) and a rare minion's own
-##   ones (10 x 24 bytes from 0x130, the same), the powers a rare minion, a champion and a rare get
-##   (On_Spawn_Power 0x224, 0x228, 0x22C, power SNOs) and the allowed-by-level bytes (99 at 0x230).
+##   ones (10 x 24 bytes from 0x130, the same), the power run where it dies (On_Death_Power 0x220), the
+##   powers a rare minion, a champion and a rare get (On_Spawn_Power 0x224, 0x228, 0x22C, power SNOs;
+##   spawn_power) and the allowed-by-level bytes (99 at 0x230).
 ##   Their names: MonsterAffixNames.stl under the row name.
 ## - MonsterNames.gam (type 19, slot 0xF8, 160-byte rows): the row name (pair at 0x0: ColdAuraPrefix001),
 ##   AffixType (0x18: 0 prefix, 1 suffix) and AffixEffect (0x1C, text: the affix the name goes with, or
@@ -22,8 +23,9 @@
 ## level's four affix weights (MonsterLevels 0xDC..0xE8), the eligible rows by their frequencies. Each
 ## affix's attribute formulas and its rank's base row are applied as the game's (attributes_of,
 ## base_row; main.gd _make_elite); there is no rank damage multiplier. Ours: the life multiplier when
-## the monster file gives none, the colours, Fast and Juggernaut (their rows have no formulas: their
-## on-spawn powers, not run here). What the affixes do is ours too (affixes.gd), after their names.
+## the monster file gives none, the colours. An affix's on-spawn power whose script runs here
+## (power_scripts.gd) is started on the monster (main.gd _make_elite, braki2 189); for the others what
+## the affix does is ours (affixes.gd, after their names; Fast's speed and Juggernaut's life in main.gd).
 extends RefCounted
 
 const AFFIX_FILE := "GameBalance\\MonsterAffixes.gam"
@@ -73,9 +75,9 @@ const AFFIX_COUNT := {CHAMPION: 1, RARE: 2}  # ours, for the early levels
 ## MonsterLevels columns (the offset / 4) of the monster 1..4 affix weights (0xDC..0xE8)
 const AFFIX_WEIGHT_COLUMN := 0xDC / 4
 const FAST := "Fast"
-const FAST_SPEED := 1.35  # ours (its row has no formulas; its on-spawn power is not run)
+const FAST_SPEED := 1.35  # ours, when its on-spawn power does not run (its row has no formulas)
 const JUGGERNAUT := "Juggernaut"
-const JUGGERNAUT_LIFE := 1.5  # ours (as Fast)
+const JUGGERNAUT_LIFE := 1.5  # ours, when its on-spawn power does not run (as Fast)
 ## The rank base rows (the game's global GBIDs 83 champion, 84 rare minion, 85 rare, 86 unique and
 ## boss): added to every monster of the rank after its own affixes. Their global GBID list is not in
 ## the data we read; the rows are the non-random ones (AffixType not 9) of these names (ours, from the
@@ -127,7 +129,10 @@ func _init(g: Object, locale: String) -> void:
 				"champion": b.decode_s32(at + 0x228) > 0, "rare": b.decode_s32(at + 0x22C) > 0,
 				"for_minions": minion_list.any(func(e: Dictionary) -> bool: return not (e["code"] as PackedByteArray).is_empty()) \
 						or b.decode_s32(at + 0x224) > 0,
-				"attributes": _attribute_entries(b, at + ATTRIBUTES_AT), "minion_attributes": minion_list}
+				"attributes": _attribute_entries(b, at + ATTRIBUTES_AT), "minion_attributes": minion_list,
+				"death_power": _power_path(g, b.decode_s32(at + 0x220)),
+				"spawn_powers": {MINION: _power_path(g, b.decode_s32(at + 0x224)),
+					CHAMPION: _power_path(g, b.decode_s32(at + 0x228)), RARE: _power_path(g, b.decode_s32(at + 0x22C))}}
 		affixes.append(a)
 		by_gbid[int(a["gbid"])] = a
 	var words := _list(g, "MonsterNames", locale)
@@ -210,6 +215,22 @@ static func _list(g: Object, name: String, locale: String) -> Dictionary:
 		if g.call("has", path):
 			return g.call("string_list", path)
 	return {}
+
+
+## A power SNO's file path ("" for none).
+static func _power_path(g: Object, handle: int) -> String:
+	if handle <= 0:
+		return ""
+	var n := String(g.call("sno_name", 29, handle))
+	return "" if n.is_empty() else "Power" + char(92) + n + ".pow"
+
+
+## The power an affix row starts on a monster of `rank` when it is made (braki2 189): On Spawn Power
+## for a rare minion (+0x224), a champion (+0x228), else (a rare, a unique, a boss, a normal monster)
+## +0x22C; "" for none.
+static func spawn_power(row: Dictionary, rank: String) -> String:
+	var powers: Dictionary = row.get("spawn_powers", {})
+	return String(powers.get(rank if rank in [MINION, CHAMPION] else RARE, ""))
 
 
 static func _hash(s: String) -> int:

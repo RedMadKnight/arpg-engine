@@ -1,7 +1,8 @@
 ## What an elite's affixes do. The affixes, their names and which rank may have them come from the
-## game's data (elites.gd); what each one does here is our own, after the affixes' names: the game's
-## affix powers (On_Spawn_Power_Champion/Rare, power SNOs) are not run. The reaches, times, damages and
-## looks (plain discs, rods and orbs in the affix's colour) are ours too.
+## game's data (elites.gd). An affix whose on-spawn power runs as a script (power_scripts.gd, braki2
+## 189) acts through it alone and is left out here (keys_of); for the others what each one does here is
+## our own, after the affixes' names. The reaches, times, damages and looks (plain discs, rods and orbs
+## in the affix's colour) are ours too.
 ##
 ## The looks are the game's own effects for the affixes (actors and particle files named after them,
 ## FX below: which goes with which is our reading of their names), each put down where the power
@@ -140,8 +141,13 @@ func _now() -> float:
 	return Time.get_ticks_msec() / 1000.0
 
 
+## A piece's affixes this file acts for: those whose on-spawn power does not run as a script (meta
+## "scripted_affixes", main.gd _make_elite, braki2 189: those act through their power alone).
 static func keys_of(piece: Node3D) -> Array:
-	return piece.get_meta("affix_keys", []) if is_instance_valid(piece) else []
+	if not is_instance_valid(piece):
+		return []
+	var scripted: Array = piece.get_meta("scripted_affixes", [])
+	return (piece.get_meta("affix_keys", []) as Array).filter(func(k: Variant) -> bool: return not (k in scripted))
 
 
 func has(piece: Node3D, key: String) -> bool:

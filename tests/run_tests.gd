@@ -302,6 +302,12 @@ func _buff_stack_checks() -> void:
 			"Extend: the caster's duration set anew, another caster's as Longest")
 	list = [a.duplicate()]
 	check(not SK.stack_buff(list, a.duplicate(), SK.BUFF_STACK_EXISTING, 5) and list.size() == 1, "Existing: refused when one is there")
+	# an animation file's permutation for a play (main.gd permutation_pick, braki2 108)
+	var M := load("res://viewer/main.gd")
+	check(M.permutation_pick([0, 0], 0.9) == 0 and M.permutation_pick([], 0.5) == 0,
+			"permutations without weights: permutation 0")
+	check(M.permutation_pick([1, 3], 0.2) == 0 and M.permutation_pick([1, 3], 0.3) == 1
+			and M.permutation_pick([0, 5], 0.0) == 1, "permutations picked by weight")
 
 
 ## The gamepad (main.gd, braki2 193-196): the pad's kind by Godot's vendor / product ids or its name,

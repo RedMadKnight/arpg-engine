@@ -34,7 +34,11 @@
 ##   - PowerBuffAppliedDamageModifyByPercent(p) multiplies the blow by 1 + p;
 ##   - attributes a buff adds count on the hero through the engine's stat names (set_bonuses.gd
 ##     stat_name, EXTRA_STATS); an attribute the engine has no name for is kept and does nothing;
-##   - ActorGetAttribute answers the attributes the engine keeps (ATTRIBUTES), 0 for the others.
+##   - ActorGetAttribute answers the attributes the engine keeps (ATTRIBUTES), 0 for the others;
+##   - a channelled power (braki2 190) is cast when its button is first held (main.gd _start_channel);
+##     PowerBuffSetPeriodicRefreshRate(n, seconds, actor), PowerBuffSetChanneled(n) and
+##     PowerBuffSetUsesLockout(n) as the scripts call them; its end (released, short of resource,
+##     PowerForceInterrupt) runs OnEnd then OnInterrupt and takes its channelled buffs away.
 extends Node
 
 const Lua := preload("res://viewer/lua_vm.gd")
@@ -345,6 +349,20 @@ func finish(inst: Dictionary) -> void:
 	_call(inst, "OnEnd", [])
 
 
+## A channel of the hero's ended (main.gd _end_channel: released, out of resource, interrupted): its
+## abort is forced, so OnEnd and then OnInterrupt run (07_scripts.md), and the instance's channelled
+## buffs go (braki2 190).
+func end_channel(inst: Dictionary) -> void:
+	if inst.is_empty():
+		return
+	finish(inst)
+	interrupt(inst)
+	for key: String in live.keys():
+		for r: Dictionary in (live.get(key, []) as Array).duplicate():
+			if is_same(r["inst"], inst) and bool(r.get("channel", false)):
+				_remove_record(r, 0, true)
+
+
 ## The Interrupt route: OnInterrupt once, then every waiting handler of the instance stops.
 func interrupt(inst: Dictionary) -> void:
 	if inst.is_empty() or bool(inst["interrupted"]):
@@ -503,11 +521,12 @@ func _gather(inst: Dictionary, inside: Callable) -> Array:
 func _template(inst: Dictionary, n: int) -> Dictionary:
 	if inst.is_empty():
 		return {"seconds": 0.0, "rule": 0, "max": 1, "attrs": [], "events": {}, "cc": [], "dot": [], "respec": false,
-				"passive_app": true, "persist": false, "icd": 0.0, "ui": {}, "stored": {}}
+				"passive_app": true, "persist": false, "icd": 0.0, "ui": {}, "stored": {}, "channel": false, "lockout": false}
 	var t: Dictionary = inst["templates"]
 	if not t.has(n):
 		t[n] = {"seconds": 0.0, "rule": SkillsLib.BUFF_STACK_NEVER, "max": 1, "attrs": [], "events": {}, "cc": [],
-				"dot": [], "respec": false, "passive_app": true, "persist": false, "icd": 0.0, "ui": {}, "stored": {}}
+				"dot": [], "respec": false, "passive_app": true, "persist": false, "icd": 0.0, "ui": {}, "stored": {},
+				"channel": false, "lockout": false}
 	return t[n]
 
 
@@ -525,7 +544,8 @@ func _apply_buff(inst: Dictionary, n: int, holder: float) -> bool:
 	var rec := {"inst": inst, "n": n, "holder": holder, "source": inst["owner"], "level": 1,
 			"until": now + seconds if seconds > 0.0 else INF, "start": now, "attrs": (t["attrs"] as Array).duplicate(true),
 			"events": (t["events"] as Dictionary).duplicate(), "respec": t["respec"], "passive_app": t["passive_app"],
-			"persist": t["persist"], "next_tick": INF, "icd_until": 0.0}
+			"persist": t["persist"], "next_tick": INF, "icd_until": 0.0,
+			"channel": bool(t.get("channel", false)), "lockout": bool(t.get("lockout", false))}
 	var periodic: Array = rec["events"].get("PeriodicEffect", [])
 	if not periodic.is_empty() and float(periodic[1]) > 0.0:
 		rec["next_tick"] = now + (TICK if bool(periodic[0]) else float(periodic[1]))
@@ -570,7 +590,16 @@ func _tick_buff(rec: Dictionary, now: float) -> void:
 		return
 	if now >= float(rec["next_tick"]):
 		var periodic: Array = rec["events"].get("PeriodicEffect", [])
-		rec["next_tick"] = now + maxf(float(periodic[1]) if periodic.size() > 1 else 1.0, TICK)
+		var period := maxf(float(periodic[1]) if periodic.size() > 1 else 1.0, TICK)
+		# a channelled buff's pulse on the hero (braki2 190), or one that uses the lockout: postponed while
+		# the hero's channel lockout (main.gd channel_lockout) runs, which each pulse sets to now + period
+		if holder == HERO and (bool(rec.get("channel", false)) or bool(rec.get("lockout", false))):
+			var lock := float(main.channel_lockout)
+			if now < lock:
+				rec["next_tick"] = lock
+				return
+			main.channel_lockout = now + period
+		rec["next_tick"] = now + period
 		_buff_event(rec, "PeriodicEffect", [holder])
 
 
@@ -646,6 +675,23 @@ func hero_stats() -> Dictionary:
 	return out
 
 
+## An attribute the script buffs on the hero give (Switch id `id`, with parameter `param`: -1 for one
+## without, a power's SNO handle for a per-power one, a damage or resource type), summed; `fallback`
+## when no buff gives it (braki2 111: the cost overrides and reductions the scripts set).
+func hero_attribute(id: int, param := -1, fallback := 0.0) -> float:
+	var found := false
+	var total := 0.0
+	for key: String in live:
+		for r: Dictionary in live[key]:
+			if float(r["holder"]) != HERO:
+				continue
+			for a: Array in r["attrs"]:
+				if int(a[0]) == id and int(a[1]) == param:
+					found = true
+					total += float(a[2])
+	return total if found else fallback
+
+
 # --- the engine's events ---
 
 ## A blow of the hero's about to land on `piece` (main.gd hurt_foe): OnDoDamageEffect of the hero's
@@ -708,13 +754,16 @@ func attacking(power: String, target: Node3D) -> void:
 
 
 ## The hero paid `cost` of its resource for `power`: OnCostEffect of the hero's buffs (the class's
-## primary resource; ours: the numbers 4 and 7 the cost again).
-func spent(power: String, cost: float) -> void:
+## primary resource, or `resource_type` when the power paid another, braki2 110; ours: the numbers 4
+## and 7 the cost again).
+func spent(power: String, cost: float, resource_type := -1) -> void:
 	var list := _listening(HERO, "OnCostEffect")
 	if list.is_empty() or cost <= 0.0:
 		return
 	var row := _class_row()
 	var kind := float(row[2]) if not row.is_empty() else -1.0
+	if resource_type >= 0:
+		kind = float(resource_type)
 	var handle := float(_file(power)["handle"])
 	for r: Dictionary in list:
 		_buff_event(r, "OnCostEffect", [HERO, handle, cost, kind, cost, 0.0, 0.0, cost])
@@ -1060,6 +1109,10 @@ func _hydra_power() -> void:
 	_h("PowerSNOFromName", func(a: Array) -> Array: return [_handle_of(String(_arg(a, 0)))] if _arg(a, 0) is String else [_arg(a, 0)])
 	_h("PowerIsAutoCastInstance", func(_a: Array) -> Array: return [false])
 	_h("PowerDoFirstTimeCosts", func(_a: Array) -> Array: return [true])  # main.gd _cast paid them
+	_h("PowerDoHealthCostsForTargets", func(a: Array) -> Array:  # (targets): the power's Health Cost Per Target
+		# (main.gd pay_health_per_target, braki2 111); ours: true when life paid for every one
+		var n := int(_num(a, 0, 1.0))
+		return [int(main.call("pay_health_per_target", String(current.get("power", "")), n)) >= n])
 	_h("PowerUpdateSnapshotAttributes", func(_a: Array) -> Array: return [])
 	_h("PowerSetStoredInt", func(a: Array) -> Array:
 		if not current.is_empty():
@@ -1118,8 +1171,10 @@ func _hydra_power() -> void:
 		for piece: Node3D in main.call("hero_pets_of", int(kind) if kind is float else -2):
 			ids.append(_id(piece))
 		return [_list(ids)])
-	_h("PowerPlayerIsDualWielding", func(_a: Array) -> Array:
-		return [(main.equipped as Dictionary).has(4) and float((main.equipped[4] as Dictionary).get("damage_min", 0.0)) > 0.0])
+	_h("PowerPlayerIsDualWielding", func(_a: Array) -> Array: return [bool(main.call("dual_wielding"))])  # braki2 113
+	_h("PowerSwitchDualWieldHand", func(_a: Array) -> Array:  # ([actor]): the hero's current hand flipped
+		main.call("switch_hand")  # (main.gd switch_hand, braki2 113; ours: the hand the next blow uses)
+		return [])
 
 
 ## The hero's class row of CLASSES ([] for none).
@@ -1199,9 +1254,9 @@ func _hydra_actors() -> void:
 		if _num(a, 0, NO_ACTOR) == HERO:
 			main.call("heal_hero", _num(a, 1))
 		return [])
-	_h("PowerActorAddResource", func(a: Array) -> Array:
+	_h("PowerActorAddResource", func(a: Array) -> Array:  # through main.gd gain_resource (its gain bonus, braki2 110)
 		if _num(a, 0, NO_ACTOR) == HERO:
-			main.resource = minf(float(main.call("_resource_top")), float(main.resource) + _num(a, 1))
+			main.call("gain_resource", _num(a, 1))
 		return [])
 	hydra.set_value("ActorAddResource", hydra.get_value("PowerActorAddResource"))
 	_h("PowerActorSpendResource", func(a: Array) -> Array:
@@ -1612,6 +1667,43 @@ func _hydra_buffs() -> void:
 		_template(current, _index(_arg(a, 0)))["persist"] = _truth(a, 1) if a.size() > 1 else true
 		return [])
 	_h("PowerBuffSetSaveCooldown", func(_a: Array) -> Array: return [])
+	# channels (braki2 190): the channelled buff (its pulses the channel's, under the hero's lockout), one
+	# using the lockout, a live buff's pulse period, the continual cost of a pulse, the forced interrupt
+	_h("PowerBuffSetChanneled", func(a: Array) -> Array:  # (n)
+		_template(current, _index(_arg(a, 0)))["channel"] = true
+		return [])
+	_h("PowerBuffSetUsesLockout", func(a: Array) -> Array:  # (n)
+		_template(current, _index(_arg(a, 0)))["lockout"] = true
+		return [])
+	_h("PowerBuffSetPeriodicRefreshRate", func(a: Array) -> Array:  # (n, seconds, actor)
+		var n := _index(_arg(a, 0))
+		var period := maxf(_num(a, 1, 1.0), TICK)
+		var events: Dictionary = _template(current, n)["events"]
+		if events.has("PeriodicEffect"):
+			events["PeriodicEffect"] = [bool(events["PeriodicEffect"][0]), period]
+		for r: Dictionary in _records(String(current.get("power", "")), n, _num(a, 2, HERO)):
+			var own: Dictionary = r["events"]
+			if own.has("PeriodicEffect"):
+				own["PeriodicEffect"] = [bool(own["PeriodicEffect"][0]), period]
+				r["next_tick"] = minf(float(r["next_tick"]), _now() + period)
+		return [])
+	_h("PowerDoChanneledContinualCosts", func(_a: Array) -> Array:  # (): paid (main.gd channel_pay)
+		if current.is_empty():
+			return [false]
+		var paid := bool(main.call("channel_pay", String(current["power"])))
+		if not paid:  # the power fails and stops
+			current["failed"] = true
+			if is_same((main.channel as Dictionary).get("run", {}), current):
+				main.call_deferred("_end_channel")
+		return [paid])
+	_h("PowerForceInterrupt", func(_a: Array) -> Array:  # ([flag]): the running instance's Interrupt route
+		if current.is_empty():
+			return []
+		if is_same((main.channel as Dictionary).get("run", {}), current):
+			main.call_deferred("_end_channel")  # the hero's channel: ended, its OnEnd and OnInterrupt
+		else:
+			interrupt(current)
+		return [])
 	_h("PowerBuffSetAsAura", func(_a: Array) -> Array: return [])
 	_h("PowerBuffSetUINumber", func(a: Array) -> Array:  # (actor, power, n, number)
 		var ui: Dictionary = _template(current, int(_num(a, 2)))["ui"]

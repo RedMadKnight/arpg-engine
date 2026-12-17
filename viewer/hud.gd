@@ -580,11 +580,18 @@ func set_life(value: float, maximum: float, healed := 0.0) -> void:
 	life_globe.tooltip_text = "Life %d / %d" % [int(value), int(maximum)]
 
 
-func set_resource(name: String, value: float, maximum: float, colour: Color) -> void:
+## The resource globe; a secondary resource (`second`, "" none: the Demon Hunter's Discipline, braki2
+## 110) is shown beside the primary's number and in the tooltip (ours: the console's split globe was
+## not traced).
+func set_resource(name: String, value: float, maximum: float, colour: Color, second := "", second_value := 0.0,
+		second_max := 0.0) -> void:
 	_fill_globe(resource_globe, value / maximum if maximum > 0.0 else 0.0)
 	resource_globe.material.set_shader_parameter("colour", colour)
 	resource_label.text = "%d" % int(roundf(value))
 	resource_globe.tooltip_text = "%s %d / %d" % [name, int(value), int(maximum)]
+	if not second.is_empty():
+		resource_label.text += " | %d" % int(roundf(second_value))
+		resource_globe.tooltip_text += "\n%s %d / %d" % [second, int(second_value), int(second_max)]
 
 
 ## The targeted creature's name and life (main.gd _target_bar sets it every frame while it is targeted,

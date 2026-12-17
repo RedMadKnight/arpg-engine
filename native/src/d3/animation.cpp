@@ -50,6 +50,7 @@ AniPermutation read_permutation(const View &r) {
 	for (int i = 0; i < 3; i++) {
 		p.average_velocity[i] = r.f32(0x148 + 4 * i);
 	}
+	p.weight = r.i32(0x64);
 	p.speed_min = r.f32(0x68);
 	p.speed_delta = r.f32(0x6C);
 	p.ragdoll_velocity = r.f32(0x70);

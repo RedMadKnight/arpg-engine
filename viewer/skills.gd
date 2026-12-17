@@ -616,9 +616,20 @@ static func _longest(list: Array, buff: Dictionary) -> bool:
 	return true
 
 
-## A power's Generic Buff: [{attribute, param, amount}] for each Generic Buff Attribute it sets (param
-## -1: none), its max stack (Generic Buff Max Stack 0) and seconds (Buff Duration Min + a random part of
-## its Delta). {} when the power sets no Generic Buff Attribute.
+## A power's Generic Buff: [{attribute, param, amount}] for each Generic Buff Attribute it sets (braki2
+## 114: a missing And Parameter is 0, not none), its max stack (Generic Buff Max Stack 0), its seconds
+## (a buff started from a power: Buff Duration Min + Buff Duration Delta in whole ticks, not below 0;
+## Min's default 15 when the power has no Min; ours: 15 too when the sum is 0, a timed buff of no
+## length giving nothing), whether one of its SpellFunc tags names the generic attribute buff spell
+## effect ("spell": GENERIC_BUFF_SPELL, a buff without end) and its weapon checks ("weapon",
+## "offhand": the item labels of Generic Buff Weapon Class Requirement and ... Offhand, -1 none).
+## {} when the power sets no Generic Buff Attribute.
+const GENERIC_BUFF_SPELL := 925952      # the generic attribute buff spell function (0xE2100)
+const SPELL_FUNC_TAGS := [0x50010, 0x50011, 0x50020, 0x50030, 0x50040, 0x50041]  # SpellFunc Begin, Create, 0, 1, End, Interrupted
+const TAG_WEAPON_REQUIREMENT := 0xA0090         # Generic Buff Weapon Class Requirement (an item label)
+const TAG_WEAPON_REQUIREMENT_OFFHAND := 0xA0091 # ... Offhand
+
+
 static func generic_buff(g: Object, power: String) -> Dictionary:
 	var attributes: Array = []
 	for n: int in GENERIC_ATTRIBUTES:
@@ -626,7 +637,7 @@ static func generic_buff(g: Object, power: String) -> Dictionary:
 		var id := _number_tag(g, power, tag)
 		if id < 0 or id == NO_ATTRIBUTE:
 			continue
-		var param := -1
+		var param := 0
 		for records: Variant in (info_of(g, power).get("maps", {}) as Dictionary).values():
 			if _has_tag(records, tag + 2):
 				param = int(value(g, power, tag + 2, 1, []))
@@ -634,10 +645,22 @@ static func generic_buff(g: Object, power: String) -> Dictionary:
 		attributes.append({"attribute": id, "param": param, "amount": value_or(g, power, tag + 1, 0.0)})
 	if attributes.is_empty():
 		return {}
-	var seconds: float = value_or(g, power, TAG_BUFF_SECONDS_MIN, BUFF_SECONDS_DEFAULT) \
-			+ randf() * maxf(value_or(g, power, TAG_BUFF_SECONDS_DELTA, 0.0), 0.0)
+	var seconds: float = floorf(maxf(value_or(g, power, TAG_BUFF_SECONDS_MIN, BUFF_SECONDS_DEFAULT)
+			+ value_or(g, power, TAG_BUFF_SECONDS_DELTA, 0.0), 0.0) * 60.0) / 60.0
+	var spell := false
+	for t: int in SPELL_FUNC_TAGS:
+		if _number_tag(g, power, t) == GENERIC_BUFF_SPELL:
+			spell = true
 	return {"attributes": attributes, "max_stack": maxi(int(value_or(g, power, TAG_BUFF_MAX_STACK, 1.0)), 1),
-			"seconds": seconds if seconds > 0.0 else BUFF_SECONDS_DEFAULT}
+			"seconds": seconds if seconds > 0.0 else BUFF_SECONDS_DEFAULT, "spell": spell,
+			"weapon": _label_tag(g, power, TAG_WEAPON_REQUIREMENT),
+			"offhand": _label_tag(g, power, TAG_WEAPON_REQUIREMENT_OFFHAND)}
+
+
+## An item label tag of a power (any map), -1 when absent or none (a negative stored value).
+static func _label_tag(g: Object, power: String, tag: int) -> int:
+	var v := _number_tag(g, power, tag)
+	return v if v >= 0 and v < 0x80000000 else -1
 
 
 ## A tag stored as a number (not a formula) in any of a power's maps, -1 when none.

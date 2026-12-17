@@ -197,7 +197,9 @@ const SHARE_STATS := ["life_percent", "xp_bonus", "gold_find", "bleed_chance",
 		"area_damage", "cost_reduction", "elite_damage", "melee_reduction", "ranged_reduction", "elite_reduction",
 		"magic_find", "resource_regen", "block_chance", "block_uncapped", "block_percent", "dodge_chance",
 		"dodge_melee", "dodge_ranged", "dodge_additive", "absorb_physical", "absorb_all", "thorns_percent",
-		"globe_chance", "globe_chance_mult", "cc_reduction", "debuff_reduction"]
+		"globe_chance", "globe_chance_mult", "cc_reduction", "debuff_reduction",
+		"resource_gain_bonus",  # Resource_Gain_Bonus_Percent (set_bonuses.gd STATS, braki2 110)
+		"cost_reduction_flat"]  # Resource_Cost_Reduction_Amount (set_bonuses.gd STATS, braki2 111)
 ## Item qualities (the loot distribution's order): 0 inferior, 1 normal, 2 superior, 3-5 magic with 1-3
 ## affixes, 6-8 rare with 4-6, 9 legendary, 10 special.
 const QUALITIES := 11
@@ -964,6 +966,15 @@ func hero_stats(actor: String, level: int, bonus := {}) -> Dictionary:
 		out["base_life_regen"] = cols[HERO_LIFE_REGEN]
 		out["ooc_life"] = cols[HERO_OOC_LIFE]
 		out["ooc_resource"] = cols[HERO_OOC_RESOURCE]
+		# the secondary resource (braki2 110: the Demon Hunter's Discipline): its RESOURCE_TYPE_* (-1:
+		# none), its maximum at the level (base + (level - 1) x per level) and its regeneration a second
+		out["secondary_type"] = int(cols[HERO_SECONDARY_TYPE])
+		out["secondary_max"] = maxf(0.0, cols[HERO_SECONDARY_BASE] + (level - 1) * cols[HERO_SECONDARY_LEVEL])
+		out["secondary_regen"] = cols[HERO_SECONDARY_REGEN]
+	if cols.size() > HERO_DUAL_BOTH:
+		# the class's chance that both weapons of a dual wielder strike at once (DualWieldBothAttackChance,
+		# braki2 113; read only: what it starts was not traced)
+		out["dual_both_chance"] = cols[HERO_DUAL_BOTH]
 	return out
 
 
@@ -976,6 +987,11 @@ const HERO_RESOURCE_LEVEL := (0x7C - 0x18) / 4   # PrimaryResourceFactorLevel
 const HERO_RESOURCE_REGEN := (0x80 - 0x18) / 4   # PrimaryResourceRegen
 const HERO_OOC_LIFE := (0xEC - 0x18) / 4         # OOCHealthRegen
 const HERO_OOC_RESOURCE := (0xF0 - 0x18) / 4     # OOCManaRegen
+const HERO_SECONDARY_TYPE := (0x44 - 0x18) / 4   # SecondaryResourceType (an integer column)
+const HERO_SECONDARY_BASE := (0x84 - 0x18) / 4   # SecondaryResourceBase
+const HERO_SECONDARY_LEVEL := (0x88 - 0x18) / 4  # SecondaryResourceFactorLevel
+const HERO_SECONDARY_REGEN := (0x8C - 0x18) / 4  # SecondaryResourceRegen
+const HERO_DUAL_BOTH := (0xFC - 0x18) / 4        # DualWieldBothAttackChance
 
 
 ## --- Affixes ---

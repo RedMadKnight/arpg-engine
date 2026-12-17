@@ -3361,6 +3361,7 @@ func set_skill_rune(power: String, rune: int) -> void:
 	skill_shares.erase(power)  # its numbers are worked out again
 	skill_missiles.erase(power)
 	skill_kinds.erase(power)
+	charge_specs.erase(power)  # its charges by the new rune
 	if not current_hero.is_empty():
 		current_hero["skill_runes"] = skill_runes.duplicate()
 		_save_hero()
@@ -3393,6 +3394,16 @@ const DROP_NAME_EVERY := 0.1  # seconds between two layouts of the names on the 
 var resource := 0.0
 var resource_spec: Array = ["Resource", 100.0, Color.GRAY, false]  # skills.gd RESOURCES
 var resource_kind := ""       # the resource `resource` holds ("" none yet)
+## The secondary resource (braki2 110: the Demon Hunter's Discipline): HeroData's SecondaryResourceType
+## (loot.gd hero_stats "secondary_type", RESOURCE_TYPE_*; -1 none), its own pool, maximum and
+## regeneration; a power whose file says it uses the secondary resource (power_info
+## uses_secondary_resource) pays from it. It starts full (ours: as the resources that refill by
+## themselves). The game's out-of-combat share of it is not in HeroData's fields read here.
+var resource2 := 0.0
+var resource2_kind := -1
+const RESOURCE_NAMES := ["Mana", "Arcane Power", "Fury", "Spirit", "Power", "Hatred", "Discipline", "Wrath",
+		"Essence"]  # RESOURCE_TYPE_* 0..8 (FAITH 7: the Crusader's Wrath)
+var last_attack := -100.0     # when the hero last attacked (a swing, a cast, a channel's pulse): the Fury power's grace
 var portal_piece: Node3D      # the hero's town portal's piece in the world shown, one at a time
 const PortalConfigLib := preload("res://viewer/portal_config.gd")
 const TrapsLib := preload("res://viewer/traps.gd")
@@ -3415,6 +3426,137 @@ const REFILL := 0.06          # of the maximum a second, for the resources that 
 func _resource_top() -> float:
 	var top := float(hero_stats.get("resource_max", 0.0))
 	return top if top > 0.0 else float(resource_spec[1]) if not resource_spec.is_empty() else 100.0
+
+
+## The secondary resource's maximum at the hero's level (0 without one).
+func _secondary_top() -> float:
+	return float(hero_stats.get("secondary_max", 0.0))
+
+
+## Whether `power` pays from the secondary resource: its file's uses_secondary_resource, for a hero
+## that has one (braki2 110: the Demon Hunter's Discipline skills).
+func _pays_secondary(g: Object, power: String) -> bool:
+	return resource2_kind >= 0 and g != null and not power.is_empty() \
+			and bool(SkillsLib.info_of(g, power).get("uses_secondary_resource", false))
+
+
+## What the pool a cost comes from holds, its name, and a payment from it.
+func _pool(secondary: bool) -> float:
+	return resource2 if secondary else resource
+
+
+func _pool_name(secondary: bool) -> String:
+	if secondary and resource2_kind >= 0 and resource2_kind < RESOURCE_NAMES.size():
+		return String(RESOURCE_NAMES[resource2_kind])
+	return String(resource_spec[0])
+
+
+func _spend(amount: float, secondary: bool) -> void:
+	if secondary:
+		resource2 = maxf(0.0, resource2 - amount)
+	else:
+		resource -= amount
+
+
+## A resource gained (a blow's, a skill's, a script's, Fury from damage): raised by
+## Resource_Gain_Bonus_Percent (gear "resource_gain_bonus"; ours: for every resource, its parameter
+## not read) before the cap (braki2 110). Fury reaching its maximum starts the full-Fury buff.
+func gain_resource(amount: float, secondary := false) -> void:
+	if amount <= 0.0:
+		return
+	var gear := gear_stats()
+	amount *= 1.0 + float(gear.get("resource_gain_bonus", 0.0))
+	if secondary:
+		resource2 = minf(_secondary_top(), resource2 + amount)
+		return
+	var top := _resource_top() + float(gear.get("resource_max", 0.0))
+	resource = minf(top, resource + amount)
+	if resource >= top - 0.001:
+		_fury_full()
+
+
+## --- The Barbarian's Fury (braki2 110): run by an always-on power (the globals' "Barbarian Fury",
+## GlobalSNO entry 1404; ours: found by its file name, Trait_Barbarian_Fury, the global SNO list not
+## being read) whose tags give, with the defaults where the data leaves one unset: the tick (Fury Time
+## Between Updates, 0.25 s); after the hero's last attack and last damage taken are both older than
+## Fury Degeneration Start (1 s), Fury falls by Fury Degeneration Out of Combat a second (below Fury
+## Reduced Degen. threshold x the maximum by Fury Reduced Degen.; ours: the full rate when that tag is
+## absent), never below 0 (the engine keeps no Resource_Degeneration_Stopped / Stop_Point); otherwise
+## Fury Add Per Interval a second is gained. Damage taken gains min(1, damage / max life) x 100 x Fury
+## Gained Per Percent Health Lost. Full Fury gives buff 1 of the power for 5 s (Refresh) with
+## Damage_Percent_All_From_Skills = Fury Max Damage Bonus. The Fury power stands in for HeroData's
+## primary regeneration. ---
+const FURY_POWER := "Power\\Trait_Barbarian_Fury.pow"
+const TAG_FURY_EVERY := 0x51500         # Fury Time Between Updates
+const TAG_FURY_START := 0x51195         # Fury Degeneration Start (in seconds)
+const TAG_FURY_DEGEN := 0x51191         # Fury Degeneration Out of Combat (per second)
+const TAG_FURY_ADD := 0x51192           # Fury Add Per Interval
+const TAG_FURY_REDUCED_AT := 0x5119A    # Fury Reduced Degen. threshold (fraction)
+const TAG_FURY_REDUCED := 0x5119B       # Fury Reduced Degen. (Per second)
+const TAG_FURY_PER_PERCENT := 0x51140   # Fury Gained Per Percent Health Lost
+const TAG_FURY_FULL_BONUS := 0x51199    # Fury Max Damage Bonus
+const FURY_FULL_SECONDS := 300.0 / 60.0
+var fury_tags := {}
+var fury_clock := 0.0
+
+
+func _fury_runs() -> bool:
+	if resource_spec.is_empty() or String(resource_spec[0]) != "Fury":
+		return false
+	var g := _native_game()
+	return g != null and bool(g.call("has", FURY_POWER))
+
+
+func _fury_tag(tag: int, fallback: float) -> float:
+	if not fury_tags.has(tag):
+		var g := _native_game()
+		if g == null:
+			return fallback
+		fury_tags[tag] = SkillsLib.value_or(g, FURY_POWER, tag, fallback)
+	return float(fury_tags[tag])
+
+
+## One frame of the Fury power: its ticks (see above). False when the hero's resource is not Fury.
+func _fury_step(delta: float, top: float) -> bool:
+	if not _fury_runs():
+		return false
+	var every := maxf(_fury_tag(TAG_FURY_EVERY, 0.25), 1.0 / 60.0)
+	fury_clock += delta
+	while fury_clock >= every:
+		fury_clock -= every
+		if _now() - maxf(last_attack, last_hurt) > _fury_tag(TAG_FURY_START, 1.0):
+			var rate := _fury_tag(TAG_FURY_DEGEN, 0.0)
+			if resource < _fury_tag(TAG_FURY_REDUCED_AT, 0.0) * top:
+				rate = _fury_tag(TAG_FURY_REDUCED, rate)
+			resource = maxf(0.0, resource - rate * every)
+		else:
+			gain_resource(_fury_tag(TAG_FURY_ADD, 0.0) * every)
+	return true
+
+
+## Fury from `amount` life lost.
+func _fury_hurt(amount: float) -> void:
+	if amount > 0.0 and life_max > 0.0 and _fury_runs():
+		gain_resource(minf(1.0, amount / life_max) * 100.0 * _fury_tag(TAG_FURY_PER_PERCENT, 0.0))
+
+
+## Fury at its maximum: the full-Fury buff (buff 1 of the Fury power, Refresh) for FURY_FULL_SECONDS,
+## its skills damage share the power's Fury Max Damage Bonus (none given when it is 0).
+func _fury_full() -> void:
+	if not _fury_runs():
+		return
+	var bonus := _fury_tag(TAG_FURY_FULL_BONUS, 1.0)
+	if bonus <= 0.0:
+		return
+	var key := "%s|1" % FURY_POWER
+	var list: Array = skill_buffs.get(key, [])
+	var fresh := list.is_empty()
+	SkillsLib.stack_buff(list, {"source": SKILL_BUFF_SOURCE, "level": 1, "until": _now() + FURY_FULL_SECONDS,
+			"stats": {"skills_damage": bonus}}, SkillsLib.BUFF_STACK_REFRESH, 1)
+	skill_buffs[key] = list
+	if fresh:
+		_hero_progress(_native_game(), false)
+	get_tree().create_timer(FURY_FULL_SECONDS + 0.05).timeout.connect(_skill_buffs_ended)
 
 
 func _now() -> float:
@@ -3494,7 +3636,9 @@ func _step_bar(delta: float) -> void:
 	# that refills by itself, LIFE_REGEN of life after REGEN_AFTER seconds unhurt
 	var regen := float(hero_stats.get("resource_regen", 0.0))
 	var ooc_resource := float(hero_stats.get("ooc_resource", 0.0))
-	if regen != 0.0 or ooc_resource > 0.0:
+	if _fury_step(delta, top):  # the Barbarian's Fury: its power's ticks (braki2 110)
+		pass
+	elif regen != 0.0 or ooc_resource > 0.0:
 		resource = clampf(resource + regen * delta, 0.0, top)
 		if not fighting:
 			resource = minf(top, resource + top * ooc_resource * delta)
@@ -3508,6 +3652,14 @@ func _step_bar(delta: float) -> void:
 		elif ooc_life <= 0.0 and now - last_hurt > REGEN_AFTER:
 			heal_hero(LIFE_REGEN * life_max * delta)
 	resource = minf(top, resource + float(gear.get("resource_regen", 0.0)) * delta)  # sets
+	# the secondary resource (braki2 110): full at first (a new hero or class), its own regeneration
+	var kind2 := int(hero_stats.get("secondary_type", -1))
+	if kind2 != resource2_kind:
+		resource2_kind = kind2
+		resource2 = _secondary_top()
+	var top2 := _secondary_top()
+	if resource2_kind >= 0:
+		resource2 = clampf(resource2 + float(hero_stats.get("secondary_regen", 0.0)) * delta, 0.0, top2)
 	if not hero_dead:
 		heal_hero(float(gear.get("life_regen", 0.0)) * delta)  # sets
 	_power_burn(power_totals())
@@ -3521,10 +3673,14 @@ func _step_bar(delta: float) -> void:
 			and journal != null:
 		journal.call("show_tutorial", "HealthPotions" if not _carried_potions().is_empty() else "DamageTaken")
 	_take_gold_near()
-	hud.set_resource(resource_spec[0], resource, top, resource_spec[2])
+	hud.set_resource(resource_spec[0], resource, top, resource_spec[2],
+			_pool_name(true) if resource2_kind >= 0 else "", resource2, top2)
+	var g := _native_game()
+	_step_charges(g)
 	for i in skill_slots.size():
 		var power: String = skill_slots[i]
 		hud.set_cooldown(i, maxf(0.0, float(skill_ready.get(power, 0.0)) - now), float(skill_cooldown.get(power, 0.0)))
+		hud.set_slot_counts(i, charges_left(g, power) if not power.is_empty() and g != null else -1, 0, 0.0)  # braki2 111
 	var wait := POTION_COOLDOWN - (Time.get_ticks_msec() - potion_drunk) / 1000.0 if potion_drunk > 0 else 0.0
 	hud.set_cooldown(hud.POTION_SLOT, maxf(0.0, wait), POTION_COOLDOWN)
 	potion_shown -= delta
@@ -3924,7 +4080,7 @@ func _generator_slot() -> int:
 func _go_attack(piece: Node3D, slot: int) -> void:
 	if hero_dead:
 		return
-	if String(walker_player.current_animation).begins_with("hero/"):
+	if _hero_busy():
 		return
 	use_target = null
 	attack_target = piece
@@ -4003,9 +4159,53 @@ func _hero_tagged(g: Object, tags: Array) -> StringName:
 			walker_player.add_animation_library(&"hero", AnimationLibrary.new())
 		var once := anim.duplicate() as Animation
 		once.loop_mode = Animation.LOOP_NONE
+		# the file's other permutations, played once each under "<key>_p<n>" (braki2 108: a play picks
+		# one by weight, _hero_variant): [[library key, weight]] in the file's order
+		if anim.has_meta("variants"):
+			var picks: Array = []
+			var variants: Array = anim.get_meta("variants")
+			for n in variants.size():
+				var v: Animation = variants[n][0]
+				var vkey := key if v == anim else StringName("%s_p%d" % [key, n])
+				if v != anim:
+					var copy := v.duplicate() as Animation
+					copy.loop_mode = Animation.LOOP_NONE
+					walker_player.get_animation_library(&"hero").add_animation(vkey, copy)
+				picks.append([StringName("hero/" + vkey), int(variants[n][1])])
+			once.set_meta("variants", picks)
 		walker_player.get_animation_library(&"hero").add_animation(key, once)
 		return StringName("hero/" + key)
 	return &""
+
+
+## The permutation a play of the hero's animation `key` takes (braki2 108): one of its file's by their
+## weights (permutation_pick), `key` itself when the file has one.
+func _hero_variant(key: StringName) -> StringName:
+	if key == &"" or not walker_player.has_animation(key):
+		return key
+	var anim := walker_player.get_animation(key)
+	if not anim.has_meta("variants"):
+		return key
+	var picks: Array = anim.get_meta("variants")
+	var weights: Array = []
+	for p: Array in picks:
+		weights.append(int(p[1]))
+	var chosen: StringName = picks[permutation_pick(weights, randf())][0]
+	return chosen if walker_player.has_animation(chosen) else key
+
+
+## A play's speed roll (braki2 108): a random speed in [speed_min, speed_min + speed_delta] of the
+## permutation playing (speed_min 1 when the data gives none or 0, ours), times the global animation
+## speed scale (taken as 1).
+func _speed_roll(player: AnimationPlayer) -> float:
+	if player == null or player.current_animation == &"" or not player.has_animation(player.current_animation):
+		return 1.0
+	var anim := player.get_animation(player.current_animation)
+	var low := float(anim.get_meta("speed_min", 1.0)) if anim.has_meta("speed_min") else 1.0
+	var delta := float(anim.get_meta("speed_delta", 0.0)) if anim.has_meta("speed_delta") else 0.0
+	if low <= 0.0:
+		low = 1.0
+	return low + randf() * maxf(delta, 0.0)
 
 
 ## A skill used (its slot's key, or the right button): when ready and paid for (Resource Cost), the
@@ -4025,8 +4225,8 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 	if not skill_unlocked(power):  # a skill the hero's level has not reached
 		_status("%s: %s" % [_skill_name(power), _word_filled("Required Level {c_white}{s1}{/c}", [skill_level(power)])])
 		return
-	if String(walker_player.current_animation).begins_with("hero/"):
-		return  # a cast plays to its end
+	if _hero_busy():
+		return  # a cast plays until its earliest interrupt (braki2 108)
 	var name := _skill_name(power)
 	var now := _now()
 	if float(skill_ready.get(power, 0.0)) > now:
@@ -4044,8 +4244,21 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 		needs = 0.0  # a Reloaded shrine's buff; a gem's after a level gained
 	if channelled:
 		cost = 0.0
-	if needs > resource + 0.001:
-		_status(_word("Not enough %s to use this skill." % resource_spec[0]))
+	var secondary := _pays_secondary(g, power)  # Discipline skills pay Discipline (braki2 110)
+	if needs > _pool(secondary) + 0.001:
+		_status(_word("Not enough %s to use this skill." % _pool_name(secondary)))
+		return
+	# its charges, its life cost and its free-cast-only flag (braki2 111)
+	var charge_cost := int(_charge_spec(g, power)[0])
+	if charge_cost > 0 and charges_left(g, power) < charge_cost:
+		_status(_word("This skill is not ready."))
+		return
+	if SkillsLib.value(g, power, TAG_COST_ONLY_FREE_CAST, 1, []) != 0.0 and not _free_cast(g, power):
+		_status(_word("You cannot do that right now."))
+		return
+	var life_cost := _health_cost(g, power)
+	if life_cost > 0.0 and life - life_cost < 1.0:
+		_status(_word("Not enough %s to use this skill." % "Life"))
 		return
 	var stages := SkillsLib.combo_stages(g, power)
 	var stage := -1
@@ -4062,8 +4275,14 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 		return
 	if stage >= 0:
 		combo_stage[power] = [(stage + 1) % stages, now]
-	resource -= cost
+	_choose_hand(g, power, stage)  # dual wielding: the hand this use takes (braki2 113)
+	SkillsLib.attacks_per_second = attacks_per_second()
+	_spend(cost, secondary)
+	if life_cost > 0.0:
+		life = maxf(1.0, life - life_cost)
+	_take_charges(g, power, powers)
 	last_cast = now
+	last_attack = now
 	_gem("attacked", [], null)
 	_gem("cast", [SkillsLib.value(g, power, TAG_IS_CHANNELLED, 1, []) > 0.0, cost], null)
 	var cooldown := _skill_cooldown_time(g, power, powers, warnings)
@@ -4072,7 +4291,7 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 	_skill_buff(g, power)  # its Generic Buff on the hero, when it has one
 	if power_scripts != null:
 		power_scripts.call("attacking", power, target)  # the script buffs' OnAttackEffect
-		power_scripts.call("spent", power, cost)  # and their OnCostEffect
+		power_scripts.call("spent", power, cost, resource2_kind if secondary else -1)  # and their OnCostEffect
 	if target != null:
 		_face_toward(target.position)
 	else:
@@ -4081,22 +4300,17 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 	use_target = null
 	attack_target = null
 	if channelled:
-		_start_channel(i, power, key)
+		_start_channel(i, power, key, target, at)
 		return
-	_play_blended(walker_player, key, ACT_BLEND)
-	# the animation plays at the power's Attack Speed (a combo stage's Combo Attack Speed N), whose
-	# default is the hero's attacks a second: 1.5 attacks a second plays it half as fast again
-	var pace := _power_pace(g, power, stage)
+	_play_blended(walker_player, _hero_variant(key), ACT_BLEND)  # one of its file's permutations, by weight
 	var reach := HIT_REACH
 	if stage >= 0:
 		reach = maxf(HIT_REACH, SkillsLib.value(g, power, SkillsLib.TAG_COMBO_RADIUS + stage, 1, []))
-	_pace_player(walker_player, pace)
 	var shown: Array = effect_groups.call("hero_cast", power, walker, _hero_female()) if effect_groups != null else []
 	get_tree().create_timer(maxf(cooldown, SKILL_FX_TIME)).timeout.connect(func() -> void:
 		for h: int in shown:
 			if effect_groups != null:
 				effect_groups.call("remove", h))
-	var contact := _first_contact(walker_player) / pace
 	# a skill reaching beyond a blow (its Attack Radius): it lands where the pointer (or the target) is,
 	# within that range; one that moves the hero (IsTranslate: a leap, a charge) takes it there first
 	var radius := SkillsLib.value(g, power, SkillsLib.TAG_ATTACK_RADIUS, 1, [])
@@ -4111,14 +4325,23 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 			aim = walker.position + Vector3(off.x, off.y, 0.0).normalized() * radius
 		if walk_map != null:
 			aim = walk_map.centre_of(walk_map.nearest_walkable(aim, 8))
-		if SkillsLib.value(g, power, SkillsLib.TAG_IS_TRANSLATE, 1, []) > 0.0:
-			_leap(aim, contact)
 	# where the power is aimed (the target, the ground under the pointer, else ahead within its radius):
 	# its payload's shape points there
 	var point: Vector3 = target.position if target != null else _ground_under(at)
 	if is_nan(point.x):
 		var ahead := walker.rotation.z
 		point = walker.position + Vector3(cos(ahead), sin(ahead), 0.0) * maxf(radius, HIT_REACH)
+	# the animation plays at the power's Attack Speed (a combo stage's Combo Attack Speed N), whose
+	# default is the hero's attacks a second: 1.5 attacks a second plays it half as fast again; a
+	# ScaledAnimTiming power at the speed that makes its own travel cover the way to its point; times
+	# the permutation's speed roll (braki2 108)
+	var pace := _power_pace(g, power, stage)
+	pace = _scaled_pace(g, power, pace, point if is_nan(aim.x) else aim) * _speed_roll(walker_player)
+	_pace_player(walker_player, pace)
+	_set_interruptible(pace)
+	var contact := _first_contact(walker_player) / pace
+	if not is_nan(aim.x) and SkillsLib.value(g, power, SkillsLib.TAG_IS_TRANSLATE, 1, []) > 0.0:
+		_leap(aim, contact)
 	# a power that runs from its script (power_scripts.gd): OnCreate and OnStart now, OnContact<n> at
 	# each contact keyframe n of the playing animation the power enables (braki2 202: a combo stage's
 	# animation counts its own keyframes from 0), OnEnd when its animation is done; the others land as
@@ -4127,6 +4350,8 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 			if power_scripts != null else {}
 	if not run.is_empty():
 		for moment: Array in _contact_moments(walker_player):
+			if stage >= 0 and int(moment[0]) != 0:
+				continue  # a combo stage uses only its animation's contact 0 (braki2 108)
 			if bool(power_scripts.call("contact_enabled", power, int(moment[0]))):
 				get_tree().create_timer(float(moment[1]) / pace).timeout.connect(
 						_script_lands.bind(power, name, run, int(moment[0])))
@@ -4152,48 +4377,124 @@ func _script_lands(power: String, name: String, run: Dictionary, n: int) -> void
 	if g != null and hit > 0 and not run.has("gained"):
 		run["gained"] = true
 		gain = SkillsLib.gain(g, power)
-	resource = minf(_resource_top(), resource + gain)
+	gain_resource(gain)
 	if hit > 0 and current_hero.is_empty():
 		_status("%s reaches %d %s (script)" % [name, hit, "creature" if hit == 1 else "creatures"])
 	else:
 		_status(name)
 
 
-## A skill's resource cost as the game pays it: its Resource Cost (a channelled one's Continual
-## Resource Cost) times (1 - Resource_Cost_Reduction_Percent: paragon, sets, combined as 1 - (1 - a)(1
-## - b)) times (1 - the power's own reduction: a legendary power's), no cap; then at least 1 for a
-## one-shot power that costs anything (a channel's tick may cost 0). 0 while costs are free (a
-## Reloaded shrine, a gem). Not kept here: the flat cost reductions, the damage-type reduction.
+## A skill's resource cost as the game pays it (braki2 111): its Resource Cost (a channelled one's
+## Continual Resource Cost), replaced by the hero's Power_Primary / Secondary_Resource_Cost_Override
+## (a channel's Power_Channel_Cost_Override) for the power when a script buff sets one; times the share
+## the percent reductions leave (_cost_share); less the flat ones (_cost_flat: Resource_Cost_Reduction_
+## Total of the resource plus the power's Power_Resource_Reduction), for a channel's pulse times its
+## Resource Cost Reduction Coefficient (0x50799, default 1); then at least 1 for a one-shot power that
+## costs anything (a channel's pulse may cost 0). 0 on a free cast (_free_cast).
+const TAG_COST_COEFFICIENT := 0x50799      # Resource Cost Reduction Coefficient
+const ATTR_PRIMARY_COST_OVERRIDE := 1339   # Power_Primary_Resource_Cost_Override (param: the power)
+const ATTR_SECONDARY_COST_OVERRIDE := 1340 # Power_Secondary_Resource_Cost_Override
+const ATTR_CHANNEL_COST_OVERRIDE := 1341   # Power_Channel_Cost_Override
+const ATTR_COST_REDUCTION_TOTAL := 70      # Resource_Cost_Reduction_Total (param: the resource type)
+const ATTR_POWER_REDUCTION := 1193         # Power_Resource_Reduction (param: the power)
+const ATTR_COST_PERCENT := 733             # Resource_Cost_Reduction_Percent (param: the resource type)
+const ATTR_DAMAGE_TYPE_COST_PERCENT := 736 # Damage_Type_Cost_Reduction_Percent (param: the damage type)
+const ATTR_POWER_PERCENT := 1194           # Power_Resource_Reduction_Percent (param: the power)
+const ATTR_FREE_CAST := 744                # Free_Cast (param: the power)
+const ATTR_FREE_CAST_ALL := 745            # Free_Cast_All
+const NO_OVERRIDE := 3.0e38                # the overrides' default: the float maximum
+
+
 func _skill_cost(g: Object, power: String, channelled: bool, powers: Dictionary, warnings := []) -> float:
-	if _free_cost():
+	if _free_cast(g, power):
 		return 0.0
 	var base := SkillsLib.value(g, power, SkillsLib.TAG_CONTINUAL_COST if channelled else SkillsLib.TAG_COST, 1, warnings)
+	var secondary := _pays_secondary(g, power)
+	var override := _script_attr(ATTR_CHANNEL_COST_OVERRIDE if channelled
+			else ATTR_SECONDARY_COST_OVERRIDE if secondary else ATTR_PRIMARY_COST_OVERRIDE, _power_handle(g, power), INF)
+	if override < NO_OVERRIDE:
+		base = override
 	if base <= 0.0:
 		return 0.0
-	var cost := base * _cost_share(power, powers)
-	return maxf(cost, 0.0) if channelled else maxf(cost, 1.0)
+	var flat := _cost_flat(g, power, secondary)
+	if channelled:
+		return maxf(base * _cost_share(power, powers) - flat * SkillsLib.value_or(g, power, TAG_COST_COEFFICIENT, 1.0), 0.0)
+	return maxf(base * _cost_share(power, powers) - flat, 1.0)
 
 
-## The share of a cost left after the percent reductions (they multiply, not add).
+## The share of a cost left after the percent reductions (braki2 111; they multiply, not add): of the
+## resource (Resource_Cost_Reduction_Percent_Total: gear's Percent_All "cost_reduction" (paragon, sets)
+## with the script buffs' Percent for the resource, 1 - (1 - a)(1 - b)), of the power's damage type
+## under its rune (Damage_Type_Cost_Reduction_Percent: the script buffs'), and of the power itself
+## (Power_Resource_Reduction_Percent: a legendary power's skill share, the script buffs').
 func _cost_share(power: String, powers: Dictionary) -> float:
-	return (1.0 - clampf(float(gear_stats().get("cost_reduction", 0.0)), 0.0, 1.0)) \
-			* (1.0 - clampf(LegendaryPowersLib.for_skill(powers, "skill_cost", _skill_en(power)), 0.0, 1.0))
+	var g := _native_game()
+	var secondary := _pays_secondary(g, power)
+	var handle := _power_handle(g, power)
+	var of_resource := 1.0 - (1.0 - clampf(float(gear_stats().get("cost_reduction", 0.0)), 0.0, 1.0)) \
+			* (1.0 - clampf(_script_attr(ATTR_COST_PERCENT, _resource_type(secondary)), 0.0, 1.0))
+	var kind := maxi(DAMAGE_TYPES.find(_skill_kind(g, power)), 0) if g != null else 0
+	var of_kind := clampf(_script_attr(ATTR_DAMAGE_TYPE_COST_PERCENT, kind), 0.0, 1.0)
+	var of_power := 1.0 - (1.0 - clampf(LegendaryPowersLib.for_skill(powers, "skill_cost", _skill_en(power)), 0.0, 1.0)) \
+			* (1.0 - clampf(_script_attr(ATTR_POWER_PERCENT, handle), 0.0, 1.0))
+	return (1.0 - clampf(of_resource, 0.0, 1.0)) * (1.0 - of_kind) * (1.0 - clampf(of_power, 0.0, 1.0))
+
+
+## The flat cost reduction (braki2 111): Resource_Cost_Reduction_Total of the resource paid (gear
+## "cost_reduction_flat": Resource_Cost_Reduction_Amount, and the script buffs') plus the power's
+## Power_Resource_Reduction (the script buffs').
+func _cost_flat(g: Object, power: String, secondary: bool) -> float:
+	return float(gear_stats().get("cost_reduction_flat", 0.0)) \
+			+ _script_attr(ATTR_COST_REDUCTION_TOTAL, _resource_type(secondary)) \
+			+ _script_attr(ATTR_POWER_REDUCTION, _power_handle(g, power))
+
+
+## DAMAGE_TYPE_* by index (0 physical .. 6 holy), the engine's kind names.
+const DAMAGE_TYPES := ["physical", "fire", "lightning", "cold", "poison", "arcane", "holy"]
+
+
+## An attribute the power scripts' buffs give the hero (power_scripts.gd hero_attribute), else `fallback`.
+func _script_attr(id: int, param := -1, fallback := 0.0) -> float:
+	return float(power_scripts.call("hero_attribute", id, param, fallback)) if power_scripts != null else fallback
+
+
+## A power's SNO handle (its power_info), -1 when unknown.
+func _power_handle(g: Object, power: String) -> int:
+	return int(SkillsLib.info_of(g, power).get("handle", -1)) if g != null and not power.is_empty() else -1
+
+
+## The RESOURCE_TYPE_* of the pool a cost comes from: the secondary's, else the class's primary
+## (power_scripts.gd CLASSES).
+func _resource_type(secondary: bool) -> int:
+	if secondary:
+		return resource2_kind
+	var row: Array = power_scripts.call("_class_row") if power_scripts != null else []
+	return int(row[2]) if row.size() > 2 else -1
 
 
 func _free_cost() -> bool:
 	return (shrines != null and bool(shrines.call("free_skills"))) or bool(_gem("free_costs", [], false))
 
 
+## A free cast of `power` (braki2 111): costs free (a Reloaded shrine, a gem), or the script buffs'
+## Free_Cast_All, or their Free_Cast for the power.
+func _free_cast(g: Object, power: String) -> bool:
+	return _free_cost() or _script_attr(ATTR_FREE_CAST_ALL) > 0.0 or _script_attr(ATTR_FREE_CAST, _power_handle(g, power)) > 0.0
+
+
 ## A skill's cooldown as the game sets it: its Cooldown Time, unless the power has Dont Allow Cooldown
 ## Reduction first less the flat seconds (a legendary power's), then times (1 - the power's own share)
 ## (1 - Power_Cooldown_Reduction_Percent_All: paragon, sets, combined as 1 - (1 - a)(1 - b)) and a
 ## gem's factor, no cap; at least the globals' cooldown minimum when it had one; in whole ticks
-## (1/60 s).
+## (1/60 s). A charge's Recharge Time is reduced the same way (braki2 111, _reduced_time).
 const TAG_DONT_REDUCE_COOLDOWN := 0x507D0  # Dont Allow Cooldown Reduction (d3sno cov_tags)
 
 
 func _skill_cooldown_time(g: Object, power: String, powers: Dictionary, warnings := []) -> float:
-	var start := SkillsLib.value(g, power, SkillsLib.TAG_COOLDOWN, 1, warnings)
+	return _reduced_time(g, power, SkillsLib.value(g, power, SkillsLib.TAG_COOLDOWN, 1, warnings), powers)
+
+
+func _reduced_time(g: Object, power: String, start: float, powers: Dictionary) -> float:
 	if start <= 0.0:
 		return 0.0
 	var t := start
@@ -4205,6 +4506,97 @@ func _skill_cooldown_time(g: Object, power: String, powers: Dictionary, warnings
 	return floorf(t * 60.0) / 60.0
 
 
+## --- Charges (braki2 111): a power with a Charge Cost (0x507E0) and Max Charges (0x507E1) is used only
+## while its Skill_Charges (skill_charges; full at first) are at least round(Charge Cost), and each use
+## takes them; one comes back every Recharge Time (0x507E2), reduced as a cooldown (_reduced_time), up
+## to the maximum. The slot shows the charges left (hud.gd set_slot_counts). Kept per power, its
+## numbers read once per rune (charge_specs: [cost, max]). ---
+const TAG_CHARGE_COST := 0x507E0
+const TAG_MAX_CHARGES := 0x507E1
+const TAG_RECHARGE_TIME := 0x507E2
+var skill_charges := {}   # power -> charges left
+var charge_due := {}      # power -> when the next charge comes back
+var charge_specs := {}
+
+
+func _charge_spec(g: Object, power: String) -> Array:
+	if not charge_specs.has(power):
+		var cost := roundi(SkillsLib.value(g, power, TAG_CHARGE_COST, 1, [])) if g != null else 0
+		var most := roundi(SkillsLib.value(g, power, TAG_MAX_CHARGES, 1, [])) if g != null else 0
+		charge_specs[power] = [cost, most] if cost > 0 and most > 0 else [0, 0]
+	return charge_specs[power]
+
+
+## The charges `power` has left (its maximum when never used); -1 for a power without charges.
+func charges_left(g: Object, power: String) -> int:
+	var spec := _charge_spec(g, power)
+	if int(spec[0]) <= 0:
+		return -1
+	return int(skill_charges.get(power, int(spec[1])))
+
+
+## A use takes its charges and starts the recharge when none runs.
+func _take_charges(g: Object, power: String, powers: Dictionary) -> void:
+	var spec := _charge_spec(g, power)
+	if int(spec[0]) <= 0:
+		return
+	skill_charges[power] = maxi(charges_left(g, power) - int(spec[0]), 0)
+	if not charge_due.has(power):
+		charge_due[power] = _now() + maxf(_reduced_time(g, power, SkillsLib.value(g, power, TAG_RECHARGE_TIME, 1, []), powers), 1.0 / 60.0)
+
+
+## Every frame: the charges that came back.
+func _step_charges(g: Object) -> void:
+	var now := _now()
+	for power: String in charge_due.keys():
+		if now < float(charge_due[power]):
+			continue
+		var most := int(_charge_spec(g, power)[1])
+		skill_charges[power] = mini(int(skill_charges.get(power, 0)) + 1, most)
+		if int(skill_charges[power]) >= most:
+			charge_due.erase(power)
+		else:
+			charge_due[power] = float(charge_due[power]) + maxf(_reduced_time(g, power,
+					SkillsLib.value(g, power, TAG_RECHARGE_TIME, 1, []), power_totals()), 1.0 / 60.0)
+
+
+## --- Life costs (braki2 111): Health Cost (0x507A0) is a share of Hitpoints_Max_Total, times (1 + the
+## power's Health_Cost_Scalar) times (1 - Health_Cost_Discount, held to 0..1); none on a free cast or
+## with a discount of 0.999999 or more. The power cannot be used when life less the cost would fall
+## below 1; paying leaves max(1, life - cost). Health Cost Per Target (0x507E3) is paid the same way
+## for each target, as many as life can afford (pay_health_per_target). Cost Only Free Cast (0x507A2)
+## lets the power be used only on a free cast. ---
+const TAG_HEALTH_COST := 0x507A0
+const TAG_COST_ONLY_FREE_CAST := 0x507A2
+const TAG_HEALTH_COST_PER_TARGET := 0x507E3
+const ATTR_HEALTH_COST_DISCOUNT := 746      # Health_Cost_Discount (Switch, script_constants)
+const ATTR_HEALTH_COST_SCALAR := 747        # Health_Cost_Scalar (param: the power)
+
+
+func _health_cost(g: Object, power: String, tag := TAG_HEALTH_COST) -> float:
+	if g == null or power.is_empty():
+		return 0.0
+	var share := SkillsLib.value(g, power, tag, 1, [])
+	if share <= 0.0 or _free_cast(g, power):
+		return 0.0
+	var discount := clampf(_script_attr(ATTR_HEALTH_COST_DISCOUNT), 0.0, 1.0)
+	if discount >= 0.999999:
+		return 0.0
+	return share * life_max * (1.0 + _script_attr(ATTR_HEALTH_COST_SCALAR, _power_handle(g, power))) * (1.0 - discount)
+
+
+## Pays `power`'s Health Cost Per Target for up to `targets` targets: how many were paid for.
+func pay_health_per_target(power: String, targets: int) -> int:
+	var cost := _health_cost(_native_game(), power, TAG_HEALTH_COST_PER_TARGET)
+	if cost <= 0.0:
+		return targets
+	var paid := 0
+	while paid < targets and life - cost >= 1.0:
+		life = maxf(1.0, life - cost)
+		paid += 1
+	return paid
+
+
 ## A combo power's next stage and when it was used (power -> [stage, time]); a use within COMBO_KEEP
 ## seconds goes on to the next stage (ours: the game's window is not in the data).
 var combo_stage := {}
@@ -4213,7 +4605,9 @@ const COMBO_KEEP := 2.0
 
 ## The speed a power's animation plays at: its Attack Speed tag (a combo stage's Combo Attack Speed
 ## N), the hero's attacks a second when the tag is not there or gives nothing we can work out; below
-## a millionth it is 0.3, and never under 0.1.
+## a millionth it is 0.3; a power that moves the hero (IsTranslate) then times max(Movement_Scalar_Total,
+## 0.75) (braki2 108: a leap or a charge plays faster with movement speed, never slower than 0.75);
+## never under 0.1.
 func _power_pace(g: Object, power: String, stage := -1) -> float:
 	var tag := SkillsLib.TAG_COMBO_SPEED + stage if stage >= 0 else SkillsLib.TAG_ATTACK_SPEED
 	var pace := SkillsLib.value(g, power, tag, 1, []) if g != null and not power.is_empty() else 0.0
@@ -4221,34 +4615,112 @@ func _power_pace(g: Object, power: String, stage := -1) -> float:
 		pace = attacks_per_second()
 	if pace < 0.000001:
 		pace = 0.3
+	if g != null and not power.is_empty() and SkillsLib.value(g, power, SkillsLib.TAG_IS_TRANSLATE, 1, []) > 0.0:
+		pace *= maxf(movement_scalar(), 0.75)
 	return maxf(pace, 0.1)
 
 
-## Plays `player`'s current animation `pace` times as fast, back to 1 when it has played once.
+## A ScaledAnimTiming power's speed (braki2 108: leaps, charges): the one at which the playing
+## animation's own travel (its average velocity, meta "speed", times its length) covers the way to
+## `to`, held between Scaled Animation Timing Min and Max (defaults 0.75, 1.25) times `pace` (ours:
+## the bounds scale with the power's speed scalar, the travel ratio itself does not); `pace` for the
+## other powers, or when the animation does not move or the point is under the hero.
+const TAG_SCALED_TIMING := 0x50200      # ScaledAnimTiming (bool)
+const TAG_SCALED_TIMING_MIN := 0x40436  # Scaled Animation Timing Min
+const TAG_SCALED_TIMING_MAX := 0x40437  # Scaled Animation Timing Max
+
+
+func _scaled_pace(g: Object, power: String, pace: float, to: Vector3) -> float:
+	if g == null or power.is_empty() or is_nan(to.x) or walker == null or SkillsLib.int_tag(g, power, TAG_SCALED_TIMING, 0) == 0:
+		return pace
+	var playing := walker_player.current_animation
+	if playing == &"" or not walker_player.has_animation(playing):
+		return pace
+	var anim := walker_player.get_animation(playing)
+	var travel := (float(anim.get_meta("speed", 0.0)) if anim.has_meta("speed") else 0.0) * walker_player.current_animation_length
+	var far := Vector2(to.x - walker.position.x, to.y - walker.position.y).length()
+	if travel <= 0.0 or far < 0.01:
+		return pace
+	var low := SkillsLib.value_or(g, power, TAG_SCALED_TIMING_MIN, 0.75)
+	var high := SkillsLib.value_or(g, power, TAG_SCALED_TIMING_MAX, 1.25)
+	return clampf(travel / far, low * pace, maxf(high, low) * pace)
+
+
+## Plays `player`'s current animation `pace` times as fast, back to 1 when it has played once (not when
+## another play has taken over the player meanwhile: its own pace stays).
+var pace_serial := 0
+
+
 func _pace_player(player: AnimationPlayer, pace: float) -> void:
-	if player == null or is_equal_approx(pace, 1.0):
+	if player == null:
 		return
+	pace_serial += 1
+	var mine := pace_serial
+	player.set_meta("pace_serial", mine)
 	player.speed_scale = pace
-	get_tree().create_timer(player.current_animation_length / pace).timeout.connect(
-			func() -> void: if is_instance_valid(player): player.speed_scale = 1.0)
+	if is_equal_approx(pace, 1.0):
+		return
+	get_tree().create_timer(player.current_animation_length / pace).timeout.connect(func() -> void:
+		if is_instance_valid(player) and player.has_meta("pace_serial") and int(player.get_meta("pace_serial")) == mine:
+			player.speed_scale = 1.0)
 
 
-## When the playing animation's first hit comes, in seconds at its own speed: its first contact
-## keyframe (animation_info "contacts", kept on the animation by _chosen_animation), else HIT_AT of
-## its length (ours).
+## When the hero may start its next power while the playing one goes on (braki2 108): the playing
+## animation's earliest interrupt keyframe (+0x120, meta "interrupt") at `pace`, held between its last
+## contact moment and its full length; its full length when it has none. Kept with the animation's key:
+## [key, time].
+var hero_free: Array = [&"", 0.0]
+
+
+func _set_interruptible(pace: float) -> void:
+	var playing := walker_player.current_animation
+	var length := walker_player.current_animation_length
+	var at := length
+	var anim: Animation = walker_player.get_animation(playing) if playing != &"" and walker_player.has_animation(playing) else null
+	var cut := float(anim.get_meta("interrupt", -1.0)) if anim != null and anim.has_meta("interrupt") else -1.0
+	if cut >= 0.0:
+		var last := 0.0
+		var slots: PackedFloat32Array = anim.get_meta("contact_slots", PackedFloat32Array()) \
+				if anim.has_meta("contact_slots") else PackedFloat32Array()
+		for k: float in slots:
+			last = maxf(last, k)
+		if slots.is_empty() or last <= 0.0:
+			last = _first_contact(walker_player)
+		at = clampf(cut, minf(last, length), length)
+	hero_free = [playing, _now() + at / maxf(pace, 0.01)]
+
+
+## Whether a hero animation still holds the next power back: one playing ("hero/...") before the moment
+## _set_interruptible kept for it (any other hero animation: until its end, as before).
+func _hero_busy() -> bool:
+	if walker_player == null or not String(walker_player.current_animation).begins_with("hero/"):
+		return false
+	return not (walker_player.current_animation == StringName(hero_free[0]) and _now() >= float(hero_free[1]))
+
+
+## When the playing animation's first hit comes, in seconds at its own speed: its contact keyframe 0
+## (animation_info "contact_slots", kept on the animation by _chosen_animation; braki2 108: by index,
+## and a negative one, none at that index, is the end of the animation), else its first contact
+## ("contacts", an older reading), else HIT_AT of its length (ours: an animation without any contact
+## keyframe).
 static func _first_contact(player: AnimationPlayer) -> float:
 	var length := player.current_animation_length
 	if player.current_animation != &"" and player.has_animation(player.current_animation):
-		var contacts: PackedFloat32Array = player.get_animation(player.current_animation).get_meta(
-				"contacts", PackedFloat32Array())
+		var anim := player.get_animation(player.current_animation)
+		var slots: PackedFloat32Array = anim.get_meta("contact_slots", PackedFloat32Array()) \
+				if anim.has_meta("contact_slots") else PackedFloat32Array()
+		if not slots.is_empty() and Array(slots).any(func(k: float) -> bool: return k >= 0.0):
+			return minf(slots[0], length) if slots[0] >= 0.0 else length
+		var contacts: PackedFloat32Array = anim.get_meta("contacts", PackedFloat32Array())
 		if not contacts.is_empty():
 			return minf(contacts[0], length)
 	return length * HIT_AT
 
 
 ## The playing animation's contact keyframes by index (braki2 202): [[n, seconds at its own speed]] for
-## each n of 0..3 the animation has (animation_info "contact_slots", kept by _chosen_animation); an
-## animation without any gives [[0, _first_contact]] (ours: the engine's guessed hit moment).
+## each n of 0..3 (animation_info "contact_slots", kept by _chosen_animation); a negative one (no contact
+## at that index) is the end of the animation (braki2 108). An animation without any contact keyframe
+## gives [[0, _first_contact]] (ours: the engine's guessed hit moment).
 static func _contact_moments(player: AnimationPlayer) -> Array:
 	var out: Array = []
 	var length := player.current_animation_length
@@ -4256,9 +4728,9 @@ static func _contact_moments(player: AnimationPlayer) -> Array:
 		var anim := player.get_animation(player.current_animation)
 		var slots: PackedFloat32Array = anim.get_meta("contact_slots", PackedFloat32Array()) \
 				if anim.has_meta("contact_slots") else PackedFloat32Array()
-		for n in mini(slots.size(), 4):
-			if slots[n] >= 0.0:
-				out.append([n, minf(slots[n], length)])
+		if Array(slots).any(func(k: float) -> bool: return k >= 0.0):
+			for n in mini(slots.size(), 4):
+				out.append([n, minf(slots[n], length) if slots[n] >= 0.0 else length])
 	if out.is_empty():
 		out.append([0, _first_contact(player)])
 	return out
@@ -4601,15 +5073,17 @@ func knock_back(piece: Node3D, magnitude: float, height := KNOCKBACK_HEIGHT, gra
 
 
 ## --- A skill's own buff on the hero (SkillsLib.generic_buff, stack_buff): a power that sets Generic
-## Buff Attributes gives the hero those attributes (the ones the engine uses: LootLib.stat_name) for its
-## Buff Duration from each use, kept per power and buff index. Ours: the generic buff is buff index 0;
-## the hero is the caster and the buff level is the skill level the formulas see (1); the stack rule is
-## Refresh (SKILL_BUFF_RULE: a power's own rule is set in its script, which is not run) up to its
-## Generic Buff Max Stack 0; stacked instances add their amounts (how the game combines them was not
-## traced); every one ends at death (the game's "remove on death"; a script's PersistAfterDeath is not
-## read). The foes' controls (_control) keep the longest end, as BUFF_STACK_LONGEST. ---
-var skill_buffs := {}  # "power|buff index" -> [{"source", "level", "until", "stats"}]
-const SKILL_BUFF_RULE := SkillsLib.BUFF_STACK_REFRESH
+## Buff Attributes gives the hero those attributes (the ones the engine uses: LootLib.stat_name), kept
+## per power and buff index 0, the hero the caster, the buff level the skill level the formulas see (1).
+## Braki2 114: a power whose SpellFunc tags name the generic attribute buff spell effect (0xE2100) gives
+## them as the game's effect does: stack rule Never, no end, kept through death; another power's use
+## (the engine's older path; ours: the game applies the tags only through that effect, shrines and
+## monster brains) gives them for its Buff Duration Min + Delta under the default rule, Never stack too.
+## The amounts count only while the hands pass the weapon checks (Generic Buff Weapon Class Requirement
+## for the main hand, ... Offhand for the off hand: the item labels, loot.gd has_label); else they are 0.
+## The foes' controls (_control) keep the longest end, as BUFF_STACK_LONGEST. ---
+var skill_buffs := {}  # "power|buff index" -> [{"source", "level", "until", "stats", "persist", "weapon", "offhand"}]
+const SKILL_BUFF_RULE := SkillsLib.BUFF_STACK_NEVER
 const SKILL_BUFF_SOURCE := 0  # the hero as the caster
 
 
@@ -4626,13 +5100,28 @@ func _skill_buff(g: Object, power: String) -> void:
 		return
 	var key := "%s|0" % power
 	var instances: Array = skill_buffs.get(key, [])
+	var spell := bool(buff.get("spell", false))
 	var seconds := float(buff["seconds"])
-	var made := {"source": SKILL_BUFF_SOURCE, "level": 1, "until": _now() + seconds, "stats": gives}
+	var made := {"source": SKILL_BUFF_SOURCE, "level": 1, "until": INF if spell else _now() + seconds, "stats": gives,
+			"persist": spell, "weapon": int(buff.get("weapon", -1)), "offhand": int(buff.get("offhand", -1))}
 	if not SkillsLib.stack_buff(instances, made, SKILL_BUFF_RULE, int(buff["max_stack"])):
 		return
 	skill_buffs[key] = instances
 	_hero_progress(g, false)
-	get_tree().create_timer(seconds + 0.05).timeout.connect(_skill_buffs_ended)
+	if not spell:
+		get_tree().create_timer(seconds + 0.05).timeout.connect(_skill_buffs_ended)
+
+
+## Whether a skill buff's weapon checks pass (braki2 114): each hand's item carries the label its
+## check names (none named: passes).
+func _buff_weapons_pass(b: Dictionary) -> bool:
+	if loot == null:
+		return true
+	var main_label := int(b.get("weapon", -1))
+	var off_label := int(b.get("offhand", -1))
+	if main_label >= 1 and not bool(loot.call("has_label", equipped.get(3, {}), main_label)):
+		return false
+	return off_label < 1 or bool(loot.call("has_label", equipped.get(4, {}), off_label))
 
 
 ## What the skills' buffs give now (stat -> amount); the ended ones are taken away first.
@@ -4646,9 +5135,11 @@ func skill_buff_stats() -> Dictionary:
 			continue
 		skill_buffs[key] = left
 		for b: Dictionary in left:
+			if not _buff_weapons_pass(b):
+				continue  # a hand fails its weapon check: the amounts are 0 (braki2 114)
 			var gives: Dictionary = b["stats"]
 			for k: String in gives:
-				out[k] = LootLib.add_stat(out, k, float(gives[k]))
+				out[k] = _add_stat(out, k, float(gives[k]))  # skills_damage kept as a share
 	return out
 
 
@@ -4697,9 +5188,10 @@ func _hero_female() -> bool:
 ## the percent every attack speed bonus added together (a shrine's, the gems', paragon, sets: shares
 ## added, not multiplied source by source), the cap the globals' attack speed item percent cap / 100
 ## (none when the globals give none); within 0.01 and 5. Ours: every source counted as capped (which
-## buffs are uncapped is not read); the off hand's speed when dual wielding not used.
+## buffs are uncapped is not read). The weapon is the current hand's (Attacks_Per_Second_Item_
+## CurrentHand, braki2 113: a dual wielder's off hand when DualWield_Hand says so).
 func attacks_per_second() -> float:
-	var w: Dictionary = equipped.get(3, {})
+	var w := _hand_weapon()
 	var base := float(w.get("attacks_per_second", 0.0)) if float(w.get("attacks_per_second", 0.0)) > 0.0 else 1.0
 	var bonus: float = ((shrines.call("attack_speed") if shrines != null else 1.0) - 1.0) \
 			+ (float(_gem("attack_speed", [], 1.0)) - 1.0) + float(gear_stats().get("attack_speed", 0.0))
@@ -4707,6 +5199,63 @@ func attacks_per_second() -> float:
 	if cap > 0.0:
 		bonus = minf(bonus, cap)
 	return clampf(base * maxf(0.1, 1.0 + bonus), 0.01, 5.0)
+
+
+## --- Dual wielding (braki2 113): a one-handed weapon in each hand. Whenever such a hero starts a
+## power: one that Uses Mainhand Only (0x503D0; a combo stage also Combo Level N Uses Main Hand Only,
+## 0x50867 + stage) takes the main hand (the off hand when there is no main-hand weapon but a one-handed
+## one in the off hand); else one Affected By Dual Wield (0x50300) takes DualWield_Hand_Next, which
+## then flips; the others the main hand. The chosen hand (DualWield_Hand) gives the weapon speed
+## (attacks_per_second) and the blow's damage (_weapon_hit). Ours: the plain swing counts as affected
+## by dual wield; a channel's pulse of an affected power flips the hand (the scripts'
+## PowerSwitchDualWieldHand). ---
+const TAG_AFFECTED_BY_DUAL_WIELD := 0x50300
+const TAG_MAINHAND_ONLY := 0x503D0
+const TAG_MAINHAND_ONLY_COMBO := 0x50867  # + stage (Combo Level 1..3)
+const ONE_HANDED := 1                     # WEAPON_CLASSES: a one-handed weapon
+var dual_hand := 0       # DualWield_Hand: 0 the main hand, 1 the off hand
+var dual_hand_next := 0  # DualWield_Hand_Next
+
+
+func dual_wielding() -> bool:
+	return equipped.has(3) and equipped.has(4) and _weapon_class(equipped[3]) == ONE_HANDED \
+			and _weapon_class(equipped[4]) == ONE_HANDED
+
+
+## The weapon of the current hand ({} bare-handed).
+func _hand_weapon() -> Dictionary:
+	if dual_hand == 1 and equipped.has(4) and _weapon_class(equipped[4]) == ONE_HANDED:
+		return equipped[4]
+	return equipped.get(3, {})
+
+
+## A power started (`power` "" for the plain swing; `stage` a combo's): the hand it uses.
+func _choose_hand(g: Object, power: String, stage := -1) -> void:
+	var off_only := not equipped.has(3) and equipped.has(4) and _weapon_class(equipped[4]) == ONE_HANDED
+	if not dual_wielding():
+		dual_hand = 1 if off_only else 0
+		return
+	var main_only := false
+	var affected := power.is_empty()
+	if g != null and not power.is_empty():
+		main_only = SkillsLib.value(g, power, TAG_MAINHAND_ONLY, 1, []) > 0.0 or (stage >= 0 and stage < 3
+				and SkillsLib.value(g, power, TAG_MAINHAND_ONLY_COMBO + stage, 1, []) > 0.0)
+		affected = SkillsLib.value(g, power, TAG_AFFECTED_BY_DUAL_WIELD, 1, []) > 0.0
+	if main_only:
+		dual_hand = 0
+	elif affected:
+		dual_hand = dual_hand_next
+		dual_hand_next = 1 - dual_hand
+	else:
+		dual_hand = 0
+
+
+## The current hand flipped (a script's PowerSwitchDualWieldHand, a channel's pulse): only while dual
+## wielding; the next power takes the other one.
+func switch_hand() -> void:
+	if dual_wielding():
+		dual_hand = 1 - dual_hand
+		dual_hand_next = 1 - dual_hand
 
 
 ## The hero's Movement_Scalar_Total: Movement_Scalar (1) times (1 + its movement bonus: paragon, sets
@@ -4991,28 +5540,43 @@ func _dot_tick() -> void:
 
 
 ## A channelled skill (its IsChannelled tag) goes on while its button is held and the hero has the
-## resource: its animation loops, its casting and buff effect groups stay on the hero, and each tick
-## (one attack: 1 / attacks a second) costs its Continual Resource Cost and deals its share of a
-## weapon's blow for that tick (the description's share as a second's) to the foes in reach, or sends
-## its missile. One that moves the hero (IsTranslate: a charge, a whirlwind) carries it toward the
-## pointer at CHANNEL_DASH times the faster of its animation's speed and the run's, times its Walking
-## Speed Multiplier, through the foes (they do not stop it: the game's special walk), striking those
-## it passes all round. The tick and the dash are ours.
+## resource: its animation loops, its casting and buff effect groups stay on the hero, and each pulse
+## costs its continual cost (channel_pay) and deals its share of a weapon's blow for that pulse (the
+## description's share as a second's) to the foes in reach, or sends its missile. One that moves the
+## hero (IsTranslate: a charge, a whirlwind) carries it toward the pointer at CHANNEL_DASH times the
+## faster of its animation's speed and the run's, times its Walking Speed Multiplier, through the foes
+## (they do not stop it: the game's special walk), striking those it passes all round. The dash is
+## ours. Braki2 190: the pulse period is the power's Buff Duration Between Pulses (0x513E0) when it has
+## one (ours: the scripts' period stands behind it), else one attack (1 / attacks a second, ours); the
+## hero's channel lockout (Power_Channel_Lockout_Time, channel_lockout) is set to the pulse's time plus
+## its period, and a pulse due while it runs waits for its end, so stopping and starting again gives
+## no extra pulses. A power that runs from its script (power_scripts.gd) is cast as such: its
+## OnCreate / OnStart, its animation's contacts on the first loop, its channelled buff's pulses
+## (PowerBuffSetChanneled, PowerDoChanneledContinualCosts); the engine then only keeps the hold, the
+## loop and the move, and the end runs the script's OnEnd and OnInterrupt (end_channel).
 var channel := {}
 var channel_hold := false  # kept on without a button (a probe's)
+var channel_lockout := 0.0  # Power_Channel_Lockout_Time of the hero (s)
 const CHANNEL_DASH := 1.5
+const TAG_PULSE_PERIOD := 0x513E0  # Buff Duration Between Pulses
 
 
-func _start_channel(slot: int, power: String, key: StringName) -> void:
+## A channel's pulse period (above).
+func _channel_period(g: Object, power: String) -> float:
+	var period := SkillsLib.value_or(g, power, TAG_PULSE_PERIOD, 0.0) if g != null else 0.0
+	return period if period > 0.0 else 1.0 / maxf(attacks_per_second(), 0.2)
+
+
+func _start_channel(slot: int, power: String, key: StringName, target: Node3D = null, at := Vector2.ZERO) -> void:
 	var g := _native_game()
 	var loop := _looped(key)
 	_play_blended(walker_player, loop, ACT_BLEND)
-	var aps := attacks_per_second()
 	var anim := walker_player.get_animation(loop)
 	var speed := maxf(float(anim.get_meta("speed", 0.0)) if anim != null else 0.0,
 			_move_speed(walker_player, WALK_SPEED)) * CHANNEL_DASH
-	channel = {"power": power, "slot": slot, "anim": loop, "tick": 1.0 / maxf(aps, 0.2), "next": 0.0,
-			"cost": _skill_cost(g, power, true, power_totals()),
+	channel = {"power": power, "slot": slot, "anim": loop, "tick": _channel_period(g, power),
+			"next": maxf(0.0, channel_lockout - _now()), "secondary": _pays_secondary(g, power),
+			"dual": SkillsLib.value(g, power, TAG_AFFECTED_BY_DUAL_WIELD, 1, []) > 0.0,
 			"share": _skill_share(g, power), "kind": _skill_kind(g, power), "missile": _skill_missile(g, power),
 			"translate": SkillsLib.value(g, power, SkillsLib.TAG_IS_TRANSLATE, 1, []) > 0.0,
 			"speed": speed * maxf(SkillsLib.value(g, power, SkillsLib.TAG_WALK_MULTIPLIER, 1, []), 1.0),
@@ -5021,6 +5585,40 @@ func _start_channel(slot: int, power: String, key: StringName) -> void:
 	blow_spends = true
 	blow_primary = _is_primary(power)
 	_status(_skill_name(power))
+	# a scripted channel: its instance, and its first loop's contacts (braki2 190)
+	var point: Vector3 = target.position if target != null else _ground_under(at)
+	if is_nan(point.x):
+		point = walker.position + Vector3(cos(walker.rotation.z), sin(walker.rotation.z), 0.0) * HIT_REACH
+	var run: Dictionary = power_scripts.call("cast", power, target, point) if power_scripts != null else {}
+	if run.is_empty():
+		return
+	channel["run"] = run
+	var name := _skill_name(power)
+	for moment: Array in _contact_moments(walker_player):
+		if bool(power_scripts.call("contact_enabled", power, int(moment[0]))):
+			get_tree().create_timer(float(moment[1])).timeout.connect(_script_lands.bind(power, name, run, int(moment[0])))
+
+
+## The continual cost of one pulse of the channelled `power` (braki2 190), for the engine's pulses
+## and the scripts' PowerDoChanneledContinualCosts: _skill_cost's channel cost (the Continual Resource
+## Cost, the Power_Channel_Cost_Override, the percent reductions, the flat ones times the Resource Cost
+## Reduction Coefficient, free casts), the OnCostEffect events with it, then spent from its pool
+## without Resource Cost Min To Cast. False (the channel fails) when the hero is dead or the pool is
+## short (ours: the spend is refused, the rest not taken).
+func channel_pay(power: String) -> bool:
+	if hero_dead:
+		return false
+	var g := _native_game()
+	var secondary := _pays_secondary(g, power)
+	var cost := _skill_cost(g, power, true, power_totals())
+	if power_scripts != null:
+		power_scripts.call("spent", power, cost, resource2_kind if secondary else -1)
+	if cost <= 0.0:
+		return true
+	if cost > _pool(secondary) + 0.001:
+		return false
+	_spend(cost, secondary)
+	return true
 
 
 ## A looping copy of the hero's skill animation `key` ("hero/loop_<tag>"), made once.
@@ -5084,14 +5682,21 @@ func _step_channel(delta: float) -> void:
 
 
 func _channel_tick() -> void:
-	var cost := float(channel["cost"])  # its Continual Resource Cost after the reductions (_skill_cost)
-	if _free_cost():
-		cost = 0.0
-	if cost > resource + 0.001:
-		_status(_word("Not enough %s to use this skill." % resource_spec[0]))
+	if channel.has("run"):
+		return  # a scripted channel pulses through its own buff (power_scripts.gd)
+	var now := _now()
+	if now < channel_lockout:
+		channel["next"] = channel_lockout - now  # the lockout still runs: the pulse waits for its end
+		return
+	var secondary := bool(channel.get("secondary", false))
+	if not channel_pay(String(channel["power"])):
+		_status(_word("Not enough %s to use this skill." % _pool_name(secondary)))
 		_end_channel()
 		return
-	resource -= cost
+	channel_lockout = now + float(channel["tick"])
+	last_attack = now
+	if bool(channel.get("dual", false)):
+		switch_hand()  # an affected channel's pulse takes the other hand (braki2 113, ours)
 	channel["ticks"] = int(channel.get("ticks", 0)) + 1
 	_new_blow(String(channel["power"]))  # a tick is one attack: its own life on hit
 	var share := float(channel["share"]) * float(channel["tick"])
@@ -5105,7 +5710,7 @@ func _channel_tick() -> void:
 	var moving := bool(channel["translate"])
 	var hit := _strike(_weapon_hit() * share, String(channel["kind"]), HIT_REACH, 180.0 if moving else HIT_ARC, power)
 	if hit > 0:
-		resource = minf(_resource_top(), resource + SkillsLib.gain(_native_game(), power))
+		gain_resource(SkillsLib.gain(_native_game(), power))
 
 
 func _end_channel() -> void:
@@ -5114,7 +5719,10 @@ func _end_channel() -> void:
 	for h: int in channel.get("fx", []):
 		if effect_groups != null:
 			effect_groups.call("remove", h)
+	var run: Dictionary = channel.get("run", {})
 	channel = {}
+	if not run.is_empty() and power_scripts != null:
+		power_scripts.call("end_channel", run)  # its OnEnd, then OnInterrupt (braki2 190)
 	if walker_player != null and String(walker_player.current_animation).begins_with("hero/loop_"):
 		walker_player.play(&"idle", ACT_BLEND)
 
@@ -5352,7 +5960,7 @@ func _skill_lands(power: String, name: String, aim := Vector3(NAN, 0, 0), reach 
 	blow_spends = g != null and SkillsLib.value(g, power, SkillsLib.TAG_COST, 1, []) > 0.0  # a spender (globes)
 	blow_primary = _is_primary(power)
 	if _summon_skill(g, power):  # its pets deal its damage (braki2 184)
-		resource = minf(_resource_top(), resource + SkillsLib.gain(g, power))
+		gain_resource(SkillsLib.gain(g, power))
 		_status(name)
 		return
 	var share := _skill_share(g, power)
@@ -5361,7 +5969,7 @@ func _skill_lands(power: String, name: String, aim := Vector3(NAN, 0, 0), reach 
 	var missile := _skill_missile(g, power)
 	if not missile.is_empty():
 		_fly_missile(missile, _weapon_hit() * share * _damage_scale(), kind, power, point, clicked)
-		resource = minf(_resource_top(), resource + SkillsLib.gain(g, power))
+		gain_resource(SkillsLib.gain(g, power))
 		_status(name)
 		return
 	var struck := []
@@ -5388,7 +5996,7 @@ func _skill_lands(power: String, name: String, aim := Vector3(NAN, 0, 0), reach 
 	dot_hit = {}
 	_control(g, power, struck, stage)
 	var gain := SkillsLib.gain(g, power) if g != null and (hit > 0 or share == 0.0) else 0.0
-	resource = minf(_resource_top(), resource + gain)
+	gain_resource(gain)
 	if hit > 0 and current_hero.is_empty():  # the viewer's count; a game shows the skill's name
 		_status("%s reaches %d %s%s" % [name, hit, "creature" if hit == 1 else "creatures",
 				" (+%d %s)" % [int(gain), resource_spec[0]] if gain > 0.0 else ""])
@@ -6986,20 +7594,23 @@ func _on_world_right_click(at: Vector2) -> void:
 func _swing(toward: Vector3) -> void:
 	if walker == null or walk_map == null or walker_player == null or not walker_player.has_animation(&"hero/attack"):
 		return
-	if String(walker_player.current_animation).begins_with("hero/"):
-		return  # a swing is not cut short: a press counts only once the last swing has ended
+	if _hero_busy():
+		return  # a swing is cut short only from its earliest interrupt on (braki2 108)
 	_face_toward(_aim(toward))
 	walk_path = PackedVector3Array()
 	use_target = null
 	attack_target = null
+	_choose_hand(_native_game(), "")  # dual wielding: the hand this swing takes (braki2 113)
 	_play_blended(walker_player, &"hero/attack", ACT_BLEND)
+	last_attack = _now()
 	_gem("attacked", [], null)
 	# the basic attack plays at the hero's attacks a second (the weapon's, Frenzied, the gems' Swiftness
-	# and Blood Frenzy, paragon, sets), its blow at the animation's contact moment
-	var fast := attacks_per_second()
+	# and Blood Frenzy, paragon, sets) times its speed roll, its blow at the animation's contact moment
+	var fast := attacks_per_second() * _speed_roll(walker_player)
 	_swing_trails(fast)
 	var contact := _first_contact(walker_player) / fast
 	_pace_player(walker_player, fast)
+	_set_interruptible(fast)
 	get_tree().create_timer(contact).timeout.connect(_swing_lands)
 
 
@@ -7277,7 +7888,7 @@ func _on_hit_gains(dealt: float, gear: Dictionary) -> void:
 		heal_hero(float(gear["life_steal"]) * dealt)
 	var proc := _proc_coefficient(blow_skill)
 	if float(gear.get("resource_on_hit", 0)) > 0.0 and proc > 0.0:
-		resource = minf(_resource_top(), resource + float(gear["resource_on_hit"]) * proc)
+		gain_resource(float(gear["resource_on_hit"]) * proc)
 	if float(gear.get("life_on_hit", 0)) > 0.0 and blow_life_ok and life_hit_cast != blow_cast:
 		life_hit_cast = blow_cast
 		heal_hero(float(gear["life_on_hit"]))
@@ -10045,6 +10656,7 @@ func _play_hero(hero: Dictionary) -> void:
 	current_hero["dungeons"] = {}
 	_status("")  # a viewer note left from before (click an actor...) has no place in the game
 	resource_kind = ""  # another hero: its resource starts afresh (_reset_bar)
+	resource2_kind = -2  # and its secondary resource (_step_bar)
 	opening_due = true
 	if scripting != null:
 		scripting.set("said_this_game", {})
@@ -14642,9 +15254,10 @@ func _replace_hero() -> void:
 		camera.follow = walker
 
 
-## A blow's damage: the equipped weapon's range (the item's damage minimum and range), or bare hands.
+## A blow's damage: the current hand's weapon's range (the item's damage minimum and range; braki2 113:
+## a dual wielder's off hand on its turn), or bare hands.
 func _weapon_hit() -> float:
-	var w: Dictionary = equipped.get(3, {})
+	var w := _hand_weapon()
 	if broken(w):
 		w = {}  # a broken weapon: bare hands
 	elif not w.is_empty():
@@ -16078,7 +16691,9 @@ func _bound_animation(g: Object, piece: Node3D, app: String, ani: String) -> Ani
 
 ## Of a file's bound permutations (the game picks among them) the main one: named as the file
 ## (zombie_male_skinny_idle_neutral among two taunts), else the first; looped, with its speed and
-## sound events. Null when none.
+## sound events. Null when none. Every bound permutation keeps its own numbers (_permutation_metas),
+## and the main one lists them all in the file's order with their weights ("variants": [[Animation,
+## dwWeight]]), for a one-off play that picks among them (braki2 108, _hero_variant).
 static func _chosen_animation(animations: Dictionary, ani: String, perms: Array) -> Animation:
 	if animations.is_empty():
 		return null
@@ -16089,24 +16704,55 @@ static func _chosen_animation(animations: Dictionary, ani: String, perms: Array)
 			chosen = n
 	var anim: Animation = animations[chosen]
 	anim.loop_mode = Animation.LOOP_LINEAR
+	var variants: Array = []
+	for perm: Dictionary in perms:
+		var name := String(perm["name"])
+		if animations.has(name):
+			_permutation_metas(animations[name] as Animation, perm)
+			variants.append([animations[name], int(perm.get("weight", 0))])
+	if variants.size() > 1:
+		anim.set_meta("variants", variants)
+	return anim
+
+
+## A bound permutation's numbers from its animation_info row, kept on its animation.
+static func _permutation_metas(anim: Animation, perm: Dictionary) -> void:
 	# How fast it moves: the permutation's average velocity per tick (60 a second), the root motion
 	# the in-place animation stands for (d3sno export W19-5); 0 when it stands still.
-	for perm: Dictionary in perms:
-		if String(perm["name"]) == chosen:
-			anim.set_meta("speed", (perm.get("average_velocity", Vector3.ZERO) as Vector3).length() * 60.0)
-			anim.set_meta("events", SfxLib.sound_events(perm))  # its sounds and footsteps (sfx.gd)
-			# its hit moments (contact keyframes, seconds at its own speed), when the reader gives them
-			anim.set_meta("contacts", perm.get("contacts", PackedFloat32Array()))
-			anim.set_meta("contact_slots", perm.get("contact_slots", PackedFloat32Array()))  # by index (braki2 202)
-			# a ragdoll started in it: its bone speed and momentum factors, and its enable-ragdoll
-			# events (trigger kind 27, seconds at its own speed) (braki 69)
-			anim.set_meta("ragdoll", Vector2(float(perm.get("ragdoll_velocity", 1.0)), float(perm.get("ragdoll_momentum", 1.0))))
-			var starts := PackedFloat32Array()
-			for e: Dictionary in perm.get("events", []):
-				if int(e.get("trigger", -1)) == TRIGGER_RAGDOLL:
-					starts.append(float(e.get("time", 0.0)))
-			anim.set_meta("ragdoll_at", starts)
-	return anim
+	anim.set_meta("speed", (perm.get("average_velocity", Vector3.ZERO) as Vector3).length() * 60.0)
+	anim.set_meta("events", SfxLib.sound_events(perm))  # its sounds and footsteps (sfx.gd)
+	# its hit moments (contact keyframes, seconds at its own speed), when the reader gives them
+	anim.set_meta("contacts", perm.get("contacts", PackedFloat32Array()))
+	anim.set_meta("contact_slots", perm.get("contact_slots", PackedFloat32Array()))  # by index (braki2 202)
+	# a play's speed roll (speed_min +0x68, speed_delta +0x6C) and its earliest interrupt (+0x120,
+	# seconds at its own speed; -1: none) (braki2 108)
+	anim.set_meta("speed_min", float(perm.get("speed_min", 1.0)))
+	anim.set_meta("speed_delta", float(perm.get("speed_delta", 0.0)))
+	anim.set_meta("interrupt", float(perm.get("interrupt", -1.0)))
+	# a ragdoll started in it: its bone speed and momentum factors, and its enable-ragdoll
+	# events (trigger kind 27, seconds at its own speed) (braki 69)
+	anim.set_meta("ragdoll", Vector2(float(perm.get("ragdoll_velocity", 1.0)), float(perm.get("ragdoll_momentum", 1.0))))
+	var starts := PackedFloat32Array()
+	for e: Dictionary in perm.get("events", []):
+		if int(e.get("trigger", -1)) == TRIGGER_RAGDOLL:
+			starts.append(float(e.get("time", 0.0)))
+	anim.set_meta("ragdoll_at", starts)
+
+
+## Which of a file's permutations a play takes (braki2 108): by their weights (dwWeight), `roll` in
+## [0, 1); permutation 0 when every weight is 0.
+static func permutation_pick(weights: Array, roll: float) -> int:
+	var total := 0
+	for w: int in weights:
+		total += maxi(w, 0)
+	if total <= 0:
+		return 0
+	var at := roll * float(total)
+	for i in weights.size():
+		at -= float(maxi(int(weights[i]), 0))
+		if at < 0.0:
+			return i
+	return weights.size() - 1
 
 
 ## How fast a character moves: the speed its walk (or run) animation names, else `fallback`.
@@ -17764,7 +18410,9 @@ func _hero_loses(amount: float, kind: String, by: Variant) -> void:
 	last_hurt = _now()
 	last_hurt_kind = kind
 	amount *= 1.0 - minf(float(power_totals().get("taken", 0.0)), 0.75)  # a power: all damage taken down
-	drain_life(float(_gem("incoming", [amount, kind, by], amount)), FLOAT_TAKEN)
+	var lost := float(_gem("incoming", [amount, kind, by], amount))
+	drain_life(lost, FLOAT_TAKEN)
+	_fury_hurt(lost)  # the Fury power: Fury from life lost (braki2 110)
 	if power_scripts != null:  # the script buffs' OnGetHitEffect
 		power_scripts.call("hero_hit", amount, by)
 
@@ -18167,7 +18815,13 @@ func _hero_dies() -> void:
 	life = 0.0
 	hero_dead = true
 	glory_until = 0.0  # Nephalem Glory goes at death
-	skill_buffs.clear()  # the skills' buffs too (removed on death)
+	for buff_key: String in skill_buffs.keys():  # the skills' buffs too (removed on death), but the generic
+		# attribute buff spell effect's, kept through death (braki2 114)
+		var kept: Array = (skill_buffs[buff_key] as Array).filter(func(b: Dictionary) -> bool: return bool(b.get("persist", false)))
+		if kept.is_empty():
+			skill_buffs.erase(buff_key)
+		else:
+			skill_buffs[buff_key] = kept
 	_kill_hero_pets()  # its pets die with it (summoned again after the revive)
 	if power_scripts != null:
 		power_scripts.call("hero_died")  # the script buffs not kept after death
@@ -20205,8 +20859,7 @@ func _evade_step() -> void:
 		pad_used = true
 		_evade(_pad_world_direction(right), false)
 	evade_stick_out = out
-	if evade_queued != Vector2.ZERO and walker_player != null \
-			and not String(walker_player.current_animation).begins_with("hero/"):
+	if evade_queued != Vector2.ZERO and walker_player != null and not _hero_busy():
 		var dir := evade_queued
 		evade_queued = Vector2.ZERO
 		_evade(dir, true)
@@ -20233,8 +20886,8 @@ func _evade(dir: Vector2, queued: bool) -> bool:
 				return false
 		if _rolling():
 			return false
-		if String(walker_player.current_animation).begins_with("hero/") and channel.is_empty():
-			evade_queued = dir  # a cast plays to its end; the roll follows it
+		if _hero_busy() and channel.is_empty():
+			evade_queued = dir  # a cast plays until its earliest interrupt; the roll follows it
 			return false
 	var now := _now()
 	if float(skill_ready.get(power, 0.0)) > now:

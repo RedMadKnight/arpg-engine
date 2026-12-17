@@ -265,6 +265,44 @@ func _on_menu(id: int) -> void:
 		play(chosen, 0)
 
 
+## The gamepad on the conversation menu (main.gd _pad_talk_step): whether it is open; the highlight moved
+## by `step` entries (separators skipped; 0: the first entry when none is highlighted); the highlighted
+## entry taken; goodbye.
+func pad_menu_open() -> bool:
+	return menu != null and is_instance_valid(menu) and menu.visible
+
+
+func pad_menu_move(step: int) -> void:
+	if not pad_menu_open() or menu.item_count == 0:
+		return
+	var at := menu.get_focused_item()
+	if at < 0:
+		at = -1 if step >= 0 else menu.item_count
+		step = 1 if step >= 0 else -1
+	elif step == 0:
+		return
+	for _i in menu.item_count:
+		at = posmod(at + step, menu.item_count)
+		if not menu.is_item_separator(at) and not menu.is_item_disabled(at):
+			menu.set_focused_item(at)
+			return
+
+
+func pad_menu_accept() -> void:
+	if not pad_menu_open():
+		return
+	var at := menu.get_focused_item()
+	if at < 0:
+		pad_menu_move(0)
+		return
+	_on_menu(menu.get_item_id(at))
+
+
+func pad_menu_back() -> void:
+	if pad_menu_open():
+		_on_menu(1000)
+
+
 ## A menu entry: the text of the conversation's first line the NPC speaks.
 func _menu_title(conversation: String) -> String:
 	var info: Dictionary = g.call("conversation_info", conversation)

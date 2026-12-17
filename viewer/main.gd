@@ -21008,6 +21008,40 @@ func _pad_poll(delta: float) -> void:
 			_pad_button(t, down)
 	_pad_hold_step(delta)
 	_pad_menu_step()
+	_pad_talk_step()
+
+
+## A conversation's choice (talk.gd's menu, a popup window the pad's button events do not reach): read
+## from the pad's state each frame. Up / down (the d-pad or the left stick) move the choice, Cross
+## (button A) takes it, Circle (button B) says goodbye. A button already down when the menu opens
+## (the press that began the talk) counts only once let go.
+var pad_talk_keys := {}
+func _pad_talk_step() -> void:
+	if talk == null or not bool(talk.call("pad_menu_open")):
+		pad_talk_keys = {}
+		return
+	var stick := _pad_left_stick().y
+	var now := {"up": Input.is_joy_button_pressed(pad_device, JOY_BUTTON_DPAD_UP) or stick < -0.5,
+			"down": Input.is_joy_button_pressed(pad_device, JOY_BUTTON_DPAD_DOWN) or stick > 0.5,
+			"accept": Input.is_joy_button_pressed(pad_device, JOY_BUTTON_A),
+			"back": Input.is_joy_button_pressed(pad_device, JOY_BUTTON_B)}
+	if pad_talk_keys.is_empty():
+		pad_talk_keys = now  # (what was down as it opened waits to be let go)
+		talk.call("pad_menu_move", 0)
+		return
+	for k: String in now:
+		if bool(now[k]) and not bool(pad_talk_keys.get(k, false)):
+			pad_used = true
+			match k:
+				"up":
+					talk.call("pad_menu_move", -1)
+				"down":
+					talk.call("pad_menu_move", 1)
+				"accept":
+					talk.call("pad_menu_accept")
+				"back":
+					talk.call("pad_menu_back")
+	pad_talk_keys = now
 	_vibration_step()
 
 
@@ -21017,6 +21051,8 @@ func _pad_button(name: String, pressed: bool) -> bool:
 		return _pad_release(name)
 	pad_used = true
 	var action := pad_action(name)
+	if talk != null and bool(talk.call("pad_menu_open")):
+		return true  # a conversation's choice holds the pad (_pad_talk_step): the hero does nothing
 	if fast_equip != null and fast_equip.visible:
 		return _fast_equip_button(name)
 	if action == "pause" and menus != null:

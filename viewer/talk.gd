@@ -80,19 +80,65 @@ var actors: Array[Node3D] = []
 var queue: Array = []
 var bubble: Label3D = null
 var line_left := -1.0
-var menu: PopupMenu = null
+var menu: CanvasLayer = null  # the talk menu (_open_menu)
 var menu_names: Array[String] = []
 var strings_cache := {}
 var current := ""  # the conversation being played
 var boxed := false  # a conversation chosen in the talk menu: its lines also in the game's box
 var box: Control = null  # the game's conversation box (ConversationDialog.ui), once the game is open
 var box_holder: Control = null
-## The box's portrait: as the game's, the speaker's face, live (a camera of ours in a view of the
+## The box's portrait: as the game's, the speaker's face, a still picture taken as each line starts (a camera of ours in a view of the
 ## same world, at the speaker's head, from the side of whom it speaks to).
 var portrait_cam: Camera3D = null
 const PORTRAIT_FOV := 20.0
 const PORTRAIT_FRAME := 0.36  # of the speaker's height the portrait shows, top to bottom
 var name_of: Callable  # main.gd: a speaker's name (the hero's, or its actor's display name)
+## A speaker not in the world (Cain reading his journal far from Cain, an NPC of another act): its model
+## stands in a stage of its own (a world of its own, lit), its portrait taken there. `stand_in_of`:
+## main.gd, (actor, stage) -> its model put in the stage and posed standing, null when none.
+var stand_in_of: Callable
+var stage: SubViewport = null
+var stand_ins := {}  # actor -> its model in the stage (this conversation's)
+
+
+func _stand_in(actor: String) -> Node3D:
+	if actor.is_empty() or not stand_in_of.is_valid():
+		return null
+	if stand_ins.has(actor) and is_instance_valid(stand_ins[actor]):
+		return stand_ins[actor]
+	if stage == null:
+		stage = SubViewport.new()
+		stage.own_world_3d = true
+		stage.size = Vector2i(2, 2)
+		stage.render_target_update_mode = SubViewport.UPDATE_DISABLED
+		add_child(stage)
+		var root := Node3D.new()
+		root.name = "Space"
+		root.basis = Basis(Vector3(1, 0, 0), Vector3(0, 0, -1), Vector3(0, 1, 0))  # game space: z up
+		stage.add_child(root)
+		var light := DirectionalLight3D.new()
+		light.rotation_degrees = Vector3(-35, 30, 0)
+		stage.add_child(light)
+		var sky := WorldEnvironment.new()
+		sky.environment = Environment.new()
+		sky.environment.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+		sky.environment.ambient_light_color = Color(0.55, 0.5, 0.45)
+		sky.environment.background_mode = Environment.BG_COLOR
+		sky.environment.background_color = Color(0.05, 0.04, 0.03)
+		stage.add_child(sky)
+	var piece: Variant = stand_in_of.call(actor, stage.get_node("Space"))
+	if piece == null:
+		return null
+	(piece as Node3D).set_meta("stand_in", true)
+	stand_ins[actor] = piece
+	return piece
+
+
+func _clear_stand_ins() -> void:
+	for p: Variant in stand_ins.values():
+		if is_instance_valid(p):
+			(p as Node).queue_free()
+	stand_ins.clear()
 const UiDialogLib := preload("res://viewer/ui_dialog.gd")
 
 
@@ -213,6 +259,7 @@ func _reach(kind: int) -> float:
 
 func stop() -> void:
 	_played()
+	_clear_stand_ins()
 	boxed = false
 	if box_holder != null:
 		box_holder.visible = false
@@ -230,36 +277,79 @@ func stop() -> void:
 		audio.call("stop_voice")
 
 
+## The talk menu: a panel above the actor, one button per conversation, those the hero has heard in
+## grey and those not heard yet in gold (ours: the user's choice), then Gossip and Goodbye; a click
+## outside it is Goodbye. (Not a PopupMenu: its entries have no colours of their own.)
+const MENU_NEW := Color(1.0, 0.84, 0.42)
+const MENU_HEARD := Color(0.62, 0.6, 0.56)
+const MENU_OTHER := Color(0.92, 0.9, 0.85)
+var menu_buttons: Array[Button] = []
+
+
 func _open_menu(piece: Node3D, convs: Array, spoken: Array) -> void:
-	menu = PopupMenu.new()
 	menu_names.clear()
+	menu_buttons.clear()
+	var layer := CanvasLayer.new()
+	layer.layer = 4
+	add_child(layer)
+	menu = layer
+	var outside := Control.new()
+	outside.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	outside.mouse_filter = Control.MOUSE_FILTER_STOP
+	outside.gui_input.connect(func(e: InputEvent) -> void:
+		if e is InputEventMouseButton and (e as InputEventMouseButton).pressed:
+			_on_menu(1000))
+	layer.add_child(outside)
+	var panel := PanelContainer.new()
+	var look := StyleBoxFlat.new()
+	look.bg_color = Color(0.05, 0.04, 0.03, 0.92)
+	look.border_color = Color(0.55, 0.42, 0.22, 0.9)
+	look.set_border_width_all(2)
+	look.set_corner_radius_all(3)
+	look.set_content_margin_all(6)
+	panel.add_theme_stylebox_override("panel", look)
+	outside.add_child(panel)
+	var rows := VBoxContainer.new()
+	panel.add_child(rows)
+	var add := func(text: String, id: int, colour: Color) -> void:
+		var b := Button.new()
+		b.text = text
+		b.flat = true
+		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		for k: String in ["font_color", "font_hover_color", "font_focus_color", "font_pressed_color"]:
+			b.add_theme_color_override(k, colour if k == "font_color" else colour.lightened(0.25))
+		b.pressed.connect(_on_menu.bind(id))
+		rows.add_child(b)
+		menu_buttons.append(b)
 	for c: Dictionary in convs:
 		var name := String(c["name"])
-		var title := _menu_title(name)
-		menu.add_item(title, menu_names.size())
+		var heard := was_heard.is_valid() and bool(was_heard.call(name))
+		add.call(_menu_title(name), menu_names.size(), MENU_HEARD if heard else MENU_NEW)
 		menu_names.append(name)
 	if not spoken.is_empty():
-		menu.add_item("Gossip", menu_names.size())
+		add.call("Gossip", menu_names.size(), MENU_OTHER)
 		menu_names.append(String(spoken[randi() % spoken.size()]["name"]))
-	menu.add_separator()
-	menu.add_item("Goodbye", 1000)
-	menu.id_pressed.connect(_on_menu)
-	add_child(menu)
+	rows.add_child(HSeparator.new())
+	add.call("Goodbye", 1000, MENU_OTHER)
 	var camera := get_viewport().get_camera_3d()
 	var at := Vector2(get_viewport().get_visible_rect().size / 2)
 	if camera != null:
 		var head := _head(piece)
 		if not camera.is_position_behind(head):
 			at = camera.unproject_position(head)
-	menu.reset_size()
-	menu.popup(Rect2i(Vector2i(at - Vector2(menu.size.x / 2.0, menu.size.y + 8)), menu.size))
+	panel.reset_size()
+	var size := panel.get_combined_minimum_size()
+	var screen := get_viewport().get_visible_rect().size
+	panel.position = Vector2(clampf(at.x - size.x / 2.0, 0.0, maxf(screen.x - size.x, 0.0)),
+			clampf(at.y - size.y - 8.0, 0.0, maxf(screen.y - size.y, 0.0)))
 
 
 func _on_menu(id: int) -> void:
 	var chosen := menu_names[id] if id >= 0 and id < menu_names.size() else ""
-	if menu != null:
+	if menu != null and is_instance_valid(menu):
 		menu.queue_free()
-		menu = null
+	menu = null
+	menu_buttons.clear()
 	if not chosen.is_empty() and not _never_again(chosen):
 		boxed = true
 		play(chosen, 0)
@@ -269,33 +359,33 @@ func _on_menu(id: int) -> void:
 ## by `step` entries (separators skipped; 0: the first entry when none is highlighted); the highlighted
 ## entry taken; goodbye.
 func pad_menu_open() -> bool:
-	return menu != null and is_instance_valid(menu) and menu.visible
+	return menu != null and is_instance_valid(menu) and not menu_buttons.is_empty()
 
 
 func pad_menu_move(step: int) -> void:
-	if not pad_menu_open() or menu.item_count == 0:
+	if not pad_menu_open():
 		return
-	var at := menu.get_focused_item()
+	var at := -1
+	for i in menu_buttons.size():
+		if menu_buttons[i].has_focus():
+			at = i
 	if at < 0:
-		at = -1 if step >= 0 else menu.item_count
-		step = 1 if step >= 0 else -1
+		at = 0 if step >= 0 else menu_buttons.size() - 1
 	elif step == 0:
 		return
-	for _i in menu.item_count:
-		at = posmod(at + step, menu.item_count)
-		if not menu.is_item_separator(at) and not menu.is_item_disabled(at):
-			menu.set_focused_item(at)
-			return
+	else:
+		at = posmod(at + step, menu_buttons.size())
+	menu_buttons[at].grab_focus()
 
 
 func pad_menu_accept() -> void:
 	if not pad_menu_open():
 		return
-	var at := menu.get_focused_item()
-	if at < 0:
-		pad_menu_move(0)
-		return
-	_on_menu(menu.get_item_id(at))
+	for b: Button in menu_buttons:
+		if b.has_focus():
+			b.pressed.emit()
+			return
+	pad_menu_move(0)
 
 
 func pad_menu_back() -> void:
@@ -447,6 +537,7 @@ func _next_line() -> void:
 	if queue.is_empty():
 		line_left = -1.0
 		boxed = false
+		_clear_stand_ins()
 		if box_holder != null:
 			box_holder.visible = false
 		_played()
@@ -461,7 +552,7 @@ func _next_line() -> void:
 		return  # in the game's box, not over the speaker
 	if String(line["text"]).is_empty() or speaker == null or not is_instance_valid(speaker) or not subtitles:
 		return
-	if lines_in_strip:
+	if lines_in_strip or speaker.has_meta("stand_in"):
 		_show_strip(speaker, String(line["text"]))
 		return
 	bubble = Label3D.new()
@@ -511,7 +602,7 @@ func _show_box(speaker: Node3D, text: String) -> bool:
 			place.add_child(view_box)
 			var view := SubViewport.new()
 			view.world_3d = get_viewport().world_3d
-			view.render_target_update_mode = SubViewport.UPDATE_WHEN_VISIBLE
+			view.render_target_update_mode = SubViewport.UPDATE_DISABLED  # a still picture (_aim_portrait)
 			view_box.add_child(view)
 			portrait_cam = Camera3D.new()
 			portrait_cam.fov = PORTRAIT_FOV
@@ -555,6 +646,8 @@ func _aim_portrait(speaker: Node3D, cam: Camera3D = null) -> void:
 	var to := Vector3.ZERO
 	if other != null and is_instance_valid(other) and other != speaker:
 		to = Vector3(other.position.x - speaker.position.x, other.position.y - speaker.position.y, 0)
+	if speaker.has_meta("stand_in"):
+		to = Vector3.ZERO  # alone in its stage: its face, the way it looks
 	if to.length() < 0.01:  # no one spoken to (the hero's own line): its face, the way it looks
 		to = Vector3(cos(speaker.rotation.z), sin(speaker.rotation.z), 0.0)
 	to = Vector3(to.x, to.y, 0).normalized()
@@ -562,8 +655,13 @@ func _aim_portrait(speaker: Node3D, cam: Camera3D = null) -> void:
 	var far := tall * PORTRAIT_FRAME / (2.0 * tan(deg_to_rad(PORTRAIT_FOV) / 2.0))
 	var eye := aim + to * far + Vector3(0, 0, tall * 0.03)
 	var up := parent.global_transform.basis.z.normalized()
+	var view := cam.get_viewport() as SubViewport
+	if view != null:  # the speaker's world (the stage's for a stand-in); one still picture a line
+		view.world_3d = speaker.get_viewport().world_3d
 	cam.global_position = parent.global_transform * eye
 	cam.look_at(parent.global_transform * aim, up)
+	if view != null:
+		view.render_target_update_mode = SubViewport.UPDATE_ONCE
 
 
 ## Every other line (not of a conversation chosen in the talk menu) in a strip at the bottom, over the
@@ -605,7 +703,7 @@ func _show_strip(speaker: Node3D, text: String) -> void:
 		row.add_child(face)
 		var view := SubViewport.new()
 		view.world_3d = get_viewport().world_3d
-		view.render_target_update_mode = SubViewport.UPDATE_WHEN_VISIBLE
+		view.render_target_update_mode = SubViewport.UPDATE_DISABLED  # a still picture (_aim_portrait)
 		face.add_child(view)
 		strip_cam = Camera3D.new()
 		strip_cam.fov = PORTRAIT_FOV
@@ -645,7 +743,14 @@ func _hide_strip() -> void:
 func _speaker(code: int, npcs: Array) -> Node3D:
 	if code == 0:
 		return hero
-	if code == 1 or code - 1 >= npcs.size():
+	if code - 1 >= npcs.size():
+		return listener
+	if code == 1:
+		var primary := String(npcs[0])
+		if listener == hero and not primary.is_empty() and hero != null \
+				and String(hero.get_meta("actor", "")) != primary:  # its NPC not here: it stands in
+			var shown := _stand_in(primary)
+			return shown if shown != null else listener
 		return listener
 	var wanted := String(npcs[code - 1])
 	var best: Node3D = null
@@ -656,6 +761,8 @@ func _speaker(code: int, npcs: Array) -> Node3D:
 			if d < gap:
 				gap = d
 				best = a
+	if best == null and not wanted.is_empty():
+		best = _stand_in(wanted)
 	return best if best != null else listener
 
 

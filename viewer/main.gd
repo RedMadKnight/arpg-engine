@@ -306,6 +306,23 @@ func _ready() -> void:
 		if who == walker:
 			return String(current_hero.get("name", ""))
 		return _display_name(String(who.get_meta("actor", "")))
+	talk.stand_in_of = func(actor: String, stage: Node3D) -> Node3D:  # a speaker not in the world: its model
+		var g := _native_game()
+		if g == null or not g.call("has", actor):
+			return null
+		var info: Dictionary = g.call("actor_info", actor)
+		var app := String(info.get("appearance", ""))
+		if app.is_empty():
+			return null
+		var piece := _world_piece(g, app, info.get("looks", []), actor)
+		if piece == null:
+			return null
+		piece.set_meta("actor", actor)
+		piece.set_meta("app", app)
+		stage.add_child(piece)
+		if _play_world_animation(g, piece, app, _tagged_animation(info, STANDING_TAGS)):
+			world_players.pop_back()  # posed in the portrait's stage, not one of the world's
+		return piece
 	talk.strip_lift = func() -> float:  # the lines' strip: over the status line, over the hero's bar
 		return float(STATUS_LIFT[0] if current_hero.is_empty() else STATUS_LIFT[1]) + 26.0
 	add_child(talk)
@@ -9729,12 +9746,17 @@ func _fade_corpse(piece: Node3D, seconds: float) -> void:
 	tween.chain().tween_callback(_corpse_gone.bind(piece))
 
 
-## Hidden, not freed: the lists of players and lights keep it.
+## Gone: freed (off the lists of players and bodies, _take_out_piece), its memory given back; one a
+## script knows (its script id: the script's actor list holds it) is hidden and stilled instead.
 func _corpse_gone(piece: Node3D) -> void:
 	if not is_instance_valid(piece):  # its world was left meanwhile
 		return
 	piece.visible = false
 	piece.set_meta("sunk", true)  # gone for good: a script's ranges do not show it again
+	corpses.erase(piece)
+	if not piece.has_meta("script_id") and piece != walker and piece != follower_piece:
+		_take_out_piece(piece)
+		return
 	var player := _actor_player(piece)
 	if player != null:
 		player.active = false

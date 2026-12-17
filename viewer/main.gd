@@ -16812,20 +16812,21 @@ func _monster_attack_speed(piece: Node3D) -> float:
 	return maxf(0.01, MONSTER_ATTACKS_PER_SECOND + float(attrs.get("Attacks_Per_Second_Bonus", 0.0)))
 
 
-## The globals' difficulty tuning row of this game: row 3 for Master and every Torment, and with
-## `hp_scalars` (the elite and unique-and-boss life scalars) row 3 in a greater rift whatever the
-## difficulty (GlobalsLib.difficulty_params). The cool-downs and the trash conversion take the
-## difficulty's row even in a greater rift (ours: the game's case for them was not traced).
-func _tuning_params(hp_scalars := false) -> Dictionary:
+## The globals' difficulty tuning row of this game: row 3 for Master and every Torment; for what a
+## monster takes when it is made (`at_creation`: the elite and unique-and-boss life scalars and the
+## three monster cool-down scales) row 3 in a greater rift whatever the difficulty, the "from tiered
+## rift" case (GlobalsLib.difficulty_params; braki2 211). The trash conversion, the per-player health
+## globe reduction and the kill experience per player take the game's row even in a greater rift.
+func _tuning_params(at_creation := false) -> Dictionary:
 	return GlobalsLib.difficulty_params(game_globals().get("difficulty_params", []), difficulty,
-			hp_scalars and in_greater_rift())
+			at_creation and in_greater_rift())
 
 
 ## The difficulty's scale of a monster cool-down (`which`: initial_cooldown_scale,
-## attack_cooldown_scale, closing_cooldown_scale; the server globals' difficulty params row), 1.0 when
-## missing or not positive.
+## attack_cooldown_scale, closing_cooldown_scale; the server globals' difficulty params row, row 3 in a
+## greater rift), 1.0 when missing or not positive.
 func _cooldown_scale(which: String) -> float:
-	var params := _tuning_params()
+	var params := _tuning_params(true)
 	var v := float(params.get(which, 1.0))
 	return v if v > 0.0 else 1.0
 

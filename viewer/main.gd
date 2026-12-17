@@ -5619,6 +5619,85 @@ var dot_next := 0.0
 var dot_crit := false       # the DoT tick being dealt comes from a critical hit (braki2 242)
 
 
+## --- Damage over time from a power's duration tags (braki2 241), whoever casts it: a non-scripted
+## power's duration per element is Bleed Duration (0x508C0) for physical, Fire Duration (0x508F8),
+## Arcane Duration (0x508E0), Holy Duration (0x508F0); the other elements none (ours: the power's
+## Bleed_Duration attribute is not read). A monster's blow landing on the hero with such a duration
+## turns that element's amount, after the hero's resistance, reductions, armour and absorbs (ours:
+## before the block, which then takes from the rest), into a DoT debuff on the hero: amount / duration
+## a second for the duration x (1 - Debuff_Duration_Reduction_Percent), ticking every DOT_TICK, its
+## stack rule and max the power's Dot Stacking Method / Max Stack Count (per power, as the foes' DoTs,
+## the remaining-damage test with a max of 1); the hit deals 0 of it. Death drops them, nothing more
+## dealt. The hero's own skills take their duration from these tags first (_skill_over: the
+## description's "over M seconds" only when the tags give none, ours). ---
+const TAG_DOT_DURATION := {"physical": 0x508C0, "fire": 0x508F8, "arcane": 0x508E0, "holy": 0x508F0}
+var hero_dots := {}  # power -> [{"source", "level", "until", "dps", "kind", "last"}]
+var hero_dot_next := 0.0
+
+
+## A power's DoT duration for an element (seconds; 0: dealt at once).
+func _dot_seconds(power: String, kind: String) -> float:
+	if power.is_empty() or not TAG_DOT_DURATION.has(kind):
+		return 0.0
+	return maxf(_power_value(power, int(TAG_DOT_DURATION[kind]), 0.0), 0.0)
+
+
+func _hero_add_dot(power: String, kind: String, total: float, seconds: float) -> void:
+	if hero_dead or total <= 0.0:
+		return
+	seconds *= 1.0 - clampf(float(gear_stats().get("debuff_reduction", 0.0)), 0.0, 1.0)
+	if seconds < CC_TICK:
+		_hero_loses(total, kind, null, FLOAT_DOT_TAKEN)  # (ours: too short to tick: dealt at once)
+		return
+	var now := _now()
+	var list: Array = hero_dots.get(power, [])
+	_hero_dot_settle(list, now)
+	var max_stack := int(_power_value(power, SkillsLib.TAG_DOT_MAX_STACK, DOT_MAX_DEFAULT))
+	if max_stack <= 1:
+		for d: Dictionary in list:
+			if (float(d["until"]) - now) * float(d["dps"]) > total:
+				return
+	var made := {"source": 0, "level": 1, "until": now + seconds, "dps": total / seconds, "kind": kind, "last": now}
+	if not SkillsLib.stack_buff(list, made, int(_power_value(power, SkillsLib.TAG_DOT_STACKING, DOT_STACK_DEFAULT)), max_stack):
+		return
+	hero_dots[power] = list
+
+
+## The hero's DoT instances of `list` deal what they owe up to `now`, summed per kind; ended ones go.
+func _hero_dot_settle(list: Array, now: float) -> void:
+	var owed := {}
+	for d: Dictionary in list:
+		var to := minf(now, float(d["until"]))
+		var amount := float(d["dps"]) * maxf(to - float(d["last"]), 0.0)
+		d["last"] = to
+		if amount > 0.0:
+			owed[String(d["kind"])] = float(owed.get(String(d["kind"]), 0.0)) + amount
+	for i in range(list.size() - 1, -1, -1):
+		if float((list[i] as Dictionary)["until"]) <= now:
+			list.remove_at(i)
+	for k: String in owed:
+		if hero_dead:
+			return
+		_hero_loses(float(owed[k]), k, null, FLOAT_DOT_TAKEN)
+
+
+func _hero_dot_tick() -> void:
+	if hero_dots.is_empty():
+		return
+	if hero_dead or walker == null:
+		hero_dots.clear()  # death drops them, nothing more dealt
+		return
+	var now := _now()
+	if now < hero_dot_next:
+		return
+	hero_dot_next = now + DOT_TICK
+	for power: Variant in hero_dots.keys():
+		var list: Array = hero_dots[power]
+		_hero_dot_settle(list, now)
+		if list.is_empty():
+			hero_dots.erase(power)
+
+
 func add_dot(piece: Node3D, total: float, seconds: float, kind: String, power: String, rule := DOT_STACK_DEFAULT,
 		max_stack := DOT_MAX_DEFAULT, crit := false, mitigate := true) -> void:
 	if not is_instance_valid(piece) or piece.get_meta("dead", false) or total <= 0.0 or seconds <= 0.0:
@@ -5672,6 +5751,7 @@ func _dot_settle(piece: Node3D, list: Array, now: float) -> void:
 
 
 func _dot_tick() -> void:
+	_hero_dot_tick()
 	if dot_pieces.is_empty():
 		return
 	var now := _now()
@@ -6121,7 +6201,9 @@ func _skill_lands(power: String, name: String, aim := Vector3(NAN, 0, 0), reach 
 		return
 	var share := _skill_share(g, power)
 	var kind := _skill_kind(g, power)
-	var over := _skill_over(g, power)  # damage dealt over seconds: the whole a damage over time (dot_hit)
+	var over := _dot_seconds(power, kind)  # its duration tag for the element first (braki2 241)
+	if over <= 0.0:
+		over = _skill_over(g, power)  # damage dealt over seconds: the whole a damage over time (dot_hit)
 	var missile := _skill_missile(g, power)
 	if not missile.is_empty():
 		_fly_missile(missile, _weapon_hit() * share * _damage_scale(), kind, power, point, clicked)
@@ -19542,10 +19624,12 @@ func _monster_lands(target: Variant, reach: float, power := "", shot := false) -
 	var blow := monster_blow(piece)
 	var total := 0.0
 	var kind := "physical"
+	var dot_parts := {}  # kind -> its part after resistance (braki2 241)
 	for k: String in blow:
 		var part := float(blow[k]) * (1.0 - _resist_reduction(k, level))
 		if k == "physical":
 			part *= 1.0 - float(gear.get("absorb_physical", 0.0))
+		dot_parts[k] = part
 		total += part
 		if float(blow[k]) > float(blow.get(kind, 0.0)):
 			kind = k
@@ -19558,12 +19642,27 @@ func _monster_lands(target: Variant, reach: float, power := "", shot := false) -
 		total *= 1.0 - float(gear.get("elite_reduction", 0.0))
 	total *= (1.0 - _armour_reduction(level)) * (1.0 - float(gear.get("absorb_all", 0.0))) \
 			* (1.0 - float(hero_stats.get("class_reduction", 0.0)))
+	# the elements with a duration in its power's tags become DoTs on the hero (braki2 241)
+	var dot_over := {}  # kind -> [amount, seconds]
+	var raw_sum := 0.0
+	for k: String in dot_parts:
+		raw_sum += float(dot_parts[k])
+	if total > 0.0 and raw_sum > 0.0:
+		for k: String in dot_parts:
+			var secs := _dot_seconds(power, k)
+			if secs > 0.0:
+				dot_over[k] = [total * float(dot_parts[k]) / raw_sum, secs]
+		for k: String in dot_over:
+			total -= float((dot_over[k] as Array)[0])
+		total = maxf(total, 0.0)
 	var block := minf(1.0, minf(1.0, float(gear.get("block_chance", 0.0))) + float(gear.get("block_uncapped", 0.0)))
 	if block > 0.0 and randf() < block:
 		float_number(walker, FLOAT_BLOCK)
 		total = maxf(0.0, total - (float(gear.get("block_min", 0.0)) + randf() * float(gear.get("block_delta", 0.0)))
 				* (1.0 + float(gear.get("block_percent", 0.0))))
 	_hero_loses(total, kind, piece)
+	for k: String in dot_over:
+		_hero_add_dot(power, k, float((dot_over[k] as Array)[0]), float((dot_over[k] as Array)[1]))
 	if thorny:
 		_thorns(piece, total, gear)
 	if sfx != null:
@@ -19606,14 +19705,14 @@ func hurt_hero(damage: float, kind := "physical") -> void:
 
 ## Life lost to a blow, `amount` after armour and resistances, of `kind`, from the foe `by` (or null):
 ## the legendary gems' share of it first (legendary_gems.gd incoming: a dodge, a shield, a stagger).
-func _hero_loses(amount: float, kind: String, by: Variant) -> void:
+func _hero_loses(amount: float, kind: String, by: Variant, what := FLOAT_TAKEN) -> void:
 	if dev_god:
 		return
 	last_hurt = _now()
 	last_hurt_kind = kind
 	amount *= 1.0 - minf(float(power_totals().get("taken", 0.0)), 0.75)  # a power: all damage taken down
 	var lost := float(_gem("incoming", [amount, kind, by], amount))
-	drain_life(lost, FLOAT_TAKEN)
+	drain_life(lost, what)  # (a DoT's tick: FLOAT_DOT_TAKEN, braki2 241)
 	_fury_hurt(lost)  # the Fury power: Fury from life lost (braki2 110)
 	if power_scripts != null:  # the script buffs' OnGetHitEffect
 		power_scripts.call("hero_hit", amount, by)

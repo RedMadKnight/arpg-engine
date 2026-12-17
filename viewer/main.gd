@@ -3487,6 +3487,14 @@ func _spend(amount: float, secondary: bool) -> void:
 	_spent_heals(amount, resource2_kind if secondary else _primary_kind())
 
 
+## Resource_Gain_Bonus_Percent for resource type `kind` (gear "resource_gain_bonus_<type>", plus the
+## plain "resource_gain_bonus" of a source that names no type): every rise of that resource, its
+## regeneration included, is raised by this share (braki2 215).
+func _gain_share(gear: Dictionary, kind: int) -> float:
+	var share := float(gear.get("resource_gain_bonus", 0.0))
+	return share + float(gear.get("resource_gain_bonus_%d" % kind, 0.0)) if kind >= 0 else share
+
+
 ## The hero's primary resource type (RESOURCE_TYPE_*, RESOURCE_NAMES' index), -1 when unknown.
 func _primary_kind() -> int:
 	return RESOURCE_NAMES.find(String(resource_spec[0])) if not resource_spec.is_empty() else -1
@@ -3503,14 +3511,19 @@ func _spent_heals(amount: float, kind: int) -> void:
 		heal_hero(amount * per)
 
 
-## A resource gained (a blow's, a skill's, a script's, Fury from damage): raised by
-## Resource_Gain_Bonus_Percent (gear "resource_gain_bonus"; ours: for every resource, its parameter
-## not read) before the cap (braki2 110). Fury reaching its maximum starts the full-Fury buff.
-func gain_resource(amount: float, secondary := false) -> void:
+## A resource gained (a blow's, a skill's, a script's, Fury from damage): a gain made `on_hit` is first
+## amount x (1 + Resource_On_Hit_Bonus_Pct) + Resource_On_Hit_Bonus of its type (ours: only the gear's
+## resource on hit is such a gain); then raised by Resource_Gain_Bonus_Percent of its type
+## (_gain_share) before the cap (braki2 110, 215). Fury reaching its maximum starts the full-Fury buff.
+func gain_resource(amount: float, secondary := false, on_hit := false) -> void:
 	if amount <= 0.0:
 		return
 	var gear := gear_stats()
-	amount *= 1.0 + float(gear.get("resource_gain_bonus", 0.0))
+	var kind := resource2_kind if secondary else _primary_kind()
+	if on_hit and kind >= 0:
+		amount = amount * (1.0 + float(gear.get("resource_on_hit_pct_%d" % kind, 0.0))) \
+				+ float(gear.get("resource_on_hit_bonus_%d" % kind, 0.0))
+	amount *= 1.0 + _gain_share(gear, kind)
 	if secondary:
 		resource2 = minf(_secondary_top(), resource2 + amount)
 		return
@@ -3685,14 +3698,16 @@ func _step_bar(delta: float) -> void:
 	# that refills by itself, LIFE_REGEN of life after REGEN_AFTER seconds unhurt
 	var regen := float(hero_stats.get("resource_regen", 0.0))
 	var ooc_resource := float(hero_stats.get("ooc_resource", 0.0))
+	# every rise of a resource is raised by its Resource_Gain_Bonus_Percent (braki2 215); an ebb is not
+	var raise1 := 1.0 + _gain_share(gear, _primary_kind())
 	if _fury_step(delta, top):  # the Barbarian's Fury: its power's ticks (braki2 110)
 		pass
 	elif regen != 0.0 or ooc_resource > 0.0:
-		resource = clampf(resource + regen * delta, 0.0, top)
+		resource = clampf(resource + regen * (raise1 if regen > 0.0 else 1.0) * delta, 0.0, top)
 		if not fighting:
-			resource = minf(top, resource + top * ooc_resource * delta)
+			resource = minf(top, resource + top * ooc_resource * raise1 * delta)
 	elif not resource_spec[3]:  # Fury, Wrath and Spirit, once gained, stay until a skill spends them
-		resource = minf(top, resource + REFILL * top * delta)
+		resource = minf(top, resource + REFILL * top * raise1 * delta)
 	var ooc_life := float(hero_stats.get("ooc_life", 0.0))
 	if not hero_dead:
 		heal_hero(float(hero_stats.get("base_life_regen", 0.0)) * delta)
@@ -3700,7 +3715,8 @@ func _step_bar(delta: float) -> void:
 			heal_hero(life_max * ooc_life * delta)
 		elif ooc_life <= 0.0 and now - last_hurt > REGEN_AFTER:
 			heal_hero(LIFE_REGEN * life_max * delta)
-	resource = minf(top, resource + float(gear.get("resource_regen", 0.0)) * delta)  # sets
+	var set_regen := float(gear.get("resource_regen", 0.0))
+	resource = minf(top, resource + set_regen * (raise1 if set_regen > 0.0 else 1.0) * delta)  # sets
 	# the secondary resource (braki2 110): full at first (a new hero or class), its own regeneration
 	var kind2 := int(hero_stats.get("secondary_type", -1))
 	if kind2 != resource2_kind:
@@ -3708,7 +3724,10 @@ func _step_bar(delta: float) -> void:
 		resource2 = _secondary_top()
 	var top2 := _secondary_top()
 	if resource2_kind >= 0:
-		resource2 = clampf(resource2 + float(hero_stats.get("secondary_regen", 0.0)) * delta, 0.0, top2)
+		var regen2 := float(hero_stats.get("secondary_regen", 0.0))
+		if regen2 > 0.0:
+			regen2 *= 1.0 + _gain_share(gear, resource2_kind)
+		resource2 = clampf(resource2 + regen2 * delta, 0.0, top2)
 	if not hero_dead:
 		heal_hero(float(gear.get("life_regen", 0.0)) * delta)  # sets
 	_globe_regen_tick(delta)
@@ -7963,7 +7982,7 @@ func _on_hit_gains(dealt: float, gear: Dictionary) -> void:
 		heal_hero(float(gear["life_steal"]) * dealt)
 	var proc := _proc_coefficient(blow_skill)
 	if float(gear.get("resource_on_hit", 0)) > 0.0 and proc > 0.0:
-		gain_resource(float(gear["resource_on_hit"]) * proc)
+		gain_resource(float(gear["resource_on_hit"]) * proc, false, true)
 	if float(gear.get("life_on_hit", 0)) > 0.0 and blow_life_ok and life_hit_cast != blow_cast:
 		life_hit_cast = blow_cast
 		heal_hero(float(gear["life_on_hit"]))

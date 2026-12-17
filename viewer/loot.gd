@@ -192,8 +192,12 @@ const RESIST_KINDS := ["physical", "fire", "lightning", "cold", "poison", "arcan
 ## type): life healed per point of that resource spent (ours: read as life per point), stat
 ## spend_heals_<type>, kept as a share.
 const SPENDING_HEALS := 73
+## Attributes with the resource type as their parameter (Switch ids, d3sno x360_attributes; braki2
+## 215): Resource_Gain_Bonus_Percent (1074), Resource_On_Hit_Bonus_Pct (343), Resource_On_Hit_Bonus
+## (344). Stat <name>_<type>, or the plain name when no type is given.
+const RESOURCE_PARAM_STATS := {1074: "resource_gain_bonus", 343: "resource_on_hit_pct", 344: "resource_on_hit_bonus"}
 ## Stats named by a prefix and a parameter that are kept as shares (not rounded).
-const SHARE_PREFIXES := ["spend_heals_"]
+const SHARE_PREFIXES := ["spend_heals_", "resource_gain_bonus", "resource_on_hit_pct", "resource_on_hit_bonus"]
 
 
 ## A stat name for an affix attribute ({attribute, param}), "" when the engine has no use for it.
@@ -207,6 +211,10 @@ static func stat_name(attr: Dictionary) -> String:
 	if id == SPENDING_HEALS:  # per resource type (braki2 214): spend_heals_<type>
 		var kind := int(attr.get("param", -1))
 		return "spend_heals_%d" % kind if kind >= 0 else ""
+	if id in RESOURCE_PARAM_STATS:  # per resource type (braki2 215): <stat>_<type>; no type: the plain stat
+		var rtype := int(attr.get("param", -1))
+		var stem := String(RESOURCE_PARAM_STATS[id])
+		return "%s_%d" % [stem, rtype] if rtype >= 0 else stem
 	return AFFIX_STATS.get(id, "")
 
 

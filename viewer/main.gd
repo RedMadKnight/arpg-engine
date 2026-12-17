@@ -7770,10 +7770,11 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 		if kind == "bleed":
 			return  # (no damage over time on such a target)
 		var state := int(piece.get_meta("damage_state", 0))
-		if state < mini(DAMAGE_STATES_MOST, most) and not (blow and _ignores_wreckables(blow_skill)):
+		var counts := not (blow and _ignores_wreckables(blow_skill))  # an ignoring blow: no state, no death (braki2 232)
+		if counts and state < mini(DAMAGE_STATES_MOST, most):
 			state += 1
 			piece.set_meta("damage_state", state)
-		damage = float(piece.get_meta("life", top)) + 1.0 if state >= most else 0.0
+		damage = float(piece.get_meta("life", top)) + 1.0 if counts and state >= most else 0.0
 	if blow and most < 0 and not dot_hit.is_empty() and not blow_over_time:  # the hit turned into a damage over time (braki2 188; a damage-state target counts the hit instead)
 		add_dot(piece, damage, float(dot_hit["seconds"]), kind, String(dot_hit["power"]), int(dot_hit["rule"]),
 				int(dot_hit["max"]), crit, false)

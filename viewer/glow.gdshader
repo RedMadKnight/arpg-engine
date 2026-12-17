@@ -21,6 +21,10 @@ uniform vec4 diffuse_uv = vec4(1.0, 1.0, 0.0, 0.0);  // the albedo's: xy scale, 
 uniform float age = -1.0;              // the particle's age in seconds; below 0 the clock
 uniform float fade = 1.0;              // the particle's opacity
 uniform float wipe_sign = 1.0;         // the wipe's way along its scroll (d3sno: + inferred)
+// an edge-alpha shader map (edge_alpha_additive_unlit: a lantern's or a fire's glow sphere): its alpha
+// falls to nothing where the surface turns away from the eye, a soft halo with no rim; 2 (invEdgeAlpha):
+// the other way, clear facing the eye, seen at its rim (ours: the falloff linear in the facing)
+uniform int edge_mode = 0;
 
 void fragment() {
 	float clock = age >= 0.0 ? age : TIME;
@@ -31,6 +35,10 @@ void fragment() {
 		// U wrapped by hand (the sampler clamps both): the unwrapped UV's slopes keep the mip level
 		vec4 w = textureGrad(wipe_tex, vec2(fract(at.x), at.y), dFdx(at), dFdy(at));
 		a *= (at.y < 0.0 || at.y > 1.0) ? 0.0 : (wipe_from_alpha ? w.a : w.r);
+	}
+	if (edge_mode != 0) {
+		float facing = abs(dot(normalize(NORMAL), normalize(VIEW)));
+		a *= edge_mode == 1 ? facing : 1.0 - facing;
 	}
 	ALBEDO = t.rgb;
 	ALPHA = a;

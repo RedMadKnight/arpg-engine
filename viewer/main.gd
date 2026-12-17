@@ -1804,6 +1804,15 @@ static func _slot_uv(scrolls: Dictionary, slot: int) -> Vector4:
 	return Vector4(at.x if at.x != 0.0 else 1.0, at.y if at.y != 0.0 else 1.0, speed.x, speed.y)
 
 
+## A shader map's edge alpha (viewer/glow.gdshader edge_mode): 2 an inverse one (invEdgeAlpha), 1 an
+## edge alpha (edge_alpha_*, edgeAlpha), 0 none. Our reading of the names.
+static func _edge_mode(shader: String) -> int:
+	var flat := shader.to_lower().replace("_", "")
+	if flat.contains("invedgealpha"):
+		return 2
+	return 1 if flat.contains("edgealpha") else 0
+
+
 ## The glow's render blend for a part's shader map, as ParticleSystem.BLENDS maps the blend token:
 ## additive added, alpha (transparent) mixed, pma premultiplied, subtractive taken away. A name with no
 ## blend token is added on a shape of light or a projectile (`whole`, as before) and mixed on the FX
@@ -1867,6 +1876,7 @@ func _glow_materials(piece: Node3D, only_fx := false, keep_alpha := false) -> in
 			glow.set_meta("glow", true)  # ActorParticles fades it (actor_particles.gd)
 			glow.set_shader_parameter("albedo_tex", (m as StandardMaterial3D).albedo_texture if m is StandardMaterial3D else null)
 			glow.set_shader_parameter("diffuse_uv", diffuse_uv)
+			glow.set_shader_parameter("edge_mode", _edge_mode(shader_map))
 			done += 1
 			if wipe != null:
 				glow.set_shader_parameter("use_wipe", true)

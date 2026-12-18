@@ -5633,6 +5633,8 @@ func control_foe(piece: Node3D, kind: String, seconds: float, amount := 0.0) -> 
 		return
 	var until := _now() + got
 	_cc_build(state, row, kind, until)
+	if kind in ["stun", "freeze", "blind", "charm", "fear"]:
+		_interrupt_swing(piece)  # (braki2 248)
 	match kind:
 		"stun", "freeze", "blind", "charm":
 			piece.set_meta("stunned_until", maxf(until, float(piece.get_meta("stunned_until", -INF))))
@@ -5747,6 +5749,7 @@ func knock_back(piece: Node3D, magnitude: float, height := KNOCKBACK_HEIGHT, gra
 	var far := _knockback(piece, magnitude) * weight
 	if far <= 0.0:
 		return  # resisted
+	_interrupt_swing(piece)  # (braki2 248)
 	var away := piece.position - walker.position
 	away.z = 0.0
 	var from := piece.position
@@ -9742,6 +9745,7 @@ func _crawler_out(target: Variant) -> void:
 
 func _die(g: Object, piece: Node3D) -> void:
 	piece.set_meta("dead", true)
+	piece.remove_meta("swing_at")
 	if piece.has_meta("frozen_speed"):  # frozen to death: its animation goes on (its death plays)
 		var p := _actor_player(piece)
 		if p != null:
@@ -10334,9 +10338,12 @@ func _flash_material() -> ShaderMaterial:
 
 ## Plays a creature's Get Hit once (it stops walking and turns to the hero). False when it has none.
 func _flinch(g: Object, piece: Node3D, crit := false) -> bool:
-	if crit and _act_once(g, piece, TAG_GET_HIT_CRIT, false) >= 0.0:
-		return true  # Get Hit - Critical Hit when its set has it (braki2 316)
-	return _act_once(g, piece, TAG_GET_HIT, false) >= 0.0
+	var played := crit and _act_once(g, piece, TAG_GET_HIT_CRIT, false) >= 0.0  # Get Hit - Critical Hit when its set has it (braki2 316)
+	if not played:
+		played = _act_once(g, piece, TAG_GET_HIT, false) >= 0.0
+	if played:
+		_interrupt_swing(piece)  # the get-hit stance cancels a swing before its contact (braki2 248)
+	return played
 
 
 ## Plays an anim tag once on a creature (turned to the hero when `turn`), cross-faded in over
@@ -20878,11 +20885,12 @@ func _step_hunter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: 
 			w["closing_due"] = true
 		var g := _native_game()
 		var length := _power_act(g, piece, power, TAG_ATTACK) if g != null else -1.0
-		if length > 0.0:
-			if shot:
-				get_tree().create_timer(_contact_of(piece, length)).timeout.connect(_monster_shot.bind(piece, power, reach))
-			else:
-				get_tree().create_timer(_contact_of(piece, length)).timeout.connect(_monster_lands.bind(piece, reach, power))
+		if length > 0.0:  # its contact, unless the swing is interrupted first (_interrupt_swing, braki2 248)
+			var contact := _contact_of(piece, length)
+			var swing := int(piece.get_meta("swing", 0)) + 1
+			piece.set_meta("swing", swing)
+			piece.set_meta("swing_at", now + contact)
+			get_tree().create_timer(contact).timeout.connect(_swing_contact.bind(piece, swing, power, reach, shot))
 		_cast_done(w, piece)
 		return
 	if w.get("closing_due", false):
@@ -20997,6 +21005,39 @@ func _power_effect(file: String, at: Vector3, yaw := 0.0, linger := 2.0) -> void
 ## A shooting foe's shot at its contact moment: its power's projectile flies to where the hero stands
 ## and the shot lands when it gets there (at once when the power has none); a wall on the way
 ## (walk_map.missile_reach) stops it there, the hero unhurt.
+## --- A monster's swing interrupted (braki2 248): a get-hit or knockback animation, a stun, freeze,
+## blinding, charm or fear, or death, before its contact frame cancels the swing: it never lands (a shot
+## is never fired). Its power's cool-down, when already over, starts again from now. ---
+
+## A swing's contact: lands or shoots when it is still the monster's current swing.
+func _swing_contact(target: Variant, swing: int, power: String, reach: float, shot: bool) -> void:
+	if not is_instance_valid(target):
+		return
+	var piece: Node3D = target
+	if int(piece.get_meta("swing", 0)) != swing:
+		return  # interrupted
+	piece.remove_meta("swing_at")
+	if shot:
+		_monster_shot(piece, power, reach)
+	else:
+		_monster_lands(piece, reach, power)
+
+
+## The monster's pending swing (if any, before its contact) cancelled.
+func _interrupt_swing(piece: Node3D) -> void:
+	if not is_instance_valid(piece) or _now() >= float(piece.get_meta("swing_at", -INF)):
+		return
+	piece.set_meta("swing", int(piece.get_meta("swing", 0)) + 1)
+	piece.remove_meta("swing_at")
+	for w: Dictionary in wanderers:
+		if w["piece"] == piece:
+			var times := _monster_times(piece)
+			if _now() >= float(w.get("power_ready", -INF)):
+				w["power_ready"] = _now() + (times[2] + randf() * times[3]) * _cooldown_scale("attack_cooldown_scale") \
+						/ _monster_attack_speed(piece)
+			break
+
+
 func _monster_shot(piece: Node3D, power: String, reach := RANGED_REACH) -> void:
 	if hero_dead or not is_instance_valid(piece) or piece.get_meta("dead", false) or walker == null:
 		return

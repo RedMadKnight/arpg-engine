@@ -9744,8 +9744,8 @@ func _crawler_out(target: Variant) -> void:
 
 
 func _die(g: Object, piece: Node3D) -> void:
+	_interrupt_swing(piece)  # (braki2 248)
 	piece.set_meta("dead", true)
-	piece.remove_meta("swing_at")
 	if piece.has_meta("frozen_speed"):  # frozen to death: its animation goes on (its death plays)
 		var p := _actor_player(piece)
 		if p != null:
@@ -20890,6 +20890,14 @@ func _step_hunter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: 
 			var swing := int(piece.get_meta("swing", 0)) + 1
 			piece.set_meta("swing", swing)
 			piece.set_meta("swing_at", now + contact)
+			# a power that runs from its script (braki2 245) is cast as the hero's are: its start now, its
+			# contact at the contact frame, its end after; its script deals what it deals (ours: a power
+			# that moves its owner is left to our blow)
+			var run: Dictionary = {}
+			if power_scripts != null and not power.is_empty() and bool(power_scripts.call("runs", power)) \
+					and not bool(power_scripts.call("is_walk", power)):
+				run = power_scripts.call("cast_by", power, piece, walker, walker.position)
+			piece.set_meta("swing_run", run)
 			get_tree().create_timer(contact).timeout.connect(_swing_contact.bind(piece, swing, power, reach, shot))
 		_cast_done(w, piece)
 		return
@@ -21007,7 +21015,8 @@ func _power_effect(file: String, at: Vector3, yaw := 0.0, linger := 2.0) -> void
 ## (walk_map.missile_reach) stops it there, the hero unhurt.
 ## --- A monster's swing interrupted (braki2 248): a get-hit or knockback animation, a stun, freeze,
 ## blinding, charm or fear, or death, before its contact frame cancels the swing: it never lands (a shot
-## is never fired). Its power's cool-down, when already over, starts again from now. ---
+## is never fired; a scripted power's OnInterrupt runs). Its power's cool-down, when already over,
+## starts again from now. ---
 
 ## A swing's contact: lands or shoots when it is still the monster's current swing.
 func _swing_contact(target: Variant, swing: int, power: String, reach: float, shot: bool) -> void:
@@ -21017,6 +21026,13 @@ func _swing_contact(target: Variant, swing: int, power: String, reach: float, sh
 	if int(piece.get_meta("swing", 0)) != swing:
 		return  # interrupted
 	piece.remove_meta("swing_at")
+	var run: Dictionary = piece.get_meta("swing_run", {})
+	piece.remove_meta("swing_run")
+	if not run.is_empty():  # its script's contact and end (braki2 245)
+		if not piece.get_meta("dead", false) and bool(power_scripts.call("contact_enabled", power, 0)):
+			power_scripts.call("contact", run, 0)
+		power_scripts.call("finish", run)
+		return
 	if shot:
 		_monster_shot(piece, power, reach)
 	else:
@@ -21029,6 +21045,10 @@ func _interrupt_swing(piece: Node3D) -> void:
 		return
 	piece.set_meta("swing", int(piece.get_meta("swing", 0)) + 1)
 	piece.remove_meta("swing_at")
+	var run: Dictionary = piece.get_meta("swing_run", {})
+	piece.remove_meta("swing_run")
+	if not run.is_empty() and power_scripts != null:
+		power_scripts.call("interrupt", run)  # its OnInterrupt; it never reaches its contact
 	for w: Dictionary in wanderers:
 		if w["piece"] == piece:
 			var times := _monster_times(piece)
@@ -21038,43 +21058,95 @@ func _interrupt_swing(piece: Node3D) -> void:
 			break
 
 
-func _monster_shot(piece: Node3D, power: String, reach := RANGED_REACH) -> void:
+## A monster's shot (braki2 247): a projectile from the monster aimed straight at where the hero
+## stands at the shot (no homing), flying MISSILE_RANGE game units at the monster's projectile speed
+## (_monster_projectile_speed), or lobbed on an arc to that spot when its power Is Lobbed. On its way it
+## strikes the hero only when it touches it (MISSILE_RADIUS plus the hero's size; a lobbed one only
+## where it comes down); a wall ends it. A hero who stepped aside is missed. `reach` is kept for the
+## callers (the shot's reach to aim within is the brain's).
+func _monster_shot(piece: Node3D, power: String, _reach := RANGED_REACH) -> void:
 	if hero_dead or not is_instance_valid(piece) or piece.get_meta("dead", false) or walker == null:
 		return
+	var g := _native_game()
 	var looks := _power_looks(power)
-	var from := piece.position + Vector3(0, 0, PROJECTILE_HEIGHT)
-	var to := walker.position + Vector3(0, 0, PROJECTILE_HEIGHT)
+	var start := Vector3(piece.position.x, piece.position.y, piece.position.z)
+	var aim := Vector2(walker.position.x - start.x, walker.position.y - start.y)
+	if aim.length() < 0.01:
+		aim = Vector2(piece.basis.x.x, piece.basis.x.y)
+	var lobbed := g != null and not power.is_empty() and SkillsLib.value_or(g, power, TAG_IS_LOBBED, 0.0) > 0.0
+	var reach: float = minf(aim.length(), MISSILE_RANGE) if lobbed else MISSILE_RANGE
+	var way := Vector3(aim.normalized().x, aim.normalized().y, 0.0)
+	var far := reach
 	var walled := false
 	if walk_map != null:
-		var clear: float = walk_map.missile_reach(from, to)
-		var whole := Vector2(to.x - from.x, to.y - from.y).length()
-		if clear < whole - walk_map.square:
-			to = from.lerp(to, clear / whole)
-			walled = true
-	var node: Node3D = effect_at(String(looks["projectile"]), from, atan2(to.y - from.y, to.x - from.x)) \
+		far = walk_map.missile_reach(start + Vector3(0, 0, PROJECTILE_HEIGHT), start + Vector3(0, 0, PROJECTILE_HEIGHT) + way * reach)
+		walled = far < reach - 0.01
+	var speed := _monster_projectile_speed(piece)
+	var lift := Vector3(0, 0, PROJECTILE_HEIGHT)
+	var node: Node3D = effect_at(String(looks["projectile"]), start + lift, atan2(way.y, way.x)) \
 			if looks.has("projectile") else null
-	if walled:
-		var stop := func() -> void:
-			if node != null and is_instance_valid(node):
-				ParticleSystem.let_go(node)
+	var m := {"at": 0.0, "done": false, "tween": null}
+	var finish := func(spot: Vector3, struck: bool) -> void:
+		m["done"] = true
+		if m["tween"] != null:
+			(m["tween"] as Tween).kill()
+		if node != null and is_instance_valid(node):
+			ParticleSystem.let_go(node)
+		if struck:  # its explosion and impact on the hero, its damage (_monster_lands)
+			_monster_lands(piece, INF, power, true)
+		else:
 			for kind: String in ["explosion", "ground"]:
 				if looks.has(kind):
-					_power_effect(String(looks[kind]), to)
-		if node == null:
-			stop.call()
+					_power_effect(String(looks[kind]), spot)
+	# whether the hero is touched between `a` and `b` along the way
+	var touches := func(a: float, b: float) -> bool:
+		if hero_dead or walker == null:
+			return false
+		var d := Vector2(walker.position.x, walker.position.y) - (Vector2(start.x, start.y) + Vector2(way.x, way.y) * a)
+		return _off_segment(d, Vector2(way.x, way.y), b - a) <= MISSILE_RADIUS + _size(walker)
+	var move := func(d: float) -> void:
+		if bool(m["done"]):
 			return
-		var hit_wall := create_tween()
-		hit_wall.tween_property(node, "position", to, clampf(from.distance_to(to) / PROJECTILE_SPEED, 0.05, 2.0))
-		hit_wall.tween_callback(stop)
-		return
-	if node == null:
-		_monster_lands(piece, reach, power)
+		var t := d / maxf(far, 0.01)
+		if node != null and is_instance_valid(node):
+			node.position = start + lift + way * d + Vector3(0, 0, (LOB_HEIGHT if lobbed else 0.0) * 4.0 * t * (1.0 - t))
+		if lobbed:
+			m["at"] = d
+			return
+		var a := float(m["at"])
+		m["at"] = d
+		if bool(touches.call(a, d)):
+			finish.call(start + way * d, true)
+	var landed := func() -> void:
+		if bool(m["done"]):
+			return
+		var spot := start + way * far
+		finish.call(spot, lobbed and bool(touches.call(maxf(far - MISSILE_RADIUS * 2.0, 0.0), far + MISSILE_RADIUS)))
+	if far <= 0.01:
+		landed.call()
 		return
 	var fly := create_tween()
-	fly.tween_property(node, "position", to, clampf(from.distance_to(to) / PROJECTILE_SPEED, 0.1, 2.0))
-	fly.tween_callback(func() -> void:
-		ParticleSystem.let_go(node)
-		_monster_lands(piece, reach, power, true))
+	m["tween"] = fly
+	fly.tween_method(move, 0.0, far, far / speed)
+	fly.tween_callback(landed)
+
+
+## A monster's projectile speed in game units a second (braki2 247): the monster levels table's
+## projectile speed at the monsters' level (MonsterLevels ProjSpd, row +0xA8) times its monster file's
+## Projectile_Speed modifier (slot 57) when it has one, a tick's units x 60; PROJECTILE_SPEED (ours)
+## when the table gives none.
+const MONSTER_LEVEL_PROJ_SPEED := 42  # +0xA8 / 4: the column in monster_rows
+const MOD_PROJECTILE_SPEED := 57
+
+
+func _monster_projectile_speed(piece: Node3D) -> float:
+	_monster_levels(_native_game())
+	var i := monster_level() - 1
+	var row: Array = monster_rows[i] if i >= 0 and i < monster_rows.size() else []
+	var table := float(row[MONSTER_LEVEL_PROJ_SPEED]) if row.size() > MONSTER_LEVEL_PROJ_SPEED else 0.0
+	var mod := _mod(_monster_mods(piece), MOD_PROJECTILE_SPEED)
+	var speed := table * (mod if mod > 0.0 else 1.0) * 60.0
+	return speed if speed > 0.0 else PROJECTILE_SPEED
 
 
 ## A foe's attack at its contact moment: the hero, still in reach and alive, loses life; its power's

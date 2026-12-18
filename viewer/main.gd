@@ -11475,6 +11475,8 @@ func _take(piece: Node3D, auto := false) -> void:
 			_vacuum(d["item"], piece.position, piece)
 		if quests != null and d["item"] is Dictionary and not String(d["item"].get("name", "")).is_empty():
 			quests.call("happened", "item", String(d["item"]["name"]))  # objective 1, Possess Item (by GBID)
+		if power_scripts != null:  # the script buffs' OnItemPickupEffect
+			power_scripts.call("picked_up", d["item"])
 	drops.erase(piece)
 	world_actors.erase(piece)
 	piece.queue_free()
@@ -20656,6 +20658,8 @@ func _hero_loses(amount: float, kind: String, by: Variant, what := FLOAT_TAKEN) 
 	last_hurt_kind = kind
 	amount *= 1.0 - minf(float(power_totals().get("taken", 0.0)), 0.75)  # a power: all damage taken down
 	var lost := float(_gem("incoming", [amount, kind, by], amount))
+	if lost <= 0.0 and amount > 0.0 and power_scripts != null:  # a dodge: the script buffs' OnDodgeEffect
+		power_scripts.call("dodged", by)
 	if power_scripts != null and lost > 0.0:  # the script buffs' damage shields, after a gem's dodge (any loss)
 		lost = float(power_scripts.call("shield", lost, kind, by))
 	drain_life(lost, what)  # (a DoT's tick: FLOAT_DOT_TAKEN, braki2 241)

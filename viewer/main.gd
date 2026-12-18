@@ -11275,6 +11275,9 @@ func _drop(g: Object, d: Dictionary, at: Vector3, spread := DROP_SPREAD) -> void
 	walker.get_parent().add_child(piece)
 	world_actors.append(piece)
 	drops.append(piece)
+	if not d.has("globe") and not d.has("power_globe") and not (loot != null and it.has("name") and bool(loot.call("is_quest", it))):
+		var quality := 0 if d.has("gold") or d.has("shards") else clampi(int(it.get("quality", 3 if LootLib.is_legendary(it) else 0)), 0, 3)
+		piece.set_meta("drop_until", _now() + float(DROP_LIFE[quality]))
 	if d.has("globe") and effect_groups != null:  # its red ball: the actor's effect group (its heart is not drawn)
 		piece.set_meta("globe_fx", effect_groups.call("play", GLOBE_EFFECT, piece, piece.position))
 		_globe_orb(g, piece, app)
@@ -19016,6 +19019,10 @@ const WAKE_NEAR := 110.0  # and within which it wakes again
 const SCENE_FAR := 160.0  # ours: beyond it a place is out of the hero's active scenes (the game: twice the
                           # camera's view, plus 50; 317), its hunters forget, its bodies go
 const SCENE_CHECK := 2.0  # seconds between the looks (the game's 120 ticks)
+const SCRIPT_HUNT_FAR := 400.0  # ours: a script's hunter (ActorSetEnemyTarget) keeps its hunt within this
+# How long an item lies on the ground (317.6: the game's 18000 / 36000 / 144000 ticks by quality: normal,
+# magic, rare and better); ours: a quest item and a globe are not timed here
+const DROP_LIFE := [300.0, 600.0, 2400.0, 2400.0]
 var scene_checked := 0.0
 
 
@@ -19027,6 +19034,12 @@ func _step_scenes(delta: float) -> void:
 		return
 	scene_checked = 0.0
 	var at := walker.position
+	var now := _now()
+	for piece: Variant in drops.duplicate():  # items left on the ground too long go (317.6)
+		if is_instance_valid(piece) and float((piece as Node3D).get_meta("drop_until", INF)) < now:
+			drops.erase(piece)
+			world_actors.erase(piece)
+			(piece as Node3D).queue_free()
 	for c: Variant in kept_corpses.duplicate():
 		if not is_instance_valid(c) or (c as Node3D).get_meta("fading", false) or (c as Node3D).get_meta("sunk", false):
 			kept_corpses.erase(c)
@@ -19166,8 +19179,9 @@ func _sleep_or_wake(w: Dictionary, piece: Node3D, player: AnimationPlayer, hero_
 	var reach := WAKE_NEAR if w.get("asleep", false) else SLEEP_FAR
 	var far := hero_at != Vector3.INF and _flat_distance(piece.position, hero_at) > reach
 	if hero_at != Vector3.INF and _flat_distance(piece.position, hero_at) > SCENE_FAR \
-			and (bool(w.get("hunting", false)) or w.has("warn_due")) and not w.get("script_hunt", false) \
-			and not piece.has_meta("script_id") and _rank(piece).is_empty() and not (piece.get_meta("follow", false) \
+			and (bool(w.get("hunting", false)) or w.has("warn_due")) \
+			and not (w.get("script_hunt", false) and _flat_distance(piece.position, hero_at) < SCRIPT_HUNT_FAR) \
+			and _rank(piece).is_empty() and not (piece.get_meta("follow", false) \
 			or piece.has_meta("go_to") or piece.has_meta("hero_pet") or piece.get_meta("fights", false)):
 		# its place left the hero's active scenes: the game makes it an inactive marker again (317), so it
 		# forgets the hero and stops where it is (ours: kept, not re-made)

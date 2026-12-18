@@ -22298,10 +22298,9 @@ func _detour(body: Node3D, goal: Vector3) -> PackedVector3Array:
 
 func _bumps(body: Node3D, from: Vector3, to: Vector3) -> bool:
 	var sq := Vector2i(floori(to.x / 2.5), floori(to.y / 2.5))
-	var mine := _body_radius(body)
-	var span := ceili((mine + BODY_RADIUS_MOST) / 2.5)
-	for dy in range(-span, span + 1):
-		for dx in range(-span, span + 1):
+	var limit := 2.0 * BODY_RADIUS
+	for dy in range(-1, 2):
+		for dx in range(-1, 2):
 			for other: Node3D in bodies.get(sq + Vector2i(dx, dy), []):
 				if other == body or not is_instance_valid(other) or not other.is_visible_in_tree():
 					continue  # someone absent at this point of the story stops no one
@@ -22309,28 +22308,9 @@ func _bumps(body: Node3D, from: Vector3, to: Vector3) -> bool:
 					continue  # a critter (a rat, a beetle) is walked over, and walks round no one
 				var o := Vector2(other.position.x, other.position.y)
 				var d_to := o.distance_to(Vector2(to.x, to.y))
-				if d_to < mine + _body_radius(other) and d_to < o.distance_to(Vector2(from.x, from.y)):
+				if d_to < limit and d_to < o.distance_to(Vector2(from.x, from.y)):
 					return true
 	return false
-
-
-## A body's radius for keeping apart: a monster's actor cylinder radius times its scale (braki: the
-## crowd about the hero; the game keeps the actors' cylinders apart), within BODY_RADIUS_LEAST and
-## BODY_RADIUS_MOST (ours); the hero, an NPC or an actor with none: BODY_RADIUS. Kept per body.
-const BODY_RADIUS_LEAST := 0.5
-const BODY_RADIUS_MOST := 4.0
-
-
-func _body_radius(q: Node3D) -> float:
-	if q.has_meta("body_r"):
-		return float(q.get_meta("body_r"))
-	var r := BODY_RADIUS
-	if q != walker and monster_specs.has(String(q.get_meta("actor", ""))):
-		var cyl := float(_monster_times(q)[7]) * q.basis.x.length()
-		if cyl > 0.0:
-			r = clampf(cyl, BODY_RADIUS_LEAST, BODY_RADIUS_MOST)
-	q.set_meta("body_r", r)
-	return r
 
 
 ## The placed actor whose feet-to-head line passes nearest the clicked point on screen (within

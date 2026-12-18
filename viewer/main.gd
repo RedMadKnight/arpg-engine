@@ -5464,6 +5464,8 @@ func control_hero(kind: String, seconds: float, amount := 0.0, from := Vector3(N
 	var now := _now()
 	var until := now + got
 	_cc_build(hero_cc_state, row, kind, until)
+	if power_scripts != null:  # the script buffs' OnGetHitWithCrowdControlEffect (the length after reductions)
+		power_scripts.call("hero_controlled", kind, got, null)
 	match kind:
 		"stun", "freeze", "blind", "charm":
 			hero_stunned_until = maxf(hero_stunned_until, until)
@@ -5531,6 +5533,7 @@ func knock_back(piece: Node3D, magnitude: float, height := KNOCKBACK_HEIGHT, gra
 	if gravity < 0.0 and top > 0.0:
 		seconds = 2.0 * sqrt(2.0 * top / -gravity) / 60.0
 	_cc_knockback_lands(state, seconds if gravity < 0.0 and top > 0.0 else CC_KNOCKBACK_FLAT_END)
+	piece.set_meta("knocked_until", _now() + seconds)  # power_scripts PowerActorIsBeingKnockedBack
 	create_tween().tween_method(func(t: float) -> void:
 		if is_instance_valid(piece):
 			piece.position = from.lerp(to, t) + Vector3(0, 0, 4.0 * top * t * (1.0 - t)), 0.0, 1.0, seconds)

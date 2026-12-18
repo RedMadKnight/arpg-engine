@@ -59,6 +59,11 @@ const TAG_TEMPLATE := 0x50000          # TAG_POWER_TEMPLATE (d3sno power_events 
 const TEMPLATE_DEFAULT := 6
 const ANIMATION_TEMPLATES := [3, 6]
 const NON_ANIMATION_TEMPLATES := [7, 8, 9, 11, 24, 25, 35]
+const PDM_THORNS := 5.0
+const ROPE_HEIGHT := 4.0               # ours: a rope from the actor's chest
+const IN_COMBAT_SECONDS := 5.0         # ours: in combat this long after a blow
+const ITEM_LEVEL_DEFAULT := 70         # ours: the item a passive comes from, when its level is not read
+const ITEM_PET_KIND := 30.0            # PETTYPE_ITEM_PROC_PET_SLOT_PLAYER_HEAD (ours: one slot for all)
 const INF_DISTANCE := 3.4e38          # part 2: "infinity" in the distance answers
 const AISTATE_IDLE := 0.0
 const AISTATE_AGGRESSIVE := 2.0
@@ -118,7 +123,7 @@ const SENT_EVENTS := ["PeriodicEffect", "OnDoDamageEffect", "OnHitEffect", "OnGe
 		"OnCostEffect", "OnKillEffect", "OnExpirationEffect", "OnRemovalEffect", "OnDeathEffect", "OnMessageEffect",
 		"OnPetAddEffect", "OnEquipmentChangeEffect", "OnSkillChangeEffect", "OnItemPickupEffect", "OnDodgeEffect",
 		"OnFirstHitAttemptEffect", "OnCorpseConsumedEffect", "OnHitWithCrowdControlEffect", "OnAssistEffect",
-		"OnKnockbackLandEffect"]  # (equipment, skill change, assist and knockback land enabled, not sent yet: ours)
+		"OnKnockbackLandEffect", "OnGetHitWithCrowdControlEffect", "OnPetDismissEffect"]  # (equipment, skill change, assist and knockback land enabled, not sent yet: ours)
 ## CROWD_CONTROL_* of the engine's control kinds (OnHitWithCrowdControlEffect).
 const CC_NUMBERS := {"stun": 0, "immobilize": 1, "root": 1, "fear": 2, "freeze": 3, "blind": 4, "charm": 5,
 		"slow": 6, "chill": 7, "knockback": 11}
@@ -351,7 +356,7 @@ func _load_library(vm: Lua) -> void:
 func _instance(power: String, owner: float, target: float, point: Vector3) -> Dictionary:
 	var f := _file(power)
 	var inst := {"id": next_instance, "power": power, "handle": int(f["handle"]), "owner": owner, "target": target,
-			"point": point, "from": _pos(owner), "passive": false, "item": false, "value": 0.0, "runes_of": power, "cursors": [], "areas": [], "payloads": [],
+			"point": point, "from": _pos(owner), "from_facing": _facing(owner), "passive": false, "item": false, "value": 0.0, "runes_of": power, "cursors": [], "areas": [], "payloads": [],
 			"templates": {}, "made": 0, "stored": {}, "tracked": [], "enemies": true, "allies": false,
 			"wreckables": false, "hits": 0, "formulas": {}, "ended": false, "interrupted": false}
 	instances[next_instance] = inst
@@ -964,7 +969,9 @@ func killed(piece: Node3D) -> void:
 	for r: Dictionary in _listening(HERO, "OnKillEffect"):
 		_buff_event(r, "OnKillEffect", [HERO, victim])
 	if is_instance_valid(piece) and String(_class_row()[0] if not _class_row().is_empty() else "") == "Necromancer":
-		_spawn_corpse(piece.position)  # ours: a necromancer's foes leave a corpse where they fell
+		var k := _spawn_corpse(piece.position)  # ours: a necromancer's foes leave a corpse where they fell
+		if _piece(k) != null:
+			_piece(k).set_meta("source_actor", String(piece.get_meta("actor", "")))  # what Revive brings back
 
 
 ## The hero took an item (main.gd _take): OnItemPickupEffect of the hero's buffs (picker, item).
@@ -978,6 +985,26 @@ func picked_up(item: Variant) -> void:
 		items[id] = item
 	for r: Dictionary in list:
 		_buff_event(r, "OnItemPickupEffect", [HERO, id])
+
+
+## A control put on the hero (main.gd control_hero): OnGetHitWithCrowdControlEffect of the hero's buffs
+## (attacker, the hero, power, CROWD_CONTROL_*, seconds).
+func hero_controlled(kind: String, seconds: float, by: Variant) -> void:
+	var list := _listening(HERO, "OnGetHitWithCrowdControlEffect")
+	if list.is_empty() or not CC_NUMBERS.has(kind):
+		return
+	var outer := applied
+	applied = {"amount": 0.0, "factor": 1.0, "target": HERO, "kind": "", "crit": false, "power": "", "mode": PDM_MELEE}
+	for r: Dictionary in list:
+		_buff_event(r, "OnGetHitWithCrowdControlEffect", [_id(by) if by is Node3D else NO_ACTOR, HERO, -1.0,
+				float(CC_NUMBERS[kind]), seconds])
+	applied = outer
+
+
+## The hero dismissed a pet: OnPetDismissEffect of the hero's buffs (the hero, the pet).
+func pet_dismissed(piece: Node3D) -> void:
+	for r: Dictionary in _listening(HERO, "OnPetDismissEffect"):
+		_buff_event(r, "OnPetDismissEffect", [HERO, _id(piece)])
 
 
 ## The hero dodged a blow of `by`'s: OnDodgeEffect of the hero's buffs (attacker, the hero).
@@ -1377,9 +1404,16 @@ func _deliver(p: Dictionary, id: Variant) -> void:
 	current["hits"] = int(current["hits"]) + 1
 	if not is_instance_valid(piece) or piece.get_meta("dead", false):
 		return
+	for d: Array in p.get("periodic", []):  # PowerPayloadAddPeriodicDamage: its whole over its seconds
+		var kind := String(d[0]) if not String(d[0]).is_empty() else "physical"
+		main.call("add_dot", piece, float(d[2]) * float(main.call("_damage_scale")), float(d[1]), kind,
+				"%s|periodic" % String(current["power"]), SkillsLib.BUFF_STACK_ALWAYS, SkillsLib.DOT_MAX_STACK_DEFAULT)
 	for c: Array in p["cc"]:
 		if randf() < float(c[3]):
 			main.call("control_foe", piece, String(c[0]), float(c[1]), float(c[2]))
+			for r: Dictionary in _listening(_id(piece), "OnGetHitWithCrowdControlEffect"):
+				_buff_event(r, "OnGetHitWithCrowdControlEffect", [float(current.get("owner", HERO)), _id(piece),
+						float(current["handle"]), float(CC_NUMBERS.get(String(c[0]), 0)), float(c[1])])
 			for r: Dictionary in _listening(float(current.get("owner", HERO)), "OnHitWithCrowdControlEffect"):
 				_buff_event(r, "OnHitWithCrowdControlEffect", [float(current.get("owner", HERO)), _id(piece),
 						float(current["handle"]), float(CC_NUMBERS.get(String(c[0]), 0)), float(c[1])])
@@ -1879,8 +1913,9 @@ func _spiral_at(pr: Dictionary, t: float) -> Vector3:
 	var sp: Array = pr["how"]["spiral"]  # [w, a, max radius, start radius, growth, around owner, dz]
 	var start: Vector3 = pr["start"]
 	var aim: Vector3 = sp[7]
-	var out_ticks := minf(_flat(start, aim) / SPIRAL_OUT, 1.0) * 30.0
-	var base := atan2(aim.y - start.y, aim.x - start.x)
+	var orbit := bool(pr["how"].get("orbit_only", false))  # an immediate spiral: no way out, from where it starts
+	var out_ticks := 0.0 if orbit else minf(_flat(start, aim) / SPIRAL_OUT, 1.0) * 30.0
+	var base := atan2(start.y - aim.y, start.x - aim.x) if orbit else atan2(aim.y - start.y, aim.x - start.x)
 	if t < out_ticks:
 		return start.lerp(aim, sin(t / out_ticks * PI / 2.0))
 	var centre := aim
@@ -1909,6 +1944,329 @@ func _petal_at(pr: Dictionary, t: float) -> Vector3:
 
 func _owner_pos_of(inst: Dictionary) -> Vector3:
 	return _pos(inst.get("owner", HERO))
+
+
+func _hydra_last() -> void:
+	# --- necromancer revive (part 3, 2) ---
+	_h("ActorFindMonsterSNOsInSameLevelArea", func(a: Array) -> Array:  # ours: the kinds of foes about
+		var out: Array = []
+		if _valid(_arg(a, 0)):
+			for p: Node3D in main.world_actors:
+				if is_instance_valid(p) and _is_foe(p):
+					var n := String(p.get_meta("actor", "")).get_file().get_basename()
+					if not n.is_empty() and not out.has(n) and String(main.call("_rank", p)).is_empty():
+						out.append(n)
+		return [_list(out)])
+	_h("PowerGetReviveMonsterFromNecroCorpse", func(a: Array) -> Array:  # ours: the monster that fell there
+		var k := _piece(_arg(a, 0))
+		return [String(k.get_meta("source_actor", "")).get_file().get_basename() if k != null else ""])
+	_h("PowerReviveGetBestMonster", func(a: Array) -> Array:  # ours: the biggest that fell near the cursor
+		var c := _cursor(_arg(a, 0))
+		var best := ""
+		var top := 0.0
+		for k: Variant in necro_corpses:
+			if not is_instance_valid(k) or c.is_empty() or (k.position - (c["at"] as Vector3)).length() >= CORPSE_SEARCH:
+				continue
+			var n := String(k.get_meta("source_actor", ""))
+			if n.is_empty():
+				continue
+			var life := float(main.call("monster_life_of", n)) if main.has_method("monster_life_of") else 1.0
+			if life > top:
+				top = life
+				best = n.get_file().get_basename()
+		return [best])
+	# (actor, cursor, seconds, exact place, pet type, most): the revived as the hero's pet
+	_h("PowerPlayerReviveActorOnCursor", func(a: Array) -> Array:
+		var c := _cursor(_arg(a, 1))
+		var file := _actor_file(_arg(a, 0))
+		if c.is_empty() or file.is_empty() or current.is_empty() or _piece(current.get("owner", NO_ACTOR)) != main.walker:
+			return [NO_ACTOR]
+		var at: Vector3 = c["at"]
+		if not _truth(a, 3) and main.walk_map != null and not main.walk_map.is_empty():
+			at = main.walk_map.centre_of(main.walk_map.nearest_walkable(at, 10))
+		var piece: Node3D = main.call("spawn_hero_pet", main.walker, file, String(current["power"]),
+				int(_num(a, 4, float(SUMMON_KIND))), int(_num(a, 5, -1.0)), _num(a, 2))
+		if piece == null:
+			return [NO_ACTOR]
+		piece.position = at
+		return [_id(piece)])
+	_h("PowerSetTargetsCorpses", func(_a: Array) -> Array: return [])  # ours: the dead leave the world at once
+	for name: String in ["PowerGetNumberOfCursedEnemies", "PowerGetNumberOfCursedEnemiesLeech",
+			"PowerGetNumberOfCursedEnemiesDecrepify"]:
+		var word := name.trim_prefix("PowerGetNumberOfCursedEnemies")
+		_h(name, func(a: Array) -> Array:  # ours: foes holding a buff of a Curse power (of that curse)
+			if _num(a, 0, NO_ACTOR) != HERO and _num(a, 0, NO_ACTOR) != -1.0:
+				return [0.0]
+			var seen := {}
+			for key: String in live:
+				for r: Dictionary in live[key]:
+					var power := String(r["inst"]["power"])
+					if float(r["holder"]) != HERO and power.contains("Curse") and (word.is_empty() or power.contains(word)):
+						seen[float(r["holder"])] = true
+			return [float(seen.size())])
+	# --- payloads ---
+	_h("PowerPayloadSetDeliveryMechanismMelee", func(a: Array) -> Array:
+		var p := _payload(_arg(a, 0))
+		if not p.is_empty():
+			p["mode"] = PDM_MELEE
+		return [])
+	_h("PowerPayloadSetDeliveryMechanismThorns", func(a: Array) -> Array:
+		var p := _payload(_arg(a, 0))
+		if not p.is_empty():
+			p["mode"] = PDM_THORNS
+		return [])
+	_h("PowerPayloadSetPetDamageScalar", func(a: Array) -> Array:
+		var p := _payload(_arg(a, 0))
+		if not p.is_empty():
+			p["pet_scalar"] = maxf(_num(a, 1, 1.0), 0.0)
+		return [])
+	# (payload, damage type, seconds, damage, spread, ...): its whole over the seconds
+	_h("PowerPayloadAddPeriodicDamage", func(a: Array) -> Array:
+		var p := _payload(_arg(a, 0))
+		if not p.is_empty() and _num(a, 2) > 0.0:
+			if not p.has("periodic"):
+				p["periodic"] = []
+			(p["periodic"] as Array).append([_kind(_arg(a, 1)), _num(a, 2), _num(a, 3) + randf() * maxf(_num(a, 4), 0.0)])
+		return [])
+	# --- projectiles ---
+	# (from, centre, actor, turns a second, turn growth, seconds, max radius, radius growth[, ..., around owner])
+	_h("PowerCreateImmediateSpiralProjectile", func(a: Array) -> Array:
+		var c := _cursor(_arg(a, 0))
+		var o := _cursor(_arg(a, 1))
+		if _num(a, 3) == 0.0 or c.is_empty() or o.is_empty():
+			return [NO_ACTOR]
+		var r0 := _flat(c["at"], o["at"])
+		var grow := absf(_num(a, 7)) * (1.0 if r0 < _num(a, 6) else -1.0)
+		var dz := 0.0
+		var id := _launch(_arg(a, 0), _arg(a, 1), _arg(a, 2), {"speed": 1.0, "life": _num(a, 5), "keep": true,
+				"spiral": [_num(a, 3) * TAU / TICKS, _num(a, 4) * TAU / TICKS, _num(a, 6), r0, grow, _truth(a, 10), dz, o["at"]],
+				"orbit_only": true})
+		return [id])
+	_h("PowerProjectileActorIsOnHitList", func(a: Array) -> Array:
+		var pr: Dictionary = projectiles.get(_num(a, 0, NO_ACTOR), {})
+		return [not pr.is_empty() and (pr["hit"] as Array).has(_num(a, 1, NO_ACTOR))])
+	_h("PowerProjectilePlayAnim", func(_a: Array) -> Array: return [])  # ours: a projectile's look plays its own
+	_h("PowerProjectileKill", func(a: Array) -> Array:  # an impact with no target, as on a wall
+		var id := _num(a, 0, NO_ACTOR)
+		if projectiles.has(id) and not bool(projectiles[id]["gone"]):
+			_impact(id, NO_ACTOR)
+		return [])
+	_h("PowerProjectileSeekCursor", func(a: Array) -> Array:  # (projectile, cursor[, most degrees, yaw only])
+		var id := _num(a, 0, NO_ACTOR)
+		var pr: Dictionary = projectiles.get(id, {})
+		var c := _cursor(_arg(a, 1))
+		if pr.is_empty() or c.is_empty() or bool(pr.get("reflected", false)):
+			return []
+		var to := Vector2((c["at"] as Vector3).x - (pr["at"] as Vector3).x, (c["at"] as Vector3).y - (pr["at"] as Vector3).y)
+		if to.length() < 0.0001:
+			return []
+		var v: Vector3 = pr["vel"]
+		var flat := Vector2(v.x, v.y)
+		var turn := clampf(flat.angle_to(to), -deg_to_rad(_num(a, 2, 360.0)), deg_to_rad(_num(a, 2, 360.0)))
+		flat = flat.rotated(turn)
+		pr["vel"] = Vector3(flat.x, flat.y, v.z)
+		if pr.has("way"):
+			pr["way"] = Vector3(flat.normalized().x, flat.normalized().y, 0.0)
+		return [])
+	# --- cursors ---
+	_h("PowerCursorReset", func(a: Array) -> Array:  # to where the owner stood and faced at the start
+		var c := _cursor(_arg(a, 0))
+		if not c.is_empty():
+			c["at"] = current.get("from", _owner_pos())
+			c["facing"] = float(current.get("from_facing", _facing(current.get("owner", HERO))))
+		return [])
+	_h("PowerActorDotProductBetweenCursors", func(a: Array) -> Array:
+		var at := _pos(_arg(a, 0))
+		var c1 := _cursor(_arg(a, 1))
+		var c2 := _cursor(_arg(a, 2))
+		if is_nan(at.x) or c1.is_empty() or c2.is_empty():
+			return [INF_DISTANCE]
+		return [((c1["at"] as Vector3) - at).normalized().dot(((c2["at"] as Vector3) - at).normalized())])
+	_h("PowerActorCrossProductBetweenCursors", func(a: Array) -> Array:  # its up part (z up)
+		var at := _pos(_arg(a, 0))
+		var c1 := _cursor(_arg(a, 1))
+		var c2 := _cursor(_arg(a, 2))
+		if is_nan(at.x) or c1.is_empty() or c2.is_empty():
+			return [INF_DISTANCE]
+		return [((c1["at"] as Vector3) - at).normalized().cross(((c2["at"] as Vector3) - at).normalized()).z])
+	_h("PowerCursorCheckForNavMeshIntersectionBetweenCursors", func(a: Array) -> Array:  # (cursor, target, hit)
+		var c := _cursor(_arg(a, 0))
+		var t := _cursor(_arg(a, 1))
+		var h := _cursor(_arg(a, 2))
+		if c.is_empty() or t.is_empty():
+			return [false]
+		c["facing"] = t["facing"]
+		if main.walk_map == null or main.walk_map.is_empty():
+			return [false]
+		var from: Vector3 = c["at"]
+		var to: Vector3 = t["at"]
+		var whole := _flat(from, to)
+		var far := float(main.walk_map.call("missile_reach", from, to)) if whole > 0.0 else 0.0
+		if far >= whole - 0.01:
+			return [false]
+		if not h.is_empty():
+			h["at"] = from + (to - from) * (far / whole)
+		return [true])
+	_h("PowerCursorGetAverageCursorPosition", func(a: Array) -> Array:  # (result, k1, k2[, k3, k4, k5])
+		var out := _cursor(_arg(a, 0))
+		if out.is_empty() or _cursor(_arg(a, 1)).is_empty():
+			return []
+		var sum := Vector3.ZERO
+		var n := 0
+		for i in range(1, 6):
+			var k := _cursor(_arg(a, i)) if _arg(a, i) != null else {}
+			if not k.is_empty():
+				sum += k["at"]
+				n += 1
+		out["at"] = sum / float(n)
+		return [])
+	_h("PowerOffsetTranslatePowerTargetPosition", func(a: Array) -> Array:  # (offset): ends that short of the target
+		var from := _owner_pos()
+		var to := _cast_point()
+		if is_nan(from.x) or is_nan(to.x):
+			return []
+		var d := from.distance_to(to)
+		var least := SkillsLib.value(_g(), String(current["power"]), 0x510B8, 1, []) if _g() != null else 0.0
+		var off := _num(a, 0)
+		if d - off <= least:
+			off = d - off  # as the game has it (part 3, 5.6)
+		var mid := to - (to - from).normalized() * off
+		if main.walk_map != null and not main.walk_map.is_empty():
+			mid = main.walk_map.centre_of(main.walk_map.nearest_walkable(mid, 10))
+		current["point"] = mid
+		current["target"] = NO_ACTOR
+		return [])
+	_h("PowerActorAngleToActor", func(a: Array) -> Array:  # 0..360 counter-clockwise from its facing
+		var p := _piece(_arg(a, 0))
+		var to := _pos(_arg(a, 1))
+		if p == null or is_nan(to.x):
+			return [0.0]
+		var d := Vector2(to.x - p.position.x, to.y - p.position.y)
+		return [fposmod(rad_to_deg(d.angle() - p.rotation.z), 360.0)])
+	_h("PowerPlayRopeActorToCursor", func(a: Array) -> Array:  # (actor, rope position, cursor, rope[, ...])
+		var p := _piece(_arg(a, 0))
+		var c := _cursor(_arg(a, 2))
+		var fx: Node = main.get("effect_groups")
+		if p == null or c.is_empty() or fx == null:
+			return []
+		var h := int(fx.call("play_rope", _actor_file(_arg(a, 3)), p, ROPE_HEIGHT, c["at"], 0.0))
+		if h != 0:
+			main.get_tree().create_timer(1.0).timeout.connect(func() -> void: fx.call("remove", h))
+		return [])
+	# --- areas ---
+	_h("PowerCreateTargetAreaCylinder", func(a: Array) -> Array: return [_round_area(_source_pos(), _num(a, 0))])
+	_h("PowerCreateTargetAreaCylinderAroundCursor", func(a: Array) -> Array:
+		var c := _cursor(_arg(a, 0))
+		return [_round_area(c["at"] if not c.is_empty() else _source_pos(), _num(a, 1))])
+	_h("PowerGetSeparatedTargets", func(a: Array) -> Array:  # only those with no other within the spacing
+		var ids := _area_ids(_arg(a, 0))
+		var gap := _num(a, 1)
+		var out: Array = []
+		for x: float in ids:
+			var alone := true
+			for y: float in ids:
+				if y != x and _pos(x).distance_to(_pos(y)) <= gap:
+					alone = false
+					break
+			if alone:
+				out.append(x)
+		return [_list(out.slice(0, 64))])
+	_h("PowerFindNearestTrackedActorToActor", func(a: Array) -> Array:
+		var at := _pos(_arg(a, 0))
+		if is_nan(at.x) or current.is_empty():
+			return [NO_ACTOR]
+		var best := NO_ACTOR
+		var near := INF
+		for t: Variant in current["tracked"]:
+			if _valid(t) and _pos(t).distance_to(at) < near:
+				near = _pos(t).distance_to(at)
+				best = float(t)
+		return [best])
+	_h("PowerBuffIsOnActorByBuffData", func(a: Array) -> Array:  # (n, data, actor[, removed too])
+		for r: Dictionary in _records(String(current.get("power", "")), _index(_arg(a, 0)), _num(a, 2, NO_ACTOR)):
+			if float(r.get("data", 0.0)) == _num(a, 1):
+				return [true]
+		return [false])
+	# --- cooldowns, charges ---
+	_h("PowerTriggerCooldown", func(a: Array) -> Array:  # (actor, power[, seconds])
+		var power := _power_ref(_arg(a, 1))
+		if _num(a, 0, NO_ACTOR) != HERO or power.is_empty():
+			return []
+		var secs := _num(a, 2)
+		if secs <= 0.000001:
+			secs = float(main.skill_cooldown.get(power, 0.0))
+		if secs > 0.0:
+			main.skill_cooldown[power] = secs
+			main.skill_ready[power] = maxf(float(main.skill_ready.get(power, 0.0)), _now() + secs)
+		return [])
+	_h("PowerReduceCooldownByPercentage", func(a: Array) -> Array:  # (actor, power, share of its whole)
+		var power := _power_ref(_arg(a, 1))
+		var share := _num(a, 2)
+		if _num(a, 0, NO_ACTOR) != HERO or share <= 0.000001 or share > 1.000001:
+			return []
+		if (main.skill_ready as Dictionary).has(power):
+			main.skill_ready[power] = float(main.skill_ready[power]) - share * float(main.skill_cooldown.get(power, 0.0))
+		if (main.charge_due as Dictionary).has(power):
+			main.charge_due[power] = float(main.charge_due[power]) - share * float(main.skill_cooldown.get(power, 0.0))
+		return [])
+	_h("PowerGetRemainingRechargeTime", func(a: Array) -> Array:
+		var power := _power_ref(_arg(a, 1))
+		if _num(a, 0, NO_ACTOR) != HERO or not (main.charge_due as Dictionary).has(power):
+			return [0.0]
+		return [maxf(float(main.charge_due[power]) - _now(), 0.0)])
+	_h("PowerGetIsUsingAlternateAnim", func(_a: Array) -> Array: return [false])  # ours: the first of a pair
+	# --- actors and AI ---
+	_h("ActorSetAIState", func(a: Array) -> Array:
+		var p := _piece(_arg(a, 0))
+		if p != null and p != main.walker:
+			p.set_meta("ai_off", int(_num(a, 1)) == int(AISTATE_IDLE))
+		return [])
+	_h("ActorMergeAIState", func(_a: Array) -> Array: return [])  # ours: no AI state tables
+	_h("ActorInterruptPrimaryPower", func(a: Array) -> Array:
+		var p := _piece(_arg(a, 0))
+		if p != null and p != main.walker:
+			main.call("control_foe", p, "stun", TICK)  # a forced interruption (ours: a stun of a tick)
+		return [])
+	_h("QActorAnim", func(_a: Array) -> Array: return [-1.0])  # ours: no AI queue
+	_h("ActorSetCollidable", func(a: Array) -> Array:
+		var p := _piece(_arg(a, 0))
+		if p != null:
+			p.set_meta("no_collide", not _truth(a, 1))
+		return [])
+	_h("ActorIsInCombat", func(a: Array) -> Array:
+		var id := _num(a, 0, NO_ACTOR)
+		var p := _piece(id)
+		if p == null:
+			return [false]
+		if p == main.walker or p.has_meta("hero_pet"):
+			return [_now() - float(main.get("last_hurt")) < IN_COMBAT_SECONDS or main.attack_target != null]
+		return [true])
+	_h("ActorIsPlayerTeam", func(a: Array) -> Array:
+		var p := _piece(_arg(a, 0))
+		return [p != null and (p == main.walker or p.has_meta("hero_pet"))])
+	_h("ActorDropsNothing", func(a: Array) -> Array:
+		var p := _piece(_arg(a, 0))
+		return [p == null or p.has_meta("hero_pet") or not _is_foe(p)])
+	_h("ActorIDFromName", func(_a: Array) -> Array: return [NO_ACTOR])  # ours: markers keep no names here
+	_h("ActorPlaySound", func(_a: Array) -> Array: return [])
+	_h("PowerActorSetLookSwitch", func(_a: Array) -> Array: return [])
+	_h("ActorGetAnimContactFrameTime", func(_a: Array) -> Array: return [0.0])
+	_h("PowerActorIsBeingKnockedBack", func(a: Array) -> Array:
+		var p := _piece(_arg(a, 0))
+		return [p != null and _now() < float(p.get_meta("knocked_until", 0.0))])
+	_h("PowerActorCopySkillsAndRunes", func(_a: Array) -> Array: return [])
+	# --- items ---
+	_h("ItemGetAttributeFromInventorySlot", func(_a: Array) -> Array: return [0.0])  # ours: item attributes not read
+	_h("ActorGetLegendaryGemCount", func(a: Array) -> Array:
+		if _num(a, 0, NO_ACTOR) != HERO:
+			return [0.0]
+		var gems: Variant = main.get("legendary_gems")
+		return [float((gems.call("count_socketed") as int)) if gems != null and gems.has_method("count_socketed") else 0.0])
+	_h("PowerGetItemLevel", func(_a: Array) -> Array: return [float(ITEM_LEVEL_DEFAULT)])  # ours: a level 70 item
+	_h("PowerGetPetTypeFromItemSlot", func(_a: Array) -> Array: return [ITEM_PET_KIND])
+	# --- the rest ---
+	_h("ReferenceParticle", func(a: Array) -> Array: return [_arg(a, 0)])
+	_h("GameHasHighScriptInstanceCount", func(_a: Array) -> Array: return [instances.size() > 128])
 
 
 func _hydra_rest() -> void:
@@ -2556,6 +2914,7 @@ func _build_hydra() -> void:
 	_hydra_summons()
 	_hydra_items_beams()
 	_hydra_rest()
+	_hydra_last()
 	_hydra_buffs()
 	_hydra_buff_events()
 	_hydra_looks()

@@ -4790,6 +4790,7 @@ const WALK_REACH_MOST := 60.0
 const TAG_START_AFTER_INTRO := 0x50260  # Start Walk After Intro: the move waits for the intro
 const TAG_CHARGE_STEERING := 0x5035E    # Use Charge Steering: only these keep WALK_REACH_MOST
 const TAG_CONTACT_TYPE := 0x50220       # ContactFrameType (contact n at +n): 0 plain, 1 in the end, 2 in the start
+const TAG_SPECIAL_WALK_STEERING := 0x5035A  # Use SpecialWalk Steering: the player steers it
 const CONTACT_IN_END := 1
 const CONTACT_IN_START := 2
 ## An animation tag's Start and End tags (d3sno cov_tags anim: "<name> Start", "<name> End"; -1 none): a
@@ -4820,11 +4821,22 @@ func _walk_phase(g: Object, power: String, end: bool) -> StringName:
 func _walk_phase_play(g: Object, power: String, run: Dictionary, key: StringName, kind: int, after: Callable) -> void:
 	_play_blended(walker_player, _hero_variant(key), ACT_BLEND)
 	var name := _skill_name(power)
+	var typed := _contacts_typed(g, power)
 	for moment: Array in _contact_moments(walker_player):
 		var n := int(moment[0])
-		if SkillsLib.int_tag(g, power, TAG_CONTACT_TYPE + n, 0) == kind and bool(power_scripts.call("contact_enabled", power, n)):
+		var type := SkillsLib.int_tag(g, power, TAG_CONTACT_TYPE + n, 0) if typed else (CONTACT_IN_END if kind == CONTACT_IN_END else 0)
+		if type == kind and bool(power_scripts.call("contact_enabled", power, n)):
 			get_tree().create_timer(float(moment[1])).timeout.connect(_script_lands.bind(power, name, run, n))
 	get_tree().create_timer(maxf(walker_player.current_animation_length, 0.05)).timeout.connect(after)
+
+
+## Whether a power's data give its contacts a type (ContactFrameType); ours: when none does, its contacts
+## come with the cool-down (the data read here give 0 for the walks' landing blows).
+func _contacts_typed(g: Object, power: String) -> bool:
+	for n in 4:
+		if SkillsLib.int_tag(g, power, TAG_CONTACT_TYPE + n, 0) != 0:
+			return true
+	return false
 
 
 ## Where a walk (not a leap) on the ground stops: the open spot within 10 of the point when the straight
@@ -4919,6 +4931,11 @@ func _walk_move(g: Object, power: String, run: Dictionary, from: Vector3, to: Ve
 			_walk_phase_play(g, power, run, cool, CONTACT_IN_END, func() -> void:
 				power_scripts.call("walk_arrived", run, true))
 		else:
+			# ours: no cool-down animation for the hero and no contact types in the data: contact 0 on
+			# arrival (a leap's landing, a charge's last blow), not for a walk the player steers
+			if not hero_dead and not _contacts_typed(g, power) and SkillsLib.value(g, power, TAG_SPECIAL_WALK_STEERING, 1, []) <= 0.0 \
+					and bool(power_scripts.call("contact_enabled", power, 0)):
+				_script_lands(power, _skill_name(power), run, 0)
 			power_scripts.call("walk_arrived", run))
 
 

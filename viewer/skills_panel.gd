@@ -230,7 +230,7 @@ func _use_dialog() -> bool:
 
 ## The plates: each slot's skill (icon, name, its category's word, the slot's key).
 func _refresh_dialog(names: Dictionary) -> void:
-	var slots: Array = main.get("skill_slots")
+	var slots: Array = main.call("own_skills")  # the hero's own bar, a form's skills aside
 	var powers: Array = main.get("hero_powers")
 	for i in PLATES.size():
 		var power: String = slots[i] if i < slots.size() else ""
@@ -313,7 +313,7 @@ func refresh() -> void:
 		head.set_custom_color(0, Color(0.94, 0.78, 0.48))
 		head.set_selectable(0, false)
 		heads[c] = head
-	var slots: Array = main.get("skill_slots")
+	var slots: Array = main.call("own_skills")
 	for s: Dictionary in powers:
 		var c := int(s.get("category", 0))
 		var head: TreeItem = heads.get(c, heads.get(0))

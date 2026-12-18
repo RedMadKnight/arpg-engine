@@ -3489,8 +3489,8 @@ var hero_info := {}           # the walking hero's actor_info
 var hero_powers: Array = []   # its class's active skills (skills.gd actives)
 var skill_slots := ["", "", "", "", ""]  # the bar's skills: the right button, then keys 1 to 4
 ## A form's skills (braki2 hydra part 2, 2.5: PowerBuffSetSkillOverrides, the Archon): while a buff gives
-## them the bar shows them and `form_bar` keeps the hero's own (saved, its skills panel and passives read
-## it); `left_skill` is the left button's (slot LEFT_SLOT), "" without a form (ours: the left button's
+## them the bar shows them and `form_bar` keeps the hero's own (own_skills: the save, the skills panel,
+## the passives and the scripts' assigned skills read it); `left_skill` is the left button's (slot LEFT_SLOT), "" without a form (ours: the left button's
 ## blow is then the bar's first generator, _generator_slot).
 var form_bar: Array = []
 var left_skill := ""
@@ -3522,6 +3522,8 @@ func set_skill_overrides(list: Array) -> void:
 		for i in skill_slots.size():
 			skill_slots[i] = String(list[i]) if i < list.size() else ""
 	left_skill = String(list[LEFT_SLOT]) if list.size() > LEFT_SLOT else ""
+	if not channel.is_empty() and String(channel.get("power", "")) != slot_power(int(channel.get("slot", -1))):
+		_end_channel()  # a channel of a skill the bar no longer has ends with it
 	var g := _native_game()
 	if g != null and hud != null:
 		_show_slots(g)
@@ -3957,6 +3959,9 @@ func _reset_bar(g: Object) -> void:
 	var open: Array = hero_powers.filter(func(s: Dictionary) -> bool: return int(s["unlock_level"]) <= hero_level)
 	form_bar = []  # another hero: no form
 	left_skill = ""
+	if power_scripts != null:
+		power_scripts.set("form_now", [])  # a form's buff still live is put on the bar again
+		power_scripts.set("hero_changed", true)
 	for i in skill_slots.size():  # the skills the hero's level has unlocked, in unlock order
 		skill_slots[i] = String(open[i]["power"]) if i < open.size() else ""
 	_adopt_atlases()
@@ -5967,7 +5972,8 @@ static func _off_segment(d: Vector2, dir: Vector2, length: float) -> float:
 
 ## Each of `foes` loses `damage` (times the main attribute's share), as _strike's; they go in `struck`.
 func _hit_foes(foes: Array, damage: float, kind: String, power: String, struck: Array) -> int:
-	damage *= _damage_scale()
+	if not bool(payload_flags.get("raw", false)):  # a raw payload's damage takes no main attribute share
+		damage *= _damage_scale()
 	for piece: Node3D in foes:
 		if not is_instance_valid(piece) or piece.get_meta("dead", false):
 			continue
@@ -8388,8 +8394,11 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 		if power_scripts != null:  # the script buffs' OnDoDamageEffect (a passive's bonus) may change it
 			damage = float(power_scripts.call("dealing", piece, damage, kind, crit, blow_skill))
 	if blow:
+		var flags := payload_flags
+		payload_flags = {}  # what the blow sets off is dealt as any other
 		_area_damage(piece, damage, kind)
 		_power_procs(piece, powers)
+		payload_flags = flags
 	if kind == "cold":  # a cold blow chills: slower by the globals' magnitude, for their duration
 		control_foe(piece, "slow", global_value("chill_duration", 0.0), global_value("chill_magnitude", 0.0)
 				+ (float(_gem("chill_bonus", [], 0.0)) if by_hero else 0.0))

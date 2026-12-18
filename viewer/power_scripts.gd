@@ -1473,6 +1473,15 @@ func _deliver_reflected(p: Dictionary, piece: Node3D) -> void:
 		if float(e[1]) > 0.0 and is_instance_valid(piece) and not piece.get_meta("dead", false):
 			main.call("hurt_foe", piece, base * float(e[1]), false, String(e[0]))
 	current["hits"] = int(current["hits"]) + 1
+	if not is_instance_valid(piece) or piece.get_meta("dead", false):
+		return
+	for d: Array in p.get("periodic", []):  # its damage over time and controls as on any foe
+		main.call("add_dot", piece, float(d[2]) * float(current["reflect_scalar"]), float(d[1]),
+				String(d[0]) if not String(d[0]).is_empty() else "physical", "%s|periodic" % String(current["power"]),
+				SkillsLib.BUFF_STACK_ALWAYS, SkillsLib.DOT_MAX_STACK_DEFAULT)
+	for c: Array in p["cc"]:
+		if randf() < float(c[3]):
+			main.call("control_foe", piece, String(c[0]), float(c[1]), float(c[2]))
 
 
 func _deliver_to_hero(p: Dictionary) -> void:
@@ -1482,8 +1491,11 @@ func _deliver_to_hero(p: Dictionary) -> void:
 		var blow: Dictionary = main.call("monster_blow", owner, true)
 		for k: String in blow:
 			base += float(blow[k])
+	elif owner == main.walker and current.has("reflect_scalar"):
+		base = float(main.call("_weapon_hit"))  # the hero's projectile a monster reflected: the hero's blow
 	if base <= 0.0:
 		base = float(main.call("monster_hit", true))
+	base *= float(current.get("reflect_scalar", 1.0))
 	for d: Array in p.get("periodic", []):  # its whole evenly over its seconds (part 3, 3.4)
 		_hero_dot(String(d[0]) if not String(d[0]).is_empty() else "physical", float(d[1]), float(d[2]))
 	if float(p["scalar"]) > 0.0:
@@ -1699,7 +1711,7 @@ func _meet(id: float, pr: Dictionary, a: Vector3, b: Vector3) -> void:
 		var d := Vector2(p.position.x - a.x, p.position.y - a.y)
 		var u := clampf(d.dot(seg) / len2, 0.0, 1.0) if len2 > 0.0 else 0.0
 		return (d - seg * u).length() <= size + PROJECTILE_RADIUS):
-		if not (pr["hit"] as Array).has(t) and t != float(inst.get("owner", HERO)) \
+		if not (pr["hit"] as Array).has(t) and t != float(inst.get("skip", inst.get("owner", HERO))) \
 				and (not pr.has("only") or t == float(pr["only"])):
 			met.append(t)
 	met.sort_custom(func(x: float, y: float) -> bool: return _flat(_pos(x), a) < _flat(_pos(y), a))
@@ -2407,7 +2419,8 @@ func _hydra_rest() -> void:
 			"PowerPreventSkillOverridePowerCastErrors"]:
 		_h(flag, func(_a: Array) -> Array: return [])  # ours: no procs, no rift entry, no cast errors told anyway
 	_h("PowerBuffSetPetAOEDamageScalar", func(a: Array) -> Array:  # (n): a pet holder's damage over time scaled
-		_template(current, _index(_arg(a, 0)))["pet_scalar"] = PET_AOE_SCALAR
+		_template(current, _index(_arg(a, 0)))["pet_scalar"] = maxf(float(main.call("global_value", "pet_aoe_scalar",
+				PET_AOE_SCALAR)), 0.0) if main.has_method("global_value") else PET_AOE_SCALAR
 		return [])
 	# (n, key 1..4, the fifth (ignored: the form's cancel), left, right): the form's skills while the buff lasts
 	_h("PowerBuffSetSkillOverrides", func(a: Array) -> Array:
@@ -2504,10 +2517,18 @@ func _hydra_rest() -> void:
 		if _hero_side(pr["inst"]) != side:  # it goes over to the reflector's side: its own instance copy
 			var copy: Dictionary = (pr["inst"] as Dictionary).duplicate()
 			copy["side"] = side
-			copy["reflect_scalar"] = minf(_num(a, 5, 1.0), 1.0) if _num(a, 5, 1.0) < 1.0 else 1.0
+			copy["first_hit"] = true  # no first-hit events of the shooter's buffs for it
 			pr["inst"] = copy
+		var inst_now: Dictionary = pr["inst"]
+		inst_now["skip"] = float(current.get("owner", HERO))  # it never meets its reflector; its shooter it may
+		if _num(a, 5, 1.0) < 1.0:
+			inst_now["reflect_scalar"] = maxf(_num(a, 5, 1.0), 0.0)
+		elif not inst_now.has("reflect_scalar") and inst_now.has("side"):
+			inst_now["reflect_scalar"] = 1.0
 		if _valid(_arg(a, 4)):
 			pr["only"] = _num(a, 4, NO_ACTOR)  # it may meet only that one from now on
+		else:
+			pr.erase("only")
 		return [])
 	_h("PowerProjectileIsReflected", func(a: Array) -> Array:
 		return [bool((projectiles.get(_num(a, 0, NO_ACTOR), {}) as Dictionary).get("reflected", false))])
@@ -2755,7 +2776,7 @@ func _hydra_rest() -> void:
 		var slot := int(_num(a, 1, -1.0))
 		if _num(a, 0, NO_ACTOR) != HERO or slot < 0 or slot > 5:
 			return [""]
-		var bar: Array = (main.skill_slots as Array) + [String(main.get("left_skill"))]
+		var bar: Array = (main.call("own_skills") as Array) + [""]  # the hero's own skills (no left slot of ours)
 		var at := slot + 1 if slot < 4 else (0 if slot == 5 else 5)
 		return [String(bar[at]).get_file().get_basename() if at >= 0 and at < bar.size() else ""])
 	_h("PlayerPickUpItem", func(_a: Array) -> Array: return [false])  # ours: items on the ground are not actors here
@@ -3222,7 +3243,7 @@ func _hydra_actors() -> void:
 			return String((by.get(int(gb), {}) as Dictionary).get("name", "")).to_lower() == want)])
 	_h("PowerIsAssigned", func(a: Array) -> Array:  # (power, actor): on the skill bar or a chosen passive
 		var power := _power_ref(_arg(a, 0))
-		return [_num(a, 1, NO_ACTOR) == HERO and ((main.skill_slots as Array).has(power) or passives.has(power))])
+		return [_num(a, 1, NO_ACTOR) == HERO and ((main.call("own_skills") as Array).has(power) or passives.has(power))])
 	_h("ActorIsValid", func(a: Array) -> Array: return [_valid(_arg(a, 0))])
 	_h("ActorIsAlive", func(a: Array) -> Array: return [_alive(_arg(a, 0))])
 	_h("ActorsInSameWorld", func(a: Array) -> Array: return [_valid(_arg(a, 0)) and _valid(_arg(a, 1))])

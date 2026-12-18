@@ -788,7 +788,7 @@ func hurt(piece: Node3D, damage: float, by_hero: bool) -> float:
 		return 0.0
 	if by_hero and _hero_ok():
 		var far: float = main._flat_distance(piece.position, main.walker.position)
-		if "Missile Dampening" in keys and far > FAR_BLOW:
+		if "Missile Dampening" in keys and far > FAR_BLOW and not bool(main.payload_flags.get("raw", false)):
 			damage *= 0.5
 		if now < float(piece.get_meta("reflect_until", 0.0)):
 			_hurt(minf(damage * REFLECT_SHARE, _hit() * 2.0))

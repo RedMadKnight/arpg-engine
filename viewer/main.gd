@@ -4777,7 +4777,9 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 ## free spot when Perturb Destination says so, pushed to Walking Distance Min, kept on walkable ground)
 ## at the run speed times Walking Speed Multiplier, in an arc when Trajectory Height is above 0 (its
 ## gravity, Trajectory Gravity), for at least Walking Duration Min; arrived, OnInterrupt and OnEnd
-## (ours: no intro nor cool-down animations, so no contacts). ---
+## (hydra by-name description B1, B2: an intro (the Start tag, with Start Walk After Intro) with the
+## contacts in the start, then the move; a cool-down (the End tag) with the contacts in the end, then
+## OnEnd; without one OnInterrupt and OnEnd). ---
 const TAG_WALK_SPEED := 0x510B0        # Walking Speed Multiplier (331952)
 const TAG_WALK_DISTANCE_MIN := 0x510B8 # Walking Distance Min (331960)
 const TAG_WALK_PERTURB := 0x51248      # Perturb Destination (332360)
@@ -4785,7 +4787,61 @@ const TAG_TRAJECTORY_HEIGHT := 0x51220 # (332320)
 const TAG_TRAJECTORY_GRAVITY := 0x51230  # (332336)
 const TAG_WALK_DURATION_MIN := 0x50357 # Walking Duration Min (328535)
 const WALK_REACH_MOST := 60.0
+const TAG_START_AFTER_INTRO := 0x50260  # Start Walk After Intro: the move waits for the intro
+const TAG_CHARGE_STEERING := 0x5035E    # Use Charge Steering: only these keep WALK_REACH_MOST
+const TAG_CONTACT_TYPE := 0x50220       # ContactFrameType (contact n at +n): 0 plain, 1 in the end, 2 in the start
+const CONTACT_IN_END := 1
+const CONTACT_IN_START := 2
+## An animation tag's Start and End tags (d3sno cov_tags anim: "<name> Start", "<name> End"; -1 none): a
+## special walk's intro and its cool-down (hydra by-name description B1).
+const WALK_PHASES := {0x11060: [0x11061, 0x11062], 0x11068: [0x11069, 0x1106A], 0x11070: [0x11071, 0x11072],
+		0x11080: [0x11081, 0x11082], 0x11088: [0x11089, 0x1108A], 0x11090: [0x11091, 0x11092], 0x110A0: [0x110A1,
+		0x110A2], 0x110B0: [0x110B1, 0x110B2], 0x110C0: [0x110C1, 0x110C2], 0x110C4: [0x110C3, 0x110C5],
+		0x110C7: [0x110C6, 0x110C8], 0x111B0: [0x111B1, 0x111B2], 0x111C0: [0x111C1, 0x111C2], 0x111D1: [0x111D0,
+		0x111D2], 0x111E1: [0x111E0, 0x111E2], 0x11630: [0x11631, 0x11632], 0x13530: [0x13531, 0x13532],
+		0x135A0: [0x135A1, 0x135A2], 0x17000: [0x17001, 0x17002], 0x17100: [0x17101, 0x17102], 0x30100: [0x30101,
+		0x30102], 0x30110: [0x30111, 0x30112], 0x42000: [0x42010, -1], 0x48000: [0x48001, 0x48002],
+		0x64010: [0x64011, 0x64012], 0x64020: [0x64021, 0x64022], 0x64030: [0x64031, 0x64032], 0x64040: [0x64041,
+		0x64042], 0x64050: [0x64051, 0x64052], 0x64700: [0x64703, 0x64706], 0x64701: [0x64704, 0x64707],
+		0x64702: [0x64705, 0x64708], 0x64710: [0x64713, 0x64716], 0x64711: [0x64714, 0x64717], 0x64712: [0x64715,
+		0x64718], 0x80011: [0x80000, -1], 0x80012: [0x80002, -1], 0x80013: [0x80006, -1], 0x80014: [0x80007, -1]}
 var walk_run := {}                     # the special walk going on (its power instance), {} for none          # ours: a walk goes this far at most (the game's charge limit)
+
+
+## The hero's animation for the Start (`end` false) or End tag of a power's Animation Tag, &"" for none.
+func _walk_phase(g: Object, power: String, end: bool) -> StringName:
+	var pair: Array = WALK_PHASES.get(SkillsLib.int_tag(g, power, SkillsLib.TAG_ANIMATION, -1), [])
+	var tag := int(pair[1 if end else 0]) if not pair.is_empty() else -1
+	return _hero_tagged(g, [tag]) if tag > 0 else &""
+
+
+## A special walk's intro or cool-down: `key` played once, the contacts of type `kind` (in the start, in
+## the end) at its contact keyframes (B2: no plain contacts in a special walk), then `after`.
+func _walk_phase_play(g: Object, power: String, run: Dictionary, key: StringName, kind: int, after: Callable) -> void:
+	_play_blended(walker_player, _hero_variant(key), ACT_BLEND)
+	var name := _skill_name(power)
+	for moment: Array in _contact_moments(walker_player):
+		var n := int(moment[0])
+		if SkillsLib.int_tag(g, power, TAG_CONTACT_TYPE + n, 0) == kind and bool(power_scripts.call("contact_enabled", power, n)):
+			get_tree().create_timer(float(moment[1])).timeout.connect(_script_lands.bind(power, name, run, n))
+	get_tree().create_timer(maxf(walker_player.current_animation_length, 0.05)).timeout.connect(after)
+
+
+## Where a walk (not a leap) on the ground stops: the open spot within 10 of the point when the straight
+## way there is clear, else the last clear point on the way, at the edge (B3.3, B3.4).
+func _walk_stop(from: Vector3, to: Vector3) -> Vector3:
+	var spot := walk_map.centre_of(walk_map.nearest_walkable(to, 10))
+	if walk_map.line_clear(from, spot):
+		return spot
+	var whole := Vector2(to.x - from.x, to.y - from.y).length()
+	var steps := maxi(ceili(whole / 0.5), 1)
+	var last := from
+	for i in range(1, steps + 1):
+		var p := from.lerp(to, float(i) / steps)
+		if not walk_map.line_clear(last, p):
+			break
+		last = p
+	return last
 
 
 func _special_walk(g: Object, power: String, run: Dictionary, to: Vector3) -> void:
@@ -4797,14 +4853,20 @@ func _special_walk(g: Object, power: String, run: Dictionary, to: Vector3) -> vo
 	if least > 0.0 and way.length() < least:
 		way = (way.normalized() if way.length() > 0.01 else Vector3(cos(walker.rotation.z), sin(walker.rotation.z), 0.0)) * least
 	var height := SkillsLib.value(g, power, TAG_TRAJECTORY_HEIGHT, 1, [])
-	if height <= 0.0 and way.length() > WALK_REACH_MOST:  # a charge's limit (not a leap's)
-		way = way.normalized() * WALK_REACH_MOST
+	var reach := SkillsLib.value(g, power, SkillsLib.TAG_ATTACK_RADIUS, 1, [])
+	if SkillsLib.int_tag(g, power, TAG_CHARGE_STEERING, 0) != 0 and way.length() > WALK_REACH_MOST:
+		way = way.normalized() * WALK_REACH_MOST  # a steered charge's limit
+	elif reach > 0.0 and way.length() > maxf(reach, least):
+		way = way.normalized() * maxf(reach, least)  # the point clipped to the power's reach (ours: always)
 	to = from + way
 	if walk_map != null and not walk_map.is_empty():
-		var far := float(walk_map.missile_reach(from, to))  # stopped by a wall on the way
-		if far < way.length():
-			to = from + way.normalized() * maxf(far - 1.0, 0.0)
-		to = walk_map.centre_of(walk_map.nearest_walkable(to, 10))
+		if height > 0.0:  # a leap: over what is not walkable, stopped by walls, landing on open ground
+			var far := float(walk_map.missile_reach(from, to))
+			if far < way.length():
+				to = from + way.normalized() * maxf(far - 1.0, 0.0)
+			to = walk_map.centre_of(walk_map.nearest_walkable(to, 10))
+		else:  # a charge stops at the edge
+			to = _walk_stop(from, to)
 	var speed := maxf(WALK_SPEED * movement_scalar() * maxf(SkillsLib.value_or(g, power, TAG_WALK_SPEED, 1.0), 0.1), 1.0)
 	var seconds := maxf(Vector2(to.x - from.x, to.y - from.y).length() / speed,
 			SkillsLib.value(g, power, TAG_WALK_DURATION_MIN, 1, []))
@@ -4814,6 +4876,23 @@ func _special_walk(g: Object, power: String, run: Dictionary, to: Vector3) -> vo
 	walk_run = run
 	walk_path = PackedVector3Array()
 	_face_toward(to)
+	var intro := _walk_phase(g, power, false) if SkillsLib.value(g, power, TAG_START_AFTER_INTRO, 1, []) > 0.0 else &""
+	var go := func() -> void:
+		if bool(run.get("interrupted", false)) or walker == null or not is_instance_valid(walker):
+			return
+		if intro != &"":
+			var set_tag := int(run.get("anim_tag", -1))  # a script's PowerSetTriggerAnim
+			var loop := _hero_tagged(g, [set_tag]) if set_tag > 0 else _skill_animation(g, power, false)
+			if loop != &"":
+				_play_blended(walker_player, _hero_variant(loop), ACT_BLEND)
+		_walk_move(g, power, run, from, to, height, seconds)
+	if intro != &"":
+		_walk_phase_play(g, power, run, intro, CONTACT_IN_START, go)  # the move waits for the intro
+	else:
+		go.call()
+
+
+func _walk_move(g: Object, power: String, run: Dictionary, from: Vector3, to: Vector3, height: float, seconds: float) -> void:
 	var move := create_tween()
 	move.tween_method(func(f: float) -> void:
 		if walker == null or not is_instance_valid(walker) or bool(run.get("interrupted", false)):
@@ -4835,7 +4914,12 @@ func _special_walk(g: Object, power: String, run: Dictionary, to: Vector3) -> vo
 		if walker != null and is_instance_valid(walker):
 			walker.position = to
 			_move_body(walker)
-		power_scripts.call("walk_arrived", run))
+		var cool := _walk_phase(g, power, true)
+		if cool != &"" and walker != null and not hero_dead:  # its cool-down: contacts in the end, then OnEnd
+			_walk_phase_play(g, power, run, cool, CONTACT_IN_END, func() -> void:
+				power_scripts.call("walk_arrived", run, true))
+		else:
+			power_scripts.call("walk_arrived", run))
 
 
 ## A scripted power's contact `n` (power_scripts.gd contact): its OnContact<n> handler deals the blows;
@@ -8460,8 +8544,8 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 		# no get-hit from a thorns hit, nor from a power with NeverCausesRecoil (0x50120)
 		var no_recoil := kind == "thorns" or (by_hero and not blow_skill.is_empty()
 				and _power_flag(blow_skill, TAG_NEVER_CAUSES_RECOIL)) or bool(payload_flags.get("no_get_hit", false))
-		if _gets_hit(piece, dealt, no_recoil):
-			_flinch(g, piece)
+		if (bool(payload_flags.get("always_get_hit", false)) and not no_recoil) or _gets_hit(piece, dealt, no_recoil):
+			_flinch(g, piece)  # a payload's Always Cause Get Hit: past the conditions, no roll
 		_spill_gold(g, piece)
 		for w: Dictionary in wanderers:
 			if w["piece"] == piece:
@@ -23295,8 +23379,8 @@ func _evade(dir: Vector2, queued: bool) -> bool:
 			or (menus != null and bool(menus.call("is_open"))):
 		return false
 	var power := "Power" + char(92) + EVADE_POWER + ".pow"
-	if not bool(g.call("has", power)):
-		return false
+	if not bool(g.call("has", power)) or bool(get_meta("prevent_evade", false)):
+		return false  # (a script's PowerPreventEvade holds it)
 	var facing := Vector2(cos(walker.rotation.z), sin(walker.rotation.z))
 	if dir == Vector2.ZERO:
 		dir = -facing  # the left stick rests: backwards

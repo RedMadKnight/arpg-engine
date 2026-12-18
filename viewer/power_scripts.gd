@@ -139,6 +139,10 @@ const MOD_HITPOINTS := 4  # a monster's attribute modifier slot GBA_HITPOINTS (d
 const MOD_DAMAGE_PAIRS := [[22, 23, "physical"], [24, 25, "fire"], [26, 27, "lightning"], [28, 29, "cold"],
 		[30, 31, "poison"], [32, 33, "arcane"], [34, 35, "holy"]]
 const TAG_CAN_BE_REFLECTED := 0x42000  # actor tag Can Be Reflected (default 1)
+const TAG_IS_OFFENSIVE := 0x500A0      # power IsOffensive (default 0)
+const TAG_COST_MIN_TO_CAST := 0x50791  # power Resource Cost Min To Cast
+const TAG_LOOKSWITCH_KEEPS := 0x50114  # power Lookswitch Doesnt Interrupt
+const PETS_MOST := 64                  # a player's pets at most
 const CORPSE_ACTOR := "Actor\\P6_Necro_Corpse_Flesh.acr"
 const MIRROR_KIND := 1                 # PETTYPE_WIZARDMIRRORIMAGE (the default of PowerSpawnMirrorImages)
 ## PlayerGetClass's answers (the strings the scripts compare it with) and PlayerGetClassEnum's
@@ -399,11 +403,11 @@ func is_walk(power: String) -> bool:
 
 
 ## A special walk arrived (with no cool-down animation of ours): OnInterrupt, then at once OnEnd.
-func walk_arrived(inst: Dictionary) -> void:
+func walk_arrived(inst: Dictionary, cooled := false) -> void:
 	if inst.is_empty() or bool(inst["ended"]):
 		return
 	var was := bool(inst["interrupted"])
-	if not was:
+	if not was and not cooled:  # after a cool-down only OnEnd
 		inst["interrupted"] = true
 		_call(inst, "OnInterrupt", [])
 	inst["ended"] = true
@@ -679,7 +683,7 @@ func _gather(inst: Dictionary, inside: Callable) -> Array:
 		return out
 	var hero_side := _hero_side(inst)
 	var owner := _piece(inst.get("owner", HERO))
-	for p: Node3D in main.world_actors.duplicate():
+	for p: Node3D in (main.world_actors.duplicate() if not bool(inst.get("players_only", false)) else []):
 		if not is_instance_valid(p):
 			continue
 		var foe := _is_foe(p)
@@ -1428,6 +1432,7 @@ func _deliver(p: Dictionary, id: Variant) -> void:
 	delivering_mode = float(p.get("mode", PDM_MELEE)) if float(p.get("mode", 0.0)) > 0.0 else PDM_MELEE
 	var outer_flags: Dictionary = main.payload_flags
 	main.payload_flags = {"raw": _flag([p.get("PowerPayloadSetIgnoreDamageBonusAndReduction", 0.0)], 0),
+			"always_get_hit": _flag([p.get("PowerPayloadSetAlwaysCauseGetHit", 0.0)], 0),
 			"crit_bonus": _num([p.get("PowerPayloadSetCritDamageBonusPercent", 0.0)], 0, 0.0),
 			"no_get_hit": _flag([p.get("PowerPayloadSetNeverCauseGetHit", 0.0)], 0)}
 	if float(p["scalar"]) > 0.0:
@@ -2926,23 +2931,81 @@ func _hydra_rest() -> void:
 					mover.position = q
 					main.call("_move_body", mover), from, to, maxf(_flat(from, to) / TICKS, 0.05))  # 1 a tick
 		return [_list(out)])
-	# by name (ours: no description read for these)
-	for flag: String in ["PowerBuffSetUndispellable", "PowerBuffSetKeepForProfileSnapshot", "PowerSetTriggerAnim",
-			"PowerPreventEvade", "PowerPayloadSetFloatingCombatTextSourceOverride", "PowerPayloadSetAlwaysCauseGetHit",
-			"PowerAddAffectedActor", "PowerSetTargetsPlayersOnly", "PowerForceStopPrimary", "ActorSetTeam"]:
-		_h(flag, func(_a: Array) -> Array: return [])
-	_h("ActorsAreFriendly", func(a: Array) -> Array:
+	# the functions done from their names before (the clean-room description _opis_hydra_byname, part A)
+	for flag: String in ["PowerBuffSetUndispellable", "PowerBuffSetKeepForProfileSnapshot"]:
+		var key := "undispellable" if flag.ends_with("Undispellable") else "profile_kept"
+		_h(flag, func(a: Array) -> Array:  # (n, on): kept on the template (ours: nothing dispels buffs yet)
+			_template(current, _index(_arg(a, 0)))[key] = _flag(a, 1)
+			return [])
+	for flag: String in ["PowerPayloadSetAlwaysCauseGetHit", "PowerPayloadSetFloatingCombatTextSourceOverride"]:
+		var name := flag
+		_h(name, func(a: Array) -> Array:  # (payload, on / actor): _deliver reads the first (ours: not the second)
+			var p := _payload(_arg(a, 0))
+			if not p.is_empty():
+				p[name] = _arg(a, 1)
+			return [])
+	_h("PowerSetTriggerAnim", func(a: Array) -> Array:  # (animation tag): the instance's later animations
+		if not current.is_empty():
+			current["anim_tag"] = int(_num(a, 0, -1.0))
+		return [])
+	_h("PowerAddAffectedActor", func(a: Array) -> Array:  # (target[, source]): kept, nothing reads it
+		if current.is_empty():
+			return []
+		var pair := [_num(a, 0, NO_ACTOR), _num(a, 1, NO_ACTOR)]
+		if not current.has("affected"):
+			current["affected"] = []
+		if not (current["affected"] as Array).has(pair):
+			(current["affected"] as Array).append(pair)
+		return [])
+	_h("PowerSetTargetsPlayersOnly", func(a: Array) -> Array:  # (on): its targets only the hero (_gather)
+		if not current.is_empty():
+			current["players_only"] = _flag(a, 0)
+		return [])
+	_h("PowerPreventEvade", func(a: Array) -> Array:  # (actor, on): the hero's evade roll held (main.gd _evade)
+		if _piece(_arg(a, 0)) == main.walker:
+			main.set_meta("prevent_evade", _flag(a, 1))
+		return [])
+	_h("PowerForceStopPrimary", func(a: Array) -> Array:  # ([look switch]): the owner's other main action stops
+		if _piece(current.get("owner", NO_ACTOR)) != main.walker:
+			return []
+		var g := _g()
+		var walking: Dictionary = main.walk_run
+		var chan: Dictionary = main.channel
+		var other := ""
+		if not walking.is_empty() and not is_same(walking, current):
+			other = String(walking.get("power", ""))
+		elif not chan.is_empty() and String(chan.get("power", "")) != String(current.get("power", "")):
+			other = String(chan.get("power", ""))
+		if other.is_empty() or (_flag(a, 0) and g != null and SkillsLib.value(g, other, TAG_LOOKSWITCH_KEEPS, 1, []) > 0.0):
+			return []
+		if not walking.is_empty() and not is_same(walking, current):
+			interrupt(walking)
+		else:
+			main.call("_end_channel")
+		return [])
+	_h("ActorSetTeam", func(a: Array) -> Array:  # (actor, team 0..22): its team from now on
+		var p := _piece(_arg(a, 0))
+		var team := int(_num(a, 1, -1.0))
+		if p != null and p != main.walker and team >= 0 and team <= 22:
+			p.set_meta("team_override", team)
+		return [])
+	_h("ActorsAreFriendly", func(a: Array) -> Array:  # (a, b[, charmed as foes]): by their teams
 		var x := _piece(_arg(a, 0))
 		var y := _piece(_arg(a, 1))
 		if x == null or y == null:
 			return [false]
-		var side := func(p: Node3D) -> bool: return p == main.walker or p.has_meta("hero_pet")
-		return [bool(side.call(x)) == bool(side.call(y))])
+		var friendly := bool(main.call("_pieces_friendly", x, y))
+		if friendly and _flag(a, 2) and (x.has_meta("charmed") or y.has_meta("charmed")):
+			return [false]
+		return [friendly])
 	_h("PowerRemoveCooldown", func(a: Array) -> Array:  # (player, power)
 		if _num(a, 0, NO_ACTOR) == HERO:
 			(main.skill_ready as Dictionary).erase(_power_ref(_arg(a, 1)))
 		return [])
-	_h("PowerIsOffensive", func(_a: Array) -> Array: return [true])
+	_h("PowerIsOffensive", func(a: Array) -> Array:  # its IsOffensive tag, false by default
+		var g := _g()
+		var power := _power_ref(_arg(a, 0))
+		return [g != null and not power.is_empty() and SkillsLib.value(g, power, TAG_IS_OFFENSIVE, 1, []) > 0.0])
 	_h("PowerBuffAppliedDamageGetPowerActorTarget", func(_a: Array) -> Array: return [float(applied.get("target", NO_ACTOR))])
 	_h("PowerBuffAppliedDamageCursorSetToPowerTarget", func(a: Array) -> Array:
 		var c := _cursor(_arg(a, 0))
@@ -2950,35 +3013,63 @@ func _hydra_rest() -> void:
 		if not c.is_empty() and _valid(t):
 			c["at"] = _pos(t)
 		return [])
-	_h("PowerActorHasEnoughResourceForPower", func(_a: Array) -> Array: return [true])
-	_h("PowerActorCanSpendResource", func(_a: Array) -> Array: return [true])
+	_h("PowerActorHasEnoughResourceForPower", func(a: Array) -> Array:  # (actor, power[, instance]): its minimum to cast
+		if not _valid(_arg(a, 0)) or (a.size() > 2 and _num(a, 2, -1.0) >= 0.0 and not instances.has(int(_num(a, 2)))):
+			return [false]
+		var g := _g()
+		var power := _power_ref(_arg(a, 1))
+		if _piece(_arg(a, 0)) != main.walker or g == null or power.is_empty() or bool(main.call("_free_cast", g, power)):
+			return [true]
+		var least := SkillsLib.value(g, power, TAG_COST_MIN_TO_CAST, 1, [])
+		var secondary := bool(main.call("_pays_secondary", g, power))
+		var pool := float(main.resource2) if secondary else float(main.resource)
+		return [not (least > 0.0 and least > pool)])
+	_h("PowerActorCanSpendResource", func(a: Array) -> Array:  # (actor, amount[, primary = 1, reduced]): ours: no reductions
+		if _piece(_arg(a, 0)) != main.walker:
+			return [true]
+		var pool := float(main.resource) if a.size() < 3 or _flag(a, 2) else float(main.resource2)
+		return [pool >= _num(a, 1)])
 	_h("PowerActorFaceCursor", func(a: Array) -> Array:  # (actor, cursor)
 		var p := _piece(_arg(a, 0))
 		var c := _cursor(_arg(a, 1))
 		if p != null and not c.is_empty() and _flat(p.position, c["at"]) > 0.01:
 			p.rotation.z = atan2((c["at"] as Vector3).y - p.position.y, (c["at"] as Vector3).x - p.position.x)
 		return [])
-	_h("PowerActorIsFacingCursor", func(a: Array) -> Array:  # (actor, cursor[, degrees])
-		var p := _piece(_arg(a, 0))
-		var c := _cursor(_arg(a, 1))
+	_h("PowerActorIsFacingCursor", func(a: Array) -> Array:  # (cursor, actor, degrees: half the cone)
+		var c := _cursor(_arg(a, 0))
+		var p := _piece(_arg(a, 1))
 		if p == null or c.is_empty():
 			return [false]
 		var d := Vector2((c["at"] as Vector3).x - p.position.x, (c["at"] as Vector3).y - p.position.y)
-		return [d.length() < 0.01 or absf(rad_to_deg(angle_difference(p.rotation.z, d.angle()))) <= _num(a, 2, 90.0)])
-	_h("PowerPayloadAddBlind", func(a: Array) -> Array:  # (payload, seconds)
+		return [d.length() < 0.01 or absf(rad_to_deg(angle_difference(p.rotation.z, d.angle()))) < _num(a, 2)])
+	_h("PowerPayloadAddBlind", func(a: Array) -> Array:  # (payload, seconds, spread[, ends on damage]): set, not added
 		var p := _payload(_arg(a, 0))
 		if not p.is_empty():
-			(p["cc"] as Array).append(["blind", _num(a, 1), 0.0, 1.0])
+			var list: Array = (p["cc"] as Array).filter(func(c: Array) -> bool: return String(c[0]) != "blind")
+			list.append(["blind", _num(a, 1) + randf() * maxf(_num(a, 2), 0.0), 0.0, 1.0])
+			p["cc"] = list
+			p["blind_breaks"] = a.size() < 4 or _flag(a, 3)  # (ours: a blind does not break on damage yet)
 		return [])
-	_h("PowerItemLabelIsEquipped", func(a: Array) -> Array:  # (player, label)
-		if _num(a, 0, NO_ACTOR) != HERO:
+	_h("PowerItemLabelIsEquipped", func(a: Array) -> Array:  # (label): in the owner's two hands
+		if _piece(current.get("owner", NO_ACTOR)) != main.walker:
 			return [false]
-		for row: Variant in (main.equipped as Dictionary).values():
-			if row is Dictionary and _item_label(row, int(_num(a, 1, -1.0))):
+		for slot: int in [main.SLOT_RIGHT_HAND, main.SLOT_LEFT_HAND]:
+			var row: Variant = (main.equipped as Dictionary).get(slot)
+			if row is Dictionary and _item_label(row, int(_num(a, 0, -1.0))):
 				return [true]
 		return [false])
-	_h("ActorGetGemCount", func(_a: Array) -> Array: return [0.0])
-	_h("PowerGetActorWeaponAverageDamage", func(_a: Array) -> Array: return [float(main.call("_weapon_hit"))])
+	_h("ActorGetGemCount", func(_a: Array) -> Array: return [0.0])  # ours: the items keep no socketed gems yet
+	_h("PowerGetActorWeaponAverageDamage", func(a: Array) -> Array:  # (actor[, bonuses]): one blow's average
+		var p := _piece(_arg(a, 0))
+		if p == null:
+			return [0.0]
+		if p == main.walker:
+			return [float(main.call("_weapon_hit"))]
+		var blow: Dictionary = main.call("monster_blow", p, false)
+		var sum := 0.0
+		for k: String in blow:
+			sum += float(blow[k])
+		return [sum])
 
 
 ## The hero's pet entry of `piece` (main.gd hero_pets; {} for none).
@@ -3042,27 +3133,59 @@ func _hydra_summons() -> void:
 				return int(o["kind"]) == kind and o != e)
 			same.sort_custom(func(x: Dictionary, y: Dictionary) -> bool: return float(x["born"]) < float(y["born"]))
 			while same.size() >= most:
-				main.call("_dismiss_hero_pet", same.pop_front(), true)
+				main.call("_dismiss_hero_pet", same.pop_front(), true)  # it dies
+		var all: Array = (main.hero_pets as Array).filter(func(o: Dictionary) -> bool: return o != e)
+		all.sort_custom(func(x: Dictionary, y: Dictionary) -> bool: return float(x["born"]) < float(y["born"]))
+		while all.size() >= PETS_MOST:  # the players' cap: the oldest of the kind, else the oldest
+			var same_kind := all.filter(func(o: Dictionary) -> bool: return int(o["kind"]) == kind)
+			var out: Dictionary = same_kind[0] if not same_kind.is_empty() else all[0]
+			all.erase(out)
+			main.call("_dismiss_hero_pet", out, true)
+		var actor := String((e["piece"] as Node3D).get_meta("actor", ""))
+		var g := _g()
+		var group := int(g.call("sno_group", "Actor\\*.acr")) if g != null else -1
+		var sno := float(int(g.call("sno_handle", group, actor.get_file().get_basename()))) if group >= 0 else -1.0
 		for r: Dictionary in _listening(HERO, "OnPetAddEffect"):
-			_buff_event(r, "OnPetAddEffect", [HERO, _arg(a, 0)])
+			_buff_event(r, "OnPetAddEffect", [HERO, _arg(a, 0), float(kind), sno])
 		return [])
 	_h("PowerStartPower", func(a: Array) -> Array:  # (owner, target, power, ...): its new instance started
+		if _cooling(_num(a, 0, NO_ACTOR), _power_ref(_arg(a, 2))):
+			return [false]  # a power cooling down never starts
 		return [_start_power(_num(a, 0, NO_ACTOR), _piece(_arg(a, 1)), Vector3(NAN, 0, 0), _power_ref(_arg(a, 2)))])
 	_h("PowerStartPowerOnCursor", func(a: Array) -> Array:  # (owner, cursor, power, ...)
 		var c := _cursor(_arg(a, 1))
+		if c.is_empty() or _cooling(_num(a, 0, NO_ACTOR), _power_ref(_arg(a, 2))):
+			return [false]
 		return [_start_power(_num(a, 0, NO_ACTOR), null, c["at"] if not c.is_empty() else Vector3(NAN, 0, 0),
 				_power_ref(_arg(a, 2)))])
-	_h("PowerCursorSetToOpenLocationNearActor", func(a: Array) -> Array:  # (cursor, actor[, spacing])
+	# (cursor, actor[, spacing 0..20]): a free spot for the power owner's size around the actor, the search
+	# from `spacing` out; false (the cursor kept) off the walkable ground or with none found
+	_h("PowerCursorSetToOpenLocationNearActor", func(a: Array) -> Array:
 		var c := _cursor(_arg(a, 0))
 		var at := _pos(_arg(a, 1))
-		if c.is_empty() or is_nan(at.x) or main.walk_map == null or main.walk_map.is_empty():
+		var owner := _piece(current.get("owner", NO_ACTOR))
+		if current.is_empty() or owner == null or c.is_empty() or is_nan(at.x) or main.walk_map == null \
+				or main.walk_map.is_empty() or not main.walk_map.is_open(main.walk_map.cell_of(at)):
 			return [false]
-		var who := _piece(_arg(a, 1))
-		var size := float(main.call("_size", who)) if who != null and who != main.walker else 1.5
-		var step := maxf(clampf(_num(a, 2), 0.0, 20.0), size + 1.5)  # off the actor (ours: not inside it)
+		var size := float(main.call("_size", owner)) if owner != main.walker else 1.5
+		var from := clampf(_num(a, 2), 0.0, 20.0)
 		var turn := randf() * TAU
-		c["at"] = main.walk_map.centre_of(main.walk_map.nearest_walkable(at + Vector3(cos(turn), sin(turn), 0.0) * step, 20))
-		return [true])
+		for ring in 16:
+			var r := from + float(ring) * 1.5
+			for k in 8:
+				var q := at + Vector3(cos(turn + k * TAU / 8.0), sin(turn + k * TAU / 8.0), 0.0) * r
+				if r > 0.0 and not main.walk_map.is_open(main.walk_map.cell_of(q)):
+					continue
+				var taken := false
+				for p: Node3D in main.world_actors:
+					if is_instance_valid(p) and p != owner and p.visible and _is_foe(p) \
+							and _flat(p.position, q) < size + float(main.call("_size", p)):
+						taken = true
+						break
+				if not taken and (r > 0.0 or ring == 0):
+					c["at"] = Vector3(q.x, q.y, main.walk_map.height_at(q))
+					return [true]
+		return [false])
 	_h("ActorEnableAI", func(a: Array) -> Array:  # (actor, on): an actor with its AI off stands (main.gd)
 		var p := _piece(_arg(a, 0))
 		if p != null and p != main.walker:
@@ -3108,6 +3231,11 @@ func _hydra_summons() -> void:
 
 ## A power started by a script for `owner` (PowerStartPower): its script run at once (no animation, no
 ## cost: ours, as the game's free cast); false when it does not run here.
+## Whether `owner`'s `power` is cooling down (the hero's skill_ready; ours: the others keep none here).
+func _cooling(owner: float, power: String) -> bool:
+	return _piece(owner) == main.walker and float((main.skill_ready as Dictionary).get(power, 0.0)) > _now()
+
+
 func _start_power(owner: float, target: Node3D, point: Vector3, power: String) -> bool:
 	var who := _piece(owner)
 	if power.is_empty() or who == null or not runs(power):

@@ -127,6 +127,8 @@ const NECRO_CORPSE_CAP := 15           # the globals' default (part 2, 6.1)
 const CORPSE_SEARCH := 15.0            # ours: a corpse search radius when the power gives none
 const SPIRAL_OUT := 40.0               # part 2, 4.1: the way out takes (distance / 40, at most 1) x 30 ticks
 const PET_AOE_SCALAR := 0.1
+const CORPSE_ACTOR := "Actor\\P6_Necro_Corpse_Flesh.acr"
+const MIRROR_KIND := 1                 # PETTYPE_WIZARDMIRRORIMAGE (the default of PowerSpawnMirrorImages)
 ## PlayerGetClass's answers (the strings the scripts compare it with) and PlayerGetClassEnum's
 ## (PLAYER_CLASS_*), by the hero's class (skills.gd RESOURCES keys); the class's primary resource
 ## (RESOURCE_TYPE_*) for OnCostEffect.
@@ -1837,10 +1839,11 @@ func _spawn_corpse(at: Vector3) -> float:
 		return NO_ACTOR
 	if main.walk_map != null and not main.walk_map.is_empty():
 		at = main.walk_map.centre_of(main.walk_map.nearest_walkable(at, 5))
-	var c := Node3D.new()
-	main.walker.get_parent().add_child(c)
-	c.position = at
-	c.rotation.z = randf() * TAU
+	var c: Node3D = main.call("effect_at", CORPSE_ACTOR, at, randf() * TAU)  # its look (the game's corpse actor)
+	if c == null:
+		c = Node3D.new()
+		main.walker.get_parent().add_child(c)
+		c.position = at
 	c.set_meta("necro_corpse", true)
 	c.set_meta("charges", 1)
 	necro_corpses.append(c)
@@ -2257,6 +2260,97 @@ func _hydra_rest() -> void:
 			main.call("_drop_globe", _g(), p.position)
 		return [])
 	_h("ReferenceTreasureClass", func(a: Array) -> Array: return [_arg(a, 0)])
+	# (source, actor, radius, count, most, move the source[, animation, passability power, pet type]) (part 2, 8.4)
+	_h("PowerSpawnMirrorImages", func(a: Array) -> Array:
+		var src := _piece(_arg(a, 0))
+		var file := _actor_file(_arg(a, 1))
+		var count := int(_num(a, 3))
+		if src == null or file.is_empty() or count <= 0 or current.is_empty():
+			return [_list([])]
+		var out: Array = []
+		var turn := randf() * TAU
+		var step := TAU / float(count + 1)
+		var from := src.position
+		for i in count + 1:
+			turn += step
+			var to := from + Vector3(cos(turn), sin(turn), 0.0) * _num(a, 2)
+			if main.walk_map != null and not main.walk_map.is_empty():
+				to = main.walk_map.centre_of(main.walk_map.nearest_walkable(to, 10))
+			var piece: Node3D = src if i == count else null
+			if i < count:
+				if src == main.walker:
+					piece = main.call("spawn_hero_pet", src, file, String(current["power"]),
+							int(_num(a, 8, float(MIRROR_KIND))), int(_num(a, 4, -1.0)), 0.0)
+				else:
+					piece = main.call("spawn_monster", file, from)
+					if piece != null:
+						for m: String in ["team", "team_override", "rank", "elite_name"]:
+							if src.has_meta(m):
+								piece.set_meta(m, src.get_meta(m))
+				if piece == null:
+					continue
+				piece.position = from
+				piece.rotation.z = src.rotation.z
+				out.append(_id(piece))
+			elif not _truth(a, 5):
+				continue
+			var mover := piece
+			var move := main.create_tween()
+			move.tween_property(mover, "position", to, maxf(_flat(from, to) / TICKS, 0.05))  # 1 a tick
+		return [_list(out)])
+	# by name (ours: no description read for these)
+	for flag: String in ["PowerBuffSetUndispellable", "PowerBuffSetKeepForProfileSnapshot", "PowerSetTriggerAnim",
+			"PowerPreventEvade", "PowerPayloadSetFloatingCombatTextSourceOverride", "PowerPayloadSetAlwaysCauseGetHit",
+			"PowerAddAffectedActor", "PowerSetTargetsPlayersOnly", "PowerForceStopPrimary", "ActorSetTeam"]:
+		_h(flag, func(_a: Array) -> Array: return [])
+	_h("ActorsAreFriendly", func(a: Array) -> Array:
+		var x := _piece(_arg(a, 0))
+		var y := _piece(_arg(a, 1))
+		if x == null or y == null:
+			return [false]
+		var side := func(p: Node3D) -> bool: return p == main.walker or p.has_meta("hero_pet")
+		return [bool(side.call(x)) == bool(side.call(y))])
+	_h("PowerRemoveCooldown", func(a: Array) -> Array:  # (player, power)
+		if _num(a, 0, NO_ACTOR) == HERO:
+			(main.skill_ready as Dictionary).erase(_power_ref(_arg(a, 1)))
+		return [])
+	_h("PowerIsOffensive", func(_a: Array) -> Array: return [true])
+	_h("PowerBuffAppliedDamageGetPowerActorTarget", func(_a: Array) -> Array: return [float(applied.get("target", NO_ACTOR))])
+	_h("PowerBuffAppliedDamageCursorSetToPowerTarget", func(a: Array) -> Array:
+		var c := _cursor(_arg(a, 0))
+		var t := float(applied.get("target", NO_ACTOR))
+		if not c.is_empty() and _valid(t):
+			c["at"] = _pos(t)
+		return [])
+	_h("PowerActorHasEnoughResourceForPower", func(_a: Array) -> Array: return [true])
+	_h("PowerActorCanSpendResource", func(_a: Array) -> Array: return [true])
+	_h("PowerActorFaceCursor", func(a: Array) -> Array:  # (actor, cursor)
+		var p := _piece(_arg(a, 0))
+		var c := _cursor(_arg(a, 1))
+		if p != null and not c.is_empty() and _flat(p.position, c["at"]) > 0.01:
+			p.rotation.z = atan2((c["at"] as Vector3).y - p.position.y, (c["at"] as Vector3).x - p.position.x)
+		return [])
+	_h("PowerActorIsFacingCursor", func(a: Array) -> Array:  # (actor, cursor[, degrees])
+		var p := _piece(_arg(a, 0))
+		var c := _cursor(_arg(a, 1))
+		if p == null or c.is_empty():
+			return [false]
+		var d := Vector2((c["at"] as Vector3).x - p.position.x, (c["at"] as Vector3).y - p.position.y)
+		return [d.length() < 0.01 or absf(rad_to_deg(angle_difference(p.rotation.z, d.angle()))) <= _num(a, 2, 90.0)])
+	_h("PowerPayloadAddBlind", func(a: Array) -> Array:  # (payload, seconds)
+		var p := _payload(_arg(a, 0))
+		if not p.is_empty():
+			(p["cc"] as Array).append(["blind", _num(a, 1), 0.0, 1.0])
+		return [])
+	_h("PowerItemLabelIsEquipped", func(a: Array) -> Array:  # (player, label)
+		if _num(a, 0, NO_ACTOR) != HERO:
+			return [false]
+		for row: Variant in (main.equipped as Dictionary).values():
+			if row is Dictionary and _item_label(row, int(_num(a, 1, -1.0))):
+				return [true]
+		return [false])
+	_h("ActorGetGemCount", func(_a: Array) -> Array: return [0.0])
+	_h("PowerGetActorWeaponAverageDamage", func(_a: Array) -> Array: return [float(main.call("_weapon_hit"))])
 
 
 ## The hero's pet entry of `piece` (main.gd hero_pets; {} for none).

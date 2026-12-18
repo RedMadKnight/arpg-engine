@@ -4612,6 +4612,13 @@ func _speed_roll(player: AnimationPlayer) -> float:
 ## At the contact moment (HIT_AT of the animation, our choice) the creatures in front flinch as under a
 ## swing and take the skill's damage (_skill_lands), and a first hit gains Resource Gained On First
 ## Hit. The formulas see skill level 1. Its projectiles and effects come later.
+## Powers whose cast errors are not told until a time (hydra part 2, 2.6: a form's bar changing, 1 s).
+var cast_quiet := {}
+func _cast_status(power: String, text: String) -> void:
+	if float(cast_quiet.get(power, 0.0)) <= _now():
+		_status(text)
+
+
 func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 	if hero_dead or hero_hidden() or not recall.is_empty():  # the town portal's cast or its hiding
 		return
@@ -4622,14 +4629,14 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 	if power.is_empty() or g == null or walker == null or walker_player == null or walk_map == null:
 		return
 	if not skill_unlocked(power):  # a skill the hero's level has not reached
-		_status("%s: %s" % [_skill_name(power), _word_filled("Required Level {c_white}{s1}{/c}", [skill_level(power)])])
+		_cast_status(power, "%s: %s" % [_skill_name(power), _word_filled("Required Level {c_white}{s1}{/c}", [skill_level(power)])])
 		return
 	if _hero_busy():
 		return  # a cast plays until its earliest interrupt (braki2 108)
 	var name := _skill_name(power)
 	var now := _now()
 	if float(skill_ready.get(power, 0.0)) > now:
-		_status(_word("This skill is not ready."))
+		_cast_status(power, _word("This skill is not ready."))
 		return
 	var warnings := []
 	SkillsLib.attacks_per_second = attacks_per_second()
@@ -4646,19 +4653,19 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 		cost = 0.0
 	var secondary := _pays_secondary(g, power)  # Discipline skills pay Discipline (braki2 110)
 	if needs > _pool(secondary) + 0.001:
-		_status(_word("Not enough %s to use this skill." % _pool_name(secondary)))
+		_cast_status(power, _word("Not enough %s to use this skill." % _pool_name(secondary)))
 		return
 	# its charges, its life cost and its free-cast-only flag (braki2 111)
 	var charge_cost := int(_charge_spec(g, power)[0])
 	if charge_cost > 0 and charges_left(g, power) < charge_cost:
-		_status(_word("This skill is not ready."))
+		_cast_status(power, _word("This skill is not ready."))
 		return
 	if SkillsLib.value(g, power, TAG_COST_ONLY_FREE_CAST, 1, []) != 0.0 and not _free_cast(g, power):
-		_status(_word("You cannot do that right now."))
+		_cast_status(power, _word("You cannot do that right now."))
 		return
 	var life_cost := _health_cost(g, power)
 	if life_cost > 0.0 and life - life_cost < 1.0:
-		_status(_word("Not enough %s to use this skill." % "Life"))
+		_cast_status(power, _word("Not enough %s to use this skill." % "Life"))
 		return
 	var stages := SkillsLib.combo_stages(g, power)
 	var stage := -1

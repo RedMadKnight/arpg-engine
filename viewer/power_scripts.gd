@@ -134,6 +134,11 @@ const CORPSE_SEARCH := 15.0            # ours: a corpse search radius when the p
 const SPIRAL_OUT := 40.0               # part 2, 4.1: the way out takes (distance / 40, at most 1) x 30 ticks
 const PET_AOE_SCALAR := 0.1
 const MOD_HITPOINTS := 4  # a monster's attribute modifier slot GBA_HITPOINTS (d3sno monster_attribute_indices)
+## The monster modifier slots of the damage pairs (base, range): physical, fire, lightning, cold, poison,
+## arcane, siege (dealt as holy) (d3sno monster_attribute_indices GBA_DAMAGE*)
+const MOD_DAMAGE_PAIRS := [[22, 23, "physical"], [24, 25, "fire"], [26, 27, "lightning"], [28, 29, "cold"],
+		[30, 31, "poison"], [32, 33, "arcane"], [34, 35, "holy"]]
+const TAG_CAN_BE_REFLECTED := 0x42000  # actor tag Can Be Reflected (default 1)
 const CORPSE_ACTOR := "Actor\\P6_Necro_Corpse_Flesh.acr"
 const MIRROR_KIND := 1                 # PETTYPE_WIZARDMIRRORIMAGE (the default of PowerSpawnMirrorImages)
 ## PlayerGetClass's answers (the strings the scripts compare it with) and PlayerGetClassEnum's
@@ -1467,11 +1472,17 @@ func _deliver_reflected(p: Dictionary, piece: Node3D) -> void:
 	if base <= 0.0:
 		base = float(main.call("monster_hit", true))
 	base *= float(current["reflect_scalar"])
+	var deal := func(amount: float, kind: String) -> void:  # within its cap of the forced target's life
+		if current.has("reflect_cap"):
+			amount = minf(amount, float(current["reflect_cap"]))
+			current["reflect_cap"] = float(current["reflect_cap"]) - amount
+		if amount > 0.0 and is_instance_valid(piece) and not piece.get_meta("dead", false):
+			main.call("hurt_foe", piece, amount, false, kind)
 	if float(p["scalar"]) > 0.0:
-		main.call("hurt_foe", piece, base * float(p["scalar"]), false, String(p["kind"]))
+		deal.call(base * float(p["scalar"]), String(p["kind"]))
 	for e: Array in p["extra"]:
-		if float(e[1]) > 0.0 and is_instance_valid(piece) and not piece.get_meta("dead", false):
-			main.call("hurt_foe", piece, base * float(e[1]), false, String(e[0]))
+		if float(e[1]) > 0.0:
+			deal.call(base * float(e[1]), String(e[0]))
 	current["hits"] = int(current["hits"]) + 1
 	if not is_instance_valid(piece) or piece.get_meta("dead", false):
 		return
@@ -1598,7 +1609,7 @@ func _launch(a_from: Variant, a_to: Variant, actor: Variant, how: Dictionary) ->
 	var now := _now()
 	var pr := {"inst": current, "start": start, "at": start, "vel": vel, "way": way, "born": now,
 			"until": now + maxf(life, TICK), "hit": [], "told": 0, "pierce": 0.0, "how": how, "gone": false,
-			"ground": aim.z if how.has("gravity") else start.z, "node": null}
+			"ground": aim.z if how.has("gravity") else start.z, "node": null, "file": file}
 	var node: Node3D = main.call("effect_at", file, start + Vector3(0, 0, 0.0 if how.has("gravity") else PROJECTILE_LIFT),
 			atan2(way.y, way.x))
 	pr["node"] = node
@@ -2056,6 +2067,26 @@ func _revived_of(actor: String) -> String:
 	return String(revived_cache[actor])
 
 
+## A revived pet's damage from its monster's modifiers (part 3, 2.4, 3): the damage pair with the largest
+## base (strictly above 0) gives its type (siege: holy; none: physical) and its multiplicative bonus, base
+## plus a roll over the range, on the owner's weapon (ours: the pet's scalar; its life bonus is not kept, the
+## pets take no damage here).
+func _revived_strength(piece: Node3D, file: String) -> void:
+	var mon := _monster_of_actor(file)
+	var mods: PackedFloat32Array = (_g().call("monster_info", mon) as Dictionary).get("modifiers",
+			PackedFloat32Array()) if not mon.is_empty() else PackedFloat32Array()
+	var best: Array = []
+	var top := 0.0
+	for pair: Array in MOD_DAMAGE_PAIRS:
+		if mods.size() > int(pair[1]) and mods[int(pair[0])] > top:
+			top = mods[int(pair[0])]
+			best = pair
+	for e: Dictionary in main.hero_pets:
+		if e["piece"] == piece:
+			e["damage"] = String(best[2]) if not best.is_empty() else "physical"
+			e["scalar"] = 1.0 + (top + randf() * maxf(mods[int(best[1])], 0.0) if not best.is_empty() else 0.0)
+
+
 func _hydra_last() -> void:
 	# --- necromancer revive (part 3, 2) ---
 	_h("ActorFindMonsterSNOsInSameLevelArea", func(a: Array) -> Array:  # ours: the revived of the kinds of foes about
@@ -2107,6 +2138,7 @@ func _hydra_last() -> void:
 		if piece == null:
 			return [NO_ACTOR]
 		piece.position = at
+		_revived_strength(piece, file)
 		return [_id(piece)])
 	_h("PowerSetTargetsCorpses", func(_a: Array) -> Array: return [])  # ours: the dead leave the world at once
 	for name: String in ["PowerGetNumberOfCursedEnemies", "PowerGetNumberOfCursedEnemiesLeech",
@@ -2335,10 +2367,15 @@ func _hydra_last() -> void:
 		var share := _num(a, 2)
 		if _num(a, 0, NO_ACTOR) != HERO or share <= 0.000001 or share > 1.000001:
 			return []
-		if (main.skill_ready as Dictionary).has(power):
+		if (main.skill_ready as Dictionary).has(power):  # by a share of its whole length; one ending before now goes
 			main.skill_ready[power] = float(main.skill_ready[power]) - share * float(main.skill_cooldown.get(power, 0.0))
-		if (main.charge_due as Dictionary).has(power):
-			main.charge_due[power] = float(main.charge_due[power]) - share * float(main.skill_cooldown.get(power, 0.0))
+			if float(main.skill_ready[power]) <= _now():
+				(main.skill_ready as Dictionary).erase(power)
+		var g := _g()
+		if (main.charge_due as Dictionary).has(power) and g != null:  # and the next charge by a share of one recharge
+			var one := float(main.call("_reduced_time", g, power, SkillsLib.value(g, power, main.TAG_RECHARGE_TIME, 1, []),
+					main.call("power_totals")))
+			main.charge_due[power] = float(main.charge_due[power]) - share * one
 		return [])
 	_h("PowerGetRemainingRechargeTime", func(a: Array) -> Array:
 		var power := _power_ref(_arg(a, 1))
@@ -2416,8 +2453,20 @@ func _hydra_rest() -> void:
 		return [0.0 if i < 0 or (i == 0 and _truth(a, 0)) else float(i)])
 	_h("PowerBuffAppliedDamageIsRanged", func(_a: Array) -> Array: return [float(applied.get("mode", PDM_MELEE)) == PDM_RANGED])
 	for flag: String in ["PowerBuffSetTriggersHitProcs", "PowerBuffSetRemoveOnEnteringGreaterRift",
-			"PowerPreventSkillOverridePowerCastErrors"]:
-		_h(flag, func(_a: Array) -> Array: return [])  # ours: no procs, no rift entry, no cast errors told anyway
+			]:
+		_h(flag, func(_a: Array) -> Array: return [])  # ours: no procs, no rift entry
+	# (key 1..4, fifth, left, right): a second without cast errors for these and the running power (2.6)
+	_h("PowerPreventSkillOverridePowerCastErrors", func(a: Array) -> Array:
+		if _piece(current.get("owner", NO_ACTOR)) != main.walker:
+			return []
+		var until := _now() + 1.0
+		var quiet: Dictionary = main.cast_quiet
+		quiet[String(current.get("power", ""))] = until
+		for i in 7:
+			var x: Variant = _arg(a, i)
+			if x is String and not String(x).is_empty():
+				quiet[_power_ref(x)] = until
+		return [])
 	_h("PowerBuffSetPetAOEDamageScalar", func(a: Array) -> Array:  # (n): a pet holder's damage over time scaled
 		_template(current, _index(_arg(a, 0)))["pet_scalar"] = maxf(float(main.call("global_value", "pet_aoe_scalar",
 				PET_AOE_SCALAR)), 0.0) if main.has_method("global_value") else PET_AOE_SCALAR
@@ -2497,8 +2546,13 @@ func _hydra_rest() -> void:
 				"petal": [_num(a, 3) * TAU / TICKS, _num(a, 5), _num(a, 6, 1.0)]})])
 	_h("PowerProjectileReflect", func(a: Array) -> Array:  # (projectile[, yaw only, degrees, speed times, ...])
 		var pr: Dictionary = projectiles.get(_num(a, 0, NO_ACTOR), {})
-		if pr.is_empty() or bool(pr["gone"]) or _num(a, 3, 1.0) < 0.000001:
-			return []
+		if pr.is_empty() or bool(pr["gone"]) or _num(a, 3, 1.0) < 0.000001 or (pr["vel"] as Vector3).length() < 0.000001:
+			return []  # nothing for a projectile at rest
+		var g := _g()
+		var tags: Dictionary = (g.call("actor_info", String(pr.get("file", ""))) as Dictionary).get("tags", {}) \
+				if g != null and not String(pr.get("file", "")).is_empty() else {}
+		if int(tags.get(TAG_CAN_BE_REFLECTED, 1)) == 0:
+			return []  # its actor's Can Be Reflected (default 1) off
 		pr["reflected"] = true
 		var lob := (pr["how"] as Dictionary).has("gravity")
 		var v: Vector3 = (pr["vel"] as Vector3) / float(pr.get("speed_times", 1.0))  # a slow ended (4.5)
@@ -2527,6 +2581,9 @@ func _hydra_rest() -> void:
 			inst_now["reflect_scalar"] = 1.0
 		if _valid(_arg(a, 4)):
 			pr["only"] = _num(a, 4, NO_ACTOR)  # it may meet only that one from now on
+			var forced := _piece(pr["only"])
+			if _num(a, 6, 1.0) > 0.000001 and not inst_now.has("reflect_cap") and forced != null and _is_foe(forced):
+				inst_now["reflect_cap"] = float(main.call("_life_top", forced)) * _num(a, 6, 1.0)  # what it may deal in all
 		else:
 			pr.erase("only")
 		return [])
@@ -2795,11 +2852,27 @@ func _hydra_rest() -> void:
 			return []
 		var most := int((main.call("_charge_spec", g, power) as Array)[1])
 		main.skill_charges[power] = clampi(left + int(_num(a, 2)), 0, mini(most, 99))
+		if int(main.skill_charges[power]) < most and not (main.charge_due as Dictionary).has(power):
+			main.charge_due[power] = _now() + maxf(float(main.call("_reduced_time", g, power,  # its recharge goes on
+					SkillsLib.value(g, power, main.TAG_RECHARGE_TIME, 1, []), main.call("power_totals"))), 1.0 / 60.0)
 		return [])
-	_h("PowerGetDamageType", func(a: Array) -> Array:  # ([instance]) or (power, rune): ours: the payload's kind
-		var inst: Dictionary = current if a.size() < 2 else {}
+	_h("PowerGetDamageType", func(a: Array) -> Array:  # ([instance = -1]) or (power, rune 0..5)
+		var g := _g()
+		if a.size() >= 2:  # the power's data for the rune: its <rune> Damage Type tag (0 none, 1..5 A..E)
+			var power := _power_ref(_arg(a, 0))
+			if g == null or power.is_empty() or not bool(g.call("has", power)):
+				return [-1.0]
+			var k := SkillsLib.int_tag(g, power, SkillsLib.TAG_DAMAGE_TYPE + clampi(int(_num(a, 1)), 0, 5), -1)
+			if k < 0:
+				k = SkillsLib.int_tag(g, power, SkillsLib.TAG_DAMAGE_TYPE, -1)
+			return [float(maxi(k, 0))]
+		var id := int(_num(a, 0, -1.0))
+		var inst: Dictionary = current if id < 0 else instances.get(id, {})
 		if inst.is_empty():
 			return [-1.0]
+		var own := SkillsLib.damage_kind(g, String(inst.get("power", ""))) if g != null else ""
+		if not own.is_empty():  # the power's own type (its rune's for the hero)
+			return [float(DAMAGE_KINDS.find(own))]
 		for p: Dictionary in inst["payloads"]:
 			var i := DAMAGE_KINDS.find(String(p.get("kind", "")))
 			if i >= 0:

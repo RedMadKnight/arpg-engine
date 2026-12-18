@@ -15487,7 +15487,7 @@ func _step_hero_pets(delta: float) -> void:
 		if not base.is_empty():
 			_pet_attributes(e, base, powers)
 		if walker == null or not is_instance_valid(walker) or hero_dead or piece.get_meta("acting", false) \
-				or float(piece.get_meta("stunned_until", -INF)) > now:
+				or float(piece.get_meta("stunned_until", -INF)) > now or piece.get_meta("ai_off", false):
 			continue
 		e["retarget"] = float(e["retarget"]) - delta
 		if float(e["retarget"]) <= 0.0 or not _pet_target_ok(e["target"]):
@@ -18644,8 +18644,8 @@ func _step_wanderers(delta: float) -> void:
 			w["wander_at"] = piece.position
 		if w.get("off_ground", false) and _off_ground_waits(w, piece):
 			continue
-		if float(piece.get_meta("stunned_until", -INF)) > _now():
-			continue  # stunned (a legendary gem's): it stands
+		if float(piece.get_meta("stunned_until", -INF)) > _now() or piece.get_meta("ai_off", false):
+			continue  # stunned (a legendary gem's), or its AI off (a power script's): it stands
 		var path: PackedVector3Array = w["path"]
 		if piece.get_meta("fights", false) and _step_fighter(w, piece, player, delta):
 			continue

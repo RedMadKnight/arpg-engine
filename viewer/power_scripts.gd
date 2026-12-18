@@ -344,7 +344,7 @@ func cast(power: String, target: Node3D, point: Vector3) -> Dictionary:
 	if not bool(_file(power)["ok"]):
 		return {}
 	var inst := _instance(power, HERO, _id(target) if target != null else NO_ACTOR, point)
-	_begin(inst)
+	_begin_cast(inst)
 	return inst
 
 
@@ -355,8 +355,26 @@ func cast_by(power: String, owner: Node3D, target: Node3D, point: Vector3) -> Di
 	if owner == null or not is_instance_valid(owner) or not bool(_file(power)["ok"]):
 		return {}
 	var inst := _instance(power, _id(owner), _id(target) if target != null else NO_ACTOR, point)
-	_begin(inst)
+	_begin_cast(inst)
 	return inst
+
+
+## A non-animation power (Template 7, 8, 9, 11, 24, 25, 35: not the owner's main action) has OnStart and,
+## in the same tick, OnContact0 (a combo power's: its combo level's) whatever its contact bits, and never
+## an OnEnd (the clean-room description of templates 30 and 35).
+func _non_animation(power: String) -> bool:
+	return int(_file(power).get("template", TEMPLATE_DEFAULT)) in NON_ANIMATION_TEMPLATES
+
+
+func _begin_cast(inst: Dictionary) -> void:
+	_begin(inst)
+	if _non_animation(String(inst["power"])) and not bool(inst["interrupted"]):
+		var n := 0
+		var power := String(inst["power"])
+		if SkillsLib.combo_stages(_g(), power) > 0:
+			n = posmod(int((main.combo_stage.get(power, [1, 0.0]) as Array)[0]) - 1, SkillsLib.combo_stages(_g(), power))
+		contact(inst, n)
+		inst["ended"] = true  # no OnEnd
 
 
 ## Whether an instance is the hero's (its owner the hero): else a monster's.
@@ -382,6 +400,8 @@ func _begin(inst: Dictionary) -> void:
 ## Whether the power enables its animation's contact keyframe `n` (powerBits bit 2 + n; every one when
 ## the power file gives no bits).
 func contact_enabled(power: String, n: int) -> bool:
+	if _non_animation(power):
+		return false  # its one contact came with its start (_begin_cast)
 	return n >= 0 and n < 4 and ((int(_file(power).get("contacts", 0xF)) >> n) & 1) == 1
 
 
@@ -1641,6 +1661,12 @@ func _hydra_summons() -> void:
 			piece = main.call("spawn_monster", file, at)
 			if piece != null:
 				piece.set_meta("summoner", owner)
+				if owner.has_meta("hero_pet"):  # a pet's summon: the hero's side
+					piece.set_meta("hero_pet", SUMMON_KIND)
+					piece.set_meta("pet_owner", main.walker)
+				for m: String in ["team", "team_override"]:
+					if owner.has_meta(m):
+						piece.set_meta(m, owner.get_meta(m))
 				if _num(a, 2) > 0.0:
 					summons[piece] = _now() + _num(a, 2)
 		if piece == null:
@@ -1678,14 +1704,16 @@ func _hydra_summons() -> void:
 		var at := _pos(_arg(a, 1))
 		if c.is_empty() or is_nan(at.x) or main.walk_map == null or main.walk_map.is_empty():
 			return [false]
-		var step := clampf(_num(a, 2), 0.0, 20.0)
+		var who := _piece(_arg(a, 1))
+		var size := float(main.call("_size", who)) if who != null and who != main.walker else 1.5
+		var step := maxf(clampf(_num(a, 2), 0.0, 20.0), size + 1.5)  # off the actor (ours: not inside it)
 		var turn := randf() * TAU
 		c["at"] = main.walk_map.centre_of(main.walk_map.nearest_walkable(at + Vector3(cos(turn), sin(turn), 0.0) * step, 20))
 		return [true])
-	_h("ActorEnableAI", func(a: Array) -> Array:  # (actor, on): ours, a held actor stands as the stunned
+	_h("ActorEnableAI", func(a: Array) -> Array:  # (actor, on): an actor with its AI off stands (main.gd)
 		var p := _piece(_arg(a, 0))
 		if p != null and p != main.walker:
-			p.set_meta("stunned_until", -INF if _truth(a, 1) else INF)
+			p.set_meta("ai_off", not _truth(a, 1))
 		return [])
 	_h("ActorFadeAndDelete", func(a: Array) -> Array:  # (actor, seconds): out of the game at once
 		var id := _num(a, 0, NO_ACTOR)
@@ -1717,12 +1745,10 @@ func _hydra_summons() -> void:
 			p.set_meta("life", clampf(_num(a, 1), 0.0, float(main.call("_life_top", p))))
 		return [])
 	_h("PowerActorSetDamageAttributes", func(a: Array) -> Array:  # (actor, damage type, min, delta)
-		# ours: a pet's blow is the hero's weapon times its scalar (main.gd _step_hero_pets): the scalar
-		# set so its blow is the middle of min..min+delta, of that kind
+		# ours: a pet's blow stays the hero's weapon times its skill's share (main.gd _step_hero_pets); only
+		# its damage kind is taken, when the script gives it some damage
 		var e := _pet_entry(_piece(_arg(a, 0)))
-		if not e.is_empty():
-			var weapon := maxf(float(main.call("_weapon_hit")), 1.0)
-			e["scalar"] = (_num(a, 2) + _num(a, 3) / 2.0) / weapon
+		if not e.is_empty() and _num(a, 2) + _num(a, 3) > 0.0:
 			e["damage"] = _kind(_arg(a, 1))
 		return [])
 
@@ -1736,11 +1762,20 @@ func _start_power(owner: float, target: Node3D, point: Vector3, power: String) -
 	var run: Dictionary = cast(power, target, point) if who == main.walker else cast_by(power, who, target, point)
 	if run.is_empty():
 		return false
-	for n in 4:
-		if contact_enabled(power, n):
-			contact(run, n)
-	finish(run)
+	if not _non_animation(power):
+		# ours: an animated power started by a script plays no animation here; its first enabled contact
+		# comes at START_CONTACT, its end at START_END (the game: the owner's main action, its keyframes)
+		var tree := main.get_tree()
+		for n in 4:
+			if contact_enabled(power, n):
+				tree.create_timer(START_CONTACT).timeout.connect(func() -> void: contact(run, n))
+				break
+		tree.create_timer(START_END).timeout.connect(func() -> void: finish(run))
 	return true
+
+
+const START_CONTACT := 0.3
+const START_END := 0.6
 
 
 func _build_hydra() -> void:
@@ -1926,11 +1961,15 @@ func _hydra_actors() -> void:
 	_h("IsPlayer", func(a: Array) -> Array: return [_num(a, 0, NO_ACTOR) == HERO])
 	_h("ActorIsPet", func(_a: Array) -> Array: return [false])
 	_h("ActorIsHireling", func(_a: Array) -> Array: return [false])
-	_h("ActorGetPetOwner", func(_a: Array) -> Array: return [NO_ACTOR])
+	_h("ActorGetPetOwner", func(a: Array) -> Array:  # a hero's pet or summon: the hero
+		var p := _piece(_arg(a, 0))
+		return [HERO if p != null and p.has_meta("hero_pet") else NO_ACTOR])
 	_h("ActorIsElite", func(a: Array) -> Array:
 		var p := _piece(_arg(a, 0))
 		return [p != null and p != main.walker and not String(main.call("_rank", p)).is_empty()])
-	_h("ActorGetTeam", func(a: Array) -> Array: return [TEAM_PLAYER if _num(a, 0, NO_ACTOR) == HERO else TEAM_MONSTER])
+	_h("ActorGetTeam", func(a: Array) -> Array:
+		var p := _piece(_arg(a, 0))
+		return [TEAM_PLAYER if _num(a, 0, NO_ACTOR) == HERO or (p != null and p.has_meta("hero_pet")) else TEAM_MONSTER])
 	_h("IsWreckableObject", func(a: Array) -> Array: return [_is_thing(_piece(_arg(a, 0)))])
 	_h("ActorIsKnockbackable", func(a: Array) -> Array: return [_is_foe(_piece(_arg(a, 0)))])
 	_h("ActorGetGender", func(a: Array) -> Array:
@@ -2026,14 +2065,16 @@ func _hydra_actors() -> void:
 		var g := _g()
 		var group := int(g.call("sno_group", "Actor\\*.acr")) if g != null else -1
 		return [String(g.call("sno_name", group, int(_num(a, 0, -1.0)))) if group >= 0 else ""])
-	_h("PowerRemoveCCBuffs", func(a: Array) -> Array:  # (actor): free of its controls (ours: as the negative buffs' controls)
+	_h("PowerRemoveCCBuffs", func(a: Array) -> Array:  # (actor[, hard controls only]): free of its controls
 		var p := _piece(_arg(a, 0))
+		var hard := _truth(a, 1)
 		if p == main.walker:
 			main.hero_stunned_until = 0.0
 			main.hero_rooted_until = 0.0
-			main.hero_chill_until = 0.0
+			if not hard:
+				main.hero_chill_until = 0.0
 		elif p != null:
-			for m: String in ["stunned_until", "rooted_until", "feared_until", "chill_until"]:
+			for m: String in (["stunned_until", "rooted_until", "feared_until"] if hard else ["stunned_until", "rooted_until", "feared_until", "chill_until"]):
 				if p.has_meta(m):
 					p.set_meta(m, -INF)
 		return [])

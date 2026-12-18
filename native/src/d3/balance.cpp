@@ -1,5 +1,6 @@
 #include "balance.h"
 
+#include "tags.h"
 #include "view.h"
 
 namespace d3 {
@@ -592,6 +593,23 @@ bool parse_monster(const uint8_t *data, size_t size, const std::string &build, M
 		if (build == "switch" && size >= 0x10 + 0x464) {
 			for (int i = 0; i < 3; i++) {
 				out.target_styles[i] = v.i32(0x10 + 0x458 + 4 * uint64_t(i));
+			}
+		}
+		if (build == "switch" && size >= 0x10 + 0x488) {
+			std::vector<TagRecord> tags;
+			try {  // a map that cannot be read leaves the rest of the monster as it is
+				bin::Pair pair = v.pair(0x10 + 0x480, "monster tag map pair");
+				if (pair.size != 0) {
+					v.pair_data(pair, "monster tag map");
+					bin::read_tag_records(v, pair.file_offset(), pair.file_offset() + pair.size, "monster", true, tags);
+				}
+				out.tags_read = true;
+			} catch (const bin::FormatError &) {
+			}
+			for (const TagRecord &t : tags) {
+				if (t.tag == 0x20900 && t.type == 2) {
+					out.revived = t.value;
+				}
 			}
 		}
 		if (size >= 0x10 + 0x3DC) {

@@ -3488,6 +3488,43 @@ var hud: Control
 var hero_info := {}           # the walking hero's actor_info
 var hero_powers: Array = []   # its class's active skills (skills.gd actives)
 var skill_slots := ["", "", "", "", ""]  # the bar's skills: the right button, then keys 1 to 4
+## A form's skills (braki2 hydra part 2, 2.5: PowerBuffSetSkillOverrides, the Archon): while a buff gives
+## them the bar shows them and `form_bar` keeps the hero's own (saved, its skills panel and passives read
+## it); `left_skill` is the left button's (slot LEFT_SLOT), "" without a form (ours: the left button's
+## blow is then the bar's first generator, _generator_slot).
+var form_bar: Array = []
+var left_skill := ""
+const LEFT_SLOT := 5
+
+
+## The power of a skill slot: the bar's 0..4, the form's left button LEFT_SLOT ("" for none).
+func slot_power(i: int) -> String:
+	if i == LEFT_SLOT:
+		return left_skill
+	return String(skill_slots[i]) if i >= 0 and i < skill_slots.size() else ""
+
+
+## The hero's own bar (its skills while a form holds the bar).
+func own_skills() -> Array:
+	return form_bar if not form_bar.is_empty() else skill_slots
+
+
+## A form's skills on the bar (power_scripts.gd: [right, key 1..4, left] as power files, "" for none),
+## or the hero's own back for an empty list.
+func set_skill_overrides(list: Array) -> void:
+	if list.is_empty():
+		if not form_bar.is_empty():
+			skill_slots = form_bar.duplicate()
+			form_bar = []
+	else:
+		if form_bar.is_empty():
+			form_bar = skill_slots.duplicate()
+		for i in skill_slots.size():
+			skill_slots[i] = String(list[i]) if i < list.size() else ""
+	left_skill = String(list[LEFT_SLOT]) if list.size() > LEFT_SLOT else ""
+	var g := _native_game()
+	if g != null and hud != null:
+		_show_slots(g)
 ## The keys the player may bind (Options, Key Bindings): action -> default key; a bound one is kept in
 ## the settings as key_<action>.
 const KEY_DEFAULTS := {"skill1": KEY_1, "skill2": KEY_2, "skill3": KEY_3, "skill4": KEY_4, "portal": KEY_T,
@@ -3534,10 +3571,11 @@ func _unlock_skills(from_level: int) -> void:
 		if at <= from_level or at > hero_level:
 			continue
 		_status("%s: %s" % [_word("New Skill Unlocked") if _word("New Skill Unlocked") != "New Skill Unlocked" else "new skill", s["name"]])
-		if not skill_slots.has(s["power"]):
-			var free := skill_slots.find("")
+		var bar := own_skills()
+		if not bar.has(s["power"]):
+			var free := bar.find("")
 			if free >= 0:
-				skill_slots[free] = String(s["power"])
+				bar[free] = String(s["power"])
 	if g != null:
 		_show_slots(g)
 ## The passive skills (braki2 182): four slots, opened at hero levels 10, 20, 30 and 70 (fixed in the
@@ -3636,7 +3674,7 @@ func passive_list() -> Array:
 	for e: Dictionary in hero_synergies:
 		var skill := String(e["power"])
 		var synergy := String(e["synergy"])
-		if not skill_slots.has(skill) or not skill_unlocked(skill):
+		if not own_skills().has(skill) or not skill_unlocked(skill):
 			continue  # the game's skill-level check: only a trained (slotted) skill's
 		if out.any(func(x: Array) -> bool: return String(x[0]) == synergy):
 			continue
@@ -3917,6 +3955,8 @@ func _reset_bar(g: Object) -> void:
 	skill_ready.clear()
 	skill_buffs.clear()  # the last hero's skill buffs
 	var open: Array = hero_powers.filter(func(s: Dictionary) -> bool: return int(s["unlock_level"]) <= hero_level)
+	form_bar = []  # another hero: no form
+	left_skill = ""
 	for i in skill_slots.size():  # the skills the hero's level has unlocked, in unlock order
 		skill_slots[i] = String(open[i]["power"]) if i < open.size() else ""
 	_adopt_atlases()
@@ -4381,7 +4421,7 @@ func _next_combo_stage(g: Object, power: String) -> int:
 ## (HIT_REACH, a combo stage's Combo Attack Radius when larger, times its scale; ATTACK_NEAR of it:
 ## ours), as that blow's area (HIT_REACH, HIT_ARC) stays as it is.
 func _in_use_range(piece: Node3D, slot: int) -> bool:
-	var power: String = skill_slots[slot] if slot >= 0 and slot < skill_slots.size() else ""
+	var power := slot_power(slot)
 	var range_of := _use_range(power)
 	var far := _flat_distance(walker.position, piece.position)
 	if maxf(0.0, far - _actor_radius(walker) - _actor_radius(piece)) > maxf(range_of - USE_RANGE_MARGIN, 0.0):
@@ -4421,6 +4461,8 @@ func _generator_slot() -> int:
 	var g := _native_game()
 	if g == null:
 		return -1
+	if not left_skill.is_empty():
+		return LEFT_SLOT  # a form's left button
 	for i in skill_slots.size():
 		var power: String = skill_slots[i]
 		if not power.is_empty() and SkillsLib.value(g, power, SkillsLib.TAG_COST, 1, []) <= 0.0 \
@@ -4477,7 +4519,7 @@ func _attack_now() -> void:
 	if piece == null or not is_instance_valid(piece):
 		return
 	walk_path = PackedVector3Array()
-	if attack_slot >= 0 and not skill_slots[attack_slot].is_empty():
+	if attack_slot >= 0 and not slot_power(attack_slot).is_empty():
 		_cast(attack_slot, Vector2.ZERO, piece)
 	else:
 		_swing(piece.position)
@@ -4570,7 +4612,7 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 		return
 	if _hero_stunned():  # stunned, frozen, blinded (control_hero)
 		return
-	var power: String = skill_slots[i]
+	var power := slot_power(i)
 	var g := _native_game()
 	if power.is_empty() or g == null or walker == null or walker_player == null or walk_map == null:
 		return
@@ -5975,6 +6017,10 @@ var dot_hit := {}           # while a skill's hit is dealt: {seconds, power, rul
 var dot_pieces: Array = []  # the foes with DoTs running
 var dot_next := 0.0
 var dot_crit := false       # the DoT tick being dealt comes from a critical hit (braki2 242)
+## While a power script's payload is dealt (hydra part 2, 3.2): {"raw": its damage taken as it is (no
+## resistance, armour, crit multiplier, bonuses nor OnDoDamage buffs), "crit_bonus": added to the crit
+## multiplier, "no_get_hit": the foe never flinches from it}.
+var payload_flags := {}
 
 
 ## --- Damage over time from a power's duration tags (braki2 241), whoever casts it: a non-scripted
@@ -6234,6 +6280,8 @@ func _channel_held() -> bool:
 		return true
 	if slot == 0:
 		return Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)
+	if slot == LEFT_SLOT:
+		return Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)
 	return Input.is_key_pressed(key_of("skill%d" % slot) as Key)
 
 
@@ -8301,7 +8349,8 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 		piece.set_meta("hit_at", _now())
 		_warn_others(piece)
 		return
-	if by_hero and not blow_over_time:  # the monster's resistance to the kind, then its armour, against the hero's level (a DoT's tick: taken at its start)
+	var raw := bool(payload_flags.get("raw", false))
+	if by_hero and not blow_over_time and not raw:  # the monster's resistance to the kind, then its armour, against the hero's level (a DoT's tick: taken at its start)
 		damage *= (1.0 - resist_share(monster_resistance(piece, _resist_kind(kind)), hero_level)) \
 				* (1.0 - armour_share(monster_armour(piece), hero_level))
 	var crit := blow_over_time and dot_crit  # a DoT tick: its hit's crit, for the record (braki2 242)
@@ -8319,10 +8368,11 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 	if blow and not blow_skill.is_empty() and _power_flag(blow_skill, TAG_DOESNT_CRIT):
 		crit_chance = 0.0
 	if blow and randf() < crit_chance:  # a critical hit (the class's chance; not a bleed's tick)
-		damage *= _crit_multiplier(gear)
+		if not raw:
+			damage *= _crit_multiplier(gear) + float(payload_flags.get("crit_bonus", 0.0))
 		piece.set_meta("crit_at", _now())
 		crit = true
-	if blow:
+	if blow and not raw:
 		damage *= float(_gem("damage_factor", [piece], 1.0))
 		damage *= glory_factor()  # Nephalem Glory: x its damage bonus on the skill damage
 		if _is_elite(piece):  # Damage Versus Elites (sets)
@@ -8337,6 +8387,7 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 		damage *= 1.0 + float(gear.get("damage_dealt_" + (kind if not kind.is_empty() else "physical"), 0.0))
 		if power_scripts != null:  # the script buffs' OnDoDamageEffect (a passive's bonus) may change it
 			damage = float(power_scripts.call("dealing", piece, damage, kind, crit, blow_skill))
+	if blow:
 		_area_damage(piece, damage, kind)
 		_power_procs(piece, powers)
 	if kind == "cold":  # a cold blow chills: slower by the globals' magnitude, for their duration
@@ -8392,7 +8443,7 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 	else:
 		# no get-hit from a thorns hit, nor from a power with NeverCausesRecoil (0x50120)
 		var no_recoil := kind == "thorns" or (by_hero and not blow_skill.is_empty()
-				and _power_flag(blow_skill, TAG_NEVER_CAUSES_RECOIL))
+				and _power_flag(blow_skill, TAG_NEVER_CAUSES_RECOIL)) or bool(payload_flags.get("no_get_hit", false))
 		if _gets_hit(piece, dealt, no_recoil):
 			_flinch(g, piece)
 		_spill_gold(g, piece)
@@ -14637,7 +14688,7 @@ func _save_hero() -> void:
 	current_hero["gold"] = gold
 	current_hero["blood_shards"] = blood_shards
 	current_hero["difficulty"] = difficulty
-	current_hero["skills"] = skill_slots.duplicate()
+	current_hero["skills"] = own_skills().duplicate()  # the hero's own, not a form's
 	current_hero["skill_runes"] = skill_runes.duplicate()
 	current_hero["passives"] = passive_slots.duplicate()
 	current_hero["waypoints"] = reached_waypoints.duplicate()
@@ -17220,6 +17271,8 @@ func assign_skill(slot: int, power: String) -> void:
 	var g := _native_game()
 	if slot < 0 or slot >= skill_slots.size() or g == null:
 		return
+	if not form_bar.is_empty():
+		return  # ours: the bar is a form's until it ends
 	if not skill_unlocked(power):
 		_status("%s: %s" % [_skill_name(power), _word_filled("Required Level {c_white}{s1}{/c}", [skill_level(power)])])
 		return

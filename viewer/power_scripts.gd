@@ -133,6 +133,7 @@ const NECRO_CORPSE_CAP := 15           # the globals' default (part 2, 6.1)
 const CORPSE_SEARCH := 15.0            # ours: a corpse search radius when the power gives none
 const SPIRAL_OUT := 40.0               # part 2, 4.1: the way out takes (distance / 40, at most 1) x 30 ticks
 const PET_AOE_SCALAR := 0.1
+const MOD_HITPOINTS := 4  # a monster's attribute modifier slot GBA_HITPOINTS (d3sno monster_attribute_indices)
 const CORPSE_ACTOR := "Actor\\P6_Necro_Corpse_Flesh.acr"
 const MIRROR_KIND := 1                 # PETTYPE_WIZARDMIRRORIMAGE (the default of PowerSpawnMirrorImages)
 ## PlayerGetClass's answers (the strings the scripts compare it with) and PlayerGetClassEnum's
@@ -425,6 +426,8 @@ func _begin_cast(inst: Dictionary) -> void:
 
 ## Whether an instance is the hero's (its owner the hero): else a monster's.
 func _hero_side(inst: Dictionary) -> bool:
+	if inst.has("side"):  # a reflected projectile's instance: the reflector's side (hydra part 2, 4.3)
+		return bool(inst["side"])
 	var owner := float(inst.get("owner", HERO))
 	if owner == HERO:
 		return true
@@ -566,9 +569,29 @@ func _process(_delta: float) -> void:
 		main.call("_apply_passives", true)
 	if hero_changed:
 		hero_changed = false
+		_sync_form()
 		var g := _g()
 		if g != null and main.walker != null:
 			main.call("_hero_progress", g, false)
+
+
+## The bar of the hero's newest live buff that gives a form's skills (PowerBuffSetSkillOverrides),
+## told to main.gd when it changes ([] gives the hero's own back).
+var form_now: Array = []
+func _sync_form() -> void:
+	var best: Array = []
+	var start := -INF
+	for key: String in live:
+		for r: Dictionary in live[key]:
+			if float(r["holder"]) != HERO:
+				continue
+			var t: Dictionary = ((r["inst"] as Dictionary).get("templates", {}) as Dictionary).get(int(r["n"]), {})
+			if t.has("overrides") and float(r["start"]) >= start:
+				start = float(r["start"])
+				best = t["overrides"]
+	if best != form_now:
+		form_now = best
+		main.call("set_skill_overrides", best)
 
 
 # --- actors ---
@@ -1376,6 +1399,9 @@ func _deliver(p: Dictionary, id: Variant) -> void:
 		return
 	if piece == main.walker:
 		return
+	if current.has("reflect_scalar") and bool(current.get("side", false)):
+		_deliver_reflected(p, piece)  # a monster's projectile the hero reflected: its owner's blow on a foe
+		return
 	if not String(p.get("impact_fx", "")).is_empty():
 		_play_on(piece, String(p["impact_fx"]))
 	var g := _g()
@@ -1395,12 +1421,17 @@ func _deliver(p: Dictionary, id: Variant) -> void:
 				"rule": SkillsLib.BUFF_STACK_ALWAYS, "max": SkillsLib.DOT_MAX_STACK_DEFAULT}
 	var outer_mode := delivering_mode
 	delivering_mode = float(p.get("mode", PDM_MELEE)) if float(p.get("mode", 0.0)) > 0.0 else PDM_MELEE
+	var outer_flags: Dictionary = main.payload_flags
+	main.payload_flags = {"raw": _flag([p.get("PowerPayloadSetIgnoreDamageBonusAndReduction", 0.0)], 0),
+			"crit_bonus": _num([p.get("PowerPayloadSetCritDamageBonusPercent", 0.0)], 0, 0.0),
+			"no_get_hit": _flag([p.get("PowerPayloadSetNeverCauseGetHit", 0.0)], 0)}
 	if float(p["scalar"]) > 0.0:
 		main.call("_hit_foes", [piece], weapon * float(p["scalar"]), String(p["kind"]), String(current["power"]), struck)
 	main.dot_hit = outer_dot
 	for e: Array in p["extra"]:
 		if float(e[1]) > 0.0 and is_instance_valid(piece) and not piece.get_meta("dead", false):
 			main.call("_hit_foes", [piece], weapon * float(e[1]), String(e[0]), String(current["power"]), struck)
+	main.payload_flags = outer_flags
 	delivering_mode = outer_mode
 	current["hits"] = int(current["hits"]) + 1
 	if not is_instance_valid(piece) or piece.get_meta("dead", false):
@@ -1418,6 +1449,30 @@ func _deliver(p: Dictionary, id: Variant) -> void:
 			for r: Dictionary in _listening(float(current.get("owner", HERO)), "OnHitWithCrowdControlEffect"):
 				_buff_event(r, "OnHitWithCrowdControlEffect", [float(current.get("owner", HERO)), _id(piece),
 						float(current["handle"]), float(CC_NUMBERS.get(String(c[0]), 0)), float(c[1])])
+
+
+## A monster's reflected projectile's payload on a foe: its owner's blow (as on the hero) times the
+## reflection's damage scalar, a monster's blow (no crit, no hero bonuses; ours).
+func _deliver_reflected(p: Dictionary, piece: Node3D) -> void:
+	if not String(p.get("impact_fx", "")).is_empty():
+		_play_on(piece, String(p["impact_fx"]))
+	if not _is_foe(piece):
+		return
+	var owner := _piece(current.get("owner", NO_ACTOR))
+	var base := 0.0
+	if owner != null and owner != main.walker:
+		var blow: Dictionary = main.call("monster_blow", owner, true)
+		for k: String in blow:
+			base += float(blow[k])
+	if base <= 0.0:
+		base = float(main.call("monster_hit", true))
+	base *= float(current["reflect_scalar"])
+	if float(p["scalar"]) > 0.0:
+		main.call("hurt_foe", piece, base * float(p["scalar"]), false, String(p["kind"]))
+	for e: Array in p["extra"]:
+		if float(e[1]) > 0.0 and is_instance_valid(piece) and not piece.get_meta("dead", false):
+			main.call("hurt_foe", piece, base * float(e[1]), false, String(e[0]))
+	current["hits"] = int(current["hits"]) + 1
 
 
 func _deliver_to_hero(p: Dictionary) -> void:
@@ -1644,7 +1699,8 @@ func _meet(id: float, pr: Dictionary, a: Vector3, b: Vector3) -> void:
 		var d := Vector2(p.position.x - a.x, p.position.y - a.y)
 		var u := clampf(d.dot(seg) / len2, 0.0, 1.0) if len2 > 0.0 else 0.0
 		return (d - seg * u).length() <= size + PROJECTILE_RADIUS):
-		if not (pr["hit"] as Array).has(t) and t != float(inst.get("owner", HERO)):
+		if not (pr["hit"] as Array).has(t) and t != float(inst.get("owner", HERO)) \
+				and (not pr.has("only") or t == float(pr["only"])):
 			met.append(t)
 	met.sort_custom(func(x: float, y: float) -> bool: return _flat(_pos(x), a) < _flat(_pos(y), a))
 	for t: float in met.slice(0, PROJECTILE_A_TICK):
@@ -1967,34 +2023,63 @@ func _owner_pos_of(inst: Dictionary) -> Vector3:
 	return _pos(inst.get("owner", HERO))
 
 
+## The monster file of an actor ("" none).
+func _monster_of_actor(actor: String) -> String:
+	var g := _g()
+	if g == null or actor.is_empty() or not bool(g.call("has", actor)):
+		return ""
+	var mon := String((g.call("actor_info", actor) as Dictionary).get("monster", ""))
+	return mon if not mon.is_empty() and bool(g.call("has", mon)) else ""
+
+
+## What Revive raises from the corpse of a monster actor (part 3, 2.2): its monster's Revived Monster tag
+## (0x20900) as a bare actor name, "" for none; the fallen's own actor when its map could not be read (ours).
+var revived_cache := {}
+func _revived_of(actor: String) -> String:
+	if not revived_cache.has(actor):
+		var mon := _monster_of_actor(actor)
+		var m: Dictionary = _g().call("monster_info", mon) if not mon.is_empty() else {}
+		revived_cache[actor] = "" if mon.is_empty() else (String(m["revived"]).get_file().get_basename()
+				if m.has("revived") else actor.get_file().get_basename())
+	return String(revived_cache[actor])
+
+
 func _hydra_last() -> void:
 	# --- necromancer revive (part 3, 2) ---
-	_h("ActorFindMonsterSNOsInSameLevelArea", func(a: Array) -> Array:  # ours: the kinds of foes about
+	_h("ActorFindMonsterSNOsInSameLevelArea", func(a: Array) -> Array:  # ours: the revived of the kinds of foes about
 		var out: Array = []
 		if _valid(_arg(a, 0)):
+			var seen := {}
 			for p: Node3D in main.world_actors:
-				if is_instance_valid(p) and _is_foe(p):
-					var n := String(p.get_meta("actor", "")).get_file().get_basename()
-					if not n.is_empty() and not out.has(n) and String(main.call("_rank", p)).is_empty():
+				if is_instance_valid(p) and _is_foe(p) and String(main.call("_rank", p)).is_empty():
+					var actor := String(p.get_meta("actor", ""))
+					if seen.has(actor):
+						continue
+					seen[actor] = true
+					var n := _revived_of(actor)
+					if not n.is_empty():
 						out.append(n)
 		return [_list(out)])
-	_h("PowerGetReviveMonsterFromNecroCorpse", func(a: Array) -> Array:  # ours: the monster that fell there
+	_h("PowerGetReviveMonsterFromNecroCorpse", func(a: Array) -> Array:  # the fallen monster's revived
 		var k := _piece(_arg(a, 0))
-		return [String(k.get_meta("source_actor", "")).get_file().get_basename() if k != null else ""])
-	_h("PowerReviveGetBestMonster", func(a: Array) -> Array:  # ours: the biggest that fell near the cursor
+		return [_revived_of(String(k.get_meta("source_actor", ""))) if k != null else ""])
+	_h("PowerReviveGetBestMonster", func(a: Array) -> Array:  # the revived with the largest Hitpoints modifier
 		var c := _cursor(_arg(a, 0))
+		var g := _g()
 		var best := ""
 		var top := 0.0
-		for k: Variant in necro_corpses:
-			if not is_instance_valid(k) or c.is_empty() or (k.position - (c["at"] as Vector3)).length() >= CORPSE_SEARCH:
+		for k: Variant in necro_corpses:  # oldest first: a tie keeps the older
+			if g == null or not is_instance_valid(k) or c.is_empty() \
+					or (k.position - (c["at"] as Vector3)).length() >= CORPSE_SEARCH:
 				continue
-			var n := String(k.get_meta("source_actor", ""))
-			if n.is_empty():
-				continue
-			var life := float(main.call("_life_top_of_actor", n)) if main.has_method("_life_top_of_actor") else 0.0
+			var n := _revived_of(String(k.get_meta("source_actor", "")))
+			var mon := _monster_of_actor("Actor\\%s.acr" % n) if not n.is_empty() else ""
+			var mods: PackedFloat32Array = (g.call("monster_info", mon) as Dictionary).get("modifiers",
+					PackedFloat32Array()) if not mon.is_empty() else PackedFloat32Array()
+			var life := mods[MOD_HITPOINTS] if mods.size() > MOD_HITPOINTS else 0.0
 			if life > top:
 				top = life
-				best = n.get_file().get_basename()
+				best = n
 		return [best])
 	# (actor, cursor, seconds, exact place, pet type, most): the revived as the hero's pet
 	_h("PowerPlayerReviveActorOnCursor", func(a: Array) -> Array:
@@ -2319,8 +2404,22 @@ func _hydra_rest() -> void:
 		return [0.0 if i < 0 or (i == 0 and _truth(a, 0)) else float(i)])
 	_h("PowerBuffAppliedDamageIsRanged", func(_a: Array) -> Array: return [float(applied.get("mode", PDM_MELEE)) == PDM_RANGED])
 	for flag: String in ["PowerBuffSetTriggersHitProcs", "PowerBuffSetRemoveOnEnteringGreaterRift",
-			"PowerBuffSetPetAOEDamageScalar", "PowerBuffSetSkillOverrides", "PowerPreventSkillOverridePowerCastErrors"]:
-		_h(flag, func(_a: Array) -> Array: return [])  # ours: no procs, no rift entry, the pets take no area blows, no form bar yet
+			"PowerPreventSkillOverridePowerCastErrors"]:
+		_h(flag, func(_a: Array) -> Array: return [])  # ours: no procs, no rift entry, no cast errors told anyway
+	_h("PowerBuffSetPetAOEDamageScalar", func(a: Array) -> Array:  # (n): a pet holder's damage over time scaled
+		_template(current, _index(_arg(a, 0)))["pet_scalar"] = PET_AOE_SCALAR
+		return [])
+	# (n, key 1..4, the fifth (ignored: the form's cancel), left, right): the form's skills while the buff lasts
+	_h("PowerBuffSetSkillOverrides", func(a: Array) -> Array:
+		var g := _g()
+		var name := func(i: int) -> String:
+			var x: Variant = _arg(a, i)
+			var ref := _power_ref(x) if x is String and not String(x).is_empty() else ""
+			return ref if not ref.is_empty() and g != null and bool(g.call("has", ref)) else ""
+		_template(current, _index(_arg(a, 0)))["overrides"] = [name.call(7), name.call(1), name.call(2), name.call(3),
+				name.call(4), name.call(6)]  # main.gd's order: right, keys 1..4, left
+		hero_changed = true
+		return [])
 	_h("PowerBuffAddForceGrip", func(a: Array) -> Array:  # held like a stun while the buff lasts (ours)
 		var t := _template(current, _index(_arg(a, 0)))
 		(t["cc"] as Array).append(["stun", 0.0])
@@ -2360,7 +2459,8 @@ func _hydra_rest() -> void:
 	for flag: String in ["PowerPayloadSetIgnoreDamageBonusAndReduction", "PowerPayloadSetPetAOEDamageScalar",
 			"PowerPayloadSetNeverCauseGetHit", "PowerPayloadSetCritDamageBonusPercent", "PowerPayloadSetDeathReplacementType"]:
 		var name := flag
-		_h(name, func(a: Array) -> Array:  # kept on the payload (ours: not read yet)
+		_h(name, func(a: Array) -> Array:  # kept on the payload: _deliver reads the first, third and fourth
+			# (ours: the pets take no damage here, so the pet scalar finds nothing to scale)
 			var p := _payload(_arg(a, 0))
 			if not p.is_empty():
 				p[name] = _arg(a, 1)
@@ -2399,7 +2499,15 @@ func _hydra_rest() -> void:
 			var fw := Vector2(w.x, w.y).rotated(turn)
 			pr["way"] = Vector3(fw.x, fw.y, 0.0)
 		pr["hit"] = []
-		pr["reflected_by"] = float(current.get("owner", HERO))  # ours: its script still answers its hits
+		pr["reflected_by"] = float(current.get("owner", HERO))  # its script still answers its hits
+		var side := _hero_side(current)
+		if _hero_side(pr["inst"]) != side:  # it goes over to the reflector's side: its own instance copy
+			var copy: Dictionary = (pr["inst"] as Dictionary).duplicate()
+			copy["side"] = side
+			copy["reflect_scalar"] = minf(_num(a, 5, 1.0), 1.0) if _num(a, 5, 1.0) < 1.0 else 1.0
+			pr["inst"] = copy
+		if _valid(_arg(a, 4)):
+			pr["only"] = _num(a, 4, NO_ACTOR)  # it may meet only that one from now on
 		return [])
 	_h("PowerProjectileIsReflected", func(a: Array) -> Array:
 		return [bool((projectiles.get(_num(a, 0, NO_ACTOR), {}) as Dictionary).get("reflected", false))])
@@ -2647,8 +2755,8 @@ func _hydra_rest() -> void:
 		var slot := int(_num(a, 1, -1.0))
 		if _num(a, 0, NO_ACTOR) != HERO or slot < 0 or slot > 5:
 			return [""]
-		var bar: Array = main.skill_slots
-		var at := slot + 1 if slot < 4 else (0 if slot == 5 else -1)
+		var bar: Array = (main.skill_slots as Array) + [String(main.get("left_skill"))]
+		var at := slot + 1 if slot < 4 else (0 if slot == 5 else 5)
 		return [String(bar[at]).get_file().get_basename() if at >= 0 and at < bar.size() else ""])
 	_h("PlayerPickUpItem", func(_a: Array) -> Array: return [false])  # ours: items on the ground are not actors here
 	_h("PowerUpdateRechargeTimer", func(a: Array) -> Array:  # (player, power, seconds)

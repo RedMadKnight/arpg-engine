@@ -948,6 +948,9 @@ Dictionary D3Game::monster_info(const String &name) {
 		styles.push_back(s);
 	}
 	out["target_styles"] = styles;
+	if (m.tags_read) {  // what a necromancer's Revive raises from its corpse ("" none)
+		out["revived"] = from_latin1(m.revived == -1 ? std::string() : path_of(1, "Actor", "acr", m.revived));
+	}
 	d3::MonsterAI ai;  // the brains and skills (Switch), left out when they cannot be read
 	if (d3::parse_monster_ai(bytes.data(), bytes.size(), folder_->build(), ai, message)) {
 		Array brains, skills;

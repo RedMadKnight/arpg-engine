@@ -355,6 +355,11 @@ struct Monster {
 	// its AI target styles (Switch, d3sno layouts nx MonsterDefinition eAITargetStyleNormal 1112 = +0x458,
 	// Champion +0x45C, Rare +0x460): 0 closest plus threatened .. 10 melee pet; -1 when not read
 	int32_t target_styles[3] = { -1, -1, -1 };
+	// from its tag map (d3sno layouts nx monster tag_map, record +0x480; d3sno cov_tags monster 0x20900
+	// TAG_MONSTER_NECRO_REVIVED_MONSTER_SNO, an actor): what a necromancer's Revive raises from its
+	// corpse (group 1, -1 none); `tags_read` false when the map could not be read
+	int32_t revived = -1;
+	bool tags_read = false;
 };
 
 bool parse_monster(const uint8_t *data, size_t size, const std::string &build, Monster &out, std::string &error);

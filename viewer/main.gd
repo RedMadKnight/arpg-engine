@@ -17492,8 +17492,8 @@ func _affix_lines(item: Dictionary, bonus: Dictionary) -> Array:
 			out.append("+%s %s" % [str(snappedf(float(bonus[pair[1]]), 0.1)), _word(pair[0])])
 	for kind: String in RESIST_KINDS:
 		if float(bonus.get("damage_dealt_" + kind, 0.0)) != 0.0:
-			out.append("+%d%% %s" % [roundi(float(bonus["damage_dealt_" + kind]) * 100.0),
-					_word(kind.capitalize() + " skills deal more damage")])
+			out.append("+%d%% %s (%s)" % [roundi(float(bonus["damage_dealt_" + kind]) * 100.0), _word("Damage"),
+					_word(kind.capitalize())])
 	if float(item.get("damage_min", 0.0)) <= 0.0 and float(bonus.get("weapon_bonus_min", 0.0)) > 0.0:
 		var lo := float(bonus["weapon_bonus_min"])
 		out.append("+%d-%d %s" % [int(lo), int(lo + float(bonus.get("weapon_bonus_delta", 0.0))), _word("Damage")])

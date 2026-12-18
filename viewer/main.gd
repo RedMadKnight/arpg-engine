@@ -5096,7 +5096,7 @@ func _cost_share(power: String, powers: Dictionary) -> float:
 ## "cost_reduction_flat": Resource_Cost_Reduction_Amount, and the script buffs') plus the power's
 ## Power_Resource_Reduction (the script buffs').
 func _cost_flat(g: Object, power: String, secondary: bool) -> float:
-	return float(gear_stats().get("cost_reduction_flat", 0.0)) \
+	return float(gear_stats().get("cost_reduction_flat", 0.0)) + _gear_power(gear_stats(), "power_cost", power) \
 			+ _script_attr(ATTR_COST_REDUCTION_TOTAL, _resource_type(secondary)) \
 			+ _script_attr(ATTR_POWER_REDUCTION, _power_handle(g, power))
 
@@ -5151,7 +5151,8 @@ func _reduced_time(g: Object, power: String, start: float, powers: Dictionary) -
 		return 0.0
 	var t := start
 	if SkillsLib.value(g, power, TAG_DONT_REDUCE_COOLDOWN, 1, []) <= 0.0:
-		t -= LegendaryPowersLib.for_skill(powers, "skill_cooldown_seconds", _skill_en(power))
+		t -= LegendaryPowersLib.for_skill(powers, "skill_cooldown_seconds", _skill_en(power)) \
+				+ _gear_power(gear_stats(), "power_cooldown", power)  # an item's seconds off the skill's cooldown
 		t *= (1.0 - clampf(LegendaryPowersLib.for_skill(powers, "skill_cooldown_share", _skill_en(power)), 0.0, 1.0)) \
 				* (1.0 - clampf(float(gear_stats().get("cooldown_reduction", 0.0)), 0.0, 1.0)) * float(_gem("cooldown_factor", [], 1.0))
 	t = maxf(t, global_value("cooldown_minimum", 0.0))
@@ -5802,7 +5803,7 @@ func _skill_buff(g: Object, power: String) -> void:
 		if stat.is_empty():
 			continue
 		var amount := float(a["amount"]) if armed else 0.0
-		if not (stat in LootLib.SHARE_STATS or stat in LootLib.COMBINED_STATS):
+		if not LootLib.is_share(stat):
 			amount = float(int(amount))  # an integer attribute: truncated
 		gives[stat] = LootLib.add_stat(gives, stat, amount)
 	if gives.is_empty():
@@ -5894,7 +5895,7 @@ func _hero_female() -> bool:
 ## CurrentHand, braki2 113: a dual wielder's off hand when DualWield_Hand says so).
 func attacks_per_second() -> float:
 	var w := _hand_weapon()
-	var base := float(w.get("attacks_per_second", 0.0)) if float(w.get("attacks_per_second", 0.0)) > 0.0 else 1.0
+	var base := _weapon_speed(w)
 	var bonus: float = ((shrines.call("attack_speed") if shrines != null else 1.0) - 1.0) \
 			+ (float(_gem("attack_speed", [], 1.0)) - 1.0) + float(gear_stats().get("attack_speed", 0.0))
 	var cap := global_value("attack_speed_item_cap", 0.0) / 100.0
@@ -5934,6 +5935,42 @@ func dual_wielding() -> bool:
 
 
 ## The weapon of the current hand ({} bare-handed).
+## A weapon's damage range (braki2 282): its own minimum and delta plus the gear's Damage_Weapon_Bonus_
+## Min / _Bonus_Delta (+min-max damage, any item), times one plus the weapon's own Damage_Weapon_Percent_
+## Bonus. `gear` the stats summed (gear_stats, or the item's own for its tooltip).
+func weapon_range(w: Dictionary, gear: Dictionary) -> Vector2:
+	var own: Dictionary = loot.call("item_stats", w) if loot != null and not w.is_empty() else {}
+	var share := 1.0 + float(own.get("weapon_percent", 0.0))
+	var lo := float(w.get("damage_min", 0.0)) + float(gear.get("weapon_bonus_min", 0.0))
+	var hi := lo + float(w.get("damage_delta", 0.0)) + float(gear.get("weapon_bonus_delta", 0.0))
+	return Vector2(lo, hi) * share
+
+
+## The gear's +min-max damage rolled for a bare hand (braki2 282).
+func _bonus_roll(gear: Dictionary) -> float:
+	var lo := float(gear.get("weapon_bonus_min", 0.0))
+	return randf_range(lo, lo + float(gear.get("weapon_bonus_delta", 0.0)))
+
+
+## A weapon's own attacks a second (Attacks_Per_Second_Item_Total, braki2 282): its row's speed plus its
+## Attacks_Per_Second_Item_Bonus, times one plus its Attacks_Per_Second_Item_Percent; 1 bare-handed.
+func _weapon_speed(w: Dictionary) -> float:
+	var base := float(w.get("attacks_per_second", 0.0))
+	if base <= 0.0:
+		return 1.0
+	var own: Dictionary = loot.call("item_stats", w) if loot != null else {}
+	return (base + float(own.get("weapon_speed_bonus", 0.0))) * (1.0 + float(own.get("weapon_speed_percent", 0.0)))
+
+
+## A power's own bonus from the gear (braki2 282): the stat <prefix>_<its SNO handle> (Power_Damage_
+## Percent_Bonus, Power_Crit_Percent_Bonus, Power_Cooldown_Reduction, Power_Resource_Reduction).
+func _gear_power(gear: Dictionary, prefix: String, power: String) -> float:
+	if power.is_empty():
+		return 0.0
+	var handle := _power_handle(_native_game(), power)
+	return float(gear.get("%s_%d" % [prefix, handle], 0.0)) if handle > 0 else 0.0
+
+
 func _hand_weapon() -> Dictionary:
 	if dual_hand == 1 and equipped.has(4) and _weapon_class(equipped[4]) == ONE_HANDED:
 		return equipped[4]
@@ -8554,8 +8591,9 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 	# ones; ours: counted as the target's, outside the cap); none for a power with Doesn't Crit
 	var crit_chance := 0.0
 	if blow:
-		crit_chance = minf(float(hero_stats.get("crit_chance", 0.0)) + float(gear.get("crit_chance", 0.0)),
-				float(hero_stats.get("crit_cap", 1.0))) + float(_gem("crit_bonus", [piece], 0.0))
+		crit_chance = minf(float(hero_stats.get("crit_chance", 0.0)) + float(gear.get("crit_chance", 0.0))
+				+ _gear_power(gear, "power_crit", blow_skill), float(hero_stats.get("crit_cap", 1.0))) \
+				+ float(_gem("crit_bonus", [piece], 0.0))
 	if blow and life < life_max * float(powers.get("low_life_crit", 0.0)):
 		crit_chance = 1.0  # a power: every blow critical below a share of life
 	if blow and not blow_skill.is_empty() and _power_flag(blow_skill, TAG_DOESNT_CRIT):
@@ -8574,7 +8612,8 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 		# power's "+x% damage of <skill>"), added together, not multiplied
 		var skills := float(gear.get("skills_damage", 0.0))
 		if not blow_skill.is_empty():
-			skills += LegendaryPowersLib.for_skill(powers, "skill_damage", _skill_en(blow_skill))
+			skills += LegendaryPowersLib.for_skill(powers, "skill_damage", _skill_en(blow_skill)) \
+					+ _gear_power(gear, "power_damage", blow_skill)  # an item's +% damage of the skill
 		damage *= 1.0 + skills
 		# the elemental group: Damage_Dealt_Percent_Bonus for the blow's damage type (sets)
 		damage *= 1.0 + float(gear.get("damage_dealt_" + (kind if not kind.is_empty() else "physical"), 0.0))
@@ -15230,10 +15269,12 @@ func _bare_hands() -> float:
 ## A weapon's blow as it rolls, nothing worn or healed (for the powers' own blows).
 func _weapon_roll() -> float:
 	var w: Dictionary = equipped.get(3, {})
-	var extra := float(gear_stats().get("damage_bonus", 0))
+	var gear := gear_stats()
+	var extra := float(gear.get("damage_bonus", 0))
 	if not broken(w) and float(w.get("damage_min", 0.0)) > 0.0:
-		return maxf(randf_range(float(w["damage_min"]), float(w["damage_min"]) + float(w.get("damage_delta", 0.0))), _bare_hands()) + extra  # never below the fist
-	return _bare_hands() + extra
+		var r := weapon_range(w, gear)
+		return maxf(randf_range(r.x, r.y), _bare_hands()) + extra  # never below the fist
+	return _bare_hands() + _bonus_roll(gear) + extra
 
 
 ## The foes within `radius` of `at` (but `except`) take `damage` of the hero's, counted as no blow
@@ -15530,8 +15571,8 @@ func _follower_hit() -> float:
 			stats[k] = LootLib.add_stat(stats, k, float(s[k]))
 	var own := _follower_attributes(stats)
 	var main_stat := float(own.get(String(own.get("primary", "")), 0.0))
-	var hit := randf_range(float(w["damage_min"]), float(w["damage_min"]) + float(w.get("damage_delta", 0.0)))
-	return (hit + float(stats.get("damage_bonus", 0.0))) * (1.0 + main_stat / 100.0)
+	var r := weapon_range(w, stats)
+	return (randf_range(r.x, r.y) + float(stats.get("damage_bonus", 0.0))) * (1.0 + main_stat / 100.0)
 
 
 ## The hired follower's attributes: {strength, dexterity, intelligence, vitality, primary}, from the
@@ -17303,8 +17344,9 @@ func _weapon_hit() -> float:
 	var gear := gear_stats()
 	var extra := float(gear.get("damage_bonus", 0))  # a weapon's flat bonus (a ruby set in it)
 	if float(w.get("damage_min", 0.0)) > 0.0:
-		return maxf(randf_range(float(w["damage_min"]), float(w["damage_min"]) + float(w.get("damage_delta", 0.0))), _bare_hands()) + extra  # never below the fist
-	return _bare_hands() + extra
+		var r := weapon_range(w, gear)
+		return maxf(randf_range(r.x, r.y), _bare_hands()) + extra  # never below the fist
+	return _bare_hands() + _bonus_roll(gear) + extra
 
 
 func _armour() -> float:
@@ -17356,10 +17398,11 @@ func hero_dps() -> float:
 	for slot: int in [SLOT_RIGHT_HAND, SLOT_LEFT_HAND]:
 		var w: Dictionary = equipped.get(slot, {})
 		if not w.is_empty() and not broken(w) and float(w.get("damage_min", 0.0)) > 0.0:
-			hands.append([(float(w["damage_min"]) + float(w.get("damage_delta", 0.0)) / 2.0
-					+ float(gear.get("damage_bonus", 0.0))) * scale, _hand_speed(w)])
+			var r := weapon_range(w, gear)
+			hands.append([((r.x + r.y) / 2.0 + float(gear.get("damage_bonus", 0.0))) * scale, _hand_speed(w)])
 	if hands.is_empty():
-		hands.append([((WEAPON_DAMAGE.x + WEAPON_DAMAGE.y) / 2.0 + float(gear.get("damage_bonus", 0.0))) * scale,
+		hands.append([((WEAPON_DAMAGE.x + WEAPON_DAMAGE.y) / 2.0 + float(gear.get("weapon_bonus_min", 0.0))
+				+ float(gear.get("weapon_bonus_delta", 0.0)) / 2.0 + float(gear.get("damage_bonus", 0.0))) * scale,
 				_hand_speed({})])
 	if hands.size() == 1:
 		return float(hands[0][0]) * float(hands[0][1])
@@ -17371,7 +17414,7 @@ func hero_dps() -> float:
 ## A hand's attacks a second (Attacks_Per_Second_Total, as attacks_per_second): its weapon's (1 bare)
 ## times one plus every attack speed bonus, within 0.01 and 5.
 func _hand_speed(w: Dictionary) -> float:
-	var base := float(w.get("attacks_per_second", 0.0)) if float(w.get("attacks_per_second", 0.0)) > 0.0 else 1.0
+	var base := _weapon_speed(w)
 	var bonus: float = ((shrines.call("attack_speed") if shrines != null else 1.0) - 1.0) \
 			+ (float(_gem("attack_speed", [], 1.0)) - 1.0) + float(gear_stats().get("attack_speed", 0.0))
 	return clampf(base * maxf(0.1, 1.0 + bonus), 0.01, 5.0)
@@ -17420,14 +17463,62 @@ func details_text() -> String:
 	return "\n".join(lines)
 
 
+## The tooltip lines of the affixes read since braki2 282: the shares (crit, speed, cooldown ...), the
+## whole numbers (life per second, resource ...), the elemental damage, +min-max damage on an item that
+## is no weapon, and one skill's bonuses (its name from the power texts).
+const AFFIX_SHARE_LINES := [["Critical Hit Chance", "crit_chance"], ["Critical Hit Damage", "crit_damage"],
+		["Attack Speed", "attack_speed"], ["Cooldown Reduction", "cooldown_reduction"],
+		["Resource Cost Reduction", "cost_reduction"], ["Area Damage", "area_damage"],
+		["Movement Speed", "move_speed"], ["Damage against Elites", "elite_damage"], ["Magic Find", "magic_find"],
+		["Life Steal", "life_steal"], ["Skill Damage", "skills_damage"]]
+const AFFIX_WHOLE_LINES := [["Life per Second", "life_regen"], ["Maximum Resource", "resource_max"],
+		["Resource per Second", "resource_regen"], ["Resource per Hit", "resource_on_hit"], ["Life per Kill", "life_per_kill"]]
+
+
+func _affix_lines(item: Dictionary, bonus: Dictionary) -> Array:
+	var out: Array = []
+	for pair: Array in AFFIX_SHARE_LINES:
+		if float(bonus.get(pair[1], 0.0)) != 0.0:
+			out.append("+%s%% %s" % [str(snappedf(float(bonus[pair[1]]) * 100.0, 0.1)), _word(pair[0])])
+	for pair: Array in AFFIX_WHOLE_LINES:
+		if float(bonus.get(pair[1], 0.0)) != 0.0:
+			out.append("+%s %s" % [str(snappedf(float(bonus[pair[1]]), 0.1)), _word(pair[0])])
+	for kind: String in RESIST_KINDS:
+		if float(bonus.get("damage_dealt_" + kind, 0.0)) != 0.0:
+			out.append("+%d%% %s" % [roundi(float(bonus["damage_dealt_" + kind]) * 100.0),
+					_word(kind.capitalize() + " skills deal more damage")])
+	if float(item.get("damage_min", 0.0)) <= 0.0 and float(bonus.get("weapon_bonus_min", 0.0)) > 0.0:
+		var lo := float(bonus["weapon_bonus_min"])
+		out.append("+%d-%d %s" % [int(lo), int(lo + float(bonus.get("weapon_bonus_delta", 0.0))), _word("Damage")])
+	if float(item.get("damage_min", 0.0)) > 0.0 and float(bonus.get("weapon_percent", 0.0)) != 0.0:
+		out.append("+%d%% %s" % [roundi(float(bonus["weapon_percent"]) * 100.0), _word("Damage")])
+	var g := _native_game()
+	for k: String in bonus:
+		for stem: String in ["power_damage_", "power_crit_", "power_cooldown_", "power_cost_"]:
+			if not k.begins_with(stem) or g == null:
+				continue
+			var path := "Power" + char(92) + String(g.call("sno_name", 29, int(k.substr(stem.length())))) + ".pow"
+			var v := float(bonus[k])
+			match stem:
+				"power_damage_":
+					out.append("%s: +%d%% %s" % [_skill_name(path), roundi(v * 100.0), _word("Damage")])
+				"power_crit_":
+					out.append("%s: +%s%% %s" % [_skill_name(path), str(snappedf(v * 100.0, 0.1)), _word("Critical Hit Chance")])
+				"power_cooldown_":
+					out.append("%s: -%s s %s" % [_skill_name(path), str(snappedf(v, 0.1)), _word("Cooldown")])
+				"power_cost_":
+					out.append("%s: -%s %s" % [_skill_name(path), str(snappedf(v, 0.1)), _word("Resource Cost")])
+	return out
+
+
 ## An item's tooltip: its name, type, numbers and the level it needs.
 func item_text(item: Dictionary) -> String:
 	var lines := [_item_name(item), _type_name(item)]
-	if float(item.get("damage_min", 0.0)) > 0.0:
-		lines.append("%d-%d %s" % [int(item["damage_min"]), int(float(item["damage_min"]) + float(item.get("damage_delta", 0.0))),
-				_word("Damage")])
+	if float(item.get("damage_min", 0.0)) > 0.0:  # with its own +min-max and +% damage (braki2 282)
+		var r := weapon_range(item, loot.call("item_stats", item) if loot != null else {})
+		lines.append("%d-%d %s" % [int(r.x), int(r.y), _word("Damage")])
 	if float(item.get("attacks_per_second", 0.0)) > 0.0:
-		lines.append("%s %s" % [SkillsLib.number(snappedf(float(item["attacks_per_second"]), 0.01)), _word("Attack Speed")])
+		lines.append("%s %s" % [SkillsLib.number(snappedf(_weapon_speed(item), 0.01)), _word("Attack Speed")])
 	if float(item.get("armor", 0.0)) > 0.0:
 		lines.append("%d %s" % [int(item["armor"]), _word("Armor")])
 	if loot != null and loot.call("is_quest", item):
@@ -17453,6 +17544,7 @@ func item_text(item: Dictionary) -> String:
 	for pair: Array in [["Life", "life_percent"], ["Experience", "xp_bonus"], ["Gold Find", "gold_find"]]:
 		if float(bonus.get(pair[1], 0.0)) != 0.0:
 			lines.append("+%d%% %s" % [roundi(float(bonus[pair[1]]) * 100.0), _word(pair[0])])
+	lines.append_array(_affix_lines(item, bonus))
 	if durability_max(item) > 0:  # its durability (broken at 0)
 		var shown := durability_shown(item)
 		lines.append(_word_filled("Durability: {c_white}{s1} / {s2}{/c}", [shown.x, shown.y]))

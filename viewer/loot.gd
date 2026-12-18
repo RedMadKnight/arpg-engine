@@ -177,7 +177,31 @@ const AFFIX_STATS := {1203: "strength", 1204: "dexterity", 1205: "intelligence",
 		1071: "pickup_radius",
 		# crowd control on the hero (braki2 187; Switch ids): CrowdControl_Reduction (combined as the
 		# reductions) and Debuff_Duration_Reduction_Percent (added)
-		702: "cc_reduction", 1067: "debuff_reduction"}
+		702: "cc_reduction", 1067: "debuff_reduction",
+		# the attributes a player meets on most rares and legendaries (braki2 282; Switch ids, named as
+		# set_bonuses.gd STATS so every source sums into one stat): Magic_Find, Damage_Percent_Bonus_Vs_
+		# Elites, Resource_Regen_Per_Second, Attacks_Per_Second_Percent, Power_Cooldown_Reduction_Percent_
+		# All, Crit_Percent_Bonus_Capped, Crit_Damage_Percent, Resource_Cost_Reduction_Percent_All,
+		# Movement_Scalar, Splash_Damage_Effect_Percent (area damage), Hitpoints_Regen_Per_Second,
+		# Resource_Max_Bonus, Damage_Percent_All_From_Skills, Steal_Health_Percent, Resource_On_Hit,
+		# Hitpoints_On_Kill
+		60: "magic_find", 1129: "elite_damage", 158: "resource_regen", 203: "attack_speed",
+		210: "cooldown_reduction", 248: "crit_chance", 253: "crit_damage", 735: "cost_reduction",
+		171: "move_speed", 1350: "area_damage", 126: "life_regen", 152: "resource_max", 221: "skills_damage",
+		340: "life_steal", 342: "resource_on_hit", 348: "life_per_kill",
+		# a weapon's damage raised (braki2 282): Damage_Weapon_Bonus_Min and _Bonus_Delta (+min-max
+		# damage, on any item) and Damage_Weapon_Percent_Bonus (+% of the weapon's own damage); the weapon's
+		# own speed: Attacks_Per_Second_Item_Bonus (added) and _Item_Percent (+%)
+		237: "weapon_bonus_min", 229: "weapon_bonus_delta", 240: "weapon_percent",
+		197: "weapon_speed_bonus", 195: "weapon_speed_percent"}
+## Attributes with a power (its SNO handle) as their parameter (braki2 282; Switch ids): Power_Damage_
+## Percent_Bonus (+% damage of one skill), Power_Crit_Percent_Bonus (+ crit chance of it), Power_
+## Cooldown_Reduction (seconds off its cooldown), Power_Resource_Reduction (resource off its cost).
+## Stat <name>_<handle>.
+const POWER_PARAM_STATS := {1191: "power_damage", 1198: "power_crit", 1195: "power_cooldown", 1193: "power_cost"}
+## Damage_Dealt_Percent_Bonus (Switch 244) with the damage type (RESIST_KINDS order) as its parameter:
+## stat damage_dealt_<type> (as set_bonuses.gd).
+const DAMAGE_DEALT_BONUS := 244
 ## The stats an item row carries on its own (a shield's block chance and amount), counted for every
 ## item, not only a legendary's (base_stats).
 const BASE_ROW_STATS := ["block_chance", "block_uncapped", "block_min", "block_delta", "block_percent"]
@@ -198,7 +222,8 @@ const SPENDING_HEALS := 73
 ## (344). Stat <name>_<type>, or the plain name when no type is given.
 const RESOURCE_PARAM_STATS := {1074: "resource_gain_bonus", 343: "resource_on_hit_pct", 344: "resource_on_hit_bonus"}
 ## Stats named by a prefix and a parameter that are kept as shares (not rounded).
-const SHARE_PREFIXES := ["spend_heals_", "resource_gain_bonus", "resource_on_hit_pct", "resource_on_hit_bonus"]
+const SHARE_PREFIXES := ["spend_heals_", "resource_gain_bonus", "resource_on_hit_pct", "resource_on_hit_bonus",
+		"damage_dealt_", "power_damage_", "power_crit_", "power_cooldown_", "power_cost_"]
 
 
 ## A stat name for an affix attribute ({attribute, param}), "" when the engine has no use for it.
@@ -216,7 +241,18 @@ static func stat_name(attr: Dictionary) -> String:
 		var rtype := int(attr.get("param", -1))
 		var stem := String(RESOURCE_PARAM_STATS[id])
 		return "%s_%d" % [stem, rtype] if rtype >= 0 else stem
+	if id == DAMAGE_DEALT_BONUS:  # per damage type: damage_dealt_<type>
+		var p := int(attr.get("param", -1))
+		return "damage_dealt_" + RESIST_KINDS[p] if p >= 0 and p < RESIST_KINDS.size() else ""
+	if id in POWER_PARAM_STATS:  # per power: <stat>_<handle>
+		var power := int(attr.get("param", -1))
+		return "%s_%d" % [POWER_PARAM_STATS[id], power] if power > 0 else ""
 	return AFFIX_STATS.get(id, "")
+
+
+## Whether a stat is kept as a share (not rounded to a whole number).
+static func is_share(name: String) -> bool:
+	return name in SHARE_STATS or name in COMBINED_STATS or SHARE_PREFIXES.any(func(p: String) -> bool: return name.begins_with(p))
 
 
 ## The stats kept as shares (not rounded to whole numbers).
@@ -230,7 +266,8 @@ const SHARE_STATS := ["life_percent", "xp_bonus", "gold_find", "bleed_chance",
 		"globe_heal_bonus", "globe_heal_rate", "globe_mana_percent", "faster_healing", "xp_super",
 		"resource_gain_bonus",  # Resource_Gain_Bonus_Percent (set_bonuses.gd STATS, braki2 110)
 		"cost_reduction_flat",  # Resource_Cost_Reduction_Amount (set_bonuses.gd STATS, braki2 111)
-		"knockback_scalar"]  # Knockback_Attack_Scalar (set_bonuses.gd STATS, braki2 220)
+		"knockback_scalar",  # Knockback_Attack_Scalar (set_bonuses.gd STATS, braki2 220)
+		"life_steal", "skills_damage", "weapon_percent", "weapon_speed_bonus", "weapon_speed_percent"]
 ## Item qualities (the loot distribution's order): 0 inferior, 1 normal, 2 superior, 3-5 magic with 1-3
 ## affixes, 6-8 rare with 4-6, 9 legendary, 10 special.
 const QUALITIES := 11
@@ -1039,8 +1076,8 @@ func _read_affixes() -> void:
 	if not affix_by_gbid.is_empty():
 		return
 	# every affix table read for the legendaries' families (AFFIX_TABLE first: its rows win); the
-	# random affixes come from AFFIX_TABLE only, every one that can roll (attributes the engine has no
-	# stat for give nothing: stat_name)
+	# random affixes come from AFFIX_TABLE only, every one that can roll (stat_name names the attributes
+	# that count; the few it does not name, such as on-hit procs, give nothing yet)
 	var files: Array = Array(g.call("list", "GameBalance" + char(92) + "*.gam")).filter(func(f: String) -> bool:
 		return f.get_file().to_lower().ends_with("affixlist.gam"))
 	files.sort_custom(func(a: String, b: String) -> bool: return a.get_file().to_lower() == AFFIX_TABLE.to_lower())
@@ -1488,7 +1525,7 @@ func shown_quality(gbids: Array) -> int:
 static func add_stat(stats: Dictionary, name: String, value: float) -> Variant:
 	if name in COMBINED_STATS:
 		return 1.0 - (1.0 - float(stats.get(name, 0.0))) * (1.0 - value)
-	if name in SHARE_STATS or SHARE_PREFIXES.any(func(p: String) -> bool: return name.begins_with(p)):
+	if is_share(name):
 		return float(stats.get(name, 0.0)) + value
 	return int(stats.get(name, 0)) + int(round(value))
 

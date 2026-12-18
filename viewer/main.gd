@@ -4806,28 +4806,52 @@ const WALK_PHASES := {0x11060: [0x11061, 0x11062], 0x11068: [0x11069, 0x1106A], 
 		0x64042], 0x64050: [0x64051, 0x64052], 0x64700: [0x64703, 0x64706], 0x64701: [0x64704, 0x64707],
 		0x64702: [0x64705, 0x64708], 0x64710: [0x64713, 0x64716], 0x64711: [0x64714, 0x64717], 0x64712: [0x64715,
 		0x64718], 0x80011: [0x80000, -1], 0x80012: [0x80002, -1], 0x80013: [0x80006, -1], 0x80014: [0x80007, -1]}
-var walk_run := {}                     # the special walk going on (its power instance), {} for none          # ours: a walk goes this far at most (the game's charge limit)
+var walk_run := {}                     # the special walk going on (its power instance), {} for none
 
 
 ## The hero's animation for the Start (`end` false) or End tag of a power's Animation Tag, &"" for none.
-func _walk_phase(g: Object, power: String, end: bool) -> StringName:
-	var pair: Array = WALK_PHASES.get(SkillsLib.int_tag(g, power, SkillsLib.TAG_ANIMATION, -1), [])
+func _walk_phase(g: Object, power: String, end: bool, tag_now := -1) -> StringName:
+	var pair: Array = WALK_PHASES.get(tag_now if tag_now > 0 else SkillsLib.int_tag(g, power, SkillsLib.TAG_ANIMATION, -1), [])
 	var tag := int(pair[1 if end else 0]) if not pair.is_empty() else -1
 	return _hero_tagged(g, [tag]) if tag > 0 else &""
 
 
 ## A special walk's intro or cool-down: `key` played once, the contacts of type `kind` (in the start, in
 ## the end) at its contact keyframes (B2: no plain contacts in a special walk), then `after`.
+## Its contacts and `after` only while the walk goes on (not stopped, the hero alive, the same world);
+## else the walk ends with OnInterrupt.
 func _walk_phase_play(g: Object, power: String, run: Dictionary, key: StringName, kind: int, after: Callable) -> void:
+	walker_player.speed_scale = 1.0  # (ours: a phase at its own pace, not the cast's)
 	_play_blended(walker_player, _hero_variant(key), ACT_BLEND)
 	var name := _skill_name(power)
 	var typed := _contacts_typed(g, power)
+	var world := String(current_hero.get("world", ""))
 	for moment: Array in _contact_moments(walker_player):
 		var n := int(moment[0])
 		var type := SkillsLib.int_tag(g, power, TAG_CONTACT_TYPE + n, 0) if typed else (CONTACT_IN_END if kind == CONTACT_IN_END else 0)
 		if type == kind and bool(power_scripts.call("contact_enabled", power, n)):
-			get_tree().create_timer(float(moment[1])).timeout.connect(_script_lands.bind(power, name, run, n))
-	get_tree().create_timer(maxf(walker_player.current_animation_length, 0.05)).timeout.connect(after)
+			get_tree().create_timer(float(moment[1])).timeout.connect(func() -> void:
+				if _walk_live(run, world):
+					_script_lands(power, name, run, n))
+	get_tree().create_timer(maxf(walker_player.current_animation_length, 0.05)).timeout.connect(func() -> void:
+		if _walk_live(run, world):
+			after.call()
+		else:
+			_walk_stopped(run))
+
+
+## Whether a special walk still goes on: not stopped, the hero alive and in the world it began in.
+func _walk_live(run: Dictionary, world: String) -> bool:
+	return not bool(run.get("interrupted", false)) and not hero_dead and walker != null and is_instance_valid(walker) \
+			and String(current_hero.get("world", "")) == world
+
+
+## A special walk stopped (death, a new order, another world): OnInterrupt, no longer the hero's walk.
+func _walk_stopped(run: Dictionary) -> void:
+	if is_same(walk_run, run):
+		walk_run = {}
+	if power_scripts != null:
+		power_scripts.call("interrupt", run)
 
 
 ## Whether a power's data give its contacts a type (ContactFrameType); ours: when none does, its contacts
@@ -4853,6 +4877,9 @@ func _walk_stop(from: Vector3, to: Vector3) -> Vector3:
 		if not walk_map.line_clear(last, p):
 			break
 		last = p
+	last.z = walk_map.height_at(last)  # on the ground
+	if is_nan(last.z):
+		last.z = from.z
 	return last
 
 
@@ -4888,9 +4915,12 @@ func _special_walk(g: Object, power: String, run: Dictionary, to: Vector3) -> vo
 	walk_run = run
 	walk_path = PackedVector3Array()
 	_face_toward(to)
-	var intro := _walk_phase(g, power, false) if SkillsLib.value(g, power, TAG_START_AFTER_INTRO, 1, []) > 0.0 else &""
+	var intro := _walk_phase(g, power, false, int(run.get("anim_tag", -1))) \
+			if SkillsLib.value(g, power, TAG_START_AFTER_INTRO, 1, []) > 0.0 else &""
 	var go := func() -> void:
-		if bool(run.get("interrupted", false)) or walker == null or not is_instance_valid(walker):
+		if bool(run.get("interrupted", false)) or walker == null or not is_instance_valid(walker) \
+				or hero_dead or _now() < hero_stunned_until or not walk_path.is_empty():
+			_walk_stopped(run)  # stopped during the intro
 			return
 		if intro != &"":
 			var set_tag := int(run.get("anim_tag", -1))  # a script's PowerSetTriggerAnim
@@ -4919,22 +4949,28 @@ func _walk_move(g: Object, power: String, run: Dictionary, from: Vector3, to: Ve
 		walker.position = p
 		_move_body(walker), 0.0, 1.0, seconds)
 	move.finished.connect(func() -> void:
-		if is_same(walk_run, run):
-			walk_run = {}
 		if bool(run.get("interrupted", false)):
+			if is_same(walk_run, run):
+				walk_run = {}
 			return  # stopped on the way: it stays where it was
-		if walker != null and is_instance_valid(walker):
-			walker.position = to
-			_move_body(walker)
-		var cool := _walk_phase(g, power, true)
-		if cool != &"" and walker != null and not hero_dead:  # its cool-down: contacts in the end, then OnEnd
+		if hero_dead or walker == null or not is_instance_valid(walker):
+			_walk_stopped(run)
+			return
+		walker.position = to
+		_move_body(walker)
+		var steered := SkillsLib.value(g, power, TAG_SPECIAL_WALK_STEERING, 1, []) > 0.0  # no cool-down, no contacts (B2)
+		var cool := _walk_phase(g, power, true) if not steered else &""
+		if cool != &"":  # its cool-down: contacts in the end, then OnEnd (still the hero's walk till then)
 			_walk_phase_play(g, power, run, cool, CONTACT_IN_END, func() -> void:
+				if is_same(walk_run, run):
+					walk_run = {}
 				power_scripts.call("walk_arrived", run, true))
 		else:
+			if is_same(walk_run, run):
+				walk_run = {}
 			# ours: no cool-down animation for the hero and no contact types in the data: contact 0 on
 			# arrival (a leap's landing, a charge's last blow), not for a walk the player steers
-			if not hero_dead and not _contacts_typed(g, power) and SkillsLib.value(g, power, TAG_SPECIAL_WALK_STEERING, 1, []) <= 0.0 \
-					and bool(power_scripts.call("contact_enabled", power, 0)):
+			if not steered and not _contacts_typed(g, power) and bool(power_scripts.call("contact_enabled", power, 0)):
 				_script_lands(power, _skill_name(power), run, 0)
 			power_scripts.call("walk_arrived", run))
 
@@ -8561,8 +8597,11 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 		# no get-hit from a thorns hit, nor from a power with NeverCausesRecoil (0x50120)
 		var no_recoil := kind == "thorns" or (by_hero and not blow_skill.is_empty()
 				and _power_flag(blow_skill, TAG_NEVER_CAUSES_RECOIL)) or bool(payload_flags.get("no_get_hit", false))
-		if (bool(payload_flags.get("always_get_hit", false)) and not no_recoil) or _gets_hit(piece, dealt, no_recoil):
-			_flinch(g, piece)  # a payload's Always Cause Get Hit: past the conditions, no roll
+		# a payload's Always Cause Get Hit: past the conditions (none, immune, stunned), without the roll
+		var always := bool(payload_flags.get("always_get_hit", false)) and not no_recoil and dealt > 0.0 \
+				and not _gethit_immune(piece) and float(piece.get_meta("stunned_until", -INF)) <= _now()
+		if always or _gets_hit(piece, dealt, no_recoil):
+			_flinch(g, piece)
 		_spill_gold(g, piece)
 		for w: Dictionary in wanderers:
 			if w["piece"] == piece:
@@ -23396,8 +23435,11 @@ func _evade(dir: Vector2, queued: bool) -> bool:
 			or (menus != null and bool(menus.call("is_open"))):
 		return false
 	var power := "Power" + char(92) + EVADE_POWER + ".pow"
-	if not bool(g.call("has", power)) or bool(get_meta("prevent_evade", false)):
-		return false  # (a script's PowerPreventEvade holds it)
+	if not bool(g.call("has", power)):
+		return false
+	if power_scripts != null and bool(power_scripts.call("evade_held")):
+		_status(_word("This skill is not ready."))  # a script's PowerPreventEvade (ours: the nearest message)
+		return false
 	var facing := Vector2(cos(walker.rotation.z), sin(walker.rotation.z))
 	if dir == Vector2.ZERO:
 		dir = -facing  # the left stick rests: backwards

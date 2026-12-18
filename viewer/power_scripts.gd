@@ -143,6 +143,18 @@ const TAG_IS_OFFENSIVE := 0x500A0      # power IsOffensive (default 0)
 const TAG_COST_MIN_TO_CAST := 0x50791  # power Resource Cost Min To Cast
 const TAG_LOOKSWITCH_KEEPS := 0x50114  # power Lookswitch Doesnt Interrupt
 const PETS_MOST := 64                  # a player's pets at most
+const PET_COMPANION := 25              # PETTYPE_COMPANION, never made room for
+
+
+var evade_holder := {}  # the instance whose PowerPreventEvade holds the hero's evade roll
+
+
+## Whether a script holds the hero's evade roll: its holder's instance still going (ours: the game's
+## attribute stays until cleared; here it goes with the instance, so it never sticks).
+func evade_held() -> bool:
+	if not evade_holder.is_empty() and bool(evade_holder.get("ended", false)):
+		evade_holder = {}
+	return not evade_holder.is_empty()
 const CORPSE_ACTOR := "Actor\\P6_Necro_Corpse_Flesh.acr"
 const MIRROR_KIND := 1                 # PETTYPE_WIZARDMIRRORIMAGE (the default of PowerSpawnMirrorImages)
 ## PlayerGetClass's answers (the strings the scripts compare it with) and PlayerGetClassEnum's
@@ -2961,9 +2973,9 @@ func _hydra_rest() -> void:
 		if not current.is_empty():
 			current["players_only"] = _flag(a, 0)
 		return [])
-	_h("PowerPreventEvade", func(a: Array) -> Array:  # (actor, on): the hero's evade roll held (main.gd _evade)
+	_h("PowerPreventEvade", func(a: Array) -> Array:  # (actor, on): the hero's evade roll held (evade_held)
 		if _piece(_arg(a, 0)) == main.walker:
-			main.set_meta("prevent_evade", _flag(a, 1))
+			evade_holder = current if _flag(a, 1) else {}
 		return [])
 	_h("PowerForceStopPrimary", func(a: Array) -> Array:  # ([look switch]): the owner's other main action stops
 		if _piece(current.get("owner", NO_ACTOR)) != main.walker:
@@ -3136,7 +3148,8 @@ func _hydra_summons() -> void:
 				main.call("_dismiss_hero_pet", same.pop_front(), true)  # it dies
 		var all: Array = (main.hero_pets as Array).filter(func(o: Dictionary) -> bool: return o != e)
 		all.sort_custom(func(x: Dictionary, y: Dictionary) -> bool: return float(x["born"]) < float(y["born"]))
-		while all.size() >= PETS_MOST:  # the players' cap: the oldest of the kind, else the oldest
+		all = all.filter(func(o: Dictionary) -> bool: return int(o["kind"]) != PET_COMPANION)
+		while all.size() >= PETS_MOST:  # the players' cap: the oldest of the kind, else the oldest (no companion)
 			var same_kind := all.filter(func(o: Dictionary) -> bool: return int(o["kind"]) == kind)
 			var out: Dictionary = same_kind[0] if not same_kind.is_empty() else all[0]
 			all.erase(out)
@@ -3176,13 +3189,15 @@ func _hydra_summons() -> void:
 				var q := at + Vector3(cos(turn + k * TAU / 8.0), sin(turn + k * TAU / 8.0), 0.0) * r
 				if r > 0.0 and not main.walk_map.is_open(main.walk_map.cell_of(q)):
 					continue
-				var taken := false
+				# taken by any body there: the hero, a pet, a foe, the actor itself (ours: the game's spawn search)
+				var taken := _flat(main.walker.position, q) < size + 1.5 if main.walker != null else false
 				for p: Node3D in main.world_actors:
-					if is_instance_valid(p) and p != owner and p.visible and _is_foe(p) \
+					if taken:
+						break
+					if is_instance_valid(p) and p != owner and p.visible and not p.get_meta("dead", false) \
 							and _flat(p.position, q) < size + float(main.call("_size", p)):
 						taken = true
-						break
-				if not taken and (r > 0.0 or ring == 0):
+				if not taken:
 					c["at"] = Vector3(q.x, q.y, main.walk_map.height_at(q))
 					return [true]
 		return [false])

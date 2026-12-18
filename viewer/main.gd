@@ -5096,7 +5096,8 @@ func _cost_share(power: String, powers: Dictionary) -> float:
 ## "cost_reduction_flat": Resource_Cost_Reduction_Amount, and the script buffs') plus the power's
 ## Power_Resource_Reduction (the script buffs').
 func _cost_flat(g: Object, power: String, secondary: bool) -> float:
-	return float(gear_stats().get("cost_reduction_flat", 0.0)) + _gear_power(gear_stats(), "power_cost", power) \
+	var gear := gear_stats()
+	return float(gear.get("cost_reduction_flat", 0.0)) + _gear_power(gear, "power_cost", power) \
 			+ _script_attr(ATTR_COST_REDUCTION_TOTAL, _resource_type(secondary)) \
 			+ _script_attr(ATTR_POWER_REDUCTION, _power_handle(g, power))
 
@@ -5151,10 +5152,11 @@ func _reduced_time(g: Object, power: String, start: float, powers: Dictionary) -
 		return 0.0
 	var t := start
 	if SkillsLib.value(g, power, TAG_DONT_REDUCE_COOLDOWN, 1, []) <= 0.0:
+		var gear := gear_stats()
 		t -= LegendaryPowersLib.for_skill(powers, "skill_cooldown_seconds", _skill_en(power)) \
-				+ _gear_power(gear_stats(), "power_cooldown", power)  # an item's seconds off the skill's cooldown
+				+ _gear_power(gear, "power_cooldown", power)  # an item's seconds off the skill's cooldown
 		t *= (1.0 - clampf(LegendaryPowersLib.for_skill(powers, "skill_cooldown_share", _skill_en(power)), 0.0, 1.0)) \
-				* (1.0 - clampf(float(gear_stats().get("cooldown_reduction", 0.0)), 0.0, 1.0)) * float(_gem("cooldown_factor", [], 1.0))
+				* (1.0 - clampf(float(gear.get("cooldown_reduction", 0.0)), 0.0, 1.0)) * float(_gem("cooldown_factor", [], 1.0))
 	t = maxf(t, global_value("cooldown_minimum", 0.0))
 	return floorf(t * 60.0) / 60.0
 
@@ -5941,11 +5943,23 @@ func dual_wielding() -> bool:
 ## A weapon's damage range (braki2 282): its own minimum and delta plus the gear's Damage_Weapon_Bonus_
 ## Min / _Bonus_Delta (+min-max damage, any item), times one plus the weapon's own Damage_Weapon_Percent_
 ## Bonus. `gear` the stats summed (gear_stats, or the item's own for its tooltip).
-func weapon_range(w: Dictionary, gear: Dictionary) -> Vector2:
+## A worn weapon's own +min-max counts for its own hand only: `worn` takes the other hand's weapon's
+## out of the gear's sum (dual wielding).
+func weapon_range(w: Dictionary, gear: Dictionary, worn := true) -> Vector2:
 	var own: Dictionary = loot.call("item_stats", w) if loot != null and not w.is_empty() else {}
 	var share := 1.0 + float(own.get("weapon_percent", 0.0))
-	var lo := float(w.get("damage_min", 0.0)) + float(gear.get("weapon_bonus_min", 0.0))
-	var hi := lo + float(w.get("damage_delta", 0.0)) + float(gear.get("weapon_bonus_delta", 0.0))
+	var bonus_min := float(gear.get("weapon_bonus_min", 0.0))
+	var bonus_delta := float(gear.get("weapon_bonus_delta", 0.0))
+	if worn and loot != null:
+		for slot: int in [SLOT_RIGHT_HAND, SLOT_LEFT_HAND]:
+			var other: Dictionary = equipped.get(slot, {})
+			if other.is_empty() or is_same(other, w) or float(other.get("damage_min", 0.0)) <= 0.0 or broken(other):
+				continue
+			var theirs: Dictionary = loot.call("item_stats", other)
+			bonus_min -= float(theirs.get("weapon_bonus_min", 0.0))
+			bonus_delta -= float(theirs.get("weapon_bonus_delta", 0.0))
+	var lo := float(w.get("damage_min", 0.0)) + bonus_min
+	var hi := lo + float(w.get("damage_delta", 0.0)) + bonus_delta
 	return Vector2(lo, hi) * share
 
 
@@ -5967,10 +5981,15 @@ func _weapon_speed(w: Dictionary) -> float:
 
 ## A power's own bonus from the gear (braki2 282): the stat <prefix>_<its SNO handle> (Power_Damage_
 ## Percent_Bonus, Power_Crit_Percent_Bonus, Power_Cooldown_Reduction, Power_Resource_Reduction).
+var _power_handles := {}  # power -> its SNO handle (_gear_power)
+
+
 func _gear_power(gear: Dictionary, prefix: String, power: String) -> float:
 	if power.is_empty():
 		return 0.0
-	var handle := _power_handle(_native_game(), power)
+	if not _power_handles.has(power):
+		_power_handles[power] = _power_handle(_native_game(), power)
+	var handle := int(_power_handles[power])
 	return float(gear.get("%s_%d" % [prefix, handle], 0.0)) if handle > 0 else 0.0
 
 
@@ -17522,10 +17541,13 @@ func _affix_lines(item: Dictionary, bonus: Dictionary) -> Array:
 func item_text(item: Dictionary) -> String:
 	var lines := [_item_name(item), _type_name(item)]
 	if float(item.get("damage_min", 0.0)) > 0.0:  # with its own +min-max and +% damage (braki2 282)
-		var r := weapon_range(item, loot.call("item_stats", item) if loot != null else {})
+		var hidden := int(item.get("unidentified", 0)) == 1  # its rolls not known yet: the row's numbers
+		var r := Vector2(float(item["damage_min"]), float(item["damage_min"]) + float(item.get("damage_delta", 0.0))) if hidden \
+				else weapon_range(item, loot.call("item_stats", item) if loot != null else {}, false)
 		lines.append("%d-%d %s" % [int(r.x), int(r.y), _word("Damage")])
 	if float(item.get("attacks_per_second", 0.0)) > 0.0:
-		lines.append("%s %s" % [SkillsLib.number(snappedf(_weapon_speed(item), 0.01)), _word("Attack Speed")])
+		var aps := float(item["attacks_per_second"]) if int(item.get("unidentified", 0)) == 1 else _weapon_speed(item)
+		lines.append("%s %s" % [SkillsLib.number(snappedf(aps, 0.01)), _word("Attack Speed")])
 	if float(item.get("armor", 0.0)) > 0.0:
 		lines.append("%d %s" % [int(item["armor"]), _word("Armor")])
 	if loot != null and loot.call("is_quest", item):
@@ -17610,7 +17632,7 @@ func _set_lines(item: Dictionary) -> Array:
 			var word := _word(STAT_WORDS.get(k, ParagonLib.WORDS.get(k, k)))
 			if k == "resource_max":  # the class's resource (ours: Maks. and the game's word)
 				word = "Maks. " + _word(String(resource_spec[0])).to_lower()
-			said.append(("+%s%% " % str(snappedf(v * 100.0, 0.1)) if k in LootLib.SHARE_STATS else "+%d " % roundi(v)) + word)
+			said.append(("+%s%% " % str(snappedf(v * 100.0, 0.1)) if LootLib.is_share(k) else "+%d " % roundi(v)) + word)
 		for p: Array in b["powers"]:  # a set power in its words
 			said.append(legendary_powers.describe(int(p[0]), float(p[1])))
 		var mark := "✓ " if worn >= int(b["required"]) else "  "
@@ -19784,6 +19806,9 @@ func _go_near_hero(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta:
 ## found again every half second; on `move` as its movement style turns it (_style_move; `plain`: a
 ## move started with no animation of its own): a stop stands turned to the hero (its path kept), a walk,
 ## run or sprint goes at that rate times the style's speed (_style_speed).
+const CHASE_STRAIGHT := 20.0  # ours: within it a monster with no path goes straight at the hero (_chase)
+
+
 func _chase(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float, move: StringName, plain := true) -> void:
 	var style := _movement_style(w, piece)
 	var gait := _style_move(w, piece, style, move, plain)
@@ -19793,6 +19818,10 @@ func _chase(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float,
 		var path := walk_map.find_path(piece.position, _flank_goal(w, piece, style, walker.position)) if walk_map != null else PackedVector3Array()
 		if path.size() > 0:
 			path.remove_at(0)
+		if path.is_empty() and _flat_distance(piece.position, walker.position) <= CHASE_STRAIGHT and _in_sight(piece):
+			# ours: no path found (its goal in its own or a taken square, by the crowd about the hero): it
+			# steps straight at the hero, so a monster near the hero never stands out of its reach
+			path = PackedVector3Array([walker.position])
 		w["path"] = path
 	if (w["path"] as PackedVector3Array).is_empty():
 		return
@@ -20887,6 +20916,7 @@ func _step_hunter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: 
 		var length := _power_act(g, piece, power, TAG_ATTACK) if g != null else -1.0
 		if length > 0.0:  # its contact, unless the swing is interrupted first (_interrupt_swing, braki2 248)
 			var contact := _contact_of(piece, length)
+			_interrupt_swing(piece)  # a swing still pending (a power without a cool-down cast again) ends first
 			var swing := int(piece.get_meta("swing", 0)) + 1
 			piece.set_meta("swing", swing)
 			piece.set_meta("swing_at", now + contact)
@@ -20898,7 +20928,7 @@ func _step_hunter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: 
 					and not bool(power_scripts.call("is_walk", power)):
 				run = power_scripts.call("cast_by", power, piece, walker, walker.position)
 			piece.set_meta("swing_run", run)
-			get_tree().create_timer(contact).timeout.connect(_swing_contact.bind(piece, swing, power, reach, shot))
+			get_tree().create_timer(contact).timeout.connect(_swing_contact.bind(piece, swing, power, reach, shot, run))
 		_cast_done(w, piece)
 		return
 	if w.get("closing_due", false):
@@ -21019,14 +21049,15 @@ func _power_effect(file: String, at: Vector3, yaw := 0.0, linger := 2.0) -> void
 ## starts again from now. ---
 
 ## A swing's contact: lands or shoots when it is still the monster's current swing.
-func _swing_contact(target: Variant, swing: int, power: String, reach: float, shot: bool) -> void:
+func _swing_contact(target: Variant, swing: int, power: String, reach: float, shot: bool, run: Dictionary) -> void:
 	if not is_instance_valid(target):
+		if not run.is_empty() and power_scripts != null:
+			power_scripts.call("interrupt", run)  # its owner gone before the contact
 		return
 	var piece: Node3D = target
 	if int(piece.get_meta("swing", 0)) != swing:
-		return  # interrupted
+		return  # interrupted (its run interrupted then)
 	piece.remove_meta("swing_at")
-	var run: Dictionary = piece.get_meta("swing_run", {})
 	piece.remove_meta("swing_run")
 	if not run.is_empty():  # its script's contact and end (braki2 245)
 		if not piece.get_meta("dead", false) and bool(power_scripts.call("contact_enabled", power, 0)):
@@ -21062,29 +21093,29 @@ func _interrupt_swing(piece: Node3D) -> void:
 ## stands at the shot (no homing), flying MISSILE_RANGE game units at the monster's projectile speed
 ## (_monster_projectile_speed), or lobbed on an arc to that spot when its power Is Lobbed. On its way it
 ## strikes the hero only when it touches it (MISSILE_RADIUS plus the hero's size; a lobbed one only
-## where it comes down); a wall ends it. A hero who stepped aside is missed. `reach` is kept for the
-## callers (the shot's reach to aim within is the brain's).
-func _monster_shot(piece: Node3D, power: String, _reach := RANGED_REACH) -> void:
+## where it comes down); a wall ends it. A hero who stepped aside is missed. A power with no
+## projectile actor (a spell cast straight on the hero) lands at once within `reach`, as a blow.
+func _monster_shot(piece: Node3D, power: String, reach := RANGED_REACH) -> void:
 	if hero_dead or not is_instance_valid(piece) or piece.get_meta("dead", false) or walker == null:
 		return
 	var g := _native_game()
 	var looks := _power_looks(power)
+	if not looks.has("projectile"):
+		_monster_lands(piece, reach, power)
+		return
 	var start := Vector3(piece.position.x, piece.position.y, piece.position.z)
 	var aim := Vector2(walker.position.x - start.x, walker.position.y - start.y)
 	if aim.length() < 0.01:
 		aim = Vector2(piece.basis.x.x, piece.basis.x.y)
 	var lobbed := g != null and not power.is_empty() and SkillsLib.value_or(g, power, TAG_IS_LOBBED, 0.0) > 0.0
-	var reach: float = minf(aim.length(), MISSILE_RANGE) if lobbed else MISSILE_RANGE
+	var flight: float = minf(aim.length(), MISSILE_RANGE) if lobbed else MISSILE_RANGE
 	var way := Vector3(aim.normalized().x, aim.normalized().y, 0.0)
-	var far := reach
-	var walled := false
+	var far := flight
 	if walk_map != null:
-		far = walk_map.missile_reach(start + Vector3(0, 0, PROJECTILE_HEIGHT), start + Vector3(0, 0, PROJECTILE_HEIGHT) + way * reach)
-		walled = far < reach - 0.01
+		far = walk_map.missile_reach(start + Vector3(0, 0, PROJECTILE_HEIGHT), start + Vector3(0, 0, PROJECTILE_HEIGHT) + way * flight)
 	var speed := _monster_projectile_speed(piece)
 	var lift := Vector3(0, 0, PROJECTILE_HEIGHT)
-	var node: Node3D = effect_at(String(looks["projectile"]), start + lift, atan2(way.y, way.x)) \
-			if looks.has("projectile") else null
+	var node: Node3D = effect_at(String(looks["projectile"]), start + lift, atan2(way.y, way.x))
 	var m := {"at": 0.0, "done": false, "tween": null}
 	var finish := func(spot: Vector3, struck: bool) -> void:
 		m["done"] = true

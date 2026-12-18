@@ -69,6 +69,8 @@ static func stat_name(attr: Dictionary) -> String:
 	if int(attr["attribute"]) == DAMAGE_DEALT_BONUS:
 		var p := int(attr.get("param", -1))
 		return "damage_dealt_" + LootLib.RESIST_KINDS[p] if p >= 0 and p < LootLib.RESIST_KINDS.size() else ""
+	if int(attr["attribute"]) in LootLib.POWER_PARAM_STATS:
+		return ""  # one power's bonus: the script buffs' are read as script attributes (_script_attr), not here
 	var name := LootLib.stat_name(attr)
 	return name if not name.is_empty() else String(STATS.get(int(attr["attribute"]), ""))
 

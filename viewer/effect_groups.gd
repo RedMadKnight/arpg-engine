@@ -67,6 +67,8 @@ func play(name: String, piece: Node3D, at: Vector3, other: Node3D = null, ends :
 	var handle := _next
 	_next += 1
 	playing[handle] = []
+	born[handle] = Time.get_ticks_msec()
+	_prune()
 	var app := ""
 	if piece != null:
 		app = String((g.call("actor_info", String(piece.get_meta("actor", ""))) as Dictionary).get("appearance", ""))
@@ -96,6 +98,48 @@ func play_rope(file: String, from: Variant, from_height: float, to: Variant, to_
 
 
 var buff_ends := {}  # a channelled power's buff handle -> how long after its removal it ends
+var born := {}       # handle -> when it was played (msec): the ones whose nodes all went are let go
+var pruned_at := 0
+const PRUNE_EVERY := 2000   # msec between the looks
+const PRUNE_AFTER := 15000  # msec a group is kept at least (its delayed items still to come)
+
+
+## The handles whose nodes are all gone (a hit's, a death's: played and never removed) are let go, so
+## the lists do not grow with every blow (braki2 318). A buff's or a nested one's waits for remove().
+func _prune() -> void:
+	var now := Time.get_ticks_msec()
+	if now - pruned_at < PRUNE_EVERY:
+		return
+	pruned_at = now
+	var held := {}
+	for h: Variant in buff_on.values():
+		held[h] = true
+	for h: Variant in nested.keys():
+		for sub: Variant in nested[h]:
+			held[sub] = true
+	for h: Variant in born.keys():
+		if now - int(born[h]) < PRUNE_AFTER or held.has(h) or buff_ends.has(h):
+			continue
+		var alive := false
+		for node: Variant in playing.get(h, []):
+			if is_instance_valid(node):
+				alive = true
+				break
+		if not alive:
+			born.erase(h)
+			playing.erase(h)
+			nested.erase(h)
+
+
+## The buff looks on `piece` end (its death: the game's buff visuals go with the buff attributes).
+func end_buffs_on(piece: Node3D) -> void:
+	var prefix := "%d|" % piece.get_instance_id()
+	for key: String in buff_on.keys():
+		if key.begins_with(prefix):
+			var h: int = buff_on[key]
+			buff_on.erase(key)
+			buff_until.erase(key)
+			remove(h)
 
 
 func remove(handle: int) -> void:
@@ -114,6 +158,7 @@ func remove(handle: int) -> void:
 			else:
 				(node as Node).queue_free()
 	playing.erase(handle)
+	born.erase(handle)
 
 
 ## The items played: by topology (nEffectWeightMethod 12, EFFECT_WEIGHT_BY_TOPOLOGY: the item at the

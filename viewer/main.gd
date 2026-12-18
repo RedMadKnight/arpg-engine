@@ -123,6 +123,9 @@ const TAG_TOWN_WALK := 0x11080
 const TAG_RUN := 0x11060
 const TAG_ATTACK := 0x11090  # Normal Attack 1 (TAG_ACTOR_ANIMATION_NORMAL_ATTACK_01)
 const TAG_GET_HIT := 0x11020  # Get Hit (TAG_ACTOR_ANIMATION_GETHIT)
+const TAG_GET_HIT_CRIT := 0x11025  # Get Hit - Critical Hit
+const TAG_KNOCK_BACK := 0x11600    # Knock Back: the pose in the flight
+const TAG_KNOCK_BACK_LAND := 0x11608
 const TAG_DEATH := 0x11010    # Death 1
 const TAG_DEAD := 0x11050     # Dead 1: the pose lying on the ground after Death 1
 ## A death in the game data is often one frame (the pose on the ground: the game lets physics drop
@@ -578,6 +581,7 @@ func _process(_delta: float) -> void:
 	_fill_far_step()
 	_update_world_players(_delta)
 	_step_wanderers(_delta)
+	_step_scenes(_delta)
 	_step_hero_pets(_delta)
 	_step_guards(_delta)
 	_prepare_fights()
@@ -753,6 +757,7 @@ func _clear_model() -> void:
 	wanderers.clear()
 	world_actors.clear()
 	corpses = []
+	kept_corpses = []
 	marked = []
 	by_actor_of = null
 	actor_cells_of = null
@@ -4840,6 +4845,16 @@ func _walk_phase_play(g: Object, power: String, run: Dictionary, key: StringName
 			_walk_stopped(run))
 
 
+## A stopped special walk's loop gives way to the idle (or, stunned, the Stunned idle), unless another
+## action plays already.
+func _walk_anim_ends(run: Dictionary) -> void:
+	var loop: StringName = run.get("walk_anim", &"")
+	if walker_player == null or hero_dead or loop == &"" or walker_player.current_animation != loop:
+		return
+	hero_walking = true  # (as a walk's end)
+	_hero_stops_walking()
+
+
 ## Whether a special walk still goes on: not stopped, the hero alive and in the world it began in.
 func _walk_live(run: Dictionary, world: String) -> bool:
 	return not bool(run.get("interrupted", false)) and not hero_dead and walker != null and is_instance_valid(walker) \
@@ -4850,6 +4865,7 @@ func _walk_live(run: Dictionary, world: String) -> bool:
 func _walk_stopped(run: Dictionary) -> void:
 	if is_same(walk_run, run):
 		walk_run = {}
+	_walk_anim_ends(run)
 	if power_scripts != null:
 		power_scripts.call("interrupt", run)
 
@@ -4935,10 +4951,17 @@ func _special_walk(g: Object, power: String, run: Dictionary, to: Vector3) -> vo
 
 
 func _walk_move(g: Object, power: String, run: Dictionary, from: Vector3, to: Vector3, height: float, seconds: float) -> void:
+	var loop: StringName = walker_player.current_animation if walker_player != null else &""
+	run["walk_anim"] = loop
 	var move := create_tween()
 	move.tween_method(func(f: float) -> void:
 		if walker == null or not is_instance_valid(walker) or bool(run.get("interrupted", false)):
 			return
+		# its animation lasts the whole move (the game loops the walk's animation): played again when it
+		# ran out before the move did, not the idle while the hero still slides (braki2 321)
+		if loop != &"" and walker_player.current_animation != loop and f < 1.0 \
+				and (walker_player.current_animation == &"idle" or walker_player.current_animation == &""):
+			walker_player.play(loop)
 		# a new order, a stun or death stops it where it is: OnInterrupt (E25.8)
 		if hero_dead or _now() < hero_stunned_until or not walk_path.is_empty():
 			power_scripts.call("interrupt", run)
@@ -4952,6 +4975,7 @@ func _walk_move(g: Object, power: String, run: Dictionary, from: Vector3, to: Ve
 		if bool(run.get("interrupted", false)):
 			if is_same(walk_run, run):
 				walk_run = {}
+			_walk_anim_ends(run)
 			return  # stopped on the way: it stays where it was
 		if hero_dead or walker == null or not is_instance_valid(walker):
 			_walk_stopped(run)
@@ -5606,6 +5630,8 @@ func control_foe(piece: Node3D, kind: String, seconds: float, amount := 0.0) -> 
 	match kind:
 		"stun", "freeze", "blind", "charm":
 			piece.set_meta("stunned_until", maxf(until, float(piece.get_meta("stunned_until", -INF))))
+			if kind == "freeze":  # its animation stops where it is (braki2 316)
+				piece.set_meta("frozen_until", maxf(until, float(piece.get_meta("frozen_until", -INF))))
 		"immobilize":
 			piece.set_meta("rooted_until", maxf(until, float(piece.get_meta("rooted_until", -INF))))
 		"fear":
@@ -5728,9 +5754,17 @@ func knock_back(piece: Node3D, magnitude: float, height := KNOCKBACK_HEIGHT, gra
 		seconds = 2.0 * sqrt(2.0 * top / -gravity) / 60.0
 	_cc_knockback_lands(state, seconds if gravity < 0.0 and top > 0.0 else CC_KNOCKBACK_FLAT_END)
 	piece.set_meta("knocked_until", _now() + seconds)  # power_scripts PowerActorIsBeingKnockedBack
-	create_tween().tween_method(func(t: float) -> void:
+	var g := _native_game()
+	var flies := g != null and _act_once(g, piece, TAG_KNOCK_BACK, true, 0.05, false) >= 0.0  # its Knock Back pose
+	var fly := create_tween()
+	fly.tween_method(func(t: float) -> void:
 		if is_instance_valid(piece):
 			piece.position = from.lerp(to, t) + Vector3(0, 0, 4.0 * top * t * (1.0 - t)), 0.0, 1.0, seconds)
+	if flies:
+		fly.finished.connect(func() -> void:  # landed: Knock Back Land, else back to its idle
+			if is_instance_valid(piece) and not piece.get_meta("dead", false) \
+					and _act_once(g, piece, TAG_KNOCK_BACK_LAND, false, 0.05, false) < 0.0:
+				_rest(piece))
 
 
 ## --- A skill's own buff on the hero (SkillsLib.generic_buff, stack_buff): a power that sets Generic
@@ -6515,8 +6549,12 @@ func _end_channel() -> void:
 	channel = {}
 	if not run.is_empty() and power_scripts != null:
 		power_scripts.call("end_channel", run)  # its OnEnd, then OnInterrupt (braki2 190)
-	if walker_player != null and String(walker_player.current_animation).begins_with("hero/loop_"):
-		walker_player.play(&"idle", ACT_BLEND)
+	# its loop ends with it (braki2 321): any looping animation still shown that is not the walk or idle
+	if walker_player != null and walker_player.current_animation != &"" and walker_player.current_animation != &"walk" \
+			and walker_player.current_animation != &"idle":
+		var anim := walker_player.get_animation(walker_player.current_animation)
+		if String(walker_player.current_animation).begins_with("hero/loop_") or (anim != null and anim.loop_mode != Animation.LOOP_NONE):
+			walker_player.play(&"idle", ACT_BLEND)
 
 
 ## A skill's own missile: its Projectile Actor tag (0x40100, any of its maps), else the actor named
@@ -8601,7 +8639,7 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 		var always := bool(payload_flags.get("always_get_hit", false)) and not no_recoil and dealt > 0.0 \
 				and not _gethit_immune(piece) and float(piece.get_meta("stunned_until", -INF)) <= _now()
 		if always or _gets_hit(piece, dealt, no_recoil):
-			_flinch(g, piece)
+			_flinch(g, piece, crit)
 		_spill_gold(g, piece)
 		for w: Dictionary in wanderers:
 			if w["piece"] == piece:
@@ -9660,6 +9698,11 @@ func _crawler_out(target: Variant) -> void:
 
 func _die(g: Object, piece: Node3D) -> void:
 	piece.set_meta("dead", true)
+	var glow := piece.get_node_or_null(^"EliteGlow")
+	if glow != null:
+		glow.queue_free()  # no light stays on a body (braki2 318)
+	if effect_groups != null:
+		effect_groups.call("end_buffs_on", piece)  # its buff looks end with its life
 	_boss_died(piece)
 	if physics.gave_way_under(piece.position):  # the ground under it gave way (Cain's skeletons on the bridge)
 		_body_falls(piece)
@@ -10009,8 +10052,8 @@ func _settle_dead(piece: Node3D) -> void:
 ## with a time until fade and Respects Monster Corpse Limit (0x14022) goes on the corpse list and stays
 ## (the game's "life before fading" is -1, never) until more than CORPSE_LIMIT lie on the list: the
 ## oldest then starts fading at once. Else one with Removes Corpse On Dead (0x100B0) fades after its
-## time until fade; any other stays as long as the game's server keeps a dead actor, CORPSE_KEPT
-## (18000 ticks), and is then removed. A fade takes the model's alpha from 1 to 0 linearly; a fade
+## time until fade; any other stays while its place is among the hero's active scenes (kept_corpses,
+## _step_scenes: gone once far). A fade takes the model's alpha from 1 to 0 linearly; a fade
 ## time of 0 removes it at once. Sinking is not part of an ordinary death.
 const TAG_FADE_CORPSE := 0x14021
 const TAG_CORPSE_LIMITED := 0x14022
@@ -10018,8 +10061,8 @@ const TAG_REMOVES_CORPSE := 0x100B0
 const TAG_UNTIL_FADE := 0x14100
 const TAG_CORPSE_FADE_TIME := 0x14180
 const CORPSE_LIMIT := 10
-const CORPSE_KEPT := 300.0
 var corpses: Array = []  # the corpse list, oldest first
+var kept_corpses: Array = []  # the bodies off that list: removed once far from the hero (_step_scenes)
 
 
 func _corpse_life(piece: Node3D) -> void:
@@ -10039,8 +10082,9 @@ func _corpse_life(piece: Node3D) -> void:
 			_fade_corpse(oldest, float(oldest.get_meta("corpse_fade", 0.0)) if oldest.has_meta("corpse_fade") else 0.0)
 	elif int(tags.get(TAG_REMOVES_CORPSE, 0)) != 0:
 		get_tree().create_timer(until).timeout.connect(_fade_corpse.bind(piece, fade))
-	else:
-		get_tree().create_timer(CORPSE_KEPT).timeout.connect(_fade_corpse.bind(piece, 0.0))
+	else:  # kept while its place is near the hero (the game's active scenes), gone once it is not (317)
+		kept_corpses.append(piece)
+	piece.set_meta("corpse_still", true)  # its death played: a held pose, its player stopped (318)
 
 
 ## A corpse fades away over `seconds` (its alpha 1 to 0), then is gone (at once with 0).
@@ -10239,7 +10283,9 @@ func _flash_material() -> ShaderMaterial:
 
 
 ## Plays a creature's Get Hit once (it stops walking and turns to the hero). False when it has none.
-func _flinch(g: Object, piece: Node3D) -> bool:
+func _flinch(g: Object, piece: Node3D, crit := false) -> bool:
+	if crit and _act_once(g, piece, TAG_GET_HIT_CRIT, false) >= 0.0:
+		return true  # Get Hit - Critical Hit when its set has it (braki2 316)
 	return _act_once(g, piece, TAG_GET_HIT, false) >= 0.0
 
 
@@ -10545,17 +10591,45 @@ const OPENING_LINE := "Conversation\\Player_EnteredGame_Float.cnv"
 var opening_due := false
 
 
+## The hero's walk as a state (the game's animation reason "walking", braki2 321): when it ends for any
+## reason the hero goes to his idle, whatever the walk's animation was named, unless an action took over.
+var hero_walking := false
+var hero_dazed: StringName = &""  # the Stunned idle shown, played over with the idle when the stun ends
+const TAG_STUNNED := 0x11030      # anim tag Stunned
+
+
+func _hero_stops_walking() -> void:
+	if walker_player == null:
+		hero_walking = false
+		return
+	var stunned := _hero_stunned() and not _rolling()
+	if not hero_walking and not (stunned and walker_player.current_animation == &"walk"):
+		return
+	hero_walking = false
+	if _hero_busy() and walker_player.current_animation != &"walk":
+		return  # an action plays: its own end brings the idle
+	var g := _native_game()
+	var dazed := _hero_tagged(g, [TAG_STUNNED]) if stunned and g != null else &""
+	walker_player.play(_hero_variant(dazed) if dazed != &"" else &"idle", BLEND_TIME)
+	hero_dazed = walker_player.current_animation if dazed != &"" else &""
+
+
 func _step_walker(delta: float) -> void:
 	if _rolling():
+		hero_walking = false  # the roll plays its own; its end goes to the idle
 		return  # the evade roll carries the hero (_evade)
 	if _hero_stunned():  # stunned, frozen, blinded (control_hero): it does nothing
+		_hero_stops_walking()  # its walk ends: the idle (the Stunned one when it has it, braki2 321)
 		return
+	if hero_dazed != &"":  # the stun ended: its dazed idle gives way to the idle (braki2 321.4)
+		if walker_player != null and walker_player.current_animation == hero_dazed:
+			walker_player.play(&"idle", BLEND_TIME)
+		hero_dazed = &""
 	_face_pointer(delta)
 	if attack_target != null:
 		_step_attack()
 	if walker == null or walk_path.is_empty():
-		if walker != null and walker_player != null and walker_player.current_animation == &"walk":
-			walker_player.play(&"idle", BLEND_TIME)  # no way left (the stick let go, an order dropped): he stands
+		_hero_stops_walking()  # no way left (the stick let go, an order dropped): he stands
 		return
 	if opening_due and talk != null and String(talk.get("current")).is_empty():
 		opening_due = false
@@ -10563,11 +10637,11 @@ func _step_walker(delta: float) -> void:
 		if g != null and g.call("has", OPENING_LINE) and not _read_lore(OPENING_LINE):
 			talk.call("say", OPENING_LINE, walker, player_choice, world_actors)
 	if hero_rooted_until > _now() or (affix_powers != null and affix_powers.call("holds_hero")):  # rooted: it stands
-		if walker_player != null and walker_player.current_animation == &"walk":
-			walker_player.play(&"idle", BLEND_TIME)
+		_hero_stops_walking()
 		return
 	if walker_player != null and walker_player.current_animation != &"walk":
 		walker_player.play(&"walk", BLEND_TIME)
+	hero_walking = true
 	var left := _move_speed(walker_player, WALK_SPEED) * delta * movement_scalar()
 	if pad_steering and pad_used:
 		left *= pad_speed  # the stick's share of the speed (braki2 196)
@@ -10600,6 +10674,7 @@ func _step_walker(delta: float) -> void:
 		_squish_under_hero()
 	if walk_path.is_empty() and walker_player != null:
 		walker_player.play(&"idle", BLEND_TIME)
+		hero_walking = false
 	if walk_path.is_empty() and use_target != null:
 		_arrive_to_use()
 	if walk_path.is_empty() and attack_target != null:
@@ -13643,6 +13718,7 @@ func _make_elite(piece: Node3D, rank: String, rolled: Array, name := "") -> void
 		affix_powers.call("register", piece)
 	if rank != ElitesLib.MINION:
 		var glow := OmniLight3D.new()
+		glow.name = "EliteGlow"  # (ours) put out at its death (_die)
 		glow.light_color = ElitesLib.COLOURS[rank]
 		glow.light_energy = 2.0
 		glow.omni_range = 7.0
@@ -18586,14 +18662,33 @@ func _twins(piece: Node3D) -> Array[Node3D]:
 
 ## The animation an actor's anim set gives the first of `tags` it has (default map; the set's own
 ## entries before its parents', as actor_info lists them), or "".
-## The first of `tags` the actor has an animation for: in its default tag map, else (unless
-## `default_only`) in any other (the walks of New Tristram's zombies are only in another map).
+## The first of `tags` the actor has an animation for, as the game looks it up (braki2 315): set by set
+## (its own, then its parents'), the weapon map of the actor's Anim Weapon Class (actor tag 0x10082,
+## -1 none) before the default map. Ours, unless `default_only`: an actor without a class (an NPC whose
+## class the game takes from the items in its hands, which we do not hold) that has the tag only in
+## weapon maps takes the first of those (the walks of New Tristram's zombies are only in another map).
+const TAG_ANIM_WEAPON_CLASS := 0x10082
 static func _tagged_animation(info: Dictionary, tags: Array, default_only := false) -> String:
-	for any_map in ([false] if default_only else [false, true]):
-		for tag: int in tags:
-			for a: Dictionary in info.get("animations", []):
-				if int(a["tag"]) == tag and (any_map or a["map"] == "default") and not String(a["name"]).is_empty():
-					return a["name"]
+	var cls := int((info.get("tags", {}) as Dictionary).get(TAG_ANIM_WEAPON_CLASS, -1))
+	var own_map := "weapon%d" % cls if cls >= 0 else ""
+	var sets: Array = []  # the anim sets in their order (own first)
+	for a: Dictionary in info.get("animations", []):
+		var s := String(a.get("anim_set", ""))
+		if not sets.has(s):
+			sets.append(s)
+	for tag: int in tags:
+		for s: String in sets:
+			for wanted: String in ([own_map, "default"] if not own_map.is_empty() else ["default"]):
+				for a: Dictionary in info.get("animations", []):
+					if int(a["tag"]) == tag and a["map"] == wanted and String(a.get("anim_set", "")) == s \
+							and not String(a["name"]).is_empty():
+						return a["name"]
+	if default_only or cls >= 0:
+		return ""
+	for tag: int in tags:
+		for a: Dictionary in info.get("animations", []):
+			if int(a["tag"]) == tag and not String(a["name"]).is_empty():
+				return a["name"]
 	return ""
 
 
@@ -18901,6 +18996,26 @@ func _off_ground_waits(w: Dictionary, piece: Node3D) -> bool:
 ## wander tags), playing their walk animation and turned along the way (the model's +x forward).
 const SLEEP_FAR := 130.0  # game units from the hero beyond which a wanderer sleeps (ours)
 const WAKE_NEAR := 110.0  # and within which it wakes again
+const SCENE_FAR := 160.0  # ours: beyond it a place is out of the hero's active scenes (the game: twice the
+                          # camera's view, plus 50; 317), its hunters forget, its bodies go
+const SCENE_CHECK := 2.0  # seconds between the looks (the game's 120 ticks)
+var scene_checked := 0.0
+
+
+## Every SCENE_CHECK seconds the bodies left far from the hero are removed (317: the game deletes a
+## corpse with Corpse Deletes Instead Of Inactive 0x100B8, else it goes with its inactive scene).
+func _step_scenes(delta: float) -> void:
+	scene_checked += delta
+	if scene_checked < SCENE_CHECK or walker == null or not is_instance_valid(walker):
+		return
+	scene_checked = 0.0
+	var at := walker.position
+	for c: Variant in kept_corpses.duplicate():
+		if not is_instance_valid(c) or (c as Node3D).get_meta("fading", false) or (c as Node3D).get_meta("sunk", false):
+			kept_corpses.erase(c)
+		elif _flat_distance((c as Node3D).position, at) > SCENE_FAR:
+			kept_corpses.erase(c)
+			_fade_corpse(c, 0.0)
 func _step_wanderers(delta: float) -> void:
 	var now := _now()
 	var hero_at := walker.position if walker != null and is_instance_valid(walker) else Vector3.INF
@@ -18918,6 +19033,8 @@ func _step_wanderers(delta: float) -> void:
 	for w: Dictionary in awake_wanderers.duplicate():  # (a step may add or take wanderers)
 		var player: AnimationPlayer = w["player"]
 		var piece: Node3D = w["piece"]
+		if _cc_look(w, piece, player, now):
+			continue  # frozen or stunned: it holds (its animation paused, or its Stunned idle)
 		if not player.active or piece.get_meta("acting", false):
 			continue
 		if not piece.is_visible_in_tree():
@@ -18969,6 +19086,34 @@ func _step_wanderers(delta: float) -> void:
 		_wander(w, piece, player, delta)
 
 
+## How a controlled monster looks (braki2 316): frozen, its animation pauses where it is until the freeze
+## ends; stunned (and, ours, blinded or charmed), its current action ends and it plays its Stunned idle
+## (0x11030; else its idle) until the stun ends, then its idle again. True while it is held so.
+func _cc_look(w: Dictionary, piece: Node3D, player: AnimationPlayer, now: float) -> bool:
+	if not is_instance_valid(piece) or piece.get_meta("dead", false):
+		return false
+	if float(piece.get_meta("frozen_until", -INF)) > now:
+		if not piece.has_meta("frozen_speed"):
+			piece.set_meta("frozen_speed", player.speed_scale)
+			player.speed_scale = 0.0
+		return true
+	if piece.has_meta("frozen_speed"):
+		player.speed_scale = float(piece.get_meta("frozen_speed"))
+		piece.remove_meta("frozen_speed")
+	if float(piece.get_meta("stunned_until", -INF)) > now:
+		if not piece.get_meta("dazed", false):
+			piece.set_meta("dazed", true)
+			w["path"] = PackedVector3Array()
+			var g := _native_game()
+			if g == null or _act_once(g, piece, TAG_STUNNED, true, 0.15, false) < 0.0:
+				_rest(piece)  # no Stunned idle: it stands in its idle (the walk or swing ends)
+		return true
+	if piece.get_meta("dazed", false):
+		piece.remove_meta("dazed")
+		_rest(piece)  # the stun ended: its idle again
+	return false
+
+
 ## A wanderer far from the hero (SLEEP_FAR) sleeps: its animation player stops processing and it
 ## neither thinks nor walks, as nothing there is seen; it wakes within WAKE_NEAR. Never one that
 ## follows the hero, goes somewhere for a script, fights for it, or hunts. Ours: the cost of hundreds
@@ -19000,6 +19145,18 @@ func _sync_awake() -> void:
 func _sleep_or_wake(w: Dictionary, piece: Node3D, player: AnimationPlayer, hero_at: Vector3) -> void:
 	var reach := WAKE_NEAR if w.get("asleep", false) else SLEEP_FAR
 	var far := hero_at != Vector3.INF and _flat_distance(piece.position, hero_at) > reach
+	if hero_at != Vector3.INF and _flat_distance(piece.position, hero_at) > SCENE_FAR \
+			and (bool(w.get("hunting", false)) or w.has("warn_due")) and not (piece.get_meta("follow", false) \
+			or piece.has_meta("go_to") or piece.has_meta("hero_pet") or piece.get_meta("fights", false)):
+		# its place left the hero's active scenes: the game makes it an inactive marker again (317), so it
+		# forgets the hero and stops where it is (ours: kept, not re-made)
+		w["hunting"] = false
+		for k: String in ["forced", "warn_due", "aware_seen", "hunt_since"]:
+			w.erase(k)
+		w["path"] = PackedVector3Array()
+		w["wander_at"] = piece.position
+		if not piece.get_meta("acting", false) and player.has_animation(&"idle"):
+			player.play(&"idle", BLEND_TIME)
 	var sleep: bool = far and not (piece.get_meta("follow", false) or piece.has_meta("go_to") or piece.has_meta("hero_pet") \
 			or piece.get_meta("fights", false) or bool(w.get("hunting", false)) or w.has("warn_due") \
 			or piece.get_meta("acting", false))
@@ -24548,6 +24705,8 @@ func _update_world_players(delta: float) -> void:
 		var on := live and piece.global_position.distance_squared_to(at) < reach2
 		if not on:
 			on = piece.get_meta("acting", false)
+		if piece.get_meta("corpse_still", false) and piece.get_meta("dead", false) and not piece.get_meta("fading", false):
+			on = false  # a body lying still keeps its last pose, nothing plays on it (braki2 318)
 		if p.active != on:
 			p.active = on
 

@@ -120,6 +120,8 @@ func _prune() -> void:
 	for h: Variant in born.keys():
 		if now - int(born[h]) < PRUNE_AFTER or held.has(h) or buff_ends.has(h):
 			continue
+		if (nested.get(h, []) as Array).any(func(sub: Variant) -> bool: return playing.has(sub)):
+			continue  # its nested groups still play: a holder of this handle ends them by it
 		var alive := false
 		for node: Variant in playing.get(h, []):
 			if is_instance_valid(node):

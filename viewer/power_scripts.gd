@@ -110,7 +110,7 @@ const BUFF_EVENTS := ["PeriodicEffect", "OnDoDamageEffect", "OnHitEffect", "OnFi
 ## keeps the older path).
 const SENT_EVENTS := ["PeriodicEffect", "OnDoDamageEffect", "OnHitEffect", "OnGetHitEffect", "OnAttackEffect",
 		"OnCostEffect", "OnKillEffect", "OnExpirationEffect", "OnRemovalEffect", "OnDeathEffect", "OnMessageEffect",
-		"OnPetAddEffect"]  # OnPetAddEffect: the engine's hero has no pets, so it never comes
+		"OnPetAddEffect", "OnEquipmentChangeEffect", "OnSkillChangeEffect"]  # (the last two enabled, not sent yet: ours)
 ## PlayerGetClass's answers (the strings the scripts compare it with) and PlayerGetClassEnum's
 ## (PLAYER_CLASS_*), by the hero's class (skills.gd RESOURCES keys); the class's primary resource
 ## (RESOURCE_TYPE_*) for OnCostEffect.
@@ -1998,6 +1998,51 @@ func _hydra_actors() -> void:
 						BUFF_EFFECT_TAG + (n / 10) * 0x10 + n % 10 + BUFF_HARMFUL_OFFSET, 0) == 1:
 					_remove_record(r, 0, true)
 		return [])
+	# simple actor questions and changes, read from their names (ours: not in the clean-room description)
+	_h("ActorHeal", func(a: Array) -> Array:  # (actor, amount)
+		var p := _piece(_arg(a, 0))
+		if p == main.walker:
+			main.call("heal_hero", _num(a, 1))
+		elif p != null and not p.get_meta("dead", false):
+			var top := float(main.call("_life_top", p))
+			p.set_meta("life", minf(float(p.get_meta("life", top)) + _num(a, 1), top))
+		return [])
+	_h("ActorIsHidden", func(a: Array) -> Array:
+		var p := _piece(_arg(a, 0))
+		return [p != null and not p.visible])
+	_h("ActorIsStunned", func(a: Array) -> Array:
+		var p := _piece(_arg(a, 0))
+		if p == main.walker:
+			return [float(main.hero_stunned_until) > _now()]
+		return [p != null and float(p.get_meta("stunned_until", -INF)) > _now()])
+	_h("ActorGetSNO", func(a: Array) -> Array:  # (actor): its actor SNO handle (-1 none)
+		var p := _piece(_arg(a, 0))
+		var g := _g()
+		if p == null or g == null or not p.has_meta("actor"):
+			return [-1.0]
+		var group := int(g.call("sno_group", "Actor\\*.acr"))
+		return [float(int(g.call("sno_handle", group, String(p.get_meta("actor")).get_file().get_basename())))])
+	_h("ActorGetNameFromSNO", func(a: Array) -> Array:  # (actor SNO handle): its name
+		var g := _g()
+		var group := int(g.call("sno_group", "Actor\\*.acr")) if g != null else -1
+		return [String(g.call("sno_name", group, int(_num(a, 0, -1.0)))) if group >= 0 else ""])
+	_h("PowerRemoveCCBuffs", func(a: Array) -> Array:  # (actor): free of its controls (ours: as the negative buffs' controls)
+		var p := _piece(_arg(a, 0))
+		if p == main.walker:
+			main.hero_stunned_until = 0.0
+			main.hero_rooted_until = 0.0
+			main.hero_chill_until = 0.0
+		elif p != null:
+			for m: String in ["stunned_until", "rooted_until", "feared_until", "chill_until"]:
+				if p.has_meta(m):
+					p.set_meta(m, -INF)
+		return [])
+	_h("PowerGetProcScalarFromID", func(_a: Array) -> Array: return [1.0])  # the engine has no proc coefficients
+	# accepted, nothing changes here (ours): pets' proc scalars and dismissal, a special death, AI states,
+	# a forced target
+	for flag: String in ["PowerPlayerSetPetProcScalar", "PowerPlayerSetPetCanBeDismissed", "ActorSpecialDeathEnable",
+			"PowerBuffAddAIStateMerge", "PowerBuffAddForcedTarget"]:
+		_h(flag, func(_a: Array) -> Array: return [])
 	_h("ActorRemoveStaggeredDamage", func(_a: Array) -> Array: return [])  # the engine staggers no damage
 	_h("PowerActorGetCritChance", func(a: Array) -> Array:  # (actor): 0..1
 		if _num(a, 0, NO_ACTOR) != HERO:
@@ -2168,6 +2213,15 @@ func _hydra_cursors() -> void:
 			c["at"] = from + Vector3(cos(f), sin(f), 0.0) * _num(a, 1)
 		return [])
 	_h("PowerCursorOffsetVertically", func(_a: Array) -> Array: return [])
+	_h("PowerCursorOffsetLaterally", func(a: Array) -> Array:  # (cursor, distance): to its left (ours: + left)
+		var c := _cursor(_arg(a, 0))
+		if not c.is_empty():
+			var f := float(c["facing"]) + PI / 2.0
+			c["at"] = (c["at"] as Vector3) + Vector3(cos(f), sin(f), 0.0) * _num(a, 1)
+		return [])
+	_h("PowerCursorGetYaw", func(a: Array) -> Array:  # (cursor): its facing in degrees
+		var c := _cursor(_arg(a, 0))
+		return [rad_to_deg(float(c["facing"])) if not c.is_empty() else 0.0])
 	_h("PowerCursorSnapToGround", func(_a: Array) -> Array: return [])
 	_h("PowerCursorIsOnNavMesh", func(_a: Array) -> Array: return [true])
 	_h("PowerCursorRotate", func(a: Array) -> Array:

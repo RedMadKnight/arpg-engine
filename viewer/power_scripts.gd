@@ -140,7 +140,8 @@ var next_actor := 1000000.0
 var shield_hit: Array = []  # the 7 kinds' amounts of the blow the damage shields work on (empty outside)
 var callback_rec: Dictionary = {}
 var projectiles := {}
-var leaving: Dictionary = {}  # the buff whose OnRemovalEffect runs (gone from live)    # actor number -> a script projectile (_launch)  # the buff whose event handler runs (PowerBuffCallbackGetStoredData)
+var leaving: Dictionary = {}
+var summons := {}        # a monster's timed summon (piece) -> when it goes (Summon_Expiration_Tick)  # the buff whose OnRemovalEffect runs (gone from live)    # actor number -> a script projectile (_launch)  # the buff whose event handler runs (PowerBuffCallbackGetStoredData)
 var applied: Dictionary = {}  # the blow a damage event is about: {"amount", "factor", "target", "kind", ...}
 var passives := {}       # power path -> its running passive instance
 var passive_key := ""
@@ -359,8 +360,12 @@ func cast_by(power: String, owner: Node3D, target: Node3D, point: Vector3) -> Di
 
 
 ## Whether an instance is the hero's (its owner the hero): else a monster's.
-static func _hero_side(inst: Dictionary) -> bool:
-	return float(inst.get("owner", HERO)) == HERO
+func _hero_side(inst: Dictionary) -> bool:
+	var owner := float(inst.get("owner", HERO))
+	if owner == HERO:
+		return true
+	var p := _piece(owner)  # a hero's pet or summon: the hero's side
+	return p != null and p.has_meta("hero_pet")
 
 
 ## Whether the instance's owner is not the hero (a monster, a trapped chest): its enemy the hero.
@@ -472,6 +477,12 @@ func _process(_delta: float) -> void:
 			_tick_buff(rec, now)
 	_keep_hero_looks()
 	_fly(now, _delta)
+	for p: Variant in summons.keys():
+		if not is_instance_valid(p):
+			summons.erase(p)
+		elif now >= float(summons[p]):
+			summons.erase(p)
+			main.call("_take_out_piece", p)  # its time up: gone, no loot (ours: no death fall)
 	for id: float in proxies.keys():
 		if float(proxies[id]["until"]) < now:
 			proxies.erase(id)
@@ -972,6 +983,7 @@ func hero_died() -> void:
 
 ## A new world: every foe and proxy of the old one is gone (their buffs and numbers with them).
 func world_changed() -> void:
+	summons.clear()  # the old world's summons went with it
 	for id: float in projectiles.keys():
 		_drop(id)  # what flew in the world left
 	for key: String in live.keys():
@@ -1596,6 +1608,141 @@ func _hydra_projectiles() -> void:
 		return [])
 
 
+## The hero's pet entry of `piece` (main.gd hero_pets; {} for none).
+func _pet_entry(piece: Node3D) -> Dictionary:
+	for e: Dictionary in main.hero_pets:
+		if e["piece"] == piece:
+			return e
+	return {}
+
+
+const SUMMON_KIND := -1  # a script's summon before PowerPlayerAddPet makes it a pet of some type (ours)
+
+
+## Summons, pets, powers started by a script (the clean-room description of the missing Hydra functions, D).
+func _hydra_summons() -> void:
+	# (actor, cursor, seconds, exact[, animation, level, copy, update, never sleep, -, by the player on failure, -, owner])
+	_h("PowerSummonActorOnCursor", func(a: Array) -> Array:
+		var c := _cursor(_arg(a, 1))
+		var file := _actor_file(_arg(a, 0))
+		if current.is_empty() or c.is_empty() or file.is_empty() or main.walk_map == null or main.walk_map.is_empty():
+			return [NO_ACTOR]
+		var owner_id := _num(a, 12, NO_ACTOR)
+		if not _valid(owner_id):
+			owner_id = float(current.get("owner", HERO))
+		var owner := _piece(owner_id)
+		var at: Vector3 = c["at"]
+		if not _truth(a, 3):  # a free spot nearby
+			at = main.walk_map.centre_of(main.walk_map.nearest_walkable(at, 20))
+		var piece: Node3D = null
+		if owner == main.walker:
+			piece = main.call("spawn_hero_pet", owner, file, String(current["power"]), SUMMON_KIND, -1, _num(a, 2))
+		elif owner != null:
+			piece = main.call("spawn_monster", file, at)
+			if piece != null:
+				piece.set_meta("summoner", owner)
+				if _num(a, 2) > 0.0:
+					summons[piece] = _now() + _num(a, 2)
+		if piece == null:
+			return [NO_ACTOR]
+		piece.position = at
+		piece.rotation.z = float(c["facing"])
+		return [_id(piece)])
+	_h("PowerPlayerAddPet", func(a: Array) -> Array:  # (pet, pet type, most of it, player[, ignore fading, kept into rifts])
+		var e := _pet_entry(_piece(_arg(a, 0)))
+		if e.is_empty():
+			return []
+		var kind := int(_num(a, 1, 10.0))
+		var most := int(_num(a, 2))
+		e["kind"] = kind
+		e["max"] = most
+		e["rift_kept"] = _truth(a, 5)
+		(e["piece"] as Node3D).set_meta("hero_pet", kind)
+		if most > 0:  # the type full: its oldest living one goes
+			var same: Array = (main.hero_pets as Array).filter(func(o: Dictionary) -> bool:
+				return int(o["kind"]) == kind and o != e)
+			same.sort_custom(func(x: Dictionary, y: Dictionary) -> bool: return float(x["born"]) < float(y["born"]))
+			while same.size() >= most:
+				main.call("_dismiss_hero_pet", same.pop_front(), true)
+		for r: Dictionary in _listening(HERO, "OnPetAddEffect"):
+			_buff_event(r, "OnPetAddEffect", [HERO, _arg(a, 0)])
+		return [])
+	_h("PowerStartPower", func(a: Array) -> Array:  # (owner, target, power, ...): its new instance started
+		return [_start_power(_num(a, 0, NO_ACTOR), _piece(_arg(a, 1)), Vector3(NAN, 0, 0), _power_ref(_arg(a, 2)))])
+	_h("PowerStartPowerOnCursor", func(a: Array) -> Array:  # (owner, cursor, power, ...)
+		var c := _cursor(_arg(a, 1))
+		return [_start_power(_num(a, 0, NO_ACTOR), null, c["at"] if not c.is_empty() else Vector3(NAN, 0, 0),
+				_power_ref(_arg(a, 2)))])
+	_h("PowerCursorSetToOpenLocationNearActor", func(a: Array) -> Array:  # (cursor, actor[, spacing])
+		var c := _cursor(_arg(a, 0))
+		var at := _pos(_arg(a, 1))
+		if c.is_empty() or is_nan(at.x) or main.walk_map == null or main.walk_map.is_empty():
+			return [false]
+		var step := clampf(_num(a, 2), 0.0, 20.0)
+		var turn := randf() * TAU
+		c["at"] = main.walk_map.centre_of(main.walk_map.nearest_walkable(at + Vector3(cos(turn), sin(turn), 0.0) * step, 20))
+		return [true])
+	_h("ActorEnableAI", func(a: Array) -> Array:  # (actor, on): ours, a held actor stands as the stunned
+		var p := _piece(_arg(a, 0))
+		if p != null and p != main.walker:
+			p.set_meta("stunned_until", -INF if _truth(a, 1) else INF)
+		return [])
+	_h("ActorFadeAndDelete", func(a: Array) -> Array:  # (actor, seconds): out of the game at once
+		var id := _num(a, 0, NO_ACTOR)
+		var p := _piece(id)
+		if p != null and p != main.walker:
+			var e := _pet_entry(p)
+			if not e.is_empty():
+				main.call("_dismiss_hero_pet", e, false)
+			else:
+				main.call("_take_out_piece", p)
+		if projectiles.has(id):
+			_drop(id)
+		proxies.erase(id)
+		return [])
+	_h("PowerActorSetHitPointsMax", func(a: Array) -> Array:  # (actor, most): its base, no healing
+		var p := _piece(_arg(a, 0))
+		if p != null and p != main.walker and _num(a, 1) > 0.0:
+			var top := float(main.call("_life_top", p))
+			var scale := float(p.get_meta("life_scale", 1.0))
+			if top > 0.0:
+				p.set_meta("life_scale", scale * _num(a, 1) / top)
+				p.set_meta("life", minf(float(p.get_meta("life", top)), _num(a, 1)))
+		return [])
+	_h("PowerActorSetHitPoints", func(a: Array) -> Array:  # (actor, life) held at its most
+		var p := _piece(_arg(a, 0))
+		if p == main.walker:
+			main.life = clampf(_num(a, 1), 0.0, float(main.life_max))
+		elif p != null:
+			p.set_meta("life", clampf(_num(a, 1), 0.0, float(main.call("_life_top", p))))
+		return [])
+	_h("PowerActorSetDamageAttributes", func(a: Array) -> Array:  # (actor, damage type, min, delta)
+		# ours: a pet's blow is the hero's weapon times its scalar (main.gd _step_hero_pets): the scalar
+		# set so its blow is the middle of min..min+delta, of that kind
+		var e := _pet_entry(_piece(_arg(a, 0)))
+		if not e.is_empty():
+			var weapon := maxf(float(main.call("_weapon_hit")), 1.0)
+			e["scalar"] = (_num(a, 2) + _num(a, 3) / 2.0) / weapon
+			e["damage"] = _kind(_arg(a, 1))
+		return [])
+
+
+## A power started by a script for `owner` (PowerStartPower): its script run at once (no animation, no
+## cost: ours, as the game's free cast); false when it does not run here.
+func _start_power(owner: float, target: Node3D, point: Vector3, power: String) -> bool:
+	var who := _piece(owner)
+	if power.is_empty() or who == null or not runs(power):
+		return false
+	var run: Dictionary = cast(power, target, point) if who == main.walker else cast_by(power, who, target, point)
+	if run.is_empty():
+		return false
+	for n in 4:
+		if contact_enabled(power, n):
+			contact(run, n)
+	finish(run)
+	return true
+
+
 func _build_hydra() -> void:
 	for k: String in CONSTANTS:
 		hydra.set_value(k, float(CONSTANTS[k]))
@@ -1611,6 +1758,7 @@ func _build_hydra() -> void:
 	_hydra_areas()
 	_hydra_payloads()
 	_hydra_projectiles()
+	_hydra_summons()
 	_hydra_buffs()
 	_hydra_buff_events()
 	_hydra_looks()

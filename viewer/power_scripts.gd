@@ -60,6 +60,7 @@ const TEMPLATE_DEFAULT := 6
 const ANIMATION_TEMPLATES := [3, 6]
 const NON_ANIMATION_TEMPLATES := [7, 8, 9, 11, 24, 25, 35]
 const PDM_THORNS := 5.0
+const RopesLib := preload("res://viewer/ropes.gd")
 const ROPE_HEIGHT := 4.0               # ours: a rope from the actor's chest
 const IN_COMBAT_SECONDS := 5.0         # ours: in combat this long after a blow
 const ITEM_LEVEL_DEFAULT := 70         # ours: the item a passive comes from, when its level is not read
@@ -1428,12 +1429,30 @@ func _deliver_to_hero(p: Dictionary) -> void:
 			base += float(blow[k])
 	if base <= 0.0:
 		base = float(main.call("monster_hit", true))
+	for d: Array in p.get("periodic", []):  # its whole evenly over its seconds (part 3, 3.4)
+		_hero_dot(String(d[0]) if not String(d[0]).is_empty() else "physical", float(d[1]), float(d[2]))
 	if float(p["scalar"]) > 0.0:
 		main.call("hurt_hero", base * float(p["scalar"]), String(p["kind"]) if not String(p["kind"]).is_empty() else "physical")
 	for e: Array in p["extra"]:
 		if float(e[1]) > 0.0:
 			main.call("hurt_hero", base * float(e[1]), String(e[0]) if not String(e[0]).is_empty() else "physical")
 	current["hits"] = int(current["hits"]) + 1
+
+
+## `total` damage of `kind` dealt to the hero evenly over `seconds`, in DOT_TICK steps.
+const DOT_TICK := 0.25
+func _hero_dot(kind: String, seconds: float, total: float) -> void:
+	var steps := maxi(roundi(seconds / DOT_TICK), 1)
+	for i in steps:
+		main.get_tree().create_timer(DOT_TICK * float(i + 1)).timeout.connect(func() -> void:
+			if not bool(main.hero_dead):
+				main.call("hurt_hero", total / float(steps), kind))
+
+
+## A 0/1 flag argument: a number is true when not 0 (a Lua 0 is otherwise truthy).
+static func _flag(a: Array, i: int) -> bool:
+	var v: Variant = _arg(a, i)
+	return float(v) != 0.0 if (v is float or v is int) else Lua.truthy(v)
 
 
 func _kind(type: Variant) -> String:
@@ -1473,11 +1492,13 @@ func _launch(a_from: Variant, a_to: Variant, actor: Variant, how: Dictionary) ->
 		return NO_ACTOR
 	var start: Vector3 = c["at"]
 	var aim: Vector3 = o["at"]
-	if is_nan(start.x) or is_nan(aim.x) or _flat(start, aim) < 0.0001 and not how.has("gravity"):
+	if is_nan(start.x) or is_nan(aim.x) or _flat(start, aim) < 0.0001 and not how.has("gravity") and not how.has("spiral"):
 		return NO_ACTOR
 	var id := next_actor
 	next_actor += 1.0
 	var way := Vector3(aim.x - start.x, aim.y - start.y, 0.0).normalized()
+	if way.length() < 0.5:
+		way = Vector3(cos(float(c["facing"])), sin(float(c["facing"])), 0.0)  # a spiral from its centre
 	var vel := Vector3.ZERO
 	var life := 0.0
 	if how.has("gravity"):  # a lob: lands at the target point (A5)
@@ -1970,7 +1991,7 @@ func _hydra_last() -> void:
 			var n := String(k.get_meta("source_actor", ""))
 			if n.is_empty():
 				continue
-			var life := float(main.call("monster_life_of", n)) if main.has_method("monster_life_of") else 1.0
+			var life := float(main.call("_life_top_of_actor", n)) if main.has_method("_life_top_of_actor") else 0.0
 			if life > top:
 				top = life
 				best = n.get_file().get_basename()
@@ -1982,7 +2003,7 @@ func _hydra_last() -> void:
 		if c.is_empty() or file.is_empty() or current.is_empty() or _piece(current.get("owner", NO_ACTOR)) != main.walker:
 			return [NO_ACTOR]
 		var at: Vector3 = c["at"]
-		if not _truth(a, 3) and main.walk_map != null and not main.walk_map.is_empty():
+		if not _flag(a, 3) and main.walk_map != null and not main.walk_map.is_empty():
 			at = main.walk_map.centre_of(main.walk_map.nearest_walkable(at, 10))
 		var piece: Node3D = main.call("spawn_hero_pet", main.walker, file, String(current["power"]),
 				int(_num(a, 4, float(SUMMON_KIND))), int(_num(a, 5, -1.0)), _num(a, 2))
@@ -2001,7 +2022,9 @@ func _hydra_last() -> void:
 			for key: String in live:
 				for r: Dictionary in live[key]:
 					var power := String(r["inst"]["power"])
-					if float(r["holder"]) != HERO and power.contains("Curse") and (word.is_empty() or power.contains(word)):
+					var held := _piece(r["holder"])
+					if held != null and _is_foe(held) and (power.contains("Curse") or power.contains("Decrepify")
+							or power.contains("Leech") or power.contains("Frailty")) and (word.is_empty() or power.contains(word)):
 						seen[float(r["holder"])] = true
 			return [float(seen.size())])
 	# --- payloads ---
@@ -2039,7 +2062,7 @@ func _hydra_last() -> void:
 		var grow := absf(_num(a, 7)) * (1.0 if r0 < _num(a, 6) else -1.0)
 		var dz := 0.0
 		var id := _launch(_arg(a, 0), _arg(a, 1), _arg(a, 2), {"speed": 1.0, "life": _num(a, 5), "keep": true,
-				"spiral": [_num(a, 3) * TAU / TICKS, _num(a, 4) * TAU / TICKS, _num(a, 6), r0, grow, _truth(a, 10), dz, o["at"]],
+				"spiral": [_num(a, 3) * TAU / TICKS, _num(a, 4) * TAU / TICKS, _num(a, 6), r0, grow, _flag(a, 10), dz, o["at"]],
 				"orbit_only": true})
 		return [id])
 	_h("PowerProjectileActorIsOnHitList", func(a: Array) -> Array:
@@ -2049,7 +2072,8 @@ func _hydra_last() -> void:
 	_h("PowerProjectileKill", func(a: Array) -> Array:  # an impact with no target, as on a wall
 		var id := _num(a, 0, NO_ACTOR)
 		if projectiles.has(id) and not bool(projectiles[id]["gone"]):
-			_impact(id, NO_ACTOR)
+			if _impact(id, NO_ACTOR) and projectiles.has(id):
+				_drop(id)  # a kept one goes too
 		return [])
 	_h("PowerProjectileSeekCursor", func(a: Array) -> Array:  # (projectile, cursor[, most degrees, yaw only])
 		var id := _num(a, 0, NO_ACTOR)
@@ -2064,7 +2088,11 @@ func _hydra_last() -> void:
 		var flat := Vector2(v.x, v.y)
 		var turn := clampf(flat.angle_to(to), -deg_to_rad(_num(a, 2, 360.0)), deg_to_rad(_num(a, 2, 360.0)))
 		flat = flat.rotated(turn)
-		pr["vel"] = Vector3(flat.x, flat.y, v.z)
+		var vz := v.z
+		if (_arg(a, 3) != null and not _flag(a, 3)) and not (pr["how"] as Dictionary).has("gravity"):
+			var dz := (c["at"] as Vector3).z - (pr["at"] as Vector3).z  # 3D: its rise toward the point too
+			vz = clampf(dz / maxf(to.length(), 0.01), -1.0, 1.0) * flat.length()
+		pr["vel"] = Vector3(flat.x, flat.y, vz)
 		if pr.has("way"):
 			pr["way"] = Vector3(flat.normalized().x, flat.normalized().y, 0.0)
 		return [])
@@ -2149,7 +2177,9 @@ func _hydra_last() -> void:
 		var fx: Node = main.get("effect_groups")
 		if p == null or c.is_empty() or fx == null:
 			return []
-		var h := int(fx.call("play_rope", _actor_file(_arg(a, 3)), p, ROPE_HEIGHT, c["at"], 0.0))
+		var name := Lua.to_text(_arg(a, 3))
+		var file := name if name.ends_with(".rop") else "Rope\\" + name + ".rop"
+		var h := int(fx.call("play_rope", file, p, RopesLib.height_of(_arg(a, 1)), c["at"], 0.0))
 		if h != 0:
 			main.get_tree().create_timer(1.0).timeout.connect(func() -> void: fx.call("remove", h))
 		return [])
@@ -2183,7 +2213,11 @@ func _hydra_last() -> void:
 				best = float(t)
 		return [best])
 	_h("PowerBuffIsOnActorByBuffData", func(a: Array) -> Array:  # (n, data, actor[, removed too])
-		for r: Dictionary in _records(String(current.get("power", "")), _index(_arg(a, 0)), _num(a, 2, NO_ACTOR)):
+		var list := _records(String(current.get("power", "")), _index(_arg(a, 0)), _num(a, 2, NO_ACTOR))
+		if _flag(a, 3) and not leaving.is_empty() and float(leaving["holder"]) == _num(a, 2, NO_ACTOR) \
+				and String(leaving["inst"]["power"]) == String(current.get("power", "")):
+			list.append(leaving)
+		for r: Dictionary in list:
 			if float(r.get("data", 0.0)) == _num(a, 1):
 				return [true]
 		return [false])
@@ -2194,7 +2228,7 @@ func _hydra_last() -> void:
 			return []
 		var secs := _num(a, 2)
 		if secs <= 0.000001:
-			secs = float(main.skill_cooldown.get(power, 0.0))
+			secs = float(main.call("_skill_cooldown_time", _g(), power, main.call("power_totals"), []))
 		if secs > 0.0:
 			main.skill_cooldown[power] = secs
 			main.skill_ready[power] = maxf(float(main.skill_ready.get(power, 0.0)), _now() + secs)
@@ -2218,8 +2252,13 @@ func _hydra_last() -> void:
 	# --- actors and AI ---
 	_h("ActorSetAIState", func(a: Array) -> Array:
 		var p := _piece(_arg(a, 0))
-		if p != null and p != main.walker:
-			p.set_meta("ai_off", int(_num(a, 1)) == int(AISTATE_IDLE))
+		if p != null and p != main.walker:  # ours: idle stands still; another state lets a script-stilled foe go
+			if int(_num(a, 1)) == int(AISTATE_IDLE):
+				p.set_meta("ai_off", true)
+				p.set_meta("ai_off_script", true)
+			elif p.get_meta("ai_off_script", false):
+				p.remove_meta("ai_off")
+				p.remove_meta("ai_off_script")
 		return [])
 	_h("ActorMergeAIState", func(_a: Array) -> Array: return [])  # ours: no AI state tables
 	_h("ActorInterruptPrimaryPower", func(a: Array) -> Array:
@@ -2246,7 +2285,7 @@ func _hydra_last() -> void:
 		return [p != null and (p == main.walker or p.has_meta("hero_pet"))])
 	_h("ActorDropsNothing", func(a: Array) -> Array:
 		var p := _piece(_arg(a, 0))
-		return [p == null or p.has_meta("hero_pet") or not _is_foe(p)])
+		return [p == null or p.has_meta("hero_pet") or p == main.walker])
 	_h("ActorIDFromName", func(_a: Array) -> Array: return [NO_ACTOR])  # ours: markers keep no names here
 	_h("ActorPlaySound", func(_a: Array) -> Array: return [])
 	_h("PowerActorSetLookSwitch", func(_a: Array) -> Array: return [])
@@ -2332,7 +2371,7 @@ func _hydra_rest() -> void:
 		var o := _cursor(_arg(a, 1))
 		if _num(a, 3) == 0.0 or o.is_empty() or _cursor(_arg(a, 0)).is_empty():
 			return [NO_ACTOR]
-		var around := _truth(a, 11)
+		var around := _flag(a, 11)
 		var dz := (o["at"] as Vector3).z - _owner_pos().z if not is_nan(_owner_pos().x) else 0.0
 		var aim: Vector3 = o["at"]
 		var id := _launch(_arg(a, 0), _arg(a, 1), _arg(a, 2), {"speed": 1.0, "life": _num(a, 5), "keep": true,

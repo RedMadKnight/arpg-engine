@@ -5454,6 +5454,9 @@ func control_hero(kind: String, seconds: float, amount := 0.0, from := Vector3(N
 		var pushed := _knock_rolled(row, amount if amount > 0.0 else KNOCKBACK)
 		if pushed > 0.0:
 			_cc_knockback_lands(hero_cc_state, CC_KNOCKBACK_FLAT_END)  # (ours: the push's flight not timed)
+			walker.set_meta("knocked_until", _now() + CC_KNOCKBACK_FLAT_END)
+			if power_scripts != null:
+				power_scripts.call("hero_controlled", kind, 0.0, null)
 		return pushed
 	var gear := gear_stats()
 	seconds = maxf(seconds * (1.0 - clampf(float(gear.get("debuff_reduction", 0.0)), 0.0, 1.0)), CC_TICK)

@@ -141,7 +141,9 @@ var shield_hit: Array = []  # the 7 kinds' amounts of the blow the damage shield
 var callback_rec: Dictionary = {}
 var projectiles := {}
 var leaving: Dictionary = {}
-var summons := {}        # a monster's timed summon (piece) -> when it goes (Summon_Expiration_Tick)  # the buff whose OnRemovalEffect runs (gone from live)    # actor number -> a script projectile (_launch)  # the buff whose event handler runs (PowerBuffCallbackGetStoredData)
+var summons := {}
+var items := {}          # an item's actor number (a worn weapon: PowerGetMainHandWeapon) -> its row
+var beams := {}          # a beam's tip (actor number) -> {"inst", "node", "look"}        # a monster's timed summon (piece) -> when it goes (Summon_Expiration_Tick)  # the buff whose OnRemovalEffect runs (gone from live)    # actor number -> a script projectile (_launch)  # the buff whose event handler runs (PowerBuffCallbackGetStoredData)
 var applied: Dictionary = {}  # the blow a damage event is about: {"amount", "factor", "target", "kind", ...}
 var passives := {}       # power path -> its running passive instance
 var passive_key := ""
@@ -447,6 +449,14 @@ func interrupt(inst: Dictionary) -> void:
 	inst["ended"] = true
 	_call(inst, "OnInterrupt", [])
 	threads = threads.filter(func(t: Dictionary) -> bool: return not is_same(t["inst"], inst))
+	_end_beams_of(inst)
+
+
+## The beams an instance left when it is over (its tips: the game's die with the power).
+func _end_beams_of(inst: Dictionary) -> void:
+	for id: float in beams.keys():
+		if is_same(beams[id]["inst"], inst):
+			_end_beam(id)
 
 
 ## Runs handler `name` of the instance as a coroutine (a missing one is skipped).
@@ -1004,6 +1014,8 @@ func hero_died() -> void:
 ## A new world: every foe and proxy of the old one is gone (their buffs and numbers with them).
 func world_changed() -> void:
 	summons.clear()  # the old world's summons went with it
+	for id: float in beams.keys():
+		_end_beam(id)
 	for id: float in projectiles.keys():
 		_drop(id)  # what flew in the world left
 	for key: String in live.keys():
@@ -1628,6 +1640,100 @@ func _hydra_projectiles() -> void:
 		return [])
 
 
+## The worn weapon in body slot `slot` (main.gd equipped: 3 the main hand, 4 the off hand) as an actor
+## number, -1 when none.
+func _worn(player: float, slot: int) -> float:
+	if player != HERO and player != NO_ACTOR:
+		return NO_ACTOR
+	var row: Variant = main.equipped.get(slot)
+	if row == null:
+		return NO_ACTOR
+	for id: float in items:
+		if is_same(items[id], row):
+			return id
+	var id := next_actor
+	next_actor += 1.0
+	items[id] = row
+	return id
+
+
+## Whether an item row carries item type label `label` (ITL_*: a bit of its type's labels or its
+## types' above it, loot.gd type_masks, or its own).
+func _item_label(row: Dictionary, label: int) -> bool:
+	var loot: Node = main.get("loot")
+	if loot == null or label < 0 or label >= 160:
+		return false
+	var word := label / 32
+	var mask: Variant = (loot.get("type_masks") as Dictionary).get(int(row.get("type", -1)))
+	var own := int(row["labels"][word]) & 0xFFFFFFFF if row.has("labels") else 0
+	var types := int((mask as PackedInt64Array)[word]) if mask != null else 0
+	return (types | own) & (1 << (label % 32)) != 0
+
+
+## Where a beam's tip goes: the cast's target point, at most `most` from the owner (E14).
+func _beam_point(most: float) -> Vector3:
+	var from := _owner_pos()
+	var to := _cast_point()
+	if is_nan(from.x) or is_nan(to.x):
+		return Vector3(NAN, 0, 0)
+	var d := Vector2(to.x - from.x, to.y - from.y)
+	if most > 0.0 and d.length() > most:
+		d = d.normalized() * most
+	return Vector3(from.x + d.x, from.y + d.y, to.z)
+
+
+func _end_beam(id: float) -> void:
+	var b: Dictionary = beams.get(id, {})
+	beams.erase(id)
+	proxies.erase(id)
+	if b.is_empty():
+		return
+	var fx: Node = main.get("effect_groups")
+	if fx != null and int(b["look"]) != 0:
+		fx.call("remove", int(b["look"]))
+	if is_instance_valid(b["node"]):
+		(b["node"] as Node).queue_free()
+
+
+func _hydra_items_beams() -> void:
+	_h("PowerGetMainHandWeapon", func(a: Array) -> Array: return [_worn(_num(a, 0, HERO), 3)])
+	_h("PowerGetOffHandWeapon", func(a: Array) -> Array: return [_worn(_num(a, 0, HERO), 4)])
+	_h("PowerItemHasLabel", func(a: Array) -> Array:  # (item, ITL label)
+		var row: Variant = items.get(_num(a, 0, NO_ACTOR))
+		return [row != null and _item_label(row, int(_num(a, 1, -1.0)))])
+	# (effect group, tip actor, most length[, roll to the click, passability]): its tip's actor number
+	_h("PowerCreateBeam", func(a: Array) -> Array:
+		var owner := _piece(current.get("owner", NO_ACTOR)) if not current.is_empty() else null
+		var at := _beam_point(_num(a, 2))
+		if owner == null or is_nan(at.x):
+			if not current.is_empty():
+				interrupt(current)
+			return [NO_ACTOR]
+		var id := next_actor
+		next_actor += 1.0
+		var tip := Node3D.new()
+		owner.get_parent().add_child(tip)
+		tip.position = at
+		proxies[id] = {"at": at, "facing": _facing(current["owner"]), "until": INF}
+		var fx: Node = main.get("effect_groups")
+		var look := int(fx.call("play", Lua.to_text(_arg(a, 0)), owner, owner.position, tip)) if fx != null else 0
+		beams[id] = {"inst": current, "node": tip, "look": look, "contact": _now()}
+		return [id])
+	_h("PowerBeamUpdate", func(a: Array) -> Array:  # (tip, most length, ...): the tip to the cast's target
+		var id := _num(a, 0, NO_ACTOR)
+		var b: Dictionary = beams.get(id, {})
+		var owner := _piece(current.get("owner", NO_ACTOR)) if not current.is_empty() else null
+		var at := _beam_point(_num(a, 1))
+		if b.is_empty() or owner == null or is_nan(at.x) or not is_instance_valid(b["node"]):
+			_end_beam(id)
+			if not current.is_empty():
+				interrupt(current)
+			return []
+		(b["node"] as Node3D).position = at
+		proxies[id]["at"] = at
+		return [])
+
+
 ## The hero's pet entry of `piece` (main.gd hero_pets; {} for none).
 func _pet_entry(piece: Node3D) -> Dictionary:
 	for e: Dictionary in main.hero_pets:
@@ -1794,6 +1900,7 @@ func _build_hydra() -> void:
 	_hydra_payloads()
 	_hydra_projectiles()
 	_hydra_summons()
+	_hydra_items_beams()
 	_hydra_buffs()
 	_hydra_buff_events()
 	_hydra_looks()
@@ -2122,6 +2229,8 @@ func _hydra_actors() -> void:
 			main.call("hurt_foe", p, _num(a, 1), true, "", true)
 		return [])
 	_h("ActorKill", func(a: Array) -> Array:
+		if beams.has(_num(a, 0, NO_ACTOR)):
+			_end_beam(_num(a, 0, NO_ACTOR))
 		var p := _piece(_arg(a, 0))
 		if _is_foe(p):
 			main.call("hurt_foe", p, float(p.get_meta("life", main.call("_life_top", p))) + 1.0, true, "", true)
@@ -2130,6 +2239,8 @@ func _hydra_actors() -> void:
 	_h("ActorDelete", func(a: Array) -> Array:
 		if projectiles.has(_num(a, 0, NO_ACTOR)):
 			_drop(_num(a, 0, NO_ACTOR))  # a projectile taken away: no impact (ours)
+		if beams.has(_num(a, 0, NO_ACTOR)):
+			_end_beam(_num(a, 0, NO_ACTOR))
 		proxies.erase(_num(a, 0, NO_ACTOR))
 		return [])
 	_h("PowerCreateProxyActorOnCursor", func(a: Array) -> Array:  # (actor name, cursor, seconds, flag)

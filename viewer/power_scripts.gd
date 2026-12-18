@@ -162,7 +162,8 @@ var leaving: Dictionary = {}
 var summons := {}
 var items := {}          # an item's actor number (a worn weapon: PowerGetMainHandWeapon) -> its row
 var beams := {}
-var necro_corpses: Array = []  # the hero's corpses (Node3D, meta necro_corpse), oldest first          # a beam's tip (actor number) -> {"inst", "node", "look"}        # a monster's timed summon (piece) -> when it goes (Summon_Expiration_Tick)  # the buff whose OnRemovalEffect runs (gone from live)    # actor number -> a script projectile (_launch)  # the buff whose event handler runs (PowerBuffCallbackGetStoredData)
+var necro_corpses: Array = []
+var delivering_mode := PDM_MELEE  # the delivery mechanism of the payload landing now (applied["mode"])  # the hero's corpses (Node3D, meta necro_corpse), oldest first          # a beam's tip (actor number) -> {"inst", "node", "look"}        # a monster's timed summon (piece) -> when it goes (Summon_Expiration_Tick)  # the buff whose OnRemovalEffect runs (gone from live)    # actor number -> a script projectile (_launch)  # the buff whose event handler runs (PowerBuffCallbackGetStoredData)
 var applied: Dictionary = {}  # the blow a damage event is about: {"amount", "factor", "target", "kind", ...}
 var passives := {}       # power path -> its running passive instance
 var passive_key := ""
@@ -462,6 +463,7 @@ func finish(inst: Dictionary) -> void:
 		return
 	inst["ended"] = true
 	_call(inst, "OnEnd", [])
+	_end_beams_of(inst)
 
 
 ## A channel of the hero's ended (main.gd _end_channel: released, out of resource, interrupted): its
@@ -637,7 +639,7 @@ static func _flat(a: Vector3, b: Vector3) -> float:
 func _gather(inst: Dictionary, inside: Callable) -> Array:
 	var out: Array = []
 	if bool(inst.get("corpses_only", false)):  # PowerSetTargetsNecroCorpses: only the hero's corpses
-		for c: Node3D in necro_corpses:
+		for c: Variant in necro_corpses:
 			if is_instance_valid(c) and inside.call(c, 1.0):
 				out.append(_id(c))
 		return out
@@ -924,7 +926,8 @@ func dealing(piece: Node3D, amount: float, kind: String, crit: bool, power: Stri
 	if list.is_empty() or not applied.is_empty():
 		return amount  # none, or a blow a buff event itself dealt (no chain of procs, ours)
 	var outer := applied
-	applied = {"amount": amount, "factor": 1.0, "target": _id(piece), "kind": kind, "crit": crit, "power": power}
+	applied = {"amount": amount, "factor": 1.0, "target": _id(piece), "kind": kind, "crit": crit, "power": power,
+			"mode": delivering_mode}
 	for r: Dictionary in list:
 		_buff_event(r, "OnDoDamageEffect", [HERO, _id(piece)])
 	var out := amount * float(applied["factor"])
@@ -939,7 +942,8 @@ func dealt(piece: Node3D, amount: float, kind: String, crit: bool, power: String
 		return  # a blow a buff event itself dealt (no chain of procs, ours)
 	var target := _id(piece)
 	var outer := applied
-	applied = {"amount": amount, "factor": 1.0, "target": target, "kind": kind, "crit": crit, "power": power}
+	applied = {"amount": amount, "factor": 1.0, "target": target, "kind": kind, "crit": crit, "power": power,
+			"mode": delivering_mode}
 	for r: Dictionary in _listening(HERO, "OnHitEffect"):
 		_buff_event(r, "OnHitEffect", [HERO, target, amount, PDM_MELEE, HERO])
 	for r: Dictionary in _listening(target, "OnGetHitEffect"):
@@ -1081,7 +1085,7 @@ func hero_died() -> void:
 ## A new world: every foe and proxy of the old one is gone (their buffs and numbers with them).
 func world_changed() -> void:
 	summons.clear()  # the old world's summons went with it
-	for c: Node3D in necro_corpses:
+	for c: Variant in necro_corpses:
 		if is_instance_valid(c):
 			c.queue_free()
 	necro_corpses.clear()
@@ -1330,6 +1334,12 @@ func _payload(x: Variant) -> Dictionary:
 ## the scalar (and each added damage), through main.gd hurt_hero (its controls not read: ours).
 func _deliver(p: Dictionary, id: Variant) -> void:
 	var piece := _piece(id)
+	if not p.is_empty() and _hero_side(current) and id != HERO and not bool(current.get("first_hit", false)) \
+			and _alive(current.get("owner", HERO)):  # OnFirstHitAttemptEffect: once an instance, a target gone too
+		current["first_hit"] = true
+		for r: Dictionary in _listening(float(current.get("owner", HERO)), "OnFirstHitAttemptEffect"):
+			_buff_event(r, "OnFirstHitAttemptEffect", [float(current.get("owner", HERO)), _num([id], 0, NO_ACTOR),
+					float(current["id"]), float(current["handle"])])
 	if p.is_empty() or piece == null:
 		return
 	if not _hero_side(current):
@@ -1338,11 +1348,6 @@ func _deliver(p: Dictionary, id: Variant) -> void:
 		return
 	if piece == main.walker:
 		return
-	if not bool(current.get("first_hit", false)):  # OnFirstHitAttemptEffect: once an instance, before any dodge
-		current["first_hit"] = true
-		for r: Dictionary in _listening(float(current.get("owner", HERO)), "OnFirstHitAttemptEffect"):
-			_buff_event(r, "OnFirstHitAttemptEffect", [float(current.get("owner", HERO)), _id(piece),
-					float(current["id"]), float(current["handle"])])
 	if not String(p.get("impact_fx", "")).is_empty():
 		_play_on(piece, String(p["impact_fx"]))
 	var g := _g()
@@ -1360,12 +1365,15 @@ func _deliver(p: Dictionary, id: Variant) -> void:
 	if float(p.get("dot_seconds", 0.0)) > 0.0:
 		main.dot_hit = {"seconds": float(p["dot_seconds"]), "power": String(current["power"]),
 				"rule": SkillsLib.BUFF_STACK_ALWAYS, "max": SkillsLib.DOT_MAX_STACK_DEFAULT}
+	var outer_mode := delivering_mode
+	delivering_mode = float(p.get("mode", PDM_MELEE)) if float(p.get("mode", 0.0)) > 0.0 else PDM_MELEE
 	if float(p["scalar"]) > 0.0:
 		main.call("_hit_foes", [piece], weapon * float(p["scalar"]), String(p["kind"]), String(current["power"]), struck)
 	main.dot_hit = outer_dot
 	for e: Array in p["extra"]:
 		if float(e[1]) > 0.0 and is_instance_valid(piece) and not piece.get_meta("dead", false):
 			main.call("_hit_foes", [piece], weapon * float(e[1]), String(e[0]), String(current["power"]), struck)
+	delivering_mode = outer_mode
 	current["hits"] = int(current["hits"]) + 1
 	if not is_instance_valid(piece) or piece.get_meta("dead", false):
 		return
@@ -1731,7 +1739,7 @@ func _hydra_projectiles() -> void:
 ## The worn weapon in body slot `slot` (main.gd equipped: 3 the main hand, 4 the off hand) as an actor
 ## number, -1 when none.
 func _worn(player: float, slot: int) -> float:
-	if player != HERO and player != NO_ACTOR:
+	if player != HERO:
 		return NO_ACTOR
 	var row: Variant = main.equipped.get(slot)
 	if row == null:
@@ -1748,7 +1756,7 @@ func _worn(player: float, slot: int) -> float:
 ## Whether an item row carries item type label `label` (ITL_*: a bit of its type's labels or its
 ## types' above it, loot.gd type_masks, or its own).
 func _item_label(row: Dictionary, label: int) -> bool:
-	var loot: Node = main.get("loot")
+	var loot: Variant = main.get("loot")
 	if loot == null or label < 0 or label >= 160:
 		return false
 	var word := label / 32
@@ -1758,8 +1766,14 @@ func _item_label(row: Dictionary, label: int) -> bool:
 	return (types | own) & (1 << (label % 32)) != 0
 
 
-## Where a beam's tip goes: the cast's target point, at most `most` from the owner (E14).
+## Where a beam's tip goes: the cast's target point (the hero's: the pointer now), at most `most` from
+## the owner (E14, E15).
 func _beam_point(most: float) -> Vector3:
+	if float(current.get("owner", NO_ACTOR)) == HERO:
+		var under: Vector3 = main.call("_ground_under", main.get_viewport().get_mouse_position())
+		if not is_nan(under.x):
+			current["point"] = under
+			current["target"] = NO_ACTOR
 	var from := _owner_pos()
 	var to := _cast_point()
 	if is_nan(from.x) or is_nan(to.x):
@@ -1848,7 +1862,7 @@ func _spawn_corpse(at: Vector3) -> float:
 	c.set_meta("charges", 1)
 	necro_corpses.append(c)
 	while necro_corpses.size() > NECRO_CORPSE_CAP:
-		var old: Node3D = necro_corpses.pop_front()
+		var old: Variant = necro_corpses.pop_front()
 		if is_instance_valid(old):
 			old.queue_free()
 	return _id(c)
@@ -1976,16 +1990,19 @@ func _hydra_rest() -> void:
 		if pr.is_empty() or bool(pr["gone"]) or _num(a, 3, 1.0) < 0.000001:
 			return []
 		pr["reflected"] = true
+		var lob := (pr["how"] as Dictionary).has("gravity")
+		var v: Vector3 = (pr["vel"] as Vector3) / float(pr.get("speed_times", 1.0))  # a slow ended (4.5)
+		pr["speed_times"] = 1.0
+		pr.erase("speed_back")
 		var turn := deg_to_rad(float(int(_num(a, 2))) + 180.0)
-		var v: Vector3 = pr["vel"]
-		var flat := Vector2(v.x, v.y).rotated(turn) * _num(a, 3, 1.0)
-		pr["vel"] = Vector3(flat.x, flat.y, v.z if _truth(a, 1) or (pr["how"] as Dictionary).has("gravity") else -v.z)
+		var flat := Vector2(v.x, v.y).rotated(turn) * (1.0 if lob else _num(a, 3, 1.0))
+		pr["vel"] = Vector3(flat.x, flat.y, v.z if _truth(a, 1) or lob else -v.z)
 		if pr.has("way"):
 			var w: Vector3 = pr["way"]
 			var fw := Vector2(w.x, w.y).rotated(turn)
 			pr["way"] = Vector3(fw.x, fw.y, 0.0)
 		pr["hit"] = []
-		pr["inst"] = current  # the reflector's now
+		pr["reflected_by"] = float(current.get("owner", HERO))  # ours: its script still answers its hits
 		return [])
 	_h("PowerProjectileIsReflected", func(a: Array) -> Array:
 		return [bool((projectiles.get(_num(a, 0, NO_ACTOR), {}) as Dictionary).get("reflected", false))])
@@ -1996,6 +2013,9 @@ func _hydra_rest() -> void:
 			return []
 		var was := float(pr.get("speed_times", 1.0))
 		pr["vel"] = (pr["vel"] as Vector3) * (m / was)
+		if _truth(a, 3) or a.size() < 4:  # its detonation moved with it (4.5)
+			var left := float(pr["until"]) - _now()
+			pr["until"] = _now() + left * (minf(10.0, was / m) if m < was else minf(1.0, was / m))
 		pr["speed_times"] = m
 		if _num(a, 2) > 0.0:
 			pr["speed_back"] = _now() + _num(a, 2)
@@ -2116,7 +2136,7 @@ func _hydra_rest() -> void:
 		var c := _cursor(_arg(a, 0))
 		var out: Array = []
 		var me := _pos(HERO)
-		for k: Node3D in necro_corpses:
+		for k: Variant in necro_corpses:
 			if not is_instance_valid(k):
 				continue
 			if not c.is_empty() and (k.position - (c["at"] as Vector3)).length() < CORPSE_SEARCH:
@@ -2174,6 +2194,8 @@ func _hydra_rest() -> void:
 			return [_list([])]
 		var names: Array = []
 		for i in range(2, 6):
+			if _arg(a, i) == null:
+				continue  # a name not given (nil): none
 			var n := Lua.to_text(_arg(a, i)).to_lower()
 			if not n.is_empty():
 				names.append(n)
@@ -2206,13 +2228,17 @@ func _hydra_rest() -> void:
 			main.attack_target = null
 		return [])
 	_h("ActorTriggerBrainStancePowerAtTarget", func(a: Array) -> Array:
+		if not (_arg(a, 2) is String or _arg(a, 2) is float):
+			return [false]
 		var t := _piece(_arg(a, 1))
 		return [_start_power(_num(a, 0, NO_ACTOR), t, _pos(_arg(a, 1)), _power_ref(_arg(a, 2)))])
 	_h("ActorTriggerBrainStancePowerAtTargetsFeet", func(a: Array) -> Array:
+		if not (_arg(a, 2) is String or _arg(a, 2) is float):
+			return [false]
 		return [_start_power(_num(a, 0, NO_ACTOR), null, _pos(_arg(a, 1)), _power_ref(_arg(a, 2)))])
 	_h("PowerBrainStanceStartPowerAtCursor", func(a: Array) -> Array:  # (actor, cursor, power): not the hero's
 		var c := _cursor(_arg(a, 1))
-		if _num(a, 0, NO_ACTOR) == HERO or c.is_empty():
+		if _num(a, 0, NO_ACTOR) == HERO or c.is_empty() or not (_arg(a, 2) is String or _arg(a, 2) is float):
 			return [false]
 		return [_start_power(_num(a, 0, NO_ACTOR), null, c["at"], _power_ref(_arg(a, 2)))])
 	_h("ActorComplexEffectIsValid", func(_a: Array) -> Array: return [false])
@@ -2296,7 +2322,10 @@ func _hydra_rest() -> void:
 				continue
 			var mover := piece
 			var move := main.create_tween()
-			move.tween_property(mover, "position", to, maxf(_flat(from, to) / TICKS, 0.05))  # 1 a tick
+			move.tween_method(func(q: Vector3) -> void:
+				if is_instance_valid(mover):
+					mover.position = q
+					main.call("_move_body", mover), from, to, maxf(_flat(from, to) / TICKS, 0.05))  # 1 a tick
 		return [_list(out)])
 	# by name (ours: no description read for these)
 	for flag: String in ["PowerBuffSetUndispellable", "PowerBuffSetKeepForProfileSnapshot", "PowerSetTriggerAnim",
@@ -2487,6 +2516,12 @@ func _start_power(owner: float, target: Node3D, point: Vector3, power: String) -
 	var run: Dictionary = cast(power, target, point) if who == main.walker else cast_by(power, who, target, point)
 	if run.is_empty():
 		return false
+	if is_walk(power):  # a charge or leap: the hero walks it; another goes nowhere (ours) and arrives
+		if who == main.walker:
+			main.call("_special_walk", _g(), power, run, point if not is_nan(point.x) else (target.position if target != null else point))
+		else:
+			main.get_tree().create_timer(START_END).timeout.connect(func() -> void: walk_arrived(run))
+		return true
 	if not _non_animation(power):
 		# ours: an animated power started by a script plays no animation here; its first enabled contact
 		# comes at START_CONTACT, its end at START_END (the game: the owner's main action, its keyframes)

@@ -4730,7 +4730,8 @@ const TAG_WALK_PERTURB := 0x51248      # Perturb Destination (332360)
 const TAG_TRAJECTORY_HEIGHT := 0x51220 # (332320)
 const TAG_TRAJECTORY_GRAVITY := 0x51230  # (332336)
 const TAG_WALK_DURATION_MIN := 0x50357 # Walking Duration Min (328535)
-const WALK_REACH_MOST := 60.0          # ours: a walk goes this far at most (the game's charge limit)
+const WALK_REACH_MOST := 60.0
+var walk_run := {}                     # the special walk going on (its power instance), {} for none          # ours: a walk goes this far at most (the game's charge limit)
 
 
 func _special_walk(g: Object, power: String, run: Dictionary, to: Vector3) -> void:
@@ -4741,7 +4742,8 @@ func _special_walk(g: Object, power: String, run: Dictionary, to: Vector3) -> vo
 	var least := SkillsLib.value(g, power, TAG_WALK_DISTANCE_MIN, 1, [])
 	if least > 0.0 and way.length() < least:
 		way = (way.normalized() if way.length() > 0.01 else Vector3(cos(walker.rotation.z), sin(walker.rotation.z), 0.0)) * least
-	if way.length() > WALK_REACH_MOST:
+	var height := SkillsLib.value(g, power, TAG_TRAJECTORY_HEIGHT, 1, [])
+	if height <= 0.0 and way.length() > WALK_REACH_MOST:  # a charge's limit (not a leap's)
 		way = way.normalized() * WALK_REACH_MOST
 	to = from + way
 	if walk_map != null and not walk_map.is_empty():
@@ -4749,15 +4751,22 @@ func _special_walk(g: Object, power: String, run: Dictionary, to: Vector3) -> vo
 		if far < way.length():
 			to = from + way.normalized() * maxf(far - 1.0, 0.0)
 		to = walk_map.centre_of(walk_map.nearest_walkable(to, 10))
-	var speed := WALK_SPEED * movement_scalar() * maxf(SkillsLib.value_or(g, power, TAG_WALK_SPEED, 1.0), 0.1)
+	var speed := maxf(WALK_SPEED * movement_scalar() * maxf(SkillsLib.value_or(g, power, TAG_WALK_SPEED, 1.0), 0.1), 1.0)
 	var seconds := maxf(Vector2(to.x - from.x, to.y - from.y).length() / speed,
 			SkillsLib.value(g, power, TAG_WALK_DURATION_MIN, 1, []))
 	seconds = maxf(seconds, 0.05)
-	var height := SkillsLib.value(g, power, TAG_TRAJECTORY_HEIGHT, 1, [])
+	if not walk_run.is_empty() and power_scripts != null:  # a walk still going: this one takes over
+		power_scripts.call("interrupt", walk_run)
+	walk_run = run
+	walk_path = PackedVector3Array()
 	_face_toward(to)
 	var move := create_tween()
 	move.tween_method(func(f: float) -> void:
 		if walker == null or not is_instance_valid(walker) or bool(run.get("interrupted", false)):
+			return
+		# a new order, a stun or death stops it where it is: OnInterrupt (E25.8)
+		if hero_dead or _now() < hero_stunned_until or not walk_path.is_empty():
+			power_scripts.call("interrupt", run)
 			return
 		var p := from.lerp(to, f)
 		if height > 0.0:
@@ -4765,6 +4774,10 @@ func _special_walk(g: Object, power: String, run: Dictionary, to: Vector3) -> vo
 		walker.position = p
 		_move_body(walker), 0.0, 1.0, seconds)
 	move.finished.connect(func() -> void:
+		if is_same(walk_run, run):
+			walk_run = {}
+		if bool(run.get("interrupted", false)):
+			return  # stopped on the way: it stays where it was
 		if walker != null and is_instance_valid(walker):
 			walker.position = to
 			_move_body(walker)

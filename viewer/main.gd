@@ -20598,9 +20598,9 @@ func _hero_loses(amount: float, kind: String, by: Variant, what := FLOAT_TAKEN) 
 	last_hurt = _now()
 	last_hurt_kind = kind
 	amount *= 1.0 - minf(float(power_totals().get("taken", 0.0)), 0.75)  # a power: all damage taken down
-	if power_scripts != null:  # the script buffs' damage shields first (any loss: a blow, a pool, a tick)
-		amount = float(power_scripts.call("shield", amount, kind, by))
 	var lost := float(_gem("incoming", [amount, kind, by], amount))
+	if power_scripts != null and lost > 0.0:  # the script buffs' damage shields, after a gem's dodge (any loss)
+		lost = float(power_scripts.call("shield", lost, kind, by))
 	drain_life(lost, what)  # (a DoT's tick: FLOAT_DOT_TAKEN, braki2 241)
 	_fury_hurt(lost)  # the Fury power: Fury from life lost (braki2 110)
 	if power_scripts != null:  # the script buffs' OnGetHitEffect

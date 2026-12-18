@@ -139,7 +139,8 @@ var proxies := {}        # actor number -> {"at", "facing", "until"}
 var next_actor := 1000000.0
 var shield_hit: Array = []  # the 7 kinds' amounts of the blow the damage shields work on (empty outside)
 var callback_rec: Dictionary = {}
-var projectiles := {}    # actor number -> a script projectile (_launch)  # the buff whose event handler runs (PowerBuffCallbackGetStoredData)
+var projectiles := {}
+var leaving: Dictionary = {}  # the buff whose OnRemovalEffect runs (gone from live)    # actor number -> a script projectile (_launch)  # the buff whose event handler runs (PowerBuffCallbackGetStoredData)
 var applied: Dictionary = {}  # the blow a damage event is about: {"amount", "factor", "target", "kind", ...}
 var passives := {}       # power path -> its running passive instance
 var passive_key := ""
@@ -740,14 +741,21 @@ func _remove_record(rec: Dictionary, reason: int, tell: bool) -> void:
 	if float(rec["holder"]) == HERO:
 		hero_changed = true
 	if tell:
+		var outer_leaving := leaving
+		leaving = rec  # still found by PowerBuffGetStoredData(..., removed too) in its handler
 		_buff_event(rec, "OnRemovalEffect", [float(rec["holder"]), float(reason)])
+		leaving = outer_leaving
 
 
 ## The live buff a PowerBuffGetStoredData call means: (actor, n[, from the owner only (1), removed too]) of
 ## the running power ({} for none).
 func _stored_rec(a: Array) -> Dictionary:
 	var owner_only := a.size() < 3 or _truth(a, 2)
-	for r: Dictionary in _records(String(current.get("power", "")), _index(_arg(a, 1)), _num(a, 0, NO_ACTOR)):
+	var list := _records(String(current.get("power", "")), _index(_arg(a, 1)), _num(a, 0, NO_ACTOR))
+	if a.size() > 3 and _truth(a, 3) and not leaving.is_empty() and int(leaving["n"]) == _index(_arg(a, 1)) \
+			and float(leaving["holder"]) == _num(a, 0, NO_ACTOR) and String(leaving["inst"]["power"]) == String(current.get("power", "")):
+		list.append(leaving)
+	for r: Dictionary in list:
 		if not owner_only or float(r["source"]) == float(current.get("owner", HERO)):
 			return r
 	return {}
@@ -964,6 +972,8 @@ func hero_died() -> void:
 
 ## A new world: every foe and proxy of the old one is gone (their buffs and numbers with them).
 func world_changed() -> void:
+	for id: float in projectiles.keys():
+		_drop(id)  # what flew in the world left
 	for key: String in live.keys():
 		for r: Dictionary in (live.get(key, []) as Array).duplicate():
 			if float(r["holder"]) != HERO:
@@ -1222,18 +1232,15 @@ func _deliver(p: Dictionary, id: Variant) -> void:
 		return
 	var struck: Array = []
 	var weapon := float(main.call("_weapon_hit"))
+	# a payload turned into damage over time (PowerPayloadConvertToDOTDamageType): the hit as any other
+	# (crit, bonuses, the scripts' dealing), then dealt evenly over the seconds (main.gd dot_hit)
+	var outer_dot: Dictionary = main.dot_hit
 	if float(p.get("dot_seconds", 0.0)) > 0.0:
-		# a payload turned into damage over time (PowerPayloadConvertToDOTDamageType): its whole blow
-		# dealt evenly over the seconds, by the payload's power (main.gd add_dot: one per power by its rules)
-		var total := float(p["scalar"])
-		for e: Array in p["extra"]:
-			total += float(e[1])
-		main.call("add_dot", piece, weapon * total * float(main.call("_damage_scale")), float(p["dot_seconds"]),
-				String(p["kind"]) if not String(p["kind"]).is_empty() else "physical", String(current["power"]))
-		current["hits"] = int(current["hits"]) + 1
-		return
+		main.dot_hit = {"seconds": float(p["dot_seconds"]), "power": String(current["power"]),
+				"rule": SkillsLib.BUFF_STACK_ALWAYS, "max": SkillsLib.DOT_MAX_STACK_DEFAULT}
 	if float(p["scalar"]) > 0.0:
 		main.call("_hit_foes", [piece], weapon * float(p["scalar"]), String(p["kind"]), String(current["power"]), struck)
+	main.dot_hit = outer_dot
 	for e: Array in p["extra"]:
 		if float(e[1]) > 0.0 and is_instance_valid(piece) and not piece.get_meta("dead", false):
 			main.call("_hit_foes", [piece], weapon * float(e[1]), String(e[0]), String(current["power"]), struck)
@@ -1355,7 +1362,7 @@ func _fly(now: float, dt: float) -> void:
 			continue
 		var how: Dictionary = pr["how"]
 		if now - float(pr["born"]) > PROJECTILE_CAP:
-			_land(id, false)
+			_drop(id)  # past the cap: gone with no impact
 			continue
 		var was: Vector3 = pr["at"]
 		var next: Vector3
@@ -1387,7 +1394,10 @@ func _fly(now: float, dt: float) -> void:
 					continue
 				next = was + (next - was) * (far / whole)
 				_move(id, pr, next)
-				_land(id, true)
+				if int(how.get("hits", 2)) != HIT_NO_ACTORS:
+					_meet(id, pr, was, next)  # the actors before the wall first
+				if projectiles.has(id) and not bool(pr["gone"]):
+					_land(id, true)
 				continue
 		if how.has("gravity") and next.z <= float(pr["ground"]) and (pr["vel"] as Vector3).z < 0.0:
 			next.z = float(pr["ground"])
@@ -1398,8 +1408,13 @@ func _fly(now: float, dt: float) -> void:
 				_move(id, pr, next)
 				continue
 			_move(id, pr, next)
+			if bool(pr.get("grounded", false)):
+				pr["vel"] = Vector3.ZERO  # a kept lob resting where it fell: one ground impact
+				continue
+			pr["grounded"] = true
 			if not _impact(id, NO_ACTOR):
 				continue
+			pr["vel"] = Vector3.ZERO
 		_move(id, pr, next)
 		if int(how.get("hits", 2)) != HIT_NO_ACTORS:
 			_meet(id, pr, was, next)
@@ -1472,7 +1487,11 @@ func _impact(id: float, hit: float) -> bool:
 const TAG_PIERCE_CHANCE := 0x50D20       # Pierce Chance (331040)
 func _pierce_chance(inst: Dictionary, pr: Dictionary) -> float:
 	var g := _g()
-	var own := SkillsLib.value(g, String(inst["power"]), TAG_PIERCE_CHANCE, 1, []) if g != null else 0.0
+	var own := 0.0
+	if g != null:
+		var values: Dictionary = SkillsLib.context(String(inst.get("runes_of", inst["power"])), 1)
+		own = float((g.call("power_evaluate", String(inst["power"]), TAG_PIERCE_CHANCE, values, "maximum", 0)
+				as Dictionary).get("value", 0.0))
 	return own if own > 0.0 else float(pr["pierce"])
 
 
@@ -1536,6 +1555,7 @@ func _hydra_projectiles() -> void:
 		var pr: Dictionary = projectiles.get(_num(a, 0, NO_ACTOR), {})
 		if not pr.is_empty() and not (pr["hit"] as Array).has(_num(a, 1, NO_ACTOR)):
 			(pr["hit"] as Array).append(_num(a, 1, NO_ACTOR))
+			pr["told"] = int(pr["told"]) + 1  # counted in its limit
 		return [])
 	_h("PowerProjectileSeekActor", func(a: Array) -> Array:  # (projectile, actor, most degrees[, yaw only])
 		var pr: Dictionary = projectiles.get(_num(a, 0, NO_ACTOR), {})
@@ -2354,6 +2374,8 @@ func _hydra_buffs() -> void:
 			sum += v
 		return [sum])
 	_h("PowerBuffDamageShieldAbsorb", func(a: Array) -> Array:  # (amount[, show]): the amount not used
+		if shield_hit.is_empty():
+			return [0.0]
 		var amount := maxf(_num(a, 0), 0.0)
 		return [amount - _absorb(amount, a.size() < 2 or _truth(a, 1))])
 	_h("PowerBuffDamageShieldReduceDamageByPercent", func(a: Array) -> Array:  # (share): the amount taken off

@@ -59,6 +59,7 @@ const TAG_TEMPLATE := 0x50000          # TAG_POWER_TEMPLATE (d3sno power_events 
 const TEMPLATE_DEFAULT := 6
 const ANIMATION_TEMPLATES := [3, 6]
 const NON_ANIMATION_TEMPLATES := [7, 8, 9, 11, 24, 25, 35]
+const WALK_TEMPLATES := [30, 41]       # special walk (a charge, a leap) and attack move: main.gd _special_walk
 const TAG_PASSIVE_LATE := 0xAF300      # Apply Passive After Item Passives (General)
 const CONTACT_BIT := 2                 # powerBits (power +0xD0) bits 2..5: contact keyframes 0..3 enabled
 const LIBRARY := "Script\\HydraInit.scr"
@@ -219,7 +220,7 @@ func _file(power: String) -> Dictionary:
 	var lacking: Array = need.filter(func(n: String) -> bool:
 		return not hydra.hash.has(n) and not CONSTANTS.has(n))
 	var template := int(f["template"])
-	if not (template in ANIMATION_TEMPLATES or template in NON_ANIMATION_TEMPLATES):
+	if not (template in ANIMATION_TEMPLATES or template in NON_ANIMATION_TEMPLATES or template in WALK_TEMPLATES):
 		lacking.append("(template %d)" % template)
 	f["missing"] = lacking
 	if not lacking.is_empty():
@@ -359,6 +360,24 @@ func cast_by(power: String, owner: Node3D, target: Node3D, point: Vector3) -> Di
 	var inst := _instance(power, _id(owner), _id(target) if target != null else NO_ACTOR, point)
 	_begin_cast(inst)
 	return inst
+
+
+## Whether a power moves its owner (special walk, Template 30 or 41).
+func is_walk(power: String) -> bool:
+	return int(_file(power).get("template", TEMPLATE_DEFAULT)) in WALK_TEMPLATES
+
+
+## A special walk arrived (with no cool-down animation of ours): OnInterrupt, then at once OnEnd.
+func walk_arrived(inst: Dictionary) -> void:
+	if inst.is_empty() or bool(inst["ended"]):
+		return
+	var was := bool(inst["interrupted"])
+	if not was:
+		inst["interrupted"] = true
+		_call(inst, "OnInterrupt", [])
+	inst["ended"] = true
+	_call(inst, "OnEnd", [])
+	_end_beams_of(inst)
 
 
 ## A non-animation power (Template 7, 8, 9, 11, 24, 25, 35: not the owner's main action) has OnStart and,

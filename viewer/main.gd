@@ -4693,7 +4693,8 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 	_pace_player(walker_player, pace)
 	_set_interruptible(pace)
 	var contact := _first_contact(walker_player) / pace
-	if not is_nan(aim.x) and SkillsLib.value(g, power, SkillsLib.TAG_IS_TRANSLATE, 1, []) > 0.0:
+	var walks := power_scripts != null and bool(power_scripts.call("runs", power)) and bool(power_scripts.call("is_walk", power))
+	if not walks and not is_nan(aim.x) and SkillsLib.value(g, power, SkillsLib.TAG_IS_TRANSLATE, 1, []) > 0.0:
 		_leap(aim, contact)
 	# a power that runs from its script (power_scripts.gd): OnCreate and OnStart now, OnContact<n> at
 	# each contact keyframe n of the playing animation the power enables (braki2 202: a combo stage's
@@ -4701,6 +4702,9 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 	# the engine guesses (_skill_lands)
 	var run: Dictionary = power_scripts.call("cast", power, target, point if is_nan(aim.x) else aim) \
 			if power_scripts != null else {}
+	if not run.is_empty() and walks:
+		_special_walk(g, power, run, target.position if target != null else point)
+		return
 	if not run.is_empty():
 		for moment: Array in _contact_moments(walker_player):
 			if stage >= 0 and int(moment[0]) != 0:
@@ -4712,6 +4716,59 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 				func() -> void: power_scripts.call("finish", run))
 		return
 	get_tree().create_timer(contact).timeout.connect(_skill_lands.bind(power, name, aim, reach, stage, point, target))
+
+
+## --- Special walk (Template 30 and 41: a charge, a leap; the clean-room description of templates 30
+## and 35, E25): its script's OnStart came with the cast; the hero goes to the cast's point (moved to a
+## free spot when Perturb Destination says so, pushed to Walking Distance Min, kept on walkable ground)
+## at the run speed times Walking Speed Multiplier, in an arc when Trajectory Height is above 0 (its
+## gravity, Trajectory Gravity), for at least Walking Duration Min; arrived, OnInterrupt and OnEnd
+## (ours: no intro nor cool-down animations, so no contacts). ---
+const TAG_WALK_SPEED := 0x510B0        # Walking Speed Multiplier (331952)
+const TAG_WALK_DISTANCE_MIN := 0x510B8 # Walking Distance Min (331960)
+const TAG_WALK_PERTURB := 0x51248      # Perturb Destination (332360)
+const TAG_TRAJECTORY_HEIGHT := 0x51220 # (332320)
+const TAG_TRAJECTORY_GRAVITY := 0x51230  # (332336)
+const TAG_WALK_DURATION_MIN := 0x50357 # Walking Duration Min (328535)
+const WALK_REACH_MOST := 60.0          # ours: a walk goes this far at most (the game's charge limit)
+
+
+func _special_walk(g: Object, power: String, run: Dictionary, to: Vector3) -> void:
+	var from := walker.position
+	if is_nan(to.x):
+		to = from + Vector3(cos(walker.rotation.z), sin(walker.rotation.z), 0.0) * 10.0
+	var way := Vector3(to.x - from.x, to.y - from.y, 0.0)
+	var least := SkillsLib.value(g, power, TAG_WALK_DISTANCE_MIN, 1, [])
+	if least > 0.0 and way.length() < least:
+		way = (way.normalized() if way.length() > 0.01 else Vector3(cos(walker.rotation.z), sin(walker.rotation.z), 0.0)) * least
+	if way.length() > WALK_REACH_MOST:
+		way = way.normalized() * WALK_REACH_MOST
+	to = from + way
+	if walk_map != null and not walk_map.is_empty():
+		var far := float(walk_map.missile_reach(from, to))  # stopped by a wall on the way
+		if far < way.length():
+			to = from + way.normalized() * maxf(far - 1.0, 0.0)
+		to = walk_map.centre_of(walk_map.nearest_walkable(to, 10))
+	var speed := WALK_SPEED * movement_scalar() * maxf(SkillsLib.value_or(g, power, TAG_WALK_SPEED, 1.0), 0.1)
+	var seconds := maxf(Vector2(to.x - from.x, to.y - from.y).length() / speed,
+			SkillsLib.value(g, power, TAG_WALK_DURATION_MIN, 1, []))
+	seconds = maxf(seconds, 0.05)
+	var height := SkillsLib.value(g, power, TAG_TRAJECTORY_HEIGHT, 1, [])
+	_face_toward(to)
+	var move := create_tween()
+	move.tween_method(func(f: float) -> void:
+		if walker == null or not is_instance_valid(walker) or bool(run.get("interrupted", false)):
+			return
+		var p := from.lerp(to, f)
+		if height > 0.0:
+			p.z += height * 4.0 * f * (1.0 - f)  # its arc (ours: a parabola of that height)
+		walker.position = p
+		_move_body(walker), 0.0, 1.0, seconds)
+	move.finished.connect(func() -> void:
+		if walker != null and is_instance_valid(walker):
+			walker.position = to
+			_move_body(walker)
+		power_scripts.call("walk_arrived", run))
 
 
 ## A scripted power's contact `n` (power_scripts.gd contact): its OnContact<n> handler deals the blows;

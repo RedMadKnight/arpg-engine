@@ -39,7 +39,13 @@ const DONE := [0x6000, 0x4C000, 0xF3000, 0xF2001, 0x40000, 0xF3101, 0x8800, 0x42
 		0xF2803, 0xE8000, 0xF3102, 0xC3000, 0x54100, 0xF2280, 0x2F000, 0x2F010, 0xE7000, 0xE4700, 0xE7001, 0xE4701,
 		0xE4300, 0xE4301, 0xE4320,
 		0x31000, 0x31008, 0x31010, 0x41000, 0x36500, 0xF0E00, 0x4B000, 0x2E000, 0xE4650,
-		0x4F100, 0xF2290, 0xF1001, 0xF1002]
+		0x4F100, 0xF2290, 0xF1001, 0xF1002,
+		0x55000, 0x55010, 0xE4500, 0x528B0, 0xE4970, 0x52800, 0x4A800, 0xF3100, 0xE4960, 0xE4962, 0xE8010,
+		0xF3302, 0xF3303, 0xE4972]
+## Postures (a zombie kneeling to eat and standing up): run when its brain chooses the power, not as a cast.
+const POSTURES := {0x55000: 2, 0x55010: 0}
+## Impacts of a monster's shot where it lands (main.gd _monster_shot).
+const IMPACTS := [0x22001]
 ## The summonings among them (a summon power that names one is cast in place: main.gd _casts_in_place).
 const SUMMONS := [0x31000, 0x31008, 0x31010, 0x41000, 0x36500, 0xF0E00, 0x4B000, 0x2E000, 0xE4650, 0x50000]
 ## The values that rewrite a leap's or a charge's landing (Create, Begin) or start a charge: such a power
@@ -88,6 +94,24 @@ const LEAP_STOP := 3.0              # a leap or charge with no landing of its ow
 const LEAP_HEIGHT := 4.0            # a leap's arc with no height of its own (ours); a charge runs on the ground
 const LEAP_SPEED := 30.0            # a leap with no animation flies this fast (ours)
 const LACUNI_OFFSET := 5.0          # (ours, when the power has none)
+const TAG_DAMAGE_PERCENT := 0x50C00 # Damage Percent All
+const TAG_SPEED_PERCENT := 0x510E0  # Movement Speed Percent Increase Min
+const TAG_SHIELD_PERCENT := 0x51361 # Percent of Damage That Shield Can Absorb
+const TAG_SHOUT_RADIUS := 0xA7200   # Fallen Champion Leader Shout Effect Radius
+const TAG_SHOUT_SECONDS := 0xA7201  # Leader Shout Duration (default 1 s)
+const TAG_ROOT_SECONDS := 0x51410   # Root Duration (default 1 s)
+const TAG_ARM_RANGE_MIN := 0xA7401  # Portal Spawn Range Min / Delta (a creep mob's arm)
+const TAG_ARM_RANGE_DELTA := 0xA7402
+const TAG_ARM_EVERY := 0x50CE0      # Poison Cloud Interval Duration (default 0.25 s)
+const SHOUT_RADIUS := 30.0          # (ours, when the power has none)
+const EMPOWER_REACH := 30.0         # a shaman empowers the nearest ally this near (ours: the AI's target)
+const WEB_RADIUS := 6.0             # a web's slow reaches this far (ours: its actor's own power not read)
+const WEB_SLOW := 0.5
+const WEB_SECONDS := 5.0
+const ARM_MOST := 6.0               # an arm not ended by its power ends after this (ours)
+const ARM_FLIGHT := 0.5             # the arm's projectile flies this long (ours)
+const WRECK_REACH := 7.0            # a brickhouse smashes what is this near before it (85 degrees aside)
+const WRECK_EVERY := 0.1            # checked every 6 ticks
 
 var main  # main.gd (untyped: its own members are read)
 var funcs_of := {}  # power -> {slot tag: value}
@@ -115,6 +139,56 @@ func funcs(power: String) -> Dictionary:
 					out[t] = v
 		funcs_of[power] = out
 	return funcs_of[power]
+
+
+## Its brain chose the power (main.gd _step_brain): a posture is taken at once, wherever it stands.
+## A fight's act (`kind` attack, ranged, cast, summon) stands a kneeling one up first.
+func chosen(piece: Node3D, power: String, kind: String) -> void:
+	if int(piece.get_meta("posture", 0)) != 0 and kind in ["attack", "ranged", "cast", "summon"] \
+			and not _is_posture(power):
+		_posture(piece, 0)
+	for t: int in funcs(power):
+		var v := int(funcs(power)[t])
+		if POSTURES.has(v) and t != SLOT_INTERRUPTED:
+			_posture(piece, int(POSTURES[v]))
+
+
+func _is_posture(power: String) -> bool:
+	for t: int in funcs(power):
+		if POSTURES.has(int(funcs(power)[t])):
+			return true
+	return false
+
+
+## Its weapon class (0 hand to hand, 2 the eating set: main.gd _act_animation picks that set's animations)
+## and its idle in it, looped.
+func _posture(piece: Node3D, weapon_class: int) -> void:
+	if int(piece.get_meta("posture", 0)) == weapon_class:
+		return
+	piece.set_meta("posture", weapon_class)
+	main.call("_posture_idle", piece)
+
+
+## Whether a shot of the power has an impact of ours where it lands.
+func impacts(power: String) -> bool:
+	return int(funcs(power).get(SLOT_CONTACT1, 0)) in IMPACTS
+
+
+## The shot landed at `at` (hit or not).
+func impact(piece: Node3D, power: String, at: Vector3) -> void:
+	match int(funcs(power).get(SLOT_CONTACT1, 0)):
+		0x22001:  # a web where it lands: whoever stands in it is slowed while it lasts
+			var seconds := _seconds(power, TAG_DURATION_MIN, TAG_DURATION_DELTA, WEB_SECONDS)
+			var web := {"until": _now() + seconds}
+			_web_tick(web, at)
+
+
+func _web_tick(web: Dictionary, at: Vector3) -> void:
+	if _now() > float(web["until"]):
+		return
+	if _hero_near(at, WEB_RADIUS):
+		main.call("control_hero", "slow", 0.6, WEB_SLOW)
+	main.get_tree().create_timer(0.5).timeout.connect(_web_tick.bind(web, at))
 
 
 ## Whether the power summons by one of its effects (main.gd _casts_in_place: cast in place, not our
@@ -147,14 +221,16 @@ static func died(piece: Node3D) -> void:
 func casts_in_place(power: String) -> bool:
 	for t: int in funcs(power):
 		var v: int = funcs(power)[t]
-		if v in DONE and not (v in [0xC3000, 0xF2280]) and not (v in LANDINGS):  # (a look or an aim alone is no cast)
+		if v in DONE and not (v in [0xC3000, 0xF2280, 0xE8010]) and not (v in LANDINGS) and not POSTURES.has(v):  # (a look, an aim, a posture: no cast)
 			return true
 	return false
 
 
-## The power starts (its Create, then its Begin).
+## The power starts (its Create, then its Begin). A posture held stands up for any other power.
 func begin(piece: Node3D, power: String) -> void:
 	var f := funcs(power)
+	if int(piece.get_meta("posture", 0)) != 0 and not _is_posture(power):
+		_posture(piece, 0)
 	for t: int in [SLOT_CREATE, SLOT_BEGIN]:
 		if f.has(t):
 			_run(int(f[t]), piece, power, t)
@@ -201,11 +277,41 @@ static func invulnerable(piece: Node3D) -> bool:
 	return s.has("burrow") or s.has("guard")
 
 
+## Its powers' buffs: x its blows' damage (main.gd _monster_lands).
+static func damage_factor(piece: Node3D, now: float) -> float:
+	if not piece.has_meta("spell"):
+		return 1.0
+	var s: Dictionary = piece.get_meta("spell")
+	return 1.0 + float(s.get("damage", 0.0)) if float(s.get("buff_until", -INF)) > now else 1.0
+
+
+## x its speed (main.gd _foe_speed).
+static func speed_factor(piece: Node3D, now: float) -> float:
+	if not piece.has_meta("spell"):
+		return 1.0
+	var s: Dictionary = piece.get_meta("spell")
+	return 1.0 + float(s.get("haste", 0.0)) if float(s.get("buff_until", -INF)) > now else 1.0
+
+
+## The power of a shield that zaps the first one to strike it (Goatman lightning shield), "" none; used up.
+static func zap(piece: Node3D, now: float) -> String:
+	if not piece.has_meta("spell"):
+		return ""
+	var s: Dictionary = piece.get_meta("spell")
+	if not s.has("zap") or float(s.get("zap_until", -INF)) < now:
+		return ""
+	var power := String(s["zap"])
+	s.erase("zap")
+	return power
+
+
 ## What of `amount` gets through its shield (s["shield"]: [points left, points spent per point taken,
 ## broken by a critical]): a damage over time's ticks pass it; a breakable one broken by a critical
 ## blow or used up is gone for good ("shield_broken"); a timed one gone at "shield_until".
 static func absorb(piece: Node3D, amount: float, crit: bool, over_time: bool, now: float) -> float:
 	var s: Dictionary = piece.get_meta("spell")
+	if float(s.get("reduce_until", -INF)) > now:  # a share of all it takes held off (arm shields, an empowering)
+		amount *= 1.0 - clampf(float(s.get("reduce", 0.0)), 0.0, 1.0)
 	if not s.has("shield") or over_time or amount <= 0.0:
 		return amount
 	if now > float(s.get("shield_until", INF)):
@@ -432,8 +538,11 @@ func _run(v: int, piece: Node3D, power: String, _slot: int) -> void:
 		0x52000, 0xE6100, 0x2400:
 			s.erase("guard")
 		# --- rage, shields
-		0x52900, 0xE4971:
+		0x52900, 0xE4971:  # enraged (and a brickhouse's rage: damage and speed)
 			s["enraged_until"] = _now() + _seconds(power, TAG_BUFF_MIN, TAG_BUFF_DELTA, BUFF_DEFAULT)
+			if v == 0xE4971:
+				_buff(piece, power, _seconds(power, TAG_BUFF_MIN, TAG_BUFF_DELTA, BUFF_DEFAULT), _tag(power, TAG_DAMAGE_PERCENT, 0.0),
+						_tag(power, TAG_SPEED_PERCENT, 0.0), 0.0)
 		0x2C000:  # a breakable shield: once broken never again
 			if not s.has("shield_broken"):
 				s["shield"] = [_tag(power, TAG_SHIELD_HP, 0.0), 1.0, true]
@@ -549,6 +658,100 @@ func _run(v: int, piece: Node3D, power: String, _slot: int) -> void:
 			_resurrect(piece, power)
 		0x4F100, 0xF2290, 0xF1001, 0xF1002:
 			pass  # a landing rewritten: its leap (leap)
+		0x55000, 0x55010:
+			pass  # a posture: taken when chosen (chosen)
+		# --- buffs on others and on itself
+		0xE4500:  # a leader's shout: the normal ones of its race near it rally (damage, speed, no fear)
+			var reach := _tag(power, TAG_SHOUT_RADIUS, SHOUT_RADIUS)
+			var seconds := maxf(_tag(power, TAG_SHOUT_SECONDS, 1.0), 0.0)
+			var race := int(_monster_file(piece).get("race", -1))
+			for q: Node3D in _allies(piece, reach):
+				if int(_monster_file(q).get("race", -2)) == race and bool(main.call("_normal_target", q, 0)):
+					_buff(q, power, seconds, _tag(power, TAG_DAMAGE_PERCENT, 0.0), _tag(power, TAG_SPEED_PERCENT, 0.0), 0.0)
+					q.remove_meta("feared_until")
+		0x528B0:  # a shaman empowers an ally near it: damage, a share of its damage taken off, enraged
+			var best: Node3D = null
+			var best_d := EMPOWER_REACH
+			for q: Node3D in _allies(piece, EMPOWER_REACH):
+				var d := q.position.distance_to(piece.position)
+				if d < best_d:
+					best = q
+					best_d = d
+			if best != null:
+				var seconds := maxf(_tag(power, TAG_BUFF_MIN, BUFF_DEFAULT), 0.0)
+				_buff(best, power, seconds, _tag(power, TAG_DAMAGE_PERCENT, 0.0), 0.0, _tag(power, TAG_SHIELD_PERCENT, 0.0))
+				state(best)["enraged_until"] = _now() + seconds
+		0xE4970:  # arm shields: a share of its damage taken off; when they lapse it enrages
+			var seconds := _seconds(power, TAG_BUFF_MIN, TAG_BUFF_DELTA, BUFF_DEFAULT)
+			s["reduce"] = _tag(power, TAG_SHIELD_PERCENT, 0.0)
+			s["reduce_until"] = _now() + seconds
+			_later(seconds, func() -> void:
+				if _alive(piece):
+					_buff(piece, power, _seconds(power, TAG_BUFF_MIN, TAG_BUFF_DELTA, BUFF_DEFAULT), _tag(power, TAG_DAMAGE_PERCENT, 0.0),
+							_tag(power, TAG_SPEED_PERCENT, 0.0), 0.0)
+					state(piece)["enraged_until"] = _now() + _seconds(power, TAG_BUFF_MIN, TAG_BUFF_DELTA, BUFF_DEFAULT))
+		0x52800:  # a lightning shield: the first to strike it is zapped back, once
+			s["zap"] = power
+			s["zap_until"] = _now() + maxf(_tag(power, TAG_BUFF_MIN, BUFF_DEFAULT), 0.0)
+		0x4A800:  # a root grabs the hero near it: held for its duration, then the root withers
+			if hero != null and _hero_near(piece.position, _area(piece, power)):
+				var seconds := _tag(power, TAG_ROOT_SECONDS, 1.0)
+				seconds = seconds if seconds > 0.0 else 1.0
+				var held := float(main.call("control_hero", "immobilize", seconds))
+				if held > 0.0:
+					_later(held, func() -> void:
+						if _alive(piece):
+							main.call("hurt_foe", piece, float(main.call("_life_top", piece)) * 10.0 + 1.0))
+		0xE8010:  # it warns its allies of the hero
+			main.call("_warn_others", piece)
+		# --- strikes from afar
+		0xF3100:  # a meteor: where the hero stood, after Script Formula 0 seconds; then its burn ticks
+			if hero != null:
+				var at := hero.position
+				var ticks := maxi(int(_tag(power, TAG_SF0 + 0x10, 0.0)), 0)
+				var every := maxf(_tag(power, TAG_SF0 + 0x20, 1.0), 0.1)
+				_later(maxf(_tag(power, TAG_SF0, 1.0), 0.0), func() -> void:
+					if not _alive(piece):
+						return
+					_explode(power, at)
+					_payload(piece, power, at, 0.0, 2)
+					for k in ticks:
+						_later(every * (k + 1), func() -> void:
+							if _alive(piece):
+								_payload(piece, power, at, 0.0, 4)))
+		0xE4960:  # a creep mob's arm: out of the ground near the hero, striking there until the power ends
+			if hero != null:
+				var turn := randf() * TAU
+				var r := _tag(power, TAG_ARM_RANGE_MIN, 2.0) + randf() * _tag(power, TAG_ARM_RANGE_DELTA, 2.0)
+				var at := _walkable(hero.position + Vector3(cos(turn), sin(turn), 0.0) * r, piece)
+				var every := _tag(power, TAG_ARM_EVERY, 0.25)
+				_later(ARM_FLIGHT, func() -> void:
+					if _alive(piece):
+						_explode(power, at)
+						_pulse(piece, "arm", every, ARM_MOST, func() -> bool:
+							_payload(piece, power, at)
+							return true))
+		0xE4962:
+			_stop(piece, "arm")
+		# --- digging in, smashing through
+		0xF3302:  # an armor scavenger digs: under ground after Script Formula 1 + random Script Formula 2 seconds
+			var token := int(s.get("token", 0)) + 1
+			s["token"] = token
+			s["dig"] = token
+			_later(maxf(_tag(power, TAG_SF0 + 0x10, 1.0) + randf() * _tag(power, TAG_SF0 + 0x20, 0.0), 0.05), func() -> void:
+				if _alive(piece) and int(state(piece).get("dig", -1)) == token:
+					state(piece).erase("dig")
+					_burrow_in(piece, power))
+		0xF3303:
+			s.erase("dig")  # hit before it was under: no burrow
+		0xE4972:  # a brickhouse smashes the breakable things it walks into
+			if not s.has("wreck"):
+				var last := {"at": piece.position}
+				_pulse(piece, "wreck", WRECK_EVERY, INF, func() -> bool:
+					if piece.position.distance_to(last["at"]) >= 2.0:
+						last["at"] = piece.position
+						main.call("_wreck_before", piece, WRECK_REACH)
+					return true)
 		_:
 			pass  # known by number, not done here yet (a summoning, a posture, a pet's buff): a plain animation
 
@@ -800,3 +1003,33 @@ func _walkable(at: Vector3, piece: Node3D) -> Vector3:
 		var key: Vector2i = map.call("nearest_walkable", at, 8, area)
 		return map.call("centre_of", key)
 	return at
+
+# --- buffs ---
+
+## Its living allies (friendly foes of the hero) within `reach`, itself left out.
+func _allies(piece: Node3D, reach: float) -> Array:
+	var out := []
+	for w: Dictionary in main.get("wanderers") as Array:
+		var q: Node3D = w["piece"]
+		if q == piece or not _alive(q) or q.position.distance_to(piece.position) > reach:
+			continue
+		if bool(main.call("_foe", q)) and bool(main.call("_pieces_friendly", piece, q)):
+			out.append(q)
+	return out
+
+
+## A buff of `seconds` on `q`: x(1 + damage) its blows, x(1 + haste) its speed, `reduce` of what it takes
+## held off (the stronger of a buff already on it and this one).
+func _buff(q: Node3D, power: String, seconds: float, damage: float, haste: float, reduce: float) -> void:
+	var s := state(q)
+	var until := _now() + seconds
+	var live := float(s.get("buff_until", -INF)) > _now()
+	s["damage"] = maxf(damage, float(s.get("damage", 0.0)) if live else 0.0)
+	s["haste"] = maxf(haste, float(s.get("haste", 0.0)) if live else 0.0)
+	s["buff_until"] = maxf(until, float(s.get("buff_until", -INF)))
+	if reduce > 0.0:
+		s["reduce"] = maxf(reduce, float(s.get("reduce", 0.0)) if float(s.get("reduce_until", -INF)) > _now() else 0.0)
+		s["reduce_until"] = maxf(until, float(s.get("reduce_until", -INF)))
+	var looks: Dictionary = main.call("_power_looks", power)
+	if looks.has("impact"):
+		main.call("_power_effect", String(looks["impact"]), q.position)

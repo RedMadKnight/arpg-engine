@@ -8676,6 +8676,10 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 	var dealt: float = affix_powers.call("hurt", piece, damage, by_hero) if affix_powers != null else damage
 	if piece.has_meta("spell"):  # a shield of its power's (spell_effects.gd) takes it first
 		dealt = SpellEffectsLib.absorb(piece, dealt, crit and blow, kind == "bleed" or blow_over_time, _now())
+		if blow and not blow_over_time:  # a lightning shield zaps the hero back, once
+			var zap := SpellEffectsLib.zap(piece, _now())
+			if not zap.is_empty():
+				_monster_lands(piece, INF, zap, false, Vector3(NAN, 0, 0), 0.0, DELIVERY_THORNS)
 	if by_hero:  # its floating number (a trap's blow shows none): a bleed's ticks summed, a critical's own
 		float_number(piece, FLOAT_DOT_DONE if kind == "bleed" or blow_over_time else (FLOAT_CRIT_DONE if crit else FLOAT_DONE), dealt)
 	var before := float(piece.get_meta("life", top))
@@ -10066,10 +10070,51 @@ func _power_act(g: Object, piece: Node3D, power: String, fallback: int) -> float
 
 func _act_animation(g: Object, piece: Node3D, tag: int) -> String:
 	var actor := String(piece.get_meta("actor", ""))
-	var key_of := "%s|%x" % [actor, tag]
+	var posture := int(piece.get_meta("posture", 0))  # a power's weapon class (spell_effects.gd): its set first
+	var key_of := "%s|%x|%d" % [actor, tag, posture]
 	if not get_hit_anims.has(key_of):
-		get_hit_anims[key_of] = _tagged_animation(g.call("actor_info", actor), [tag])
+		var info: Dictionary = g.call("actor_info", actor)
+		var found := ""
+		if posture > 0:
+			for a: Dictionary in info.get("animations", []):
+				if int(a["tag"]) == tag and String(a.get("map", "")) == "weapon%d" % posture:
+					found = String(a["name"])
+					break
+		get_hit_anims[key_of] = found if not found.is_empty() else _tagged_animation(info, [tag])
 	return get_hit_anims[key_of]
+
+
+## A monster's idle in its posture (spell_effects.gd: a zombie kneeling to eat), looped while it stands;
+## its plain idle back when it has none or stands up.
+func _posture_idle(piece: Node3D) -> void:
+	var g := _native_game()
+	if g == null or not is_instance_valid(piece) or piece.get_meta("dead", false):
+		return
+	var player := _actor_player(piece)
+	if player == null:
+		return
+	var ani := ""
+	if int(piece.get_meta("posture", 0)) > 0:
+		for tag: int in STANDING_TAGS:
+			ani = _act_animation(g, piece, tag)
+			if not ani.is_empty():
+				break
+	var anim := _bound_animation(g, piece, piece.get_meta("app"), ani) if not ani.is_empty() else null
+	if anim == null or anim.length <= 0.0:
+		if player.has_animation(&"idle"):
+			player.play(&"idle", BLEND_TIME)
+		return
+	if not player.has_animation_library(&"act"):
+		player.add_animation_library(&"act", AnimationLibrary.new())
+		player.animation_finished.connect(_on_act_finished.bind(piece))
+	var lib := player.get_animation_library(&"act")
+	var key := StringName(("%s_posture" % ani).validate_node_name())
+	if not lib.has_animation(key):
+		var loop := anim.duplicate() as Animation
+		loop.loop_mode = Animation.LOOP_LINEAR
+		lib.add_animation(key, loop)
+	player.active = true
+	player.play(StringName("act/" + key), BLEND_TIME)
 
 
 ## How far a placed actor's lowest bone is above its place (game units, in its parent's space).
@@ -19032,6 +19077,11 @@ func _monster_rate(piece: Node3D, rate: StringName) -> float:
 ## How fast a monster goes on `move` (&"walk" or a MOVE_GAITS key), game units a second, before its
 ## Movement_Scalar_Total.
 func _foe_speed(w: Dictionary, piece: Node3D, player: AnimationPlayer, move: StringName) -> float:
+	var base := _foe_speed_base(w, piece, player, move)
+	return base * SpellEffectsLib.speed_factor(piece, _now()) if piece.has_meta("spell") else base  # (a rally's haste)
+
+
+func _foe_speed_base(w: Dictionary, piece: Node3D, player: AnimationPlayer, move: StringName) -> float:
 	var rate: StringName = (MOVE_GAITS[move] as Array)[1] if MOVE_GAITS.has(move) else &"walk"
 	var speed := _monster_rate(piece, rate)
 	if speed > 0.000001:
@@ -19673,6 +19723,8 @@ func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: f
 			var kind := BrainsLib.act_of(g, power)
 			if kind in ["idle", "summon"] and _casts_in_place(g, power, kind):
 				kind = "cast"  # its own script does it (a shield, a buff, a summoning: braki2 245)
+			if spell_effects != null and not power.is_empty():
+				spell_effects.call("chosen", piece, power, kind)  # a posture taken (or left) at once (spell_effects.gd)
 			if kind not in ["attack", "ranged", "summon", "cast"]:
 				brains.call("started", w, now)  # its cool-down from now (a cast's from its use: _cast_done)
 			if not power.is_empty():
@@ -20454,6 +20506,20 @@ func _brain_summon(w: Dictionary, piece: Node3D, player: AnimationPlayer, to_her
 ## A monster `actor` summoned by `owner` at the walkable ground nearest `at` (climbing out when `rise`):
 ## on its summoner's natural team, its summoner known (meta "summoner"), hunting at once. null when it
 ## could not be made.
+## A brickhouse's smash (spell_effects.gd): the breakable things within `reach` before `piece` (85 degrees
+## to either side) are broken.
+func _wreck_before(piece: Node3D, reach: float) -> void:
+	var g := _native_game()
+	var facing := Vector2(cos(piece.rotation.z), sin(piece.rotation.z))
+	for q: Node3D in world_actors.duplicate():
+		if not is_instance_valid(q) or not q.visible:
+			continue
+		var d := Vector2(q.position.x - piece.position.x, q.position.y - piece.position.y)
+		if d.length() > reach or (d.length() > 1.0 and absf(rad_to_deg(facing.angle_to(d))) > 85.0) or not _breakable(q):
+			continue
+		_break_thing(g, q)
+
+
 ## `counted`: also on its summoner's brain count (w "summoned", "summon_total": conditions 21 to 23).
 ## Its ground is the walkable ground of its summoner's own area (never behind a wall).
 func summon_by(owner: Node3D, actor: String, at: Vector3, rise := true, counted := false) -> Node3D:
@@ -21220,6 +21286,8 @@ func _monster_shot(piece: Node3D, power: String, reach := RANGED_REACH) -> void:
 			(m["tween"] as Tween).kill()
 		if node != null and is_instance_valid(node):
 			ParticleSystem.let_go(node)
+		if spell_effects != null and is_instance_valid(piece) and bool(spell_effects.call("impacts", power)):
+			spell_effects.call("impact", piece, power, spot)  # its impact effect where it lands (a web)
 		if struck:  # its explosion and impact on the hero, its damage (_monster_lands)
 			_monster_lands(piece, INF, power, true)
 		else:
@@ -21336,6 +21404,8 @@ func _monster_lands(target: Variant, reach: float, power := "", shot := false, c
 		if float(blow[k]) > float(blow.get(kind, 0.0)):
 			kind = k
 	total *= _monster_damage_scalar() * float(piece.get_meta("damage_scale", 1.0)) * _taken()  # (an Avenger's)
+	if piece.has_meta("spell"):
+		total *= SpellEffectsLib.damage_factor(piece, _now())  # a rally's, an empowering's (spell_effects.gd)
 	if delivery == DELIVERY_MELEE:  # magic and damage over time get neither reduction
 		total *= 1.0 - float(gear.get("melee_reduction", 0.0))
 	elif delivery == DELIVERY_RANGED:

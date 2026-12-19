@@ -397,6 +397,7 @@ func _run(v: int, piece: Node3D, power: String, _slot: int) -> void:
 			pass  # the breath's target stamped to where the hero stands (the pulses go round the caster)
 		0x2F000:  # a breath: the standard damage around the caster every refresh interval
 			var every := _tag(power, TAG_REFRESH, BUFF_DEFAULT)
+			_payload(piece, power, piece.position, 0.0, 2)  # its first pulse at once
 			_pulse(piece, "breath", every, BREATH_MOST, func() -> bool:
 				_payload(piece, power, piece.position, 0.0, 2)
 				return true)

@@ -20965,6 +20965,7 @@ func _step_hunter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: 
 				spell_effects.call("begin", piece, power)
 			piece.set_meta("swing_run", run)
 			piece.set_meta("swing_power", power)
+			piece.set_meta("swing_end_at", now + maxf(length, contact))  # its animation over: its End (_spell_end)
 			get_tree().create_timer(contact).timeout.connect(_swing_contact.bind(piece, swing, power, reach, shot, run))
 		_cast_done(w, piece)
 		return
@@ -21104,16 +21105,24 @@ func _swing_contact(target: Variant, swing: int, power: String, reach: float, sh
 	piece.remove_meta("swing_power")
 	if piece.get_meta("dead", false):
 		return
-	# its built-in contact effect (spell_effects.gd) in place of the blow or shot, then its End
-	if spell_effects != null and bool(spell_effects.call("contact", piece, power)):
-		spell_effects.call("end", piece, power)
-		return
+	# its built-in contact effect (spell_effects.gd) in place of the blow or shot; its End when its
+	# animation is over
+	if spell_effects != null:
+		var rest := maxf(float(piece.get_meta("swing_end_at", 0.0)) - _now(), 0.0)
+		piece.remove_meta("swing_end_at")
+		get_tree().create_timer(maxf(rest, 0.01)).timeout.connect(_spell_end.bind(piece, power))
+		if bool(spell_effects.call("contact", piece, power)):
+			return
 	if shot:
 		_monster_shot(piece, power, reach)
 	else:
 		_monster_lands(piece, reach, power)
-	if spell_effects != null:
-		spell_effects.call("end", piece, power)
+
+
+## A power's End effect when its animation is over (spell_effects.gd; untyped: the monster may be gone).
+func _spell_end(target: Variant, power: String) -> void:
+	if is_instance_valid(target) and spell_effects != null:
+		spell_effects.call("end", target, power)
 
 
 ## The monster's pending swing (if any, before its contact) cancelled.

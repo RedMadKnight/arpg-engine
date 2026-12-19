@@ -20446,14 +20446,26 @@ func _brain_summon(w: Dictionary, piece: Node3D, player: AnimationPlayer, to_her
 					at.z = float(walk_map.heights[key])
 				else:
 					at = piece.position
-			var kid := spawn_monster(String(kinds[randi() % kinds.size()]), at)
+			var kid := summon_by(piece, String(kinds[randi() % kinds.size()]), at)
 			if kid != null:
-				kid.set_meta("team", _natural_team(piece))  # a summon is on its summoner's natural team
-				kid.set_meta("summoner", piece)
-				(w["summoned"] as Array).append(kid)
-				for other: Dictionary in wanderers:
-					if other["piece"] == kid:
-						other["hunting"] = true)
+				(w["summoned"] as Array).append(kid))
+
+
+## A monster `actor` summoned by `owner` at the walkable ground nearest `at` (climbing out when `rise`):
+## on its summoner's natural team, its summoner known (meta "summoner"), hunting at once. null when it
+## could not be made.
+func summon_by(owner: Node3D, actor: String, at: Vector3, rise := true) -> Node3D:
+	if walk_map != null and not walk_map.is_empty():
+		at = walk_map.centre_of(walk_map.nearest_walkable(at, 8))
+	var kid := spawn_monster(actor, at, rise)
+	if kid == null:
+		return null
+	kid.set_meta("team", _natural_team(owner))  # a summon is on its summoner's natural team
+	kid.set_meta("summoner", owner)
+	for other: Dictionary in wanderers:
+		if other["piece"] == kid:
+			other["hunting"] = true
+	return kid
 
 
 ## A wanderer's walk about its wander centre (w "wander_at": its spawn place, moved to where it stands
@@ -20920,7 +20932,9 @@ func _casts_in_place(g: Object, power: String, kind := "idle") -> bool:
 	if bool(power_scripts.call("runs", power)):
 		return not bool(power_scripts.call("is_walk", power))
 	# its built-in effects (a summoning they do not do stays our summoning: _brain_summon)
-	return kind == "idle" and spell_effects != null and bool(spell_effects.call("casts_in_place", power))
+	if spell_effects == null:
+		return false
+	return bool(spell_effects.call("summons", power)) if kind == "summon" else bool(spell_effects.call("casts_in_place", power))
 
 
 func _step_hunter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float) -> void:
@@ -20968,6 +20982,12 @@ func _step_hunter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: 
 			if power_scripts != null and not power.is_empty() and bool(power_scripts.call("runs", power)) \
 					and not bool(power_scripts.call("is_walk", power)):
 				run = power_scripts.call("cast_by", power, piece, walker, walker.position)
+			elif spell_effects != null and not in_place and bool(spell_effects.call("leaps", power)):
+				# a leap or a charge (spell_effects.gd leap): it flies to its landing and hits there
+				piece.remove_meta("swing_at")
+				spell_effects.call("leap", piece, power, length, reach)
+				_cast_done(w, piece)
+				return
 			elif spell_effects != null:  # else its built-in spell effects (spell_effects.gd): Create and Begin now
 				spell_effects.call("begin", piece, power)
 			piece.set_meta("swing_run", run)

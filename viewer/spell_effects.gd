@@ -37,7 +37,14 @@ const DONE := [0x6000, 0x4C000, 0xF3000, 0xF2001, 0x40000, 0xF3101, 0x8800, 0x42
 		0x54AE3, 0xF3001, 0x2E110, 0x54A40, 0x4F000, 0x54AE2, 0xF3002, 0xE4940, 0xF3300, 0xF3684, 0xF2701, 0x2E200,
 		0x2E210, 0xE4311, 0x51000, 0xE6300, 0xF0D00, 0x52000, 0xE6100, 0x2400, 0x52900, 0xE4971, 0x2C000, 0x2B000,
 		0xF2803, 0xE8000, 0xF3102, 0xC3000, 0x54100, 0xF2280, 0x2F000, 0x2F010, 0xE7000, 0xE4700, 0xE7001, 0xE4701,
-		0xE4300, 0xE4301, 0xE4320]
+		0xE4300, 0xE4301, 0xE4320,
+		0x31000, 0x31008, 0x31010, 0x41000, 0x36500, 0xF0E00, 0x4B000, 0x2E000, 0xE4650,
+		0x4F100, 0xF2290, 0xF1001, 0xF1002]
+## The summonings among them (a summon power that names one is cast in place: main.gd _casts_in_place).
+const SUMMONS := [0x31000, 0x31008, 0x31010, 0x41000, 0x36500, 0xF0E00, 0x4B000, 0x2E000, 0xE4650, 0x50000]
+## The values that rewrite a leap's or a charge's landing (Create, Begin) or start a charge: such a power
+## moves its monster (leap), as does a power of a special walk's template.
+const LANDINGS := [0x4F100, 0xF2290, 0xF1001, 0xF1002, 0xF0D00, 0x54100]
 
 # power tags (the description's names)
 const TAG_BUFF_MIN := 0x513C0          # Buff Duration Min (seconds, default 15)
@@ -60,6 +67,27 @@ const SHIFT_NEAR := 6.0                # a teleport lands this far from the hero
 const KNOCK_DEFAULT := 15.0          # the knockback magnitude tag's default (main.gd KNOCKBACK)
 const REACH_DEFAULT := 6.5           # main.gd MONSTER_REACH
 const BREATH_MOST := 10.0            # a breath not stopped by its power's End ends after this (ours)
+const TAG_SUMMON_COUNT := 0x512A0    # Skeleton Summon Count Per Summon (default 2; -1: the monster file's)
+const TAG_SUMMON_ALIVE := 0x512A1    # Skeleton Summon Max Count (-1: the monster file's)
+const TAG_SUMMON_TOTAL := 0x512A2    # Skeleton Summon Max Total Count
+const TAG_SUMMON_LIFE := 0x50D70     # Summoned Actor Life Duration (seconds; < 0: the monster file's)
+const TAG_CRYPT_KIDS := 0x512C0      # Num Crypt Kids To Spawn (default 2)
+const TAG_LACUNI_OFFSET := 0xA7340   # Lacuni Leap Target Offset
+const TAG_LEAP_MIN := 0xAD008        # Leap Distance Min / Max
+const TAG_LEAP_MAX := 0xAD009
+const TAG_LEAP_HEIGHT := 0x51220     # Special Walk Trajectory Height
+const SUMMON_NEAR := Vector2(3.0, 7.0)  # a summon comes out this far from its summoner (ours: the summon spot search)
+const SUMMON_MOST := 20             # one summoner brings at most this many over its life (ours, as main.gd's)
+const VOMIT_AHEAD := 7.0
+const WALL_EVERY := 0.15            # a wall spits one every 9 ticks
+const POD_EVERY := 0.5              # a spore pod every 30 ticks
+const KID_EVERY := 0.067            # a crypt kid every 4 ticks
+const UNIQUE_SUMMON_DELAY := 0.4    # a unique's summons appear 24 ticks after
+const RESURRECT_REACH := 40.0
+const LEAP_STOP := 3.0              # a leap or charge with no landing of its own ends this short of the hero (ours)
+const LEAP_HEIGHT := 4.0            # a leap's arc with no height of its own (ours); a charge runs on the ground
+const LEAP_SPEED := 30.0            # a leap with no animation flies this fast (ours)
+const LACUNI_OFFSET := 5.0          # (ours, when the power has none)
 
 var main  # main.gd (untyped: its own members are read)
 var funcs_of := {}  # power -> {slot tag: value}
@@ -87,6 +115,15 @@ func funcs(power: String) -> Dictionary:
 					out[t] = v
 		funcs_of[power] = out
 	return funcs_of[power]
+
+
+## Whether the power summons by one of its effects (main.gd _casts_in_place: cast in place, not our
+## name-guessed summoning).
+func summons(power: String) -> bool:
+	for t: int in funcs(power):
+		if int(funcs(power)[t]) in SUMMONS:
+			return true
+	return false
 
 
 ## Whether the power has an End effect (run when its animation is over: main.gd _spell_end).
@@ -341,10 +378,22 @@ func _run(v: int, piece: Node3D, power: String, _slot: int) -> void:
 			_payload(piece, power, piece.position, KNOCK_POUND)
 		0x3C200, 0x3C000:
 			pass  # a bite or roar only pays its cost; a grab needs holding (not ours yet)
-		0x50000:  # a Corpulent bursts: its payload, its explosion, then it is gone (its crypt kids: its death's)
+		0x50000:  # a Corpulent bursts: its payload, its explosion; hidden, its crypt kids come out, then it dies
 			_explode(power, piece.position)
 			_payload(piece, power, piece.position)
-			main.call("hurt_foe", piece, float(main.call("_life_top", piece)) * 10.0 + 1.0)
+			_burrow_in(piece, power, true)
+			var kids := maxi(int(_tag(power, TAG_CRYPT_KIDS, 2.0)), 0)
+			var list := _summon_list(piece)
+			for i in kids:
+				if not list.is_empty():
+					_later(KID_EVERY * i, func() -> void:
+						_summon(piece, power, String(list[0]), piece.position, false, true))
+			_later(KID_EVERY * kids + 0.05, func() -> void:
+				if not _alive(piece):
+					return
+				_burrow_out(piece)
+				main.call("hurt_foe", piece, float(main.call("_life_top", piece)) * 10.0 + 1.0)
+				piece.visible = false)  # nothing of it is left
 		0x19800:  # suicide
 			main.call("hurt_foe", piece, float(main.call("_life_top", piece)) * 10.0 + 1.0)
 		# --- under ground and back
@@ -441,6 +490,59 @@ func _run(v: int, piece: Node3D, power: String, _slot: int) -> void:
 			main.get_tree().create_timer(1.0).timeout.connect(func() -> void:
 				if _alive(piece):
 					_payload(piece, power, piece.position))
+		# --- summonings
+		0x31000, 0x31008:  # skeletons: count per cast, each a random entry of its summon list
+			var list := _summon_list(piece)
+			for _i in _summon_count(piece, power):
+				if not list.is_empty():
+					_summon(piece, power, String(list[randi() % list.size()]), _near(piece), true, false)
+		0x31010:  # vomit: 7 ahead of it
+			var list := _summon_list(piece)
+			var ahead := piece.position + _facing(piece) * VOMIT_AHEAD
+			for _i in _summon_count(piece, power):
+				if not list.is_empty():
+					_summon(piece, power, String(list[randi() % list.size()]), ahead, true, false)
+		0x41000:  # one demon, its summon slot 0, no loot, no experience
+			var list := _summon_list(piece)
+			if not list.is_empty() and _summon_count(piece, power, 1) > 0:
+				_summon(piece, power, String(list[0]), _near(piece), true, true)
+		0x36500:  # a unique's summons (its monster file's): out 0.4 s after the cast
+			var list := _summon_list(piece)
+			var n := _summon_count(piece, power)
+			if not list.is_empty() and n > 0:
+				_later(UNIQUE_SUMMON_DELAY, func() -> void:
+					for _i in n:
+						_summon(piece, power, String(list[0]), _near(piece), true, true))
+		0xF0E00:  # a wall spits its monsters one every 9 ticks
+			var list := _summon_list(piece)
+			var n := _summon_count(piece, power)
+			for i in n:
+				if not list.is_empty():
+					_later(WALL_EVERY * i, func() -> void:
+						_summon(piece, power, String(list[0]), piece.position + _facing(piece) * 2.0, false, false))
+		0x4B000:  # spore pods in a line before it, one every 30 ticks
+			var list := _summon_list(piece)
+			var n := _summon_count(piece, power)
+			var far := Vector2(hero.position.x - piece.position.x, hero.position.y - piece.position.y).length() if hero != null else 20.0
+			var gap := clampf(far / float(n + 1), 4.0, 10.0)
+			for i in n:
+				if not list.is_empty():
+					var step := float(i + 1)
+					_later(POD_EVERY * i, func() -> void:
+						_summon(piece, power, String(list[0]), piece.position + _facing(piece) * (2.0 + gap * step), false, false))
+		0x2E000:  # it turns into its summon slot 0 where it stands
+			var list := _summon_list(piece)
+			if not list.is_empty():
+				_explode(power, piece.position)
+				var into: Node3D = _summon(piece, power, String(list[0]), piece.position, false, false, false)
+				if into != null:
+					into.rotation.z = piece.rotation.z
+					into.remove_meta("summoner")
+					main.call("_take_out_piece", piece)
+		0xE4650:  # a dead one of its own race near it rises again (one a cast; no loot, no experience)
+			_resurrect(piece, power)
+		0x4F100, 0xF2290, 0xF1001, 0xF1002:
+			pass  # a landing rewritten: its leap (leap)
 		_:
 			pass  # known by number, not done here yet (a summoning, a posture, a pet's buff): a plain animation
 
@@ -463,3 +565,221 @@ func _snap(piece: Node3D, at: Vector3) -> void:
 		at = (wm as Object).call("centre_of", key)
 	piece.position = at
 	main.call("_move_body", piece)
+
+# --- summonings ---
+
+## Its monster file's summon list (actors).
+func _summon_list(piece: Node3D) -> Array:
+	var g := _g()
+	var actor := String(piece.get_meta("actor", ""))
+	if g == null or actor.is_empty() or not bool(g.call("has", actor)):
+		return []
+	var mon := String((g.call("actor_info", actor) as Dictionary).get("monster", ""))
+	if mon.is_empty() or not bool(g.call("has", mon)):
+		return []
+	return (g.call("monster_info", mon) as Dictionary).get("summons", [])
+
+
+func _monster_file(piece: Node3D) -> Dictionary:
+	var g := _g()
+	var actor := String(piece.get_meta("actor", ""))
+	if g == null or actor.is_empty() or not bool(g.call("has", actor)):
+		return {}
+	var mon := String((g.call("actor_info", actor) as Dictionary).get("monster", ""))
+	return g.call("monster_info", mon) if not mon.is_empty() and bool(g.call("has", mon)) else {}
+
+
+## How many a cast brings: its count per cast (the power's, else the monster file's, else `fallback`),
+## cut by its caps (alive at once and in all: the power's, else the monster file's; and SUMMON_MOST).
+func _summon_count(piece: Node3D, power: String, fallback := 2) -> int:
+	var m := _monster_file(piece)
+	var n := int(_tag(power, TAG_SUMMON_COUNT, -1.0))
+	if n < 0:
+		n = int(m.get("summon_per_cast", 0)) if int(m.get("summon_per_cast", 0)) > 0 else fallback
+	var s := state(piece)
+	var kids: Array = (s.get("kids", []) as Array).filter(func(k: Variant) -> bool:
+		return is_instance_valid(k) and not (k as Node3D).get_meta("dead", false))
+	s["kids"] = kids
+	var alive := int(_tag(power, TAG_SUMMON_ALIVE, -1.0))
+	if alive < 0:
+		alive = int(m.get("summon_max_alive", 0))
+	if alive > 0:
+		n = mini(n, alive - kids.size())
+	var total := int(_tag(power, TAG_SUMMON_TOTAL, -1.0))
+	if total <= 0:
+		total = int(m.get("summon_max_total", 0))
+	var made := int(s.get("made", 0))
+	if total > 0:
+		n = mini(n, total - made)
+	return maxi(mini(n, SUMMON_MOST - made), 0)
+
+
+## One summon of `actor` at (the walkable ground nearest) `at`, on its summoner's side and hunting;
+## climbing out (`rise`) or not; without loot or experience (`no_reward`); gone after its lifetime
+## (the power's, else the monster file's, when above 0). Counted as the summoner's (made, kids)
+## unless `counted` is false (a transformation).
+func _summon(piece: Node3D, power: String, actor: String, at: Vector3, rise: bool, no_reward: bool, counted := true) -> Node3D:
+	if not _alive(piece) or actor.is_empty():
+		return null
+	var kid: Node3D = main.call("summon_by", piece, actor, at, rise)
+	if kid == null:
+		return null
+	if no_reward:
+		kid.set_meta("no_reward", true)
+	_explode(power, kid.position)
+	if counted:
+		var s := state(piece)
+		s["made"] = int(s.get("made", 0)) + 1
+		var kids: Array = s.get("kids", [])
+		kids.append(kid)
+		s["kids"] = kids
+	var life := _tag(power, TAG_SUMMON_LIFE, -1.0)
+	if life < 0.0:
+		life = float(_monster_file(piece).get("summon_life", 0.0))
+	if life > 0.0 and _tag(power, TAG_SUMMON_LIFE, -1.0) != 1.0:  # (1, the tag's default, read as unset: ours)
+		_later(life, func() -> void:
+			if _alive(kid):
+				main.call("hurt_foe", kid, float(main.call("_life_top", kid)) * 10.0 + 1.0))
+	return kid
+
+
+## A spot near the summoner on its hero's side (ours: the game rolls toward its target, then the
+## nearest open ground).
+func _near(piece: Node3D) -> Vector3:
+	var hero: Node3D = main.walker
+	var base := randf() * TAU
+	if hero != null:
+		base = atan2(hero.position.y - piece.position.y, hero.position.x - piece.position.x) + randf_range(-1.2, 1.2)
+	var r := randf_range(SUMMON_NEAR.x, SUMMON_NEAR.y)
+	return piece.position + Vector3(cos(base), sin(base), 0.0) * r
+
+
+func _facing(piece: Node3D) -> Vector3:
+	return Vector3(cos(piece.rotation.z), sin(piece.rotation.z), 0.0)
+
+
+## `call` after `seconds` (at once for none), while the caster lives.
+func _later(seconds: float, fn: Callable) -> void:
+	if seconds <= 0.0:
+		fn.call()
+		return
+	main.get_tree().create_timer(seconds).timeout.connect(fn)
+
+
+## A corpse of its race within RESURRECT_REACH (the nearest; the game takes its power's target corpse)
+## rises as a new one of its kind, where it lay, on the shaman's side, without loot or experience.
+func _resurrect(piece: Node3D, power: String) -> void:
+	var race := int(_monster_file(piece).get("race", -1))
+	var best: Node3D = null
+	var best_d := RESURRECT_REACH
+	for c: Variant in main.get("corpses") as Array:
+		if not is_instance_valid(c):
+			continue
+		var body := c as Node3D
+		if not body.get_meta("dead", false) or body.get_meta("fading", false) or body.get_meta("sunk", false):
+			continue
+		var d := Vector2(body.position.x - piece.position.x, body.position.y - piece.position.y).length()
+		if d >= best_d or int(_monster_file(body).get("race", -2)) != race:
+			continue
+		best = body
+		best_d = d
+	if best == null:
+		return
+	var actor := String(best.get_meta("actor", ""))
+	var at := best.position
+	(main.get("corpses") as Array).erase(best)
+	main.call("_take_out_piece", best)
+	var kid := _summon(piece, power, actor, at, true, true, false)
+	if kid != null:
+		kid.remove_meta("summoner")  # (a risen one is not the shaman's summon)
+		kid.set_meta("resurrected", true)
+
+
+# --- leaps and charges ---
+
+## Whether the power moves its monster to a landing (a leap, a charge): a special walk's template, or a
+## landing rewrite or charge among its effects.
+func leaps(power: String) -> bool:
+	for t: int in funcs(power):
+		if int(funcs(power)[t]) in LANDINGS:
+			return true
+	return main.get("power_scripts") != null and bool((main.get("power_scripts") as Object).call("is_walk", power)) \
+			and not bool((main.get("power_scripts") as Object).call("runs", power))
+
+
+## Its landing: just before the hero, unless its Create or Begin effect rewrites it (in front of the hero
+## by the Lacuni offset, beyond the hero by Script Formula 0, the hero's own place, straight ahead).
+func _landing(piece: Node3D, power: String) -> Vector3:
+	var hero: Node3D = main.walker
+	var from := piece.position
+	var to := hero.position if hero != null else from + _facing(piece) * 10.0
+	var back := Vector2(from.x - to.x, from.y - to.y)
+	var dir := back.normalized() if back.length() > 0.01 else Vector2(-cos(piece.rotation.z), -sin(piece.rotation.z))
+	var land := to + Vector3(dir.x, dir.y, 0.0) * minf(LEAP_STOP, back.length())
+	var f := funcs(power)
+	for t: int in [SLOT_CREATE, SLOT_BEGIN]:
+		match int(f.get(t, 0)):
+			0x4F100:
+				land = to + Vector3(dir.x, dir.y, 0.0) * minf(back.length(), _tag(power, TAG_LACUNI_OFFSET, LACUNI_OFFSET))
+			0xF1001:
+				land = to + Vector3(dir.x, dir.y, 0.0) * maxf(_tag(power, TAG_SF0, LEAP_STOP), 0.0)
+			0xF1002, 0xF2290:
+				land = to
+			0xF0D00:
+				var lo := _tag(power, TAG_LEAP_MIN, 10.0)
+				land = from + _facing(piece) * randf_range(lo, maxf(lo, _tag(power, TAG_LEAP_MAX, lo)))
+	return land
+
+
+## The leap or charge: its Begin, a flight (an arc of Special Walk Trajectory Height; a charge on the
+## ground) to its landing over `seconds` (its animation; none: at LEAP_SPEED), and there its hit (its
+## SpellFunc 1, else its SpellFunc 0 when that is one of ours, else the engine's blow within `reach`) and
+## its End. Ours: its SpellFunc 0 lands at the landing too (the game's at the take-off), the flight is a
+## straight line over whatever lies between, and it cannot be cut short.
+func leap(piece: Node3D, power: String, seconds: float, reach: float) -> void:
+	var land := _landing(piece, power)
+	land = _walkable(land)
+	begin(piece, power)
+	var from := piece.position
+	var far := Vector2(land.x - from.x, land.y - from.y).length()
+	if seconds <= 0.0:
+		seconds = maxf(far / LEAP_SPEED, 0.2)
+	var charge := 0x54100 in funcs(power).values()
+	var high := 0.0 if charge else _tag(power, TAG_LEAP_HEIGHT, LEAP_HEIGHT)
+	if far > 0.01:
+		main.call("_turn_to", piece, atan2(land.y - from.y, land.x - from.x))
+	piece.set_meta("acting", true)
+	var fly := func(t: float) -> void:
+		if _alive(piece):
+			piece.position = from.lerp(land, t) + Vector3(0.0, 0.0, high * 4.0 * t * (1.0 - t))
+	var tween := piece.create_tween()
+	tween.tween_method(fly, 0.0, 1.0, seconds)
+	tween.finished.connect(func() -> void:
+		if not is_instance_valid(piece):
+			return
+		piece.remove_meta("acting")
+		if not _alive(piece):
+			return
+		piece.position = land
+		main.call("_move_body", piece)
+		_landed(piece, power, reach))
+
+
+func _landed(piece: Node3D, power: String, reach: float) -> void:
+	var f := funcs(power)
+	var hit := int(f.get(SLOT_CONTACT1, 0))
+	if hit == 0 or not (hit in DONE):
+		hit = int(f.get(SLOT_CONTACT0, 0))
+	if hit != 0 and hit in DONE:
+		_run(hit, piece, power, SLOT_CONTACT1)
+	elif not (hit in NONE):
+		main.call("_monster_lands", piece, reach, power)
+	end(piece, power)
+
+
+func _walkable(at: Vector3) -> Vector3:
+	var wm: Variant = main.get("walk_map")
+	if wm != null and not (wm as Object).call("is_empty"):
+		var key: Vector2i = (wm as Object).call("nearest_walkable", at, 8)
+		return (wm as Object).call("centre_of", key)
+	return at

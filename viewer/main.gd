@@ -19658,7 +19658,9 @@ func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: f
 			var g := _native_game()
 			var power := String(e["power"])
 			var kind := BrainsLib.act_of(g, power)
-			if kind not in ["attack", "ranged", "summon"]:
+			if kind in ["idle", "summon"] and _casts_in_place(g, power):
+				kind = "cast"  # its own script does it (a shield, a buff, a summoning: braki2 245)
+			if kind not in ["attack", "ranged", "summon", "cast"]:
 				brains.call("started", w, now)  # its cool-down from now (a cast's from its use: _cast_done)
 			if not power.is_empty():
 				_pack_cooldown(piece, power, float(BrainsLib.power_spec(g, power)["pack_cooldown"]), now)
@@ -19674,7 +19676,7 @@ func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: f
 				var spec := BrainsLib.power_spec(g, power)
 				if int(spec["action"]) >= 0:  # an AI action lasts its duration
 					w["think"] = float(w["think"]) + float(spec["duration"]) + randf() * float(spec["duration_delta"])
-				elif kind in ["attack", "ranged"]:
+				elif kind in ["attack", "ranged", "cast"]:
 					w["think"] = POWER_HOLD
 		elif not w.has("act"):
 			w["act"] = "idle"
@@ -19690,10 +19692,10 @@ func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: f
 		act = "away" if act in ["attack", "close", "ranged", "portal"] else act  # it never fights
 		if now - float(w.get("hunt_since", now)) > ESCAPE_AFTER or w.has("portal"):
 			act = "portal"
-	if (act in MOVE_ACTS or act in ["attack", "ranged", "summon", "portal"]) and not has:
+	if (act in MOVE_ACTS or act in ["attack", "ranged", "summon", "portal", "cast"]) and not has:
 		act = "idle"
 	match act:
-		"attack", "ranged":
+		"attack", "ranged", "cast":
 			_step_hunter(w, piece, player, delta)
 		"close":  # with its power's Animation Tag (braki2 116)
 			_go_near_hero(w, piece, player, delta, _monster_reach(piece, "", false), _closing_move(String(w.get("power", ""))),
@@ -20883,15 +20885,24 @@ func _cast_done(w: Dictionary, piece: Node3D) -> void:
 	if spec.size() > 4 and (int(spec[4]) & ElitesLib.FLAG_BOSS) != 0:
 		return
 	w["think"] = 0.0
+## Whether a monster's power that our reading of its name leaves standing (a shield, a buff, an aura)
+## or takes for a summoning is done by its own script, where the monster stands (braki2 245: what a
+## power does is the power's): not an AI action, and not one that moves its owner.
+func _casts_in_place(g: Object, power: String) -> bool:
+	return not power.is_empty() and power_scripts != null and int(BrainsLib.power_spec(g, power)["action"]) < 0 \
+			and bool(power_scripts.call("runs", power)) and not bool(power_scripts.call("is_walk", power))
+
+
 func _step_hunter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float) -> void:
 	var to_hero := walker.position - piece.position
 	var power := String(w.get("power", ""))
 	var shot := String(w.get("act", "")) == "ranged"
+	var in_place := String(w.get("act", "")) == "cast"  # a power its script does where the monster stands
 	var reach := _monster_reach(piece, power, shot)
 	var times := _monster_times(piece)
 	var now := _now()
 	# an unlimited power is used from where it stands, but a hero out of sight is still walked at
-	if Vector2(to_hero.x, to_hero.y).length() <= reach and (not is_inf(reach) or _in_sight(piece)):
+	if in_place or Vector2(to_hero.x, to_hero.y).length() <= reach and (not is_inf(reach) or _in_sight(piece)):
 		if not (w["path"] as PackedVector3Array).is_empty():
 			w["path"] = PackedVector3Array()
 			player.play(&"idle", BLEND_TIME)
@@ -20914,8 +20925,8 @@ func _step_hunter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: 
 			w["closing_due"] = true
 		var g := _native_game()
 		var length := _power_act(g, piece, power, TAG_ATTACK) if g != null else -1.0
-		if length > 0.0:  # its contact, unless the swing is interrupted first (_interrupt_swing, braki2 248)
-			var contact := _contact_of(piece, length)
+		if length > 0.0 or in_place:  # its contact, unless the swing is interrupted first (_interrupt_swing, braki2 248)
+			var contact := _contact_of(piece, length) if length > 0.0 else 0.0  # (no animation: at once)
 			_interrupt_swing(piece)  # a swing still pending (a power without a cool-down cast again) ends first
 			var swing := int(piece.get_meta("swing", 0)) + 1
 			piece.set_meta("swing", swing)

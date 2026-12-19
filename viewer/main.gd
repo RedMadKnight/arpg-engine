@@ -19096,6 +19096,8 @@ func _foe_speed_base(w: Dictionary, piece: Node3D, player: AnimationPlayer, move
 ## Plays a monster's `move` (&"walk" or a MOVE_GAITS key; a run as its Town Run in its idle or setup
 ## state when it has one), its walk when it has no animation for it.
 func _play_move(w: Dictionary, piece: Node3D, player: AnimationPlayer, move: StringName) -> void:
+	if piece.has_meta("posture"):  # one kneeling stands up to go (spell_effects.gd)
+		piece.remove_meta("posture")
 	var shown: StringName = &"walk"
 	if move == &"run" and int(w.get("brain_slot", -1)) in [BrainsLib.IDLE_SLOT, BrainsLib.SETUP_SLOT] \
 			and _has_move(piece, player, &"town_run"):
@@ -19853,7 +19855,10 @@ func _is_walk_power(power: String) -> bool:
 func _stand(w: Dictionary, piece: Node3D, player: AnimationPlayer, to: Vector3) -> void:
 	if not (w["path"] as PackedVector3Array).is_empty():
 		w["path"] = PackedVector3Array()
-		player.play(&"idle", BLEND_TIME)
+		if int(piece.get_meta("posture", 0)) > 0:
+			_posture_idle(piece)
+		else:
+			player.play(&"idle", BLEND_TIME)
 	if not to.is_zero_approx():
 		_face(w, piece, to)
 
@@ -20504,8 +20509,6 @@ func _brain_summon(w: Dictionary, piece: Node3D, player: AnimationPlayer, to_her
 
 
 ## A monster `actor` summoned by `owner` at the walkable ground nearest `at` (climbing out when `rise`):
-## on its summoner's natural team, its summoner known (meta "summoner"), hunting at once. null when it
-## could not be made.
 ## A brickhouse's smash (spell_effects.gd): the breakable things within `reach` before `piece` (85 degrees
 ## to either side) are broken.
 func _wreck_before(piece: Node3D, reach: float) -> void:
@@ -20520,6 +20523,9 @@ func _wreck_before(piece: Node3D, reach: float) -> void:
 		_break_thing(g, q)
 
 
+## A monster `actor` summoned by `owner` at the walkable ground nearest `at` (climbing out when `rise`):
+## on its summoner's natural team, its summoner known (meta "summoner"), hunting at once. null when it
+## could not be made.
 ## `counted`: also on its summoner's brain count (w "summoned", "summon_total": conditions 21 to 23).
 ## Its ground is the walkable ground of its summoner's own area (never behind a wall).
 func summon_by(owner: Node3D, actor: String, at: Vector3, rise := true, counted := false) -> Node3D:
@@ -25097,6 +25103,9 @@ func _on_act_finished(anim_name: StringName, piece: Node3D) -> void:
 func _rest(piece: Node3D) -> void:
 	piece.set_meta("acting", false)
 	piece.set_meta("holds", false)
+	if int(piece.get_meta("posture", 0)) > 0:  # back to its posture's idle (spell_effects.gd)
+		_posture_idle(piece)
+		return
 	var player := _actor_player(piece)
 	if player.has_animation(&"idle"):
 		player.play(&"idle", BLEND_TIME)

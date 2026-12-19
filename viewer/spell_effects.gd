@@ -108,7 +108,7 @@ const EMPOWER_REACH := 30.0         # a shaman empowers the nearest ally this ne
 const WEB_RADIUS := 6.0             # a web's slow reaches this far (ours: its actor's own power not read)
 const WEB_SLOW := 0.5
 const WEB_SECONDS := 5.0
-const ARM_MOST := 6.0               # an arm not ended by its power ends after this (ours)
+const ARM_MOST := 3.0               # an arm not ended by its power ends after this (ours)
 const ARM_FLIGHT := 0.5             # the arm's projectile flies this long (ours)
 const WRECK_REACH := 7.0            # a brickhouse smashes what is this near before it (85 degrees aside)
 const WRECK_EVERY := 0.1            # checked every 6 ticks
@@ -144,8 +144,7 @@ func funcs(power: String) -> Dictionary:
 ## Its brain chose the power (main.gd _step_brain): a posture is taken at once, wherever it stands.
 ## A fight's act (`kind` attack, ranged, cast, summon) stands a kneeling one up first.
 func chosen(piece: Node3D, power: String, kind: String) -> void:
-	if int(piece.get_meta("posture", 0)) != 0 and kind in ["attack", "ranged", "cast", "summon"] \
-			and not _is_posture(power):
+	if int(piece.get_meta("posture", 0)) != 0 and kind != "idle" and not _is_posture(power):
 		_posture(piece, 0)
 	for t: int in funcs(power):
 		var v := int(funcs(power)[t])
@@ -163,7 +162,7 @@ func _is_posture(power: String) -> bool:
 ## Its weapon class (0 hand to hand, 2 the eating set: main.gd _act_animation picks that set's animations)
 ## and its idle in it, looped.
 func _posture(piece: Node3D, weapon_class: int) -> void:
-	if int(piece.get_meta("posture", 0)) == weapon_class:
+	if int(piece.get_meta("posture", 0)) == weapon_class and weapon_class == 0:
 		return
 	piece.set_meta("posture", weapon_class)
 	main.call("_posture_idle", piece)
@@ -231,6 +230,8 @@ func begin(piece: Node3D, power: String) -> void:
 	var f := funcs(power)
 	if int(piece.get_meta("posture", 0)) != 0 and not _is_posture(power):
 		_posture(piece, 0)
+	if state(piece).has("arm"):  # an arm out of the ground goes back as its next power starts
+		_stop(piece, "arm")
 	for t: int in [SLOT_CREATE, SLOT_BEGIN]:
 		if f.has(t):
 			_run(int(f[t]), piece, power, t)
@@ -282,7 +283,7 @@ static func damage_factor(piece: Node3D, now: float) -> float:
 	if not piece.has_meta("spell"):
 		return 1.0
 	var s: Dictionary = piece.get_meta("spell")
-	return 1.0 + float(s.get("damage", 0.0)) if float(s.get("buff_until", -INF)) > now else 1.0
+	return 1.0 + _live_most(s, "damage", now)
 
 
 ## x its speed (main.gd _foe_speed).
@@ -290,7 +291,16 @@ static func speed_factor(piece: Node3D, now: float) -> float:
 	if not piece.has_meta("spell"):
 		return 1.0
 	var s: Dictionary = piece.get_meta("spell")
-	return 1.0 + float(s.get("haste", 0.0)) if float(s.get("buff_until", -INF)) > now else 1.0
+	return 1.0 + _live_most(s, "haste", now)
+
+
+## The most of `key` among its buffs still on (each power's own, with its own end).
+static func _live_most(s: Dictionary, key: String, now: float) -> float:
+	var most := 0.0
+	for b: Dictionary in (s.get("buffs", {}) as Dictionary).values():
+		if float(b["until"]) > now:
+			most = maxf(most, float(b[key]))
+	return most
 
 
 ## The power of a shield that zaps the first one to strike it (Goatman lightning shield), "" none; used up.
@@ -310,8 +320,10 @@ static func zap(piece: Node3D, now: float) -> String:
 ## blow or used up is gone for good ("shield_broken"); a timed one gone at "shield_until".
 static func absorb(piece: Node3D, amount: float, crit: bool, over_time: bool, now: float) -> float:
 	var s: Dictionary = piece.get_meta("spell")
-	if float(s.get("reduce_until", -INF)) > now:  # a share of all it takes held off (arm shields, an empowering)
-		amount *= 1.0 - clampf(float(s.get("reduce", 0.0)), 0.0, 1.0)
+	var reduce := _live_most(s, "reduce", now)  # a share of all it takes held off (an empowering, arm shields)
+	if float(s.get("reduce_until", -INF)) > now:
+		reduce = maxf(reduce, float(s.get("reduce", 0.0)))
+	amount *= 1.0 - clampf(reduce, 0.0, 1.0)
 	if not s.has("shield") or over_time or amount <= 0.0:
 		return amount
 	if now > float(s.get("shield_until", INF)):
@@ -700,7 +712,11 @@ func _run(v: int, piece: Node3D, power: String, _slot: int) -> void:
 				var held := float(main.call("control_hero", "immobilize", seconds))
 				if held > 0.0:
 					_later(held, func() -> void:
-						if _alive(piece):
+						if _alive(piece):  # the root withers: no reward, nothing held off
+							piece.set_meta("no_reward", true)
+							state(piece).erase("buffs")
+							state(piece).erase("reduce_until")
+							state(piece).erase("shield")
 							main.call("hurt_foe", piece, float(main.call("_life_top", piece)) * 10.0 + 1.0))
 		0xE8010:  # it warns its allies of the hero
 			main.call("_warn_others", piece)
@@ -714,11 +730,11 @@ func _run(v: int, piece: Node3D, power: String, _slot: int) -> void:
 					if not _alive(piece):
 						return
 					_explode(power, at)
-					_payload(piece, power, at, 0.0, 2)
+					_payload(piece, power, at)
 					for k in ticks:
 						_later(every * (k + 1), func() -> void:
 							if _alive(piece):
-								_payload(piece, power, at, 0.0, 4)))
+								_payload(piece, power, at, 0.0, 5)))  # (its burn always hits: as a thorns blow)
 		0xE4960:  # a creep mob's arm: out of the ground near the hero, striking there until the power ends
 			if hero != null:
 				var turn := randf() * TAU
@@ -1018,18 +1034,16 @@ func _allies(piece: Node3D, reach: float) -> Array:
 	return out
 
 
-## A buff of `seconds` on `q`: x(1 + damage) its blows, x(1 + haste) its speed, `reduce` of what it takes
-## held off (the stronger of a buff already on it and this one).
+## A buff of `seconds` on `q` from `power`: x(1 + damage) its blows, x(1 + haste) its speed, `reduce` of what
+## it takes held off; each power's buff ends by itself, the strongest of those on counts.
 func _buff(q: Node3D, power: String, seconds: float, damage: float, haste: float, reduce: float) -> void:
 	var s := state(q)
-	var until := _now() + seconds
-	var live := float(s.get("buff_until", -INF)) > _now()
-	s["damage"] = maxf(damage, float(s.get("damage", 0.0)) if live else 0.0)
-	s["haste"] = maxf(haste, float(s.get("haste", 0.0)) if live else 0.0)
-	s["buff_until"] = maxf(until, float(s.get("buff_until", -INF)))
-	if reduce > 0.0:
-		s["reduce"] = maxf(reduce, float(s.get("reduce", 0.0)) if float(s.get("reduce_until", -INF)) > _now() else 0.0)
-		s["reduce_until"] = maxf(until, float(s.get("reduce_until", -INF)))
+	var buffs: Dictionary = s.get("buffs", {})
+	for k: String in buffs.keys():  # (ended ones dropped)
+		if float((buffs[k] as Dictionary)["until"]) <= _now():
+			buffs.erase(k)
+	buffs[power] = {"damage": damage, "haste": haste, "reduce": reduce, "until": _now() + seconds}
+	s["buffs"] = buffs
 	var looks: Dictionary = main.call("_power_looks", power)
 	if looks.has("impact"):
 		main.call("_power_effect", String(looks["impact"]), q.position)

@@ -326,6 +326,7 @@ func world_ready(entries: Array) -> void:
 		main.script_view.call("sequence", false)
 	actors.clear()
 	by_group.clear()
+	_range_ids.clear()
 	threads.clear()
 	queues.clear()
 	inside.clear()
@@ -739,11 +740,11 @@ func _group_in_range(msg: Dictionary, hero: Node3D) -> bool:
 				reach = bytes.decode_float(0)
 	if gh == 0 and named.is_empty() and want < 0:
 		return false
-	var ids: Array = by_group.get(gh, []) if gh != 0 else actors.keys()
 	var hashes := [hash33_ci(named), hash33(named)] if not named.is_empty() else []
-	for id: float in ids:  # looked at every frame, over every actor without a group: the cheap tests first
-		var a: Dictionary = actors[id]
-		if not a["alive"] or a["deleted"]:
+	var ids: Array = by_group.get(gh, []) if gh != 0 else _range_candidates(named, hashes, want)
+	for id: float in ids:  # looked at every frame: the cheap tests first
+		var a: Dictionary = actors.get(id, {})
+		if a.is_empty() or not a["alive"] or a["deleted"]:
 			continue
 		var at := _position(id)
 		if Vector2(hero.position.x - at.x, hero.position.y - at.y).length() > reach or spawners.has(id):
@@ -755,6 +756,30 @@ func _group_in_range(msg: Dictionary, hero: Node3D) -> bool:
 			continue
 		return true
 	return false
+
+
+## The actors a range message without a group can mean (of its name or its kind), worked out again only
+## when the world's actors change: a listening scene looked at all of them every frame, and they grow
+## with every spawn (ours).
+var _range_ids := {}  # "name|kind" -> [actors.size(), ids]
+
+
+func _range_candidates(named: String, hashes: Array, want: int) -> Array:
+	var key := "%s|%d" % [named, want]
+	var known: Array = _range_ids.get(key, [])
+	if not known.is_empty() and int(known[0]) == actors.size():
+		return known[1]
+	var out := []
+	for id: float in actors:
+		var a: Dictionary = actors[id]
+		if want >= 0 and _sno_of(String(a["actor"])) != want:
+			continue
+		if not named.is_empty() and String(a["name"]).to_lower() != named \
+				and not hashes.has(int(a["marker"].get("hash", 0))):
+			continue
+		out.append(id)
+	_range_ids[key] = [actors.size(), out]
+	return out
 
 
 func _fire_conductor(name: String, event: int, args: Array, check: Callable) -> void:

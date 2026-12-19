@@ -398,6 +398,15 @@ func _holds(e: Dictionary, seen: Dictionary, w: Dictionary, now: float) -> bool:
 	return true
 
 
+## Whether a power's name (lower case) is an eating one (EatCorpse, ZombieEatStart, CryptChildEat): "eat"
+## as a word of its own, not inside one (a MeleeAttack, a FireBreath took no blow before).
+static var _eat_word: RegEx
+static func _eating(n: String) -> bool:
+	if _eat_word == null:
+		_eat_word = RegEx.create_from_string("(^|[^a-z])eat|eat(corpse|start|stop)|zombieeat|childeat")
+	return _eat_word.search(n) != null
+
+
 ## What an entry's power makes the monster do (our reading of the power names): "attack" (a melee
 ## weapon or skill), "ranged", "close" (go to the target), "wander", "away", "circle", "idle", or ""
 ## (no power: the entry only switches state), "portal" (a treasure goblin's portal out), "alert" (its cry).
@@ -423,7 +432,7 @@ static func kind_of(power: String) -> String:
 		return "idle"  # a shield or aura on itself (Maghda's TriuneSummoner_Shield): no blow (ours)
 	if n.contains("summon"):
 		return "summon"
-	if n.begins_with("ai_") or n.contains("eat"):
+	if n.begins_with("ai_") or _eating(n):
 		return "idle"
 	if n.contains("laugh") or n.contains("taunt") or n.contains("emote") or n.contains("idle") or n.contains("cower"):
 		return "idle"  # a laugh, a taunt: no blow (ours)

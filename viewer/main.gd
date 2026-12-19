@@ -20890,6 +20890,7 @@ func _cast_done(w: Dictionary, piece: Node3D) -> void:
 ## power does is the power's): not an AI action, and not one that moves its owner.
 func _casts_in_place(g: Object, power: String) -> bool:
 	return not power.is_empty() and power_scripts != null and int(BrainsLib.power_spec(g, power)["action"]) < 0 \
+			and not power.get_file().to_lower().contains("passive") \
 			and bool(power_scripts.call("runs", power)) and not bool(power_scripts.call("is_walk", power))
 
 

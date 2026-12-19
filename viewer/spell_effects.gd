@@ -89,9 +89,20 @@ func funcs(power: String) -> Dictionary:
 	return funcs_of[power]
 
 
-## Whether the power is one of ours to run (it names a built-in effect at all).
-func has_effects(power: String) -> bool:
-	return not funcs(power).is_empty()
+## Whether the power has an End effect (run when its animation is over: main.gd _spell_end).
+func has_end(power: String) -> bool:
+	return funcs(power).has(SLOT_END)
+
+
+## The monster died: its powers' states end with it (seen again, not hidden; no shield, no pulse).
+static func died(piece: Node3D) -> void:
+	var s: Dictionary = piece.get_meta("spell")
+	if bool(s.get("hidden", false)):
+		for c: Node in piece.get_children():
+			if c is Node3D and c.has_meta("spell_was_visible"):
+				(c as Node3D).visible = bool(c.get_meta("spell_was_visible"))
+				c.remove_meta("spell_was_visible")
+	piece.set_meta("spell", {"token": int(s.get("token", 0))})
 
 
 ## Whether a power our name reading leaves standing (an eating, a burrowing, a shield, a rage) does
@@ -118,6 +129,8 @@ func contact(piece: Node3D, power: String) -> bool:
 	if not f.has(SLOT_CONTACT0):
 		return false
 	var v := int(f[SLOT_CONTACT0])
+	if v in NONE or v == 0xE7003:
+		return true  # nothing (a whirlwind's steering: its pulses hit)
 	if not (v in DONE):
 		return false  # the engine's blow or shot (ENGINE_CONTACTS), or one not done here yet
 	_run(v, piece, power, SLOT_CONTACT0)
@@ -220,7 +233,6 @@ func _burrow_out(piece: Node3D) -> void:
 		return
 	s.erase("burrow")
 	_hide(piece, false)
-	s["used_spawn"] = true
 
 
 func _hide(piece: Node3D, on: bool) -> void:
@@ -271,8 +283,10 @@ func _pulse(piece: Node3D, key: String, every: float, seconds: float, step: Call
 	var token := int(s.get("token", 0)) + 1
 	s["token"] = token
 	s[key] = token
-	main.get_tree().create_timer(maxf(every, 0.05)).timeout.connect(
-			_tick.bind(piece, key, token, maxf(every, 0.05), _now() + seconds, step))
+	if every <= 0.0:
+		every = 1.0  # (an interval of none: the tags' default second)
+	every = maxf(every, 0.1)
+	main.get_tree().create_timer(every).timeout.connect(_tick.bind(piece, key, token, every, _now() + seconds, step))
 
 
 func _tick(piece: Variant, key: String, token: int, every: float, stop_at: float, step: Callable) -> void:
@@ -318,7 +332,6 @@ func _run(v: int, piece: Node3D, power: String, _slot: int) -> void:
 			_payload(piece, power, _contact_point(piece, power))
 		0x54101:  # a charge's hit at its contact point, knocked back 8; its visual buff ends
 			_payload(piece, power, _contact_point(piece, power), KNOCK_CHARGE, 1)
-			s.erase("charge")
 		0x2000:  # knocked back, the power's target only, within Payload Param 0
 			_payload(piece, power, piece.position, KNOCK_DEFAULT)
 		0x22000:  # around the power's target (the hero's place): players only
@@ -390,8 +403,8 @@ func _run(v: int, piece: Node3D, power: String, _slot: int) -> void:
 				var yaw := atan2(hero.position.y - piece.position.y, hero.position.x - piece.position.x)
 				if absf(angle_difference(piece.rotation.z, yaw)) > deg_to_rad(30.0):
 					main.call("_turn_to", piece, yaw)
-		0x54100:  # a charge begins: its visual buff (the move is the power's walk: not ours yet)
-			s["charge"] = true
+		0x54100:  # a charge begins: its visual buff (not shown) and its move (the power's walk: not ours yet)
+			pass
 		# --- pulses
 		0xF2280:
 			pass  # the breath's target stamped to where the hero stands (the pulses go round the caster)

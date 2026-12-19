@@ -2876,6 +2876,8 @@ const PowerScriptsLib := preload("res://viewer/power_scripts.gd")
 var power_scripts: Node = null      # the powers' own scripts (power_scripts.gd)
 const SpellEffectsLib := preload("res://viewer/spell_effects.gd")
 var spell_effects: RefCounted = null  # the built-in spell effects of monster powers (spell_effects.gd, braki2 245)
+const NO_SPELL := {}  # (a monster with no power states)
+const CAST_REST := 0.5  # a power cast in place with no animation is not cast again sooner (ours)
 const ScriptViewLib := preload("res://viewer/script_view.gd")
 const EffectGroupsLib := preload("res://viewer/effect_groups.gd")
 const ShakesLib := preload("res://viewer/shakes.gd")
@@ -5744,7 +5746,7 @@ const MOD_KNOCKBACK_WEIGHT := 90
 func knock_back(piece: Node3D, magnitude: float, height := KNOCKBACK_HEIGHT, gravity := KNOCKBACK_GRAVITY) -> void:
 	if walker == null or not is_instance_valid(piece) or piece.get_meta("dead", false):
 		return
-	if float((piece.get_meta("spell", {}) as Dictionary).get("cc_immune_until", -INF)) > _now():
+	if piece.has_meta("spell") and float((piece.get_meta("spell") as Dictionary).get("cc_immune_until", -INF)) > _now():
 		return  # whirling (spell_effects.gd): immune to knockback
 	var mods := _monster_mods(piece)
 	var weight := _mod(mods, MOD_KNOCKBACK_WEIGHT) if not mods.is_empty() else 1.0
@@ -9772,6 +9774,8 @@ func _crawler_out(target: Variant) -> void:
 func _die(g: Object, piece: Node3D) -> void:
 	_interrupt_swing(piece)  # (braki2 248)
 	piece.set_meta("dead", true)
+	if piece.has_meta("spell"):
+		SpellEffectsLib.died(piece)  # its powers' states end (spell_effects.gd)
 	if piece.has_meta("frozen_speed"):  # frozen to death: its animation goes on (its death plays)
 		var p := _actor_player(piece)
 		if p != null:
@@ -15863,6 +15867,8 @@ func _dismiss_hero_pet(e: Dictionary, dies := false) -> void:
 		_take_out_piece(piece)
 		return
 	piece.set_meta("dead", true)
+	if piece.has_meta("spell"):
+		SpellEffectsLib.died(piece)
 	for w: Dictionary in wanderers.duplicate():
 		if w["piece"] == piece:
 			wanderers.erase(w)
@@ -19665,7 +19671,7 @@ func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: f
 			var g := _native_game()
 			var power := String(e["power"])
 			var kind := BrainsLib.act_of(g, power)
-			if kind in ["idle", "summon"] and _casts_in_place(g, power):
+			if kind in ["idle", "summon"] and _casts_in_place(g, power, kind):
 				kind = "cast"  # its own script does it (a shield, a buff, a summoning: braki2 245)
 			if kind not in ["attack", "ranged", "summon", "cast"]:
 				brains.call("started", w, now)  # its cool-down from now (a cast's from its use: _cast_done)
@@ -20167,7 +20173,7 @@ func _target_facts(piece: Node3D, who: Node3D, out: Dictionary) -> Dictionary:
 			else angle_difference(atan2(piece.basis.x.y, piece.basis.x.x), atan2(to.y, to.x))
 	out["boss_fight"] = hero and not boss_run.is_empty() and bool(boss_run.get("in", false))
 	# its power's states (spell_effects.gd; conditions 30 to 33, 44 and 45)
-	var spell: Dictionary = who.get_meta("spell", {}) if not hero else {}
+	var spell: Dictionary = who.get_meta("spell") if not hero and who.has_meta("spell") else NO_SPELL
 	out["burrowed"] = spell.has("burrow")
 	out["stealthed"] = spell.has("stealth")
 	out["enraged"] = float(spell.get("enraged_until", -INF)) > _now()
@@ -20901,19 +20907,20 @@ func _cast_done(w: Dictionary, piece: Node3D) -> void:
 	brains.call("started", w, _now(), hold)
 	_foe(piece)
 	var spec: Array = monster_specs.get(String(piece.get_meta("actor", "")), [])
-	if spec.size() > 4 and (int(spec[4]) & ElitesLib.FLAG_BOSS) != 0:
-		return
+	if spec.size() > 4 and (int(spec[4]) & ElitesLib.FLAG_BOSS) != 0 and hold <= 0.0:
+		return  # (a boss keeps its power, but not a buff it has just cast in place)
 	w["think"] = 0.0
 ## Whether a monster's power that our reading of its name leaves standing (a shield, a buff, an aura)
 ## or takes for a summoning is done by its own script, where the monster stands (braki2 245: what a
 ## power does is the power's): not an AI action, and not one that moves its owner.
-func _casts_in_place(g: Object, power: String) -> bool:
+func _casts_in_place(g: Object, power: String, kind := "idle") -> bool:
 	if power.is_empty() or power_scripts == null or int(BrainsLib.power_spec(g, power)["action"]) >= 0 \
 			or power.get_file().to_lower().contains("passive"):
 		return false
 	if bool(power_scripts.call("runs", power)):
 		return not bool(power_scripts.call("is_walk", power))
-	return spell_effects != null and bool(spell_effects.call("casts_in_place", power))  # its built-in effects
+	# its built-in effects (a summoning they do not do stays our summoning: _brain_summon)
+	return kind == "idle" and spell_effects != null and bool(spell_effects.call("casts_in_place", power))
 
 
 func _step_hunter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float) -> void:
@@ -20967,6 +20974,8 @@ func _step_hunter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: 
 			piece.set_meta("swing_power", power)
 			piece.set_meta("swing_end_at", now + maxf(length, contact))  # its animation over: its End (_spell_end)
 			get_tree().create_timer(contact).timeout.connect(_swing_contact.bind(piece, swing, power, reach, shot, run))
+			if in_place:  # not cast again before its animation is over (a buff is seldom offensive: no cool-down)
+				w["power_ready"] = maxf(float(w.get("power_ready", -INF)), now + maxf(length, CAST_REST))
 		_cast_done(w, piece)
 		return
 	if w.get("closing_due", false):
@@ -21110,7 +21119,8 @@ func _swing_contact(target: Variant, swing: int, power: String, reach: float, sh
 	if spell_effects != null:
 		var rest := maxf(float(piece.get_meta("swing_end_at", 0.0)) - _now(), 0.0)
 		piece.remove_meta("swing_end_at")
-		get_tree().create_timer(maxf(rest, 0.01)).timeout.connect(_spell_end.bind(piece, power))
+		if bool(spell_effects.call("has_end", power)):
+			get_tree().create_timer(maxf(rest, 0.01)).timeout.connect(_spell_end.bind(piece, power))
 		if bool(spell_effects.call("contact", piece, power)):
 			return
 	if shot:

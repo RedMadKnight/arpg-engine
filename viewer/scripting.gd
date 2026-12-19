@@ -696,10 +696,9 @@ func _conductor_triggers(hero: Node3D) -> void:
 					if _inside(hero, at, reach):
 						who = PLAYER
 				else:
-					for p: Node3D in main.world_actors:
-						if is_instance_valid(p) and p.visible and not p.get_meta("dead", false) \
-								and String(p.get_meta("actor", "")).get_file().get_basename().to_lower() == l["entrant"] \
-								and _inside(p, at, reach):
+					for p: Node3D in main.world_actors:  # (every frame: where it stands first, its name last)
+						if is_instance_valid(p) and _inside(p, at, reach) and p.visible and not p.get_meta("dead", false) \
+								and String(p.get_meta("actor", "")).get_file().get_basename().to_lower() == l["entrant"]:
 							who = float(p.get_meta("script_id")) if p.has_meta("script_id") else PLAYER
 							break
 				if who != null:
@@ -741,18 +740,20 @@ func _group_in_range(msg: Dictionary, hero: Node3D) -> bool:
 	if gh == 0 and named.is_empty() and want < 0:
 		return false
 	var ids: Array = by_group.get(gh, []) if gh != 0 else actors.keys()
-	for id: float in ids:
+	var hashes := [hash33_ci(named), hash33(named)] if not named.is_empty() else []
+	for id: float in ids:  # looked at every frame, over every actor without a group: the cheap tests first
 		var a: Dictionary = actors[id]
-		if not a["alive"] or a["deleted"] or spawners.has(id):
+		if not a["alive"] or a["deleted"]:
+			continue
+		var at := _position(id)
+		if Vector2(hero.position.x - at.x, hero.position.y - at.y).length() > reach or spawners.has(id):
 			continue
 		if want >= 0 and (_sno_of(String(a["actor"])) != want or not _active(id)):
 			continue  # not that kind, or another mode's copy
-		if not named.is_empty() and String(a["name"]).to_lower() != named and \
-				not [hash33_ci(named), hash33(named)].has(int(a["marker"].get("hash", 0))):
+		if not named.is_empty() and String(a["name"]).to_lower() != named \
+				and not hashes.has(int(a["marker"].get("hash", 0))):
 			continue
-		var at := _position(id)
-		if Vector2(hero.position.x - at.x, hero.position.y - at.y).length() <= reach:
-			return true
+		return true
 	return false
 
 

@@ -20454,9 +20454,12 @@ func _brain_summon(w: Dictionary, piece: Node3D, player: AnimationPlayer, to_her
 ## A monster `actor` summoned by `owner` at the walkable ground nearest `at` (climbing out when `rise`):
 ## on its summoner's natural team, its summoner known (meta "summoner"), hunting at once. null when it
 ## could not be made.
-func summon_by(owner: Node3D, actor: String, at: Vector3, rise := true) -> Node3D:
+## `counted`: also on its summoner's brain count (w "summoned", "summon_total": conditions 21 to 23).
+## Its ground is the walkable ground of its summoner's own area (never behind a wall).
+func summon_by(owner: Node3D, actor: String, at: Vector3, rise := true, counted := false) -> Node3D:
 	if walk_map != null and not walk_map.is_empty():
-		at = walk_map.centre_of(walk_map.nearest_walkable(at, 8))
+		at = walk_map.centre_of(walk_map.nearest_walkable(at, 8,
+				int(walk_map.component.get(walk_map.cell_of(owner.position), -1))))
 	var kid := spawn_monster(actor, at, rise)
 	if kid == null:
 		return null
@@ -20465,6 +20468,11 @@ func summon_by(owner: Node3D, actor: String, at: Vector3, rise := true) -> Node3
 	for other: Dictionary in wanderers:
 		if other["piece"] == kid:
 			other["hunting"] = true
+		elif counted and other["piece"] == owner:
+			var mine: Array = other.get("summoned", [])
+			mine.append(kid)
+			other["summoned"] = mine
+			other["summon_total"] = int(other.get("summon_total", 0)) + 1
 	return kid
 
 

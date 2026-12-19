@@ -147,7 +147,7 @@ static func died(piece: Node3D) -> void:
 func casts_in_place(power: String) -> bool:
 	for t: int in funcs(power):
 		var v: int = funcs(power)[t]
-		if v in DONE and not (v in [0xC3000, 0xF2280, 0x54100]):  # (a look or an aim alone is no cast)
+		if v in DONE and not (v in [0xC3000, 0xF2280]) and not (v in LANDINGS):  # (a look or an aim alone is no cast)
 			return true
 	return false
 
@@ -387,11 +387,13 @@ func _run(v: int, piece: Node3D, power: String, _slot: int) -> void:
 			for i in kids:
 				if not list.is_empty():
 					_later(KID_EVERY * i, func() -> void:
-						_summon(piece, power, String(list[0]), piece.position, false, true))
+						if _alive(piece):
+							_summon(piece, power, String(list[0]), piece.position, false, true))
 			_later(KID_EVERY * kids + 0.05, func() -> void:
 				if not _alive(piece):
 					return
 				_burrow_out(piece)
+				piece.set_meta("instead_rolled", false)  # its burst was its death's power: not again
 				main.call("hurt_foe", piece, float(main.call("_life_top", piece)) * 10.0 + 1.0)
 				piece.visible = false)  # nothing of it is left
 		0x19800:  # suicide
@@ -511,6 +513,8 @@ func _run(v: int, piece: Node3D, power: String, _slot: int) -> void:
 			var n := _summon_count(piece, power)
 			if not list.is_empty() and n > 0:
 				_later(UNIQUE_SUMMON_DELAY, func() -> void:
+					if not _alive(piece):
+						return
 					for _i in n:
 						_summon(piece, power, String(list[0]), _near(piece), true, true))
 		0xF0E00:  # a wall spits its monsters one every 9 ticks
@@ -519,7 +523,8 @@ func _run(v: int, piece: Node3D, power: String, _slot: int) -> void:
 			for i in n:
 				if not list.is_empty():
 					_later(WALL_EVERY * i, func() -> void:
-						_summon(piece, power, String(list[0]), piece.position + _facing(piece) * 2.0, false, false))
+						if _alive(piece):
+							_summon(piece, power, String(list[0]), piece.position + _facing(piece) * 2.0, false, false))
 		0x4B000:  # spore pods in a line before it, one every 30 ticks
 			var list := _summon_list(piece)
 			var n := _summon_count(piece, power)
@@ -529,7 +534,8 @@ func _run(v: int, piece: Node3D, power: String, _slot: int) -> void:
 				if not list.is_empty():
 					var step := float(i + 1)
 					_later(POD_EVERY * i, func() -> void:
-						_summon(piece, power, String(list[0]), piece.position + _facing(piece) * (2.0 + gap * step), false, false))
+						if _alive(piece):
+							_summon(piece, power, String(list[0]), piece.position + _facing(piece) * (2.0 + gap * step), false, false))
 		0x2E000:  # it turns into its summon slot 0 where it stands
 			var list := _summon_list(piece)
 			if not list.is_empty():
@@ -621,7 +627,7 @@ func _summon_count(piece: Node3D, power: String, fallback := 2) -> int:
 func _summon(piece: Node3D, power: String, actor: String, at: Vector3, rise: bool, no_reward: bool, counted := true) -> Node3D:
 	if not _alive(piece) or actor.is_empty():
 		return null
-	var kid: Node3D = main.call("summon_by", piece, actor, at, rise)
+	var kid: Node3D = main.call("summon_by", piece, actor, at, rise, counted)
 	if kid == null:
 		return null
 	if no_reward:
@@ -633,10 +639,10 @@ func _summon(piece: Node3D, power: String, actor: String, at: Vector3, rise: boo
 		var kids: Array = s.get("kids", [])
 		kids.append(kid)
 		s["kids"] = kids
-	var life := _tag(power, TAG_SUMMON_LIFE, -1.0)
+	var life := _tag(power, TAG_SUMMON_LIFE, -1.0) if counted else 0.0  # (a new form or a risen one lives on)
 	if life < 0.0:
 		life = float(_monster_file(piece).get("summon_life", 0.0))
-	if life > 0.0 and _tag(power, TAG_SUMMON_LIFE, -1.0) != 1.0:  # (1, the tag's default, read as unset: ours)
+	if life > 0.0:
 		_later(life, func() -> void:
 			if _alive(kid):
 				main.call("hurt_foe", kid, float(main.call("_life_top", kid)) * 10.0 + 1.0))
@@ -676,7 +682,8 @@ func _resurrect(piece: Node3D, power: String) -> void:
 		if not is_instance_valid(c):
 			continue
 		var body := c as Node3D
-		if not body.get_meta("dead", false) or body.get_meta("fading", false) or body.get_meta("sunk", false):
+		if not body.get_meta("dead", false) or body.get_meta("fading", false) or body.get_meta("sunk", false) \
+				or body.has_meta("script_id"):
 			continue
 		var d := Vector2(body.position.x - piece.position.x, body.position.y - piece.position.y).length()
 		if d >= best_d or int(_monster_file(body).get("race", -2)) != race:
@@ -738,7 +745,13 @@ func _landing(piece: Node3D, power: String) -> Vector3:
 ## straight line over whatever lies between, and it cannot be cut short.
 func leap(piece: Node3D, power: String, seconds: float, reach: float) -> void:
 	var land := _landing(piece, power)
-	land = _walkable(land)
+	var wm: Variant = main.get("walk_map")
+	if wm != null and not (wm as Object).call("is_empty"):  # cut at the first wall on the way
+		var whole := Vector2(land.x - piece.position.x, land.y - piece.position.y).length()
+		var gets := float((wm as Object).call("missile_reach", piece.position, land))
+		if whole > 0.01 and gets < whole:
+			land = piece.position.lerp(land, gets / whole)
+	land = _walkable(land, piece)
 	begin(piece, power)
 	var from := piece.position
 	var far := Vector2(land.x - from.x, land.y - from.y).length()
@@ -757,9 +770,10 @@ func leap(piece: Node3D, power: String, seconds: float, reach: float) -> void:
 	tween.finished.connect(func() -> void:
 		if not is_instance_valid(piece):
 			return
-		piece.remove_meta("acting")
-		if not _alive(piece):
+		if not _alive(piece):  # died in the air: it falls where it was, on the ground
+			piece.position = _walkable(piece.position, piece)
 			return
+		piece.remove_meta("acting")
 		piece.position = land
 		main.call("_move_body", piece)
 		_landed(piece, power, reach))
@@ -777,9 +791,12 @@ func _landed(piece: Node3D, power: String, reach: float) -> void:
 	end(piece, power)
 
 
-func _walkable(at: Vector3) -> Vector3:
+## The walkable ground nearest `at` in `piece`'s own area (never behind a wall).
+func _walkable(at: Vector3, piece: Node3D) -> Vector3:
 	var wm: Variant = main.get("walk_map")
 	if wm != null and not (wm as Object).call("is_empty"):
-		var key: Vector2i = (wm as Object).call("nearest_walkable", at, 8)
-		return (wm as Object).call("centre_of", key)
+		var map := wm as Object
+		var area := int((map.get("component") as Dictionary).get(map.call("cell_of", piece.position), -1))
+		var key: Vector2i = map.call("nearest_walkable", at, 8, area)
+		return map.call("centre_of", key)
 	return at

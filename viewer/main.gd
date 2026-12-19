@@ -335,6 +335,7 @@ func _ready() -> void:
 	power_scripts = PowerScriptsLib.new()
 	add_child(power_scripts)
 	power_scripts.call("setup", self)
+	spell_effects = SpellEffectsLib.new(self)
 	script_view = ScriptViewLib.new()
 	add_child(script_view)
 	script_view.call("setup", self)
@@ -2873,6 +2874,8 @@ const QuestsLib := preload("res://viewer/quests.gd")
 const ScriptingLib := preload("res://viewer/scripting.gd")
 const PowerScriptsLib := preload("res://viewer/power_scripts.gd")
 var power_scripts: Node = null      # the powers' own scripts (power_scripts.gd)
+const SpellEffectsLib := preload("res://viewer/spell_effects.gd")
+var spell_effects: RefCounted = null  # the built-in spell effects of monster powers (spell_effects.gd, braki2 245)
 const ScriptViewLib := preload("res://viewer/script_view.gd")
 const EffectGroupsLib := preload("res://viewer/effect_groups.gd")
 const ShakesLib := preload("res://viewer/shakes.gd")
@@ -5741,6 +5744,8 @@ const MOD_KNOCKBACK_WEIGHT := 90
 func knock_back(piece: Node3D, magnitude: float, height := KNOCKBACK_HEIGHT, gravity := KNOCKBACK_GRAVITY) -> void:
 	if walker == null or not is_instance_valid(piece) or piece.get_meta("dead", false):
 		return
+	if float((piece.get_meta("spell", {}) as Dictionary).get("cc_immune_until", -INF)) > _now():
+		return  # whirling (spell_effects.gd): immune to knockback
 	var mods := _monster_mods(piece)
 	var weight := _mod(mods, MOD_KNOCKBACK_WEIGHT) if not mods.is_empty() else 1.0
 	if _mod(mods, MOD_IMMUNE_TO_KNOCKBACK) > 0.0 or weight <= 0.0:
@@ -6147,7 +6152,7 @@ func _payload_foes(shape: Dictionary, source: Vector3, point: Vector3, clicked: 
 	var from := Vector2(source.x, source.y)
 	var foes := []
 	var live := world_actors.filter(func(q: Node3D) -> bool:
-		return _foe(q) and q.visible and not q.get_meta("dead", false))
+		return _foe(q) and q.visible and not q.get_meta("dead", false) and not SpellEffectsLib.untargetable(q))
 	if kind == SkillsLib.PAYLOAD_MELEE or kind == SkillsLib.PAYLOAD_SINGLE and is_instance_valid(clicked):
 		var reach := p0 if p0 > 0.0 else radius if radius > 0.0 else HIT_REACH
 		if is_instance_valid(clicked) and clicked in live and _gap(clicked, from) <= reach:
@@ -8583,7 +8588,7 @@ func _strike(damage: float, kind := "", reach_of := HIT_REACH, arc := HIT_ARC, p
 func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_gem := false) -> void:
 	var g := _native_game()
 	var top: float = _life_top(piece)
-	if piece.get_meta("invulnerable", false):  # a script's ActorSetInvulnerable (a boss between phases)
+	if piece.get_meta("invulnerable", false) or SpellEffectsLib.invulnerable(piece):  # a script's ActorSetInvulnerable (a boss between phases); burrowed (spell_effects.gd)
 		if by_hero:
 			float_number(piece, FLOAT_IMMUNE)
 			_hit_shown(g, piece, kind, false, true, true)  # the immune woosh
@@ -8667,6 +8672,8 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 		_warn_others(piece)
 		return
 	var dealt: float = affix_powers.call("hurt", piece, damage, by_hero) if affix_powers != null else damage
+	if piece.has_meta("spell"):  # a shield of its power's (spell_effects.gd) takes it first
+		dealt = SpellEffectsLib.absorb(piece, dealt, crit and blow, kind == "bleed" or blow_over_time, _now())
 	if by_hero:  # its floating number (a trap's blow shows none): a bleed's ticks summed, a critical's own
 		float_number(piece, FLOAT_DOT_DONE if kind == "bleed" or blow_over_time else (FLOAT_CRIT_DONE if crit else FLOAT_DONE), dealt)
 	var before := float(piece.get_meta("life", top))
@@ -20159,6 +20166,11 @@ func _target_facts(piece: Node3D, who: Node3D, out: Dictionary) -> Dictionary:
 	out["bearing"] = 0.0 if who == piece or Vector2(to.x, to.y).length() < 0.001 \
 			else angle_difference(atan2(piece.basis.x.y, piece.basis.x.x), atan2(to.y, to.x))
 	out["boss_fight"] = hero and not boss_run.is_empty() and bool(boss_run.get("in", false))
+	# its power's states (spell_effects.gd; conditions 30 to 33, 44 and 45)
+	var spell: Dictionary = who.get_meta("spell", {}) if not hero else {}
+	out["burrowed"] = spell.has("burrow")
+	out["stealthed"] = spell.has("stealth")
+	out["enraged"] = float(spell.get("enraged_until", -INF)) > _now()
 	return out
 
 
@@ -20879,7 +20891,14 @@ func _cast_done(w: Dictionary, piece: Node3D) -> void:
 	if (w.get("brain_slots", []) as Array).is_empty():
 		w.erase("skill_taken")  # a brainless monster takes a skill again (_step_skills)
 		return
-	brains.call("started", w, _now())  # the entry's cool-down from its use
+	# the entry's cool-down from its use; a buff or summoning cast in place waits at least out its buff
+	# (Buff Duration Min + Delta, default 15 s; ours: its brain entry may have no cool-down at all, and the
+	# buff it keeps up is not tracked on the monster)
+	var hold := 0.0
+	if String(w.get("act", "")) == "cast":
+		var power := String(w.get("power", ""))
+		hold = maxf(_power_value(power, 0x513C0, 15.0) + _power_value(power, 0x513D0, 0.0), 1.0)
+	brains.call("started", w, _now(), hold)
 	_foe(piece)
 	var spec: Array = monster_specs.get(String(piece.get_meta("actor", "")), [])
 	if spec.size() > 4 and (int(spec[4]) & ElitesLib.FLAG_BOSS) != 0:
@@ -20889,9 +20908,12 @@ func _cast_done(w: Dictionary, piece: Node3D) -> void:
 ## or takes for a summoning is done by its own script, where the monster stands (braki2 245: what a
 ## power does is the power's): not an AI action, and not one that moves its owner.
 func _casts_in_place(g: Object, power: String) -> bool:
-	return not power.is_empty() and power_scripts != null and int(BrainsLib.power_spec(g, power)["action"]) < 0 \
-			and not power.get_file().to_lower().contains("passive") \
-			and bool(power_scripts.call("runs", power)) and not bool(power_scripts.call("is_walk", power))
+	if power.is_empty() or power_scripts == null or int(BrainsLib.power_spec(g, power)["action"]) >= 0 \
+			or power.get_file().to_lower().contains("passive"):
+		return false
+	if bool(power_scripts.call("runs", power)):
+		return not bool(power_scripts.call("is_walk", power))
+	return spell_effects != null and bool(spell_effects.call("casts_in_place", power))  # its built-in effects
 
 
 func _step_hunter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float) -> void:
@@ -20939,7 +20961,10 @@ func _step_hunter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: 
 			if power_scripts != null and not power.is_empty() and bool(power_scripts.call("runs", power)) \
 					and not bool(power_scripts.call("is_walk", power)):
 				run = power_scripts.call("cast_by", power, piece, walker, walker.position)
+			elif spell_effects != null:  # else its built-in spell effects (spell_effects.gd): Create and Begin now
+				spell_effects.call("begin", piece, power)
 			piece.set_meta("swing_run", run)
+			piece.set_meta("swing_power", power)
 			get_tree().create_timer(contact).timeout.connect(_swing_contact.bind(piece, swing, power, reach, shot, run))
 		_cast_done(w, piece)
 		return
@@ -21076,10 +21101,19 @@ func _swing_contact(target: Variant, swing: int, power: String, reach: float, sh
 			power_scripts.call("contact", run, 0)
 		power_scripts.call("finish", run)
 		return
+	piece.remove_meta("swing_power")
+	if piece.get_meta("dead", false):
+		return
+	# its built-in contact effect (spell_effects.gd) in place of the blow or shot, then its End
+	if spell_effects != null and bool(spell_effects.call("contact", piece, power)):
+		spell_effects.call("end", piece, power)
+		return
 	if shot:
 		_monster_shot(piece, power, reach)
 	else:
 		_monster_lands(piece, reach, power)
+	if spell_effects != null:
+		spell_effects.call("end", piece, power)
 
 
 ## The monster's pending swing (if any, before its contact) cancelled.
@@ -21090,8 +21124,12 @@ func _interrupt_swing(piece: Node3D) -> void:
 	piece.remove_meta("swing_at")
 	var run: Dictionary = piece.get_meta("swing_run", {})
 	piece.remove_meta("swing_run")
+	var cut := String(piece.get_meta("swing_power", ""))
+	piece.remove_meta("swing_power")
 	if not run.is_empty() and power_scripts != null:
 		power_scripts.call("interrupt", run)  # its OnInterrupt; it never reaches its contact
+	elif spell_effects != null and not cut.is_empty():
+		spell_effects.call("interrupted", piece, cut)  # its built-in Interrupted effect
 	for w: Dictionary in wanderers:
 		if w["piece"] == piece:
 			var times := _monster_times(piece)
@@ -21194,14 +21232,17 @@ func _monster_projectile_speed(piece: Node3D) -> float:
 
 ## A foe's attack at its contact moment: the hero, still in reach and alive, loses life; its power's
 ## impact shows on the hero (and a projectile's explosion where it struck).
-func _monster_lands(target: Variant, reach: float, power := "", shot := false) -> void:
+## A spell effect's payload (spell_effects.gd) gives where its area is centred (`centre`, else the
+## monster), a knockback of its own (`knock` > 0) and its delivery (`delivery` >= 0, else its power's).
+func _monster_lands(target: Variant, reach: float, power := "", shot := false, centre := Vector3(NAN, 0, 0),
+		knock := 0.0, delivery_of := -1) -> void:
 	# untyped: the timer may fire after the world was built again and the monster freed
 	if hero_dead or not is_instance_valid(target) or walker == null:
 		return
 	var piece: Node3D = target
 	if piece.get_meta("dead", false):
 		return
-	var d := walker.position - piece.position
+	var d := walker.position - (piece.position if is_nan(centre.x) else centre)
 	var looks := _power_looks(power)
 	if shot:
 		for kind: String in ["explosion", "ground"]:
@@ -21212,7 +21253,7 @@ func _monster_lands(target: Variant, reach: float, power := "", shot := false) -
 	var gear := gear_stats()
 	# the blow's delivery and payload (_delivery, _unavoidable): an unavoidable one skips the dodge and
 	# the to-hit roll; thorns answer only a melee or ranged delivery that triggers hit procs
-	var delivery := _delivery(power, shot)
+	var delivery := _delivery(power, shot) if delivery_of < 0 else delivery_of
 	var thorny := delivery in [DELIVERY_MELEE, DELIVERY_RANGED] and _power_value(power, TAG_TRIGGERS_HIT_PROCS, 1.0) > 0.0
 	if not _unavoidable(power, delivery):
 		# dodge first (the ranged bonus for a ranged delivery, the melee one for any other): a dodged
@@ -21290,12 +21331,13 @@ func _monster_lands(target: Variant, reach: float, power := "", shot := false) -
 	for c: Dictionary in _tag_controls(power):
 		if randf() < float(c["chance"]):
 			control_hero(String(c["kind"]), float(c["seconds"]), float(c["amount"]), piece.position)
-	if _power_value(power, TAG_CAUSES_KNOCKBACK, 0.0) != 0.0 and affix_powers != null:  # not 0 (braki2 220)
+	if (knock > 0.0 or _power_value(power, TAG_CAUSES_KNOCKBACK, 0.0) != 0.0) and affix_powers != null:  # not 0 (braki2 220)
 		var foe_scalar: float = 1.0 + float((power_scripts.call("foe_stats", piece) as Dictionary).get("knockback_scalar", 0.0)) \
 				if power_scripts != null else 1.0
-		var far := control_hero("knockback", 0.0, _power_value(power, TAG_KNOCKBACK_MAGNITUDE, KNOCKBACK) * foe_scalar)
+		var magnitude := knock if knock > 0.0 else _power_value(power, TAG_KNOCKBACK_MAGNITUDE, KNOCKBACK)
+		var far := control_hero("knockback", 0.0, magnitude * foe_scalar)
 		if far > 0.0:
-			affix_powers.call("push_hero", piece.position, far)
+			affix_powers.call("push_hero", piece.position if is_nan(centre.x) else centre, far)
 	if affix_powers != null and not hero_dead:
 		affix_powers.call("landed", piece)  # Knockback, Nightmarish
 
@@ -22342,8 +22384,8 @@ func _pick_actor(at: Vector2, fresh := true) -> Node3D:
 		if not is_instance_valid(one):
 			continue
 		var piece := one as Node3D
-		if not piece.is_visible_in_tree():
-			continue
+		if not piece.is_visible_in_tree() or SpellEffectsLib.untargetable(piece):
+			continue  # (burrowed or stealthed by its power: spell_effects.gd)
 		if still and not piece.get_meta("creature", false):
 			continue
 		if walker != null and piece.get_meta("looted", false) and _spent(piece):

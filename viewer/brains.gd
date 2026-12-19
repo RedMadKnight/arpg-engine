@@ -275,10 +275,12 @@ func decide(w: Dictionary, seen: Dictionary, now: float) -> Dictionary:
 
 
 ## The entry taken last has started (its power used, at once for an AI action): its cool-down begins.
-func started(w: Dictionary, now: float) -> void:
+## `at_least`: seconds the entry waits however short its own cool-down (a buff or summoning cast in
+## place waits out its buff: main.gd _cast_done).
+func started(w: Dictionary, now: float, at_least := 0.0) -> void:
 	var pending: Array = w.get("brain_pending", [])
 	if pending.size() == 2:
-		(w["brain_cd"] as Dictionary)[pending[0]] = now + float(pending[1])
+		(w["brain_cd"] as Dictionary)[pending[0]] = now + maxf(float(pending[1]), at_least)
 	w.erase("brain_pending")
 
 
@@ -351,10 +353,12 @@ func _holds(e: Dictionary, seen: Dictionary, w: Dictionary, now: float) -> bool:
 				ok = there and float(t.get("resource", 1.0)) >= lo and float(t.get("resource", 1.0)) <= hi
 			40, 41:
 				ok = kind == 40  # no power's buff is kept on anyone here
-			30, 32, 44:
-				ok = false  # burrowed, stealthed, enraged: none is here (ours)
-			31, 33, 45:
-				ok = true
+			30, 31:  # burrowed or not, stealthed or not, enraged or not (spell_effects.gd)
+				ok = bool(t.get("burrowed", false)) == (kind == 30)
+			32, 33:
+				ok = bool(t.get("stealthed", false)) == (kind == 32)
+			44, 45:
+				ok = bool(t.get("enraged", false)) == (kind == 44)
 			64:
 				ok = int(seen.get("pack_alive", 0)) > p[0]
 			65:

@@ -89,7 +89,12 @@ const BASE_ROWS := {CHAMPION: "ChampionBase", MINION: "Minion", RARE: "Rare", UN
 const AFFIX_ATTRIBUTES := {96: "Resistance_All", 125: "Hitpoints_Percent", 171: "Movement_Scalar",
 		200: "Attacks_Per_Second_Bonus", 293: "Immunity", 450: "Removes_Body_On_Death",
 		561: "Damage_Type_Override", 562: "Minion_Count_Bonus_Percent", 578: "Base_Element",
-		579: "Projectile_Amount_Bonus_Percent"}
+		579: "Projectile_Amount_Bonus_Percent",
+		# the champion brain's timers (braki2 355)
+		567: "Champion_Clone_Time_Min_In_Seconds", 568: "Champion_Clone_Time_Delta_In_Seconds",
+		569: "Champion_Clone_Hitpoint_Bonus_Percent", 570: "Champion_Clone_Damage_Bonus_Percent",
+		572: "Champion_Ghostly_Inactive_Time_Min_In_Seconds", 573: "Champion_Ghostly_Inactive_Time_Delta_In_Seconds",
+		574: "Champion_Ghostly_Active_Time_Min_In_Seconds", 575: "Champion_Ghostly_Active_Time_Delta_In_Seconds"}
 ## the integer ones (truncated): merged by the largest of the value there and the new one; the others
 ## (floats) added (braki2 212)
 const INT_ATTRIBUTES := ["Immunity", "Base_Element", "Removes_Body_On_Death", "Damage_Type_Override"]

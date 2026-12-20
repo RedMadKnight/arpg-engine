@@ -207,6 +207,8 @@ func _process(_delta: float) -> void:
 	if not _hero_ok() or main.menus.call("is_loading"):
 		return
 	for piece: Node3D in elites:
+		if piece.visible and _champion_timers(piece, now):
+			continue
 		var far: float = main._flat_distance(piece.position, main.walker.position)
 		if far > ACTIVE or absf(piece.position.z - main.walker.position.z) > 12.0:
 			continue
@@ -797,7 +799,7 @@ func hurt(piece: Node3D, damage: float, by_hero: bool) -> float:
 			if not _fx_once("Electrified", main.walker.position, 0.0, 1.0):
 				_flash(main.walker.position, COLOURS["Electrified"], 1.5)
 			_hurt(_hit() * 0.6 * float(piece.get_meta("damage_scale", 1.0)), "Electrified")
-	if "Illusionist" in keys and not piece.get_meta("split", false):
+	if "Illusionist" in keys and not piece.get_meta("split", false) and not _clones_on_timer(piece):
 		var top: float = main._life_top(piece)
 		if float(piece.get_meta("life", top)) - damage < top * 0.5:
 			piece.set_meta("split", true)
@@ -820,6 +822,57 @@ func hurt(piece: Node3D, damage: float, by_hero: bool) -> float:
 ## The affixes' damage unit: a monster's blow at its level (main.gd monster_hit), else HIT.
 func _hit() -> float:
 	return float(main.call("monster_hit")) if main != null and main.has_method("monster_hit") else HIT
+
+
+## The champion brain's timers (braki2 355), from its affix formulas' attributes (main.gd meta
+## "affix_attributes"): the clone timer (Champion_Clone_Time_Min / Delta_In_Seconds above 0): first at
+## min + random delta seconds, then again each time it comes: it uses the Champion Clone power
+## (ChampionClone, found by its name: the global SNO list not read) when its script runs here, else our
+## copies (_illusions); nothing else that update. The ghostly timer (Champion_Ghostly_Inactive_Time_Min
+## above 0): it turns ghostly (every blow dodged: main.gd hurt_foe, meta "ghostly") and back, for
+## random(active min, delta) seconds while not ghostly and random(inactive min, delta) while ghostly.
+## Returns whether it cloned.
+const CLONE_POWER := "Power\\ChampionClone.pow"
+
+
+func _clones_on_timer(piece: Node3D) -> bool:
+	var a: Dictionary = piece.get_meta("affix_attributes", {})
+	return float(a.get("Champion_Clone_Time_Min_In_Seconds", 0.0)) > 0.0
+
+
+func _champion_timers(piece: Node3D, now: float) -> bool:
+	var a: Dictionary = piece.get_meta("affix_attributes", {})
+	if a.is_empty() or piece.get_meta("illusion", false):
+		return false
+	var ghost_min := float(a.get("Champion_Ghostly_Inactive_Time_Min_In_Seconds", 0.0))
+	if ghost_min > 0.0:
+		if not piece.has_meta("ghostly_next"):
+			piece.set_meta("ghostly_next", now + _span(a, "Champion_Ghostly_Active_Time"))
+		elif now >= float(piece.get_meta("ghostly_next")):
+			var ghostly := not piece.get_meta("ghostly", false)
+			piece.set_meta("ghostly", ghostly)
+			piece.set_meta("ghostly_next", now + _span(a, "Champion_Ghostly_Inactive_Time" if ghostly else "Champion_Ghostly_Active_Time"))
+			if ghostly:
+				_fx_on("Illusionist", piece, float(piece.get_meta("ghostly_next")) - now)
+	if not _clones_on_timer(piece):
+		return false
+	if not piece.has_meta("clone_next"):
+		piece.set_meta("clone_next", now + _span(a, "Champion_Clone_Time"))
+		return false
+	if now < float(piece.get_meta("clone_next")):
+		return false
+	piece.set_meta("clone_next", now + _span(a, "Champion_Clone_Time"))
+	var ps: Node = main.power_scripts
+	if ps != null and bool(ps.call("runs", CLONE_POWER)):
+		ps.call("cast_by", CLONE_POWER, piece, null, piece.position)
+	else:
+		_illusions(piece)
+	return true
+
+
+## Min + random delta seconds of an attribute pair (`stem` + "_Min_In_Seconds" / "_Delta_In_Seconds").
+static func _span(a: Dictionary, stem: String) -> float:
+	return maxf(float(a.get(stem + "_Min_In_Seconds", 0.0)) + randf() * float(a.get(stem + "_Delta_In_Seconds", 0.0)), 0.5)
 
 
 ## Illusionist: weak copies of the elite climb out beside it; they hunt, and give nothing when killed.

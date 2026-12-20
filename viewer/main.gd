@@ -8603,6 +8603,9 @@ func _strike(damage: float, kind := "", reach_of := HIT_REACH, arc := HIT_ARC, p
 func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_gem := false) -> void:
 	var g := _native_game()
 	var top: float = _life_top(piece)
+	if by_hero and piece.get_meta("ghostly", false) and damage != INF:  # a ghostly champion: every blow dodged (braki2 355)
+		float_number(piece, FLOAT_DODGE)
+		return
 	if piece.get_meta("invulnerable", false) or SpellEffectsLib.invulnerable(piece) \
 			or piece.get_meta("tether_evade", false):  # a script's ActorSetInvulnerable (a boss between phases); burrowed (spell_effects.gd); running home (braki2 353)
 		if by_hero:

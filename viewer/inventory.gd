@@ -206,7 +206,7 @@ func refresh() -> void:
 				_grab({"from": "bag", "item": item}, cell)
 				accept_event()
 			elif not mb.pressed and mb.button_index == MOUSE_BUTTON_RIGHT and held.is_empty():
-				main.call("use_carried", item)  # a potion drunk, anything else dropped
+				main.call("use_carried", item)  # by its use type: a potion drunk, gear worn (braki2 380)
 				changed.emit()
 				refresh())
 	gold_label.text = "%s: %d" % [_word("Gold"), int(main.get("gold"))] + (

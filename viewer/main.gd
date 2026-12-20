@@ -15620,6 +15620,8 @@ func socket_into(item: Dictionary) -> bool:
 	if socket_gem.is_empty():
 		return false
 	var gem := socket_gem
+	if _use_type(gem) == USE_ADD_SOCKETS:  # an add-sockets gift, not a gem (braki2 380)
+		return _add_sockets(gem, item)
 	if LegendaryGemsLib.is_legendary_gem(gem) and not _is_jewelry(item):  # a legendary gem: a ring or an amulet only
 		_status("%s: %s" % [_item_name(gem), _item_name(item)])
 		return true
@@ -17401,8 +17403,109 @@ func drop_carried(item: Dictionary) -> void:
 	drop_item(item)
 
 
-## A right click on a carried item: a health potion is drunk, a gem picked up to be set in a socket
-## (a second right click puts it back), anything else dropped.
+## A right click on a carried item: a gem picked up to be set in a socket (a second right click puts it
+## back), a plan learned, else what its actor's Use Item Type (0x10700) says (braki2 380): 1 a health
+## potion drunk; 3 the town portal stone casts the town portal (kept); 59 a shrine glyph starts its
+## actor's Powerup Power on the hero (used up); 54 the town portal unlock is used up (ours: every hero
+## has the portal); 63 an add-sockets gift is picked up like a gem and the next left click on an item
+## gives it sockets (socket_into). An item of no use type that can be worn is worn; anything else is
+## refused ("cannot use"). Ours: scroll buffs (28, the global scroll buff power not read), portal
+## scrolls, dyes, treasure bags, cosmetics and the rest are refused; no "item used" quest event and no
+## out-of-potions line.
+const TAG_USE_ITEM_TYPE := 0x10700
+const USE_HEALTH_POTION := 1
+const USE_TOWN_PORTAL_STONE := 3
+const USE_TOWN_PORTAL_UNLOCK := 54
+const USE_SHRINE_GLYPH := 59
+const USE_ADD_SOCKETS := 63
+
+
+func _use_type(item: Dictionary) -> int:
+	var g := _native_game()
+	var actor := String(item.get("actor", ""))
+	if g != null and not actor.is_empty() and g.call("has", actor):
+		var use := int(((g.call("actor_info", actor) as Dictionary).get("tags", {}) as Dictionary).get(TAG_USE_ITEM_TYPE, 0))
+		if use > 0:
+			return use
+	return USE_HEALTH_POTION if loot != null and _item_type_named(item, "HealthPotion") else 0
+
+
+## Its actor's Powerup Power (0x10705) started on the hero when its script runs here: true when it ran.
+func _cast_item_power(item: Dictionary) -> bool:
+	var g := _native_game()
+	var actor := String(item.get("actor", ""))
+	if g == null or power_scripts == null or actor.is_empty() or not g.call("has", actor):
+		return false
+	var h: Variant = ((g.call("actor_info", actor) as Dictionary).get("tags", {}) as Dictionary).get(TAG_POWERUP_POWER, -1)
+	if typeof(h) != TYPE_INT or int(h) == -1 or int(h) == 0:
+		return false
+	var power := "Power\\%s.pow" % String(g.call("sno_name", 29, int(h)))
+	if not bool(power_scripts.call("runs", power)):
+		return false
+	power_scripts.call("cast_by", power, walker, walker, walker.position)
+	return true
+
+
+## An add-sockets gift (use type 63) used on `target`: it names one kind of slot by which of its
+## attributes Add_Sockets_Type_Weapon, _Offhand, _Torso, _Head, _Legs, _Jewelry it has (ours: their ids
+## taken as ADD_SOCKETS_FIRST onward, in that order; the Switch gift sets the first). Refused for an
+## unidentified item, one whose type takes no socket, one that cannot go in that slot (an off-hand:
+## the left hand and not the right, ours for the OFFHAND label), or one with a socket already; else the
+## item gets as many sockets as its type allows and the gift is used up. Always true (the click taken).
+const ADD_SOCKETS_FIRST := 412
+const ADD_SOCKET_SLOTS := [[3], [4], [2], [1], [9], [11, 12, 13]]  # body slots by kind
+
+
+func _add_sockets(gift: Dictionary, target: Dictionary) -> bool:
+	socket_gem = {}
+	var kind := -1
+	for a: Dictionary in gift.get("attributes", []):
+		var at := int(a["attribute"]) - ADD_SOCKETS_FIRST
+		if at >= 0 and at < ADD_SOCKET_SLOTS.size() and (kind < 0 or at < kind):
+			kind = at
+	if int(target.get("unidentified", 0)) == 1:
+		_status("%s: %s" % [_item_name(target), _word("Cannot be used on unidentified items")])
+		return true
+	var top := int(_item_type(target).get("max_sockets", 0))
+	if top <= 0 or kind < 0:
+		_status("%s: %s" % [_item_name(target), _word("This item cannot be socketed")])
+		return true
+	var slots: Array = (_item_type(target).get("body_slots", []) as Array)
+	var fits := (ADD_SOCKET_SLOTS[kind] as Array).any(func(s: int) -> bool: return s in slots)
+	if kind == 1 and SLOT_RIGHT_HAND in slots:
+		fits = false
+	if not fits:
+		_status("%s: %s" % [_item_name(target), _word("Cannot add sockets with this item")])
+		return true
+	var stats: Dictionary = target.get("stats", {})
+	if int(stats.get("sockets", 0)) > 0:
+		_status("%s: %s" % [_item_name(target), _word("Item is already socketed")])
+		return true
+	var made := target.duplicate()
+	var new_stats := stats.duplicate()
+	new_stats["sockets"] = top
+	made["stats"] = new_stats
+	made["consumable_sockets"] = 1
+	var worn := false
+	for slot: int in equipped:
+		if equipped[slot] == target:
+			equipped[slot] = made
+			worn = true
+			break
+	if not worn:
+		for e: Dictionary in carried:
+			if e["item"] == target:
+				e["item"] = made
+				break
+	_take_from_bag(gift, false)
+	_status("%s -> %s" % [_item_name(gift), _item_name(made)])
+	if worn:
+		_hero_progress(_native_game(), false)
+	elif inventory_panel != null:
+		inventory_panel.call("refresh")
+	return true
+
+
 func use_carried(item: Dictionary) -> void:
 	if stash_panel != null and stash_panel.visible:
 		stash_panel.call("put", item)  # the stash open: a right click puts it there
@@ -17432,7 +17535,31 @@ func use_carried(item: Dictionary) -> void:
 			or not (item.get("transmogs_granted", PackedInt32Array()) as PackedInt32Array).is_empty():
 		learn_plan(item)
 		return
-	if loot != null and _item_type_named(item, "HealthPotion"):
+	var use := _use_type(item)
+	match use:
+		USE_ADD_SOCKETS:
+			begin_socket(item)
+			return
+		USE_TOWN_PORTAL_STONE:
+			_open_portal()
+			return
+		USE_SHRINE_GLYPH:
+			if _cast_item_power(item):
+				_take_from_bag(item, false)
+			else:
+				_status("%s: %s" % [_item_name(item), _word("Cannot use this item")])
+			return
+		USE_TOWN_PORTAL_UNLOCK:
+			_take_from_bag(item, false)
+			_status(_item_name(item))
+			return
+		0:
+			if not _slots_for(item).is_empty():
+				equip(item)
+			else:
+				_status("%s: %s" % [_item_name(item), _word("Cannot use this item")])
+			return
+	if use == USE_HEALTH_POTION:
 		# drunk again after POTION_COOLDOWN (ours: the item-use power's cool-down is not read). Braki2 253:
 		# it heals the globals' share of life plus the gear's life per health globe; its actor's Powerup
 		# Power (0x10705: a legendary potion's effect) is started on the hero when its script runs here;
@@ -17448,17 +17575,13 @@ func use_carried(item: Dictionary) -> void:
 		var tags: Dictionary = (g.call("actor_info", actor) as Dictionary).get("tags", {}) \
 				if g != null and not actor.is_empty() and g.call("has", actor) else {}
 		heal_hero(global_value("health_potion_heal_percent", POTION_HEAL) * life_max + float(gear_stats().get("globe_health", 0.0)))
-		var h: Variant = tags.get(TAG_POWERUP_POWER, -1)
-		if typeof(h) == TYPE_INT and int(h) != -1 and int(h) != 0 and power_scripts != null:
-			var power := "Power\\%s.pow" % String(g.call("sno_name", 29, int(h)))
-			if bool(power_scripts.call("runs", power)):
-				power_scripts.call("cast_by", power, walker, walker, walker.position)
+		_cast_item_power(item)
 		if not tags.is_empty() and int(tags.get(TAG_ITEM_BOTTOMLESS, 0)) == 0:
 			_take_from_bag(item, false)
 		_status("%s: %d / %d" % [_item_name(item), int(life), int(life_max)])
 		_show_progress()
 		return
-	drop_carried(item)
+	_status("%s: %s" % [_item_name(item), _word("Cannot use this item")])
 
 
 ## The potion belt: the bar's potion slot (its key, default R) drinks the first health potion the

@@ -1547,6 +1547,7 @@ func _show_native_world(name: String) -> void:
 			piece.set_meta("team", team_index)
 		add_named(root, piece)  # its actor's name; the second and later ones numbered (Name2)
 		entry["piece"] = piece
+		_note_broadcaster(g, piece, actor, m)  # (braki2 354)
 		if (actor_apps[actor][11] or actor_apps[actor][12] == BossLib.GIZMO_BOSS_PORTAL) and not actor_apps[actor][10] \
 				and not String(m.get("quest_range", "")).is_empty():
 			# a portal drawn as such (not a doorway's stand-in slab)
@@ -19299,7 +19300,77 @@ func _step_scenes(delta: float) -> void:
 		elif _flat_distance((c as Node3D).position, at) > SCENE_FAR:
 			kept_corpses.erase(c)
 			_fade_corpse(c, 0.0)
+## --- AI broadcasts (braki2 354): an actor (or the marker that placed it, which wins) with up to eight
+## triples of an AI state (0x3C000 + 0x100 i; marker 0x83000 + 0x100 i), a radius (0x3C040, 0x83040)
+## and a condition (0x3C080, 0x83080) merges each state, every BROADCAST_EVERY, onto every live monster
+## whose body meets that radius around it (itself left out) for BROADCAST_FOR, itself the source (a
+## repeat from it only refreshes: brains.gd merge). Ours: the condition files are not read (every monster
+## passes); lures (0x60000...) are not read.
+const TAG_BROADCAST_STATE := 0x3C000
+const TAG_BROADCAST_RADIUS := 0x3C040
+const MARK_BROADCAST_STATE := 0x83000
+const MARK_BROADCAST_RADIUS := 0x83040
+const BROADCAST_STEP := 0x100
+const BROADCASTS := 8
+const BROADCAST_EVERY := 30.0 / 60.0
+const BROADCAST_FOR := 31.0 / 60.0
+var broadcasters: Array = []    # [piece, [[state path, radius], ...]]
+var broadcast_wait := 0.0
+var broadcast_tags := {}        # actor -> its own triples
+
+
+func _note_broadcaster(g: Object, piece: Node3D, actor: String, m: Dictionary) -> void:
+	if not broadcast_tags.has(actor):
+		var tags: Dictionary = (g.call("actor_info", actor) as Dictionary).get("tags", {}) if g.call("has", actor) else {}
+		broadcast_tags[actor] = _broadcast_triples(g, tags, TAG_BROADCAST_STATE, TAG_BROADCAST_RADIUS)
+	var list: Array = _broadcast_triples(g, m.get("tags", {}), MARK_BROADCAST_STATE, MARK_BROADCAST_RADIUS)
+	if list.is_empty():
+		list = broadcast_tags[actor]
+	if not list.is_empty():
+		broadcasters.append([piece, list])
+
+
+static func _broadcast_triples(g: Object, tags: Dictionary, state_tag: int, radius_tag: int) -> Array:
+	var out: Array = []
+	for i in BROADCASTS:
+		var h: Variant = tags.get(state_tag + BROADCAST_STEP * i, -1)
+		if typeof(h) != TYPE_INT or int(h) == -1 or int(h) == 0:
+			continue
+		var name := String(g.call("sno_name", 4, int(h)))
+		if not name.is_empty():
+			out.append(["AIState\\%s.ais" % name, float(tags.get(radius_tag + BROADCAST_STEP * i, 0.0))])
+	return out
+
+
+func _broadcast_ai(delta: float) -> void:
+	if broadcasters.is_empty():
+		return
+	broadcast_wait -= delta
+	if broadcast_wait > 0.0:
+		return
+	broadcast_wait = BROADCAST_EVERY
+	broadcasters = broadcasters.filter(func(b: Array) -> bool: return is_instance_valid(b[0]))
+	if brains == null:
+		return
+	var now := _now()
+	for b: Array in broadcasters:
+		var from: Node3D = b[0]
+		if not from.visible or from.get_meta("dead", false):
+			continue
+		var source := float(from.get_instance_id())
+		for w: Dictionary in awake_wanderers:
+			var p: Node3D = w["piece"]
+			if p == from or not is_instance_valid(p) or p.get_meta("dead", false) or not _foe(p) \
+					or (w.get("brain_slots", []) as Array).is_empty():
+				continue
+			var far := _flat_distance(p.position, from.position) - _size(p)
+			for t: Array in b[1]:
+				if far <= float(t[1]):
+					brains.call("merge", w, String(t[0]), now + BROADCAST_FOR, source, "", now)
+
+
 func _step_wanderers(delta: float) -> void:
+	_broadcast_ai(delta)
 	var now := _now()
 	var hero_at := walker.position if walker != null and is_instance_valid(walker) else Vector3.INF
 	_sync_awake()

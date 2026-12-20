@@ -1395,7 +1395,8 @@ func _show_native_world(name: String) -> void:
 					s.get("level_area_slots", []),  # its four level areas by slot ("" unset)
 					s.get("dist_nodes", PackedInt32Array()),  # its spawnable nodes by slot (braki2 130)
 					float(s.get("xp_density", 1.0)),  # its XP density multiplier (braki2 131)
-					bool(s.get("no_distribution", false))])  # its "disable distribution spawning" flag (braki2 229)
+					bool(s.get("no_distribution", false)),  # its "disable distribution spawning" flag (braki2 229)
+					bool(s.get("no_los", false))])  # its "disable LOS" flag (braki2 410)
 	var placed := 0
 	var no_mesh := 0
 	var others := 0
@@ -9888,6 +9889,7 @@ func _crawler_out(target: Variant) -> void:
 func _die(g: Object, piece: Node3D) -> void:
 	_interrupt_swing(piece)  # (braki2 248)
 	piece.set_meta("dead", true)
+	_los_show(piece, true)  # a corpse is always drawn (braki2 410)
 	if piece.has_meta("spell"):
 		SpellEffectsLib.died(piece)  # its powers' states end (spell_effects.gd)
 	if piece.has_meta("frozen_speed"):  # frozen to death: its animation goes on (its death plays)
@@ -13165,7 +13167,7 @@ func _find_waypoints(g: Object, world: String, scenes: Array, marks: Array) -> v
 ## The level area and scene the hero stands in: the placed scene whose bounds hold it (the first, when
 ## bounds overlap). A change is said to the story (objectives 4 and 5) and the scripts (Player Entered
 ## Level Area), a few times a second.
-var area_boxes: Array = []  # [AABB, level area path, scene path, music, ambience, level areas by slot, nodes by slot, XP density, no distribution] of the world shown
+var area_boxes: Array = []  # [AABB, level area path, scene path, music, ambience, level areas by slot, nodes by slot, XP density, no distribution, no LOS] of the world shown
 var spawn_circles: Array = []  # Vector3(x, y, radius): the world's no-spawn circles (_populate; braki2 129)
 var hero_area := ""
 var hero_scene := ""
@@ -19472,7 +19474,74 @@ func _regen_monsters(delta: float) -> void:
 			p.set_meta("life", minf(top, now_life + rate * step))
 
 
+## --- Monsters out of the hero's sight are not drawn (braki2 410): an awake foe that moves (a wanderer,
+## not rooted), alive, not on the hero's side, unless its actor has Ignore LOS Culling (0x100A2) and
+## not Force LOS Culling (0x100A3: none of these exemptions then), is tested once a second (a new one at
+## once, then spread by up to a second): a line from the hero raised LOS_HEIGHT to it raised as much
+## (walk_map missile_reach: the walls; ours: doors and other blocking actors not read). Out of sight its
+## meshes, lights and effects (its child nodes) are hidden; its life and its logic go on. Nothing is
+## hidden while the hero stands in a scene flagged "disable LOS" (towns, open areas), and a corpse is
+## always drawn. Ours: its sounds are not muffled; its health bar is not hidden.
+const TAG_IGNORE_LOS := 0x100A2
+const TAG_FORCE_LOS := 0x100A3
+const LOS_EVERY := 1.0
+const LOS_HEIGHT := 10.0
+var los_tags := {}  # actor -> [ignore, force]
+
+
+func _los_flags(actor: String) -> Array:
+	if not los_tags.has(actor):
+		var g := _native_game()
+		var tags: Dictionary = (g.call("actor_info", actor) as Dictionary).get("tags", {}) if g != null and g.call("has", actor) else {}
+		los_tags[actor] = [int(tags.get(TAG_IGNORE_LOS, 0)) != 0, int(tags.get(TAG_FORCE_LOS, 0)) != 0]
+	return los_tags[actor]
+
+
+## Shows or hides a piece's drawn parts (its child nodes; those hidden for other reasons stay so).
+func _los_show(piece: Node3D, on: bool) -> void:
+	if on == not piece.has_meta("los_hidden"):
+		return
+	if on:
+		for c: Variant in piece.get_meta("los_hidden"):
+			if is_instance_valid(c):
+				(c as Node3D).visible = true
+		piece.remove_meta("los_hidden")
+		return
+	var hidden: Array = []
+	for c: Node in piece.get_children():
+		if c is Node3D and (c as Node3D).visible:
+			(c as Node3D).visible = false
+			hidden.append(c)
+	piece.set_meta("los_hidden", hidden)
+
+
+func _cull_by_sight() -> void:
+	if walker == null:
+		return
+	var box := _scene_box_at(walker.position)
+	var all_shown := walk_map == null or (box.size() > 9 and bool(box[9]))
+	var now := _now()
+	var from := walker.position + Vector3(0, 0, LOS_HEIGHT)
+	for w: Dictionary in awake_wanderers:
+		var p: Variant = w["piece"]
+		if not is_instance_valid(p):
+			continue
+		var piece: Node3D = p
+		var flags := _los_flags(String(piece.get_meta("actor", "")))
+		var exempt := piece.get_meta("dead", false) or not _foe(piece) or w.get("rooted", false) or bool(flags[0])
+		if all_shown or (exempt and not bool(flags[1])):
+			_los_show(piece, true)
+			continue
+		if now < float(piece.get_meta("los_next", -INF)):
+			continue
+		piece.set_meta("los_next", now + (LOS_EVERY if piece.has_meta("los_next") else randf() * LOS_EVERY))
+		var to := piece.position + Vector3(0, 0, LOS_HEIGHT)
+		var whole := Vector2(to.x - from.x, to.y - from.y).length()
+		_los_show(piece, float(walk_map.missile_reach(from, to)) >= whole - walk_map.square)
+
+
 func _step_wanderers(delta: float) -> void:
+	_cull_by_sight()
 	_broadcast_ai(delta)
 	_regen_monsters(delta)
 	var now := _now()

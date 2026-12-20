@@ -2954,6 +2954,7 @@ Dictionary D3Game::world_info(const String &name, const Array &placed) {
 			d["xp_density"] = info->second.has_xp_density ? info->second.xp_density : 1.0f;
 			// its "disable distribution spawning" flag (dwFlags bit 1, braki2 229)
 			d["no_distribution"] = (info->second.flags & 2u) != 0;
+			d["no_los"] = (info->second.flags & 1u) != 0;  // "disable LOS": nothing hidden by sight (braki2 410)
 		}
 		// its no-spawn circles (x, y, radius; scene space): those of its marker sets that are always
 		// active (label -1) or whose label its sub-scene fill switched on (braki2 129)

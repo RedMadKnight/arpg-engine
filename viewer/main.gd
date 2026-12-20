@@ -20810,6 +20810,11 @@ func _brain_target(type: int, w: Dictionary, piece: Node3D) -> Dictionary:
 ## part in a running boss encounter: InBossEncounter).
 func _target_facts(piece: Node3D, who: Node3D, out: Dictionary) -> Dictionary:
 	var hero := who == walker
+	if _wants_slot(piece):  # condition 61 (braki2 252)
+		var current: Variant = piece.get_meta("enemy") if piece.has_meta("enemy") else null
+		out["no_slot"] = not _holds_slot(piece, who) and (is_same(current, who) or _slots_full(who, _is_large(piece)))
+	else:
+		out["no_slot"] = false
 	out["piece"] = who  # (conditions 40 / 41: its powers' buffs, power_scripts has_power_buff)
 	out["normal"] = not hero and _normal_target(who, 0)
 	var flags := 0
@@ -21548,12 +21553,15 @@ func _choose_enemy(w: Dictionary, piece: Node3D, hero_on: bool, reach: float) ->
 	var closest := _monster_target_style(piece) == PET_STYLE_CLOSEST
 	var best: Node3D = null
 	var best_score := INF
+	var wants := _wants_slot(piece)
 	for c: Node3D in candidates:
 		var is_current := is_same(c, current)
 		var n := maxi(_attackers_on(c) - (1 if is_current else 0), 0)
 		var score := _flat_distance(piece.position, c.position)
 		if not closest:
 			score -= SCORE_CURRENT if is_current else 0.0
+			if wants and not _holds_slot(piece, c) and _slots_full(c, false):
+				score += SCORE_SLOTS_FULL  # its normal attacker slots full (braki2 252)
 			if c == walker or _foe(c):
 				score += SCORE_HERO_ATTACKER * n
 			else:
@@ -21565,9 +21573,73 @@ func _choose_enemy(w: Dictionary, piece: Node3D, hero_on: bool, reach: float) ->
 			best = c
 	if best == null:
 		piece.remove_meta("enemy")
+		_release_slot(piece)
 		return false
 	piece.set_meta("enemy", best)
+	if wants:
+		_take_slot(piece, best)
 	return true
+
+
+## --- Attacker slots (braki2 252): a monster that is not normal (any rank) reserves a slot on the
+## target it takes, a large one (its monster file's flags bit 1) a large slot, any other a normal one, up
+## to the globals' nMaximumAttackersPerPlayer / nMaximumLargeAttackersPerPlayer (no limit when not
+## read); full, it keeps the target without one and tries again each time it takes it. The slot goes
+## when it changes or drops its target or dies. Brain condition 61 ("no attacker slot reserved" on a
+## target: brains.gd) is true when it wants a slot, holds none on that target and (that target not its
+## current one) the target's slots are full; in its target score a target whose normal slots are full
+## weighs SCORE_SLOTS_FULL more. Normal monsters keep no slots.
+const SCORE_SLOTS_FULL := 100000.0
+var attacker_slots := {}   # target instance id -> [normal holders, large holders]
+
+
+func _wants_slot(piece: Node3D) -> bool:
+	return not _rank(piece).is_empty()
+
+
+func _is_large(piece: Node3D) -> bool:
+	var spec: Array = monster_specs.get(String(piece.get_meta("actor", "")), [])
+	return spec.size() > 4 and (int(spec[4]) & 2) != 0
+
+
+## The live holders of `target`'s slots (normal, or large), those gone or turned elsewhere dropped.
+func _slot_holders(target: Node3D, large: bool) -> Array:
+	var key := target.get_instance_id()
+	if not attacker_slots.has(key):
+		attacker_slots[key] = [[], []]
+	var both: Array = attacker_slots[key]
+	var list: Array = (both[1 if large else 0] as Array).filter(func(p: Variant) -> bool:
+		return is_instance_valid(p) and not (p as Node3D).get_meta("dead", false) and (p as Node3D).has_meta("enemy") \
+				and is_same((p as Node3D).get_meta("enemy"), target) and (p as Node3D).has_meta("slot_on") \
+				and is_same((p as Node3D).get_meta("slot_on"), target))
+	both[1 if large else 0] = list
+	return list
+
+
+func _slots_full(target: Node3D, large: bool) -> bool:
+	var most := int(global_value("max_large_attackers" if large else "max_attackers", 0.0))
+	return most > 0 and _slot_holders(target, large).size() >= most
+
+
+func _holds_slot(piece: Node3D, target: Node3D) -> bool:
+	return piece.has_meta("slot_on") and is_same(piece.get_meta("slot_on"), target) \
+			and _slot_holders(target, _is_large(piece)).has(piece)
+
+
+func _take_slot(piece: Node3D, target: Node3D) -> void:
+	if _holds_slot(piece, target):
+		return
+	_release_slot(piece)
+	var large := _is_large(piece)
+	if _slots_full(target, large):
+		return
+	piece.set_meta("slot_on", target)
+	_slot_holders(target, large).append(piece)
+
+
+func _release_slot(piece: Node3D) -> void:
+	if piece.has_meta("slot_on"):
+		piece.remove_meta("slot_on")  # (its holders' lists drop it when next read)
 
 
 ## A monster's AI target style (its monster file's eAITargetStyleNormal; ours for every rank), read once

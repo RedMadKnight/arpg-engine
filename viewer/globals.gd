@@ -16,7 +16,9 @@ const DEFINITION := {
 	"sell_price_percent": [56, true], "repair_cost": [80, true], "repair_cost_high_level": [84, true],
 	"durability_scale": [88, false], "items_damaged_threshold": [92, true],
 	"enchant_crafted_cost_scalar": [96, true], "minimap_reveal_radius": [104, true],
-	"monster_crit_damage": [120, true], "player_crit_damage": [124, true],
+	"monster_crit_damage": [120, true],
+	# nMaximumAttackersPerPlayer, nMaximumLargeAttackersPerPlayer (braki2 252)
+	"max_attackers": [832, false], "max_large_attackers": [836, false], "player_crit_damage": [124, true],
 	"health_potion_heal_percent": [496, true], "rest_xp_bonus_percent": [516, true],
 	"loot_run_xp_percent": [528, true], "tiered_loot_run_xp_percent": [532, true],
 	"tiered_loot_run_death_delay": [536, true], "tiered_loot_run_death_delay_max": [540, true],

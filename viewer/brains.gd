@@ -29,8 +29,7 @@ extends RefCounted
 ## monster, 16 / 17 on walkable ground / not, 35 within p0 degrees of its facing turned by p1 degrees,
 ## 47 not a wreckable object (any target), 62 / 63 active / not (the hero: active), 73 on walkable
 ## ground, not burrowed or stealthed, 78 not in a rift (none inside a rift), 79 not in a boss
-## encounter; 77 "in China" never. Ours: 61 no attacker slot reserved always passes (no slots are
-## kept); 30 / 31 burrowed / not, 32 / 33 stealthed / not, 44 / 45 enraged / not read as "is" / "is
+## encounter; 77 "in China" never; 61 no attacker slot reserved (main.gd attacker slots). Ours: 30 / 31 burrowed / not, 32 / 33 stealthed / not, 44 / 45 enraged / not read as "is" / "is
 ## not" (none is here); a condition not read fails.
 ## What its power does goes by the power's Brain Action Type (`act_of`); how an ordinary power is
 ## cast (a blow, a shot, a summoning) by its name too (`kind_of`, our reading).
@@ -471,8 +470,8 @@ func _holds(e: Dictionary, seen: Dictionary, w: Dictionary, now: float) -> bool:
 				ok = there and absf(angle_difference(deg_to_rad(p[1]), float(t.get("bearing", 0.0)))) <= deg_to_rad(p[0])
 			47:
 				ok = there
-			61:
-				ok = true  # no attacker slots are kept here (ours)
+			61:  # no attacker slot reserved on the target (main.gd _target_facts; none read: passes)
+				ok = there and bool(t.get("no_slot", true))
 			62, 63:
 				ok = there and bool(t.get("active", true)) == (kind == 62)
 			73:

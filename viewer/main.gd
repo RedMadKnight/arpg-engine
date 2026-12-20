@@ -1540,7 +1540,7 @@ func _show_native_world(name: String) -> void:
 		var scale := float(m.get("scale", 1.0))
 		var own_size := false
 		if absf(scale) < SCALE_NONE or (_actor_flags(g, actor) & ACTOR_SCALE_FROM_ACTOR) != 0:
-			scale = actor_scale(g.call("actor_info", actor))  # its actor's own size (braki2 411)
+			scale = _own_scale(g, actor)  # its actor's own size (braki2 411)
 			own_size = true
 		piece.transform = Transform3D(_basis_of(m["rotation"]).scaled(Vector3(scale, scale, scale)), m["position"])
 		piece.name = actor.get_file().get_basename()
@@ -9579,6 +9579,16 @@ const ACTOR_SCALE_FROM_ACTOR := 1
 var actor_flag_cache := {}
 
 
+var actor_size_cache := {}  # actor -> {scale_min, scale_delta}
+
+
+func _own_scale(g: Object, actor: String) -> float:
+	if not actor_size_cache.has(actor):
+		var info: Dictionary = g.call("actor_info", actor)
+		actor_size_cache[actor] = {"scale_min": info.get("scale_min", 1.0), "scale_delta": info.get("scale_delta", 0.0)}
+	return actor_scale(actor_size_cache[actor])
+
+
 func _actor_flags(g: Object, actor: String) -> int:
 	if not actor_flag_cache.has(actor):
 		actor_flag_cache[actor] = int((g.call("actor_info", actor) as Dictionary).get("flags", 0)) if g != null and g.call("has", actor) else 0
@@ -9586,11 +9596,17 @@ func _actor_flags(g: Object, actor: String) -> int:
 
 
 func _enlarge_rank(piece: Node3D) -> float:
-	if not piece.get_meta("own_size", false) or piece.get_meta("rank_scaled", false) \
-			or not _rank(piece) in [ElitesLib.CHAMPION, ElitesLib.RARE, ElitesLib.UNIQUE, ElitesLib.BOSS]:
+	if not piece.get_meta("own_size", false) or piece.get_meta("rank_scaled", false):
+		return 1.0
+	var actor := String(piece.get_meta("actor", ""))
+	var rank := String(piece.get_meta("rank", ""))
+	if rank.is_empty() and _read_monster_spec(actor):  # its monster file's (not on the players' team: no follower or pet)
+		var spec: Array = monster_specs[actor]
+		if spec.size() > 13 and bool(spec[0]) and int(spec[13]) != TEAM_PLAYERS:
+			rank = ElitesLib.rank_of_flags(int(spec[4]))
+	if not rank in [ElitesLib.CHAMPION, ElitesLib.RARE, ElitesLib.UNIQUE, ElitesLib.BOSS]:
 		return 1.0
 	var g := _native_game()
-	var actor := String(piece.get_meta("actor", ""))
 	var tags: Dictionary = (g.call("actor_info", actor) as Dictionary).get("tags", {}) if g != null and g.call("has", actor) else {}
 	var factor := float(tags.get(TAG_RARE_SCALE, RARE_SCALE))
 	if factor <= 0.0:
@@ -11514,9 +11530,7 @@ func _drop(g: Object, d: Dictionary, at: Vector3, spread := DROP_SPREAD) -> void
 	if d.has("globe") and effect_groups != null:  # its red ball: the actor's effect group (its heart is not drawn)
 		piece.set_meta("globe_fx", effect_groups.call("play", GLOBE_EFFECT, piece, piece.position))
 		_globe_orb(g, piece, app)
-	var twinkle := _twinkle_of(d)
-	if not twinkle.is_empty() and effect_groups != null:  # its quality's glint or pillar (braki2 381)
-		piece.set_meta("twinkle_fx", effect_groups.call("play", twinkle, piece, piece.position))
+	piece.set_meta("twinkle", _twinkle_of(d))  # its quality's glint or pillar once it lands (braki2 381)
 	_fly_drop(piece, at)
 
 
@@ -11550,7 +11564,8 @@ func _twinkle_of(d: Dictionary) -> String:
 	if quality >= 3:
 		if loot != null and (_item_type_named(it, "CraftingPlan") or _item_type_named(it, "CraftingReagent")):
 			return TWINKLES["rare"]
-		return TWINKLES["set"] if int(it.get("set", -1)) >= 0 else TWINKLES["legendary"]
+		var of_set := int(it.get("set", -1))  # a set's gbid; -1 or 0 for none
+		return TWINKLES["set"] if of_set != -1 and of_set != 0 else TWINKLES["legendary"]
 	return TWINKLES["rare"] if quality == 2 else TWINKLES["magic"] if quality == 1 else TWINKLES["normal"]
 
 
@@ -11666,6 +11681,9 @@ func _fly_drop(piece: Node3D, from: Vector3) -> void:
 			piece.rotation = Vector3(0, 0, spin)
 			if label != null and shown:
 				label.visible = true
+			var twinkle := String(piece.get_meta("twinkle", ""))
+			if not twinkle.is_empty() and effect_groups != null and drops.has(piece):
+				piece.set_meta("twinkle_fx", effect_groups.call("play", twinkle, piece, piece.position))
 			if sfx != null:
 				var land_sound := _item_sound(piece.get_meta("loot"), TAG_LANDING_SOUND)
 				if not land_sound.is_empty():
@@ -13268,6 +13286,7 @@ func _check_area(delta: float) -> void:
 		return
 	_area_wait = 0.25
 	var e := _scene_box_at(walker.position)
+	hero_no_los = e.size() > 9 and bool(e[9])  # (braki2 410)
 	if e.is_empty():
 		return
 	# the music and ambience follow the scene the hero stands in (braki 67): its scene specification's,
@@ -17466,13 +17485,23 @@ func _add_sockets(gift: Dictionary, target: Dictionary) -> bool:
 	if int(target.get("unidentified", 0)) == 1:
 		_status("%s: %s" % [_item_name(target), _word("Cannot be used on unidentified items")])
 		return true
+	if kind < 0:
+		_status("%s: %s" % [_item_name(gift), _word("Cannot add sockets with this item")])
+		return true
 	var top := int(_item_type(target).get("max_sockets", 0))
-	if top <= 0 or kind < 0:
+	if top <= 0:
 		_status("%s: %s" % [_item_name(target), _word("This item cannot be socketed")])
 		return true
-	var slots: Array = (_item_type(target).get("body_slots", []) as Array)
+	# the hands as _slots_for gives them (without its class rule): a weapon the main hand (and the off
+	# hand when one-handed), a shield, orb, quiver or mojo the off hand only
+	var slots: Array = (_item_type(target).get("body_slots", []) as Array).filter(func(v: int) -> bool: return v in BODY_SLOTS)
+	var cls := _weapon_class(target)
+	if cls == 0 and slots.has(SLOT_RIGHT_HAND):
+		slots = [SLOT_LEFT_HAND]
+	elif cls != 0:
+		slots = [SLOT_RIGHT_HAND, SLOT_LEFT_HAND] if slots.has(SLOT_LEFT_HAND) and not cls in TWO_HANDED else [SLOT_RIGHT_HAND]
 	var fits := (ADD_SOCKET_SLOTS[kind] as Array).any(func(s: int) -> bool: return s in slots)
-	if kind == 1 and SLOT_RIGHT_HAND in slots:
+	if kind == 1 and cls != 0:  # the off-hand kind: an off-hand item, not a weapon
 		fits = false
 	if not fits:
 		_status("%s: %s" % [_item_name(target), _word("Cannot add sockets with this item")])
@@ -19694,27 +19723,40 @@ func _los_flags(actor: String) -> Array:
 
 ## Shows or hides a piece's drawn parts (its child nodes; those hidden for other reasons stay so).
 func _los_show(piece: Node3D, on: bool) -> void:
-	if on == not piece.has_meta("los_hidden"):
-		return
 	if on:
+		if not piece.has_meta("los_hidden"):
+			return
 		for c: Variant in piece.get_meta("los_hidden"):
 			if is_instance_valid(c):
 				(c as Node3D).visible = true
 		piece.remove_meta("los_hidden")
+		los_hidden_pieces.erase(piece)
 		return
-	var hidden: Array = []
-	for c: Node in piece.get_children():
-		if c is Node3D and (c as Node3D).visible:
+	var hidden: Array = piece.get_meta("los_hidden", [])
+	var lit: Array = piece.get_meta("hilight", [])
+	for c: Node in piece.get_children():  # (again while hidden: what was put on it since, its effects' lights)
+		if c is Node3D and (c as Node3D).visible and not c in lit:
 			(c as Node3D).visible = false
 			hidden.append(c)
 	piece.set_meta("los_hidden", hidden)
+	if not piece in los_hidden_pieces:
+		los_hidden_pieces.append(piece)
+
+
+var los_hidden_pieces: Array = []  # the pieces hidden now
+var hero_no_los := false  # the hero's scene is flagged "disable LOS" (_check_area)
 
 
 func _cull_by_sight() -> void:
 	if walker == null:
 		return
-	var box := _scene_box_at(walker.position)
-	var all_shown := walk_map == null or (box.size() > 9 and bool(box[9]))
+	if walk_map == null or hero_no_los:
+		for p: Variant in los_hidden_pieces.duplicate():
+			if is_instance_valid(p):
+				_los_show(p, true)
+			else:
+				los_hidden_pieces.erase(p)
+		return
 	var now := _now()
 	var from := walker.position + Vector3(0, 0, LOS_HEIGHT)
 	for w: Dictionary in awake_wanderers:
@@ -19722,14 +19764,14 @@ func _cull_by_sight() -> void:
 		if not is_instance_valid(p):
 			continue
 		var piece: Node3D = p
-		var flags := _los_flags(String(piece.get_meta("actor", "")))
-		var exempt: bool = piece.get_meta("dead", false) or not _foe(piece) or w.get("rooted", false) or bool(flags[0])
-		if all_shown or (exempt and not bool(flags[1])):
-			_los_show(piece, true)
-			continue
 		if now < float(piece.get_meta("los_next", -INF)):
 			continue
 		piece.set_meta("los_next", now + (LOS_EVERY if piece.has_meta("los_next") else randf() * LOS_EVERY))
+		var flags := _los_flags(String(piece.get_meta("actor", "")))
+		var exempt: bool = piece.get_meta("dead", false) or not _foe(piece) or w.get("rooted", false) or bool(flags[0])
+		if exempt and not bool(flags[1]):
+			_los_show(piece, true)
+			continue
 		var to := piece.position + Vector3(0, 0, LOS_HEIGHT)
 		var whole := Vector2(to.x - from.x, to.y - from.y).length()
 		_los_show(piece, float(walk_map.missile_reach(from, to)) >= whole - walk_map.square)
@@ -23899,8 +23941,8 @@ func _pick_actor(at: Vector2, fresh := true) -> Node3D:
 		if not is_instance_valid(one):
 			continue
 		var piece := one as Node3D
-		if not piece.is_visible_in_tree() or SpellEffectsLib.untargetable(piece):
-			continue  # (burrowed or stealthed by its power: spell_effects.gd)
+		if not piece.is_visible_in_tree() or SpellEffectsLib.untargetable(piece) or piece.has_meta("los_hidden"):
+			continue  # (burrowed or stealthed by its power: spell_effects.gd; out of sight, braki2 410)
 		if still and not piece.get_meta("creature", false):
 			continue
 		if walker != null and piece.get_meta("looted", false) and _spent(piece):
@@ -24085,7 +24127,7 @@ func _pad_nearest(pieces: Array, dir: Vector2, radius: float, angle: float, near
 		if not is_instance_valid(one):
 			continue
 		var piece := one as Node3D
-		if piece == walker or not piece.is_visible_in_tree() or not test.call(piece):
+		if piece == walker or not piece.is_visible_in_tree() or piece.has_meta("los_hidden") or not test.call(piece):
 			continue
 		var at := Vector2(piece.position.x, piece.position.y)
 		if not _pad_in_shape(hero, dir, at, radius, angle, near_width, _pad_radius(piece)):
@@ -25747,6 +25789,8 @@ func _hover() -> void:
 
 
 func _set_hovered(piece: Node3D) -> void:
+	if piece != null and is_instance_valid(piece) and piece.has_meta("los_hidden"):  # out of sight: no outline, no name (braki2 410)
+		piece = null
 	if piece == hovered:
 		return
 	if is_instance_valid(hovered):

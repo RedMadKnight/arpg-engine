@@ -8,7 +8,8 @@ extends RefCounted
 ## slot to switch to (`ai_behavior_info`, `ai_state_info`, read after d3sno's layouts).
 ##
 ## A new monster starts in its setup slot (7) when it has one, else idle (0). At each think the
-## entries go by priority, highest first; within a priority every entry is tried, and when one or
+## entries of its state and (out of its setup slot) of its merged AI states (merge, braki2 350) go by
+## priority, highest first; within a priority every entry is tried, and when one or
 ## more pass one of them is taken by weight, else the next priority is tried. An entry is passed over
 ## when its weight is 0, it has no power and switches to an empty slot, its cool-up (rolled when its
 ## state was entered) or its cool-down has not passed, its power is on cool-down (a pack's: AI Pack
@@ -55,6 +56,13 @@ const IDLE_SLOT := 0
 const AGGRESSIVE_SLOT := 2
 const RECENT := ["ally_died", "warned", "hit", "hit_someone"]  # conditions 7 to 10 (seen "ago")
 const RECHOICES := 3  # a switch with no power is followed by up to 3 choices more in the same think
+## Merged AI states (braki2 350): the monster file's generic attack groups' AI State tags merged for
+## ever at set-up (0x20108 projectile, 0x20118 projectile 2, 0x20309 pie shockwave, 0x20407 pie breath,
+## 0x20507 AoE nova, 0x20607 AoE targeted, 0x20707 summon, 0x20717 summon 2; AoE nova 2 0x20517 and
+## AoE random 0x20807 are not in the set-up list described, so not merged here), a buff's states
+## (PowerBuffAddAIStateMerge, while the buff is on) and a script's (ActorMergeAIState, for its seconds).
+const GENERIC_AI_STATE_TAGS := [0x20108, 0x20118, 0x20309, 0x20407, 0x20507, 0x20607, 0x20707, 0x20717]
+const MOST_MERGES := 64  # merged AI states read at one decision
 const SkillsLib := preload("res://viewer/skills.gd")
 
 ## Power tags a monster's use of a power goes by (d3sno's tag table, power general tags).
@@ -189,8 +197,47 @@ static func first_slot(slots: Array) -> int:
 	return IDLE_SLOT if slots.size() > IDLE_SLOT and not String(slots[IDLE_SLOT]).is_empty() else -1
 
 
+## Merges AI state `state` (a path) onto the monster for good (`until` 0) or until `until` (s), from
+## `source` (an actor number, -1 none), owned by buff `buff` ("" none). The same source and state again
+## only refreshes its end; a new one's entries get fresh cool-ups (rolled from `now`).
+func merge(w: Dictionary, state: String, until: float, source: float, buff: String, now: float) -> void:
+	if state.is_empty() or entries_of(state).is_empty():
+		return
+	var list: Array = w.get("merges", [])
+	for m: Dictionary in list:
+		if String(m["state"]) == state and float(m["source"]) == source:
+			m["until"] = until
+			if not buff.is_empty():
+				m["buff"] = buff
+			return
+	list.append({"state": state, "until": until, "source": source, "buff": buff})
+	w["merges"] = list
+	_roll_merged(w, state, now)
+
+
+## Drops the merges buff `buff` owns (the buff is gone).
+func unmerge_buff(w: Dictionary, buff: String) -> void:
+	var list: Array = w.get("merges", [])
+	for i in range(list.size() - 1, -1, -1):
+		if String(list[i]["buff"]) == buff:
+			list.remove_at(i)
+
+
+## The merged states' entries' cool-ups rolled from `now` (one state's, or all of them).
+func _roll_merged(w: Dictionary, state: String, now: float) -> void:
+	var ready: Dictionary = w.get("merge_ready", {})
+	for m: Dictionary in w.get("merges", []):
+		if not state.is_empty() and String(m["state"]) != state:
+			continue
+		var list := entries_of(String(m["state"]))
+		for i in list.size():
+			var e: Dictionary = list[i]
+			ready["%s|%d" % [String(m["state"]), i]] = now + (float(e["cool_up_min"]) + randf() * float(e["cool_up_delta"])) / 60.0
+	w["merge_ready"] = ready
+
+
 ## Enters slot `slot`: its entries' cool-ups are rolled from `now` (the cool-downs, w "brain_cd",
-## outlast the change).
+## outlast the change); so are the merged states' entries'.
 func enter(w: Dictionary, slot: int, now: float) -> void:
 	w["brain_slot"] = slot
 	w["state_since"] = now
@@ -204,14 +251,40 @@ func enter(w: Dictionary, slot: int, now: float) -> void:
 	w["brain_ready"] = ready
 	if not w.has("brain_cd"):
 		w["brain_cd"] = {}
+	_roll_merged(w, "", now)
 
 
-## The cool-down key of entry `i` of the monster's state: its letter's, shared, or its own.
-func _key(w: Dictionary, e: Dictionary, i: int) -> String:
+## The cool-down key of entry `i` of AI state `state`: its letter's, shared, or its own.
+static func _key(state: String, e: Dictionary, i: int) -> String:
 	var letter := int(e["cool_down_kind"])
 	if letter >= 0 and letter < 8:
 		return "letter %d" % letter
-	return "%s|%d" % [String(w["brain_slots"][int(w["brain_slot"])]), i]
+	return "%s|%d" % [state, i]
+
+
+## The entries chosen from now: the current state's, then (unless in the setup slot) every live merged
+## state's ([entry, its state, its index, when its cool-up ends]); expired merges are dropped first.
+func _candidates(w: Dictionary, now: float) -> Array:
+	var state := String(w["brain_slots"][int(w["brain_slot"])])
+	var ready: Dictionary = w["brain_ready"]
+	var out: Array = []
+	var list := entries_of(state)
+	for i in list.size():
+		out.append([list[i], state, i, float(ready.get(i, 0.0))])
+	var merges: Array = w.get("merges", [])
+	for i in range(merges.size() - 1, -1, -1):
+		var until := float(merges[i]["until"])
+		if until != 0.0 and now >= until:
+			merges.remove_at(i)
+	if int(w["brain_slot"]) == SETUP_SLOT or merges.is_empty():
+		return out
+	var merge_ready: Dictionary = w.get("merge_ready", {})
+	for k in mini(merges.size(), MOST_MERGES):
+		var merged := String(merges[k]["state"])
+		var more := entries_of(merged)
+		for i in more.size():
+			out.append([more[i], merged, i, float(merge_ready.get("%s|%d" % [merged, i], 0.0))])
+	return out
 
 
 ## The entry taken now, or {} when none passes. `seen`: what the monster knows (main.gd
@@ -222,18 +295,17 @@ func _key(w: Dictionary, e: Dictionary, i: int) -> String:
 ## "in_rift", "aggressive_for" (-1: never). The one taken waits for `started` to begin its cool-down (an AI
 ## action or a switch begins it at once).
 func decide(w: Dictionary, seen: Dictionary, now: float) -> Dictionary:
-	var list := entries_of(String(w["brain_slots"][int(w["brain_slot"])]))
-	var ready: Dictionary = w["brain_ready"]
+	var list := _candidates(w, now)
 	var cool: Dictionary = w["brain_cd"]
 	var power_cd: Dictionary = w.get("power_cd", {})
 	var target: Callable = seen["target"]
 	var best := -2147483648
 	var picks: Array = []
 	for i in list.size():
-		var e: Dictionary = list[i]
+		var e: Dictionary = list[i][0]
 		if int(e["weight"]) <= 0 or int(e["priority"]) < best or _goes_nowhere(e, w["brain_slots"]):
 			continue
-		if now < float(ready.get(i, 0.0)) or now < float(cool.get(_key(w, e, i), -INF)):
+		if now < float(list[i][3]) or now < float(cool.get(_key(String(list[i][1]), e, int(list[i][2])), -INF)):
 			continue
 		var power := String(e["power"])
 		if not power.is_empty():
@@ -256,18 +328,18 @@ func decide(w: Dictionary, seen: Dictionary, now: float) -> Dictionary:
 		return {}
 	var total := 0
 	for i: int in picks:
-		total += int(list[i]["weight"])
+		total += int(list[i][0]["weight"])
 	var roll := randi() % total
 	var chosen: int = picks[0]
 	for i: int in picks:
-		roll -= int(list[i]["weight"])
+		roll -= int(list[i][0]["weight"])
 		if roll < 0:
 			chosen = i
 			break
-	var e: Dictionary = list[chosen]
+	var e: Dictionary = list[chosen][0]
 	# its cool-down (times 1 - AI_Cooldown_Reduction_Percent, clamped to [0.1, 2]: no reduction is
 	# kept here, so 1)
-	w["brain_pending"] = [_key(w, e, chosen), (float(e["cool_down_min"]) + randf() * float(e["cool_down_delta"])) / 60.0]
+	w["brain_pending"] = [_key(String(list[chosen][1]), e, int(list[chosen][2])), (float(e["cool_down_min"]) + randf() * float(e["cool_down_delta"])) / 60.0]
 	var power := String(e["power"])
 	if power.is_empty() or int(power_spec(g, power)["action"]) >= 0:
 		started(w, now)

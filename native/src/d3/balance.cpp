@@ -610,6 +610,16 @@ bool parse_monster(const uint8_t *data, size_t size, const std::string &build, M
 				if (t.tag == 0x20900 && t.type == 2) {
 					out.revived = t.value;
 				}
+				std::vector<uint8_t> code;
+				if (t.type == bin::TAG_FORMULA && t.formula_at != 0) {
+					// its head (8 words: the text length at word 5, the code length at word 7), the text
+					// padded to 4 bytes, then the code (tags.h skip_formula checked the bounds)
+					const uint64_t text_length = v.u32(t.formula_at + 20), code_length = v.u32(t.formula_at + 28);
+					const uint64_t code_at = t.formula_at + 32 + ((text_length + 3) & ~uint64_t(3));
+					code.assign(v.data + code_at, v.data + code_at + code_length);
+				}
+				out.tags.push_back(t);
+				out.tag_codes.push_back(std::move(code));
 			}
 		}
 		if (size >= 0x10 + 0x3DC) {

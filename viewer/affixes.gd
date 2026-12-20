@@ -836,6 +836,7 @@ func _illusions(piece: Node3D) -> void:
 		for w: Dictionary in main.wanderers:
 			if w["piece"] == copy:
 				w["hunting"] = true
+				w["hero_on"] = true
 		if _fx_on("Illusionist", copy, INF).is_empty():  # a ghostly glow on it while it lasts
 			_flash(at, COLOURS["ArcaneEnchanted"], 2.0)
 

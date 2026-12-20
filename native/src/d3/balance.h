@@ -360,6 +360,10 @@ struct Monster {
 	// corpse (group 1, -1 none); `tags_read` false when the map could not be read
 	int32_t revived = -1;
 	bool tags_read = false;
+	// every record of that map (braki2 350, 351: the generic attack groups 0x20100..0x2080E and their
+	// AI states), and for each formula record its compiled code (tag_codes, same order; empty otherwise)
+	std::vector<TagRecord> tags;
+	std::vector<std::vector<uint8_t>> tag_codes;
 };
 
 bool parse_monster(const uint8_t *data, size_t size, const std::string &build, Monster &out, std::string &error);

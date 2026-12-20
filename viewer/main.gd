@@ -5617,33 +5617,43 @@ func _cc_state(piece: Node3D) -> Dictionary:
 
 
 ## One control on a foe for `seconds` (a skill's, a power's tags, a power script's payload or buff, a
-## cold blow's chill), by the rules above: stun, freeze, blind and charm (ours: the charmed and the
-## blinded stand as the stunned), immobilize, fear, slow (a chill: `amount` the share it slows),
+## cold blow's chill), by the rules above: stun, freeze and blind (ours: the blinded stand as the
+## stunned), charm (braki2 251: it turns on the other monsters, _choose_enemy), taunt (by the charm's
+## columns and immunity: every target it chooses is `by`, the taunter), immobilize, fear, slow (a chill: `amount` the share it slows),
 ## knockback (knock_back with `amount` as its magnitude when a script gives one, else KNOCKBACK). Its
 ## monster file's immunity (CC_IMMUNE_SLOT) refuses it with the immune callout. A control of a kind
 ## already on it keeps the later end, a slow the larger amount.
-func control_foe(piece: Node3D, kind: String, seconds: float, amount := 0.0) -> void:
+func control_foe(piece: Node3D, kind: String, seconds: float, amount := 0.0, by: Node3D = null) -> void:
 	if not is_instance_valid(piece) or piece.get_meta("dead", false):
 		return
 	if kind == "knockback":
 		knock_back(piece, amount if amount > 0.0 else KNOCKBACK)
 		return
-	if CC_IMMUNE_SLOT.has(kind) and _mod(_monster_mods(piece), int(CC_IMMUNE_SLOT[kind])) > 0.0:
+	var cc_kind := "charm" if kind == "taunt" else kind  # a taunt goes by the charm's rules (braki2 251)
+	if CC_IMMUNE_SLOT.has(cc_kind) and _mod(_monster_mods(piece), int(CC_IMMUNE_SLOT[cc_kind])) > 0.0:
 		float_number(piece, FLOAT_IMMUNE)
 		return
 	var state := _cc_state(piece)
 	var row := _elite_row(piece)
-	var got := cc_length(state, row, kind, seconds, 0.0)
+	var got := cc_length(state, row, cc_kind, seconds, 0.0)
 	if got <= 0.0:
 		if kind == "fear":
 			float_number(piece, FLOAT_IMMUNE)  # immune by rank: shown for a fear only (braki2 224)
 		return
 	var until := _now() + got
-	_cc_build(state, row, kind, until)
-	if kind in ["stun", "freeze", "blind", "charm", "fear"]:
+	_cc_build(state, row, cc_kind, until)
+	if kind in ["stun", "freeze", "blind", "charm", "taunt", "fear"]:
 		_interrupt_swing(piece)  # (braki2 248)
 	match kind:
-		"stun", "freeze", "blind", "charm":
+		"charm":
+			piece.set_meta("charmed_until", maxf(until, float(piece.get_meta("charmed_until", -INF))))
+			_rescan_enemy(piece)
+		"taunt":
+			if by != null and is_instance_valid(by):
+				piece.set_meta("taunt_until", until)
+				piece.set_meta("taunter", by)
+				_rescan_enemy(piece)
+		"stun", "freeze", "blind":
 			piece.set_meta("stunned_until", maxf(until, float(piece.get_meta("stunned_until", -INF))))
 			if kind == "freeze":  # its animation stops where it is (braki2 316)
 				piece.set_meta("frozen_until", maxf(until, float(piece.get_meta("frozen_until", -INF))))
@@ -8679,7 +8689,7 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 		if blow and not blow_over_time:  # a lightning shield zaps the hero back, once
 			var zap := SpellEffectsLib.zap(piece, _now())
 			if not zap.is_empty():
-				_monster_lands(piece, INF, zap, false, Vector3(NAN, 0, 0), 0.0, DELIVERY_THORNS)
+				_monster_lands(piece, INF, zap, false, Vector3(NAN, 0, 0), 0.0, DELIVERY_THORNS, walker)
 	if by_hero:  # its floating number (a trap's blow shows none): a bleed's ticks summed, a critical's own
 		float_number(piece, FLOAT_DOT_DONE if kind == "bleed" or blow_over_time else (FLOAT_CRIT_DONE if crit else FLOAT_DONE), dealt)
 	var before := float(piece.get_meta("life", top))
@@ -8725,6 +8735,7 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 				w["forced"] = true  # hit: the hero stays on its list (_hunts)
 			if w["piece"] == piece and not w.get("hunting", false):
 				w["hunting"] = true
+				w["hero_on"] = true
 				_wake_stand(_native_game(), w["piece"])
 				w["hunt_since"] = _now()
 		_warn_others(piece)
@@ -9661,7 +9672,7 @@ func _death_burst(target: Variant, power: String) -> void:
 		return
 	var piece: Node3D = target
 	var g := _native_game()
-	_monster_lands(piece, _monster_reach(piece, power, false), power)
+	_monster_lands(piece, _monster_reach(piece, power, false), power, false, piece.position)  # an area about it
 	piece.visible = false
 	var count := int(BrainsLib.power_tag(g, power, TAG_DEATH_SPAWN_COUNT, 0.0)) if g != null else 0
 	var mon := String((g.call("actor_info", String(piece.get_meta("actor", ""))) as Dictionary).get("monster", "")) if g != null else ""
@@ -9684,6 +9695,7 @@ func _death_spawn(target: Variant, kid: String) -> void:
 	for w: Dictionary in wanderers:
 		if w["piece"] == made:
 			w["hunting"] = true
+			w["hero_on"] = true
 
 
 ## The power instead of death has ended: the monster really dies (experience and loot given).
@@ -9773,6 +9785,7 @@ func _crawler_out(target: Variant) -> void:
 	for w: Dictionary in wanderers:
 		if w["piece"] == made:
 			w["hunting"] = true
+			w["hero_on"] = true
 
 
 func _die(g: Object, piece: Node3D) -> void:
@@ -15602,8 +15615,9 @@ func _vendor_treasure(actor: String) -> String:
 ## each level reached (row offset 0x12C, by class 1 Templar, 2 Scoundrel, 3 Enchantress), plus its
 ## gear's attributes times the globals' hireling core attribute bonus multiplier; its main attribute is
 ## the table's primary damage attribute (as the heroes': 0 Str, 1 Dex, 2 Int). Ours: the award row
-## is the level reached (2 .. the hero's); no crit, no skills, no damage absorb (it is never hit), no
-## headstone or revive, no Magic Find or experience share to the hero.
+## is the level reached (2 .. the hero's); no crit, no skills, no Magic Find or experience share to
+## the hero. Monsters fight it (braki2 246, 249: _choose_enemy, hurt_ally); fallen, it stands again by
+## the hero after the globals' hireling resurrection timer (no headstone here).
 const FOLLOWERS := {"Templar": "Hireling_Templar", "Scoundrel": "Hireling_Scoundrel",
 		"Enchantress": "Hireling_Enchantress"}
 const FOLLOWER_CLASS := {"Templar": 1, "Scoundrel": 2, "Enchantress": 3}  # gHirelingClass
@@ -15723,6 +15737,8 @@ func _take_out_piece(piece: Node3D) -> void:
 
 ## The hired follower is put out beside the hero once a world stands (and again when it is gone).
 func _keep_follower() -> void:
+	if _now() < follower_down_until:
+		return  # fallen: it stands again after the hireling resurrection timer (braki2 249)
 	if follower_kind.is_empty() or is_instance_valid(follower_piece) or walker == null \
 			or not is_instance_valid(walker) or walk_map == null or walk_map.is_empty() or hero_dead:
 		return
@@ -15762,8 +15778,8 @@ func _keep_follower() -> void:
 ## start kills them all but those added with the "don't kill when entering rifts" option
 ## (Pet_Dont_Kill_When_Entering_Rifts, spawn_hero_pet's rift_kept); a change of act kills them all;
 ## a pet replaced because its type is full dies (its death animation), it does not just vanish.
-## Ours: one owner, the hero; the pets are not struck by the monsters (their life and the copied
-## defences are kept for when they are); the swing every FIGHT_EVERY and the reach of a melee one
+## Monsters fight them (braki2 246: _choose_enemy; hurt_ally, their owner's copied life, resistances
+## and armour). Ours: one owner, the hero; the swing every FIGHT_EVERY and the reach of a melee one
 ## (FIGHT_CLOSE), PET_STATIC_REACH of one that stands, PET_RETARGET_EVERY, PET_SPAWN_*; the pet procs
 ## (buff events "for pets") wait for the powers' scripts; Actor_Updates_Attributes_From_Owner is not
 ## read (every pet copies).
@@ -15992,6 +16008,10 @@ func _step_hero_pets(delta: float) -> void:
 		var piece: Node3D = e["piece"]
 		if not base.is_empty():
 			_pet_attributes(e, base, powers)
+			if piece.has_meta("ally_life"):  # its life back at its copied regeneration (a second's, PET_UPDATE_EVERY long)
+				var a: Dictionary = piece.get_meta("owner_attributes", {})
+				piece.set_meta("ally_life", minf(float(piece.get_meta("ally_life")) + float(a.get("life_regen", 0.0)) * PET_UPDATE_EVERY,
+						_ally_life_top(piece)))
 		if walker == null or not is_instance_valid(walker) or hero_dead or piece.get_meta("acting", false) \
 				or float(piece.get_meta("stunned_until", -INF)) > now or piece.get_meta("ai_off", false):
 			continue
@@ -16057,13 +16077,13 @@ func _pet_target(e: Dictionary) -> Node3D:
 			if not is_same(o, e) and is_same(o["target"], foe):
 				busy += 1
 		var current := is_same(e["target"], foe)
-		var score := 0.0
+		var score := SCORE_CHARMED_FOR_ALLY if _is_charmed(foe) else 0.0  # left to the others (braki2 251)
 		if style == PET_STYLE_MELEE_PET:
-			score = 0.75 * to_owner + 0.25 * to_pet + 10.0 * busy - (10.0 if current else 0.0)
+			score += 0.75 * to_owner + 0.25 * to_pet + 10.0 * busy - (10.0 if current else 0.0)
 		elif style == PET_STYLE_CLOSEST:
-			score = to_pet
+			score += to_pet
 		else:  # closest plus threatened: measured from the pet
-			score = to_pet + 10.0 * (busy - (1 if current else 0)) - (1.0 if current else 0.0)
+			score += to_pet + 10.0 * (busy - (1 if current else 0)) - (1.0 if current else 0.0)
 		if score < best_score:
 			best_score = score
 			best = foe
@@ -19372,6 +19392,7 @@ func _sleep_or_wake(w: Dictionary, piece: Node3D, player: AnimationPlayer, hero_
 		# its place left the hero's active scenes: the game makes it an inactive marker again (317), so it
 		# forgets the hero and stops where it is (ours: kept, not re-made)
 		w["hunting"] = false
+		w["hero_on"] = false
 		for k: String in ["forced", "warn_due", "aware_seen", "hunt_since"]:
 			w.erase(k)
 		w["path"] = PackedVector3Array()
@@ -19414,7 +19435,7 @@ func _step_fighter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta:
 			continue
 		if around != Vector3.INF and _flat_distance(foe.position, around) > COMPANION_REACH:
 			continue
-		var far := Vector2(d.x, d.y).length()
+		var far := Vector2(d.x, d.y).length() + (SCORE_CHARMED_FOR_ALLY if _is_charmed(foe) else 0.0)
 		if far < near:
 			near = far
 			best = foe
@@ -19571,6 +19592,57 @@ func _arrived(w: Dictionary, piece: Node3D) -> void:
 			w["area"] = walk_map.component[key]
 
 
+## A monster's tag map (its .mon's, native monster_info "tags": tag -> a number, an SNO handle or a
+## formula's code), read once per actor; {} for the hero or an actor with no monster file.
+var monster_tag_maps := {}
+
+
+func monster_tags(piece: Node3D) -> Dictionary:
+	if piece == null or not is_instance_valid(piece) or piece == walker:
+		return {}
+	var actor := String(piece.get_meta("actor", ""))
+	if actor.is_empty():
+		return {}
+	if not monster_tag_maps.has(actor):
+		var g := _native_game()
+		var mon := String((g.call("actor_info", actor) as Dictionary).get("monster", "")) if g != null else ""
+		monster_tag_maps[actor] = (g.call("monster_info", mon) as Dictionary).get("tags", {}) \
+				if not mon.is_empty() and g.call("has", mon) else {}
+	return monster_tag_maps[actor]
+
+
+## The wanderer record of a monster piece ({} none).
+func _wanderer_of(piece: Node3D) -> Dictionary:
+	for o: Dictionary in wanderers:
+		if o["piece"] == piece:
+			return o
+	return {}
+
+
+## Merges AI state `state` (a path) onto monster `piece` (brains.gd merge, braki2 350) for `seconds`
+## (0: for good), from actor `source`, owned by buff `buff` ("" none).
+func merge_ai_state(piece: Node3D, state: String, seconds: float, source: float, buff := "") -> void:
+	var g := _native_game()
+	if g == null or piece == null or not is_instance_valid(piece):
+		return
+	if brains == null:
+		brains = BrainsLib.new(g)
+	var w := _wanderer_of(piece)
+	if w.is_empty():
+		return
+	var now := _now()
+	brains.call("merge", w, state, now + seconds if seconds > 0.0 else 0.0, source, buff, now)
+
+
+## Drops the AI states buff `buff` merged onto `piece` (the buff is gone).
+func unmerge_ai_buff(piece: Node3D, buff: String) -> void:
+	if brains == null:
+		return
+	var w := _wanderer_of(piece)
+	if not w.is_empty():
+		brains.call("unmerge_buff", w, buff)
+
+
 ## The slots of a foe's brain (brains.gd), [] when it has none we can read.
 func _brain_slots(piece: Node3D) -> Array:
 	var actor := String(piece.get_meta("actor", ""))
@@ -19687,6 +19759,14 @@ func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: f
 		w["brain_slots"] = slots
 		if not slots.is_empty():
 			brains.call("enter", w, BrainsLib.first_slot(slots), _now())
+			# its monster file's generic attack groups' AI states, merged for good (braki2 350)
+			var tags := monster_tags(piece)
+			for tag: int in BrainsLib.GENERIC_AI_STATE_TAGS:
+				var h: Variant = tags.get(tag, -1)
+				if typeof(h) == TYPE_INT and int(h) != -1 and int(h) != 0:
+					var name := String(_native_game().call("sno_name", 4, int(h)))
+					if not name.is_empty():
+						brains.call("merge", w, "AIState\\%s.ais" % name, 0.0, -1.0, "", _now())
 			for state: String in slots:  # a brain that throws a portal out: a treasure goblin's
 				for e: Dictionary in (brains.call("entries_of", state) if not state.is_empty() else []):
 					if BrainsLib.kind_of(String(e["power"])) == "portal":
@@ -19698,7 +19778,7 @@ func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: f
 	var has := _hunts(w, piece)
 	if has:
 		w["seen_at"] = now
-	var to_hero := walker.position - piece.position if walker != null else Vector3.ZERO
+	var to_hero := _enemy(piece).position - piece.position if walker != null else Vector3.ZERO  # its enemy (_choose_enemy)
 	var distance := Vector2(to_hero.x, to_hero.y).length()
 	w["think"] = float(w.get("think", 0.0)) - delta
 	if w["think"] <= 0.0 or not w.has("act"):
@@ -19867,7 +19947,7 @@ func _stand(w: Dictionary, piece: Node3D, player: AnimationPlayer, to: Vector3) 
 ## (its path found again every half second), then stands turned to it.
 func _go_near_hero(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float, stop: float,
 		move: StringName = &"run", plain := true) -> void:
-	var to_hero := walker.position - piece.position
+	var to_hero := _enemy(piece).position - piece.position
 	if Vector2(to_hero.x, to_hero.y).length() <= stop:
 		_stand(w, piece, player, to_hero)
 		return
@@ -19887,20 +19967,21 @@ func _chase(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float,
 	w["repath"] = float(w.get("repath", 0.0)) - delta
 	if w["repath"] <= 0.0:
 		w["repath"] = 0.5
-		var path := walk_map.find_path(piece.position, _flank_goal(w, piece, style, walker.position)) if walk_map != null else PackedVector3Array()
+		var foe := _enemy(piece)  # the hero or another enemy (_choose_enemy)
+		var path := walk_map.find_path(piece.position, _flank_goal(w, piece, style, foe.position)) if walk_map != null else PackedVector3Array()
 		if path.size() > 0:
 			path.remove_at(0)
-		if path.is_empty() and _flat_distance(piece.position, walker.position) <= CHASE_STRAIGHT and _in_sight(piece):
+		if path.is_empty() and _flat_distance(piece.position, foe.position) <= CHASE_STRAIGHT and (foe != walker or _in_sight(piece)):
 			# ours: no path found (its goal in its own or a taken square, by the crowd about the hero): it
 			# steps straight at the hero, so a monster near the hero never stands out of its reach
-			path = PackedVector3Array([walker.position])
+			path = PackedVector3Array([foe.position])
 		w["path"] = path
 	if (w["path"] as PackedVector3Array).is_empty():
 		return
 	if gait == &"stop":
 		if player.current_animation != &"idle":
 			player.play(&"idle", BLEND_TIME)
-		_face(w, piece, walker.position - piece.position)
+		_face(w, piece, _enemy(piece).position - piece.position)
 		return
 	_play_move(w, piece, player, gait)
 	_advance(w, piece, player, _foe_speed(w, piece, player, gait) * _style_speed(style) * delta)
@@ -20170,6 +20251,12 @@ func _brain_target(type: int, w: Dictionary, piece: Node3D) -> Dictionary:
 	if type in BrainsLib.FOE_TARGETS:
 		if not w.get("hunting", false) or walker == null or not is_instance_valid(walker) or hero_dead:
 			return {}
+		var foe := _enemy(piece)  # the hero, a pet, the follower or (charmed) a monster: _choose_enemy
+		if foe != walker:
+			return _target_facts(piece, foe, {"there": true, "distance": foe.position.distance_to(piece.position),
+					"radius": _monster_times(foe)[7] * foe.basis.x.length(), "life": _enemy_life(foe),
+					"level": hero_level if not _foe(foe) else monster_level(),
+					"rooted": float(foe.get_meta("rooted_until", -INF)) > _now()})
 		return _target_facts(piece, walker, {"there": true, "distance": walker.position.distance_to(piece.position),
 				"radius": BODY_RADIUS, "life": life / maxf(life_max, 1.0), "level": hero_level, "rooted": false})
 	if type == BrainsLib.SELF_TARGET:
@@ -20540,6 +20627,7 @@ func summon_by(owner: Node3D, actor: String, at: Vector3, rise := true, counted 
 	for other: Dictionary in wanderers:
 		if other["piece"] == kid:
 			other["hunting"] = true
+			other["hero_on"] = true
 		elif counted and other["piece"] == owner:
 			var mine: Array = other.get("summoned", [])
 			mine.append(kid)
@@ -20712,8 +20800,8 @@ func _advance(w: Dictionary, piece: Node3D, player: AnimationPlayer, left: float
 ##   the combat radius or beyond from the scan centre more than its target abandon time (+0x2C,
 ##   seconds) after last seen. One put on by a hit, a warning or a script (w "forced") stays until
 ##   it is no longer valid.
-## Not read: the server globals' crowd throttle (attackers per player), the .mon's target styles (the
-## hero is the only target here).
+## Not read: the server globals' crowd throttle (attackers per player). Its enemy among the hero and
+## the others: _choose_enemy (braki2 246).
 const SCAN_TICKS := 50.0
 const SCAN_TICKS_DELTA := 20.0
 const SCAN_AHEAD := 0.15
@@ -20721,6 +20809,7 @@ const SCAN_DIAGONAL := Vector2(0.70710678, 0.70710678)
 func _hunts(w: Dictionary, piece: Node3D) -> bool:
 	if hero_dead or walker == null or not is_instance_valid(walker) or hero_is_ghost() or not _foe(piece):
 		w["hunting"] = false
+		w["hero_on"] = false
 		w.erase("forced")
 		return false
 	var now := _now()
@@ -20729,18 +20818,19 @@ func _hunts(w: Dictionary, piece: Node3D) -> bool:
 		w["warned_at"] = now  # (its brain's condition 8)
 		if not w.get("hunting", false):
 			w["hunting"] = true
+			w["hero_on"] = true
 			_wake_stand(_native_game(), w["piece"])
 			w["hunt_since"] = now
-	if w.get("hunting", false) and not w.has("aware_seen"):  # put on its list by a hit, a warning, a script
+	if w.get("hero_on", w.get("hunting", false)) and not w.has("aware_seen"):  # put on its list by a hit, a warning, a script
 		w["aware_seen"] = now
 		w["forced"] = true
-	if now < float(w.get("scan_at", -INF)):
+	if now < float(w.get("scan_at", -INF)) and _enemy_holds(w, piece):
 		return w.get("hunting", false)
 	w["scan_at"] = now + (SCAN_TICKS + randf() * SCAN_TICKS_DELTA) / 60.0
 	var spec: Array = monster_specs[piece.get_meta("actor")]
 	var idle := float(spec[2])
 	var combat := float(spec[3])
-	var was: bool = w.get("hunting", false)
+	var was: bool = w.get("hero_on", w.get("hunting", false))  # the hero on its list (its other enemies apart)
 	var slots: Array = w.get("brain_slots", [])
 	var idle_state: bool = int(w.get("brain_slot", 0)) == BrainsLib.IDLE_SLOT if not slots.is_empty() else not was
 	var centre := piece.position + Vector3(SCAN_DIAGONAL.x, SCAN_DIAGONAL.y, 0.0) * SCAN_AHEAD * idle
@@ -20759,8 +20849,13 @@ func _hunts(w: Dictionary, piece: Node3D) -> bool:
 			hunting = false
 		elif not w.get("forced", false) and far >= combat and now - float(w.get("aware_seen", now)) > float(spec[7]):
 			hunting = false
+	if _is_charmed(piece):
+		hunting = false  # charmed: the hero is no enemy of it
+	w["hero_on"] = hunting
+	var fought := bool(w.get("hunting", false))
+	hunting = _choose_enemy(w, piece, hunting, idle if idle_state else combat)  # its enemy among all (braki2 246)
 	w["hunting"] = hunting
-	if hunting and not was:
+	if hunting and not fought:
 		w["hunt_since"] = now  # (noticing the hero warns nobody: only a hit, or an elite pack's alert)
 	if not hunting:
 		w.erase("forced")
@@ -20768,6 +20863,287 @@ func _hunts(w: Dictionary, piece: Node3D) -> bool:
 		if was:  # no leash: it wanders on about where its fight ended
 			w["wander_at"] = piece.position
 	return hunting
+
+
+## --- A monster's enemy among the hero, its pets, its follower and charmed monsters (braki2 246, 251,
+## 356). At each scan (_hunts) a monster keeps the hero on its list by the rules below, then takes its
+## enemy (piece meta "enemy"; _enemy) among: the hero while on its list, the hero's pets and follower
+## within its awareness radius in its state (idle or combat), and charmed monsters there; a charmed
+## monster only among the other monsters there that are not charmed. The lowest score wins (closest
+## plus threatened, the default style): its flat distance, -1 for the current one (which counts one
+## attacker fewer); + 10 per monster already on it for the hero; + 20 per attacker for a pet or the
+## follower, + 60 once a pet has one or more, + 60 for the follower always; + 10 per attacker for a
+## charmed monster (ours: read as the hero's). A monster file whose target style is 1 (closest) takes
+## the nearest. A taunt overrides it all while it lasts and its taunter is alive. Its blows and shots
+## at a pet or the follower land on it (_lands_on_ally: the monster's blow, the pets with their owner's
+## copied resistances and armour), at a monster through hurt_foe times the monster levels' HirelingDmg
+## over Dmg (the payload's pet damage scalar not read: 1). Ours: a pet's life is its owner's maximum
+## life (copied, braki2 184) regained at its copied regeneration, the follower's the monster levels'
+## HirelingHPMin plus HirelingHPDelta (at a roll) times its life modifier, with no regeneration;
+## invulnerability, attacker slots, Custom_Target_Weight and the other target styles are not read;
+## scripted friends set aggressive are not chosen (they cannot die here); its movement acts (circle,
+## run away, ...) still go about the hero.
+const SCORE_HERO_ATTACKER := 10.0
+const SCORE_ALLY_ATTACKER := 20.0
+const SCORE_ALLY_ENGAGED := 60.0
+const SCORE_CURRENT := 1.0
+const SCORE_CHARMED_FOR_ALLY := 10.0  # a pet or the follower leaves a charmed monster to the others
+const ML_HIRELING_HP := 27       # MonsterLevels HirelingHPMin (+0x6C / 4); HirelingHPDelta the next
+const ML_HIRELING_DMG := 30      # HirelingDmg (+0x78 / 4)
+const ML_DMG := 11               # Dmg (+0x2C / 4: physical minimum)
+const MOD_LIFE := 4              # the monster file's life modifier slot
+const FOLLOWER_REVIVE := 30.0    # seconds when the globals give no hireling resurrection timer (ours)
+var follower_down_until := 0.0   # the fallen follower stands again then (_keep_follower)
+var attackers_frame := -1
+var attackers_count := {}
+
+
+## The monster's enemy: its chosen one while still valid, else the hero.
+func _enemy(piece: Node3D) -> Node3D:
+	var e: Variant = piece.get_meta("enemy", null)
+	if e != null and is_instance_valid(e) and _enemy_alive(e as Node3D):
+		return e
+	return walker
+
+
+## Whether `who` can still be fought: alive, shown, and still a pet, the follower or a monster.
+func _enemy_alive(who: Node3D) -> bool:
+	if who == walker:
+		return not hero_dead
+	if who.get_meta("dead", false) or not who.visible:
+		return false
+	if who.has_meta("hero_pet"):
+		return hero_pets.any(func(o: Dictionary) -> bool: return o["piece"] == who)
+	return who == follower_piece or _foe(who)
+
+
+func _is_charmed(piece: Node3D) -> bool:
+	return float(piece.get_meta("charmed_until", -INF)) > _now()
+
+
+## Whether a monster's enemy still stands as chosen (else its next think scans again at once): the
+## enemy alive, the charm and the taunt as when it was chosen.
+func _enemy_holds(w: Dictionary, piece: Node3D) -> bool:
+	var e: Variant = piece.get_meta("enemy", null)
+	if e != null and (not is_instance_valid(e) or not _enemy_alive(e as Node3D)):
+		return false
+	if bool(w.get("charm_seen", false)) != _is_charmed(piece):
+		return false
+	var taunter: Variant = piece.get_meta("taunter", null)
+	if float(piece.get_meta("taunt_until", -INF)) > _now() and taunter != null and not is_same(e, taunter):
+		return false
+	return true
+
+
+## The monster scans for its enemy again at its next think.
+func _rescan_enemy(piece: Node3D) -> void:
+	var w := _wanderer_of(piece)
+	if not w.is_empty():
+		w["scan_at"] = -INF
+
+
+## The hero's pets and follower that monsters may fight.
+func _hero_allies() -> Array:
+	var out: Array = []
+	for e: Dictionary in hero_pets:
+		var p: Variant = e["piece"]
+		if is_instance_valid(p) and not (p as Node3D).get_meta("dead", false) and (p as Node3D).visible:
+			out.append(p)
+	if is_instance_valid(follower_piece) and not follower_piece.get_meta("dead", false):
+		out.append(follower_piece)
+	return out
+
+
+## How many monsters fight `who` now (counted once a frame).
+func _attackers_on(who: Node3D) -> int:
+	var frame := Engine.get_physics_frames()
+	if frame != attackers_frame:
+		attackers_frame = frame
+		attackers_count.clear()
+		for o: Dictionary in wanderers:
+			var p: Variant = o["piece"]
+			if not o.get("hunting", false) or not is_instance_valid(p) or (p as Node3D).get_meta("dead", false):
+				continue
+			var e := _enemy(p as Node3D)
+			if e != null:
+				attackers_count[e] = int(attackers_count.get(e, 0)) + 1
+	return int(attackers_count.get(who, 0))
+
+
+## Takes the monster's enemy (see above); false when it has none. `hero_on`: the hero on its list;
+## `reach`: its awareness radius in its state.
+func _choose_enemy(w: Dictionary, piece: Node3D, hero_on: bool, reach: float) -> bool:
+	var now := _now()
+	w["charm_seen"] = _is_charmed(piece)
+	var taunter: Variant = piece.get_meta("taunter", null)
+	if float(piece.get_meta("taunt_until", -INF)) > now and taunter != null and is_instance_valid(taunter) \
+			and _enemy_alive(taunter as Node3D):
+		piece.set_meta("enemy", taunter)
+		return true
+	var current: Variant = piece.get_meta("enemy", null)
+	if current == null and hero_on:
+		current = walker
+	var candidates: Array = []
+	if bool(w["charm_seen"]):
+		for o: Node3D in world_actors:
+			if is_instance_valid(o) and o != piece and o.get_meta("creature", false) and o.visible and not o.get_meta("dead", false) \
+					and not o.has_meta("hero_pet") and o != follower_piece and _foe(o) and not _is_charmed(o) \
+					and _flat_distance(o.position, piece.position) <= reach:
+				candidates.append(o)
+	else:
+		if hero_on:
+			candidates.append(walker)
+		for a: Node3D in _hero_allies():
+			if _flat_distance(a.position, piece.position) <= reach and absf(a.position.z - piece.position.z) < 12.0:
+				candidates.append(a)
+		for o: Node3D in world_actors:
+			if is_instance_valid(o) and o != piece and _is_charmed(o) and not o.get_meta("dead", false) and o.visible \
+					and _flat_distance(o.position, piece.position) <= reach:
+				candidates.append(o)
+	var closest := _monster_target_style(piece) == PET_STYLE_CLOSEST
+	var best: Node3D = null
+	var best_score := INF
+	for c: Node3D in candidates:
+		var is_current := is_same(c, current)
+		var n := maxi(_attackers_on(c) - (1 if is_current else 0), 0)
+		var score := _flat_distance(piece.position, c.position)
+		if not closest:
+			score -= SCORE_CURRENT if is_current else 0.0
+			if c == walker or _foe(c):
+				score += SCORE_HERO_ATTACKER * n
+			else:
+				score += SCORE_ALLY_ATTACKER * n
+				if c == follower_piece or n >= 1:
+					score += SCORE_ALLY_ENGAGED
+		if score < best_score:
+			best_score = score
+			best = c
+	if best == null:
+		piece.remove_meta("enemy")
+		return false
+	piece.set_meta("enemy", best)
+	return true
+
+
+## A monster's AI target style (its monster file's eAITargetStyleNormal; ours for every rank), read once
+## per actor: 0 (closest plus threatened) when not read.
+var monster_target_styles := {}
+func _monster_target_style(piece: Node3D) -> int:
+	var actor := String(piece.get_meta("actor", ""))
+	if not monster_target_styles.has(actor):
+		var g := _native_game()
+		var s := _pet_target_style(g, actor) if g != null else PET_STYLE_CLOSEST_THREATENED
+		monster_target_styles[actor] = s
+	return int(monster_target_styles[actor])
+
+
+## An enemy's life as a fraction of its whole (brain conditions).
+func _enemy_life(who: Node3D) -> float:
+	if who == walker:
+		return life / maxf(life_max, 1.0)
+	if _foe(who):
+		var top: float = _life_top(who)
+		return float(who.get_meta("life", top)) / maxf(top, 1.0)
+	var whole := _ally_life_top(who)
+	return float(who.get_meta("ally_life", whole)) / maxf(whole, 1.0)
+
+
+## A pet's or the follower's whole life (see above).
+func _ally_life_top(who: Node3D) -> float:
+	if who == follower_piece:
+		_monster_levels(_native_game())
+		if not who.has_meta("life_roll"):
+			who.set_meta("life_roll", randf())
+		var mods := _monster_mods(who)
+		var hp := (_level_column(ML_HIRELING_HP) + _level_column(ML_HIRELING_HP + 1) * float(who.get_meta("life_roll"))) \
+				* (_mod(mods, MOD_LIFE) if _mod(mods, MOD_LIFE) > 0.0 else 1.0)
+		return hp if hp > 0.0 else _life_top(who)
+	var a: Dictionary = who.get_meta("owner_attributes") if who.has_meta("owner_attributes") else {}
+	var top := float(a.get("life_max", 0.0))
+	return top if top > 0.0 else _life_top(who)
+
+
+## A monster's blow or shot lands on a pet, the follower or (charm) a monster `who` (see above).
+func _lands_on_ally(piece: Node3D, who: Node3D, reach: float, power: String, shot: bool) -> void:
+	if not is_instance_valid(who) or not _enemy_alive(who):
+		return
+	var d := who.position - piece.position
+	if not shot and Vector2(d.x, d.y).length() > reach * 1.3 + _size(who):
+		return
+	if not _hit_roll(power):
+		return
+	var looks := _power_looks(power)
+	if looks.has("impact"):
+		_power_effect(String(looks["impact"]), who.position + Vector3(0, 0, PROJECTILE_HEIGHT * 0.5))
+	var level := monster_level()
+	var blow := monster_blow(piece)
+	var pet := who.has_meta("hero_pet")
+	var total := 0.0
+	var kind := "physical"
+	for k: String in blow:
+		total += float(blow[k]) * ((1.0 - _resist_reduction(k, level)) if pet else 1.0)
+		if float(blow[k]) > float(blow.get(kind, 0.0)):
+			kind = k
+	total *= _monster_damage_scalar() * float(piece.get_meta("damage_scale", 1.0))
+	if piece.has_meta("spell"):
+		total *= SpellEffectsLib.damage_factor(piece, _now())
+	if pet:
+		total *= 1.0 - _armour_reduction(level)  # its owner's copied armour
+	piece.set_meta("hit_someone_at", _now())
+	if sfx != null:
+		sfx.call("play_hit", "blunt", who.global_position)
+	if _foe(who) and who != follower_piece and not pet:
+		var plain := _level_column(ML_DMG)
+		hurt_foe(who, total * (_level_column(ML_HIRELING_DMG) / plain if plain > 0.0 else 1.0), false, kind)
+		return
+	hurt_ally(who, total)
+
+
+## A pet or the follower loses `amount` of life; at none a pet dies (its death animation), the follower
+## falls and stands again after the globals' hireling resurrection timer.
+func hurt_ally(who: Node3D, amount: float) -> void:
+	if not is_instance_valid(who) or who.get_meta("dead", false) or amount <= 0.0:
+		return
+	var top := _ally_life_top(who)
+	var left := float(who.get_meta("ally_life", top)) - amount
+	who.set_meta("hit_at", _now())
+	if left > 0.0:
+		who.set_meta("ally_life", left)
+		return
+	who.set_meta("ally_life", 0.0)
+	if who == follower_piece:
+		_follower_falls()
+		return
+	for e: Dictionary in hero_pets.duplicate():
+		if e["piece"] == who:
+			_dismiss_hero_pet(e, true)
+			return
+
+
+## The follower falls (its death animation); it stands again beside the hero later (_keep_follower).
+func _follower_falls() -> void:
+	var piece := follower_piece
+	follower_piece = null
+	follower_down_until = _now() + global_value("hireling_resurrection_timer", FOLLOWER_REVIVE)
+	if not is_instance_valid(piece):
+		return
+	piece.set_meta("dead", true)
+	for w: Dictionary in wanderers.duplicate():
+		if w["piece"] == piece:
+			wanderers.erase(w)
+	world_actors.erase(piece)
+	var sq: Variant = body_square.get(piece)
+	if sq != null:
+		bodies[sq].erase(piece)
+		body_square.erase(piece)
+	var g := _native_game()
+	var fall := _act_once(g, piece, int(_death_pair(g, piece, {})[0]), true, DEATH_FALL, false) if g != null else 0.0
+	if fall <= 0.0:
+		_take_out_piece(piece)
+		return
+	get_tree().create_timer(fall + 0.05).timeout.connect(func() -> void:
+		if is_instance_valid(piece):
+			_take_out_piece(piece))
 
 
 ## Whether nothing that stops a missile stands between a monster and the hero (walk_map.missile_reach).
@@ -21018,7 +21394,8 @@ func _casts_in_place(g: Object, power: String, kind := "idle") -> bool:
 
 
 func _step_hunter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float) -> void:
-	var to_hero := walker.position - piece.position
+	var foe := _enemy(piece)  # the hero, a pet, the follower or (charmed) a monster: _choose_enemy
+	var to_hero := foe.position - piece.position
 	var power := String(w.get("power", ""))
 	var shot := String(w.get("act", "")) == "ranged"
 	var in_place := String(w.get("act", "")) == "cast"  # a power its script does where the monster stands
@@ -21026,7 +21403,7 @@ func _step_hunter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: 
 	var times := _monster_times(piece)
 	var now := _now()
 	# an unlimited power is used from where it stands, but a hero out of sight is still walked at
-	if in_place or Vector2(to_hero.x, to_hero.y).length() <= reach and (not is_inf(reach) or _in_sight(piece)):
+	if in_place or Vector2(to_hero.x, to_hero.y).length() <= reach and (not is_inf(reach) or foe != walker or _in_sight(piece)):
 		if not (w["path"] as PackedVector3Array).is_empty():
 			w["path"] = PackedVector3Array()
 			player.play(&"idle", BLEND_TIME)
@@ -21061,7 +21438,7 @@ func _step_hunter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: 
 			var run: Dictionary = {}
 			if power_scripts != null and not power.is_empty() and bool(power_scripts.call("runs", power)) \
 					and not bool(power_scripts.call("is_walk", power)):
-				run = power_scripts.call("cast_by", power, piece, walker, walker.position)
+				run = power_scripts.call("cast_by", power, piece, foe, foe.position)
 			elif spell_effects != null and not in_place and bool(spell_effects.call("leaps", power)):
 				# a leap or a charge (spell_effects.gd leap): it flies to its landing and hits there
 				piece.remove_meta("swing_at")
@@ -21273,7 +21650,8 @@ func _monster_shot(piece: Node3D, power: String, reach := RANGED_REACH) -> void:
 		_monster_lands(piece, reach, power)
 		return
 	var start := Vector3(piece.position.x, piece.position.y, piece.position.z)
-	var aim := Vector2(walker.position.x - start.x, walker.position.y - start.y)
+	var foe := _enemy(piece)  # aimed where its enemy stands (_choose_enemy)
+	var aim := Vector2(foe.position.x - start.x, foe.position.y - start.y)
 	if aim.length() < 0.01:
 		aim = Vector2(piece.basis.x.x, piece.basis.x.y)
 	var lobbed := g != null and not power.is_empty() and SkillsLib.value_or(g, power, TAG_IS_LOBBED, 0.0) > 0.0
@@ -21294,18 +21672,18 @@ func _monster_shot(piece: Node3D, power: String, reach := RANGED_REACH) -> void:
 			ParticleSystem.let_go(node)
 		if spell_effects != null and is_instance_valid(piece) and bool(spell_effects.call("impacts", power)):
 			spell_effects.call("impact", piece, power, spot)  # its impact effect where it lands (a web)
-		if struck:  # its explosion and impact on the hero, its damage (_monster_lands)
-			_monster_lands(piece, INF, power, true)
+		if struck:  # its explosion and impact on the one touched, its damage (_monster_lands)
+			_monster_lands(piece, INF, power, true, Vector3(NAN, 0, 0), 0.0, -1, foe)
 		else:
 			for kind: String in ["explosion", "ground"]:
 				if looks.has(kind):
 					_power_effect(String(looks[kind]), spot)
 	# whether the hero is touched between `a` and `b` along the way
 	var touches := func(a: float, b: float) -> bool:
-		if hero_dead or walker == null:
+		if hero_dead or walker == null or not is_instance_valid(foe) or not _enemy_alive(foe):
 			return false
-		var d := Vector2(walker.position.x, walker.position.y) - (Vector2(start.x, start.y) + Vector2(way.x, way.y) * a)
-		return _off_segment(d, Vector2(way.x, way.y), b - a) <= MISSILE_RADIUS + _size(walker)
+		var d := Vector2(foe.position.x, foe.position.y) - (Vector2(start.x, start.y) + Vector2(way.x, way.y) * a)
+		return _off_segment(d, Vector2(way.x, way.y), b - a) <= MISSILE_RADIUS + _size(foe)
 	var move := func(d: float) -> void:
 		if bool(m["done"]):
 			return
@@ -21356,13 +21734,18 @@ func _monster_projectile_speed(piece: Node3D) -> float:
 ## A spell effect's payload (spell_effects.gd) gives where its area is centred (`centre`, else the
 ## monster), a knockback of its own (`knock` > 0) and its delivery (`delivery` >= 0, else its power's).
 func _monster_lands(target: Variant, reach: float, power := "", shot := false, centre := Vector3(NAN, 0, 0),
-		knock := 0.0, delivery_of := -1) -> void:
+		knock := 0.0, delivery_of := -1, victim: Variant = null) -> void:
 	# untyped: the timer may fire after the world was built again and the monster freed
 	if hero_dead or not is_instance_valid(target) or walker == null:
 		return
 	var piece: Node3D = target
 	if piece.get_meta("dead", false):
 		return
+	if is_nan(centre.x):  # a blow or shot (not an area about a spot) at its enemy: a pet, the follower, a monster
+		var at: Node3D = victim if victim != null and is_instance_valid(victim) else _enemy(piece)
+		if at != walker:
+			_lands_on_ally(piece, at, reach, power, shot)
+			return
 	var d := walker.position - (piece.position if is_nan(centre.x) else centre)
 	var looks := _power_looks(power)
 	if shot:
@@ -22050,6 +22433,7 @@ func _hero_respawns(how := "checkpoint") -> void:
 		return
 	for w: Dictionary in wanderers:
 		w["hunting"] = false
+		w["hero_on"] = false
 		w.erase("act")
 	if how == "corpse":
 		corpse_charges = maxi(0, corpse_charges - 1)
@@ -24542,6 +24926,7 @@ func set_foe_hunting(piece: Node3D) -> void:
 	for w: Dictionary in wanderers:
 		if w["piece"] == piece:
 			w["hunting"] = true
+			w["hero_on"] = true
 			_wake_stand(_native_game(), w["piece"])
 			w["forced"] = true
 			w["seen_at"] = _now()

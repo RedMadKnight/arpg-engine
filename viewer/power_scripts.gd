@@ -716,12 +716,12 @@ func _template(inst: Dictionary, n: int) -> Dictionary:
 	if inst.is_empty():
 		return {"seconds": 0.0, "rule": 0, "max": 1, "attrs": [], "events": {}, "cc": [], "dot": [], "respec": false,
 				"passive_app": true, "persist": false, "icd": 0.0, "ui": {}, "stored": {}, "channel": false, "lockout": false,
-				"data": 0.0, "data_f": 0.0, "shield": 0.0}
+				"data": 0.0, "data_f": 0.0, "shield": 0.0, "ai": []}
 	var t: Dictionary = inst["templates"]
 	if not t.has(n):
 		t[n] = {"seconds": 0.0, "rule": SkillsLib.BUFF_STACK_NEVER, "max": 1, "attrs": [], "events": {}, "cc": [],
 				"dot": [], "respec": false, "passive_app": true, "persist": false, "icd": 0.0, "ui": {}, "stored": {},
-				"channel": false, "lockout": false, "data": 0.0, "data_f": 0.0, "shield": 0.0}
+				"channel": false, "lockout": false, "data": 0.0, "data_f": 0.0, "shield": 0.0, "ai": []}
 	return t[n]
 
 
@@ -760,9 +760,25 @@ func _apply_buff(inst: Dictionary, n: int, holder: float) -> bool:
 			if h != 0:
 				looks[key] = [h, on]
 	_buff_effects(rec, t)
+	var onto := _piece(holder)
+	if onto != null and onto != main.walker:  # its AI states merged while it is on (owned by the buff)
+		for state: String in t.get("ai", []):
+			main.call("merge_ai_state", onto, state, 0.0, float(inst["owner"]), key)
 	if holder == HERO:
 		hero_changed = true
 	return true
+
+
+## An AI state named by a script (a name, a path or a handle) as a path ("" none).
+func _ai_state_ref(x: Variant) -> String:
+	if x is String:
+		var s := String(x)
+		return "" if s.is_empty() else (s if s.contains("\\") else "AIState\\%s.ais" % s)
+	if x is float or x is int:
+		var g := _g()
+		var name := String(g.call("sno_name", 4, int(x))) if g != null and int(x) != -1 else ""
+		return "" if name.is_empty() else "AIState\\%s.ais" % name
+	return ""
 
 
 ## What a buff does to a foe holding it at once: its controls (main.gd control_foe) and its damage over
@@ -774,7 +790,7 @@ func _buff_effects(rec: Dictionary, t: Dictionary) -> void:
 		return
 	var seconds := float(rec["until"]) - float(rec["start"]) if float(rec["until"]) < INF else 0.0
 	for c: Array in t["cc"]:
-		main.call("control_foe", p, String(c[0]), seconds if seconds > 0.0 else 1.0, float(c[1]))
+		main.call("control_foe", p, String(c[0]), seconds if seconds > 0.0 else 1.0, float(c[1]), _piece(rec["source"]))
 	for d: Array in t["dot"]:
 		if seconds > 0.0:
 			main.call("add_dot", p, float(d[1]) * float(main.call("_damage_scale")) * seconds, seconds, String(d[0]),
@@ -868,6 +884,9 @@ func _remove_record(rec: Dictionary, reason: int, tell: bool) -> void:
 	list.remove_at(at)
 	if list.is_empty():
 		live.erase(key)
+		var held := _piece(rec["holder"])
+		if held != null and held != main.walker:
+			main.call("unmerge_ai_buff", held, key)  # its merged AI states go with it
 		if looks.has(key):
 			var fx: Node = main.get("effect_groups")
 			if fx != null:
@@ -2411,7 +2430,12 @@ func _hydra_last() -> void:
 				p.remove_meta("ai_off")
 				p.remove_meta("ai_off_script")
 		return [])
-	_h("ActorMergeAIState", func(_a: Array) -> Array: return [])  # ours: no AI state tables
+	_h("ActorMergeAIState", func(a: Array) -> Array:  # (source, AI state, onto, seconds): merged for seconds + a tick
+		var onto := _piece(_arg(a, 2))
+		var state := _ai_state_ref(_arg(a, 1))
+		if onto != null and onto != main.walker and not state.is_empty():
+			main.call("merge_ai_state", onto, state, maxf(_num(a, 3), 0.0) + TICK, _num(a, 0, NO_ACTOR), "")
+		return [])
 	_h("ActorInterruptPrimaryPower", func(a: Array) -> Array:
 		var p := _piece(_arg(a, 0))
 		if p != null and p != main.walker:
@@ -3280,9 +3304,78 @@ const START_CONTACT := 0.3
 const START_END := 0.6
 
 
+## The generic monster powers' numbers (braki2 351): PowerGetMonsterFormulaValue(index) and
+## PowerGetMonsterSNONameFormulaValue(index) read tag GENERIC_TAGS[index] of the caster's monster file
+## ([tag, the tag table's default, the SNO group of a name: 4 AI state, 14 effect group, 1 actor,
+## 32 rope, 0 a number]; d3sno cov_tags, monster section: the constant's name after GENERIC_ is the
+## tag's after TAG_MONSTER_GENERIC_). The names the constant table lacked (GENERIC_MORE) follow each
+## group's tag order (ours; 75 to 78 left empty).
+const GENERIC_TAGS := [
+	[0x20100, 1.0, 0], [0x20101, 1.0, 0], [0x20102, 0.0, 0], [0x20103, 1.0, 0], [0x20104, 1.0, 0],
+	[0x20105, 0.0, 0], [0x20106, 1.0, 0], [0x20107, 100.0, 0], [0x20110, 1.0, 0], [0x20111, 1.0, 0],
+	[0x20112, 0.0, 0], [0x20113, 1.0, 0], [0x20114, 1.0, 0], [0x20115, 0.0, 0], [0x20116, 1.0, 0],
+	[0x20117, 100.0, 0], [0x20200, 0.0, 0], [0x20300, 0.0, 0], [0x20301, 1.0, 0], [0x20302, 0.0, 0],
+	[0x20303, 1.0, 0], [0x20304, 1.0, 0], [0x20305, 0.0, 0], [0x20306, 0.0, 0], [0x20307, 0.0, 0],
+	[0x20308, -1.0, 14], [0x20400, 0.0, 0], [0x20401, 1.0, 0], [0x20402, 0.0, 0], [0x20403, 1.0, 0],
+	[0x20404, 1.0, 0], [0x20405, 0.0, 0], [0x20406, -1.0, 14], [0x20500, 0.0, 0], [0x20501, 0.0, 0],
+	[0x20502, 1.0, 0], [0x20503, -1.0, 14], [0x20504, 0.0, 0], [0x20505, 0.0, 0], [0x20506, -1.0, 1],
+	[0x20508, 12.0, 0], [0x20510, 0.0, 0], [0x20511, 0.0, 0], [0x20512, 1.0, 0], [0x20513, -1.0, 14],
+	[0x20514, 0.0, 0], [0x20515, 0.0, 0], [0x20516, -1.0, 1], [0x20518, 12.0, 0], [0x20600, 0.0, 0],
+	[0x20601, 0.0, 0], [0x20602, 1.0, 0], [0x20603, -1.0, 14], [0x20604, 0.0, 0], [0x20605, 0.0, 0],
+	[0x20606, -1.0, 1], [0x20608, 12.0, 0], [0x20700, -1.0, 1], [0x20701, -1.0, 32], [0x20702, 1.0, 0],
+	[0x20703, 1.0, 0], [0x20704, 0.0, 0], [0x20705, 0.0, 0], [0x20706, 0.0, 0], [0x20708, 0.0, 0],
+	[0x20709, -1.0, 0], [0x20710, -1.0, 1], [0x20711, -1.0, 32], [0x20712, 1.0, 0], [0x20713, 1.0, 0],
+	[0x20714, 0.0, 0], [0x20715, 0.0, 0], [0x20716, 0.0, 0], [0x20718, 0.0, 0], [0x20719, -1.0, 0],
+	[-1, 0.0, 0], [-1, 0.0, 0], [-1, 0.0, 0], [-1, 0.0, 0], [0x20800, 0.0, 0], [0x20801, 0.0, 0],
+	[0x20802, 1.0, 0], [0x20803, -1.0, 14], [0x20804, 0.0, 0], [0x20805, 0.0, 0], [0x20806, -1.0, 1],
+	[0x20808, 1.0, 0], [0x20809, 0.0, 0], [0x2080a, 1.0, 0], [0x2080b, 0.0, 0], [0x2080c, 1.0, 0],
+	[0x2080d, 0.0, 0], [0x2080e, 12.0, 0]
+]
+const GENERIC_MORE := {
+	"GENERIC_PROJECTILE_COUNT_SECONDARY": 16, "GENERIC_PIE_BREATH_DAMAGE_TYPE": 26,
+	"GENERIC_PIE_BREATH_DAMAGE_SCALAR": 27, "GENERIC_PIE_BREATH_ANGLE": 28, "GENERIC_PIE_BREATH_RADIUS": 29,
+	"GENERIC_PIE_BREATH_PULSE_COUNT": 30, "GENERIC_PIE_BREATH_PULSE_INTERVAL": 31,
+	"GENERIC_PIE_BREATH_EFFECT_GROUP": 32, "GENERIC_AOE_NOVA2_DAMAGE_TYPE": 41,
+	"GENERIC_AOE_NOVA2_DAMAGE_SCALAR": 42, "GENERIC_AOE_NOVA2_RADIUS": 43, "GENERIC_AOE_NOVA2_EFFECT_GROUP": 44,
+	"GENERIC_AOE_NOVA2_DOT_DAMAGE_SCALAR": 45, "GENERIC_AOE_NOVA2_DOT_DURATION": 46,
+	"GENERIC_AOE_NOVA2_DOT_PROXY_ACTOR": 47, "GENERIC_AOE_NOVA2_MAX_CONCURRENT": 48,
+	"GENERIC_SUMMON_MONSTER_TYPE": 57, "GENERIC_SUMMON_ROPE_EFFECT": 58, "GENERIC_SUMMON_MIN_COUNT": 59,
+	"GENERIC_SUMMON_DELTA_COUNT": 60, "GENERIC_SUMMON_DURATION": 61, "GENERIC_SUMMON_MAX_TOTAL_SUMMONS": 62,
+	"GENERIC_SUMMON_MAX_CONCURRENT_SUMMONS": 63, "GENERIC_SUMMON_KILL_SUMMONS_ON_DEATH": 64,
+	"GENERIC_SUMMON_SPAWN_ANIM": 65, "GENERIC_SUMMON2_MONSTER_TYPE": 66, "GENERIC_SUMMON2_ROPE_EFFECT": 67,
+	"GENERIC_SUMMON2_MIN_COUNT": 68, "GENERIC_SUMMON2_DELTA_COUNT": 69, "GENERIC_SUMMON2_DURATION": 70,
+	"GENERIC_SUMMON2_MAX_TOTAL_SUMMONS": 71, "GENERIC_SUMMON2_MAX_CONCURRENT_SUMMONS": 72,
+	"GENERIC_SUMMON2_KILL_SUMMONS_ON_DEATH": 73, "GENERIC_SUMMON2_SPAWN_ANIM": 74
+}
+
+
+## Monster file value GENERIC_TAGS[index] of the running power's caster: a number (a formula run at the
+## monster level), or with `name` the SNO's name ("" none). A caster with no monster file (the hero)
+## answers 0 / "".
+func _monster_value(index: int, name: bool) -> Variant:
+	var spec: Array = GENERIC_TAGS[index] if index >= 0 and index < GENERIC_TAGS.size() else [-1, 0.0, 0]
+	var tags: Dictionary = main.call("monster_tags", _piece(current.get("owner", NO_ACTOR))) if not current.is_empty() else {}
+	if int(spec[0]) < 0 or tags.is_empty():
+		return "" if name else 0.0
+	var v: Variant = tags.get(int(spec[0]), spec[1])
+	if v is PackedByteArray:
+		var g := _g()
+		v = float((g.call("formula_run", v, {2: int(main.call("monster_level"))}, "", 0) as Dictionary).get("value", spec[1])) \
+				if g != null and not (v as PackedByteArray).is_empty() else float(spec[1])
+	if not name:
+		return float(v)
+	var handle := int(v)
+	var g2 := _g()
+	if handle == -1 or handle == 0 or int(spec[2]) == 0 or g2 == null:
+		return ""
+	return String(g2.call("sno_name", int(spec[2]), handle))
+
+
 func _build_hydra() -> void:
 	for k: String in CONSTANTS:
 		hydra.set_value(k, float(CONSTANTS[k]))
+	for k: String in GENERIC_MORE:
+		hydra.set_value(k, float(GENERIC_MORE[k]))
 	hydra.fallback = func(k: Variant) -> Variant:
 		var name := str(k)
 		return func(_a: Array) -> Array:
@@ -3330,6 +3423,8 @@ func _hydra_power() -> void:
 		var t := float(current.get("target", NO_ACTOR))
 		return [t if _valid(t) else NO_ACTOR])
 	_h("PowerGetFormulaValue", func(a: Array) -> Array: return [_formula(int(_num(a, 0)))])
+	_h("PowerGetMonsterFormulaValue", func(a: Array) -> Array: return [_monster_value(int(_num(a, 0, -1.0)), false)])
+	_h("PowerGetMonsterSNONameFormulaValue", func(a: Array) -> Array: return [_monster_value(int(_num(a, 0, -1.0)), true)])
 	_h("PowerGetRuneLevelForRuneType", func(a: Array) -> Array:
 		var rune := int(SkillsLib.runes.get(String(current.get("power", "")), -1))
 		return [1.0 if rune >= 0 and rune == int(_num(a, 0, -1.0)) else 0.0])
@@ -3587,8 +3682,14 @@ func _hydra_actors() -> void:
 	# accepted, nothing changes here (ours): pets' proc scalars and dismissal, a special death, AI states,
 	# a forced target
 	for flag: String in ["PowerPlayerSetPetProcScalar", "PowerPlayerSetPetCanBeDismissed", "ActorSpecialDeathEnable",
-			"PowerBuffAddAIStateMerge", "PowerBuffAddForcedTarget"]:
+			"PowerBuffAddForcedTarget"]:
 		_h(flag, func(_a: Array) -> Array: return [])
+	_h("PowerBuffAddAIStateMerge", func(a: Array) -> Array:  # (n, AI state): merged onto its holders while on (braki2 350)
+		var state := _ai_state_ref(_arg(a, 1))
+		var list: Array = _template(current, _index(_arg(a, 0)))["ai"]
+		if not state.is_empty() and not list.has(state):
+			list.append(state)
+		return [])
 	_h("ActorRemoveStaggeredDamage", func(_a: Array) -> Array: return [])  # the engine staggers no damage
 	_h("PowerActorGetCritChance", func(a: Array) -> Array:  # (actor): 0..1
 		if _num(a, 0, NO_ACTOR) != HERO:
@@ -4047,8 +4148,8 @@ func _hydra_buffs() -> void:
 		return [])
 	# the controls go through main.gd control_foe (the Elite Modifiers rows, immunities, resistance)
 	for cc: Array in [["PowerBuffAddStun", "stun"], ["PowerBuffAddFreeze", "freeze"], ["PowerBuffAddFear", "fear"],
-			["PowerBuffAddImmobilize", "immobilize"], ["PowerBuffAddCharm", "charm"], ["PowerBuffAddTaunt", "charm"],
-			["PowerBuffAddBlind", "blind"]]:  # ours: charm and blind hold the foe, as a stun; a taunt is a charm (braki2 224)
+			["PowerBuffAddImmobilize", "immobilize"], ["PowerBuffAddCharm", "charm"], ["PowerBuffAddTaunt", "taunt"],
+			["PowerBuffAddBlind", "blind"]]:  # a charm turns the foe on its own; a taunt sends it at the taunter (braki2 251); blind holds it
 		var kind := String(cc[1])
 		_h(String(cc[0]), func(a: Array) -> Array:
 			(_template(current, _index(_arg(a, 0)))["cc"] as Array).append([kind, 0.0])

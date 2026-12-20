@@ -16,6 +16,7 @@ struct TagRecord {
 	uint32_t type = 0;  // 1: float, 2: an SNO handle, 4: a formula
 	uint32_t tag = 0;
 	int32_t value = 0;  // 4-byte records; formulas keep 0
+	uint64_t formula_at = 0;  // type 4: the file offset of its formula head (0 otherwise)
 	float as_float() const {
 		float f;
 		std::memcpy(&f, &value, 4);
@@ -87,6 +88,7 @@ inline void read_tag_records(const View &view, uint64_t pos, uint64_t end, const
 		t.tag = view.u32(pos + 4);
 		pos += 8;
 		if (t.type == TAG_FORMULA) {
+			t.formula_at = pos;
 			pos = skip_formula(view, pos, end);
 		} else if (t.type <= 6 || (type_7 && t.type == TAG_START_LOCATION)) {
 			if (pos + 4 > end) {

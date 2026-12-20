@@ -950,6 +950,25 @@ Dictionary D3Game::monster_info(const String &name) {
 	out["target_styles"] = styles;
 	if (m.tags_read) {  // what a necromancer's Revive raises from its corpse ("" none)
 		out["revived"] = from_latin1(m.revived == -1 ? std::string() : path_of(1, "Actor", "acr", m.revived));
+		// its whole tag map: tag -> a float (type 1), the compiled code of a formula (type 4, a
+		// PackedByteArray, empty when none was compiled) or an integer (an SNO handle, a number)
+		Dictionary tags;
+		for (size_t i = 0; i < m.tags.size(); i++) {
+			const d3::TagRecord &t = m.tags[i];
+			if (t.type == 1) {
+				tags[int64_t(t.tag)] = t.as_float();
+			} else if (t.type == 4) {
+				PackedByteArray code;
+				code.resize(int64_t(m.tag_codes[i].size()));
+				if (!m.tag_codes[i].empty()) {
+					std::memcpy(code.ptrw(), m.tag_codes[i].data(), m.tag_codes[i].size());
+				}
+				tags[int64_t(t.tag)] = code;
+			} else {
+				tags[int64_t(t.tag)] = int64_t(t.value);
+			}
+		}
+		out["tags"] = tags;
 	}
 	d3::MonsterAI ai;  // the brains and skills (Switch), left out when they cannot be read
 	if (d3::parse_monster_ai(bytes.data(), bytes.size(), folder_->build(), ai, message)) {

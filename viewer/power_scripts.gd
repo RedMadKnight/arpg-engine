@@ -1469,7 +1469,12 @@ func _deliver(p: Dictionary, id: Variant) -> void:
 	var struck: Array = []
 	var weapon := float(main.call("_weapon_hit"))
 	var by := _piece(current.get("owner", HERO))
-	if by != null and by != main.walker:  # a pet's or the follower's payload: times its pet damage scalar (braki2 250)
+	if by != null and by != main.walker:  # a pet's or the follower's payload (braki2 250): as its plain blow
+		var pet := _pet_entry(by)  # a pet: the summoning skill's share, the pet gem's factor
+		if not pet.is_empty():
+			weapon *= float(pet.get("scalar", 1.0)) * float(main.call("_gem", "pet_factor", [], 1.0))
+		elif by == main.follower_piece or bool(current.get("side", false)):  # the follower: its own blow
+			weapon = float(main.call("_follower_hit")) if bool(main.call("_follower_armed")) else weapon * float(main.COMPANION_SHARE)
 		weapon *= float(p.get("pet_scalar", 1.0))
 	# a payload turned into damage over time (PowerPayloadConvertToDOTDamageType): the hit as any other
 	# (crit, bonuses, the scripts' dealing), then dealt evenly over the seconds (main.gd dot_hit)

@@ -10069,14 +10069,14 @@ func _tall(piece: Node3D) -> float:
 ## A monster's (or any actor's) use of a power: the animation its power's Animation Tag names in the
 ## actor's set (else `fallback`'s), and the power's casting effect groups and its own buffs on the actor
 ## for as long as the act (at least SKILL_FX_TIME). The animation's length, or -1 with none.
-func _power_act(g: Object, piece: Node3D, power: String, fallback: int) -> float:
+func _power_act(g: Object, piece: Node3D, power: String, fallback: int, turn := true) -> float:
 	var length := -1.0
 	if g != null and not power.is_empty() and bool(g.call("has", power)):
 		var tag := SkillsLib.int_tag(g, power, SkillsLib.TAG_ANIMATION, -1)
 		if tag > 0:
-			length = _act_once(g, piece, tag, false)
+			length = _act_once(g, piece, tag, false, 0.05, turn)
 	if length <= 0.0:
-		length = _act_once(g, piece, fallback, false)
+		length = _act_once(g, piece, fallback, false, 0.05, turn)
 	if effect_groups != null and not power.is_empty():
 		var shown: Array = effect_groups.call("hero_cast", power, piece, false)
 		if not shown.is_empty():
@@ -16113,9 +16113,10 @@ func _pet_walk(w: Dictionary, piece: Node3D, delta: float, to: Vector3) -> void:
 
 
 ## A pet's blow landing on `foe` (see above).
-func _pet_blow(e: Dictionary, foe: Node3D) -> void:
-	if not is_instance_valid(e["piece"]) or not _pet_target_ok(foe) or not hero_pets.has(e):
+func _pet_blow(e: Dictionary, at: Variant) -> void:
+	if not is_instance_valid(e["piece"]) or not is_instance_valid(at) or not _pet_target_ok(at) or not hero_pets.has(e):
 		return
+	var foe: Node3D = at
 	var piece: Node3D = e["piece"]
 	var a: Dictionary = piece.get_meta("owner_attributes") if piece.has_meta("owner_attributes") else {}
 	var kind := String(e["damage"])
@@ -19439,8 +19440,11 @@ const COMPANION_SHARE := 0.5   # of the hero's swing per companion's swing (ours
 ## monster file's attack cooldown (FIGHT_EVERY, ours, when it has neither). A brain with no such entry
 ## ready: its plain attack animation and blow (ours, as before). Its reach: FIGHT_CLOSE, or for a
 ## brain with shots its shot's reach up to ALLY_SHOT_REACH (ours).
-const ALLY_SKIP := ["warp", "callout", "dismiss"]
+const ALLY_SKIP := ["warp", "callout", "dismiss", "teleport", "burrow", "spawn", "raise", "summon"]
 const ALLY_SHOT_REACH := 40.0
+const ALLY_NEAR_SLACK := 3.0  # game units past FIGHT_CLOSE a blow still lands (ours)
+const ALLY_NEAR_TIME := 2.0   # seconds a blow chosen from afar keeps it walking in (ours)
+const ALLY_RETRY := 0.25      # seconds to its next choice then
 
 
 ## The brains reader, its conditions 40 / 41 reading the scripts' buffs.
@@ -19457,38 +19461,39 @@ func _ally_brain(piece: Node3D) -> Dictionary:
 		return piece.get_meta("ally_brain")
 	var rec := {}
 	var g := _native_game()
-	if g != null:
-		if brains == null:
-			brains = _new_brains(g)
-		var actor := String(piece.get_meta("actor", ""))
-		var mon := String((g.call("actor_info", actor) as Dictionary).get("monster", "")) if not actor.is_empty() and g.call("has", actor) else ""
-		var m: Dictionary = g.call("monster_info", mon) if not mon.is_empty() and g.call("has", mon) else {}
-		var slots: Array = brains.call("slots_of", m) if not m.is_empty() else []
-		if not slots.is_empty():
-			var slot := BrainsLib.AGGRESSIVE_SLOT if slots.size() > BrainsLib.AGGRESSIVE_SLOT \
-					and not String(slots[BrainsLib.AGGRESSIVE_SLOT]).is_empty() else BrainsLib.first_slot(slots)
-			rec = {"brain_slots": slots, "since": _now()}
-			brains.call("enter", rec, slot, _now())
-			var reach := FIGHT_CLOSE
-			var skills: Array = []
-			for k: Dictionary in m.get("skills", []):
-				skills.append(String(k["power"]))
-			for state: String in slots:
-				for e: Dictionary in (brains.call("entries_of", state) if not state.is_empty() else []):
-					if not _ally_castable(g, e):
-						continue
-					if BrainsLib.act_of(g, String(e["power"])) == "ranged":
-						reach = maxf(reach, minf(_monster_reach(piece, String(e["power"]), true), ALLY_SHOT_REACH))
-					if power_scripts != null and bool(power_scripts.call("runs", String(e["power"]))) and not skills.has(String(e["power"])):
-						skills.append(String(e["power"]))
-			rec["reach"] = reach
-			rec["skills"] = skills
+	if g == null:
+		return rec  # (not kept: read once the game is there)
+	if brains == null:
+		brains = _new_brains(g)
+	var actor := String(piece.get_meta("actor", ""))
+	var mon := String((g.call("actor_info", actor) as Dictionary).get("monster", "")) if not actor.is_empty() and g.call("has", actor) else ""
+	var m: Dictionary = g.call("monster_info", mon) if not mon.is_empty() and g.call("has", mon) else {}
+	var slots: Array = brains.call("slots_of", m) if not m.is_empty() else []
+	if not slots.is_empty():
+		var slot := BrainsLib.AGGRESSIVE_SLOT if slots.size() > BrainsLib.AGGRESSIVE_SLOT \
+				and not String(slots[BrainsLib.AGGRESSIVE_SLOT]).is_empty() else BrainsLib.first_slot(slots)
+		rec = {"brain_slots": slots, "since": _now()}
+		brains.call("enter", rec, slot, _now())
+		var reach := FIGHT_CLOSE
+		var skills: Array = []
+		for k: Dictionary in m.get("skills", []):
+			skills.append(String(k["power"]))
+		for state: String in slots:
+			for e: Dictionary in (brains.call("entries_of", state) if not state.is_empty() else []):
+				if not _ally_castable(g, e):
+					continue
+				if BrainsLib.act_of(g, String(e["power"])) == "ranged":
+					reach = maxf(reach, minf(_monster_reach(piece, String(e["power"]), true), ALLY_SHOT_REACH))
+				if power_scripts != null and bool(power_scripts.call("runs", String(e["power"]))) and not skills.has(String(e["power"])):
+					skills.append(String(e["power"]))
+		rec["reach"] = reach
+		rec["skills"] = skills
 	piece.set_meta("ally_brain", rec)
 	return rec
 
 
 ## Whether an ally's brain entry is one it uses on a foe or friend (see above).
-func _ally_castable(g: Object, e: Dictionary) -> bool:
+func _ally_castable(g: Object, e: Dictionary, scripts := true) -> bool:
 	var power := String(e["power"])
 	if power.is_empty():
 		return false
@@ -19501,11 +19506,13 @@ func _ally_castable(g: Object, e: Dictionary) -> bool:
 	var act := BrainsLib.act_of(g, power)
 	if act in ["attack", "ranged"]:
 		return true
-	return act == "idle" and power_scripts != null and bool(power_scripts.call("runs", power))
+	return act == "idle" and scripts and power_scripts != null and bool(power_scripts.call("runs", power))
 
 
 ## How near an ally goes to its foe before it swings.
 func _ally_reach(piece: Node3D) -> float:
+	if _now() < float(piece.get_meta("ally_near_until", -INF)):
+		return FIGHT_CLOSE
 	return float(_ally_brain(piece).get("reach", FIGHT_CLOSE))
 
 
@@ -19548,37 +19555,59 @@ func _ally_swing(piece: Node3D, foe: Node3D, blow: Callable, scripts := true) ->
 	var rec := _ally_brain(piece)
 	var e: Dictionary = {}
 	if g != null and not rec.is_empty():
-		e = brains.call("decide", rec, _ally_seen(piece, foe, rec), now, func(x: Dictionary) -> bool: return _ally_castable(g, x))
+		var only := func(x: Dictionary) -> bool:
+			return (String(x["power"]).is_empty() and int(x["state_switch"]) >= 0) or _ally_castable(g, x, scripts)
+		var seen := _ally_seen(piece, foe, rec)
+		for i in BrainsLib.RECHOICES + 1:  # a switch to another state, then a choice there (as a monster's think)
+			e = brains.call("decide", rec, seen, now, only)
+			var to := int(e.get("state_switch", -1))
+			if not String(e.get("power", "")).is_empty() or to < 0:
+				break
+			brains.call("started", rec, now)
+			brains.call("enter", rec, to, now)
+			e = {}
 	var power := String(e.get("power", ""))
 	piece.set_meta("ally_power", power)  # (the last one used: for the log)
+	var ranged := g != null and not power.is_empty() and BrainsLib.act_of(g, power) == "ranged"
+	if not ranged and _flat_distance(piece.position, foe.position) > FIGHT_CLOSE + _pad_radius(foe) + ALLY_NEAR_SLACK:
+		piece.set_meta("ally_near_until", now + ALLY_NEAR_TIME)  # a blow from afar: it walks in first
+		return ALLY_RETRY
 	if power.is_empty() or g == null:
 		var plain := _act_once(g, piece, TAG_ATTACK, false, 0.05, false) if g != null else 0.0
 		get_tree().create_timer(_contact_of(piece, plain)).timeout.connect(blow)
 		return FIGHT_EVERY * randf_range(0.85, 1.15)
-	var length := _power_act(g, piece, power, TAG_ATTACK)
-	var contact := _contact_of(piece, length) if length > 0.0 else 0.0
+	var length := _power_act(g, piece, power, TAG_ATTACK, false)
+	var contact := maxf(_contact_of(piece, length) if length > 0.0 else 0.0, 0.01)
 	var aim := int(e.get("power_target", -1))
 	var target: Node3D = foe
 	if aim in BrainsLib.FRIEND_TARGETS:
-		target = walker
+		target = walker if walker != null else piece
 	elif aim == BrainsLib.SELF_TARGET:
 		target = piece
 	brains.call("started", rec, now)
+	var cast := false
 	if scripts and power_scripts != null and bool(power_scripts.call("runs", power)) and not bool(power_scripts.call("is_walk", power)):
 		var run: Dictionary = power_scripts.call("cast_by", power, piece, target, target.position)
 		if not run.is_empty():
-			get_tree().create_timer(maxf(contact, 0.01)).timeout.connect(func() -> void:
-				if is_instance_valid(piece) and not piece.get_meta("dead", false) and bool(power_scripts.call("contact_enabled", power, 0)):
-					power_scripts.call("contact", run, 0)
-				power_scripts.call("finish", run))
-	elif BrainsLib.act_of(g, power) == "ranged":
-		get_tree().create_timer(maxf(contact, 0.01)).timeout.connect(_ally_shot.bind(piece, foe, power, blow))
-	elif target == foe:
-		get_tree().create_timer(maxf(contact, 0.01)).timeout.connect(blow)
+			run["side"] = true  # the hero's side for good, its owner fallen or not (power_scripts _hero_side)
+			get_tree().create_timer(contact).timeout.connect(_ally_contact.bind(piece, run, power))
+			cast = true
+	if not cast and ranged:
+		get_tree().create_timer(contact).timeout.connect(_ally_shot.bind(piece, foe, power, blow))
+	elif not cast and target == foe:
+		get_tree().create_timer(contact).timeout.connect(blow)
 	var times := _monster_times(piece)
-	var cooldown := times[2] + randf() * times[3]
+	var cooldown := (times[2] + randf() * times[3]) * _cooldown_scale("attack_cooldown_scale") / _monster_attack_speed(piece)
 	var wait := maxf(length, cooldown)
 	return wait if wait > 0.05 else FIGHT_EVERY * randf_range(0.85, 1.15)
+
+
+## An ally's cast power reaches its contact (its first enabled contact), then ends. Untyped: the ally
+## may be gone when the timer fires.
+func _ally_contact(from: Variant, run: Dictionary, power: String) -> void:
+	if is_instance_valid(from) and not (from as Node3D).get_meta("dead", false) and bool(power_scripts.call("contact_enabled", power, 0)):
+		power_scripts.call("contact", run, 0)
+	power_scripts.call("finish", run)
 
 
 ## An ally's shot: its power's projectile flies from it to where the foe stands, then the blow (no
@@ -21164,7 +21193,7 @@ func _hero_allies() -> Array:
 			out.append(p)
 	if is_instance_valid(follower_piece) and not follower_piece.get_meta("dead", false):
 		out.append(follower_piece)
-	var frame := Engine.get_physics_frames()
+	var frame := Engine.get_process_frames()
 	if frame != friends_frame:  # the scripted friends set aggressive, gathered once a frame
 		friends_frame = frame
 		friends_seen.clear()
@@ -21172,7 +21201,9 @@ func _hero_allies() -> Array:
 			var p: Variant = o["piece"]
 			if is_instance_valid(p) and (p as Node3D).visible and _scripted_friend(p as Node3D):
 				friends_seen.append(p)
-	out.append_array(friends_seen)
+	for p: Variant in friends_seen:
+		if is_instance_valid(p):
+			out.append(p)
 	return out
 
 

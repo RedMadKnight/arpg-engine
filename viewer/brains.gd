@@ -63,6 +63,7 @@ const RECHOICES := 3  # a switch with no power is followed by up to 3 choices mo
 ## (PowerBuffAddAIStateMerge, while the buff is on) and a script's (ActorMergeAIState, for its seconds).
 const GENERIC_AI_STATE_TAGS := [0x20108, 0x20118, 0x20309, 0x20407, 0x20507, 0x20607, 0x20707, 0x20717]
 const MOST_MERGES := 64  # merged AI states read at one decision
+const SETUP_SOURCE := -2.0  # the source of the set-up merges (no actor: kept apart from a script's -1)
 const SkillsLib := preload("res://viewer/skills.gd")
 
 ## Power tags a monster's use of a power goes by (d3sno's tag table, power general tags).
@@ -205,10 +206,9 @@ func merge(w: Dictionary, state: String, until: float, source: float, buff: Stri
 		return
 	var list: Array = w.get("merges", [])
 	for m: Dictionary in list:
-		if String(m["state"]) == state and float(m["source"]) == source:
-			m["until"] = until
-			if not buff.is_empty():
-				m["buff"] = buff
+		if String(m["state"]) == state and float(m["source"]) == source and String(m["buff"]) == buff:
+			# refreshed: one for good stays so, else the later end
+			m["until"] = 0.0 if until == 0.0 or float(m["until"]) == 0.0 else maxf(until, float(m["until"]))
 			return
 	list.append({"state": state, "until": until, "source": source, "buff": buff})
 	w["merges"] = list
@@ -279,8 +279,12 @@ func _candidates(w: Dictionary, now: float) -> Array:
 	if int(w["brain_slot"]) == SETUP_SLOT or merges.is_empty():
 		return out
 	var merge_ready: Dictionary = w.get("merge_ready", {})
+	var taken := {state: true}  # a state merged twice (two sources) is read once
 	for k in mini(merges.size(), MOST_MERGES):
 		var merged := String(merges[k]["state"])
+		if taken.has(merged):
+			continue
+		taken[merged] = true
 		var more := entries_of(merged)
 		for i in more.size():
 			out.append([more[i], merged, i, float(merge_ready.get("%s|%d" % [merged, i], 0.0))])

@@ -3626,7 +3626,7 @@ func _hydra_actors() -> void:
 			main.hero_rooted_until = 0.0
 			main.hero_chill_until = 0.0
 		else:
-			for m: String in ["stunned_until", "rooted_until", "feared_until", "chill_until"]:
+			for m: String in ["stunned_until", "rooted_until", "feared_until", "chill_until", "charmed_until", "taunt_until"]:
 				if p.has_meta(m):
 					p.set_meta(m, -INF)
 		var g := _g()
@@ -3674,7 +3674,8 @@ func _hydra_actors() -> void:
 			if not hard:
 				main.hero_chill_until = 0.0
 		elif p != null:
-			for m: String in (["stunned_until", "rooted_until", "feared_until"] if hard else ["stunned_until", "rooted_until", "feared_until", "chill_until"]):
+			for m: String in (["stunned_until", "rooted_until", "feared_until", "charmed_until", "taunt_until"] if hard
+					else ["stunned_until", "rooted_until", "feared_until", "chill_until", "charmed_until", "taunt_until"]):
 				if p.has_meta(m):
 					p.set_meta(m, -INF)
 		return [])

@@ -8730,14 +8730,19 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 		if always or _gets_hit(piece, dealt, no_recoil):
 			_flinch(g, piece, crit)
 		_spill_gold(g, piece)
+		if monster_on_monster:  # a charmed monster's blow, or one on a charmed monster: it looks again (_choose_enemy)
+			_rescan_enemy(piece)
+			return
 		for w: Dictionary in wanderers:
 			if w["piece"] == piece:
 				w["forced"] = true  # hit: the hero stays on its list (_hunts)
-			if w["piece"] == piece and not w.get("hunting", false):
-				w["hunting"] = true
+			if w["piece"] == piece and not w.get("hero_on", w.get("hunting", false)):
 				w["hero_on"] = true
-				_wake_stand(_native_game(), w["piece"])
-				w["hunt_since"] = _now()
+				if not w.get("hunting", false):
+					w["hunting"] = true
+					_wake_stand(_native_game(), w["piece"])
+					w["hunt_since"] = _now()
+				_rescan_enemy(piece)
 		_warn_others(piece)
 
 
@@ -19766,7 +19771,7 @@ func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: f
 				if typeof(h) == TYPE_INT and int(h) != -1 and int(h) != 0:
 					var name := String(_native_game().call("sno_name", 4, int(h)))
 					if not name.is_empty():
-						brains.call("merge", w, "AIState\\%s.ais" % name, 0.0, -1.0, "", _now())
+						brains.call("merge", w, "AIState\\%s.ais" % name, 0.0, BrainsLib.SETUP_SOURCE, "", _now())
 			for state: String in slots:  # a brain that throws a portal out: a treasure goblin's
 				for e: Dictionary in (brains.call("entries_of", state) if not state.is_empty() else []):
 					if BrainsLib.kind_of(String(e["power"])) == "portal":
@@ -20816,11 +20821,13 @@ func _hunts(w: Dictionary, piece: Node3D) -> bool:
 	if w.has("warn_due") and now >= float(w["warn_due"]):  # an ally's warning arrives (_warn_others)
 		w.erase("warn_due")
 		w["warned_at"] = now  # (its brain's condition 8)
-		if not w.get("hunting", false):
-			w["hunting"] = true
+		if not w.get("hero_on", w.get("hunting", false)):
 			w["hero_on"] = true
-			_wake_stand(_native_game(), w["piece"])
-			w["hunt_since"] = now
+			w["scan_at"] = -INF  # its enemy chosen again with the hero on its list
+			if not w.get("hunting", false):
+				w["hunting"] = true
+				_wake_stand(_native_game(), w["piece"])
+				w["hunt_since"] = now
 	if w.get("hero_on", w.get("hunting", false)) and not w.has("aware_seen"):  # put on its list by a hit, a warning, a script
 		w["aware_seen"] = now
 		w["forced"] = true
@@ -20895,12 +20902,13 @@ const MOD_LIFE := 4              # the monster file's life modifier slot
 const FOLLOWER_REVIVE := 30.0    # seconds when the globals give no hireling resurrection timer (ours)
 var follower_down_until := 0.0   # the fallen follower stands again then (_keep_follower)
 var attackers_frame := -1
+var monster_on_monster := false  # a monster's blow on a monster is being dealt (hurt_foe)
 var attackers_count := {}
 
 
 ## The monster's enemy: its chosen one while still valid, else the hero.
 func _enemy(piece: Node3D) -> Node3D:
-	var e: Variant = piece.get_meta("enemy", null)
+	var e: Variant = (piece.get_meta("enemy") if piece.has_meta("enemy") else null)
 	if e != null and is_instance_valid(e) and _enemy_alive(e as Node3D):
 		return e
 	return walker
@@ -20924,14 +20932,17 @@ func _is_charmed(piece: Node3D) -> bool:
 ## Whether a monster's enemy still stands as chosen (else its next think scans again at once): the
 ## enemy alive, the charm and the taunt as when it was chosen.
 func _enemy_holds(w: Dictionary, piece: Node3D) -> bool:
-	var e: Variant = piece.get_meta("enemy", null)
-	if e != null and (not is_instance_valid(e) or not _enemy_alive(e as Node3D)):
-		return false
+	if piece.has_meta("enemy"):
+		var e: Variant = piece.get_meta("enemy")
+		if not is_instance_valid(e) or not _enemy_alive(e as Node3D):
+			return false
 	if bool(w.get("charm_seen", false)) != _is_charmed(piece):
 		return false
-	var taunter: Variant = piece.get_meta("taunter", null)
-	if float(piece.get_meta("taunt_until", -INF)) > _now() and taunter != null and not is_same(e, taunter):
-		return false
+	if float(piece.get_meta("taunt_until", -INF)) > _now() and piece.has_meta("taunter"):
+		var taunter: Variant = piece.get_meta("taunter")
+		if is_instance_valid(taunter) and _enemy_alive(taunter as Node3D) \
+				and not (piece.has_meta("enemy") and is_same(piece.get_meta("enemy"), taunter)):
+			return false
 	return true
 
 
@@ -20975,12 +20986,12 @@ func _attackers_on(who: Node3D) -> int:
 func _choose_enemy(w: Dictionary, piece: Node3D, hero_on: bool, reach: float) -> bool:
 	var now := _now()
 	w["charm_seen"] = _is_charmed(piece)
-	var taunter: Variant = piece.get_meta("taunter", null)
+	var taunter: Variant = (piece.get_meta("taunter") if piece.has_meta("taunter") else null)
 	if float(piece.get_meta("taunt_until", -INF)) > now and taunter != null and is_instance_valid(taunter) \
 			and _enemy_alive(taunter as Node3D):
 		piece.set_meta("enemy", taunter)
 		return true
-	var current: Variant = piece.get_meta("enemy", null)
+	var current: Variant = (piece.get_meta("enemy") if piece.has_meta("enemy") else null)
 	if current == null and hero_on:
 		current = walker
 	var candidates: Array = []
@@ -21094,7 +21105,9 @@ func _lands_on_ally(piece: Node3D, who: Node3D, reach: float, power: String, sho
 		sfx.call("play_hit", "blunt", who.global_position)
 	if _foe(who) and who != follower_piece and not pet:
 		var plain := _level_column(ML_DMG)
+		monster_on_monster = true  # (hurt_foe: the hero is not put on its list for it)
 		hurt_foe(who, total * (_level_column(ML_HIRELING_DMG) / plain if plain > 0.0 else 1.0), false, kind)
+		monster_on_monster = false
 		return
 	hurt_ally(who, total)
 
@@ -21741,10 +21754,21 @@ func _monster_lands(target: Variant, reach: float, power := "", shot := false, c
 	var piece: Node3D = target
 	if piece.get_meta("dead", false):
 		return
-	if is_nan(centre.x):  # a blow or shot (not an area about a spot) at its enemy: a pet, the follower, a monster
-		var at: Node3D = victim if victim != null and is_instance_valid(victim) else _enemy(piece)
-		if at != walker:
-			_lands_on_ally(piece, at, reach, power, shot)
+	# (typeof, not != null: a freed enemy compares equal to null and must not turn the blow on the hero)
+	var named := typeof(victim) == TYPE_OBJECT or piece.has_meta("enemy")
+	var chosen: Variant = victim if typeof(victim) == TYPE_OBJECT else (piece.get_meta("enemy") if piece.has_meta("enemy") else null)
+	var at_hero := not named or is_same(chosen, walker)
+	var other := not at_hero and is_instance_valid(chosen) and _enemy_alive(chosen as Node3D)
+	if is_nan(centre.x):  # a blow or shot at its enemy: a pet, the follower, a monster (gone: nothing)
+		if other:
+			_lands_on_ally(piece, chosen as Node3D, reach, power, shot)
+			return
+		if not at_hero or _is_charmed(piece):
+			return
+	else:  # an area about a spot: its enemy within it too; a charmed monster's never on the hero
+		if other and _flat_distance((chosen as Node3D).position, centre) <= reach * 1.3 + _size(chosen as Node3D):
+			_lands_on_ally(piece, chosen as Node3D, INF, power, true)
+		if _is_charmed(piece):
 			return
 	var d := walker.position - (piece.position if is_nan(centre.x) else centre)
 	var looks := _power_looks(power)

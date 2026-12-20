@@ -8607,7 +8607,7 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 		float_number(piece, FLOAT_DODGE)
 		return
 	if piece.get_meta("invulnerable", false) or SpellEffectsLib.invulnerable(piece) \
-			or piece.get_meta("tether_evade", false):  # a script's ActorSetInvulnerable (a boss between phases); burrowed (spell_effects.gd); running home (braki2 353)
+			or float(piece.get_meta("tether_evade", -INF)) > _now():  # a script's ActorSetInvulnerable (a boss between phases); burrowed (spell_effects.gd); running home (braki2 353)
 		if by_hero:
 			float_number(piece, FLOAT_IMMUNE)
 			_hit_shown(g, piece, kind, false, true, true)  # the immune woosh
@@ -8729,7 +8729,7 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 			power_scripts.call("killed", piece)
 	else:
 		# no get-hit from a thorns hit, nor from a power with NeverCausesRecoil (0x50120)
-		var no_recoil := kind == "thorns" or (by_hero and not blow_skill.is_empty()
+		var no_recoil := kind == "thorns" or kind == "bleed" or (by_hero and not blow_skill.is_empty()
 				and _power_flag(blow_skill, TAG_NEVER_CAUSES_RECOIL)) or bool(payload_flags.get("no_get_hit", false))
 		# a payload's Always Cause Get Hit: past the conditions (none, immune, stunned), without the roll
 		var always := bool(payload_flags.get("always_get_hit", false)) and not no_recoil and dealt > 0.0 \
@@ -8813,8 +8813,8 @@ var hero_get_hit := 0.0
 var hero_get_hit_at := -INF
 
 
-func _hero_recoil(lost: float) -> void:
-	if lost <= 0.0 or walker == null or hero_dead or _hero_stunned() or _rolling():
+func _hero_recoil(lost: float, by: Variant = null) -> void:
+	if lost <= 0.0 or walker == null or walker_player == null or hero_dead or _hero_stunned() or _rolling():
 		return
 	var cls: Dictionary = loot.call("hero_class", player_choice) if loot != null else {}
 	var cols: PackedFloat32Array = cls.get("columns", PackedFloat32Array())
@@ -8825,8 +8825,11 @@ func _hero_recoil(lost: float) -> void:
 		return
 	var now := _now()
 	var recovery := cols[HERO_GET_HIT_RECOVERY] + cols[HERO_GET_HIT_RECOVERY_LEVEL] * hero_level
-	var current := maxf(0.0, hero_get_hit - recovery * maxf(now - hero_get_hit_at, 0.0))
-	current += lost * _level_column(ML_GET_HIT_SCALAR) + _level_column(ML_GET_HIT_DAMAGE)
+	var since := now - hero_get_hit_at if hero_get_hit_at > -INF else 0.0
+	var current := maxf(0.0, hero_get_hit - maxf(recovery, 0.0) * maxf(since, 0.0))
+	current += lost * _level_column(ML_GET_HIT_SCALAR)
+	if by is Node3D and is_instance_valid(by) and by != walker:  # a monster's blow: its GetHit Damage too
+		current += _level_column(ML_GET_HIT_DAMAGE)
 	hero_get_hit_at = now
 	if current <= most:
 		hero_get_hit = current
@@ -20045,6 +20048,7 @@ func set_ai_state(piece: Node3D, slot: int) -> void:
 	if slot >= slots.size() or String(slots[slot]).is_empty():
 		return
 	var now := _now()
+	_end_tether_run(w, piece, false)
 	brains.call("enter", w, slot, now)
 	_interrupt_swing(piece)
 	w["path"] = PackedVector3Array()
@@ -20060,6 +20064,8 @@ func set_ai_behavior(piece: Node3D, kind: int) -> void:
 		w["script_behavior"] = kind
 		return
 	w.erase("script_behavior")
+	if (w["brain_slots"] as Array).is_empty() or not _foe(piece):
+		return  # (no brain of its own: a friend keeps none)
 	var g := _native_game()
 	var actor := String(piece.get_meta("actor", ""))
 	if g == null or brains == null or not g.call("has", actor):
@@ -20090,6 +20096,7 @@ const MARK_TETHER_RADIUS := 0x84800
 const MARK_TETHER_TYPE := 0x84810
 const TETHER_RETURN := 8.0
 const TETHER_ONLY_IDLE := 1
+const TETHER_MOST := 10.0  # seconds a run home lasts at most, then it ends there (ours)
 
 
 ## A marker's tether values ([radius, type], radius -1 when it has none).
@@ -20129,7 +20136,7 @@ func _end_tether_run(w: Dictionary, piece: Node3D, forget: bool) -> void:
 	if not w.get("tether_back", false):
 		return
 	w["tether_back"] = false
-	piece.set_meta("tether_evade", false)
+	piece.set_meta("tether_evade", -INF)
 	w["path"] = PackedVector3Array()
 	w["think"] = 0.0
 	w.erase("act")
@@ -20152,18 +20159,22 @@ func _tethered(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: flo
 		if far <= radius or not idle_ok or w.get("rooted", false):
 			return false
 		w["tether_back"] = true
-		piece.set_meta("tether_evade", true)
+		w["tether_until"] = _now() + TETHER_MOST
+		piece.set_meta("tether_evade", _now() + TETHER_MOST)
 		w["act"] = "tether"
 		var path := walk_map.find_path(piece.position, at) if walk_map != null else PackedVector3Array()
 		if path.size() > 1:
 			path.remove_at(0)
 		w["path"] = path if not path.is_empty() else PackedVector3Array([at])
 		_interrupt_swing(piece)
-	elif far <= minf(radius, TETHER_RETURN) or not idle_ok:
-		_end_tether_run(w, piece, far <= minf(radius, TETHER_RETURN))
+	elif far <= minf(radius, TETHER_RETURN) or not idle_ok or _now() > float(w.get("tether_until", INF)):
+		_end_tether_run(w, piece, true)
 		return false
 	if (w["path"] as PackedVector3Array).is_empty():
-		w["path"] = PackedVector3Array([at])
+		var path := walk_map.find_path(piece.position, at) if walk_map != null else PackedVector3Array()
+		if path.size() > 1:
+			path.remove_at(0)
+		w["path"] = path if not path.is_empty() else PackedVector3Array([at])
 	var gait: StringName = &"run" if player.has_animation(&"run") else &"walk"
 	_play_move(w, piece, player, gait)
 	_advance(w, piece, player, _foe_speed(w, piece, player, gait) * delta)
@@ -22564,7 +22575,7 @@ func _hero_loses(amount: float, kind: String, by: Variant, what := FLOAT_TAKEN) 
 		lost = float(power_scripts.call("shield", lost, kind, by))
 	drain_life(lost, what)  # (a DoT's tick: FLOAT_DOT_TAKEN, braki2 241)
 	if what != FLOAT_DOT_TAKEN and kind != "thorns":
-		_hero_recoil(lost)  # the recoil gauge (braki2 352)
+		_hero_recoil(lost, by)  # the recoil gauge (braki2 352)
 	_fury_hurt(lost)  # the Fury power: Fury from life lost (braki2 110)
 	if power_scripts != null:  # the script buffs' OnGetHitEffect
 		power_scripts.call("hero_hit", amount, by)

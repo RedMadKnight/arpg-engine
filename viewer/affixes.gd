@@ -155,7 +155,7 @@ func has(piece: Node3D, key: String) -> bool:
 
 
 func register(piece: Node3D) -> void:
-	if not keys_of(piece).is_empty() and not piece in elites:
+	if (not keys_of(piece).is_empty() or _timed_champion(piece)) and not piece in elites:
 		elites.append(piece)
 		var next := {}
 		for key: String in keys_of(piece):
@@ -207,10 +207,10 @@ func _process(_delta: float) -> void:
 	if not _hero_ok() or main.menus.call("is_loading"):
 		return
 	for piece: Node3D in elites:
-		if piece.visible and _champion_timers(piece, now):
-			continue
 		var far: float = main._flat_distance(piece.position, main.walker.position)
 		if far > ACTIVE or absf(piece.position.z - main.walker.position.z) > 12.0:
+			continue
+		if piece.visible and _champion_timers(piece, now):
 			continue
 		var next: Dictionary = piece.get_meta("affix_next", {})
 		for key: String in keys_of(piece):
@@ -835,6 +835,16 @@ func _hit() -> float:
 const CLONE_POWER := "Power\\ChampionClone.pow"
 
 
+const CLONES_MOST := 4  # live copies of one champion at once (ours)
+
+
+## Whether its affix attributes give it a clone or ghostly timer (registered for them alone too).
+static func _timed_champion(piece: Node3D) -> bool:
+	var a: Dictionary = piece.get_meta("affix_attributes", {})
+	return float(a.get("Champion_Clone_Time_Min_In_Seconds", 0.0)) > 0.0 \
+			or float(a.get("Champion_Ghostly_Inactive_Time_Min_In_Seconds", 0.0)) > 0.0
+
+
 func _clones_on_timer(piece: Node3D) -> bool:
 	var a: Dictionary = piece.get_meta("affix_attributes", {})
 	return float(a.get("Champion_Clone_Time_Min_In_Seconds", 0.0)) > 0.0
@@ -862,6 +872,14 @@ func _champion_timers(piece: Node3D, now: float) -> bool:
 	if now < float(piece.get_meta("clone_next")):
 		return false
 	piece.set_meta("clone_next", now + _span(a, "Champion_Clone_Time"))
+	var copies := 0
+	for w: Dictionary in main.wanderers:
+		var c: Variant = w["piece"]
+		if is_instance_valid(c) and not (c as Node3D).get_meta("dead", false) and (c as Node3D).has_meta("illusion_of") \
+				and is_same((c as Node3D).get_meta("illusion_of"), piece):
+			copies += 1
+	if copies >= CLONES_MOST:
+		return false
 	var ps: Node = main.power_scripts
 	if ps != null and bool(ps.call("runs", CLONE_POWER)):
 		ps.call("cast_by", CLONE_POWER, piece, null, piece.position)
@@ -883,6 +901,7 @@ func _illusions(piece: Node3D) -> void:
 		if copy == null:
 			continue
 		copy.set_meta("illusion", true)
+		copy.set_meta("illusion_of", piece)
 		copy.set_meta("life_scale", 0.2)
 		copy.set_meta("damage_scale", 0.3)
 		copy.set_meta("elite_name", main.call("_creature_name", piece))

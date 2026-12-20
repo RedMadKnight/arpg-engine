@@ -19428,6 +19428,9 @@ const COMPANION_SHARE := 0.5   # of the hero's swing per companion's swing (ours
 ## brain chooses among the entries whose power is used on a foe or a friend (an attack, a shot, or a
 ## buff or shield whose script runs here; not an AI action, a summoning, Warp, a callout or a
 ## dismissal), its target types read on its foe (the enemy types), the hero (the friend types) or itself.
+## Its skills (condition 5): its monster file's, and each power of its brain whose script runs here (ours:
+## the game gives a pet the powers of its summoner's rune, PowerActorCopySkillsAndRunes, not read here;
+## the power's own script reads the rune).
 ## The chosen power: one whose script runs here (pets and the follower only: a scripted friend's blows
 ## never kill) is cast at its target (power_scripts cast_by), its contact at its animation's contact
 ## frame; a shot (its brain act "ranged") flies its projectile to the foe, then the blow; else the blow
@@ -19459,11 +19462,19 @@ func _ally_brain(piece: Node3D) -> Dictionary:
 			rec = {"brain_slots": slots, "since": _now()}
 			brains.call("enter", rec, slot, _now())
 			var reach := FIGHT_CLOSE
+			var skills: Array = []
+			for k: Dictionary in m.get("skills", []):
+				skills.append(String(k["power"]))
 			for state: String in slots:
 				for e: Dictionary in (brains.call("entries_of", state) if not state.is_empty() else []):
-					if _ally_castable(g, e) and BrainsLib.act_of(g, String(e["power"])) == "ranged":
+					if not _ally_castable(g, e):
+						continue
+					if BrainsLib.act_of(g, String(e["power"])) == "ranged":
 						reach = maxf(reach, minf(_monster_reach(piece, String(e["power"]), true), ALLY_SHOT_REACH))
+					if power_scripts != null and bool(power_scripts.call("runs", String(e["power"]))) and not skills.has(String(e["power"])):
+						skills.append(String(e["power"]))
 			rec["reach"] = reach
+			rec["skills"] = skills
 	piece.set_meta("ally_brain", rec)
 	return rec
 
@@ -19516,7 +19527,7 @@ func _ally_seen(piece: Node3D, foe: Node3D, rec: Dictionary) -> Dictionary:
 	return {"target": facts, "has_target": true, "alone_for": 0.0, "aware": ALLY_SHOT_REACH,
 			"ago": {"ally_died": INF, "warned": INF, "hit": now - float(piece.get_meta("hit_at", -INF)),
 				"hit_someone": now - float(piece.get_meta("hit_someone_at", -INF))},
-			"summons": 0, "summons_near": 0, "summon_cap": 0, "summon_alive_cap": 0, "skills": [], "pack_alive": 1,
+			"summons": 0, "summons_near": 0, "summon_cap": 0, "summon_alive_cap": 0, "skills": rec.get("skills", []), "pack_alive": 1,
 			"adventure": adventure_mode, "in_rift": false, "aggressive_for": now - float(rec.get("since", now))}
 
 

@@ -11514,7 +11514,78 @@ func _drop(g: Object, d: Dictionary, at: Vector3, spread := DROP_SPREAD) -> void
 	if d.has("globe") and effect_groups != null:  # its red ball: the actor's effect group (its heart is not drawn)
 		piece.set_meta("globe_fx", effect_groups.call("play", GLOBE_EFFECT, piece, piece.position))
 		_globe_orb(g, piece, app)
+	var twinkle := _twinkle_of(d)
+	if not twinkle.is_empty() and effect_groups != null:  # its quality's glint or pillar (braki2 381)
+		piece.set_meta("twinkle_fx", effect_groups.call("play", twinkle, piece, piece.position))
 	_fly_drop(piece, at)
+
+
+## --- An item on the ground (braki2 381): its quality's effect group while it lies there (the light
+## pillar of a legendary or set item, a rare's sparkle, gold's glint), chosen as the game does: gold;
+## a quest item; then by quality: magic, rare, set (a legendary of a set), legendary (a crafting
+## material or plan shown as rare), anything else normal; a globe none. Ours: the game's global SNO
+## list (its TWINKLE entries) is not read, the groups are found by their Switch file names; no primal,
+## ancient, platinum, collectible or season kinds. Landing: the item actor's Landing Sound (0x10257),
+## else INV_<its item type>; taken: its Inventory Sound (0x10264), else the same. Ours: the actor's
+## own flippy particle (0x10077) is not used for the flight (our arc, _fly_drop).
+const TWINKLES := {"gold": "master_itemFlippy_gold_switch", "quest": "master_itemFlippy_quest_switch",
+		"magic": "master_itemFlippy_magic_switch", "rare": "master_itemFlippy_rare_switch",
+		"set": "itemFlippy_set_med", "legendary": "master_itemFlippy_legend_switch",
+		"normal": "master_itemFlippy_norm_switch"}
+const TAG_LANDING_SOUND := 0x10257
+const TAG_INVENTORY_SOUND := 0x10264
+
+
+func _twinkle_of(d: Dictionary) -> String:
+	if d.has("globe") or d.has("power_globe") or d.has("lore"):
+		return ""
+	if d.has("gold"):
+		return TWINKLES["gold"]
+	var it: Dictionary = d.get("item", {})
+	if it.is_empty():
+		return TWINKLES["normal"]
+	if loot != null and it.has("name") and bool(loot.call("is_quest", it)):
+		return TWINKLES["quest"]
+	var quality := int(it.get("quality", 3 if LootLib.is_legendary(it) else 0))
+	if quality >= 3:
+		if loot != null and (_item_type_named(it, "CraftingPlan") or _item_type_named(it, "CraftingReagent")):
+			return TWINKLES["rare"]
+		return TWINKLES["set"] if int(it.get("set", -1)) >= 0 else TWINKLES["legendary"]
+	return TWINKLES["rare"] if quality == 2 else TWINKLES["magic"] if quality == 1 else TWINKLES["normal"]
+
+
+## The sound an item makes landing (`tag` TAG_LANDING_SOUND) or being taken (TAG_INVENTORY_SOUND):
+## its actor's own, else INV_<its item type's name> when there is one; "" for none.
+func _item_sound(d: Dictionary, tag: int) -> String:
+	if d.has("gold"):
+		return "Sound" + char(92) + "INV_Gold.snd"
+	var g := _native_game()
+	var it: Dictionary = d.get("item", {})
+	if g == null or it.is_empty():
+		return ""
+	var actor := String(it.get("actor", ""))
+	if not actor.is_empty() and g.call("has", actor):
+		var info: Dictionary = g.call("actor_info", actor)
+		var sno: Variant = (info.get("sno_tags", {}) as Dictionary).get(tag, (info.get("tags", {}) as Dictionary).get(tag, -1))
+		if int(sno) > 0:
+			var name := String(g.call("sno_name", 40, int(sno)))
+			if not name.is_empty():
+				return "Sound" + char(92) + name + ".snd"
+	var types: Dictionary = loot.get("item_types") if loot != null else {}
+	if types.has(int(it.get("type", -1))):
+		var path := "Sound" + char(92) + "INV_" + String(types[int(it["type"])]["name"]) + ".snd"
+		if g.call("has", path):
+			return path
+	return ""
+
+
+## A drop leaves the ground (taken or gone): its effects end.
+func _drop_gone(piece: Node3D) -> void:
+	drops.erase(piece)
+	world_actors.erase(piece)
+	if effect_groups != null and piece.has_meta("twinkle_fx"):
+		effect_groups.call("remove", int(piece.get_meta("twinkle_fx")))
+	piece.queue_free()
 
 
 ## The names of the drops on the ground, laid out on the screen so none covers another (ours: the game
@@ -11596,7 +11667,9 @@ func _fly_drop(piece: Node3D, from: Vector3) -> void:
 			if label != null and shown:
 				label.visible = true
 			if sfx != null:
-				sfx.call("play_at", "Sound" + char(92) + "INV_Gold.snd" if (piece.get_meta("loot") as Dictionary).has("gold") else "", piece.global_position))
+				var land_sound := _item_sound(piece.get_meta("loot"), TAG_LANDING_SOUND)
+				if not land_sound.is_empty():
+					sfx.call("play_at", land_sound, piece.global_position))
 
 
 ## Auto pickup: what is walked over is taken (_auto_pick) within the globals' base gold pickup radius
@@ -12027,13 +12100,14 @@ func _take(piece: Node3D, auto := false) -> void:
 		_status(String(piece.get_meta("loot_name", "")))
 		if not auto:
 			_vacuum(d["item"], piece.position, piece)
+		var take_sound := _item_sound(d, TAG_INVENTORY_SOUND)
+		if sfx != null and not take_sound.is_empty():
+			sfx.call("play_at", take_sound, piece.global_position)
 		if quests != null and d["item"] is Dictionary and not String(d["item"].get("name", "")).is_empty():
 			quests.call("happened", "item", String(d["item"]["name"]))  # objective 1, Possess Item (by GBID)
 		if power_scripts != null:  # the script buffs' OnItemPickupEffect
 			power_scripts.call("picked_up", d["item"])
-	drops.erase(piece)
-	world_actors.erase(piece)
-	piece.queue_free()
+	_drop_gone(piece)
 	_show_progress()
 
 
@@ -19363,9 +19437,7 @@ func _step_scenes(delta: float) -> void:
 	var now := _now()
 	for piece: Variant in drops.duplicate():  # items left on the ground too long go (317.6)
 		if is_instance_valid(piece) and float((piece as Node3D).get_meta("drop_until", INF)) < now:
-			drops.erase(piece)
-			world_actors.erase(piece)
-			(piece as Node3D).queue_free()
+			_drop_gone(piece)
 	for c: Variant in kept_corpses.duplicate():
 		if not is_instance_valid(c) or (c as Node3D).get_meta("fading", false) or (c as Node3D).get_meta("sunk", false):
 			kept_corpses.erase(c)

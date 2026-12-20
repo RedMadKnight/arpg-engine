@@ -8760,45 +8760,85 @@ func _damage_state_most(piece: Node3D) -> int:
 	return int(damage_state_most[actor])
 
 
-## Whether a foe's hit of `dealt` life makes it flinch: its Get_Hit_Current decays by its
-## Get_Hit_Recovery a second since the last hit, grows by the hit times the attacker's
-## Get_Hit_Damage_Scalar plus its Get_Hit_Damage, and when above its Get_Hit_Max it flinches and starts
-## again from 0. The foe's max and recovery: MonsterLevels GetHit Max / Recovery at its level times its
-## modifiers (slots 38, 39; 1 when unset, ours). The attacker's damage and scalar: the same table's
-## GetHit Damage / Scalar at the monster level (ours: the hero's own are not in its data). Without the
-## table every hit flinches. Before the accumulator (braki2 101): no get-hit when `no_recoil` (a thorns
-## hit, a power with NeverCausesRecoil), when the foe is Gethit_Immune (_gethit_immune: its spawn rarity
-## is champion, rare, rare minion, unique or boss), or when it cannot play one now (stunned). The
-## monster file's Always_Plays_GetHit is not read (no slot for it in the monster file).
+## Whether a monster's hit of `dealt` life makes it flinch (braki2 352): never from a damage over
+## time's tick, when `no_recoil` (a thorns hit, a power with NeverCausesRecoil, a payload's never
+## cause get-hit), when it is Gethit_Immune (_gethit_immune: its spawn rarity is champion, rare, rare
+## minion, unique or boss) or cannot play one now (stunned); always while it holds a breakable shield
+## with points left (spell_effects.gd); else by chance: the hit's share of the globals' Monster GetHit
+## Health Percent of its life maximum (1 with none), plus the attacker's Monster_Play_GetHit_Bonus
+## (not read: 0), nothing below 0.000001; nothing builds up. The monster file's Always_Plays_GetHit is
+## not read (no slot for it in the monster file).
 const TAG_NEVER_CAUSES_RECOIL := 0x50120  # NeverCausesRecoil (d3sno cov_tags power_tuning)
 const ML_GET_HIT_DAMAGE := 0x84 / 4
 const ML_GET_HIT_SCALAR := 0x88 / 4
-const ML_GET_HIT_MAX := 0x8C / 4
-const ML_GET_HIT_RECOVERY := 0x90 / 4
-const MOD_GET_HIT_MAX := 38
-const MOD_GET_HIT_RECOVERY := 39
+const GET_HIT_LEAST := 0.000001
 
 
 func _gets_hit(piece: Node3D, dealt: float, no_recoil := false) -> bool:
-	if dealt <= 0.0 or no_recoil or _gethit_immune(piece):
+	if dealt <= 0.0 or no_recoil or blow_over_time or _gethit_immune(piece):
 		return false
 	if float(piece.get_meta("stunned_until", -INF)) > _now():
 		return false
-	var mods := _monster_mods(piece)
-	var most := _level_column(ML_GET_HIT_MAX) * _mod_or_one(mods, MOD_GET_HIT_MAX)
+	if piece.has_meta("spell"):
+		var shield: Array = (piece.get_meta("spell") as Dictionary).get("shield", [])
+		if shield.size() > 2 and bool(shield[2]) and float(shield[0]) > 0.0:
+			return true
+	var chance := 1.0
+	var share := global_value("monster_gethit_health_percent", 0.0) * float(_life_top(piece))
+	if share > 0.0:
+		chance = dealt / share
+	return chance >= GET_HIT_LEAST and randf() <= chance
+
+
+## The hero's recoil gauge (braki2 352): Get_Hit_Current decays by its Get_Hit_Recovery a second since
+## its last blow and grows by each blow's life lost times the attacker's Get_Hit_Damage_Scalar plus its
+## Get_Hit_Damage (a monster's: MonsterLevels GetHit Scalar / Damage at the monster level; none for a
+## damage over time or thorns); above its Get_Hit_Max the hero plays its Get Hit (and a channel it
+## holds ends, the Interrupted look not played here) and the gauge starts again from 0. Its max and
+## recovery: its class row's GetHit Max Base + Per Level x level, Recovery Base + Per Level x level
+## (HeroData +0xB8..+0xC4). Not while stunned, dead or rolling; not over another action than a channel
+## (ours: its action is not cut).
+const HERO_GET_HIT_MAX := (0xB8 - 0x18) / 4  # in the hero row's "columns"
+const HERO_GET_HIT_MAX_LEVEL := (0xBC - 0x18) / 4
+const HERO_GET_HIT_RECOVERY := (0xC0 - 0x18) / 4
+const HERO_GET_HIT_RECOVERY_LEVEL := (0xC4 - 0x18) / 4
+var hero_get_hit := 0.0
+var hero_get_hit_at := -INF
+
+
+func _hero_recoil(lost: float) -> void:
+	if lost <= 0.0 or walker == null or hero_dead or _hero_stunned() or _rolling():
+		return
+	var cls: Dictionary = loot.call("hero_class", player_choice) if loot != null else {}
+	var cols: PackedFloat32Array = cls.get("columns", PackedFloat32Array())
+	if cols.size() <= HERO_GET_HIT_RECOVERY_LEVEL:
+		return
+	var most := cols[HERO_GET_HIT_MAX] + cols[HERO_GET_HIT_MAX_LEVEL] * hero_level
 	if most <= 0.0:
-		return true
+		return
 	var now := _now()
-	var recovery := _level_column(ML_GET_HIT_RECOVERY) * _mod_or_one(mods, MOD_GET_HIT_RECOVERY)
-	var since := now - float(piece.get_meta("get_hit_at", now))
-	var current := maxf(0.0, float(piece.get_meta("get_hit", 0.0)) - recovery * since)
-	current += dealt * _level_column(ML_GET_HIT_SCALAR) + _level_column(ML_GET_HIT_DAMAGE)
-	piece.set_meta("get_hit_at", now)
-	if current > most:
-		piece.set_meta("get_hit", 0.0)
-		return true
-	piece.set_meta("get_hit", current)
-	return false
+	var recovery := cols[HERO_GET_HIT_RECOVERY] + cols[HERO_GET_HIT_RECOVERY_LEVEL] * hero_level
+	var current := maxf(0.0, hero_get_hit - recovery * maxf(now - hero_get_hit_at, 0.0))
+	current += lost * _level_column(ML_GET_HIT_SCALAR) + _level_column(ML_GET_HIT_DAMAGE)
+	hero_get_hit_at = now
+	if current <= most:
+		hero_get_hit = current
+		return
+	hero_get_hit = 0.0
+	var holding := not channel.is_empty()
+	if _hero_busy() and not holding:
+		return
+	if holding:
+		_end_channel()
+	var g := _native_game()
+	var key := _hero_tagged(g, [TAG_GET_HIT]) if g != null else &""
+	if key == &"" or walker_player == null:
+		return
+	var anim := _hero_variant(key)
+	_play_blended(walker_player, anim, ACT_BLEND)
+	get_tree().create_timer(maxf(walker_player.current_animation_length, 0.05)).timeout.connect(func() -> void:
+		if walker_player != null and walker_player.current_animation == anim and not hero_dead:
+			walker_player.play(&"idle", BLEND_TIME))
 
 
 ## Gethit_Immune as the game sets it at a monster's set-up: every spawn rarity other than normal (and
@@ -22148,6 +22188,8 @@ func _hero_loses(amount: float, kind: String, by: Variant, what := FLOAT_TAKEN) 
 	if power_scripts != null and lost > 0.0:  # the script buffs' damage shields, after a gem's dodge (any loss)
 		lost = float(power_scripts.call("shield", lost, kind, by))
 	drain_life(lost, what)  # (a DoT's tick: FLOAT_DOT_TAKEN, braki2 241)
+	if what != FLOAT_DOT_TAKEN and kind != "thorns":
+		_hero_recoil(lost)  # the recoil gauge (braki2 352)
 	_fury_hurt(lost)  # the Fury power: Fury from life lost (braki2 110)
 	if power_scripts != null:  # the script buffs' OnGetHitEffect
 		power_scripts.call("hero_hit", amount, by)

@@ -53,6 +53,7 @@ const DEFINITION := {
 }
 ## GlobalServerData: name -> [offset, is a float]
 const SERVER := {
+	"monster_gethit_health_percent": [344, true],  # Monster GetHit Health Percent (braki2 352)
 	"chill_magnitude": [348, true], "chill_duration": [352, true], "chill_magnitude_player": [356, true],
 	"chill_duration_player": [360, true], "bleed_duration": [364, true], "hit_chance": [372, true],
 	"durability_loss_frequency": [380, true], "player_resurrection_timer": [384, true],

@@ -2448,7 +2448,7 @@ func _build_hydra() -> void:
 			piece.set_meta("fights", state.contains("AGGRESSIVE"))
 		return [])
 	_more_hydra(h)
-	for name in ["ActorSetAITether", "QActorStopAllQueuedActions", "ActorSetTeam", "ActorSetInvulnerable",
+	for name in ["QActorStopAllQueuedActions", "ActorSetTeam", "ActorSetInvulnerable",
 			"ActorSetNoDamage", "ActorSetCollidable", "ActorSheathWeapons", "ActorSetGuardObject",
 			"QActorFaceActor", "QActorFaceSameAsActor",
 			"ActorSilenceBanter", "ActorSetConversationStatus", "ActorGizmoSetDisabled", "ActorSetTargetable",
@@ -2458,6 +2458,20 @@ func _build_hydra() -> void:
 			_note("%s %s" % [n, " ".join(a.map(func(x: Variant) -> String: return _shown(x)))])
 			return [])
 	HydraMore.install(self, h)  # the rest of the calls (and better answers for some of the above)
+	# a leash to a place (braki2 353): (actor, radius, anchor) the anchor's place, else its own
+	h.set_value("ActorSetAITether", func(a: Array) -> Array:
+		var piece := _piece(Lua._arg(a, 0))
+		_note("ActorSetAITether %s %s %s" % [_shown(Lua._arg(a, 0)), _shown(Lua._arg(a, 1)), _shown(Lua._arg(a, 2))])
+		if piece != null:
+			var anchor := _piece(Lua._arg(a, 2))
+			main.call("set_tether", piece, float(Lua._arg(a, 1)) if Lua._arg(a, 1) is float else 0.0,
+					anchor.position if anchor != null else piece.position)
+		return [])
+	h.set_value("ActorClearAITether", func(a: Array) -> Array:
+		var piece := _piece(Lua._arg(a, 0))
+		if piece != null:
+			main.call("clear_tether", piece)
+		return [])
 	_queue_calls(h)
 
 

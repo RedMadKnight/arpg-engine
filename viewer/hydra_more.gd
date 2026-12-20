@@ -724,7 +724,7 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 	for n in ["ActorInterruptPrimaryPower", "ActorPowerForceInterruptPrimary",
 			"ActorCancelPowerBuff", "PowerRemoveBuffs", "PowerRemoveNegativeBuffs", "PowerRemoveCCBuffs",
 			"PowerIncrementLockGlobalsCounter",
-			"MinimapSetUseAltIcon", "ActorClearAITether", "ActorClearEnemyTarget",
+			"MinimapSetUseAltIcon", "ActorClearEnemyTarget",
 			"ActorSetWeaponClass", "ActorSetDamageState", "ActorSilenceCallouts", "ActorBroadcastLookAt",
 			"ActorScaleHPAndDamageToTieredRiftLevel", "ActorClearBuffsFlaggedForGreaterRiftEntry", "MusicStopOverlays",
 			"AchievementSendEvent", "AchievementSendSetDungeonEvent", "AchievementSendCursedChestCompletedEvent",

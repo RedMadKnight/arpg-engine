@@ -1601,7 +1601,8 @@ func _show_native_world(name: String) -> void:
 			animated += 1
 			if not walk.is_empty() and world_players.back().has_animation(&"walk"):
 				wanderers.append({"piece": piece, "player": world_players.back(), "home": m["position"],
-						"path": PackedVector3Array(), "rest": randf() * 4.0, "area": -1, "scale": scale})
+						"path": PackedVector3Array(), "rest": randf() * 4.0, "area": -1, "scale": scale,
+						"mark_tether": _mark_tether(m)})
 			elif actor_apps[actor][4] and _foe(piece) and world_players.back().has_animation(&"idle"):
 				# a foe with no walk (Belial's true form, a rooted boss or turret): it fights where it
 				# stands, turning and using its powers, never moving (ours)
@@ -1610,7 +1611,8 @@ func _show_native_world(name: String) -> void:
 				if not lib.has_animation(&"walk"):
 					lib.add_animation(&"walk", still.get_animation(&"idle"))
 				wanderers.append({"piece": piece, "player": still, "home": m["position"], "rooted": true,
-						"path": PackedVector3Array(), "rest": randf() * 4.0, "area": -1, "scale": scale})
+						"path": PackedVector3Array(), "rest": randf() * 4.0, "area": -1, "scale": scale,
+						"mark_tether": _mark_tether(m)})
 		placed += 1
 		conditional += int(bool(m.get("conditional", false)))
 	_place_gizmos(root, gizmos)
@@ -8600,7 +8602,8 @@ func _strike(damage: float, kind := "", reach_of := HIT_REACH, arc := HIT_ARC, p
 func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_gem := false) -> void:
 	var g := _native_game()
 	var top: float = _life_top(piece)
-	if piece.get_meta("invulnerable", false) or SpellEffectsLib.invulnerable(piece):  # a script's ActorSetInvulnerable (a boss between phases); burrowed (spell_effects.gd)
+	if piece.get_meta("invulnerable", false) or SpellEffectsLib.invulnerable(piece) \
+			or piece.get_meta("tether_evade", false):  # a script's ActorSetInvulnerable (a boss between phases); burrowed (spell_effects.gd); running home (braki2 353)
 		if by_hero:
 			float_number(piece, FLOAT_IMMUNE)
 			_hit_shown(g, piece, kind, false, true, true)  # the immune woosh
@@ -19876,6 +19879,101 @@ func _wanderer_of(piece: Node3D) -> Dictionary:
 	return {}
 
 
+## --- AI tether (braki2 353): a brain leashed to a point, a radius and a type (0 always, 1 only in its
+## idle state). Set up with its brain: the point its place then, the radius its placing marker's AI
+## Tether Radius (0x84800) else its actor's (0x10183), the type likewise (0x84810, 0x10184); none at 0 or
+## less. A script's ActorSetAITether sets type 0, the radius and the anchor's place; ActorClearAITether
+## removes it and ends a run home. Each update, before its brain: past the radius (type 1: in its idle
+## state) it starts running home: it stops what it does and runs to the point, untouchable (the globals'
+## AI evade buff: ours, nothing hurts it), until within the smaller of the radius and TETHER_RETURN (type
+## 1: while still idle); there it stops, becomes touchable and forgets its targets. Ours: its run at its
+## run speed (the game's move scale 5 not read); its collision is not changed.
+const TAG_TETHER_RADIUS := 0x10183
+const TAG_TETHER_TYPE := 0x10184
+const MARK_TETHER_RADIUS := 0x84800
+const MARK_TETHER_TYPE := 0x84810
+const TETHER_RETURN := 8.0
+const TETHER_ONLY_IDLE := 1
+
+
+## A marker's tether values ([radius, type], radius -1 when it has none).
+static func _mark_tether(m: Dictionary) -> Array:
+	var tags: Dictionary = m.get("tags", {})
+	return [float(tags.get(MARK_TETHER_RADIUS, -1.0)), int(tags.get(MARK_TETHER_TYPE, -1))]
+
+
+func _set_up_tether(w: Dictionary, piece: Node3D) -> void:
+	var g := _native_game()
+	var actor := String(piece.get_meta("actor", ""))
+	var tags: Dictionary = (g.call("actor_info", actor) as Dictionary).get("tags", {}) if g != null and g.call("has", actor) else {}
+	var mark: Array = w.get("mark_tether", [-1.0, -1])
+	var radius := float(mark[0]) if float(mark[0]) >= 0.0 else float(tags.get(TAG_TETHER_RADIUS, 0.0))
+	var type := int(mark[1]) if int(mark[1]) >= 0 else int(tags.get(TAG_TETHER_TYPE, 0))
+	w["tether"] = {"at": piece.position, "radius": radius, "type": type} if radius > 0.0 else {}
+
+
+## A script's leash (ActorSetAITether): type 0, `radius`, at `at`.
+func set_tether(piece: Node3D, radius: float, at: Vector3) -> void:
+	var w := _wanderer_of(piece)
+	if w.is_empty():
+		return
+	_end_tether_run(w, piece, false)
+	w["tether"] = {"at": at, "radius": radius, "type": 0} if radius > 0.0 else {}
+
+
+func clear_tether(piece: Node3D) -> void:
+	var w := _wanderer_of(piece)
+	if w.is_empty():
+		return
+	_end_tether_run(w, piece, false)
+	w["tether"] = {}
+
+
+func _end_tether_run(w: Dictionary, piece: Node3D, forget: bool) -> void:
+	if not w.get("tether_back", false):
+		return
+	w["tether_back"] = false
+	piece.set_meta("tether_evade", false)
+	w["path"] = PackedVector3Array()
+	w["think"] = 0.0
+	w.erase("act")
+	if forget:  # it drops all its targets
+		w["hunting"] = false
+		w["hero_on"] = false
+		w["forced"] = false
+		w["script_hunt"] = false
+		_rescan_enemy(piece)
+
+
+## Whether the tether runs it home this update (it moves, its brain does not choose).
+func _tethered(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float) -> bool:
+	var t: Dictionary = w["tether"]
+	var at: Vector3 = t["at"]
+	var far := _flat_distance(piece.position, at)
+	var radius := float(t["radius"])
+	var idle_ok := int(t["type"]) != TETHER_ONLY_IDLE or int(w.get("brain_slot", -1)) == BrainsLib.IDLE_SLOT
+	if not w.get("tether_back", false):
+		if far <= radius or not idle_ok or w.get("rooted", false):
+			return false
+		w["tether_back"] = true
+		piece.set_meta("tether_evade", true)
+		w["act"] = "tether"
+		var path := walk_map.find_path(piece.position, at) if walk_map != null else PackedVector3Array()
+		if path.size() > 1:
+			path.remove_at(0)
+		w["path"] = path if not path.is_empty() else PackedVector3Array([at])
+		_interrupt_swing(piece)
+	elif far <= minf(radius, TETHER_RETURN) or not idle_ok:
+		_end_tether_run(w, piece, far <= minf(radius, TETHER_RETURN))
+		return false
+	if (w["path"] as PackedVector3Array).is_empty():
+		w["path"] = PackedVector3Array([at])
+	var gait: StringName = &"run" if player.has_animation(&"run") else &"walk"
+	_play_move(w, piece, player, gait)
+	_advance(w, piece, player, _foe_speed(w, piece, player, gait) * delta)
+	return true
+
+
 ## Merges AI state `state` (a path) onto monster `piece` (brains.gd merge, braki2 350) for `seconds`
 ## (0: for good), from actor `source`, owned by buff `buff` ("" none).
 func merge_ai_state(piece: Node3D, state: String, seconds: float, source: float, buff := "") -> void:
@@ -20024,6 +20122,8 @@ func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: f
 					var name := String(_native_game().call("sno_name", 4, int(h)))
 					if not name.is_empty():
 						brains.call("merge", w, "AIState\\%s.ais" % name, 0.0, BrainsLib.SETUP_SOURCE, "", _now())
+			if not w.has("tether"):
+				_set_up_tether(w, piece)
 			for state: String in slots:  # a brain that throws a portal out: a treasure goblin's
 				for e: Dictionary in (brains.call("entries_of", state) if not state.is_empty() else []):
 					if BrainsLib.kind_of(String(e["power"])) == "portal":
@@ -20032,6 +20132,8 @@ func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: f
 	if slots.is_empty():
 		return false
 	var now := _now()
+	if not (w.get("tether", {}) as Dictionary).is_empty() and _tethered(w, piece, player, delta):
+		return true  # running home (braki2 353)
 	var has := _hunts(w, piece)
 	if has:
 		w["seen_at"] = now

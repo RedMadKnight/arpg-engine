@@ -298,7 +298,7 @@ func _candidates(w: Dictionary, now: float) -> Array:
 ## "summon_alive_cap" (its .mon's), "skills" (its .mon skills' powers), "pack_alive", "adventure",
 ## "in_rift", "aggressive_for" (-1: never). The one taken waits for `started` to begin its cool-down (an AI
 ## action or a switch begins it at once).
-func decide(w: Dictionary, seen: Dictionary, now: float) -> Dictionary:
+func decide(w: Dictionary, seen: Dictionary, now: float, only := Callable()) -> Dictionary:
 	var list := _candidates(w, now)
 	var cool: Dictionary = w["brain_cd"]
 	var power_cd: Dictionary = w.get("power_cd", {})
@@ -309,6 +309,8 @@ func decide(w: Dictionary, seen: Dictionary, now: float) -> Dictionary:
 		var e: Dictionary = list[i][0]
 		if int(e["weight"]) <= 0 or int(e["priority"]) < best or _goes_nowhere(e, w["brain_slots"]):
 			continue
+		if only.is_valid() and not bool(only.call(e)):
+			continue  # (an ally's brain: only the entries it uses, main.gd _ally_swing)
 		if now < float(list[i][3]) or now < float(cool.get(_key(String(list[i][1]), e, int(list[i][2])), -INF)):
 			continue
 		var power := String(e["power"])

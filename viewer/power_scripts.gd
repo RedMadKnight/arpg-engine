@@ -452,8 +452,8 @@ func _hero_side(inst: Dictionary) -> bool:
 	var owner := float(inst.get("owner", HERO))
 	if owner == HERO:
 		return true
-	var p := _piece(owner)  # a hero's pet or summon: the hero's side
-	return p != null and p.has_meta("hero_pet")
+	var p := _piece(owner)  # a hero's pet or summon, or its follower: the hero's side
+	return p != null and (p.has_meta("hero_pet") or p == main.follower_piece)
 
 
 ## Whether the instance's owner is not the hero (a monster, a trapped chest): its enemy the hero.
@@ -699,10 +699,11 @@ func _gather(inst: Dictionary, inside: Callable) -> Array:
 		if not is_instance_valid(p):
 			continue
 		var foe := _is_foe(p)
+		var ally := not hero_side and bool(inst["enemies"]) and bool(main.call("is_hero_ally", p))  # a pet, the follower (braki2 356)
 		var take := (hero_side and bool(inst["enemies"]) and foe) or (hero_side and bool(inst["wreckables"]) and _is_thing(p)
 				and not bool(main.call("_ignores_wreckables", String(inst["power"])))) \
-				or (not hero_side and bool(inst["allies"]) and foe and p != owner)
-		if take and bool(inside.call(p, float(main.call("_size", p)) if foe else 1.0)):
+				or (not hero_side and bool(inst["allies"]) and foe and p != owner) or ally
+		if take and bool(inside.call(p, float(main.call("_size", p)) if foe or ally else 1.0)):
 			out.append(_id(p))
 	var hero_wanted := bool(inst["allies"]) if hero_side else bool(inst["enemies"])
 	if hero_wanted and main.walker != null and not bool(main.hero_dead) and bool(inside.call(main.walker, 1.0)):
@@ -1436,6 +1437,8 @@ func _deliver(p: Dictionary, id: Variant) -> void:
 	if not _hero_side(current):
 		if piece == main.walker:
 			_deliver_to_hero(p)
+		elif bool(main.call("is_hero_ally", piece)):
+			_deliver_to_ally(p, piece)
 		return
 	if piece == main.walker:
 		return
@@ -1453,6 +1456,9 @@ func _deliver(p: Dictionary, id: Variant) -> void:
 		return
 	var struck: Array = []
 	var weapon := float(main.call("_weapon_hit"))
+	var by := _piece(current.get("owner", HERO))
+	if by != null and by != main.walker:  # a pet's or the follower's payload: times its pet damage scalar (braki2 250)
+		weapon *= float(p.get("pet_scalar", 1.0))
 	# a payload turned into damage over time (PowerPayloadConvertToDOTDamageType): the hit as any other
 	# (crit, bonuses, the scripts' dealing), then dealt evenly over the seconds (main.gd dot_hit)
 	var outer_dot: Dictionary = main.dot_hit
@@ -1550,6 +1556,26 @@ func _deliver_to_hero(p: Dictionary) -> void:
 	for e: Array in p["extra"]:
 		if float(e[1]) > 0.0:
 			main.call("hurt_hero", base * float(e[1]), String(e[0]) if not String(e[0]).is_empty() else "physical")
+	current["hits"] = int(current["hits"]) + 1
+
+
+## A monster's payload on a pet or the follower (braki2 356): the owner's blow as on the hero (monster_blow,
+## its whole) times the scalar and each added damage, times the monsters' damage scalar (main.gd hurt_ally;
+## its controls and damage over time not read: ours).
+func _deliver_to_ally(p: Dictionary, piece: Node3D) -> void:
+	var owner := _piece(current.get("owner", NO_ACTOR))
+	var base := 0.0
+	if owner != null and owner != main.walker:
+		var blow: Dictionary = main.call("monster_blow", owner, true)
+		for k: String in blow:
+			base += float(blow[k])
+	if base <= 0.0:
+		base = float(main.call("monster_hit", true))
+	var amount := base * float(p["scalar"])
+	for e: Array in p["extra"]:
+		amount += base * float(e[1])
+	if amount > 0.0:
+		main.call("hurt_ally", piece, amount * float(main.call("_monster_damage_scalar")))
 	current["hits"] = int(current["hits"]) + 1
 
 

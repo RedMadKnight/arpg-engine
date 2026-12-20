@@ -16031,7 +16031,7 @@ func _step_hero_pets(delta: float) -> void:
 			continue
 		var foe: Node3D = e["target"]
 		var d := _flat_distance(piece.position, foe.position)
-		if not w.is_empty() and d > FIGHT_CLOSE + _pad_radius(foe):
+		if not w.is_empty() and d > _ally_reach(piece) + _pad_radius(foe):
 			_pet_walk(w, piece, delta, foe.position)
 			continue
 		if not w.is_empty() and not (w["path"] as PackedVector3Array).is_empty():
@@ -16040,9 +16040,7 @@ func _step_hero_pets(delta: float) -> void:
 		_turn_to(piece, atan2(foe.position.y - piece.position.y, foe.position.x - piece.position.x))
 		if now < float(piece.get_meta("next_swing", 0.0)):
 			continue
-		piece.set_meta("next_swing", now + FIGHT_EVERY * randf_range(0.85, 1.15))
-		var length := _act_once(_native_game(), piece, TAG_ATTACK, false, 0.05, false)
-		get_tree().create_timer(_contact_of(piece, length)).timeout.connect(_pet_blow.bind(e, foe))
+		piece.set_meta("next_swing", now + _ally_swing(piece, foe, _pet_blow.bind(e, foe)))  # its own powers (braki2 250)
 
 
 func _pet_target_ok(t: Variant) -> bool:
@@ -19424,6 +19422,171 @@ const COMPANION_REACH := 35.0  # game units from the hero a companion takes foes
 const COMPANION_SHARE := 0.5   # of the hero's swing per companion's swing (ours)
 
 
+## --- The hero's pets, its follower and scripted friends use their own monster file's powers (braki2
+## 250, 356). Each keeps a brain record (piece meta "ally_brain", brains.gd: its brain's slots, its
+## aggressive slot when filled, else its first, with its cool-ups and cool-downs); at each swing its
+## brain chooses among the entries whose power is used on a foe or a friend (an attack, a shot, or a
+## buff or shield whose script runs here; not an AI action, a summoning, Warp, a callout or a
+## dismissal), its target types read on its foe (the enemy types), the hero (the friend types) or itself.
+## The chosen power: one whose script runs here (pets and the follower only: a scripted friend's blows
+## never kill) is cast at its target (power_scripts cast_by), its contact at its animation's contact
+## frame; a shot (its brain act "ranged") flies its projectile to the foe, then the blow; else the blow
+## at the contact frame. A pet's scripted payload is the hero's weapon hit times the payload's scalar
+## and its pet damage scalar (power_scripts _deliver). The next swing comes after its animation and its
+## monster file's attack cooldown (FIGHT_EVERY, ours, when it has neither). A brain with no such entry
+## ready: its plain attack animation and blow (ours, as before). Its reach: FIGHT_CLOSE, or for a
+## brain with shots its shot's reach up to ALLY_SHOT_REACH (ours).
+const ALLY_SKIP := ["warp", "callout", "dismiss"]
+const ALLY_SHOT_REACH := 40.0
+
+
+## A pet's, the follower's or a friend's brain record ({} when it has no brain that can be read).
+func _ally_brain(piece: Node3D) -> Dictionary:
+	if piece.has_meta("ally_brain"):
+		return piece.get_meta("ally_brain")
+	var rec := {}
+	var g := _native_game()
+	if g != null:
+		if brains == null:
+			brains = BrainsLib.new(g)
+		var actor := String(piece.get_meta("actor", ""))
+		var mon := String((g.call("actor_info", actor) as Dictionary).get("monster", "")) if not actor.is_empty() and g.call("has", actor) else ""
+		var m: Dictionary = g.call("monster_info", mon) if not mon.is_empty() and g.call("has", mon) else {}
+		var slots: Array = brains.call("slots_of", m) if not m.is_empty() else []
+		if not slots.is_empty():
+			var slot := BrainsLib.AGGRESSIVE_SLOT if slots.size() > BrainsLib.AGGRESSIVE_SLOT \
+					and not String(slots[BrainsLib.AGGRESSIVE_SLOT]).is_empty() else BrainsLib.first_slot(slots)
+			rec = {"brain_slots": slots, "since": _now()}
+			brains.call("enter", rec, slot, _now())
+			var reach := FIGHT_CLOSE
+			for state: String in slots:
+				for e: Dictionary in (brains.call("entries_of", state) if not state.is_empty() else []):
+					if _ally_castable(g, e) and BrainsLib.act_of(g, String(e["power"])) == "ranged":
+						reach = maxf(reach, minf(_monster_reach(piece, String(e["power"]), true), ALLY_SHOT_REACH))
+			rec["reach"] = reach
+	piece.set_meta("ally_brain", rec)
+	return rec
+
+
+## Whether an ally's brain entry is one it uses on a foe or friend (see above).
+func _ally_castable(g: Object, e: Dictionary) -> bool:
+	var power := String(e["power"])
+	if power.is_empty():
+		return false
+	var n := power.get_file().get_basename().to_lower()
+	for word: String in ALLY_SKIP:
+		if n.contains(word):
+			return false
+	if int(BrainsLib.power_spec(g, power)["action"]) >= 0:
+		return false  # an AI action (follow, circle, run away): its own walking stays ours
+	var act := BrainsLib.act_of(g, power)
+	if act in ["attack", "ranged"]:
+		return true
+	return act == "idle" and power_scripts != null and bool(power_scripts.call("runs", power))
+
+
+## How near an ally goes to its foe before it swings.
+func _ally_reach(piece: Node3D) -> float:
+	return float(_ally_brain(piece).get("reach", FIGHT_CLOSE))
+
+
+## What an ally's brain conditions read (brains.gd decide's `seen`) with `foe` its enemy.
+func _ally_seen(piece: Node3D, foe: Node3D, rec: Dictionary) -> Dictionary:
+	var now := _now()
+	var facts := func(type: int) -> Dictionary:
+		if type in BrainsLib.FOE_TARGETS or type < 0:
+			if not is_instance_valid(foe):
+				return {}
+			var top: float = _life_top(foe)
+			return _target_facts(piece, foe, {"there": true, "distance": foe.position.distance_to(piece.position),
+					"radius": _monster_times(foe)[7] * foe.basis.x.length(), "life": float(foe.get_meta("life", top)) / maxf(top, 1.0),
+					"level": monster_level(), "rooted": float(foe.get_meta("rooted_until", -INF)) > now})
+		if type in BrainsLib.FRIEND_TARGETS:
+			if walker == null or hero_dead:
+				return {}
+			return {"there": true, "distance": walker.position.distance_to(piece.position), "radius": BODY_RADIUS,
+					"life": life / maxf(life_max, 1.0), "level": hero_level, "rooted": false, "active": true}
+		if type == BrainsLib.SELF_TARGET:
+			var whole := _ally_life_top(piece)
+			return {"there": true, "distance": 0.0, "radius": BODY_RADIUS,
+					"life": float(piece.get_meta("ally_life", whole)) / maxf(whole, 1.0), "level": hero_level, "rooted": false}
+		if type in BrainsLib.GROUND_TARGETS:
+			return {"there": true, "distance": 0.0}
+		return {}
+	return {"target": facts, "has_target": true, "alone_for": 0.0, "aware": ALLY_SHOT_REACH,
+			"ago": {"ally_died": INF, "warned": INF, "hit": now - float(piece.get_meta("hit_at", -INF)),
+				"hit_someone": now - float(piece.get_meta("hit_someone_at", -INF))},
+			"summons": 0, "summons_near": 0, "summon_cap": 0, "summon_alive_cap": 0, "skills": [], "pack_alive": 1,
+			"adventure": adventure_mode, "in_rift": false, "aggressive_for": now - float(rec.get("since", now))}
+
+
+## An ally swings at `foe` (see above): its brain's power, or its plain attack; `blow` deals its blow on
+## the foe. `scripts`: whether a power whose script runs is cast by it. Returns the seconds to its next
+## swing.
+func _ally_swing(piece: Node3D, foe: Node3D, blow: Callable, scripts := true) -> float:
+	var g := _native_game()
+	var now := _now()
+	var rec := _ally_brain(piece)
+	var e: Dictionary = {}
+	if g != null and not rec.is_empty():
+		e = brains.call("decide", rec, _ally_seen(piece, foe, rec), now, func(x: Dictionary) -> bool: return _ally_castable(g, x))
+	var power := String(e.get("power", ""))
+	if power.is_empty() or g == null:
+		var plain := _act_once(g, piece, TAG_ATTACK, false, 0.05, false) if g != null else 0.0
+		get_tree().create_timer(_contact_of(piece, plain)).timeout.connect(blow)
+		return FIGHT_EVERY * randf_range(0.85, 1.15)
+	var length := _power_act(g, piece, power, TAG_ATTACK)
+	var contact := _contact_of(piece, length) if length > 0.0 else 0.0
+	var aim := int(e.get("power_target", -1))
+	var target: Node3D = foe
+	if aim in BrainsLib.FRIEND_TARGETS:
+		target = walker
+	elif aim == BrainsLib.SELF_TARGET:
+		target = piece
+	brains.call("started", rec, now)
+	if scripts and power_scripts != null and bool(power_scripts.call("runs", power)) and not bool(power_scripts.call("is_walk", power)):
+		var run: Dictionary = power_scripts.call("cast_by", power, piece, target, target.position)
+		if not run.is_empty():
+			get_tree().create_timer(maxf(contact, 0.01)).timeout.connect(func() -> void:
+				if is_instance_valid(piece) and not piece.get_meta("dead", false) and bool(power_scripts.call("contact_enabled", power, 0)):
+					power_scripts.call("contact", run, 0)
+				power_scripts.call("finish", run))
+	elif BrainsLib.act_of(g, power) == "ranged":
+		get_tree().create_timer(maxf(contact, 0.01)).timeout.connect(_ally_shot.bind(piece, foe, power, blow))
+	elif target == foe:
+		get_tree().create_timer(maxf(contact, 0.01)).timeout.connect(blow)
+	var times := _monster_times(piece)
+	var cooldown := times[2] + randf() * times[3]
+	var wait := maxf(length, cooldown)
+	return wait if wait > 0.05 else FIGHT_EVERY * randf_range(0.85, 1.15)
+
+
+## An ally's shot: its power's projectile flies from it to where the foe stands, then the blow (no
+## projectile look: the blow at once). Untyped: either may be gone when the timer fires.
+func _ally_shot(from: Variant, at: Variant, power: String, blow: Callable) -> void:
+	if not is_instance_valid(from) or not is_instance_valid(at):
+		return
+	var piece: Node3D = from
+	var foe: Node3D = at
+	var looks := _power_looks(power)
+	if not looks.has("projectile"):
+		blow.call()
+		return
+	var lift := Vector3(0, 0, PROJECTILE_HEIGHT)
+	var start := piece.position + lift
+	var end := foe.position + lift
+	var way := end - start
+	var node: Node3D = effect_at(String(looks["projectile"]), start, atan2(way.y, way.x))
+	var fly := create_tween()
+	fly.tween_method(func(t: float) -> void:
+		if node != null and is_instance_valid(node):
+			node.position = start.lerp(end, t), 0.0, 1.0, maxf(way.length() / maxf(_monster_projectile_speed(piece), 1.0), 0.05))
+	fly.tween_callback(func() -> void:
+		if node != null and is_instance_valid(node):
+			ParticleSystem.let_go(node)
+		blow.call())
+
+
 ## A fighter goes to the nearest foe within FIGHT_REACH and swings at it. With `around` (a companion:
 ## the hero's place) only foes within COMPANION_REACH of it count, so it never strays from the hero,
 ## and its blows can kill (a scripted fighter's only wound).
@@ -19446,7 +19609,7 @@ func _step_fighter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta:
 			best = foe
 	if best == null:
 		return false
-	if near > FIGHT_CLOSE:
+	if near > _ally_reach(piece):
 		w["replan"] = float(w.get("replan", 0.0)) - delta
 		var path: PackedVector3Array = w["path"]
 		if path.is_empty() or float(w["replan"]) <= 0.0:
@@ -19469,10 +19632,8 @@ func _step_fighter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta:
 	var now := _now()
 	if now < float(piece.get_meta("next_swing", 0.0)):
 		return true
-	piece.set_meta("next_swing", now + FIGHT_EVERY * randf_range(0.85, 1.15))
-	var length := _act_once(_native_game(), piece, TAG_ATTACK, false, 0.05, false)
 	var foe := best
-	get_tree().create_timer(_contact_of(piece, length)).timeout.connect(func() -> void:
+	var blow := func() -> void:
 		if is_instance_valid(foe) and is_instance_valid(piece) and _foe(foe):
 			var damage: float = _life_top(foe) * share if around == Vector3.INF \
 					else _follower_hit() if piece == follower_piece and _follower_armed() \
@@ -19480,7 +19641,9 @@ func _step_fighter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta:
 			if around != Vector3.INF and not foe.get_meta("dead", false):
 				_hurt_foe(foe, damage * float(_gem("pet_factor", [], 1.0)))  # a companion's blows kill, the kill counting as the hero's
 			else:
-				_wound_foe(foe, damage))
+				_wound_foe(foe, damage)
+	# its own powers (braki2 249, 356): a scripted friend's scripts are not run (its blows never kill)
+	piece.set_meta("next_swing", now + _ally_swing(piece, foe, blow, piece == follower_piece))
 	return true
 
 
@@ -19873,7 +20036,7 @@ func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: f
 		"away", "backpedal", "nearby", "in_front":
 			if not w.get("moved", false):
 				w["moved"] = true
-				var spot := _flank_goal(w, piece, _movement_style(w, piece), _brain_spot(w, act, to_hero, distance))
+				var spot := _flank_goal(w, piece, _movement_style(w, piece), _brain_spot(w, act, to_hero, distance, _enemy(piece)))
 				var path := walk_map.find_path(piece.position, spot) if walk_map != null else PackedVector3Array()
 				if path.size() > 1:
 					path.remove_at(0)
@@ -20176,11 +20339,14 @@ func _circle_goal(w: Dictionary, piece: Node3D, to_hero: Vector3) -> Vector3:
 	return goal
 
 
-## Where a brain's move goes, by its act (`to_hero` from the monster to the hero): "away" and
+## Where a brain's move goes, by its act (`to_hero` from the monster to its enemy `foe`, the hero or
+## another: _choose_enemy): "away" and
 ## "backpedal" AWAY_DISTANCE from the hero on the monster's side ("circle" and "strafe": _circle_goal);
 ## "nearby" a spot Run Nearby Distance (+ its Delta at random) from the
 ## hero, which way at random (ours); "in_front" Run In Front Distance before the hero's face.
-func _brain_spot(w: Dictionary, act: String, to_hero: Vector3, distance: float) -> Vector3:
+func _brain_spot(w: Dictionary, act: String, to_hero: Vector3, distance: float, foe: Node3D = null) -> Vector3:
+	if foe == null or not is_instance_valid(foe):
+		foe = walker
 	var from := Vector2(-to_hero.x, -to_hero.y).normalized() if distance > 0.01 else Vector2.RIGHT
 	var spec := _power_spec(String(w.get("power", "")))
 	var off := from * AWAY_DISTANCE
@@ -20188,9 +20354,9 @@ func _brain_spot(w: Dictionary, act: String, to_hero: Vector3, distance: float) 
 		"nearby":
 			off = Vector2.RIGHT.rotated(randf() * TAU) * (float(spec["nearby"]) + randf() * float(spec["nearby_delta"]))
 		"in_front":
-			var face := Vector2(walker.basis.x.x, walker.basis.x.y).normalized()
+			var face := Vector2(foe.basis.x.x, foe.basis.x.y).normalized()
 			off = face * float(spec["in_front"])
-	return walker.position + Vector3(off.x, off.y, 0)
+	return foe.position + Vector3(off.x, off.y, 0)
 
 
 ## What a brain's monster knows at a think (brains.gd decide): its targets by type (_brain_target),
@@ -20887,9 +21053,10 @@ func _hunts(w: Dictionary, piece: Node3D) -> bool:
 ## over Dmg (the payload's pet damage scalar not read: 1). Ours: a pet's life is its owner's maximum
 ## life (copied, braki2 184) regained at its copied regeneration, the follower's the monster levels'
 ## HirelingHPMin plus HirelingHPDelta (at a roll) times its life modifier, with no regeneration;
-## invulnerability, attacker slots, Custom_Target_Weight and the other target styles are not read;
-## scripted friends set aggressive are not chosen (they cannot die here); its movement acts (circle,
-## run away, ...) still go about the hero.
+## scripted friends set aggressive (meta "fights") are chosen as NPCs and struck, but never fall below
+## 1 life (their own blows never kill); invulnerability, attacker slots, Custom_Target_Weight and the
+## other target styles are not read. A monster power's script payloads and areas reach them too
+## (power_scripts _gather, _deliver_to_ally).
 const SCORE_HERO_ATTACKER := 10.0
 const SCORE_ALLY_ATTACKER := 20.0
 const SCORE_ALLY_ENGAGED := 60.0
@@ -20903,6 +21070,8 @@ const FOLLOWER_REVIVE := 30.0    # seconds when the globals give no hireling res
 var follower_down_until := 0.0   # the fallen follower stands again then (_keep_follower)
 var attackers_frame := -1
 var monster_on_monster := false  # a monster's blow on a monster is being dealt (hurt_foe)
+var friends_frame := -1
+var friends_seen: Array = []
 var attackers_count := {}
 
 
@@ -20922,7 +21091,12 @@ func _enemy_alive(who: Node3D) -> bool:
 		return false
 	if who.has_meta("hero_pet"):
 		return hero_pets.any(func(o: Dictionary) -> bool: return o["piece"] == who)
-	return who == follower_piece or _foe(who)
+	return who == follower_piece or _foe(who) or _scripted_friend(who)
+
+
+## A scripted friend set aggressive (meta "fights": a guard, an escort) that is no foe.
+func _scripted_friend(p: Node3D) -> bool:
+	return p.get_meta("fights", false) and p.get_meta("creature", false) and not p.get_meta("dead", false) and not _foe(p)
 
 
 func _is_charmed(piece: Node3D) -> bool:
@@ -20953,6 +21127,13 @@ func _rescan_enemy(piece: Node3D) -> void:
 		w["scan_at"] = -INF
 
 
+## Whether `p` is one of the hero's pets or its follower, alive (a monster power's enemy too).
+func is_hero_ally(p: Node3D) -> bool:
+	return p != null and is_instance_valid(p) and not p.get_meta("dead", false) and p.visible \
+			and (p == follower_piece or (p.has_meta("hero_pet") and hero_pets.any(func(o: Dictionary) -> bool: return o["piece"] == p))
+				or _scripted_friend(p))
+
+
 ## The hero's pets and follower that monsters may fight.
 func _hero_allies() -> Array:
 	var out: Array = []
@@ -20962,6 +21143,15 @@ func _hero_allies() -> Array:
 			out.append(p)
 	if is_instance_valid(follower_piece) and not follower_piece.get_meta("dead", false):
 		out.append(follower_piece)
+	var frame := Engine.get_physics_frames()
+	if frame != friends_frame:  # the scripted friends set aggressive, gathered once a frame
+		friends_frame = frame
+		friends_seen.clear()
+		for o: Dictionary in wanderers:
+			var p: Variant = o["piece"]
+			if is_instance_valid(p) and (p as Node3D).visible and _scripted_friend(p as Node3D):
+				friends_seen.append(p)
+	out.append_array(friends_seen)
 	return out
 
 
@@ -21024,7 +21214,7 @@ func _choose_enemy(w: Dictionary, piece: Node3D, hero_on: bool, reach: float) ->
 				score += SCORE_HERO_ATTACKER * n
 			else:
 				score += SCORE_ALLY_ATTACKER * n
-				if c == follower_piece or n >= 1:
+				if c == follower_piece or n >= 1 or _scripted_friend(c):  # (an NPC: always)
 					score += SCORE_ALLY_ENGAGED
 		if score < best_score:
 			best_score = score
@@ -21122,6 +21312,9 @@ func hurt_ally(who: Node3D, amount: float) -> void:
 	who.set_meta("hit_at", _now())
 	if left > 0.0:
 		who.set_meta("ally_life", left)
+		return
+	if _scripted_friend(who):
+		who.set_meta("ally_life", 1.0)  # a scripted friend never falls here, as its own blows never kill (ours)
 		return
 	who.set_meta("ally_life", 0.0)
 	if who == follower_piece:

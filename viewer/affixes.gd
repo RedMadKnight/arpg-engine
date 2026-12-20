@@ -849,7 +849,7 @@ func _champion_timers(piece: Node3D, now: float) -> bool:
 		if not piece.has_meta("ghostly_next"):
 			piece.set_meta("ghostly_next", now + _span(a, "Champion_Ghostly_Active_Time"))
 		elif now >= float(piece.get_meta("ghostly_next")):
-			var ghostly := not piece.get_meta("ghostly", false)
+			var ghostly: bool = not bool(piece.get_meta("ghostly", false))
 			piece.set_meta("ghostly", ghostly)
 			piece.set_meta("ghostly_next", now + _span(a, "Champion_Ghostly_Inactive_Time" if ghostly else "Champion_Ghostly_Active_Time"))
 			if ghostly:

@@ -2317,6 +2317,7 @@ func _build_hydra() -> void:
 		if piece != null:
 			piece.set_meta("follow", how.contains("ESCORT_FOLLOW"))
 			piece.set_meta("lead", how.contains("ESCORT_LEAD"))  # it leads: waits for the hero (ActorSetNodePath)
+			main.call("set_ai_behavior", piece, main.call("ai_choice", Lua._arg(a, 1), true))  # braki2 357
 		return [])
 	h.set_value("ActorSetNodePath", func(a: Array) -> Array:  # (actor, path, end node): walk it
 		var id: Variant = Lua._arg(a, 0)
@@ -2446,6 +2447,8 @@ func _build_hydra() -> void:
 			main.call("set_foe_hunting", piece)  # a foe made aggressive: after the hero
 		elif piece != null:
 			piece.set_meta("fights", state.contains("AGGRESSIVE"))
+		if piece != null:  # its brain's slot (braki2 357)
+			main.call("set_ai_state", piece, main.call("ai_choice", Lua._arg(a, 1), false))
 		return [])
 	_more_hydra(h)
 	for name in ["QActorStopAllQueuedActions", "ActorSetTeam", "ActorSetInvulnerable",

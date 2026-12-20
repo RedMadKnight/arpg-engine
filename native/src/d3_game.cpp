@@ -988,6 +988,12 @@ Dictionary D3Game::monster_info(const String &name) {
 		}
 		out["brains"] = brains;
 		out["skills"] = skills;
+		Array by_kind;  // the six AI behaviours by kind (normal, escort follow, escort lead, guard object,
+		// stalled, stationary), "" where it has none (braki2 357)
+		for (int32_t h : ai.behavior_kinds) {
+			by_kind.push_back(h != -1 && h != 0 ? from_latin1(group_path(3, h)) : String());
+		}
+		out["behaviors"] = by_kind;
 	}
 	return out;
 }

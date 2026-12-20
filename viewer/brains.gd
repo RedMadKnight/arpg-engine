@@ -183,6 +183,16 @@ func slots_of(monster_info: Dictionary) -> Array:
 	return brains[path]
 
 
+## The AI state slots of the monster's AI behaviour of `kind` (0 normal, 1 escort follow, 2 escort
+## lead, 3 guard object, 4 stalled, 5 stationary: `monster_info` "behaviors"); [] when it has none or
+## its idle slot is empty.
+func slots_of_behavior(monster_info: Dictionary, kind: int) -> Array:
+	var list: Array = monster_info.get("behaviors", [])
+	if kind < 0 or kind >= list.size() or String(list[kind]).is_empty():
+		return []
+	return slots_of({"brains": [list[kind]]})
+
+
 func entries_of(state: String) -> Array:
 	if state.is_empty():
 		return []
@@ -243,8 +253,8 @@ func _roll_merged(w: Dictionary, state: String, now: float) -> void:
 func enter(w: Dictionary, slot: int, now: float) -> void:
 	w["brain_slot"] = slot
 	w["state_since"] = now
-	if slot == AGGRESSIVE_SLOT and not w.has("aggressive_at"):
-		w["aggressive_at"] = now  # (condition 76)
+	if slot >= AGGRESSIVE_SLOT and slot < SETUP_SLOT and not w.has("aggressive_at"):
+		w["aggressive_at"] = now  # (condition 76: the first entry to any slot from aggressive up, braki2 357)
 	var ready := {}
 	var list := entries_of(String(w["brain_slots"][slot]))
 	for i in list.size():

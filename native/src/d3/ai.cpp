@@ -106,6 +106,7 @@ bool parse_monster_ai(const uint8_t *data, size_t size, const std::string &build
 		}
 		for (int k = 0; k < 6; k++) {
 			int32_t h = v.i32(RECORD + 988 + 4 * uint64_t(k));
+			out.behavior_kinds.push_back(h);
 			if (h != -1 && h != 0) {
 				out.behaviors.push_back(h);
 			}

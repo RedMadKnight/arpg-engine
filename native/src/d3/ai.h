@@ -51,6 +51,7 @@ struct MonsterAI {
 	int32_t skill_kit = -1;
 	std::vector<MonsterSkill> skills;  // those with a power
 	std::vector<int32_t> behaviors;    // brains, -1 left out
+	std::vector<int32_t> behavior_kinds;  // the six by kind, -1 kept
 };
 
 // Switch only; false with `error` otherwise or for a damaged file.

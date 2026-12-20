@@ -19879,6 +19879,77 @@ func _wanderer_of(piece: Node3D) -> Dictionary:
 	return {}
 
 
+## --- Scripts switching a monster's AI state and behaviour (braki2 357). ActorSetAIState(actor, slot):
+## when its behaviour has a state in that slot, it enters it (its entries' cool-ups and its merges'
+## rolled again, its state time from now, the first slot from aggressive up recorded for condition 76),
+## its action is cut and it idles until its next think. ActorSetAIBehavior(actor, kind): when its
+## monster file has an AI behaviour of that kind with an idle state, its slots become that behaviour's
+## (the current slot kept when the new behaviour has it, else idle). Ours: the idle animation per
+## state (and its alert / unalert transitions) and the escorting buff are not played; escorts keep our
+## follow movement (meta "follow" / "lead"). Before its brain is set up both wait for it.
+const AI_SLOT_NAMES := {"IDLE": 0, "SUSPICIOUS": 1, "AGGRESSIVE": 2, "FLEE": 3, "CUSTOM1": 4, "CUSTOM_1": 4,
+		"CUSTOM2": 5, "CUSTOM_2": 5, "CUSTOM3": 6, "CUSTOM_3": 6, "SETUP": 7}
+const AI_BEHAVIOR_NAMES := {"NORMAL": 0, "ESCORT_FOLLOW": 1, "ESCORT_LEAD": 2, "GUARD_OBJECT": 3,
+		"STALLED": 4, "STATIONARY": 5}
+
+
+## A script's slot or behaviour argument (a number, or a name such as AISTATE_CUSTOM1): its number, -1.
+static func ai_choice(x: Variant, behavior: bool) -> int:
+	var names: Dictionary = AI_BEHAVIOR_NAMES if behavior else AI_SLOT_NAMES
+	if x is float or x is int:
+		return int(x)
+	var text := String(x).to_upper()
+	var best := -1
+	var best_len := 0
+	for k: String in names:
+		if text.contains(k) and k.length() > best_len:
+			best = int(names[k])
+			best_len = k.length()
+	return best
+
+
+func set_ai_state(piece: Node3D, slot: int) -> void:
+	var w := _wanderer_of(piece)
+	if w.is_empty() or slot < 0 or slot >= BrainsLib.SLOTS:
+		return
+	if not w.has("brain_slots"):
+		w["script_slot"] = slot
+		return
+	w.erase("script_slot")
+	var slots: Array = w["brain_slots"]
+	if slot >= slots.size() or String(slots[slot]).is_empty():
+		return
+	var now := _now()
+	brains.call("enter", w, slot, now)
+	_interrupt_swing(piece)
+	w["path"] = PackedVector3Array()
+	w["act"] = "idle"
+	w["think"] = (THINK_TICKS + randf() * THINK_TICKS_DELTA) / 60.0
+
+
+func set_ai_behavior(piece: Node3D, kind: int) -> void:
+	var w := _wanderer_of(piece)
+	if w.is_empty() or kind < 0:
+		return
+	if not w.has("brain_slots"):
+		w["script_behavior"] = kind
+		return
+	w.erase("script_behavior")
+	var g := _native_game()
+	var actor := String(piece.get_meta("actor", ""))
+	if g == null or brains == null or not g.call("has", actor):
+		return
+	var mon := String((g.call("actor_info", actor) as Dictionary).get("monster", ""))
+	var m: Dictionary = g.call("monster_info", mon) if not mon.is_empty() and g.call("has", mon) else {}
+	var slots: Array = brains.call("slots_of_behavior", m, kind)
+	if slots.is_empty() or int(w.get("ai_behavior", 0)) == kind and w["brain_slots"] == slots:
+		return
+	w["ai_behavior"] = kind
+	w["brain_slots"] = slots
+	var at := int(w.get("brain_slot", BrainsLib.IDLE_SLOT))
+	brains.call("enter", w, at if at < slots.size() and not String(slots[at]).is_empty() else BrainsLib.IDLE_SLOT, _now())
+
+
 ## --- AI tether (braki2 353): a brain leashed to a point, a radius and a type (0 always, 1 only in its
 ## idle state). Set up with its brain: the point its place then, the radius its placing marker's AI
 ## Tether Radius (0x84800) else its actor's (0x10183), the type likewise (0x84810, 0x10184); none at 0 or
@@ -20114,6 +20185,11 @@ func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: f
 		w["brain_slots"] = slots
 		if not slots.is_empty():
 			brains.call("enter", w, BrainsLib.first_slot(slots), _now())
+			if w.has("script_behavior"):  # a script's ActorSetAIBehavior / ActorSetAIState before its brain was up
+				set_ai_behavior(piece, int(w["script_behavior"]))
+			if w.has("script_slot"):
+				set_ai_state(piece, int(w["script_slot"]))
+			slots = w["brain_slots"]
 			# its monster file's generic attack groups' AI states, merged for good (braki2 350)
 			var tags := monster_tags(piece)
 			for tag: int in BrainsLib.GENERIC_AI_STATE_TAGS:

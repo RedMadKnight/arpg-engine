@@ -1537,8 +1537,14 @@ func _show_native_world(name: String) -> void:
 			no_mesh += 1
 			continue
 		var scale := float(m.get("scale", 1.0))
+		var own_size := false
+		if absf(scale) < SCALE_NONE or (_actor_flags(g, actor) & ACTOR_SCALE_FROM_ACTOR) != 0:
+			scale = actor_scale(g.call("actor_info", actor))  # its actor's own size (braki2 411)
+			own_size = true
 		piece.transform = Transform3D(_basis_of(m["rotation"]).scaled(Vector3(scale, scale, scale)), m["position"])
 		piece.name = actor.get_file().get_basename()
+		if own_size:
+			piece.set_meta("own_size", true)
 		piece.set_meta("actor", actor)
 		piece.set_meta("app", app)
 		piece.set_meta("creature", actor_apps[actor][4])  # a monster or a critter
@@ -1547,6 +1553,8 @@ func _show_native_world(name: String) -> void:
 			piece.set_meta("team", team_index)
 		add_named(root, piece)  # its actor's name; the second and later ones numbered (Name2)
 		entry["piece"] = piece
+		if own_size and actor_apps[actor][4]:
+			scale *= _enlarge_rank(piece)  # a unique or boss sized by its actor: its Rare Scale Factor
 		_note_broadcaster(g, piece, actor, m)  # (braki2 354)
 		if (actor_apps[actor][11] or actor_apps[actor][12] == BossLib.GIZMO_BOSS_PORTAL) and not actor_apps[actor][10] \
 				and not String(m.get("quest_range", "")).is_empty():
@@ -9559,6 +9567,38 @@ static func resist_share(r: float, level: int) -> float:
 ## wanders, blocks the way or can be attacked.
 ## An actor's own size: its tags Scale Min plus up to Scale Delta (d3sno cov_tags 0x10007, 0x10008),
 ## used where no marker gives one (the hero, a monster a spawner puts out).
+## A monster sized by its actor (meta "own_size": a spawner's, or a marker of size 0, or an actor whose
+## flags bit 0 says its size is its own) of rank champion, rare, unique or boss is made larger by its
+## actor's Rare Scale Factor (0x10009; RARE_SCALE when it has none), once (braki2 411). Returns the
+## factor applied (1 for none).
+const TAG_RARE_SCALE := 0x10009
+const RARE_SCALE := 1.2
+const SCALE_NONE := 0.001
+const ACTOR_SCALE_FROM_ACTOR := 1
+var actor_flag_cache := {}
+
+
+func _actor_flags(g: Object, actor: String) -> int:
+	if not actor_flag_cache.has(actor):
+		actor_flag_cache[actor] = int((g.call("actor_info", actor) as Dictionary).get("flags", 0)) if g != null and g.call("has", actor) else 0
+	return int(actor_flag_cache[actor])
+
+
+func _enlarge_rank(piece: Node3D) -> float:
+	if not piece.get_meta("own_size", false) or piece.get_meta("rank_scaled", false) \
+			or not _rank(piece) in [ElitesLib.CHAMPION, ElitesLib.RARE, ElitesLib.UNIQUE, ElitesLib.BOSS]:
+		return 1.0
+	var g := _native_game()
+	var actor := String(piece.get_meta("actor", ""))
+	var tags: Dictionary = (g.call("actor_info", actor) as Dictionary).get("tags", {}) if g != null and g.call("has", actor) else {}
+	var factor := float(tags.get(TAG_RARE_SCALE, RARE_SCALE))
+	if factor <= 0.0:
+		factor = RARE_SCALE
+	piece.set_meta("rank_scaled", true)
+	piece.basis = piece.basis.scaled(Vector3.ONE * factor)
+	return factor
+
+
 static func actor_scale(info: Dictionary) -> float:
 	var low := float(info.get("scale_min", 1.0))
 	if low <= 0.0:
@@ -9604,6 +9644,8 @@ func spawn_monster(actor: String, at: Vector3, rise := true) -> Node3D:
 	piece.set_meta("actor", actor)
 	piece.set_meta("app", app)
 	piece.set_meta("creature", true)
+	piece.set_meta("own_size", true)  # sized by its actor (braki2 411)
+	size *= _enlarge_rank(piece)  # a unique or boss: its Rare Scale Factor
 	if _designer_only(info, actor):  # put out by a script (the Cain scene's invisible wall): there, unseen
 		piece.set_meta("unseen", true)
 		piece.visible = false
@@ -13890,6 +13932,11 @@ func _make_elite(piece: Node3D, rank: String, rolled: Array, name := "") -> void
 	elif rank in [ElitesLib.CHAMPION, ElitesLib.RARE] and elite_hp > 0.0:
 		scale[0] = elite_hp
 	piece.set_meta("rank", rank)
+	var grown := _enlarge_rank(piece)  # a champion or rare sized by its actor (braki2 411)
+	if grown != 1.0:
+		var ew := _wanderer_of(piece)
+		if not ew.is_empty():
+			ew["scale"] = float(ew.get("scale", 1.0)) * grown
 	piece.set_meta("affixes", ElitesLib.shown_names(rolled))  # the Shown ones (a hidden one has no name)
 	piece.set_meta("life_scale", float(scale[0]))
 	piece.set_meta("pack", pack_count)

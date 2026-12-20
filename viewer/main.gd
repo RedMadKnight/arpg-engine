@@ -19723,7 +19723,7 @@ func _cull_by_sight() -> void:
 			continue
 		var piece: Node3D = p
 		var flags := _los_flags(String(piece.get_meta("actor", "")))
-		var exempt := piece.get_meta("dead", false) or not _foe(piece) or w.get("rooted", false) or bool(flags[0])
+		var exempt: bool = piece.get_meta("dead", false) or not _foe(piece) or w.get("rooted", false) or bool(flags[0])
 		if all_shown or (exempt and not bool(flags[1])):
 			_los_show(piece, true)
 			continue

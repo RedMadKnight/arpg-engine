@@ -21,7 +21,8 @@ extends RefCounted
 ## skill; 6 time with no enemy in [p0, p1] (p1 <= 0: no end); 7 to 10 an ally died, it was warned, it
 ## was hit, it hit, within p0; 11 time in its state > p0; 19 / 20 the target rooted / not; 21
 ## summons < p0; 22, 23 its summons' total, and those alive within its awareness, under the caps;
-## 37 resource fraction in [p0, p1]; 40 / 41 its power's buff not on / on the target; 64 / 65 its pack
+## 37 resource fraction in [p0, p1]; 40 / 41 its power's buff not on / on the target (a script's buff;
+## `buff_on`, set by main.gd); 64 / 65 its pack
 ## alive more / fewer than p0; 68 / 69 story / adventure mode; 74 / 75 the target's level >= / < p0;
 ## 76 time since it first turned aggressive at least p0 (no upper bound); 43 never. On the target's
 ## facts (main.gd _target_facts; braki2 123): 14 a normal monster (the hero: no), 15 not a large
@@ -158,6 +159,7 @@ static func act_of(game: Object, power: String) -> String:
 	return kind
 
 var g: Object
+var buff_on := Callable()  # (power, piece) -> whether a buff of the power's script is on it (conditions 40 / 41)
 var states := {}   # AIState path -> its first decision list
 var brains := {}   # AIBehavior path -> its slots (AIState paths, "" empty)
 var unknown := {}  # condition kinds met that we do not read (for the log)
@@ -429,8 +431,9 @@ func _holds(e: Dictionary, seen: Dictionary, w: Dictionary, now: float) -> bool:
 				ok = int(seen.get("summons_near", 0)) < alive_cap
 			37:
 				ok = there and float(t.get("resource", 1.0)) >= lo and float(t.get("resource", 1.0)) <= hi
-			40, 41:
-				ok = kind == 40  # no power's buff is kept on anyone here
+			40, 41:  # its power's script buffs on the target (power_scripts has_power_buff; none there: not on)
+				var on := there and t.get("piece") is Node3D and buff_on.is_valid() and bool(buff_on.call(power, t["piece"]))
+				ok = on == (kind == 41)
 			30, 31:  # burrowed or not, stealthed or not, enraged or not (spell_effects.gd)
 				ok = bool(t.get("burrowed", false)) == (kind == 30)
 			32, 33:

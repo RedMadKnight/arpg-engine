@@ -19443,6 +19443,14 @@ const ALLY_SKIP := ["warp", "callout", "dismiss"]
 const ALLY_SHOT_REACH := 40.0
 
 
+## The brains reader, its conditions 40 / 41 reading the scripts' buffs.
+func _new_brains(g: Object) -> RefCounted:
+	var b := BrainsLib.new(g)
+	b.buff_on = func(power: String, who: Node3D) -> bool:
+		return power_scripts != null and bool(power_scripts.call("has_power_buff", power, who))
+	return b
+
+
 ## A pet's, the follower's or a friend's brain record ({} when it has no brain that can be read).
 func _ally_brain(piece: Node3D) -> Dictionary:
 	if piece.has_meta("ally_brain"):
@@ -19451,7 +19459,7 @@ func _ally_brain(piece: Node3D) -> Dictionary:
 	var g := _native_game()
 	if g != null:
 		if brains == null:
-			brains = BrainsLib.new(g)
+			brains = _new_brains(g)
 		var actor := String(piece.get_meta("actor", ""))
 		var mon := String((g.call("actor_info", actor) as Dictionary).get("monster", "")) if not actor.is_empty() and g.call("has", actor) else ""
 		var m: Dictionary = g.call("monster_info", mon) if not mon.is_empty() and g.call("has", mon) else {}
@@ -19515,11 +19523,11 @@ func _ally_seen(piece: Node3D, foe: Node3D, rec: Dictionary) -> Dictionary:
 		if type in BrainsLib.FRIEND_TARGETS:
 			if walker == null or hero_dead:
 				return {}
-			return {"there": true, "distance": walker.position.distance_to(piece.position), "radius": BODY_RADIUS,
+			return {"piece": walker, "there": true, "distance": walker.position.distance_to(piece.position), "radius": BODY_RADIUS,
 					"life": life / maxf(life_max, 1.0), "level": hero_level, "rooted": false, "active": true}
 		if type == BrainsLib.SELF_TARGET:
 			var whole := _ally_life_top(piece)
-			return {"there": true, "distance": 0.0, "radius": BODY_RADIUS,
+			return {"piece": piece, "there": true, "distance": 0.0, "radius": BODY_RADIUS,
 					"life": float(piece.get_meta("ally_life", whole)) / maxf(whole, 1.0), "level": hero_level, "rooted": false}
 		if type in BrainsLib.GROUND_TARGETS:
 			return {"there": true, "distance": 0.0}
@@ -19806,7 +19814,7 @@ func merge_ai_state(piece: Node3D, state: String, seconds: float, source: float,
 	if g == null or piece == null or not is_instance_valid(piece):
 		return
 	if brains == null:
-		brains = BrainsLib.new(g)
+		brains = _new_brains(g)
 	var w := _wanderer_of(piece)
 	if w.is_empty():
 		return
@@ -19832,7 +19840,7 @@ func _brain_slots(piece: Node3D) -> Array:
 			monster_brains[actor] = []
 			return []
 		if brains == null:
-			brains = BrainsLib.new(g)
+			brains = _new_brains(g)
 		var mon := String((g.call("actor_info", actor) as Dictionary).get("monster", ""))
 		var m: Dictionary = g.call("monster_info", mon) if not mon.is_empty() and g.call("has", mon) else {}
 		monster_brains[actor] = brains.call("slots_of", m)
@@ -20481,6 +20489,7 @@ func _brain_target(type: int, w: Dictionary, piece: Node3D) -> Dictionary:
 ## part in a running boss encounter: InBossEncounter).
 func _target_facts(piece: Node3D, who: Node3D, out: Dictionary) -> Dictionary:
 	var hero := who == walker
+	out["piece"] = who  # (conditions 40 / 41: its powers' buffs, power_scripts has_power_buff)
 	out["normal"] = not hero and _normal_target(who, 0)
 	var flags := 0
 	if not hero:

@@ -726,6 +726,18 @@ func _template(inst: Dictionary, n: int) -> Dictionary:
 	return t[n]
 
 
+## Whether any buff of `power`'s scripts is on `piece` (brains.gd conditions 40 / 41).
+func has_power_buff(power: String, piece: Node3D) -> bool:
+	if piece == null or not is_instance_valid(piece) or not bool(_file(power)["ok"]):
+		return false
+	var head := power + "|"
+	var tail := "|%s" % _id(piece)
+	for key: String in live:
+		if key.begins_with(head) and key.ends_with(tail) and not (live[key] as Array).is_empty():
+			return true
+	return false
+
+
 func _key(power: String, n: int, holder: float) -> String:
 	return "%s|%d|%s" % [power, n, holder]
 

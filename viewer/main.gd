@@ -19531,6 +19531,7 @@ func _ally_swing(piece: Node3D, foe: Node3D, blow: Callable, scripts := true) ->
 	if g != null and not rec.is_empty():
 		e = brains.call("decide", rec, _ally_seen(piece, foe, rec), now, func(x: Dictionary) -> bool: return _ally_castable(g, x))
 	var power := String(e.get("power", ""))
+	piece.set_meta("ally_power", power)  # (the last one used: for the log)
 	if power.is_empty() or g == null:
 		var plain := _act_once(g, piece, TAG_ATTACK, false, 0.05, false) if g != null else 0.0
 		get_tree().create_timer(_contact_of(piece, plain)).timeout.connect(blow)

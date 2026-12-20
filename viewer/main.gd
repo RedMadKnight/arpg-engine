@@ -15198,6 +15198,8 @@ func _save_hero() -> void:
 
 const POTION_HEAL := 0.6  # without the globals: the share of life a health potion gives back (the globals' value)
 const POTION_COOLDOWN := 30.0  # seconds before a potion can be drunk again (ours)
+const TAG_POWERUP_POWER := 0x10705   # actor tag Powerup Power (braki2 253)
+const TAG_ITEM_BOTTOMLESS := 0x10506  # actor tag Item Is Bottomless
 var potion_drunk := 0  # when the last potion was drunk (ticks ms), 0 never
 
 
@@ -17305,13 +17307,28 @@ func use_carried(item: Dictionary) -> void:
 		learn_plan(item)
 		return
 	if loot != null and _item_type_named(item, "HealthPotion"):
-		# the game's potions are not used up: drunk again after POTION_COOLDOWN (ours: its length)
+		# drunk again after POTION_COOLDOWN (ours: the item-use power's cool-down is not read). Braki2 253:
+		# it heals the globals' share of life plus the gear's life per health globe; its actor's Powerup
+		# Power (0x10705: a legendary potion's effect) is started on the hero when its script runs here;
+		# it is used up unless its actor is bottomless (0x10506). Ours: Health_Potion_Bonus_Heal_Percent,
+		# the allies' share and the out-of-potions sound are not read.
 		var wait := POTION_COOLDOWN - (Time.get_ticks_msec() - potion_drunk) / 1000.0
 		if potion_drunk > 0 and wait > 0.0:
 			_status("%s: %d s" % [_item_name(item), ceili(wait)])
 			return
 		potion_drunk = Time.get_ticks_msec()
-		heal_hero(global_value("health_potion_heal_percent", POTION_HEAL) * life_max)
+		var g := _native_game()
+		var actor := String(item.get("actor", ""))
+		var tags: Dictionary = (g.call("actor_info", actor) as Dictionary).get("tags", {}) \
+				if g != null and not actor.is_empty() and g.call("has", actor) else {}
+		heal_hero(global_value("health_potion_heal_percent", POTION_HEAL) * life_max + float(gear_stats().get("globe_health", 0.0)))
+		var h: Variant = tags.get(TAG_POWERUP_POWER, -1)
+		if typeof(h) == TYPE_INT and int(h) != -1 and int(h) != 0 and power_scripts != null:
+			var power := "Power\\%s.pow" % String(g.call("sno_name", 29, int(h)))
+			if bool(power_scripts.call("runs", power)):
+				power_scripts.call("cast_by", power, walker, walker, walker.position)
+		if not tags.is_empty() and int(tags.get(TAG_ITEM_BOTTOMLESS, 0)) == 0:
+			_take_from_bag(item, false)
 		_status("%s: %d / %d" % [_item_name(item), int(life), int(life_max)])
 		_show_progress()
 		return
@@ -19372,8 +19389,42 @@ func _broadcast_ai(delta: float) -> void:
 					brains.call("merge", w, String(t[0]), now + BROADCAST_FOR, source, "", now)
 
 
+## --- Monsters' life regeneration (braki2 254): every REGEN_EVERY a live, wounded awake monster
+## regains MonsterLevels HPRegen (0x1C) at the monster level x its monster file's modifier slot 8
+## (0 when unset: none), a second, up to its life maximum. Ours: pets keep their own (_step_hero_pets);
+## ResistChill / ResistStun are not read.
+const ML_HP_REGEN := 0x1C / 4
+const MOD_HP_REGEN := 8
+const REGEN_EVERY := 20.0 / 60.0
+var regen_wait := 0.0
+
+
+func _regen_monsters(delta: float) -> void:
+	regen_wait -= delta
+	if regen_wait > 0.0:
+		return
+	var step := REGEN_EVERY - regen_wait
+	regen_wait = REGEN_EVERY
+	var base := _level_column(ML_HP_REGEN)
+	if base <= 0.0:
+		return
+	for w: Dictionary in awake_wanderers:
+		var p: Node3D = w["piece"]
+		if not is_instance_valid(p) or p.get_meta("dead", false) or not p.has_meta("life") or not _foe(p):
+			continue
+		var mods := _monster_mods(p)
+		var rate := base * (mods[MOD_HP_REGEN] if MOD_HP_REGEN < mods.size() else 0.0)
+		if rate <= 0.0:
+			continue
+		var top: float = _life_top(p)
+		var now_life := float(p.get_meta("life"))
+		if now_life < top:
+			p.set_meta("life", minf(top, now_life + rate * step))
+
+
 func _step_wanderers(delta: float) -> void:
 	_broadcast_ai(delta)
+	_regen_monsters(delta)
 	var now := _now()
 	var hero_at := walker.position if walker != null and is_instance_valid(walker) else Vector3.INF
 	_sync_awake()

@@ -16,6 +16,8 @@
 #include <string>
 #include <vector>
 
+#include "tags.h"
+
 namespace d3 {
 
 const int BALANCE_GROUP = 20;

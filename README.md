@@ -1,7 +1,8 @@
 # ARPG Engine (working name)
 
-An engine for an isometric action RPG, written from scratch in [Godot 4](https://godotengine.org).
-Pointed at your own game copy, it is already a small game: the game's start screen and menus,
+An action RPG engine written from scratch in [Godot 4](https://godotengine.org) for the files of
+Diablo III: Reaper of Souls, with developer tools to make your own version of the game: a complete
+environment for creating your own games. Pointed at your own game copy, it is already a small game: the game's start screen and menus,
 heroes created, saved and chosen, Act I's places built from the game's worlds (New Tristram, the
 inn, Leah's room, Adria's hut, the cathedral laid out by our own generator), the story's quests,
 scripts and scripted scenes run by our own Lua interpreter, monsters that think by their own AI

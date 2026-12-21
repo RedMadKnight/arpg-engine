@@ -3593,13 +3593,19 @@ func skill_level(power: String) -> int:
 
 
 ## The skills the last level up unlocked go to empty slots of the bar and are named.
-func _unlock_skills(from_level: int) -> void:
+## The skills the levels above `from_level` unlock put on free bar slots; their "New Skill Unlocked"
+## lines shown, or (`quiet`) returned for the caller's own line.
+func _unlock_skills(from_level: int, quiet := false) -> Array:
 	var g := _native_game()
+	var lines: Array = []
 	for s: Dictionary in hero_powers:
 		var at := int(s["unlock_level"])
 		if at <= from_level or at > hero_level:
 			continue
-		_status("%s: %s" % [_word("New Skill Unlocked") if _word("New Skill Unlocked") != "New Skill Unlocked" else "new skill", s["name"]])
+		var line := "%s: %s" % [_word("New Skill Unlocked") if _word("New Skill Unlocked") != "New Skill Unlocked" else "new skill", s["name"]]
+		lines.append(line)
+		if not quiet:
+			_status(line)
 		var bar := own_skills()
 		if not bar.has(s["power"]):
 			var free := bar.find("")
@@ -3607,6 +3613,7 @@ func _unlock_skills(from_level: int) -> void:
 				bar[free] = String(s["power"])
 	if g != null:
 		_show_slots(g)
+	return lines
 ## The passive skills (braki2 182): four slots, opened at hero levels 10, 20, 30 and 70 (fixed in the
 ## game, not in its data); each chosen passive's power runs from its script (power_scripts.gd
 ## apply_passives: OnStart once, its buffs without end), in the kit's order.
@@ -11308,6 +11315,7 @@ func _gain_xp(g: Object, amount: int) -> void:
 		return
 	hero_xp += amount
 	var gained := 0
+	var paragon_line := false
 	while hero_level < top_level() and int(loot.call("level_xp", hero_level)) > 0 and hero_xp >= int(loot.call("level_xp", hero_level)):
 		hero_xp -= int(loot.call("level_xp", hero_level))
 		hero_level += 1
@@ -11316,7 +11324,7 @@ func _gain_xp(g: Object, amount: int) -> void:
 		var rest := hero_xp
 		hero_xp = 0
 		if int(paragon.gain(hero_hardcore(), rest)) > 0:
-			_status("%s %d" % [_paragon_word(), paragon.level(hero_hardcore())])
+			paragon_line = true  # (said in the level-up line)
 			paragon_changed()
 	if gained > 0:
 		# the game's level-up: the attributes of the rows reached, every skill's cooldown reset, the
@@ -11325,9 +11333,11 @@ func _gain_xp(g: Object, amount: int) -> void:
 		for stat: String in LEVEL_UP_STATS:
 			before[stat] = int(hero_stats.get(stat, 0))
 		_hero_progress(g, not hero_dead)
-		_level_up_line(before)
 		skill_ready.clear()
-		_unlock_skills(hero_level - gained)
+		var extra: Array = _unlock_skills(hero_level - gained, true)
+		if paragon_line:
+			extra.append("%s %d" % [_paragon_word(), paragon.level(hero_hardcore())])
+		_level_up_line(before, extra)  # one line: the level, what it raised, the skills it unlocked
 		_viewer_status("level %d: %s" % [hero_level, ", ".join(["strength %d" % int(hero_stats.get("strength", 0)),
 				"dexterity %d" % int(hero_stats.get("dexterity", 0)), "intelligence %d" % int(hero_stats.get("intelligence", 0)),
 				"vitality %d" % int(hero_stats.get("vitality", 0)), "life %d" % int(life_max)])])
@@ -11345,14 +11355,17 @@ func _gain_xp(g: Object, amount: int) -> void:
 ## The level reached and what its rows raised (ours: the line; the game shows a level-up banner):
 ## "Level 12: Strength +3, Dexterity +1, ...", the attributes that grew.
 const LEVEL_UP_STATS := ["strength", "dexterity", "intelligence", "vitality"]
-func _level_up_line(before: Dictionary) -> void:
+func _level_up_line(before: Dictionary, extra: Array = []) -> void:
 	var grew: Array = []
 	for stat: String in LEVEL_UP_STATS:
 		var up := int(hero_stats.get(stat, 0)) - int(before.get(stat, 0))
 		if up > 0:
 			grew.append("%s +%d" % [_word(String(STAT_WORDS[stat])), up])
 	var line := "%s %d" % [_word("Level"), hero_level]
-	_status(line + (": " + ", ".join(grew) if not grew.is_empty() else ""))
+	line += ": " + ", ".join(grew) if not grew.is_empty() else ""
+	for e: Variant in extra:
+		line += "  ·  " + String(e)
+	_status(line)
 
 
 ## Magic_Find_Total: the difficulty's (a greater rift's tier's) plus Magic_Find_Uncapped (a desecrated
@@ -24983,7 +24996,7 @@ func _vibration_step() -> void:
 ## accepts (a button pressed, a check box or toggle turned, an option list's next item; a marked cell
 ## the panel's pad_accept), button2 (Circle) goes back one level (the panel's pad_back first, then the
 ## lore, the map, the side panels, the menus); a slider moves by left / right. l1 / r1 change the
-## screen of the gameplay set (Inventory, Skills, Paragon from level 70, the lore journal: the game's
+## screen of the gameplay set (Inventory, the hero window, Skills, Paragon from level 70, the lore journal: the game's
 ## Follower and Party screens are not ours) or the options' page; button3 / button4 call the panel's
 ## pad_compare / pad_drop (the inventory: compare, drop). The panel's pad_focus is told of each new
 ## choice (the inventory shows the item's card).
@@ -25261,7 +25274,9 @@ func _pad_screen_step(by: int) -> void:
 			break
 	if next == at:
 		return
-	_pad_screen_toggle(PAD_SCREEN_SET[at])
+	for screen: String in PAD_SCREEN_SET:  # every open one of the set closes (two may be open from the keys)
+		if bool(open[screen]):
+			_pad_screen_toggle(screen)
 	_pad_screen_toggle(PAD_SCREEN_SET[next])
 	pad_cursor = null
 	pad_cursor_at = Vector2(-1, -1)
@@ -25334,7 +25349,7 @@ func _pad_legend_step(roots: Array) -> void:
 		entries = [["button1", "Select"], ["button2", "Back"]]
 		var lore: Control = journal.get("lore_dialog") if journal != null else null
 		var options: Control = menus.get("options") if menus != null else null
-		var set_open := current_hero.size() > 0 and (inventory_panel.visible or skills_panel.visible or paragon_panel.visible)
+		var set_open := current_hero.size() > 0 and (inventory_panel.visible or attributes_panel.visible or skills_panel.visible or paragon_panel.visible)
 		if set_open or (lore != null and lore.visible) or (options != null and options.visible):
 			entries.append(["l1", ""])
 			entries.append(["r1", "Change Screen"])

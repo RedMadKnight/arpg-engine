@@ -1,7 +1,8 @@
 ## The hero's attributes (P): strength, dexterity, intelligence and vitality as main.gd counts them
-## (the class's growth, the items worn, the points spent), and a plus beside each while the hero has
-## points to spend. The points are ours (main.gd STAT_POINTS_PER_LEVEL a level gained): the game
-## raises the attributes by itself at each level, and that growth stays as it is.
+## (the class's growth, the items worn). The game gives no points on hero levels: it raises the
+## attributes by itself at each level (main.gd's level-up line says by how much); the plus buttons
+## stay for points an older engine gave (main.gd unspent_points: none now). Paragon points: the
+## paragon window.
 ## With the game open it is the game's own hero window (Character.ui) with the numbers filled in;
 ## the pluses and the unspent points are ours, on it. Without the game, a plain panel of ours.
 extends PanelContainer

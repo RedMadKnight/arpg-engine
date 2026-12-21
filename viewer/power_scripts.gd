@@ -401,10 +401,13 @@ func cast(power: String, target: Node3D, point: Vector3) -> Dictionary:
 ## A monster's or a placed actor's use of `power` (braki2 189, a chest's trap 132: an elite affix's on-spawn power, where it stands; its on-death
 ## power where it fell): the instance after OnStart, {} when the power does not run here (the caller
 ## keeps the engine's own way). `target` may be null, `point` the ground it aims at.
-func cast_by(power: String, owner: Node3D, target: Node3D, point: Vector3) -> Dictionary:
+## `looks`: the cast is the engine's own (a level-up), with no cast or contact effect of the engine's to
+## show it: its script's ActorPlayEffectGroup calls are played (_hydra_looks).
+func cast_by(power: String, owner: Node3D, target: Node3D, point: Vector3, looks := false) -> Dictionary:
 	if owner == null or not is_instance_valid(owner) or not bool(_file(power)["ok"]):
 		return {}
 	var inst := _instance(power, _id(owner), _id(target) if target != null else NO_ACTOR, point)
+	inst["looks"] = looks
 	_begin_cast(inst)
 	return inst
 
@@ -4420,9 +4423,17 @@ func _hydra_buff_events() -> void:
 
 
 ## Looks and sounds the scripts play: not ours yet (the engine's cast and contact effects play
-## instead, main.gd effect_groups); they do nothing and the power still runs.
+## instead, main.gd effect_groups); they do nothing and the power still runs. A cast of the engine's
+## own (cast_by `looks`: a level-up, which has no cast or contact effect) plays its ActorPlayEffectGroup.
 func _hydra_looks() -> void:
-	for name: String in ["ActorPlayEffectGroup", "ActorPlayEffectGroupActorToActor", "ActorPlayEffectGroupRopeActorToActor",
+	_h("ActorPlayEffectGroup", func(a: Array) -> Array:
+		if not bool(current.get("looks", false)) or main.effect_groups == null:
+			return []
+		var piece := _piece(Lua._arg(a, 0))
+		if piece == null:
+			return []
+		return [float(main.effect_groups.call("play", Lua.to_text(Lua._arg(a, 1)), piece, piece.position))])
+	for name: String in ["ActorPlayEffectGroupActorToActor", "ActorPlayEffectGroupRopeActorToActor",
 			"ActorPlayResourceGainedEffectGroup", "PowerBuffAddLookSwitch", "PowerPlayRopeActorToActor",
 			"PowerPlayExplosionOnActor", "PowerPlayExplosionOnCursor", "ActorRemoveComplexEffect",
 			"PowerTriggerOnAttackCallbacks"]:

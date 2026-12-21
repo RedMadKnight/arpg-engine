@@ -11257,18 +11257,29 @@ func _kill_xp(piece: Node3D, rank: String) -> int:
 	return maxi(1, int(xp))
 
 
-## The game's level-up effect groups (player_levelUp_<n>): the one with the highest n at or below the
-## level reached is played on the hero (which level each is for is ours). Its explosion (g_levelUp.xpl)
-## is a blast: the foes within its radius, when it goes off, take LEVEL_UP_BLOW of the hero's blow
-## (ours; the push is the explosion's).
+## A level-up (braki2 386): the game's level-up power started on the hero, once a grant: g_levelUp
+## (a paragon level: g_levelUp_AA). Its script picks the effect group by the hero's level (played:
+## power_scripts cast_by `looks`) and hits the foes and wreckables around with its payload. Without
+## the power (or `blast` false: Kanai's Cube found, a look only) the older way: the effect group
+## player_levelUp_<n> with the highest n at or below the level (ours) and, with `blast`, a blast at its
+## explosion of LEVEL_UP_BLOW of the hero's blow (ours). The global SNO list (entries 1371, 1372) is
+## not read: the powers by their names. Ours: the follower plays no level-up of its own.
+const LEVEL_UP_POWER := "Power\\g_levelUp.pow"
+const ALT_LEVEL_UP_POWER := "Power\\g_levelUp_AA.pow"
 const LEVEL_UP_BLOW := 3.0
 const LEVEL_UP_REACH := 20.0  # when the explosion gives no radius (game units)
 const LEVEL_UP_GROUPS := [[80, "player_levelUp_80"], [50, "player_levelUp_50"], [20, "player_levelUp_20"],
 		[10, "player_levelUp_10"], [5, "player_levelUp_05"], [0, "player_levelUp_0"]]
 
 
-func _level_up_effect() -> void:
-	if effect_groups == null or walker == null or not is_instance_valid(walker):
+func _level_up_effect(alt := false, blast := true) -> void:
+	if walker == null or not is_instance_valid(walker):
+		return
+	var power := ALT_LEVEL_UP_POWER if alt else LEVEL_UP_POWER
+	if blast and power_scripts != null and bool(power_scripts.call("runs", power)):
+		power_scripts.call("cast_by", power, walker, walker, walker.position, true)
+		return
+	if effect_groups == null:
 		return
 	for pair: Array in LEVEL_UP_GROUPS:
 		var file := String(effect_groups.call("file_of", pair[1]))
@@ -11285,7 +11296,8 @@ func _level_up_effect() -> void:
 						explosion_infos[xpl] = g.call("explosion_info", xpl)
 					var r := float((explosion_infos.get(xpl, {}) as Dictionary).get("radius", 0.0))
 					reach = r if r > 0.0 else LEVEL_UP_REACH
-			get_tree().create_timer(maxf(wait, 0.01)).timeout.connect(_level_up_blast.bind(reach))
+			if blast:
+				get_tree().create_timer(maxf(wait, 0.01)).timeout.connect(_level_up_blast.bind(reach))
 			return
 
 
@@ -11309,7 +11321,7 @@ func _gain_xp(g: Object, amount: int) -> void:
 		var up := int(paragon.gain(hero_hardcore(), amount))
 		if up > 0:
 			_status("%s %d" % [_paragon_word(), paragon.level(hero_hardcore())])
-			_level_up_effect()
+			_level_up_effect(true)
 			paragon_changed()
 		_show_progress()
 		return
@@ -18170,7 +18182,7 @@ func _arrive_to_use() -> void:
 	if KanaiCubeLib.is_altar(String(piece.get_meta("actor", ""))) and cube_panel != null \
 			and bool(cube_panel.call("give", hero_hardcore())):  # Kanai's Cube found: the account's from now on
 		_status("%s!" % String(cube_panel.call("_cube_word", 0, "Kanai's Cube")))
-		_level_up_effect()
+		_level_up_effect(false, false)  # (its look only)
 	if _talker(piece):
 		_select_actor(piece)
 		_face_actor_to(piece, walker.position)

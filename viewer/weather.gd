@@ -9,8 +9,14 @@
 ## seconds) holds the intensity, WeatherTriggerLightning strikes once.
 ## A weather's particle is of eType 9, a physics particle (d3sno 70_particles.md PA10.6); drawn as cards, without
 ## the physics body (ours).
-## Not done: the sun's altitude and azimuth, the shadow colour, height fog, the skybox actor and the
-## random weathers a weather lists. Ours: the fog's strength (FOG_MOST) and the blending, and that
+## Its lights (braki2 319, _lights): the sun turned by the set's altitude (0..75 degrees) and azimuth,
+## its shadows as strong as the shadow colour's red byte says, its colour and strength from the set's
+## Sun Light Scene .lit; the set's Player Light (Scene, else Actor) on the hero's HP_light hardpoint
+## and its Local Player Head Light on HP_head, moving with it. Ours: the two sets switch at intensity
+## one half (their numbers blend); a set without a player light uses D3PlayerLight_Scene (the
+## globals' default is not read); one player light lights both the scenes and the actors; the AO and
+## normal map factors, depth of field and colour correction are not used.
+## Not done: height fog, the skybox actor and the random weathers a weather lists. Ours: the fog's strength (FOG_MOST) and the blending, and that
 ## a weather shown stays at least MIN_HOLD seconds: a script's change asked for sooner waits (the
 ## last one asked wins; asking for the weather shown drops it), the same weather is not restarted.
 extends Node
@@ -110,6 +116,7 @@ func _show(g: Object, path: String) -> void:
 	info = g.call("weather_info", path) if g != null and not path.is_empty() and bool(g.call("has", path)) else {}
 	if info.is_empty():
 		_fog(false, Color.BLACK, Vector2.ZERO)
+		_no_lights()
 		return
 	var part := String(info.get("particle", ""))
 	if not part.is_empty():
@@ -180,6 +187,106 @@ func _apply() -> void:
 	var wet: Dictionary = params[1]
 	var fogged := bool(dry["fogged"]) or bool(wet["fogged"])
 	_fog(fogged, (dry["fog_color"] as Color).lerp(wet["fog_color"], k), (dry["fog"] as Vector2).lerp(wet["fog"], k))
+	_lights(dry, wet, k)
+
+
+## --- The weather's lights (braki2 319) ---
+const SUN_ENERGY := 1.2        # the sun's strength for a .lit intensity of 1 (ours)
+const SUN_MOST := 75.0         # the altitude's clamp (degrees)
+const DEFAULT_PLAYER_LIGHT := "Light\\D3PlayerLight_Scene.lit"
+var sun_default := {}          # the scene sun as _build_scene made it, put back without a weather
+var hero_lights: Array = []    # the lights on the hero
+var hero_lights_key := ""      # what they were made for (set's files, hero)
+var sun_colour_key := ""
+
+
+func _lights(dry: Dictionary, wet: Dictionary, k: float) -> void:
+	var sun: DirectionalLight3D = main.get("scene_sun")
+	if sun == null or not is_instance_valid(sun) or not dry.has("sun"):
+		return
+	if sun_default.is_empty():
+		sun_default = {"basis": sun.basis, "colour": sun.light_color, "energy": sun.light_energy,
+				"shadow": sun.shadow_opacity}
+	var s: Vector2 = (dry["sun"] as Vector2).lerp(wet["sun"], k)
+	var alt := deg_to_rad(clampf(s.x, 0.0, SUN_MOST))
+	var az := deg_to_rad(fposmod(s.y, 360.0))
+	var to_sun := Vector3(cos(alt) * cos(az), cos(alt) * sin(az), sin(alt))
+	sun.basis = Basis.looking_at(-to_sun, Vector3(0, 0, 1))  # (the world's up is +z)
+	sun.shadow_opacity = clampf(lerpf(float(dry.get("shadow_strength", 1.0)), float(wet.get("shadow_strength", 1.0)), k), 0.0, 1.0)
+	var set: Dictionary = wet if k >= 0.5 else dry
+	var g: Object = main.call("_native_game")
+	var sun_lit := String(set.get("sun_light_scene", ""))
+	if sun_lit.is_empty():
+		sun_lit = String(set.get("sun_light_actor", ""))
+	if sun_lit != sun_colour_key and g != null:
+		sun_colour_key = sun_lit
+		var state := _lit_state(g, sun_lit)
+		var colour: Variant = main.call("_first_node", state, "color", null) if not state.is_empty() else null
+		sun.light_color = Color(colour.r, colour.g, colour.b) if colour is Color else sun_default["colour"]
+		sun.light_energy = clampf(float(main.call("_first_node", state, "intensity", 1.0)) * SUN_ENERGY, 0.2, 2.5) \
+				if not state.is_empty() else float(sun_default["energy"])
+	_hero_lights(g, set)
+
+
+func _lit_state(g: Object, lit: String) -> Dictionary:
+	if lit.is_empty() or not bool(g.call("has", lit)):
+		return {}
+	var infos: Dictionary = main.get("light_infos")
+	if not infos.has(lit):
+		infos[lit] = g.call("light_info", lit)
+	var states: Array = (infos[lit] as Dictionary).get("states", [])
+	return states[0] if not states.is_empty() else {}
+
+
+func _hero_lights(g: Object, set: Dictionary) -> void:
+	var walker: Node3D = main.get("walker")
+	if g == null or walker == null or not is_instance_valid(walker):
+		return
+	var body := String(set.get("player_light_scene", ""))
+	if body.is_empty():
+		body = String(set.get("player_light_actor", ""))
+	if body.is_empty():
+		body = DEFAULT_PLAYER_LIGHT
+	var head := String(set.get("head_light", ""))
+	var key := "%s|%s|%d" % [body, head, walker.get_instance_id()]
+	if key == hero_lights_key and hero_lights.all(func(l: Variant) -> bool: return is_instance_valid(l)):
+		return
+	_drop_hero_lights()
+	hero_lights_key = key
+	var actor := String(walker.get_meta("actor", ""))
+	var app := String((g.call("actor_info", actor) as Dictionary).get("appearance", "")) if not actor.is_empty() and bool(g.call("has", actor)) else ""
+	for pair: Array in [[body, "hp_light"], [head, "hp_head"]]:
+		if String(pair[0]).is_empty() or not bool(g.call("has", String(pair[0]))):
+			continue
+		var light: Light3D = main.call("game_light", g, String(pair[0]))
+		if light == null:
+			continue
+		light.name = "WeatherLight_" + String(pair[1])
+		var hash := int(ClassDB.class_call_static("D3Game", "hash33", String(pair[1])))
+		if app.is_empty() or not bool(main.call("_mount_on_hardpoint", g, walker, app, hash, light)):
+			walker.add_child(light)  # (no such hardpoint: on the hero itself)
+		hero_lights.append(light)
+
+
+func _drop_hero_lights() -> void:
+	for l: Variant in hero_lights:
+		if is_instance_valid(l):
+			(l as Node).queue_free()
+	hero_lights.clear()
+	hero_lights_key = ""
+
+
+## No weather: the scene sun as it was made, no light on the hero.
+func _no_lights() -> void:
+	_drop_hero_lights()
+	sun_colour_key = ""
+	var sun: DirectionalLight3D = main.get("scene_sun")
+	if sun_default.is_empty() or sun == null or not is_instance_valid(sun):
+		return
+	sun.basis = sun_default["basis"]
+	sun.light_color = sun_default["colour"]
+	sun.light_energy = float(sun_default["energy"])
+	sun.shadow_opacity = float(sun_default["shadow"])
 
 
 func _process(delta: float) -> void:

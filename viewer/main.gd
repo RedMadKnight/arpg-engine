@@ -729,6 +729,9 @@ func _clear_model() -> void:
 	world_sound_on = false
 	if weather != null:
 		weather.call("_no_lights")  # the scene sun back as made, until the next world's weather
+		weather.call("_fog", false, Color.BLACK, Vector2.ZERO)  # and no fog
+	if camera != null:
+		camera.far_cap = 0.0
 	if affix_powers != null:
 		affix_powers.call("clear")
 	if shrines != null:

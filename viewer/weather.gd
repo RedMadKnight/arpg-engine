@@ -16,11 +16,11 @@
 ## one half (their numbers blend); a set without a player light uses D3PlayerLight_Scene (the
 ## globals' default is not read); one player light lights both the scenes and the actors; the AO and
 ## normal map factors, depth of field and colour correction are not used.
-## Its fog (braki2 326): distance fog from Fog Start to Fog End (all fog there, linear between: ours),
-## the camera's zoom (its wide view, OrbitCamera.zoom_z) moving the distances toward the Zoom Fog ones
-## (the normal ones where those are 0); a height fog below Height Fog End growing to full at Height
-## Fog Start (Godot's height fog; ours: none when both are 0, the unfogged defaults are not read); the
-## world's Environment far plane cap on the camera (start).
+## Its fog (braki2 326): distance fog from Fog Start to Fog End, all fog there (Godot's depth fog: a
+## smoothstep between, not the game's curve), the camera's zoom (its wide view, OrbitCamera.zoom_z;
+## nothing drives it yet) moving the distances toward the Zoom Fog ones (the normal ones where those
+## are 0); the world's Environment far plane cap on the game's camera (start). Not done: height fog
+## (Godot's height fog has no distance part: it would cover the hero's own ground).
 ## Not done: the skybox actor and the random weathers a weather lists. Ours: the fog's strength (FOG_MOST) and the blending, and that
 ## a weather shown stays at least MIN_HOLD seconds: a script's change asked for sooner waits (the
 ## last one asked wins; asking for the weather shown drops it), the same weather is not restarted.
@@ -172,7 +172,7 @@ func _delay() -> float:
 	return float(info.get("lightning_delay", 0.0)) + randf() * float(info.get("lightning_delay_delta", 0.0))
 
 
-func _fog(on: bool, colour: Color, span: Vector2, height := Vector2.ZERO) -> void:
+func _fog(on: bool, colour: Color, span: Vector2) -> void:
 	var env: Environment = main.get("scene_env")
 	if env == null:
 		return
@@ -185,12 +185,7 @@ func _fog(on: bool, colour: Color, span: Vector2, height := Vector2.ZERO) -> voi
 		env.fog_depth_curve = 1.0
 		env.fog_depth_begin = span.x
 		env.fog_depth_end = maxf(span.y, span.x + 1.0)
-		var band := height.y - height.x
-		if height != Vector2.ZERO and absf(band) > 0.01:  # (the world's height is Godot's y)
-			env.fog_height = height.y
-			env.fog_height_density = 1.0 / band
-		else:
-			env.fog_height_density = 0.0
+		env.fog_height_density = 0.0  # (height fog not done)
 
 
 func _apply() -> void:
@@ -202,8 +197,7 @@ func _apply() -> void:
 	var wet: Dictionary = params[1]
 	var fogged := bool(dry["fogged"]) or bool(wet["fogged"])
 	var span := _zoomed(dry).lerp(_zoomed(wet), k)
-	_fog(fogged, (dry["fog_color"] as Color).lerp(wet["fog_color"], k), span,
-			(dry.get("height_fog", Vector2.ZERO) as Vector2).lerp(wet.get("height_fog", Vector2.ZERO), k))
+	_fog(fogged, (dry["fog_color"] as Color).lerp(wet["fog_color"], k), span)
 	_lights(dry, wet, k)
 
 

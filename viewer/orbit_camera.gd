@@ -271,8 +271,8 @@ func _apply() -> void:
 		if z_near > 0.0 and z_far > z_near:
 			near = z_near
 			far = z_far
-	if far_cap > near and far > far_cap:  # the world's far plane cap (braki2 326)
-		far = far_cap
+		if far_cap > near and far > far_cap:  # the world's far plane cap (braki2 326), the game's camera only
+			far = far_cap
 	var jolt := Vector3(randf_range(-1, 1), randf_range(-1, 1), randf_range(-1, 1)) * shake if shake > 0.0 else Vector3.ZERO
 	var right := Vector3(cos(y), 0, -sin(y))
 	var ahead := Vector3(-sin(y), 0, -cos(y))

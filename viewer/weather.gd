@@ -19,8 +19,9 @@
 ## Its fog (braki2 326): distance fog from Fog Start to Fog End, all fog there (Godot's depth fog: a
 ## smoothstep between, not the game's curve), the camera's zoom (its wide view, OrbitCamera.zoom_z;
 ## nothing drives it yet) moving the distances toward the Zoom Fog ones (the normal ones where those
-## are 0); the world's Environment far plane cap on the game's camera (start). Not done: height fog
-## (Godot's height fog has no distance part: it would cover the hero's own ground).
+## are 0); the world's Environment far plane cap on the game's camera (start); its height fog
+## (_height_fog: height_fog.gdshader on the camera) from Height Fog Start (none) down to Height Fog
+## End (all), a set without one (both 0) fading it (ours: the unfogged defaults are not read).
 ## Not done: the skybox actor and the random weathers a weather lists. Ours: the fog's strength (FOG_MOST) and the blending, and that
 ## a weather shown stays at least MIN_HOLD seconds: a script's change asked for sooner waits (the
 ## last one asked wins; asking for the weather shown drops it), the same weather is not restarted.
@@ -185,7 +186,9 @@ func _fog(on: bool, colour: Color, span: Vector2) -> void:
 		env.fog_depth_curve = 1.0
 		env.fog_depth_begin = span.x
 		env.fog_depth_end = maxf(span.y, span.x + 1.0)
-		env.fog_height_density = 0.0  # (height fog not done)
+		env.fog_height_density = 0.0  # (height fog: _height_fog)
+	if not on:
+		_height_fog(false, colour, Vector2.ZERO, Vector2.ZERO, 0.0)
 
 
 func _apply() -> void:
@@ -197,8 +200,49 @@ func _apply() -> void:
 	var wet: Dictionary = params[1]
 	var fogged := bool(dry["fogged"]) or bool(wet["fogged"])
 	var span := _zoomed(dry).lerp(_zoomed(wet), k)
-	_fog(fogged, (dry["fog_color"] as Color).lerp(wet["fog_color"], k), span)
+	var colour := (dry["fog_color"] as Color).lerp(wet["fog_color"], k)
+	_fog(fogged, colour, span)
+	_height_fog(fogged, colour, dry.get("height_fog", Vector2.ZERO), wet.get("height_fog", Vector2.ZERO), k)
 	_lights(dry, wet, k)
+
+
+## The height fog pass (height_fog.gdshader) on the camera: the band of whichever set has one (both:
+## blended), faded by the share of the blend whose set has one; hidden when none.
+var height_fog_node: MeshInstance3D = null
+
+
+func _height_fog(on: bool, colour: Color, dry: Vector2, wet: Vector2, k: float) -> void:
+	var has_dry := dry != Vector2.ZERO
+	var has_wet := wet != Vector2.ZERO
+	var share := lerpf(1.0 if has_dry else 0.0, 1.0 if has_wet else 0.0, k)
+	if not on or share <= 0.001:
+		if height_fog_node != null and is_instance_valid(height_fog_node):
+			height_fog_node.visible = false
+		return
+	var cam: Camera3D = main.get("camera")
+	if cam == null or not is_instance_valid(cam):
+		return
+	if height_fog_node == null or not is_instance_valid(height_fog_node) or height_fog_node.get_parent() != cam:
+		if height_fog_node != null and is_instance_valid(height_fog_node):
+			height_fog_node.queue_free()
+		height_fog_node = MeshInstance3D.new()
+		height_fog_node.name = "HeightFog"
+		height_fog_node.mesh = QuadMesh.new()
+		height_fog_node.extra_cull_margin = 16384.0  # (drawn over the whole screen wherever it stands)
+		height_fog_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var mat := ShaderMaterial.new()
+		mat.shader = load("res://viewer/height_fog.gdshader")
+		mat.render_priority = -100  # (before the other see-through things: effects stay over the fog)
+		height_fog_node.material_override = mat
+		height_fog_node.position = Vector3(0, 0, -1)
+		cam.add_child(height_fog_node)
+	var band: Vector2 = dry.lerp(wet, k) if has_dry and has_wet else (dry if has_dry else wet)
+	var mat: ShaderMaterial = height_fog_node.material_override
+	mat.set_shader_parameter("fog_colour", colour)
+	mat.set_shader_parameter("top", maxf(band.x, band.y))
+	mat.set_shader_parameter("bottom", minf(band.x, band.y))
+	mat.set_shader_parameter("strength", share)
+	height_fog_node.visible = true
 
 
 ## A set's fog distances at the camera's zoom: the normal ones toward its zoom fog ones.

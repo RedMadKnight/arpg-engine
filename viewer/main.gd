@@ -11275,6 +11275,8 @@ const LEVEL_UP_GROUPS := [[80, "player_levelUp_80"], [50, "player_levelUp_50"], 
 func _level_up_effect(alt := false, blast := true) -> void:
 	if walker == null or not is_instance_valid(walker):
 		return
+	if hero_dead:  # (the game: only an alive hero's level-up plays it)
+		return
 	var power := ALT_LEVEL_UP_POWER if alt else LEVEL_UP_POWER
 	if blast and power_scripts != null and bool(power_scripts.call("runs", power)):
 		power_scripts.call("cast_by", power, walker, walker, walker.position, true)

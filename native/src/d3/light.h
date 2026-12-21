@@ -75,6 +75,11 @@ struct WeatherParams {
 	std::array<uint8_t, 4> fog_rgba{}, shadow_rgba{};  // as stored
 	float fog_start = 0, fog_end = 0, height_fog_start = 0, height_fog_end = 0;
 	float sun_altitude = 0, sun_azimuth = 0, zoom_fog_start = 0, zoom_fog_end = 0;
+	// set +28..+36: flAOFactor, flAOShadowFactor, flNormalMapFactor; +40..+64: the .lit handles
+	// snoSunLightScene, snoSunLightActor, snoPlayerLightScene, snoPlayerLightActor,
+	// snoLocalPlayerHeadLight (-1 or 0 for none; braki2 319)
+	float ao = 1, ao_shadow = 1, normal_map = 1;
+	int32_t sun_light_scene = -1, sun_light_actor = -1, player_light_scene = -1, player_light_actor = -1, head_light = -1;
 };
 
 struct Weather {

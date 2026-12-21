@@ -208,8 +208,16 @@ bool parse_weather(const uint8_t *data, size_t size, const std::string &build, W
 			w.fog_end = v.f32(p + 12);
 			w.height_fog_start = v.f32(p + 16);
 			w.height_fog_end = v.f32(p + 20);
+			w.ao = v.f32(p + 28);
+			w.ao_shadow = v.f32(p + 32);
+			w.normal_map = v.f32(p + 36);
+			w.sun_light_scene = v.i32(p + 40);
+			w.sun_light_actor = v.i32(p + 44);
 			w.sun_altitude = v.f32(p + 48);
 			w.sun_azimuth = v.f32(p + 52);
+			w.player_light_scene = v.i32(p + 56);
+			w.player_light_actor = v.i32(p + 60);
+			w.head_light = v.i32(p + 64);
 			w.zoom_fog_start = v.f32(p + 68);
 			w.zoom_fog_end = v.f32(p + 72);
 		}

@@ -3880,6 +3880,14 @@ Dictionary D3Game::weather_info(const String &name) {
 		d["height_fog"] = Vector2(p.height_fog_start, p.height_fog_end);
 		d["zoom_fog"] = Vector2(p.zoom_fog_start, p.zoom_fog_end);
 		d["sun"] = Vector2(p.sun_altitude, p.sun_azimuth);
+		d["shadow_strength"] = float(p.shadow_rgba[0]) / 255.0f;  // its red byte (braki2 319)
+		d["ao"] = Vector3(p.ao, p.ao_shadow, p.normal_map);
+		auto lit = [&](int32_t h) { return h > 0 ? from_latin1(path_of(d3::LIGHT_GROUP, "Light", "lit", h)) : String(); };
+		d["sun_light_scene"] = lit(p.sun_light_scene);
+		d["sun_light_actor"] = lit(p.sun_light_actor);
+		d["player_light_scene"] = lit(p.player_light_scene);
+		d["player_light_actor"] = lit(p.player_light_actor);
+		d["head_light"] = lit(p.head_light);
 		params.push_back(d);
 	}
 	out["params"] = params;

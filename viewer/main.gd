@@ -11321,7 +11321,11 @@ func _gain_xp(g: Object, amount: int) -> void:
 	if gained > 0:
 		# the game's level-up: the attributes of the rows reached, every skill's cooldown reset, the
 		# effect (alive only), the new skills; then, alive, life and resource refilled
+		var before := {}
+		for stat: String in LEVEL_UP_STATS:
+			before[stat] = int(hero_stats.get(stat, 0))
 		_hero_progress(g, not hero_dead)
+		_level_up_line(before)
 		skill_ready.clear()
 		_unlock_skills(hero_level - gained)
 		_viewer_status("level %d: %s" % [hero_level, ", ".join(["strength %d" % int(hero_stats.get("strength", 0)),
@@ -11336,6 +11340,19 @@ func _gain_xp(g: Object, amount: int) -> void:
 			attributes_panel.call("refresh")
 	else:
 		_show_progress()
+
+
+## The level reached and what its rows raised (ours: the line; the game shows a level-up banner):
+## "Level 12: Strength +3, Dexterity +1, ...", the attributes that grew.
+const LEVEL_UP_STATS := ["strength", "dexterity", "intelligence", "vitality"]
+func _level_up_line(before: Dictionary) -> void:
+	var grew: Array = []
+	for stat: String in LEVEL_UP_STATS:
+		var up := int(hero_stats.get(stat, 0)) - int(before.get(stat, 0))
+		if up > 0:
+			grew.append("%s +%d" % [_word(String(STAT_WORDS[stat])), up])
+	var line := "%s %d" % [_word("Level"), hero_level]
+	_status(line + (": " + ", ".join(grew) if not grew.is_empty() else ""))
 
 
 ## Magic_Find_Total: the difficulty's (a greater rift's tier's) plus Magic_Find_Uncapped (a desecrated
@@ -24974,7 +24991,7 @@ func _vibration_step() -> void:
 ## under the cursor found again by its place.
 const PAD_MENU_DEAD_ZONE := 0.3
 const PAD_MENU_REPEAT := 0.2
-const PAD_SCREEN_SET := ["inventory", "skills", "paragon", "lore"]
+const PAD_SCREEN_SET := ["inventory", "attributes", "skills", "paragon", "lore"]  # (the hero window too: its attributes)
 const PARAGON_LEVEL := 70
 var pad_cursor: Control = null
 var pad_cursor_at := Vector2(-1, -1)  # its centre when chosen (a rebuilt panel's cell found again)
@@ -25228,7 +25245,7 @@ func _pad_menu_button(name: String) -> bool:
 ## The gameplay screen set: the open one closes, the next (or previous) one shown opens.
 func _pad_screen_step(by: int) -> void:
 	var lore: Control = journal.get("lore_dialog") if journal != null else null
-	var open := {"inventory": inventory_panel.visible, "skills": skills_panel.visible, "paragon": paragon_panel.visible,
+	var open := {"inventory": inventory_panel.visible, "attributes": attributes_panel.visible, "skills": skills_panel.visible, "paragon": paragon_panel.visible,
 			"lore": lore != null and lore.visible}
 	var at := -1
 	for i in PAD_SCREEN_SET.size():
@@ -25256,6 +25273,8 @@ func _pad_screen_toggle(screen: String) -> void:
 			inventory_panel.call("toggle")
 		"skills":
 			skills_panel.call("toggle")
+		"attributes":
+			attributes_panel.call("toggle")
 		"paragon":
 			paragon_panel.call("toggle")
 		"lore":

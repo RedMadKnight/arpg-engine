@@ -196,8 +196,14 @@ const SUN_MOST := 75.0         # the altitude's clamp (degrees)
 const DEFAULT_PLAYER_LIGHT := "Light\\D3PlayerLight_Scene.lit"
 var sun_default := {}          # the scene sun as _build_scene made it, put back without a weather
 var hero_lights: Array = []    # the lights on the hero
-var hero_lights_key := ""      # what they were made for (set's files, hero)
+var hero_body := ""            # what they were made for: the player light, the head light, the hero
+var hero_head := ""
+var hero_id := 0
 var sun_colour_key := ""
+var wet_lights := false        # the wet set's lights shown (switched at WET_ON, back at WET_OFF)
+var sun_shown := Vector3(NAN, NAN, NAN)  # altitude, azimuth, shadow last put on the sun
+const WET_ON := 0.55
+const WET_OFF := 0.45
 
 
 func _lights(dry: Dictionary, wet: Dictionary, k: float) -> void:
@@ -207,13 +213,23 @@ func _lights(dry: Dictionary, wet: Dictionary, k: float) -> void:
 	if sun_default.is_empty():
 		sun_default = {"basis": sun.basis, "colour": sun.light_color, "energy": sun.light_energy,
 				"shadow": sun.shadow_opacity}
-	var s: Vector2 = (dry["sun"] as Vector2).lerp(wet["sun"], k)
-	var alt := deg_to_rad(clampf(s.x, 0.0, SUN_MOST))
-	var az := deg_to_rad(fposmod(s.y, 360.0))
-	var to_sun := Vector3(cos(alt) * cos(az), cos(alt) * sin(az), sin(alt))
-	sun.basis = Basis.looking_at(-to_sun, Vector3(0, 0, 1))  # (the world's up is +z)
-	sun.shadow_opacity = clampf(lerpf(float(dry.get("shadow_strength", 1.0)), float(wet.get("shadow_strength", 1.0)), k), 0.0, 1.0)
-	var set: Dictionary = wet if k >= 0.5 else dry
+	var a: Vector2 = dry["sun"]
+	var b: Vector2 = wet["sun"]
+	var alt := deg_to_rad(clampf(lerpf(a.x, b.x, k), 0.0, SUN_MOST))
+	var az := lerp_angle(deg_to_rad(a.y), deg_to_rad(b.y), k)
+	var shadow := clampf(lerpf(float(dry.get("shadow_strength", 1.0)), float(wet.get("shadow_strength", 1.0)), k), 0.0, 1.0)
+	var now := Vector3(alt, az, shadow)
+	if not now.is_equal_approx(sun_shown):
+		sun_shown = now
+		# the game's direction (+z up) in Godot's (+y up): (x, y, z) -> (x, z, -y), as the world's StoredAxes
+		var to_sun := Vector3(cos(alt) * cos(az), cos(alt) * sin(az), sin(alt))
+		sun.basis = Basis.looking_at(-Vector3(to_sun.x, to_sun.z, -to_sun.y), Vector3.UP)
+		sun.shadow_opacity = shadow
+	if k >= WET_ON:
+		wet_lights = true
+	elif k <= WET_OFF:
+		wet_lights = false
+	var set: Dictionary = wet if wet_lights else dry
 	var g: Object = main.call("_native_game")
 	var sun_lit := String(set.get("sun_light_scene", ""))
 	if sun_lit.is_empty():
@@ -248,11 +264,19 @@ func _hero_lights(g: Object, set: Dictionary) -> void:
 	if body.is_empty():
 		body = DEFAULT_PLAYER_LIGHT
 	var head := String(set.get("head_light", ""))
-	var key := "%s|%s|%d" % [body, head, walker.get_instance_id()]
-	if key == hero_lights_key and hero_lights.all(func(l: Variant) -> bool: return is_instance_valid(l)):
-		return
+	var id := walker.get_instance_id()
+	if body == hero_body and head == hero_head and id == hero_id:
+		var whole := true
+		for l: Variant in hero_lights:
+			if not is_instance_valid(l):
+				whole = false
+				break
+		if whole:
+			return
 	_drop_hero_lights()
-	hero_lights_key = key
+	hero_body = body
+	hero_head = head
+	hero_id = id
 	var actor := String(walker.get_meta("actor", ""))
 	var app := String((g.call("actor_info", actor) as Dictionary).get("appearance", "")) if not actor.is_empty() and bool(g.call("has", actor)) else ""
 	for pair: Array in [[body, "hp_light"], [head, "hp_head"]]:
@@ -273,13 +297,16 @@ func _drop_hero_lights() -> void:
 		if is_instance_valid(l):
 			(l as Node).queue_free()
 	hero_lights.clear()
-	hero_lights_key = ""
+	hero_body = ""
+	hero_head = ""
+	hero_id = 0
 
 
 ## No weather: the scene sun as it was made, no light on the hero.
 func _no_lights() -> void:
 	_drop_hero_lights()
 	sun_colour_key = ""
+	sun_shown = Vector3(NAN, NAN, NAN)
 	var sun: DirectionalLight3D = main.get("scene_sun")
 	if sun_default.is_empty() or sun == null or not is_instance_valid(sun):
 		return

@@ -727,6 +727,8 @@ func _show_mesh(handle: int) -> void:
 
 func _clear_model() -> void:
 	world_sound_on = false
+	if weather != null:
+		weather.call("_no_lights")  # the scene sun back as made, until the next world's weather
 	if affix_powers != null:
 		affix_powers.call("clear")
 	if shrines != null:

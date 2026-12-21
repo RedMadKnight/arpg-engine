@@ -176,6 +176,7 @@ func _delay() -> float:
 func _fog(on: bool, colour: Color, span: Vector2) -> void:
 	var env: Environment = main.get("scene_env")
 	if env == null:
+		_height_fog(false, colour, Vector2.ZERO, Vector2.ZERO, 0.0)
 		return
 	env.fog_enabled = on
 	if on:
@@ -191,9 +192,16 @@ func _fog(on: bool, colour: Color, span: Vector2) -> void:
 		_height_fog(false, colour, Vector2.ZERO, Vector2.ZERO, 0.0)
 
 
+## A set's height fog band: none when the set is not fogged or the band has no width.
+static func _band(set: Dictionary) -> Vector2:
+	var band: Vector2 = set.get("height_fog", Vector2.ZERO)
+	return band if bool(set.get("fogged", false)) and absf(band.x - band.y) > 0.01 else Vector2.ZERO
+
+
 func _apply() -> void:
 	var params: Array = info.get("params", [])
 	if params.size() < 2:
+		_height_fog(false, Color.BLACK, Vector2.ZERO, Vector2.ZERO, 0.0)
 		return
 	var k := intensity()
 	var dry: Dictionary = params[0]
@@ -202,7 +210,7 @@ func _apply() -> void:
 	var span := _zoomed(dry).lerp(_zoomed(wet), k)
 	var colour := (dry["fog_color"] as Color).lerp(wet["fog_color"], k)
 	_fog(fogged, colour, span)
-	_height_fog(fogged, colour, dry.get("height_fog", Vector2.ZERO), wet.get("height_fog", Vector2.ZERO), k)
+	_height_fog(fogged, colour, _band(dry), _band(wet), k)
 	_lights(dry, wet, k)
 
 

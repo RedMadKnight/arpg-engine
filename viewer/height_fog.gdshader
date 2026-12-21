@@ -4,7 +4,8 @@
 // End), linear between (ours: the game's curve is not described). Where nothing is drawn (the void
 // beyond the scenes) a view looking down counts as far below: all fog. `strength` fades it with the
 // weather's blend. Godot's own height fog has no distance part; this one has none either, as the
-// game's band is a height band. Our own shader.
+// game's band is a height band. Ours: see-through surfaces (mist planes, water, particles) drawn
+// after it are not fogged by it. Our own shader.
 shader_type spatial;
 render_mode unshaded, blend_mix, depth_draw_never, depth_test_disabled, cull_disabled, fog_disabled, shadows_disabled;
 
@@ -15,7 +16,7 @@ uniform float bottom = -100.0;
 uniform float strength = 0.0;
 
 void vertex() {
-	POSITION = vec4(VERTEX.xy * 2.0, 0.0, 1.0); // (a 1x1 quad stretched over the whole screen)
+	POSITION = vec4(VERTEX.xy * 2.0, 1.0, 1.0); // (a 1x1 quad stretched over the whole screen, at the near plane)
 }
 
 void fragment() {

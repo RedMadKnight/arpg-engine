@@ -16,12 +16,17 @@
 ## one half (their numbers blend); a set without a player light uses D3PlayerLight_Scene (the
 ## globals' default is not read); one player light lights both the scenes and the actors; the AO and
 ## normal map factors, depth of field and colour correction are not used.
-## Not done: height fog, the skybox actor and the random weathers a weather lists. Ours: the fog's strength (FOG_MOST) and the blending, and that
+## Its fog (braki2 326): distance fog from Fog Start to Fog End (all fog there, linear between: ours),
+## the camera's zoom (its wide view, OrbitCamera.zoom_z) moving the distances toward the Zoom Fog ones
+## (the normal ones where those are 0); a height fog below Height Fog End growing to full at Height
+## Fog Start (Godot's height fog; ours: none when both are 0, the unfogged defaults are not read); the
+## world's Environment far plane cap on the camera (start).
+## Not done: the skybox actor and the random weathers a weather lists. Ours: the fog's strength (FOG_MOST) and the blending, and that
 ## a weather shown stays at least MIN_HOLD seconds: a script's change asked for sooner waits (the
 ## last one asked wins; asking for the weather shown drops it), the same weather is not restarted.
 extends Node
 
-const FOG_MOST := 0.3           # the fog's strength at its end distance (ours)
+const FOG_MOST := 1.0           # the fog's strength at its end distance: all fog (braki2 326)
 const PARTICLE_HEIGHT := 0.0
 const MIN_HOLD := 90.0          # seconds a weather shown stays before a script's change (ours)
 
@@ -46,6 +51,9 @@ var has_pending := false
 func start(g: Object, w: Dictionary, world_name: String) -> void:
 	world = world_name.get_file().get_basename()
 	world_weather = String(w.get("weather", ""))
+	var cam: Node = main.get("camera")
+	if cam != null:
+		cam.set("far_cap", maxf(float(w.get("far_plane_cap", 0.0)), 0.0))
 	held = -1.0
 	_show(g, String(overrides.get(world.to_lower(), world_weather)))
 
@@ -164,7 +172,7 @@ func _delay() -> float:
 	return float(info.get("lightning_delay", 0.0)) + randf() * float(info.get("lightning_delay_delta", 0.0))
 
 
-func _fog(on: bool, colour: Color, span: Vector2) -> void:
+func _fog(on: bool, colour: Color, span: Vector2, height := Vector2.ZERO) -> void:
 	var env: Environment = main.get("scene_env")
 	if env == null:
 		return
@@ -174,8 +182,15 @@ func _fog(on: bool, colour: Color, span: Vector2) -> void:
 		env.fog_sky_affect = 0.0  # the background (the void beyond the scenes) stays as it is
 		env.fog_light_color = colour
 		env.fog_density = FOG_MOST
+		env.fog_depth_curve = 1.0
 		env.fog_depth_begin = span.x
 		env.fog_depth_end = maxf(span.y, span.x + 1.0)
+		var band := height.y - height.x
+		if height != Vector2.ZERO and absf(band) > 0.01:  # (the world's height is Godot's y)
+			env.fog_height = height.y
+			env.fog_height_density = 1.0 / band
+		else:
+			env.fog_height_density = 0.0
 
 
 func _apply() -> void:
@@ -186,8 +201,21 @@ func _apply() -> void:
 	var dry: Dictionary = params[0]
 	var wet: Dictionary = params[1]
 	var fogged := bool(dry["fogged"]) or bool(wet["fogged"])
-	_fog(fogged, (dry["fog_color"] as Color).lerp(wet["fog_color"], k), (dry["fog"] as Vector2).lerp(wet["fog"], k))
+	var span := _zoomed(dry).lerp(_zoomed(wet), k)
+	_fog(fogged, (dry["fog_color"] as Color).lerp(wet["fog_color"], k), span,
+			(dry.get("height_fog", Vector2.ZERO) as Vector2).lerp(wet.get("height_fog", Vector2.ZERO), k))
 	_lights(dry, wet, k)
+
+
+## A set's fog distances at the camera's zoom: the normal ones toward its zoom fog ones.
+func _zoomed(set: Dictionary) -> Vector2:
+	var normal: Vector2 = set["fog"]
+	var zoom: Vector2 = set.get("zoom_fog", Vector2.ZERO)
+	if zoom == Vector2.ZERO:
+		return normal
+	var cam: Node = main.get("camera")
+	var z := clampf(float(cam.get("zoom_z")), 0.0, 1.0) if cam != null else 0.0
+	return normal.lerp(zoom, z)
 
 
 ## --- The weather's lights (braki2 319) ---

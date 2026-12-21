@@ -455,6 +455,7 @@ bool parse_world(const uint8_t *data, size_t size, const std::string &build, Wor
 		out.ambient = view.i32(body(ps3 ? 0xDC : 0x98));
 		out.reverb = view.i32(body(ps3 ? 0xE0 : 0x9C));
 		out.weather = view.i32(body(ps3 ? 0xE4 : 0xA0));
+		out.far_plane_cap = view.f32(body(ps3 ? 0xF0 : 0xAC));  // (the Environment starts 0x40 before its weather)
 	});
 	if (!ok) {
 		out = WorldFile();

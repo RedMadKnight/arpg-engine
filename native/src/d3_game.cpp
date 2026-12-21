@@ -3104,6 +3104,7 @@ Dictionary D3Game::world_info(const String &name, const Array &placed) {
 	out["music"] = from_latin1(path_of(d3::MUSIC_GROUP, "Music", "mus", world.music));
 	out["ambient"] = from_latin1(path_of(d3::AMBIENT_GROUP, "AmbientSound", "ams", world.ambient));
 	out["weather"] = from_latin1(path_of(d3::WEATHER_GROUP, "Weather", "wth", world.weather));
+	out["far_plane_cap"] = world.far_plane_cap;
 	out["missing_scenes"] = int64_t(layout.missing_scenes.size());
 	out["missing_sets"] = int64_t(layout.missing_marker_sets.size());
 	out["unread"] = unread;

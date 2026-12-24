@@ -755,7 +755,7 @@ std::vector<uint8_t> mean_block(const std::vector<uint8_t> &rgba, Kind kind) {
 
 bool texture_blocks(const Texture &tex, bool &chain, std::vector<uint8_t> &out, std::string &error) {
 	out.clear();
-	if (!block_format(tex) || tex.depth != 1 || tex.width < 4 || tex.height < 4) {
+	if (!block_format(tex) || tex.depth != 1 || tex.width % 4 || tex.height % 4) {  // (some drivers take whole blocks only)
 		return fail(error, "no blocks to hand on");
 	}
 	std::vector<uint8_t> raw;

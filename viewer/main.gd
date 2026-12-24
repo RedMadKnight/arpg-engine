@@ -944,6 +944,8 @@ func _native_game() -> Object:
 	player_actors = []
 	native_worlds = native.call("list", "*.wrl")
 	_free_world_pieces()
+	for read: Dictionary in [english_powers, skill_shares, skill_kinds, skill_controls, _skill_english]:
+		read.clear()  # another folder's texts and numbers
 	light_infos = {}
 	_open_helpers()
 	_start_indexer()
@@ -1668,8 +1670,6 @@ func _show_native_world(name: String) -> void:
 	_language_row(g)
 	_loading_tick(0.92)
 	_stop_ahead()
-	if not current_hero.is_empty():
-		_warm_skills(g)
 	g.call("trim_memory")  # what the reading used and freed (about 1 GB for a town) back to the system
 	_warm_flash(root)
 	lines.append(_place_navigation(g, root, scenes))
@@ -9881,7 +9881,10 @@ static func actor_scale(info: Dictionary) -> float:
 ## in Cain's rescue held one 140 ms).
 func warm_actor(actor: String) -> void:
 	var g := _native_game()
-	if g == null or not g.call("has", actor) or world_pieces.has(actor):
+	if g == null or not g.call("has", actor):
+		return
+	if world_pieces.has(actor):
+		piece_serials[actor] = world_serial  # this world's too: not let go (_let_go_step)
 		return
 	var info: Dictionary = g.call("actor_info", actor)
 	var app := String(info.get("appearance", ""))
@@ -12803,6 +12806,7 @@ func _play_hero(hero: Dictionary) -> void:
 	for i in mini(skills.size(), skill_slots.size()):
 		if not String(skills[i]).is_empty() and skill_unlocked(String(skills[i])):
 			_put_skill(i, String(skills[i]))  # a save from before kept no skill twice
+	_warm_skills(g)
 	passive_slots = ["", "", "", ""]  # a hero saved before the passives: none chosen
 	var chosen: Array = hero.get("passives", [])
 	for i in mini(chosen.size(), passive_slots.size()):
@@ -26141,7 +26145,7 @@ func _actor_gone(piece: Node3D) -> void:
 	var before := _actors_mark()
 	world_actors.erase(piece)
 	piece.set_meta("no_world_actor", true)  # (it stays in its cell till they are sorted again)
-	for list: Array in [cells_new, targets_new, folk_new, target_folk, target_things, folk,
+	for list: Array in [cells_new, targets_new, folk_new, target_folk, target_things, folk, on_screen,
 			by_actor.get(String(piece.get_meta("actor", "")), [])]:
 		list.erase(piece)
 	_lists_go_on(before)
@@ -27366,7 +27370,7 @@ func _let_go_step() -> void:
 		let_go_pieces = world_pieces.keys().filter(func(key: String) -> bool:
 			return int(piece_serials.get(key, 0)) < world_serial - 1)
 		let_go_textures = []
-		for name: String in texture_cache:
+		for name: Variant in texture_cache:  # (an export's textures are kept under their handles)
 			let_go_textures.append([texture_cache, name])
 		for name: String in particle_textures:
 			let_go_textures.append([particle_textures, name])
@@ -27389,7 +27393,7 @@ func _let_go_step() -> void:
 ## The texture kept in `table` under `key` (alone, or first in a list as in particle_textures) taken out when
 ## nobody else holds it: taken out, and put back when it is still there. (Its count of holders does not
 ## tell: it has the script's own passing ones in it.)
-static func _let_texture_go(table: Dictionary, key: String) -> void:
+static func _let_texture_go(table: Dictionary, key: Variant) -> void:
 	var rest: Array = _behind_texture(table, key)
 	var kept := _weak_texture(table, key)
 	if kept == null:
@@ -27399,14 +27403,14 @@ static func _let_texture_go(table: Dictionary, key: String) -> void:
 		table[key] = kept.get_ref() if rest.is_empty() else [kept.get_ref()] + rest
 
 
-static func _weak_texture(table: Dictionary, key: String) -> WeakRef:
+static func _weak_texture(table: Dictionary, key: Variant) -> WeakRef:
 	var held: Variant = table.get(key)
 	if held is Array:
 		held = null if (held as Array).is_empty() else held[0]
 	return weakref(held) if held is Texture2D else null
 
 
-static func _behind_texture(table: Dictionary, key: String) -> Array:
+static func _behind_texture(table: Dictionary, key: Variant) -> Array:
 	return (table[key] as Array).slice(1) if table.get(key) is Array else []
 
 

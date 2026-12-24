@@ -827,8 +827,6 @@ func _native_hardpoint_checks() -> void:
 	check(a.hardpoints[1]["name"] == null, "a hash of no slot name has no name")
 
 
-## Tracks made for a farther parent (ModelLoader.reparent_tracks) on a hand-made skeleton:
-## spine <- head <- hair (skinned) and head <- mount (not skinned).
 ## The textures kept from earlier worlds: what nobody else holds goes, what is in use stays (main.gd).
 func _let_go_checks() -> void:
 	const Main := preload("res://viewer/main.gd")
@@ -851,6 +849,8 @@ func _let_go_fill(table: Dictionary, user: ShaderMaterial) -> void:
 			user.set_shader_parameter(key, texture)
 
 
+## Tracks made for a farther parent (ModelLoader.reparent_tracks) on a hand-made skeleton:
+## spine <- head <- hair (skinned) and head <- mount (not skinned).
 func _reparent_checks() -> void:
 	var sk := Skeleton3D.new()
 	for spec in [["spine", -1, Vector3(0, 0, 1)], ["head", 0, Vector3(0, 0, 1)],

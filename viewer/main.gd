@@ -12791,6 +12791,8 @@ func _play_hero(hero: Dictionary) -> void:
 		current_hero["dungeons"] = {}
 		label_games = {}  # and every world's labelled marker sets drawn anew
 		if adventure_mode and quests != null and _native_game() != null:
+			if quests.get("g") == null:  # (its setup comes with the first world)
+				quests.set("g", _native_game())
 			_bounties_of_game(_native_game())  # the first world's label rules ask for them
 	game_chosen = false
 	_status("")  # a viewer note left from before (click an actor...) has no place in the game

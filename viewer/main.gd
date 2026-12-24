@@ -10751,16 +10751,37 @@ func _warm_flash(root: Node3D) -> void:
 	var effects: Array[Shader] = FxLayers.all_shaders() + ParticleSystem.all_shaders()  # the effects' too
 	if ropes != null:
 		effects.append_array(ropes.call("all_shaders"))
+	effects.append(GLOW_SHADER)
+	var game_mesh := _game_quad()
 	for shader: Shader in effects:
-		var one := MeshInstance3D.new()
-		one.mesh = mesh
 		var m := ShaderMaterial.new()
 		m.shader = shader
-		one.material_override = m
-		quad.add_child(one)
+		for shape: Mesh in [mesh, game_mesh]:
+			var one := MeshInstance3D.new()
+			one.mesh = shape
+			one.material_override = m
+			quad.add_child(one)
 	get_tree().create_timer(2.0).timeout.connect(func() -> void:
 		if is_instance_valid(quad):
 			quad.queue_free())
+
+
+## A tiny quad laid out in memory as the game's models are read (each point with normal, tangent, colour and two
+## texture places, compressed): the GPU's pipeline is made per such a layout, one more on the first blow held a
+## frame up about 90 ms.
+static func _game_quad() -> ArrayMesh:
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = PackedVector3Array([Vector3.ZERO, Vector3(0.01, 0, 0), Vector3(0, 0.01, 0)])
+	arrays[Mesh.ARRAY_NORMAL] = PackedVector3Array([Vector3.BACK, Vector3.BACK, Vector3.BACK])
+	arrays[Mesh.ARRAY_TANGENT] = PackedFloat32Array([1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1])
+	arrays[Mesh.ARRAY_COLOR] = PackedColorArray([Color.WHITE, Color.WHITE, Color.WHITE])
+	arrays[Mesh.ARRAY_TEX_UV] = PackedVector2Array([Vector2.ZERO, Vector2.RIGHT, Vector2.DOWN])
+	arrays[Mesh.ARRAY_TEX_UV2] = PackedVector2Array([Vector2.ZERO, Vector2.RIGHT, Vector2.DOWN])
+	arrays[Mesh.ARRAY_INDEX] = PackedInt32Array([0, 1, 2])
+	var out := ArrayMesh.new()
+	out.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays, [], {}, Mesh.ARRAY_FLAG_COMPRESS_ATTRIBUTES)
+	return out
 
 
 var flash_material: ShaderMaterial = null

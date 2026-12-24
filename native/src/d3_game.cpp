@@ -3,7 +3,10 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <atomic>
 #include <mutex>
+#include <system_error>
+#include <thread>
 #include <random>
 #include <set>
 #include "d3/balance.h"
@@ -3064,6 +3067,47 @@ Array D3Game::run_label_rules(const Array &rules, const Array &potential, const 
 // `labels` ({"seed", "open_world", "required", "elsewhere", "attempts"}): the game the world's label
 // rules are run for; the labelled marker sets they leave off are left out. Empty: every set is made, the
 // labelled ones conditional.
+namespace {
+
+template <class T>
+struct ReadJob {
+	uint32_t handle;
+	std::string path;
+	bool read = false, parsed = false;
+	T made{};
+};
+
+// The jobs' files read and parsed on several threads (a town's scenes and marker sets: some 700 ms on one).
+// Each thread writes only the jobs it took.
+template <class T, class Parse>
+void read_side_by_side(const d3::GameFolder &folder, std::vector<ReadJob<T>> &jobs, const Parse &parse) {
+	std::atomic<size_t> next{ 0 };
+	auto work = [&]() {
+		std::vector<uint8_t> bytes;
+		std::string why;
+		for (size_t i = next++; i < jobs.size(); i = next++) {
+			ReadJob<T> &j = jobs[i];
+			j.read = folder.read(j.path, bytes, &why);
+			j.parsed = j.read && parse(bytes, j.made);
+		}
+	};
+	const size_t most = std::min<size_t>(jobs.size() / 8, std::max(1u, std::thread::hardware_concurrency() / 2));
+	std::vector<std::thread> threads;
+	for (size_t i = 1; i < std::min<size_t>(most, 8); i++) {
+		try {
+			threads.emplace_back(work);
+		} catch (const std::system_error &) {
+			break;  // no more threads to be had: those started and this one read them all
+		}
+	}
+	work();
+	for (std::thread &t : threads) {
+		t.join();
+	}
+}
+
+}  // namespace
+
 Dictionary D3Game::world_info(const String &name, const Array &placed, const Dictionary &labels) {
 	Dictionary out;
 	std::vector<uint8_t> data;
@@ -3098,16 +3142,22 @@ Dictionary D3Game::world_info(const String &name, const Array &placed, const Dic
 	std::map<uint32_t, d3::MarkerSet> sets;
 	std::set<uint32_t> tried_scenes, tried_sets;
 	auto load_scenes = [&]() {  // the scenes of the entries and their marker sets, each read once
+		std::vector<ReadJob<d3::SceneInfo>> files;
 		for (const d3::SceneEntry &e : world.scene_entries()) {
 			std::string path = path_of(d3::SCENE_GROUP, "Scene", "scn", int32_t(e.handle));
-			if (!tried_scenes.insert(e.handle).second || path.empty() || !folder_->read(path, data, &message)) {
-				continue;
+			if (tried_scenes.insert(e.handle).second && !path.empty()) {
+				files.push_back({ e.handle, path });
 			}
-			d3::SceneInfo info;
-			if (d3::parse_scene_info(data.data(), data.size(), build, info, &message)) {
-				scenes[e.handle] = info;
-				scene_paths[e.handle] = path;
-			} else {
+		}
+		read_side_by_side(*folder_, files, [&](const std::vector<uint8_t> &bytes, d3::SceneInfo &info) {
+			std::string why;
+			return d3::parse_scene_info(bytes.data(), bytes.size(), build, info, &why);
+		});
+		for (ReadJob<d3::SceneInfo> &f : files) {
+			if (f.parsed) {
+				scenes[f.handle] = std::move(f.made);
+				scene_paths[f.handle] = f.path;
+			} else if (f.read) {
 				unread++;
 			}
 		}
@@ -3115,15 +3165,21 @@ Dictionary D3Game::world_info(const String &name, const Array &placed, const Dic
 		for (const auto &s : scenes) {
 			wanted.insert(wanted.end(), s.second.marker_sets.begin(), s.second.marker_sets.end());
 		}
+		std::vector<ReadJob<d3::MarkerSet>> marks;
 		for (uint32_t h : wanted) {
 			std::string path = path_of(d3::MARKER_SET_GROUP, "MarkerSet", "mrk", int32_t(h));
-			if (!tried_sets.insert(h).second || path.empty() || !folder_->read(path, data, &message)) {
-				continue;
+			if (tried_sets.insert(h).second && !path.empty()) {
+				marks.push_back({ h, path });
 			}
-			d3::MarkerSet set;
-			if (d3::parse_marker_set(data.data(), data.size(), build, set, &message)) {
-				sets[h] = set;
-			} else {
+		}
+		read_side_by_side(*folder_, marks, [&](const std::vector<uint8_t> &bytes, d3::MarkerSet &set) {
+			std::string why;
+			return d3::parse_marker_set(bytes.data(), bytes.size(), build, set, &why);
+		});
+		for (ReadJob<d3::MarkerSet> &f : marks) {
+			if (f.parsed) {
+				sets[f.handle] = std::move(f.made);
+			} else if (f.read) {
 				unread++;
 			}
 		}

@@ -1673,7 +1673,9 @@ func _show_native_world(name: String) -> void:
 	_language_row(g)
 	_loading_tick(0.92)
 	_stop_ahead()
-	g.call("trim_memory")  # what the reading used and freed (about 1 GB for a town) back to the system
+	# what the reading used and freed (about 1 GB for a town) back to the system, beside the rest (0.2 s)
+	_join_trim()
+	trim_task = WorkerThreadPool.add_task(func() -> void: ClassDB.class_call_static(&"D3Game", &"trim_memory"))
 	_warm_flash(root)
 	laid_world = w.has("dungeon")
 	start_points = starts_in_order(start_points, (w.get("dungeon", {}) as Dictionary).get("placed", []))
@@ -2943,18 +2945,20 @@ func _start_marker() -> Dictionary:
 ## square nearest the area's middle: the chosen hero
 ## class's model standing and running (`_place_hero`), or a capsule when it cannot be read.
 func _place_walker(g: Object, root: Node3D) -> void:
-	var sum := Vector2.ZERO
-	for key: Vector2i in walk_map.heights:
-		if walk_map.component[key] == walk_map.largest:
-			sum += Vector2(key)
-	var mid := (sum / walk_map.sizes[walk_map.largest] + Vector2(0.5, 0.5)) * walk_map.square
-	var start := walk_map.centre_of(walk_map.nearest_walkable(Vector3(mid.x, mid.y, 0), 400, walk_map.largest))
+	var start := Vector3.ZERO
 	var turn := 0.0
 	var mark := _start_marker()
 	if not mark.is_empty():  # the world's start location: the hero stands there, turned as it is
 		start = walk_map.centre_of(walk_map.nearest_walkable(mark["position"], 60))
 		var q: Variant = mark["rotation"]
 		turn = 2.0 * atan2(float(q.z), float(q.w)) if q is Quaternion or q is Vector4 else 0.0
+	else:  # the middle of the largest area
+		var sum := Vector2.ZERO
+		for key: Vector2i in walk_map.heights:
+			if walk_map.component[key] == walk_map.largest:
+				sum += Vector2(key)
+		var mid := (sum / walk_map.sizes[walk_map.largest] + Vector2(0.5, 0.5)) * walk_map.square
+		start = walk_map.centre_of(walk_map.nearest_walkable(Vector3(mid.x, mid.y, 0), 400, walk_map.largest))
 	_fill_player_box(g, root)
 	if not _place_hero(g, root, start, turn):
 		_place_capsule(root, start)
@@ -13092,7 +13096,7 @@ func _loading_tick(done: float) -> void:
 ## and decode their textures with mipmaps; the main thread takes what is ready and waits only for what
 ## a helper is doing at that moment (anything not started it reads itself).
 
-const AHEAD_THREADS := 3
+static var AHEAD_THREADS := clampi(OS.get_processor_count() / 2 - 1, 3, 7)  # (16 threads: a town in 12.2 s with 7, 14.4 with 3)
 var helpers: Array = []          # D3Game per helper thread, opened with the game folder, kept
 var helpers_dir := ""
 var helper_state: Array = []     # per helper: "opening", "open" or "failed" (under ahead_lock)
@@ -13301,6 +13305,11 @@ func _stop_ahead() -> void:
 		elif v is Node:
 			v.free()
 	ahead = {}
+	ahead_uses = {}
+	ahead_kept = {}
+	for app: String in bare_models:
+		(bare_models[app][0] as Node).free()
+	bare_models = {}
 	ahead_queue = []
 	ahead_stop = false  # (all its threads are done: what is claimed in play is read by the fights' thread)
 	ahead_lock.unlock()
@@ -13332,6 +13341,9 @@ func _ahead_work(i: int) -> void:
 		if job[0] == "actor":
 			actor_info = h.call("actor_info", app) if h.call("has", app) else {}
 			app = String(actor_info.get("appearance", ""))
+			ahead_lock.lock()
+			ahead_uses[app] = int(ahead_uses.get(app, 0)) + 1
+			ahead_lock.unlock()
 			anis.append(_tagged_animation(actor_info, STANDING_TAGS))
 			if int(actor_info.get("type", 0)) in [ACTOR_MONSTER, ACTOR_CRITTER]:
 				anis.append(_tagged_animation(actor_info, MOVING_TAGS))
@@ -13353,18 +13365,19 @@ func _ahead_work(i: int) -> void:
 					ahead_lock.lock()
 					ahead["prt:" + String(e[0])] = prt
 					ahead_lock.unlock()
-		# Only data is made here (the files parsed, infos, decoded images): the meshes and animations
-		# are built from them on the main thread. Building them here (GLTF scenes, their meshes) used
+		# Only data is made here (the files parsed, infos, decoded images) and the animations' scenes: the
+		# meshes are built from it on the main thread. Building them here (GLTF scenes, their meshes) used
 		# the rendering server from several threads at once, which now and then froze the loading of a
 		# world for good or crashed it (a wrong RID); parsing the glTF (ModelLoader.parse_glb_buffer)
 		# touches no server.
 		var own: Variant = null
-		if _ahead_claim("glb:" + app):
+		if not _ahead_done("glb:" + app) and _ahead_claim("glb:" + app):
 			own = _ahead_appearance(h, app, i)
 		for ani: String in anis:  # its standing (and walking) animation, as _bound_animation makes them
-			if ani.is_empty() or not _ahead_claim("ani:%s|%s" % [ani, app]):
+			if ani.is_empty() or _ahead_done("ani:%s|%s" % [ani, app]) or not _ahead_claim("ani:%s|%s" % [ani, app]):
 				continue
-			var made: Variant = [ModelLoader.parse_glb_buffer(h.call("animation_glb", ani, app)), h.call("animation_info", ani)]
+			# (its scene too: joints and an animation player only, no mesh or skin, nothing of the rendering server)
+			var made: Variant = [ModelLoader.load_glb_buffer(h.call("animation_glb", ani, app)), h.call("animation_info", ani)]
 			ahead_lock.lock()
 			ahead["ani:%s|%s" % [ani, app]] = made
 			ahead_lock.unlock()
@@ -13578,6 +13591,14 @@ func _ahead_appearance(h: Object, app: String, _i: int) -> Array:
 
 
 ## Marks a key as being prepared; false when it is ready, being prepared or not to be prepared.
+## Whether the main thread has `key`'s result for the whole world already (bare_models, world_bound).
+func _ahead_done(key: String) -> bool:
+	ahead_lock.lock()
+	var done := ahead_kept.has(key)
+	ahead_lock.unlock()
+	return done
+
+
 func _ahead_claim(key: String) -> bool:
 	ahead_lock.lock()
 	var free := not ahead.has(key) and not ahead_stop
@@ -15078,6 +15099,7 @@ func _spawn_scenes(squares: Array, fallback: String, only := "") -> Array:
 	for key: Vector2i in squares:
 		walkable[key] = true
 	var claimed := {}
+	var side := float(walk_map.square)
 	var out: Array = []
 	for e: Array in area_boxes:
 		var b: AABB = e[0]
@@ -15093,8 +15115,9 @@ func _spawn_scenes(squares: Array, fallback: String, only := "") -> Array:
 				var key := Vector2i(x, y)
 				if not walkable.has(key) or claimed.has(key):
 					continue
-				var c := walk_map.centre_of(key)
-				if c.x >= b.position.x and c.x <= b.end.x and c.y >= b.position.y and c.y <= b.end.y:
+				var cx := (x + 0.5) * side  # (its centre, walk_map.centre_of)
+				var cy := (y + 0.5) * side
+				if cx >= b.position.x and cx <= b.end.x and cy >= b.position.y and cy <= b.end.y:
 					claimed[key] = true
 					var slot := int(walk_map.spawn_slots.get(key, 0))
 					if not mine.has(slot):
@@ -15152,6 +15175,13 @@ func _pack_spot(rng: RandomNumberGenerator, scene: Dictionary, used: Dictionary)
 	var reach := maxi(1, ceili(SPOT_REACH / float(walk_map.square)))
 	var room := ceili(SPOT_ROOM / float(walk_map.square))
 	var spawnable: Dictionary = scene.get("spawnable", {})
+	var around: Array[Vector2i] = []  # the squares within SPOT_ROOM, the farthest first (they fail soonest)
+	if not spawnable.is_empty():
+		for dy in range(-room, room + 1):
+			for dx in range(-room, room + 1):
+				if Vector2(dx, dy).length() * walk_map.square <= SPOT_ROOM:
+					around.append(Vector2i(dx, dy))
+		around.sort_custom(func(p: Vector2i, q: Vector2i) -> bool: return p.length_squared() > q.length_squared())
 	var easy := 0
 	var tries := 0
 	while easy < SPOT_EASY_OUTS and tries < SPOT_TRIES and not list.is_empty():
@@ -15163,12 +15193,10 @@ func _pack_spot(rng: RandomNumberGenerator, scene: Dictionary, used: Dictionary)
 			continue
 		tries += 1
 		var roomy := true
-		for dy in range(-room, room + 1):
-			for dx in range(-room, room + 1):
-				var near := square + Vector2i(dx, dy)
-				if Vector2(dx, dy).length() * walk_map.square <= SPOT_ROOM and not spawnable.is_empty() \
-						and not spawnable.has(near):
-					roomy = false
+		for off in around:
+			if not spawnable.has(square + off):
+				roomy = false
+				break
 		if not roomy:
 			continue
 		var key := walk_map.nearest_walkable(at, reach)
@@ -20051,11 +20079,17 @@ func _bound_animation(g: Object, piece: Node3D, app: String, ani: String) -> Ani
 	if world_bound.has(key):
 		return world_bound[key]
 	world_bound[key] = null
+	if not ahead_threads.is_empty():
+		ahead_lock.lock()
+		ahead_kept["ani:%s|%s" % [ani, app]] = true
+		ahead_lock.unlock()
 	var skeletons := ModelLoader.find_all(piece, "Skeleton3D")
 	var ready: Variant = _ahead_take("ani:%s|%s" % [ani, app])
 	if skeletons.is_empty():
+		if ready is Array and ready[0] is Node:
+			ready[0].free()
 		return null
-	var source: Node3D = ModelLoader.scene_of_parsed(ready[0]) if ready is Array \
+	var source: Node3D = (ready[0] if not ready[0] is Array else ModelLoader.scene_of_parsed(ready[0])) if ready is Array \
 			else ModelLoader.load_glb_buffer(g.call("animation_glb", ani, app))
 	if source == null:
 		return null
@@ -28710,7 +28744,15 @@ func _stop_server() -> void:
 	use_server = true
 
 
+var trim_task := -1
+func _join_trim() -> void:
+	if trim_task >= 0:
+		WorkerThreadPool.wait_for_task_completion(trim_task)
+	trim_task = -1
+
+
 func _exit_tree() -> void:
+	_join_trim()
 	if worker != null:
 		worker.wait_to_finish()
 	_stop_ahead()  # what play reads on threads too
@@ -28763,14 +28805,35 @@ func _attach(hardpoint: String, actor_handle: int, actor_name: String) -> void:
 
 ## An .app read directly in the look of highest weight among `looks` (an actor's [{"hash", "weight"}];
 ## look 0 when none matches): parts not drawn in it hidden, the rest textured. null when unreadable.
+var bare_models := {}  # appearance -> [its scene not dressed, its info], while a world is read (_stop_ahead)
+var ahead_kept := {}   # the helpers' keys the main thread keeps for the whole world: not read again (under ahead_lock)
+var ahead_uses := {}   # appearance -> the world's actors that wear it, as the helpers find (under ahead_lock)
+
+
 func _native_dressed(g: Object, app: String, looks: Array, alpha := false, armour := -1, hair := -1) -> Node3D:
-	var made: Variant = _ahead_take("glb:" + app)
-	var scene: Node3D = ModelLoader.scene_of_parsed(made) if made is Array \
-			else ModelLoader.load_glb_buffer(g.call("appearance_glb", app, false))
-	if scene == null:
-		return null
-	var ready_info: Variant = _ahead_take("info:" + app)
-	var info: Dictionary = ready_info if ready_info is Dictionary else g.call("appearance_info", app)
+	var bare: Array = bare_models.get(app, [])  # read already for another actor of this world
+	var scene: Node3D = null
+	var info := {}
+	if not bare.is_empty():
+		scene = (bare[0] as Node3D).duplicate()
+		info = bare[1]
+	else:
+		var made: Variant = _ahead_take("glb:" + app)
+		scene = ModelLoader.scene_of_parsed(made) if made is Array \
+				else ModelLoader.load_glb_buffer(g.call("appearance_glb", app, false))
+		if scene == null:
+			return null
+		var ready_info: Variant = _ahead_take("info:" + app)
+		info = ready_info if ready_info is Dictionary else g.call("appearance_info", app)
+		if not ahead_threads.is_empty():  # (while a world is read)
+			ahead_lock.lock()
+			var again := int(ahead_uses.get(app, 0)) > 1
+			ahead_lock.unlock()
+			if again or not made is Array:
+				bare_models[app] = [scene.duplicate(), info]
+				ahead_lock.lock()
+				ahead_kept["glb:" + app] = true
+				ahead_lock.unlock()
 	if not app_hardpoints.has(app):  # kept for the particles put on its hardpoints (_hardpoint_position)
 		var by := {}
 		for hp: Dictionary in info.get("hardpoints", []):

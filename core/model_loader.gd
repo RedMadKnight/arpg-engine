@@ -100,10 +100,18 @@ static func find_all(node: Node, type: String, out: Array = []) -> Array:
 ## A joint name in a form both glTF imports agree on (Godot cleans node and bone names
 ## differently: ".", ":", "/" and "@" are not allowed in node names).
 static func joint_key(joint_name: String) -> String:
+	var kept := OS.get_thread_caller_id() == OS.get_main_thread_id()  # (a town asks 29 000 times)
+	if kept and _joint_keys.has(joint_name):
+		return _joint_keys[joint_name]
 	var out := ""
 	for c in joint_name.to_lower():
 		out += c if (c >= "a" and c <= "z") or (c >= "0" and c <= "9") else "_"
+	if kept:
+		_joint_keys[joint_name] = out
 	return out
+
+
+static var _joint_keys := {}  # the main thread's
 
 
 ## Every animation of an exported animation file, bound to `skeleton` for an AnimationPlayer
@@ -127,27 +135,25 @@ static func bind_animations_from(source: Node, player_root: Node, skeleton: Skel
 	var skinned := func() -> Dictionary: return skinned_bones(player_root, skeleton)
 	for player: AnimationPlayer in find_all(source, "AnimationPlayer"):
 		for anim_name in player.get_animation_list():
-			var anim := player.get_animation(anim_name)
-			var out := Animation.new()
-			out.length = anim.length
+			var out := player.get_animation(anim_name)  # its own, just read: its tracks led to the bones
 			out.loop_mode = Animation.LOOP_LINEAR
-			for t in anim.get_track_count():
-				var kind := anim.track_get_type(t)
-				if kind not in [Animation.TYPE_POSITION_3D, Animation.TYPE_ROTATION_3D, Animation.TYPE_SCALE_3D]:
+			var left_out := []
+			for t in out.get_track_count():
+				if out.track_get_type(t) not in [Animation.TYPE_POSITION_3D, Animation.TYPE_ROTATION_3D, Animation.TYPE_SCALE_3D]:
+					left_out.push_front(t)
 					continue
-				var path := anim.track_get_path(t)
+				var path := out.track_get_path(t)
 				var joint := String(path.get_subname(0)) if path.get_subname_count() > 0 \
 						else String(path.get_name(path.get_name_count() - 1))
 				var bone: Variant = bones.get(joint_key(joint))
 				if bone == null:
 					unbound[joint] = true
+					left_out.push_front(t)
 					continue
-				var track := out.add_track(kind)
-				out.track_set_path(track, NodePath("%s:%s" % [skeleton_path, bone]))
-				out.track_set_interpolation_type(track, anim.track_get_interpolation_type(t))
-				for k in anim.track_get_key_count(t):
-					out.track_insert_key(track, anim.track_get_key_time(t, k), anim.track_get_key_value(t, k))
+				out.track_set_path(t, NodePath("%s:%s" % [skeleton_path, bone]))
 				result["bound"] += 1
+			for t: int in left_out:  # the last first
+				out.remove_track(t)
 			for bone_name in reparent_tracks(out, skeleton, skinned):
 				result["reparented"][bone_name] = true
 			result["animations"][String(anim_name)] = out

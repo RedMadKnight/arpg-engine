@@ -714,7 +714,8 @@ func set_difficulties(levels: Array, current: int, pick: Callable) -> void:
 	(game_menu.find_child("LowerDifficulty", true, false) as Button).disabled = current <= 0 or not _level_open(current - 1)
 	(game_menu.find_child("RaiseDifficulty", true, false) as Button).disabled = current >= levels.size() - 1 \
 			or not _level_open(current + 1)
-	_build_cards()
+	if difficulty_menu.visible:  # (else open_difficulty builds them: a quarter of a second of each loading)
+		_build_cards()
 	_game_menu_settings()
 
 

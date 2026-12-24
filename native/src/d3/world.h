@@ -157,6 +157,7 @@ struct LabelRule {
 struct WorldFile {
 	std::vector<SceneCluster> clusters;
 	std::vector<LabelRule> label_rules;
+	bool label_rules_read = false;
 	uint32_t is_generated = 0;
 	bool has_server = false;
 	size_t generator_count = 0;

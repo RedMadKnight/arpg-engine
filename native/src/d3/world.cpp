@@ -320,6 +320,7 @@ void read_server(const View &view, const Pair &pair, const std::string &build, W
 	}
 	try {
 		world.label_rules = read_label_rules(view, view.pair_data(r.pair(0x30), "label rules"), r.i32(0x20));
+		world.label_rules_read = true;
 	} catch (const FormatError &e) {
 		world.label_rules.clear();
 		world.warnings.push_back(std::string("label rules not read: ") + e.what());

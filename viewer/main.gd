@@ -788,6 +788,7 @@ func _clear_model() -> void:
 	follower_piece = null
 	guards = []
 	guards_found = false
+	_pad_look_off()
 	_set_hovered(null)
 	blockers.clear()
 	picked = null
@@ -2905,12 +2906,12 @@ func _start_marker() -> Dictionary:
 	if not arrival_waypoint.is_empty() and here_waypoints.has(arrival_waypoint):  # come by waypoint: on its marker
 		return {"position": here_waypoints[arrival_waypoint],
 				"rotation": here_waypoint_turns.get(arrival_waypoint, Quaternion.IDENTITY)}
-	if arrival_entrance >= 0:  # come through a portal: the start location that bears its number
+	if arrival_entrance >= 0 or arrival_by_way:  # come through a portal: the start location that bears its number
 		for m: Dictionary in start_points:
-			if int(m.get("dest_entrance", -2)) == arrival_entrance:
+			if arrival_entrance >= 0 and int(m.get("dest_entrance", -2)) == arrival_entrance:
 				return m
 		var came := String(current_hero.get("came_from", ""))
-		var back := way_back_to(ways, came) if laid_world and came != String(current_hero.get("world", "")) else {}
+		var back := way_back_to(ways, came) if (laid_world or arrival_entrance < 0) and came != String(current_hero.get("world", "")) else {}
 		if not back.is_empty():
 			for m: Dictionary in start_points:  # its tile's own start, with its facing and landing
 				if int(m.get("scene", -1)) >= 0 and int(m["scene"]) == int(back.get("scene", -1)):
@@ -3439,6 +3440,9 @@ func _rift_level(g: Object, table: Dictionary, rng: RandomNumberGenerator) -> vo
 	var pop := RiftsLib.weighted(rng, pops)
 	rift["table"] = table
 	rift["world"] = world
+	(current_hero.get("dungeons", {}) as Dictionary).erase(world)  # each level is laid out anew
+	(current_hero.get("explored", {}) as Dictionary).erase(world)
+	label_games.erase(world)
 	rift["level"] = int(rift.get("level", 0)) + 1
 	rift["population"] = String(pop.get("name", ""))
 	rift["density"] = float(table.get("density", 1.0))
@@ -7982,6 +7986,7 @@ func _boss_reset() -> void:
 	var dungeons: Dictionary = current_hero.get("dungeons", {})
 	for w: String in e["worlds"]:
 		dungeons.erase(w)
+		label_games.erase(w)
 	var parts: Array = quests.call("range_parts", String(e["range"])) if quests != null and bool(e["reset_quest_step"]) else []
 	if not parts.is_empty():
 		var first: Dictionary = parts[0]
@@ -12742,6 +12747,9 @@ func _hero_classes(g: Object) -> Array:
 
 ## Start Game with a hero: its world (the first place, or --native-world) at its start location, the
 ## hero's level, items, skills and difficulty as saved.
+var game_chosen := false  # a hero chosen on the menus: a new game, the same hero again too
+
+
 func _play_hero(hero: Dictionary) -> void:
 	var new_game := not is_same(hero, current_hero)  # (a world changed in the game plays the same hero)
 	_save_hero()
@@ -12776,11 +12784,15 @@ func _play_hero(hero: Dictionary) -> void:
 	_account_rift = {}  # the account's best solo greater rift read again (shard_cap)
 	# a new game: the generated worlds are laid out afresh (new seeds, so their encounters and
 	# population roll again too) and their maps are unexplored; within one game a layout stays
-	var explored: Dictionary = current_hero.get("explored", {})
-	for w: String in (current_hero.get("dungeons", {}) as Dictionary):
-		explored.erase(w)
-	current_hero["dungeons"] = {}
-	label_games = {}  # and their labelled marker sets drawn anew
+	if new_game or game_chosen:
+		var explored: Dictionary = current_hero.get("explored", {})
+		for w: String in (current_hero.get("dungeons", {}) as Dictionary):
+			explored.erase(w)
+		current_hero["dungeons"] = {}
+		label_games = {}  # and every world's labelled marker sets drawn anew
+		if adventure_mode and quests != null and _native_game() != null:
+			_bounties_of_game(_native_game())  # the first world's label rules ask for them
+	game_chosen = false
 	_status("")  # a viewer note left from before (click an actor...) has no place in the game
 	resource_kind = ""  # another hero: its resource starts afresh (_reset_bar)
 	resource2_kind = -2  # and its secondary resource (_step_bar)
@@ -13962,6 +13974,7 @@ func _travel_to_waypoint(place: Dictionary) -> void:
 ## --- Ways between worlds: portals, gates, doors and cellar entrances leading to another world ---
 
 var ways: Array[Dictionary] = []    # {"position", "worlds" (the destinations, in marker order), "entrance"}
+var arrival_by_way := false        # and whether it was a way (some name no entrance: a cellar's ladder)
 var arrival_entrance := -1          # the entrance the hero comes through, while the next world is built
 const TAG_PORTAL_TAKEN_ANIM := 0x80e00  # marker tag Portal Taken Anim Tag (d3sno cov_tags)
 var arrive_tag := 0                 # that anim tag, played on the hero once the world is shown
@@ -14009,6 +14022,7 @@ func _add_way(m: Dictionary) -> void:
 	var area := _way_area(m)
 	for w: Dictionary in ways:
 		if (w["position"] as Vector3).distance_to(at) < 1.0:
+			(w["ranges"] as Array).append(String(m.get("quest_range", "")))
 			if not (w["worlds"] as Array).has(m["dest_world"]):
 				w["worlds"].append(m["dest_world"])
 				if m.get("last", false):
@@ -14017,7 +14031,7 @@ func _add_way(m: Dictionary) -> void:
 				w["last_world"] = ""
 			w["area"] = maxf(float(w.get("area", WAY_CLICK)), area)
 			return
-	ways.append({"position": at, "worlds": [m["dest_world"]], "entrance": int(m.get("entrance", -1)),
+	ways.append({"position": at, "worlds": [m["dest_world"]], "ranges": [String(m.get("quest_range", ""))], "entrance": int(m.get("entrance", -1)),
 			"area": area, "actor": String(m.get("actor", "")), "encounter": String(m.get("encounter", "")),
 			"scene": int(m.get("scene", -1)), "to_area": String(m.get("dest_area", "")), "last_world": String(m["dest_world"]) if m.get("last", false) else ""})
 
@@ -15428,6 +15442,8 @@ func _world_layout(g: Object, name: String) -> Dictionary:
 			break
 	if not (made.get("failed", []) as Array).is_empty():
 		push_warning("%s: generated without %s" % [name, made["failed"]])
+	if laid.get("labels_failed", false):
+		push_warning("%s: its label rules were not all met" % name)
 	label_games[name]["labels"] = laid.get("labels", PackedInt32Array())
 	laid["dungeon"] = made
 	var next_world := ""
@@ -15578,8 +15594,10 @@ func _take_way(way: Dictionary) -> void:
 	current_hero["world"] = world
 	current_hero["started"] = true
 	arrival_entrance = int(way["entrance"])
+	arrival_by_way = not way.has("rift")
 	_play_hero(current_hero)
 	arrival_entrance = -1
+	arrival_by_way = false
 	ways_armed = false  # the hero arrives beside the way back: taken only after stepping away
 	if use == "start":
 		_boss_started()
@@ -24825,7 +24843,7 @@ func _pad_value(key: String) -> float:
 var pad_way := {}  # the way to another world the last _pad_target chose, {} for none
 
 
-func _pad_object(pieces: Array, aim: Vector2, reach: float, height: float, angle: float) -> Node3D:
+func _pad_object(pieces: Array, aim: Vector2, reach: float, height: float, angle: float, with_ways: bool) -> Node3D:
 	var hero := Vector2(walker.position.x, walker.position.y)
 	var item := _pad_best_item(pieces.filter(func(p: Variant) -> bool:
 		return is_instance_valid(p) and _pad_in_shape(hero, aim, Vector2(p.position.x, p.position.y), reach, angle, 0.0,
@@ -24844,7 +24862,8 @@ func _pad_object(pieces: Array, aim: Vector2, reach: float, height: float, angle
 		if found != null:
 			return found
 	found = nearest.call(func(p: Node3D) -> bool: return not _use_item(p).is_empty() and not _breakable(p) and not _is_door(p))
-	pad_way = _pad_way(aim, reach, maxf(height, WAY_CLIMB))
+	if with_ways:
+		pad_way = _pad_way(aim, reach, maxf(height, WAY_CLIMB))
 	if found != null and not pad_way.is_empty():
 		if _flat_distance(found.position, walker.position) <= _way_gap(pad_way):
 			pad_way = {}
@@ -24856,21 +24875,52 @@ func _pad_object(pieces: Array, aim: Vector2, reach: float, height: float, angle
 const WAY_CLIMB := 20.0  # game units: a way is taken from this far above or below (_check_ways)
 
 
+const PAD_WAY_FOE := 20.0       # game units: no way is taken with a foe this near
+const PAD_WAY_AFTER_BLOW := 700  # ms after a blow in which the button takes no way
+var pad_ways_from := 0           # (ticks) from when it may again
+
+
 ## How far the hero has to go to a way, one off the walkable ground counted from that ground's edge.
 func _way_gap(w: Dictionary) -> float:
 	return maxf(_flat_distance(w["position"], walker.position) - (_way_reach(w) - WAY_REACH), 0.0)
+
+
+var ways_rest_at := Vector3(NAN, 0, 0)  # where the hero arrived, until they step away
+
+
+## Whether a place (game space) is on the screen, the view grown by 15 % (braki 51).
+func _pad_on_view(at: Vector3) -> bool:
+	var there: Vector3 = (walker.get_parent() as Node3D).to_global(at)
+	return not camera.is_position_behind(there) and get_viewport().get_visible_rect().grow_individual(
+			get_viewport().get_visible_rect().size.x * 0.075, get_viewport().get_visible_rect().size.y * 0.075,
+			get_viewport().get_visible_rect().size.x * 0.075, get_viewport().get_visible_rect().size.y * 0.075) \
+			.has_point(camera.unproject_position(there))
+
+
+## Whether a way's portal is hidden: the story's, none of its quest ranges holding now.
+func _way_hidden(w: Dictionary) -> bool:
+	var ranges: Array = w.get("ranges", [])
+	return not ranges.is_empty() and String(w.get("encounter", "")).is_empty() \
+			and not ranges.any(func(r: String) -> bool: return r.is_empty() or _range_holds(r))
 
 
 ## The nearest way to another world within `reach` ahead of the hero, open now ({}: none).
 func _pad_way(aim: Vector2, reach: float, height: float) -> Dictionary:
 	var best := {}
 	var best_gap := reach
+	if not ways_armed:  # just arrived: the way back only after a few steps
+		if is_nan(ways_rest_at.x):
+			ways_rest_at = walker.position
+		if _flat_distance(walker.position, ways_rest_at) < WAY_REACH:
+			return best
+		ways_armed = true
+	ways_rest_at = Vector3(NAN, 0, 0)
 	for w: Dictionary in ways:
 		var to: Vector3 = w["position"] - walker.position
 		if absf(to.z) >= height or Vector2(to.x, to.y).dot(aim) <= 0.0:
 			continue
 		var gap := _way_gap(w)
-		if gap <= best_gap and not _way_shut(w):
+		if gap <= best_gap and not _way_shut(w) and not _way_hidden(w) and _pad_on_view(w["position"]):
 			best = w
 			best_gap = gap
 	return best
@@ -24915,14 +24965,18 @@ func _pad_target(dir: Vector2, operate: bool) -> Node3D:
 			hostile = _pad_nearest(pieces, aim, search, angle, near_width, _pad_hostile, angle * PAD_PREFERRED)
 			if hostile != null or grow <= 0.0:
 				break
+	# no way out of a fight: none while a foe is near on any side, or just after a blow (ours)
+	var with_ways := operate and hostile == null and Time.get_ticks_msec() >= pad_ways_from \
+			and not (is_instance_valid(attack_target) and _pad_hostile(attack_target)) \
+			and _pad_nearest(pieces, aim, PAD_WAY_FOE, 360.0, 0.0, _pad_hostile) == null
 	if operate and radial == null:  # objects near the hero
-		var near := _pad_object(pieces, aim, PAD_WRECK_RANGE, PAD_WRECK_HEIGHT, 360.0)
+		var near := _pad_object(pieces, aim, PAD_WRECK_RANGE, PAD_WRECK_HEIGHT, 360.0, with_ways)
 		if near != null or not pad_way.is_empty():
 			return near
 	if hostile != null:
 		return hostile
 	if operate and radial == null:  # no foe about: those farther off, ahead of the hero
-		var far := _pad_object(pieces, aim, wreck_range, wreck_height, 180.0)
+		var far := _pad_object(pieces, aim, wreck_range, wreck_height, 180.0, with_ways)
 		if far != null or not pad_way.is_empty():
 			return far
 	if attack_target != null and is_instance_valid(attack_target) and _pad_hostile(attack_target):
@@ -24965,12 +25019,14 @@ func _pad_best_item(pieces: Array, reach: float, height: float) -> Node3D:
 ## pushed while no order is under way, walks the hero that way (ours).
 func _pad_step(delta: float) -> void:
 	if walker == null or walk_map == null or hero_dead or pad_device < 0:
+		_pad_look_off()
 		return
 	_evade_step()
 	var dir := _pad_direction()
 	if dir != Vector2.ZERO:
 		pad_used = true
 	if not pad_used or _screen_open():  # a screen takes the stick (braki2 194)
+		_pad_look_off()
 		pad_steering = false
 		return
 	var shown: Node3D = pad_locked if _pad_lock_alive() else _pad_target(dir, false)
@@ -24992,6 +25048,11 @@ func _pad_step(delta: float) -> void:
 	pad_walk_wait -= delta
 	var busy := attack_target != null or use_target != null or _rolling() or not is_nan(pad_reticle_at.x) \
 			or (walker_player != null and String(walker_player.current_animation).begins_with("hero/"))
+	if not way_target.is_empty() and not busy:  # on the way to a way: another push of the stick calls it off
+		if dir == Vector2.ZERO or (pad_way_stick != Vector2.ZERO and absf(pad_way_stick.angle_to(dir)) < PI / 4.0):
+			busy = not walk_path.is_empty()
+		else:
+			way_target = {}
 	var zone := 0 if dir == Vector2.ZERO else pad_stick_zone(_pad_left_stick().length(), 0.0,
 			global_value("controller_move_facing_zone", PAD_MOVE_FACING_ZONE))
 	if zone < 2 and pad_steering and not busy:
@@ -25001,6 +25062,7 @@ func _pad_step(delta: float) -> void:
 		pad_walk_way = Vector2.ZERO
 		return
 	pad_steering = true
+	way_target = {}
 	if zone == 1:  # turning in place toward the stick
 		_turn_to(walker, atan2(dir.y, dir.x))
 		pad_walk_way = Vector2.ZERO
@@ -25027,6 +25089,17 @@ var pad_look: Variant = null
 var pad_look_way := {}
 var pad_look_wait := 0.0
 var pad_way_named := false   # the pointer's label names a way
+var pad_way_stick := Vector2.ZERO  # the stick when the button sent the hero to a way
+
+
+## No object or way of the pad's shown any more.
+func _pad_look_off() -> void:
+	pad_look = null
+	pad_look_way = {}
+	pad_look_wait = 0.0
+	if pad_way_named:
+		pad_way_named = false
+		hover_label.visible = false
 
 
 ## The way the attack button would take, named where it is ({}: none).
@@ -25058,9 +25131,12 @@ func _pad_press(again := false) -> void:
 	if again and (target == null or not _foe(target)):
 		return
 	if target != null:
+		if _foe(target):
+			pad_ways_from = Time.get_ticks_msec() + PAD_WAY_AFTER_BLOW
 		_order(target, Vector2(-1, -1), target.position)
 		return
 	if not pad_way.is_empty() and not _pad_lock_alive():
+		pad_way_stick = dir
 		_go_to_way(pad_way["position"], true)
 		return
 	var aim := dir if dir != Vector2.ZERO else Vector2(cos(walker.rotation.z), sin(walker.rotation.z))
@@ -29053,7 +29129,9 @@ func _build_ui() -> void:
 	menus.quit_requested.connect(func() -> void:
 		_save_hero()
 		get_tree().quit())
-	menus.hero_chosen.connect(_play_hero)
+	menus.hero_chosen.connect(func(hero: Dictionary) -> void:
+		game_chosen = true
+		_play_hero(hero))
 	menus.leaving.connect(_save_hero)
 	menus.setting_changed.connect(_on_setting_changed)
 	menus.env = scene_env

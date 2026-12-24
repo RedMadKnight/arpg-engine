@@ -3119,7 +3119,7 @@ Dictionary D3Game::world_info(const String &name, const Array &placed, const Dic
 	d3::WorldLayout layout = d3::lay_out_world(world, scenes, sets);
 	// the label rules, before the sub-scenes are filled: which labelled marker sets each scene has
 	d3::SceneLabels on;
-	const bool ruled = !labels.is_empty();
+	const bool ruled = !labels.is_empty() && (world.label_rules_read || !world.has_server);  // (unread: every set stays)
 	if (ruled) {
 		std::vector<std::vector<int32_t>> potential;
 		std::vector<std::pair<double, double>> places;

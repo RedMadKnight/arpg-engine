@@ -1941,10 +1941,13 @@ int64_t D3Game::sno_group(const String &pattern) {
 	std::string key = to_latin1(pattern.to_lower());
 	auto cached = sno_groups_.find(key);
 	if (cached != sno_groups_.end()) return cached->second;
-	for (const G &g : GROUPS) {  // a known folder (the count below took 50 to 350 ms)
+	for (const G &g : GROUPS) {  // a known folder: its group, when the index names any of it (the count below took 50 to 350 ms)
 		if (key == to_latin1((String(g.folder) + "\\*." + g.ext).to_lower())) {
-			sno_groups_[key] = g.id;
-			return g.id;
+			const auto &names = folder_->sno_names();
+			const auto first = names.lower_bound({ uint32_t(g.id), 0 });
+			const int64_t group = first != names.end() && first->first.first == uint32_t(g.id) ? g.id : -1;
+			sno_groups_[key] = group;
+			return group;
 		}
 	}
 	std::map<uint32_t, int> votes;

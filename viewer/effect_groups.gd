@@ -288,6 +288,11 @@ func _process(_delta: float) -> void:
 		(to_build.pop_front() as Callable).call()
 
 
+## The world shown is left: what was still to be built belonged to it.
+func forget_waiting() -> void:
+	to_build.clear()
+
+
 func _build_full() -> bool:
 	var frame := Engine.get_process_frames()
 	if frame != build_frame:

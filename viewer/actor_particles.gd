@@ -69,6 +69,10 @@ func _system(key: String, default: float) -> float:
 	return float(ParticleSystem.sample(curve, u, 0.5, default))
 
 
+func _init() -> void:
+	set_meta("of_actors", true)  # particle_system.gd own_size
+
+
 func _ready() -> void:
 	for copy in get_children():
 		var own: Array = []

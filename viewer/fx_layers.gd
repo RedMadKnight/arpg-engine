@@ -215,6 +215,8 @@ static func all_shaders() -> Array[Shader]:
 		out.append(_layered(blend))
 		out.append(_drawn_so(blend))
 		out.append(_drawn_so(blend, true))
+		out.append(_drawn_so(blend, false, true))
+		out.append(_drawn_so(blend, true, true))
 	return out
 
 

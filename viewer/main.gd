@@ -740,6 +740,8 @@ func _clear_model() -> void:
 		weather.call("_fog", false, Color.BLACK, Vector2.ZERO)  # and no fog
 	if camera != null:
 		camera.far_cap = 0.0
+	if effect_groups != null:
+		effect_groups.call("forget_waiting")
 	if affix_powers != null:
 		affix_powers.call("clear")
 	if shrines != null:
@@ -2211,7 +2213,7 @@ func _step_start_effects(delta: float) -> void:
 
 func _start_effects(piece: Variant) -> void:
 	if not is_instance_valid(piece) or not (piece as Node3D).is_inside_tree() or piece.get_meta("dead", false) \
-			or piece.get_meta("opened", false) or piece.get_meta("looted", false):
+			or piece.get_meta("opened", false) or piece.get_meta("looted", false) or piece.get_meta("unlit", false):
 		return
 	_actor_effects(piece, MESSAGE_FROM_START)
 	_actor_effects(piece, MESSAGE_USABLE)
@@ -2407,6 +2409,7 @@ const PARTICLE_CELL := 40.0
 const PARTICLE_BUDGET := 150
 const PARTICLE_MOST := 2500  # microseconds a frame
 var particle_group: Node3D = null
+var particle_unread := {}  # cell -> its files not read yet
 var particle_cells := {}   # cell -> [[file, scale, position, rotation or null]]
 var particle_made := {}    # cell -> the nodes made for it
 
@@ -2416,6 +2419,7 @@ func _add_stand_ins(g: Object, root: Node3D, marks: Array) -> void:
 	group.name = "Particles"
 	particle_group = group
 	particle_cells.clear()
+	particle_unread.clear()
 	particle_made.clear()
 	var files := {}
 	for m: Dictionary in marks:
@@ -2472,11 +2476,16 @@ func _stream_particles() -> void:
 				if g == null:
 					return
 			if live_reader != null and bool(live_reader.call("open")):  # read in the background first
-				var unread := false
-				for e: Array in particle_cells[cell]:
-					unread = bool(live_reader.call("postpone", "particle", String(e[0]))) or unread
-				if unread:
+				if not particle_unread.has(cell):
+					var names := {}
+					for e: Array in particle_cells[cell]:
+						names[String(e[0])] = true
+					particle_unread[cell] = names.keys()
+				particle_unread[cell] = (particle_unread[cell] as Array).filter(func(file: String) -> bool:
+						return bool(live_reader.call("postpone", "particle", file)))
+				if not (particle_unread[cell] as Array).is_empty():
 					continue
+				particle_unread.erase(cell)
 			var made: Array = []
 			for e: Array in particle_cells[cell]:
 				var node := _particle_node(g, String(e[0]), float(e[1]), true)
@@ -10905,7 +10914,9 @@ func _animation_look(piece: Node3D, e: Array) -> void:
 	if not String(e[1]).ends_with(".efg"):
 		_spray(_native_game(), piece, e)
 	elif effect_groups != null:
-		effect_groups.call("play", String(e[1]), piece, piece.position)
+		var handle := int(effect_groups.call("play", String(e[1]), piece, piece.position))
+		if handle != 0:  # an endless item would stay, one more at every loop
+			get_tree().create_timer(ANIM_SPRAY_LASTS).timeout.connect(func() -> void: effect_groups.call("remove", handle))
 
 
 ## One particle of an animation (`s`: sfx.gd look_events' [time, file, hardpoint hash, attach type..]) put out on
@@ -16534,8 +16545,10 @@ func _dismiss_hero_pet(e: Dictionary, dies := false) -> void:
 const EFFECTS_LAST := 3.0  # seconds its effects have to go out (ours)
 func _fade_out_piece(piece: Node3D) -> void:
 	piece.set_meta("dead", true)
+	var had := piece.has_meta("actor_effects")
+	_end_actor_effects(piece)  # they go out, what its end puts on comes
 	_actor_effects(piece, MESSAGE_DEAD)
-	var worn: Array = piece.get_meta("actor_effects", [])
+	had = had or piece.has_meta("actor_effects")
 	for w: Dictionary in wanderers.duplicate():
 		if w["piece"] == piece:
 			wanderers.erase(w)
@@ -16544,7 +16557,7 @@ func _fade_out_piece(piece: Node3D) -> void:
 	if sq != null:
 		bodies[sq].erase(piece)
 		body_square.erase(piece)
-	if worn.is_empty():
+	if not had:
 		_take_out_piece(piece)
 		return
 	get_tree().create_timer(EFFECTS_LAST).timeout.connect(func() -> void:
@@ -19588,9 +19601,9 @@ func _change_look(piece: Node3D, message: int, again := false) -> void:
 		return
 	if message == MESSAGE_USED and not again:
 		_actor_effects(piece, MESSAGE_USED_NOW)
-	_actor_effects(piece, message)
 	if message == MESSAGE_DEAD and _ends_effects(piece, MESSAGE_USED):
-		_end_actor_effects(piece)  # a body wears what one shown dead again would (ours)
+		_end_actor_effects(piece)  # a body wears what one shown dead again would (ours); its death's own come after
+	_actor_effects(piece, message)
 	var actor := String(piece.get_meta("actor", ""))
 	if not look_events.has(actor):
 		var by_message := {}

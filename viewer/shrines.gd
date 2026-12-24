@@ -292,6 +292,7 @@ func restore(pieces: Array) -> void:
 		if spent.has(key):
 			(piece as Node3D).set_meta("shrine_used", true)
 			_light(piece, false)
+			main.call("_change_look", piece, MESSAGE_USED, true)
 		elif wells.has(key):
 			wells[key]["piece"] = piece
 			_light(piece, int(wells[key]["charges"]) > 0)
@@ -331,6 +332,7 @@ func use(piece: Node3D) -> bool:
 	spent[key] = true
 	piece.set_meta("shrine_used", true)
 	_light(piece, false)  # its light goes out for the rest of the game
+	main.call("_change_look", piece, MESSAGE_USED)
 	_flare(piece)
 	if _tag(info, TAG_HEALS_ON_OPERATE, 0.0) != 0.0:
 		_heal()
@@ -447,7 +449,15 @@ func _free(nodes: Array) -> void:
 			(n as Node).queue_free()
 
 
+const MESSAGE_USED := 22  # main.gd's
 func _light(piece: Node3D, on: bool) -> void:
+	var was := not bool(piece.get_meta("unlit", false))
+	piece.set_meta("unlit", not on)
+	if was and not on:
+		main.call("_end_actor_effects", piece)  # its own events' groups and ropes
+	elif on and not was:
+		(main.get("start_waiting") as Array).erase(piece)
+		main.call("_start_effects", piece)
 	for n: Node in piece.find_children("*", "Node3D", true, false):
 		if n.get_script() != null and n.has_method("emit_from"):
 			(n as Node3D).visible = on

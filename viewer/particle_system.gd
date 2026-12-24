@@ -691,19 +691,23 @@ func wanted() -> bool:
 ## A system's size is its own, not its owner's (d3sno 70_particles.md PA10: start scale x particle scale x system
 ## scale; an actor's size comes in only by a curve's function): the scale of what it stands on is taken off it
 ## (the trap's rune was 3.75 times too large, its proxy's size). One put down at a given size (main.effect_at's
-## `scale`, meta "sized") keeps that.
+## `scale`, meta "sized") keeps that. One worn by a particle that is an actor (actor_particles.gd) grows and
+## shrinks with that particle: only what its system stands on is taken off.
 static func own_size(node: Node3D) -> void:
 	var over := node.get_parent_node_3d()
 	if over == null or not node.is_inside_tree():
 		return
 	var asked := 1.0
+	var base := over
 	var n: Node = over
 	while n != null:
+		if n.has_meta("of_actors") and base == over:
+			base = n as Node3D
 		if n.has_meta("sized"):
 			asked = float(n.get_meta("sized"))
 			break
 		n = n.get_parent()
-	var s := over.global_basis.get_scale().x
+	var s := base.global_basis.get_scale().x
 	if s > 0.0001 and absf(s - asked) > 0.001:
 		node.basis = node.basis.scaled(Vector3.ONE * (asked / s))
 

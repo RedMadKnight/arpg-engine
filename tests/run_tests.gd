@@ -836,7 +836,7 @@ func _start_order_checks() -> void:
 			func(m: Dictionary) -> int: return int(m["scene"]))
 	check(order == [1, 2, 0], "the entrance's start first, then the exit's: " + str(order))
 	check(Main.starts_in_order(starts, []) == starts, "a world not generated keeps its starts' order")
-	var ways := [{"worlds": ["B"], "n": 0}, {"worlds": ["A"], "last": true, "n": 1}, {"worlds": ["C", "A"], "last": false, "n": 2}]
+	var ways := [{"worlds": ["B"], "n": 0}, {"worlds": ["A"], "last_world": "A", "n": 1}, {"worlds": ["C", "A"], "last_world": "C", "n": 2}]
 	check(Main.way_back_to(ways, "A").get("n") == 2 and Main.way_back_to(ways, "D").is_empty(),
 			"back to the way that names the world the hero came from")
 

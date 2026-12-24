@@ -1696,6 +1696,9 @@ Dictionary D3Game::quest_info(const String &name) {
 	out["bounty_actor_area"] = from_latin1(group_path(22, q.bounty_actor_area));
 	out["bounty_required_scene"] = int64_t(q.bounty_required_scene);  // a Scene handle (-1 none; braki2 136)
 	out["bounty_required_scene_world"] = from_latin1(group_path(48, q.bounty_required_scene_world));
+	out["bounty_label"] = q.bounty_label;  // the marker set labels it needs, the second's with its scene's world
+	out["bounty_label_2"] = q.bounty_label_2;
+	out["bounty_required_scene_2_world"] = from_latin1(group_path(48, q.bounty_required_scene_2_world));
 	out["unassigned"] = sets(q.unassigned);
 	out["unassigned_failures"] = failures(q.unassigned_failures);
 	Array steps;
@@ -2977,7 +2980,78 @@ Dictionary D3Game::marker_set_info(const String &name) {
 }
 
 
-Dictionary D3Game::world_info(const String &name, const Array &placed) {
+static d3::LabelGame label_game(const Dictionary &d) {
+	d3::LabelGame out;
+	out.seed = uint32_t(int64_t(d.get("seed", 0)));
+	out.open_world = bool(d.get("open_world", false));
+	out.attempts = int(d.get("attempts", 4));
+	for (const char *key : { "required", "elsewhere" }) {
+		Array list = d.get(key, Array());
+		for (int64_t i = 0; i < list.size(); i++) {
+			(key[0] == 'r' ? out.required : out.elsewhere).insert(int32_t(int64_t(list[i])));
+		}
+	}
+	return out;
+}
+
+static Array scene_label_lists(const d3::SceneLabels &on) {
+	Array out;
+	for (const std::set<int32_t> &labels : on) {
+		PackedInt32Array list;
+		for (int32_t l : labels) {
+			list.push_back(l);
+		}
+		out.push_back(list);
+	}
+	return out;
+}
+
+// d3::run_label_rules by itself: `rules` as world_info's "label_rules", `potential` the labels of each
+// scene's marker sets, `places` the scenes', `game` {"seed", "open_world", "required", "elsewhere",
+// "attempts"}. The labels on in each scene, and after them whether the last attempt failed.
+Array D3Game::run_label_rules(const Array &rules, const Array &potential, const PackedVector2Array &places,
+		const Dictionary &game) {
+	std::vector<d3::LabelRule> list;
+	for (int64_t i = 0; i < rules.size(); i++) {
+		Dictionary d = rules[i];
+		d3::LabelRule r;
+		r.condition = int32_t(int64_t(d.get("condition", 0)));
+		r.condition_flags = int32_t(int64_t(d.get("flags", 0)));
+		Array params = d.get("params", Array());
+		for (int64_t k = 0; k < params.size() && k < 4; k++) {
+			r.params[k] = int32_t(int64_t(params[k]));
+		}
+		r.choose = int32_t(int64_t(d.get("choose", -1)));
+		Array entries = d.get("entries", Array());
+		for (int64_t k = 0; k < entries.size(); k++) {
+			Dictionary e = entries[k];
+			r.entries.push_back({ int32_t(int64_t(e.get("label", -1))), int32_t(int64_t(e.get("flags", 0))),
+					float(double(e.get("weight", 1.0))), int32_t(int64_t(e.get("count_min", 1))),
+					int32_t(int64_t(e.get("count_max", 1))) });
+		}
+		list.push_back(r);
+	}
+	std::vector<std::vector<int32_t>> labels;
+	std::vector<std::pair<double, double>> at;
+	for (int64_t i = 0; i < potential.size(); i++) {
+		Array of = potential[i];
+		labels.emplace_back();
+		for (int64_t k = 0; k < of.size(); k++) {
+			labels.back().push_back(int32_t(int64_t(of[k])));
+		}
+		Vector2 p = i < places.size() ? places[i] : Vector2();
+		at.emplace_back(p.x, p.y);
+	}
+	bool failed = false;
+	Array out = scene_label_lists(d3::run_label_rules(list, labels, at, label_game(game), failed));
+	out.push_back(failed);
+	return out;
+}
+
+// `labels` ({"seed", "open_world", "required", "elsewhere", "attempts"}): the game the world's label
+// rules are run for; the labelled marker sets they leave off are left out. Empty: every set is made, the
+// labelled ones conditional.
+Dictionary D3Game::world_info(const String &name, const Array &placed, const Dictionary &labels) {
 	Dictionary out;
 	std::vector<uint8_t> data;
 	if (!read_bytes(to_latin1(name), data)) {
@@ -3043,8 +3117,29 @@ Dictionary D3Game::world_info(const String &name, const Array &placed) {
 	};
 	load_scenes();
 	d3::WorldLayout layout = d3::lay_out_world(world, scenes, sets);
+	// the label rules, before the sub-scenes are filled: which labelled marker sets each scene has
+	d3::SceneLabels on;
+	const bool ruled = !labels.is_empty();
+	if (ruled) {
+		std::vector<std::vector<int32_t>> potential;
+		std::vector<std::pair<double, double>> places;
+		for (const d3::SceneEntry &e : world.scene_entries()) {
+			potential.emplace_back();
+			places.emplace_back(e.position[0], e.position[1]);
+			auto info = scenes.find(e.handle);
+			for (uint32_t h : info == scenes.end() ? std::vector<uint32_t>() : info->second.marker_sets) {
+				auto set = sets.find(h);
+				if (set != sets.end() && !set->second.always_active()) {
+					potential.back().push_back(set->second.label);
+				}
+			}
+		}
+		bool failed = false;
+		on = d3::run_label_rules(world.label_rules, potential, places, label_game(labels), failed);
+		out["labels_failed"] = failed;
+	}
 	// the sub-scene slots filled from the world's scene clusters (d3sno's fill_sub_scenes, D3_opis 72),
-	// with the world's own seed and story mode's condition: the filled scenes are laid out as the
+	// with the game's seed (none given: the world's own) and story mode's condition: the filled scenes are laid out as the
 	// world's others, their chosen labelled marker set on
 	std::vector<d3::SubSceneFill> fills;
 	if (placed.is_empty() && !world.clusters.empty() && layout.sub_scene_slots > 0) {
@@ -3053,7 +3148,7 @@ Dictionary D3Game::world_info(const String &name, const Array &placed) {
 		if (folder_->sno_handle(51, "GameIsStoryMode", story)) {
 			conditions.push_back(int32_t(story));
 		}
-		fills = d3::fill_sub_scenes(world, layout, uint32_t(world.seed), conditions);
+		fills = d3::fill_sub_scenes(world, layout, ruled ? label_game(labels).seed : uint32_t(world.seed), conditions);
 		if (!fills.empty()) {
 			std::vector<d3::SceneEntry> list;
 			for (const d3::SubSceneFill &f : fills) {
@@ -3061,7 +3156,17 @@ Dictionary D3Game::world_info(const String &name, const Array &placed) {
 			}
 			world.scene_lists.push_back(list);
 			load_scenes();
-			layout = d3::lay_out_world(world, scenes, sets);
+			if (ruled) {  // a filled scene has its parent's labels and its own
+				for (const d3::SubSceneFill &f : fills) {
+					std::set<int32_t> mine = f.parent < on.size() ? on[f.parent] : std::set<int32_t>();
+					if (f.label != -1) {
+						mine.insert(f.label);
+					}
+					on.push_back(mine);
+				}
+			} else {
+				layout = d3::lay_out_world(world, scenes, sets);
+			}
 			for (d3::PlacedMarker &p : layout.markers) {
 				for (const d3::SubSceneFill &f : fills) {
 					if (p.in_scene && p.conditional && f.label != -1 && p.label == f.label && p.scene.handle == f.entry.handle
@@ -3072,9 +3177,25 @@ Dictionary D3Game::world_info(const String &name, const Array &placed) {
 			}
 		}
 	}
+	if (ruled) {
+		const size_t slots = layout.sub_scene_slots;  // (every slot counted, those of the sets left out too)
+		layout = d3::lay_out_world(world, scenes, sets, &on);
+		layout.sub_scene_slots = slots;
+		PackedInt32Array list;  // the labels on somewhere in the world
+		std::set<int32_t> all;
+		for (const std::set<int32_t> &s : on) {
+			all.insert(s.begin(), s.end());
+		}
+		for (int32_t l : all) {
+			list.push_back(l);
+		}
+		out["labels"] = list;
+	}
 	Array scene_list;
 	std::vector<d3::SceneEntry> entries = world.scene_entries();
+	size_t entry_index = 0;
 	for (const d3::SceneEntry &e : entries) {
+		const size_t at = entry_index++;
 		Dictionary d;
 		auto info = scenes.find(e.handle);
 		d["scene"] = from_latin1(scene_paths.count(e.handle) ? scene_paths[e.handle] : std::string());
@@ -3112,19 +3233,20 @@ Dictionary D3Game::world_info(const String &name, const Array &placed) {
 			d["no_los"] = (info->second.flags & 1u) != 0;  // "disable LOS": nothing hidden by sight (braki2 410)
 		}
 		// its no-spawn circles (x, y, radius; scene space): those of its marker sets that are always
-		// active (label -1) or whose label its sub-scene fill switched on (braki2 129)
+		// active (label -1) or whose label the rules or its sub-scene fill switched on (braki2 129)
 		Array circles;
 		if (info != scenes.end()) {
-			int32_t on = -1;
+			int32_t filled = -1;
 			for (const d3::SubSceneFill &f : fills) {
 				if (f.label != -1 && f.entry.handle == e.handle && f.entry.position[0] == e.position[0]
 						&& f.entry.position[1] == e.position[1]) {
-					on = f.label;
+					filled = f.label;
 				}
 			}
 			for (uint32_t h : info->second.marker_sets) {
 				auto set = sets.find(h);
-				if (set == sets.end() || !(set->second.always_active() || (on != -1 && set->second.label == on))) {
+				if (set == sets.end() || !(set->second.always_active() || (filled != -1 && set->second.label == filled)
+						|| (at < on.size() && on[at].count(set->second.label) > 0))) {
 					continue;
 				}
 				for (const std::vector<float> &c : set->second.circles) {
@@ -3254,6 +3376,28 @@ Dictionary D3Game::world_info(const String &name, const Array &placed) {
 		drlg.push_back(gd);
 	}
 	out["drlg"] = drlg;
+	Array label_rules;  // which labelled marker sets are switched on (d3::LabelRule)
+	for (const d3::LabelRule &r : world.label_rules) {
+		Dictionary d;
+		d["name"] = from_latin1(r.name);
+		d["condition"] = r.condition;
+		d["flags"] = r.condition_flags;
+		d["params"] = Array::make(r.params[0], r.params[1], r.params[2], r.params[3]);
+		d["choose"] = r.choose;
+		Array list;
+		for (const d3::LabelEntry &e : r.entries) {
+			Dictionary ed;
+			ed["label"] = e.label;
+			ed["flags"] = e.flags;
+			ed["weight"] = e.weight;
+			ed["count_min"] = e.count_min;
+			ed["count_max"] = e.count_max;
+			list.push_back(ed);
+		}
+		d["entries"] = list;
+		label_rules.push_back(d);
+	}
+	out["label_rules"] = label_rules;
 	out["scenes"] = scene_list;
 	out["markers"] = markers;
 	out["music"] = from_latin1(path_of(d3::MUSIC_GROUP, "Music", "mus", world.music));
@@ -4670,7 +4814,10 @@ void D3Game::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("quest_range_info", "name"), &D3Game::quest_range_info);
 	ClassDB::bind_method(D_METHOD("conversation_list_info", "name"), &D3Game::conversation_list_info);
 	ClassDB::bind_static_method("D3Game", D_METHOD("gbid", "name"), &D3Game::gbid);
-	ClassDB::bind_method(D_METHOD("world_info", "name", "placed"), &D3Game::world_info, DEFVAL(Array()));
+	ClassDB::bind_method(D_METHOD("world_info", "name", "placed", "labels"), &D3Game::world_info, DEFVAL(Array()),
+			DEFVAL(Dictionary()));
+	ClassDB::bind_static_method("D3Game", D_METHOD("run_label_rules", "rules", "potential", "places", "game"),
+			&D3Game::run_label_rules);
 	ClassDB::bind_method(D_METHOD("marker_set_info", "name"), &D3Game::marker_set_info);
 	ClassDB::bind_method(D_METHOD("weather_info", "name"), &D3Game::weather_info);
 	ClassDB::bind_method(D_METHOD("lore_info", "name"), &D3Game::lore_info);

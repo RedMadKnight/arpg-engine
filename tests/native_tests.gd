@@ -382,6 +382,49 @@ func _check_animation(game: RefCounted) -> void:
 	check(not game.get_error().is_empty(), "animation_glb of a missing file sets an error")
 
 
+## The label rules (D3Game.run_label_rules): cellars of which some are open and the others boarded up, a
+## rule for all scenes, one that must be met, the adventure mode's, a bounty's.
+func _check_label_rules() -> void:
+	var run := func(rules: Array, potential: Array, game: Dictionary) -> Array:
+		var places := PackedVector2Array()
+		for i in potential.size():
+			places.append(Vector2(i * 10, 0))
+		return ClassDB.class_call_static("D3Game", "run_label_rules", rules, potential, places, game)
+	var cellars: Array = [{"choose": 2, "entries": [{"label": 1}, {"label": 2}, {"label": 3}, {"label": 4}]}]
+	for n in 4:  # "If Cellar N not rolled close the cellar"
+		cellars.append({"condition": 2, "flags": 1, "params": [n + 1, 0, 0, 0], "entries": [{"label": 11 + n}]})
+	var scenes := [[1, 11], [2, 12], [3, 13], [4, 14]]
+	var picks := {}
+	var good := true
+	for s in 40:
+		var on: Array = run.call(cellars, scenes, {"seed": s})
+		var open := 0
+		for n in 4:
+			good = good and on[n].size() == 1
+			open += int(on[n][0] == n + 1)
+		good = good and open == 2 and on[4] == false
+		picks[str(on)] = true
+	check(good, "each cellar is open or boarded up, two of them open")
+	check(picks.size() > 3, "other cellars in other games: %d draws" % picks.size())
+	check(run.call(cellars, scenes, {"seed": 5}) == run.call(cellars, scenes, {"seed": 5}), "the same draw for a seed")
+	var all: Array = run.call([{"entries": [{"label": 7, "flags": 1}, {"label": 8, "count_min": 2, "count_max": 2}]}],
+			[[7, 8], [7, 8], [7, 8], [9]], {"seed": 3})
+	check(all.slice(0, 4).all(func(l: PackedInt32Array) -> bool: return not l.has(9)) and all.slice(0, 3).all(
+			func(l: PackedInt32Array) -> bool: return l.has(7)) and all.slice(0, 3).filter(
+			func(l: PackedInt32Array) -> bool: return l.has(8)).size() == 2, "to all, to two, and none unnamed: " + str(all))
+	check(run.call([{"entries": [{"label": 5, "flags": 4}]}], [[1]], {"seed": 1}) == [PackedInt32Array(), true]
+			and run.call([{"entries": [{"label": 5}]}], [[1]], {"seed": 1}) == [PackedInt32Array(), false],
+			"a label no scene has fails only where it must be placed")
+	var modes := [{"condition": 3, "entries": [{"label": 1}]}, {"condition": 3, "flags": 1, "entries": [{"label": 2}]}]
+	check(run.call(modes, [[1, 2]], {"seed": 1, "open_world": true})[0] == PackedInt32Array([1])
+			and run.call(modes, [[1, 2]], {"seed": 1})[0] == PackedInt32Array([2]), "the adventure mode's sets and the story's")
+	var bounty := true
+	for s in 20:
+		bounty = bounty and run.call([{"choose": 1, "entries": [{"label": 1}, {"label": 2}, {"label": 3}]}], [[1, 2, 3]],
+				{"seed": s, "open_world": true, "required": [3]})[0] == PackedInt32Array([3])
+	check(bounty, "an open bounty's label is taken first")
+
+
 ## The TA_World layout (make_cpk_fixture switch_wrl, switch_scn, switch_mrk): one scene at (10,0,0)
 ## turned 90 degrees about +z, its set's actor marker at (1,2,3) in it, so placed at (8,1,3) and turned
 ## 180 degrees, scale 2; the light marker at the scene's corner.
@@ -489,6 +532,7 @@ func _initialize() -> void:
 	_check_appearance(game)
 	_check_animation(game)
 	_check_world(game)
+	_check_label_rules()
 	_check_light(game)
 	_check_navigation(game)
 	_check_balance(game)

@@ -104,7 +104,9 @@ public:
 	// "position": Vector3, "rotation": Quaternion, "scale", "conditional", "tags" {tag: value}, a portal's
 	// "dest_world", "dest_area", "entrance", "dest_entrance", "quest_range" when tagged, "scene" (index, -1 for the
 	// world's own sets)}], "missing_scenes", "missing_sets", "unread"}; {} with get_error() set.
-	Dictionary world_info(const String &name, const Array &placed = Array());
+	Dictionary world_info(const String &name, const Array &placed = Array(), const Dictionary &labels = Dictionary());
+	static Array run_label_rules(const Array &rules, const Array &potential, const PackedVector2Array &places,
+			const Dictionary &game);
 	Dictionary marker_set_info(const String &name);
 	// A .lit (d3sno's LightDefinition rows): {"type" (0 directional, 1 point, 2 spot, 3 cylindrical,
 	// 4 point linear), "flags", "ignore_flags", "projected_texture" ("" for none), "duration" (ticks),

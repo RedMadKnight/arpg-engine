@@ -260,6 +260,38 @@ std::vector<SceneCluster> read_clusters(const View &view, const View &raw, int32
 	return out;
 }
 
+const uint64_t LABEL_RULE_SIZE = 176, LABEL_ENTRY_SIZE = 20;
+
+std::vector<LabelRule> read_label_rules(const View &view, const View &raw, int32_t count) {
+	std::vector<LabelRule> out;
+	if (count < 0 || raw.size != uint64_t(count) * LABEL_RULE_SIZE) {
+		raise("label rules of " + std::to_string(raw.size) + " bytes for " + std::to_string(count));
+	}
+	for (uint64_t at = 0; at < raw.size; at += LABEL_RULE_SIZE) {
+		View r = raw.sub(at, LABEL_RULE_SIZE);
+		LabelRule rule;
+		for (uint64_t k = 0; k < 128 && r.data[k]; k++) {
+			rule.name.push_back(char(r.data[k]));
+		}
+		rule.condition = r.i32(0x80);
+		rule.condition_flags = r.i32(0x84);
+		for (uint64_t k = 0; k < 4; k++) {
+			rule.params[k] = r.i32(0x88 + 4 * k);
+		}
+		rule.choose = r.i32(0x98);
+		int32_t entries = r.i32(0x9C);
+		View e = view.pair_data(r.pair(0xA8), "label entries");
+		if (entries < 0 || e.size != uint64_t(entries) * LABEL_ENTRY_SIZE) {
+			raise("label entries of " + std::to_string(e.size) + " bytes for " + std::to_string(entries));
+		}
+		for (uint64_t k = 0; k < e.size; k += LABEL_ENTRY_SIZE) {
+			rule.entries.push_back({ e.i32(k), e.i32(k + 4), e.f32(k + 8), e.i32(k + 12), e.i32(k + 16) });
+		}
+		out.push_back(rule);
+	}
+	return out;
+}
+
 void read_server(const View &view, const Pair &pair, const std::string &build, WorldFile &world) {
 	uint64_t size = build == "ps3" ? 112 : 144;
 	if (pair.size != size) {
@@ -285,6 +317,12 @@ void read_server(const View &view, const Pair &pair, const std::string &build, W
 	}
 	if (world.generator_count && any_entries) {
 		world.warnings.push_back("world has both scene lists and generator data");
+	}
+	try {
+		world.label_rules = read_label_rules(view, view.pair_data(r.pair(0x30), "label rules"), r.i32(0x20));
+	} catch (const FormatError &e) {
+		world.label_rules.clear();
+		world.warnings.push_back(std::string("label rules not read: ") + e.what());
 	}
 	r.i32(0x38);
 	int32_t cluster_count = r.i32(0x40);
@@ -579,6 +617,7 @@ std::vector<SubSceneFill> fill_sub_scenes(const WorldFile &world, const WorldLay
 			const PlacedMarker &slot = *order[s];
 			const SubSceneEntry &e = *handed[s];
 			SubSceneFill fill;
+			fill.parent = slot.entry;
 			fill.entry.group = SCENE_GROUP;
 			fill.entry.handle = uint32_t(e.scene);
 			for (int i = 0; i < 3; i++) {
@@ -604,8 +643,186 @@ std::vector<SubSceneFill> fill_sub_scenes(const WorldFile &world, const WorldLay
 	return out;
 }
 
+namespace {
+
+// The game's generator (state * 1791398085 + carry), as described; its seed's use is ours.
+struct GameRandom {
+	uint32_t state, carry = 666;
+	explicit GameRandom(uint32_t seed) : state(seed) {}
+	uint32_t next() {
+		uint64_t v = uint64_t(state) * 1791398085ull + carry;
+		state = uint32_t(v);
+		carry = uint32_t(v >> 32);
+		return state;
+	}
+};
+
+const float LABEL_WEIGHT_LEAST = 0.000001f;
+
+struct LabelRun {
+	const std::vector<std::vector<int32_t>> &potential;
+	const std::vector<std::pair<double, double>> &places;
+	GameRandom &rng;
+	SceneLabels on;
+	std::vector<size_t> chosen;  // the scenes the rule at hand chose
+
+	bool put(const LabelEntry &e) {  // false: not (fully) done
+		if (e.label == -1) {
+			return true;
+		}
+		if (!(e.weight > LABEL_WEIGHT_LEAST)) {
+			return false;
+		}
+		std::vector<size_t> candidates;
+		for (size_t i = 0; i < potential.size(); i++) {
+			if (std::find(potential[i].begin(), potential[i].end(), e.label) == potential[i].end()) {
+				continue;
+			}
+			if ((e.flags & 8) && std::find(chosen.begin(), chosen.end(), i) != chosen.end()) {
+				continue;
+			}
+			candidates.push_back(i);
+		}
+		if (candidates.empty()) {
+			return false;
+		}
+		if (e.flags & 1) {
+			for (size_t i : candidates) {
+				on[i].insert(e.label);
+			}
+			return true;
+		}
+		uint32_t span = e.count_max > e.count_min ? uint32_t(e.count_max - e.count_min) : 0;
+		int64_t n = int64_t(e.count_min) + int64_t(rng.next() % (uint64_t(span) + 1));
+		for (int64_t k = 0; k < n; k++) {
+			if (candidates.empty()) {
+				return false;
+			}
+			size_t pick = 0;
+			if (e.flags & 2) {  // the farthest from the nearest scene chosen before; the first with none
+				double best = -1.0;
+				for (size_t c = 0; c < candidates.size() && !chosen.empty(); c++) {
+					double near = -1.0;
+					for (size_t other : chosen) {
+						double dx = places[candidates[c]].first - places[other].first;
+						double dy = places[candidates[c]].second - places[other].second;
+						double d = dx * dx + dy * dy;
+						near = near < 0.0 || d < near ? d : near;
+					}
+					if (near > best) {
+						best = near;
+						pick = c;
+					}
+				}
+			} else {
+				pick = size_t(rng.next() % uint32_t(candidates.size()));
+			}
+			size_t scene = candidates[pick];
+			candidates.erase(candidates.begin() + ptrdiff_t(pick));
+			if (on[scene].insert(e.label).second) {
+				chosen.push_back(scene);
+			}
+		}
+		return true;
+	}
+
+	bool apply(const LabelEntry &e) {
+		return put(e) || !(e.flags & 4);
+	}
+
+	bool holds(const LabelRule &r, const LabelGame &game) const {
+		bool yes = false;
+		if (r.condition == 0) {
+			yes = true;
+		} else if (r.condition == 2) {  // params: the label, and 0 this world or 1 the whole game
+			if (r.params[1] == 0 || r.params[1] == 1) {
+				for (const std::set<int32_t> &labels : on) {
+					yes = yes || labels.count(r.params[0]) > 0;
+				}
+				yes = yes || (r.params[1] == 1 && game.elsewhere.count(r.params[0]) > 0);
+			}
+		} else if (r.condition == 3) {
+			yes = game.open_world;
+		}
+		return (r.condition_flags & 1) ? !yes : yes;
+	}
+
+	bool run(const LabelRule &r, const LabelGame &game) {
+		if (r.entries.empty() || r.choose == 0 || !holds(r, game)) {
+			return true;
+		}
+		chosen.clear();
+		if (r.choose < 0 || size_t(r.choose) >= r.entries.size()) {
+			for (const LabelEntry &e : r.entries) {
+				if (!apply(e)) {
+					return false;
+				}
+			}
+			return true;
+		}
+		std::vector<const LabelEntry *> left;
+		int32_t picks = r.choose;
+		for (const LabelEntry &e : r.entries) {
+			if (game.open_world && e.weight > 0.0f && game.required.count(e.label) > 0) {
+				apply(e);  // a bounty's: taken outright, one choice used up
+				picks--;
+			} else {
+				left.push_back(&e);
+			}
+		}
+		for (; picks > 0; picks--) {
+			double total = 0.0;
+			for (const LabelEntry *e : left) {
+				total += e->weight;
+			}
+			if (left.empty() || !(total > 0.0)) {
+				return false;
+			}
+			double at = total * (double(rng.next()) / 4294967296.0), sum = 0.0;
+			size_t pick = left.size() - 1;
+			for (size_t i = 0; i < left.size(); i++) {
+				sum += left[i]->weight;
+				if (at <= sum) {
+					pick = i;
+					break;
+				}
+			}
+			const LabelEntry *e = left[pick];
+			left.erase(left.begin() + ptrdiff_t(pick));
+			if (!apply(*e)) {
+				return false;
+			}
+		}
+		return true;
+	}
+};
+
+}  // namespace
+
+SceneLabels run_label_rules(const std::vector<LabelRule> &rules, const std::vector<std::vector<int32_t>> &potential,
+		const std::vector<std::pair<double, double>> &places, const LabelGame &game, bool &failed) {
+	GameRandom rng(game.seed);
+	SceneLabels on(potential.size());
+	failed = false;
+	for (int attempt = 0; attempt < std::max(game.attempts, 1); attempt++) {
+		LabelRun run{ potential, places, rng, SceneLabels(potential.size()), {} };
+		failed = false;
+		for (const LabelRule &r : rules) {
+			if (!run.run(r, game)) {
+				failed = true;
+				break;
+			}
+		}
+		on = run.on;
+		if (!failed) {
+			break;
+		}
+	}
+	return on;
+}
+
 WorldLayout lay_out_world(const WorldFile &world, const std::map<uint32_t, SceneInfo> &scenes,
-		const std::map<uint32_t, MarkerSet> &sets) {
+		const std::map<uint32_t, MarkerSet> &sets, const SceneLabels *labels) {
 	WorldLayout layout;
 	auto place = [&](PlacedMarker &&placed) {
 		if (placed.marker.type == MARKER_SUB_SCENE) {
@@ -613,7 +830,9 @@ WorldLayout lay_out_world(const WorldFile &world, const std::map<uint32_t, Scene
 		}
 		layout.markers.push_back(std::move(placed));
 	};
+	size_t index = 0;
 	for (const SceneEntry &entry : world.scene_entries()) {
+		const size_t at = index++;
 		auto scene = scenes.find(entry.handle);
 		if (scene == scenes.end()) {
 			layout.missing_scenes.push_back(entry.handle);
@@ -626,6 +845,10 @@ WorldLayout lay_out_world(const WorldFile &world, const std::map<uint32_t, Scene
 				layout.missing_marker_sets.push_back(set_handle);
 				continue;
 			}
+			if (labels != nullptr && !set->second.always_active()
+					&& (at >= labels->size() || (*labels)[at].count(set->second.label) == 0)) {
+				continue;  // nothing switched it on in this scene
+			}
 			for (const Marker &marker : set->second.markers) {
 				double v[3] = { marker.position[0], marker.position[1], marker.position[2] };
 				double moved[3];
@@ -635,12 +858,13 @@ WorldLayout lay_out_world(const WorldFile &world, const std::map<uint32_t, Scene
 				p.marker_set = set_handle;
 				p.in_scene = true;
 				p.scene = entry;
+				p.entry = at;
 				for (int i = 0; i < 3; i++) {
 					p.position[i] = double(entry.position[i]) + moved[i];
 				}
 				double mq[4] = { marker.rotation[0], marker.rotation[1], marker.rotation[2], marker.rotation[3] };
 				quat_multiply(q, mq, p.rotation);
-				p.conditional = !set->second.always_active();
+				p.conditional = labels == nullptr && !set->second.always_active();
 				p.label = set->second.label;
 				place(std::move(p));
 			}

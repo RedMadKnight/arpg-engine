@@ -75,6 +75,7 @@ struct Quest {
 	int32_t bounty_act = -1, bounty_kind = -1, bounty_reward_tier = 0, bounty_world = -1;
 	int32_t bounty_actor = -1, bounty_actor_world = -1, bounty_actor_area = -1;
 	int32_t bounty_required_scene = -1, bounty_required_scene_world = -1;
+	int32_t bounty_label = -1, bounty_label_2 = -1, bounty_required_scene_2_world = -1;  // marker set labels (-1 none)
 	std::vector<QuestObjectiveSet> unassigned;
 	std::vector<std::vector<QuestFailure>> unassigned_failures;
 	std::vector<QuestStep> steps;

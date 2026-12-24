@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -137,8 +138,25 @@ struct SceneCluster {
 	SubSceneGroup default_group;
 };
 
+// The server block's label rules (d3sno cov_layouts LabelRuleSet, LabelRule, LabelCondition, LabelEntry):
+// each rule picks `choose` of its entries, the labels of the marker sets it switches on.
+struct LabelEntry {
+	int32_t label = -1, flags = 0;
+	float weight = 0;
+	int32_t count_min = 0, count_max = 0;
+};
+
+struct LabelRule {
+	std::string name;
+	int32_t condition = 0, condition_flags = 0;
+	int32_t params[4] = { 0, 0, 0, 0 };
+	int32_t choose = 0;
+	std::vector<LabelEntry> entries;
+};
+
 struct WorldFile {
 	std::vector<SceneCluster> clusters;
+	std::vector<LabelRule> label_rules;
 	uint32_t is_generated = 0;
 	bool has_server = false;
 	size_t generator_count = 0;
@@ -156,6 +174,7 @@ struct PlacedMarker {
 	Marker marker;
 	uint32_t marker_set = 0;
 	bool in_scene = false;  // false for a set on the world itself
+	size_t entry = 0;       // the scene entry's place in the world's lists (in_scene)
 	SceneEntry scene;
 	double position[3] = { 0, 0, 0 };
 	double rotation[4] = { 0, 0, 0, 1 };
@@ -174,8 +193,29 @@ struct WorldLayout {
 // switched on (-1: none).
 struct SubSceneFill {
 	SceneEntry entry;
+	size_t parent = 0;  // the place of the scene entry whose slot it fills
 	int32_t label = -1;
 };
+
+// The labels switched on in each scene entry, by its place in the world's lists.
+typedef std::vector<std::set<int32_t>> SceneLabels;
+
+// What the label rules are run with (braki2 _opis_label_rules): the game's seed for the world, the
+// adventure mode, the labels its open bounties need here, the labels on in the game's other worlds.
+struct LabelGame {
+	uint32_t seed = 0;
+	bool open_world = false;
+	std::set<int32_t> required, elsewhere;
+	int attempts = 4;  // a fixed world is built with the last one's labels; a generated one is laid out anew
+};
+
+// Runs a world's label rules in their order over its scenes (`potential`: the labels of each scene's
+// marker sets; `places`: x, y). A rule takes all its entries, or `choose` of them by weight without
+// repeats; an entry puts its label on every scene that has it (flag 1), or on count_min..count_max of
+// them at random or the farthest from those the rule chose before (flag 2), without those (flag 8); an
+// entry that must spawn (flag 4) and cannot fails the attempt. `failed` says the last attempt did.
+SceneLabels run_label_rules(const std::vector<LabelRule> &rules, const std::vector<std::vector<int32_t>> &potential,
+		const std::vector<std::pair<double, double>> &places, const LabelGame &game, bool &failed);
 
 // d3sno's fill_sub_scenes (D3_opis 72, SC7): the slots of `layout` grouped by their scene entry's
 // cluster, each cluster with its own xorshift32 source from `seed`, the groups whose condition is -1 or
@@ -189,9 +229,10 @@ bool parse_scene_info(const uint8_t *data, size_t size, const std::string &build
 bool parse_marker_set(const uint8_t *data, size_t size, const std::string &build, MarkerSet &out, std::string *error);
 bool parse_world(const uint8_t *data, size_t size, const std::string &build, WorldFile &out, std::string *error);
 
-// d3sno's lay_out_world without active labels (every set is made; a labelled one is conditional).
+// d3sno's lay_out_world. Without `labels` every set is made, a labelled one conditional; with them a
+// scene's labelled set is made only where its label is on (a set on the world itself always).
 // Both maps are keyed by handle; a missing scene or set is listed, not an error.
 WorldLayout lay_out_world(const WorldFile &world, const std::map<uint32_t, SceneInfo> &scenes,
-		const std::map<uint32_t, MarkerSet> &sets);
+		const std::map<uint32_t, MarkerSet> &sets, const SceneLabels *labels = nullptr);
 
 }  // namespace d3

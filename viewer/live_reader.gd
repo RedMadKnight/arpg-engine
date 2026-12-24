@@ -21,6 +21,7 @@ const DEEP := 4           # how far a file's own files are followed (an effect's
 var main: Node
 var lock := Mutex.new()
 var jobs: Array = []      # under lock: [kind, name], the next first
+var later: Array = []     # under lock: those nobody waits for, read when `jobs` are done
 var made: Array = []      # under lock: [kind, name, result]
 var halt := false         # under lock
 var thread: Thread = null
@@ -28,11 +29,11 @@ var asked := {}           # "kind:name" -> true until handed over
 var waits: Array = []     # [kind, name, what to do then, the latest time (ms)]
 var needs := {}           # "kind:name" -> [[kind, name]] it needs besides itself
 var actors_done := {}     # actor file -> true once its model is made (or it has none)
-var at_once := false      # a call put off is being made: it is not put off again
+var at_once := ""         # "kind:name" whose call put off is being made: it is not put off again
 
 
 func open() -> bool:
-	if at_once or not (main.ahead_threads as Array).is_empty() or (main.helpers as Array).size() <= HELPER:
+	if not (main.ahead_threads as Array).is_empty() or (main.helpers as Array).size() <= HELPER:
 		return false
 	main.ahead_lock.lock()
 	var state := String(main.helper_state[HELPER]) if main.helper_state.size() > HELPER else ""
@@ -45,7 +46,7 @@ func open() -> bool:
 ## "particle" (.prt with its textures and the actor its particles are), "actor" (.acr: its model, its
 ## standing animation and its own particles), "voice" (.cnv: its voice bank's samples).
 func postpone(kind: String, name: String, then := Callable()) -> bool:
-	if name.is_empty() or not open() or ready(kind, name):
+	if name.is_empty() or at_once == kind + ":" + name or not open() or ready(kind, name):
 		return false
 	ask(kind, name)
 	if then.is_valid():
@@ -59,10 +60,7 @@ func ask(kind: String, name: String, first := true) -> void:
 		return
 	asked[key] = true
 	lock.lock()
-	if first:
-		jobs.push_front([kind, name])
-	else:
-		jobs.append([kind, name])
+	(jobs if first else later).append([kind, name])
 	lock.unlock()
 	_run()
 
@@ -127,16 +125,21 @@ func tick() -> void:
 	var due: Array = []
 	var left: Array = []
 	for w: Array in waits:
-		if due.is_empty() and (now >= int(w[3]) or ready(w[0], w[1])):  # one a frame: they may be costly together
+		if now >= int(w[3]) or ready(w[0], w[1]):
 			due.append(w)
 		else:
 			left.append(w)
-	waits = left
-	for w: Array in due:
+	waits = left  # (what the calls put off themselves is added to it)
+	t0 = Time.get_ticks_usec()
+	for i in due.size():
+		var w: Array = due[i]
+		if i > 0 and Time.get_ticks_usec() - t0 > HAND_OVER:  # the rest in the next frame, first
+			waits = due.slice(i) + waits
+			break
 		if (w[2] as Callable).is_valid():
-			at_once = true
+			at_once = "%s:%s" % [w[0], w[1]]
 			(w[2] as Callable).call()
-			at_once = false
+			at_once = ""
 
 
 ## Everything asked for dropped, the thread done (a world built, another folder); nothing read is a node.
@@ -148,6 +151,7 @@ func stop() -> void:
 		thread.wait_to_finish()
 		thread = null
 	jobs = []
+	later = []
 	made = []
 	halt = false
 	asked = {}
@@ -160,7 +164,7 @@ func _run() -> void:
 	if thread != null or not open():
 		return
 	lock.lock()
-	var idle := jobs.is_empty()
+	var idle := jobs.is_empty() and later.is_empty()
 	lock.unlock()
 	if idle:
 		return
@@ -173,10 +177,10 @@ func _run() -> void:
 func _work(h: Object) -> void:
 	while true:
 		lock.lock()
-		if halt or jobs.is_empty():
+		if halt or jobs.is_empty() and later.is_empty():
 			lock.unlock()
 			return
-		var job: Array = jobs.pop_front()
+		var job: Array = jobs.pop_front() if not jobs.is_empty() else later.pop_front()
 		lock.unlock()
 		var result: Variant = _read(h, job[0], job[1])
 		lock.lock()

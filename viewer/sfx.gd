@@ -224,6 +224,10 @@ func _flush_hits() -> void:
 ## `impulse` (1 a plain play, 0 an animation key's event: no impulse attenuation), by its record's
 ## rules (braki 62): limit, cooldown, not near the hero, falloff from the hero.
 func play_at(sound: String, at: Vector3, offset := 0.0, impulse := 1.0) -> void:
+	var known: Dictionary = (audio.get("sound_infos") as Dictionary).get(sound, {})
+	if float(known.get("falloff_max", 0.0)) > 0.0 and hero_at.is_valid() \
+			and at.distance_to(hero_at.call()) >= float(known["falloff_max"]):
+		return  # out of hearing: not worth reading
 	var fetch: Callable = audio.get("fetch")
 	if fetch.is_valid() and bool(fetch.call("sound", sound, play_at.bind(sound, at, offset, impulse))):
 		return  # played as soon as it is read (live_reader.gd)

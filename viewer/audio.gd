@@ -410,7 +410,7 @@ func sound_pick(sound: String, impulse := 1.0) -> Dictionary:
 	if not flags & SND_IN_ORDER and rows.size() > 1 and fetch.is_valid():
 		# those read already, while the others are still being read for the next times (live_reader.gd)
 		var there := rows.filter(func(i: int) -> bool:
-				return streams.has("%s|%d" % [String(perms[i].get("bank", "")), int(perms[i].get("sample_hash", 0))]))
+				return streams.get("%s|%d" % [String(perms[i].get("bank", "")), int(perms[i].get("sample_hash", 0))]) != null)
 		if not there.is_empty() and there.size() < rows.size():
 			rows = there
 	if flags & SND_NO_REPEAT and rows.size() > 1:

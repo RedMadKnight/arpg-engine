@@ -770,6 +770,7 @@ func _clear_model() -> void:
 	kept_corpses = []
 	marked = []
 	by_actor_of = null
+	targets_of = null
 	actor_cells_of = null
 	on_screen = []
 	if is_instance_valid(follower_piece):  # the hired follower comes again into the next world
@@ -12902,6 +12903,7 @@ func _stop_ahead() -> void:
 			v.free()
 	ahead = {}
 	ahead_queue = []
+	ahead_stop = false  # (all its threads are done: what is claimed in play is read by the fights' thread)
 	ahead_lock.unlock()
 
 
@@ -18669,6 +18671,7 @@ func _lore_of(g: Object, it: Dictionary) -> String:
 ## a rug before the floor it lies on (ours: bounds, not the triangles).
 const SURFACE_CELL := 16.0
 const SURFACE_RELIST := 5.0
+const SURFACE_WAIT_MOST := 60.0
 const SURFACE_BELOW := 1.5
 const SURFACE_ABOVE := 0.5
 var surface_cells := {}   # Vector2i -> [[AABB, surface file], ...] (global space)
@@ -18700,8 +18703,7 @@ func surface_at(node: Node3D) -> Dictionary:
 						surface_cells[key] = []
 					surface_cells[key].append([box, String(mi.get_meta("surface"))])
 		# nothing new in it (the node stands off every part): the next listing, 40 ms of a town's, twice as late
-		if listed == surface_cells.size():
-			surface_wait *= 2.0
+		surface_wait = minf(surface_wait * 2.0, SURFACE_WAIT_MOST) if listed == surface_cells.size() else SURFACE_RELIST
 		surface_listed = Time.get_ticks_msec() / 1000.0
 	var best := ""
 	var area := INF
@@ -18808,10 +18810,10 @@ func learn_lore(name: String, voiced := false) -> void:
 	if voiced:
 		var cnv := String(journal.call("lore_conversation", name))
 		if not cnv.is_empty() and walker != null:
-			if quests != null:
-				(quests.get("heard") as Dictionary)[cnv] = true
 			var say := func() -> void:
 				if walker != null and is_instance_valid(walker):
+					if quests != null:
+						(quests.get("heard") as Dictionary)[cnv] = true
 					talk.call("say", cnv, walker, player_choice, world_actors)
 			if not live_reader.postpone("voice", cnv, say):
 				say.call()
@@ -27789,6 +27791,7 @@ func _stop_server() -> void:
 func _exit_tree() -> void:
 	if worker != null:
 		worker.wait_to_finish()
+	_stop_ahead()  # what play reads on threads too
 	_join_openers(true)
 	_join_indexer()
 	_join_navigation()

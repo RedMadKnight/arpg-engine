@@ -16,6 +16,7 @@ const FACTOR_ONE := 2                      # a blend's target factor: kept whole
 const EDGE_POWER := 2.0
 
 const DEPTH_ALWAYS := 8                    # a pass's depth function: drawn whatever is before it
+const SOFT := 6.0                          # world units a soft glow goes out over where it meets the scene
 const LIFT := 20.0                         # fx_layers.gdshader, particle.gdshader: lift (world units, ours)
 
 static var programs := {}  # render modes -> PROGRAM drawn so
@@ -175,6 +176,9 @@ static func _by_steps(how: Dictionary, stages: PackedInt32Array, slots: Dictiona
 	var pma := int(how.get("pma", 0))
 	var modes := "blend_premul_alpha" if pma != 0 else "blend_add" if dst == FACTOR_ONE else "blend_mix"
 	m.set_shader_parameter("times_opacity", pma == 1)
+	m.set_shader_parameter("front_only", how.has("front"))
+	m.set_shader_parameter("fade_twice", how.has("twice"))
+	m.set_shader_parameter("soft_range", SOFT if how.has("soft") else 0.0)
 	m.set_shader_parameter("stored_fade", modes == "blend_add" and int(how.get("edge", 0)) in [1, 4])
 	m.set_shader_parameter("edge", int(how.get("edge", 0)))
 	m.set_shader_parameter("edge_power", EDGE_POWER)

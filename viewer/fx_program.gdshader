@@ -21,6 +21,10 @@ uniform int colour_count = 0;
 uniform int opacity_count = 0;
 uniform int edge = 0;
 uniform float edge_power = 2.0;
+uniform bool front_only = false;     // its far sides, an inverse fall-off never clamped, show nothing
+uniform bool fade_twice = false;     // the opacity is in the vertex's value and in the pixel's
+uniform float soft_range = 0.0;      // world units before the scene over which it goes out; 0: none
+uniform sampler2D depth_tex : hint_depth_texture, filter_nearest;
 // an added light that fades towards its edge: its opacity taken on the stored values too, as the game's blend does.
 // Taken on the linear ones a faint rim came out far too bright and a soft halo stood as a solid ball. Exact over the
 // dark, a little faint over the bright (ours: the blend itself is the renderer's).
@@ -41,10 +45,11 @@ void vertex() {
 	if (edge == 3) {
 		edge_alpha = COLOR.a;
 	} else if (edge != 0) {
-		float d = clamp(dot(normalize(MODELVIEW_NORMAL_MATRIX * NORMAL), normalize(-eye)), 0.0, 1.0);
+		float facing = dot(normalize(MODELVIEW_NORMAL_MATRIX * NORMAL), normalize(-eye));
+		float d = clamp(facing, 0.0, 1.0);
 		edge_alpha = d > 0.0 ? pow(d, edge_power) : 0.0;
 		if (edge == 4) {
-			edge_alpha = 1.0 - edge_alpha;
+			edge_alpha = front_only && facing < 0.0 ? 0.0 : 1.0 - edge_alpha;
 		}
 	}
 	own_place = VERTEX;
@@ -115,6 +120,12 @@ void fragment() {
 		a = s.w > 0.5 ? clamp(a, 0.0, 1.0) : a;
 	}
 	a = clamp(a, 0.0, 1.0) * faded;  // (a program that knows no opacity fades all the same; ours)
+	a *= fade_twice ? fade : 1.0;
+	if (soft_range > 0.0) {
+		float d = texture(depth_tex, SCREEN_UV).r;
+		vec4 scene = INV_PROJECTION_MATRIX * vec4(SCREEN_UV * 2.0 - 1.0, d, 1.0);
+		a *= clamp((VERTEX.z - scene.z / scene.w) / soft_range, 0.0, 1.0);
+	}
 	if (a <= alpha_ref) {
 		discard;
 	}

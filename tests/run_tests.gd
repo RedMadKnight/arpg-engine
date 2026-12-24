@@ -37,6 +37,7 @@ func _run() -> void:
 	_attachment_checks()
 	_reparent_checks()
 	_let_go_checks()
+	_start_order_checks()
 	_native_hardpoint_checks()
 	_lua_checks()
 	_smooth_path_checks()
@@ -825,6 +826,16 @@ func _native_hardpoint_checks() -> void:
 	check(a.offered().size() == 1 and a.offered()[0][0] == "hp_helm", "only named slots are offered")
 	check(Attachments.transform_of(a.find("hp_helm")).origin == Vector3(0, 0, 2), "its transform is kept")
 	check(a.hardpoints[1]["name"] == null, "a hash of no slot name has no name")
+
+
+## A generated world's starts: the entrance tile's comes before a dead end's of the same number.
+func _start_order_checks() -> void:
+	const Main := preload("res://viewer/main.gd")
+	var starts := [{"dest_entrance": 172, "scene": 0}, {"dest_entrance": 171, "scene": 2}, {"dest_entrance": 172, "scene": 1}]
+	var order := Main.starts_in_order(starts, [{"kind": 0}, {"kind": 1}, {"kind": 2}]).map(
+			func(m: Dictionary) -> int: return int(m["scene"]))
+	check(order == [1, 2, 0], "the entrance's start first, then the exit's: " + str(order))
+	check(Main.starts_in_order(starts, []) == starts, "a world not generated keeps its starts' order")
 
 
 ## The textures kept from earlier worlds: what nobody else holds goes, what is in use stays (main.gd).

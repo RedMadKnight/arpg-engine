@@ -1672,6 +1672,7 @@ func _show_native_world(name: String) -> void:
 	_stop_ahead()
 	g.call("trim_memory")  # what the reading used and freed (about 1 GB for a town) back to the system
 	_warm_flash(root)
+	start_points = starts_in_order(start_points, (w.get("dungeon", {}) as Dictionary).get("placed", []))
 	lines.append(_place_navigation(g, root, scenes))
 	if walker != null:  # the models about where the hero stands, before the world shows
 		_fill_far(walker.position, FILL_REACH)
@@ -2860,6 +2861,18 @@ func _overlay_box(text: String, root: Node3D, make: Callable) -> void:
 		if made[0] != null and is_instance_valid(made[0]):
 			(made[0] as Node3D).visible = on)
 	world_box.add_child(box)
+
+
+## A generated world's start locations, the entrance tile's first, then the exit's, then the others': a
+## tile laid as a plain room or a dead end may bear one of the same number (trDun_Cath_W_Dead_End_01's
+## 172, the cathedral's entrance's own), and the hero comes out at the entrance (`placed`: Dungeon.generate).
+static func starts_in_order(starts: Array, placed: Array) -> Array:
+	var ranks: Array = [[], [], []]
+	for m: Dictionary in starts:
+		var scene := int(m.get("scene", -1))
+		var kind := int(placed[scene].get("kind", -1)) if scene >= 0 and scene < placed.size() else -1
+		ranks[0 if kind == Dungeon.KIND_ENTRANCE else (1 if kind == Dungeon.KIND_EXIT else 2)].append(m)
+	return ranks[0] + ranks[1] + ranks[2]
 
 
 ## Where the hero appears. Come through a portal: the Start_Location_0 marker numbered as the

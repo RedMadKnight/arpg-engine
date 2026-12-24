@@ -1531,6 +1531,7 @@ func _show_native_world(name: String) -> void:
 			if to != here:
 				var back := m.duplicate()
 				back["dest_world"] = to
+				back["last"] = true
 				_add_way(back)
 		if marker_name == "Savepoint" and (m.get("tags", {}) as Dictionary).has(0x80a80):
 			save_points.append({"position": m["position"], "number": int(m["tags"][0x80a80]),
@@ -2875,6 +2876,17 @@ static func starts_in_order(starts: Array, placed: Array) -> Array:
 	return ranks[0] + ranks[1] + ranks[2]
 
 
+## The way among `list` that leads to `world`, {} for none: where the hero comes out when no start bears
+## the number asked for (the cathedral's exit tiles have no start 171, which Cain's hall leads back to;
+## ours). A way whose own marker names the world goes before one that only leads back to the last (`last`).
+static func way_back_to(list: Array, world: String) -> Dictionary:
+	var found := {}
+	for w: Dictionary in list:
+		if (w["worlds"] as Array).has(world) and (found.is_empty() or found.get("last", false) and not w.get("last", false)):
+			found = w
+	return found
+
+
 ## Where the hero appears. Come through a portal: the Start_Location_0 marker numbered as the
 ## portal's entrance (marker tags Entrance Name To Find and Entrance Name). Back in the world of its
 ## last save point: that Savepoint marker (tag Save point Number). A new hero: the world's
@@ -2894,6 +2906,9 @@ func _start_marker() -> Dictionary:
 		for m: Dictionary in start_points:
 			if int(m.get("dest_entrance", -2)) == arrival_entrance:
 				return m
+		var back := way_back_to(ways, String(current_hero.get("came_from", "")))
+		if not back.is_empty():
+			return {"position": back["position"], "rotation": Quaternion.IDENTITY}
 	var saved: Dictionary = current_hero.get("save_point", {})
 	if String(saved.get("world", "")) == String(current_hero.get("world", "")):
 		for sp: Dictionary in save_points:  # the save point the hero last reached in this world
@@ -13982,7 +13997,8 @@ func _add_way(m: Dictionary) -> void:
 			w["area"] = maxf(float(w.get("area", WAY_CLICK)), area)
 			return
 	ways.append({"position": at, "worlds": [m["dest_world"]], "entrance": int(m.get("entrance", -1)),
-			"area": area, "actor": String(m.get("actor", "")), "encounter": String(m.get("encounter", ""))})
+			"area": area, "actor": String(m.get("actor", "")), "encounter": String(m.get("encounter", "")),
+			"last": bool(m.get("last", false))})
 
 
 ## How far from a way's place a click on the ground takes it: the size of its marker's actor (the

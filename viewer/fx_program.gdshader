@@ -21,6 +21,10 @@ uniform int colour_count = 0;
 uniform int opacity_count = 0;
 uniform int edge = 0;
 uniform float edge_power = 2.0;
+// an added light that fades towards its edge: its opacity taken on the stored values too, as the game's blend does.
+// Taken on the linear ones a faint rim came out far too bright and a soft halo stood as a solid ball. Exact over the
+// dark, a little faint over the bright (ours: the blend itself is the renderer's).
+uniform bool stored_fade = false;
 uniform bool times_opacity = false;  // the colour is times the opacity
 uniform float alpha_ref = 0.0;
 uniform float age = -1.0;  // the particle's age in seconds; below 0 the clock
@@ -114,6 +118,11 @@ void fragment() {
 	if (a <= alpha_ref) {
 		discard;
 	}
-	ALBEDO = linear(clamp(rgb, 0.0, 1.0)) * (times_opacity ? a : 1.0);
-	ALPHA = a;
+	if (stored_fade) {
+		ALBEDO = linear(clamp(rgb, 0.0, 1.0) * a);
+		ALPHA = 1.0;
+	} else {
+		ALBEDO = linear(clamp(rgb, 0.0, 1.0)) * (times_opacity ? a : 1.0);
+		ALPHA = a;
+	}
 }

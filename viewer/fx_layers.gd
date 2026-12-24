@@ -175,6 +175,7 @@ static func _by_steps(how: Dictionary, stages: PackedInt32Array, slots: Dictiona
 	var pma := int(how.get("pma", 0))
 	var modes := "blend_premul_alpha" if pma != 0 else "blend_add" if dst == FACTOR_ONE else "blend_mix"
 	m.set_shader_parameter("times_opacity", pma == 1)
+	m.set_shader_parameter("stored_fade", modes == "blend_add" and int(how.get("edge", 0)) in [1, 4])
 	m.set_shader_parameter("edge", int(how.get("edge", 0)))
 	m.set_shader_parameter("edge_power", EDGE_POWER)
 	m.set_shader_parameter("alpha_ref", float(how.get("ref", 0)) / 255.0)

@@ -23,7 +23,7 @@ uniform float fade = 1.0;              // the particle's opacity
 uniform float wipe_sign = 1.0;         // the wipe's way along its scroll (d3sno: + inferred)
 // an edge-alpha shader map (edge_alpha_additive_unlit: a lantern's or a fire's glow sphere): its alpha
 // falls to nothing where the surface turns away from the eye, a soft halo with no rim; 2 (invEdgeAlpha):
-// the other way, clear facing the eye, seen at its rim (ours: the falloff linear in the facing)
+// the other way, clear facing the eye, seen at its rim (for the few maps with no steps of their own in actor_programs.gd)
 uniform int edge_mode = 0;
 // an edge-alpha glow sphere is drawn by its facing half only (both halves added doubled it: a solid ball) and
 // fades where it goes into the walls and the floor over `soft_range` (ours: a sphere cut by them stood with a
@@ -42,7 +42,7 @@ void fragment() {
 		a *= (at.y < 0.0 || at.y > 1.0) ? 0.0 : (wipe_from_alpha ? w.a : w.r);
 	}
 	if (edge_mode != 0) {
-		float facing = abs(dot(normalize(NORMAL), normalize(VIEW)));
+		float facing = pow(abs(dot(normalize(NORMAL), normalize(VIEW))), 2.0);  // (its material's power is not known here)
 		a *= edge_mode == 1 ? facing : 1.0 - facing;
 		if (!FRONT_FACING) {
 			a = 0.0;

@@ -1933,12 +1933,6 @@ func _glow_materials(piece: Node3D, only_fx := false, keep_alpha := false) -> in
 		if String(ParticleSystem.blend_tokens(shader_map)["blend"]) == "distortion" or FxLayers.distorts(g, shader_map):
 			mi.visible = false
 			continue
-		if _edge_mode(shader_map) != 0:
-			# an edge-alpha glow sphere, the inverse one too (a flash's or a nova's bubble) (edge_alpha_additive_unlit: a fire's g_LightGlow_*, a power's or a
-			# projectile's halo) is not shown anywhere: the game draws it, but ours, without its material's
-			# falloff power, stood as a solid ball (the user's choice: hidden; as in actor_particles.gd)
-			mi.visible = false
-			continue
 		if mi.mesh.get_surface_count() > 0 and mi.get_surface_override_material(0) is ShaderMaterial:
 			if (mi.get_surface_override_material(0) as ShaderMaterial).has_meta("glow"):
 				done += 1  # (glowing already: its template's, _piece_template)

@@ -41,4 +41,13 @@ bool parse_texture(const uint8_t *data, size_t size, const std::string &build, T
 bool decode_texture(const Texture &tex, int level, int face, int z, std::vector<uint8_t> &rgba, uint32_t &width,
 		uint32_t &height, std::string &error);
 
+// 1, 3 or 5 for a texture stored in DXT1, DXT3 or DXT5 blocks, else 0.
+int block_format(const Texture &tex);
+
+// The first face's blocks as stored: its first level, or (chain) level after level down to 1 x 1, as
+// Godot's Image takes them (those of one block the file lacks in one colour, the mean); chain comes back
+// false for a file with one level only: the game draws it so. False when the file is not in blocks, is a
+// volume or its levels end earlier.
+bool texture_blocks(const Texture &tex, bool &chain, std::vector<uint8_t> &out, std::string &error);
+
 }  // namespace d3

@@ -626,7 +626,10 @@ bool parse_texture(const uint8_t *data, size_t size, const std::string &build, T
 	return true;
 }
 
-bool decode_texture(const Texture &tex, int level, int face, int z, std::vector<uint8_t> &rgba, uint32_t &width,
+namespace {
+
+// One level's elements (pixels or blocks) in reading order, as stored.
+bool level_elements(const Texture &tex, int level, int face, int z, std::vector<uint8_t> &raw, uint32_t &width,
 		uint32_t &height, std::string &error) {
 	Format f = format_of(tex.format);
 	if (f.kind == UNKNOWN) {
@@ -672,7 +675,7 @@ bool decode_texture(const Texture &tex, int level, int face, int z, std::vector<
 		width = tex.level_width(level);
 		height = tex.level_height(level);
 	}
-	std::vector<uint8_t> raw;
+	raw.clear();
 	raw.reserve(offsets.size() * f.bpp);
 	for (size_t at : offsets) {
 		size_t stop = std::min(at + f.bpp, tex.payload_size);
@@ -688,12 +691,98 @@ bool decode_texture(const Texture &tex, int level, int face, int z, std::vector<
 		for (size_t i = 0; i + 1 < raw.size(); i += 2) {
 			std::swap(raw[i], raw[i + 1]);
 		}
-		decode_elements(f.kind, false, true, raw, width, height, rgba);
-		return true;
 	}
+	return true;
+}
+
+}  // namespace
+
+bool decode_texture(const Texture &tex, int level, int face, int z, std::vector<uint8_t> &rgba, uint32_t &width,
+		uint32_t &height, std::string &error) {
+	std::vector<uint8_t> raw;
+	if (!level_elements(tex, level, face, z, raw, width, height, error)) {
+		return false;
+	}
+	Format f = format_of(tex.format);
+	bool x360 = tex.build == "x360";
 	// x360 ARGB1555 is the stored big-endian word and ARGB8888 is A, R, G, B: the ps3 rules
 	decode_elements(f.kind, tex.build == "ps3" || x360, tex.build == "switch", raw, width, height, rgba);
 	return true;
+}
+
+int block_format(const Texture &tex) {
+	switch (format_of(tex.format).kind) {
+		case DXT1:
+			return 1;
+		case DXT3:
+			return 3;
+		case DXT5:
+			return 5;
+		default:
+			return 0;
+	}
+}
+
+namespace {
+
+// One block of one colour, the mean of the pixels.
+std::vector<uint8_t> mean_block(const std::vector<uint8_t> &rgba, Kind kind) {
+	uint64_t sum[4] = {};
+	size_t count = rgba.size() / 4;
+	for (size_t i = 0; i < count * 4; i++) {
+		sum[i % 4] += rgba[i];
+	}
+	uint32_t mean[4];
+	for (int c = 0; c < 4; c++) {
+		mean[c] = count ? uint32_t((sum[c] + count / 2) / count) : 0;
+	}
+	std::vector<uint8_t> out;
+	if (kind == DXT3) {
+		out.assign(8, uint8_t((mean[3] + 8) / 17 * 17));
+	} else if (kind == DXT5) {
+		out = { uint8_t(mean[3]), uint8_t(mean[3]), 0, 0, 0, 0, 0, 0 };
+	}
+	uint32_t colour = (mean[0] * 31 + 127) / 255 << 11 | (mean[1] * 63 + 127) / 255 << 5 | (mean[2] * 31 + 127) / 255;
+	for (int i = 0; i < 2; i++) {
+		out.push_back(uint8_t(colour));
+		out.push_back(uint8_t(colour >> 8));
+	}
+	out.insert(out.end(), 4, 0);
+	return out;
+}
+
+}  // namespace
+
+bool texture_blocks(const Texture &tex, bool &chain, std::vector<uint8_t> &out, std::string &error) {
+	out.clear();
+	if (!block_format(tex) || tex.depth != 1 || tex.width < 4 || tex.height < 4) {
+		return fail(error, "no blocks to hand on");
+	}
+	std::vector<uint8_t> raw;
+	for (int level = 0;; level++) {
+		uint32_t w = tex.level_width(level), h = tex.level_height(level);
+		if (level < tex.levels()) {
+			if (!level_elements(tex, level, 0, 0, raw, w, h, error)) {
+				return false;
+			}
+		} else if (level == 1) {
+			chain = false;  // one level is all the game has
+			return true;
+		} else if (w > 4 || h > 4) {
+			return fail(error, "the file's levels end early");
+		} else if (level == tex.levels()) {  // the last ones, of one block each: the mean of the level before
+			std::vector<uint8_t> rgba;
+			uint32_t lw = 0, lh = 0;
+			if (!decode_texture(tex, level - 1, 0, 0, rgba, lw, lh, error)) {
+				return false;
+			}
+			raw = mean_block(rgba, format_of(tex.format).kind);
+		}
+		out.insert(out.end(), raw.begin(), raw.end());
+		if (!chain || (w == 1 && h == 1)) {
+			return true;
+		}
+	}
 }
 
 }  // namespace d3

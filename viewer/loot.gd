@@ -318,6 +318,7 @@ const STAT_NAMES := ["strength", "dexterity", "intelligence", "vitality"]
 var g: Object = null
 var items: Array = []           # item rows (all Items*.gam)
 var by_gbid := {}               # item gbid -> row
+var by_name := {}               # item row name -> the first row so named
 var item_types := {}            # item type gbid -> its row (name, parent, body_slots, labels)
 var type_masks := {}            # item type gbid -> PackedInt64Array(5): its labels and its ancestors'
 var gold_bits: Array = []       # [word, bit] of the Gold item type's labels
@@ -411,7 +412,32 @@ func _init(game: Object, read := {}) -> void:
 						gold_bits.append([k, b])
 	for it: Dictionary in items:
 		by_gbid[int(it["gbid"])] = it
+		if not by_name.has(String(it["name"])):
+			by_name[String(it["name"])] = it
+	_list_by_label()
 	tables = {}  # what is kept is taken out above; the whole tables held on cost about 200 MB
+
+
+## by_label: every item under each label it or its type (or a type above it) has, all labels in one go: gone
+## through for a label at its first drop, the items took 6 ms of a fight's frame each time.
+func _list_by_label() -> void:
+	by_label = {}
+	for it: Dictionary in items:
+		if int(it["flags"]) & NEVER_BY_LABEL:
+			continue
+		var mask: Variant = type_masks.get(int(it["type"]))
+		if mask == null:
+			continue
+		for word in 5:
+			var bits: int = int((mask as PackedInt64Array)[word]) | (int(it["labels"][word]) & 0xFFFFFFFF)
+			var label := word * 32
+			while bits != 0:
+				if bits & 1:
+					if not by_label.has(label):
+						by_label[label] = []
+					by_label[label].append(it)
+				bits >>= 1
+				label += 1
 
 
 ## Whether `player` meets a condition file ("" for none): d3sno evaluate_condition's tests (gender,
@@ -792,21 +818,8 @@ var targeted_class_item_chance := 0.0
 
 
 func _item_by_label(label: int, level: int) -> Dictionary:
-	if not by_label.has(label):
-		var list: Array = []
-		var word := label / 32
-		var bit := 1 << (label % 32)
-		for it: Dictionary in items:
-			if int(it["flags"]) & NEVER_BY_LABEL:
-				continue
-			var mask: Variant = type_masks.get(int(it["type"]))
-			if mask == null:
-				continue
-			if (int((mask as PackedInt64Array)[word]) | (int(it["labels"][word]) & 0xFFFFFFFF)) & bit:
-				list.append(it)
-		by_label[label] = list
 	_read_item_extras()
-	var all: Array = (by_label[label] as Array).filter(legendary_allowed)
+	var all: Array = (by_label.get(label, []) as Array).filter(legendary_allowed)
 	if all.is_empty():
 		return {}
 	_read_drop_table()

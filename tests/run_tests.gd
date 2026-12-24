@@ -36,6 +36,7 @@ func _run() -> void:
 	_game_catalog_checks()
 	_attachment_checks()
 	_reparent_checks()
+	_let_go_checks()
 	_native_hardpoint_checks()
 	_lua_checks()
 	_smooth_path_checks()
@@ -828,6 +829,28 @@ func _native_hardpoint_checks() -> void:
 
 ## Tracks made for a farther parent (ModelLoader.reparent_tracks) on a hand-made skeleton:
 ## spine <- head <- hair (skinned) and head <- mount (not skinned).
+## The textures kept from earlier worlds: what nobody else holds goes, what is in use stays (main.gd).
+func _let_go_checks() -> void:
+	const Main := preload("res://viewer/main.gd")
+	var table := {"none": null, "unread": []}
+	var user := ShaderMaterial.new()
+	_let_go_fill(table, user)
+	for key: String in table.keys():
+		Main._let_texture_go(table, key)
+	check(not table.has("alone") and not table.has("listed"), "textures nobody holds are let go")
+	check(table.get("used") is Texture2D and table.has("none") and table.has("unread") and table.has("used_list")
+			and table["used_list"][0] is Texture2D and table["used_list"].slice(1) == [[2], "name"],
+			"textures in use stay as they were kept: " + str(table))
+
+
+func _let_go_fill(table: Dictionary, user: ShaderMaterial) -> void:
+	for key: String in ["alone", "listed", "used", "used_list"]:
+		var texture := ImageTexture.create_from_image(Image.create(4, 4, false, Image.FORMAT_RGBA8))
+		table[key] = [texture, [2], "name"] if key.contains("list") else texture
+		if key.contains("used"):
+			user.set_shader_parameter(key, texture)
+
+
 func _reparent_checks() -> void:
 	var sk := Skeleton3D.new()
 	for spec in [["spine", -1, Vector3(0, 0, 1)], ["head", 0, Vector3(0, 0, 1)],

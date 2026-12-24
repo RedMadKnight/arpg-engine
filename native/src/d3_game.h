@@ -44,6 +44,14 @@ public:
 	String sha256(const String &name);  // of the bytes read, "" when they cannot be read
 	// A .tex decoded to RGBA8 (one level of one face, or one volume slice); null with get_error() set.
 	Ref<Image> texture(const String &name, int level = 0, int face = 0, int z = 0);
+	// Freed memory the C library keeps given back to the system (glibc; nothing elsewhere).
+	static void trim_memory();
+	// A .tex ready to draw: {image, alpha, grey, coloured}, {} with get_error() set. The image keeps the
+	// file's DXT blocks and (mipmaps) its own levels, 4 to 8 times smaller than RGBA8; decoded to RGBA8, its
+	// levels made here, when it is not in blocks, its levels end early, or it is DXT1 with clear pixels
+	// (Godot draws DXT1 opaque). alpha: a pixel not opaque; grey: 64 sampled pixels without colour (within
+	// 0.08); coloured: the mean saturation of up to 32 x 32 or so sampled pixels.
+	Dictionary texture_ready(const String &name, bool mipmaps = true);
 	// The texture's header: format, width, height, faces, depth, levels, lightmap_v_scale; {} when it
 	// cannot be read.
 	Dictionary texture_info(const String &name);

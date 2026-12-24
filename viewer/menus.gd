@@ -1454,13 +1454,11 @@ func set_backdrop(scene: Control) -> void:
 static func game_frame(g: Object, texture: String, frame: int) -> AtlasTexture:
 	var name := "Textures" + char(92) + texture + ".tex"
 	if not _atlases.has(name):  # each atlas read and uploaded once
-		var image: Image = g.call("texture", name)
-		if image == null:
+		var read: Dictionary = g.call("texture_ready", name, false)
+		if read.is_empty():
 			_atlases[name] = []
 		else:
-			if image.is_compressed():
-				image.decompress()
-			_atlases[name] = [ImageTexture.create_from_image(image),
+			_atlases[name] = [ImageTexture.create_from_image(read["image"]),
 					(g.call("texture_info", name) as Dictionary).get("frames", [])]
 	var entry: Array = _atlases[name]
 	if entry.is_empty() or frame >= (entry[1] as Array).size():

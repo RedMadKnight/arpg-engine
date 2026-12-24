@@ -283,13 +283,11 @@ func _explore() -> void:
 			if dx * dx + dy * dy > r * r:
 				continue
 			var sq := c + Vector2i(dx, dy)
-			if not walk.call("is_open", sq):
-				continue
 			var tk := Vector2i(floori(float(sq.x) / TILE), floori(float(sq.y) / TILE))
-			var tile := _tile(tk)
 			var i := (sq.x - tk.x * TILE) + (sq.y - tk.y * TILE) * TILE
-			if tile["seen"][i] != 0:
-				continue
+			if tiles.has(tk) and tiles[tk]["seen"][i] != 0 or not walk.call("is_open", sq):
+				continue  # (seen first: most are, a few steps on)
+			var tile := _tile(tk)
 			tile["seen"][i] = 1
 			_paint(tile, tk, sq.x - tk.x * TILE, sq.y - tk.y * TILE)
 			dirty[tk] = true

@@ -587,6 +587,7 @@ func _process(_delta: float) -> void:
 	_warm_breakables()
 	_stream_particles()
 	_fill_far_step()
+	_let_go_step()
 	_update_world_players(_delta)
 	_step_wanderers(_delta)
 	_step_scenes(_delta)
@@ -778,6 +779,9 @@ func _clear_model() -> void:
 	by_actor_of = null
 	targets_of = null
 	actor_cells_of = null
+	cells_new = []
+	targets_new = []
+	folk_new = []
 	on_screen = []
 	if is_instance_valid(follower_piece):  # the hired follower comes again into the next world
 		follower_piece.queue_free()
@@ -1342,6 +1346,8 @@ func _show_native_world(name: String) -> void:
 		return
 	_clear_model()
 	shown_world = name
+	world_serial += 1
+	let_go_due = true
 	script_entries = []
 	if power_scripts != null:
 		power_scripts.call("world_changed")
@@ -1662,6 +1668,9 @@ func _show_native_world(name: String) -> void:
 	_language_row(g)
 	_loading_tick(0.92)
 	_stop_ahead()
+	if not current_hero.is_empty():
+		_warm_skills(g)
+	g.call("trim_memory")  # what the reading used and freed (about 1 GB for a town) back to the system
 	_warm_flash(root)
 	lines.append(_place_navigation(g, root, scenes))
 	if walker != null:  # the models about where the hero stands, before the world shows
@@ -5653,8 +5662,7 @@ func _control(g: Object, power: String, struck: Array, stage := -1) -> void:
 	if g == null or struck.is_empty():
 		return
 	if not skill_controls.has(power):
-		var list := "StringList" + char(92) + "Powers.stl|enUS"
-		var texts: Dictionary = g.call("string_list", list) if g.call("has", list) else {}
+		var texts := _english_powers(g)
 		skill_controls[power] = SkillsLib.controls(g, power, texts) if not texts.is_empty() else []
 	var tagged := _power_value(power, TAG_CAUSES_KNOCKBACK, 0.0) != 0.0
 	if tagged:
@@ -6318,10 +6326,30 @@ func movement_scalar() -> float:
 var skill_shares := {}
 
 
+## The powers' English texts (Powers.stl enUS), which the skills' numbers are worked out from: read once (3 to
+## 6 ms), while a world loads.
+var english_powers := {}
+
+
+func _english_powers(g: Object) -> Dictionary:
+	var list := "StringList" + char(92) + "Powers.stl|enUS"
+	if english_powers.is_empty() and g != null and g.call("has", list):
+		english_powers = g.call("string_list", list)
+	return english_powers
+
+
+## What the first blow with each of the hero's skills would work out in the middle of a fight.
+func _warm_skills(g: Object) -> void:
+	for power: Variant in skill_slots:
+		if not String(power).is_empty():
+			_skill_share(g, String(power))
+			_skill_kind(g, String(power))
+			_skill_en(String(power))
+
+
 func _skill_share(g: Object, power: String) -> float:
 	if not skill_shares.has(power):
-		var list := "StringList" + char(92) + "Powers.stl|enUS"
-		var texts: Dictionary = g.call("string_list", list) if g != null and g.call("has", list) else {}
+		var texts := _english_powers(g)
 		var share := SkillsLib.weapon_share(g, power, texts) if not texts.is_empty() else -1.0
 		skill_shares[power] = SKILL_SCALE if share < 0.0 else share
 	return float(skill_shares[power])
@@ -6340,8 +6368,7 @@ func _skill_kind(g: Object, power: String) -> String:
 
 ## The seconds a skill's damage is dealt over (SkillsLib.damage_over), 0 for a blow at once.
 func _skill_over(g: Object, power: String) -> float:
-	var list := "StringList" + char(92) + "Powers.stl|enUS"
-	var texts: Dictionary = g.call("string_list", list) if g != null and g.call("has", list) else {}
+	var texts := _english_powers(g)
 	return SkillsLib.damage_over(g, power, texts) if not texts.is_empty() else 0.0
 
 
@@ -6903,8 +6930,7 @@ func _skill_missile(g: Object, power: String) -> Dictionary:
 	var tagged := _actor_of(g, SkillsLib.sno_tag(g, power, TAG_PROJECTILE_ACTOR))
 	if not tagged.is_empty():
 		out["projectile"] = tagged
-	var list := "StringList" + char(92) + "Powers.stl|enUS"
-	var texts: Dictionary = g.call("string_list", list) if g.call("has", list) else {}
+	var texts := _english_powers(g)
 	var said := SkillsLib.describe(g, power, texts) if not texts.is_empty() else ""
 	if out.has("projectile") or _sends.search(said) != null or not said.contains("within"):
 		for kind: String in ["projectile", "impact", "explosion"]:
@@ -7435,7 +7461,7 @@ func _town_side() -> void:
 ## town. `opening`: it plays its opening first.
 func _portal_piece_at(g: Object, at: Vector3, facing: float, side: String, opening := false) -> void:
 	if portal_piece != null and is_instance_valid(portal_piece):
-		world_actors.erase(portal_piece)
+		_actor_gone(portal_piece)
 		portal_piece.queue_free()
 	portal_piece = null
 	if walker == null or not is_instance_valid(walker):
@@ -7457,7 +7483,7 @@ func _portal_piece_at(g: Object, at: Vector3, facing: float, side: String, openi
 	for e: Array in _standing_particles(info):
 		_attach_stand_in(g, piece, app, e)
 	portal_piece = piece
-	world_actors.append(piece)  # pointed at and clicked
+	_actor_comes(piece)  # pointed at and clicked
 	var anims := _native_anim_items(actor, info).filter(func(i: Dictionary) -> bool: return i["map"] == "default")
 	var open_anim := {}
 	var idle_anim := {}
@@ -7555,7 +7581,7 @@ func _spawn_added_portal(g: Object, rec: Dictionary) -> void:
 	for e: Array in _standing_particles(info):
 		_attach_stand_in(g, piece, app, e)
 	_play_world_animation(g, piece, app, _tagged_animation(info, STANDING_TAGS))
-	world_actors.append(piece)
+	_actor_comes(piece)
 	var dest := String(rec.get("dest", ""))
 	if not dest.is_empty():
 		ways.append({"position": at, "worlds": [dest], "entrance": -1})
@@ -7594,7 +7620,7 @@ func _close_portal_piece() -> void:
 	portal_piece = null
 	if piece == null or not is_instance_valid(piece):
 		return
-	world_actors.erase(piece)
+	_actor_gone(piece)
 	var info: Dictionary = _native_game().call("actor_info", String(piece.get_meta("actor", "")))
 	for i: Dictionary in _native_anim_items(String(piece.get_meta("actor", "")), info):
 		if String(i["map"]) == "default" and String(i["tag"]).to_lower().begins_with("clos"):
@@ -9893,7 +9919,7 @@ func spawn_monster(actor: String, at: Vector3, rise := true) -> Node3D:
 		piece.visible = false
 	walker.get_parent().add_child(piece, true)
 	if not ModelLoader.find_all(piece, "Skeleton3D").is_empty():
-		world_actors.append(piece)
+		_actor_comes(piece)
 	_move_body(piece)
 	for e: Array in _standing_particles(info):  # its glow, flames, smoke, as a placed one has them
 		_attach_stand_in(g, piece, app, e)
@@ -10178,7 +10204,7 @@ func _die(g: Object, piece: Node3D) -> void:
 	if sq != null:
 		bodies[sq].erase(piece)
 		body_square.erase(piece)
-	world_actors.erase(piece)  # no longer pointed at, picked or hit
+	_actor_gone(piece)  # no longer pointed at, picked or hit
 	piece.set_meta("posed", false)
 	piece.set_meta("alive_tall", _tall(piece))
 	var blow: Dictionary = piece.get_meta("death_blow") if piece.has_meta("death_blow") else {}
@@ -11792,8 +11818,8 @@ func _drop(g: Object, d: Dictionary, at: Vector3, spread := DROP_SPREAD) -> void
 	var actor := String(it.get("actor", ""))
 	var name := ""
 	if d.has("gold"):
-		var pile: Array = (loot.get("items") as Array).filter(func(r: Dictionary) -> bool: return String(r["name"]) == ("Gold3" if int(d["gold"]) < 20 else "Gold4"))
-		actor = String(pile[0]["actor"]) if not pile.is_empty() else ""
+		var pile: Dictionary = (loot.get("by_name") as Dictionary).get("Gold3" if int(d["gold"]) < 20 else "Gold4", {})
+		actor = String(pile.get("actor", ""))
 		name = "%d %s" % [int(d["gold"]), _item_name({"name": "Gold1"})]
 	elif d.has("shards"):
 		name = "%d %s" % [int(d["shards"]), _item_name(it)]
@@ -11847,7 +11873,7 @@ func _drop(g: Object, d: Dictionary, at: Vector3, spread := DROP_SPREAD) -> void
 	label.visible = bool(_setting("item_labels", true)) and not d.has("globe")  # a globe has no name shown
 	piece.add_child(label)
 	walker.get_parent().add_child(piece)
-	world_actors.append(piece)
+	_actor_comes(piece)
 	drops.append(piece)
 	if not d.has("globe") and not d.has("power_globe") and not (loot != null and it.has("name") and bool(loot.call("is_quest", it))):
 		var quality := 0 if d.has("gold") or d.has("shards") else clampi(int(it.get("quality", 3 if LootLib.is_legendary(it) else 0)), 0, 3)
@@ -11922,7 +11948,7 @@ func _item_sound(d: Dictionary, tag: int) -> String:
 ## A drop leaves the ground (taken or gone): its effects end.
 func _drop_gone(piece: Node3D) -> void:
 	drops.erase(piece)
-	world_actors.erase(piece)
+	_actor_gone(piece)
 	if effect_groups != null and piece.has_meta("twinkle_fx"):
 		effect_groups.call("remove", int(piece.get_meta("twinkle_fx")))
 	piece.queue_free()
@@ -12294,7 +12320,7 @@ func _drop_power_globe(g: Object) -> void:
 	get_tree().create_timer(GLORY_GLOBE_LIFE).timeout.connect(func() -> void:
 		if is_instance_valid(piece) and drops.has(piece):  # not taken in time: gone
 			drops.erase(piece)
-			world_actors.erase(piece)
+			_actor_gone(piece)
 			piece.queue_free())
 
 
@@ -13419,15 +13445,9 @@ func _ahead_appearance(h: Object, app: String, _i: int) -> Array:
 	for name: String in _textures_of(info):
 		if not _ahead_claim("tex:" + name):
 			continue
-		var image: Image = h.call("texture", name) if h.call("has", name) else null
-		var ready: Variant = null
-		if image != null:
-			var alpha := image.detect_alpha() != Image.ALPHA_NONE
-			var grey: Variant = null if image.is_compressed() else _image_grey(image)
-			image.generate_mipmaps()
-			ready = [image, alpha, grey]
+		var ready := _read_texture(h, name)
 		ahead_lock.lock()
-		ahead["tex:" + name] = ready
+		ahead["tex:" + name] = null if ready.is_empty() else ready
 		ahead_lock.unlock()
 	return scene
 
@@ -13489,14 +13509,8 @@ func _ahead_take(key: String) -> Variant:
 ## A texture of the game folder ready to draw: as a helper prepared it, else decoded here.
 func _texture_ready(g: Object, name: String) -> Texture2D:
 	var made: Variant = _ahead_take("tex:" + name)
-	if made is Array:
-		var texture := ImageTexture.create_from_image(made[0])
-		texture.set_meta("alpha", made[1])
-		if made[2] != null:
-			texture.set_meta("grey", made[2])
-		return texture
-	var image: Image = g.call("texture", name) if g.call("has", name) else null
-	return null if image == null else _uploaded(image)
+	var read: Array = made if made is Array else _read_texture(g, name)
+	return null if read.is_empty() else _uploaded(read)
 
 
 ## Work that would stop the frames for a second or more (reading a world, building the walkable
@@ -15947,8 +15961,7 @@ func power_text(item: Dictionary, best := false) -> String:
 func _skill_en(power: String) -> String:
 	if not _skill_english.has(power):
 		var g := _native_game()
-		var list := "StringList" + char(92) + "Powers.stl|enUS"
-		var texts: Dictionary = g.call("string_list", list) if g != null and g.call("has", list) else {}
+		var texts := _english_powers(g)
 		_skill_english[power] = String(texts.get(SkillsLib.label_hash(power.get_file().get_basename() + "_name"), ""))
 	return String(_skill_english[power])
 
@@ -16328,7 +16341,7 @@ func _take_out_piece(piece: Node3D) -> void:
 	for w: Dictionary in wanderers.duplicate():
 		if w["piece"] == piece:
 			wanderers.erase(w)
-	world_actors.erase(piece)
+	_actor_gone(piece)
 	for p: AnimationPlayer in world_players.duplicate():  # its animations, its sounds' players
 		if p.get_parent() == piece:
 			world_players.erase(p)
@@ -16542,7 +16555,7 @@ func _dismiss_hero_pet(e: Dictionary, dies := false) -> void:
 	for w: Dictionary in wanderers.duplicate():
 		if w["piece"] == piece:
 			wanderers.erase(w)
-	world_actors.erase(piece)
+	_actor_gone(piece)
 	var sq: Variant = body_square.get(piece)
 	if sq != null:
 		bodies[sq].erase(piece)
@@ -16567,7 +16580,7 @@ func _fade_out_piece(piece: Node3D) -> void:
 	for w: Dictionary in wanderers.duplicate():
 		if w["piece"] == piece:
 			wanderers.erase(w)
-	world_actors.erase(piece)
+	_actor_gone(piece)
 	var sq: Variant = body_square.get(piece)
 	if sq != null:
 		bodies[sq].erase(piece)
@@ -16801,8 +16814,7 @@ func _summon_skill(g: Object, power: String) -> bool:
 		return false
 	var spec: Dictionary = SUMMON_SKILLS[stem]
 	var actors: Array = spec["female"] if _hero_female() and spec.has("female") else spec["actors"]
-	var list := "StringList" + char(92) + "Powers.stl|enUS"
-	var texts: Dictionary = g.call("string_list", list) if g.call("has", list) else {}
+	var texts := _english_powers(g)
 	var words: Dictionary = SkillsLib.summon_words(g, power, texts) if not texts.is_empty() else {"count": 0, "seconds": 0.0, "max": 0}
 	var count := int(words["count"]) if int(words["count"]) > 0 else int(spec.get("count", actors.size()))
 	var most := (int(words["max"]) if int(words["max"]) > 0 else 1) * count
@@ -19201,20 +19213,23 @@ var target_things: Array = []
 
 
 func blow_targets(things: bool) -> Array:
+	var news := targets_new
+	targets_new = []
 	if _actors_mark() != targets_of:
 		targets_of = _actors_mark()
 		target_folk = []
 		target_things = []
-		for piece: Variant in world_actors:
-			if not is_instance_valid(piece):
-				continue
-			if (piece as Node3D).get_meta("creature", false):
-				target_folk.append(piece)
-			else:
-				var known: Variant = breakable_cache.get(String((piece as Node3D).get_meta("actor", "")))
-				if known == null or bool(known[0]):
-					target_things.append(piece)
-	return target_folk + target_things if things else target_folk
+		news = world_actors
+	for piece: Variant in news:
+		if not is_instance_valid(piece):
+			continue
+		if (piece as Node3D).get_meta("creature", false):
+			target_folk.append(piece)
+		else:
+			var known: Variant = breakable_cache.get(String((piece as Node3D).get_meta("actor", "")))
+			if known == null or bool(known[0]):
+				target_things.append(piece)
+	return target_folk + target_things if things else target_folk.duplicate()  # (a blow's dead leave it)
 
 
 func _step_quest_marks(delta: float) -> void:
@@ -19224,21 +19239,24 @@ func _step_quest_marks(delta: float) -> void:
 	mark_wait = MARK_EVERY
 	var talkers: Dictionary = scripting.call("quest_talkers")  # once for all (Tristram has hundreds of folk)
 	# only the talkers' pieces, the NPCs near and those with a mark (a bog's thousands of critters are neither)
+	var news := folk_new
+	folk_new = []
 	if _actors_mark() != by_actor_of:
 		by_actor_of = _actors_mark()
 		breakables_to_read.clear()
 		by_actor = {}
 		folk = []
-		for piece: Node3D in world_actors:
-			if is_instance_valid(piece):
-				if piece.get_meta("creature", false):
-					folk.append(piece)
-				var actor := String(piece.get_meta("actor", ""))
-				if not by_actor.has(actor):
-					by_actor[actor] = []
-					if not breakable_cache.has(actor):
-						breakables_to_read.append(piece)
-				by_actor[actor].append(piece)
+		news = world_actors
+	for piece: Variant in news:
+		if is_instance_valid(piece):
+			if piece.get_meta("creature", false):
+				folk.append(piece)
+			var actor := String(piece.get_meta("actor", ""))
+			if not by_actor.has(actor):
+				by_actor[actor] = []
+				if not breakable_cache.has(actor):
+					breakables_to_read.append(piece)
+			by_actor[actor].append(piece)
 	var icons := {}  # piece -> its icon
 	for actor: Variant in talkers:
 		for piece: Variant in by_actor.get(String(actor), []):
@@ -22708,7 +22726,7 @@ func _follower_falls() -> void:
 	for w: Dictionary in wanderers.duplicate():
 		if w["piece"] == piece:
 			wanderers.erase(w)
-	world_actors.erase(piece)
+	_actor_gone(piece)
 	var sq: Variant = body_square.get(piece)
 	if sq != null:
 		bodies[sq].erase(piece)
@@ -23102,7 +23120,7 @@ func _escape(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float
 	piece.visible = false
 	piece.set_meta("ai_off", true)
 	wanderers.erase(w)
-	world_actors.erase(piece)
+	_actor_gone(piece)
 	_status("%s: escaped" % _creature_name(piece))
 
 
@@ -24386,7 +24404,7 @@ func _critter_dies(g: Object, piece: Node3D) -> void:
 	if sq != null:
 		bodies[sq].erase(piece)
 		body_square.erase(piece)
-	world_actors.erase(piece)
+	_actor_gone(piece)
 	_change_look(piece, MESSAGE_DEAD)
 	_actor_sounds(piece, MESSAGE_DEAD)
 	var length := _act_once(g, piece, TAG_DEATH, true, 0.05, false)
@@ -26097,6 +26115,48 @@ var actor_cells_of: Variant = null  # the world actors they were sorted from (_a
 ## one taken out; one taken and one added changes the last).
 func _actors_mark() -> Array:
 	return [world_actors.size(), world_actors.back() if not world_actors.is_empty() else null]
+
+
+
+## An actor put among the world's in play, and one taken out: the lists made from them (actor_cells,
+## blow_targets, by_actor) are brought up to date, not made again from the thousands there are (at every
+## death and every drop, 5 to 8 ms). One that comes waits for the list's next use: it may not be dressed yet.
+var cells_new: Array = []
+var targets_new: Array = []
+var folk_new: Array = []
+
+
+func _actor_comes(piece: Node3D) -> void:
+	var before := _actors_mark()
+	world_actors.append(piece)
+	piece.remove_meta("no_world_actor")
+	for list: Array in [cells_new, targets_new, folk_new]:
+		list.append(piece)
+	_lists_go_on(before)
+
+
+func _actor_gone(piece: Node3D) -> void:
+	if piece == null or not world_actors.has(piece):
+		return
+	var before := _actors_mark()
+	world_actors.erase(piece)
+	piece.set_meta("no_world_actor", true)  # (it stays in its cell till they are sorted again)
+	for list: Array in [cells_new, targets_new, folk_new, target_folk, target_things, folk,
+			by_actor.get(String(piece.get_meta("actor", "")), [])]:
+		list.erase(piece)
+	_lists_go_on(before)
+
+
+func _lists_go_on(before: Array) -> void:
+	var now := _actors_mark()
+	if actor_cells_of == before:
+		actor_cells_of = now
+	if targets_of == before:
+		targets_of = now
+	if by_actor_of == before:
+		by_actor_of = now
+
+
 const ACTOR_CELL := 32.0
 const ACTOR_CELLS_EVERY := 1000  # ms: a wanderer moves a few units meanwhile (ON_SCREEN_MARGIN)
 const ON_SCREEN_EVERY := 200
@@ -26109,7 +26169,7 @@ const ON_SCREEN_MARGIN := 24.0   # game units round the ground the camera sees
 ## frame, about 14 ms.
 func _actors_on_screen(fresh: bool) -> Array:
 	var now := Time.get_ticks_msec()
-	var changed: bool = _actors_mark() != actor_cells_of
+	var changed: bool = _actors_mark() != actor_cells_of or not cells_new.is_empty()
 	if not fresh and not changed and now - on_screen_at <= ON_SCREEN_EVERY:
 		return on_screen
 	on_screen_at = now
@@ -26133,15 +26193,17 @@ func _actors_on_screen(fresh: bool) -> Array:
 ## an actor comes or goes.
 func _sort_actor_cells(space: Node3D) -> void:
 	var now := Time.get_ticks_msec()
-	if _actors_mark() == actor_cells_of and now - actor_cells_at <= ACTOR_CELLS_EVERY:
-		return
-	actor_cells_at = now
-	actor_cells_of = _actors_mark()
-	actor_cells = {}
-	for piece: Node3D in world_actors:
+	var news := cells_new
+	cells_new = []
+	if _actors_mark() != actor_cells_of or now - actor_cells_at > ACTOR_CELLS_EVERY:
+		actor_cells_at = now
+		actor_cells_of = _actors_mark()
+		actor_cells = {}
+		news = world_actors
+	for piece: Variant in news:
 		if not is_instance_valid(piece):
 			continue
-		var at := piece.position if piece.get_parent() == space else space.to_local(piece.global_position)
+		var at: Vector3 = piece.position if piece.get_parent() == space else space.to_local(piece.global_position)
 		var cell := Vector2i(floori(at.x / ACTOR_CELL), floori(at.y / ACTOR_CELL))
 		if not actor_cells.has(cell):
 			actor_cells[cell] = []
@@ -26160,12 +26222,15 @@ func _actors_near(at: Vector3, reach: float) -> Array:
 	var out: Array = []
 	for y in range(floori((c.y - r) / ACTOR_CELL), floori((c.y + r) / ACTOR_CELL) + 1):
 		for x in range(floori((c.x - r) / ACTOR_CELL), floori((c.x + r) / ACTOR_CELL) + 1):
-			out.append_array(actor_cells.get(Vector2i(x, y), []))
+			for piece: Variant in actor_cells.get(Vector2i(x, y), []):
+				if is_instance_valid(piece) and not (piece as Node3D).has_meta("no_world_actor"):
+					out.append(piece)
 	return out
 
 
 func _in_view(piece: Variant) -> bool:
-	return is_instance_valid(piece) and (camera.is_position_in_frustum((piece as Node3D).global_position)
+	return is_instance_valid(piece) and not (piece as Node3D).has_meta("no_world_actor") \
+			and (camera.is_position_in_frustum((piece as Node3D).global_position)
 			or camera.is_position_in_frustum((piece as Node3D).global_transform * Vector3(0, 0, 5.0)))
 
 
@@ -27262,7 +27327,7 @@ func _fill_piece(g: Object, e: Array) -> void:
 				w["area"] = walk_map.component[key]
 				wanderers.append(w)
 	if not bool(e[4]) and not ModelLoader.find_all(piece, "Skeleton3D").is_empty():
-		world_actors.append(piece)
+		_actor_comes(piece)
 
 
 ## The meshes kept for copying are outside the scene tree: freed by hand.
@@ -27272,10 +27337,94 @@ func _free_world_pieces() -> void:
 			(piece as Node).free()
 	world_pieces = {}
 	world_packs = {}
+	piece_serials = {}
+	let_go_pieces = []
+	let_go_textures = []
 	physics.clear()
 	lightmapped.clear()
 	below_veils.clear()
 	below_height = INF
+
+
+## --- Letting go of what earlier worlds needed ---
+## Once a new world is shown, the kept models neither it nor the world before it asked for are freed, then
+## the textures and location materials nobody else holds: else every world visited stayed in memory till the
+## end. The world before stays, so that the way back is quick. A little a frame (LET_GO_BUDGET).
+const LET_GO_BUDGET := 1500  # microseconds a frame
+var world_serial := 0          # counts the worlds built
+var piece_serials := {}        # world_pieces key -> the world that last asked for it
+var let_go_due := false        # a world was built and what it left is not looked at yet
+var let_go_pieces: Array = []
+var let_go_textures: Array = []  # [the table, its key]
+
+
+func _let_go_step() -> void:
+	if let_go_due:
+		if menus != null and bool(menus.call("is_loading")):
+			return
+		let_go_due = false
+		let_go_pieces = world_pieces.keys().filter(func(key: String) -> bool:
+			return int(piece_serials.get(key, 0)) < world_serial - 1)
+		let_go_textures = []
+		for name: String in texture_cache:
+			let_go_textures.append([texture_cache, name])
+		for name: String in particle_textures:
+			let_go_textures.append([particle_textures, name])
+	if let_go_pieces.is_empty() and let_go_textures.is_empty():
+		return
+	var t0 := Time.get_ticks_usec()
+	while Time.get_ticks_usec() - t0 < LET_GO_BUDGET:
+		if not let_go_pieces.is_empty():
+			_let_piece_go(let_go_pieces.pop_back())
+			if let_go_pieces.is_empty():
+				lightmapped.assign(lightmapped.filter(_held_elsewhere))
+				below_veils.assign(below_veils.filter(_held_elsewhere))
+		elif not let_go_textures.is_empty():
+			var e: Array = let_go_textures.pop_back()
+			_let_texture_go(e[0], e[1])
+		else:
+			return
+
+
+## The texture kept in `table` under `key` (alone, or first in a list as in particle_textures) taken out when
+## nobody else holds it: taken out, and put back when it is still there. (Its count of holders does not
+## tell: it has the script's own passing ones in it.)
+static func _let_texture_go(table: Dictionary, key: String) -> void:
+	var rest: Array = _behind_texture(table, key)
+	var kept := _weak_texture(table, key)
+	if kept == null:
+		return
+	table.erase(key)
+	if kept.get_ref() != null:
+		table[key] = kept.get_ref() if rest.is_empty() else [kept.get_ref()] + rest
+
+
+static func _weak_texture(table: Dictionary, key: String) -> WeakRef:
+	var held: Variant = table.get(key)
+	if held is Array:
+		held = null if (held as Array).is_empty() else held[0]
+	return weakref(held) if held is Texture2D else null
+
+
+static func _behind_texture(table: Dictionary, key: String) -> Array:
+	return (table[key] as Array).slice(1) if table.get(key) is Array else []
+
+
+func _let_piece_go(key: String) -> void:
+	if int(piece_serials.get(key, 0)) >= world_serial - 1:
+		return  # asked for meanwhile
+	var piece: Variant = world_pieces.get(key)
+	if piece != null:
+		(piece as Node).free()
+	world_pieces.erase(key)
+	world_packs.erase(key)
+	piece_serials.erase(key)
+	live_reader.actors_done.erase(key)
+
+
+## Whether a material is held by more than its list here and this call.
+static func _held_elsewhere(m: ShaderMaterial) -> bool:
+	return m.get_reference_count() > 2
 
 
 ## A copy of the dressed mesh of an appearance (`key`: the actor, so each actor keeps its look), read
@@ -27307,6 +27456,7 @@ func _world_piece(g: Object, app: String, looks: Array, key := "", armour := -1,
 const TAG_RENDER_ONLY_IN_EDIT := 0x10072  # 65650
 func _piece_template(g: Object, app: String, looks: Array, key := "", armour := -1, hair := -1) -> Node3D:
 	key = app if key.is_empty() else key
+	piece_serials[key] = world_serial
 	if not world_pieces.has(key):
 		var made := _native_dressed(g, app, looks, true, armour, hair)
 		if made != null:
@@ -27523,17 +27673,21 @@ static func _is_grey(texture: Texture2D) -> bool:
 	return _image_grey(texture.get_image())
 
 
-## A decoded texture made ready to draw (mipmaps), with what the materials ask of it (transparent
-## pixels, no colour) read from the image in memory: reading a texture's image back from the GPU
-## for that cost about 10 s of a town's 45 s build on an integrated GPU.
-static func _uploaded(image: Image) -> ImageTexture:
-	var alpha := image.detect_alpha() != Image.ALPHA_NONE
-	var grey: Variant = null if image.is_compressed() else _image_grey(image)  # compressed: asked when needed
-	image.generate_mipmaps()
-	var texture := ImageTexture.create_from_image(image)
-	texture.set_meta("alpha", alpha)
-	if grey != null:
-		texture.set_meta("grey", grey)
+## A game texture as read by `g` (any thread): [its image, in the file's own blocks with its own levels where
+## it can be; whether it has clear pixels; whether it has no colour; how coloured it is], [] unreadable.
+static func _read_texture(g: Object, name: String) -> Array:
+	var read: Dictionary = g.call("texture_ready", name) if g.call("has", name) else {}
+	return [] if read.is_empty() else [read["image"], read["alpha"], read["grey"], read["coloured"]]
+
+
+## A texture read (_read_texture) made ready to draw, with what the materials ask of it known from the
+## file: reading a texture's image back from the GPU for that cost about 10 s of a town's 45 s build on an
+## integrated GPU.
+static func _uploaded(read: Array) -> ImageTexture:
+	var texture := ImageTexture.create_from_image(read[0])
+	texture.set_meta("alpha", read[1])
+	texture.set_meta("grey", read[2])
+	texture.set_meta("coloured", read[3])
 	return texture
 
 

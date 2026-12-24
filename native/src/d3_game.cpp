@@ -27,6 +27,10 @@
 #include <cstring>
 
 #include <algorithm>
+#include <cstdlib>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 #include <cstdio>
 #include <ctime>
 
@@ -190,6 +194,71 @@ Ref<Image> D3Game::texture(const String &name, int level, int face, int z) {
 	data.resize(int64_t(rgba.size()));
 	memcpy(data.ptrw(), rgba.data(), rgba.size());
 	return Image::create_from_data(int32_t(w), int32_t(h), false, Image::FORMAT_RGBA8, data);
+}
+
+void D3Game::trim_memory() {
+#ifdef __GLIBC__
+	malloc_trim(0);
+#endif
+}
+
+Dictionary D3Game::texture_ready(const String &name, bool mipmaps) {
+	Dictionary out;
+	PackedByteArray bytes = read(name);
+	if (!error_.is_empty()) {
+		return out;
+	}
+	d3::Texture tex;
+	std::string message;
+	std::vector<uint8_t> rgba;
+	uint32_t w = 0, h = 0;
+	if (!d3::parse_texture(bytes.ptr(), size_t(bytes.size()), folder_->build(), tex, message) ||
+			!d3::decode_texture(tex, 0, 0, 0, rgba, w, h, message)) {
+		error_ = from_latin1(message);
+		return out;
+	}
+	bool alpha = false;
+	for (size_t i = 3; i < rgba.size() && !alpha; i += 4) {
+		alpha = rgba[i] != 255;
+	}
+	bool grey = true;
+	for (uint32_t i = 0; i < 64 && grey; i++) {
+		const uint8_t *c = &rgba[(size_t(i * 53 % h) * w + i * 37 % w) * 4];
+		grey = std::max({ c[0], c[1], c[2] }) - std::min({ c[0], c[1], c[2] }) <= 20;  // 0.08 of 255
+	}
+	double sum = 0;
+	size_t n = 0;
+	uint32_t step = std::max<uint32_t>(1, w / 32);
+	for (uint32_t y = 0; y < h; y += step) {
+		for (uint32_t x = 0; x < w; x += step, n++) {
+			const uint8_t *c = &rgba[(size_t(y) * w + x) * 4];
+			int most = std::max({ c[0], c[1], c[2] }), least = std::min({ c[0], c[1], c[2] });
+			sum += most ? double(most - least) / most : 0.0;
+		}
+	}
+	int kind = d3::block_format(tex);
+	std::vector<uint8_t> blocks;
+	bool chain = mipmaps;
+	bool stored = kind && !(kind == 1 && alpha) && d3::texture_blocks(tex, chain, blocks, message);
+	const std::vector<uint8_t> &from = stored ? blocks : rgba;
+	PackedByteArray data;
+	data.resize(int64_t(from.size()));
+	memcpy(data.ptrw(), from.data(), from.size());
+	Image::Format format = !stored ? Image::FORMAT_RGBA8
+			: kind == 1 ? Image::FORMAT_DXT1 : kind == 3 ? Image::FORMAT_DXT3 : Image::FORMAT_DXT5;
+	Ref<Image> image = Image::create_from_data(int32_t(w), int32_t(h), stored && chain, format, data);
+	if (image.is_null() || image->is_empty()) {
+		error_ = "the image was not taken";
+		return out;
+	}
+	if (!stored && mipmaps) {
+		image->generate_mipmaps();
+	}
+	out["image"] = image;
+	out["alpha"] = alpha;
+	out["grey"] = grey;
+	out["coloured"] = n ? sum / double(n) : 0.0;
+	return out;
 }
 
 Dictionary D3Game::texture_info(const String &name) {
@@ -4567,6 +4636,8 @@ void D3Game::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("sha256", "name"), &D3Game::sha256);
 	ClassDB::bind_method(D_METHOD("texture", "name", "level", "face", "z"), &D3Game::texture, DEFVAL(0), DEFVAL(0),
 			DEFVAL(0));
+	ClassDB::bind_static_method("D3Game", D_METHOD("trim_memory"), &D3Game::trim_memory);
+	ClassDB::bind_method(D_METHOD("texture_ready", "name", "mipmaps"), &D3Game::texture_ready, DEFVAL(true));
 	ClassDB::bind_method(D_METHOD("texture_info", "name"), &D3Game::texture_info);
 	ClassDB::bind_method(D_METHOD("appearance_glb", "name", "low_poly"), &D3Game::appearance_glb, DEFVAL(true));
 	ClassDB::bind_method(D_METHOD("appearance_info", "name"), &D3Game::appearance_info);

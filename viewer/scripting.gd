@@ -1835,12 +1835,16 @@ var stalled_since := 0
 
 
 func _wake_stalled_scene(hero_at: Vector3) -> void:
-	var goals := _goal_groups()
+	var goals: Variant = null  # asked for once a sleeping spawner is near
 	var sleeping := false
 	for sid: float in spawners:
 		var a: Dictionary = actors[sid]
-		if a.get("dormant", false) and _active(sid) and goals.has(int(a["marker"].get("tags", {}).get(TAG_PRIMARY_GROUP, 0))) \
-				and int(spawned_count.get(sid, 0)) < _most(sid) and _position(sid).distance_to(hero_at) <= SPAWN_REACH:
+		if not a.get("dormant", false) or _position(sid).distance_to(hero_at) > SPAWN_REACH:
+			continue
+		if goals == null:
+			goals = _goal_groups()
+		if (goals as Array).has(int(a["marker"].get("tags", {}).get(TAG_PRIMARY_GROUP, 0))) \
+				and int(spawned_count.get(sid, 0)) < _most(sid) and _active(sid):
 			sleeping = true
 			break
 	if sleeping:
@@ -1875,7 +1879,7 @@ func _spawn_ready() -> void:
 	_wake_stalled_scene(hero_at)
 	for id: float in spawners:
 		var a: Dictionary = actors[id]
-		if not _active(id) or not a["alive"] or a.get("dormant", false) or _position(id).distance_to(hero_at) > SPAWN_REACH:
+		if not a["alive"] or a.get("dormant", false) or _position(id).distance_to(hero_at) > SPAWN_REACH or not _active(id):
 			continue
 		var tags: Dictionary = a["marker"].get("tags", {})
 		var most := _most(id)

@@ -257,12 +257,11 @@ static func _card_textures(info: Dictionary) -> Array:
 
 ## [image with mipmaps, frames, has alpha, coloured], [] unreadable (main.gd _particle_texture).
 static func _card_texture(h: Object, name: String) -> Array:
-	var image: Image = h.call("texture", name) if h.call("has", name) else null
-	if image == null:
+	var read: Array = _main_lib()._read_texture(h, name)
+	if read.is_empty():
 		return []
-	image.generate_mipmaps()
-	return [image, (h.call("texture_info", name) as Dictionary).get("frames", []), ParticleSystem.image_alpha(image),
-			ParticleSystem.image_tinted(image)]
+	return [read[0], (h.call("texture_info", name) as Dictionary).get("frames", []), read[1],
+			float(read[3]) > ParticleSystem.TINT_SATURATION]
 
 
 static func _actor(h: Object, name: String) -> Dictionary:
@@ -275,12 +274,9 @@ static func _actor(h: Object, name: String) -> Dictionary:
 	out["app_info"] = h.call("appearance_info", app)
 	var textures := {}
 	for t: String in _main_lib()._textures_of(out["app_info"]):
-		var image: Image = h.call("texture", t) if h.call("has", t) else null
-		if image != null:
-			var alpha := image.detect_alpha() != Image.ALPHA_NONE
-			var grey: Variant = null if image.is_compressed() else _main_lib()._image_grey(image)
-			image.generate_mipmaps()
-			textures[t] = [image, alpha, grey]
+		var read: Array = _main_lib()._read_texture(h, t)
+		if not read.is_empty():
+			textures[t] = read
 	out["textures"] = textures
 	var ani: String = _main_lib()._tagged_animation(info, _main_lib().STANDING_TAGS)
 	if ani.is_empty() and not (info.get("animations", []) as Array).is_empty():

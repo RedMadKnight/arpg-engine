@@ -41,8 +41,6 @@ const FLAT_LIFT := 2.0                    # a flat card this much nearer the eye
 const NEAR := 120.0                       # the reach when the viewer sets none
 
 static var shaders := {}                  # blend render mode -> Shader
-static var tinting := {}                  # alpha texture -> whether it is coloured (tinted_mask)
-static var masks_alpha := {}              # alpha texture -> whether it has an alpha channel (mask_alpha)
 const TINT_SATURATION := 0.2              # a coloured alpha texture: its pixels' mean saturation over this (ours)
 static var live := true                   # set by the viewer: false while the camera is free (all wait)
 static var centre := Vector3.ZERO         # and where the world runs: systems farther than reach wait
@@ -124,26 +122,30 @@ static func blend_tokens(name: String) -> Dictionary:
 ## Whether an alpha texture has an alpha channel of its own (else its red is the alpha), read once per
 ## texture: reading it back for every system (a bog's 1300 fireflies) cost most of a second.
 static func mask_alpha(tex: Texture2D) -> bool:
-	if not masks_alpha.has(tex):
-		masks_alpha[tex] = image_alpha(tex.get_image())
-	return masks_alpha[tex]
+	if not tex.has_meta("alpha"):  # (kept on the texture itself: a list here would hold it in memory)
+		tex.set_meta("alpha", image_alpha(tex.get_image()))
+	return bool(tex.get_meta("alpha"))
 
 
 static func image_alpha(image: Image) -> bool:
+	if image.is_compressed():
+		image = image.duplicate() as Image
+		image.decompress()
 	return image.detect_alpha() != Image.ALPHA_NONE
 
 
 ## What mask_alpha and tinted_mask ask, known from the image the texture is made from: reading it back
 ## from the graphics card stops the frame until the card is done.
 static func know_texture(tex: Texture2D, alpha: bool, tinted: bool) -> void:
-	masks_alpha[tex] = alpha
-	tinting[tex] = tinted
+	tex.set_meta("alpha", alpha)
+	tex.set_meta("tinted", tinted)
 
 
 static func tinted_mask(tex: Texture2D) -> bool:
-	if not tinting.has(tex):
-		tinting[tex] = image_tinted(tex.get_image())
-	return tinting[tex]
+	if not tex.has_meta("tinted"):
+		tex.set_meta("tinted", float(tex.get_meta("coloured")) > TINT_SATURATION if tex.has_meta("coloured") \
+				else image_tinted(tex.get_image()))
+	return bool(tex.get_meta("tinted"))
 
 
 static func image_tinted(img: Image) -> bool:

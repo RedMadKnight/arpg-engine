@@ -3,17 +3,14 @@ extends Node3D
 ## two points that move, such as a weapon's HP_Trail1 and HP_Trail2 in a swing, or a monster's two
 ## hardpoints in a whirlwind. The file gives how long the ribbon is (`length`: how many of the last
 ## ticks' positions it spans; our reading), how long it is laid (`duration`) and fades (`outro`), its
-## colour and opacity along its length and over its life, and its texture (scrolled and tiled) drawn
-## additively when its shader map says "additive". The width is the distance between the two points.
+## colour and opacity along its length and over its life, and its textures, drawn by its shader map's
+## formula as a rope's are. The width is the distance between the two points.
 
 const TICK := 1.0 / 60.0
-## How much a "bloom" shader map's trail is strengthened, its colour and its opacity each (ours, for the
-## game's glow: the textures keep their shape in the alpha, Trail_phys_sharp at most 0.45)
-const BLOOM := 2.0
 
 var g: Object = null
 var infos := {}       # file -> trail_info
-var textures := {}    # texture file -> Texture2D (null when unreadable)
+var material_of := Callable()  # (g, file, info) -> the ribbon's material, as a rope's (ropes.gd _material)
 var live: Array = []  # [{info, a, b, owned, samples: [[pa, pb]], age, tick, mesh, im, material}]
 
 
@@ -21,7 +18,7 @@ var live: Array = []  # [{info, a, b, owned, samples: [[pa, pb]], age, tick, mes
 ## (markers made for it). `lasts`: how long it is laid, in place of the file's duration (the stroke of
 ## a swing, from its animation), when above 0.
 func start(file: String, a: Node3D, b: Node3D, owned: Array = [], lasts := -1.0) -> void:
-	if g == null or file.is_empty() or a == null or b == null:
+	if g == null or file.is_empty() or a == null or b == null or not material_of.is_valid():
 		return
 	if not infos.has(file):
 		infos[file] = g.call("trail_info", file)
@@ -37,44 +34,11 @@ func start(file: String, a: Node3D, b: Node3D, owned: Array = [], lasts := -1.0)
 	var mesh := MeshInstance3D.new()
 	mesh.mesh = im
 	mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	mesh.material_override = _material(info)
+	mesh.material_override = material_of.call(g, file, info)
 	add_child(mesh)
-	live.append({"info": info, "a": a, "b": b, "owned": owned, "samples": [], "age": 0.0, "tick": 0.0,
+	live.append({"keep": clampi(int(info.get("length", 10)) + randi_range(0, maxi(int(info.get("length_delta", 0)), 0)), 3, 128),
+			"info": info, "a": a, "b": b, "owned": owned, "samples": [], "age": 0.0, "tick": 0.0,
 			"mesh": mesh, "im": im})
-
-
-func _material(info: Dictionary) -> StandardMaterial3D:
-	var m := StandardMaterial3D.new()
-	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	m.cull_mode = BaseMaterial3D.CULL_DISABLED
-	m.vertex_color_use_as_albedo = true
-	m.no_depth_test = false
-	if String(info.get("shader_map", "")).to_lower().contains("additive"):
-		m.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	if String(info.get("shader_map", "")).to_lower().contains("bloom"):
-		m.albedo_color = Color(BLOOM, BLOOM, BLOOM, BLOOM)  # the game's bloom brightens it; ours: a stronger
-		# colour and opacity (a material colour, not the vertices': those are kept to 0..1)
-	var texs: Array = info.get("textures", [])
-	if not texs.is_empty():
-		var t: Dictionary = texs[0]
-		m.albedo_texture = _texture(String(t.get("file", "")))
-		var tiling: Vector2 = t.get("tiling", Vector2.ONE)
-		m.uv1_scale = Vector3(tiling.x, tiling.y, 1.0)
-		m.set_meta("scroll", t.get("scroll", Vector2.ZERO))
-		m.texture_repeat = true
-	return m
-
-
-func _texture(file: String) -> Texture2D:
-	if file.is_empty():
-		return null
-	if not textures.has(file):
-		var image: Image = g.call("texture", file) if bool(g.call("has", file)) else null
-		if image != null and image.is_compressed():
-			image.decompress()
-		textures[file] = ImageTexture.create_from_image(image) if image != null else null
-	return textures[file]
 
 
 ## A curve's value at `t` (0..1) from its nodes ({time, min, max}; the middle of min and max).
@@ -116,7 +80,7 @@ func _process(delta: float) -> void:
 			while float(t["tick"]) >= TICK or samples.is_empty():
 				samples.push_front([a.global_position, b.global_position])
 				t["tick"] = maxf(float(t["tick"]) - TICK, 0.0)
-		var keep := maxi(int(info.get("length", 10)), 2)
+		var keep := int(t["keep"])
 		while samples.size() > keep:
 			samples.pop_back()
 		_draw(t, float(t["age"]) / maxf(life, 0.001))
@@ -131,23 +95,34 @@ func _draw(t: Dictionary, life_t: float) -> void:
 	var info: Dictionary = t["info"]
 	var over_time: Color = curve(info.get("color_over_time", {}), life_t, Color.WHITE)
 	var alpha: float = curve(info.get("alpha", {}), life_t, 1.0)
-	var m: StandardMaterial3D = (t["mesh"] as MeshInstance3D).material_override
-	var scroll: Vector2 = m.get_meta("scroll", Vector2.ZERO)
-	m.uv1_offset = Vector3(scroll.x * float(t["age"]), scroll.y * float(t["age"]), 0.0)
-	var keep := maxf(float(info.get("length", 10)) - 1.0, 1.0)
+	var keep := float(t["keep"]) - 1.0
+	var last := samples.size() - 1
+	# drawn as a curve through the pairs, not from corner to corner (a long ribbon with fewer points between; ours)
+	var between := 4 if last < 16 else 2 if last < 40 else 1
 	im.surface_begin(Mesh.PRIMITIVE_TRIANGLE_STRIP)
-	for i in samples.size():
-		var along := float(i) / keep
+	for i in last * between + 1:
+		var at := float(i) / between
+		var along := at / keep
 		var c: Color = curve(info.get("color_over_length", {}), along, Color.WHITE)
 		var la: float = curve(info.get("alpha_over_length", {}), along, 1.0)
 		var col := Color(c.r * over_time.r, c.g * over_time.g, c.b * over_time.b, clampf(alpha * la * c.a, 0.0, 1.0))
 		im.surface_set_color(col)
 		im.surface_set_uv(Vector2(along, 0.0))
-		im.surface_add_vertex(samples[i][0])
+		im.surface_add_vertex(_on_curve(samples, 0, at))
 		im.surface_set_color(col)
 		im.surface_set_uv(Vector2(along, 1.0))
-		im.surface_add_vertex(samples[i][1])
+		im.surface_add_vertex(_on_curve(samples, 1, at))
 	im.surface_end()
+
+
+## The place `at` pairs from the newest on the curve through one edge's points.
+static func _on_curve(samples: Array, edge: int, at: float) -> Vector3:
+	var last := samples.size() - 1
+	var i := mini(int(at), last)
+	var p: Vector3 = samples[i][edge]
+	if i == last or at == float(i):
+		return p
+	return p.cubic_interpolate(samples[i + 1][edge], samples[maxi(i - 1, 0)][edge], samples[mini(i + 2, last)][edge], at - i)
 
 
 func _end(t: Dictionary) -> void:

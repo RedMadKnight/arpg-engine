@@ -171,11 +171,11 @@ static func sample(curve: Variant, u: float, r: float, default: Variant) -> Vari
 		return default
 	var lo: Variant = nodes[0][1]
 	var hi: Variant = nodes[0][2]
-	if u > float(nodes[0][0]):
+	if u >= float(nodes[0][0]):  # (of nodes at one time the last counts, as the native ones)
 		for i in range(1, nodes.size()):
 			var a: Array = nodes[i - 1]
 			var b: Array = nodes[i]
-			if u <= float(b[0]) or i == nodes.size() - 1:
+			if u < float(b[0]) or i == nodes.size() - 1:
 				var span := float(b[0]) - float(a[0])
 				var k := clampf((u - float(a[0])) / span, 0.0, 1.0) if span > 0.0 else 1.0
 				lo = lerp(a[1], b[1], k)
@@ -277,19 +277,29 @@ static func by_program(m: ShaderMaterial, info: Dictionary, texture_of: Callable
 			return false
 		else:
 			place[i] = free.pop_front()
+	var flow: Array = recipe.get("flow", [])
+	var added: Array = [recipe["c"][1]] if int(recipe.get("kind", 0)) == 1 else [recipe["add"]] if recipe.has("add") else []
+	var read := {}  # stage -> its texture; one missing: a flow shifts nothing, an added layer adds nothing
+	for i: int in slots:
+		var entry: Dictionary = blocks.get(slots[i], {})
+		var got: Array = texture_of.call(String(entry["texture"])) if not entry.is_empty() else []
+		read[i] = albedo if place[i] == 0 else got[0] if not got.is_empty() else null
+		if read[i] == null:
+			if flow.has(i):
+				flow = []
+			elif added.has(i):
+				added = []
+			else:
+				return false  # (by the map's name)
 	var stages: Array = Array(info["shader_pass"]["stages"])
 	var held_u := Vector4.ZERO
 	var held_v := Vector4.ZERO
-	var flow: Array = recipe.get("flow", [])
 	for i: int in slots:
 		var at: int = place[i]
 		var block: Dictionary = blocks.get(slots[i], {})
-		var got: Array = texture_of.call(String(block["texture"])) if not block.is_empty() else []
-		var tex: Texture2D = albedo if at == 0 else got[0] if not got.is_empty() else null
-		if tex == null and flow.has(i):
-			flow = []  # (no flow texture: nothing is shifted)
+		if read[i] == null:
 			continue
-		m.set_shader_parameter(["tex_a", "tex_b", "tex_c", "tex_d"][at], tex)
+		m.set_shader_parameter(["tex_a", "tex_b", "tex_c", "tex_d"][at], read[i])
 		held_u[at] = 1.0 if int(stages[3 * i + 1]) == 1 else 0.0
 		held_v[at] = 1.0 if int(stages[3 * i + 2]) == 1 else 0.0
 		var from: Dictionary = blocks[SLOT_DIFFUSE] if i in (how[2] as Array) else {} if i in (how[3] as Array) else block
@@ -313,9 +323,9 @@ static func by_program(m: ShaderMaterial, info: Dictionary, texture_of: Callable
 	m.set_shader_parameter("dissolve", int(recipe.get("dis", 0)))
 	m.set_shader_parameter("flow_of", pick.call(flow))
 	m.set_shader_parameter("moved_of", pick.call(recipe.get("moved", []) if not flow.is_empty() else []))
-	m.set_shader_parameter("added_of", pick.call([recipe["c"][1]] if int(recipe.get("kind", 0)) == 1
-			else [recipe["add"]] if recipe.has("add") else []))
+	m.set_shader_parameter("added_of", pick.call(added))
 	m.set_shader_parameter("alpha_ref", float(how[1]) / 255.0 if int(how[1]) > 0 else -1.0)
+	m.set_shader_parameter("alpha_above", bool(recipe.get("above", false)))
 	m.set_shader_parameter("alpha_multiplier", 1.0)  # (in the recipe's gains)
 	m.set_shader_parameter("soft_range", SOFT_RANGE if bool(recipe.get("fade", false)) else 0.0)
 	m.set_shader_parameter("program", true)
@@ -332,6 +342,7 @@ static func _move(m: ShaderMaterial, prefix: String, t: Dictionary, centred := f
 	# straight at the card's edges)
 	if centred and bool(t.get("rotate_about_centre", false)):
 		random_start = Vector2.ZERO
+		scale = scale.max(Vector2.ONE)  # (ours too: drawn larger than its card it was cut the same way)
 	m.set_shader_parameter(prefix + "uv_scale", Vector2(scale.x if scale.x != 0.0 else 1.0, scale.y if scale.y != 0.0 else 1.0))
 	m.set_shader_parameter(prefix + "scroll", t["uv_speed"] if moving else Vector2.ZERO)
 	m.set_shader_parameter(prefix + "scroll_random", t["uv_speed_random"] if moving else Vector2.ZERO)
@@ -343,16 +354,28 @@ static func _move(m: ShaderMaterial, prefix: String, t: Dictionary, centred := f
 	m.set_shader_parameter(prefix + "uv_pivot", 0.5 if block and bool(t.get("rotate_about_centre", false)) else 0.0)
 
 
-func setup(data: Dictionary, tokens: Dictionary, albedo: Array, mask: Array) -> void:
-	info = data
-	still = int(data.get("kind", 0)) in STILL_KINDS
-	var blend: String = BLENDS.get(tokens["blend"], "blend_mix")
+static func _drawn_so(blend: String) -> Shader:
 	if not shaders.has(blend):
 		var shader := Shader.new()
 		shader.code = SHADER.code.replace("blend_mix;", blend + ";")
 		shaders[blend] = shader
+	return shaders[blend]
+
+
+## Every way the cards are drawn (made ready while a world loads: main.gd _warm_flash).
+static func all_shaders() -> Array[Shader]:
+	var out: Array[Shader] = []
+	for blend: Variant in BLENDS.values():
+		out.append(_drawn_so(String(blend)))
+	return out
+
+
+func setup(data: Dictionary, tokens: Dictionary, albedo: Array, mask: Array) -> void:
+	info = data
+	still = int(data.get("kind", 0)) in STILL_KINDS
+	var blend: String = BLENDS.get(tokens["blend"], "blend_mix")
 	var material := ShaderMaterial.new()
-	material.shader = shaders[blend]
+	material.shader = _drawn_so(blend)
 	material.set_shader_parameter("albedo_tex", albedo[0])
 	var rects: Array = albedo[1] if albedo.size() > 1 else []
 	# a torch's flame: one still colour texture under a flipbook of alpha frames (flameAlpha, 24): the
@@ -665,7 +688,33 @@ func wanted() -> bool:
 	return live and is_visible_in_tree() and global_position.distance_to(centre) <= reach
 
 
+## A system's size is its own, not its owner's (d3sno 70_particles.md PA10: start scale x particle scale x system
+## scale; an actor's size comes in only by a curve's function): the scale of what it stands on is taken off it
+## (the trap's rune was 3.75 times too large, its proxy's size). One put down at a given size (main.effect_at's
+## `scale`, meta "sized") keeps that.
+static func own_size(node: Node3D) -> void:
+	var over := node.get_parent_node_3d()
+	if over == null or not node.is_inside_tree():
+		return
+	var asked := 1.0
+	var n: Node = over
+	while n != null:
+		if n.has_meta("sized"):
+			asked = float(n.get_meta("sized"))
+			break
+		n = n.get_parent()
+	var s := over.global_basis.get_scale().x
+	if s > 0.0001 and absf(s - asked) > 0.001:
+		node.basis = node.basis.scaled(Vector3.ONE * (asked / s))
+
+
+var sized := false
+
+
 func _process(delta: float) -> void:
+	if not sized and is_inside_tree():
+		sized = true
+		own_size(self)
 	if follow.is_valid():
 		var at: Variant = follow.call()
 		if at is Transform3D:

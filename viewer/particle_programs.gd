@@ -5,7 +5,7 @@
 ## "last" the particle's alpha comes after them, "dis" 1 eaten away by the second alpha curve (2: the particle's
 ## alpha inside the power too), "fade" soft, "moved" the stages the "flow" stages' red and green shift; "kind" 1
 ## one layer laid over and a tinted one added, 2 a tinted glow added to the stage "add", 3 the stage "add" added
-## to colour and opacity.
+## to colour and opacity, 4 to the opacity alone.
 extends RefCounted
 
 const RECIPES := {
@@ -77,7 +77,7 @@ const RECIPES := {
 	67: {"c": [0, 1, 2], "g": 2, "tint": 1, "a": [[0, 1], [1, 1], [2, 8]], "moved": [0, 1, 2], "flow": [3]},
 	68: {"c": [0, 1], "g": 2, "tint": 1, "a": [[0, 1], [2, 4]]},
 	69: {"c": [2, 0, 1], "g": 4, "tint": 1, "a": [[0, 1], [1, 1], [2, 4]]},
-	70: {"kind": 3, "c": [0, 1], "add": 2, "g": 2, "tint": 1, "a": [[0, 1], [1, 4]]},
+	70: {"kind": 3, "c": [0, 1], "add": 2, "g": 2, "tint": 1, "a": [[0, 1], [1, 4]], "last": true},
 	71: {"c": [0, 1], "g": 2, "tint": 1, "a": [[0, 1], [2, 1], [3, 8]]},
 	72: {"c": [0, 3], "g": 2, "tint": 1, "a": [[0, 1], [1, 2], [2, 2]]},
 	74: {"c": [0, 1], "g": 4, "tint": 1, "a": [[0, 1]]},
@@ -105,16 +105,16 @@ const RECIPES := {
 	96: {"c": [0], "g": 1, "tint": 1, "a": [[0, 1], [1, 1], [2, 1]], "last": true, "dis": 1},
 	97: {"c": [0, 1], "g": 2, "tint": 1, "a": [[0, 1], [1, 1], [2, 4]]},
 	98: {"c": [1, 2], "g": 4, "tint": 1, "a": [[1, 1], [2, 4]], "fade": true},
-	100: {"kind": 1, "c": [0, 3], "a": []},
+	100: {"kind": 1, "c": [0, 3], "tint": 1, "a": []},
 	101: {"c": [0, 1], "g": 4, "tint": 1, "a": [[0, 1], [1, 1], [3, 1]]},
 	102: {"c": [], "g": 1, "tint": 1, "a": [[0, 1], [1, 16]], "dis": 2},
-	103: {"c": [0, 1, 2], "g": 4, "tint": 1, "a": [[0, 1], [1, 1], [2, 32]]},
+	103: {"c": [0, 1, 2], "g": 4, "tint": 1, "a": [[0, 1], [1, 1], [2, 32]], "above": true},
 	104: {"c": [0, 1], "g": 2, "tint": 1, "a": [[0, 1], [1, 4]]},
 	105: {"c": [0, 1], "g": 2, "a": [[2, 1]]},
 	106: {"c": [0, 1, 2], "g": 4, "tint": 1, "a": [[1, 1], [2, 1], [3, 4]]},
 	107: {"c": [0, 1, 2], "g": 4, "tint": 1, "a": [[0, 1], [1, 4]]},
 	108: {"c": [0, 1], "g": 2, "tint": 1, "a": [[1, 1], [2, 1], [3, 16]]},
-	109: {"c": [0, 1, 2], "g": 4, "tint": 1, "a": [[0, 1], [1, 1], [2, 32]]},
+	109: {"c": [0, 1, 2], "g": 4, "tint": 1, "a": [[0, 1], [1, 1], [2, 32]], "above": true},
 	110: {"c": [0, 2], "g": 1, "tint": 1, "a": [[0, 1], [1, 1], [2, 2]], "moved": [0, 1, 2], "flow": [3]},
 	111: {"c": [0, 1], "g": 4, "tint": 1, "a": [[1, 1], [2, 4]]},
 	113: {"c": [0, 1, 2], "g": 2, "a": [[0, 1], [1, 1], [2, 2]]},
@@ -141,18 +141,66 @@ const RECIPES := {
 	135: {"c": [0], "g": 1, "tint": 1, "a": [[0, 1], [1, 1]]},
 	136: {"c": [0], "g": 1, "tint": 1, "a": [[0, 1], [1, 1], [2, 1], [3, 4]]},
 	137: {"c": [0], "g": 1, "tint": 1, "a": [[0, 1], [1, 2], [2, 2]]},
-	138: {"kind": 1, "c": [0, 3], "a": []},
 	139: {"c": [0, 1], "g": 2, "tint": 1, "a": [[0, 1], [1, 1], [2, 4]]},
 	140: {"c": [0, 1], "g": 2, "tint": 1, "a": [[0, 1], [1, 1], [2, 1], [3, 32]]},
 	141: {"c": [0, 1, 2], "g": 4, "tint": 1, "a": [[0, 1], [1, 1], [2, 32]]},
-	142: {"c": [0, 0], "g": 1, "tint": 1, "a": [[0, 1], [1, 1]]},
 	143: {"c": [0, 1], "g": 2, "tint": 1, "a": [[0, 1], [1, 4], [2, 1]]},
 	144: {"c": [0, 1], "g": 8, "tint": 1, "a": [[0, 1], [2, 1], [3, 8]]},
+	# the trails' own (trails.gd)
+	201: {"c": [0], "g": 1, "tint": 1, "a": [[1, 1], [2, 2]]},
+	202: {"c": [0, 1], "g": 2, "tint": 1, "a": [[0, 1], [1, 4], [2, 1]]},
+	203: {"kind": 2, "c": [0], "add": 1, "g": 1, "tint": 1, "a": [[0, 1], [1, 4]]},
+	204: {"kind": 4, "c": [0], "add": 3, "g": 1, "tint": 1, "a": [[1, 1], [2, 2]]},
+	205: {"c": [0], "g": 1, "a": [[1, 1]]},
+	206: {"c": [0, 1], "g": 1, "tint": 1, "a": [[0, 1], [1, 2]]},
+	207: {"c": [0, 1], "g": 1, "a": [[0, 1], [1, 4]]},
+	208: {"c": [0, 1], "g": 2, "a": [[0, 1], [1, 4]]},
+	210: {"c": [1, 3], "g": 1, "tint": 1, "a": [[1, 1], [2, 2], [3, 2], [4, 2]]},  # (five pictures: the first's alpha left out, ours)
+	211: {"c": [0, 1], "g": 2, "tint": 1, "a": [[0, 1]]},
+	# ours: maps whose program we have no formula of, read by their name and layers
+	220: {"c": [0, 1, 2], "g": 2, "tint": 1, "a": [[0, 1], [1, 1], [2, 2]]},
+	221: {"c": [0, 1, 2], "g": 4, "tint": 1, "a": [[0, 2], [1, 4], [2, 1]]},
 }
 
 ## Shader map (lower case) -> [recipe, the alpha test's reference (0 .. 255), the stages on the first texture's
 ## coordinates, the stages that never move].
 const MAPS := {
+	# the trails' (_opis_actor_programs, section 7)
+	"actor_transparent_noz": [1],
+	"trail_wd_soulharvest": [201],
+	"trail_additive": [1],
+	"trail_additive2x": [60],
+	"trail_additive_am4x": [4],
+	"trail_additive_am4x_simplebloom": [4],
+	"trail_additive_cm2xam4x": [5],
+	"trail_additive_cm2x_am4x_simplebloom": [5],
+	"trail_additive_cm2xam4x_cmcam1x": [202],
+	"trail_additive_diffadd_alpha4x": [203],
+	"trail_additive_diffadd_am4x_clamp": [203],
+	"trail_additive_diffmult_alpha4x": [16],
+	"trail_additive_edgealpha": [1],
+	"trail_firewall": [113],
+	"trail_greatweaponspirits": [204, 30],
+	"trail_levelup_glow": [205, 0, [], [1]],
+	"trail_transparent": [1],
+	"trail_transparent_am2x": [91],
+	"trail_transparent_am2x_bloom": [91],
+	"trail_transparent_am4x": [4],
+	"trail_transparent_am4x_simplebloom": [4],
+	"trail_transparent_bloom": [1],
+	"trail_transparent_cm1x_am2x": [206],
+	"trail_transparent_diffmult_alpha4x": [207],
+	"trail_transparent_dm2x_am4x": [208],
+	"trail_transparent_dm2x_am4x_bloom": [208],
+	"trail_transparent_dm2x_am4x_pma": [208],
+	"trail_transparent_dm2x_am4x_simplebloom": [5],
+	"trails": [1],
+	"trails_urzael_firetrails": [210],
+	"trails_additive": [1],
+	"trails_additive_bloom": [1],
+	"trails_additive_cm2x_bloom": [211],
+	"trails_blendadd": [8],
+	"trails_blendadd_wrap": [8],
 	"particle_additive": [1],
 	"particle_transparent": [2],
 	"particle_additive_am4x": [4],
@@ -357,7 +405,7 @@ const MAPS := {
 	"softparticle_additive_uv0_colormult2x_alphamult4x": [56],
 	"particle_shadowworldsmoke": [58, 0, [], [2]],
 	"particle_fullscreen_uberworlds": [117],
-	"particle_transparent_colormult2x_alphamult4x_aphatest_pma": [118, 32],
+	"particle_transparent_colormult2x_alphamult4x_aphatest_pma": [118, 223],  # (tested on 1 - the opacity)
 	"particle_transparent_dustvortex_wrap_fogged": [119, 0, [], [3]],
 	"particle_transparent_firewall_cm2x_am4x_flow_bloom": [67],
 	"particle_transparent_glowtendril": [120],
@@ -400,7 +448,6 @@ const MAPS := {
 	"particle_subtractive": [1],
 	"particle_additive_transparentground": [1],
 	"particle_transparent_diablodeathrunes": [30],
-	"particle_blendadd_fog": [138],
 	"particle_transparent_cm2x_am4x_wipe_bloom_noalphatest": [139],
 	"particle_transparent_am2x_withwipe": [23],
 	"particle_consecration_firewall": [108, 32, [], [3]],
@@ -411,7 +458,6 @@ const MAPS := {
 	"particle_additive_rockhiverimglow": [141],
 	"particle_blessedshieldflames": [90, 30],
 	"particle_additive_rockhiveenergy": [109, 50],
-	"particle_soulharvest_subtract": [142],
 	"particle_transparent_cm2x_am4_cc_am1x_nofog": [143],
 	"particle_additive_fallingsword_groundburn_pma": [144],
 	"particle_additive_firewall_flow_alphatest_bloom": [11, 27],
@@ -420,6 +466,12 @@ const MAPS := {
 	"particle_transparent_firewall_cm2x_am4x_flow_alphatest": [67, 64],
 	"particle_additive_bloom_alphatest": [1, 35],
 	"particle_transparent_cm1x_am2x_am2x_am2x_fogged": [24],
+	"x1_particle_crusader_fistofheaven_boltsparks": [220],
+	"x1_particle_crusader_fistofheaven_boltsparks_nobloom": [220],
+	"particle_transparent_cmam2x_cm2xam4x_cmam1x_nofog": [221],
+	"particle_additive_cm2xam4x_flow": [47],
+	"particle_transparent_cm1x_am2x_am2x_am2x_bloom": [24],
+	"scene_additive_glow": [1],
 }
 
 

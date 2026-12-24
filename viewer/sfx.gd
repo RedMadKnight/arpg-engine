@@ -34,6 +34,7 @@ var footsteps := {}              # actor path -> [run sound, walk sound] (the fa
 var surface_steps := {}          # [actor path, surface type, walking] -> sound ("" none)
 var surface_at: Callable         # (node) -> surface_info of what it stands on ({} unknown): main.gd
 var hero_at: Callable            # () -> the hero's position (game space): the falloff's listener, main.gd
+var look_at_key: Callable        # (node, a look_events row): an effect group or a particle of an animation: main.gd
 var step_particles: Callable     # (particle file, node): a footstep's particle at its feet: main.gd
 const TAG_STEP_RUN := 0x10200
 const TAG_STEP_WALK := 0x11000
@@ -76,6 +77,19 @@ static func sound_events(perm: Dictionary) -> Array:
 	return out
 
 
+## The events of an animation_info permutation that show something: [time, file (.efg, .prt), hardpoint
+## hash, attach type, chance, delay min (s), delay delta (s)] each. An animation of any actor carries
+## them: a hero's skill, a monster's blow, a dying body.
+static func look_events(perm: Dictionary) -> Array:
+	var out := []
+	for e: Dictionary in perm.get("events", []):
+		var file := String(e.get("file", ""))
+		if file.ends_with(".efg") or file.ends_with(".prt"):
+			out.append([float(e.get("time", 0.0)), file, int(e.get("hardpoint", 0)), int(e.get("attach", 0)),
+					_chance(e), float(e.get("delay_min", 0.0)), float(e.get("delay_delta", 0.0))])
+	return out
+
+
 ## An event's chance (0..1). The keyed attachment's chance is one byte at +8 (three padding bytes after
 ## it, zero in every Switch .ani; 255 in 90 % of the events): 0 never, else (byte + 1) / 255, 255
 ## always (braki 63, checked in the data). A module without "chance_byte" (an older build) read the
@@ -95,6 +109,7 @@ static func _delay(low: float, spread: float) -> float:
 ## The players that run (main.gd turns the far ones off four times a second): looked over again as often,
 ## or at once when one comes or goes. A town has ~1600 players and only tens run.
 const AWAKE_EVERY := 0.25
+const LOOK_LATE := 0.25  # s: an animation started further past a look than this does not show it (ours)
 var awake: Array = []
 var awake_left := 0.0
 var awake_of := -1
@@ -122,7 +137,8 @@ func _process(delta: float) -> void:
 		var before: Array = last.get(p, ["", -1.0])
 		last[p] = [name, now]
 		var events: Array = anim.get_meta("events", [])
-		if events.is_empty():
+		var looks: Array = anim.get_meta("looks", [])
+		if events.is_empty() and looks.is_empty():
 			continue
 		var fresh: bool = before[0] != name  # just started (maybe part-way)
 		var from := float(before[1]) if not fresh else -0.001
@@ -131,6 +147,19 @@ func _process(delta: float) -> void:
 		var piece := p.get_node_or_null(p.root_node) as Node3D
 		if piece == null or not piece.visible:
 			continue
+		if look_at_key.is_valid():
+			for e: Array in looks:
+				var due: float = e[0]
+				if not ((due > from and due <= now) if now >= from else (due > from or due <= now)) \
+						or fresh and now - due > LOOK_LATE or float(e[4]) <= 0.0 or randf() >= float(e[4]):
+					continue
+				var hold := _delay(float(e[5]), float(e[6]))
+				if hold <= 0.0:
+					look_at_key.call(piece, e)
+				else:
+					get_tree().create_timer(hold).timeout.connect(func() -> void:
+						if is_instance_valid(piece) and piece.visible:
+							look_at_key.call(piece, e))
 		for e: Array in events:
 			var t: float = e[0]
 			var passed := (t > from and t <= now) if now >= from else (t > from or t <= now)  # looped

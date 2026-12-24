@@ -70,6 +70,8 @@ std::map<std::string, std::weak_ptr<d3::GameFolder>> open_folders;  // folder pa
 }  // namespace
 
 bool D3Game::open(const String &dir) {
+	actor_infos_.clear();
+	monster_infos_.clear();
 	std::string path = to_utf8(dir);
 	std::shared_ptr<d3::GameFolder> folder;
 	{
@@ -316,6 +318,7 @@ Dictionary D3Game::appearance_info(const String &name) {
 		Array moving;  // per look: {slot type: {"scale": Vector2, "speed": Vector2}} of the slots that scroll
 		Array tilings;  // per look: {slot type: Vector2} of the slots whose UV is scaled (their animation's scale)
 		PackedStringArray shaders;  // per look: the shader map's name
+		PackedFloat32Array edge_powers;  // per look: its material's EdgeAlpha Falloff Power (1: none given)
 		const d3::Material *m = app.material(s.material_hash);
 		size_t look_count = m ? m->per_look.size() : 0;
 		auto texture_name = [&](int32_t handle) {
@@ -353,6 +356,7 @@ Dictionary D3Game::appearance_info(const String &name) {
 			slots.push_back(by_type);
 			moving.push_back(scrolls);
 			tilings.push_back(tiling);
+			edge_powers.push_back(m->per_look[k].edge_power);
 			std::string shm;
 			int32_t sm = m->per_look[k].shader_map;
 			shaders.push_back(sm != -1 && folder_->sno_name(36, uint32_t(sm), shm) ? from_latin1(shm) : String());
@@ -363,6 +367,7 @@ Dictionary D3Game::appearance_info(const String &name) {
 		d["scrolling"] = moving;
 		d["tiling"] = tilings;
 		d["shader"] = shaders;
+		d["edge_power"] = edge_powers;
 		parts.push_back(d);
 	}
 	out["parts"] = parts;
@@ -890,7 +895,33 @@ Dictionary D3Game::balance_info(const String &name) {
 	return out;
 }
 
+// A record asked for many times in a fight (0.2 to 0.6 ms each reading): kept once read, one read-only
+// Dictionary for every asker; all let go when there are too many (a tool going through every file).
+static const size_t INFOS_KEPT = 1500;
+
+static Dictionary keep_info(std::map<std::string, Dictionary> &kept, const std::string &key, const Dictionary &info) {
+	if (!info.is_empty()) {
+		if (kept.size() >= INFOS_KEPT) {
+			kept.clear();
+		}
+		Dictionary held = info;
+		held.make_read_only();
+		kept[key] = held;
+	}
+	return info;
+}
+
 Dictionary D3Game::monster_info(const String &name) {
+	const std::string key = to_latin1(name);
+	auto it = monster_infos_.find(key);
+	if (it != monster_infos_.end()) {
+		error_ = "";
+		return it->second;
+	}
+	return keep_info(monster_infos_, key, read_monster_info(name));
+}
+
+Dictionary D3Game::read_monster_info(const String &name) {
 	Dictionary out;
 	std::vector<uint8_t> bytes;
 	if (!read_bytes(to_latin1(name), bytes)) {
@@ -2519,6 +2550,16 @@ Dictionary D3Game::ragdoll(const String &appearance) {
 }
 
 Dictionary D3Game::actor_info(const String &name) {
+	const std::string key = to_latin1(name);
+	auto it = actor_infos_.find(key);
+	if (it != actor_infos_.end()) {
+		error_ = "";
+		return it->second;
+	}
+	return keep_info(actor_infos_, key, read_actor_info(name));
+}
+
+Dictionary D3Game::read_actor_info(const String &name) {
 	Dictionary out;
 	std::vector<uint8_t> bytes;
 	if (!read_bytes(to_latin1(name), bytes)) {
@@ -3824,7 +3865,7 @@ Dictionary D3Game::cloth_info(const String &name) {
 // outro_delta (seconds; duration 0: while its event lasts), type, circle_segments, shader_map (its
 // name), sort, its curves (color_over_time, color_over_length: nodes of Color min and max;
 // alpha, alpha_over_length: of floats; each {loop (Vector2), nodes [{time, min, max}]}) and its
-// textures [{slot, file, tiling (Vector2), scroll (Vector2, texture lengths a second)}].
+// shader_pass and textures as rope_info's.
 Dictionary D3Game::trail_info(const String &name) {
 	Dictionary out;
 	std::vector<uint8_t> data;
@@ -3872,17 +3913,8 @@ Dictionary D3Game::trail_info(const String &name) {
 	out["color_over_length"] = curve(t.color_over_length);
 	out["alpha"] = curve(t.alpha);
 	out["alpha_over_length"] = curve(t.alpha_over_length);
-	Array textures;
-	for (const d3::TrailTexture &x : t.textures) {
-		Dictionary d;
-		d["slot"] = x.slot;
-		std::string tex;
-		d["file"] = from_latin1(x.texture != -1 && folder_->sno_name(44, uint32_t(x.texture), tex) ? "Textures\\" + tex + ".tex" : std::string());
-		d["tiling"] = Vector2(x.tiling[0], x.tiling[1]);
-		d["scroll"] = Vector2(x.scroll[0], x.scroll[1]) * 60.0f;
-		textures.push_back(d);
-	}
-	out["textures"] = textures;
+	out["shader_pass"] = shader_pass(t.shader_map);
+	out["textures"] = texture_blocks(t.textures);
 	return out;
 }
 

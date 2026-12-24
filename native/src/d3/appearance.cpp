@@ -1,4 +1,5 @@
 #include "appearance.h"
+#include "tags.h"
 #include "view.h"
 
 #include <algorithm>
@@ -631,6 +632,22 @@ void read_materials(const View &view, bool ps3, Appearance &app) {
 			look.flags = view.u32(base);
 			material_block(view, base + 0x18, ps3, look);
 			look.material_handle = view.i32(base + look_handle_at);
+			if (!ps3) {
+				try {  // the look's tag map at +8 (none: an empty pair); one that cannot be read changes nothing else
+					Pair map = view.pair(base + 8);
+					if (map.size > 4) {
+						view.pair_data(map, "material tags");
+						std::vector<TagRecord> tags;
+						read_tag_records(view, map.file_offset(), map.file_offset() + map.size, "material", false, tags);
+						for (const TagRecord &t : tags) {
+							if (t.tag == 0x30100 && t.type == TAG_FLOAT && t.as_float() > 0) {
+								look.edge_power = t.as_float();
+							}
+						}
+					}
+				} catch (const FormatError &) {
+				}
+			}
 			m.per_look.push_back(std::move(look));
 		}
 		m.hash = view.u32(at);

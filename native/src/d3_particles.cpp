@@ -88,6 +88,8 @@ float D3Particles::Curve::time(float x) const {
 }
 
 // Each node's min and max lerped separately between nodes (held past the last), then min + r x (max - min).
+// Of nodes at one and the same time the last counts from that time on (the trap's rune: red, then its true grey,
+// both at 0; our reading: 600 curves begin so, the first a leftover).
 void D3Particles::Curve::sample(float x, const float *r, float *out) const {
 	sample_at(time(x), r, out);
 }
@@ -95,11 +97,11 @@ void D3Particles::Curve::sample(float x, const float *r, float *out) const {
 void D3Particles::Curve::sample_at(float u, const float *r, float *out) const {
 	const Node *a = &nodes[0], *b = &nodes[0];
 	float k = 0;
-	if (u > nodes[0].t) {
+	if (u >= nodes[0].t) {
 		for (size_t i = 1; i < nodes.size(); i++) {
 			a = &nodes[i - 1];
 			b = &nodes[i];
-			if (u <= b->t || i + 1 == nodes.size()) {
+			if (u < b->t || i + 1 == nodes.size()) {
 				float span = b->t - a->t;
 				k = span > 0 ? std::clamp((u - a->t) / span, 0.0f, 1.0f) : 1.0f;
 				break;

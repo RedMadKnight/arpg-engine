@@ -60,7 +60,7 @@ public:
 	// "animations": [{"name": "Anim\\<name>.ani", "handle", "tag", "map": "default" | "weapon<i>",
 	// "anim_set": the set holding it}]}: every type-2 record of the set and its parents, in stored order
 	// (default map, then the weapon maps), each animation once. {} with get_error() set when unreadable.
-	Dictionary actor_info(const String &name);
+	Dictionary actor_info(const String &name);  // read once, one read-only record for every asker
 	Dictionary physics_info(const String &name);  // a Physics\*.phy: its behaviour (clean-room layout)
 	Dictionary ragdoll(const String &appearance);  // an .app's bones' collision shapes and joints
 	Dictionary effect_group_info(const String &name);
@@ -147,7 +147,7 @@ public:
 	Dictionary balance_info(const String &name);
 	// A monster (.mon): {flags, actor, type, race, idle_radius, combat_radius, modifiers (attribute
 	// slots)}; {} when unreadable.
-	Dictionary monster_info(const String &name);
+	Dictionary monster_info(const String &name);  // as actor_info
 	Dictionary ai_behavior_info(const String &name);  // {states: the 8 slots' AIState paths, "" empty}
 	Dictionary ai_state_info(const String &name);  // {decisions: [[entries]]}
 	Dictionary treasure_class_info(const String &name);
@@ -298,6 +298,9 @@ private:
 	std::map<int32_t, std::vector<std::string>> conversation_unlockers_;  // conversation -> those unlocking it
 	std::map<int32_t, std::vector<std::pair<std::string, std::pair<int32_t, int32_t>>>> conversations_by_actor_;  // .sbk path -> sample hashes by row
 	std::map<int32_t, std::unique_ptr<d3::Power>> powers_;  // by handle; null: unreadable
+	Dictionary read_actor_info(const String &name);
+	Dictionary read_monster_info(const String &name);
+	std::map<std::string, Dictionary> actor_infos_, monster_infos_;  // by name, at most INFOS_KEPT each
 
 	bool actors_read_ = false;
 	std::map<std::string, std::vector<std::string>> actors_by_app_;  // lowered .app path -> actor paths

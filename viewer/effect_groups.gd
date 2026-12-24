@@ -86,14 +86,25 @@ func play(name: String, piece: Node3D, at: Vector3, other: Node3D = null, ends :
 
 
 ## A rope (a .rop) from `from` to `to` (nodes or places) at those heights, as a handle to remove.
-func play_rope(file: String, from: Variant, from_height: float, to: Variant, to_height: float) -> int:
+func play_rope(file: String, from: Variant, from_height: float, to: Variant, to_height: float, longest := 0.0) -> int:
 	var ropes: Node = main.get("ropes")
-	var node: Node3D = ropes.call("play", file, from, from_height, to, to_height) if ropes != null else null
+	var node: Node3D = ropes.call("play", file, from, from_height, to, to_height, longest) if ropes != null else null
 	if node == null:
 		return 0
 	var handle := _next
 	_next += 1
 	playing[handle] = [node]
+	born[handle] = Time.get_ticks_msec()
+	_prune()
+	return handle
+
+
+## A node put out elsewhere (a rope an actor wears) as a handle to remove.
+func hold(node: Node3D) -> int:
+	var handle := _next
+	_next += 1
+	playing[handle] = [node]
+	born[handle] = Time.get_ticks_msec()
 	return handle
 
 
@@ -261,10 +272,66 @@ func _put_off(kind: String, g: Object, handle: int, item: Dictionary, piece: Nod
 			_item(g, handle, item, piece, app, at, other, ends)))
 
 
+## Building particle systems and effect actors takes 1 to 5 ms each, and one blow may set off dozens (its own
+## look, the deaths it causes with theirs): once BUILD_MOST of a frame went on them, the rest are put out in
+## the next frames, in order. In play only (as the background reading: else all at once).
+const BUILD_MOST := 3000  # microseconds
+var build_frame := -1
+var build_spent := 0
+var to_build: Array[Callable] = []
+
+
+func _process(_delta: float) -> void:
+	while not to_build.is_empty():
+		if _build_full():
+			return
+		(to_build.pop_front() as Callable).call()
+
+
+func _build_full() -> bool:
+	var frame := Engine.get_process_frames()
+	if frame != build_frame:
+		build_frame = frame
+		build_spent = 0
+	return build_spent > BUILD_MOST
+
+
 func _item(g: Object, handle: int, item: Dictionary, piece: Node3D, app: String, at: Vector3,
 		other: Node3D = null, ends := Vector2(-1, -1)) -> void:
+	var built := int(item.get("attach", -1)) in [ATTACH_PARTICLE, ATTACH_ACTOR] \
+			and not int(item.get("group", -1)) in [GROUP_EFFECT_GROUP, GROUP_ROPE]
+	if not built:
+		_put_out(g, handle, item, piece, app, at, other, ends)
+		return
+	if (_build_full() or not to_build.is_empty()) and _in_play():
+		var on := piece != null
+		var to := other != null
+		to_build.append(func() -> void:
+			if playing.has(handle) and (not on or is_instance_valid(piece)) and (not to or is_instance_valid(other)):
+				_build(g, handle, item, piece, app, at, other, ends))
+		return
+	_build(g, handle, item, piece, app, at, other, ends)
+
+
+func _in_play() -> bool:
+	var reader: Object = main.get("live_reader")
+	return reader != null and bool(reader.call("open"))
+
+
+func _build(g: Object, handle: int, item: Dictionary, piece: Node3D, app: String, at: Vector3, other: Node3D,
+		ends: Vector2) -> void:
+	var t0 := Time.get_ticks_usec()
+	_put_out(g, handle, item, piece, app, at, other, ends)
+	build_spent += Time.get_ticks_usec() - t0
+
+
+func _put_out(g: Object, handle: int, item: Dictionary, piece: Node3D, app: String, at: Vector3,
+		other: Node3D = null, ends := Vector2(-1, -1)) -> void:
 	var file := String(item.get("file", ""))
-	var place: Vector3 = piece.position if piece != null else at
+	var place := at
+	if piece != null:  # (it may stand in another node: a proxy's look, a particle that is an actor)
+		var world := main.walker.get_parent() as Node3D if main.walker != null and is_instance_valid(main.walker) else null
+		place = world.to_local(piece.global_position) if world != null and piece.is_inside_tree() else piece.position
 	var group := int(item.get("group", -1))
 	if group == GROUP_EFFECT_GROUP and file.ends_with(".efg"):
 		if _depth < NESTING:
@@ -337,7 +404,10 @@ func _item(g: Object, handle: int, item: Dictionary, piece: Node3D, app: String,
 			if file.ends_with(".acr"):
 				if _put_off("actor", g, handle, item, piece, app, at, other, ends):
 					return
+				var deep: int = main.effect_depth  # (put off, it is still as deep as the look it is on)
+				main.effect_depth = maxi(deep, int(piece.get_meta("effect_deep", 0)) if piece != null else 0)
 				var node: Node3D = main.call("effect_at", file, place, 0.0, 1.0, false, true)
+				main.effect_depth = deep
 				if node != null:
 					playing[handle].append(node)
 					main.call("effect_release", node, ACTOR_LINGER)  # its animation's length, at most this
@@ -568,12 +638,17 @@ func _frame_tag(g: Object, power: String, caster: Variant, contact: bool) -> int
 
 
 ## A contact frame of `caster`'s use of `power`: its contact group once on the caster (at `at` with none), whatever
-## it hits or misses.
-func contact_frame(power: String, caster: Node3D, at := Vector3.ZERO) -> void:
+## it hits or misses. Read from that contact's own map (a combo's from any): one without it plays nothing.
+func contact_frame(power: String, caster: Node3D, at := Vector3.ZERO, n := 0) -> void:
 	var g: Object = main.call("_native_game")
 	if g == null or power.is_empty() or not bool(g.call("has", power)):
 		return
-	var handle := int(_tags_of(g, power).get(_frame_tag(g, power, caster, true), 0))
+	var tag := _frame_tag(g, power, caster, true)
+	var handle := 0
+	if tag in CONTACT or tag in CONTACT_FEMALE:
+		handle = int(SkillsLib.contact_value(g, power, "Contact%d" % n, tag, 0.0))
+	else:
+		handle = int(_tags_of(g, power).get(tag, 0))
 	if handle > 0:
 		play(_group_name(g, handle), caster, caster.position if caster != null else at)
 

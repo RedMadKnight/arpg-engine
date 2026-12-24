@@ -10,6 +10,8 @@
 #include <string>
 #include <vector>
 
+#include "particle.h"
+
 namespace d3 {
 
 struct Cloth {
@@ -30,11 +32,6 @@ struct TrailCurve {
 	std::vector<Node> nodes;         // colours 0..1 (r, g, b, a); floats in min[0], max[0]
 };
 
-struct TrailTexture {
-	int32_t slot = 0, texture = -1;
-	float tiling[2] = { 1, 1 }, scroll[2] = { 0, 0 };  // scroll: texture lengths a tick
-};
-
 struct Trail {
 	uint32_t flags = 0;
 	int32_t length = 0, length_delta = 0;  // samples
@@ -43,7 +40,7 @@ struct Trail {
 	int32_t type = 0, circle_segments = 0;
 	int32_t shader_map = -1;
 	int32_t sort = 0;
-	std::vector<TrailTexture> textures;
+	std::vector<ParticleTexture> textures;  // with their animation blocks, as a particle's
 };
 
 bool parse_cloth(const uint8_t *data, size_t size, const std::string &build, Cloth &out, std::string &error);

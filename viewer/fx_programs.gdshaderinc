@@ -20,6 +20,7 @@ uniform vec4 added_of = vec4(0.0);    // the texture added on top
 uniform vec4 clamp_u = vec4(0.0);
 uniform vec4 clamp_v = vec4(0.0);
 uniform float alpha_ref = -1.0;       // seen only over this opacity
+uniform bool alpha_above = false;     // ... only under it
 uniform vec2 c_uv_scale = vec2(1.0);
 uniform vec2 c_scroll = vec2(0.0);
 uniform vec2 c_scroll_start = vec2(0.0);
@@ -85,7 +86,7 @@ vec4 worked_out(vec2 ua, vec2 ub, vec4 more_uv, vec3 tint, vec2 opacity, float s
 	vec4 extra = a * added_of.x + b * added_of.y + c * added_of.z + d * added_of.w;
 	whole = prog_kind == 1;
 	if (whole) {
-		return vec4(seen * (linear(a.rgb) * a.a + linear(extra.rgb * tint) * extra.a), clamp(seen * a.a, 0.0, 1.0));
+		return vec4(seen * (linear(tinted ? a.rgb * tint : a.rgb) * a.a + linear(extra.rgb * tint) * extra.a), clamp(seen * a.a, 0.0, 1.0));
 	}
 	vec3 rgb = colour_gain * mix(vec3(1.0), a.rgb, colour_of.x) * mix(vec3(1.0), b.rgb, colour_of.y)
 			* mix(vec3(1.0), c.rgb, colour_of.z) * mix(vec3(1.0), d.rgb, colour_of.w) * (tinted ? tint : vec3(1.0));
@@ -99,6 +100,9 @@ vec4 worked_out(vec2 ua, vec2 ub, vec4 more_uv, vec3 tint, vec2 opacity, float s
 		rgb += extra.rgb;
 	} else if (prog_kind == 3) {
 		rgb = clamp(rgb, 0.0, 1.0) + extra.rgb;
+		if (alpha_last) { rgb *= tint; }
+		acc = clamp(acc + extra.a, 0.0, 1.0);
+	} else if (prog_kind == 4) {
 		acc = clamp(acc + extra.a, 0.0, 1.0);
 	}
 	if (dissolve != 0) {
@@ -107,7 +111,7 @@ vec4 worked_out(vec2 ua, vec2 ub, vec4 more_uv, vec3 tint, vec2 opacity, float s
 	if (dissolve == 1 || alpha_last) {
 		acc *= opacity.x;
 	}
-	if (acc <= alpha_ref) {
+	if (alpha_ref >= 0.0 && (alpha_above ? acc >= alpha_ref : acc <= alpha_ref)) {
 		acc = 0.0;
 	}
 	return vec4(linear(clamp(rgb, 0.0, 1.0)), acc * seen / max(opacity.x, 1e-5));

@@ -463,6 +463,7 @@ static func _free(nodes: Array) -> void:
 func _zone(at: Vector3, radius: float, colour: Color, life: float, arm: float, tick: float, damage: float,
 		kind := "") -> void:
 	var node := _disc(at, radius, colour, 0.2)
+	node.visible = not FX.has(kind)  # (a plain disc only for one the game's looks are not known of)
 	effects.append({"node": node, "at": at, "radius": radius, "start": _now() + arm, "until": _now() + arm + life,
 			"tick": tick, "next": 0.0, "damage": damage, "colour": colour, "kind": kind, "warn": _fx(kind, 0, at)})
 
@@ -472,19 +473,24 @@ func _zone(at: Vector3, radius: float, colour: Color, life: float, arm: float, t
 func _burst(at: Vector3, radius: float, colour: Color, arm: float, damage: float, hold := 0.0, kind := "") -> void:
 	var node := _disc(at, radius, colour, 0.18)
 	var warn := _fx(kind, 0, at)
-	node.visible = warn.is_empty()
+	node.visible = not FX.has(kind)
 	node.scale = Vector3(0.2, 1, 0.2)
 	node.create_tween().tween_property(node, "scale", Vector3.ONE, arm)
 	effects.append({"node": node, "at": at, "radius": radius, "start": _now() + arm, "until": _now() + arm,
 			"burst": true, "damage": damage, "hold": hold, "colour": colour, "kind": kind, "warn": warn})
 
 
-## Arcane: a beam turning about a point, hurting the hero it sweeps over.
+## Arcane: a beam turning about a point, hurting the hero it sweeps over. As long as the rope the game's
+## sentry wears (from its middle to its hardpoint 30 units before it).
+const ARCANE_REACH := 30.0
+const SENTRY_HEIGHT := 2.0
 func _beam(at: Vector3, colour: Color, damage: float) -> void:
 	var node := _rod(colour, 0.8)
 	var core := _orb(at + Vector3(0, 0, 2.0), 1.0, colour)
+	node.visible = false
+	core.visible = false
 	effects.append({"node": node, "extra": [core], "at": at, "start": _now() + 1.2, "until": _now() + 8.0,
-			"tick": 0.25, "next": 0.0, "damage": damage, "beam": 22.0, "turn": randf() * TAU,
+			"tick": 0.25, "next": 0.0, "damage": damage, "beam": ARCANE_REACH, "turn": randf() * TAU,
 			"speed": 0.9 * (1.0 if randf() < 0.5 else -1.0), "kind": "ArcaneEnchanted",
 			"warn": _fx("ArcaneEnchanted", 0, at), "turns": true})
 
@@ -514,7 +520,7 @@ func _orbits(piece: Node3D, colour: Color, damage: float) -> void:
 func _hold_ring(at: Vector3, colour: Color) -> void:
 	var node := _disc(at, 3.0, colour, 0.35)
 	var warn := _fx("Jailer", 0, at)
-	node.visible = warn.is_empty()
+	node.visible = false
 	effects.append({"node": node, "at": at, "radius": 3.5, "start": _now() + 0.8, "until": _now() + 0.8,
 			"burst": true, "damage": 0.0, "hold": HOLD, "follow_hero": true, "colour": colour, "kind": "Jailer",
 			"warn": warn, "linger": HOLD})
@@ -603,31 +609,31 @@ func _step_effects(now: float) -> void:
 					(n as Node3D).position = hero
 		for n: Variant in e.get("fx", []):  # the game's look goes where the effect is
 			if is_instance_valid(n) and not e.has("chain"):
-				(n as Node3D).position = e["at"] + Vector3(0, 0, 2.0 if e.has("around") or e.has("chase") else 0.0)
+				(n as Node3D).position = e["at"] + Vector3(0, 0, SENTRY_HEIGHT if e.has("around") or e.has("chase") or e.has("beam") else 0.0)
 		if not e.get("armed", false) and now >= float(e.get("start", 0.0)) and not e.get("burst", false):
 			e["armed"] = true  # the warning gives way to the effect itself
 			_free(e.get("warn", []))
 			e["warn"] = []
 			if not String(e.get("kind", "")).is_empty():
-				var fx := _fx(String(e["kind"]), 1, e["at"])
+				# the arcane sentry floats: on the ground half its beam was under it (ours)
+				var fx := _fx(String(e["kind"]), 1, (e["at"] as Vector3) + Vector3(0, 0, SENTRY_HEIGHT if e.has("beam") else 0.0))
 				e["fx"] = (e.get("fx", []) as Array) + fx
 				if not fx.is_empty():
 					node.visible = false
 		if e.has("beam"):
 			e["turn"] = float(e["turn"]) + float(e["speed"]) * delta
-			var reach := float(e["beam"]) * 0.5
 			var dir := Vector3(cos(e["turn"]), sin(e["turn"]), 0)
-			var a: Vector3 = (e["at"] as Vector3) - dir * reach
-			var b: Vector3 = (e["at"] as Vector3) + dir * reach
+			var a: Vector3 = e["at"]
+			var b: Vector3 = a + dir * float(e["beam"])
 			_place_rod(node, a, b)
-			if (e.get("fx", []) as Array).is_empty():
+			if (e.get("fx", []) as Array).is_empty() and now >= float(e["start"]):
 				node.visible = now >= float(e["start"]) - 0.2
 				for n: Variant in e.get("extra", []):
 					(n as Node3D).visible = true
 			else:
 				for n: Variant in e.get("extra", []):
 					(n as Node3D).visible = false
-				for n: Variant in e["fx"]:
+				for n: Variant in e.get("fx", []):
 					if is_instance_valid(n):
 						(n as Node3D).basis = Basis(Vector3(0, 0, 1), float(e["turn"]))  # the sweep turns with the beam
 			if hero_ok and now >= float(e["start"]) and now >= float(e["next"]) and _to_segment(hero, a, b) < 1.8 \

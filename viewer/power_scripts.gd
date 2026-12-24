@@ -484,7 +484,7 @@ func contact(inst: Dictionary, n: int) -> int:
 	var power := String(inst["power"])
 	var owner := _piece(inst["owner"])
 	if owner != null and not _non_animation(power):  # (a power with no animation has no contact frame)
-		main.call("_contact_look", power, owner)
+		main.call("_contact_look", power, owner, n)
 	var before := int(inst["hits"])
 	_call(inst, "OnContact%d" % n, [])
 	return int(inst["hits"]) - before
@@ -1204,6 +1204,8 @@ func hero_died() -> void:
 
 ## A new world: every foe and proxy of the old one is gone (their buffs and numbers with them).
 func world_changed() -> void:
+	complex_looks.clear()
+	resource_shown.clear()
 	summons.clear()  # the old world's summons went with it
 	for c: Variant in necro_corpses:
 		if is_instance_valid(c):
@@ -2398,18 +2400,6 @@ func _hydra_last() -> void:
 			return [0.0]
 		var d := Vector2(to.x - p.position.x, to.y - p.position.y)
 		return [fposmod(rad_to_deg(d.angle() - p.rotation.z), 360.0)])
-	_h("PowerPlayRopeActorToCursor", func(a: Array) -> Array:  # (actor, rope position, cursor, rope[, ...])
-		var p := _piece(_arg(a, 0))
-		var c := _cursor(_arg(a, 2))
-		var fx: Node = main.get("effect_groups")
-		if p == null or c.is_empty() or fx == null:
-			return []
-		var name := Lua.to_text(_arg(a, 3))
-		var file := name if name.ends_with(".rop") else "Rope\\" + name + ".rop"
-		var h := int(fx.call("play_rope", file, p, RopesLib.height_of(_arg(a, 1)), c["at"], 0.0))
-		if h != 0:
-			main.get_tree().create_timer(1.0).timeout.connect(func() -> void: fx.call("remove", h))
-		return [])
 	# --- areas ---
 	_h("PowerCreateTargetAreaCylinder", func(a: Array) -> Array: return [_round_area(_source_pos(), _num(a, 0))])
 	_h("PowerCreateTargetAreaCylinderAroundCursor", func(a: Array) -> Array:
@@ -3501,12 +3491,13 @@ func _hydra_power() -> void:
 		var inst: Dictionary = instances.get(int(_num(a, 0)), {})
 		return [String(inst.get("power", "")).get_file().get_basename() if not inst.is_empty() else ""])
 	_h("PowerSNOFromName", func(a: Array) -> Array: return [_handle_of(String(_arg(a, 0)))] if _arg(a, 0) is String else [_arg(a, 0)])
-	_h("PowerGetRuneTypeFromID", func(a: Array) -> Array:  # (instance id): its rune 0..4 (A..E), 6 none, -1 no instance
+	_h("PowerGetRuneTypeFromID", func(a: Array) -> Array:  # (instance id): its rune 0..4 (A..E), -1 none
+		# (every script of the game asks for -1: Acid Cloud, Hex, Epiphany; RUNE_TYPE_NONE is never compared)
 		var inst: Dictionary = instances.get(int(_num(a, 0, -1.0)), {})
 		if inst.is_empty():
 			return [-1.0]
 		var rune := int(SkillsLib.runes.get(String(inst.get("runes_of", inst["power"])), -1))
-		return [float(rune) if rune >= 0 and rune <= 4 else 6.0])
+		return [float(rune) if rune >= 0 and rune <= 4 else -1.0])
 	_h("PowerIsComboPower", func(a: Array) -> Array:  # (power handle)
 		var power := _power_ref(_arg(a, 0))
 		return [not power.is_empty() and SkillsLib.combo_stages(_g(), power) > 0])
@@ -3795,6 +3786,7 @@ func _hydra_actors() -> void:
 	_h("ActorKill", func(a: Array) -> Array:
 		if beams.has(_num(a, 0, NO_ACTOR)):
 			_end_beam(_num(a, 0, NO_ACTOR))
+		_proxy_gone(_num(a, 0, NO_ACTOR))
 		var p := _piece(_arg(a, 0))
 		if _is_foe(p):
 			main.call("hurt_foe", p, float(p.get_meta("life", main.call("_life_top", p))) + 1.0, true, "", true)
@@ -4569,7 +4561,7 @@ func _hydra_looks() -> void:
 		var piece := _look_piece(_arg(a, 0))
 		var c := _cursor(_arg(a, 2))
 		if piece != null and not c.is_empty() and main.effect_groups != null:
-			main.effect_groups.call("play_rope", _rope_file(_arg(a, 3)), piece, _rope_height(_arg(a, 1)), c["at"], 0.0)
+			main.effect_groups.call("play_rope", _rope_file(_arg(a, 3)), piece, _rope_height(_arg(a, 1)), c["at"], 0.0, 1.0)
 		return [])
 	_h("ActorRemoveComplexEffect", func(a: Array) -> Array:  # (actor, handle): with its outro
 		if _complex_valid(a):
@@ -4601,6 +4593,9 @@ func _complex_valid(a: Array) -> bool:
 func _step_looks() -> void:
 	for h: float in complex_looks.keys():
 		var ends: Array = complex_looks[h]
+		if not (main.effect_groups.playing as Dictionary).has(int(h)):  # (over by itself)
+			complex_looks.erase(h)
+			continue
 		if _look_piece(ends[0]) == null or (ends[1] != NO_ACTOR and _look_piece(ends[1]) == null):
 			complex_looks.erase(h)
 			main.effect_groups.call("remove", int(h))

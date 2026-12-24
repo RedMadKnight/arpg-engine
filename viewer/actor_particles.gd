@@ -2,7 +2,8 @@
 ## an orb's light; main.gd _particle_node): its actor shown as the particles that live at once: the spawn
 ## rate times a particle's life, 1 to MAX_COPIES (ours: the game sends out each one). Each copy is a
 ## particle of its own age, a particle's life apart: its opacity is the particle alpha curve at that age
-## times the system's alpha, and its glow materials' wipes move with that age (viewer/glow.gdshader): every
+## times the system's alpha at the system's own time, its size the particle's times the system's (PA10.1,
+## PA10.3: a plague pool fades in and spreads; held at its first alpha, 0, it was never seen), and its glow materials' wipes move with that age (viewer/glow.gdshader): every
 ## part main.gd _glow_materials drew (a shape of light's or a projectile's, an effect shader map's FX part),
 ## whatever its blend.
 ## At each birth a copy draws, as d3sno says a particle does (70_particles.md PA10): its own r for its
@@ -19,10 +20,13 @@ extends Node3D
 const MAX_COPIES := 4
 const GLOW := preload("res://viewer/glow.gdshader")
 const ParticleSystem := preload("res://viewer/particle_system.gd")
+const FxLayers := preload("res://viewer/fx_layers.gd")
 
 var life := 0.0                 # a particle's life in seconds; 0: lives as long as the system
 var alpha_curve: Variant = null
-var system_alpha := 1.0
+var duration := 0.0             # the system's own length in seconds (a finite one's particles are not born again after it)
+var infinite := true
+var ended: Array = []           # per copy: whether it is gone for good
 var time := 0.0
 var materials: Array = []       # per copy: its glow ShaderMaterials
 var curves: Dictionary = {}
@@ -33,12 +37,13 @@ var sizes: Array = []           # per copy: its scale at the particle scale's fi
 
 
 ## The number of copies for a system's curves (D3Game.particle_info "curves"), and the timing read from them.
-func read(from: Dictionary, shape := 1) -> int:
+func read(from: Dictionary, shape := 1, seconds := 0.0, endless := true) -> int:
+	duration = seconds
+	infinite = endless
 	curves = from
 	emitter = shape
 	life = _first(curves.get("particle_duration"), 0.0)
 	alpha_curve = curves.get("particle_alpha")
-	system_alpha = _first(curves.get("system_alpha"), 1.0)
 	var rate := _first(curves.get("system_spawn_rate"), 0.0)
 	var count := _first(curves.get("system_count"), 0.0)
 	burst = life > 0.0 and rate <= 0.0 and count >= 1.0
@@ -50,6 +55,18 @@ func read(from: Dictionary, shape := 1) -> int:
 ## A curve's first node, between its min and max (the scalar curves held for the system's life).
 static func _first(curve: Variant, default: float) -> float:
 	return float(ParticleSystem.sample(curve, 0.0, 0.5, default))
+
+
+## A system's curve at its time now: wrapped inside the curve's loop once past it (d3sno 70_particles.md PA10.1).
+func _system(key: String, default: float) -> float:
+	var curve: Variant = curves.get(key)
+	if curve == null:
+		return default
+	var u := time / duration if duration > 0.0 else 0.0
+	var loop: Vector2 = (curve as Dictionary).get("loop", Vector2(0, 1))
+	if u > loop.y:
+		u = loop.x + fmod(u - loop.x, loop.y - loop.x) if loop.y > loop.x else loop.y
+	return float(ParticleSystem.sample(curve, u, 0.5, default))
 
 
 func _ready() -> void:
@@ -64,10 +81,11 @@ func _ready() -> void:
 						# an edge-alpha glow sphere (edge_alpha_additive_unlit: a fire's g_LightGlow_*) is not
 						# shown: the game draws it (by the reference projects), but ours, without its material's
 						# falloff power, stood as a solid orange ball over the fire (the user's choice: hidden)
-						if m.get_shader_parameter("edge_mode") == 1:
+						if m.get_shader_parameter("edge_mode") in [1, 2]:
 							mi.visible = false
 		materials.append(own)
 		births.append([INF, 0.5, Vector3.ZERO])
+		ended.append(false)
 		sizes.append((copy as Node3D).scale if copy is Node3D else Vector3.ONE)
 	_process(0.0)
 
@@ -100,12 +118,21 @@ func _place() -> Vector3:
 	return Vector3.ZERO
 
 
+var sized := false
+
+
 func _process(delta: float) -> void:
+	if not sized and is_inside_tree():
+		sized = true
+		ParticleSystem.own_size(self)
 	time += delta
 	if delta > 0.0 and not (burst and time >= life) and (not is_visible_in_tree()
 			or global_position.distance_to(ParticleSystem.centre) > ParticleSystem.reach):
 		return  # unseen or far (as particle_system.gd waits): its copies are placed again once near
 	var first_size := _first(curves.get("particle_scale"), 1.0)
+	var over := not infinite and duration > 0.0 and time >= duration
+	var system_alpha := _system("system_alpha", 1.0)
+	var system_scale := _system("system_scale", 1.0)
 	for k in materials.size():
 		var age := fmod(time + life * k / materials.size(), life) if life > 0.0 else time
 		if burst:  # born together, once
@@ -116,6 +143,12 @@ func _process(delta: float) -> void:
 					gone.visible = false
 				continue
 		var birth: Array = births[k]
+		if not burst and over and (life <= 0.0 or age < float(birth[0])):  # its last life is over
+			ended[k] = true
+		if ended[k]:
+			if get_child(k) is Node3D:
+				(get_child(k) as Node3D).visible = false
+			continue
 		if age < float(birth[0]):  # born again: its own draw and place
 			birth[1] = randf()
 			birth[2] = _place()
@@ -131,9 +164,10 @@ func _process(delta: float) -> void:
 		var copy := get_child(k) as Node3D
 		if copy != null:
 			copy.position = at
+			copy.scale = (sizes[k] as Vector3) * system_scale
 			if curves.has("particle_scale") and absf(first_size) > 1e-4:
-				copy.scale = (sizes[k] as Vector3) * float(ParticleSystem.sample(curves["particle_scale"], u, r, first_size)) / first_size
+				copy.scale = (sizes[k] as Vector3) * system_scale * float(ParticleSystem.sample(curves["particle_scale"], u, r, first_size)) / first_size
 		# (the particle colour is not the actor's: an actor is drawn white with the particle's alpha only)
 		for m: ShaderMaterial in materials[k]:
-			m.set_shader_parameter("fade", fade)
-			m.set_shader_parameter("age", age if life > 0.0 else -1.0)
+			FxLayers.tell(m, "fade", fade)
+			FxLayers.tell(m, "age", age if life > 0.0 else -1.0)

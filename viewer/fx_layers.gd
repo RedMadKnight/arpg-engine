@@ -5,18 +5,28 @@
 extends RefCounted
 
 const SHADER := preload("res://viewer/fx_layers.gdshader")
+const PROGRAM := preload("res://viewer/fx_program.gdshader")
+const Programs := preload("res://viewer/actor_programs.gd")
 const COLOUR_SLOTS := [1, 11, 13, 15, 17]  # diffuse, diffuse layers 1 .. 4
 const MASK_SLOTS := [12, 14, 16, 19, 42]   # alpha layers 1 .. 3, alpha, alpha layer 4
+const CULL_BACK := 2                       # a pass's culling: its back sides not drawn
 const FACTOR_ONE := 2                      # a blend's target factor: kept whole (the layer is added)
 # the fall-off's power where a surface turns from the eye: twice the material's falloff power (its tag
-# 196864, default 1; ours: not read, the default taken)
+# 196864, default 1: main.gd _fx_layers_part)
 const EDGE_POWER := 2.0
 
 const DEPTH_ALWAYS := 8                    # a pass's depth function: drawn whatever is before it
-const LIFT := 6.0                          # fx_layers.gdshader, particle.gdshader: lift (world units, ours)
+const LIFT := 20.0                         # fx_layers.gdshader, particle.gdshader: lift (world units, ours)
 
+static var programs := {}  # render modes -> PROGRAM drawn so
 static var shaders := {}  # render blend -> SHADER drawn so
 static var passes := {}   # shader map -> material_pass
+
+
+## Whether a shader map only bends the picture behind it (its pass draws in the distortion layer, whatever
+## its name: actor_snakeman_cloak*): not drawn, as a distortion particle is not.
+static func distorts(g: Object, shader: String) -> bool:
+	return bool(pass_of(g, shader).get("distortion", false))
 
 
 static func pass_of(g: Object, shader: String) -> Dictionary:
@@ -90,18 +100,161 @@ static func plain_recipe(stages: PackedInt32Array) -> Dictionary:
 	return {"colour": colour, "alpha": alpha} if not colour.is_empty() else {}
 
 
+## Whether what the shader map computes is known: a family's recipe or its own steps (actor_programs.gd).
+static func known(shader: String) -> bool:
+	return not recipe(shader).is_empty() or not Programs.of(shader).is_empty()
+
+
+## A parameter of an effect's material and of the passes that follow it (its fade, its age).
+static func tell(m: ShaderMaterial, key: String, value: Variant) -> void:
+	while m != null:
+		m.set_shader_parameter(key, value)
+		m = m.next_pass as ShaderMaterial
+
+
+## A copy of an effect's material to fade and age by itself, its further passes too.
+static func own(m: Material) -> Material:
+	var out: Material = m.duplicate()
+	for key: StringName in m.get_meta_list():
+		out.set_meta(key, m.get_meta(key))
+	if m.next_pass != null:
+		out.next_pass = own(m.next_pass)
+	return out
+
+
+## The material whose steps are `how` (actor_programs.gd) on the texture stages `stages` ([slot, across, down] each,
+## 1 held); null when a texture it multiplies by is missing.
+static func _by_steps(how: Dictionary, stages: PackedInt32Array, slots: Dictionary, uv_of: Callable, texture: Callable,
+		dst: int, cull: int, lift: float) -> ShaderMaterial:
+	var m := ShaderMaterial.new()
+	var missing: Array = []
+	var uvs: Array[Vector4] = []
+	var hows: Array[Vector4] = []
+	var shifted: Array[float] = []
+	var flowing: Array[float] = []
+	var flow: Array = how.get("flow", [])
+	var read: Array = (flow[0] as Array).duplicate() if not flow.is_empty() else []
+	for s: Array in (how["c"] as Array) + (how["a"] as Array):
+		if int(s[0]) in [1, 2]:
+			read.append(int(s[1]))
+	for i in 6:
+		uvs.append(Vector4(1, 1, 0, 0))
+		hows.append(Vector4.ZERO)
+		shifted.append(1.0 if not flow.is_empty() and i in (flow[2] as Array) else 0.0)
+		flowing.append(1.0 if not flow.is_empty() and i in (flow[0] as Array) else 0.0)
+		if not read.has(i):
+			continue
+		var slot := int(stages[3 * i]) if 3 * i + 2 < stages.size() else 0
+		var t: Texture2D = texture.call(String(slots[slot])) if slots.has(slot) else null
+		if t == null:
+			missing.append(i)
+			continue
+		m.set_shader_parameter("tex_%d" % i, t)
+		hows[i] = Vector4(1, 1 if stages[3 * i + 1] == 1 else 0, 1 if stages[3 * i + 2] == 1 else 0, int((how.get("uv", {}) as Dictionary).get(i, 0)))
+		if not i in (how.get("still", []) as Array):
+			var by := int((how.get("like", {}) as Dictionary).get(i, i))
+			uvs[i] = uv_of.call(int(stages[3 * by]))
+	for key: String in ["c", "a"]:
+		var steps: Array[Vector4] = []
+		for s: Array in how[key]:
+			if int(s[0]) in [1, 2] and int(s[1]) in missing:
+				if int(s[0]) == 1:
+					return null
+				continue  # (nothing to add)
+			steps.append(Vector4(s[0], s[1], s[2], s[3]))
+		m.set_shader_parameter("colour_count" if key == "c" else "opacity_count", steps.size())
+		while steps.size() < 8:
+			steps.append(Vector4.ZERO)
+		m.set_shader_parameter("colour_steps" if key == "c" else "opacity_steps", steps)
+	if not flow.is_empty() and not (flow[0] as Array).any(func(i: int) -> bool: return missing.has(i)):
+		m.set_shader_parameter("flow_gain", float(flow[1]))
+	m.set_shader_parameter("uv_of", uvs)
+	m.set_shader_parameter("how_of", hows)
+	m.set_shader_parameter("shifted", shifted)
+	m.set_shader_parameter("flowing", flowing)
+	var pma := int(how.get("pma", 0))
+	var modes := "blend_premul_alpha" if pma != 0 else "blend_add" if dst == FACTOR_ONE else "blend_mix"
+	m.set_shader_parameter("times_opacity", pma == 1)
+	m.set_shader_parameter("edge", int(how.get("edge", 0)))
+	m.set_shader_parameter("edge_power", EDGE_POWER)
+	m.set_shader_parameter("alpha_ref", float(how.get("ref", 0)) / 255.0)
+	m.set_shader_parameter("lift", lift)
+	m.shader = _drawn_so(modes, cull == CULL_BACK, how.has("depth"))
+	m.set_meta("glow", true)
+	m.set_meta("fx_layers", true)
+	return m
+
+
+static func _drawn_so(modes: String, back := false, depth := false) -> Shader:
+	var key := modes + (" back" if back else "") + (" depth" if depth else "")
+	if not programs.has(key):
+		var variant := Shader.new()
+		variant.code = PROGRAM.code.replace("blend_mix;", modes + ";")
+		if back:
+			variant.code = variant.code.replace("cull_disabled,", "cull_back,")
+		if depth:
+			variant.code = variant.code.replace("depth_draw_never,", "depth_draw_always,")
+		programs[key] = variant
+	return programs[key]
+
+
+static func _layered(blend: String) -> Shader:
+	if blend == "blend_mix":
+		return SHADER
+	if not shaders.has(blend):
+		var variant := Shader.new()
+		variant.code = SHADER.code.replace("blend_mix;", blend + ";")
+		shaders[blend] = variant
+	return shaders[blend]
+
+
+## Every way these are drawn, to be made ready while a world loads (a first use in play held a frame up).
+static func all_shaders() -> Array[Shader]:
+	var out: Array[Shader] = []
+	for blend: String in ["blend_mix", "blend_add", "blend_premul_alpha"]:
+		out.append(_layered(blend))
+		out.append(_drawn_so(blend))
+		out.append(_drawn_so(blend, true))
+	return out
+
+
+## The material of a shader map whose steps are known, its further passes that draw colour after it.
+static func _program(how: Dictionary, pas: Dictionary, slots: Dictionary, uv_of: Callable, texture: Callable) -> ShaderMaterial:
+	var lift := LIFT if int(pas.get("depth_test", 0)) == DEPTH_ALWAYS else 0.0
+	var cull := int(pas.get("cull", 0))
+	var first := _by_steps(how, pas["stages"], slots, uv_of, texture, int(pas.get("dst", 0)), cull, lift)
+	var last := first
+	for more: Dictionary in how.get("then", []):
+		if last == null:
+			break
+		var stages := PackedInt32Array()
+		for slot: int in more["slots"]:
+			stages.append_array([slot, 2, 2])  # (its wrapping is not read: wrapped, ours)
+		var next := _by_steps(more, stages, slots, uv_of, texture, int(more["dst"]), cull, lift)
+		if next != null:
+			next.render_priority = mini(last.render_priority + 1, Material.RENDER_PRIORITY_MAX)  # after it, not in either order
+			last.next_pass = next
+			last = next
+	return first
+
+
 ## The material of a part of shader map `shader`: `slots` its textures, `uv_of` (slot) -> its tiling and
 ## scroll, `texture` (file) -> Texture2D. Null when it is of no family known (and not `any`, or not
 ## blended), or a layer it needs has no texture.
 static func material(g: Object, shader: String, slots: Dictionary, uv_of: Callable, texture: Callable,
 		any := false) -> ShaderMaterial:
 	var how := recipe(shader)
-	if how.is_empty() and not any:
+	var steps := Programs.of(shader) if how.is_empty() else {}
+	if how.is_empty() and steps.is_empty() and not any:
 		return null
 	var pas := pass_of(g, shader)
 	var stages: PackedInt32Array = pas.get("stages", PackedInt32Array())
 	if stages.is_empty():
 		return null
+	if not steps.is_empty():
+		var made := _program(steps, pas, slots, uv_of, texture)
+		if made != null or not any:
+			return made
 	if how.is_empty():
 		how = plain_recipe(stages) if bool(pas.get("blend_on", false)) else {}
 		if how.is_empty():
@@ -127,11 +280,7 @@ static func material(g: Object, shader: String, slots: Dictionary, uv_of: Callab
 		held_u[i] = 1.0 if stages[3 * i + 1] == 1 else 0.0
 		held_v[i] = 1.0 if stages[3 * i + 2] == 1 else 0.0
 		m.set_shader_parameter("uv_%d" % i, Vector4(1, 1, 0, 0) if i in how.get("still", []) else uv_of.call(slot))
-	if not shaders.has(blend):
-		var variant := Shader.new()
-		variant.code = SHADER.code.replace("blend_mix;", blend + ";")
-		shaders[blend] = variant
-	m.shader = SHADER if blend == "blend_mix" else shaders[blend]
+	m.shader = _layered(blend)
 	m.set_meta("glow", true)  # faded and aged as the glows are (main.gd _fade_effect, actor_particles.gd)
 	m.set_meta("fx_layers", true)
 	m.set_shader_parameter("clamp_u", held_u)

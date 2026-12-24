@@ -17,6 +17,7 @@ var infos := {}
 var materials := {}  # rope file -> ShaderMaterial
 var shaders := {}    # blend mode -> Shader
 const SHADER := preload("res://viewer/rope.gdshader")
+const FLAG_INFINITE := 1 << 3  # it lasts until removed, its curves over and over in its duration (the description's point 2)
 const FLAG_REPEAT_BY_LENGTH := 1 << 4  # the texture repeats by the rope's length, else that often over the whole of it
 # the width curves are a half-width on the screen (braki2 _opis_rope_draw): in the game's units times the tangent
 # of half its camera's view angle (35 degrees), wider the more upright the rope stands on the screen (its 16:9)
@@ -29,7 +30,11 @@ var ropes := []   # [{"node", "info", "from", "to", "from_h", "to_h", "age", "li
 
 ## A rope from `from` to `to` (each a Node3D or a Vector3 in the game's space) at those heights; its
 ## node (freed when its time is up, or by the caller), or null.
-func play(file: String, from: Variant, from_height: float, to: Variant, to_height: float) -> Node3D:
+## `longest`: seconds one whose file gives no duration lasts (0: until it is removed). `worn`: on its actor for
+## good when its file says so (FLAG_INFINITE); ours: any other infinite one still ends with its duration, as
+## not everyone who plays one takes it away.
+func play(file: String, from: Variant, from_height: float, to: Variant, to_height: float, longest := 0.0,
+		worn := false) -> Node3D:
 	var g: Object = main.call("_native_game")
 	if g == null or not bool(g.call("has", file)) or main.walker == null or not is_instance_valid(main.walker):
 		return null
@@ -46,10 +51,57 @@ func play(file: String, from: Variant, from_height: float, to: Variant, to_heigh
 	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	main.walker.get_parent().add_child(node)
 	var life := float(info.get("duration", 0.0)) + randf() * float(info.get("duration_delta", 0.0))
+	var period := life
+	if worn and int(info.get("flags", 0)) & FLAG_INFINITE:
+		life = 0.0
+	elif life <= 0.0:
+		life = longest
 	var outro := float(info.get("outro", 0.0)) + randf() * float(info.get("outro_delta", 0.0))
 	ropes.append({"node": node, "info": info, "from": from, "to": to, "from_h": from_height, "to_h": to_height,
-			"age": 0.0, "life": life, "outro": outro})
+			"age": 0.0, "life": life, "outro": outro, "period": period if period > 0.0 else 1.0})
 	return node
+
+
+## A rope an actor wears between two of its own hardpoints (an event of trigger 11, ADD_ROPE: the arcane
+## sentry's beam, a thunderbolt from the sky to the ground): it moves with them and ends with the actor.
+## Null when the appearance lacks one of them.
+func play_on(file: String, piece: Node3D, app: String, hash: int, hash2: int) -> Node3D:
+	var g: Object = main.call("_native_game")
+	var ends: Array = []
+	for h: int in [hash, hash2]:
+		var end := Node3D.new()
+		end.set_meta("rope_end", true)
+		if g == null or not bool(main.call("_mount_on_hardpoint", g, piece, app, h, end)):
+			end.free()
+			for made: Node3D in ends:
+				made.queue_free()
+			return null
+		ends.append(end)
+	var node := play(file, ends[0], 0.0, ends[1], 0.0, 0.0, true)
+	for end: Node3D in ends:
+		if node == null:
+			end.queue_free()
+		else:
+			node.tree_exited.connect(func() -> void:
+				if is_instance_valid(end):
+					end.queue_free(), CONNECT_ONE_SHOT)
+	return node
+
+
+func _drawn_so(mode: String) -> Shader:
+	if not shaders.has(mode):
+		var shader := Shader.new()
+		shader.code = SHADER.code.replace("blend_mix;", mode + ";")
+		shaders[mode] = shader
+	return shaders[mode]
+
+
+## Every way the ropes and trails are drawn (made ready while a world loads: main.gd _warm_flash).
+func all_shaders() -> Array[Shader]:
+	var out: Array[Shader] = []
+	for mode: Variant in (main.ParticleSystem as GDScript).BLENDS.values():
+		out.append(_drawn_so(String(mode)))
+	return out
 
 
 ## The rope file's material, made once: its shader map's formula (particle_programs.gd), as a particle's; an
@@ -61,12 +113,8 @@ func _material(g: Object, file: String, info: Dictionary) -> ShaderMaterial:
 	var tokens: Dictionary = lib.blend_tokens(String(info.get("shader_map", "")))
 	var blend: String = lib.pass_blend(info.get("shader_pass", {}), String(tokens["blend"]))
 	var mode := String(lib.BLENDS.get(blend, "blend_add"))  # a map of its own name: added (ours)
-	if not shaders.has(mode):
-		var shader := Shader.new()
-		shader.code = SHADER.code.replace("blend_mix;", mode + ";")
-		shaders[mode] = shader
 	var mat := ShaderMaterial.new()
-	mat.shader = shaders[mode]
+	mat.shader = _drawn_so(mode)
 	mat.set_shader_parameter("premultiply", blend == "premultiplied")
 	var texture_of := func(tex: String) -> Array: return main.call("_particle_texture", g, tex)
 	var by := {}
@@ -125,6 +173,10 @@ func _point(end: Variant, height: float) -> Variant:
 		if not is_instance_valid(end):  # (asked first: `is` on a freed one is an error)
 			return null
 		var piece := end as Node3D
+		if piece.has_meta("rope_end"):  # a hardpoint of an actor: where it is now, in the world's space
+			if not piece.is_inside_tree() or main.walker == null or not is_instance_valid(main.walker):
+				return null
+			return (main.walker.get_parent() as Node3D).to_local(piece.global_position)
 		return piece.position + Vector3(0, 0, height * piece.scale.z)
 	return (end as Vector3) + Vector3(0, 0, height) if end is Vector3 else null
 
@@ -145,6 +197,10 @@ func _process(delta: float) -> void:
 			node.queue_free()
 			continue
 		kept.append(r)
+		node.visible = typeof(r["from"]) != TYPE_OBJECT or not (r["from"] as Node).has_meta("rope_end") \
+				or (r["from"] as Node3D).is_visible_in_tree()  # (hidden with the actor that wears it)
+		if not node.visible:
+			continue
 		_draw(r, node, a, b, camera)
 	ropes = kept
 
@@ -153,7 +209,7 @@ func _draw(r: Dictionary, node: MeshInstance3D, a: Vector3, b: Vector3, camera: 
 	var info: Dictionary = r["info"]
 	var life := float(r["life"])
 	var age := float(r["age"])
-	var t := clampf(age / life, 0.0, 1.0) if life > 0.0 else fmod(age, 1.0)
+	var t := clampf(age / life, 0.0, 1.0) if life > 0.0 else fmod(age / float(r["period"]), 1.0)
 	var fade := 1.0
 	if life > 0.0 and age > life:
 		fade = 1.0 - clampf((age - life) / maxf(float(r["outro"]), 0.001), 0.0, 1.0)
@@ -178,6 +234,8 @@ func _draw(r: Dictionary, node: MeshInstance3D, a: Vector3, b: Vector3, camera: 
 		if flat.length() > 0.001:
 			flat = flat.normalized()
 			width *= WIDTH_TAN * sqrt(flat.x * flat.x + WIDTH_ASPECT * WIDTH_ASPECT * flat.y * flat.y)
+		else:
+			width *= WIDTH_TAN
 	else:
 		width *= WIDTH_TAN
 	for i in KNOTS + 1:

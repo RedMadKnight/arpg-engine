@@ -101,32 +101,26 @@ bool parse_trail(const uint8_t *data, size_t size, const std::string &build, Tra
 		out.circle_segments = v.i32(ps3 ? 0xDC : 0xFC);
 		out.shader_map = v.i32(ps3 ? 0xE0 : 0x100);
 		out.sort = v.i32(ps3 ? 0x108 : 0x148);
-		bin::Pair list = v.pair(ps3 ? 0x10C : 0x14C);
-		size_t entry = ps3 ? 24 : 32;
-		uint64_t anim_at = ps3 ? 4 : 8, tex_at = ps3 ? 20 : 0x18;
+		if (!ps3) {
+			read_textures(v, 0x14C, out.textures);
+			return true;
+		}
+		bin::Pair list = v.pair(0x10C);
 		v.need(list.file_offset(), list.size, "trail textures");
-		for (uint64_t at = list.file_offset(); at + entry <= list.file_offset() + list.size; at += entry) {
-			TrailTexture t;
+		for (uint64_t at = list.file_offset(); at + 24 <= list.file_offset() + list.size; at += 24) {
+			ParticleTexture t;
 			t.slot = v.i32(at);
-			t.texture = v.i32(at + tex_at);
-			bin::Pair block = v.pair(at + anim_at);
-			if (block.size >= 144) {
-				v.need(block.file_offset(), 144, "texture animation");
-				uint64_t b = block.file_offset();
-				t.tiling[0] = v.f32(b + 4 * 1);
-				t.tiling[1] = v.f32(b + 4 * 6);
-				// the scroll's low (u, v) at words 18-19 and its high at 21-22 (one of them is mostly 0:
-				// the other then; else their middle)
-				auto either = [](float lo, float hi) { return lo == 0 ? hi : hi == 0 ? lo : (lo + hi) * 0.5f; };
-				t.scroll[0] = either(v.f32(b + 4 * 18), v.f32(b + 4 * 21));
-				t.scroll[1] = either(v.f32(b + 4 * 19), v.f32(b + 4 * 22));
-			} else if (block.size >= 20) {
+			t.texture = v.i32(at + 20);
+			bin::Pair block = v.pair(at + 4);
+			if (block.size >= 20) {
 				v.need(block.file_offset(), 20, "texture animation");
 				uint64_t b = block.file_offset();
-				t.tiling[0] = v.f32(b + 4);
-				t.tiling[1] = v.f32(b + 8);
-				t.scroll[0] = v.f32(b + 12);
-				t.scroll[1] = v.f32(b + 16);
+				t.has_block = true;
+				t.mode = 2;
+				t.uv_scale[0] = v.f32(b + 4);
+				t.uv_scale[1] = v.f32(b + 8);
+				t.uv_speed[0] = v.f32(b + 12) * 60.0f;
+				t.uv_speed[1] = v.f32(b + 16) * 60.0f;
 			}
 			out.textures.push_back(t);
 		}

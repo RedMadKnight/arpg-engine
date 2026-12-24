@@ -126,6 +126,7 @@ struct MaterialLook {
 	uint32_t flags = 0;       // bit 0: the material is drawn in this look
 	int32_t material_handle = -1;
 	int32_t shader_map = -1;  // the block's first field: a shader map (.shm) handle
+	float edge_power = 1;     // its tag map's EdgeAlpha Falloff Power (0x30100)
 	std::vector<TextureSlot> textures;
 	int32_t texture(uint32_t type) const {  // the first slot of the type; -1 when none
 		for (const TextureSlot &t : textures) {

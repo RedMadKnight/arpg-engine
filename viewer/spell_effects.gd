@@ -999,6 +999,7 @@ func leap(piece: Node3D, power: String, seconds: float, reach: float) -> void:
 
 
 func _landed(piece: Node3D, power: String, reach: float) -> void:
+	main.call("_contact_look", power, piece, 1 if int(funcs(power).get(SLOT_CONTACT1, 0)) in DONE else 0)
 	var f := funcs(power)
 	var hit := int(f.get(SLOT_CONTACT1, 0))
 	if hit == 0 or not (hit in DONE):

@@ -15,8 +15,17 @@ uniform int facing = 0;            // 0 camera, 1 flat in the card's xy, 2 uprig
 uniform bool bottom_aligned = false;  // the card grows from its bottom edge (flag bit 7)
 uniform sampler2D depth_tex : hint_depth_texture, filter_linear;
 uniform float soft_range = 0.0;    // soft particles (the map's name says soft): fade within this of what is behind
+// a pass that draws whatever is in front of it (depth function "always": most spells' premultiplied cards):
+// cut hard along the uneven ground it lies on otherwise. Ours: not always, but this much nearer the eye than it
+// is, so that a wall well before it still hides it
+uniform float lift = 0.0;
 uniform float aspect = 1.0;
 uniform bool premultiply = false;  // blend_premul_alpha: the colour times its alpha here (straight textures)        // the frame's height / width in pixels (a 32x128 ray: 4)
+// particle_blendadd_pma: the first layer covers what is behind, untinted; the second is tinted and added
+uniform bool layered = false;
+#include "res://viewer/fx_programs.gdshaderinc"
+varying vec4 more_uv;                 // tex_c's and tex_d's
+varying vec2 opacity;                 // the particle's alpha and its second one
 uniform vec4 frames[64];           // the texture's frames: x, y, width, height in 0..1
 uniform vec4 mask_frames[64];      // the alpha texture's own frames, when it has some and the flipbook is the colour's
 uniform int mask_frame_count = 1;
@@ -68,20 +77,6 @@ uniform float push_strength = 0.0;
 uniform float push_radius = 4.0;
 uniform vec3 push_from = vec3(0.0, -10000.0, 0.0);
 varying vec2 mask_uv;
-
-// A texture's UV under its animation block (d3sno PA7): tiled and turned about the pivot (the corner, or
-// the middle with word 35 bit 3), then offset by start + speed x time, wrapped or clamped to 0..1.
-vec2 moved(vec2 uv, vec2 scale, vec2 start, vec2 speed, bool held, vec2 turn, float pivot, vec2 extra,
-		float turn_extra, vec2 random_start, bool clock, float seed, float age) {
-	float t = clock ? TIME : age;
-	vec2 s0 = mix(start, fract(vec2(seed * 7.13, seed * 3.71) + vec2(0.17, 0.53)), random_start);
-	vec2 off = s0 + (speed + seed * extra) * t;
-	off = held ? clamp(off, 0.0, 1.0) : fract(off);
-	float a = turn.x + (turn.y + seed * turn_extra) * t;
-	vec2 q = (uv - pivot) * scale;
-	q = vec2(cos(a) * q.x - sin(a) * q.y, sin(a) * q.x + cos(a) * q.y) + pivot;
-	return q + off;
-}
 
 void vertex() {
 	// INSTANCE_CUSTOM: roll (radians), stretch (height / width), frame index (its fraction x 1/0.45: the
@@ -147,7 +142,15 @@ void vertex() {
 		world += move * size * h;
 	}
 	VERTEX = (VIEW_MATRIX * vec4(world, 1.0)).xyz;
+	// (always: a shader that names POSITION anywhere has no place of its own on the screen without it)
+	POSITION = PROJECTION_MATRIX * vec4(VERTEX, 1.0);
+	if (lift > 0.0) {  // its depth taken `lift` nearer the eye, its place on the screen unchanged
+		vec4 near_by = PROJECTION_MATRIX * vec4(VERTEX * max(1.0 - lift / max(length(VERTEX), 0.001), 0.1), 1.0);
+		POSITION.z = near_by.z / near_by.w * POSITION.w;
+	}
 	NORMAL = vec3(0.0, 0.0, 1.0);
+	// (a second alpha comes as whole thousandths before the alpha: D3Particles)
+	opacity = two_alphas ? vec2(fract(COLOR.a) / 0.999, floor(COLOR.a) * 0.001) : vec2(COLOR.a, 0.1);
 	int f = clamp(int(INSTANCE_CUSTOM.z + 0.5), 0, max(frame_count - 1, 0));
 	float seed = clamp((INSTANCE_CUSTOM.z - floor(INSTANCE_CUSTOM.z + 0.5)) / 0.45, 0.0, 1.0);
 	float age = INSTANCE_CUSTOM.w;
@@ -166,6 +169,10 @@ void vertex() {
 		} else {
 			mask_uv = moved(uv, mask_uv_scale, mask_scroll_start, mask_scroll, mask_scroll_clamp, mask_uv_turn, mask_uv_pivot, mask_scroll_random, mask_uv_turn_random, mask_scroll_random_start, mask_scroll_client_time, seed, age);  // all of it over the card
 		}
+	}
+	if (program) {
+		more_uv = vec4(moved(uv, c_uv_scale, c_scroll_start, c_scroll, c_scroll_clamp, c_uv_turn, c_uv_pivot, c_scroll_random, c_uv_turn_random, c_scroll_random_start, c_scroll_client_time, seed, age),
+				moved(uv, d_uv_scale, d_scroll_start, d_scroll, d_scroll_clamp, d_uv_turn, d_uv_pivot, d_scroll_random, d_uv_turn_random, d_scroll_random_start, d_scroll_client_time, seed, age));
 	}
 }
 
@@ -186,8 +193,18 @@ void fragment() {
 		vec4 behind = INV_PROJECTION_MATRIX * vec4(SCREEN_UV * 2.0 - 1.0, depth, 1.0);
 		soft = clamp((-behind.z / behind.w - -VERTEX.z) / soft_range, 0.0, 1.0);
 	}
-	ALPHA = clamp(a * COLOR.a * alpha_multiplier * soft * far_fade, 0.0, 1.0);
-	if (premultiply) {
+	ALPHA = clamp(a * opacity.x * alpha_multiplier * soft * far_fade, 0.0, 1.0);
+	if (program) {
+		bool whole;
+		vec4 got = worked_out(frame_uv, mask_uv, more_uv, COLOR.rgb, opacity, opacity.x * alpha_multiplier * soft * far_fade, whole);
+		ALPHA = clamp(got.a, 0.0, 1.0);
+		ALBEDO = premultiply && !whole ? got.rgb * ALPHA : got.rgb;
+	} else if (layered) {
+		vec4 m = use_mask ? texture(mask_tex, mask_uv) : vec4(0.0);
+		float part = opacity.x * soft * far_fade;
+		ALPHA = clamp(t.a * part, 0.0, 1.0);
+		ALBEDO = part * (t.rgb * t.a + pow(m.rgb, vec3(2.2)) * m.a * COLOR.rgb);
+	} else if (premultiply) {
 		ALBEDO *= ALPHA;
 	}
 }

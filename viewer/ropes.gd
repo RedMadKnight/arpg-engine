@@ -14,7 +14,16 @@ const SLOT_MASK := 16
 
 var main: Node = null
 var infos := {}
-var masked := {}  # "texture|mask" -> Texture2D
+var materials := {}  # rope file -> ShaderMaterial
+var shaders := {}    # blend mode -> Shader
+const SHADER := preload("res://viewer/rope.gdshader")
+const FLAG_REPEAT_BY_LENGTH := 1 << 4  # the texture repeats by the rope's length, else that often over the whole of it
+# the width curves are a half-width on the screen (braki2 _opis_rope_draw): in the game's units times the tangent
+# of half its camera's view angle (35 degrees), wider the more upright the rope stands on the screen (its 16:9)
+const WIDTH_TAN := 0.3153
+const FLIPBOOK := 3                    # a texture block's mode; its frames, at most (rope.gdshader)
+const MAX_FRAMES := 16
+const WIDTH_ASPECT := 16.0 / 9.0
 var ropes := []   # [{"node", "info", "from", "to", "from_h", "to_h", "age", "life", "outro"}]
 
 
@@ -29,29 +38,7 @@ func play(file: String, from: Variant, from_height: float, to: Variant, to_heigh
 	var info: Dictionary = infos[file]
 	if info.is_empty():
 		return null
-	var tex := ""
-	for slot: int in [main.ParticleSystem.SLOT_DIFFUSE, main.ParticleSystem.SLOT_ALPHA]:
-		for t: Dictionary in info.get("textures", []):
-			if int(t["slot"]) == slot and tex.is_empty() and not String(t["texture"]).is_empty():
-				tex = t["texture"]
-	var mat := StandardMaterial3D.new()
-	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	mat.vertex_color_use_as_albedo = true
-	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mat.no_depth_test = false
-	var blend := String(main.ParticleSystem.blend_tokens(String(info.get("shader_map", "")))["blend"])
-	if blend == "additive" or blend == "unknown":  # a shader map of its own name: as additive (ours; ropes are beams)
-		mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	if not tex.is_empty():
-		var mask := ""
-		for t: Dictionary in info.get("textures", []):
-			if int(t["slot"]) == SLOT_MASK:
-				mask = t["texture"]
-		var texture := _masked(g, tex, mask)
-		if texture != null:
-			mat.albedo_texture = texture
-			mat.texture_repeat = true
+	var mat := _material(g, file, info)
 	var node := MeshInstance3D.new()
 	node.name = "Rope_" + file.get_file().get_basename().validate_node_name()
 	node.mesh = ImmediateMesh.new()
@@ -65,34 +52,51 @@ func play(file: String, from: Variant, from_height: float, to: Variant, to_heigh
 	return node
 
 
-## The diffuse texture, with a mask texture's brightness as its alpha when the rope has one (slot 16;
-## ours: what that slot does is not described), cached.
-func _masked(g: Object, tex: String, mask: String) -> Texture2D:
-	var key := tex + "|" + mask
-	if masked.has(key):
-		return masked[key]
-	var out: Texture2D = null
-	var frames: Array = main.call("_particle_texture", g, tex)
-	if not frames.is_empty() and frames[0] != null:
-		out = frames[0]
-	if out != null and not mask.is_empty() and bool(g.call("has", mask)):
-		var base: Image = g.call("texture", tex)
-		var cover: Image = g.call("texture", mask)
-		if base != null and cover != null:
-			base.decompress()
-			cover.decompress()
-			base.convert(Image.FORMAT_RGBA8)
-			cover.convert(Image.FORMAT_RGBA8)
-			cover.resize(base.get_width(), base.get_height())
-			for y in base.get_height():
-				for x in base.get_width():
-					var c := base.get_pixel(x, y)
-					c.a *= cover.get_pixel(x, y).get_luminance()
-					base.set_pixel(x, y, c)
-			base.generate_mipmaps()
-			out = ImageTexture.create_from_image(base)
-	masked[key] = out
-	return out
+## The rope file's material, made once: its shader map's formula (particle_programs.gd), as a particle's; an
+## unknown one its diffuse and opacity textures with the strengths the map's name gives.
+func _material(g: Object, file: String, info: Dictionary) -> ShaderMaterial:
+	if materials.has(file):
+		return materials[file]
+	var lib: GDScript = main.ParticleSystem
+	var tokens: Dictionary = lib.blend_tokens(String(info.get("shader_map", "")))
+	var blend: String = lib.pass_blend(info.get("shader_pass", {}), String(tokens["blend"]))
+	var mode := String(lib.BLENDS.get(blend, "blend_add"))  # a map of its own name: added (ours)
+	if not shaders.has(mode):
+		var shader := Shader.new()
+		shader.code = SHADER.code.replace("blend_mix;", mode + ";")
+		shaders[mode] = shader
+	var mat := ShaderMaterial.new()
+	mat.shader = shaders[mode]
+	mat.set_shader_parameter("premultiply", blend == "premultiplied")
+	var texture_of := func(tex: String) -> Array: return main.call("_particle_texture", g, tex)
+	var by := {}
+	for t: Dictionary in info.get("textures", []):
+		if not by.has(int(t["slot"])) and not String(t["texture"]).is_empty():
+			by[int(t["slot"])] = t
+	var first: Dictionary = by.get(lib.SLOT_DIFFUSE, by.get(lib.SLOT_ALPHA, {}))
+	var got: Array = texture_of.call(String(first["texture"])) if not first.is_empty() else []
+	if not got.is_empty() and got[0] != null and not lib.by_program(mat, info, texture_of, got[0]):
+		mat.set_shader_parameter("tex_a", got[0])
+		lib._move(mat, "", first)
+		if by.has(lib.SLOT_DIFFUSE) and by.has(lib.SLOT_ALPHA):
+			var mask: Array = texture_of.call(String(by[lib.SLOT_ALPHA]["texture"]))
+			if not mask.is_empty():
+				mat.set_shader_parameter("tex_b", mask[0])
+				lib._move(mat, "mask_", by[lib.SLOT_ALPHA])
+		mat.set_shader_parameter("colour_gain", float(tokens["colour_multiplier"]))
+		mat.set_shader_parameter("alpha_multiplier", float(tokens["alpha_multiplier"]))
+	if not first.is_empty() and int(first.get("mode", 0)) == FLIPBOOK and got.size() > 1:
+		var rects: Array = got[1]
+		var packed: Array[Vector4] = []
+		for i in MAX_FRAMES:
+			var r: Rect2 = rects[i] if i < rects.size() else Rect2(0, 0, 1, 1)
+			packed.append(Vector4(r.position.x, r.position.y, r.size.x, r.size.y))
+		mat.set_shader_parameter("frames", packed)
+		mat.set_shader_parameter("frame_count", clampi(rects.size(), 1, MAX_FRAMES))
+		mat.set_shader_parameter("frame_rate", float(first["frame_rate"]))
+		mat.set_shader_parameter("frame_first", float(first["start_frame"]))
+	materials[file] = mat
+	return mat
 
 
 static func height_of(position: Variant) -> float:
@@ -117,8 +121,8 @@ static func _at(nodes: Array, t: float, otherwise: Variant) -> Variant:
 
 
 func _point(end: Variant, height: float) -> Variant:
-	if end is Node3D:
-		if not is_instance_valid(end):
+	if typeof(end) == TYPE_OBJECT:
+		if not is_instance_valid(end):  # (asked first: `is` on a freed one is an error)
 			return null
 		var piece := end as Node3D
 		return piece.position + Vector3(0, 0, height * piece.scale.z)
@@ -129,9 +133,9 @@ func _process(delta: float) -> void:
 	var camera := get_viewport().get_camera_3d()
 	var kept := []
 	for r: Dictionary in ropes:
-		var node: MeshInstance3D = r["node"]
-		if not is_instance_valid(node):
+		if not is_instance_valid(r["node"]):  # (asked before it is given a type: a freed one is an error)
 			continue
+		var node: MeshInstance3D = r["node"]
 		r["age"] = float(r["age"]) + delta
 		var life := float(r["life"])
 		var outro := float(r["outro"])
@@ -157,7 +161,8 @@ func _draw(r: Dictionary, node: MeshInstance3D, a: Vector3, b: Vector3, camera: 
 	var alpha := float(_at(info.get("alpha", []), t, 1.0)) * fade
 	var width := float(_at(info.get("width_time", []), t, 1.0))
 	var length := a.distance_to(b)
-	var repeat := float(info.get("texture_repeat", 1.0)) * length
+	var repeat := float(info.get("texture_repeat", 1.0)) \
+			* (length if int(info.get("flags", 0)) & FLAG_REPEAT_BY_LENGTH else 1.0)
 	var see := Vector3(0, 0, 1)
 	if camera != null:  # the camera's place in the rope's (the world's) space
 		var parent := node.get_parent() as Node3D
@@ -166,11 +171,20 @@ func _draw(r: Dictionary, node: MeshInstance3D, a: Vector3, b: Vector3, camera: 
 	mesh.clear_surfaces()
 	mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLE_STRIP)
 	var along := (b - a).normalized() if length > 0.001 else Vector3.RIGHT
+	if camera != null and length > 0.001:
+		var parent := node.get_parent() as Node3D
+		var seen := camera.global_transform.basis.inverse() * (parent.global_transform.basis * along if parent != null else along)
+		var flat := Vector2(seen.x, seen.y)
+		if flat.length() > 0.001:
+			flat = flat.normalized()
+			width *= WIDTH_TAN * sqrt(flat.x * flat.x + WIDTH_ASPECT * WIDTH_ASPECT * flat.y * flat.y)
+	else:
+		width *= WIDTH_TAN
 	for i in KNOTS + 1:
 		var k := float(i) / KNOTS
 		var p := a.lerp(b, k)
 		var side := along.cross(see - p).normalized() if (see - p).length() > 0.001 else Vector3.UP
-		var w := width * float(_at(info.get("width_length", []), k, 1.0)) * 0.5
+		var w := width * float(_at(info.get("width_length", []), k, 1.0))
 		var c: Color = colour * (_at(info.get("colour_length", []), k, Color.WHITE) as Color)
 		c.a = clampf(alpha * float(_at(info.get("alpha_length", []), k, 1.0)), 0.0, 1.0)
 		mesh.surface_set_color(c)

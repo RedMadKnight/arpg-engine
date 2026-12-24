@@ -78,6 +78,8 @@ func _build(info: Dictionary, s: Dictionary) -> FontFile:
 
 ## An atlas's coverage as white with that alpha.
 static func _coverage(image: Image) -> Image:
+	if ClassDB.class_has_method("D3Game", "white_alpha"):  # (5 to 10 ms an atlas below)
+		return ClassDB.class_call_static("D3Game", "white_alpha", image)
 	var src := image.get_data()
 	var out := PackedByteArray()
 	out.resize(src.size() * 2)

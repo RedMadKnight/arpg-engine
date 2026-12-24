@@ -144,6 +144,52 @@ bool read_curve(const View &v, uint64_t pair_at, const Spec &spec, Curve &out) {
 
 }  // namespace
 
+// A list of material textures with their animation blocks (particles, ropes).
+void read_textures(const View &v, uint64_t pair_at, std::vector<ParticleTexture> &out) {
+	Pair textures = v.pair(pair_at, "textures pair");
+	v.pair_data(textures, "textures");
+	if (textures.size % TEXTURE_ENTRY) {
+		raise("texture list of " + std::to_string(textures.size) + " bytes");
+	}
+	for (uint64_t at = textures.file_offset(); at < textures.file_offset() + textures.size; at += TEXTURE_ENTRY) {
+		ParticleTexture t;
+		t.slot = v.i32(at, "texture slot");
+		t.texture = v.i32(at + 0x18, "texture");
+		Pair block = v.pair(at + 0x8, "animation block pair");
+		v.pair_data(block, "animation block");
+		if (block.size == BLOCK_BYTES) {  // PA7: 36 words; 0, 26-30 and 33-35 integers, the rest floats
+			const uint64_t b = block.file_offset();
+			const float per_s = float(TICKS_PER_SECOND);
+			t.has_block = true;
+			t.mode = v.i32(b);
+			t.uv_scale[0] = v.f32(b + 4 * 1);
+			t.uv_scale[1] = v.f32(b + 4 * 6);
+			const uint32_t flags = v.u32(b + 4 * 35);
+			t.uv_start[0] = v.f32(b + 4 * 17);
+			t.uv_start[1] = v.f32(b + 4 * 20);
+			t.uv_speed[0] = v.f32(b + 4 * 18) * per_s;
+			t.uv_speed_random[0] = v.f32(b + 4 * 19) * per_s;
+			t.uv_speed[1] = v.f32(b + 4 * 21) * per_s;
+			t.uv_speed_random[1] = v.f32(b + 4 * 22) * per_s;
+			t.uv_random_start[0] = flags & 1;
+			t.uv_random_start[1] = flags & 2;
+			t.game_clock = flags & 4;
+			t.rotate_about_centre = flags & 8;
+			t.frame_scale = v.i32(b + 4 * 29) == 1;
+			t.uv_clamp = v.i32(b + 4 * 26) == 1;
+			t.rotation_start = v.f32(b + 4 * 23);
+			t.rotation_speed = v.f32(b + 4 * 24) * per_s;
+			t.rotation_speed_random = v.f32(b + 4 * 25) * per_s;
+			t.frame_loop = v.i32(b + 4 * 30) == 2;
+			t.frame_rate = v.f32(b + 4 * 31) * per_s;
+			t.frame_rate_random = v.f32(b + 4 * 32) * per_s;
+			t.start_frame = v.i32(b + 4 * 33);
+			t.start_frame_random = v.i32(b + 4 * 34);
+		}
+		out.push_back(t);
+	}
+}
+
 bool parse_particle(const uint8_t *data, size_t size, const std::string &build, Particle &out, std::string *error) {
 	out = Particle();
 	try {
@@ -180,48 +226,7 @@ bool parse_particle(const uint8_t *data, size_t size, const std::string &build, 
 		out.bounding_radius = v.f32(r + 0x2A4);
 		out.events = v.i32(r + 0x2B4);
 
-		Pair textures = v.pair(r + 0x84, "textures pair");
-		v.pair_data(textures, "textures");
-		if (textures.size % TEXTURE_ENTRY) {
-			raise("texture list of " + std::to_string(textures.size) + " bytes");
-		}
-		for (uint64_t at = textures.file_offset(); at < textures.file_offset() + textures.size; at += TEXTURE_ENTRY) {
-			ParticleTexture t;
-			t.slot = v.i32(at, "texture slot");
-			t.texture = v.i32(at + 0x18, "texture");
-			Pair block = v.pair(at + 0x8, "animation block pair");
-			v.pair_data(block, "animation block");
-			if (block.size == BLOCK_BYTES) {  // PA7: 36 words; 0, 26-30 and 33-35 integers, the rest floats
-				const uint64_t b = block.file_offset();
-				const float per_s = float(TICKS_PER_SECOND);
-				t.has_block = true;
-				t.mode = v.i32(b);
-				t.uv_scale[0] = v.f32(b + 4 * 1);
-				t.uv_scale[1] = v.f32(b + 4 * 6);
-				const uint32_t flags = v.u32(b + 4 * 35);
-				t.uv_start[0] = v.f32(b + 4 * 17);
-				t.uv_start[1] = v.f32(b + 4 * 20);
-				t.uv_speed[0] = v.f32(b + 4 * 18) * per_s;
-				t.uv_speed_random[0] = v.f32(b + 4 * 19) * per_s;
-				t.uv_speed[1] = v.f32(b + 4 * 21) * per_s;
-				t.uv_speed_random[1] = v.f32(b + 4 * 22) * per_s;
-				t.uv_random_start[0] = flags & 1;
-				t.uv_random_start[1] = flags & 2;
-				t.game_clock = flags & 4;
-				t.rotate_about_centre = flags & 8;
-				t.frame_scale = v.i32(b + 4 * 29) == 1;
-				t.uv_clamp = v.i32(b + 4 * 26) == 1;
-				t.rotation_start = v.f32(b + 4 * 23);
-				t.rotation_speed = v.f32(b + 4 * 24) * per_s;
-				t.rotation_speed_random = v.f32(b + 4 * 25) * per_s;
-				t.frame_loop = v.i32(b + 4 * 30) == 2;
-				t.frame_rate = v.f32(b + 4 * 31) * per_s;
-				t.frame_rate_random = v.f32(b + 4 * 32) * per_s;
-				t.start_frame = v.i32(b + 4 * 33);
-				t.start_frame_random = v.i32(b + 4 * 34);
-			}
-			out.textures.push_back(t);
-		}
+		read_textures(v, r + 0x84, out.textures);
 
 		for (const Spec &spec : CURVES) {
 			Curve c;

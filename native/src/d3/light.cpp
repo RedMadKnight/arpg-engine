@@ -125,11 +125,7 @@ bool parse_rope(const uint8_t *data, size_t size, const std::string &build, Rope
 		out.texture_repeat = v.f32(r + 36, "fTextureRepeatCount");
 		out.stiffness = v.f32(r + 40, "flStiffness");
 		out.shader_map = v.i32(r + 48, "snoShaderMap");
-		Pair list = v.pair(r + 124, "ptMatTexList pair");
-		View entries = v.pair_data(list, "ptMatTexList");
-		for (uint64_t i = 0; i + 0x20 <= entries.size; i += 0x20) {
-			out.textures.emplace_back(entries.i32(i), entries.i32(i + 0x18));
-		}
+		read_textures(v, r + 124, out.textures);
 		out.duration = v.i32(r + 156, "tSystemDuration") * tick;
 		out.duration_delta = v.i32(r + 160) * tick;
 		out.outro = v.i32(r + 164) * tick;

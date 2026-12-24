@@ -267,6 +267,7 @@ func stop() -> void:
 	scripted_line = false
 	queue.clear()
 	line_left = -1.0
+	voice_due = 0
 	if bubble != null and is_instance_valid(bubble):
 		bubble.queue_free()
 	bubble = null
@@ -486,7 +487,33 @@ func play(conversation: String, priority := 0) -> void:
 	current = conversation
 	current_kind = int(info.get("kind", -1))
 	current_priority = priority
+	queue.clear()
+	line_left = -1.0
+	plays += 1
+	voice_due = 0
 	started.emit(conversation)
+	if current != conversation:
+		return  # what heard of it ended it
+	# its voices read first, off the main thread (a long one's bank took 50 ms); said without waiting longer
+	var fetch: Callable = audio.get("fetch") if audio != null else Callable()
+	if fetch.is_valid() and bool(fetch.call("voice", conversation, _voices_read.bind(plays))):
+		voice_due = Time.get_ticks_msec() + VOICE_WAIT
+		return
+	_begin(conversation, info)
+
+
+const VOICE_WAIT := 2000   # ms
+var plays := 0       # conversations begun so far
+var voice_due := 0   # when the current one, its voices being read, begins without them (0: it has begun)
+
+
+func _voices_read(play_number: int) -> void:
+	if voice_due > 0 and play_number == plays and not current.is_empty():
+		voice_due = 0
+		_begin(current, g.call("conversation_info", current))
+
+
+func _begin(conversation: String, info: Dictionary) -> void:
 	var npcs: Array = info.get("npcs", [])
 	var used := {}
 	queue.clear()
@@ -517,6 +544,8 @@ func play(conversation: String, priority := 0) -> void:
 
 
 func _process(delta: float) -> void:
+	if voice_due > 0 and Time.get_ticks_msec() > voice_due:
+		_voices_read(plays)
 	if line_left < 0.0:
 		return
 	if hero != null and is_instance_valid(hero) and listener != null and is_instance_valid(listener) \

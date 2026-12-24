@@ -133,14 +133,29 @@ var ambient_file := ""
 var ambient_fade: Tween = null
 
 
+var scene_infos := {}   # "music:file", "ambient:file" -> music_info, ambient_info
+
+
+## A music's or an ambience's record, read once ({} without a file).
+func scene_info(kind: String, file: String) -> Dictionary:
+	if file.is_empty():
+		return {}
+	var key := kind + ":" + file
+	if not scene_infos.has(key):
+		scene_infos[key] = g.call(kind + "_info", file)
+	return scene_infos[key]
+
+
 func scene_sound(mus: String, ams: String) -> void:
 	if menu_on or g == null:
 		return
 	var want_music := mus if not mus.is_empty() else world_music
 	var want_ambient := ams if not ams.is_empty() else world_ambient
 	if want_music != music_file:
+		if fetch.is_valid() and bool(fetch.call("music", want_music, Callable())):
+			return  # being read: changed at a next asking
 		music_file = want_music
-		var next: Dictionary = g.call("music_info", want_music) if not want_music.is_empty() else {}
+		var next := scene_info("music", want_music)
 		if music_player.playing:
 			_fade_music(SILENT_DB, SCENE_FADE)
 			fade.tween_callback(music_player.stop)
@@ -149,7 +164,9 @@ func scene_sound(mus: String, ams: String) -> void:
 		# (the next starts just after the old one's fade has stopped it)
 		music_wait = SCENE_FADE + 0.25 if not next.get("entries", []).is_empty() else -1.0
 	if want_ambient != ambient_file:
-		var next_ambient: Dictionary = g.call("ambient_info", want_ambient) if not want_ambient.is_empty() else {}
+		if fetch.is_valid() and bool(fetch.call("ambient", want_ambient, Callable())):
+			return
+		var next_ambient := scene_info("ambient", want_ambient)
 		var background := String(next_ambient.get("background", ""))
 		if fetch.is_valid() and bool(fetch.call("sound", background, Callable())):
 			return  # being read: changed at a next asking (main.gd asks four times a second)

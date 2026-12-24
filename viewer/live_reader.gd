@@ -44,7 +44,8 @@ func open() -> bool:
 ## Whether `kind` `name` is yet to be read; it is asked for then, and `then` (when valid) called once it is
 ## there. Kinds: "sound" (.snd: its record and one of its samples at least), "sample" ("bank|hash"),
 ## "particle" (.prt with its textures and the actor its particles are), "actor" (.acr: its model, its
-## standing animation and its own particles), "voice" (.cnv: its voice bank's samples).
+## standing animation and its own particles), "voice" (.cnv: its voice bank's samples),
+## "music" (.mus) and "ambient" (.ams): their records.
 func postpone(kind: String, name: String, then := Callable()) -> bool:
 	if name.is_empty() or at_once == kind + ":" + name or not open() or ready(kind, name):
 		return false
@@ -92,6 +93,8 @@ func ready(kind: String, name: String, deep := 0) -> bool:
 		"actor":
 			if not main.world_pieces.has(name) and not actors_done.has(name):
 				return false
+		"music", "ambient":
+			return main.audio.scene_infos.has(kind + ":" + name)
 		"voice":
 			return main.audio.bank_cache.has(AudioLib.voice_bank(name))
 	if deep < DEEP:
@@ -202,6 +205,8 @@ static func _read(h: Object, kind: String, name: String) -> Dictionary:
 			return {"info": info, "streams": streams}
 		"sample":
 			return {"streams": {name: _sample(h, name)}}
+		"music", "ambient":
+			return {"info": h.call(kind + "_info", name)}
 		"voice":
 			var bank := AudioLib.voice_bank(name)
 			var rows := AudioLib.read_bank_rows(h, bank)
@@ -241,10 +246,11 @@ static func _card_textures(info: Dictionary) -> Array:
 	var out: Array = []
 	if int(info.get("kind", 0)) == PARTICLE_ACTORS:
 		return out
+	var read: Array = [ParticleSystem.SLOT_DIFFUSE, ParticleSystem.SLOT_ALPHA]
+	read.append_array(ParticleSystem.program_slots(info).values())
 	for t: Dictionary in info.get("textures", []):
 		var name := String(t["texture"])
-		if not name.is_empty() and int(t["slot"]) in [ParticleSystem.SLOT_DIFFUSE, ParticleSystem.SLOT_ALPHA] \
-				and not out.has(name):
+		if not name.is_empty() and int(t["slot"]) in read and not out.has(name):
 			out.append(name)
 	return out
 
@@ -301,6 +307,8 @@ func _hand_over(kind: String, name: String, r: Dictionary) -> void:
 		"sound":
 			if not main.audio.sound_infos.has(name):
 				main.audio.sound_infos[name] = r["info"]
+		"music", "ambient":
+			main.audio.scene_infos[kind + ":" + name] = r["info"]
 		"voice":
 			main.audio.bank_cache[r["bank"]] = r["rows"]
 		"particle":

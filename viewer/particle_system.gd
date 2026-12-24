@@ -16,6 +16,7 @@ extends Node3D
 ##
 ## Lengths are the game's units (the system node sits in the game's z-up space).
 
+const FxLayers := preload("res://viewer/fx_layers.gd")
 const SHADER := preload("res://viewer/particle.gdshader")
 const MAX_PARTICLES := 200
 const MAX_FRAMES := 64                    # a flipbook's frames the shader holds (some fires have 36 or 64)
@@ -32,9 +33,11 @@ const ORIGIN_FACINGS := {5: 3, 4: 4}      # SPHERE, CYLINDER: the face along (pa
                                           # cylinder's flattened to the ground (PA10.7)
 const FRISBEE_FACING := 12                # flat along its flight, tilted as it climbs or falls (PA10.7)
 const FLAG_BOTTOM_ALIGNED := 1 << 7       # d3sno: bit 7 bottom-aligned
-const SOFT_RANGE := 2.0                   # how near what is behind a soft card fades it out (our choice)
+const SOFT_RANGE := 2.0                   # how near what is behind a soft card fades it out (the soft programs' fixed 0.5 a unit)
 const SLOT_DIFFUSE := 1
 const SLOT_ALPHA := 19
+const Programs := preload("res://viewer/particle_programs.gd")
+const FLAT_LIFT := 2.0                    # a flat card this much nearer the eye than it lies (world units, ours)
 const NEAR := 120.0                       # the reach when the viewer sets none
 
 static var shaders := {}                  # blend render mode -> Shader
@@ -69,6 +72,8 @@ static func pass_blend(sp: Dictionary, fallback: String) -> String:
 		return "additive"
 	if dst == 6 and src == 5:
 		return "alpha"
+	if src == 11 and dst == 5 and fallback == "additive":
+		return "additive"  # *_additive*_pma: its output alpha is always 1, the behind kept whole
 	if (dst == 6 and src == 2) or (src == 11 and dst == 5):
 		# the projection pass (*_pma, layer 15) writes the inverse of its coverage into its target: on
 		# the screen its colour added over what is behind times one less its coverage (checked: drawn
@@ -93,6 +98,8 @@ static func blend_tokens(name: String) -> Dictionary:
 		out["blend"] = "distortion"
 	elif "subtractive" in tokens or "subtract" in tokens:
 		out["blend"] = "subtractive"
+	elif "pma" in tokens and "additive" in tokens:
+		out["blend"] = "additive"  # its pass's coverage is 1 (none of what is behind is taken): only added
 	elif "pma" in tokens:
 		out["blend"] = "premultiplied"
 	elif "additive" in tokens or "add" in tokens or "blendadd" in tokens \
@@ -100,6 +107,8 @@ static func blend_tokens(name: String) -> Dictionary:
 		out["blend"] = "additive"
 	elif "transparent" in tokens or "trans" in tokens:
 		out["blend"] = "alpha"
+	if "blendadd" in tokens and "pma" in tokens:
+		out["layered"] = true
 	out["soft"] = "soft" in tokens or "softparticle" in tokens
 	var mult := RegEx.create_from_string("^(am|alphamult|cm|colormult|colourmult)(\\d+)x$")
 	for t: String in tokens:
@@ -205,6 +214,11 @@ static func build(g: Object, name: String, texture_of: Callable, info: Variant =
 			diffuse = t["texture"]
 		elif int(t["slot"]) == SLOT_ALPHA and mask.is_empty():
 			mask = t["texture"]
+	if bool(tokens.get("layered", false)) and mask.is_empty():  # its second layer, whatever its slot
+		for t: Dictionary in data["textures"]:
+			if not String(t["texture"]).is_empty() and t["texture"] != diffuse and not diffuse.is_empty():
+				mask = t["texture"]
+				break
 	if diffuse.is_empty():
 		diffuse = mask
 		mask = ""
@@ -215,8 +229,118 @@ static func build(g: Object, name: String, texture_of: Callable, info: Variant =
 		return null
 	var system: Node3D = new()
 	system.setup(data, tokens, albedo, texture_of.call(mask) if not mask.is_empty() else [])
+	by_program((system.get_child(0) as MultiMeshInstance3D).material_override, data, texture_of, albedo[0])
 	system.name = name.get_file().get_basename().validate_node_name()
 	return system
+
+
+## The texture slots of a file whose shader map's formula is known, by its pass's stages: stage -> slot. {}
+## for the rest.
+static func program_slots(data: Dictionary) -> Dictionary:
+	var how: Array = Programs.of(String(data.get("shader_map", "")))
+	var stages: Array = Array((data.get("shader_pass", {}) as Dictionary).get("stages", []))
+	var out := {}
+	if how.is_empty():
+		return out
+	for i: int in Programs.stages_of(how[0]):
+		if 3 * i + 2 >= stages.size() or int(stages[3 * i]) == 0:
+			return {}
+		out[i] = int(stages[3 * i])
+	return out
+
+
+## The card drawn by its shader map's own formula (particle_programs.gd, the shader's `program`); as before (by
+## the map's name) when it is not known or its diffuse is missing.
+## Whether it is.
+static func by_program(m: ShaderMaterial, info: Dictionary, texture_of: Callable, albedo: Texture2D) -> bool:
+	var slots := program_slots(info)
+	if slots.is_empty():
+		return false
+	var how: Array = Programs.of(String(info["shader_map"]))
+	var recipe: Dictionary = how[0]
+	var blocks := {}  # slot -> the file's texture entry
+	for t: Dictionary in info["textures"]:
+		if not String(t["texture"]).is_empty() and not blocks.has(int(t["slot"])):
+			blocks[int(t["slot"])] = t
+	if not blocks.has(SLOT_DIFFUSE) or not slots.values().has(SLOT_DIFFUSE):
+		return false
+	var place := {}  # stage -> 0 .. 3: tex_a, tex_b, tex_c, tex_d
+	var free: Array = [2, 3]
+	if not slots.values().has(SLOT_ALPHA):
+		free.append(1)
+	for i: int in slots:
+		if slots[i] == SLOT_DIFFUSE and not place.values().has(0):
+			place[i] = 0
+		elif slots[i] == SLOT_ALPHA and not place.values().has(1):
+			place[i] = 1
+		elif free.is_empty():
+			return false
+		else:
+			place[i] = free.pop_front()
+	var stages: Array = Array(info["shader_pass"]["stages"])
+	var held_u := Vector4.ZERO
+	var held_v := Vector4.ZERO
+	var flow: Array = recipe.get("flow", [])
+	for i: int in slots:
+		var at: int = place[i]
+		var block: Dictionary = blocks.get(slots[i], {})
+		var got: Array = texture_of.call(String(block["texture"])) if not block.is_empty() else []
+		var tex: Texture2D = albedo if at == 0 else got[0] if not got.is_empty() else null
+		if tex == null and flow.has(i):
+			flow = []  # (no flow texture: nothing is shifted)
+			continue
+		m.set_shader_parameter(["tex_a", "tex_b", "tex_c", "tex_d"][at], tex)
+		held_u[at] = 1.0 if int(stages[3 * i + 1]) == 1 else 0.0
+		held_v[at] = 1.0 if int(stages[3 * i + 2]) == 1 else 0.0
+		var from: Dictionary = blocks[SLOT_DIFFUSE] if i in (how[2] as Array) else {} if i in (how[3] as Array) else block
+		_move(m, ["", "mask_", "c_", "d_"][at], from, int(recipe.get("kind", 0)) == 1 and at == 1)
+	m.set_shader_parameter("clamp_u", held_u)
+	m.set_shader_parameter("clamp_v", held_v)
+	m.set_shader_parameter("prog_kind", int(recipe.get("kind", 0)))
+	var pick := func(list: Array) -> Vector4:
+		var v := Vector4.ZERO
+		for i: int in list:
+			v[place[i]] = 1.0
+		return v
+	m.set_shader_parameter("colour_of", pick.call(recipe["c"]))
+	m.set_shader_parameter("colour_gain", float(recipe.get("g", 1.0)))
+	m.set_shader_parameter("tinted", bool(recipe.get("tint", 0)))
+	var gains := Vector4.ZERO
+	for a: Array in recipe["a"]:
+		gains[place[a[0]]] = float(a[1])
+	m.set_shader_parameter("alpha_gain", gains)
+	m.set_shader_parameter("alpha_last", bool(recipe.get("last", false)))
+	m.set_shader_parameter("dissolve", int(recipe.get("dis", 0)))
+	m.set_shader_parameter("flow_of", pick.call(flow))
+	m.set_shader_parameter("moved_of", pick.call(recipe.get("moved", []) if not flow.is_empty() else []))
+	m.set_shader_parameter("added_of", pick.call([recipe["c"][1]] if int(recipe.get("kind", 0)) == 1
+			else [recipe["add"]] if recipe.has("add") else []))
+	m.set_shader_parameter("alpha_ref", float(how[1]) / 255.0 if int(how[1]) > 0 else -1.0)
+	m.set_shader_parameter("alpha_multiplier", 1.0)  # (in the recipe's gains)
+	m.set_shader_parameter("soft_range", SOFT_RANGE if bool(recipe.get("fade", false)) else 0.0)
+	m.set_shader_parameter("program", true)
+	return true
+
+
+## A texture's own movement, its animation block's (PA7), under the shader's names with this prefix.
+static func _move(m: ShaderMaterial, prefix: String, t: Dictionary, centred := false) -> void:
+	var block := bool(t.get("has_block", false))
+	var moving := block and int(t.get("mode", 0)) == 2
+	var scale: Vector2 = t["uv_scale"] if block else Vector2.ONE
+	var random_start: Vector2 = t["uv_random_start"] if block else Vector2.ZERO
+	# (ours: an added layer turning about its middle stays centred; from a random start its pattern was cut
+	# straight at the card's edges)
+	if centred and bool(t.get("rotate_about_centre", false)):
+		random_start = Vector2.ZERO
+	m.set_shader_parameter(prefix + "uv_scale", Vector2(scale.x if scale.x != 0.0 else 1.0, scale.y if scale.y != 0.0 else 1.0))
+	m.set_shader_parameter(prefix + "scroll", t["uv_speed"] if moving else Vector2.ZERO)
+	m.set_shader_parameter(prefix + "scroll_random", t["uv_speed_random"] if moving else Vector2.ZERO)
+	m.set_shader_parameter(prefix + "scroll_start", t["uv_start"] if block else Vector2.ZERO)
+	m.set_shader_parameter(prefix + "scroll_random_start", Vector2(1.0 if random_start.x != 0.0 else 0.0, 1.0 if random_start.y != 0.0 else 0.0))
+	m.set_shader_parameter(prefix + "scroll_clamp", block and bool(t["uv_clamp"]))
+	m.set_shader_parameter(prefix + "uv_turn", Vector2(float(t["rotation_start"]) if block else 0.0, float(t["rotation_speed"]) if moving else 0.0))
+	m.set_shader_parameter(prefix + "uv_turn_random", float(t["rotation_speed_random"]) if moving else 0.0)
+	m.set_shader_parameter(prefix + "uv_pivot", 0.5 if block and bool(t.get("rotate_about_centre", false)) else 0.0)
 
 
 func setup(data: Dictionary, tokens: Dictionary, albedo: Array, mask: Array) -> void:
@@ -280,6 +404,12 @@ func setup(data: Dictionary, tokens: Dictionary, albedo: Array, mask: Array) -> 
 	# soft particles: our range, in the game's units (d3sno gives only the name's token)
 	material.set_shader_parameter("soft_range", SOFT_RANGE if tokens["soft"] else 0.0)
 	material.set_shader_parameter("premultiply", tokens["blend"] == "premultiplied")
+	material.set_shader_parameter("two_alphas", (data["curves"] as Dictionary).has("ext_particle_alpha_aux"))
+	material.set_shader_parameter("layered", bool(tokens.get("layered", false)))
+	if int((data.get("shader_pass", {}) as Dictionary).get("depth_test", 0)) == FxLayers.DEPTH_ALWAYS:
+		material.set_shader_parameter("lift", FxLayers.LIFT)
+	elif facing in FLAT_FACINGS or ORIGIN_FACINGS.has(facing):
+		material.set_shader_parameter("lift", FLAT_LIFT)  # (a flat ring: half of it lay in sloping ground)
 	material.set_shader_parameter("bottom_aligned", int(data["flags"]) & FLAG_BOTTOM_ALIGNED != 0)
 	material.set_shader_parameter("alpha_multiplier", float(tokens["alpha_multiplier"]))
 	material.set_shader_parameter("colour_multiplier", float(tokens["colour_multiplier"]))
@@ -327,6 +457,10 @@ func setup(data: Dictionary, tokens: Dictionary, albedo: Array, mask: Array) -> 
 		material.set_shader_parameter(prefix + "uv_turn", turn)
 		material.set_shader_parameter(prefix + "scroll_random", extra)
 		material.set_shader_parameter(prefix + "uv_turn_random", turn_extra)
+		# (ours: a layered card's second texture turning about its middle stays centred; from a random start its
+		# pattern was cut straight at the card's edges)
+		if bool(tokens.get("layered", false)) and bool(t.get("rotate_about_centre", false)):
+			random_at = Vector2.ZERO
 		material.set_shader_parameter(prefix + "scroll_random_start", random_at)
 		# word 35 bit 3: turned and tiled about the texture's middle, else its corner (PA7)
 		material.set_shader_parameter(prefix + "uv_pivot", 0.5 if bool(t.get("rotate_about_centre", false)) else 0.0)

@@ -16,6 +16,8 @@
 #include <string>
 #include <vector>
 
+#include "particle.h"
+
 namespace d3 {
 
 const int LIGHT_GROUP = 23;
@@ -114,7 +116,7 @@ struct Rope {
 	int32_t width = 0;
 	float knots_per_foot = 0, texture_repeat = 0, stiffness = 0;
 	int32_t shader_map = -1;                         // group 36
-	std::vector<std::pair<int32_t, int32_t>> textures;  // (slot, texture handle, group 44)
+	std::vector<ParticleTexture> textures;
 	float duration = 0, duration_delta = 0, outro = 0, outro_delta = 0;  // seconds
 	RopePath paths[ROPE_PATH_COUNT];
 };

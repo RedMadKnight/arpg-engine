@@ -1482,14 +1482,17 @@ Array D3Game::conversations_with(const String &actor) {
 
 int64_t D3Game::gbid(const String &name) { return d3::gbid(to_latin1(name)); }
 
+namespace {
+struct G { int32_t id; const char *folder, *ext; };
+const G GROUPS[] = { { 1, "Actor", "acr" }, { 2, "Adventure", "adv" }, { 3, "AIBehavior", "aib" },
+	{ 4, "AIState", "ais" }, { 12, "Conversation", "cnv" },
+	{ 13, "ConversationList", "cnl" }, { 15, "Encounter", "enc" }, { 22, "LevelArea", "lvl" },
+	{ 25, "Monster", "mon" }, { 28, "Physics", "phy" }, { 29, "Power", "pow" }, { 31, "Quest", "qst" }, { 33, "Scene", "scn" },
+	{ 35, "Script", "scr" }, { 48, "Worlds", "wrl" }, { 49, "Recipe", "rcp" }, { 52, "TreasureClass", "trs" },
+	{ 55, "TimedEvent", "tme" }, { 58, "QuestRange", "qsr" }, { 64, "BossEncounter", "bos" } };
+}
+
 std::string D3Game::group_path(int32_t group, int32_t handle) const {
-	struct G { int32_t id; const char *folder, *ext; };
-	static const G GROUPS[] = { { 1, "Actor", "acr" }, { 2, "Adventure", "adv" }, { 3, "AIBehavior", "aib" },
-		{ 4, "AIState", "ais" }, { 12, "Conversation", "cnv" },
-		{ 13, "ConversationList", "cnl" }, { 15, "Encounter", "enc" }, { 22, "LevelArea", "lvl" },
-		{ 25, "Monster", "mon" }, { 28, "Physics", "phy" }, { 29, "Power", "pow" }, { 31, "Quest", "qst" }, { 33, "Scene", "scn" },
-		{ 35, "Script", "scr" }, { 48, "Worlds", "wrl" }, { 49, "Recipe", "rcp" }, { 52, "TreasureClass", "trs" },
-		{ 55, "TimedEvent", "tme" }, { 58, "QuestRange", "qsr" }, { 64, "BossEncounter", "bos" } };
 	for (const G &g : GROUPS) {
 		if (g.id == group) {
 			return path_of(uint32_t(group), g.folder, g.ext, handle);
@@ -1907,6 +1910,12 @@ int64_t D3Game::sno_group(const String &pattern) {
 	std::string key = to_latin1(pattern.to_lower());
 	auto cached = sno_groups_.find(key);
 	if (cached != sno_groups_.end()) return cached->second;
+	for (const G &g : GROUPS) {  // a known folder (the count below took 50 to 350 ms)
+		if (key == to_latin1((String(g.folder) + "\\*." + g.ext).to_lower())) {
+			sno_groups_[key] = g.id;
+			return g.id;
+		}
+	}
 	std::map<uint32_t, int> votes;
 	PackedStringArray files = list(pattern);
 	for (int64_t i = 0; i < files.size() && i < 2000; i++) {
@@ -2283,11 +2292,43 @@ Dictionary D3Game::shader_pass(int32_t shader_map) {
 			out["op"] = v.i32(p + 0x58, "blend op");
 			out["src"] = v.i32(p + 0x5C, "source factor");
 			out["dst"] = v.i32(p + 0x60, "target factor");
+			out["cull"] = v.i32(p + 0x08, "cull");
+			out["depth_test"] = v.i32(p + 0x10, "depth function");  // 4 not behind what is there, 8 always drawn
+			const int32_t n_stages = v.i32(p + 0x6C, "stage count");
+			const d3::bin::Pair list = v.pair(p + 0x70, "stage list pair");
+			PackedInt32Array stages;  // per texture stage: its slot, its address modes across and down (1 clamp, 2 wrap, 3 mirror)
+			for (int32_t i = 0; i < n_stages && uint64_t(i + 1) * 24 <= list.size; i++) {
+				const uint64_t s = list.file_offset() + uint64_t(i) * 24;
+				stages.push_back(v.i32(s, "stage slot"));
+				stages.push_back(v.i32(s + 4, "address u"));
+				stages.push_back(v.i32(s + 8, "address v"));
+			}
+			out["stages"] = stages;
 		}
 	} catch (const std::exception &) {
 		return Dictionary();
 	}
 	return out;
+}
+
+Dictionary D3Game::material_pass(const String &shader_map) {
+	return shader_pass(int32_t(sno_handle(36, shader_map)));
+}
+
+Ref<Image> D3Game::white_alpha(const Ref<Image> &coverage) {
+	if (coverage.is_null()) {
+		return Ref<Image>();
+	}
+	const PackedByteArray src = coverage->get_data();
+	PackedByteArray out;
+	out.resize(src.size() * 2);
+	uint8_t *to = out.ptrw();
+	const uint8_t *from = src.ptr();
+	for (int64_t i = 0; i < src.size(); i++) {
+		to[2 * i] = 255;
+		to[2 * i + 1] = from[i];
+	}
+	return Image::create_from_data(coverage->get_width(), coverage->get_height(), false, Image::FORMAT_LA8, out);
 }
 
 namespace {
@@ -2510,8 +2551,9 @@ Dictionary D3Game::actor_info(const String &name) {
 		d["trigger"] = e.trigger;
 		d["attach"] = e.attach;
 		// the target file by its attach kind: a particle system (1), a light (2), a sound (3), an
-		// explosion (6) or a camera shake (11)
-		d["file"] = from_latin1(e.attach == 1 ? path_of(27, "Particle", "prt", e.handle)
+		// explosion (6) or a camera shake (11); an actor or particle one may name an effect group instead
+		d["file"] = from_latin1((e.attach == 0 || e.attach == 1) && e.group == 14 ? path_of(14, "EffectGroup", "efg", e.handle)
+				: e.attach == 1 ? path_of(27, "Particle", "prt", e.handle)
 				: e.attach == 2 ? path_of(d3::LIGHT_GROUP, "Light", "lit", e.handle)
 				: e.attach == 3 && e.group == 40 ? path_of(40, "Sound", "snd", e.handle)
 				: e.attach == 6 && e.group == 17 ? path_of(17, "Explosion", "xpl", e.handle)
@@ -3200,6 +3242,37 @@ PackedVector3Array D3Game::collision_triangles(const String &name) {
 	return out;
 }
 
+// A material's textures by slot, each with its animation block (particles, ropes).
+Array D3Game::texture_blocks(const std::vector<d3::ParticleTexture> &list) {
+	Array textures;
+	for (const auto &t : list) {
+		Dictionary d;
+		d["slot"] = t.slot;
+		d["texture"] = from_latin1(t.texture == -1 || t.texture == 0 ? std::string() : path_of(44, "Textures", "tex", t.texture));
+		d["has_block"] = t.has_block;
+		d["mode"] = t.mode;
+		d["uv_scale"] = Vector2(t.uv_scale[0], t.uv_scale[1]);
+		d["uv_start"] = Vector2(t.uv_start[0], t.uv_start[1]);
+		d["uv_random_start"] = Vector2(t.uv_random_start[0], t.uv_random_start[1]);
+		d["uv_speed"] = Vector2(t.uv_speed[0], t.uv_speed[1]);
+		d["uv_speed_random"] = Vector2(t.uv_speed_random[0], t.uv_speed_random[1]);
+		d["uv_clamp"] = t.uv_clamp;
+		d["rotation_start"] = t.rotation_start;
+		d["rotation_speed"] = t.rotation_speed;
+		d["rotation_speed_random"] = t.rotation_speed_random;
+		d["start_frame"] = t.start_frame;
+		d["start_frame_random"] = t.start_frame_random;
+		d["frame_rate"] = t.frame_rate;
+		d["frame_rate_random"] = t.frame_rate_random;
+		d["frame_loop"] = t.frame_loop;
+		d["game_clock"] = t.game_clock;
+		d["rotate_about_centre"] = t.rotate_about_centre;
+		d["frame_scale"] = t.frame_scale;
+		textures.push_back(d);
+	}
+	return textures;
+}
+
 // A particle file (.prt) as d3sno's render view gives it (particle.read_particle): its fields, material
 // (the shader map's name, whose tokens give the blend), textures (with the animation block's flipbook and
 // scroll) and curves (by key: loop, distribution, scalar, nodes of [time, min, max], values converted to
@@ -3244,33 +3317,7 @@ Dictionary D3Game::particle_info(const String &name) {
 	out["facing"] = p.facing;
 	out["bounding_radius"] = p.bounding_radius;
 	out["events"] = p.events;
-	Array textures;
-	for (const auto &t : p.textures) {
-		Dictionary d;
-		d["slot"] = t.slot;
-		d["texture"] = from_latin1(t.texture == -1 || t.texture == 0 ? std::string() : path_of(44, "Textures", "tex", t.texture));
-		d["has_block"] = t.has_block;
-		d["mode"] = t.mode;
-		d["uv_scale"] = Vector2(t.uv_scale[0], t.uv_scale[1]);
-		d["uv_start"] = Vector2(t.uv_start[0], t.uv_start[1]);
-		d["uv_random_start"] = Vector2(t.uv_random_start[0], t.uv_random_start[1]);
-		d["uv_speed"] = Vector2(t.uv_speed[0], t.uv_speed[1]);
-		d["uv_speed_random"] = Vector2(t.uv_speed_random[0], t.uv_speed_random[1]);
-		d["uv_clamp"] = t.uv_clamp;
-		d["rotation_start"] = t.rotation_start;
-		d["rotation_speed"] = t.rotation_speed;
-		d["rotation_speed_random"] = t.rotation_speed_random;
-		d["start_frame"] = t.start_frame;
-		d["start_frame_random"] = t.start_frame_random;
-		d["frame_rate"] = t.frame_rate;
-		d["frame_rate_random"] = t.frame_rate_random;
-		d["frame_loop"] = t.frame_loop;
-		d["game_clock"] = t.game_clock;
-		d["rotate_about_centre"] = t.rotate_about_centre;
-		d["frame_scale"] = t.frame_scale;
-		textures.push_back(d);
-	}
-	out["textures"] = textures;
+	out["textures"] = texture_blocks(p.textures);
 	Dictionary curves;
 	for (const auto &c : p.curves) {
 		Dictionary d;
@@ -3927,14 +3974,8 @@ Dictionary D3Game::rope_info(const String &name) {
 		folder_->sno_name(36, uint32_t(rope.shader_map), shader);
 	}
 	out["shader_map"] = from_latin1(shader);
-	Array textures;
-	for (const auto &t : rope.textures) {
-		Dictionary d;
-		d["slot"] = t.first;
-		d["texture"] = from_latin1(path_of(44, "Textures", "tex", t.second));
-		textures.push_back(d);
-	}
-	out["textures"] = textures;
+	out["shader_pass"] = shader_pass(rope.shader_map);
+	out["textures"] = texture_blocks(rope.textures);
 	out["duration"] = rope.duration;
 	out["duration_delta"] = rope.duration_delta;
 	out["outro"] = rope.outro;
@@ -4558,6 +4599,8 @@ void D3Game::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("sno_name", "group", "handle"), &D3Game::sno_name);
 	ClassDB::bind_method(D_METHOD("sno_handle", "group", "name"), &D3Game::sno_handle);
 	ClassDB::bind_method(D_METHOD("sno_group", "pattern"), &D3Game::sno_group);
+	ClassDB::bind_method(D_METHOD("material_pass", "shader_map"), &D3Game::material_pass);
+	ClassDB::bind_static_method("D3Game", D_METHOD("white_alpha", "coverage"), &D3Game::white_alpha);
 	ClassDB::bind_method(D_METHOD("index_size"), &D3Game::index_size);
 	ClassDB::bind_method(D_METHOD("index_unread"), &D3Game::index_unread);
 }

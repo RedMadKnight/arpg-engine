@@ -10,6 +10,7 @@
 #include "d3/animation.h"
 #include "d3/appearance.h"
 #include "d3/game_folder.h"
+#include "d3/particle.h"
 #include "d3/power.h"
 
 #include <godot_cpp/classes/image.hpp>
@@ -271,6 +272,8 @@ public:
 	// groups hold as many. Use it
 	// with sno_handle / sno_name to turn a file path into its handle and back. Kept per pattern.
 	int64_t sno_group(const String &pattern);
+	Dictionary material_pass(const String &shader_map);  // shader_pass by the map's name (appearance_info's "shader")
+	static Ref<Image> white_alpha(const Ref<Image> &coverage);  // white with an 8-bit image's values as its alpha
 	int index_size() const;
 	Array index_unread() const;  // [{"index": ..., "message": ...}]
 
@@ -282,7 +285,8 @@ private:
 	bool read_bytes(const std::string &name, std::vector<uint8_t> &out);
 	bool read_ani(const String &name, d3::AniFile &ani);
 	std::string path_of(uint32_t group, const char *folder, const char *ext, int32_t handle) const;
-	Dictionary shader_pass(int32_t shader_map);  // a particle shader map's drawn pass (clean-room description)
+	Array texture_blocks(const std::vector<d3::ParticleTexture> &list);
+	Dictionary shader_pass(int32_t shader_map);  // a shader map's drawn pass (clean-room description)
 	std::string group_path(int32_t group, int32_t handle) const;  // by d3sno's group table
 	const d3::Power *power_by_handle(int32_t handle);  // read once and kept, for class 22 reads
 	const d3::Power *power_named(const String &name);

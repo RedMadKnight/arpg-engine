@@ -581,6 +581,8 @@ func _process(_delta: float) -> void:
 	_step_walker(_delta)
 	_update_live()
 	live_reader.tick()
+	if surface_root == model:
+		_list_surfaces(SURFACE_STEP)
 	_warm_breakables()
 	_stream_particles()
 	_fill_far_step()
@@ -1862,6 +1864,7 @@ static func _effect_shader(shader: String) -> bool:
 	return false
 
 
+const FxLayers := preload("res://viewer/fx_layers.gd")
 const GLOW_SHADER := preload("res://viewer/glow.gdshader")
 const DIFFUSE_SLOT := 1  # SHADERTEX_DIFFUSE (d3sno f58_enums)
 var glow_shaders := {}  # render blend mode -> the glow shader drawn so
@@ -1905,6 +1908,17 @@ func _glow_materials(piece: Node3D, only_fx := false, keep_alpha := false) -> in
 	for mi: MeshInstance3D in piece.find_children("*", "MeshInstance3D", true, false):
 		if mi.mesh == null:
 			continue
+		var made: Material = mi.get_surface_override_material(0) if mi.mesh.get_surface_count() > 0 else null
+		if made != null and made.has_meta("fx_layers"):  # drawn as the game's own (_texture_native_parts)
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			if not keep_alpha:  # an effect's copy: a material of its own, to fade and age by itself
+				made = made.duplicate()
+				made.set_meta("glow", true)
+				made.set_meta("fx_layers", true)
+				for s in mi.mesh.get_surface_count():
+					mi.set_surface_override_material(s, made)
+			done += 1
+			continue
 		var shader_map := String(mi.get_meta("shader", "")) if mi.has_meta("shader") else ""
 		if only_fx and not _effect_shader(shader_map):
 			continue
@@ -1922,6 +1936,9 @@ func _glow_materials(piece: Node3D, only_fx := false, keep_alpha := false) -> in
 		if mi.mesh.get_surface_count() > 0 and mi.get_surface_override_material(0) is ShaderMaterial:
 			if (mi.get_surface_override_material(0) as ShaderMaterial).has_meta("glow"):
 				done += 1  # (glowing already: its template's, _piece_template)
+			continue
+		if made == null or made is StandardMaterial3D and (made as StandardMaterial3D).albedo_texture == null:
+			mi.visible = false  # no texture of it is known: a solid white shape (ours: not shown)
 			continue
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		var slots: Dictionary = mi.get_meta("slots", {})
@@ -1984,7 +2001,7 @@ func effect_release(node: Node3D, cap: float) -> void:
 		_fade_effect(node, lasts)
 	get_tree().create_timer(maxf(lasts, 0.05)).timeout.connect(func() -> void:
 		if is_instance_valid(node):
-			node.queue_free())
+			ParticleSystem.let_go(node))  # its particles play their outro
 
 
 ## An effect with no animation to end it: its glow materials (_glow_materials) fade out over the last
@@ -2091,10 +2108,39 @@ func effect_at(file: String, at: Vector3, yaw := 0.0, scale := 1.0, quiet := fal
 				if piece != null:
 					node.emit_from(piece)
 				node.start()
-	if root.get_child_count() == 0:
+		_standing_groups(g, root, file, info, app)
+	if root.get_child_count() == 0 and not root.has_meta("effect_group"):
 		root.queue_free()
 		return null
 	return root
+
+
+## The effect groups an effect actor plays as it comes (message 1000, trigger 16: a Frost Nova's emitter has no
+## more than that) and the trails it leaves (trigger 4, a thrown dagger's), on `root`. An actor whose group shows
+## an actor that plays a group in turn stops at the depth EFFECT_DEEP.
+const TRIGGER_EFFECT_GROUP := 16
+const TRIGGER_ADD_TRAIL := 4
+const EFFECT_DEEP := 3
+const FLIGHT_TRAIL := 5.0  # seconds a flying actor lays its trail at most (ours: it goes with the actor)
+var effect_depth := 0
+
+
+func _standing_groups(g: Object, root: Node3D, file: String, info: Dictionary, app: String) -> void:
+	if effect_depth >= EFFECT_DEEP or walker == null or not is_instance_valid(walker):
+		return
+	effect_depth += 1
+	for e: Dictionary in info.get("events", []):
+		if int(e["message"]) != MESSAGE_FROM_START or not EffectGroupsLib.chance_passes(int(e.get("chance_byte", 255))):
+			continue
+		var named := String(e["file"])
+		if int(e["trigger"]) == TRIGGER_EFFECT_GROUP and named.ends_with(".efg") and effect_groups != null:
+			root.set_meta("actor", file)  # its hardpoints
+			effect_groups.call("play", named, root, root.position)
+			root.set_meta("effect_group", true)  # it may show a moment later, once read: not empty
+		elif int(e["trigger"]) == TRIGGER_ADD_TRAIL and named.ends_with(".trl") and bool(g.call("has", app)):
+			var points: Array = Attachments.native_json(g.call("appearance_info", app)).get("hardpoints", [])
+			lay_trail(named, root, points, int(e.get("hardpoint", 0)), int(e.get("hardpoint2", 0)), FLIGHT_TRAIL)
+	effect_depth -= 1
 var particle_infos := {}  # particle file -> D3Game.particle_info
 var particle_textures := {}  # texture name -> [Texture2D, its frames as Rect2s] (or [] unreadable)
 var particle_counts := [0, 0]  # game systems, our stand-ins: of the world shown
@@ -4585,6 +4631,21 @@ func _skill_animation(g: Object, power: String, swing := true) -> StringName:
 	return _hero_tagged(g, tags)
 
 
+## A power that alternates its animations (Alternates Anims): every other use, from the first one, plays its
+## Animation Tag 2 when the hero has it, else `key`; the second casting and contact groups go with it.
+const TAG_ALTERNATES := 0x50335   # Alternates Anims
+const TAG_ANIMATION_2 := 0x40202  # Animation Tag 2
+
+
+func _alternate_animation(g: Object, power: String, key: StringName) -> StringName:
+	if effect_groups == null or SkillsLib.value(g, power, TAG_ALTERNATES, 1, []) <= 0.0:
+		return key
+	var second := not bool(effect_groups.alternate.get(power, false))
+	var other := _hero_tagged(g, [SkillsLib.int_tag(g, power, TAG_ANIMATION_2, -1)]) if second else &""
+	effect_groups.alternate[power] = other != &""
+	return other if other != &"" else key
+
+
 ## The first of `tags` the hero's anim set has, bound once (played once) in its library:
 ## "hero/skill_<tag>", or &"" when none.
 func _hero_tagged(g: Object, tags: Array) -> StringName:
@@ -4723,6 +4784,7 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 				SkillsLib.int_tag(g, power, SkillsLib.TAG_ANIMATION, -1), TAG_ATTACK])
 	else:
 		key = _skill_animation(g, power)
+		key = _alternate_animation(g, power, key)
 	if key == &"":
 		_viewer_status("%s: the hero has no animation for it" % name)
 		return
@@ -4759,7 +4821,7 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 	var reach := HIT_REACH
 	if stage >= 0:
 		reach = maxf(HIT_REACH, SkillsLib.value(g, power, SkillsLib.TAG_COMBO_RADIUS + stage, 1, []))
-	var shown: Array = effect_groups.call("hero_cast", power, walker, _hero_female()) if effect_groups != null else []
+	var shown: Array = effect_groups.call("hero_cast", power, walker) if effect_groups != null else []
 	get_tree().create_timer(maxf(cooldown, SKILL_FX_TIME)).timeout.connect(func() -> void:
 		for h: int in shown:
 			if effect_groups != null:
@@ -6521,7 +6583,7 @@ func _start_channel(slot: int, power: String, key: StringName, target: Node3D = 
 			"share": _skill_share(g, power), "kind": _skill_kind(g, power), "missile": _skill_missile(g, power),
 			"translate": SkillsLib.value(g, power, SkillsLib.TAG_IS_TRANSLATE, 1, []) > 0.0,
 			"speed": speed * maxf(SkillsLib.value(g, power, SkillsLib.TAG_WALK_MULTIPLIER, 1, []), 1.0),
-			"fx": effect_groups.call("hero_cast", power, walker, _hero_female()) if effect_groups != null else []}
+			"fx": effect_groups.call("hero_cast", power, walker) if effect_groups != null else []}
 	blow_skill = power
 	blow_spends = true
 	blow_primary = _is_primary(power)
@@ -6641,6 +6703,7 @@ func _channel_tick() -> void:
 	if bool(channel.get("dual", false)):
 		switch_hand()  # an affected channel's pulse takes the other hand (braki2 113, ours)
 	channel["ticks"] = int(channel.get("ticks", 0)) + 1
+	_contact_look(String(channel["power"]), walker)
 	_new_blow(String(channel["power"]))  # a tick is one attack: its own life on hit
 	var share := float(channel["share"]) * float(channel["tick"])
 	if share <= 0.0:
@@ -6896,12 +6959,19 @@ func _launch_missile(missile: Dictionary, damage: float, kind: String, power: St
 	fly.tween_callback(landed)
 
 
+## A contact frame's own look, once, on whoever strikes (effect_groups.gd contact_frame).
+func _contact_look(power: String, caster: Node3D) -> void:
+	if effect_groups != null and caster != null and is_instance_valid(caster):
+		effect_groups.call("contact_frame", power, caster)
+
+
 ## The skill's moment of contact: one that deals damage (its description's share of a weapon's blow,
 ## _skill_share) strikes what is in front, or sends its missile (_skill_missile); one that names none
 ## (a shout, an armour) strikes nothing and gains its resource at once.
 func _skill_lands(power: String, name: String, aim := Vector3(NAN, 0, 0), reach := HIT_REACH, stage := -1,
 		point := Vector3(NAN, 0, 0), clicked: Node3D = null) -> void:
 	var g := _native_game()
+	_contact_look(power, walker)
 	_new_blow(power)
 	blow_skill = power
 	blow_spends = g != null and SkillsLib.value(g, power, SkillsLib.TAG_COST, 1, []) > 0.0  # a spender (globes)
@@ -6939,9 +7009,6 @@ func _skill_lands(power: String, name: String, aim := Vector3(NAN, 0, 0), reach 
 		hit = _strike_at(aim, AREA_SPLASH, _weapon_hit() * share, kind, power, struck)
 	elif share > 0.0:
 		hit = _strike(_weapon_hit() * share, kind, reach, HIT_ARC, power, struck)
-	if stage >= 0 and effect_groups != null:
-		for piece: Node3D in struck:
-			effect_groups.call("combo_contact", power, stage, piece, _hero_female())
 	dot_hit = {}
 	_control(g, power, struck, stage)
 	var gain := SkillsLib.gain(g, power) if g != null and (hit > 0 or share == 0.0) else 0.0
@@ -9883,7 +9950,7 @@ func _cast_on_death(power: String, piece: Node3D, at: Vector3) -> void:
 	if power_scripts != null and bool(power_scripts.call("runs", power)):
 		power_scripts.call("cast_by", power, piece, null, at)
 	elif effect_groups != null:
-		effect_groups.call("hero_cast", power, piece, false, false)  # no channel: its buffs end by their time
+		effect_groups.call("hero_cast", power, piece, false)  # no channel: its buffs end by their time
 
 
 func _proxy_on_death(target: Variant, actor: String, power: String, at: Vector3, yaw: float) -> void:
@@ -10212,7 +10279,7 @@ func _power_act(g: Object, piece: Node3D, power: String, fallback: int, turn := 
 	if length <= 0.0:
 		length = _act_once(g, piece, fallback, false, 0.05, turn)
 	if effect_groups != null and not power.is_empty():
-		var shown: Array = effect_groups.call("hero_cast", power, piece, false)
+		var shown: Array = effect_groups.call("hero_cast", power, piece)
 		if not shown.is_empty():
 			get_tree().create_timer(maxf(length, SKILL_FX_TIME)).timeout.connect(func() -> void:
 				for h: int in shown:
@@ -11308,7 +11375,7 @@ func _level_up_effect(alt := false, blast := true) -> void:
 		return
 	var power := ALT_LEVEL_UP_POWER if alt else LEVEL_UP_POWER
 	if blast and power_scripts != null and bool(power_scripts.call("runs", power)):
-		power_scripts.call("cast_by", power, walker, walker, walker.position, true)
+		power_scripts.call("cast_by", power, walker, walker, walker.position)
 		return
 	if effect_groups == null:
 		return
@@ -18679,6 +18746,40 @@ var surface_root: Node = null
 var surface_listed := -100.0
 var surface_wait := SURFACE_RELIST
 var surface_infos := {}   # surface file -> surface_info
+var surface_left: Array = []   # the nodes a listing has yet to look at (empty: none is going on)
+var surface_next := {}         # what it has found so far
+
+
+## The world's surfaces listed for at most `most` microseconds; the list before serves until it is done
+## (a town's takes 80 ms: once a frame a little, from _process).
+const SURFACE_STEP := 1000.0
+func _list_surfaces(most: float) -> void:
+	if surface_left.is_empty():
+		return
+	var t0 := Time.get_ticks_usec()
+	while not surface_left.is_empty():
+		var node: Variant = surface_left.pop_back()
+		if not is_instance_valid(node) or node is Node3D and not (node as Node3D).visible:
+			continue
+		surface_left.append_array((node as Node).get_children())
+		if node is MeshInstance3D and (node as Node).has_meta("surface"):
+			var mi := node as MeshInstance3D
+			var box := mi.global_transform * mi.get_aabb()
+			for x in range(floori(box.position.x / SURFACE_CELL), floori(box.end.x / SURFACE_CELL) + 1):
+				for z in range(floori(box.position.z / SURFACE_CELL), floori(box.end.z / SURFACE_CELL) + 1):
+					var key := Vector2i(x, z)
+					if not surface_next.has(key):
+						surface_next[key] = []
+					surface_next[key].append([box, String(mi.get_meta("surface"))])
+		if Time.get_ticks_usec() - t0 > most:
+			return
+	# nothing new in it (the node stands off every part): the next listing twice as late
+	surface_wait = minf(surface_wait * 2.0, SURFACE_WAIT_MOST) if surface_next.size() == surface_cells.size() else SURFACE_RELIST
+	surface_cells = surface_next
+	surface_next = {}
+	surface_listed = Time.get_ticks_msec() / 1000.0
+
+
 func surface_at(node: Node3D) -> Dictionary:
 	var g := _native_game()
 	if g == null or model == null or not is_instance_valid(node):
@@ -18686,25 +18787,16 @@ func surface_at(node: Node3D) -> Dictionary:
 	var now := Time.get_ticks_msec() / 1000.0
 	var at := node.global_position
 	var cell := Vector2i(floori(at.x / SURFACE_CELL), floori(at.z / SURFACE_CELL))
-	if surface_root != model or not surface_cells.has(cell) and now - surface_listed > surface_wait:
-		var listed := surface_cells.size() if surface_root == model else -1
-		if surface_root != model:
-			surface_wait = SURFACE_RELIST
+	if surface_root != model:  # the world is new: listed whole (while it loads)
 		surface_root = model
-		surface_cells.clear()
-		for mi: MeshInstance3D in ModelLoader.find_all(model, "MeshInstance3D"):
-			if not mi.has_meta("surface") or not mi.is_visible_in_tree():
-				continue
-			var box := mi.global_transform * mi.get_aabb()
-			for x in range(floori(box.position.x / SURFACE_CELL), floori(box.end.x / SURFACE_CELL) + 1):
-				for z in range(floori(box.position.z / SURFACE_CELL), floori(box.end.z / SURFACE_CELL) + 1):
-					var key := Vector2i(x, z)
-					if not surface_cells.has(key):
-						surface_cells[key] = []
-					surface_cells[key].append([box, String(mi.get_meta("surface"))])
-		# nothing new in it (the node stands off every part): the next listing, 40 ms of a town's, twice as late
-		surface_wait = minf(surface_wait * 2.0, SURFACE_WAIT_MOST) if listed == surface_cells.size() else SURFACE_RELIST
-		surface_listed = Time.get_ticks_msec() / 1000.0
+		surface_wait = SURFACE_RELIST
+		surface_cells = {}
+		surface_left = [model]
+		surface_next = {}
+		_list_surfaces(INF)
+	elif surface_left.is_empty() and not surface_cells.has(cell) and now - surface_listed > surface_wait:
+		surface_left = [model]
+		surface_next = {}
 	var best := ""
 	var area := INF
 	for e: Array in surface_cells.get(cell, []):
@@ -22825,6 +22917,7 @@ func _swing_contact(target: Variant, swing: int, power: String, reach: float, sh
 	piece.remove_meta("swing_power")
 	if piece.get_meta("dead", false):
 		return
+	_contact_look(power, piece)
 	# its built-in contact effect (spell_effects.gd) in place of the blow or shot; its End when its
 	# animation is over
 	if spell_effects != null:
@@ -26988,6 +27081,37 @@ func _piece_template(g: Object, app: String, looks: Array, key := "", armour := 
 	return world_pieces[key]
 
 
+## An effect's part made of texture layers (viewer/fx_layers.gd) given its material; false when it is none.
+## `bare`: it has no diffuse of its own, so its layers are all there is of it.
+func _fx_layers_part(g: Object, mi: MeshInstance3D, part: Dictionary, look: int, bare: bool) -> bool:
+	var shaders: PackedStringArray = part.get("shader", PackedStringArray())
+	var shader := shaders[look] if look < shaders.size() else ""
+	if shader.is_empty() or not bare and FxLayers.recipe(shader).is_empty():
+		return false
+	var at := func(key: String) -> Dictionary:
+		var list: Array = part.get(key, [])
+		return list[look] if look < list.size() else {}
+	var slots: Dictionary = at.call("slots")
+	var scrolls: Dictionary = at.call("scrolling")
+	var tiles: Dictionary = at.call("tiling")
+	var uv_of := func(slot: int) -> Vector4:
+		if not scrolls.has(slot) and tiles.has(slot):
+			var t: Vector2 = tiles[slot]
+			return Vector4(t.x if t.x != 0.0 else 1.0, t.y if t.y != 0.0 else 1.0, 0.0, 0.0)
+		return _slot_uv(scrolls, slot)
+	var m := FxLayers.material(g, shader, slots, uv_of, func(file: String) -> Texture2D: return _cached_texture(g, file), bare)
+	if m == null:
+		return false
+	mi.set_meta("shader", shader)
+	mi.set_meta("slots", slots)
+	mi.set_meta("scrolling", scrolls)
+	mi.set_meta("tiling", tiles)
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	for s in mi.mesh.get_surface_count():
+		mi.set_surface_override_material(s, m)
+	return true
+
+
 ## Look `look` on a mesh read directly: each part gets its diffuse texture, decoded by the native
 ## module; a part whose material is not drawn in that look is hidden. Returns the parts textured.
 ## `alpha`: a texture with transparent pixels is drawn blended (the overlays of a location's ground).
@@ -27006,10 +27130,15 @@ func _texture_native_parts(g: Object, info: Dictionary, look: int, root: Node = 
 		if not String(part.get("surface", "")).is_empty():
 			mi.set_meta("surface", part["surface"])  # what is walked on it (surface_at)
 		var diffuse: PackedStringArray = part.get("diffuse", PackedStringArray())
-		if not mi.visible or look >= diffuse.size() or diffuse[look].is_empty() or mi.mesh == null:
+		if not mi.visible or look >= diffuse.size() or mi.mesh == null:
 			continue
 		if only_bare and (mi.mesh.get_surface_count() == 0 or mi.get_surface_override_material(0) != null):
 			continue  # textured already
+		if _fx_layers_part(g, mi, part, look, diffuse[look].is_empty()):
+			done += 1
+			continue
+		if diffuse[look].is_empty():
+			continue
 		if _is_placeholder_texture(diffuse[look]):
 			mi.visible = false  # an editor's stand-in, not drawn in the game
 			continue

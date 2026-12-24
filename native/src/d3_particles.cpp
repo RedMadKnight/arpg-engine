@@ -73,7 +73,7 @@ const char *const D3Particles::KEY_NAMES[KEY_COUNT] = {
 	"ext_initial_world_relative_velocity", "ext_motion_sphere_radial_vel", "motion_cylinder_axis",
 	"ext_motion_cylinder_radial_pos", "ext_motion_sphere_radial_pos", "ext_motion_relative_cartesian_acc",
 	"ext_motion_attractor_vel", "ext_motion_attractor_pos", "ext_system_speed_spawn_rate",
-	"system_speed_duration_factor",
+	"system_speed_duration_factor", "ext_particle_alpha_aux",
 };
 
 // d3sno PA10.1: t = x until the loop's end, then it wraps inside [loop start, loop end].
@@ -614,6 +614,13 @@ PackedFloat32Array D3Particles::buffer() {
 			pc(COLOR, p, a, c);
 		}
 		c[3] = al * system_alpha;  // the colour's 4th byte is not opacity
+		if (curves_[ALPHA_AUX].width) {
+			// a second alpha, what eats a dissolving card away: whole thousandths before the opacity's fraction
+			// (particle.gdshader takes them apart again)
+			float aux = 0;
+			pc(ALPHA_AUX, p, a, &aux);
+			c[3] = std::floor(std::min(std::max(aux, 0.0f), 1.0f) * 1000.0f + 0.5f) + std::min(std::max(c[3], 0.0f), 1.0f) * 0.999f;
+		}
 		const float *pos = p.pos;
 		const int frame = std::min(int(p.frame), frames_ - 1);
 		// the basis's columns: x, y, z (z along the motion for arrow cards); rows of the 3x4 buffer

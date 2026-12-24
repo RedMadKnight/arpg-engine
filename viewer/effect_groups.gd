@@ -359,10 +359,16 @@ func _item(g: Object, handle: int, item: Dictionary, piece: Node3D, app: String,
 # time when it has none). What the power does (damage, buffs' numbers) is not done: its formulas are
 # not read. The female casting groups are played when the male ones are missing. CONTACT_TIME is ours.
 const TAG_ANIMATION := 0x40200
-const CASTER_GROUPS := [0x40204, 0x40801, 0x40205, 0x40600, 0x40203]
-const CASTER_GROUPS_FEMALE := [0x40851, 0x40854]
-const TARGET_GROUPS := [0x40800, 0x40802, 0x40107]
-const TARGET_GROUPS_FEMALE := [0x40853, 0x40855]
+const CASTING := [0x40204, 0x40801]          # Casting Effect Group - Male, Male 2
+const CASTING_FEMALE := [0x40851, 0x40854]
+const CONTACT := [0x40800, 0x40802]          # Contact Frame Effect Group - Male, Male 2
+const CONTACT_FEMALE := [0x40853, 0x40855]
+const COMBO_CASTING := [0x40860, 0x40880]    # Combo 0 Casting Effect Group - Male, Female (combo n at +n)
+const COMBO_CONTACT := [0x40870, 0x40890]    # Combo 0 Contact Frame Effect Group - Male, Female
+const TARGET_IMPACT := 0x40107               # Target Impact Effect Group
+# Generic Effect Group 0 and 1, Source-Dest: no moment of their own (some built-in powers use them); a scripted
+# power's script plays what it wants, the others show them with the cast (ours)
+const BUILT_IN_GROUPS := [0x40205, 0x40600, 0x40203]
 const TAG_PROJECTILE := 0x40100
 const LANDING_ACTORS := [0x40101, 0x40102]
 const BUFF_FIRST := 0x42000           # Buff 0 .. 9 are 0x42000 .. 0x42009, Buff 10 .. 31 0x42010 .. 0x42031
@@ -505,13 +511,9 @@ func cast(name: String, caster: Node3D, from: Vector3, target: Node3D, to: Vecto
 			main.call("_face_actor_to", caster, target.position)
 	if target != null:
 		to = target.position
-	var male := CASTER_GROUPS.any(func(t: int) -> bool: return tags.has(t))
-	for t: int in (CASTER_GROUPS if male else CASTER_GROUPS_FEMALE):
+	for t: int in [_frame_tag(g, power, caster, false)] + BUILT_IN_GROUPS:
 		if tags.has(t):
 			play(_group_name(g, tags[t]), caster, from)
-	var hits := TARGET_GROUPS.filter(func(t: int) -> bool: return tags.has(t))
-	if hits.is_empty():
-		hits = TARGET_GROUPS_FEMALE.filter(func(t: int) -> bool: return tags.has(t))
 	for t: int in tags:
 		if _is_buff_tag(t):  # (a script's cast: its power's script is not run here)
 			# a harmful one on the target, the others on the caster (when there is one)
@@ -520,8 +522,9 @@ func cast(name: String, caster: Node3D, from: Vector3, target: Node3D, to: Vecto
 			_buff(g, power, t, _group_name(g, tags[t]), on, to if on == target else from, buff_seconds(g, power, harmful))
 	var land := func() -> void:
 		var spot: Vector3 = target.position if target != null and is_instance_valid(target) else to
-		for t: int in hits:
-			play(_group_name(g, tags[t]), target if target != null and is_instance_valid(target) else null, spot)
+		contact_frame(power, caster if caster != null and is_instance_valid(caster) else null, from)
+		if tags.has(TARGET_IMPACT):
+			play(_group_name(g, tags[TARGET_IMPACT]), target if target != null and is_instance_valid(target) else null, spot)
 		for t: int in LANDING_ACTORS:
 			if tags.has(t):
 				var actor := "Actor\\" + String(g.call("sno_name", 1, tags[t])) + ".acr"
@@ -545,24 +548,49 @@ func cast(name: String, caster: Node3D, from: Vector3, target: Node3D, to: Vecto
 	return true
 
 
-## The hero's own power `power` used: its casting effect groups on the hero (the female ones for a
-## heroine, when the power has them), and its buffs that are not harmful (Buff N Is Harmful, 0x42200 +
+## The tag of the one group a cast (or, with `contact`, a contact frame) of `power` by `caster` plays
+## (braki2 _opis_contact_groups): a heroine's the female one, anyone else's the male one, neither standing in
+## for the other; a combo power's its stage's; the second one when the use plays the power's alternate
+## animation (`alternate`, main.gd _cast).
+var alternate := {}  # the hero's power -> whether its last use took its Animation Tag 2
+
+
+func _frame_tag(g: Object, power: String, caster: Variant, contact: bool) -> int:
+	var hero: bool = caster != null and is_same(caster, main.walker)
+	var female: bool = hero and bool(main.call("_hero_female"))
+	if hero:
+		var stages := SkillsLib.combo_stages(g, power)
+		if stages > 0:
+			var stage := posmod(int((main.combo_stage.get(power, [1, 0.0]) as Array)[0]) - 1, stages)
+			return int((COMBO_CONTACT if contact else COMBO_CASTING)[1 if female else 0]) + stage
+	var pair: Array = (CONTACT_FEMALE if female else CONTACT) if contact else (CASTING_FEMALE if female else CASTING)
+	return int(pair[1 if hero and bool(alternate.get(power, false)) else 0])
+
+
+## A contact frame of `caster`'s use of `power`: its contact group once on the caster (at `at` with none), whatever
+## it hits or misses.
+func contact_frame(power: String, caster: Node3D, at := Vector3.ZERO) -> void:
+	var g: Object = main.call("_native_game")
+	if g == null or power.is_empty() or not bool(g.call("has", power)):
+		return
+	var handle := int(_tags_of(g, power).get(_frame_tag(g, power, caster, true), 0))
+	if handle > 0:
+		play(_group_name(g, handle), caster, caster.position if caster != null else at)
+
+
+## The hero's own power `power` used: its casting effect group on the hero (_frame_tag), and its buffs that are not harmful (Buff N Is Harmful, 0x42200 +
 ## the buff's offset, not 1) on the hero. The handles returned: the caller removes them (a
 ## channelled power's when it ends, its buffs BUFF_CHANNEL_AFTER later); others' buffs end by their time.
 const BUFF_HARMFUL := 0x200  # Buff N Is Harmful is Buff N's tag + 0x200
 
 
-func hero_cast(power: String, hero: Node3D, female: bool, may_channel := true) -> Array:
+func hero_cast(power: String, hero: Node3D, may_channel := true) -> Array:
 	var g: Object = main.call("_native_game")
 	var out := []
 	if g == null or hero == null or not bool(g.call("has", power)):
 		return out
 	var tags := _tags_of(g, power)
-	var casting := CASTER_GROUPS_FEMALE if female and CASTER_GROUPS_FEMALE.any(func(t: int) -> bool: return tags.has(t)) \
-			else CASTER_GROUPS
-	if not casting.any(func(t: int) -> bool: return tags.has(t)):
-		casting = CASTER_GROUPS_FEMALE
-	for t: int in casting:
+	for t: int in [_frame_tag(g, power, hero, false)] + ([] if _scripted(power) else BUILT_IN_GROUPS):
 		if tags.has(t):
 			out.append(play(_group_name(g, tags[t]), hero, hero.position))
 	var channelled := may_channel and SkillsLib.value_or(g, power, TAG_CHANNELLED, 0.0) > 0.0
@@ -578,29 +606,15 @@ func hero_cast(power: String, hero: Node3D, female: bool, may_channel := true) -
 	return out.filter(func(h: int) -> bool: return h != 0)
 
 
-## A foe struck by the hero's power `power`: its contact and target impact effect groups on the foe,
-## and its harmful buffs (Buff N Is Harmful 1) on it for their buff's time (buff_seconds).
-## The contact group of stage `stage` (0..) of a combo power on `target`.
-func combo_contact(power: String, stage: int, target: Node3D, female: bool) -> void:
-	var g: Object = main.call("_native_game")
-	if g == null or target == null or not is_instance_valid(target) or not bool(g.call("has", power)):
-		return
-	var tags := _tags_of(g, power)
-	var handle := int(tags.get((0x40890 if female else 0x40870) + stage, tags.get(0x40870 + stage, 0)))
-	if handle > 0:
-		play(_group_name(g, handle), target, target.position)
-
-
+## One struck by `power`: its target impact effect group on them (a scripted power's payloads name their
+## own), and its harmful buffs (Buff N Is Harmful 1) for their buff's time (buff_seconds).
 func hero_contact(power: String, target: Node3D) -> void:
 	var g: Object = main.call("_native_game")
 	if g == null or target == null or not is_instance_valid(target) or not bool(g.call("has", power)):
 		return
 	var tags := _tags_of(g, power)
-	var hits := TARGET_GROUPS.filter(func(t: int) -> bool: return tags.has(t))
-	if hits.is_empty():
-		hits = TARGET_GROUPS_FEMALE.filter(func(t: int) -> bool: return tags.has(t))
-	for t: int in hits:
-		play(_group_name(g, tags[t]), target, target.position)
+	if tags.has(TARGET_IMPACT) and not _scripted(power):
+		play(_group_name(g, tags[TARGET_IMPACT]), target, target.position)
 	for t: int in tags:
 		# (a monster's blow on the hero runs no script: its looks by the data's times)
 		if _is_buff_tag(t) and int(tags.get(t + BUFF_HARMFUL, 0)) == 1 and not (target != main.walker and _scripted(power)):

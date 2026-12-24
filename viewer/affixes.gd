@@ -581,7 +581,7 @@ func _step_effects(now: float) -> void:
 				_hurt(float(e["damage"]), String(e.get("of", e.get("kind", ""))))
 			continue
 		if e.has("around"):
-			var by: Node3D = e["around"]
+			var by: Node3D = e["around"] if is_instance_valid(e["around"]) else null
 			if not _alive(by):
 				_drop(e)
 				continue

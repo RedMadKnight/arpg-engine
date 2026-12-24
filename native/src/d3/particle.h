@@ -19,6 +19,10 @@
 
 namespace d3 {
 
+namespace bin {
+struct View;
+}
+
 const int PARTICLE_GROUP = 27;
 const int TICKS_PER_SECOND = 60;
 
@@ -79,6 +83,7 @@ struct Particle {
 	std::vector<Curve> curves;  // only those the file has
 };
 
+void read_textures(const bin::View &v, uint64_t pair_at, std::vector<ParticleTexture> &out);  // throws FormatError
 bool parse_particle(const uint8_t *data, size_t size, const std::string &build, Particle &out, std::string *error);
 
 }  // namespace d3

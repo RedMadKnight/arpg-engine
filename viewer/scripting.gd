@@ -152,7 +152,7 @@ func entered_area(area: String) -> void:
 				return _signed(int(f["value"])) == _signed(handle)
 		return true
 	for id: float in actors.keys():
-		if _active(id):
+		if _hosts_scripts(id) and _active(id):
 			_fire(id, EV_ENTERED_AREA, [id, PLAYER], fits)
 	for cn: String in conductors.keys():
 		_fire_conductor(cn, EV_ENTERED_AREA, [PLAYER], fits)
@@ -867,6 +867,12 @@ func _active(id: float) -> bool:
 			and bool(main.call("actor_unlocked", String(a["actor"])))  # an artisan or follower: once unlocked
 
 
+## Whether an actor has a script an event could reach (_fire): most of a world's thousands have none.
+func _hosts_scripts(id: float) -> bool:
+	var a: Dictionary = actors.get(id, {})
+	return not a.is_empty() and (a.has("conductor") or not (a["hosts"] as Array).is_empty())
+
+
 ## Shows the actors whose quest range holds and hides the others.
 ## Shows the actors the story and the scripts hold, hides the rest: faded in and out while the hero
 ## plays (main.fade_shown), at once as a world is built (`fade` false).
@@ -913,7 +919,7 @@ func _on_quests_changed() -> void:
 			return true
 		return quests.step_is_done(quest, step)
 	for id: float in actors.keys():
-		if _active(id):
+		if _hosts_scripts(id) and _active(id):
 			_fire(id, EV_RANGE_CHANGED, [id])
 			_fire(id, EV_STEP_COMPLETED, [id], step_done)
 

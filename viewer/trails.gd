@@ -101,9 +101,11 @@ func _process(delta: float) -> void:
 		var duration := float(info.get("duration", 0.5))
 		var life := duration + float(info.get("outro", 0.0))
 		t["age"] = float(t["age"]) + delta
-		var a: Node3D = t["a"]
-		var b: Node3D = t["b"]
-		var alive := is_instance_valid(a) and is_instance_valid(b) and a.is_inside_tree() and b.is_inside_tree()
+		# (asked before they are given a type: a freed one is an error, and its trail would never end)
+		var alive := is_instance_valid(t["a"]) and is_instance_valid(t["b"])
+		var a: Node3D = t["a"] if alive else null
+		var b: Node3D = t["b"] if alive else null
+		alive = alive and a.is_inside_tree() and b.is_inside_tree()
 		if float(t["age"]) >= life or not alive:
 			_end(t)
 			live.remove_at(i)
@@ -149,8 +151,9 @@ func _draw(t: Dictionary, life_t: float) -> void:
 
 
 func _end(t: Dictionary) -> void:
-	(t["mesh"] as Node).queue_free()
-	for n: Node in t["owned"]:
+	if is_instance_valid(t["mesh"]):
+		(t["mesh"] as Node).queue_free()
+	for n: Variant in t["owned"]:
 		if is_instance_valid(n):
 			n.queue_free()
 

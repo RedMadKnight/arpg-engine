@@ -108,8 +108,11 @@ func _process(delta: float) -> void:
 		awake_left = AWAKE_EVERY
 		awake_of = players.size()
 		awake = players.filter(func(p: Variant) -> bool: return is_instance_valid(p) and (p as AnimationPlayer).active)
-	for p: AnimationPlayer in awake:
-		if not is_instance_valid(p) or not p.active or not p.is_playing():
+	for who: Variant in awake:
+		if not is_instance_valid(who):  # (untyped: gone since the list was made)
+			continue
+		var p: AnimationPlayer = who
+		if not p.active or not p.is_playing():
 			continue
 		var name := p.current_animation
 		var anim := p.get_animation(name) if not name.is_empty() else null

@@ -401,13 +401,10 @@ func cast(power: String, target: Node3D, point: Vector3) -> Dictionary:
 ## A monster's or a placed actor's use of `power` (braki2 189, a chest's trap 132: an elite affix's on-spawn power, where it stands; its on-death
 ## power where it fell): the instance after OnStart, {} when the power does not run here (the caller
 ## keeps the engine's own way). `target` may be null, `point` the ground it aims at.
-## `looks`: the cast is the engine's own (a level-up), with no cast or contact effect of the engine's to
-## show it: its script's ActorPlayEffectGroup calls are played (_hydra_looks).
-func cast_by(power: String, owner: Node3D, target: Node3D, point: Vector3, looks := false) -> Dictionary:
+func cast_by(power: String, owner: Node3D, target: Node3D, point: Vector3) -> Dictionary:
 	if owner == null or not is_instance_valid(owner) or not bool(_file(power)["ok"]):
 		return {}
 	var inst := _instance(power, _id(owner), _id(target) if target != null else NO_ACTOR, point)
-	inst["looks"] = looks
 	_begin_cast(inst)
 	return inst
 
@@ -484,6 +481,10 @@ func contact_enabled(power: String, n: int) -> bool:
 func contact(inst: Dictionary, n: int) -> int:
 	if inst.is_empty() or bool(inst["interrupted"]):
 		return 0
+	var power := String(inst["power"])
+	var owner := _piece(inst["owner"])
+	if owner != null and not _non_animation(power):  # (a power with no animation has no contact frame)
+		main.call("_contact_look", power, owner)
 	var before := int(inst["hits"])
 	_call(inst, "OnContact%d" % n, [])
 	return int(inst["hits"]) - before
@@ -585,9 +586,11 @@ func _process(_delta: float) -> void:
 		elif now >= float(summons[p]):
 			summons.erase(p)
 			main.call("_take_out_piece", p)  # its time up: gone, no loot (ours: no death fall)
+	if not complex_looks.is_empty():
+		_step_looks()
 	for id: float in proxies.keys():
 		if float(proxies[id]["until"]) < now:
-			proxies.erase(id)
+			_proxy_gone(id)
 	if now >= passives_due:
 		passives_due = INF
 		main.call("_apply_passives", true)
@@ -1216,7 +1219,8 @@ func world_changed() -> void:
 				_remove_record(r, REASON_DEATH, false)
 	actor_ids.clear()
 	actor_pieces.clear()
-	proxies.clear()
+	for id: float in proxies.keys():
+		_proxy_gone(id)
 	channel_lockouts.clear()  # the old world's actors' lockouts (braki2 244); the hero's kept
 	for lock_key: String in buff_lockouts.keys():
 		if not lock_key.ends_with("|%s" % HERO):
@@ -1436,7 +1440,7 @@ func _melee_area() -> float:
 		var far := Vector2(d.x, d.y).length()
 		if far > reach * maxf(1.0, p.basis.x.length()):
 			return false
-		return far <= 2.0 or absf(rad_to_deg(angle_difference(facing, atan2(d.y, d.x)))) <= arc))
+		return far <= 2.0 or absf(rad_to_deg(angle_difference(facing, atan2(d.y, d.x)))) <= arc, at, reach))
 
 
 func _payload(x: Variant) -> Dictionary:
@@ -1952,7 +1956,7 @@ func _hydra_projectiles() -> void:
 			var ground := _actor_file(_arg(a, 3))
 			if not ground.is_empty():
 				file = ground
-		main.call("_power_effect", file, at, 0.0, 1.0)
+		_explode(file, at, 0.0)
 		return [])
 	_h("PowerGetProjectileTargets", func(_a: Array) -> Array:  # (area): the foes' projectiles inside (none here)
 		return [_list([])])
@@ -2520,7 +2524,12 @@ func _hydra_last() -> void:
 		var p := _piece(_arg(a, 0))
 		return [p == null or p.has_meta("hero_pet") or p == main.walker])
 	_h("ActorIDFromName", func(_a: Array) -> Array: return [NO_ACTOR])  # ours: markers keep no names here
-	_h("ActorPlaySound", func(_a: Array) -> Array: return [])
+	_h("ActorPlaySound", func(a: Array) -> Array:  # (actor, sound)
+		var piece := _look_piece(_arg(a, 0))
+		var file := Lua.to_text(_arg(a, 1))
+		if piece != null and main.get("sfx") != null and not file.is_empty():
+			main.sfx.call("play_at", file if file.ends_with(".snd") else "Sound\\" + file + ".snd", piece.global_position)
+		return [])
 	_h("PowerActorSetLookSwitch", func(_a: Array) -> Array: return [])
 	_h("ActorGetAnimContactFrameTime", func(_a: Array) -> Array: return [0.0])
 	_h("PowerActorIsBeingKnockedBack", func(a: Array) -> Array:
@@ -2841,13 +2850,14 @@ func _hydra_rest() -> void:
 		var p := _piece(_arg(a, 0))
 		if p == null or current.is_empty() or not _valid(current.get("owner", NO_ACTOR)):
 			return [false]
-		return [not _gather(current, func(q: Node3D, _size: float) -> bool: return q == p).is_empty()])
+		return [not _gather(current, func(q: Node3D, _size: float) -> bool: return q == p, p.position, 1.0).is_empty()])
 	_h("PowerCreateTargetAreaSingleTargetAroundCursor", func(a: Array) -> Array:  # (cursor, search radius)
 		var c := _cursor(_arg(a, 0))
 		if c.is_empty():
 			return [_area([])]
 		var from: Vector3 = c["at"]
-		var near := _gather(current, func(q: Node3D, size: float) -> bool: return _flat(q.position, from) <= _num(a, 1) + size)
+		var near := _gather(current, func(q: Node3D, size: float) -> bool: return _flat(q.position, from) <= _num(a, 1) + size,
+				from, _num(a, 1))
 		near.sort_custom(func(x: float, y: float) -> bool: return _flat(_pos(x), from) < _flat(_pos(y), from))
 		return [_area(near.slice(0, 1))])
 	# --- actors ---
@@ -2923,10 +2933,6 @@ func _hydra_rest() -> void:
 		if _num(a, 0, NO_ACTOR) == HERO or c.is_empty() or not (_arg(a, 2) is String or _arg(a, 2) is float):
 			return [false]
 		return [_start_power(_num(a, 0, NO_ACTOR), null, c["at"], _power_ref(_arg(a, 2)))])
-	_h("ActorComplexEffectIsValid", func(_a: Array) -> Array: return [false])
-	_h("PowerActorPlayEffectGroup", func(a: Array) -> Array:  # (actor, effect group)
-		_play_on(_piece(_arg(a, 0)), Lua.to_text(_arg(a, 1)))
-		return [])
 	# --- player, items, power ---
 	_h("PlayerGetSkillInSlot", func(a: Array) -> Array:  # (player, 0..5: the four keys, left, right)
 		var slot := int(_num(a, 1, -1.0))
@@ -3299,7 +3305,7 @@ func _hydra_summons() -> void:
 				main.call("_take_out_piece", p)
 		if projectiles.has(id):
 			_drop(id)
-		proxies.erase(id)
+		_proxy_gone(id, _num(a, 1))
 		return [])
 	_h("PowerActorSetHitPointsMax", func(a: Array) -> Array:  # (actor, most): its base, no healing
 		var p := _piece(_arg(a, 0))
@@ -3799,7 +3805,7 @@ func _hydra_actors() -> void:
 			_drop(_num(a, 0, NO_ACTOR))  # a projectile taken away: no impact (ours)
 		if beams.has(_num(a, 0, NO_ACTOR)):
 			_end_beam(_num(a, 0, NO_ACTOR))
-		proxies.erase(_num(a, 0, NO_ACTOR))
+		_proxy_gone(_num(a, 0, NO_ACTOR))
 		return [])
 	_h("PowerCreateProxyActorOnCursor", func(a: Array) -> Array:  # (actor name, cursor, seconds, flag)
 		var c := _cursor(_arg(a, 1))
@@ -3807,12 +3813,18 @@ func _hydra_actors() -> void:
 			return [NO_ACTOR]
 		var id := next_actor
 		next_actor += 1.0
-		var life := _num(a, 2, 1.0)
-		proxies[id] = {"at": c["at"], "facing": c["facing"], "until": _now() + (life if life > 0.0 else 1.0)}
+		var life := _num(a, 2, 1.0)  # 0: until its script (or a new world) takes it away
+		proxies[id] = {"at": c["at"], "facing": c["facing"], "until": _now() + life if life > 0.0 else INF,
+				"node": _proxy_node(_actor_file(_arg(a, 0)), c["at"], float(c["facing"]))}
 		return [id])
 	_h("PowerTeleportActorToCursor", func(a: Array) -> Array:  # (actor, cursor, ...)
 		var c := _cursor(_arg(a, 1))
 		var p := _piece(_arg(a, 0))
+		if p == null and not c.is_empty() and proxies.has(_num(a, 0, NO_ACTOR)):
+			var proxy: Dictionary = proxies[_num(a, 0, NO_ACTOR)]
+			proxy["at"] = c["at"]
+			if is_instance_valid(proxy.get("node")):
+				(proxy["node"] as Node3D).position = c["at"]
 		if c.is_empty() or p == null:
 			return []
 		var to: Vector3 = c["at"]
@@ -4042,7 +4054,7 @@ func _hydra_areas() -> void:
 		return [_area(_gather(current, func(p: Node3D, size: float) -> bool:
 			var d := Vector2(p.position.x - at.x, p.position.y - at.y)
 			var along := d.dot(dir)
-			return along >= -size and along <= length + size and absf(d.cross(dir)) <= width / 2.0 + size))])
+			return along >= -size and along <= length + size and absf(d.cross(dir)) <= width / 2.0 + size, at, length + width))])
 	_h("PowerCreateTargetAreaCapsuleAroundActorAndCursor", func(a: Array) -> Array:  # (actor, cursor, radius[, height])
 		var c := _cursor(_arg(a, 1))
 		if not _valid(_arg(a, 0)) or c.is_empty():
@@ -4052,11 +4064,12 @@ func _hydra_areas() -> void:
 		var id := _num(a, 0, NO_ACTOR)
 		if _valid(id):
 			var p := _piece(id)
-			var fits := _gather(current, func(q: Node3D, _size: float) -> bool: return q == p)
+			var fits := _gather(current, func(q: Node3D, _size: float) -> bool: return q == p,
+					p.position if p != null else Vector3.ZERO, 1.0 if p != null else INF)
 			return [_area(fits)]
 		var from := _source_pos()
 		var near := _gather(current, func(q: Node3D, size: float) -> bool:
-			return _flat(q.position, from) <= _num(a, 1) + size)
+			return _flat(q.position, from) <= _num(a, 1) + size, from, _num(a, 1))
 		near.sort_custom(func(x: float, y: float) -> bool: return _flat(_pos(x), from) < _flat(_pos(y), from))
 		return [_area(near.slice(0, 1))])
 	_h("PowerCreateTargetAreaPieAroundActor", func(a: Array) -> Array:  # (actor, radius, degrees[, height]) toward the cast target
@@ -4434,23 +4447,172 @@ func _hydra_buff_events() -> void:
 			return [])
 
 
-## Looks and sounds the scripts play: not ours yet (the engine's cast and contact effects play
-## instead, main.gd effect_groups); they do nothing and the power still runs. A cast of the engine's
-## own (cast_by `looks`: a level-up, which has no cast or contact effect) plays its ActorPlayEffectGroup.
+## --- The looks the scripts play (braki2 _opis_script_looks): effect groups on an actor or from one to another,
+## ropes between actors, explosion actors and proxies, for the hero's powers as for the monsters'. The cast's and
+## the contact frames' own groups come from the power's data beside them (effect_groups.gd hero_cast,
+## contact_frame). ---
+
+const EXPLOSION_SECONDS := 1.0  # an explosion actor's life, whatever its animation
+const RESOURCE_GAINED := {0: "g_actor_gainedMana", 1: "g_actor_gainedArcanePower", 2: "Player_gainedFury",
+		3: "g_actor_gainedSpirit", 5: "Player_gainedHatred", 6: "Player_gainedDiscipline", 7: "g_actor_gainedFaith"}
+const RESOURCE_GAINED_EVERY := 1.0  # seconds between two of the same resource on the same actor
+# the heights of the points a rope is tied to (ROPE_POSITION_*): ours, the hardpoints are not read for ropes
+const ROPE_POINT_HEIGHTS := {0: 3.0, 1: 3.5, 2: 4.5, 3: 3.5, 4: 3.5, 6: 3.5, 7: 5.5, 8: 0.3, 9: 0.3, 10: 3.0,
+		11: 3.5, 12: 3.5, 14: 0.1}
+var complex_looks := {}     # a complex effect's handle -> [its actor, the other one] (numbers)
+var resource_shown := {}    # "actor|resource" -> when its group was last played
+
+
+## What a look is put on: an actor's node, a proxy's or a projectile's.
+func _look_piece(id: Variant) -> Node3D:
+	var p := _piece(id)
+	if p != null or not (id is float or id is int):
+		return p
+	var held: Dictionary = projectiles.get(float(id), proxies.get(float(id), {}))
+	var node: Variant = held.get("node")
+	if node == null and beams.has(float(id)):
+		node = (beams[float(id)] as Dictionary).get("node")
+	return node if node != null and is_instance_valid(node) else null
+
+
+## A proxy's node: a point where it stands, its actor drawn on it once its files are read.
+func _proxy_node(file: String, at: Vector3, facing: float) -> Node3D:
+	if main.walker == null or not is_instance_valid(main.walker):
+		return null
+	var node := Node3D.new()
+	main.walker.get_parent().add_child(node)
+	node.position = at
+	node.rotation.z = facing
+	if file.is_empty():
+		return node
+	var show := func() -> void:
+		if not is_instance_valid(node) or not node.is_inside_tree():
+			return
+		var look: Node3D = main.call("effect_at", file, node.position, node.rotation.z)
+		if look != null:
+			look.reparent(node)
+	if not bool(main.live_reader.call("postpone", "actor", file, show)):
+		show.call()
+	return node
+
+
+## A proxy taken away: its model at once (or faded over `fade` seconds), its particles after their outro.
+func _proxy_gone(id: float, fade := 0.0) -> void:
+	var node: Variant = (proxies.get(id, {}) as Dictionary).get("node")
+	proxies.erase(id)
+	if node == null or not is_instance_valid(node):
+		return
+	if fade > 0.0:
+		main.call("effect_release", node, fade)
+	else:
+		ParticleSystemLib.let_go(node)
+
+
+## An explosion actor at `at`, facing `facing`, for its second.
+func _explode(file: String, at: Vector3, facing: float) -> void:
+	if file.is_empty() or is_nan(at.x):
+		return
+	var world: Node = main.walker.get_parent() if main.walker != null and is_instance_valid(main.walker) else null
+	var show := func() -> void:
+		if world != null and is_instance_valid(world):
+			main.call("_power_effect", file, at, facing, EXPLOSION_SECONDS)
+	if not bool(main.live_reader.call("postpone", "actor", file, show)):
+		show.call()
+
+
+## A look's handle as the scripts get it: its number when it is a complex one (kept until removed), else -1.
+func _look_handle(h: int, complex: bool, from: float, to := NO_ACTOR) -> float:
+	if h == 0 or not complex:
+		return -1.0
+	complex_looks[float(h)] = [from, to]
+	return float(h)
+
+
 func _hydra_looks() -> void:
-	_h("ActorPlayEffectGroup", func(a: Array) -> Array:
-		if not bool(current.get("looks", false)) or main.effect_groups == null:
-			return []
-		var piece := _piece(Lua._arg(a, 0))
-		if piece == null:
-			return []
-		return [float(main.effect_groups.call("play", Lua.to_text(Lua._arg(a, 1)), piece, piece.position))])
-	for name: String in ["ActorPlayEffectGroupActorToActor", "ActorPlayEffectGroupRopeActorToActor",
-			"ActorPlayResourceGainedEffectGroup", "PowerBuffAddLookSwitch", "PowerPlayRopeActorToActor",
-			"PowerPlayExplosionOnActor", "PowerPlayExplosionOnCursor", "ActorRemoveComplexEffect",
-			"PowerTriggerOnAttackCallbacks"]:
+	var on_actor := func(a: Array) -> Array:  # (actor, group, complex, the one player who sees it)
+		var piece := _look_piece(_arg(a, 0))
+		if piece == null or main.effect_groups == null:
+			return [-1.0]
+		var h := int(main.effect_groups.call("play", Lua.to_text(_arg(a, 1)), piece, piece.position))
+		return [_look_handle(h, _truth(a, 2), _num(a, 0, NO_ACTOR))]
+	var between := func(a: Array) -> Array:  # (from, to, group, complex): on the first, tied to the second
+		var piece := _look_piece(_arg(a, 0))
+		var other := _look_piece(_arg(a, 1))
+		if piece == null or other == null or main.effect_groups == null:
+			return [-1.0]
+		var h := int(main.effect_groups.call("play", Lua.to_text(_arg(a, 2)), piece, piece.position, other))
+		return [_look_handle(h, _truth(a, 3), _num(a, 0, NO_ACTOR), _num(a, 1, NO_ACTOR))]
+	var rope := func(a: Array) -> Array:  # (from, its point, to, its point, rope, complex)
+		var piece := _look_piece(_arg(a, 0))
+		var other := _look_piece(_arg(a, 2))
+		if piece == null or other == null or piece == other or main.effect_groups == null:
+			return [-1.0]
+		var h := int(main.effect_groups.call("play_rope", _rope_file(_arg(a, 4)), piece, _rope_height(_arg(a, 1)),
+				other, _rope_height(_arg(a, 3))))
+		return [_look_handle(h, _truth(a, 5), _num(a, 0, NO_ACTOR), _num(a, 2, NO_ACTOR))]
+	var gained := func(a: Array) -> Array:  # (actor, resource type)
+		var piece := _piece(_arg(a, 0))
+		var kind := int(_num(a, 1, -1.0))
+		var key := "%s|%d" % [_num(a, 0, NO_ACTOR), kind]
+		if piece == null or not _alive(_arg(a, 0)) or not RESOURCE_GAINED.has(kind) or main.effect_groups == null \
+				or _now() - float(resource_shown.get(key, -INF)) < RESOURCE_GAINED_EVERY:
+			return [false]
+		resource_shown[key] = _now()
+		return [int(main.effect_groups.call("play", String(RESOURCE_GAINED[kind]), piece, piece.position)) != 0]
+	for prefix: String in ["Actor", "PowerActor"]:
+		_h(prefix + "PlayEffectGroup", on_actor)
+		_h(prefix + "PlayEffectGroupActorToActor", between)
+		_h(prefix + "PlayEffectGroupRopeActorToActor", rope)
+		_h(prefix + "PlayResourceGainedEffectGroup", gained)
+	_h("PowerPlayRopeActorToActor", rope)
+	_h("PowerPlayRopeActorToCursor", func(a: Array) -> Array:  # (from, its point, cursor, rope)
+		var piece := _look_piece(_arg(a, 0))
+		var c := _cursor(_arg(a, 2))
+		if piece != null and not c.is_empty() and main.effect_groups != null:
+			main.effect_groups.call("play_rope", _rope_file(_arg(a, 3)), piece, _rope_height(_arg(a, 1)), c["at"], 0.0)
+		return [])
+	_h("ActorRemoveComplexEffect", func(a: Array) -> Array:  # (actor, handle): with its outro
+		if _complex_valid(a):
+			complex_looks.erase(_num(a, 1))
+			main.effect_groups.call("remove", int(_num(a, 1)))
+		return [])
+	_h("ActorComplexEffectIsValid", func(a: Array) -> Array: return [_complex_valid(a)])
+	_h("PowerPlayExplosionOnActor", func(a: Array) -> Array:  # (actor, explosion actor)
+		_explode(_actor_file(_arg(a, 1)), _pos(_arg(a, 0)), _facing(_arg(a, 0)))
+		return [])
+	_h("PowerPlayExplosionOnCursor", func(a: Array) -> Array:  # (cursor, explosion actor)
+		var c := _cursor(_arg(a, 0))
+		if not c.is_empty():
+			_explode(_actor_file(_arg(a, 1)), c["at"], float(c["facing"]))
+		return [])
+	for name: String in ["PowerBuffAddLookSwitch", "PowerTriggerOnAttackCallbacks"]:  # (a look switch: not ours yet)
 		_h(name, func(_a: Array) -> Array: return [])
 	_h("PowerActorDoesNotHaveHeadHardpoint", func(_a: Array) -> Array: return [false])
+
+
+## Whether (actor, handle) names a complex effect that still plays, on or from that actor.
+func _complex_valid(a: Array) -> bool:
+	var ends: Array = complex_looks.get(_num(a, 1, -1.0), [])
+	return ends.has(_num(a, 0, NO_ACTOR)) and main.effect_groups != null \
+			and (main.effect_groups.playing as Dictionary).has(int(_num(a, 1)))
+
+
+## A complex effect whose actor (or the other one) is gone ends.
+func _step_looks() -> void:
+	for h: float in complex_looks.keys():
+		var ends: Array = complex_looks[h]
+		if _look_piece(ends[0]) == null or (ends[1] != NO_ACTOR and _look_piece(ends[1]) == null):
+			complex_looks.erase(h)
+			main.effect_groups.call("remove", int(h))
+
+
+static func _rope_file(name: Variant) -> String:
+	var s := Lua.to_text(name)
+	return s if s.ends_with(".rop") else "Rope\\" + s + ".rop"
+
+
+static func _rope_height(point: Variant) -> float:
+	return float(ROPE_POINT_HEIGHTS.get(int(point), 3.0)) if point is float or point is int else 3.0
 
 
 ## The Hydra constants the power chunks and the shared library read (D3_opis data/script_constants.tsv:

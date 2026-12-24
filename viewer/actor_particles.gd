@@ -102,6 +102,9 @@ func _place() -> Vector3:
 
 func _process(delta: float) -> void:
 	time += delta
+	if delta > 0.0 and not (burst and time >= life) and (not is_visible_in_tree()
+			or global_position.distance_to(ParticleSystem.centre) > ParticleSystem.reach):
+		return  # unseen or far (as particle_system.gd waits): its copies are placed again once near
 	var first_size := _first(curves.get("particle_scale"), 1.0)
 	for k in materials.size():
 		var age := fmod(time + life * k / materials.size(), life) if life > 0.0 else time

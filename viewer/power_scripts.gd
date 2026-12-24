@@ -675,7 +675,7 @@ func _facing(id: Variant) -> float:
 
 
 func _is_foe(p: Node3D) -> bool:
-	return p != null and p != main.walker and bool(main.call("_foe", p)) and p.visible and not p.get_meta("dead", false)
+	return p != null and p.visible and p != main.walker and not p.get_meta("dead", false) and bool(main.call("_foe", p))
 
 
 func _is_thing(p: Node3D) -> bool:
@@ -689,7 +689,8 @@ static func _flat(a: Vector3, b: Vector3) -> float:
 ## The actors the instance may target passing `inside` (a Callable (piece, size) -> bool), as numbers:
 ## the hero's power the foes as enemies, things that break, the hero as its ally; a monster's power the
 ## hero as its enemy, the other monsters (not itself) as its allies.
-func _gather(inst: Dictionary, inside: Callable) -> Array:
+## `about` and `reach`: a circle nothing outside of which (past its own size) can pass, looked at first.
+func _gather(inst: Dictionary, inside: Callable, about := Vector3.ZERO, reach := INF) -> Array:
 	var out: Array = []
 	if bool(inst.get("corpses_only", false)):  # PowerSetTargetsNecroCorpses: only the hero's corpses
 		for c: Variant in necro_corpses:
@@ -698,13 +699,19 @@ func _gather(inst: Dictionary, inside: Callable) -> Array:
 		return out
 	var hero_side := _hero_side(inst)
 	var owner := _piece(inst.get("owner", HERO))
-	for p: Node3D in (main.world_actors.duplicate() if not bool(inst.get("players_only", false)) else []):
-		if not is_instance_valid(p):
+	# only what a blow may reach: a town's or a bog's thousands of plain things are never a target
+	var things := hero_side and bool(inst["wreckables"]) and not bool(main.call("_ignores_wreckables", String(inst["power"])))
+	for one: Variant in (main.call("blow_targets", things) if not bool(inst.get("players_only", false)) else []):
+		if not is_instance_valid(one) or not (one as Node3D).visible:
 			continue
+		var p := one as Node3D
+		if reach < INF:
+			var most: float = reach + float(main.PAYLOAD_SIZE) * maxf(1.0, p.basis.x.length())
+			if (p.position.x - about.x) * (p.position.x - about.x) + (p.position.y - about.y) * (p.position.y - about.y) > most * most:
+				continue
 		var foe := _is_foe(p)
 		var ally := not hero_side and bool(inst["enemies"]) and bool(main.call("is_hero_ally", p))  # a pet, the follower (braki2 356)
-		var take := (hero_side and bool(inst["enemies"]) and foe) or (hero_side and bool(inst["wreckables"]) and _is_thing(p)
-				and not bool(main.call("_ignores_wreckables", String(inst["power"])))) \
+		var take := (hero_side and bool(inst["enemies"]) and foe) or (things and _is_thing(p)) \
 				or (not hero_side and bool(inst["allies"]) and foe and p != owner) or ally
 		if take and bool(inside.call(p, float(main.call("_size", p)) if foe or ally else 1.0)):
 			out.append(_id(p))
@@ -833,10 +840,13 @@ func _keep_hero_looks() -> void:
 
 
 func _tick_buff(rec: Dictionary, now: float) -> void:
+	var holder := float(rec["holder"])
+	var gone := not _alive(holder)
+	if not gone and now < float(rec["until"]) and now < float(rec["next_tick"]):
+		return  # nothing due (most of them, every frame)
 	if not _is_live(rec):
 		return  # removed by an earlier handler this frame
-	var holder := float(rec["holder"])
-	if not _alive(holder):
+	if gone:
 		_remove_record(rec, REASON_DEATH, false)
 		return
 	if now >= float(rec["until"]):
@@ -1392,7 +1402,8 @@ func _area_ids(x: Variant) -> Array:
 func _round_area(at: Vector3, radius: float) -> float:
 	if is_nan(at.x):
 		return _area([])
-	return _area(_gather(current, func(p: Node3D, size: float) -> bool: return _flat(p.position, at) <= radius + size))
+	return _area(_gather(current, func(p: Node3D, size: float) -> bool: return _flat(p.position, at) <= radius + size,
+			at, radius))
 
 
 func _pie_area(at: Vector3, facing: float, radius: float, degrees: float) -> float:
@@ -1400,7 +1411,7 @@ func _pie_area(at: Vector3, facing: float, radius: float, degrees: float) -> flo
 	var axis := Vector2(cos(facing), sin(facing))
 	return _area(_gather(current, func(p: Node3D, size: float) -> bool:
 		var d := Vector2(p.position.x - at.x, p.position.y - at.y)
-		return d.length() <= radius + size and (d.length() < size or absf(rad_to_deg(axis.angle_to(d))) <= half)))
+		return d.length() <= radius + size and (d.length() < size or absf(rad_to_deg(axis.angle_to(d))) <= half), at, radius))
 
 
 func _capsule_area(a: Vector3, b: Vector3, radius: float) -> float:
@@ -1409,7 +1420,8 @@ func _capsule_area(a: Vector3, b: Vector3, radius: float) -> float:
 	return _area(_gather(current, func(p: Node3D, size: float) -> bool:
 		var d := Vector2(p.position.x, p.position.y) - from
 		var along := clampf(d.dot(seg.normalized()) if seg.length() > 0.001 else 0.0, 0.0, seg.length())
-		return d.distance_to(seg.normalized() * along if seg.length() > 0.001 else Vector2.ZERO) <= radius + size))
+		return d.distance_to(seg.normalized() * along if seg.length() > 0.001 else Vector2.ZERO) <= radius + size,
+			a, seg.length() + radius))
 
 
 ## The user's melee rule: every foe (and thing) within HIT_REACH times its scale and HIT_ARC degrees of
@@ -1803,7 +1815,7 @@ func _meet(id: float, pr: Dictionary, a: Vector3, b: Vector3) -> void:
 			return false
 		var d := Vector2(p.position.x - a.x, p.position.y - a.y)
 		var u := clampf(d.dot(seg) / len2, 0.0, 1.0) if len2 > 0.0 else 0.0
-		return (d - seg * u).length() <= size + PROJECTILE_RADIUS):
+		return (d - seg * u).length() <= size + PROJECTILE_RADIUS, a, seg.length() + PROJECTILE_RADIUS):
 		if not (pr["hit"] as Array).has(t) and t != float(inst.get("skip", inst.get("owner", HERO))) \
 				and (not pr.has("only") or t == float(pr["only"])):
 			met.append(t)

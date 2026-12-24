@@ -303,6 +303,8 @@ func _ready() -> void:
 	_pick_pad()
 	audio = AudioLib.new()
 	add_child(audio)
+	live_reader.main = self
+	audio.fetch = live_reader.postpone
 	talk = TalkLib.new()
 	talk.audio = audio
 	talk.name_of = func(who: Node3D) -> String:  # the conversation box's speaker
@@ -578,6 +580,8 @@ func _process(_delta: float) -> void:
 	_step_channel(_delta)
 	_step_walker(_delta)
 	_update_live()
+	live_reader.tick()
+	_warm_breakables()
 	_stream_particles()
 	_fill_far_step()
 	_update_world_players(_delta)
@@ -2216,14 +2220,20 @@ func _note_failed_particle(g: Object, file: String, info: Dictionary) -> void:
 
 func _particle_texture(g: Object, name: String) -> Array:
 	if not particle_textures.has(name):
-		var image: Image = g.call("texture", name) if g.call("has", name) else null
-		if image == null:
-			particle_textures[name] = []
-		else:
-			image.generate_mipmaps()
-			var info: Dictionary = g.call("texture_info", name)
-			particle_textures[name] = [ImageTexture.create_from_image(image), info.get("frames", []), name]
+		keep_particle_texture(name, LiveReader._card_texture(g, name))
 	return particle_textures[name]
+
+
+## A particle texture as read (live_reader.gd _card_texture: [] unreadable), kept ready to draw.
+func keep_particle_texture(name: String, read: Array) -> void:
+	if particle_textures.has(name):
+		return
+	if read.is_empty():
+		particle_textures[name] = []
+		return
+	var texture := ImageTexture.create_from_image(read[0])
+	ParticleSystem.know_texture(texture, read[2], read[3])
+	particle_textures[name] = [texture, read[1], name]
 
 
 ## The world's particle markers are kept in a grid of PARTICLE_CELL cells and made only near the camera's
@@ -2886,6 +2896,7 @@ const ACT_FILMS := {2: ["Cinematic_2_DOC"], 3: ["Cinematic_3_BlackSoulstone"], 4
 		5: ["Cinematic_6_Intro_nl"]}
 var act_films_due := 0  # the act (1..5) changed to: its films when its world is shown (_act_films)
 const AudioLib := preload("res://viewer/audio.gd")
+const LiveReader := preload("res://viewer/live_reader.gd")
 const TalkLib := preload("res://viewer/talk.gd")
 const QuestsLib := preload("res://viewer/quests.gd")
 const ScriptingLib := preload("res://viewer/scripting.gd")
@@ -10680,31 +10691,41 @@ func _mount_on_hardpoint(g: Object, piece: Node3D, app: String, hash: int, node:
 
 
 func _watch_sprays(g: Object, piece: Node3D, ani: String) -> void:
-	var app := String(piece.get_meta("app", ""))
 	for s: Array in _ani_looks(ani)[5]:
-		var put := func() -> void:
-			if not is_instance_valid(piece) or not piece.is_inside_tree() or not piece.visible:
-				return
-			var node := _particle_node(g, String(s[1]), 1.0)
-			if node == null:
-				return
-			var at := _hardpoint_now(g, piece, app, int(s[2]))
-			piece.get_parent().add_child(node)
-			node.global_transform = at
-			if node.get_script() == ParticleSystem:
-				node.start()
-				if int(s[3]) == ATTACH_FOLLOWS:
-					node.follow = func() -> Variant:
-						if not is_instance_valid(piece) or not piece.is_inside_tree() or not piece.visible:
-							return null
-						return _hardpoint_now(g, piece, app, int(s[2]))
-			get_tree().create_timer(ANIM_SPRAY_LASTS).timeout.connect(func() -> void:
-				if is_instance_valid(node):
-					node.queue_free())
 		if float(s[0]) <= 0.0:
-			put.call()
+			_spray(g, piece, s)
 		else:
-			get_tree().create_timer(float(s[0])).timeout.connect(put)
+			get_tree().create_timer(float(s[0])).timeout.connect(func() -> void:
+				if is_instance_valid(piece):
+					_spray(g, piece, s))
+
+
+## One particle of an animation (`s`: _ani_looks' [time, file, hardpoint hash, attach type]) put out on
+## `piece`, once its file is read (live_reader.gd).
+func _spray(g: Object, piece: Node3D, s: Array) -> void:
+	if not piece.is_inside_tree() or not piece.visible:
+		return
+	if live_reader.postpone("particle", String(s[1]), func() -> void:
+			if is_instance_valid(piece):
+				_spray(g, piece, s)):
+		return
+	var node := _particle_node(g, String(s[1]), 1.0)
+	if node == null:
+		return
+	var app := String(piece.get_meta("app", ""))
+	var at := _hardpoint_now(g, piece, app, int(s[2]))
+	piece.get_parent().add_child(node)
+	node.global_transform = at
+	if node.get_script() == ParticleSystem:
+		node.start()
+		if int(s[3]) == ATTACH_FOLLOWS:
+			node.follow = func() -> Variant:
+				if not is_instance_valid(piece) or not piece.is_inside_tree() or not piece.visible:
+					return null
+				return _hardpoint_now(g, piece, app, int(s[2]))
+	get_tree().create_timer(ANIM_SPRAY_LASTS).timeout.connect(func() -> void:
+		if is_instance_valid(node):
+			node.queue_free())
 
 
 ## An animation from the bones' pose shown now (key at 0) to `pose`'s first frame (key at `length`),
@@ -11050,6 +11071,12 @@ func _start_world_sound(g: Object, w: Dictionary) -> void:
 		return {} if scripting.get("g") == null else scripting.call("npc_talk", piece))
 	_take_conversation_index(g)
 	_while_loading(func() -> void: g.call("conversations_with", ""), 0.97)
+	if loot != null:  # the affix tables and the item rows' rest, once: the first item dropped read them (140 ms)
+		_while_loading(func() -> void:
+			loot.call("_read_affixes")
+			loot.call("_read_item_extras")
+			loot.call("_read_drop_table")
+			_item_name({"name": "Gold1"}), 0.97)  # (the items' names, 50 ms)
 	_loading_tick(0.98)
 	if scripting.get("g") != g:
 		quests.call("setup", g)
@@ -11064,6 +11091,7 @@ func _start_world_sound(g: Object, w: Dictionary) -> void:
 		quests.connect("quest_done", _save_point_cleared)
 	if journal != null:
 		journal.call("setup", g, name_locale, quests)
+		_while_loading(func() -> void: journal.call("text_of", "Lore", ""), 0.98)  # (its list, 50 ms at a first kill)
 		journal.set("talk_node", talk)
 		# the console's button in the tips, as our key (the potion's, R1 in its texts); the pad's own
 		# names while it is used (_pad_prompts_step)
@@ -11426,7 +11454,11 @@ func _drop_treasure(g: Object, tc: String, at: Vector3, no_drop := 1.0, trash :=
 	found = found.filter(func(d: Dictionary) -> bool: return not d.has("gold") or int(d["gold"]) > 0)
 	get_tree().create_timer(DROP_DELAY).timeout.connect(func() -> void:
 		for d: Dictionary in found:
-			_drop(g, d, at))
+			var it: Dictionary = d.get("item", {})  # its model read first, when it is a new one
+			if not live_reader.postpone("actor", String(it.get("actor", "")), _drop.bind(g, d, at)):
+				_drop(g, d, at))
+	for d: Dictionary in found:  # (asked for already while the drop waits)
+		live_reader.postpone("actor", String((d.get("item", {}) as Dictionary).get("actor", "")))
 
 
 ## Trash to gold: a white, magic or rare wearable from a kill that is no elite (not legendary, not
@@ -12668,6 +12700,7 @@ var helper_state: Array = []     # per helper: "opening", "open" or "failed" (un
 var helper_openers: Array = []   # the threads opening them (_open_helpers)
 var ahead := {}                  # "glb:app", "info:app", "tex:name" -> result; "busy" while a helper works
 var ahead_lock := Mutex.new()
+var live_reader := LiveReader.new()  # what play meets for the first time, read on a helper's thread
 var ahead_threads: Array = []
 var ahead_queue: Array = []      # ["app", name] or ["actor", name]
 var ahead_next := 0
@@ -12853,6 +12886,7 @@ func _join_openers(wait: bool) -> void:
 
 func _stop_ahead() -> void:
 	_stop_fights()
+	live_reader.stop()
 	ahead_lock.lock()
 	ahead_stop = true
 	ahead_lock.unlock()
@@ -12970,7 +13004,7 @@ func _prepare_fights() -> void:
 	var g := _native_game()
 	if not open or g == null:
 		return
-	var jobs: Array = []
+	var jobs: Array = _hero_fight_jobs(g)
 	var reach2 := FIGHT_PREPARE_REACH * FIGHT_PREPARE_REACH
 	for w: Dictionary in wanderers:
 		var piece: Node3D = w["piece"]
@@ -12996,6 +13030,18 @@ func _prepare_fights() -> void:
 			ahead_lock.unlock()
 			if free:
 				jobs.append([ani, app])
+		if not look_events.has(actor):  # its death looks at every one of its animations (_change_look)
+			for an: Dictionary in info.get("animations", []):
+				var name := String(an["name"])
+				if name.is_empty() or ani_looks.has(name):
+					continue
+				ahead_lock.lock()
+				var untaken := not ahead.has("looks:" + name)
+				if untaken:
+					ahead["looks:" + name] = AHEAD_BUSY
+				ahead_lock.unlock()
+				if untaken:
+					jobs.append([name, ""])
 	if jobs.is_empty():
 		return
 	ahead_lock.lock()
@@ -13004,6 +13050,38 @@ func _prepare_fights() -> void:
 	if fight_thread == null:
 		fight_thread = Thread.new()
 		fight_thread.start(_fight_work)
+
+
+## The animations of the skills on the hero's bar (with the weapon in hand) not read yet, as fight jobs.
+func _hero_fight_jobs(g: Object) -> Array:
+	var jobs: Array = []
+	var app := String(hero_info.get("appearance", ""))
+	if app.is_empty() or walker_player == null or current_hero.is_empty():
+		return jobs
+	var powers: Array = []
+	for i in skill_slots.size():
+		powers.append(slot_power(i))
+	var seen := "hero|%s|%s|%s" % [app, weapon_choice, powers]
+	if fight_seen.has(seen):
+		return jobs
+	fight_seen[seen] = true
+	var tags: Array = [TAG_ATTACK]
+	for power: String in powers:
+		if power.is_empty():
+			continue
+		tags.append(SkillsLib.int_tag(g, power, SkillsLib.TAG_ANIMATION, -1))
+		for stage in SkillsLib.combo_stages(g, power):
+			tags.append(SkillsLib.int_tag(g, power, SkillsLib.TAG_COMBO_ANIMATION + stage, -1))
+	for tag: int in tags:
+		var ani := _hero_animation(hero_info, tag, weapon_choice) if tag > 0 else ""
+		if not ani.is_empty() and not world_bound.has(app + "|" + ani) and _ahead_claim("ani:%s|%s" % [ani, app]):
+			jobs.append([ani, app])
+	return jobs
+
+
+## Where a fight's job leaves what it read: an animation bound to an appearance, or (none) its looks.
+static func _fight_key(job: Array) -> String:
+	return "looks:" + String(job[0]) if String(job[1]).is_empty() else "ani:%s|%s" % [job[0], job[1]]
 
 
 func _fight_work() -> void:
@@ -13015,9 +13093,10 @@ func _fight_work() -> void:
 			return
 		var job: Array = fight_queue.pop_front()
 		ahead_lock.unlock()
-		var made: Variant = [ModelLoader.parse_glb_buffer(h.call("animation_glb", job[0], job[1])), h.call("animation_info", job[0])]
+		var made: Variant = _looks_of(h.call("animation_info", job[0])) if String(job[1]).is_empty() \
+				else [ModelLoader.parse_glb_buffer(h.call("animation_glb", job[0], job[1])), h.call("animation_info", job[0])]
 		ahead_lock.lock()
-		ahead["ani:%s|%s" % [job[0], job[1]]] = made
+		ahead[_fight_key(job)] = made
 		ahead_lock.unlock()
 
 
@@ -13032,7 +13111,7 @@ func _stop_fights() -> void:
 		fight_thread = null
 	ahead_lock.lock()
 	for job: Array in fight_queue:
-		ahead.erase("ani:%s|%s" % [job[0], job[1]])
+		ahead.erase(_fight_key(job))
 	fight_queue = []
 	fight_stop = false
 	ahead_lock.unlock()
@@ -13116,10 +13195,10 @@ func _ahead_take(key: String) -> Variant:
 			return null
 		if not (v is String and v == AHEAD_BUSY):
 			return v
-		if key.begins_with("ani:"):  # a fight's job not started yet: taken back, read here (no wait)
+		if key.begins_with("ani:") or key.begins_with("looks:"):  # a fight's job not started yet: taken back, read here (no wait)
 			ahead_lock.lock()
 			for i in fight_queue.size():
-				if "ani:%s|%s" % [fight_queue[i][0], fight_queue[i][1]] == key:
+				if _fight_key(fight_queue[i]) == key:
 					fight_queue.remove_at(i)
 					ahead.erase(key)
 					ahead_lock.unlock()
@@ -18595,6 +18674,7 @@ const SURFACE_ABOVE := 0.5
 var surface_cells := {}   # Vector2i -> [[AABB, surface file], ...] (global space)
 var surface_root: Node = null
 var surface_listed := -100.0
+var surface_wait := SURFACE_RELIST
 var surface_infos := {}   # surface file -> surface_info
 func surface_at(node: Node3D) -> Dictionary:
 	var g := _native_game()
@@ -18603,9 +18683,11 @@ func surface_at(node: Node3D) -> Dictionary:
 	var now := Time.get_ticks_msec() / 1000.0
 	var at := node.global_position
 	var cell := Vector2i(floori(at.x / SURFACE_CELL), floori(at.z / SURFACE_CELL))
-	if surface_root != model or not surface_cells.has(cell) and now - surface_listed > SURFACE_RELIST:
+	if surface_root != model or not surface_cells.has(cell) and now - surface_listed > surface_wait:
+		var listed := surface_cells.size() if surface_root == model else -1
+		if surface_root != model:
+			surface_wait = SURFACE_RELIST
 		surface_root = model
-		surface_listed = now
 		surface_cells.clear()
 		for mi: MeshInstance3D in ModelLoader.find_all(model, "MeshInstance3D"):
 			if not mi.has_meta("surface") or not mi.is_visible_in_tree():
@@ -18617,6 +18699,10 @@ func surface_at(node: Node3D) -> Dictionary:
 					if not surface_cells.has(key):
 						surface_cells[key] = []
 					surface_cells[key].append([box, String(mi.get_meta("surface"))])
+		# nothing new in it (the node stands off every part): the next listing, 40 ms of a town's, twice as late
+		if listed == surface_cells.size():
+			surface_wait *= 2.0
+		surface_listed = Time.get_ticks_msec() / 1000.0
 	var best := ""
 	var area := INF
 	for e: Array in surface_cells.get(cell, []):
@@ -18724,7 +18810,11 @@ func learn_lore(name: String, voiced := false) -> void:
 		if not cnv.is_empty() and walker != null:
 			if quests != null:
 				(quests.get("heard") as Dictionary)[cnv] = true
-			talk.call("say", cnv, walker, player_choice, world_actors)
+			var say := func() -> void:
+				if walker != null and is_instance_valid(walker):
+					talk.call("say", cnv, walker, player_choice, world_actors)
+			if not live_reader.postpone("voice", cnv, say):
+				say.call()
 
 
 ## A tutorial tip by name (journal.gd: shown when not learnt and allowed now).
@@ -18755,6 +18845,47 @@ var mark_wait := 0.0
 var marked: Array = []      # the world actors with a QuestMark
 var by_actor := {}          # actor name -> its world actors (made again when the count changes)
 var by_actor_of: Variant = null
+var folk: Array = []        # the world actors that are creatures (made again with by_actor)
+
+
+## Whether each kind of actor of the world breaks (_breakable), read a few in a frame as the hero comes in:
+## the first blow asks it of all of them, which held that frame up about 200 ms.
+const WARM_MOST := 1000  # microseconds in a frame
+var breakables_to_read: Array = []
+
+
+func _warm_breakables() -> void:
+	if breakables_to_read.is_empty():
+		return
+	var t0 := Time.get_ticks_usec()
+	while not breakables_to_read.is_empty() and Time.get_ticks_usec() - t0 < WARM_MOST:
+		var piece: Variant = breakables_to_read.pop_back()
+		if is_instance_valid(piece):
+			_breakable(piece)
+
+
+## The world's actors a blow may reach: the creatures and, with `things`, those that break (each kind of
+## actor looked at once), found again when an actor comes or goes. Not whether they live or are shown.
+var targets_of: Variant = null  # the world actors they were found from (_actors_mark)
+var target_folk: Array = []
+var target_things: Array = []
+
+
+func blow_targets(things: bool) -> Array:
+	if _actors_mark() != targets_of:
+		targets_of = _actors_mark()
+		target_folk = []
+		target_things = []
+		for piece: Variant in world_actors:
+			if not is_instance_valid(piece):
+				continue
+			if (piece as Node3D).get_meta("creature", false):
+				target_folk.append(piece)
+			else:
+				var known: Variant = breakable_cache.get(String((piece as Node3D).get_meta("actor", "")))
+				if known == null or bool(known[0]):
+					target_things.append(piece)
+	return target_folk + target_things if things else target_folk
 
 
 func _step_quest_marks(delta: float) -> void:
@@ -18766,21 +18897,29 @@ func _step_quest_marks(delta: float) -> void:
 	# only the talkers' pieces, the NPCs near and those with a mark (a bog's thousands of critters are neither)
 	if _actors_mark() != by_actor_of:
 		by_actor_of = _actors_mark()
+		breakables_to_read.clear()
 		by_actor = {}
+		folk = []
 		for piece: Node3D in world_actors:
 			if is_instance_valid(piece):
+				if piece.get_meta("creature", false):
+					folk.append(piece)
 				var actor := String(piece.get_meta("actor", ""))
 				if not by_actor.has(actor):
 					by_actor[actor] = []
+					if not breakable_cache.has(actor):
+						breakables_to_read.append(piece)
 				by_actor[actor].append(piece)
 	var icons := {}  # piece -> its icon
 	for actor: Variant in talkers:
 		for piece: Variant in by_actor.get(String(actor), []):
 			icons[piece] = 1
 	var hero_at := Vector2(walker.position.x, walker.position.y)
-	for piece: Node3D in world_actors:
-		if not is_instance_valid(piece) or not piece.visible or not piece.get_meta("creature", false) \
-				or piece.get_meta("dead", false) \
+	for one: Variant in folk:  # (untyped: a piece freed since is skipped)
+		if not is_instance_valid(one):
+			continue
+		var piece := one as Node3D
+		if not piece.visible or not piece.get_meta("creature", false) or piece.get_meta("dead", false) \
 				or Vector2(piece.position.x, piece.position.y).distance_to(hero_at) > MARK_REACH or not _talker(piece):
 			continue
 		var t: Dictionary = scripting.call("npc_talk", piece)
@@ -19194,32 +19333,39 @@ var ani_looks := {}
 
 func _ani_looks(ani: String) -> Array:
 	if not ani_looks.has(ani):
+		var ready: Variant = _ahead_take("looks:" + ani)  # (_prepare_fights)
 		var g := _native_game()
-		var events := []
-		var length := 0.0
-		var jolts := []
-		var laid := []  # its trails: [[time (s), file, hardpoint hash, hardpoint hash]]
-		var stroke := []  # its weapon's stroke: [start, end] (s), from the TRIGGER_TRAIL events
-		var sprays := []  # its particles: [[time (s), file, hardpoint hash, attach type]]
-		for perm: Dictionary in (g.call("animation_info", ani) if g != null and not ani.is_empty() else []):
-			length = maxf(length, float(perm["keyframes"]) / maxf(float(perm["fps"]), 1.0))
-			for e: Dictionary in perm["events"]:
-				if int(e["trigger"]) == TRIGGER_CHANGE_LOOK and int(e.get("look", 0)) != 0:
-					events.append([float(e["time"]), int(e["look"])])
-				var file := String(e.get("file", ""))
-				if file.ends_with(".shk") or file.ends_with(".xpl"):
-					jolts.append([float(e["time"]), file])
-				elif file.ends_with(".trl"):
-					laid.append([float(e["time"]), file, int(e.get("hardpoint", 0)), int(e.get("hardpoint2", 0))])
-				elif file.ends_with(".prt"):
-					sprays.append([float(e["time"]), file, int(e.get("hardpoint", 0)), int(e.get("attach", 0))])
-				if int(e["trigger"]) == TRIGGER_TRAIL:
-					stroke.append(float(e["time"]))
-			break  # the first permutation
-		stroke.sort()
-		ani_looks[ani] = [events, length, jolts, laid, [stroke[0], stroke[stroke.size() - 1]] if stroke.size() >= 2 else [],
-				sprays]
+		ani_looks[ani] = ready if ready is Array \
+				else _looks_of(g.call("animation_info", ani) if g != null and not ani.is_empty() else [])
 	return ani_looks[ani]
+
+
+## _ani_looks' row of an animation, from its animation_info (no table of ours is touched: a thread's too).
+static func _looks_of(perms: Array) -> Array:
+	var events := []
+	var length := 0.0
+	var jolts := []
+	var laid := []  # its trails: [[time (s), file, hardpoint hash, hardpoint hash]]
+	var stroke := []  # its weapon's stroke: [start, end] (s), from the TRIGGER_TRAIL events
+	var sprays := []  # its particles: [[time (s), file, hardpoint hash, attach type]]
+	for perm: Dictionary in perms:
+		length = maxf(length, float(perm["keyframes"]) / maxf(float(perm["fps"]), 1.0))
+		for e: Dictionary in perm["events"]:
+			if int(e["trigger"]) == TRIGGER_CHANGE_LOOK and int(e.get("look", 0)) != 0:
+				events.append([float(e["time"]), int(e["look"])])
+			var file := String(e.get("file", ""))
+			if file.ends_with(".shk") or file.ends_with(".xpl"):
+				jolts.append([float(e["time"]), file])
+			elif file.ends_with(".trl"):
+				laid.append([float(e["time"]), file, int(e.get("hardpoint", 0)), int(e.get("hardpoint2", 0))])
+			elif file.ends_with(".prt"):
+				sprays.append([float(e["time"]), file, int(e.get("hardpoint", 0)), int(e.get("attach", 0))])
+			if int(e["trigger"]) == TRIGGER_TRAIL:
+				stroke.append(float(e["time"]))
+		break  # the first permutation
+	stroke.sort()
+	return [events, length, jolts, laid, [stroke[0], stroke[stroke.size() - 1]] if stroke.size() >= 2 else [],
+			sprays]
 
 
 ## An animation begins on `piece`: its change-look events happen at their times (all at once when
@@ -26620,6 +26766,7 @@ func _update_live() -> void:
 	ParticleSystem.live = now
 	ParticleSystem.centre = camera.target
 	ParticleSystem.reach = LIVE_REACH
+	ParticleSystem.wake_waiting()
 	if now == live:
 		return
 	live = now
@@ -27103,6 +27250,7 @@ func _fade_by_rays(eye: Vector3, targets: Array[Vector3], holding: Array[MeshIns
 				body.add_child(holder)
 			mi.add_child(body)
 			fade_bodies[mi] = body
+			break  # one a check: a scene's whole ground takes up to 50 ms
 	var space := camera.get_world_3d().direct_space_state
 	for t: Vector3 in targets:
 		var skip: Array[RID] = []

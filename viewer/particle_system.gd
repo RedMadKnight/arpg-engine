@@ -116,25 +116,40 @@ static func blend_tokens(name: String) -> Dictionary:
 ## texture: reading it back for every system (a bog's 1300 fireflies) cost most of a second.
 static func mask_alpha(tex: Texture2D) -> bool:
 	if not masks_alpha.has(tex):
-		masks_alpha[tex] = tex.get_image().detect_alpha() != Image.ALPHA_NONE
+		masks_alpha[tex] = image_alpha(tex.get_image())
 	return masks_alpha[tex]
+
+
+static func image_alpha(image: Image) -> bool:
+	return image.detect_alpha() != Image.ALPHA_NONE
+
+
+## What mask_alpha and tinted_mask ask, known from the image the texture is made from: reading it back
+## from the graphics card stops the frame until the card is done.
+static func know_texture(tex: Texture2D, alpha: bool, tinted: bool) -> void:
+	masks_alpha[tex] = alpha
+	tinting[tex] = tinted
 
 
 static func tinted_mask(tex: Texture2D) -> bool:
 	if not tinting.has(tex):
-		var img := tex.get_image()
-		if img.is_compressed():
-			img.decompress()
-		var sum := 0.0
-		var n := 0
-		var step := maxi(1, img.get_width() / 32)
-		for y in range(0, img.get_height(), step):
-			for x in range(0, img.get_width(), step):
-				var c := img.get_pixel(x, y)
-				sum += c.s
-				n += 1
-		tinting[tex] = n > 0 and sum / n > TINT_SATURATION
+		tinting[tex] = image_tinted(tex.get_image())
 	return tinting[tex]
+
+
+static func image_tinted(img: Image) -> bool:
+	if img.is_compressed():
+		img = img.duplicate() as Image
+		img.decompress()
+	var sum := 0.0
+	var n := 0
+	var step := maxi(1, img.get_width() / 32)
+	for y in range(0, img.get_height(), step):
+		for x in range(0, img.get_width(), step):
+			var c := img.get_pixel(x, y)
+			sum += c.s
+			n += 1
+	return n > 0 and sum / n > TINT_SATURATION
 
 
 ## The value of a curve (a D3Game.particle_info curve) at time u (0..1) for the random r: each node's min and
@@ -475,14 +490,48 @@ var follow := Callable()
 
 ## A system that waits (too far, unseen, or the world held) looks again only IDLE_FRAMES later: a town
 ## holds ~1000 systems near the hero and only tens of them run (ours).
+## A waiting one is not processed at all: it goes on `sleepers`, looked over in turn by wake_waiting (the
+## empty calls of ~900 took over a millisecond a frame).
 const IDLE_FRAMES := 8
-var idle := 0
+static var sleepers: Array = []  # the systems waiting (some freed since)
+static var sleeper_next := 0
+
+
+## Called once a frame: an IDLE_FRAMES-th of the waiting systems looked at, those with something to do
+## processed again.
+static func wake_waiting() -> void:
+	var count := sleepers.size()
+	for i in ceili(float(count) / IDLE_FRAMES):
+		if sleepers.is_empty():
+			return
+		if sleeper_next >= sleepers.size():
+			sleeper_next = 0
+		var one: Variant = sleepers[sleeper_next]
+		if is_instance_valid(one) and not one.wanted():
+			sleeper_next += 1
+			continue
+		if is_instance_valid(one):
+			one.set_process(true)
+		sleepers[sleeper_next] = sleepers[sleepers.size() - 1]  # (their order does not matter)
+		sleepers.pop_back()
+
+
+func _sleep() -> void:
+	set_process(false)
+	sleepers.append(self)
+
+
+## Whether a waiting system has something to do again: stopped, following, unplaced or, near and seen,
+## to run (one of the static kinds: only to sway away from the hero).
+func wanted() -> bool:
+	if stopping or follow.is_valid() or fan_unplaced or lean_unplaced:
+		return true
+	if still:
+		return foliage and is_visible_in_tree()
+	return live and is_visible_in_tree() and global_position.distance_to(centre) <= reach
 
 
 func _process(delta: float) -> void:
-	if idle > 0 and not follow.is_valid():
-		idle -= 1
-		return
 	if follow.is_valid():
 		var at: Variant = follow.call()
 		if at is Transform3D:
@@ -514,14 +563,18 @@ func _process(delta: float) -> void:
 	if stopping and still:
 		queue_free()  # the static kinds go at once (PA10.6)
 		return
-	if still:
-		return  # made at start(), only swayed
+	if still:  # made at start(), only swayed
+		if long_rays.is_empty() and not fan_unplaced and not lean_unplaced and not follow.is_valid() \
+				and not (foliage and is_visible_in_tree()):
+			_sleep()
+		return
 	if stopping and (bool(sim.call("finished")) or not is_visible_in_tree()
 			or global_position.distance_to(centre) > reach):
 		queue_free()  # its outro played (or unseen: nothing to fade)
 		return
 	if not live or not is_visible_in_tree() or global_position.distance_to(centre) > reach:
-		idle = IDLE_FRAMES
+		if long_rays.is_empty() and not fan_unplaced and not lean_unplaced and not follow.is_valid():
+			_sleep()
 		return  # waits as it is (global space, as the camera's target)
 	if is_inside_tree():
 		sim.call("set_frame", global_transform)  # its particles stay in the world as it moves (native)

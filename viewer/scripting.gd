@@ -340,6 +340,8 @@ func world_ready(entries: Array) -> void:
 	watched.clear()
 	fading.clear()
 	_of_handle.clear()
+	_linkers_of.clear()
+	_handled = 0
 	spawners.clear()
 	trigger_goals.clear()
 	conductors.clear()
@@ -1356,7 +1358,8 @@ func _fire_linkers(id: float) -> void:
 	var dead := int(actors[id]["marker"].get("hash", 0))
 	if dead == 0:
 		return
-	for other: float in actors.keys():
+	_index_actors()
+	for other: float in (_linkers_of.get(dead, []) as Array).duplicate():
 		if other == id or not actors.has(other):
 			continue
 		for link: Array in actors[other]["marker"].get("links", []):
@@ -2609,24 +2612,35 @@ func _actor_filter(msg: Dictionary) -> int:
 
 
 ## The live actors of an actor SNO (by its handle).
-var _of_handle := {}  # handle -> [read at (ms), ids]: a town has ~2000 actors (ours)
-const OF_HANDLE_MS := 250
+## A town has ~2000 actors: each is put once under its SNO as it comes (none leaves `actors` before the
+## world does), so that only those of the SNO asked for are looked at.
+var _of_handle := {}  # handle -> the ids of its actors, living or not
+var _handled := 0     # how many of `actors`, in their order, are in it
+var _linkers_of := {}  # a marker's hash -> the ids of the actors whose markers link to it
+func _index_actors() -> void:
+	if _handled != actors.size():
+		var ids := actors.keys()
+		for i in range(_handled, ids.size()):
+			var a: Dictionary = actors[ids[i]]
+			for link: Array in (a["marker"] as Dictionary).get("links", []):
+				var to := int(link[0])
+				if not _linkers_of.has(to):
+					_linkers_of[to] = []
+				if not (_linkers_of[to] as Array).has(ids[i]):
+					_linkers_of[to].append(ids[i])
+			if String(a.get("actor", "")).is_empty():
+				continue
+			var h := int(g.call("sno_handle", 1, String(a["actor"]).get_file().get_basename()))
+			if not _of_handle.has(h):
+				_of_handle[h] = []
+			_of_handle[h].append(ids[i])
+		_handled = ids.size()
+
+
 func _actors_of(handle: int) -> Array:
-	var now := Time.get_ticks_msec()
-	var known: Array = _of_handle.get(handle, [])
-	if not known.is_empty() and now - int(known[0]) < OF_HANDLE_MS:
-		return known[1]
-	var out := []
-	_of_handle[handle] = [now, out]
-	for id: float in actors:
-		var a: Dictionary = actors[id]
-		if a["deleted"] or not a["alive"] or String(a.get("actor", "")).is_empty():
-			continue
-		if not a.has("handle"):
-			a["handle"] = int(g.call("sno_handle", 1, String(a["actor"]).get_file().get_basename()))
-		if int(a["handle"]) == handle:
-			out.append(id)
-	return out
+	_index_actors()
+	return (_of_handle.get(handle, []) as Array).filter(func(id: float) -> bool:
+		return actors[id]["alive"] and not actors[id]["deleted"])
 
 
 func _shown(x: Variant) -> String:

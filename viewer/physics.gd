@@ -43,6 +43,7 @@ var main: Node             # walk_map, and the space the pieces stand in (the wa
 var space: Node3D          # game space
 var bodies: Array = []     # the moving and resting bodies (Dictionary each)
 var surfaces: Array = []   # {piece, keys (Dictionary Vector2i -> true), top, standing}
+var surfaces_at := {}      # walk-map square -> the surfaces that hold it, in their order (each step of each bone asks)
 var jointed: Array = []    # the bone groups with joints
 var world_body: StaticBody3D  # the scenes' collision, in game space
 const WORLD_LAYER := 1 << 19  # its own collision layer: nothing else of ours collides
@@ -67,6 +68,7 @@ static func material(phy: Dictionary) -> Dictionary:
 func clear() -> void:
 	bodies.clear()
 	surfaces.clear()
+	surfaces_at.clear()
 	jointed.clear()
 	if is_instance_valid(world_body):
 		world_body.queue_free()
@@ -127,7 +129,12 @@ func add_surface(piece: Node3D, keys: Array, top: float) -> void:
 	var set := {}
 	for k: Vector2i in keys:
 		set[k] = true
-	surfaces.append({"piece": piece, "keys": set, "top": top, "standing": true})
+	var s := {"piece": piece, "keys": set, "top": top, "standing": true}
+	surfaces.append(s)
+	for k: Vector2i in set:
+		if not surfaces_at.has(k):
+			surfaces_at[k] = []
+		surfaces_at[k].append(s)
 
 
 func surface_of(piece: Node3D) -> Dictionary:
@@ -155,8 +162,8 @@ func floor_at(p: Vector3, z := INF) -> float:
 	var wm: WalkMap = main.get("walk_map")
 	var key := wm.cell_of(p) if wm != null else Vector2i.ZERO
 	var top := p.z if z == INF else z
-	for s: Dictionary in surfaces:
-		if s["standing"] and (s["keys"] as Dictionary).has(key) and float(s["top"]) <= top + 0.5:
+	for s: Dictionary in surfaces_at.get(key, []):
+		if s["standing"] and float(s["top"]) <= top + 0.5:
 			return float(s["top"])
 	if is_instance_valid(world_body):
 		var from := Vector3(p.x, p.y, top + 0.5)
@@ -168,8 +175,8 @@ func floor_at(p: Vector3, z := INF) -> float:
 				return (hit["position"] as Vector3).z
 			from = (hit["position"] as Vector3) - Vector3(0, 0, 0.05)  # ground that gave way: on down
 		return NAN
-	for s: Dictionary in surfaces:
-		if not s["standing"] and (s["keys"] as Dictionary).has(key):
+	for s: Dictionary in surfaces_at.get(key, []):
+		if not s["standing"]:
 			return NAN
 	return wm.height_at(p) if wm != null else NAN
 
@@ -179,8 +186,8 @@ func _surface_at(p: Vector3) -> Variant:
 	if wm == null:
 		return null
 	var key := wm.cell_of(p)
-	for s: Dictionary in surfaces:
-		if s["standing"] and (s["keys"] as Dictionary).has(key):
+	for s: Dictionary in surfaces_at.get(key, []):
+		if s["standing"]:
 			return s
 	return null
 
@@ -192,8 +199,8 @@ func _gone_at(p: Vector3) -> bool:
 	if wm == null:
 		return false
 	var key := wm.cell_of(p)
-	for s: Dictionary in surfaces:
-		if not s["standing"] and (s["keys"] as Dictionary).has(key) and p.z <= float(s["top"]) + 1.0:
+	for s: Dictionary in surfaces_at.get(key, []):
+		if not s["standing"] and p.z <= float(s["top"]) + 1.0:
 			return true
 	return false
 
@@ -204,8 +211,8 @@ func gave_way_under(p: Vector3) -> bool:
 	if wm == null:
 		return false
 	var key := wm.cell_of(p)
-	for s: Dictionary in surfaces:
-		if not s["standing"] and (s["keys"] as Dictionary).has(key):
+	for s: Dictionary in surfaces_at.get(key, []):
+		if not s["standing"]:
 			return true
 	return false
 

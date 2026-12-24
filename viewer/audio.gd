@@ -14,6 +14,9 @@ const SILENT_DB := -60.0
 const BUS_VOLUME := { "Music": -4.0, "Ambience": -8.0, "Voice": 0.0, "Effects": -2.0 }
 
 var g: Object = null
+## (kind, name, then) -> whether the file is still to be read, `then` called once it is (live_reader.gd
+## postpone, set by main.gd); invalid: everything is read when it is wanted.
+var fetch := Callable()
 var music_player: AudioStreamPlayer
 var ambient_player: AudioStreamPlayer
 var voice_player: AudioStreamPlayer
@@ -146,9 +149,12 @@ func scene_sound(mus: String, ams: String) -> void:
 		# (the next starts just after the old one's fade has stopped it)
 		music_wait = SCENE_FADE + 0.25 if not next.get("entries", []).is_empty() else -1.0
 	if want_ambient != ambient_file:
+		var next_ambient: Dictionary = g.call("ambient_info", want_ambient) if not want_ambient.is_empty() else {}
+		var background := String(next_ambient.get("background", ""))
+		if fetch.is_valid() and bool(fetch.call("sound", background, Callable())):
+			return  # being read: changed at a next asking (main.gd asks four times a second)
 		ambient_file = want_ambient
-		ambient = g.call("ambient_info", want_ambient) if not want_ambient.is_empty() else {}
-		var background := String(ambient.get("background", ""))
+		ambient = next_ambient
 		var s: AudioStream = sound_stream(background) if not background.is_empty() else null
 		if s != null:
 			_loop(s)
@@ -223,11 +229,19 @@ func _random_period(i: int) -> float:
 	return maxf(1.0, float(r[i].get("period_min", 0.0)) + randf() * float(r[i].get("period_delta", 0.0)))
 
 
+var music_next := {}  # the entry drawn, its sample being read
+
+
 func _next_music() -> void:
 	var entries: Array = music.get("entries", [])
 	if entries.is_empty():
 		return
-	var e: Dictionary = entries[randi() % entries.size()]
+	var e: Dictionary = music_next if not music_next.is_empty() and entries.has(music_next) else entries[randi() % entries.size()]
+	music_next = {}
+	if fetch.is_valid() and bool(fetch.call("sample", "%s|%d" % [String(e.get("bank", "")), int(e.get("sample_hash", 0))], Callable())):
+		music_next = e
+		music_wait = 0.1  # being read: looked at again
+		return
 	var s := sample_stream(String(e.get("bank", "")), int(e.get("sample_hash", 0)))
 	if s == null:
 		music_wait = 5.0
@@ -264,6 +278,8 @@ func _fade_music(to: float, seconds: float) -> void:
 ## its instance limit among the effects players, cooldown, volume and pitch with their random spread,
 ## delay and fade-in. Returns its length in seconds (0 if none or refused).
 func play_sound(sound: String) -> float:
+	if fetch.is_valid() and bool(fetch.call("sound", sound, play_sound.bind(sound))):
+		return 0.0  # played as soon as it is read
 	var info := sound_rules(sound)
 	var free: AudioStreamPlayer = null
 	if int(info.get("flags", 0)) & SND_LIMIT and int(info.get("limit", 0)) > 0:
@@ -391,6 +407,12 @@ func sound_pick(sound: String, impulse := 1.0) -> Dictionary:
 	if rows.is_empty():  # no weights at all (an older reading): every row
 		for i in perms.size():
 			rows.append(i)
+	if not flags & SND_IN_ORDER and rows.size() > 1 and fetch.is_valid():
+		# those read already, while the others are still being read for the next times (live_reader.gd)
+		var there := rows.filter(func(i: int) -> bool:
+				return streams.has("%s|%d" % [String(perms[i].get("bank", "")), int(perms[i].get("sample_hash", 0))]))
+		if not there.is_empty() and there.size() < rows.size():
+			rows = there
 	if flags & SND_NO_REPEAT and rows.size() > 1:
 		rows.erase(int(sound_last.get(sound, -1)))
 	if flags & (SND_EACH_ONCE | SND_IN_ORDER):
@@ -540,7 +562,7 @@ static func _loop(s: AudioStream) -> void:
 func voice_stream(conversation: String, seconds: float, used: Dictionary) -> AudioStream:
 	if g == null or seconds <= 0.0:
 		return null
-	var bank := "SoundBank" + char(92) + "D_" + conversation.get_file().get_basename() + ".sbk"
+	var bank := voice_bank(conversation)
 	var rows := bank_rows(bank)
 	var best := -1
 	var gap := 1e9
@@ -561,12 +583,12 @@ func voice_stream(conversation: String, seconds: float, used: Dictionary) -> Aud
 func voice_count(conversation: String) -> int:
 	if g == null:
 		return 0
-	return bank_rows("SoundBank" + char(92) + "D_" + conversation.get_file().get_basename() + ".sbk").size()
+	return bank_rows(voice_bank(conversation)).size()
 
 
 ## A conversation's voice sample by its place in the bank, or null.
 func voice_at(conversation: String, index: int) -> AudioStream:
-	var bank := "SoundBank" + char(92) + "D_" + conversation.get_file().get_basename() + ".sbk"
+	var bank := voice_bank(conversation)
 	var rows := bank_rows(bank)
 	if index < 0 or index >= rows.size():
 		return null
@@ -576,12 +598,22 @@ func voice_at(conversation: String, index: int) -> AudioStream:
 var bank_cache := {}
 
 
-## A bank's rows: [sample hash, seconds] each, the seconds from the sample file's FSB5 header.
+## A bank's rows (read_bank_rows), read once.
 func bank_rows(bank: String) -> Array:
-	if bank_cache.has(bank):
-		return bank_cache[bank]
+	if not bank_cache.has(bank):
+		bank_cache[bank] = read_bank_rows(g, bank)
+	return bank_cache[bank]
+
+
+## The voice bank of a conversation.
+static func voice_bank(conversation: String) -> String:
+	return "SoundBank" + char(92) + "D_" + conversation.get_file().get_basename() + ".sbk"
+
+
+## A bank's rows: [sample hash, seconds] each, the seconds from the sample file's FSB5 header.
+static func read_bank_rows(game: Object, bank: String) -> Array:
 	var rows := []
-	var b: PackedByteArray = g.call("read", bank)
+	var b: PackedByteArray = game.call("read", bank)
 	if b.size() >= 0x34:
 		var at := b.decode_u32(0x1C) + 0x10
 		var count := b.decode_s32(0x30)
@@ -590,12 +622,11 @@ func bank_rows(bank: String) -> Array:
 			if at + 16 * (i + 1) > b.size():
 				break
 			var seconds := -1.0
-			var fsb: PackedByteArray = g.call("read", folder + char(92) + "%04d.fsb" % i)
+			var fsb: PackedByteArray = game.call("read", folder + char(92) + "%04d.fsb" % i)
 			if fsb.size() >= 68 and fsb.slice(0, 4).get_string_from_ascii() == "FSB5":
 				var word := fsb.decode_u64(60)
 				var rate: int = [0, 8000, 11000, 11025, 16000, 22050, 24000, 32000, 44100, 48000, 0, 0, 0, 0, 0, 0][(word >> 1) & 15]
 				if rate > 0:
 					seconds = float(word >> 34) / rate
 			rows.append([b.decode_u32(at + 16 * i), seconds])
-	bank_cache[bank] = rows
 	return rows

@@ -247,6 +247,20 @@ func _by_weight(items: Array, count: int) -> Array:
 	return out
 
 
+## Whether an item's file is still to be read (live_reader.gd): the item is put out once it is, when its
+## group still plays and what it is on is still there.
+func _put_off(kind: String, g: Object, handle: int, item: Dictionary, piece: Node3D, app: String, at: Vector3,
+		other: Node3D, ends: Vector2) -> bool:
+	var reader: Object = main.get("live_reader")
+	if reader == null:
+		return false
+	var on := piece != null
+	var to := other != null
+	return bool(reader.call("postpone", kind, String(item.get("file", "")), func() -> void:
+		if playing.has(handle) and (not on or is_instance_valid(piece)) and (not to or is_instance_valid(other)):
+			_item(g, handle, item, piece, app, at, other, ends)))
+
+
 func _item(g: Object, handle: int, item: Dictionary, piece: Node3D, app: String, at: Vector3,
 		other: Node3D = null, ends := Vector2(-1, -1)) -> void:
 	var file := String(item.get("file", ""))
@@ -273,7 +287,7 @@ func _item(g: Object, handle: int, item: Dictionary, piece: Node3D, app: String,
 		return
 	match int(item.get("attach", -1)):
 		ATTACH_PARTICLE:
-			if file.is_empty():
+			if file.is_empty() or _put_off("particle", g, handle, item, piece, app, at, other, ends):
 				return
 			# a hardpoint its appearance lacks: no attachment (point 9.3)
 			if piece != null and main.call("_hardpoint_local", g, app, int(item.get("hardpoint", 0))) == null:
@@ -321,6 +335,8 @@ func _item(g: Object, handle: int, item: Dictionary, piece: Node3D, app: String,
 				main.sfx.call("play_at", file, piece.global_position if piece != null else main.walker.get_parent().to_global(at))
 		ATTACH_ACTOR:
 			if file.ends_with(".acr"):
+				if _put_off("actor", g, handle, item, piece, app, at, other, ends):
+					return
 				var node: Node3D = main.call("effect_at", file, place, 0.0, 1.0, false, true)
 				if node != null:
 					playing[handle].append(node)

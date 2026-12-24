@@ -49,10 +49,20 @@ static func scene_of_parsed(parsed: Array) -> Node3D:
 static func _scene_of(doc: GLTFDocument, state: GLTFState) -> Node3D:
 	var scene := doc.generate_scene(state)
 	if scene is Node3D:
+		_still_skeletons(scene)
 		return scene
 	if scene != null:
 		scene.free()
 	return null
+
+
+## Skeletons that do no work of their own each frame: Godot's Skeleton3D runs its modifiers every frame,
+## moved or not, and we use none (a pose set by an animation or a ragdoll is drawn all the same). A town
+## holds ~1700 skeletons and animates tens: their empty rounds took 6 ms of every frame. Copies of the
+## model keep it. Whoever adds a SkeletonModifier3D sets its skeleton back to idle processing.
+static func _still_skeletons(scene: Node) -> void:
+	for sk: Skeleton3D in find_all(scene, "Skeleton3D"):
+		sk.modifier_callback_mode_process = Skeleton3D.MODIFIER_CALLBACK_MODE_PROCESS_MANUAL
 
 
 ## A node that turns the stored coordinates into Godot's (+y up). The export keeps the stored

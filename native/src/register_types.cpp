@@ -1,5 +1,6 @@
 #include "d3_game.h"
 #include "d3_particles.h"
+#include "d3_ragdoll.h"
 #include "d3_walk_grid.h"
 
 #include <gdextension_interface.h>
@@ -15,6 +16,7 @@ static void initialize_d3native(ModuleInitializationLevel level) {
 	}
 	GDREGISTER_CLASS(D3Game);
 	GDREGISTER_CLASS(D3Particles);
+	GDREGISTER_CLASS(D3Ragdoll);
 	GDREGISTER_CLASS(D3WalkGrid);
 }
 

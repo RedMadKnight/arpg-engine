@@ -115,6 +115,19 @@ PackedStringArray D3Game::archives() const {
 	return out;
 }
 
+void D3Game::warm(const PackedStringArray &archives) {
+	if (!folder_) {
+		return;
+	}
+	std::vector<std::string> stems;
+	for (const String &s : archives) {
+		stems.push_back(to_utf8(s));
+	}
+	folder_->warm(stems);
+}
+
+bool D3Game::is_warming() const { return folder_ && folder_->warming(); }
+
 Array D3Game::unread_archives() const {
 	Array out;
 	if (folder_) {
@@ -4772,6 +4785,8 @@ void D3Game::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_error"), &D3Game::get_error);
 	ClassDB::bind_method(D_METHOD("get_build"), &D3Game::get_build);
 	ClassDB::bind_method(D_METHOD("archives"), &D3Game::archives);
+	ClassDB::bind_method(D_METHOD("warm", "archives"), &D3Game::warm);
+	ClassDB::bind_method(D_METHOD("is_warming"), &D3Game::is_warming);
 	ClassDB::bind_method(D_METHOD("unread_archives"), &D3Game::unread_archives);
 	ClassDB::bind_method(D_METHOD("file_count"), &D3Game::file_count);
 	ClassDB::bind_method(D_METHOD("list", "pattern"), &D3Game::list);

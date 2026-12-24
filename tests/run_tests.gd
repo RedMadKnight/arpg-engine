@@ -836,6 +836,11 @@ func _start_order_checks() -> void:
 			func(m: Dictionary) -> int: return int(m["scene"]))
 	check(order == [1, 2, 0], "the entrance's start first, then the exit's: " + str(order))
 	check(Main.starts_in_order(starts, []) == starts, "a world not generated keeps its starts' order")
+	var stems := PackedStringArray(["Act1", "Act2", "ClientCommon", "Common", "enUS_Act2", "enUS_Act2Cutscene", "enUS_Common",
+			"plPL_Act2", "plPL_Common", "deDE_Common"])
+	check(Array(Main.archives_to_warm(stems, 1, "plPL")) == ["ClientCommon", "Common", "enUS_Common", "plPL_Common", "Act2",
+			"enUS_Act2", "plPL_Act2"] and Main.archives_to_warm(stems, -1, "enUS").size() == 3,
+			"the archives read ahead: the common ones, then the act's, no cutscenes nor other languages")
 	var ways := [{"worlds": ["B"], "n": 0}, {"worlds": ["A"], "last_world": "A", "n": 1}, {"worlds": ["C", "A"], "last_world": "C", "n": 2}]
 	check(Main.way_back_to(ways, "A").get("n") == 2 and Main.way_back_to(ways, "D").is_empty(),
 			"back to the way that names the world the hero came from")

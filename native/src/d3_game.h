@@ -35,6 +35,8 @@ public:
 	String get_error() const { return error_; }
 	String get_build() const;
 	PackedStringArray archives() const;
+	void warm(const PackedStringArray &archives);  // read into the system's file cache behind the game (game_folder.h)
+	bool is_warming() const;
 	Array unread_archives() const;  // [{"archive": ..., "message": ...}]
 	int file_count() const;
 	PackedStringArray list(const String &pattern) const;

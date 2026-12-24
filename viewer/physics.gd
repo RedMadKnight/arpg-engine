@@ -588,7 +588,18 @@ static func _twist(axis: Vector3, pa: Vector3, pb: Vector3) -> float:
 	return atan2(axis.dot(pa.cross(pb)), pa.dot(pb))
 
 
+## The joints solved by the native module (D3Ragdoll) when it has it, the script's own otherwise: the same
+## steps in the same order.
+var native := true
+var ragdoll: Object = null
+
+
 func _solve(g: Dictionary, dt: float) -> void:
+	if native and ragdoll == null and ClassDB.class_exists(&"D3Ragdoll"):
+		ragdoll = ClassDB.instantiate(&"D3Ragdoll")
+	if native and ragdoll != null:
+		ragdoll.call("solve", g, dt)
+		return
 	var live: Array = (g["joints"] as Array).filter(func(j: Dictionary) -> bool: return not j.get("broken", false))
 	for j: Dictionary in live:
 		j["pull"] = 0.0

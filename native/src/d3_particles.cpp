@@ -595,11 +595,92 @@ void D3Particles::step(float dt) {
 	}
 }
 
+std::vector<Plane> D3Particles::view_;
+static constexpr float OUT_OF_VIEW = 0.1f;  // seconds between the runs of a system not seen (the longest step)
+static constexpr float VIEW_MARGIN = 10.0f;  // units it may move, or the view, between two of them
+static constexpr int ROOM_LEAST = 8;
+
+void D3Particles::look(const Array &planes) {
+	view_.clear();
+	for (int64_t i = 0; i < planes.size(); i++) {
+		view_.push_back(planes[i]);
+	}
+}
+
+bool D3Particles::skip(float dt) {
+	// (not one that spawns by its speed: a missile's trail, by the step's square)
+	if (!ran_ || view_.empty() || curves_[SPEED_SPAWN].width || kept_ + dt >= OUT_OF_VIEW) {
+		return false;
+	}
+	for (const Plane &p : view_) {
+		if (p.distance_to(seen_at_) > seen_reach_ + VIEW_MARGIN) {
+			kept_ += dt;
+			return true;
+		}
+	}
+	return false;
+}
+
+// The farthest a card's corner is from the system's origin, in its space: drawn from its middle or its
+// bottom, turned any way.
+float D3Particles::widest(float tall) const {
+	const float system_scale = sys(SYSTEM_SCALE, system_x(), 1.0f);
+	float most = 0;
+	for (const Part &p : parts_) {
+		const float a = part_x(p);
+		float sc = 1.0f, st = 1.0f;
+		if (curves_[SCALE].width) pc(SCALE, p, a, &sc);
+		if (curves_[STRETCH].width) pc(STRETCH, p, a, &st);
+		const float size = std::max(sc * p.start * system_scale, 0.001f);
+		const float at = std::sqrt(p.pos[0] * p.pos[0] + p.pos[1] * p.pos[1] + p.pos[2] * p.pos[2]);
+		most = std::max(most, at + size * (0.5f + std::max(st, 0.01f) * tall));
+	}
+	return most;
+}
+
+bool D3Particles::run(float dt, const Transform3D &xf, const Ref<MultiMesh> &mesh, float tall) {
+	set_frame(xf);
+	step(std::min(dt, OUT_OF_VIEW) + kept_);
+	kept_ = 0;
+	if (finished()) {
+		return false;
+	}
+	extent_ = widest(tall);
+	const Vector3 scale = xf.basis.get_scale_abs();
+	ran_ = true;
+	seen_at_ = xf.origin;
+	seen_reach_ = extent_ * std::max(scale.x, std::max(scale.y, scale.z));
+	if (mesh.is_valid()) {
+		const int n = count();
+		int room = mesh->get_instance_count();
+		if (n > room || room == 0) {  // more room, doubled each time
+			room = std::max(room, ROOM_LEAST);
+			while (room < n) {
+				room *= 2;
+			}
+			mesh->set_visible_instance_count(0);
+			mesh->set_instance_count(room);
+		}
+		if (n > 0) {
+			mesh->set_buffer(cards(room));
+		}
+		if (mesh->get_visible_instance_count() != n) {
+			mesh->set_visible_instance_count(n);
+		}
+	}
+	return true;
+}
+
 PackedFloat32Array D3Particles::buffer() {
+	return cards(max_);
+}
+
+// The cards as a MultiMesh buffer with room for `room` of them.
+PackedFloat32Array D3Particles::cards(int room) {
 	PackedFloat32Array out;
-	out.resize(int64_t(max_) * 20);
+	out.resize(int64_t(room) * 20);
 	float *b = out.ptrw();
-	std::fill(b, b + int64_t(max_) * 20, 0.0f);
+	std::fill(b, b + int64_t(room) * 20, 0.0f);
 	const float sx = system_x();
 	const float system_scale = sys(SYSTEM_SCALE, sx, 1.0f);
 	const float system_alpha = sys(SYSTEM_ALPHA, sx, 1.0f);
@@ -712,6 +793,10 @@ void D3Particles::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_arrow", "on"), &D3Particles::set_arrow);
 	ClassDB::bind_method(D_METHOD("set_frame", "xf"), &D3Particles::set_frame);
 	ClassDB::bind_method(D_METHOD("count"), &D3Particles::count);
+	ClassDB::bind_static_method("D3Particles", D_METHOD("look", "planes"), &D3Particles::look);
+	ClassDB::bind_method(D_METHOD("skip", "dt"), &D3Particles::skip);
+	ClassDB::bind_method(D_METHOD("run", "dt", "xf", "mesh", "tall"), &D3Particles::run);
+	ClassDB::bind_method(D_METHOD("extent"), &D3Particles::extent);
 }
 
 }  // namespace godot

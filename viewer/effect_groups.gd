@@ -275,7 +275,7 @@ func _put_off(kind: String, g: Object, handle: int, item: Dictionary, piece: Nod
 ## Building particle systems and effect actors takes 1 to 5 ms each, and one blow may set off dozens (its own
 ## look, the deaths it causes with theirs): once BUILD_MOST of a frame went on them, the rest are put out in
 ## the next frames, in order. In play only (as the background reading: else all at once).
-const BUILD_MOST := 3000  # microseconds
+const BUILD_MOST := 2000  # microseconds
 var build_frame := -1
 var build_spent := 0
 var to_build: Array[Callable] = []

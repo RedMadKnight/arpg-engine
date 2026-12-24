@@ -120,6 +120,25 @@ func _check_animation(game: RefCounted) -> void:
 	check(tick == 3 and alive >= 25 and alive <= 30 and buf.size() == 200 * 20 and frames_ok and last == 3.0,
 			"the simulation: one tick without a lifetime (only the new shown); 30 a second living 1 s, 1 s on; the flipbook: "
 			+ str([tick, alive, last]))
+	# a frame in one call: as step and buffer; its room grows with it; unseen it waits up to 0.1 s and is caught up
+	var cards := MultiMesh.new()
+	cards.transform_format = MultiMesh.TRANSFORM_3D
+	cards.use_colors = true
+	cards.use_custom_data = true
+	sim.call("setup", lived, {}, 200)
+	for i in 10:
+		sim.call("run", 0.1, Transform3D(Basis.IDENTITY, Vector3(50, 0, 0)), cards, 1.0)
+	var shown: int = sim.call("count")
+	check(shown >= 25 and cards.visible_instance_count == shown and cards.instance_count == 32
+			and cards.buffer == (sim.call("buffer") as PackedFloat32Array).slice(0, 32 * 20) and float(sim.call("extent")) >= 0.5,
+			"a frame in one call: " + str([shown, cards.visible_instance_count, cards.instance_count, sim.call("extent")]))
+	ClassDB.class_call_static(&"D3Particles", &"look", [Plane(Vector3(1, 0, 0), 60.0)])
+	var in_view: bool = sim.call("skip", 0.04)
+	ClassDB.class_call_static(&"D3Particles", &"look", [Plane(Vector3(1, 0, 0), 0.0)])
+	var waited := [sim.call("skip", 0.04), sim.call("skip", 0.04), sim.call("skip", 0.04)]
+	ClassDB.class_call_static(&"D3Particles", &"look", [])
+	check(not in_view and waited == [true, true, false] and not bool(sim.call("skip", 0.01)),
+			"a system out of view runs every 0.1 s only: " + str([in_view, waited]))
 	var on := lived.duplicate(true)  # without bit 10 a particle lives on with its system, its curves looping
 	on["flags"] = 0
 	sim.call("setup", on, {}, 200)
@@ -501,6 +520,12 @@ func _initialize() -> void:
 	check(game.open(ProjectSettings.globalize_path(DIR)), "open: " + str(game.get_error()))
 	check(game.get_build() == "switch", "build is switch, got " + str(game.get_build()))
 	check(game.archives().size() == 1, "one archive")
+	game.warm(game.archives())  # read through on a thread, a second call in place of the first
+	game.warm(PackedStringArray(["none"]) + game.archives())
+	for i in 200:
+		if game.is_warming():
+			OS.delay_msec(5)
+	check(not game.is_warming(), "the archives read into the file cache")
 	check(game.unread_archives().is_empty(), "no unread archives")
 	for name: String in expected:
 		var data: PackedByteArray = game.read(name)
@@ -707,6 +732,64 @@ func _check_navigation(game: RefCounted) -> void:
 	check(path.size() == 3 and path[1] == map.centre_of(Vector2i(2, 2)), "path round the closed corner: " + str(path))
 	check(map.nearest_walkable(Vector3(-20, -20, 0), 2) == Vector2i(-8, -8), "nothing walkable within reach")
 	_check_walk_grid()
+	_check_ragdoll()
+
+
+## Falling bodies' joints solved natively (D3Ragdoll) as by the script: a chain with every type of joint, held
+## at one end by a bone with no body, one body down for good, one joint pulled apart; and with its creature freed.
+func _check_ragdoll() -> void:
+	const PhysicsLib := preload("res://viewer/physics.gd")
+	var sk := Skeleton3D.new()
+	root.add_child(sk)
+	for i in 6:
+		sk.add_bone("b%d" % i)
+		sk.set_bone_parent(i, i - 1)
+		sk.set_bone_pose_position(i, Vector3(0, 1, 0))
+	var to_game := Transform3D(Basis(Vector3(1, 0, 0), 0.4), Vector3(3, 2, 1))
+	var made := func() -> Dictionary:
+		var g := {"sk": sk, "to_game": to_game, "iterations": 6, "bodies": [], "by_bone": {}, "joints": []}
+		for i in range(1, 6):
+			var b := {"bone": i, "at": to_game * Vector3(0.3 * i, i + 1.0, 0.2 * i * i), "v": Vector3(0.1 * i, 0, -1),
+					"spin": Vector3(0.2, 0.1 * i, 0), "centre": Vector3(0, 0.5, 0), "dx": Vector3.ZERO, "dturn": Vector3.ZERO,
+					"turn": Basis(Vector3(0, 0, 1), 0.5 * i), "basis0": Basis(Vector3(0, 1, 0), 0.2), "to_game": to_game,
+					"from_game": to_game.affine_inverse(), "mass": 1.0 + i, "reach": 0.6, "low": 0.3, "resting": i == 4,
+					"done": i == 5, "floor_z": 1.5}
+			(g["bodies"] as Array).append(b)
+			(g["by_bone"] as Dictionary)[i] = b
+			(g["joints"] as Array).append({"a": i - 1, "b": i, "type": [1, 0, 3, 4, 1][i - 1], "anchor_a": Vector3(0, 1, 0),
+					"anchor_b": Vector3.ZERO, "frame_a": Basis.IDENTITY, "frame_b": Basis(Vector3(1, 0, 0), 0.1),
+					"axis": Vector3(1, 0, 0), "perp": Vector3(0, 1, 0), "rel0": Basis.IDENTITY, "cone": 0.3, "twist_low": -0.2,
+					"twist_high": 0.2, "hinge_low": -0.1, "hinge_high": 0.6, "friction": 2.0, "strength": 1.0})
+		return g
+	var by_script: Dictionary = made.call()
+	var by_native: Dictionary = made.call()
+	var physics: Node = PhysicsLib.new()
+	for n in 5:
+		physics.set("native", false)
+		physics.call("_solve", by_script, 1.0 / 60.0)
+		physics.set("native", true)
+		physics.call("_solve", by_native, 1.0 / 60.0)
+	var apart := 0.0
+	var moved := 0.0
+	for i in 5:
+		var a: Dictionary = by_script["bodies"][i]
+		var b: Dictionary = by_native["bodies"][i]
+		moved += (a["at"] as Vector3).distance_to((made.call() as Dictionary)["bodies"][i]["at"])
+		for k: String in ["at", "v", "spin", "dx", "dturn"]:
+			apart = maxf(apart, (a[k] as Vector3).distance_to(b[k]))
+		for k in 3:
+			apart = maxf(apart, (a["turn"] as Basis)[k].distance_to((b["turn"] as Basis)[k]))
+		if a["resting"] != b["resting"]:
+			apart = INF
+	var broken: Array = [by_script, by_native].map(func(g: Dictionary) -> Array:
+		return (g["joints"] as Array).map(func(j: Dictionary) -> bool: return j.get("broken", false)))
+	check(physics.get("ragdoll") != null and moved > 0.5 and apart < 0.01, "native joints as the script's: %.5f apart, %.2f moved"
+			% [apart, moved])
+	check(broken[0] == broken[1] and broken[0] == [false, false, false, true, false], "the joint pulled apart breaks in both: " + str(broken))
+	sk.free()
+	physics.call("_solve", by_native, 1.0 / 60.0)  # (crashed when the creature had been taken out of the world)
+	check(true, "joints of a freed creature")
+	physics.free()
 
 
 ## The native walk grid (D3WalkGrid) gives what the script's own build gives, keys in the same order:

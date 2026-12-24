@@ -45,10 +45,14 @@ const TINT_SATURATION := 0.2              # a coloured alpha texture: its pixels
 static var live := true                   # set by the viewer: false while the camera is free (all wait)
 static var centre := Vector3.ZERO         # and where the world runs: systems farther than reach wait
 static var reach := NEAR
+static var seen_from: Viewport = null     # the view whose camera look_from() gave: only its systems are passed by
+static var clock := 0.0                   # seconds of play (wake_waiting's)
 
 var info: Dictionary
 var sim: Object                           # D3Particles: the simulation, native
 var multimesh: MultiMesh
+var tall := 1.0                          # how many times taller than wide its cards are (before their stretch)
+var boxed := -1.0                         # the half side of the box it is drawn within (_box)
 var frame_count := 1
 
 
@@ -417,7 +421,8 @@ func setup(data: Dictionary, tokens: Dictionary, albedo: Array, mask: Array) -> 
 	var size := ((mask[0] if on_mask else albedo[0]) as Texture2D).get_size()
 	var first: Rect2 = rects[0] if not rects.is_empty() else Rect2(0, 0, 1, 1)
 	if size.x > 0 and first.size.x > 0:
-		material.set_shader_parameter("aspect", clampf(first.size.y * size.y / (first.size.x * size.x), 0.125, 8.0))
+		tall = clampf(first.size.y * size.y / (first.size.x * size.x), 0.125, 8.0)
+		material.set_shader_parameter("aspect", tall)
 	if not mask.is_empty() and mask[0] != null:
 		material.set_shader_parameter("mask_tex", mask[0])
 		material.set_shader_parameter("use_mask", true)
@@ -501,7 +506,7 @@ func setup(data: Dictionary, tokens: Dictionary, albedo: Array, mask: Array) -> 
 	var quad := QuadMesh.new()
 	quad.size = Vector2.ONE
 	multimesh.mesh = quad
-	multimesh.instance_count = MAX_PARTICLES
+	multimesh.instance_count = MAX_PARTICLES if still else 0  # (a running one's grows as it needs: D3Particles.run)
 	multimesh.visible_instance_count = 0
 	var draw := MultiMeshInstance3D.new()
 	draw.multimesh = multimesh
@@ -658,7 +663,8 @@ static var sleeper_next := 0
 
 ## Called once a frame: an IDLE_FRAMES-th of the waiting systems looked at, those with something to do
 ## processed again.
-static func wake_waiting() -> void:
+static func wake_waiting(delta := 0.0) -> void:
+	clock += delta
 	var count := sleepers.size()
 	for i in ceili(float(count) / IDLE_FRAMES):
 		if sleepers.is_empty():
@@ -673,6 +679,25 @@ static func wake_waiting() -> void:
 			one.set_process(true)
 		sleepers[sleeper_next] = sleepers[sleepers.size() - 1]  # (their order does not matter)
 		sleepers.pop_back()
+
+
+## The camera whose view tells which running systems are seen (each frame; null: all are): the others run ten
+## times a second (D3Particles.skip), a town's 170 mostly out of view cost 2 ms a frame.
+static func look_from(camera: Camera3D) -> void:
+	seen_from = camera.get_viewport() if camera != null and camera.is_inside_tree() else null
+	if ClassDB.class_exists(&"D3Particles"):
+		ClassDB.class_call_static(&"D3Particles", &"look", camera.get_frustum() if seen_from != null else [])
+
+
+## The box it is drawn within, from how far its cards reach (sim.extent): a system out of view is not drawn.
+## Changed only when they reach past it or it is far too large.
+func _box() -> void:
+	if not long_rays.is_empty():
+		return  # its cards are far longer (set_length's own box)
+	var need := float(sim.call("extent"))
+	if need > boxed or need * 6.0 + 12.0 < boxed:
+		boxed = need * 1.5 + 2.0
+		(get_child(0) as MultiMeshInstance3D).custom_aabb = AABB(Vector3.ONE * -boxed, Vector3.ONE * 2.0 * boxed)
 
 
 func _sleep() -> void:
@@ -718,6 +743,9 @@ var sized := false
 
 
 func _process(delta: float) -> void:
+	if sized and not still and long_rays.is_empty() and seen_from != null and get_viewport() == seen_from \
+			and bool(sim.call("skip", delta)):
+		return
 	if not sized and is_inside_tree():
 		sized = true
 		own_size(self)
@@ -765,11 +793,8 @@ func _process(delta: float) -> void:
 		if long_rays.is_empty() and not fan_unplaced and not lean_unplaced and not follow.is_valid():
 			_sleep()
 		return  # waits as it is (global space, as the camera's target)
-	if is_inside_tree():
-		sim.call("set_frame", global_transform)  # its particles stay in the world as it moves (native)
-	sim.call("step", minf(delta, 0.1))
-	if not stopping and bool(sim.call("finished")):
-		queue_free()  # a finite system at its duration's end: gone with its particles
+	# (its particles stay in the world as it moves)
+	if not bool(sim.call("run", delta, global_transform, multimesh, tall)):
+		queue_free()  # a finite system at its duration's end, or its outro's: gone with its particles
 		return
-	multimesh.buffer = sim.call("buffer")
-	multimesh.visible_instance_count = sim.call("count")
+	_box()

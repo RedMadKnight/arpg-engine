@@ -107,27 +107,41 @@ static func _delay(low: float, spread: float) -> float:
 
 
 ## The players that run (main.gd turns the far ones off four times a second): looked over again as often,
-## or at once when one comes or goes. A town has ~1600 players and only tens run.
+## a share each frame, or all at once when one comes or goes. A town has ~1600 players and only tens run.
 const AWAKE_EVERY := 0.25
 const LOOK_LATE := 0.25  # s: an animation started further past a look than this does not show it (ours)
-var awake: Array = []
-var awake_left := 0.0
-var awake_of := -1
+var awake := {}  # the players that run -> true
+var awake_next := 0
+var awake_of := 0
+
+
+func _awake_if(p: Variant) -> void:
+	if is_instance_valid(p) and (p as AnimationPlayer).active:
+		awake[p] = true
 
 
 func _process(delta: float) -> void:
 	if g == null or audio == null:
 		return
-	awake_left -= delta
-	if awake_left <= 0.0 or players.size() != awake_of:
-		awake_left = AWAKE_EVERY
+	# some each frame, all when one came or went
+	if players.size() != awake_of:
 		awake_of = players.size()
-		awake = players.filter(func(p: Variant) -> bool: return is_instance_valid(p) and (p as AnimationPlayer).active)
-	for who: Variant in awake:
-		if not is_instance_valid(who):  # (untyped: gone since the list was made)
+		for p: Variant in players:
+			_awake_if(p)
+	for i in mini(awake_of, ceili(awake_of * delta / AWAKE_EVERY)):
+		if awake_next >= awake_of:
+			awake_next = 0
+		_awake_if(players[awake_next])
+		awake_next += 1
+	for who: Variant in awake.keys():
+		if not is_instance_valid(who):  # (untyped: gone since)
+			awake.erase(who)
 			continue
 		var p: AnimationPlayer = who
-		if not p.active or not p.is_playing():
+		if not p.active:
+			awake.erase(who)
+			continue
+		if not p.is_playing():
 			continue
 		var name := p.current_animation
 		var anim := p.get_animation(name) if not name.is_empty() else null

@@ -7,6 +7,14 @@
 #include <fstream>
 #include <set>
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 namespace fs = std::filesystem;
 
 namespace d3 {
@@ -47,6 +55,81 @@ bool glob_match(const std::string &pattern, const std::string &text) {
 		p++;
 	}
 	return p == pattern.size();
+}
+
+namespace {
+
+// Bytes of memory a program could still take (file cache included); 0 when unknown.
+uint64_t memory_available() {
+#ifdef _WIN32
+	MEMORYSTATUSEX m;
+	m.dwLength = sizeof(m);
+	return GlobalMemoryStatusEx(&m) ? uint64_t(m.ullAvailPhys) : 0;
+#else
+	std::ifstream in("/proc/meminfo");
+	std::string word;
+	while (in >> word) {
+		if (word == "MemAvailable:") {
+			uint64_t kb = 0;
+			in >> kb;
+			return kb * 1024;
+		}
+	}
+	return 0;
+#endif
+}
+
+}  // namespace
+
+GameFolder::~GameFolder() {
+	warm_stop_ = true;
+	if (warm_thread_.joinable()) {
+		warm_thread_.join();
+	}
+}
+
+void GameFolder::warm(const std::vector<std::string> &stems) {
+	warm_stop_ = true;
+	if (warm_thread_.joinable()) {
+		warm_thread_.join();
+	}
+	warm_stop_ = false;
+	const uint64_t room = memory_available() / 2;
+	uint64_t taken = 0;
+	std::vector<size_t> todo;
+	std::set<size_t> kept;
+	for (const std::string &stem : stems) {
+		for (size_t a = 0; a < stems_.size(); a++) {
+			const uint64_t size = archives_[a]->header().file_size;
+			if (stems_[a] != stem || taken + size > room) {
+				continue;
+			}
+			taken += size;
+			if (warmed_.count(a)) {
+				kept.insert(a);
+			} else {
+				todo.push_back(a);
+			}
+		}
+	}
+	warmed_ = std::move(kept);  // the others may be dropped from the cache by now
+	if (todo.empty()) {
+		return;
+	}
+	warming_ = true;
+	warm_thread_ = std::thread([this, todo]() {
+		std::vector<char> part(1 << 20);
+		for (size_t a : todo) {
+			std::ifstream in(fs::u8path(paths_[a]), std::ios::binary);
+			while (!warm_stop_ && in.read(part.data(), std::streamsize(part.size()))) {
+			}
+			if (warm_stop_) {
+				break;
+			}
+			warmed_.insert(a);
+		}
+		warming_ = false;
+	});
 }
 
 bool GameFolder::open(const std::string &dir) {
@@ -94,6 +177,7 @@ bool GameFolder::open(const std::string &dir) {
 		builds.insert(cpk->header().build());
 		stems_.push_back(f.stem);
 		archives_.push_back(std::move(cpk));
+		paths_.push_back(f.path.u8string());
 	}
 	if (archives_.empty()) {
 		error_ = "no recognised archive";

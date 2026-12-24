@@ -448,6 +448,8 @@ func tick(delta: float) -> void:
 		shield = _s(gems, "017") * _v(gems, "017")  # 200% of the gem's Life per Second
 	elif not gems.has("017"):
 		shield = 0.0
+	if not gems.has("007") and not gems.has("022"):
+		return
 	var weapon := float(main.call("_weapon_hit")) * float(main.call("_damage_scale"))
 	if gems.has("007") and _s(gems, "007") > 0.0 and now >= smite_at:
 		smite_at = now + _s(gems, "007")

@@ -8,9 +8,15 @@
 //   sim.setup(info, {"frames": 4, "start": 0, "start_random": 3, "rate": 24.0, "rate_random": 0.0,
 //           "loop": true}, 200)
 //   sim.step(delta); multimesh.buffer = sim.buffer(); multimesh.visible_instance_count = sim.count()
+//
+// A running system's frame is one call instead: run() steps it and fills its multimesh (of as many
+// instances as it needs), and skip() leaves one the camera does not see (look()) to run only every
+// OUT_OF_VIEW seconds, with the time that passed.
 #pragma once
 
+#include <godot_cpp/classes/multi_mesh.hpp>
 #include <godot_cpp/classes/ref_counted.hpp>
+#include <godot_cpp/variant/array.hpp>
 #include <godot_cpp/variant/dictionary.hpp>
 #include <godot_cpp/variant/packed_float32_array.hpp>
 #include <godot_cpp/variant/packed_vector3_array.hpp>
@@ -48,6 +54,16 @@ public:
 	void prepump();  // runs the file's prepump time, once (after the emitter is set)
 	PackedFloat32Array buffer();
 	int count() const { return int(parts_.size()); }
+	// What the camera sees: its frustum's planes in world space (pointing out), for every system; none: all.
+	static void look(const Array &planes);
+	// Whether this frame may pass the system by: out of the camera's view where it last ran, and not yet
+	// OUT_OF_VIEW seconds since. The time is kept for its next run.
+	bool skip(float dt);
+	// A frame of a system in the world: at `xf`, stepped by `dt` and what skip() kept, its cards put in
+	// `mesh`. `tall`: how many times taller than wide a card is drawn at most. False once it is finished.
+	bool run(float dt, const Transform3D &xf, const Ref<MultiMesh> &mesh, float tall);
+	// How far from its origin its cards reach, in its own space, after run().
+	float extent() const { return extent_; }
 
 protected:
 	static void _bind_methods();
@@ -87,6 +103,9 @@ private:
 	};
 	static const char *const KEY_NAMES[KEY_COUNT];
 
+	PackedFloat32Array cards(int room);
+	float widest(float tall) const;
+
 	float rand01() { return std::uniform_real_distribution<float>(0.0f, 1.0f)(rng_); }
 	void draw(float (*r)[3]);
 	float system_x() const { return duration_ > 0 ? float(time_ / duration_) : 0.0f; }
@@ -124,6 +143,12 @@ private:
 	float frame_rate_ = 0, frame_rate_random_ = 0;
 	bool frame_loop_ = false;
 	float prepump_ = 0;
+	static std::vector<Plane> view_;
+	float kept_ = 0;  // seconds passed by (skip)
+	float extent_ = 0;
+	bool ran_ = false;
+	Vector3 seen_at_;  // where it last ran, and how far it reached there (world space)
+	float seen_reach_ = 0;
 };
 
 }  // namespace godot

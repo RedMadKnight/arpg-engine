@@ -580,7 +580,7 @@ func _process(_delta: float) -> void:
 	_hover()
 	_step_channel(_delta)
 	_step_walker(_delta)
-	_update_live()
+	_update_live(_delta)
 	live_reader.tick()
 	if surface_root == model:
 		_list_surfaces(SURFACE_STEP)
@@ -952,6 +952,7 @@ func _native_game() -> Object:
 	_start_indexer()
 	print("native: opened %d archives (%s) in %d ms" % [native.call("archives").size(), native.call("get_build"),
 			Time.get_ticks_msec() - t0])
+	native.call("warm", archives_to_warm(native.call("archives"), -1, name_locale))
 	return native
 
 
@@ -7714,6 +7715,33 @@ func _hero_act() -> int:
 ## The act a world belongs to, for its loading screen (0 Act I .. 4 Act V): the act of a campaign
 ## waypoint in it, else what its name says (_act_of_world: a2/ca, a3, a4, x1).
 func _loading_act(world: String) -> int:
+	var act := _act_shown(world)
+	if native != null:
+		native.call("warm", archives_to_warm(native.call("archives"), act, name_locale))
+	return act
+
+
+## The game archives read into the system's file cache ahead of play (D3Game.warm), the most needed first:
+## the common ones, then the act's (0 to 4; -1 none), of no language, English and `locale`; never the
+## cutscenes'. Ours: a read from a disk that has gone to sleep held a frame for some 40 ms.
+static func archives_to_warm(stems: PackedStringArray, act: int, locale: String) -> PackedStringArray:
+	var common := PackedStringArray()
+	var of_act := PackedStringArray()
+	for stem in stems:
+		var name := stem.to_lower()
+		var language := name.get_slice("_", 0) if name.contains("_") else ""
+		if name.contains("cutscene") or not language in ["", "enus", locale.to_lower()]:
+			continue
+		var core := name.trim_prefix(language + "_")
+		if not core.begins_with("act"):
+			common.append(stem)
+		elif act >= 0 and core == "act%d" % (act + 1):
+			of_act.append(stem)
+	common.append_array(of_act)
+	return common
+
+
+func _act_shown(world: String) -> int:
 	if waypoint_panel != null:
 		for p: Dictionary in waypoint_panel.places:
 			if String(p["world"]) == world:
@@ -10912,9 +10940,15 @@ func _act_once(g: Object, piece: Node3D, tag: int, hold: bool, blend := 0.05, tu
 		if looped:  # (a held state's loop: the Stunned idle)
 			key = StringName(String(key) + "_loop")
 		if not lib.has_animation(key):
-			var once := anim.duplicate() as Animation
-			once.loop_mode = Animation.LOOP_LINEAR if looped else Animation.LOOP_NONE
-			lib.add_animation(key, once)
+			# one copy for all the creatures of its kind (a copy each took over a millisecond, at a death)
+			var kept := &"as_loop" if looped else &"as_once"
+			if not anim.has_meta(kept):
+				var once := anim.duplicate() as Animation
+				once.remove_meta(&"as_loop")
+				once.remove_meta(&"as_once")
+				once.loop_mode = Animation.LOOP_LINEAR if looped else Animation.LOOP_NONE
+				anim.set_meta(kept, once)
+			lib.add_animation(key, anim.get_meta(kept))
 	piece.set_meta("acting", true)
 	piece.set_meta("holds", hold)
 	player.active = true
@@ -10963,6 +10997,32 @@ func _hardpoint_now(g: Object, piece: Node3D, app: String, hash: int) -> Transfo
 		var on_bone := skel.get_bone_global_rest(bone).affine_inverse() * own
 		out = skel.global_transform * skel.get_bone_global_pose(bone) * on_bone
 	return Transform3D(out.basis.orthonormalized(), out.origin)
+
+
+## Where a hardpoint is now, for a system that follows it each frame (as _hardpoint_now, its bone looked up
+## once and again only when the actor's skeleton is another): null once the actor is gone or hidden.
+func _hardpoint_follower(g: Object, piece: Node3D, app: String, hash: int) -> Callable:
+	hash = _hardpoint_hash(hash)
+	var at := _hardpoint_position(g, app, hash) if not app.is_empty() else Vector3.ZERO
+	var hp: Dictionary = app_hardpoints[app].get(hash, {}) if not app.is_empty() else {}
+	var bone := int(hp.get("bone", -1))
+	var own := Transform3D(Basis(hp.get("rotation", Quaternion.IDENTITY) as Quaternion), at)
+	var found := [null, Transform3D.IDENTITY]  # the skeleton, the hardpoint on its bone
+	return func() -> Variant:
+		if not is_instance_valid(piece) or not piece.is_inside_tree() or not piece.visible:
+			return null
+		if bone < 0:
+			var stood := piece.global_transform * own
+			return Transform3D(stood.basis.orthonormalized(), stood.origin)
+		if not is_instance_valid(found[0]) or not piece.is_ancestor_of(found[0]):
+			var skels := ModelLoader.find_all(piece, "Skeleton3D")
+			if skels.is_empty() or bone >= (skels[0] as Skeleton3D).get_bone_count():
+				return _hardpoint_now(g, piece, app, hash)
+			found[0] = skels[0]
+			found[1] = (skels[0] as Skeleton3D).get_bone_global_rest(bone).affine_inverse() * own
+		var skel := found[0] as Skeleton3D
+		var out := skel.global_transform * skel.get_bone_global_pose(bone) * (found[1] as Transform3D)
+		return Transform3D(out.basis.orthonormalized(), out.origin)
 
 
 ## Puts `node` on an actor's hardpoint so that it moves with it: on the hardpoint's bone, turned as the
@@ -11023,10 +11083,7 @@ func _spray(g: Object, piece: Node3D, s: Array) -> void:
 	if node.get_script() == ParticleSystem:
 		node.start()
 		if int(s[3]) == ATTACH_FOLLOWS:
-			node.follow = func() -> Variant:
-				if not is_instance_valid(piece) or not piece.is_inside_tree() or not piece.visible:
-					return null
-				return _hardpoint_now(g, piece, app, int(s[2]))
+			node.follow = _hardpoint_follower(g, piece, app, int(s[2]))
 	get_tree().create_timer(ANIM_SPRAY_LASTS).timeout.connect(func() -> void:
 		if is_instance_valid(node):
 			node.queue_free())
@@ -11437,6 +11494,7 @@ func _hero_progress(g: Object, full: bool) -> void:
 	if g == null:
 		return
 	_read_loot(g)
+	_worn_stats_frame = -1  # (gear_stats: what is worn may be new)
 	_apply_passives()  # the passives (182) and item powers (185) when they changed: their stats count below
 	if _bonus_game != g:  # the paragon and set tables, the account's paragon and cube files
 		_bonus_game = g
@@ -11446,8 +11504,12 @@ func _hero_progress(g: Object, full: bool) -> void:
 		set_bonuses.read_game(g, name_locale)
 		legendary_powers.read_game(g, name_locale)
 		cube_panel.call("load_file")
+		_worn_stats_of = 0  # (gear_stats: worked out before the sets were known)
+		_display_name("")  # the lists of names and the paragon's words read now, while the game loads
+		_paragon_word()
 	# the account's paragon points count at any hero level (the game's paragon buff has no level test)
 	_paragon_stats = paragon.stats(hero_hardcore(), paragon_class())
+	_worn_stats_frame = -1
 	hero_stats = loot.call("hero_stats", player_choice, hero_level, attribute_bonus(true))
 	var cls: Dictionary = loot.call("hero_class", player_choice)
 	# the class's caps: Crit_Percent_Cap (HeroData 0xB0) and Crit_Damage_Cap (0xA8)
@@ -15926,6 +15988,9 @@ const STAT_WORDS := {"strength": "Strength", "dexterity": "Dexterity", "intellig
 		"resist_fire": "Fire Resistance", "resist_cold": "Cold Resistance",
 		"resist_lightning": "Lightning Resistance", "resist_poison": "Poison Resistance",
 		"resist_arcane": "Arcane Resistance"}
+var _worn_stats := {}   # what the worn items, their sets and the paragon points give (gear_stats)
+var _worn_stats_of := 0  # the hash of those it was worked out from
+var _worn_stats_frame := -1  # the frame they were last looked over in
 
 
 ## The gbid of the item type named `name` (-1 when none).
@@ -15940,9 +16005,36 @@ func _type_gbid(name: String) -> int:
 ## With them, what the sets worn together give (set_bonuses.gd), the paragon points (paragon.gd) and the
 ## skills' buffs on the hero (skill_buff_stats).
 func gear_stats() -> Dictionary:
-	var out := {}
 	if loot == null:
-		return out
+		return {}
+	# the items' own, their sets' and the paragon points' change only with them: asked for several times a frame,
+	# so what is worn is looked over once a frame (and as _hero_progress works the hero out again)
+	if _worn_stats_frame == Engine.get_process_frames():
+		return _with_buffs(_worn_stats.duplicate())
+	_worn_stats_frame = Engine.get_process_frames()
+	var of := hash([equipped, _paragon_stats, loot.get_instance_id()])
+	if of != _worn_stats_of:
+		_worn_stats_of = of
+		_worn_stats = _read_worn_stats()
+	return _with_buffs(_worn_stats.duplicate())
+
+
+## The stats of the skills' buffs, the power scripts' and the shrines' summed into `out`.
+func _with_buffs(out: Dictionary) -> Dictionary:
+	var buffed := skill_buff_stats()
+	for k: String in buffed:
+		out[k] = _add_stat(out, k, float(buffed[k]))
+	var scripted: Dictionary = power_scripts.call("hero_stats") if power_scripts != null else {}
+	for k: String in scripted:  # the power scripts' buffs on the hero (power_scripts.gd)
+		out[k] = _add_stat(out, k, float(scripted[k]))
+	var shrined: Dictionary = shrines.call("stats") if shrines != null else {}
+	for k: String in shrined:  # the shrine and pylon buffs' attributes (shrines.gd, braki2 142)
+		out[k] = _add_stat(out, k, float(shrined[k]))
+	return out
+
+
+func _read_worn_stats() -> Dictionary:
+	var out := {}
 	var worn: Array = []
 	for it: Dictionary in equipped.values():
 		if broken(it):
@@ -15956,15 +16048,6 @@ func gear_stats() -> Dictionary:
 		out[k] = _add_stat(out, k, float(sets[k]))
 	for k: String in _paragon_stats:
 		out[k] = _add_stat(out, k, float(_paragon_stats[k]))
-	var buffed := skill_buff_stats()
-	for k: String in buffed:
-		out[k] = _add_stat(out, k, float(buffed[k]))
-	var scripted: Dictionary = power_scripts.call("hero_stats") if power_scripts != null else {}
-	for k: String in scripted:  # the power scripts' buffs on the hero (power_scripts.gd)
-		out[k] = _add_stat(out, k, float(scripted[k]))
-	var shrined: Dictionary = shrines.call("stats") if shrines != null else {}
-	for k: String in shrined:  # the shrine and pylon buffs' attributes (shrines.gd, braki2 142)
-		out[k] = _add_stat(out, k, float(shrined[k]))
 	return out
 
 
@@ -25031,7 +25114,12 @@ func _pad_step(delta: float) -> void:
 		_pad_look_off()
 		pad_steering = false
 		return
-	var shown: Node3D = pad_locked if _pad_lock_alive() else _pad_target(dir, false)
+	pad_shown_wait -= delta
+	if pad_shown_wait <= 0.0 or (typeof(pad_shown) == TYPE_OBJECT  # (one freed equals null)
+			and (not is_instance_valid(pad_shown) or pad_shown.get_meta("dead", false))):
+		pad_shown_wait = PAD_SHOWN_EVERY
+		pad_shown = _pad_target(dir, false)
+	var shown: Node3D = pad_locked if _pad_lock_alive() else pad_shown
 	if shown == null:  # the "alternate" highlight: the object the attack button would use
 		pad_look_wait -= delta
 		if pad_look_wait <= 0.0:
@@ -25086,6 +25174,9 @@ func _pad_step(delta: float) -> void:
 		walk_path.remove_at(0)
 
 
+const PAD_SHOWN_EVERY := 0.05  # seconds between two choices of the foe lit (a press chooses anew; ours)
+var pad_shown: Variant = null
+var pad_shown_wait := 0.0
 const PAD_LOOK_EVERY := 0.1  # seconds between two looks for the object the button would use (ours)
 var pad_look: Variant = null
 var pad_look_way := {}
@@ -27443,12 +27534,13 @@ const LIVE_REACH := 120.0
 var live := true
 
 
-func _update_live() -> void:
+func _update_live(delta := 0.0) -> void:
 	var now := walker == null or camera.following
 	ParticleSystem.live = now
 	ParticleSystem.centre = camera.target
 	ParticleSystem.reach = LIVE_REACH
-	ParticleSystem.wake_waiting()
+	ParticleSystem.look_from(get_viewport().get_camera_3d())
+	ParticleSystem.wake_waiting(delta)
 	if now == live:
 		return
 	live = now
@@ -27462,15 +27554,27 @@ func _update_live() -> void:
 			n.set_process(live)
 
 
+const PLAYERS_EVERY := 0.25
+var players_next := 0
+
+
 func _update_world_players(delta: float) -> void:
 	players_checked += delta
-	if world_players.is_empty() or players_checked < 0.25:
+	if world_players.is_empty():
 		return
+	# all of them over PLAYERS_EVERY seconds, some each frame (a town's 1600 at once took 3 ms every fourth part
+	# of a second); all at once when asked (players_checked at 1 or more)
+	var count := world_players.size() if players_checked >= 1.0 else mini(world_players.size(),
+			ceili(world_players.size() * delta / PLAYERS_EVERY))
 	players_checked = 0.0
 	var reach := minf(camera.distance * 1.2, LIVE_REACH)
 	var reach2 := reach * reach
 	var at := camera.target
-	for p in world_players:
+	for i in count:
+		if players_next >= world_players.size():
+			players_next = 0
+		var p := world_players[players_next]
+		players_next += 1
 		var piece := p.get_parent() as Node3D
 		# an actor playing a picked animation keeps playing it wherever the camera is
 		var on := live and piece.global_position.distance_squared_to(at) < reach2

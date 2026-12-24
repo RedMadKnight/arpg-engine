@@ -7,10 +7,13 @@
 
 #include "cpk.h"
 
+#include <atomic>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -23,6 +26,7 @@ struct ArchiveProblem {
 
 class GameFolder {
 public:
+	~GameFolder();
 	// Open every archive below dir. False with error() set when no archive could be read, or the
 	// archives are of several builds.
 	bool open(const std::string &dir);
@@ -32,6 +36,13 @@ public:
 	const std::vector<std::string> &archive_names() const { return stems_; }
 	const std::vector<ArchiveProblem> &unread() const { return unread_; }
 	size_t file_count() const;
+
+	// Read the archives named (archive_names), in their order, through once on a thread of its own, so
+	// that the system keeps them in its file cache: a disk that has gone to sleep takes some 40 ms for the
+	// first read, a visible hitch in play. Those that would take more than half the memory free are left
+	// out. A new call replaces the one under way; archives already read for it are not read again.
+	void warm(const std::vector<std::string> &stems);
+	bool warming() const { return warming_; }
 
 	// Every file name (with its "|locale" part, as the archive stores it) whose case-folded name
 	// matches the glob pattern (* and ?, case folded, / and \ alike), each once, sorted.
@@ -60,6 +71,12 @@ private:
 	};
 
 	void read_indexes() const;
+
+	std::vector<std::string> paths_;  // of archives_
+	std::thread warm_thread_;
+	std::atomic<bool> warm_stop_{ false };
+	std::atomic<bool> warming_{ false };
+	std::set<size_t> warmed_;  // archives read through; the thread's while it runs
 
 	std::string root_;
 	std::string error_;

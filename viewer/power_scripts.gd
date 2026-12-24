@@ -980,6 +980,9 @@ func foe_stats(piece: Node3D) -> Dictionary:
 	return stats_of(float(actor_ids[piece.get_instance_id()]))
 
 
+var _stat_names := {}  # Vector2i(attribute, parameter) -> its stat's name
+
+
 ## The stats the script buffs on `holder` give (stat -> amount): each attribute by its engine name
 ## (set_bonuses.gd stat_name, EXTRA_STATS).
 func stats_of(holder: float) -> Dictionary:
@@ -989,10 +992,11 @@ func stats_of(holder: float) -> Dictionary:
 			if float(r["holder"]) != holder:
 				continue
 			for a: Array in r["attrs"]:
-				var id := int(a[0])
-				var stat := SetBonusesLib.stat_name({"attribute": id, "param": int(a[1])})
-				if stat.is_empty():
-					stat = String(EXTRA_STATS.get(id, ""))
+				var id := Vector2i(int(a[0]), int(a[1]))
+				if not _stat_names.has(id):
+					var named := SetBonusesLib.stat_name({"attribute": id.x, "param": id.y})
+					_stat_names[id] = named if not named.is_empty() else String(EXTRA_STATS.get(id.x, ""))
+				var stat: String = _stat_names[id]
 				if not stat.is_empty():
 					out[stat] = float(out.get(stat, 0.0)) + float(a[2])
 	return out

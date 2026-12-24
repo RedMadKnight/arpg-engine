@@ -684,7 +684,7 @@ func quest_name(quest: String) -> String:
 ## Whether something that happened bears on a waiting side quest's start: one of its unassigned
 ## objectives names it.
 func _side_touched(quest: String, kind: String, what: String) -> bool:
-	if kind.is_empty():
+	if kind.is_empty() or not _start_kinds(quest).has(kind):
 		return false
 	for s: Dictionary in info(quest).get("unassigned", []):
 		if int(s["next_step"]) < 0:
@@ -693,6 +693,28 @@ func _side_touched(quest: String, kind: String, what: String) -> bool:
 			if _matches(quest, o, kind, what):
 				return true
 	return false
+
+
+## The kinds of happening (happened) that could start a side quest, by its unassigned objectives' kinds as
+## _matches takes them: each kill asked hundreds of waiting quests about their every objective.
+const KIND_NAMES := {0: "conversation", 1: "item", 2: "monster", 3: "actor", 4: "area", 5: "scene", 6: "world",
+		7: "trigger", 8: "quest", 9: "player_flag", 10: "timed", 11: "group", 12: "flag", 13: "event",
+		14: "group_member", 15: "monster_family", 16: "elite_in_area", 17: "monster_in_area",
+		WORLD_CLEARED: "world_cleared"}
+var _starts := {}  # quest -> {kind: true}
+
+
+func _start_kinds(quest: String) -> Dictionary:
+	if not _starts.has(quest):
+		var kinds := {}
+		var read := info(quest)
+		for s: Dictionary in read.get("unassigned", []):
+			for o: Dictionary in s["objectives"]:
+				kinds[KIND_NAMES.get(int(o["kind"]), "")] = true
+		if read.is_empty():
+			return kinds  # not read yet
+		_starts[quest] = kinds
+	return _starts[quest]
 
 
 ## A step's record (quest_info steps: name, uid, rewards, sets), {} when the quest has no such step.

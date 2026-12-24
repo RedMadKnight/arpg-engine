@@ -118,15 +118,30 @@ func _place() -> Vector3:
 
 
 var sized := false
+var slept_at := -1.0  # ParticleSystem.clock when it began to wait
+
+
+## Whether a waiting one is to be placed again (particle_system.gd wake_waiting): near and seen, or its
+## burst's time over.
+func wanted() -> bool:
+	if burst and time + ParticleSystem.clock - slept_at >= life:
+		return true
+	return is_visible_in_tree() and global_position.distance_to(ParticleSystem.centre) <= ParticleSystem.reach
 
 
 func _process(delta: float) -> void:
+	if slept_at >= 0.0:  # (this frame's own delta is added below)
+		time += maxf(ParticleSystem.clock - slept_at - delta, 0.0)
+		slept_at = -1.0
 	if not sized and is_inside_tree():
 		sized = true
 		ParticleSystem.own_size(self)
 	time += delta
 	if delta > 0.0 and not (burst and time >= life) and (not is_visible_in_tree()
 			or global_position.distance_to(ParticleSystem.centre) > ParticleSystem.reach):
+		slept_at = ParticleSystem.clock
+		set_process(false)
+		ParticleSystem.sleepers.append(self)
 		return  # unseen or far (as particle_system.gd waits): its copies are placed again once near
 	var first_size := _first(curves.get("particle_scale"), 1.0)
 	var over := not infinite and duration > 0.0 and time >= duration

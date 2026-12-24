@@ -38,12 +38,20 @@ func toggle() -> void:
 	refresh()
 
 
+var _texts: Array = []
+var _texts_of := []  # [the game, the language] _texts were read for (once: each paragon level asks, in a fight)
+
+
 func _text(i: int, fallback: String) -> String:
 	var g: Object = main.call("_native_game")
-	var list := "StringList" + char(92) + "X1_ConsoleParagon.stl|" + String(main.get("name_locale"))
-	if g == null or not g.call("has", list):
+	if g == null:
 		return fallback
-	var texts: Array = (g.call("string_list", list) as Dictionary).values()
+	var of := [g.get_instance_id(), String(main.get("name_locale"))]
+	if _texts_of != of:
+		_texts_of = of
+		var list := "StringList" + char(92) + "X1_ConsoleParagon.stl|" + String(of[1])
+		_texts = (g.call("string_list", list) as Dictionary).values() if g.call("has", list) else []
+	var texts := _texts
 	return String(texts[i]) if i < texts.size() else fallback
 
 

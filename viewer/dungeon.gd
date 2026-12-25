@@ -169,6 +169,9 @@ var required_placed := false
 ## tile's type and set is forced first, and the first cell of that type and set that may take it does.
 static func generate(generator: Dictionary, seed_value: int, tries := ATTEMPTS, required := -1) -> Dictionary:
 	var best: Dictionary = {}
+	var all_tiles: Array = generator.get("tiles", [])
+	for i in all_tiles.size():  # (before anything is laid: _entry_key, _same_type)
+		(all_tiles[i] as Dictionary)["entry"] = i
 	for attempt in tries:
 		var d := Dungeon.new()
 		d.gen = generator
@@ -389,7 +392,8 @@ func _run_open(commands: Array) -> Array:
 			for n in maxi(int(tags.get(TAG_ROOMS, 1)) + rng.randi_range(0, maxi(int(tags.get(TAG_ROOMS_DELTA, 0)), 0)), 1):
 				if _substitute(i, int(tags.get(TAG_SET, MAIN_SET)), int(tags.get(TAG_LABEL, -1)), placed_at,
 						entrance_at, 0).is_empty():
-					failed.append(String(commands[i].get("name", "")))
+					if n == 0:  # (fewer than asked for do: no room or no unused tile for more)
+						failed.append(String(commands[i].get("name", "")))
 					break
 	return _place()
 
@@ -806,7 +810,7 @@ func _substitute(i: int, tile_set: int, label: int, taken: Array, from: Vector2i
 		options = on_border
 	if options.is_empty():  # no border of that label (a field shut in by another): any label (ours)
 		return _substitute(i, tile_set, -1, taken, from, least, far) if label >= 0 else []
-	if not (made[i] as Array).is_empty():  # the command's next one: the farthest of a few from its others (ours)
+	if not far and not (made[i] as Array).is_empty():  # the command's next one: the farthest of a few from its others (ours)
 		var best := -1
 		var apart: Array = []
 		for k in 8:
@@ -847,7 +851,9 @@ func _substitute(i: int, tile_set: int, label: int, taken: Array, from: Vector2i
 ## Whether every tile of a plain tile's type is laid as often as its Max Frequency lets it.
 func _used_up(t: Dictionary) -> bool:
 	var most := 0
+	var entries := {}
 	for one: Dictionary in _same_type(t):
+		entries[_entry_key(one)] = true
 		var n := int((one.get("tags", {}) as Dictionary).get(TAG_MAX_FREQUENCY, -1))
 		if n < 0:
 			return false
@@ -857,7 +863,7 @@ func _used_up(t: Dictionary) -> bool:
 	var used := 0
 	for at: Vector2i in cells:
 		var c: Dictionary = cells[at]["tile"]
-		if int(cells[at].get("cmd", -1)) >= 0 and int(c.get("tile_set", 0)) == int(t.get("tile_set", 0)) and int(c.get("exits", 0)) == int(t.get("exits", 0)):
+		if c.has("entry") and entries.has(_entry_key(c)):
 			used += 1
 	return used >= most
 

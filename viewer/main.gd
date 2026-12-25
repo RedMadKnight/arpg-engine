@@ -7965,10 +7965,10 @@ func _boss_portal_use(e: Dictionary) -> String:
 
 ## Whether the hero is in one of an encounter's boss worlds.
 func _in_boss_worlds(e: Dictionary) -> bool:
-	return _boss_world(e, String(current_hero.get("world", "")))
+	return _boss_world(String(current_hero.get("world", "")), e)
 
 
-func _boss_world(e: Dictionary, world: String) -> bool:
+func _boss_world(world: String, e: Dictionary) -> bool:
 	var here := world.replace("/", char(92))
 	for w: String in e["worlds"]:
 		if w.replace("/", char(92)).nocasecmp_to(here) == 0:
@@ -8070,7 +8070,7 @@ func _boss_reset() -> void:
 	boss_run = {}
 	if scripting != null:
 		scripting.call("encounter_script", String(e["reset"]), "OnReset")
-		scripting.call("boss_encounter_reset")
+		scripting.call("boss_encounter_reset", _boss_world.bind(e))
 	if not bool(e["reset_on_fail"]):
 		return
 	var dungeons: Dictionary = current_hero.get("dungeons", {})
@@ -8142,9 +8142,9 @@ func _boss_checkpoint() -> bool:
 		return false
 	if world.is_empty():
 		world = String(current_hero.get("came_from", ""))
-		if world.is_empty() or _boss_world(boss_run["e"], world):
+		if world.is_empty() or _boss_world(world, boss_run["e"]):
 			world = String(_town_of_act(_hero_act()).get("world", ""))
-		if world.is_empty() or _boss_world(boss_run["e"], world):
+		if world.is_empty() or _boss_world(world, boss_run["e"]):
 			return false
 	life = life_max
 	hero_dead = false

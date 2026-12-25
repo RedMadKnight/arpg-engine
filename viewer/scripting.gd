@@ -214,9 +214,15 @@ func encounter_script(path: String, handler: String) -> void:
 	_run(v["vm"], handler, [_table([PLAYER]), _table([])], label)
 
 
-## A boss encounter reset (main _boss_reset): Boss Encounter Reset (52) to the scripts and the scenes.
-func boss_encounter_reset() -> void:
+## A boss encounter reset (main _boss_reset): Boss Encounter Reset (52) to the scripts and the scenes. The
+## scenes of its worlds (`of_fight`: world -> bool) did not run to their end: they play again next time
+## (Urzael's stops itself at the reset).
+func boss_encounter_reset(of_fight: Callable) -> void:
 	_note("boss encounter reset")
+	for cn: String in conductors:
+		if of_fight.call(String(conductors[cn]["home"])):
+			conductors[cn]["again"] = true
+			conductors_done.erase(cn)
 	for id: float in actors.keys():
 		if _active(id):
 			_fire(id, EV_BOSS_RESET, [0.0])
@@ -1310,7 +1316,7 @@ func _phase_done(name: String, phase: int) -> void:
 
 func _stop_conductor(name: String) -> void:
 	var c: Dictionary = conductors[name]
-	if not c["stopped"] and (c["info"]["phases"] as Array).size() >= 3:
+	if not c["stopped"] and not c.get("again", false) and (c["info"]["phases"] as Array).size() >= 3:
 		conductors_done[name] = true
 	if not c["stopped"]:
 		c["stopped"] = true

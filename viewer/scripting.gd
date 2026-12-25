@@ -916,6 +916,7 @@ func world_ready(entries: Array) -> void:
 			actors[id]["dormant"] = int(tags.get(TAG_AI_DISABLED, 0)) != 0
 		elif piece != null and int(tags.get(TAG_AI_DISABLED, 0)) != 0:
 			piece.set_meta("ai_off", true)  # stands as placed (eating, sleeping) until a script wakes it
+			piece.set_meta("hit_wakes", int(tags.get(TAG_START_DISABLED, 0)) == 0)  # (main _hit_wakes)
 	_shut_portals()
 	_group_ranges(by_group)
 	apply_ranges(false)
@@ -3598,6 +3599,7 @@ func _build_hydra() -> void:
 		_note("ActorEnableAI %s %s" % [_shown(Lua._arg(a, 0)), _shown(on)])
 		if piece != null:
 			piece.set_meta("ai_off", on == null or on == false)
+			piece.set_meta("hit_wakes", false)
 			piece.set_meta("script_ai", not (on == null or on == false))  # woken by its scene (main _off_ground_waits)
 		var sid: Variant = Lua._arg(a, 0)
 		if sid is float and spawners.has(sid):  # a spawner switched on puts out its monsters

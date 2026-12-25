@@ -2905,8 +2905,8 @@ const START_BESIDE_WAY := 40.0  # a start location this near a way is that way's
 ## Where the hero appears. Come through a portal: the Start_Location_0 marker numbered as the
 ## portal's entrance (marker tags Entrance Name To Find and Entrance Name). Back in the world of its
 ## last save point: that Savepoint marker (tag Save point Number). A new hero: the world's
-## Start_Location_Team_0 numbered 0 (first_start). Otherwise the start location nearest the town
-## waypoint (in the town), the first one in a world without a town; empty when it has none.
+## Start_Location_Team_0 numbered 0 (first_start). Otherwise the start location of the
+## boss encounter whose world it is, else the one nearest the town waypoint (in the town), the first one in a world without a town; empty when it has none.
 func _start_marker() -> Dictionary:
 	if arrival_spot is Vector3:  # back through the hero's town portal: its return place, as it faced
 		return {"position": arrival_spot, "rotation": Quaternion(Vector3(0, 0, 1), arrival_facing)}
@@ -2943,6 +2943,11 @@ func _start_marker() -> Dictionary:
 		return first_start
 	if start_points.is_empty():
 		return {}
+	for e: Dictionary in BossLib.all(_native_game()):  # the game left in a boss's world: where its portal leads,
+		if _in_boss_worlds(e):  # as the fight starts there (Adria's scene waits at it, and her arena has no way out)
+			for m: Dictionary in start_points:
+				if int(e["entrance"]) >= 0 and int(m.get("dest_entrance", -2)) == int(e["entrance"]):
+					return m
 	if town_waypoints.is_empty():
 		# the game left in a world with no save point reached: by the way it was come in by (ours)
 		var last := way_back_to(ways, String(current_hero.get("came_from", "")))
@@ -23053,10 +23058,18 @@ func _wound_foe(piece: Node3D, damage: float) -> void:
 	if not is_instance_valid(piece) or piece.get_meta("dead", false):
 		return
 	piece.set_meta("hit_at", _now())
-	piece.set_meta("ai_off", false)
+	_hit_wakes(piece)
 	piece.set_meta("woken", true)
 	if _gets_hit(piece, damage):  # (as a hero's blow: never a boss or an elite)
 		_flinch(_native_game(), piece)
+
+
+## A monster its marker stilled (AI Disabled: the zombies eating on the road) wakes when it is hit (ours);
+## one a script stilled, or one that waits unseen for its scene, does not: only a script wakes it (Adria's
+## double, there for the scene alone, fought once a follower had struck it).
+func _hit_wakes(piece: Node3D) -> void:
+	if piece.get_meta("hit_wakes", false):
+		piece.set_meta("ai_off", false)
 
 
 ## Takes `damage` off a foe's life: it flinches, or dies (and rewards as the hero's kills do).
@@ -23079,7 +23092,7 @@ func _hurt_foe(piece: Node3D, damage: float) -> void:
 		if float(piece.get_meta("life", life)) != life:
 			life = float(piece.get_meta("life", life))  # or set its life
 	piece.set_meta("hit_at", _now())
-	piece.set_meta("ai_off", false)  # hit, it wakes (our choice)
+	_hit_wakes(piece)
 	piece.set_meta("woken", true)  # even before a talk it waits for (_held_for_talk)
 	if life <= 0.0 and _death_replaced(g, piece):
 		pass

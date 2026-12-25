@@ -221,15 +221,15 @@ static func _targets(s: Object, main: Node, put: Callable) -> void:
 		if foe == main.get("walker") and not _hunts(main, p):  # its last one gone, the hero none of its
 			return [s.NO_ACTOR]
 		return [s.call("_id", foe)])
-	put.call("ActorSetTargetable", func(a: Array) -> Array:  # (actor, on): each off wants its on
+	put.call("ActorSetTargetable", func(a: Array) -> Array:  # (actor, on)
 		var p: Node3D = s.call("_piece", s.call("_arg", a, 0))
 		if p != null and p != main.get("walker"):
 			var on := bool(s.call("_truth", a, 1))
-			untarget(p, -1 if on else 1)
+			untarget(p, not on)
 			var inst: Dictionary = s.get("current")
 			if not inst.is_empty():
 				var off: Dictionary = inst.get_or_add("untargeted", {})
-				off[p] = int(off.get(p, 0)) + (-1 if on else 1)
+				off[p] = not on
 		return [])
 	put.call("ActorSnapFaceAbsolute", func(a: Array) -> Array:  # (actor, degrees)
 		var p: Node3D = s.call("_piece", s.call("_arg", a, 0))
@@ -238,16 +238,18 @@ static func _targets(s: Object, main: Node, put: Callable) -> void:
 		return [])
 
 
-static func untarget(p: Node3D, by: int) -> void:
-	p.set_meta("untargetable", maxi(int(p.get_meta("untargetable", 0)) + by, 0))
+## Out of every aim, or back in it: a state, not a count (Adria's scene switches it off twice and on once,
+## and she is fought then).
+static func untarget(p: Node3D, off: bool) -> void:
+	p.set_meta("untargetable", 1 if off else 0)
 
 
 ## A power cut with its script still waiting: whom it made untargetable or held is let go (ours).
 static func put_back(s: Object, inst: Dictionary) -> void:
 	var off: Dictionary = inst.get("untargeted", {})
 	for p: Variant in off:
-		if is_instance_valid(p) and int(off[p]) > 0:
-			untarget(p, -int(off[p]))
+		if is_instance_valid(p) and bool(off[p]):
+			untarget(p, false)
 	inst.erase("untargeted")
 	for p: Variant in inst.get("holds", []):
 		detach(s, p)

@@ -315,10 +315,10 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 			piece.set_meta("invulnerable", Lua._arg(a, 1) != false and Lua._arg(a, 1) != null)
 		return [])
 	h.set_value("ActorSetNoDamage", h.get_value("ActorSetInvulnerable"))
-	h.set_value("ActorSetTargetable", func(a: Array) -> Array:  # (actor, on): each off wants its on (B18)
+	h.set_value("ActorSetTargetable", func(a: Array) -> Array:  # (actor, on)
 		var piece: Node3D = piece_of.call(Lua._arg(a, 0))
 		if piece != null and piece != main.walker:
-			HydraMonstersLib.untarget(piece, -1 if Lua._arg(a, 1) != false and Lua._arg(a, 1) != null else 1)
+			HydraMonstersLib.untarget(piece, Lua._arg(a, 1) == false or Lua._arg(a, 1) == null)
 		return [])
 	h.set_value("QActorKill", func(a: Array) -> Array: return h.get_value("ActorKill").call(a))
 	h.set_value("GameKillAllMonstersInWorld", func(_a: Array) -> Array:

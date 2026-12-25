@@ -1137,6 +1137,14 @@ func _blocking_checks() -> void:
 	var under := map.mesh_footprint(Transform3D(Basis.IDENTITY, Vector3(10.5, 3.0, 0)), wall)
 	check(under.has(Vector2i(5, 1)) and not under.has(Vector2i(5, 0)) and not under.has(Vector2i(5, 2)), "a mesh's own squares")
 	check(map.mesh_footprint(Transform3D(Basis.IDENTITY, Vector3(10.5, 3.0, 8)), wall).is_empty(), "walked under when high")
+	var shell := PackedVector3Array([Vector3(8, -1, 0), Vector3(16, -1, 0), Vector3(8, 9, 0),  # its floor
+			Vector3(10.5, 3, 0), Vector3(15, 3, 0), Vector3(15, 3, 4)])  # and a wall
+	var squares: Array[Vector2i] = []
+	for x in range(4, 7):
+		for y in 3:
+			squares.append(Vector2i(x, y))
+	var stands := map.shown_footprint(Transform3D.IDENTITY, shell, squares)
+	check(stands.has(Vector2i(5, 1)) and not stands.any(func(k: Vector2i) -> bool: return k.y != 1), "a shell stands with its walls, not its floor")
 	var kerb := WalkMap.mesh_points(PackedVector3Array([Vector3(0, 0, 0), Vector3(5, 0, 0), Vector3(5, 0, 1)]))
 	var low := Transform3D(Basis.IDENTITY, Vector3(10.5, 3.0, 0))
 	check(map.mesh_footprint(low, kerb).is_empty() and not map.mesh_footprint(low, kerb, -6.0).is_empty(), "a low one's own ground")

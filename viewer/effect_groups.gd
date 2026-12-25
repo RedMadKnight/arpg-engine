@@ -754,12 +754,14 @@ func _stop_later(node: Node, seconds: float, outro: float) -> void:
 	if not node.has_method("stop_and_free"):
 		_free_later(node, seconds + outro + 2.0)
 		return
+	var id := node.get_instance_id()  # (a node held by the wait itself, gone before its end, is an error in the log)
 	get_tree().create_timer(maxf(seconds, 0.5)).timeout.connect(func() -> void:
-		if is_instance_valid(node):
-			node.call("stop_and_free"))
+		if is_instance_id_valid(id):
+			instance_from_id(id).call("stop_and_free"))
 
 
 func _free_later(node: Node, seconds: float) -> void:
+	var id := node.get_instance_id()
 	get_tree().create_timer(maxf(seconds, 0.5)).timeout.connect(func() -> void:
-		if is_instance_valid(node):
-			node.queue_free())
+		if is_instance_id_valid(id):
+			instance_from_id(id).call("queue_free"))

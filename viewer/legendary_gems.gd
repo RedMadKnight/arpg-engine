@@ -465,7 +465,7 @@ func tick(delta: float) -> void:
 func _foes_near(at: Vector3, reach: float) -> Array:
 	var out: Array = []
 	for p: Node3D in main.world_actors:
-		if is_instance_valid(p) and p.visible and not p.get_meta("dead", false) and main.call("_foe", p) \
+		if is_instance_valid(p) and p.visible and not p.get_meta("dead", false) and main.call("_target_foe", p) \
 				and Vector2(p.position.x - at.x, p.position.y - at.y).length() <= reach:
 			out.append(p)
 	out.sort_custom(func(a: Node3D, b: Node3D) -> bool: return a.position.distance_to(at) < b.position.distance_to(at))

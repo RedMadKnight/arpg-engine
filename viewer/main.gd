@@ -1655,11 +1655,7 @@ func _show_native_world(name: String) -> void:
 			elif actor_apps[actor][4] and _foe(piece) and world_players.back().has_animation(&"idle"):
 				# a foe with no walk (Belial's true form, a rooted boss or turret): it fights where it
 				# stands, turning and using its powers, never moving (ours)
-				var still: AnimationPlayer = world_players.back()
-				var lib: AnimationLibrary = still.get_animation_library(&"")
-				if not lib.has_animation(&"walk"):
-					lib.add_animation(&"walk", still.get_animation(&"idle"))
-				wanderers.append({"piece": piece, "player": still, "home": m["position"], "rooted": true,
+				wanderers.append({"piece": piece, "player": _stands_for_walk(world_players.back()), "home": m["position"], "rooted": true,
 						"path": PackedVector3Array(), "rest": randf() * 4.0, "area": -1, "scale": scale,
 						"mark_tether": _mark_tether(m)})
 		placed += 1
@@ -4658,7 +4654,7 @@ func _aim(p: Vector3) -> Vector3:
 	var best := p
 	var best_angle := deg_to_rad(AIM_ARC)
 	for foe: Node3D in world_actors:
-		if not foe.get_meta("creature", false) or not foe.visible or foe.get_meta("dead", false) or not _foe(foe):
+		if not foe.get_meta("creature", false) or not foe.visible or foe.get_meta("dead", false) or not _target_foe(foe):
 			continue
 		var d := Vector2(foe.position.x - walker.position.x, foe.position.y - walker.position.y)
 		if d.length() > AIM_REACH * maxf(1.0, foe.basis.x.length()) or absf(foe.position.z - walker.position.z) > 12.0:
@@ -6457,7 +6453,7 @@ func _strike_at(spot: Vector3, radius: float, damage: float, kind: String, power
 	damage *= _damage_scale()
 	var hit := 0
 	for piece: Node3D in world_actors.duplicate():
-		if not _foe(piece) or not piece.visible or piece.get_meta("dead", false):
+		if not _target_foe(piece) or not piece.visible or piece.get_meta("dead", false):
 			continue
 		var d := piece.position - spot
 		if Vector2(d.x, d.y).length() > radius * maxf(1.0, piece.basis.x.length()):
@@ -6471,7 +6467,7 @@ func _strike_at(spot: Vector3, radius: float, damage: float, kind: String, power
 		hit += 1
 	var g := _native_game()
 	for piece: Node3D in (world_actors.duplicate() if not _ignores_wreckables(power) else []):
-		if piece.visible and Vector2(piece.position.x - spot.x, piece.position.y - spot.y).length() <= radius and _breakable(piece):
+		if piece.visible and Vector2(piece.position.x - spot.x, piece.position.y - spot.y).length() <= radius and _breakable(piece) and _targetable(piece):
 			_break_thing(g, piece)
 			hit += 1
 	return hit
@@ -6496,7 +6492,7 @@ func _payload_foes(shape: Dictionary, source: Vector3, point: Vector3, clicked: 
 	var from := Vector2(source.x, source.y)
 	var foes := []
 	var live := world_actors.filter(func(q: Node3D) -> bool:
-		return _foe(q) and q.visible and not q.get_meta("dead", false) and not SpellEffectsLib.untargetable(q))
+		return _target_foe(q) and q.visible and not q.get_meta("dead", false))
 	if kind == SkillsLib.PAYLOAD_MELEE or kind == SkillsLib.PAYLOAD_SINGLE and is_instance_valid(clicked):
 		var reach := p0 if p0 > 0.0 else radius if radius > 0.0 else HIT_REACH
 		if is_instance_valid(clicked) and clicked in live and _gap(clicked, from) <= reach:
@@ -6595,7 +6591,7 @@ func _break_in_reach(spot: Vector3, radius: float, power := "") -> int:
 	var g := _native_game()
 	var hit := 0
 	for piece: Node3D in (world_actors.duplicate() if not _ignores_wreckables(power) else []):
-		if piece.visible and Vector2(piece.position.x - spot.x, piece.position.y - spot.y).length() <= radius and _breakable(piece):
+		if piece.visible and Vector2(piece.position.x - spot.x, piece.position.y - spot.y).length() <= radius and _breakable(piece) and _targetable(piece):
 			_break_thing(g, piece)
 			hit += 1
 	return hit
@@ -7149,8 +7145,8 @@ func _launch_missile(missile: Dictionary, damage: float, kind: String, power: St
 		for piece: Node3D in world_actors.duplicate():
 			if not piece.visible or piece in m["struck"]:
 				continue
-			var breaks := _breakable(piece) and not _ignores_wreckables(power)
-			if not breaks and (not _foe(piece) or piece.get_meta("dead", false)):
+			var breaks := _breakable(piece) and not _ignores_wreckables(power) and _targetable(piece)
+			if not breaks and (not _target_foe(piece) or piece.get_meta("dead", false)):
 				continue
 			var c := Vector2(piece.position.x, piece.position.y)
 			if breaks:
@@ -8849,6 +8845,32 @@ const DOOR_KINDS := [0, 56, 59]
 const DOOR_DEEP := 5.0  # game units either side of a door's middle
 
 
+const WIDE_BOX := 15.0  # game units, half the box's shorter side
+
+
+## Of `keys`, the squares where the thing's own shown meshes stand in a body's way.
+func _shown_squares(piece: Node3D, keys: Array) -> Array[Vector2i]:
+	var seen := {}
+	for mesh: MeshInstance3D in piece.find_children("*", "MeshInstance3D", true, false):
+		if mesh.mesh == null:
+			continue
+		for k: Vector2i in walk_map.shown_footprint(_placed_in(piece, mesh), mesh.mesh.get_faces(), keys):
+			seen[k] = true
+	var out: Array[Vector2i] = []
+	out.assign(seen.keys())
+	return out
+
+
+## Where `mesh` of `piece` stands, from local transforms: it may not be in the tree yet.
+static func _placed_in(piece: Node3D, mesh: Node3D) -> Transform3D:
+	var xf := mesh.transform
+	var up := mesh.get_parent()
+	while up != piece and up is Node3D:
+		xf = (up as Node3D).transform * xf
+		up = up.get_parent()
+	return piece.transform * xf
+
+
 func _block_object(g: Object, b: Dictionary, meshes: Dictionary, taken: Dictionary) -> void:
 	var piece: Node3D = b["piece"]
 	var mesh := String(b["box"][3]) if (b["box"] as Array).size() > 3 else ""
@@ -8864,6 +8886,13 @@ func _block_object(g: Object, b: Dictionary, meshes: Dictionary, taken: Dictiona
 			b["keys"] = walk_map.mesh_footprint(piece.transform, meshes[mesh], -walk_map.MESH_HIGH)
 	else:
 		b["keys"] = walk_map.footprint(piece.transform, b["box"][0], b["box"][1])
+		# one wide both ways (the shell of Belial's hall, a lift, a church's front) stands only where a part
+		# of it is at a body's height, unless its box alone closes the way (ours)
+		var wide: Vector2 = b["box"][1]
+		if minf(wide.x, wide.y) * piece.basis.x.length() > WIDE_BOX:
+			var shown: Array[Vector2i] = _shown_squares(piece, b["keys"])
+			if not bool(walk_map.call("cuts", b["keys"], taken)) or bool(walk_map.call("cuts", shown, taken)):
+				b["keys"] = shown
 	b["on"] = false
 	var top := _top_of(piece, b["keys"])
 	var span := _z_range(piece)
@@ -9023,7 +9052,7 @@ func _strike(damage: float, kind := "", reach_of := HIT_REACH, arc := HIT_ARC, p
 	var facing := walker.rotation.z
 	var hit := 0
 	for piece: Node3D in world_actors.duplicate():  # a foe dying leaves the list
-		if not _foe(piece) or not piece.visible:
+		if not _target_foe(piece) or not piece.visible:
 			continue
 		var d := piece.position - walker.position
 		var reach := _blow_reach(piece, reach_of)
@@ -9040,7 +9069,7 @@ func _strike(damage: float, kind := "", reach_of := HIT_REACH, arc := HIT_ARC, p
 		# far things passed over before asking whether they break (asked of every actor in the world at
 		# the first blow, each kind read anew, it held that frame up about 230 ms)
 		if not piece.visible or Vector2(piece.position.x - walker.position.x, piece.position.y - walker.position.y).length() \
-				> reach_of + BREAKABLE_REACH_MARGIN or not _breakable(piece):
+				> reach_of + BREAKABLE_REACH_MARGIN or not _breakable(piece) or not _targetable(piece):
 			continue
 		var d := _thing_nearest(piece, walker.position) - walker.position  # its nearest part
 		var far := Vector2(d.x, d.y).length()
@@ -9072,8 +9101,7 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 	elif by_hero and piece.get_meta("ghostly", false) and damage != INF:  # a ghostly champion: every blow dodged (braki2 355)
 		float_number(piece, FLOAT_DODGE)
 		return
-	elif _invulnerable(piece) or SpellEffectsLib.invulnerable(piece) \
-			or float(piece.get_meta("tether_evade", -INF)) > _now():  # a script's ActorSetInvulnerable (a boss between phases); burrowed (spell_effects.gd); running home (braki2 353)
+	elif _untouchable(piece):  # a script's ActorSetInvulnerable (a boss between phases); burrowed (spell_effects.gd); running home (braki2 353)
 		if by_hero:
 			float_number(piece, FLOAT_IMMUNE)
 			_hit_shown(g, piece, kind, false, true, true)  # the immune woosh
@@ -9773,6 +9801,39 @@ func _invulnerable(piece: Node3D) -> bool:
 	return (monster_specs.has(actor) or not actor.is_empty() and _read_monster_spec(actor)) and bool(monster_specs[actor][15])
 
 
+## Whether no one's blow does anything to it now.
+func _untouchable(piece: Node3D) -> bool:
+	return _invulnerable(piece) or SpellEffectsLib.invulnerable(piece) or float(piece.get_meta("tether_evade", -INF)) > _now()
+
+
+## Whether its actor is a creature never a target: the tag Untargetable (0x100A0: helpers the scripts place, as
+## the one that bears Belial's loot). Gizmos bearing it (lifted chests, hub portals) stay clickable (ours).
+const TAG_UNTARGETABLE := 0x100a0
+var untargetable_kinds := {}  # actor -> the tag
+
+
+func _untargetable_kind(piece: Node3D) -> bool:
+	if not piece.get_meta("creature", false):
+		return false
+	var actor := String(piece.get_meta("actor", ""))
+	if not untargetable_kinds.has(actor):
+		var g := _native_game()
+		if g == null or actor.is_empty():
+			return false
+		untargetable_kinds[actor] = int(((g.call("actor_info", actor) as Dictionary).get("tags", {}) as Dictionary).get(TAG_UNTARGETABLE, 0)) != 0
+	return untargetable_kinds[actor]
+
+
+## Whether the hero, his company and his powers may take it for a target now: not one untargetable by its
+## kind, by a script (ActorSetTargetable) or by a power (burrowed, stealthed).
+func _targetable(piece: Node3D) -> bool:
+	return not SpellEffectsLib.untargetable(piece) and not _untargetable_kind(piece)
+
+
+func _target_foe(piece: Node3D) -> bool:
+	return _foe(piece) and _targetable(piece)
+
+
 ## An actor's monster numbers (monster_specs), read once; false without the game.
 func _read_monster_spec(actor: String) -> bool:
 	if not monster_specs.has(actor):
@@ -10109,6 +10170,29 @@ func _enlarge_rank(piece: Node3D) -> float:
 	return factor
 
 
+## A foe put out with no walk of its own fights where it stands, as a placed one (Belial risen): its row, once
+## it is on its side (a summon gets its summoner's after spawn_monster).
+func _fights_rooted(piece: Node3D) -> void:
+	if not _foe(piece) or piece.has_meta("hero_pet"):
+		return
+	for w: Dictionary in wanderers:
+		if w["piece"] == piece:
+			return
+	var player := _actor_player(piece)
+	if player == null or not player.has_animation(&"idle"):
+		return
+	wanderers.append({"piece": piece, "player": _stands_for_walk(player), "home": piece.position, "rooted": true,
+			"path": PackedVector3Array(), "rest": randf() * 2.0, "area": -1, "scale": piece.basis.x.length()})
+
+
+## A rooted one's player: its standing animation where a walk is asked for.
+static func _stands_for_walk(player: AnimationPlayer) -> AnimationPlayer:
+	var lib: AnimationLibrary = player.get_animation_library(&"")
+	if not lib.has_animation(&"walk"):
+		lib.add_animation(&"walk", player.get_animation(&"idle"))
+	return player
+
+
 static func actor_scale(info: Dictionary) -> float:
 	var low := float(info.get("scale_min", 1.0))
 	if low <= 0.0:
@@ -10171,10 +10255,12 @@ func spawn_monster(actor: String, at: Vector3, rise := true) -> Node3D:
 	if _starts_effects(info):
 		_start_effects.call_deferred(piece)  # (once it stands where the caller puts it)
 	var walk := _tagged_animation(info, MOVING_TAGS)
-	if _play_world_animation(g, piece, app, _tagged_animation(info, STANDING_TAGS), walk) \
-			and not walk.is_empty() and world_players.back().has_animation(&"walk"):
-		wanderers.append({"piece": piece, "player": world_players.back(), "home": at,
-				"path": PackedVector3Array(), "rest": randf() * 2.0, "area": -1, "scale": size})
+	if _play_world_animation(g, piece, app, _tagged_animation(info, STANDING_TAGS), walk):
+		if not walk.is_empty() and world_players.back().has_animation(&"walk"):
+			wanderers.append({"piece": piece, "player": world_players.back(), "home": at,
+					"path": PackedVector3Array(), "rest": randf() * 2.0, "area": -1, "scale": size})
+		else:
+			_fights_rooted(piece)
 	for tag: int in SPAWN_TAGS if rise else []:  # it comes out of the ground (or climbs out) once, then stands
 		if _act_once(g, piece, tag, false, 0.05, false) > 0.0:
 			break
@@ -10304,6 +10390,7 @@ func takes_side(made: Node3D, from: Node3D) -> void:
 				made.set_meta(m, from.get_meta(m))
 	elif _team_of(made) == TEAM_SCENERY:
 		made.set_meta("team", TEAM_MONSTERS)
+	_fights_rooted(made)
 
 
 func _death_spawn(target: Variant, kid: String) -> void:
@@ -11276,9 +11363,10 @@ func _spray(g: Object, piece: Node3D, s: Array) -> void:
 		node.start()
 		if int(s[3]) == ATTACH_FOLLOWS:
 			node.follow = _hardpoint_follower(g, piece, app, int(s[2]))
+	var id := node.get_instance_id()
 	get_tree().create_timer(ANIM_SPRAY_LASTS).timeout.connect(func() -> void:
-		if is_instance_valid(node):
-			node.queue_free())
+		if is_instance_id_valid(id):
+			instance_from_id(id).call("queue_free"))
 
 
 ## An animation from the bones' pose shown now (key at 0) to `pose`'s first frame (key at `length`),
@@ -11918,7 +12006,7 @@ func _level_up_blast(reach: float) -> void:
 		return
 	var damage := _weapon_hit() * LEVEL_UP_BLOW * _damage_scale()
 	for piece: Node3D in world_actors.duplicate():  # a foe dying leaves the list
-		if not is_instance_valid(piece) or not _foe(piece) or not piece.visible:
+		if not is_instance_valid(piece) or not _target_foe(piece) or not piece.visible:
 			continue
 		var d := piece.position - walker.position
 		if Vector2(d.x, d.y).length() <= reach * maxf(1.0, piece.basis.x.length()):
@@ -12659,7 +12747,8 @@ func _nephalem_glory() -> void:
 				if not power.is_empty() else 0.0
 		glory_until = maxf(now, glory_until + extra)
 		var words := UiDialogLib.text_of_key("X1_ConsoleCallouts:NephalemGlory_ExtraTime")
-		_status("%s +%d" % [words if not words.is_empty() else "Nephalem Glory", roundi(extra)])
+		_status(words.replace("%i", str(roundi(extra))) if words.contains("%i") \
+				else "%s +%d" % [words if not words.is_empty() else "Nephalem Glory", roundi(extra)])
 	else:
 		glory_until = now + GLORY_TIME
 		var words := UiDialogLib.text_of_key("X1_ConsoleCallouts:NephalemGlory_Damage")
@@ -14662,7 +14751,7 @@ func _target_bar() -> void:
 	var piece: Node3D = null
 	if is_instance_valid(hovered) and _bar_worthy(hovered):
 		piece = hovered
-	elif is_instance_valid(boss_piece) and _bar_worthy(boss_piece):
+	elif is_instance_valid(boss_piece) and _bar_worthy(boss_piece, true):
 		piece = boss_piece
 	if menus != null and bool(menus.call("is_open")):
 		piece = null
@@ -14718,7 +14807,7 @@ func _health_bars() -> void:
 			if not is_instance_valid(p):
 				continue
 			var piece := p as Node3D
-			if piece == walker or not piece.is_inside_tree() or not piece.is_visible_in_tree() or not _foe(piece):
+			if piece == walker or not piece.is_inside_tree() or not piece.is_visible_in_tree() or not _target_foe(piece):
 				continue
 			var top := _life_top(piece)
 			var now_life := float(piece.get_meta("life")) if piece.has_meta("life") else top
@@ -14784,9 +14873,11 @@ static func _health_numbers(now_life: float, top: float) -> String:
 	return "(%s / %s)" % parts
 
 
-func _bar_worthy(piece: Node3D) -> bool:
+## `boss`: the boss slot's, shown between its phases too, while it is burrowed, guarded or switched off.
+func _bar_worthy(piece: Node3D, boss := false) -> bool:
 	return piece != null and is_instance_valid(piece) and piece.visible and piece.get_meta("creature", false) \
-			and not piece.get_meta("dead", false) and _foe(piece)
+			and not piece.get_meta("dead", false) \
+			and (_foe(piece) and not _untargetable_kind(piece) if boss else _target_foe(piece))
 
 
 ## The line under a monster's name on the bar (braki 53): a normal monster's type (Undead, Demon, Beast,
@@ -14880,7 +14971,7 @@ func _watch_boss(delta: float) -> void:
 			continue
 		if not piece.visible or piece.get_meta("dead", false) or not piece.get_meta("creature", false):
 			continue
-		if not _foe(piece) or _rank(piece) != ElitesLib.BOSS:
+		if not _foe(piece) or _untargetable_kind(piece) or _rank(piece) != ElitesLib.BOSS:
 			continue
 		boss_piece = piece  # the boss slot (_target_bar)
 		return
@@ -15044,6 +15135,7 @@ func _populate() -> void:
 			placed[0] += 1
 			piece.set_meta("spawn_group", pack_count)  # the group it was spawned with (a rare's minions' leader)
 			piece.set_meta("team", int(group_team[0]))  # the spawn group's team
+			_fights_rooted(piece)
 		return piece
 	# a spawn item of a pack at `at`; true when the group's walk stops there (after a champion item)
 	var put := func(at: Vector3, item: Dictionary, gr: Dictionary, pop: Dictionary) -> bool:
@@ -16570,7 +16662,7 @@ func _hurt_near(at: Vector3, radius: float, damage: float, kind: String, except:
 	var n := 0
 	for other: Node3D in world_actors.duplicate():
 		if other != except and is_instance_valid(other) and other.visible and other.get_meta("creature", false) \
-				and not other.get_meta("dead", false) and _foe(other) and other.position.distance_to(at) <= radius:
+				and not other.get_meta("dead", false) and _target_foe(other) and other.position.distance_to(at) <= radius:
 			hurt_foe(other, damage, true, kind, true)
 			n += 1
 	return n
@@ -16610,7 +16702,7 @@ func _area_damage(piece: Node3D, damage: float, kind: String) -> void:
 		return
 	for other: Node3D in world_actors:
 		if other != piece and is_instance_valid(other) and other.visible and other.get_meta("creature", false) \
-				and not other.get_meta("dead", false) and _foe(other) and other.position.distance_to(piece.position) <= AREA_RADIUS:
+				and not other.get_meta("dead", false) and _target_foe(other) and other.position.distance_to(piece.position) <= AREA_RADIUS:
 			hurt_foe(other, damage * share, true, kind, true)
 
 
@@ -17089,7 +17181,7 @@ func _put_out_pet(pet_owner: Node3D, actor_sno: Variant, power: String, kind: in
 	var w: Dictionary = {}
 	if not wanderers.is_empty() and (wanderers.back() as Dictionary)["piece"] == piece:
 		w = wanderers.back()
-	var fixed: bool = kind in PET_STATIC_KINDS or w.is_empty()
+	var fixed: bool = kind in PET_STATIC_KINDS or w.is_empty() or w.get("rooted", false)
 	if fixed:
 		w = {}  # it stands where it was put (stepped by _step_hero_pets, never walked)
 	var known := not power.is_empty() and bool(g.call("has", power))
@@ -17267,7 +17359,7 @@ func _step_hero_pets(delta: float) -> void:
 
 
 func _pet_target_ok(t: Variant) -> bool:
-	return is_instance_valid(t) and not (t as Node3D).get_meta("dead", false) and _foe(t as Node3D)
+	return is_instance_valid(t) and not (t as Node3D).get_meta("dead", false) and _target_foe(t as Node3D)
 
 
 ## A pet's AI target style (see above): its monster file's eAITargetStyleNormal (a pet has no elite
@@ -17292,7 +17384,7 @@ func _pet_target(e: Dictionary) -> Node3D:
 	var best_score := INF
 	for foe: Node3D in world_actors:
 		if not is_instance_valid(foe) or foe == piece or not foe.get_meta("creature", false) or not foe.visible \
-				or foe.get_meta("dead", false) or absf(foe.position.z - piece.position.z) > 12.0 or not _foe(foe):
+				or foe.get_meta("dead", false) or absf(foe.position.z - piece.position.z) > 12.0 or not _target_foe(foe):
 			continue
 		var to_pet := _flat_distance(foe.position, piece.position)
 		var to_owner := _flat_distance(foe.position, walker.position)
@@ -21459,7 +21551,7 @@ func _step_fighter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta:
 		var d := foe.position - piece.position  # where it stands first: most of the world is far away
 		if absf(d.z) > 12.0 or Vector2(d.x, d.y).length() >= near:
 			continue
-		if foe == piece or not foe.get_meta("creature", false) or not foe.visible or not _foe(foe) \
+		if foe == piece or not foe.get_meta("creature", false) or not foe.visible or not _target_foe(foe) \
 				or float(foe.get_meta("life", 1.0)) <= 0.0 or foe.get_meta("dead", false):
 			continue
 		if around != Vector3.INF and _flat_distance(foe.position, around) > COMPANION_REACH:
@@ -22648,7 +22740,7 @@ func _step_guards(delta: float) -> void:
 			looked = true
 			for foe: Node3D in world_actors:  # walking or not (a guard aims only when ready to shoot)
 				if foe.visible and foe.position.distance_squared_to(centre) <= foe_reach2 \
-						and foe.get_meta("creature", false) and _foe(foe):
+						and foe.get_meta("creature", false) and _target_foe(foe):
 					foes.append(foe)
 		var best: Node3D = null
 		var near := GUARD_REACH
@@ -22726,6 +22818,8 @@ func _guard_arrow(guard: Node3D, foe: Node3D, fake: bool) -> void:
 ## A friend's hit (an archer's arrow, Rumford's sword): it hurts and the foe flinches, but never kills:
 ## the killing is the hero's (our choice, after the scenes' ActorSetNoDamage on the town's fighters).
 func _wound_foe(piece: Node3D, damage: float) -> void:
+	if _untouchable(piece):
+		return
 	var top: float = _life_top(piece)
 	var life := float(piece.get_meta("life", top))
 	if life <= 1.0:
@@ -22747,6 +22841,8 @@ func _wound_foe(piece: Node3D, damage: float) -> void:
 
 ## Takes `damage` off a foe's life: it flinches, or dies (and rewards as the hero's kills do).
 func _hurt_foe(piece: Node3D, damage: float) -> void:
+	if damage != INF and _untouchable(piece):
+		return
 	var g := _native_game()
 	var top: float = _life_top(piece)
 	if affix_powers != null and damage != INF:
@@ -22870,6 +22966,7 @@ func summon_by(owner: Node3D, actor: String, at: Vector3, rise := true, counted 
 	if kid == null:
 		return null
 	kid.set_meta("team", _natural_team(owner))  # a summon is on its summoner's natural team
+	_fights_rooted(kid)
 	kid.set_meta("summoner", owner)
 	for other: Dictionary in wanderers:
 		if other["piece"] == kid:
@@ -25241,7 +25338,7 @@ func _detour(body: Node3D, goal: Vector3) -> PackedVector3Array:
 		for dx in range(-reach, reach + 1):
 			for other: Node3D in bodies.get(sq + Vector2i(dx, dy), []):
 				if other == body or not is_instance_valid(other) or not other.is_visible_in_tree() or bool(_critter(other)[0]) \
-						or (body == walker and _heros_own(other)):
+						or (body == walker and _heros_own(other)) or _other_level(other.position, body.position):
 					continue
 				if _flat_distance(other.position, goal) < 3.0 * BODY_RADIUS:
 					return PackedVector3Array()  # the goal is beside it: it is the one sought
@@ -25299,6 +25396,12 @@ func _heros_own(piece: Node3D) -> bool:
 			or hero_pets.any(func(p: Dictionary) -> bool: return is_same(p["piece"], piece))
 
 
+## Whether two places are too far apart in height for the bodies there to touch (one under a bridge).
+const BODY_LEVEL := 6.0  # game units, a man's height (ours)
+static func _other_level(a: Vector3, b: Vector3) -> bool:
+	return absf(a.z - b.z) > BODY_LEVEL
+
+
 ## Whether `body` moving from `from` to `to` comes nearer than two body radii to another character
 ## (walking away from one it already touches is allowed, so none gets stuck).
 ## `foes_only`: townsfolk do not count (ours: the hero walks through one who fills a narrow way with no way
@@ -25311,6 +25414,8 @@ func _bumps(body: Node3D, from: Vector3, to: Vector3, foes_only := false) -> boo
 			for other: Node3D in bodies.get(sq + Vector2i(dx, dy), []):
 				if other == body or not is_instance_valid(other) or not other.is_visible_in_tree():
 					continue  # someone absent at this point of the story stops no one
+				if _other_level(other.position, from):
+					continue
 				if bool(_critter(other)[0]) or bool(_critter(body)[0]):
 					continue  # a critter (a rat, a beetle) is walked over, and walks round no one
 				if body == walker and _heros_own(other) or foes_only and not _foe(other):
@@ -25339,7 +25444,7 @@ func _pick_actor(at: Vector2, fresh := true) -> Node3D:
 		if not is_instance_valid(one):
 			continue
 		var piece := one as Node3D
-		if not piece.is_visible_in_tree() or SpellEffectsLib.untargetable(piece) or piece.has_meta("los_hidden"):
+		if not piece.is_visible_in_tree() or not _targetable(piece) or piece.has_meta("los_hidden"):
 			continue  # (burrowed or stealthed by its power: spell_effects.gd; out of sight, braki2 410)
 		if still and not piece.get_meta("creature", false):
 			continue
@@ -25557,7 +25662,7 @@ func _pad_candidates() -> Array:
 	view = view.grow_individual(view.size.x * PAD_SCREEN_GROW / 2.0, view.size.y * PAD_SCREEN_GROW / 2.0,
 			view.size.x * PAD_SCREEN_GROW / 2.0, view.size.y * PAD_SCREEN_GROW / 2.0)
 	return _actors_on_screen(false).filter(func(one: Variant) -> bool:
-		if not is_instance_valid(one):
+		if not is_instance_valid(one) or not _targetable(one):
 			return false
 		var feet := (one as Node3D).global_position
 		return not camera.is_position_behind(feet) and view.has_point(camera.unproject_position(feet)))
@@ -27770,7 +27875,7 @@ func _sink_later(piece: Node3D, wait: float) -> void:
 	sink.tween_callback(_hide_fallen.bind(piece))
 
 
-func _hide_fallen(piece: Node3D) -> void:
+func _hide_fallen(piece: Variant) -> void:  # (untyped: one freed meanwhile)
 	if is_instance_valid(piece):
 		piece.visible = false
 		piece.set_meta("sunk", true)
@@ -27778,17 +27883,12 @@ func _hide_fallen(piece: Node3D) -> void:
 
 
 ## The lowest and highest points of a piece's meshes, in game space (z), as x and y.
-func _z_range(piece: Node3D) -> Vector2:  # from local transforms: it may not be in the tree yet
+func _z_range(piece: Node3D) -> Vector2:
 	var lo := INF
 	var hi := -INF
 	for mesh: MeshInstance3D in piece.find_children("*", "MeshInstance3D", true, false):
 		var box := mesh.get_aabb()
-		var xf := mesh.transform
-		var up := mesh.get_parent()
-		while up != piece and up is Node3D:
-			xf = (up as Node3D).transform * xf
-			up = up.get_parent()
-		xf = piece.transform * xf
+		var xf := _placed_in(piece, mesh)
 		for i in 8:
 			var z := (xf * box.get_endpoint(i)).z
 			lo = minf(lo, z)
@@ -30259,6 +30359,7 @@ var status_serial := 0
 
 
 func _status(text: String) -> void:
+	text = _colour_mark.sub(text, "", true)
 	status_label.text = text
 	print(text)
 	var game := not current_hero.is_empty()

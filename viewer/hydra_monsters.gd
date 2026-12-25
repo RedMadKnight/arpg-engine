@@ -225,7 +225,7 @@ static func _targets(s: Object, main: Node, put: Callable) -> void:
 		var p: Node3D = s.call("_piece", s.call("_arg", a, 0))
 		if p != null and p != main.get("walker"):
 			var on := bool(s.call("_truth", a, 1))
-			_untarget(p, -1 if on else 1)
+			untarget(p, -1 if on else 1)
 			var inst: Dictionary = s.get("current")
 			if not inst.is_empty():
 				var off: Dictionary = inst.get_or_add("untargeted", {})
@@ -238,7 +238,7 @@ static func _targets(s: Object, main: Node, put: Callable) -> void:
 		return [])
 
 
-static func _untarget(p: Node3D, by: int) -> void:
+static func untarget(p: Node3D, by: int) -> void:
 	p.set_meta("untargetable", maxi(int(p.get_meta("untargetable", 0)) + by, 0))
 
 
@@ -247,7 +247,7 @@ static func put_back(s: Object, inst: Dictionary) -> void:
 	var off: Dictionary = inst.get("untargeted", {})
 	for p: Variant in off:
 		if is_instance_valid(p) and int(off[p]) > 0:
-			_untarget(p, -int(off[p]))
+			untarget(p, -int(off[p]))
 	inst.erase("untargeted")
 	for p: Variant in inst.get("holds", []):
 		detach(s, p)

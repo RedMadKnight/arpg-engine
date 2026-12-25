@@ -566,12 +566,17 @@ func companions() -> Array:
 		var tags: Dictionary = (g.call("actor_info", String(a["actor"])) as Dictionary).get("tags", {})
 		var follows := bool(piece.get_meta("follow", false))
 		var everywhere := int(tags.get(TAG_GLOBAL_FOLLOWER, 0)) != 0
-		if not follows and (not everywhere or not _there(id) or int(m.get("hash", 0)) == 0):
+		if not follows and (not everywhere or not _there(id) or _own_hash(m) == 0):
 			continue
 		out.append({"marker": var_to_str(m), "vars": var_to_str(a.get("vars", {})),
 				"list": String(conversation_lists.get(id, "")), "global": everywhere, "left": not follows,
 				"near": is_instance_valid(main.walker) and main.walker.position.distance_to(piece.position) <= ESCORT_WARP_RANGE})
 	return out
+
+
+## The name's hash of an actor's own marker, or of the place a script put it out at (_unnamed).
+static func _own_hash(m: Dictionary) -> int:
+	return int(m.get("hash", m.get("place_hash", 0)))
 
 
 ## Whether an actor may come into `world` (its path).
@@ -601,7 +606,7 @@ func companions_arrive(entries: Array, kept: Array, by_way: bool, world: String)
 			continue
 		var own := {}
 		for e: Dictionary in entries:
-			if String(e["m"].get("actor", "")) == String(m["actor"]) and int(e["m"].get("hash", 0)) == int(m.get("hash", 0)) \
+			if String(e["m"].get("actor", "")) == String(m["actor"]) and _own_hash(e["m"]) == _own_hash(m) \
 					and is_instance_valid(e.get("piece")):
 				own = e
 				break
@@ -2830,6 +2835,37 @@ func _creature_at(id: Variant) -> Node3D:
 	return piece if piece != null and piece.get_meta("creature", false) else null
 
 
+## The marker an actor put out by a script at `at_id` comes with: that one's, without its name and links (the
+## next search for the place by its name must find the place, not what came out there, which walks off),
+## except at a spawner, whose own it is.
+func _unnamed(marker: Dictionary, at_id: float) -> Dictionary:
+	if spawners.has(at_id) or not (marker.has("hash") or marker.has("links")):
+		return marker
+	var m := marker.duplicate()
+	m["place_hash"] = _own_hash(m)  # whose place it came at (companions)
+	m.erase("hash")
+	m.erase("links")
+	return m
+
+
+## Where a script's ActorSpawnActor / ActorSpawnMonster (what, where, animation, turned at random, least,
+## most) puts it: with a distance told, a free spot that far off (whole units, least .. most); else exactly
+## there (the game searches a spot too when no distance is told; ours: those scenes stand on their marks).
+func _spawn_place(at_id: float, a: Array) -> Vector3:
+	var at := _position(at_id)
+	if a.size() < 6 or not (a[4] is float and a[5] is float) or main.walk_map == null or main.walk_map.is_empty():
+		return at
+	var least := maxi(int(a[4]), 0)
+	var most := maxi(int(a[5]), least)
+	if most <= 0:
+		return at
+	var way := randf() * TAU
+	var spot := at + Vector3(cos(way), sin(way), 0.0) * float(randi_range(least, most))
+	var key: Vector2i = main.walk_map.nearest_walkable(spot, 20,
+			int(main.walk_map.component.get(main.walk_map.nearest_walkable(at, 3), -1)))  # never behind a wall
+	return main.walk_map.centre_of(key) if main.walk_map.is_open(key) else at
+
+
 func _spawn_actor(monster: String, at: Vector3, marker: Dictionary, groups: Array, like: Node3D = null, from := -1.0) -> float:
 	var piece: Node3D = main.call("spawn_monster", monster, at)
 	if piece == null:
@@ -3187,7 +3223,7 @@ func _build_hydra() -> void:
 				if actors[put]["alive"] and not actors[put]["deleted"] and String(actors[put]["name"]) == what:
 					_note("%s already out at %s" % [what, _shown(at_id)])
 					return [put]
-		var nid := _spawn_actor(monster, _position(at_id), marker, [], _creature_at(at_id), at_id)
+		var nid := _spawn_actor(monster, _spawn_place(at_id, a), _unnamed(marker, at_id), [], _creature_at(at_id), at_id)
 		_note("%s put out at %s" % [what, _shown(at_id)])
 		if nid >= 0.0 and spawners.has(at_id):  # counted as the spawner's own: it puts out no other
 			spawned_count[at_id] = int(spawned_count.get(at_id, 0)) + 1
@@ -3393,6 +3429,11 @@ func _build_hydra() -> void:
 		_note("ActorAddAITarget %s %s" % [_shown(Lua._arg(a, 0)), _shown(Lua._arg(a, 1))])
 		if piece != null:
 			piece.set_meta("ai_off", false)
+			var foe: Variant = Lua._arg(a, 1)
+			var aim := _piece(foe) if foe is float and foe != PLAYER else null
+			if bool(main.call("_foe", piece)) and not piece.get_meta("dead", false) \
+					and (foe is float and foe == PLAYER or aim != null and (aim == main.walker or bool(main.call("is_hero_ally", aim)))):
+				main.call("set_foe_hunting", piece)  # after the hero's side, however far (Belial's snakemen)
 		return [])
 	# accepted, no effect of ours yet: a leash to a place, an AI state, the queue cleared
 	h.set_value("ActorSetAIState", func(a: Array) -> Array:  # (actor, state): aggressive ones fight (ours)
@@ -3410,7 +3451,7 @@ func _build_hydra() -> void:
 	for name in ["QActorStopAllQueuedActions", "ActorSetTeam", "ActorSetInvulnerable",
 			"ActorSetNoDamage", "ActorSetCollidable", "ActorSheathWeapons", "ActorSetGuardObject",
 			"QActorFaceActor", "QActorFaceSameAsActor",
-			"ActorSilenceBanter", "ActorSetConversationStatus", "ActorSetTargetable",
+			"ActorSilenceBanter", "ActorSetConversationStatus",
 			"ActorSetCannotBeTargetedByAI", "MinimapActivateMarker", "MinimapDeactivateMarker", "ActorPlayEffectGroup"]:
 		var n: String = name
 		h.set_value(n, func(a: Array) -> Array:
@@ -3482,7 +3523,7 @@ func _more_hydra(h: Lua.LuaTable) -> void:
 			_note("ActorSpawnMonster %s: not found" % what)
 			return [null]
 		var marker: Dictionary = actors[at_id]["marker"] if actors.has(at_id) else {"position": _position(at_id), "tags": {}}
-		var nid := _spawn_actor(monster, _position(at_id), marker, [], _creature_at(at_id), at_id)
+		var nid := _spawn_actor(monster, _spawn_place(at_id, a), _unnamed(marker, at_id), [], _creature_at(at_id), at_id)
 		return [nid if nid >= 0.0 else null])
 	# (actor[, group]): those its links lead to (of that group), enabled
 	for name: String in ["ActorsEnableLinkedByActorInGroup", "ActorsEnableLinkedByActor"]:

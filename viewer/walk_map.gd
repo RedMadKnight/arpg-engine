@@ -230,6 +230,33 @@ func mesh_footprint(xf: Transform3D, points: PackedVector3Array, low := MESH_LOW
 	return out
 
 
+## Of `keys`, the squares a shown mesh (its `triangles`, placed by `xf`) stands on as mesh_footprint has it.
+## Triangles wholly under or over the body's height there are left out first (a room's own floor).
+const SHOWN_STEP := 2.0  # game units between the points taken: less than a square
+
+
+func shown_footprint(xf: Transform3D, triangles: PackedVector3Array, keys: Array) -> Array[Vector2i]:
+	var low := INF
+	var high := -INF
+	var within := {}
+	for k: Vector2i in keys:
+		if heights.has(k):
+			within[k] = true
+			low = minf(low, float(heights[k]))
+			high = maxf(high, float(heights[k]))
+	var near := PackedVector3Array()
+	for i in range(0, triangles.size() - 2, 3):
+		var a := xf * triangles[i]
+		var b := xf * triangles[i + 1]
+		var c := xf * triangles[i + 2]
+		if maxf(a.z, maxf(b.z, c.z)) >= low + MESH_LOW and minf(a.z, minf(b.z, c.z)) <= high + MESH_HIGH:
+			near.append(a)
+			near.append(b)
+			near.append(c)
+	return mesh_footprint(Transform3D.IDENTITY, mesh_points(near, SHOWN_STEP)).filter(
+			func(k: Vector2i) -> bool: return within.has(k))
+
+
 ## Whether `keys` taken off the map would part the open ground beside them: some of it no longer reached
 ## from the rest within CUT_LOOK squares round them (pockets of fewer than CUT_POCKET squares left out).
 ## `taken`: squares others stand on already.

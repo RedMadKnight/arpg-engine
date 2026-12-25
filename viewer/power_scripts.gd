@@ -763,6 +763,8 @@ func _gather(inst: Dictionary, inside: Callable, about := Vector3.ZERO, reach :=
 			var most: float = reach + float(main.call("_size", p))
 			if (p.position.x - about.x) * (p.position.x - about.x) + (p.position.y - about.y) * (p.position.y - about.y) > most * most:
 				continue
+		if hero_side and not bool(main.call("_targetable", p)):
+			continue
 		var foe := _is_foe(p)
 		var ally := not hero_side and bool(inst["enemies"]) and bool(main.call("is_hero_ally", p))  # a pet, the follower (braki2 356)
 		var take := (hero_side and bool(inst["enemies"]) and foe) or (things and _is_thing(p)) \

@@ -47,6 +47,7 @@ const SETLIST := 34
 const CLOSE := 35
 const CLOSURE := 36
 const VARARG := 37
+const VARARG_NEEDS_ARG := 4  # a function's vararg flag: it reads `arg`, not `...`
 const FIELDS_PER_FLUSH := 50
 const MAX_STEPS := 200000  # instructions per resume: a runaway loop stops the thread
 
@@ -390,6 +391,12 @@ func _frame(cl: LuaClosure, args: Array, ret_to: int, ret_count: int) -> Frame:
 		f.regs[i] = args[i]
 	if args.size() > params:
 		f.varargs = args.slice(params)
+	if int(p.get("vararg", 0)) & VARARG_NEEDS_ARG:  # (Lua 5.1: the further arguments as the local table `arg`)
+		var extra := LuaTable.new()
+		for i in f.varargs.size():
+			extra.set_value(float(i + 1), f.varargs[i])
+		extra.set_value("n", float(f.varargs.size()))
+		f.regs[params] = extra
 	f.ret_to = ret_to
 	f.ret_count = ret_count
 	return f

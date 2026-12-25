@@ -941,6 +941,11 @@ func _lua_checks() -> void:
 	var th = vm.start(vm.load_chunk(fn), [1.0, 2.0])
 	vm.resume(th)
 	check(th.done and th.failed == "" and th.results == [30.0], "Lua: an addition and a host call give 30: %s %s" % [th.results, th.failed])
+	var old_style := {"upvalues": 0, "params": 1, "vararg": 7, "max_stack": 4, "constants": [], "protos": [],
+			"code": PackedInt64Array([abc.call(Lua.LEN, 2, 1, 0), abc.call(Lua.RETURN, 2, 2, 0)])}
+	var counted := vm.start(vm.load_chunk(old_style), [1.0, 5.0, 6.0], "arg")
+	vm.resume(counted)
+	check(counted.failed == "" and counted.results == [2.0], "Lua: a function's further arguments are its table arg: %s %s" % [counted.results, counted.failed])
 	# r0 = r0[1], returned (a constant operand: 256 and its number)
 	var field := {"upvalues": 0, "params": 1, "vararg": 0, "max_stack": 3, "constants": [1.0], "protos": [],
 			"code": PackedInt64Array([abc.call(Lua.GETTABLE, 0, 0, 256), abc.call(Lua.RETURN, 0, 2, 0)])}

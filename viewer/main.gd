@@ -8166,7 +8166,7 @@ func _is_fight_boss(piece: Node3D) -> bool:
 ## A way not taken: behind a closed passage, one the scripts have switched off (the ladder out of
 ## Adria's cellar until Leah has the book), or a boss portal that does nothing now.
 func _way_shut(w: Dictionary) -> bool:
-	if _behind_closed_passage(w["position"], w.get("ranges", [])) or bool(scripting.call("way_off", w["position"])):
+	if _behind_closed_passage(w["position"], w.get("ranges", [])) or bool(scripting.call("way_off", w["position"], String(w.get("encounter", "")))):
 		return true
 	var encounter := BossLib.named(_native_game(), String(w.get("encounter", "")))
 	return not encounter.is_empty() and _boss_portal_use(encounter) == "none"
@@ -10319,7 +10319,8 @@ func spawn_monster(actor: String, at: Vector3, rise := true) -> Node3D:
 	piece.name = actor.get_file().get_basename()
 	piece.set_meta("actor", actor)
 	piece.set_meta("app", app)
-	piece.set_meta("creature", true)
+	# a gizmo put out by a script (Azmodan's soul) is a thing to use, as a placed one is, not one to talk to
+	piece.set_meta("creature", int(info.get("type", ACTOR_MONSTER)) != ACTOR_GIZMO)
 	piece.set_meta("own_size", true)  # sized by its actor (braki2 411)
 	size *= _enlarge_rank(piece)  # a unique or boss: its Rare Scale Factor
 	if _designer_only(info, actor):  # put out by a script (the Cain scene's invisible wall): there, unseen
@@ -27660,7 +27661,8 @@ func _hover() -> void:
 		_set_hovered(null)
 		return
 	var hit := _pick_actor(get_viewport().get_mouse_position(), false)
-	if hit != null and not hit.get_meta("creature", false) and _use_item(hit).is_empty() and not _is_waypoint(hit):
+	if hit != null and not hit.get_meta("creature", false) and _use_item(hit).is_empty() and not _is_waypoint(hit) \
+			and not _is_switch(hit):
 		hit = null  # scenery: not named
 	_set_hovered(hit)
 	if hovered != null:

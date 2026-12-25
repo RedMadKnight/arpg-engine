@@ -1600,17 +1600,21 @@ func _leads(conversation: String) -> String:
 var _way_ids := {}  # a way's place -> the ids of the portals there, found once per world
 
 
-func way_off(at: Vector3) -> bool:
+## `encounter`: the boss encounter of the way meant, "" none: two ways may stand at one place, each on by a
+## quest range of its own (the inn's to Adria's tower and to her betrayal).
+func way_off(at: Vector3, encounter := "") -> bool:
 	if actors.is_empty():
 		return false
-	if not _way_ids.has(at):
+	var key := [at, encounter]
+	if not _way_ids.has(key):
 		var found: Array = []
 		for id: float in actors:
 			var m: Dictionary = actors[id]["marker"]
-			if not String(m.get("dest_world", "")).is_empty() and (m["position"] as Vector3).distance_to(at) < 1.0:
+			if not String(m.get("dest_world", "")).is_empty() and (m["position"] as Vector3).distance_to(at) < 1.0 \
+					and String(m.get("encounter", "")) == encounter:
 				found.append(id)
-		_way_ids[at] = found
-	var ids: Array = _way_ids[at]
+		_way_ids[key] = found
+	var ids: Array = _way_ids[key]
 	return not ids.is_empty() and ids.all(func(id: float) -> bool:
 		return not _active(id) or bool(actors[id].get("hidden", false)) or bool(actors[id].get("gizmo_off", false)))
 

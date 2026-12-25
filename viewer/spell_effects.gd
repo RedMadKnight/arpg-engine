@@ -16,6 +16,7 @@ extends RefCounted
 ## Targets are the hero only (who else a monster may hit is braki2 246).
 
 const SkillsLib := preload("res://viewer/skills.gd")
+const Alive := preload("res://viewer/alive.gd")
 const BrainsLib := preload("res://viewer/brains.gd")
 
 const SLOT_BEGIN := 0x50010
@@ -539,9 +540,9 @@ func _run(v: int, piece: Node3D, power: String, _slot: int) -> void:
 			if hero != null:
 				_snap(piece, hero.position)
 			var wait := maxf(_tag(power, TAG_SF0, 1.0), 0.0)
-			main.get_tree().create_timer(maxf(wait, 0.05)).timeout.connect(func() -> void:
+			main.get_tree().create_timer(maxf(wait, 0.05)).timeout.connect(Alive.then(piece, func(piece: Node3D) -> void:
 				if _alive(piece):
-					_burrow_out(piece))
+					_burrow_out(piece)))
 		# --- stealth
 		0x2E200:
 			s["stealth"] = true
@@ -613,9 +614,9 @@ func _run(v: int, piece: Node3D, power: String, _slot: int) -> void:
 		0xE4301:
 			_stop(piece, "burst")
 		0xE4320:  # an eel's burst: one tick a second after
-			main.get_tree().create_timer(1.0).timeout.connect(func() -> void:
+			main.get_tree().create_timer(1.0).timeout.connect(Alive.then(piece, func(piece: Node3D) -> void:
 				if _alive(piece):
-					_payload(piece, power, piece.position))
+					_payload(piece, power, piece.position)))
 		# --- summonings
 		0x31000, 0x31008:  # skeletons: count per cast, each a random entry of its summon list
 			var list := _summon_list(piece)

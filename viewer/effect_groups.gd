@@ -598,11 +598,13 @@ func cast(name: String, caster: Node3D, from: Vector3, target: Node3D, to: Vecto
 			var harmful := int(tags.get(t + BUFF_HARMFUL, 0)) == 1
 			var on := target if harmful or caster == null else caster
 			_buff(g, power, t, _group_name(g, tags[t]), on, to if on == target else from, buff_seconds(g, power, harmful))
+	var who := [target, caster]  # (held in a list: either may be gone by then)
 	var land := func() -> void:
-		var spot: Vector3 = target.position if target != null and is_instance_valid(target) else to
-		contact_frame(power, caster if caster != null and is_instance_valid(caster) else null, from)
+		var hit: Node3D = who[0] if is_instance_valid(who[0]) else null
+		var spot: Vector3 = hit.position if hit != null else to
+		contact_frame(power, who[1] if is_instance_valid(who[1]) else null, from)
 		if tags.has(TARGET_IMPACT):
-			play(_group_name(g, tags[TARGET_IMPACT]), target if target != null and is_instance_valid(target) else null, spot)
+			play(_group_name(g, tags[TARGET_IMPACT]), hit, spot)
 		for t: int in LANDING_ACTORS:
 			if tags.has(t):
 				var actor := "Actor\\" + String(g.call("sno_name", 1, tags[t])) + ".acr"
@@ -617,9 +619,10 @@ func cast(name: String, caster: Node3D, from: Vector3, target: Node3D, to: Vecto
 		var time := from.distance_to(to) / PROJECTILE_SPEED
 		var t := create_tween()
 		t.tween_property(flying, "position", to + lift, time)
+		var shown := [flying]
 		t.tween_callback(func() -> void:
-			if is_instance_valid(flying):
-				ParticleSystemLib.let_go(flying)  # its trail stays and fades where it was
+			if is_instance_valid(shown[0]):
+				ParticleSystemLib.let_go(shown[0])  # its trail stays and fades where it was
 			land.call())
 	else:
 		get_tree().create_timer(CONTACT_TIME).timeout.connect(land)

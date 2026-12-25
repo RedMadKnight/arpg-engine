@@ -2021,9 +2021,9 @@ func effect_release(node: Node3D, cap: float) -> void:
 		lasts = minf(float(node.get_meta("effect_life")), cap)
 	else:
 		_fade_effect(node, lasts)
-	get_tree().create_timer(maxf(lasts, 0.05)).timeout.connect(func() -> void:
+	get_tree().create_timer(maxf(lasts, 0.05)).timeout.connect(Alive.then(node, func(node: Node3D) -> void:
 		if is_instance_valid(node):
-			ParticleSystem.let_go(node))  # its particles play their outro
+			ParticleSystem.let_go(node)))  # its particles play their outro
 
 
 ## An effect with no animation to end it: its glow materials (_glow_materials) fade out over the last
@@ -3116,6 +3116,7 @@ func _fill_player_box(g: Object, root: Node3D) -> void:
 
 
 const SkillsLib := preload("res://viewer/skills.gd")
+const Alive := preload("res://viewer/alive.gd")
 const HudScript := preload("res://viewer/hud.gd")
 const QuestTracker := preload("res://viewer/quest_tracker.gd")
 const JournalScript := preload("res://viewer/journal.gd")
@@ -6100,14 +6101,14 @@ func knock_back(piece: Node3D, magnitude: float, height := KNOCKBACK_HEIGHT, gra
 	var g := _native_game()
 	var flies := g != null and _act_once(g, piece, TAG_KNOCK_BACK, true, 0.05, false) >= 0.0  # its Knock Back pose
 	var fly := create_tween()
-	fly.tween_method(func(t: float) -> void:
+	fly.tween_method(Alive.at(piece, func(piece: Node3D, t: float) -> void:
 		if is_instance_valid(piece):
-			piece.position = from.lerp(to, t) + Vector3(0, 0, 4.0 * top * t * (1.0 - t)), 0.0, 1.0, seconds)
+			piece.position = from.lerp(to, t) + Vector3(0, 0, 4.0 * top * t * (1.0 - t))), 0.0, 1.0, seconds)
 	if flies:
-		fly.finished.connect(func() -> void:  # landed: Knock Back Land, else back to its idle
+		fly.finished.connect(Alive.then(piece, func(piece: Node3D) -> void:  # landed: Knock Back Land, else back to its idle
 			if is_instance_valid(piece) and not piece.get_meta("dead", false) \
 					and _act_once(g, piece, TAG_KNOCK_BACK_LAND, false, 0.05, false) < 0.0:
-				_rest(piece))
+				_rest(piece)))
 
 
 ## --- A skill's own buff on the hero (SkillsLib.generic_buff, stack_buff): a power that sets Generic
@@ -7718,9 +7719,9 @@ func _close_portal_piece() -> void:
 		if String(i["map"]) == "default" and String(i["tag"]).to_lower().begins_with("clos"):
 			picked = piece
 			_play_on_picked(i)
-			get_tree().create_timer(1.5).timeout.connect(func() -> void:
+			get_tree().create_timer(1.5).timeout.connect(Alive.then(piece, func(piece: Node3D) -> void:
 				if is_instance_valid(piece):
-					piece.queue_free())
+					piece.queue_free()))
 			return
 	piece.queue_free()
 
@@ -8503,9 +8504,9 @@ func _swing_trails(fast := 1.0) -> void:
 			lay_trail(t[1], t[0], t[4], t[2], t[3])
 			continue
 		var mesh: Node3D = t[0]
-		get_tree().create_timer(float(stroke[0]) / fast).timeout.connect(func() -> void:
+		get_tree().create_timer(float(stroke[0]) / fast).timeout.connect(Alive.then(mesh, func(mesh: Node3D) -> void:
 			if is_instance_valid(mesh) and String(walker_player.current_animation) == "hero/attack":
-				lay_trail(t[1], mesh, t[4], t[2], t[3], (float(stroke[1]) - float(stroke[0])) / fast))
+				lay_trail(t[1], mesh, t[4], t[2], t[3], (float(stroke[1]) - float(stroke[0])) / fast)))
 
 
 ## The hero's armour: a component for every body slot (Outfit.COMPONENT_NAMES: 0 naked to 6 heavy B;
@@ -9655,10 +9656,10 @@ func _break_thing(g: Object, piece: Node3D) -> void:
 		if sfx != null:
 			sfx.call("play_hit", SfxLib.hero_blow(player_choice), piece.global_position)
 		var length := _act_once(g, piece, TAG_DEATH, true, 0.05, false)
-		get_tree().create_timer(maxf(length, 0.5)).timeout.connect(func() -> void:
+		get_tree().create_timer(maxf(length, 0.5)).timeout.connect(Alive.then(piece, func(piece: Node3D) -> void:
 			if is_instance_valid(piece):
 				piece.set_meta("broken", false)
-				_rest(piece))
+				_rest(piece)))
 		return
 	piece.set_meta("broken", true)
 	_mark_used(piece, "broken")
@@ -9675,9 +9676,9 @@ func _break_thing(g: Object, piece: Node3D) -> void:
 		if wait <= 0.0:
 			_chest_trap(g, piece, walker)
 		else:
-			get_tree().create_timer(wait).timeout.connect(func() -> void:
+			get_tree().create_timer(wait).timeout.connect(Alive.then(piece, func(piece: Node3D) -> void:
 				if is_instance_valid(piece):
-					_chest_trap(g, piece, walker))
+					_chest_trap(g, piece, walker)))
 	piece.set_meta("looted", true)
 	if sfx != null:
 		sfx.call("play_hit", SfxLib.hero_blow(player_choice), piece.global_position)
@@ -9690,10 +9691,10 @@ func _break_thing(g: Object, piece: Node3D) -> void:
 	var sink := create_tween()
 	sink.tween_interval(REMAINS_TIME)
 	sink.tween_property(piece, "position:z", -SINK_DEPTH, SINK_TIME).as_relative()
-	sink.tween_callback(func() -> void:
+	sink.tween_callback(Alive.then(piece, func(piece: Node3D) -> void:
 		if is_instance_valid(piece):
 			piece.visible = false
-			piece.process_mode = Node.PROCESS_MODE_DISABLED)
+			piece.process_mode = Node.PROCESS_MODE_DISABLED))
 
 
 ## A chest's trap (braki2 132), checked when a Chest (1) is opened and a Breakable Chest (23) broken by
@@ -10762,7 +10763,7 @@ func _ragdoll_falls(piece: Node3D, wait := 0.05) -> bool:
 	piece.set_meta("ragdolled", true)
 	piece.set_meta("tipped", true)
 	var player := _actor_player(piece)
-	get_tree().create_timer(maxf(wait, 0.01)).timeout.connect(func() -> void:  # from the pose shown then
+	get_tree().create_timer(maxf(wait, 0.01)).timeout.connect(Alive.then(piece, func(piece: Node3D) -> void:  # from the pose shown then
 		if not is_instance_valid(piece) or not is_instance_valid(sk):
 			return
 		physics.space = piece.get_parent() as Node3D
@@ -10772,7 +10773,7 @@ func _ragdoll_falls(piece: Node3D, wait := 0.05) -> bool:
 		if player != null:
 			player.stop(true)
 			player.active = false
-		physics.drop_bones(sk, parts, 0.25, Callable(), rd.get("mat", {}), rd["joints"]))
+		physics.drop_bones(sk, parts, 0.25, Callable(), rd.get("mat", {}), rd["joints"])))
 	get_tree().create_timer(maxf(wait, 0.0) + RAGDOLL_LIE).timeout.connect(_settle_dead.bind(piece))
 	return true
 
@@ -10831,9 +10832,9 @@ func _tip_over(piece: Node3D) -> float:
 	piece.set_meta("tipped", true)
 	var upright := piece.basis
 	var tip := create_tween()
-	tip.tween_method(func(f: float) -> void:
+	tip.tween_method(Alive.at(piece, func(piece: Node3D, f: float) -> void:
 		if is_instance_valid(piece):
-			piece.basis = upright * Basis(Vector3(0, 1, 0), -PI / 2.0 * f), 0.0, 1.0, DEATH_FALL) \
+			piece.basis = upright * Basis(Vector3(0, 1, 0), -PI / 2.0 * f)), 0.0, 1.0, DEATH_FALL) \
 			.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
 	return DEATH_FALL
 
@@ -11210,9 +11211,9 @@ func _warm_flash(root: Node3D) -> void:
 			one.mesh = shape
 			one.material_override = m
 			quad.add_child(one)
-	get_tree().create_timer(2.0).timeout.connect(func() -> void:
+	get_tree().create_timer(2.0).timeout.connect(Alive.then(quad, func(quad: Node) -> void:
 		if is_instance_valid(quad):
-			quad.queue_free())
+			quad.queue_free()))
 
 
 ## A tiny quad laid out in memory as the game's models are read (each point with normal, tangent, colour and two
@@ -11366,16 +11367,18 @@ func _hardpoint_follower(g: Object, piece: Node3D, app: String, hash: int) -> Ca
 	var bone := int(hp.get("bone", -1))
 	var own := Transform3D(Basis(hp.get("rotation", Quaternion.IDENTITY) as Quaternion), at)
 	var found := [null, Transform3D.IDENTITY]  # the skeleton, the hardpoint on its bone
+	var who := [piece]  # (held in a list: it may go before what follows it)
 	return func() -> Variant:
-		if not is_instance_valid(piece) or not piece.is_inside_tree() or not piece.visible:
+		if not is_instance_valid(who[0]) or not (who[0] as Node3D).is_inside_tree() or not (who[0] as Node3D).visible:
 			return null
+		var body := who[0] as Node3D
 		if bone < 0:
-			var stood := piece.global_transform * own
+			var stood := body.global_transform * own
 			return Transform3D(stood.basis.orthonormalized(), stood.origin)
-		if not is_instance_valid(found[0]) or not piece.is_ancestor_of(found[0]):
-			var skels := ModelLoader.find_all(piece, "Skeleton3D")
+		if not is_instance_valid(found[0]) or not body.is_ancestor_of(found[0]):
+			var skels := ModelLoader.find_all(body, "Skeleton3D")
 			if skels.is_empty() or bone >= (skels[0] as Skeleton3D).get_bone_count():
-				return _hardpoint_now(g, piece, app, hash)
+				return _hardpoint_now(g, body, app, hash)
 			found[0] = skels[0]
 			found[1] = (skels[0] as Skeleton3D).get_bone_global_rest(bone).affine_inverse() * own
 		var skel := found[0] as Skeleton3D
@@ -12502,14 +12505,14 @@ func _fly_drop(piece: Node3D, from: Vector3) -> void:
 		label.visible = false
 	piece.position = start
 	var fly := create_tween()
-	fly.tween_method(func(t: float) -> void:
+	fly.tween_method(Alive.at(piece, func(piece: Node3D, t: float) -> void:
 		if not is_instance_valid(piece):
 			return
 		var p := start.lerp(land, t)
 		p.z += DROP_FLY_HEIGHT * 4.0 * t * (1.0 - t)
 		piece.position = p
-		piece.rotation = Vector3(TAU * (1.0 - t), 0.0, spin), 0.0, 1.0, DROP_FLY_TIME)
-	fly.tween_callback(func() -> void:
+		piece.rotation = Vector3(TAU * (1.0 - t), 0.0, spin)), 0.0, 1.0, DROP_FLY_TIME)
+	fly.tween_callback(Alive.then(piece, func(piece: Node3D) -> void:
 		if is_instance_valid(piece):
 			piece.position = land
 			piece.rotation = Vector3(0, 0, spin)
@@ -12521,7 +12524,7 @@ func _fly_drop(piece: Node3D, from: Vector3) -> void:
 			if sfx != null:
 				var land_sound := _item_sound(piece.get_meta("loot"), TAG_LANDING_SOUND)
 				if not land_sound.is_empty():
-					sfx.call("play_at", land_sound, piece.global_position))
+					sfx.call("play_at", land_sound, piece.global_position)))
 
 
 ## Auto pickup: what is walked over is taken (_auto_pick) within the globals' base gold pickup radius
@@ -12800,11 +12803,11 @@ func _drop_power_globe(g: Object) -> void:
 		return
 	var piece: Node3D = drops.back()
 	get_tree().create_timer(GLORY_AUTO_AFTER).timeout.connect(_glory_globe_auto.bind(piece))
-	get_tree().create_timer(GLORY_GLOBE_LIFE).timeout.connect(func() -> void:
+	get_tree().create_timer(GLORY_GLOBE_LIFE).timeout.connect(Alive.then(piece, func(piece: Node3D) -> void:
 		if is_instance_valid(piece) and drops.has(piece):  # not taken in time: gone
 			drops.erase(piece)
 			_actor_gone(piece)
-			piece.queue_free())
+			piece.queue_free()))
 
 
 ## GLORY_AUTO_AFTER after it lands, a power globe still lying goes to a living hero within reach.
@@ -17309,9 +17312,9 @@ func _dismiss_hero_pet(e: Dictionary, dies := false) -> void:
 	if fall <= 0.0:
 		_take_out_piece(piece)
 		return
-	get_tree().create_timer(fall + 0.05).timeout.connect(func() -> void:
+	get_tree().create_timer(fall + 0.05).timeout.connect(Alive.then(piece, func(piece: Node3D) -> void:
 		if is_instance_valid(piece):
-			_take_out_piece(piece))
+			_take_out_piece(piece)))
 
 
 ## A boneless piece (a power's proxy, all effects) taken out: no longer an actor at once, its effects' last seen.
@@ -17333,9 +17336,9 @@ func _fade_out_piece(piece: Node3D) -> void:
 	if not had:
 		_take_out_piece(piece)
 		return
-	get_tree().create_timer(EFFECTS_LAST).timeout.connect(func() -> void:
+	get_tree().create_timer(EFFECTS_LAST).timeout.connect(Alive.then(piece, func(piece: Node3D) -> void:
 		if is_instance_valid(piece):
-			_take_out_piece(piece))
+			_take_out_piece(piece)))
 
 
 ## The hero's pets die (braki2 205): at its death all of them, at a greater rift's start (rift) all but
@@ -19630,9 +19633,9 @@ func _door_opening(piece: Node3D) -> void:
 	var player := _actor_player(piece)
 	var length := player.current_animation_length if player != null and player.is_playing() \
 			and String(player.current_animation).begins_with("act/") else 0.0
-	get_tree().create_timer(maxf(length, 0.05)).timeout.connect(func() -> void:
+	get_tree().create_timer(maxf(length, 0.05)).timeout.connect(Alive.then(piece, func(piece: Node3D) -> void:
 		if is_instance_valid(piece) and piece.get_meta("opened", false):
-			scripting.call("door_opened", piece))
+			scripting.call("door_opened", piece)))
 
 
 ## A gate (gates.gd) shown `at` of its way open: its Opening animation held there (closed: its idle).
@@ -19753,9 +19756,9 @@ func _open_treasure(piece: Node3D, wait := 0.0) -> void:
 	if wait <= 0.0:
 		_drop_treasure(g, tc, piece.position)
 		return
-	get_tree().create_timer(wait).timeout.connect(func() -> void:
+	get_tree().create_timer(wait).timeout.connect(Alive.then(piece, func(piece: Node3D) -> void:
 		if is_instance_valid(piece):
-			_drop_treasure(g, tc, piece.position))
+			_drop_treasure(g, tc, piece.position)))
 
 
 ## A gizmo of the Chest kind (gizmo type 1: chests, corpses, weapon racks) opened (braki 37). Its
@@ -19792,18 +19795,18 @@ func _open_chest(piece: Node3D, opening: Dictionary) -> bool:
 		_mark_used(piece, "opened")
 	else:
 		_open_treasure(piece, contact)
-		get_tree().create_timer(maxf(contact, 0.01)).timeout.connect(func() -> void:  # with the treasure
+		get_tree().create_timer(maxf(contact, 0.01)).timeout.connect(Alive.then(piece, func(piece: Node3D) -> void:  # with the treasure
 			if is_instance_valid(piece):
-				_chest_trap(g, piece, walker))
+				_chest_trap(g, piece, walker)))
 	var chance := float(tags.get(TAG_CHANCE_TO_SPAWN, 0.0))
 	var encounter := int((info.get("sno_tags", {}) as Dictionary).get(TAG_SPAWNED_ENCOUNTER,
 			tags.get(TAG_SPAWNED_ENCOUNTER, -1)))
 	if chance > 0.0 and encounter >= 0 and randf() < chance:
 		var entrance := int(tags.get(TAG_SPAWNED_MONSTER_ANIM, -1))
 		var wait := contact if int(tags.get(TAG_SYNC_SPAWN_TO_ANIM, 1)) != 0 else 0.0
-		get_tree().create_timer(maxf(wait, 0.01)).timeout.connect(func() -> void:
+		get_tree().create_timer(maxf(wait, 0.01)).timeout.connect(Alive.then(piece, func(piece: Node3D) -> void:
 			if is_instance_valid(piece):
-				_wreck_spawn(g, piece, 1.0, encounter, entrance))
+				_wreck_spawn(g, piece, 1.0, encounter, entrance)))
 	if int(tags.get(TAG_CHEST_REMOVES_COLLISION, 0)) != 0:
 		for b: Dictionary in blockers:
 			if b["piece"] == piece:
@@ -19982,9 +19985,9 @@ func _step_particle(file: String, node: Node3D) -> void:
 		return
 	var fx := effect_at(file, node.position, node.rotation.z)
 	if fx != null:
-		get_tree().create_timer(STEP_LASTS).timeout.connect(func() -> void:
+		get_tree().create_timer(STEP_LASTS).timeout.connect(Alive.then(fx, func(fx: Node3D) -> void:
 			if is_instance_valid(fx):
-				fx.queue_free())
+				fx.queue_free()))
 
 
 ## The game's camera (Observer\<name>.obs) for the isometric view: its field of view, its angle above
@@ -20662,15 +20665,15 @@ func _watch_looks(piece: Node3D, ani: String, at_end := false) -> void:
 			if float(j[0]) <= 0.0:
 				jolt(String(j[1]), piece)
 			else:
-				get_tree().create_timer(float(j[0])).timeout.connect(func() -> void:
+				get_tree().create_timer(float(j[0])).timeout.connect(Alive.then(piece, func(piece: Node3D) -> void:
 					if is_instance_valid(piece) and piece.is_inside_tree():
-						jolt(String(j[1]), piece))
+						jolt(String(j[1]), piece)))
 		if not (info[3] as Array).is_empty() and piece.has_meta("app"):
 			var points: Array = Attachments.native_json(g.call("appearance_info", String(piece.get_meta("app")))) \
 					.get("hardpoints", [])
 			for t: Array in info[3]:
-				get_tree().create_timer(maxf(float(t[0]), 0.0)).timeout.connect(func() -> void:
-					lay_trail(String(t[1]), piece, points, int(t[2]), int(t[3])))
+				get_tree().create_timer(maxf(float(t[0]), 0.0)).timeout.connect(Alive.then(piece, func(piece: Node3D) -> void:
+					lay_trail(String(t[1]), piece, points, int(t[2]), int(t[3]))))
 	var steps: Array = (info[0] as Array).duplicate()
 	var opening := _act_animation(g, piece, TAG_OPENING)
 	if ani == opening:
@@ -20681,9 +20684,9 @@ func _watch_looks(piece: Node3D, ani: String, at_end := false) -> void:
 		if at_end or float(e[0]) <= 0.0:
 			_set_look(piece, int(e[1]))
 		else:
-			get_tree().create_timer(float(e[0])).timeout.connect(func() -> void:
+			get_tree().create_timer(float(e[0])).timeout.connect(Alive.then(piece, func(piece: Node3D) -> void:
 				if is_instance_valid(piece):
-					_set_look(piece, int(e[1])))
+					_set_look(piece, int(e[1]))))
 
 
 ## Other copies of the same actor at the same place: a world can place one in its usual marker set and
@@ -21644,13 +21647,14 @@ func _ally_shot(from: Variant, at: Variant, power: String, blow: Callable) -> vo
 	var end := foe.position + lift
 	var way := end - start
 	var node: Node3D = effect_at(String(looks["projectile"]), start, atan2(way.y, way.x))
+	var shot := [node]  # (held in a list: it may be gone before it lands)
 	var fly := create_tween()
 	fly.tween_method(func(t: float) -> void:
-		if node != null and is_instance_valid(node):
-			node.position = start.lerp(end, t), 0.0, 1.0, maxf(way.length() / maxf(_monster_projectile_speed(piece), 1.0), 0.05))
+		if is_instance_valid(shot[0]):
+			(shot[0] as Node3D).position = start.lerp(end, t), 0.0, 1.0, maxf(way.length() / maxf(_monster_projectile_speed(piece), 1.0), 0.05))
 	fly.tween_callback(func() -> void:
-		if node != null and is_instance_valid(node):
-			ParticleSystem.let_go(node)
+		if is_instance_valid(shot[0]):
+			ParticleSystem.let_go(shot[0])
 		blow.call())
 
 
@@ -21745,14 +21749,14 @@ func fade_shown(piece: Node3D, on: bool) -> void:
 	var tween := piece.create_tween().set_parallel(true)  # bound to the piece: gone with it
 	for m: Node in meshes:
 		tween.tween_property(m, "transparency", 0.0 if on else 1.0, FADE_TIME)
-	tween.chain().tween_callback(func() -> void:
+	tween.chain().tween_callback(Alive.then(piece, func(piece: Node3D) -> void:
 		if not is_instance_valid(piece):
 			return
 		if not on:
 			piece.visible = false
 		for m: Variant in meshes:
 			if is_instance_valid(m):
-				(m as GeometryInstance3D).transparency = 0.0)
+				(m as GeometryInstance3D).transparency = 0.0))
 	piece.set_meta("fade_tween", tween)
 
 
@@ -23035,7 +23039,7 @@ func _brain_summon(w: Dictionary, piece: Node3D, player: AnimationPlayer, to_her
 	var length := _power_act(g, piece, String(w.get("power", "")), TAG_SUMMON)
 	if length <= 0.0:
 		length = _act_once(g, piece, TAG_ATTACK, false)
-	get_tree().create_timer(maxf(length, 0.4) * SUMMON_AT).timeout.connect(func() -> void:
+	get_tree().create_timer(maxf(length, 0.4) * SUMMON_AT).timeout.connect(Alive.then(piece, func(piece: Node3D) -> void:
 		if not is_instance_valid(piece) or piece.get_meta("dead", false):
 			return
 		for i in count:
@@ -23049,7 +23053,7 @@ func _brain_summon(w: Dictionary, piece: Node3D, player: AnimationPlayer, to_her
 					at = piece.position
 			var kid := summon_by(piece, String(kinds[randi() % kinds.size()]), at)
 			if kid != null:
-				(w["summoned"] as Array).append(kid))
+				(w["summoned"] as Array).append(kid)))
 
 
 ## A monster `actor` summoned by `owner` at the walkable ground nearest `at` (climbing out when `rise`):
@@ -23714,9 +23718,9 @@ func _follower_falls() -> void:
 	if fall <= 0.0:
 		_take_out_piece(piece)
 		return
-	get_tree().create_timer(fall + 0.05).timeout.connect(func() -> void:
+	get_tree().create_timer(fall + 0.05).timeout.connect(Alive.then(piece, func(piece: Node3D) -> void:
 		if is_instance_valid(piece):
-			_take_out_piece(piece))
+			_take_out_piece(piece)))
 
 
 ## Whether nothing that stops a missile stands between a monster and the hero (walk_map.missile_reach).
@@ -25472,9 +25476,9 @@ func _critter_dies(g: Object, piece: Node3D) -> void:
 	_change_look(piece, MESSAGE_DEAD)
 	_actor_sounds(piece, MESSAGE_DEAD)
 	var length := _act_once(g, piece, TAG_DEATH, true, 0.05, false)
-	get_tree().create_timer(maxf(length, 0.0) + 0.05).timeout.connect(func() -> void:
+	get_tree().create_timer(maxf(length, 0.0) + 0.05).timeout.connect(Alive.then(piece, func(piece: Node3D) -> void:
 		if is_instance_valid(piece):
-			_corpse_life(piece))
+			_corpse_life(piece)))
 
 
 ## A way round the bodies in `body`'s way to `goal`: a path that keeps clear of every body near it
@@ -27950,9 +27954,9 @@ func scripted_blow(piece: Node3D, tag: int) -> void:
 			var rock := _rock_over(ground)
 			if rock != null:
 				ground.set_meta("struck", true)  # the rock it shakes loose breaks it where it lands
-				get_tree().create_timer(BLOW_AT).timeout.connect(func() -> void:
+				get_tree().create_timer(BLOW_AT).timeout.connect(Alive.then(rock, func(rock: Node3D) -> void:
 					if is_instance_valid(rock) and not rock.get_meta("let_go", false):
-						_let_go(rock, rock.position.z - _z_range(rock).x))
+						_let_go(rock, rock.position.z - _z_range(rock).x)))
 
 
 ## A rock over `ground`: hanging there, or let go and not landed yet.
@@ -28207,7 +28211,7 @@ func _shatter(g: Object, piece: Node3D, as_it_stands := false, throw := true, la
 	var player := _actor_player(piece)
 	if not as_it_stands:
 		_act_once(g, piece, TAG_DEATH, true, 0.05, false)  # the broken pose the game starts from
-	get_tree().create_timer(0.0 if as_it_stands else 0.07).timeout.connect(func() -> void:
+	get_tree().create_timer(0.0 if as_it_stands else 0.07).timeout.connect(Alive.then(piece, func(piece: Node3D) -> void:
 		if not is_instance_valid(piece) or not is_instance_valid(sk):
 			return
 		player.stop(true)
@@ -28241,7 +28245,7 @@ func _shatter(g: Object, piece: Node3D, as_it_stands := false, throw := true, la
 				part["reach"] = float(info["reach"]) * scale
 				part["mass"] = float(info["mass"])
 			parts.append(part)
-		physics.drop_bones(sk, parts, 0.25, landed, rd.get("mat", {}), rd.get("joints", []) if not shaped.is_empty() else []))
+		physics.drop_bones(sk, parts, 0.25, landed, rd.get("mat", {}), rd.get("joints", []) if not shaped.is_empty() else [])))
 	return true
 
 
@@ -28354,9 +28358,9 @@ func _fall_apart(g: Object, piece: Node3D) -> bool:
 	if piece.get_meta("creature", false) and piece.get_meta("posed", false) \
 			and _act_animation(g, piece, TAG_DEAD).is_empty() and _ragdoll_falls(piece):
 		return true  # a creature whose death the game leaves to its physics (as monsters')
-	get_tree().create_timer(fall + 0.05).timeout.connect(func() -> void:
+	get_tree().create_timer(fall + 0.05).timeout.connect(Alive.then(piece, func(piece: Node3D) -> void:
 		if is_instance_valid(piece):
-			_act_once(g, piece, TAG_DEAD, true, 0.1, false))
+			_act_once(g, piece, TAG_DEAD, true, 0.1, false)))
 	return true
 
 

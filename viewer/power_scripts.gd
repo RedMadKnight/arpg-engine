@@ -52,6 +52,7 @@ const Lua := preload("res://viewer/lua_vm.gd")
 const HydraMonsters := preload("res://viewer/hydra_monsters.gd")
 const ParticleSystemLib := preload("res://viewer/particle_system.gd")
 const SkillsLib := preload("res://viewer/skills.gd")
+const Alive := preload("res://viewer/alive.gd")
 const SetBonusesLib := preload("res://viewer/set_bonuses.gd")
 
 const HERO := 1.0
@@ -3182,10 +3183,10 @@ func _hydra_rest() -> void:
 				continue
 			var mover := piece
 			var move := main.create_tween()
-			move.tween_method(func(q: Vector3) -> void:
+			move.tween_method(Alive.at(mover, func(mover: Node3D, q: Vector3) -> void:
 				if is_instance_valid(mover):
 					mover.position = q
-					main.call("_move_body", mover), from, to, maxf(_flat(from, to) / TICKS, 0.05))  # 1 a tick
+					main.call("_move_body", mover)), from, to, maxf(_flat(from, to) / TICKS, 0.05))  # 1 a tick
 		return [_list(out)])
 	# the functions done from their names before (the clean-room description _opis_hydra_byname, part A)
 	for flag: String in ["PowerBuffSetUndispellable", "PowerBuffSetKeepForProfileSnapshot"]:

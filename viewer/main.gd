@@ -7275,7 +7275,7 @@ func _skill_lands(power: String, name: String, aim := Vector3(NAN, 0, 0), reach 
 
 
 ## T or the portal button: the town portal (UseStoneOfRecall, the hero's town-portal key). Refused
-## where the level area the hero stands in has the "town portal not allowed" flag, and while its
+## where the level area the hero stands in has the "town portal not allowed" flag, in a boss fight, and while its
 ## Cooldown Time runs; there is no rule of the town's waypoint. Else the cast starts: Player Town
 ## Portal (script event 18) is sent and the hero plays the power's Animation Tag for its Looping
 ## Animation Time (0x40480); walking away or dying (a blow too, when CAST_HIT_STOPS) stops it, and
@@ -7291,9 +7291,10 @@ const TAG_LOOPING_TIME := 0x40480     # Looping Animation Time: the town portal'
 const TAG_GENERIC_GROUP_0 := 0x40205  # Generic Effect Group 0: the proxy plays it where the hero stood
 const PROXY_LIFE := 2.0               # the globals' generic proxy is removed after 2 s
 const STONE_USED_EVENT := "StoneOfRecallUsed"  # the user event sent for the hero in the town (quests wait for it)
-## The LevelArea flag "town portal not allowed" (dwFlags): bit 7 (ours: read over every .lvl, only
-## the boss arenas, Belial's, Azmodan's, Diablo's and Adria's, and the duel world carry it).
-const AREA_NO_TOWN_PORTAL := 0x80
+## The LevelArea flag "town portal not allowed" (dwFlags): bit 4 (the towns, the way into Westmarch).
+## Bit 7, on the boss arenas, only stills the followers' banter: once the boss is dead the portal is
+## the way out of Adria's arena.
+const AREA_NO_TOWN_PORTAL := 0x10
 const CAST_HIT_STOPS := false  # whether a blow stops the cast: the power's tags do not say (ours: no)
 ## The town portal under way: {"stage", "wait" (s), "until" (_now, set when the wait starts), ...}.
 ## Stages: "cast", "enter", "moved", "show", "exit" to the town; "back", "going_home" from it.
@@ -7316,6 +7317,9 @@ func _open_portal() -> void:
 	if _town_portal_barred(g):
 		_status("%s: %s" % [_word("Town Portal"), "not allowed here"])
 		return
+	if _boss_fight_holds():
+		_status("%s: %s" % [_word("Town Portal"), "not during a boss fight"])
+		return
 	var now := _now()
 	if float(skill_ready.get(power, 0.0)) > now:
 		_status(_word("This skill is not ready."))
@@ -7332,6 +7336,11 @@ func _open_portal() -> void:
 	recall = {"stage": "cast", "wait": length, "key": key, "power": power, "life": life}
 	if scripting != null:
 		scripting.call("town_portal_cast")
+
+
+## Whether a boss fight the hero takes part in bars the town portal and the waypoints (In_Boss_Encounter).
+func _boss_fight_holds() -> bool:
+	return bool(boss_run.get("in", false))
 
 
 ## Whether the level area the hero stands in bars the town portal (AREA_NO_TOWN_PORTAL).
@@ -14491,6 +14500,9 @@ func _travel_to_waypoint(place: Dictionary) -> void:
 	var area := String(place["area"])
 	if current_hero.is_empty() or walker == null:
 		_status("waypoints are used by a hero being played")
+		return
+	if _boss_fight_holds():
+		_status("not during a boss fight")
 		return
 	if _now() < portal_next_time:
 		return

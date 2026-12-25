@@ -1417,7 +1417,8 @@ func _formula(slot: int) -> float:
 		return float(cache[slot])
 	var g := _g()
 	var power := String(current["power"])
-	var values: Dictionary = SkillsLib.context(String(current.get("runes_of", power)), 1)
+	var values: Dictionary = SkillsLib.context(String(current.get("runes_of", power)), 1) if _hero_side(current) \
+			else SkillsLib.damage_values(power, main.call("_damage_table"))  # a monster's, a trap's: the levels table's
 	values["0,%d,-2,0" % ATTR_ITEM_POWER_PASSIVE] = float(current["value"])
 	values["0,%d,%d,0" % [ATTR_ITEM_POWER_PASSIVE, int(current["handle"])]] = float(current["value"])
 	var r: Dictionary = g.call("power_evaluate", power, SkillsLib.formula_tag(slot), values, "maximum", 0) if g != null else {}
@@ -1518,10 +1519,10 @@ func _payload(x: Variant) -> Dictionary:
 	return list[i] if i >= 0 and i < list.size() else {}
 
 
-## A payload reaches actor `id`: a thing breaks; a foe takes the weapon's blow times the scalar (and
-## each added damage) of its kind, then the payload's controls. A monster's payload reaches only the
-## hero: the owner's blow (main.gd monster_blow, its whole; monster_hit when the owner is gone) times
-## the scalar (and each added damage), through main.gd hurt_hero (its controls not read: ours).
+## A payload reaches actor `id`: a thing breaks; a foe takes the weapon's blow times the scalar and
+## the damage added to it, each of its kind, then the payload's controls. A monster's payload reaches
+## only the hero: the owner's blow (main.gd monster_blow; monster_hit when the owner is gone) times the
+## scalar and the damage added, kind by kind, through main.gd hurt_hero (its controls not read: ours).
 func _deliver(p: Dictionary, id: Variant) -> void:
 	var piece := _piece(id)
 	if not p.is_empty() and _hero_side(current) and id != HERO and not bool(current.get("first_hit", false)) \
@@ -1553,8 +1554,9 @@ func _deliver(p: Dictionary, id: Variant) -> void:
 	if not _is_foe(piece):
 		return
 	if bool(current.get("helper", false)):  # someone a script has fight on the hero's side: a friend's blow
-		if float(p["scalar"]) > 0.0:  # (not the hero's: no critical, no gain of his)
-			main.call("_wound_foe", piece, float(main.call("_life_top", piece)) * float(main.GUARD_DAMAGE_SHARE) * minf(float(p["scalar"]), 1.0))
+		var share := 1.0 if not (p["extra"] as Array).is_empty() else minf(float(p["scalar"]), 1.0)
+		if share > 0.0:  # (not the hero's: no critical, no gain of his)
+			main.call("_wound_foe", piece, float(main.call("_life_top", piece)) * float(main.GUARD_DAMAGE_SHARE) * share)
 		current["hits"] = int(current["hits"]) + 1
 		return
 	var struck: Array = []
@@ -1582,10 +1584,13 @@ func _deliver(p: Dictionary, id: Variant) -> void:
 			"no_get_hit": _flag([p.get("PowerPayloadSetNeverCauseGetHit", 0.0)], 0)}
 	if float(p["scalar"]) > 0.0:
 		main.call("_hit_foes", [piece], weapon * float(p["scalar"]), String(p["kind"]), String(current["power"]), struck)
+	var over: Dictionary = main.dot_hit
+	for e: Array in p["extra"]:  # damage of its own, no share of the weapon's
+		main.dot_hit = over if bool(e[3]) else outer_dot
+		var added := _rolled(e)
+		if added > 0.0 and is_instance_valid(piece) and not piece.get_meta("dead", false):
+			main.call("_hit_foes", [piece], added, String(e[0]), String(current["power"]), struck)
 	main.dot_hit = outer_dot
-	for e: Array in p["extra"]:
-		if float(e[1]) > 0.0 and is_instance_valid(piece) and not piece.get_meta("dead", false):
-			main.call("_hit_foes", [piece], weapon * float(e[1]), String(e[0]), String(current["power"]), struck)
 	main.payload_flags = outer_flags
 	delivering_mode = outer_mode
 	current["hits"] = int(current["hits"]) + 1
@@ -1631,8 +1636,7 @@ func _deliver_reflected(p: Dictionary, piece: Node3D) -> void:
 	if float(p["scalar"]) > 0.0:
 		deal.call(base * float(p["scalar"]), String(p["kind"]))
 	for e: Array in p["extra"]:
-		if float(e[1]) > 0.0:
-			deal.call(base * float(e[1]), String(e[0]))
+		deal.call(_rolled(e) * float(current["reflect_scalar"]), String(e[0]))
 	current["hits"] = int(current["hits"]) + 1
 	if not is_instance_valid(piece) or piece.get_meta("dead", false):
 		return
@@ -1645,25 +1649,37 @@ func _deliver_reflected(p: Dictionary, piece: Node3D) -> void:
 			main.call("control_foe", piece, String(c[0]), float(c[1]), float(c[2]))
 
 
+## What an added damage of a payload comes to this time ([kind, minimum, spread, ...]): rolled per target.
+static func _rolled(e: Array) -> float:
+	return maxf(float(e[1]) + randf() * maxf(float(e[2]), 0.0), 0.0)
+
+
 func _deliver_to_hero(p: Dictionary) -> void:
 	var owner := _piece(current.get("owner", NO_ACTOR))
-	var base := 0.0
+	var blow := {}
 	if owner != null and owner != main.walker:
-		var blow: Dictionary = main.call("monster_blow", owner, true)
-		for k: String in blow:
-			base += float(blow[k])
+		blow = main.call("monster_blow", owner, true)
 	elif owner == main.walker and current.has("reflect_scalar"):
-		base = float(main.call("_weapon_hit"))  # the hero's projectile a monster reflected: the hero's blow
-	if base <= 0.0:
-		base = float(main.call("monster_hit", true))
-	base *= float(current.get("reflect_scalar", 1.0))
+		blow = {"physical": float(main.call("_weapon_hit"))}  # the hero's projectile a monster reflected: the hero's blow
+	if blow.is_empty():
+		blow = {"physical": float(main.call("monster_hit", true))}
+	var by := float(current.get("reflect_scalar", 1.0))
 	for d: Array in p.get("periodic", []):  # its whole evenly over its seconds (part 3, 3.4)
-		_hero_dot(String(d[0]) if not String(d[0]).is_empty() else "physical", float(d[1]), float(d[2]))
-	if float(p["scalar"]) > 0.0:
-		main.call("hurt_hero", base * float(p["scalar"]), String(p["kind"]) if not String(p["kind"]).is_empty() else "physical")
+		_hero_dot(String(d[0]) if not String(d[0]).is_empty() else "physical", float(d[1]), float(main.call("unscaled", float(d[2]))))
+	var dealt := {}  # kind -> damage
+	for k: String in blow:
+		var kind := String(p["kind"]) if not String(p["kind"]).is_empty() else k
+		dealt[kind] = float(dealt.get(kind, 0.0)) + float(blow[k]) * float(p["scalar"]) * by
 	for e: Array in p["extra"]:
-		if float(e[1]) > 0.0:
-			main.call("hurt_hero", base * float(e[1]), String(e[0]) if not String(e[0]).is_empty() else "physical")
+		var kind := String(e[0]) if not String(e[0]).is_empty() else "physical"
+		dealt[kind] = float(dealt.get(kind, 0.0)) + float(main.call("unscaled", _rolled(e))) * by
+	for kind: String in dealt:
+		if float(dealt[kind]) <= 0.0:
+			continue
+		if float(p.get("dot_seconds", 0.0)) > 0.0:
+			_hero_dot(kind, float(p["dot_seconds"]), float(dealt[kind]))
+		else:
+			main.call("hurt_hero", float(dealt[kind]), kind)
 	current["hits"] = int(current["hits"]) + 1
 
 
@@ -1681,7 +1697,7 @@ func _deliver_to_ally(p: Dictionary, piece: Node3D) -> void:
 		base = float(main.call("monster_hit", true))
 	var amount := base * float(p["scalar"])
 	for e: Array in p["extra"]:
-		amount += base * float(e[1])
+		amount += float(main.call("unscaled", _rolled(e)))
 	if amount > 0.0:
 		main.call("hurt_ally", piece, amount * float(main.call("_monster_damage_scalar")))
 	current["hits"] = int(current["hits"]) + 1
@@ -4252,22 +4268,24 @@ func _hydra_payloads() -> void:
 		var p := _payload(_arg(a, 0))
 		if not p.is_empty():
 			p["kind"] = _kind(_arg(a, 1))
+			for e: Array in p["extra"]:  # (what is added later keeps its own)
+				e[0] = p["kind"]
 		return [])
 	_h("PowerPayloadConvertToDOTDamageType", func(a: Array) -> Array:  # (payload, damage type, seconds[, procs])
 		var p := _payload(_arg(a, 0))
 		if not p.is_empty() and _num(a, 2) > 0.0:
-			var total := float(p["scalar"])
+			p["kind"] = _kind(_arg(a, 1))  # every kind's damage moved onto the one kind
 			for e: Array in p["extra"]:
-				total += float(e[1])
-			p["scalar"] = total  # every kind's damage moved onto the one kind
-			p["extra"] = []
-			p["kind"] = _kind(_arg(a, 1))
+				e[0] = p["kind"]
+				e[3] = true
 			p["dot_seconds"] = _num(a, 2)
 		return [])
-	_h("PowerPayloadAddDamage", func(a: Array) -> Array:  # (payload, damage type, scalar, ...)
+	# (payload, damage type, minimum, spread, ...): damage of its own (braki2 _opis_payload_damage 8b), no
+	# multiple of the owner's; kept as [kind, minimum, spread, dealt over the payload's seconds]
+	_h("PowerPayloadAddDamage", func(a: Array) -> Array:
 		var p := _payload(_arg(a, 0))
 		if not p.is_empty():
-			(p["extra"] as Array).append([_kind(_arg(a, 1)), _num(a, 2)])
+			(p["extra"] as Array).append([_kind(_arg(a, 1)), _num(a, 2), _num(a, 3), false])
 		return [])
 	# controls: [kind, seconds, amount, chance]
 	_h("PowerPayloadAddStun", func(a: Array) -> Array:  # (payload, chance, seconds)

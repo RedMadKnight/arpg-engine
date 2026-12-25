@@ -1504,8 +1504,8 @@ func _show_native_world(name: String) -> void:
 		var entry := {"m": m, "piece": null}  # for the scripts (scripting.gd), drawn or not
 		script_entries.append(entry)
 		var marker_name := actor.get_file().get_basename()
-		if String(m.get("dest_world", "")).is_empty() and actor_apps[actor][12] in [BossLib.GIZMO_BOSS_PORTAL,
-				GIZMO_TOWN_PORTAL]:
+		if actor_apps[actor][12] == BossLib.GIZMO_BOSS_PORTAL or actor_apps[actor][12] == GIZMO_TOWN_PORTAL \
+				and String(m.get("dest_world", "")).is_empty():  # (a boss's: its encounter's, whatever it says itself)
 			m = _boss_portal_mark(g, actor, m, int(actor_apps[actor][12]))
 			entry["m"] = m
 		if actor_apps[actor][11]:  # a portal: left out unless the story or the hero opens it
@@ -8172,6 +8172,16 @@ const PASSAGE_COVER := 10.0
 const PASSAGE_STANDS := 4.0
 
 
+## Whether what covers the cells `keys` stands on the straight line from `from` to `to`: a gate behind a
+## portal does not shut it (the demons' gate behind Siegebreaker's).
+func _stands_between(keys: Array, from: Vector3, to: Vector3) -> bool:
+	var a := Vector2(from.x, from.y)
+	var b := Vector2(to.x, to.y)
+	return keys.any(func(k: Vector2i) -> bool:
+		var c := Vector2(k.x + 0.5, k.y + 0.5) * walk_map.square
+		return Geometry2D.get_closest_point_to_segment(c, a, b).distance_to(c) <= walk_map.square)
+
+
 func _behind_closed_passage(at: Vector3, ranges: Array = []) -> bool:
 	if walk_map == null or walk_map.is_empty():
 		return false
@@ -8191,7 +8201,9 @@ func _behind_closed_passage(at: Vector3, ranges: Array = []) -> bool:
 			return true
 		if not is_instance_valid(piece) or absf(piece.position.z - at.z) >= 10.0 or _flat_distance(piece.position, at) >= PASSAGE_COVER:
 			continue
-		if int(b["box"][2]) in DOOR_KINDS or (b["keys"] as Array).any(func(k: Vector2i) -> bool:
+		var near := _flat_distance(piece.position, at) < PASSAGE_STANDS
+		if int(b["box"][2]) in DOOR_KINDS and (near or walker == null or _stands_between(b["keys"], walker.position, at)) \
+				or (b["keys"] as Array).any(func(k: Vector2i) -> bool:
 				return Vector2((k.x + 0.5) * walk_map.square - at.x, (k.y + 0.5) * walk_map.square - at.y).length() < PASSAGE_STANDS):
 			return true
 	return false
@@ -10072,21 +10084,40 @@ func monster_blow(piece: Node3D, rolled := true, power := "", contact := 0, payl
 			out[k[0]] = d
 	var g := _native_game()
 	if payload.is_empty() and not power.is_empty() and g != null and bool(g.call("has", power)):
-		var key := "%s|%d|%d" % [power, contact, monster_level()]
+		var key := "%s|%d|%d|%f" % [power, contact, monster_level(), _monster_damage_scalar()]
 		if not payload_damages.has(key):
-			payload_damages[key] = SkillsLib.payload_damage(g, power, _damage_table(), contact)
+			var of: Dictionary = SkillsLib.payload_damage(g, power, _damage_table(), contact)
+			for part: Array in (of["parts"] as Dictionary).values():
+				part[0] = unscaled(float(part[0]))
+				part[1] = unscaled(float(part[1]))
+			payload_damages[key] = of
 		payload = payload_damages[key]
 	if out.is_empty() and (payload.is_empty() or (payload["parts"] as Dictionary).is_empty()):
 		out["physical"] = monster_hit(rolled)
 	return out if payload.is_empty() else payload_blow(out, payload, rolled)
 
 
-## The monster levels table's damage at the monsters' level: kind -> [min, delta].
+## Damage a power's own formula states, made ready for the monsters' damage scalar every blow of theirs is
+## multiplied by: it is stated whole (braki2 _opis_payload_damage 5, 8b), the difficulty in its mDamageMin#T
+## already (_damage_table), the console damage scalar never.
+func unscaled(damage: float) -> float:
+	var by := _monster_damage_scalar()
+	return damage / by if by > 0.0 else 0.0
+
+
+## The monster levels table's damage at the monsters' level times the difficulty's: kind -> [min, delta];
+## with "level" and "life" (its hit points times the difficulty's), what a power's formulas read.
+func _table_life() -> float:
+	var i := monster_level() - 1
+	return monster_health[i] if i >= 0 and i < monster_health.size() else 0.0
+
+
 func _damage_table() -> Dictionary:
 	_monster_levels(_native_game())
-	var table := {}
+	var by := _scalar("damage")
+	var table := {"level": float(monster_level()), "life": _table_life() * _scalar("health")}
 	for k: Array in MONSTER_DAMAGE_KINDS:
-		table[k[0]] = [_level_column(k[2]), _level_column(k[2] + 1)]
+		table[k[0]] = [_level_column(k[2]) * by, _level_column(k[2] + 1) * by]
 	return table
 
 

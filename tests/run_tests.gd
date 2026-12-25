@@ -320,6 +320,9 @@ func _monster_power_checks() -> void:
 			and dealt.call({"Contact0": none, "Contact1": quarter})["scalar"] == 0.25
 			and dealt.call({"Contact0": quarter, "Contact1": [{"tag": 0x50870, "value": "2"}]}, 1) == {"scalar": 2.0, "parts": {}}
 			and dealt.call({"Contact0": none}, 0, true)["scalar"] == 1.0, "what a payload makes of its owner's damage")
+	var read: Dictionary = SK.damage_values("TA_x", {"physical": [8.0, 3.0], "fire": [2.0, 1.0], "level": 12.0, "life": 90.0})
+	check(read[6] == 8.0 and read[7] == 3.0 and read[8] == 2.0 and read[3] == 12.0 and read[101] == 90.0 and read[111] == 8.0
+			and read[112] == 3.0, "the monster levels table's numbers a monster power's formulas read")
 	var bend: float = PI * 0.5 * 4.0 / 2.0  # ticks of a quarter circle of radius 4 at speed 2
 	check(HM.curve_at(2.0, 4.0, 0.0) == Vector2.ZERO and HM.curve_at(2.0, -4.0, bend).is_equal_approx(Vector2(4, -4))
 			and HM.curve_at(2.0, 4.0, bend + 3.0).is_equal_approx(Vector2(10, 4))

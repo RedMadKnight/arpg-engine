@@ -499,7 +499,13 @@ static func payload_damage(g: Object, power: String, table := {}, contact := 0) 
 	return {"scalar": 0.0, "parts": {}}
 
 
-## The values a monster power's formula reads: the monster levels table's damage (`table`, as above).
+## The values a monster power's formula reads: the monster levels table's damage (`table`, as above), its
+## "level" and "life" (mLevel, mHealthMin), and mAreaDamageMin and Delta, the physical ones again.
+const CLASS_MONSTER_LEVEL := 3
+const CLASS_HEALTH_MIN := 101
+const CLASS_AREA_DAMAGE_MIN := 111
+
+
 static func damage_values(power: String, table: Dictionary) -> Dictionary:
 	var values := context(power, 1)
 	var t := 0
@@ -508,6 +514,10 @@ static func damage_values(power: String, table: Dictionary) -> Dictionary:
 		values[CLASS_DAMAGE_MIN + 2 * t] = float(of[0])
 		values[CLASS_DAMAGE_MIN + 2 * t + 1] = float(of[1])
 		t += 1
+	values[CLASS_MONSTER_LEVEL] = float(table.get("level", 0.0))
+	values[CLASS_HEALTH_MIN] = float(table.get("life", 0.0))
+	values[CLASS_AREA_DAMAGE_MIN] = float((table.get("physical", [0.0, 0.0]) as Array)[0])
+	values[CLASS_AREA_DAMAGE_MIN + 1] = float((table.get("physical", [0.0, 0.0]) as Array)[1])
 	return values
 
 

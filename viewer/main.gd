@@ -14431,15 +14431,13 @@ var world_builds := {}              # world -> whether it has scenes to build (g
 const WAY_REACH := 6.0              # how near the hero must come to a way to take it
 
 
-## The markers the campaign has: a labelled marker set (conditional, made only while its label is
-## active) that holds an adventure mode actor (x1_OpenWorld, AdventureMode, the rifts' X1_LR_) is the
-## adventure mode's, and all of it is left out (in New Tristram: Tyrael of Heaven, Lorath Nahr, the
-## random item NPC, the rift obelisks). Our reading: the label's name is not in the game balance's
-## label table, so the set is known by what it holds.
+## The markers the campaign has: which labelled marker sets are on is the world's label rules' to say
+## (_label_game), what is Disabled in Story Mode Games (0x806) is left out as the world is built, and here
+## what stands only while the Adventure Mode's own quest runs, its lights and all (_adventure_only).
 ## Everywhere: markers tagged Enabled Only In Dungeon Finder are left out but in a rift's own world (the
 ## ways between a rift's floors, beside the story's in the same tiles: Festering Woods' second cave), and
 ## those Disabled In Dungeon Finder in one.
-const ADVENTURE_ACTOR_WORDS := ["openworld", "adventuremode", "x1_lr_"]
+const ADVENTURE_RANGE := "x1_OpenWorld.qsr"
 const TAG_ONLY_IN_RIFTS := 0x807
 const TAG_NOT_IN_RIFTS := 0x808
 
@@ -14451,20 +14449,11 @@ func _campaign_marks(marks: Array) -> Array:
 		return int((m.get("tags", {}) as Dictionary).get(other_kind, 0)) == 0)
 	if adventure_mode:  # Adventure Mode: its own actors stay
 		return marks
-	var adventure := {}
-	for m: Dictionary in marks:
-		var label := int(m.get("label", -1))
-		if label == -1 or adventure.has(label):
-			continue
-		var actor := String(m.get("actor", "")).get_file().to_lower()
-		if ADVENTURE_ACTOR_WORDS.any(func(word: String) -> bool: return actor.contains(word)):
-			adventure[label] = true
-	if adventure.is_empty():
-		return marks
-	# a way to another world stays: the label of Bastion's Keep holds its campaign exits (the
-	# ramparts, the inn) beside the adventure mode's actors (the quest audit's finding)
-	return marks.filter(func(m: Dictionary) -> bool:
-		return not adventure.has(int(m.get("label", -1))) or not String(m.get("dest_world", "")).is_empty())
+	return marks.filter(func(m: Dictionary) -> bool: return not _adventure_only(m))
+
+
+static func _adventure_only(m: Dictionary) -> bool:
+	return String(m.get("quest_range", "")).get_file().nocasecmp_to(ADVENTURE_RANGE) == 0
 
 
 ## A portal a script puts out (ActorSpawnActor: Adria's as she leaves the sewers), of a boss or to the

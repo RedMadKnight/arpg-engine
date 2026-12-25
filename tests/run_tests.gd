@@ -542,6 +542,11 @@ func _smooth_path_checks() -> void:
 	var no_anchor: Dictionary = cust.merged({"anchor": Vector2i(1, 1)}).duplicate(true)
 	no_anchor["cells"][3]["enabled"] = 0
 	check(not stitched._entries(no_anchor, Vector2i(1, 0), 240.0, 240.0, 0, -1).is_empty(), "an anchor cell that is off leaves no hole")
+	var MainLib: GDScript = load("res://viewer/main.gd")
+	check(MainLib._adventure_only({"actor": "Actor\\Tyrael_Heaven.acr", "label": 7, "quest_range": "QuestRange\\x1_OpenWorld.qsr"})
+			and not MainLib._adventure_only({"actor": "Actor\\Tyrael_Act3.acr", "label": 7, "quest_range": "QuestRange\\TyraelHub.qsr"})
+			and not MainLib._adventure_only({"actor": "Actor\\Guard.acr", "label": 7}),
+			"the story leaves out what the Adventure Mode's quest holds, not all that share its label")
 	var ScriptingLib: GDScript = load("res://viewer/scripting.gd")
 	var in_it := []
 	var seen := [ScriptingLib.changed_in(in_it, [5.0, 6.0], false), ScriptingLib.changed_in(in_it, [5.0, 6.0], false),

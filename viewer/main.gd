@@ -7965,7 +7965,11 @@ func _boss_portal_use(e: Dictionary) -> String:
 
 ## Whether the hero is in one of an encounter's boss worlds.
 func _in_boss_worlds(e: Dictionary) -> bool:
-	var here := String(current_hero.get("world", "")).replace("/", char(92))
+	return _boss_world(e, String(current_hero.get("world", "")))
+
+
+func _boss_world(e: Dictionary, world: String) -> bool:
+	var here := world.replace("/", char(92))
 	for w: String in e["worlds"]:
 		if w.replace("/", char(92)).nocasecmp_to(here) == 0:
 			return true
@@ -8126,15 +8130,22 @@ func boss_players() -> Array:
 
 
 ## Revive at Checkpoint while an encounter runs and the hero lies in its boss world: back at the save
-## point it last reached, when that is outside the boss worlds (the encounter then resets). False
-## when there is none such.
+## point it last reached, when that is outside the boss worlds (the encounter then resets). With none
+## reached since the last main quest was done (it clears them): before the way it came in by, else in its
+## act's town (ours). False when the save point is in this very world.
 func _boss_checkpoint() -> bool:
 	if boss_run.is_empty() or not _in_boss_worlds(boss_run["e"]):
 		return false
 	var saved: Dictionary = current_hero.get("save_point", {})
 	var world := String(saved.get("world", ""))
-	if world.is_empty() or world == String(current_hero.get("world", "")):
+	if world == String(current_hero.get("world", "")):
 		return false
+	if world.is_empty():
+		world = String(current_hero.get("came_from", ""))
+		if world.is_empty() or _boss_world(boss_run["e"], world):
+			world = String(_town_of_act(_hero_act()).get("world", ""))
+		if world.is_empty() or _boss_world(boss_run["e"], world):
+			return false
 	life = life_max
 	hero_dead = false
 	_travel_world(world, Callable())

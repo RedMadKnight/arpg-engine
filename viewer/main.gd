@@ -8743,7 +8743,8 @@ func _order(hit: Node3D, at: Vector2, ground: Variant = null) -> void:
 		if hit.get_meta("looted", false) and not _is_door(hit):
 			_viewer_status("%s: already opened" % _creature_name(hit))
 			return  # opened or broken for good (a rack, a chest, a book, a corpse): once only
-		if was_acting:  # a click on an actor playing or holding a picked animation: back to standing
+		# (the viewer's alone: a hero uses a thing a script moves just then, and shuts an open door by _arrive_to_use)
+		if was_acting and walker == null:  # a click on an actor playing or holding a picked animation: back to standing
 			for twin in _twins(hit) + [hit]:
 				_rest(twin)
 				_set_passage(twin, false)  # a gate shut again blocks the way

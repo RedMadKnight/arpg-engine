@@ -7995,6 +7995,7 @@ func _boss_world(world: String, e: Dictionary) -> bool:
 ## record's fade-in time, and the Start script's OnStart runs (_boss_started).
 func _boss_begin(e: Dictionary) -> void:
 	boss_run = {"e": e, "in": true, "down": false}
+	current_hero.erase("boss_won")
 	boss_wait = BOSS_TICK
 	hero_chill_until = 0.0
 	hero_stunned_until = 0.0
@@ -8110,6 +8111,7 @@ func _boss_complete() -> void:
 	var e: Dictionary = boss_run["e"]
 	boss_run = {}
 	bosses_won[String(e["name"])] = true
+	current_hero["boss_won"] = String(e["name"])  # the game left in its world does not fight it again (_play_hero)
 	if scripting != null:
 		scripting.call("encounter_script", String(e["complete"]), "OnComplete")
 	if not bool(e["cleanup"]) or not _in_boss_worlds(e):
@@ -8124,6 +8126,12 @@ func _boss_complete() -> void:
 			_die(g, piece)  # not _reward: nothing is gained
 	if affix_powers != null:
 		affix_powers.call("clear")  # the foes' powers do no more harm
+
+
+## A script says the encounter is won (BossEncounterFlagEncounterComplete): it completes there and then.
+func encounter_flagged() -> void:
+	if not boss_run.is_empty():
+		_boss_complete()
 
 
 ## A boss died: in Adventure Mode, where no quest range ends the encounter, the running encounter's
@@ -13229,6 +13237,9 @@ func _play_hero(hero: Dictionary) -> void:
 		hero_hidden_until = 0.0
 		boss_run = {}
 		bosses_won = {}
+		var won := BossLib.named(_native_game(), String(hero.get("boss_won", "")))
+		if not won.is_empty() and _boss_world(String(hero.get("world", "")), won):
+			bosses_won[String(won["name"])] = true
 		hero_pets = []  # no pets come from another game
 		pets_travelling = []
 		game_difficulty = int(hero.get("difficulty", 0))  # the difficulty the game starts with

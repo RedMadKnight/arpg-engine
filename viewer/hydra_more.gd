@@ -410,6 +410,7 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 		return [])
 	h.set_value("BossEncounterFlagEncounterComplete", func(a: Array) -> Array:
 		quests.get("flags")["boss:" + Lua.to_text(Lua._arg(a, 0))] = true
+		main.call("encounter_flagged")  # over at once, whatever its quest range says
 		return [])
 	h.set_value("BossEncounterIsComplete", func(a: Array) -> Array:
 		return [quests.get("flags").has("boss:" + Lua.to_text(Lua._arg(a, 0)))])

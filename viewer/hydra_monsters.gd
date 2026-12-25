@@ -228,8 +228,10 @@ static func _targets(s: Object, main: Node, put: Callable) -> void:
 			var inst: Dictionary = s.get("current")
 			if not inst.is_empty():
 				var off: Dictionary = inst.get_or_add("untargeted", {})
-				if not off.has(p):
-					off[p] = int(p.get_meta("untargetable", 0)) != 0  # as it was before (a scene's own stays)
+				if not on and int(p.get_meta("untargetable", 0)) == 0:
+					off[p] = true  # (one a scene has off already stays so)
+				elif on:
+					off.erase(p)
 			untarget(p, not on)
 		return [])
 	put.call("ActorSnapFaceAbsolute", func(a: Array) -> Array:  # (actor, degrees)
@@ -245,26 +247,27 @@ static func untarget(p: Node3D, off: bool) -> void:
 	p.set_meta("untargetable", 1 if off else 0)
 
 
-## A running power's script switches a foe's thinking: how it was before, for put_back.
-static func note_stilled(s: Object, p: Node3D) -> void:
+## A running power's script is about to switch a foe's thinking `off` or on: whom it stills, for put_back.
+static func note_stilled(s: Object, p: Node3D, off: bool) -> void:
 	var inst: Dictionary = s.get("current")
-	if not inst.is_empty():
-		var stilled: Dictionary = inst.get_or_add("stilled", {})
-		if not stilled.has(p):
-			stilled[p] = bool(p.get_meta("ai_off", false))
+	if inst.is_empty():
+		return
+	var stilled: Dictionary = inst.get_or_add("stilled", {})
+	if not off:
+		stilled.erase(p)
+	elif not p.get_meta("ai_off", false):
+		stilled[p] = true
 
 
 ## A power cut with its script still waiting: whom it made untargetable or held is let go (ours).
 static func put_back(s: Object, inst: Dictionary) -> void:
-	var off: Dictionary = inst.get("untargeted", {})
-	for p: Variant in off:
-		if is_instance_valid(p) :
-			untarget(p, bool(off[p]))
-	inst.erase("untargeted")
-	var stilled: Dictionary = inst.get("stilled", {})
-	for p: Variant in stilled:
+	for p: Variant in inst.get("untargeted", {}):
 		if is_instance_valid(p):
-			p.set_meta("ai_off", stilled[p])
+			untarget(p, false)
+	inst.erase("untargeted")
+	for p: Variant in inst.get("stilled", {}):
+		if is_instance_valid(p):
+			p.set_meta("ai_off", false)
 	inst.erase("stilled")
 	for p: Variant in inst.get("holds", []):
 		detach(s, p)

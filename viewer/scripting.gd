@@ -113,7 +113,7 @@ var spawned_count := {}       # spawner id -> how many it put out (afresh each t
                               # and so does what comes out of it)
 ## The scenes (conductors of three phases or more) that have run to their end: not started again,
 ## kept in the save (ours: the gate's waves and Leah's inn are fought once).
-var conductors_done := {}
+var conductors_done := {}     # conductor name -> the world it began in
 var groups_dead := {}         # group hash -> true once its last monster died (this world)
 var talks_done := {}          # conversation handle -> true once it finished (this world)
 var messages: Array[String] = []  # what the scripts did, for the dev panel
@@ -222,7 +222,21 @@ func boss_encounter_reset(of_fight: Callable) -> void:
 	for cn: String in conductors:
 		if of_fight.call(String(conductors[cn]["home"])):
 			conductors[cn]["again"] = true
+	for cn: String in conductors_done.keys():  # those that ended while the fight went on
+		if of_fight.call(String(conductors_done[cn])):
 			conductors_done.erase(cn)
+
+
+## The scenes run to their end, for the hero's save: "name|the world it began in"; and read back (an older
+## save has the names alone).
+func scenes_done() -> Array:
+	return conductors_done.keys().map(func(cn: String) -> String: return "%s|%s" % [cn, conductors_done[cn]])
+
+
+func set_scenes_done(saved: Array) -> void:
+	conductors_done = {}
+	for s: Variant in saved:
+		conductors_done[String(s).get_slice("|", 0)] = String(s).get_slice("|", 1) if String(s).contains("|") else ""
 	for id: float in actors.keys():
 		if _active(id):
 			_fire(id, EV_BOSS_RESET, [0.0])
@@ -1317,7 +1331,7 @@ func _phase_done(name: String, phase: int) -> void:
 func _stop_conductor(name: String) -> void:
 	var c: Dictionary = conductors[name]
 	if not c["stopped"] and not c.get("again", false) and (c["info"]["phases"] as Array).size() >= 3:
-		conductors_done[name] = true
+		conductors_done[name] = String(c["home"])
 	if not c["stopped"]:
 		c["stopped"] = true
 		c["listen"] = []

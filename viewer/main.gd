@@ -8077,6 +8077,9 @@ func _boss_reset() -> void:
 	for w: String in e["worlds"]:
 		dungeons.erase(w)
 		label_games.erase(w)
+	for key: String in used_things.keys():  # what was opened or broken there stands whole again
+		if _boss_world(key.get_slice("|", 0), e):
+			used_things.erase(key)
 	var parts: Array = quests.call("range_parts", String(e["range"])) if quests != null and bool(e["reset_quest_step"]) else []
 	if not parts.is_empty():
 		var first: Dictionary = parts[0]
@@ -8132,16 +8135,19 @@ func boss_players() -> Array:
 ## Revive at Checkpoint while an encounter runs and the hero lies in its boss world: back at the save
 ## point it last reached, when that is outside the boss worlds (the encounter then resets). With none
 ## reached since the last main quest was done (it clears them): before the way it came in by, else in its
-## act's town (ours). False when the save point is in this very world.
-func _boss_checkpoint() -> bool:
+## act's town (ours); `to_town` (Revive in Town): to the town at once. False when the save point is in this
+## very world.
+func _boss_checkpoint(to_town := false) -> bool:
 	if boss_run.is_empty() or not _in_boss_worlds(boss_run["e"]):
 		return false
 	var saved: Dictionary = current_hero.get("save_point", {})
 	var world := String(saved.get("world", ""))
-	if world == String(current_hero.get("world", "")):
+	if to_town:
+		world = ""
+	elif world == String(current_hero.get("world", "")):
 		return false
 	if world.is_empty():
-		world = String(current_hero.get("came_from", ""))
+		world = String(current_hero.get("came_from", "")) if not to_town else ""
 		if world.is_empty() or _boss_world(world, boss_run["e"]):
 			world = String(_town_of_act(_hero_act()).get("world", ""))
 		if world.is_empty() or _boss_world(world, boss_run["e"]):
@@ -13343,10 +13349,7 @@ func _play_hero(hero: Dictionary) -> void:
 	menus.call("close_all")
 	save_clock = 0.0
 	used_things = (current_hero.get("used", {}) as Dictionary).duplicate()
-	var done := {}
-	for n: Variant in current_hero.get("scenes_done", []):
-		done[String(n)] = true
-	scripting.set("conductors_done", done)
+	scripting.call("set_scenes_done", current_hero.get("scenes_done", []))
 	scripting.call("leave_world")
 	if bool(current_hero.get("started", false)) and not (current_hero.get("quests", []) as Array).is_empty():
 		quests.call("restore", current_hero["quests"], current_hero.get("flags", []), new_game)
@@ -14174,7 +14177,7 @@ func _mark_resume(quest: String, step: int, _old: int) -> void:
 			or not quests.call("resumable", quest, step):
 		return
 	current_hero["resume_at"] = {"quest": quest, "step": step, "world": String(current_hero.get("world", "")),
-			"scenes_done": (scripting.get("conductors_done") as Dictionary).keys(), "scenes_away": scripting.call("scenes_away"),
+			"scenes_done": scripting.call("scenes_done"), "scenes_away": scripting.call("scenes_away"),
 			"used": used_things.duplicate()}
 
 
@@ -16481,7 +16484,7 @@ func _save_hero() -> void:
 		minimap.call("store")  # the squares explored, per world
 	if scripting != null:
 		current_hero.erase("spawned")  # spawners start afresh with the world, as its monsters do
-		current_hero["scenes_done"] = (scripting.get("conductors_done") as Dictionary).keys()
+		current_hero["scenes_done"] = scripting.call("scenes_done")
 	current_hero["played"] = int(Time.get_unix_time_from_system())
 	if current_hero.has("campaign"):  # Adventure Mode: the campaign written back as it was
 		var out := current_hero.duplicate()
@@ -25205,7 +25208,7 @@ func _hero_respawns(how := "checkpoint") -> void:
 		death_dialog.visible = false
 	if walker == null or not is_instance_valid(walker):
 		return
-	if how != "corpse" and _boss_checkpoint():  # out of a boss encounter's world, to the checkpoint
+	if how != "corpse" and _boss_checkpoint(how == "town"):  # out of a boss encounter's world, to the checkpoint
 		return
 	for w: Dictionary in wanderers:
 		w["hunting"] = false

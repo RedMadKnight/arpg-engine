@@ -19,7 +19,7 @@
  "GameBalance\\TA_SetBonuses.gam": "7bd5d96be285f8ca02d73d720b9b6a476b8e0ca7592b6f160496d45782cb1ca1",
  "GameBalance\\TA_Transmute.gam": "152cd1e6d116c301dc06b5e7bbab15a5b2a6858c1173b87fc590172d1dd18e04",
  "Light\\TA_Light.lit": "6d371060771cd7e51c5139bd533ceac5dd7416aca3b6958f7ce355e728e5c6ce",
- "MarkerSet\\TA_Set.mrk": "59f3712887d92be0541cf82999e5bed908b23bd2e94db85cad9e40193fdd53f7",
+ "MarkerSet\\TA_Set.mrk": "f900e035e6d35be095171334df42e15f4816bb8c70a4d94d65718df8423ebcee",
  "Monster\\TA_Foe.mon": "7eaa95abffd2578755c67a03999e80d7d28b52fcd5efca39e4f866ae651c443d",
  "Music\\TA_Tune.mus": "2d5670d4d20aadde4c9296040d2fdeb0daa3d4f052df8f3ab7f3f0828da30e5f",
  "Particle\\TA_Sparks.prt": "2f6114f7d15ee321a467f23d196b6598741963daa4f257183774a6952b775a80",
@@ -34,7 +34,7 @@
  "Strings\\TA_Text.stl|deDE": "1ed31bad95d2011afa3f738af580655e79472b6a946abab8381bd95e8f01ce7a",
  "Strings\\TA_Text.stl|enUS": "699db20ebe2eed33fd8b0232c51618286681de6f76c86de444b26374dce9ee0d",
  "Textures\\TA_Long.tex": "a05fcf0b5cf119773c87e7f7b3d9b8355c124c8fdd7f824ad3b531f2c5a38d06",
- "Toc\\CoreTOC.dat": "c50a4bc9d7f268c114ca26cacd2c65eb31ab1b39c7eedba2c96a9872415194e9",
+ "Toc\\CoreTOC.dat": "0bbc4d0f0355cd1af13bb92f68bd93445e80702d8f017c60d25701f73f1ef4f0",
  "TreasureClass\\TA_Loot.trs": "0de50bf1ed8a6de7c2ff0f6f36ba05f79484484c7e8c8af574c12bcb2727c411",
- "Worlds\\TA_World.wrl": "fa354c194360e6d7b2ae539fca16ee37b20a21a6150e453670a59ba0928ce88a"
+ "Worlds\\TA_World.wrl": "6fda39650d0266a3db0bff9c37077c856d1188134f59168fb0266321d17907c0"
 }

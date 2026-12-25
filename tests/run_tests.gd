@@ -224,6 +224,13 @@ func _dungeon() -> void:
 	var leading := (made["placed"] as Array).filter(func(e: Dictionary) -> bool: return e.has("leads"))
 	check(leading.size() == 1 and leading[0]["leads"] == {3: [9001, 172, -1]} and int(leading[0]["kind"]) == Dungeon.KIND_EXIT,
 			"the exit's tile alone bears the world its command leads to (%s)" % [leading])
+	var grouped := [{"kind": Dungeon.KIND_GROUP, "parent": -1, "tags": {0xd0010: 9002, 0xd0053: 172, 0xd0020: 9003}},
+			{"kind": Dungeon.KIND_ROOMS, "parent": 0, "tags": {0xd0010: 9004}}]
+	check(Dungeon.leads_of(grouped, 1) == {3: [9004, -1, -1], 2: [9003, -1, -1]}
+			and Dungeon.leads_of_groups(grouped) == {2: [9003, -1, -1], 3: [9002, 172, -1]},
+			"a command's own way goes before its group's")
+	check(Dungeon.leads_of_groups(grouped + [{"kind": Dungeon.KIND_GROUP, "parent": -1, "tags": {0xd0010: 9005, 0xd0020: 9003}}]) \
+			== {2: [9003, -1, -1]}, "groups that name different worlds lead a plain room to none")
 	var by_cell := {}
 	var handles := {}
 	for p: Dictionary in made["placed"]:
@@ -524,6 +531,28 @@ func _smooth_path_checks() -> void:
 			and laid[2]["scene"] == "d" and Dun._fits_one({"custom": 2, "size": Vector2i(1, 1)})
 			and not Dun._fits_one({"custom": 2, "size": Vector2i(2, 1)}),
 			"a custom tile lays out its enabled cells (i % width, i / width); a larger custom room is not picked")
+	var stitched := Dun.new()
+	stitched.gen = {"tags": {0xd0029: 240, 0xd0030: 240}}
+	var fort: Array = stitched._entries({"custom": 1, "size": Vector2i(1, 3), "cells": [{"enabled": 1, "scene": "a"},
+			{"enabled": 1, "scene": "b"}, {"enabled": 1, "scene": "c"}]}, Vector2i.ZERO, 600.0, 600.0, 0, -1)
+	var nook: Array = stitched._entries(cust.merged({"anchor": Vector2i(1, 1)}), Vector2i(1, 0), 240.0, 240.0, 0, -1)
+	check(fort.size() == 3 and fort[2]["position"] == Vector3(0, 480, 0)
+			and nook.size() == 1 and nook[0]["scene"] == "d" and nook[0]["position"] == Vector3(240, 0, 0),
+			"a custom tile's cells are as large as the stitch size; in a cell no larger only its anchor's is laid")
+	var no_anchor: Dictionary = cust.merged({"anchor": Vector2i(1, 1)}).duplicate(true)
+	no_anchor["cells"][3]["enabled"] = 0
+	check(not stitched._entries(no_anchor, Vector2i(1, 0), 240.0, 240.0, 0, -1).is_empty(), "an anchor cell that is off leaves no hole")
+	var ScriptingLib: GDScript = load("res://viewer/scripting.gd")
+	var in_it := []
+	var seen := [ScriptingLib.changed_in(in_it, [5.0, 6.0], false), ScriptingLib.changed_in(in_it, [5.0, 6.0], false),
+			ScriptingLib.changed_in(in_it, [5.0, 6.0], false), ScriptingLib.changed_in(in_it, [6.0], true)]
+	check(seen == [5.0, 6.0, null, 5.0] and in_it == [6.0], "each one entering a trigger is told of once, and leaving it")
+	var GatesLib: GDScript = load("res://viewer/gates.gd")
+	var lift := {0x39000: 3600, 0x39001: 1800}
+	check(is_equal_approx(GatesLib.stepped(0.25, GatesLib.speed_of(lift, 0x39000), 30.0), 0.75)
+			and is_equal_approx(GatesLib.stepped(0.25, -GatesLib.speed_of(lift, 0x39001), 30.0), 0.0)
+			and GatesLib.stepped(0.0, GatesLib.speed_of({}, 0x39000), 0.01) == 1.0,
+			"a gate goes evenly in its Opening and Closing Time, at once without one")
 	var tree := [{"parent": -1}, {"parent": 0}, {"parent": 0}, {"parent": 1}, {"parent": 3}]
 	check(Dun.tree_order(tree) == [0, 1, 3, 4, 2],
 			"generator commands run depth first: the entrance's children before its sibling")

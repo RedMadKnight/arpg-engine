@@ -9,6 +9,9 @@
 extends RefCounted
 
 const Lua := preload("res://viewer/lua_vm.gd")
+const Gates := preload("res://viewer/gates.gd")
+const Brains := preload("res://viewer/brains.gd")
+const ACTION_CLOSE := 5  # a power's Brain Action Type: close with the target
 const CRAFTER_TYPES := {"CRAFTER_TYPE_BLACKSMITH": 0, "CRAFTER_TYPE_JEWEL": 1, "CRAFTER_TYPE_MYSTIC": 2,
 		"CRAFTER_TYPE_HORADRIM": 3, "CRAFTER_TYPE_JEWEL_UPGRADE": 4}
 const MinimapLib := preload("res://viewer/minimap.gd")
@@ -157,8 +160,24 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 		return [id is float and (id == PLAYER or (actors.has(id) and not actors[id].get("hidden", false) and not actors[id]["deleted"]))])
 	h.set_value("ActorGetAttribute", func(a: Array) -> Array:  # numbers 0; a hireling's class: none
 		var what := Lua.to_text(Lua._arg(a, 1))
+		if what.to_lower().ends_with("gate_position"):  # how far a gate is open, 0 to 1 (gates.gd)
+			return [Gates.position_of(piece_of.call(Lua._arg(a, 0)))]
 		return [null if what.to_lower().contains("hireling") else 0.0])
-	h.set_value("ActorSetAttribute", noted.call("ActorSetAttribute"))
+	var note_attribute: Callable = noted.call("ActorSetAttribute")
+	h.set_value("ActorSetAttribute", func(a: Array) -> Array:  # (actor, value, attribute)
+		var piece: Node3D = piece_of.call(Lua._arg(a, 0))
+		var value: Variant = Lua._arg(a, 1)
+		if piece != null and value is float and value == 0.0 and Lua.to_text(Lua._arg(a, 2)).to_lower().ends_with("gizmo_state"):
+			main.call("unused_again", piece)  # a switch to be thrown again (the Stonefort's winch)
+		return note_attribute.call(a))
+	for by: int in [1, -1]:
+		var gate_call := "GateIncrementTriggeringCount" if by > 0 else "GateDecrementTriggeringCount"
+		h.set_value(gate_call, func(a: Array) -> Array:  # (gate)
+			var id: Variant = Lua._arg(a, 0)
+			var piece: Node3D = piece_of.call(id)
+			var done: bool = id is float and s.get("gates").call("change_count", id, piece, by)
+			s.call("_note", "%s %s%s" % [gate_call, s.call("_shown", id), "" if done else " (no gate)"])
+			return [])
 	h.set_value("ActorGetLevel", func(a: Array) -> Array: return [float(main.hero_level)])
 	h.set_value("ActorGetPrimaryGroup", func(a: Array) -> Array:  # its group's hash (ActorsInGroup takes it)
 		var id: Variant = Lua._arg(a, 0)
@@ -595,8 +614,13 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 		h.set_value(at_target, func(a: Array) -> Array:  # (caster, target, power)
 			cast.call(Lua._arg(a, 0), Lua._arg(a, 2), Lua._arg(a, 1))
 			return [])
+	var run_to: Callable = h.get_value("QActorRunToLocation")  # (itself, not yet its queued call)
 	h.set_value("QActorPower", func(a: Array) -> Array:  # (actor, power, target)
 		var aim: Variant = Lua._arg(a, 2)
+		var name := Lua.to_text(Lua._arg(a, 1))
+		if aim is float and int(Brains.power_tag(s.get("g"), name if name.ends_with(".pow") else "Power\\" + name + ".pow",
+				Brains.TAG_BRAIN_ACTION, -1.0)) == ACTION_CLOSE:  # never cast: it runs up to the target
+			return run_to.call([Lua._arg(a, 0), aim])
 		cast.call(Lua._arg(a, 0), Lua._arg(a, 1), aim if aim is float else Lua._arg(a, 0))
 		return [])
 
@@ -769,7 +793,7 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 			"ActorScaleHPAndDamageToTieredRiftLevel", "ActorClearBuffsFlaggedForGreaterRiftEntry", "MusicStopOverlays",
 			"AchievementSendEvent", "AchievementSendSetDungeonEvent", "AchievementSendCursedChestCompletedEvent",
 			"SetDungeonStatsRecordFailure", "SetDungeonReset", "SetDungeonComplete", "SetDungeonClosingTriggered",
-			"GameDestroyDeathPortalWorld", "SetSpecialEventFlag", "GateIncrementTriggeringCount", "GateDecrementTriggeringCount",
+			"GameDestroyDeathPortalWorld", "SetSpecialEventFlag",
 			"GameSetLootRunBossActive", "GameSetLootRunBossKilled", "GameUpdateRiftStats",
 			"GameLootRunNotifyClientsPreloadLeaderboardData", "GameBlizzconShowGreaterRiftEndScreen", "DungeonFinderReset",
 			"TriggerTrialEnd", "TriggerDemoEnd", "StartChallengeRiftTimer", "StartBountyConductors",

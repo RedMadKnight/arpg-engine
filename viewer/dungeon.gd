@@ -50,6 +50,39 @@ const KIND_PERIMETER_NUBS := 23
 # what a command's tile leads to: World To Choose (a marker's tag) -> the tags of the world, of the entrance's
 # number there and of its level area; 2 the world before, 3 the one after
 const TAG_LEADS := {2: [0xd0020, 0xd0052, 0xd0a55], 3: [0xd0010, 0xd0053, 0xd0a54]}
+
+## The worlds a command names for its tile's portals: its own (TAG_LEADS), else the nearest group's it is in.
+static func leads_of(commands: Array, cmd: int) -> Dictionary:
+	var leads := {}
+	var turns := 0
+	while cmd >= 0 and cmd < commands.size() and turns < commands.size():
+		var ctags: Dictionary = commands[cmd].get("tags", {})
+		for choose: int in TAG_LEADS:
+			if not leads.has(choose) and int(ctags.get(TAG_LEADS[choose][0], -1)) > 0:
+				leads[choose] = (TAG_LEADS[choose] as Array).map(func(k: int) -> int: return int(ctags.get(k, -1)))
+		cmd = int(commands[cmd].get("parent", -1))
+		turns += 1
+	return leads
+
+
+## What the groups say, where those that name any agree, for the tiles no command placed (the ramparts' doors on to the
+## Stonefort stand in plain rooms).
+static func leads_of_groups(commands: Array) -> Dictionary:
+	var leads := {}
+	var differ := {}
+	for i in commands.size():
+		if int(commands[i].get("kind", -1)) == KIND_GROUP:
+			var own := leads_of(commands, i)
+			for choose: int in own:
+				if not leads.has(choose):
+					leads[choose] = own[choose]
+				elif leads[choose][0] != own[choose][0]:
+					differ[choose] = true
+	for choose: int in differ:
+		leads.erase(choose)
+	return leads
+
+
 const TAG_ENTRANCE_SET := 0xf8012
 const TAG_EXIT_SET := 0xf8014
 
@@ -84,6 +117,8 @@ const MUST_HAVE := 1000000  # added to a tile's weight while it is used fewer ti
 const ATTEMPTS := 100
 const TAG_TILE_X := 0xd0002
 const TAG_TILE_Y := 0xd0003
+const TAG_STITCH_X := 0xd0029  # the side of a cell of a custom-1 tile's grid (its scenes' size)
+const TAG_STITCH_Y := 0xd0030
 const TILE_SIDE := 200  # a generator without them: its tiles' side (Zoltun Kulle's ruins and archives, the only ones)
 const TAG_MIN_DISTANCE := 0xf8016
 const TAG_LENGTH := 0xf8022
@@ -834,7 +869,10 @@ static func _outer_exits(t: Dictionary) -> int:
 ## each enabled one its own scene, cell i at (i % size.x, i / size.x) (our reading: the one that joins
 ## every cell's exits to its neighbours'). Custom 1 is a whole tile of the layout (the crater's, Tower of
 ## Power's: the tile size tags measure all of it, 1440 for 6 cells of 240); custom 2 a room of the
-## layout's own cells (the sewers' and the oasis' 1 by 1, Zoltun Kulle's 2 by 1).
+## layout's own cells (the sewers' and the oasis' 1 by 1, Zoltun Kulle's 2 by 1). A custom-1 tile's cells
+## are as large as the generator's stitch size (the Stonefort's 9 by 11 of 240 in a tile of 2640 by 2160);
+## one whose layout cell is no larger than that puts down its anchor's scene alone, the rest being
+## fillers around it (the cathedral's 2 by 3).
 func _entries(tile: Dictionary, at: Vector2i, size_x: float, size_y: float, area: int, kind: int) -> Array:
 	var origin := Vector3(at.x * size_x, at.y * size_y, 0)
 	if int(tile.get("custom", 0)) == 0 or (tile.get("cells", []) as Array).is_empty():
@@ -843,16 +881,25 @@ func _entries(tile: Dictionary, at: Vector2i, size_x: float, size_y: float, area
 	var grid := tile.get("size", Vector2i.ONE) as Vector2i
 	var width := maxi(grid.x, 1)
 	var cell := Vector2(size_x, size_y)
+	var alone := -1  # the one of its cells that is laid (-1: all)
 	if int(tile.get("custom", 0)) == 1:
-		cell = Vector2(size_x / width, size_y / maxi(grid.y, 1))
+		var tags: Dictionary = gen.get("tags", {})
+		var stitch := Vector2(float(tags.get(TAG_STITCH_X, 0)), float(tags.get(TAG_STITCH_Y, 0)))
+		cell = stitch if stitch.x > 0.0 and stitch.y > 0.0 else Vector2(size_x / width, size_y / maxi(grid.y, 1))
+		if stitch.x >= size_x and stitch.y >= size_y:
+			var anchor := tile.get("anchor", Vector2i.ZERO) as Vector2i
+			alone = anchor.y * width + anchor.x
 	var out: Array = []
 	var cells_of: Array = tile["cells"]
+	if alone >= cells_of.size() or alone >= 0 and (String(cells_of[alone].get("scene", "")).is_empty() \
+			or int(cells_of[alone].get("enabled", 0)) == 0):
+		alone = -1
 	for i in cells_of.size():
 		var c: Dictionary = cells_of[i]
-		if int(c.get("enabled", 0)) == 0 or String(c.get("scene", "")).is_empty():
+		if int(c.get("enabled", 0)) == 0 or String(c.get("scene", "")).is_empty() or alone >= 0 and i != alone:
 			continue
 		out.append({"handle": int(c.get("handle", 0)),
-				"position": origin + Vector3((i % width) * cell.x, (i / width) * cell.y, 0),
+				"position": origin + (Vector3((i % width) * cell.x, (i / width) * cell.y, 0) if alone < 0 else Vector3.ZERO),
 				"area": area, "cell": at, "scene": String(c["scene"]), "kind": kind})
 	return out
 
@@ -1518,10 +1565,7 @@ func _place() -> Array:
 		var kind := -1  # the kind of command that placed a fixed tile (an entrance, a room, an exit)
 		var leads := {}  # the worlds that command names for its tile's portals (TAG_LEADS)
 		if not tile.is_empty() and int(c["cmd"]) >= 0:
-			var ctags: Dictionary = gen.get("commands", [])[int(c["cmd"])].get("tags", {})
-			for choose: int in TAG_LEADS:
-				if int(ctags.get(TAG_LEADS[choose][0], -1)) > 0:
-					leads[choose] = (TAG_LEADS[choose] as Array).map(func(k: int) -> int: return int(ctags.get(k, -1)))
+			leads = leads_of(gen.get("commands", []), int(c["cmd"]))
 			kind = int(gen.get("commands", [])[int(c["cmd"])].get("kind", -1))
 			if kind == KIND_ENTRANCE_EXIT:  # its two tiles: the entrance, and the exit placed last
 				kind = KIND_EXIT if c.has("exit") else KIND_ENTRANCE

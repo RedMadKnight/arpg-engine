@@ -15954,6 +15954,7 @@ func _world_layout(g: Object, name: String) -> Dictionary:
 			var stem := String(g.call("sno_name", 48, int(c["tags"][0xd0010])))
 			next_world = "" if stem.is_empty() else "Worlds\\%s.wrl" % stem
 			next_entrance = int(c["tags"].get(0xd0053, -1))
+	var group_leads := Dungeon.leads_of_groups(drlg[0].get("commands", []))
 	var exit_scenes := {}
 	for i in (made["placed"] as Array).size():
 		if Dungeon.KIND_EXIT == int(made["placed"][i].get("kind", -1)):
@@ -15963,10 +15964,12 @@ func _world_layout(g: Object, name: String) -> Dictionary:
 		var in_scene := int(m.get("scene", -1))
 		var leads: Dictionary = made["placed"][in_scene].get("leads", {}) \
 				if in_scene >= 0 and in_scene < (made["placed"] as Array).size() else {}
+		if not leads.has(choose):
+			leads = group_leads
 		if leads.has(choose) and String(m.get("dest_world", "")).is_empty():  # what its tile's own command names
 			var to: Array = leads[choose]
 			var to_world := String(g.call("sno_name", 48, int(to[0])))
-			if not to_world.is_empty():
+			if not to_world.is_empty() and to_world.nocasecmp_to(name.get_file().get_basename()) != 0:
 				m["dest_world"] = "Worlds\\%s.wrl" % to_world
 				if int(m.get("entrance", -1)) < 0:
 					m["entrance"] = int(to[1])
@@ -19442,7 +19445,7 @@ func gizmo_off(piece: Node3D) -> bool:
 	return bool(piece.get_meta("gizmo_off", _gizmo_kind(piece)[2]))
 
 
-## A gizmo the hero has no use of now: off, worked by scripts only, or a door that stands open and is not
+## A gizmo the hero has no use of now: off, worked by scripts only (a gate), or a door that stands open and is not
 ## one a player shuts. The pointer and the pad pass over it. Not a thing to break, nor a portal (its way
 ## has its own test, _way_shut).
 func _not_for_hero(piece: Node3D) -> bool:
@@ -19452,12 +19455,14 @@ func _not_for_hero(piece: Node3D) -> bool:
 	if int(kind[0]) < 0 or int(kind[0]) in PICK_PORTAL_GIZMOS or _breakable(piece):
 		return false
 	return gizmo_off(piece) or not bool(kind[3]) or bool(piece.get_meta("inoperable", false)) \
+			or int(kind[0]) == GIZMO_GATE \
 			or (int(kind[0]) == GIZMO_DOOR and bool(piece.get_meta("opened", false)) and not bool(kind[4]))
 
 
 ## A switch the hero can work now, with an animation of its own or none (the Skeleton King on his throne,
 ## in the place of the way out behind him).
 const GIZMO_SWITCH := 57
+const GIZMO_GATE := 59  # raised by scripts alone (gates.gd)
 func _is_switch(piece: Node3D) -> bool:
 	return _gizmo_of(piece) == GIZMO_SWITCH and not _not_for_hero(piece)
 
@@ -19497,8 +19502,12 @@ func _restore_used() -> void:
 		shrines.call("restore", world_actors)  # used shrines and empty wells stay dark
 	if used_things.is_empty():
 		return
-	for piece: Node3D in world_actors:
-		if not is_instance_valid(piece) or not piece.has_meta("actor") or piece.has_meta("loot"):
+	var things := {}
+	for one: Variant in world_actors + blockers.map(func(b: Dictionary) -> Variant: return b.get("piece")):
+		if is_instance_valid(one):  # (a gate with no skeleton is a blocker alone)
+			things[one] = true
+	for piece: Node3D in things:
+		if not piece.has_meta("actor") or piece.has_meta("loot"):
 			continue
 		var how := String(used_things.get(_thing_key(piece), ""))
 		if how.is_empty():
@@ -19556,6 +19565,43 @@ func _door_opening(piece: Node3D) -> void:
 	get_tree().create_timer(maxf(length, 0.05)).timeout.connect(func() -> void:
 		if is_instance_valid(piece) and piece.get_meta("opened", false):
 			scripting.call("door_opened", piece))
+
+
+## A gate (gates.gd) shown `at` of its way open: its Opening animation held there (closed: its idle).
+func pose_gate(piece: Node3D, at: float) -> void:
+	if at <= 0.0:
+		_rest(piece)
+		return
+	var g := _native_game()
+	if g == null or not piece.get_meta("holds", false) and _act_once(g, piece, TAG_OPENING, true, 0.0, false) < 0.0:
+		return  # no such animation (a wall of sand)
+	var player := _actor_player(piece)
+	if player == null or not String(player.assigned_animation).begins_with("act/"):
+		return
+	player.active = true
+	player.play(player.assigned_animation, 0.0)
+	player.seek(at * player.current_animation_length, true)
+	player.pause()
+
+
+## A gate has come to the end of its way: it stands open for good, its passage free.
+func gate_opened(piece: Node3D) -> void:
+	pose_gate(piece, 1.0)
+	piece.set_meta("opened", true)
+	_mark_used(piece, "opened")
+	_set_passage(piece, true)
+	_change_look(piece, MESSAGE_USED)
+
+
+## A switch as it was before it was used (a script's Gizmo_State 0): it can be thrown again.
+func unused_again(piece: Node3D) -> void:
+	if _gizmo_of(piece) != GIZMO_SWITCH:
+		return
+	for one: Node3D in _twins(piece) + [piece]:
+		for mark: String in ["opened", "opened_before", "looted"]:
+			one.remove_meta(mark)
+		used_things.erase(_thing_key(one))
+		_rest(one)
 
 
 const TAG_CLOSING := 0x11330  # animation tag Closing

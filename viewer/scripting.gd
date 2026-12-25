@@ -13,10 +13,13 @@ extends Node
 const Lua := preload("res://viewer/lua_vm.gd")
 const AnimTags := preload("res://viewer/anim_tags.gd")
 const HydraMore := preload("res://viewer/hydra_more.gd")
+const Gates := preload("res://viewer/gates.gd")
+var gates := Gates.new(self)
 
 const EV_ACTOR_KILLED := 0
 const EV_DAMAGED := 1            # Actor Damaged (the one struck, who struck it)
 const EV_DOOR_OPENED := 53       # Door Completely Opened (the door)
+const EV_GATE_OPENED := 46       # Gate Gizmo Opened (the gate; gates.gd)
 const EV_SPAWNED := 4
 const EV_ACTIVATED := 7
 const EV_TOWN_PORTAL := 18     # Player Town Portal (d3sno cov_enums_core script_event)
@@ -84,7 +87,7 @@ const PLAYER := 1.0
 const TRIGGER_REACH := 10.0
 const SPAWN_REACH := 70.0
 const WAVE_REACH := 100.0     # an idle spawner this near a group's last kill still keeps the group (ours)     # spawners put out their monsters when the hero is this near (ours)
-const TOLD_EVENTS := [EV_ACTOR_KILLED, EV_DAMAGED, EV_SPAWNED, EV_HEALTH_RANGE, EV_GIZMO, EV_CAN_OPERATE, EV_DOOR_OPENED, EV_USER]  # (tell)
+const TOLD_EVENTS := [EV_ACTOR_KILLED, EV_DAMAGED, EV_SPAWNED, EV_HEALTH_RANGE, EV_GIZMO, EV_CAN_OPERATE, EV_DOOR_OPENED, EV_GATE_OPENED, EV_USER]  # (tell)
 const FILTER_WORLD := 26
 const PLACE_EVENTS := [EV_TRIGGER_ENTERED, EV_IN_RANGE, EV_TRIGGER_EXITED, EV_HEART_BEAT]
 
@@ -641,7 +644,7 @@ func _scenes_kept() -> Dictionary:
 			continue
 		for list: Array in [c["global"], c["listen"]]:
 			for l: Dictionary in list:
-				for k in ["trigger", "near_of", "near_ids", "near_in", "near_next", "was_in"]:
+				for k in ["triggers", "near_of", "near_ids", "near_in", "near_next", "in", "entrants", "entrants_next"]:
 					l.erase(k)  # found again among this world's actors
 		out[cn] = c
 	return out
@@ -735,6 +738,7 @@ func leave_world() -> void:
 	spawners.clear()
 	by_group.clear()
 	queues.clear()
+	gates.clear()
 	node_paths.clear()
 	fading.clear()
 	_way_ids.clear()
@@ -815,6 +819,7 @@ func world_ready(entries: Array) -> void:
 	_worded = 0
 	by_group.clear()
 	queues.clear()
+	gates.clear()
 	inside.clear()
 	beats.clear()
 	spawned_count.clear()
@@ -1158,6 +1163,12 @@ func _catch_up(name: String) -> void:
 	for l: Dictionary in (c["listen"] as Array).duplicate():
 		var msg: Dictionary = l["msg"]
 		var ev := int(msg["event"])
+		if ev == EV_GATE_OPENED:  # a gate raised on an earlier visit
+			for gate: Variant in _centres(float(c["proxy"]), msg, c["vm"]):
+				var stands: Node3D = _piece(gate) if gate is float else null
+				if stands != null and stands.get_meta("opened_before", false):
+					_fire_conductor(name, ev, [gate], func(m: Dictionary) -> bool: return is_same(m, msg))
+					return
 		if ev != EV_GROUP_KILLED and ev != EV_CONV_FINISHED:
 			continue
 		for f: Dictionary in msg["filters"]:
@@ -1295,41 +1306,67 @@ func _conductor_triggers(hero: Node3D) -> void:
 					continue
 				if int(msg["event"]) != EV_TRIGGER_ENTERED and int(msg["event"]) != EV_TRIGGER_EXITED:
 					continue
-				if l.get("trigger") == null:
-					if Time.get_ticks_msec() < int(l.get("near_next", 0)):
-						continue  # not there yet: looked for again a second later
+				if Time.get_ticks_msec() >= int(l.get("near_next", 0)):  # looked for again each second: one may come later
 					l["near_next"] = Time.get_ticks_msec() + 1000
-					var places := _centres(float(c["proxy"]), msg, c["vm"])
-					l["trigger"] = places[0] if not places.is_empty() else null
-				var tid: Variant = l["trigger"]
-				if not (tid is float) or not actors.has(tid):
-					continue
-				var who: Variant = null
+					l["triggers"] = _centres(float(c["proxy"]), msg, c["vm"])
 				if not l.has("entrant"):  # an actor filter (4): that kind of actor enters, not the hero
 					l["entrant"] = ""
 					if (msg["filters"] as Array).size() > 1 and int(msg["filters"][1]["kind"]) == FILTER_ACTOR:
-						l["entrant"] = String(g.call("sno_name", 1, int(msg["filters"][1]["value"]))).to_lower()
-				if String(l["entrant"]).is_empty():
-					if _in_trigger(tid, hero.position):
-						who = PLAYER
-				else:
-					for p: Node3D in main.world_actors:  # (every frame: where it stands first, its name last)
-						if is_instance_valid(p) and _in_trigger(tid, p.position) and p.visible and not p.get_meta("dead", false) \
-								and String(p.get_meta("actor", "")).get_file().get_basename().to_lower() == l["entrant"]:
-							who = float(p.get_meta("script_id")) if p.has_meta("script_id") else PLAYER
-							break
-				if int(msg["event"]) == EV_TRIGGER_EXITED:  # who was in it is not any more
-					var was: Variant = l.get("was_in")
-					l["was_in"] = who
-					who = was if who == null else null
-				else:  # told once as it comes in, not while it stays (a repeatable sequence ran every frame)
-					var before: Variant = l.get("was_in")
-					l["was_in"] = who
-					if who != null and before is float and before == who:
+						l["entrant"] = "Actor\\%s.acr" % String(g.call("sno_name", 1, int(msg["filters"][1]["value"])))
+				if not l.has("in"):
+					l["in"] = {}  # trigger -> who is in it
+				for tid: Variant in l.get("triggers", []):  # (a link group may have several: the three winches of a lift)
+					if not (tid is float) or not _active(tid):
 						continue
-				if who != null:
-					_fire_conductor(name, int(msg["event"]), [tid, who], func(m: Dictionary) -> bool: return is_same(m, msg))
-					return  # the lists changed: the rest on the next frame
+					var was: Array = l["in"].get(tid, [])
+					var there := _entrants(l, tid, hero)
+					var told: Variant = changed_in(was, there, int(msg["event"]) == EV_TRIGGER_EXITED)
+					l["in"][tid] = was
+					if told != null:
+						_fire_conductor(name, int(msg["event"]), [tid, told], func(m: Dictionary) -> bool: return is_same(m, msg))
+						return  # the lists changed: the rest on the next frame
+
+
+## Who is in a trigger now of those its message waits for: the hero, or the actors of the kind it names
+## (looked for among all ENTRANTS_MS apart, ours).
+const ENTRANTS_MS := 200
+
+
+func _entrants(l: Dictionary, tid: float, hero: Node3D) -> Array:
+	if String(l["entrant"]).is_empty():
+		return [PLAYER] if _in_trigger(tid, hero.position) else []
+	var now := Time.get_ticks_msec()
+	if now >= int(l.get("entrants_next", 0)):
+		l["entrants_next"] = now + ENTRANTS_MS
+		l["entrants"] = main.world_actors.filter(func(p: Variant) -> bool:
+			return is_instance_valid(p) and String((p as Node3D).get_meta("actor", "")).nocasecmp_to(l["entrant"]) == 0)
+	var out := []
+	for p: Variant in l["entrants"]:
+		if is_instance_valid(p) and (p as Node3D).visible and not p.get_meta("dead", false) and _in_trigger(tid, (p as Node3D).position):
+			var who := float(p.get_meta("script_id", PLAYER))
+			if not out.has(who):
+				out.append(who)
+	return out
+
+
+## One that came into a trigger (or, `leaving`, went out of it) since it was last looked at, null for none.
+## `was`, those told of as in it, is brought up to date by that one; what is not asked for is just noted.
+static func changed_in(was: Array, there: Array, leaving: bool) -> Variant:
+	var gone := was.filter(func(w: Variant) -> bool: return not there.has(w))
+	var come := there.filter(func(w: Variant) -> bool: return not was.has(w))
+	var told: Variant = null
+	if leaving:
+		was.append_array(come)
+		if not gone.is_empty():
+			told = gone[0]
+			was.erase(told)
+	else:
+		for w: Variant in gone:
+			was.erase(w)
+		if not come.is_empty():
+			told = come[0]
+			was.append(told)
+	return told
 
 
 ## Whether a place is within a trigger: its box (OBB Radius: half its sides, turned as its marker) or the
@@ -1840,6 +1877,7 @@ func _process(_delta: float) -> void:
 		_timed_tick(now)
 	_conductor_beats(now)
 	_step_queues()
+	gates.step(now)
 	_step_node_paths()
 	for t: Dictionary in threads.duplicate():
 		if t.has("cut"):
@@ -2215,6 +2253,13 @@ func _operated_by(id: Variant, piece: Variant, by: Variant) -> void:
 func door_opened(piece: Node3D) -> void:
 	told_actor = String(piece.get_meta("actor", ""))
 	tell(EV_DOOR_OPENED, [float(piece.get_meta("script_id", -1.0))])
+
+
+## A gate stands fully open (gates.gd).
+func gate_opened(id: float) -> void:
+	_note("gate %s open" % _shown(id))
+	told_actor = String(actors[id]["name"]) if actors.has(id) else ""
+	tell(EV_GATE_OPENED, [id])
 
 
 ## The doors a world is built with open: always (Gizmo Door Open), or at this point of the story (Gizmo

@@ -79,9 +79,10 @@ func play(name: String, piece: Node3D, at: Vector3, other: Node3D = null, ends :
 		if wait <= 0.0:
 			_item(g, handle, item, piece, app, at, other, ends)
 		else:
+			var who := [piece, other]  # (held in a list: one gone by then is no captured null, which would mean "at the place")
 			get_tree().create_timer(wait).timeout.connect(func() -> void:
-				if playing.has(handle) and (piece == null or is_instance_valid(piece)):
-					_item(g, handle, item, piece, app, at, other, ends))
+				if playing.has(handle) and (typeof(who[0]) == TYPE_NIL or is_instance_valid(who[0])):
+					_item(g, handle, item, who[0], app, at, who[1] if is_instance_valid(who[1]) else null, ends))
 	return handle
 
 

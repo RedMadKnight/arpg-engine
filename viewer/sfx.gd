@@ -171,9 +171,10 @@ func _process(delta: float) -> void:
 				if hold <= 0.0:
 					look_at_key.call(piece, e)
 				else:
+					var id := piece.get_instance_id()  # (it may be gone by then)
 					get_tree().create_timer(hold).timeout.connect(func() -> void:
-						if is_instance_valid(piece) and piece.visible:
-							look_at_key.call(piece, e))
+						if is_instance_id_valid(id) and bool(instance_from_id(id).get("visible")):
+							look_at_key.call(instance_from_id(id), e))
 		for e: Array in events:
 			var t: float = e[0]
 			var passed := (t > from and t <= now) if now >= from else (t > from or t <= now)  # looped
@@ -185,9 +186,10 @@ func _process(delta: float) -> void:
 			if wait <= 0.0:
 				_play(e, piece, offset)
 			else:
+				var id := piece.get_instance_id()
 				get_tree().create_timer(wait).timeout.connect(func() -> void:
-					if is_instance_valid(piece) and piece.visible:
-						_play(e, piece, offset))
+					if is_instance_id_valid(id) and bool(instance_from_id(id).get("visible")):
+						_play(e, instance_from_id(id), offset))
 
 
 func _play(e: Array, piece: Node3D, offset := 0.0) -> void:

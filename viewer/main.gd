@@ -5629,9 +5629,13 @@ func _pace_player(player: AnimationPlayer, pace: float) -> void:
 	player.speed_scale = pace
 	if is_equal_approx(pace, 1.0):
 		return
-	get_tree().create_timer(player.current_animation_length / pace).timeout.connect(func() -> void:
-		if is_instance_valid(player) and player.has_meta("pace_serial") and int(player.get_meta("pace_serial")) == mine:
-			player.speed_scale = 1.0)
+	get_tree().create_timer(player.current_animation_length / pace).timeout.connect(_pace_over.bind(player.get_instance_id(), mine))
+
+
+static func _pace_over(id: int, mine: int) -> void:  # (by its id: the player may be gone)
+	var player := instance_from_id(id) as AnimationPlayer if is_instance_id_valid(id) else null
+	if player != null and player.has_meta("pace_serial") and int(player.get_meta("pace_serial")) == mine:
+		player.speed_scale = 1.0
 
 
 ## When the hero may start its next power while the playing one goes on (braki2 108): the playing
@@ -12804,7 +12808,7 @@ func _drop_power_globe(g: Object) -> void:
 
 
 ## GLORY_AUTO_AFTER after it lands, a power globe still lying goes to a living hero within reach.
-func _glory_globe_auto(piece: Node3D) -> void:
+func _glory_globe_auto(piece: Variant) -> void:  # (freed by now, when taken)
 	if not is_instance_valid(piece) or not drops.has(piece) or walker == null or hero_dead or hero_is_ghost():
 		return
 	var reach := minf(GLORY_AUTO_REACH, global_value("base_gold_pickup_radius", GOLD_REACH))

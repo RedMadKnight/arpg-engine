@@ -453,6 +453,12 @@ func _begin_cast(inst: Dictionary) -> void:
 func _hero_side(inst: Dictionary) -> bool:
 	if inst.has("side"):  # a reflected projectile's instance: the reflector's side (hydra part 2, 4.3)
 		return bool(inst["side"])
+	return _hero_owned(inst)
+
+
+## Whether the instance's owner is the hero, a pet or summon of its or its follower, whatever side the
+## instance is on now: whose numbers its formulas read.
+func _hero_owned(inst: Dictionary) -> bool:
 	var owner := float(inst.get("owner", HERO))
 	if owner == HERO:
 		return true
@@ -1417,7 +1423,7 @@ func _formula(slot: int) -> float:
 		return float(cache[slot])
 	var g := _g()
 	var power := String(current["power"])
-	var values: Dictionary = SkillsLib.context(String(current.get("runes_of", power)), 1) if _hero_side(current) \
+	var values: Dictionary = SkillsLib.context(String(current.get("runes_of", power)), 1) if _hero_owned(current) \
 			else SkillsLib.damage_values(power, main.call("_damage_table"))  # a monster's, a trap's: the levels table's
 	values["0,%d,-2,0" % ATTR_ITEM_POWER_PASSIVE] = float(current["value"])
 	values["0,%d,%d,0" % [ATTR_ITEM_POWER_PASSIVE, int(current["handle"])]] = float(current["value"])
@@ -1587,7 +1593,7 @@ func _deliver(p: Dictionary, id: Variant) -> void:
 	var over: Dictionary = main.dot_hit
 	for e: Array in p["extra"]:  # damage of its own, no share of the weapon's
 		main.dot_hit = over if bool(e[3]) else outer_dot
-		var added := _rolled(e)
+		var added := _rolled(e) * (float(p.get("pet_scalar", 1.0)) if by != null and by != main.walker else 1.0)
 		if added > 0.0 and is_instance_valid(piece) and not piece.get_meta("dead", false):
 			main.call("_hit_foes", [piece], added, String(e[0]), String(current["power"]), struck)
 	main.dot_hit = outer_dot
@@ -1666,20 +1672,23 @@ func _deliver_to_hero(p: Dictionary) -> void:
 	var by := float(current.get("reflect_scalar", 1.0))
 	for d: Array in p.get("periodic", []):  # its whole evenly over its seconds (part 3, 3.4)
 		_hero_dot(String(d[0]) if not String(d[0]).is_empty() else "physical", float(d[1]), float(main.call("unscaled", float(d[2]))))
+	var over := float(p.get("dot_seconds", 0.0))
 	var dealt := {}  # kind -> damage
+	var direct := {}  # added after the payload was turned into a damage over time
 	for k: String in blow:
 		var kind := String(p["kind"]) if not String(p["kind"]).is_empty() else k
 		dealt[kind] = float(dealt.get(kind, 0.0)) + float(blow[k]) * float(p["scalar"]) * by
 	for e: Array in p["extra"]:
 		var kind := String(e[0]) if not String(e[0]).is_empty() else "physical"
-		dealt[kind] = float(dealt.get(kind, 0.0)) + float(main.call("unscaled", _rolled(e))) * by
-	for kind: String in dealt:
-		if float(dealt[kind]) <= 0.0:
-			continue
-		if float(p.get("dot_seconds", 0.0)) > 0.0:
-			_hero_dot(kind, float(p["dot_seconds"]), float(dealt[kind]))
-		else:
-			main.call("hurt_hero", float(dealt[kind]), kind)
+		var into: Dictionary = direct if over > 0.0 and not bool(e[3]) else dealt
+		into[kind] = float(into.get(kind, 0.0)) + float(main.call("unscaled", _rolled(e))) * by
+	if over > 0.0:
+		for kind: String in dealt:
+			if float(dealt[kind]) > 0.0:
+				_hero_dot(kind, over, float(dealt[kind]))
+		main.call("hurt_hero_by", direct)
+	else:
+		main.call("hurt_hero_by", dealt)
 	current["hits"] = int(current["hits"]) + 1
 
 
@@ -2778,6 +2787,7 @@ func _hydra_rest() -> void:
 		if _hero_side(pr["inst"]) != side:  # it goes over to the reflector's side: its own instance copy
 			var copy: Dictionary = (pr["inst"] as Dictionary).duplicate()
 			copy["side"] = side
+			copy["formulas"] = {}
 			copy["first_hit"] = true  # no first-hit events of the shooter's buffs for it
 			pr["inst"] = copy
 		var inst_now: Dictionary = pr["inst"]
@@ -3316,7 +3326,7 @@ func _hydra_rest() -> void:
 		var sum := 0.0
 		for k: String in blow:
 			sum += float(blow[k])
-		return [sum])
+		return [sum * float(main.call("_scalar", "damage"))])  # (the difficulty's: a monster's own damage has it)
 
 
 ## The hero's pet entry of `piece` (main.gd hero_pets; {} for none).

@@ -7860,6 +7860,9 @@ func _boss_portal_mark(g: Object, actor: String, m: Dictionary, gizmo: int) -> D
 		var e := BossLib.of_portal(g, actor, String(m.get("quest_range", "")))
 		if e.is_empty():
 			return m
+		var own := String(m.get("dest_world", ""))
+		if not own.is_empty() and not (e["worlds"] as Array).any(func(w: String) -> bool: return w.nocasecmp_to(own) == 0):
+			return m  # it leads elsewhere than to the encounter: out of it
 		to = String(e["worlds"][0])
 		entrance = int(e["entrance"])
 		encounter = String(e["name"])
@@ -8174,7 +8177,10 @@ const PASSAGE_STANDS := 4.0
 
 ## Whether what covers the cells `keys` stands on the straight line from `from` to `to`: a gate behind a
 ## portal does not shut it (the demons' gate behind Siegebreaker's).
+## Near it a wall on that line shuts it as well (the hero beside the door's frame).
 func _stands_between(keys: Array, from: Vector3, to: Vector3) -> bool:
+	if _flat_distance(from, to) < WAY_AREA_MAX * 2.0 and not walk_map.line_clear(from, to):
+		return true
 	var a := Vector2(from.x, from.y)
 	var b := Vector2(to.x, to.y)
 	return keys.any(func(k: Vector2i) -> bool:
@@ -8202,8 +8208,10 @@ func _behind_closed_passage(at: Vector3, ranges: Array = []) -> bool:
 		if not is_instance_valid(piece) or absf(piece.position.z - at.z) >= 10.0 or _flat_distance(piece.position, at) >= PASSAGE_COVER:
 			continue
 		var near := _flat_distance(piece.position, at) < PASSAGE_STANDS
-		if int(b["box"][2]) in DOOR_KINDS and (near or walker == null or _stands_between(b["keys"], walker.position, at)) \
-				or (b["keys"] as Array).any(func(k: Vector2i) -> bool:
+		if int(b["box"][2]) in DOOR_KINDS:
+			if near or walker == null or _stands_between(b["keys"], walker.position, at):
+				return true
+		elif (b["keys"] as Array).any(func(k: Vector2i) -> bool:
 				return Vector2((k.x + 0.5) * walk_map.square - at.x, (k.y + 0.5) * walk_map.square - at.y).length() < PASSAGE_STANDS):
 			return true
 	return false
@@ -14549,7 +14557,7 @@ func _add_way(m: Dictionary) -> void:
 	var at: Vector3 = m["position"]
 	var area := _way_area(m)
 	for w: Dictionary in ways:
-		if (w["position"] as Vector3).distance_to(at) < 1.0:
+		if (w["position"] as Vector3).distance_to(at) < 1.0 and String(w.get("encounter", "")) == String(m.get("encounter", "")):
 			(w["ranges"] as Array).append(String(m.get("quest_range", "")))
 			if not (w["worlds"] as Array).has(m["dest_world"]):
 				w["worlds"].append(m["dest_world"])
@@ -24500,14 +24508,28 @@ func _taken() -> float:
 
 
 func hurt_hero(damage: float, kind := "physical") -> void:
-	if hero_dead or walker == null or hero_is_ghost():
+	hurt_hero_by({kind: damage})
+
+
+## As hurt_hero, one hit of several kinds (kind -> damage): each against its own resistance, lost at
+## once as the kind that hurts most.
+func hurt_hero_by(kinds: Dictionary) -> void:
+	if hero_dead or walker == null or hero_is_ghost() or kinds.values().all(func(d: float) -> bool: return d <= 0.0):
 		return
-	if kind == "cold":  # a chill: the globals' player duration and magnitude (control_hero)
+	if float(kinds.get("cold", 0.0)) > 0.0:  # a chill: the globals' player duration and magnitude (control_hero)
 		control_hero("slow", global_value("chill_duration_player", 0.0), global_value("chill_magnitude_player", 0.0))
 	_combat_wear()  # damage taken: the timed wear of every worn item
-	_hero_loses(damage * _monster_damage_scalar() * (1.0 - _armour_reduction(monster_level()))
-			* (1.0 - _resist_reduction(kind, monster_level())) * _taken()
-			* (1.0 - float(hero_stats.get("class_reduction", 0.0))), kind, null)
+	var total := 0.0
+	var most := 0.0
+	var main_kind := "physical"
+	for kind: String in kinds:
+		var lost := maxf(float(kinds[kind]), 0.0) * (1.0 - _resist_reduction(kind, monster_level()))
+		total += lost
+		if lost > most:
+			most = lost
+			main_kind = kind
+	_hero_loses(total * _monster_damage_scalar() * (1.0 - _armour_reduction(monster_level())) * _taken()
+			* (1.0 - float(hero_stats.get("class_reduction", 0.0))), main_kind, null)
 
 
 ## Life lost to a blow, `amount` after armour and resistances, of `kind`, from the foe `by` (or null):

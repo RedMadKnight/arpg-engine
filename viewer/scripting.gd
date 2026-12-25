@@ -2899,8 +2899,18 @@ func _spawn_ready() -> void:
 		for put: float in a.get("put_out", []):
 			if actors[put]["alive"]:
 				living += 1
-		if living >= maxi(int(tags.get(TAG_MAX_CONCURRENT, 0)), 1):
+		if living >= (int(tags.get(TAG_MAX_CONCURRENT, 0)) if a.has("batch") and int(tags.get(TAG_MAX_CONCURRENT, 0)) <= 0 \
+				else maxi(int(tags.get(TAG_MAX_CONCURRENT, 0)), 1)):
 			continue
+		if a.has("batch"):  # one a script put out: so many at a time
+			if float(a["near"]) > 0.0 and _position(id).distance_to(hero_at) > float(a["near"]):
+				continue
+			if int(a["batch"]) <= 0:
+				a["batch"] = randi_range(int(tags[ACTOR_TAG_QUANTITY_MIN]), int(tags[ACTOR_TAG_QUANTITY_MIN]) + int(tags[ACTOR_TAG_QUANTITY_DELTA]))
+			a["batch"] = int(a["batch"]) - 1
+			if int(a["batch"]) < 0:  # none this time
+				a["spawn_at"] = Time.get_ticks_msec() + maxi(_ticks(tags, TAG_NEXT_SPAWN_MIN, TAG_NEXT_SPAWN_DELTA), 250)
+				continue
 		var monster := _spawner_creature(a, tags)
 		if not g.call("has", monster):
 			spawned_count[id] = most
@@ -2908,17 +2918,60 @@ func _spawn_ready() -> void:
 			continue
 		var at: Vector3 = a["marker"]["position"] + Vector3(randf_range(-2.0, 2.0), randf_range(-2.0, 2.0), 0.0)
 		spawned_count[id] = int(spawned_count.get(id, 0)) + 1
-		a["spawn_at"] = Time.get_ticks_msec() + maxi(_ticks(tags, TAG_NEXT_SPAWN_MIN, TAG_NEXT_SPAWN_DELTA), 250)
+		a["spawn_at"] = Time.get_ticks_msec() + (0 if int(a.get("batch", 0)) > 0 \
+				else maxi(_ticks(tags, TAG_NEXT_SPAWN_MIN, TAG_NEXT_SPAWN_DELTA), 250))
 		var groups := []
 		for t in [TAG_PRIMARY_GROUP, TAG_SECONDARY_GROUP]:
 			if tags.has(t):
 				groups.append(int(tags[t]))
 		var nid := _spawn_actor(monster, at, a["marker"], groups, null, id)
+		if a.has("batch") and int(spawned_count[id]) >= most:  # its last: it is gone
+			a["alive"] = false
+			a["deleted"] = true
+			if _piece(id) != null:
+				_piece(id).visible = false
 		if nid < 0.0:
 			continue
 		if not a.has("put_out"):
 			a["put_out"] = []
 		a["put_out"].append(nid)
+
+
+## A spawner a script put out goes by its actor's own tags (braki2 _opis_spawner_lifetime): the times, the
+## most, the quantity of a batch, what starts it: 2 at once, 1 and 0 the hero within its radius (0 with no
+## Proximity Detector Type never). Once it has put out its most it is gone. Its creatures have no group.
+const ACTOR_TAG_TIME_MIN := 0x10030
+const ACTOR_TAG_TIME_DELTA := 0x10031
+const ACTOR_TAG_MAX_CONCURRENT := 0x10035
+const ACTOR_TAG_INITIAL_MIN := 0x10037
+const ACTOR_TAG_INITIAL_DELTA := 0x10038
+const ACTOR_TAG_QUANTITY_MIN := 0x10039
+const ACTOR_TAG_QUANTITY_DELTA := 0x1003a
+const ACTOR_TAG_TRIGGER_TYPE := 0x1003d
+const ACTOR_TAG_MAX_GENERATED := 0x1003e
+const ACTOR_TAG_DETECTOR_RADIUS := 0x10119
+const SPAWNER_RADIUS := 15.0  # the default of its proximity and awareness radius
+func _spawner_put_out(id: float) -> void:
+	var a: Dictionary = actors[id]
+	var own: Dictionary = (g.call("actor_info", String(a["actor"])) as Dictionary).get("tags", {})
+	var trigger := int(own.get(ACTOR_TAG_TRIGGER_TYPE, 0))
+	if trigger < 0 or trigger > 2 or trigger == 0 and int(own.get(ACTOR_TAG_DETECTOR, -1)) < 0:
+		return
+	var most := int(own.get(ACTOR_TAG_MAX_GENERATED, 0))
+	a["marker"] = {"position": a["marker"]["position"], "tags": {
+		TAG_FIRST_SPAWN_MIN: int(own.get(ACTOR_TAG_INITIAL_MIN, 0)), TAG_FIRST_SPAWN_DELTA: int(own.get(ACTOR_TAG_INITIAL_DELTA, 0)),
+		TAG_NEXT_SPAWN_MIN: int(own.get(ACTOR_TAG_TIME_MIN, 1200)), TAG_NEXT_SPAWN_DELTA: int(own.get(ACTOR_TAG_TIME_DELTA, 300)),
+		TAG_MAX_CONCURRENT: int(own.get(ACTOR_TAG_MAX_CONCURRENT, 0)), TAG_MAX_GENERATED: most if most > 0 else 1 << 30,
+		ACTOR_TAG_QUANTITY_MIN: int(own.get(ACTOR_TAG_QUANTITY_MIN, 1)), ACTOR_TAG_QUANTITY_DELTA: int(own.get(ACTOR_TAG_QUANTITY_DELTA, 0))}}
+	a["marker"]["position"] = _position(id)
+	a["batch"] = 0
+	a["near"] = 0.0 if trigger == 2 else float(own.get(ACTOR_TAG_DETECTOR_RADIUS, SPAWNER_RADIUS)) if trigger == 0 else SPAWNER_RADIUS
+	spawners.append(id)
+
+
+## Whether an actor is a spawner that puts out no more: gone from the world to the scripts' searches.
+func _spent(id: float) -> bool:
+	return spawners.has(id) and int(spawned_count.get(id, 0)) >= _most(id)
 
 
 ## Milliseconds from a spawner's Min and Delta tags (ticks): Min plus a random part of Delta.
@@ -3019,6 +3072,8 @@ func _spawn_actor(monster: String, at: Vector3, marker: Dictionary, groups: Arra
 		watched.append_array(_places_of(_listens(nid)))
 	actors[nid]["marker"] = main.call("way_put_out", monster, piece.position, marker)
 	_way_ids.clear()
+	if _is_spawner(String(actors[nid]["name"])):
+		_spawner_put_out(nid)
 	for gh: int in groups:
 		_join_group(nid, gh)
 	tell(EV_SPAWNED, [from, nid])  # (who put it out, itself)
@@ -3549,7 +3604,7 @@ func _build_hydra() -> void:
 		var reach := float(Lua._arg(a, 1)) if Lua._arg(a, 1) is float else 40.0
 		for id: float in actors:
 			var o: Dictionary = actors[id]
-			var foe: bool = o.get("spawned", false) or (o["piece"] != null and is_instance_valid(o["piece"]) 					and main._foe(o["piece"]))  # placed ones too (Cain's first skeletons)
+			var foe: bool = o["piece"] != null and is_instance_valid(o["piece"]) and main._foe(o["piece"])  # (not a mark a script put out)
 			if foe and o["alive"] and _position(id).distance_to(at) <= reach:
 				return [true]
 		return [false])

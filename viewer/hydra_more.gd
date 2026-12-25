@@ -225,6 +225,7 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 		var out := []
 		for id: float in actors:
 			if actors[id]["alive"] and not actors[id]["deleted"] and s.call("_active", id) \
+					and not s.call("_spent", id) \
 					and (s.call("_position", id) as Vector3).distance_to(at) <= reach:
 				out.append(id)
 		if (s.call("_position", PLAYER) as Vector3).distance_to(at) <= reach:

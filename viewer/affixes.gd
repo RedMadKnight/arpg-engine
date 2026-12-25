@@ -183,7 +183,7 @@ func holds_hero() -> bool:
 	return _now() < held_until
 
 
-func _alive(piece: Node3D) -> bool:
+func _alive(piece: Variant) -> bool:  # (it may be freed already)
 	return is_instance_valid(piece) and piece.visible and not piece.get_meta("dead", false) \
 			and float(piece.get_meta("life", 1.0)) > 0.0
 
@@ -540,8 +540,8 @@ func _aura(piece: Node3D, colour: Color, life: float, size: float, kind: String)
 ## game's chain flames along it, the rod where they cannot be drawn).
 const CHAIN_FLAMES := [0.2, 0.4, 0.6, 0.8]
 func _chain(piece: Node3D) -> void:
-	var mates := elites.filter(func(p: Node3D) -> bool:
-			return p != piece and has(p, "FireChains") and p.get_meta("pack", -1) == piece.get_meta("pack", -2))
+	var mates := elites.filter(func(p: Variant) -> bool:
+			return p != piece and _alive(p) and has(p, "FireChains") and p.get_meta("pack", -1) == piece.get_meta("pack", -2))
 	if mates.is_empty():
 		return
 	var other: Node3D = mates[0]
@@ -811,7 +811,7 @@ func hurt(piece: Node3D, damage: float, by_hero: bool) -> float:
 			piece.set_meta("split", true)
 			_illusions(piece)
 	if "Health Link" in keys:
-		var mates := elites.filter(func(p: Node3D) -> bool:
+		var mates := elites.filter(func(p: Variant) -> bool:
 				return p != piece and _alive(p) and has(p, "Health Link") and p.get_meta("pack", -1) == piece.get_meta("pack", -2))
 		if not mates.is_empty():
 			var share := damage / (mates.size() + 1)

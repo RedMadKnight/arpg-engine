@@ -549,6 +549,9 @@ func _smooth_path_checks() -> void:
 			"the story leaves out what the Adventure Mode's quest holds, not all that share its label")
 	var ScriptingLib: GDScript = load("res://viewer/scripting.gd")
 	var in_it := []
+	var of_inn := {"filters": [{"kind": 8, "value": 1}, {"kind": 26, "value": 182875}]}
+	check(ScriptingLib.names_world(of_inn, 182875) and not ScriptingLib.names_world(of_inn, 5)
+			and ScriptingLib.names_world({"filters": [{"kind": 8, "value": 1}]}, 5), "a coming into the world a message names, or any")
 	var seen := [ScriptingLib.changed_in(in_it, [5.0, 6.0], false), ScriptingLib.changed_in(in_it, [5.0, 6.0], false),
 			ScriptingLib.changed_in(in_it, [5.0, 6.0], false), ScriptingLib.changed_in(in_it, [6.0], true)]
 	check(seen == [5.0, 6.0, null, 5.0] and in_it == [6.0], "each one entering a trigger is told of once, and leaving it")

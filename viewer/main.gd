@@ -2472,9 +2472,9 @@ func _stream_particles() -> void:
 	var hi := Vector2i(floori((c.x + r) / PARTICLE_CELL), floori((c.y + r) / PARTICLE_CELL))
 	for cell: Vector2i in particle_made.keys():
 		if cell.x < lo.x - 1 or cell.x > hi.x + 1 or cell.y < lo.y - 1 or cell.y > hi.y + 1:
-			for n: Node in particle_made[cell]:
+			for n: Variant in particle_made[cell]:  # (one that burnt out is freed: a typed loop stops at it)
 				if is_instance_valid(n):
-					n.queue_free()
+					(n as Node).queue_free()
 			particle_made.erase(cell)
 	var budget := PARTICLE_BUDGET
 	var t0 := Time.get_ticks_usec()
@@ -10633,7 +10633,7 @@ func _death_replacement(g: Object, piece: Node3D, blow: Dictionary) -> bool:
 		return false
 	piece.set_meta("replaced", true)
 	get_tree().create_timer(1.0 / 60.0).timeout.connect(func() -> void:  # the next tick: no body
-		for m: Node in meshes:
+		for m: Variant in meshes:
 			if is_instance_valid(m):
 				(m as MeshInstance3D).visible = false)
 	get_tree().create_timer(REPLACED_GONE).timeout.connect(_corpse_gone.bind(piece))
@@ -21671,7 +21671,7 @@ func fade_shown(piece: Node3D, on: bool) -> void:
 			return
 		if not on:
 			piece.visible = false
-		for m: Node in meshes:
+		for m: Variant in meshes:
 			if is_instance_valid(m):
 				(m as GeometryInstance3D).transparency = 0.0)
 	piece.set_meta("fade_tween", tween)
@@ -22934,7 +22934,7 @@ func _brain_summon(w: Dictionary, piece: Node3D, player: AnimationPlayer, to_her
 	var kinds: Array = m.get("summons", [])
 	if kinds.is_empty():
 		return
-	var mine: Array = (w.get("summoned", []) as Array).filter(func(p: Node3D) -> bool:
+	var mine: Array = (w.get("summoned", []) as Array).filter(func(p: Variant) -> bool:
 			return is_instance_valid(p) and not p.get_meta("dead", false))
 	w["summoned"] = mine
 	var alive_cap := int(m.get("summon_max_alive", 0))
@@ -27552,8 +27552,9 @@ func _set_hovered(piece: Node3D) -> void:
 	if is_instance_valid(hovered):
 		for mi: MeshInstance3D in ModelLoader.find_all(hovered, "MeshInstance3D"):
 			mi.material_overlay = null
-		for n: Node3D in hovered.get_meta("hilight", []):
-			n.visible = false
+		for n: Variant in hovered.get_meta("hilight", []):
+			if is_instance_valid(n):
+				n.visible = false
 	hovered = piece
 	if hover_label != null:
 		hover_label.visible = false
@@ -27566,8 +27567,9 @@ func _set_hovered(piece: Node3D) -> void:
 		glow.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 		glow.albedo_color = Color(colour.r, colour.g, colour.b) * 0.35
 		hover_glow[colour] = glow
-	for n: Node3D in piece.get_meta("hilight", []):  # the game's own highlight (message 1001)
-		n.visible = true
+	for n: Variant in piece.get_meta("hilight", []):  # the game's own highlight (message 1001)
+		if is_instance_valid(n):
+			n.visible = true
 	if not piece.has_meta("hilight"):
 		for mi: MeshInstance3D in ModelLoader.find_all(piece, "MeshInstance3D"):
 			mi.material_overlay = hover_glow[colour]
@@ -29026,9 +29028,9 @@ static func _is_terrain(mi: MeshInstance3D) -> bool:
 func _fade_between() -> void:
 	if walker == null or not is_instance_valid(walker) or not walker.is_inside_tree() or camera == null \
 			or current_hero.is_empty() or fade_parts.is_empty():
-		for mi: MeshInstance3D in faded.keys():
+		for mi: Variant in faded.keys():
 			if is_instance_valid(mi):
-				mi.transparency = 0.0
+				(mi as MeshInstance3D).transparency = 0.0
 		faded.clear()
 		return
 	if fade_boxes.size() != fade_parts.size():
@@ -29100,12 +29102,12 @@ func _fade_between() -> void:
 	for mi: MeshInstance3D in want:
 		if not faded.has(mi):
 			faded[mi] = 0.0
-	for mi: MeshInstance3D in faded.keys():
+	for mi: Variant in faded.keys():
 		if not is_instance_valid(mi):
 			faded.erase(mi)
 			continue
 		var t: float = move_toward(float(faded[mi]), FADE_TO if want.has(mi) else 0.0, FADE_STEP)
-		mi.transparency = t
+		(mi as MeshInstance3D).transparency = t
 		if t <= 0.0:
 			faded.erase(mi)
 		else:

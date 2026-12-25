@@ -716,6 +716,7 @@ func forget_scenes() -> void:
 ## worlds go on without the hero (one with queued actions never sleeps), so it is told all the same, once
 ## the next world is there (Davyd on his way out of the Khamsin mine, the hero out before him).
 var told_late: Array = []
+var begun_here: Array = []  # the scenes the world's own markers began, to be told that the hero came
 
 
 ## The last world's actors are gone (its scenes for the whole act go on): what the quests tell while the
@@ -895,20 +896,44 @@ func world_ready(entries: Array) -> void:
 			_fire(id, EV_ACTIVATED, [id], func(msg: Dictionary) -> bool: return _fits(msg, id, [id]))
 	var world := String((main.get("current_hero") as Dictionary).get("world", "")).get_file().get_basename()
 	var handle := _signed(int(g.call("sno_handle", WORLD_GROUP, world)))
-	var here := func(msg: Dictionary) -> bool:  # filter 26: that world
-		for f: Dictionary in msg["filters"]:
-			if int(f["kind"]) == FILTER_WORLD:
-				return _signed(int(f["value"])) == handle
-		return true
+	var here := func(msg: Dictionary) -> bool: return names_world(msg, handle)
+	var waiting := conductors.keys()  # (one an actor begins as he comes waits for the next time)
+	begun_here = []
 	for id: float in actors:
 		if _active(id):
+			actors[id]["stood"] = true
 			_fire(id, EV_ENTERED_WORLD, [PLAYER, float(handle)], here)
-	_appear()
+	_appear(false)
 	_find_trigger_goals()
 	var late := told_late
 	told_late = []
 	for act: Dictionary in late:
 		(act["call"] as Callable).call(act["args"])
+	for cn: String in waiting:
+		_tell_arrival(cn)
+	for cn: String in begun_here:
+		_tell_arrival(cn)
+	begun_here = []
+
+
+## A scene hears that the hero came into the world (Player Entered World): one that waited for him to come
+## back to it, and one of the world itself, whose marker stood there as he came (the inn's Black
+## Soulstone). Not one an actor's script begins later: that one waits for the next time.
+func _tell_arrival(name: String) -> void:
+	if not conductors.has(name):
+		return
+	var handle := _signed(int(g.call("sno_handle", WORLD_GROUP,
+			String((main.get("current_hero") as Dictionary).get("world", "")).get_file().get_basename())))
+	_fire_conductor(name, EV_ENTERED_WORLD, [PLAYER, float(handle)], func(msg: Dictionary) -> bool:
+		return names_world(msg, handle))
+
+
+## Whether a message's world (filter 26), if it names one, is `handle`.
+static func names_world(msg: Dictionary, handle: int) -> bool:
+	for f: Dictionary in msg["filters"]:
+		if int(f["kind"]) == FILTER_WORLD:
+			return _signed(int(f["value"])) == handle
+	return true
 
 
 ## A spawner with no quest range of its own takes the range of a spawner of its primary group (the
@@ -1000,7 +1025,7 @@ const APPEAR_REACH := 120.0
 var appearing := -1.0  # the actor whose Spawned scripts run now
 
 
-func _appear() -> void:
+func _appear(tell_arrival := true) -> void:
 	var fight: bool = main.call("boss_encounter_running")
 	var hero_at := _position(PLAYER)
 	for id: float in actors.keys():
@@ -1015,8 +1040,19 @@ func _appear() -> void:
 				and _scene_of_mode(id)):
 			a["appeared"] = true
 			appearing = id
+			var before := conductors.keys()
 			_fire(id, EV_SPAWNED, [id, id])
 			appearing = -1.0
+			if a.get("stood", false):  # there as the hero came into the world, though begun as he nears it
+				a["stood"] = false
+				for cn: String in conductors.keys():
+					if not before.has(cn):
+						begun_here.append(cn)
+	if tell_arrival and not begun_here.is_empty():
+		var begun := begun_here
+		begun_here = []
+		for cn: String in begun:
+			_tell_arrival(cn)
 
 
 ## Whether a conductor proxy's scene belongs to the mode played: the adventure mode's own (by name; ours)

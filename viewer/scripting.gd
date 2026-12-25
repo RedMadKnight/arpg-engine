@@ -544,7 +544,7 @@ var companions_known := false            # this world's companions are in place 
 
 
 ## Who follows the hero now: [{"marker": its marker (text, for the save), "vars": what scripts kept on it,
-## "global": comes on every warp, "near": near enough to come through a portal, "left": a global follower
+## "list": the conversation list a script gave it, "global": comes on every warp, "near": near enough to come through a portal, "left": a global follower
 ## who stays behind (Leah before the temple): the scripts of the next world still find it by its name}].
 func companions() -> Array:
 	var out := []
@@ -569,7 +569,7 @@ func companions() -> Array:
 		if not follows and (not everywhere or not _there(id) or int(m.get("hash", 0)) == 0):
 			continue
 		out.append({"marker": var_to_str(m), "vars": var_to_str(a.get("vars", {})),
-				"global": everywhere, "left": not follows,
+				"list": String(conversation_lists.get(id, "")), "global": everywhere, "left": not follows,
 				"near": is_instance_valid(main.walker) and main.walker.position.distance_to(piece.position) <= ESCORT_WARP_RANGE})
 	return out
 
@@ -616,7 +616,10 @@ func companions_arrive(entries: Array, kept: Array, by_way: bool, world: String)
 			own = {"m": m, "piece": piece}
 			entries.append(own)
 		own["came"] = true  # the same one, not one spawned here: no Spawned event for them
-		come.append([own, vars if vars is Dictionary else {}])
+		var key := _person_key({"actor": String(m["actor"]), "marker": m})
+		for w: String in people:
+			(people[w] as Dictionary).erase(key)  # with the hero, not left in any world
+		come.append([own, vars if vars is Dictionary else {}, String(c.get("list", ""))])
 	return come
 
 
@@ -689,10 +692,12 @@ func _stays(id: float) -> bool:
 	return true
 
 
-## Another game: none of the last one's scenes goes on.
+## Another game: none of the last one's scenes goes on, nor, once its world is left, its people.
+var _forgetting := false
+
+
 func forget_scenes() -> void:
-	people.clear()
-	told_late.clear()
+	_forgetting = true
 	conductors.clear()
 	threads.clear()
 	timed.clear()
@@ -710,8 +715,13 @@ var told_late: Array = []
 func leave_world() -> void:
 	for id: Variant in queues:
 		for act: Dictionary in queues[id]:
-			if String(act["name"]) in ["QActorEventSend", "QActorEventSendToActor"] and act["call"] is Callable:
+			if String(act["name"]) in ["QActorEventSend", "QActorEventSendToActor"] and act["call"] is Callable \
+					and not act.has("until"):  # not told yet
 				told_late.append(act)
+	if _forgetting:
+		_forgetting = false
+		people.clear()
+		told_late.clear()
 	actors.clear()
 	_by_word = {}
 	_worded = 0
@@ -777,6 +787,8 @@ func companions_follow(come: Array) -> void:
 			continue  # its quest range is over
 		if not (c[1] as Dictionary).is_empty():
 			a["vars"] = c[1]
+		if not String(c[2]).is_empty():  # (no Spawned event comes to set it again)
+			conversation_lists[float(piece.get_meta("script_id"))] = c[2]
 		piece.set_meta("follow", true)
 		main.call("set_ai_behavior", piece, main.call("ai_choice", "AIBEHAVIOR_TYPE_ESCORT_FOLLOW", true))
 		main.warp_beside(piece, main.walker.position + Vector3(3.0, 3.0, 0.0))
@@ -3560,7 +3572,7 @@ func _conversation(a: Array) -> String:
 ## emote or a follower's (talk.FAR_REACH). It is not played then; one of a global kind counts as over at
 ## once. In a scripted sequence every distance does.
 func _out_of_earshot(conversation: String, id: Variant) -> bool:
-	if conversation.is_empty() or not (id is float and actors.has(id)) or main.walker == null \
+	if conversation.is_empty() or not (id is float and actors.has(id)) or actors[id].has("conductor") or main.walker == null \
 			or bool(main.script_view.call("scripted")):
 		return false
 	var kind := int((g.call("conversation_info", conversation) as Dictionary).get("kind", -1))

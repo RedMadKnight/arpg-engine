@@ -23,6 +23,7 @@ var largest := -1  # the biggest area
 var blocked := {}  # Vector2i -> how many objects stand on it (a chest, a log, a closed gate)
 var native := true  # built by the native module (D3WalkGrid) when it has it; the script's own otherwise
 var spawn_slots := {}  # Vector2i -> level area slot (0..3) of a square the population may use (mark_spawnable)
+var area_slots := {}   # Vector2i -> level area slot (1..3) of every walkable square not of its scene's first (mark_spawnable)
 
 
 ## scenes: [[Transform3D of the scene (game space), scene_navigation dictionary], ...]
@@ -95,9 +96,10 @@ func _fill_astar() -> void:
 ## The squares the monster population may use (braki2 129): those a scene's navigation marks with the
 ## walk bit and without the NoSpawn bit (NO_SPAWN), each with its level area slot (flag bits 3 and 4:
 ## (flags >> 3) & 3); a later scene's square (a sub-scene's, painted over its scene's) replaces an
-## earlier one's. scenes as build's.
+## earlier one's. The slots of all walkable squares, 0 left out, in area_slots. scenes as build's.
 func mark_spawnable(scenes: Array) -> void:
 	spawn_slots.clear()
+	area_slots.clear()
 	for pair: Array in scenes:
 		var xf: Transform3D = pair[0]
 		var nav: Dictionary = pair[1]
@@ -114,10 +116,15 @@ func mark_spawnable(scenes: Array) -> void:
 					continue
 				var p := xf * Vector3((x + 0.5) * side, (y + 0.5) * side, 0.0)
 				var key := Vector2i(floori(p.x / square), floori(p.y / square))
+				var slot := (f >> AREA_SLOT_SHIFT) & 3
+				if slot != 0:
+					area_slots[key] = slot
+				else:
+					area_slots.erase(key)
 				if f & NO_SPAWN:
 					spawn_slots.erase(key)
 				else:
-					spawn_slots[key] = (f >> AREA_SLOT_SHIFT) & 3
+					spawn_slots[key] = slot
 
 
 ## Numbers the connected walkable areas (steps to the four side neighbours, as A* can always take).

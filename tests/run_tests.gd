@@ -500,7 +500,26 @@ func _smooth_path_checks() -> void:
 			and Brains.kind_of("Power\\Maghda_Projectile.pow") == "ranged" and Brains.kind_of("Power\\SkeletonKing_Cleave.pow") == "attack"
 			and Brains.kind_of("Power\\Maghda_Summon_Beserker.pow") == "summon" and Brains.kind_of("Power\\AI_Strafe.pow") == "idle",
 			"a monster power's kind: a laugh or shield no blow, a projectile a shot, a cleave a blow, a summoning")
+	_brain_condition_checks()
 	_level_area_checks()
+
+
+## The special state (34 / 36) and the walk in range (28 / 29) of a brain's conditions.
+func _brain_condition_checks() -> void:
+	var brain: RefCounted = load("res://viewer/brains.gd").new(null)
+	var piece := Node3D.new()
+	var t := {"there": true, "distance": 12.0, "piece": piece}
+	var seen := {"target": func(_kind: int) -> Dictionary: return t}
+	var holds := func(kind: int, from := 0.0, to := 0.0) -> bool:
+		return brain._holds({"power": "", "conditions": [{"kind": kind, "target": 0, "power": "", "params": PackedFloat32Array([from, to, 0, 0])}]}, seen, {}, 0.0)
+	check(holds.call(36) and not holds.call(34), "in no special state")
+	piece.set_meta("spell", {"shield": 1.0})
+	check(holds.call(34) and not holds.call(36), "a shield is its special state")
+	check(holds.call(28, 0.0, 20.0) and not holds.call(29, 0.0, 20.0) and not holds.call(28, 0.0, 10.0), "a walk in range")
+	t = {"there": false}
+	seen["target"] = func(_kind: int) -> Dictionary: return t
+	check(holds.call(36) and holds.call(29, 0.0, 20.0) and not holds.call(34) and not holds.call(28, 0.0, 20.0), "of one not there")
+	piece.free()
 
 
 ## A synthetic level area (.lvl): its gizmo spawns and its populations at the stage 42 places, then the
@@ -1044,6 +1063,11 @@ func _blocking_checks() -> void:
 		for y in 3:
 			map.heights[Vector2i(x, y)] = 0.0
 	check(map.cuts([Vector2i(9, 0), Vector2i(9, 1), Vector2i(9, 2)]), "squares across a passage part it")
+	var marked := WalkMap.new()
+	marked.mark_spawnable([[Transform3D.IDENTITY, {"width": 4, "height": 1, "square": 2.5,
+			"flags": PackedInt32Array([1, 1 | 1 << 3, 1 | 2 << 3 | 1 << 6, 3 << 3])}]])
+	check(marked.area_slots == {Vector2i(1, 0): 1, Vector2i(2, 0): 2} and marked.spawn_slots == {Vector2i(0, 0): 0, Vector2i(1, 0): 1},
+			"a square's level area slot, where no monster may appear too")
 	check(not map.cuts([Vector2i(9, 0), Vector2i(9, 1)]), "one free beside them does not")
 	check(map.cuts([Vector2i(9, 0), Vector2i(9, 1)], {Vector2i(9, 2): true}), "unless another stands there")
 	check(not map.cuts([Vector2i(0, 0), Vector2i(1, 1), Vector2i(0, 2)]), "a pocket at the end is no way")
@@ -1063,6 +1087,34 @@ func _blocking_checks() -> void:
 	var led: Dictionary = MainS.led_from(MainS.led_from({}, "Town", "Crypt"), "Crypt", "Deeper")
 	led = MainS.led_from(led, "Deeper", "Crypt")
 	check(led["Crypt"] == "Town" and led["Deeper"] == "Crypt", "back up from below, the way out still leads out")
+	_blend_checks(MainS)
+
+
+## An animation taken out in the middle of a blend: nothing goes on playing it, and one of another
+## library plays on.
+func _blend_checks(MainS: GDScript) -> void:
+	var player := AnimationPlayer.new()
+	root.add_child(player)
+	for of: String in ["", "act"]:
+		var lib := AnimationLibrary.new()
+		for n: String in ["idle", "walk"]:
+			var a := Animation.new()
+			a.length = 2.0
+			a.loop_mode = Animation.LOOP_LINEAR
+			lib.add_animation(n, a)
+		player.add_animation_library(of, lib)
+	player.play(&"walk")
+	player.play(&"idle", 0.5)
+	MainS._end_blends(player)
+	check(not player.is_playing(), "its own library's animation ends before that is taken out")
+	player.play(&"act/walk", 0.5, 1.5)
+	player.seek(0.75, true)
+	MainS._end_blends(player)
+	check(player.is_playing() and String(player.current_animation) == "act/walk" and is_equal_approx(player.current_animation_position, 0.75)
+			and is_equal_approx(player.get_playing_speed(), 1.5), "another library's plays on where it was, at its speed")
+	MainS._end_blends(player, "act")
+	check(not player.is_playing(), "unless it is that one's")
+	player.free()
 
 
 func _finish() -> void:

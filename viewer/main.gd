@@ -2930,10 +2930,12 @@ func _start_marker() -> Dictionary:
 		# not at the world's first start, which there lies behind a gate at the other end
 		var back := way_back_to(ways, came) if came != String(current_hero.get("world", "")) else {}
 		if not back.is_empty():
-			for m: Dictionary in start_points:  # its tile's own start, with its facing and landing
-				if laid_world and int(m.get("scene", -1)) >= 0 and int(m["scene"]) == int(back.get("scene", -1)) \
-						or not laid_world and _flat_distance(m["position"], back["position"]) < START_BESIDE_WAY:
+			for m: Dictionary in start_points if laid_world else []:  # its tile's own start, with its facing and landing
+				if int(m.get("scene", -1)) >= 0 and int(m["scene"]) == int(back.get("scene", -1)):
 					return m
+			var beside := {} if laid_world else _start_beside(back["position"])
+			if not beside.is_empty():
+				return beside
 			return {"position": back["position"], "rotation": Quaternion.IDENTITY}
 	var saved: Dictionary = current_hero.get("save_point", {})
 	if String(saved.get("world", "")) == String(current_hero.get("world", "")):
@@ -2948,15 +2950,23 @@ func _start_marker() -> Dictionary:
 	if town_waypoints.is_empty():
 		# the game left in a world with no save point reached: by the way it was come in by (ours)
 		var last := way_back_to(ways, String(current_hero.get("came_from", "")))
-		for m: Dictionary in start_points if not last.is_empty() else []:
-			if _flat_distance(m["position"], last["position"]) < START_BESIDE_WAY:
-				return m
-		return start_points[0]
+		var beside := _start_beside(last["position"]) if not last.is_empty() else {}
+		return beside if not beside.is_empty() else start_points[0]
 	var town: Vector3 = town_waypoints[0]
 	var best := {}
 	for m: Dictionary in start_points:
 		var at: Vector3 = m["position"]
 		if best.is_empty() or at.distance_to(town) < (best["position"] as Vector3).distance_to(town):
+			best = m
+	return best
+
+
+## The start location nearest a way's place and within START_BESIDE_WAY of it, {} for none.
+func _start_beside(at: Vector3) -> Dictionary:
+	var best := {}
+	for m: Dictionary in start_points:
+		var d := _flat_distance(m["position"], at)
+		if d < START_BESIDE_WAY and (best.is_empty() or d < _flat_distance(best["position"], at)):
 			best = m
 	return best
 
@@ -14069,9 +14079,18 @@ func _scene_box_at(at: Vector3) -> Array:
 	return []
 
 
+## The level area at a place: of its scene's four the one the square's navigation names (braki2 129: the
+## end of the sewers in the oasis is A2_caOut_Oasis_Exit_A, a slot of its tile's), else the scene's first.
 func area_at(at: Vector3) -> String:
-	var e := _scene_box_at(at)
-	return String(e[1]) if not e.is_empty() else ""
+	return _area_of(_scene_box_at(at), at)
+
+
+func _area_of(e: Array, at: Vector3) -> String:
+	if e.is_empty():
+		return ""
+	var slots: Array = e[5] if e.size() > 5 else []
+	var slot := int(walk_map.area_slots.get(walk_map.cell_of(at), 0)) if walk_map != null else 0
+	return String(slots[slot]) if slot > 0 and slot < slots.size() and not String(slots[slot]).is_empty() else String(e[1])
 
 
 func _check_area(delta: float) -> void:
@@ -14093,8 +14112,9 @@ func _check_area(delta: float) -> void:
 	if String(e[2]) != hero_scene:
 		hero_scene = String(e[2])
 		scripting.call("entered_scene", hero_scene)
-	if not String(e[1]).is_empty() and String(e[1]) != hero_area:
-		hero_area = String(e[1])
+	var area := _area_of(e, walker.position)
+	if not area.is_empty() and area != hero_area:
+		hero_area = area
 		scripting.call("entered_area", hero_area)
 
 
@@ -27499,9 +27519,10 @@ static func _woken_stand(info: Dictionary) -> String:
 	return ""
 
 
-## Before a player's own library (&""), or an animation of its library `of`, is taken out: Godot keeps blending from the animations that were
-## playing, and one taken out in the middle of a blend is read after it is freed (the game crashed as a
-## scene set how Adria stands). An animation of another library plays on, its blend cut short.
+## Before a player's own library (&""), or an animation of its library `of`, is taken out: Godot keeps
+## blending from the animations that were playing, and one taken out in the middle of a blend is read
+## after it is freed (the game crashed as a scene set how Adria stands). An animation of another library
+## plays on, its blend cut short; a pose held stays.
 static func _end_blends(player: AnimationPlayer, of := "") -> void:
 	var was := player.assigned_animation
 	if was.is_empty() or not player.has_animation(was):
@@ -27510,9 +27531,10 @@ static func _end_blends(player: AnimationPlayer, of := "") -> void:
 	if player.is_playing():
 		var speed := player.get_playing_speed() / player.speed_scale if player.speed_scale != 0.0 else 1.0
 		player.play(was, 0.0, speed if speed != 0.0 else 1.0)  # no blend: the list of them is emptied
-	elif own:
+		if own:
+			player.stop(true)
+	else:  # (one that has ended may leave its blend too)
 		player.play(was, 0.0)
-	if own:
 		player.stop(true)
 
 
@@ -27528,14 +27550,21 @@ func _stand_in(piece: Node3D, anim: Animation) -> bool:
 	var looped := anim.duplicate() as Animation
 	looped.loop_mode = Animation.LOOP_LINEAR
 	lib.add_animation(&"idle", looped)
+	var at := -1.0  # how far the one shown now is, to blend from it
 	if player.has_animation_library(&""):
 		var old := player.get_animation_library(&"")
 		if old.has_animation(&"walk"):
 			lib.add_animation(&"walk", old.get_animation(&"walk"))
+		if player.is_playing() and old.has_animation(player.current_animation):
+			at = player.current_animation_position
+			lib.add_animation(&"before", old.get_animation(player.current_animation))
 		_end_blends(player)
 		player.remove_animation_library(&"")
 	player.add_animation_library(&"", lib)
 	if not piece.get_meta("acting", false):
+		if at >= 0.0:
+			player.play(&"before")
+			player.seek(at)
 		player.play(&"idle", 0.2)
 		player.seek(randf() * looped.length, true)  # copies not in step
 	return true

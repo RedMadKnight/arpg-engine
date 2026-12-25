@@ -81,6 +81,7 @@ const MUST_HAVE := 1000000  # added to a tile's weight while it is used fewer ti
 const ATTEMPTS := 100
 const TAG_TILE_X := 0xd0002
 const TAG_TILE_Y := 0xd0003
+const TILE_SIDE := 200  # a generator without them: its tiles' side (Zoltun Kulle's ruins and archives, the only ones)
 const TAG_MIN_DISTANCE := 0xf8016
 const TAG_LENGTH := 0xf8022
 const TAG_WIDTH := 0xf8024
@@ -1496,8 +1497,8 @@ static func _bits(x: int) -> int:
 
 
 func _place() -> Array:
-	var size_x := float(gen.get("tags", {}).get(TAG_TILE_X, 240))
-	var size_y := float(gen.get("tags", {}).get(TAG_TILE_Y, 240))
+	var size_x := float(gen.get("tags", {}).get(TAG_TILE_X, TILE_SIDE))
+	var size_y := float(gen.get("tags", {}).get(TAG_TILE_Y, TILE_SIDE))
 	var placed: Array = []
 	var uses := {}  # tile entry (_entry_key) -> times used (Min / Max Frequency), counted as the cells are visited
 	var all_tiles: Array = gen.get("tiles", [])

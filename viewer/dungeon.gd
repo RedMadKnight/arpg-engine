@@ -385,9 +385,12 @@ func _run_open(commands: Array) -> Array:
 				failed.append(String(commands[i].get("name", "")) + " (exit)")
 			if a.is_empty():
 				failed.append(String(commands[i].get("name", "")) + " (entrance)")
-		elif _substitute(i, int(tags.get(TAG_SET, MAIN_SET)), int(tags.get(TAG_LABEL, -1)), placed_at,
-				entrance_at, 0).is_empty():
-			failed.append(String(commands[i].get("name", "")))
+		else:  # as many as its Room Count (the marsh's four tombs, one of them the right one)
+			for n in maxi(int(tags.get(TAG_ROOMS, 1)) + rng.randi_range(0, maxi(int(tags.get(TAG_ROOMS_DELTA, 0)), 0)), 1):
+				if _substitute(i, int(tags.get(TAG_SET, MAIN_SET)), int(tags.get(TAG_LABEL, -1)), placed_at,
+						entrance_at, 0).is_empty():
+					failed.append(String(commands[i].get("name", "")))
+					break
 	return _place()
 
 
@@ -741,7 +744,7 @@ func _substitute(i: int, tile_set: int, label: int, taken: Array, from: Vector2i
 	var options: Array = []  # [score, {cell: tile}]
 	var rooms: Array = []    # the same, of rooms (_room_at)
 	for t: Dictionary in gen.get("tiles", []):
-		if int(t.get("tile_set", 0)) != tile_set:
+		if int(t.get("tile_set", 0)) != tile_set or _used_up(t):
 			continue
 		if int(t.get("custom", 0)) == 0 and _scene_size(t) != Vector2i.ONE:  # a scene of several cells: on open
 			for at: Vector2i in cells:  # ground, clear of the border
@@ -803,6 +806,18 @@ func _substitute(i: int, tile_set: int, label: int, taken: Array, from: Vector2i
 		options = on_border
 	if options.is_empty():  # no border of that label (a field shut in by another): any label (ours)
 		return _substitute(i, tile_set, -1, taken, from, least, far) if label >= 0 else []
+	if not (made[i] as Array).is_empty():  # the command's next one: the farthest of a few from its others (ours)
+		var best := -1
+		var apart: Array = []
+		for k in 8:
+			var o: Array = options[rng.randi_range(0, options.size() - 1)]
+			var near := 1 << 30
+			for m: Vector2i in made[i]:
+				near = mini(near, m.distance_squared_to(o[0]))
+			if near > best:
+				best = near
+				apart = o
+		options = [apart]
 	var chosen: Array = options[rng.randi_range(0, options.size() - 1)]
 	if far:
 		var away := options.filter(func(o: Array) -> bool:
@@ -827,6 +842,24 @@ func _substitute(i: int, tile_set: int, label: int, taken: Array, from: Vector2i
 		taken.append(pos)
 		(made[i] as Array).append(pos)
 	return (chosen[1] as Dictionary).keys()
+
+
+## Whether every tile of a plain tile's type is laid as often as its Max Frequency lets it.
+func _used_up(t: Dictionary) -> bool:
+	var most := 0
+	for one: Dictionary in _same_type(t):
+		var n := int((one.get("tags", {}) as Dictionary).get(TAG_MAX_FREQUENCY, -1))
+		if n < 0:
+			return false
+		most += n
+	if most == 0:  # (a custom tile)
+		return false
+	var used := 0
+	for at: Vector2i in cells:
+		var c: Dictionary = cells[at]["tile"]
+		if int(cells[at].get("cmd", -1)) >= 0 and int(c.get("tile_set", 0)) == int(t.get("tile_set", 0)) and int(c.get("exits", 0)) == int(t.get("exits", 0)):
+			used += 1
+	return used >= most
 
 
 ## A custom tile laid at `at` as a room of the border: each of its cells that opens out of it lies on a border

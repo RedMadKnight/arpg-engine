@@ -348,6 +348,8 @@ static func absorb(piece: Node3D, amount: float, crit: bool, over_time: bool, no
 
 
 static func untargetable(piece: Node3D) -> bool:
+	if int(piece.get_meta("untargetable", 0)) > 0:  # a script's ActorSetTargetable
+		return true
 	if not piece.has_meta("spell"):
 		return false
 	var s: Dictionary = piece.get_meta("spell")
@@ -902,15 +904,22 @@ func _resurrect(piece: Node3D, power: String) -> void:
 			continue
 		var body := c as Node3D
 		if not body.get_meta("dead", false) or body.get_meta("fading", false) or body.get_meta("sunk", false) \
-				or body.has_meta("script_id"):
+				or (body.has_meta("script_id") and not body.has_meta("adopted")):
 			continue
 		var d := Vector2(body.position.x - piece.position.x, body.position.y - piece.position.y).length()
 		if d >= best_d or int(_monster_file(body).get("race", -2)) != race:
 			continue
 		best = body
 		best_d = d
-	if best == null:
-		return
+	if best != null:
+		raise_corpse(piece, power, best)
+
+
+## The corpse `best` up again as a new one of its kind, where it lay, on `piece`'s side; the
+## new one, or null.
+func raise_corpse(piece: Node3D, power: String, best: Node3D) -> Node3D:
+	if piece == null or not _alive(piece):
+		return null
 	var actor := String(best.get_meta("actor", ""))
 	var at := best.position
 	(main.get("corpses") as Array).erase(best)
@@ -919,6 +928,7 @@ func _resurrect(piece: Node3D, power: String) -> void:
 	if kid != null:
 		kid.remove_meta("summoner")  # (a risen one is not the shaman's summon)
 		kid.set_meta("resurrected", true)
+	return kid
 
 
 # --- leaps and charges ---

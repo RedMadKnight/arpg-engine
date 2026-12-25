@@ -466,6 +466,8 @@ func _check_world(game: RefCounted) -> void:
 		check(a["position"].is_equal_approx(Vector3(8, 1, 3)), "actor marker position, got " + str(a["position"]))
 		check(a["rotation"].is_equal_approx(Quaternion(0, 0, 1, 0)), "actor marker rotation, got " + str(a["rotation"]))
 		check(is_equal_approx(a["scale"], 2.0), "actor marker scale from its tag")
+		check(a.get("dest_world") == "Worlds" + char(92) + "TA_World.wrl" and a.get("entrance") == 172 and not a.has("dest_area"),
+				"a portal to the next world: its scene's: " + str(a))
 		check(markers[1]["type"] == 1 and markers[1]["actor"] == "" and is_equal_approx(markers[1]["scale"], 1.0)
 				and markers[1]["position"].is_equal_approx(Vector3(10, 0, 0))
 				and markers[1].get("light") == "Light\\TA_Light.lit", "light marker: " + str(markers[1]))
@@ -542,7 +544,7 @@ func _initialize() -> void:
 	check(game.list("Actor\\*").size() == 3, "list Actor\\* gives 3, got " + str(game.list("Actor\\*")))
 	check(game.list("actor/*.ACR").size() == 3, "list folds case and slashes")
 	# the CoreTOC index inside the archive (make_cpk_fixture.TOC)
-	check(game.index_size() == 17, "index has 17 names, got " + str(game.index_size()))
+	check(game.index_size() == 18, "index has 18 names, got " + str(game.index_size()))
 	check(game.index_unread().is_empty(), "index read: " + str(game.index_unread()))
 	check(game.sno_name(1, 10) == "TA_Box", "sno_name(1, 10)")
 	check(game.sno_name(1, -7) == "TA Gate (Prison)", "sno_name of a negative handle")
@@ -553,7 +555,7 @@ func _initialize() -> void:
 	check(game.sno_group("Actor\\*.acr") == 1 and game.sno_group("Scene\\*.scn") == 33,
 			"sno_group by the folder's names: %d %d" % [game.sno_group("Actor\\*.acr"), game.sno_group("Scene\\*.scn")])
 	check(game.sno_group("Appearance\\*.app") == -1, "sno_group of a name in three groups (TA_Rig) is not decided")
-	check(game.sno_group("Worlds\\*.wrl") == -1, "sno_group without indexed names is -1")
+	check(game.sno_group("Quest\\*.qst") == -1, "sno_group without indexed names is -1")
 	_check_appearance(game)
 	_check_animation(game)
 	_check_world(game)
@@ -983,11 +985,12 @@ func _check_heroes(game: RefCounted) -> void:
 	hero["save_point"] = {"world": "Scene" + bs + "TA_Scene.scn", "number": 2}
 	hero["quests"] = [{"quest": "Actor" + bs + "TA_Box.acr", "step": 7}, {"quest": 4242, "step": 1}]
 	hero["played"] = 1700000500
+	hero["act"] = 1
 	check(HeroesLib.write(hero) == id, "write keeps the id")
 
 	var back: Dictionary = HeroesLib.read(id)
 	for key in ["name", "actor", "level", "xp", "gold", "difficulty", "world", "started", "created", "played",
-			"carried", "equipped", "skills", "passives", "save_point", "quests", "attributes"]:
+			"carried", "equipped", "skills", "passives", "save_point", "quests", "attributes", "act"]:
 		check(back.get(key) == hero.get(key), "hero %s read back: %s, wrote %s" % [key, str(back.get(key)), str(hero.get(key))])
 
 	# the record itself

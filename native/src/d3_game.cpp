@@ -3377,6 +3377,23 @@ Dictionary D3Game::world_info(const String &name, const Array &placed, const Dic
 			}
 		}
 		d["tags"] = tags;
+		// a portal that names no world but the one before its scene's or the one after (World To Choose
+		// 2, 3; its own entrance number, when it has one, goes before the scene's)
+		const int64_t choose = int64_t(tags.get(int64_t(0x80a01), int64_t(0)));
+		if (p.in_scene && (choose == 2 || choose == 3) && String(d.get("dest_world", "")).is_empty()) {
+			const int32_t *to = choose == 2 ? p.scene.previous : p.scene.next;
+			const std::string world_to = to[0] > 0 ? path_of(48, "Worlds", "wrl", to[0]) : std::string();
+			if (!world_to.empty()) {
+				d["dest_world"] = from_latin1(world_to);
+				d["dest_by_scene"] = true;
+				if (int64_t(d.get("entrance", int64_t(-1))) < 0 && to[1] >= 0) {
+					d["entrance"] = to[1];
+				}
+				if (String(d.get("dest_area", "")).is_empty() && to[2] > 0) {
+					d["dest_area"] = from_latin1(path_of(22, "LevelArea", "lvl", to[2]));
+				}
+			}
+		}
 		int64_t scene_index = -1;
 		if (p.in_scene) {
 			for (size_t i = 0; i < entries.size(); i++) {

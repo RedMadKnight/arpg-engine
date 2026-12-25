@@ -44,6 +44,7 @@ func _run() -> void:
 	_lua_checks()
 	_smooth_path_checks()
 	_buff_stack_checks()
+	_monster_power_checks()
 	_pad_checks()
 	check(ExportIndex.link(null).is_empty(), "a null link is empty")
 	check(ExportIndex.missing_data(index.read_json("acr", 9101), app_json) == "", "the fixture export has every field the viewer uses")
@@ -217,9 +218,12 @@ func _dungeon() -> void:
 		{"name": "Spoke", "kind": 4, "parent": 0, "tags": {}},
 		{"name": "Room", "kind": 0, "parent": 2, "tags": {0xf8005: 101}},
 		{"name": "Off", "kind": 0, "parent": 2, "tags": {0xf8005: 101, 0xf8021: 0}},
-		{"name": "Exit", "kind": 2, "parent": 3, "tags": {0xf8005: 300}}]}
+		{"name": "Exit", "kind": 2, "parent": 3, "tags": {0xf8005: 300, 0xd0010: 9001, 0xd0053: 172}}]}
 	var made := Dungeon.generate(gen, 5)
 	check((made["failed"] as Array).is_empty(), "the dungeon is laid out with every command (failed %s)" % [made["failed"]])
+	var leading := (made["placed"] as Array).filter(func(e: Dictionary) -> bool: return e.has("leads"))
+	check(leading.size() == 1 and leading[0]["leads"] == {3: [9001, 172, -1]} and int(leading[0]["kind"]) == Dungeon.KIND_EXIT,
+			"the exit's tile alone bears the world its command leads to (%s)" % [leading])
 	var by_cell := {}
 	var handles := {}
 	for p: Dictionary in made["placed"]:
@@ -271,6 +275,64 @@ func _dungeon() -> void:
 ## lua_vm.gd on a hand-built function: (a, b) -> Host(a + b), where Host answers at once or suspends.
 ## Straight walking: an open floor gives one straight line (a point per square on it), a wall
 ## across it is walked round without its corner being cut, a step too high is not walked over.
+## Which powers take life by themselves (skills.gd deals_damage), and what the monsters' powers call
+## (hydra_monsters.gd): a curved projectile's way, whose summons are near, an actor held by another.
+class MonsterPowerMain extends Node:
+	var wanderers := []
+	var walker: Node3D = null
+	func _size(_p: Node3D) -> float: return 1.0
+
+
+class MonsterPowerHost extends RefCounted:
+	var attached := {}
+
+
+func _monster_power_checks() -> void:
+	var SK := preload("res://viewer/skills.gd")
+	var HM := preload("res://viewer/hydra_monsters.gd")
+	var with := func(tag: int, value: Variant, scripted := false) -> bool:
+		SK.damaging.erase("TA_x")
+		SK.infos["TA_x"] = {"maps": {"Contact0": [{"tag": 0x50020, "value": 4096}, {"tag": tag, "value": value}]}, "scripted": scripted}
+		return SK.deals_damage(null, "TA_x")
+	var struck := [with.call(0x50870, "1"), with.call(0x50980, "mDamageMin#Lightning"), with.call(0x50c00, 0.5), with.call(0x503b0, 1, true)]
+	var spared := [with.call(0x50870, "0"), with.call(0x50930, "5"), with.call(0x503b0, 1), with.call(0x50980, 0.0)]
+	SK.damaging.erase("TA_x")
+	SK.infos.erase("TA_x")
+	check(struck == [true, true, true, true] and spared == [false, false, false, false],
+			"a power's damage: a scalar, an element's or a script's; not a resistance, a zero or none: %s %s" % [struck, spared])
+	var bend: float = PI * 0.5 * 4.0 / 2.0  # ticks of a quarter circle of radius 4 at speed 2
+	check(HM.curve_at(2.0, 4.0, 0.0) == Vector2.ZERO and HM.curve_at(2.0, -4.0, bend).is_equal_approx(Vector2(4, -4))
+			and HM.curve_at(2.0, 4.0, bend + 3.0).is_equal_approx(Vector2(10, 4))
+			and HM.curve_at(2.0, 4.0, bend * 0.5).is_equal_approx(Vector2(4.0 * (1.0 - sqrt(0.5)), 4.0 * sqrt(0.5))),
+			"a curved projectile: a quarter circle to its side, then straight on")
+	var main := MonsterPowerMain.new()
+	var bodies: Array[Node3D] = []
+	for at: Vector3 in [Vector3.ZERO, Vector3(10, 0, 0), Vector3(60.5, 0, 0), Vector3(70, 0, 0), Vector3(5, 0, 0), Vector3(3, 0, 0)]:
+		var p := Node3D.new()
+		p.position = at
+		if not bodies.is_empty():
+			p.set_meta("summoner", bodies[0])
+		bodies.append(p)
+		main.wanderers.append({"piece": p})
+	bodies[4].set_meta("dead", true)
+	bodies[5].set_meta("summoner", bodies[1])
+	check(HM.summons_of(main, bodies[0], 60.0) == [bodies[1], bodies[2]] and HM.summons_of(main, null, 60.0).is_empty(),
+			"an actor's summons near it: the living ones it made itself, their bodies counted")
+	var host := MonsterPowerHost.new()
+	bodies[1].set_meta("ai_off", true)
+	bodies[1].set_meta("ai_off_before", false)
+	host.attached = {bodies[1]: bodies[3]}
+	HM.step(host)
+	var carried := bodies[1].position.is_equal_approx(Vector3(72, 0, 0))
+	bodies[3].set_meta("dead", true)
+	HM.step(host)
+	check(carried and host.attached.is_empty() and not bool(bodies[1].get_meta("ai_off")),
+			"an actor held by another stands before it, let go when the carrier dies")
+	for p: Node3D in bodies:
+		p.free()
+	main.free()
+
+
 ## The eight stack rules of a power's buffs (skills.gd stack_buff).
 func _buff_stack_checks() -> void:
 	var SK := preload("res://viewer/skills.gd")

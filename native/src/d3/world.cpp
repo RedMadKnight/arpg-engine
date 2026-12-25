@@ -119,6 +119,10 @@ std::vector<SceneEntry> read_entries(const View &view, const View &record, const
 			s.music = e.i32(0x24 + 0x34);
 			s.ambient = e.i32(0x24 + 0x38);
 			s.reverb = e.i32(0x24 + 0x3C);
+			for (uint64_t k = 0; k < 3; k++) {
+				s.previous[k] = e.i32(0x40 + 4 * k);
+				s.next[k] = e.i32(0x4C + 4 * k);
+			}
 		}
 		out.push_back(s);
 	}

@@ -47,6 +47,9 @@ const KIND_SUB_ENTRANCE_EXIT := 19
 const KIND_SUB_RANDOM := 20
 const KIND_NUBS := 22
 const KIND_PERIMETER_NUBS := 23
+# what a command's tile leads to: World To Choose (a marker's tag) -> the tags of the world, of the entrance's
+# number there and of its level area; 2 the world before, 3 the one after
+const TAG_LEADS := {2: [0xd0020, 0xd0052, 0xd0a55], 3: [0xd0010, 0xd0053, 0xd0a54]}
 const TAG_ENTRANCE_SET := 0xf8012
 const TAG_EXIT_SET := 0xf8014
 
@@ -1513,7 +1516,12 @@ func _place() -> Array:
 		if bool(tile.get("void", false)):
 			continue
 		var kind := -1  # the kind of command that placed a fixed tile (an entrance, a room, an exit)
+		var leads := {}  # the worlds that command names for its tile's portals (TAG_LEADS)
 		if not tile.is_empty() and int(c["cmd"]) >= 0:
+			var ctags: Dictionary = gen.get("commands", [])[int(c["cmd"])].get("tags", {})
+			for choose: int in TAG_LEADS:
+				if int(ctags.get(TAG_LEADS[choose][0], -1)) > 0:
+					leads[choose] = (TAG_LEADS[choose] as Array).map(func(k: int) -> int: return int(ctags.get(k, -1)))
 			kind = int(gen.get("commands", [])[int(c["cmd"])].get("kind", -1))
 			if kind == KIND_ENTRANCE_EXIT:  # its two tiles: the entrance, and the exit placed last
 				kind = KIND_EXIT if c.has("exit") else KIND_ENTRANCE
@@ -1551,7 +1559,11 @@ func _place() -> Array:
 					tile = again
 					c["tile"] = tile
 		uses[_entry_key(tile)] = int(uses.get(_entry_key(tile), 0)) + 1
-		placed.append_array(_entries(tile, at, size_x, size_y, area, kind))
+		var laid := _entries(tile, at, size_x, size_y, area, kind)
+		if not leads.is_empty():
+			for e: Dictionary in laid:
+				e["leads"] = leads
+		placed.append_array(laid)
 		var tt: Dictionary = tile.get("tags", {})  # its border tiles (braki2 191): each Border tag's cell
 		for b: Array in TAG_BORDERS:
 			var want := int(tt.get(int(b[0]), 0))

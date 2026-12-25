@@ -1158,11 +1158,40 @@ func _catch_up(name: String) -> void:
 		for f: Dictionary in msg["filters"]:
 			var past := (ev == EV_GROUP_KILLED and int(f["kind"]) == FILTER_GROUP and (groups_dead.has(_signed(int(f["value"]))) \
 						or _group_past(_signed(int(f["value"]))))) \
-					or (ev == EV_CONV_FINISHED and int(f["kind"]) == FILTER_CONVERSATION and talks_done.has(int(f["value"])))
+					or (ev == EV_CONV_FINISHED and int(f["kind"]) == FILTER_CONVERSATION and (talks_done.has(int(f["value"])) \
+						or _talk_past(int(f["value"]))))
 			if past:
 				_fire_conductor(name, ev, [float(int(f["value"])), PLAYER] if ev == EV_GROUP_KILLED else [_npc_of(int(f["value"])), PLAYER, String(f["text"])],
 						func(m: Dictionary) -> bool: return is_same(m, msg))
 				return  # the lists changed: a next phase catches up on its own
+
+
+## Whether a quest's conversation was had before and cannot be had again (conversation_allowed): a scene
+## begun afresh as the hero comes back would wait for it for ever (the jeweler's door, the hero out of the
+## aqueduct and in again). Not one a script here names: it may be about to play it.
+func _talk_past(handle: int) -> bool:
+	var name := String(g.call("sno_name", 12, handle))
+	var path := "Conversation" + char(92) + name + ".cnv"
+	if name.is_empty() or not quests.heard.has(path) or quests.awaits_talk(path) \
+			or not int((g.call("conversation_info", path) as Dictionary).get("kind", -1)) in QUEST_CONVERSATION_KINDS:
+		return false
+	return not _in_scripts_here(name.to_lower())
+
+
+## Whether a text (lower case) stands in a script of this world's actors or of a scene now running.
+func _in_scripts_here(text: String) -> bool:
+	var seen := {}
+	for ev: int in hears:
+		for h: Array in hears[ev]:
+			var path := String(h[1])
+			if not seen.has(path) and vms.get(path) != null:
+				seen[path] = true
+				if _words_of(path, vms[path]["chunk"]).has(text):
+					return true
+	for cn: String in conductors:
+		if _words_of("con|" + cn, conductors[cn]["info"].get("chunk", {})).has(text):
+			return true
+	return false
 
 
 ## Whether a group belongs to a part of the story that is over: each of its actors has a quest range
@@ -2834,7 +2863,8 @@ func _spawn_actor(monster: String, at: Vector3, marker: Dictionary, groups: Arra
 ## A piece the engine put out itself (a hero's pet, main.gd spawn_hero_pet) as a script actor: its id,
 ## kept on the piece (made once; again after a world's actors were cleared). On the players' team, not
 ## counted as spawned (the scripts' kill-all-monsters leaves it).
-func adopt_piece(piece: Node3D) -> float:
+## `ally` false: a piece of any other side (a monster a power's script names), its team its own.
+func adopt_piece(piece: Node3D, ally := true) -> float:
 	if piece.has_meta("script_id") and actors.has(float(piece.get_meta("script_id"))):
 		return float(piece.get_meta("script_id"))
 	var actor := String(piece.get_meta("actor", ""))
@@ -2843,8 +2873,22 @@ func adopt_piece(piece: Node3D) -> float:
 	piece.set_meta("script_id", nid)
 	actors[nid] = {"marker": {"position": piece.position}, "piece": piece, "actor": actor, "hosts": [], "range": "",
 			"alive": true, "deleted": false, "spawned": false, "groups": [],
-			"name": actor.get_file().get_basename(), "team": "TEAM_PLAYER_0", "enabled": true}
+			"name": actor.get_file().get_basename(), "enabled": true}
+	if ally:
+		actors[nid]["team"] = "TEAM_PLAYER_0"
+	else:
+		piece.set_meta("adopted", true)
 	return nid
+
+
+## An adopted piece goes from the world: off the scripts' lists.
+func let_go(piece: Node3D) -> void:
+	var id := float(piece.get_meta("script_id", -1.0))
+	if id < 0.0 or not actors.has(id):
+		return
+	for gh: int in actors[id].get("groups", []):
+		(by_group.get(gh, []) as Array).erase(id)
+	actors.erase(id)
 
 
 func _join_group(id: float, gh: int) -> void:
@@ -2877,13 +2921,17 @@ func group_told(gh: int) -> Variant:
 	if gh == 0:
 		return null
 	if not _texts.has(gh):
-		for path: String in vms:
-			if vms[path] != null and not _texts_read.has(path):
-				_read_texts(path, vms[path]["chunk"])
-		for cn: String in conductors:
-			if not _texts_read.has("con|" + cn):
-				_read_texts("con|" + cn, conductors[cn]["info"].get("chunk", {}))
+		_read_all_texts()
 	return _texts.get(gh, float(gh))
+
+
+func _read_all_texts() -> void:
+	for path: String in vms:
+		if vms[path] != null and not _texts_read.has(path):
+			_read_texts(path, vms[path]["chunk"])
+	for cn: String in conductors:
+		if not _texts_read.has("con|" + cn):
+			_read_texts("con|" + cn, conductors[cn]["info"].get("chunk", {}))
 
 
 func _read_texts(key: String, chunk: Dictionary) -> void:
@@ -3183,7 +3231,8 @@ func _build_hydra() -> void:
 	h.set_value("ActorSetPrimaryGroup", func(a: Array) -> Array:
 		var id: Variant = Lua._arg(a, 0)
 		if id is float and actors.has(id):
-			actors[id]["primary_group"] = hash33_ci(Lua.to_text(Lua._arg(a, 1)))
+			var told: Variant = Lua._arg(a, 1)  # a name, or a hash as the getters give an unknown one
+			actors[id]["primary_group"] = int(told) if told is float else hash33_ci(Lua.to_text(told)) if told != null else 0
 			_join_group(id, actors[id]["primary_group"])
 		return [])
 	h.set_value("QActorEventSend", func(a: Array) -> Array:  # (actor, event): the event, about that actor

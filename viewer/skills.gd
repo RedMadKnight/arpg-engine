@@ -424,6 +424,39 @@ static func info_of(g: Object, power: String) -> Dictionary:
 	return infos[power]
 
 
+## Whether a power takes life by itself: one of its tag maps has a Base Damage Scalar (0x50870), a Damage
+## Percent All (0x50C00) or an element's Damage Min, Delta or Percent (0x50900 up, four tags an element,
+## the fourth its resistance) that is not 0. A burrowing, a dodge, a war cry, a web that only holds has
+## none. (In the game a contact strikes when its SpellFunc 0 is a striking one, the scalar 1 when none is
+## given: braki2 _opis_monster_power_functions A1. The powers' files agree: every unscripted monster power
+## whose SpellFunc strikes has such a tag, and those without one have another effect there or none.)
+## A scripted power's own script says (true here), and one that is not in the files is taken to.
+const TAG_BASE_DAMAGE := 0x50870
+const TAG_DAMAGE_ALL := 0x50c00
+const TAG_ELEMENTS := [0x50900, 0x50b80]  # from, up to
+static var damaging := {}  # power -> deals_damage
+
+
+static func deals_damage(g: Object, power: String) -> bool:
+	if damaging.has(power):
+		return damaging[power]
+	var info := info_of(g, power)
+	var maps: Dictionary = info.get("maps", {})
+	var deals := maps.is_empty() or bool(info.get("scripted", false))
+	for m: String in maps:
+		if deals:
+			break
+		for r: Dictionary in maps[m]:
+			var tag := int(r["tag"])
+			if (tag == TAG_BASE_DAMAGE or tag == TAG_DAMAGE_ALL \
+					or tag >= int(TAG_ELEMENTS[0]) and tag < int(TAG_ELEMENTS[1]) and (tag >> 4) % 4 != 3) \
+					and not (String(str(r["value"])).is_valid_float() and float(str(r["value"])) == 0.0):
+				deals = true
+				break
+	damaging[power] = deals
+	return deals
+
+
 ## What a power's contact hits (its contact map's Payload Type 0x50820, Payload Param 0 0x50830 and 1
 ## 0x50840, Payload Pie Use Actor Facing 0xB01B0): {type, p0, p1, pie_facing}; a combo stage's own
 ## contact map (ContactN) when it has one, else Contact0. {} when the map names no payload type (a

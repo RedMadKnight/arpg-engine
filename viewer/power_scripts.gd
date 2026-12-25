@@ -49,6 +49,7 @@
 extends Node
 
 const Lua := preload("res://viewer/lua_vm.gd")
+const HydraMonsters := preload("res://viewer/hydra_monsters.gd")
 const ParticleSystemLib := preload("res://viewer/particle_system.gd")
 const SkillsLib := preload("res://viewer/skills.gd")
 const SetBonusesLib := preload("res://viewer/set_bonuses.gd")
@@ -188,6 +189,7 @@ var callback_rec: Dictionary = {}
 var projectiles := {}
 var leaving: Dictionary = {}
 var summons := {}
+var attached := {}       # an actor a power holds to another (hydra_monsters.gd) -> its carrier
 var items := {}          # an item's actor number (a worn weapon: PowerGetMainHandWeapon) -> its row
 var beams := {}
 var necro_corpses: Array = []
@@ -532,7 +534,10 @@ func interrupt(inst: Dictionary) -> void:
 	inst["interrupted"] = true
 	inst["ended"] = true
 	_call(inst, "OnInterrupt", [])
+	var waiting := threads.size()
 	threads = threads.filter(func(t: Dictionary) -> bool: return not is_same(t["inst"], inst))
+	if threads.size() < waiting:  # what its script would have put back (ours)
+		HydraMonsters.put_back(self, inst)
 	_end_beams_of(inst)
 	if inst.has("hid"):  # cut while its script had it out of sight: shown again (ours)
 		_hide_piece(inst["hid"], false)
@@ -594,6 +599,7 @@ func _process(_delta: float) -> void:
 			_tick_buff(rec, now)
 	_keep_hero_looks()
 	_fly(now, _delta)
+	HydraMonsters.step(self)
 	for p: Variant in summons.keys():
 		if not is_instance_valid(p):
 			summons.erase(p)
@@ -661,7 +667,12 @@ func _piece(id: Variant) -> Node3D:
 
 
 func _valid(id: Variant) -> bool:
-	return _piece(id) != null or ((id is float or id is int) and proxies.has(float(id)))
+	return _piece(id) != null or ((id is float or id is int) and (proxies.has(float(id)) or _placed(id)))
+
+
+## Whether a number is a placed actor's with no body (ActorIDFromName: a marker a level script names).
+func _placed(id: Variant) -> bool:
+	return float(id) >= SCRIPT_ACTORS and _script_id(float(id)) != null
 
 
 func _alive(id: Variant) -> bool:
@@ -679,6 +690,8 @@ func _pos(id: Variant) -> Vector3:
 		return p.position
 	if (id is float or id is int) and proxies.has(float(id)):
 		return proxies[float(id)]["at"]
+	if (id is float or id is int) and _placed(id):
+		return main.scripting.call("_position", float(id) - SCRIPT_ACTORS)
 	return Vector3(NAN, 0, 0)
 
 
@@ -714,7 +727,7 @@ func _script_id(x: Variant) -> Variant:
 		id = x - SCRIPT_ACTORS
 	else:
 		var p := _piece(x)
-		id = p.get_meta("script_id", null) if p != null and p != main.walker else null
+		id = p.get_meta("script_id") if p != null and p != main.walker and p.has_meta("script_id") else null
 	return id if id != null and main.scripting.actors.has(id) else null
 
 
@@ -864,7 +877,8 @@ func _buff_effects(rec: Dictionary, t: Dictionary) -> void:
 		main.call("control_foe", p, String(c[0]), seconds if seconds > 0.0 else 1.0, float(c[1]), _piece(rec["source"]))
 	for d: Array in t["dot"]:
 		if seconds > 0.0:
-			main.call("add_dot", p, float(d[1]) * float(main.call("_damage_scale")) * seconds, seconds, String(d[0]),
+			var pet := float(t.get("pet_scale", 1.0)) if bool(main.call("is_hero_ally", p)) else 1.0
+			main.call("add_dot", p, pet * float(d[1]) * float(main.call("_damage_scale")) * seconds, seconds, String(d[0]),
 					"%s|%d" % [String((rec["inst"] as Dictionary).get("power", "")), int(rec["n"])], int(t["rule"]),
 					int(t["max"]))
 
@@ -1785,6 +1799,10 @@ func _fly(now: float, dt: float) -> void:
 			_drop(id)  # past the cap: gone with no impact
 			continue
 		var was: Vector3 = pr["at"]
+		if bool(pr.get("stopped", false)):  # it stays where it is till its time is up
+			if now >= float(pr["until"]):
+				_land(id, false)
+			continue
 		var next: Vector3
 		if pr.has("speed_back") and now >= float(pr["speed_back"]):
 			pr["vel"] = (pr["vel"] as Vector3) / float(pr.get("speed_times", 1.0))
@@ -1793,6 +1811,10 @@ func _fly(now: float, dt: float) -> void:
 		if how.has("spiral") or how.has("petal"):
 			var tt := (now - float(pr["born"])) * TICKS
 			next = _spiral_at(pr, tt) if how.has("spiral") else _petal_at(pr, tt)
+		elif how.has("curve"):
+			var bent := HydraMonsters.curve_at(float(how["speed"]), float(how["curve"]), (now - float(pr["born"])) * TICKS)
+			var ahead: Vector3 = pr["way"]
+			next = (pr["start"] as Vector3) + ahead * bent.x + Vector3(-ahead.y, ahead.x, 0.0) * bent.y
 		elif how.has("wave"):  # A9: forward by speed, a sine to the side
 			var w: Array = how["wave"]
 			var t := (now - float(pr["born"])) * TICKS
@@ -1824,10 +1846,17 @@ func _fly(now: float, dt: float) -> void:
 				if int(how.get("hits", 2)) != HIT_NO_ACTORS:
 					_meet(id, pr, was, next)  # the actors before the wall first
 				if projectiles.has(id) and not bool(pr["gone"]):
-					_land(id, true)
+					if bool(pr.get("stops", false)):  # PowerProjectileSetStopOnImpact
+						pr["stopped"] = true
+					else:
+						_land(id, true)
 				continue
 		if how.has("gravity") and next.z <= float(pr["ground"]) and (pr["vel"] as Vector3).z < 0.0:
 			next.z = float(pr["ground"])
+			if bool(pr.get("stops", false)):  # PowerProjectileSetStopOnImpact
+				pr["stopped"] = true
+				_move(id, pr, next)
+				continue
 			var bounce := float(how.get("bounce", 0.0))
 			if bounce > 0.0 and (pr["vel"] as Vector3).length() > 1.0:
 				var v: Vector3 = pr["vel"]
@@ -2576,7 +2605,6 @@ func _hydra_last() -> void:
 	_h("ActorDropsNothing", func(a: Array) -> Array:
 		var p := _piece(_arg(a, 0))
 		return [p == null or p.has_meta("hero_pet") or p == main.walker])
-	_h("ActorIDFromName", func(_a: Array) -> Array: return [NO_ACTOR])  # ours: markers keep no names here
 	_h("ActorPlaySound", func(a: Array) -> Array:  # (actor, sound)
 		var piece := _look_piece(_arg(a, 0))
 		var file := Lua.to_text(_arg(a, 1))
@@ -3560,6 +3588,7 @@ func _build_hydra() -> void:
 	_hydra_buffs()
 	_hydra_buff_events()
 	_hydra_looks()
+	HydraMonsters.install(self)  # the rest of what the monsters' powers call
 
 
 ## The game, time and chance.

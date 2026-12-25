@@ -7748,7 +7748,8 @@ func _travel_world(world: String, setup: Callable) -> void:
 	ways_armed = false
 
 
-## The act the hero is in: that of the world shown's waypoints, else the last one it was in (saved).
+## The act the hero is in: that of the world shown's waypoints, else the last one it was in (saved; a hero
+## saved without it: what the world's name says).
 func _hero_act() -> int:
 	var here := String(current_hero.get("world", ""))
 	if here == ADVENTURE_HUB:
@@ -7758,6 +7759,8 @@ func _hero_act() -> int:
 			if String(p["world"]) == here:
 				current_hero["act"] = int(p["act"])
 				return int(p["act"])
+	if not current_hero.has("act") and not here.is_empty():
+		current_hero["act"] = maxi(_act_of_world(here) - 1, 0)
 	return int(current_hero.get("act", 0))
 
 
@@ -10847,9 +10850,14 @@ func _corpse_life(piece: Node3D) -> void:
 			_fade_corpse(oldest, float(oldest.get_meta("corpse_fade", 0.0)) if oldest.has_meta("corpse_fade") else 0.0)
 	elif int(tags.get(TAG_REMOVES_CORPSE, 0)) != 0:
 		get_tree().create_timer(until).timeout.connect(_fade_corpse.bind(piece, fade))
-	elif not piece.has_meta("script_id"):  # kept while its place is near the hero (the game's active
+	elif not _in_script(piece):  # kept while its place is near the hero (the game's active
 		kept_corpses.append(piece)            # scenes), gone once it is not (317); a script's stays
 	piece.set_meta("corpse_still", true)  # its death played: a held pose, its player stopped (318)
+
+
+## Whether the level scripts keep a piece as their own (one a power only named to them is not: "adopted").
+static func _in_script(piece: Node3D) -> bool:
+	return piece.has_meta("script_id") and not piece.has_meta("adopted")
 
 
 ## A corpse fades away over `seconds` (its alpha 1 to 0), then is gone (at once with 0).
@@ -10874,7 +10882,7 @@ func _corpse_gone(piece: Node3D) -> void:
 	piece.visible = false
 	piece.set_meta("sunk", true)  # gone for good: a script's ranges do not show it again
 	corpses.erase(piece)
-	if not piece.has_meta("script_id") and piece != walker and piece != follower_piece:
+	if not _in_script(piece) and piece != walker and piece != follower_piece:
 		_take_out_piece(piece)
 		return
 	var player := _actor_player(piece)
@@ -13037,6 +13045,7 @@ func _play_hero(hero: Dictionary) -> void:
 		hero.erase("companions")
 		hero.erase("scenes_away")
 		hero.erase("resume_at")
+		hero.erase("act")
 	adventure_mode = hero.has("campaign")
 	if not rift.is_empty() and (not adventure_mode or String(hero.get("world", "")) != String(rift["world"])):
 		rift = {}  # out of the rift: it closes (ours)
@@ -13048,7 +13057,10 @@ func _play_hero(hero: Dictionary) -> void:
 		if scripting != null:
 			scripting.call("forget_scenes")
 		if quests != null:
+			var held := String(current_hero.get("world", ""))
 			_back_to_resume(current_hero)
+			if String(current_hero.get("world", "")) != held:
+				current_hero.erase("act")  # that of the world it begins in
 	if new_game or game_chosen:
 		var explored: Dictionary = current_hero.get("explored", {})
 		for w: String in (current_hero.get("dungeons", {}) as Dictionary):
@@ -15855,6 +15867,20 @@ func _world_layout(g: Object, name: String) -> Dictionary:
 		if Dungeon.KIND_EXIT == int(made["placed"][i].get("kind", -1)):
 			exit_scenes[i] = true
 	for m: Dictionary in laid.get("markers", []):
+		var choose := int((m.get("tags", {}) as Dictionary).get(0x80a01, 0))
+		var in_scene := int(m.get("scene", -1))
+		var leads: Dictionary = made["placed"][in_scene].get("leads", {}) \
+				if in_scene >= 0 and in_scene < (made["placed"] as Array).size() else {}
+		if leads.has(choose) and String(m.get("dest_world", "")).is_empty():  # what its tile's own command names
+			var to: Array = leads[choose]
+			var to_world := String(g.call("sno_name", 48, int(to[0])))
+			if not to_world.is_empty():
+				m["dest_world"] = "Worlds\\%s.wrl" % to_world
+				if int(m.get("entrance", -1)) < 0:
+					m["entrance"] = int(to[1])
+				var to_area := String(g.call("sno_name", 22, int(to[2]))) if int(to[2]) > 0 else ""
+				if not to_area.is_empty() and String(m.get("dest_area", "")).is_empty():
+					m["dest_area"] = "LevelArea\\%s.lvl" % to_area
 		if not exit_scenes.has(int(m.get("scene", -1))) or next_world.is_empty():
 			continue
 		if String(m.get("dest_world", "")).is_empty() and (m.get("tags", {}) as Dictionary).has(0x80a01):
@@ -16892,6 +16918,8 @@ func _gone_follower() -> void:
 ## A put-out actor taken out of the world (a follower sent away, a pet dismissed): off the wanderers,
 ## the pickable actors, the animated ones, the bodies in the way, then freed.
 func _take_out_piece(piece: Node3D) -> void:
+	if piece.has_meta("adopted") and scripting != null:
+		scripting.call("let_go", piece)
 	for w: Dictionary in wanderers.duplicate():
 		if w["piece"] == piece:
 			wanderers.erase(w)
@@ -21381,7 +21409,8 @@ func _ally_swing(piece: Node3D, foe: Node3D, blow: Callable, scripts := true) ->
 func _ally_blow(from: Variant, power: String, blow: Callable) -> void:
 	if is_instance_valid(from) and not (from as Node3D).get_meta("dead", false):
 		_contact_look(power, from)
-	blow.call()
+	if not _harmless(power):
+		blow.call()
 
 
 ## An ally's cast power reaches its contact (its first enabled contact), then ends. Untyped: the ally
@@ -23381,6 +23410,12 @@ func _ally_life_top(who: Node3D) -> float:
 	return top if top > 0.0 else _life_top(who)
 
 
+## Whether a power (its file) takes no life by itself (SkillsLib.deals_damage); the plain attack, "", does.
+func _harmless(power: String) -> bool:
+	var g := _native_game()
+	return g != null and not power.is_empty() and not SkillsLib.deals_damage(g, power)
+
+
 ## A monster's blow or shot lands on a pet, the follower or (charm) a monster `who` (see above).
 func _lands_on_ally(piece: Node3D, who: Node3D, reach: float, power: String, shot: bool) -> void:
 	if not is_instance_valid(who) or not _enemy_alive(who):
@@ -23393,6 +23428,8 @@ func _lands_on_ally(piece: Node3D, who: Node3D, reach: float, power: String, sho
 	var looks := _power_looks(power)
 	if looks.has("impact"):
 		_power_effect(String(looks["impact"]), who.position + Vector3(0, 0, PROJECTILE_HEIGHT * 0.5))
+	if _harmless(power):
+		return
 	var level := monster_level()
 	var blow := monster_blow(piece)
 	var pet := who.has_meta("hero_pet")
@@ -23734,7 +23771,7 @@ func _step_hunter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: 
 			if spec["warmup"]:
 				w["warm_until"] = now + (times[0] + randf() * times[1]) * _cooldown_scale("initial_cooldown_scale") \
 						/ _monster_attack_speed(piece)
-		if now < float(w.get("warm_until", -INF)) or now < float(w.get("power_ready", -INF)):
+		if now < maxf(float(w.get("warm_until", -INF)), maxf(float(w.get("power_ready", -INF)), float(w.get("acting_until", -INF)))):
 			return  # warming up, or cooling: it stands turned to the hero
 		if times[6] != 0.0 and absf(angle_difference(atan2(piece.basis.x.y, piece.basis.x.x),
 				atan2(to_hero.y, to_hero.x))) > FACE_BEFORE_ATTACK:
@@ -23746,6 +23783,8 @@ func _step_hunter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: 
 			w["closing_due"] = true
 		var g := _native_game()
 		var length := _power_act(g, piece, power, TAG_ATTACK) if g != null else -1.0
+		if length > 0.0:  # the next one waits for this one's animation, whatever its cool-down
+			w["acting_until"] = now + length
 		if length > 0.0 or in_place:  # its contact, unless the swing is interrupted first (_interrupt_swing, braki2 248)
 			var contact := _contact_of(piece, length) if length > 0.0 else 0.0  # (no animation: at once)
 			_interrupt_swing(piece)  # a swing still pending (a power without a cool-down cast again) ends first
@@ -23756,6 +23795,7 @@ func _step_hunter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: 
 			# contact at the contact frame, its end after; its script deals what it deals (ours: a power
 			# that moves its owner is left to our blow)
 			var run: Dictionary = {}
+			piece.set_meta("swing_end_at", now + maxf(length, contact))  # (its script may ask at its start)
 			if power_scripts != null and not power.is_empty() and bool(power_scripts.call("runs", power)) \
 					and not bool(power_scripts.call("is_walk", power)):
 				run = power_scripts.call("cast_by", power, piece, foe, foe.position)
@@ -23984,6 +24024,7 @@ func _interrupt_swing(piece: Node3D) -> void:
 		spell_effects.call("interrupted", piece, cut)  # its built-in Interrupted effect
 	for w: Dictionary in wanderers:
 		if w["piece"] == piece:
+			w.erase("acting_until")  # free to act again
 			var times := _monster_times(piece)
 			if _now() >= float(w.get("power_ready", -INF)):
 				w["power_ready"] = _now() + (times[2] + randf() * times[3]) * _cooldown_scale("attack_cooldown_scale") \
@@ -24126,6 +24167,13 @@ func _monster_lands(target: Variant, reach: float, power := "", shot := false, c
 	# the to-hit roll; thorns answer only a melee or ranged delivery that triggers hit procs
 	var delivery := _delivery(power, shot) if delivery_of < 0 else delivery_of
 	var thorny := delivery in [DELIVERY_MELEE, DELIVERY_RANGED] and _power_value(power, TAG_TRIGGERS_HIT_PROCS, 1.0) > 0.0
+	# a power that takes no life (a burrowing, a dodge, a cry): at most its controls and buffs below (an
+	# area's payload, `centre`, and an affix's own zap say themselves that they strike)
+	var harmless := is_nan(centre.x) and delivery_of < 0 and _harmless(power)
+	if harmless and _tag_controls(power).is_empty() and _power_value(power, TAG_CAUSES_KNOCKBACK, 0.0) == 0.0:
+		if effect_groups != null:
+			effect_groups.call("hero_contact", power, walker)
+		return
 	if not _unavoidable(power, delivery):
 		# dodge first (the ranged bonus for a ranged delivery, the melee one for any other): a dodged
 		# blow does nothing, but the hero's thorns still answer it
@@ -24170,6 +24218,9 @@ func _monster_lands(target: Variant, reach: float, power := "", shot := false, c
 		total *= 1.0 - float(gear.get("elite_reduction", 0.0))
 	total *= (1.0 - _armour_reduction(level)) * (1.0 - float(gear.get("absorb_all", 0.0))) \
 			* (1.0 - float(hero_stats.get("class_reduction", 0.0)))
+	if harmless:
+		total = 0.0
+		kind = "physical"
 	# the elements with a duration in its power's tags become DoTs on the hero (braki2 241)
 	var dot_over := {}  # kind -> [amount, seconds]
 	var raw_sum := 0.0
@@ -24188,12 +24239,13 @@ func _monster_lands(target: Variant, reach: float, power := "", shot := false, c
 		float_number(walker, FLOAT_BLOCK)
 		total = maxf(0.0, total - (float(gear.get("block_min", 0.0)) + randf() * float(gear.get("block_delta", 0.0)))
 				* (1.0 + float(gear.get("block_percent", 0.0))))
-	_hero_loses(total, kind, piece)
+	if not harmless:
+		_hero_loses(total, kind, piece)
 	for k: String in dot_over:
 		_hero_add_dot(power, k, float((dot_over[k] as Array)[0]), float((dot_over[k] as Array)[1]))
 	if thorny:
 		_thorns(piece, total, gear)
-	if sfx != null:
+	if sfx != null and not harmless:
 		sfx.call("play_hit", "blunt", walker.global_position)
 	piece.set_meta("hit_someone_at", _now())  # (its brain's condition 10)
 	if hero_dead:

@@ -63,7 +63,8 @@ TOC = {1: [(10, "TA_Box"), (-7, "TA Gate (Prison)"), (50, "TA_Rig")], 3: [(5, "T
        6: [(40, "TA_Rig_Idle")], 8: [(30, "TA_Rig")], 9: [(20, "TA_Rig")], 33: [(60, "TA_Scene")],
        24: [(70, "TA_Set")], 23: [(80, "TA_Light")],
        61: [(90, "TA_Phys")], 40: [(100, "TA_Bell")], 41: [(110, "TA_Bank")], 62: [(120, "TA_Tune")],
-       5: [(130, "TA_Air")], 12: [(140, "TA_Chat")], 52: [(150, "TA_Loot")]}
+       5: [(130, "TA_Air")], 12: [(140, "TA_Chat")], 52: [(150, "TA_Loot")],
+       48: [(160, "TA_World")]}
 ANIM_TAG = 0x11000  # the anim set's tag for TA_Rig_Idle: Neutral (d3sno cov_tags), what a placed actor plays
 
 
@@ -299,7 +300,7 @@ def switch_phm() -> bytes:
 
 def switch_mrk() -> bytes:
     """A Switch .mrk (parse_marker_set), always active (label -1), two markers: actor 50 (TA_Rig) at
-    (1,2,3) turned 90 degrees about +z, scale tag 2.0; a light (type 1, light 80: TA_Light.lit) at the
+    (1,2,3) turned 90 degrees about +z, scale tag 2.0, World To Choose 3 (its scene's next); a light (type 1, light 80: TA_Light.lit) at the
     origin with no tags."""
     import struct
 
@@ -309,7 +310,7 @@ def switch_mrk() -> bytes:
     struct.pack_into("<I4f3f2i", markers, 8, 0, *QUARTER_Z, 1, 2, 3, 1, 50)
     struct.pack_into("<I4x", markers, 88, 0x5678)
     struct.pack_into("<I4f3f2i", markers, 88 + 8, 1, 0, 0, 0, 1, 0, 0, 0, 23, 80)
-    tags = struct.pack("<3If", 1, 1, 0x80000, 2.0)
+    tags = struct.pack("<3If2Ii", 2, 1, 0x80000, 2.0, 0, 0x80A01, 3)
     struct.pack_into("<2I", markers, 0x30, *_put(out, tags))
     struct.pack_into("<2I", out, 0x10 + 0x0C, *_put(out, bytes(markers)))
     struct.pack_into("<i", out, 0x10 + 0xAC, -1)
@@ -318,7 +319,8 @@ def switch_mrk() -> bytes:
 
 def switch_wrl() -> bytes:
     """A Switch .wrl (parse_world) with a server block holding one scene list: scene 60 at (10,0,0)
-    turned 90 degrees about +z; no generators, no marker sets of its own."""
+    turned 90 degrees about +z, no world before it, after it world 160 (itself) by entrance 172; no
+    generators, no marker sets of its own."""
     import struct
 
     out = _sno(0, 0x10 + 0xC0)
@@ -326,6 +328,7 @@ def switch_wrl() -> bytes:
     struct.pack_into("<3i", out, 0x10 + 0x98, -1, -1, -1)  # ambient, reverb, weather
     entry = bytearray(256)
     struct.pack_into("<iI4f3f", entry, 0, 33, 60, *QUARTER_Z, 10, 0, 0)
+    struct.pack_into("<6i", entry, 0x40, -1, -1, -1, 160, 172, -1)
     scene_list = struct.pack("<2Ii", *_put(out, bytes(entry)), 1) + bytes(12)
     server = bytearray(144)
     struct.pack_into("<2I", server, 0x10, *_put(out, scene_list))

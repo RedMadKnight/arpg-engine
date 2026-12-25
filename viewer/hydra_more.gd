@@ -172,7 +172,8 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 	h.set_value("ActorSetSecondaryGroup", func(a: Array) -> Array:
 		var id: Variant = Lua._arg(a, 0)
 		if id is float and actors.has(id):
-			actors[id]["secondary_group"] = s.call("hash33_ci", Lua.to_text(Lua._arg(a, 1)))
+			var told: Variant = Lua._arg(a, 1)
+			actors[id]["secondary_group"] = int(told) if told is float else int(s.call("hash33_ci", Lua.to_text(told))) if told != null else 0
 			s.call("_join_group", id, actors[id]["secondary_group"])
 		return [])
 	h.set_value("ActorGroupGetCount", func(a: Array) -> Array:  # the live ones

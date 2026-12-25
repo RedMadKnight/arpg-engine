@@ -82,6 +82,10 @@ struct SceneEntry {
 	// SceneSpecification snoMusic 0x34, snoAmbient 0x38, snoReverb 0x3c, at chunk 0x24; braki 67). Not
 	// read on ps3 (its chunk is 16 bytes shorter; the places were not checked).
 	int32_t music = -1, ambient = -1, reverb = -1;
+	// the worlds before and after this scene's, for its portals that name none of their own (World To
+	// Choose 2 and 3): the world, the entrance's number there and its level area (chunk 0x40 and 0x4c;
+	// -1 none; not read on ps3)
+	int32_t previous[3] = { -1, -1, -1 }, next[3] = { -1, -1, -1 };
 };
 
 // d3sno 0.32 (stage 32): a generated world's generator. Tiles: the exits as bits (1 N, 2 S, 4 E, 8 W),

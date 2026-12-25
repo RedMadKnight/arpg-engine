@@ -253,6 +253,8 @@ static func read(id: String) -> Dictionary:
 		for c: String in side["artisans"]:
 			levels[c] = int(side["artisans"][c])
 		hero["artisans"] = levels
+	if side.has("act"):  # the act the hero is in, 0 to 4 (main.gd _hero_act)
+		hero["act"] = int(side["act"])
 	hero["act_reached"] = int(side.get("act_reached", 0))  # the films of the acts played (main.gd)
 	# the acts entered (player_flags); a hero saved before the flags: the acts up to its act_reached
 	var entered := int(digest.get("player_flags", 0)) & acts_mask()
@@ -432,6 +434,8 @@ static func _fill_record(rec: Dictionary, hero: Dictionary) -> Dictionary:
 		side["used"] = hero["used"]
 	if int(hero.get("act_reached", 0)) > 0:
 		side["act_reached"] = int(hero["act_reached"])
+	if hero.has("act"):
+		side["act"] = int(hero["act"])
 	if hero.has("explored"):
 		side["explored"] = hero["explored"]
 	if not String(hero.get("follower", "")).is_empty():

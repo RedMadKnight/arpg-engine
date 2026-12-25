@@ -729,7 +729,7 @@ func _run(v: int, piece: Node3D, power: String, _slot: int) -> void:
 				var at := hero.position
 				var ticks := maxi(int(_tag(power, TAG_SF0 + 0x10, 0.0)), 0)
 				var every := maxf(_tag(power, TAG_SF0 + 0x20, 1.0), 0.1)
-				# each burn tick: fire of its own, Script Formula 3 and up to 4 more
+				# each burn tick: fire of its own, its file's Script Formula 3 (0x41130) and up to 4 (0x41140) more
 				var values := SkillsLib.damage_values(power, main.call("_damage_table"))
 				var burn := {"scalar": 0.0, "parts": {"fire": [SkillsLib.formula_with(_g(), power, TAG_SF0 + 0x30, values),
 						SkillsLib.formula_with(_g(), power, TAG_SF0 + 0x40, values)]}}

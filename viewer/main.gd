@@ -5690,7 +5690,7 @@ static func _first_contact(player: AnimationPlayer) -> float:
 ## each n of 0..3 (animation_info "contact_slots", kept by _chosen_animation); a negative one (no contact
 ## at that index) is the end of the animation (braki2 108). An animation without any contact keyframe
 ## gives [[0, _first_contact]] (ours: the engine's guessed hit moment).
-static func _contact_moments(player: AnimationPlayer) -> Array:
+static func _contact_moments(player: AnimationPlayer, own_only := false) -> Array:
 	var out: Array = []
 	var length := player.current_animation_length
 	if player.current_animation != &"" and player.has_animation(player.current_animation):
@@ -5699,6 +5699,8 @@ static func _contact_moments(player: AnimationPlayer) -> Array:
 				if anim.has_meta("contact_slots") else PackedFloat32Array()
 		if Array(slots).any(func(k: float) -> bool: return k >= 0.0):
 			for n in mini(slots.size(), 4):
+				if own_only and slots[n] < 0.0:
+					continue  # (`own_only`: the keyframes the animation has alone)
 				out.append([n, minf(slots[n], length) if slots[n] >= 0.0 else length])
 	if out.is_empty():
 		out.append([0, _first_contact(player)])
@@ -10383,6 +10385,7 @@ func _death_replaced(g: Object, piece: Node3D) -> bool:
 	piece.set_meta("replacing_death", true)
 	piece.set_meta("invulnerable", true)
 	piece.set_meta("ai_off", true)  # its moving and its power cut off
+	_interrupt_swing(piece)
 	for w: Dictionary in wanderers:
 		if w["piece"] == piece:
 			w["path"] = PackedVector3Array()
@@ -23989,10 +23992,12 @@ func _step_hunter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: 
 						get_tree().create_timer(at + 0.001 * n).timeout.connect(_swing_more.bind(piece, swing, power, run, n))
 				piece.set_meta("swing_at", now + last)
 			elif run.is_empty() and not shot and length > 0.0 and g != null and not power.is_empty():
-				for m: Array in _contact_moments(player):  # a plain power's further strikes (a double swing), each its own share
+				for m: Array in _contact_moments(player, true):  # a plain power's further strikes (a double swing), each its own share
 					var n := int(m[0])
 					if n > 0 and SkillsLib.strikes_at(g, power, n) and (power_scripts == null or bool(power_scripts.call("contact_enabled", power, n))):
-						get_tree().create_timer(clampf(float(m[1]), contact, maxf(length, contact)) + 0.001 * n).timeout.connect(
+						var at := clampf(float(m[1]), contact, maxf(length, contact)) + 0.001 * n
+						piece.set_meta("strikes_until", maxf(float(piece.get_meta("strikes_until", 0.0)), now + at))
+						get_tree().create_timer(at).timeout.connect(
 								_strike_more.bind(piece, swing, power, reach, n))
 			piece.set_meta("swing_run", run)
 			piece.set_meta("swing_power", power)
@@ -24160,6 +24165,7 @@ func _swing_contact(target: Variant, swing: int, power: String, reach: float, sh
 func _strike_more(target: Variant, swing: int, power: String, reach: float, n: int) -> void:
 	if is_instance_valid(target) and int((target as Node3D).get_meta("swing", 0)) == swing \
 			and not (target as Node3D).get_meta("dead", false):
+		_contact_look(power, target, n)
 		_monster_lands(target, reach, power, false, Vector3(NAN, 0, 0), 0.0, -1, null, n)
 
 
@@ -24190,7 +24196,12 @@ func _spell_end(target: Variant, power: String) -> void:
 
 ## The monster's pending swing (if any, before its contact) cancelled.
 func _interrupt_swing(piece: Node3D) -> void:
-	if not is_instance_valid(piece) or _now() >= float(piece.get_meta("swing_at", -INF)):
+	if not is_instance_valid(piece):
+		return
+	if _now() < float(piece.get_meta("strikes_until", -INF)):  # past its first contact: no further ones
+		piece.set_meta("swing", int(piece.get_meta("swing", 0)) + (0 if _now() < float(piece.get_meta("swing_at", -INF)) else 1))
+	piece.remove_meta("strikes_until")
+	if _now() >= float(piece.get_meta("swing_at", -INF)):
 		return
 	piece.set_meta("swing", int(piece.get_meta("swing", 0)) + 1)
 	piece.remove_meta("swing_at")

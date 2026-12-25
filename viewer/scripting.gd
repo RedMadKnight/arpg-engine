@@ -225,6 +225,9 @@ func boss_encounter_reset(of_fight: Callable) -> void:
 	for cn: String in conductors_done.keys():  # those that ended while the fight went on
 		if of_fight.call(String(conductors_done[cn])):
 			conductors_done.erase(cn)
+	for id: float in actors.keys():
+		if _active(id):
+			_fire(id, EV_BOSS_RESET, [0.0])
 
 
 ## The scenes run to their end, for the hero's save: "name|the world it began in"; and read back (an older
@@ -237,9 +240,6 @@ func set_scenes_done(saved: Array) -> void:
 	conductors_done = {}
 	for s: Variant in saved:
 		conductors_done[String(s).get_slice("|", 0)] = String(s).get_slice("|", 1) if String(s).contains("|") else ""
-	for id: float in actors.keys():
-		if _active(id):
-			_fire(id, EV_BOSS_RESET, [0.0])
 
 
 ## Wakes the threads waiting for `reason` (WaitForUserEvent, WaitForActorKilled).

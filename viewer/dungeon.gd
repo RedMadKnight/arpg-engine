@@ -496,6 +496,8 @@ func _field(i: int, count: int, across: int, label: int, from: Array) -> void:
 ## place.
 func _neck(i: int, length: int, width: int, from: Array, tile_set: int) -> bool:
 	var options: Array = []
+	if from.is_empty():
+		from = ground.keys()
 	var tiles := {}  # the way it runs -> its tiles
 	for d: int in DIRS:
 		var size := Vector2i(length, width) if d in [N, S] else Vector2i(width, length)
@@ -505,11 +507,11 @@ func _neck(i: int, length: int, width: int, from: Array, tile_set: int) -> bool:
 	if ground.is_empty():
 		options.append([Vector2i.ZERO, [N, S, E, W][rng.randi_range(0, 3)]])
 	else:
-		for at: Vector2i in (from if not from.is_empty() else ground.keys()):
+		for at: Vector2i in from:
 			for d: int in DIRS:
 				if not ground.has(at + STEP[d]):
 					options.append([at + STEP[d], d])
-	options.shuffle()
+	_shuffle(options)
 	for o: Array in options:
 		var d: int = o[1]
 		var side: Vector2i = STEP[E] if d in [N, S] else STEP[S]
@@ -770,7 +772,7 @@ func _substitute(i: int, tile_set: int, label: int, taken: Array, from: Vector2i
 					continue
 				for j in subs.size():
 					var room := _room_at(t, near - Vector2i(j % width, j / width), taken)
-					if not room.is_empty() and not rooms.any(func(o: Array) -> bool: return o[1].keys() == room.keys()):
+					if not room.is_empty() and not rooms.any(func(o: Array) -> bool: return o[1] == room):
 						rooms.append([near, room])
 			if subs.filter(func(sc: Dictionary) -> bool: return not String(sc.get("scene", "")).is_empty()).size() == 1:
 				continue  # (its one scene covers all its cells: nowhere else)

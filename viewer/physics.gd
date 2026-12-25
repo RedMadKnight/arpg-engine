@@ -42,7 +42,7 @@ const SKIN := 0.1          # game units: a body lies this far over what holds it
 var main: Node             # walk_map, and the space the pieces stand in (the walker's parent)
 var space: Node3D          # game space
 var bodies: Array = []     # the moving and resting bodies (Dictionary each)
-var surfaces: Array = []   # {piece, keys (Dictionary Vector2i -> true), top, standing}
+var surfaces := {}         # its piece's id -> {piece, keys (Dictionary Vector2i -> true), top, standing}
 var surfaces_at := {}      # walk-map square -> the surfaces that hold it, in their order (each step of each bone asks)
 var jointed: Array = []    # the bone groups with joints
 var world_body: StaticBody3D  # the scenes' collision, in game space
@@ -130,7 +130,8 @@ func add_surface(piece: Node3D, keys: Array, top: float) -> void:
 	for k: Vector2i in keys:
 		set[k] = true
 	var s := {"piece": piece, "keys": set, "top": top, "standing": true}
-	surfaces.append(s)
+	if not surfaces.has(piece.get_instance_id()):
+		surfaces[piece.get_instance_id()] = s
 	for k: Vector2i in set:
 		if not surfaces_at.has(k):
 			surfaces_at[k] = []
@@ -138,10 +139,7 @@ func add_surface(piece: Node3D, keys: Array, top: float) -> void:
 
 
 func surface_of(piece: Node3D) -> Dictionary:
-	for s: Dictionary in surfaces:
-		if s["piece"] == piece:
-			return s
-	return {}
+	return surfaces.get(piece.get_instance_id(), {})
 
 
 ## The surface gives way: there is nothing under its squares any more, and what rested on it falls.

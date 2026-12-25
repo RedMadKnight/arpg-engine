@@ -28041,8 +28041,8 @@ func scripted_blow(piece: Node3D, tag: int) -> void:
 		return
 	for b: Dictionary in blockers:
 		var ground: Node3D = b["piece"]
-		if is_instance_valid(ground) and ground.visible and not physics.surface_of(ground).is_empty() \
-				and _flat_distance(piece.position, ground.position) <= BLOW_REACH:
+		if is_instance_valid(ground) and ground.visible and _flat_distance(piece.position, ground.position) <= BLOW_REACH \
+				and not physics.surface_of(ground).is_empty():
 			var rock := _rock_over(ground)
 			if rock != null:
 				ground.set_meta("struck", true)  # the rock it shakes loose breaks it where it lands
@@ -28057,10 +28057,9 @@ func _rock_over(ground: Node3D) -> Node3D:
 		if is_instance_valid(p) and p.get_meta("falling", false) and _flat_distance(p.position, ground.position) <= ROCK_OVER:
 			return p
 	for p: Node3D in world_actors:
-		if is_instance_valid(p) and p != ground and p.visible and not p.get_meta("dead", false) \
-				and not p.get_meta("creature", false) and not monster_specs.has(p.get_meta("actor", "")) \
-				and _z_range(p).x - ground.position.z > ROCK_HIGH \
-				and _flat_distance(p.position, ground.position) <= ROCK_OVER:
+		if is_instance_valid(p) and p != ground and p.visible and _flat_distance(p.position, ground.position) <= ROCK_OVER \
+				and not p.get_meta("dead", false) and not p.get_meta("creature", false) \
+				and not monster_specs.has(p.get_meta("actor", "")) and _z_range(p).x - ground.position.z > ROCK_HIGH:
 			return p
 	return null
 

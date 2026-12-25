@@ -266,11 +266,12 @@ func _put_off(kind: String, g: Object, handle: int, item: Dictionary, piece: Nod
 	var reader: Object = main.get("live_reader")
 	if reader == null:
 		return false
-	var on := piece != null
-	var to := other != null
+	var on := piece.get_instance_id() if piece != null else 0  # (their ids: either may be freed by then)
+	var to := other.get_instance_id() if other != null else 0
 	return bool(reader.call("postpone", kind, String(item.get("file", "")), func() -> void:
-		if playing.has(handle) and (not on or is_instance_valid(piece)) and (not to or is_instance_valid(other)):
-			_item(g, handle, item, piece, app, at, other, ends)))
+		if playing.has(handle) and (on == 0 or is_instance_id_valid(on)) and (to == 0 or is_instance_id_valid(to)):
+			_item(g, handle, item, instance_from_id(on) as Node3D if on != 0 else null, app, at,
+					instance_from_id(to) as Node3D if to != 0 else null, ends)))
 
 
 ## Building particle systems and effect actors takes 1 to 5 ms each, and one blow may set off dozens (its own
@@ -310,11 +311,12 @@ func _item(g: Object, handle: int, item: Dictionary, piece: Node3D, app: String,
 		_put_out(g, handle, item, piece, app, at, other, ends)
 		return
 	if (_build_full() or not to_build.is_empty()) and _in_play():
-		var on := piece != null
-		var to := other != null
+		var on := piece.get_instance_id() if piece != null else 0
+		var to := other.get_instance_id() if other != null else 0
 		to_build.append(func() -> void:
-			if playing.has(handle) and (not on or is_instance_valid(piece)) and (not to or is_instance_valid(other)):
-				_build(g, handle, item, piece, app, at, other, ends))
+			if playing.has(handle) and (on == 0 or is_instance_id_valid(on)) and (to == 0 or is_instance_id_valid(to)):
+				_build(g, handle, item, instance_from_id(on) as Node3D if on != 0 else null, app, at,
+						instance_from_id(to) as Node3D if to != 0 else null, ends))
 		return
 	_build(g, handle, item, piece, app, at, other, ends)
 

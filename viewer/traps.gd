@@ -210,6 +210,8 @@ func _drop(piece: Node3D) -> float:
 	var start := sk.global_position
 	var fall: Tween = piece.create_tween()  # (bound to the piece: gone with it)
 	fall.tween_method(func(t: float) -> void:
+		if not is_instance_valid(sk):
+			return
 		sk.global_position = start - Vector3(0.0, minf(0.5 * GRAVITY * t * t, height), 0.0)
 		var low := _lowest(piece)  # its animation may carry it lower meanwhile: never under the floor
 		if low < 0.0:

@@ -11431,9 +11431,7 @@ func _animation_look(piece: Node3D, e: Array) -> void:
 func _spray(g: Object, piece: Node3D, s: Array) -> void:
 	if not piece.is_inside_tree() or not piece.visible:
 		return
-	if live_reader.postpone("particle", String(s[1]), func() -> void:
-			if is_instance_valid(piece):
-				_spray(g, piece, s)):
+	if live_reader.postpone("particle", String(s[1]), Alive.then(piece, func(piece: Node3D) -> void: _spray(g, piece, s))):
 		return
 	var node := _particle_node(g, String(s[1]), 1.0)
 	if node == null:
@@ -27912,6 +27910,9 @@ func kill_scripted(piece: Node3D) -> bool:
 		return false
 	if monster_specs.has(piece.get_meta("actor", "")):
 		_hurt_foe(piece, INF)
+		return true
+	if traps.is_trap(piece):  # a trap comes down once, by its switch or by a script (traps.gd)
+		traps.spring(piece)
 		return true
 	if bool(piece.get_meta("blocks", false)):
 		return true  # already being broken

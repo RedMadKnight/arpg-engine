@@ -1947,8 +1947,8 @@ func _process(_delta: float) -> void:
 		if now < int(w[5]):
 			continue  # far from the hero: not looked at again before the hero could be there
 		var id: float = w[0]
-		if not _active(id):
-			continue
+		if not _active(id) or (not actors[id]["alive"] and _piece(id) != null and _piece(id).get_meta("creature", false)):
+			continue  # (the dead say and do nothing more of their own; their death is told: tell)
 		if w[4] == null:  # its place is not there yet
 			var places := _centres(id, w[3])
 			if places.is_empty():
@@ -3012,6 +3012,10 @@ func _spawn_actor(monster: String, at: Vector3, marker: Dictionary, groups: Arra
 	var own := _own_script(monster)
 	if not own.is_empty():
 		actors[nid]["hosts"] = [own]
+		var kept := func(entry: Array) -> bool: return actors.has(entry[0]) and not actors[entry[0]]["deleted"]
+		watched = watched.filter(kept)  # (those deleted leave the lists as others come)
+		for ev: int in hears:
+			hears[ev] = (hears[ev] as Array).filter(kept)
 		watched.append_array(_places_of(_listens(nid)))
 	actors[nid]["marker"] = main.call("way_put_out", monster, piece.position, marker)
 	_way_ids.clear()

@@ -54,6 +54,7 @@ const YIELDS_TO_PLAYER := [0, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13]
 const GLOBAL_KINDS := [1, 6, 7, 12, 13]
 const CLOSE_RANGE_KINDS := [9, 10, 11]
 const LONG_RANGE_KINDS := [2, 3, 4, 5, 6, 7]
+const HEARD_FAR_KINDS := [0, 1, 8, 12, 13]  # begun within FAR_REACH of the hero, the others within LONG_REACH
 const CLOSE_REACH := 20.0
 const LONG_REACH := 60.0
 const FAR_REACH := 90.0

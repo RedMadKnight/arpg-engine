@@ -3188,6 +3188,7 @@ func _hydra_rest() -> void:
 		var team := int(_num(a, 1, -1.0))
 		if p != null and p != main.walker and team >= 0 and team <= 22:
 			p.set_meta("team_override", team)
+			main.call("brain_anew", p)
 		return [])
 	_h("ActorsAreFriendly", func(a: Array) -> Array:  # (a, b[, charmed as foes]): by their teams
 		var x := _piece(_arg(a, 0))

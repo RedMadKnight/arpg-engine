@@ -30,7 +30,9 @@ extends RefCounted
 ## 47 not a wreckable object (any target), 62 / 63 active / not (the hero: active), 73 on walkable
 ## ground, not burrowed or stealthed, 78 not in a rift (none inside a rift), 79 not in a boss
 ## encounter; 77 "in China" never; 61 no attacker slot reserved (main.gd attacker slots). Ours: 30 / 31 burrowed / not, 32 / 33 stealthed / not, 44 / 45 enraged / not read as "is" / "is
-## not" (none is here); a condition not read fails.
+## not" (none is here); 34 / 36 in its special state / not; 28, 52 / 29 a walk in range / not (ours:
+## straight); 24, 26 / 25, 27 on a "special" navigation cell / not; 67 it can be held; a condition not
+## read fails.
 ## What its power does goes by the power's Brain Action Type (`act_of`); how an ordinary power is
 ## cast (a blow, a shot, a summoning) by its name too (`kind_of`, our reading).
 
@@ -482,6 +484,21 @@ func _holds(e: Dictionary, seen: Dictionary, w: Dictionary, now: float) -> bool:
 				ok = there and not bool(seen.get("in_rift", false))
 			79:
 				ok = there and not bool(t.get("boss_fight", false))
+			34, 36:  # its special state, or not in it (one that is not there: not in it): Maghda under her shield,
+				# a burrowed one (braki2 _opis_ai_conditions_missing)
+				var state: bool = there and (bool(t.get("burrowed", false)) or t.get("piece") is Node3D \
+						and (t["piece"] as Node3D).get_meta("spell", {}).has("shield"))
+				ok = state == (kind == 34)
+			28, 52:  # its walk to the target in range (ours: straight), 29 not
+				ok = there and _in_range(t, p, seen)
+			29:
+				ok = not there or not _in_range(t, p, seen)
+			24, 26:  # the target on a navigation cell marked "special" (not read by the walk map: none is)
+				ok = false
+			25, 27:
+				ok = true
+			67:  # it can be held (ours: whether or not it is immune)
+				ok = there
 			43:
 				ok = false
 			_:
@@ -490,6 +507,12 @@ func _holds(e: Dictionary, seen: Dictionary, w: Dictionary, now: float) -> bool:
 		if not ok:
 			return false
 	return true
+
+
+static func _in_range(t: Dictionary, p: PackedFloat32Array, seen: Dictionary) -> bool:
+	var far := p[1] if p[1] != 0.0 else float(seen.get("aware", 0.0))
+	var d := float(t.get("distance", INF))
+	return d >= p[0] and d < far + float(t.get("radius", 0.0))
 
 
 ## Whether a power's name (lower case) is an eating one (EatCorpse, ZombieEatStart, CryptChildEat): "eat"

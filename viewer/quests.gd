@@ -9,7 +9,10 @@
 ## - A quest range part (start quest and step, end quest and step) holds from its start to its end,
 ##   both included (a range from step 27 to 27 is that step; the Wretched Queen, from 66 to 27, is
 ##   there to be killed in 27; with the end left out Rumford would be nowhere in 27). A start without
-##   a quest is the end's quest; a step that is not one of the quest's steps or completion steps is
+##   a quest is the story's beginning, whatever its step (D3_opis braki2 _opis_quest_range: Asheara at
+##   the gate until Caldeum's first step, the refugee camp's waypoint until Belial's end). Ours: one
+##   whose step comes before the end in the end's quest starts there (the dead at New Tristram's gate
+##   come once Rumford has been talked to, the user's choice); a step that is not one of the quest's steps or completion steps is
 ##   its beginning (as -1); a completion step and -3 its end.
 ## - Objectives (the game's rules, D3_opis braki 39): when a step is entered every counter of its
 ##   objectives, bonus sets and failure sets is 0; only what happens while it is current counts (a
@@ -464,6 +467,8 @@ func _range_active(path: String) -> bool:
 		if story.has(start_q) and (end_q.is_empty() or story.has(end_q)):
 			var from := place(start_q, start_step)
 			var to := place(end_q, end_step) if not end_q.is_empty() else 1 << 30
+			if String(part["start_quest"]).is_empty() and (start_step < 0 or from > to):
+				from = 0  # no start: from the story's beginning
 			if now >= from and now <= to:  # both ends inclusive
 				return true
 			continue

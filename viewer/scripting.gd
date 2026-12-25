@@ -615,6 +615,7 @@ func companions_arrive(entries: Array, kept: Array, by_way: bool, world: String)
 				continue
 			own = {"m": m, "piece": piece}
 			entries.append(own)
+		own["came"] = true  # the same one, not one spawned here: no Spawned event for them
 		come.append([own, vars if vars is Dictionary else {}])
 	return come
 
@@ -643,17 +644,74 @@ func _scene_actor(name: String, at: Vector3) -> Dictionary:
 			"alive": true, "deleted": false, "name": "conductor " + name, "conductor": name}
 
 
+## The townsfolk of the worlds left in this game, where they stood: world -> {key: [place, conversation
+## list]}. The game keeps its worlds while it runs; ours builds one anew at each entry, and a script that
+## sends someone away as they first appear, their part not begun, would send away one whom a scene had
+## brought since (the enchantress at the bridge, her list waiting for the hero: braki2
+## _opis_actors_across_worlds). Such a one stays, where they stood.
+var people := {}
+var world_here := ""
+
+
+static func _person_key(a: Dictionary) -> String:
+	return "%s|%s" % [a["actor"], (a["marker"].get("position", Vector3.ZERO) as Vector3).round()]
+
+
+func remember_people() -> void:
+	var there := {}
+	for id: float in actors:
+		var a: Dictionary = actors[id]
+		if a["deleted"] or not a["alive"] or a.get("hidden", false) or a.get("spawned", false) or not _active(id) \
+				or (a["hosts"] as Array).is_empty() or not is_instance_valid(a["piece"]):
+			continue
+		var piece: Node3D = a["piece"]
+		if piece.get_meta("creature", false) and piece.visible and not piece.get_meta("dead", false) \
+				and not bool(main.call("_foe", piece)):
+			there[_person_key(a)] = [piece.position, conversation_lists.get(id, ""), piece.get_meta("follow", false)]
+	people[world_here] = there
+
+
+## Whether one a script sends away as they appear was here when the hero left: they stay instead.
+func _stays(id: float) -> bool:
+	var there: Dictionary = people.get(world_here, {})
+	var key := _person_key(actors[id])
+	if appearing != id or not there.has(key):
+		return false
+	var was: Array = there[key]
+	if _piece(id) != null:
+		main.warp_beside(_piece(id), was[0])
+	if not String(was[1]).is_empty():
+		conversation_lists[id] = was[1]
+	if was[2] and _piece(id) != null:  # one who followed the hero and was left (a town portal): again
+		_piece(id).set_meta("follow", true)
+		main.call("set_ai_behavior", _piece(id), main.call("ai_choice", "AIBEHAVIOR_TYPE_ESCORT_FOLLOW", true))
+	_note("%s stays as they were" % actors[id]["name"])
+	return true
+
+
 ## Another game: none of the last one's scenes goes on.
 func forget_scenes() -> void:
+	people.clear()
+	told_late.clear()
 	conductors.clear()
 	threads.clear()
 	timed.clear()
 	steps_new.clear()
 
 
+## What the last world's people were still to tell at the end of their walk (QActorEventSend): the game's
+## worlds go on without the hero (one with queued actions never sleeps), so it is told all the same, once
+## the next world is there (Davyd on his way out of the Khamsin mine, the hero out before him).
+var told_late: Array = []
+
+
 ## The last world's actors are gone (its scenes for the whole act go on): what the quests tell while the
 ## next one is not built yet is not for them.
 func leave_world() -> void:
+	for id: Variant in queues:
+		for act: Dictionary in queues[id]:
+			if String(act["name"]) in ["QActorEventSend", "QActorEventSendToActor"] and act["call"] is Callable:
+				told_late.append(act)
 	actors.clear()
 	_by_word = {}
 	_worded = 0
@@ -728,6 +786,7 @@ func companions_follow(come: Array) -> void:
 
 ## A new world: its markers with actors ([{"m": marker, "piece": Node3D or null}]).
 func world_ready(entries: Array) -> void:
+	world_here = String((main.get("current_hero") as Dictionary).get("world", ""))
 	if main.get("script_view") != null:  # a scene left half way in the last world ends with it
 		main.script_view.call("sequence", false)
 	var scenes := _scenes_kept()
@@ -778,6 +837,8 @@ func world_ready(entries: Array) -> void:
 		actors[id] = {"marker": m, "piece": piece, "actor": String(m.get("actor", "")), "hosts": hosts,
 				"range": String(m.get("quest_range", "")), "alive": true, "deleted": false,
 				"name": String(m.get("actor", "")).get_file().get_basename()}
+		if e.get("came", false):
+			actors[id]["appeared"] = true
 		if e.get("away", false):  # (its own scripts wait for its world; ours)
 			actors[id]["away"] = true
 			hosts.clear()
@@ -822,6 +883,10 @@ func world_ready(entries: Array) -> void:
 			_fire(id, EV_ENTERED_WORLD, [PLAYER, float(handle)], here)
 	_appear()
 	_find_trigger_goals()
+	var late := told_late
+	told_late = []
+	for act: Dictionary in late:
+		(act["call"] as Callable).call(act["args"])
 
 
 ## A spawner with no quest range of its own takes the range of a spawner of its primary group (the
@@ -2746,6 +2811,8 @@ func _spawn_actor(monster: String, at: Vector3, marker: Dictionary, groups: Arra
 	actors[nid] = {"marker": marker, "piece": piece, "actor": monster, "hosts": [], "range": "",
 			"alive": true, "deleted": false, "spawned": true, "groups": [],
 			"name": monster.get_file().get_basename()}
+	actors[nid]["marker"] = main.call("way_put_out", monster, piece.position, marker)
+	_way_ids.clear()
 	for gh: int in groups:
 		_join_group(nid, gh)
 	tell(EV_SPAWNED, [from, nid])  # (who put it out, itself)
@@ -2870,7 +2937,8 @@ func _build_hydra() -> void:
 		return [])
 	h.set_value("GetRandomFloat", func(a: Array) -> Array:
 		return [randf_range(float(Lua._arg(a, 0) if Lua._arg(a, 0) != null else 0.0), float(Lua._arg(a, 1) if Lua._arg(a, 1) != null else 1.0))])
-	h.set_value("TimeGetGameTime", func(_a: Array) -> Array: return [Time.get_ticks_msec() * 60.0 / 1000.0])
+	# in seconds: the scripts add 0.5, 2, 9.5 or 600 to it (a lever's rest, a talk's repeat)
+	h.set_value("TimeGetGameTime", func(_a: Array) -> Array: return [Time.get_ticks_msec() / 1000.0])
 	h.set_value("Wait", func(a: Array) -> Variant:
 		return Lua.Suspend.new("", float(Lua._arg(a, 0) if Lua._arg(a, 0) != null else 0.0)))
 	h.set_value("WaitForQEmpty", func(a: Array) -> Variant:  # (actor): until its queued walk is done
@@ -2959,6 +3027,8 @@ func _build_hydra() -> void:
 			var id: Variant = Lua._arg(a, 0)
 			if id is float and actors.has(id):
 				var act: Dictionary = actors[id]
+				if n in ["ActorDelete", "ActorFadeAndDelete"] and _stays(id):
+					return []
 				if n == "QActorFadeAndDelete":
 					# queued: after the actor's walk (or a few seconds), as its queue would run it
 					act["delete_at"] = Time.get_ticks_msec() + QUEUE_FADE_MS
@@ -2993,6 +3063,8 @@ func _build_hydra() -> void:
 		_say(_conversation(a), Lua._arg(a, 0) if Lua._arg(a, 0) is float else null)
 		return [true])
 	h.set_value("ActorPlaySimpleConversation", func(a: Array) -> Array:
+		if _out_of_earshot(_conversation(a), Lua._arg(a, 1)):
+			return [true]
 		_say(_conversation(a), Lua._arg(a, 1) if Lua._arg(a, 1) is float else null)
 		return [true])
 	h.set_value("PlayConversation", func(a: Array) -> Array:
@@ -3228,7 +3300,8 @@ func _build_hydra() -> void:
 		_note("ActorGizmoOperate %s%s" % [_shown(Lua._arg(a, 0)), "" if piece != null else " (no piece)"])
 		if piece != null and not may_operate(piece, Lua._arg(a, 1)):
 			return []
-		if piece != null and (not bool(piece.get_meta("opened", false)) or bool(main.call("_is_door", piece))):
+		if piece != null and (not bool(piece.get_meta("opened", false)) or bool(main.call("_is_door", piece))
+				or int(main.call("_gizmo_of", piece)) == main.GIZMO_ACT_TRANSITION):
 			main.operate_scripted(piece)  # (a door that stands open is shut by it)
 			# a door its own script opens as it appears stands so from the start: what opens it in the story
 			# after that does not shut it (the blacksmith at his cellar, reached with the door just come near)
@@ -3482,6 +3555,24 @@ func _conversation(a: Array) -> String:
 
 ## A conversation a script plays is said every time the script says it, heard before or not (a scene
 ## played again is played whole).
+## Whether the hero is too far from `id` to hear a conversation it starts (D3_opis braki2
+## _opis_heartbeat_talk_start): over 60 units, 90 for a quest's floats and events, a lore book's, an
+## emote or a follower's (talk.FAR_REACH). It is not played then; one of a global kind counts as over at
+## once. In a scripted sequence every distance does.
+func _out_of_earshot(conversation: String, id: Variant) -> bool:
+	if conversation.is_empty() or not (id is float and actors.has(id)) or main.walker == null \
+			or bool(main.script_view.call("scripted")):
+		return false
+	var kind := int((g.call("conversation_info", conversation) as Dictionary).get("kind", -1))
+	var reach: float = main.talk.FAR_REACH if kind in main.talk.HEARD_FAR_KINDS else main.talk.LONG_REACH
+	if _position(id).distance_to(main.walker.position) <= reach:
+		return false
+	_note("%s: too far to be heard" % conversation.get_file().get_basename())
+	if kind in main.talk.GLOBAL_KINDS:
+		main.talk.played.emit(conversation)
+	return true
+
+
 func _say(conversation: String, id: Variant) -> void:
 	if conversation.is_empty() or not g.call("has", conversation):
 		return
@@ -3535,6 +3626,18 @@ func _bring(id: Variant) -> void:
 	_appear()
 
 
+## Whether an actor's quest range is over for good: the game deletes it then, so no script finds it any more
+## (braki2 _opis_actors_across_worlds 5: the enchantress of the road, once the one at the wall is the
+## scene's). Not one still doing what a script asked, following, or kept in sight by one.
+func _gone_for_good(id: float) -> bool:
+	var a: Dictionary = actors[id]
+	if String(a["range"]).is_empty() or a.get("enabled", false) or a.get("spawned", false) or a.get("away", false) \
+			or queues.has(id) or not quests.range_past(a["range"]):
+		return false
+	var piece: Node3D = a["piece"] if is_instance_valid(a["piece"]) else null
+	return piece == null or not (piece.visible or piece.has_meta("go_to") or piece.get_meta("follow", false))
+
+
 func _named(name: String) -> Variant:
 	var best: Variant = null
 	var gap := 1e18
@@ -3545,6 +3648,8 @@ func _named(name: String) -> Variant:
 		if a["deleted"]:
 			continue
 		if (String(a["name"]).to_lower() != lower or a.get("away", false)) and not hashes.has(int(a["marker"].get("hash", 0))):
+			continue
+		if _gone_for_good(id):
 			continue
 		var d := _position(id).distance_squared_to(_position(PLAYER)) + (0.0 if _active(id) else 1e15)
 		if d < gap:

@@ -738,6 +738,8 @@ func _show_mesh(handle: int) -> void:
 
 func _clear_model() -> void:
 	if scripting != null:
+		if bool(scripting.get("companions_known")):
+			scripting.call("remember_people")
 		scripting.set("companions_known", false)
 	world_sound_on = false
 	if weather != null:
@@ -777,6 +779,7 @@ func _clear_model() -> void:
 	_pets_leave_world()  # the hero's pets that travel come along into the next world
 	wanderers.clear()
 	world_actors.clear()
+	act_object_used = false
 	corpses = []
 	kept_corpses = []
 	marked = []
@@ -2063,6 +2066,7 @@ func _play_effect_once(player: AnimationPlayer) -> float:
 		var lib := AnimationLibrary.new()
 		lib.add_animation(&"idle", copy)
 		effect_once[looped] = lib
+	_end_blends(player)
 	player.stop()
 	player.remove_animation_library(&"")
 	player.add_animation_library(&"", effect_once[looped])
@@ -2899,6 +2903,9 @@ static func way_back_to(list: Array, world: String) -> Dictionary:
 	return found
 
 
+const START_BESIDE_WAY := 40.0  # a start location this near a way is that way's (ours)
+
+
 ## Where the hero appears. Come through a portal: the Start_Location_0 marker numbered as the
 ## portal's entrance (marker tags Entrance Name To Find and Entrance Name). Back in the world of its
 ## last save point: that Savepoint marker (tag Save point Number). A new hero: the world's
@@ -2919,10 +2926,13 @@ func _start_marker() -> Dictionary:
 			if arrival_entrance >= 0 and int(m.get("dest_entrance", -2)) == arrival_entrance:
 				return m
 		var came := String(current_hero.get("came_from", ""))
-		var back := way_back_to(ways, came) if (laid_world or arrival_entrance < 0) and came != String(current_hero.get("world", "")) else {}
+		# none bears it (Caldeum's sewers have no start 261): by the way that leads back to where it came from,
+		# not at the world's first start, which there lies behind a gate at the other end
+		var back := way_back_to(ways, came) if came != String(current_hero.get("world", "")) else {}
 		if not back.is_empty():
 			for m: Dictionary in start_points:  # its tile's own start, with its facing and landing
-				if int(m.get("scene", -1)) >= 0 and int(m["scene"]) == int(back.get("scene", -1)):
+				if laid_world and int(m.get("scene", -1)) >= 0 and int(m["scene"]) == int(back.get("scene", -1)) \
+						or not laid_world and _flat_distance(m["position"], back["position"]) < START_BESIDE_WAY:
 					return m
 			return {"position": back["position"], "rotation": Quaternion.IDENTITY}
 	var saved: Dictionary = current_hero.get("save_point", {})
@@ -2936,6 +2946,11 @@ func _start_marker() -> Dictionary:
 	if start_points.is_empty():
 		return {}
 	if town_waypoints.is_empty():
+		# the game left in a world with no save point reached: by the way it was come in by (ours)
+		var last := way_back_to(ways, String(current_hero.get("came_from", "")))
+		for m: Dictionary in start_points if not last.is_empty() else []:
+			if _flat_distance(m["position"], last["position"]) < START_BESIDE_WAY:
+				return m
 		return start_points[0]
 	var town: Vector3 = town_waypoints[0]
 	var best := {}
@@ -7824,7 +7839,7 @@ func _portal_left_out(g: Object, actor: String, m: Dictionary) -> String:
 ## A boss portal's marker (gizmo 66) given its encounter's first world and entrance (BossEncounter,
 ## boss_encounters.gd) and the encounter's name (what it does is weighed when it is used:
 ## _boss_portal_use); a town portal the story opens (gizmo 11, with a quest range: Adria's in the
-## sewers) the town of the hero's act. Unchanged when none is found or the encounter's world is one
+## sewers; or put out by a script, `put_out`) the town of the hero's act. Unchanged when none is found or the encounter's world is one
 ## of those left out (the Uber worlds...).
 func _boss_portal_mark(g: Object, actor: String, m: Dictionary, gizmo: int) -> Dictionary:
 	var to := ""
@@ -7837,7 +7852,7 @@ func _boss_portal_mark(g: Object, actor: String, m: Dictionary, gizmo: int) -> D
 		to = String(e["worlds"][0])
 		entrance = int(e["entrance"])
 		encounter = String(e["name"])
-	elif not String(m.get("quest_range", "")).is_empty():
+	elif not String(m.get("quest_range", "")).is_empty() or m.has("put_out"):
 		to = String(_town_of_act(_hero_act()).get("world", ""))
 	if to.is_empty() or HIDDEN_PORTAL_WORLDS.any(func(w: String) -> bool: return to.to_lower().contains(w)):
 		return m
@@ -8132,7 +8147,7 @@ func _is_fight_boss(piece: Node3D) -> bool:
 ## A way not taken: behind a closed passage, one the scripts have switched off (the ladder out of
 ## Adria's cellar until Leah has the book), or a boss portal that does nothing now.
 func _way_shut(w: Dictionary) -> bool:
-	if _behind_closed_passage(w["position"]) or bool(scripting.call("way_off", w["position"])):
+	if _behind_closed_passage(w["position"], w.get("ranges", [])) or bool(scripting.call("way_off", w["position"])):
 		return true
 	var encounter := BossLib.named(_native_game(), String(w.get("encounter", "")))
 	return not encounter.is_empty() and _boss_portal_use(encounter) == "none"
@@ -8146,14 +8161,21 @@ const PASSAGE_COVER := 10.0
 const PASSAGE_STANDS := 4.0
 
 
-func _behind_closed_passage(at: Vector3) -> bool:
+func _behind_closed_passage(at: Vector3, ranges: Array = []) -> bool:
 	if walk_map == null or walk_map.is_empty():
 		return false
+	# one with a quest range of its own that holds is open now, whatever gate stands there that nothing can
+	# break (Caldeum's palace gate, shut till the uprising: its script makes it invulnerable; the light at
+	# it takes the hero in)
+	var ranged: bool = not ranges.is_empty() and ranges.all(func(r: String) -> bool:
+		return not r.is_empty() and quests != null and bool(quests.call("range_active", r)))
 	var cell: Vector2i = walk_map.cell_of(at)
 	for b: Dictionary in blockers:
 		if not bool(b.get("on", false)) or not (int(b["box"][2]) in PASSAGE_GIZMOS):
 			continue
 		var piece: Node3D = b["piece"]
+		if ranged and is_instance_valid(piece) and piece.get_meta("invulnerable", false):
+			continue
 		if (b["keys"] as Array).has(cell):
 			return true
 		if not is_instance_valid(piece) or absf(piece.position.z - at.z) >= 10.0 or _flat_distance(piece.position, at) >= PASSAGE_COVER:
@@ -9722,6 +9744,12 @@ func _foe(piece: Node3D) -> bool:
 	return bool(monster_specs[actor][14]) and teams_hostile(_team_of(piece), TEAM_PLAYERS)
 
 
+## Whether it is a monster by its monster file (no townsman, ally or helper), whatever its team.
+func _monster_kind(piece: Node3D) -> bool:
+	var actor := String(piece.get_meta("actor", ""))
+	return (monster_specs.has(actor) or not actor.is_empty() and _read_monster_spec(actor)) and bool(monster_specs[actor][0])
+
+
 ## Whether nothing hurts it: as a script last said (ActorSetInvulnerable), else as its actor's tag
 ## Invulnerable (0x1401C) says: Leah, the hydras, Diablo until his fight's script lets go of him.
 const TAG_INVULNERABLE := 0x1401c
@@ -11079,6 +11107,7 @@ func _act_once(g: Object, piece: Node3D, tag: int, hold: bool, blend := 0.05, tu
 		key = StringName("pose_%x" % tag)
 		piece.set_meta("posed", true)
 		if lib.has_animation(key):
+			_end_blends(player, "act")
 			lib.remove_animation(key)
 		lib.add_animation(key, _from_current_pose(player, anim, blend, falling))
 	else:
@@ -11466,9 +11495,10 @@ func _step_walker(delta: float) -> void:
 			if not way_round.is_empty():
 				walk_path = way_round  # someone in the way: round them
 				continue
-			walk_path = PackedVector3Array()  # no way round: stop there
-			_viewer_status("stopped: someone is in the way")
-			break
+			if _bumps(walker, walker.position, next, true) or _stands_at(walk_path[walk_path.size() - 1]):
+				walk_path = PackedVector3Array()  # no way round: stop there
+				_viewer_status("stopped: someone is in the way")
+				break
 		if d <= left:
 			walker.position = to
 			walk_path.remove_at(0)
@@ -13133,12 +13163,14 @@ func _play_hero(hero: Dictionary) -> void:
 						if int(o.get("kind", -1)) == 8 and not event.is_empty() and not waiting.has(event):
 							waiting.append(event)
 		quests.call("use_bounties", waiting)
+	# (the game gone on with: whoever walked beside the hero as it was left does so again; ours)
 	var come: Array = scripting.call("companions_arrive", script_entries, current_hero.get("companions", []),
-			arrival_by_way or not arrival_waypoint.is_empty(), String(current_hero.get("world", "")))
+			arrival_by_way or not arrival_waypoint.is_empty() or new_game, String(current_hero.get("world", "")))
 	scripting.call("world_ready", script_entries)
 	scripting.call("companions_follow", come)
 	scripting.call("scenes_resume", current_hero.get("scenes_away", []))
 	quests.call("happened", "world", String(current_hero.get("world", "")))  # objective 6, Enter World
+	_act_left_behind()
 	if current_hero.has("act_change_due"):  # an act change still due: its object, else at once (ours)
 		get_tree().create_timer(ACT_OBJECT_WAIT).timeout.connect(_act_change_unless_object)
 	current_hero["started"] = true
@@ -14079,7 +14111,7 @@ func _check_area(delta: float) -> void:
 const ACT_START_WORLDS := {4: "Worlds\\X1_Westmarch_Overlook_D.wrl"}
 const GIZMO_ACT_TRANSITION := 62
 const ACT_OBJECT_WAIT := 3.0
-var act_object_used_at := -INF  # when the hero last operated an Act Transition Object
+var act_object_used := false  # an Act Transition Object of this world was operated (by the hero or a script)
 
 
 ## An act's end the game sends itself (Act4Done once Diablo is dead, Act5Done once Malthael is):
@@ -14107,7 +14139,7 @@ func _on_act_reached(act: int) -> void:
 	if current_hero.is_empty() or act < 0 or act >= (quests.get("act_starts") as Array).size():
 		return
 	current_hero["act_change_due"] = act
-	if _now() - act_object_used_at < ACT_OBJECT_WAIT:  # the object's use ended the act's last quest
+	if act_object_used:  # operated before the act's last quest ended (the caravan leader's words end it)
 		_change_act(act)
 		return
 	_save_hero()
@@ -14116,7 +14148,7 @@ func _on_act_reached(act: int) -> void:
 
 ## An Act Transition Object operated: the act change due happens (solo: at once).
 func _act_object_used() -> void:
-	act_object_used_at = _now()
+	act_object_used = true
 	if current_hero.has("act_change_due"):
 		_change_act.call_deferred(int(current_hero["act_change_due"]))
 
@@ -14130,6 +14162,17 @@ func _act_change_unless_object() -> void:
 			_status(_word("Act complete"))
 			return  # the hero goes to it
 	_change_act(int(current_hero["act_change_due"]))
+
+
+## Ours: a hero whose story waits at an act's first quest while they are still in the act before (the
+## game left between the last quest's end and the change): the change is due again.
+func _act_left_behind() -> void:
+	if adventure_mode or current_hero.is_empty() or current_hero.has("act_change_due"):
+		return
+	var quest := String(quests.call("current_quest"))
+	var act := int((quests.get("act_of") as Dictionary).get(quest, -1))
+	if act == _hero_act() + 1 and int((quests.get("state") as Dictionary).get(quest, 0)) == QuestsLib.START:
+		current_hero["act_change_due"] = act
 
 
 ## The act change: the hero taken to the act's current start location.
@@ -14301,6 +14344,21 @@ func _campaign_marks(marks: Array) -> Array:
 	# ramparts, the inn) beside the adventure mode's actors (the quest audit's finding)
 	return marks.filter(func(m: Dictionary) -> bool:
 		return not adventure.has(int(m.get("label", -1))) or not String(m.get("dest_world", "")).is_empty())
+
+
+## A portal a script puts out (ActorSpawnActor: Adria's as she leaves the sewers), of a boss or to the
+## town: a way like the markers' own. Its marker with where it leads; `marker` as it was for anything else.
+func way_put_out(actor: String, at: Vector3, marker: Dictionary) -> Dictionary:
+	var g := _native_game()
+	var info: Dictionary = g.call("actor_info", actor) if g != null else {}
+	if int(info.get("type", 0)) != ACTOR_GIZMO or not int(info.get("gizmo_type", -1)) in [BossLib.GIZMO_BOSS_PORTAL, GIZMO_TOWN_PORTAL]:
+		return marker
+	var m := _boss_portal_mark(g, actor, {"position": at, "rotation": marker.get("rotation", Quaternion.IDENTITY),
+			"actor": actor, "tags": {}, "quest_range": "", "put_out": true}, int(info["gizmo_type"]))
+	if String(m.get("dest_world", "")).is_empty():
+		return marker
+	_add_way(m)
+	return m
 
 
 ## A marker with a destination world (tags Specified World, Entrance Name To Find): its destination
@@ -20203,6 +20261,8 @@ func _conversation_boss(encounter: String) -> void:
 ## and such a script (the cemetery's gate, opened as the hero comes near) runs in them once, while ours,
 ## built anew, runs it again: the door stays as it left it.
 func operate_scripted(piece: Node3D) -> void:
+	if _gizmo_of(piece) == GIZMO_ACT_TRANSITION:  # the act change, as when the hero operates it
+		_act_object_used()
 	if _is_door(piece) and piece.get_meta("opened", false):
 		if piece.get_meta("opened_before", false):
 			for one: Node3D in _twins(piece) + [piece]:
@@ -21743,14 +21803,21 @@ func _brain_slots(piece: Node3D) -> Array:
 	if not monster_brains.has(actor):
 		var g := _native_game()
 		if g == null or not _foe(piece):
-			monster_brains[actor] = []
-			return []
+			return []  # (this one, now: another of its kind may be a foe)
 		if brains == null:
 			brains = _new_brains(g)
 		var mon := String((g.call("actor_info", actor) as Dictionary).get("monster", ""))
 		var m: Dictionary = g.call("monster_info", mon) if not mon.is_empty() and g.call("has", mon) else {}
 		monster_brains[actor] = brains.call("slots_of", m)
 	return monster_brains[actor]
+
+
+## One that stood by and is a foe from now on (a script's ActorSetTeam: Maghda as her fight begins): its
+## brain is set up at its next thought, as none was while it was no foe.
+func brain_anew(piece: Node3D) -> void:
+	var w := _wanderer_of(piece)
+	if not w.is_empty() and w.has("brain_slots") and (w["brain_slots"] as Array).is_empty() and _foe(piece):
+		w.erase("brain_slots")
 
 
 ## A monster's skills (its .mon's list: the power, its use range min and max, weight and timer), those
@@ -22525,7 +22592,8 @@ func _step_guards(delta: float) -> void:
 	for entry: Array in guards:
 		var guard: Node3D = entry[0]
 		if not is_instance_valid(guard) or not guard.visible or now < float(guard.get_meta("next_shot", 0.0)) \
-				or guard.get_meta("acting", false) or guard.position.distance_squared_to(centre) > guard_reach2:
+				or guard.get_meta("acting", false) or guard.position.distance_squared_to(centre) > guard_reach2 \
+				or _foe(guard):  # (no guard any more: a script gave it to the monsters' team, Maghda as her fight begins)
 			continue
 		if not looked:
 			looked = true
@@ -22613,6 +22681,8 @@ func _wound_foe(piece: Node3D, damage: float) -> void:
 	var life := float(piece.get_meta("life", top))
 	if life <= 1.0:
 		return
+	if _rank(piece) in [ElitesLib.UNIQUE, ElitesLib.BOSS] and not monster_health.is_empty():
+		damage = minf(damage, monster_health[monster_level() - 1])  # a share of an ordinary foe's life, not of a boss's (ours)
 	var before := life
 	life = maxf(life - damage, maxf(life_floor(piece) * top, 1.0))
 	piece.set_meta("life", life)  # (before it is told: a script may set it, or kill)
@@ -25139,6 +25209,11 @@ func _detour(body: Node3D, goal: Vector3) -> PackedVector3Array:
 	return PackedVector3Array()
 
 
+## Whether a character stands at the place (a walk that ends there stops beside them).
+func _stands_at(place: Vector3) -> bool:
+	return _bumps(walker, place + Vector3(100.0, 0.0, 0.0), place)
+
+
 func _first_step_bumps(body: Node3D, from: Vector3, path: PackedVector3Array) -> bool:
 	var step := Vector3(path[0].x - from.x, path[0].y - from.y, 0.0)
 	return step.length() > 0.01 and _bumps(body, from, from + step.normalized() * minf(step.length(), 0.6))
@@ -25154,7 +25229,9 @@ func _heros_own(piece: Node3D) -> bool:
 
 ## Whether `body` moving from `from` to `to` comes nearer than two body radii to another character
 ## (walking away from one it already touches is allowed, so none gets stuck).
-func _bumps(body: Node3D, from: Vector3, to: Vector3) -> bool:
+## `foes_only`: townsfolk do not count (ours: the hero walks through one who fills a narrow way with no way
+## round, as in the gate of the refugee camp, where each barred the other's way for good).
+func _bumps(body: Node3D, from: Vector3, to: Vector3, foes_only := false) -> bool:
 	var sq := Vector2i(floori(to.x / 2.5), floori(to.y / 2.5))
 	var limit := 2.0 * BODY_RADIUS
 	for dy in range(-1, 2):
@@ -25164,7 +25241,7 @@ func _bumps(body: Node3D, from: Vector3, to: Vector3) -> bool:
 					continue  # someone absent at this point of the story stops no one
 				if bool(_critter(other)[0]) or bool(_critter(body)[0]):
 					continue  # a critter (a rat, a beetle) is walked over, and walks round no one
-				if body == walker and _heros_own(other):
+				if body == walker and _heros_own(other) or foes_only and not _foe(other):
 					continue
 				var o := Vector2(other.position.x, other.position.y)
 				var d_to := o.distance_to(Vector2(to.x, to.y))
@@ -27422,6 +27499,23 @@ static func _woken_stand(info: Dictionary) -> String:
 	return ""
 
 
+## Before a player's own library (&""), or an animation of its library `of`, is taken out: Godot keeps blending from the animations that were
+## playing, and one taken out in the middle of a blend is read after it is freed (the game crashed as a
+## scene set how Adria stands). An animation of another library plays on, its blend cut short.
+static func _end_blends(player: AnimationPlayer, of := "") -> void:
+	var was := player.assigned_animation
+	if was.is_empty() or not player.has_animation(was):
+		return
+	var own := String(was).get_base_dir() == of
+	if player.is_playing():
+		var speed := player.get_playing_speed() / player.speed_scale if player.speed_scale != 0.0 else 1.0
+		player.play(was, 0.0, speed if speed != 0.0 else 1.0)  # no blend: the list of them is emptied
+	elif own:
+		player.play(was, 0.0)
+	if own:
+		player.stop(true)
+
+
 ## The piece stands playing `anim`, looped; its walk stays. Its own library: the shared one is every
 ## copy's. False without one.
 func _stand_in(piece: Node3D, anim: Animation) -> bool:
@@ -27438,6 +27532,7 @@ func _stand_in(piece: Node3D, anim: Animation) -> bool:
 		var old := player.get_animation_library(&"")
 		if old.has_animation(&"walk"):
 			lib.add_animation(&"walk", old.get_animation(&"walk"))
+		_end_blends(player)
 		player.remove_animation_library(&"")
 	player.add_animation_library(&"", lib)
 	if not piece.get_meta("acting", false):
@@ -27449,6 +27544,7 @@ func _stand_in(piece: Node3D, anim: Animation) -> bool:
 ## A script's ActorSetEnemyTarget on a monster: awake and after the hero (the only target we have).
 func set_foe_hunting(piece: Node3D) -> void:
 	piece.set_meta("ai_off", false)
+	brain_anew(piece)
 	for w: Dictionary in wanderers:
 		if w["piece"] == piece:
 			w["hunting"] = true

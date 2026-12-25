@@ -137,11 +137,12 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 				var hostile := team.contains("MONSTER") or team.contains("HOSTILE")
 				var foe := bool(main.call("_foe", piece))
 				var id_of := int(main.call("team_id", team))
-				# its team override (main.gd _team_of) when the name is known: a foe's, or any set to the
-				# players' team; a townsman set to a monster team keeps fighting the foes instead (ours)
-				if id_of >= 0 and (foe or id_of == main.TEAM_PLAYERS):
+				# its team override (main.gd _team_of) when the name is known: a foe's, any set to the
+				# players' team, and a monster that stood by on no one's side (Maghda, neutral by her marker
+				# till her fight begins); a townsman set to a monster team keeps fighting the foes instead (ours)
+				if id_of >= 0 and (foe or id_of == main.TEAM_PLAYERS or bool(main.call("_monster_kind", piece))):
 					piece.set_meta("team_override", id_of)
-				if hostile and foe and bool(main.call("_foe", piece)):
+				if hostile and bool(main.call("_foe", piece)):
 					main.call("set_foe_hunting", piece)  # a foe on the monsters' team: after the hero (the Skeleton King risen)
 				elif not foe or not bool(main.call("_foe", piece)):
 					piece.set_meta("fights", hostile)  # a townsman or ally set fighting: it takes on the foes

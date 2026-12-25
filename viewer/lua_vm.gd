@@ -75,7 +75,11 @@ class LuaTable:
 		else:
 			hash[kk] = v
 
+	var sized := 0  # made with this many places (the table `arg`): its length, holes before the last and all
+
 	func border() -> int:
+		if sized > 0 and hash.has(sized):
+			return sized
 		var n := 0
 		while hash.has(n + 1):
 			n += 1
@@ -395,6 +399,7 @@ func _frame(cl: LuaClosure, args: Array, ret_to: int, ret_count: int) -> Frame:
 		var extra := LuaTable.new()
 		for i in f.varargs.size():
 			extra.set_value(float(i + 1), f.varargs[i])
+		extra.sized = f.varargs.size()
 		extra.set_value("n", float(f.varargs.size()))
 		f.regs[params] = extra
 	f.ret_to = ret_to

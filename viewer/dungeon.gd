@@ -1450,26 +1450,38 @@ func _depths() -> Dictionary:
 func _close_exits() -> void:
 	var patch := int((gen.get("tags", {}) as Dictionary).get(TAG_PATCH_EXITS, 0)) != 0
 	var fixed: Array = cells.keys().filter(func(at: Vector2i) -> bool: return _fixed(at))
+	var left := []  # [cell, side]: sides kept for their borders
 	for at: Vector2i in fixed:
 		for d: int in DIRS:
 			if not (_exits_of(at) & d) or int(cells[at]["links"]) & d:
 				continue
 			var m: Vector2i = at + STEP[d]
 			if not cells.has(m):
-				if not patch and _borders(cells[at]["tile"], STEP[d]) and not (gen.get("tiles", []) as Array).any(
+				if not patch and _bordered(cells[at]["tile"], STEP[d]) and not (gen.get("tiles", []) as Array).any(
 						func(t: Dictionary) -> bool: return int(t.get("exits", 0)) == int(BACK[d])):
+					left.append([at, d])
 					continue
 				_put(m, {}, int(cells[at]["cmd"]))
 				if patch:
 					cells[m]["dead_end"] = true
 			if not _fixed(m) or _exits_of(m) & int(BACK[d]):
 				_link(at, d)
+	for side: Array in left:  # another tile's exit put a cell there since: this side leads into it too
+		var m: Vector2i = (side[0] as Vector2i) + (STEP[side[1]] as Vector2i)
+		if cells.has(m) and (not _fixed(m) or _exits_of(m) & int(BACK[side[1]])):
+			_link(side[0], side[1])
 
 
-## Whether a tile asks for a border tile in the cell `step` away.
-func _borders(tile: Dictionary, step: Vector2i) -> bool:
-	var tags: Dictionary = tile.get("tags", {})
-	return TAG_BORDERS.any(func(b: Array) -> bool: return b[1] == step and int(tags.get(int(b[0]), 0)) != 0)
+## Whether a fixed tile is sure of a border tile in the cell `step` away: whichever of its type is laid in
+## the end (_place picks again) asks for one there, of a set that has a tile with no exits.
+func _bordered(tile: Dictionary, step: Vector2i) -> bool:
+	var tiles: Array = gen.get("tiles", [])
+	return ([tile] + _same_type(tile)).all(func(one: Dictionary) -> bool:
+		var tags: Dictionary = one.get("tags", {})
+		return TAG_BORDERS.any(func(b: Array) -> bool:
+			var want := int(tags.get(int(b[0]), 0))
+			return b[1] == step and want != 0 and tiles.any(func(t: Dictionary) -> bool:
+				return int(t.get("exits", 0)) == 0 and int(t.get("tile_set", 0)) == want)))
 
 
 ## A cell's exits as they stand: a fixed tile's, a plain cell's links.

@@ -16174,8 +16174,10 @@ func _take_way(way: Dictionary) -> void:
 				walker.position = walk_map.centre_of(walk_map.nearest_walkable(m["position"], 60))
 				walk_path = PackedVector3Array()
 				ways_armed = false
+				scripting.call("warp_done")
 				return
 	if world.is_empty():
+		scripting.call("warp_done")
 		_status("this way leads to %s, laid out by the game at play: not built yet" %
 				String(way["worlds"][0]).get_file().get_basename())
 		return
@@ -22738,7 +22740,7 @@ func _custom_choice(power: String, w: Dictionary, piece: Node3D) -> Dictionary:
 		if not foe.is_empty():
 			list.append(foe)
 			var own: Node3D = foe["piece"]
-			if own != walker and not _is_charmed(piece):
+			if own != walker and w.get("hero_on", false) and not _is_charmed(piece):
 				list.append(_hero_facts(piece))
 			for a: Node3D in ([] if spec["players"] or _is_charmed(piece) else _hero_allies()):
 				if a != own and a.position.distance_to(piece.position) <= _aware_of(w, piece):

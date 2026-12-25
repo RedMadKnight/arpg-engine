@@ -113,6 +113,7 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 			var starts: Dictionary = (main.call("game_globals") as Dictionary).get("start_names", {})
 			main.call_deferred("_take_way", {"worlds": ["Worlds\\" + world + ".wrl"], "entrance": int(starts.get(place.to_lower(), -1)),
 					"position": Vector3.ZERO})
+			s.set("warp_to", "Worlds\\" + world + ".wrl")
 			return Lua.Suspend.new("world", WORLD_WAIT)
 		return [])
 	h.set_value("PlayerCountItemsInStash", zero)

@@ -1902,8 +1902,24 @@ func _after(vm: Lua, th: Lua.LuaThread) -> void:
 			# the Scoundrel's farm): interrupted too, as those that waited then (_cut_sequences)
 			_interrupted(th.get_meta("of"))
 			return
+		if s.reason == "world" and not _outlives_warp(th):
+			s.seconds = 0.0  # (it ends as the world is left: its next lines before that, _take_way waits two frames)
 		threads.append({"thread": th, "vm": vm, "until": Time.get_ticks_msec() + int(s.seconds * 1000.0),
 				"wait": s.reason})
+
+
+var warp_to := ""  # the world a script sends the hero to (PlayerWarpToWorld)
+
+## Whether a script that sends the hero to `warp_to` goes on there: a scene of another world (_scenes_kept).
+func _outlives_warp(th: Lua.LuaThread) -> bool:
+	if not th.has_meta("of") or not conductors.has(th.get_meta("of")[0]):
+		return false
+	return String(conductors[th.get_meta("of")[0]]["home"]).to_lower() != warp_to.to_lower()
+
+
+## The hero is where a script sent him, with no world built (another place of the same one, or none).
+func warp_done() -> void:
+	_release("world")
 
 
 ## The spawners are looked at SPAWN_LOOK_MS apart, not every frame (ours).
@@ -2889,6 +2905,10 @@ func _spawn_ready() -> void:
 		var most := _most(id)
 		if int(spawned_count.get(id, 0)) >= most:
 			continue
+		if a.has("batch") and float(a["near"]) > 0.0:  # one a script put out: started once, the hero may leave then
+			if _position(id).distance_to(hero_at) > float(a["near"]):
+				continue
+			a["near"] = 0.0
 		if not a.has("spawn_at"):
 			a["spawn_at"] = Time.get_ticks_msec() + _ticks(tags, TAG_FIRST_SPAWN_MIN, TAG_FIRST_SPAWN_DELTA)
 		if Time.get_ticks_msec() < int(a["spawn_at"]):
@@ -2900,12 +2920,12 @@ func _spawn_ready() -> void:
 		for put: float in a.get("put_out", []):
 			if actors[put]["alive"]:
 				living += 1
-		if living >= (int(tags.get(TAG_MAX_CONCURRENT, 0)) if a.has("batch") and int(tags.get(TAG_MAX_CONCURRENT, 0)) <= 0 \
-				else maxi(int(tags.get(TAG_MAX_CONCURRENT, 0)), 1)):
+		var at_once := int(tags.get(TAG_MAX_CONCURRENT, 0))
+		if a.has("batch") and at_once <= 0:
+			at_once = 1 << 30  # (none named: no limit)
+		if living >= maxi(at_once, 1):
 			continue
-		if a.has("batch"):  # one a script put out: so many at a time
-			if float(a["near"]) > 0.0 and _position(id).distance_to(hero_at) > float(a["near"]):
-				continue
+		if a.has("batch"):  # so many at a time
 			if int(a["batch"]) <= 0:
 				a["batch"] = randi_range(int(tags[ACTOR_TAG_QUANTITY_MIN]), int(tags[ACTOR_TAG_QUANTITY_MIN]) + int(tags[ACTOR_TAG_QUANTITY_DELTA]))
 			a["batch"] = int(a["batch"]) - 1
@@ -2916,6 +2936,8 @@ func _spawn_ready() -> void:
 		if not g.call("has", monster):
 			spawned_count[id] = most
 			_note("%s: no %s to put out" % [a["name"], monster.get_file()])
+			if a.has("batch"):
+				_spawner_gone(id)
 			continue
 		var at: Vector3 = a["marker"]["position"] + Vector3(randf_range(-2.0, 2.0), randf_range(-2.0, 2.0), 0.0)
 		spawned_count[id] = int(spawned_count.get(id, 0)) + 1
@@ -2926,16 +2948,25 @@ func _spawn_ready() -> void:
 			if tags.has(t):
 				groups.append(int(tags[t]))
 		var nid := _spawn_actor(monster, at, a["marker"], groups, null, id)
-		if a.has("batch") and int(spawned_count[id]) >= most:  # its last: it is gone
-			a["alive"] = false
-			a["deleted"] = true
-			if _piece(id) != null:
-				_piece(id).visible = false
-		if nid < 0.0:
-			continue
-		if not a.has("put_out"):
-			a["put_out"] = []
-		a["put_out"].append(nid)
+		if nid >= 0.0:
+			if not a.has("put_out"):
+				a["put_out"] = []
+			a["put_out"].append(nid)
+		if a.has("batch") and (int(spawned_count[id]) >= most or int(a["batch"]) <= 0 \
+				and int(spawned_count[id]) + int(tags[ACTOR_TAG_QUANTITY_MIN]) > most):  # no room for a batch more
+			_spawner_gone(id)
+
+
+## A spawner a script put out has put out its last: it dies, and is heard to (Actor Killed).
+func _spawner_gone(id: float) -> void:
+	var a: Dictionary = actors[id]
+	spawned_count[id] = _most(id)
+	a["alive"] = false
+	a["deleted"] = true
+	if _piece(id) != null:
+		_piece(id).visible = false
+	_release("killed|%s" % id)
+	tell(EV_ACTOR_KILLED, [id, id])
 
 
 ## A spawner a script put out goes by its actor's own tags (braki2 _opis_spawner_lifetime): the times, the

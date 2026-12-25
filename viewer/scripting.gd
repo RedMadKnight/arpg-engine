@@ -430,17 +430,26 @@ func _centres(id: float, msg: Dictionary, vm: Lua = null) -> Array:
 var _by_word := {}  # a hash, a name in small letters or "s<sno>" -> ids
 var _worded := 0    # of `actors`, how many are in it
 
-func _called(f: Dictionary) -> Array:
+func _worded_all() -> Dictionary:
 	if _worded < actors.size():
 		var ids := actors.keys()
 		for i in range(_worded, ids.size()):
-			var a: Dictionary = actors[ids[i]]
-			for word: Variant in [int((a["marker"] as Dictionary).get("hash", 0)), String(a["name"]).to_lower(),
-					"s%d" % _signed(_sno_of(String(a["actor"])))]:
+			for word: Variant in _index_words(ids[i]):
 				if not _by_word.has(word):
 					_by_word[word] = []
 				(_by_word[word] as Array).append(ids[i])
 		_worded = ids.size()
+	return _by_word
+
+
+func _index_words(id: float) -> Array:
+	var a: Dictionary = actors[id]
+	return [int((a["marker"] as Dictionary).get("hash", 0)), String(a["name"]).to_lower(),
+			"s%d" % _signed(_sno_of(String(a["actor"])))]
+
+
+func _called(f: Dictionary) -> Array:
+	_worded_all()
 	var value := _signed(int(f["value"]))
 	if int(f["kind"]) == FILTER_ACTOR:
 		return _by_word.get("s%d" % value, [])
@@ -3162,6 +3171,13 @@ func let_go(piece: Node3D) -> void:
 		return
 	for gh: int in actors[id].get("groups", []):
 		(by_group.get(gh, []) as Array).erase(id)
+	var listed := false  # (and off the lists by hash, name and kind, that count on their number)
+	for word: Variant in _index_words(id):
+		if _by_word.has(word) and (_by_word[word] as Array).has(id):
+			(_by_word[word] as Array).erase(id)
+			listed = true
+	if listed:
+		_worded -= 1
 	actors.erase(id)
 
 
@@ -3983,7 +3999,14 @@ func _named(name: String) -> Variant:
 	var gap := 1e18
 	var lower := name.to_lower()
 	var hashes := name_hashes(name)  # a named marker: its hash (Marker.dwHash) is its name's
-	for id: float in actors:
+	var words := _worded_all()
+	var some := {}  # (from the lists, not from all of a world's thousands)
+	for word: Variant in [lower] + Array(hashes):
+		for id: float in words.get(word, []):
+			some[id] = true
+	var ids := some.keys()
+	ids.sort()
+	for id: float in ids:
 		var a: Dictionary = actors[id]
 		if a["deleted"]:
 			continue
@@ -4012,9 +4035,9 @@ func _linked(id: Variant, group: String) -> Array:
 		if gh != 0 and int(link[1]) != gh:
 			continue
 		var best := -1.0
-		for other: float in actors:
+		for other: float in _worded_all().get(int(link[0]), []):  # (all of a marsh's thousands, asked each second)
 			var om: Dictionary = actors[other]["marker"]
-			if other == id or actors[other]["deleted"] or int(om.get("hash", 0)) != int(link[0]) \
+			if other == id or actors[other]["deleted"] \
 					or actors[other].get("spawned", false):  # what a spawner put out bears its marker
 				continue
 			if best < 0.0 or int(om.get("scene", -2)) == int(mk.get("scene", -3)):

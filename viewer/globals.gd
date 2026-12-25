@@ -7,6 +7,8 @@ const PATH := "Globals\\globals.glo"
 const HEADER := 0x10
 const SERVER_PAIR := 0x18  # ptServerData: offset, size
 const SERVER_SIZE := 896
+const START_NAMES_PAIR := 48  # the starting locations' names: offset, size (records of a number and char[64])
+const START_NAME_STRIDE := 68
 const DIFFICULTY_PARAMS := 6
 const DIFFICULTY_STRIDE := 52
 const LEGENDARY_MULTIPLIERS := 17  # by difficulty: Normal, Hard, Expert, Master, Torment I to XIII
@@ -102,6 +104,7 @@ static func read(bytes: PackedByteArray) -> Dictionary:
 	var out := {}
 	for k: String in DEFINITION:
 		out[k] = _value(bytes, HEADER + int(DEFINITION[k][0]), bool(DEFINITION[k][1]))
+	out["start_names"] = _start_names(bytes)
 	var at := HEADER + bytes.decode_s32(HEADER + SERVER_PAIR)
 	if bytes.decode_s32(HEADER + SERVER_PAIR + 4) != SERVER_SIZE or at + SERVER_SIZE > bytes.size():
 		return out
@@ -126,6 +129,21 @@ static func read(bytes: PackedByteArray) -> Dictionary:
 	for i in ANCIENT_CHANCES:
 		ancient.append(bytes.decode_float(at + 764 + 4 * i))
 	out["ancient_chances"] = ancient
+	return out
+
+
+## The starting locations by name (lower case): the number a start marker bears as its Entrance Name.
+static func _start_names(bytes: PackedByteArray) -> Dictionary:
+	var at := HEADER + bytes.decode_s32(HEADER + START_NAMES_PAIR)
+	var size := bytes.decode_s32(HEADER + START_NAMES_PAIR + 4)
+	var out := {}
+	if size <= 0 or size % START_NAME_STRIDE != 0 or at < HEADER or at + size > bytes.size():
+		return out
+	for i in size / START_NAME_STRIDE:
+		var rec := at + START_NAME_STRIDE * i
+		var name := bytes.slice(rec + 4, rec + START_NAME_STRIDE).get_string_from_ascii().to_lower()
+		if not name.is_empty():
+			out[name] = bytes.decode_s32(rec)
 	return out
 
 

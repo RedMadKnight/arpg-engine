@@ -806,10 +806,12 @@ func _template(inst: Dictionary, n: int) -> Dictionary:
 	return t[n]
 
 
-## Whether any buff of `power`'s scripts is on `piece` (brains.gd conditions 40 / 41).
-func has_power_buff(power: String, piece: Node3D) -> bool:
+## Whether any buff of `power`'s scripts is on `piece` (brains.gd conditions 40 / 41), or its buff `n`.
+func has_power_buff(power: String, piece: Node3D, n := -1) -> bool:
 	if piece == null or not is_instance_valid(piece) or not bool(_file(power)["ok"]):
 		return false
+	if n >= 0:
+		return not (live.get(_key(power, n, _id(piece)), []) as Array).is_empty()
 	var head := power + "|"
 	var tail := "|%s" % _id(piece)
 	for key: String in live:

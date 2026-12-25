@@ -22230,6 +22230,10 @@ func _step_brain(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: f
 		if not e.is_empty():
 			var g := _native_game()
 			var power := String(e["power"])
+			if int(e["power_target"]) == BrainsLib.CUSTOM_TARGET and not power.is_empty():
+				var own: Variant = (seen["custom"] as Callable).call(power).get("piece")
+				if own is Node3D and own != _enemy(piece) and not _foe(own):  # the power's own choice: it goes at that one
+					piece.set_meta("enemy", own)
 			var kind := BrainsLib.act_of(g, power)
 			if kind in ["idle", "summon"] and _casts_in_place(g, power, kind):
 				kind = "cast"  # its own script does it (a shield, a buff, a summoning: braki2 245)
@@ -22632,7 +22636,7 @@ func _brain_seen(w: Dictionary, piece: Node3D, has: bool, now: float) -> Diction
 		if is_instance_valid(kid) and not (kid as Node3D).get_meta("dead", false) \
 				and (kid as Node3D).position.distance_to(piece.position) <= aware:
 			near += 1
-	return {"target": _brain_target.bind(w, piece), "has_target": has,
+	return {"target": _brain_target.bind(w, piece), "custom": _custom_target.bind(w, piece, {}), "has_target": has,
 			"alone_for": now - float(w.get("seen_at", -INF)) if not has else 0.0,
 			"aware": aware,
 			"ago": {"ally_died": now - float(w.get("ally_died_at", -INF)), "warned": now - float(w.get("warned_at", -INF)),
@@ -22672,24 +22676,16 @@ func _brain_target(type: int, w: Dictionary, piece: Node3D) -> Dictionary:
 	if type == BrainsLib.CLOSEST_PLAYER:  # not from its list: the hero within its awareness (braki2 123)
 		if walker == null or not is_instance_valid(walker) or hero_dead or hero_is_ghost():
 			return {}  # (ours: a dead hero is none)
-		var spec: Array = monster_specs.get(String(piece.get_meta("actor", "")), [])
-		var idle_state := int(w.get("brain_slot", 0)) == BrainsLib.IDLE_SLOT
-		var aware := (float(spec[2]) if idle_state else float(spec[3])) if spec.size() > 3 else 0.0
-		if walker.position.distance_to(piece.position) > aware:
+		if walker.position.distance_to(piece.position) > _aware_of(w, piece):
 			return {}
-		return _target_facts(piece, walker, {"there": true, "distance": walker.position.distance_to(piece.position),
-				"radius": BODY_RADIUS, "life": life / maxf(life_max, 1.0), "level": hero_level, "rooted": false})
+		return _hero_facts(piece)
 	if type in BrainsLib.FOE_TARGETS:
 		if not w.get("hunting", false) or walker == null or not is_instance_valid(walker) or hero_dead:
 			return {}
 		var foe := _enemy(piece)  # the hero, a pet, the follower or (charmed) a monster: _choose_enemy
 		if foe != walker:
-			return _target_facts(piece, foe, {"there": true, "distance": foe.position.distance_to(piece.position),
-					"radius": _monster_times(foe)[7] * foe.basis.x.length(), "life": _enemy_life(foe),
-					"level": hero_level if not _foe(foe) else monster_level(),
-					"rooted": float(foe.get_meta("rooted_until", -INF)) > _now()})
-		return _target_facts(piece, walker, {"there": true, "distance": walker.position.distance_to(piece.position),
-				"radius": BODY_RADIUS, "life": life / maxf(life_max, 1.0), "level": hero_level, "rooted": false})
+			return _creature_facts(piece, foe)
+		return _hero_facts(piece)
 	if type == BrainsLib.SELF_TARGET:
 		var top: float = _life_top(piece)
 		return _target_facts(piece, piece, {"there": true, "distance": 0.0,
@@ -22719,6 +22715,90 @@ func _brain_target(type: int, w: Dictionary, piece: Node3D) -> Dictionary:
 	var top: float = _life_top(best) if not dead else 1.0
 	return _target_facts(piece, best, {"there": true, "distance": near, "radius": _monster_times(best)[7] * best.basis.x.length(),
 			"life": 0.0 if dead else float(best.get_meta("life", top)) / top, "level": monster_level(), "rooted": false})
+
+
+## The target a power chooses itself (target type 18, brains.gd custom_target): among the hero and his
+## company on its target list and / or its friends near, those the power's tags let pass; found once a
+## think for each power (`found`). As _brain_target's.
+func _custom_target(power: String, w: Dictionary, piece: Node3D, found: Dictionary) -> Dictionary:
+	if not found.has(power):
+		found[power] = _custom_choice(power, w, piece)
+	return found[power]
+
+
+func _custom_choice(power: String, w: Dictionary, piece: Node3D) -> Dictionary:
+	var spec := BrainsLib.custom_target(_native_game(), power)
+	var way := int(spec["func"])
+	if way < 0:
+		return _brain_target(BrainsLib.FRIEND_TARGETS[0] if spec["allies"] and not spec["enemies"] else 0, w, piece)
+	var able: Array = []  # [its facts, whether in range]
+	var list: Array = []
+	if spec["enemies"] or not spec["allies"]:  # (a power that names neither: its enemies, ours)
+		var foe := _brain_target(0, w, piece)
+		if not foe.is_empty():
+			list.append(foe)
+			var own: Node3D = foe["piece"]
+			if own != walker and not _is_charmed(piece):
+				list.append(_hero_facts(piece))
+			for a: Node3D in ([] if spec["players"] or _is_charmed(piece) else _hero_allies()):
+				if a != own and a.position.distance_to(piece.position) <= _aware_of(w, piece):
+					list.append(_creature_facts(piece, a))
+	if spec["allies"] and not spec["players"]:
+		for o: Node3D in _friends_near(piece):
+			list.append(_creature_facts(piece, o))
+	for t: Dictionary in list:
+		var who: Node3D = t["piece"]
+		if spec["players"] and who != walker:
+			continue
+		if way == 4 and (who == walker or t.get("large", false)):
+			continue
+		if way == 5 and float(t["life"]) > float(spec["hurt"]):
+			continue
+		if way == 6 and absf(float(t.get("bearing", 0.0))) > deg_to_rad(float(spec["pie"])) / 2.0:
+			continue
+		var passes := true
+		for i in (spec["buffs"] as Array).size():
+			var b: Array = spec["buffs"][i]
+			var needs := way == 3 and i == 0
+			if not needs and not b[2]:
+				continue
+			var on := power_scripts != null and bool(power_scripts.call("has_power_buff", b[0], who, b[1]))
+			if (needs and not on) or (b[2] and on):
+				passes = false
+		if not passes:
+			continue
+		var d := float(t["distance"])
+		var within := d >= float(spec["min"]) and (float(spec["max"]) <= 0.0 or d <= float(spec["max"]))
+		if within or spec["preferred"]:
+			able.append([t, within])
+	if able.any(func(a: Array) -> bool: return a[1]):
+		able = able.filter(func(a: Array) -> bool: return a[1])
+	if able.is_empty():
+		return {}
+	if way in [0, 3, 4]:
+		return able[randi() % able.size()][0]
+	able.sort_custom(func(a: Array, b: Array) -> bool: return float(a[0]["distance"]) < float(b[0]["distance"]))
+	return able[-1 if way == 2 else 0][0]
+
+
+## A monster's awareness radius in its state (its idle radius in the idle state, else its combat radius).
+func _aware_of(w: Dictionary, piece: Node3D) -> float:
+	var spec: Array = monster_specs.get(String(piece.get_meta("actor", "")), [])
+	if spec.size() <= 3:
+		return 0.0
+	return float(spec[2]) if int(w.get("brain_slot", 0)) == BrainsLib.IDLE_SLOT else float(spec[3])
+
+
+func _hero_facts(piece: Node3D) -> Dictionary:
+	return _target_facts(piece, walker, {"there": true, "distance": walker.position.distance_to(piece.position),
+			"radius": BODY_RADIUS, "life": life / maxf(life_max, 1.0), "level": hero_level, "rooted": false})
+
+
+func _creature_facts(piece: Node3D, who: Node3D) -> Dictionary:
+	return _target_facts(piece, who, {"there": true, "distance": who.position.distance_to(piece.position),
+			"radius": _monster_times(who)[7] * who.basis.x.length(), "life": _enemy_life(who),
+			"level": hero_level if not _foe(who) else monster_level(),
+			"rooted": float(who.get_meta("rooted_until", -INF)) > _now()})
 
 
 ## A brain target's facts the conditions read (braki2 123), added to `out`: "normal" (a monster that is

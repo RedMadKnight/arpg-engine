@@ -40,12 +40,12 @@ extends RefCounted
 ## on its target list): 0 primary enemy, 3 closest player (braki2 123: the hero within the monster's
 ## awareness radius in its state, on its list or not), 5 player to follow, 14 closest enemy in combat,
 ## 16 a spot behind the enemy, 17 closest enemy, 21 highest threat, 32 primary active enemy, 40 in
-## front of the primary enemy; 2 itself; 1, 23, 33, 34 a friend (closest friend, same team,
-## pack member, the pack's centre); 4, 15, 41 a spot of ground; 6, 30, 31 a corpse. Type 18 is not in
-## the described table, but the idle states use it with conditions 0, 1 and 4 as they use 0 and 17
-## (the brains' data, our reading): an enemy too. Read as nothing, a "foe in range" switch to the
-## attack state never passed and its "foe not in range" wander always did.
+## front of the primary enemy; 18 the entry's power's own choice (custom_target, main.gd _custom_target;
+## an ally's brain: its enemy); 2 itself; 1, 23, 33, 34 a friend (closest friend, same team,
+## pack member, the pack's centre); 4, 15, 41 a spot of ground; 6, 30, 31 a corpse.
 const FOE_TARGETS := [0, 3, 5, 14, 16, 17, 18, 21, 32, 40]
+const POWER_GROUP := 29  # the powers' group of the game's ids
+const CUSTOM_TARGET := 18
 const SELF_TARGET := 2
 const CLOSEST_PLAYER := 3  # not from the target list: the nearest player within its awareness radius (main.gd)
 const FRIEND_TARGETS := [1, 23, 33, 34]
@@ -142,6 +142,30 @@ static func power_spec(game: Object, power: String, level := 1) -> Dictionary:
 			"pack_cooldown": power_tag(game, power, TAG_PACK_COOLDOWN, 0.0, level),
 		}
 	return power_specs[power]
+
+
+## How a power chooses its own target (type 18): "func" -1 none named (its user's enemy, or a friend for
+## a power on allies only), 0 at random, 1 the closest, 2 the farthest, 3 at random among those with its
+## buff, 4 among monsters not large, 5 the closest hurt, 6 the closest in a cone ahead; "enemies" and
+## "allies" whom it may go to, "players" players only, "min" and "max" its range (0: no limit),
+## "preferred" the range only preferred, "hurt" (a fraction of life), "pie" (degrees), "buffs": [the
+## power (its own when none is named), the buff's index, whether only those without it] twice at most.
+static var custom_specs := {}
+static func custom_target(game: Object, power: String) -> Dictionary:
+	if not custom_specs.has(power):
+		var buffs: Array = []
+		for t: Array in [[0x50462, 0x50461, 0x50460], [0x50466, 0x50467, 0x50468]]:
+			var named := int(power_tag(game, power, t[0], -1.0))
+			if named <= 0 and not buffs.is_empty():
+				continue
+			var path := "Power\\%s.pow" % String(game.call("sno_name", POWER_GROUP, named)) if named > 0 else power
+			buffs.append([path, int(power_tag(game, power, t[1], 0.0)), power_tag(game, power, t[2], 0.0) != 0.0])
+		custom_specs[power] = {"func": int(power_tag(game, power, 0x50420, -1.0)),
+				"enemies": power_tag(game, power, 0x501b1, 0.0) != 0.0, "allies": power_tag(game, power, 0x501a1, 0.0) != 0.0,
+				"players": power_tag(game, power, 0x50430, 0.0) != 0.0, "min": power_tag(game, power, 0x50440, 0.0),
+				"max": power_tag(game, power, 0x50450, 0.0), "preferred": power_tag(game, power, 0x50463, 0.0) != 0.0,
+				"hurt": power_tag(game, power, 0x50464, 0.0), "pie": power_tag(game, power, 0x50465, 0.0), "buffs": buffs}
+	return custom_specs[power]
 
 
 ## What an entry's power makes the monster do: by its Brain Action Type (ACTIONS) when it has one;
@@ -309,13 +333,12 @@ func _candidates(w: Dictionary, now: float) -> Array:
 ## level}), "has_target", "alone_for", "aware" (its awareness radius now), "ago" (seconds since an
 ## ally died, it was warned, hit, hit someone), "summons", "summons_near", "summon_cap",
 ## "summon_alive_cap" (its .mon's), "skills" (its .mon skills' powers), "pack_alive", "adventure",
-## "in_rift", "aggressive_for" (-1: never). The one taken waits for `started` to begin its cool-down (an AI
+## "in_rift", "aggressive_for" (-1: never), "custom" (a Callable: a power -> the target it chooses itself). The one taken waits for `started` to begin its cool-down (an AI
 ## action or a switch begins it at once).
 func decide(w: Dictionary, seen: Dictionary, now: float, only := Callable()) -> Dictionary:
 	var list := _candidates(w, now)
 	var cool: Dictionary = w["brain_cd"]
 	var power_cd: Dictionary = w.get("power_cd", {})
-	var target: Callable = seen["target"]
 	var best := -2147483648
 	var picks: Array = []
 	for i in list.size():
@@ -333,7 +356,7 @@ func decide(w: Dictionary, seen: Dictionary, now: float, only := Callable()) -> 
 			# an entry naming no target type (-1: the town zombies' ZombieMaleAttack melee) goes at its
 			# primary enemy (ours; read as none, they stood by the hero and never struck)
 			var aim := int(e["power_target"]) if int(e["power_target"]) >= 0 else 0
-			if _wants_target(power) and not bool((target.call(aim) as Dictionary).get("there", false)):
+			if _wants_target(power) and not bool(_aim(seen, aim, power).get("there", false)):
 				continue
 		if not _holds(e, seen, w, now):
 			continue
@@ -389,16 +412,22 @@ static func _goes_nowhere(e: Dictionary, slots: Array) -> bool:
 	return to >= 0 and (to >= slots.size() or String(slots[to]).is_empty())
 
 
+## The target of type `type` for an entry with `power`.
+static func _aim(seen: Dictionary, type: int, power: String) -> Dictionary:
+	if type == CUSTOM_TARGET and not power.is_empty() and seen.has("custom"):
+		return (seen["custom"] as Callable).call(power)
+	return (seen["target"] as Callable).call(type)
+
+
 ## Whether all of an entry's conditions pass (CONDITIONS in the header).
 func _holds(e: Dictionary, seen: Dictionary, w: Dictionary, now: float) -> bool:
-	var target: Callable = seen["target"]
 	var ago: Dictionary = seen.get("ago", {})
 	for c: Dictionary in e["conditions"]:
 		var kind := int(c["kind"])
 		if kind == -1:
 			continue
 		var p: PackedFloat32Array = c["params"]
-		var t: Dictionary = target.call(int(c["target"]))
+		var t := _aim(seen, int(c["target"]), String(e["power"]))
 		var there := bool(t.get("there", false))
 		var lo := minf(p[0], p[1])
 		var hi := maxf(p[0], p[1])

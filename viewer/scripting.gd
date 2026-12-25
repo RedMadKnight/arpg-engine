@@ -915,6 +915,7 @@ func world_ready(entries: Array) -> void:
 	for cn: String in begun_here:
 		_tell_arrival(cn)
 	begun_here = []
+	_release("world")
 
 
 ## A scene hears that the hero came into the world (Player Entered World): one that waited for him to come

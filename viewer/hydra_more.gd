@@ -9,6 +9,7 @@
 extends RefCounted
 
 const Lua := preload("res://viewer/lua_vm.gd")
+const WORLD_WAIT := 15.0  # seconds a script waits for a world at most (ours)
 const Gates := preload("res://viewer/gates.gd")
 const Brains := preload("res://viewer/brains.gd")
 const ACTION_CLOSE := 5  # a power's Brain Action Type: close with the target
@@ -95,15 +96,24 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 		return [])
 	h.set_value("PlayerGetFollowers", func(_a: Array) -> Array:
 		return [s.call("_table", _followers(s, actors))])
-	h.set_value("PlayerWarpToWorld", func(a: Array) -> Array:  # (player, world, ...): the hero goes there
+	h.set_value("PlayerWarpToWorld", func(a: Array) -> Variant:  # (player, world, a starting location, ...):
+		# the hero goes there; the script waits until that world stands (the game's worlds all stand: a scene
+		# looks for its actors there at once, the Diablo of his third phase)
 		var world := ""
+		var place := ""
 		for x in a:
 			if x is String:
-				world = x
-				break
+				if world.is_empty():
+					world = x
+				else:
+					place = x
+					break
 		s.call("_note", "PlayerWarpToWorld " + world)
 		if not world.is_empty():
-			main.call_deferred("_take_way", {"worlds": ["Worlds\\" + world + ".wrl"], "entrance": -1, "position": Vector3.ZERO})
+			var starts: Dictionary = (main.call("game_globals") as Dictionary).get("start_names", {})
+			main.call_deferred("_take_way", {"worlds": ["Worlds\\" + world + ".wrl"], "entrance": int(starts.get(place.to_lower(), -1)),
+					"position": Vector3.ZERO})
+			return Lua.Suspend.new("world", WORLD_WAIT)
 		return [])
 	h.set_value("PlayerCountItemsInStash", zero)
 	h.set_value("GameGetDifficulty", zero)  # Normal

@@ -197,6 +197,52 @@ func _open_world() -> void:
 				mismatched += 1
 	check(by_cell.size() > 30 and mismatched == 0,
 			"every open-world cell's exits face its laid neighbours (%d cells, %d wrong)" % [by_cell.size(), mismatched])
+	# a neck of its own set: one tile of 2 x 2 cells, a field at each end, no other tile over its cells;
+	# a scene of 2 x 2 cells and an exit room (one scene, three cells it covers) as well
+	for way in 2:
+		var neck := {0xf0300: way, 0xf0102: 2, 0xf0103: 2}
+		neck.merge({EE: 2, EW: 2} if way == 0 else {EN: 2, ES: 2})
+		tiles.append({"exits": 15, "tile_set": 101, "handle": 300 + way, "weight": 100, "tags": neck})
+	tiles.append({"exits": 15, "tile_set": 103, "handle": 310, "weight": 100, "tags": {0xf0102: 2, 0xf0103: 2}})
+	var covered := func(x: int) -> Dictionary: return {"enabled": 1, "exits": x, "scene": "", "handle": -1}
+	tiles.append({"exits": 0xffffff, "tile_set": 301, "handle": -1, "weight": 100, "custom": 2, "size": Vector2i(2, 2), "tags": {},
+			"cells": [{"enabled": 1, "exits": 15, "scene": "Scene\\exit_room.scn", "handle": 320}, covered.call(15), covered.call(10), covered.call(9)]})
+	gen["commands"][1]["tags"][0xf8005] = 101
+	gen["commands"][2]["tags"][0xf8000] = 7
+	gen["commands"][3]["tags"].merge({0xf8000: 8, 0xd000f: 78}, true)
+	gen["commands"][5]["tags"][0xf8014] = 301
+	(gen["commands"] as Array).append({"name": "Big", "kind": 20, "parent": 0, "tags": {0xf8005: 103}})
+	var wrong := []
+	for s in 8:
+		var laid := Dungeon.generate(gen, 40 + s)
+		if not (laid["failed"] as Array).is_empty():
+			wrong.append(laid["failed"])
+			continue
+		var over := {}
+		var found := {}
+		var areas := {}
+		for e: Dictionary in laid["placed"]:
+			var h := int(e["handle"])
+			var size := 2 if h >= 300 else 1
+			if h >= 300:
+				found[h if h < 300 or h > 301 else 300] = e
+			areas[int(e["area"])] = true
+			for x in size:
+				for y in size:
+					var m: Vector2i = (e["cell"] as Vector2i) + Vector2i(x, y)
+					if over.has(m):
+						wrong.append("two tiles at %s" % m)
+					over[m] = h
+		if not found.has_all([300, 310, 320]) or not areas.has_all([77, 78]):
+			wrong.append([found.keys(), areas.keys()])
+			continue
+		var at: Vector2i = found[300]["cell"]
+		var along: Array = [Vector2i(-1, 0), Vector2i(-1, 1), Vector2i(2, 0), Vector2i(2, 1)]
+		if int(found[300]["handle"]) == 301:
+			along = along.map(func(v: Vector2i) -> Vector2i: return Vector2i(v.y, v.x))
+		if not along.all(func(v: Vector2i) -> bool: return over.has(at + v) and int(over[at + v]) != 1):
+			wrong.append("nothing before the neck's end")
+	check(wrong.is_empty(), "a chokepoint is one tile between two fields, a scene of several cells stands alone on them (%s)" % [wrong])
 
 
 ## Our layout of a generated world (dungeon.gd) on a made-up generator: an entrance tile (set 200, one

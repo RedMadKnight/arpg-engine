@@ -123,6 +123,9 @@ const TILE_SIDE := 200  # a generator without them: its tiles' side (Zoltun Kull
 const TAG_MIN_DISTANCE := 0xf8016
 const TAG_LENGTH := 0xf8022
 const TAG_WIDTH := 0xf8024
+const TAG_CHOKE_TYPE := 0xf0300  # a tile's Chokepoint Type: 0 the way through runs N-S, 1 E-W (-1 none)
+const TAG_SCENE_X := 0xf0102     # a tile's Scene Size X, Y: the layout cells its scene covers (default 1)
+const TAG_SCENE_Y := 0xf0103
 const TAG_EDGE := 0xf9130         # Edge Type (a perimeter's: 2)
 const TAG_LABEL := 0xf9500
 const TAG_SHAPE_PARAM := 0xf9310
@@ -304,7 +307,10 @@ func _run() -> Array:
 ## own tags. Each Add Fields grows a compact patch (its Label kept): Room Count read as its size across in
 ## cells and Shape Param as the share of that square it fills (ours; the shape types are not told
 ## apart), a chokepoint is
-## a neck Width cells wide and Length long that fields grow from, and Add Perimeter rings the ground
+## a neck Width cells wide and Length long that fields grow from, one at each end: one tile of its Tile Set
+## of that size and that way through (Chokepoint Type; the marsh's Nephalem waystone stands on it), its
+## sides the border's (their Edge Type) and with no border of its own beside it (Doesn't Generate
+## Perimeter), and Add Perimeter rings the ground
 ## with border cells (the eight cells around it). A cell's tile is one of the main set whose exits are
 ## its sides with ground beyond and whose Edge Type tags (N, S, E, W) are the perimeter's edge type on
 ## the sides shared by two border cells, the set's border-to-ground type on a side shared by a border
@@ -316,6 +322,10 @@ func _run() -> Array:
 ## the entrance set's on its entrance label and the exit set's as far away as it can on its exit
 ## label. Nubs are not grown (ours).
 var ground: Dictionary = {}   # Vector2i -> label (the fields' cells and the chokepoints')
+var necks: Dictionary = {}    # Vector2i -> the chokepoint's command, of those laid as one tile
+var neck_tiles: Array = []    # [its command, its first cell, its tile, the way it runs, its cells]
+var no_field: Dictionary = {} # the cells beside those necks no field may take (their border's)
+var areas: Dictionary = {}    # Vector2i -> the Level Area of the command that laid it
 var ring_edge := 2
 var inner_edge := 0  # the set's edge type between a border cell and ground
 
@@ -342,17 +352,25 @@ func _run_open(commands: Array) -> Array:
 				_field(i, maxi(roundi(across * across * fill), 1), across, int(tags.get(TAG_LABEL, -1)),
 						_parent_cells(i, commands))
 			KIND_CHOKEPOINT:
-				_neck(i, maxi(int(tags.get(TAG_LENGTH, 2)), 1), maxi(int(tags.get(TAG_WIDTH, 2)), 1),
-						_parent_cells(i, commands))
+				if not _neck(i, maxi(int(tags.get(TAG_LENGTH, 2)), 1), maxi(int(tags.get(TAG_WIDTH, 2)), 1),
+						_parent_cells(i, commands), int(tags.get(TAG_SET, MAIN_SET))):
+					failed.append(String(c.get("name", "")))
 			KIND_PERIMETER:
 				ring_edge = int(tags.get(TAG_EDGE, 2))
 			KIND_SUB_RANDOM, KIND_SUB_ENTRANCE_EXIT:
 				later.append(i)
+		for at: Vector2i in made[i]:
+			areas[at] = int(tags.get(TAG_AREA, area))
 	if ground.is_empty():
 		failed.append("no fields")
 		return []
+	for n: Array in neck_tiles:  # a neck no field grew from at one of its ends leads out into nothing
+		for at: Vector2i in _mouths(n):
+			if not ground.has(at):
+				failed.append("a chokepoint's end")
+				break
 	_ring()
-	var placed_at: Array = []  # cells taken by a substitute (not taken again)
+	var placed_at: Array = necks.keys()  # cells taken by a substitute (not taken again)
 	var entrance_at := Vector2i(999999, 0)
 	for i: int in later:
 		var tags: Dictionary = commands[i].get("tags", {})
@@ -400,13 +418,23 @@ func _own_count(at: Vector2i, own: Dictionary) -> int:
 ## their necks only).
 func _field(i: int, count: int, across: int, label: int, from: Array) -> void:
 	var start := Vector2i.ZERO
-	if not ground.is_empty():
+	var mouth: Array = []  # out of a neck of one tile: its whole end, the free one farthest from the other ground
+	for n: Array in neck_tiles:
+		if from.is_empty() or (n[4] as Array).has(from[0]):
+			var ends := _mouths(n)
+			var half := ends.size() / 2
+			for end: Array in [ends.slice(0, half), ends.slice(half)] if rng.randi() % 2 == 0 else [ends.slice(half), ends.slice(0, half)]:
+				if mouth.is_empty() and not end.any(func(at: Vector2i) -> bool: return ground.has(at) or no_field.has(at)):
+					mouth = end
+	if not mouth.is_empty():
+		start = mouth[0]
+	elif not ground.is_empty():
 		var base: Array = from if not from.is_empty() else ground.keys()
 		var best := -1.0
 		for at: Vector2i in base:
 			for d: int in DIRS:
 				var m: Vector2i = at + STEP[d]
-				if ground.has(m):
+				if ground.has(m) or no_field.has(m):
 					continue
 				var far := 1e9
 				for g: Vector2i in ground:
@@ -423,19 +451,21 @@ func _field(i: int, count: int, across: int, label: int, from: Array) -> void:
 		if k != i and int(gen["commands"][k].get("kind", -1)) == KIND_FIELDS:
 			for at: Vector2i in made[k]:
 				others[at] = true
-	var own := {start: true}
-	ground[start] = label
-	(made[i] as Array).append(start)
-	for k in count - 1:
+	var own := {}
+	for at: Vector2i in (mouth if not mouth.is_empty() else [start]):
+		own[at] = true
+		ground[at] = label
+		(made[i] as Array).append(at)
+	for k in count - own.size():
 		var options: Array = []
 		var total := 0
 		for at: Vector2i in own:
 			for d: int in DIRS:
 				var m: Vector2i = at + STEP[d]
-				if ground.has(m) or options.has(m) or absi(m.x - start.x) >= across or absi(m.y - start.y) >= across:
+				if ground.has(m) or no_field.has(m) or options.has(m) or absi(m.x - start.x) >= across or absi(m.y - start.y) >= across:
 					continue
 				var near := false  # (at the neck's mouth, within two cells of the start, it may)
-				for dx in (range(-2, 3) if maxi(absi(m.x - start.x), absi(m.y - start.y)) > 2 else []):
+				for dx in (range(-2, 3) if not mouth.is_empty() or maxi(absi(m.x - start.x), absi(m.y - start.y)) > 2 else []):
 					for dy in range(-2, 3):
 						if others.has(m + Vector2i(dx, dy)):
 							near = true
@@ -462,8 +492,16 @@ func _field(i: int, count: int, across: int, label: int, from: Array) -> void:
 
 ## A chokepoint: a neck `width` cells across and `length` long, out from its parent's cells (or at the
 ## origin) where it meets no other ground.
-func _neck(i: int, length: int, width: int, from: Array) -> void:
+## `tile_set`: its one tile's; a set without one of its size leaves it plain ground. False when it finds no
+## place.
+func _neck(i: int, length: int, width: int, from: Array, tile_set: int) -> bool:
 	var options: Array = []
+	var tiles := {}  # the way it runs -> its tiles
+	for d: int in DIRS:
+		var size := Vector2i(length, width) if d in [N, S] else Vector2i(width, length)
+		tiles[d] = (gen.get("tiles", []) as Array).filter(func(t: Dictionary) -> bool:
+			return int(t.get("tile_set", 0)) == tile_set and _scene_size(t) == size and size != Vector2i.ONE \
+					and int((t.get("tags", {}) as Dictionary).get(TAG_CHOKE_TYPE, -1)) == (0 if d in [N, S] else 1))
 	if ground.is_empty():
 		options.append([Vector2i.ZERO, [N, S, E, W][rng.randi_range(0, 3)]])
 	else:
@@ -479,6 +517,15 @@ func _neck(i: int, length: int, width: int, from: Array) -> void:
 		for t in length:
 			for w in width:
 				neck.append((o[0] as Vector2i) + STEP[d] * t + side * w)
+		var beside: Array = []  # two cells either side of it: its border's, and the next field's beyond
+		if not (tiles[d] as Array).is_empty():
+			for t in length:
+				for w: int in [-2, -1, width, width + 1]:
+					beside.append((o[0] as Vector2i) + STEP[d] * t + side * w)
+			if beside.any(func(at: Vector2i) -> bool: return ground.has(at)) or neck.any(func(at: Vector2i) -> bool: return no_field.has(at)) \
+					or not ground.is_empty() and range(width).any(func(w: int) -> bool:
+						return not ground.has((o[0] as Vector2i) - STEP[d] + side * w)):  # its whole end on the ground
+				continue
 		var clear := neck.all(func(at: Vector2i) -> bool:
 			if ground.has(at):
 				return false
@@ -491,7 +538,35 @@ func _neck(i: int, length: int, width: int, from: Array) -> void:
 			for at: Vector2i in neck:
 				ground[at] = -1
 				(made[i] as Array).append(at)
-			return
+			if not beside.is_empty():
+				var first: Vector2i = neck[0]
+				for at: Vector2i in neck:
+					necks[at] = i
+					first = Vector2i(mini(first.x, at.x), mini(first.y, at.y))
+				for at: Vector2i in beside:
+					no_field[at] = true
+				neck_tiles.append([i, first, _pick(tiles[d]), d, neck])
+			return true
+	return false
+
+
+## The cells before both ends of a neck of one tile: the one end's, then the other's.
+func _mouths(n: Array) -> Array:
+	var out: Array = []
+	var d: int = n[3]
+	for way: int in [d, BACK[d]]:
+		for at: Vector2i in n[4]:
+			if not (n[4] as Array).has(at + STEP[way]):
+				out.append(at + STEP[way])
+	return out
+
+
+## The layout cells a tile covers: its Scene Size tags, or a custom room's own grid.
+static func _scene_size(t: Dictionary) -> Vector2i:
+	if int(t.get("custom", 0)) == 2:
+		return t.get("size", Vector2i.ONE)
+	var tags: Dictionary = t.get("tags", {})
+	return Vector2i(maxi(int(tags.get(TAG_SCENE_X, 1)), 1), maxi(int(tags.get(TAG_SCENE_Y, 1)), 1))
 
 
 ## The border: every free cell among the eight around the ground. Notches (a free cell with ground on
@@ -504,21 +579,30 @@ func _ring() -> void:
 		var grew := true
 		while grew:
 			grew = false
-			for at: Vector2i in _around(ground):
+			for at: Vector2i in _around(_open_ground()):
 				var n := 0
 				var lab := -1
+				if necks.has(at) or no_field.has(at):
+					continue
 				for d: int in DIRS:
 					if ground.has(at + STEP[d]):
 						n += 1
 						lab = int(ground[at + STEP[d]])
+						areas[at] = int(areas.get(at + STEP[d], area))
 				if n >= 3 or n == 2 and (ground.has(at + STEP[N]) and ground.has(at + STEP[S]) \
 						or ground.has(at + STEP[E]) and ground.has(at + STEP[W])):
 					ground[at] = lab
 					grew = true
-		var ring := _around(ground)
+		var open := _open_ground()
+		var ring := _around(open)
+		for at: Vector2i in necks:
+			ring.erase(at)
 		var bad: Array = []
 		cells.clear()
-		for at: Vector2i in ground:
+		for n: Array in neck_tiles:
+			for at: Vector2i in n[4]:
+				cells[at] = {"links": 15, "tile": n[2] if at == n[1] else {"void": true}, "set": MAIN_SET, "cmd": n[0]}
+		for at: Vector2i in open:
 			var want := {}
 			for d: int in DIRS:
 				want[d] = inner_edge if ring.has(at + STEP[d]) else 0
@@ -529,25 +613,27 @@ func _ring() -> void:
 			for d: int in DIRS:
 				var m: Vector2i = at + STEP[d]
 				want[d] = 0
-				if ground.has(m) or ring.has(m):
+				if open.has(m):
 					exits |= d
-				if ring.has(m):
-					want[d] = ring_edge
-				elif ground.has(m):
 					want[d] = inner_edge
+				elif necks.has(m) or ring.has(m) and _one_border(at, m, open):
+					exits |= d
+					want[d] = ring_edge
 			cells[at] = {"links": exits, "tile": {}, "set": MAIN_SET, "cmd": -1, "want": want, "ring": true}
 		for at: Vector2i in cells:
 			var c: Dictionary = cells[at]
-			if _open_tiles(int(c["links"]), c["want"]).is_empty():
+			if c.has("want") and _open_tiles(int(c["links"]), c["want"]).is_empty():
 				bad.append(at)
 		if bad.is_empty() or pass_ == 11 or bad.size() >= last_bad:
 			break
 		last_bad = bad.size()
 		for at: Vector2i in bad:
-			if cells[at].has("ring"):
+			if cells[at].has("ring") and not no_field.has(at):
 				ground[at] = -1
 	for at: Vector2i in cells:
 		var c: Dictionary = cells[at]
+		if not c.has("want"):  # a neck's own tile
+			continue
 		var options := _open_tiles(int(c["links"]), c["want"])
 		if options.is_empty():  # the exits alone, or the fewest extra ones
 			options = _tiles(MAIN_SET, int(c["links"]), 0)
@@ -557,6 +643,28 @@ func _ring() -> void:
 		if (c["tile"] as Dictionary).is_empty():
 			failed.append("no tile with exits %d" % int(c["links"]))
 			c["tile"] = {"void": true}
+
+
+## The ground but for the necks of one tile.
+func _open_ground() -> Dictionary:
+	if necks.is_empty():
+		return ground
+	var out := {}
+	for at: Vector2i in ground:
+		if not necks.has(at):
+			out[at] = ground[at]
+	return out
+
+
+## Whether two border cells side by side are of one border: some ground touches both. The borders of two
+## fields back to back (either side of a neck) do not run into each other.
+static func _one_border(a: Vector2i, b: Vector2i, open: Dictionary) -> bool:
+	for dx in [-1, 0, 1]:
+		for dy in [-1, 0, 1]:
+			var m := a + Vector2i(dx, dy)
+			if open.has(m) and maxi(absi(m.x - b.x), absi(m.y - b.y)) <= 1:
+				return true
+	return false
 
 
 ## A laid cell's label: its own (ground), or a ground neighbour's of the eight (border; a corner
@@ -620,17 +728,31 @@ func _inner_edge() -> int:
 
 
 ## A tile of `tile_set` put in place of laid cells: a plain one on a laid cell of the label (any label
-## for -1) whose exits it matches; a custom one (an entrance's, an exit's: a corner of the border with
-## cells of set 600 beside it) by its cells that have a scene, each on a laid cell with its exits,
-## border cells first, beside ground of the label (its cells without a scene keep theirs; our reading:
-## their exits do not fit the border as we lay it). A border cell first for a plain one too. `far`: the farthest
+## for -1) whose exits it matches; a custom one (an entrance's, an exit's: one scene of several cells, its
+## cells of set 600 being those the scene covers) as a room the border widens into (_room_at); one that fits
+## nowhere so by its cells that have a scene, each on a laid cell with its exits,
+## border cells first, beside ground of the label (its cells without a scene keep theirs; ours). A border cell first for a plain one too. `far`: the farthest
 ## from `from` at least `least` cells away, else any. Returns the cells it took.
 func _substitute(i: int, tile_set: int, label: int, taken: Array, from: Vector2i, least: int, far := false) -> Array:
 	if not (gen.get("tiles", []) as Array).any(func(t: Dictionary) -> bool: return int(t.get("tile_set", 0)) == tile_set):
 		return [Vector2i(999999, 0)]  # no such tiles here (a rift's piece: its ways are the rift level's)
 	var options: Array = []  # [score, {cell: tile}]
+	var rooms: Array = []    # the same, of rooms (_room_at)
 	for t: Dictionary in gen.get("tiles", []):
 		if int(t.get("tile_set", 0)) != tile_set:
+			continue
+		if int(t.get("custom", 0)) == 0 and _scene_size(t) != Vector2i.ONE:  # a scene of several cells: on open
+			for at: Vector2i in cells:  # ground, clear of the border
+				var over := {}
+				for x in _scene_size(t).x:
+					for y in _scene_size(t).y:
+						var m := at + Vector2i(x, y)
+						if ground.has(m) and cells.has(m) and not necks.has(m) and not taken.has(m) \
+								and (label < 0 or _label_near(m) == label) \
+								and (cells[m]["want"] as Dictionary).values().all(func(e: int) -> bool: return e == 0):
+							over[m] = t if m == at else {"void": true}
+				if over.size() == _scene_size(t).x * _scene_size(t).y:
+					options.append([at, over])
 			continue
 		if int(t.get("custom", 0)) == 0:
 			for at: Vector2i in cells:
@@ -642,6 +764,16 @@ func _substitute(i: int, tile_set: int, label: int, taken: Array, from: Vector2i
 			continue
 		var width := maxi((t.get("size", Vector2i.ONE) as Vector2i).x, 1)
 		var subs: Array = t.get("cells", [])
+		if _scene_size(t) != Vector2i.ONE:
+			for near: Vector2i in cells:
+				if not cells[near].has("ring") or label >= 0 and _label_near(near) != label:
+					continue
+				for j in subs.size():
+					var room := _room_at(t, near - Vector2i(j % width, j / width), taken)
+					if not room.is_empty() and not rooms.any(func(o: Array) -> bool: return o[1].keys() == room.keys()):
+						rooms.append([near, room])
+			if subs.filter(func(sc: Dictionary) -> bool: return not String(sc.get("scene", "")).is_empty()).size() == 1:
+				continue  # (its one scene covers all its cells: nowhere else)
 		for at: Vector2i in cells:
 			var put := {}
 			var ok := true
@@ -663,7 +795,9 @@ func _substitute(i: int, tile_set: int, label: int, taken: Array, from: Vector2i
 				options.append([put.keys()[0], put])
 	var on_border := options.filter(func(o: Array) -> bool:
 		return (o[1] as Dictionary).keys().all(func(at: Vector2i) -> bool: return cells[at].has("ring")))
-	if not on_border.is_empty() and int((options[0][1] as Dictionary).values()[0].get("exits", 15)) != 15:
+	if not rooms.is_empty():
+		options = rooms
+	elif not on_border.is_empty() and int((options[0][1] as Dictionary).values()[0].get("exits", 15)) != 15:
 		options = on_border
 	if options.is_empty():  # no border of that label (a field shut in by another): any label (ours)
 		return _substitute(i, tile_set, -1, taken, from, least, far) if label >= 0 else []
@@ -680,15 +814,58 @@ func _substitute(i: int, tile_set: int, label: int, taken: Array, from: Vector2i
 		var t: Dictionary = (chosen[1][pos] as Dictionary).duplicate()
 		t["tile_set"] = tile_set
 		t["custom"] = 0
+		if not cells.has(pos):  # a room's cell beyond the border
+			cells[pos] = {"links": 0, "set": tile_set}
 		cells[pos]["tile"] = t
 		cells[pos]["cmd"] = i
 		if exit_side:
 			cells[pos]["exit"] = true
-		elif tile_set == 200:
+		elif tile_set == 200 or int(gen["commands"][i].get("kind", -1)) == KIND_SUB_ENTRANCE_EXIT:
 			cells[pos]["entrance"] = true
 		taken.append(pos)
 		(made[i] as Array).append(pos)
 	return (chosen[1] as Dictionary).keys()
+
+
+## A custom tile laid at `at` as a room of the border: each of its cells that opens out of it lies on a border
+## cell open to the same sides, each other one on free ground beyond the border. {} when it does not fit,
+## else its cells' tiles: those without a scene are the scene's (nothing else is laid there).
+func _room_at(t: Dictionary, at: Vector2i, taken: Array) -> Dictionary:
+	var out := {}
+	var size := _scene_size(t)
+	var subs: Array = t.get("cells", [])
+	var scenes := subs.filter(func(sc: Dictionary) -> bool: return not String(sc.get("scene", "")).is_empty()).size()
+	if subs.size() != size.x * size.y or scenes == 0:
+		return {}
+	var opens := false
+	for j in subs.size():
+		var sc: Dictionary = subs[j]
+		var spot := Vector2i(j % size.x, j / size.x)
+		var pos := at + spot
+		if int(sc.get("enabled", 0)) == 0 or taken.has(pos):
+			return {}
+		var outer := 0  # its sides that are the room's
+		for d: int in DIRS:
+			if not Rect2i(Vector2i.ZERO, size).has_point(spot + STEP[d]):
+				outer |= d
+		if int(sc.get("exits", 0)) & outer == 0:
+			if cells.has(pos):
+				return {}
+		elif not cells.has(pos) or not cells[pos].has("ring") or int(cells[pos]["links"]) & outer != int(sc["exits"]) & outer:
+			return {}
+		else:
+			opens = true
+		if String(sc.get("scene", "")).is_empty():
+			out[pos] = {"void": true}
+		else:
+			out[pos] = sc
+			if scenes == 1:  # its border is the whole room's
+				out[pos] = sc.duplicate()
+				var tags: Dictionary = (t.get("tags", {}) as Dictionary).duplicate()
+				tags[TAG_SCENE_X] = size.x
+				tags[TAG_SCENE_Y] = size.y
+				out[pos]["tags"] = tags
+	return out if opens else {}
 
 
 ## A custom tile of the command's set (any size) joined to the layout: one of its enabled cells with
@@ -1033,7 +1210,8 @@ func _same_type(tile: Dictionary) -> Array:
 	var tags: Dictionary = tile.get("tags", {})
 	return all.filter(func(t: Dictionary) -> bool:
 		if int(t.get("custom", 0)) != 0 or int(t.get("exits", 0)) != int(tile.get("exits", 0)) \
-				or int(t.get("tile_set", 0)) != int(tile.get("tile_set", 0)):
+				or int(t.get("tile_set", 0)) != int(tile.get("tile_set", 0)) or _scene_size(t) != _scene_size(tile) \
+				or int((t.get("tags", {}) as Dictionary).get(TAG_CHOKE_TYPE, -1)) != int(tags.get(TAG_CHOKE_TYPE, -1)):
 			return false
 		var own: Dictionary = t.get("tags", {})
 		for d: int in DIRS:
@@ -1569,6 +1747,16 @@ static func _bits(x: int) -> int:
 	return n
 
 
+func _area_at(at: Vector2i) -> int:
+	if areas.has(at):
+		return areas[at]
+	for dx in [-1, 0, 1]:
+		for dy in [-1, 0, 1]:
+			if areas.has(at + Vector2i(dx, dy)):
+				return areas[at + Vector2i(dx, dy)]
+	return area
+
+
 func _place() -> Array:
 	var size_x := float(gen.get("tags", {}).get(TAG_TILE_X, TILE_SIDE))
 	var size_y := float(gen.get("tags", {}).get(TAG_TILE_Y, TILE_SIDE))
@@ -1626,7 +1814,9 @@ func _place() -> Array:
 					tile = again
 					c["tile"] = tile
 		uses[_entry_key(tile)] = int(uses.get(_entry_key(tile), 0)) + 1
-		var laid := _entries(tile, at, size_x, size_y, area, kind)
+		if kind == KIND_CHOKEPOINT:
+			kind = -1
+		var laid := _entries(tile, at, size_x, size_y, _area_at(at), kind)
 		if not leads.is_empty():
 			for e: Dictionary in laid:
 				e["leads"] = leads
@@ -1634,10 +1824,15 @@ func _place() -> Array:
 		var tt: Dictionary = tile.get("tags", {})  # its border tiles (braki2 191): each Border tag's cell
 		for b: Array in TAG_BORDERS:
 			var want := int(tt.get(int(b[0]), 0))
-			var m: Vector2i = at + (b[1] as Vector2i)
-			if want == 0 or cells.has(m):
+			if want == 0:
 				continue
-			border[m] = mini(int(border[m]), want) if border.has(m) else want
+			var size := _scene_size(tile) if int(tile.get("custom", 0)) != 1 else Vector2i.ONE
+			var step: Vector2i = b[1]
+			for x: int in ([-1] if step.x < 0 else [size.x] if step.x > 0 else range(size.x)):
+				for y: int in ([-1] if step.y < 0 else [size.y] if step.y > 0 else range(size.y)):
+					var m := at + Vector2i(x, y)
+					if not cells.has(m):
+						border[m] = mini(int(border[m]), want) if border.has(m) else want
 	# a loose side (loose_sides: a floor reaching a side with no exit, the entrance's west) with no
 	# cell beyond gets a tile whose one exit faces it, a dead end (ours), not the filler: the room's
 	# floor runs on into it instead of ending in the void

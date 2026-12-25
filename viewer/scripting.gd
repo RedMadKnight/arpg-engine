@@ -1046,7 +1046,7 @@ func _appear(tell_arrival := true) -> void:
 			if a.get("stood", false):  # there as the hero came into the world, though begun as he nears it
 				a["stood"] = false
 				for cn: String in conductors.keys():
-					if not before.has(cn):
+					if not before.has(cn) and not begun_here.has(cn):
 						begun_here.append(cn)
 	if tell_arrival and not begun_here.is_empty():
 		var begun := begun_here

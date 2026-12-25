@@ -307,6 +307,19 @@ func _monster_power_checks() -> void:
 	SK.infos.erase("TA_x")
 	check(struck == [true, true, true, true] and spared == [false, false, false, false],
 			"a power's damage: a scalar, an element's or a script's; not a resistance, a zero or none: %s %s" % [struck, spared])
+	var dealt := func(maps: Dictionary, contact := 0, scripted := false) -> Dictionary:
+		SK.infos["TA_x"] = {"maps": maps, "scripted": scripted}
+		var d: Dictionary = SK.payload_damage(null, "TA_x", {}, contact)
+		SK.infos.erase("TA_x")
+		return d
+	var quarter := [{"tag": 0x50870, "value": "0.25"}, {"tag": 0x50A00, "value": "30"}, {"tag": 0x50A10, "value": "4"}]
+	var none := [{"tag": 0x50870, "value": "0"}, {"tag": 0x50940, "value": "0"}]
+	check(dealt.call({"Contact0": quarter}) == {"scalar": 0.25, "parts": {"poison": [30.0, 4.0]}}
+			and dealt.call({"Contact0": []}) == {"scalar": 1.0, "parts": {}}
+			and dealt.call({"Contact0": none}) == {"scalar": 0.0, "parts": {}}
+			and dealt.call({"Contact0": none, "Contact1": quarter})["scalar"] == 0.25
+			and dealt.call({"Contact0": quarter, "Contact1": [{"tag": 0x50870, "value": "2"}]}, 1) == {"scalar": 2.0, "parts": {}}
+			and dealt.call({"Contact0": none}, 0, true)["scalar"] == 1.0, "what a payload makes of its owner's damage")
 	var bend: float = PI * 0.5 * 4.0 / 2.0  # ticks of a quarter circle of radius 4 at speed 2
 	check(HM.curve_at(2.0, 4.0, 0.0) == Vector2.ZERO and HM.curve_at(2.0, -4.0, bend).is_equal_approx(Vector2(4, -4))
 			and HM.curve_at(2.0, 4.0, bend + 3.0).is_equal_approx(Vector2(10, 4))
@@ -1194,6 +1207,9 @@ func _blocking_checks() -> void:
 	var led: Dictionary = MainS.led_from(MainS.led_from({}, "Town", "Crypt"), "Crypt", "Deeper")
 	led = MainS.led_from(led, "Deeper", "Crypt")
 	check(led["Crypt"] == "Town" and led["Deeper"] == "Crypt", "back up from below, the way out still leads out")
+	var struck: Dictionary = MainS.payload_blow({"poison": 100.0, "cold": 10.0}, {"scalar": 0.25, "parts": {"poison": [30.0, 4.0]}}, false)
+	check(is_equal_approx(struck["poison"], 57.0) and is_equal_approx(struck["cold"], 2.5), "a payload's share of the blow, its own element on top")
+	check((MainS.payload_blow({"fire": 9.0}, {"scalar": 0.0, "parts": {}}) as Dictionary).is_empty(), "a scalar of 0 leaves nothing")
 	_blend_checks(MainS)
 
 

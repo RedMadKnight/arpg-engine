@@ -109,6 +109,7 @@ const WEB_RADIUS := 6.0             # a web's slow reaches this far (ours: its a
 const WEB_SLOW := 0.5
 const WEB_SECONDS := 5.0
 const ARM_MOST := 3.0               # an arm not ended by its power ends after this (ours)
+const ARM_STRIKES := "Power\\CreepMob_Creeper_Attack.pow"  # the power a creep mob's arm strikes with (a fixed link of the game's)
 const ARM_FLIGHT := 0.5             # the arm's projectile flies this long (ours)
 const WRECK_REACH := 7.0            # a brickhouse smashes what is this near before it (85 degrees aside)
 const WRECK_EVERY := 0.1            # checked every 6 ticks
@@ -409,7 +410,7 @@ func _hide(piece: Node3D, on: bool) -> void:
 
 ## The hero, as the payload of `power` takes it in around `centre` (the caster's own reach when its
 ## payload names no area): main.gd's blow, from there.
-func _payload(piece: Node3D, power: String, centre: Vector3, knock := 0.0, delivery := -1) -> void:
+func _payload(piece: Node3D, power: String, centre: Vector3, knock := 0.0, delivery := -1, own := {}) -> void:
 	var g := _g()
 	var shape: Dictionary = SkillsLib.payload(g, power) if g != null else {}
 	var reach := float(main.call("_monster_reach", piece, power, false))
@@ -417,7 +418,7 @@ func _payload(piece: Node3D, power: String, centre: Vector3, knock := 0.0, deliv
 		reach = float(shape["p0"]) + float(main.call("_size", main.walker)) * 0.5
 	if is_inf(reach):
 		reach = REACH_DEFAULT
-	main.call("_monster_lands", piece, reach, power, false, centre, knock, delivery)
+	main.call("_monster_lands", piece, reach, power, false, centre, knock, delivery, null, 0, own)
 
 
 ## The contact point: a little in front of the caster (ours: the animation's contact marker is not read).
@@ -728,6 +729,10 @@ func _run(v: int, piece: Node3D, power: String, _slot: int) -> void:
 				var at := hero.position
 				var ticks := maxi(int(_tag(power, TAG_SF0 + 0x10, 0.0)), 0)
 				var every := maxf(_tag(power, TAG_SF0 + 0x20, 1.0), 0.1)
+				# each burn tick: fire of its own, Script Formula 3 and up to 4 more
+				var values := SkillsLib.damage_values(power, main.call("_damage_table"))
+				var burn := {"scalar": 0.0, "parts": {"fire": [SkillsLib.formula_with(_g(), power, TAG_SF0 + 0x30, values),
+						SkillsLib.formula_with(_g(), power, TAG_SF0 + 0x40, values)]}}
 				_later(maxf(_tag(power, TAG_SF0, 1.0), 0.0), func() -> void:
 					if not _alive(piece):
 						return
@@ -736,7 +741,7 @@ func _run(v: int, piece: Node3D, power: String, _slot: int) -> void:
 					for k in ticks:
 						_later(every * (k + 1), func() -> void:
 							if _alive(piece):
-								_payload(piece, power, at, 0.0, 5)))  # (its burn always hits: as a thorns blow)
+								_payload(piece, power, at, 0.0, 5, burn)))  # (its burn always hits: as a thorns blow)
 		0xE4960:  # a creep mob's arm: out of the ground near the hero, striking there until the power ends
 			if hero != null:
 				var turn := randf() * TAU
@@ -747,7 +752,7 @@ func _run(v: int, piece: Node3D, power: String, _slot: int) -> void:
 					if _alive(piece):
 						_explode(power, at)
 						_pulse(piece, "arm", every, ARM_MOST, func() -> bool:
-							_payload(piece, power, at)
+							_payload(piece, ARM_STRIKES if bool(_g().call("has", ARM_STRIKES)) else power, at)
 							return true))
 		0xE4962:
 			_stop(piece, "arm")

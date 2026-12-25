@@ -970,7 +970,7 @@ func died(piece: Node3D) -> void:
 				"MoltenDeath")
 	if not piece.has_meta("pack"):
 		return
-	for p: Node3D in elites:
+	for p: Variant in elites:
 		if p != piece and _alive(p) and has(p, "Avenger") and p.get_meta("pack", -1) == piece.get_meta("pack", -2):
 			p.set_meta("damage_scale", float(p.get_meta("damage_scale", 1.0)) * AVENGE)
 			p.scale *= 1.1

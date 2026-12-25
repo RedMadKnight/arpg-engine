@@ -457,6 +457,74 @@ static func deals_damage(g: Object, power: String) -> bool:
 	return deals
 
 
+## What a payload makes of its owner's damage (braki2 _opis_payload_damage): its contact map's Base Damage
+## Scalar (1 when unset) times the owner's own damage of every element, and on top each element's own
+## Damage Min and Delta, whose mDamageMin#T and mDamageDelta#T are the monster levels table's at the
+## monsters' level (`table`: kind -> [min, delta]), the scalar and the monster's own modifiers not on them. No
+## fallback to another map. Ours: a contact that says it deals nothing (scalar 0, no element) in a power
+## a later contact of which does takes the later one, as the engine strikes once for all of them.
+## {"scalar", "parts": kind -> [min, delta]}.
+const PAYLOAD_ELEMENTS := {"physical": 0x50900, "fire": 0x50940, "lightning": 0x50980, "cold": 0x509C0,
+		"poison": 0x50A00, "arcane": 0x50A40, "holy": 0x50B00}
+const CLASS_DAMAGE_MIN := 6  # mDamageMin#T: identifier class 6 + 2T, its delta the next (T as in PAYLOAD_ELEMENTS)
+
+
+static func payload_damage(g: Object, power: String, table := {}, contact := 0) -> Dictionary:
+	var info := info_of(g, power)
+	var whole := {"scalar": 1.0, "parts": {}}
+	if bool(info.get("scripted", false)):  # its script says what it deals
+		return whole
+	var values := damage_values(power, table)
+	var maps: Dictionary = info.get("maps", {})
+	for map: String in (["Contact0", "Contact1", "Contact2", "Contact3"] if contact == 0 else ["Contact%d" % contact]):
+		var out := {"scalar": 1.0, "parts": {}}
+		var said := false
+		for r: Dictionary in maps.get(map, []):
+			var tag := int(r["tag"])
+			var text := str(r["value"])
+			var got := func() -> float:  # (a formula: the first map's that has the tag; the files give them alike)
+				return text.to_float() if text.is_valid_float() else formula_with(g, power, tag, values)
+			if tag == TAG_BASE_DAMAGE:
+				out["scalar"] = got.call()
+				said = true
+			for kind: String in PAYLOAD_ELEMENTS:
+				var low: int = PAYLOAD_ELEMENTS[kind]
+				if tag == low or tag == low + 0x10:
+					var d: float = got.call()
+					if d > 0.0:
+						var part: Array = (out["parts"] as Dictionary).get_or_add(kind, [0.0, 0.0])
+						part[0 if tag == low else 1] = d
+		if contact > 0 or float(out["scalar"]) != 0.0 and (said or map == "Contact0") or not (out["parts"] as Dictionary).is_empty():
+			return out
+	return {"scalar": 0.0, "parts": {}}
+
+
+## The values a monster power's formula reads: the monster levels table's damage (`table`, as above).
+static func damage_values(power: String, table: Dictionary) -> Dictionary:
+	var values := context(power, 1)
+	var t := 0
+	for kind: String in PAYLOAD_ELEMENTS:
+		var of: Array = table.get(kind, [0.0, 0.0])
+		values[CLASS_DAMAGE_MIN + 2 * t] = float(of[0])
+		values[CLASS_DAMAGE_MIN + 2 * t + 1] = float(of[1])
+		t += 1
+	return values
+
+
+static func formula_with(g: Object, power: String, tag: int, values: Dictionary) -> float:
+	return float((g.call("power_evaluate", power, tag, values, "maximum", 0) as Dictionary).get("value", 0.0))
+
+
+## Whether contact `n` of a power is a plain melee strike (its SpellFunc 0).
+const TAG_SPELL_FUNC := 0x50020
+const FUNC_STRIKE := 0x1000
+
+
+static func strikes_at(g: Object, power: String, n: int) -> bool:
+	return (info_of(g, power).get("maps", {}) as Dictionary).get("Contact%d" % n, []).any(func(r: Dictionary) -> bool:
+		return int(r["tag"]) == TAG_SPELL_FUNC and str(r["value"]) == str(FUNC_STRIKE))
+
+
 ## What a power's contact hits (its contact map's Payload Type 0x50820, Payload Param 0 0x50830 and 1
 ## 0x50840, Payload Pie Use Actor Facing 0xB01B0): {type, p0, p1, pie_facing}; a combo stage's own
 ## contact map (ContactN) when it has one, else Contact0. {} when the map names no payload type (a

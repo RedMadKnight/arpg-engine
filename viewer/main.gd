@@ -10057,7 +10057,8 @@ static func _mod(mods: PackedFloat32Array, i: int) -> float:
 ## A monster's blow, per kind of damage: each kind's table damage at the monsters' level times the
 ## monster's own modifier for it, plus up to its range likewise (its middle unless `rolled`). A
 ## monster whose file gives no damage of any kind hits with the table's physical blow (monster_hit).
-func monster_blow(piece: Node3D, rolled := true) -> Dictionary:
+## With `power`, what that power's payload makes of it (SkillsLib.payload_damage).
+func monster_blow(piece: Node3D, rolled := true, power := "", contact := 0, payload := {}) -> Dictionary:
 	_monster_levels(_native_game())
 	var mods := _monster_mods(piece)
 	var out := {}
@@ -10067,8 +10068,40 @@ func monster_blow(piece: Node3D, rolled := true) -> Dictionary:
 		var d := low + (randf() * spread if rolled else spread * 0.5)
 		if d > 0.0:
 			out[k[0]] = d
-	if out.is_empty():
+	var g := _native_game()
+	if payload.is_empty() and not power.is_empty() and g != null and bool(g.call("has", power)):
+		var key := "%s|%d|%d" % [power, contact, monster_level()]
+		if not payload_damages.has(key):
+			payload_damages[key] = SkillsLib.payload_damage(g, power, _damage_table(), contact)
+		payload = payload_damages[key]
+	if out.is_empty() and (payload.is_empty() or (payload["parts"] as Dictionary).is_empty()):
 		out["physical"] = monster_hit(rolled)
+	return out if payload.is_empty() else payload_blow(out, payload, rolled)
+
+
+## The monster levels table's damage at the monsters' level: kind -> [min, delta].
+func _damage_table() -> Dictionary:
+	_monster_levels(_native_game())
+	var table := {}
+	for k: Array in MONSTER_DAMAGE_KINDS:
+		table[k[0]] = [_level_column(k[2]), _level_column(k[2] + 1)]
+	return table
+
+
+var payload_damages := {}  # "power|contact|monsters' level" -> SkillsLib.payload_damage
+
+
+## A monster's own damage `own` (per kind) as a payload deals it: times its scalar, its own elements on top.
+static func payload_blow(own: Dictionary, of: Dictionary, rolled := true) -> Dictionary:
+	var out := {}
+	for k: String in own:
+		if float(own[k]) * float(of["scalar"]) > 0.0:
+			out[k] = float(own[k]) * float(of["scalar"])
+	for k: String in of["parts"]:
+		var part: Array = of["parts"][k]
+		var d := float(part[0]) + float(part[1]) * (randf() if rolled else 0.5)
+		if d > 0.0:
+			out[k] = float(out.get(k, 0.0)) + d
 	return out
 
 
@@ -23549,7 +23582,7 @@ func _harmless(power: String) -> bool:
 
 
 ## A monster's blow or shot lands on a pet, the follower or (charm) a monster `who` (see above).
-func _lands_on_ally(piece: Node3D, who: Node3D, reach: float, power: String, shot: bool) -> void:
+func _lands_on_ally(piece: Node3D, who: Node3D, reach: float, power: String, shot: bool, contact := 0, payload := {}) -> void:
 	if not is_instance_valid(who) or not _enemy_alive(who):
 		return
 	var d := who.position - piece.position
@@ -23563,7 +23596,9 @@ func _lands_on_ally(piece: Node3D, who: Node3D, reach: float, power: String, sho
 	if _harmless(power):
 		return
 	var level := monster_level()
-	var blow := monster_blow(piece)
+	var blow := monster_blow(piece, true, power, contact, payload)
+	if blow.is_empty():  # (a payload that deals nothing)
+		return
 	var pet := who.has_meta("hero_pet")
 	var total := 0.0
 	var kind := "physical"
@@ -23953,6 +23988,12 @@ func _step_hunter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: 
 						run["contacts_left"] = int(run.get("contacts_left", 0)) + 1
 						get_tree().create_timer(at + 0.001 * n).timeout.connect(_swing_more.bind(piece, swing, power, run, n))
 				piece.set_meta("swing_at", now + last)
+			elif run.is_empty() and not shot and length > 0.0 and g != null and not power.is_empty():
+				for m: Array in _contact_moments(player):  # a plain power's further strikes (a double swing), each its own share
+					var n := int(m[0])
+					if n > 0 and SkillsLib.strikes_at(g, power, n) and (power_scripts == null or bool(power_scripts.call("contact_enabled", power, n))):
+						get_tree().create_timer(clampf(float(m[1]), contact, maxf(length, contact)) + 0.001 * n).timeout.connect(
+								_strike_more.bind(piece, swing, power, reach, n))
 			piece.set_meta("swing_run", run)
 			piece.set_meta("swing_power", power)
 			piece.set_meta("swing_end_at", now + maxf(length, contact))  # its animation over: its End (_spell_end)
@@ -24115,6 +24156,13 @@ func _swing_contact(target: Variant, swing: int, power: String, reach: float, sh
 		_monster_lands(piece, reach, power)
 
 
+## A plain swing's contact `n` after its first, when it is still the monster's current swing.
+func _strike_more(target: Variant, swing: int, power: String, reach: float, n: int) -> void:
+	if is_instance_valid(target) and int((target as Node3D).get_meta("swing", 0)) == swing \
+			and not (target as Node3D).get_meta("dead", false):
+		_monster_lands(target, reach, power, false, Vector3(NAN, 0, 0), 0.0, -1, null, n)
+
+
 ## A scripted swing's contact `n` after its first; the last one ends the run.
 func _swing_more(target: Variant, swing: int, power: String, run: Dictionary, n: int) -> void:
 	if not is_instance_valid(target) or int((target as Node3D).get_meta("swing", 0)) != swing:
@@ -24192,33 +24240,35 @@ func _monster_shot(piece: Node3D, power: String, reach := RANGED_REACH) -> void:
 	var speed := _monster_projectile_speed(piece)
 	var lift := Vector3(0, 0, PROJECTILE_HEIGHT)
 	var node: Node3D = effect_at(String(looks["projectile"]), start + lift, atan2(way.y, way.x))
-	var m := {"at": 0.0, "done": false, "tween": null}
+	# (held here, not by the lambdas themselves: one freed on the way is an error at each of their calls)
+	var m := {"at": 0.0, "done": false, "tween": null, "node": node, "piece": piece, "foe": foe}
 	var finish := func(spot: Vector3, struck: bool) -> void:
 		m["done"] = true
 		if m["tween"] != null:
 			(m["tween"] as Tween).kill()
-		if node != null and is_instance_valid(node):
-			ParticleSystem.let_go(node)
-		if spell_effects != null and is_instance_valid(piece) and bool(spell_effects.call("impacts", power)):
-			spell_effects.call("impact", piece, power, spot)  # its impact effect where it lands (a web)
+		if is_instance_valid(m["node"]):
+			ParticleSystem.let_go(m["node"])
+		if spell_effects != null and is_instance_valid(m["piece"]) and bool(spell_effects.call("impacts", power)):
+			spell_effects.call("impact", m["piece"], power, spot)  # its impact effect where it lands (a web)
 		if struck:  # its explosion and impact on the one touched, its damage (_monster_lands)
-			_monster_lands(piece, INF, power, true, Vector3(NAN, 0, 0), 0.0, -1, foe)
+			_monster_lands(m["piece"], INF, power, true, Vector3(NAN, 0, 0), 0.0, -1, m["foe"])
 		else:
 			for kind: String in ["explosion", "ground"]:
 				if looks.has(kind):
 					_power_effect(String(looks[kind]), spot)
 	# whether the hero is touched between `a` and `b` along the way
 	var touches := func(a: float, b: float) -> bool:
-		if hero_dead or walker == null or not is_instance_valid(foe) or not _enemy_alive(foe):
+		if hero_dead or walker == null or not is_instance_valid(m["foe"]) or not _enemy_alive(m["foe"]):
 			return false
-		var d := Vector2(foe.position.x, foe.position.y) - (Vector2(start.x, start.y) + Vector2(way.x, way.y) * a)
-		return _off_segment(d, Vector2(way.x, way.y), b - a) <= MISSILE_RADIUS + _size(foe)
+		var at: Node3D = m["foe"]
+		var d := Vector2(at.position.x, at.position.y) - (Vector2(start.x, start.y) + Vector2(way.x, way.y) * a)
+		return _off_segment(d, Vector2(way.x, way.y), b - a) <= MISSILE_RADIUS + _size(at)
 	var move := func(d: float) -> void:
 		if bool(m["done"]):
 			return
 		var t := d / maxf(far, 0.01)
-		if node != null and is_instance_valid(node):
-			node.position = start + lift + way * d + Vector3(0, 0, (LOB_HEIGHT if lobbed else 0.0) * 4.0 * t * (1.0 - t))
+		if is_instance_valid(m["node"]):
+			(m["node"] as Node3D).position = start + lift + way * d + Vector3(0, 0, (LOB_HEIGHT if lobbed else 0.0) * 4.0 * t * (1.0 - t))
 		if lobbed:
 			m["at"] = d
 			return
@@ -24263,7 +24313,7 @@ func _monster_projectile_speed(piece: Node3D) -> float:
 ## A spell effect's payload (spell_effects.gd) gives where its area is centred (`centre`, else the
 ## monster), a knockback of its own (`knock` > 0) and its delivery (`delivery` >= 0, else its power's).
 func _monster_lands(target: Variant, reach: float, power := "", shot := false, centre := Vector3(NAN, 0, 0),
-		knock := 0.0, delivery_of := -1, victim: Variant = null) -> void:
+		knock := 0.0, delivery_of := -1, victim: Variant = null, contact := 0, payload := {}) -> void:
 	# untyped: the timer may fire after the world was built again and the monster freed
 	if hero_dead or not is_instance_valid(target) or walker == null:
 		return
@@ -24277,13 +24327,13 @@ func _monster_lands(target: Variant, reach: float, power := "", shot := false, c
 	var other := not at_hero and is_instance_valid(chosen) and _enemy_alive(chosen as Node3D)
 	if is_nan(centre.x):  # a blow or shot at its enemy: a pet, the follower, a monster (gone: nothing)
 		if other:
-			_lands_on_ally(piece, chosen as Node3D, reach, power, shot)
+			_lands_on_ally(piece, chosen as Node3D, reach, power, shot, contact, payload)
 			return
 		if not at_hero or _is_charmed(piece):
 			return
 	else:  # an area about a spot: its enemy within it too; a charmed monster's never on the hero
 		if other and _flat_distance((chosen as Node3D).position, centre) <= reach * 1.3 + _size(chosen as Node3D):
-			_lands_on_ally(piece, chosen as Node3D, INF, power, true)
+			_lands_on_ally(piece, chosen as Node3D, INF, power, true, contact, payload)
 		if _is_charmed(piece):
 			return
 	var d := walker.position - (piece.position if is_nan(centre.x) else centre)
@@ -24327,7 +24377,9 @@ func _monster_lands(target: Variant, reach: float, power := "", shot := false, c
 	# or ranged reduction (by the blow's delivery), the elites' reduction, the armour, the absorbs and
 	# the class's reduction, each multiplied (no caps); then a block takes a flat amount off
 	var level := monster_level()
-	var blow := monster_blow(piece)
+	var blow := monster_blow(piece, true, power, contact, payload)
+	harmless = harmless or blow.is_empty()  # (a payload that deals nothing: its controls alone)
+	thorny = thorny and not harmless
 	var total := 0.0
 	var kind := "physical"
 	var dot_parts := {}  # kind -> its part after resistance (braki2 241)

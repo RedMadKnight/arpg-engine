@@ -10656,7 +10656,7 @@ func _die(g: Object, piece: Node3D) -> void:
 		if _ragdoll_falls(piece):
 			return
 		_tip_over(piece)
-	get_tree().create_timer(fall + 0.05).timeout.connect(_lie_dead.bind(g, piece))
+	get_tree().create_timer(fall + 0.05).timeout.connect(Alive.then(piece, func(piece: Node3D) -> void: _lie_dead(g, piece)))
 
 
 ## How a monster dies (braki 64). The death animation and its dead pose: by the killing blow's
@@ -10717,7 +10717,7 @@ func _death_replacement(g: Object, piece: Node3D, blow: Dictionary) -> bool:
 		for m: Variant in meshes:
 			if is_instance_valid(m):
 				(m as MeshInstance3D).visible = false)
-	get_tree().create_timer(REPLACED_GONE).timeout.connect(_corpse_gone.bind(piece))
+	get_tree().create_timer(REPLACED_GONE).timeout.connect(Alive.then(piece, _corpse_gone))
 	return true
 
 
@@ -10775,7 +10775,7 @@ func _ragdoll_falls(piece: Node3D, wait := 0.05) -> bool:
 			player.stop(true)
 			player.active = false
 		physics.drop_bones(sk, parts, 0.25, Callable(), rd.get("mat", {}), rd["joints"])))
-	get_tree().create_timer(maxf(wait, 0.0) + RAGDOLL_LIE).timeout.connect(_settle_dead.bind(piece))
+	get_tree().create_timer(maxf(wait, 0.0) + RAGDOLL_LIE).timeout.connect(Alive.then(piece, _settle_dead))
 	return true
 
 
@@ -10940,7 +10940,7 @@ func _lie_dead(g: Object, piece: Node3D) -> void:
 	if not is_instance_valid(piece) or piece.get_meta("ragdolled", false):
 		return
 	var lie := _act_once(g, piece, int(piece.get_meta("dead_tag", TAG_DEAD)), true, 0.2, false)
-	get_tree().create_timer(maxf(lie, 0.0) + 0.05).timeout.connect(_stand_check.bind(piece))
+	get_tree().create_timer(maxf(lie, 0.0) + 0.05).timeout.connect(Alive.then(piece, _stand_check))
 
 
 ## A body still standing after its death and Dead pose (a pose the game's physics would drop: the
@@ -10954,7 +10954,7 @@ func _stand_check(piece: Node3D) -> void:
 		if _ragdoll_falls(piece):
 			return
 		wait = _tip_over(piece)
-	get_tree().create_timer(wait + 0.05).timeout.connect(_settle_dead.bind(piece))
+	get_tree().create_timer(wait + 0.05).timeout.connect(Alive.then(piece, _settle_dead))
 
 
 ## The sounds an actor's own events (actor_info "events", attach kind 3) play on a message: 25 when
@@ -11017,7 +11017,7 @@ func _corpse_life(piece: Node3D) -> void:
 			var oldest: Node3D = corpses.pop_front()
 			_fade_corpse(oldest, float(oldest.get_meta("corpse_fade", 0.0)) if oldest.has_meta("corpse_fade") else 0.0)
 	elif int(tags.get(TAG_REMOVES_CORPSE, 0)) != 0:
-		get_tree().create_timer(until).timeout.connect(_fade_corpse.bind(piece, fade))
+		get_tree().create_timer(until).timeout.connect(Alive.then(piece, _fade_corpse.bind(fade)))
 	elif not _in_script(piece):  # kept while its place is near the hero (the game's active
 		kept_corpses.append(piece)            # scenes), gone once it is not (317); a script's stays
 	piece.set_meta("corpse_still", true)  # its death played: a held pose, its player stopped (318)
@@ -27927,7 +27927,7 @@ func kill_scripted(piece: Node3D) -> bool:
 			_break_when_reached(g, piece)
 		elif _rock_over(piece) != null:  # a rock hangs over it (Cain's bridge): it gives way when that hits
 			piece.set_meta("awaits_rock", true)
-			get_tree().create_timer(ROCK_WAIT).timeout.connect(_give_way.bind(piece))
+			get_tree().create_timer(ROCK_WAIT).timeout.connect(Alive.then(piece, _give_way))
 		else:  # none to beat on it, nothing over it: it falls now
 			_give_way(piece)
 		return true

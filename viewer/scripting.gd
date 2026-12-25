@@ -52,6 +52,7 @@ const FILTER_STRING_HASH := 7
 const FILTER_VARIABLE := 21  # a conductor's message: the actor its proxy links by that name (our reading)
 const FILTER_CONVERSATION := 11
 const SCRIPT_TAGS := [0x80208, 0x85000, 0x85001, 0x85002, 0x85003, 0x85004]
+const TAG_ACTOR_SCRIPT := 0x10173  # actor tag Script: one every actor of its kind runs, placed or put out
 const TAG_CONVERSATION_LIST := 0x80700
 const TAG_GENERIC_CONVERSATION := 0x80f00
 const TAG_GENERIC_CONVERSATION_LIST := 0x80f01
@@ -137,6 +138,7 @@ const FILTER_LINK_GROUP := 21  # Actor Killed on an actor whose marker links to 
 const FILTER_ACTOR := 4  # an actor SNO
 const QUEUE_FADE_MS := 4000  # the longest a queued fade waits for the walk before it (ours)
 const FILTER_QUEST := 15
+const FILTER_OWN_SPAWNED := 25  # Actor Spawned: what the script's own spawner put out (our reading: one script)
 
 
 func setup(the_main: Node, game: Object, the_quests: RefCounted) -> void:
@@ -298,6 +300,8 @@ static func _own_place(msg: Dictionary) -> int:
 func _fits(msg: Dictionary, host: float, params: Array, vm: Lua = null) -> bool:
 	var filters: Array = msg["filters"]
 	for i in mini(filters.size(), params.size()):
+		if int(filters[i]["kind"]) == FILTER_OWN_SPAWNED and not is_same(params[0], host):
+			return false
 		if _param_fits(filters[i], host, params[i], vm):
 			continue
 		# spawned with no spawner known, or a scene naming what comes where its spawner stands (ours)
@@ -854,6 +858,9 @@ func world_ready(entries: Array) -> void:
 					var path := "Script\\" + name + ".scr"
 					if _vm(path) != null:
 						hosts.append(path)
+		var own := _own_script(String(m.get("actor", "")))
+		if not own.is_empty() and not hosts.has(own):
+			hosts.append(own)
 		var piece: Node3D = e.get("piece")
 		if piece != null:
 			piece.set_meta("script_id", id)
@@ -869,13 +876,7 @@ func world_ready(entries: Array) -> void:
 		for t in [TAG_PRIMARY_GROUP, TAG_SECONDARY_GROUP]:
 			if tags.has(t):
 				_join_group(id, int(tags[t]))  # (its death may be its group's: Wortham's cultists)
-		for path: String in hosts:
-			var v := _vm(path)
-			for mi in (v["messages"] as Array).size():
-				if int(v["messages"][mi]["event"]) in PLACE_EVENTS:
-					watched.append([id, path, mi, v["messages"][mi]])
-				elif int(v["messages"][mi]["event"]) in TOLD_EVENTS:
-					(hears.get_or_add(int(v["messages"][mi]["event"]), []) as Array).append([id, path, v["messages"][mi]])
+		watched.append_array(_listens(id))
 		# Start Disabled (marker tag 0x80801, d3sno): it waits unseen for a script's ActorEnable (Cain
 		# comes out of the door, then the Cain of the bridge after it); a portal's below
 		if int(tags.get(TAG_START_DISABLED, 0)) != 0 and not tags.has(TAG_PORTAL_DEST):
@@ -2320,18 +2321,53 @@ func _open_doors() -> void:
 			main.call("open_settled", _piece(id))
 
 
+## An actor's own script (its actor's tag Script), "" none. The followers' and the hero's (Hireling,
+## PlayerCallouts: talk only) are not run: they are put out by adopt_piece, or not at all, and what keeps
+## their callouts apart (cooldowns, silences) is not done.
+var _own_scripts := {}  # actor path -> script path
+func _own_script(actor: String) -> String:
+	if actor.is_empty() or g == null:
+		return ""
+	if not _own_scripts.has(actor):
+		var sno := int(((g.call("actor_info", actor) as Dictionary).get("sno_tags", {}) as Dictionary).get(TAG_ACTOR_SCRIPT, -1)) \
+				if bool(g.call("has", actor)) else -1
+		var name := String(g.call("sno_name", 35, sno)) if sno > 0 else ""
+		var path := "Script\\" + name + ".scr"
+		_own_scripts[actor] = path if not name.is_empty() and not _vm(path).is_empty() else ""
+	return _own_scripts[actor]
+
+
+## What an actor's scripts listen for: the told events are put among `hears`, the place and time ones given
+## back, for _places_of.
+func _listens(id: float) -> Array:
+	var out := []
+	for path: String in actors[id]["hosts"]:
+		var messages: Array = _vm(path).get("messages", [])
+		for mi in messages.size():
+			var event := int(messages[mi]["event"])
+			if event in PLACE_EVENTS:
+				out.append([id, path, mi, messages[mi]])
+			elif event in TOLD_EVENTS:
+				(hears.get_or_add(event, []) as Array).append([id, path, messages[mi]])
+	return out
+
+
 ## The places the watched messages are about, one entry for each: [id, script path, message index,
 ## message, place (null: not there yet), when it is looked at next, then what _process works out once].
 func _place_watched() -> void:
+	watched = _places_of(watched)
+
+
+func _places_of(messages: Array) -> Array:
 	var out := []
-	for w: Array in watched:
+	for w: Array in messages:
 		var own: bool = int(w[3]["event"]) == EV_HEART_BEAT
 		var places := [w[0]] if own else _centres(w[0], w[3])
 		if places.is_empty():
 			places = [null]
 		for place: Variant in places:
 			out.append([w[0], w[1], w[2], w[3], place, 0])
-	watched = out
+	return out
 
 
 ## How fast an actor runs in the game: its monster's Running_Rate (modifier 55, d3sno
@@ -2973,6 +3009,10 @@ func _spawn_actor(monster: String, at: Vector3, marker: Dictionary, groups: Arra
 	actors[nid] = {"marker": marker, "piece": piece, "actor": monster, "hosts": [], "range": "",
 			"alive": true, "deleted": false, "spawned": true, "groups": [],
 			"name": monster.get_file().get_basename()}
+	var own := _own_script(monster)
+	if not own.is_empty():
+		actors[nid]["hosts"] = [own]
+		watched.append_array(_places_of(_listens(nid)))
 	actors[nid]["marker"] = main.call("way_put_out", monster, piece.position, marker)
 	_way_ids.clear()
 	for gh: int in groups:

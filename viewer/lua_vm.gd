@@ -162,6 +162,8 @@ func _init() -> void:
 	globals.set_value("print", func(a: Array) -> Array:
 		print("lua: ", " ".join(a.map(func(x: Variant) -> String: return to_text(x))))
 		return [])
+	# (gives back what it is given; one that fails does not end the script: ours)
+	globals.set_value("assert", func(a: Array) -> Array: return a)
 	globals.set_value("next", func(a: Array) -> Array: return lua_next(_arg(a, 0), _arg(a, 1)))
 	globals.set_value("pairs", func(a: Array) -> Array: return [globals.get_value("next"), _arg(a, 0), null])
 	globals.set_value("ipairs", func(a: Array) -> Array:

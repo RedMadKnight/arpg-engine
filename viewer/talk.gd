@@ -574,7 +574,8 @@ func _next_line() -> void:
 		finished.emit()
 		return
 	var line: Dictionary = queue.pop_front()
-	var speaker: Node3D = line["speaker"]
+	var said_by: Variant = line["speaker"]  # (may be gone since the talk began)
+	var speaker: Node3D = said_by if is_instance_valid(said_by) else null
 	line_left = float(line["seconds"])
 	if audio != null:
 		audio.call("play_voice", line["voice"])

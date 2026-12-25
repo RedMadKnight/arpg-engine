@@ -225,11 +225,12 @@ static func _targets(s: Object, main: Node, put: Callable) -> void:
 		var p: Node3D = s.call("_piece", s.call("_arg", a, 0))
 		if p != null and p != main.get("walker"):
 			var on := bool(s.call("_truth", a, 1))
-			untarget(p, not on)
 			var inst: Dictionary = s.get("current")
 			if not inst.is_empty():
 				var off: Dictionary = inst.get_or_add("untargeted", {})
-				off[p] = not on
+				if not off.has(p):
+					off[p] = int(p.get_meta("untargetable", 0)) != 0  # as it was before (a scene's own stays)
+			untarget(p, not on)
 		return [])
 	put.call("ActorSnapFaceAbsolute", func(a: Array) -> Array:  # (actor, degrees)
 		var p: Node3D = s.call("_piece", s.call("_arg", a, 0))
@@ -244,13 +245,27 @@ static func untarget(p: Node3D, off: bool) -> void:
 	p.set_meta("untargetable", 1 if off else 0)
 
 
+## A running power's script switches a foe's thinking: how it was before, for put_back.
+static func note_stilled(s: Object, p: Node3D) -> void:
+	var inst: Dictionary = s.get("current")
+	if not inst.is_empty():
+		var stilled: Dictionary = inst.get_or_add("stilled", {})
+		if not stilled.has(p):
+			stilled[p] = bool(p.get_meta("ai_off", false))
+
+
 ## A power cut with its script still waiting: whom it made untargetable or held is let go (ours).
 static func put_back(s: Object, inst: Dictionary) -> void:
 	var off: Dictionary = inst.get("untargeted", {})
 	for p: Variant in off:
-		if is_instance_valid(p) and bool(off[p]):
-			untarget(p, false)
+		if is_instance_valid(p) :
+			untarget(p, bool(off[p]))
 	inst.erase("untargeted")
+	var stilled: Dictionary = inst.get("stilled", {})
+	for p: Variant in stilled:
+		if is_instance_valid(p):
+			p.set_meta("ai_off", stilled[p])
+	inst.erase("stilled")
 	for p: Variant in inst.get("holds", []):
 		detach(s, p)
 	inst.erase("holds")

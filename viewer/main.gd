@@ -2943,11 +2943,10 @@ func _start_marker() -> Dictionary:
 		return first_start
 	if start_points.is_empty():
 		return {}
-	for e: Dictionary in BossLib.all(_native_game()):  # the game left in a boss's world: where its portal leads,
-		if _in_boss_worlds(e):  # as the fight starts there (Adria's scene waits at it, and her arena has no way out)
-			for m: Dictionary in start_points:
-				if int(e["entrance"]) >= 0 and int(m.get("dest_entrance", -2)) == int(e["entrance"]):
-					return m
+	var fight := _boss_fight()  # the game left in a boss's world: where its portal leads, as the fight
+	for m: Dictionary in start_points if not fight.is_empty() else []:  # starts there (Adria's scene waits at it)
+		if int(fight["entrance"]) >= 0 and int(m.get("dest_entrance", -2)) == int(fight["entrance"]):
+			return m
 	if town_waypoints.is_empty():
 		# the game left in a world with no save point reached: by the way it was come in by (ours)
 		var last := way_back_to(ways, String(current_hero.get("came_from", "")))

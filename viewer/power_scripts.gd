@@ -2593,6 +2593,7 @@ func _hydra_last() -> void:
 	_h("ActorSetAIState", func(a: Array) -> Array:
 		var p := _piece(_arg(a, 0))
 		if p != null and p != main.walker:  # ours: idle stands still; another state lets a script-stilled foe go
+			HydraMonsters.note_stilled(self, p)
 			if int(_num(a, 1)) == int(AISTATE_IDLE):
 				p.set_meta("ai_off", true)
 				p.set_meta("ai_off_script", true)
@@ -3452,6 +3453,7 @@ func _hydra_summons() -> void:
 	_h("ActorEnableAI", func(a: Array) -> Array:  # (actor, on): an actor with its AI off stands (main.gd)
 		var p := _piece(_arg(a, 0))
 		if p != null and p != main.walker:
+			HydraMonsters.note_stilled(self, p)
 			p.set_meta("ai_off", not _truth(a, 1))
 		return [])
 	_h("ActorFadeAndDelete", func(a: Array) -> Array:  # (actor, seconds): out of the game at once

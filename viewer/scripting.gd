@@ -1200,23 +1200,28 @@ func _enter_phase(name: String, phase: int, moves_on := true) -> void:
 	if int(c["phase"]) != phase or c["stopped"]:
 		return  # its first handler moved it on
 	var seqs: Array = phases[phase]["sequences"]
+	c["starting"] = false
 	c["waiting"] = {}  # the once-only sequences not run yet: when none is left, the next phase
 	c["moves_on"] = moves_on
 	for s in seqs.size():
 		if not bool(seqs[s]["repeatable"]) and (left == null or (left as Array).has(s)):
 			c["waiting"][s] = true
+	for s in seqs.size():  # all listen before the first starts: its first words may be for another
+		for msg: Dictionary in seqs[s]["messages"]:  # (Imperius asks himself to talk, the hero beside him)
+			if int(msg["event"]) != -1 and (bool(seqs[s]["repeatable"]) or left == null or (left as Array).has(s)):
+				c["listen"].append({"msg": msg, "handler": "Phase_%d_Sequence_%d_Start" % [phase, s],
+						"repeat": bool(seqs[s]["repeatable"]), "seq": s})
+	c["starting"] = true  # not done (_phase_done) while its starts run, whatever they set off
 	for s in seqs.size():
-		var handler := "Phase_%d_Sequence_%d_Start" % [phase, s]
 		for msg: Dictionary in seqs[s]["messages"]:
 			if int(msg["event"]) == -1:
 				c["waiting"].erase(s)
 				if c.get("resumed", false) or (left != null and not (left as Array).has(s)):
 					continue
-				_run(vm, handler, own, "conductor %s seq %d" % [name, s], [name, phase, s])
+				_run(vm, "Phase_%d_Sequence_%d_Start" % [phase, s], own, "conductor %s seq %d" % [name, s], [name, phase, s])
 				if int(c["phase"]) != phase or c["stopped"]:
 					return  # it moved on: this phase's other sequences do not start
-			elif bool(seqs[s]["repeatable"]) or left == null or (left as Array).has(s):
-				c["listen"].append({"msg": msg, "handler": handler, "repeat": bool(seqs[s]["repeatable"]), "seq": s})
+	c["starting"] = false
 	_phase_done(name, phase)
 	_catch_up.call_deferred(name)
 
@@ -1329,7 +1334,7 @@ static func _runs_for(t: Dictionary, name: String, phase: int) -> bool:
 func _phase_done(name: String, phase: int) -> void:
 	var c: Dictionary = conductors[name]
 	var seqs: Array = c["info"]["phases"][phase]["sequences"]
-	if c["stopped"] or int(c["phase"]) != phase or not c["moves_on"] or seqs.is_empty() or not (c["waiting"] as Dictionary).is_empty():
+	if c["stopped"] or c.get("starting", false) or int(c["phase"]) != phase or not c["moves_on"] or seqs.is_empty() or not (c["waiting"] as Dictionary).is_empty():
 		return
 	if seqs.any(func(q: Dictionary) -> bool: return bool(q["repeatable"])):
 		return

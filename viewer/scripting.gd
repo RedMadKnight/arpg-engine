@@ -2199,6 +2199,8 @@ func killed(piece: Node3D) -> void:
 	if a.is_empty():
 		return
 	for gh: int in a.get("groups", []):
+		if gh == 0:
+			continue  # (a group tag naming none)
 		var left := false
 		for other: float in by_group.get(gh, []):
 			if actors[other]["alive"] and (actors[other].get("spawned", false) or _placed_foe(other)):

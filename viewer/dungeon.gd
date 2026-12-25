@@ -1444,7 +1444,9 @@ func _depths() -> Dictionary:
 
 ## Every exit of a fixed tile leads somewhere: into the cell beyond it, or a new plain cell (a dead end).
 ## With the generator's Patch Exits (0xD0042) the new cell is the game's patched dead end: of the main
-## set, flagged "dead_end", its scene only from the Dead End Cap tiles (braki2 191).
+## set, flagged "dead_end", its scene only from the Dead End Cap tiles (braki2 191). Without it, and
+## with no tile of that one exit to close it, a side whose Border tag names what stands there keeps that
+## (Westmarch's lone houses, all their sides open and walled by filler: a new cell was the same house again).
 func _close_exits() -> void:
 	var patch := int((gen.get("tags", {}) as Dictionary).get(TAG_PATCH_EXITS, 0)) != 0
 	var fixed: Array = cells.keys().filter(func(at: Vector2i) -> bool: return _fixed(at))
@@ -1454,11 +1456,20 @@ func _close_exits() -> void:
 				continue
 			var m: Vector2i = at + STEP[d]
 			if not cells.has(m):
+				if not patch and _borders(cells[at]["tile"], STEP[d]) and not (gen.get("tiles", []) as Array).any(
+						func(t: Dictionary) -> bool: return int(t.get("exits", 0)) == int(BACK[d])):
+					continue
 				_put(m, {}, int(cells[at]["cmd"]))
 				if patch:
 					cells[m]["dead_end"] = true
 			if not _fixed(m) or _exits_of(m) & int(BACK[d]):
 				_link(at, d)
+
+
+## Whether a tile asks for a border tile in the cell `step` away.
+func _borders(tile: Dictionary, step: Vector2i) -> bool:
+	var tags: Dictionary = tile.get("tags", {})
+	return TAG_BORDERS.any(func(b: Array) -> bool: return b[1] == step and int(tags.get(int(b[0]), 0)) != 0)
 
 
 ## A cell's exits as they stand: a fixed tile's, a plain cell's links.

@@ -8729,7 +8729,7 @@ func _order(hit: Node3D, at: Vector2, ground: Variant = null) -> void:
 		way_target = {}
 		_go_attack(hit, _generator_slot())  # a monster: the hero walks up to it and strikes
 		return
-	if hit != null and walker != null and walk_map != null and not _talker(hit) and _use_item(hit).is_empty() \
+	if hit != null and walker != null and walk_map != null and not _talker(hit) and not _usable(hit) \
 			and not _is_waypoint(hit) and not _is_shrine(hit) and not _breakable(hit) and not hit.has_meta("hero_portal") \
 			and _gizmo_of(hit) != GIZMO_STASH and not _is_switch(hit) and _go_to_way(hit.position, true):
 		return  # a portal (or what else stands at a way, nothing to use) clicked: the hero goes through it
@@ -8749,7 +8749,7 @@ func _order(hit: Node3D, at: Vector2, ground: Variant = null) -> void:
 				_set_passage(twin, false)  # a gate shut again blocks the way
 			_viewer_status("%s: back to its standing animation" % hit.name)
 			return
-		if walker != null and walk_map != null and (_talker(hit) or not _use_item(hit).is_empty() or _is_waypoint(hit)
+		if walker != null and walk_map != null and (_talker(hit) or _usable(hit) or _is_waypoint(hit)
 				or _is_shrine(hit) or _breakable(hit) or hit.has_meta("hero_portal") or _gizmo_of(hit) == GIZMO_STASH
 				or _is_rift_obelisk(hit) or _is_switch(hit)):
 			# an object the hero can use (a chest, a door, a log): the hero walks to it, then uses it
@@ -11774,6 +11774,12 @@ func _use_item(piece: Node3D) -> Dictionary:
 			if String(item["tag"]).to_lower() == tag.to_lower():
 				return item
 	return {}
+
+
+## Whether an object is one the hero uses: it has a use animation, or it is a chest he may open with none
+## (the pile of bodies the mystic lies under, the miner's ore, the armourer's scabbard).
+func _usable(piece: Node3D) -> bool:
+	return not _use_item(piece).is_empty() or (_gizmo_of(piece) == GIZMO_CHEST and not _not_for_hero(piece))
 
 
 ## Whether a placed actor is a living friendly creature the hero can talk to (townsfolk, vendors).
@@ -25947,7 +25953,7 @@ func _pad_object(pieces: Array, aim: Vector2, reach: float, height: float, angle
 		found = nearest.call(kind)
 		if found != null:
 			return found
-	found = nearest.call(func(p: Node3D) -> bool: return not _use_item(p).is_empty() and not _breakable(p) and not _is_door(p))
+	found = nearest.call(func(p: Node3D) -> bool: return _usable(p) and not _breakable(p) and not _is_door(p))
 	if with_ways:
 		pad_way = _pad_way(aim, reach, maxf(height, WAY_CLIMB))
 	if found != null and not pad_way.is_empty():
@@ -27741,7 +27747,7 @@ func _hover() -> void:
 		_set_hovered(null)
 		return
 	var hit := _pick_actor(get_viewport().get_mouse_position(), false)
-	if hit != null and not hit.get_meta("creature", false) and _use_item(hit).is_empty() and not _is_waypoint(hit) \
+	if hit != null and not hit.get_meta("creature", false) and not _usable(hit) and not _is_waypoint(hit) \
 			and not _is_switch(hit):
 		hit = null  # scenery: not named
 	_set_hovered(hit)

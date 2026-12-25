@@ -906,6 +906,7 @@ func _illusions(piece: Node3D) -> void:
 		var copy: Node3D = main.spawn_monster(String(piece.get_meta("actor", "")), at, false)
 		if copy == null:
 			continue
+		main.takes_side(copy, piece)
 		copy.set_meta("illusion", true)
 		copy.set_meta("illusion_of", piece)
 		copy.set_meta("life_scale", 0.2)

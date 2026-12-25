@@ -35,6 +35,8 @@ func _run() -> void:
 	_outfit_checks()
 	_game_catalog_checks()
 	_attachment_checks()
+	_event_checks()
+	_blocking_checks()
 	_reparent_checks()
 	_let_go_checks()
 	_start_order_checks()
@@ -805,6 +807,15 @@ func _lua_checks() -> void:
 	var th = vm.start(vm.load_chunk(fn), [1.0, 2.0])
 	vm.resume(th)
 	check(th.done and th.failed == "" and th.results == [30.0], "Lua: an addition and a host call give 30: %s %s" % [th.results, th.failed])
+	# r0 = r0[1], returned (a constant operand: 256 and its number)
+	var field := {"upvalues": 0, "params": 1, "vararg": 0, "max_stack": 3, "constants": [1.0], "protos": [],
+			"code": PackedInt64Array([abc.call(Lua.GETTABLE, 0, 0, 256), abc.call(Lua.RETURN, 0, 2, 0)])}
+	var got = vm.start(vm.load_chunk(field), [Lua.LuaTable.new()])
+	vm.resume(got)
+	check(got.done and got.failed == "" and got.results == [null], "Lua: a field a table has not, read into the table's own register, is nil: %s" % got.failed)
+	got = vm.start(vm.load_chunk(field), [null])
+	vm.resume(got)
+	check(got.failed.contains("index a nil"), "Lua: a field of nil is an error")
 	vm.globals.set_value("Host", func(_a: Array) -> Variant: return Lua.Suspend.new("wait", 1.0))
 	th = vm.start(vm.load_chunk(fn), [1.0, 2.0])
 	vm.resume(th)
@@ -976,6 +987,82 @@ func _attachment_checks() -> void:
 	check(back.is_equal_approx(Attachments.transform_of(a.find("hp_helm"))), "bone rest x offset gives the hardpoint (bind pose)")
 	check(Attachments.offset(skel, a.find("default")).is_equal_approx(Transform3D()), "a hardpoint without a bone is used as it is")
 	skel.free()
+
+
+## What a script's message hears: its filters over the event's params, in their order; trigger shapes.
+func _event_checks() -> void:
+	var s: Node = load("res://viewer/scripting.gd").new()
+	var turned := Quaternion(Vector3(0, 0, 1), PI / 2)
+	s.actors = {
+		101.0: {"piece": null, "marker": {"position": Vector3.ZERO, "hash": 11, "links": [[22, 5]], "tags": {0x81005: 1, 0x80004: 10.0, 0x80005: 2.0}, "rotation": turned}, "actor": "", "name": "Box"},
+		102.0: {"piece": null, "marker": {"position": Vector3(3, 0, 0), "hash": 22, "links": [], "tags": {0x81005: 0, 0x81000: 7.0}}, "actor": "", "name": "Ball"},
+		103.0: {"piece": null, "marker": {"position": Vector3(90, 0, 0), "hash": 33, "links": [], "tags": {}}, "actor": "", "name": "Far"}}
+	s.by_group = {77: [102.0]}
+	var said := func(filters: Array) -> Dictionary: return {"event": 0, "filters": filters}
+	var f := func(kind: int, value := 0, text := "") -> Dictionary: return {"kind": kind, "value": value, "text": text}
+	check(s._fits(said.call([f.call(12), f.call(8)]), 101.0, [101.0, s.PLAYER]), "itself, by the hero")
+	check(not s._fits(said.call([f.call(12), f.call(8)]), 101.0, [102.0, s.PLAYER]), "another is not itself")
+	check(not s._fits(said.call([f.call(12), f.call(8)]), 101.0, [101.0, 102.0]), "an actor is not the hero")
+	check(s._fits(said.call([f.call(17, 77)]), 101.0, [102.0]) and not s._fits(said.call([f.call(17, 77)]), 101.0, [103.0]), "of a group")
+	check(s._fits(said.call([f.call(20)]), 101.0, [102.0]) and not s._fits(said.call([f.call(20)]), 101.0, [103.0]), "a marker it links to")
+	check(s._fits(said.call([f.call(21, 5)]), 101.0, [102.0]) and not s._fits(said.call([f.call(21, 6)]), 101.0, [102.0]), "a link's own group")
+	check(s._fits(said.call([f.call(7, 0, "ball")]), 101.0, [102.0]), "a marker's name")
+	check(s._in_trigger(101.0, Vector3(1, 9, 0)) and not s._in_trigger(101.0, Vector3(9, 1, 0)), "a box trigger: half its sides, turned")
+	check(s._apart(101.0, 102.0) == 3.0 and s._apart(101.0, null) > 1e6 and s._apart(101.0, 555.0) > 1e6, "someone not here is a world away")
+	s.actors[104.0] = {"piece": null, "marker": {"position": Vector3.ZERO, "hash": 44, "links": [], "tags": {}}, "actor": "", "name": "Friend", "away": true}
+	check(s._apart(101.0, 104.0) > 1e6 and not s._in_trigger(101.0, s._position(104.0)), "one left in another world too")
+	check(s._in_trigger(102.0, Vector3(9, 0, 0)) and not s._in_trigger(102.0, Vector3(11, 0, 0)), "a round trigger")
+	# a scene's handler moves it on: the phase it left hears the same event no more, the new one not yet
+	var vm: RefCounted = load("res://viewer/lua_vm.gd").new()
+	s.conductors["Scene"] = {"id": 9.0, "vm": vm, "phase": 1, "stopped": false, "proxy": 9.0, "waiting": {}, "moves_on": false,
+			"info": {"phases": []}, "global": [], "listen": []}
+	var ran := []
+	for h: String in ["A", "B", "C"]:
+		vm.globals.set_value(h, func(_a: Array) -> Array:
+			ran.append(h)
+			if h == "A":
+				s.conductors["Scene"]["phase"] = 2
+				s.conductors["Scene"]["listen"] = [{"msg": {"event": 5, "filters": []}, "handler": "C", "repeat": true, "seq": 0}]
+			return [])
+	s.conductors["Scene"]["listen"] = ["A", "B"].map(func(h: String) -> Dictionary:
+		return {"msg": {"event": 5, "filters": []}, "handler": h, "repeat": true, "seq": 0})
+	s._fire_conductor("Scene", 5, [], Callable())
+	check(ran == ["A"], "a phase left hears no more (%s)" % [ran])
+	s.conductors["Scene"]["waiting"] = {1: true}
+	check(s._left_of("Scene") == [1], "the sequences a saved scene still waits for")
+	check(s._called({"kind": 7, "value": 44, "text": ""}) == [104.0] and s._called({"kind": 7, "value": 0, "text": "FRIEND"}) == [104.0],
+			"the actors a trigger names, by hash and by name")
+	s.actors[105.0] = {"piece": null, "marker": {"position": Vector3.ZERO, "hash": 44}, "actor": "", "name": "Other"}
+	check(s._called({"kind": 7, "value": 44, "text": ""}) == [104.0, 105.0], "and one come later")
+	s.free()
+
+
+## What stands in a passage: a chest never closes it, a prop's mesh takes only the ground it stands on.
+func _blocking_checks() -> void:
+	var map := WalkMap.new()
+	for x in 20:
+		for y in 3:
+			map.heights[Vector2i(x, y)] = 0.0
+	check(map.cuts([Vector2i(9, 0), Vector2i(9, 1), Vector2i(9, 2)]), "squares across a passage part it")
+	check(not map.cuts([Vector2i(9, 0), Vector2i(9, 1)]), "one free beside them does not")
+	check(map.cuts([Vector2i(9, 0), Vector2i(9, 1)], {Vector2i(9, 2): true}), "unless another stands there")
+	check(not map.cuts([Vector2i(0, 0), Vector2i(1, 1), Vector2i(0, 2)]), "a pocket at the end is no way")
+	var wall := WalkMap.mesh_points(PackedVector3Array([Vector3(0, 0, 0), Vector3(5, 0, 0), Vector3(5, 0, 4)]))
+	var under := map.mesh_footprint(Transform3D(Basis.IDENTITY, Vector3(10.5, 3.0, 0)), wall)
+	check(under.has(Vector2i(5, 1)) and not under.has(Vector2i(5, 0)) and not under.has(Vector2i(5, 2)), "a mesh's own squares")
+	check(map.mesh_footprint(Transform3D(Basis.IDENTITY, Vector3(10.5, 3.0, 8)), wall).is_empty(), "walked under when high")
+	var kerb := WalkMap.mesh_points(PackedVector3Array([Vector3(0, 0, 0), Vector3(5, 0, 0), Vector3(5, 0, 1)]))
+	var low := Transform3D(Basis.IDENTITY, Vector3(10.5, 3.0, 0))
+	check(map.mesh_footprint(low, kerb).is_empty() and not map.mesh_footprint(low, kerb, -6.0).is_empty(), "a low one's own ground")
+	var whole := true
+	for n in 8:  # a wall blown up eightfold: no square of it missed
+		whole = whole and map.mesh_footprint(Transform3D(Basis.IDENTITY.scaled(Vector3(8, 8, 8)), Vector3(1, 3, 0)),
+				WalkMap.mesh_points(PackedVector3Array([Vector3(0, 0, 0), Vector3(5, 0, 0), Vector3(5, 0, 4), Vector3(0, 0, 0), Vector3(5, 0, 4), Vector3(0, 0, 4)]), 0.125)).has(Vector2i(n + 1, 1))
+	check(whole, "a big one has no holes")
+	var MainS := preload("res://viewer/main.gd")
+	var led: Dictionary = MainS.led_from(MainS.led_from({}, "Town", "Crypt"), "Crypt", "Deeper")
+	led = MainS.led_from(led, "Deeper", "Crypt")
+	check(led["Crypt"] == "Town" and led["Deeper"] == "Crypt", "back up from below, the way out still leads out")
 
 
 func _finish() -> void:

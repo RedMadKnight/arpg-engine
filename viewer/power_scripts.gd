@@ -400,11 +400,13 @@ func cast(power: String, target: Node3D, point: Vector3) -> Dictionary:
 
 ## A monster's or a placed actor's use of `power` (braki2 189, a chest's trap 132: an elite affix's on-spawn power, where it stands; its on-death
 ## power where it fell): the instance after OnStart, {} when the power does not run here (the caller
-## keeps the engine's own way). `target` may be null, `point` the ground it aims at.
-func cast_by(power: String, owner: Node3D, target: Node3D, point: Vector3) -> Dictionary:
+## keeps the engine's own way). `target` may be null, `point` the ground it aims at. `more`: what else the
+## instance knows from its start ("side", "aimed": effect_groups.gd _script_cast).
+func cast_by(power: String, owner: Node3D, target: Node3D, point: Vector3, more := {}) -> Dictionary:
 	if owner == null or not is_instance_valid(owner) or not bool(_file(power)["ok"]):
 		return {}
 	var inst := _instance(power, _id(owner), _id(target) if target != null else NO_ACTOR, point)
+	inst.merge(more, true)
 	_begin_cast(inst)
 	return inst
 
@@ -475,6 +477,12 @@ func contact_enabled(power: String, n: int) -> bool:
 	return n >= 0 and n < 4 and ((int(_file(power).get("contacts", 0xF)) >> n) & 1) == 1
 
 
+## Whether the power's script has a handler for contact `n`.
+func has_contact(power: String, n: int) -> bool:
+	var vm: Lua = _file(power).get("vm")
+	return vm != null and vm.globals.get_value("OnContact%d" % n) != null
+
+
 ## The cast's contact `n` (the index of its animation's contact keyframe): OnContact<n>, nothing when the
 ## script has no such handler (no fallback) or the cast was interrupted. The foes and things its payloads
 ## reached.
@@ -498,6 +506,9 @@ func finish(inst: Dictionary) -> void:
 	inst["ended"] = true
 	_call(inst, "OnEnd", [])
 	_end_beams_of(inst)
+	if inst.has("hid") and not threads.any(func(t: Dictionary) -> bool: return is_same(t["inst"], inst)):
+		_hide_piece(inst["hid"], false)  # over with its owner out of sight, and nothing left to show it (ours)
+		inst.erase("hid")
 
 
 ## A channel of the hero's ended (main.gd _end_channel: released, out of resource, interrupted): its
@@ -523,6 +534,9 @@ func interrupt(inst: Dictionary) -> void:
 	_call(inst, "OnInterrupt", [])
 	threads = threads.filter(func(t: Dictionary) -> bool: return not is_same(t["inst"], inst))
 	_end_beams_of(inst)
+	if inst.has("hid"):  # cut while its script had it out of sight: shown again (ours)
+		_hide_piece(inst["hid"], false)
+		inst.erase("hid")
 
 
 ## The beams an instance left when it is over (its tips: the game's die with the power).
@@ -689,6 +703,27 @@ static func _flat(a: Vector3, b: Vector3) -> float:
 	return Vector2(a.x - b.x, a.y - b.y).length()
 
 
+const SCRIPT_ACTORS := 2.0e9  # a marker without a body, among the actor numbers (ActorsLinkedByActor)
+const OPEN_REACH := 40        # squares searched for open ground near a cursor (ours)
+
+
+## The scripting number of a placed actor (a body's, or a bare marker's of ActorsLinkedByActor), or null.
+func _script_id(x: Variant) -> Variant:
+	var id: Variant = null
+	if x is float and x >= SCRIPT_ACTORS:
+		id = x - SCRIPT_ACTORS
+	else:
+		var p := _piece(x)
+		id = p.get_meta("script_id", null) if p != null and p != main.walker else null
+	return id if id != null and main.scripting.actors.has(id) else null
+
+
+func _hide_piece(piece: Variant, on: bool) -> void:
+	if is_instance_valid(piece):
+		(piece as Node3D).set_meta("power_hidden", on)
+		(piece as Node3D).visible = not on
+
+
 ## The actors the instance may target passing `inside` (a Callable (piece, size) -> bool), as numbers:
 ## the hero's power the foes as enemies, things that break, the hero as its ally; a monster's power the
 ## hero as its enemy, the other monsters (not itself) as its allies.
@@ -703,13 +738,16 @@ func _gather(inst: Dictionary, inside: Callable, about := Vector3.ZERO, reach :=
 	var hero_side := _hero_side(inst)
 	var owner := _piece(inst.get("owner", HERO))
 	# only what a blow may reach: a town's or a bog's thousands of plain things are never a target
+	var no_side := bool(inst.get("only_aimed", false))  # (a creature on no side: only the one it is aimed at)
 	var things := hero_side and bool(inst["wreckables"]) and not bool(main.call("_ignores_wreckables", String(inst["power"])))
-	for one: Variant in (main.call("blow_targets", things) if not bool(inst.get("players_only", false)) else []):
+	for one: Variant in (main.call("blow_targets", things) if not bool(inst.get("players_only", false)) and not no_side else []):
 		if not is_instance_valid(one) or not (one as Node3D).visible:
 			continue
 		var p := one as Node3D
+		if inst.get("ignores_pets", false) and bool(main.call("is_hero_ally", p)):
+			continue
 		if reach < INF:
-			var most: float = reach + float(main.PAYLOAD_SIZE) * maxf(1.0, p.basis.x.length())
+			var most: float = reach + float(main.call("_size", p))
 			if (p.position.x - about.x) * (p.position.x - about.x) + (p.position.y - about.y) * (p.position.y - about.y) > most * most:
 				continue
 		var foe := _is_foe(p)
@@ -719,8 +757,15 @@ func _gather(inst: Dictionary, inside: Callable, about := Vector3.ZERO, reach :=
 		if take and bool(inside.call(p, float(main.call("_size", p)) if foe or ally else 1.0)):
 			out.append(_id(p))
 	var hero_wanted := bool(inst["allies"]) if hero_side else bool(inst["enemies"])
-	if hero_wanted and main.walker != null and not bool(main.hero_dead) and bool(inside.call(main.walker, 1.0)):
+	if inst.get("ignores_players", false) or (inst.get("ignores_owner", false) and owner == main.walker):
+		hero_wanted = false
+	if hero_wanted and not no_side and main.walker != null and not bool(main.hero_dead) and bool(inside.call(main.walker, 1.0)):
 		out.append(HERO)
+	# the one a world's script aims it at, though neither the hero's foe nor its friend (Maghda's blow at Cain)
+	var aimed := _piece(inst.get("aimed", NO_ACTOR))
+	if aimed != null and aimed != owner and aimed != main.walker and aimed.visible and (bool(inst["enemies"]) or bool(inst["allies"])) \
+			and not out.has(_id(aimed)) and bool(inside.call(aimed, float(main.call("_size", aimed)))):
+		out.append(_id(aimed))
 	return out
 
 
@@ -1444,7 +1489,7 @@ func _melee_area() -> float:
 	return _area(_gather(current, func(p: Node3D, _size: float) -> bool:
 		var d := p.position - at
 		var far := Vector2(d.x, d.y).length()
-		if far > reach * maxf(1.0, p.basis.x.length()):
+		if far > float(main.call("_blow_reach", p, reach)):
 			return false
 		return far <= 2.0 or absf(rad_to_deg(angle_difference(facing, atan2(d.y, d.x)))) <= arc, at, reach))
 
@@ -1490,6 +1535,11 @@ func _deliver(p: Dictionary, id: Variant) -> void:
 		current["hits"] = int(current["hits"]) + 1
 		return
 	if not _is_foe(piece):
+		return
+	if bool(current.get("helper", false)):  # someone a script has fight on the hero's side: a friend's blow
+		if float(p["scalar"]) > 0.0:  # (not the hero's: no critical, no gain of his)
+			main.call("_wound_foe", piece, float(main.call("_life_top", piece)) * float(main.GUARD_DAMAGE_SHARE) * minf(float(p["scalar"]), 1.0))
+		current["hits"] = int(current["hits"]) + 1
 		return
 	var struck: Array = []
 	var weapon := float(main.call("_weapon_hit"))
@@ -1824,12 +1874,17 @@ func _meet(id: float, pr: Dictionary, a: Vector3, b: Vector3) -> void:
 		if no_monsters and _is_foe(p):
 			return false
 		var d := Vector2(p.position.x - a.x, p.position.y - a.y)
+		if d.dot(seg) < 0.0 and d.length() < size and _is_foe(p):
+			return false  # shot away from a big one it stands at
 		var u := clampf(d.dot(seg) / len2, 0.0, 1.0) if len2 > 0.0 else 0.0
 		return (d - seg * u).length() <= size + PROJECTILE_RADIUS, a, seg.length() + PROJECTILE_RADIUS):
 		if not (pr["hit"] as Array).has(t) and t != float(inst.get("skip", inst.get("owner", HERO))) \
 				and (not pr.has("only") or t == float(pr["only"])):
 			met.append(t)
-	met.sort_custom(func(x: float, y: float) -> bool: return _flat(_pos(x), a) < _flat(_pos(y), a))
+	var gap := func(t: float) -> float:  # to its edge
+		var p := _piece(t)
+		return _flat(_pos(t), a) - (float(main.call("_size", p)) if p != null and p != main.walker else 1.0)
+	met.sort_custom(func(x: float, y: float) -> bool: return gap.call(x) < gap.call(y))
 	for t: float in met.slice(0, PROJECTILE_A_TICK):
 		if not projectiles.has(id) or bool(pr["gone"]):
 			return
@@ -2497,7 +2552,11 @@ func _hydra_last() -> void:
 		if p != null and p != main.walker:
 			main.call("control_foe", p, "stun", TICK)  # a forced interruption (ours: a stun of a tick)
 		return [])
-	_h("QActorAnim", func(_a: Array) -> Array: return [-1.0])  # ours: no AI queue
+	_h("QActorAnim", func(a: Array) -> Array:  # (actor, tag): ours: no AI queue; another's at once (Cain struck)
+		var p := _piece(_arg(a, 0))
+		if p != null and p != main.walker and p != _piece(current.get("owner", NO_ACTOR)) and _num(a, 1, -1.0) >= 0.0:
+			main.call("play_scripted_once", p, int(_num(a, 1, -1.0)))
+		return [-1.0])
 	_h("ActorSetCollidable", func(a: Array) -> Array:
 		var p := _piece(_arg(a, 0))
 		if p != null:
@@ -2793,6 +2852,53 @@ func _hydra_rest() -> void:
 		if not c.is_empty() and not o.is_empty():
 			c["at"] = Vector3((c["at"] as Vector3).x, (c["at"] as Vector3).y, (o["at"] as Vector3).z)
 		return [])
+	# whom its targets leave out (by the names, ours): its owner, the players, their pets and followers
+	for who: String in ["Owner", "Players", "Pets"]:
+		_h("PowerSetIgnores" + who, func(a: Array) -> Array:
+			if not current.is_empty():
+				current["ignores_" + who.to_lower()] = _flag(a, 0)
+			return [])
+	_h("PowerSetTargetFromActor", func(a: Array) -> Array:  # (actor)
+		if not current.is_empty() and _valid(_arg(a, 0)):
+			current["target"] = _num(a, 0, NO_ACTOR)
+			current["point"] = _pos(_arg(a, 0))
+		return [])
+	_h("ActorSetInvisible", func(a: Array) -> Array:  # (actor, on): out of sight while its power has it so
+		var p := _piece(_arg(a, 0))
+		if p != null and p != main.walker:
+			_hide_piece(p, _truth(a, 1))
+			if not current.is_empty():
+				if _truth(a, 1):
+					current["hid"] = p
+				else:
+					current.erase("hid")
+		return [])
+	_h("ActorIsStealthed", func(a: Array) -> Array:
+		var p := _piece(_arg(a, 0))
+		return [p != null and p.has_meta("spell") and (p.get_meta("spell") as Dictionary).has("stealth")])
+	_h("ActorSetWeaponClass", func(_a: Array) -> Array: return [])  # ours: a monster's stance is its animation set's
+	_h("ActorIsRareOrChampion", func(a: Array) -> Array:
+		var p := _piece(_arg(a, 0))
+		return [p != null and p != main.walker and String(main.call("_rank", p)) in ["champion", "rare"]])
+	for name: String in ["PlayerActors", "BossEncounterGetPlayers"]:  # one hero
+		_h(name, func(_a: Array) -> Array: return [_list([HERO])])
+	_h("ActorGetClosestPlayer", func(_a: Array) -> Array: return [HERO])
+	# the placed things' links and triggers (the Butcher's floor grates burn who stands in the trigger
+	# each is linked to): a marker with no body has its scripting number past SCRIPT_ACTORS
+	_h("ActorsLinkedByActor", func(a: Array) -> Array:
+		var id: Variant = _script_id(_arg(a, 0))
+		var out: Array = []
+		if id != null:
+			for other: float in main.scripting.call("_linked", id, ""):
+				var p: Variant = main.scripting.actors[other].get("piece")
+				out.append(_id(p) if is_instance_valid(p) else SCRIPT_ACTORS + other)
+		return [_list(out)])
+	_h("ActorsInTriggerBounds", func(a: Array) -> Array:  # (trigger, on): those of its enemies in it (ours)
+		var id: Variant = _script_id(_arg(a, 0))
+		if id == null or current.is_empty():
+			return [_list([])]
+		return [_list(_gather(current, func(p: Node3D, _size: float) -> bool:
+			return bool(main.scripting.call("_in_trigger", id, p.position))))])
 	_h("PowerSetTargetFromCursor", func(a: Array) -> Array:
 		var c := _cursor(_arg(a, 0))
 		if not c.is_empty():
@@ -2864,7 +2970,7 @@ func _hydra_rest() -> void:
 		return [p != null and p != main.walker and int(main.call("_monster_flags", p)) & 0x20 != 0])
 	_h("ActorIsLargeMonster", func(a: Array) -> Array:  # ours: a foe of LARGE_MONSTER size or more
 		var p := _piece(_arg(a, 0))
-		return [p != null and _is_foe(p) and float(main.call("_size", p)) >= LARGE_MONSTER])
+		return [p != null and _is_foe(p) and float(main.PAYLOAD_SIZE) * maxf(1.0, p.basis.x.length()) >= LARGE_MONSTER])
 	_h("ActorGetPrimaryBonusAttribute", func(a: Array) -> Array:  # Strength/Dexterity/Intelligence_Bonus
 		if _num(a, 0, NO_ACTOR) != HERO:
 			return [ATTR_STRENGTH_BONUS]
@@ -3262,7 +3368,7 @@ func _hydra_summons() -> void:
 		if current.is_empty() or owner == null or c.is_empty() or is_nan(at.x) or main.walk_map == null \
 				or main.walk_map.is_empty() or not main.walk_map.is_open(main.walk_map.cell_of(at)):
 			return [false]
-		var size := float(main.call("_size", owner)) if owner != main.walker else 1.5
+		var size := float(main.call("_small_size", owner)) if owner != main.walker else 1.5
 		var from := clampf(_num(a, 2), 0.0, 20.0)
 		var turn := randf() * TAU
 		for ring in 16:
@@ -3277,7 +3383,7 @@ func _hydra_summons() -> void:
 					if taken:
 						break
 					if is_instance_valid(p) and p != owner and p.visible and not p.get_meta("dead", false) \
-							and _flat(p.position, q) < size + float(main.call("_size", p)):
+							and _flat(p.position, q) < size + float(main.call("_small_size", p)):
 						taken = true
 				if not taken:
 					c["at"] = Vector3(q.x, q.y, main.walk_map.height_at(q))
@@ -3761,7 +3867,11 @@ func _hydra_actors() -> void:
 	_h("PowerGetVerticalDistanceOfContactOffset", func(a: Array) -> Array:  # (contact 0..3)
 		var n := int(_num(a, 0, -1.0))
 		return [CONTACT_HEIGHT if n >= 0 and n <= 3 and _valid(current.get("owner", NO_ACTOR)) else 0.0])
-	_h("EventSend", func(_a: Array) -> Array: return [])  # (name, actor, value): no world script listens to a power's
+	_h("EventSend", func(a: Array) -> Array:  # (name, actor, value): the world's scripts and quests hear it
+		if main.scripting != null and _arg(a, 0) != null:  # (HulkOut_Cain_is_Hit: Maghda's blow at Cain)
+			var about: Variant = _script_id(_arg(a, 1))
+			main.scripting.call("user_event", Lua.to_text(_arg(a, 0)), float(about) if about != null else HERO if _num(a, 1, NO_ACTOR) == HERO else -1.0)
+		return [])
 	_h("ActorGetAttribute", func(a: Array) -> Array: return [_attribute(_arg(a, 0), int(_num(a, 1, -1.0)), _arg(a, 2))])
 	_h("PowerActorHeal", func(a: Array) -> Array:
 		var who := _piece(_arg(a, 0))
@@ -3793,7 +3903,7 @@ func _hydra_actors() -> void:
 		_proxy_gone(_num(a, 0, NO_ACTOR))
 		var p := _piece(_arg(a, 0))
 		if _is_foe(p):
-			main.call("hurt_foe", p, float(p.get_meta("life", main.call("_life_top", p))) + 1.0, true, "", true)
+			main.call("kill_foe", p, true, true)
 		return [])
 	hydra.set_value("PowerActorKill", hydra.get_value("ActorKill"))
 	_h("ActorDelete", func(a: Array) -> Array:
@@ -3913,7 +4023,20 @@ func _hydra_cursors() -> void:
 		var o := _cursor(_arg(a, 1))
 		if c.is_empty() or o.is_empty():
 			return [false]
-		c["at"] = o["at"]
+		# ground its owner can stand on and get to (a retreat past the wall behind it lands before the
+		# wall); none near: the cursor stays and it fails, as PowerCursorSetToOpenLocationNearActor
+		var at: Vector3 = o["at"]
+		var ground: Object = main.walk_map
+		if ground != null and not bool(ground.call("is_empty")):
+			var from := _owner_pos()
+			var home: Vector2i = ground.call("nearest_walkable", from, 8) if not is_nan(from.x) else Vector2i.ZERO
+			var area := int(ground.component.get(home, -1)) if not is_nan(from.x) else -1
+			var key: Vector2i = ground.call("nearest_walkable", at, OPEN_REACH, area)
+			if not bool(ground.call("is_open", key)):
+				return [false]
+			if key != ground.call("cell_of", at):
+				at = ground.call("centre_of", key)
+		c["at"] = at
 		c["facing"] = o["facing"]
 		return [true])
 	_h("PowerCursorOffset", func(a: Array) -> Array:

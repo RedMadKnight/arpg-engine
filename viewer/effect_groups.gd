@@ -589,8 +589,10 @@ func cast(name: String, caster: Node3D, from: Vector3, target: Node3D, to: Vecto
 	for t: int in [_frame_tag(g, power, caster, false)] + BUILT_IN_GROUPS:
 		if tags.has(t):
 			play(_group_name(g, tags[t]), caster, from)
+	if caster != null and caster != main.walker and _scripted(power) and _script_cast(power, caster, target, to):
+		return true
 	for t: int in tags:
-		if _is_buff_tag(t):  # (a script's cast: its power's script is not run here)
+		if _is_buff_tag(t):  # (a power without a script of its own, or one the hero is made to use)
 			# a harmful one on the target, the others on the caster (when there is one)
 			var harmful := int(tags.get(t + BUFF_HARMFUL, 0)) == 1
 			var on := target if harmful or caster == null else caster
@@ -621,6 +623,50 @@ func cast(name: String, caster: Node3D, from: Vector3, target: Node3D, to: Vecto
 	else:
 		get_tree().create_timer(CONTACT_TIME).timeout.connect(land)
 	return true
+
+
+## A world's script has `caster` use a power that has a script of its own: that runs as a monster's does (its
+## start, its contacts at the animation's keyframes, its end), on the caster's side, at the one it is aimed
+## at whoever that is. False when it does not run here (or moves its owner: left to the looks alone).
+func _script_cast(power: String, caster: Node3D, target: Node3D, to: Vector3) -> bool:
+	var ps: Node = main.get("power_scripts")
+	if bool(ps.call("is_walk", power)):
+		return false
+	var more := {"aimed": float(ps.call("_id", target)) if target != null else -1.0}
+	# a creature that is not the hero's foe strikes with the hero's side, one on no side only whom it is aimed
+	# at; a trap or a floor strikes the hero
+	if bool(caster.get_meta("creature", false)) and not bool(main.call("_foe", caster)) and target != main.walker:
+		more["side"] = true
+		more["helper"] = true
+		if not bool(main.call("is_hero_ally", caster)):
+			more["only_aimed"] = true
+	var player: AnimationPlayer = main.call("_actor_player", caster)
+	# (its own act's length, not an idle's it stands in)
+	var length := player.current_animation_length if player != null and player.is_playing() \
+			and String(player.current_animation).begins_with("act/") \
+			and player.get_animation(player.current_animation).loop_mode == Animation.LOOP_NONE else 0.0
+	var contact := float(main.call("_contact_of", caster, length)) if length > 0.0 else CONTACT_TIME
+	var moments: Array = main.call("_contact_moments", player) if length > 0.0 else []
+	var run: Dictionary = ps.call("cast_by", power, caster, target, to, more)
+	if run.is_empty():
+		return false
+	var at := {0: maxf(contact, 0.01)}
+	for m: Array in moments:
+		if int(m[0]) > 0 and bool(ps.call("has_contact", power, int(m[0]))):
+			at[int(m[0])] = clampf(float(m[1]), contact, maxf(length, contact)) + 0.001 * int(m[0])
+	for n: int in at:
+		get_tree().create_timer(float(at[n])).timeout.connect(_script_contact.bind(caster, power, run, n))
+	get_tree().create_timer(maxf(length, float((at.values() as Array).max())) + 0.02).timeout.connect(func() -> void: ps.call("finish", run))
+	return true
+
+
+## Untyped: the caster may be gone when the timer fires.
+func _script_contact(caster: Variant, power: String, run: Dictionary, n: int) -> void:
+	var ps: Node = main.get("power_scripts")
+	if not is_instance_valid(caster) or (caster as Node3D).get_meta("dead", false):
+		ps.call("interrupt", run)
+	elif bool(ps.call("contact_enabled", power, n)):
+		ps.call("contact", run, n)
 
 
 ## The tag of the one group a cast (or, with `contact`, a contact frame) of `power` by `caster` plays

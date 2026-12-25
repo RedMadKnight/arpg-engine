@@ -181,6 +181,89 @@ func set_blocked(keys: Array[Vector2i], on: bool) -> void:
 		astar.set_point_solid(key, n > 0)
 
 
+## Points over a collision mesh's triangles (three vertices each, in the object's own space), at most
+## `step` apart, one for each cube of that side.
+const MESH_STEP := 1.0
+const MESH_LOW := 1.5   # game units over the ground: lower than this is stepped on
+const MESH_HIGH := 6.0  # and what begins higher is walked under (a body's height; both ours)
+
+
+static func mesh_points(triangles: PackedVector3Array, step := MESH_STEP) -> PackedVector3Array:
+	var seen := {}
+	var out := PackedVector3Array()
+	for i in range(0, triangles.size() - 2, 3):
+		var a := triangles[i]
+		var u := triangles[i + 1] - a
+		var v := triangles[i + 2] - a
+		var n := clampi(ceili(maxf(maxf(u.length(), v.length()), (u - v).length()) / step), 1, 64)
+		for j in n + 1:
+			for k in n + 1 - j:
+				var p := a + u * (float(j) / n) + v * (float(k) / n)
+				var cube := Vector3i((p / step).round())
+				if not seen.has(cube):
+					seen[cube] = true
+					out.append(p)
+	return out
+
+
+## The squares a collision mesh (its mesh_points) placed by `xf` stands on: those with a part of it at a
+## walker's body's height over their ground.
+func mesh_footprint(xf: Transform3D, points: PackedVector3Array, low := MESH_LOW) -> Array[Vector2i]:
+	var seen := {}
+	var out: Array[Vector2i] = []
+	for local: Vector3 in points:
+		var p := xf * local
+		var key := cell_of(p)
+		if seen.has(key) or not heights.has(key):
+			continue
+		var up := p.z - float(heights[key])
+		if up >= low and up <= MESH_HIGH:
+			seen[key] = true
+			out.append(key)
+	return out
+
+
+## Whether `keys` taken off the map would part the open ground beside them: some of it no longer reached
+## from the rest within CUT_LOOK squares round them (pockets of fewer than CUT_POCKET squares left out).
+## `taken`: squares others stand on already.
+const CUT_LOOK := 8
+const CUT_POCKET := 6
+
+
+func cuts(keys: Array, taken := {}) -> bool:
+	if keys.is_empty():
+		return false
+	var off := {}
+	var box := Rect2i(keys[0], Vector2i.ONE)
+	for k: Vector2i in keys:
+		off[k] = true
+		box = box.expand(k).expand(k + Vector2i.ONE)
+	box = box.grow(CUT_LOOK)
+	var seen := {}
+	var parts := 0
+	for k: Vector2i in keys:
+		if not is_open(k) or taken.has(k):
+			continue
+		for d: Vector2i in [Vector2i.LEFT, Vector2i.RIGHT, Vector2i.UP, Vector2i.DOWN]:
+			var from := k + d
+			if off.has(from) or seen.has(from) or taken.has(from) or not is_open(from):
+				continue
+			var todo: Array[Vector2i] = [from]
+			seen[from] = true
+			var many := 0
+			while not todo.is_empty():
+				var at: Vector2i = todo.pop_back()
+				many += 1
+				for e: Vector2i in [Vector2i.LEFT, Vector2i.RIGHT, Vector2i.UP, Vector2i.DOWN]:
+					var next := at + e
+					if box.has_point(next) and not off.has(next) and not seen.has(next) and not taken.has(next) and is_open(next):
+						seen[next] = true
+						todo.append(next)
+			if many >= CUT_POCKET:
+				parts += 1
+	return parts > 1
+
+
 func is_open(key: Vector2i) -> bool:
 	return heights.has(key) and not blocked.has(key)
 
@@ -226,6 +309,26 @@ func nearest_walkable(p: Vector3, reach := 40, area := -1) -> Vector2i:
 		if best_d < INF:
 			return best
 	return c
+
+
+## nearest_walkable among the squares whose ground lies less than `high` from the height of `p` (a
+## portal under a gallery: the square before it, not the one over it); the nearest of all when none does.
+func nearest_level(p: Vector3, reach: int, high: float) -> Vector2i:
+	var c := cell_of(p)
+	var best := c
+	var best_d := INF
+	for r in reach + 1:
+		if best_d <= float(r):
+			break  # no square of a farther ring is nearer
+		for dy in range(-r, r + 1):
+			for dx in range(-r, r + 1):
+				var k := c + Vector2i(dx, dy)
+				if maxi(absi(dx), absi(dy)) == r and is_open(k) and absf(float(heights.get(k, INF)) - p.z) < high:
+					var d := Vector2(dx, dy).length()
+					if d < best_d:
+						best_d = d
+						best = k
+	return best if best_d < INF else nearest_walkable(p, reach)
 
 
 ## The way from `from` to the square nearest `to` that can be reached from it, as points on the

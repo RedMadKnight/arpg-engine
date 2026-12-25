@@ -15,6 +15,8 @@ const AnimTags := preload("res://viewer/anim_tags.gd")
 const HydraMore := preload("res://viewer/hydra_more.gd")
 
 const EV_ACTOR_KILLED := 0
+const EV_DAMAGED := 1            # Actor Damaged (the one struck, who struck it)
+const EV_DOOR_OPENED := 53       # Door Completely Opened (the door)
 const EV_SPAWNED := 4
 const EV_ACTIVATED := 7
 const EV_TOWN_PORTAL := 18     # Player Town Portal (d3sno cov_enums_core script_event)
@@ -34,7 +36,11 @@ const EV_TRIGGER_ENTERED := 41
 const EV_TRIGGER_EXITED := 42
 const EV_HEALTH_RANGE := 5        # Actor Health Entered Range (filter 3: the range of its life's share)
 const EV_ENTERED_AREA := 39       # Player Entered Level Area (filter 6: the level area)
-const EV_TIMED_ELAPSED := 44      # Timed Event Time Elapsed (filter 23: the timed event)
+const EV_TIMED_ELAPSED := 44      # Timed Event Time Elapsed (filters 23: the timed event, 13: ticks)
+const EV_TIMED_REMAINING := 45    # Timed Event Time Remaining (the same)
+const EV_CAN_OPERATE := 22        # Gizmo Can Operate (the gizmo, the player): asked before a use
+const FILTER_GAME_TIME := 13
+const TICKS := 60.0               # the game's ticks in a second
 const FILTER_LEVEL_AREA := 6
 const FILTER_TIMED_EVENT := 23
 const FILTER_FLOAT_RANGE := [3, 22]
@@ -51,6 +57,8 @@ const TAG_GENERIC_MUSIC := 0x80f05
 const TAG_RADIUS := 0x81000
 const TAG_BOX_X := 0x80004
 const TAG_BOX_Y := 0x80005
+const TAG_DETECTOR := 0x81005         # marker: Proximity Detector Type (0 a sphere, 1 a box), -1 its actor's
+const ACTOR_TAG_DETECTOR := 0x1014C   # actor: the same
 const TAG_AI_DISABLED := 0x80209  # AI Disabled (d3sno)
 const TAG_START_DISABLED := 0x80801  # Start Disabled (d3sno)
 const TAG_PORTAL_DEST := 0x80a02  # a portal's destination world (d3sno)
@@ -68,11 +76,16 @@ const TAG_NEXT_SPAWN_MIN := 0x82002
 const TAG_NEXT_SPAWN_DELTA := 0x82003
 const TAG_SPAWN_MONSTER := 0x82013  # Spawn Monster SNO (d3sno), a monster record
 const TAG_SPAWN_ACTOR := 0x82010
+const TAG_SPAWN_ENCOUNTER := 0x82014  # an encounter (group 15): one of its actors
 const ACTOR_TAG_SPAWN_ACTOR := 0x1ff30  # the same on a spawner actor (d3sno)
+const ACTOR_TAG_SPAWN_MONSTER := 0x1ff34
+const ACTOR_TAG_SPAWN_ENCOUNTER := 0x1ff35
 const PLAYER := 1.0
 const TRIGGER_REACH := 10.0
 const SPAWN_REACH := 70.0
 const WAVE_REACH := 100.0     # an idle spawner this near a group's last kill still keeps the group (ours)     # spawners put out their monsters when the hero is this near (ours)
+const TOLD_EVENTS := [EV_ACTOR_KILLED, EV_DAMAGED, EV_SPAWNED, EV_HEALTH_RANGE, EV_GIZMO, EV_CAN_OPERATE, EV_DOOR_OPENED, EV_USER]  # (tell)
+const FILTER_WORLD := 26
 const PLACE_EVENTS := [EV_TRIGGER_ENTERED, EV_IN_RANGE, EV_TRIGGER_EXITED, EV_HEART_BEAT]
 
 var main: Node = null
@@ -102,11 +115,19 @@ var talks_done := {}          # conversation handle -> true once it finished (th
 var messages: Array[String] = []  # what the scripts did, for the dev panel
 var hydra := Lua.LuaTable.new()
 var conversation_lists := {}  # actor id -> conversation list path a script set
-var watched: Array = []       # [id, script path, message index, message] for place and time events
+var watched: Array = []       # the place and time events' messages (_place_watched)
 var spawners: Array = []      # ids of spawner markers
 var trigger_goals: Array = []  # [id, trigger name] the current quest steps wait for the hero to enter
 var conductors := {}          # conductor name -> {"id", "vm", "info", "phase", "listen", "stopped"}
 const EV_STEP_BECAME_CURRENT := 28  # a conductor's sequence waiting on a quest step (filters: quest, step name)
+const FILTER_SELF := 12         # the script's own actor (a scene's: its proxy)
+const FILTER_PLAYER := 8
+const FILTER_GROUP_2 := 18      # the secondary group (ours hold both kinds of group in one)
+const FILTER_LINKED := 20       # any actor the script's marker links to
+const WORLD_GROUP := 48         # the SNO group of worlds
+const QUEST_RANGE_GROUP := 58
+const TAG_DOOR_OPEN := 0x80C00        # marker: Gizmo Door Open
+const TAG_DOOR_OPEN_RANGE := 0x80C10  # marker: Gizmo Door Open On Quest Range (a QuestRange SNO)
 const FILTER_GROUP := 17
 const FILTER_LINK_GROUP := 21  # Actor Killed on an actor whose marker links to the one killed, by the link's
                                # group (the Lyceum portal's Summoners): our reading of the filter's value
@@ -122,6 +143,7 @@ func setup(the_main: Node, game: Object, the_quests: RefCounted) -> void:
 	_spawner_names.clear()
 	_build_hydra()
 	quests.changed.connect(_on_quests_changed)
+	quests.step_entered.connect(_step_entered)
 	quests.quest_done.connect(_on_quest_done)
 
 
@@ -135,9 +157,7 @@ func _on_quest_done(quest: String) -> void:
 		return true
 	for id: float in actors.keys():
 		if _active(id):
-			_fire(id, EV_QUEST_COMPLETED, [id, PLAYER], fits)
-	for cn: String in conductors.keys():
-		_fire_conductor(cn, EV_QUEST_COMPLETED, [PLAYER], fits)
+			_fire(id, EV_QUEST_COMPLETED, [quest.get_file().get_basename()], fits)
 
 
 ## The hero came into another level area (main: the scene it stands in): objective 4, and the
@@ -153,28 +173,18 @@ func entered_area(area: String) -> void:
 		return true
 	for id: float in actors.keys():
 		if _hosts_scripts(id) and _active(id):
-			_fire(id, EV_ENTERED_AREA, [id, PLAYER], fits)
-	for cn: String in conductors.keys():
-		_fire_conductor(cn, EV_ENTERED_AREA, [PLAYER], fits)
+			_fire(id, EV_ENTERED_AREA, [PLAYER, float(handle)], fits)
 
 
-## A user event (27) sent for the hero (EventSend, the town portal's StoneOfRecallUsed): the quests
-## waiting for it, the threads in WaitForUserEvent for it, and the scripts whose message's string hash
-## names it (filter 7); to the actor `to` only, and the scenes, when one is given.
-func user_event(name: String, to := -1.0) -> void:
+## A user event (27: EventSend, the town portal's StoneOfRecallUsed): the quests waiting for it, the
+## threads in WaitForUserEvent for it, and every script and scene whose message names it (its first
+## filter) and takes the one it is sent about (its second: any, itself, the hero, an actor's kind...).
+## `only`: the actors that alone hear it (EventSendToActor), [] all.
+func user_event(name: String, about := -1.0, only: Array = []) -> void:
 	_note("event " + name)
 	quests.happened("event", name)
 	_release("event|" + name.to_lower())
-	var hsh := hash33_ci(name)
-	for id: float in actors.keys():
-		if to >= 0.0 and id != to and not actors[id].has("conductor"):
-			continue
-		if _active(id):
-			_fire(id, EV_USER, [to if to >= 0.0 else id, PLAYER], func(msg: Dictionary) -> bool:
-				for f: Dictionary in msg["filters"]:
-					if int(f["kind"]) == FILTER_STRING_HASH:
-						return String(f["text"]).to_lower() == name.to_lower() or _signed(int(f["value"])) == hsh
-				return false)
+	tell(EV_USER, [name, about], Callable(), only)
 
 
 ## The hero began the town portal's cast: Player Town Portal (18) to the scripts and the scenes.
@@ -182,13 +192,12 @@ func town_portal_cast() -> void:
 	_note("town portal")
 	for id: float in actors.keys():
 		if _active(id):
-			_fire(id, EV_TOWN_PORTAL, [id, PLAYER])
-	for cn: String in conductors.keys():
-		_fire_conductor(cn, EV_TOWN_PORTAL, [PLAYER], Callable())
+			_fire(id, EV_TOWN_PORTAL, [PLAYER])
 
 
 ## A boss encounter's script (its Reset, Complete or Start: boss_encounters.gd) run at `handler`
-## (OnReset, OnComplete, OnStart) with its players as a table: the hero, the one player.
+## (OnReset, OnComplete, OnStart) with its players as a table: the hero, the one player; then those
+## who failed (OnComplete), none.
 func encounter_script(path: String, handler: String) -> void:
 	if path.is_empty() or g == null:
 		return
@@ -197,7 +206,7 @@ func encounter_script(path: String, handler: String) -> void:
 		return
 	var label := "%s %s" % [path.get_file().get_basename(), handler]
 	_note(label)
-	_run(v["vm"], handler, [_table([PLAYER])], label)
+	_run(v["vm"], handler, [_table([PLAYER]), _table([])], label)
 
 
 ## A boss encounter reset (main _boss_reset): Boss Encounter Reset (52) to the scripts and the scenes.
@@ -205,9 +214,7 @@ func boss_encounter_reset() -> void:
 	_note("boss encounter reset")
 	for id: float in actors.keys():
 		if _active(id):
-			_fire(id, EV_BOSS_RESET, [id, PLAYER])
-	for cn: String in conductors.keys():
-		_fire_conductor(cn, EV_BOSS_RESET, [PLAYER], Callable())
+			_fire(id, EV_BOSS_RESET, [0.0])
 
 
 ## Wakes the threads waiting for `reason` (WaitForUserEvent, WaitForActorKilled).
@@ -223,31 +230,207 @@ func entered_scene(scene: String) -> void:
 
 
 ## A monster was struck: its share of life went from `before` to `after` (1 full). Actor Health
-## Entered Range runs when the share comes into the message's range (filter 3: low, high as floats).
+## Entered Range runs when one of the two lies in the message's range and the other does not (filter 3:
+## low, high, in percent: the Butcher's 0 to 80, 60 and 40): coming into it, and leaving it as well.
 func health_changed(piece: Node3D, before: float, after: float) -> void:
 	if not piece.has_meta("script_id"):
 		return
 	var id := float(piece.get_meta("script_id"))
-	_fire(id, EV_HEALTH_RANGE, [id, PLAYER], func(msg: Dictionary) -> bool:
+	if after < before:
+		tell(EV_DAMAGED, [id, PLAYER])
+	tell(EV_HEALTH_RANGE, [id, before * 100.0, after * 100.0], func(msg: Dictionary) -> bool:
 		for f: Dictionary in msg["filters"]:
 			if int(f["kind"]) == 3:
 				var lo := _float_bits(int(f["value"]))
-				var hi := _float_bits(int(f["second"]))
-				if hi < lo:
-					hi = lo
-				return after >= lo and after <= hi and not (before >= lo and before <= hi)
+				var hi := maxf(lo, _float_bits(int(f["second"])))
+				return _in_percent(after, lo, hi) != _in_percent(before, lo, hi)
 		return false)
+
+
+static func _in_percent(share: float, low: float, high: float) -> bool:
+	return share * 100.0 >= low and share * 100.0 <= high
+
+
+## An event about actors told to the scripts and the scenes that hear it. Every message lists its
+## parameters' filters in order (the actor killed, its killer; the trigger, who came in ...), and a
+## handler takes the same ones after its own two: what they are is read from those lists and from what
+## the handlers do with them. `also`: a further test of the message.
+var hears := {}  # event -> [[actor id, script path, message]] of the world's own actors, found once per world
+
+
+func tell(event: int, params: Array, also := Callable(), only: Array = []) -> void:
+	for h: Array in hears.get(event, []):
+		var id: float = h[0]
+		var msg: Dictionary = h[2]
+		if not actors.has(id) or not (only.is_empty() or only.has(id)):
+			continue
+		var host := id
+		# spawned as itself (filters: any, self): what a spawner puts out runs its marker's script
+		if event == EV_SPAWNED and is_same(params[0], id) and spawners.has(id) and _own_place(msg) == 1:
+			host = params[1]
+		if not _fits(msg, host, params) or (also.is_valid() and not also.call(msg)):
+			continue
+		if not is_same(id, params[0]) and not _active(id):
+			continue
+		_run(_vm(h[1])["vm"], String(msg["handler"]), [host, 0.0] + params,
+				"%s %s" % [actors[id]["name"], String(h[1]).get_file().get_basename()])
 	for cn: String in conductors.keys():
-		_fire_conductor(cn, EV_HEALTH_RANGE, [id, PLAYER], func(msg: Dictionary) -> bool:
-			var want := _actor_filter(msg)
-			if want >= 0 and want != int(g.call("sno_handle", 1, String(piece.get_meta("actor", "")).get_file().get_basename())):
-				return false
-			for f: Dictionary in msg["filters"]:
-				if int(f["kind"]) == 3:
-					var lo := _float_bits(int(f["value"]))
-					var hi := maxf(lo, _float_bits(int(f["second"])))
-					return after >= lo and after <= hi and not (before >= lo and before <= hi)
-			return false)
+		if not conductors.has(cn):
+			continue
+		var c: Dictionary = conductors[cn]
+		_fire_conductor(cn, event, params, func(msg: Dictionary) -> bool:
+			return _fits(msg, float(c["proxy"]), params, c["vm"]) and (not also.is_valid() or bool(also.call(msg))))
+
+
+## Which of a message's parameters is the script's own actor, -1 none.
+static func _own_place(msg: Dictionary) -> int:
+	var filters: Array = msg["filters"]
+	for i in filters.size():
+		if int(filters[i]["kind"]) == FILTER_SELF:
+			return i
+	return -1
+
+
+## Whether each of an event's parameters passes the message's filter in its place.
+func _fits(msg: Dictionary, host: float, params: Array, vm: Lua = null) -> bool:
+	var filters: Array = msg["filters"]
+	for i in mini(filters.size(), params.size()):
+		if _param_fits(filters[i], host, params[i], vm):
+			continue
+		# spawned with no spawner known, or a scene naming what comes where its spawner stands (ours)
+		if i == 0 and int(msg["event"]) == EV_SPAWNED and int(filters[0]["kind"]) != FILTER_SELF \
+				and _param_fits(filters[0], host, params[1], vm):
+			continue
+		return false
+	return true
+
+
+func _param_fits(f: Dictionary, host: float, p: Variant, vm: Lua = null) -> bool:
+	var kind := int(f["kind"])
+	if not kind in [FILTER_SELF, FILTER_PLAYER, FILTER_ACTOR, FILTER_STRING_HASH, FILTER_GROUP, FILTER_GROUP_2,
+			FILTER_LINKED, FILTER_LINK_GROUP]:
+		return true  # any, or not about an actor: the event's own test
+	var value := _signed(int(f["value"]))
+	if p is String:  # an event's own name
+		return kind == FILTER_STRING_HASH and (String(f["text"]).to_lower() == (p as String).to_lower() or value == hash33_ci(p))
+	if not p is float:
+		return false
+	match kind:
+		FILTER_SELF: return p == host
+		FILTER_PLAYER: return p == PLAYER
+	if kind == FILTER_ACTOR:
+		var path := String(actors[p]["actor"]) if actors.has(p) else told_actor if p < 0.0 else ""
+		return not path.is_empty() and _signed(_sno_of(path)) == value
+	if not actors.has(p):
+		return false
+	match kind:
+		FILTER_GROUP, FILTER_GROUP_2: return (by_group.get(value, []) as Array).has(p)
+		FILTER_STRING_HASH: return _has_name(p, String(f["text"]), value)
+	if kind == FILTER_LINK_GROUP and vm != null and is_same(vm.globals.get_value(String(f["text"])), p):
+		return true  # the scene keeps it under that name
+	return _links_to(host, p, value if kind == FILTER_LINK_GROUP else 0)
+
+
+var told_actor := ""  # the actor told of (its path) when it is no script actor (id -1)
+
+
+## An actor's marker or actor of that name (its hash when the text is not kept).
+func _has_name(id: float, text: String, value: int) -> bool:
+	var a: Dictionary = actors[id]
+	var hash := int((a["marker"] as Dictionary).get("hash", 0))
+	if hash != 0 and hash == value:
+		return true
+	return not text.is_empty() and (String(a["name"]).to_lower() == text.to_lower() \
+			or hash != 0 and hash in name_hashes(text))
+
+
+## A name's two hashes (its case folded, and as it is), worked out once per name: every trigger that names
+## its actors asks for them for each actor of the world.
+static var _hashed := {}
+static func name_hashes(text: String) -> Array:
+	if not _hashed.has(text):
+		_hashed[text] = [hash33_ci(text), hash33(text)]
+	return _hashed[text]
+
+
+
+## Whether an actor's marker links to another's (in the link group `gh`, 0 any). What a spawner put out
+## bears its marker. With no links at all: the group's actors near it, as _linked.
+func _links_to(host: float, p: float, gh: int) -> bool:
+	if not actors.has(host) or host == p:
+		return false
+	var links: Array = (actors[host]["marker"] as Dictionary).get("links", [])
+	if links.is_empty():
+		return gh != 0 and (by_group.get(gh, []) as Array).has(p) and _position(p).distance_to(_position(host)) <= 40.0
+	var hash := int((actors[p]["marker"] as Dictionary).get("hash", 0))
+	return hash != 0 and links.any(func(link: Array) -> bool:
+		return int(link[0]) == hash and (gh == 0 or _signed(int(link[1])) == gh))
+
+
+## The places a message is about (its first filter: a trigger, an actor to come near): the actor itself,
+## those it links to, those of a name, a kind or a group; [] when none is there (yet).
+func _centres(id: float, msg: Dictionary, vm: Lua = null) -> Array:
+	var filters: Array = msg["filters"]
+	var f: Dictionary = filters[0] if not filters.is_empty() else {"kind": 0, "value": 0, "text": ""}
+	var value := _signed(int(f["value"]))
+	match int(f["kind"]):
+		FILTER_LINKED, FILTER_LINK_GROUP:
+			var own: Variant = vm.globals.get_value(String(f["text"])) if vm != null and not String(f["text"]).is_empty() else null
+			if own is float and actors.has(own):
+				return [own]
+			if actors.has(id) and not ((actors[id]["marker"] as Dictionary).get("links", []) as Array).is_empty():
+				return _linked(id, String(f["text"]) if int(f["kind"]) == FILTER_LINK_GROUP else "")
+			if int(f["kind"]) == FILTER_LINK_GROUP and actors.has(id):
+				var near := _linked(id, String(f["text"]))
+				if not near.is_empty():
+					return near
+			var named: Variant = _named(String(f["text"])) if not String(f["text"]).is_empty() else null
+			return [named] if named is float else [id] if actors.has(id) and vm == null else []
+		FILTER_STRING_HASH, FILTER_ACTOR:
+			var out := []
+			for other: float in _called(f):
+				if not actors[other]["deleted"] and actors[other]["alive"] and _param_fits(f, id, other):
+					out.append(other)
+			return out
+		FILTER_GROUP, FILTER_GROUP_2:
+			return (by_group.get(value, []) as Array).filter(func(other: float) -> bool:
+				return actors.has(other) and actors[other]["alive"] and not actors[other]["deleted"] and not spawners.has(other))
+	return [id] if actors.has(id) else []
+
+
+## The actors a filter by name or by kind may mean, from a list kept by marker hash, name and kind (they
+## only ever come, until the world is left): the triggers ask several times a second in a world of thousands.
+var _by_word := {}  # a hash, a name in small letters or "s<sno>" -> ids
+var _worded := 0    # of `actors`, how many are in it
+
+func _called(f: Dictionary) -> Array:
+	if _worded < actors.size():
+		var ids := actors.keys()
+		for i in range(_worded, ids.size()):
+			var a: Dictionary = actors[ids[i]]
+			for word: Variant in [int((a["marker"] as Dictionary).get("hash", 0)), String(a["name"]).to_lower(),
+					"s%d" % _signed(_sno_of(String(a["actor"])))]:
+				if not _by_word.has(word):
+					_by_word[word] = []
+				(_by_word[word] as Array).append(ids[i])
+		_worded = ids.size()
+	var value := _signed(int(f["value"]))
+	if int(f["kind"]) == FILTER_ACTOR:
+		return _by_word.get("s%d" % value, [])
+	var text := String(f["text"])
+	var words := {value: true}
+	if not text.is_empty():
+		for word: Variant in name_hashes(text) + [text.to_lower()]:
+			words[word] = true
+	var found := {}
+	for word: Variant in words:
+		if word is int and word == 0:
+			continue
+		for id: float in _by_word.get(word, []):
+			found[id] = true
+	var out := found.keys()
+	out.sort()
+	return out
 
 
 static func _float_bits(v: int) -> float:
@@ -257,7 +440,8 @@ static func _float_bits(v: int) -> float:
 	return bits.decode_float(0)
 
 
-## Timed events the scripts started (TimedEventStart): name -> [ends at (ms), its SNO handle].
+## Timed events the scripts started (TimedEventStart): name -> [ends at (ms), its SNO handle, length (ms),
+## last looked at (ms)].
 var timed := {}
 
 
@@ -271,23 +455,53 @@ func _timed_length(name: String) -> float:
 
 func _timed_tick(now: int) -> void:
 	for name: String in timed.keys():
+		if not timed.has(name):
+			continue  # stopped by one told just now
 		var t: Array = timed[name]
-		if now < int(t[0]):
+		var end := int(t[0])
+		_timed_marks(t, mini(now, end))
+		if now < end or not timed.has(name) or not is_same(timed[name], t):
 			continue
 		timed.erase(name)
 		_note("timed event %s over" % name)
 		quests.happened("timed", name)
 		var handle := int(t[1])
-		var fits := func(msg: Dictionary) -> bool:
-			for f: Dictionary in msg["filters"]:
-				if int(f["kind"]) == FILTER_TIMED_EVENT:
-					return handle == 0 or _signed(int(f["value"])) == _signed(handle)
-			return true
-		for id: float in actors.keys():
-			if _active(id):
-				_fire(id, EV_TIMED_ELAPSED, [id, PLAYER], fits)
-		for cn: String in conductors.keys():
-			_fire_conductor(cn, EV_TIMED_ELAPSED, [PLAYER], fits)
+		_tell_timed(EV_TIMED_ELAPSED, handle, 0.0, func(msg: Dictionary) -> bool: return _ticks_of(msg) < 0)
+
+
+## A running timed event's marks passed since it was last looked at: so many ticks gone since its start
+## (44: a cursed chest's next wave), so many left to its end (45: the Jar of Souls').
+func _timed_marks(t: Array, now: int) -> void:
+	var from := int(t[0]) - int(t[2])
+	var was := (int(t[3]) - from) * TICKS / 1000.0
+	var gone := (now - from) * TICKS / 1000.0
+	var whole := int(t[2]) * TICKS / 1000.0
+	t[3] = now
+	_tell_timed(EV_TIMED_ELAPSED, int(t[1]), gone, func(msg: Dictionary) -> bool:
+		var at := _ticks_of(msg)
+		return at >= 0 and at > was and at <= gone)
+	_tell_timed(EV_TIMED_REMAINING, int(t[1]), whole - gone, func(msg: Dictionary) -> bool:
+		var at := maxi(_ticks_of(msg), 0)
+		return at < whole - was and at >= whole - gone)
+
+
+func _tell_timed(event: int, handle: int, ticks: float, due: Callable) -> void:
+	var fits := func(msg: Dictionary) -> bool:
+		for f: Dictionary in msg["filters"]:
+			if int(f["kind"]) == FILTER_TIMED_EVENT and handle != 0 and _signed(int(f["value"])) != _signed(handle):
+				return false
+		return bool(due.call(msg))
+	for id: float in actors.keys():
+		if _active(id):
+			_fire(id, event, [float(handle), ticks], fits)
+
+
+## The ticks a message waits for (filter 13), -1 none.
+static func _ticks_of(msg: Dictionary) -> int:
+	for f: Dictionary in msg["filters"]:
+		if int(f["kind"]) == FILTER_GAME_TIME:
+			return int(f["value"])
+	return -1
 
 
 ## A conductor's heart beats (event 11, every Interval ticks of 60 a second, filter 16): Cain's after
@@ -311,7 +525,7 @@ func _conductor_beats(now: int) -> void:
 					beats[key] = now + every
 				elif now >= int(beats[key]):
 					beats[key] = now + every
-					_fire_conductor(cn, EV_HEART_BEAT, [PLAYER], func(m: Dictionary) -> bool: return m == msg)
+					_fire_conductor(cn, EV_HEART_BEAT, [0.0], func(m: Dictionary) -> bool: return is_same(m, msg))
 
 
 func _note(text: String) -> void:
@@ -320,14 +534,210 @@ func _note(text: String) -> void:
 		messages.remove_at(0)
 
 
+## --- Companions: a script's ESCORT_FOLLOW across worlds (braki2 _opis_actors_across_worlds 4) ---
+
+const TAG_GLOBAL_FOLLOWER := 0x10c10     # Is Global Follower: Leah, Cain, Adria come on every warp
+const TAG_RESTRICT_WORLDS := 0x40200     # Restrict Allowed Worlds: only into the eight worlds of
+const TAG_ALLOWED_WORLD := 0x40210       # Allowed To Portal To World 0 .. 7, 0x10 apart
+const ESCORT_WARP_RANGE := 30.0          # game units: how near the hero another escort must be
+var companions_known := false            # this world's companions are in place (false while one is built)
+
+
+## Who follows the hero now: [{"marker": its marker (text, for the save), "vars": what scripts kept on it,
+## "global": comes on every warp, "near": near enough to come through a portal, "left": a global follower
+## who stays behind (Leah before the temple): the scripts of the next world still find it by its name}].
+func companions() -> Array:
+	var out := []
+	for id: float in actors:
+		var a: Dictionary = actors[id]
+		if a.get("away", false) and not a["deleted"]:
+			out.append({"marker": var_to_str(a["marker"]), "vars": var_to_str(a.get("vars", {})), "global": true,
+					"near": false, "left": true})
+			continue
+		if not is_instance_valid(a["piece"]) or a["deleted"] or not a["alive"] or a.get("hidden", false):
+			continue
+		var piece: Node3D = a["piece"]
+		if not piece.get_meta("creature", false) or piece.get_meta("dead", false) \
+				or bool(main.call("_foe", piece)) or piece.has_meta("hero_pet") or piece == main.follower_piece:
+			continue
+		var m: Dictionary = (a["marker"] as Dictionary).duplicate()
+		m["actor"] = a["actor"]
+		m["quest_range"] = a["range"]
+		var tags: Dictionary = (g.call("actor_info", String(a["actor"])) as Dictionary).get("tags", {})
+		var follows := bool(piece.get_meta("follow", false))
+		var everywhere := int(tags.get(TAG_GLOBAL_FOLLOWER, 0)) != 0
+		if not follows and (not everywhere or not _there(id) or int(m.get("hash", 0)) == 0):
+			continue
+		out.append({"marker": var_to_str(m), "vars": var_to_str(a.get("vars", {})),
+				"global": everywhere, "left": not follows,
+				"near": is_instance_valid(main.walker) and main.walker.position.distance_to(piece.position) <= ESCORT_WARP_RANGE})
+	return out
+
+
+## Whether an actor may come into `world` (its path).
+func _may_enter(actor: String, world: String) -> bool:
+	var tags: Dictionary = (g.call("actor_info", actor) as Dictionary).get("tags", {})
+	if int(tags.get(TAG_RESTRICT_WORLDS, 0)) == 0:
+		return true
+	var handle := _signed(int(g.call("sno_handle", WORLD_GROUP, world.get_file().get_basename())))
+	for i in 8:
+		if _signed(int(tags.get(TAG_ALLOWED_WORLD + 0x10 * i, -1))) == handle:
+			return true
+	return false
+
+
+## The companions that come along put into a new world's `entries`, before world_ready: each by its own
+## marker, so its scripts, name and quest range stay its own. One whose marker stands in this very world is
+## that one. `by_way`: come through a portal or a waypoint (another escort comes only so). Returns [entry,
+## vars] of each, for companions_follow.
+func companions_arrive(entries: Array, kept: Array, by_way: bool, world: String) -> Array:
+	var come := []
+	for c: Variant in kept:
+		if not c is Dictionary or not (bool(c.get("global", false)) or by_way and bool(c.get("near", false))):
+			continue
+		var m: Variant = str_to_var(String(c.get("marker", "")))
+		var vars: Variant = str_to_var(String(c.get("vars", "{}")))
+		if not m is Dictionary or String(m.get("actor", "")).is_empty() or not _may_enter(String(m["actor"]), world):
+			continue
+		var own := {}
+		for e: Dictionary in entries:
+			if String(e["m"].get("actor", "")) == String(m["actor"]) and int(e["m"].get("hash", 0)) == int(m.get("hash", 0)) \
+					and is_instance_valid(e.get("piece")):
+				own = e
+				break
+		if c.get("left", false):
+			if own.is_empty():  # still where it stayed: known here, but a world away (_position)
+				entries.append({"m": m, "piece": null, "away": true})
+			continue
+		if own.is_empty():
+			var piece: Node3D = main.call("spawn_monster", String(m["actor"]), main.walker.position, false)
+			if piece == null:
+				continue
+			own = {"m": m, "piece": piece}
+			entries.append(own)
+		come.append([own, vars if vars is Dictionary else {}])
+	return come
+
+
+## The scenes that go on into the next world: a conductor lives for the whole act, whatever world the hero
+## is in, and hears what happens in any of them (braki2 _opis_conductors_across_worlds: Wortham's epilogue
+## starts outside and waits for the altar in the chapel's cellar). One of the world entered itself starts
+## there afresh with its actors, as its proxy tells it (ours: we build a world again at each entry).
+func _scenes_kept() -> Dictionary:
+	var out := {}
+	var world := String((main.get("current_hero") as Dictionary).get("world", ""))
+	for cn: String in conductors:
+		var c: Dictionary = conductors[cn]
+		if c["stopped"] or String(c["home"]) == world or int(c["act"]) != int(main.call("_hero_act")):
+			continue
+		for list: Array in [c["global"], c["listen"]]:
+			for l: Dictionary in list:
+				for k in ["trigger", "near_of", "near_ids", "near_in", "near_next", "was_in"]:
+					l.erase(k)  # found again among this world's actors
+		out[cn] = c
+	return out
+
+
+func _scene_actor(name: String, at: Vector3) -> Dictionary:
+	return {"marker": {"position": at, "tags": {}}, "piece": null, "actor": "", "hosts": [], "range": "",
+			"alive": true, "deleted": false, "name": "conductor " + name, "conductor": name}
+
+
+## Another game: none of the last one's scenes goes on.
+func forget_scenes() -> void:
+	conductors.clear()
+	threads.clear()
+	timed.clear()
+	steps_new.clear()
+
+
+## The last world's actors are gone (its scenes for the whole act go on): what the quests tell while the
+## next one is not built yet is not for them.
+func leave_world() -> void:
+	actors.clear()
+	_by_word = {}
+	_worded = 0
+	hears.clear()
+	watched.clear()
+	spawners.clear()
+	by_group.clear()
+	queues.clear()
+	node_paths.clear()
+	fading.clear()
+	_way_ids.clear()
+
+
+## Whether a scene that runs began in another world than this one.
+func _scene_elsewhere(name: String) -> bool:
+	return conductors.has(name) and String(conductors[name]["home"]) != String((main.get("current_hero") as Dictionary).get("world", ""))
+
+
+## The scenes of other worlds that run on, for the hero's save (ours: the game's save keeps none, but takes
+## the hero back to where the scene begins; ours puts him where he was).
+func scenes_away() -> Array:
+	var out := []
+	var world := String((main.get("current_hero") as Dictionary).get("world", ""))
+	for cn: String in conductors:
+		var c: Dictionary = conductors[cn]
+		if not c["stopped"] and String(c["home"]) != world:
+			out.append({"name": cn, "phase": int(c["phase"]), "home": String(c["home"]), "act": int(c["act"]),
+					"left": _left_of(cn)})
+	return out
+
+
+## The sequences of a scene's phase not over yet: those still waiting for their message, or on their way.
+func _left_of(name: String) -> Array:
+	var c: Dictionary = conductors[name]
+	var out: Array = (c.get("waiting", {}) as Dictionary).keys()
+	for t: Dictionary in threads:
+		if _runs_for(t, name, int(c["phase"])):
+			var s := int(((t["thread"] as Lua.LuaThread).get_meta("of") as Array)[2])
+			if not out.has(s):
+				out.append(s)
+	return out
+
+
+## The saved scenes of other worlds, those that do not run already: each waits in its phase again.
+func scenes_resume(saved: Array) -> void:
+	for s: Variant in saved:
+		if s is Dictionary and String(s.get("home", "")) != String((main.get("current_hero") as Dictionary).get("world", "")) \
+				and int(s.get("act", -1)) == int(main.call("_hero_act")):
+			start_conductor(String(s.get("name", "")), Vector3.ZERO, null, int(s.get("phase", 0)),
+					(s["left"] as Array).map(func(n: Variant) -> int: return int(n)) if s.get("left") is Array else null)
+			if conductors.has(String(s.get("name", ""))):
+				conductors[String(s["name"])]["home"] = String(s["home"])
+
+
+## Once the world's scripts have begun: the companions beside the hero, following.
+func companions_follow(come: Array) -> void:
+	for c: Array in come:
+		var piece: Node3D = c[0]["piece"] if is_instance_valid(c[0]["piece"]) else null
+		if piece == null or not piece.has_meta("script_id") or not actors.has(float(piece.get_meta("script_id"))):
+			continue
+		var a: Dictionary = actors[float(piece.get_meta("script_id"))]
+		if a["deleted"] or not _there(float(piece.get_meta("script_id"))):
+			continue  # its quest range is over
+		if not (c[1] as Dictionary).is_empty():
+			a["vars"] = c[1]
+		piece.set_meta("follow", true)
+		main.call("set_ai_behavior", piece, main.call("ai_choice", "AIBEHAVIOR_TYPE_ESCORT_FOLLOW", true))
+		main.warp_beside(piece, main.walker.position + Vector3(3.0, 3.0, 0.0))
+		_note("%s comes along" % a["name"])
+	companions_known = true
+
+
 ## A new world: its markers with actors ([{"m": marker, "piece": Node3D or null}]).
 func world_ready(entries: Array) -> void:
 	if main.get("script_view") != null:  # a scene left half way in the last world ends with it
 		main.script_view.call("sequence", false)
+	var scenes := _scenes_kept()
+	threads = threads.filter(func(t: Dictionary) -> bool:
+		var th: Lua.LuaThread = t["thread"]
+		return not t.has("cut") and th.has_meta("of") and scenes.has(String(th.get_meta("of")[0])))
 	actors.clear()
+	_by_word = {}
+	_worded = 0
 	by_group.clear()
-	_range_ids.clear()
-	threads.clear()
 	queues.clear()
 	inside.clear()
 	beats.clear()
@@ -336,15 +746,19 @@ func world_ready(entries: Array) -> void:
 	talks_done.clear()
 	conversation_lists.clear()
 	node_paths.clear()
-	next_id = 100.0
-	watched.clear()
+	watched.clear()  # (next_id goes on: a scene that lives on may still hold a number of the last world's)
+	_way_ids.clear()
+	hears.clear()
+	_said_here.clear()
 	fading.clear()
 	_of_handle.clear()
-	_linkers_of.clear()
 	_handled = 0
 	spawners.clear()
 	trigger_goals.clear()
 	conductors.clear()
+	for cn: String in scenes:
+		conductors[cn] = scenes[cn]
+		actors[float(scenes[cn]["id"])] = _scene_actor(cn, Vector3.ZERO)
 	for e: Dictionary in entries:
 		var m: Dictionary = e["m"]
 		var tags: Dictionary = m.get("tags", {})
@@ -364,19 +778,22 @@ func world_ready(entries: Array) -> void:
 		actors[id] = {"marker": m, "piece": piece, "actor": String(m.get("actor", "")), "hosts": hosts,
 				"range": String(m.get("quest_range", "")), "alive": true, "deleted": false,
 				"name": String(m.get("actor", "")).get_file().get_basename()}
+		if e.get("away", false):  # (its own scripts wait for its world; ours)
+			actors[id]["away"] = true
+			hosts.clear()
+			continue
 		for t in [TAG_PRIMARY_GROUP, TAG_SECONDARY_GROUP]:
 			if tags.has(t):
-				var gh := int(tags[t])
-				if not by_group.has(gh):
-					by_group[gh] = []
-				by_group[gh].append(id)
+				_join_group(id, int(tags[t]))  # (its death may be its group's: Wortham's cultists)
 		for path: String in hosts:
 			var v := _vm(path)
 			for mi in (v["messages"] as Array).size():
 				if int(v["messages"][mi]["event"]) in PLACE_EVENTS:
 					watched.append([id, path, mi, v["messages"][mi]])
+				elif int(v["messages"][mi]["event"]) in TOLD_EVENTS:
+					(hears.get_or_add(int(v["messages"][mi]["event"]), []) as Array).append([id, path, v["messages"][mi]])
 		# Start Disabled (marker tag 0x80801, d3sno): it waits unseen for a script's ActorEnable (Cain
-		# comes out of the door, then the Cain of the bridge after it); not a portal's (its use, ours)
+		# comes out of the door, then the Cain of the bridge after it); a portal's below
 		if int(tags.get(TAG_START_DISABLED, 0)) != 0 and not tags.has(TAG_PORTAL_DEST):
 			actors[id]["hidden"] = true
 		if _is_spawner(String(actors[id]["name"])):
@@ -385,14 +802,24 @@ func world_ready(entries: Array) -> void:
 			actors[id]["dormant"] = int(tags.get(TAG_AI_DISABLED, 0)) != 0
 		elif piece != null and int(tags.get(TAG_AI_DISABLED, 0)) != 0:
 			piece.set_meta("ai_off", true)  # stands as placed (eating, sleeping) until a script wakes it
+	_shut_portals()
 	_group_ranges(by_group)
 	apply_ranges(false)
+	_place_watched()
+	_open_doors()
 	for id: float in actors:
 		if _active(id):
-			_fire(id, EV_ACTIVATED, [id])
+			_fire(id, EV_ACTIVATED, [id], func(msg: Dictionary) -> bool: return _fits(msg, id, [id]))
+	var world := String((main.get("current_hero") as Dictionary).get("world", "")).get_file().get_basename()
+	var handle := _signed(int(g.call("sno_handle", WORLD_GROUP, world)))
+	var here := func(msg: Dictionary) -> bool:  # filter 26: that world
+		for f: Dictionary in msg["filters"]:
+			if int(f["kind"]) == FILTER_WORLD:
+				return _signed(int(f["value"])) == handle
+		return true
 	for id: float in actors:
 		if _active(id):
-			_fire(id, EV_ENTERED_WORLD, [id, PLAYER])
+			_fire(id, EV_ENTERED_WORLD, [PLAYER, float(handle)], here)
 	_appear()
 	_find_trigger_goals()
 
@@ -471,39 +898,48 @@ func _find_trigger_goals() -> void:
 					continue
 				var text := String(o["text_1"])
 				var escort := String((o["targets"] as Array)[1]) if (o["targets"] as Array).size() > 1 else ""
-				var hashes := [hash33_ci(text), hash33(text)]
+				var hashes := name_hashes(text)
 				for h: int in (hashes if hashes[0] != hashes[1] else [hashes[0]]):
 					for id: float in by_hash.get(h, []):
 						trigger_goals.append([id, text, escort])
 
 
-## A placed actor the story brings into the world (one with a quest range, when the range starts to
-## hold) is spawned for its own scripts: the Spawned message with itself as the spawned and the
-## spawner (how the conductor proxies' GenericConductorStartOnActorSpawned starts their scene). Once
-## per showing. Our choice: those with no range are left out, as they hold the adventure mode's and
-## the random events' scenes (X1_OpenWorld, bounties), which the story does not play; except, while a
-## boss encounter runs in its arena, a conductor proxy whose scene is no such one (Azmodan's fight has
-## no range of its own: main boss_encounter_running).
+## A placed actor is spawned for its own scripts: the Spawned message with itself as the spawned and the
+## spawner (how the conductor proxies' GenericConductorStartOnActorSpawned starts their scene). Once per
+## showing. One with a quest range when the range starts to hold; one with none when the hero comes
+## within APPEAR_REACH of it, as the game makes an actor once its place is that near the view (the
+## ambush at the Skeleton King's bridge, Maghda's manor). While a boss encounter runs in its arena, at once.
+const APPEAR_REACH := 120.0
+var appearing := -1.0  # the actor whose Spawned scripts run now
+
+
 func _appear() -> void:
 	var fight: bool = main.call("boss_encounter_running")
+	var hero_at := _position(PLAYER)
 	for id: float in actors.keys():
 		var a: Dictionary = actors[id]
+		if (a["hosts"] as Array).is_empty() and not a.get("appeared", false):
+			continue
 		var on := _active(id)
-		if on and not a.get("appeared", false) and not a.get("spawned", false) and not spawners.has(id) \
-				and not a["hosts"].is_empty() and (not String(a["range"]).is_empty() or fight and _fight_proxy(id)):
-			a["appeared"] = true
-			_fire(id, EV_SPAWNED, [id, id])
-		elif not on:
+		if not on:
 			a["appeared"] = false
+		elif not a.get("appeared", false) and not a.get("spawned", false) and not spawners.has(id) \
+				and (not String(a["range"]).is_empty() or (fight or _position(id).distance_to(hero_at) <= APPEAR_REACH)
+				and _scene_of_mode(id)):
+			a["appeared"] = true
+			appearing = id
+			_fire(id, EV_SPAWNED, [id, id])
+			appearing = -1.0
 
 
-## A conductor proxy whose scene is the story's: not the adventure mode's or a random event's.
-func _fight_proxy(id: float) -> bool:
+## Whether a conductor proxy's scene belongs to the mode played: the adventure mode's own (by name; ours)
+## are not the story's.
+func _scene_of_mode(id: float) -> bool:
 	var con: Variant = _marker_sno(id, TAG_GENERIC_CONDUCTOR, 54)
-	if con == null or String(con).is_empty():
-		return false
+	if con == null or bool(main.get("adventure_mode")):
+		return true
 	var n := String(con).to_lower()
-	return not (n.contains("openworld") or n.begins_with("x1_event") or n.begins_with("px_") or n.contains("bounty"))
+	return not (n.contains("openworld") or n.begins_with("px_") or n.contains("bounty"))
 
 
 ## --- Conductors (.con): a scripted scene in phases. ConductorStart loads its chunk in a Lua state of
@@ -528,7 +964,9 @@ func _actors_named_in(proto: Dictionary, out: Array = []) -> Array:
 	return out
 
 
-func start_conductor(name: String, at: Vector3, proxy: Variant = null) -> void:
+## `resume_at`: a phase to go on in, with only its sequences `left` (null: not known, all of them); what
+## those that were over did is not done again (scenes_resume).
+func start_conductor(name: String, at: Vector3, proxy: Variant = null, resume_at := -1, left: Variant = null) -> void:
 	if conductors.has(name) or conductors_done.has(name):
 		return
 	var path := "Conductor\\" + name + ".con"
@@ -564,8 +1002,7 @@ func start_conductor(name: String, at: Vector3, proxy: Variant = null) -> void:
 		_note("%s: %s" % [path.get_file(), th.failed])
 	var id := next_id
 	next_id += 1.0
-	actors[id] = {"marker": {"position": at, "tags": {}}, "piece": null, "actor": "", "hosts": [], "range": "",
-			"alive": true, "deleted": false, "name": "conductor " + name, "conductor": name}
+	actors[id] = _scene_actor(name, at)
 	if not (proxy is float):  # the marker whose Generic Script Conductor tag names it
 		for other: float in actors:
 			var tags: Dictionary = actors[other]["marker"].get("tags", {})
@@ -573,13 +1010,19 @@ func start_conductor(name: String, at: Vector3, proxy: Variant = null) -> void:
 				proxy = other
 				break
 	conductors[name] = {"id": id, "vm": vm, "info": info, "phase": -1, "listen": [], "global": [], "stopped": false,
+			"home": String((main.get("current_hero") as Dictionary).get("world", "")), "act": int(main.call("_hero_act")),
+			"resumed": resume_at >= 0, "left": null,
 			"proxy": proxy if proxy is float else float(id)}
 	_note("conductor %s: %d phases" % [name, (info["phases"] as Array).size()])
 	if (info["phases"] as Array).size() > 1:
 		_enter_phase(name, 0, false)
 		conductors[name]["global"] = conductors[name]["listen"]
-		_enter_phase(name, 1)
+		conductors[name]["resumed"] = false
+		conductors[name]["left"] = left
+		_enter_phase(name, maxi(resume_at, 1))
 	else:
+		conductors[name]["resumed"] = false
+		conductors[name]["left"] = left
 		_enter_phase(name, 0)
 
 
@@ -587,6 +1030,10 @@ func _enter_phase(name: String, phase: int, moves_on := true) -> void:
 	var c: Dictionary = conductors[name]
 	var phases: Array = c["info"]["phases"]
 	c["listen"] = []
+	var left: Variant = c.get("left")  # (a saved scene's: for the phase it goes on in alone)
+	c["left"] = null
+	if bool(c.get("moves_on", false)) and phase != int(c["phase"]):
+		_cut_sequences(name, int(c["phase"]))
 	if c["stopped"] or phase >= phases.size():
 		_stop_conductor(name)
 		return
@@ -595,19 +1042,25 @@ func _enter_phase(name: String, phase: int, moves_on := true) -> void:
 	var vm: Lua = c["vm"]
 	var own := [float(c["proxy"]), float(phase), 0.0]
 	_run(vm, "Phase_%d_Init" % phase, own, "conductor " + name)
+	if int(c["phase"]) != phase or c["stopped"]:
+		return  # its first handler moved it on
 	var seqs: Array = phases[phase]["sequences"]
 	c["waiting"] = {}  # the once-only sequences not run yet: when none is left, the next phase
 	c["moves_on"] = moves_on
 	for s in seqs.size():
-		if not bool(seqs[s]["repeatable"]):
+		if not bool(seqs[s]["repeatable"]) and (left == null or (left as Array).has(s)):
 			c["waiting"][s] = true
 	for s in seqs.size():
 		var handler := "Phase_%d_Sequence_%d_Start" % [phase, s]
 		for msg: Dictionary in seqs[s]["messages"]:
 			if int(msg["event"]) == -1:
 				c["waiting"].erase(s)
-				_run(vm, handler, own, "conductor %s seq %d" % [name, s])
-			else:
+				if c.get("resumed", false) or (left != null and not (left as Array).has(s)):
+					continue
+				_run(vm, handler, own, "conductor %s seq %d" % [name, s], [name, phase, s])
+				if int(c["phase"]) != phase or c["stopped"]:
+					return  # it moved on: this phase's other sequences do not start
+			elif bool(seqs[s]["repeatable"]) or left == null or (left as Array).has(s):
 				c["listen"].append({"msg": msg, "handler": handler, "repeat": bool(seqs[s]["repeatable"]), "seq": s})
 	_phase_done(name, phase)
 	_catch_up.call_deferred(name)
@@ -626,21 +1079,71 @@ func _catch_up(name: String) -> void:
 		if ev != EV_GROUP_KILLED and ev != EV_CONV_FINISHED:
 			continue
 		for f: Dictionary in msg["filters"]:
-			var past := (ev == EV_GROUP_KILLED and int(f["kind"]) == FILTER_GROUP and groups_dead.has(_signed(int(f["value"])))) \
+			var past := (ev == EV_GROUP_KILLED and int(f["kind"]) == FILTER_GROUP and (groups_dead.has(_signed(int(f["value"]))) \
+						or _group_past(_signed(int(f["value"]))))) \
 					or (ev == EV_CONV_FINISHED and int(f["kind"]) == FILTER_CONVERSATION and talks_done.has(int(f["value"])))
 			if past:
-				_fire_conductor(name, ev, [float(c["id"]), PLAYER], func(m: Dictionary) -> bool: return m == msg)
+				_fire_conductor(name, ev, [float(int(f["value"])), PLAYER] if ev == EV_GROUP_KILLED else [_npc_of(int(f["value"])), PLAYER, String(f["text"])],
+						func(m: Dictionary) -> bool: return is_same(m, msg))
 				return  # the lists changed: a next phase catches up on its own
 
 
-## A phase whose once-only sequences have all run moves on to the next (no conductor read calls
-## ConductorAdvancePhase in AdriasCellar; ours: unless a handler already moved it, and not phase 0
-## of a conductor of several, whose listeners stay).
+## Whether a group belongs to a part of the story that is over: each of its actors has a quest range
+## that has passed (a game resumed after the fight: its foes will not come, the scene goes on).
+func _group_past(gh: int) -> bool:
+	var ids: Array = by_group.get(gh, [])
+	return not ids.is_empty() and ids.all(func(id: float) -> bool:
+		return actors.has(id) and quests.range_past(String(actors[id]["range"])))
+
+
+## The sequences of a phase left that still run (07_scripts.md, "Sequence interrupts"): each is stopped,
+## then its _Interrupted handler called. The one that moved the scene on ends by itself.
+func _cut_sequences(name: String, phase: int) -> void:
+	var cut: Array = threads.filter(func(t: Dictionary) -> bool: return _runs_for(t, name, phase))
+	if cut.is_empty():
+		return
+	threads = threads.filter(func(t: Dictionary) -> bool: return not _runs_for(t, name, phase))
+	for t: Dictionary in cut:
+		t["cut"] = true
+	for t: Dictionary in cut:
+		_interrupted((t["thread"] as Lua.LuaThread).get_meta("of"))
+
+
+func _interrupted(of: Array) -> void:
+	var c: Dictionary = conductors.get(of[0], {})
+	if not c.is_empty():
+		_run(c["vm"], "Phase_%d_Sequence_%d_Interrupted" % [int(of[1]), int(of[2])],
+				[float(c["proxy"]), float(of[1])], "conductor " + String(of[0]))
+
+
+## Whether the phase of a conductor's sequence ([conductor, phase, sequence]) is over. Phase 0 of a
+## conductor of several lasts as long as the conductor.
+func _phase_left(of: Array) -> bool:
+	var c: Dictionary = conductors.get(of[0], {})
+	return not c.is_empty() and int(of[1]) != 0 and int(c["phase"]) != int(of[1])
+
+
+static func _runs_for(t: Dictionary, name: String, phase: int) -> bool:
+	var th: Lua.LuaThread = t["thread"]
+	if not th.has_meta("of"):
+		return false
+	var of: Array = th.get_meta("of")
+	return String(of[0]) == name and int(of[1]) == phase
+
+
+## A phase whose sequences have all run to their end moves on to the next. One with a repeatable
+## sequence is never done by itself, only moved on by a script (a wave fight's clock, the Drowned
+## Temple's martyrs: 235 of the 255 such phases say so in a handler, the rest in a function of theirs) (32 of the 457
+## conductors of several phases never call ConductorAdvancePhase, AdriasCellar's; ours: unless a handler
+## already moved it, and not phase 0 of a conductor of several, whose listeners stay).
 func _phase_done(name: String, phase: int) -> void:
 	var c: Dictionary = conductors[name]
 	var seqs: Array = c["info"]["phases"][phase]["sequences"]
-	var once := seqs.filter(func(q: Dictionary) -> bool: return not bool(q["repeatable"])).size()
-	if c["stopped"] or int(c["phase"]) != phase or not c["moves_on"] or once == 0 or not (c["waiting"] as Dictionary).is_empty():
+	if c["stopped"] or int(c["phase"]) != phase or not c["moves_on"] or seqs.is_empty() or not (c["waiting"] as Dictionary).is_empty():
+		return
+	if seqs.any(func(q: Dictionary) -> bool: return bool(q["repeatable"])):
+		return
+	if threads.any(func(t: Dictionary) -> bool: return _runs_for(t, name, phase)):  # one still runs
 		return
 	_enter_phase(name, phase + 1)
 
@@ -653,6 +1156,11 @@ func _stop_conductor(name: String) -> void:
 		c["stopped"] = true
 		c["listen"] = []
 		c["global"] = []
+		for t: Dictionary in threads:  # its sequences that wait end with it (phase 0's too)
+			var th: Lua.LuaThread = t["thread"]
+			if th.has_meta("of") and String(th.get_meta("of")[0]) == name:
+				t["cut"] = true
+		threads = threads.filter(func(t: Dictionary) -> bool: return not t.has("cut"))
 		_note("conductor %s: stopped" % name)
 
 
@@ -669,52 +1177,84 @@ func _conductor_triggers(hero: Node3D) -> void:
 			for l: Dictionary in list:
 				var msg: Dictionary = l["msg"]
 				if int(msg["event"]) == EV_IN_RANGE:
-					if _group_in_range(msg, hero):
-						_fire_conductor(name, EV_IN_RANGE, [float(c["id"]), PLAYER], func(m: Dictionary) -> bool: return m == msg)
+					var near := _near_of(l, float(c["proxy"]), c["vm"], hero)
+					if near >= 0.0:
+						_fire_conductor(name, EV_IN_RANGE, [near, PLAYER, _reach({"marker": {}}, msg)], func(m: Dictionary) -> bool: return is_same(m, msg))
 						return
 					continue
-				if int(msg["event"]) != EV_TRIGGER_ENTERED:
+				if int(msg["event"]) != EV_TRIGGER_ENTERED and int(msg["event"]) != EV_TRIGGER_EXITED:
 					continue
 				if l.get("trigger") == null:
-					l["trigger"] = null
-					for f: Dictionary in msg["filters"]:
-						if int(f["kind"]) == FILTER_STRING_HASH:
-							l["trigger"] = _named(String(f["text"]))
-						elif int(f["kind"]) == FILTER_VARIABLE:  # the scene's own link of that name (Azmodan's)
-							var v: Variant = (c["vm"] as Object).get("globals").get_value(String(f["text"]))
-							var linked := _linked(c["proxy"], String(f["text"])) if not (v is float) else []
-							l["trigger"] = v if v is float else linked[0] if not linked.is_empty() else _named(String(f["text"]))
+					if Time.get_ticks_msec() < int(l.get("near_next", 0)):
+						continue  # not there yet: looked for again a second later
+					l["near_next"] = Time.get_ticks_msec() + 1000
+					var places := _centres(float(c["proxy"]), msg, c["vm"])
+					l["trigger"] = places[0] if not places.is_empty() else null
 				var tid: Variant = l["trigger"]
 				if not (tid is float) or not actors.has(tid):
 					continue
-				var at := _position(tid)
-				var reach := _reach(actors[tid], {"filters": []})
 				var who: Variant = null
 				if not l.has("entrant"):  # an actor filter (4): that kind of actor enters, not the hero
 					l["entrant"] = ""
-					for f: Dictionary in msg["filters"]:
-						if int(f["kind"]) == FILTER_ACTOR:
-							l["entrant"] = String(g.call("sno_name", 1, int(f["value"]))).to_lower()
+					if (msg["filters"] as Array).size() > 1 and int(msg["filters"][1]["kind"]) == FILTER_ACTOR:
+						l["entrant"] = String(g.call("sno_name", 1, int(msg["filters"][1]["value"]))).to_lower()
 				if String(l["entrant"]).is_empty():
-					if _inside(hero, at, reach):
+					if _in_trigger(tid, hero.position):
 						who = PLAYER
 				else:
 					for p: Node3D in main.world_actors:  # (every frame: where it stands first, its name last)
-						if is_instance_valid(p) and _inside(p, at, reach) and p.visible and not p.get_meta("dead", false) \
+						if is_instance_valid(p) and _in_trigger(tid, p.position) and p.visible and not p.get_meta("dead", false) \
 								and String(p.get_meta("actor", "")).get_file().get_basename().to_lower() == l["entrant"]:
 							who = float(p.get_meta("script_id")) if p.has_meta("script_id") else PLAYER
 							break
+				if int(msg["event"]) == EV_TRIGGER_EXITED:  # who was in it is not any more
+					var was: Variant = l.get("was_in")
+					l["was_in"] = who
+					who = was if who == null else null
+				else:  # told once as it comes in, not while it stays (a repeatable sequence ran every frame)
+					var before: Variant = l.get("was_in")
+					l["was_in"] = who
+					if who != null and before is float and before == who:
+						continue
 				if who != null:
-					_fire_conductor(name, EV_TRIGGER_ENTERED, [tid, who], func(m: Dictionary) -> bool: return m == msg)
+					_fire_conductor(name, int(msg["event"]), [tid, who], func(m: Dictionary) -> bool: return is_same(m, msg))
 					return  # the lists changed: the rest on the next frame
 
 
-static func _inside(p: Node3D, at: Vector3, reach: float) -> bool:
-	return Vector2(p.position.x - at.x, p.position.y - at.y).length() <= reach and absf(p.position.z - at.z) < 25.0
+## Whether a place is within a trigger: its box (OBB Radius: half its sides, turned as its marker) or the
+## circle of its radius, by its detector's type (_box_of); within TRIGGER_HIGH up or down (ours).
+const TRIGGER_HIGH := 25.0
 
 
-## Event 40 of a scene: the hero within the radius (filter 22, a float; else 40) of a live actor of
-## the group (filter 17) or of the name (filter 7).
+func _in_trigger(id: float, p: Vector3) -> bool:
+	var a: Dictionary = actors[id]
+	var d := p - _position(id)
+	var box := _box_of(a)
+	if box != Vector3.ZERO:
+		var turn: Quaternion = (a["marker"] as Dictionary).get("rotation", Quaternion.IDENTITY)
+		var local := d if turn.length_squared() < 1e-12 else turn.normalized().inverse() * d
+		return absf(local.x) <= box.x and absf(local.y) <= box.y and absf(local.z) < maxf(box.z, TRIGGER_HIGH)
+	return Vector2(d.x, d.y).length() <= _reach(a, {"filters": []}) and absf(d.z) < TRIGGER_HIGH
+
+
+var _detectors := {}  # actor -> its Proximity Detector Type (its tag), read once
+
+
+## The half sides of a box trigger, ZERO for a round one.
+func _box_of(a: Dictionary) -> Vector3:
+	var tags: Dictionary = (a["marker"] as Dictionary).get("tags", {})
+	var kind := _signed(int(tags.get(TAG_DETECTOR, -1)))
+	if kind < 0:
+		var actor := String(a.get("actor", ""))
+		if not _detectors.has(actor):
+			var own: Dictionary = (g.call("actor_info", actor) as Dictionary).get("tags", {}) if not actor.is_empty() else {}
+			_detectors[actor] = _signed(int(own.get(ACTOR_TAG_DETECTOR, -1)))
+		kind = _detectors[actor]
+	if kind != 1 or not (tags.has(TAG_BOX_X) or tags.has(TAG_BOX_Y)):
+		return Vector3.ZERO  # (a box with no sides told: 1 unit in the data, ours the round reach)
+	return Vector3(float(tags.get(TAG_BOX_X, 1.0)), float(tags.get(TAG_BOX_Y, 1.0)), float(tags.get(TAG_BOX_Y + 1, 1.0)))
+
+
 var _snos := {}  # actor path -> its SNO handle
 
 
@@ -726,62 +1266,30 @@ func _sno_of(actor: String) -> int:
 	return _snos[actor]
 
 
-func _group_in_range(msg: Dictionary, hero: Node3D) -> bool:
-	var gh := 0
-	var named := ""
-	var reach := 40.0
-	var want := -1
-	for f: Dictionary in msg["filters"]:
-		match int(f["kind"]):
-			FILTER_GROUP: gh = _signed(int(f["value"]))
-			FILTER_STRING_HASH: named = String(f["text"]).to_lower()
-			FILTER_ACTOR: want = int(f["value"])  # an actor of a kind (Maghda's fight: the hero near her)
-			22:
-				var bytes := PackedByteArray([0, 0, 0, 0])
-				bytes.encode_u32(0, int(f["value"]))
-				reach = bytes.decode_float(0)
-	if gh == 0 and named.is_empty() and want < 0:
-		return false
-	var hashes := [hash33_ci(named), hash33(named)] if not named.is_empty() else []
-	var ids: Array = by_group.get(gh, []) if gh != 0 else _range_candidates(named, hashes, want)
-	for id: float in ids:  # looked at every frame: the cheap tests first
+## Event 40 of a scene: the live actor its first filter means (_centres) with the hero within the radius
+## (filter 22, a float; else 40) of it, -1 none; each once as the hero comes near it, and again when he
+## left and came back. Which they are is worked out again a second apart, or
+## when the world's actors change: they are looked at every frame (ours).
+func _near_of(l: Dictionary, proxy: float, vm: Lua, hero: Node3D) -> float:
+	var msg: Dictionary = l["msg"]
+	var now := Time.get_ticks_msec()
+	if int(l.get("near_of", -1)) != actors.size() or now >= int(l.get("near_next", 0)):
+		l["near_of"] = actors.size()
+		l["near_next"] = now + 1000
+		l["near_ids"] = _centres(proxy, msg, vm)
+		l["near_reach"] = _reach({"marker": {}}, msg)
+	var reach: float = l["near_reach"]
+	var near_in: Dictionary = l.get_or_add("near_in", {})
+	for id: float in l["near_ids"]:
 		var a: Dictionary = actors.get(id, {})
-		if a.is_empty() or not a["alive"] or a["deleted"]:
-			continue
 		var at := _position(id)
-		if Vector2(hero.position.x - at.x, hero.position.y - at.y).length() > reach or spawners.has(id):
-			continue
-		if want >= 0 and (_sno_of(String(a["actor"])) != want or not _active(id)):
-			continue  # not that kind, or another mode's copy
-		if not named.is_empty() and String(a["name"]).to_lower() != named \
-				and not hashes.has(int(a["marker"].get("hash", 0))):
-			continue
-		return true
-	return false
-
-
-## The actors a range message without a group can mean (of its name or its kind), worked out again only
-## when the world's actors change: a listening scene looked at all of them every frame, and they grow
-## with every spawn (ours).
-var _range_ids := {}  # "name|kind" -> [actors.size(), ids]
-
-
-func _range_candidates(named: String, hashes: Array, want: int) -> Array:
-	var key := "%s|%d" % [named, want]
-	var known: Array = _range_ids.get(key, [])
-	if not known.is_empty() and int(known[0]) == actors.size():
-		return known[1]
-	var out := []
-	for id: float in actors:
-		var a: Dictionary = actors[id]
-		if want >= 0 and _sno_of(String(a["actor"])) != want:
-			continue
-		if not named.is_empty() and String(a["name"]).to_lower() != named \
-				and not hashes.has(int(a["marker"].get("hash", 0))):
-			continue
-		out.append(id)
-	_range_ids[key] = [actors.size(), out]
-	return out
+		if a.is_empty() or not a["alive"] or a["deleted"] \
+				or Vector2(hero.position.x - at.x, hero.position.y - at.y).length() > reach or not _active(id):
+			near_in.erase(id)
+		elif not near_in.has(id):
+			near_in[id] = true
+			return id
+	return -1.0
 
 
 func _fire_conductor(name: String, event: int, args: Array, check: Callable) -> void:
@@ -790,6 +1298,10 @@ func _fire_conductor(name: String, event: int, args: Array, check: Callable) -> 
 		return
 	for list: Array in [c["global"], c["listen"]]:
 		for l: Dictionary in list.duplicate():
+			if c["stopped"]:
+				return
+			if not is_same(list, c["listen"]) and not is_same(list, c["global"]):
+				break  # a handler moved the scene on: the phase left hears no more
 			var msg: Dictionary = l["msg"]
 			if int(msg["event"]) != event or (check.is_valid() and not check.call(msg)):
 				continue
@@ -803,10 +1315,10 @@ func _fire_conductor(name: String, event: int, args: Array, check: Callable) -> 
 							list.erase(other)
 					(c["waiting"] as Dictionary).erase(l.get("seq", -1))
 			_note("conductor %s: %s" % [name, l["handler"]])
-			# a sequence's handler takes three of the conductor's own first, then the message's: Leah_Inn
-			# reads its proxy (the marker that started it, whose links name the villagers) 1st and the
-			# actor 4th; the 2nd and 3rd (ours: phase, 0) are unread there
-			_run(c["vm"], String(l["handler"]), [float(c["proxy"]), float(c["phase"]), 0.0] + args, "conductor " + name)
+			# a sequence's handler takes two of the conductor's own first (its proxy, the marker that started
+			# it, whose links name the villagers; the 2nd is read by none), then the event's parameters
+			_run(c["vm"], String(l["handler"]), [float(c["proxy"]), float(c["phase"])] + args, "conductor " + name,
+					[name, phase if in_phase else 0, l.get("seq", 0)])
 			if in_phase and not l["repeat"]:
 				_phase_done(name, phase)
 				return
@@ -827,7 +1339,7 @@ func _vm(path: String) -> Dictionary:
 		vm.resume(th)
 		if th.failed != "":
 			_note("%s: %s" % [path.get_file(), th.failed])
-		vms[path] = {"vm": vm, "messages": info["messages"]}
+		vms[path] = {"vm": vm, "messages": info["messages"], "chunk": info["chunk"]}
 	var v: Variant = vms[path]
 	return v if v != null else {}
 
@@ -863,8 +1375,103 @@ func held_for_talk(id: float) -> bool:
 
 func _active(id: float) -> bool:
 	var a: Dictionary = actors.get(id, {})
-	return not a.is_empty() and not a["deleted"] and quests.range_active(a["range"]) \
-			and bool(main.call("actor_unlocked", String(a["actor"])))  # an artisan or follower: once unlocked
+	return not a.is_empty() and not a["deleted"] and quests.range_active(a["range"])
+
+
+## Whether an actor of the story is to be seen: a townsman whose marker is Hidden Until Unlocked once the
+## hero has unlocked them, or while the marker's Unlock On Quest Range holds (the blacksmith's), and a
+## follower not while the hero has hired them. The scripts of the hidden ones run: some unlock them
+## (Jeweler_Upgrade_1 on the jeweler, Mystic_Upgrade_Automatic).
+const TAG_HIDDEN_UNTIL_UNLOCKED := 0x80240  # marker
+const TAG_UNLOCK_RANGE := 0x80248           # marker: a quest range
+var _unlock_ranges := {}  # its handle -> the range's path
+func _there(id: float) -> bool:
+	if not _active(id):
+		return false
+	var actor := String(actors[id]["actor"])
+	if bool(main.call("hired", actor)):
+		return false
+	var tags: Dictionary = (actors[id]["marker"] as Dictionary).get("tags", {})
+	if int(tags.get(TAG_HIDDEN_UNTIL_UNLOCKED, 0)) == 0 or bool(main.call("townsman_unlocked", actor)):
+		return true
+	var handle := int(tags.get(TAG_UNLOCK_RANGE, -1))
+	if handle <= 0 or g == null:
+		return false
+	if not _unlock_ranges.has(handle):
+		var name := String(g.call("sno_name", 58, handle))
+		_unlock_ranges[handle] = "" if name.is_empty() else "QuestRange\\%s.qsr" % name
+	return not String(_unlock_ranges[handle]).is_empty() and quests.range_active(_unlock_ranges[handle])
+
+
+## The actor of a conversation's first NPC ("" none), read once.
+func _leads(conversation: String) -> String:
+	if not _first_npc.has(conversation):
+		var npcs: Array = (g.call("conversation_info", conversation) as Dictionary).get("npcs", []) if g != null else []
+		_first_npc[conversation] = String(npcs[0]) if not npcs.is_empty() else ""
+	return _first_npc[conversation]
+
+
+## Whether every portal at a way's place is off: hidden by a script, not enabled by one yet (Start
+## Disabled) or out of its quest range (the blacksmith's cellar while his wife turns). A place with no portal of the world's own markers is not.
+var _way_ids := {}  # a way's place -> the ids of the portals there, found once per world
+
+
+func way_off(at: Vector3) -> bool:
+	if actors.is_empty():
+		return false
+	if not _way_ids.has(at):
+		var found: Array = []
+		for id: float in actors:
+			var m: Dictionary = actors[id]["marker"]
+			if not String(m.get("dest_world", "")).is_empty() and (m["position"] as Vector3).distance_to(at) < 1.0:
+				found.append(id)
+		_way_ids[at] = found
+	var ids: Array = _way_ids[at]
+	return not ids.is_empty() and ids.all(func(id: float) -> bool:
+		return not _active(id) or bool(actors[id].get("hidden", false)) or bool(actors[id].get("gizmo_off", false)))
+
+
+## A Start Disabled portal is off until its scene enables it by name (the way out behind the Skeleton
+## King's throne: SkeletonKing_PostFight). One no script or scene of this world names stays open (ours:
+## what enables it is not known, and it may be the only way on).
+func _shut_portals() -> void:
+	var off: Array = actors.keys().filter(func(id: float) -> bool:
+		var tags: Dictionary = actors[id]["marker"].get("tags", {})
+		return int(tags.get(TAG_START_DISABLED, 0)) != 0 and tags.has(TAG_PORTAL_DEST))
+	if off.is_empty():
+		return
+	var said := {}  # the hashes of every text written there
+	var read := {}
+	for id: float in actors:
+		for path: String in actors[id]["hosts"]:
+			if not read.has(path):
+				read[path] = _words_of(path, (vms[path] as Dictionary).get("chunk", {})) if vms.get(path) != null else {}
+		var con: Variant = _marker_sno(id, TAG_GENERIC_CONDUCTOR, 54)
+		if con is String and not (con as String).is_empty() and not read.has("con|" + con):
+			var path := "Conductor\\%s.con" % con
+			read["con|" + con] = _words_of("con|" + con, (g.call("conductor_info", path) as Dictionary).get("chunk", {})) \
+					if g.call("has", path) else {}
+	for words: Dictionary in read.values():
+		for text: String in words.values():
+			said[hash33(text)] = true
+			said[hash33_ci(text)] = true
+	for id: float in off:
+		if said.has(int(actors[id]["marker"].get("hash", 0))) and not (main.get("used_things") as Dictionary).has(_way_key(id)):
+			actors[id]["hidden"] = true
+
+
+## A portal a script opened (or shut) stays so, saved with the things used: its scene is not played again.
+func _way_key(id: float) -> String:
+	return "%s|way|%d" % [String((main.get("current_hero") as Dictionary).get("world", "")), int(actors[id]["marker"].get("hash", 0))]
+
+
+func _way_opened(id: float, open: bool) -> void:
+	if not (actors[id]["marker"].get("tags", {}) as Dictionary).has(TAG_PORTAL_DEST) or int(actors[id]["marker"].get("hash", 0)) == 0:
+		return
+	if open:
+		(main.get("used_things") as Dictionary)[_way_key(id)] = "open"
+	else:
+		(main.get("used_things") as Dictionary).erase(_way_key(id))
 
 
 ## Whether an actor has a script an event could reach (_fire): most of a world's thousands have none.
@@ -879,32 +1486,60 @@ func _hosts_scripts(id: float) -> bool:
 func apply_ranges(fade := true) -> void:
 	for id: float in actors:
 		var a: Dictionary = actors[id]
-		var piece: Node3D = a["piece"]
+		var piece: Node3D = a["piece"] if is_instance_valid(a["piece"]) else null
 		if piece != null and is_instance_valid(piece) and not piece.get_meta("broken", false) \
 				and not piece.get_meta("unseen", false):  # (an invisible wall a script put out stays so)
 			# (a thing broken is left to its fall and sinking: a range still holding it does not show it whole)
-			var on: bool = (_active(id) or a.get("enabled", false)) and not a.get("hidden", false) \
-					and not piece.get_meta("sunk", false)
+			var on: bool = (_there(id) or a.get("enabled", false)) and not a.get("hidden", false) \
+					and not piece.get_meta("sunk", false) and not piece.get_meta("power_hidden", false)  # (its power's: ActorSetInvisible)
 			if fade and piece.is_inside_tree():
 				main.fade_shown(piece, on)
 			elif piece.visible != on:
 				piece.visible = on
 
 
+## Whether the quest step a message names is the current one.
+func _step_named(msg: Dictionary) -> bool:
+	var quest := ""
+	var step := ""
+	for f: Dictionary in msg["filters"]:
+		if int(f["kind"]) == FILTER_QUEST:
+			quest = "Quest\\" + String(f["text"]) + ".qst"
+		elif int(f["kind"]) == FILTER_STRING_HASH:
+			step = String(f["text"])
+	return not quest.is_empty() and quests.step_is_current(quest, step)
+
+
+var steps_new := {}  # the quests that came to another step since the scripts were last told
+
+
+func _step_entered(quest: String, _step: int, _old: int) -> void:
+	steps_new[quest.to_lower()] = true
+
+
+static func _quest_named(msg: Dictionary) -> String:
+	for f: Dictionary in msg["filters"]:
+		if int(f["kind"]) == FILTER_QUEST:
+			return ("Quest\\" + String(f["text"]) + ".qst").to_lower()
+	return ""
+
+
 func _on_quests_changed() -> void:
 	apply_ranges()
 	_appear()
 	_find_trigger_goals()
+	# (a scene that began to listen later is told of the step it finds, once)
+	var entered := steps_new
+	steps_new = {}
 	for name: String in conductors.keys():
-		_fire_conductor(name, EV_STEP_BECAME_CURRENT, [], func(msg: Dictionary) -> bool:
-			var quest := ""
-			var step := ""
-			for f: Dictionary in msg["filters"]:
-				if int(f["kind"]) == FILTER_QUEST:
-					quest = "Quest\\" + String(f["text"]) + ".qst"
-				elif int(f["kind"]) == FILTER_STRING_HASH:
-					step = String(f["text"])
-			return not quest.is_empty() and quests.step_is_current(quest, step))
+		_fire_conductor(name, EV_STEP_BECAME_CURRENT, [0.0, 0.0, PLAYER], func(msg: Dictionary) -> bool:
+			if not _step_named(msg):
+				return false
+			var told: Array = conductors[name].get_or_add("steps_told", [])
+			var before: bool = told.any(func(m: Dictionary) -> bool: return is_same(m, msg))
+			if not before:
+				told.append(msg)
+			return not before or entered.has(_quest_named(msg)))
 	# a step completed: a message naming the quest and step waits for that one (the conductors'),
 	# one naming none hears each change
 	var step_done := func(msg: Dictionary) -> bool:
@@ -920,11 +1555,15 @@ func _on_quests_changed() -> void:
 		return quests.step_is_done(quest, step)
 	for id: float in actors.keys():
 		if _hosts_scripts(id) and _active(id):
-			_fire(id, EV_RANGE_CHANGED, [id])
-			_fire(id, EV_STEP_COMPLETED, [id], step_done)
+			_fire(id, EV_RANGE_CHANGED, [0.0])
+			_fire(id, EV_STEP_COMPLETED, [0.0, 0.0, PLAYER], step_done)
+			if not entered.is_empty() and not actors[id].has("conductor"):
+				_fire(id, EV_STEP_BECAME_CURRENT, [0.0, 0.0, PLAYER], func(msg: Dictionary) -> bool:
+					return entered.has(_quest_named(msg)) and _step_named(msg))
 
 
-## Runs the handlers of an actor's scripts that answer an event (and whose filters fit `check`).
+## Runs the handlers of an actor's scripts that answer an event (and whose filters fit `check`), `args`
+## the event's parameters in its filters' order.
 func _fire(id: float, event: int, args: Array, check := Callable()) -> void:
 	var a: Dictionary = actors.get(id, {})
 	if a.is_empty():
@@ -942,7 +1581,7 @@ func _fire(id: float, event: int, args: Array, check := Callable()) -> void:
 				continue
 			if check.is_valid() and not check.call(msg):
 				continue
-			_run(v["vm"], String(msg["handler"]), args, "%s %s" % [a["name"], path.get_file().get_basename()])
+			_run(v["vm"], String(msg["handler"]), [id, 0.0] + args, "%s %s" % [a["name"], path.get_file().get_basename()])
 
 
 ## A script's ActorSetNodePath (the blacksmith to his cellar, PATH_B): the actor walks the path's
@@ -1026,14 +1665,26 @@ static func _flat(a: Vector3, b: Vector3) -> float:
 	return Vector2(a.x - b.x, a.y - b.y).length()
 
 
-func _run(vm: Lua, handler: String, args: Array, label: String) -> void:
+## The actor whose script runs now (its own number, the handler's first argument), null outside one.
+var script_self: Variant = null
+
+
+func _run(vm: Lua, handler: String, args: Array, label: String, of: Array = []) -> void:
 	var fn: Variant = vm.globals.get_value(handler)
 	if fn == null:
 		return
 	var th: Lua.LuaThread = vm.start(fn, args, label)
+	if not of.is_empty():
+		th.set_meta("of", of)  # a conductor's sequence: [conductor, phase, sequence] (_cut_sequences)
+	var before: Variant = script_self
+	script_self = args[0] if not args.is_empty() else null
+	th.set_meta("self", script_self)
 	entered_handler = handler.begins_with("On_Trigger_On_Actor_Entered")
 	vm.resume(th)
+	script_self = before
 	entered_handler = false
+	if handler == "OnGizmoCanOperate" and th.suspended == null and not th.results.is_empty() and is_same(th.results[0], false):
+		refused = true
 	_after(vm, th)
 
 
@@ -1056,6 +1707,11 @@ func _after(vm: Lua, th: Lua.LuaThread) -> void:
 		var s: Lua.Suspend = th.suspended
 		if s.reason == PHASE_LEFT:
 			return  # its phase left: the thread ends
+		if th.has_meta("of") and _phase_left(th.get_meta("of")):
+			# another sequence moved the scene on while this one ran (the event it sent did: Nigel's death at
+			# the Scoundrel's farm): interrupted too, as those that waited then (_cut_sequences)
+			_interrupted(th.get_meta("of"))
+			return
 		threads.append({"thread": th, "vm": vm, "until": Time.get_ticks_msec() + int(s.seconds * 1000.0),
 				"wait": s.reason})
 
@@ -1075,6 +1731,8 @@ func _process(_delta: float) -> void:
 	_step_queues()
 	_step_node_paths()
 	for t: Dictionary in threads.duplicate():
+		if t.has("cut"):
+			continue  # its phase was left by one resumed just before it
 		var waiting_talk: bool = t["wait"] == "conversation" and main.talk != null and String(main.talk.get("current")) != ""
 		if String(t["wait"]).begins_with("queue|"):  # an actor's queued walk (Leah to the gate first)
 			var qid := String(t["wait"]).get_slice("|", 1).to_float()
@@ -1084,24 +1742,39 @@ func _process(_delta: float) -> void:
 		if now >= int(t["until"]) and not waiting_talk:
 			threads.erase(t)
 			var vm: Lua = t["vm"]
+			var of_self: Lua.LuaThread = t["thread"]
+			script_self = of_self.get_meta("self") if of_self.has_meta("self") else null
 			vm.resume(t["thread"], [])
+			script_self = null
 			_after(vm, t["thread"])
+			var th: Lua.LuaThread = t["thread"]
+			if th.has_meta("of") and th.suspended == null and conductors.has(th.get_meta("of")[0]):
+				_phase_done(String(th.get_meta("of")[0]), int(th.get_meta("of")[1]))
 	var hero: Node3D = main.walker
 	if hero == null or not is_instance_valid(hero):
 		return
 	for w: Array in watched:
-		if w.size() >= 11 and now < int(w[10]):
+		if now < int(w[5]):
 			continue  # far from the hero: not looked at again before the hero could be there
 		var id: float = w[0]
 		if not _active(id):
 			continue
+		if w[4] == null:  # its place is not there yet
+			var places := _centres(id, w[3])
+			if places.is_empty():
+				w[5] = now + 1000
+				continue
+			w[4] = places[0]
+		var centre: float = w[4]
+		if not actors.has(centre) or (centre != id and not _active(centre)):
+			continue
 		var a: Dictionary = actors[id]
 		var path: String = w[1]
 		var msg: Dictionary = w[3]
-		if w.size() < 11:  # worked out once (a town watches hundreds): key, label, reach, event, beat, actor filter
-			w.append("%d|%s|%d" % [int(id), path, int(w[2])])
+		if w.size() < 7:  # worked out once (a town watches hundreds): key, label, reach, event, beat, actor filter
+			w.append("%d|%s|%d|%d" % [int(id), path, int(w[2]), int(centre)])
 			w.append("%s %s" % [a["name"], path.get_file().get_basename()])
-			w.append(_reach(a, msg))
+			w.append(_reach(actors[centre], msg))
 			w.append(int(msg["event"]))
 			var beat := 1000
 			for f: Dictionary in msg["filters"]:
@@ -1109,24 +1782,23 @@ func _process(_delta: float) -> void:
 					beat = int(f["value"]) * 1000 / 60
 			w.append(beat)
 			w.append(_actor_filter(msg))
-			w.append(0)
-		var ev: int = w[7]
-		var key: String = w[4]
-		var label: String = w[5]
+		var ev: int = w[9]
+		var key: String = w[6]
+		var label: String = w[7]
 		if ev == EV_HEART_BEAT:
 			var v := _vm(path)
-			var every: int = w[8]
+			var every: int = w[10]
 			if now >= int(beats.get(key, 0)):
 				beats[key] = now + every
 				_run(v["vm"], String(msg["handler"]), [id, 0.0, 0.0], label)
 			continue
-		var at := _position(id)
-		var reach: float = w[6]
-		var want: int = w[9]
+		var at := _position(centre)
+		var reach: float = w[8]
+		var want: int = w[11]
 		if want < 0 and not inside.has(key):  # the hero far off: next look when it could have come (ours)
 			var gap := Vector2(hero.position.x - at.x, hero.position.y - at.y).length() - reach
 			if gap > WATCH_SLACK:
-				w[10] = now + mini(int((gap - WATCH_SLACK) / WATCH_SPEED * 1000.0), WATCH_MOST_MS)
+				w[5] = now + mini(int((gap - WATCH_SLACK) / WATCH_SPEED * 1000.0), WATCH_MOST_MS)
 				continue
 		var v := _vm(path)
 		# who must come in: the hero, or with an actor filter an actor of that SNO (Leah at the
@@ -1145,16 +1817,19 @@ func _process(_delta: float) -> void:
 			if body == null:
 				continue
 		var d := Vector2(body.position.x - at.x, body.position.y - at.y).length()
-		var now_in := d <= reach and absf(body.position.z - at.z) < 25.0
+		# (a range counts as far up and down too: Alaric, heard 300 away, stands far below his key boxes)
+		var high := maxf(TRIGGER_HIGH, reach) if ev == EV_IN_RANGE else TRIGGER_HIGH
+		var now_in := d <= reach and absf(body.position.z - at.z) < high \
+				and (ev == EV_IN_RANGE or _in_trigger(centre, body.position))
 		var was_in := inside.has(key)
 		if now_in and not was_in:
 			inside[key] = true
 			if ev != EV_TRIGGER_EXITED:
-				_run(v["vm"], String(msg["handler"]), [id, who, 0.0, 0.0, 0.0], label)
+				_run(v["vm"], String(msg["handler"]), [id, 0.0, centre, who, reach], label)
 		elif not now_in and was_in:
 			inside.erase(key)
 			if ev == EV_TRIGGER_EXITED:
-				_run(v["vm"], String(msg["handler"]), [id, who], label)
+				_run(v["vm"], String(msg["handler"]), [id, 0.0, centre, who], label)
 	for id: float in fading.keys():  # queued fades: when the walk is done, or its time is up
 		var a: Dictionary = actors.get(id, {})
 		if not a.has("delete_at"):
@@ -1168,9 +1843,7 @@ func _process(_delta: float) -> void:
 				apply_ranges()
 	_conductor_triggers(hero)
 	for tg: Array in trigger_goals.duplicate():
-		var at := _position(tg[0])
-		var reach := _reach(actors[tg[0]], {"filters": []})
-		if Vector2(hero.position.x - at.x, hero.position.y - at.y).length() <= reach and absf(hero.position.z - at.z) < 25.0:
+		if _in_trigger(tg[0], hero.position):
 			if not String(tg[2]).is_empty() and not _escort_near(String(tg[2]), hero.position):
 				continue  # the one escorted is not with the hero: the trigger does not count yet
 			_note("entered " + String(tg[1]))
@@ -1178,6 +1851,7 @@ func _process(_delta: float) -> void:
 			quests.happened("trigger", String(tg[1]))
 	if now >= spawn_look_at:  # (every frame it took ~3 ms in a town; its waits are seconds)
 		spawn_look_at = now + SPAWN_LOOK_MS
+		_appear()
 		_spawn_ready()
 
 
@@ -1200,6 +1874,9 @@ func _reach(a: Dictionary, msg: Dictionary) -> float:
 			var r := bits.decode_float(0)
 			if r > 0.0:
 				return r
+	var box := _box_of(a)
+	if box != Vector3.ZERO:
+		return Vector2(box.x, box.y).length()  # as far as its corners
 	var tags: Dictionary = a["marker"].get("tags", {})
 	if tags.has(TAG_RADIUS) and float(tags[TAG_RADIUS]) > 0.0:
 		return float(tags[TAG_RADIUS])
@@ -1208,15 +1885,20 @@ func _reach(a: Dictionary, msg: Dictionary) -> float:
 	return TRIGGER_REACH
 
 
+const WORLD_AWAY := Vector3(1e7, 1e7, 0.0)  # an actor in another world: farther than anything here
+
+
 func _position(id: float) -> Vector3:
 	if id == PLAYER:
 		return main.walker.position if main.walker != null else Vector3.ZERO
 	var a: Dictionary = actors.get(id, {})
 	if a.is_empty():
 		return Vector3.ZERO
-	var piece: Node3D = a["piece"]
+	var piece: Node3D = a["piece"] if is_instance_valid(a["piece"]) else null
 	if piece != null and is_instance_valid(piece):
 		return piece.position
+	if a.get("away", false):
+		return WORLD_AWAY
 	return a["marker"].get("position", Vector3.ZERO)
 
 
@@ -1233,22 +1915,51 @@ func conversation_played(conversation: String) -> void:
 	_conversation_event(conversation, EV_CONV_FINISHED)
 
 
+## The live actor nearest the hero that says a conversation (its SNO handle) first, -1 none.
+func _npc_of(handle: int) -> float:
+	var info: Dictionary = g.call("conversation_info", "Conversation" + char(92) + String(g.call("sno_name", 12, handle)) + ".cnv")
+	var npcs: Array = info.get("npcs", [])
+	var best := -1.0
+	if npcs.is_empty() or String(npcs[0]).is_empty():
+		return best
+	for id: float in _actors_of(_sno_of(String(npcs[0]))):
+		if _there(id) and (best < 0.0 or _position(id).distance_to(_position(PLAYER)) < _position(best).distance_to(_position(PLAYER))):
+			best = id
+	return best
+
+
 func _conversation_event(conversation: String, event: int) -> void:
 	var handle := int(g.call("sno_handle", 12, conversation.get_file().get_basename()))
 	if event == EV_CONV_FINISHED:
 		talks_done[handle] = true
 	var info: Dictionary = g.call("conversation_info", conversation)
 	var npcs: Array = info.get("npcs", [])
+	var said_by := _npc_of(handle)
 	for id: float in actors.keys():
 		var a: Dictionary = actors[id]
 		if (a["hosts"].is_empty() and not a.has("conductor")) or not _active(id):
 			continue
 		var is_npc: bool = not npcs.is_empty() and String(npcs[0]) == a["actor"]
-		_fire(id, event, [id, PLAYER], func(msg: Dictionary) -> bool:
+		_fire(id, event, [id if is_npc else said_by, PLAYER, conversation.get_file().get_basename()], func(msg: Dictionary) -> bool:
 			for f: Dictionary in msg["filters"]:
 				if int(f["kind"]) == FILTER_CONVERSATION:
 					return int(f["value"]) == handle
 			return is_npc)
+
+
+## A thing that is no monster died: broken by the hero (`by` PLAYER) or killed by a script (-1). It is a
+## death like another to the scripts (the crypt's sealed door: its way on opens) and to a quest naming it.
+func broke(piece: Node3D, by: float) -> void:
+	if g == null or piece.has_meta("told_dead"):
+		return
+	piece.set_meta("told_dead", true)
+	var id := float(piece.get_meta("script_id", -1.0))
+	if actors.has(id):
+		actors[id]["alive"] = false
+		_release("killed|%s" % id)
+	told_actor = String(piece.get_meta("actor", ""))
+	quests.happened("monster", told_actor)
+	tell(EV_ACTOR_KILLED, [id, by])
 
 
 ## A monster died: its kill, its group's when the group has none left, and the scripts. An illusion
@@ -1272,44 +1983,42 @@ func killed(piece: Node3D) -> void:
 			quests.happened("monster_in_area", la)
 			if elite:
 				quests.happened("elite_in_area", la)
-	if not conductors.is_empty():  # the scenes counting kills of an actor (filter: its actor SNO)
-		var handle := int(g.call("sno_handle", 1, actor.get_file().get_basename()))
-		for cn: String in conductors.keys():
-			_fire_conductor(cn, EV_ACTOR_KILLED, [float(piece.get_meta("script_id", -1)), PLAYER], func(msg: Dictionary) -> bool:
-				for f: Dictionary in msg["filters"]:
-					if int(f["kind"]) == FILTER_ACTOR:
-						return int(f["value"]) == handle
-				return false)
-	if not piece.has_meta("script_id"):
-		return
-	var id := float(piece.get_meta("script_id"))
+	var id := float(piece.get_meta("script_id", -1.0))
 	var a: Dictionary = actors.get(id, {})
+	if not a.is_empty():
+		a["alive"] = false
+	told_actor = actor
+	tell(EV_ACTOR_KILLED, [id, PLAYER])
 	if a.is_empty():
 		return
-	a["alive"] = false
-	_fire(id, EV_ACTOR_KILLED, [id, PLAYER])
-	_fire_linkers(id)
 	for gh: int in a.get("groups", []):
 		var left := false
 		for other: float in by_group.get(gh, []):
-			if actors[other]["alive"] and actors[other].get("spawned", false):
+			if actors[other]["alive"] and (actors[other].get("spawned", false) or _placed_foe(other)):
 				left = true
 			elif spawners.has(other) and int(spawned_count.get(other, 0)) < _most(other) \
 					and (_active(other) or _position(other).distance_to(piece.position) <= WAVE_REACH):
 				left = true  # a spawner of the group still has monsters to put out (an idle one too, near
 				# the kill: the gate's waves start a moment after its first crawlers, which may die before)
 		if not left:
-			var name := String(a.get("group_names", {}).get(gh, ""))
+			var name := _group_name(gh)
 			if not name.is_empty():
 				quests.happened("group", name)
 			_note("group %d killed" % gh)
 			groups_dead[gh] = true
 			for other: float in actors.keys():
-				_fire(other, EV_GROUP_KILLED, [other, PLAYER], func(msg: Dictionary) -> bool:
+				_fire(other, EV_GROUP_KILLED, [float(gh), PLAYER], func(msg: Dictionary) -> bool:
 					for f: Dictionary in msg["filters"]:
 						if int(f["kind"]) == FILTER_GROUP:
 							return _signed(int(f["value"])) == gh
 					return true)
+
+
+## Whether an actor is a monster the world was built with, there now (the Templar's captors).
+func _placed_foe(id: float) -> bool:
+	var a: Dictionary = actors[id]
+	return not a.get("spawned", false) and is_instance_valid(a["piece"]) and _active(id) and not a.get("hidden", false) \
+			and bool(main._foe(a["piece"]))
 
 
 ## Objective 14 (Kill Monster From Group): each group of the dead (its marker's primary and secondary
@@ -1325,9 +2034,7 @@ func _group_members_killed(piece: Node3D) -> void:
 			hashes.append(int(tags[t]))
 	var told := {}
 	for gh: int in hashes:
-		var name := String(a.get("group_names", {}).get(gh, ""))
-		if name.is_empty():
-			name = _group_name(gh)
+		var name := _group_name(gh)
 		if not name.is_empty() and not told.has(name.to_lower()):
 			told[name.to_lower()] = true
 			quests.happened("group_member", name)
@@ -1358,43 +2065,77 @@ func _area_parent(area: String) -> String:
 	return "" if n.is_empty() or n == area.get_file().get_basename() else "LevelArea" + char(92) + n + ".lvl"
 
 
-## Actor Killed on the actors whose markers link to `id` (the cultists' portal, linked to its summoners
-## in its group Summoners): the handlers that filter on the link's group, given the linker and the dead.
-func _fire_linkers(id: float) -> void:
-	var dead := int(actors[id]["marker"].get("hash", 0))
-	if dead == 0:
-		return
-	_index_actors()
-	for other: float in (_linkers_of.get(dead, []) as Array).duplicate():
-		if other == id or not actors.has(other):
-			continue
-		for link: Array in actors[other]["marker"].get("links", []):
-			if int(link[0]) != dead:
-				continue
-			var lg := _signed(int(link[1]))
-			_fire(other, EV_ACTOR_KILLED, [other, id], func(msg: Dictionary) -> bool:
-				for f: Dictionary in msg["filters"]:
-					if int(f["kind"]) == FILTER_LINK_GROUP:
-						return _signed(int(f["value"])) == lg or _signed(hash33_ci(String(f.get("text", "")))) == lg
-				return false)
-			break
-
-
 ## The hero used a gizmo (a door, a lever).
 func operated(piece: Node3D) -> void:
 	var actor := String(piece.get_meta("actor", ""))
 	quests.happened("actor", actor)
-	if piece.has_meta("script_id"):
-		_fire(float(piece.get_meta("script_id")), EV_GIZMO, [float(piece.get_meta("script_id")), PLAYER])
-	if not conductors.is_empty() and not actor.is_empty():  # the scenes waiting for this kind of gizmo used
-		# (the Skeleton King's crown: SkeletonKingFightActivate's phase 1 raises the King)
-		var handle := int(g.call("sno_handle", 1, actor.get_file().get_basename()))
-		for cn: String in conductors.keys():
-			_fire_conductor(cn, EV_GIZMO, [float(piece.get_meta("script_id", -1)), PLAYER], func(msg: Dictionary) -> bool:
-				for f: Dictionary in msg["filters"]:
-					if int(f["kind"]) == FILTER_ACTOR:
-						return int(f["value"]) == handle
-				return false)
+	told_actor = actor
+	tell(EV_GIZMO, [float(piece.get_meta("script_id", -1.0)), PLAYER])
+
+
+## A gizmo is about to be used, by the hero or (`by` none) a script: event 22 is sent first, and a
+## script that answers false stops it (braki2 _opis_act1_script_calls 4). The Drowned Temple's sword
+## piece is given on it. A scene's sequences have no answer.
+func may_operate(piece: Node3D, by: Variant = PLAYER) -> bool:
+	if g == null or not piece.has_meta("script_id"):
+		return true
+	var id := float(piece.get_meta("script_id"))
+	told_actor = String(piece.get_meta("actor", ""))
+	refused = false
+	tell(EV_CAN_OPERATE, [id, by])
+	return not refused
+
+
+var refused := false  # a script answered Gizmo Can Operate with false
+
+
+## A script used a gizmo: told as the hero's use is (event 21, braki2 _opis_act1_script_calls 4), by
+## whoever it names, else by nobody; the quests hear of it only when it names someone.
+func _operated_by(id: Variant, piece: Variant, by: Variant) -> void:
+	if not is_instance_valid(piece) or not id is float or not actors.has(id):
+		return
+	told_actor = String((piece as Node3D).get_meta("actor", ""))
+	if by is float:
+		quests.happened("actor", told_actor)
+	tell(EV_GIZMO, [id, by])
+
+
+## A door stands fully open (main: its opening animation done).
+func door_opened(piece: Node3D) -> void:
+	told_actor = String(piece.get_meta("actor", ""))
+	tell(EV_DOOR_OPENED, [float(piece.get_meta("script_id", -1.0))])
+
+
+## The doors a world is built with open: always (Gizmo Door Open), or at this point of the story (Gizmo
+## Door Open On Quest Range: New Tristram's gates once its attack is over).
+func _open_doors() -> void:
+	for id: float in actors:
+		var a: Dictionary = actors[id]
+		var tags: Dictionary = a["marker"].get("tags", {})
+		if a["piece"] == null or not (tags.has(TAG_DOOR_OPEN) or tags.has(TAG_DOOR_OPEN_RANGE)):
+			continue
+		var open := int(tags.get(TAG_DOOR_OPEN, 0)) != 0
+		var sno := _signed(int(tags.get(TAG_DOOR_OPEN_RANGE, -1)))
+		if not open and sno > 0:
+			var range_name := String(g.call("sno_name", QUEST_RANGE_GROUP, sno))
+			open = not range_name.is_empty() and quests.range_active("QuestRange" + char(92) + range_name + ".qsr")
+		if open:
+			_note("%s stands open" % a["name"])
+			main.call("open_settled", _piece(id))
+
+
+## The places the watched messages are about, one entry for each: [id, script path, message index,
+## message, place (null: not there yet), when it is looked at next, then what _process works out once].
+func _place_watched() -> void:
+	var out := []
+	for w: Array in watched:
+		var own: bool = int(w[3]["event"]) == EV_HEART_BEAT
+		var places := [w[0]] if own else _centres(w[0], w[3])
+		if places.is_empty():
+			places = [null]
+		for place: Variant in places:
+			out.append([w[0], w[1], w[2], w[3], place, 0])
+	watched = out
 
 
 ## How fast an actor runs in the game: its monster's Running_Rate (modifier 55, d3sno
@@ -1447,6 +2188,39 @@ func quest_conversations(actor: String) -> Array:
 	return quest_talkers().get(actor, [])
 
 
+## Whether a quest's float or event conversation (kinds 12, 13) is said by a script of this world or a
+## scene that runs: not had by a click then, which would leave out what the script does with it (Leah at
+## Old Tristram's gate says hers and opens it).
+func _script_says(conversation: String) -> bool:
+	if not int(conversation_head(conversation)["kind"]) in [12, 13]:
+		return false
+	var word := conversation.get_file().get_basename().to_lower()
+	if not _said_here.has(word):
+		_said_here[word] = actors.values().any(func(a: Dictionary) -> bool:
+			return (a["hosts"] as Array).any(func(path: String) -> bool:
+				return _words_of(path, _vm(path).get("chunk", {})).has(word)))
+	return _said_here[word] or conductors.keys().any(func(cn: String) -> bool:
+		return not conductors[cn]["stopped"] and _words_of("con|" + cn, conductors[cn]["info"].get("chunk", {})).has(word))
+
+
+var _said_here := {}  # a conversation -> whether a script of this world's actors holds it
+var _words := {}  # script -> the texts its code holds (lower case)
+
+
+func _words_of(key: String, chunk: Dictionary) -> Dictionary:
+	if not _words.has(key):
+		var out := {}
+		var left: Array = [chunk]
+		while not left.is_empty():
+			var fn: Dictionary = left.pop_back()
+			for k: Variant in fn.get("constants", []):
+				if k is String:
+					out[(k as String).to_lower()] = k
+			left.append_array(fn.get("protos", []))
+		_words[key] = out
+	return _words[key]
+
+
 ## Every actor a quest waits for (as quest_conversations), at once: actor -> its conversations. Each
 ## conversation's first NPC read once.
 var _first_npc := {}  # conversation -> its primary NPC's actor ("" none)
@@ -1462,11 +2236,8 @@ func quest_talkers() -> Dictionary:
 				# not had in this step (one heard before must be had again)
 				if int(o["kind"]) != 0 or c.is_empty() or quests.objective_met(q, si, o):
 					continue
-				if not _first_npc.has(c):
-					var npcs: Array = (g.call("conversation_info", c) as Dictionary).get("npcs", [])
-					_first_npc[c] = String(npcs[0]) if not npcs.is_empty() else ""
-				var who := String(_first_npc[c])
-				if who.is_empty():
+				var who := _leads(c)
+				if who.is_empty() or _script_says(c):
 					continue
 				if not out.has(who):
 					out[who] = []
@@ -1496,7 +2267,7 @@ func conversation_allowed(c: Dictionary, piece: Node3D) -> bool:
 	if not locked_by.is_empty() and not locked_by.any(func(x: Variant) -> bool: return quests.heard.has(String(x))):
 		return false
 	if kind in QUEST_CONVERSATION_KINDS and quests.heard.has(name) \
-			and not quest_talkers().values().any(func(cs: Variant) -> bool: return (cs as Array).has(name)):
+			and not quests.awaits_talk(name):
 		return false  # (one a quest step waits for is had again: heard before, it does not count)
 	var own_list := conversation_list_of(piece) if piece != null else ""
 	var entries: Array = _entries_of(name).filter(func(le: Array) -> bool:
@@ -1871,7 +2642,7 @@ func _wake_stalled_scene(hero_at: Vector3) -> void:
 				return not c["stopped"] and is_equal_approx(float(c["proxy"]), id))
 		if not running and (o["hosts"] as Array).any(func(h: String) -> bool: return h.contains("InRangeOfSelf")):
 			_note("%s: the waves wait; its scene starts (ours)" % o["name"])
-			_fire(id, EV_IN_RANGE, [id, PLAYER])
+			_fire(id, EV_IN_RANGE, [id, PLAYER, 0.0])
 
 
 func _spawn_ready() -> void:
@@ -1898,23 +2669,7 @@ func _spawn_ready() -> void:
 				living += 1
 		if living >= maxi(int(tags.get(TAG_MAX_CONCURRENT, 0)), 1):
 			continue
-		var monster := "Actor\\" + String(a["name"]).trim_prefix("Spawner_").replace("_Immediate", "") + ".acr"
-		if tags.has(TAG_SPAWN_ACTOR):
-			var n := String(g.call("sno_name", 1, int(tags[TAG_SPAWN_ACTOR])))
-			if not n.is_empty():
-				monster = "Actor\\" + n + ".acr"
-		elif tags.has(TAG_SPAWN_MONSTER):  # a monster record (group 25): its actor
-			var mon := "Monster\\%s.mon" % String(g.call("sno_name", 25, int(tags[TAG_SPAWN_MONSTER])))
-			if g.call("has", mon):
-				var act := String((g.call("monster_info", mon) as Dictionary).get("actor", ""))
-				if not act.is_empty():
-					monster = act
-		else:  # the spawner actor's own Spawn Actor SNO tag (actor tag 0x1ff30, d3sno)
-			var own: Dictionary = (g.call("actor_info", "Actor\\" + String(a["name"]) + ".acr") as Dictionary).get("sno_tags", {})
-			if own.has(ACTOR_TAG_SPAWN_ACTOR):
-				var n := String(g.call("sno_name", 1, int(own[ACTOR_TAG_SPAWN_ACTOR])))
-				if not n.is_empty():
-					monster = "Actor\\" + n + ".acr"
+		var monster := _spawner_creature(a, tags)
 		if not g.call("has", monster):
 			spawned_count[id] = most
 			_note("%s: no %s to put out" % [a["name"], monster.get_file()])
@@ -1926,24 +2681,50 @@ func _spawn_ready() -> void:
 		for t in [TAG_PRIMARY_GROUP, TAG_SECONDARY_GROUP]:
 			if tags.has(t):
 				groups.append(int(tags[t]))
-		var nid := _spawn_actor(monster, at, a["marker"], groups)
+		var nid := _spawn_actor(monster, at, a["marker"], groups, null, id)
 		if nid < 0.0:
 			continue
 		if not a.has("put_out"):
 			a["put_out"] = []
 		a["put_out"].append(nid)
-		_fire(id, EV_SPAWNED, [nid, id])
 
 
 ## Milliseconds from a spawner's Min and Delta tags (ticks): Min plus a random part of Delta.
 ## Puts out `monster` at `at` as a script actor in `groups` (hashes); its id, or -1.
+## What a spawner puts out: its marker's Spawn Actor SNO, Spawn Monster SNO (that record's actor) or Spawn
+## Encounter (one of its actors, by their weights), else the same tags of the spawner actor itself (the
+## grave robbers of the Scoundrel's farm are an encounter), else the actor its name tells of (ours).
+func _spawner_creature(a: Dictionary, tags: Dictionary) -> String:
+	var own: Dictionary = (g.call("actor_info", "Actor\\" + String(a["name"]) + ".acr") as Dictionary).get("sno_tags", {})
+	for from: Array in [[tags, TAG_SPAWN_ACTOR, TAG_SPAWN_MONSTER, TAG_SPAWN_ENCOUNTER],
+			[own, ACTOR_TAG_SPAWN_ACTOR, ACTOR_TAG_SPAWN_MONSTER, ACTOR_TAG_SPAWN_ENCOUNTER]]:
+		var t: Dictionary = from[0]
+		var n := String(g.call("sno_name", 1, int(t.get(from[1], -1)))) if t.has(from[1]) else ""
+		if not n.is_empty():
+			return "Actor\\" + n + ".acr"
+		var mon := "Monster\\%s.mon" % String(g.call("sno_name", 25, int(t[from[2]]))) if t.has(from[2]) else ""
+		if not mon.is_empty() and g.call("has", mon):
+			var act := String((g.call("monster_info", mon) as Dictionary).get("actor", ""))
+			if not act.is_empty():
+				return act
+		if t.has(from[3]):
+			var options: Array = (main.call("_encounter_options", g, int(t[from[3]])) as Array).filter(func(o: Array) -> bool:
+				return not String(o[0]).is_empty() and int(o[1]) > 0)
+			var roll := randi() % maxi(options.reduce(func(sum: int, o: Array) -> int: return sum + int(o[1]), 0), 1)
+			for o: Array in options:
+				roll -= int(o[1])
+				if roll < 0:
+					return String(o[0])
+	return "Actor\\" + String(a["name"]).trim_prefix("Spawner_").replace("_Immediate", "") + ".acr"
+
+
 ## The creature a script puts another out at, as it stands now (null for a marker, the hero, a gizmo).
 func _creature_at(id: Variant) -> Node3D:
 	var piece := _piece(id) if id is float and actors.has(id) else null
 	return piece if piece != null and piece.get_meta("creature", false) else null
 
 
-func _spawn_actor(monster: String, at: Vector3, marker: Dictionary, groups: Array, like: Node3D = null) -> float:
+func _spawn_actor(monster: String, at: Vector3, marker: Dictionary, groups: Array, like: Node3D = null, from := -1.0) -> float:
 	var piece: Node3D = main.call("spawn_monster", monster, at)
 	if piece == null:
 		return -1.0
@@ -1963,20 +2744,11 @@ func _spawn_actor(monster: String, at: Vector3, marker: Dictionary, groups: Arra
 	next_id += 1.0
 	piece.set_meta("script_id", nid)
 	actors[nid] = {"marker": marker, "piece": piece, "actor": monster, "hosts": [], "range": "",
-			"alive": true, "deleted": false, "spawned": true, "groups": [], "group_names": {},
+			"alive": true, "deleted": false, "spawned": true, "groups": [],
 			"name": monster.get_file().get_basename()}
 	for gh: int in groups:
 		_join_group(nid, gh)
-	if not conductors.is_empty():  # the scenes waiting for this actor to come (filter: its actor SNO)
-		var handle := int(g.call("sno_handle", 1, monster.get_file().get_basename()))
-		for cn: String in conductors.keys():
-			_fire_conductor(cn, EV_SPAWNED, [nid, PLAYER], func(msg: Dictionary) -> bool:
-				for f: Dictionary in msg["filters"]:
-					if int(f["kind"]) == FILTER_ACTOR:
-						return int(f["value"]) == handle
-					if int(f["kind"]) == FILTER_GROUP:  # one of a group (the gate's wave: the guards call)
-						return groups.has(_signed(int(f["value"])))
-				return false)
+	tell(EV_SPAWNED, [from, nid])  # (who put it out, itself)
 	return nid
 
 
@@ -1991,7 +2763,7 @@ func adopt_piece(piece: Node3D) -> float:
 	next_id += 1.0
 	piece.set_meta("script_id", nid)
 	actors[nid] = {"marker": {"position": piece.position}, "piece": piece, "actor": actor, "hosts": [], "range": "",
-			"alive": true, "deleted": false, "spawned": false, "groups": [], "group_names": {},
+			"alive": true, "deleted": false, "spawned": false, "groups": [],
 			"name": actor.get_file().get_basename(), "team": "TEAM_PLAYER_0", "enabled": true}
 	return nid
 
@@ -2000,10 +2772,8 @@ func _join_group(id: float, gh: int) -> void:
 	var a: Dictionary = actors[id]
 	if not a.has("groups"):
 		a["groups"] = []
-		a["group_names"] = {}
 	if not (a["groups"] as Array).has(gh):
 		a["groups"].append(gh)
-		a["group_names"][gh] = _group_name(gh)
 	if not by_group.has(gh):
 		by_group[gh] = []
 	if not by_group[gh].has(id):
@@ -2018,6 +2788,31 @@ static func _ticks(tags: Dictionary, min_tag: int, delta_tag: int) -> int:
 func _most(id: float) -> int:
 	var tags: Dictionary = actors[id]["marker"].get("tags", {})
 	return maxi(int(tags.get(TAG_MAX_GENERATED, tags.get(TAG_MAX_CONCURRENT, 1))), 1)
+
+
+## A group as a script is told it: by its name where a script running here writes that name (it compares
+## the two: the Templar's captors), else by its hash. Both serve wherever a group is asked for.
+var _texts := {}      # hash -> a text of the scripts here
+var _texts_read := {} # script or scene -> read into it
+func group_told(gh: int) -> Variant:
+	if gh == 0:
+		return null
+	if not _texts.has(gh):
+		for path: String in vms:
+			if vms[path] != null and not _texts_read.has(path):
+				_read_texts(path, vms[path]["chunk"])
+		for cn: String in conductors:
+			if not _texts_read.has("con|" + cn):
+				_read_texts("con|" + cn, conductors[cn]["info"].get("chunk", {}))
+	return _texts.get(gh, float(gh))
+
+
+func _read_texts(key: String, chunk: Dictionary) -> void:
+	_texts_read[key] = true
+	for text: String in _words_of(key, chunk).values():
+		var h := hash33_ci(text)
+		if not _texts.has(h):
+			_texts[h] = text
 
 
 ## A group's name from its hash: the quests' Kill Group objectives name them.
@@ -2093,10 +2888,10 @@ func _build_hydra() -> void:
 		var q := _quest(a)
 		return [quests.state.has(q) and int(quests.state[q]) != quests.DONE])
 	h.set_value("EventSend", func(a: Array) -> Array:
-		# (name, actor): sent to that actor; its own scripts hear it, and the scenes with it as the one
-		# it is about (Blacksmith_Wife: TRANSFORM to each villager, who turns into a zombie); else to all
+		# (name, actor): all who listen for it hear it, about that actor (Blacksmith_Wife: TRANSFORM about
+		# each villager, who turns into a zombie; Tristram's west gate, opened by its marker's script)
 		var target: Variant = Lua._arg(a, 1)
-		user_event(Lua.to_text(Lua._arg(a, 0)), float(target) if target is float and actors.has(target) else -1.0)
+		user_event(Lua.to_text(Lua._arg(a, 0)), float(target) if target is float else -1.0)
 		return [])
 	h.set_value("GameFlagSet", func(a: Array) -> Array:
 		var name := Lua.to_text(Lua._arg(a, 0))
@@ -2149,14 +2944,15 @@ func _build_hydra() -> void:
 		return [id])
 	h.set_value("ActorsInGroup", func(a: Array) -> Array:  # (group name, or its hash: ActorGetPrimaryGroup's)
 		var grp: Variant = Lua._arg(a, 0)
-		return [_table(by_group.get(int(grp) if grp is float else hash33_ci(Lua.to_text(grp)), []))])
+		return [_table((by_group.get(int(grp) if grp is float else hash33_ci(Lua.to_text(grp)), []) as Array).filter(
+				func(id: float) -> bool: return actors[id]["alive"] and not actors[id]["deleted"]))])  # the dead are out of it
 	h.set_value("ActorsLinkedByActor", func(a: Array) -> Array: return [_table(_linked(Lua._arg(a, 0), ""))])
 	h.set_value("ActorsLinkedByActorInGroup", func(a: Array) -> Array:
 		return [_table(_linked(Lua._arg(a, 0), Lua.to_text(Lua._arg(a, 1))))])
 	h.set_value("ActorDistanceBetweenActors", func(a: Array) -> Array:
-		return [_position(float(Lua._arg(a, 0))).distance_to(_position(float(Lua._arg(a, 1))))])
+		return [_apart(Lua._arg(a, 0), Lua._arg(a, 1))])
 	h.set_value("ActorDistanceSquaredBetweenActors", func(a: Array) -> Array:
-		return [_position(float(Lua._arg(a, 0))).distance_squared_to(_position(float(Lua._arg(a, 1))))])
+		return [_apart(Lua._arg(a, 0), Lua._arg(a, 1)) ** 2.0])
 	for name in ["ActorEnable", "ActorDisable", "ActorDelete", "ActorFadeAndDelete", "QActorFadeAndDelete", "ActorKill"]:
 		var n: String = name
 		h.set_value(n, func(a: Array) -> Array:
@@ -2171,6 +2967,7 @@ func _build_hydra() -> void:
 					return []
 				if n == "ActorEnable":
 					act["hidden"] = false
+					_way_opened(id, true)
 					act["enabled"] = true  # shown even out of its quest range: the script wants it (a scene played again)
 				elif n == "ActorKill":  # it dies where it stands (a monster struck, a gizmo its Death)
 					act["alive"] = false
@@ -2180,9 +2977,12 @@ func _build_hydra() -> void:
 					if piece != null:
 						main.kill_scripted(piece)
 						_note("%s %s" % [n, act["name"]])
+						if not (main.monster_specs as Dictionary).has(act["actor"]):  # (a monster's death tells of itself)
+							broke(piece, -1.0)
 						return []
 				else:
 					act["hidden"] = true
+					_way_opened(id, false)
 					if n != "ActorDisable":
 						act["deleted"] = true
 				_note("%s %s" % [n, act["name"]])
@@ -2236,6 +3036,9 @@ func _build_hydra() -> void:
 	h.set_value("ConductorStart", func(a: Array) -> Array:
 		var name := Lua.to_text(Lua._arg(a, 0))
 		var caller: Variant = Lua._arg(a, 1)
+		if not (caller is float and actors.has(caller)):
+			caller = script_self  # none named: the scene is of the actor whose script starts it (Alaric's
+			# NephalemGates asks for what his marker links to: the key boxes, the bridge, the portal)
 		_note("conductor %s (from %s)" % [name, _shown(caller)])
 		start_conductor(name, _position(PLAYER), caller if caller is float and actors.has(caller) else null)
 		return [])
@@ -2252,7 +3055,7 @@ func _build_hydra() -> void:
 				if actors[put]["alive"] and not actors[put]["deleted"] and String(actors[put]["name"]) == what:
 					_note("%s already out at %s" % [what, _shown(at_id)])
 					return [put]
-		var nid := _spawn_actor(monster, _position(at_id), marker, [], _creature_at(at_id))
+		var nid := _spawn_actor(monster, _position(at_id), marker, [], _creature_at(at_id), at_id)
 		_note("%s put out at %s" % [what, _shown(at_id)])
 		if nid >= 0.0 and spawners.has(at_id):  # counted as the spawner's own: it puts out no other
 			spawned_count[at_id] = int(spawned_count.get(at_id, 0)) + 1
@@ -2264,23 +3067,14 @@ func _build_hydra() -> void:
 		var id: Variant = Lua._arg(a, 0)
 		var inside_ids := []
 		if id is float and actors.has(id):
-			var tags: Dictionary = actors[id]["marker"].get("tags", {})
-			var at := _position(id)
-			var radius := float(tags.get(TAG_RADIUS, 0.0))
-			var half := Vector2(float(tags.get(TAG_BOX_X, 0.0)), float(tags.get(TAG_BOX_Y, 0.0))) / 2.0
-			if radius <= 0.0 and half == Vector2.ZERO:
-				radius = TRIGGER_REACH
 			for other: float in [PLAYER] + actors.keys():
 				if other == id or (other != PLAYER and (actors[other]["deleted"] or not actors[other]["alive"])):
 					continue
-				var d := _position(other) - at
-				if (radius > 0.0 and Vector2(d.x, d.y).length() <= radius) or \
-						(radius <= 0.0 and absf(d.x) <= half.x and absf(d.y) <= half.y):
+				if _in_trigger(id, _position(other)):
 					inside_ids.append(other)
 		return [_table(inside_ids)])
-	# preload hints and calls on what we do not have (hirelings, damage caps): done as nothing
-	for hint in ["ReferenceEffectGroup", "ReferenceConversation", "ReferenceQuest", "RegisterQuestActor",
-			"ActorSetDamageCap"]:
+	# preload hints and calls on what we do not have: done as nothing
+	for hint in ["ReferenceEffectGroup", "ReferenceConversation", "ReferenceQuest", "RegisterQuestActor"]:
 		h.set_value(hint, func(_a: Array) -> Array: return [])
 	h.set_value("PlayerGetCurrentHireling", func(_a: Array) -> Array: return [null])  # no hireling
 	h.set_value("PlayerLearnLore", func(a: Array) -> Array:  # (player, lore entry): kept as a flag
@@ -2305,22 +3099,12 @@ func _build_hydra() -> void:
 	h.set_value("ActorSetPrimaryGroup", func(a: Array) -> Array:
 		var id: Variant = Lua._arg(a, 0)
 		if id is float and actors.has(id):
-			_join_group(id, hash33_ci(Lua.to_text(Lua._arg(a, 1))))
+			actors[id]["primary_group"] = hash33_ci(Lua.to_text(Lua._arg(a, 1)))
+			_join_group(id, actors[id]["primary_group"])
 		return [])
-	h.set_value("QActorEventSend", func(a: Array) -> Array:  # (actor, event): the event to that actor
+	h.set_value("QActorEventSend", func(a: Array) -> Array:  # (actor, event): the event, about that actor
 		var target: Variant = Lua._arg(a, 0)
-		var name := Lua.to_text(Lua._arg(a, 1))
-		_note("event %s to %s" % [name, _shown(target)])
-		var hsh := hash33_ci(name)
-		var fits := func(msg: Dictionary) -> bool:
-			for f: Dictionary in msg["filters"]:
-				if int(f["kind"]) == FILTER_STRING_HASH:
-					return String(f["text"]).to_lower() == name.to_lower() or _signed(int(f["value"])) == hsh
-			return false
-		if target is float and actors.has(target):
-			_fire(target, EV_USER, [target, PLAYER], fits)
-		for cn: String in conductors.keys():  # the scenes hear it about that actor
-			_fire_conductor(cn, EV_USER, [target, PLAYER], fits)
+		user_event(Lua.to_text(Lua._arg(a, 1)), float(target) if target is float else -1.0)
 		return [])
 	h.set_value("ActorSetAIBehavior", func(a: Array) -> Array:  # escort-follow: it follows the hero
 		var id: Variant = Lua._arg(a, 0)
@@ -2397,6 +3181,7 @@ func _build_hydra() -> void:
 			actors[sid]["dormant"] = on == null or on == false
 		return [])
 	h.set_value("ActorWarpToActor", func(a: Array) -> Array:  # (actor, to): put beside it (a follower left behind)
+		_bring(Lua._arg(a, 0))
 		var piece := _piece(Lua._arg(a, 0))
 		var to: Variant = Lua._arg(a, 1)
 		_note("ActorWarpToActor %s %s" % [_shown(Lua._arg(a, 0)), _shown(to)])
@@ -2417,16 +3202,40 @@ func _build_hydra() -> void:
 				act["vars"] = {}
 			act["vars"][Lua.to_text(Lua._arg(a, 1))] = Lua._arg(a, 2)
 		return [])
-	h.set_value("ActorGizmoIsDisabled", func(a: Array) -> Array:  # ours never are
-		return [false])
+	h.set_value("ActorGizmoIsDisabled", func(a: Array) -> Array:
+		var id: Variant = Lua._arg(a, 0)
+		if id is float and actors.has(id) and actors[id].has("gizmo_off"):
+			return [actors[id]["gizmo_off"]]
+		var piece := _piece(id)
+		return [piece != null and bool(main.call("gizmo_off", piece))])
+	h.set_value("ActorGizmoSetDisabled", func(a: Array) -> Array:  # (gizmo, disabled): the hero cannot use it
+		var id: Variant = Lua._arg(a, 0)
+		var off: bool = Lua._arg(a, 1) is bool and Lua._arg(a, 1)
+		_note("ActorGizmoSetDisabled %s %s" % [_shown(id), off])
+		if id is float and actors.has(id):
+			actors[id]["gizmo_off"] = off
+			var piece := _piece(id)
+			if piece != null:
+				piece.set_meta("gizmo_off", off)
+		return [])
 	h.set_value("ActorGizmoIsDoorOpen", func(a: Array) -> Array:
 		var piece := _piece(Lua._arg(a, 0))
+		if piece != null:
+			piece.remove_meta("opened_before")  # the script knows how it stands (main.gd operate_scripted)
 		return [piece != null and bool(piece.get_meta("opened", false))])
-	h.set_value("ActorGizmoOperate", func(a: Array) -> Array:  # (gizmo): used, as the hero would
+	h.set_value("ActorGizmoOperate", func(a: Array) -> Array:  # (gizmo[, actor]): used, as the hero would
 		var piece := _piece(Lua._arg(a, 0))
 		_note("ActorGizmoOperate %s%s" % [_shown(Lua._arg(a, 0)), "" if piece != null else " (no piece)"])
-		if piece != null and not bool(piece.get_meta("opened", false)):
-			main.operate_scripted(piece)
+		if piece != null and not may_operate(piece, Lua._arg(a, 1)):
+			return []
+		if piece != null and (not bool(piece.get_meta("opened", false)) or bool(main.call("_is_door", piece))):
+			main.operate_scripted(piece)  # (a door that stands open is shut by it)
+			# a door its own script opens as it appears stands so from the start: what opens it in the story
+			# after that does not shut it (the blacksmith at his cellar, reached with the door just come near)
+			if Lua._arg(a, 0) is float and appearing == Lua._arg(a, 0) and bool(piece.get_meta("opened", false)):
+				piece.set_meta("opened_before", true)
+		if piece != null:  # once this script has had its turn
+			_operated_by.call_deferred(Lua._arg(a, 0), piece, Lua._arg(a, 1))
 		return [])
 	h.set_value("ActorSetEnemyTarget", func(a: Array) -> Array:  # (actor, target): it goes for the target
 		var piece := _piece(Lua._arg(a, 0))
@@ -2467,7 +3276,7 @@ func _build_hydra() -> void:
 	for name in ["QActorStopAllQueuedActions", "ActorSetTeam", "ActorSetInvulnerable",
 			"ActorSetNoDamage", "ActorSetCollidable", "ActorSheathWeapons", "ActorSetGuardObject",
 			"QActorFaceActor", "QActorFaceSameAsActor",
-			"ActorSilenceBanter", "ActorSetConversationStatus", "ActorGizmoSetDisabled", "ActorSetTargetable",
+			"ActorSilenceBanter", "ActorSetConversationStatus", "ActorSetTargetable",
 			"ActorSetCannotBeTargetedByAI", "MinimapActivateMarker", "MinimapDeactivateMarker", "ActorPlayEffectGroup"]:
 		var n: String = name
 		h.set_value(n, func(a: Array) -> Array:
@@ -2515,6 +3324,8 @@ func _more_hydra(h: Lua.LuaTable) -> void:
 		return [null])
 	h.set_value("ActorGetWorld", func(a: Array) -> Array:
 		var id: Variant = Lua._arg(a, 0)
+		if id is float and actors.has(id) and actors[id].get("away", false):
+			return [""]  # left behind in another world
 		if id is float and (id == PLAYER or actors.has(id)):
 			return [String(main.current_hero.get("world", "")).get_file().get_basename()]
 		return [null])
@@ -2537,17 +3348,20 @@ func _more_hydra(h: Lua.LuaTable) -> void:
 			_note("ActorSpawnMonster %s: not found" % what)
 			return [null]
 		var marker: Dictionary = actors[at_id]["marker"] if actors.has(at_id) else {"position": _position(at_id), "tags": {}}
-		var nid := _spawn_actor(monster, _position(at_id), marker, [], _creature_at(at_id))
+		var nid := _spawn_actor(monster, _position(at_id), marker, [], _creature_at(at_id), at_id)
 		return [nid if nid >= 0.0 else null])
-	h.set_value("ActorsEnableLinkedByActorInGroup", func(a: Array) -> Array:
-		var list := _linked(Lua._arg(a, 0), Lua.to_text(Lua._arg(a, 1)))
-		for id: Variant in list:
-			if id is float and actors.has(id):
-				actors[id]["hidden"] = false
-				if spawners.has(id):
-					actors[id]["dormant"] = false
-		apply_ranges()
-		return [_table(list)])
+	# (actor[, group]): those its links lead to (of that group), enabled
+	for name: String in ["ActorsEnableLinkedByActorInGroup", "ActorsEnableLinkedByActor"]:
+		h.set_value(name, func(a: Array) -> Array:
+			var list := _linked(Lua._arg(a, 0), Lua.to_text(Lua._arg(a, 1)) if name.ends_with("InGroup") else "")
+			for id: Variant in list:
+				if id is float and actors.has(id):
+					actors[id]["hidden"] = false
+					_way_opened(id, true)
+					if spawners.has(id):
+						actors[id]["dormant"] = false
+			apply_ranges()
+			return [_table(list)])
 	h.set_value("ActorSetInvisible", func(a: Array) -> Array:  # (actor, on)
 		var id: Variant = Lua._arg(a, 0)
 		if id is float and actors.has(id):
@@ -2580,7 +3394,8 @@ func _more_hydra(h: Lua.LuaTable) -> void:
 				if x is float and x > 0.0:
 					secs = x
 					break
-		timed[name] = [Time.get_ticks_msec() + int(secs * 1000.0), handle]
+		var now := Time.get_ticks_msec()
+		timed[name] = [now + int(secs * 1000.0), handle, int(secs * 1000.0), now]
 		_note("timed event %s: %d s" % [name, int(secs)])
 		return [])
 	h.set_value("TimedEventHasExpired", func(a: Array) -> Array:
@@ -2601,7 +3416,7 @@ func _piece(id: Variant) -> Node3D:
 	if id is float and id == PLAYER:
 		return main.walker
 	if id is float and actors.has(id):
-		var piece: Node3D = actors[id]["piece"]
+		var piece: Node3D = actors[id]["piece"] if is_instance_valid(actors[id]["piece"]) else null
 		if piece != null and is_instance_valid(piece):
 			if main.has_method("fill_piece"):  # its model, when it was to come as the camera came near
 				main.call("fill_piece", piece)
@@ -2613,11 +3428,11 @@ static func _signed(v: int) -> int:
 	return v - 0x100000000 if v >= 0x80000000 else v
 
 
-## A message's actor filter (kind 4: an actor SNO handle), -1 when it has none.
+## Who a message about a place waits for (its second filter), when an actor of a kind (4: its SNO handle), else -1.
 func _actor_filter(msg: Dictionary) -> int:
-	for f: Dictionary in msg["filters"]:
-		if int(f["kind"]) == FILTER_ACTOR and int(f["value"]) > 0:
-			return int(f["value"])
+	var filters: Array = msg["filters"]
+	if filters.size() > 1 and int(filters[1]["kind"]) == FILTER_ACTOR and int(filters[1]["value"]) > 0:
+		return int(filters[1]["value"])
 	return -1
 
 
@@ -2626,18 +3441,11 @@ func _actor_filter(msg: Dictionary) -> int:
 ## world does), so that only those of the SNO asked for are looked at.
 var _of_handle := {}  # handle -> the ids of its actors, living or not
 var _handled := 0     # how many of `actors`, in their order, are in it
-var _linkers_of := {}  # a marker's hash -> the ids of the actors whose markers link to it
 func _index_actors() -> void:
 	if _handled != actors.size():
 		var ids := actors.keys()
 		for i in range(_handled, ids.size()):
 			var a: Dictionary = actors[ids[i]]
-			for link: Array in (a["marker"] as Dictionary).get("links", []):
-				var to := int(link[0])
-				if not _linkers_of.has(to):
-					_linkers_of[to] = []
-				if not (_linkers_of[to] as Array).has(ids[i]):
-					_linkers_of[to].append(ids[i])
 			if String(a.get("actor", "")).is_empty():
 				continue
 			var h := int(g.call("sno_handle", 1, String(a["actor"]).get_file().get_basename()))
@@ -2684,7 +3492,7 @@ func _say(conversation: String, id: Variant) -> void:
 		said_this_game[conversation] = true
 	var speaker: Node3D = null
 	if id is float and actors.has(id):
-		var piece: Node3D = actors[id]["piece"]
+		var piece: Node3D = actors[id]["piece"] if is_instance_valid(actors[id]["piece"]) else null
 		if piece != null and is_instance_valid(piece):
 			if main.has_method("fill_piece"):
 				main.call("fill_piece", piece)
@@ -2706,16 +3514,37 @@ func _marker_sno(id: Variant, tag: int, group: int) -> Variant:
 ## The nearest live actor to the hero whose actor (or marker) name is `name`; nil when none. One whose
 ## quest range holds comes before one out of it (Cain_Intro: the cinematic's copy, step 11 only, and the
 ## one for steps 11-19 share the name).
+## How far two actors are apart; one that is not there, as one of another world, is a world away.
+func _apart(one: Variant, other: Variant) -> float:
+	for id: Variant in [one, other]:
+		if not (id is float and (id == PLAYER or actors.has(id))):
+			return WORLD_AWAY.x
+	return _position(one).distance_to(_position(other))
+
+
+## A companion left in another world, warped into this one by a script: its body here.
+func _bring(id: Variant) -> void:
+	if not (id is float and actors.has(id) and actors[id].get("away", false)) or main.walker == null:
+		return
+	var piece: Node3D = main.call("spawn_monster", String(actors[id]["actor"]), main.walker.position, false)
+	if piece == null:
+		return
+	piece.set_meta("script_id", id)
+	actors[id]["piece"] = piece
+	actors[id].erase("away")
+	_appear()
+
+
 func _named(name: String) -> Variant:
 	var best: Variant = null
 	var gap := 1e18
 	var lower := name.to_lower()
-	var hashes := [hash33_ci(name), hash33(name)]  # a named marker: its hash (Marker.dwHash) is its name's
+	var hashes := name_hashes(name)  # a named marker: its hash (Marker.dwHash) is its name's
 	for id: float in actors:
 		var a: Dictionary = actors[id]
 		if a["deleted"]:
 			continue
-		if String(a["name"]).to_lower() != lower and not hashes.has(int(a["marker"].get("hash", 0))):
+		if (String(a["name"]).to_lower() != lower or a.get("away", false)) and not hashes.has(int(a["marker"].get("hash", 0))):
 			continue
 		var d := _position(id).distance_squared_to(_position(PLAYER)) + (0.0 if _active(id) else 1e15)
 		if d < gap:
@@ -2724,42 +3553,31 @@ func _named(name: String) -> Variant:
 	return best
 
 
-## The actors an actor's marker links to (in a group when one is named); for a marker with no links,
-## those within 40 of it.
+## The actors an actor's marker links to (in a group when one is named): none for a marker with no links.
 func _linked(id: Variant, group: String) -> Array:
 	if not (id is float and actors.has(id)):
 		return []
-	var at := _position(id)
 	var gh := hash33_ci(group) if not group.is_empty() else 0
 	var out := []
 	# the marker's own links (d3sno Marker.ptMarkerLinks: the linked marker's hash and the link's
 	# group): the linked marker in the same scene, else anywhere in the world
 	var mk: Dictionary = actors[id]["marker"]
 	var links: Array = mk.get("links", [])
-	if not links.is_empty():
-		for link: Array in links:
-			if gh != 0 and int(link[1]) != gh:
+	for link: Array in links:
+		if gh != 0 and int(link[1]) != gh:
+			continue
+		var best := -1.0
+		for other: float in actors:
+			var om: Dictionary = actors[other]["marker"]
+			if other == id or actors[other]["deleted"] or int(om.get("hash", 0)) != int(link[0]) \
+					or actors[other].get("spawned", false):  # what a spawner put out bears its marker
 				continue
-			var best := -1.0
-			for other: float in actors:
-				var om: Dictionary = actors[other]["marker"]
-				if other == id or actors[other]["deleted"] or int(om.get("hash", 0)) != int(link[0]) \
-						or actors[other].get("spawned", false):  # what a spawner put out bears its marker
-					continue
-				if best < 0.0 or int(om.get("scene", -2)) == int(mk.get("scene", -3)):
-					best = other
-			if best >= 0.0 and not out.has(best):
-				out.append(best)
-		if not out.is_empty() or gh != 0:
-			return out
-	# no links: the actors within 40 units (of the group, when one is named), our stand-in
-	for other: float in actors:
-		if other == id or actors[other]["deleted"]:
-			continue
-		if gh != 0 and not by_group.get(gh, []).has(other):
-			continue
-		if _position(other).distance_to(at) <= 40.0:
-			out.append(other)
+			if best < 0.0 or int(om.get("scene", -2)) == int(mk.get("scene", -3)):
+				best = other
+		if best >= 0.0 and not out.has(best):
+			out.append(best)
+	if out.is_empty() and not (String(actors[id].get("conductor", "")) != "" and _scene_elsewhere(String(actors[id]["conductor"]))):
+		_note("%s: links to none%s" % [_shown(id), " of " + group if gh != 0 else ""])
 	return out
 
 
@@ -2865,5 +3683,6 @@ func _is_spawner(name: String) -> bool:
 		var actor := "Actor\\" + name + ".acr"
 		var info: Dictionary = g.call("actor_info", actor) if g.call("has", actor) else {}
 		_spawner_names[name] = int(info.get("gizmo_type", -1)) == GIZMO_SPAWNER \
-				and (info.get("sno_tags", {}) as Dictionary).has(ACTOR_TAG_SPAWN_ACTOR)
+				and [ACTOR_TAG_SPAWN_ACTOR, ACTOR_TAG_SPAWN_MONSTER, ACTOR_TAG_SPAWN_ENCOUNTER].any(
+						func(t: int) -> bool: return (info.get("sno_tags", {}) as Dictionary).has(t))
 	return _spawner_names[name]

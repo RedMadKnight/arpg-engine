@@ -59,16 +59,14 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 		return [id is float and id == PLAYER])
 	h.set_value("PlayerGetInactionTime", zero)
 	h.set_value("PlayerGetCurrentHirelingClass", func(_a: Array) -> Array: return [-1.0])
-	# a follower unlocked (main.follower_unlocked) by its class "HC_TEMPLAR" ..., or made one by a script
+	# a follower a script has given (main.follower_given) by its class "HC_TEMPLAR" ..., or made one by a script
 	h.set_value("PlayerHasUnlockedHireling", func(a: Array) -> Array:
 		var cls := Lua.to_text(Lua._arg(a, 1))
-		return [main.HIRELING_CLASSES.has(cls) and bool(main.call("follower_unlocked", main.HIRELING_CLASSES[cls]))])
-	h.set_value("ActorMakeHireling", func(a: Array) -> Array:
-		var who: Dictionary = (main.scripting.get("actors") as Dictionary).get(Lua._arg(a, 0), {})
-		var name := String(who.get("name", ""))
-		for f: String in main.FOLLOWERS:
-			if name.containsn(f):
-				main.call("unlock_follower", f)
+		return [main.HIRELING_CLASSES.has(cls) and bool(main.call("follower_given", main.HIRELING_CLASSES[cls]))])
+	h.set_value("ActorMakeHireling", func(a: Array) -> Array:  # (player, actor, class)
+		var cls := Lua.to_text(Lua._arg(a, 2))
+		if main.HIRELING_CLASSES.has(cls):
+			main.call("make_follower", main.HIRELING_CLASSES[cls])
 		return [])
 	for n in ["PlayerPaidForLootRun", "PlayerIsInChallengeRift", "ActorIsHireling",
 			"ActorIsAtLeastPlayerLevelCap", "IsBurrowed", "PowerBuffIsOnActor", "WorldContainsLabel", "GameIsBlizzcon",
@@ -163,19 +161,18 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 	h.set_value("ActorGetPrimaryGroup", func(a: Array) -> Array:  # its group's hash (ActorsInGroup takes it)
 		var id: Variant = Lua._arg(a, 0)
 		if id is float and actors.has(id):
-			var gh := int(actors[id]["marker"].get("tags", {}).get(TAG_PRIMARY_GROUP, 0))
-			return [float(gh) if gh != 0 else null]
+			return [s.call("group_told", int(actors[id].get("primary_group", actors[id]["marker"].get("tags", {}).get(TAG_PRIMARY_GROUP, 0))))]
 		return [null])
 	h.set_value("ActorGetSecondaryGroup", func(a: Array) -> Array:
 		var id: Variant = Lua._arg(a, 0)
 		if id is float and actors.has(id):
-			var gh := int(actors[id]["marker"].get("tags", {}).get(TAG_SECONDARY_GROUP, 0))
-			return [float(gh) if gh != 0 else null]
+			return [s.call("group_told", int(actors[id].get("secondary_group", actors[id]["marker"].get("tags", {}).get(TAG_SECONDARY_GROUP, 0))))]
 		return [null])
 	h.set_value("ActorSetSecondaryGroup", func(a: Array) -> Array:
 		var id: Variant = Lua._arg(a, 0)
 		if id is float and actors.has(id):
-			s.call("_join_group", id, s.call("hash33_ci", Lua.to_text(Lua._arg(a, 1))))
+			actors[id]["secondary_group"] = s.call("hash33_ci", Lua.to_text(Lua._arg(a, 1)))
+			s.call("_join_group", id, actors[id]["secondary_group"])
 		return [])
 	h.set_value("ActorGroupGetCount", func(a: Array) -> Array:  # the live ones
 		var grp: Variant = Lua._arg(a, 0)
@@ -255,13 +252,28 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 				life = top * clampf(v, 0.0, 1.0)
 			elif sn == "ActorSetHitPoints" and v is float:
 				life = minf(v, top)
+			var before := float(piece.get_meta("life", top))
+			life = maxf(life, float(main.call("life_floor", piece)) * top)
 			piece.set_meta("life", life)
+			if top > 0.0:
+				s.call("health_changed", piece, before / top, life / top)
 			return [])
 	h.set_value("ActorDamageByPercent", func(a: Array) -> Array:  # (actor, share)
 		var piece: Node3D = piece_of.call(Lua._arg(a, 0))
 		var p: Variant = Lua._arg(a, 1)
 		if piece != null and piece != main.walker and p is float and _is_foe(main, piece):
 			main.hurt_foe(piece, float(main.call("_life_top", piece)) * p)
+		return [])
+	for n in ["ActorInterruptPrimaryPower", "ActorPowerForceInterruptPrimary"]:  # (actor): its blow broken off
+		h.set_value(n, func(a: Array) -> Array:
+			var piece: Node3D = piece_of.call(Lua._arg(a, 0))
+			if piece != null and piece != main.walker:
+				main.call("_interrupt_swing", piece)
+			return [])
+	h.set_value("ActorSetDamageCap", func(a: Array) -> Array:  # (actor, share): its life falls no lower
+		var piece: Node3D = piece_of.call(Lua._arg(a, 0))
+		if piece != null and Lua._arg(a, 1) is float:
+			piece.set_meta("life_floor", maxf(Lua._arg(a, 1), 0.0))
 		return [])
 	h.set_value("ActorSetInvulnerable", func(a: Array) -> Array:  # (actor, on): blows do nothing
 		var piece: Node3D = piece_of.call(Lua._arg(a, 0))
@@ -337,8 +349,15 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 		return [f[0] if not f.is_empty() else null])
 
 	# --- events, waits, timed events, quests ---
-	h.set_value("EventSendToActor", h.get_value("QActorEventSend"))
-	h.set_value("QActorEventSendToActor", h.get_value("QActorEventSend"))
+	# (name, actor, actor): which one it is sent to is not told apart, so each that listens for it hears it (ours)
+	h.set_value("EventSendToActor", func(a: Array) -> Array:
+		var who: Array = [Lua._arg(a, 1), Lua._arg(a, 2)].filter(func(id: Variant) -> bool: return id is float)
+		s.call("user_event", Lua.to_text(Lua._arg(a, 0)), who[0] if not who.is_empty() else -1.0, who)
+		return [])
+	h.set_value("QActorEventSendToActor", func(a: Array) -> Array:  # (the queue's actor, name, actor)
+		var who: Array = [Lua._arg(a, 2), Lua._arg(a, 0)].filter(func(id: Variant) -> bool: return id is float)
+		s.call("user_event", Lua.to_text(Lua._arg(a, 1)), who[0] if not who.is_empty() else -1.0, who)
+		return [])
 	h.set_value("WaitForUserEvent", func(a: Array) -> Variant:  # until EventSend sends it
 		return Lua.Suspend.new("event|" + Lua.to_text(Lua._arg(a, 0)).to_lower(), 3600.0))
 	h.set_value("WaitForActorKilled", func(a: Array) -> Variant:  # until that actor dies
@@ -382,7 +401,21 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 			if not convs.is_empty():
 				s.call("_say", String(convs.pick_random()), Lua._arg(a, 0))
 		return [])
-	h.set_value("ActorPlayRandomBanterFromList", h.get_value("ActorPlayRandomConversationFromList"))
+	# (list, player, speaker[, chance %, ticks to the next, a random part more]): our reading of the numbers
+	# from the scripts that give them (Leah_Banter each 5 s with 100, 3600, 180; ZK_Banter 100, 7200,
+	# 14400). A chatter, not said over another talk (ours).
+	var banter_next := {}
+	h.set_value("ActorPlayRandomBanterFromList", func(a: Array) -> Array:
+		var who := "%s|%s" % [Lua.to_text(Lua._arg(a, 0)), Lua._arg(a, 2)]
+		var number := func(n: int, other: float) -> float:
+			var x: Variant = Lua._arg(a, n)
+			return x if x is float else other
+		var now := Time.get_ticks_msec()
+		if now < int(banter_next.get(who, 0)) or main.talk == null or String(main.talk.get("current")) != "" \
+				or randf() * 100.0 >= number.call(3, 100.0):
+			return []
+		banter_next[who] = now + int((number.call(4, 0.0) + randf() * number.call(5, 0.0)) * 1000.0 / 60.0)
+		return (h.get_value("ActorPlayRandomConversationFromList") as Callable).call([Lua._arg(a, 2), Lua._arg(a, 0)]))
 	for cancel in ["CancelConversationsForPlayer", "CancelConversation"]:
 		h.set_value(cancel, func(_a: Array) -> Array:
 			if main.talk != null:
@@ -721,8 +754,7 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 		return [])
 
 	# --- done as nothing (said once in the notes): achievements, rifts, set dungeons, hirelings ---
-	for n in ["ActorInterruptPrimaryPower", "ActorPowerForceInterruptPrimary",
-			"ActorCancelPowerBuff", "PowerRemoveBuffs", "PowerRemoveNegativeBuffs", "PowerRemoveCCBuffs",
+	for n in ["ActorCancelPowerBuff", "PowerRemoveBuffs", "PowerRemoveNegativeBuffs", "PowerRemoveCCBuffs",
 			"PowerIncrementLockGlobalsCounter",
 			"MinimapSetUseAltIcon", "ActorClearEnemyTarget",
 			"ActorSetWeaponClass", "ActorSetDamageState", "ActorSilenceCallouts", "ActorBroadcastLookAt",

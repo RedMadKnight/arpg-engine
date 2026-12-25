@@ -228,7 +228,11 @@ func _init() -> void:
 			t.set_value(i, t.get_value(i + 1))
 		t.set_value(n, null)
 		return [v])
-	tbl.set_value("getn", func(a: Array) -> Array: return [float((a[0] as LuaTable).border())])
+	tbl.set_value("getn", func(a: Array) -> Array:
+		if not _arg(a, 0) is LuaTable:
+			_fail("bad argument to 'getn' (table expected, got %s)" % type_name(_arg(a, 0)))
+			return [0.0]
+		return [float((a[0] as LuaTable).border())])
 	globals.set_value("table", tbl)
 	var strings := LuaTable.new()
 	strings.set_value("format", func(a: Array) -> Array: return [_format(a)])
@@ -510,9 +514,9 @@ func _run(th: LuaThread) -> void:
 			GETGLOBAL:
 				r[a] = globals.get_value(k[bx])
 			GETTABLE:
-				r[a] = index(r[b], _rk(f, k, c))
-				if r[b] == null:
+				if r[b] == null:  # (asked first: the field may go into the table's own register)
 					_fail("attempt to index a nil value (field %s)" % to_text(_rk(f, k, c)))
+				r[a] = index(r[b], _rk(f, k, c))
 			SETGLOBAL:
 				globals.set_value(k[bx], r[a])
 			SETUPVAL:

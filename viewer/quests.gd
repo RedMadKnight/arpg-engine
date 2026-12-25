@@ -479,6 +479,17 @@ func _range_active(path: String) -> bool:
 	return false
 
 
+## Whether a range of the act's story lies behind the present step.
+func range_past(path: String) -> bool:
+	if path.is_empty():
+		return false
+	var parts := range_parts(path)
+	var now := current_place()
+	return not parts.is_empty() and parts.all(func(part: Dictionary) -> bool:
+		var end_q := String(part["end_quest"])
+		return story.has(end_q) and place(end_q, int(part["end_step"])) < now)
+
+
 func step_is_current(quest: String, step_name_or_uid: Variant) -> bool:
 	if not state.has(quest):
 		return false
@@ -521,6 +532,19 @@ func step_name(quest: String) -> String:
 
 func is_complete(quest: String) -> bool:
 	return int(state.get(quest, START)) == DONE
+
+
+## Whether an open step still waits for a conversation (objective 0).
+func awaits_talk(conversation: String) -> bool:
+	for q: String in open():
+		var sets: Array = open_sets(q)
+		for si in sets.size():
+			if int(sets[si]["next_step"]) < 0:
+				continue
+			for o: Dictionary in sets[si]["objectives"]:
+				if int(o["kind"]) == 0 and String((o["targets"] as Array)[0]) == conversation and not objective_met(q, si, o):
+					return true
+	return false
 
 
 ## Something happened: kind "conversation" (path, ended), "monster" (actor path, killed), "actor"

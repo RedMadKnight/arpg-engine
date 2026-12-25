@@ -227,6 +227,12 @@ static func read(id: String) -> Dictionary:
 	hero["heard"] = side.get("heard", [])  # the conversations heard (quests.gd heard)
 	hero["used"] = side.get("used", {})  # things opened or broken, by place (main.gd used_things)
 	hero["came_from"] = String(side.get("came_from", ""))
+	hero["led_from"] = side.get("led_from", {})  # the world each was gone into from (main.gd led_from)
+	if side.has("resume_at"):
+		hero["resume_at"] = side["resume_at"]
+	for k: String in ["companions", "scenes_away"]:
+		if side.has(k):
+			hero[k] = side[k]
 	if side.has("adventure_world"):
 		hero["adventure_world"] = String(side["adventure_world"])
 	if side.has("rift_best"):
@@ -436,6 +442,13 @@ static func _fill_record(rec: Dictionary, hero: Dictionary) -> Dictionary:
 		side["first_kills"] = hero["first_kills"]
 	if not String(hero.get("came_from", "")).is_empty():
 		side["came_from"] = String(hero["came_from"])
+	if not (hero.get("led_from", {}) as Dictionary).is_empty():
+		side["led_from"] = hero["led_from"]
+	if not (hero.get("resume_at", {}) as Dictionary).is_empty():
+		side["resume_at"] = hero["resume_at"]
+	for k: String in ["companions", "scenes_away"]:
+		if not (hero.get(k, []) as Array).is_empty():
+			side[k] = hero[k]
 	if hero.has("adventure_world"):  # where the hero was in Adventure Mode (main.gd)
 		side["adventure_world"] = String(hero["adventure_world"])
 	if hero.has("rift_best"):  # the highest greater rift tier cleared in time (main.gd)

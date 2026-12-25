@@ -512,10 +512,10 @@ func _run(v: int, piece: Node3D, power: String, _slot: int) -> void:
 					return
 				_burrow_out(piece)
 				piece.set_meta("instead_rolled", false)  # its burst was its death's power: not again
-				main.call("hurt_foe", piece, float(main.call("_life_top", piece)) * 10.0 + 1.0)
+				main.call("kill_foe", piece)
 				piece.visible = false)  # nothing of it is left
 		0x19800:  # suicide
-			main.call("hurt_foe", piece, float(main.call("_life_top", piece)) * 10.0 + 1.0)
+			main.call("kill_foe", piece)
 		# --- under ground and back
 		0x2E100, 0x54A00, 0x54A80, 0x4D000, 0xF2700, 0xE4941:
 			_burrow_in(piece, power)
@@ -717,7 +717,7 @@ func _run(v: int, piece: Node3D, power: String, _slot: int) -> void:
 							state(piece).erase("buffs")
 							state(piece).erase("reduce_until")
 							state(piece).erase("shield")
-							main.call("hurt_foe", piece, float(main.call("_life_top", piece)) * 10.0 + 1.0))
+							main.call("kill_foe", piece))
 		0xE8010:  # it warns its allies of the hero
 			main.call("_warn_others", piece)
 		# --- strikes from afar
@@ -864,7 +864,7 @@ func _summon(piece: Node3D, power: String, actor: String, at: Vector3, rise: boo
 	if life > 0.0:
 		_later(life, func() -> void:
 			if _alive(kid):
-				main.call("hurt_foe", kid, float(main.call("_life_top", kid)) * 10.0 + 1.0))
+				main.call("kill_foe", kid))
 	return kid
 
 

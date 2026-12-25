@@ -15,12 +15,15 @@
 ##   100, 104, 108  the scripts: Reset (OnReset), Complete (OnComplete), Start (OnStart)
 ##   112 the waypoint level area the encounter belongs to (the waypoint map's, in Adventure Mode)
 ##   116 the boss actor (Butcher, Diablo...)
-## -1 where unset. A boss portal's marker names no world; its encounter is found by the marker's quest
-## range (the encounter's), else by the portal actor's name (Boss_Portal_Butcher -> Butcher.bos,
+## -1 where unset. A boss portal's marker names no world; the portal actor's SNO tag 0x103AD names its
+## encounter (all 35 boss portals have one: Cain's door Boss_Portal_BinklesHulkOut -> A1_LeahHulkOut.bos).
+## Without it: found by the marker's quest range (the encounter's), else by the portal actor's name (Boss_Portal_Butcher -> Butcher.bos,
 ## x1_Fortress_Malthael_Boss_Portal -> x1_fortress_MalthaelFight.bos): ours.
 extends RefCounted
 
 const GIZMO_BOSS_PORTAL := 66
+const TAG_ENCOUNTER := 0x103ad
+const GROUP_ENCOUNTER := 64
 const GROUP_WORLD := 48
 const GROUP_RANGE := 58
 const GROUP_AREA := 22
@@ -108,9 +111,13 @@ static func key_of(name: String) -> String:
 	return k
 
 
-## The encounter a boss portal's marker opens: by its quest range, else by the actor's name. {} none.
+## The encounter a boss portal's marker opens: its actor's tag, else by its quest range, else by the actor's name. {} none.
 static func of_portal(g: Object, actor: String, quest_range: String) -> Dictionary:
 	var list := all(g)
+	var tag := int(((g.call("actor_info", actor) as Dictionary).get("sno_tags", {}) as Dictionary).get(TAG_ENCOUNTER, 0)) if g != null else 0
+	var tagged := named(g, String(g.call("sno_name", GROUP_ENCOUNTER, tag))) if tag > 0 else {}
+	if not tagged.is_empty():
+		return tagged
 	if not quest_range.is_empty():
 		for e: Dictionary in list:
 			if String(e["range"]).to_lower() == quest_range.to_lower():

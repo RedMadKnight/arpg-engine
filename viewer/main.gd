@@ -79,6 +79,7 @@ const ACTOR_SERVER_PROP := 4    # ACTORTYPE_SERVER_PROP (d3sno): a prop the serv
 ## appearance (MarkerLocation's arrow disc, the conductor's marker, the test cylinder of invisible
 ## collision; the no-spawn zones wear the chicken) and by name (invisible walls).
 const HIDDEN_SERVER_APPS := ["MarkerLocation", "ConductorMarker", "pCylinder1_PT_test", "Chicken"]
+const GIZMO_CHECKPOINT := 7           # no way, though one (the Nephalem caves') bears a portal's tags
 const PORTAL_GIZMOS := [2, 12]        # Portal, HearthPortal (d3sno gActorGizmoNames)
 const GIZMO_TOWN_PORTAL := 11          # a town portal the story opens (Adria's in the sewers): to the act's town
 const BossLib := preload("res://viewer/boss_encounters.gd")
@@ -360,7 +361,8 @@ func _ready() -> void:
 		_conversation_begun(c)
 		if scripting.get("g") != null:
 			scripting.call("conversation_started", c))
-	talk.set("was_heard", func(c: String) -> bool: return quests != null and (quests.get("heard") as Dictionary).has(c))
+	talk.set("was_heard", func(c: String) -> bool:  # (one a quest waits for again, resumed at its save step, is not)
+		return quests != null and (quests.get("heard") as Dictionary).has(c) and not bool(quests.call("awaits_talk", c)))
 	talk.connect("boss_due", func(e: String) -> void: _conversation_boss.call_deferred(e))
 	talk.played.connect(func(c: String) -> void:
 		mark_wait = 0.0
@@ -735,6 +737,8 @@ func _show_mesh(handle: int) -> void:
 
 
 func _clear_model() -> void:
+	if scripting != null:
+		scripting.set("companions_known", false)
 	world_sound_on = false
 	if weather != null:
 		weather.call("_no_lights")  # the scene sun back as made, until the next world's weather
@@ -1523,12 +1527,13 @@ func _show_native_world(name: String) -> void:
 				entry["m"] = m  # the scripts too: not hidden by its quest range
 		if not String(m.get("dest_world", "")).is_empty():
 			_add_way(m)
-		elif int((m.get("tags", {}) as Dictionary).get(0x80a01, 0)) != 0:
+		elif int((m.get("tags", {}) as Dictionary).get(0x80a01, 0)) != 0 \
+				and int((g.call("actor_info", actor) as Dictionary).get("gizmo_type", -1)) != GIZMO_CHECKPOINT:
 			# World To Choose set, no Specified World (the ladder out of Adria's cellar): back to the
 			# world the hero came from (our reading; d3sno does not name the method's values), kept in
 			# the save; a save from before that kept it goes back to the town
 			var here := String(current_hero.get("world", ""))
-			var came := String(current_hero.get("came_from", ""))
+			var came := String((current_hero.get("led_from", {}) as Dictionary).get(here, current_hero.get("came_from", "")))
 			var to := came if not came.is_empty() and came != here else FIRST_WORLD
 			if to != here:
 				var back := m.duplicate()
@@ -3180,7 +3185,7 @@ const ADVENTURE_HUB := "Worlds\\X1_Tristram_Adventure_Mode_Hub.wrl"
 const OPEN_WORLD_QUEST := "Quest\\x1_OpenWorld_quest.qst"
 const OPEN_WORLD_STEP := 2  # Assigned
 const OPEN_WORLD_ACT := 3000
-const CAMPAIGN_KEYS := ["world", "quests", "flags", "heard", "waypoints", "save_point", "came_from",
+const CAMPAIGN_KEYS := ["world", "quests", "flags", "heard", "waypoints", "save_point", "came_from", "led_from", "companions", "scenes_away", "resume_at",
 		"started", "scenes_done", "act_reached", "act", "act_change_due"]
 var adventure_mode := false
 
@@ -4717,7 +4722,8 @@ func _in_use_range(piece: Node3D, slot: int) -> bool:
 		var stage := _next_combo_stage(g, power)
 		if stage >= 0:
 			reach = maxf(HIT_REACH, SkillsLib.value(g, power, SkillsLib.TAG_COMBO_RADIUS + stage, 1, []))
-	return far <= reach * maxf(1.0, piece.basis.x.length()) * ATTACK_NEAR
+	return far <= minf(maxf(reach * maxf(1.0, piece.basis.x.length()) * ATTACK_NEAR, _actor_radius(piece) + TOUCHING - 1.0),
+			reach + _size(piece) - USE_RANGE_MARGIN)
 
 
 ## An actor's collision radius: its actor's bound cylinder (actor_info cylinder_radius, read once per
@@ -6448,8 +6454,8 @@ func _strike_at(spot: Vector3, radius: float, damage: float, kind: String, power
 
 ## The foes a power's payload (SkillsLib.payload: {type, p0, p1, pie_facing}) takes in at its contact,
 ## from `source` (the hero, or where a power reaching afar lands) toward `point`. A foe counts as near
-## by its own size (PAYLOAD_SIZE game units times its scale; ours) besides the shape's reach. Lines of
-## sight are not checked.
+## by its own size besides the shape's reach (_size: its actor's collision cylinder, braki2 109; at least
+## PAYLOAD_SIZE game units times its scale, ours). Lines of sight are not checked.
 const PAYLOAD_SIZE := 2.0
 const PIE_DEGREES := 60.0  # a pie with no angle (Payload Param 1 = 0)
 
@@ -6476,7 +6482,7 @@ func _payload_foes(shape: Dictionary, source: Vector3, point: Vector3, clicked: 
 		var aside := INF
 		for q: Node3D in live:  # else the one in reach nearest the line it faces
 			var d := Vector2(q.position.x, q.position.y) - from
-			if _gap(q, from) > reach or d.dot(dir) < -_size(q):
+			if _gap(q, from) > reach or d.dot(dir) < -_small_size(q):
 				continue
 			var side := absf(d.cross(dir))
 			if side < aside:
@@ -6516,7 +6522,19 @@ func _payload_foes(shape: Dictionary, source: Vector3, point: Vector3, clicked: 
 
 
 func _size(q: Node3D) -> float:
+	return maxf(_small_size(q), _actor_radius(q))
+
+
+## Its size where only the middle of it counts (a free spot to stand on, what is behind the hero).
+func _small_size(q: Node3D) -> float:
 	return PAYLOAD_SIZE * maxf(1.0, q.basis.x.length())
+
+
+## How far from a foe's middle a plain blow of `reach` still finds it: times its scale, and always when the
+## hero stands TOUCHING units from its body (a huge one's middle, Belial's, is out of any arm's reach; ours).
+const TOUCHING := 3.0
+func _blow_reach(q: Node3D, reach: float) -> float:
+	return maxf(reach * maxf(1.0, q.basis.x.length()), _actor_radius(q) + TOUCHING)
 
 
 ## How far a foe is from `from` past its own size (0 when touching).
@@ -7115,6 +7133,8 @@ func _launch_missile(missile: Dictionary, damage: float, kind: String, power: St
 				c = Vector2(near.x, near.y)
 			var size: float = MISSILE_RADIUS + (0.0 if breaks else _size(piece))
 			var d := c - p0
+			if not breaks and d.length() < size and d.dot(dir) < 0.0:
+				continue  # shot away from a big one it stands at
 			if _off_segment(d, dir, b - a) <= size:
 				met.append([clampf(d.dot(dir), 0.0, b - a) + a, piece])
 		met.sort_custom(func(x: Array, y: Array) -> bool: return float(x[0]) < float(y[0]))
@@ -7480,7 +7500,7 @@ func _recall_arrived() -> void:
 	if stage == "moved":
 		_hide_hero(true)  # a new world's hero is drawn afresh
 		if scripting != null:
-			scripting.call("user_event", STONE_USED_EVENT)
+			scripting.call("user_event", STONE_USED_EVENT, ScriptingLib.PLAYER)
 		recall = {"stage": "show", "wait": _recall_formula(RECALL_ENTER, 3)}
 	elif stage == "going_home":
 		_recall_end()
@@ -8109,9 +8129,10 @@ func _is_fight_boss(piece: Node3D) -> bool:
 	return not boss.is_empty() and (actor == boss or actor.begins_with(boss + "_"))
 
 
-## A way not taken: behind a closed passage, or a boss portal that does nothing now.
+## A way not taken: behind a closed passage, one the scripts have switched off (the ladder out of
+## Adria's cellar until Leah has the book), or a boss portal that does nothing now.
 func _way_shut(w: Dictionary) -> bool:
-	if _behind_closed_passage(w["position"]):
+	if _behind_closed_passage(w["position"]) or bool(scripting.call("way_off", w["position"])):
 		return true
 	var encounter := BossLib.named(_native_game(), String(w.get("encounter", "")))
 	return not encounter.is_empty() and _boss_portal_use(encounter) == "none"
@@ -8119,8 +8140,10 @@ func _way_shut(w: Dictionary) -> bool:
 
 ## A way whose opening a closed passage stands in (the blacksmith's cellar door before he opens it, a
 ## door not yet broken): shut until the passage opens or is gone (ours; the game's portal is a
-## separate actor a script enables).
+## separate actor a script enables). A door does within PASSAGE_COVER of it; anything else (boards, a
+## stone) only when its own ground reaches within PASSAGE_STANDS of it: not a bucket beside a cave's mouth.
 const PASSAGE_COVER := 10.0
+const PASSAGE_STANDS := 4.0
 
 
 func _behind_closed_passage(at: Vector3) -> bool:
@@ -8131,8 +8154,12 @@ func _behind_closed_passage(at: Vector3) -> bool:
 		if not bool(b.get("on", false)) or not (int(b["box"][2]) in PASSAGE_GIZMOS):
 			continue
 		var piece: Node3D = b["piece"]
-		if (b["keys"] as Array).has(cell) or (is_instance_valid(piece) and absf(piece.position.z - at.z) < 10.0
-				and Vector2(piece.position.x - at.x, piece.position.y - at.y).length() < PASSAGE_COVER):
+		if (b["keys"] as Array).has(cell):
+			return true
+		if not is_instance_valid(piece) or absf(piece.position.z - at.z) >= 10.0 or _flat_distance(piece.position, at) >= PASSAGE_COVER:
+			continue
+		if int(b["box"][2]) in DOOR_KINDS or (b["keys"] as Array).any(func(k: Vector2i) -> bool:
+				return Vector2((k.x + 0.5) * walk_map.square - at.x, (k.y + 0.5) * walk_map.square - at.y).length() < PASSAGE_STANDS):
 			return true
 	return false
 var skill_texts := {}  # the game's power texts (Powers.stl) by label hash, in name_locale, read once
@@ -8646,7 +8673,7 @@ func _order(hit: Node3D, at: Vector2, ground: Variant = null) -> void:
 		return
 	if hit != null and walker != null and walk_map != null and not _talker(hit) and _use_item(hit).is_empty() \
 			and not _is_waypoint(hit) and not _is_shrine(hit) and not _breakable(hit) and not hit.has_meta("hero_portal") \
-			and _gizmo_of(hit) != GIZMO_STASH and _go_to_way(hit.position, true):
+			and _gizmo_of(hit) != GIZMO_STASH and not _is_switch(hit) and _go_to_way(hit.position, true):
 		return  # a portal (or what else stands at a way, nothing to use) clicked: the hero goes through it
 	way_target = {}
 	if hit != null:
@@ -8666,7 +8693,7 @@ func _order(hit: Node3D, at: Vector2, ground: Variant = null) -> void:
 			return
 		if walker != null and walk_map != null and (_talker(hit) or not _use_item(hit).is_empty() or _is_waypoint(hit)
 				or _is_shrine(hit) or _breakable(hit) or hit.has_meta("hero_portal") or _gizmo_of(hit) == GIZMO_STASH
-				or _is_rift_obelisk(hit)):
+				or _is_rift_obelisk(hit) or _is_switch(hit)):
 			# an object the hero can use (a chest, a door, a log): the hero walks to it, then uses it
 			use_target = hit
 			walk_path = walk_map.find_path(walker.position, hit.position)
@@ -8727,7 +8754,10 @@ static func _blocking_box(info: Dictionary) -> Array:
 	var e: Vector3 = info.get("box_extent", Vector3.ZERO)
 	if e.x <= 0.0 or e.y <= 0.0:
 		return []
-	return [Vector2(c.x, c.y), Vector2(e.x, e.y), gizmo]
+	var box := [Vector2(c.x, c.y), Vector2(e.x, e.y), gizmo]
+	if solid_prop:
+		box.append(String(info["collision"]))  # the mesh itself stands in the way, not its whole box
+	return box
 
 
 ## Every blocking object's squares taken off the walk map.
@@ -8770,17 +8800,59 @@ func _open_near(at: Vector3, z: float) -> bool:
 func _block_objects() -> void:
 	if walk_map == null or walk_map.is_empty():
 		return
-	for b: Dictionary in blockers:
-		var piece: Node3D = b["piece"]
-		b["keys"] = walk_map.footprint(piece.transform, b["box"][0], b["box"][1])
-		b["on"] = false
-		var top := _top_of(piece, b["keys"])
-		var span := _z_range(piece)
-		if span.x - top <= ROCK_HIGH:  # it stands on the ground (not a rock hanging over it)
-			physics.add_surface(piece, b["keys"], top)
-		if span.y <= top + FLOOR_RISE:  # nothing of it stands above the floor: it is the floor (the
-			(b["keys"] as Array).clear()  # bridge to Cain, a breakable one): walked on, not round (ours)
+	var g := _native_game()
+	var meshes := {}  # collision mesh -> its points (walk_map.mesh_points)
+	var taken := {}   # the squares of what never moves aside
+	for solid: bool in [true, false]:  # the props first: a chest's squares are weighed beside theirs
+		for b: Dictionary in blockers:
+			if ((b["box"] as Array).size() > 3) == solid:
+				_block_object(g, b, meshes, taken)
 	_sync_blockers()
+
+
+const DOOR_KINDS := [0, 56, 59]
+const DOOR_DEEP := 5.0  # game units either side of a door's middle
+
+
+func _block_object(g: Object, b: Dictionary, meshes: Dictionary, taken: Dictionary) -> void:
+	var piece: Node3D = b["piece"]
+	var mesh := String(b["box"][3]) if (b["box"] as Array).size() > 3 else ""
+	var file := mesh
+	var scale := clampi(ceili(piece.basis.x.length()), 1, 8)  # a bigger one's points closer, to miss no square
+	mesh = "%s|%d" % [mesh, scale] if not mesh.is_empty() else ""
+	if not mesh.is_empty() and not meshes.has(mesh):
+		meshes[mesh] = walk_map.mesh_points(g.call("collision_triangles", file), 1.0 / scale) if g != null else PackedVector3Array()
+	# (the spider caves' clusters of eggs: nests along the walls whose box is 40 by 46)
+	if not mesh.is_empty() and not (meshes[mesh] as PackedVector3Array).is_empty():
+		b["keys"] = walk_map.mesh_footprint(piece.transform, meshes[mesh])
+		if (b["keys"] as Array).is_empty():  # nothing of it at a body's height: a low one's whole ground (ours)
+			b["keys"] = walk_map.mesh_footprint(piece.transform, meshes[mesh], -walk_map.MESH_HIGH)
+	else:
+		b["keys"] = walk_map.footprint(piece.transform, b["box"][0], b["box"][1])
+	b["on"] = false
+	var top := _top_of(piece, b["keys"])
+	var span := _z_range(piece)
+	if span.x - top <= ROCK_HIGH:  # it stands on the ground (not a rock hanging over it)
+		physics.add_surface(piece, b["keys"], top)
+	if span.y <= top + FLOOR_RISE:  # nothing of it stands above the floor: it is the floor (the
+		(b["keys"] as Array).clear()  # bridge to Cain, a breakable one): walked on, not round (ours)
+	# a door deeper than it need be (the spider queen's web, its threads hanging 12 units out: its script waits
+	# for the hero within 10 of its middle) stands in the way with its middle alone, if that closes it too (ours)
+	var half: Vector2 = b["box"][1]
+	if int(b["box"][2]) in DOOR_KINDS and minf(half.x, half.y) * piece.basis.x.length() > DOOR_DEEP:
+		var thin := DOOR_DEEP * 0.5 / maxf(piece.basis.x.length(), 0.01)
+		var slab: Array[Vector2i] = walk_map.footprint(piece.transform, b["box"][0], Vector2(thin, half.y) if half.x < half.y else Vector2(half.x, thin))
+		if bool(walk_map.call("cuts", b["keys"], taken)) and bool(walk_map.call("cuts", slab, taken)):
+			b["keys"] = slab
+	# what never opens or breaks does not close a way (the spider cave's chest in its narrow passage,
+	# past which a body fits but not a whole square): its middle squares alone, else none (ours)
+	if BLOCKING_GIZMOS.has(b["box"][2]) and not b["box"][2] in PASSAGE_GIZMOS and bool(walk_map.call("cuts", b["keys"], taken)):
+		b["keys"] = walk_map.footprint(piece.transform, b["box"][0], (b["box"][1] as Vector2) - Vector2.ONE * float(walk_map.square) * 0.5)
+		if bool(walk_map.call("cuts", b["keys"], taken)):
+			(b["keys"] as Array).clear()
+	if not b["box"][2] in PASSAGE_GIZMOS:
+		for k: Vector2i in b["keys"]:
+			taken[k] = true
 
 
 ## An object blocks its squares only while it is there: shown (its quest range holds, no script hid
@@ -8806,6 +8878,21 @@ func _sync_blocker(b: Dictionary) -> void:
 	if want != bool(b.get("on", false)):
 		b["on"] = want
 		walk_map.set_blocked(b["keys"], want)
+		if want:
+			_way_cut(b["keys"])
+
+
+## Something now stands on the way the hero walks (the gate that falls before the Skeleton King's hall):
+## the way is looked for anew, round it or as near as it goes.
+func _way_cut(keys: Array) -> void:
+	if walker == null or walk_path.is_empty():
+		return
+	for p: Vector3 in walk_path:
+		if keys.has(walk_map.cell_of(p)):
+			walk_path = walk_map.find_path(walker.position, walk_path[walk_path.size() - 1])
+			if walk_path.size() > 0:
+				walk_path.remove_at(0)
+			return
 
 
 ## Used (open, broken), a passage frees its squares; set back to standing, it blocks them again.
@@ -8904,7 +8991,7 @@ func _strike(damage: float, kind := "", reach_of := HIT_REACH, arc := HIT_ARC, p
 		if not _foe(piece) or not piece.visible:
 			continue
 		var d := piece.position - walker.position
-		var reach := reach_of * maxf(1.0, piece.basis.x.length())
+		var reach := _blow_reach(piece, reach_of)
 		if Vector2(d.x, d.y).length() > reach or absf(rad_to_deg(angle_difference(facing, atan2(d.y, d.x)))) > arc:
 			continue
 		if sfx != null:
@@ -8932,19 +9019,31 @@ func _strike(damage: float, kind := "", reach_of := HIT_REACH, arc := HIT_ARC, p
 ## A foe takes `damage` (a blow of the hero's when `by_hero`, else a trap's): its life, its bar, its
 ## death and reward, else its flinch and its pack woken.
 ## `from_gem`: a legendary gem's own damage (no crit, no gems' on-hit effects again).
+## A script or a power ends a creature (ActorKill, a suicide, a summon's time over): it dies whatever guards
+## its life (Cannot Die, a damage cap, invulnerable), as the game's direct kills do.
+func kill_foe(piece: Node3D, by_hero := false, from_gem := false) -> void:
+	piece.set_meta("killing", true)
+	hurt_foe(piece, _life_top(piece) * 10.0 + 1.0, by_hero, "", from_gem)
+	if is_instance_valid(piece):
+		piece.remove_meta("killing")
+
+
 func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_gem := false) -> void:
 	var g := _native_game()
 	var top: float = _life_top(piece)
-	if by_hero and piece.get_meta("ghostly", false) and damage != INF:  # a ghostly champion: every blow dodged (braki2 355)
+	var killing: bool = piece.has_meta("killing")
+	if killing:
+		pass
+	elif by_hero and piece.get_meta("ghostly", false) and damage != INF:  # a ghostly champion: every blow dodged (braki2 355)
 		float_number(piece, FLOAT_DODGE)
 		return
-	if piece.get_meta("invulnerable", false) or SpellEffectsLib.invulnerable(piece) \
+	elif _invulnerable(piece) or SpellEffectsLib.invulnerable(piece) \
 			or float(piece.get_meta("tether_evade", -INF)) > _now():  # a script's ActorSetInvulnerable (a boss between phases); burrowed (spell_effects.gd); running home (braki2 353)
 		if by_hero:
 			float_number(piece, FLOAT_IMMUNE)
 			_hit_shown(g, piece, kind, false, true, true)  # the immune woosh
 		return
-	if monster_immune(piece, kind):  # its monster file's immunity to the kind (braki2 104): none of it
+	elif monster_immune(piece, kind):  # its monster file's immunity to the kind (braki2 104): none of it
 		if by_hero:
 			float_number(piece, FLOAT_IMMUNE)
 			_hit_shown(g, piece, kind, false, true, true)
@@ -9029,10 +9128,12 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 			var zap := SpellEffectsLib.zap(piece, _now())
 			if not zap.is_empty():
 				_monster_lands(piece, INF, zap, false, Vector3(NAN, 0, 0), 0.0, DELIVERY_THORNS, walker)
+	if killing:
+		dealt = maxf(damage, float(piece.get_meta("life", top)) + 1.0)
 	if by_hero:  # its floating number (a trap's blow shows none): a bleed's ticks summed, a critical's own
 		float_number(piece, FLOAT_DOT_DONE if kind == "bleed" or blow_over_time else (FLOAT_CRIT_DONE if crit else FLOAT_DONE), dealt)
 	var before := float(piece.get_meta("life", top))
-	var life := before - dealt
+	var life := maxf(before - dealt, life_floor(piece) * top) if life_floor(piece) > 0.0 and not killing else before - dealt
 	piece.set_meta("life", life)
 	piece.set_meta("hit_at", _now())  # (its brain's condition 9)
 	if blow and dealt > 0.0:
@@ -9048,6 +9149,10 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 		_gem("hit", [piece, crit], null)
 	if scripting.get("g") != null and top > 0.0:  # the scripts' Actor Health Entered Range (bosses' phases)
 		scripting.call("health_changed", piece, before / top, maxf(life, 0.0) / top)
+		if not is_instance_valid(piece) or piece.get_meta("dead", false):
+			return  # a script ended it there
+		if float(piece.get_meta("life", life)) != life:
+			life = float(piece.get_meta("life", life))  # or set its life
 	_show_target(piece, life, top)
 	if dealt > 0.0 and kind != "bleed" and not blow_over_time:  # a blow landing (not a damage-over-time tick): its look and sound
 		_hit_shown(g, piece, kind, crit, by_hero and not from_gem, false)
@@ -9357,6 +9462,7 @@ const GIZMO_DESTROYABLE := 48
 const GIZMO_BREAKABLE_DOOR := 56
 const GIZMO_REFORMING := 63
 const BREAKABLE_GIZMOS := [GIZMO_BREAKABLE_CHEST, GIZMO_DESTROYABLE, GIZMO_BREAKABLE_DOOR, GIZMO_REFORMING]
+const TAG_GIZMO_STATE_1 := 0x11210         # animation tag Gizmo State 1
 const TAG_DAMAGE_STATES := 0x10374         # Gizmo Num Damage States (default 0)
 const TAG_CONVERTS_TO_STATES := 0x40504    # Converts Damage To Damage States (default 0)
 const TAG_CHANCE_TO_SPAWN := 0x10375       # Gizmo Chance To Spawn Monster (default 0)
@@ -9378,6 +9484,9 @@ func _breakable(piece: Node3D) -> bool:
 		if ok:
 			ok = _native_anim_items(actor, info).any(func(i: Dictionary) -> bool:
 					return i["map"] == "default" and String(i["tag"]).begins_with("Death"))
+			if not ok and int(info["gizmo_type"]) == GIZMO_BREAKABLE_DOOR:  # the crypts' door: broken states only, no Death
+				ok = _native_anim_items(actor, info).any(func(i: Dictionary) -> bool:
+						return i["map"] == "default" and int(i["tag_id"]) == TAG_GIZMO_STATE_1)
 		var r := maxf(float(info.get("cylinder_radius", 0.0)), maxf(float((info.get("box_extent", Vector3.ZERO) as Vector3).x),
 				float((info.get("box_extent", Vector3.ZERO) as Vector3).y)))
 		var tags: Dictionary = info.get("tags", {})
@@ -9464,6 +9573,8 @@ func _break_thing(g: Object, piece: Node3D) -> void:
 		return
 	piece.set_meta("broken", true)
 	_mark_used(piece, "broken")
+	if scripting != null:
+		scripting.call("broke", piece, ScriptingLib.PLAYER)
 	if spec.size() > 8 and int(spec[4]) == GIZMO_BREAKABLE_CHEST:  # its monster, with its Spawned Monster Anim
 		_wreck_spawn(g, piece, float(spec[6]), int(spec[7]), int(spec[8]))
 	if not (spec.size() > 8 and int(spec[4]) == GIZMO_BREAKABLE_CHEST and _in_set_dungeon()):
@@ -9571,6 +9682,8 @@ func _wreck_spawn(g: Object, piece: Node3D, chance: float, encounter: int, entra
 				if not exact and walk_map != null and not walk_map.is_empty():
 					where = walk_map.centre_of(walk_map.nearest_walkable(piece.position, 8))
 				var mon := spawn_monster(String(o[0]), where, entrance < 0)
+				if mon != null:
+					takes_side(mon, piece)
 				if mon != null and exact:  # the gizmo's facing
 					var turn := atan2(piece.basis.x.y, piece.basis.x.x)
 					mon.transform.basis = Basis(Vector3(0, 0, 1), turn).scaled(Vector3.ONE * mon.basis.x.length())
@@ -9609,6 +9722,16 @@ func _foe(piece: Node3D) -> bool:
 	return bool(monster_specs[actor][14]) and teams_hostile(_team_of(piece), TEAM_PLAYERS)
 
 
+## Whether nothing hurts it: as a script last said (ActorSetInvulnerable), else as its actor's tag
+## Invulnerable (0x1401C) says: Leah, the hydras, Diablo until his fight's script lets go of him.
+const TAG_INVULNERABLE := 0x1401c
+func _invulnerable(piece: Node3D) -> bool:
+	if piece.has_meta("invulnerable"):
+		return bool(piece.get_meta("invulnerable"))
+	var actor := String(piece.get_meta("actor", ""))
+	return (monster_specs.has(actor) or not actor.is_empty() and _read_monster_spec(actor)) and bool(monster_specs[actor][15])
+
+
 ## An actor's monster numbers (monster_specs), read once; false without the game.
 func _read_monster_spec(actor: String) -> bool:
 	if not monster_specs.has(actor):
@@ -9636,7 +9759,8 @@ func _read_monster_spec(actor: String) -> bool:
 				maxf(float(m.get("flee_cooldown", 0.0)), 0.0),  # +0x3B8, seconds
 				maxf(float(m.get("flee_cooldown_delta", 0.0)), 0.0),  # +0x3BC
 				_default_team(actor, info, m),  # its team when nothing else names one
-				not m.is_empty()]  # it has a monster file
+				not m.is_empty(),  # it has a monster file
+				int((info.get("tags", {}) as Dictionary).get(TAG_INVULNERABLE, 0)) != 0]
 	return true
 
 
@@ -9645,12 +9769,14 @@ func _read_monster_spec(actor: String) -> bool:
 ## Friendly, checked in order: the same team; either one scenery or neutral; 14 with a monster team;
 ## 15-22 with a player team. Everything else is hostile; a team of -1 is neither.
 const TEAM_NONE := -1
+const TEAM_SCENERY := 0
 const TEAM_NEUTRAL := 1
 const TEAM_PLAYERS := 2
 const TEAM_MONSTERS := 10
 const TEAM_MONSTER_FRIEND := 14
 const TAG_DEFAULT_TEAM := 0x10014  # actor tag DefaultTeam (default 0)
 const TAG_MARKER_TEAM := 0x80001   # marker tag Team Index
+const MONSTER_TYPE_BREAKABLE := 5
 const MONSTER_TYPE_ALLY := 6
 static func teams_friendly(a: int, b: int) -> bool:
 	if a < 0 or b < 0:
@@ -9720,9 +9846,9 @@ func _natural_team(piece: Node3D) -> int:
 
 
 ## The team of an actor no spawn names one for: a follower's and a monster file of type Ally (6) the
-## players' (2); else its actor tag DefaultTeam (0x10014) when above 0; else, as a placed marker
-## without a team: a monster team (10); a monster file of the types Team or Helper (7, 8), or none,
-## neutral (1; ours: as the engine treated them, not foes).
+## players' (2); else its actor tag DefaultTeam (0x10014) when above 0; else no one's foe (braki2 122:
+## Alaric's ghost, the cows): a breakable's none (-1), the others scenery (0); with no monster file, or
+## one of the types Team or Helper (7, 8), neutral (1; ours: as the engine treated them, not foes).
 func _default_team(actor: String, info: Dictionary, m: Dictionary) -> int:
 	var type := int(m.get("type", -1))
 	if FOLLOWERS.has(actor.get_file().get_basename()) or type == MONSTER_TYPE_ALLY:  # (the Scoundrel is typed Human)
@@ -9730,7 +9856,9 @@ func _default_team(actor: String, info: Dictionary, m: Dictionary) -> int:
 	var tagged := int((info.get("tags", {}) as Dictionary).get(TAG_DEFAULT_TEAM, 0))
 	if tagged > 0:
 		return tagged
-	return TEAM_NEUTRAL if m.is_empty() or type in FRIENDLY_TYPES else TEAM_MONSTERS
+	if m.is_empty() or type in FRIENDLY_TYPES:
+		return TEAM_NEUTRAL
+	return TEAM_NONE if type == MONSTER_TYPE_BREAKABLE else TEAM_SCENERY
 
 
 ## The monsters' level: the hero's (as Reaper of Souls scales them; the commonly described rule, the
@@ -10126,6 +10254,17 @@ func _death_burst(target: Variant, power: String) -> void:
 	get_tree().create_timer(DEATH_SPAWN_EVERY * maxi(count, 1) + 0.05).timeout.connect(_replaced_death.bind(piece))
 
 
+## A monster out of another (a death's spawn, a copy) or out of a gizmo is on its side: its own actor may name
+## none, which alone makes it scenery (_default_team).
+func takes_side(made: Node3D, from: Node3D) -> void:
+	if from.get_meta("creature", false):
+		for m: String in ["team", "team_override"]:
+			if from.has_meta(m):
+				made.set_meta(m, from.get_meta(m))
+	elif _team_of(made) == TEAM_SCENERY:
+		made.set_meta("team", TEAM_MONSTERS)
+
+
 func _death_spawn(target: Variant, kid: String) -> void:
 	if not is_instance_valid(target) or walker == null:
 		return
@@ -10133,6 +10272,7 @@ func _death_spawn(target: Variant, kid: String) -> void:
 	var made := spawn_monster(kid, piece.position, false)
 	if made == null:
 		return
+	takes_side(made, piece)
 	made.rotation.z = randf() * TAU
 	made.set_meta("summoner", piece)
 	for w: Dictionary in wanderers:
@@ -10222,6 +10362,7 @@ func _crawler_out(target: Variant) -> void:
 	var made := spawn_monster(String(piece.get_meta("crawler", "")), piece.position, false)
 	if made == null:
 		return
+	takes_side(made, piece)
 	made.rotation.z = piece.rotation.z
 	made.set_meta("no_reward", true)
 	made.set_meta("no_crawler", true)
@@ -11362,24 +11503,32 @@ const ACT_REACH := 9.0
 func _act_reach(piece: Node3D) -> float:
 	if piece.has_meta("loot"):
 		return TAKE_REACH
-	if _breakable(piece):
-		return HIT_REACH * 0.8 + _thing_radius(piece)
 	if _talker(piece):
 		return TALK_REACH
 	return ACT_REACH + _thing_radius(piece)
 
 
 ## How far a place off the walkable ground lies from it: a thing on a ledge or in a pit is used from there.
+## Ground cut off from the hero's (Old Tristram's waypoint, on a patch of its own) counts as none.
 func _off_ground(at: Vector3) -> float:
-	if walk_map == null or walk_map.is_open(walk_map.cell_of(at)):
+	if walk_map == null:
 		return 0.0
-	var c: Vector2i = walk_map.nearest_walkable(at, 40)
+	var here := -1
+	if walker != null:
+		here = int(walk_map.component.get(walk_map.nearest_walkable(walker.position, 3), -1))
+	var own: Vector2i = walk_map.cell_of(at)
+	if walk_map.is_open(own) and (here < 0 or walk_map.component.get(own, -1) == here):
+		return 0.0
+	var c: Vector2i = walk_map.nearest_walkable(at, 40, here)
 	return _flat_distance(at, walk_map.centre_of(c)) if walk_map.is_open(c) else 0.0
 
 
 func _in_act_reach(piece: Node3D) -> bool:
-	return piece != null and is_instance_valid(piece) and walker != null \
-			and _flat_distance(walker.position, piece.position) <= minf(_act_reach(piece), USE_REACH + _thing_radius(piece))
+	if piece == null or not is_instance_valid(piece) or walker == null:
+		return false
+	if not piece.has_meta("loot") and _breakable(piece):  # as the blow finds it: its nearest part (a wide, thin door)
+		return _flat_distance(walker.position, _thing_nearest(piece, walker.position)) <= HIT_REACH * 0.8
+	return _flat_distance(walker.position, piece.position) <= minf(_act_reach(piece), USE_REACH + _thing_radius(piece))
 
 
 static func _flat_distance(a: Vector3, b: Vector3) -> float:
@@ -11457,6 +11606,7 @@ func _start_world_sound(g: Object, w: Dictionary) -> void:
 		scripting.call("setup", self, g, quests)
 		quests.connect("step_completed", _quest_reward)
 		quests.connect("step_entered", _quest_step_entered)
+		quests.connect("step_entered", _mark_resume)
 		quests.connect("bonus_completed", _bonus_reward)
 		quests.connect("act_reached", func(act: int) -> void: _on_act_reached.call_deferred(act))
 		quests.connect("act_end_due", _act_end_due)
@@ -12843,6 +12993,10 @@ func _play_hero(hero: Dictionary) -> void:
 		hero["started"] = true
 		hero.erase("save_point")
 		hero.erase("came_from")
+		hero.erase("led_from")
+		hero.erase("companions")
+		hero.erase("scenes_away")
+		hero.erase("resume_at")
 	adventure_mode = hero.has("campaign")
 	if not rift.is_empty() and (not adventure_mode or String(hero.get("world", "")) != String(rift["world"])):
 		rift = {}  # out of the rift: it closes (ours)
@@ -12850,6 +13004,11 @@ func _play_hero(hero: Dictionary) -> void:
 	_account_rift = {}  # the account's best solo greater rift read again (shard_cap)
 	# a new game: the generated worlds are laid out afresh (new seeds, so their encounters and
 	# population roll again too) and their maps are unexplored; within one game a layout stays
+	if new_game or game_chosen:
+		if scripting != null:
+			scripting.call("forget_scenes")
+		if quests != null:
+			_back_to_resume(current_hero)
 	if new_game or game_chosen:
 		var explored: Dictionary = current_hero.get("explored", {})
 		for w: String in (current_hero.get("dungeons", {}) as Dictionary):
@@ -12948,13 +13107,19 @@ func _play_hero(hero: Dictionary) -> void:
 	for n: Variant in current_hero.get("scenes_done", []):
 		done[String(n)] = true
 	scripting.set("conductors_done", done)
+	scripting.call("leave_world")
 	if bool(current_hero.get("started", false)) and not (current_hero.get("quests", []) as Array).is_empty():
 		quests.call("restore", current_hero["quests"], current_hero.get("flags", []), new_game)
 		if not current_hero.has("crafters") and not adventure_mode:
 			current_hero["crafters"] = _crafters_from_story()  # a hero saved before the key: by its story
 		for e: String in quests.call("act_ends_waiting"):  # a hero saved after Diablo's death: sent now
 			_act_end_due(e)
+		# the hero's own heard ones; a new game takes a quest back to its save step, so the quests' talks
+		# are had only as far as it was passed (restore's own list): Cain offers his again
 		for c: Variant in current_hero.get("heard", []):
+			if new_game and not adventure_mode and int((g.call("conversation_info", String(c)) as Dictionary).get("kind", -1)) \
+					in ScriptingLib.QUEST_CONVERSATION_KINDS:
+				continue
 			(quests.get("heard") as Dictionary)[String(c)] = true
 	elif not bool(current_hero.get("started", false)):
 		quests.call("begin")
@@ -12968,7 +13133,11 @@ func _play_hero(hero: Dictionary) -> void:
 						if int(o.get("kind", -1)) == 8 and not event.is_empty() and not waiting.has(event):
 							waiting.append(event)
 		quests.call("use_bounties", waiting)
+	var come: Array = scripting.call("companions_arrive", script_entries, current_hero.get("companions", []),
+			arrival_by_way or not arrival_waypoint.is_empty(), String(current_hero.get("world", "")))
 	scripting.call("world_ready", script_entries)
+	scripting.call("companions_follow", come)
+	scripting.call("scenes_resume", current_hero.get("scenes_away", []))
 	quests.call("happened", "world", String(current_hero.get("world", "")))  # objective 6, Enter World
 	if current_hero.has("act_change_due"):  # an act change still due: its object, else at once (ours)
 		get_tree().create_timer(ACT_OBJECT_WAIT).timeout.connect(_act_change_unless_object)
@@ -13756,6 +13925,36 @@ func _check_save_points() -> void:
 		return
 
 
+## A story quest came to a step a new game may resume it at (quests.resume_step): the world and the scenes
+## as they are now, for the load that takes the quest back to it (_back_to_resume).
+func _mark_resume(quest: String, step: int, _old: int) -> void:
+	if adventure_mode or current_hero.is_empty() or not (quests.get("act_of") as Dictionary).has(quest) \
+			or not quests.call("resumable", quest, step):
+		return
+	current_hero["resume_at"] = {"quest": quest, "step": step, "world": String(current_hero.get("world", "")),
+			"scenes_done": (scripting.get("conductors_done") as Dictionary).keys(), "scenes_away": scripting.call("scenes_away"),
+			"used": used_things.duplicate()}
+
+
+## A game resumed takes the story back to its last resumable step (quests.restore): so are the hero's world
+## and the scenes, as they were then. Else Wortham's priest was waited for in the cellar he had opened, with
+## the scene that has him speak already over.
+func _back_to_resume(hero: Dictionary) -> void:
+	var at: Dictionary = hero.get("resume_at", {})
+	if at.is_empty() or adventure_mode or _native_game() == null:
+		return
+	if quests.get("g") == null:
+		quests.set("g", _native_game())
+	for e: Dictionary in hero.get("quests", []):
+		if String(e.get("quest", "")) == String(at["quest"]) and int(e.get("step", -1)) >= 0 \
+				and int(e["step"]) != int(at["step"]) and not quests.call("resumable", String(at["quest"]), int(e["step"])):
+			hero["world"] = String(at["world"])
+			hero["scenes_done"] = (at.get("scenes_done", []) as Array).duplicate()
+			hero["scenes_away"] = (at.get("scenes_away", []) as Array).duplicate()
+			if at.has("used"):  # what was used since is there to be used again: the step may ask for it
+				hero["used"] = (at["used"] as Dictionary).duplicate()
+
+
 ## A main quest complete: the hero's save point is cleared, as the game clears every hero's (the next
 ## game starts at the act's or the quest's start, not at a checkpoint inside the finished quest).
 func _save_point_cleared(quest: String) -> void:
@@ -14073,10 +14272,19 @@ const WAY_REACH := 6.0              # how near the hero must come to a way to ta
 ## adventure mode's, and all of it is left out (in New Tristram: Tyrael of Heaven, Lorath Nahr, the
 ## random item NPC, the rift obelisks). Our reading: the label's name is not in the game balance's
 ## label table, so the set is known by what it holds.
+## Everywhere: markers tagged Enabled Only In Dungeon Finder are left out but in a rift's own world (the
+## ways between a rift's floors, beside the story's in the same tiles: Festering Woods' second cave), and
+## those Disabled In Dungeon Finder in one.
 const ADVENTURE_ACTOR_WORDS := ["openworld", "adventuremode", "x1_lr_"]
+const TAG_ONLY_IN_RIFTS := 0x807
+const TAG_NOT_IN_RIFTS := 0x808
 
 
 func _campaign_marks(marks: Array) -> Array:
+	var other_kind := TAG_ONLY_IN_RIFTS if rift.is_empty() \
+			or String(rift.get("world", "")) != String(current_hero.get("world", "")) else TAG_NOT_IN_RIFTS
+	marks = marks.filter(func(m: Dictionary) -> bool:
+		return int((m.get("tags", {}) as Dictionary).get(other_kind, 0)) == 0)
 	if adventure_mode:  # Adventure Mode: its own actors stay
 		return marks
 	var adventure := {}
@@ -14178,7 +14386,7 @@ func _check_ways() -> void:
 		return
 	var at: Vector3 = near["position"]
 	if Vector2(at.x, at.y).distance_to(Vector2(walker.position.x, walker.position.y)) >= _way_reach(near) \
-			or absf(at.z - walker.position.z) >= 20.0:  # a ladder's way stands at its top
+			or absf(at.z - walker.position.z) >= WAY_HIGH:  # a ladder's way stands at its top
 		return
 	way_target = {}
 	var falls := _collapse_near(near)
@@ -14298,6 +14506,22 @@ func _is_elite(piece: Node3D) -> bool:
 ## roll falls; the roll, meta "life_roll", made once), the difficulty's (a greater rift's tier's), the
 ## console health scalar at the monsters' level, its rank's (life_scale: the elite scalar).
 const MOD_HP_RANGE := 7
+## The share of its life a creature cannot fall under: what a script set (ActorSetDamageCap: Jondar's 0.02,
+## while his scene ends him), else 0.01 for an actor with Cannot Die, else 0 (none). No blow kills one;
+## a script's ActorKill does.
+const TAG_CANNOT_DIE := 0x1401E  # actor: Cannot Die
+var _cannot_die := {}  # actor -> its share
+func life_floor(piece: Node3D) -> float:
+	if piece.has_meta("life_floor"):
+		return float(piece.get_meta("life_floor"))
+	var actor := String(piece.get_meta("actor", ""))
+	if not _cannot_die.has(actor):
+		var g := _native_game()
+		_cannot_die[actor] = 0.01 if g != null and not actor.is_empty() \
+				and int((g.call("actor_info", actor).get("tags", {}) as Dictionary).get(TAG_CANNOT_DIE, 0)) != 0 else 0.0
+	return float(_cannot_die[actor])
+
+
 func _life_top(piece: Node3D) -> float:
 	_foe(piece)  # the monster's numbers, read once
 	var scale := float(piece.get_meta("life_scale", 1.0))
@@ -14346,9 +14570,9 @@ func _target_bar() -> void:
 	if hud == null:
 		return
 	var piece: Node3D = null
-	if _bar_worthy(hovered):
+	if is_instance_valid(hovered) and _bar_worthy(hovered):
 		piece = hovered
-	elif _bar_worthy(boss_piece):
+	elif is_instance_valid(boss_piece) and _bar_worthy(boss_piece):
 		piece = boss_piece
 	if menus != null and bool(menus.call("is_open")):
 		piece = null
@@ -15434,7 +15658,7 @@ func _go_to_way(p: Vector3, on_actor := false) -> bool:
 	_clear_pick()
 	way_target = best
 	var to: Vector3 = best["position"]
-	walk_path = walk_map.find_path(walker.position, walk_map.centre_of(walk_map.nearest_walkable(to, 40)))
+	walk_path = walk_map.find_path(walker.position, walk_map.centre_of(walk_map.nearest_level(to, 40, WAY_HIGH)))
 	if walk_path.size() > 0:
 		walk_path.remove_at(0)
 	_viewer_status("walking to the way to %s" % String(best["worlds"][0]).get_file().get_basename())
@@ -15444,13 +15668,14 @@ func _go_to_way(p: Vector3, on_actor := false) -> bool:
 ## How near the hero comes to a way to take it: WAY_REACH, and for a way off the walkable ground (the
 ## portal at the bottom of the hole in Old Tristram's cathedral floor) as far again as the nearest
 ## walkable square is from it, so the hero takes it at the edge (our own rule).
+const WAY_HIGH := 20.0  # game units: how far over or under the hero a way may stand
 func _way_reach(w: Dictionary) -> float:
 	if not w.has("reach"):
 		var r := WAY_REACH
 		var at: Vector3 = w["position"]
-		if walk_map != null and not walk_map.is_open(walk_map.cell_of(at)):
-			var c: Vector2i = walk_map.nearest_walkable(at, 40)
-			if walk_map.is_open(c):
+		if walk_map != null:
+			var c: Vector2i = walk_map.nearest_level(at, 40, WAY_HIGH)
+			if walk_map.is_open(c) and c != walk_map.cell_of(at):
 				var e: Vector3 = walk_map.centre_of(c)
 				r += Vector2(at.x, at.y).distance_to(Vector2(e.x, e.y))
 		w["reach"] = r
@@ -15541,7 +15766,7 @@ func _world_layout(g: Object, name: String) -> Dictionary:
 	var next_world := ""
 	var next_entrance := -1
 	for c: Dictionary in drlg[0].get("commands", []):  # the exit's, else (an open world's) its group's
-		var exit_kind := int(c.get("kind", -1)) in [Dungeon.KIND_EXIT, Dungeon.KIND_SUB_ENTRANCE_EXIT]
+		var exit_kind := int(c.get("kind", -1)) in [Dungeon.KIND_EXIT, Dungeon.KIND_ENTRANCE_EXIT, Dungeon.KIND_SUB_ENTRANCE_EXIT]
 		if (exit_kind or next_world.is_empty() and int(c.get("kind", -1)) == Dungeon.KIND_GROUP) \
 				and (c.get("tags", {}) as Dictionary).has(0xd0010):
 			var stem := String(g.call("sno_name", 48, int(c["tags"][0xd0010])))
@@ -15656,6 +15881,15 @@ func _bounty_required_scene(world: String) -> int:
 ## Through a way: the loading screen, the hero saved, the next world built and the hero standing at
 ## the entrance the way names. A way into a generated dungeon (its scenes laid out by the game at
 ## play) only says so: those are not built yet.
+## The world each world was gone into from, where its portal to the last world leads: coming back up from a
+## level below does not change it (the crown's crypt led down again instead of out to the cemetery; ours).
+static func led_from(led: Dictionary, from: String, into: String) -> Dictionary:
+	var out := led.duplicate()
+	if String(out.get(from, "")) != into and from != into:
+		out[into] = from
+	return out
+
+
 func _take_way(way: Dictionary) -> void:
 	if not rift.is_empty() and String(current_hero.get("world", "")) == String(rift["world"]) and not way.has("rift"):
 		_rift_next_level()  # in a rift every way out leads one level on
@@ -15682,7 +15916,13 @@ func _take_way(way: Dictionary) -> void:
 	await get_tree().process_frame
 	await get_tree().process_frame
 	_save_hero()
-	current_hero["came_from"] = String(current_hero.get("world", ""))
+	var left := String(current_hero.get("world", ""))
+	var led: Dictionary = current_hero.get("led_from", {})
+	var before := String(current_hero.get("came_from", ""))
+	if not led.has(left) and not before in ["", left, world]:  # come here by no way, or in an older save
+		led = led_from(led, before, left)
+	current_hero["came_from"] = left
+	current_hero["led_from"] = led_from(led, left, world)
 	current_hero["world"] = world
 	current_hero["started"] = true
 	arrival_entrance = int(way["entrance"])
@@ -15928,6 +16168,9 @@ func _save_hero() -> void:
 	current_hero["equipped"] = worn
 	current_hero["attributes"] = spent_points.duplicate()
 	current_hero["follower"] = follower_kind
+	if scripting != null and bool(scripting.get("companions_known")):
+		current_hero["companions"] = scripting.call("companions")  # who follows the hero by a script
+		current_hero["scenes_away"] = scripting.call("scenes_away")  # and the scenes of other worlds
 	var kept_gear := {}  # each follower's gear, as a worn item is kept (our side data)
 	for kind: String in follower_gear:
 		kept_gear[kind] = {}
@@ -16486,6 +16729,8 @@ func _hire_by(piece: Node3D) -> bool:
 		follower_kind = ""
 		if is_instance_valid(follower_piece):
 			_gone_follower()
+		if scripting != null:
+			scripting.call("apply_ranges")
 		return true
 	if not FOLLOWERS.has(who):
 		return false
@@ -16497,6 +16742,8 @@ func _hire_by(piece: Node3D) -> bool:
 	follower_kind = who
 	_status("%s: %s" % [_follower_name(who), _word("Hire")])
 	_keep_follower()
+	if scripting != null:
+		scripting.call("apply_ranges")  # (it leaves its place in the town, the one before takes its own)
 	return true
 
 
@@ -17412,10 +17659,8 @@ func crafter_unlocked(kind: int) -> bool:
 ## PT_Jeweler, PT_Mystic and their station shortcuts; Templar, Scoundrel, Enchantress) have no quest
 ## range, so the game keeps them by its unlocks. PT_Blacksmith_NonVendor, the blacksmith before his
 ## quest, has its own range and stays.
-func actor_unlocked(actor: String) -> bool:
+func artisan_unlocked(actor: String) -> bool:
 	var base := actor.get_file().get_basename()
-	if FOLLOWERS.has(base):
-		return follower_unlocked(base)
 	if base.containsn("NonVendor"):
 		return true
 	for prefix: String in CRAFTER_PREFIXES:
@@ -17447,6 +17692,34 @@ func follower_unlocked(name: String) -> bool:
 	var quest := String(story[0])
 	return bool(quests.call("is_complete", quest)) or bool(quests.call("step_is_done", quest, int(story[1]))) \
 			or bool(quests.call("step_is_current", quest, int(story[1])))
+
+
+## Whether an artisan or a follower standing in a town is the hero's already (scripting _there).
+func townsman_unlocked(actor: String) -> bool:
+	var base := actor.get_file().get_basename()
+	return follower_unlocked(base) if FOLLOWERS.has(base) else artisan_unlocked(actor)
+
+
+## Whether an actor is the follower the hero has hired: it does not stand in the town meanwhile.
+func hired(actor: String) -> bool:
+	return not follower_kind.is_empty() and actor.get_file().get_basename() == follower_kind
+
+
+## A script makes a follower the hero's own (ActorMakeHireling: the Templar after Jondar): unlocked, and
+## at the hero's side from now on. Another one at the hero's side stays: the game asks before it swaps
+## them, and here the new one is hired in the town.
+func make_follower(name: String) -> void:
+	unlock_follower(name)
+	if not FOLLOWERS.has(name) or not follower_kind.is_empty():
+		return
+	follower_kind = name
+	_keep_follower()
+
+
+## Whether a script has given the hero a follower: what the scripts that give one ask first, so a step of
+## the story reached a moment before does not count (follower_unlocked).
+func follower_given(name: String) -> bool:
+	return adventure_mode or (current_hero.get("followers", []) as Array).has(name)
 
 
 func unlock_follower(name: String) -> void:
@@ -18784,12 +19057,16 @@ func _arrive_to_use() -> void:
 			_viewer_status("%s: cannot get close enough to take it" % String(piece.get_meta("loot_name", "")))
 		return
 	if _breakable(piece):  # a table, a barrel: a blow breaks it (at its nearest part)
-		if Vector2(d.x, d.y).length() <= USE_REACH + _thing_radius(piece):
+		if _flat_distance(walker.position, _thing_nearest(piece, walker.position)) <= HIT_REACH:
 			_swing(_thing_nearest(piece, walker.position))
 		else:
 			_viewer_status("%s: cannot get close enough" % piece.name)
 		return
-	if Vector2(d.x, d.y).length() > USE_REACH + _off_ground(piece.position):
+	if _not_for_hero(piece):
+		return  # shut off, or opened, while the hero came
+	# (within the reach the hero stops at, too: a wide gate's is more than USE_REACH)
+	if not _in_act_reach(piece) and Vector2(d.x, d.y).length() \
+			> maxf(USE_REACH + _off_ground(piece.position), WAYPOINT_USE if _is_waypoint(piece) else 0.0):
 		_viewer_status("%s: cannot get close enough to use it" % piece.name)
 		return
 	_turn_to(walker, atan2(d.y, d.x))
@@ -18797,9 +19074,11 @@ func _arrive_to_use() -> void:
 		_through_town_portal(piece)
 		return
 	if shrines != null and shrines.call("use", piece):  # a shrine's buff, a health well
+		_tell_used(piece)
 		return
 	if _is_waypoint(piece):  # a waypoint: the places the hero can travel to
 		_reach_waypoints(piece.position)
+		_tell_used(piece)  # (Old Tristram's, a step of the first quest)
 		_open_waypoints()
 		return
 	if _is_rift_obelisk(piece):
@@ -18837,12 +19116,15 @@ func _arrive_to_use() -> void:
 		elif not talk.call("talk", piece, walker, player_choice, world_actors):
 			_viewer_status("%s has nothing to say" % _creature_name(piece))
 		return
+	if scripting.get("g") != null and not bool(scripting.call("may_operate", piece)):
+		return  # a script says no
 	if _gizmo_of(piece) == GIZMO_STASH and stash_panel != null:  # the stash: opened, every time
 		var opening := _use_item(piece)
 		if not opening.is_empty():  # its opening, when its actor has one
 			picked = piece
 			_play_on_picked(opening)
 		_change_look(piece, MESSAGE_USED)
+		_tell_used(piece)
 		stash_panel.call("open_stash", piece)
 		if not inventory_panel.visible:
 			inventory_panel.call("toggle")
@@ -18851,6 +19133,10 @@ func _arrive_to_use() -> void:
 		_act_object_used()  # the act change (its use is still told to the quests and the scripts)
 	if piece.get_meta("looted", false) and not _is_door(piece):
 		return  # used once already: no second drop, no second opening
+	if _is_door(piece) and piece.get_meta("opened", false):  # one a player may shut
+		_shut_door(piece)
+		_tell_used(piece)
+		return
 	for twin in _twins(piece):
 		picked = twin
 		_play_on_picked(_use_item(twin))
@@ -18870,7 +19156,13 @@ func _arrive_to_use() -> void:
 		if not used_things.has(_thing_key(piece)):
 			_mark_used(piece, "opened")
 	traps.switch_used(piece)  # a trap's switch: its trap comes down
-	if scripting.get("g") != null:  # objective 3 (Use Actor) and the scripts' Gizmo Operate
+	_tell_used(piece)
+	_door_opening(piece)
+
+
+## Objective 3 (Use Actor) and the scripts' Gizmo Operate, whatever kind of thing is used.
+func _tell_used(piece: Node3D) -> void:
+	if scripting.get("g") != null and is_instance_valid(piece):
 		scripting.call("operated", piece)
 
 
@@ -18932,11 +19224,44 @@ func _gizmo_kind(piece: Node3D) -> Array:
 	if not gizmo_kinds.has(actor):
 		var g := _native_game()
 		if g == null:
-			return [-1, false]
+			return [-1, false, false, true, false]
 		var info: Dictionary = g.call("actor_info", actor)
+		var tags: Dictionary = info.get("tags", {})
 		gizmo_kinds[actor] = [int(info.get("gizmo_type", -1)),
-				String(info.get("anim_set", "")).get_file().to_lower().contains("corpse")]
+				String(info.get("anim_set", "")).get_file().to_lower().contains("corpse"),
+				int(tags.get(TAG_STARTS_DISABLED, 0)) != 0, int(tags.get(TAG_PLAYER_OPERABLE, 1)) != 0,
+				int(tags.get(TAG_PLAYER_CLOSES, 0)) != 0]
 	return gizmo_kinds[actor]
+
+
+const TAG_STARTS_DISABLED := 0x10398  # actor: Gizmo Starts Disabled (Tristram's gates: a script enables them)
+const TAG_PLAYER_OPERABLE := 0x1030D  # actor: Gizmo Player Operable, 1 when left out
+const TAG_PLAYER_CLOSES := 0x1031A    # actor: Player Can Close Door
+
+
+## Whether a gizmo is off now: set so by a script (ActorGizmoSetDisabled), else as its actor starts.
+func gizmo_off(piece: Node3D) -> bool:
+	return bool(piece.get_meta("gizmo_off", _gizmo_kind(piece)[2]))
+
+
+## A gizmo the hero has no use of now: off, worked by scripts only, or a door that stands open and is not
+## one a player shuts. The pointer and the pad pass over it. Not a thing to break, nor a portal (its way
+## has its own test, _way_shut).
+func _not_for_hero(piece: Node3D) -> bool:
+	if not piece.has_meta("actor") or piece.has_meta("loot") or piece.get_meta("creature", false):
+		return false
+	var kind := _gizmo_kind(piece)
+	if int(kind[0]) < 0 or int(kind[0]) in PICK_PORTAL_GIZMOS or _breakable(piece):
+		return false
+	return gizmo_off(piece) or not bool(kind[3]) or bool(piece.get_meta("inoperable", false)) \
+			or (int(kind[0]) == GIZMO_DOOR and bool(piece.get_meta("opened", false)) and not bool(kind[4]))
+
+
+## A switch the hero can work now, with an animation of its own or none (the Skeleton King on his throne,
+## in the place of the way out behind him).
+const GIZMO_SWITCH := 57
+func _is_switch(piece: Node3D) -> bool:
+	return _gizmo_of(piece) == GIZMO_SWITCH and not _not_for_hero(piece)
 
 
 func _gizmo_of(piece: Node3D) -> int:
@@ -19000,18 +19325,65 @@ func _restore_used() -> void:
 				if b["piece"] == piece:
 					b["gone"] = true
 			continue
-		piece.set_meta("opened", true)
 		_spill(piece, true)
-		var item := _use_item(piece)
-		if item.is_empty():
-			continue
+		open_settled(piece)
+		piece.set_meta("opened_before", true)
+
+
+## A thing shown as it stands once opened: its use animation at its end, its look, its passage free. Also
+## a door its marker has open as the world is built (scripting _open_doors).
+func open_settled(piece: Node3D) -> void:
+	if piece == null or not is_instance_valid(piece):
+		return
+	piece.set_meta("opened", true)
+	var item := _use_item(piece)
+	if not item.is_empty():
+		var keep := picked
 		picked = piece
 		_play_on_picked(item)
+		picked = keep
 		_settle_pose.call_deferred(piece)
-		_set_passage(piece, true)
-		_change_look(piece, MESSAGE_USED, true)
 		_watch_looks(piece, String(item.get("path", "")), true)
-	picked = null
+	_set_passage(piece, true)
+	_change_look(piece, MESSAGE_USED, true)
+
+
+## A door that opens now is told of to the scripts once it stands open (Door Completely Opened).
+func _door_opening(piece: Node3D) -> void:
+	if not _is_door(piece) or scripting.get("g") == null:
+		return
+	var player := _actor_player(piece)
+	var length := player.current_animation_length if player != null and player.is_playing() \
+			and String(player.current_animation).begins_with("act/") else 0.0
+	get_tree().create_timer(maxf(length, 0.05)).timeout.connect(func() -> void:
+		if is_instance_valid(piece) and piece.get_meta("opened", false):
+			scripting.call("door_opened", piece))
+
+
+const TAG_CLOSING := 0x11330  # animation tag Closing
+
+
+## Whether a door can be shut again: only one with a Closing animation (Tristram's gates; the bone walls
+## before Jondar, opened twice by their script, fall and stay down).
+func _shuts(piece: Node3D) -> bool:
+	var g := _native_game()
+	if g == null:
+		return false
+	return not _tagged_animation(g.call("actor_info", String(piece.get_meta("actor", ""))), [TAG_CLOSING]).is_empty()
+
+
+## An open door (and its copies) shut again: its Closing animation, then it stands as before; its passage
+## is blocked at once.
+func _shut_door(piece: Node3D) -> void:
+	var g := _native_game()
+	for one: Node3D in _twins(piece) + [piece]:
+		one.set_meta("opened", false)
+		one.remove_meta("opened_before")
+		used_things.erase(_thing_key(one))
+		_set_passage(one, false)
+		var length := _act_once(g, one, TAG_CLOSING, false, BLEND_TIME, false) if g != null else -1.0
+		if length < 0.0:
+			_rest(one)
 
 
 ## A collapsed floor shown as it fell: its Dead pose held, once the piece is in the scene.
@@ -19826,7 +20198,19 @@ func _conversation_boss(encounter: String) -> void:
 
 ## A script's ActorGizmoOperate: the gizmo (Tristram's gate when Rumford calls to open it) is used as
 ## if the hero had clicked it, its copies too; it stays open ("opened"), kept with the used things.
+## A door that stands open is shut by it (the borderlands' gate, the chapel's door). But not one left open
+## on an earlier visit ("opened_before") whose script did not ask how it stands: the game's worlds last,
+## and such a script (the cemetery's gate, opened as the hero comes near) runs in them once, while ours,
+## built anew, runs it again: the door stays as it left it.
 func operate_scripted(piece: Node3D) -> void:
+	if _is_door(piece) and piece.get_meta("opened", false):
+		if piece.get_meta("opened_before", false):
+			for one: Node3D in _twins(piece) + [piece]:
+				one.remove_meta("opened_before")
+			return
+		if _shuts(piece):
+			_shut_door(piece)
+		return
 	var keep := picked
 	for twin in _twins(piece) + [piece]:
 		picked = twin
@@ -19836,6 +20220,7 @@ func operate_scripted(piece: Node3D) -> void:
 		_mark_used(twin, "opened")  # it stays open: the world built again, the game loaded
 		_change_look(twin, MESSAGE_USED)
 	picked = keep
+	_door_opening(piece)
 
 
 ## An actor's own change-look events (actor_info "events", trigger 13 TRIGGEREDEVENTTYPE_CHANGE_LOOK,
@@ -20596,8 +20981,10 @@ func _step_wanderers(delta: float) -> void:
 			w["wander_at"] = piece.position
 		if w.get("off_ground", false) and _off_ground_waits(w, piece):
 			continue
-		if float(piece.get_meta("stunned_until", -INF)) > _now() or piece.get_meta("ai_off", false):
-			continue  # stunned (a legendary gem's), or its AI off (a power script's): it stands
+		if float(piece.get_meta("stunned_until", -INF)) > _now() \
+				or (piece.get_meta("ai_off", false) and not piece.has_meta("go_to")):
+			continue  # stunned (a legendary gem's), or its AI off: it stands, unless a script sends it
+				# somewhere (Leah to Old Tristram's gate)
 		var path: PackedVector3Array = w["path"]
 		if piece.get_meta("fights", false) and _step_fighter(w, piece, player, delta):
 			continue
@@ -20960,11 +21347,11 @@ func _step_fighter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta:
 	var best: Node3D = null
 	var near := FIGHT_REACH
 	for foe: Node3D in world_actors:
+		var d := foe.position - piece.position  # where it stands first: most of the world is far away
+		if absf(d.z) > 12.0 or Vector2(d.x, d.y).length() >= near:
+			continue
 		if foe == piece or not foe.get_meta("creature", false) or not foe.visible or not _foe(foe) \
 				or float(foe.get_meta("life", 1.0)) <= 0.0 or foe.get_meta("dead", false):
-			continue
-		var d := foe.position - piece.position
-		if absf(d.z) > 12.0:
 			continue
 		if around != Vector3.INF and _flat_distance(foe.position, around) > COMPANION_REACH:
 			continue
@@ -22226,11 +22613,17 @@ func _wound_foe(piece: Node3D, damage: float) -> void:
 	var life := float(piece.get_meta("life", top))
 	if life <= 1.0:
 		return
-	piece.set_meta("life", maxf(life - damage, 1.0))
+	var before := life
+	life = maxf(life - damage, maxf(life_floor(piece) * top, 1.0))
+	piece.set_meta("life", life)  # (before it is told: a script may set it, or kill)
+	scripting.call("health_changed", piece, before / top, life / top)
+	if not is_instance_valid(piece) or piece.get_meta("dead", false):
+		return
 	piece.set_meta("hit_at", _now())
 	piece.set_meta("ai_off", false)
 	piece.set_meta("woken", true)
-	_flinch(_native_game(), piece)
+	if _gets_hit(piece, damage):  # (as a hero's blow: never a boss or an elite)
+		_flinch(_native_game(), piece)
 
 
 ## Takes `damage` off a foe's life: it flinches, or dies (and rewards as the hero's kills do).
@@ -22239,8 +22632,17 @@ func _hurt_foe(piece: Node3D, damage: float) -> void:
 	var top: float = _life_top(piece)
 	if affix_powers != null and damage != INF:
 		damage = affix_powers.call("hurt", piece, damage, false)
-	var life := float(piece.get_meta("life", top)) - damage
+	var before := float(piece.get_meta("life", top))
+	var life := before - damage
+	if damage != INF:
+		life = maxf(life, life_floor(piece) * top if life_floor(piece) > 0.0 else -INF)
 	piece.set_meta("life", life)
+	if scripting.get("g") != null and top > 0.0 and before > 0.0:
+		scripting.call("health_changed", piece, before / top, maxf(life, 0.0) / top)
+		if not is_instance_valid(piece) or piece.get_meta("dead", false):
+			return  # a script ended it there
+		if float(piece.get_meta("life", life)) != life:
+			life = float(piece.get_meta("life", life))  # or set its life
 	piece.set_meta("hit_at", _now())
 	piece.set_meta("ai_off", false)  # hit, it wakes (our choice)
 	piece.set_meta("woken", true)  # even before a talk it waits for (_held_for_talk)
@@ -22250,7 +22652,8 @@ func _hurt_foe(piece: Node3D, damage: float) -> void:
 		_die(g, piece)
 		_reward(g, piece)
 	else:
-		_flinch(g, piece)
+		if _gets_hit(piece, before - life):  # (as a hero's blow: a follower's never cuts a boss's action)
+			_flinch(g, piece)
 		_spill_gold(g, piece)
 
 
@@ -22929,7 +23332,7 @@ func _lands_on_ally(piece: Node3D, who: Node3D, reach: float, power: String, sho
 ## A pet or the follower loses `amount` of life; at none a pet dies (its death animation), the follower
 ## falls and stands again after the globals' hireling resurrection timer.
 func hurt_ally(who: Node3D, amount: float) -> void:
-	if not is_instance_valid(who) or who.get_meta("dead", false) or amount <= 0.0:
+	if not is_instance_valid(who) or who.get_meta("dead", false) or amount <= 0.0 or _invulnerable(who):
 		return
 	var top := _ally_life_top(who)
 	var left := float(who.get_meta("ally_life", top)) - amount
@@ -23189,8 +23592,9 @@ func _basic_attack(piece: Node3D) -> String:
 	return found
 
 
-## After a monster used its power its brain chooses again at once; a boss (.mon flag 5) may keep
-## using it. A monster with no brain takes a skill again.
+## After a monster used its power its brain chooses again at once; a boss (.mon flag 5) may repeat it:
+## when nothing of its state passes then, it goes on with the one it has (`act` and `power` stay as they
+## were for any monster). A monster with no brain takes a skill again.
 func _cast_done(w: Dictionary, piece: Node3D) -> void:
 	if (w.get("brain_slots", []) as Array).is_empty():
 		w.erase("skill_taken")  # a brainless monster takes a skill again (_step_skills)
@@ -23203,10 +23607,6 @@ func _cast_done(w: Dictionary, piece: Node3D) -> void:
 		var power := String(w.get("power", ""))
 		hold = maxf(_power_value(power, 0x513C0, 15.0) + _power_value(power, 0x513D0, 0.0), 1.0)
 	brains.call("started", w, _now(), hold)
-	_foe(piece)
-	var spec: Array = monster_specs.get(String(piece.get_meta("actor", "")), [])
-	if spec.size() > 4 and (int(spec[4]) & ElitesLib.FLAG_BOSS) != 0 and hold <= 0.0:
-		return  # (a boss keeps its power, but not a buff it has just cast in place)
 	w["think"] = 0.0
 ## Whether a monster's power that our reading of its name leaves standing (a shield, a buff, an aura)
 ## or takes for a summoning is done by its own script, where the monster stands (braki2 245: what a
@@ -23277,10 +23677,23 @@ func _step_hunter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: 
 				return
 			elif spell_effects != null:  # else its built-in spell effects (spell_effects.gd): Create and Begin now
 				spell_effects.call("begin", piece, power)
+			# its script's further contacts, each at its own keyframe (the Skeleton King's teleport: gone at
+			# the first, his blow at the second); the swing can be cut until the last of them
+			var last := contact
+			# (its timer made before the others': those due in one long frame go off in the order they were made)
+			get_tree().create_timer(contact).timeout.connect(_swing_contact.bind(piece, swing, power, reach, shot, run))
+			if not run.is_empty() and length > 0.0:
+				for m: Array in _contact_moments(player):
+					var n := int(m[0])
+					if n > 0 and bool(power_scripts.call("contact_enabled", power, n)) and bool(power_scripts.call("has_contact", power, n)):
+						var at := clampf(float(m[1]), contact, maxf(length, contact))
+						last = maxf(last, at)
+						run["contacts_left"] = int(run.get("contacts_left", 0)) + 1
+						get_tree().create_timer(at + 0.001 * n).timeout.connect(_swing_more.bind(piece, swing, power, run, n))
+				piece.set_meta("swing_at", now + last)
 			piece.set_meta("swing_run", run)
 			piece.set_meta("swing_power", power)
 			piece.set_meta("swing_end_at", now + maxf(length, contact))  # its animation over: its End (_spell_end)
-			get_tree().create_timer(contact).timeout.connect(_swing_contact.bind(piece, swing, power, reach, shot, run))
 			if in_place:  # not cast again before its animation is over (a buff is seldom offensive: no cool-down)
 				w["power_ready"] = maxf(float(w.get("power_ready", -INF)), now + maxf(length, CAST_REST))
 		_cast_done(w, piece)
@@ -23410,14 +23823,17 @@ func _swing_contact(target: Variant, swing: int, power: String, reach: float, sh
 		return
 	var piece: Node3D = target
 	if int(piece.get_meta("swing", 0)) != swing:
-		return  # interrupted (its run interrupted then)
-	piece.remove_meta("swing_at")
-	piece.remove_meta("swing_run")
+		if not run.is_empty() and not bool(run.get("ended", false)):
+			power_scripts.call("interrupt", run)
+		return  # interrupted
 	if not run.is_empty():  # its script's contact and end (braki2 245)
 		if not piece.get_meta("dead", false) and bool(power_scripts.call("contact_enabled", power, 0)):
 			power_scripts.call("contact", run, 0)
-		power_scripts.call("finish", run)
+		if int(run.get("contacts_left", 0)) <= 0:
+			_swing_over(piece, run)
 		return
+	piece.remove_meta("swing_at")
+	piece.remove_meta("swing_run")
 	piece.remove_meta("swing_power")
 	if piece.get_meta("dead", false):
 		return
@@ -23435,6 +23851,25 @@ func _swing_contact(target: Variant, swing: int, power: String, reach: float, sh
 		_monster_shot(piece, power, reach)
 	else:
 		_monster_lands(piece, reach, power)
+
+
+## A scripted swing's contact `n` after its first; the last one ends the run.
+func _swing_more(target: Variant, swing: int, power: String, run: Dictionary, n: int) -> void:
+	if not is_instance_valid(target) or int((target as Node3D).get_meta("swing", 0)) != swing:
+		if not bool(run.get("ended", false)):
+			power_scripts.call("interrupt", run)  # gone, or another swing begun
+		return
+	run["contacts_left"] = int(run.get("contacts_left", 0)) - 1
+	if not (target as Node3D).get_meta("dead", false):
+		power_scripts.call("contact", run, n)
+	if int(run["contacts_left"]) <= 0:
+		_swing_over(target, run)
+
+
+func _swing_over(piece: Node3D, run: Dictionary) -> void:
+	piece.remove_meta("swing_at")
+	piece.remove_meta("swing_run")
+	power_scripts.call("finish", run)
 
 
 ## A power's End effect when its animation is over (spell_effects.gd; untyped: the monster may be gone).
@@ -24648,8 +25083,6 @@ func _critter_dies(g: Object, piece: Node3D) -> void:
 			_corpse_life(piece))
 
 
-## Whether `body` moving from `from` to `to` comes nearer than two body radii to another character
-## (walking away from one it already touches is allowed, so none gets stuck).
 ## A way round the bodies in `body`'s way to `goal`: a path that keeps clear of every body near it
 ## (walk_map.find_path_around), from its next square on; empty when there is none, when the goal is
 ## at someone's side (a foe to strike, someone to talk to) or when its first step is still blocked.
@@ -24665,7 +25098,8 @@ func _detour(body: Node3D, goal: Vector3) -> PackedVector3Array:
 	for dy in range(-reach, reach + 1):
 		for dx in range(-reach, reach + 1):
 			for other: Node3D in bodies.get(sq + Vector2i(dx, dy), []):
-				if other == body or not is_instance_valid(other) or not other.is_visible_in_tree() or bool(_critter(other)[0]):
+				if other == body or not is_instance_valid(other) or not other.is_visible_in_tree() or bool(_critter(other)[0]) \
+						or (body == walker and _heros_own(other)):
 					continue
 				if _flat_distance(other.position, goal) < 3.0 * BODY_RADIUS:
 					return PackedVector3Array()  # the goal is beside it: it is the one sought
@@ -24678,13 +25112,48 @@ func _detour(body: Node3D, goal: Vector3) -> PackedVector3Array:
 		path.remove_at(0)
 	if path.is_empty():
 		return path
-	var first := path[0]
-	var step := Vector3(first.x - body.position.x, first.y - body.position.y, 0.0)
-	if step.length() > 0.01 and _bumps(body, body.position, body.position + step.normalized() * minf(step.length(), 0.6)):
-		return PackedVector3Array()
-	return path
+	if body == walker and _flat_distance(path[path.size() - 1], goal) > DETOUR_LOOK:
+		return PackedVector3Array()  # no way round at all, only a corner nearer to it: not walked into (ours)
+	if not _first_step_bumps(body, body.position, path):
+		return path
+	# already touching someone (a guard at his gate), its first step goes a little nearer to him: a step
+	# aside first, the one least off the way that is free, then round (ours; else he stood there for good)
+	var way := Vector3(path[0].x - body.position.x, path[0].y - body.position.y, 0.0).normalized()
+	var searched := 0
+	for turn: float in [PI / 4, -PI / 4, PI / 2, -PI / 2, PI * 0.75, -PI * 0.75, PI]:
+		var aside := body.position + way.rotated(Vector3(0, 0, 1), turn) * 2.0 * BODY_RADIUS
+		if not walk_map.is_open(walk_map.cell_of(aside)) or _bumps(body, body.position, aside) \
+				or _bumps(body, body.position, body.position.lerp(aside, 0.25)):
+			continue
+		if searched >= 3:
+			break  # (each a search of the map)
+		searched += 1
+		var on: PackedVector3Array = walk_map.find_path_around(aside, goal, around, 2.0 * BODY_RADIUS)
+		if on.size() > 1:
+			on.remove_at(0)
+		if on.is_empty() or _first_step_bumps(body, aside, on):
+			continue
+		aside.z = walk_map.centre_of(walk_map.cell_of(aside)).z
+		on.insert(0, aside)
+		return on
+	return PackedVector3Array()
 
 
+func _first_step_bumps(body: Node3D, from: Vector3, path: PackedVector3Array) -> bool:
+	var step := Vector3(path[0].x - from.x, path[0].y - from.y, 0.0)
+	return step.length() > 0.01 and _bumps(body, from, from + step.normalized() * minf(step.length(), 0.6))
+
+
+## The hero's own company: the hired follower, his pets, one a script set to follow him (Leah). It never
+## stands in his way (ours: between the hen house and the logs at the farm the follower behind him shut
+## him in, and he went to and fro).
+func _heros_own(piece: Node3D) -> bool:
+	return piece == follower_piece or bool(piece.get_meta("follow", false)) \
+			or hero_pets.any(func(p: Dictionary) -> bool: return is_same(p["piece"], piece))
+
+
+## Whether `body` moving from `from` to `to` comes nearer than two body radii to another character
+## (walking away from one it already touches is allowed, so none gets stuck).
 func _bumps(body: Node3D, from: Vector3, to: Vector3) -> bool:
 	var sq := Vector2i(floori(to.x / 2.5), floori(to.y / 2.5))
 	var limit := 2.0 * BODY_RADIUS
@@ -24695,6 +25164,8 @@ func _bumps(body: Node3D, from: Vector3, to: Vector3) -> bool:
 					continue  # someone absent at this point of the story stops no one
 				if bool(_critter(other)[0]) or bool(_critter(body)[0]):
 					continue  # a critter (a rat, a beetle) is walked over, and walks round no one
+				if body == walker and _heros_own(other):
+					continue
 				var o := Vector2(other.position.x, other.position.y)
 				var d_to := o.distance_to(Vector2(to.x, to.y))
 				if d_to < limit and d_to < o.distance_to(Vector2(from.x, from.y)):
@@ -24725,6 +25196,8 @@ func _pick_actor(at: Vector2, fresh := true) -> Node3D:
 			continue
 		if walker != null and piece.get_meta("looted", false) and _spent(piece):
 			continue  # used up: clicked through, to the ground behind it
+		if walker != null and _not_for_hero(piece):
+			continue
 		if _never_operable(piece):
 			continue  # a barrel, a reforming bone pile: not pointed at; a click walks past it
 		if bool(_critter(piece)[0]):
@@ -24972,7 +25445,7 @@ func _pad_object(pieces: Array, aim: Vector2, reach: float, height: float, angle
 	var nearest := func(kind: Callable) -> Node3D:
 		return _pad_nearest(pieces, aim, reach, angle, 0.0, func(p: Node3D) -> bool:
 			return not p.get_meta("dead", false) and _pad_near_object(p, reach, height) and bool(kind.call(p)) \
-					and not (p.get_meta("looted", false) and _spent(p)))
+					and not (p.get_meta("looted", false) and _spent(p)) and not _not_for_hero(p))
 	var found: Node3D = null
 	for kind: Callable in [_talker, func(p: Node3D) -> bool: return p.has_meta("hero_portal"),
 			func(p: Node3D) -> bool: return _is_waypoint(p),

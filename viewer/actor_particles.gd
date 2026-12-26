@@ -124,6 +124,8 @@ var slept_at := -1.0  # ParticleSystem.clock when it began to wait
 ## Whether a waiting one is to be placed again (particle_system.gd wake_waiting): near and seen, or its
 ## burst's time over.
 func wanted() -> bool:
+	if not is_inside_tree():
+		return false
 	if burst and time + ParticleSystem.clock - slept_at >= life:
 		return true
 	return is_visible_in_tree() and global_position.distance_to(ParticleSystem.centre) <= ParticleSystem.reach

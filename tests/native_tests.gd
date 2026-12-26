@@ -319,10 +319,9 @@ func _check_animation(game: RefCounted) -> void:
 	check(viewer_box == [Vector2(1, 0), Vector2(8, 0.5), 59] and load("res://viewer/main.gd")._blocking_box(
 			{"type": 2, "gizmo_type": 44, "box_min": Vector3.ZERO, "box_extent": Vector3.ONE}).is_empty(),
 			"a gate blocks with its box, a trigger does not")
-	check(load("res://viewer/main.gd")._blocking_box({"type": 2, "gizmo_type": 59, "collision_kind": 0x400,
-			"box_min": Vector3(1, 0, 3), "box_extent": Vector3(8, 0.5, 3)}).is_empty()
-			and not load("res://viewer/main.gd")._blocking_box({"type": 2, "gizmo_type": 0, "collision_kind": 0xc31,
-			"box_min": Vector3(1, 0, 3), "box_extent": Vector3(8, 0.5, 3)}).is_empty(),
+	check(load("res://viewer/main.gd")._lets_by(viewer_box, 0x400) == {"free": true, "screen": true}
+			and load("res://viewer/main.gd")._lets_by(viewer_box, 0) == {"free": true, "screen": false}
+			and load("res://viewer/main.gd")._lets_by(viewer_box, 0xc31).is_empty(),
 			"a wall that stops missiles alone is walked through, a door is not")
 	var viewer: GDScript = load("res://viewer/main.gd")
 	check(viewer._tagged_animation(info, [0x11080, 0x11000]) == "Anim\\TA_Rig_Idle.ani"

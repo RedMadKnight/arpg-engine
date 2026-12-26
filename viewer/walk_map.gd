@@ -21,6 +21,7 @@ var component := {}  # Vector2i -> the number of its connected walkable area (si
 var sizes := PackedInt32Array()  # squares per area
 var largest := -1  # the biggest area
 var blocked := {}  # Vector2i -> how many objects stand on it (a chest, a log, a closed gate)
+var screens := {}  # Vector2i -> how many things on it stop missiles alone (a wall of blown sand)
 var native := true  # built by the native module (D3WalkGrid) when it has it; the script's own otherwise
 var spawn_slots := {}  # Vector2i -> level area slot (0..3) of a square the population may use (mark_spawnable)
 var area_slots := {}   # Vector2i -> level area slot (1..3) of every walkable square not of its scene's first (mark_spawnable)
@@ -186,6 +187,16 @@ func set_blocked(keys: Array[Vector2i], on: bool) -> void:
 		else:
 			blocked.erase(key)
 		astar.set_point_solid(key, n > 0)
+
+
+## The same for what stops missiles alone: walked through.
+func set_screen(keys: Array[Vector2i], on: bool) -> void:
+	for key in keys:
+		var n: int = screens.get(key, 0) + (1 if on else -1)
+		if n > 0:
+			screens[key] = n
+		else:
+			screens.erase(key)
 
 
 ## Points over a collision mesh's triangles (three vertices each, in the object's own space), at most
@@ -435,13 +446,16 @@ func _passable(key: Vector2i) -> bool:
 ## How far a missile from `a` towards `b` gets: the distance to the first wall square on the way
 ## (sampled every half square: one no scene lets missiles over, ALLOW_PROJECTILE, nor walks), else
 ## the whole way.
-func missile_reach(a: Vector3, b: Vector3) -> float:
+## `screens_too`: also the squares of what stops missiles alone (a sight goes through it).
+func missile_reach(a: Vector3, b: Vector3, screens_too := true) -> float:
 	var whole := Vector2(b.x - a.x, b.y - a.y).length()
-	if walls.is_empty() or whole <= 0.0:
+	var screened := screens_too and not screens.is_empty()
+	if (walls.is_empty() and not screened) or whole <= 0.0:
 		return whole
 	var steps := ceili(whole / (square * 0.5))
 	for i in range(1, steps + 1):
-		if walls.has(cell_of(a.lerp(b, float(i) / steps))):
+		var cell := cell_of(a.lerp(b, float(i) / steps))
+		if walls.has(cell) or (screened and screens.has(cell)):
 			return whole * float(i - 1) / steps
 	return whole
 

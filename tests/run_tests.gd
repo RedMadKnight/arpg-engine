@@ -564,6 +564,13 @@ func _smooth_path_checks() -> void:
 	map3.build([[Transform3D.IDENTITY, {"width": w, "height": w, "square": 2.5, "flags": flags3, "heights": zs}]])
 	var to_wall: float = map3.missile_reach(map3.centre_of(Vector2i(1, 2)), map3.centre_of(Vector2i(10, 2)))
 	var open_way: float = map3.missile_reach(map3.centre_of(Vector2i(7, 2)), map3.centre_of(Vector2i(10, 2)))
+	var screen: Array[Vector2i] = [Vector2i(9, 2)]
+	map3.set_screen(screen, true)
+	var at_screen: float = map3.missile_reach(map3.centre_of(Vector2i(7, 2)), map3.centre_of(Vector2i(10, 2)))
+	check(at_screen < open_way and map3.is_open(Vector2i(9, 2)) and is_equal_approx(open_way,
+			map3.missile_reach(map3.centre_of(Vector2i(7, 2)), map3.centre_of(Vector2i(10, 2)), false)),
+			"what stops missiles alone is walked and seen through: %f of %f" % [at_screen, open_way])
+	map3.set_screen(screen, false)
 	check(to_wall > 9.9 and to_wall < 11.3 and is_equal_approx(open_way, 7.5) and not map3.heights.has(Vector2i(3, 2)),
 			"a missile crosses a pit and stops at a wall (%.2f, %.2f)" % [to_wall, open_way])
 	var LootS := preload("res://viewer/loot.gd")

@@ -1494,7 +1494,8 @@ func _show_native_world(name: String) -> void:
 					_hilight_particles(info), _proxy_portal(g, info),
 					int(info.get("type", 0)) == ACTOR_GIZMO and int(info.get("gizmo_type", -1)) in PORTAL_GIZMOS,
 					int(info.get("gizmo_type", -1)) if int(info.get("type", 0)) == ACTOR_GIZMO else -1,
-					int(info.get("type", 0)) == ACTOR_CRITTER, _starts_effects(info)]
+					int(info.get("type", 0)) == ACTOR_CRITTER, _starts_effects(info),
+					int(info.get("collision_kind", WALKERS_STOP))]
 		# a creature or thing of the other mode (tags Disabled in Story Mode Games 0x806, Disabled In
 		# Open World Games 0x80805, d3sno): left out, as the game leaves it (Gluttony's adventure copy
 		# beside the story's); portals are weighed below
@@ -1631,7 +1632,8 @@ func _show_native_world(name: String) -> void:
 			game_lights.append({"light": e[0], "rotation": m["rotation"],
 					"position": piece.transform * _hardpoint_position(g, app, e[1])})
 		if not actor_apps[actor][6].is_empty():
-			blockers.append({"piece": piece, "box": actor_apps[actor][6], "keys": []})
+			blockers.append({"piece": piece, "box": actor_apps[actor][6], "keys": []}
+					.merged(_lets_by(actor_apps[actor][6], actor_apps[actor][15])))
 		if later:
 			far_pieces.append([piece, app, actor, later_lib, listed, m["position"], scale])
 			animated += int(later_lib != null)
@@ -5248,7 +5250,7 @@ func _special_walk(g: Object, power: String, run: Dictionary, to: Vector3) -> vo
 	to = from + way
 	if walk_map != null and not walk_map.is_empty():
 		if height > 0.0:  # a leap: over what is not walkable, stopped by walls, landing on open ground
-			var far := float(walk_map.missile_reach(from, to))
+			var far := float(walk_map.missile_reach(from, to, false))
 			if far < way.length():
 				to = from + way.normalized() * maxf(far - 1.0, 0.0)
 			to = walk_map.centre_of(walk_map.nearest_walkable(to, 10))
@@ -8298,7 +8300,7 @@ func _behind_closed_passage(at: Vector3, ranges: Array = []) -> bool:
 		return not r.is_empty() and quests != null and bool(quests.call("range_active", r)))
 	var cell: Vector2i = walk_map.cell_of(at)
 	for b: Dictionary in blockers:
-		if not bool(b.get("on", false)) or not (int(b["box"][2]) in PASSAGE_GIZMOS):
+		if not bool(b.get("on", false)) or b.has("free") or not (int(b["box"][2]) in PASSAGE_GIZMOS):
 			continue
 		var piece: Node3D = b["piece"]
 		if ranged and is_instance_valid(piece) and piece.get_meta("invulnerable", false):
@@ -8899,14 +8901,23 @@ const PASSAGE_GIZMOS := [0, 23, 48, 56, 59, 63]
 ## of a kind: 0xb79, 0x37b). A thing that is none of these to them is walked through: a wall of blown sand
 ## that stops missiles alone, a floor plate (braki2 _opis_sand_walls).
 const WALKERS_STOP := 0xb7b
+const MISSILES_STOP := 0x420  # what most missiles' own actors may not overlap
+
+
+## What a blocker of this `box` and collision `kind` is to those on the move: "free", walked through (a prop
+## with a mesh of its own stands in the way whatever its flags, ours), and then "screen", it stops missiles.
+static func _lets_by(box: Array, kind: int) -> Dictionary:
+	if box.size() > 3 or kind & WALKERS_STOP != 0:
+		return {}
+	return {"free": true, "screen": kind & MISSILES_STOP != 0}
+
+
 static func _blocking_box(info: Dictionary) -> Array:
 	var gizmo := int(info.get("gizmo_type", -1))
 	# a server prop with its own collision mesh (trOut_NewTristram_Blocking_Cart) stands in the way
 	# too, while it is shown: the story hides it when the way opens (ours)
 	var solid_prop := int(info.get("type", 0)) == ACTOR_SERVER_PROP and not String(info.get("collision", "")).is_empty()
 	if not solid_prop and (int(info.get("type", 0)) != ACTOR_GIZMO or not BLOCKING_GIZMOS.has(gizmo)):
-		return []
-	if not solid_prop and int(info.get("collision_kind", WALKERS_STOP)) & WALKERS_STOP == 0:
 		return []
 	if String(info.get("anim_set", "")).get_file().to_lower().contains("corpse"):
 		return []  # a lootable body (a chest kind with a corpse's animation set) is walked over (ours)
@@ -9031,6 +9042,8 @@ func _block_object(g: Object, b: Dictionary, meshes: Dictionary, taken: Dictiona
 		physics.add_surface(piece, b["keys"], top)
 	if span.y <= top + FLOOR_RISE:  # nothing of it stands above the floor: it is the floor (the
 		(b["keys"] as Array).clear()  # bridge to Cain, a breakable one): walked on, not round (ours)
+	if b.has("free"):
+		return
 	# a door deeper than it need be (the spider queen's web, its threads hanging 12 units out: its script waits
 	# for the hero within 10 of its middle) stands in the way with its middle alone, if that closes it too (ours)
 	var half: Vector2 = b["box"][1]
@@ -9072,6 +9085,10 @@ func _sync_blocker(b: Dictionary) -> void:
 			and not bool(b.get("gone", false))
 	if want != bool(b.get("on", false)):
 		b["on"] = want
+		if b.has("free"):
+			if b["screen"]:
+				walk_map.set_screen(b["keys"], want)
+			return
 		walk_map.set_blocked(b["keys"], want)
 		if want:
 			_way_cut(b["keys"])
@@ -21425,7 +21442,7 @@ func _cull_by_sight() -> void:
 			continue
 		var to := piece.position + Vector3(0, 0, LOS_HEIGHT)
 		var whole := Vector2(to.x - from.x, to.y - from.y).length()
-		_los_show(piece, float(walk_map.missile_reach(from, to)) >= whole - walk_map.square)
+		_los_show(piece, float(walk_map.missile_reach(from, to, false)) >= whole - walk_map.square)
 
 
 func _step_wanderers(delta: float) -> void:
@@ -22302,7 +22319,7 @@ func _pick_skill(w: Dictionary, piece: Node3D, distance: float) -> Dictionary:
 ## (_step_hunter, _brain_summon), then takes one again.
 func _step_skills(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float) -> void:
 	var to_hero := walker.position - piece.position
-	if not w.has("skill_taken") or not w.has("act"):  # (forgotten as the hero rises or its tether lets it go)
+	if not w.has("skill_taken") or not w.has("act"):  # (its act is forgotten as the hero rises)
 		var k := _pick_skill(w, piece, Vector2(to_hero.x, to_hero.y).length())
 		if not k.is_empty() and float(k.get("timer", 0.0)) > 0.0:
 			if not w.has("skill_timers"):
@@ -22761,7 +22778,7 @@ func _circle_goal(w: Dictionary, piece: Node3D, to_hero: Vector3) -> Vector3:
 	if walk_map == null or walk_map.is_empty():
 		return goal
 	var up := Vector3(0, 0, PROJECTILE_HEIGHT)
-	var clear := float(walk_map.missile_reach(piece.position + up, goal + up))
+	var clear := float(walk_map.missile_reach(piece.position + up, goal + up, false))
 	if clear < step.length():
 		goal = piece.position + Vector3(step.x, step.y, 0.0) * maxf(clear / step.length(), 0.0)
 	if not walk_map.heights.has(walk_map.cell_of(goal)):
@@ -23987,7 +24004,7 @@ func _in_sight(piece: Node3D) -> bool:
 	var from := piece.position + Vector3(0, 0, PROJECTILE_HEIGHT)
 	var to := walker.position + Vector3(0, 0, PROJECTILE_HEIGHT)
 	var whole := Vector2(to.x - from.x, to.y - from.y).length()
-	return float(walk_map.missile_reach(from, to)) >= whole - walk_map.square
+	return float(walk_map.missile_reach(from, to, false)) >= whole - walk_map.square
 
 
 ## A brain's closest friend (target types 1, 23): the foes within PACK_CALL (ours, _friends_near).

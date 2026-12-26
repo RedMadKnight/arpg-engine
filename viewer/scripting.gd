@@ -613,6 +613,7 @@ func companions() -> Array:
 			continue
 		out.append({"marker": var_to_str(m), "vars": var_to_str(a.get("vars", {})),
 				"list": String(conversation_lists.get(id, "")), "global": everywhere, "left": not follows,
+				"at": var_to_str(piece.position), "ai_off": bool(piece.get_meta("ai_off", false)),
 				"near": is_instance_valid(main.walker) and main.walker.position.distance_to(piece.position) <= ESCORT_WARP_RANGE})
 	return out
 
@@ -636,13 +637,24 @@ func _may_enter(actor: String, world: String) -> bool:
 
 ## The companions that come along put into a new world's `entries`, before world_ready: each by its own
 ## marker, so its scripts, name and quest range stay its own. One whose marker stands in this very world is
-## that one. `by_way`: come through a portal or a waypoint (another escort comes only so). Returns [entry,
-## vars] of each, for companions_follow.
+## that one. `by_way`: come through a portal or a waypoint (another escort comes only so). One who cannot
+## come waits in the world left, following again once the hero is back (`waiting_there`, _opis 4). Returns
+## [entry, vars, list, where one waited] of each, for companions_follow.
 func companions_arrive(entries: Array, kept: Array, by_way: bool, world: String) -> Array:
 	var come := []
-	for c: Variant in kept:
-		if not c is Dictionary or not (bool(c.get("global", false)) or by_way and bool(c.get("near", false))):
+	var back: Array = waiting_there.get(world, [])
+	waiting_there.erase(world)
+	for c: Variant in kept + back:
+		if not c is Dictionary:
 			continue
+		var waited: bool = back.any(func(b: Variant) -> bool: return is_same(b, c))
+		if not waited and not (bool(c.get("global", false)) or by_way and bool(c.get("near", false))):
+			if world_here.is_empty() or c.get("left", false):
+				continue
+			if world_here != world:
+				(waiting_there.get_or_add(world_here, []) as Array).append(c)
+				continue
+			waited = true  # the same world built again: there where they were
 		var m: Variant = str_to_var(String(c.get("marker", "")))
 		var vars: Variant = str_to_var(String(c.get("vars", "{}")))
 		if not m is Dictionary or String(m.get("actor", "")).is_empty() or not _may_enter(String(m["actor"]), world):
@@ -664,11 +676,17 @@ func companions_arrive(entries: Array, kept: Array, by_way: bool, world: String)
 			own = {"m": m, "piece": piece}
 			entries.append(own)
 		own["came"] = true  # the same one, not one spawned here: no Spawned event for them
+		own["ai_off"] = bool(c.get("ai_off", false))
 		var key := _person_key({"actor": String(m["actor"]), "marker": m})
 		for w: String in people:
 			(people[w] as Dictionary).erase(key)  # with the hero, not left in any world
-		come.append([own, vars if vars is Dictionary else {}, String(c.get("list", ""))])
+		come.append([own, vars if vars is Dictionary else {}, String(c.get("list", "")),
+				str_to_var(String(c.get("at", ""))) if waited else null])
 	return come
+
+
+## The escorts left in the worlds of this game as the hero went on: world -> [companions' records].
+var waiting_there := {}
 
 
 ## The scenes that go on into the next world: a conductor lives for the whole act, whatever world the hero
@@ -771,6 +789,8 @@ func leave_world() -> void:
 	if _forgetting:
 		_forgetting = false
 		people.clear()
+		waiting_there.clear()
+		world_here = ""
 		told_late.clear()
 	actors.clear()
 	_by_word = {}
@@ -842,7 +862,7 @@ func companions_follow(come: Array) -> void:
 			conversation_lists[float(piece.get_meta("script_id"))] = c[2]
 		piece.set_meta("follow", true)
 		main.call("set_ai_behavior", piece, main.call("ai_choice", "AIBEHAVIOR_TYPE_ESCORT_FOLLOW", true))
-		main.warp_beside(piece, main.walker.position + Vector3(3.0, 3.0, 0.0))
+		main.warp_beside(piece, c[3] if c[3] is Vector3 else main.walker.position + Vector3(3.0, 3.0, 0.0))
 		_note("%s comes along" % a["name"])
 	companions_known = true
 
@@ -916,13 +936,15 @@ func world_ready(entries: Array) -> void:
 		watched.append_array(_listens(id))
 		# Start Disabled (marker tag 0x80801, d3sno): it waits unseen for a script's ActorEnable (Cain
 		# comes out of the door, then the Cain of the bridge after it); a portal's below
-		if int(tags.get(TAG_START_DISABLED, 0)) != 0 and not tags.has(TAG_PORTAL_DEST):
+		# (one who came with the hero was enabled long ago: the mystic of Westmarch)
+		var came: bool = e.get("came", false)
+		if int(tags.get(TAG_START_DISABLED, 0)) != 0 and not tags.has(TAG_PORTAL_DEST) and not came:
 			actors[id]["hidden"] = true
 		if _is_spawner(String(actors[id]["name"])):
 			spawners.append(id)
 			# AI Disabled on a spawner: it waits for a script's ActorEnableAI (the gate's waves 2 and 3)
 			actors[id]["dormant"] = int(tags.get(TAG_AI_DISABLED, 0)) != 0
-		elif piece != null and int(tags.get(TAG_AI_DISABLED, 0)) != 0:
+		elif piece != null and (bool(e.get("ai_off", false)) if came else int(tags.get(TAG_AI_DISABLED, 0)) != 0):
 			piece.set_meta("ai_off", true)  # stands as placed (eating, sleeping) until a script wakes it
 			piece.set_meta("hit_wakes", int(tags.get(TAG_START_DISABLED, 0)) == 0)  # (main _hit_wakes)
 	_shut_portals()

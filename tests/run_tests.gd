@@ -37,6 +37,7 @@ func _run() -> void:
 	_attachment_checks()
 	_event_checks()
 	_step_over_checks()
+	_escort_checks()
 	_blocking_checks()
 	_reparent_checks()
 	_let_go_checks()
@@ -1205,6 +1206,47 @@ func _attachment_checks() -> void:
 	check(back.is_equal_approx(Attachments.transform_of(a.find("hp_helm"))), "bone rest x offset gives the hardpoint (bind pose)")
 	check(Attachments.offset(skel, a.find("default")).is_equal_approx(Transform3D()), "a hardpoint without a bone is used as it is")
 	skel.free()
+
+
+## A main for the companions between worlds: whoever is put out is a bare node, any world may be entered.
+class WorldsApart extends Node3D:
+	var walker := Node3D.new()
+
+	func spawn_monster(_actor: String, _at: Vector3, _alive: bool) -> Node3D:
+		return Node3D.new()
+
+	func actor_info(_actor: String) -> Dictionary:
+		return {}
+
+
+## An escort too far from the hero to come through the portal waits in the world left, and follows again
+## once the hero is back.
+func _escort_checks() -> void:
+	var s: Node = load("res://viewer/scripting.gd").new()
+	var m := WorldsApart.new()
+	s.main = m
+	s.g = m
+	var far := {"marker": var_to_str({"actor": "Actor\\Mystic.acr", "hash": 5, "tags": {0x80801: 1}}), "vars": "{}",
+			"global": false, "near": false, "left": false, "at": var_to_str(Vector3(7, 8, 9))}
+	var close := far.duplicate()
+	close["near"] = true
+	var entries := []
+	s.world_here = "Worlds\\A.wrl"
+	var come: Array = s.companions_arrive(entries, [close], true, "Worlds\\B.wrl")
+	check(come.size() == 1 and come[0][3] == null and entries.size() == 1 and entries[0]["came"], "an escort near comes along")
+	check(s.companions_arrive([], [close], false, "Worlds\\B.wrl").is_empty() and s.waiting_there.has("Worlds\\A.wrl"),
+			"by town portal it stays")
+	s.waiting_there.clear()
+	check(s.companions_arrive([], [far], true, "Worlds\\B.wrl").is_empty(), "nor one too far")
+	s.world_here = "Worlds\\B.wrl"
+	come = s.companions_arrive([], [], true, "Worlds\\A.wrl")
+	check(come.size() == 1 and come[0][3] == Vector3(7, 8, 9) and s.waiting_there.is_empty(), "it waits there for the hero")
+	for c: Array in come:
+		c[0]["piece"].free()
+	entries[0]["piece"].free()
+	m.walker.free()
+	m.free()
+	s.free()
 
 
 ## The quests as the scripts' step messages ask them: whether the step is over.

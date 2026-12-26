@@ -1125,6 +1125,15 @@ func dealt(piece: Node3D, amount: float, kind: String, crit: bool, power: String
 	applied = outer
 
 
+## `piece` is taken away without a death (ActorDelete): the buffs on it are removed, and are told so.
+func deleted(piece: Node3D) -> void:
+	var holder := _id(piece)
+	for key: String in live.keys():
+		for r: Dictionary in (live.get(key, []) as Array).duplicate():
+			if float(r["holder"]) == holder:
+				_remove_record(r, 0, true)
+
+
 ## The hero killed `piece`: OnDeathEffect of its buffs (then the ones removed on death), OnKillEffect
 ## of the hero's.
 func killed(piece: Node3D) -> void:
@@ -4007,7 +4016,8 @@ func _hydra_actors() -> void:
 			_end_beam(_num(a, 0, NO_ACTOR))
 		_proxy_gone(_num(a, 0, NO_ACTOR))
 		var p := _piece(_arg(a, 0))
-		if _is_foe(p):  # (ours: a pet of the hero's still goes by its own time)
+		if p != null and p != main.walker and p != main.follower_piece and p.get_meta("creature", false) \
+				and not p.has_meta("hero_pet"):  # seen or not (ours: a pet of the hero's still goes by its own time)
 			main.call("delete_foe", p)
 		return [])
 	_h("PowerCreateProxyActorOnCursor", func(a: Array) -> Array:  # (actor name, cursor, seconds, flag)

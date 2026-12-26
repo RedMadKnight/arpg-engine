@@ -2245,6 +2245,10 @@ func killed(piece: Node3D) -> void:
 func removed(piece: Node3D) -> void:
 	if not bool(piece.get_meta("illusion", false)):
 		quests.happened("monster", String(piece.get_meta("actor", "")))
+		var area := String(main.call("area_at", piece.position))
+		for la: String in [area, _area_parent(area)] if not area.is_empty() else []:
+			if not la.is_empty():
+				quests.happened("monster_in_area", la)
 	var a: Dictionary = actors.get(float(piece.get_meta("script_id", -1.0)), {})
 	if a.is_empty():
 		return

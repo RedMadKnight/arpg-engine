@@ -9247,13 +9247,21 @@ func delete_foe(piece: Node3D) -> void:
 	if piece.get_meta("dead", false):
 		return
 	quest_actor(piece, false)
+	_interrupt_swing(piece)  # one that has not reached its contact
+	if power_scripts != null:
+		power_scripts.call("deleted", piece)
 	piece.set_meta("dead", true)
+	piece.set_meta("unseen", true)  # (the quest ranges leave it to its last effects)
 	if piece.has_meta("spell"):
 		SpellEffectsLib.died(piece)
+	var glow := piece.get_node_or_null(^"EliteGlow")
+	if glow != null:
+		glow.queue_free()
 	if effect_groups != null:
 		effect_groups.call("end_buffs_on", piece)
 	if scripting != null and scripting.get("g") != null:
 		scripting.call("removed", piece)
+		_world_cleared(piece)
 	for part: Node in piece.find_children("*", "GeometryInstance3D", true, false):
 		var up := part
 		while up != piece and up.get_script() == null:
@@ -10725,6 +10733,13 @@ func _crawler_out(target: Variant) -> void:
 			w["hero_on"] = true
 
 
+## `piece` is gone: with no other foe left in the world, it is cleared (objective 18).
+func _world_cleared(piece: Node3D) -> void:
+	if adventure_mode and quests != null and not world_actors.any(func(p: Node3D) -> bool:
+			return is_instance_valid(p) and p != piece and _foe(p) and not p.get_meta("dead", false)):
+		quests.call("happened", "world_cleared", String(current_hero.get("world", "")))
+
+
 func _die(g: Object, piece: Node3D) -> void:
 	quest_actor(piece, false)
 	_interrupt_swing(piece)  # (braki2 248)
@@ -10761,9 +10776,7 @@ func _die(g: Object, piece: Node3D) -> void:
 		scripting.call("killed", piece)
 		if not rift.is_empty():
 			_rift_kill(piece)
-		if adventure_mode and quests != null and not world_actors.any(func(p: Node3D) -> bool:
-				return is_instance_valid(p) and p != piece and _foe(p) and not p.get_meta("dead", false)):
-			quests.call("happened", "world_cleared", String(current_hero.get("world", "")))  # objective 18
+		_world_cleared(piece)
 	var mon := String((g.call("actor_info", String(piece.get_meta("actor", ""))) as Dictionary).get("monster", "")) \
 			if g != null else ""
 	if not mon.is_empty():  # its kind's bestiary entry, learnt at the first kill

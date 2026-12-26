@@ -2753,6 +2753,10 @@ func _place_navigation(g: Object, root: Node3D, scenes: Array) -> String:
 	physics.set_world_collision(collision, root)  # the floor and walls of what falls
 	if not walk_map.is_empty():
 		_place_walker(g, root)
+	if not quest_marked.is_empty():  # (their rings are played with the hero there)
+		for piece: Variant in world_actors:
+			if is_instance_valid(piece) and quest_marked.has(_thing_key(piece)):
+				quest_actor(piece, true)
 	return "Navigation: %d walkable squares in %d areas, %d scenes without navigation data; collision %d triangles (%d ms)%s" % [
 			walk_map.heights.size(), walk_map.sizes.size(), no_nav, collision.size() / 3, Time.get_ticks_msec() - t0,
 			"; click the ground to walk" if walker != null else ""]
@@ -3212,7 +3216,7 @@ const OPEN_WORLD_QUEST := "Quest\\x1_OpenWorld_quest.qst"
 const OPEN_WORLD_STEP := 2  # Assigned
 const OPEN_WORLD_ACT := 3000
 const CAMPAIGN_KEYS := ["world", "quests", "flags", "heard", "waypoints", "save_point", "came_from", "led_from", "companions", "scenes_away", "resume_at",
-		"started", "scenes_done", "boss_won", "act_reached", "act", "act_change_due"]
+		"started", "scenes_done", "boss_won", "used", "act_reached", "act", "act_change_due"]
 var adventure_mode := false
 
 
@@ -4748,6 +4752,10 @@ func _in_use_range(piece: Node3D, slot: int) -> bool:
 		var stage := _next_combo_stage(g, power)
 		if stage >= 0:
 			reach = maxf(HIT_REACH, SkillsLib.value(g, power, SkillsLib.TAG_COMBO_RADIUS + stage, 1, []))
+		var shape: Dictionary = SkillsLib.payload(g, power, stage)  # (_payload_foes: its Param 0 is its reach)
+		if float(shape.get("p0", 0.0)) > 0.0 and int(shape["type"]) not in [SkillsLib.PAYLOAD_SINGLE, SkillsLib.PAYLOAD_RAY, SkillsLib.PAYLOAD_CAPSULE] \
+				and far > float(shape["p0"]) + _size(piece) - USE_RANGE_MARGIN:
+			return false
 	return far <= minf(maxf(reach * maxf(1.0, piece.basis.x.length()) * ATTACK_NEAR, _body_reach(piece, reach) - 1.0),
 			reach + _size(piece) - USE_RANGE_MARGIN)
 
@@ -8114,6 +8122,17 @@ func _boss_things_whole(e: Dictionary) -> void:
 		for key: String in kept.keys():
 			if _boss_world(key.get_slice("|", 0), e):
 				kept.erase(key)
+
+
+## A new game of a saved hero: the encounters still to be fought begin as if never tried, whatever an earlier
+## game opened, broke or played to its end in their worlds.
+func _unwon_fights_afresh(g: Object) -> void:
+	for e: Dictionary in BossLib.all(g):
+		if bosses_won.has(String(e["name"])) or not adventure_mode and _range_passed(String(e["range"])):
+			continue
+		_boss_things_whole(e)
+		if scripting != null:
+			scripting.call("forget_done_in", _boss_world.bind(e))
 
 
 ## The encounter completes: the Complete script's OnComplete (with the participant and the former
@@ -13298,6 +13317,7 @@ func _play_hero(hero: Dictionary) -> void:
 		hero.erase("companions")
 		hero.erase("scenes_away")
 		hero.erase("scenes_done")  # the campaign's
+		hero.erase("used")
 		hero.erase("boss_won")
 		hero.erase("resume_at")
 		hero.erase("act")
@@ -13418,6 +13438,8 @@ func _play_hero(hero: Dictionary) -> void:
 	scripting.call("leave_world")
 	if bool(current_hero.get("started", false)) and not (current_hero.get("quests", []) as Array).is_empty():
 		quests.call("restore", current_hero["quests"], current_hero.get("flags", []), new_game)
+		if new_game:
+			_unwon_fights_afresh(g)
 		if not current_hero.has("crafters") and not adventure_mode:
 			current_hero["crafters"] = _crafters_from_story()  # a hero saved before the key: by its story
 		for e: String in quests.call("act_ends_waiting"):  # a hero saved after Diablo's death: sent now
@@ -16272,9 +16294,6 @@ func _take_way(way: Dictionary) -> void:
 				String(way["worlds"][0]).get_file().get_basename())
 		return
 	if use == "start":
-		_boss_things_whole(encounter)  # fought afresh, whatever an earlier game left there
-		if scripting != null:
-			scripting.call("forget_done_in", _boss_world.bind(encounter))
 		_boss_begin(encounter)
 	menus.call("show_loading", "", _loading_act(world))
 	await get_tree().process_frame
@@ -19665,10 +19684,6 @@ func _mark_used(piece: Node3D, how: String) -> void:
 func _restore_used() -> void:
 	if shrines != null:
 		shrines.call("restore", world_actors)  # used shrines and empty wells stay dark
-	if not quest_marked.is_empty():
-		for piece: Variant in world_actors:
-			if is_instance_valid(piece) and quest_marked.has(_thing_key(piece)):
-				quest_actor(piece, true)
 	if used_things.is_empty():
 		return
 	var things := {}

@@ -150,6 +150,7 @@ func setup(the_main: Node, game: Object, the_quests: RefCounted) -> void:
 	quests.changed.connect(_on_quests_changed)
 	quests.step_entered.connect(_step_entered)
 	quests.step_completed.connect(_step_completed)
+	quests.quest_over.connect(func(quest: String) -> void: steps_over[quest.to_lower() + "|"] = true)
 	quests.quest_done.connect(_on_quest_done)
 
 
@@ -1750,7 +1751,7 @@ func _step_entered(quest: String, _step: int, _old: int) -> void:
 
 
 var steps_over := {}  # "quest|step" completed since the scripts were last told
-var telling_past := false  # a step completed before the script heard of it is told now
+var telling_past := false  # the script that runs is told of a step completed before it could hear of it
 
 
 func _step_completed(quest: String, step: int) -> void:
@@ -1801,33 +1802,37 @@ func _on_quests_changed() -> void:
 			if actors[id].has("conductor"):
 				_fire(id, EV_STEP_COMPLETED, [0.0, 0.0, PLAYER], step_done)
 			else:
-				_tell_step_over(id, over, not over.is_empty() or not entered.is_empty(), step_done)
+				_tell_step_over(id, over, entered, step_done)
 			if not entered.is_empty() and not actors[id].has("conductor"):
 				_fire(id, EV_STEP_BECAME_CURRENT, [0.0, 0.0, PLAYER], func(msg: Dictionary) -> bool:
 					return entered.has(_quest_named(msg)) and _step_named(msg))
 
 
 ## Quest Step Completed for an actor's scripts: once as the step is completed (`over`; one naming no step:
-## at each step's change, `moved`), not again at every later change of the quests (Azmodan's fire gates,
+## at each step's change, also of one entered), not again at every later change of the quests (Azmodan's fire gates,
 ## opened by his death, were shut by the step after). Ours: a step over before the script could hear of it
 ## (the world built since, its range begun since) is told once too, and shuts no door that stands open.
-func _tell_step_over(id: float, over: Dictionary, moved: bool, step_done: Callable) -> void:
+func _tell_step_over(id: float, over: Dictionary, entered: Dictionary, step_done: Callable) -> void:
 	var told: Array = actors[id].get_or_add("steps_told", [])
 	var known := func(msg: Dictionary) -> bool: return told.any(func(m: Dictionary) -> bool: return is_same(m, msg))
 	var now := func(msg: Dictionary) -> bool:
 		var named := _quest_named(msg)
-		var fits: bool = moved
+		var fits: bool = not over.is_empty() or not entered.is_empty()
 		if not named.is_empty():
 			var step := ""
 			for f: Dictionary in msg["filters"]:
 				if int(f["kind"]) == FILTER_STRING_HASH:
 					step = String(f["text"]).to_lower()
-			fits = moved if step.is_empty() else over.has(named + "|" + step)
+			if not step.is_empty():  # (told already when a handler of this change moved the quest on)
+				fits = over.has(named + "|" + step) and not known.call(msg)
+			else:
+				fits = entered.has(named) or over.keys().any(func(k: String) -> bool: return k.begins_with(named + "|"))
 		if fits and not known.call(msg):
 			told.append(msg)
 		return fits
-	_fire(id, EV_STEP_COMPLETED, [0.0, 0.0, PLAYER], now)
 	var before := telling_past
+	telling_past = false
+	_fire(id, EV_STEP_COMPLETED, [0.0, 0.0, PLAYER], now)
 	telling_past = true
 	_fire(id, EV_STEP_COMPLETED, [0.0, 0.0, PLAYER], func(msg: Dictionary) -> bool:
 		if known.call(msg) or not step_done.call(msg):
@@ -1955,7 +1960,10 @@ func _run(vm: Lua, handler: String, args: Array, label: String, of: Array = []) 
 	script_self = args[0] if not args.is_empty() else null
 	th.set_meta("self", script_self)
 	entered_handler = handler.begins_with("On_Trigger_On_Actor_Entered")
+	var past := telling_past
 	vm.resume(th)
+	th.set_meta("past", telling_past)
+	telling_past = past
 	script_self = before
 	entered_handler = false
 	if handler == "OnGizmoCanOperate" and th.suspended == null and not th.results.is_empty() and is_same(th.results[0], false):
@@ -2036,7 +2044,10 @@ func _process(_delta: float) -> void:
 			var vm: Lua = t["vm"]
 			var of_self: Lua.LuaThread = t["thread"]
 			script_self = of_self.get_meta("self") if of_self.has_meta("self") else null
+			telling_past = of_self.get_meta("past", false)
 			vm.resume(t["thread"], [])
+			of_self.set_meta("past", telling_past)
+			telling_past = false
 			script_self = null
 			_after(vm, t["thread"])
 			var th: Lua.LuaThread = t["thread"]
@@ -3725,6 +3736,7 @@ func _build_hydra() -> void:
 		var piece := _piece(Lua._arg(a, 0))
 		if piece != null:
 			piece.remove_meta("opened_before")  # the script knows how it stands (main.gd operate_scripted)
+			telling_past = false
 		return [piece != null and bool(piece.get_meta("opened", false))])
 	h.set_value("ActorGizmoOperate", func(a: Array) -> Array:  # (gizmo[, actor]): used, as the hero would
 		var piece := _piece(Lua._arg(a, 0))
@@ -3732,6 +3744,8 @@ func _build_hydra() -> void:
 		if piece != null and not may_operate(piece, Lua._arg(a, 1)):
 			return []
 		if piece != null and telling_past and bool(piece.get_meta("opened", false)):
+			for one: Node3D in main._twins(piece) + [piece]:
+				one.remove_meta("opened_before")
 			return []
 		if piece != null and (not bool(piece.get_meta("opened", false)) or bool(main.call("_is_door", piece))
 				or int(main.call("_gizmo_of", piece)) == main.GIZMO_ACT_TRANSITION):

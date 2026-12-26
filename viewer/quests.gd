@@ -49,6 +49,7 @@
 extends RefCounted
 
 signal changed  # the step of some quest moved (ranges may have changed)
+signal quest_over(quest: String)  # it is complete, told before `changed`
 signal step_completed(quest: String, step: int)  # a step's objectives met: its reward is due
 signal act_reached(act: int)  # (comment below)
 signal act_end_due(event: String)  # a step waits for the game's own end of an act (Act4Done...): main sends it
@@ -871,6 +872,7 @@ func _enter(quest: String, step: int) -> void:
 			state[story[at + 1]] = START
 			if int(act_of.get(story[at + 1], 0)) != int(act_of.get(quest, 0)):
 				next_act = int(act_of[story[at + 1]])
+		quest_over.emit(quest)
 		changed.emit()
 		quest_done.emit(quest)
 		happened("quest", quest)

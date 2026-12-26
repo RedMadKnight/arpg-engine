@@ -1231,20 +1231,23 @@ func _step_over_checks() -> void:
 		{"event": 29, "handler": "Any", "filters": []}]}
 	s.actors[1.0] = {"piece": null, "marker": {}, "hosts": ["Script\\Gate.scr"], "actor": "", "name": "Gate"}
 	var is_done: Callable = func(msg: Dictionary) -> bool: return (msg["filters"] as Array).is_empty() or at.done
-	s._tell_step_over(1.0, {}, false, is_done)
+	s._tell_step_over(1.0, {}, {}, is_done)
 	check(ran == ["Any!"], "a step not over yet is not told (%s)" % [ran])
 	ran.clear()
 	at.done = true
-	s._tell_step_over(1.0, {"quest\\kill.qst|boss": true}, true, is_done)
+	s._tell_step_over(1.0, {"quest\\kill.qst|boss": true}, {}, is_done)
 	check(ran == ["Named", "Any"], "a step as it is completed (%s)" % [ran])
 	ran.clear()
-	s._tell_step_over(1.0, {"quest\\kill.qst|after": true}, true, is_done)
-	s._tell_step_over(1.0, {}, false, is_done)
+	s._tell_step_over(1.0, {"quest\\kill.qst|boss": true}, {}, is_done)
+	check(ran == ["Any"], "not twice when a handler moved the quest on (%s)" % [ran])
+	ran.clear()
+	s._tell_step_over(1.0, {"quest\\kill.qst|after": true}, {}, is_done)
+	s._tell_step_over(1.0, {}, {}, is_done)
 	check(ran == ["Any"], "the step after it does not tell it again (%s)" % [ran])
 	ran.clear()
 	s.actors[1.0].erase("steps_told")
-	s._tell_step_over(1.0, {}, false, is_done)
-	s._tell_step_over(1.0, {}, false, is_done)
+	s._tell_step_over(1.0, {}, {}, is_done)
+	s._tell_step_over(1.0, {}, {}, is_done)
 	check(ran == ["Named!", "Any!"], "one come later hears of it once, as past (%s)" % [ran])
 	s.free()
 

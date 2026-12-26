@@ -4006,6 +4006,9 @@ func _hydra_actors() -> void:
 		if beams.has(_num(a, 0, NO_ACTOR)):
 			_end_beam(_num(a, 0, NO_ACTOR))
 		_proxy_gone(_num(a, 0, NO_ACTOR))
+		var p := _piece(_arg(a, 0))
+		if _is_foe(p):  # (ours: a pet of the hero's still goes by its own time)
+			main.call("delete_foe", p)
 		return [])
 	_h("PowerCreateProxyActorOnCursor", func(a: Array) -> Array:  # (actor name, cursor, seconds, flag)
 		var c := _cursor(_arg(a, 1))

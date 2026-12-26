@@ -2236,8 +2236,25 @@ func killed(piece: Node3D) -> void:
 		a["alive"] = false
 	told_actor = actor
 	tell(EV_ACTOR_KILLED, [id, PLAYER])
+	if not a.is_empty():
+		_leaves_groups(a, piece, PLAYER)
+
+
+## A power's script took a monster away (ActorDelete, braki2 _opis_actor_delete): no death is told, but a
+## quest counts its kind, and it leaves its groups, one with no other living member is killed (by none).
+func removed(piece: Node3D) -> void:
+	if not bool(piece.get_meta("illusion", false)):
+		quests.happened("monster", String(piece.get_meta("actor", "")))
+	var a: Dictionary = actors.get(float(piece.get_meta("script_id", -1.0)), {})
 	if a.is_empty():
 		return
+	a["alive"] = false
+	a["deleted"] = true
+	_leaves_groups(a, piece, -1.0)
+
+
+## `a` (its body `piece`) is out of its groups: one with nobody left is killed, `by` whom.
+func _leaves_groups(a: Dictionary, piece: Node3D, by: float) -> void:
 	for gh: int in a.get("groups", []):
 		if gh == 0:
 			continue  # (a group tag naming none)
@@ -2256,7 +2273,7 @@ func killed(piece: Node3D) -> void:
 			_note("group %d killed" % gh)
 			groups_dead[gh] = true
 			for other: float in actors.keys():
-				_fire(other, EV_GROUP_KILLED, [float(gh), PLAYER], func(msg: Dictionary) -> bool:
+				_fire(other, EV_GROUP_KILLED, [float(gh), by], func(msg: Dictionary) -> bool:
 					for f: Dictionary in msg["filters"]:
 						if int(f["kind"]) == FILTER_GROUP:
 							return _signed(int(f["value"])) == gh

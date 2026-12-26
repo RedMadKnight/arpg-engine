@@ -9240,6 +9240,29 @@ func kill_foe(piece: Node3D, by_hero := false, from_gem := false) -> void:
 		piece.remove_meta("killing")
 
 
+## A power's script takes a monster away (ActorDelete: a lunatic that has blown itself up; braki2
+## _opis_actor_delete): no death, no body, no experience or loot; it leaves its groups at once. What its
+## power put on it (the blast) burns out where it stood (ours).
+func delete_foe(piece: Node3D) -> void:
+	if piece.get_meta("dead", false):
+		return
+	quest_actor(piece, false)
+	piece.set_meta("dead", true)
+	if piece.has_meta("spell"):
+		SpellEffectsLib.died(piece)
+	if effect_groups != null:
+		effect_groups.call("end_buffs_on", piece)
+	if scripting != null and scripting.get("g") != null:
+		scripting.call("removed", piece)
+	for part: Node in piece.find_children("*", "GeometryInstance3D", true, false):
+		var up := part
+		while up != piece and up.get_script() == null:
+			up = up.get_parent()
+		if up == piece:  # its body, not what an effect on it draws
+			(part as GeometryInstance3D).visible = false
+	_fade_out_piece(piece, true)
+
+
 func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_gem := false) -> void:
 	var g := _native_game()
 	var top: float = _life_top(piece)
@@ -17490,11 +17513,13 @@ func _dismiss_hero_pet(e: Dictionary, dies := false) -> void:
 
 ## A boneless piece (a power's proxy, all effects) taken out: no longer an actor at once, its effects' last seen.
 const EFFECTS_LAST := 3.0  # seconds its effects have to go out (ours)
-func _fade_out_piece(piece: Node3D) -> void:
+## `deleted`: taken away without a death, so none of its effects; its body is hidden by the one who asks.
+func _fade_out_piece(piece: Node3D, deleted := false) -> void:
 	piece.set_meta("dead", true)
-	var had := piece.has_meta("actor_effects")
+	var had := deleted or piece.has_meta("actor_effects")
 	_end_actor_effects(piece)  # they go out, what its end puts on comes
-	_actor_effects(piece, MESSAGE_DEAD)
+	if not deleted:
+		_actor_effects(piece, MESSAGE_DEAD)
 	had = had or piece.has_meta("actor_effects")
 	for w: Dictionary in wanderers.duplicate():
 		if w["piece"] == piece:

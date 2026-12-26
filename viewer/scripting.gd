@@ -973,9 +973,7 @@ func world_ready(entries: Array) -> void:
 	apply_ranges(false)
 	_place_watched()
 	_open_doors()
-	for id: float in actors:
-		if _active(id):
-			_fire(id, EV_ACTIVATED, [id], func(msg: Dictionary) -> bool: return _fits(msg, id, [id]))
+	_activate(true)
 	var world := String((main.get("current_hero") as Dictionary).get("world", "")).get_file().get_basename()
 	var handle := _signed(int(g.call("sno_handle", WORLD_GROUP, world)))
 	var here := func(msg: Dictionary) -> bool: return names_world(msg, handle)
@@ -1849,6 +1847,23 @@ func _on_quests_changed() -> void:
 			if not entered.is_empty() and not actors[id].has("conductor"):
 				_fire(id, EV_STEP_BECAME_CURRENT, [0.0, 0.0, PLAYER], func(msg: Dictionary) -> bool:
 					return entered.has(_quest_named(msg)) and _step_named(msg))
+	_activate(false)
+
+
+## Actor Activated: each time an actor comes into being, also one that starts disabled (braki2
+## _opis_actor_activated): with its world (`all`), and as its quest range begins to hold in the midst of the
+## game (Tyrael, who runs up to the hero by the battering ram), after the scripts were told of the step.
+func _activate(all: bool) -> void:
+	for id: float in actors.keys():
+		var a: Dictionary = actors.get(id, {})
+		if a.is_empty() or not all and String(a["range"]).is_empty():
+			continue
+		var on := _active(id)
+		if on == bool(a.get("active", false)):
+			continue
+		a["active"] = on
+		if on:
+			_fire(id, EV_ACTIVATED, [id], func(msg: Dictionary) -> bool: return _fits(msg, id, [id]))
 
 
 ## Quest Step Completed for an actor's scripts: once as the step is completed (`over`; one naming no step:
@@ -3273,6 +3288,9 @@ func _spawn_actor(monster: String, at: Vector3, marker: Dictionary, groups: Arra
 	for gh: int in groups:
 		_join_group(nid, gh)
 	tell(EV_SPAWNED, [from, nid])  # (who put it out, itself)
+	if actors.has(nid) and not actors[nid].get("active", false):
+		actors[nid]["active"] = true
+		_fire(nid, EV_ACTIVATED, [nid], func(msg: Dictionary) -> bool: return _fits(msg, nid, [nid]))
 	return nid
 
 

@@ -820,6 +820,16 @@ func _level_area_checks() -> void:
 	qside.world = "Worlds\\Town.wrl"
 	check(shown_there == "Quest\\S.qst" and String(qside.current_side()) == "",
 			"a side quest under way shows in the world it began in, not elsewhere (%s)" % shown_there)
+	for laid_now: Array in [[], ["Quest\\T_Adventure.qst"], ["Quest\\T.qst"]]:
+		var qt = QS.new()
+		for twin: String in ["Quest\\T.qst", "Quest\\T_Adventure.qst"]:
+			qt.infos[twin] = qside.infos["Quest\\S.qst"]
+			qt.side.append(twin)
+		for there: String in laid_now:
+			qt.laid[there.to_lower()] = true
+		qt.happened("area", "Hall")
+		check(qt.state.keys() == (qt.side if laid_now.is_empty() else laid_now),
+				"of two side quests with one start, the one laid in this world (%s)" % [qt.state])
 	var qw = QS.new()
 	qw.g = ActGame.new()
 	qw.story = ["A", "B", "C"]
@@ -1268,6 +1278,9 @@ class StepsAt extends RefCounted:
 	func step_is_done(_quest: String, _step: Variant) -> bool:
 		return done
 
+	func range_active(range_path: String) -> bool:
+		return range_path.is_empty() or done
+
 
 ## Quest Step Completed is told a script once, as the step is completed, not at each later change.
 func _step_over_checks() -> void:
@@ -1303,6 +1316,21 @@ func _step_over_checks() -> void:
 	s._tell_step_over(1.0, {}, {}, is_done)
 	s._tell_step_over(1.0, {}, {}, is_done)
 	check(ran == ["Named!", "Any!"], "one come later hears of it once, as past (%s)" % [ran])
+	ran.clear()
+	s.vms["Script\\Gate.scr"]["messages"] = [{"event": 7, "handler": "Any", "filters": [{"kind": 12, "value": 0, "text": ""}]}]
+	s.actors[1.0].merge({"range": "QuestRange\\R.qsr", "deleted": false})
+	at.done = false
+	s._activate(true)
+	check(ran.is_empty(), "one out of its quest range is not activated")
+	at.done = true
+	s._activate(false)
+	s._activate(false)
+	check(ran == ["Any"], "it is once its range begins (%s)" % [ran])
+	at.done = false
+	s._activate(false)
+	at.done = true
+	s._activate(false)
+	check(ran == ["Any", "Any"], "and again when it begins anew (%s)" % [ran])
 	s.free()
 
 

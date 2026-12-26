@@ -87,6 +87,7 @@ var act_of := {}               # quest path -> its act (0..4)
 var act_starts: Array = []     # per act: {"world", "entrance"} (act_info start_world, start_entrance)
 var side: Array = []           # the side quests' paths (type 2), waiting while not in `state`
 var world := ""                # the world the hero is in (main sets it as one is built)
+var laid := {}                 # the quests (lower case) whose own marker (type 29) stands in that world (main)
 var side_world := {}           # a side quest under way -> the world it began in (ours; not saved)
 var infos := {}                # path -> quest_info
 var state := {}                # path -> step uid (-1 waiting for its unassigned set, -3 complete)
@@ -599,9 +600,15 @@ func happened(kind: String, what: String) -> void:
 	if kind == "flag":
 		flags[what] = true
 	_depth += 1
-	for q: String in open():
+	var now := open()
+	var touched: Array = now.filter(func(q: String) -> bool: return not state.has(q) and _side_touched(q, kind, what))
+	# of several that wait for the same, the one this world was laid with: Pandemonium's events have a twin
+	# for Adventure Mode, waiting for the same trigger, whose marker stands in the other mode's marker set
+	if touched.any(func(q: String) -> bool: return laid.has(q.to_lower())):
+		touched = touched.filter(func(q: String) -> bool: return laid.has(q.to_lower()))
+	for q: String in now:
 		var step := int(state.get(q, START))
-		if not state.has(q) and not _side_touched(q, kind, what):
+		if not state.has(q) and not touched.has(q):
 			continue  # a side quest still waiting: only what its start names can start it
 		if step >= 0:
 			_count_bonus(q, step, kind, what)

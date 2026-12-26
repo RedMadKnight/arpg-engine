@@ -1345,6 +1345,7 @@ func _show_native_world(name: String) -> void:
 	if g == null:
 		return
 	if quests != null:
+		quests.set("laid", {})
 		quests.set("world", name)  # its side quests (events) show in the world they began in
 	_act_films(g, name)
 	if scene_env != null:  # beyond the scenes (a pit past a balustrade, the dark round a level): black
@@ -1472,6 +1473,8 @@ func _show_native_world(name: String) -> void:
 		var actor := String(m.get("actor", ""))
 		if actor.is_empty():
 			others += 1
+			if int(m.get("type", -1)) == MARKER_QUEST and quests != null:  # the event quest of this place
+				quests.get("laid")[("Quest\\%s.qst" % String(g.call("sno_name", QUEST_GROUP, int(m["handle"])))).to_lower()] = true
 			if int(m.get("type", -1)) == MARKER_MINIMAP:
 				map_marks.append(m)
 			var kind := _marker_kind(int(m.get("type", -1)))
@@ -2523,6 +2526,8 @@ func _stream_particles() -> void:
 ## byte 16) of 16-byte options: the actor's SNO (-1: nothing), its weight, two values not read (our
 ## reading of the data). Cached by handle: [[actor path or "", weight]].
 const MARKER_ENCOUNTER := 10
+const QUEST_GROUP := 31
+const MARKER_QUEST := 29      # names the quest (an event) that belongs to the place it stands in
 var encounter_options := {}
 
 

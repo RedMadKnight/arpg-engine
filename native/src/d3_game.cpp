@@ -1712,6 +1712,7 @@ Dictionary D3Game::quest_info(const String &name) {
 	out["bounty_actor_area"] = from_latin1(group_path(22, q.bounty_actor_area));
 	out["bounty_required_scene"] = int64_t(q.bounty_required_scene);  // a Scene handle (-1 none; braki2 136)
 	out["bounty_required_scene_world"] = from_latin1(group_path(48, q.bounty_required_scene_world));
+	out["bounty_conductor"] = from_latin1(group_path(54, q.bounty_conductor));  // ("" none)
 	out["bounty_label"] = q.bounty_label;  // the marker set labels it needs, the second's with its scene's world
 	out["bounty_label_2"] = q.bounty_label_2;
 	out["bounty_required_scene_2_world"] = from_latin1(group_path(48, q.bounty_required_scene_2_world));

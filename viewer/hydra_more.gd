@@ -74,7 +74,7 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 			main.call("make_follower", main.HIRELING_CLASSES[cls])
 		return [])
 	for n in ["PlayerPaidForLootRun", "PlayerIsInChallengeRift", "ActorIsHireling",
-			"ActorIsAtLeastPlayerLevelCap", "IsBurrowed", "PowerBuffIsOnActor", "WorldContainsLabel", "GameIsBlizzcon",
+			"ActorIsAtLeastPlayerLevelCap", "IsBurrowed", "WorldContainsLabel", "GameIsBlizzcon",
 			"GameIsWeeklyChallenge", "GameIsLastGenConsole", "GameRiftIsOrphaned", "GameRiftIsDynamicPylonSpawningDisabled"]:
 		h.set_value(n, no)
 	h.set_value("PlayerHasPlayedAdventureModeTutorial", func(_a: Array) -> Array: return [true])
@@ -175,12 +175,12 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 			return [Gates.position_of(piece_of.call(Lua._arg(a, 0)))]
 		return [null if what.to_lower().contains("hireling") else 0.0])
 	var note_attribute: Callable = noted.call("ActorSetAttribute")
-	h.set_value("ActorSetAttribute", func(a: Array) -> Array:  # (actor, value, attribute)
+	h.set_value("ActorSetAttribute", func(a: Array) -> Array:  # (actor, value, attribute[, its parameter])
 		var piece: Node3D = piece_of.call(Lua._arg(a, 0))
 		var value: Variant = Lua._arg(a, 1)
-		if piece != null and value is float and value == 0.0 and Lua.to_text(Lua._arg(a, 2)).to_lower().ends_with("gizmo_state"):
-			main.call("unused_again", piece)  # a switch to be thrown again (the Stonefort's winch)
-		return note_attribute.call(a))
+		if piece == null or not (value is float) or not set_attribute(main, piece, attribute_name(Lua.to_text(Lua._arg(a, 2))), value):
+			return note_attribute.call(a)
+		return [])
 	for by: int in [1, -1]:
 		var gate_call := "GateIncrementTriggeringCount" if by > 0 else "GateDecrementTriggeringCount"
 		h.set_value(gate_call, func(a: Array) -> Array:  # (gate)
@@ -431,7 +431,15 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 	h.set_value("QuestGetBountyAct", zero)
 
 	# --- conversations, words, sounds, items ---
+	h.set_value("ActorSilenceCallouts", func(a: Array) -> Array:  # (actor, seconds)
+		var id: Variant = Lua._arg(a, 0)
+		if id is float and actors.has(id) and Lua._arg(a, 1) is float:
+			actors[id]["silent_until"] = Time.get_ticks_msec() + int(float(Lua._arg(a, 1)) * 1000.0)
+		return [])
 	h.set_value("ActorPlayCallout", func(a: Array) -> Array:  # (actor, conversation or its list, ...)
+		var by: Variant = Lua._arg(a, 0)
+		if by is float and actors.has(by) and Time.get_ticks_msec() < int(actors[by].get("silent_until", 0)):
+			return []
 		var name := Lua.to_text(Lua._arg(a, 1))
 		var conv := "Conversation\\" + name + ".cnv"
 		if bool(g.call("has", conv)):
@@ -814,27 +822,143 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 			main.call("unlock_rift_levels", int(tier))
 		return [])
 
-	# --- done as nothing (said once in the notes): achievements, rifts, set dungeons, hirelings ---
-	for n in ["ActorCancelPowerBuff", "PowerRemoveBuffs", "PowerRemoveNegativeBuffs", "PowerRemoveCCBuffs",
-			"PowerIncrementLockGlobalsCounter",
-			"MinimapSetUseAltIcon", "ActorClearEnemyTarget",
-			"ActorSetWeaponClass", "ActorSetDamageState", "ActorSilenceCallouts", "ActorBroadcastLookAt",
+	# --- the buffs on an actor: a power script's (power_scripts.gd has its own actor numbers), and the looks
+	# of a power a scene had it cast (effect_groups.gd) ---
+	for n: String in ["ActorCancelPowerBuff", "PowerRemoveBuffs"]:  # (actor, power, n[, reason, source]); -1 every one
+		h.set_value(n, func(a: Array) -> Array:
+			var piece: Node3D = piece_of.call(Lua._arg(a, 0))
+			if piece == null:
+				return []
+			var ps: Node = main.get("power_scripts")
+			var which := int(a[2]) if a.size() > 2 and a[2] is float else -1
+			var power := _power_file(Lua._arg(a, 1), g)
+			if ps != null:
+				(ps.get("hydra") as Lua.LuaTable).get_value(n).call([ps.call("_id", piece), ps.call("live_power", power), float(which)])
+			if effects != null:
+				effects.call("buff_looks", piece, power, which, true)
+			return [])
+	for n: String in ["PowerRemoveNegativeBuffs", "PowerRemoveCCBuffs"]:  # (actor[, hard controls only])
+		h.set_value(n, func(a: Array) -> Array:
+			var piece: Node3D = piece_of.call(Lua._arg(a, 0))
+			var ps: Node = main.get("power_scripts")
+			if piece != null and ps != null:
+				(ps.get("hydra") as Lua.LuaTable).get_value(n).call([ps.call("_id", piece)] + a.slice(1))
+			return [])
+	h.set_value("PowerBuffIsOnActor", func(a: Array) -> Array:  # (power, n, actor)
+		var piece: Node3D = piece_of.call(Lua._arg(a, 2))
+		if piece == null:
+			return [false]
+		var ps: Node = main.get("power_scripts")
+		var which := int(a[1]) if a[1] is float else -1
+		var power := _power_file(Lua._arg(a, 0), g)
+		return [ps != null and not (ps.call("_records", ps.call("live_power", power), which, ps.call("_id", piece)) as Array).is_empty()
+				or effects != null and int(effects.call("buff_looks", piece, power, which)) > 0])
+
+	# --- what an actor is like ---
+	h.set_value("ActorSetWeaponClass", func(a: Array) -> Array:  # (actor, WEAPONCLASS_...)
+		var piece: Node3D = piece_of.call(Lua._arg(a, 0))
+		if piece != null:
+			main.call("take_weapon_class", piece, weapon_class_of(Lua._arg(a, 1)))
+		return [])
+	h.set_value("ActorSetDamageState", func(a: Array) -> Array:  # (actor, n)
+		var piece: Node3D = piece_of.call(Lua._arg(a, 0))
+		if piece != null and Lua._arg(a, 1) is float:
+			main.call("set_damage_state", piece, int(a[1]))
+		return [])
+	h.set_value("ActorClearEnemyTarget", func(a: Array) -> Array:
+		var piece: Node3D = piece_of.call(Lua._arg(a, 0))
+		if piece != null:
+			main.call("clear_foe_target", piece)
+		return [])
+
+	# --- the hero ---
+	h.set_value("SetSpecialEventFlag", func(a: Array) -> Array:  # (player, SPECIAL_EVENT_FLAG_..., on)
+		var flag: Variant = Lua._arg(a, 1)
+		var n := int(flag) if flag is float else SPECIAL_EVENT_FLAGS.find(Lua.to_text(flag))
+		if n >= 0 and n < SPECIAL_EVENT_FLAGS.size():
+			main.call("set_special_event", n, Lua._arg(a, 2) != false and Lua._arg(a, 2) != null)
+		return [])
+	h.set_value("PlayerClearReturnPointsInWorld", func(a: Array) -> Array:  # (world)
+		for x: Variant in a:
+			if x is String and not String(x).is_empty():
+				main.call("forget_return_points", x)
+		return [])
+	h.set_value("StartBountyConductors", func(_a: Array) -> Array:
+		s.call("start_bounty_scenes")
+		return [])
+
+	# --- done as nothing (said once in the notes): achievements, rifts, set dungeons, hirelings; overlay music
+	# (none is played), an escort's next look at the only player there is, a turned head with no reach ---
+	for n in ["PowerIncrementLockGlobalsCounter", "ActorResetFollowTarget",
+			"MinimapSetUseAltIcon", "ActorBroadcastLookAt",
 			"ActorScaleHPAndDamageToTieredRiftLevel", "ActorClearBuffsFlaggedForGreaterRiftEntry", "MusicStopOverlays",
 			"AchievementSendEvent", "AchievementSendSetDungeonEvent", "AchievementSendCursedChestCompletedEvent",
 			"SetDungeonStatsRecordFailure", "SetDungeonReset", "SetDungeonComplete", "SetDungeonClosingTriggered",
-			"GameDestroyDeathPortalWorld", "SetSpecialEventFlag",
+			"GameDestroyDeathPortalWorld",
 			"GameSetLootRunBossActive", "GameSetLootRunBossKilled", "GameUpdateRiftStats",
 			"GameLootRunNotifyClientsPreloadLeaderboardData", "GameBlizzconShowGreaterRiftEndScreen", "DungeonFinderReset",
-			"TriggerTrialEnd", "TriggerDemoEnd", "StartChallengeRiftTimer", "StartBountyConductors",
+			"TriggerTrialEnd", "TriggerDemoEnd", "StartChallengeRiftTimer",
 			"QuestShowTieredRiftReward", "QuestShowTieredRiftEndScreen",
 			"PlayerTagMonsterForXP", "PlayerPlayAdventureModeTutorial",
-			"PlayerClearReturnPointsInWorld", "GreedRealmClosingTriggered",
+			"GreedRealmClosingTriggered",
 			"GameSetPlayersLastStartedRiftLevel", "GameSetLootRunChallengeCompleted", "GameRiftRecordDynamicPylonSpawn",
 			"GamePostRiftTime", "GamePostChallengeRiftTime", "GameKillAllTieredLootRunMonsters",
 			"GameEvaluateTieredLootRunBossFirstKill", "GameChallengeRiftHandleCompletion",
 			"DungeonFinderGivePlayersRewardChoices", "DungeonFinderClosingTriggered", "DungeonFinderChallengeReset",
 			"DebugBreakMessage", "Assert"]:
 		h.set_value(n, noted.call(n))
+
+
+const SPECIAL_EVENT_FLAGS := ["SPECIAL_EVENT_FLAG_X1_TEMPLAR", "SPECIAL_EVENT_FLAG_X1_SCOUNDREL",
+		"SPECIAL_EVENT_FLAG_X1_ENCHANTRESS", "SPECIAL_EVENT_FLAG_X1_DEAD_KING", "SPECIAL_EVENT_FLAG_X1_JEWELER",
+		"SPECIAL_EVENT_FLAG_X1_BLACKSMITH", "SPECIAL_EVENT_FLAG_P1_GEMNPC", "SPECIAL_EVENT_FLAG_P1_CRAZED_HERMIT"]
+const WEAPON_CLASSES := ["HTH", "1HSWING", "1HTHRUST", "2HSWING", "2HTHRUST", "STAFF", "BOW", "XBOW", "WAND",
+		"DUALWIELD", "HTH_WITH_ORB", "1HSWING_WITH_ORB", "1HTHRUST_WITH_ORB", "DUALWIELD_SWORD_FIST",
+		"DUALWIELD_FIST_FIST", "1HFIST", "2H_AXE_MACE", "HANDXBOW", "WAND_WITH_ORB", "1HSWING_WITH_SHIELD",
+		"1HTHRUST_WITH_SHIELD", "HTH_WITH_SHIELD", "2HSWING_WITH_SHIELD", "2HTHRUST_WITH_SHIELD",
+		"STAFF_WITH_SHIELD", "2H_FLAIL", "2HFLAIL_WITH_SHIELD", "ON_HORSE"]
+## The attributes a script may set that are a yes or no kept on the actor (main.gd reads them).
+const FLAG_ATTRIBUTES := ["does_no_damage", "drops_no_loot", "grants_no_xp", "fear_immune", "gethit_immune"]
+
+
+## A weapon class from a script's constant, -1 for none.
+static func weapon_class_of(x: Variant) -> int:
+	return int(x) if x is float else WEAPON_CLASSES.find(Lua.to_text(x).trim_prefix("WEAPONCLASS_"))
+
+
+static func attribute_name(constant: String) -> String:
+	return constant.to_lower().trim_prefix("attribute_")
+
+
+## An attribute set by a script, those that change something here. False for another.
+static func set_attribute(main: Node, piece: Node3D, name: String, value: float) -> bool:
+	if FLAG_ATTRIBUTES.has(name):
+		piece.set_meta(name, value != 0.0)
+		return true
+	match name:
+		"gizmo_state":
+			if value == 0.0:
+				main.call("unused_again", piece)  # a switch to be thrown again (the Stonefort's winch)
+			main.call("gizmo_state", piece, int(value))
+		"untargetable":
+			if piece == main.get("walker"):
+				return false
+			HydraMonstersLib.untarget(piece, value != 0.0)
+		"damage_state_current":
+			main.call("set_damage_state", piece, int(value))
+		"conversation_icon_override":  # -1: its own again
+			piece.set_meta("talk_icon", int(value))
+		_:
+			return false
+	return true
+
+
+## The file of a power a script names, with or without its folder, or gives by its number.
+static func _power_file(x: Variant, g: Object) -> String:
+	if x is float:
+		x = String(g.call("sno_name", int(g.call("sno_group", "Power\\*.pow")), int(x)))
+	var name := Lua.to_text(x)
+	return name if name.ends_with(".pow") else "Power\\" + name + ".pow"
 
 
 ## A creature with life (a monster's numbers): not a gizmo, a cart or a marker.

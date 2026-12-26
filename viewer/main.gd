@@ -5972,6 +5972,9 @@ func control_foe(piece: Node3D, kind: String, seconds: float, amount := 0.0, by:
 	if CC_IMMUNE_SLOT.has(cc_kind) and _mod(_monster_mods(piece), int(CC_IMMUNE_SLOT[cc_kind])) > 0.0:
 		float_number(piece, FLOAT_IMMUNE)
 		return
+	if kind == "fear" and bool(piece.get_meta("fear_immune", false)):  # a script's Fear_Immune
+		float_number(piece, FLOAT_IMMUNE)
+		return
 	var state := _cc_state(piece)
 	var row := _elite_row(piece)
 	var got := cc_length(state, row, cc_kind, seconds, 0.0)
@@ -9541,7 +9544,7 @@ func _hero_recoil(lost: float, by: Variant = null) -> void:
 ## Gethit_Immune as the game sets it at a monster's set-up: every spawn rarity other than normal (and
 ## hireling), so champions, rares, rare minions, uniques and bosses (_rank not "").
 func _gethit_immune(piece: Node3D) -> bool:
-	return not _rank(piece).is_empty()
+	return not _rank(piece).is_empty() or bool(piece.get_meta("gethit_immune", false))
 
 
 static func _mod_or_one(mods: PackedFloat32Array, slot: int) -> float:
@@ -11044,6 +11047,8 @@ func _power_act(g: Object, piece: Node3D, power: String, fallback: int, turn := 
 func _act_animation(g: Object, piece: Node3D, tag: int) -> String:
 	var actor := String(piece.get_meta("actor", ""))
 	var posture := int(piece.get_meta("posture", 0))  # a power's weapon class (spell_effects.gd): its set first
+	if posture <= 0:
+		posture = int(piece.get_meta("weapon_class", 0))  # a script's (take_weapon_class)
 	var key_of := "%s|%x|%d" % [actor, tag, posture]
 	if not get_hit_anims.has(key_of):
 		var info: Dictionary = g.call("actor_info", actor)
@@ -11088,6 +11093,58 @@ func _posture_idle(piece: Node3D) -> void:
 		lib.add_animation(key, loop)
 	player.active = true
 	player.play(StringName("act/" + key), BLEND_TIME)
+
+
+## A script's ActorSetWeaponClass: the actor stands, goes and acts by that weapon type's animation set, in
+## its own set's animations where that has none; 0 (hand to hand) is its own set again. Not the hero nor his
+## follower, whose sets come from what they hold.
+const LAST_WEAPON_CLASS := 27
+func take_weapon_class(piece: Node3D, cls: int) -> void:
+	var g := _native_game()
+	if g == null or cls < 0 or cls > LAST_WEAPON_CLASS or piece == walker or piece == follower_piece \
+			or cls == int(piece.get_meta("weapon_class", 0)):
+		return
+	var player := _actor_player(piece)
+	piece.set_meta("weapon_class", cls)
+	if not piece.has_meta("own_moves") and player != null and player.has_animation_library(&""):
+		piece.set_meta("own_moves", player.get_animation_library(&""))
+	var own: AnimationLibrary = piece.get_meta("own_moves") if piece.has_meta("own_moves") else null
+	if own == null or not own.has_animation(&"idle"):
+		return
+	var moves := {&"idle": STANDING_TAGS, &"walk": [TAG_WALK, TAG_TOWN_WALK]}
+	for move: StringName in MOVE_GAITS:
+		moves[move] = MOVE_GAITS[move][0]
+	var with := {}  # move -> its animation in the class's set
+	if cls > 0:
+		var info: Dictionary = g.call("actor_info", String(piece.get_meta("actor", "")))
+		for move: StringName in moves:
+			var ani := class_animation(info, moves[move], cls)
+			var bound := _bound_animation(g, piece, String(piece.get_meta("app", "")), ani) if not ani.is_empty() else null
+			if bound != null and bound.length > 0.0:
+				with[move] = bound.duplicate()
+				(with[move] as Animation).loop_mode = Animation.LOOP_LINEAR
+	_stand_in(piece, with.get(&"idle", own.get_animation(&"idle")))
+	var lib := player.get_animation_library(&"")  # (its own since _stand_in)
+	for move: StringName in moves:
+		if move == &"idle":
+			continue
+		if lib.has_animation(move):
+			lib.remove_animation(move)
+		if with.has(move):
+			lib.add_animation(move, with[move])
+		elif own.has_animation(move):
+			lib.add_animation(move, own.get_animation(move))
+	if cls == 0:
+		piece.remove_meta("own_moves")
+
+
+## The first of the tags' animations in an actor's set of a weapon class ("" none).
+static func class_animation(info: Dictionary, tags: Array, cls: int) -> String:
+	for tag: int in tags:
+		for a: Dictionary in info.get("animations", []):
+			if int(a["tag"]) == tag and String(a.get("map", "")) == "weapon%d" % cls and not String(a["name"]).is_empty():
+				return a["name"]
+	return ""
 
 
 ## How far a placed actor's lowest bone is above its place (game units, in its parent's space).
@@ -12108,7 +12165,7 @@ func _reward(g: Object, piece: Node3D) -> void:
 		return
 	loot.call("note_kill")  # a kill that gives experience: the legendary pity time runs (loot.gd)
 	var rank := _rank(piece)
-	var xp := _kill_xp(piece, rank) if not hero_dead else 0  # a dead hero gets none (its loot still falls)
+	var xp := _kill_xp(piece, rank) if not hero_dead and not bool(piece.get_meta("grants_no_xp", false)) else 0  # a dead hero gets none (its loot still falls)
 	if not hero_dead:
 		_massacre_kill(g)  # the kill streak
 	if xp > 0:
@@ -12118,6 +12175,8 @@ func _reward(g: Object, piece: Node3D) -> void:
 		_gain_xp(g, gem_xp)
 	if shrines != null:
 		shrines.call("killed", piece)  # Hoarder
+	if bool(piece.get_meta("drops_no_loot", false)):  # a script's Drops_No_Loot
+		return
 	_health_drop(g, piece, rank)
 	var mon := String((g.call("actor_info", String(piece.get_meta("actor", ""))) as Dictionary).get("monster", ""))
 	var m: Dictionary = g.call("monster_info", mon) if not mon.is_empty() and g.call("has", mon) else {}
@@ -19899,6 +19958,7 @@ func _door_opening(piece: Node3D) -> void:
 func pose_gate(piece: Node3D, at: float) -> void:
 	if at <= 0.0:
 		_rest(piece)
+		piece.remove_meta("gate_shown")
 		return
 	var g := _native_game()
 	if g == null or not piece.get_meta("holds", false) and _act_once(g, piece, TAG_OPENING, true, 0.0, false) < 0.0:
@@ -19908,8 +19968,15 @@ func pose_gate(piece: Node3D, at: float) -> void:
 		return
 	player.active = true
 	player.play(player.assigned_animation, 0.0)
-	player.seek(at * player.current_animation_length, true)
+	var now := at * player.current_animation_length
+	player.seek(now, true)
+	var anim := player.get_animation(player.assigned_animation)  # (none is current once the end is reached)
 	player.pause()
+	# posed so, it never runs by itself: its events (the lift's chains, its stop) as its way passes them
+	var was := float(piece.get_meta("gate_shown", -0.001))
+	piece.set_meta("gate_shown", maxf(was, now))  # (each once on the way up; again after it stood closed)
+	if sfx != null and anim != null and now > was and piece.visible:
+		sfx.call("keys_passed", piece, anim, was, now)
 
 
 ## A gate has come to the end of its way: it stands open for good, its passage free.
@@ -19919,6 +19986,73 @@ func gate_opened(piece: Node3D) -> void:
 	_mark_used(piece, "opened")
 	_set_passage(piece, true)
 	_change_look(piece, MESSAGE_USED)
+
+
+## A pressure plate (gates.gd) with someone on it, or free again: its Opening, held, or its Closing, then as it lay.
+func press_plate(piece: Node3D, down: bool) -> void:
+	var g := _native_game()
+	if g == null:
+		return
+	if down:
+		if _act_once(g, piece, TAG_OPENING, true, 0.0, false) < 0.0:
+			_act_once(g, piece, TAG_OPENED, true, 0.0, false)
+	elif _act_once(g, piece, TAG_CLOSING, false, 0.0, false) < 0.0:
+		_rest(piece)
+	gizmo_state(piece, 1 if down else 0)
+
+
+## A gizmo's state was set: its events of that state (0 to 4: its glows). Nothing else changes by it.
+const LAST_STATE_MESSAGE := 4
+func gizmo_state(piece: Node3D, state: int) -> void:
+	if state >= 0 and state <= LAST_STATE_MESSAGE:
+		_change_look(piece, MESSAGE_USABLE + state)
+
+
+## A script's ActorSetDamageState: kept, and one above 0 shown.
+func set_damage_state(piece: Node3D, state: int) -> void:
+	piece.set_meta("damage_state", state)
+	if state > 0:
+		_change_look(piece, MESSAGE_DAMAGE_STATE + state - 1)
+
+
+## The event flags saved with the hero (a script's SetSpecialEventFlag, 0 to 7: the Templar's, the
+## Scoundrel's, ... the hermit's), read by the conversation lists.
+func special_event(flag: int) -> bool:
+	return (current_hero.get("special_events", {}) as Dictionary).has(str(flag))
+
+
+func set_special_event(flag: int, on: bool) -> void:
+	if current_hero.is_empty() or special_event(flag) == on:
+		return
+	var kept: Dictionary = current_hero.get_or_add("special_events", {})
+	if on:
+		kept[str(flag)] = true
+	else:
+		kept.erase(str(flag))
+	_save_hero()
+
+
+## A script's PlayerClearReturnPointsInWorld: the checkpoint and the town portal in that world are forgotten.
+func forget_return_points(world: String) -> void:
+	var name := world.get_file().get_basename().to_lower()
+	var gone := false
+	for k: String in ["save_point", "town_portal"]:
+		var kept: Variant = current_hero.get(k)
+		if kept is Dictionary and String((kept as Dictionary).get("world", "")).get_file().get_basename().to_lower() == name:
+			current_hero.erase(k)
+			gone = true
+			if k == "town_portal":
+				_close_portal_piece()
+	if gone:
+		_save_hero()
+
+
+## A script's ActorClearEnemyTarget: a foe sent at the hero (set_foe_hunting) hunts by its own rules again.
+func clear_foe_target(piece: Node3D) -> void:
+	for w: Dictionary in wanderers:
+		if w["piece"] == piece:
+			for k: String in ["forced", "script_hunt"]:
+				w.erase(k)
 
 
 ## A switch as it was before it was used (a script's Gizmo_State 0): it can be thrown again.
@@ -20491,6 +20625,8 @@ func _step_quest_marks(delta: float) -> void:
 		var t: Dictionary = scripting.call("npc_talk", piece)
 		if bool(t["lists"]) and (int(t["icon"]) > 0 or not icons.has(piece)):
 			icons[piece] = int(t["icon"])  # (a quest's "!" stays when its lists give no icon)
+		if int(piece.get_meta("talk_icon", -1)) >= 0:  # a script's Conversation_Icon_Override
+			icons[piece] = int(piece.get_meta("talk_icon"))
 	var tried := {}
 	for piece: Variant in marked:
 		tried[piece] = true
@@ -24041,7 +24177,7 @@ func _lands_on_ally(piece: Node3D, who: Node3D, reach: float, power: String, sho
 		return
 	var level := monster_level()
 	var blow := monster_blow(piece, true, power, contact, payload)
-	if blow.is_empty():  # (a payload that deals nothing)
+	if blow.is_empty() or bool(piece.get_meta("does_no_damage", false)):  # (a payload that deals nothing)
 		return
 	var pet := who.has_meta("hero_pet")
 	var total := 0.0
@@ -24830,7 +24966,7 @@ func _monster_lands(target: Variant, reach: float, power := "", shot := false, c
 	# the class's reduction, each multiplied (no caps); then a block takes a flat amount off
 	var level := monster_level()
 	var blow := monster_blow(piece, true, power, contact, payload)
-	harmless = harmless or blow.is_empty()  # (a payload that deals nothing: its controls alone)
+	harmless = harmless or blow.is_empty() or bool(piece.get_meta("does_no_damage", false))  # (a payload that deals nothing, a script's Does_No_Damage: its controls alone)
 	thorny = thorny and not harmless
 	var total := 0.0
 	var kind := "physical"

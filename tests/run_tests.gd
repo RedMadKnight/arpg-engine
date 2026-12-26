@@ -332,6 +332,69 @@ func _dungeon() -> void:
 ## lua_vm.gd on a hand-built function: (a, b) -> Host(a + b), where Host answers at once or suspends.
 ## Straight walking: an open floor gives one straight line (a point per square on it), a wall
 ## across it is walked round without its corner being cut, a step too high is not walked over.
+## A quest's meter: shown on the steps flagged for it once a script has set it, gone with the quest.
+func _meter_checks(QS: GDScript, obj: Callable) -> void:
+	var q: Object = QS.new()
+	var steps := []
+	for uid: int in [4, 5, 6]:  # the last without the flag
+		steps.append({"uid": uid, "name": str(uid), "flags": 0 if uid == 6 else 16, "sets": [
+				{"next_step": uid + 1, "objectives": [obj.call(4, uid, "Go%d" % uid)]}]})
+	q.infos["Quest\\M.qst"] = {"type": 2, "unassigned": [{"next_step": 4, "objectives": [obj.call(4, 1, "Hall")]}], "steps": steps}
+	q.side = ["Quest\\M.qst"]
+	q.world = "W"
+	q.set_meter("Quest\\M.qst", 0.5)  # not under way: nothing
+	q.happened("area", "Hall")
+	var seen := [q.meter("Quest\\M.qst")]
+	q.set_meter("Quest\\m.qst", 0.25)
+	seen.append_array([q.meter("Quest\\M.qst"), q.metered_side()])
+	q.happened("area", "Go4")
+	seen.append(q.meter("Quest\\M.qst"))
+	q.set_meter("Quest\\M.qst", func() -> float: return 7.0)
+	seen.append(q.meter("Quest\\M.qst"))
+	q.happened("area", "Go5")
+	seen.append(q.meter("Quest\\M.qst"))
+	q.happened("area", "Go6")
+	seen.append(q.meters.size())
+	check(seen == [-1.0, 0.25, "Quest\\M.qst", 0.25, 1.0, -1.0, 0], "a quest's meter shows on its flagged steps, once set (%s)" % [seen])
+
+
+## The keyed sounds of an animation posed from outside (a gate's), each as its time is passed.
+## What the pressure plates and the quest scripts' small calls work out by themselves.
+func _leftover_call_checks() -> void:
+	var GatesLib: GDScript = load("res://viewer/gates.gd")
+	var changes: Array = GatesLib.plate_changes({1: [1.0, true], 2: [5.0, false]}, {2: 5.0, 3: 6.0})
+	check(changes == [[3], [1]], "a pressure plate tells who came onto it from who left it")
+	var More: GDScript = load("res://viewer/hydra_more.gd")
+	check(More.weapon_class_of("WEAPONCLASS_1HSWING") == 1 and More.weapon_class_of("WEAPONCLASS_ON_HORSE") == 27
+			and More.weapon_class_of(0.0) == 0 and More.weapon_class_of("WEAPONCLASS_NONE") == -1, "weapon classes by their constants")
+	check(More.SPECIAL_EVENT_FLAGS.size() == 8 and More.SPECIAL_EVENT_FLAGS.find("SPECIAL_EVENT_FLAG_P1_CRAZED_HERMIT") == 7,
+			"the event flags saved with the hero in their order")
+	var actor := Node3D.new()
+	var name: String = More.attribute_name("ATTRIBUTE_DOES_NO_DAMAGE")
+	check(More.set_attribute(root, actor, name, 1.0) and actor.get_meta("does_no_damage") == true
+			and More.set_attribute(root, actor, name, 0.0) and actor.get_meta("does_no_damage") == false
+			and not More.set_attribute(root, actor, "level", 1.0), "an attribute a script sets is kept on the actor and taken back")
+	actor.free()
+	var MainLib: GDScript = load("res://viewer/main.gd")
+	var info := {"animations": [{"tag": 0x11000, "map": "default", "name": "own"}, {"tag": 0x11000, "map": "weapon1", "name": "sword"}]}
+	check(MainLib.class_animation(info, [0x11070, 0x11000], 1) == "sword" and MainLib.class_animation(info, [0x11000], 2) == "",
+			"a weapon class's animation comes from its set alone")
+
+
+func _keys_passed_checks() -> void:
+	var sfx: Node = load("res://viewer/sfx.gd").new()
+	var heard := []
+	sfx.look_at_key = func(_piece: Node3D, e: Array) -> void: heard.append(e[1])
+	var anim := Animation.new()
+	anim.set_meta("looks", [[0.0, "lift", 0, 0, 1.0, 0.0, 0.0], [9.3, "stop", 0, 0, 1.0, 0.0, 0.0]])
+	var gate := Node3D.new()
+	for way: Array in [[-0.001, 0.0], [0.0, 5.0], [5.0, 10.0]]:
+		sfx.keys_passed(gate, anim, way[0], way[1])
+	check(heard == ["lift", "stop"], "a gate's keyed events come once each on its way (%s)" % [heard])
+	gate.free()
+	sfx.free()
+
+
 ## An act with a start and one start override, for quests.gd.
 class ActGame extends RefCounted:
 	var over := "R"
@@ -822,6 +885,9 @@ func _level_area_checks() -> void:
 	qside.world = "Worlds\\Town.wrl"
 	check(shown_there == "Quest\\S.qst" and String(qside.current_side()) == "",
 			"a side quest under way shows in the world it began in, not elsewhere (%s)" % shown_there)
+	_meter_checks(QS, obj)
+	_keys_passed_checks()
+	_leftover_call_checks()
 	for laid_now: Array in [[], ["Quest\\T_Adventure.qst"], ["Quest\\T.qst"]]:
 		var qt = QS.new()
 		for twin: String in ["Quest\\T.qst", "Quest\\T_Adventure.qst"]:

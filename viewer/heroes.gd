@@ -264,6 +264,7 @@ static func read(id: String) -> Dictionary:
 		for a in mini(int(hero["act_reached"]), ACT_ENTERED.size()):
 			entered |= int(ACT_ENTERED[a])
 	hero["acts_entered"] = entered
+	hero["special_events"] = side.get("special_events", {})  # event flags scripts set (main.gd set_special_event)
 	hero["first_kills"] = side.get("first_kills", {})  # the story bosses killed, "<monster>@<difficulty>" (main.gd)
 	hero["follower"] = String(side.get("follower", ""))  # the follower hired (main.gd FOLLOWERS)
 	hero["follower_gear"] = side.get("follower_gear", {})  # each follower's gear (main.gd follower_gear)
@@ -444,6 +445,8 @@ static func _fill_record(rec: Dictionary, hero: Dictionary) -> Dictionary:
 		side["follower"] = String(hero["follower"])
 	if not (hero.get("follower_gear", {}) as Dictionary).is_empty():
 		side["follower_gear"] = hero["follower_gear"]
+	if not (hero.get("special_events", {}) as Dictionary).is_empty():
+		side["special_events"] = hero["special_events"]
 	if not (hero.get("first_kills", {}) as Dictionary).is_empty():
 		side["first_kills"] = hero["first_kills"]
 	if not String(hero.get("came_from", "")).is_empty():

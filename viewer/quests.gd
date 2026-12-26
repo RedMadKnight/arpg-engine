@@ -80,6 +80,7 @@ const HERO_DIED := 1  # failure condition kind: a hero died (its count also at l
 const NEVER_RESUMED := [2, 3, 4, 5, 6]
 const STEP_RESUMABLE := 1      # step flags bit 0
 const STEP_SAVE_PARTIAL := 2   # bit 1: the save keeps the step's objective counters
+const STEP_SHOW_METER := 16    # bit 4: the quest's meter is shown on this step
 const STEP_SELECTABLE := 64    # bit 6
 
 var g: Object = null
@@ -93,6 +94,7 @@ var side_world := {}           # a side quest under way -> the world it began in
 var infos := {}                # path -> quest_info
 var state := {}                # path -> step uid (-1 waiting for its unassigned set, -3 complete)
 var progress := {}             # "quest|step|set|objective" -> count (bonus sets "b<i>", failure sets "f<i>")
+var meters := {}               # quest under way -> its meter: 0..1, or a Callable that gives it (below 0: none)
 var failed := {}               # quests failed (path -> true): they take no more events (ours: not saved)
 var resume := {}               # quest -> the last resumable step it reached (what the save keeps)
 ## The level area the hero stands in (scripting entered_area): told again with `world` after a step change.
@@ -171,8 +173,38 @@ func current_side() -> String:
 	return ""
 
 
+## The meter of a quest under way (braki2 _opis_meter_plates_leftovers 1): `value` 0 .. 1, or a Callable
+## asked for it each time (the life of an actor). The quest's own, kept from step to step, gone with it.
+func set_meter(quest: String, value: Variant) -> void:
+	for q: String in state:
+		if int(state[q]) >= 0 and q.nocasecmp_to(quest) == 0:
+			meters[q] = value
+			return
+
+
+## What a quest's meter shows now, 0 .. 1; -1 when its step shows none or no script has set it.
+func meter(quest: String) -> float:
+	if not meters.has(quest) or int(state.get(quest, START)) < 0 \
+			or int(step_info(quest, int(state[quest])).get("flags", 0)) & STEP_SHOW_METER == 0:
+		return -1.0
+	var v: Variant = meters[quest]
+	if v is Callable:
+		v = (v as Callable).call() if (v as Callable).is_valid() else -1.0
+	return -1.0 if float(v) < 0.0 else minf(float(v), 1.0)
+
+
+## The side quest under way in this world whose meter is shown, "" when none.
+func metered_side() -> String:
+	for q: String in meters:
+		if not act_of.has(q) and side.has(q) and not world.is_empty() \
+				and String(side_world.get(q, "")) == world and meter(q) >= 0.0:
+			return q
+	return ""
+
+
 ## A new hero's state: the act's first quest waits for its first conversation.
 func begin() -> void:
+	meters.clear()
 	state.clear()
 	progress.clear()
 	failed.clear()
@@ -213,6 +245,7 @@ func restore(quests: Array, game_flags: Array = [], new_game := false) -> void:
 	resume.clear()
 	flags.clear()
 	if new_game:
+		meters.clear()  # (no save keeps them)
 		heard.clear()  # (main adds the hero's own)
 	var kept := {}  # quest -> its saved counters, when its step is the one kept
 	for e: Dictionary in quests:
@@ -884,6 +917,8 @@ func _enter(quest: String, step: int) -> void:
 		if key.begins_with(quest + "|"):
 			progress.erase(key)
 	_moved = true
+	if old < 0 or step < 0 or not steps.has(step):
+		meters.erase(quest)
 	if step < 0 or not steps.has(step):
 		state[quest] = DONE
 		resume.erase(quest)

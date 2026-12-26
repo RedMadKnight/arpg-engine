@@ -866,6 +866,8 @@ func scenes_resume(saved: Array) -> void:
 					(s["left"] as Array).map(func(n: Variant) -> int: return int(n)) if s.get("left") is Array else null)
 			if conductors.has(String(s.get("name", ""))):
 				conductors[String(s["name"])]["home"] = String(s["home"])
+	if bool(main.get("adventure_mode")):
+		start_bounty_scenes()
 
 
 ## Once the world's scripts have begun: the companions beside the hero, following.
@@ -1511,8 +1513,20 @@ func _in_trigger(id: float, p: Vector3) -> bool:
 var _detectors := {}  # actor -> its Proximity Detector Type (its tag), read once
 
 
+## Whether an actor has a detector (its marker's type, else its actor's): one of type -1 notices no one.
+func has_detector(id: float) -> bool:
+	return _detector_of(actors[id]) >= 0
+
+
 ## The half sides of a box trigger, ZERO for a round one.
 func _box_of(a: Dictionary) -> Vector3:
+	var tags: Dictionary = (a["marker"] as Dictionary).get("tags", {})
+	if _detector_of(a) != 1 or not (tags.has(TAG_BOX_X) or tags.has(TAG_BOX_Y)):
+		return Vector3.ZERO  # (a box with no sides told: 1 unit in the data, ours the round reach)
+	return Vector3(float(tags.get(TAG_BOX_X, 1.0)), float(tags.get(TAG_BOX_Y, 1.0)), float(tags.get(TAG_BOX_Y + 1, 1.0)))
+
+
+func _detector_of(a: Dictionary) -> int:
 	var tags: Dictionary = (a["marker"] as Dictionary).get("tags", {})
 	var kind := _signed(int(tags.get(TAG_DETECTOR, -1)))
 	if kind < 0:
@@ -1521,9 +1535,7 @@ func _box_of(a: Dictionary) -> Vector3:
 			var own: Dictionary = (g.call("actor_info", actor) as Dictionary).get("tags", {}) if not actor.is_empty() else {}
 			_detectors[actor] = _signed(int(own.get(ACTOR_TAG_DETECTOR, -1)))
 		kind = _detectors[actor]
-	if kind != 1 or not (tags.has(TAG_BOX_X) or tags.has(TAG_BOX_Y)):
-		return Vector3.ZERO  # (a box with no sides told: 1 unit in the data, ours the round reach)
-	return Vector3(float(tags.get(TAG_BOX_X, 1.0)), float(tags.get(TAG_BOX_Y, 1.0)), float(tags.get(TAG_BOX_Y + 1, 1.0)))
+	return kind
 
 
 var _snos := {}  # actor path -> its SNO handle
@@ -2517,6 +2529,39 @@ func gate_opened(id: float) -> void:
 	tell(EV_GATE_OPENED, [id])
 
 
+## Someone came onto a pressure plate or left it (gates.gd). A plate for one time is gone once a script of
+## its own heard of it.
+func plate_told(id: float, event: int, who: float) -> void:
+	var a: Dictionary = actors[id]
+	_note("plate %s: %s %s" % [_shown(id), "entered by" if event == EV_TRIGGER_ENTERED else "left by", _shown(who)])
+	if who != PLAYER:  # (the hero, and a kind of actor a message names, are told of as at any trigger: `watched`)
+		_fire(id, event, [id, who], func(msg: Dictionary) -> bool:
+			return (msg["filters"] as Array).all(func(f: Dictionary) -> bool: return int(f["kind"]) in [0, FILTER_SELF]))
+	var own: Dictionary = (g.call("actor_info", String(a["actor"])) as Dictionary).get("tags", {})
+	var once := int((a["marker"].get("tags", {}) as Dictionary).get(Gates.TAG_PLATE_ONCE, own.get(Gates.ACTOR_TAG_PLATE_ONCE, 0)))
+	if once != 0 and (a["hosts"] as Array).any(func(path: String) -> bool:
+			return (_vm(path).get("messages", []) as Array).any(func(m: Dictionary) -> bool: return int(m["event"]) == event)):
+		await get_tree().create_timer(0.25).timeout  # (once that script had its turn; ours)
+		if actors.has(id) and is_same(actors[id], a):
+			hydra.get_value("ActorDelete").call([id])
+
+
+## Adventure Mode's bounties under way: the scenes their quests name (StartBountyConductors), those not
+## running nor over. They belong to no world, and run while the hero is in the act (ours: begun again as he
+## comes back to it).
+func start_bounty_scenes() -> void:
+	for info: Dictionary in main.call("_open_bounty_infos"):
+		var name := String(info.get("bounty_conductor", "")).get_file().get_basename()
+		var act := int(info.get("bounty_act", -1))
+		if (act / 100 if act >= 100 else act) != int(main.call("_hero_act")):
+			continue  # (another act's: as the hero comes there)
+		if name.is_empty() or conductors.has(name) or conductors_done.has(name):
+			continue
+		start_conductor(name, _position(PLAYER))
+		if conductors.has(name):
+			conductors[name]["home"] = ""
+
+
 ## The doors a world is built with open: always (Gizmo Door Open), or at this point of the story (Gizmo
 ## Door Open On Quest Range: New Tristram's gates once its attack is over).
 func _open_doors() -> void:
@@ -2903,8 +2948,8 @@ func _entry_holds(e: Dictionary, piece: Node3D = null) -> bool:
 	var tests: Array = []  # [negate bit, test]
 	if int(e.get("crafter", -1)) != -1:
 		tests.append([0, func() -> bool: return main != null and bool(main.call("crafter_unlocked", int(e["crafter"])))])
-	if int(e.get("special_event", -1)) != -1:
-		tests.append([19, func() -> bool: return false])  # the hero's saved event flags: not kept (ours)
+	if int(e.get("special_event", -1)) != -1:  # an event flag saved with the hero (SetSpecialEventFlag)
+		tests.append([19, func() -> bool: return main != null and bool(main.call("special_event", int(e["special_event"])))])
 	if not String(e["label"]).is_empty():
 		tests.append([1, func() -> bool: return quests.flags.has(String(e["label"]))])
 	if not String(e["player_flag"]).is_empty():
@@ -3987,7 +4032,17 @@ func _more_hydra(h: Lua.LuaTable) -> void:
 	h.set_value("QuestIsActive", func(a: Array) -> Array:
 		var q := _quest(a)
 		return [quests.state.has(q) and int(quests.state[q]) != quests.DONE and int(quests.state[q]) != quests.START])
-	h.set_value("QuestMeterSetAmount", func(_a: Array) -> Array: return [])  # no quest meter shown (ours)
+	h.set_value("QuestMeterSetAmount", func(a: Array) -> Array:  # (quest, 0 .. 1; below 0: none)
+		var v: Variant = Lua._arg(a, 1)
+		if v is float:
+			quests.set_meter(_quest(a), v)
+		return [])
+	h.set_value("QuestMeterTrackActorHitpoints", func(a: Array) -> Array:  # (quest, actor): its life's share
+		var who: Variant = Lua._arg(a, 1)
+		quests.set_meter(_quest(a), func() -> float:
+			var there: bool = who is float and actors.has(who) and not actors[who]["deleted"] and _piece(who) != null
+			return float(h.get_value("ActorGetHitPointsPercent").call([who])[0]) if there else -1.0)
+		return [])
 	h.set_value("ActorHasItemByName", func(a: Array) -> Array:  # (actor, item): a quest item given
 		var item := Lua.to_text(Lua._arg(a, 1))
 		return [quests.flags.has("item:" + item)])

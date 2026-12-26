@@ -1032,6 +1032,16 @@ func _records(power: String, n: int, holder: float) -> Array:
 	return out
 
 
+## A power as the live buffs spell its file (a quest script may write its name in other letters).
+func live_power(x: Variant) -> String:
+	var path := _power_ref(x)
+	for key: String in live:
+		var list: Array = live[key]
+		if not list.is_empty() and String(list[0]["inst"]["power"]).nocasecmp_to(path) == 0:
+			return list[0]["inst"]["power"]
+	return path
+
+
 ## Every live buff on `holder` with event `name` enabled.
 func _listening(holder: float, name: String) -> Array:
 	var out: Array = []

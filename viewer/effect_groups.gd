@@ -156,6 +156,26 @@ func end_buffs_on(piece: Node3D) -> void:
 			remove(h)
 
 
+## The buff looks of a power on an actor: of its buff `n`, -1 of every one. How many were there; `end` takes
+## them away.
+func buff_looks(piece: Node3D, power: String, n: int, end := false) -> int:
+	var found := 0
+	for key: String in buff_on.keys():
+		var parts := key.split("|")
+		if parts.size() < 3 or parts[0] != str(piece.get_instance_id()) or parts[1].get_file().get_basename().nocasecmp_to(power.get_file().get_basename()) != 0 \
+				or n >= 0 and (parts[2].hex_to_int() & 0xff) != (n / 10) * 0x10 + n % 10:
+			continue
+		var h: int = buff_on[key]
+		if not playing.has(h):
+			continue
+		found += 1
+		if end:
+			buff_on.erase(key)
+			buff_until.erase(key)
+			remove(h)
+	return found
+
+
 func remove(handle: int) -> void:
 	if buff_ends.has(handle):
 		var after := float(buff_ends[handle])

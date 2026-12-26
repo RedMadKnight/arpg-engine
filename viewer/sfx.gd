@@ -150,9 +150,7 @@ func _process(delta: float) -> void:
 		var now := p.current_animation_position
 		var before: Array = last.get(p, ["", -1.0])
 		last[p] = [name, now]
-		var events: Array = anim.get_meta("events", [])
-		var looks: Array = anim.get_meta("looks", [])
-		if events.is_empty() and looks.is_empty():
+		if (anim.get_meta("events", []) as Array).is_empty() and (anim.get_meta("looks", []) as Array).is_empty():
 			continue
 		var fresh: bool = before[0] != name  # just started (maybe part-way)
 		var from := float(before[1]) if not fresh else -0.001
@@ -161,35 +159,41 @@ func _process(delta: float) -> void:
 		var piece := p.get_node_or_null(p.root_node) as Node3D
 		if piece == null or not piece.visible:
 			continue
-		if look_at_key.is_valid():
-			for e: Array in looks:
-				var due: float = e[0]
-				if not ((due > from and due <= now) if now >= from else (due > from or due <= now)) \
-						or fresh and now - due > LOOK_LATE or float(e[4]) <= 0.0 or randf() >= float(e[4]):
-					continue
-				var hold := _delay(float(e[5]), float(e[6]))
-				if hold <= 0.0:
-					look_at_key.call(piece, e)
-				else:
-					var id := piece.get_instance_id()  # (it may be gone by then)
-					get_tree().create_timer(hold).timeout.connect(func() -> void:
-						if is_instance_id_valid(id) and bool(instance_from_id(id).get("visible")):
-							look_at_key.call(instance_from_id(id), e))
-		for e: Array in events:
-			var t: float = e[0]
-			var passed := (t > from and t <= now) if now >= from else (t > from or t <= now)  # looped
-			if not passed or float(e[4]) <= 0.0 or randf() >= float(e[4]):
+		keys_passed(piece, anim, from, now, fresh)
+
+
+## The events of an animation of `piece` whose times lie after `from` and up to `now` (seconds; a `now`
+## before `from`: it looped), seen and heard. `fresh`: it has just started, maybe part-way.
+func keys_passed(piece: Node3D, anim: Animation, from: float, now: float, fresh := false) -> void:
+	if look_at_key.is_valid():
+		for e: Array in anim.get_meta("looks", []):
+			var due: float = e[0]
+			if not ((due > from and due <= now) if now >= from else (due > from or due <= now)) \
+					or fresh and now - due > LOOK_LATE or float(e[4]) <= 0.0 or randf() >= float(e[4]):
 				continue
-			# an animation started past the key: the sound starts that far into its sample
-			var offset := maxf(0.0, now - t) if fresh else 0.0
-			var wait := _delay(float(e[5]), float(e[6])) if e.size() > 6 else 0.0
-			if wait <= 0.0:
-				_play(e, piece, offset)
+			var hold := _delay(float(e[5]), float(e[6]))
+			if hold <= 0.0:
+				look_at_key.call(piece, e)
 			else:
-				var id := piece.get_instance_id()
-				get_tree().create_timer(wait).timeout.connect(func() -> void:
+				var id := piece.get_instance_id()  # (it may be gone by then)
+				get_tree().create_timer(hold).timeout.connect(func() -> void:
 					if is_instance_id_valid(id) and bool(instance_from_id(id).get("visible")):
-						_play(e, instance_from_id(id), offset))
+						look_at_key.call(instance_from_id(id), e))
+	for e: Array in anim.get_meta("events", []):
+		var t: float = e[0]
+		var passed := (t > from and t <= now) if now >= from else (t > from or t <= now)  # looped
+		if not passed or float(e[4]) <= 0.0 or randf() >= float(e[4]):
+			continue
+		# an animation started past the key: the sound starts that far into its sample
+		var offset := maxf(0.0, now - t) if fresh else 0.0
+		var wait := _delay(float(e[5]), float(e[6])) if e.size() > 6 else 0.0
+		if wait <= 0.0:
+			_play(e, piece, offset)
+		else:
+			var id := piece.get_instance_id()
+			get_tree().create_timer(wait).timeout.connect(func() -> void:
+				if is_instance_id_valid(id) and bool(instance_from_id(id).get("visible")):
+					_play(e, instance_from_id(id), offset))
 
 
 func _play(e: Array, piece: Node3D, offset := 0.0) -> void:

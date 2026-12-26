@@ -8,6 +8,10 @@ extends PanelContainer
 const UiDialogLib := preload("res://viewer/ui_dialog.gd")
 const DONE_SHOWN := 2            # the last steps done still listed
 const REFRESH := 0.5             # seconds
+## The console tracker's meter (ConsoleEventText.ui quest_stack.meter_wrapper): its box, its bar in it
+const METER_SIZE := Vector2(207, 28)
+const METER_BAR := Rect2(16, 2, 180, 24)
+const METER_FONT_SIZE := 13
 const TICK := "✓ "
 const OPEN := "• "
 
@@ -25,6 +29,9 @@ var news_left := 0.0
 const NEWS_TIME := 8.0
 var dialog: Control = null       # the game's tracker (EventText.ui) once use_game has run
 var game_title: Label = null
+var meter_box: Control = null    # the quest's meter under its lines, made when first shown
+var meter_bar: Range
+var meter_title: Label
 var line_width := 290.0
 var line_size := 14
 var line_font: Font = null
@@ -140,6 +147,13 @@ func refresh() -> void:
 	var quest := String(quests.call("current_side"))  # a side quest under way comes first
 	if quest.is_empty():
 		quest = String(quests.call("current_quest"))
+	var filled := float(quests.call("meter", quest)) if not quest.is_empty() else -1.0
+	if filled < 0.0:
+		var metered := String(quests.call("metered_side"))  # of several under way, the one with a meter
+		if not metered.is_empty():
+			quest = metered
+			filled = float(quests.call("meter", quest))
+	_show_meter(quest, filled)
 	if quest.is_empty():
 		visible = false
 		return
@@ -194,6 +208,60 @@ func refresh() -> void:
 		l.add_theme_color_override("font_color", Color(0.6, 0.6, 0.6) if bool(r[1]) else Color(0.95, 0.95, 0.9))
 		lines.add_child(l)
 	visible = true
+
+
+## The meter of the quest shown at `filled` (0 .. 1; below 0: none), with its step's own words on it.
+func _show_meter(quest: String, filled: float) -> void:
+	if filled < 0.0:
+		if meter_box != null:
+			meter_box.visible = false
+		return
+	if meter_box == null:
+		_make_meter()
+	meter_box.visible = true
+	meter_bar.value = filled
+	meter_title.text = _text(quest, "Step%dMeter" % int((quests.get("state") as Dictionary).get(quest, -1)))
+
+
+func _make_meter() -> void:
+	meter_box = Control.new()
+	meter_box.custom_minimum_size = METER_SIZE
+	meter_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var frame: Texture2D = UiDialogLib.frame("Console_ObjectiveMeter_Frame")
+	var fill: Texture2D = UiDialogLib.frame("Console_ObjectiveMeter_Fill_Full_Red")
+	if fill != null:
+		var bar := TextureProgressBar.new()
+		bar.texture_progress = fill
+		bar.texture_under = UiDialogLib.frame("Console_ObjectiveMeter_Fill_Empty")
+		bar.nine_patch_stretch = true
+		meter_bar = bar
+	else:  # a game without the console's pictures: a plain bar (ours)
+		var bar := ProgressBar.new()
+		bar.show_percentage = false
+		meter_bar = bar
+	meter_bar.max_value = 1.0
+	meter_bar.step = 0.0
+	meter_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	meter_box.add_child(meter_bar)
+	meter_bar.position = METER_BAR.position
+	meter_bar.size = METER_BAR.size
+	if frame != null:
+		var rim := TextureRect.new()
+		rim.texture = frame
+		rim.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		rim.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		meter_box.add_child(rim)
+		rim.size = METER_SIZE
+	meter_title = Label.new()
+	meter_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	meter_title.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	meter_title.add_theme_font_size_override("font_size", METER_FONT_SIZE)
+	if line_font != null:
+		meter_title.add_theme_font_override("font", line_font)
+	meter_title.clip_text = true
+	meter_box.add_child(meter_title)
+	meter_title.size = METER_SIZE
+	lines.add_sibling(meter_box)
 
 
 ## " (n/m)" for the first counted objective of the step's sets, "" when none counts.

@@ -162,6 +162,9 @@ bool parse_quest(const uint8_t *data, size_t size, const std::string &build, Que
 			out.bounty_required_scene_2_world = v.i32(RECORD + 0x108);
 			out.bounty_label_2 = v.i32(RECORD + 0x10C);
 		}
+		if (v.size >= RECORD + 0x114) {
+			out.bounty_conductor = v.i32(RECORD + 0x110);
+		}
 		for (uint64_t at : records(v, RECORD + 0x58, STEP, "quest steps")) {
 			QuestStep step;
 			step.name = text(v, at + 8);

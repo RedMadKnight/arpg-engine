@@ -762,7 +762,10 @@ func _gather(inst: Dictionary, inside: Callable, about := Vector3.ZERO, reach :=
 	# only what a blow may reach: a town's or a bog's thousands of plain things are never a target
 	var no_side := bool(inst.get("only_aimed", false))  # (a creature on no side: only the one it is aimed at)
 	var things := hero_side and bool(inst["wreckables"]) and not bool(main.call("_ignores_wreckables", String(inst["power"])))
-	for one: Variant in (main.call("blow_targets", things) if not bool(inst.get("players_only", false)) and not no_side else []):
+	var some: Array = []
+	if not bool(inst.get("players_only", false)) and not no_side:
+		some = main.call("blow_targets", things) if reach == INF else main.call("blow_targets_near", things, about, reach)
+	for one: Variant in some:
 		if not is_instance_valid(one) or not (one as Node3D).visible:
 			continue
 		var p := one as Node3D
@@ -4049,6 +4052,7 @@ func _hydra_actors() -> void:
 			main.call("_leap", to, 0.1)
 		else:
 			p.position = to
+			main.set("actor_cells_at", -1000000)  # its cell is another now
 		return [])
 
 

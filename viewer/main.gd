@@ -785,6 +785,8 @@ func _clear_model() -> void:
 	marked = []
 	by_actor_of = null
 	targets_of = null
+	awake_wanderers = []
+	awake_size = 0
 	actor_cells_of = null
 	cells_new = []
 	targets_new = []
@@ -16246,8 +16248,8 @@ func _world_layout(g: Object, name: String) -> Dictionary:
 			return w
 		if not laid.get("labels_failed", false):
 			break
-	if not (made.get("failed", []) as Array).is_empty():
-		push_warning("%s: generated without %s" % [name, made["failed"]])
+	if not (made.get("failed", []) as Array).is_empty() or int(made.get("short", 0)) > 0:
+		push_warning("%s: generated without %s, %d spokes short" % [name, made["failed"], int(made.get("short", 0))])
 	if laid.get("labels_failed", false):
 		push_warning("%s: its label rules were not all met" % name)
 	label_games[name]["labels"] = laid.get("labels", PackedInt32Array())
@@ -20383,24 +20385,70 @@ var target_folk: Array = []
 var target_things: Array = []
 
 
+## The bigger ones, looked at from any distance (blow_targets_near).
+const BIG_TARGET := 12.0
+var target_big: Array = []
+
+
 func blow_targets(things: bool) -> Array:
+	_sort_targets()
+	return target_folk + target_things if things else target_folk.duplicate()  # (a blow's dead leave it)
+
+
+## Those of them a blow within `reach` of `about` (game space) may reach: the ones in the cells round it, the
+## creatures awake (they may have moved since the cells were sorted) and the big ones. A missile asked all of
+## a wide world's thousands at each step of its flight, 10 ms.
+func blow_targets_near(things: bool, about: Vector3, reach: float) -> Array:
+	var space: Node3D = walker.get_parent() as Node3D if walker != null and is_instance_valid(walker) else null
+	if space == null:
+		return blow_targets(things)
+	_sort_targets()
+	_sort_actor_cells(space)
+	var out := {}
+	var r := reach + BIG_TARGET + ON_SCREEN_MARGIN
+	if pow(2.0 * r / ACTOR_CELL, 2.0) > maxi(actor_cells.size(), 64):  # more cells than there are: all of them
+		return blow_targets(things)
+	for y in range(floori((about.y - r) / ACTOR_CELL), floori((about.y + r) / ACTOR_CELL) + 1):
+		for x in range(floori((about.x - r) / ACTOR_CELL), floori((about.x + r) / ACTOR_CELL) + 1):
+			for piece: Variant in actor_cells.get(Vector2i(x, y), []):
+				if is_instance_valid(piece) and not (piece as Node3D).has_meta("no_world_actor") and _blow_target(piece, things):
+					out[piece] = true
+	for w: Dictionary in awake_wanderers:
+		var piece: Variant = w["piece"]
+		if is_instance_valid(piece) and not (piece as Node3D).has_meta("no_world_actor") and _blow_target(piece, things):
+			out[piece] = true
+	for piece: Variant in target_big:
+		if is_instance_valid(piece) and _blow_target(piece, things):
+			out[piece] = true
+	return out.keys()
+
+
+func _blow_target(piece: Node3D, things: bool) -> bool:
+	if piece.get_meta("creature", false):
+		return true
+	if not things:
+		return false
+	var known: Variant = breakable_cache.get(String(piece.get_meta("actor", "")))
+	return known == null or bool(known[0])
+
+
+func _sort_targets() -> void:
 	var news := targets_new
 	targets_new = []
 	if _actors_mark() != targets_of:
 		targets_of = _actors_mark()
 		target_folk = []
 		target_things = []
+		target_big = []
 		news = world_actors
 	for piece: Variant in news:
 		if not is_instance_valid(piece):
 			continue
-		if (piece as Node3D).get_meta("creature", false):
-			target_folk.append(piece)
-		else:
-			var known: Variant = breakable_cache.get(String((piece as Node3D).get_meta("actor", "")))
-			if known == null or bool(known[0]):
-				target_things.append(piece)
-	return target_folk + target_things if things else target_folk.duplicate()  # (a blow's dead leave it)
+		if not _blow_target(piece, true):
+			continue
+		(target_folk if (piece as Node3D).get_meta("creature", false) else target_things).append(piece)
+		if _size(piece) > BIG_TARGET:
+			target_big.append(piece)
 
 
 func _step_quest_marks(delta: float) -> void:
@@ -22023,6 +22071,7 @@ func warp_beside(piece: Node3D, to: Vector3) -> void:
 		if walk_map.is_open(cell):
 			spot = walk_map.centre_of(cell)
 	piece.position = spot
+	actor_cells_at = -1000000  # its cell is another now
 	_move_body(piece)
 	for w: Dictionary in wanderers:
 		if w["piece"] == piece:
@@ -27804,7 +27853,7 @@ func _actor_gone(piece: Node3D) -> void:
 	var before := _actors_mark()
 	world_actors.erase(piece)
 	piece.set_meta("no_world_actor", true)  # (it stays in its cell till they are sorted again)
-	for list: Array in [cells_new, targets_new, folk_new, target_folk, target_things, folk, on_screen,
+	for list: Array in [cells_new, targets_new, folk_new, target_folk, target_things, target_big, folk, on_screen,
 			by_actor.get(String(piece.get_meta("actor", "")), [])]:
 		list.erase(piece)
 	_lists_go_on(before)

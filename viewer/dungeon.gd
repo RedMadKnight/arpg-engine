@@ -1358,7 +1358,7 @@ func _grow(i: int, anchors: Array, count: int, tags: Dictionary, branch: bool) -
 					return _fits(o[0] + STEP[o[1]], 15))
 			if options.is_empty():
 				return
-		if not branch:  # a spoke goes no way of weight 0
+		if not branch and DIRS.any(func(d: int) -> bool: return int(tags.get(TAG_WEIGHT[d], 100)) > 0):  # a spoke goes no way of weight 0
 			options = options.filter(func(one: Array) -> bool: return int(tags.get(TAG_WEIGHT[one[1]], 100)) > 0)
 			if options.is_empty():
 				return
@@ -1736,7 +1736,7 @@ func _end_lost(i: int, commands: Array) -> bool:
 func _ends(tags: Dictionary) -> Array:
 	var own := int(tags.get(TAG_SET, MAIN_SET))
 	return [] if own == MAIN_SET else (gen.get("tiles", []) as Array).filter(func(t: Dictionary) -> bool:
-		return int(t.get("tile_set", 0)) == own and _bits(int(t.get("exits", 0))) == 1)
+		return int(t.get("tile_set", 0)) == own and _fits_one(t) and _bits(int(t.get("exits", 0))) == 1)
 
 
 ## Whether a fixed tile is sure of a border tile in the cell `step` away: whichever of its type is laid in

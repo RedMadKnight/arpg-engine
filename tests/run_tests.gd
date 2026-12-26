@@ -39,6 +39,7 @@ func _run() -> void:
 	_step_over_checks()
 	_escort_checks()
 	_spoke_end_checks()
+	_near_target_checks()
 	_blocking_checks()
 	_reparent_checks()
 	_let_go_checks()
@@ -1251,6 +1252,47 @@ func _spoke_end_checks() -> void:
 			lost += 1
 	check(lost == 0, "a spoke ends in a tile of its set, or the layout is laid again (%d of 60 lost)" % lost)
 
+
+
+## A blow's possible targets by place (main.gd blow_targets_near): all that the whole list has within its reach,
+## also one that ran since the cells were sorted, a thing that breaks and a big one's edge; not the far ones.
+func _near_target_checks() -> void:
+	var main: Node = (load("res://viewer/main.gd") as GDScript).new()
+	var space := Node3D.new()
+	var hero := Node3D.new()
+	space.add_child(hero)
+	main.walker = hero
+	main.breakable_cache = {"Pot": [true], "Rock": [false]}
+	main.actor_radius_cache = {"Foe": 2.0, "Huge": 50.0, "Pot": 1.0, "Rock": 1.0}
+	var put := func(actor: String, x: float, creature: bool) -> Node3D:
+		var p := Node3D.new()
+		p.position = Vector3(x, 0, 0)
+		p.set_meta("actor", actor)
+		if creature:
+			p.set_meta("creature", true)
+		space.add_child(p)
+		main.world_actors.append(p)
+		return p
+	var near: Node3D = put.call("Foe", 8.0, true)
+	var far: Node3D = put.call("Foe", 400.0, true)
+	var ran: Node3D = put.call("Foe", 500.0, true)
+	var huge: Node3D = put.call("Huge", -110.0, true)
+	var pot: Node3D = put.call("Pot", -6.0, false)
+	var rock: Node3D = put.call("Rock", 5.0, false)
+	main.awake_wanderers = [{"piece": ran}]
+	main.blow_targets_near(true, Vector3.ZERO, 10.0)
+	ran.position = Vector3(3, 0, 0)
+	var got: Array = main.blow_targets_near(true, Vector3.ZERO, 10.0)
+	check([near, ran, huge, pot].all(func(p: Node3D) -> bool: return got.has(p)) and not got.has(far) and not got.has(rock),
+			"a blow's targets by place are all that are near, moved or big")
+	var folk: Array = main.blow_targets_near(false, Vector3.ZERO, 10.0)
+	check(not folk.has(pot) and folk.has(near), "without things that break when it takes none")
+	check((main.blow_targets_near(true, Vector3.ZERO, 1.0e7) as Array).has(far), "a reach over all the world takes all of it")
+	main.warp_beside(far, Vector3(2, 0, 0))
+	check((main.blow_targets_near(true, Vector3.ZERO, 10.0) as Array).has(far), "one warped there is found at once")
+	main.walker = null
+	space.free()
+	main.free()
 
 
 ## An escort too far from the hero to come through the portal waits in the world left, and follows again

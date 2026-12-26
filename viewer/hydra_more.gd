@@ -644,6 +644,8 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 			return
 		var piece: Node3D = piece_of.call(what) if what is float else null
 		if piece != null:
+			if not on:
+				main.call("quest_actor", piece, false)
 			var had: Variant = piece.get_meta("map_icon") if piece.has_meta("map_icon") else null
 			piece.set_meta("map_icon", (had if had is String else MinimapLib.DESTINATION) if on else false)
 			map.call("icons_changed")
@@ -656,6 +658,11 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 		return [])
 	h.set_value("MinimapDeactivateMarker", func(a: Array) -> Array:
 		mark.call(Lua._arg(a, 0), false)
+		return [])
+	h.set_value("RegisterQuestActor", func(a: Array) -> Array:  # (actor, on): the hero is shown to it
+		var piece: Node3D = piece_of.call(Lua._arg(a, 0))
+		if piece != null:
+			main.call("quest_actor", piece, a.size() < 2 or Lua._arg(a, 1) == true)
 		return [])
 	h.set_value("MinimapSetIcon", func(a: Array) -> Array:  # (actor, icon name)
 		var piece: Node3D = piece_of.call(Lua._arg(a, 0))

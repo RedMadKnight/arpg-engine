@@ -2311,6 +2311,7 @@ func _area_parent(area: String) -> String:
 
 ## The hero used a gizmo (a door, a lever).
 func operated(piece: Node3D) -> void:
+	main.call("quest_actor", piece, false)
 	var actor := String(piece.get_meta("actor", ""))
 	quests.happened("actor", actor)
 	told_actor = actor
@@ -3502,7 +3503,7 @@ func _build_hydra() -> void:
 					inside_ids.append(other)
 		return [_table(inside_ids)])
 	# preload hints and calls on what we do not have: done as nothing
-	for hint in ["ReferenceEffectGroup", "ReferenceConversation", "ReferenceQuest", "RegisterQuestActor"]:
+	for hint in ["ReferenceEffectGroup", "ReferenceConversation", "ReferenceQuest"]:
 		h.set_value(hint, func(_a: Array) -> Array: return [])
 	h.set_value("PlayerGetCurrentHireling", func(_a: Array) -> Array: return [null])  # no hireling
 	h.set_value("PlayerLearnLore", func(a: Array) -> Array:  # (player, lore entry): kept as a flag

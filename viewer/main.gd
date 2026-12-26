@@ -8148,6 +8148,25 @@ func boss_encounter_running() -> bool:
 	return not boss_run.is_empty() and _in_boss_worlds(boss_run["e"])
 
 
+## An actor the quest points to (RegisterQuestActor), until it is used, dies or a script says no: its icon
+## on the minimap (minimap.gd quest_actors) and, a creature, the game's ring at its feet.
+const QUEST_RING := "actor_questMob_indicator"
+func quest_actor(piece: Node3D, on: bool) -> void:
+	if on == piece.has_meta("quest_actor"):
+		return
+	if not on:
+		if effect_groups != null and int(piece.get_meta("quest_actor")) != 0:
+			effect_groups.call("remove", int(piece.get_meta("quest_actor")))
+		piece.remove_meta("quest_actor")
+		return
+	var ring := 0
+	if effect_groups != null and piece.get_meta("creature", false):
+		ring = int(effect_groups.call("play", QUEST_RING, piece, piece.position))
+	piece.set_meta("quest_actor", ring)
+	if minimap != null:
+		(minimap.quest_actors as Array).append(piece)
+
+
 ## The players of the running encounter (BossEncounterGetPlayers): the hero while it takes part.
 func boss_players() -> Array:
 	return [1.0] if not boss_run.is_empty() and bool(boss_run["in"]) else []
@@ -10621,6 +10640,7 @@ func _crawler_out(target: Variant) -> void:
 
 
 func _die(g: Object, piece: Node3D) -> void:
+	quest_actor(piece, false)
 	_interrupt_swing(piece)  # (braki2 248)
 	piece.set_meta("dead", true)
 	_los_show(piece, true)  # a corpse is always drawn (braki2 410)

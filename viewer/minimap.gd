@@ -35,6 +35,9 @@ const ICON := 18.0           # pixels
 const DESTINATION := "Textures\\MapIconMarkerDestination.tex"
 const WAY_ON := "Textures\\Marker_DungeonExit.tex"        # a way on (ours: the game's own icons)
 const WAY_BACK := "Textures\\Marker_DungeonEntrance.tex"  # a way back
+const QUEST_MONSTER := "Textures\\Marker_Hostile.tex"  # an actor the quest points to (main.gd quest_actor)
+const QUEST_GIZMO := "Textures\\MarkerQuestDot.tex"
+const QUEST_SEEN := 160.0  # game units from the hero (ours: the game's as far as the player's machine is told of it)
 const WAYS_POINTED := 3  # a world with no more ways than this points to them from the map's edge
 const TAG_ACTOR_ICON := 0x70000
 const TAG_MARK_ICON := 0x86000
@@ -50,6 +53,7 @@ const BIG_MOST := 2000.0     # its zoom's limits (ours)
 const BIG_LEAST := 60.0
 
 var main: Node = null
+var quest_actors: Array = []    # the actors registered; dropped when no longer so
 var walk_of: Object = null      # the walk map the tiles belong to
 var world := ""
 var tiles := {}                 # Vector2i tile -> {"seen": PackedByteArray, "img": Image, "tex": ImageTexture}
@@ -441,6 +445,16 @@ func _draw() -> void:
 		var p: Vector2 = to_map.call(Vector2(at.x, at.y))
 		if inside.call(p) and _explored(at):
 			_draw_icon(_icon(name), p)
+	quest_actors = quest_actors.filter(func(q: Variant) -> bool: return is_instance_valid(q) and q.has_meta("quest_actor"))
+	for q: Node3D in quest_actors:
+		if not q.is_visible_in_tree() or Vector2(q.position.x, q.position.y).distance_to(hero) > QUEST_SEEN:
+			continue
+		var p: Vector2 = to_map.call(Vector2(q.position.x, q.position.y))
+		if inside.call(p):
+			_draw_icon(_icon(QUEST_MONSTER if q.get_meta("creature", false) else QUEST_GIZMO), p)
+		else:  # the ordinary arrow at the edge, toward it
+			var d := p - centre
+			_draw_icon(_icon(DESTINATION), centre + d * minf(edge.x / maxf(absf(d.x), 0.001), edge.y / maxf(absf(d.y), 0.001)))
 	# the world's minimap markers while their quest range holds
 	var g: Object = main.call("_native_game")
 	for m: Dictionary in main.get("map_marks"):

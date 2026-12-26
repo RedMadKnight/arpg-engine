@@ -22296,7 +22296,7 @@ func _pick_skill(w: Dictionary, piece: Node3D, distance: float) -> Dictionary:
 ## (_step_hunter, _brain_summon), then takes one again.
 func _step_skills(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float) -> void:
 	var to_hero := walker.position - piece.position
-	if not w.has("skill_taken"):
+	if not w.has("skill_taken") or not w.has("act"):  # (forgotten as the hero rises or its tether lets it go)
 		var k := _pick_skill(w, piece, Vector2(to_hero.x, to_hero.y).length())
 		if not k.is_empty() and float(k.get("timer", 0.0)) > 0.0:
 			if not w.has("skill_timers"):

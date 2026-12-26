@@ -37,6 +37,7 @@ struct QuestObjective {
 	int32_t row[2] = { -1, -1 };  // row ids (+0x20, +0x24): an item's GBID
 	std::string text_1, text_2;
 	bool hidden = false;
+	uint32_t flags = 0;  // +0x4C: bit 1 marks the actors it is about on the minimap; bit 4 not known
 };
 
 struct QuestObjectiveSet {
@@ -75,6 +76,7 @@ struct Quest {
 	int32_t bounty_act = -1, bounty_kind = -1, bounty_reward_tier = 0, bounty_world = -1;
 	int32_t bounty_actor = -1, bounty_actor_world = -1, bounty_actor_area = -1;
 	int32_t bounty_required_scene = -1, bounty_required_scene_world = -1;
+	float bounty_ping_time = 60.0f;  // +0x118: seconds in its area until its target is pinged from any range
 	int32_t bounty_conductor = -1;  // the scene that runs while the bounty is open (Conductor SNO)
 	int32_t bounty_label = -1, bounty_label_2 = -1, bounty_required_scene_2 = -1, bounty_required_scene_2_world = -1;  // marker set labels (-1 none)
 	std::vector<QuestObjectiveSet> unassigned;

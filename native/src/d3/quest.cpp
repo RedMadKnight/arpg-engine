@@ -65,6 +65,7 @@ void read_objectives(const bin::View &file, uint64_t pair_at, std::vector<QuestO
 		ob.text_1 = text(file, o + 0x30);
 		ob.text_2 = text(file, o + 0x40);
 		ob.hidden = file.i32(o + 0x48) != 0;
+		ob.flags = file.u32(o + 0x4C);
 		out.push_back(std::move(ob));
 	}
 }
@@ -165,6 +166,9 @@ bool parse_quest(const uint8_t *data, size_t size, const std::string &build, Que
 		}
 		if (v.size >= RECORD + 0x114) {
 			out.bounty_conductor = v.i32(RECORD + 0x110);
+		}
+		if (v.size >= RECORD + 0x11C) {
+			out.bounty_ping_time = v.f32(RECORD + 0x118);
 		}
 		for (uint64_t at : records(v, RECORD + 0x58, STEP, "quest steps")) {
 			QuestStep step;

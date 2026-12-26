@@ -724,6 +724,13 @@ func objective_met(quest: String, set_index: int, o: Dictionary) -> bool:
 	return int(progress.get(_key(quest, step, str(set_index), o), 0)) >= _needed(o)
 
 
+## The same of a bonus set of the current step (its index in bonus_sets).
+func bonus_met(quest: String, bonus_index: int, o: Dictionary) -> bool:
+	var step := int(state.get(quest, START))
+	return progress.has("%s|%d|b%d|done" % [quest, step, bonus_index]) \
+			or int(progress.get(_key(quest, step, "b%d" % bonus_index, o), 0)) >= _needed(o)
+
+
 ## Bonus objective sets (step bonus_sets): counted as the sets are; met, they are done for the step.
 func _count_bonus(q: String, step: int, kind: String, what: String) -> void:
 	var bonus: Array = step_info(q, step).get("bonus_sets", [])

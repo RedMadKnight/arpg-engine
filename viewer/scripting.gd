@@ -1302,7 +1302,7 @@ func _catch_up(name: String) -> void:
 					or (ev == EV_CONV_FINISHED and int(f["kind"]) == FILTER_CONVERSATION and (talks_done.has(int(f["value"])) \
 						or _talk_past(int(f["value"]))))
 			if past:
-				_fire_conductor(name, ev, [float(int(f["value"])), PLAYER] if ev == EV_GROUP_KILLED else [_npc_of(int(f["value"])), PLAYER, String(f["text"])],
+				_fire_conductor(name, ev, [_group_said(_signed(int(f["value"]))), PLAYER] if ev == EV_GROUP_KILLED else [_npc_of(int(f["value"])), PLAYER, String(f["text"])],
 						func(m: Dictionary) -> bool: return is_same(m, msg))
 				return  # the lists changed: a next phase catches up on its own
 
@@ -2401,6 +2401,19 @@ func removed(piece: Node3D) -> void:
 	_leaves_groups(a, piece, -1.0)
 
 
+## A group as Group Killed tells it to the handlers: by its name (braki2 _opis_act1_script_calls 3; a
+## cursed chest's scene compares it with its waves' before it calls the next one), looked for among the
+## quests' and the running conductors' texts; its hash when none names it.
+func _group_said(gh: int) -> Variant:
+	var name := _group_name(gh)
+	if name.is_empty():
+		for cn: String in conductors:
+			for text: String in _words_of("con|" + cn, (conductors[cn]["info"] as Dictionary).get("chunk", {})).values():
+				if hash33_ci(text) == gh:
+					return text
+	return float(gh) if name.is_empty() else name
+
+
 ## `a` (its body `piece`) is out of its groups: one with nobody left is killed, `by` whom.
 func _leaves_groups(a: Dictionary, piece: Node3D, by: float) -> void:
 	for gh: int in a.get("groups", []):
@@ -2420,8 +2433,9 @@ func _leaves_groups(a: Dictionary, piece: Node3D, by: float) -> void:
 				quests.happened("group", name)
 			_note("group %d killed" % gh)
 			groups_dead[gh] = true
+			var said: Variant = _group_said(gh)
 			for other: float in actors.keys():
-				_fire(other, EV_GROUP_KILLED, [float(gh), by], func(msg: Dictionary) -> bool:
+				_fire(other, EV_GROUP_KILLED, [said, by], func(msg: Dictionary) -> bool:
 					for f: Dictionary in msg["filters"]:
 						if int(f["kind"]) == FILTER_GROUP:
 							return _signed(int(f["value"])) == gh
@@ -2438,20 +2452,25 @@ func _placed_foe(id: float) -> bool:
 ## Objective 14 (Kill Monster From Group): each group of the dead (its marker's primary and secondary
 ## group, the groups it was spawned into) by name, once.
 func _group_members_killed(piece: Node3D) -> void:
+	var told := {}
+	for gh: int in group_hashes(piece):
+		var name := _group_name(gh)
+		if not name.is_empty() and not told.has(name.to_lower()):
+			told[name.to_lower()] = true
+			quests.happened("group_member", name)
+
+
+## The groups an actor belongs to (its marker's, those it was spawned into), by their names' hashes.
+func group_hashes(piece: Node3D) -> Array:
 	if not piece.has_meta("script_id") or not actors.has(float(piece.get_meta("script_id"))):
-		return
+		return []
 	var a: Dictionary = actors[float(piece.get_meta("script_id"))]
 	var hashes: Array = (a.get("groups", []) as Array).duplicate()
 	var tags: Dictionary = a["marker"].get("tags", {})
 	for t in [TAG_PRIMARY_GROUP, TAG_SECONDARY_GROUP]:
 		if tags.has(t) and not hashes.has(int(tags[t])):
 			hashes.append(int(tags[t]))
-	var told := {}
-	for gh: int in hashes:
-		var name := _group_name(gh)
-		if not name.is_empty() and not told.has(name.to_lower()):
-			told[name.to_lower()] = true
-			quests.happened("group_member", name)
+	return hashes
 
 
 ## Objective 16: a rare counts at once, a champion when its pack has no member left alive.
@@ -2481,7 +2500,7 @@ func _area_parent(area: String) -> String:
 
 ## The hero used a gizmo (a door, a lever).
 func operated(piece: Node3D) -> void:
-	main.call("quest_actor", piece, false)
+	main.call("quest_actor", piece, false, "")
 	var actor := String(piece.get_meta("actor", ""))
 	quests.happened("actor", actor)
 	told_actor = actor
@@ -2509,7 +2528,7 @@ var refused := false  # a script answered Gizmo Can Operate with false
 func _operated_by(id: Variant, piece: Variant, by: Variant) -> void:
 	if not is_instance_valid(piece) or not id is float or not actors.has(id):
 		return
-	main.call("quest_actor", piece, false)
+	main.call("quest_actor", piece, false, "")
 	told_actor = String((piece as Node3D).get_meta("actor", ""))
 	if by is float:
 		quests.happened("actor", told_actor)
@@ -4005,7 +4024,8 @@ func _more_hydra(h: Lua.LuaTable) -> void:
 		var marker: Dictionary = actors[at_id]["marker"] if actors.has(at_id) else {"position": _position(at_id), "tags": {}}
 		var nid := _spawn_actor(monster, _spawn_place(at_id, a), _unnamed(marker, at_id), [], _creature_at(at_id), at_id)
 		return [nid if nid >= 0.0 else null])
-	# (actor[, group]): those its links lead to (of that group), enabled
+	# (actor[, group]): those its links lead to (of that group), enabled; a spawner whose AI is off waits on
+	# for its own ActorEnableAI (a cursed chest's waves: all are enabled at first, then woken wave by wave)
 	for name: String in ["ActorsEnableLinkedByActorInGroup", "ActorsEnableLinkedByActor"]:
 		h.set_value(name, func(a: Array) -> Array:
 			var list := _linked(Lua._arg(a, 0), Lua.to_text(Lua._arg(a, 1)) if name.ends_with("InGroup") else "")
@@ -4013,8 +4033,6 @@ func _more_hydra(h: Lua.LuaTable) -> void:
 				if id is float and actors.has(id):
 					actors[id]["hidden"] = false
 					_way_opened(id, true)
-					if spawners.has(id):
-						actors[id]["dormant"] = false
 			apply_ranges()
 			return [_table(list)])
 	h.set_value("ActorSetInvisible", func(a: Array) -> Array:  # (actor, on)

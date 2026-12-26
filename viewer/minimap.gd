@@ -72,6 +72,7 @@ var small_home: Control = null  # the game's minimap frame's place for it (main.
 var was_shown := true
 var marks_on := {}              # a world marker's hash -> shown (true) or hidden (false) by a script
 var arrows_on := {}             # a world marker's hash -> its arrow at the edge on or off
+var sought: Array = []          # what the bounties ping (objectives.gd): actors and places
 var pings := []                 # [{"what": Node3D or Vector3, "until": seconds}]
 var icon_entries: Array = []    # the world's script entries that may show an icon (_icon_entries)
 var icon_list: Variant = null   # the entries list they were taken from
@@ -215,6 +216,7 @@ func _new_world(walk: Object) -> void:
 	marks_on.clear()
 	arrows_on.clear()
 	pings.clear()
+	sought = []
 	recentre()
 	world = String(main.current_hero.get("world", ""))
 	tiles = {}
@@ -494,7 +496,9 @@ func _draw() -> void:
 	var now := Time.get_ticks_msec() / 1000.0
 	pings = pings.filter(func(p: Dictionary) -> bool:
 		return now < float(p["until"]) and (not (p["what"] is Object) or is_instance_valid(p["what"])))
-	for pg: Dictionary in pings:
+	for pg: Dictionary in pings + sought.map(func(what: Variant) -> Dictionary: return {"what": what}):
+		if pg["what"] is Object and not is_instance_valid(pg["what"]):
+			continue
 		var at: Vector3 = (pg["what"] as Node3D).position if pg["what"] is Node3D else pg["what"]
 		var p: Vector2 = to_map.call(Vector2(at.x, at.y))
 		if not inside.call(p):

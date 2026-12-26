@@ -367,6 +367,26 @@ func _bounty_checks(QS: GDScript, obj: Callable) -> void:
 	qb.happened("conversation", "Tyrael")
 	check(counter.turnin_state(1) == 2, "the talk with Tyrael ends it")
 	counter.free()
+	var OL := load("res://viewer/objectives.gd")
+	var hunt := func(uid: int, kind: int, target: String, text: String, flags: int) -> Dictionary:
+		var o: Dictionary = obj.call(kind, uid, target)
+		o["text_1"] = text
+		o["flags"] = flags
+		return o
+	var qm = QS.new()
+	qm.infos["M"] = {"type": 2, "unassigned": [], "steps": [{"uid": 1, "name": "Hunt", "flags": 0, "bonus_sets": [
+			{"objectives": [hunt.call(6, 2, "Extra", "", 2)]}],
+			"sets": [{"next_step": 3, "objectives": [hunt.call(1, 2, "Boss", "", 18), hunt.call(2, 3, "Lever", "", 18),
+			hunt.call(3, 2, "Other", "", 16), hunt.call(4, 14, "", "Wave", 2), hunt.call(5, 18, "W", "", 18)]}]}]}
+	qm.state["M"] = 1
+	var pointed: Dictionary = OL.sought(OL.waited(qm), "w")
+	check(pointed["actors"].keys() == ["boss", "extra"] and pointed["gizmos"].keys() == ["lever"] and pointed["clear"] and pointed["last"] \
+			and pointed["groups"].keys() == [load("res://viewer/scripting.gd").hash33_ci("wave")],
+			"what an objective flagged to be marked is about (%s)" % [pointed])
+	qm.happened("actor", "Lever")
+	qm.happened("monster", "Extra")
+	pointed = OL.sought(OL.waited(qm), "elsewhere")
+	check(pointed["gizmos"].is_empty() and pointed["actors"].size() == 1 and not pointed["clear"], "... not once it is met, a world only while in it")
 	var QT := load("res://viewer/quest_tracker.gd")
 	check(QT.counted("Freed: {Done} / {NEEDED} ({left})", 3, 5) == "Freed: 3 / 5 (2)" and QT.counted("No {c_red}mark{/c}", 1, 2) == "No {c_red}mark{/c}",
 			"a quest text's own counters are filled in")

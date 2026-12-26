@@ -1663,6 +1663,7 @@ Dictionary D3Game::quest_info(const String &name) {
 				od["text_1"] = from_latin1(o.text_1);
 				od["text_2"] = from_latin1(o.text_2);
 				od["hidden"] = o.hidden;
+				od["flags"] = int64_t(o.flags);
 				obs.push_back(od);
 			}
 			sd["objectives"] = obs;
@@ -1712,6 +1713,7 @@ Dictionary D3Game::quest_info(const String &name) {
 	out["bounty_actor_area"] = from_latin1(group_path(22, q.bounty_actor_area));
 	out["bounty_required_scene"] = int64_t(q.bounty_required_scene);  // a Scene handle (-1 none; braki2 136)
 	out["bounty_required_scene_world"] = from_latin1(group_path(48, q.bounty_required_scene_world));
+	out["bounty_ping_time"] = q.bounty_ping_time;
 	out["bounty_conductor"] = from_latin1(group_path(54, q.bounty_conductor));  // ("" none)
 	out["bounty_label"] = q.bounty_label;  // the marker set labels it needs, the second's with its scene's world
 	out["bounty_label_2"] = q.bounty_label_2;
@@ -3206,6 +3208,12 @@ Dictionary D3Game::world_info(const String &name, const Array &placed, const Dic
 		for (const d3::SceneEntry &e : world.scene_entries()) {
 			potential.emplace_back();
 			places.emplace_back(e.position[0], e.position[1]);
+			// a generated world's cap (dungeon.gd: a dead end nobody walks into) takes no label: a waypoint or an
+			// event there could not be reached
+			const size_t at = potential.size() - 1;
+			if (at < size_t(placed.size()) && bool(Dictionary(placed[int64_t(at)]).get("cap", false))) {
+				continue;
+			}
 			auto info = scenes.find(e.handle);
 			for (uint32_t h : info == scenes.end() ? std::vector<uint32_t>() : info->second.marker_sets) {
 				auto set = sets.find(h);

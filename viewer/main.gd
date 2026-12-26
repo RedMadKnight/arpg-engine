@@ -1486,6 +1486,7 @@ func _show_native_world(name: String) -> void:
 	here_waypoints.clear()
 	here_waypoint_turns.clear()
 	here_waypoint_detect.clear()
+	label_spots.clear()
 	ways.clear()
 	map_marks.clear()
 	way_target = {}
@@ -1508,6 +1509,8 @@ func _show_native_world(name: String) -> void:
 	var marked := 0
 	for m: Dictionary in marks:
 		marked += 1
+		if int(m.get("label", -1)) != -1 and not m.get("conditional", false):
+			(label_spots.get_or_add(int(m["label"]), []) as Array).append(m["position"])
 		_loading_tick(0.45 + 0.45 * marked / maxf(marks.size(), 1.0))
 		var actor := String(m.get("actor", ""))
 		if actor.is_empty():
@@ -3334,6 +3337,7 @@ func _bounties_of_game(g: Object) -> Dictionary:
 	return out
 
 
+const ObjectivesLib := preload("res://viewer/objectives.gd")
 const BountiesLib := preload("res://viewer/bounties.gd")
 var bounties: Node = null           # its turn-in quests, lists and window
 var bounty_paid := ""               # what the last bounty step gave (_quest_reward)
@@ -8236,21 +8240,35 @@ func boss_encounter_running() -> bool:
 ## on the minimap (minimap.gd quest_actors) and, a creature, the game's ring at its feet.
 const QUEST_RING := "actor_questMob_indicator"
 var quest_marked := {}  # those marked, by place (_thing_key): marked again when their world is built anew
-func quest_actor(piece: Node3D, on: bool) -> void:
-	if on == piece.has_meta("quest_actor"):
-		return
-	if not on:
+## `by`: who marks it, "script" or "objective" (objectives.gd): the mark stays while one of them holds it;
+## taken off by "": by both. Only a script's is kept for when its world is built anew.
+func quest_actor(piece: Node3D, on: bool, by := "script") -> void:
+	if piece.has_meta("quest_actor"):
 		var had: Array = piece.get_meta("quest_actor")
+		var holds: Dictionary = had[2]
+		if on:
+			if by == "script" and not holds.has(by):
+				had[1] = _thing_key(piece)
+				quest_marked[had[1]] = true
+			holds[by] = true
+			return
+		if by != "objective":
+			quest_marked.erase(had[1])
+		holds.erase(by)
+		if not by.is_empty() and not holds.is_empty():
+			return
 		if effect_groups != null and int(had[0]) != 0:
 			effect_groups.call("remove", int(had[0]))
-		quest_marked.erase(had[1])
 		piece.remove_meta("quest_actor")
+		return
+	if not on:
 		return
 	var ring := 0
 	if effect_groups != null and piece.get_meta("creature", false):
 		ring = int(effect_groups.call("play", QUEST_RING, piece, piece.position))
-	piece.set_meta("quest_actor", [ring, _thing_key(piece)])
-	quest_marked[_thing_key(piece)] = true
+	piece.set_meta("quest_actor", [ring, _thing_key(piece), {by: true}])
+	if by == "script":
+		quest_marked[_thing_key(piece)] = true
 	if minimap != null:
 		(minimap.quest_actors as Array).append(piece)
 
@@ -9294,7 +9312,7 @@ func kill_foe(piece: Node3D, by_hero := false, from_gem := false) -> void:
 func delete_foe(piece: Node3D) -> void:
 	if piece.get_meta("dead", false):
 		return
-	quest_actor(piece, false)
+	quest_actor(piece, false, "")
 	_interrupt_swing(piece)  # one that has not reached its contact
 	if power_scripts != null:
 		power_scripts.call("deleted", piece)
@@ -10781,15 +10799,23 @@ func _crawler_out(target: Variant) -> void:
 			w["hero_on"] = true
 
 
+## Whether an actor is one of the monsters a world is to be cleared of (braki2 _opis_register_quest_actor
+## 3.4): a living foe shown that can be targeted, one burrowed or stealthed for now too; a trap with a
+## monster's file (a cave's slime geyser: a gizmo) is none.
+func _to_clear(piece: Node3D) -> bool:
+	return (piece.visible or piece.get_meta("power_hidden", false)) and _foe(piece) and int(piece.get_meta("untargetable", 0)) <= 0 \
+			and not _untargetable_kind(piece) and _gizmo_of(piece) == -1
+
+
 ## `piece` is gone: with no other foe left in the world, it is cleared (objective 18).
 func _world_cleared(piece: Node3D) -> void:
 	if adventure_mode and quests != null and not world_actors.any(func(p: Node3D) -> bool:
-			return is_instance_valid(p) and p != piece and _foe(p) and not p.get_meta("dead", false)):
+			return is_instance_valid(p) and p != piece and _to_clear(p)):
 		quests.call("happened", "world_cleared", String(current_hero.get("world", "")))
 
 
 func _die(g: Object, piece: Node3D) -> void:
-	quest_actor(piece, false)
+	quest_actor(piece, false, "")
 	_interrupt_swing(piece)  # (braki2 248)
 	piece.set_meta("dead", true)
 	_los_show(piece, true)  # a corpse is always drawn (braki2 410)
@@ -11668,8 +11694,11 @@ func _mount_on_hardpoint(g: Object, piece: Node3D, app: String, hash: int, node:
 	var mount := BoneAttachment3D.new()
 	mount.bone_idx = bone
 	skel.add_child(mount)
-	node.transform = skel.get_bone_global_rest(bone).affine_inverse() \
-			* Transform3D(Basis(hp.get("rotation", Quaternion.IDENTITY) as Quaternion), at)
+	var turn := Basis(hp.get("rotation", Quaternion.IDENTITY) as Quaternion)
+	var rest := skel.get_bone_global_rest(bone)
+	# (a bone that rests at no size has no inverse: at the bone itself)
+	node.transform = Transform3D(turn, Vector3.ZERO) if is_zero_approx(rest.basis.determinant()) \
+			else rest.affine_inverse() * Transform3D(turn, at)
 	mount.add_child(node)
 	node.tree_exited.connect(mount.queue_free, CONNECT_ONE_SHOT)  # gone with what it holds
 	return true
@@ -16365,6 +16394,7 @@ func _world_layout(g: Object, name: String) -> Dictionary:
 		push_warning("%s: its label rules were not all met" % name)
 	label_games[name]["labels"] = laid.get("labels", PackedInt32Array())
 	laid["dungeon"] = made
+	_empty_caps(g, laid, made["placed"])
 	var next_world := ""
 	var next_entrance := -1
 	for c: Dictionary in drlg[0].get("commands", []):  # the exit's, else (an open world's) its group's
@@ -16405,11 +16435,32 @@ func _world_layout(g: Object, name: String) -> Dictionary:
 	return laid
 
 
+## Nothing the hero needs or fights in a generated world's caps (dungeon.gd: dead ends of ours behind a
+## room's open side, which he cannot walk into): their places for gizmos (a waypoint, a chest, an event),
+## their encounters and monsters are left out, and no population is put there.
+func _empty_caps(g: Object, laid: Dictionary, placed: Array) -> void:
+	var caps := {}
+	for i in placed.size():
+		if placed[i].get("cap", false):
+			caps[i] = true
+			laid["scenes"][i]["no_distribution"] = true
+	if caps.is_empty():
+		return
+	laid["markers"] = (laid.get("markers", []) as Array).filter(func(m: Dictionary) -> bool:
+		if not caps.has(int(m.get("scene", -1))):
+			return true
+		var actor := String(m.get("actor", ""))
+		if actor.is_empty():
+			return not _marker_kind(int(m.get("type", -1))) in ["location", "encounter"]
+		return int((g.call("actor_info", actor) as Dictionary).get("type", 0)) != ACTOR_MONSTER)
+
+
 ## What a world's label rules are run with (D3Game.world_info): which of its labelled marker sets are
 ## on (this cellar open, that one boarded up), one draw for a game: its seed is kept until a game is
 ## loaded, with the adventure mode, the labels the open bounties need there and those on in the game's
 ## other worlds as they were at the first visit.
 const LABEL_LAYOUTS := 3
+var label_spots := {}  # a labelled marker set's label -> where its markers stand in the world shown
 var label_games := {}  # world -> {"seed", "open_world", "required", "elsewhere", "labels" on there}
 
 
@@ -24646,13 +24697,7 @@ func _step_hunter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: 
 						get_tree().create_timer(at + 0.001 * n).timeout.connect(_swing_more.bind(piece, swing, power, run, n))
 				piece.set_meta("swing_at", now + last)
 			elif run.is_empty() and not shot and length > 0.0 and g != null and not power.is_empty():
-				for m: Array in _contact_moments(player, true):  # a plain power's further strikes (a double swing), each its own share
-					var n := int(m[0])
-					if n > 0 and SkillsLib.strikes_at(g, power, n) and (power_scripts == null or bool(power_scripts.call("contact_enabled", power, n))):
-						var at := clampf(float(m[1]), contact, maxf(length, contact)) + 0.001 * n
-						piece.set_meta("strikes_until", maxf(float(piece.get_meta("strikes_until", 0.0)), now + at))
-						get_tree().create_timer(at).timeout.connect(
-								_strike_more.bind(piece, swing, power, reach, n))
+				_further_strikes(piece, player, swing, power, reach, contact, length)
 			piece.set_meta("swing_run", run)
 			piece.set_meta("swing_power", power)
 			piece.set_meta("swing_end_at", now + maxf(length, contact))  # its animation over: its End (_spell_end)
@@ -24777,6 +24822,57 @@ func _power_effect(file: String, at: Vector3, yaw := 0.0, linger := 2.0) -> void
 ## is never fired; a scripted power's OnInterrupt runs). Its power's cool-down, when already over,
 ## starts again from now. ---
 
+## A plain power's further strikes (a double swing), each its own share.
+func _further_strikes(piece: Node3D, player: AnimationPlayer, swing: int, power: String, reach: float, contact: float, length: float) -> void:
+	for m: Array in _contact_moments(player, true):
+		var n := int(m[0])
+		if n > 0 and SkillsLib.strikes_at(_native_game(), power, n) and (power_scripts == null or bool(power_scripts.call("contact_enabled", power, n))):
+			var at := clampf(float(m[1]), contact, maxf(length, contact)) + 0.001 * n
+			piece.set_meta("strikes_until", maxf(float(piece.get_meta("strikes_until", 0.0)), _now() + at))
+			get_tree().create_timer(at).timeout.connect(_strike_more.bind(piece, swing, power, reach, n))
+
+
+## A foe's power without a script that another power's script starts (PowerStartPower: a rockworm's
+## PreBurst its BurstOut, which brings it up from under ground): its animation, its built-in effects and
+## its contact, as when its brain casts it (_step_hunter), at once from where it stands, at its enemy: at
+## `target` when that is one it fights (ours: a place given is not aimed at). False when it is an AI action,
+## aimed at another foe, or the foe cannot.
+func start_foe_power(piece: Node3D, power: String, target: Node3D = null) -> bool:
+	var g := _native_game()
+	if g == null or spell_effects == null or piece.get_meta("dead", false) or not _foe(piece) or not bool(g.call("has", power)) \
+			or int(BrainsLib.power_spec(g, power)["action"]) >= 0:
+		return false
+	if target != null and target != piece and target != _enemy(piece):
+		if _foe(target):
+			return false
+		piece.set_meta("enemy", target)
+	var now := _now()
+	var shot := BrainsLib.act_of(g, power) == "ranged"
+	var reach := _monster_reach(piece, power, shot)
+	_interrupt_swing(piece)  # its main action is this one now
+	var length := _power_act(g, piece, power, TAG_ATTACK)
+	var contact := _contact_of(piece, length) if length > 0.0 else 0.0
+	var swing := int(piece.get_meta("swing", 0)) + 1
+	piece.set_meta("swing", swing)
+	for w: Dictionary in wanderers:
+		if w["piece"] == piece:
+			w["acting_until"] = now + maxf(length, contact)
+	if bool(spell_effects.call("leaps", power)):
+		piece.remove_meta("swing_at")
+		spell_effects.call("leap", piece, power, length, reach)
+		return true
+	piece.set_meta("swing_at", now + contact)
+	piece.set_meta("swing_run", {})
+	piece.set_meta("swing_power", power)
+	piece.set_meta("swing_end_at", now + maxf(length, contact))
+	spell_effects.call("begin", piece, power)
+	get_tree().create_timer(contact).timeout.connect(_swing_contact.bind(piece, swing, power, reach, shot, {}))
+	var player := _actor_player(piece)
+	if not shot and length > 0.0 and player != null:
+		_further_strikes(piece, player, swing, power, reach, contact, length)
+	return true
+
+
 ## A swing's contact: lands or shoots when it is still the monster's current swing.
 func _swing_contact(target: Variant, swing: int, power: String, reach: float, shot: bool, run: Dictionary) -> void:
 	if not is_instance_valid(target):
@@ -24792,7 +24888,7 @@ func _swing_contact(target: Variant, swing: int, power: String, reach: float, sh
 		if not piece.get_meta("dead", false) and bool(power_scripts.call("contact_enabled", power, 0)):
 			power_scripts.call("contact", run, 0)
 		if int(run.get("contacts_left", 0)) <= 0:
-			_swing_over(piece, run)
+			_swing_over(piece, run, swing)
 		return
 	piece.remove_meta("swing_at")
 	piece.remove_meta("swing_run")
@@ -24833,12 +24929,13 @@ func _swing_more(target: Variant, swing: int, power: String, run: Dictionary, n:
 	if not (target as Node3D).get_meta("dead", false):
 		power_scripts.call("contact", run, n)
 	if int(run["contacts_left"]) <= 0:
-		_swing_over(target, run)
+		_swing_over(target, run, swing)
 
 
-func _swing_over(piece: Node3D, run: Dictionary) -> void:
-	piece.remove_meta("swing_at")
-	piece.remove_meta("swing_run")
+func _swing_over(piece: Node3D, run: Dictionary, swing: int) -> void:
+	if int(piece.get_meta("swing", 0)) == swing:  # (its contact may have started another: start_foe_power)
+		piece.remove_meta("swing_at")
+		piece.remove_meta("swing_run")
 	power_scripts.call("finish", run)
 
 
@@ -30830,6 +30927,9 @@ func _build_ui() -> void:
 	hud.add_child(quest_tracker)
 	journal = JournalScript.new()
 	hud.add_child(journal)
+	var objectives := ObjectivesLib.new()  # what the quests point at, marked and pinged
+	objectives.main = self
+	add_child(objectives)
 	minimap = Minimap.new()
 	minimap.set("main", self)
 	hud.add_child(minimap)

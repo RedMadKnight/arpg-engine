@@ -3547,17 +3547,19 @@ func _hydra_summons() -> void:
 		return [])
 
 
-## A power started by a script for `owner` (PowerStartPower): its script run at once (no animation, no
-## cost: ours, as the game's free cast); false when it does not run here.
 ## Whether `owner`'s `power` is cooling down (the hero's skill_ready; ours: the others keep none here).
 func _cooling(owner: float, power: String) -> bool:
 	return _piece(owner) == main.walker and float((main.skill_ready as Dictionary).get(power, 0.0)) > _now()
 
 
+## A power started by a script for `owner` (PowerStartPower): its script run at once (no animation, no
+## cost: ours, as the game's free cast); false when it does not run here.
 func _start_power(owner: float, target: Node3D, point: Vector3, power: String, marker := NO_ACTOR) -> bool:
 	var who := _piece(owner)
-	if power.is_empty() or who == null or not runs(power):
+	if power.is_empty() or who == null:
 		return false
+	if not runs(power):  # one without a script: a foe's does what the game's built-in effects do
+		return who != main.walker and bool(main.call("start_foe_power", who, power, target))
 	var run: Dictionary = cast(power, target, point, marker) if who == main.walker else cast_by(power, who, target, point)
 	if run.is_empty():
 		return false

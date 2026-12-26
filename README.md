@@ -389,6 +389,11 @@ Deactivate show or hide a marker whatever its quest range, MinimapEnableMarkerAr
 edge, MinimapSetIcon an actor's icon (an actor activated without one gets the destination icon), and
 MinimapAddPing / AddActorPing a swelling ring at an actor (6 s unless the script gives the time, or
 until RemoveActorPing; ours: the ring and the 6 s). A new world clears them.
+The quests mark things there too (`viewer/objectives.gd`): an objective whose flags say so marks the
+actors it is about, the campaign's as well as the bounties' (a monster, a gizmo, the members of a group,
+the last 15 foes of a world to be cleared), and a bounty pings its target or the way to it within 200
+units, from any distance once the hero has been in its area for the bounty's ping time, a boss always.
+Ours: looked over once a second.
 
 **Companions and aim**: a companion (an actor a script set to follow the hero) fights the foes within
 35 units of the hero, then follows again; its blows take 10% of a foe's life and can kill, the kill
@@ -457,7 +462,7 @@ the act's zones. They are the bounty quests (type 5, act 3000) named `<x>_Bounty
 A bounty waits as a side quest does: it starts when the hero enters its level area. Its step gives
 its own reward (the gold and experience tiers, the bounty's treasure class). Its set is decided by any
 one of its deciding objectives: kill a monster, an event quest done (which then waits too), a group,
-an actor used, a world cleared (objective 18, Kill All Monsters In World, when its last foe dies).
+an actor used, a world cleared (objective 18, Kill All Monsters In World, when the last foe that can be targeted dies; traps do not count).
 Entering an area and Kill Any Monster In Level Area only count towards it. The tracker lists the
 act's bounties while none is under way, ticked when done. The waypoint window shows each at its level
 area's waypoint, those still open first. A finished one opens the game's Bounty Complete window
@@ -827,6 +832,11 @@ class's Player_EnteredGame_Float line. A line a trigger plays as the hero walks 
 Player_EnteredGame_Callout) is said once a game, not at each entry into the world (ours: we build
 the world again at each entry). Text marks `|5he:she;` take the hero's gender, in
 conversations and the quest panel.
+A cursed chest's waves: its scene enables every spawner at first, but one with AI Disabled puts nothing
+out before its own ActorEnableAI, and Group Killed gives its handler the group's name, by which the scene
+knows its wave is dead and calls the next. A monster's power without a script that another
+power's script starts (PowerStartPower) runs with its animation, built-in effects and contact: a rockworm's
+PreBurst starts the BurstOut that brings it up from under ground.
 
 ### Things to break, open and read
 
@@ -1742,7 +1752,7 @@ links, and the empty cells around get the filler tile. A tile whose floor reache
 one of its exits (its navigation's walkable squares 1 to 3 squares in: the cathedral's round rooms,
 trDun_Cath_SE_02 and trDun_Cath_E_Exit_CainIntro) is taken only when no other tile will do, as a
 filler beside that side cuts the room off into the void (ours; the entrance, trDun_Cath_S_02_Stranger,
-has no other: its open west side gets a dead end, a tile whose one exit faces it, in place of the filler).
+has no other: its open west side gets a dead end, a tile whose one exit faces it, in place of the filler; nobody walks into it, so no waypoint, event, chest or monster is put there).
 An open world (commands Add Fields, Add Chokepoint, Add Perimeter, Substitute Random Tile, Substitute
 Entrance Exit: the Shrouded Moors, the Bogs, Westmarch's graveyard, Pandemonium's exterior, the rifts'
 exterior sets) is laid by our own reading of the tiles' tags, the game's algorithm not being in the data.

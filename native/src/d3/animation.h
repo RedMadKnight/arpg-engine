@@ -132,6 +132,10 @@ struct ActorLinks {
 	float cylinder_base[3] = { 0, 0, 0 };
 	float cylinder_height = 0, cylinder_radius = 0;
 	float box_min[3] = { 0, 0, 0 };
+	// what it is to a mover (d3sno layouts tCollFlags +0xC; bits, braki2 _opis_sand_walls 2): 0 actor,
+	// 1 pet, 2 projectile, 3 player, 4 gizmo, 5 sight blocker, 6 gate, 9 wreckable, 10 projectile blocker,
+	// 11 teleport blocker; and which of those it may not overlap itself (+0x8)
+	uint32_t collision_kind = 0, collision_stops = 0;
 	float box_extent[3] = { 0, 0, 0 };
 	// arActorLooks: (look hash, weight) in stored order, the all-zero rows after the last used one left out
 	std::vector<std::pair<uint32_t, int32_t>> looks;

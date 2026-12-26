@@ -8895,12 +8895,18 @@ const BLOCKING_GIZMOS := {0: "Door", 1: "Chest", 18: "Headstone", 23: "Breakable
 ## Kinds that let walkers through once used: a door or a gate open, a log stack or a cart broken (a
 ## chest stays in the way when open). Our own reading of the names.
 const PASSAGE_GIZMOS := [0, 23, 48, 56, 59, 63]
+## What the heroes, their helpers and the monsters may not overlap (their own actors' flags, the same for all
+## of a kind: 0xb79, 0x37b). A thing that is none of these to them is walked through: a wall of blown sand
+## that stops missiles alone, a floor plate (braki2 _opis_sand_walls).
+const WALKERS_STOP := 0xb7b
 static func _blocking_box(info: Dictionary) -> Array:
 	var gizmo := int(info.get("gizmo_type", -1))
 	# a server prop with its own collision mesh (trOut_NewTristram_Blocking_Cart) stands in the way
 	# too, while it is shown: the story hides it when the way opens (ours)
 	var solid_prop := int(info.get("type", 0)) == ACTOR_SERVER_PROP and not String(info.get("collision", "")).is_empty()
 	if not solid_prop and (int(info.get("type", 0)) != ACTOR_GIZMO or not BLOCKING_GIZMOS.has(gizmo)):
+		return []
+	if not solid_prop and int(info.get("collision_kind", WALKERS_STOP)) & WALKERS_STOP == 0:
 		return []
 	if String(info.get("anim_set", "")).get_file().to_lower().contains("corpse"):
 		return []  # a lootable body (a chest kind with a corpse's animation set) is walked over (ours)

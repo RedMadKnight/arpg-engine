@@ -2706,6 +2706,8 @@ Dictionary D3Game::read_actor_info(const String &name) {
 	out["cylinder_base"] = Vector3(links.cylinder_base[0], links.cylinder_base[1], links.cylinder_base[2]);
 	out["cylinder_height"] = links.cylinder_height;
 	out["cylinder_radius"] = links.cylinder_radius;
+	out["collision_kind"] = int64_t(links.collision_kind);  // what it is to a mover, and what it may not overlap
+	out["collision_stops"] = int64_t(links.collision_stops);
 	out["box_min"] = Vector3(links.box_min[0], links.box_min[1], links.box_min[2]);
 	out["box_extent"] = Vector3(links.box_extent[0], links.box_extent[1], links.box_extent[2]);
 	Array looks;

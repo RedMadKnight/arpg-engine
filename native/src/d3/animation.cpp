@@ -554,6 +554,8 @@ bool parse_actor_links(const uint8_t *data, size_t size, const std::string &buil
 			links.inv_images[k][1] = view.i32(0x10 + 0x164 + 8 * k, "inv_image_female");
 		}
 		links.cylinder_radius = view.f32(0x10 + 0x2C, "bound_cylinder_radius");
+		links.collision_stops = view.u32(0x10 + 0x114 + 0x8, "collision no-overlap flags");
+		links.collision_kind = view.u32(0x10 + 0x114 + 0xC, "collision kind flags");
 		Pair events = view.pair(0x10 + 0x78, "events pair");
 		if (events.size) {
 			view.pair_data(events, "events");

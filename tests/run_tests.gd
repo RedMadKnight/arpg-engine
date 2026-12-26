@@ -149,25 +149,6 @@ func _burst() -> void:
 ## border tiles with the perimeter's edge type 2 on the sides along the border (straight ones, outer
 ## corners, elbows), a filler, and an entrance (set 200) and an exit (set 300) that fit straight
 ## borders. Every laid cell gets a tile whose exits and edges fit its neighbours.
-func _spoke_end_checks() -> void:
-	# a spoke of its own set, whose tiles to end it hold the way on: whole and ending in one, every time
-	var tiles := []
-	for x in range(1, 16):
-		tiles.append({"exits": x, "tile_set": 100, "handle": x, "weight": 100, "scene": "m%d" % x, "tags": {}})
-	for x: int in [2, 4, 3, 12, 5, 9, 6, 10]:
-		tiles.append({"exits": x, "tile_set": 101, "handle": 100 + x, "weight": 100, "scene": "s%d" % x, "tags": {}})
-	var gen := {"tags": {0xd0042: 1}, "tiles": tiles, "commands": [
-			{"name": "Rooms", "kind": Dungeon.KIND_ROOMS, "parent": -1, "tags": {0xf8000: 7, 0xf8006: 15}},
-			{"name": "Spoke", "kind": Dungeon.KIND_SPOKE, "parent": 0,
-			"tags": {0xf8000: 4, 0xf8005: 101, 0xf8001: 100, 0xf8002: 0, 0xf8003: 0, 0xf8004: 100}}]}
-	var lost := 0
-	for s in 60:
-		var laid := Dungeon.generate(gen, 1 + s * 31)
-		if not (laid["placed"] as Array).any(func(p: Dictionary) -> bool: return int(p["handle"]) in [102, 104]):
-			lost += 1
-	check(lost == 0, "a spoke ends in a tile of its set, or the layout is laid again (%d of 60 lost)" % lost)
-
-
 func _open_world() -> void:
 	const EN := 0xf000e
 	const ES := 0xf000f
@@ -1249,6 +1230,27 @@ class WorldsApart extends Node3D:
 
 	func actor_info(_actor: String) -> Dictionary:
 		return {}
+
+
+func _spoke_end_checks() -> void:
+	# a spoke of its own set, whose tiles to end it hold the way on: whole and ending in one, every time
+	var tiles := []
+	for x in range(1, 16):
+		tiles.append({"exits": x, "tile_set": 100, "handle": x, "weight": 100, "scene": "m%d" % x, "tags": {}})
+	for x: int in [2, 4, 3, 12, 5, 9, 6, 10]:
+		tiles.append({"exits": x, "tile_set": 101, "handle": 100 + x, "weight": 100, "scene": "s%d" % x, "tags": {}})
+	var gen := {"tags": {0xd0042: 1}, "tiles": tiles, "commands": [
+			{"name": "Rooms", "kind": Dungeon.KIND_ROOMS, "parent": -1, "tags": {0xf8000: 7, 0xf8006: 15}},
+			{"name": "Spoke", "kind": Dungeon.KIND_SPOKE, "parent": 0,
+			"tags": {0xf8000: 4, 0xf8005: 101, 0xf8001: 100, 0xf8002: 0, 0xf8003: 0, 0xf8004: 100}}]}
+	var lost := 0
+	for s in 60:
+		var laid := Dungeon.generate(gen, 1 + s * 31)
+		var own: Array = (laid["placed"] as Array).filter(func(p: Dictionary) -> bool: return int(p["handle"]) > 100)
+		if own.filter(func(p: Dictionary) -> bool: return int(p["handle"]) in [102, 104]).size() != 1:
+			lost += 1
+	check(lost == 0, "a spoke ends in a tile of its set, or the layout is laid again (%d of 60 lost)" % lost)
+
 
 
 ## An escort too far from the hero to come through the portal waits in the world left, and follows again

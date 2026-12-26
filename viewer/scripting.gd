@@ -1811,7 +1811,7 @@ func _on_quests_changed() -> void:
 	_changing += 1
 	for id: float in actors:  # one that showed itself as its range began goes with it
 		var a: Dictionary = actors[id]
-		if a.get("by_itself", false) and a.get("active", false) and not _active(id):
+		if a.get("by_itself", false) and not _active(id):
 			a["by_itself"] = false
 			a["enabled"] = false
 	apply_ranges()
@@ -3562,7 +3562,7 @@ func _build_hydra() -> void:
 				if n == "ActorEnable":
 					act["hidden"] = false
 					_way_opened(id, true)
-					act["by_itself"] = is_same(script_self, id)
+					act["by_itself"] = is_same(script_self, id) and _active(id)
 					act["enabled"] = true  # shown even out of its quest range: the script wants it (a scene played again)
 				elif n == "ActorKill":  # it dies where it stands (a monster struck, a gizmo its Death)
 					act["alive"] = false

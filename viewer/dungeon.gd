@@ -153,6 +153,7 @@ var made: Dictionary = {}     # command index -> Array of Vector2i
 var entrance := Vector2i.ZERO
 var area := 0
 var failed: Array = []        # names of commands that could not place their tiles
+var short: Array = []         # names of spokes laid short or without their end: laid again too, but rather one of these than a failed one
 var late_exits: Array = []    # entrance-and-exit commands whose exit is placed at the end
 ## An open bounty's required scene (braki2 136): its Scene handle (-1 none), the type (exits) and tile
 ## set of the tile that has it (the bounty tile; bounty_exits 0: none), whether a select was forced to
@@ -180,9 +181,11 @@ static func generate(generator: Dictionary, seed_value: int, tries := ATTEMPTS, 
 		var placed := d._run()
 		var result := {"placed": placed, "failed": d.failed, "seed": d.rng.seed, "cells": d.cells.size(),
 				"attempt": attempt}
-		if d.failed.is_empty():
+		result["short"] = d.short.size()
+		if d.failed.is_empty() and d.short.is_empty():
 			return result
-		if best.is_empty() or d.failed.size() < best["failed"].size():
+		if best.is_empty() or d.failed.size() < best["failed"].size() \
+				or d.failed.size() == best["failed"].size() and d.short.size() < int(best["short"]):
 			best = result
 	return best
 
@@ -264,7 +267,7 @@ func _run() -> Array:
 			KIND_SPOKE:
 				_grow(i, _anchors(i, commands), rooms, tags, false)
 				if (made[i] as Array).size() < rooms:  # (no room for the whole of it, as with rooms)
-					failed.append(String(c.get("name", "")))
+					short.append(String(c.get("name", "")))
 			KIND_ROOMS:
 				for k in rooms:
 					var before := (made[i] as Array).size()
@@ -291,7 +294,15 @@ func _run() -> Array:
 	for i: int in late_exits:  # the exit of an entrance-and-exit, as far as the layout goes
 		var before := (made[i] as Array).size()
 		var tags: Dictionary = commands[i].get("tags", {})
-		_attach(i, cells.keys(), {TAG_SET: int(tags.get(TAG_EXIT_SET, 300))}, true)
+		var tips := {}  # the ends of spokes that have tiles of their own to end in stay free, while they can
+		for k: int in made:
+			if k >= 0 and int(commands[k].get("kind", -1)) == KIND_SPOKE and not (made[k] as Array).is_empty() \
+					and not _ends(commands[k].get("tags", {})).is_empty():
+				tips[made[k][-1]] = true
+		var exit_tags := {TAG_SET: int(tags.get(TAG_EXIT_SET, 300))}
+		_attach(i, cells.keys().filter(func(at: Vector2i) -> bool: return not tips.has(at)), exit_tags, true)
+		if (made[i] as Array).size() == before and not tips.is_empty():
+			_attach(i, cells.keys(), exit_tags, true)
 		if (made[i] as Array).size() == before:
 			failed.append(String(commands[i].get("name", "")) + " (exit)")
 		else:
@@ -305,8 +316,8 @@ func _run() -> Array:
 		if int(gtags.get(TAG_SWASTIKAS, 0)) != 0 and _has_swastika():
 			failed.append("swastika")
 		for i: int in made:
-			if i >= 0 and int(commands[i].get("kind", -1)) == KIND_SPOKE and _end_lost(i, commands[i].get("tags", {})):
-				failed.append(String(commands[i].get("name", "")) + " (end)")
+			if i >= 0 and int(commands[i].get("kind", -1)) == KIND_SPOKE and _end_lost(i, commands):
+				short.append(String(commands[i].get("name", "")) + " (end)")
 	return _place()
 
 
@@ -1341,10 +1352,14 @@ func _grow(i: int, anchors: Array, count: int, tags: Dictionary, branch: bool) -
 		var options := _frontier(from, valid).filter(func(o: Array) -> bool:
 			return _fits(o[0] + STEP[o[1]], 15))
 		if options.is_empty():
-			if from != anchors:
+			if from != anchors and branch:  # (a spoke goes on from its end alone, or stops)
 				from = anchors
 				options = _frontier(from, valid).filter(func(o: Array) -> bool:
 					return _fits(o[0] + STEP[o[1]], 15))
+			if options.is_empty():
+				return
+		if not branch:  # a spoke goes no way of weight 0
+			options = options.filter(func(one: Array) -> bool: return int(tags.get(TAG_WEIGHT[one[1]], 100)) > 0)
 			if options.is_empty():
 				return
 		var o: Array = _weighted(options, tags)
@@ -1700,17 +1715,28 @@ func _close_exits() -> void:
 ## joined to a neighbour, or no such tile opens that way. The fortress of Pandemonium has its way on to
 ## Malthael only on those tiles. Ours: the layout is laid again; the game has no such check (braki2
 ## _opis_spoke_ends).
-func _end_lost(i: int, tags: Dictionary) -> bool:
-	var own := int(tags.get(TAG_SET, MAIN_SET))
-	if own == MAIN_SET or (made[i] as Array).is_empty():
+func _end_lost(i: int, commands: Array) -> bool:
+	var ends := _ends(commands[i].get("tags", {}))
+	if ends.is_empty() or (made[i] as Array).is_empty():
 		return false
 	var last: Vector2i = made[i][-1]
 	if not cells.has(last) or _fixed(last):
 		return false
-	var ends: Array = (gen.get("tiles", []) as Array).filter(func(t: Dictionary) -> bool:
-		return int(t.get("tile_set", 0)) == own and int(t.get("custom", 0)) == 0 and _bits(int(t.get("exits", 0))) == 1)
-	return not ends.is_empty() and not ends.any(func(t: Dictionary) -> bool:
-		return int(t["exits"]) == int(cells[last]["links"]))
+	for d: int in DIRS:  # what a command under the spoke hung on its end belongs there
+		if int(cells[last]["links"]) & d and cells.has(last + STEP[d]):
+			var by := int(cells[last + STEP[d]]["cmd"])
+			while by >= 0 and by != i:
+				by = int(commands[by].get("parent", -1))
+				if by == i:
+					return false
+	return not ends.any(func(t: Dictionary) -> bool: return int(t["exits"]) == int(cells[last]["links"]))
+
+
+## The tiles of one exit in a spoke's tile set, when that is a set of its own.
+func _ends(tags: Dictionary) -> Array:
+	var own := int(tags.get(TAG_SET, MAIN_SET))
+	return [] if own == MAIN_SET else (gen.get("tiles", []) as Array).filter(func(t: Dictionary) -> bool:
+		return int(t.get("tile_set", 0)) == own and _bits(int(t.get("exits", 0))) == 1)
 
 
 ## Whether a fixed tile is sure of a border tile in the cell `step` away: whichever of its type is laid in

@@ -618,12 +618,20 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 		var t: Node3D = piece_of.call(target)
 		var from: Vector3 = s.call("_position", caster) if caster is float else Vector3.ZERO
 		var to: Vector3 = s.call("_position", target) if target is float else from
+		var ps: Node = main.get("power_scripts")
+		var file := name if name.ends_with(".pow") else "Power\\" + name + ".pow"
+		if c != null and c == main.get("walker") and ps != null and bool(ps.call("runs", file)) and not bool(ps.call("is_walk", file)):
+			# the hero made to use a power by the world (a gate of the Pandemonium Fortress): its script runs
+			ps.call("_start_power", ps.get("HERO"), t, to, file,
+					float(target) + float(ps.get("SCRIPT_ACTORS")) if t == null and target is float else ps.get("NO_ACTOR"))
+			return
 		if not bool(effects.call("cast", name, c, from, t, to)):
 			s.call("_note", "power %s: none" % name)
 	h.set_value("ActorTriggerPowerAtFeet", func(a: Array) -> Array:  # (actor, power)
 		cast.call(Lua._arg(a, 0), Lua._arg(a, 1), Lua._arg(a, 0))
 		return [])
-	for at_target in ["ActorTriggerPowerAtTarget", "ActorTriggerPowerAtTargetsFeet", "ActorTriggerBrainStancePowerAtTargetsFeet"]:
+	for at_target in ["ActorTriggerPowerAtTarget", "ActorTriggerPowerAtTargetsFeet", "ActorTriggerBrainStancePowerAtTarget",
+			"ActorTriggerBrainStancePowerAtTargetsFeet"]:
 		h.set_value(at_target, func(a: Array) -> Array:  # (caster, target, power)
 			cast.call(Lua._arg(a, 0), Lua._arg(a, 2), Lua._arg(a, 1))
 			return [])

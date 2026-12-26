@@ -393,10 +393,10 @@ func _instance(power: String, owner: float, target: float, point: Vector3) -> Di
 ## A hero's cast of `power` at `target` (or the ground `point`): its instance after OnStart, {} when the
 ## power does not run here (the caller takes the older path). A non-animation power (Template 7, 8, 9,
 ## 11, 24, 25, 35) is all OnStart; its contact finds no OnContact handler and does nothing.
-func cast(power: String, target: Node3D, point: Vector3) -> Dictionary:
+func cast(power: String, target: Node3D, point: Vector3, marker := NO_ACTOR) -> Dictionary:
 	if not bool(_file(power)["ok"]):
 		return {}
-	var inst := _instance(power, HERO, _id(target) if target != null else NO_ACTOR, point)
+	var inst := _instance(power, HERO, _id(target) if target != null else marker, point)  # (`marker`: a target with no body)
 	_begin_cast(inst)
 	return inst
 
@@ -724,6 +724,8 @@ static func _flat(a: Vector3, b: Vector3) -> float:
 
 
 const SCRIPT_ACTORS := 2.0e9  # a marker without a body, among the actor numbers (ActorsLinkedByActor)
+const WORLD_CALLS := [["ActorWarpToActor", [0, 1]], ["QActorStopAllQueuedActions", [0]], ["QActorWait", [0]],
+		["QActorRunToFrontOf", [0, 1]], ["QActorFaceActor", [0, 1]], ["QActorPower", [0, 2]]]  # [name, its actors' places]
 const OPEN_REACH := 40        # squares searched for open ground near a cursor (ours)
 
 
@@ -2953,6 +2955,35 @@ func _hydra_rest() -> void:
 				var p: Variant = main.scripting.actors[other].get("piece")
 				out.append(_id(p) if is_instance_valid(p) else SCRIPT_ACTORS + other)
 		return [_list(out)])
+	_h("ActorsLinkedByActorInGroup", func(a: Array) -> Array:  # (actor, group): where a gate leads (WarpLoc)
+		var id: Variant = _script_id(_arg(a, 0))
+		var out: Array = []
+		if id != null:
+			for other: float in main.scripting.call("_linked", id, Lua.to_text(_arg(a, 1))):
+				var p: Variant = main.scripting.actors[other].get("piece")
+				out.append(_id(p) if is_instance_valid(p) else SCRIPT_ACTORS + other)
+		return [_list(out)])
+	_h("PlayerActorsLocalToPlayer", func(_a: Array) -> Array: return [_list([HERO])])  # one hero
+	_h("ActorCanGoOnFlyerNavMesh", func(_a: Array) -> Array: return [false])  # ours: all go on the one walk map
+	_h("PlayerGetFollowers", func(_a: Array) -> Array:
+		return [_list([_id(main.follower_piece)] if is_instance_valid(main.follower_piece) else [])])
+	# what the world's scripts do with a placed actor (its queue of acts, its warp): handed to them, the
+	# actors by their numbers there; one the world's scripts do not know is left as it is
+	for told: Array in WORLD_CALLS:
+		var name: String = told[0]
+		if hydra.hash.has(name):
+			continue
+		_h(name, func(a: Array) -> Array:
+			var given := a.duplicate()
+			for n: int in told[1]:
+				if n >= given.size():
+					return []
+				if not (given[n] is float and given[n] == HERO):
+					given[n] = _script_id(given[n])
+				if given[n] == null:
+					return []
+			(main.scripting.hydra.get_value(name) as Callable).call(given)
+			return [])
 	_h("ActorsInTriggerBounds", func(a: Array) -> Array:  # (trigger, on): those of its enemies in it (ours)
 		var id: Variant = _script_id(_arg(a, 0))
 		if id == null or current.is_empty():
@@ -3501,11 +3532,11 @@ func _cooling(owner: float, power: String) -> bool:
 	return _piece(owner) == main.walker and float((main.skill_ready as Dictionary).get(power, 0.0)) > _now()
 
 
-func _start_power(owner: float, target: Node3D, point: Vector3, power: String) -> bool:
+func _start_power(owner: float, target: Node3D, point: Vector3, power: String, marker := NO_ACTOR) -> bool:
 	var who := _piece(owner)
 	if power.is_empty() or who == null or not runs(power):
 		return false
-	var run: Dictionary = cast(power, target, point) if who == main.walker else cast_by(power, who, target, point)
+	var run: Dictionary = cast(power, target, point, marker) if who == main.walker else cast_by(power, who, target, point)
 	if run.is_empty():
 		return false
 	if is_walk(power):  # a charge or leap: the hero walks it; another goes nowhere (ours) and arrives

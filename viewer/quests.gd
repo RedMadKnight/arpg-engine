@@ -554,6 +554,10 @@ func step_is_done(quest: String, step_name_or_uid: Variant) -> bool:
 	return _step_place(quest, int(state[quest])) > _step_place(quest, uid)
 
 
+func step_name_of(quest: String, step: int) -> String:
+	return String(step_info(quest, step).get("name", ""))
+
+
 func step_name(quest: String) -> String:
 	var cur := int(state.get(quest, START))
 	if cur == START:

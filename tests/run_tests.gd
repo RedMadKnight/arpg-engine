@@ -36,6 +36,7 @@ func _run() -> void:
 	_game_catalog_checks()
 	_attachment_checks()
 	_event_checks()
+	_step_over_checks()
 	_blocking_checks()
 	_reparent_checks()
 	_let_go_checks()
@@ -1204,6 +1205,48 @@ func _attachment_checks() -> void:
 	check(back.is_equal_approx(Attachments.transform_of(a.find("hp_helm"))), "bone rest x offset gives the hardpoint (bind pose)")
 	check(Attachments.offset(skel, a.find("default")).is_equal_approx(Transform3D()), "a hardpoint without a bone is used as it is")
 	skel.free()
+
+
+## The quests as the scripts' step messages ask them: whether the step is over.
+class StepsAt extends RefCounted:
+	var done := false
+
+	func step_is_done(_quest: String, _step: Variant) -> bool:
+		return done
+
+
+## Quest Step Completed is told a script once, as the step is completed, not at each later change.
+func _step_over_checks() -> void:
+	var s: Node = load("res://viewer/scripting.gd").new()
+	var at := StepsAt.new()
+	s.quests = at
+	var vm: RefCounted = load("res://viewer/lua_vm.gd").new()
+	var ran := []
+	for h: String in ["Named", "Any"]:
+		vm.globals.set_value(h, func(_a: Array) -> Array:
+			ran.append(h + ("!" if s.telling_past else ""))
+			return [])
+	s.vms["Script\\Gate.scr"] = {"vm": vm, "messages": [
+		{"event": 29, "handler": "Named", "filters": [{"kind": 15, "value": 0, "text": "Kill"}, {"kind": 7, "value": 0, "text": "Boss"}]},
+		{"event": 29, "handler": "Any", "filters": []}]}
+	s.actors[1.0] = {"piece": null, "marker": {}, "hosts": ["Script\\Gate.scr"], "actor": "", "name": "Gate"}
+	var is_done: Callable = func(msg: Dictionary) -> bool: return (msg["filters"] as Array).is_empty() or at.done
+	s._tell_step_over(1.0, {}, false, is_done)
+	check(ran == ["Any!"], "a step not over yet is not told (%s)" % [ran])
+	ran.clear()
+	at.done = true
+	s._tell_step_over(1.0, {"quest\\kill.qst|boss": true}, true, is_done)
+	check(ran == ["Named", "Any"], "a step as it is completed (%s)" % [ran])
+	ran.clear()
+	s._tell_step_over(1.0, {"quest\\kill.qst|after": true}, true, is_done)
+	s._tell_step_over(1.0, {}, false, is_done)
+	check(ran == ["Any"], "the step after it does not tell it again (%s)" % [ran])
+	ran.clear()
+	s.actors[1.0].erase("steps_told")
+	s._tell_step_over(1.0, {}, false, is_done)
+	s._tell_step_over(1.0, {}, false, is_done)
+	check(ran == ["Named!", "Any!"], "one come later hears of it once, as past (%s)" % [ran])
+	s.free()
 
 
 ## What a script's message hears: its filters over the event's params, in their order; trigger shapes.

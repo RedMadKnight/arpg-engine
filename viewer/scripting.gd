@@ -149,6 +149,7 @@ func setup(the_main: Node, game: Object, the_quests: RefCounted) -> void:
 	_build_hydra()
 	quests.changed.connect(_on_quests_changed)
 	quests.step_entered.connect(_step_entered)
+	quests.step_completed.connect(_step_completed)
 	quests.quest_done.connect(_on_quest_done)
 
 
@@ -748,6 +749,7 @@ func forget_scenes() -> void:
 	threads.clear()
 	timed.clear()
 	steps_new.clear()
+	steps_over.clear()
 
 
 ## What the last world's people were still to tell at the end of their walk (QActorEventSend): the game's
@@ -1747,6 +1749,14 @@ func _step_entered(quest: String, _step: int, _old: int) -> void:
 	steps_new[quest.to_lower()] = true
 
 
+var steps_over := {}  # "quest|step" completed since the scripts were last told
+var telling_past := false  # a step completed before the script heard of it is told now
+
+
+func _step_completed(quest: String, step: int) -> void:
+	steps_over["%s|%s" % [quest.to_lower(), String(quests.step_name_of(quest, step)).to_lower()]] = true
+
+
 static func _quest_named(msg: Dictionary) -> String:
 	for f: Dictionary in msg["filters"]:
 		if int(f["kind"]) == FILTER_QUEST:
@@ -1761,6 +1771,8 @@ func _on_quests_changed() -> void:
 	# (a scene that began to listen later is told of the step it finds, once)
 	var entered := steps_new
 	steps_new = {}
+	var over := steps_over
+	steps_over = {}
 	for name: String in conductors.keys():
 		_fire_conductor(name, EV_STEP_BECAME_CURRENT, [0.0, 0.0, PLAYER], func(msg: Dictionary) -> bool:
 			if not _step_named(msg):
@@ -1770,8 +1782,8 @@ func _on_quests_changed() -> void:
 			if not before:
 				told.append(msg)
 			return not before or entered.has(_quest_named(msg)))
-	# a step completed: a message naming the quest and step waits for that one (the conductors'),
-	# one naming none hears each change
+	# a step completed: a scene's message naming the quest and step waits for that one, one naming none hears
+	# each change; a script's is told once, as the step is completed (_tell_step_over)
 	var step_done := func(msg: Dictionary) -> bool:
 		var quest := ""
 		var step := ""
@@ -1786,10 +1798,43 @@ func _on_quests_changed() -> void:
 	for id: float in actors.keys():
 		if _hosts_scripts(id) and _active(id):
 			_fire(id, EV_RANGE_CHANGED, [0.0])
-			_fire(id, EV_STEP_COMPLETED, [0.0, 0.0, PLAYER], step_done)
+			if actors[id].has("conductor"):
+				_fire(id, EV_STEP_COMPLETED, [0.0, 0.0, PLAYER], step_done)
+			else:
+				_tell_step_over(id, over, not over.is_empty() or not entered.is_empty(), step_done)
 			if not entered.is_empty() and not actors[id].has("conductor"):
 				_fire(id, EV_STEP_BECAME_CURRENT, [0.0, 0.0, PLAYER], func(msg: Dictionary) -> bool:
 					return entered.has(_quest_named(msg)) and _step_named(msg))
+
+
+## Quest Step Completed for an actor's scripts: once as the step is completed (`over`; one naming no step:
+## at each step's change, `moved`), not again at every later change of the quests (Azmodan's fire gates,
+## opened by his death, were shut by the step after). Ours: a step over before the script could hear of it
+## (the world built since, its range begun since) is told once too, and shuts no door that stands open.
+func _tell_step_over(id: float, over: Dictionary, moved: bool, step_done: Callable) -> void:
+	var told: Array = actors[id].get_or_add("steps_told", [])
+	var known := func(msg: Dictionary) -> bool: return told.any(func(m: Dictionary) -> bool: return is_same(m, msg))
+	var now := func(msg: Dictionary) -> bool:
+		var named := _quest_named(msg)
+		var fits: bool = moved
+		if not named.is_empty():
+			var step := ""
+			for f: Dictionary in msg["filters"]:
+				if int(f["kind"]) == FILTER_STRING_HASH:
+					step = String(f["text"]).to_lower()
+			fits = moved if step.is_empty() else over.has(named + "|" + step)
+		if fits and not known.call(msg):
+			told.append(msg)
+		return fits
+	_fire(id, EV_STEP_COMPLETED, [0.0, 0.0, PLAYER], now)
+	var before := telling_past
+	telling_past = true
+	_fire(id, EV_STEP_COMPLETED, [0.0, 0.0, PLAYER], func(msg: Dictionary) -> bool:
+		if known.call(msg) or not step_done.call(msg):
+			return false
+		told.append(msg)
+		return true)
+	telling_past = before
 
 
 ## Runs the handlers of an actor's scripts that answer an event (and whose filters fit `check`), `args`
@@ -3685,6 +3730,8 @@ func _build_hydra() -> void:
 		var piece := _piece(Lua._arg(a, 0))
 		_note("ActorGizmoOperate %s%s" % [_shown(Lua._arg(a, 0)), "" if piece != null else " (no piece)"])
 		if piece != null and not may_operate(piece, Lua._arg(a, 1)):
+			return []
+		if piece != null and telling_past and bool(piece.get_meta("opened", false)):
 			return []
 		if piece != null and (not bool(piece.get_meta("opened", false)) or bool(main.call("_is_door", piece))
 				or int(main.call("_gizmo_of", piece)) == main.GIZMO_ACT_TRANSITION):

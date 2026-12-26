@@ -13397,6 +13397,7 @@ func _play_hero(hero: Dictionary) -> void:
 		if quests != null:
 			var held := String(current_hero.get("world", ""))
 			_back_to_resume(current_hero)
+			_to_act_start(current_hero)
 			if String(current_hero.get("world", "")) != held:
 				current_hero.erase("act")  # that of the world it begins in
 	if new_game:  # left in the arena it won: not fought again
@@ -14350,6 +14351,34 @@ func _back_to_resume(hero: Dictionary) -> void:
 			hero["scenes_away"] = (at.get("scenes_away", []) as Array).duplicate()
 			if at.has("used"):  # what was used since is there to be used again: the step may ask for it
 				hero["used"] = (at["used"] as Dictionary).duplicate()
+
+
+## A game left with the act's next quest still waiting begins in the act's town, as the game's does (a quest
+## done clears the save point: _save_point_cleared). A save point reached since is passed over (ours: a hero
+## that rises on the finished quest's one records it again). In town the quest is offered or begins by itself
+## (Rakkis Crossing's waits for a talk a scene on the battlefield had, which no load brings back). Not an
+## act's first quest: the hero is at its start already.
+func _to_act_start(hero: Dictionary) -> void:
+	var g := _native_game()
+	if adventure_mode or g == null or hero.has("act_change_due"):
+		return
+	var steps := {}
+	for e: Dictionary in hero.get("quests", []):
+		steps[String(e.get("quest", ""))] = int(e.get("step", QuestsLib.START))
+	for i in range(QuestsLib.ACTS.size() - 1, -1, -1):
+		var info: Dictionary = g.call("act_info", QuestsLib.ACTS[i])
+		var own: Array = info.get("quests", [])
+		for n in range(own.size() - 1, -1, -1):
+			if not steps.has(String(own[n])):
+				continue
+			var town := String(info.get("start_world", ""))  # the furthest quest of the story
+			if n > 0 and int(steps[String(own[n])]) == QuestsLib.START and not town.is_empty() \
+					and town != String(hero.get("world", "")):
+				hero["world"] = town
+				hero.erase("came_from")
+				hero.erase("led_from")
+				hero.erase("save_point")
+			return
 
 
 ## The generated worlds of an earlier game are laid out anew: what was opened there and the scenes that ran

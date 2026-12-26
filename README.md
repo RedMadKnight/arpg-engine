@@ -438,9 +438,14 @@ buff effects for 120 seconds: Blessed (damage taken x0.75), Enlightened (+25% ex
 Frenzied (attack speed x1.25), Hoarder (kills spill gold), Reloaded (skills cost nothing). The well
 fills the hero's life and fills again a minute later.
 
-**Adventure Mode.** The start screen's second button is the game's Adventure Mode (in place of
-Multiplayer). The hero chosen next starts in the game's adventure town of act 1
-(X1_Tristram_Adventure_Mode_Hub: Tyrael, Lorath Nahr, the Nephalem obelisk), and every waypoint of every
+**Adventure Mode.** Three places choose it: the options' Gameplay page (Mode: Campaign or Adventure
+Mode), the hero screen's Game Settings window (viewer/game_settings.gd, the game's
+BattleNetGameSettings.ui: the mode, the difficulty the game starts with, Save & Close, Play) and the
+start screen's second button, in place of Multiplayer, for that visit alone. The mode is remembered
+(setting `game_mode`). Accepted in the options during a game, it asks, and the same hero goes on in
+the other mode. The game menu names the mode played. The hero starts in the game's adventure town of
+act 1 (X1_Tristram_Adventure_Mode_Hub: Tyrael, Lorath Nahr, the Nephalem obelisk). The waypoints are
+the mode's own (the act lists' flag 2: more dungeon levels, the act 1 hub), and every one of every
 act is open. The story's quests rest. The adventure mode's quest range (x1_OpenWorld, its quest
 Assigned) holds, so its actors, portals and markers are placed, and the campaign's portals tagged
 Disabled in Story Mode Games are open. Spawn conditions see the open world's act (3000), and the
@@ -453,11 +458,27 @@ A bounty waits as a side quest does: it starts when the hero enters its level ar
 its own reward (the gold and experience tiers, the bounty's treasure class). Its set is decided by any
 one of its deciding objectives: kill a monster, an event quest done (which then waits too), a group,
 an actor used, a world cleared (objective 18, Kill All Monsters In World, when its last foe dies).
-Entering an area and Kill Any Monster In Level Area only count towards it. Once an act's five are
-done, its Horadric Cache is opened at the hero's feet (its contents' treasure class,
-DoubleBountyBagAct<n><difficulty>). The waypoint window lists the act's bounties under its places,
-ticked when done. Ours: the count, the zone rule, the deciding objectives and opening the cache at
-once.
+Entering an area and Kill Any Monster In Level Area only count towards it. The tracker lists the
+act's bounties while none is under way, ticked when done. The waypoint window shows each at its level
+area's waypoint, those still open first. A finished one opens the game's Bounty Complete window
+(BountyReward.ui) with what it gave.
+
+**Turning an act in** (viewer/bounties.gd). Each act has a turn-in quest (x1_AdventureMode_BountyTurnin_A1
+to A5) that waits for the event `A<n>BountyTurnin` five times. Every bounty done sends it once, so the
+last one starts the quest: go back to Tyrael in the act's town. His adventure lists then offer the
+turn-in talk, and its reward is the act's Horadric Cache for the difficulty, into the bag. A right
+click opens a cache (Use Item Type 61): what its item row's first salvage treasure class rolls, and
+Blood Shards, fall at the hero's feet.
+
+**A bounty's target is always there.** A level area picks about one unique group of a dozen or more:
+the one an open bounty names is always among them (ours: the pick rule is not read). Of several
+populations, one that has it is drawn. The scene a bounty needs is laid in a generated level and, in
+an open world, taken first by its scene cluster, with the label the bounty names. The clusters use the
+mode's own groups (GameIsStoryMode, GameIsOpenWorld).
+
+Ours: the count, the zone rule, the deciding objectives, a wait of eight seconds before the window
+closes by itself. Two shipped bounties still miss what they name: ReputationRestored's label is in no
+rule of its world, and GigaPlagueBearer's scene is not in its world.
 
 **Nephalem Rifts** (Adventure Mode, viewer/rifts.gd). The obelisk in the adventure town opens one.
 The dungeon finder (DungeonFinder\X1_DungeonFinderEngine.dfn, d3sno's DungeonFinderDefinition) holds
@@ -743,7 +764,7 @@ hero) and the ending: after Tyrael's conversation of the list `X1_Cinematic_Outr
 (ours: when). Create New Hero loops the class's `Hero_Create_<class>` film behind the hero.
 **Cinematics** on the main screen lists the story's films, the classes' endings and the anniversary's
 two to watch again. Not used: `Campaign_Button`, `Adventure_Button` and their `Setting_` cuts, the
-game's buttons for choosing Campaign or Adventure mode, which the engine does not have yet.
+films of the game's buttons for choosing Campaign or Adventure Mode.
 
 **Falling into the cathedral**: the portal under Old Tristram's cathedral floor stands at the bottom of
 the hole, off the walkable ground; a way off that ground is taken from its edge (its reach grows by the

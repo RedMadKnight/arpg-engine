@@ -29,9 +29,14 @@ var news_left := 0.0
 const NEWS_TIME := 8.0
 var dialog: Control = null       # the game's tracker (EventText.ui) once use_game has run
 var game_title: Label = null
+var lines_box: Control = null    # our lines under the game's title, lower when it takes two lines
+const TITLE_LINE := 22.0
 var meter_box: Control = null    # the quest's meter under its lines, made when first shown
 var meter_bar: Range
 var meter_title: Label
+## What it shows while no side quest is under way here (main.gd: Adventure Mode's bounties of the act):
+## called without arguments, gives [title, [[line, done]]] or [].
+var overview := Callable()
 var line_width := 290.0
 var line_size := 14
 var line_font: Font = null
@@ -108,7 +113,8 @@ func use_game() -> void:
 	var box := get_child(0) as Control
 	remove_child(box)
 	region.add_child(box)
-	box.position = Vector2(0, 22)
+	box.position = Vector2(0, TITLE_LINE)
+	lines_box = box
 	box.size = Vector2(line_width, 0)
 	title.visible = false
 	news.custom_minimum_size = Vector2(line_width, 0)
@@ -145,6 +151,7 @@ func refresh() -> void:
 		visible = false
 		return
 	var quest := String(quests.call("current_side"))  # a side quest under way comes first
+	var rest: Array = overview.call() if quest.is_empty() and overview.is_valid() else []
 	if quest.is_empty():
 		quest = String(quests.call("current_quest"))
 	var filled := float(quests.call("meter", quest)) if not quest.is_empty() else -1.0
@@ -153,7 +160,13 @@ func refresh() -> void:
 		if not metered.is_empty():
 			quest = metered
 			filled = float(quests.call("meter", quest))
+			rest = []
 	_show_meter(quest, filled)
+	if not visible:
+		shown = ""  # hidden since: shown again even with the same lines
+	if not rest.is_empty():
+		_show_lines(String(rest[0]), rest[1])
+		return
 	if quest.is_empty():
 		visible = false
 		return
@@ -183,6 +196,11 @@ func refresh() -> void:
 	var name := _text(quest, "Name")
 	if name.is_empty():
 		name = quest.get_file().get_basename()
+	_show_lines(name, rows)
+
+
+## The title and its lines [text, done] on the panel.
+func _show_lines(name: String, rows: Array) -> void:
 	var key := name + str(rows)
 	if dialog != null:  # under our minimap, which is larger than the game's
 		var region: Control = dialog.node("eventtext_region")
@@ -194,6 +212,8 @@ func refresh() -> void:
 	title.text = name
 	if game_title != null:
 		game_title.text = name
+		if lines_box != null:
+			lines_box.position.y = TITLE_LINE * maxi(game_title.get_line_count(), 1)
 	for c in lines.get_children():
 		lines.remove_child(c)
 		c.queue_free()
@@ -284,19 +304,33 @@ func _sets(info: Dictionary, step: int) -> Array:
 
 func _objective_rows(quest: String, step: int, set_index: int, s: Dictionary, rows: Array, all_done: bool) -> void:
 	for o: Dictionary in s["objectives"]:
-		var text := _text(quest, "Objective%dDesc" % int(o["uid"]))
-		if text.is_empty():
+		var raw := _raw(quest, "Objective%dDesc" % int(o["uid"]))
+		if raw.is_empty():
 			continue
 		var need := int(quests.call("_needed", o))
 		var have := int(quests.get("progress").get("%s|%d|%d|%d" % [quest, step, set_index, int(o["uid"])], 0))
 		var met := all_done or have >= need
-		if need > 1 and not met:
+		var said := counted(raw, need if met else mini(have, need), need)  # the text's own counters
+		var text := marks(said, female)
+		if need > 1 and not met and said == raw:
 			text += " (%d/%d)" % [mini(have, need), need]
 		rows.append([text, met])
 
 
 ## A quest text in the viewer's language (else English), its marks resolved for the hero.
 func _text(quest: String, label: String) -> String:
+	return marks(_raw(quest, label), female)
+
+
+## A quest text's counters filled in: {Done}, {Needed} and {Left}, in any case.
+static func counted(text: String, done: int, needed: int) -> String:
+	if not text.contains("{"):
+		return text
+	return text.replacen("{done}", str(done)).replacen("{needed}", str(needed)).replacen("{left}", str(maxi(needed - done, 0)))
+
+
+## A quest's text with its marks, "" when it has none.
+func _raw(quest: String, label: String) -> String:
 	var list := "StringList" + char(92) + "Quest_" + quest.get_file().get_basename() + ".stl"
 	var h := int(g.call("hash33", label))
 	for loc: String in [locale, "enUS"]:
@@ -307,7 +341,7 @@ func _text(quest: String, label: String) -> String:
 			strings[name] = g.call("string_list", name) if g.call("has", name) else {}
 		var t := String((strings[name] as Dictionary).get(h, ""))
 		if not t.is_empty():
-			return marks(t, female)
+			return t
 	return ""
 
 

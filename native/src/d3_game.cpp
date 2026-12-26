@@ -1715,6 +1715,7 @@ Dictionary D3Game::quest_info(const String &name) {
 	out["bounty_conductor"] = from_latin1(group_path(54, q.bounty_conductor));  // ("" none)
 	out["bounty_label"] = q.bounty_label;  // the marker set labels it needs, the second's with its scene's world
 	out["bounty_label_2"] = q.bounty_label_2;
+	out["bounty_required_scene_2"] = int64_t(q.bounty_required_scene_2);
 	out["bounty_required_scene_2_world"] = from_latin1(group_path(48, q.bounty_required_scene_2_world));
 	out["unassigned"] = sets(q.unassigned);
 	out["unassigned_failures"] = failures(q.unassigned_failures);
@@ -3010,6 +3011,13 @@ static d3::LabelGame label_game(const Dictionary &d) {
 			(key[0] == 'r' ? out.required : out.elsewhere).insert(int32_t(int64_t(list[i])));
 		}
 	}
+	Array scenes = d.get("scenes", Array());  // [[scene handle, label or -1]]
+	for (int64_t i = 0; i < scenes.size(); i++) {
+		Array pair = scenes[i];
+		if (pair.size() == 2) {
+			out.scenes.push_back({ int32_t(int64_t(pair[0])), int32_t(int64_t(pair[1])) });
+		}
+	}
 	return out;
 }
 
@@ -3211,16 +3219,17 @@ Dictionary D3Game::world_info(const String &name, const Array &placed, const Dic
 		out["labels_failed"] = failed;
 	}
 	// the sub-scene slots filled from the world's scene clusters (d3sno's fill_sub_scenes, D3_opis 72),
-	// with the game's seed (none given: the world's own) and story mode's condition: the filled scenes are laid out as the
+	// with the game's seed (none given: the world's own) and its mode's condition (story, open world): the filled scenes are laid out as the
 	// world's others, their chosen labelled marker set on
 	std::vector<d3::SubSceneFill> fills;
 	if (placed.is_empty() && !world.clusters.empty() && layout.sub_scene_slots > 0) {
 		std::vector<int32_t> conditions;
-		uint32_t story = 0;
-		if (folder_->sno_handle(51, "GameIsStoryMode", story)) {
-			conditions.push_back(int32_t(story));
+		uint32_t mode = 0;
+		const d3::LabelGame game = label_game(labels);
+		if (folder_->sno_handle(51, game.open_world ? "GameIsOpenWorld" : "GameIsStoryMode", mode)) {
+			conditions.push_back(int32_t(mode));
 		}
-		fills = d3::fill_sub_scenes(world, layout, ruled ? label_game(labels).seed : uint32_t(world.seed), conditions);
+		fills = d3::fill_sub_scenes(world, layout, ruled ? game.seed : uint32_t(world.seed), conditions, game.scenes);
 		if (!fills.empty()) {
 			std::vector<d3::SceneEntry> list;
 			for (const d3::SubSceneFill &f : fills) {

@@ -217,6 +217,42 @@ func _difficulty_open(i: int) -> bool:
 	return not (hero_hardcore() and i < game_difficulty)
 
 
+## The difficulties given to the menus (with a game's start; earlier for the Game Settings window).
+func show_difficulties() -> void:
+	var g := _native_game()
+	if g == null:
+		return
+	_load_handicaps(g)
+	if not handicaps.is_empty():
+		var levels := []  # the game menu's Change Difficulty
+		for i in handicaps.size():
+			var h: Dictionary = handicaps[i]
+			levels.append([DIFFICULTY_NAMES[i] if i < DIFFICULTY_NAMES.size() else "Level %d" % (i + 1),
+					SkillsLib.number(snappedf(h["health"], 0.01)), SkillsLib.number(snappedf(h["damage"], 0.01))])
+		menus.set("difficulty_open", _difficulty_open)
+		menus.call("set_difficulties", levels, difficulty, func(i: int) -> void:
+			difficulty = i
+			_status("difficulty: " + String(levels[i][0]))
+			for piece in world_actors:  # the living foes at the new difficulty's full life
+				piece.remove_meta("life"))
+
+
+## Whether a hero of a level may begin a game at difficulty `i` (game_settings.gd).
+func difficulty_for_level(i: int, level: int) -> bool:
+	return i < DIFFICULTY_GATED or level >= top_level()
+
+
+## Whether the hero being played may go on in the other mode now ("" campaign, "adventure").
+func mode_can_change(mode: String) -> bool:
+	return not current_hero.is_empty() and not hero_dead and current_hero.has("id") \
+			and (mode == "adventure") != adventure_mode
+
+
+## The name of the place the hero stands in, "" when it has none.
+func place_name() -> String:
+	return String(waypoint_panel.call("area_name", hero_area)) if waypoint_panel != null and not hero_area.is_empty() else ""
+
+
 ## The chosen difficulty's scalar ("health" or "damage"); 1 without the table.
 func _scalar(what: String) -> float:
 	return float(_difficulty_row().get(what, 1.0))
@@ -3078,19 +3114,7 @@ func _fill_player_box(g: Object, root: Node3D) -> void:
 	arms_row.add_child(arms)
 	hero_box.add_child(arms_row)
 	_fill_weapon_pick(g, arms)
-	_load_handicaps(g)
-	if not handicaps.is_empty():
-		var levels := []  # the game menu's Change Difficulty
-		for i in handicaps.size():
-			var h: Dictionary = handicaps[i]
-			levels.append([DIFFICULTY_NAMES[i] if i < DIFFICULTY_NAMES.size() else "Level %d" % (i + 1),
-					SkillsLib.number(snappedf(h["health"], 0.01)), SkillsLib.number(snappedf(h["damage"], 0.01))])
-		menus.set("difficulty_open", _difficulty_open)
-		menus.call("set_difficulties", levels, difficulty, func(i: int) -> void:
-			difficulty = i
-			_status("difficulty: " + String(levels[i][0]))
-			for piece in world_actors:  # the living foes at the new difficulty's full life
-				piece.remove_meta("life"))
+	show_difficulties()
 	var armour_row := HBoxContainer.new()
 	var armour_label := Label.new()
 	armour_label.text = "Armour"
@@ -3239,9 +3263,8 @@ var adventure_mode := false
 ## dungeon, kill boss, event, camps, kill unique; Act V: kill boss, clear dungeon, event, camps, kill
 ## unique), each pick uniform among the act's bounties of that kind still in the pool, and every other
 ## bounty of the same bounty level area leaves the pool. They wait until the hero enters their level
-## area; their steps pay the replay rewards (_quest_reward). All of an act's done: the act's Horadric
-## Cache is opened at the hero's feet (its contents' treasure class, DoubleBountyBagAct<n><difficulty>;
-## ours: the game gives it on turning the act in, whose quests are not resolved).
+## area; their steps pay the replay rewards (_quest_reward). All of an act's done: its turn-in quest
+## sends the hero to Tyrael for the act's Horadric Cache (bounties.gd).
 const BOUNTIES_PER_ACT := 5  # ours: the total when the globals have none
 const BOUNTY_TYPE := 5
 const BOUNTY_KIND_KEYS := ["kill_unique", "kill_boss", "event", "clear_dungeon", "camps"]  # by bounty kind
@@ -3311,54 +3334,69 @@ func _bounties_of_game(g: Object) -> Dictionary:
 	return out
 
 
-## The waypoint window's lines under an act's places: its bounties, lit when done.
-func _bounty_notes(g: Object) -> Dictionary:
-	var out := {}
-	var bounties := _bounties_of_game(g)
-	for act: int in bounties:
-		var lines: Array = []
-		for q: String in bounties[act]:
-			var name := String(quest_tracker.call("_text", q, "Name")) if quest_tracker != null else ""
-			if name.is_empty():
-				name = q.get_file().get_basename()
-			lines.append([("✔ " if quests.call("is_complete", q) else "• ") + name, quests.call("is_complete", q)])
-		out[act] = lines
-	return out
+const BountiesLib := preload("res://viewer/bounties.gd")
+var bounties: Node = null           # its turn-in quests, lists and window
+var bounty_paid := ""               # what the last bounty step gave (_quest_reward)
+
+
+## The turn-in quests and the bounties of this game wait; the turn-ins' counts told them again.
+func _bounties_wait(g: Object) -> void:
+	if bounties == null:
+		bounties = BountiesLib.new()
+		bounties.main = self
+		add_child(bounties)
+	var picked := _bounties_of_game(g)
+	var waiting: Array = picked.values().reduce(func(a: Array, b: Array) -> Array: return a + b, [])
+	for q: String in waiting.duplicate():  # and the event quests their steps wait on (objective 8)
+		for st: Dictionary in (quests.call("info", q) as Dictionary).get("steps", []):
+			for set: Dictionary in st.get("sets", []):
+				for o: Dictionary in set.get("objectives", []):
+					var event := String((o.get("targets", [""]) as Array)[0])
+					if int(o.get("kind", -1)) == 8 and not event.is_empty() and not waiting.has(event):
+						waiting.append(event)
+	waiting.append_array(bounties.setup(g, quests))
+	quests.call("use_bounties", waiting)
+	bounties.recount(picked)
+
+
+func _quest_text(quest: String, label: String) -> String:
+	var said := String(quest_tracker.call("_text", quest, label)) if quest_tracker != null else ""
+	return said if not said.is_empty() else quest.get_file().get_basename()
+
+
+## The tracker's list of Adventure Mode: the bounties of the act the hero is in.
+func _bounty_overview() -> Array:
+	if not adventure_mode or bounties == null or not current_hero.has("bounties") or not rift.is_empty():
+		return []
+	var act := _hero_act()
+	return bounties.overview(act, current_hero["bounties"], _quest_text,
+			"%s - %s" % [_word("Bounties"), _word(WaypointsLib.ACT_WORDS[clampi(act, 0, 4)])])
 
 
 func _bounty_done(quest: String) -> void:
-	if not adventure_mode or not current_hero.has("bounties"):
+	if not adventure_mode or bounties == null or not current_hero.has("bounties"):
 		return
 	for act: int in current_hero["bounties"]:
 		var list: Array = current_hero["bounties"][act]
 		if not list.has(quest):
 			continue
-		var name := String(quest_tracker.call("_text", quest, "Name")) if quest_tracker != null else quest.get_file().get_basename()
-		var left := list.filter(func(q: String) -> bool: return not quests.call("is_complete", q)).size()
-		_status("%s: %d / %d" % [name, list.size() - left, list.size()])
-		var given: Dictionary = current_hero.get("caches_given", {})
-		if left == 0 and not given.has(act):
-			given[act] = true
-			current_hero["caches_given"] = given
-			_open_horadric_cache(act)
+		bounties.show_done(_quest_text(quest, "Name"), bounty_paid, hud)
+		bounties.count(act, list)
+	bounty_paid = ""
 
 
-func _open_horadric_cache(act: int) -> void:
+## A treasure bag (a Horadric Cache) opened from the bag: the contents its item row names (its first
+## salvage treasure class) fall at the hero's feet.
+func _open_treasure_bag(item: Dictionary) -> void:
 	var g := _native_game()
-	if g == null or walker == null:
+	var of: PackedStringArray = PackedStringArray(item.get("salvage", []))
+	if g == null or walker == null or of.is_empty() or not bool(g.call("has", of[0])):
+		_status("%s: %s" % [_item_name(item), _word("Cannot use this item")])
 		return
-	var level: String = "" if difficulty <= 0 else (["Hard", "Expert", "Master"][difficulty - 1] if difficulty <= 3
-			else "T%d" % mini(difficulty - 3, 13))
-	var tc := "TreasureClass" + char(92) + "DoubleBountyBagAct%d%s.trs" % [act + 1, level]
-	if not bool(g.call("has", tc)):
-		tc = "TreasureClass" + char(92) + "DoubleBountyBagAct%d.trs" % (act + 1)
-	if bool(g.call("has", tc)):
-		_drop_treasure(g, tc, walker.position + walker.basis.x.normalized() * 4.0)
+	_take_from_bag(item, false)
+	_drop_treasure(g, of[0], walker.position + walker.basis.x.normalized() * 4.0)
 	_drop_shards(g, CACHE_SHARDS.x + randi() % (CACHE_SHARDS.y - CACHE_SHARDS.x + 1), walker.position + walker.basis.x.normalized() * 4.0)
-	var said := "Horadric Cache (%s)" % _word(String(["Act I", "Act II", "Act III", "Act IV", "Act V"][act]))
-	_status(said)
-	if quest_tracker != null:
-		quest_tracker.call("announce", said)
+	_status(_item_name(item))
 
 
 ## --- Nephalem Rifts (Adventure Mode; rifts.gd reads the dungeon finder) ---
@@ -3425,6 +3463,11 @@ func _load_rift_tiers(g: Object) -> void:
 		rift_tiers = (g.call("balance_info", RiftsLib.TIERS_PATH) as Dictionary).get("rift_tiers", [])
 
 
+## A rift's name in the game's words: 0 a Nephalem Rift, else a Greater Rift's tier.
+func rift_word(tier: int) -> String:
+	return _word("Nephalem Rift") if tier <= 0 else "%s %d" % [_word("Greater Rift"), tier]
+
+
 ## The obelisk's menu: a Nephalem rift, or a greater rift of a tier up to one above the hero's best.
 func _open_rift() -> void:
 	var g := _native_game()
@@ -3433,10 +3476,10 @@ func _open_rift() -> void:
 		_start_rift(0)
 		return
 	var menu := PopupMenu.new()
-	menu.add_item("Nephalem Rift", 0)
+	menu.add_item(rift_word(0), 0)
 	var keys := keystones()
 	for tier in range(1, mini(rift_unlocked(), rift_tiers.size()) + 1):
-		menu.add_item("Greater Rift %d" % tier + ("" if keys > 0 else " (%s)" % _item_name({"name": KEYSTONE})), tier)
+		menu.add_item(rift_word(tier) + ("" if keys > 0 else " (%s)" % _item_name({"name": KEYSTONE})), tier)
 		menu.set_item_disabled(menu.item_count - 1, keys <= 0)
 	menu.id_pressed.connect(_start_rift)
 	menu.popup_hide.connect(menu.queue_free)
@@ -3509,7 +3552,7 @@ func _rift_kill(piece: Node3D) -> void:
 		current_hero["town_portal"] = {"world": String(current_hero.get("world", "")),
 				"position": [piece.position.x, piece.position.y, piece.position.z], "facing": 0.0, "act": 0, "rift": true}
 		_portal_piece_at(g, piece.position, 0.0, "out", true)
-		var said := "Nephalem Rift: the guardian is dead"
+		var said := "%s: ✔" % rift_word(0)
 		var tier := int(rift.get("tier", 0))
 		var shards := RIFT_SHARDS.x + randi() % (RIFT_SHARDS.y - RIFT_SHARDS.x + 1)
 		if tier > 0:  # a greater rift's: by its tier's Blood Shard bonus
@@ -3519,7 +3562,7 @@ func _rift_kill(piece: Node3D) -> void:
 			_drop_named(g, KEYSTONE, piece.position)
 		if tier > 0:
 			var took := _rift_seconds()
-			said = "Greater Rift %d: the guardian is dead in %d:%02d" % [tier, int(took) / 60, int(took) % 60]
+			said = "%s: %d:%02d" % [rift_word(tier), int(took) / 60, int(took) % 60]
 			_drop_legendary_gem(g, piece.position)
 			if took <= _greater_rift_time():
 				if tier > int(current_hero.get("rift_best", 0)):
@@ -3655,7 +3698,7 @@ func upgrade_gem(row: Dictionary, tier: int) -> bool:
 
 
 func _rift_name() -> String:
-	return "Greater Rift %d" % int(rift["tier"]) if int(rift.get("tier", 0)) > 0 else "Nephalem Rift"
+	return rift_word(int(rift.get("tier", 0)))
 
 
 func _rift_seconds() -> float:
@@ -3695,10 +3738,10 @@ func _rift_status() -> void:
 	var tier := int(rift.get("tier", 0))
 	if tier > 0:
 		var left := maxf(_greater_rift_time() - _rift_seconds(), 0.0)
-		_status("Greater Rift %d, level %d: %d%%, %d:%02d left" % [tier, int(rift["level"]), int(rift_percent()),
+		_status("%s (%d): %d%%, %d:%02d" % [rift_word(tier), int(rift["level"]), int(rift_percent()),
 				int(left) / 60, int(left) % 60])
 	else:
-		_status("Nephalem Rift %d: %d%%" % [int(rift["level"]), int(rift_percent())])
+		_status("%s (%d): %d%%" % [rift_word(0), int(rift["level"]), int(rift_percent())])
 
 
 ## The rift guardian, once: its actor by the table's boss encounter with the rift's own seed (the same
@@ -3744,9 +3787,6 @@ func _rift_guardian(near: Vector3) -> void:
 		quest_tracker.call("announce", said)
 
 
-## A world as the mode plays it: New Tristram is the adventure town in Adventure Mode.
-func _mode_world(world: String) -> String:
-	return ADVENTURE_HUB if adventure_mode and world == FIRST_WORLD else world
 ## A new hero's place: the world's Start_Location_Team_0 marker numbered 0 (tag Entrance Name); in
 ## trOUT_Town the one above New Tristram's east side.
 const FIRST_START_MARKER := "Start_Location_Team_0"
@@ -7488,8 +7528,9 @@ func _recall_tick() -> void:
 ## world and a hub world gives its hub world; else the default start world. In Adventure Mode the
 ## open world's hub.
 func _hub_of_act(act: int) -> String:
-	if adventure_mode:
-		return ADVENTURE_HUB
+	if adventure_mode:  # the act's own town in the mode's waypoint list
+		var town := String(_town_of_act(act).get("world", ""))
+		return town if not town.is_empty() else ADVENTURE_HUB
 	var g := _native_game()
 	if g == null or act < 0 or act >= QuestsLib.ACTS.size():
 		return ""
@@ -7853,10 +7894,6 @@ func _town_of_act(act: int) -> Dictionary:
 		return {}
 	for p: Dictionary in waypoint_panel.places:
 		if int(p["act"]) == act:
-			if adventure_mode and String(p["world"]) == FIRST_WORLD:
-				var town := p.duplicate()
-				town["world"] = ADVENTURE_HUB
-				return town
 			return p
 	return {}
 
@@ -13452,6 +13489,9 @@ func _play_hero(hero: Dictionary) -> void:
 		hero.erase("resume_at")
 		hero.erase("act")
 	adventure_mode = hero.has("campaign")
+	if quests != null and not adventure_mode:
+		quests.call("use_story_sides")
+	_mode_places(_native_game())
 	if not rift.is_empty() and (not adventure_mode or String(hero.get("world", "")) != String(rift["world"])):
 		rift = {}  # out of the rift: it closes (ours)
 	current_hero = hero
@@ -13482,6 +13522,9 @@ func _play_hero(hero: Dictionary) -> void:
 		if adventure_mode and quests != null and _native_game() != null:
 			if quests.get("g") == null:  # (its setup comes with the first world)
 				quests.set("g", _native_game())
+			for q: String in (quests.get("state") as Dictionary).keys():  # the last game's bounties are no more
+				if int((quests.call("info", q) as Dictionary).get("type", -1)) in BOUNTY_TYPES:
+					(quests.get("state") as Dictionary).erase(q)
 			_bounties_of_game(_native_game())  # the first world's label rules ask for them
 	game_chosen = false
 	_status("")  # a viewer note left from before (click an actor...) has no place in the game
@@ -13590,16 +13633,8 @@ func _play_hero(hero: Dictionary) -> void:
 			(quests.get("heard") as Dictionary)[String(c)] = true
 	elif not bool(current_hero.get("started", false)):
 		quests.call("begin")
-	if adventure_mode:  # the bounties and the event quests their steps wait on (objective 8)
-		var waiting: Array = _bounties_of_game(g).values().reduce(func(a: Array, b: Array) -> Array: return a + b, [])
-		for q: String in waiting.duplicate():
-			for st: Dictionary in (quests.call("info", q) as Dictionary).get("steps", []):
-				for set: Dictionary in st.get("sets", []):
-					for o: Dictionary in set.get("objectives", []):
-						var event := String((o.get("targets", [""]) as Array)[0])
-						if int(o.get("kind", -1)) == 8 and not event.is_empty() and not waiting.has(event):
-							waiting.append(event)
-		quests.call("use_bounties", waiting)
+	if adventure_mode:
+		_bounties_wait(g)
 	# (the game gone on with: whoever walked beside the hero as it was left does so again; ours)
 	var come: Array = scripting.call("companions_arrive", script_entries, current_hero.get("companions", []),
 			arrival_by_way or not arrival_waypoint.is_empty() or new_game, String(current_hero.get("world", "")))
@@ -14504,12 +14539,23 @@ static func _is_waypoint(piece: Node3D) -> bool:
 	return String(piece.get_meta("actor", "")).get_file().begins_with("Waypoint")
 
 
-## The waypoints of the world being built: each campaign waypoint of an act that lies in this world,
+## The waypoint list of the mode played (the campaign's and Adventure Mode's differ), read when it changes.
+var places_mode := 0
+
+
+func _mode_places(g: Object) -> void:
+	var mode: int = WaypointsLib.ADVENTURE if adventure_mode else WaypointsLib.CAMPAIGN
+	if waypoint_panel == null or g == null or (places_mode == mode and not waypoint_panel.places.is_empty()):
+		return
+	places_mode = mode
+	waypoint_panel.places = WaypointsLib.read_places(g, mode)
+
+
+## The waypoints of the world being built: each waypoint of the mode's lists that lies in this world,
 ## at the waypoint actor whose scene belongs to its level area (the scene's first level area that,
 ## else any of them). A town's waypoint (Waypoint_Town) counts as reached at once.
 func _find_waypoints(g: Object, world: String, scenes: Array, marks: Array) -> void:
-	if waypoint_panel.places.is_empty():
-		waypoint_panel.places = WaypointsLib.read_places(g)
+	_mode_places(g)
 	var found: Array = []  # [position, level areas of its scene, is the town's]
 	for m: Dictionary in marks:
 		var actor := String(m.get("actor", "")).get_file()
@@ -14747,14 +14793,14 @@ func _open_waypoints() -> void:
 			_status(_word("There are no other waypoints."))
 			return
 	waypoint_panel.set("only_act", act)
-	waypoint_panel.set("notes", _bounty_notes(g) if adventure_mode else {})
+	waypoint_panel.set("bounties", bounties.marks(_bounties_of_game(g), _quest_text) if adventure_mode and bounties != null else {})
 	waypoint_panel.call("open", g, name_locale, reached_waypoints, waypoints_all or adventure_mode, _waypoint_here())
 
 
 ## Travels to a waypoint: in this world the hero is moved there; another world is built and the hero
 ## appears beside its waypoint (or at the world's start when our build has no such waypoint actor).
 func _travel_to_waypoint(place: Dictionary) -> void:
-	var world := _mode_world(String(place["world"]))
+	var world := String(place["world"])
 	var area := String(place["area"])
 	if current_hero.is_empty() or walker == null:
 		_status("waypoints are used by a hero being played")
@@ -15460,10 +15506,16 @@ func _populate() -> void:
 			pops = pops.filter(func(p: Dictionary) -> bool: return String(p["name"]) == String(rift["population"]))
 		if pops.is_empty():
 			continue
+		var needs := func(gr: Dictionary) -> bool:
+			return _bounty_needs_group(g, gr) and _spawn_condition_met(g, int(gr["condition"]))
+		if adventure_mode and not in_rift and pops.size() > 1:  # one with the open bounties' uniques (ours)
+			var fit: Array = pops.filter(func(p: Dictionary) -> bool: return (p.get("groups", []) as Array).any(needs))
+			if not fit.is_empty():
+				pops = fit
 		var pop := LevelAreas.weighted(rng, pops).duplicate()
 		pop["groups"] = (pop.get("groups", []) as Array).filter(func(gr: Dictionary) -> bool:  # before the draw
 				return int(gr["team"]) in LevelAreas.TEAM_MONSTERS and _spawn_condition_met(g, int(gr["condition"])))
-		var groups := LevelAreas.pick_groups(rng, pop)
+		var groups := LevelAreas.pick_groups(rng, pop, needs if adventure_mode and not in_rift else Callable())
 		if groups.is_empty():
 			continue
 		groups.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return int(a["type"]) > int(b["type"]))  # uniques, rares, champions first
@@ -16368,7 +16420,8 @@ func _label_game(world: String) -> Dictionary:
 			for l: int in label_games[w].get("labels", []):
 				elsewhere[l] = true
 		label_games[world] = {"seed": randi() if not current_hero.is_empty() else hash(world) & 0xffffffff,
-				"open_world": adventure_mode, "required": _bounty_labels(world), "elsewhere": elsewhere.keys()}
+				"open_world": adventure_mode, "required": _bounty_labels(world), "scenes": _bounty_scenes(world),
+				"elsewhere": elsewhere.keys()}
 	return (label_games[world] as Dictionary).duplicate()
 
 
@@ -16385,6 +16438,22 @@ func _bounty_labels(world: String) -> Array:
 			if label != -1 and not out.has(label) and [String(info.get("bounty_world", "")), String(info.get(pair[1], ""))].any(
 					func(w: String) -> bool: return w.get_file().get_basename().to_lower() == stem):
 				out.append(label)
+	return out
+
+
+## The scenes the open bounties need in a world whose scene clusters are filled at play, each with the
+## label it must have there (-1: none): [[scene handle, label]] (_opis_label_rules, section 6).
+func _bounty_scenes(world: String) -> Array:
+	var out: Array = []
+	if not adventure_mode:
+		return out
+	var stem := world.get_file().get_basename().to_lower()
+	for info: Dictionary in _open_bounty_infos():
+		for keys: Array in [["bounty_required_scene", "bounty_required_scene_world", "bounty_label"],
+				["bounty_required_scene_2", "bounty_required_scene_2_world", "bounty_label_2"]]:
+			var scene := int(info.get(keys[0], -1))
+			if scene > 0 and String(info.get(keys[1], "")).get_file().get_basename().to_lower() == stem:
+				out.append([scene, int(info.get(keys[2], -1))])
 	return out
 
 
@@ -18947,16 +19016,17 @@ func drop_carried(item: Dictionary) -> void:
 ## back), a plan learned, else what its actor's Use Item Type (0x10700) says (braki2 380): 1 a health
 ## potion drunk; 3 the town portal stone casts the town portal (kept); 59 a shrine glyph starts its
 ## actor's Powerup Power on the hero (used up); 54 the town portal unlock is used up (ours: every hero
-## has the portal); 63 an add-sockets gift is picked up like a gem and the next left click on an item
+## has the portal); 61 a treasure bag (a Horadric Cache) is opened (_open_treasure_bag); 63 an add-sockets gift is picked up like a gem and the next left click on an item
 ## gives it sockets (socket_into). An item of no use type that can be worn is worn; anything else is
 ## refused ("cannot use"). Ours: scroll buffs (28, the global scroll buff power not read), portal
-## scrolls, dyes, treasure bags, cosmetics and the rest are refused; no "item used" quest event and no
+## scrolls, dyes, cosmetics and the rest are refused; no "item used" quest event and no
 ## out-of-potions line.
 const TAG_USE_ITEM_TYPE := 0x10700
 const USE_HEALTH_POTION := 1
 const USE_TOWN_PORTAL_STONE := 3
 const USE_TOWN_PORTAL_UNLOCK := 54
 const USE_SHRINE_GLYPH := 59
+const USE_TREASURE_BAG := 61
 const USE_ADD_SOCKETS := 63
 
 
@@ -19098,6 +19168,9 @@ func use_carried(item: Dictionary) -> void:
 				_take_from_bag(item, false)
 			else:
 				_status("%s: %s" % [_item_name(item), _word("Cannot use this item")])
+			return
+		USE_TREASURE_BAG:
+			_open_treasure_bag(item)
 			return
 		USE_TOWN_PORTAL_UNLOCK:
 			_take_from_bag(item, false)
@@ -20744,6 +20817,8 @@ func _quest_reward(quest: String, step: int) -> void:
 	var item_kind := int(st.get("replay_kind" if replay else "reward_kind", 0))
 	var treasure := int(st.get(pre + "treasure", -1))
 	var recipes: Array = st.get(pre + "recipes", [])
+	if kind == QUEST_BOUNTY:
+		bounty_paid = ""
 	if kind == QUEST_BOUNTY and not _in_bounty_area(info):
 		return  # not where the bounty is: no reward
 	var level := mini(monster_level(), hero_level)
@@ -20788,7 +20863,9 @@ func _quest_reward(quest: String, step: int) -> void:
 	var said := "%s: +%d %s, +%d %s" % [name if not name.is_empty() else quest.get_file().get_basename(), xp,
 			_word("Experience"), coins, _word("Gold")]
 	_status(said)
-	if quest_tracker != null:
+	if kind == QUEST_BOUNTY:
+		bounty_paid = "+%d %s\n+%d %s" % [xp, _word("Experience"), coins, _word("Gold")]
+	elif quest_tracker != null:
 		quest_tracker.call("announce", said)
 	_show_progress()
 
@@ -27404,7 +27481,8 @@ func _pad_menu_roots() -> Array:
 	if confirm != null and confirm.visible:
 		return [confirm]
 	if menus != null and bool(menus.call("is_open")):
-		return [menus]
+		var over: Control = menus.call("window_before_game")
+		return [over if over != null else menus]
 	if fast_equip != null and fast_equip.visible:
 		return []
 	var lore: Control = journal.get("lore_dialog") if journal != null else null
@@ -30748,6 +30826,7 @@ func _build_ui() -> void:
 			menus.call("toggle_game_menu"))
 	hud_layer.add_child(hud)
 	quest_tracker = QuestTracker.new()
+	quest_tracker.set("overview", _bounty_overview)
 	hud.add_child(quest_tracker)
 	journal = JournalScript.new()
 	hud.add_child(journal)

@@ -211,6 +211,8 @@ struct LabelGame {
 	uint32_t seed = 0;
 	bool open_world = false;
 	std::set<int32_t> required, elsewhere;
+	// The scenes they need here: each {scene handle, required label or -1} (the clusters' picks).
+	std::vector<std::pair<int32_t, int32_t>> scenes;
 	int attempts = 4;  // a fixed world is built with the last one's labels; a generated one is laid out anew
 };
 
@@ -226,9 +228,11 @@ SceneLabels run_label_rules(const std::vector<LabelRule> &rules, const std::vect
 // cluster, each cluster with its own xorshift32 source from `seed`, the groups whose condition is -1 or
 // in `conditions` picking `count` scenes each by weight (no entry twice while others are left), the
 // default group the rest, the picks shuffled onto the slots, a label picked by weight. Slots with no
-// cluster (or no scene to pick) are left out.
+// cluster (or no scene to pick) are left out. `needed`: the scenes open bounties need in this world with
+// their labels (-1: none; braki2 _opis_label_rules section 6): before a group's weighted pick its first
+// entry with such a scene (whose labels have the needed one) is taken outright and gets that label.
 std::vector<SubSceneFill> fill_sub_scenes(const WorldFile &world, const WorldLayout &layout, uint32_t seed,
-		const std::vector<int32_t> &conditions);
+		const std::vector<int32_t> &conditions, const std::vector<std::pair<int32_t, int32_t>> &needed = {});
 
 bool parse_scene_info(const uint8_t *data, size_t size, const std::string &build, SceneInfo &out, std::string *error);
 bool parse_marker_set(const uint8_t *data, size_t size, const std::string &build, MarkerSet &out, std::string *error);

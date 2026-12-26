@@ -161,8 +161,10 @@ static func weighted(rng: RandomNumberGenerator, options: Array, key := "weight"
 
 
 ## The spawn groups a population picks: of each type 0 to 3, its pick count of them (-1: all; a count
-## between the pick count and the most when the most is larger), at random.
-static func pick_groups(rng: RandomNumberGenerator, population: Dictionary) -> Array:
+## between the pick count and the most when the most is larger), at random. Those `needed` tells (an open
+## bounty's unique, main.gd _bounty_needs_group) are always among them and count as picks (ours: most areas
+## pick one unique of a dozen or more, and the bounty could not be finished without its own).
+static func pick_groups(rng: RandomNumberGenerator, population: Dictionary, needed := Callable()) -> Array:
 	var out: Array = []
 	var picks: Array = population.get("picks", [])
 	var most: Array = population.get("most", [])
@@ -177,7 +179,12 @@ static func pick_groups(rng: RandomNumberGenerator, population: Dictionary) -> A
 			continue
 		var top := int(most[t]) if t < most.size() else n
 		n = rng.randi_range(n, maxi(n, top))
-		for k in mini(n, of_type.size()):
+		if needed.is_valid():
+			for gr: Dictionary in of_type.filter(needed):
+				out.append(gr)
+				of_type.erase(gr)
+				n -= 1
+		for k in clampi(n, 0, of_type.size()):
 			out.append(of_type.pop_at(rng.randi_range(0, of_type.size() - 1)))
 	return out
 

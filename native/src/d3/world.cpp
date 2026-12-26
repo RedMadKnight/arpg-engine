@@ -549,8 +549,9 @@ struct FillRandom {
 }  // namespace
 
 std::vector<SubSceneFill> fill_sub_scenes(const WorldFile &world, const WorldLayout &layout, uint32_t seed,
-		const std::vector<int32_t> &conditions) {
+		const std::vector<int32_t> &conditions, const std::vector<std::pair<int32_t, int32_t>> &needed) {
 	std::vector<SubSceneFill> out;
+	std::vector<bool> met(needed.size(), false);  // (ours: each need is met once in the world)
 	std::map<int32_t, std::vector<const PlacedMarker *>> slots;  // by cluster id, in layout order
 	for (const PlacedMarker &p : layout.markers) {
 		if (p.marker.type == MARKER_SUB_SCENE && p.in_scene && p.scene.cluster_id >= 0) {
@@ -569,7 +570,8 @@ std::vector<SubSceneFill> fill_sub_scenes(const WorldFile &world, const WorldLay
 		}
 		const std::vector<const PlacedMarker *> &mine = by_cluster.second;
 		FillRandom rng(seed, cluster->id);
-		std::vector<const SubSceneEntry *> picks;
+		std::vector<std::pair<const SubSceneEntry *, int>> picks;  // the entry, the need it meets (-1: none)
+		size_t forced = 0;  // those come first, so that too few slots never drop them
 		for (const SubSceneGroup &g : cluster->groups) {
 			bool holds = g.condition == -1;
 			for (int32_t c : conditions) {
@@ -580,6 +582,25 @@ std::vector<SubSceneFill> fill_sub_scenes(const WorldFile &world, const WorldLay
 			}
 			std::vector<bool> used(g.entries.size(), false);
 			for (int32_t k = 0; k < g.count; k++) {
+				int need = -1;
+				for (size_t i = 0; i < g.entries.size() && need < 0; i++) {
+					for (size_t n = 0; n < needed.size() && need < 0; n++) {
+						bool fits = !used[i] && !met[n] && g.entries[i].scene == needed[n].first && needed[n].second == -1;
+						for (const SubSceneLabel &l : g.entries[i].labels) {
+							fits = fits || (!used[i] && !met[n] && g.entries[i].scene == needed[n].first
+									&& l.label == needed[n].second);
+						}
+						if (fits) {
+							need = int(n);
+							met[n] = true;
+							used[i] = true;
+							picks.insert(picks.begin() + long(forced++), { &g.entries[i], need });
+						}
+					}
+				}
+				if (need >= 0) {
+					continue;
+				}
 				std::vector<int32_t> weights;
 				std::vector<size_t> index;
 				for (size_t i = 0; i < g.entries.size(); i++) {
@@ -595,7 +616,7 @@ std::vector<SubSceneFill> fill_sub_scenes(const WorldFile &world, const WorldLay
 				}
 				size_t i = index[rng.pick(weights)];
 				used[i] = true;
-				picks.push_back(&g.entries[i]);
+				picks.push_back({ &g.entries[i], -1 });
 			}
 		}
 		if (picks.size() > mine.size()) {
@@ -610,17 +631,18 @@ std::vector<SubSceneFill> fill_sub_scenes(const WorldFile &world, const WorldLay
 			for (const SubSceneEntry &e : fallback.entries) {
 				weights.push_back(e.weight);
 			}
-			picks.push_back(&fallback.entries[rng.pick(weights)]);
+			picks.push_back({ &fallback.entries[rng.pick(weights)], -1 });
 		}
 		std::vector<const PlacedMarker *> order(mine);  // Fisher-Yates: the picks onto the slots
-		std::vector<const SubSceneEntry *> handed(picks);
+		std::vector<std::pair<const SubSceneEntry *, int>> handed(picks);
 		for (size_t i = handed.size(); i > 1; i--) {
 			size_t j = size_t(rng.next() % uint32_t(i));
 			std::swap(handed[i - 1], handed[j]);
 		}
 		for (size_t s = 0; s < order.size() && s < handed.size(); s++) {
 			const PlacedMarker &slot = *order[s];
-			const SubSceneEntry &e = *handed[s];
+			const SubSceneEntry &e = *handed[s].first;
+			const int need = handed[s].second;
 			SubSceneFill fill;
 			fill.parent = slot.entry;
 			fill.entry.group = SCENE_GROUP;
@@ -635,7 +657,9 @@ std::vector<SubSceneFill> fill_sub_scenes(const WorldFile &world, const WorldLay
 				fill.entry.level_areas[i] = slot.scene.level_areas[i];
 			}
 			fill.entry.cluster_id = -1;
-			if (!e.labels.empty()) {
+			if (need >= 0 && needed[size_t(need)].second != -1) {
+				fill.label = needed[size_t(need)].second;
+			} else if (!e.labels.empty()) {
 				std::vector<int32_t> weights;
 				for (const SubSceneLabel &l : e.labels) {
 					weights.push_back(l.weight);

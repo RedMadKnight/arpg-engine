@@ -90,6 +90,7 @@ var act_starts: Array = []     # per act: {"world", "entrance"} (act_info start_
 var side: Array = []           # the side quests' paths (type 2), waiting while not in `state`
 var world := ""                # the world the hero is in (main sets it as one is built)
 var laid := {}                 # the quests (lower case) whose own marker (type 29) stands in that world (main)
+var story_side: Array = []     # the campaign's (side holds Adventure Mode's instead while it is played)
 var side_world := {}           # a side quest under way -> the world it began in (ours; not saved)
 var infos := {}                # path -> quest_info
 var state := {}                # path -> step uid (-1 waiting for its unassigned set, -3 complete)
@@ -139,13 +140,32 @@ func setup(game: Object, acts: Array = ACTS) -> void:
 			var path := String(q)
 			if not act_of.has(path) and int(info(path).get("type", -1)) == SIDE_TYPE:
 				side.append(path)
+	story_side = side.duplicate()
+
+
+## The campaign: its own side quests wait again, after a game in Adventure Mode.
+func use_story_sides() -> void:
+	side = story_side.duplicate()
+	_forget()
 
 
 ## Adventure Mode: the bounties picked for the game wait as the side quests do (their unassigned set,
 ## Enter Level Area, starts them); the campaign's side quests do not.
 func use_bounties(list: Array) -> void:
-	side = list.filter(func(q: String) -> bool: return not state.has(q))
+	side = list.duplicate()  # (those under way too: the tracker shows them, current_side)
 	changed.emit()
+
+
+## A waiting quest whose start counts an event (a turn-in, objective 13): `n` of them already sent this
+## game (the counters of a waiting quest are not kept from world to world).
+func count_waiting(quest: String, n: int) -> void:
+	if state.has(quest):
+		return
+	var sets: Array = info(quest).get("unassigned", [])
+	for si in sets.size():
+		for o: Dictionary in sets[si]["objectives"]:
+			if int(o["kind"]) == 13:
+				progress[_key(quest, START, str(si), o)] = mini(n, _needed(o))
 
 
 ## The quests that can move now: those with a state not complete, and the side quests still waiting.

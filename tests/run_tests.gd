@@ -332,6 +332,46 @@ func _dungeon() -> void:
 ## lua_vm.gd on a hand-built function: (a, b) -> Host(a + b), where Host answers at once or suspends.
 ## Straight walking: an open floor gives one straight line (a point per square on it), a wall
 ## across it is walked round without its corner being cut, a step too high is not walked over.
+## Adventure Mode's bounties: the turn-in quest, the tracker's list, the waypoints' marks.
+func _bounty_checks(QS: GDScript, obj: Callable) -> void:
+	var qb = QS.new()  # Adventure Mode's turn-in quest: five bounties done, then a talk with Tyrael
+	var turnin := "Quest\\Turnin.qst"
+	var five := ["Q1", "Q2", "Q3", "Q4", "Q5"]
+	var sent: Dictionary = obj.call(13, 7, "")
+	sent["text_1"] = "A2BountyTurnin"
+	sent["param_2"] = 5
+	qb.infos[turnin] = {"type": 2, "unassigned": [{"next_step": 1, "objectives": [sent]}],
+			"steps": [{"uid": 1, "name": "Talk", "flags": 0, "sets": [{"next_step": 3, "objectives": [obj.call(0, 8, "Tyrael")]}]}]}
+	for b: String in five:
+		qb.infos[b] = {"type": 5, "unassigned": [], "steps": [], "level_area": "LevelArea\\%s.lvl" % b, "bounty_kind": 1 if b == "Q2" else 0}
+	var BL := load("res://viewer/bounties.gd")
+	var counter: Node = BL.new()
+	counter.quests = qb
+	counter.turnins = BL.find_turnins(qb, [turnin, "Q1"])
+	check(counter.turnins == {1: {"quest": turnin, "event": "A2BountyTurnin", "count": 5}}, "the act a turn-in quest is for, by its event")
+	qb.use_bounties(five + [turnin])
+	var states := []
+	for b: String in five:
+		qb.state[b] = -3
+		counter.count(1, five)
+		states.append(counter.turnin_state(1))
+		if b == "Q3":  # a new world: a waiting quest's counters are told again
+			qb.progress.clear()
+			counter.recount({1: five})
+	check(states == [0, 0, 0, 0, 1], "the turn-in quest starts with the act's last bounty (%s)" % [states])
+	var shown: Array = counter.overview(1, {1: five}, func(q: String, l: String) -> String: return q.get_file() + l, "Bounties")
+	check(shown[0] == "Bounties (5/5)" and shown[1].size() == 6 and shown[1][0] == ["Turnin.qstStep1Splash", false] and shown[1][1][1],
+			"the tracker's list: the reward waiting, then the bounties done")
+	check(counter.marks({1: five}, func(q: String, _l: String) -> String: return q)["levelarea\\q2.lvl"] == {"name": "Q2", "done": true, "boss": true},
+			"a bounty marks its level area's waypoint")
+	qb.happened("conversation", "Tyrael")
+	check(counter.turnin_state(1) == 2, "the talk with Tyrael ends it")
+	counter.free()
+	var QT := load("res://viewer/quest_tracker.gd")
+	check(QT.counted("Freed: {Done} / {NEEDED} ({left})", 3, 5) == "Freed: 3 / 5 (2)" and QT.counted("No {c_red}mark{/c}", 1, 2) == "No {c_red}mark{/c}",
+			"a quest text's own counters are filled in")
+
+
 ## A quest's meter: shown on the steps flagged for it once a script has set it, gone with the quest.
 func _meter_checks(QS: GDScript, obj: Callable) -> void:
 	var q: Object = QS.new()
@@ -827,6 +867,12 @@ func _level_area_checks() -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 1
 	check(LA.pick_groups(rng, pop).size() == 2, "pick counts: all of type 0 (-1), one of type 1")
+	var uniques := {"picks": [-1, 0, 0, 0], "most": [-1, 0, 0, 1], "groups": range(20).map(func(n: int) -> Dictionary: return {"type": 3, "n": n})}
+	var held := true
+	for i in 30:
+		var got := LA.pick_groups(rng, uniques, func(gr: Dictionary) -> bool: return int(gr["n"]) == 13)
+		held = held and got.size() == 1 and int(got[0]["n"]) == 13
+	check(held and (uniques["groups"] as Array).size() == 20, "an open bounty's unique is always among the one a level area picks")
 	check(LA.parse(PackedByteArray([1, 2, 3])).is_empty() and LA.weighted(rng, []).is_empty(), "a short file is not read")
 	var tme := PackedByteArray()
 	tme.resize(32)
@@ -918,6 +964,7 @@ func _level_area_checks() -> void:
 			"a game begins in the act's town while its next quest waits, or falls back to waiting; not at an act's first")
 	qw.g.over = ""  # an override that holds always
 	check(waits.call([{"quest": "B", "step": -1}]) == {"world": "Hub", "entrance": 9}, "... at the start override that holds")
+	_bounty_checks(QS, obj)
 	qs.use_bounties(["Quest\\B.qst", "Quest\\C.qst"])
 	qs.happened("area", "Area")
 	qs.happened("monster_in_area", "Area")

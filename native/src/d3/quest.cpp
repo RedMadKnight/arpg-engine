@@ -159,6 +159,7 @@ bool parse_quest(const uint8_t *data, size_t size, const std::string &build, Que
 		}
 		if (v.size >= RECORD + 0x110) {
 			out.bounty_label = v.i32(RECORD + 0xF0);
+			out.bounty_required_scene_2 = v.i32(RECORD + 0x104);
 			out.bounty_required_scene_2_world = v.i32(RECORD + 0x108);
 			out.bounty_label_2 = v.i32(RECORD + 0x10C);
 		}

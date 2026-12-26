@@ -179,6 +179,7 @@ func _ready() -> void:
 	clock.add_theme_color_override("font_outline_color", Color.BLACK)
 	clock.visible = bool(_load_setting("show_clock", false))
 	add_child(clock)
+	game_mode = kept_mode()
 	_build_start()
 	_build_heroes()
 	_build_game_menu()
@@ -377,12 +378,22 @@ func _build_difficulty() -> void:
 	row.add_theme_constant_override("separation", 30)
 	box.add_child(row)
 	row.add_child(_small_button("OK", func() -> void:
+		if before_game.is_valid():  # for a game not begun yet (pick_difficulty)
+			var picked := before_game
+			var fits := _level_open(chosen_level)
+			close_pick_difficulty()
+			if fits:
+				picked.call(chosen_level)
+			return
 		if difficulty_pick.is_valid() and has_meta("levels") and _level_open(chosen_level):
 			difficulty_pick.call(chosen_level)
 			set_difficulties(get_meta("levels"), chosen_level, difficulty_pick)
 		difficulty_menu.visible = false
 		game_menu.visible = true))
 	row.add_child(_small_button("Cancel", func() -> void:
+		if before_game.is_valid():
+			close_pick_difficulty()
+			return
 		difficulty_menu.visible = false
 		game_menu.visible = true))
 
@@ -433,6 +444,9 @@ func _build_options() -> void:
 			"Gameplay":
 				gameplay_box = VBoxContainer.new()  # the language row first (main.gd), then ours
 				box.add_child(gameplay_box)
+				box.add_child(_heading("Game Settings"))
+				box.add_child(_row("Mode", _pick(["Campaign", "Adventure Mode"], "game_mode", 0, func(i: int) -> void:
+					game_mode = "adventure" if i == 1 else ""), "The mode of the next game, or of this one once accepted."))
 				box.add_child(_heading("Interface"))
 				box.add_child(_check("Item Labels", "item_labels", true, "Show the names of items on the ground."))
 				box.add_child(_check("Quest Dialog Subtitles", "subtitles", true, "Show what is said above the speaker."))
@@ -469,12 +483,15 @@ func _build_options() -> void:
 	var push := Control.new()
 	push.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.add_child(push)
-	row.add_child(_small_button("Apply", func() -> void: kept = _current_settings()))
-	row.add_child(_small_button("Accept", func() -> void: _leave_options()))
-	row.add_child(_small_button("Cancel", func() -> void:
-		for page: String in PAGES:
-			_restore(page, false)
-		_leave_options()))
+	row.add_child(_small_button("Apply", func() -> void:
+		kept = _current_settings()
+		if game_mode != mode_before:
+			mode_applied = true
+		mode_before = game_mode))
+	row.add_child(_small_button("Accept", func() -> void:
+		_leave_options()
+		_offer_mode()))
+	row.add_child(_small_button("Cancel", _cancel_options))
 	show_page(PAGES[0])
 
 
@@ -483,6 +500,13 @@ func show_page(page: String) -> void:
 	for p: String in PAGES:
 		pages[p].visible = p == page
 		(page_buttons[p] as Button).set_pressed_no_signal(p == page)
+
+
+func _cancel_options() -> void:
+	for page: String in PAGES:
+		_restore(page, false)
+	game_mode = mode_before
+	_leave_options()
 
 
 func _leave_options() -> void:
@@ -721,6 +745,8 @@ func set_difficulties(levels: Array, current: int, pick: Callable) -> void:
 
 ## Whether difficulty `i` may be chosen (main.gd's rules: difficulty_open); the one played now always.
 func _level_open(i: int) -> bool:
+	if before_game.is_valid():
+		return bool(before_game_open.call(i))
 	return not difficulty_open.is_valid() or i == int(get_meta("level", -1)) or bool(difficulty_open.call(i))
 
 
@@ -814,9 +840,57 @@ func _step_difficulty(by: int) -> void:
 	set_difficulties(levels, i, difficulty_pick)
 
 
+## The difficulty of a game not begun yet (game_settings.gd): the same window, `open_to` telling which
+## levels may be chosen, `picked` given the one accepted.
+var before_game := Callable()
+var before_game_open := Callable()
+
+
+func pick_difficulty(level: int, open_to: Callable, picked: Callable) -> void:
+	if not has_meta("levels"):
+		return
+	before_game = picked
+	before_game_open = open_to
+	chosen_level = level
+	_build_cards()
+	difficulty_menu.visible = true
+
+
+func close_pick_difficulty() -> void:
+	difficulty_menu.visible = false
+	before_game = Callable()
+	before_game_open = Callable()
+
+
+## The window over the hero screen: the difficulties for a game not begun yet, else Game Settings; null
+## when neither is open.
+func window_before_game() -> Control:
+	if difficulty_menu.visible and before_game.is_valid():
+		return difficulty_menu
+	if game_settings != null and game_settings.window != null and game_settings.window.is_visible_in_tree():
+		return game_settings.window
+	return null
+
+
+func difficulty_name(i: int) -> String:
+	return _level_name(difficulty_names.map(func(n: String) -> Array: return [n]), i) \
+			if i >= 0 and i < difficulty_names.size() else ""
+
+
+## The difficulty a hero's next game starts with: the one set for it (next_difficulty), else its own.
+var next_difficulty := {}  # {"hero": id, "level"}
+
+
+func start_difficulty(hero: Dictionary) -> int:
+	if String(next_difficulty.get("hero", "")) == String(hero.get("id", "")) and next_difficulty.has("level"):
+		return int(next_difficulty["level"])
+	return int(hero.get("difficulty", 0))
+
+
 func open_difficulty() -> void:
 	if not has_meta("levels"):
 		return
+	close_pick_difficulty()
 	chosen_level = int(get_meta("level"))
 	_build_cards()
 	game_menu.visible = false
@@ -968,21 +1042,14 @@ func _build_heroes() -> void:
 	var gap := Control.new()
 	gap.custom_minimum_size.y = 30
 	left.add_child(gap)
-	var play := _menu_button("Start Game", func() -> void:
-		if bool(chosen_hero.get("dead", false)):  # a fallen Hardcore hero plays no more
-			notice("%s: %s" % [String(chosen_hero.get("name", "")), UiDialogLib.text_of_key("Bnet_HeroSelect:HardcoreDead")])
-			return
-		if not chosen_hero.is_empty():
-			chosen_hero = HeroesLib.read(String(chosen_hero.get("id", "")))  # as saved, not as last played
-			if game_mode == "adventure":
-				chosen_hero["mode"] = "adventure"
-			show_loading("", int(chosen_hero.get("act", 0)))  # drawn before the world is built
-			await get_tree().process_frame
-			await get_tree().process_frame
-			hero_chosen.emit(chosen_hero))
+	var play := _menu_button("Start Game", play_chosen)
 	play.name = "Play"
 	play.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	left.add_child(play)
+	var settings := _small_button("Game Settings", open_game_settings)
+	settings.custom_minimum_size = Vector2(260, 44)
+	settings.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	left.add_child(settings)
 	var back := _small_button("Back", func() -> void:
 		heroes_screen.visible = false
 		start.get_node("Column").visible = true)
@@ -1158,6 +1225,8 @@ func open_heroes() -> void:
 	heroes_screen.visible = true
 	if chosen_hero.is_empty() or not heroes.any(func(h: Dictionary) -> bool: return h["id"] == chosen_hero.get("id")):
 		chosen_hero = heroes[0]
+	else:  # as saved: a game just left may have been Adventure Mode's
+		chosen_hero = HeroesLib.read(String(chosen_hero["id"]))
 	for c in hero_list.get_children():
 		c.queue_free()
 	for h: Dictionary in heroes:
@@ -1177,27 +1246,36 @@ func open_heroes() -> void:
 			open_heroes())
 		hero_list.add_child(b)
 	_show_preview(String(chosen_hero.get("actor", "")), chosen_hero)
+	if game_settings != null and game_settings.window != null:
+		game_settings.window.visible = false
 	hero_title.text = String(chosen_hero.get("name", ""))
 	hero_subtitle.text = "%s %d  %s" % [tr_word("Level"), int(chosen_hero.get("level", 1)), _class_word(String(chosen_hero.get("actor", "")))]
 	if select_dialog != null:
 		select_dialog.set_text("statHeroNameValue", hero_title.text)
 		var quest := _last_quest_title(chosen_hero)  # the dialog's big line is the quest's (its name)
 		select_dialog.set_text("statQuestNameValue", quest if not quest.is_empty() else hero_subtitle.text)
-		var level := int(chosen_hero.get("difficulty", 0))  # the hero's saved difficulty, by the game's name
-		select_dialog.set_text("statDifficultyTextValue", _level_name(difficulty_names.map(func(n: String) -> Array: return [n]),
-				level) if level >= 0 and level < difficulty_names.size() else "")
+		select_dialog.set_text("statDifficultyTextValue", difficulty_name(start_difficulty(chosen_hero)))
 		select_dialog.set_text("statPlayTimeValue", "")
 		select_dialog.set_text("statGameMode", UiDialogLib.text_of_key("Bnet_GameSettings:AdventureModeFull")
-				if game_mode == "adventure" else "")
+				if game_mode == "adventure" else UiDialogLib.text_of_key("Bnet_GameSettings:StoryMode"))
 
 
-## The title of the quest a hero last played (its saved quests' last, Quest_<name>.stl "Name" in the
-## menus' language), "" when it has none.
+## The title of the story quest a hero is on (the last of its saved quests that is a story quest and not
+## done, else the last done one; Quest_<name>.stl "Name" in the menus' language), "" when it has none.
 func _last_quest_title(hero: Dictionary) -> String:
-	var quests: Array = hero.get("quests", [])
-	if quests.is_empty() or not quests[-1] is Dictionary:
-		return ""
-	return _quest_title(String((quests[-1] as Dictionary).get("quest", "")))
+	var g: Object = UiDialogLib.game
+	var best := ""
+	for e: Variant in hero.get("quests", []):
+		var quest := String((e as Dictionary).get("quest", "")) if e is Dictionary else ""
+		if g == null or quest.is_empty() or int((g.call("quest_info", quest) as Dictionary).get("type", -1)) != 0:
+			continue
+		best = quest
+		if int(e.get("step", -1)) != QUEST_DONE:
+			break
+	return _quest_title(best)
+
+
+const QUEST_DONE := -3  # quests.gd DONE
 
 
 ## A quest's title (Quest\X.qst -> Quest_X.stl "Name" in the menus' language), "" when unknown.
@@ -1385,13 +1463,19 @@ func show_loading(place := "", act := 0) -> void:
 ## Esc: a window goes back to the menu it came from (Options as Cancel), the game menu closes, the
 ## world opens the game menu. The start screen leaves only by its buttons.
 func toggle_game_menu() -> void:
+	if confirm_dialog != null and confirm_dialog.visible:
+		confirm_dialog.visible = false
+		return
 	if start.visible and not options.visible:
+		var over := window_before_game()
+		if over == difficulty_menu:
+			close_pick_difficulty()
+		elif over != null:
+			over.visible = false
 		return
 	dress_now()
 	if options.visible:
-		for page: String in PAGES:
-			_restore(page, false)
-		_leave_options()
+		_cancel_options()
 	elif difficulty_menu.visible:
 		difficulty_menu.visible = false
 		game_menu.visible = true
@@ -1410,6 +1494,9 @@ func open_options(from: Control = null) -> void:
 	else:
 		options_from.visible = false
 	kept = _current_settings()
+	mode_before = game_mode
+	mode_applied = false
+	(setting_controls["game_mode"][0] as OptionButton).select(1 if game_mode == "adventure" else 0)  # the one in force
 	show_page(PAGES[0])
 	options.visible = true
 
@@ -1434,7 +1521,7 @@ func close_all() -> void:
 	create_screen.visible = false
 	start.get_node("Column").visible = true
 	game_menu.visible = false
-	difficulty_menu.visible = false
+	close_pick_difficulty()
 	options.visible = false
 	start.visible = false
 
@@ -1724,6 +1811,7 @@ func _use_game_menu(logo: Texture2D) -> void:
 ## doing what ours did. The hero stage (main.gd) stays between the art and the windows.
 var select_dialog: Control = null
 var create_dialog: Control = null
+const SETTINGS_AT := Rect2(380, 560, 200, 34)  # the Game Settings button (ours: the game opens it from its lobby)
 const SELECT_SKIP := ["blizzconwindow", "acticons", "hardcoresummary", "hardcorehero", "seasonhero", "hardcoreseasonhero",
 		"animationlightbox", "newpurchasedslot", "buyheroslot_button", "rebirthherobutton", "undeleteherobutton",
 		"heroselect_listframe_f2p", "regionvalue", "heroslotsavailable"]
@@ -1805,6 +1893,11 @@ func _use_game_heroes() -> void:
 	var play := heroes_screen.find_child("Play", true, false) as Button
 	d.on("selectherobutton", func() -> void: play.pressed.emit())
 	d.on("createherobutton", open_create)
+	var settings := _small_button("Game Settings", open_game_settings)
+	settings.set_meta("en", settings.text)
+	settings.text = tr_word(settings.text)
+	start_words.append(settings)
+	d.place(settings, SETTINGS_AT)
 	d.on("cancelbutton", func() -> void:
 		heroes_screen.visible = false
 		start.get_node("Column").visible = true)
@@ -1859,8 +1952,69 @@ func _use_game_heroes() -> void:
 		(b as Control).custom_minimum_size = Vector2(238, 36)
 
 
-## The mode the start screen chose: "" the campaign (Single Player), "adventure" Adventure Mode.
+## The mode of the next game: "" the campaign, "adventure" Adventure Mode. Remembered in the setting
+## "game_mode" (0, 1), which the options' Gameplay page and the Game Settings window (game_settings.gd)
+## change; the start screen's Adventure Mode button chooses it for that visit alone.
 var game_mode := ""
+const GameSettingsLib := preload("res://viewer/game_settings.gd")
+var game_settings: RefCounted = null
+var mode_applied := false  # changed and applied in the options open now
+var mode_before := ""  # game_mode when the options opened, put back on Cancel
+
+
+func open_game_settings() -> void:
+	if not has_meta("levels") and main != null:
+		main.call("show_difficulties")
+	if game_settings == null:
+		game_settings = GameSettingsLib.new()
+		game_settings.menus = self
+	game_settings.open()
+
+
+func kept_mode() -> String:
+	return "adventure" if int(_load_setting("game_mode", 0)) == 1 else ""
+
+
+func set_game_mode(mode: String) -> void:
+	game_mode = mode
+	_save_setting("game_mode", 1 if mode == "adventure" else 0)
+	if setting_controls.has("game_mode"):
+		(setting_controls["game_mode"][0] as OptionButton).select(1 if mode == "adventure" else 0)
+
+
+## The options accepted during a game with the other mode chosen: asks, then the same hero goes on in it.
+func _offer_mode() -> void:
+	if main == null or options_from != game_menu or (game_mode == mode_before and not mode_applied) or not bool(main.call("mode_can_change", game_mode)):
+		return
+	var word := UiDialogLib.text_of_key("Bnet_GameSettings:" + ("AdventureModeFull" if game_mode == "adventure" else "StoryMode"))
+	confirm("%s: %s?" % [tr_word("Mode"), word if not word.is_empty() else "Adventure Mode" if game_mode == "adventure" else "Campaign"],
+			func() -> void:
+		leaving.emit()
+		chosen_hero = {"id": String((main.get("current_hero") as Dictionary).get("id", ""))}
+		play_chosen())
+
+
+## The chosen hero's game, in the mode and at the difficulty set.
+func play_chosen() -> void:
+	if bool(chosen_hero.get("dead", false)):  # a fallen Hardcore hero plays no more
+		notice("%s: %s" % [String(chosen_hero.get("name", "")), UiDialogLib.text_of_key("Bnet_HeroSelect:HardcoreDead")])
+		return
+	if chosen_hero.is_empty():
+		return
+	var level := start_difficulty(chosen_hero)
+	var level_set := next_difficulty.has("level") and String(next_difficulty["hero"]) == String(chosen_hero.get("id", ""))
+	chosen_hero = HeroesLib.read(String(chosen_hero.get("id", "")))  # as saved, not as last played
+	if chosen_hero.is_empty() or bool(chosen_hero.get("dead", false)):  # (fallen while it was asked)
+		return
+	if level_set:
+		chosen_hero["difficulty"] = level
+	next_difficulty = {}
+	if game_mode == "adventure":
+		chosen_hero["mode"] = "adventure"
+	show_loading("", int(chosen_hero.get("act", 0)))  # drawn before the world is built
+	await get_tree().process_frame
+	await get_tree().process_frame
+	hero_chosen.emit(chosen_hero)
 
 
 ## Whether the hero being made is Hardcore (one life: a death ends it), ticked in Create New Hero.
@@ -1969,17 +2123,16 @@ func _use_game_start() -> void:
 	d.set_text("manageAccountButton", tr_word("Developer Tools"))
 	d.on("exitButton", func() -> void: quit_requested.emit())
 	var single := _menu_button("Single Player", func() -> void:
-		game_mode = ""
+		game_mode = kept_mode()
 		open_heroes())
 	var adventure_word := UiDialogLib.text_of_key("Bnet_GameSettings:AdventureModeFull")
 	var multi := _menu_button(adventure_word if not adventure_word.is_empty() else "Adventure Mode", func() -> void:
 		game_mode = "adventure"  # Adventure Mode: the hero chosen next plays it (main.gd)
 		open_heroes())
 	multi.set_meta("no_tr", true)
-	start_words = [single]  # in the game's dialog, which _localize leaves alone: done here
-	for b: Button in start_words:
-		b.set_meta("en", b.text)
-		b.text = tr_word(b.text)
+	start_words.append(single)  # in the game's dialog, which _localize leaves alone: done here
+	single.set_meta("en", single.text)
+	single.text = tr_word(single.text)
 	for pair: Array in [[single, 470], [multi, 520]]:  # centred in their place: a button grows to its art
 		var holder := CenterContainer.new()
 		holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -2063,8 +2216,12 @@ func _game_menu_settings() -> void:
 	var story: RefCounted = main.get("quests") if main != null else null
 	if story != null:
 		quest = _quest_title(String(story.call("current_quest")))
+	var playing_adventure := main != null and bool(main.get("adventure_mode"))
+	if playing_adventure and not String(main.call("place_name")).is_empty():
+		quest = String(main.call("place_name"))
 	d.set_text("QuestValue", quest if not quest.is_empty() else place_label.text)
-	d.set_text("ModeTextValue", "")
+	d.set_text("ModeTextValue", UiDialogLib.text_of_key("Bnet_GameSettings:"
+			+ ("AdventureModeFull" if playing_adventure else "StoryMode")))
 	d.set_text("PrivacyValue", "")
 	d.set_text("GameTagValue", "")
 	if has_meta("levels"):

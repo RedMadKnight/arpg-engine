@@ -8,7 +8,8 @@ const LISTS := ["ConsolePause", "GameOptions", "General", "ConsoleInventory", "C
 		"ConsoleNavMenu", "ConsoleSkills", "Console", "H2OLayout", "Bnet_EscapeMenu", "Bnet_Campaign",
 		"Bnet_Strings", "Bnet_Profile", "HeroDetails", "SkillsUI", "X1_ConsoleParagon",
 		"UIToolTips", "UIPowers", "Achievements", "Errors", "Vendor", "ConsoleHeroCreate", "Tutorials",
-		"ConsoleArtisan", "Gizmos", "ConsoleLeaderboards", "Bnet_HeroSelect", "ItemQuality"]
+		"ConsoleArtisan", "Gizmos", "ConsoleLeaderboards", "Bnet_HeroSelect", "ItemQuality",
+		"Bnet_GameSettings", "ConsoleGameSettings", "WaypointMap"]
 
 var g: Object = null
 var locale := "enUS"

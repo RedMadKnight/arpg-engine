@@ -13,10 +13,13 @@ signal chosen(place: Dictionary)  # {"act", "area", "world", "label"}
 
 const ACTS := ["Act\\A1.act", "Act\\A2.act", "Act\\A3.act", "Act\\A4.act", "Act\\A5.act"]
 const ACT_WORDS := ["Act I", "Act II", "Act III", "Act IV", "Act V"]
-const CAMPAIGN := 1  # the waypoint flag of the campaign (2: adventure mode; 3: both)
+const CAMPAIGN := 1  # the waypoint flag of the campaign (3: both)
+const ADVENTURE := 2  # that of Adventure Mode: its own towns, dungeon levels and lands
+const BOUNTY_GOLD := Color(1.0, 0.75, 0.3)
+const BOUNTY_DONE := Color(0.55, 0.55, 0.5)
 
 var main: Node = null
-var places: Array = []      # every campaign waypoint of the acts, in act order, read once
+var places: Array = []      # every waypoint of the acts of the mode played, in act order
 var area_names := {}        # level area hash33 -> its name in the locale
 var words := {}             # English -> the locale's word (title, acts)
 var locale := ""
@@ -24,7 +27,11 @@ var list: VBoxContainer
 var title: Label
 var dialog: Control = null   # the game's waypoint window (WaypointDialog.ui), once the game is open
 var act_shown := -1          # the act whose tab is open on it
-var notes := {}              # act -> [[a line under its places, lit]] (main.gd: Adventure Mode's bounties)
+## Adventure Mode's bounties (bounties.gd): a level area's path in lower case -> {"name", "done",
+## "boss"}. Every bounty's level area is a waypoint's own, so the place says its bounty. Ours: the
+## places with an open one come first (the game marks them on its map).
+var bounties := {}
+var bounty_icons := {}       # "bounty", "boss", "complete" -> the game's pictures (WaypointMap_POI.ui)
 var last_open: Array = []    # open()'s arguments, to show another act's tab
 var only_act := -1           # the campaign: the only act whose waypoints can be chosen (-1: any; main.gd)
 const UiDialogLib := preload("res://viewer/ui_dialog.gd")
@@ -75,14 +82,14 @@ func _ready() -> void:
 	box.add_child(close)
 
 
-## The campaign's waypoints of every act: {"act" (0..4), "area", "world", "label"}; read once.
-static func read_places(g: Object) -> Array:
+## The waypoints of every act that a mode has: {"act" (0..4), "area", "world", "label"}.
+static func read_places(g: Object, mode := CAMPAIGN) -> Array:
 	var out: Array = []
 	for i in ACTS.size():
 		if not bool(g.call("has", ACTS[i])):
 			continue
 		for w: Dictionary in (g.call("act_info", ACTS[i]) as Dictionary).get("waypoints", []):
-			if int(w["flags"]) & CAMPAIGN and not String(w["world"]).is_empty():
+			if int(w["flags"]) & mode and not String(w["world"]).is_empty():
 				out.append({"act": i, "area": String(w["area"]), "world": String(w["world"]),
 						"label": int(w["label"])})
 	return out
@@ -163,8 +170,39 @@ func _use_dialog() -> bool:
 	return true
 
 
-## One place as the game's waypoint entry: its button (three states) with the place's name.
-func _entry(text: String, here: bool, known: bool) -> Control:
+## The bounty of a place, {} when it has none.
+func bounty_of(p: Dictionary) -> Dictionary:
+	return bounties.get(String(p["area"]).to_lower(), {})
+
+
+## The places, those with an open bounty first in each act.
+func _in_order(list_of: Array) -> Array:
+	if bounties.is_empty():
+		return list_of
+	var out: Array = []
+	for act in ACTS.size():
+		var mine := list_of.filter(func(p: Dictionary) -> bool: return int(p["act"]) == act)
+		var open_one := func(p: Dictionary) -> bool: return not bool(bounty_of(p).get("done", true))
+		out.append_array(mine.filter(open_one))
+		out.append_array(mine.filter(func(p: Dictionary) -> bool: return not open_one.call(p)))
+	return out
+
+
+func _bounty_icon(name: String) -> Texture2D:
+	if bounty_icons.is_empty():
+		bounty_icons[""] = null
+		var poi: Control = UiDialogLib.build("WaypointMap_POI")
+		if poi != null:
+			for n: String in ["bounty", "boss", "complete"]:
+				var pic := poi.node(n) as TextureRect
+				bounty_icons[n] = pic.texture if pic != null else null
+			poi.free()
+	return bounty_icons.get(name)
+
+
+## One place as the game's waypoint entry: its button (three states) with the place's name, its
+## bounty's under it.
+func _entry(text: String, here: bool, known: bool, bounty := {}) -> Control:
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 0)
 	if here:  # "Current location" over the hero's own
@@ -193,6 +231,24 @@ func _entry(text: String, here: bool, known: bool) -> Control:
 	name.position = Vector2(27, 13)
 	name.size = Vector2(195, 11)
 	b.add_child(name)
+	if not bounty.is_empty():
+		var done := bool(bounty["done"])
+		name.position.y = 7
+		var says: Label = dialog.call("_label", {58: "Serif", 59: 9, 51: -1, 61: 1, 62: 6})
+		says.text = String(bounty["name"])
+		says.add_theme_color_override("font_color", BOUNTY_DONE if done else BOUNTY_GOLD)
+		says.clip_text = true
+		says.position = Vector2(27, 20)
+		says.size = Vector2(185, 11)
+		b.add_child(says)
+		var pic := TextureRect.new()
+		pic.texture = _bounty_icon("complete" if done else "boss" if bool(bounty["boss"]) else "bounty")
+		pic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		pic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		pic.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		pic.position = Vector2(214, 6)
+		pic.size = Vector2(26, 26)
+		b.add_child(pic)
 	if not known:
 		b.modulate = Color(0.75, 0.75, 0.9)  # not reached: open through the developer tools only
 	box.add_child(row)
@@ -204,7 +260,7 @@ func _entry(text: String, here: bool, known: bool) -> Control:
 func open(g: Object, wanted_locale: String, reached: Array, all: bool, here: String) -> void:
 	last_open = [g, wanted_locale, reached, all, here]
 	if places.is_empty():
-		places = read_places(g)
+		places = read_places(g, ADVENTURE if main != null and bool(main.get("adventure_mode")) else CAMPAIGN)
 	if locale != wanted_locale or area_names.is_empty():
 		_read_words(g, wanted_locale)
 	if _use_dialog():
@@ -215,7 +271,7 @@ func open(g: Object, wanted_locale: String, reached: Array, all: bool, here: Str
 		c.queue_free()
 	var act := -1
 	var shown := 0
-	for p: Dictionary in places:
+	for p: Dictionary in _in_order(places):
 		var known := reached.has(p["area"])
 		if (not known and not all) or (only_act >= 0 and int(p["act"]) != only_act):
 			continue
@@ -234,6 +290,9 @@ func open(g: Object, wanted_locale: String, reached: Array, all: bool, here: Str
 			b.disabled = true
 		elif not known:
 			b.modulate = Color(0.75, 0.75, 0.9)  # not reached: open through the developer tools only
+		var bounty := bounty_of(p)
+		if not bounty.is_empty():
+			b.text += "  %s %s" % ["✔" if bool(bounty["done"]) else "•", bounty["name"]]
 		var place: Dictionary = p
 		b.pressed.connect(func() -> void:
 			visible = false
@@ -262,11 +321,11 @@ func _open_dialog(reached: Array, all: bool, here: String) -> void:
 		var tab := dialog.node("tab_act%d" % (i + 1)) as TextureRect
 		if tab != null:
 			tab.texture = UiDialogLib.frame(TAB_FRAMES % [i + 1, "Selected" if i == act_shown else "Unselected"])
-	for p: Dictionary in places:
+	for p: Dictionary in _in_order(places):
 		var known := reached.has(p["area"])
 		if int(p["act"]) != act_shown or (not known and not all):
 			continue
-		var entry := _entry(area_name(p["area"]), p["area"] == here, known)
+		var entry := _entry(area_name(p["area"]), p["area"] == here, known, bounty_of(p))
 		var b: TextureButton = entry.get_meta("button")
 		b.disabled = p["area"] == here
 		var place: Dictionary = p
@@ -275,8 +334,4 @@ func _open_dialog(reached: Array, all: bool, here: String) -> void:
 			act_shown = -1
 			chosen.emit(place))
 		list.add_child(entry)
-	for line: Array in notes.get(act_shown, []):  # Adventure Mode: the act's bounties, done or not
-		var note := _entry(String(line[0]), bool(line[1]), true)
-		(note.get_meta("button") as TextureButton).disabled = true
-		list.add_child(note)
 	visible = true

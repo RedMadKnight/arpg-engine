@@ -1241,6 +1241,18 @@ func _escort_checks() -> void:
 	s.world_here = "Worlds\\B.wrl"
 	come = s.companions_arrive([], [], true, "Worlds\\A.wrl")
 	check(come.size() == 1 and come[0][3] == Vector3(7, 8, 9) and s.waiting_there.is_empty(), "it waits there for the hero")
+	var here := [come[0][0]]
+	far["quest"] = ""
+	s.waiting_there = {"Worlds\\A.wrl": [far], "Worlds\\C.wrl": [far]}
+	var again: Array = s.companions_arrive(here, [close], true, "Worlds\\A.wrl")
+	check(again.size() == 1 and again[0][3] == null and here.size() == 1 and s.waiting_there["Worlds\\C.wrl"].is_empty(),
+			"once only: the one who comes along, none waiting elsewhere")
+	far["quest"] = "Quest\\Old.qst"
+	s.waiting_there = {"Worlds\\A.wrl": [far]}
+	check(s.companions_arrive([], [], true, "Worlds\\A.wrl").is_empty(), "nor once the story has gone on")
+	far["marker"] = var_to_str({"actor": "Actor\\Mystic.acr", "place_hash": 5, "tags": {}})
+	s.companions_arrive([], [far], true, "Worlds\\A.wrl")
+	check(s.waiting_there.is_empty(), "nor one a scene put out")
 	for c: Array in come:
 		c[0]["piece"].free()
 	entries[0]["piece"].free()

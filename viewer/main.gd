@@ -1345,7 +1345,6 @@ func _show_native_world(name: String) -> void:
 	if g == null:
 		return
 	if quests != null:
-		quests.set("laid", {})
 		quests.set("world", name)  # its side quests (events) show in the world they began in
 	_act_films(g, name)
 	if scene_env != null:  # beyond the scenes (a pit past a balustrade, the dark round a level): black
@@ -1361,6 +1360,8 @@ func _show_native_world(name: String) -> void:
 	world_serial += 1
 	let_go_due = true
 	script_entries = []
+	if quests != null:
+		quests.set("laid", {})
 	if power_scripts != null:
 		power_scripts.call("world_changed")
 	boss_scripted = false  # (the boss bar's fallback, _watch_boss; braki2 146)

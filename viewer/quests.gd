@@ -62,6 +62,7 @@ const ACTS := ["Act\\A1.act", "Act\\A2.act", "Act\\A3.act", "Act\\A4.act", "Act\
 
 const STORY_STEP := 1000
 const SIDE_TYPE := 2
+var _start_signs := {}  # quest -> _start_sign
 const BOUNTY_TYPE := 5  # Adventure Mode's bounties (main.gd picks them; they wait as side quests do)
 ## The objectives that decide a bounty's set: any one of them met completes it; entering an area (4)
 ## and killing any monster in one (17) only count towards it. Ours, kept against the game's rule (a set
@@ -600,15 +601,9 @@ func happened(kind: String, what: String) -> void:
 	if kind == "flag":
 		flags[what] = true
 	_depth += 1
-	var now := open()
-	var touched: Array = now.filter(func(q: String) -> bool: return not state.has(q) and _side_touched(q, kind, what))
-	# of several that wait for the same, the one this world was laid with: Pandemonium's events have a twin
-	# for Adventure Mode, waiting for the same trigger, whose marker stands in the other mode's marker set
-	if touched.any(func(q: String) -> bool: return laid.has(q.to_lower())):
-		touched = touched.filter(func(q: String) -> bool: return laid.has(q.to_lower()))
-	for q: String in now:
+	for q: String in open():
 		var step := int(state.get(q, START))
-		if not state.has(q) and not touched.has(q):
+		if not state.has(q) and (not _side_touched(q, kind, what) or _twin_laid(q)):
 			continue  # a side quest still waiting: only what its start names can start it
 		if step >= 0:
 			_count_bonus(q, step, kind, what)
@@ -765,6 +760,26 @@ func _side_touched(quest: String, kind: String, what: String) -> bool:
 			if _matches(quest, o, kind, what):
 				return true
 	return false
+
+
+## Whether this world was laid with another event quest that starts just as this one does, and not with this
+## one: Pandemonium's events have a twin for Adventure Mode, waiting for the same trigger, whose marker
+## stands in the other mode's marker set.
+func _twin_laid(quest: String) -> bool:
+	if laid.is_empty() or laid.has(quest.to_lower()) or int(info(quest).get("type", -1)) != SIDE_TYPE:
+		return false
+	return side.any(func(q: String) -> bool:
+		return q != quest and laid.has(q.to_lower()) and int(info(q).get("type", -1)) == SIDE_TYPE \
+				and _start_sign(q) == _start_sign(quest))
+
+
+## What a quest waits for to start, as one text.
+func _start_sign(quest: String) -> String:
+	if not _start_signs.has(quest):
+		_start_signs[quest] = str((info(quest).get("unassigned", []) as Array).map(func(s: Dictionary) -> Array:
+			return (s["objectives"] as Array).map(func(o: Dictionary) -> Array:
+				return [o["kind"], o["text_1"], o["targets"], o["param_1"], o["param_2"]])))
+	return _start_signs[quest]
 
 
 ## The kinds of happening (happened) that could start a side quest, by its unassigned objectives' kinds as

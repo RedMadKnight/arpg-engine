@@ -827,6 +827,8 @@ func _level_area_checks() -> void:
 			qt.side.append(twin)
 		for there: String in laid_now:
 			qt.laid[there.to_lower()] = true
+		qt.area = "Hall"
+		qt.happened("area", "Hall")
 		qt.happened("area", "Hall")
 		check(qt.state.keys() == (qt.side if laid_now.is_empty() else laid_now),
 				"of two side quests with one start, the one laid in this world (%s)" % [qt.state])
@@ -1287,6 +1289,8 @@ func _step_over_checks() -> void:
 	var s: Node = load("res://viewer/scripting.gd").new()
 	var at := StepsAt.new()
 	s.quests = at
+	var there := WorldsApart.new()
+	s.main = there
 	var vm: RefCounted = load("res://viewer/lua_vm.gd").new()
 	var ran := []
 	for h: String in ["Named", "Any"]:
@@ -1331,6 +1335,8 @@ func _step_over_checks() -> void:
 	at.done = true
 	s._activate(false)
 	check(ran == ["Any", "Any"], "and again when it begins anew (%s)" % [ran])
+	there.walker.free()
+	there.free()
 	s.free()
 
 

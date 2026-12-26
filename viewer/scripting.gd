@@ -947,6 +947,7 @@ func world_ready(entries: Array) -> void:
 				"name": String(m.get("actor", "")).get_file().get_basename()}
 		if e.get("came", false) and not e.get("anew", false):
 			actors[id]["appeared"] = true
+			actors[id]["active"] = true  # (made long ago)
 		if e.get("away", false):  # (its own scripts wait for its world; ours)
 			actors[id]["away"] = true
 			hosts.clear()
@@ -1807,6 +1808,12 @@ static func _quest_named(msg: Dictionary) -> String:
 
 
 func _on_quests_changed() -> void:
+	_changing += 1
+	for id: float in actors:  # one that showed itself as its range began goes with it
+		var a: Dictionary = actors[id]
+		if a.get("by_itself", false) and a.get("active", false) and not _active(id):
+			a["by_itself"] = false
+			a["enabled"] = false
 	apply_ranges()
 	_appear()
 	_find_trigger_goals()
@@ -1847,13 +1854,20 @@ func _on_quests_changed() -> void:
 			if not entered.is_empty() and not actors[id].has("conductor"):
 				_fire(id, EV_STEP_BECAME_CURRENT, [0.0, 0.0, PLAYER], func(msg: Dictionary) -> bool:
 					return entered.has(_quest_named(msg)) and _step_named(msg))
-	_activate(false)
+	_changing -= 1
+	if _changing == 0:
+		_activate(false)
 
 
 ## Actor Activated: each time an actor comes into being, also one that starts disabled (braki2
 ## _opis_actor_activated): with its world (`all`), and as its quest range begins to hold in the midst of the
-## game (Tyrael, who runs up to the hero by the battering ram), after the scripts were told of the step.
+## game (Tyrael, who runs up to the hero by the battering ram), after the scripts were told of the step; a
+## creature once the hero is as near as the game makes it (APPEAR_REACH).
+var _changing := 0  # quest changes being told, one within another
+
+
 func _activate(all: bool) -> void:
+	var hero_at := _position(PLAYER)
 	for id: float in actors.keys():
 		var a: Dictionary = actors.get(id, {})
 		if a.is_empty() or not all and String(a["range"]).is_empty():
@@ -1861,6 +1875,9 @@ func _activate(all: bool) -> void:
 		var on := _active(id)
 		if on == bool(a.get("active", false)):
 			continue
+		if on and not all and a["piece"] != null and is_instance_valid(a["piece"]) and a["piece"].get_meta("creature", false) \
+				and _position(id).distance_to(hero_at) > APPEAR_REACH:
+			continue  # (looked at again as the hero goes on)
 		a["active"] = on
 		if on:
 			_fire(id, EV_ACTIVATED, [id], func(msg: Dictionary) -> bool: return _fits(msg, id, [id]))
@@ -2213,6 +2230,7 @@ func _process(_delta: float) -> void:
 	if now >= spawn_look_at:  # (every frame it took ~3 ms in a town; its waits are seconds)
 		spawn_look_at = now + SPAWN_LOOK_MS
 		_appear()
+		_activate(false)
 		_spawn_ready()
 
 
@@ -3288,10 +3306,15 @@ func _spawn_actor(monster: String, at: Vector3, marker: Dictionary, groups: Arra
 	for gh: int in groups:
 		_join_group(nid, gh)
 	tell(EV_SPAWNED, [from, nid])  # (who put it out, itself)
-	if actors.has(nid) and not actors[nid].get("active", false):
-		actors[nid]["active"] = true
-		_fire(nid, EV_ACTIVATED, [nid], func(msg: Dictionary) -> bool: return _fits(msg, nid, [nid]))
+	_activate_put_out.call_deferred(nid)
 	return nid
+
+
+## One put out is activated once the script that did it has had its turn.
+func _activate_put_out(id: float) -> void:
+	if actors.has(id) and not actors[id].get("active", false) and _active(id):
+		actors[id]["active"] = true
+		_fire(id, EV_ACTIVATED, [id], func(msg: Dictionary) -> bool: return _fits(msg, id, [id]))
 
 
 ## A piece the engine put out itself (a hero's pet, main.gd spawn_hero_pet) as a script actor: its id,
@@ -3539,6 +3562,7 @@ func _build_hydra() -> void:
 				if n == "ActorEnable":
 					act["hidden"] = false
 					_way_opened(id, true)
+					act["by_itself"] = is_same(script_self, id)
 					act["enabled"] = true  # shown even out of its quest range: the script wants it (a scene played again)
 				elif n == "ActorKill":  # it dies where it stands (a monster struck, a gizmo its Death)
 					act["alive"] = false

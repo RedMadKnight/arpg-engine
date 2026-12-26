@@ -19543,6 +19543,12 @@ func _arrive_to_use() -> void:
 		return
 	if _gizmo_of(piece) == GIZMO_ACT_TRANSITION:
 		_act_object_used()  # the act change (its use is still told to the quests and the scripts)
+	if _reusable(piece):  # never used up
+		picked = piece
+		_play_on_picked(_use_item(piece))
+		traps.switch_used(piece)
+		_tell_used(piece)
+		return
 	if piece.get_meta("looted", false) and not _is_door(piece):
 		return  # used once already: no second drop, no second opening
 	if _is_door(piece) and piece.get_meta("opened", false):  # one a player may shut
@@ -19592,7 +19598,7 @@ const GIZMO_IDENTIFY_ALL := 71  # Cain's book: used again and again
 ## every time). The pointer passes over it, as over scenery (ours).
 func _spent(piece: Node3D) -> bool:
 	return piece.get_meta("looted", false) and not piece.has_meta("loot") and not piece.get_meta("creature", false) \
-			and not _is_door(piece) and _gizmo_of(piece) != GIZMO_STASH
+			and not _is_door(piece) and _gizmo_of(piece) != GIZMO_STASH and not _reusable(piece)
 
 
 ## What falls out of a thing opened: the actors named as it with "_Books" or "_Paper.." after (a
@@ -19636,19 +19642,26 @@ func _gizmo_kind(piece: Node3D) -> Array:
 	if not gizmo_kinds.has(actor):
 		var g := _native_game()
 		if g == null:
-			return [-1, false, false, true, false]
+			return [-1, false, false, true, false, false]
 		var info: Dictionary = g.call("actor_info", actor)
 		var tags: Dictionary = info.get("tags", {})
 		gizmo_kinds[actor] = [int(info.get("gizmo_type", -1)),
 				String(info.get("anim_set", "")).get_file().to_lower().contains("corpse"),
 				int(tags.get(TAG_STARTS_DISABLED, 0)) != 0, int(tags.get(TAG_PLAYER_OPERABLE, 1)) != 0,
-				int(tags.get(TAG_PLAYER_CLOSES, 0)) != 0]
+				int(tags.get(TAG_PLAYER_CLOSES, 0)) != 0,
+				int(info.get("gizmo_type", -1)) == GIZMO_SWITCH and int(tags.get(TAG_SWITCH_AGAIN, 0)) != 0]
 	return gizmo_kinds[actor]
+
+
+## A switch thrown as often as the hero likes (the gates between the Pandemonium Fortress's islands).
+func _reusable(piece: Node3D) -> bool:
+	return bool(_gizmo_kind(piece)[5])
 
 
 const TAG_STARTS_DISABLED := 0x10398  # actor: Gizmo Starts Disabled (Tristram's gates: a script enables them)
 const TAG_PLAYER_OPERABLE := 0x1030D  # actor: Gizmo Player Operable, 1 when left out
 const TAG_PLAYER_CLOSES := 0x1031A    # actor: Player Can Close Door
+const TAG_SWITCH_AGAIN := 0x10378     # actor: Switch Can Operate Multiple Times
 
 
 ## Whether a gizmo is off now: set so by a script (ActorGizmoSetDisabled), else as its actor starts.
@@ -25715,12 +25728,16 @@ func _critter_dies(g: Object, piece: Node3D) -> void:
 ## (walk_map.find_path_around), from its next square on; empty when there is none, when the goal is
 ## at someone's side (a foe to strike, someone to talk to) or when its first step is still blocked.
 const DETOUR_LOOK := 8.0  # game units: the bodies this near are walked round (ours)
+const DETOUR_KEPT := 60.0  # game units: those the hero met on this walk still count this near (ours: he went to
+var detour_met := {}       # and fro between the spirits on either side of a passage, each forgotten in its turn)
+var detour_goal := Vector3.INF
 
 
 func _detour(body: Node3D, goal: Vector3) -> PackedVector3Array:
 	if walk_map == null or walk_map.is_empty():
 		return PackedVector3Array()
 	var around := []
+	var met: Array[Node3D] = []
 	var sq := Vector2i(floori(body.position.x / 2.5), floori(body.position.y / 2.5))
 	var reach := ceili(DETOUR_LOOK / 2.5)
 	for dy in range(-reach, reach + 1):
@@ -25733,8 +25750,23 @@ func _detour(body: Node3D, goal: Vector3) -> PackedVector3Array:
 					return PackedVector3Array()  # the goal is beside it: it is the one sought
 				if _flat_distance(other.position, body.position) <= DETOUR_LOOK:
 					around.append(other.position)
+					if body == walker:
+						met.append(other)
 	if around.is_empty():
 		return PackedVector3Array()
+	if body == walker:
+		if _flat_distance(goal, detour_goal) > 1.0:
+			detour_met.clear()
+			detour_goal = goal
+		for id: int in detour_met.keys():
+			var was: Variant = instance_from_id(id)
+			if not is_instance_valid(was) or not body_square.has(was) or not (was as Node3D).is_visible_in_tree() \
+					or _flat_distance((was as Node3D).position, body.position) > DETOUR_KEPT:
+				detour_met.erase(id)
+			elif not met.has(was):
+				around.append((was as Node3D).position)
+		for one: Node3D in met:
+			detour_met[one.get_instance_id()] = true
 	var path: PackedVector3Array = walk_map.find_path_around(body.position, goal, around, 2.0 * BODY_RADIUS)
 	if path.size() > 1:
 		path.remove_at(0)

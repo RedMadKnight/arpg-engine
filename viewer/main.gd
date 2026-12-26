@@ -4748,7 +4748,7 @@ func _in_use_range(piece: Node3D, slot: int) -> bool:
 		var stage := _next_combo_stage(g, power)
 		if stage >= 0:
 			reach = maxf(HIT_REACH, SkillsLib.value(g, power, SkillsLib.TAG_COMBO_RADIUS + stage, 1, []))
-	return far <= minf(maxf(reach * maxf(1.0, piece.basis.x.length()) * ATTACK_NEAR, _actor_radius(piece) + TOUCHING - 1.0),
+	return far <= minf(maxf(reach * maxf(1.0, piece.basis.x.length()) * ATTACK_NEAR, _body_reach(piece, reach) - 1.0),
 			reach + _size(piece) - USE_RANGE_MARGIN)
 
 
@@ -6563,10 +6563,17 @@ func _small_size(q: Node3D) -> float:
 
 
 ## How far from a foe's middle a plain blow of `reach` still finds it: times its scale, and always when the
-## hero stands TOUCHING units from its body (a huge one's middle, Belial's, is out of any arm's reach; ours).
+## hero stands near its body: as far from it as it is thick, TOUCHING units at least, the blow's reach at
+## most (ours: the game measures every gap from body to body, braki2 109. A huge one's middle, Belial's, is
+## out of any arm's reach, and Pandemonium's time trap stands on a pedestal no one can step on).
 const TOUCHING := 3.0
 func _blow_reach(q: Node3D, reach: float) -> float:
-	return maxf(reach * maxf(1.0, q.basis.x.length()), _actor_radius(q) + TOUCHING)
+	return maxf(reach * maxf(1.0, q.basis.x.length()), _body_reach(q, reach))
+
+
+func _body_reach(q: Node3D, reach: float) -> float:
+	var r := _actor_radius(q)
+	return r + clampf(r, TOUCHING, maxf(reach, TOUCHING))
 
 
 ## How far a foe is from `from` past its own size (0 when touching).

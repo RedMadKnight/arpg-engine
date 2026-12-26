@@ -8969,6 +8969,7 @@ const DOOR_DEEP := 5.0  # game units either side of a door's middle
 
 
 const WIDE_BOX := 15.0  # game units, half the box's shorter side
+const BARRIER_BOX := 40.0  # past this it is no barrier but a hall, a stage or an engine (the soul grinder over its bridge)
 
 
 ## Of `keys`, the squares where the thing's own shown meshes stand in a body's way.
@@ -9014,7 +9015,8 @@ func _block_object(g: Object, b: Dictionary, meshes: Dictionary, taken: Dictiona
 		var wide: Vector2 = b["box"][1]
 		if minf(wide.x, wide.y) * piece.basis.x.length() > WIDE_BOX:
 			var shown: Array[Vector2i] = _shown_squares(piece, b["keys"])
-			if not bool(walk_map.call("cuts", b["keys"], taken)) or bool(walk_map.call("cuts", shown, taken)):
+			if minf(wide.x, wide.y) > BARRIER_BOX or not bool(walk_map.call("cuts", b["keys"], taken)) \
+					or bool(walk_map.call("cuts", shown, taken)):
 				b["keys"] = shown
 	b["on"] = false
 	var top := _top_of(piece, b["keys"])

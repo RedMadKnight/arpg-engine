@@ -13346,6 +13346,7 @@ func _play_hero(hero: Dictionary) -> void:
 		var explored: Dictionary = current_hero.get("explored", {})
 		for w: String in (current_hero.get("dungeons", {}) as Dictionary):
 			explored.erase(w)
+		_laid_anew(current_hero, current_hero.get("dungeons", {}))
 		current_hero["dungeons"] = {}
 		label_games = {}  # and every world's labelled marker sets drawn anew
 		if adventure_mode and quests != null and _native_game() != null:
@@ -14288,6 +14289,25 @@ func _back_to_resume(hero: Dictionary) -> void:
 			hero["scenes_away"] = (at.get("scenes_away", []) as Array).duplicate()
 			if at.has("used"):  # what was used since is there to be used again: the step may ask for it
 				hero["used"] = (at["used"] as Dictionary).duplicate()
+
+
+## The generated worlds of an earlier game are laid out anew: what was opened there and the scenes that ran
+## to their end there were of the old ones (Pandemonium's time trap stood with no scene, its demons not held),
+## but for a scene that runs once only.
+func _laid_anew(hero: Dictionary, worlds: Dictionary) -> void:
+	var g := _native_game()
+	if worlds.is_empty() or g == null:
+		return
+	var used: Dictionary = (hero.get("used", {}) as Dictionary).duplicate()
+	for key: String in used.keys():
+		if worlds.has(key.get_slice("|", 0)):
+			used.erase(key)
+	hero["used"] = used
+	hero["scenes_done"] = (hero.get("scenes_done", []) as Array).filter(func(s: Variant) -> bool:
+		if not worlds.has(String(s).get_slice("|", 1)):
+			return true
+		var path := "Conductor" + char(92) + String(s).get_slice("|", 0) + ".con"
+		return bool(g.call("has", path)) and bool((g.call("conductor_info", path) as Dictionary).get("run_once", false)))
 
 
 ## A main quest complete: the hero's save point is cleared, as the game clears every hero's (the next

@@ -3212,7 +3212,7 @@ const OPEN_WORLD_QUEST := "Quest\\x1_OpenWorld_quest.qst"
 const OPEN_WORLD_STEP := 2  # Assigned
 const OPEN_WORLD_ACT := 3000
 const CAMPAIGN_KEYS := ["world", "quests", "flags", "heard", "waypoints", "save_point", "came_from", "led_from", "companions", "scenes_away", "resume_at",
-		"started", "scenes_done", "act_reached", "act", "act_change_due"]
+		"started", "scenes_done", "boss_won", "act_reached", "act", "act_change_due"]
 var adventure_mode := false
 
 
@@ -8091,9 +8091,7 @@ func _boss_reset() -> void:
 	for w: String in e["worlds"]:
 		dungeons.erase(w)
 		label_games.erase(w)
-	for key: String in used_things.keys():  # what was opened or broken there stands whole again
-		if _boss_world(key.get_slice("|", 0), e):
-			used_things.erase(key)
+	_boss_things_whole(e)
 	var parts: Array = quests.call("range_parts", String(e["range"])) if quests != null and bool(e["reset_quest_step"]) else []
 	if not parts.is_empty():
 		var first: Dictionary = parts[0]
@@ -8101,6 +8099,14 @@ func _boss_reset() -> void:
 		if not quest.is_empty():
 			quests.call("set_step", quest, int(first["start_step"]))
 	_save_hero()
+
+
+## What was opened or broken in an encounter's worlds stands whole again, and no mark is left there.
+func _boss_things_whole(e: Dictionary) -> void:
+	for kept: Dictionary in [used_things, quest_marked]:
+		for key: String in kept.keys():
+			if _boss_world(key.get_slice("|", 0), e):
+				kept.erase(key)
 
 
 ## The encounter completes: the Complete script's OnComplete (with the participant and the former
@@ -8151,18 +8157,22 @@ func boss_encounter_running() -> bool:
 ## An actor the quest points to (RegisterQuestActor), until it is used, dies or a script says no: its icon
 ## on the minimap (minimap.gd quest_actors) and, a creature, the game's ring at its feet.
 const QUEST_RING := "actor_questMob_indicator"
+var quest_marked := {}  # those marked, by place (_thing_key): marked again when their world is built anew
 func quest_actor(piece: Node3D, on: bool) -> void:
 	if on == piece.has_meta("quest_actor"):
 		return
 	if not on:
-		if effect_groups != null and int(piece.get_meta("quest_actor")) != 0:
-			effect_groups.call("remove", int(piece.get_meta("quest_actor")))
+		var had: Array = piece.get_meta("quest_actor")
+		if effect_groups != null and int(had[0]) != 0:
+			effect_groups.call("remove", int(had[0]))
+		quest_marked.erase(had[1])
 		piece.remove_meta("quest_actor")
 		return
 	var ring := 0
 	if effect_groups != null and piece.get_meta("creature", false):
 		ring = int(effect_groups.call("play", QUEST_RING, piece, piece.position))
-	piece.set_meta("quest_actor", ring)
+	piece.set_meta("quest_actor", [ring, _thing_key(piece)])
+	quest_marked[_thing_key(piece)] = true
 	if minimap != null:
 		(minimap.quest_actors as Array).append(piece)
 
@@ -13257,9 +13267,7 @@ func _play_hero(hero: Dictionary) -> void:
 		hero_hidden_until = 0.0
 		boss_run = {}
 		bosses_won = {}
-		var won := BossLib.named(_native_game(), String(hero.get("boss_won", "")))
-		if not won.is_empty() and _boss_world(String(hero.get("world", "")), won):
-			bosses_won[String(won["name"])] = true
+		quest_marked = {}
 		hero_pets = []  # no pets come from another game
 		pets_travelling = []
 		game_difficulty = int(hero.get("difficulty", 0))  # the difficulty the game starts with
@@ -13282,6 +13290,8 @@ func _play_hero(hero: Dictionary) -> void:
 		hero.erase("led_from")
 		hero.erase("companions")
 		hero.erase("scenes_away")
+		hero.erase("scenes_done")  # the campaign's
+		hero.erase("boss_won")
 		hero.erase("resume_at")
 		hero.erase("act")
 	adventure_mode = hero.has("campaign")
@@ -13299,6 +13309,10 @@ func _play_hero(hero: Dictionary) -> void:
 			_back_to_resume(current_hero)
 			if String(current_hero.get("world", "")) != held:
 				current_hero.erase("act")  # that of the world it begins in
+	if new_game:  # left in the arena it won: not fought again
+		var won := BossLib.named(_native_game(), String(current_hero.get("boss_won", "")))
+		if not won.is_empty() and _in_boss_worlds(won):
+			bosses_won[String(won["name"])] = true
 	if new_game or game_chosen:
 		var explored: Dictionary = current_hero.get("explored", {})
 		for w: String in (current_hero.get("dungeons", {}) as Dictionary):
@@ -14222,7 +14236,7 @@ func _mark_resume(quest: String, step: int, _old: int) -> void:
 		return
 	current_hero["resume_at"] = {"quest": quest, "step": step, "world": String(current_hero.get("world", "")),
 			"scenes_done": scripting.call("scenes_done"), "scenes_away": scripting.call("scenes_away"),
-			"used": used_things.duplicate()}
+			"used": used_things.duplicate(), "boss_won": String(current_hero.get("boss_won", ""))}
 
 
 ## A game resumed takes the story back to its last resumable step (quests.restore): so are the hero's world
@@ -14238,6 +14252,7 @@ func _back_to_resume(hero: Dictionary) -> void:
 		if String(e.get("quest", "")) == String(at["quest"]) and int(e.get("step", -1)) >= 0 \
 				and int(e["step"]) != int(at["step"]) and not quests.call("resumable", String(at["quest"]), int(e["step"])):
 			hero["world"] = String(at["world"])
+			hero["boss_won"] = String(at.get("boss_won", ""))
 			hero["scenes_done"] = (at.get("scenes_done", []) as Array).duplicate()
 			hero["scenes_away"] = (at.get("scenes_away", []) as Array).duplicate()
 			if at.has("used"):  # what was used since is there to be used again: the step may ask for it
@@ -16250,6 +16265,9 @@ func _take_way(way: Dictionary) -> void:
 				String(way["worlds"][0]).get_file().get_basename())
 		return
 	if use == "start":
+		_boss_things_whole(encounter)  # fought afresh, whatever an earlier game left there
+		if scripting != null:
+			scripting.call("forget_done_in", _boss_world.bind(encounter))
 		_boss_begin(encounter)
 	menus.call("show_loading", "", _loading_act(world))
 	await get_tree().process_frame
@@ -19640,6 +19658,10 @@ func _mark_used(piece: Node3D, how: String) -> void:
 func _restore_used() -> void:
 	if shrines != null:
 		shrines.call("restore", world_actors)  # used shrines and empty wells stay dark
+	if not quest_marked.is_empty():
+		for piece: Variant in world_actors:
+			if is_instance_valid(piece) and quest_marked.has(_thing_key(piece)):
+				quest_actor(piece, true)
 	if used_things.is_empty():
 		return
 	var things := {}

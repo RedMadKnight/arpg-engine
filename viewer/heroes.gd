@@ -228,6 +228,8 @@ static func read(id: String) -> Dictionary:
 	hero["used"] = side.get("used", {})  # things opened or broken, by place (main.gd used_things)
 	hero["came_from"] = String(side.get("came_from", ""))
 	hero["led_from"] = side.get("led_from", {})  # the world each was gone into from (main.gd led_from)
+	if side.has("boss_won"):  # the encounter won in the world it stands in (main.gd _play_hero)
+		hero["boss_won"] = String(side["boss_won"])
 	if side.has("resume_at"):
 		hero["resume_at"] = side["resume_at"]
 	for k: String in ["companions", "scenes_away"]:
@@ -448,6 +450,8 @@ static func _fill_record(rec: Dictionary, hero: Dictionary) -> Dictionary:
 		side["came_from"] = String(hero["came_from"])
 	if not (hero.get("led_from", {}) as Dictionary).is_empty():
 		side["led_from"] = hero["led_from"]
+	if not String(hero.get("boss_won", "")).is_empty():
+		side["boss_won"] = hero["boss_won"]
 	if not (hero.get("resume_at", {}) as Dictionary).is_empty():
 		side["resume_at"] = hero["resume_at"]
 	for k: String in ["companions", "scenes_away"]:

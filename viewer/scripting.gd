@@ -222,12 +222,17 @@ func boss_encounter_reset(of_fight: Callable) -> void:
 	for cn: String in conductors:
 		if of_fight.call(String(conductors[cn]["home"])):
 			conductors[cn]["again"] = true
-	for cn: String in conductors_done.keys():  # those that ended while the fight went on
-		if of_fight.call(String(conductors_done[cn])):
-			conductors_done.erase(cn)
+	forget_done_in(of_fight)  # those that ended while the fight went on
 	for id: float in actors.keys():
 		if _active(id):
 			_fire(id, EV_BOSS_RESET, [0.0])
+
+
+## The scenes over that began in one of these worlds (world -> bool) may run again.
+func forget_done_in(of_world: Callable) -> void:
+	for cn: String in conductors_done.keys():
+		if of_world.call(String(conductors_done[cn])):
+			conductors_done.erase(cn)
 
 
 ## The scenes run to their end, for the hero's save: "name|the world it began in"; and read back (an older
@@ -2339,6 +2344,7 @@ var refused := false  # a script answered Gizmo Can Operate with false
 func _operated_by(id: Variant, piece: Variant, by: Variant) -> void:
 	if not is_instance_valid(piece) or not id is float or not actors.has(id):
 		return
+	main.call("quest_actor", piece, false)
 	told_actor = String((piece as Node3D).get_meta("actor", ""))
 	if by is float:
 		quests.happened("actor", told_actor)

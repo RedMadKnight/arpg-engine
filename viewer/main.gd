@@ -14742,12 +14742,15 @@ func _check_ways() -> void:
 		way_target = {}
 		return
 	var near := way_target
+	var at: Vector3 = near["position"]
+	var there := Vector2(at.x, at.y).distance_to(Vector2(walker.position.x, walker.position.y)) < _way_reach(near) \
+			and absf(at.z - walker.position.z) < WAY_HIGH  # a ladder's way stands at its top
+	if not there and Engine.get_process_frames() % 15 != 0:  # (on the way to it, asked now and then: 2 ms in a big world)
+		return
 	if _way_shut(near):  # its door closed again (or not opened yet): not taken
 		way_target = {}
 		return
-	var at: Vector3 = near["position"]
-	if Vector2(at.x, at.y).distance_to(Vector2(walker.position.x, walker.position.y)) >= _way_reach(near) \
-			or absf(at.z - walker.position.z) >= WAY_HIGH:  # a ladder's way stands at its top
+	if not there:
 		return
 	way_target = {}
 	var falls := _collapse_near(near)
@@ -20295,8 +20298,8 @@ func _step_quest_marks(delta: float) -> void:
 		if not is_instance_valid(one):
 			continue
 		var piece := one as Node3D
-		if not piece.visible or not piece.get_meta("creature", false) or piece.get_meta("dead", false) \
-				or Vector2(piece.position.x, piece.position.y).distance_to(hero_at) > MARK_REACH or not _talker(piece):
+		if Vector2(piece.position.x, piece.position.y).distance_to(hero_at) > MARK_REACH or not piece.visible \
+				or not piece.get_meta("creature", false) or piece.get_meta("dead", false) or not _talker(piece):
 			continue
 		var t: Dictionary = scripting.call("npc_talk", piece)
 		if bool(t["lists"]) and (int(t["icon"]) > 0 or not icons.has(piece)):
@@ -21778,8 +21781,8 @@ func _step_fighter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta:
 		around := Vector3.INF, share := FIGHT_SHARE) -> bool:
 	var best: Node3D = null
 	var near := FIGHT_REACH
-	for foe: Node3D in world_actors:
-		var d := foe.position - piece.position  # where it stands first: most of the world is far away
+	for foe: Node3D in _actors_near(piece.global_position, FIGHT_REACH):
+		var d := foe.position - piece.position  # where it stands first
 		if absf(d.z) > 12.0 or Vector2(d.x, d.y).length() >= near:
 			continue
 		if foe == piece or not foe.get_meta("creature", false) or not foe.visible or not _target_foe(foe) \
@@ -22976,10 +22979,10 @@ func _pack_of(piece: Node3D) -> Array:
 	if not piece.has_meta("pack"):
 		return out
 	for w: Dictionary in wanderers:
-		var o: Node3D = w["piece"]
-		if o == piece or not is_instance_valid(o) or o.get_meta("dead", false) or not _foe(o):
+		var o: Variant = w["piece"]
+		if not is_instance_valid(o) or not (o as Node3D).has_meta("pack") or o == piece:  # (most have none: asked first)
 			continue
-		if _same_pack(piece, o):
+		if _same_pack(piece, o) and not (o as Node3D).get_meta("dead", false) and _foe(o):
 			out.append(o)
 	return out
 
@@ -22995,8 +22998,8 @@ func _friends_near(piece: Node3D) -> Array:
 	var out: Array = []
 	for w: Dictionary in wanderers:
 		var o: Node3D = w["piece"]
-		if o != piece and is_instance_valid(o) and not o.get_meta("dead", false) and _foe(o) \
-				and o.position.distance_to(piece.position) <= PACK_CALL:
+		if o != piece and is_instance_valid(o) and o.position.distance_to(piece.position) <= PACK_CALL \
+				and not o.get_meta("dead", false) and _foe(o):
 			out.append(o)
 	return out
 
@@ -23562,7 +23565,8 @@ const FOLLOWER_REVIVE := 30.0    # seconds when the globals give no hireling res
 var follower_down_until := 0.0   # the fallen follower stands again then (_keep_follower)
 var attackers_frame := -1
 var monster_on_monster := false  # a monster's blow on a monster is being dealt (hurt_foe)
-var friends_frame := -1
+const FRIENDS_EVERY := 250  # ms
+var friends_due := 0
 var friends_seen: Array = []
 var attackers_count := {}
 
@@ -23636,16 +23640,16 @@ func _hero_allies() -> Array:
 			out.append(p)
 	if is_instance_valid(follower_piece) and not follower_piece.get_meta("dead", false):
 		out.append(follower_piece)
-	var frame := Engine.get_process_frames()
-	if frame != friends_frame:  # the scripted friends set aggressive, gathered once a frame
-		friends_frame = frame
+	var now := Time.get_ticks_msec()
+	if now >= friends_due or now < friends_due - FRIENDS_EVERY:  # the scripted friends set aggressive, gathered now and then
+		friends_due = now + FRIENDS_EVERY
 		friends_seen.clear()
 		for o: Dictionary in wanderers:
 			var p: Variant = o["piece"]
-			if is_instance_valid(p) and (p as Node3D).visible and _scripted_friend(p as Node3D):
+			if is_instance_valid(p) and (p as Node3D).has_meta("fights") and (p as Node3D).visible and _scripted_friend(p as Node3D):
 				friends_seen.append(p)
 	for p: Variant in friends_seen:
-		if is_instance_valid(p):
+		if is_instance_valid(p) and (p as Node3D).visible and _scripted_friend(p as Node3D):
 			out.append(p)
 	return out
 
@@ -23656,7 +23660,8 @@ func _attackers_on(who: Node3D) -> int:
 	if frame != attackers_frame:
 		attackers_frame = frame
 		attackers_count.clear()
-		for o: Dictionary in wanderers:
+		_sync_awake()
+		for o: Dictionary in awake_wanderers:  # (one that hunts never sleeps)
 			var p: Variant = o["piece"]
 			if not o.get("hunting", false) or not is_instance_valid(p) or (p as Node3D).get_meta("dead", false):
 				continue
@@ -28724,6 +28729,8 @@ func _update_world_players(delta: float) -> void:
 			players_next = 0
 		var p := world_players[players_next]
 		players_next += 1
+		if not p.active and p.process_mode == Node.PROCESS_MODE_DISABLED:
+			continue  # its wanderer sleeps, far off (_sleep_or_wake)
 		var piece := p.get_parent() as Node3D
 		# an actor playing a picked animation keeps playing it wherever the camera is
 		var on := live and piece.global_position.distance_squared_to(at) < reach2

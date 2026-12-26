@@ -631,6 +631,17 @@ func cast(name: String, caster: Node3D, from: Vector3, target: Node3D, to: Vecto
 	return true
 
 
+## The looks of a power's cast alone (its casting group), for one whose script does the rest.
+func cast_look(power: String, caster: Node3D) -> void:
+	var g: Object = main.call("_native_game")
+	if g == null:
+		return
+	var tags := _tags_of(g, power)
+	var t := _frame_tag(g, power, caster, false)
+	if tags.has(t):
+		play(_group_name(g, tags[t]), caster, caster.position)
+
+
 ## A world's script has `caster` use a power that has a script of its own: that runs as a monster's does (its
 ## start, its contacts at the animation's keyframes, its end), on the caster's side, at the one it is aimed
 ## at whoever that is. False when it does not run here (or moves its owner: left to the looks alone).

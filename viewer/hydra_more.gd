@@ -622,6 +622,7 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 		var file := name if name.ends_with(".pow") else "Power\\" + name + ".pow"
 		if c != null and c == main.get("walker") and ps != null and bool(ps.call("runs", file)) and not bool(ps.call("is_walk", file)):
 			# the hero made to use a power by the world (a gate of the Pandemonium Fortress): its script runs
+			effects.call("cast_look", file, c)
 			ps.call("_start_power", ps.get("HERO"), t, to, file,
 					float(target) + float(ps.get("SCRIPT_ACTORS")) if t == null and target is float else ps.get("NO_ACTOR"))
 			return

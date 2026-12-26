@@ -4082,7 +4082,7 @@ func _hydra_cursors() -> void:
 			c["at"] = _pos(_arg(a, 1))
 			c["facing"] = _facing(_arg(a, 1))
 			var p := _piece(_arg(a, 1))
-			if p == null or (p != main.walker and not bool(p.get_meta("creature", false))):
+			if (p == null or (p != main.walker and not bool(p.get_meta("creature", false)))) and _script_id(_arg(a, 1)) != null:
 				c["placed"] = c["at"]  # a place of the world's own (a gate's far side), whatever ground it lies on
 		return [])
 	_h("PowerCursorSetToCastTarget", func(a: Array) -> Array:

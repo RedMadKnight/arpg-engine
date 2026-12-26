@@ -3216,7 +3216,7 @@ const OPEN_WORLD_QUEST := "Quest\\x1_OpenWorld_quest.qst"
 const OPEN_WORLD_STEP := 2  # Assigned
 const OPEN_WORLD_ACT := 3000
 const CAMPAIGN_KEYS := ["world", "quests", "flags", "heard", "waypoints", "save_point", "came_from", "led_from", "companions", "scenes_away", "resume_at",
-		"started", "scenes_done", "boss_won", "used", "act_reached", "act", "act_change_due"]
+		"started", "scenes_done", "boss_won", "used", "dungeons", "act_reached", "act", "act_change_due"]
 var adventure_mode := false
 
 
@@ -8835,7 +8835,7 @@ func _order(hit: Node3D, at: Vector2, ground: Variant = null) -> void:
 			return  # broken for good
 		if not _breakable(hit):
 			_select_actor(hit)
-		if hit.get_meta("looted", false) and not _is_door(hit):
+		if hit.get_meta("looted", false) and not _is_door(hit) and not _reusable(hit):
 			_viewer_status("%s: already opened" % _creature_name(hit))
 			return  # opened or broken for good (a rack, a chest, a book, a corpse): once only
 		# (the viewer's alone: a hero uses a thing a script moves just then, and shuts an open door by _arrive_to_use)
@@ -9015,7 +9015,7 @@ func _block_object(g: Object, b: Dictionary, meshes: Dictionary, taken: Dictiona
 		var wide: Vector2 = b["box"][1]
 		if minf(wide.x, wide.y) * piece.basis.x.length() > WIDE_BOX:
 			var shown: Array[Vector2i] = _shown_squares(piece, b["keys"])
-			if minf(wide.x, wide.y) > BARRIER_BOX or not bool(walk_map.call("cuts", b["keys"], taken)) \
+			if minf(wide.x, wide.y) * piece.basis.x.length() > BARRIER_BOX or not bool(walk_map.call("cuts", b["keys"], taken)) \
 					or bool(walk_map.call("cuts", shown, taken)):
 				b["keys"] = shown
 	b["on"] = false
@@ -14300,6 +14300,12 @@ func _laid_anew(hero: Dictionary, worlds: Dictionary) -> void:
 	var g := _native_game()
 	if worlds.is_empty() or g == null:
 		return
+	if not (hero.get("resume_at", {}) as Dictionary).is_empty():  # what a step taken back to brings along (_back_to_resume)
+		var at: Dictionary = (hero["resume_at"] as Dictionary).duplicate()
+		_laid_anew(at, worlds)
+		hero["resume_at"] = at
+	if not hero.has("used") and not hero.has("scenes_done"):
+		return
 	var used: Dictionary = (hero.get("used", {}) as Dictionary).duplicate()
 	for key: String in used.keys():
 		if worlds.has(key.get_slice("|", 0)):
@@ -16613,6 +16619,8 @@ func _save_hero() -> void:
 				out[k] = kept[k]
 			else:
 				out.erase(k)
+		# the generated worlds of both: each is laid out anew at the next game, its map unexplored
+		out["dungeons"] = (current_hero.get("dungeons", {}) as Dictionary).merged(kept.get("dungeons", {}), true)
 		out.erase("campaign")
 		out.erase("mode")
 		HeroesLib.write(out)
@@ -19731,7 +19739,7 @@ func _restore_used() -> void:
 		if is_instance_valid(one):  # (a gate with no skeleton is a blocker alone)
 			things[one] = true
 	for piece: Node3D in things:
-		if not piece.has_meta("actor") or piece.has_meta("loot"):
+		if not piece.has_meta("actor") or piece.has_meta("loot") or _reusable(piece):
 			continue
 		var how := String(used_things.get(_thing_key(piece), ""))
 		if how.is_empty():
@@ -25754,6 +25762,7 @@ func _detour(body: Node3D, goal: Vector3) -> PackedVector3Array:
 						met.append(other)
 	if around.is_empty():
 		return PackedVector3Array()
+	var near := around.duplicate()
 	if body == walker:
 		if _flat_distance(goal, detour_goal) > 1.0:
 			detour_met.clear()
@@ -25768,6 +25777,10 @@ func _detour(body: Node3D, goal: Vector3) -> PackedVector3Array:
 		for one: Node3D in met:
 			detour_met[one.get_instance_id()] = true
 	var path: PackedVector3Array = walk_map.find_path_around(body.position, goal, around, 2.0 * BODY_RADIUS)
+	if near.size() < around.size() and (path.is_empty() or _flat_distance(path[path.size() - 1], goal) > DETOUR_LOOK) \
+			and _bumps(body, body.position, _step_on(body), true):
+		around = near  # a foe before him that is not to be walked through: round it alone, as far as it goes
+		path = walk_map.find_path_around(body.position, goal, around, 2.0 * BODY_RADIUS)
 	if path.size() > 1:
 		path.remove_at(0)
 	if path.is_empty():
@@ -25797,6 +25810,14 @@ func _detour(body: Node3D, goal: Vector3) -> PackedVector3Array:
 		on.insert(0, aside)
 		return on
 	return PackedVector3Array()
+
+
+## A step on along the hero's way.
+func _step_on(body: Node3D) -> Vector3:
+	if walk_path.is_empty():
+		return body.position
+	var d := walk_path[0] - body.position
+	return walk_path[0] if d.length() <= 1.0 else body.position + d.normalized()
 
 
 ## Whether a character stands at the place (a walk that ends there stops beside them).

@@ -4753,6 +4753,8 @@ func _in_use_range(piece: Node3D, slot: int) -> bool:
 		if stage >= 0:
 			reach = maxf(HIT_REACH, SkillsLib.value(g, power, SkillsLib.TAG_COMBO_RADIUS + stage, 1, []))
 		var shape: Dictionary = SkillsLib.payload(g, power, stage)  # (_payload_foes: its Param 0 is its reach)
+		if power_scripts != null and bool(power_scripts.call("runs", power)):
+			shape = {}  # (its script strikes, not the payload)
 		if float(shape.get("p0", 0.0)) > 0.0 and int(shape["type"]) not in [SkillsLib.PAYLOAD_SINGLE, SkillsLib.PAYLOAD_RAY, SkillsLib.PAYLOAD_CAPSULE] \
 				and far > float(shape["p0"]) + _size(piece) - USE_RANGE_MARGIN:
 			return false

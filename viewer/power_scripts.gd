@@ -4081,6 +4081,9 @@ func _hydra_cursors() -> void:
 		if not c.is_empty() and _valid(_arg(a, 1)):
 			c["at"] = _pos(_arg(a, 1))
 			c["facing"] = _facing(_arg(a, 1))
+			var p := _piece(_arg(a, 1))
+			if p == null or (p != main.walker and not bool(p.get_meta("creature", false))):
+				c["placed"] = c["at"]  # a place of the world's own (a gate's far side), whatever ground it lies on
 		return [])
 	_h("PowerCursorSetToCastTarget", func(a: Array) -> Array:
 		var c := _cursor(_arg(a, 0))
@@ -4125,6 +4128,8 @@ func _hydra_cursors() -> void:
 			var from := _owner_pos()
 			var home: Vector2i = ground.call("nearest_walkable", from, 8) if not is_nan(from.x) else Vector2i.ZERO
 			var area := int(ground.component.get(home, -1)) if not is_nan(from.x) else -1
+			if o.get("placed") == at:  # another island of the Pandemonium Fortress
+				area = int(ground.component.get(ground.call("nearest_level", at, 8, main.WAY_HIGH), area))
 			var key: Vector2i = ground.call("nearest_walkable", at, OPEN_REACH, area)
 			if not bool(ground.call("is_open", key)):
 				return [false]

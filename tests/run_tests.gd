@@ -328,6 +328,13 @@ func _dungeon() -> void:
 ## lua_vm.gd on a hand-built function: (a, b) -> Host(a + b), where Host answers at once or suspends.
 ## Straight walking: an open floor gives one straight line (a point per square on it), a wall
 ## across it is walked round without its corner being cut, a step too high is not walked over.
+## An act with a start and one start override, for quests.gd.
+class ActGame extends RefCounted:
+	var over := "R"
+	func act_info(_act: String) -> Dictionary:
+		return {"start_world": "Town", "start_entrance": 7, "start_overrides": [{"world": "Hub", "entrance": 9, "quest_range": over}]}
+
+
 ## Which powers take life by themselves (skills.gd deals_damage), and what the monsters' powers call
 ## (hydra_monsters.gd): a curved projectile's way, whose summons are near, an actor held by another.
 class MonsterPowerMain extends Node:
@@ -811,6 +818,24 @@ func _level_area_checks() -> void:
 	qside.world = "Worlds\\Town.wrl"
 	check(shown_there == "Quest\\S.qst" and String(qside.current_side()) == "",
 			"a side quest under way shows in the world it began in, not elsewhere (%s)" % shown_there)
+	var qw = QS.new()
+	qw.g = ActGame.new()
+	qw.story = ["A", "B", "C"]
+	qw.act_of = {"A": 0, "B": 0, "C": 1}
+	for q: String in ["A", "B", "C"]:
+		qw.infos[q] = {"type": 0, "unassigned": [{"next_step": 4, "objectives": [obj.call(4, 1, "Area")]}], "steps": [
+				{"uid": 4, "name": "One", "flags": 0, "sets": [{"next_step": 5, "objectives": [obj.call(4, 2, "Area")]}]},
+				{"uid": 5, "name": "Two", "flags": 1, "sets": [{"next_step": 3, "objectives": [obj.call(4, 3, "Area")]}]}]}
+	qw.ranges = {"R": []}
+	var waits := func(list: Array) -> Dictionary: return qw.start_while_waiting(list, [])
+	check(waits.call([{"quest": "A", "step": -3}, {"quest": "B", "step": -1}]) == {"world": "Town", "entrance": 7}
+			and waits.call([{"quest": 12, "step": 4}, {"quest": "B", "step": 4}]) == {"world": "Town", "entrance": 7}
+			and waits.call([{"quest": "B", "step": 5}]) == {} and waits.call([{"quest": "B", "step": -3}]) == {}
+			and waits.call([{"quest": "A", "step": -1}]) == {} and waits.call([{"quest": "C", "step": -1}]) == {}
+			and waits.call([]) == {} and qw.state.is_empty(),
+			"a game begins in the act's town while its next quest waits, or falls back to waiting; not at an act's first")
+	qw.g.over = ""  # an override that holds always
+	check(waits.call([{"quest": "B", "step": -1}]) == {"world": "Hub", "entrance": 9}, "... at the start override that holds")
 	qs.use_bounties(["Quest\\B.qst", "Quest\\C.qst"])
 	qs.happened("area", "Area")
 	qs.happened("monster_in_area", "Area")

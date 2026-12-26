@@ -13391,13 +13391,14 @@ func _play_hero(hero: Dictionary) -> void:
 	_account_rift = {}  # the account's best solo greater rift read again (shard_cap)
 	# a new game: the generated worlds are laid out afresh (new seeds, so their encounters and
 	# population roll again too) and their maps are unexplored; within one game a layout stays
+	var begin_at := -1  # the act's start entrance, when the game begins there
 	if new_game or game_chosen:
 		if scripting != null:
 			scripting.call("forget_scenes")
 		if quests != null:
 			var held := String(current_hero.get("world", ""))
 			_back_to_resume(current_hero)
-			_to_act_start(current_hero)
+			begin_at = _to_act_start(current_hero)
 			if String(current_hero.get("world", "")) != held:
 				current_hero.erase("act")  # that of the world it begins in
 	if new_game:  # left in the arena it won: not fought again
@@ -13470,7 +13471,11 @@ func _play_hero(hero: Dictionary) -> void:
 			_equipment_look(g0)  # the weapon class and armour set the hero is built with
 	if shrines != null:
 		shrines.call("new_game")  # shrines and wells are fresh in a new game
+	if begin_at >= 0:
+		arrival_entrance = begin_at
 	_show_native_world(world)
+	if begin_at >= 0:
+		arrival_entrance = -1
 	menus.call("set_place", world.get_file().get_basename())
 	_dress_menus()
 	var g := _native_game()
@@ -14343,7 +14348,7 @@ func _back_to_resume(hero: Dictionary) -> void:
 	if quests.get("g") == null:
 		quests.set("g", _native_game())
 	for e: Dictionary in hero.get("quests", []):
-		if String(e.get("quest", "")) == String(at["quest"]) and int(e.get("step", -1)) >= 0 \
+		if e.get("quest") is String and String(e["quest"]) == String(at["quest"]) and int(e.get("step", -1)) >= 0 \
 				and int(e["step"]) != int(at["step"]) and not quests.call("resumable", String(at["quest"]), int(e["step"])):
 			hero["world"] = String(at["world"])
 			hero["boss_won"] = String(at.get("boss_won", ""))
@@ -14353,32 +14358,25 @@ func _back_to_resume(hero: Dictionary) -> void:
 				hero["used"] = (at["used"] as Dictionary).duplicate()
 
 
-## A game left with the act's next quest still waiting begins in the act's town, as the game's does (a quest
-## done clears the save point: _save_point_cleared). A save point reached since is passed over (ours: a hero
-## that rises on the finished quest's one records it again). In town the quest is offered or begins by itself
-## (Rakkis Crossing's waits for a talk a scene on the battlefield had, which no load brings back). Not an
-## act's first quest: the hero is at its start already.
-func _to_act_start(hero: Dictionary) -> void:
+## A game left with the act's next quest still waiting begins at the act's current start location (its town),
+## as the game's does (a quest done clears the save point: _save_point_cleared). A save point reached since is
+## passed over (ours: a hero that rises on the finished quest's one records it again). There the quest is
+## offered or begins by itself (Rakkis Crossing's waits for a talk a scene on the battlefield had, which no
+## load brings back). Not an act's first quest: the hero is at its start already. The entrance come in by,
+## -1 for none.
+func _to_act_start(hero: Dictionary) -> int:
 	var g := _native_game()
 	if adventure_mode or g == null or hero.has("act_change_due"):
-		return
-	var steps := {}
-	for e: Dictionary in hero.get("quests", []):
-		steps[String(e.get("quest", ""))] = int(e.get("step", QuestsLib.START))
-	for i in range(QuestsLib.ACTS.size() - 1, -1, -1):
-		var info: Dictionary = g.call("act_info", QuestsLib.ACTS[i])
-		var own: Array = info.get("quests", [])
-		for n in range(own.size() - 1, -1, -1):
-			if not steps.has(String(own[n])):
-				continue
-			var town := String(info.get("start_world", ""))  # the furthest quest of the story
-			if n > 0 and int(steps[String(own[n])]) == QuestsLib.START and not town.is_empty() \
-					and town != String(hero.get("world", "")):
-				hero["world"] = town
-				hero.erase("came_from")
-				hero.erase("led_from")
-				hero.erase("save_point")
-			return
+		return -1
+	if quests.get("g") == null:  # (its setup comes with the first world)
+		quests.set("g", g)
+	var start: Dictionary = quests.call("start_while_waiting", hero.get("quests", []), hero.get("flags", []))
+	if start.is_empty():
+		return -1
+	hero["world"] = String(start["world"])
+	for k: String in ["came_from", "led_from", "save_point"]:
+		hero.erase(k)
+	return int(start["entrance"])
 
 
 ## The generated worlds of an earlier game are laid out anew: what was opened there and the scenes that ran

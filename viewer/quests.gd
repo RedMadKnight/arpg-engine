@@ -248,6 +248,37 @@ func restore(quests: Array, game_flags: Array = [], new_game := false) -> void:
 	changed.emit()
 
 
+## Where a new game with these saved quests begins while the furthest story quest waits to start, as restore()
+## leaves it: the act's start override whose quest range holds then, else its default start: {"world",
+## "entrance"}. {} when that quest is under way or done, or is its act's first.
+func start_while_waiting(quests: Array, game_flags: Array) -> Dictionary:
+	var t: RefCounted = (get_script() as GDScript).new()  # tried on a state of its own
+	t.set("infos", infos)
+	t.set("ranges", ranges)
+	if story.is_empty():
+		t.call("setup", g)
+	else:
+		t.set("g", g)
+		t.set("story", story)
+		t.set("act_of", act_of)
+	t.call("restore", quests, game_flags, true)
+	var order: Array = t.get("story")
+	var at := -1
+	for q: String in (t.get("state") as Dictionary):
+		at = maxi(at, order.find(q))
+	if at < 1 or int((t.get("state") as Dictionary)[order[at]]) != START:
+		return {}
+	var act := int((t.get("act_of") as Dictionary)[order[at]])
+	if int((t.get("act_of") as Dictionary)[order[at - 1]]) != act:
+		return {}
+	var act_info: Dictionary = g.call("act_info", ACTS[act])
+	for o: Dictionary in act_info.get("start_overrides", []):
+		if not String(o["world"]).is_empty() and bool(t.call("range_active", String(o["quest_range"]))):
+			return {"world": String(o["world"]), "entrance": int(o["entrance"])}
+	var world_path := String(act_info.get("start_world", ""))
+	return {} if world_path.is_empty() else {"world": world_path, "entrance": int(act_info.get("start_entrance", -1))}
+
+
 ## The step the save keeps for a quest: its step when resumable, else the last resumable one it
 ## reached (a state from before: the nearest resumable step before it in the step order), else waiting.
 func resume_step(quest: String) -> int:

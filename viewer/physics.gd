@@ -719,6 +719,8 @@ func _write_bones(group: Dictionary) -> void:
 		var parent := sk.get_bone_parent(bone)
 		var parent_world: Transform3D = Transform3D.IDENTITY if parent < 0 \
 				else (now[parent] if now.has(parent) else sk.get_bone_global_pose(parent))
+		if is_zero_approx(parent_world.basis.determinant()):
+			continue  # a part its animation has shrunk to nothing: not seen, and no turn to undo
 		var local := parent_world.affine_inverse() * world
 		sk.set_bone_pose_position(bone, local.origin)
 		sk.set_bone_pose_rotation(bone, local.basis.get_rotation_quaternion())

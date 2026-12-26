@@ -708,6 +708,8 @@ func _sleep() -> void:
 ## Whether a waiting system has something to do again: stopped, following, unplaced or, near and seen,
 ## to run (one of the static kinds: only to sway away from the hero).
 func wanted() -> bool:
+	if not is_inside_tree():
+		return false  # what it stands on is taken out for now (visible all the same, by is_visible_in_tree)
 	if stopping or follow.is_valid() or fan_unplaced or lean_unplaced:
 		return true
 	if still:

@@ -263,6 +263,8 @@ func _run() -> Array:
 					failed.append(String(c.get("name", "")))
 			KIND_SPOKE:
 				_grow(i, _anchors(i, commands), rooms, tags, false)
+				if (made[i] as Array).size() < rooms:  # (no room for the whole of it, as with rooms)
+					failed.append(String(c.get("name", "")))
 			KIND_ROOMS:
 				for k in rooms:
 					var before := (made[i] as Array).size()
@@ -302,6 +304,9 @@ func _run() -> Array:
 			_close_exits()
 		if int(gtags.get(TAG_SWASTIKAS, 0)) != 0 and _has_swastika():
 			failed.append("swastika")
+		for i: int in made:
+			if i >= 0 and int(commands[i].get("kind", -1)) == KIND_SPOKE and _end_lost(i, commands[i].get("tags", {})):
+				failed.append(String(commands[i].get("name", "")) + " (end)")
 	return _place()
 
 
@@ -1689,6 +1694,23 @@ func _close_exits() -> void:
 		var m: Vector2i = (side[0] as Vector2i) + (STEP[side[1]] as Vector2i)
 		if cells.has(m) and (not _fixed(m) or _exits_of(m) & int(BACK[side[1]])):
 			_link(side[0], side[1])
+
+
+## Whether a spoke of a set of its own that has tiles to end it does not end in one: its last cell was
+## joined to a neighbour, or no such tile opens that way. The fortress of Pandemonium has its way on to
+## Malthael only on those tiles. Ours: the layout is laid again; the game has no such check (braki2
+## _opis_spoke_ends).
+func _end_lost(i: int, tags: Dictionary) -> bool:
+	var own := int(tags.get(TAG_SET, MAIN_SET))
+	if own == MAIN_SET or (made[i] as Array).is_empty():
+		return false
+	var last: Vector2i = made[i][-1]
+	if not cells.has(last) or _fixed(last):
+		return false
+	var ends: Array = (gen.get("tiles", []) as Array).filter(func(t: Dictionary) -> bool:
+		return int(t.get("tile_set", 0)) == own and int(t.get("custom", 0)) == 0 and _bits(int(t.get("exits", 0))) == 1)
+	return not ends.is_empty() and not ends.any(func(t: Dictionary) -> bool:
+		return int(t["exits"]) == int(cells[last]["links"]))
 
 
 ## Whether a fixed tile is sure of a border tile in the cell `step` away: whichever of its type is laid in

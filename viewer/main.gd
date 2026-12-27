@@ -9573,7 +9573,7 @@ func _hero_recoil(lost: float, by: Variant = null) -> void:
 	var since := now - hero_get_hit_at if hero_get_hit_at > -INF else 0.0
 	var current := maxf(0.0, hero_get_hit - maxf(recovery, 0.0) * maxf(since, 0.0))
 	current += lost * _level_column(ML_GET_HIT_SCALAR)
-	if by is Node3D and is_instance_valid(by) and by != walker:  # a monster's blow: its GetHit Damage too
+	if is_instance_valid(by) and by is Node3D and by != walker:  # a monster's blow: its GetHit Damage too
 		current += _level_column(ML_GET_HIT_DAMAGE)
 	hero_get_hit_at = now
 	if current <= most:
@@ -24767,7 +24767,7 @@ func _escape(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float
 		sfx.call("play_at", GOBLIN + "Portal_Used_Vocal.snd", piece.global_position)
 		sfx.call("play_at", GOBLIN + "Portal_Closed.snd", piece.global_position)
 	var open: Variant = w.get("portal")
-	if open is Node3D and is_instance_valid(open):
+	if is_instance_valid(open) and open is Node3D:
 		(open as Node3D).queue_free()
 	var closing := effect_at("Actor\\treasureGoblin_portal_closing.acr", at)
 	if closing != null:

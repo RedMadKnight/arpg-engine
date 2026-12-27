@@ -416,7 +416,7 @@ func incoming(amount: float, kind: String, by: Variant) -> float:
 	if gems.has("008") and randf() < _v(gems, "008") * _swift() / 100.0:
 		return 0.0  # dodged
 	amount *= taken_factor(kind)
-	if by is Node3D and is_instance_valid(by) and gems.has("005") and now < float((by as Node3D).get_meta("toxin_until", -INF)):
+	if is_instance_valid(by) and by is Node3D and gems.has("005") and now < float((by as Node3D).get_meta("toxin_until", -INF)):
 		amount *= 1.0 - clampf(_s(gems, "005"), 0.0, 0.95)
 	if shield > 0.0:
 		var soaked := minf(shield, amount)

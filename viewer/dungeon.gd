@@ -365,6 +365,11 @@ func _run_open(commands: Array) -> Array:
 				area = int(tags.get(TAG_AREA, area))
 			KIND_SELECT:
 				_select(i, commands, skipped)
+			KIND_ROOMS:
+				for k in maxi(int(tags.get(TAG_ROOMS, 1)) + rng.randi_range(0, maxi(int(tags.get(TAG_ROOMS_DELTA, 0)), 0)), 1):
+					if not _open_room(i, int(tags.get(TAG_LABEL, -1)), _parent_cells(i, commands)):
+						failed.append(String(c.get("name", "")))
+						break
 			KIND_FIELDS:
 				var across := maxi(int(tags.get(TAG_ROOMS, 1)), 1)
 				var fill := clampf(float(tags.get(TAG_SHAPE_PARAM, 1.0)), 0.2, 1.0)
@@ -390,6 +395,17 @@ func _run_open(commands: Array) -> Array:
 				break
 	_ring()
 	var placed_at: Array = necks.keys()  # cells taken by a substitute (not taken again)
+	for i: int in made:
+		if i < 0 or int(commands[i].get("kind", -1)) != KIND_ROOMS:
+			continue
+		var room_set := int((commands[i].get("tags", {}) as Dictionary).get(TAG_SET, MAIN_SET))
+		for at: Vector2i in made[i]:
+			var tile := _pick(_tiles(room_set, 15, 0)) if cells.has(at) else {}
+			if tile.is_empty():
+				failed.append(String(commands[i].get("name", "")))
+				break
+			cells[at].merge({"tile": tile, "set": room_set, "cmd": i}, true)
+			placed_at.append(at)
 	var entrance_at := Vector2i(999999, 0)
 	for i: int in later:
 		var tags: Dictionary = commands[i].get("tags", {})
@@ -432,6 +448,27 @@ func _own_count(at: Vector2i, own: Dictionary) -> int:
 		if own.has(at + STEP[d]):
 			n += 1
 	return n
+
+
+## An Add Rooms' room on open ground (the Eternal Woods' cave, the snowy forest rifts' piece): one cell
+## the fields then grow about, the first at the origin, else beside its parent's cells (any ground's
+## without any); its tile, of the command's set and open to all four sides, is laid once the ground is
+## (_run_open). False when it finds no place.
+func _open_room(i: int, label: int, from: Array) -> bool:
+	var options: Array = []
+	if ground.is_empty():
+		options.append(Vector2i.ZERO)
+	for at: Vector2i in (from if not from.is_empty() else ground.keys()):
+		for d: int in DIRS:
+			var m: Vector2i = at + STEP[d]
+			if not ground.has(m) and not no_field.has(m) and not options.has(m):
+				options.append(m)
+	if options.is_empty():
+		return false
+	var pick: Vector2i = options[rng.randi_range(0, options.size() - 1)]
+	ground[pick] = label
+	(made[i] as Array).append(pick)
+	return true
 
 
 ## A field: from the free cell beside its parent's cells farthest from the other ground (the sides of a

@@ -247,6 +247,23 @@ func _open_world() -> void:
 		if not along.all(func(v: Vector2i) -> bool: return over.has(at + v) and int(over[at + v]) != 1):
 			wrong.append("nothing before the neck's end")
 	check(wrong.is_empty(), "a chokepoint is one tile between two fields, a scene of several cells stands alone on them (%s)" % [wrong])
+	# rooms on open ground: each a cell of its own set, none taken by a substitute
+	tiles.append({"exits": 15, "tile_set": 102, "handle": 330, "weight": 100, "tags": {}})
+	tiles.append({"exits": 15, "tile_set": 104, "handle": 340, "weight": 100, "tags": {}})
+	gen["commands"] = [
+		{"name": "Group", "kind": 9, "parent": -1, "tags": {0xd000f: 77}},
+		{"name": "Rooms", "kind": 0, "parent": 0, "tags": {0xf8000: 2, 0xf8005: 102, 0xf801a: 15}},
+		{"name": "Fields", "kind": 16, "parent": 0, "tags": {0xf8000: 7, 0xf9310: 0.6}},
+		{"name": "Perimeter", "kind": 15, "parent": 0, "tags": {0xf9130: 2}},
+		{"name": "Other", "kind": 20, "parent": 2, "tags": {0xf8005: 104}}]
+	var off := []
+	for s in 8:
+		var laid := Dungeon.generate(gen, 70 + s)
+		var rooms: Array = (laid["placed"] as Array).filter(func(e: Dictionary) -> bool: return int(e["handle"]) == 330)
+		var others: Array = (laid["placed"] as Array).filter(func(e: Dictionary) -> bool: return int(e["handle"]) == 340)
+		if not (laid["failed"] as Array).is_empty() or rooms.size() != 2 or others.size() != 1 or (laid["placed"] as Array).size() < 30:
+			off.append([laid["failed"], rooms.size(), others.size()])
+	check(off.is_empty(), "an open world's Add Rooms lays its rooms on the ground (%s)" % [off])
 
 
 ## Our layout of a generated world (dungeon.gd) on a made-up generator: an entrance tile (set 200, one

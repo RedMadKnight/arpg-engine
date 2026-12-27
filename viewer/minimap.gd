@@ -107,7 +107,8 @@ func ping(what: Variant, seconds: float) -> void:
 
 
 func unping(what: Variant) -> void:
-	pings = pings.filter(func(p: Dictionary) -> bool: return not (p["what"] is Object and p["what"] == what))
+	pings = pings.filter(func(p: Dictionary) -> bool:
+		return typeof(p["what"]) != TYPE_OBJECT or is_instance_valid(p["what"]) and p["what"] != what)
 
 
 func _ready() -> void:
@@ -495,9 +496,9 @@ func _draw() -> void:
 		_draw_icon(_icon(WAY_BACK if _way_back(w) else WAY_ON), p)
 	var now := Time.get_ticks_msec() / 1000.0
 	pings = pings.filter(func(p: Dictionary) -> bool:
-		return now < float(p["until"]) and (not (p["what"] is Object) or is_instance_valid(p["what"])))
+		return now < float(p["until"]) and (typeof(p["what"]) != TYPE_OBJECT or is_instance_valid(p["what"])))
 	for pg: Dictionary in pings + sought.map(func(what: Variant) -> Dictionary: return {"what": what}):
-		if pg["what"] is Object and not is_instance_valid(pg["what"]):
+		if typeof(pg["what"]) == TYPE_OBJECT and not is_instance_valid(pg["what"]):  # (`is` fails on a freed one)
 			continue
 		var at: Vector3 = (pg["what"] as Node3D).position if pg["what"] is Node3D else pg["what"]
 		var p: Vector2 = to_map.call(Vector2(at.x, at.y))

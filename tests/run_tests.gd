@@ -1515,12 +1515,20 @@ func _escort_checks() -> void:
 ## The quests as the scripts' step messages ask them: whether the step is over.
 class StepsAt extends RefCounted:
 	var done := false
+	var told := []
+	var state := {"Quest": 1}
+
+	func info(_quest: String) -> Dictionary:
+		return {"steps": [{"sets": [{"objectives": [{"text_1": "Wave"}]}]}]}
 
 	func step_is_done(_quest: String, _step: Variant) -> bool:
 		return done
 
 	func range_active(range_path: String) -> bool:
 		return range_path.is_empty() or done
+
+	func happened(what: String, name: Variant, _n := 1) -> void:
+		told.append([what, name])
 
 
 ## Quest Step Completed is told a script once, as the step is completed, not at each later change.
@@ -1624,6 +1632,37 @@ func _event_checks() -> void:
 			"the actors a trigger names, by hash and by name")
 	s.actors[105.0] = {"piece": null, "marker": {"position": Vector3.ZERO, "hash": 44}, "actor": "", "name": "Other"}
 	check(s._called({"kind": 7, "value": 44, "text": ""}) == [104.0, 105.0], "and one come later")
+	# a cursed chest's wave: its spawners, one with no limit, are its group till a script kills them
+	s.quests = StepsAt.new()
+	s.actors.clear()
+	var wave: int = s.hash33_ci("Wave")
+	for id: float in [201.0, 202.0]:
+		s.actors[id] = {"piece": null, "marker": {"position": Vector3.ZERO, "tags": {}}, "actor": "", "name": "Spawner", "range": "",
+				"alive": true, "deleted": false, "groups": [wave], "hosts": []}
+		s.spawners.append(id)
+		s.spawned_count[id] = 1
+	s.by_group[wave] = [201.0, 202.0]
+	s.actors[201.0]["alive"] = false
+	s._leaves_groups(s.actors[201.0], Vector3.ZERO, -1.0, true)
+	check(s.quests.told.is_empty(), "a spawner killed: the group stands while another lives")
+	var left := []
+	vm.globals.set_value("Over", func(_a: Array) -> Array:
+		left.append(s.quests.told.size())
+		return [])
+	s.vms["Script\\Chest.scr"] = {"vm": vm, "messages": [
+			{"event": s.EV_TIMED_REMAINING, "handler": "Over", "filters": [{"kind": s.FILTER_GAME_TIME, "value": 0, "text": ""}]}]}
+	s.actors[202.0]["hosts"] = ["Script\\Chest.scr"]
+	s.timed = {"Horde": [90000, 0, 90000, 0]}
+	s._timed_tick(89999)
+	check(left.is_empty() and s.quests.told.is_empty(), "a timed event: nothing at its end before its time")
+	s._timed_tick(90010)
+	check(left == [1] and s.quests.told == [["timed", "Horde"]], "... its quest hears of its end before the scripts (%s)" % [left])
+	s.quests.told.clear()
+	s.actors[202.0]["alive"] = false
+	s._leaves_groups(s.actors[202.0], Vector3.ZERO, -1.0, true)
+	check(s.quests.told == [["group", "Wave"]], "... and is killed with the last")
+	s._leaves_groups(s.actors[202.0], Vector3.ZERO, s.PLAYER, true, false)
+	check(s.quests.told.size() == 1, "... a barrel of it broken later does not tell it again")
 	s.free()
 
 

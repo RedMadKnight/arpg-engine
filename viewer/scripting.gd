@@ -114,6 +114,7 @@ var spawned_count := {}       # spawner id -> how many it put out (afresh each t
 ## The scenes (conductors of three phases or more) that have run to their end: not started again,
 ## kept in the save (ours: the gate's waves and Leah's inn are fought once).
 var conductors_done := {}     # conductor name -> the world it began in
+var groups_told := {}         # group hash -> true: told killed, nobody joined it since
 var groups_dead := {}         # group hash -> true once its last monster died (this world)
 var talks_done := {}          # conversation handle -> true once it finished (this world)
 var messages: Array[String] = []  # what the scripts did, for the dev panel
@@ -496,18 +497,23 @@ func _timed_length(name: String) -> float:
 	return maxf(preload("res://viewer/level_areas.gd").timed_seconds(g.call("read", path)), 0.0)
 
 
+## At its end the quests are told first, then the scripts of no time left (45 with 0 ticks): a cursed
+## chest's scene kills its spawners at that mark, for the step that begins as the time runs out.
 func _timed_tick(now: int) -> void:
 	for name: String in timed.keys():
 		if not timed.has(name):
 			continue  # stopped by one told just now
 		var t: Array = timed[name]
 		var end := int(t[0])
-		_timed_marks(t, mini(now, end))
+		_timed_marks(t, mini(now, end - 1))
 		if now < end or not timed.has(name) or not is_same(timed[name], t):
 			continue
 		timed.erase(name)
 		_note("timed event %s over" % name)
 		quests.happened("timed", name)
+		if timed.has(name):
+			continue  # begun again by the step's change: the end told now would be the new run's
+		_timed_marks(t, end)
 		var handle := int(t[1])
 		_tell_timed(EV_TIMED_ELAPSED, handle, 0.0, func(msg: Dictionary) -> bool: return _ticks_of(msg) < 0)
 
@@ -909,6 +915,7 @@ func world_ready(entries: Array) -> void:
 	beats.clear()
 	spawned_count.clear()
 	groups_dead.clear()
+	groups_told.clear()
 	talks_done.clear()
 	conversation_lists.clear()
 	node_paths.clear()
@@ -2351,6 +2358,8 @@ func broke(piece: Node3D, by: float) -> void:
 	told_actor = String(piece.get_meta("actor", ""))
 	quests.happened("monster", told_actor)
 	tell(EV_ACTOR_KILLED, [id, by])
+	if actors.has(id):
+		_leaves_groups(actors[id], piece.position, by, true, spawners.has(id))
 
 
 ## A monster died: its kill, its group's when the group has none left, and the scripts. An illusion
@@ -2381,7 +2390,7 @@ func killed(piece: Node3D) -> void:
 	told_actor = actor
 	tell(EV_ACTOR_KILLED, [id, PLAYER])
 	if not a.is_empty():
-		_leaves_groups(a, piece, PLAYER)
+		_leaves_groups(a, piece.position, PLAYER)
 
 
 ## A power's script took a monster away (ActorDelete, braki2 _opis_actor_delete): no death is told, but a
@@ -2398,7 +2407,7 @@ func removed(piece: Node3D) -> void:
 		return
 	a["alive"] = false
 	a["deleted"] = true
-	_leaves_groups(a, piece, -1.0)
+	_leaves_groups(a, piece.position, -1.0)
 
 
 ## A group as Group Killed tells it to the handlers: by its name (braki2 _opis_act1_script_calls 3; a
@@ -2414,8 +2423,23 @@ func _group_said(gh: int) -> Variant:
 	return float(gh) if name.is_empty() else name
 
 
-## `a` (its body `piece`) is out of its groups: one with nobody left is killed, `by` whom.
-func _leaves_groups(a: Dictionary, piece: Node3D, by: float) -> void:
+## Whether an actor of a group that is no monster still counts in it: a thing that stands, a spawner not yet
+## spent or killed (braki2 _opis_act1_script_calls 5: any actor type counts, a spawner until it dies).
+func _thing_left(id: float) -> bool:
+	var a: Dictionary = actors[id]
+	if not a["alive"] or a["deleted"] or a.get("hidden", false) or not _active(id):
+		return false
+	var limit := int((a["marker"] as Dictionary).get("tags", {}).get(TAG_MAX_GENERATED, 0))
+	if spawners.has(id):
+		return limit <= 0 or int(spawned_count.get(id, 0)) < limit
+	return is_instance_valid(a["piece"]) and not a["piece"].get_meta("broken", false)  # (broken on an earlier visit too)
+
+
+## `a`, which stood `at` a place, is out of its groups: one with nobody left is killed, `by` whom.
+## `thing`: it is no monster (a spawner, something broken), and the group's other things count too.
+## Not `again`: a group told killed, that nobody has joined since, is not told once more (the barrel
+## broken after its foes). A spawner's own kill tells it: a chest's last wave may die before its spawners.
+func _leaves_groups(a: Dictionary, at: Vector3, by: float, thing := false, again := true) -> void:
 	for gh: int in a.get("groups", []):
 		if gh == 0:
 			continue  # (a group tag naming none)
@@ -2423,11 +2447,14 @@ func _leaves_groups(a: Dictionary, piece: Node3D, by: float) -> void:
 		for other: float in by_group.get(gh, []):
 			if actors[other]["alive"] and (actors[other].get("spawned", false) or _placed_foe(other)):
 				left = true
-			elif spawners.has(other) and int(spawned_count.get(other, 0)) < _most(other) \
-					and (_active(other) or _position(other).distance_to(piece.position) <= WAVE_REACH):
+			elif thing and _thing_left(other):
+				left = true
+			elif spawners.has(other) and actors[other]["alive"] and int(spawned_count.get(other, 0)) < _most(other) \
+					and (_active(other) or _position(other).distance_to(at) <= WAVE_REACH):
 				left = true  # a spawner of the group still has monsters to put out (an idle one too, near
 				# the kill: the gate's waves start a moment after its first crawlers, which may die before)
-		if not left:
+		if not left and (again or not groups_told.has(gh)):
+			groups_told[gh] = true
 			var name := _group_name(gh)
 			if not name.is_empty():
 				quests.happened("group", name)
@@ -3429,6 +3456,7 @@ func _join_group(id: float, gh: int) -> void:
 		by_group[gh] = []
 	if not by_group[gh].has(id):
 		by_group[gh].append(id)
+	groups_told.erase(gh)
 
 
 static func _ticks(tags: Dictionary, min_tag: int, delta_tag: int) -> int:
@@ -3629,6 +3657,7 @@ func _build_hydra() -> void:
 					act["by_itself"] = is_same(script_self, id) and _active(id)
 					act["enabled"] = true  # shown even out of its quest range: the script wants it (a scene played again)
 				elif n == "ActorKill":  # it dies where it stands (a monster struck, a gizmo its Death)
+					var was: bool = act["alive"]
 					act["alive"] = false
 					if spawners.has(id):  # a spawner killed puts out no more (until the world is built again)
 						spawned_count[id] = _most(id)
@@ -3639,6 +3668,8 @@ func _build_hydra() -> void:
 						if not (main.monster_specs as Dictionary).has(act["actor"]):  # (a monster's death tells of itself)
 							broke(piece, -1.0)
 						return []
+					if was and spawners.has(id):
+						_leaves_groups(act, _position(id), -1.0, true)
 				else:
 					act["hidden"] = true
 					_way_opened(id, false)

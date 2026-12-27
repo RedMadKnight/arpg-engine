@@ -3343,8 +3343,8 @@ var bounties: Node = null           # its turn-in quests, lists and window
 var bounty_paid := ""               # what the last bounty step gave (_quest_reward)
 
 
-## The turn-in quests and the bounties of this game wait; the turn-ins' counts told them again.
-func _bounties_wait(g: Object) -> void:
+## The quests that wait in a game of Adventure Mode: its bounties, the event quests they wait on and the turn-ins.
+func _waiting_bounties(g: Object) -> Array:
 	if bounties == null:
 		bounties = BountiesLib.new()
 		bounties.main = self
@@ -3358,9 +3358,13 @@ func _bounties_wait(g: Object) -> void:
 					var event := String((o.get("targets", [""]) as Array)[0])
 					if int(o.get("kind", -1)) == 8 and not event.is_empty() and not waiting.has(event):
 						waiting.append(event)
-	waiting.append_array(bounties.setup(g, quests))
-	quests.call("use_bounties", waiting)
-	bounties.recount(picked)
+	return waiting + bounties.setup(g, quests)
+
+
+## The bounties of this game wait; the turn-ins' counts told them again.
+func _bounties_wait(g: Object) -> void:
+	quests.call("use_bounties", _waiting_bounties(g))
+	bounties.recount(_bounties_of_game(g))
 
 
 func _quest_text(quest: String, label: String) -> String:
@@ -7979,6 +7983,8 @@ func _range_passed(range_path: String) -> bool:
 	if range_path.is_empty() or quests == null or (quests.get("state") as Dictionary).is_empty() \
 			or bool(quests.call("range_active", range_path)):
 		return false
+	if adventure_mode:
+		return bool(quests.call("range_past", range_path))
 	var parts: Array = quests.call("range_parts", range_path)
 	if parts.is_empty():
 		return false
@@ -13518,8 +13524,10 @@ func _play_hero(hero: Dictionary) -> void:
 		hero.erase("resume_at")
 		hero.erase("act")
 	adventure_mode = hero.has("campaign")
-	if quests != null and not adventure_mode:
-		quests.call("use_story_sides")
+	if quests != null:
+		quests.set("open_world", adventure_mode)
+		if not adventure_mode:
+			quests.call("use_story_sides")
 	_mode_places(_native_game())
 	if not rift.is_empty() and (not adventure_mode or String(hero.get("world", "")) != String(rift["world"])):
 		rift = {}  # out of the rift: it closes (ours)
@@ -13554,7 +13562,8 @@ func _play_hero(hero: Dictionary) -> void:
 			for q: String in (quests.get("state") as Dictionary).keys():  # the last game's bounties are no more
 				if int((quests.call("info", q) as Dictionary).get("type", -1)) in BOUNTY_TYPES:
 					(quests.get("state") as Dictionary).erase(q)
-			_bounties_of_game(_native_game())  # the first world's label rules ask for them
+			# the first world's label rules ask for them, and its spawn conditions for all that wait
+			quests.set("side", _waiting_bounties(_native_game()))
 	game_chosen = false
 	_status("")  # a viewer note left from before (click an actor...) has no place in the game
 	resource_kind = ""  # another hero: its resource starts afresh (_reset_bar)
@@ -16063,8 +16072,8 @@ func _pack_spot(rng: RandomNumberGenerator, scene: Dictionary, used: Dictionary)
 
 ## Whether a level area's spawn condition (Condition .cnd; 0 or -1: none) holds: the game is in story
 ## mode, so its act range must hold the hero's act (0, 100 ... 400), and the game flags it needs must be
-## set (quests.gd flags); any other test it sets (lore, quest, item ...: loot.gd's list) is not met (ours:
-## not evaluated) unless it is only the act's or the flags'.
+## set (quests.gd flags) and its quests must stand as it says (a bounty's own portal only while the game
+## has that bounty); any other test it sets (lore, item ...: loot.gd's list) is not met (ours: not evaluated).
 var spawn_conditions := {}
 func _spawn_condition_met(g: Object, handle: int) -> bool:
 	if handle <= 0:
@@ -16075,7 +16084,9 @@ func _spawn_condition_met(g: Object, handle: int) -> bool:
 		if not c.is_empty():
 			var info: Dictionary = g.call("condition_info", path)
 			c["others"] = Array(info.get("others", PackedStringArray())).filter(func(o: String) -> bool:
-					return o not in ["act", "game_flag"])
+					return o not in ["act", "game_flag", "quest"])
+			for t: Dictionary in c["quests"]:
+				t["quest"] = "Quest\\" + String(g.call("sno_name", 31, int(t["quest"]))) + ".qst"
 			c["adventure"] = bool(info.get("adventure", false))
 		spawn_conditions[handle] = c
 	var c: Dictionary = spawn_conditions[handle]
@@ -16084,6 +16095,9 @@ func _spawn_condition_met(g: Object, handle: int) -> bool:
 	var acts: Array = c["acts"]
 	var act := OPEN_WORLD_ACT if adventure_mode else _hero_act() * 100
 	if not acts.is_empty() and (act < int(acts[0]) or act > int(acts[1])):
+		return false
+	if not (c["quests"] as Array).all(func(t: Dictionary) -> bool:
+			return quests != null and bool(quests.call("condition_met", String(t["quest"]), t))):
 		return false
 	return (c["game_flags"] as Array).all(func(f: String) -> bool: return quests != null and quests.flags.has(f))
 

@@ -923,6 +923,12 @@ func _level_area_checks() -> void:
 		cnd[16 + 0x1A8 + k] = "Flag".unicode_at(k)
 	var c := LA.spawn_condition(cnd)
 	check(c["acts"] == [0, 400] and c["game_flags"] == ["Flag"], "a spawn condition: its act range and game flag")
+	cnd.encode_s32(16 + 0x58, 77)
+	cnd.encode_s32(16 + 0x5C, -2)
+	cnd.encode_s32(16 + 0x60, -1)
+	cnd.encode_s32(16 + 0x64, -1)
+	check(c["quests"].is_empty() and LA.spawn_condition(cnd)["quests"] == [{"quest": 77, "step": -2, "completed": -1, "assigned": -1}],
+			"... and the quest it asks for")
 	var GL := preload("res://viewer/globals.gd")
 	var glo := PackedByteArray()
 	glo.resize(16 + 1016 + GL.SERVER_SIZE)
@@ -1002,6 +1008,25 @@ func _level_area_checks() -> void:
 	qw.g.over = ""  # an override that holds always
 	check(waits.call([{"quest": "B", "step": -1}]) == {"world": "Hub", "entrance": 9}, "... at the start override that holds")
 	_bounty_checks(QS, obj)
+	var ow: RefCounted = QS.new()
+	ow.story = ["A", "B", "C"]
+	ow.act_of = {"A": 0, "B": 0, "C": 1}
+	ow._orders = {"A": [1, 2], "B": [1, 2], "C": [1, 2], "Bounty": [1, 2]}
+	var part := func(from: String, at: int, to: String, end: int) -> Array:
+		return [{"start_quest": from, "start_step": at, "end_quest": to, "end_step": end}]
+	ow.ranges = {"open": part.call("B", 2, "", -1), "act": part.call("A", 2, "B", -3), "quest": part.call("A", 1, "A", -3),
+			"begin": part.call("", -1, "A", 2), "none": part.call("A", 1, "B", -2)}
+	var holds := func() -> Array: return ow.ranges.keys().filter(func(r: String) -> bool: return ow.range_active(r))
+	check(holds.call() == ["begin"], "the campaign's beginning: only the range from the start holds")
+	ow.open_world = true
+	check(holds.call() == ["open", "act"] and ow.range_past("begin") and ow.range_past("quest") and not ow.range_past("act"),
+			"Adventure Mode: a campaign range holds with no end or to its act's last quest done, else it is over")
+	var any := {"step": -2, "completed": -1, "assigned": -1}
+	ow.side = ["Bounty"]
+	check(ow.condition_met("Bounty", any) and not ow.condition_met("Other", any)
+			and ow.condition_met("Other", {"step": -2, "completed": -1, "assigned": 0})
+			and not ow.condition_met("Bounty", {"step": 2, "completed": -1, "assigned": -1}),
+			"a condition's quest: a bounty of the game meets it, one the game does not have only as not assigned")
 	qs.use_bounties(["Quest\\B.qst", "Quest\\C.qst"])
 	qs.happened("area", "Area")
 	qs.happened("monster_in_area", "Area")

@@ -191,7 +191,8 @@ static func pick_groups(rng: RandomNumberGenerator, population: Dictionary, need
 
 ## A spawn condition (Condition .cnd, Switch layout: the native condition_info's record, at 0x10): the
 ## tests a level area's spawns are under. {"acts": [lowest, highest] (the game's act values: 0, 100 ...
-## 400 in story mode, 3000 the open world; [] for none), "game_flags": [names] (game flags it needs)};
+## 400 in story mode, 3000 the open world; [] for none), "game_flags": [names] (game flags it needs),
+## "quests": [{"quest": its handle, "step", "completed", "assigned"}] (quests.gd condition_met)};
 ## {} when unreadable.
 static func spawn_condition(bytes: PackedByteArray) -> Dictionary:
 	var r := HEADER
@@ -205,7 +206,13 @@ static func spawn_condition(bytes: PackedByteArray) -> Dictionary:
 		var name := bytes.slice(at, at + 128).get_string_from_utf8()
 		if not name.is_empty():
 			flags.append(name)
-	return {"acts": [] if (lo <= 0 and hi <= 0) else [lo, hi], "game_flags": flags}
+	var tests: Array = []
+	for t in 3:
+		var at := r + 0x58 + 16 * t
+		if bytes.decode_s32(at) > 0:
+			tests.append({"quest": bytes.decode_s32(at), "step": bytes.decode_s32(at + 4),
+					"completed": bytes.decode_s32(at + 8), "assigned": bytes.decode_s32(at + 12)})
+	return {"acts": [] if (lo <= 0 and hi <= 0) else [lo, hi], "game_flags": flags, "quests": tests}
 
 
 ## An adventure (.adv, d3sno's AdventureDefinition, the record at 0x10): its symbol actor (+0x0C), no-spawn

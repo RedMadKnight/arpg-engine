@@ -103,6 +103,11 @@ var area := ""
 var flags := {}                # game flags set (name -> true)
 var heard := {}                # conversations played (path -> true)
 var ranges := {}               # quest range path -> its parts (quest_range_info), cached
+## Adventure Mode: the game stands in an act of its own (3000) after the campaign's (range_active).
+var open_world := false:
+	set(on):
+		open_world = on
+		_forget()
 var log: Array[String] = []
 var _orders := {}              # quest -> step_order, cached
 var _place_now := -1           # current_place, cached until the state changes
@@ -545,6 +550,10 @@ func _range_active(path: String) -> bool:
 	for part: Dictionary in parts:
 		var end_q := String(part["end_quest"])
 		var start_q := String(part["start_quest"])
+		if open_world and (story.has(end_q) or (end_q.is_empty() and story.has(start_q))):
+			if end_q.is_empty() or _ends_act(end_q, int(part["end_step"])):
+				return true
+			continue
 		if start_q.is_empty():
 			start_q = end_q
 		var start_step := int(part["start_step"])
@@ -571,11 +580,23 @@ func _range_active(path: String) -> bool:
 	return false
 
 
+## In Adventure Mode a range of the campaign is judged by its end alone, as every act of it lies behind: it
+## holds with no end, or when it ends with the last quest of its act completed, and is over otherwise
+## (braki2 _opis_quest_range 4).
+func _ends_act(quest: String, step: int) -> bool:
+	var at := story.find(quest)
+	return _step_place(quest, step) == STORY_STEP - 1 and step != NO_STEP \
+			and (at == story.size() - 1 or act_of.get(story[at + 1]) != act_of.get(quest))
+
+
 ## Whether a range of the act's story lies behind the present step.
 func range_past(path: String) -> bool:
 	if path.is_empty():
 		return false
 	var parts := range_parts(path)
+	if open_world:
+		return not parts.is_empty() and not range_active(path) and parts.all(func(part: Dictionary) -> bool:
+			return story.has(String(part["end_quest"])))
 	var now := current_place()
 	return not parts.is_empty() and parts.all(func(part: Dictionary) -> bool:
 		var end_q := String(part["end_quest"])
@@ -628,6 +649,18 @@ func step_name(quest: String) -> String:
 
 func is_complete(quest: String) -> bool:
 	return int(state.get(quest, START)) == DONE
+
+
+## Whether a condition's test of a quest is met (braki2 382): `test` {"step": the step it must stand at
+## (below 0: any), "completed" and "assigned": 1 it must be, 0 it must not, -1 either}. A quest not in the
+## game is only "not assigned"; a bounty of the game counts as assigned from its beginning.
+func condition_met(quest: String, test: Dictionary) -> bool:
+	var assigned := int(test["assigned"])
+	if not state.has(quest) and not (open_world and side.has(quest)):
+		return assigned == 0
+	var completed := int(test["completed"])
+	return assigned != 0 and (completed < 0 or is_complete(quest) == (completed == 1)) \
+			and (int(test["step"]) < 0 or int(state.get(quest, START)) == int(test["step"]))
 
 
 ## Whether an open step still waits for a conversation (objective 0).

@@ -1569,7 +1569,7 @@ func _escort_checks() -> void:
 	check(come.size() == 1 and come[0][3] == null and entries.size() == 1 and entries[0]["came"], "an escort near comes along")
 	var quests_were: Variant = s.quests
 	s.quests = AnyRange.new()
-	s.actors[90.0] = {"piece": null, "marker": {"position": Vector3.ZERO, "tags": {}}, "actor": "", "name": "Spawner", "range": "",
+	s.actors[90.0] = {"piece": null, "marker": {"position": Vector3.ZERO, "tags": {s.TAG_MAX_GENERATED: 1}}, "actor": "", "name": "Spawner", "range": "",
 			"alive": true, "deleted": false, "disabled": true, "groups": [], "hosts": []}
 	s.spawners.append(90.0)
 	s._spawn_ready()
@@ -1577,6 +1577,9 @@ func _escort_checks() -> void:
 	s._switch(90.0, true)
 	s._spawn_ready()
 	check(early == 0 and s.spawned_count.get(90.0, 0) == 1, "a disabled spawner puts nothing out till a script enables it")
+	var dying: bool = s.actors[90.0].has("ends_at")
+	s._spawn_ready()
+	check(dying and not s.actors[90.0].has("ends_at") and s.spawned_count[90.0] == 1, "a placed spawner dies with the last it may put out")
 	s.running = load("res://viewer/lua_vm.gd").LuaThread.new()
 	s.running.set_meta("label", "conductor Scene seq 2")
 	s._switch(90.0, true)
@@ -1587,6 +1590,14 @@ func _escort_checks() -> void:
 	s.conductors_done.erase("Scene")
 	s._switch(90.0, false)
 	check(m.used_things.is_empty(), "... till it is disabled")
+	s.running = load("res://viewer/lua_vm.gd").LuaThread.new()
+	s.running.set_meta("label", "conductor Scene")
+	s._switch(90.0, false)
+	s.running = null
+	var gone: bool = s._wave_gone(90.0)
+	s.conductors_done["Scene"] = "W"
+	check(not gone and s._wave_gone(90.0) and not s._wave_on(90.0), "... one a finished scene took away stays away")
+	s.conductors_done.erase("Scene")
 	s.actors.erase(90.0)
 	s.spawners.clear()
 	s.spawned_count.clear()
@@ -1809,6 +1820,22 @@ func _event_checks() -> void:
 	for i in 3:
 		s._conductor_triggers(walker)
 	check(heard == ["D", "E", "F", "E"], "... the way back to the new phase too (%s)" % [heard])
+	for h: String in ["G", "H"]:  # two sequences of one phase wait for the same: both hear it
+		vm.globals.set_value(h, func(_a: Array) -> Array:
+			heard.append(h)
+			return [])
+	s.conductors["One"].merge({"waiting": {1: true, 2: true}, "info": {"phases": [{}, {}, {"sequences": []}]}, "listen": [1, 2].map(func(q: int) -> Dictionary:
+		return waits.call("G" if q == 1 else "H").merged({"repeat": false, "seq": q}, true))}, true)
+	s._fire_conductor("One", s.EV_TRIGGER_ENTERED, [], Callable())
+	check(heard.slice(4) == ["G", "H"], "two sequences that wait for one event both begin (%s)" % [heard])
+	s.conductors["One"].merge({"waiting": {1: true}, "listen": [1, 1].map(func(q: int) -> Dictionary:
+		return waits.call("G").merged({"repeat": false, "seq": q}, true))}, true)
+	s._fire_conductor("One", s.EV_TRIGGER_ENTERED, [], Callable())
+	check(heard.slice(6) == ["G"], "... one with two messages that fit begins once (%s)" % [heard])
+	heard.resize(4)
+	var worked: Array = [[57, false, false, true], [1, false, true, true], [57, false, false, false], [0, false, false, true]].map(
+			func(kind: Array) -> bool: return load("res://viewer/main.gd")._worked_by_hand(kind))
+	check(worked == [true, true, false, false], "a switch or a chest is pointed at with no bones, one worked by scripts is not (%s)" % [worked])
 	s.hero_placed()
 	walker.position = Vector3(3, 14, 0)
 	s._conductor_triggers(walker)
@@ -1855,6 +1882,16 @@ func _event_checks() -> void:
 	s.actors[204.0] = {"piece": null, "marker": {"position": Vector3.ZERO, "tags": {}}, "alive": true, "deleted": false, "hosts": [], "range": "", "spawned": true}
 	s._join_group(204.0, 5)
 	s.groups_dead.erase(5)
+	for id: float in [206.0, 207.0]:
+		s.actors[id] = {"piece": null, "marker": {"position": Vector3.ZERO, "tags": {}}, "alive": true, "deleted": false, "hosts": [], "range": "",
+				"spawned": true, "name": "Foe", "hidden": id == 207.0}
+		s._join_group(id, 7701)
+	s._delete(206.0)
+	var early: bool = s.groups_dead.has(7701)
+	s._delete(207.0)
+	check(not early and s.groups_dead.has(7701), "the last of a group taken away by a script is told as killed, a disabled one too")
+	s.actors.erase(206.0)
+	s.actors.erase(207.0)
 	s.set_group(203.0, s.TAG_PRIMARY_GROUP, 9)
 	check(not s.groups_dead.has(5), "a group one is taken out of lives on in the others")
 	s.set_group(204.0, s.TAG_PRIMARY_GROUP, 9)

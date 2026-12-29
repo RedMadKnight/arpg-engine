@@ -1675,6 +1675,9 @@ func _show_native_world(name: String) -> void:
 			if not listed:
 				world_actors.append(piece)
 				listed = true
+		if not listed and _worked_by_hand(_gizmo_kind(piece)):
+			world_actors.append(piece)
+			listed = true
 		for e: Array in actor_apps[actor][8]:  # lit like a light marker, at the hardpoint's place
 			game_lights.append({"light": e[0], "rotation": m["rotation"],
 					"position": piece.transform * _hardpoint_position(g, app, e[1])})
@@ -10565,7 +10568,7 @@ func spawn_monster(actor: String, at: Vector3, rise := true) -> Node3D:
 		piece.set_meta("unseen", true)
 		piece.visible = false
 	walker.get_parent().add_child(piece, true)
-	if not ModelLoader.find_all(piece, "Skeleton3D").is_empty():
+	if not ModelLoader.find_all(piece, "Skeleton3D").is_empty() or _worked_by_hand(_gizmo_kind(piece)):
 		_actor_comes(piece)
 	_move_body(piece)
 	for e: Array in _standing_particles(info):  # its glow, flames, smoke, as a placed one has them
@@ -20050,6 +20053,12 @@ func _is_switch(piece: Node3D) -> bool:
 	return _gizmo_of(piece) == GIZMO_SWITCH and not _not_for_hero(piece)
 
 
+## A switch or a chest the hero may work: pointed at though it has no bones and no light under the pointer
+## (the tombstone of the Festering Woods' last stand).
+static func _worked_by_hand(kind: Array) -> bool:
+	return int(kind[0]) in [GIZMO_SWITCH, GIZMO_CHEST] and bool(kind[3])
+
+
 func _gizmo_of(piece: Node3D) -> int:
 	return int(_gizmo_kind(piece)[0])
 
@@ -26677,7 +26686,7 @@ func _pad_object(pieces: Array, aim: Vector2, reach: float, height: float, angle
 		found = nearest.call(kind)
 		if found != null:
 			return found
-	found = nearest.call(func(p: Node3D) -> bool: return _usable(p) and not _breakable(p) and not _is_door(p))
+	found = nearest.call(func(p: Node3D) -> bool: return (_usable(p) or _is_switch(p)) and not _breakable(p) and not _is_door(p))
 	if with_ways:
 		pad_way = _pad_way(aim, reach, maxf(height, WAY_CLIMB))
 	if found != null and not pad_way.is_empty():

@@ -78,6 +78,7 @@ const TAG_FIRST_SPAWN_MIN := 0x82000
 const TAG_FIRST_SPAWN_DELTA := 0x82001
 const TAG_NEXT_SPAWN_MIN := 0x82002
 const TAG_NEXT_SPAWN_DELTA := 0x82003
+const TAG_DEATH_DELAY := 0x82030  # Delay Before Death (braki2 _opis_spawner_lifetime)
 const TAG_SPAWN_MONSTER := 0x82013  # Spawn Monster SNO (d3sno), a monster record
 const TAG_SPAWN_ACTOR := 0x82010
 const TAG_SPAWN_ENCOUNTER := 0x82014  # an encounter (group 15): one of its actors
@@ -987,8 +988,10 @@ func world_ready(entries: Array) -> void:
 		# comes out of the door, then the Cain of the bridge after it); a portal's below
 		# (one who came with the hero was enabled long ago, and has its wits: the mystic of Westmarch)
 		var came: bool = e.get("came", false)
-		if int(tags.get(TAG_START_DISABLED, 0)) != 0 and not tags.has(TAG_PORTAL_DEST) and not came:
+		if int(tags.get(TAG_START_DISABLED, 0)) != 0 and not tags.has(TAG_PORTAL_DEST) and not came \
+				and not (_wave_on(id) and _monster_here(id)):
 			actors[id]["hidden"] = true
+			actors[id]["left_out"] = (_monster_here(id) or _is_spawner(String(actors[id]["name"]))) and _wave_gone(id)
 		if _is_spawner(String(actors[id]["name"])):
 			spawners.append(id)
 			if actors[id].get("hidden", false):
@@ -1003,7 +1006,7 @@ func world_ready(entries: Array) -> void:
 				actors[id]["marker"] = marker
 			# AI Disabled on a spawner: it waits for a script's ActorEnableAI (the gate's waves 2 and 3)
 			actors[id]["dormant"] = int(tags.get(TAG_AI_DISABLED, 0)) != 0
-		elif piece != null and not came and int(tags.get(TAG_AI_DISABLED, 0)) != 0:
+		elif piece != null and not came and int(tags.get(TAG_AI_DISABLED, 0)) != 0 and not (_wave_on(id) and _monster_here(id)):
 			piece.set_meta("ai_off", true)  # stands as placed (eating, sleeping) until a script wakes it
 			piece.set_meta("hit_wakes", int(tags.get(TAG_START_DISABLED, 0)) == 0)  # (main _hit_wakes)
 	_shut_portals()
@@ -1158,21 +1161,36 @@ func _appear(tell_arrival := true) -> void:
 		elif not a.get("appeared", false) and not a.get("spawned", false) and not spawners.has(id) \
 				and (not String(a["range"]).is_empty() or (fight or _position(id).distance_to(hero_at) <= APPEAR_REACH)
 				and _scene_of_mode(id)):
-			a["appeared"] = true
-			appearing = id
-			var before := conductors.keys()
-			_fire(id, EV_SPAWNED, [id, id])
-			appearing = -1.0
-			if a.get("stood", false):  # there as the hero came into the world, though begun as he nears it
-				a["stood"] = false
-				for cn: String in conductors.keys():
-					if not before.has(cn) and not begun_here.has(cn):
-						begun_here.append(cn)
+			_spawned_here(id)
 	if tell_arrival and not begun_here.is_empty():
 		var begun := begun_here
 		begun_here = []
 		for cn: String in begun:
 			_tell_arrival(cn)
+
+
+## A thing far from the hero that a script works on now is there: its own Spawned comes before, not once he
+## nears it (the second crystal, enabled by its scene, would disable itself again).
+func _made(id: float) -> void:
+	var a: Dictionary = actors[id]
+	if not a.get("appeared", false) and not a.get("spawned", false) and not (a["hosts"] as Array).is_empty() \
+			and _active(id) and not spawners.has(id) and _scene_of_mode(id):
+		_spawned_here(id)
+
+
+func _spawned_here(id: float) -> void:
+	var a: Dictionary = actors[id]
+	a["appeared"] = true
+	var outer := appearing
+	appearing = id
+	var before := conductors.keys()
+	_fire(id, EV_SPAWNED, [id, id])
+	appearing = outer
+	if a.get("stood", false):  # there as the hero came into the world, though begun as he nears it
+		a["stood"] = false
+		for cn: String in conductors.keys():
+			if not before.has(cn) and not begun_here.has(cn):
+				begun_here.append(cn)
 
 
 ## Whether a conductor proxy's scene belongs to the mode played: the adventure mode's own (by name; ours)
@@ -1694,6 +1712,8 @@ func _fire_conductor(name: String, event: int, args: Array, check: Callable) -> 
 				return
 			if not is_same(list, c["listen"]) and not is_same(list, c["global"]):
 				break  # a handler moved the scene on: the phase left hears no more
+			if not list.any(func(o: Dictionary) -> bool: return is_same(o, l)):
+				continue  # begun by another of its messages, or within a handler just run
 			var msg: Dictionary = l["msg"]
 			if int(msg["event"]) != event or (check.is_valid() and not check.call(msg)):
 				continue
@@ -1713,8 +1733,7 @@ func _fire_conductor(name: String, event: int, args: Array, check: Callable) -> 
 			_run(c["vm"], String(l["handler"]), [float(c["proxy"]), float(c["phase"])] + args, "conductor " + name,
 					[name, phase if in_phase else 0, l.get("seq", 0)])
 			if in_phase and not l["repeat"]:
-				_phase_done(name, phase)
-				return
+				_phase_done(name, phase)  # (the phase's other sequences that wait for the same hear it too)
 
 
 func _vm(path: String) -> Dictionary:
@@ -1871,11 +1890,12 @@ func _way_opened(id: float, open: bool) -> void:
 		(main.get("used_things") as Dictionary).erase(_way_key(id))
 
 
-## A spawner Start Disabled that a scene switched on stays so for the world built again once that scene is
+## A spawner or a monster Start Disabled that a scene switched on stays so for the world built again once that scene is
 ## over (one that plays again switches its waves on itself), till its group is killed or a script kills it.
 func _wave_key(id: float) -> String:
 	var p: Vector3 = actors[id]["marker"].get("position", Vector3.ZERO)
-	return "%s|wave|%d,%d,%d" % [String((main.get("current_hero") as Dictionary).get("world", "")), roundi(p.x), roundi(p.y), roundi(p.z)]
+	return "%s|wave|%s|%d,%d,%d" % [String((main.get("current_hero") as Dictionary).get("world", "")), actors[id].get("name", ""),
+			roundi(p.x), roundi(p.y), roundi(p.z)]
 
 
 ## Trigger Type 2 (its marker's, else its actor's): a spawner starts at once, wherever the hero is.
@@ -1889,6 +1909,13 @@ func _wave_over(id: float) -> void:
 		(main.get("used_things") as Dictionary).erase(_wave_key(id))
 
 
+## Put out, killed or taken away by a scene that is over: it holds no group up ("left_out"), unless a later
+## scene enables it.
+func _wave_gone(id: float) -> bool:
+	var kept := String((main.get("used_things") as Dictionary).get(_wave_key(id), ""))
+	return kept.begins_with("gone|") and conductors_done.has(kept.trim_prefix("gone|"))
+
+
 func _wave_on(id: float) -> bool:
 	return conductors_done.has(String((main.get("used_things") as Dictionary).get(_wave_key(id), "")))
 
@@ -1896,17 +1923,43 @@ func _wave_on(id: float) -> bool:
 ## A script enables an actor or disables it: seen or not, a way open or shut, a spawner at work or not.
 func _switch(id: float, on: bool) -> void:
 	actors[id]["hidden"] = not on
+	if on:
+		actors[id].erase("left_out")
 	_way_opened(id, on)
-	if not spawners.has(id):
+	if spawners.has(id):
+		if on and actors[id].get("disabled", false) and _starts_at_once(id):
+			actors[id]["called"] = true
+		actors[id]["disabled"] = not on
+	elif not _monster_here(id):
 		return
-	if on and actors[id].get("disabled", false) and _starts_at_once(id):
-		actors[id]["called"] = true
-	actors[id]["disabled"] = not on
+	_mark_switched(id, on)
+
+
+func _mark_switched(id: float, on: bool) -> void:
+	var scene := _scene_running() if on or not actors[id].has("delete_by") else String(actors[id]["delete_by"])
+	if scene.is_empty():
+		if not on:
+			_wave_over(id)
+		return
+	(main.get("used_things") as Dictionary)[_wave_key(id)] = scene if on else "gone|" + scene
+
+
+## The scene whose sequence runs now, "" for none.
+func _scene_running() -> String:
 	var label := String(running.get_meta("label", "")) if running != null else ""
-	if not on:
-		_wave_over(id)
-	elif label.begins_with("conductor "):
-		(main.get("used_things") as Dictionary)[_wave_key(id)] = label.trim_prefix("conductor ").get_slice(" seq ", 0)
+	return label.trim_prefix("conductor ").get_slice(" seq ", 0) if label.begins_with("conductor ") else ""
+
+
+## A script takes an actor away: one that lived leaves its groups, and the last of a group is told as killed, by
+## nobody (braki2 _opis_actor_delete).
+func _delete(id: float) -> void:
+	var a: Dictionary = actors[id]
+	var foe: bool = a.get("spawned", false) or _placed_foe(id)
+	var counted: bool = a["alive"] and not a["deleted"] and not a.get("left_out", false) and _active(id) and not _ran_out(id)
+	_switch(id, false)
+	a["deleted"] = true
+	if counted:
+		_leaves_groups(a, _position(id), -1.0, not foe, false, true)
 
 
 ## Whether an actor has a script an event could reach (_fire): most of a world's thousands have none.
@@ -2415,8 +2468,7 @@ func _process(_delta: float) -> void:
 			var piece: Node3D = _piece(id)
 			if now >= int(a["delete_at"]) or piece == null or not piece.has_meta("go_to"):
 				a.erase("delete_at")
-				a["hidden"] = true
-				a["deleted"] = true
+				_delete(id)
 				apply_ranges()
 	_conductor_triggers(hero)
 	for tg: Array in trigger_goals.duplicate():
@@ -2607,7 +2659,7 @@ func _group_said(gh: int) -> Variant:
 ## of it (braki2 _opis_act1_script_calls 5: the church's blood door waits for its room's to be gone).
 func _in_group(gh: int) -> Array:
 	return (by_group.get(gh, []) as Array).filter(func(id: float) -> bool:
-		return actors[id]["alive"] and not actors[id]["deleted"] and not _ran_out(id))
+		return actors[id]["alive"] and not actors[id]["deleted"] and not actors[id].get("left_out", false) and not _ran_out(id))
 
 
 ## Whether a spawner has put out all its limit lets it: it dies of that. One with no limit never does.
@@ -2640,18 +2692,18 @@ func _thing_left(id: float) -> bool:
 ## `thing`: it is no monster (a spawner, something broken), and the group's other things count too.
 ## Not `again`: a group told killed, that nobody has joined since, is not told once more (the barrel
 ## broken after its foes). A spawner's own kill tells it: a chest's last wave may die before its spawners.
-func _leaves_groups(a: Dictionary, at: Vector3, by: float, thing := false, again := true) -> void:
+func _leaves_groups(a: Dictionary, at: Vector3, by: float, thing := false, again := true, taken := false) -> void:
 	for gh: int in a.get("groups", []):
 		if gh == 0 or gh == -1:
 			continue  # (a group tag naming none)
 		var left := false
 		for other: float in by_group.get(gh, []):
-			if actors[other].get("deleted", false):
+			if actors[other].get("deleted", false) or actors[other].get("left_out", false):
 				continue
 			if actors[other]["alive"] and (actors[other].get("spawned", false) or _placed_foe(other)):
 				left = true
-			elif thing and _thing_left(other):
-				left = true
+			elif thing and (_thing_left(other) or taken and actors[other]["alive"] and _active(other) and not _ran_out(other)):
+				left = true  # (`taken` by a script: a disabled thing is there too, the next Cain of the bridge)
 			elif spawners.has(other) and actors[other]["alive"] and int(spawned_count.get(other, 0)) < _most(other) \
 					and (_active(other) or _position(other).distance_to(at) <= WAVE_REACH):
 				left = true  # a spawner of the group still has monsters to put out (an idle one too, near
@@ -2663,8 +2715,11 @@ func _leaves_groups(a: Dictionary, at: Vector3, by: float, thing := false, again
 				quests.happened("group", name)
 			_note("group %d killed" % gh)
 			for other: float in by_group.get(gh, []):
-				if spawners.has(other):
-					_wave_over(other)
+				if spawners.has(other) and main != null:
+					var used: Dictionary = main.get("used_things")
+					var kept := String(used.get(_wave_key(other), ""))
+					if not kept.is_empty() and not kept.begins_with("gone|"):
+						used[_wave_key(other)] = "gone|" + kept
 			groups_dead[gh] = true
 			if handlers_running > 0:
 				told_after.append(_tell_group_killed.bind(gh, by))
@@ -2703,11 +2758,15 @@ func _handlers_done() -> void:
 		(told_after.pop_front() as Callable).call()
 
 
-## Whether an actor is a monster the world was built with, there now (the Templar's captors).
+## Whether an actor is a monster the world was built with, there now (the Templar's captors). A disabled one is
+## there too, and holds its group up (the crystals' waves come one by one).
 func _placed_foe(id: float) -> bool:
+	return _active(id) and _monster_here(id)
+
+
+func _monster_here(id: float) -> bool:
 	var a: Dictionary = actors[id]
-	return not a.get("spawned", false) and is_instance_valid(a["piece"]) and _active(id) and not a.get("hidden", false) \
-			and bool(main._foe(a["piece"]))
+	return not a.get("spawned", false) and is_instance_valid(a["piece"]) and bool(main._foe(a["piece"]))
 
 
 ## Objective 14 (Kill Monster From Group): each group of the dead (its marker's primary and secondary
@@ -3440,7 +3499,7 @@ func set_group(id: float, tag: int, gh: int) -> void:
 		(a.get("groups", []) as Array).erase(before)
 		(by_group.get(before, []) as Array).erase(id)
 		_join_group(id, gh)
-		if a.get("alive", false) and not a.get("hidden", false) and _active(id):  # the last one taken out of a
+		if a.get("alive", false) and not a.get("left_out", false) and (not a.get("hidden", false) or _placed_foe(id)) and _active(id):  # the last one taken out of a
 			# group is told as killed, by nobody (the crypt's champion slain before the script takes its
 			# spawners out of the wave); a thing taken out leaves the group's other things in it
 			_leaves_groups({"groups": [before]}, _position(id), -1.0, not (a.get("spawned", false) or _placed_foe(id)), false)
@@ -3453,6 +3512,10 @@ func _spawn_ready() -> void:
 	_wake_stalled_scene(hero_at)
 	for id: float in spawners:
 		var a: Dictionary = actors[id]
+		if a.has("ends_at") and a["alive"] and not a["deleted"] and not a.get("disabled", false) \
+				and Time.get_ticks_msec() >= int(a["ends_at"]) and _ran_out(id):
+			_spawner_death(id)
+			continue
 		# (one a script switched on does not wait for the hero to come near: the second worms of the fourth sigil)
 		# (a disabled one does nothing till a script's ActorEnable: the second ghosts of the coast's prison)
 		if not a["alive"] or a.get("disabled", false) or a.get("dormant", false) or not a.get("called", false) and _position(id).distance_to(hero_at) > SPAWN_REACH \
@@ -3495,6 +3558,7 @@ func _spawn_ready() -> void:
 			_note("%s: no %s to put out" % [a["name"], monster.get_file()])
 			if a.has("batch"):
 				_spawner_gone(id)
+			_last_put_out(id)
 			continue
 		var at: Vector3 = a["marker"]["position"] + Vector3(randf_range(-2.0, 2.0), randf_range(-2.0, 2.0), 0.0)
 		spawned_count[id] = int(spawned_count.get(id, 0)) + 1
@@ -3505,9 +3569,29 @@ func _spawn_ready() -> void:
 			if not a.has("put_out"):
 				a["put_out"] = []
 			a["put_out"].append(nid)
+		_last_put_out(id)
 		if a.has("batch") and (int(spawned_count[id]) >= most or int(a["batch"]) <= 0 \
 				and int(spawned_count[id]) + int(tags[ACTOR_TAG_QUANTITY_MIN]) > most):  # no room for a batch more
 			_spawner_gone(id)
+
+
+## A spawner's death is heard once, whether it is spent or killed by a script.
+func _spawner_death(id: float) -> void:
+	actors[id].erase("ends_at")
+	if actors[id].get("told_dead", false):
+		return
+	actors[id]["told_dead"] = true
+	_release("killed|%s" % id)
+	tell(EV_ACTOR_KILLED, [id, id])
+
+
+## A placed spawner that has put out as many as it may dies too, and is heard to, whether its creatures live or
+## not (the last stand's second wave: braki2 _opis_spawner_lifetime).
+func _last_put_out(id: float) -> void:
+	var tags: Dictionary = (actors[id]["marker"] as Dictionary).get("tags", {})
+	var limit := int(tags.get(TAG_MAX_GENERATED, 0))
+	if limit > 0 and int(spawned_count.get(id, 0)) >= limit and not actors[id].has("batch"):
+		actors[id]["ends_at"] = Time.get_ticks_msec() + int(tags.get(TAG_DEATH_DELAY, 0)) * 1000 / 60
 
 
 ## A spawner a script put out has put out its last: it dies, and is heard to (Actor Killed).
@@ -3948,6 +4032,7 @@ func _build_hydra() -> void:
 				if n == "QActorFadeAndDelete":
 					# queued: after the actor's walk (or a few seconds), as its queue would run it
 					act["delete_at"] = Time.get_ticks_msec() + QUEUE_FADE_MS
+					act["delete_by"] = _scene_running()
 					fading[id] = true
 					_note("%s %s" % [n, act["name"]])
 					return []
@@ -3960,7 +4045,7 @@ func _build_hydra() -> void:
 					act["alive"] = false
 					if spawners.has(id):  # a spawner killed puts out no more (until the world is built again)
 						spawned_count[id] = _most(id)
-						_wave_over(id)
+						_mark_switched(id, false)
 					var piece := _piece(id)
 					if piece != null:
 						main.kill_scripted(piece)
@@ -3969,11 +4054,13 @@ func _build_hydra() -> void:
 							broke(piece, -1.0)
 						return []
 					if was and spawners.has(id):
+						_spawner_death(id)
 						_leaves_groups(act, _position(id), -1.0, true)
 				else:
-					_switch(id, false)
-					if n != "ActorDisable":
-						act["deleted"] = true
+					if n == "ActorDisable":
+						_switch(id, false)
+					else:
+						_delete(id)
 				_note("%s %s" % [n, act["name"]])
 				apply_ranges()
 			return [])
@@ -4051,6 +4138,7 @@ func _build_hydra() -> void:
 		_note("%s put out at %s" % [what, _shown(at_id)])
 		if nid >= 0.0 and spawners.has(at_id):  # counted as the spawner's own: it puts out no other
 			spawned_count[at_id] = int(spawned_count.get(at_id, 0)) + 1
+			_last_put_out(at_id)
 			actors[at_id]["script_put"] = int(actors[at_id].get("script_put", 0)) + 1
 			if not actors[at_id].has("put_out"):
 				actors[at_id]["put_out"] = []
@@ -4208,6 +4296,8 @@ func _build_hydra() -> void:
 		var off: bool = Lua._arg(a, 1) is bool and Lua._arg(a, 1)
 		_note("ActorGizmoSetDisabled %s %s" % [_shown(id), off])
 		if id is float and actors.has(id):
+			if not is_same(script_self, id):
+				_made(id)
 			actors[id]["gizmo_off"] = off
 			var piece := _piece(id)
 			if piece != null:
@@ -4376,6 +4466,7 @@ func _more_hydra(h: Lua.LuaTable) -> void:
 		var id: Variant = Lua._arg(a, 0)
 		if id is float and actors.has(id):
 			actors[id]["delete_at"] = Time.get_ticks_msec() + QUEUE_FADE_MS
+			actors[id]["delete_by"] = _scene_running()
 			fading[id] = true
 		return [])
 	h.set_value("QuestIsActive", func(a: Array) -> Array:

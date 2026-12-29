@@ -20,7 +20,6 @@ const RopesLib := preload("res://viewer/ropes.gd")
 const HydraMonstersLib := preload("res://viewer/hydra_monsters.gd")
 const ROPE_POSITIONS := {"ROPE_POSITION_DEFAULT": 0, "ROPE_POSITION_PELVIS": 1, "ROPE_POSITION_CHEST": 2,
 		"ROPE_POSITION_LEFT_HAND": 3, "ROPE_POSITION_RIGHT_HAND": 4, "ROPE_POSITION_HEAD": 5}
-const TAG_PRIMARY_GROUP := 0x8020e
 const TAG_SECONDARY_GROUP := 0x8020f
 const PLAYER := 1.0  # the hero's id, as scripting.gd gives it to the scripts
 ## The hero's class as the scripts name it, by a word in the hero actor's name (Barbarian_Male,
@@ -193,19 +192,19 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 	h.set_value("ActorGetPrimaryGroup", func(a: Array) -> Array:  # its group's hash (ActorsInGroup takes it)
 		var id: Variant = Lua._arg(a, 0)
 		if id is float and actors.has(id):
-			return [s.call("group_told", int(actors[id].get("primary_group", actors[id]["marker"].get("tags", {}).get(TAG_PRIMARY_GROUP, 0))))]
+			return [s.call("group_told", int(s.call("group_of", actors[id])))]
 		return [null])
 	h.set_value("ActorGetSecondaryGroup", func(a: Array) -> Array:
 		var id: Variant = Lua._arg(a, 0)
 		if id is float and actors.has(id):
-			return [s.call("group_told", int(actors[id].get("secondary_group", actors[id]["marker"].get("tags", {}).get(TAG_SECONDARY_GROUP, 0))))]
+			return [s.call("group_told", int(s.call("group_of", actors[id], TAG_SECONDARY_GROUP)))]
 		return [null])
 	h.set_value("ActorSetSecondaryGroup", func(a: Array) -> Array:
 		var id: Variant = Lua._arg(a, 0)
 		if id is float and actors.has(id):
 			var told: Variant = Lua._arg(a, 1)
-			actors[id]["secondary_group"] = int(told) if told is float else int(s.call("hash33_ci", Lua.to_text(told))) if told != null else 0
-			s.call("_join_group", id, actors[id]["secondary_group"])
+			s.call("set_group", id, TAG_SECONDARY_GROUP, int(told) if told is float \
+					else int(s.call("hash33_ci", Lua.to_text(told))) if told != null else 0)
 		return [])
 	h.set_value("ActorGroupGetCount", func(a: Array) -> Array:  # the live ones
 		var grp: Variant = Lua._arg(a, 0)

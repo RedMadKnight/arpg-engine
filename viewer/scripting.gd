@@ -1052,7 +1052,7 @@ func _group_ranges(by_group: Dictionary) -> void:
 ## the same quest range still have monsters alive or to put out. Our reading of the waves.
 func _earlier_wave_left(id: float) -> bool:
 	var a: Dictionary = actors[id]
-	var gh := int(a["marker"].get("tags", {}).get(TAG_PRIMARY_GROUP, 0))
+	var gh := group_of(a)
 	if gh == 0 or String(a["range"]).is_empty() or not _goal_groups().has(gh):
 		return false
 	var hero_at := _position(PLAYER)
@@ -1060,12 +1060,13 @@ func _earlier_wave_left(id: float) -> bool:
 		var other: Dictionary = actors[sid]
 		if sid == id or other["range"] != a["range"] or not _active(sid):
 			continue
-		if int(other["marker"].get("tags", {}).get(TAG_PRIMARY_GROUP, 0)) == gh:
+		if group_of(other) == gh:
 			continue
 		for put: float in other.get("put_out", []):
 			if actors[put]["alive"]:
 				return true
-		if int(spawned_count.get(sid, 0)) < _most(sid) and _position(sid).distance_to(hero_at) <= SPAWN_REACH 				and not other.get("dormant", false) and other["alive"]:
+		if int(spawned_count.get(sid, 0)) < _most(sid) and (other.get("called", false) or _position(sid).distance_to(hero_at) <= SPAWN_REACH) \
+				and not other.get("dormant", false) and other["alive"]:
 			return true  # (a dormant one waits for a script: a later wave, Cain's third)
 	return false
 
@@ -1183,6 +1184,23 @@ func _actors_named_in(proto: Dictionary, out: Array = []) -> Array:
 	return out
 
 
+## Whether a scene that runs, begun in one of the fight's worlds (`of_fight`), says itself when the boss fight
+## is won (BossEncounterFlagEncounterComplete).
+func scene_ends_fight(of_fight: Callable) -> bool:
+	for c: Dictionary in conductors.values():
+		if not c["stopped"] and of_fight.call(String(c.get("home", ""))):
+			if not c.has("ends_fight"):
+				c["ends_fight"] = _names(c["info"].get("chunk", {}), "BossEncounterFlagEncounterComplete")
+			if c["ends_fight"]:
+				return true
+	return false
+
+
+static func _names(proto: Dictionary, word: String) -> bool:
+	return (proto.get("constants", []) as Array).any(func(k: Variant) -> bool: return k is String and k == word) \
+			or (proto.get("protos", []) as Array).any(func(p: Dictionary) -> bool: return _names(p, word))
+
+
 ## `resume_at`: a phase to go on in, with only its sequences `left` (null: not known, all of them); what
 ## those that were over did is not done again (scenes_resume).
 func start_conductor(name: String, at: Vector3, proxy: Variant = null, resume_at := -1, left: Variant = null) -> void:
@@ -1196,17 +1214,14 @@ func start_conductor(name: String, at: Vector3, proxy: Variant = null, resume_at
 	var vm := Lua.new()
 	var own := Lua.LuaTable.new()  # its Hydra: the shared one, with the calls that act on this conductor
 	own.fallback = func(k: Variant) -> Variant: return hydra.get_value(k)
-	# a new phase interrupts the sequence that moved to it (the game's sequences of a phase left are
-	# Interrupted): its thread ends there, so a second advance further on in it is not made (Cain's
-	# rescue moved past its waves at once)
-	own.set_value("ConductorAdvancePhase", func(_a: Array) -> Variant:
-		_enter_phase(name, int(conductors[name]["phase"]) + 1)
-		return Lua.Suspend.new(PHASE_LEFT, 0.0))
-	own.set_value("ConductorSkipToPhase", func(a: Array) -> Variant:
+	own.set_value("ConductorAdvancePhase", func(_a: Array) -> Array:
+		_leave_phase(name, int(conductors[name]["phase"]) + 1)
+		return [])
+	own.set_value("ConductorSkipToPhase", func(a: Array) -> Array:
 		var p: Variant = Lua._arg(a, 0)
 		if p is float:
-			_enter_phase(name, int(p))
-		return Lua.Suspend.new(PHASE_LEFT, 0.0))
+			_leave_phase(name, int(p))
+		return [])
 	own.set_value("ConductorStop", func(_a: Array) -> Array:
 		_stop_conductor(name)
 		return [])
@@ -1243,6 +1258,18 @@ func start_conductor(name: String, at: Vector3, proxy: Variant = null, resume_at
 		conductors[name]["resumed"] = false
 		conductors[name]["left"] = left
 		_enter_phase(name, 0)
+
+
+## A script moves its scene on: the phase left hears no more at once, the new one begins when the part of
+## the script that said so is over (_after: at its next wait or its end; the shaman's crypt tells its quest
+## that it began just after). A second word of it in the same part is not heard (Cain's rescue moved past
+## its waves at once).
+func _leave_phase(name: String, to: int) -> void:
+	if running == null or running.has_meta("moves"):
+		return
+	running.set_meta("moves", [name, int(conductors[name]["phase"]), to])
+	if int(conductors[name]["phase"]) != 0 or (conductors[name]["info"]["phases"] as Array).size() == 1:
+		conductors[name]["listen"] = []
 
 
 func _enter_phase(name: String, phase: int, moves_on := true) -> void:
@@ -2123,17 +2150,28 @@ var entered_handler := false
 
 
 const QUEUE_WAIT_MS := 20000  # the longest a script waits for an actor's queued walk (ours)
-const PHASE_LEFT := "phase left"
+var running: Lua.LuaThread = null  # the script part that runs now (_resume)
 
 
 func _after(vm: Lua, th: Lua.LuaThread) -> void:
+	if th.has_meta("moves"):
+		var to: Array = th.get_meta("moves")
+		th.remove_meta("moves")
+		if th.failed != "":
+			_note("%s: %s" % [th.name, th.failed])
+		if conductors.has(to[0]) and not conductors[to[0]]["stopped"] and int(conductors[to[0]]["phase"]) == int(to[1]):
+			handlers_running += 1  # what is told meanwhile is heard by the new phase
+			_enter_phase(to[0], to[2])
+			handlers_running -= 1
+			_handlers_done()
+		if not th.has_meta("of") or int(th.get_meta("of")[1]) != 0 or not conductors.has(to[0]) or conductors[to[0]]["stopped"] \
+				or (conductors[to[0]]["info"]["phases"] as Array).size() == 1 or th.failed != "":
+			return  # a new phase interrupts the sequence that moved to it: it ends at its wait; one of phase 0 goes on
 	if th.failed != "":
 		_note("%s: %s" % [th.name, th.failed])
 		return
 	if th.suspended != null:
 		var s: Lua.Suspend = th.suspended
-		if s.reason == PHASE_LEFT:
-			return  # its phase left: the thread ends
 		if th.has_meta("of") and _phase_left(th.get_meta("of")):
 			# another sequence moved the scene on while this one ran (the event it sent did: Nigel's death at
 			# the Scoundrel's farm): interrupted too, as those that waited then (_cut_sequences)
@@ -2580,7 +2618,10 @@ func _tell_group_killed(gh: int, by: float) -> void:
 ## Runs a script's thread on; what was put off till no script runs is told by _handlers_done after it.
 func _resume(vm: Lua, th: Lua.LuaThread, args: Array = []) -> void:
 	handlers_running += 1
+	var outer := running
+	running = th
 	vm.resume(th, args)
+	running = outer
 	handlers_running -= 1
 
 
@@ -2613,10 +2654,10 @@ func group_hashes(piece: Node3D) -> Array:
 		return []
 	var a: Dictionary = actors[float(piece.get_meta("script_id"))]
 	var hashes: Array = (a.get("groups", []) as Array).duplicate()
-	var tags: Dictionary = a["marker"].get("tags", {})
-	for t in [TAG_PRIMARY_GROUP, TAG_SECONDARY_GROUP]:
-		if tags.has(t) and not hashes.has(int(tags[t])):
-			hashes.append(int(tags[t]))
+	if not a.get("spawned", false):  # (one put out has its spawner's marker, and was given its groups)
+		for gh: int in _groups_given(a):
+			if not hashes.has(gh):
+				hashes.append(gh)
 	return hashes
 
 
@@ -3271,7 +3312,7 @@ func _wake_stalled_scene(hero_at: Vector3) -> void:
 			continue
 		if goals == null:
 			goals = _goal_groups()
-		if (goals as Array).has(int(a["marker"].get("tags", {}).get(TAG_PRIMARY_GROUP, 0))) \
+		if (goals as Array).has(group_of(a)) \
 				and int(spawned_count.get(sid, 0)) < _most(sid) and _active(sid):
 			sleeping = true
 			break
@@ -3302,12 +3343,40 @@ func _wake_stalled_scene(hero_at: Vector3) -> void:
 			_fire(id, EV_IN_RANGE, [id, PLAYER, 0.0])
 
 
+## The primary or the secondary group of an actor: the one a script gave it, else its marker's (0: none).
+static func group_of(a: Dictionary, tag := TAG_PRIMARY_GROUP) -> int:
+	return int(a.get("primary_group" if tag == TAG_PRIMARY_GROUP else "secondary_group", (a["marker"] as Dictionary).get("tags", {}).get(tag, 0)))
+
+
+## The groups an actor is of, and what a spawner puts out is: its own now (the worms of the fourth sigil's room, whose deaths are
+## the wave's end, are of the group a script gives their spawners).
+static func _groups_given(a: Dictionary) -> Array:
+	var out := []
+	for group: int in [group_of(a), group_of(a, TAG_SECONDARY_GROUP)]:
+		if group != 0 and group != -1 and not out.has(group):
+			out.append(group)
+	return out
+
+
+## A script gives an actor another primary or secondary group: it is of the one before no more.
+func set_group(id: float, tag: int, gh: int) -> void:
+	var a: Dictionary = actors[id]
+	var before := group_of(a, tag)
+	a["primary_group" if tag == TAG_PRIMARY_GROUP else "secondary_group"] = gh
+	if before != gh and before != group_of(a, TAG_SECONDARY_GROUP if tag == TAG_PRIMARY_GROUP else TAG_PRIMARY_GROUP):
+		(a.get("groups", []) as Array).erase(before)
+		(by_group.get(before, []) as Array).erase(id)
+	_join_group(id, gh)
+
+
 func _spawn_ready() -> void:
 	var hero_at := _position(PLAYER)
 	_wake_stalled_scene(hero_at)
 	for id: float in spawners:
 		var a: Dictionary = actors[id]
-		if not a["alive"] or a.get("dormant", false) or _position(id).distance_to(hero_at) > SPAWN_REACH or not _active(id):
+		# (one a script switched on does not wait for the hero to come near: the second worms of the fourth sigil)
+		if not a["alive"] or a.get("dormant", false) or not a.get("called", false) and _position(id).distance_to(hero_at) > SPAWN_REACH \
+				or not _active(id):
 			continue
 		var tags: Dictionary = a["marker"].get("tags", {})
 		var most := _most(id)
@@ -3351,11 +3420,7 @@ func _spawn_ready() -> void:
 		spawned_count[id] = int(spawned_count.get(id, 0)) + 1
 		a["spawn_at"] = Time.get_ticks_msec() + (0 if int(a.get("batch", 0)) > 0 \
 				else maxi(_ticks(tags, TAG_NEXT_SPAWN_MIN, TAG_NEXT_SPAWN_DELTA), 250))
-		var groups := []
-		for t in [TAG_PRIMARY_GROUP, TAG_SECONDARY_GROUP]:
-			if tags.has(t):
-				groups.append(int(tags[t]))
-		var nid := _spawn_actor(monster, at, a["marker"], groups, null, id)
+		var nid := _spawn_actor(monster, at, a["marker"], [group_of(a), group_of(a, TAG_SECONDARY_GROUP)], null, id)
 		if nid >= 0.0:
 			if not a.has("put_out"):
 				a["put_out"] = []
@@ -3546,7 +3611,10 @@ func _spawn_actor(monster: String, at: Vector3, marker: Dictionary, groups: Arra
 	_way_ids.clear()
 	if _is_spawner(String(actors[nid]["name"])):
 		_spawner_put_out(nid)
-	for gh: int in groups:
+	# (its marker is the one it came at: the groups named there are not its own)
+	actors[nid]["primary_group"] = groups[0] if groups.size() > 0 else 0
+	actors[nid]["secondary_group"] = groups[1] if groups.size() > 1 else 0
+	for gh: int in _groups_given(actors[nid]):
 		_join_group(nid, gh)
 	tell(EV_SPAWNED, [from, nid])  # (who put it out, itself)
 	_activate_put_out.call_deferred(nid)
@@ -3944,8 +4012,7 @@ func _build_hydra() -> void:
 		var id: Variant = Lua._arg(a, 0)
 		if id is float and actors.has(id):
 			var told: Variant = Lua._arg(a, 1)  # a name, or a hash as the getters give an unknown one
-			actors[id]["primary_group"] = int(told) if told is float else hash33_ci(Lua.to_text(told)) if told != null else 0
-			_join_group(id, actors[id]["primary_group"])
+			set_group(id, TAG_PRIMARY_GROUP, int(told) if told is float else hash33_ci(Lua.to_text(told)) if told != null else 0)
 		return [])
 	h.set_value("QActorEventSend", func(a: Array) -> Array:  # (actor, event): the event, about that actor
 		var target: Variant = Lua._arg(a, 0)
@@ -4025,6 +4092,7 @@ func _build_hydra() -> void:
 		var sid: Variant = Lua._arg(a, 0)
 		if sid is float and spawners.has(sid):  # a spawner switched on puts out its monsters
 			actors[sid]["dormant"] = on == null or on == false
+			actors[sid]["called"] = not actors[sid]["dormant"]
 		return [])
 	h.set_value("ActorWarpToActor", func(a: Array) -> Array:  # (actor, to): put beside it (a follower left behind)
 		_bring(Lua._arg(a, 0))

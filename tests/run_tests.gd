@@ -1687,6 +1687,42 @@ func _event_checks() -> void:
 		return {"msg": {"event": 5, "filters": []}, "handler": h, "repeat": true, "seq": 0})
 	s._fire_conductor("Scene", 5, [], Callable())
 	check(ran == ["A"], "a phase left hears no more (%s)" % [ran])
+	# a script that moves its scene on goes on to its wait, then the new phase begins; a second word is not heard
+	vm.globals.set_value("Phase_2_Init", func(_a: Array) -> Array:
+		ran.append("init")
+		return [])
+	ran.clear()
+	s.conductors["Scene"].merge({"phase": 1, "info": {"phases": [{}, {}, {"sequences": []}, {"sequences": []}],
+			"chunk": {"protos": [{"constants": [1.0, "BossEncounterFlagEncounterComplete"]}]}}}, true)
+	var mover: Object = vm.start(null, [])
+	s.running = mover
+	s._leave_phase("Scene", 2)
+	s._leave_phase("Scene", 3)
+	ran.append("said")
+	check(int(s.conductors["Scene"]["phase"]) == 1 and s.conductors["Scene"]["listen"].is_empty(), "a phase left hears no more at once")
+	s.running = null
+	s._after(vm, mover)
+	check(ran == ["said", "init"] and int(s.conductors["Scene"]["phase"]) >= 2, "the new phase begins after the script's part (%s)" % [ran])
+	for own: int in [0, 1]:  # the whole scene's sequence goes on after its wait, the phase's own ends there
+		var waiter: Object = vm.start(func(_a: Array) -> Variant: return load("res://viewer/lua_vm.gd").Suspend.new("wait", 9.0), [])
+		waiter.set_meta("of", ["Scene", own, 0])
+		s.conductors["Scene"].merge({"phase": 1, "stopped": false}, true)
+		s.running = waiter
+		s._leave_phase("Scene", 2)
+		s.running = null
+		s.threads.clear()
+		s._after(vm, waiter)
+		check(s.threads.size() == 1 - own and int(s.conductors["Scene"]["phase"]) >= 2, "a sequence of phase %d that moved the scene on (%d wait)" % [own, s.threads.size()])
+	s.threads.clear()
+	check(s._names(s.conductors["Scene"]["info"]["chunk"], "BossEncounterFlagEncounterComplete"), "a scene that ends its fight itself")
+	s.conductors["Scene"].merge({"phase": 2, "stopped": false}, true)
+	var here := func(w: String) -> bool: return w == "Arena"
+	check(not s.scene_ends_fight(here), "... of another world's fight it is none")
+	s.conductors["Scene"]["home"] = "Arena"
+	check(s.scene_ends_fight(here), "... while it runs")
+	s.conductors["Scene"]["stopped"] = true
+	check(not s.scene_ends_fight(here), "... not once it is over")
+	s.conductors["Scene"].merge({"stopped": false}, true)
 	s.conductors["Scene"]["waiting"] = {1: true}
 	check(s._left_of("Scene") == [1], "the sequences a saved scene still waits for")
 	check(s._called({"kind": 7, "value": 44, "text": ""}) == [104.0] and s._called({"kind": 7, "value": 0, "text": "FRIEND"}) == [104.0],
@@ -1748,6 +1784,20 @@ func _event_checks() -> void:
 	var own_tags: Dictionary = s._with_own({s.TAG_NEXT_SPAWN_MIN: 7}, {s.ACTOR_TAG_MAX_GENERATED: 3, s.ACTOR_TAG_MAX_CONCURRENT: 2})
 	check(own_tags[s.TAG_MAX_GENERATED] == 3 and own_tags[s.TAG_MAX_CONCURRENT] == 2 and own_tags[s.TAG_NEXT_SPAWN_MIN] == 7,
 			"... its actor's own numbers serve where the marker has none (%s)" % [own_tags])
+	check(s._groups_given({"marker": {"tags": {s.TAG_PRIMARY_GROUP: 5, s.TAG_SECONDARY_GROUP: 6}}}) == [5, 6]
+			and s._groups_given({"marker": {"tags": {s.TAG_PRIMARY_GROUP: 5, s.TAG_SECONDARY_GROUP: 6}}, "primary_group": 9}) == [9, 6],
+			"what a spawner puts out is of the group a script gave the spawner")
+	s.actors[203.0] = {"piece": null, "marker": {"position": Vector3.ZERO, "tags": {s.TAG_PRIMARY_GROUP: 5, s.TAG_SECONDARY_GROUP: 6}}, "alive": true, "deleted": false}
+	s._join_group(203.0, 5)
+	s._join_group(203.0, 6)
+	s.set_group(203.0, s.TAG_PRIMARY_GROUP, 9)
+	check(s.actors[203.0]["groups"] == [6, 9] and s.by_group[5].is_empty() and s.by_group[9] == [203.0], "... which is of the one before no more")
+	s.set_group(203.0, s.TAG_PRIMARY_GROUP, 6)
+	s.set_group(203.0, s.TAG_SECONDARY_GROUP, 7)
+	check(s.actors[203.0]["groups"] == [6, 7], "... but keeps one that is its other group too (%s)" % [s.actors[203.0]["groups"]])
+	s.actors.erase(203.0)
+	for gh: int in [5, 6, 7, 9]:
+		s.by_group.erase(gh)
 	s.actors[201.0]["alive"] = false
 	s._leaves_groups(s.actors[201.0], Vector3.ZERO, -1.0, true)
 	check(s.quests.told.is_empty(), "a spawner killed: the group stands while another lives")

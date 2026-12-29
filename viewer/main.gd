@@ -8241,9 +8241,11 @@ func encounter_flagged() -> void:
 
 
 ## A boss died: in Adventure Mode, where no quest range ends the encounter, the running encounter's
-## boss dying in its world completes it (ours).
+## boss dying in its world completes it (ours), unless a scene that runs says itself when it is won, as those
+## of the great fights do (Diablo's: the hero's shadow in his realm is no end of it).
 func _boss_died(piece: Node3D) -> void:
-	if not boss_fallen and _is_fight_boss(piece):
+	if not boss_fallen and _is_fight_boss(piece) and not (scripting != null and not boss_run.is_empty() \
+			and bool(scripting.call("scene_ends_fight", _boss_world.bind(boss_run["e"])))):
 		boss_fallen = true
 		if adventure_mode and not boss_run.is_empty() and String((boss_run["e"] as Dictionary)["name"]) == String(_boss_fight().get("name", "")):
 			_boss_complete()

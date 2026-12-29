@@ -618,7 +618,7 @@ func companions() -> Array:
 		if not follows and (not everywhere or not _there(id) or _own_hash(m) == 0):
 			continue
 		out.append({"marker": var_to_str(m), "vars": var_to_str(a.get("vars", {})),
-				"list": String(conversation_lists.get(id, "")), "global": everywhere, "left": not follows,
+				"list": String(conversation_lists.get(id, "")), "global": everywhere, "left": not follows, "id": id, "run": this_run,
 				"at": var_to_str(piece.position),
 				"near": is_instance_valid(main.walker) and main.walker.position.distance_to(piece.position) <= ESCORT_WARP_RANGE})
 	return out
@@ -701,6 +701,8 @@ func companions_arrive(entries: Array, kept: Array, by_way: bool, world: String)
 			(people[w] as Dictionary).erase(key)  # with the hero, not left in any world
 		come.append([own, vars if vars is Dictionary else {}, String(c.get("list", "")),
 				str_to_var(String(c.get("at", ""))) if waited else null])
+		if int(c.get("run", 0)) == this_run:  # (an id out of a save is somebody else's now)
+			own["was"] = float(c.get("id", -1.0))
 	return come
 
 
@@ -877,6 +879,19 @@ func scenes_resume(saved: Array) -> void:
 		start_bounty_scenes()
 
 
+var this_run := randi_range(1, 1 << 30)  # marks the ids given since the program started
+var came_as := {}  # a companion's id in the world before -> in this one: the scenes that go on know the old one
+
+
+## Who an id of the last world is now: a companion who came along, else the same.
+func _now(id: float) -> float:
+	var turns := 0
+	while not actors.has(id) and came_as.has(id) and turns < 100:
+		id = came_as[id]
+		turns += 1
+	return id
+
+
 ## Once the world's scripts have begun: the companions beside the hero, following.
 func companions_follow(come: Array) -> void:
 	for c: Array in come:
@@ -938,6 +953,8 @@ func world_ready(entries: Array) -> void:
 		var tags: Dictionary = m.get("tags", {})
 		var id := next_id
 		next_id += 1.0
+		if e.has("was"):
+			came_as[float(e["was"])] = id
 		var hosts: Array = []
 		for t in SCRIPT_TAGS:
 			if tags.has(t):
@@ -974,6 +991,12 @@ func world_ready(entries: Array) -> void:
 			actors[id]["hidden"] = true
 		if _is_spawner(String(actors[id]["name"])):
 			spawners.append(id)
+			if actors[id].get("hidden", false):
+				if _wave_on(id):
+					actors[id]["hidden"] = false
+					actors[id]["called"] = _starts_at_once(id)
+				else:
+					actors[id]["disabled"] = true
 			if not tags.has(TAG_MAX_GENERATED) and g != null and g.call("has", String(actors[id]["actor"])):
 				var marker: Dictionary = (actors[id]["marker"] as Dictionary).duplicate()
 				marker["tags"] = _with_own(tags, (g.call("actor_info", String(actors[id]["actor"])) as Dictionary).get("tags", {}))
@@ -1066,7 +1089,7 @@ func _earlier_wave_left(id: float) -> bool:
 			if actors[put]["alive"]:
 				return true
 		if int(spawned_count.get(sid, 0)) < _most(sid) and (other.get("called", false) or _position(sid).distance_to(hero_at) <= SPAWN_REACH) \
-				and not other.get("dormant", false) and other["alive"]:
+				and not other.get("dormant", false) and not other.get("disabled", false) and other["alive"]:
 			return true  # (a dormant one waits for a script: a later wave, Cain's third)
 	return false
 
@@ -1848,6 +1871,44 @@ func _way_opened(id: float, open: bool) -> void:
 		(main.get("used_things") as Dictionary).erase(_way_key(id))
 
 
+## A spawner Start Disabled that a scene switched on stays so for the world built again once that scene is
+## over (one that plays again switches its waves on itself), till its group is killed or a script kills it.
+func _wave_key(id: float) -> String:
+	var p: Vector3 = actors[id]["marker"].get("position", Vector3.ZERO)
+	return "%s|wave|%d,%d,%d" % [String((main.get("current_hero") as Dictionary).get("world", "")), roundi(p.x), roundi(p.y), roundi(p.z)]
+
+
+## Trigger Type 2 (its marker's, else its actor's): a spawner starts at once, wherever the hero is.
+func _starts_at_once(id: float) -> bool:
+	var own: Dictionary = (g.call("actor_info", String(actors[id]["actor"])) as Dictionary).get("tags", {})
+	return int((actors[id]["marker"].get("tags", {}) as Dictionary).get(TAG_TRIGGER_TYPE, own.get(ACTOR_TAG_TRIGGER_TYPE, 0))) == 2
+
+
+func _wave_over(id: float) -> void:
+	if main != null:
+		(main.get("used_things") as Dictionary).erase(_wave_key(id))
+
+
+func _wave_on(id: float) -> bool:
+	return conductors_done.has(String((main.get("used_things") as Dictionary).get(_wave_key(id), "")))
+
+
+## A script enables an actor or disables it: seen or not, a way open or shut, a spawner at work or not.
+func _switch(id: float, on: bool) -> void:
+	actors[id]["hidden"] = not on
+	_way_opened(id, on)
+	if not spawners.has(id):
+		return
+	if on and actors[id].get("disabled", false) and _starts_at_once(id):
+		actors[id]["called"] = true
+	actors[id]["disabled"] = not on
+	var label := String(running.get_meta("label", "")) if running != null else ""
+	if not on:
+		_wave_over(id)
+	elif label.begins_with("conductor "):
+		(main.get("used_things") as Dictionary)[_wave_key(id)] = label.trim_prefix("conductor ").get_slice(" seq ", 0)
+
+
 ## Whether an actor has a script an event could reach (_fire): most of a world's thousands have none.
 func _hosts_scripts(id: float) -> bool:
 	var a: Dictionary = actors.get(id, {})
@@ -2129,6 +2190,7 @@ func _run(vm: Lua, handler: String, args: Array, label: String, of: Array = []) 
 		return
 	handlers_running += 1
 	var th: Lua.LuaThread = vm.start(fn, args, label)
+	th.set_meta("label", label)
 	if not of.is_empty():
 		th.set_meta("of", of)  # a conductor's sequence: [conductor, phase, sequence] (_cut_sequences)
 	var before: Variant = script_self
@@ -2600,6 +2662,9 @@ func _leaves_groups(a: Dictionary, at: Vector3, by: float, thing := false, again
 			if not name.is_empty():
 				quests.happened("group", name)
 			_note("group %d killed" % gh)
+			for other: float in by_group.get(gh, []):
+				if spawners.has(other):
+					_wave_over(other)
 			groups_dead[gh] = true
 			if handlers_running > 0:
 				told_after.append(_tell_group_killed.bind(gh, by))
@@ -3389,7 +3454,8 @@ func _spawn_ready() -> void:
 	for id: float in spawners:
 		var a: Dictionary = actors[id]
 		# (one a script switched on does not wait for the hero to come near: the second worms of the fourth sigil)
-		if not a["alive"] or a.get("dormant", false) or not a.get("called", false) and _position(id).distance_to(hero_at) > SPAWN_REACH \
+		# (a disabled one does nothing till a script's ActorEnable: the second ghosts of the coast's prison)
+		if not a["alive"] or a.get("disabled", false) or a.get("dormant", false) or not a.get("called", false) and _position(id).distance_to(hero_at) > SPAWN_REACH \
 				or not _active(id):
 			continue
 		var tags: Dictionary = a["marker"].get("tags", {})
@@ -3467,6 +3533,7 @@ const ACTOR_TAG_INITIAL_DELTA := 0x10038
 const ACTOR_TAG_QUANTITY_MIN := 0x10039
 const ACTOR_TAG_QUANTITY_DELTA := 0x1003a
 const ACTOR_TAG_TRIGGER_TYPE := 0x1003d
+const TAG_TRIGGER_TYPE := 0x82028  # the marker's
 const ACTOR_TAG_MAX_GENERATED := 0x1003e
 const ACTOR_TAG_DETECTOR_RADIUS := 0x10119
 ## A marker's tags with the spawner's numbers it does not name taken from the actor's own `own` (braki2
@@ -3885,8 +3952,7 @@ func _build_hydra() -> void:
 					_note("%s %s" % [n, act["name"]])
 					return []
 				if n == "ActorEnable":
-					act["hidden"] = false
-					_way_opened(id, true)
+					_switch(id, true)
 					act["by_itself"] = is_same(script_self, id) and _active(id)
 					act["enabled"] = true  # shown even out of its quest range: the script wants it (a scene played again)
 				elif n == "ActorKill":  # it dies where it stands (a monster struck, a gizmo its Death)
@@ -3894,6 +3960,7 @@ func _build_hydra() -> void:
 					act["alive"] = false
 					if spawners.has(id):  # a spawner killed puts out no more (until the world is built again)
 						spawned_count[id] = _most(id)
+						_wave_over(id)
 					var piece := _piece(id)
 					if piece != null:
 						main.kill_scripted(piece)
@@ -3904,8 +3971,7 @@ func _build_hydra() -> void:
 					if was and spawners.has(id):
 						_leaves_groups(act, _position(id), -1.0, true)
 				else:
-					act["hidden"] = true
-					_way_opened(id, false)
+					_switch(id, false)
 					if n != "ActorDisable":
 						act["deleted"] = true
 				_note("%s %s" % [n, act["name"]])
@@ -3916,9 +3982,10 @@ func _build_hydra() -> void:
 		_say(_conversation(a), Lua._arg(a, 0) if Lua._arg(a, 0) is float else null)
 		return [true])
 	h.set_value("ActorPlaySimpleConversation", func(a: Array) -> Array:
-		if _out_of_earshot(_conversation(a), Lua._arg(a, 1)):
+		var id: Variant = _now(Lua._arg(a, 1)) if Lua._arg(a, 1) is float else null
+		if _out_of_earshot(_conversation(a), id):
 			return [true]
-		_say(_conversation(a), Lua._arg(a, 1) if Lua._arg(a, 1) is float else null)
+		_say(_conversation(a), id)
 		return [true])
 	h.set_value("PlayConversation", func(a: Array) -> Array:
 		_say(_conversation(a), null)
@@ -4296,8 +4363,7 @@ func _more_hydra(h: Lua.LuaTable) -> void:
 			var list := _linked(Lua._arg(a, 0), Lua.to_text(Lua._arg(a, 1)) if name.ends_with("InGroup") else "")
 			for id: Variant in list:
 				if id is float and actors.has(id):
-					actors[id]["hidden"] = false
-					_way_opened(id, true)
+					_switch(id, true)
 			apply_ranges()
 			return [_table(list)])
 	h.set_value("ActorSetInvisible", func(a: Array) -> Array:  # (actor, on)
@@ -4430,17 +4496,25 @@ func _conversation(a: Array) -> String:
 
 ## A conversation a script plays is said every time the script says it, heard before or not (a scene
 ## played again is played whole).
+## Whether an actor's id is of a world the hero has left (ids are given in order and never again; 1 is the hero).
+func _left_behind(id: float) -> bool:
+	return id > PLAYER and id < next_id and not actors.has(id)
+
+
 ## Whether the hero is too far from `id` to hear a conversation it starts (D3_opis braki2
 ## _opis_heartbeat_talk_start): over 60 units, 90 for a quest's floats and events, a lore book's, an
 ## emote or a follower's (talk.FAR_REACH). It is not played then; one of a global kind counts as over at
-## once. In a scripted sequence every distance does.
+## once. In a scripted sequence every distance does. One who stayed in a world the hero left is not heard
+## at all, though his scene goes on there (the hermit of the coast, walking from torch to torch).
 func _out_of_earshot(conversation: String, id: Variant) -> bool:
-	if conversation.is_empty() or not (id is float and actors.has(id)) or actors[id].has("conductor") or main.walker == null \
-			or bool(main.script_view.call("scripted")):
+	if conversation.is_empty() or not id is float or main.walker == null:
+		return false
+	var gone := _left_behind(id)
+	if not gone and (not actors.has(id) or actors[id].has("conductor") or bool(main.script_view.call("scripted"))):
 		return false
 	var kind := int((g.call("conversation_info", conversation) as Dictionary).get("kind", -1))
 	var reach: float = main.talk.FAR_REACH if kind in main.talk.HEARD_FAR_KINDS else main.talk.LONG_REACH
-	if _position(id).distance_to(main.walker.position) <= reach:
+	if not gone and _position(id).distance_to(main.walker.position) <= reach:
 		return false
 	_note("%s: too far to be heard" % conversation.get_file().get_basename())
 	if kind in main.talk.GLOBAL_KINDS:

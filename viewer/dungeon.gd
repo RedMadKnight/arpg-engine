@@ -1290,7 +1290,9 @@ func _pick_scene(tiles: Array, at: Vector2i, uses: Dictionary) -> Dictionary:
 		var c: Dictionary = cells[at]
 		var fixed: Dictionary = c["tile"]
 		var want_exits: int = int(fixed.get("exits", 0)) if not fixed.is_empty() else int(c["links"])
-		forced = want_exits == bounty_exits and int(c.get("set", -1)) == bounty_set
+		# (one put in another's place has its own set: the coast's clearing is the prison of ghosts or the ritual's tree)
+		var want_set := int(fixed.get("tile_set", c.get("set", -1))) if not fixed.is_empty() else int(c.get("set", -1))
+		forced = want_exits == bounty_exits and want_set == bounty_set
 	for t: Dictionary in tiles:
 		var tt: Dictionary = t.get("tags", {})
 		var h := int(t.get("handle", 0))

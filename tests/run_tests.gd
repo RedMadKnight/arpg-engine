@@ -249,7 +249,7 @@ func _open_world() -> void:
 	check(wrong.is_empty(), "a chokepoint is one tile between two fields, a scene of several cells stands alone on them (%s)" % [wrong])
 	# rooms on open ground: each a cell of its own set, none taken by a substitute
 	tiles.append({"exits": 15, "tile_set": 102, "handle": 330, "weight": 100, "tags": {}})
-	tiles.append({"exits": 15, "tile_set": 104, "handle": 340, "weight": 100, "tags": {}})
+	tiles.append({"exits": 15, "tile_set": 104, "handle": 340, "weight": 100, "custom": 0, "tags": {}})
 	gen["commands"] = [
 		{"name": "Group", "kind": 9, "parent": -1, "tags": {0xd000f: 77}},
 		{"name": "Rooms", "kind": 0, "parent": 0, "tags": {0xf8000: 2, 0xf8005: 102, 0xf801a: 15}},
@@ -267,6 +267,10 @@ func _open_world() -> void:
 	check(not (Dungeon.generate(gen, 70)["placed"] as Array).any(func(e: Dictionary) -> bool: return int(e["area"]) != 77),
 			"a later group's level area does not spread over the open world")
 	check(off.is_empty(), "an open world's Add Rooms lays its rooms on the ground (%s)" % [off])
+	tiles.append({"exits": 15, "tile_set": 104, "handle": 341, "weight": 1, "custom": 0, "tags": {}})
+	check(range(8).all(func(s: int) -> bool: return (Dungeon.generate(gen, 70 + s, Dungeon.ATTEMPTS, 341)["placed"] as Array).any(
+			func(e: Dictionary) -> bool: return int(e["handle"]) == 341)),
+			"the scene an open bounty needs comes first of those put in another's place too")
 
 
 ## Our layout of a generated world (dungeon.gd) on a made-up generator: an entrance tile (set 200, one
@@ -1462,6 +1466,14 @@ func _attachment_checks() -> void:
 
 
 ## A main for the companions between worlds: whoever is put out is a bare node, any world may be entered.
+class AnyRange:
+	func range_active(_range: String) -> bool:
+		return true
+
+	func open() -> Array:
+		return []
+
+
 class WorldsApart extends Node3D:
 	var walker := Node3D.new()
 
@@ -1470,6 +1482,12 @@ class WorldsApart extends Node3D:
 
 	func actor_info(_actor: String) -> Dictionary:
 		return {}
+
+	func has(_path: String) -> bool:
+		return false
+
+	var used_things := {}
+	var current_hero := {"world": "W"}
 
 
 func _spoke_end_checks() -> void:
@@ -1549,6 +1567,33 @@ func _escort_checks() -> void:
 	s.world_here = "Worlds\\A.wrl"
 	var come: Array = s.companions_arrive(entries, [close], true, "Worlds\\B.wrl")
 	check(come.size() == 1 and come[0][3] == null and entries.size() == 1 and entries[0]["came"], "an escort near comes along")
+	var quests_were: Variant = s.quests
+	s.quests = AnyRange.new()
+	s.actors[90.0] = {"piece": null, "marker": {"position": Vector3.ZERO, "tags": {}}, "actor": "", "name": "Spawner", "range": "",
+			"alive": true, "deleted": false, "disabled": true, "groups": [], "hosts": []}
+	s.spawners.append(90.0)
+	s._spawn_ready()
+	var early := int(s.spawned_count.get(90.0, 0))
+	s._switch(90.0, true)
+	s._spawn_ready()
+	check(early == 0 and s.spawned_count.get(90.0, 0) == 1, "a disabled spawner puts nothing out till a script enables it")
+	s.running = load("res://viewer/lua_vm.gd").LuaThread.new()
+	s.running.set_meta("label", "conductor Scene seq 2")
+	s._switch(90.0, true)
+	s.running = null
+	var kept: bool = s._wave_on(90.0)
+	s.conductors_done["Scene"] = "W"
+	check(not kept and s._wave_on(90.0), "... and stays enabled for the world built again once its scene is over")
+	s.conductors_done.erase("Scene")
+	s._switch(90.0, false)
+	check(m.used_things.is_empty(), "... till it is disabled")
+	s.actors.erase(90.0)
+	s.spawners.clear()
+	s.spawned_count.clear()
+	s.quests = quests_were
+	var known := [close.merged({"id": 150.0, "run": s.this_run}), close.merged({"id": 150.0, "run": s.this_run + 1})].map(
+			func(c: Dictionary) -> Variant: return s.companions_arrive([], [c], true, "Worlds\\B.wrl")[0][0].get("was"))
+	check(known == [150.0, null], "... known by its last id, though not by one out of a save (%s)" % [known])
 	check(s.companions_arrive([], [close], false, "Worlds\\B.wrl").is_empty() and s.waiting_there.has("Worlds\\A.wrl"),
 			"by town portal it stays")
 	s.waiting_there.clear()
@@ -1798,6 +1843,12 @@ func _event_checks() -> void:
 	check(s._groups_given({"marker": {"tags": {s.TAG_PRIMARY_GROUP: 5, s.TAG_SECONDARY_GROUP: 6}}}) == [5, 6]
 			and s._groups_given({"marker": {"tags": {s.TAG_PRIMARY_GROUP: 5, s.TAG_SECONDARY_GROUP: 6}}, "primary_group": 9}) == [9, 6],
 			"what a spawner puts out is of the group a script gave the spawner")
+	s.next_id = maxf(s.next_id, 210.0)
+	check(s._left_behind(205.0) and not s._left_behind(201.0) and not s._left_behind(s.PLAYER) and not s._left_behind(s.next_id),
+			"an actor of a world the hero left is known by its id")
+	s.came_as = {205.0: 206.0, 206.0: 201.0}
+	check(s._now(205.0) == 201.0 and s._now(201.0) == 201.0 and s._now(207.0) == 207.0, "... and a companion who came along by the new one")
+	s.came_as.clear()
 	s.actors[203.0] = {"piece": null, "marker": {"position": Vector3.ZERO, "tags": {s.TAG_PRIMARY_GROUP: 5, s.TAG_SECONDARY_GROUP: 6}}, "alive": true, "deleted": false, "hosts": [], "range": ""}
 	s._join_group(203.0, 5)
 	s._join_group(203.0, 6)

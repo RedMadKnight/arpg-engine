@@ -223,9 +223,9 @@ func _drop(piece: Node3D) -> float:
 ## Its fall over: still above the floor (a brazier's animation only tears it loose), it drops the
 ## rest of the way; on the floor it strikes, flies apart where it lies and its remains sink away.
 func _lands(t: Dictionary) -> void:
-	var piece: Node3D = t["piece"]
-	if not is_instance_valid(piece):
+	if not is_instance_valid(t["piece"]):  # (gone with its world meanwhile)
 		return
+	var piece: Node3D = t["piece"]
 	if not t.get("dropped", false) and _lowest(piece) >= LAND_HEIGHT:
 		t["dropped"] = true
 		main.get_tree().create_timer(_drop(piece)).timeout.connect(_lands.bind(t))
@@ -246,9 +246,9 @@ func _lands(t: Dictionary) -> void:
 
 ## It strikes the floor (once): its landing sounds, and the monsters under it hurt.
 func _strikes(t: Dictionary) -> void:
-	var piece: Node3D = t["piece"]
-	if t["landed"] or not is_instance_valid(piece):
+	if t["landed"] or not is_instance_valid(t["piece"]):
 		return
+	var piece: Node3D = t["piece"]
 	t["landed"] = true
 	var sfx: Object = main.get("sfx")
 	if sfx != null:

@@ -1375,6 +1375,12 @@ func back_in(name: String) -> int:
 	return -1
 
 
+## Whether a scene's message names an event or a bounty under way, whose step was told already.
+func _event_named(msg: Dictionary) -> bool:
+	var quest := _quest_named(msg)
+	return not quest.is_empty() and quests != null and not steps_new.has(quest) and bool(quests.event_on(quest))
+
+
 ## Whether a message names a quest's step that is over.
 func _step_over(msg: Dictionary) -> bool:
 	var step := ""
@@ -1480,8 +1486,9 @@ func _catch_up(name: String) -> void:
 				if stands != null and stands.get_meta("opened_before", false):
 					_fire_conductor(name, ev, [gate], func(m: Dictionary) -> bool: return is_same(m, msg))
 					return
-		# a scene gone on with: the step it finds; one that is over comes no more
-		if ev == EV_STEP_BECAME_CURRENT and c.get("back", false):
+		# a scene gone on with, or one of an event under way that began after its step did (the bridge's
+		# reinforcements, the hero sent from below): the step it finds; one that is over comes no more
+		if ev == EV_STEP_BECAME_CURRENT and (c.get("back", false) or _event_named(msg)):
 			if _step_named(msg):
 				var told: Array = c.get_or_add("steps_told", [])
 				if not told.any(func(m: Dictionary) -> bool: return is_same(m, msg)):
@@ -1489,7 +1496,7 @@ func _catch_up(name: String) -> void:
 					_fire_conductor(name, ev, [0.0, 0.0, PLAYER], func(m: Dictionary) -> bool: return is_same(m, msg))
 					_catch_up.call_deferred(name)
 					return
-			elif not l["repeat"] and _step_over(msg):
+			elif c.get("back", false) and not l["repeat"] and _step_over(msg):
 				(c["listen"] as Array).erase(l)
 				if not (c["listen"] as Array).any(func(o: Dictionary) -> bool: return o.get("seq", -1) == l.get("seq", -2)):
 					(c["waiting"] as Dictionary).erase(l.get("seq", -1))

@@ -1824,6 +1824,16 @@ func _left_scene_checks() -> void:
 	s._catch_up("Tower")
 	s._catch_up("Tower")
 	check(ran == ["now"] and con["waiting"].keys() == [2], "it hears of the step it finds, once (%s, %s)" % [ran, con["waiting"]])
+	ran.clear()
+	con.merge({"back": false, "home": "", "waiting": {0: true, 1: true}, "listen": [at_step.call(0, "Fight"), at_step.call(1, "Chest")]}, true)
+	s.steps_new["quest\\e.qst"] = true
+	s._catch_up("Tower")
+	check(ran.is_empty(), "a step about to be told is not told twice")
+	s.steps_new.clear()
+	s._catch_up("Tower")
+	check(ran == ["now"] and con["waiting"].keys() == [0], "a scene begun after the event's step hears of it, not of one over (%s, %s)" % [ran, con["waiting"]])
+	con["back"] = true
+	con["home"] = there.current_hero["world"]
 	q.infos[event]["type"] = 1
 	check(s.back_in("Tower") == -1, "a story quest's scene is not taken back")
 	# a message that asks for several events runs at the last of them

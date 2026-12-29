@@ -671,6 +671,13 @@ func events_in(in_world: String) -> Dictionary:
 	return out
 
 
+## Whether a quest (its path in small letters) is an event or a bounty under way, in whatever world it began.
+func event_on(path: String) -> bool:
+	return state.keys().any(func(q: String) -> bool:
+		return q.to_lower() == path and int(state[q]) >= 0 and not failed.has(q) \
+				and int(info(q).get("type", -1)) in [SIDE_TYPE, BOUNTY_TYPE])
+
+
 func is_complete(quest: String) -> bool:
 	return int(state.get(quest, START)) == DONE
 

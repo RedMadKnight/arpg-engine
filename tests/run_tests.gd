@@ -1668,6 +1668,20 @@ func _event_checks() -> void:
 		s.spawners.append(id)
 		s.spawned_count[id] = 1
 	s.by_group[wave] = [201.0, 202.0]
+	s.actors[201.0]["marker"]["tags"] = {s.TAG_MAX_GENERATED: 1}
+	check(s._in_group(wave) == [202.0], "a spawner that has put out all it may is no longer in its group (%s)" % [s._in_group(wave)])
+	s.actors[201.0]["script_put"] = 1
+	s.actors[201.0]["put_out"] = [202.0]
+	check(s._in_group(wave) == [201.0, 202.0], "... what a script put out there is not of its count")
+	s.actors[201.0]["put_out"] = []
+	check(s._in_group(wave) == [202.0], "... but once none of them lives it is gone, as it puts out no other")
+	s.actors[201.0].erase("script_put")
+	s.actors[201.0]["marker"]["tags"] = {}
+	var batch: Dictionary = s._with_own({}, {s.ACTOR_TAG_MAX_GENERATED: 4, s.ACTOR_TAG_QUANTITY_MIN: 4, s.ACTOR_TAG_TIME_MIN: 1200})
+	check(batch[s.TAG_MAX_CONCURRENT] == 4 and batch[s.TAG_NEXT_SPAWN_MIN] == 0, "... a batch of four comes together (%s)" % [batch])
+	var own_tags: Dictionary = s._with_own({s.TAG_NEXT_SPAWN_MIN: 7}, {s.ACTOR_TAG_MAX_GENERATED: 3, s.ACTOR_TAG_MAX_CONCURRENT: 2})
+	check(own_tags[s.TAG_MAX_GENERATED] == 3 and own_tags[s.TAG_MAX_CONCURRENT] == 2 and own_tags[s.TAG_NEXT_SPAWN_MIN] == 7,
+			"... its actor's own numbers serve where the marker has none (%s)" % [own_tags])
 	s.actors[201.0]["alive"] = false
 	s._leaves_groups(s.actors[201.0], Vector3.ZERO, -1.0, true)
 	check(s.quests.told.is_empty(), "a spawner killed: the group stands while another lives")

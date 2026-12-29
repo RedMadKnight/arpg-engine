@@ -210,11 +210,7 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 	h.set_value("ActorGroupGetCount", func(a: Array) -> Array:  # the live ones
 		var grp: Variant = Lua._arg(a, 0)
 		var gh := int(grp) if grp is float else int(s.call("hash33_ci", Lua.to_text(grp)))
-		var n := 0
-		for id: float in s.get("by_group").get(gh, []):
-			if actors.has(id) and actors[id]["alive"] and not actors[id]["deleted"]:
-				n += 1
-		return [float(n)])
+		return [float((s.call("_in_group", gh) as Array).size())])
 	h.set_value("ActorGetScene", func(a: Array) -> Array:
 		if not (Lua._arg(a, 0) is float) or Lua._arg(a, 0) == PLAYER:
 			return [String(main.hero_scene).get_file().get_basename() if not String(main.hero_scene).is_empty() else null]

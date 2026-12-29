@@ -973,6 +973,10 @@ func world_ready(entries: Array) -> void:
 			actors[id]["hidden"] = true
 		if _is_spawner(String(actors[id]["name"])):
 			spawners.append(id)
+			if not tags.has(TAG_MAX_GENERATED) and g != null and g.call("has", String(actors[id]["actor"])):
+				var marker: Dictionary = (actors[id]["marker"] as Dictionary).duplicate()
+				marker["tags"] = _with_own(tags, (g.call("actor_info", String(actors[id]["actor"])) as Dictionary).get("tags", {}))
+				actors[id]["marker"] = marker
 			# AI Disabled on a spawner: it waits for a script's ActorEnableAI (the gate's waves 2 and 3)
 			actors[id]["dormant"] = int(tags.get(TAG_AI_DISABLED, 0)) != 0
 		elif piece != null and not came and int(tags.get(TAG_AI_DISABLED, 0)) != 0:
@@ -2423,15 +2427,36 @@ func _group_said(gh: int) -> Variant:
 	return float(gh) if name.is_empty() else name
 
 
+## The members of a group there now: not the dead, nor a spawner that has put out all it may, which dies
+## of it (braki2 _opis_act1_script_calls 5: the church's blood door waits for its room's to be gone).
+func _in_group(gh: int) -> Array:
+	return (by_group.get(gh, []) as Array).filter(func(id: float) -> bool:
+		return actors[id]["alive"] and not actors[id]["deleted"] and not _ran_out(id))
+
+
+## Whether a spawner has put out all its limit lets it: it dies of that. One with no limit never does.
+func _ran_out(id: float) -> bool:
+	if not spawners.has(id):
+		return false
+	var a: Dictionary = actors[id]
+	var limit := int((a["marker"] as Dictionary).get("tags", {}).get(TAG_MAX_GENERATED, 0))
+	var put := int(spawned_count.get(id, 0))
+	if limit <= 0 or put < limit:
+		return false
+	# what a script put out there is not of its count, but it puts out no other then (ours): with one of
+	# those in the way of its own last it is gone once none of them lives
+	return put - int(a.get("script_put", 0)) >= limit or not (a.get("put_out", []) as Array).any(
+			func(o: float) -> bool: return actors.has(o) and actors[o]["alive"] and not actors[o]["deleted"])
+
+
 ## Whether an actor of a group that is no monster still counts in it: a thing that stands, a spawner not yet
 ## spent or killed (braki2 _opis_act1_script_calls 5: any actor type counts, a spawner until it dies).
 func _thing_left(id: float) -> bool:
 	var a: Dictionary = actors[id]
 	if not a["alive"] or a["deleted"] or a.get("hidden", false) or not _active(id):
 		return false
-	var limit := int((a["marker"] as Dictionary).get("tags", {}).get(TAG_MAX_GENERATED, 0))
 	if spawners.has(id):
-		return limit <= 0 or int(spawned_count.get(id, 0)) < limit
+		return not _ran_out(id)
 	return is_instance_valid(a["piece"]) and not a["piece"].get_meta("broken", false)  # (broken on an earlier visit too)
 
 
@@ -3270,6 +3295,25 @@ const ACTOR_TAG_QUANTITY_DELTA := 0x1003a
 const ACTOR_TAG_TRIGGER_TYPE := 0x1003d
 const ACTOR_TAG_MAX_GENERATED := 0x1003e
 const ACTOR_TAG_DETECTOR_RADIUS := 0x10119
+## A marker's tags with the spawner's numbers it does not name taken from the actor's own `own` (braki2
+## _opis_spawner_lifetime 3), where that one has a limit. A batch comes all at once here.
+static func _with_own(tags: Dictionary, own: Dictionary) -> Dictionary:
+	var out := tags.duplicate()
+	if int(own.get(ACTOR_TAG_MAX_GENERATED, 0)) <= 0:
+		return out
+	for n: Array in [[TAG_MAX_GENERATED, ACTOR_TAG_MAX_GENERATED, 0], [TAG_MAX_CONCURRENT, ACTOR_TAG_MAX_CONCURRENT, 0],
+			[TAG_FIRST_SPAWN_MIN, ACTOR_TAG_INITIAL_MIN, 0], [TAG_FIRST_SPAWN_DELTA, ACTOR_TAG_INITIAL_DELTA, 0],
+			[TAG_NEXT_SPAWN_MIN, ACTOR_TAG_TIME_MIN, 1200], [TAG_NEXT_SPAWN_DELTA, ACTOR_TAG_TIME_DELTA, 300]]:
+		if not out.has(n[0]):
+			out[n[0]] = int(own.get(n[1], n[2]))
+	if int(out[TAG_MAX_CONCURRENT]) <= 0:  # none named: as many at once as it may
+		out[TAG_MAX_CONCURRENT] = out[TAG_MAX_GENERATED]
+	if int(own.get(ACTOR_TAG_QUANTITY_MIN, 1)) > 1:
+		out[TAG_NEXT_SPAWN_MIN] = 0
+		out[TAG_NEXT_SPAWN_DELTA] = 0
+	return out
+
+
 const SPAWNER_RADIUS := 15.0  # the default of its proximity and awareness radius
 func _spawner_put_out(id: float) -> void:
 	var a: Dictionary = actors[id]
@@ -3615,7 +3659,7 @@ func _build_hydra() -> void:
 		return [id is float and (id == PLAYER or (actors.has(id) and not actors[id]["deleted"]))])
 	h.set_value("ActorIsAlive", func(a: Array) -> Array:
 		var id: Variant = Lua._arg(a, 0)
-		return [id is float and (id == PLAYER or (actors.has(id) and actors[id]["alive"] and not actors[id]["deleted"]))])
+		return [id is float and (id == PLAYER or (actors.has(id) and actors[id]["alive"] and not actors[id]["deleted"] and not _ran_out(id)))])
 	h.set_value("ActorIDFromName", func(a: Array) -> Array:
 		var name := Lua.to_text(Lua._arg(a, 0))
 		var id: Variant = _named(name)
@@ -3628,8 +3672,7 @@ func _build_hydra() -> void:
 		return [id])
 	h.set_value("ActorsInGroup", func(a: Array) -> Array:  # (group name, or its hash: ActorGetPrimaryGroup's)
 		var grp: Variant = Lua._arg(a, 0)
-		return [_table((by_group.get(int(grp) if grp is float else hash33_ci(Lua.to_text(grp)), []) as Array).filter(
-				func(id: float) -> bool: return actors[id]["alive"] and not actors[id]["deleted"]))])  # the dead are out of it
+		return [_table(_in_group(int(grp) if grp is float else hash33_ci(Lua.to_text(grp))))])
 	h.set_value("ActorsLinkedByActor", func(a: Array) -> Array: return [_table(_linked(Lua._arg(a, 0), ""))])
 	h.set_value("ActorsLinkedByActorInGroup", func(a: Array) -> Array:
 		return [_table(_linked(Lua._arg(a, 0), Lua.to_text(Lua._arg(a, 1))))])
@@ -3751,6 +3794,7 @@ func _build_hydra() -> void:
 		_note("%s put out at %s" % [what, _shown(at_id)])
 		if nid >= 0.0 and spawners.has(at_id):  # counted as the spawner's own: it puts out no other
 			spawned_count[at_id] = int(spawned_count.get(at_id, 0)) + 1
+			actors[at_id]["script_put"] = int(actors[at_id].get("script_put", 0)) + 1
 			if not actors[at_id].has("put_out"):
 				actors[at_id]["put_out"] = []
 			actors[at_id]["put_out"].append(nid)

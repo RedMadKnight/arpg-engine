@@ -12745,7 +12745,8 @@ func _drop_gone(piece: Node3D) -> void:
 ## The names of the drops on the ground, laid out on the screen so none covers another (ours: the game
 ## sorts its names into a column too): from the lowest up, a name that would cover one already placed
 ## goes up above it. A name's offset is in its own pixels, so the layout holds at any zoom until the
-## next one, DROP_NAME_EVERY seconds later.
+## next one, DROP_NAME_EVERY seconds later. Only names on the screen or just off it are laid out: with
+## those of the whole world, each compared with each, the game slowed with every foe killed.
 var drop_layout_left := 0.0
 
 
@@ -12753,16 +12754,21 @@ func _layout_drop_names() -> void:
 	if camera == null or drops.is_empty():
 		return
 	var names: Array = []
+	var view := get_viewport().get_visible_rect()
+	view = view.grow(view.size.y * 0.25)
 	for piece: Variant in drops:
 		if not is_instance_valid(piece) or not (piece as Node3D).is_inside_tree():
 			continue
 		var label := (piece as Node3D).get_node_or_null("Label") as Label3D
 		if label == null or not label.is_visible_in_tree() or camera.is_position_behind(label.global_position):
 			continue
+		var on_screen := camera.unproject_position(label.global_position)
+		if not view.has_point(on_screen):
+			continue
 		var k := _label_pixels(label)
 		var font: Font = label.font if label.font != null else ThemeDB.fallback_font
 		var wide := font.get_string_size(label.text, HORIZONTAL_ALIGNMENT_LEFT, -1, label.font_size).x * k
-		names.append([label, camera.unproject_position(label.global_position), wide, k])
+		names.append([label, on_screen, wide, k])
 	names.sort_custom(func(a: Array, b: Array) -> bool: return (a[1] as Vector2).y > (b[1] as Vector2).y)
 	var placed: Array = []  # [left, right, y, line height]
 	for n: Array in names:

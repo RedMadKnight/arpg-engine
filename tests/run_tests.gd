@@ -1289,6 +1289,10 @@ func _start_order_checks() -> void:
 	var ways := [{"worlds": ["B"], "n": 0}, {"worlds": ["A"], "last_world": "A", "n": 1}, {"worlds": ["C", "A"], "last_world": "C", "n": 2}]
 	check(Main.way_back_to(ways, "A").get("n") == 2 and Main.way_back_to(ways, "D").is_empty(),
 			"back to the way that names the world the hero came from")
+	check(Main._of_other_mode({0x80805: 1}, true) and not Main._of_other_mode({0x80805: 1}, false)
+			and Main._of_other_mode({0x806: 1}, false) and not Main._of_other_mode({0x806: 1}, true)
+			and not Main._of_other_mode({0x80805: 0}, true),
+			"what Adventure Mode or the story leaves out, by the marker's own tag")
 
 
 ## The textures kept from earlier worlds: what nobody else holds goes, what is in use stays (main.gd).
@@ -1728,6 +1732,10 @@ func _blocking_checks() -> void:
 	var ids := [parts.component[Vector2i(0, 0)], parts.component[Vector2i(12, 0)], parts.component[Vector2i(18, 0)]]
 	var got := parts.areas_reached([parts.centre_of(Vector2i(12, 0))], 2)
 	check(got.has(ids[0]) and got.has(ids[1]) and not got.has(ids[2]), "monsters stand in every area a hero gets to (%s of %s)" % [got, ids])
+	var edge := parts.centre_of(Vector2i(9, 0))
+	check(parts.cell_of(parts.beside(edge, Vector3(2.0 * parts.square, 0, 0))) == Vector2i(9, 0)
+			and parts.cell_of(parts.beside(edge, Vector3(-3.0 * parts.square, 0, 0))) == Vector2i(6, 0),
+			"a pack's member stands on its pack's ground, not across the wall")
 	var map := WalkMap.new()
 	for x in 20:
 		for y in 3:

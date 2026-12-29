@@ -367,6 +367,14 @@ func nearest_walkable(p: Vector3, reach := 40, area := -1) -> Vector2i:
 	return c
 
 
+## A place `off` from `at`, on the same connected ground: the nearest walkable square's centre there, `at`
+## itself when none lies within `reach` squares.
+func beside(at: Vector3, off: Vector3, reach := 8) -> Vector3:
+	var area := int(component.get(nearest_walkable(at, 3), -1))
+	var key := nearest_walkable(at + off, reach, area)
+	return centre_of(key) if area < 0 or int(component.get(key, -1)) == area else at
+
+
 ## nearest_walkable among the squares whose ground lies less than `high` from the height of `p` (a
 ## portal under a gallery: the square before it, not the one over it); the nearest of all when none does.
 func nearest_level(p: Vector3, reach: int, high: float) -> Vector2i:

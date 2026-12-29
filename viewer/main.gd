@@ -1545,7 +1545,7 @@ func _show_native_world(name: String) -> void:
 		# Open World Games 0x80805, d3sno): left out, as the game leaves it (Gluttony's adventure copy
 		# beside the story's); portals are weighed below
 		var mode_tags: Dictionary = m.get("tags", {})
-		if not actor_apps[actor][11] and int(mode_tags.get(0x80805 if adventure_mode else 0x806, 0)) != 0:
+		if not actor_apps[actor][11] and _of_other_mode(mode_tags, adventure_mode):
 			continue
 		var entry := {"m": m, "piece": null}  # for the scripts (scripting.gd), drawn or not
 		script_entries.append(entry)
@@ -1562,6 +1562,8 @@ func _show_native_world(name: String) -> void:
 			portal_config.listed.append({"key": pkey, "actor": actor, "dest": String(m.get("dest_world", "")), "out": out})
 			if not portal_config.wanted(name, pkey, out):  # the developer tools can switch it on or off
 				symbols += 1
+				if _of_other_mode(mode_tags, adventure_mode):  # not in this mode at all: no icon on the map,
+					script_entries.pop_back()  # nor does it keep open the way another portal here waits to open
 				continue
 			var dest := portal_config.dest_of(name, pkey, String(m.get("dest_world", "")))
 			if not out.is_empty() or dest != String(m.get("dest_world", "")):  # shown by the tools: it leads
@@ -7928,15 +7930,17 @@ func _in_town(town: Dictionary) -> bool:
 
 ## The portals the game places that are not the story's nor the hero's: left out. "hearth": the town's
 ## portal spot (gizmo HearthPortal: the hero's town portal comes out there); "story": tagged Disabled
-## in Story Mode Games (0x806); "adventure": of the adventure mode's quest range (x1_OpenWorld); "other":
+## in Story Mode Games (0x806); "not_adventure": in Adventure Mode, tagged Disabled In Open World Games
+## (0x80805: the aqueduct's way back, on the spot of its way to the bounties' dungeon);
+## "adventure": of the adventure mode's quest range (x1_OpenWorld); "other":
 ## leading to the adventure mode's, the event and the test worlds (rifts, the Uber worlds, the QA and
 ## dev worlds, the anniversary's Old Tristram). Our reading of the names.
 func _portal_left_out(g: Object, actor: String, m: Dictionary) -> String:
 	var info: Dictionary = g.call("actor_info", actor)
 	if int(info.get("gizmo_type", -1)) == GIZMO_HEARTH:
 		return "hearth"
-	if int((m.get("tags", {}) as Dictionary).get(0x806, 0)) != 0 and not adventure_mode:
-		return "story"
+	if _of_other_mode(m.get("tags", {}), adventure_mode):
+		return "not_adventure" if adventure_mode else "story"
 	if String(m.get("quest_range", "")).containsn("OpenWorld") and not adventure_mode:
 		return "adventure"
 	var dest := String(m.get("dest_world", "")).to_lower()
@@ -14924,6 +14928,12 @@ func _campaign_marks(marks: Array) -> Array:
 	return marks.filter(func(m: Dictionary) -> bool: return not _adventure_only(m))
 
 
+## A marker the mode played leaves out by its own tag: Disabled in Story Mode Games (0x806), in Adventure
+## Mode Disabled In Open World Games (0x80805, d3sno).
+static func _of_other_mode(tags: Dictionary, adventure: bool) -> bool:
+	return int(tags.get(0x80805 if adventure else 0x806, 0)) != 0
+
+
 static func _adventure_only(m: Dictionary) -> bool:
 	return String(m.get("quest_range", "")).get_file().nocasecmp_to(ADVENTURE_RANGE) == 0
 
@@ -15603,7 +15613,8 @@ func _populate() -> void:
 		if spread > 0.0:
 			var turn := rng.randf() * TAU
 			off = Vector3(cos(turn), sin(turn), 0.0) * rng.randf_range(0.0, spread)
-		var piece := spawn_monster(actor, walk_map.centre_of(walk_map.nearest_walkable(at + off, 8)), false)
+		# on the ground its pack stands on: not behind a wall or in a closed pocket, where no hero gets
+		var piece := spawn_monster(actor, walk_map.beside(at, off), false)
 		if piece != null:
 			placed[0] += 1
 			piece.set_meta("spawn_group", pack_count)  # the group it was spawned with (a rare's minions' leader)
@@ -16078,7 +16089,7 @@ func _pack_spot(rng: RandomNumberGenerator, scene: Dictionary, used: Dictionary)
 				break
 		if not roomy:
 			continue
-		var key := walk_map.nearest_walkable(at, reach)
+		var key := walk_map.nearest_walkable(at, reach, int(walk_map.component.get(square, -1)))  # on its own ground
 		if walk_map.is_open(key) and not used.has(key):
 			used[key] = true
 			return walk_map.centre_of(key)

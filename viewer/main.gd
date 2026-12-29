@@ -7582,6 +7582,7 @@ func _recall_move() -> void:
 	if hub == here:
 		if not hearth_spot.is_empty() and walk_map != null:
 			walker.position = walk_map.centre_of(walk_map.nearest_walkable(hearth_spot["position"], 60))
+			scripting.call("hero_placed")
 		_recall_arrived()
 		return
 	_recall_travel(hub, Callable(self, "_arrive_by_hearth"))
@@ -7604,6 +7605,7 @@ func _recall_back() -> void:
 	if world == String(current_hero.get("world", "")):
 		if walk_map != null:
 			walker.position = walk_map.centre_of(walk_map.nearest_walkable(at, 60))
+			scripting.call("hero_placed")
 		walker.rotation.z = float(rec.get("facing", walker.rotation.z))
 		_save_hero()
 		_recall_arrived()
@@ -14871,6 +14873,7 @@ func _travel_to_waypoint(place: Dictionary) -> void:
 	portal_next_time = _now() + PORTAL_LOCK
 	if world == String(current_hero.get("world", "")) and here_waypoints.has(area):
 		walker.position = walk_map.centre_of(walk_map.nearest_walkable(here_waypoints[area], 60))
+		scripting.call("hero_placed")
 		var q: Variant = here_waypoint_turns.get(area, null)
 		if q is Quaternion or q is Vector4:
 			walker.rotation.z = 2.0 * atan2(float(q.z), float(q.w))
@@ -16630,6 +16633,7 @@ func _take_way(way: Dictionary) -> void:
 		for m: Dictionary in start_points:
 			if int(m.get("dest_entrance", -2)) == int(way["entrance"]):
 				walker.position = walk_map.centre_of(walk_map.nearest_walkable(m["position"], 60))
+				scripting.call("hero_placed")
 				walk_path = PackedVector3Array()
 				ways_armed = false
 				scripting.call("warp_done")
@@ -22375,6 +22379,8 @@ func warp_beside(piece: Node3D, to: Vector3) -> void:
 		if walk_map.is_open(cell):
 			spot = walk_map.centre_of(cell)
 	piece.position = spot
+	if piece == walker:
+		scripting.call("hero_placed")
 	actor_cells_at = -1000000  # its cell is another now
 	_move_body(piece)
 	for w: Dictionary in wanderers:
@@ -25865,6 +25871,7 @@ func _hero_respawns(how := "checkpoint") -> void:
 			death_left = 0.0
 	else:
 		walker.position = _checkpoint_spot()
+		scripting.call("hero_placed")
 	_move_body(walker)
 	_revive_life()
 	if not resource_spec[3]:  # the gained ones (Fury, Wrath) are kept as they were
@@ -28687,7 +28694,8 @@ func kill_scripted(piece: Node3D) -> bool:
 	if g == null or not is_instance_valid(piece):
 		return false
 	if monster_specs.has(piece.get_meta("actor", "")):
-		_hurt_foe(piece, INF)
+		if not piece.get_meta("dead", false):  # (a body: nothing, and nobody is told)
+			_hurt_foe(piece, INF)
 		return true
 	if traps.is_trap(piece):  # a trap comes down once, by its switch or by a script (traps.gd)
 		traps.spring(piece)

@@ -1000,6 +1000,29 @@ func _level_area_checks() -> void:
 	qside.world = "Worlds\\Town.wrl"
 	check(shown_there == "Quest\\S.qst" and String(qside.current_side()) == "",
 			"a side quest under way shows in the world it began in, not elsewhere (%s)" % shown_there)
+	var husband = QS.new()  # killed before the step that waits for it: passed in a while, not with another alive
+	husband.infos["Quest\\H.qst"] = {"type": 2, "unassigned": [{"next_step": 1, "objectives": [obj.call(4, 1, "Crypt")]}],
+			"steps": [{"uid": 1, "name": "Bowls", "sets": [{"next_step": 2, "objectives": [obj.call(3, 2, "Bowl")]}]},
+			{"uid": 2, "name": "Kill", "sets": [{"next_step": 3, "objectives": [obj.call(2, 3, "Ghost")]}]},
+			{"uid": 3, "name": "Again", "sets": [{"next_step": 9, "objectives": [obj.call(2, 4, "Ghost")]}]}]}
+	husband.side = ["Quest\\H.qst"]
+	husband.world = "Worlds\\Crypt.wrl"
+	husband.happened("area", "Crypt")
+	husband.happened("monster", "Ghost")
+	husband.happened("actor", "Bowl")
+	var steps_seen := [husband.state["Quest\\H.qst"]]
+	var later: int = Time.get_ticks_msec() + QS.SLAIN_WAIT + 100
+	husband.pass_slain(Time.get_ticks_msec(), func(_a: String) -> bool: return false)
+	husband.pass_slain(later, func(_a: String) -> bool: return true)
+	husband.world = "Worlds\\Town.wrl"
+	husband.pass_slain(later, func(_a: String) -> bool: return false)
+	husband.world = "Worlds\\Crypt.wrl"
+	steps_seen.append(husband.state["Quest\\H.qst"])
+	husband.pass_slain(later, func(_a: String) -> bool: return false)
+	steps_seen.append(husband.state["Quest\\H.qst"])
+	husband.pass_slain(later + 60000, func(_a: String) -> bool: return false)
+	steps_seen.append(husband.state["Quest\\H.qst"])
+	check(steps_seen == [2, 2, 3, 3], "a monster slain before its step passes that step, once (%s)" % [steps_seen])
 	_meter_checks(QS, obj)
 	_keys_passed_checks()
 	_leftover_call_checks()
@@ -1640,6 +1663,14 @@ func _event_checks() -> void:
 	s.actors[104.0] = {"piece": null, "marker": {"position": Vector3.ZERO, "hash": 44, "links": [], "tags": {}}, "actor": "", "name": "Friend", "away": true}
 	check(s._apart(101.0, 104.0) > 1e6 and not s._in_trigger(101.0, s._position(104.0)), "one left in another world too")
 	check(s._in_trigger(102.0, Vector3(9, 0, 0)) and not s._in_trigger(102.0, Vector3(11, 0, 0)), "a round trigger")
+	check(s._crossed(101.0, Vector3(-9, 1, 0), Vector3(9, 1, 0)) and not s._crossed(101.0, Vector3(-9, 12, 0), Vector3(9, 12, 0))
+			and not s._crossed(101.0, Vector3(9, 1, 0), Vector3(14, 1, 0)) and not s._crossed(101.0, Vector3.INF, Vector3(9, 1, 0))
+			and s._crossed(102.0, Vector3(3, -20, 0), Vector3(3, 20, 0)) and not s._crossed(102.0, Vector3(12, -20, 0), Vector3(12, 20, 0)),
+			"a trigger walked across in one frame")
+	s.hero_was = Vector3(-9, 1, 0)
+	s.hero_from = Vector3(-9, 1, 0)
+	s.hero_placed()
+	check(not s._crossed(101.0, s.hero_from, Vector3(9, 1, 0)), "a hero put elsewhere crosses nothing")
 	# a scene's handler moves it on: the phase it left hears the same event no more, the new one not yet
 	var vm: RefCounted = load("res://viewer/lua_vm.gd").new()
 	s.conductors["Scene"] = {"id": 9.0, "vm": vm, "phase": 1, "stopped": false, "proxy": 9.0, "waiting": {}, "moves_on": false,
@@ -1660,6 +1691,37 @@ func _event_checks() -> void:
 	check(s._left_of("Scene") == [1], "the sequences a saved scene still waits for")
 	check(s._called({"kind": 7, "value": 44, "text": ""}) == [104.0] and s._called({"kind": 7, "value": 0, "text": "FRIEND"}) == [104.0],
 			"the actors a trigger names, by hash and by name")
+	# two scenes wait for one trigger, walked across once: each hears it once, a phase it begins does not
+	var walker := Node3D.new()
+	var heard := []
+	s.actors[102.0].merge({"deleted": false, "alive": true, "range": ""})
+	s.quests = StepsAt.new()
+	var waits := func(h: String) -> Dictionary: return {"msg": {"event": s.EV_TRIGGER_ENTERED, "filters": [f.call(7, 0, "ball")]},
+			"handler": h, "repeat": true, "seq": 0, "near_next": Time.get_ticks_msec() + 60000, "triggers": [102.0]}
+	for h: String in ["D", "E", "F"]:
+		vm.globals.set_value(h, func(_a: Array) -> Array:
+			heard.append(h)
+			if h == "D":
+				s.conductors["One"]["phase"] = 2
+				s.conductors["One"]["listen"] = [waits.call("F")]
+			return [])
+	s.conductors.clear()
+	for of: Array in [["One", "D"], ["Two", "E"]]:
+		s.conductors[of[0]] = {"id": 9.0, "vm": vm, "phase": 1, "stopped": false, "proxy": 9.0, "waiting": {}, "moves_on": false,
+				"info": {"phases": []}, "global": [], "listen": [waits.call(of[1])]}
+	for y: float in [-14.0, 14.0, 14.0, 14.0, 14.0]:
+		walker.position = Vector3(3, y, 0)
+		s._conductor_triggers(walker)
+	check(heard == ["D", "E"], "one crossing told once to each that waited (%s)" % [heard])
+	walker.position = Vector3(3, -14, 0)
+	for i in 3:
+		s._conductor_triggers(walker)
+	check(heard == ["D", "E", "F", "E"], "... the way back to the new phase too (%s)" % [heard])
+	s.hero_placed()
+	walker.position = Vector3(3, 14, 0)
+	s._conductor_triggers(walker)
+	check(heard.size() == 4, "... a hero put across is not told")
+	walker.free()
 	s.actors[105.0] = {"piece": null, "marker": {"position": Vector3.ZERO, "hash": 44}, "actor": "", "name": "Other"}
 	check(s._called({"kind": 7, "value": 44, "text": ""}) == [104.0, 105.0], "and one come later")
 	# a cursed chest's wave: its spawners, one with no limit, are its group till a script kills them

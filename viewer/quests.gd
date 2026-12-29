@@ -113,6 +113,8 @@ var _orders := {}              # quest -> step_order, cached
 var _place_now := -1           # current_place, cached until the state changes
 var _active := {}              # range path -> range_active, cached until the state changes
 var _talk_waits := {}          # range path -> waits_for_talk, cached until the state changes
+var slain := {}                # event quest under way -> {monster's actor: true}, killed since it began for no step
+var entered := {}              # event quest under way -> when its step began (ms)
 var _moved := false            # a step changed in this event: the world and the area are told again
 var _depth := 0                # happened() nesting (a quest complete is an event of its own)
 
@@ -271,6 +273,7 @@ func restore(quests: Array, game_flags: Array = [], new_game := false) -> void:
 	flags.clear()
 	if new_game:
 		meters.clear()  # (no save keeps them)
+		slain.clear()
 		heard.clear()  # (main adds the hero's own)
 	var kept := {}  # quest -> its saved counters, when its step is the one kept
 	for e: Dictionary in quests:
@@ -682,6 +685,10 @@ func awaits_talk(conversation: String) -> bool:
 ## "monster_in_area" (level area path), "flag" (game flag name), "player_flag", "event" (event name),
 ## "quest" (quest path, completed), "item" (item name, picked up or given), "hero_died", "item_used".
 func happened(kind: String, what: String) -> void:
+	if kind == "monster":
+		for q: String in state:
+			if int(state[q]) >= 0 and int(info(q).get("type", -1)) == SIDE_TYPE and not _wants(q, kind, what):
+				(slain.get_or_add(q, {}) as Dictionary)[what] = true
 	if kind == "conversation":
 		heard[what] = true
 	if kind == "flag":
@@ -968,8 +975,54 @@ func _matches(quest: String, o: Dictionary, kind: String, what: String) -> bool:
 	return false
 
 
+## Whether the quest's current step has an objective this counts for.
+func _wants(quest: String, kind: String, what: String) -> bool:
+	return _sets_of(quest, int(state.get(quest, START))).any(func(s: Dictionary) -> bool:
+		return int(s["next_step"]) >= 0 and (s["objectives"] as Array).any(func(o: Dictionary) -> bool:
+			return _matches(quest, o, kind, what)))
+
+
+## An event's step waiting for the death of one monster that died earlier in the same event (the husband's
+## ghost, slain before the last bowl is opened) passes, SLAIN_WAIT after it began and with none of its kind
+## alive (`lives`, actor -> bool), while the hero is in the event's world. Ours: the game counts only what happens in the step, and is stuck there.
+const SLAIN_WAIT := 20000  # (a scene may still put another out)
+
+
+func pass_slain(now: int, lives: Callable) -> void:
+	for q: String in slain.keys():
+		var step := int(state.get(q, START))
+		if step < 0 or failed.has(q) or not entered.has(q):
+			slain.erase(q)
+			entered.erase(q)
+			continue
+		if now - int(entered[q]) < SLAIN_WAIT or String(side_world.get(q, "")) != world:
+			continue
+		var sets := _sets_of(q, step)
+		for si in sets.size():
+			if int(sets[si]["next_step"]) < 0:
+				continue
+			var counted := false
+			for o: Dictionary in sets[si]["objectives"]:
+				var who := String(o["targets"][0])
+				if int(o["kind"]) == 2 and _needed(o) == 1 and (slain[q] as Dictionary).has(who) \
+						and not objective_met(q, si, o) and not lives.call(who):
+					_count(_key(q, step, str(si), o), o)
+					(slain[q] as Dictionary).erase(who)  # for one step
+					counted = true
+			if counted:
+				if _count_set(q, step, si, sets[si], "", ""):
+					_enter(q, int(sets[si]["next_step"]))
+					happened("", "")  # the next step is told where the hero stands
+				else:
+					changed.emit()
+				break
+
+
 func _enter(quest: String, step: int) -> void:
 	var old := int(state.get(quest, START))
+	entered[quest] = Time.get_ticks_msec()
+	if old < 0:
+		slain.erase(quest)
 	if old >= 0:
 		step_completed.emit(quest, old)
 	var steps := step_order(quest)

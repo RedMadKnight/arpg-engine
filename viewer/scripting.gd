@@ -808,6 +808,7 @@ var begun_here: Array = []  # the scenes the world's own markers began, to be to
 ## The last world's actors are gone (its scenes for the whole act go on): what the quests tell while the
 ## next one is not built yet is not for them.
 func leave_world() -> void:
+	hero_placed()
 	for id: Variant in queues:
 		for act: Dictionary in queues[id]:
 			if String(act["name"]) in ["QActorEventSend", "QActorEventSendToActor"] and act["call"] is Callable \
@@ -1428,6 +1429,8 @@ func _stop_conductor(name: String) -> void:
 ## the name as a string-hash filter): the marker of that name, by its hash, and its reach. With an
 ## actor filter (4) it waits for that kind of actor instead (Cain reaching CainTrigger after his jump,
 ## a skeleton reaching the bridge's SkeletonKillNode).
+## Each keeps where the hero was when it was last looked at ("from"): one that fires changes the lists, the
+## rest wait for the next frame and miss nothing; one made by it starts from where the hero is now.
 func _conductor_triggers(hero: Node3D) -> void:
 	for name: String in conductors.keys():
 		var c: Dictionary = conductors[name]
@@ -1453,6 +1456,9 @@ func _conductor_triggers(hero: Node3D) -> void:
 						l["entrant"] = "Actor\\%s.acr" % String(g.call("sno_name", 1, int(msg["filters"][1]["value"])))
 				if not l.has("in"):
 					l["in"] = {}  # trigger -> who is in it
+				if int(l.get("placed", -1)) != placed_count or (l["from"] as Vector3).distance_to(hero.position) >= CROSS_MOST:
+					l["placed"] = placed_count
+					l["from"] = hero.position
 				for tid: Variant in l.get("triggers", []):  # (a link group may have several: the three winches of a lift)
 					if not (tid is float) or not _active(tid):
 						continue
@@ -1463,6 +1469,7 @@ func _conductor_triggers(hero: Node3D) -> void:
 					if told != null:
 						_fire_conductor(name, int(msg["event"]), [tid, told], func(m: Dictionary) -> bool: return is_same(m, msg))
 						return  # the lists changed: the rest on the next frame
+				l["from"] = hero.position
 
 
 ## Who is in a trigger now of those its message waits for: the hero, or the actors of the kind it names
@@ -1472,7 +1479,7 @@ const ENTRANTS_MS := 200
 
 func _entrants(l: Dictionary, tid: float, hero: Node3D) -> Array:
 	if String(l["entrant"]).is_empty():
-		return [PLAYER] if _in_trigger(tid, hero.position) else []
+		return [PLAYER] if _crossed(tid, l["from"], hero.position) else []
 	var now := Time.get_ticks_msec()
 	if now >= int(l.get("entrants_next", 0)):
 		l["entrants_next"] = now + ENTRANTS_MS
@@ -1510,6 +1517,39 @@ static func changed_in(was: Array, there: Array, leaving: bool) -> Variant:
 ## Whether a place is within a trigger: its box (OBB Radius: half its sides, turned as its marker) or the
 ## circle of its radius, by its detector's type (_box_of); within TRIGGER_HIGH up or down (ours).
 const TRIGGER_HIGH := 25.0
+
+
+## Whether the way from one place to another touches a trigger (Envy's hall has one 2 units thick across its
+## entrance). Farther than CROSS_MOST is no walk of one frame: a portal, a warp (ours).
+const CROSS_MOST := 30.0
+var hero_was := Vector3.INF
+var hero_from := Vector3.INF
+var placed_count := 0  # how often the hero was put somewhere: a listener's own "from" of before is void
+
+
+## The hero was put somewhere (a portal, a warp, another world), not walked there: nothing between is crossed.
+func hero_placed() -> void:
+	hero_was = Vector3.INF
+	hero_from = Vector3.INF
+	placed_count += 1
+
+
+func _crossed(id: float, from: Vector3, to: Vector3) -> bool:
+	if _in_trigger(id, to):
+		return true
+	if not from.is_finite() or from.is_equal_approx(to):
+		return false
+	var a: Dictionary = actors[id]
+	var at := _position(id)
+	var box := _box_of(a)
+	if box == Vector3.ZERO:
+		var near := Geometry2D.get_closest_point_to_segment(Vector2(at.x, at.y), Vector2(from.x, from.y), Vector2(to.x, to.y))
+		var along := Vector2(from.x, from.y).distance_to(near) / maxf(Vector2(from.x, from.y).distance_to(Vector2(to.x, to.y)), 0.001)
+		return _in_trigger(id, Vector3(near.x, near.y, lerpf(from.z, to.z, minf(along, 1.0))))
+	var turn: Quaternion = (a["marker"] as Dictionary).get("rotation", Quaternion.IDENTITY)
+	var back := Quaternion.IDENTITY if turn.length_squared() < 1e-12 else turn.normalized().inverse()
+	var half := Vector3(box.x, box.y, maxf(box.z, TRIGGER_HIGH))
+	return AABB(-half, half * 2.0).intersects_segment(back * (from - at), back * (to - at)) != null
 
 
 func _in_trigger(id: float, p: Vector3) -> bool:
@@ -2124,6 +2164,22 @@ const SPAWN_LOOK_MS := 100
 var spawn_look_at := 0
 
 
+var slain_due := 0  # when the events' steps are next asked for a monster killed too early (Quests.pass_slain)
+
+
+## Whether a monster of this kind lives in the world or waits in it, a spawner's to come as well.
+func _lives(actor: String) -> bool:
+	for id: float in actors:
+		var a: Dictionary = actors[id]
+		if not bool(a["alive"]) or a.get("deleted", false):
+			continue
+		if String(a["actor"]) == actor or spawners.has(id) and not _ran_out(id) and _may_put_out(a, actor):
+			return true
+	return (main.world_actors as Array).any(func(p: Variant) -> bool:
+		return is_instance_valid(p) and String(p.get_meta("actor", "")) == actor and p.get_meta("creature", false) \
+				and not p.get_meta("dead", false))
+
+
 func _process(_delta: float) -> void:
 	if main == null or g == null:
 		return
@@ -2131,6 +2187,9 @@ func _process(_delta: float) -> void:
 	if not timed.is_empty():
 		_timed_tick(now)
 	_conductor_beats(now)
+	if now >= slain_due and quests != null and not (quests.slain as Dictionary).is_empty():
+		slain_due = now + 1000
+		quests.pass_slain(now, _lives)
 	_step_queues()
 	gates.step(now)
 	_step_node_paths()
@@ -2161,6 +2220,9 @@ func _process(_delta: float) -> void:
 	var hero: Node3D = main.walker
 	if hero == null or not is_instance_valid(hero):
 		return
+	# where the hero was when the triggers were last looked at: a thin one is not stepped over in a slow frame
+	hero_from = hero_was if hero_was.distance_to(hero.position) < CROSS_MOST else hero.position
+	hero_was = hero.position
 	for w: Array in watched:
 		if now < int(w[5]):
 			continue  # far from the hero: not looked at again before the hero could be there
@@ -2228,7 +2290,8 @@ func _process(_delta: float) -> void:
 		# (a range counts as far up and down too: Alaric, heard 300 away, stands far below his key boxes)
 		var high := maxf(TRIGGER_HIGH, reach) if ev == EV_IN_RANGE else TRIGGER_HIGH
 		var now_in := d <= reach and absf(body.position.z - at.z) < high \
-				and (ev == EV_IN_RANGE or _in_trigger(centre, body.position))
+				and (ev == EV_IN_RANGE or _in_trigger(centre, body.position)) \
+				or body == hero and ev != EV_IN_RANGE and _crossed(centre, hero_from, hero.position)
 		var was_in := inside.has(key)
 		if now_in and not was_in:
 			inside[key] = true
@@ -2251,7 +2314,7 @@ func _process(_delta: float) -> void:
 				apply_ranges()
 	_conductor_triggers(hero)
 	for tg: Array in trigger_goals.duplicate():
-		if _in_trigger(tg[0], hero.position):
+		if _crossed(tg[0], hero_from, hero.position):
 			if not String(tg[2]).is_empty() and not _escort_near(String(tg[2]), hero.position):
 				continue  # the one escorted is not with the hero: the trigger does not count yet
 			_note("entered " + String(tg[1]))
@@ -3372,6 +3435,19 @@ func _spent(id: float) -> bool:
 
 ## Milliseconds from a spawner's Min and Delta tags (ticks): Min plus a random part of Delta.
 ## Puts out `monster` at `at` as a script actor in `groups` (hashes); its id, or -1.
+
+
+## Whether a spawner may put this kind out (one of an encounter's: any with a weight).
+func _may_put_out(a: Dictionary, actor: String) -> bool:
+	var tags: Dictionary = a["marker"].get("tags", {})
+	var own: Dictionary = (g.call("actor_info", String(a["actor"])) as Dictionary).get("sno_tags", {})
+	for sno: int in [int(tags.get(TAG_SPAWN_ENCOUNTER, -1)), int(own.get(ACTOR_TAG_SPAWN_ENCOUNTER, -1))]:
+		if sno > 0 and (main.call("_encounter_options", g, sno) as Array).any(func(o: Array) -> bool:
+				return String(o[0]) == actor and int(o[1]) > 0):
+			return true
+	return _spawner_creature(a, tags) == actor
+
+
 ## What a spawner puts out: its marker's Spawn Actor SNO, Spawn Monster SNO (that record's actor) or Spawn
 ## Encounter (one of its actors, by their weights), else the same tags of the spawner actor itself (the
 ## grave robbers of the Scoundrel's farm are an encounter), else the actor its name tells of (ours).

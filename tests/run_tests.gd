@@ -2039,6 +2039,22 @@ func _event_checks() -> void:
 	walker.position = Vector3(3, 14, 0)
 	s._conductor_triggers(walker)
 	check(heard.size() == 4, "... a hero put across is not told")
+	# a trigger's pulse: told of those in it for as long as they are there, a while apart
+	var pulses := []
+	vm.globals.set_value("P", func(a: Array) -> Array:
+		pulses.append([a[2], a[3].get_value(1.0)])
+		return [])
+	var beat: Dictionary = waits.call("P")
+	beat["msg"]["event"] = s.EV_TRIGGER_PULSE
+	s.conductors["One"].merge({"waiting": {}, "listen": [beat]}, true)
+	for y: float in [40.0, 0.0, 0.0]:
+		walker.position = Vector3(3, y, 0)
+		s.hero_placed()
+		s._conductor_triggers(walker)
+	(beat["pulse_next"] as Dictionary).clear()
+	s._conductor_triggers(walker)
+	check(pulses == [[102.0, 1.0], [102.0, 1.0]], "a trigger's pulse, again while the hero stands in it (%s)" % [pulses])
+	s.conductors["One"]["listen"] = []
 	walker.free()
 	s.actors[105.0] = {"piece": null, "marker": {"position": Vector3.ZERO, "hash": 44}, "actor": "", "name": "Other"}
 	check(s._called({"kind": 7, "value": 44, "text": ""}) == [104.0, 105.0], "and one come later")

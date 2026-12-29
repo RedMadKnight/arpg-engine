@@ -37,6 +37,7 @@ const EV_ENTERED_WORLD := 38
 const EV_IN_RANGE := 40
 const EV_TRIGGER_ENTERED := 41
 const EV_TRIGGER_EXITED := 42
+const EV_TRIGGER_PULSE := 43     # Trigger Pulse Actors In Bounds: told again and again (the trigger, a list of those in it)
 const EV_HEALTH_RANGE := 5        # Actor Health Entered Range (filter 3: the range of its life's share)
 const EV_ENTERED_AREA := 39       # Player Entered Level Area (filter 6: the level area)
 const EV_TIMED_ELAPSED := 44      # Timed Event Time Elapsed (filters 23: the timed event, 13: ticks)
@@ -91,7 +92,7 @@ const SPAWN_REACH := 70.0
 const WAVE_REACH := 100.0     # an idle spawner this near a group's last kill still keeps the group (ours)     # spawners put out their monsters when the hero is this near (ours)
 const TOLD_EVENTS := [EV_ACTOR_KILLED, EV_DAMAGED, EV_SPAWNED, EV_HEALTH_RANGE, EV_GIZMO, EV_CAN_OPERATE, EV_DOOR_OPENED, EV_GATE_OPENED, EV_USER]  # (tell)
 const FILTER_WORLD := 26
-const PLACE_EVENTS := [EV_TRIGGER_ENTERED, EV_IN_RANGE, EV_TRIGGER_EXITED, EV_HEART_BEAT]
+const PLACE_EVENTS := [EV_TRIGGER_ENTERED, EV_IN_RANGE, EV_TRIGGER_EXITED, EV_TRIGGER_PULSE, EV_HEART_BEAT]
 
 var main: Node = null
 var g: Object = null
@@ -1725,7 +1726,7 @@ func _conductor_triggers(hero: Node3D) -> void:
 						_fire_conductor(name, EV_IN_RANGE, [near, PLAYER, _reach({"marker": {}}, msg)], func(m: Dictionary) -> bool: return is_same(m, msg))
 						return
 					continue
-				if int(msg["event"]) != EV_TRIGGER_ENTERED and int(msg["event"]) != EV_TRIGGER_EXITED:
+				if int(msg["event"]) not in [EV_TRIGGER_ENTERED, EV_TRIGGER_EXITED, EV_TRIGGER_PULSE]:
 					continue
 				if Time.get_ticks_msec() >= int(l.get("near_next", 0)):  # looked for again each second: one may come later
 					l["near_next"] = Time.get_ticks_msec() + 1000
@@ -1744,6 +1745,13 @@ func _conductor_triggers(hero: Node3D) -> void:
 						continue
 					var was: Array = l["in"].get(tid, [])
 					var there := _entrants(l, tid, hero)
+					if int(msg["event"]) == EV_TRIGGER_PULSE:
+						var next: Dictionary = l.get_or_add("pulse_next", {})
+						if there.is_empty() or Time.get_ticks_msec() < int(next.get(tid, 0)):
+							continue
+						next[tid] = Time.get_ticks_msec() + PULSE_MS
+						_fire_conductor(name, EV_TRIGGER_PULSE, [tid, _table(there)], func(m: Dictionary) -> bool: return is_same(m, msg))
+						return
 					var told: Variant = changed_in(was, there, int(msg["event"]) == EV_TRIGGER_EXITED)
 					l["in"][tid] = was
 					if told != null:
@@ -1755,6 +1763,7 @@ func _conductor_triggers(hero: Node3D) -> void:
 ## Who is in a trigger now of those its message waits for: the hero, or the actors of the kind it names
 ## (looked for among all ENTRANTS_MS apart, ours).
 const ENTRANTS_MS := 200
+const PULSE_MS := 1000  # between two pulses of a trigger (ours)
 
 
 func _entrants(l: Dictionary, tid: float, hero: Node3D) -> Array:
@@ -2736,6 +2745,12 @@ func _process(_delta: float) -> void:
 				and (ev == EV_IN_RANGE or _in_trigger(centre, body.position)) \
 				or body == hero and ev != EV_IN_RANGE and _crossed(centre, hero_from, hero.position)
 		var was_in := inside.has(key)
+		if ev == EV_TRIGGER_PULSE:
+			if now_in and now >= int(beats.get(key, 0)):
+				beats[key] = now + PULSE_MS
+				if not _heard_out(id, msg):
+					_run(v["vm"], String(msg["handler"]), [id, 0.0, centre, _table([who])], label)
+			continue
 		if now_in and not was_in:
 			inside[key] = true
 			if ev != EV_TRIGGER_EXITED and not _heard_out(id, msg):

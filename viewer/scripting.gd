@@ -1297,6 +1297,8 @@ func _catch_up(name: String) -> void:
 	if c.is_empty() or c["stopped"]:
 		return
 	for l: Dictionary in (c["listen"] as Array).duplicate():
+		if l.get("heard", false):
+			continue  # it began to listen just before the event was told
 		var msg: Dictionary = l["msg"]
 		var ev := int(msg["event"])
 		if ev == EV_GATE_OPENED:  # a gate raised on an earlier visit
@@ -1601,6 +1603,7 @@ func _fire_conductor(name: String, event: int, args: Array, check: Callable) -> 
 				continue
 			var in_phase: bool = is_same(list, c["listen"])
 			var phase := int(c["phase"])
+			l["heard"] = true
 			if not l["repeat"]:
 				list.erase(l)
 				if in_phase:
@@ -2051,6 +2054,7 @@ func _run(vm: Lua, handler: String, args: Array, label: String, of: Array = []) 
 	var fn: Variant = vm.globals.get_value(handler)
 	if fn == null:
 		return
+	handlers_running += 1
 	var th: Lua.LuaThread = vm.start(fn, args, label)
 	if not of.is_empty():
 		th.set_meta("of", of)  # a conductor's sequence: [conductor, phase, sequence] (_cut_sequences)
@@ -2059,7 +2063,8 @@ func _run(vm: Lua, handler: String, args: Array, label: String, of: Array = []) 
 	th.set_meta("self", script_self)
 	entered_handler = handler.begins_with("On_Trigger_On_Actor_Entered")
 	var past := telling_past
-	vm.resume(th)
+	_resume(vm, th)
+	handlers_running -= 1
 	th.set_meta("past", telling_past)
 	telling_past = past
 	script_self = before
@@ -2067,6 +2072,7 @@ func _run(vm: Lua, handler: String, args: Array, label: String, of: Array = []) 
 	if handler == "OnGizmoCanOperate" and th.suspended == null and not th.results.is_empty() and is_same(th.results[0], false):
 		refused = true
 	_after(vm, th)
+	_handlers_done()
 
 
 ## A callout a trigger plays as the hero walks in (Player_EnteredGame_Callout's greeting in New
@@ -2143,11 +2149,12 @@ func _process(_delta: float) -> void:
 			var of_self: Lua.LuaThread = t["thread"]
 			script_self = of_self.get_meta("self") if of_self.has_meta("self") else null
 			telling_past = of_self.get_meta("past", false)
-			vm.resume(t["thread"], [])
+			_resume(vm, t["thread"], [])
 			of_self.set_meta("past", telling_past)
 			telling_past = false
 			script_self = null
 			_after(vm, t["thread"])
+			_handlers_done()
 			var th: Lua.LuaThread = t["thread"]
 			if th.has_meta("of") and th.suspended == null and conductors.has(th.get_meta("of")[0]):
 				_phase_done(String(th.get_meta("of")[0]), int(th.get_meta("of")[1]))
@@ -2485,13 +2492,38 @@ func _leaves_groups(a: Dictionary, at: Vector3, by: float, thing := false, again
 				quests.happened("group", name)
 			_note("group %d killed" % gh)
 			groups_dead[gh] = true
-			var said: Variant = _group_said(gh)
-			for other: float in actors.keys():
-				_fire(other, EV_GROUP_KILLED, [said, by], func(msg: Dictionary) -> bool:
-					for f: Dictionary in msg["filters"]:
-						if int(f["kind"]) == FILTER_GROUP:
-							return _signed(int(f["value"])) == gh
-					return true)
+			if handlers_running > 0:
+				told_after.append(_tell_group_killed.bind(gh, by))
+			else:
+				_tell_group_killed(gh, by)
+
+
+## The scripts hear of a group killed. By a script itself: once that one has run (it kills the Jar of Souls'
+## spawners, then locks the jar, and the scene's part that hears of the group unlocks it).
+var handlers_running := 0  # script handlers now under way, one within another
+var told_after: Array[Callable] = []
+
+
+func _tell_group_killed(gh: int, by: float) -> void:
+	var said: Variant = _group_said(gh)
+	for other: float in actors.keys():
+		_fire(other, EV_GROUP_KILLED, [said, by], func(msg: Dictionary) -> bool:
+			for f: Dictionary in msg["filters"]:
+				if int(f["kind"]) == FILTER_GROUP:
+					return _signed(int(f["value"])) == gh
+			return true)
+
+
+## Runs a script's thread on; what was put off till no script runs is told by _handlers_done after it.
+func _resume(vm: Lua, th: Lua.LuaThread, args: Array = []) -> void:
+	handlers_running += 1
+	vm.resume(th, args)
+	handlers_running -= 1
+
+
+func _handlers_done() -> void:
+	while handlers_running == 0 and not told_after.is_empty():
+		(told_after.pop_front() as Callable).call()
 
 
 ## Whether an actor is a monster the world was built with, there now (the Templar's captors).

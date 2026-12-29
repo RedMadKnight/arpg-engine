@@ -1729,6 +1729,11 @@ func _show_native_world(name: String) -> void:
 	trim_task = WorkerThreadPool.add_task(func() -> void: ClassDB.class_call_static(&"D3Game", &"trim_memory"))
 	_warm_flash(root)
 	laid_world = w.has("dungeon")
+	cap_scenes.clear()
+	var laid_scenes: Array = (w.get("dungeon", {}) as Dictionary).get("placed", [])
+	for i in laid_scenes.size():
+		if laid_scenes[i].get("cap", false):
+			cap_scenes[i] = true
 	start_points = starts_in_order(start_points, (w.get("dungeon", {}) as Dictionary).get("placed", []))
 	lines.append(_place_navigation(g, root, scenes))
 	if walker != null:  # the models about where the hero stands, before the world shows
@@ -3804,6 +3809,7 @@ const TOWN_WAYPOINT := "Waypoint_Town"
 const SAVE_EVERY := 20.0                   # seconds between saves of the hero being played
 var current_hero := {}                     # the hero being played (heroes.gd), empty in the viewer
 var start_points: Array = []               # the world's start location markers
+var cap_scenes := {}                       # a generated world's caps (_empty_caps), by scene index
 var laid_world := false                    # the world's scenes were laid out by the generator (dungeon.gd)
 var town_waypoints: Array = []
 var save_clock := 0.0
@@ -15528,8 +15534,8 @@ func _make_elite(piece: Node3D, rank: String, rolled: Array, name := "") -> void
 ## rare, followed by one of its monster file's minion groups and the group's rare minion items (those
 ## spawn only so); a unique once a world. The squares counted are the spawnable ones (walk bit, no
 ## NoSpawn bit, outside the no-spawn circles), each in its own level area (_spawn_scenes; braki2 129).
-## Ours: only the monster teams' groups; only the ground the hero can reach (the largest walkable
-## area) counted; where a pack's members stand; the seed (the hero, the world and its
+## Ours: only the monster teams' groups; only the ground the hero can reach (the largest walkable area
+## and every other with a start, a way or a waypoint in it: the Highlands, Old Tristram; WalkMap.areas_reached) counted; where a pack's members stand; the seed (the hero, the world and its
 ## layout: the same packs each time it is built).
 func _populate() -> void:
 	if population_due.is_empty() or walker == null or walk_map == null or menus.call("is_loading"):
@@ -15569,8 +15575,11 @@ func _populate() -> void:
 	var squares: Array = []
 	var barred := _spawn_circle_squares()
 	var masked := not walk_map.spawn_slots.is_empty()  # (no navigation flags read: every walkable square)
+	var reached := walk_map.areas_reached(here_waypoints.values() + (start_points + ways).filter(
+			func(m: Dictionary) -> bool: return not cap_scenes.has(int(m.get("scene", -1)))).map(
+			func(m: Dictionary) -> Vector3: return m["position"]))
 	for key: Vector2i in walk_map.component:
-		if walk_map.component[key] == walk_map.largest and (not masked or walk_map.spawn_slots.has(key)) \
+		if reached.has(walk_map.component[key]) and (not masked or walk_map.spawn_slots.has(key)) \
 				and not barred.has(key):
 			squares.append(key)
 	if squares.is_empty():

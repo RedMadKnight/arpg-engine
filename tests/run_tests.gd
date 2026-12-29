@@ -1703,11 +1703,31 @@ func _event_checks() -> void:
 	check(s.quests.told == [["group", "Wave"]], "... and is killed with the last")
 	s._leaves_groups(s.actors[202.0], Vector3.ZERO, s.PLAYER, true, false)
 	check(s.quests.told.size() == 1, "... a barrel of it broken later does not tell it again")
+	# a script that kills a group's last hears of it only once it has run (the Jar of Souls' lock)
+	var order := []
+	vm.globals.set_value("Kills", func(_a: Array) -> Array:
+		s._leaves_groups(s.actors[202.0], Vector3.ZERO, -1.0, true)
+		order.append("ran")
+		return [])
+	vm.globals.set_value("Heard", func(_a: Array) -> Array:
+		order.append("heard")
+		return [])
+	s.vms["Script\\Chest.scr"] = {"vm": vm, "messages": [{"event": s.EV_GROUP_KILLED, "handler": "Heard", "filters": []}]}
+	s._run(vm, "Kills", [202.0], "kills")
+	check(order == ["ran", "heard"], "a group killed by a script is told once the script has run (%s)" % [order])
 	s.free()
 
 
 ## What stands in a passage: a chest never closes it, a prop's mesh takes only the ground it stands on.
 func _blocking_checks() -> void:
+	var parts := WalkMap.new()  # a big area, one with a waypoint, one with nothing
+	for x in 20:
+		if x != 10 and x != 14:
+			parts.heights[Vector2i(x, 0)] = 0.0
+	parts._label_areas()
+	var ids := [parts.component[Vector2i(0, 0)], parts.component[Vector2i(12, 0)], parts.component[Vector2i(18, 0)]]
+	var got := parts.areas_reached([parts.centre_of(Vector2i(12, 0))], 2)
+	check(got.has(ids[0]) and got.has(ids[1]) and not got.has(ids[2]), "monsters stand in every area a hero gets to (%s of %s)" % [got, ids])
 	var map := WalkMap.new()
 	for x in 20:
 		for y in 3:

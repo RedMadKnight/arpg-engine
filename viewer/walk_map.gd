@@ -154,6 +154,17 @@ func _label_areas() -> void:
 			largest = id
 
 
+## The connected areas a hero gets to: the largest, and each that holds one of `points` (where heroes
+## arrive and leave) within `reach` squares. Area number -> true.
+func areas_reached(points: Array, reach := 20) -> Dictionary:
+	var out := {largest: true}
+	for p: Vector3 in points:
+		var id := int(component.get(nearest_walkable(p, reach), -1))
+		if id >= 0:
+			out[id] = true
+	return out
+
+
 ## The squares whose centres lie in an object's footprint: a rectangle (centre, half size) in the
 ## object's own space, placed by `xf` (game space), grown by half a square so a thin gate still covers
 ## a row.

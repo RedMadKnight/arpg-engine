@@ -1198,9 +1198,8 @@ The game's own windows are used in place of ours once the game folder is open:
   conversation). Every other line (a scene's, a float, the hero's own) shows in a strip of ours
   at the bottom, over the hero's bar, with the speaker's portrait and name, not over the speaker's
   head (the user's choice; Quest Dialog Subtitles off hides it). The portrait is the speaker's
-  face, live, as the game's (the game files hold no portrait images): a camera of ours in a view of
-  the same world at the speaker's head, from the side of whom it speaks to (its own front when it
-  speaks to no one).
+  own picture in the game's files (its actor's Portrait Image tag, a frame of the `2DUIPortraits`
+  atlases); an actor that names none has no picture.
 - **lore journal** (`Lore.ui`, J, and the bar's journal button): the entries learnt, by title; a
   click shows the entry's text (its conversation's lines) with List and Listen (read aloud). Ours:
   the order (as learnt); the game's sorting box is not used.
@@ -2131,9 +2130,10 @@ text) and Goodbye; otherwise it says one of its other conversations (kinds 2, 9,
 follow each other over their speakers' heads (the hero, the actor, or a placed alternate NPC) for
 their English display time, with the hero's class and gender variant, the text from
 `StringList\Conv_<name>.stl` in the viewer's locale (labels `Line<uid>` with d3sno's suffix order),
-and the voice from the conversation's bank `D_<name>`: the bank holds one sample per spoken line in
-an order the files do not give, so each line takes the unused sample whose length is nearest its
-display time. Conditions are not evaluated (a conditional node takes its true branch). The index of
+and the voice from the conversation's bank `D_<name>`: a sample's hash is
+that of its name, the line's number in three digits and who says it (`002monkf`, `004cain`,
+`002hireling_templar`). A line whose variants are all for other classes or genders is left out, and a
+participant's (a follower's) when it is not there; a script's condition is not evaluated (its true branch). The index of
 which actors take part in which conversations is built once per session (about 4 s, while the world
 loads).
 

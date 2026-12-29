@@ -110,9 +110,10 @@ const SPAWN_TAGS := [0x47100, 0x47108, 0x64800, 0x47200]
 const TAG_SPAWN_FIRST := 0x64800  # Spawn 1 .. Spawn 10
 const TAG_SPAWN_LAST := 0x64845
 const TAG_GETTING_SUMMONED := 0x111d1
-## An actor's walk: Town Walk, else Walk, else Run, else Sprint (0x11084: the crawling zombies move
-## only so; d3sno's tag names, the order ours).
-const MOVING_TAGS := [TAG_TOWN_WALK, TAG_WALK, TAG_RUN, 0x11084]
+const TAG_PORTRAIT := 0x10606  # Portrait Image: a UI image handle
+## An actor's walk: Walk, else Town Walk (its walk in a town: _play_move), else Run, else Sprint (0x11084:
+## the crawling zombies move only so; d3sno's tag names, the order past the walks ours).
+const MOVING_TAGS := [TAG_WALK, TAG_TOWN_WALK, TAG_RUN, 0x11084]
 ## An actor's standing animation: Neutral, else Unalert Neutral, else Emote Idle (0x64208), else
 ## Talk 1 (0x111b0), else Gizmo State 1 (0x11210), else Job (0x11160): New Tristram's grave digger
 ## and the duelling NPC have only Emote Idle and Talk, the craftsmen's stations (forge, anvil, the
@@ -348,23 +349,17 @@ func _ready() -> void:
 		if who == walker:
 			return String(current_hero.get("name", ""))
 		return _display_name(String(who.get_meta("actor", "")))
-	talk.stand_in_of = func(actor: String, stage: Node3D) -> Node3D:  # a speaker not in the world: its model
+	talk.is_actor = func(actor: String) -> bool:  # a speaker not in the world
 		var g := _native_game()
-		if g == null or not g.call("has", actor):
+		return g != null and bool(g.call("has", actor))
+	talk.follower = func() -> Node3D:
+		return follower_piece if is_instance_valid(follower_piece) and not follower_piece.get_meta("dead", false) else null
+	talk.portrait_of = func(who: Node3D) -> Texture2D:
+		var g := _native_game()
+		var actor := String(who.get_meta("actor", ""))
+		if g == null or actor.is_empty() or not g.call("has", actor):
 			return null
-		var info: Dictionary = g.call("actor_info", actor)
-		var app := String(info.get("appearance", ""))
-		if app.is_empty():
-			return null
-		var piece := _world_piece(g, app, info.get("looks", []), actor)
-		if piece == null:
-			return null
-		piece.set_meta("actor", actor)
-		piece.set_meta("app", app)
-		stage.add_child(piece)
-		if _play_world_animation(g, piece, app, _tagged_animation(info, STANDING_TAGS)):
-			world_players.pop_back()  # posed in the portrait's stage, not one of the world's
-		return piece
+		return UiDialogLib.frame_of(int(((g.call("actor_info", actor) as Dictionary).get("tags", {}) as Dictionary).get(TAG_PORTRAIT, 0)))
 	talk.strip_lift = func() -> float:  # the lines' strip: over the status line, over the hero's bar
 		return float(STATUS_LIFT[0] if current_hero.is_empty() else STATUS_LIFT[1]) + 26.0
 	add_child(talk)
@@ -17927,6 +17922,7 @@ func _pet_attributes(e: Dictionary, base: Dictionary, powers: Dictionary) -> voi
 func _step_hero_pets(delta: float) -> void:
 	if hero_pets.is_empty():
 		return
+	stepped = delta
 	var now := _now()
 	pet_update_left -= delta
 	var base := {}
@@ -18036,8 +18032,7 @@ func _pet_walk(w: Dictionary, piece: Node3D, delta: float, to: Vector3) -> void:
 			path = PackedVector3Array([to])
 		w["path"] = path
 		_wake_stand(_native_game(), w["piece"])  # a sleeper that walks is up for good
-		if player.current_animation != &"walk":
-			player.play(&"walk", BLEND_TIME)
+		_play_first(piece, player, _run_moves())
 	_advance(w, piece, player, maxf(_move_speed(player, WANDER_SPEED), WALK_SPEED) * float(w["scale"]) * delta)
 
 
@@ -21562,10 +21557,10 @@ static func permutation_pick(weights: Array, roll: float) -> int:
 
 
 ## How fast a character moves: the speed its walk (or run) animation names, else `fallback`.
-static func _move_speed(player: AnimationPlayer, fallback: float) -> float:
-	if player == null or not player.has_animation(&"walk"):
+static func _move_speed(player: AnimationPlayer, fallback: float, move := &"walk") -> float:
+	if player == null or not player.has_animation(move):
 		return fallback
-	var speed := float(player.get_animation(&"walk").get_meta("speed", 0.0))
+	var speed := float(player.get_animation(move).get_meta("speed", 0.0))
 	return speed if speed > 0.0 else fallback
 
 
@@ -21589,6 +21584,7 @@ const MOVE_NO_RATE_SPEED := 0.3 * RATE_TICKS_A_SECOND  # 0.3 units a tick (braki
 ## Run: Town Run first in its idle or setup state (_play_move).
 const TAG_TOWN_RUN := 0x11068
 const MOVE_GAITS := {&"run": [[TAG_RUN], &"run"], &"town_run": [[TAG_TOWN_RUN], &"run"],
+		&"town_walk": [[TAG_TOWN_WALK], &"walk"],
 		&"sprint": [[0x11084], &"sprint"],
 		&"strafe_left": [[0x64701, 0x64700], &"strafe"], &"strafe_right": [[0x64702, 0x64700], &"strafe"],
 		&"circle_left": [[0x64711, 0x64710], &"run"], &"circle_right": [[0x64712, 0x64710], &"run"],
@@ -21635,8 +21631,8 @@ func _foe_speed_base(w: Dictionary, piece: Node3D, player: AnimationPlayer, move
 
 
 ## Plays a monster's `move` (&"walk" or a MOVE_GAITS key; a run as its Town Run in its idle or setup
-## state when it has one), its walk when it has no animation for it.
-func _play_move(w: Dictionary, piece: Node3D, player: AnimationPlayer, move: StringName) -> void:
+## state when it has one), its walk when it has no animation for it; the one shown.
+func _play_move(w: Dictionary, piece: Node3D, player: AnimationPlayer, move: StringName) -> StringName:
 	if piece.has_meta("posture"):  # one kneeling stands up to go (spell_effects.gd)
 		piece.remove_meta("posture")
 	var shown: StringName = &"walk"
@@ -21645,8 +21641,62 @@ func _play_move(w: Dictionary, piece: Node3D, player: AnimationPlayer, move: Str
 		shown = &"town_run"
 	elif move != &"walk" and _has_move(piece, player, move):
 		shown = move
+	elif move == &"walk" and _town_now() and not _foe(piece) and _has_move(piece, player, &"town_walk"):
+		shown = &"town_walk"  # (braki2 325)
 	if player.current_animation != shown:
 		player.play(shown, BLEND_TIME)
+	return shown
+
+
+## Whether the hero is in a town, looked at once a second.
+var town_now := false
+var town_next := -INF
+func _town_now() -> bool:
+	if _now() >= town_next or town_next > _now() + 1.0:
+		town_next = _now() + 1.0
+		town_now = _hero_in_town()
+	return town_now
+
+
+## The first of these moves (MOVE_GAITS keys, or anim tags) the actor has, its walk when it has none: shown.
+func _play_first(piece: Node3D, player: AnimationPlayer, moves: Array) -> StringName:
+	piece.remove_meta("posture")
+	var shown: StringName = &"walk"
+	for m: Variant in moves:
+		var move: StringName = m if m is StringName else (&"walk" if int(m) == TAG_WALK else StringName("tag_%x" % int(m)))
+		if move == &"walk" or _has_move(piece, player, move):
+			shown = move
+			break
+	if player.current_animation != shown:
+		player.play(shown, BLEND_TIME)
+	return shown
+
+
+## How a friend goes after someone: at a run, its town run in a town.
+func _run_moves() -> Array:
+	return [&"town_run", &"run"] if _town_now() else [&"run"]
+
+
+## A moving actor's steps go as fast as it does (braki2 320): its speed over its animation's own (root
+## velocity x its scale); one that stands still in place is not paced. Set once the blend into it is over,
+## and again only when it changes by PACE_STEP; within PACE_LIMITS (ours).
+const PACE_STEP := 0.08
+const PACE_LIMITS := [0.25, 4.0]
+var stepped := 0.0  # the seconds of the step the movers are moved by now
+
+
+static func gait_pace(speed: float, own: float) -> float:
+	return clampf(speed / own, PACE_LIMITS[0], PACE_LIMITS[1]) if own > 0.01 and speed > 0.0 else 1.0
+
+
+func _pace_steps(w: Dictionary, player: AnimationPlayer, speed: float) -> void:
+	var shown := player.current_animation
+	if shown.is_empty() or shown.contains("/") or shown == "idle" or player.speed_scale <= 0.0 \
+			or player.current_animation_position < BLEND_TIME:
+		return
+	var pace := gait_pace(speed, float(player.get_animation(shown).get_meta("speed", 0.0)) * float(w.get("scale", 1.0)))
+	if absf(player.get_playing_speed() / player.speed_scale - pace) > PACE_STEP * pace:
+		player.play(shown, 0.0, pace)
 
 
 ## Whether a monster's player has its `move` animation: bound from its actor's anim set the first
@@ -21656,12 +21706,14 @@ func _has_move(piece: Node3D, player: AnimationPlayer, move: StringName) -> bool
 		return true
 	var actor := String(piece.get_meta("actor", ""))
 	var key := actor + "|" + String(move)
-	if move_missing.has(key) or not MOVE_GAITS.has(move) or not player.has_animation_library(""):
+	var tags: Array = [String(move).substr(4).hex_to_int()] if move.begins_with("tag_") else \
+			(MOVE_GAITS[move] as Array)[0] if MOVE_GAITS.has(move) else []
+	if move_missing.has(key) or tags.is_empty() or not player.has_animation_library(""):
 		return false
 	var g := _native_game()
 	var bound: Animation = null
 	if g != null and not actor.is_empty():
-		var ani := _tagged_animation(g.call("actor_info", actor), (MOVE_GAITS[move] as Array)[0])
+		var ani := _tagged_animation(g.call("actor_info", actor), tags)
 		bound = _bound_animation(g, piece, String(piece.get_meta("app", "")), ani) if not ani.is_empty() else null
 	if bound == null:
 		move_missing[key] = true
@@ -21955,6 +22007,7 @@ func _cull_by_sight() -> void:
 
 
 func _step_wanderers(delta: float) -> void:
+	stepped = delta
 	_cull_by_sight()
 	_broadcast_ai(delta)
 	_regen_monsters(delta)
@@ -22385,8 +22438,7 @@ func _step_fighter(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta:
 				path = PackedVector3Array([best.position])
 			w["path"] = path
 			_wake_stand(_native_game(), w["piece"])  # a sleeper that walks is up for good
-			if player.current_animation != &"walk":
-				player.play(&"walk", BLEND_TIME)
+			_play_first(piece, player, _run_moves())
 		_advance(w, piece, player, maxf(_move_speed(player, WANDER_SPEED), WALK_SPEED * 0.8) * float(w["scale"]) * delta)
 		return true
 	if not (w["path"] as PackedVector3Array).is_empty():
@@ -22502,9 +22554,10 @@ func _step_follower(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta
 			path = PackedVector3Array([target])
 		w["path"] = path
 		_wake_stand(_native_game(), w["piece"])  # a sleeper that walks is up for good
-		if player.current_animation != &"walk":
-			player.play(&"walk", BLEND_TIME)
-	var speed := _move_speed(player, WANDER_SPEED) * float(w["scale"])
+		w["gait"] = _play_first(piece, player, _run_moves() if not going else
+				[int(piece.get_meta("go_anim"))] if piece.has_meta("go_anim") else
+				[&"town_walk"] if _town_now() and not _foe(piece) else [&"walk"])
+	var speed := _move_speed(player, WANDER_SPEED, w.get("gait", &"walk") if going else &"walk") * float(w["scale"])
 	if going and piece.has_meta("go_speed"):  # a script's run (or a walk in a given time)
 		speed = float(piece.get_meta("go_speed"))
 	if not going:
@@ -22518,6 +22571,7 @@ func _step_follower(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta
 ## back over the fallen ledge; the script moves him on when it wants).
 func _arrived(w: Dictionary, piece: Node3D) -> void:
 	piece.remove_meta("go_to")
+	piece.remove_meta("go_anim")
 	w["home"] = piece.position
 	w.erase("wander_at")  # its wander centre is home again
 	w["stay"] = true
@@ -23906,8 +23960,15 @@ func _wander(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float
 	var spec := _wander_spec(piece)
 	w["rest"] = (float(spec[0]) + randf() * float(spec[1])) / 60.0
 	var radius := float(spec[3])
-	if radius <= 0.0:
+	if radius <= 0.0 or w.get("rooted", false):
 		return
+	if int(w["area"]) < 0:  # a foe spawned (_populate, a spawner): the ground it stands on is its area
+		if not _foe(piece):
+			return  # (a scene's people, companions: where their scripts put them)
+		var stands: Vector2i = walk_map.nearest_walkable(piece.position, 2)
+		if not walk_map.heights.has(stands):
+			return
+		w["area"] = walk_map.component[stands]
 	var centre: Vector3 = w.get("wander_at", w["home"])
 	var leader := _wander_leader(w, piece)
 	if leader != null:
@@ -23942,8 +24003,7 @@ func _wander(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float
 		if not String(w.get("power", "")).is_empty() and int(BrainsLib.power_spec(_native_game(), String(w["power"]))["action"]) == BRAIN_RUN_WANDER \
 				and _has_move(piece, player, &"run"):
 			move = &"run"
-		w["wander_move"] = move
-		_play_move(w, piece, player, move)
+		w["wander_move"] = _play_move(w, piece, player, move)
 
 
 ## A wandering actor's numbers from its actor tags, once per actor: [idle timer min (0x10110, ticks,
@@ -24000,6 +24060,8 @@ func _advance(w: Dictionary, piece: Node3D, player: AnimationPlayer, left: float
 		left *= maxf(0.1, 1.0 + float((power_scripts.call("foe_stats", piece) as Dictionary).get("move_speed", 0.0)))
 	if float(piece.get_meta("chill_until", 0.0)) > _now():  # chilled by a cold blow
 		left *= 1.0 - float(piece.get_meta("chill", 0.0))
+	if stepped > 0.0:
+		_pace_steps(w, player, left / stepped)
 	var path: PackedVector3Array = w["path"]
 	var blocked := false
 	var detoured := false
@@ -28995,6 +29057,7 @@ func _break_when_reached(g: Object, piece: Node3D) -> void:
 					_turn_to(foe, atan2(d.y, d.x))
 					_act_once(g, foe, TAG_ATTACK, false, 0.05, false)
 			elif far <= BREAK_CALL and not foe.has_meta("go_to"):
+				foe.set_meta("go_anim", TAG_RUN)
 				foe.set_meta("go_to", piece.position - Vector3(d.x, d.y, 0).normalized() * (BREAK_REACH * 0.6))
 		if at_it > 0:
 			beaten += 0.25

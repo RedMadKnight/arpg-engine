@@ -573,9 +573,23 @@ static func _loop(s: AudioStream) -> void:
 			w.loop_end = w.data.size() / (4 if w.stereo else 2)
 
 
-## The voice of one line of a conversation: the sample of the conversation's voice bank (D_<name>)
-## whose length is nearest the line's display time. The bank holds one sample per spoken line, in an
-## order the files do not say; the display time of a line is close to its sample's length.
+## A conversation's voice sample by its name (the bank's hashes are of them; talk.gd _voice_names): the first
+## of `names` it holds, else null.
+func voice_named(conversation: String, names: Array) -> AudioStream:
+	if g == null or names.is_empty():
+		return null
+	var bank := voice_bank(conversation)
+	var rows := bank_rows(bank)
+	for name: String in names:
+		var hash := int(g.call("hash33", name)) & 0xFFFFFFFF
+		for r: Array in rows:
+			if int(r[0]) == hash:
+				return sample_stream(bank, hash)
+	return null
+
+
+## The voice of one line of a conversation whose sample's name is not known: the sample of the conversation's voice bank (D_<name>)
+## whose length is nearest the line's display time.
 func voice_stream(conversation: String, seconds: float, used: Dictionary) -> AudioStream:
 	if g == null or seconds <= 0.0:
 		return null

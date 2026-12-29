@@ -479,10 +479,18 @@ static func frame(name: String) -> AtlasTexture:
 		return null
 	if name.begins_with("UI:"):
 		name = name.substr(3)
-	_index()
 	var h := 0
 	for b in name.to_utf8_buffer():
 		h = (h * 33 + b) & 0xFFFFFFFF
+	return frame_of(h)
+
+
+## The texture frame of a UI image handle (its name's hash: an actor's Portrait Image); null for 0 or none.
+static func frame_of(handle: int) -> AtlasTexture:
+	var h := handle & 0xFFFFFFFF
+	if h == 0 or game == null:
+		return null
+	_index()
 	var hit: Variant = _frames.get(h)
 	if hit == null:
 		return null

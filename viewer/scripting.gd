@@ -2517,6 +2517,7 @@ func _step_node_paths() -> void:
 		if piece.get_meta("lead", false) and main.walker != null \
 				and _flat(piece.position, main.walker.position) > LEAD_WAIT:
 			continue  # the hero is behind: it waits
+		piece.remove_meta("go_anim")
 		piece.set_meta("go_to", _position(node))
 		p["sent"] = true
 
@@ -4547,6 +4548,7 @@ func _build_hydra() -> void:
 			if piece != null and to is float:
 				var at := _position(to)
 				piece.set_meta("go_to", at)
+				piece.set_meta("go_anim", _walk_tag(wn, a))
 				var speed := 0.0
 				if wn.contains("Run") or wn.contains("Sprint"):
 					speed = _run_speed(piece)
@@ -4838,6 +4840,22 @@ func _anim_tag(x: Variant) -> int:
 	if x is float:
 		return int(x)
 	return int(AnimTags.TAGS.get(String(x), -1))
+
+
+## The animation (its tag) a script's walk goes in: the one its call is named for, or for QActorMoveTo.. the
+## first it gives that is a gait, not the start, end, warm-up or cool-down of one (those not shown yet).
+const WALK_ENDS := [0x11061, 0x11062, 0x11071, 0x11072, 0x11081, 0x11082, 0x11085, 0x11086, 0x11430, 0x11440, 0x11441,
+		0x11450, 0x11460, 0x11461, 0x17001, 0x17002, 0x17101, 0x17102]
+
+
+func _walk_tag(call_name: String, a: Array) -> int:
+	if call_name.contains("Move"):
+		for i in range(2, a.size()):
+			var tag := int(AnimTags.TAGS.get(a[i], -1)) if a[i] is String else int(a[i]) if a[i] is float and float(a[i]) >= 0x10000 else -1
+			if tag > 0 and tag not in WALK_ENDS:
+				return tag
+	return 0x11084 if call_name.contains("Sprint") else main.TAG_RUN if call_name.contains("Run") \
+			else main.TAG_TOWN_WALK if call_name.contains("TownWalk") else main.TAG_WALK
 
 
 ## The piece standing for a script actor (the hero's walker for the player), null when none.

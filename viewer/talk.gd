@@ -18,6 +18,7 @@ const MENU_KINDS := [10, 11]
 const LIST_MENU_KINDS := [2, 6, 7, 10, 11, 12, 13]  # an NPC with lists: its talk menu
 const SPOKEN_KINDS := [2, 9, 12, 13, 6]
 const NODE_CONDITIONAL := [1, 6]
+const NODE_PARTICIPANT := 6
 const NODE_LINE_GROUP := 3
 const NODE_RANDOM := 4
 const NODE_LINE := 5
@@ -28,6 +29,9 @@ const ANY_GENDER := 2
 const CLASSES := ["DHunter", "Barb", "Wiz", "WitchDoc", "Monk", "Crusader", "Necromancer"]
 const HERO_CLASSES := {"demonhunter": 0, "barbarian": 1, "wizard": 2, "witchdoctor": 3, "monk": 4,
 		"crusader": 5, "necromancer": 6}
+## Speaker codes past the NPCs' (1..5): the followers.
+const FOLLOWER_SPEAKERS := {6: "Hireling_Templar", 7: "Hireling_Scoundrel", 8: "Hireling_Enchantress"}
+var follower: Callable  # main.gd: the hired follower's node, null when none is with the hero
 const MENU_TEXT := 48        # characters of a line shown as a menu entry
 const LABEL_PIXEL := 0.02
 ## Priority, interruption and range (D3_opis braki 46; the game's fixed rules by conversation kind):
@@ -88,49 +92,26 @@ var current := ""  # the conversation being played
 var boxed := false  # a conversation chosen in the talk menu: its lines also in the game's box
 var box: Control = null  # the game's conversation box (ConversationDialog.ui), once the game is open
 var box_holder: Control = null
-## The box's portrait: as the game's, the speaker's face, a still picture taken as each line starts (a camera of ours in a view of the
-## same world, at the speaker's head, from the side of whom it speaks to).
-var portrait_cam: Camera3D = null
-const PORTRAIT_FOV := 20.0
-const PORTRAIT_FRAME := 0.36  # of the speaker's height the portrait shows, top to bottom
+## The box's portrait: the speaker's own picture in the game's files (its actor's Portrait Image, braki2 286),
+## by its actor, wherever it is. One whose actor names none has no picture.
+var portrait: TextureRect = null
+var portrait_of: Callable  # main.gd: a speaker -> its picture (Texture2D), null when none
 var name_of: Callable  # main.gd: a speaker's name (the hero's, or its actor's display name)
-## A speaker not in the world (Cain reading his journal far from Cain, an NPC of another act): its model
-## stands in a stage of its own (a world of its own, lit), its portrait taken there. `stand_in_of`:
-## main.gd, (actor, stage) -> its model put in the stage and posed standing, null when none.
-var stand_in_of: Callable
-var stage: SubViewport = null
-var stand_ins := {}  # actor -> its model in the stage (this conversation's)
+## A speaker not in the world (Cain reading his journal far from Cain, an NPC of another act): a node that
+## only bears its actor, for its name and its portrait. `is_actor`: main.gd, whether the game has it.
+var is_actor: Callable
+var stand_ins := {}  # actor -> its node (this conversation's)
 
 
 func _stand_in(actor: String) -> Node3D:
-	if actor.is_empty() or not stand_in_of.is_valid():
+	if actor.is_empty() or not is_actor.is_valid() or not bool(is_actor.call(actor)):
 		return null
 	if stand_ins.has(actor) and is_instance_valid(stand_ins[actor]):
 		return stand_ins[actor]
-	if stage == null:
-		stage = SubViewport.new()
-		stage.own_world_3d = true
-		stage.size = Vector2i(2, 2)
-		stage.render_target_update_mode = SubViewport.UPDATE_DISABLED
-		add_child(stage)
-		var root := Node3D.new()
-		root.name = "Space"
-		root.basis = Basis(Vector3(1, 0, 0), Vector3(0, 0, -1), Vector3(0, 1, 0))  # game space: z up
-		stage.add_child(root)
-		var light := DirectionalLight3D.new()
-		light.rotation_degrees = Vector3(-35, 30, 0)
-		stage.add_child(light)
-		var sky := WorldEnvironment.new()
-		sky.environment = Environment.new()
-		sky.environment.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-		sky.environment.ambient_light_color = Color(0.55, 0.5, 0.45)
-		sky.environment.background_mode = Environment.BG_COLOR
-		sky.environment.background_color = Color(0.05, 0.04, 0.03)
-		stage.add_child(sky)
-	var piece: Variant = stand_in_of.call(actor, stage.get_node("Space"))
-	if piece == null:
-		return null
-	(piece as Node3D).set_meta("stand_in", true)
+	var piece := Node3D.new()
+	piece.set_meta("actor", actor)
+	piece.set_meta("stand_in", true)
+	add_child(piece)
 	stand_ins[actor] = piece
 	return piece
 
@@ -406,10 +387,14 @@ func _menu_title(conversation: String) -> String:
 
 
 var line_counts := {}
+var lines_for := ""
 
 
 ## Whether a conversation has a line with text (in some locale).
 func _has_lines(conversation: String) -> bool:
+	if lines_for != hero_name:  # (counted for the hero's class and gender)
+		lines_for = hero_name
+		line_counts.clear()
 	if not line_counts.has(conversation):
 		var info: Dictionary = g.call("conversation_info", conversation)
 		var n := 0
@@ -518,19 +503,23 @@ func _begin(conversation: String, info: Dictionary) -> void:
 	var npcs: Array = info.get("npcs", [])
 	var used := {}
 	queue.clear()
-	var lines := _lines(info.get("nodes", []))
+	var lines := _lines(info.get("nodes", []), npcs)
 	# a read page (lore) gives its lines no length: when the voice bank holds as many samples as the
 	# conversation has lines, they go in order (ours; Leah's journal: one line, one sample)
 	var in_order := audio != null and lines.size() > 0 \
 			and int(audio.call("voice_count", conversation)) == lines.size()
+	# a line's sample bears its name (_voice_names); a bank none of whose names are known is matched by length
+	var named: Array = lines.map(func(l: Dictionary) -> AudioStream:
+		return audio.call("voice_named", conversation, _voice_names(l, npcs)) if audio != null else null)
+	var by_name := named.any(func(v: Variant) -> bool: return v != null)
 	for index in lines.size():
 		var line: Dictionary = lines[index]
 		var text := _text(conversation, line)
 		var seconds := _seconds(line)
-		var voice: AudioStream = null
-		if audio != null and seconds > 0.0:
+		var voice: AudioStream = named[index]
+		if voice == null and audio != null and seconds > 0.0 and not by_name:
 			voice = audio.call("voice_stream", conversation, seconds, used)
-		if voice == null and in_order and not used.has(index):
+		if voice == null and in_order and not by_name and not used.has(index):
 			voice = audio.call("voice_at", conversation, index)
 			if voice != null:
 				used[index] = true
@@ -626,96 +615,42 @@ func _show_box(speaker: Node3D, text: String) -> bool:
 			finished.emit())
 		var place: Control = box.node("portrait")
 		if place != null:
-			var view_box := SubViewportContainer.new()
-			view_box.stretch = true
-			view_box.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-			view_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			place.add_child(view_box)
-			var view := SubViewport.new()
-			view.world_3d = get_viewport().world_3d
-			view.render_target_update_mode = SubViewport.UPDATE_DISABLED  # a still picture (_aim_portrait)
-			view_box.add_child(view)
-			portrait_cam = Camera3D.new()
-			portrait_cam.fov = PORTRAIT_FOV
-			view.add_child(portrait_cam)
-			portrait_cam.current = true
+			portrait = _picture()
+			portrait.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+			place.add_child(portrait)
 	var who := ""
 	if speaker != null and is_instance_valid(speaker) and name_of.is_valid():
 		who = String(name_of.call(speaker))
 	box.set_text("portrait_name", who)
-	_aim_portrait(speaker)
+	_show_portrait(portrait, speaker)
 	box.set_text("text", text)
 	box_holder.visible = true
 	return true
 
 
-## The portrait's camera at the speaker's head (its highest bone; the world's up is its parent's z),
-## from the side of whom it speaks to (the hero, or for the hero the actor clicked).
-func _aim_portrait(speaker: Node3D, cam: Camera3D = null) -> void:
-	if cam == null:
-		cam = portrait_cam
-	if cam == null or speaker == null or not is_instance_valid(speaker) or not speaker.is_inside_tree():
-		return
-	var parent := speaker.get_parent() as Node3D
-	if parent == null:
-		return
-	var back := parent.global_transform.affine_inverse()
-	var low := INF
-	var head := Vector3.ZERO
-	var high := -INF
-	for sk in speaker.find_children("*", "Skeleton3D", true, false):
-		for b in (sk as Skeleton3D).get_bone_count():
-			var p: Vector3 = back * ((sk as Skeleton3D).global_transform * (sk as Skeleton3D).get_bone_global_pose(b)).origin
-			low = minf(low, p.z)
-			if p.z > high:
-				high = p.z
-				head = p
-	if low == INF:
-		return
-	var tall := maxf(high - low, 1.0)
-	var other: Node3D = hero if speaker != hero else listener
-	var to := Vector3.ZERO
-	if other != null and is_instance_valid(other) and other != speaker:
-		to = Vector3(other.position.x - speaker.position.x, other.position.y - speaker.position.y, 0)
-	if speaker.has_meta("stand_in"):
-		to = Vector3.ZERO  # alone in its stage: its face, the way it looks
-	if to.length() < 0.01:  # no one spoken to (the hero's own line): its face, the way it looks
-		to = Vector3(cos(speaker.rotation.z), sin(speaker.rotation.z), 0.0)
-	to = Vector3(to.x, to.y, 0).normalized()
-	var aim := head - Vector3(0, 0, tall * PORTRAIT_FRAME * (0.35 if cam == portrait_cam else 0.12))
-	var far := tall * PORTRAIT_FRAME / (2.0 * tan(deg_to_rad(PORTRAIT_FOV) / 2.0))
-	var eye := aim + to * far + Vector3(0, 0, tall * 0.03)
-	var up := parent.global_transform.basis.z.normalized()
-	var view := cam.get_viewport() as SubViewport
-	if view != null:  # the speaker's world (the stage's for a stand-in); one still picture a line
-		view.world_3d = speaker.get_viewport().find_world_3d()
-	cam.global_position = parent.global_transform * eye
-	cam.look_at(parent.global_transform * aim, up)
-	if view != null:
-		_still_after(view)
+## A place for a portrait: the whole picture, its sides as they are.
+static func _picture() -> TextureRect:
+	var out := TextureRect.new()
+	out.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	out.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	out.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return out
 
 
-## A portrait drawn for its first PORTRAIT_LIVE_FRAMES frames (the box laid out, its size known, the
-## pose taken), then kept as it was: a still picture, not a live view (the user's choice).
-const PORTRAIT_LIVE_FRAMES := 4
-var portrait_takes := {}  # view -> the take now (a newer line's take wins)
-func _still_after(view: SubViewport) -> void:
-	var take := int(portrait_takes.get(view, 0)) + 1
-	portrait_takes[view] = take
-	view.render_target_update_mode = SubViewport.UPDATE_ALWAYS
-	for _i in PORTRAIT_LIVE_FRAMES:
-		await get_tree().process_frame
-	if is_instance_valid(view) and int(portrait_takes.get(view, 0)) == take:
-		view.render_target_update_mode = SubViewport.UPDATE_DISABLED
+func _show_portrait(at: TextureRect, speaker: Node3D) -> void:
+	if at == null:
+		return
+	at.texture = portrait_of.call(speaker) if speaker != null and is_instance_valid(speaker) and portrait_of.is_valid() else null
+	at.visible = at.texture != null
 
 
 ## Every other line (not of a conversation chosen in the talk menu) in a strip at the bottom, over the
-## hero's bar: the speaker's face, live, its name and the line (the user's choice; the game writes
+## hero's bar: the speaker's portrait, its name and the line (the user's choice; the game writes
 ## them over the speaker). `strip_lift`: main.gd, how high over the window's bottom its bottom stands.
 var lines_in_strip := true
 var strip_lift: Callable
 var strip: PanelContainer = null
-var strip_cam: Camera3D = null
+var strip_face: TextureRect = null
 var strip_name: Label = null
 var strip_text: Label = null
 const STRIP_WIDTH := 620.0
@@ -741,19 +676,9 @@ func _show_strip(speaker: Node3D, text: String) -> void:
 		row.add_theme_constant_override("separation", 10)
 		row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		strip.add_child(row)
-		var face := SubViewportContainer.new()
-		face.stretch = true
-		face.custom_minimum_size = Vector2(STRIP_FACE, STRIP_FACE)
-		face.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		row.add_child(face)
-		var view := SubViewport.new()
-		view.world_3d = get_viewport().world_3d
-		view.render_target_update_mode = SubViewport.UPDATE_DISABLED  # a still picture (_aim_portrait)
-		face.add_child(view)
-		strip_cam = Camera3D.new()
-		strip_cam.fov = PORTRAIT_FOV
-		view.add_child(strip_cam)
-		strip_cam.current = true
+		strip_face = _picture()
+		strip_face.custom_minimum_size = Vector2(STRIP_FACE, STRIP_FACE)
+		row.add_child(strip_face)
 		var words := VBoxContainer.new()
 		words.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		words.alignment = BoxContainer.ALIGNMENT_CENTER
@@ -769,13 +694,13 @@ func _show_strip(speaker: Node3D, text: String) -> void:
 		words.add_child(strip_text)
 	strip_name.text = String(name_of.call(speaker)) if name_of.is_valid() else ""
 	strip_text.text = text
+	_show_portrait(strip_face, speaker)
 	strip.visible = true
 	strip.size = Vector2(STRIP_WIDTH, 0.0)
 	strip.reset_size()
 	var screen := get_viewport().get_visible_rect().size
 	var lift: float = float(strip_lift.call()) if strip_lift.is_valid() else 90.0
 	strip.position = Vector2((screen.x - strip.size.x) * 0.5, screen.y - lift - strip.size.y)
-	_aim_portrait(speaker, strip_cam)
 
 
 func _hide_strip() -> void:
@@ -788,6 +713,15 @@ func _hide_strip() -> void:
 func _speaker(code: int, npcs: Array) -> Node3D:
 	if code == 0:
 		return hero
+	if FOLLOWER_SPEAKERS.has(code):
+		var name: String = "Actor" + char(92) + FOLLOWER_SPEAKERS[code] + ".acr"
+		var hired: Node3D = follower.call() if follower.is_valid() else null
+		if hired != null and String(hired.get_meta("actor", "")) == name:
+			return hired
+		if listener != null and is_instance_valid(listener) and String(listener.get_meta("actor", "")) == name:
+			return listener
+		var stands := _stand_in(name)
+		return stands if stands != null else listener
 	if code - 1 >= npcs.size():
 		return listener
 	if code == 1:
@@ -823,28 +757,75 @@ func _head(piece: Node3D) -> Vector3:
 	return Vector3(piece.global_position.x, top, piece.global_position.z)
 
 
-## The lines of a node tree in order: each line group (kind 3) with the variant (kind 5) for the hero;
-## a random node (4) contributes one of its children; a conditional (1, 6) its true branch (or false).
-func _lines(nodes: Array) -> Array:
+## The lines of a node tree in order: each line group (kind 3) with the variant (kind 5) for the hero, one
+## whose variants are all for others (a crusader's alone) left out; a random node (4) contributes one of its
+## children; a conditional (1) its true branch (or false: its script not run yet), one of a participant (6)
+## its true branch when its speaker is here, else its false one (braki 46). `npcs`: the conversation's, null
+## to take every participant as here (whether it has lines at all).
+func _lines(nodes: Array, npcs: Variant = null) -> Array:
 	var out := []
 	for n: Dictionary in nodes:
 		match int(n.get("kind", 0)):
 			NODE_LINE_GROUP:
-				out.append(_variant(n))
+				var line := _variant(n)
+				if not line.is_empty():
+					out.append(line)
 			NODE_LINE:
 				out.append({"uid": n["uid"], "speaker": n["speaker"], "class": n["class"], "gender": n["gender"],
 						"times": n["times"]})
 			NODE_RANDOM:
 				var kids: Array = n.get("children", [])
 				if not kids.is_empty():
-					out.append_array(_lines([kids[randi() % kids.size()]]))
+					out.append_array(_lines([kids[randi() % kids.size()]], npcs))
+			NODE_PARTICIPANT when npcs != null:
+				out.append_array(_lines(n.get("true" if _is_here(int(n.get("speaker", 0)), npcs) else "false", []), npcs))
 			_:
 				if int(n.get("kind", 0)) in NODE_CONDITIONAL:
 					var branch: Array = n.get("true", [])
-					out.append_array(_lines(branch if not branch.is_empty() else n.get("false", [])))
+					out.append_array(_lines(branch if not branch.is_empty() else n.get("false", []), npcs))
 				else:
-					out.append_array(_lines(n.get("children", [])))
+					out.append_array(_lines(n.get("children", []), npcs))
 	return out
+
+
+## Whether a speaker is here: the hero, the follower hired, the one spoken to, or a placed NPC.
+func _is_here(code: int, npcs: Array) -> bool:
+	if code <= 1:
+		return true  # (the NPC spoken to, or one standing in for it: _speaker)
+	var name := ""
+	if FOLLOWER_SPEAKERS.has(code):
+		name = "Actor" + char(92) + FOLLOWER_SPEAKERS[code] + ".acr"
+		var hired: Node3D = follower.call() if follower.is_valid() else null
+		if hired != null and String(hired.get_meta("actor", "")) == name:
+			return true
+	elif code - 1 < npcs.size():
+		name = String(npcs[code - 1])
+		for a in actors:
+			if a != null and is_instance_valid(a) and a.visible and String(a.get_meta("actor", "")) == name:
+				return true
+	return not name.is_empty() and listener != null and is_instance_valid(listener) \
+			and String(listener.get_meta("actor", "")) == name
+
+
+## The names a line's voice sample may bear in the conversation's bank, the closest to the hero first: the
+## line's number in three digits and who says it, in small letters: the hero's class and "m" or "f"
+## ("002monkf"), or the speaker's actor, then the class and gender it is said to when it differs by them
+## ("004a1c5rfarmermonk"). (Read off the banks' hashes.)
+func _voice_names(line: Dictionary, npcs: Array) -> Array:
+	var number := "%03d" % int(line["uid"])
+	var c := _class_index()
+	var hero_class: String = (CLASSES[c] as String).to_lower() if c >= 0 else ""
+	var gender := _hero_gender().to_lower()
+	var code := int(line["speaker"])
+	if code == 0:
+		return [number + hero_class + gender]
+	var who: String = FOLLOWER_SPEAKERS.get(code, "")
+	if who.is_empty() and code - 1 < npcs.size():
+		who = String(npcs[code - 1]).get_file().get_basename()
+	if who.is_empty():
+		return []
+	var said := number + who.to_lower()
+	return [said + hero_class + gender, said + hero_class, said + gender, said]
 
 
 func _variant(group: Dictionary) -> Dictionary:
@@ -852,9 +833,11 @@ func _variant(group: Dictionary) -> Dictionary:
 	var gender := 1 if _hero_gender() == "F" else 0
 	var best: Dictionary = {}
 	var score := -1
+	var variants := 0
 	for c: Dictionary in group.get("children", []):
 		if int(c.get("kind", 0)) != NODE_LINE:
 			continue
+		variants += 1
 		var cl := int(c.get("class", -1))
 		var ge := int(c.get("gender", -1))
 		if (cl >= 0 and cl < ANY_CLASS and cl != hero_class) or (ge in [0, 1] and ge != gender):
@@ -863,6 +846,8 @@ func _variant(group: Dictionary) -> Dictionary:
 		if s > score:
 			score = s
 			best = c
+	if variants > 0 and best.is_empty():
+		return {}  # said by or to another class or gender only
 	return {"uid": group["uid"], "speaker": group["speaker"], "class": best.get("class", -1),
 			"gender": best.get("gender", -1), "times": best.get("times", group.get("times", []))}
 

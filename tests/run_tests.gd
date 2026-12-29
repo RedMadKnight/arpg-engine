@@ -693,6 +693,35 @@ func _pad_checks() -> void:
 			"pad menus: the next control that way, its distance along plus twice across")
 	check(M.pad_stick_zone(0.2, 0.25, 0.52) == 0 and M.pad_stick_zone(0.3, 0.25, 0.52) == 1 and M.pad_stick_zone(0.6, 0.25, 0.52) == 2
 			and M.pad_stick_zone(0.6, 0.7, 0.52) == 0, "pad stick: rest below the dead zone (the rebound one too), turning to 0.52, then walking")
+	check(is_equal_approx(M.gait_pace(18.0, 12.0), 1.5) and is_equal_approx(M.gait_pace(6.0, 12.0), 0.5) and M.gait_pace(9.0, 0.0) == 1.0
+			and M.gait_pace(900.0, 1.0) == 4.0, "steps as fast as the actor goes, those of no speed of their own as they are")
+	var talker: Node = load("res://viewer/talk.gd").new()
+	talker.is_actor = func(actor: String) -> bool: return actor == "Actor\\Cain.acr"
+	var far_one: Node3D = talker._stand_in("Actor\\Cain.acr")
+	check(far_one != null and far_one.get_meta("actor") == "Actor\\Cain.acr" and talker._stand_in("Actor\\Cain.acr") == far_one
+			and talker._stand_in("Actor\\None.acr") == null, "a speaker who is not here is known by its actor")
+	talker.portrait_of = func(who: Node3D) -> Texture2D: return PlaceholderTexture2D.new() if who == far_one else null
+	var picture: TextureRect = talker._picture()
+	talker._show_portrait(picture, far_one)
+	var seen_one := picture.visible and picture.texture != null
+	talker._show_portrait(picture, null)
+	check(seen_one and not picture.visible, "its portrait, and none for one who has none")
+	picture.free()
+	var variant := func(cl: int, ge: int) -> Dictionary: return {"kind": 5, "class": cl, "gender": ge, "times": []}
+	var said := func(uid: int, speaker: int, kids: Array) -> Dictionary: return {"kind": 3, "uid": uid, "speaker": speaker, "children": kids}
+	var tree := [said.call(1, 0, [variant.call(4, 1), variant.call(-1, -1)]), said.call(2, 0, [variant.call(5, -1)]), said.call(3, 0, [variant.call(-1, 0)]),
+			{"kind": 6, "speaker": 6, "true": [said.call(4, 6, [variant.call(-1, -1)])], "false": []},
+			{"kind": 6, "speaker": 7, "true": [said.call(5, 7, [variant.call(-1, -1)])], "false": []}]
+	talker.hero_name = "Actor\\Monk_Female.acr"
+	var hired_one := Node3D.new()
+	hired_one.set_meta("actor", "Actor\\Hireling_Scoundrel.acr")
+	talker.follower = func() -> Node3D: return hired_one
+	var uids: Array = talker._lines(tree, ["", "", "", "", ""]).map(func(l: Dictionary) -> int: return l["uid"])
+	check(uids == [1, 5], "of a conversation the hero's own class and gender's lines and the follower's who is here")
+	check(talker._voice_names({"uid": 2, "speaker": 0}, []) == ["002monkf"] and talker._voice_names({"uid": 5, "speaker": 7}, [])[3] == "005hireling_scoundrel"
+			and talker._voice_names({"uid": 4, "speaker": 1}, ["Actor\\Cain.acr"]) == ["004cainmonkf", "004cainmonk", "004cainf", "004cain"], "a line's voice by name")
+	hired_one.free()
+	talker.free()
 	check(is_equal_approx(M.pad_move_speed(0.52, 0.52, 0.2, 0.9), 0.2) and is_equal_approx(M.pad_move_speed(0.71, 0.52, 0.2, 0.9), 0.6)
 			and is_equal_approx(M.pad_move_speed(0.9, 0.52, 0.2, 0.9), 1.0) and is_equal_approx(M.pad_move_speed(1.0, 0.52, 0.2, 0.9), 1.0),
 			"pad stick: 20 % of the speed at 0.52 rising linearly to the full speed at 0.9")

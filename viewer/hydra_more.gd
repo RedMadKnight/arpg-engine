@@ -629,6 +629,10 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 			ps.call("_start_power", ps.get("HERO"), t, to, file,
 					float(target) + float(ps.get("SCRIPT_ACTORS")) if t == null and target is float else ps.get("NO_ACTOR"))
 			return
+		var spells: Object = main.get("spell_effects")
+		if c != null and c != main.get("walker") and target is float and target != caster and spells != null \
+				and actors.has(target) and not bool((actors[target] as Dictionary).get("away", false)) and bool(spells.call("leaps", file)) and bool(main.call("start_foe_power", c, file, null, to)):
+			return  # a monster's leap takes it there (the King of the Hill's floors)
 		if not bool(effects.call("cast", name, c, from, t, to)):
 			s.call("_note", "power %s: none" % name)
 	h.set_value("ActorTriggerPowerAtFeet", func(a: Array) -> Array:  # (actor, power)

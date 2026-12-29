@@ -979,15 +979,23 @@ func _landing(piece: Node3D, power: String) -> Vector3:
 ## SpellFunc 1, else its SpellFunc 0 when that is one of ours, else the engine's blow within `reach`) and
 ## its End. Ours: its SpellFunc 0 lands at the landing too (the game's at the take-off), the flight is a
 ## straight line over whatever lies between, and it cannot be cut short.
-func leap(piece: Node3D, power: String, seconds: float, reach: float) -> void:
-	var land := _landing(piece, power)
+## A scene's leap goes to the `place` its script names (the King of the Hill up to his next floor), over any
+## wall (ours), and that is its home from then on. A new leap ends one still in the air.
+func leap(piece: Node3D, power: String, seconds: float, reach: float, place := Vector3.INF) -> void:
+	var told := place.is_finite()
+	var land := place if told else _landing(piece, power)
 	var wm: Variant = main.get("walk_map")
-	if wm != null and not (wm as Object).call("is_empty"):  # cut at the first wall on the way
+	if not told and wm != null and not (wm as Object).call("is_empty"):  # cut at the first wall on the way
 		var whole := Vector2(land.x - piece.position.x, land.y - piece.position.y).length()
 		var gets := float((wm as Object).call("missile_reach", piece.position, land))
 		if whole > 0.01 and gets < whole:
 			land = piece.position.lerp(land, gets / whole)
-	land = _walkable(land, piece)
+	land = _walkable(land, piece, told)
+	if piece.has_meta("leap_under_way"):
+		var before: Array = piece.get_meta("leap_under_way")
+		if (before[0] as Tween).is_valid():
+			(before[0] as Tween).kill()
+			end(piece, String(before[1]))
 	begin(piece, power)
 	var from := piece.position
 	var far := Vector2(land.x - from.x, land.y - from.y).length()
@@ -1002,6 +1010,7 @@ func leap(piece: Node3D, power: String, seconds: float, reach: float) -> void:
 		if _alive(piece):
 			piece.position = from.lerp(land, t) + Vector3(0.0, 0.0, high * 4.0 * t * (1.0 - t))
 	var tween := piece.create_tween()
+	piece.set_meta("leap_under_way", [tween, power])
 	tween.tween_method(fly, 0.0, 1.0, seconds)
 	tween.finished.connect(func() -> void:
 		if not is_instance_valid(piece):
@@ -1012,7 +1021,23 @@ func leap(piece: Node3D, power: String, seconds: float, reach: float) -> void:
 		piece.remove_meta("acting")
 		piece.position = land
 		main.call("_move_body", piece)
+		if told:
+			_settle(piece)
 		_landed(piece, power, reach))
+
+
+## Where it stands is its home now, and the ground about it its own.
+func _settle(piece: Node3D) -> void:
+	piece.remove_meta("go_to")
+	var w: Dictionary = main.call("_wanderer_of", piece)
+	var wm: Variant = main.get("walk_map")
+	if w.is_empty() or wm == null or (wm as Object).call("is_empty"):
+		return
+	w["home"] = piece.position
+	w.erase("wander_at")
+	var key: Vector2i = (wm as Object).call("cell_of", piece.position)
+	if ((wm as Object).get("component") as Dictionary).has(key):
+		w["area"] = (wm as Object).get("component")[key]
 
 
 func _landed(piece: Node3D, power: String, reach: float) -> void:
@@ -1028,13 +1053,15 @@ func _landed(piece: Node3D, power: String, reach: float) -> void:
 	end(piece, power)
 
 
-## The walkable ground nearest `at` in `piece`'s own area (never behind a wall).
-func _walkable(at: Vector3, piece: Node3D) -> Vector3:
+## The walkable ground nearest `at` in `piece`'s own area (never behind a wall), or in `any`.
+func _walkable(at: Vector3, piece: Node3D, any := false) -> Vector3:
 	var wm: Variant = main.get("walk_map")
 	if wm != null and not (wm as Object).call("is_empty"):
 		var map := wm as Object
-		var area := int((map.get("component") as Dictionary).get(map.call("cell_of", piece.position), -1))
+		var area := -1 if any else int((map.get("component") as Dictionary).get(map.call("cell_of", piece.position), -1))
 		var key: Vector2i = map.call("nearest_walkable", at, 8, area)
+		if any and not bool(map.call("is_open", key)):
+			return at  # no ground about it: the place itself
 		return map.call("centre_of", key)
 	return at
 

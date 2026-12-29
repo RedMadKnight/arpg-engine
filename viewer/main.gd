@@ -24939,8 +24939,8 @@ func _further_strikes(piece: Node3D, player: AnimationPlayer, swing: int, power:
 ## PreBurst its BurstOut, which brings it up from under ground): its animation, its built-in effects and
 ## its contact, as when its brain casts it (_step_hunter), at once from where it stands, at its enemy: at
 ## `target` when that is one it fights (ours: a place given is not aimed at). False when it is an AI action,
-## aimed at another foe, or the foe cannot.
-func start_foe_power(piece: Node3D, power: String, target: Node3D = null) -> bool:
+## aimed at another foe, or the foe cannot. A leap goes to `place`, when one is given.
+func start_foe_power(piece: Node3D, power: String, target: Node3D = null, place := Vector3.INF) -> bool:
 	var g := _native_game()
 	if g == null or spell_effects == null or piece.get_meta("dead", false) or not _foe(piece) or not bool(g.call("has", power)) \
 			or int(BrainsLib.power_spec(g, power)["action"]) >= 0:
@@ -24962,7 +24962,7 @@ func start_foe_power(piece: Node3D, power: String, target: Node3D = null) -> boo
 			w["acting_until"] = now + maxf(length, contact)
 	if bool(spell_effects.call("leaps", power)):
 		piece.remove_meta("swing_at")
-		spell_effects.call("leap", piece, power, length, reach)
+		spell_effects.call("leap", piece, power, length, reach, place)
 		return true
 	piece.set_meta("swing_at", now + contact)
 	piece.set_meta("swing_run", {})

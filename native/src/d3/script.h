@@ -23,6 +23,8 @@ struct ScriptFilter {
 
 struct ScriptMessage {
 	int32_t event = -1, unique_id = 0;
+	uint32_t flags = 0;  // listener flags: bit 0 no attachment before the arguments, bit 1 heard once
+	int32_t count = 0;   // heard so many times first
 	ScriptFilter filters[4];
 	std::string handler;
 };

@@ -9,7 +9,7 @@ namespace d3 {
 namespace {
 
 const uint32_t SIGNATURE = 0xDEADBEEF;
-const uint64_t ENTRY = 192, FILTER_AT = 8, FILTER_SIZE = 24, STRINGS_AT = 0x68, HANDLER_AT = 0xA8;
+const uint64_t ENTRY = 192, FILTER_AT = 8, FILTER_SIZE = 24, STRINGS_AT = 0x68, HANDLER_AT = 0xA8, FLAGS_AT = 0xB8;
 const uint64_t PHASE_SIZE = 32, SEQUENCE_SIZE = 32;  // d3sno ConductorPhase, ConductorSequence
 const int MAX_NESTING = 200;
 const uint64_t POWER_SCRIPT_PAIR = 0x310;  // a power's script pair (Switch; 07_scripts.md)
@@ -154,6 +154,8 @@ void read_messages(const bin::View &v, const bin::Pair &map, int32_t count, std:
 			}
 		}
 		m.handler = pair_text(v, base + HANDLER_AT);
+		m.flags = v.u32(base + FLAGS_AT);
+		m.count = v.i32(base + FLAGS_AT + 4);
 		out.push_back(std::move(m));
 	}
 }

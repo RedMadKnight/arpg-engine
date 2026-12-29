@@ -205,7 +205,7 @@ public:
 	// "start_area"} (ActDefinition: arQuests pair at record +12, 4-byte entries; tStartLocDefault at
 	// record +4032).
 	Dictionary act_info(const String &name);
-	// A script (.scr): {"messages": [{event, unique_id, handler, "filters": [{kind, value, second, text}]}],
+	// A script (.scr): {"messages": [{event, unique_id, handler, flags, count, "filters": [{kind, value, second, text}]}],
 	// "chunk": function} with function = {upvalues, params, vararg, max_stack, "code" (instruction
 	// words), "constants" (null, bool, float or String), "protos": [functions]}; {} when unreadable.
 	Dictionary script_info(const String &name);

@@ -285,6 +285,21 @@ static func _in_percent(share: float, low: float, high: float) -> bool:
 	return share * 100.0 >= low and share * 100.0 <= high
 
 
+## Whether an actor's script hears no more of a message marked to be heard once (its listener flags, bit 1:
+## the cemetery's gate opens as the hero comes near, and is not shut as they come again); marks it as heard.
+const LISTEN_ONCE := 2
+
+
+func _heard_out(id: float, msg: Dictionary) -> bool:
+	if int(msg.get("flags", 0)) & LISTEN_ONCE == 0 or not actors.has(id):
+		return false
+	var once: Array = (actors[id] as Dictionary).get_or_add("heard_once", [])
+	if once.any(func(m: Dictionary) -> bool: return is_same(m, msg)):
+		return true
+	once.append(msg)
+	return false
+
+
 ## An event about actors told to the scripts and the scenes that hear it. Every message lists its
 ## parameters' filters in order (the actor killed, its killer; the trigger, who came in ...), and a
 ## handler takes the same ones after its own two: what they are is read from those lists and from what
@@ -305,6 +320,8 @@ func tell(event: int, params: Array, also := Callable(), only: Array = []) -> vo
 		if not _fits(msg, host, params) or (also.is_valid() and not also.call(msg)):
 			continue
 		if not is_same(id, params[0]) and not _active(id):
+			continue
+		if _heard_out(host, msg):
 			continue
 		_run(_vm(h[1])["vm"], String(msg["handler"]), [host, 0.0] + params,
 				"%s %s" % [actors[id]["name"], String(h[1]).get_file().get_basename()])
@@ -794,6 +811,8 @@ var _forgetting := false
 
 func forget_scenes() -> void:
 	_forgetting = true
+	left_in.clear()
+	heard_counts.clear()
 	conductors.clear()
 	threads.clear()
 	timed.clear()
@@ -919,6 +938,10 @@ func world_ready(entries: Array) -> void:
 	if main.get("script_view") != null:  # a scene left half way in the last world ends with it
 		main.script_view.call("sequence", false)
 	var scenes := _scenes_kept()
+	for cn: String in conductors:  # this world's own, on their way when the hero left it
+		var c: Dictionary = conductors[cn]
+		if not c["stopped"] and String(c["home"]) == world_here and int(c["act"]) == int(main.call("_hero_act")):
+			_scene_left(cn)
 	threads = threads.filter(func(t: Dictionary) -> bool:
 		var th: Lua.LuaThread = t["thread"]
 		return not t.has("cut") and th.has_meta("of") and scenes.has(String(th.get_meta("of")[0])))
@@ -1245,8 +1268,15 @@ static func _names(proto: Dictionary, word: String) -> bool:
 ## `resume_at`: a phase to go on in, with only its sequences `left` (null: not known, all of them); what
 ## those that were over did is not done again (scenes_resume).
 func start_conductor(name: String, at: Vector3, proxy: Variant = null, resume_at := -1, left: Variant = null) -> void:
-	if conductors.has(name) or conductors_done.has(name):
+	if conductors.has(name):
 		return
+	var again := back_in(name) if resume_at < 0 else -1
+	if again >= 0:
+		conductors_done.erase(name)
+	if conductors_done.has(name):
+		return
+	if again < 0 and resume_at < 0:
+		_forget_counts(name)  # it begins again, its foes too
 	var path := "Conductor\\" + name + ".con"
 	var info: Dictionary = g.call("conductor_info", path) if g.call("has", path) else {}
 	if info.is_empty() or not info.has("chunk"):
@@ -1294,11 +1324,74 @@ func start_conductor(name: String, at: Vector3, proxy: Variant = null, resume_at
 		conductors[name]["global"] = conductors[name]["listen"]
 		conductors[name]["resumed"] = false
 		conductors[name]["left"] = left
-		_enter_phase(name, maxi(resume_at, 1))
+		conductors[name]["back"] = again >= 0
+		_enter_phase(name, maxi(maxi(resume_at, again), 1))
 	else:
 		conductors[name]["resumed"] = false
 		conductors[name]["left"] = left
 		_enter_phase(name, 0)
+
+
+## How the scenes of an event stood as the hero left their world, or as they ended: name -> {"phase", "home",
+## "info", "quests": the event quests under way in it -> their step}. The game's worlds go on while the hero
+## is in town; ours is built anew and begins its scenes again (ours).
+var left_in := {}
+
+
+func _scene_left(name: String) -> void:
+	var c: Dictionary = conductors[name]
+	var under_way: Dictionary = quests.events_in(String(c["home"])) if quests != null else {}
+	if int(c["phase"]) >= 2 and not under_way.is_empty():
+		left_in[name] = {"phase": int(c["phase"]), "home": String(c["home"]), "info": c["info"], "quests": under_way}
+	else:
+		left_in.erase(name)
+
+
+## The phase a scene goes on in when it is begun again: the one it was left in, or ended in (entered anew),
+## while its event stands at the step it stood at then and either waits for a talk the scene has to do with
+## (Willa, brought by its last phase; in one before that he may be brought by a phase that is begun again) or would never come so far again: a phase before that waits for nothing but a step of the
+## event now over (the ziggurat's chest, its fight won and the hero back from town). Else -1: from its
+## beginning, or, ended, not at all.
+func back_in(name: String) -> int:
+	var was: Dictionary = left_in.get(name, {})
+	if was.is_empty() or String(was["home"]) != String((main.get("current_hero") as Dictionary).get("world", "")):
+		return -1
+	var now: Dictionary = quests.events_in(String(was["home"]))
+	var same := now.keys().filter(func(q: String) -> bool: return int((was["quests"] as Dictionary).get(q, -1)) == int(now[q]))
+	var phases: Array = was["info"]["phases"]
+	for q: String in same if conductors_done.has(name) or int(was["phase"]) == phases.size() - 1 else []:
+		for talk: String in quests.talks_awaited(q):
+			if _words_of("con|" + name, was["info"].get("chunk", {})).has(talk.get_file().get_basename().to_lower()):
+				return int(was["phase"])
+	for p in range(1, mini(int(was["phase"]), phases.size())):
+		if same.any(func(q: String) -> bool: return _waits_for_past(phases[p]["sequences"], q)):
+			return int(was["phase"])
+	return -1
+
+
+## Whether a message names a quest's step that is over.
+func _step_over(msg: Dictionary) -> bool:
+	var step := ""
+	for f: Dictionary in msg["filters"]:
+		if int(f["kind"]) == FILTER_STRING_HASH:
+			step = String(f["text"])
+	return not step.is_empty() and (quests.state as Dictionary).keys().any(func(q: String) -> bool:
+		return q.to_lower() == _quest_named(msg) and quests.step_is_done(q, step))
+
+
+## Whether a phase can only be moved on by a step of this quest that is over.
+func _waits_for_past(sequences: Array, quest: String) -> bool:
+	var past := false
+	for s: Dictionary in sequences:
+		for msg: Dictionary in s["messages"]:
+			if int(msg["event"]) == -1:
+				continue
+			if int(msg["event"]) != EV_STEP_BECAME_CURRENT or bool(s["repeatable"]) or _quest_named(msg) != quest.to_lower():
+				return false
+			if not _step_over(msg):
+				return false
+			past = true
+	return past
 
 
 ## A script moves its scene on: the phase left hears no more at once, the new one begins when the part of
@@ -1368,6 +1461,11 @@ func _catch_up(name: String) -> void:
 	for l: Dictionary in (c["listen"] as Array).duplicate():
 		if l.get("heard", false):
 			continue  # it began to listen just before the event was told
+		if int(l["msg"].get("count", 0)) > 1:
+			if _count_used(name, l):
+				_catch_up.call_deferred(name)
+				return
+			continue  # counts them as they come
 		var msg: Dictionary = l["msg"]
 		var ev := int(msg["event"])
 		if ev == EV_GATE_OPENED:  # a gate raised on an earlier visit
@@ -1376,6 +1474,33 @@ func _catch_up(name: String) -> void:
 				if stands != null and stands.get_meta("opened_before", false):
 					_fire_conductor(name, ev, [gate], func(m: Dictionary) -> bool: return is_same(m, msg))
 					return
+		# a scene gone on with: the step it finds; one that is over comes no more
+		if ev == EV_STEP_BECAME_CURRENT and c.get("back", false):
+			if _step_named(msg):
+				var told: Array = c.get_or_add("steps_told", [])
+				if not told.any(func(m: Dictionary) -> bool: return is_same(m, msg)):
+					told.append(msg)
+					_fire_conductor(name, ev, [0.0, 0.0, PLAYER], func(m: Dictionary) -> bool: return is_same(m, msg))
+					_catch_up.call_deferred(name)
+					return
+			elif not l["repeat"] and _step_over(msg):
+				(c["listen"] as Array).erase(l)
+				if not (c["listen"] as Array).any(func(o: Dictionary) -> bool: return o.get("seq", -1) == l.get("seq", -2)):
+					(c["waiting"] as Dictionary).erase(l.get("seq", -1))
+					_phase_done(name, int(c["phase"]))
+				_catch_up.call_deferred(name)
+				return
+		# a lever pulled on an earlier visit, its event still under way: it cannot be pulled again (the only
+		# one the message may mean)
+		if ev == EV_GIZMO and not l["repeat"] and not (msg["filters"] as Array).is_empty() and int(msg["filters"][0]["kind"]) != 0 \
+				and not (quests.events_in(String(c["home"])) as Dictionary).is_empty():
+			var used: Array = _centres(float(c["proxy"]), msg, c["vm"])
+			var it: Node3D = _piece(used[0]) if not used.is_empty() and used[0] is float \
+					and used.all(func(o: Variant) -> bool: return o is float and _position(o).distance_to(_position(used[0])) < 1.0) else null
+			if it != null and it.get_meta("opened_before", false):
+				_fire_conductor(name, ev, [used[0], PLAYER], func(m: Dictionary) -> bool: return is_same(m, msg))
+				_catch_up.call_deferred(name)
+				return
 		if ev != EV_GROUP_KILLED and ev != EV_CONV_FINISHED:
 			continue
 		for f: Dictionary in msg["filters"]:
@@ -1486,7 +1611,9 @@ func _phase_done(name: String, phase: int) -> void:
 func _stop_conductor(name: String) -> void:
 	var c: Dictionary = conductors[name]
 	if not c["stopped"] and not c.get("again", false) and (c["info"]["phases"] as Array).size() >= 3:
+		_scene_left(name)
 		conductors_done[name] = String(c["home"])
+	_forget_counts(name)
 	if not c["stopped"]:
 		c["stopped"] = true
 		c["listen"] = []
@@ -1702,6 +1829,61 @@ func _near_of(l: Dictionary, proxy: float, vm: Lua, hero: Node3D) -> float:
 	return -1.0
 
 
+## Whether a scene's message was heard as often as it asks for (its event count: the fifth cage of a camp,
+## the third summoner killed), this time counted. What was heard stays counted while the hero is away, unless
+## the scene begins again; a repeatable one counts anew (ours).
+var heard_counts := {}  # "scene|handler|event" -> how often
+
+
+func _count_key(name: String, l: Dictionary) -> String:
+	return "%s|%s|%d" % [name, l["handler"], int(l["msg"]["event"])]
+
+
+func _forget_counts(name: String) -> void:
+	for key: String in heard_counts.keys():
+		if key.begins_with(name + "|"):
+			heard_counts.erase(key)
+
+
+## The things a counted message asks for that were used on an earlier visit count when it begins to listen: they
+## cannot be used again (three of a camp's five cages open, the game saved and loaded). True: it was told.
+func _count_used(name: String, l: Dictionary) -> bool:
+	var c: Dictionary = conductors[name]
+	var msg: Dictionary = l["msg"]
+	var ev := int(msg["event"])
+	if not ev in [EV_GIZMO, EV_ACTOR_KILLED] or l.has("counted_used"):
+		return false
+	l["counted_used"] = true
+	var used := {}  # by place: a thing and its copies are one
+	for o: Variant in _centres(float(c["proxy"]), msg, c["vm"]):
+		var it: Node3D = _piece(o) if o is float else null
+		if it != null and it.get_meta("opened_before" if ev == EV_GIZMO else "broken_before", false):
+			used[it.position.round()] = o
+	if used.is_empty():
+		return false
+	var key := _count_key(name, l)
+	var need := int(msg["count"])
+	heard_counts[key] = mini(maxi(int(heard_counts.get(key, 0)), used.size()), need - 1)
+	if used.size() < need:
+		return false
+	_fire_conductor(name, ev, [used.values()[0], PLAYER], func(m: Dictionary) -> bool: return is_same(m, msg))
+	return true
+
+
+func _counted(name: String, l: Dictionary) -> bool:
+	var need := int(l["msg"].get("count", 0))
+	if need <= 1:
+		return true
+	var key := _count_key(name, l)
+	var had := int(heard_counts.get(key, 0)) + 1
+	_note("conductor %s: %s %d of %d" % [name, l["handler"], had, need])
+	if had < need:
+		heard_counts[key] = had
+		return false
+	heard_counts.erase(key)
+	return true
+
+
 func _fire_conductor(name: String, event: int, args: Array, check: Callable) -> void:
 	var c: Dictionary = conductors.get(name, {})
 	if c.is_empty() or c["stopped"]:
@@ -1716,6 +1898,8 @@ func _fire_conductor(name: String, event: int, args: Array, check: Callable) -> 
 				continue  # begun by another of its messages, or within a handler just run
 			var msg: Dictionary = l["msg"]
 			if int(msg["event"]) != event or (check.is_valid() and not check.call(msg)):
+				continue
+			if not _counted(name, l):
 				continue
 			var in_phase: bool = is_same(list, c["listen"])
 			var phase := int(c["phase"])
@@ -1913,11 +2097,16 @@ func _wave_over(id: float) -> void:
 ## scene enables it.
 func _wave_gone(id: float) -> bool:
 	var kept := String((main.get("used_things") as Dictionary).get(_wave_key(id), ""))
-	return kept.begins_with("gone|") and conductors_done.has(kept.trim_prefix("gone|"))
+	return kept.begins_with("gone|") and _scene_went_on(kept.trim_prefix("gone|"))
 
 
 func _wave_on(id: float) -> bool:
-	return conductors_done.has(String((main.get("used_things") as Dictionary).get(_wave_key(id), "")))
+	return _scene_went_on(String((main.get("used_things") as Dictionary).get(_wave_key(id), "")))
+
+
+## Whether what a scene did stands as the world is built again: it is over, or goes on where it was left.
+func _scene_went_on(name: String) -> bool:
+	return conductors_done.has(name) or not name.is_empty() and back_in(name) >= 0
 
 
 ## A script enables an actor or disables it: seen or not, a way open or shut, a spawner at work or not.
@@ -2148,6 +2337,8 @@ func _fire(id: float, event: int, args: Array, check := Callable()) -> void:
 			if int(msg["event"]) != event:
 				continue
 			if check.is_valid() and not check.call(msg):
+				continue
+			if _heard_out(id, msg):
 				continue
 			_run(v["vm"], String(msg["handler"]), [id, 0.0] + args, "%s %s" % [a["name"], path.get_file().get_basename()])
 
@@ -2419,7 +2610,8 @@ func _process(_delta: float) -> void:
 			var every: int = w[10]
 			if now >= int(beats.get(key, 0)):
 				beats[key] = now + every
-				_run(v["vm"], String(msg["handler"]), [id, 0.0, 0.0], label)
+				if not _heard_out(id, msg):
+					_run(v["vm"], String(msg["handler"]), [id, 0.0, 0.0], label)
 			continue
 		var at := _position(centre)
 		var reach: float = w[8]
@@ -2454,11 +2646,11 @@ func _process(_delta: float) -> void:
 		var was_in := inside.has(key)
 		if now_in and not was_in:
 			inside[key] = true
-			if ev != EV_TRIGGER_EXITED:
+			if ev != EV_TRIGGER_EXITED and not _heard_out(id, msg):
 				_run(v["vm"], String(msg["handler"]), [id, 0.0, centre, who, reach], label)
 		elif not now_in and was_in:
 			inside.erase(key)
-			if ev == EV_TRIGGER_EXITED:
+			if ev == EV_TRIGGER_EXITED and not _heard_out(id, msg):
 				_run(v["vm"], String(msg["handler"]), [id, 0.0, centre, who], label)
 	for id: float in fading.keys():  # queued fades: when the walk is done, or its time is up
 		var a: Dictionary = actors.get(id, {})

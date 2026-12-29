@@ -62,6 +62,7 @@ const TEMPLATE_DEFAULT := 6
 const ANIMATION_TEMPLATES := [3, 6]
 const NON_ANIMATION_TEMPLATES := [7, 8, 9, 11, 24, 25, 35]
 const PDM_THORNS := 5.0
+const PDM_DOT := 4.0
 const RopesLib := preload("res://viewer/ropes.gd")
 const ROPE_HEIGHT := 4.0               # ours: a rope from the actor's chest
 const IN_COMBAT_SECONDS := 5.0         # ours: in combat this long after a blow
@@ -1123,7 +1124,8 @@ func dealing(piece: Node3D, amount: float, kind: String, crit: bool, power: Stri
 
 
 ## A blow of the hero's landed (`dealt` life): OnHitEffect of the hero's buffs, OnGetHitEffect of the
-## foe's.
+## foe's. (The attacker comes first, then the one hit: Punish strikes its first back, Storm Armor's
+## and the Illusionist's second is their holder; as with OnDodgeEffect.)
 func dealt(piece: Node3D, amount: float, kind: String, crit: bool, power: String) -> void:
 	if not applied.is_empty():
 		return  # a blow a buff event itself dealt (no chain of procs, ours)
@@ -1132,9 +1134,13 @@ func dealt(piece: Node3D, amount: float, kind: String, crit: bool, power: String
 	applied = {"amount": amount, "factor": 1.0, "target": target, "kind": kind, "crit": crit, "power": power,
 			"mode": delivering_mode}
 	for r: Dictionary in _listening(HERO, "OnHitEffect"):
-		_buff_event(r, "OnHitEffect", [HERO, target, amount, PDM_MELEE, HERO])
+		_buff_event(r, "OnHitEffect", [HERO, target, amount, delivering_mode, HERO])
+	# (a pet's own blow is the pet's: an elite that sparks or reflects answers it, not the hero)
+	var from := HERO
+	if not current.is_empty() and _piece(current.get("owner", NO_ACTOR)) != null:
+		from = float(current["owner"])
 	for r: Dictionary in _listening(target, "OnGetHitEffect"):
-		_buff_event(r, "OnGetHitEffect", [target, HERO, amount, PDM_MELEE])
+		_buff_event(r, "OnGetHitEffect", [from, target, amount, delivering_mode])
 	applied = outer
 
 
@@ -1210,10 +1216,15 @@ func dodged(by: Variant) -> void:
 
 ## The hero lost `amount` life to `by` (a foe's piece or null): OnGetHitEffect of the hero's buffs, and
 ## OnHitEffect of the attacker's own buffs (an affix power's: Vampiric, braki2 189).
-func hero_hit(amount: float, by: Variant) -> void:
+func hero_hit(amount: float, by: Variant, kind := "", over_time := false) -> void:
 	var attacker := _id(by) if by is Node3D else NO_ACTOR
+	var before := applied
+	var mode := PDM_DOT if over_time else (PDM_THORNS if kind == "thorns" else PDM_MELEE)
+	# (and what they strike back sets off no more: two that reflect would not end)
+	applied = {"amount": amount, "factor": 1.0, "target": HERO, "kind": kind, "crit": false, "power": "", "mode": mode}
 	for r: Dictionary in _listening(HERO, "OnGetHitEffect"):
-		_buff_event(r, "OnGetHitEffect", [HERO, attacker, amount, PDM_MELEE])
+		_buff_event(r, "OnGetHitEffect", [attacker, HERO, amount, mode])
+	applied = before
 	if attacker == NO_ACTOR or not applied.is_empty():
 		return
 	var list := _listening(attacker, "OnHitEffect")
@@ -1687,6 +1698,11 @@ static func _rolled(e: Array) -> float:
 	return maxf(float(e[1]) + randf() * maxf(float(e[2]), 0.0), 0.0)
 
 
+## Who strikes the hero: a foe, null for the hero's own reflected shot or nobody.
+func _foe_or_none(owner: Node3D) -> Node3D:
+	return owner if owner != main.walker else null
+
+
 func _deliver_to_hero(p: Dictionary) -> void:
 	var owner := _piece(current.get("owner", NO_ACTOR))
 	var blow := {}
@@ -1713,9 +1729,9 @@ func _deliver_to_hero(p: Dictionary) -> void:
 		for kind: String in dealt:
 			if float(dealt[kind]) > 0.0:
 				_hero_dot(kind, over, float(dealt[kind]))
-		main.call("hurt_hero_by", direct)
+		main.call("hurt_hero_by", direct, _foe_or_none(owner))
 	else:
-		main.call("hurt_hero_by", dealt)
+		main.call("hurt_hero_by", dealt, _foe_or_none(owner))
 	current["hits"] = int(current["hits"]) + 1
 
 
@@ -1746,7 +1762,7 @@ func _hero_dot(kind: String, seconds: float, total: float) -> void:
 	for i in steps:
 		main.get_tree().create_timer(DOT_TICK * float(i + 1)).timeout.connect(func() -> void:
 			if not bool(main.hero_dead):
-				main.call("hurt_hero", total / float(steps), kind))
+				main.call("hurt_hero_by", {kind: total / float(steps)}, null, main.FLOAT_DOT_TAKEN))
 
 
 ## A 0/1 flag argument: a number is true when not 0 (a Lua 0 is otherwise truthy).

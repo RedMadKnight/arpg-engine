@@ -20117,6 +20117,7 @@ func _restore_used() -> void:
 			continue
 		if how == "broken":
 			piece.set_meta("broken", true)
+			piece.set_meta("broken_before", true)  # on an earlier visit (scripting.gd _count_used)
 			piece.set_meta("sunk", true)  # gone for good: a quest range holding it (the blacksmith's
 			piece.visible = false  # cellar door, 41..51) does not show it whole again
 			piece.process_mode = Node.PROCESS_MODE_DISABLED
@@ -25307,8 +25308,8 @@ func hurt_hero(damage: float, kind := "physical") -> void:
 
 
 ## As hurt_hero, one hit of several kinds (kind -> damage): each against its own resistance, lost at
-## once as the kind that hurts most.
-func hurt_hero_by(kinds: Dictionary) -> void:
+## once as the kind that hurts most; from the foe `by` (or null).
+func hurt_hero_by(kinds: Dictionary, by: Node3D = null, what := FLOAT_TAKEN) -> void:
 	if hero_dead or walker == null or hero_is_ghost() or kinds.values().all(func(d: float) -> bool: return d <= 0.0):
 		return
 	if float(kinds.get("cold", 0.0)) > 0.0:  # a chill: the globals' player duration and magnitude (control_hero)
@@ -25324,7 +25325,7 @@ func hurt_hero_by(kinds: Dictionary) -> void:
 			most = lost
 			main_kind = kind
 	_hero_loses(total * _monster_damage_scalar() * (1.0 - _armour_reduction(monster_level())) * _taken()
-			* (1.0 - float(hero_stats.get("class_reduction", 0.0))), main_kind, null)
+			* (1.0 - float(hero_stats.get("class_reduction", 0.0))), main_kind, by, what)
 
 
 ## Life lost to a blow, `amount` after armour and resistances, of `kind`, from the foe `by` (or null):
@@ -25336,7 +25337,8 @@ func _hero_loses(amount: float, kind: String, by: Variant, what := FLOAT_TAKEN) 
 	last_hurt_kind = kind
 	amount *= 1.0 - minf(float(power_totals().get("taken", 0.0)), 0.75)  # a power: all damage taken down
 	var lost := float(_gem("incoming", [amount, kind, by], amount))
-	if lost <= 0.0 and amount > 0.0 and power_scripts != null:  # a dodge: the script buffs' OnDodgeEffect
+	var dodge := lost <= 0.0 and amount > 0.0
+	if dodge and power_scripts != null:  # a dodge: the script buffs' OnDodgeEffect
 		power_scripts.call("dodged", by)
 	if power_scripts != null and lost > 0.0:  # the script buffs' damage shields, after a gem's dodge (any loss)
 		lost = float(power_scripts.call("shield", lost, kind, by))
@@ -25344,8 +25346,8 @@ func _hero_loses(amount: float, kind: String, by: Variant, what := FLOAT_TAKEN) 
 	if what != FLOAT_DOT_TAKEN and kind != "thorns":
 		_hero_recoil(lost, by)  # the recoil gauge (braki2 352)
 	_fury_hurt(lost)  # the Fury power: Fury from life lost (braki2 110)
-	if power_scripts != null:  # the script buffs' OnGetHitEffect
-		power_scripts.call("hero_hit", amount, by)
+	if power_scripts != null and not dodge:  # the script buffs' OnGetHitEffect (a dodged blow ends there)
+		power_scripts.call("hero_hit", amount, by, kind, what == FLOAT_DOT_TAKEN)
 
 
 ## The hero's thorns answering a monster's blow (dodged too): its share of the damage just taken plus

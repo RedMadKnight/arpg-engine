@@ -113,7 +113,7 @@ var _orders := {}              # quest -> step_order, cached
 var _place_now := -1           # current_place, cached until the state changes
 var _active := {}              # range path -> range_active, cached until the state changes
 var _talk_waits := {}          # range path -> waits_for_talk, cached until the state changes
-var slain := {}                # event quest under way -> {monster's actor: true}, killed since it began for no step
+var slain := {}                # event or bounty under way -> {monster's actor: the world}, killed since it began for no step
 var entered := {}              # event quest under way -> when its step began (ms)
 var _moved := false            # a step changed in this event: the world and the area are told again
 var _depth := 0                # happened() nesting (a quest complete is an event of its own)
@@ -650,6 +650,27 @@ func step_name(quest: String) -> String:
 	return str(cur)
 
 
+## The talks a quest's step waits for, not had yet (their paths).
+func talks_awaited(quest: String) -> Array:
+	var out := []
+	var sets: Array = open_sets(quest)
+	for si in sets.size():
+		if int(sets[si]["next_step"]) >= 0:
+			for o: Dictionary in sets[si]["objectives"]:
+				if int(o["kind"]) == 0 and not objective_met(quest, si, o):
+					out.append(String((o["targets"] as Array)[0]))
+	return out
+
+
+## The event quests under way that began in this world: quest -> its step.
+func events_in(in_world: String) -> Dictionary:
+	var out := {}
+	for q: String in side_world:
+		if String(side_world[q]) == in_world and int(state.get(q, START)) >= 0 and not failed.has(q) and int(info(q).get("type", -1)) == SIDE_TYPE:
+			out[q] = int(state[q])
+	return out
+
+
 func is_complete(quest: String) -> bool:
 	return int(state.get(quest, START)) == DONE
 
@@ -687,8 +708,8 @@ func awaits_talk(conversation: String) -> bool:
 func happened(kind: String, what: String) -> void:
 	if kind == "monster":
 		for q: String in state:
-			if int(state[q]) >= 0 and int(info(q).get("type", -1)) == SIDE_TYPE and not _wants(q, kind, what):
-				(slain.get_or_add(q, {}) as Dictionary)[what] = true
+			if int(state[q]) >= 0 and int(info(q).get("type", -1)) in [SIDE_TYPE, BOUNTY_TYPE] and not _wants(q, kind, what):
+				(slain.get_or_add(q, {}) as Dictionary)[what] = world
 	if kind == "conversation":
 		heard[what] = true
 	if kind == "flag":
@@ -982,20 +1003,23 @@ func _wants(quest: String, kind: String, what: String) -> bool:
 			return _matches(quest, o, kind, what)))
 
 
-## An event's step waiting for the death of one monster that died earlier in the same event (the husband's
-## ghost, slain before the last bowl is opened) passes, SLAIN_WAIT after it began and with none of its kind
-## alive (`lives`, actor -> bool), while the hero is in the event's world. Ours: the game counts only what happens in the step, and is stuck there.
+## An event's or a bounty's step waiting for the death of one monster that died earlier in the same (the
+## husband's ghost, slain before the last bowl is opened; the queen of the cove, whom the first idol calls and
+## the bounty wants killed after the second) passes, SLAIN_WAIT after it began and with none of its kind
+## alive (`lives`, actor -> bool), while the hero is in the world it died in. Ours: the game counts only what happens in the step, and is stuck there.
 const SLAIN_WAIT := 20000  # (a scene may still put another out)
 
 
 func pass_slain(now: int, lives: Callable) -> void:
 	for q: String in slain.keys():
 		var step := int(state.get(q, START))
-		if step < 0 or failed.has(q) or not entered.has(q):
+		if step < 0 or failed.has(q):
 			slain.erase(q)
 			entered.erase(q)
 			continue
-		if now - int(entered[q]) < SLAIN_WAIT or String(side_world.get(q, "")) != world:
+		if not entered.has(q):  # (a step out of a save)
+			entered[q] = now
+		if now - int(entered[q]) < SLAIN_WAIT:
 			continue
 		var sets := _sets_of(q, step)
 		for si in sets.size():
@@ -1004,7 +1028,7 @@ func pass_slain(now: int, lives: Callable) -> void:
 			var counted := false
 			for o: Dictionary in sets[si]["objectives"]:
 				var who := String(o["targets"][0])
-				if int(o["kind"]) == 2 and _needed(o) == 1 and (slain[q] as Dictionary).has(who) \
+				if int(o["kind"]) == 2 and _needed(o) == 1 and String((slain[q] as Dictionary).get(who, "")) == world \
 						and not objective_met(q, si, o) and not lives.call(who):
 					_count(_key(q, step, str(si), o), o)
 					(slain[q] as Dictionary).erase(who)  # for one step

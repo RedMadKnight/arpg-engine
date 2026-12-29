@@ -35,6 +35,7 @@ func _run() -> void:
 	_outfit_checks()
 	_game_catalog_checks()
 	_attachment_checks()
+	_left_scene_checks()
 	_event_checks()
 	_step_over_checks()
 	_escort_checks()
@@ -584,7 +585,33 @@ func _monster_power_checks() -> void:
 
 
 ## The eight stack rules of a power's buffs (skills.gd stack_buff).
+## The script powers with their buffs' events written down, not run.
+class HeardBuffs extends "res://viewer/power_scripts.gd":
+	var told := []
+	func _buff_event(_rec: Dictionary, name: String, args: Array) -> void:
+		told.append([name, args.slice(0, 2), applied.is_empty()])
+
+
+## Who comes first in a blow's events: the one that struck, then the one hit.
+func _blow_event_checks() -> void:
+	var s := HeardBuffs.new()
+	var there := OnlyHero.new()
+	s.main = there
+	var foe := Node3D.new()
+	var id: float = s._id(foe)
+	s.live = {"a": [{"holder": id, "events": {"OnGetHitEffect": []}}], "b": [{"holder": s.HERO, "events": {"OnGetHitEffect": [], "OnHitEffect": []}}]}
+	s.dealt(foe, 5.0, "", false, "")
+	check(s.told == [["OnHitEffect", [s.HERO, id], false], ["OnGetHitEffect", [s.HERO, id], false]], "the hero strikes a foe (%s)" % [s.told])
+	s.told.clear()
+	s.hero_hit(5.0, foe, "fire")
+	check(s.told == [["OnGetHitEffect", [id, s.HERO], false]] and s.applied.is_empty(), "a foe strikes the hero (%s)" % [s.told])
+	foe.free()
+	there.free()
+	s.free()
+
+
 func _buff_stack_checks() -> void:
+	_blow_event_checks()
 	var SK := preload("res://viewer/skills.gd")
 	var a := {"source": 1, "level": 1, "until": 10.0}
 	var list: Array = []
@@ -1038,6 +1065,13 @@ func _level_area_checks() -> void:
 	husband.pass_slain(later + 60000, func(_a: String) -> bool: return false)
 	steps_seen.append(husband.state["Quest\\H.qst"])
 	check(steps_seen == [2, 2, 3, 3], "a monster slain before its step passes that step, once (%s)" % [steps_seen])
+	husband.infos["Quest\\H.qst"]["type"] = QS.BOUNTY_TYPE  # a bounty taken in town: its queen dies in the cove
+	husband.state["Quest\\H.qst"] = 1
+	husband.side_world["Quest\\H.qst"] = "Worlds\\Town.wrl"
+	husband.happened("monster", "Ghost")
+	husband.happened("actor", "Bowl")
+	husband.pass_slain(later, func(_a: String) -> bool: return false)
+	check(husband.state["Quest\\H.qst"] == 3, "... a bounty's too")
 	_meter_checks(QS, obj)
 	_keys_passed_checks()
 	_leftover_call_checks()
@@ -1703,6 +1737,124 @@ func _step_over_checks() -> void:
 	s._activate(false)
 	check(ran == ["Any", "Any"], "and again when it begins anew (%s)" % [ran])
 	there.walker.free()
+	there.free()
+	s.free()
+
+
+class OnlyHero extends Node:
+	var current_hero := {"world": "Worlds\\Tower.wrl"}
+	var used_things := {}
+	var walker: Node3D = null
+	func _hero_act() -> int: return 0
+
+
+## An event's scene begun again as the hero comes back to its world, built anew.
+func _left_scene_checks() -> void:
+	var s: Node = load("res://viewer/scripting.gd").new()
+	var there := OnlyHero.new()
+	s.main = there
+	var q: Object = load("res://viewer/quests.gd").new()
+	s.quests = q
+	var event := "Quest\\E.qst"
+	var steps := [[1, "Fight"], [2, "Chest"], [3, "Way out"]].map(func(st: Array) -> Dictionary:
+		return {"uid": st[0], "name": st[1], "flags": 0, "bonus_sets": [], "fail_sets": [],
+				"sets": [{"next_step": int(st[0]) + 1 if int(st[0]) < 3 else -2, "objectives": []}]})
+	q.infos[event] = {"type": 2, "unassigned": [{"next_step": 1, "objectives": []}], "steps": steps}
+	q.side_world[event] = there.current_hero["world"]
+	var waits := {"repeatable": false, "messages": [{"event": 28, "filters": [
+			{"kind": 15, "value": 0, "text": "E"}, {"kind": 7, "value": 0, "text": "Fight"}]}]}
+	var con := {"id": 9.0, "phase": 3, "stopped": false, "proxy": 9.0, "act": 0, "home": there.current_hero["world"],
+			"listen": [], "global": [], "info": {"phases": [{"sequences": []}, {"sequences": [waits]}, {"sequences": []}, {"sequences": []}]}}
+	s.conductors["Tower"] = con
+	var at := func(step: int) -> int:  # left at this step of the event
+		q.state[event] = step
+		s._scene_left("Tower")
+		return s.back_in("Tower")
+	check(at.call(2) == 3, "back to the chest of a fight won: the scene goes on where it was")
+	check(at.call(1) == -1, "... the fight not won: from its beginning, it hears of the step")
+	at.call(2)
+	there.current_hero["world"] = "Worlds\\Town.wrl"
+	check(s.back_in("Tower") == -1, "... in another world: not")
+	there.current_hero["world"] = "Worlds\\Tower.wrl"
+	s._stop_conductor("Tower")
+	check(s.conductors_done.has("Tower") and s.back_in("Tower") == 3, "one that ended: its last phase, while the event waits")
+	q.state[event] = 3
+	check(s.back_in("Tower") == -1, "... not once the event went on")
+	q.state[event] = q.DONE
+	check(s.back_in("Tower") == -1 and q.events_in(there.current_hero["world"]).is_empty(), "... nor once it is over")
+	q.state[event] = 2
+	q.failed[event] = true
+	check(s.back_in("Tower") == -1, "... nor once it failed")
+	q.failed.clear()
+	con["info"]["phases"][1]["sequences"].append({"repeatable": false, "messages": [{"event": 40, "filters": []}]})
+	check(s.back_in("Tower") == -1, "a phase the hero can begin by coming near is begun again")
+	steps[1]["sets"][0]["objectives"] = [{"uid": 1, "kind": 0, "targets": ["Conversation\\Thanks.cnv", ""], "text_1": "", "param_1": 0, "param_2": 0}]
+	con["info"]["chunk"] = {"constants": ["Thanks"], "protos": []}
+	check(q.talks_awaited(event) == ["Conversation\\Thanks.cnv"] and s.back_in("Tower") == 3, "... but not while the event waits for a talk of the scene's")
+	s.left_in["Tower"]["phase"] = 2
+	s.conductors_done.erase("Tower")
+	check(s.back_in("Tower") == -1, "... in its last phase, or over: else an earlier phase brings who is to talk")
+	s.conductors_done["Tower"] = there.current_hero["world"]
+	s.left_in["Tower"]["phase"] = 3
+	steps[1]["sets"][0]["objectives"] = []
+	con["info"]["phases"][1]["sequences"].pop_back()
+	check(s._scene_went_on("Tower"), "what it did stands")
+	# in the phase it goes on in it is told of the step it finds; one that is over is waited for no more
+	q.state[event] = 2
+	var ran := []
+	var vm: RefCounted = load("res://viewer/lua_vm.gd").new()
+	vm.globals.set_value("Now", func(_a: Array) -> Array:
+		ran.append("now")
+		return [])
+	var at_step := func(seq: int, step: String) -> Dictionary:
+		return {"handler": "Now", "repeat": false, "seq": seq, "msg": {"event": 28, "filters": [
+				{"kind": 15, "value": 0, "text": "E"}, {"kind": 7, "value": 0, "text": step}]}}
+	con.merge({"vm": vm, "stopped": false, "moves_on": false, "back": true, "waiting": {0: true, 1: true, 2: true},
+			"listen": [at_step.call(0, "Fight"), at_step.call(1, "Chest"), at_step.call(2, "Way out")]}, true)
+	s._catch_up("Tower")
+	s._catch_up("Tower")
+	s._catch_up("Tower")
+	check(ran == ["now"] and con["waiting"].keys() == [2], "it hears of the step it finds, once (%s, %s)" % [ran, con["waiting"]])
+	q.infos[event]["type"] = 1
+	check(s.back_in("Tower") == -1, "a story quest's scene is not taken back")
+	# a message that asks for several events runs at the last of them
+	ran.clear()
+	con.merge({"waiting": {0: true, 1: true}, "listen": [
+			{"handler": "Now", "repeat": false, "seq": 0, "msg": {"event": 0, "count": 3, "filters": []}}]}, true)
+	for i in 4:
+		s._fire_conductor("Tower", 0, [1.0, s.PLAYER], Callable())
+		if i == 1:
+			check(ran.is_empty() and con["listen"].size() == 1, "two of three killed: the scene waits")
+	check(ran == ["now"] and s.heard_counts.is_empty(), "the third: it goes on, once")
+	# things used on an earlier visit count from the start
+	var cages: Array[Node3D] = []
+	for i in 3:
+		cages.append(Node3D.new())
+		cages[i].position = Vector3(i * 10.0, 0, 0)
+		s.actors[50.0 + i] = {"piece": cages[i], "marker": {}, "actor": "", "name": "Cage", "alive": true, "deleted": false}
+		if i < 2:
+			cages[i].set_meta("opened_before", true)
+	s.by_group = {7: [50.0, 51.0, 52.0]}
+	ran.clear()
+	con.merge({"waiting": {0: true, 1: true}, "listen": [
+			{"handler": "Now", "repeat": false, "seq": 0, "msg": {"event": 21, "count": 3, "filters": [{"kind": 17, "value": 7, "text": ""}]}}]}, true)
+	s._catch_up("Tower")
+	s._catch_up("Tower")
+	check(ran.is_empty() and s.heard_counts.values() == [2], "two of three cages open already (%s)" % [s.heard_counts])
+	s._fire_conductor("Tower", 21, [52.0, s.PLAYER], Callable())
+	check(ran == ["now"], "... the third is the last")
+	s.heard_counts["Tower|x|0"] = 1
+	s._forget_counts("Tower")
+	check(s.heard_counts.is_empty(), "a scene begun again counts anew")
+	for cage in cages:
+		cage.free()
+	# one marked so is heard once by each actor
+	s.actors = {1.0: {}, 2.0: {}}
+	var once := {"flags": 2}
+	check(not s._heard_out(1.0, once) and s._heard_out(1.0, once) and not s._heard_out(2.0, once), "heard once by each")
+	check(not s._heard_out(1.0, {"flags": 0}) and not s._heard_out(1.0, {"flags": 0}), "others each time")
+	s.forget_scenes()
+	check(s.left_in.is_empty(), "another game knows none of it")
 	there.free()
 	s.free()
 

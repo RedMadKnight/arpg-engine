@@ -1862,6 +1862,8 @@ static Array messages_array(const std::vector<d3::ScriptMessage> &list) {
 		md["event"] = m.event;
 		md["unique_id"] = m.unique_id;
 		md["handler"] = from_latin1(m.handler);
+		md["flags"] = int64_t(m.flags);
+		md["count"] = m.count;
 		Array filters;
 		for (const d3::ScriptFilter &f : m.filters) {
 			Dictionary fd;

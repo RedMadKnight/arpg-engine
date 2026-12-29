@@ -185,15 +185,18 @@ func entered_area(area: String) -> void:
 			_fire(id, EV_ENTERED_AREA, [PLAYER, float(handle)], fits)
 
 
-## A user event (27: EventSend, the town portal's StoneOfRecallUsed): the quests waiting for it, the
-## threads in WaitForUserEvent for it, and every script and scene whose message names it (its first
-## filter) and takes the one it is sent about (its second: any, itself, the hero, an actor's kind...).
-## `only`: the actors that alone hear it (EventSendToActor), [] all.
+## A user event (27: EventSend, the town portal's StoneOfRecallUsed): every script and scene whose message
+## names it (its first filter) and takes the one it is sent about (its second: any, itself, the hero, an
+## actor's kind...), then the quests waiting for it (braki2 _opis_quest_step_progress 4: a step it opens is
+## told after them; the Armorer's scene keeps the scabbard it is about, then frees it on the step). The
+## threads already in WaitForUserEvent for it go on at the next update; one that begins to wait in a handler
+## of it waits for the next. `only`: the actors that alone hear it (EventSendToActor; no quest does), [] all.
 func user_event(name: String, about := -1.0, only: Array = []) -> void:
 	_note("event " + name)
-	quests.happened("event", name)
 	_release("event|" + name.to_lower())
 	tell(EV_USER, [name, about], Callable(), only)
+	if only.is_empty():
+		quests.happened("event", name)
 
 
 ## The hero began the town portal's cast: Player Town Portal (18) to the scripts and the scenes.
@@ -3034,6 +3037,31 @@ func _area_parent(area: String) -> String:
 		return ""
 	var n := String(g.call("sno_name", 22, parent))
 	return "" if n.is_empty() or n == area.get_file().get_basename() else "LevelArea" + char(92) + n + ".lvl"
+
+
+## Whether a script or a scene listens now for the use of this very gizmo (event 21 naming it, not any).
+func awaits_use(piece: Node3D) -> bool:
+	if g == null:
+		return false
+	var params := [float(piece.get_meta("script_id", -1.0)), PLAYER]
+	told_actor = String(piece.get_meta("actor", ""))
+	var named := func(msg: Dictionary) -> bool:
+		var filters: Array = msg["filters"]
+		return int(msg["event"]) == EV_GIZMO and not filters.is_empty() and int(filters[0]["kind"]) in \
+				[FILTER_SELF, FILTER_ACTOR, FILTER_STRING_HASH, FILTER_GROUP, FILTER_GROUP_2, FILTER_LINKED, FILTER_LINK_GROUP]
+	for h: Array in hears.get(EV_GIZMO, []):
+		if not actors.has(h[0]) or not _active(h[0]) or (actors[h[0]].get("heard_once", []) as Array).any(
+				func(m: Dictionary) -> bool: return is_same(m, h[2])):
+			continue  # out of its quests' range, or a message heard once already
+		if named.call(h[2]) and _fits(h[2], h[0], params):
+			return true
+	for c: Dictionary in conductors.values():
+		if c["stopped"]:
+			continue
+		for l: Dictionary in (c["global"] as Array) + (c["listen"] as Array):
+			if named.call(l["msg"]) and _fits(l["msg"], float(c["proxy"]), params, c["vm"]):
+				return true
+	return false
 
 
 ## The hero used a gizmo (a door, a lever).

@@ -2133,6 +2133,45 @@ func _event_checks() -> void:
 	s._run(vm, "Kills", [202.0], "kills")
 	check(order == ["ran", "heard"], "a group killed by a script is told once the script has run (%s)" % [order])
 	s.free()
+	_event_order_checks()
+	_shrine_renew_checks()
+
+
+## A used shrine renews by its time, a script's only as the hero comes into a world.
+func _shrine_renew_checks() -> void:
+	var s: Node = load("res://viewer/shrines.gd").new()
+	var now := float(s._now())
+	s.spent = {"past": {"until": now - 1.0, "piece": null}, "soon": {"until": now + 100.0, "piece": null},
+			"script": {"until": INF, "piece": null}}
+	s._process(0.0)
+	check(s.spent.keys() == ["soon", "script"], "a used shrine renews once its time has come (%s)" % [s.spent.keys()])
+	s.new_world()
+	check(s.spent.keys() == ["soon"], "coming into a world frees only a script's shrine (%s)" % [s.spent.keys()])
+	s.new_game()
+	check(s.spent.is_empty(), "a new game's shrines are fresh")
+	s.free()
+
+
+## A user event is told to the scripts, then to the quests; who begins to wait for it meanwhile waits on.
+func _event_order_checks() -> void:
+	var of_quests := GDScript.new()
+	of_quests.source_code = "extends RefCounted\nvar told := []\nfunc happened(kind: String, name: String) -> void: told.append(\"quests \" + kind + name)\n"
+	of_quests.reload()
+	var of_scripts := GDScript.new()
+	of_scripts.source_code = "\n".join(["extends \"res://viewer/scripting.gd\"",
+			"func tell(_e: int, _p: Array, _also := Callable(), _only: Array = []) -> void:",
+			"	quests.get(\"told\").append(\"scripts\")",
+			"	threads.append({\"wait\": \"event|x\", \"until\": 5})"]) + "\n"
+	of_scripts.reload()
+	var s: Node = of_scripts.new()
+	s.quests = of_quests.new()
+	s.threads.append({"wait": "event|x", "until": 5})
+	s.user_event("X")
+	check(s.quests.told == ["scripts", "quests eventX"], "an event is told to the scripts, then to the quests (%s)" % [s.quests.told])
+	check(int(s.threads[0]["until"]) == 0 and int(s.threads[1]["until"]) == 5, "who waited for it goes on, who begins to wait does not")
+	s.user_event("X", 1.0, [1.0])
+	check(s.quests.told.back() == "scripts", "an event sent to one actor is not told to the quests")
+	s.free()
 
 
 ## What stands in a passage: a chest never closes it, a prop's mesh takes only the ground it stands on.

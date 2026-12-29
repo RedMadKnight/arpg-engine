@@ -1,7 +1,9 @@
 extends Node
 ## Shrines, pylons and health wells, as the game uses them (gizmo types PowerUp 10 and HealingWell 9,
 ## the actor's Gizmo Type tag 0x10301):
-## - a shrine or pylon is used once a game (Gizmo_State 1 for good; its own light goes out): its
+## - a shrine or pylon is used, its own light goes out, and it renews SHRINE_RENEW seconds later, wherever
+##   the hero is by then (the user's choice: the game's stays used for good, Gizmo_State 1); one whose use
+##   a script waits for stays used until the hero comes into a world again, so its scene is told once. Its
 ##   actor's Power On Operate (0x10360, a Power SNO) is the buff, lasting that power's Buff Duration
 ##   Min (0x513c0) + a random part of Buff Duration Delta (0x513d0) seconds (the tag's default 15 s
 ##   when the power has none); Heals On Operate (0x10706) heals and restores the hero fully;
@@ -34,7 +36,7 @@ extends Node
 
 var main: Node
 var buffs := {}    # kind -> {"until": time, "fx": [nodes on the hero], "data": its power's, "stats": {stat: amount}}
-var spent := {}    # a used shrine or pylon (main.gd _thing_key) -> true, for the rest of the game
+var spent := {}    # a used shrine or pylon (main.gd _thing_key) -> {"until": time (INF: a script's), "piece"}
 var wells := {}    # a health well (main.gd _thing_key) -> {"charges", "max", "every", "next", "piece"}
 var infos := {}    # actor -> its actor_info, read once
 
@@ -91,6 +93,7 @@ const ENLIGHTENED_XP := 0.25
 const FORTUNE_GOLD := 0.25
 const FRENZIED_SPEED := 1.25
 const HOARD_GOLD := Vector2i(10, 40)
+const SHRINE_RENEW := 180.0  # a used shrine or pylon can be used again (the user's choice, ours)
 const WELL_REFILL := 60.0    # a well whose Recharge Time is 0 (ours)
 const KINDS := ["Blessed", "Enlightened", "Fortune", "Frenzied", "Hoarder", "Reloaded", "Skill"]
 ## The pylons' kinds by a word of their actor's or power's name (ours: their reading of the names).
@@ -271,10 +274,18 @@ func stats() -> Dictionary:
 	return out
 
 
-## Buffs end and wells refill as in a game; used shrines stay used only for one game.
+## Another game: every shrine and well fresh.
 func new_game() -> void:
 	spent.clear()
 	wells.clear()
+
+
+## The hero comes into a world of the same game: shrines and wells go on renewing by their times; those
+## of scripts are free again, for scenes that begin anew.
+func new_world() -> void:
+	for key: String in spent.keys():
+		if float(spent[key]["until"]) == INF:
+			spent.erase(key)
 
 
 func clear() -> void:
@@ -290,6 +301,7 @@ func restore(pieces: Array) -> void:
 			continue
 		var key := String(main.call("_thing_key", piece))
 		if spent.has(key):
+			spent[key]["piece"] = piece
 			(piece as Node3D).set_meta("shrine_used", true)
 			_light(piece, false)
 			main.call("_change_look", piece, MESSAGE_USED, true)
@@ -335,9 +347,11 @@ func use(piece: Node3D) -> bool:
 		return true
 	if spent.has(key):  # Gizmo_State 1: nothing happens
 		return true
-	spent[key] = true
+	var scripting: Object = main.get("scripting")
+	var of_script: bool = scripting != null and bool(scripting.call("awaits_use", piece))
+	spent[key] = {"until": INF if of_script else _now() + SHRINE_RENEW, "piece": piece}
 	piece.set_meta("shrine_used", true)
-	_light(piece, false)  # its light goes out for the rest of the game
+	_light(piece, false)  # its light goes out until it renews
 	main.call("_change_look", piece, MESSAGE_USED)
 	_flare(piece)
 	if _tag(info, TAG_HEALS_ON_OPERATE, 0.0) != 0.0:
@@ -385,6 +399,7 @@ func _well(key: String, piece: Node3D, info: Dictionary) -> Dictionary:
 		var every: float = _tag(info, TAG_RECHARGE_TIME, 0.0) / TICKS
 		wells[key] = {"charges": top, "max": top, "every": every if every > 0.0 else WELL_REFILL,
 				"next": 0.0, "piece": piece}
+	wells[key]["piece"] = piece  # (the world built again: another node)
 	return wells[key]
 
 
@@ -418,6 +433,7 @@ func place(rng: RandomNumberGenerator, squares: Array) -> int:
 				var pickable: Array = main.get("world_actors")
 				if not pickable.has(piece):
 					pickable.append(piece)
+				restore([piece])  # one used before the hero left stands where it stood: still dark
 				put += 1
 			break
 	return put
@@ -462,15 +478,24 @@ func _light(piece: Node3D, on: bool) -> void:
 	if was and not on:
 		main.call("_end_actor_effects", piece)  # its own events' groups and ropes
 	elif on and not was:
+		main.call("_end_actor_effects", piece)  # those of its use
 		(main.get("start_waiting") as Array).erase(piece)
 		main.call("_start_effects", piece)
+	var pointed: Array = piece.get_meta("hilight", [])  # shown under the pointer only
 	for n: Node in piece.find_children("*", "Node3D", true, false):
-		if n.get_script() != null and n.has_method("emit_from"):
+		if n.get_script() != null and n.has_method("emit_from") and not (on and pointed.has(n)):
 			(n as Node3D).visible = on
 
 
 func _process(_delta: float) -> void:
 	var now := _now()
+	for key: String in spent.keys():
+		if now >= float(spent[key]["until"]):
+			var piece: Variant = spent[key]["piece"]
+			spent.erase(key)
+			if is_instance_valid(piece):
+				(piece as Node3D).remove_meta("shrine_used")
+				_light(piece, true)
 	for key: String in wells:  # a charge back each recharge time, until full
 		var well: Dictionary = wells[key]
 		while int(well["charges"]) < int(well["max"]) and now >= float(well["next"]):

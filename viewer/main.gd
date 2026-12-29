@@ -13603,6 +13603,7 @@ func _play_hero(hero: Dictionary) -> void:
 					(quests.get("state") as Dictionary).erase(q)
 			# the first world's label rules ask for them, and its spawn conditions for all that wait
 			quests.set("side", _waiting_bounties(_native_game()))
+	var afresh := new_game or game_chosen
 	game_chosen = false
 	_status("")  # a viewer note left from before (click an actor...) has no place in the game
 	resource_kind = ""  # another hero: its resource starts afresh (_reset_bar)
@@ -13657,7 +13658,7 @@ func _play_hero(hero: Dictionary) -> void:
 		if not equipped.is_empty():
 			_equipment_look(g0)  # the weapon class and armour set the hero is built with
 	if shrines != null:
-		shrines.call("new_game")  # shrines and wells are fresh in a new game
+		shrines.call("new_game" if afresh else "new_world")  # fresh in a new game, else as their times say
 	if begin_at >= 0:
 		arrival_entrance = begin_at
 	_show_native_world(world)

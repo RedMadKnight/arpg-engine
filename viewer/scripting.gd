@@ -647,8 +647,61 @@ func companions() -> Array:
 		out.append({"marker": var_to_str(m), "vars": var_to_str(a.get("vars", {})),
 				"list": String(conversation_lists.get(id, "")), "global": everywhere, "left": not follows, "id": id, "run": this_run,
 				"at": var_to_str(piece.position),
-				"near": is_instance_valid(main.walker) and main.walker.position.distance_to(piece.position) <= ESCORT_WARP_RANGE})
+				"near": is_instance_valid(main.walker) and main.walker.position.distance_to(piece.position) <= ESCORT_WARP_RANGE,
+				"scene": String(a.get("scene", "")) if everywhere else _scene_of(id)})
 	return out
+
+
+## The scene of an event under way in this world that keeps something on this one of its people (a variable
+## of its proxy's linked actors: the lacuni's lair marks each soldier found and saved): "its world|its name";
+## "" for none.
+func _scene_of(id: float) -> String:
+	var a: Dictionary = actors[id]
+	if (a.get("vars", {}) as Dictionary).is_empty() or quests == null or quests.events_in(world_here).is_empty():
+		return String(a.get("scene", ""))
+	for cn: String in conductors:
+		var c: Dictionary = conductors[cn]
+		if not c["stopped"] and String(c["home"]) == world_here and int(c["phase"]) >= 1 and _links_to(float(c["proxy"]), id, 0) \
+				and _of_event(cn):
+			return world_here + "|" + cn
+	return String(a.get("scene", ""))
+
+
+## Whether a scene belongs to an event under way in this world: it names the quest, or its script holds an
+## event or a conversation one of the quest's steps waits for.
+func _of_event(name: String) -> bool:
+	var info: Dictionary = conductors[name]["info"]
+	var words := _words_of("con|" + name, info.get("chunk", {}))
+	for q: String in quests.events_in(world_here):
+		for p: Dictionary in info["phases"]:
+			for s: Dictionary in p["sequences"]:
+				if (s["messages"] as Array).any(func(m: Dictionary) -> bool: return _quest_named(m) == q.to_lower()):
+					return true
+		for st: Dictionary in quests.info(q).get("steps", []):
+			for set: Dictionary in st.get("sets", []):
+				for o: Dictionary in set.get("objectives", []):
+					var told := ""
+					match int(o.get("kind", -1)):
+						0: told = String((o.get("targets", [""]) as Array)[0]).get_file().get_basename()
+						13: told = String(o.get("text_1", ""))
+					if not told.is_empty() and words.has(told.to_lower()):
+						return true
+	return false
+
+
+## Whether a scene (_scene_of) of `world`, not over when the hero left, begins there from its beginning
+## (back_in): one no longer known too (the hero was in another act, or the game was left and gone on with).
+func _begins_anew(scene: String, world: String) -> bool:
+	var name := scene.get_slice("|", 1)
+	if name.is_empty() or scene.get_slice("|", 0) != world:
+		return false
+	if conductors.has(name) and String(conductors[name]["home"]) == world:
+		if conductors[name]["stopped"]:
+			return false
+		_scene_left(name)
+	elif conductors_done.has(name):
+		return false
+	return back_in(name) < 0
 
 
 ## The name's hash of an actor's own marker, or of the place a script put it out at (_unnamed).
@@ -708,6 +761,15 @@ func companions_arrive(entries: Array, kept: Array, by_way: bool, world: String)
 					and is_instance_valid(e.get("piece")):
 				own = e
 				break
+		if not own.is_empty() and _begins_anew(String(c.get("scene", "")), world):
+			# (ours: the scene finds its people as it found them first, at their places and with nothing kept on
+			# them: those saved before would never be counted again, nor the foes about them be let die)
+			_waits_nowhere(m)
+			if int(c.get("run", 0)) == this_run:
+				own["was"] = float(c.get("id", -1.0))
+			for w: String in people:
+				(people[w] as Dictionary).erase(_person_key({"actor": String(m["actor"]), "marker": m}))
+			continue
 		if c.get("left", false):
 			if own.is_empty():  # still where it stayed: known here, but a world away (_position)
 				entries.append({"m": m, "piece": null, "away": true})
@@ -727,7 +789,7 @@ func companions_arrive(entries: Array, kept: Array, by_way: bool, world: String)
 		for w: String in people:
 			(people[w] as Dictionary).erase(key)  # with the hero, not left in any world
 		come.append([own, vars if vars is Dictionary else {}, String(c.get("list", "")),
-				str_to_var(String(c.get("at", ""))) if waited else null])
+				str_to_var(String(c.get("at", ""))) if waited else null, String(c.get("scene", ""))])
 		if int(c.get("run", 0)) == this_run:  # (an id out of a save is somebody else's now)
 			own["was"] = float(c.get("id", -1.0))
 	return come
@@ -932,6 +994,7 @@ func companions_follow(come: Array) -> void:
 			continue  # its quest range is over
 		if not (c[1] as Dictionary).is_empty():
 			a["vars"] = c[1]
+		a["scene"] = c[4]  # (known in the worlds between, too)
 		if not String(c[2]).is_empty():  # (no Spawned event comes to set it again)
 			conversation_lists[float(piece.get_meta("script_id"))] = c[2]
 		piece.set_meta("follow", true)

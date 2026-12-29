@@ -3290,6 +3290,7 @@ func _bounties_of_game(g: Object) -> Dictionary:
 	var pool := {}  # act -> kind -> [quests]
 	var area_of := {}  # quest -> its bounty level area
 	var event_of := {}  # quest -> the event it waits on (""), small letters
+	var entered_of := {}  # quest -> the level areas its steps have the hero enter, small letters
 	for f: Variant in g.call("list", "Quest" + char(92) + "*Bounty*"):
 		var path := String(f)
 		var q: Dictionary = quests.call("info", path)
@@ -3307,6 +3308,7 @@ func _bounties_of_game(g: Object) -> Dictionary:
 		pool[act][kind].append(path)
 		area_of[path] = String(q.get("level_area", "")).to_lower()
 		event_of[path] = _event_awaited(q)
+		entered_of[path] = _areas_awaited(q)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash(String(current_hero.get("id", "")) + "bounties" + str(Time.get_ticks_usec()))
 	var globals := game_globals()
@@ -3343,11 +3345,16 @@ func _bounties_of_game(g: Object) -> Dictionary:
 				var where := String(area_of.get(chosen, ""))
 				var event := String(event_of.get(chosen, ""))
 				# the chosen one and every bounty of its level area leave the pool; and those of its event (ours: a
-				# quest completed before is not looked at, so the second of two could never be completed)
+				# quest completed before is not looked at, so the second of two could never be completed); and, for
+				# the same reason, those of another event in a place the chosen one's event is in too (the bounty
+				# grounds, which several portals lead to: both events play as the hero first comes there)
+				var entered: Array = entered_of.get(chosen, [])
 				for k: int in left:
 					left[k] = (left[k] as Array).filter(func(q: String) -> bool:
 						return q != chosen and (where.is_empty() or String(area_of.get(q, "")) != where) \
-								and (event.is_empty() or String(event_of.get(q, "")) != event))
+								and (event.is_empty() or String(event_of.get(q, "")) != event) \
+								and (event.is_empty() or String(event_of.get(q, "")).is_empty() \
+								or not _any_shared(entered, entered_of.get(q, []))))
 		out[act] = picked
 	current_hero["bounties"] = out
 	return out
@@ -3361,6 +3368,23 @@ static func _event_awaited(info: Dictionary) -> String:
 				if int(o.get("kind", -1)) == 8:
 					return String((o.get("targets", [""]) as Array)[0]).to_lower()
 	return ""
+
+
+## The level areas a bounty's steps wait for the hero to enter (objective 4), in small letters.
+static func _areas_awaited(info: Dictionary) -> Array:
+	var out := []
+	for st: Dictionary in info.get("steps", []):
+		for set: Dictionary in st.get("sets", []):
+			for o: Dictionary in set.get("objectives", []):
+				if int(o.get("kind", -1)) == 4:
+					var area := String((o.get("targets", [""]) as Array)[0]).to_lower()
+					if not area.is_empty() and not out.has(area):
+						out.append(area)
+	return out
+
+
+static func _any_shared(a: Array, b: Array) -> bool:
+	return a.any(func(x: Variant) -> bool: return b.has(x))
 
 
 const ObjectivesLib := preload("res://viewer/objectives.gd")

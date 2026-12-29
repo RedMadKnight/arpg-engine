@@ -1667,6 +1667,20 @@ func _escort_checks() -> void:
 	far["marker"] = var_to_str({"actor": "Actor\\Mystic.acr", "place_hash": 5, "tags": {}})
 	s.companions_arrive([], [far], true, "Worlds\\A.wrl")
 	check(s.waiting_there.is_empty(), "nor one a scene put out")
+	var of_scene: Dictionary = close.duplicate()
+	of_scene["scene"] = "Worlds\\A.wrl|Rescue"
+	s.conductors = {"Rescue": {"stopped": false, "home": "Worlds\\A.wrl", "phase": 1}}
+	here[0].erase("came")
+	var other: Array = s.companions_arrive(here, [of_scene], true, "Worlds\\A.wrl")
+	check(other.is_empty() and here.size() == 1 and not here[0].has("came"),
+			"one whose scene begins anew stands at their place, as at first")
+	s.conductors["Rescue"]["stopped"] = true
+	check(s.companions_arrive(here, [of_scene], true, "Worlds\\A.wrl").size() == 1, "one whose scene is over comes along")
+	s.conductors = {}
+	here[0].erase("came")
+	check(s.companions_arrive(here, [of_scene], true, "Worlds\\A.wrl").is_empty(), "nor one whose scene is no longer known")
+	s.conductors_done = {"Rescue": "Worlds\\A.wrl"}
+	check(s.companions_arrive(here, [of_scene], true, "Worlds\\A.wrl").size() == 1, "but one whose scene has ended does")
 	for c: Array in come:
 		c[0]["piece"].free()
 	entries[0]["piece"].free()

@@ -5085,6 +5085,22 @@ func _linked(id: Variant, group: String) -> Array:
 	return out
 
 
+## Where the world's warps take the hero: [from, to] of each placed actor whose marker links a place he
+## is warped to (its group WarpLoc: the gates between the Pandemonium Fortress's islands), from the
+## trigger it links (LocalTrigger), or from where it stands itself.
+func warp_links() -> Array:
+	var out := []
+	var gh := hash33_ci("WarpLoc")
+	for id: Variant in actors.keys():
+		if not (id is float) or actors[id]["deleted"] or not (actors[id]["marker"] as Dictionary).get("links", []).any(
+				func(link: Array) -> bool: return int(link[1]) == gh):
+			continue
+		var from := _linked(id, "LocalTrigger")
+		for to: float in _linked(id, "WarpLoc"):
+			out.append([_position(from[0] if not from.is_empty() else id), _position(to)])
+	return out
+
+
 func _table(ids: Array) -> Lua.LuaTable:
 	var t := Lua.LuaTable.new()
 	for i in ids.size():

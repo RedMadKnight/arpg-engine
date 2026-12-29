@@ -15572,6 +15572,26 @@ func _make_elite(piece: Node3D, rank: String, rolled: Array, name := "") -> void
 		piece.add_child(glow)
 
 
+const WARP_LEVEL := 12.0  # a warp's end is on the ground less than this from its height (ours)
+
+
+## Adds to the walkable areas the hero reaches those a placed warp of one of them takes him to (the
+## Pandemonium Fortress's islands, joined by gates alone), and on from there.
+func _reach_warps(reached: Dictionary) -> void:
+	var links: Array = scripting.warp_links() if scripting != null else []
+	for turn in links.size():
+		var more := false
+		for link: Array in links:
+			var from := int(walk_map.component.get(walk_map.nearest_level(link[0], 20, WARP_LEVEL), -1))
+			var end: Vector2i = walk_map.nearest_level(link[1], 20, WARP_LEVEL)
+			var to := int(walk_map.component.get(end, -1))
+			if to >= 0 and absf(walk_map.centre_of(end).z - link[1].z) < WARP_LEVEL and reached.has(from) and not reached.has(to):
+				reached[to] = true
+				more = true
+		if not more:
+			break
+
+
 ## A world's monsters, by its level areas' spawn populations (LevelArea .lvl): each area picks one
 ## population by weight, that its spawn groups by type (pick counts) among those whose condition is met
 ## (_spawn_condition_met). Then each placed scene, for the level area its ground is in: every density
@@ -15589,7 +15609,8 @@ func _make_elite(piece: Node3D, rank: String, rolled: Array, name := "") -> void
 ## spawn only so); a unique once a world. The squares counted are the spawnable ones (walk bit, no
 ## NoSpawn bit, outside the no-spawn circles), each in its own level area (_spawn_scenes; braki2 129).
 ## Ours: only the monster teams' groups; only the ground the hero can reach (the largest walkable area
-## and every other with a start, a way or a waypoint in it: the Highlands, Old Tristram; WalkMap.areas_reached) counted; where a pack's members stand; the seed (the hero, the world and its
+## and every other with a start, a way or a waypoint in it: the Highlands, Old Tristram; WalkMap.areas_reached;
+## those a warp leads to, _reach_warps) counted; where a pack's members stand; the seed (the hero, the world and its
 ## layout: the same packs each time it is built).
 func _populate() -> void:
 	if population_due.is_empty() or walker == null or walk_map == null or menus.call("is_loading"):
@@ -15632,6 +15653,7 @@ func _populate() -> void:
 	var reached := walk_map.areas_reached(here_waypoints.values() + (start_points + ways).filter(
 			func(m: Dictionary) -> bool: return not cap_scenes.has(int(m.get("scene", -1)))).map(
 			func(m: Dictionary) -> Vector3: return m["position"]))
+	_reach_warps(reached)
 	for key: Vector2i in walk_map.component:
 		if reached.has(walk_map.component[key]) and (not masked or walk_map.spawn_slots.has(key)) \
 				and not barred.has(key):

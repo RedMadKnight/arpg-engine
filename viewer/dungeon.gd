@@ -254,8 +254,6 @@ func _run() -> Array:
 		made[i] = []
 		var rooms := int(tags.get(TAG_ROOMS, 1)) + rng.randi_range(0, maxi(int(tags.get(TAG_ROOMS_DELTA, 0)), 0))
 		match int(c.get("kind", -1)):
-			KIND_GROUP:
-				area = int(tags.get(TAG_AREA, area))
 			KIND_SELECT:
 				_select(i, commands, skipped)
 			KIND_ENTRANCE:
@@ -318,7 +316,51 @@ func _run() -> Array:
 		for i: int in made:
 			if i >= 0 and int(commands[i].get("kind", -1)) == KIND_SPOKE and _end_lost(i, commands):
 				short.append(String(commands[i].get("name", "")) + " (end)")
+	area = _base_area(commands)
+	for i: int in made:
+		if i >= 0:
+			for at: Vector2i in made[i]:
+				areas[at] = _area_of(i, commands)
+	_spread_areas()
 	return _place()
+
+
+## The cells no command laid (Fix Repeats' and the dead ends behind them) take the Level Area of the
+## tile they are joined to, on from those that have one.
+func _spread_areas() -> void:
+	var reached: Array = cells.keys().filter(func(at: Vector2i) -> bool: return areas.has(at))
+	var k := 0
+	while k < reached.size():
+		var at: Vector2i = reached[k]
+		k += 1
+		for d: int in DIRS:
+			var next: Vector2i = at + STEP[d]
+			if int(cells[at]["links"]) & d and cells.has(next) and not areas.has(next):
+				areas[next] = areas[at]
+				reached.append(next)
+
+
+## The Level Area a command lays its tiles in: its own, else that of the nearest command above it that
+## names one (Westmarch's far half is its first group's area, the half with the way in the inner
+## group's); the base area when none does.
+func _area_of(i: int, commands: Array) -> int:
+	var turns := 0
+	while i >= 0 and i < commands.size() and turns < commands.size():
+		var tags: Dictionary = commands[i].get("tags", {})
+		if int(tags.get(TAG_AREA, 0)) > 0:
+			return int(tags[TAG_AREA])
+		i = int(commands[i].get("parent", -1))
+		turns += 1
+	return area
+
+
+## The Level Area of what no command laid (dead ends, border tiles) with none beside it: that of the
+## first group run (in the tree's order) that names one.
+func _base_area(commands: Array) -> int:
+	for i: int in tree_order(commands):
+		if made.has(i) and int((commands[i].get("tags", {}) as Dictionary).get(TAG_AREA, 0)) > 0:
+			return int(commands[i]["tags"][TAG_AREA])
+	return 0
 
 
 ## An open world (commands Add Fields, Add Chokepoint, Add Perimeter, Substitute ...: the moors, the
@@ -361,8 +403,6 @@ func _run_open(commands: Array) -> Array:
 			continue
 		made[i] = []
 		match int(c.get("kind", -1)):
-			KIND_GROUP:
-				area = int(tags.get(TAG_AREA, area))
 			KIND_SELECT:
 				_select(i, commands, skipped)
 			KIND_ROOMS:
@@ -383,8 +423,10 @@ func _run_open(commands: Array) -> Array:
 				ring_edge = int(tags.get(TAG_EDGE, 2))
 			KIND_SUB_RANDOM, KIND_SUB_ENTRANCE_EXIT:
 				later.append(i)
-		for at: Vector2i in made[i]:
-			areas[at] = int(tags.get(TAG_AREA, area))
+	area = _base_area(commands)
+	for i: int in made:
+		for at: Vector2i in (made[i] if i >= 0 else []):
+			areas[at] = _area_of(i, commands)
 	if ground.is_empty():
 		failed.append("no fields")
 		return []
@@ -884,12 +926,14 @@ func _substitute(i: int, tile_set: int, label: int, taken: Array, from: Vector2i
 				return (a[0] as Vector2i).distance_squared_to(from) > (b[0] as Vector2i).distance_squared_to(from))
 			chosen = away[0]
 	var exit_side := far or tile_set == 300
+	var joined := _area_at(chosen[0])  # a room beyond the border lies in the area of the border it joins
 	for pos: Vector2i in chosen[1]:
 		var t: Dictionary = (chosen[1][pos] as Dictionary).duplicate()
 		t["tile_set"] = tile_set
 		t["custom"] = 0
 		if not cells.has(pos):  # a room's cell beyond the border
 			cells[pos] = {"links": 0, "set": tile_set}
+			areas[pos] = joined
 		cells[pos]["tile"] = t
 		cells[pos]["cmd"] = i
 		if exit_side:
@@ -1876,6 +1920,9 @@ static func _bits(x: int) -> int:
 func _area_at(at: Vector2i) -> int:
 	if areas.has(at):
 		return areas[at]
+	for d: int in DIRS:  # one beside it before one across a corner
+		if areas.has(at + STEP[d]):
+			return areas[at + STEP[d]]
 	for dx in [-1, 0, 1]:
 		for dy in [-1, 0, 1]:
 			if areas.has(at + Vector2i(dx, dy)):
@@ -1977,7 +2024,7 @@ func _place() -> Array:
 			if cap.is_empty():
 				continue
 			cells[beyond] = {"links": back, "tile": cap, "set": int(cap.get("tile_set", MAIN_SET)), "cmd": -1}
-			for ce: Dictionary in _entries(cap, beyond, size_x, size_y, area, -1):
+			for ce: Dictionary in _entries(cap, beyond, size_x, size_y, _area_at(beyond), -1):
 				ce["cap"] = true
 				placed.append(ce)
 	# the border tiles, after every layout tile (braki2 191): each a tile of its set with no exits,
@@ -1992,7 +2039,7 @@ func _place() -> Array:
 		if t.is_empty():
 			continue
 		uses[_entry_key(t)] = int(uses.get(_entry_key(t), 0)) + 1
-		for e: Dictionary in _entries(t, m, size_x, size_y, area, -1):  # a custom filler: its cells
+		for e: Dictionary in _entries(t, m, size_x, size_y, _area_at(m), -1):  # a custom filler: its cells
 			e["filler"] = true
 			placed.append(e)
 	return placed

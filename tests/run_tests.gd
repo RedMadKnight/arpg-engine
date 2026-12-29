@@ -263,6 +263,9 @@ func _open_world() -> void:
 		var others: Array = (laid["placed"] as Array).filter(func(e: Dictionary) -> bool: return int(e["handle"]) == 340)
 		if not (laid["failed"] as Array).is_empty() or rooms.size() != 2 or others.size() != 1 or (laid["placed"] as Array).size() < 30:
 			off.append([laid["failed"], rooms.size(), others.size()])
+	gen["commands"].append({"name": "Late", "kind": 9, "parent": 0, "tags": {0xd000f: 79}})
+	check(not (Dungeon.generate(gen, 70)["placed"] as Array).any(func(e: Dictionary) -> bool: return int(e["area"]) != 77),
+			"a later group's level area does not spread over the open world")
 	check(off.is_empty(), "an open world's Add Rooms lays its rooms on the ground (%s)" % [off])
 
 
@@ -341,6 +344,29 @@ func _dungeon() -> void:
 	check(walkable.size() < made["placed"].size(), "border tiles stand where the placed scenes' Border tags ask")
 	var again := Dungeon.generate(gen, 5)
 	check(str(again["placed"]) == str(made["placed"]), "the same seed gives the same layout")
+	var chosen_group := Dungeon.new()
+	chosen_group.made = {0: [], 2: []}
+	var either := [{"kind": 10, "parent": -1, "tags": {}}, {"kind": 9, "parent": 0, "tags": {0xd000f: 77}},
+			{"kind": 9, "parent": 0, "tags": {0xd000f: 78}}]
+	check(chosen_group._base_area(either) == 78, "the base level area is of a group that was laid, not of one a select left out")
+	chosen_group.area = 78
+	chosen_group.cells = {Vector2i.ZERO: {"links": 2}, Vector2i(1, 0): {"links": 3}, Vector2i(2, 0): {"links": 1}, Vector2i(1, -1): {"links": 0}}
+	chosen_group.areas = {Vector2i.ZERO: 80, Vector2i(1, -1): 81}
+	chosen_group._spread_areas()
+	check(chosen_group.areas[Vector2i(1, 0)] == 80 and chosen_group.areas[Vector2i(2, 0)] == 80,
+			"tiles no command laid take the level area of the tile they are joined to")
+	# a group within a group: its commands' tiles in its area, the others' in the outer one's, even after it
+	var nested: Dictionary = gen.duplicate(true)
+	nested["commands"].insert(3, {"name": "Inner", "kind": 9, "parent": 2, "tags": {0xd000f: 78}})
+	for k in range(4, 8):
+		var c: Dictionary = nested["commands"][k]
+		c["parent"] = {"Spoke": 0, "Room": 3, "Off": 3, "Exit": 4}[c["name"]]
+	var halves := Dungeon.generate(nested, 5)
+	var inner := (halves["placed"] as Array).filter(func(e: Dictionary) -> bool: return int(e["area"]) == 78)
+	check(inner.any(func(e: Dictionary) -> bool: return int(e["handle"]) > 200 and int(e["handle"]) < 300)
+			and not inner.any(func(e: Dictionary) -> bool: return int(e["handle"]) >= 300)
+			and (halves["placed"] as Array).any(func(e: Dictionary) -> bool: return int(e["area"]) == 77),
+			"a room lies in its own group's level area, the rest in the outer's (%s)" % [halves["failed"]])
 
 
 

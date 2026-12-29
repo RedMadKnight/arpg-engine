@@ -16317,6 +16317,7 @@ func _adventure_markers(g: Object, handle: int, at: Dictionary, rng: RandomNumbe
 		p["label"] = -1  # the sets' labels are all -1, always active (d3sno stage 45)
 		p["conditional"] = false
 		p["adventure"] = handle
+		p["placed_at"] = origin  # which of the world's adventures it is of (scripting.gd _kinship)
 		out.append(p)
 	return out
 

@@ -39,7 +39,7 @@ const BROKEN_LOOK := 98
 const GRAVITY := Physics.GRAVITY  # of a fall the game leaves to physics (the one engine's)
 
 var main: Node = null
-var traps: Array = []        # [{"piece", "reach", "rolls", "kind", "sprung", "scene", "hash"}]
+var traps: Array = []        # [{"piece", "reach", "rolls", "kind", "sprung", "scene", "hash", "placed_at"}]
 var switches := {}           # switch piece -> [scene, linked marker hash]
 var _kinds := {}             # actor -> [is a trap, gizmo, radius] (read once)
 
@@ -55,14 +55,15 @@ func consider(g: Object, piece: Node3D, m: Dictionary) -> bool:
 	if _is_switch(name):
 		var links: Array = m.get("links", [])
 		if not links.is_empty():
-			switches[piece] = [m.get("scene", -1), int(links[0][0])]
+			switches[piece] = [m.get("scene", -1), int(links[0][0]), m.get("placed_at")]
 		return false
 	var spec := _spec(g, String(piece.get_meta("actor", "")))
 	if not bool(spec[0]):
 		return false
 	var s := piece.basis.x.length()
 	traps.append({"piece": piece, "reach": maxf(MIN_REACH, float(spec[2]) * s), "kind": int(spec[1]),
-			"rolls": name.contains("log"), "sprung": false, "scene": m.get("scene", -1), "hash": int(m.get("hash", 0))})
+			"rolls": name.contains("log"), "sprung": false, "scene": m.get("scene", -1), "hash": int(m.get("hash", 0)),
+			"placed_at": m.get("placed_at")})
 	return true
 
 
@@ -103,7 +104,7 @@ func switch_used(piece: Node3D) -> bool:
 	for t: Dictionary in traps:
 		if t["sprung"] or not is_instance_valid(t["piece"]):
 			continue
-		if not link.is_empty() and (t["scene"] != link[0] or int(t["hash"]) != int(link[1])):
+		if not link.is_empty() and (t["scene"] != link[0] or int(t["hash"]) != int(link[1]) or t["placed_at"] != link[2]):
 			continue  # linked: only the traps its link names
 		var d: float = main.call("_flat_distance", (t["piece"] as Node3D).position, piece.position)
 		if d < near:

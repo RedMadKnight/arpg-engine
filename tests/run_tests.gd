@@ -1888,6 +1888,20 @@ func _event_checks() -> void:
 	check(s._fits(said.call([f.call(7, 0, "ball")]), 101.0, [102.0]), "a marker's name")
 	check(s._in_trigger(101.0, Vector3(1, 9, 0)) and not s._in_trigger(101.0, Vector3(9, 1, 0)), "a box trigger: half its sides, turned")
 	check(s._apart(101.0, 102.0) == 3.0 and s._apart(101.0, null) > 1e6 and s._apart(101.0, 555.0) > 1e6, "someone not here is a world away")
+	var mark := func(hash: int, scene: int, from: Variant, links := []) -> Dictionary:
+		return {"piece": null, "marker": {"position": Vector3.ZERO, "hash": hash, "links": links, "tags": {}, "scene": scene, "placed_at": from},
+				"actor": "", "name": "Nest", "deleted": false, "alive": true}
+	var nest_at := Vector3(1, 0, 0)
+	for of: Array in [[110.0, 1, nest_at, [[78, 5]]], [111.0, 1, nest_at, []], [112.0, 1, Vector3(9, 0, 0), []], [113.0, 2, null, []]]:
+		s.actors[of[0]] = mark.call(77 if of[0] == 110.0 else 78, of[1], of[2], of[3])
+	check(s._linked(110.0, "") == [111.0] and s._links_to(110.0, 111.0, 5) and not s._links_to(110.0, 112.0, 5) and not s._links_to(110.0, 113.0, 5),
+			"a marker's link means the one placed with it, not another of the same hash in its scene")
+	s.actors[111.0]["deleted"] = true
+	check(s._linked(110.0, "").is_empty(), "... that one deleted: none")
+	for id: float in [110.0, 111.0, 112.0, 113.0]:
+		s.actors.erase(id)
+	s._by_word.clear()
+	s._worded = 0
 	s.actors[104.0] = {"piece": null, "marker": {"position": Vector3.ZERO, "hash": 44, "links": [], "tags": {}}, "actor": "", "name": "Friend", "away": true}
 	check(s._apart(101.0, 104.0) > 1e6 and not s._in_trigger(101.0, s._position(104.0)), "one left in another world too")
 	check(s._in_trigger(102.0, Vector3(9, 0, 0)) and not s._in_trigger(102.0, Vector3(11, 0, 0)), "a round trigger")

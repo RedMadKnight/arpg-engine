@@ -408,16 +408,22 @@ static func name_hashes(text: String) -> Array:
 
 
 ## Whether an actor's marker links to another's (in the link group `gh`, 0 any). What a spawner put out
-## bears its marker. With no links at all: the group's actors near it, as _linked.
+## bears its marker. With no links at all: the group's actors near it.
 func _links_to(host: float, p: float, gh: int) -> bool:
 	if not actors.has(host) or host == p:
 		return false
 	var links: Array = (actors[host]["marker"] as Dictionary).get("links", [])
 	if links.is_empty():
 		return gh != 0 and (by_group.get(gh, []) as Array).has(p) and _position(p).distance_to(_position(host)) <= 40.0
-	var hash := int((actors[p]["marker"] as Dictionary).get("hash", 0))
-	return hash != 0 and links.any(func(link: Array) -> bool:
-		return int(link[0]) == hash and (gh == 0 or _signed(int(link[1])) == gh))
+	var marker: Dictionary = actors[p]["marker"]
+	var hash := int(marker.get("hash", 0))
+	if hash == 0 or not links.any(func(link: Array) -> bool:
+			return int(link[0]) == hash and (gh == 0 or _signed(int(link[1])) == gh)):
+		return false
+	var mk: Dictionary = actors[host]["marker"]  # (none of that hash placed nearer to it: that one is meant)
+	var kin := _kinship(mk, marker)
+	return kin == 3 or not (_worded_all().get(hash, []) as Array).any(func(other: float) -> bool:
+		return other != host and _kinship(mk, actors[other]["marker"]) > kin)
 
 
 ## The places a message is about (its first filter: a trigger, an actor to come near): the actor itself,
@@ -2056,13 +2062,25 @@ func _shut_portals() -> void:
 			said[hash33(text)] = true
 			said[hash33_ci(text)] = true
 	for id: float in off:
-		if said.has(int(actors[id]["marker"].get("hash", 0))) and not (main.get("used_things") as Dictionary).has(_way_key(id)):
+		if said.has(int(actors[id]["marker"].get("hash", 0))) and not _way_kept(id):
 			actors[id]["hidden"] = true
 
 
 ## A portal a script opened (or shut) stays so, saved with the things used: its scene is not played again.
+## By its place too: two of one adventure have the same hash.
 func _way_key(id: float) -> String:
+	var p: Vector3 = actors[id]["marker"].get("position", Vector3.ZERO)
+	return "%s|%d,%d" % [_way_key_before(id), roundi(p.x), roundi(p.y)]
+
+
+## The key in heroes saved before 2026-12-29.
+func _way_key_before(id: float) -> String:
 	return "%s|way|%d" % [String((main.get("current_hero") as Dictionary).get("world", "")), int(actors[id]["marker"].get("hash", 0))]
+
+
+func _way_kept(id: float) -> bool:
+	var used: Dictionary = main.get("used_things")
+	return used.has(_way_key(id)) or used.has(_way_key_before(id))
 
 
 func _way_opened(id: float, open: bool) -> void:
@@ -2072,6 +2090,7 @@ func _way_opened(id: float, open: bool) -> void:
 		(main.get("used_things") as Dictionary)[_way_key(id)] = "open"
 	else:
 		(main.get("used_things") as Dictionary).erase(_way_key(id))
+		(main.get("used_things") as Dictionary).erase(_way_key_before(id))
 
 
 ## A spawner or a monster Start Disabled that a scene switched on stays so for the world built again once that scene is
@@ -4897,6 +4916,14 @@ func _named(name: String) -> Variant:
 	return best
 
 
+## How near two markers were placed: 3 by one adventure (or both by one scene itself), 1 by the same scene,
+## 0 elsewhere. A hash names a marker only where it was placed: two raven nests of one scene have the same.
+static func _kinship(a: Dictionary, b: Dictionary) -> int:
+	if int(a.get("scene", -2)) != int(b.get("scene", -3)):
+		return 0
+	return 3 if a.get("placed_at") == b.get("placed_at") else 1
+
+
 ## The actors an actor's marker links to (in a group when one is named): none for a marker with no links.
 func _linked(id: Variant, group: String) -> Array:
 	if not (id is float and actors.has(id)):
@@ -4911,14 +4938,16 @@ func _linked(id: Variant, group: String) -> Array:
 		if gh != 0 and int(link[1]) != gh:
 			continue
 		var best := -1.0
+		var kin := -1
 		for other: float in _worded_all().get(int(link[0]), []):  # (all of a marsh's thousands, asked each second)
 			var om: Dictionary = actors[other]["marker"]
-			if other == id or actors[other]["deleted"] \
-					or actors[other].get("spawned", false):  # what a spawner put out bears its marker
+			if other == id or actors[other].get("spawned", false):  # what a spawner put out bears its marker
 				continue
-			if best < 0.0 or int(om.get("scene", -2)) == int(mk.get("scene", -3)):
+			var near := _kinship(mk, om)
+			if near > kin or near == kin and (near > 0 and not actors[other]["deleted"] or actors[best]["deleted"]):
 				best = other
-		if best >= 0.0 and not out.has(best):
+				kin = near
+		if best >= 0.0 and not actors[best]["deleted"] and not out.has(best):  # (its own one deleted: not another's)
 			out.append(best)
 	if out.is_empty() and not (String(actors[id].get("conductor", "")) != "" and _scene_elsewhere(String(actors[id]["conductor"]))):
 		_note("%s: links to none%s" % [_shown(id), " of " + group if gh != 0 else ""])

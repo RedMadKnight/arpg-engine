@@ -1338,7 +1338,7 @@ func _catch_up(name: String) -> void:
 		if ev != EV_GROUP_KILLED and ev != EV_CONV_FINISHED:
 			continue
 		for f: Dictionary in msg["filters"]:
-			var past := (ev == EV_GROUP_KILLED and int(f["kind"]) == FILTER_GROUP and (groups_dead.has(_signed(int(f["value"]))) \
+			var past := (ev == EV_GROUP_KILLED and int(f["kind"]) == FILTER_GROUP and (_still_dead(_signed(int(f["value"]))) \
 						or _group_past(_signed(int(f["value"]))))) \
 					or (ev == EV_CONV_FINISHED and int(f["kind"]) == FILTER_CONVERSATION and (talks_done.has(int(f["value"])) \
 						or _talk_past(int(f["value"]))))
@@ -1346,6 +1346,12 @@ func _catch_up(name: String) -> void:
 				_fire_conductor(name, ev, [_group_said(_signed(int(f["value"]))), PLAYER] if ev == EV_GROUP_KILLED else [_npc_of(int(f["value"])), PLAYER, String(f["text"])],
 						func(m: Dictionary) -> bool: return is_same(m, msg))
 				return  # the lists changed: a next phase catches up on its own
+
+
+## Whether a group was told killed and nobody has joined it since, or none of those is left (a wave put into a group emptied before is
+## still to be fought).
+func _still_dead(gh: int) -> bool:
+	return groups_dead.has(gh) and (groups_told.has(gh) or _in_group(gh).is_empty())
 
 
 ## Whether a quest's conversation was had before and cannot be had again (conversation_allowed): a scene
@@ -2574,10 +2580,12 @@ func _thing_left(id: float) -> bool:
 ## broken after its foes). A spawner's own kill tells it: a chest's last wave may die before its spawners.
 func _leaves_groups(a: Dictionary, at: Vector3, by: float, thing := false, again := true) -> void:
 	for gh: int in a.get("groups", []):
-		if gh == 0:
+		if gh == 0 or gh == -1:
 			continue  # (a group tag naming none)
 		var left := false
 		for other: float in by_group.get(gh, []):
+			if actors[other].get("deleted", false):
+				continue
 			if actors[other]["alive"] and (actors[other].get("spawned", false) or _placed_foe(other)):
 				left = true
 			elif thing and _thing_left(other):
@@ -3366,6 +3374,12 @@ func set_group(id: float, tag: int, gh: int) -> void:
 	if before != gh and before != group_of(a, TAG_SECONDARY_GROUP if tag == TAG_PRIMARY_GROUP else TAG_PRIMARY_GROUP):
 		(a.get("groups", []) as Array).erase(before)
 		(by_group.get(before, []) as Array).erase(id)
+		_join_group(id, gh)
+		if a.get("alive", false) and not a.get("hidden", false) and _active(id):  # the last one taken out of a
+			# group is told as killed, by nobody (the crypt's champion slain before the script takes its
+			# spawners out of the wave); a thing taken out leaves the group's other things in it
+			_leaves_groups({"groups": [before]}, _position(id), -1.0, not (a.get("spawned", false) or _placed_foe(id)), false)
+		return
 	_join_group(id, gh)
 
 

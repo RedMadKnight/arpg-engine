@@ -871,6 +871,17 @@ func _brain_condition_checks() -> void:
 ## population's group picks; a timed event's ticks; a spawn condition's act range and flags.
 func _level_area_checks() -> void:
 	var LA := preload("res://viewer/level_areas.gd")
+	var bounty := {"steps": [{"sets": [{"objectives": [{"targets": ["LevelArea\\Bones_Level01.lvl", ""]},
+			{"targets": ["Worlds\\Bones_Level02.wrl", ""]}, {"targets": ["Actor\\Sewers.acr"]}]}]}]}
+	check(LA.goals_of({"bounty_world": "Worlds\\Zone.wrl", "bounty_actor_area": "LevelArea\\Sewers.lvl"}) == ["zone", "sewers"], "a bounty's own data name where it leads")
+	check(LA.goals_of(bounty) == ["bones_level01", "bones_level02"], "a bounty leads to the worlds and areas its steps name (%s)" % [LA.goals_of(bounty)])
+	var doors := [{"group": LA.GROUP_ADVENTURE, "handle": 1}, {"group": LA.GROUP_ADVENTURE, "handle": 2}, {"group": LA.GROUP_ACTOR, "handle": 2},
+			{"group": LA.GROUP_ADVENTURE, "handle": 3, "weight": 0.0}]
+	var lot := RandomNumberGenerator.new()
+	doors[1]["weight"] = 1.0
+	var to := func(h: int) -> Array: return ["sewers"] if h == 1 else ["bones_level01"]
+	check(LA.to_goals(lot, doors, LA.goals_of(bounty), to) == [doors[1]] and LA.to_goals(lot, doors, [], to).is_empty(),
+			"... and the way into one is picked first of the side dungeons a place may have")
 	var b := PackedByteArray()
 	b.resize(1276)
 	b.encode_u32(0, 0xDEADBEEF)
@@ -1787,10 +1798,27 @@ func _event_checks() -> void:
 	check(s._groups_given({"marker": {"tags": {s.TAG_PRIMARY_GROUP: 5, s.TAG_SECONDARY_GROUP: 6}}}) == [5, 6]
 			and s._groups_given({"marker": {"tags": {s.TAG_PRIMARY_GROUP: 5, s.TAG_SECONDARY_GROUP: 6}}, "primary_group": 9}) == [9, 6],
 			"what a spawner puts out is of the group a script gave the spawner")
-	s.actors[203.0] = {"piece": null, "marker": {"position": Vector3.ZERO, "tags": {s.TAG_PRIMARY_GROUP: 5, s.TAG_SECONDARY_GROUP: 6}}, "alive": true, "deleted": false}
+	s.actors[203.0] = {"piece": null, "marker": {"position": Vector3.ZERO, "tags": {s.TAG_PRIMARY_GROUP: 5, s.TAG_SECONDARY_GROUP: 6}}, "alive": true, "deleted": false, "hosts": [], "range": ""}
 	s._join_group(203.0, 5)
 	s._join_group(203.0, 6)
+	s.actors[204.0] = {"piece": null, "marker": {"position": Vector3.ZERO, "tags": {}}, "alive": true, "deleted": false, "hosts": [], "range": "", "spawned": true}
+	s._join_group(204.0, 5)
+	s.groups_dead.erase(5)
 	s.set_group(203.0, s.TAG_PRIMARY_GROUP, 9)
+	check(not s.groups_dead.has(5), "a group one is taken out of lives on in the others")
+	s.set_group(204.0, s.TAG_PRIMARY_GROUP, 9)
+	s.by_group[5].erase(204.0)
+	s._join_group(203.0, 5)
+	s.actors[203.0]["primary_group"] = 5
+	s.actors.erase(204.0)
+	s.by_group[9].clear()
+	s.set_group(203.0, s.TAG_PRIMARY_GROUP, 9)
+	check(s.groups_dead.has(5) and s._still_dead(5), "... and is told killed when the last is taken out")
+	s._join_group(203.0, 5)
+	check(not s._still_dead(5), "... but not for a scene that looks back once another is in it")
+	s.actors[203.0]["groups"].erase(5)
+	s.by_group[5].clear()
+	s.groups_dead.erase(5)
 	check(s.actors[203.0]["groups"] == [6, 9] and s.by_group[5].is_empty() and s.by_group[9] == [203.0], "... which is of the one before no more")
 	s.set_group(203.0, s.TAG_PRIMARY_GROUP, 6)
 	s.set_group(203.0, s.TAG_SECONDARY_GROUP, 7)

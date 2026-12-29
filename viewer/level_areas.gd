@@ -160,6 +160,42 @@ static func weighted(rng: RandomNumberGenerator, options: Array, key := "weight"
 	return options[-1]
 
 
+## The worlds and level areas a bounty's steps and its own data name, as lower-case stems.
+static func goals_of(quest: Dictionary) -> Array:
+	var out: Array = []
+	for key: String in ["bounty_world", "bounty_actor_world", "bounty_actor_area"]:
+		var named := String(quest.get(key, "")).get_file().get_basename().to_lower()
+		if not named.is_empty() and not out.has(named):
+			out.append(named)
+	for st: Dictionary in quest.get("steps", []):
+		for s: Dictionary in st.get("sets", []):
+			for o: Dictionary in s.get("objectives", []):
+				for t: Variant in o.get("targets", []):
+					var path := String(t).to_lower()
+					var stem := path.get_file().get_basename()
+					if (path.begins_with("worlds\\") or path.begins_with("levelarea\\")) and not out.has(stem):
+						out.append(stem)
+	return out
+
+
+## Of a gizmo location's `choices` an adventure by weight for each of `goals` (goals_of) one holds a way into
+## (`leads`: an adventure's handle -> the stems its ways lead to): they are picked first (ours, as pick_groups'
+## `needed`: Westmarch's one side dungeon is one of two, and a bounty could not be finished in the other).
+static func to_goals(rng: RandomNumberGenerator, choices: Array, goals: Array, leads: Callable) -> Array:
+	var out: Array = []
+	var met := {}
+	for goal: Variant in goals:
+		if met.has(goal):
+			continue
+		var c := weighted(rng, choices.filter(func(o: Dictionary) -> bool:
+				return int(o["group"]) == GROUP_ADVENTURE and (leads.call(int(o["handle"])) as Array).has(goal)))
+		if not c.is_empty():
+			out.append(c)
+			for stem: Variant in leads.call(int(c["handle"])):
+				met[stem] = true
+	return out
+
+
 ## The spawn groups a population picks: of each type 0 to 3, its pick count of them (-1: all; a count
 ## between the pick count and the most when the most is larger), at random. Those `needed` tells (an open
 ## bounty's unique, main.gd _bounty_needs_group) are always among them and count as picks (ours: most areas

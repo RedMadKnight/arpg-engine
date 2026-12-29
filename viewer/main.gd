@@ -16185,6 +16185,8 @@ func _resolve_gizmo_locations(g: Object, world: String, scenes: Array, marks: Ar
 	if by_place.is_empty():
 		return out
 	var base := hash(String(current_hero.get("id", "")) + world + "gizmos") ^ int((current_hero.get("dungeons", {}) as Dictionary).get(world, 0))
+	var goals: Array = (label_games.get(world, {}) as Dictionary).get("goals", []).duplicate()
+	var leads := func(handle: int) -> Array: return _adventure_leads(g, handle)
 	var keys: Array = by_place.keys()
 	keys.sort()
 	for key: String in keys:
@@ -16206,13 +16208,15 @@ func _resolve_gizmo_locations(g: Object, world: String, scenes: Array, marks: Ar
 					continue
 			var n := rng.randi_range(maxi(int(e["min"]), 0), maxi(int(e["max"]), int(e["min"])))
 			var picked := {}
+			var first := LevelAreas.to_goals(rng, e["choices"], goals, leads)
+			n = maxi(n, first.size())
 			for k in mini(n, free.size()):
 				var i: int = free.pop_at(rng.randi_range(0, free.size() - 1))
-				if rng.randf() < float(e["no_spawn"]):
+				if rng.randf() < float(e["no_spawn"]) and k >= first.size():
 					continue
 				var options: Array = (e["choices"] as Array).filter(func(c: Dictionary) -> bool:
 						return int(c["max_picks"]) <= 0 or int(picked.get(c, 0)) < int(c["max_picks"]))
-				var c := LevelAreas.weighted(rng, options)
+				var c: Dictionary = first[k] if k < first.size() else LevelAreas.weighted(rng, options)
 				if c.is_empty():
 					continue
 				picked[c] = int(picked.get(c, 0)) + 1
@@ -16234,6 +16238,8 @@ func _resolve_gizmo_locations(g: Object, world: String, scenes: Array, marks: Ar
 						continue
 					for p: Dictionary in placed:
 						p["gizmo_location"] = loc
+					for stem: Variant in _adventure_leads(g, int(c["handle"])) if not goals.is_empty() else []:
+						goals.erase(stem)  # (one way there is enough)
 					adventure_spots.append([int(c["handle"]), a.get("position", Vector3.ZERO)])
 					out[i] = placed[0]
 					out.append_array(placed.slice(1))
@@ -16263,7 +16269,19 @@ var adventures_placed := 0
 var adventure_spots: Array = []  # [adventure handle, where it stands] of the world's gizmo locations
 
 
-func _adventure_markers(g: Object, handle: int, at: Dictionary, rng: RandomNumberGenerator) -> Array:
+## Where the ways of an adventure lead: their worlds and level areas, as lower-case stems.
+func _adventure_leads(g: Object, handle: int) -> Array:
+	_read_adventure(g, handle)
+	var out: Array = []
+	for m: Dictionary in adventure_cache[handle][1]:
+		for key: String in ["dest_world", "dest_area"]:
+			var stem := String(m.get(key, "")).get_file().get_basename().to_lower()
+			if not stem.is_empty() and not out.has(stem):
+				out.append(stem)
+	return out
+
+
+func _read_adventure(g: Object, handle: int) -> void:
 	if not adventure_cache.has(handle):
 		var entry: Array = [{}, [], []]
 		var name := String(g.call("sno_name", LevelAreas.GROUP_ADVENTURE, handle))
@@ -16275,6 +16293,10 @@ func _adventure_markers(g: Object, handle: int, at: Dictionary, rng: RandomNumbe
 				var set_info: Dictionary = g.call("marker_set_info", "MarkerSet\\" + set_name + ".mrk")
 				entry = [adv, set_info.get("markers", []), set_info.get("no_spawn", [])]
 		adventure_cache[handle] = entry
+
+
+func _adventure_markers(g: Object, handle: int, at: Dictionary, rng: RandomNumberGenerator) -> Array:
+	_read_adventure(g, handle)
 	var adv: Dictionary = adventure_cache[handle][0]
 	var marks: Array = adventure_cache[handle][1]
 	if marks.is_empty():
@@ -16518,6 +16540,10 @@ func _label_game(world: String) -> Dictionary:
 		label_games[world] = {"seed": randi() if not current_hero.is_empty() else hash(world) & 0xffffffff,
 				"open_world": adventure_mode, "required": _bounty_labels(world), "scenes": _bounty_scenes(world),
 				"elsewhere": elsewhere.keys()}
+		var goals: Array = []  # where the open bounties lead, for the side dungeons' ways (_resolve_gizmo_locations)
+		for info: Dictionary in _open_bounty_infos() if adventure_mode else []:
+			goals.append_array(LevelAreas.goals_of(info).filter(func(stem: String) -> bool: return not goals.has(stem)))
+		label_games[world]["goals"] = goals
 	return (label_games[world] as Dictionary).duplicate()
 
 

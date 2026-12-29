@@ -3289,6 +3289,7 @@ func _bounties_of_game(g: Object) -> Dictionary:
 		return current_hero["bounties"]
 	var pool := {}  # act -> kind -> [quests]
 	var area_of := {}  # quest -> its bounty level area
+	var event_of := {}  # quest -> the event it waits on (""), small letters
 	for f: Variant in g.call("list", "Quest" + char(92) + "*Bounty*"):
 		var path := String(f)
 		var q: Dictionary = quests.call("info", path)
@@ -3305,6 +3306,7 @@ func _bounties_of_game(g: Object) -> Dictionary:
 			pool[act][kind] = []
 		pool[act][kind].append(path)
 		area_of[path] = String(q.get("level_area", "")).to_lower()
+		event_of[path] = _event_awaited(q)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash(String(current_hero.get("id", "")) + "bounties" + str(Time.get_ticks_usec()))
 	var globals := game_globals()
@@ -3339,12 +3341,26 @@ func _bounties_of_game(g: Object) -> Dictionary:
 				var chosen: String = list[rng.randi_range(0, list.size() - 1)]
 				picked.append(chosen)
 				var where := String(area_of.get(chosen, ""))
-				for k: int in left:  # the chosen one and every bounty of its level area leave the pool
+				var event := String(event_of.get(chosen, ""))
+				# the chosen one and every bounty of its level area leave the pool; and those of its event (ours: a
+				# quest completed before is not looked at, so the second of two could never be completed)
+				for k: int in left:
 					left[k] = (left[k] as Array).filter(func(q: String) -> bool:
-						return q != chosen and (where.is_empty() or String(area_of.get(q, "")) != where))
+						return q != chosen and (where.is_empty() or String(area_of.get(q, "")) != where) \
+								and (event.is_empty() or String(event_of.get(q, "")) != event))
 		out[act] = picked
 	current_hero["bounties"] = out
 	return out
+
+
+## The event quest a bounty's steps wait on (objective 8, Complete Quest), in small letters; "" for none.
+static func _event_awaited(info: Dictionary) -> String:
+	for st: Dictionary in info.get("steps", []):
+		for set: Dictionary in st.get("sets", []):
+			for o: Dictionary in set.get("objectives", []):
+				if int(o.get("kind", -1)) == 8:
+					return String((o.get("targets", [""]) as Array)[0]).to_lower()
+	return ""
 
 
 const ObjectivesLib := preload("res://viewer/objectives.gd")
@@ -19848,8 +19864,10 @@ func _arrive_to_use() -> void:
 	if piece.has_meta("hero_portal"):  # the hero's town portal: to the town, or back and closed
 		_through_town_portal(piece)
 		return
+	var worn: bool = shrines != null and shrines.call("used_up", piece)
 	if shrines != null and shrines.call("use", piece):  # a shrine's buff, a health well
-		_tell_used(piece)
+		if not worn:  # (a used shrine, an empty well: nothing happens, and no script hears of it)
+			_tell_used(piece)
 		return
 	if _is_waypoint(piece):  # a waypoint: the places the hero can travel to
 		_reach_waypoints(piece.position)
@@ -26781,7 +26799,8 @@ func _pad_target(dir: Vector2, operate: bool) -> Node3D:
 	var near_wreck := func(p: Node3D) -> bool:
 		return not p.get_meta("dead", false) and _pad_near_object(p, wreck_range, wreck_height) and _breakable(p)
 	if operate:  # objects that beat monsters, in the close circle only (any direction)
-		var first := _pad_nearest(pieces, aim, close_range, 360.0, 0.0, near_object.call(_is_shrine))
+		var first := _pad_nearest(pieces, aim, close_range, 360.0, 0.0, near_object.call(
+				func(p: Node3D) -> bool: return _is_shrine(p) and not shrines.call("used_up", p)))
 		if first != null:
 			return first
 	var radial := _pad_nearest(pieces, aim, close_range, close, 0.0, _pad_hostile)

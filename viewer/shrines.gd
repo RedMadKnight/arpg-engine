@@ -304,6 +304,12 @@ func _heal() -> void:
 	main.set("resource", float(main.call("_resource_top")) + float(gear.get("resource_max", 0.0)))
 
 
+## Whether `piece` is a used shrine or an empty well, where a use does nothing.
+func used_up(piece: Node3D) -> bool:
+	var key := String(main.call("_thing_key", piece))
+	return spent.has(key) or wells.has(key) and int(wells[key]["charges"]) <= 0
+
+
 ## Uses a shrine, pylon or well the hero reached: true when `piece` is one (used or not).
 func use(piece: Node3D) -> bool:
 	var kind := _kind(piece)

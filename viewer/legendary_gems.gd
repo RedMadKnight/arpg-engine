@@ -60,6 +60,7 @@ var channelled := 0              # 015's stacks, until channelled_until
 var channelled_until := -INF
 var staggered := 0.0             # 011: the damage still to come, at staggered_rate a second
 var staggered_rate := 0.0
+var dodged := false  # the last blow (incoming) was dodged: not one a shield took whole
 var shield := 0.0                # 017 secondary's absorb shield
 var rush_until := -INF           # 014 secondary
 var level_until := -INF          # 022 secondary: after a level gained
@@ -409,12 +410,14 @@ func no_level_requirement(item: Dictionary) -> bool:
 ## or null): what of it the hero takes now. 008's dodge, 016's and 019's reductions, 005 secondary's
 ## weakened poisoned foe, 017 secondary's shield, 011's stagger; then 020's thorns.
 func incoming(amount: float, kind: String, by: Variant) -> float:
+	dodged = false
 	var gems := worn()
 	if gems.is_empty():
 		return amount
 	var now: float = main.call("_now")
 	if gems.has("008") and randf() < _v(gems, "008") * _swift() / 100.0:
-		return 0.0  # dodged
+		dodged = true
+		return 0.0
 	amount *= taken_factor(kind)
 	if is_instance_valid(by) and by is Node3D and gems.has("005") and now < float((by as Node3D).get_meta("toxin_until", -INF)):
 		amount *= 1.0 - clampf(_s(gems, "005"), 0.0, 0.95)

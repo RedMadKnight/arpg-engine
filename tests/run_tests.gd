@@ -272,6 +272,15 @@ func _open_world() -> void:
 	check(range(8).all(func(s: int) -> bool: return (Dungeon.generate(gen, 70 + s, Dungeon.ATTEMPTS, 341)["placed"] as Array).any(
 			func(e: Dictionary) -> bool: return int(e["handle"]) == 341)),
 			"the scene an open bounty needs comes first of those put in another's place too")
+	tiles.append({"exits": 15, "tile_set": 104, "handle": 342, "weight": 1, "custom": 0, "tags": {0xf0102: 2, 0xf0103: 2}})
+	check(range(8).all(func(s: int) -> bool: return (Dungeon.generate(gen, 70 + s, Dungeon.ATTEMPTS, 342)["placed"] as Array).any(
+			func(e: Dictionary) -> bool: return int(e["handle"]) == 342)),
+			"and one of several cells, whose place is not the others'")
+	tiles.append({"exits": 15, "tile_set": 104, "handle": 343, "weight": 1, "custom": 0, "tags": {}})
+	tiles.append({"exits": 15, "tile_set": 105, "handle": 343, "weight": 1, "custom": 0, "tags": {}})
+	check(range(8).all(func(s: int) -> bool: return (Dungeon.generate(gen, 70 + s, Dungeon.ATTEMPTS, 343)["placed"] as Array).any(
+			func(e: Dictionary) -> bool: return int(e["handle"]) == 343)),
+			"and one listed in two tile sets, laid from the first")
 
 
 ## Our layout of a generated world (dungeon.gd) on a made-up generator: an entrance tile (set 200, one

@@ -25337,7 +25337,7 @@ func _hero_loses(amount: float, kind: String, by: Variant, what := FLOAT_TAKEN) 
 	last_hurt_kind = kind
 	amount *= 1.0 - minf(float(power_totals().get("taken", 0.0)), 0.75)  # a power: all damage taken down
 	var lost := float(_gem("incoming", [amount, kind, by], amount))
-	var dodge := lost <= 0.0 and amount > 0.0
+	var dodge: bool = legendary_gems != null and bool(legendary_gems.get("dodged"))
 	if dodge and power_scripts != null:  # a dodge: the script buffs' OnDodgeEffect
 		power_scripts.call("dodged", by)
 	if power_scripts != null and lost > 0.0:  # the script buffs' damage shields, after a gem's dodge (any loss)

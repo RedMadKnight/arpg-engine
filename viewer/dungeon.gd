@@ -897,8 +897,17 @@ func _substitute(i: int, tile_set: int, label: int, taken: Array, from: Vector2i
 					put[pos] = sc
 			if ok and near_label and not put.is_empty():
 				options.append([put.keys()[0], put])
+	if required_scene > 0 and not cells.values().any(func(c: Dictionary) -> bool:
+			return int((c["tile"] as Dictionary).get("handle", -1)) == required_scene):
+		# an open bounty's scene before the set's others (the coast's tower among its plain clearings)
+		var wanted := (options + rooms).filter(func(o: Array) -> bool:
+			return (o[1] as Dictionary).values().any(func(t: Dictionary) -> bool:
+				return int(t.get("handle", -1)) == required_scene))
+		if not wanted.is_empty():
+			options = wanted
+			rooms = []
 	var on_border := options.filter(func(o: Array) -> bool:
-		return (o[1] as Dictionary).keys().all(func(at: Vector2i) -> bool: return cells[at].has("ring")))
+		return (o[1] as Dictionary).keys().all(func(at: Vector2i) -> bool: return cells.get(at, {}).has("ring")))
 	if not rooms.is_empty():
 		options = rooms
 	elif not on_border.is_empty() and int((options[0][1] as Dictionary).values()[0].get("exits", 15)) != 15:
@@ -1981,7 +1990,9 @@ func _place() -> Array:
 			c["tile"] = tile
 		else:
 			var same := _same_type(tile)
-			if not same.is_empty():
+			if required_scene > 0 and int(tile.get("handle", -1)) == required_scene and not required_placed:
+				required_placed = true  # laid for the open bounty (_substitute): it stays
+			elif not same.is_empty():
 				var again := _pick_scene(same, at, uses)
 				if again.is_empty():
 					failed.append("no scene for a fixed tile of exits %d" % int(tile.get("exits", 0)))

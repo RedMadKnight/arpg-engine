@@ -89,6 +89,12 @@ const UiDialogLib := preload("res://viewer/ui_dialog.gd")
 var lore_dialog: Control = null
 var lore_list: VBoxContainer
 var lore_text: Label
+var lore_signed: Label
+var lore_show: OptionButton
+## What the list shows: the latest entries, or those of one category (a .lor's 0 to 3, in this order); each its
+## name and what it says of itself (labels of LoreUI.stl).
+const LORE_KINDS := [[3093606797, 300908399], [100378130, 3256933876], [107291944, 711051530],
+		[3254724101, 2685658087], [1549956227, 1250979429]]
 var lore_shown := ""          # the entry whose details are shown ("" the list)
 var talk_node: Node = null    # main.gd: talk.gd, for the lines' texts
 var listen: Callable          # main.gd: reads an entry aloud (its conversation)
@@ -106,7 +112,7 @@ func toggle_lore() -> void:
 func _make_lore() -> bool:
 	if UiDialogLib.game == null or g == null:
 		return false
-	lore_dialog = UiDialogLib.build("Lore", "", ["combo_sort", "text_sort", "scrollbar"])
+	lore_dialog = UiDialogLib.build("Lore", "", ["scrollbar"])
 	if lore_dialog == null:
 		return false
 	lore_dialog.visible = false
@@ -125,12 +131,29 @@ func _make_lore() -> bool:
 	scroll.add_child(lore_list)
 	lore_dialog.place(scroll, lore_dialog.canvas_rect("lore_dialog.lorelist_subdialog.region"))
 	scroll.name = "lore_scroll"
+	lore_show = OptionButton.new()  # its list of kinds: the latest first, then one category each
+	lore_show.focus_mode = Control.FOCUS_NONE
+	for i in LORE_KINDS.size():
+		lore_show.add_item(text_by("LoreUI", LORE_KINDS[i][0]))
+		lore_show.set_item_tooltip(i, plain(text_by("LoreUI", LORE_KINDS[i][1])))
+	lore_show.item_selected.connect(func(_i: int) -> void: _refresh_lore())
+	lore_dialog.place(lore_show, lore_dialog.canvas_rect("lore_dialog.lorelist_subdialog.combo_sort"))
+	lore_show.name = "lore_show"
+	lore_show.add_theme_font_size_override("font_size", 9)  # (the canvas is a small one)
+	lore_dialog.show_node("lore_dialog.lorelist_subdialog.combo_sort", false)
 	var text_scroll := ScrollContainer.new()
 	text_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	lore_text = lore_dialog._label({58: "Serif", 59: 11, 114: 1})
 	lore_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	lore_text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	text_scroll.add_child(lore_text)
+	var page := VBoxContainer.new()
+	page.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	page.add_child(lore_text)
+	lore_signed = lore_dialog._label({58: "Serif", 59: 11, 114: 1})  # who wrote it, at the right under the text
+	lore_signed.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	lore_signed.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	page.add_child(lore_signed)
+	text_scroll.add_child(page)
 	var r: Rect2 = lore_dialog.canvas_rect("lore_dialog.loredetails_subdialog.region")
 	lore_dialog.place(text_scroll, Rect2(r.position, Vector2(r.size.x + 30, r.size.y)))
 	text_scroll.name = "lore_text_scroll"
@@ -148,7 +171,8 @@ func _refresh_lore() -> void:
 	lore_dialog.show_node("lore_dialog.lorelist_subdialog", not details)
 	lore_dialog.show_node("lore_dialog.loredetails_subdialog", details)
 	(lore_list.get_parent() as Control).visible = not details
-	(lore_text.get_parent() as Control).visible = details
+	(lore_text.get_parent().get_parent() as Control).visible = details
+	lore_show.visible = not details
 	for c in lore_list.get_children():
 		c.queue_free()
 	if details:
@@ -162,11 +186,18 @@ func _refresh_lore() -> void:
 				if not t.is_empty():
 					words.append(plain(t))
 		lore_text.text = "\n\n".join(words)
+		lore_signed.text = plain(text_by("LoreSignatures", int(_lore_info(lore_shown).get("signature", -1))))
 		return
-	for k: String in _flags().keys():
+	var known: Array = _flags().keys()  # in the order they were learnt
+	var kind := lore_show.selected - 1
+	if kind < 0:
+		known.reverse()
+	for k: String in known:
 		if not k.begins_with("lore:"):
 			continue
 		var name := k.substr(5)
+		if kind >= 0 and int(_lore_info(name).get("category", -1)) != kind:
+			continue
 		var b := Button.new()
 		b.flat = true
 		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
@@ -213,9 +244,13 @@ func _process(delta: float) -> void:
 
 ## A text of a string list by label (its name hashed), in the locale, else in English ("" none).
 func text_of(list: String, label: String) -> String:
-	if g == null:
+	return text_by(list, int(g.call("hash33", label))) if g != null else ""
+
+
+## The same by the label's hash, "" for -1.
+func text_by(list: String, h: int) -> String:
+	if g == null or h == -1:
 		return ""
-	var h := int(g.call("hash33", label))
 	for loc: String in [locale, "enUS"]:
 		var path := "StringList" + char(92) + list + ".stl|" + loc
 		if not lists.has(path):
@@ -336,6 +371,11 @@ func lore_xp(name: String, row: Dictionary) -> int:
 	var tiers: PackedInt32Array = row.get("lore_xp", PackedInt32Array())
 	var tier := int(info.get("xp_tier", 0))
 	return tiers[tier] if int(info.get("xp_level", 0)) > 0 and tier >= 0 and tier < tiers.size() else 0
+
+
+func _lore_info(name: String) -> Dictionary:
+	var path := "Lore" + char(92) + name + ".lor"
+	return g.call("lore_info", path) if g != null and bool(g.call("has", path)) else {}
 
 
 ## A lore entry's conversation (its text and voice), "" when none.

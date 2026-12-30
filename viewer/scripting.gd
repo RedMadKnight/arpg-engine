@@ -3928,6 +3928,10 @@ func _spawn_ready() -> void:
 			a["batch"] = size
 			if not a.has("pack") or int(tags.get(ACTOR_TAG_ONE_BY_ONE, 0)) == 0:  # (its elites come one at a time: one pack)
 				a["pack"] = {}
+			var wait := float(main.call("spawner_opens", _piece(id), _ticks(tags, TAG_STAY_OPEN, -1) / 1000.0)) if _piece(id) != null else 0.0
+			if wait > 0.0:  # the batch comes at its Opening animation's contact
+				a["spawn_at"] = Time.get_ticks_msec() + int(wait * 1000.0)
+				continue
 		a["batch"] = int(a["batch"]) - 1
 		var monster := _spawner_creature(a, tags)
 		if monster.is_empty():  # its encounter's conditions do not hold now: looked at again
@@ -3955,6 +3959,8 @@ func _spawn_ready() -> void:
 				main.call("spawner_gives", piece, a["pack"], int(tags.get(TAG_SPAWN_RARITY, 0)),
 						int(tags.get(TAG_GIVE_LOOT, 0)) != 0, int(tags.get(TAG_GIVE_XP, 0)) != 0,
 						int(tags.get(ACTOR_TAG_SAFE_RISE, 0)) != 0, int(tags.get(TAG_SPAWN_EFFECT, -1)))
+				if int(tags.get(TAG_SPAWN_SPECIAL, 0)) != 0:
+					piece.set_meta("special_state", true)
 		if int(a["batch"]) <= 0 and not _room_for_more(tags, most, int(spawned_count[id])):
 			spawned_count[id] = most
 		_last_put_out(id)
@@ -3970,6 +3976,8 @@ func _spawner_death(id: float) -> void:
 	actors[id]["told_dead"] = true
 	_release("killed|%s" % id)
 	tell(EV_ACTOR_KILLED, [id, id])
+	if _piece(id) != null:
+		main.call("spawner_dies", _piece(id))
 
 
 ## A placed spawner that has put out as many as it may dies too, and is heard to, whether its creatures live or
@@ -4021,13 +4029,16 @@ const ACTOR_TAG_SAFE_RISE := 0x1ff36  # Invulnerable While Summoned
 const ACTOR_TAG_OFFSET := 0x1ff50     # Spawn Desired Offset, game units
 const ACTOR_TAG_ARC := 0x1ff60        # Spawn Arc, radians
 const ACTOR_TAG_ONE_BY_ONE := 0x1ffe5  # Spawn Generate Elites Incrementally
+const TAG_SPAWN_SPECIAL := 0x82032    # Spawned Monsters AI Starts in Special State
+const TAG_STAY_OPEN := 0x82012        # Spawn Stay Open Time, ticks (an actor's 60 by default)
 const SPAWNER_NUMBERS := [[TAG_MAX_GENERATED, ACTOR_TAG_MAX_GENERATED, 0], [TAG_MAX_CONCURRENT, ACTOR_TAG_MAX_CONCURRENT, 0],
 		[TAG_FIRST_SPAWN_MIN, ACTOR_TAG_INITIAL_MIN, 0], [TAG_FIRST_SPAWN_DELTA, ACTOR_TAG_INITIAL_DELTA, 0],
 		[TAG_NEXT_SPAWN_MIN, ACTOR_TAG_TIME_MIN, 1200], [TAG_NEXT_SPAWN_DELTA, ACTOR_TAG_TIME_DELTA, 300],
 		[TAG_QUANTITY_MIN, ACTOR_TAG_QUANTITY_MIN, 1], [TAG_QUANTITY_DELTA, ACTOR_TAG_QUANTITY_DELTA, 0],
 		[TAG_TIME_IS_DELAY, 0x1003f, 0], [TAG_DEATH_DELAY, 0x1ff80, 0], [TAG_TRIGGER_TYPE, ACTOR_TAG_TRIGGER_TYPE, 0],
 		[TAG_DETECTOR, ACTOR_TAG_DETECTOR, -1], [TAG_EXACT_PLACE, 0x1ff31, 0], [TAG_SPAWN_RARITY, 0x1ff39, 0],
-		[TAG_GIVE_LOOT, 0x1ff40, 0], [TAG_GIVE_XP, 0x1ff41, 0], [TAG_SPAWN_EFFECT, 0x1ff45, -1], [TAG_LINKED_PLACES, 0x1ff4d, 0]]
+		[TAG_GIVE_LOOT, 0x1ff40, 0], [TAG_GIVE_XP, 0x1ff41, 0], [TAG_SPAWN_EFFECT, 0x1ff45, -1], [TAG_LINKED_PLACES, 0x1ff4d, 0],
+		[TAG_SPAWN_SPECIAL, 0x1ff42, 0], [TAG_STAY_OPEN, 0x1ff32, 60]]
 const NO_LIMIT := 1 << 30
 const CROWD := 10  # ours: the most at once of a spawner that names neither a limit nor how many at once
 const CORPSE_MS := 1500  # a creature frees its place when it is gone, not as it dies (ours: so long after)

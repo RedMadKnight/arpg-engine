@@ -107,9 +107,9 @@ var resource_globe: ColorRect
 var life_label: Label
 var resource_label: Label
 # the game's globes (Textures\2DUI_HealthGlobe_Classic, 2DUI_<Class>ResourceGlobe): 60 frames each,
-# played at GLOBE_FPS (our rate) and cut from the top by the fill; [clip, picture, frames, atlas size]
+# played at GLOBE_FPS and cut from the top by the fill; [clip, picture, frames, atlas size]
 var globes: Array = [[], []]
-const GLOBE_FPS := 20.0
+const GLOBE_FPS := 30.0  # the resource globes' .an2 files (the life globe has none: the same)
 var target_box: VBoxContainer  # the attacked creature: its name and life, at the top
 var target_name: Label
 var target_bar: ProgressBar

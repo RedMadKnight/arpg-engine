@@ -462,6 +462,7 @@ func _ready() -> void:
 	# the developer tools open at the start unless a world is shown (they are F10 or Menu away)
 	dev_window.visible = not args.has("native-world") and not _game_mode()
 	name_locale = String(args.get("locale", _setting("locale", NAME_LOCALE)))  # --locale=plPL
+	JournalScript.GameFonts.locale = name_locale
 	game_names = bool(_setting("game_names", true)) if not args.has("file-names") else false
 	var dir: String = args.get("export", _setting("export_dir", ""))
 	if not dir.is_empty():
@@ -4266,7 +4267,7 @@ func set_skill_overrides(list: Array) -> void:
 ## The keys the player may bind (Options, Key Bindings): action -> default key; a bound one is kept in
 ## the settings as key_<action>.
 const KEY_DEFAULTS := {"skill1": KEY_1, "skill2": KEY_2, "skill3": KEY_3, "skill4": KEY_4, "portal": KEY_T,
-		"sound": KEY_M, "inventory": KEY_I, "skills": KEY_K, "attributes": KEY_P, "potion": KEY_R, "journal": KEY_J}
+		"sound": KEY_M, "inventory": KEY_I, "skills": KEY_K, "attributes": KEY_P, "potion": KEY_R, "journal": KEY_J, "emotes": KEY_V}
 var key_cache := {}
 func key_of(action: String) -> int:
 	if not key_cache.has(action):
@@ -4954,6 +4955,10 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	var key := k.keycode
 	if key == key_of("attributes") and hud.visible and not menus.call("is_open") and not current_hero.is_empty():
 		attributes_panel.call("toggle")
+		get_viewport().set_input_as_handled()
+		return
+	if key == key_of("emotes") and hud.visible and not menus.call("is_open"):
+		open_emotes()
 		get_viewport().set_input_as_handled()
 		return
 	if key == key_of("journal") and hud.visible and not menus.call("is_open") and journal != null:
@@ -11382,6 +11387,45 @@ func spawner_gives(piece: Node3D, pack: Dictionary, rarity: int, gives_loot: boo
 	make_rarity(g, piece, pack, rarity)
 
 
+## A spawner that has an Opening animation (the iron maidens) opens for its batch and closes `stay` seconds after:
+## how long until its batch comes out (the animation's contact), 0 for one without.
+func spawner_opens(piece: Node3D, stay: float) -> float:
+	var g := _native_game()
+	if g == null or piece == null or not is_instance_valid(piece) or not piece.visible or not piece.has_meta("app") \
+			or _act_animation(g, piece, TAG_OPENING).is_empty():
+		return 0.0
+	var length := _act_once(g, piece, TAG_OPENING, true, 0.0, false)
+	if length <= 0.0:
+		return 0.0
+	var turn := int(piece.get_meta("openings", 0)) + 1
+	piece.set_meta("openings", turn)
+	get_tree().create_timer(length + stay).timeout.connect(Alive.then(piece, func(piece: Node3D) -> void:
+		if turn != int(piece.get_meta("openings", 0)) or ["spent", "broken", "dead"].any(func(k: String) -> bool: return bool(piece.get_meta(k, false))):
+			return  # it opened again, or is no more
+		if _act_once(g, piece, TAG_CLOSING, false, 0.0, false) < 0.0:
+			_rest(piece)))
+	return _contact_of(piece, length)
+
+
+## A spawner that has put out its last dies as anything does: its Death animation (an arch bursting), then it lies
+## in its Dead pose, or is gone when it has none and its actor does not keep its remains (TAG_REMOVES_CORPSE 0).
+## The pose kept is ours: by the tag alone the torn grates and the open iron maidens would vanish.
+func spawner_dies(piece: Node3D) -> void:
+	var g := _native_game()
+	if g == null or piece == null or not is_instance_valid(piece) or not piece.has_meta("app") or piece.get_meta("spent", false):
+		return
+	piece.set_meta("spent", true)
+	var length := _act_once(g, piece, TAG_DEATH, true, 0.0, false)
+	_set_passage(piece, true)
+	if not _act_animation(g, piece, TAG_DEAD).is_empty():
+		get_tree().create_timer(maxf(length, 0.05)).timeout.connect(Alive.then(piece, func(piece: Node3D) -> void:
+			_act_once(g, piece, TAG_DEAD, true, 0.0, false)))
+	elif int((g.call("actor_info", String(piece.get_meta("actor", ""))).get("tags", {}) as Dictionary).get(TAG_REMOVES_CORPSE, 1)) != 0:
+		get_tree().create_timer(maxf(length, 0.05)).timeout.connect(Alive.then(piece, func(piece: Node3D) -> void:
+			piece.set_meta("sunk", true)  # (gone for good: a quest range does not show it again)
+			fade_shown(piece, false)))
+
+
 func make_rarity(g: Object, piece: Node3D, pack: Dictionary, rarity: int) -> void:
 	if rarity <= 0 or not _monster_kind(piece) or not _rank(piece).is_empty():
 		return
@@ -17554,6 +17598,7 @@ func _resolve_gizmo_locations(g: Object, world: String, scenes: Array, marks: Ar
 	adventures_placed = 0
 	adventure_spots.clear()
 	var by_place := {}  # "area|location" -> [index into out]
+	var beside := {}  # the same key -> every level area of those scenes
 	var out: Array = []
 	for m: Dictionary in marks:
 		var t := int(m.get("type", -1))
@@ -17566,13 +17611,13 @@ func _resolve_gizmo_locations(g: Object, world: String, scenes: Array, marks: Ar
 				if not by_place.has(key):
 					by_place[key] = []
 				by_place[key].append(out.size())
+				for one: Variant in areas:
+					(beside.get_or_add(key, {}) as Dictionary)[LevelAreas.goal_key(0, 0, String(one)).get_slice(":", 2)] = true
 		out.append(m)
 	if by_place.is_empty():
 		return out
 	var base := hash(String(current_hero.get("id", "")) + world + "gizmos") ^ int((current_hero.get("dungeons", {}) as Dictionary).get(world, 0))
 	var goals: Array = (label_games.get(world, {}) as Dictionary).get("goals", []).duplicate()
-	var leads := func(group: int, handle: int) -> Array:
-		return _adventure_leads(g, handle) if group == LevelAreas.GROUP_ADVENTURE else _encounter_leads(g, handle)
 	# a rift level's share of things (flGizmoDensityMultiplier)
 	var thicker := float(rift.get("gizmo_density", 1.0)) if world == String(rift.get("world", "")) and float(rift.get("gizmo_density", 1.0)) > 0.0 else 1.0
 	var keys: Array = by_place.keys()
@@ -17580,6 +17625,10 @@ func _resolve_gizmo_locations(g: Object, world: String, scenes: Array, marks: Ar
 	for key: String in keys:
 		var area := key.get_slice("|", 0)
 		var loc := int(key.get_slice("|", 1))
+		var within: Array = (beside[key] as Dictionary).keys()
+		var leads := func(group: int, handle: int) -> Array:  # where a choice leads, and the choice itself
+			return (_adventure_leads(g, handle) if group == LevelAreas.GROUP_ADVENTURE else _encounter_leads(g, handle)) \
+					+ [LevelAreas.goal_key(group, handle)] + within.map(func(a: String) -> String: return LevelAreas.goal_key(group, handle, a))
 		var entries: Array = (_level_area(g, area, "gizmo_override").get("gizmos", {}) as Dictionary).get(loc, [])
 		if entries.is_empty():
 			continue
@@ -17624,7 +17673,7 @@ func _resolve_gizmo_locations(g: Object, world: String, scenes: Array, marks: Ar
 					a["type"] = MARKER_ENCOUNTER
 					a["group"] = group
 					a["handle"] = int(c["handle"])
-					for stem: Variant in _encounter_leads(g, int(c["handle"])) if not goals.is_empty() else []:
+					for stem: Variant in leads.call(group, int(c["handle"])) if not goals.is_empty() else []:
 						goals.erase(stem)
 				elif group == LevelAreas.GROUP_ADVENTURE:  # its marker set, turned, where the location is
 					var placed := _adventure_markers(g, int(c["handle"]), a, rng)
@@ -17632,7 +17681,7 @@ func _resolve_gizmo_locations(g: Object, world: String, scenes: Array, marks: Ar
 						continue
 					for p: Dictionary in placed:
 						p["gizmo_location"] = loc
-					for stem: Variant in _adventure_leads(g, int(c["handle"])) if not goals.is_empty() else []:
+					for stem: Variant in leads.call(group, int(c["handle"])) if not goals.is_empty() else []:
 						goals.erase(stem)  # (one way there is enough)
 					adventure_spots.append([int(c["handle"]), a.get("position", Vector3.ZERO)])
 					out[i] = placed[0]
@@ -17939,7 +17988,7 @@ func _label_game(world: String) -> Dictionary:
 				"elsewhere": elsewhere.keys()}
 		var goals: Array = []  # where the open bounties lead, for the side dungeons' ways (_resolve_gizmo_locations)
 		for info: Dictionary in _open_bounty_infos() if adventure_mode else []:
-			goals.append_array(LevelAreas.goals_of(info).filter(func(stem: String) -> bool: return not goals.has(stem)))
+			goals.append_array(LevelAreas.goals_of(info, world).filter(func(stem: String) -> bool: return not goals.has(stem)))
 		label_games[world]["goals"] = goals
 	return (label_games[world] as Dictionary).duplicate()
 
@@ -27595,6 +27644,8 @@ func _is_primary(power: String) -> bool:
 func _hero_dies() -> void:
 	life = 0.0
 	hero_dead = true
+	if talk != null and bool(talk.call("pad_menu_open")):  # an open choice lies over the death's window
+		talk.call("pad_menu_back")
 	if int(current_hero.get("rest_xp", 0)) > 0:  # the rest experience is lost
 		current_hero["rest_xp"] = 0
 		_show_progress.call_deferred()
@@ -28867,7 +28918,7 @@ const PAD_BUTTONS := {JOY_BUTTON_A: "button1", JOY_BUTTON_B: "button2", JOY_BUTT
 		JOY_BUTTON_START: "start", JOY_BUTTON_LEFT_STICK: "l3", JOY_BUTTON_RIGHT_STICK: "r3"}
 const PAD_SCHEME := {"button1": "attack", "button3": "slot1", "button4": "slot2", "button2": "slot3",
 		"l2": "slot4", "r2": "slot0", "r1": "potion", "l1": "lock", "right": "portal", "up": "fast_equip",
-		"down": "map", "back": "close_all", "start": "pause", "r3": "beam"}
+		"down": "map", "left": "emotes", "back": "close_all", "start": "pause", "r3": "beam"}
 const PAD_TRIGGER_SLACK := 10.0 / 255.0  # the Switch's trigger slack (10 of 255; the PS4's is not in the data)
 const PAD_REPEAT := 6.0 / 60.0   # a held skill button's repeat: 6 game ticks
 const PAD_HOLD_TIME := 135.0     # holdTime (ms) when the globals give none
@@ -29062,6 +29113,8 @@ func _pad_button(name: String, pressed: bool) -> bool:
 			_fast_equip_open()
 		"map":
 			toggle_map()
+		"emotes":
+			open_emotes()
 		"beam":
 			pad_held[name] = {"at": _now()}
 			_pad_show_beam(true)
@@ -30325,6 +30378,7 @@ func _language_row(g: Object) -> void:
 
 func _set_name_locale(code: String) -> void:
 	name_locale = code
+	JournalScript.GameFonts.locale = code
 	if words != null:
 		words.call("set_locale", code)
 		menus.call("localize", words)
@@ -31103,6 +31157,36 @@ func _free_to_turn(who: Node3D) -> bool:
 		player = p
 		break
 	return player == null or not String(player.current_animation).begins_with("walk")
+
+
+## The hero's emotes (the powers Is Emote, 0x40a00): the power and its name (a label of GameOptions.stl, by its hash;
+## the two it does not name are left out).
+const EMOTES := [["EmoteFollow", 4083039587], ["EmoteWait", 501283301], ["EmoteGo", 828690406], ["EmoteRun", 1576991909],
+		["EmoteAttack", 3893567336], ["EmoteHold", 500759575], ["EmoteRetreat", 3827371495], ["EmoteTakeObjective", 3029084560],
+		["EmoteHelp", 500748697], ["EmoteGive", 500717435], ["EmoteYes", 1576999009], ["EmoteNo", 828690637],
+		["EmoteThanks", 327273081], ["EmoteSorry", 3653216335], ["EmoteBye", 1576974608], ["EmoteDie", 1576976258],
+		["EmoteLaugh", 3644414657]]
+const TAG_EMOTE_CONVERSATION := 0x40a10
+
+
+func open_emotes() -> void:
+	if talk == null or walker == null or hero_dead or not String(talk.get("current")).is_empty() or journal == null \
+			or script_view != null and bool(script_view.call("scripted")):  # (a scene's lines wait for no emote)
+		return
+	talk.call("open_choices", walker, EMOTES.map(func(e: Array) -> String: return String(journal.call("text_by", "GameOptions", e[1]))),
+			func(i: int) -> void: emote(EMOTES[i][0]))
+
+
+## One emote: its animation, and the hero's line of its class and gender.
+func emote(name: String) -> void:
+	var g := _native_game()
+	var power := "Power" + char(92) + name + ".pow"
+	if g == null or walker == null or hero_dead or not bool(g.call("has", power)):
+		return
+	_gesture(walker, SkillsLib.int_tag(g, power, SkillsLib.TAG_ANIMATION, -1))
+	var cnv := String(g.call("sno_name", 12, SkillsLib.int_tag(g, power, TAG_EMOTE_CONVERSATION, -1)))
+	if not cnv.is_empty() and talk != null:
+		talk.call("say", "Conversation" + char(92) + cnv + ".cnv", walker, player_choice, world_actors, walker, 0, true)
 
 
 func _gesture(who: Node3D, tag: int) -> void:

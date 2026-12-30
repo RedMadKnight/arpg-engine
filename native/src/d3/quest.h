@@ -79,6 +79,7 @@ struct Quest {
 	float bounty_ping_time = 60.0f;  // +0x118: seconds in its area until its target is pinged from any range
 	int32_t bounty_conductor = -1;  // the scene that runs while the bounty is open (Conductor SNO)
 	int32_t bounty_label = -1, bounty_label_2 = -1, bounty_required_scene_2 = -1, bounty_required_scene_2_world = -1;  // marker set labels (-1 none)
+	int32_t bounty_adventure = -1, bounty_adventure_world = -1, bounty_adventure_area = -1, bounty_encounter = -1;
 	std::vector<QuestObjectiveSet> unassigned;
 	std::vector<std::vector<QuestFailure>> unassigned_failures;
 	std::vector<QuestStep> steps;

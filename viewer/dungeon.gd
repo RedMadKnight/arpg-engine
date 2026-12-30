@@ -144,6 +144,9 @@ const TAG_TILE_Y := 0xd0003
 const TAG_STITCH_X := 0xd0029  # the side of a cell of a custom-1 tile's grid (its scenes' size)
 const TAG_STITCH_Y := 0xd0030
 const TILE_SIDE := 200  # a generator without them: its tiles' side (Zoltun Kulle's ruins and archives, the only ones)
+# a tile's Special Tile Type (0 an encounter, 1 the critical path; -1 none) and its least spacing from each type
+const TAG_SPECIAL := 0xf0200
+const TAG_SPACING := [0xf0201, 0xf0202]
 const TAG_MIN_DISTANCE := 0xf8016
 const TAG_LENGTH := 0xf8022
 const TAG_WIDTH := 0xf8024
@@ -1350,7 +1353,28 @@ func _pick(tiles: Array) -> Dictionary:
 ## a scene: + MUST_HAVE while it is used fewer times than its Min Frequency (0xF0100, -1 none), else 1
 ## when a neighbouring cell already has the same scene. A tile of weight 0 is never picked; {} when the
 ## weights total 0 (the attempt fails). Its use is counted by the caller.
+## A tile that would stand too near a special one is out (_spaced), unless that leaves none (ours: the layout
+## would fail).
 func _pick_scene(tiles: Array, at: Vector2i, uses: Dictionary) -> Dictionary:
+	var spaced := tiles.filter(func(t: Dictionary) -> bool:  # (a bounty's scene is laid all the same)
+		return _spaced(t, at) or required_scene > 0 and not required_placed and int(t.get("handle", 0)) == required_scene)
+	var t := _pick_of(spaced, at, uses)
+	return t if not t.is_empty() or spaced.size() == tiles.size() else _pick_of(tiles, at, uses)
+
+
+## Whether a tile at `at` keeps its Special Tile Min Spacing: at least that many cells between it and every
+## tile of that special type placed so far (steps along the grid; how the game measures it is not known: ours).
+func _spaced(tile: Dictionary, at: Vector2i) -> bool:
+	var tags: Dictionary = tile.get("tags", {})
+	for kind in TAG_SPACING.size():
+		var least := int(tags.get(TAG_SPACING[kind], 0))
+		for m: Vector2i in specials if least > 0 else {}:
+			if m != at and int(specials[m]) == kind and absi(m.x - at.x) + absi(m.y - at.y) <= least:
+				return false
+	return true
+
+
+func _pick_of(tiles: Array, at: Vector2i, uses: Dictionary) -> Dictionary:
 	var options: Array = []
 	var weights: Array = []
 	var total := 0
@@ -2003,10 +2027,14 @@ func _area_at(at: Vector2i) -> int:
 	return area
 
 
+var specials := {}  # Vector2i -> Special Tile Type of the tiles placed so far
+
+
 func _place() -> Array:
 	var size_x := float(gen.get("tags", {}).get(TAG_TILE_X, TILE_SIDE))
 	var size_y := float(gen.get("tags", {}).get(TAG_TILE_Y, TILE_SIDE))
 	var placed: Array = []
+	specials.clear()
 	var uses := {}  # tile entry (_entry_key) -> times used (Min / Max Frequency), counted as the cells are visited
 	var all_tiles: Array = gen.get("tiles", [])
 	for i in all_tiles.size():  # each entry of the tile list its own count (braki2 233)
@@ -2062,6 +2090,8 @@ func _place() -> Array:
 					tile = again
 					c["tile"] = tile
 		uses[_entry_key(tile)] = int(uses.get(_entry_key(tile), 0)) + 1
+		if (tile.get("tags", {}) as Dictionary).has(TAG_SPECIAL):
+			specials[at] = int(tile["tags"][TAG_SPECIAL])
 		if kind == KIND_CHOKEPOINT:
 			kind = -1
 		var laid := _entries(tile, at, size_x, size_y, _area_at(at), kind)

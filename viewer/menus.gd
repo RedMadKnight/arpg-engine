@@ -57,7 +57,7 @@ const KEYS := [["Move / Primary Skill / Interact", "LMB", ""], ["Secondary Skill
 		["Action Bar Skill 3", "3", "", "skill3"], ["Action Bar Skill 4", "4", "", "skill4"],
 		["Health Potion", "R", "", "potion"], ["Town Portal Button", "T", "", "portal"], ["Toggle Sound", "M", "", "sound"],
 		["Toggle Inventory Menu", "I", "", "inventory"], ["Toggle Skills Menu", "K", "", "skills"],
-		["Toggle Hero Menu", "P", "", "attributes"],
+		["Toggle Hero Menu", "P", "", "attributes"], ["Emotes", "V", "", "emotes"],
 		["Game Menu", "Esc", ""], ["Camera follows the hero", "C", ""], ["Frame the scene", "F", ""],
 		["Turn the camera", "Q", "E"], ["Move the camera", "W A S D", "Drag"], ["Zoom", "Mouse wheel", ""],
 		["Developer Tools", "F10", ""]]

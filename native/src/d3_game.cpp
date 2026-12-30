@@ -1996,6 +1996,10 @@ Dictionary D3Game::quest_info(const String &name) {
 	out["bounty_label_2"] = q.bounty_label_2;
 	out["bounty_required_scene_2"] = int64_t(q.bounty_required_scene_2);
 	out["bounty_required_scene_2_world"] = from_latin1(group_path(48, q.bounty_required_scene_2_world));
+	out["bounty_adventure"] = int64_t(q.bounty_adventure);  // an Adventure and an Encounter handle (-1 none)
+	out["bounty_adventure_world"] = from_latin1(group_path(48, q.bounty_adventure_world));
+	out["bounty_adventure_area"] = from_latin1(group_path(22, q.bounty_adventure_area));
+	out["bounty_encounter"] = int64_t(q.bounty_encounter);
 	out["unassigned"] = sets(q.unassigned);
 	out["unassigned_failures"] = failures(q.unassigned_failures);
 	Array steps;

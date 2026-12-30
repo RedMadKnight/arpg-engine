@@ -282,7 +282,20 @@ const MENU_OTHER := Color(0.92, 0.9, 0.85)
 var menu_buttons: Array[Button] = []
 
 
-func _open_menu(piece: Node3D, convs: Array, spoken: Array) -> void:
+var choice_made := Callable()  # the menu holds other choices (open_choices): called with the one taken
+
+
+## The same menu with a list of `texts` instead of conversations; `chosen` gets the index taken.
+func open_choices(piece: Node3D, texts: Array, chosen: Callable) -> void:
+	if menu != null and is_instance_valid(menu):
+		_on_menu(1000)
+		return
+	_open_menu(piece, [], [], texts)
+	choice_made = chosen
+
+
+func _open_menu(piece: Node3D, convs: Array, spoken: Array, texts: Array = []) -> void:
+	choice_made = Callable()
 	menu_names.clear()
 	menu_buttons.clear()
 	var layer := CanvasLayer.new()
@@ -325,8 +338,11 @@ func _open_menu(piece: Node3D, convs: Array, spoken: Array) -> void:
 	if not spoken.is_empty():
 		add.call("Gossip", menu_names.size(), MENU_OTHER)
 		menu_names.append(String(spoken[randi() % spoken.size()]["name"]))
-	rows.add_child(HSeparator.new())
-	add.call("Goodbye", 1000, MENU_OTHER)
+	for i in texts.size():
+		add.call(String(texts[i]), i, MENU_OTHER)
+	if texts.is_empty():
+		rows.add_child(HSeparator.new())
+		add.call("Goodbye", 1000, MENU_OTHER)
 	var camera := get_viewport().get_camera_3d()
 	var at := Vector2(get_viewport().get_visible_rect().size / 2)
 	if camera != null:
@@ -346,6 +362,12 @@ func _on_menu(id: int) -> void:
 		menu.queue_free()
 	menu = null
 	menu_buttons.clear()
+	if choice_made.is_valid():
+		var made := choice_made
+		choice_made = Callable()
+		if id < 1000:
+			made.call(id)
+		return
 	if not chosen.is_empty() and not _never_again(chosen):
 		boxed = true
 		play(chosen, 0)

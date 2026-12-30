@@ -12,6 +12,7 @@ const ATT_FOREGROUND := 51
 const ATT_ALL_CAPS := 64
 const ATT_TEXT := 65
 
+static var locale := ""  # main.gd: the player's language; a font has a copy of its own for some (their letters)
 var _fonts := {}    # "name|point size" -> FontFile (null when the font is missing)
 var _infos := {}    # name -> font_info
 var _dialogs := {}  # dialog name -> {path: control}
@@ -22,9 +23,10 @@ var _dialogs := {}  # dialog name -> {path: control}
 func font(g: Object, name: String, px: float) -> FontFile:
 	if g == null or name.is_empty():
 		return null
-	var key := name.to_lower()
+	var key := name.to_lower() + "|" + locale
 	if not _infos.has(key):
-		_infos[key] = g.call("font_info", "Font\\%s.fnt" % name)
+		var file := "Font\\%s.fnt" % name
+		_infos[key] = g.call("font_info", file + "|" + locale if bool(g.call("has", file + "|" + locale)) else file)
 	var info: Dictionary = _infos[key]
 	var sizes: Array = info.get("sizes", [])
 	var best: Dictionary = {}

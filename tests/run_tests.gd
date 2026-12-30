@@ -971,7 +971,7 @@ func _pad_checks() -> void:
 	check(M.pad_action("button1") == "attack" and M.pad_action("button3") == "slot1" and M.pad_action("button4") == "slot2"
 			and M.pad_action("button2") == "slot3" and M.pad_action("l2") == "slot4" and M.pad_action("r2") == "slot0"
 			and M.pad_action("r1") == "potion" and M.pad_action("l1") == "lock" and M.pad_action("right") == "portal"
-			and M.pad_action("up") == "fast_equip" and M.pad_action("down") == "map" and M.pad_action("left") == ""
+			and M.pad_action("up") == "fast_equip" and M.pad_action("down") == "map" and M.pad_action("left") == "emotes"
 			and M.pad_action("r3") == "beam", "pad: the default scheme (skills on Cross Square Triangle Circle L2 R2)")
 	check(M.pad_stick_band(Vector2(0.2, 0.2), 0.3) == Vector2i.ZERO and M.pad_stick_band(Vector2(0.5, -0.2), 0.3) == Vector2i(1, 0)
 			and M.pad_stick_band(Vector2(-0.1, -0.9), 0.3) == Vector2i(0, -1) and M.pad_stick_band(Vector2(-0.6, 0.4), 0.3) == Vector2i(-1, 0),
@@ -1257,6 +1257,9 @@ func _level_area_checks() -> void:
 	var bounty := {"steps": [{"sets": [{"objectives": [{"targets": ["LevelArea\\Bones_Level01.lvl", ""]},
 			{"targets": ["Worlds\\Bones_Level02.wrl", ""]}, {"targets": ["Actor\\Sewers.acr"]}]}]}]}
 	check(LA.goals_of({"bounty_world": "Worlds\\Zone.wrl", "bounty_actor_area": "LevelArea\\Sewers.lvl"}) == ["zone", "sewers"], "a bounty's own data name where it leads")
+	var camp := {"bounty_adventure": 7, "bounty_adventure_world": "Worlds\\Bog.wrl", "bounty_adventure_area": "LevelArea\\Fen.lvl", "bounty_encounter": 9}
+	check(LA.goals_of(camp, "Worlds\\Bog.wrl") == [LA.goal_key(LA.GROUP_ADVENTURE, 7, "fen"), LA.goal_key(LA.GROUP_ENCOUNTER, 9)]
+			and LA.goals_of(camp, "Worlds\\Zone.wrl") == [LA.goal_key(LA.GROUP_ENCOUNTER, 9)], "a bounty's required adventure is asked for in its own world")
 	check(LA.goals_of(bounty) == ["bones_level01", "bones_level02"], "a bounty leads to the worlds and areas its steps name (%s)" % [LA.goals_of(bounty)])
 	var doors := [{"group": LA.GROUP_ADVENTURE, "handle": 1}, {"group": LA.GROUP_ADVENTURE, "handle": 2}, {"group": LA.GROUP_ACTOR, "handle": 2},
 			{"group": LA.GROUP_ADVENTURE, "handle": 3, "weight": 0.0}]

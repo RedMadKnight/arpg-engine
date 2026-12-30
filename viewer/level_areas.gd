@@ -165,8 +165,15 @@ static func weighted(rng: RandomNumberGenerator, options: Array, key := "weight"
 
 
 ## The worlds and level areas a bounty's steps and its own data name, as lower-case stems.
-static func goals_of(quest: Dictionary) -> Array:
+## First of all the adventure and the encounter its bounty data require (goal_key), the adventure in `world` and
+## its level area when they are named.
+static func goals_of(quest: Dictionary, world := "") -> Array:
 	var out: Array = []
+	var there := String(quest.get("bounty_adventure_world", "")).get_file().get_basename()
+	if int(quest.get("bounty_adventure", -1)) > 0 and (there.is_empty() or there.nocasecmp_to(world.get_file().get_basename()) == 0):
+		out.append(goal_key(GROUP_ADVENTURE, int(quest["bounty_adventure"]), String(quest.get("bounty_adventure_area", ""))))
+	if int(quest.get("bounty_encounter", -1)) > 0:
+		out.append(goal_key(GROUP_ENCOUNTER, int(quest["bounty_encounter"])))
 	for key: String in ["bounty_world", "bounty_actor_world", "bounty_actor_area"]:
 		var named := String(quest.get(key, "")).get_file().get_basename().to_lower()
 		if not named.is_empty() and not out.has(named):
@@ -180,6 +187,11 @@ static func goals_of(quest: Dictionary) -> Array:
 					if (path.begins_with("worlds\\") or path.begins_with("levelarea\\")) and not out.has(stem):
 						out.append(stem)
 	return out
+
+
+## The goal that is one adventure or encounter itself, in one level area ("" any).
+static func goal_key(group: int, handle: int, area := "") -> String:
+	return "%d:%d:%s" % [group, handle, area.get_file().get_basename().to_lower()]
 
 
 ## Of a gizmo location's `choices` an adventure or encounter by weight for each of `goals` (goals_of) one holds

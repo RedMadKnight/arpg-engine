@@ -258,7 +258,7 @@ static func is_share(name: String) -> bool:
 ## The stats kept as shares (not rounded to whole numbers).
 const SHARE_STATS := ["life_percent", "xp_bonus", "gold_find", "bleed_chance",
 		# paragon and set bonuses (paragon.gd, set_bonuses.gd); resource and life regeneration are per second
-		"move_speed", "attack_speed", "cooldown_reduction", "crit_chance", "crit_damage", "armor_percent",
+		"move_speed", "move_speed_uncapped", "attack_speed", "cooldown_reduction", "crit_chance", "crit_damage", "armor_percent",
 		"area_damage", "cost_reduction", "elite_damage", "melee_reduction", "ranged_reduction", "elite_reduction",
 		"magic_find", "magic_find_uncapped", "resource_regen", "block_chance", "block_uncapped", "block_percent", "dodge_chance",
 		"dodge_melee", "dodge_ranged", "dodge_additive", "absorb_physical", "absorb_all", "thorns_percent",
@@ -412,6 +412,8 @@ func _init(game: Object, read := {}) -> void:
 						gold_bits.append([k, b])
 	for it: Dictionary in items:
 		by_gbid[int(it["gbid"])] = it
+	for it: Dictionary in items:
+		_take_base(it, by_gbid.get(int(it.get("base_item", -1)), {}))
 		if not by_name.has(String(it["name"])):
 			by_name[String(it["name"])] = it
 	_list_by_label()
@@ -1169,9 +1171,65 @@ func enchant(row: Dictionary, level := 0, quality_class := -1) -> Dictionary:
 	if is_legendary(row):
 		return rolled_legendary(row, loot_level)
 	var picked := quality_affixes(row, roll_quality(row, loot_level, quality_class), loot_level)
-	if picked.is_empty():
-		return row
 	return restore(row, picked, randi() & 0x7FFFFFFF)
+
+
+## --- An item's own damage and armour ---
+## A row naming a base item has its damage, attack speed and armour from that one (every legendary's own are 0).
+const BASE_FIELDS := ["damage_min", "damage_delta", "attacks_per_second", "armor", "armor_delta"]
+const FLAG_TEST_ONLY := 1 << 8
+
+
+static func _take_base(it: Dictionary, base: Dictionary) -> void:
+	if base.is_empty():
+		return
+	for k: String in BASE_FIELDS:
+		it[k] = base.get(k, 0.0)
+
+
+## The base a legendary takes at its legendary `level`: of the ordinary items of its type (not legendary,
+## special, for tests or a random one) that a hero of that level may wear, the one of the highest item level;
+## {} for none (it keeps its own).
+var _type_bases := {}   # item type -> [row], what may be a base
+
+
+func base_at(row: Dictionary, level: int) -> Dictionary:
+	if _type_bases.is_empty():
+		for it: Dictionary in items:
+			if int(it.get("flags", 0)) & (FLAG_LEGENDARY | ALWAYS_MAGIC | FLAG_TEST_ONLY) != 0 or int(it.get("required_level", 0)) <= 0 \
+					or not String(it.get("random_item_treasure", "")).is_empty():
+				continue
+			var of := int(it.get("type", -1))
+			if not _type_bases.has(of):
+				_type_bases[of] = []
+			(_type_bases[of] as Array).append(it)
+	var best: Dictionary = {}
+	for it: Dictionary in _type_bases.get(int(row.get("type", -1)), []):
+		if int(it["required_level"]) <= level and (best.is_empty() or int(it.get("level", 0)) > int(best.get("level", 0))):
+			best = it
+	return best
+
+
+## Rolls an item's damage and armour from its seed: the least damage plus 0 to its variance, the spread plus 0
+## to its own, the armour plus 0 to its delta, each to the nearest whole (the variances are the item's own
+## row's); a crafted one's damage is not varied, a primal has the whole armour.
+func vary(it: Dictionary) -> void:
+	var row: Dictionary = by_gbid.get(int(it.get("gbid", 0)), {})
+	if row.is_empty() or not it.has("seed"):
+		return
+	var from := row
+	if is_legendary(row) and int(it.get("item_level", 0)) > 0:
+		var base := base_at(row, int(it["item_level"]))
+		from = base if not base.is_empty() else row
+	_take_base(it, from)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = int(it["seed"]) ^ 0x5bd1e995
+	var share := rng.randf()
+	if float(it["armor"]) > 0.0:
+		it["armor"] = float(it["armor"]) + roundf(float(from.get("armor_delta", 0.0)) * (1.0 if int(it.get("ancient", 0)) == 2 else share))
+	if float(it["damage_min"]) > 0.0 and int(it.get("crafted", 0)) == 0:
+		it["damage_min"] = float(it["damage_min"]) + roundf(float(row.get("damage_min_variance", 0.0)) * rng.randf())
+		it["damage_delta"] = float(it["damage_delta"]) + roundf(float(row.get("damage_delta_variance", 0.0)) * rng.randf())
 
 
 ## The loot distribution row of `level`: the row of that level, else the highest when above the table,
@@ -1481,7 +1539,8 @@ static func _fits(a: Dictionary, families: Dictionary) -> bool:
 ## attributes counted too). A legendary's formulas take its legendary `item_level` (kept as
 ## "item_level"; 0: the row's level) + 1, + 2 when ancient or primal; a primal's run at their maximum.
 func restore(row: Dictionary, gbids: Array, seed_value: int, ancient := 0, item_level := 0) -> Dictionary:
-	if gbids.is_empty() and not is_legendary(row):
+	if gbids.is_empty() and not is_legendary(row) and (seed_value == 0
+			or (float(row.get("damage_min", 0.0)) <= 0.0 and float(row.get("armor", 0.0)) <= 0.0)):
 		return row
 	_read_affixes()
 	var it := row.duplicate()
@@ -1515,6 +1574,7 @@ func restore(row: Dictionary, gbids: Array, seed_value: int, ancient := 0, item_
 	it["stats"] = stats
 	if ancient > 0:
 		it["ancient"] = ancient
+	vary(it)
 	return it
 
 

@@ -326,6 +326,18 @@ func learn_lore(name: String) -> String:
 	return title if not title.is_empty() else name
 
 
+## The experience learning a lore entry gives: its tier's column of the hero level's experience `row`, 0 for one
+## that names no level.
+func lore_xp(name: String, row: Dictionary) -> int:
+	var path := "Lore" + char(92) + name + ".lor"
+	if g == null or not bool(g.call("has", path)):
+		return 0
+	var info: Dictionary = g.call("lore_info", path)
+	var tiers: PackedInt32Array = row.get("lore_xp", PackedInt32Array())
+	var tier := int(info.get("xp_tier", 0))
+	return tiers[tier] if int(info.get("xp_level", 0)) > 0 and tier >= 0 and tier < tiers.size() else 0
+
+
 ## A lore entry's conversation (its text and voice), "" when none.
 func lore_conversation(name: String) -> String:
 	var path := "Lore" + char(92) + name + ".lor"

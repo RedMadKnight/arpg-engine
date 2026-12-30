@@ -159,6 +159,10 @@ bool parse_balance(const uint8_t *data, size_t size, const std::string &build, B
 				it.damage_delta = v.f32(row + 0xD0);
 				it.attacks_per_second = v.f32(row + 0xDC);
 				it.armor = v.f32(row + 0xE0);
+				it.damage_min_variance = v.f32(row + 0xD4);
+				it.damage_delta_variance = v.f32(row + 0xD8);
+				it.armor_delta = v.f32(row + 0xE4);
+				it.base_item = v.i32(row + 0x7C);
 				it.bonus_affixes = v.i32(row + 0x34);
 				it.max_stack = v.i32(row + 0x44);
 				it.cost = v.i32(row + 0x48);
@@ -270,6 +274,9 @@ bool parse_balance(const uint8_t *data, size_t size, const std::string &build, B
 					for (int s = 0; s < 4; s++) {
 						e.stats[c][s] = v.i32(row + CLASS_STATS_AT + 16 * c + 4 * s);
 					}
+				}
+				for (int t = 0; t < 3; t++) {
+					e.lore_xp[t] = v.i32(row + 0x4C + 4 * t);
 				}
 				for (int t = 0; t < 5; t++) {
 					e.challenge_xp[t] = v.i32(row + 0x58 + 4 * t);

@@ -56,6 +56,10 @@ public:
 	int count() const { return int(parts_.size()); }
 	// What the camera sees: its frustum's planes in world space (pointing out), for every system; none: all.
 	static void look(const Array &planes);
+	// The game world's axes in the engine's space (its up is z). An emitter's shape, the cylinder's axis, the
+	// world motion curves and "up" are along these, however the system is turned (a bone's axes, its owner's
+	// facing). Identity until set.
+	static void set_world(const Basis &axes) { world_ = axes; }
 	// Whether this frame may pass the system by: out of the camera's view where it last ran, and not yet
 	// OUT_OF_VIEW seconds since. The time is kept for its next run.
 	bool skip(float dt);
@@ -88,13 +92,13 @@ private:
 		INITIAL_SCALE, SPAWN_RATE, COLOR, ALPHA, SCALE, STRETCH, ANGLE, ANGULAR_VELOCITY, CYL_RADIAL_VEL,
 		CYL_ANGLE_VEL, CART_POS, CART_VEL, CART_ACC, REL_POS, REL_VEL, INIT_SOURCE_VEL, INIT_WORLD_VEL,
 		SPHERE_RADIAL_VEL, CYL_AXIS, CYL_RADIAL_POS, SPHERE_RADIAL_POS, REL_ACC, ATTRACTOR_VEL, ATTRACTOR_POS,
-		SPEED_SPAWN, SPEED_LIFE, ALPHA_AUX,
+		SPEED_SPAWN, SPEED_LIFE, ALPHA_AUX, SPREAD,
 		KEY_COUNT
 	};
 	struct Part {
 		float pos[3] = {}, vel[3] = {};
 		float age = 0, life = 1, start = 1, roll = 0;
-		float dir[3] = { 0, 0, 1 };  // the way it last moved
+		float dir[3] = { 1, 0, 0 };  // the way it last moved (the system's x until it has)
 		float across[3] = { 1, 0, 0 };  // its way out from the cylinder axis, drawn at spawn
 		float r[KEY_COUNT][3] = {};  // each curve's own draw (three for a vector)
 		float last[KEY_COUNT][3] = {};  // position curves' last value: their change moves it
@@ -143,7 +147,11 @@ private:
 	float frame_rate_ = 0, frame_rate_random_ = 0;
 	bool frame_loop_ = false;
 	float prepump_ = 0;
+	bool prepump_waits_ = false;  // to be run once its frame is known: its first particles take the world's axes too
 	static std::vector<Plane> view_;
+	static Basis world_;
+	Basis to_system_;  // a direction in the world's axes -> the system's space, this frame
+	void turned(float *v) const;  // that, on three floats
 	float kept_ = 0;  // seconds passed by (skip)
 	float extent_ = 0;
 	bool ran_ = false;

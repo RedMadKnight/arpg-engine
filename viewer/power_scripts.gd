@@ -109,7 +109,7 @@ const BUFF_HARMFUL_OFFSET := 0x200     # the same buff's Is Harmful tag
 ## Buff attributes the engine counts beyond set_bonuses.gd stat_name (Switch ids; ours: the closest
 ## engine stat): Movement_Scalar_Uncapped_Bonus, Attacks_Per_Second_Percent_Uncapped,
 ## Hitpoints_Regen_Per_Second_Bonus, Hitpoints_Max_Percent_Bonus, Armor_Bonus_Percent.
-const EXTRA_STATS := {184: "move_speed", 204: "attack_speed", 127: "life_regen", 134: "life_percent",
+const EXTRA_STATS := {184: "move_speed_uncapped", 204: "attack_speed", 127: "life_regen", 134: "life_percent",
 		32: "armor_percent"}
 ## The 36 buff events in the engine's order (07_scripts.md "Buff events").
 const BUFF_EVENTS := ["PeriodicEffect", "OnDoDamageEffect", "OnHitEffect", "OnFirstHitAttemptEffect",
@@ -835,6 +835,7 @@ func _apply_buff(inst: Dictionary, n: int, holder: float) -> bool:
 	if not _alive(holder):
 		return false
 	var t := _template(inst, n)
+	t["applied"] = true
 	var now := _now()
 	var seconds := float(t["seconds"])
 	var rec := {"inst": inst, "n": n, "holder": holder, "source": inst["owner"], "level": 1,
@@ -1041,6 +1042,33 @@ func live_power(x: Variant) -> String:
 		if not list.is_empty() and String(list[0]["inst"]["power"]).nocasecmp_to(path) == 0:
 			return list[0]["inst"]["power"]
 	return path
+
+
+## The seconds left of the buffs a power has on the hero (the longest; 0 none), and that time set.
+func time_left(power: String) -> float:
+	var most := 0.0
+	for r: Dictionary in _records(power, -1, HERO):
+		if float(r["until"]) < INF:
+			most = maxf(most, float(r["until"]) - _now())
+	return most
+
+
+func set_time_left(power: String, seconds: float) -> void:
+	for r: Dictionary in _records(power, -1, HERO):
+		if float(r["until"]) < INF:
+			r["until"] = _now() + seconds
+
+
+## The hero smashed a thing: only the buffs of `power` are told (streaks.gd; ours: the others' OnHitEffect wait for monsters).
+func thing_smashed(piece: Node3D, power: String) -> void:
+	smashing = piece  # broken by now, yet what the script asks about is a breakable thing
+	for r: Dictionary in _listening(HERO, "OnHitEffect"):
+		if String(r["inst"]["power"]) == power:
+			_buff_event(r, "OnHitEffect", [HERO, _id(piece), 0.0, delivering_mode, HERO])
+	smashing = null
+
+
+var smashing: Node3D = null
 
 
 ## Every live buff on `holder` with event `name` enabled.
@@ -3869,7 +3897,9 @@ func _hydra_actors() -> void:
 	_h("ActorGetTeam", func(a: Array) -> Array:
 		var p := _piece(_arg(a, 0))
 		return [TEAM_PLAYER if _num(a, 0, NO_ACTOR) == HERO or (p != null and p.has_meta("hero_pet")) else TEAM_MONSTER])
-	_h("IsWreckableObject", func(a: Array) -> Array: return [_is_thing(_piece(_arg(a, 0)))])
+	_h("IsWreckableObject", func(a: Array) -> Array: 
+		var p := _piece(_arg(a, 0))
+		return [_is_thing(p) or (p != null and p == smashing)])
 	_h("ActorIsKnockbackable", func(a: Array) -> Array: return [_is_foe(_piece(_arg(a, 0)))])
 	_h("ActorGetGender", func(a: Array) -> Array:
 		return ["F" if _num(a, 0, NO_ACTOR) == HERO and bool(main.call("_hero_female")) else "M"])
@@ -3982,10 +4012,15 @@ func _hydra_actors() -> void:
 				if p.has_meta(m):
 					p.set_meta(m, -INF)
 		return [])
-	_h("PowerGetProcScalarFromID", func(_a: Array) -> Array: return [1.0])  # the engine has no proc coefficients
-	# accepted, nothing changes here (ours): pets' proc scalars and dismissal, a special death, AI states,
+	_h("ActorSpecialDeathEnable", func(a: Array) -> Array:  # (actor, on): it dies its special death (main.gd _death_pair)
+		var p := _piece(_arg(a, 0))
+		if p != null:
+			p.set_meta("special_death", _truth(a, 1))
+		return [])
+	_h("PowerGetProcScalarFromID", func(_a: Array) -> Array: return [1.0])  # ours: always whole (which power's, by a number, is not read)
+	# accepted, nothing changes here (ours): pets' proc scalars and dismissal, AI states,
 	# a forced target
-	for flag: String in ["PowerPlayerSetPetProcScalar", "PowerPlayerSetPetCanBeDismissed", "ActorSpecialDeathEnable",
+	for flag: String in ["PowerPlayerSetPetProcScalar", "PowerPlayerSetPetCanBeDismissed",
 			"PowerBuffAddForcedTarget"]:
 		_h(flag, func(_a: Array) -> Array: return [])
 	_h("PowerBuffAddAIStateMerge", func(a: Array) -> Array:  # (n, AI state): merged onto its holders while on (braki2 350)
@@ -4107,6 +4142,8 @@ func _attribute(id: Variant, attr: int, param: Variant) -> float:
 			return float(main.resource) if float(_num([id], 0, NO_ACTOR)) == HERO else 0.0
 		201:  # Attacks_Per_Second_Total
 			return float(main.call("attacks_per_second")) if float(_num([id], 0, NO_ACTOR)) == HERO else 1.0
+		185:  # Movement_Scalar_Total
+			return float(main.call("movement_scalar")) if float(_num([id], 0, NO_ACTOR)) == HERO else 1.0
 		ATTR_ITEM_POWER_PASSIVE:  # the item power's value: the worn power's (the running instance's)
 			var handle := int(_num([param], 0, -1.0))
 			for inst: Dictionary in passives.values():
@@ -4489,6 +4526,11 @@ func _hydra_buffs() -> void:
 		if a.size() >= 4:
 			param = int(_num(a, 2, -1.0))
 			value = _num(a, 3)
+		if t.get("applied", false):  # changed after the buff was put on (a periodic script's new amount): in its place
+			for had: Array in t["attrs"]:
+				if int(had[0]) == int(_num(a, 1)) and int(had[1]) == param:
+					had[2] = value
+					return []
 		(t["attrs"] as Array).append([int(_num(a, 1)), param, value])
 		return [])
 	# the controls go through main.gd control_foe (the Elite Modifiers rows, immunities, resistance)
@@ -4650,7 +4692,15 @@ func _hydra_buffs() -> void:
 			for id: float in _area_ids(_arg(a, 1)):
 				_apply_buff(current, _index(_arg(a, 0)), id)
 		return [])
-	_h("PowerBuffIsOnActor", func(a: Array) -> Array:  # (power, n, actor)
+	_h("PowerBuffIsOnActor", func(a: Array) -> Array:  # (power, n, actor); (n, actor), (actor): of the running power
+		if a.size() <= 2:
+			var own := String(current.get("power", ""))
+			var which := -1
+			if a.size() == 2 and (_arg(a, 0) is String or _num(a, 0) > 1000.0):  # (a power's number, not a buff's)
+				own = _power_ref(_arg(a, 0))
+			elif a.size() == 2:
+				which = _index(_arg(a, 0))
+			return [not _records(own, which, _num(a, a.size() - 1, NO_ACTOR)).is_empty()]
 		return [not _records(_power_ref(_arg(a, 0)), int(_num(a, 1, -1.0)), _num(a, 2, NO_ACTOR)).is_empty()])
 	_h("PowerBuffIsOnActorFromActor", func(a: Array) -> Array:  # (power, n, actor, from)
 		var from := _num(a, 3, NO_ACTOR)
@@ -4680,9 +4730,16 @@ func _hydra_buffs() -> void:
 			r["icd_until"] = _now() + float(t["icd"])
 		return [])
 	_h("PowerSendMessageToBuff", func(a: Array) -> Array:  # (power, n, value, ...): its OnMessageEffect
+		var one := false
+		var to := NO_ACTOR  # or (actor, power, n, value, ...), the one on that actor (DestructionStreak_Buff_Run_Speed)
+		if _arg(a, 0) is float and _arg(a, 1) is String:
+			one = true
+			to = _num(a, 0, NO_ACTOR)
+			a = a.slice(1)
 		for key: String in live.keys():
 			for r: Dictionary in (live.get(key, []) as Array).duplicate():
-				if String(r["inst"]["power"]) == _power_ref(_arg(a, 0)) and int(r["n"]) == int(_num(a, 1)):
+				if String(r["inst"]["power"]) == _power_ref(_arg(a, 0)) and int(r["n"]) == int(_num(a, 1)) \
+						and (not one or float(r["holder"]) == to):
 					_buff_event(r, "OnMessageEffect", [float(r["holder"]), _arg(a, 2), _arg(a, 3), _arg(a, 4)])
 		return [])
 	# the blow a damage event is about (dealing / dealt)

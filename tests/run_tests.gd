@@ -66,6 +66,78 @@ func _overlay_checks() -> void:
 	mi.free()
 
 
+func _power_rule_checks() -> void:
+	var R := preload("res://viewer/power_rules.gd")
+	var S := preload("res://viewer/skills.gd")
+	var was := S.runes
+	var kept := R.kept
+	S.runes = {"p": 1}
+	R.kept = {["p", R.DEATH_CHANCE, 1]: 0.5, ["p", R.DEATH_TYPE, 1]: 5.0, ["p", R.DEATH_RUNES + 3, 1]: -1.0,
+			["q", R.DEATH_CHANCE, -1]: 1.0, ["q", R.DEATH_TYPE, -1]: -1.0,
+			["p", S.TAG_PROC_COEFFICIENT, 1]: 0.5, ["p", R.RUNE_PROC + 2, 1]: 0.5, ["p", R.COMBO_PROC + 2, 1]: 0.4}
+	check(R.special_death(self, "p", 0.4) == 0x12070 and R.special_death(self, "p", 0.6) == -1 and R.special_death(self, "q", 0.0) == -1 and R.special_death(self, "", 0.0) == -1, "a power's own death comes at its chance, none without a kind")
+	R.kept.merge({["p", R.DEATH_RUNES + 3, 1]: 1.0, ["p", R.DEATH_RUNES + 2, 1]: 1.0}, true)
+	check(R.special_death(self, "p", 0.9) == 0x12050, "a rune's own death in place of the power's")
+	check(is_equal_approx(R.proc(self, "p"), 0.25) and is_equal_approx(R.proc(self, "p", 2), 0.1), "the on-hit share: the power's, its rune's, its combo stage's")
+	S.runes = was
+	R.kept = kept
+
+
+class NoGame:  # a game folder with nothing in it
+	func has(_path: String) -> bool:
+		return false
+
+	func list(_pattern: String) -> Array:
+		return []
+
+
+## An item's own damage and armour: a legendary's from the ordinary item of its level, each copy rolled from its
+## seed within the row's variances, a crafted weapon not varied, a primal's armour whole.
+func _item_roll_checks() -> void:
+	var l: Object = load("res://viewer/loot.gd").new(NoGame.new())
+	var sword := {"gbid": 1, "type": 7, "flags": 0, "level": 20, "required_level": 20, "damage_min": 10.0, "damage_delta": 5.0,
+			"attacks_per_second": 1.2, "armor": 0.0, "armor_delta": 0.0, "damage_min_variance": 4.0, "damage_delta_variance": 3.0}
+	var better := sword.merged({"gbid": 2, "level": 60, "required_level": 58, "damage_min": 100.0}, true)
+	var legend := sword.merged({"gbid": 3, "flags": 1, "level": 20, "damage_min": 0.0, "damage_delta": 0.0, "damage_min_variance": 0.0,
+			"damage_delta_variance": 0.0}, true)
+	var coat := sword.merged({"gbid": 4, "type": 8, "damage_min": 0.0, "armor": 30.0, "armor_delta": 6.0}, true)
+	l.items = [sword, better, legend, coat]
+	l.by_gbid = {1: sword, 2: better, 3: legend, 4: coat}
+	l._take_base(legend, sword)
+	var seen := {}
+	var inside := true
+	for s in range(1, 60):
+		var it := sword.merged({"seed": s})
+		l.vary(it)
+		seen[it["damage_min"]] = true
+		inside = inside and it["damage_min"] >= 10.0 and it["damage_min"] <= 14.0 and it["damage_delta"] >= 5.0 and it["damage_delta"] <= 8.0
+	var again := sword.merged({"seed": 5})
+	l.vary(again)
+	var once: float = again["damage_min"]
+	l.vary(again)
+	var made := sword.merged({"seed": 5, "crafted": 1})
+	l.vary(made)
+	var high := legend.merged({"seed": 5, "item_level": 70})
+	l.vary(high)
+	var low := legend.merged({"seed": 5, "item_level": 30})
+	l.vary(low)
+	var primal := coat.merged({"seed": 5, "ancient": 2})
+	l.vary(primal)
+	check(inside and seen.size() == 5 and again["damage_min"] == once and made["damage_min"] == 10.0 and high["damage_min"] == 100.0
+			and low["damage_min"] == 10.0 and primal["armor"] == 36.0,
+			"an item's own damage and armour: " + str([seen.size(), once, made["damage_min"], high["damage_min"], low["damage_min"], primal["armor"]]))
+
+
+func _streak_checks() -> void:
+	var K := preload("res://viewer/streaks.gd")
+	check(K.tier_of(9) == -1 and K.tier_of(10) == 0 and K.tier_of(74) == 4 and K.tier_of(5000) == 9, "a streak's tier by its count")
+	check(K.pays(1000.0, 1.5) == 500 and K.pays(1000.0, 1.0) == 0 and K.pays(1000.0, 0.4) == 0 and K.pays(333.0, 1.25) == 83, "a broken streak pays its pool times its multiplier less one")
+	check(K.fuse_left(5.0, 4.0, 8.0, 2.0) == 1.0 and is_equal_approx(K.fuse_left(9.0, 4.0, 8.0, 2.0), 0.5) and K.fuse_left(20.0, 4.0, 8.0, 2.0) == 0.0, "the fuse is full in the starting time, then burns down")
+	check(K.trap_seconds(0.0, 1, 30.0, 10.0, 120.0) == 30.0 and K.trap_seconds(0.0, 3, 30.0, 10.0, 120.0) == 50.0 and K.trap_seconds(25.0, 2, 30.0, 10.0, 120.0) == 45.0 and K.trap_seconds(115.0, 3, 30.0, 10.0, 120.0) == 120.0, "a trap's kills lengthen their power, between its ends")
+	check(K.filled("{s1} |4ofiara:ofiary:ofiar;!", "3", 3) == "3 ofiary!" and K.filled("{s1} |4ofiara:ofiary:ofiar;!", "12", 12) == "12 ofiar!" and K.filled("{s1} |4victim:victims;!", "1", 1) == "1 victim!", "a number's plural")
+	check(K.clock(75.4) == "1:15", "seconds as minutes and seconds")
+
+
 func _item_name_checks() -> void:
 	var N := preload("res://viewer/item_names.gd")
 	check(N.form("[ms]ognisty[fs]ognista[p]ogniste", "fs") == "ognista" and N.form("[ms]ognisty[fs]ognista", "ns") == "ognisty" and N.form("of Fire", "fs") == "of Fire", "a word takes the gender of the noun it goes with")
@@ -172,6 +244,9 @@ func _run() -> void:
 	_light_curve_checks()
 	_item_name_checks()
 	_overlay_checks()
+	_power_rule_checks()
+	_streak_checks()
+	_item_roll_checks()
 	_buff_bar_checks()
 	_game_catalog_checks()
 	_attachment_checks()
@@ -1073,7 +1148,7 @@ func _smooth_path_checks() -> void:
 
 ## The special state (34 / 36) and the walk in range (28 / 29) of a brain's conditions.
 func _brain_condition_checks() -> void:
-	var brain: RefCounted = load("res://viewer/brains.gd").new(null)
+	var brain: RefCounted = load("res://viewer/brains.gd").new(NoGame.new())
 	var piece := Node3D.new()
 	var t := {"there": true, "distance": 12.0, "piece": piece}
 	var seen := {"target": func(_kind: int) -> Dictionary: return t}

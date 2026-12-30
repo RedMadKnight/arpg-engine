@@ -431,6 +431,8 @@ func _ready() -> void:
 	legendary_gems = LegendaryGemsLib.new()
 	legendary_gems.main = self
 	add_child(legendary_gems)
+	streaks.main = self
+	add_child(streaks)
 	shrines = ShrinesLib.new()
 	shrines.main = self
 	add_child(shrines)
@@ -567,7 +569,6 @@ func _process(_delta: float) -> void:
 	_float_tick(_delta)
 	_recall_tick()
 	_boss_tick(_delta)
-	_massacre_tick()
 	_marker_effects_tick()
 	drop_layout_left -= _delta
 	if drop_layout_left <= 0.0:
@@ -2445,7 +2446,7 @@ func _particle_node(g: Object, file: String, scale: float, stand_in := false) ->
 		var holder := ActorParticles.new()
 		var curves: Dictionary = info.get("curves", {})
 		var copies := holder.read(curves, int(info.get("emitter_type", 1)),
-				float(info.get("duration", 0.0)), bool(info.get("infinite", true)))
+				float(info.get("duration", 0.0)), bool(info.get("infinite", true)), int(info.get("facing", 7)))
 		var size := ActorParticles._first(curves.get("particle_scale"), 1.0)
 		actor_particle_depth += 1
 		for k in copies:
@@ -3250,6 +3251,7 @@ func _fill_player_box(g: Object, root: Node3D) -> void:
 
 
 const SkillsLib := preload("res://viewer/skills.gd")
+const PowerRules := preload("res://viewer/power_rules.gd")
 const Alive := preload("res://viewer/alive.gd")
 const HudScript := preload("res://viewer/hud.gd")
 const QuestTracker := preload("res://viewer/quest_tracker.gd")
@@ -3305,6 +3307,7 @@ var ropes: Node = null              # ropes between actors (ropes.gd)
 const SkinOverlaysLib := preload("res://viewer/skin_overlays.gd")
 const ClutterLib := preload("res://viewer/clutter.gd")
 const ClothLib := preload("res://viewer/cloth.gd")
+var streaks: Node = preload("res://viewer/streaks.gd").new()  # kills and smashed things in a row
 var cloth: Node = null          # capes, skirts and banners moved near the hero
 var clutter: Node = null        # the grass strewn over the ground
 var skin_overlays: Node = null  # frost, poison, char on the creatures' skin
@@ -5087,7 +5090,7 @@ func _attack_now() -> void:
 ## The hero's animation for a power (its Animation Tag, else the anim set's Normal Attack 1 when
 ## `swing` is true), bound once in the hero's library: "hero/skill_<tag>", or &"" when none.
 func _skill_animation(g: Object, power: String, swing := true) -> StringName:
-	var tags := [SkillsLib.int_tag(g, power, SkillsLib.TAG_ANIMATION, -1)]
+	var tags := PowerRules.animations(g, power, -1, swing and _off_hand_next(g, power))
 	if swing:
 		tags.append(TAG_ATTACK)
 	return _hero_tagged(g, tags)
@@ -5224,17 +5227,25 @@ func warn(tag: int) -> void:
 func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 	if hero_dead or hero_hidden() or not recall.is_empty():  # the town portal's cast or its hiding
 		return
-	if _hero_stunned():  # stunned, frozen, blinded (control_hero)
-		return
 	var power := slot_power(i)
 	var g := _native_game()
 	if power.is_empty() or g == null or walker == null or walker_player == null or walk_map == null:
 		return
+	if _hero_stunned() and PowerRules.has(g, power, PowerRules.FAILS_IF_STUNNED, 1.0) \
+			or _hero_feared() and PowerRules.has(g, power, PowerRules.FAILS_IF_FEARED, 1.0):
+		return  # stunned, frozen, blinded (control_hero) or running in fear
 	if not skill_unlocked(power):  # a skill the hero's level has not reached
 		_cast_status(power, "%s: %s" % [_skill_name(power), _word_filled("Required Level {c_white}{s1}{/c}", [skill_level(power)])], WARN_CANT)
 		return
 	if _hero_busy():
 		return  # a cast plays until its earliest interrupt (braki2 108)
+	if _hero_held() and PowerRules.has(g, power, PowerRules.FAILS_IF_ROOTED):
+		_cast_status(power, _word("You cannot do that right now."), WARN_CANT)
+		return
+	var lacks := _weapon_lacked(g, power)
+	if not lacks.is_empty():
+		_cast_status(power, _word(lacks), WARN_CANT)
+		return
 	var name := _skill_name(power)
 	var now := _now()
 	if float(skill_ready.get(power, 0.0)) > now:
@@ -5275,8 +5286,7 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 	if stages > 0:  # a combo: the next stage while the last use is recent, else the first
 		var last: Array = combo_stage.get(power, [0, -INF])
 		stage = int(last[0]) if now - float(last[1]) < COMBO_KEEP else 0
-		key = _hero_tagged(g, [SkillsLib.int_tag(g, power, SkillsLib.TAG_COMBO_ANIMATION + stage, -1),
-				SkillsLib.int_tag(g, power, SkillsLib.TAG_ANIMATION, -1), TAG_ATTACK])
+		key = _hero_tagged(g, PowerRules.animations(g, power, stage, false) + [TAG_ATTACK])
 	else:
 		key = _skill_animation(g, power)
 		key = _alternate_animation(g, power, key)
@@ -5286,7 +5296,9 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 	if stage >= 0:
 		combo_stage[power] = [(stage + 1) % stages, now]
 	_choose_hand(g, power, stage)  # dual wielding: the hand this use takes (braki2 113)
+	cast_stage = [power, stage]
 	SkillsLib.attacks_per_second = attacks_per_second()
+	_frees_hero(g, power)
 	_spend(cost, secondary)
 	if life_cost > 0.0:
 		life = maxf(1.0, life - life_cost)
@@ -5313,6 +5325,7 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 		_start_channel(i, power, key, target, at)
 		return
 	_play_blended(walker_player, _hero_variant(key), ACT_BLEND)  # one of its file's permutations, by weight
+	acting = [power, walker_player.current_animation]
 	var reach := HIT_REACH
 	if stage >= 0:
 		reach = maxf(HIT_REACH, SkillsLib.value(g, power, SkillsLib.TAG_COMBO_RADIUS + stage, 1, []))
@@ -6305,6 +6318,8 @@ var hero_chill := 0.0  # a chill's slow share while hero_chill_until is ahead
 func control_hero(kind: String, seconds: float, amount := 0.0, from := Vector3(NAN, 0, 0)) -> float:
 	if hero_dead or walker == null or bool(_gem("control_immune", [], false)):
 		return 0.0
+	if _during(PowerRules.INVULNERABLE) or kind == "knockback" and _during(PowerRules.KNOCKBACK_IMMUNE):
+		return 0.0
 	var row := _player_row()
 	if kind == "knockback":
 		if not _cc_knockback(hero_cc_state):
@@ -6336,7 +6351,8 @@ func control_hero(kind: String, seconds: float, amount := 0.0, from := Vector3(N
 			if kind == "freeze":
 				hero_frozen_until = maxf(hero_frozen_until, until)
 				skin_overlays.watch(walker)
-			_hero_interrupted()
+			if not _during(PowerRules.UNINTERRUPTABLE):
+				_hero_interrupted()
 		"immobilize":
 			hero_rooted_until = maxf(hero_rooted_until, until)
 			walk_path = PackedVector3Array()
@@ -6355,6 +6371,71 @@ func control_hero(kind: String, seconds: float, amount := 0.0, from := Vector3(N
 
 func _hero_stunned() -> bool:
 	return hero_stunned_until > _now()
+
+
+## Whether the hero runs in fear, and whether it is rooted (an elite's hold too).
+func _hero_feared() -> bool:
+	return affix_powers != null and float(affix_powers.get("feared_until")) > _now()
+
+
+func _hero_held() -> bool:
+	return hero_rooted_until > _now() or affix_powers != null and bool(affix_powers.call("holds_hero"))
+
+
+## The controls a power's use ends (its Breaks Root, Snare, Stun, Fear formulas and BreaksImmobilize).
+func _frees_hero(g: Object, power: String) -> void:
+	if PowerRules.has(g, power, PowerRules.BREAKS_ROOT) or PowerRules.has(g, power, PowerRules.BREAKS_IMMOBILIZE):
+		hero_rooted_until = 0.0
+		if affix_powers != null:
+			affix_powers.set("held_until", 0.0)
+	if PowerRules.has(g, power, PowerRules.BREAKS_SNARE):
+		hero_chill_until = 0.0
+		hero_chilled_until = 0.0
+	if PowerRules.has(g, power, PowerRules.BREAKS_STUN):
+		hero_stunned_until = 0.0
+		hero_frozen_until = 0.0
+	if affix_powers != null and PowerRules.has(g, power, PowerRules.BREAKS_FEAR):
+		affix_powers.set("feared_until", 0.0)
+
+
+## The game's line for a weapon the power needs and neither hand has (its Item Type Requirement); "" none.
+func _weapon_lacked(g: Object, power: String) -> String:
+	var need := PowerRules.item_type(g, power)
+	if need == -1 or loot == null:
+		return ""
+	for slot in [3, 4]:
+		if equipped.has(slot) and (loot.call("type_chain", int((equipped[slot] as Dictionary).get("type", -1))) as Array).any(
+				func(t: int) -> bool: return (t & 0xFFFFFFFF) == (need & 0xFFFFFFFF)):
+			return ""
+	for t: Dictionary in (loot.get("item_types") as Dictionary).values():
+		if (int(t["gbid"]) & 0xFFFFFFFF) == (need & 0xFFFFFFFF):
+			match String(t["name"]):
+				"Shield":
+					return "This skill requires a shield."
+				"Melee":
+					return "This skill requires a melee weapon."
+			return "This skill requires a different weapon."
+	return ""  # a type the game does not have: nothing to ask for
+
+
+var acting := ["", &""]       # the power used last and the animation it plays
+var cast_stage := ["", -1]    # the power used last and its combo stage
+
+
+## The power the hero is in the middle of: channelled, its special walk or roll, its animation; "" none.
+func _running_power() -> String:
+	if not channel.is_empty():
+		return String(channel["power"])
+	if (not walk_run.is_empty() and not bool(walk_run.get("interrupted", false))) or _rolling():
+		return String(acting[0])
+	return String(acting[0]) if walker_player != null and walker_player.current_animation == StringName(acting[1]) \
+			and _hero_busy() else ""
+
+
+## Whether the running power has the flag `tag` (invulnerable, uninterruptable, no recoil, no knockback).
+func _during(tag: int) -> bool:
+	var power := _running_power()
+	return not power.is_empty() and PowerRules.has(_native_game(), power, tag)
 
 
 ## A stun's interrupt: the channel ends, the queue empties, the hero stands.
@@ -6641,6 +6722,15 @@ func _hand_weapon() -> Dictionary:
 	return equipped.get(3, {})
 
 
+## Whether the power's coming use strikes with the off hand.
+func _off_hand_next(g: Object, power: String) -> bool:
+	if not dual_wielding():
+		return not equipped.has(3) and equipped.has(4) and _weapon_class(equipped[4]) == ONE_HANDED
+	if SkillsLib.value(g, power, TAG_MAINHAND_ONLY, 1, []) > 0.0:
+		return false
+	return (dual_hand_next if SkillsLib.value(g, power, TAG_AFFECTED_BY_DUAL_WIELD, 1, []) > 0.0 else dual_hand) == 1
+
+
 ## A power started (`power` "" for the plain swing; `stage` a combo's): the hand it uses.
 func _choose_hand(g: Object, power: String, stage := -1) -> void:
 	var off_only := not equipped.has(3) and equipped.has(4) and _weapon_class(equipped[4]) == ONE_HANDED
@@ -6695,18 +6785,20 @@ func switch_hand(power := "") -> void:
 
 ## The hero's Movement_Scalar_Total: Movement_Scalar (1) times (1 + its movement bonus: paragon, sets
 ## and the gems' added together) times (1 - a chill's slow x (1 - slow resistance: none kept)), the
-## whole at most Movement_Scalar_Cap (the globals' cap, at least 1; MOVE_CAP without it, ours). No
-## uncapped bonus is kept.
+## whole at most Movement_Scalar_Cap (the globals' cap, at least 1; MOVE_CAP without it, ours);
+## the uncapped bonus (a streak's speed) comes on top.
 const MOVE_CAP := 1.25
 
 
 func movement_scalar() -> float:
-	var bonus := float(gear_stats().get("move_speed", 0.0)) + (float(_gem("move_factor", [], 1.0)) - 1.0)
+	var gear := gear_stats()
+	var bonus := float(gear.get("move_speed", 0.0)) + (float(_gem("move_factor", [], 1.0)) - 1.0)
 	var slow := 0.0
 	if hero_chill_until > _now():  # chilled or slowed (control_hero: the row's and the reduction's share)
 		slow = hero_chill
 	var sub := maxf(0.1, 1.0) * (1.0 + bonus) * (1.0 - slow)
-	return minf(maxf(1.0, global_value("movement_scalar_cap", MOVE_CAP)), sub)
+	return minf(maxf(1.0, global_value("movement_scalar_cap", MOVE_CAP)), sub) \
+			+ float(gear.get("move_speed_uncapped", 0.0)) * (1.0 - slow)  # (above the cap)
 
 
 ## The share of a weapon's blow a skill deals (SkillsLib.weapon_share on the English description,
@@ -7038,6 +7130,7 @@ func add_dot(piece: Node3D, total: float, seconds: float, kind: String, power: S
 		return
 	if monster_immune(piece, kind):
 		return
+	streaks.touched()
 	if mitigate:
 		total *= (1.0 - resist_share(monster_resistance(piece, _resist_kind(kind)), hero_level)) \
 				* (1.0 - armour_share(monster_armour(piece), hero_level))
@@ -8071,7 +8164,7 @@ func _arrive_by_hearth(on: bool) -> void:
 ## how it arrives.
 func _travel_world(world: String, setup: Callable) -> void:
 	if _buildable([world]).is_empty():
-		_status("%s: this world cannot be built yet" % world.get_file().get_basename())
+		_status("This place cannot be entered yet")
 		return
 	menus.call("show_loading", "", _loading_act(world))
 	await get_tree().process_frame
@@ -9708,6 +9801,8 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 		piece.set_meta("hit_at", _now())
 		_warn_others(piece)
 		return
+	if blow and not blow_over_time:
+		streaks.touched()
 	var raw := bool(payload_flags.get("raw", false))
 	if by_hero and not blow_over_time and not raw:  # the monster's resistance to the kind, then its armour, against the hero's level (a DoT's tick: taken at its start)
 		damage *= (1.0 - resist_share(monster_resistance(piece, _resist_kind(kind)), hero_level)) \
@@ -9811,7 +9906,8 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 	if life <= 0.0 and _death_replaced(g, piece):
 		pass  # its power plays instead; it dies when the power ends (_replaced_death)
 	elif life <= 0.0:
-		piece.set_meta("death_blow", {"kind": kind, "crit": crit, "dot": kind == "bleed" or blow_over_time})  # _death_pair
+		piece.set_meta("death_blow", {"kind": kind, "crit": crit, "dot": kind == "bleed" or blow_over_time,
+				"special": PowerRules.special_death(g, blow_skill, randf()) if blow and not blow_over_time else -1})  # _death_pair
 		_die(g, piece)
 		_reward(g, piece)
 		if by_hero and power_scripts != null:  # the script buffs' OnDeathEffect and OnKillEffect
@@ -9903,7 +9999,8 @@ var hero_get_hit_at := -INF
 
 
 func _hero_recoil(lost: float, by: Variant = null) -> void:
-	if lost <= 0.0 or walker == null or walker_player == null or hero_dead or _hero_stunned() or _rolling():
+	if lost <= 0.0 or walker == null or walker_player == null or hero_dead or _hero_stunned() or _rolling() \
+			or _during(PowerRules.RECOIL_IMMUNE) or _during(PowerRules.UNINTERRUPTABLE):
 		return
 	var cls: Dictionary = loot.call("hero_class", player_choice) if loot != null else {}
 	var cols: PackedFloat32Array = cls.get("columns", PackedFloat32Array())
@@ -9962,7 +10059,7 @@ var blow_cast := 0              # the cast the blows being dealt belong to
 var blow_life_ok := true        # whether that cast may give life on hit
 var life_hit_cast := -1         # the last cast that gave its life on hit
 var blow_over_time := false     # a damage over time's tick is being dealt
-var life_hit_powers := {}       # power -> may give life on hit
+var life_hit_powers := {}       # [power, rune] -> may give life on hit
 
 
 func _new_blow(power: String) -> void:
@@ -9974,26 +10071,21 @@ func _new_blow(power: String) -> void:
 func _pays_life_on_hit(power: String) -> bool:
 	if power.is_empty():
 		return true  # the plain swing: the weapon's attack
-	if not life_hit_powers.has(power):
+	var rune := PowerRules.rune_of(power)
+	if not life_hit_powers.has([power, rune]):
 		var g := _native_game()
-		var ok := g != null and _proc_coefficient(power) > 0.0
+		var ok := g != null and PowerRules.proc(g, power) > 0.0
 		if ok and not _is_primary(power):
 			ok = SkillsLib.value(g, power, SkillsLib.TAG_COOLDOWN, 1, []) > global_value("cooldown_minimum", 0.0)
-		life_hit_powers[power] = ok
-	return bool(life_hit_powers[power])
+		life_hit_powers[[power, rune]] = ok
+	return bool(life_hit_powers[[power, rune]])
 
 
-## A power's On Hit Proc Coefficient (1 when it has none; 1 for the plain swing), kept per power.
-var proc_coefficients := {}
-
-
+## The share of on-hit effects a blow of the power brings (power_rules.gd proc; 1 for the plain swing).
 func _proc_coefficient(power: String) -> float:
 	if power.is_empty():
 		return 1.0
-	if not proc_coefficients.has(power):
-		var g := _native_game()
-		proc_coefficients[power] = SkillsLib.value_or(g, power, SkillsLib.TAG_PROC_COEFFICIENT, 1.0) if g != null else 1.0
-	return float(proc_coefficients[power])
+	return PowerRules.proc(_native_game(), power, int(cast_stage[1]) if power == cast_stage[0] else -1)
 
 
 func _on_hit_gains(dealt: float, gear: Dictionary) -> void:
@@ -10107,7 +10199,7 @@ func _hit_roll(power: String) -> bool:
 ## A thing the hero can break with a blow: gizmo Breakable Chest (23), Destroyable Object (48),
 ## Breakable Door (56: trDun_Cath_Barricade_A, ...) or Reforming Destroyable Object (63) with a death
 ## animation, not broken yet. What it gives comes from its treasure class (_open_treasure). Chests and
-## doors are operable (clicked, highlighted); the other two never are (_never_operable): only a
+## doors are operable (clicked); the other two never are (_never_operable), and none is lit or named: only a
 ## skill's blow that reaches them breaks them.
 const GIZMO_BREAKABLE_CHEST := 23
 const GIZMO_DESTROYABLE := 48
@@ -10195,8 +10287,10 @@ func _in_set_dungeon() -> bool:
 	return shown_world.get_file().to_lower().contains(SET_DUNGEON_WORD)
 
 
-func _break_thing(g: Object, piece: Node3D) -> void:
+func _break_thing(g: Object, piece: Node3D, by_hero := true) -> void:
 	if traps.is_trap(piece):  # a trap: it falls or rolls, then flies apart (traps.gd)
+		if by_hero and int((g.call("actor_info", String(piece.get_meta("actor", ""))) as Dictionary).get("gizmo_type", -1)) in BREAKABLE_GIZMOS:
+			streaks.smashed(piece)
 		if sfx != null:
 			sfx.call("play_hit", SfxLib.hero_blow(player_choice), piece.global_position)
 		traps.spring(piece)
@@ -10213,6 +10307,8 @@ func _break_thing(g: Object, piece: Node3D) -> void:
 			_change_look(piece, MESSAGE_DAMAGE_STATE + state - 1)
 			_mark_used(piece, "%s%d" % [DAMAGED_PREFIX, state])
 			return
+	if by_hero:
+		streaks.smashed(piece)
 	if spec.size() > 7 and int(spec[4]) == GIZMO_REFORMING:  # it collapses (its Death 1), then stands again
 		piece.set_meta("broken", true)
 		if sfx != null:
@@ -10351,7 +10447,7 @@ func _creature_name(piece: Node3D) -> String:
 		return String(piece.get_meta("elite_name"))
 	var actor := String(piece.get_meta("actor", ""))
 	var shown := _display_name(actor)
-	return shown if not shown.is_empty() else actor.get_file().get_basename()
+	return shown if game_names or not shown.is_empty() else actor.get_file().get_basename()
 
 
 ## A foe of the story that holds back until the hero has a talk its quest step waits for
@@ -11371,7 +11467,7 @@ func _die(g: Object, piece: Node3D) -> void:
 	var crawls := _crawler_death(g, piece)
 	if crawls:
 		pair = [TAG_DEATH_SPECIAL, TAG_DEATH_SPECIAL + 0x10]
-	skin_overlays.died(piece, String(blow.get("kind", "")) if int(DEATH_BY_KIND.get(blow.get("kind", ""), -1)) == int(pair[0]) else "")
+	skin_overlays.died(piece, "plague" if int(pair[0]) == PowerRules.DEATHS[PowerRules.PLAGUED] else String(blow.get("kind", "")) if int(DEATH_BY_KIND.get(blow.get("kind", ""), -1)) == int(pair[0]) else "")
 	piece.set_meta("dead_tag", pair[1])
 	var fall := _act_once(g, piece, pair[0], true, DEATH_FALL, false)  # not turned: a turn would set
 	if fall < 0.0:                                                     # the tipping body upright again
@@ -11397,10 +11493,22 @@ func _die(g: Object, piece: Node3D) -> void:
 ## it) one at random among Death 1 0x11010, Death 2 0x14010, Death 3 0x14020, as many as exist counting
 ## up from 1, with Dead 1 0x11050, Dead 2 0x14015, Dead 3 0x14025. [death tag, dead tag].
 const MESSAGE_DEAD := 17
+## The special death it dies, of those its set has: a script's mark first (ActorSpecialDeathEnable), then the
+## killing power's own (braki 64 B); -1 none.
+func _special_death(g: Object, piece: Node3D, blow: Dictionary) -> int:
+	for own: int in [TAG_DEATH_SPECIAL if bool(piece.get_meta("special_death", false)) else -1, int(blow.get("special", -1))]:
+		if g != null and own > 0 and not _act_animation(g, piece, own).is_empty():
+			return own
+	return -1
+
+
 const DEATH_PLAIN := [0x11010, 0x14010, 0x14020]
 const DEAD_PLAIN := [0x11050, 0x14015, 0x14025]
 func _death_pair(g: Object, piece: Node3D, blow: Dictionary) -> Array:
 	var kind := String(blow.get("kind", "physical"))
+	var own := _special_death(g, piece, blow)
+	if own > 0:
+		return [own, TAG_DEATH_SPECIAL + 0x10 if own == TAG_DEATH_SPECIAL else own + 0x1000]
 	if g != null and DEATH_BY_KIND.has(kind):
 		var tag: int = DEATH_BY_KIND[kind]
 		if not _act_animation(g, piece, tag).is_empty():
@@ -11431,6 +11539,8 @@ func _death_replacement(g: Object, piece: Node3D, blow: Dictionary) -> bool:
 	if int((info.get("tags", {}) as Dictionary).get(TAG_PREVENT_REPLACEMENT, 0)) != 0:
 		return false
 	var tag := -1
+	if _special_death(g, piece, blow) > 0:
+		return false  # (not with a death of its own)
 	if _rank(piece) == ElitesLib.RARE:
 		tag = TAG_RARE_DEATH
 	elif bool(blow.get("crit", false)) and not bool(blow.get("dot", false)):
@@ -11885,7 +11995,13 @@ func _hit_shown(g: Object, piece: Node3D, kind: String, crit: bool, by_hero: boo
 	var heard := false
 	var pair: Array = HIT_GROUP_TAGS.get(kind, HIT_GROUP_TAGS["physical"])
 	var tag: int = pair[1] if crit else pair[0]
-	if effect_groups != null and sno.has(tag):
+	var own_effects := by_hero and not blow_skill.is_empty() and PowerRules.has(g, blow_skill, PowerRules.OWN_HIT_EFFECTS)
+	if own_effects:  # the power's own hit effects in place of the target's
+		var own := SkillsLib.sno_tag(g, blow_skill, PowerRules.CRIT_EFFECT if crit else PowerRules.HIT_EFFECT)
+		var group := String(g.call("sno_name", 14, own)) if own > 0 else ""
+		if effect_groups != null and not group.is_empty():
+			heard = int(effect_groups.call("play", group, piece, piece.position)) != 0
+	elif effect_groups != null and sno.has(tag):
 		heard = int(effect_groups.call("play", String(g.call("sno_name", 14, int(sno[tag]))), piece, piece.position)) != 0
 	for f: Array in _flash_events(g, HIT_FLASH_GROUP, []):
 		_hit_flash(piece, f)
@@ -11903,6 +12019,9 @@ func _hit_shown(g: Object, piece: Node3D, kind: String, crit: bool, by_hero: boo
 		if equipped.has(SLOT_RIGHT_HAND):
 			var weapon: Dictionary = g.call("actor_info", String((equipped[SLOT_RIGHT_HAND] as Dictionary).get("actor", "")))
 			sound_kind = int((weapon.get("tags", {}) as Dictionary).get(TAG_WEAPON_HIT_SOUND, HAND_TO_HAND))
+		var own_sound := int(PowerRules.number(g, blow_skill, PowerRules.HIT_SOUND, 0.0))
+		if own_sound > 0:
+			sound_kind = own_sound
 	if sound_kind > 0 and sno.has(TAG_HIT_SOUNDS + sound_kind - 1):
 		var name := String(g.call("sno_name", 40, int(sno[TAG_HIT_SOUNDS + sound_kind - 1])))
 		if not name.is_empty():
@@ -12736,7 +12855,7 @@ func _reward(g: Object, piece: Node3D) -> void:
 	var rank := _rank(piece)
 	var xp := _kill_xp(piece, rank) if not hero_dead and not bool(piece.get_meta("grants_no_xp", false)) else 0  # a dead hero gets none (its loot still falls)
 	if not hero_dead:
-		_massacre_kill(g)  # the kill streak
+		streaks.killed(g, piece, _own_xp(piece))  # the kill streak
 	if xp > 0:
 		_gain_xp(g, xp)
 	var gem_xp := int(_gem("killed", [piece], 0))  # Gem of Ease's experience
@@ -12813,6 +12932,13 @@ func _first_kill_boss(mon: String) -> bool:
 ## buff raises is not read).
 const XP_ABOVE := [1.0, 1.15, 1.2, 1.25]  # the monster 0, 1, 2, 3 or more levels above the hero
 const XP_BELOW := [1.0, 0.9, 0.8, 0.7, 0.6, 0.45, 0.3, 0.15, 0.05, 0.02, 0.0]  # 0 to 10 or more below
+
+
+## A monster's own experience at the hero's level, before its rank and every bonus.
+func _own_xp(piece: Node3D) -> float:
+	_foe(piece)
+	var spec: Array = monster_specs.get(String(piece.get_meta("actor", "")), [])
+	return maxf(float(spec[6]) if spec.size() > 6 else 1.0, 0.0) * float(loot.call("monster_xp_at", hero_level))
 
 
 func _kill_xp(piece: Node3D, rank: String) -> int:
@@ -13593,7 +13719,7 @@ func _drop_globe(g: Object, at: Vector3, row := {}) -> void:
 
 ## --- Nephalem Glory (the console game's): the power globe and its buff ---
 ## A power globe is the Items row PowerGlobe_v2_x1 (a shrine glyph), dropped by the hero's kill streak
-## (_massacre_kill) the globals' health globe drop distance from the hero. It lies GLORY_GLOBE_LIFE (600
+## (streaks.gd) the globals' health globe drop distance from the hero. It lies GLORY_GLOBE_LIFE (600
 ## ticks) and is then gone; it is taken walked over as gold is (not by a dead or ghost hero), and
 ## GLORY_AUTO_AFTER (90 ticks) after it lands it goes once to the hero when within GLORY_AUTO_REACH and
 ## its pickup radius. Taken, it starts the power Console_PowerGlobe_v2_x1 on the hero (one player: the
@@ -13670,82 +13796,6 @@ func _nephalem_glory() -> void:
 ## Damage_Bonus_From_Nephalem_Glory while the glory runs, else 1 (it counts only above 1).
 func glory_factor() -> float:
 	return maxf(GLORY_DAMAGE, 1.0) if glory_until > _now() else 1.0
-
-
-## The hero's kill streak ("Massacre"): every kill it is rewarded for counts (_reward). The streak breaks
-## when no kill comes within the tolerance after the last one: the globals' flMassacreStreakTimerMelee
-## or ...Ranged by the class's HeroData IsRanged (one player: never the co-op one). Once the count reaches
-## nMassacreMinCountSolo, flMassacreStartingTimer runs, in which it cannot break; the tolerance then counts
-## from its end. A streak of at least the minimum, broken, shows the Massacre callout and gives its tier's
-## flMassacreXPBonusLevel0..9 (ours: as that many kills of the monster level's experience a kill, the
-## value's unit not traced). Tiers by the count reached (MASSACRE_TIERS); on a counted kill, when the
-## monster level is at least the globals' nMinMonsterLevelForShrineGlobe and the streak has just reached
-## a higher tier than the one recorded (or the minimum exactly), a power globe drops (every tier's
-## chance is 1.0), and the tier is recorded.
-const MASSACRE_TIERS := [10, 20, 30, 40, 50, 75, 100, 150, 200, 300]
-var streak := 0
-var streak_last := 0.0       # the last counted kill (_now)
-var streak_grace_until := 0.0  # the starting timer's end (_now), 0 none
-var streak_tier := -1        # the tier the globe roll last recorded
-const HERO_IS_RANGED := (0x50 - 0x18) / 4  # HeroData IsRanged, in loot.gd's hero row "columns"
-
-
-func _massacre_min() -> int:
-	return int(global_value("massacre_min_solo", 10.0))
-
-
-func _massacre_tolerance() -> float:
-	var cls: Dictionary = loot.call("hero_class", player_choice) if loot != null else {}
-	var cols: PackedFloat32Array = cls.get("columns", PackedFloat32Array())
-	var ranged := cols.size() > HERO_IS_RANGED and cols[HERO_IS_RANGED] != 0.0
-	return global_value("massacre_timer_ranged", 2.0) if ranged else global_value("massacre_timer_melee", 2.5)
-
-
-## The streak's tier for `count` (-1 below the first).
-static func massacre_tier(count: int) -> int:
-	var tier := -1
-	for i in MASSACRE_TIERS.size():
-		if count >= int(MASSACRE_TIERS[i]):
-			tier = i
-	return tier
-
-
-const GLOBE_AFTER := 0.1
-func _massacre_kill(g: Object) -> void:
-	_massacre_tick()  # a streak whose time ran out ends first
-	var now := _now()
-	streak += 1
-	streak_last = now
-	var least := _massacre_min()
-	if streak == least:
-		streak_grace_until = now + global_value("massacre_starting_timer", 5.0)
-	if monster_level() < int(global_value("min_monster_level_shrine_globe", 1.0)):
-		return
-	var tier := massacre_tier(streak)
-	if tier >= 0 and (tier > streak_tier or streak == least):
-		if live_reader.open():  # (not in the frame of the blow, full as it is)
-			get_tree().create_timer(GLOBE_AFTER).timeout.connect(_drop_power_globe.bind(g))
-		else:
-			_drop_power_globe(g)
-		streak_tier = tier
-
-
-## Every frame: a streak past its time ends (its Massacre callout and experience when long enough).
-func _massacre_tick() -> void:
-	if streak <= 0 or _now() <= maxf(streak_last, streak_grace_until) + _massacre_tolerance():
-		return
-	var count := streak
-	streak = 0
-	streak_grace_until = 0.0
-	streak_tier = -1
-	if count < _massacre_min() or hero_dead or loot == null:
-		return
-	var tier := clampi(massacre_tier(count), 0, MASSACRE_TIERS.size() - 1)
-	var bonus := global_value("massacre_xp_bonus_%d" % tier, 0.0)
-	var xp := roundi(bonus * float(loot.call("monster_xp_at", monster_level())))
-	_status("Massacre! %d%s" % [count, ("  +%d XP" % xp) if xp > 0 else ""])  # the callout's words (ours)
-	if xp > 0:
-		_gain_xp(_native_game(), xp)
 
 
 ## The hero takes a drop: gold to its purse, a health globe to its life, an item to what it carries
@@ -14067,6 +14117,7 @@ func _play_hero(hero: Dictionary) -> void:
 	# population roll again too) and their maps are unexplored; within one game a layout stays
 	var begin_at := -1  # the act's start entrance, when the game begins there
 	if new_game or game_chosen:
+		streaks.reset()
 		if scripting != null:
 			scripting.call("forget_scenes")
 		if quests != null:
@@ -14685,6 +14736,11 @@ func _prepare_fights() -> void:
 		return
 	var jobs: Array = _hero_fight_jobs(g)
 	var reach2 := FIGHT_PREPARE_REACH * FIGHT_PREPARE_REACH
+	var own_deaths := []  # the special deaths of the hero's skills
+	for power: String in skill_slots:
+		for tag: int in PowerRules.deaths_of(g, power) if not power.is_empty() else []:
+			if tag not in own_deaths:
+				own_deaths.append(tag)
 	for w: Dictionary in wanderers:
 		var piece: Node3D = w["piece"]
 		if not is_instance_valid(piece) or not piece.has_meta("actor"):
@@ -14698,7 +14754,7 @@ func _prepare_fights() -> void:
 		if app.is_empty():
 			continue
 		var anis: Array = [_woken_stand(info)]
-		for tag: int in [TAG_ATTACK, TAG_GET_HIT, TAG_DEATH_SPECIAL] + DEATH_PLAIN + DEATH_BY_KIND.values():
+		for tag: int in [TAG_ATTACK, TAG_GET_HIT, TAG_DEATH_SPECIAL] + DEATH_PLAIN + DEATH_BY_KIND.values() + own_deaths:
 			anis.append(_tagged_animation(info, [tag]))
 		if not ragdolls.has(actor) and _ahead_claim("ragdoll:" + actor):
 			jobs.append([actor, "", "ragdoll"])
@@ -15470,7 +15526,7 @@ func _travel_to_waypoint(place: Dictionary) -> void:
 		_status(String(waypoint_panel.call("area_name", area)))
 		return
 	if _buildable([world]).is_empty():
-		_status("%s: this world cannot be built yet" % world.get_file().get_basename())
+		_status("This place cannot be entered yet")
 		return
 	menus.call("show_loading", "", _loading_act(world))
 	await get_tree().process_frame
@@ -17955,7 +18011,7 @@ func _saved_item(saved: Variant) -> Dictionary:
 	if row.is_empty() or not saved is Dictionary:
 		return row
 	var it := row
-	if not (saved.get("affixes", []) as Array).is_empty() or LootLib.is_legendary(row):
+	if not (saved.get("affixes", []) as Array).is_empty() or LootLib.is_legendary(row) or int(saved.get("seed", 0)) != 0:
 		it = loot.call("restore", row, saved.get("affixes", []), int(saved.get("seed", 0)), int(saved.get("ancient", 0)),
 				int(saved.get("item_level", 0)))
 	if not (saved.get("gems", []) as Array).is_empty():  # the gems set in it
@@ -17965,6 +18021,8 @@ func _saved_item(saved: Variant) -> Dictionary:
 		if saved.has(k):
 			it = it.duplicate() if it == row else it
 			it[k] = int(saved[k])
+	if int(it.get("crafted", 0)) > 0 and it != row:
+		loot.call("vary", it)
 	return it
 
 
@@ -18704,7 +18762,7 @@ func _heal_by(piece: Node3D) -> bool:
 			.get("tags", {}) as Dictionary).has(TAG_HEALER):
 		return false
 	life = life_max
-	_status("%s: %d / %d" % [_creature_name(piece), int(life), int(life_max)])
+	_status(("%s: %d / %d" % [_creature_name(piece), int(life), int(life_max)]).trim_prefix(": "))
 	_show_progress()
 	return true
 
@@ -21299,7 +21357,16 @@ func learn_lore(name: String, voiced := false) -> void:
 	var title := String(journal.call("learn_lore", name))
 	if title.is_empty():
 		return
-	_status(_word("New Lore") + ": " + title)
+	# its experience once per hero, Adventure Mode's own flags or not
+	var paid: Array = current_hero.get("lore_paid", [])
+	var known: Array = (current_hero.get("campaign", {}) as Dictionary).get("flags", [])
+	var xp := int(journal.call("lore_xp", name, _xp_row(hero_level)))
+	if name in paid or "lore:" + name in known or (hero_dead and hero_hardcore()):
+		xp = 0
+	_status(_word("New Lore") + ": " + title + (" (+%d %s)" % [xp, _word("Experience")] if xp > 0 else ""))
+	if xp > 0:
+		current_hero["lore_paid"] = paid + [name]
+		_gain_xp(_native_game(), xp)
 	if voiced:
 		var cnv := String(journal.call("lore_conversation", name))
 		if not cnv.is_empty() and walker != null:
@@ -24512,7 +24579,7 @@ func _wreck_before(piece: Node3D, reach: float) -> void:
 		var d := Vector2(q.position.x - piece.position.x, q.position.y - piece.position.y)
 		if d.length() > reach or (d.length() > 1.0 and absf(rad_to_deg(facing.angle_to(d))) > 85.0) or not _breakable(q):
 			continue
-		_break_thing(g, q)
+		_break_thing(g, q, false)
 
 
 ## A monster `actor` summoned by `owner` at the walkable ground nearest `at` (climbing out when `rise`):
@@ -24663,7 +24730,8 @@ func _advance(w: Dictionary, piece: Node3D, player: AnimationPlayer, left: float
 		return
 	left *= float(piece.get_meta("speed", 1.0)) * float(_gem("foe_slow", [piece], 1.0))  # an elite's Fast; a gem's aura
 	if power_scripts != null and piece.has_meta("scripted_affixes"):  # an affix power's buff (braki2 189)
-		left *= maxf(0.1, 1.0 + float((power_scripts.call("foe_stats", piece) as Dictionary).get("move_speed", 0.0)))
+		var given: Dictionary = power_scripts.call("foe_stats", piece)
+		left *= maxf(0.1, 1.0 + float(given.get("move_speed", 0.0)) + float(given.get("move_speed_uncapped", 0.0)))
 	if float(piece.get_meta("chill_until", 0.0)) > _now():  # chilled by a cold blow
 		left *= 1.0 - float(piece.get_meta("chill", 0.0))
 	if stepped > 0.0:
@@ -25572,7 +25640,7 @@ func _escape(w: Dictionary, piece: Node3D, player: AnimationPlayer, delta: float
 	piece.set_meta("ai_off", true)
 	wanderers.erase(w)
 	_actor_gone(piece)
-	_status("%s: escaped" % _creature_name(piece))
+	_status(("%s: escaped" % _creature_name(piece)).trim_prefix(": "))
 
 
 ## A monster power's looks, from its tags (d3sno's names): Projectile Actor (0x40100), Explosion Actor
@@ -26022,7 +26090,7 @@ func hurt_hero(damage: float, kind := "physical") -> void:
 ## As hurt_hero, one hit of several kinds (kind -> damage): each against its own resistance, lost at
 ## once as the kind that hurts most; from the foe `by` (or null).
 func hurt_hero_by(kinds: Dictionary, by: Node3D = null, what := FLOAT_TAKEN) -> void:
-	if hero_dead or walker == null or hero_is_ghost() or kinds.values().all(func(d: float) -> bool: return d <= 0.0):
+	if hero_dead or walker == null or hero_is_ghost() or _during(PowerRules.INVULNERABLE) or kinds.values().all(func(d: float) -> bool: return d <= 0.0):
 		return
 	if float(kinds.get("cold", 0.0)) > 0.0:  # a chill: the globals' player duration and magnitude (control_hero)
 		control_hero("chill", global_value("chill_duration_player", 0.0), global_value("chill_magnitude_player", 0.0))
@@ -26043,7 +26111,7 @@ func hurt_hero_by(kinds: Dictionary, by: Node3D = null, what := FLOAT_TAKEN) -> 
 ## Life lost to a blow, `amount` after armour and resistances, of `kind`, from the foe `by` (or null):
 ## the legendary gems' share of it first (legendary_gems.gd incoming: a dodge, a shield, a stagger).
 func _hero_loses(amount: float, kind: String, by: Variant, what := FLOAT_TAKEN) -> void:
-	if dev_god:
+	if dev_god or _during(PowerRules.INVULNERABLE):
 		return
 	last_hurt = _now()
 	last_hurt_kind = kind
@@ -27658,6 +27726,9 @@ func _pad_show_way(w: Dictionary) -> void:
 			hover_label.visible = hovered != null and hover_label.visible
 		return
 	var area := String(w.get("to_area", ""))
+	if area.is_empty() and game_names:  # (a file's name is for the developer)
+		hover_label.visible = false
+		return
 	hover_label.text = String(waypoint_panel.call("area_name", area)) if not area.is_empty() \
 			else String(w["worlds"][0]).get_file().get_basename()
 	hover_label.add_theme_color_override("font_color", HOVER_OBJECT)
@@ -28885,6 +28956,7 @@ func _evade(dir: Vector2, queued: bool) -> bool:
 			break
 		to = Vector3(next.x, next.y, z)
 	_end_channel()  # a channel ends
+	acting = [power, &""]
 	# the target lock kept through the roll (aim point: hero + direction x EVADE_AIM)
 	if attack_target != null and is_instance_valid(attack_target):
 		evade_kept = attack_target
@@ -29211,6 +29283,8 @@ func _hover() -> void:
 func _set_hovered(piece: Node3D) -> void:
 	if piece != null and is_instance_valid(piece) and piece.has_meta("los_hidden"):  # out of sight: no outline, no name (braki2 410)
 		piece = null
+	if piece != null and is_instance_valid(piece) and _breakable(piece):  # a thing to smash: neither lit nor named
+		piece = null
 	if piece == hovered:
 		return
 	if is_instance_valid(hovered):
@@ -29239,7 +29313,7 @@ func _set_hovered(piece: Node3D) -> void:
 			SkinOverlaysLib.put(mi, hover_glow[colour])
 	var actor := String(piece.get_meta("actor", ""))
 	var name := _display_name(actor) if game_names else ""
-	hover_label.text = name if not name.is_empty() else actor.get_file().get_basename()
+	hover_label.text = name if game_names else actor.get_file().get_basename()  # (a file name only for developers)
 	if piece.get_meta("creature", false) and _foe(piece):  # a hostile monster: the top bar names it (_target_bar)
 		return
 	var rank := _rank(piece) if piece.get_meta("creature", false) else ""
@@ -29250,7 +29324,7 @@ func _set_hovered(piece: Node3D) -> void:
 			hover_label.text += "\n" + ", ".join(piece.get_meta("affixes"))
 	hover_label.add_theme_color_override("font_color", colour)
 	hover_label.reset_size()
-	hover_label.visible = true
+	hover_label.visible = not hover_label.text.is_empty()
 
 
 ## Picks `piece`: a ring at its feet, its wandering stopped, and its anim set's animations (default
@@ -29285,7 +29359,7 @@ func _select_actor(piece: Node3D) -> void:
 		if w["piece"] == piece and not (w["path"] as PackedVector3Array).is_empty():
 			w["path"] = PackedVector3Array()
 			(w["player"] as AnimationPlayer).play(&"idle", BLEND_TIME)
-	_status("%s: %d animations; pick one under Animations to play it here" % [actor.get_file().get_basename(),
+	_viewer_status("%s: %d animations; pick one under Animations to play it here" % [actor.get_file().get_basename(),
 			items.size()])
 
 
@@ -29307,7 +29381,7 @@ func _play_on_picked(item: Dictionary) -> void:
 	var g := _native_game()
 	var anim := _bound_animation(g, picked, picked.get_meta("app"), item["path"]) if g != null else null
 	if anim == null or anim.length <= 0.0:
-		_status("%s: %s" % [item["name"], "cannot be bound to this mesh" if anim == null else "has no frames"])
+		_viewer_status("%s: %s" % [item["name"], "cannot be bound to this mesh" if anim == null else "has no frames"])
 		return
 	var group: String = anim_tag_groups.get(int(item.get("tag_id", 0)), "")
 	var tag: String = item["tag"]
@@ -29330,7 +29404,7 @@ func _play_on_picked(item: Dictionary) -> void:
 	picked.set_meta("holds", holds)
 	player.active = true
 	player.play(StringName("act/" + key), BLEND_TIME)
-	_status("%s: %s (%s, %.1f s)" % [picked.name, tag, "looped" if loops else ("held" if holds else "once"),
+	_viewer_status("%s: %s (%s, %.1f s)" % [picked.name, tag, "looped" if loops else ("held" if holds else "once"),
 			anim.length])
 	_watch_looks(picked, String(item["path"]))
 

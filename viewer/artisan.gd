@@ -781,6 +781,7 @@ func craft(r: Dictionary, info: Dictionary) -> bool:
 		return false
 	item = item.duplicate()
 	item["crafted"] = 1
+	loot.call("vary", item)  # a crafted weapon's damage is not varied
 	item.erase("unidentified")
 	main.call("unlock_look", item)
 	if not main.call("add_carried", item):
@@ -1283,9 +1284,11 @@ func choose_enchant(gbid: int) -> void:
 	var row: Dictionary = (_loot().get("by_gbid") as Dictionary).get(int(item.get("gbid", -1)), item)
 	var made: Dictionary = _loot().call("restore", row, affixes, int(item.get("seed", 0)), int(item.get("ancient", 0)),
 			int(item.get("item_level", 0)))
-	for k: String in ["gems", "enchanted_slot", "enchants", "augment", "augment_stat", "worn", "look", "no_level"]:
+	for k: String in ["gems", "enchanted_slot", "enchants", "augment", "augment_stat", "worn", "look", "no_level", "crafted"]:
 		if item.has(k):
 			made[k] = item[k]
+	if made.has("crafted"):
+		_loot().call("vary", made)
 	if int(item.get("quality", 0)) == 2 and main.get("names_from_affixes") != null:  # it keeps its name
 		made.merge(main.names_from_affixes.rare_parts(item), true)
 	main.call("replace_item", item, made)

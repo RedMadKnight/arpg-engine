@@ -224,6 +224,7 @@ static func read(id: String) -> Dictionary:
 	hero["quests"] = quests
 	hero["flags"] = side.get("flags", [])  # the game flags the scripts set (ours: side file only)
 	hero["scenes_done"] = side.get("scenes_done", [])  # the scenes run to their end (conductors_done)
+	hero["lore_paid"] = side.get("lore_paid", [])  # the lore entries whose experience it had
 	hero["heard"] = side.get("heard", [])  # the conversations heard (quests.gd heard)
 	hero["used"] = side.get("used", {})  # things opened or broken, by place (main.gd used_things)
 	hero["came_from"] = String(side.get("came_from", ""))
@@ -477,6 +478,8 @@ static func _fill_record(rec: Dictionary, hero: Dictionary) -> Dictionary:
 			side[k] = hero[k].duplicate() if hero[k] is Array or hero[k] is Dictionary else hero[k]
 	if hero.has("heard"):
 		side["heard"] = (hero["heard"] as Array).map(func(c: Variant) -> String: return String(c))
+	if hero.has("lore_paid"):
+		side["lore_paid"] = (hero["lore_paid"] as Array).map(func(c: Variant) -> String: return String(c))
 	if hero.has("flags"):
 		side["flags"] = (hero["flags"] as Array).map(func(f: Variant) -> String: return String(f))
 	# items: the hero's own rebuilt (an item already there with the same gbid and place keeps its
@@ -516,7 +519,8 @@ static func _fill_record(rec: Dictionary, hero: Dictionary) -> Dictionary:
 				var it: Dictionary = pool[k].pop_front()
 				used[int(it.get("id", {}).get("id_low", 0))] = true
 				(it["generator"] as Dictionary).erase("rare_item_name")  # (another item's may be in its place: keep_state)
-				if not affixes.is_empty() or seed_value != 0 or (it.get("generator", {}) as Dictionary).has("base_affixes"):
+				if not affixes.is_empty() or seed_value != 0 or (it.get("generator", {}) as Dictionary).has("base_affixes") \
+						or int((it.get("generator", {}) as Dictionary).get("seed", 0)) != 0:
 					it["generator"]["base_affixes"] = affixes
 					it["generator"]["seed"] = seed_value
 				kept.append(it)

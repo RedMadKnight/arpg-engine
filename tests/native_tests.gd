@@ -159,6 +159,46 @@ func _check_animation(game: RefCounted) -> void:
 		shifts.append(snappedf(after[3] - before[3], 0.01))
 	check(lives_on >= 55 and shifts == [-5.0, 0.0],
 			"particles without bit 10 live on: %d; they stay in the world as the system moves 5 (bit 8: with it): %s" % [lives_on, shifts])
+	# an upper half sphere stays the world's upper half however the system is turned; a launch is tilted by just its spread
+	var half := lived.duplicate(true)
+	half["emitter_type"] = 10
+	half["curves"]["emitter_radius"] = {"loop": Vector2(0, 1), "distribution": 0, "nodes": [[0.0, 10.0, 10.0]]}
+	half["curves"]["system_count"] = {"loop": Vector2(0, 1), "distribution": 0, "nodes": [[0.0, 100.0, 100.0]]}
+	var tilted := Transform3D(Basis(Vector3(0, 1, 0), PI / 2.0), Vector3.ZERO)
+	sim.call("setup", half, {}, 200)
+	sim.call("set_frame", tilted)
+	sim.call("step", 0.02)
+	var up := 0
+	var wide := 0.0
+	var spots: PackedFloat32Array = sim.call("buffer")
+	var there: int = sim.call("count")
+	for i in there:
+		var p := tilted * Vector3(spots[i * 20 + 3], spots[i * 20 + 7], spots[i * 20 + 11])
+		up += int(p.z >= -0.001)
+		wide = maxf(wide, absf(p.x))
+	sim.call("setup", half, {}, 200)
+	sim.call("prepump")  # as a live one starts: its frame known only with its first run
+	sim.call("run", 0.02, tilted, null, 1.0)
+	spots = sim.call("buffer")
+	var early := int(sim.call("count"))
+	for i in early:
+		up -= int((tilted * Vector3(spots[i * 20 + 3], spots[i * 20 + 7], spots[i * 20 + 11])).z < -0.001)
+	check(early >= 100, "a burst is born with its first run: %d" % early)
+	half["emitter_type"] = 1
+	half["kind"] = 2  # (plain cards are not launched)
+	half["curves"]["ext_initial_source_relative_velocity"] = {"loop": Vector2(0, 1), "distribution": 0, "nodes": [[0.0, Vector3(0, 0, 100), Vector3(0, 0, 100)]]}
+	half["curves"]["initial_source_relative_spread"] = {"loop": Vector2(0, 1), "distribution": 0, "nodes": [[0.0, 0.5, 0.5]]}
+	sim.call("setup", half, {}, 200)
+	sim.call("step", 0.02)
+	sim.call("step", 0.1)
+	spots = sim.call("buffer")
+	var widest := 0.0
+	for i in int(sim.call("count")):
+		var p := Vector3(spots[i * 20 + 3], spots[i * 20 + 7], spots[i * 20 + 11])
+		if p.length() > 1.0:
+			widest = maxf(widest, p.angle_to(Vector3(0, 0, 1)))
+	check(there >= 100 and up == there and wide > 8.0 and widest > 0.35 and widest <= 0.501,
+			"an emitter's shape keeps the world's up on a turned system; a launch is tilted by its spread: " + str([there, up, wide, widest]))
 	var flat := lived.duplicate(true)  # eType 6 and 8 never roll, a random launch spin and all (d3sno PA10.6)
 	flat["flags"] = int(flat.get("flags", 0)) | (1 << 12)
 	var rolls := []

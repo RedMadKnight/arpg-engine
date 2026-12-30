@@ -46,6 +46,7 @@ struct ExperienceLevel {
 	int32_t quest_xp[7] = {}, quest_gold[6] = {};
 	int32_t challenge_xp[5] = {}, challenge_gold[5] = {}, bounty_xp[5] = {}, bounty_gold[5] = {};
 	int32_t hireling_stats[4][4] = {};
+	int32_t lore_xp[3] = {};  // LoreRewardTier1..3 (+0x4C): learning a page or book of lore
 	float hireling_absorb[4] = {};
 };
 
@@ -168,6 +169,8 @@ struct Item {
 	int32_t level = 0, required_level = 0;
 	int32_t labels[5] = { -1, -1, -1, -1, -1 };
 	float damage_min = 0, damage_delta = 0, attacks_per_second = 0, armor = 0;
+	float damage_min_variance = 0, damage_delta_variance = 0, armor_delta = 0;  // what each copy rolls on top
+	int32_t base_item = -1;  // the item (gbid) whose damage and armour it takes (+0x7C)
 	// a legendary's: random affixes besides its own (+0x34), its drop weight (+0x164), its six affix
 	// families (+0x188, gbids as the affixes' AffixFamily0, -1 none) and their levels (+0x1A0)
 	int32_t bonus_affixes = 0, legendary_weight = 0;

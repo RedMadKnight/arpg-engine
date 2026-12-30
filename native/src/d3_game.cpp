@@ -722,6 +722,10 @@ Dictionary D3Game::balance_info(const String &name) {
 			d["damage_delta"] = it.damage_delta;
 			d["attacks_per_second"] = it.attacks_per_second;
 			d["armor"] = it.armor;
+			d["damage_min_variance"] = it.damage_min_variance;
+			d["damage_delta_variance"] = it.damage_delta_variance;
+			d["armor_delta"] = it.armor_delta;
+			d["base_item"] = it.base_item;
 			d["bonus_affixes"] = it.bonus_affixes;
 			d["max_stack"] = it.max_stack;
 			d["cost"] = it.cost;
@@ -864,6 +868,7 @@ Dictionary D3Game::balance_info(const String &name) {
 				absorb.push_back(e.hireling_absorb[c]);
 			}
 			d["hireling_stats"] = hireling_stats;
+			d["lore_xp"] = PackedInt32Array({ e.lore_xp[0], e.lore_xp[1], e.lore_xp[2] });
 			d["hireling_absorb"] = absorb;
 			rows.push_back(d);
 		}

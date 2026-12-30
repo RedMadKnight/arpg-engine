@@ -31,6 +31,8 @@ const ARROW_FACINGS := [2, 3, 11]         # cards along the motion: their z the 
                                           # ball's spikes: along their way out)
 const ORIGIN_FACINGS := {5: 3, 4: 4}      # SPHERE, CYLINDER: the face along (particle - system origin), the
                                           # cylinder's flattened to the ground (PA10.7)
+const UP_FACING := 1                      # level in the world, whatever way its system is turned
+const SPIKY_FACING := 11                  # its long axis from the system's origin out to it
 const FRISBEE_FACING := 12                # flat along its flight, tilted as it climbs or falls (PA10.7)
 const FLAG_BOTTOM_ALIGNED := 1 << 7       # d3sno: bit 7 bottom-aligned
 const SOFT_RANGE := 2.0                   # how near what is behind a soft card fades it out (the soft programs' fixed 0.5 a unit)
@@ -169,6 +171,11 @@ static func image_tinted(img: Image) -> bool:
 
 ## The value of a curve (a D3Game.particle_info curve) at time u (0..1) for the random r: each node's min and
 ## max are lerped separately between nodes, held past the last node, then lerp(min, max, r).
+## The game's axes in the engine's space (core/model_loader.gd up_axis_root): an emitter's shape, a cylinder's
+## axis and the world motion curves are along these, whatever way what carries the effect is turned (PA10.5).
+const GAME_AXES := Basis(Vector3(1, 0, 0), Vector3(0, 0, -1), Vector3(0, 1, 0))
+
+
 static func sample(curve: Variant, u: float, r: float, default: Variant) -> Variant:
 	if curve == null:
 		return default
@@ -515,9 +522,10 @@ func setup(data: Dictionary, tokens: Dictionary, albedo: Array, mask: Array) -> 
 	draw.custom_aabb = AABB(Vector3.ONE * -60.0, Vector3.ONE * 120.0)  # cards move in the shader
 	add_child(draw)
 	sim = ClassDB.instantiate("D3Particles")
+	ClassDB.class_call_static(&"D3Particles", &"set_world", GAME_AXES)
 	sim.call("setup", data, flip, MAX_PARTICLES)
 	sim.call("set_arrow", 2 if facing == FRISBEE_FACING else int(ORIGIN_FACINGS[facing]) if ORIGIN_FACINGS.has(facing)
-			else 1 if facing in ARROW_FACINGS else 0)
+			else 5 if facing == UP_FACING else 6 if facing == SPIKY_FACING else 1 if facing in ARROW_FACINGS else 0)
 
 
 ## The emitter types d3sno finds naming a part of the owner's mesh (70_particles.md PA5).

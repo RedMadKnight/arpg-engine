@@ -91,6 +91,7 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 				return [true]
 		return [false])
 	h.set_value("AllPlayersLearnLore", func(a: Array) -> Array:
+		s.get("main").call("learn_lore", Lua.to_text(Lua._arg(a, 0)), true)  # (its experience too)
 		quests.get("flags")["lore:" + Lua.to_text(Lua._arg(a, 0))] = true
 		return [])
 	h.set_value("PlayerGetFollowers", func(_a: Array) -> Array:

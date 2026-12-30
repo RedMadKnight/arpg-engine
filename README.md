@@ -572,6 +572,13 @@ Greed's portal (no world for it), the Blackrock ledger. The window's
 words are the game's (Console_Kanais_Cube.stl); the recipes' titles are KanaisRecipes.stl's (found by
 their English words, its keys not being the rows' names), ours for the Blackrock ledger.
 
+**An item's own damage and armour** (loot.gd vary). Rolled from the item's seed: the least damage plus 0 to its
+variance, the spread plus 0 to its own, the armour plus 0 to its delta, each to the nearest whole; a crafted
+weapon's damage is not varied and a primal has the whole armour. An item naming a base item (every legendary)
+has its damage, attack speed and armour from that one; a legendary with an item level from the best ordinary
+item of its type a hero of that level may wear. Learning a page of lore gives its tier's experience for the
+hero's level.
+
 **Ancient and primal items** (loot.gd ancient_roll, restore). A legendary rolled for a hero at the
 top level is ancient at the globals' arAncientLegendaryChance (13 values, 2% rising to 10%; taken
 by the difficulty, our reading), and an ancient is primal at flPrimalAncientLegendaryChance (2.5%)
@@ -789,6 +796,20 @@ the 1.7 s opening (an opening is followed by the Open pose's events). An actor w
 change no look uses its own events on message 22 instead (used, opened, broken or killed; our reading,
 998 of the game's 1316 such actor events). Actors the story or a script shows or hides fade in or out
 over 0.6 s (ours; the game's own fade events carry an opacity we do not read yet).
+
+**Which way particles go** (native/src/d3_particles.cpp, viewer/actor_particles.gd). An emitter's shape, a
+cylinder's axis, the world motion curves and "up" are the game world's, whatever way the bone or the actor
+carrying the system is turned: a level-up, a massacre or a blinding flash goes out all round the hero, not to
+the side he faces. Cards stand as their facing says each frame, and only one facing straight up or down
+is turned by its system. Particles that are actors move by the same curves and stand by the same rules. Only
+physics cards are launched (within their spread); an actor's launch is for one with a rigid body (not run).
+Not run: the spin of a camera card about an axis of its own.
+
+**Streaks** (viewer/streaks.gd). Kills close together make a massacre: the count, the bonus experience by the
+globals' tiers and the word for each; the time allowed between kills is the globals' for ranged and melee
+classes. Things smashed within 2 seconds of each other count too, and from the power's least number on they
+give its speed bonus, longer with every further one up to its cap. Traps that kill give resource. Things that
+can be smashed are neither lit nor named under the cursor.
 
 **Particles in animations**: a creature's one-off animation (a script's, a gesture, a blow) puts out
 the particle systems its events name, each at its time at its hardpoint: the blacksmith's wife

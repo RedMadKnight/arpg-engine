@@ -268,7 +268,7 @@ func _use(piece: Node3D, key: String, far: float) -> bool:
 			_fx_once(key, hero)
 			_put_hero(piece.position + Vector3(d.x, d.y, 0).normalized() * 5.0)
 			_fx_once(key, main.walker.position)
-			main._status("%s pulls the hero in" % main.call("_creature_name", piece))
+			main._status(("%s pulls the hero in" % main.call("_creature_name", piece)).strip_edges())
 		"Wormhole":
 			if far > 40.0:
 				return false

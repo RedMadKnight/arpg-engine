@@ -93,6 +93,7 @@ struct Weather {
 	int32_t lightning = -1, lightning_group = -1, thunder = -1;
 	WeatherParams params[2];                // not raining, raining
 	float blend_speed = 0;
+	int32_t grading[3] = { -1, -1, -1 };    // tColorCorrection: snoTexSaturationVignette, snoTexCorrectionA, B
 	std::vector<int32_t> random;            // arRandomWeatherSNOs
 	int32_t weather_group = 0;
 };

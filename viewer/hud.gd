@@ -31,7 +31,7 @@ var frame: Control = null   # the game's player frame (ConsoleHUD.ui) at the bot
 var frame_bars := {}
 ## The frame's buff slots (buffslot1 to 14, a row of 7 above the life bar, then another above it),
 ## each with the buff's icon and the seconds left: set_buffs fills them.
-var buff_slots: Array = []  # [slot Control, TextureRect, Label]
+var buff_slots: Array = []  # [slot Control, TextureRect, Label (time), Label (instances)]
 ## The buffs' icons in the game's 2DUIBuffIcons (Buff_<name>); ours for the kinds it has none of.
 const BUFF_ICONS := {"Blessed": "Buff_Blessed", "Enlightened": "Buff_Enlightened", "Fortune": "Buff_Fortune",
 		"Frenzied": "Buff_Frenzied", "Reloaded": "Buff_Skill", "Skill": "Buff_Skill", "Hoarder": "Buff_Fortune"}
@@ -518,8 +518,9 @@ func set_cooldown(i: int, left: float, total: float) -> void:
 ## A slot's counters: `charges` left (a power with a charge cost, Skill_Charges; -1: none), the stacks
 ## of a buff on its skill (shown above 1, when it has no charges), and the share left of the longest
 ## buff shown on the skill button (0: no bar).
-func set_slot_counts(i: int, charges: int, stacks: int, buff_left: float) -> void:
+func set_slot_counts(i: int, charges: int, stacks: int, buff_left: float, active := false) -> void:
 	var s: Dictionary = slots[i]
+	(s["icon"] as Control).self_modulate = Color(1.35, 1.25, 1.0) if active else Color.WHITE  # (lit while its buff is on: our look)
 	(s["count"] as Label).text = str(charges) if charges >= 0 else (str(stacks) if stacks > 1 else "")
 	var bar: ColorRect = s["buff"]
 	bar.visible = buff_left > 0.0
@@ -729,7 +730,17 @@ func _use_frame() -> bool:
 		secs.offset_bottom = 10.0
 		secs.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		slot.add_child(secs)
-		buff_slots.append([slot, pic, secs])
+		var many := Label.new()  # its instances
+		many.add_theme_font_size_override("font_size", 11)
+		many.add_theme_constant_override("outline_size", 4)
+		many.add_theme_color_override("font_outline_color", Color.BLACK)
+		many.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		many.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
+		many.offset_top = -4.0
+		many.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		slot.add_child(many)
+		slot.mouse_filter = Control.MOUSE_FILTER_STOP  # (its words under the pointer)
+		buff_slots.append([slot, pic, secs, many])
 	var globe_place: Control = f.node("resource1")
 	var bar: Control = f.node("health")
 	if globe_place == null or bar == null:
@@ -765,19 +776,33 @@ func _use_frame() -> bool:
 	return true
 
 
-## The hero's buffs in the frame's slots, in the order given: {kind: seconds left}.
-func set_buffs(left: Dictionary) -> void:
-	var kinds := left.keys()
+## The hero's buffs in the frame's slots, in the order given: the shrines' {kind: seconds left}, then `more`
+## (buff_bar.gd "frame": the icon, the seconds left or -1, the instances, harmful, its words).
+var shrine_buffs := {}
+var power_buffs: Array = []
+
+
+func set_buffs(left: Dictionary, more: Variant = null) -> void:
+	shrine_buffs = left
+	if more is Array:
+		power_buffs = more
+	var shown: Array = left.keys().map(func(kind: String) -> Dictionary:
+		return {"icon": UiDialogLib.frame(String(BUFF_ICONS.get(kind, ""))), "left": left[kind], "count": 1, "harmful": false, "text": ""})
+	shown.append_array(power_buffs)
 	for i in buff_slots.size():
 		var s: Array = buff_slots[i]
-		var on := i < kinds.size()
+		var on := i < shown.size()
 		(s[0] as Control).visible = on
 		if not on:
 			continue
-		var kind := String(kinds[i])
-		(s[1] as TextureRect).texture = UiDialogLib.frame(String(BUFF_ICONS.get(kind, "")))
-		var t := ceili(float(left[kind]))
-		(s[2] as Label).text = "%d:%02d" % [t / 60, t % 60] if t >= 60 else str(t)
+		var b: Dictionary = shown[i]
+		(s[1] as TextureRect).texture = b["icon"]
+		(s[0] as Control).tooltip_text = String(b["text"])
+		var t := ceili(float(b["left"]))
+		var label := s[2] as Label
+		label.text = "" if t < 0 else ("%d:%02d" % [t / 60, t % 60] if t >= 60 else str(t))
+		label.self_modulate = Color(1.0, 0.45, 0.4) if b["harmful"] else Color.WHITE
+		(s[3] as Label).text = str(b["count"]) if int(b["count"]) > 1 else ""
 
 
 ## A fill of ours in one of the frame's bars (the game draws its fills with a shader of its own),

@@ -15,7 +15,8 @@
 ## and its Local Player Head Light on HP_head, moving with it. Ours: the two sets switch at intensity
 ## one half (their numbers blend); a set without a player light uses D3PlayerLight_Scene (the
 ## globals' default is not read); one player light lights both the scenes and the actors; the AO and
-## normal map factors, depth of field and colour correction are not used.
+## normal map factors, depth of field are not used, its colour correction is
+## grading.gd's.
 ## Its fog (braki2 326): distance fog from Fog Start to Fog End, all fog there (Godot's depth fog: a
 ## smoothstep between, not the game's curve), the camera's zoom (its wide view, OrbitCamera.zoom_z;
 ## nothing drives it yet) moving the distances toward the Zoom Fog ones (the normal ones where those
@@ -34,6 +35,7 @@ const MIN_HOLD := 90.0          # seconds a weather shown stays before a script'
 var main: Node = null
 var info := {}                  # the weather shown: weather_info
 var file := ""
+var starting := false
 var world := ""                 # the shown world's name ("trOUT_Town")
 var world_weather := ""         # the world's own weather file
 var overrides := {}             # world name (lower case) -> weather file a script put on it
@@ -56,7 +58,9 @@ func start(g: Object, w: Dictionary, world_name: String) -> void:
 	if cam != null:
 		cam.set("far_cap", maxf(float(w.get("far_plane_cap", 0.0)), 0.0))
 	held = -1.0
+	starting = true  # (a world just built: its look at once)
 	_show(g, String(overrides.get(world.to_lower(), world_weather)))
+	starting = false
 
 
 ## A script's WeatherOverride: `weather` (a name, or a .wth file) on the world `name`.
@@ -123,6 +127,8 @@ func _show(g: Object, path: String) -> void:
 	shown_at = clock
 	has_pending = false
 	info = g.call("weather_info", path) if g != null and not path.is_empty() and bool(g.call("has", path)) else {}
+	if main.get("grading") != null:
+		main.grading.call("show_look", g, info.get("grading", []), starting)
 	if info.is_empty():
 		_fog(false, Color.BLACK, Vector2.ZERO)
 		_no_lights()
@@ -317,6 +323,11 @@ func _lights(dry: Dictionary, wet: Dictionary, k: float) -> void:
 		sun.light_color = Color(colour.r, colour.g, colour.b) if colour is Color else sun_default["colour"]
 		sun.light_energy = clampf(float(main.call("_first_node", state, "intensity", 1.0)) * SUN_ENERGY, 0.2, 2.5) \
 				if not state.is_empty() else float(sun_default["energy"])
+		if main.get("light_curves") != null:  # (some suns waver)
+			if state.is_empty():
+				main.light_curves.call("drop", sun)
+			else:
+				main.light_curves.call("add", sun, (main.get("light_infos") as Dictionary)[sun_lit], false, SUN_ENERGY, 0.2, 2.5)
 	_hero_lights(g, set)
 
 
@@ -386,6 +397,8 @@ func _no_lights() -> void:
 	var sun: DirectionalLight3D = main.get("scene_sun")
 	if sun_default.is_empty() or sun == null or not is_instance_valid(sun):
 		return
+	if main.get("light_curves") != null:
+		main.light_curves.call("drop", sun)
 	sun.basis = sun_default["basis"]
 	sun.light_color = sun_default["colour"]
 	sun.light_energy = float(sun_default["energy"])
@@ -430,7 +443,8 @@ func _flash() -> void:
 			var state: Dictionary = l["states"][0]
 			var colour: Variant = main.call("_first_node", state, "color", Color.WHITE)
 			sky.light_color = colour if colour is Color else Color.WHITE
-			sky.light_energy = maxf(float(main.call("_first_node", state, "intensity", 1.0)), 0.0)
+			if main.get("light_curves") != null:
+				main.light_curves.call("add", sky, l)
 			sky.rotation_degrees = Vector3(randf_range(20, 70), randf_range(0, 360), 0)
 			light = sky
 		if light != null:

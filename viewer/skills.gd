@@ -148,10 +148,10 @@ static func gain(g: Object, power: String, level := 1) -> float:
 	return v if v > 0.0 else value(g, power, TAG_SPIRIT_GAIN, level, [])
 
 
-## A skill's description as BBCode, its values filled in.
-static func describe(g: Object, power: String, texts: Dictionary, level := 1) -> String:
+## A skill's description as BBCode, its values filled in (`label`: another text of its, a buff's).
+static func describe(g: Object, power: String, texts: Dictionary, level := 1, label := "") -> String:
 	var base := power.get_file().get_basename()
-	var text := String(texts.get(label_hash(base + "_desc"), ""))
+	var text := String(texts.get(label_hash(label if not label.is_empty() else base + "_desc"), ""))
 	if text.is_empty():
 		return ""
 	var warnings := []
@@ -187,7 +187,7 @@ static func describe(g: Object, power: String, texts: Dictionary, level := 1) ->
 			expr += "(%s)" % (str(v) if v != null else "0")
 		expr += inner.substr(i)
 		var e := Expression.new()
-		var result = e.execute() if e.parse(expr) == OK else null
+		var result = e.execute([], null, false) if e.parse(expr) == OK else null
 		out += number(float(result)) if result is float or result is int else "?"
 	out += text.substr(at)
 	# the other names: numbers, colours, or ?

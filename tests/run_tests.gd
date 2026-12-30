@@ -21,6 +21,71 @@ func _initialize() -> void:
 
 
 ## Playlists, ducking, reverb, audio volumes and the ambient spots.
+class NameBook:
+	extends RefCounted
+	var affix_by_gbid := {7: {"rare_prefix": 3, "rare_suffix": 4}, 8: {"rare_prefix": -1, "rare_suffix": -1}}
+	const TEXTS := {"KindA": {1: "[ms]mag"}, "KindB": {1: "[fs]Gwiazda"}, "LentA": {1: "[ms]ognisty[fs]ognista"}, "LentB": {1: "Ognia"}}
+	func has(file: String) -> bool: return file.ends_with("|xx")
+	func sno_name(_group: int, handle: int) -> String: return ["", "KindA", "KindB", "LentA", "LentB"][handle]
+	func string_list(file: String) -> Dictionary: return TEXTS.get(file.get_slice("\\", 1).get_slice(".stl", 0), {})
+
+
+func _item_name_checks() -> void:
+	var N := preload("res://viewer/item_names.gd")
+	check(N.form("[ms]ognisty[fs]ognista[p]ogniste", "fs") == "ognista" and N.form("[ms]ognisty[fs]ognista", "ns") == "ognisty" and N.form("of Fire", "fs") == "of Fire", "a word takes the gender of the noun it goes with")
+	var book := NameBook.new()
+	var names := N.new(book, book, "xx", "enUS")
+	var it := {"quality": 2, "gbid": 5, "seed": 12, "affixes": [8, 7], "rare_prefix": 1, "rare_suffix": 2}
+	var said := names.name_of(it, "[fs]lampa")
+	check(said in ["Mag Ognia", "Ognista Gwiazda"] and names.name_of(it, "[fs]lampa") == said, "a rare item has one two-word name of its own")
+	it.merge({"rare_first": 0, "rare_list": 3, "rare_affix": 0, "rare_item": 0})
+	check(names.name_of(it, "") == "Ognista Gwiazda", "a kept name: the affix's word first")
+	it["rare_first"] = 1
+	it["rare_list"] = 4
+	check(names.name_of(it, "") == "Mag Ognia", "or the item's")
+	it["unidentified"] = 1
+	check(names.name_of(it, "") == "", "an unidentified one shows its base name")
+
+
+func _buff_bar_checks() -> void:
+	var B := preload("res://viewer/buff_bar.gd")
+	check(B.tag_of(B.ICON, 0) == 0x42100 and B.tag_of(B.ICON, 9) == 0x42109 and B.tag_of(B.ICON, 10) == 0x42110 and B.tag_of(B.ICON, 31) == 0x42131, "a buff's tags count in decimal")
+	var bar := B.new()
+	bar.locale = "xx"
+	var how := {"icon": ImageTexture.new(), "image": 5, "harmful": false, "timed": true, "button": true, "button_time": true, "text": "a"}
+	bar.looks = {"p|0": how, "p|1": how, "q|0": how.merged({"harmful": true, "timed": false, "button": false, "button_time": false}, true), "r|0": how.merged({"icon": null}, true)}
+	var out := bar.shown(null, [{"power": "q", "n": 0, "from": 0.0, "until": 9.0, "count": 1}, {"power": "p", "n": 0, "from": 0.0, "until": 10.0, "count": 1},
+			{"power": "p", "n": 1, "from": 0.0, "until": 20.0, "count": 3}, {"power": "r", "n": 0, "from": 0.0, "until": INF, "count": 1}], 5.0, "xx", "xx")
+	var frame: Array = out["frame"]
+	check(frame.size() == 2 and frame[0]["left"] == 15.0 and frame[0]["count"] == 3, "one icon for a power's buffs of one image: the longest time, the most instances")
+	check(frame[1]["harmful"] and frame[1]["left"] == -1.0, "the harmful last, no time where it is not to be shown")
+	check(is_equal_approx(out["buttons"]["p"]["share"], 0.75) and out["buttons"]["r"]["share"] == 0.0 and not out["buttons"].has("q"), "the skill button's bar and glow")
+
+
+func _light_curve_checks() -> void:
+	var L := preload("res://viewer/light_curves.gd")
+	check(is_equal_approx(L.time_at(1.25, true, 0.0, 1.0), 0.25) and is_equal_approx(L.time_at(1.0, true, 0.2, 0.8), 0.4), "a lasting light's curve wraps between its loop points")
+	check(L.time_at(1.25, false, 0.0, 1.0) == 1.0 and L.time_at(3.0, true, 0.0, 0.0) == 1.0, "a passing one, or one with no loop, holds its end")
+	var node := func(t: float, v: float) -> Dictionary: return {"time": t, "min": v, "max": v}
+	var info := {"flags": 0, "duration": 60, "states": [{"intensity": {"loop": Vector2(0, 1), "nodes": [node.call(0.0, 0.0), node.call(0.5, 2.0), node.call(1.0, 0.0)]},
+			"radius": {"nodes": [node.call(0.0, 6.0)]}}]}
+	check(L.moves(info["states"][0]) and not L.moves({"radius": info["states"][0]["radius"]}), "a light moves when a path has more than one node")
+	var set := L.new()
+	var light := OmniLight3D.new()
+	light.set_meta("reach_scale", 1.5)
+	set.add(light, info)
+	check(light.light_energy == 0.0 and is_equal_approx(light.omni_range, 9.0) and set.entries.size() == 1, "a flash starts at its curve's start, its radius times the marker's scalar")
+	set.entries[0].age = 0.5
+	set._show(set.entries[0])
+	check(is_equal_approx(light.light_energy, 2.0), "and is full at the middle")
+	set.add(light, info)
+	check(set.entries.size() == 1, "a light set again is driven once")
+	set.drop(light)
+	check(set.entries.is_empty(), "and let go")
+	light.free()
+	set.free()
+
+
 func _world_sound_checks() -> void:
 	var A := preload("res://viewer/audio.gd")
 	var E := preload("res://viewer/emitters.gd")
@@ -68,6 +133,9 @@ func _run() -> void:
 	check(app_json is Dictionary and app_json["looks"].size() == 2, "read_json gives the appearance JSON")
 	_outfit_checks()
 	_world_sound_checks()
+	_light_curve_checks()
+	_item_name_checks()
+	_buff_bar_checks()
 	_game_catalog_checks()
 	_attachment_checks()
 	_left_scene_checks()

@@ -349,6 +349,7 @@ func _ready() -> void:
 		if who == walker:
 			return String(current_hero.get("name", ""))
 		return _display_name(String(who.get_meta("actor", "")))
+	talk.gesture_of = _gesture
 	talk.is_actor = func(actor: String) -> bool:  # a speaker not in the world
 		var g := _native_game()
 		return g != null and bool(g.call("has", actor))
@@ -407,6 +408,9 @@ func _ready() -> void:
 	audio.play_near = func(sound: String, row: Dictionary) -> void:  # crows, drips: somewhere around the hero
 		if is_instance_valid(walker) and walker.is_inside_tree():
 			sfx.call("play_at", sound, AudioLib.around(walker.global_position, row))
+	grading = preload("res://viewer/grading.gd").new()
+	add_child(grading)
+	add_child(light_curves)
 	emitters = EmittersLib.new()
 	emitters.main = self
 	emitters.audio = audio
@@ -784,6 +788,8 @@ func _clear_model() -> void:
 	if weather != null:
 		weather.call("_no_lights")  # the scene sun back as made, until the next world's weather
 		weather.call("_fog", false, Color.BLACK, Vector2.ZERO)  # and no fog
+	if grading != null:
+		grading.call("show_look", null, [], true)
 	if camera != null:
 		camera.far_cap = 0.0
 	if effect_groups != null:
@@ -2759,14 +2765,15 @@ func _place_gizmos(root: Node3D, gizmos: Dictionary) -> void:
 
 ## A Godot light at each light marker, from its .lit (D3Game.light_info), and a check box for them.
 ## This is the viewer's own reading of the values, which d3sno does not describe at run time: state A,
-## the first node of each path (its minimum); colour and intensity as the light's colour and energy,
+## its curves by the light's age (light_curves.gd); colour and intensity as the light's colour and energy,
 ## radius as its range; point, point linear and cylindrical lights as omni lights, spot lights as spot
 ## lights turned as their marker (falloff as the cone's half angle, in radians). Directional lights are
 ## left out (the viewer keeps its own sun). Returns the lights placed.
 func _place_game_lights(g: Object, root: Node3D, markers: Array) -> int:
 	var made: Array[Light3D] = []
 	for m: Dictionary in markers:
-		var light := game_light(g, String(m["light"]))
+		var light := game_light(g, String(m["light"]),
+				float((m.get("tags", {}) as Dictionary).get(TAG_LIGHT_RADIUS_SCALAR, 1.0)), true)
 		if light == null:
 			continue
 		light.transform = Transform3D(_basis_of(m["rotation"]), m["position"])
@@ -2784,8 +2791,11 @@ func _place_game_lights(g: Object, root: Node3D, markers: Array) -> int:
 
 
 ## A .lit file as a Godot light, as _place_game_lights reads it (also an effect group's lights); null
-## for a directional light or none.
-func game_light(g: Object, name: String) -> Light3D:
+## for a directional light or none. Its curves run by its age (light_curves.gd); `reach` times its radius (a
+## marker's Light Radius Scalar), `placed`: a world's own, not all in step.
+const TAG_LIGHT_RADIUS_SCALAR := 0x80300
+
+func game_light(g: Object, name: String, reach := 1.0, placed := false) -> Light3D:
 	if not light_infos.has(name):
 		light_infos[name] = g.call("light_info", name) if g.call("has", name) else {}
 	var info: Dictionary = light_infos[name]
@@ -2793,21 +2803,17 @@ func game_light(g: Object, name: String) -> Light3D:
 	var type := int(info.get("type", -1))
 	if states.is_empty() or type == 0 or type < 0:
 		return null
-	var state: Dictionary = states[0]
 	var light: Light3D
 	if type == 2:
 		var spot := SpotLight3D.new()
-		spot.spot_range = float(_first_node(state, "radius", 10.0))
-		var falloff := float(_first_node(state, "falloff", 0.0))
-		spot.spot_angle = rad_to_deg(falloff) if falloff > 0.0 else 45.0
+		spot.spot_range = 10.0 * reach
 		light = spot
 	else:
 		var omni := OmniLight3D.new()
-		omni.omni_range = float(_first_node(state, "radius", 10.0))
+		omni.omni_range = 10.0 * reach
 		light = omni
-	var colour: Variant = _first_node(state, "color", Color.WHITE)
-	light.light_color = colour if colour is Color else Color.WHITE
-	light.light_energy = maxf(float(_first_node(state, "intensity", 1.0)), 0.0)
+	light.set_meta("reach_scale", reach)
+	light_curves.call("add", light, info, placed)
 	light.shadow_enabled = false
 	light.name = "Light_" + name.get_file().get_basename()
 	return light
@@ -3281,6 +3287,8 @@ var script_view: Node = null        # the scripts' camera and fades (script_view
 var effect_groups: Node = null      # the scripts' effect groups (effect_groups.gd)
 var weather: Node = null            # the world's weather (weather.gd)
 var ropes: Node = null              # ropes between actors (ropes.gd)
+var light_curves: Node = preload("res://viewer/light_curves.gd").new()  # the .lit curves over time
+var grading: Node = null            # the weather's colour correction (grading.gd)
 var emitters: Node = null           # ambient sounds with a place (emitters.gd)
 const BrainsLib := preload("res://viewer/brains.gd")
 var brains: RefCounted = null          # monster brains (brains.gd), for the native game
@@ -4549,10 +4557,16 @@ func _step_bar(delta: float) -> void:
 			_pool_name(true) if resource2_kind >= 0 else "", resource2, top2)
 	var g := _native_game()
 	_step_charges(g)
+	buff_wait -= delta
+	if buff_wait <= 0.0:
+		buff_wait = 0.2
+		_show_buffs(g)
 	for i in skill_slots.size():
 		var power: String = skill_slots[i]
 		hud.set_cooldown(i, maxf(0.0, float(skill_ready.get(power, 0.0)) - now), float(skill_cooldown.get(power, 0.0)))
-		hud.set_slot_counts(i, charges_left(g, power) if not power.is_empty() and g != null else -1, 0, 0.0)  # braki2 111
+		hud.set_slot_counts(i, charges_left(g, power) if not power.is_empty() and g != null else -1,
+				int((button_buffs.get(power, {}) as Dictionary).get("count", 0)), float((button_buffs.get(power, {}) as Dictionary).get("share", 0.0)),
+				button_buffs.has(power))  # braki2 111
 	var wait := POTION_COOLDOWN - (Time.get_ticks_msec() - potion_drunk) / 1000.0 if potion_drunk > 0 else 0.0
 	hud.set_cooldown(hud.POTION_SLOT, maxf(0.0, wait), POTION_COOLDOWN)
 	potion_shown -= delta
@@ -4738,13 +4752,41 @@ var minimap_frame: Control = null
 var _frame_wait := 0.0
 
 
+## The hero's buffs in the player frame and on the skill buttons (buff_bar.gd): the shrines', the powers'
+## scripts' and the skills' own, a few times a second.
+var buff_bar := preload("res://viewer/buff_bar.gd").new()
+var button_buffs := {}
+var buff_wait := 0.0
+
+
+func _show_buffs(g: Object) -> void:
+	if shrines == null or g == null:
+		return
+	var held: Array = []
+	var now := _now()
+	var tail := "|%s" % PowerScriptsLib.HERO
+	var live: Dictionary = power_scripts.get("live") if power_scripts != null else {}
+	for key: String in live:
+		var list: Array = live[key]
+		if key.ends_with(tail) and not list.is_empty():
+			var last: Dictionary = list[0]
+			for r: Dictionary in list:
+				if float(r["until"]) > float(last["until"]):
+					last = r
+			held.append({"power": key.get_slice("|", 0), "n": int(last["n"]), "from": float(last["start"]), "until": float(last["until"]), "count": list.size()})
+	for key: String in skill_buffs:
+		if not live.has(key + tail):
+			held.append({"power": key.get_slice("|", 0), "n": int(key.get_slice("|", 1)), "from": now, "until": INF, "count": 1})
+	var out: Dictionary = buff_bar.shown(g, held, now, name_locale, NAME_LOCALE)
+	button_buffs = out["buttons"]
+	hud.call("set_buffs", shrines.call("left"), out["frame"])
+
+
 func _minimap_frame(now := false, delta := 0.0) -> void:
 	_frame_wait -= delta
 	if _frame_wait > 0.0 and not now:
 		return
 	_frame_wait = 1.0
-	if hud != null and shrines != null:  # the buffs in the player frame, each second
-		hud.call("set_buffs", shrines.call("left"))
 	if minimap_frame == null:
 		if UiDialogLib.game == null or minimap == null:
 			return
@@ -12909,6 +12951,10 @@ func _hero_line(stem: String) -> void:
 ## An item row's name in the viewer's locale (Items.stl, without its leading grammar tag), else its
 ## row name.
 var item_names := {}
+const ItemNamesLib := preload("res://viewer/item_names.gd")
+var names_from_affixes: ItemNamesLib = null
+
+
 func _item_name(it: Dictionary) -> String:
 	var g := _native_game()
 	if item_names.is_empty() and g != null:
@@ -12920,6 +12966,12 @@ func _item_name(it: Dictionary) -> String:
 	if it.has("mystery") and not item_names.has(key):
 		return _type_name(it)  # Kadala's mystery item: its type
 	var text := String(item_names.get(key, it["name"]))
+	if g != null and loot != null and it.has("affixes"):  # a magic or rare one's own
+		if names_from_affixes == null:
+			names_from_affixes = ItemNamesLib.new(g, loot, name_locale, NAME_LOCALE)
+		var own: String = names_from_affixes.name_of(it, text)
+		if not own.is_empty():
+			return own
 	if text.begins_with("[") and text.contains("]"):
 		text = text.substr(text.find("]") + 1)
 	if LegendaryGemsLib.is_legendary_gem(it) and legendary_gems != null:  # its rank (kept by the hero)
@@ -19053,7 +19105,7 @@ func replace_item(item: Dictionary, made: Dictionary) -> void:
 ## An item worn unlocks its look (unless flagged CannotUnlockTransmog, bit 13); the mystic gives an
 ## item ("look": a gbid) another unlocked look of the same kind (not one flagged CannotBeTransmogged,
 ## bit 12), for its TransmogCost.
-const ITEM_STATE_KEYS := ["enchants", "enchanted_slot", "worn", "look", "unidentified", "no_level", "ancient",
+const ITEM_STATE_KEYS := ["rare_first", "rare_list", "rare_affix", "rare_item", "enchants", "enchanted_slot", "worn", "look", "unidentified", "no_level", "ancient",
 		"augment", "augment_stat", "item_level", "vendor_bought", "crafted"]  # no_level, augment: Kanai's Cube;
 		# ancient: 1 ancient, 2 primal; item_level: a legendary's legendary item level (loot.gd restore);
 		# vendor_bought: Is_Vendor_Bought (never salvaged); crafted: made by an artisan
@@ -29012,6 +29064,9 @@ func _set_name_locale(code: String) -> void:
 		menus.call("localize", words)
 		_show_progress()
 	name_lists.clear()  # read again in the new language
+	item_names = {}
+	type_names = {}
+	names_from_affixes = null
 	skill_texts = {}
 	_set_hovered(null)
 
@@ -29733,6 +29788,25 @@ func _fall_apart(g: Object, piece: Node3D) -> bool:
 		if is_instance_valid(piece):
 			_act_once(g, piece, TAG_DEAD, true, 0.1, false)))
 	return true
+
+
+## A speaker's gesture as a line of a conversation begins (its node's animation tag), once, facing as it does:
+## not over a fight, a walk or a script's own animation (ours). The hero can walk or act out of it at once.
+func _gesture(who: Node3D, tag: int) -> void:
+	var g := _native_game()
+	if g == null or not is_instance_valid(who):
+		return
+	if who == walker:
+		if walker_player == null or hero_dead or _hero_busy() or not walk_path.is_empty() or not String(walker_player.current_animation).begins_with("idle"):
+			return
+		var key := _hero_tagged(g, [tag])
+		if key != &"":
+			_play_blended(walker_player, key, ACT_BLEND)
+			hero_free = [key, 0.0]
+		return
+	if who.has_meta("app") and not who.get_meta("dead", false) and not who.has_meta("go_to") and not who.get_meta("acting", false) \
+			and not who.get_meta("posed", false) and not who.get_meta("fights", false):
+		_act_once(g, who, tag, false, 0.15, false)
 
 
 ## A script's one-off animation (QActorAnim): played once, then the piece rests. False when none.

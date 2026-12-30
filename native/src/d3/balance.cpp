@@ -168,6 +168,8 @@ bool parse_balance(const uint8_t *data, size_t size, const std::string &build, B
 				it.max_sockets = v.i32(row + 0x40);
 				it.enchant_cost = v.i32(row + 0x6C);
 				it.enchant_cost_x1 = v.i32(row + 0x70);
+				it.rare_prefix = v.i32(row + 0x94);
+				it.rare_suffix = v.i32(row + 0x98);
 				it.transmog_cost = v.i32(row + 0x78);
 				for (int i = 0; i < 3; i++) {
 					it.salvage[i] = v.i32(row + 0x88 + 4 * i);
@@ -349,6 +351,8 @@ bool parse_balance(const uint8_t *data, size_t size, const std::string &build, B
 					a.class_frequency[i] = v.i32(row + 0x20 + 4 * i);
 				}
 				a.uprank = v.i32(row + 0x70);
+				a.rare_prefix = v.i32(row + 0x74);
+				a.rare_suffix = v.i32(row + 0x78);
 				a.family2 = v.i32(row + 0x80);
 				a.player_class = v.i32(row + 0x84);
 				for (int i = 0; i < 4; i++) {

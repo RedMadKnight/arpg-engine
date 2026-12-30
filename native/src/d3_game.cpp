@@ -570,6 +570,8 @@ Dictionary D3Game::balance_info(const String &name) {
 			d["max_sockets"] = it.max_sockets;
 			d["enchant_cost"] = it.enchant_cost;
 			d["enchant_cost_x1"] = it.enchant_cost_x1;
+			d["rare_prefix"] = it.rare_prefix;
+			d["rare_suffix"] = it.rare_suffix;
 			d["transmog_cost"] = it.transmog_cost;
 			Array salvage;
 			for (int32_t tc : it.salvage) {
@@ -765,6 +767,8 @@ Dictionary D3Game::balance_info(const String &name) {
 			}
 			d["class_frequency"] = weights;
 			d["uprank"] = a.uprank;
+			d["rare_prefix"] = a.rare_prefix;
+			d["rare_suffix"] = a.rare_suffix;
 			d["family2"] = a.family2;
 			d["player_class"] = a.player_class;
 			PackedInt32Array types;
@@ -4331,6 +4335,11 @@ Dictionary D3Game::weather_info(const String &name) {
 	}
 	out["params"] = params;
 	out["blend_speed"] = w.blend_speed;
+	Array grading;  // the mask, then its two colour tables ("" none)
+	for (int32_t h : w.grading) {
+		grading.push_back(from_latin1(h > 0 ? path_of(44, "Textures", "tex", h) : std::string()));
+	}
+	out["grading"] = grading;
 	Array random;
 	for (int32_t h : w.random) {
 		random.push_back(from_latin1(path_of(d3::WEATHER_GROUP, "Weather", "wth", h)));

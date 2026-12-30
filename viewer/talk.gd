@@ -96,6 +96,7 @@ var box_holder: Control = null
 ## by its actor, wherever it is. One whose actor names none has no picture.
 var portrait: TextureRect = null
 var portrait_of: Callable  # main.gd: a speaker -> its picture (Texture2D), null when none
+var gesture_of: Callable  # main.gd: a speaker makes a line's gesture (a node's dwAnimTag: a nod, a wave, a shrug)
 var name_of: Callable  # main.gd: a speaker's name (the hero's, or its actor's display name)
 ## A speaker not in the world (Cain reading his journal far from Cain, an NPC of another act): a node that
 ## only bears its actor, for its name and its portrait. `is_actor`: main.gd, whether the game has it.
@@ -529,7 +530,7 @@ func _begin(conversation: String, info: Dictionary) -> void:
 		if seconds <= 0.0:
 			seconds = voice.get_length() if voice != null else 1.5 + 0.06 * text.length()
 		queue.append({"text": text, "seconds": seconds, "voice": voice,
-				"speaker": _speaker(int(line["speaker"]), npcs)})
+				"speaker": _speaker(int(line["speaker"]), npcs), "anim": int(line.get("anim", -1))})
 	_next_line()
 
 
@@ -568,6 +569,8 @@ func _next_line() -> void:
 	line_left = float(line["seconds"])
 	if audio != null:
 		audio.call("play_voice", line["voice"])
+	if int(line.get("anim", -1)) > 0 and speaker != null and gesture_of.is_valid() and not speaker.has_meta("stand_in"):
+		gesture_of.call(speaker, int(line["anim"]))
 	if boxed and not String(line["text"]).is_empty() and _show_box(speaker, String(line["text"])):
 		return  # in the game's box, not over the speaker
 	if String(line["text"]).is_empty() or speaker == null or not is_instance_valid(speaker) or not subtitles:
@@ -772,7 +775,7 @@ func _lines(nodes: Array, npcs: Variant = null) -> Array:
 					out.append(line)
 			NODE_LINE:
 				out.append({"uid": n["uid"], "speaker": n["speaker"], "class": n["class"], "gender": n["gender"],
-						"times": n["times"]})
+						"times": n["times"], "anim": n.get("anim_tag", -1)})
 			NODE_RANDOM:
 				var kids: Array = n.get("children", [])
 				if not kids.is_empty():
@@ -848,7 +851,9 @@ func _variant(group: Dictionary) -> Dictionary:
 			best = c
 	if variants > 0 and best.is_empty():
 		return {}  # said by or to another class or gender only
+	var gesture := int(best.get("anim_tag", -1))  # (its variant's, else the group's)
 	return {"uid": group["uid"], "speaker": group["speaker"], "class": best.get("class", -1),
+			"anim": gesture if gesture > 0 else int(group.get("anim_tag", -1)),
 			"gender": best.get("gender", -1), "times": best.get("times", group.get("times", []))}
 
 

@@ -1286,6 +1286,8 @@ func choose_enchant(gbid: int) -> void:
 	for k: String in ["gems", "enchanted_slot", "enchants", "augment", "augment_stat", "worn", "look", "no_level"]:
 		if item.has(k):
 			made[k] = item[k]
+	if int(item.get("quality", 0)) == 2 and main.get("names_from_affixes") != null:  # it keeps its name
+		made.merge(main.names_from_affixes.rare_parts(item), true)
 	main.call("replace_item", item, made)
 	enchanting = made
 	offers = []

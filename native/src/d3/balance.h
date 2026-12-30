@@ -190,6 +190,7 @@ struct Item {
 	// the artisans' (d3sno cov_gam_row_fields_switch ItemDefinition): MaxSockets +0x40, EnchantAffixCost
 	// +0x6C (X1 +0x70), TransmogCost +0x78, salvage treasure classes normal/magic/rare +0x88 (group 52,
 	// -1 none), the enchant ingredients (count +0x1F0, six [gbid, quantity] from +0x1F4; X1 +0x224/+0x228)
+	int32_t rare_prefix = -1, rare_suffix = -1;  // the string lists of its rare names' words
 	int32_t max_sockets = 0, enchant_cost = 0, enchant_cost_x1 = 0, transmog_cost = 0;
 	int32_t salvage[3] = { -1, -1, -1 };
 	// IdentifyCost +0x50, CrafterRequiredLevel +0x60, Base Durability +0x64 and DurabilityVariance
@@ -251,6 +252,7 @@ struct Affix {
 	// (+0x70, a gbid), the second family (+0x80) and the class the affix is for (+0x84, gPlayerClasses, -1 any)
 	int32_t class_frequency[11] = {};
 	int32_t uprank = -1, family2 = -1, player_class = -1;
+	int32_t rare_prefix = -1, rare_suffix = -1;  // the string lists of the words it lends a rare item's name
 	std::vector<int32_t> allowed_types;
 	std::vector<AffixAttribute> attributes;
 };

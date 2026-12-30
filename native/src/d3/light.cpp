@@ -218,6 +218,9 @@ bool parse_weather(const uint8_t *data, size_t size, const std::string &build, W
 			w.zoom_fog_end = v.f32(p + 72);
 		}
 		out.blend_speed = v.f32(r + 384, "flBlendApproachSpeed");
+		for (int k = 0; k < 3; k++) {
+			out.grading[k] = v.i32(r + 388 + 4 * k, "tColorCorrection");
+		}
 		View list = v.pair_data(v.pair(r + 416, "arRandomWeatherSNOs"), "arRandomWeatherSNOs");
 		for (uint64_t i = 0; i + 4 <= list.size; i += 4) {
 			out.random.push_back(list.i32(i));

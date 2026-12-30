@@ -166,14 +166,14 @@ static func read(id: String) -> Dictionary:
 			if not affixes.is_empty() or int(gen.get("seed", 0)) != 0:  # a legendary's own values need the seed too
 				entry["affixes"] = affixes
 				entry["seed"] = int(gen.get("seed", 0))
-			var state: Dictionary = state_map.get(key, {})
+			var state: Dictionary = _kept_name(gen).merged(state_map.get(key, {}), true)
 			for k: String in state:
 				entry[k] = int(state[k])
 			carried.append(entry)
 		else:
 			for body: int in BODY_SLOTS:
 				if BODY_SLOTS[body] == slot:  # a gbid, or with affixes {"gbid", "affixes", "seed"}
-					var state: Dictionary = state_map.get(str(int(it.get("id", {}).get("id_low", 0))), {})
+					var state: Dictionary = _kept_name(gen).merged(state_map.get(str(int(it.get("id", {}).get("id_low", 0))), {}), true)
 					equipped[str(body)] = gbid if affixes.is_empty() and int(gen.get("seed", 0)) == 0 and gems.is_empty() \
 							and state.is_empty() else _worn_entry(gbid, affixes, int(gen.get("seed", 0)), gems)
 					for k: String in state:
@@ -503,6 +503,10 @@ static func _fill_record(rec: Dictionary, hero: Dictionary) -> Dictionary:
 			for k: String in e:
 				if not k in ["gbid", "x", "y", "tall", "count", "gems", "affixes", "seed"] and (e[k] is int or e[k] is float):
 					state[k] = int(e[k])
+			if state.has("rare_list"):
+				it["generator"]["rare_item_name"] = {"item_name_is_prefix": int(state.get("rare_first", 0)) == 1,
+						"sno_affix_string_list": state["rare_list"], "affix_string_list_index": int(state.get("rare_affix", 0)),
+						"item_string_list_index": int(state.get("rare_item", 0))}
 			if not state.is_empty():
 				states_out[str(int(it["id"]["id_low"]))] = state
 		var next_id := [1]
@@ -736,6 +740,15 @@ static func _convert_old() -> void:
 			old = "%s.old%d" % [path, n]
 			n += 1
 		DirAccess.rename_absolute(path, old)
+
+
+## A saved rare item's name (the generator's RareItemName) as an item's state (item_names.gd KEYS); {} none.
+static func _kept_name(gen: Dictionary) -> Dictionary:
+	var n: Variant = gen.get("rare_item_name")
+	if not n is Dictionary or int((n as Dictionary).get("sno_affix_string_list", -1)) <= 0:
+		return {}
+	return {"rare_first": int(bool(n.get("item_name_is_prefix", false))), "rare_list": int(n["sno_affix_string_list"]),
+			"rare_affix": int(n.get("affix_string_list_index", 0)), "rare_item": int(n.get("item_string_list_index", 0))}
 
 
 ## A worn item kept as a dict: its gbid, affixes and seed, and its gems only when it has some.

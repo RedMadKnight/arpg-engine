@@ -681,6 +681,15 @@ void material_tags(const View &view, uint64_t position, MaterialLook &look) {
 			if (t.tag == 0x30100 && t.type == TAG_FLOAT && t.as_float() > 0) {
 				look.edge_power = t.as_float();
 			}
+			if (t.tag == 0x30300 && t.type != TAG_FLOAT) {
+				look.fx[0] = float(t.value);
+			}
+			if (t.tag >= 0x30301 && t.tag <= 0x30303 && t.type == TAG_FLOAT) {
+				look.fx[t.tag - 0x30300] = t.as_float();
+			}
+			if (t.tag == 0x30103 && t.type != TAG_FLOAT && t.value != 0) {
+				look.fx_flags |= 1;
+			}
 			if (t.tag == 0x30405 && t.type == TAG_FLOAT) {
 				look.flash_power = t.as_float();
 			}
@@ -744,6 +753,7 @@ bool parse_master_material(const uint8_t *data, size_t size, const std::string &
 		master = MaterialLook();
 		master.edge_power = -1;  // none given: the look's stay
 		master.flash_power = -1;
+		master.fx[0] = -1;
 		material_block(view, 0x30, ps3, master);
 		if (!ps3) {
 			material_tags(view, 0x20, master);
@@ -767,6 +777,12 @@ void apply_master_material(const MaterialLook &master, MaterialLook &look) {
 	if (master.edge_power >= 0) {
 		look.edge_power = master.edge_power;
 	}
+	if (master.fx[0] >= 0) {
+		for (int k = 0; k < 4; k++) {
+			look.fx[k] = master.fx[k];
+		}
+	}
+	look.fx_flags |= master.fx_flags;
 	if (master.flash_power >= 0) {
 		look.flash_power = master.flash_power;
 	}

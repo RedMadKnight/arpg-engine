@@ -113,6 +113,16 @@ static func tell(m: ShaderMaterial, key: String, value: Variant) -> void:
 		m = m.next_pass as ShaderMaterial
 
 
+## A material's FX function on what it is drawn with: `fx` (function, two values, seconds), `shader` its shader map.
+static func function(m: ShaderMaterial, shader: String, fx: Vector4) -> void:
+	if fx.x <= 0.0 or m == null:
+		return
+	tell(m, "fx", fx)
+	var by := Programs.fx_value(shader)
+	m.set_shader_parameter("fx_colour", by & 1 != 0)
+	m.set_shader_parameter("fx_opacity", by & 2 != 0)
+
+
 ## A copy of an effect's material to fade and age by itself, its further passes too.
 static func own(m: Material) -> Material:
 	var out: Material = m.duplicate()

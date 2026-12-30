@@ -149,6 +149,8 @@ struct MaterialLook {
 	int32_t cloth = -1;       // the settings its cloth moves by (.clt, +0x04)
 	int32_t shader_map = -1;  // the block's first field: a shader map (.shm) handle
 	float edge_power = 1;     // its tag map's EdgeAlpha Falloff Power (0x30100)
+	float fx[4] = { 0, 1, 1, 1 };  // its FX Function, FX Val 0, FX Val 1 and FX Time (0x30300 to 0x30303)
+	uint32_t fx_flags = 0;    // 1 No Receive FX (0x30103)
 	float flash_power = 0.5f; // its tag map's Hit Flash Power (0x30405)
 	float specular[4] = { 0, 0, 0, 0 }, emissive[4] = { 0, 0, 0, 0 }, power = 0;  // the block's (Switch, x360)
 	std::vector<TextureSlot> textures;

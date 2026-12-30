@@ -24389,7 +24389,41 @@ func _set_look(piece: Node3D, look: int) -> void:
 	# the parts this look shows that were hidden when the piece was made have no texture yet (they
 	# were drawn white: a broken table's pieces, an opened chest's lid): textured now, as it was
 	var info: Dictionary = app_parts[app][2]
+	_new_materials(g, piece, info, index)
 	_texture_native_parts(g, info, index, piece, true, info.get("bones", []).size() > 1, true)
+	_start_functions(piece, info, index)
+
+
+## The shown parts whose material is another one in the new look lose theirs, to be dressed again (a hero's worn parts,
+## which go by looks of their own, keep theirs).
+func _new_materials(g: Object, piece: Node3D, info: Dictionary, look: int) -> void:
+	for part: Dictionary in info.get("parts", []):
+		if (part.get("part", {}) as Dictionary).get("is_slot", false):
+			continue
+		var shaders: PackedStringArray = part.get("shader", PackedStringArray())
+		var slots: Array = part.get("slots", [])
+		if look >= shaders.size() or look >= slots.size():
+			continue
+		for mi: MeshInstance3D in piece.find_children(String(part["node"]) + "*", "MeshInstance3D", true, false):
+			if mi.visible and mi.has_meta("shader") and mi.has_meta("slots") and mi.mesh != null \
+					and (String(mi.get_meta("shader")) != shaders[look] or (mi.get_meta("slots") as Dictionary).hash() != (slots[look] as Dictionary).hash()
+					or mi.get_meta("fx_of", _part_fx(part, look)) != _part_fx(part, look)):
+				for s in mi.mesh.get_surface_count():
+					mi.set_surface_override_material(s, null)
+
+
+## The FX functions of the look just put on that run once from its switch (their time is below 0).
+func _start_functions(piece: Node3D, info: Dictionary, look: int) -> void:
+	for part: Dictionary in info.get("parts", []):
+		var fx := _part_fx(part, look)
+		for mi: MeshInstance3D in piece.find_children(String(part["node"]) + "*", "MeshInstance3D", true, false):
+			mi.set_meta("fx_of", fx)
+			if fx.x <= 1.0 or fx.x >= 6.0 or fx.w >= 0.0 or not mi.visible or mi.mesh == null or mi.mesh.get_surface_count() == 0:
+				continue
+			var m := mi.get_surface_override_material(0) as ShaderMaterial
+			if m != null and m.get_shader_parameter("fx") is Vector4:
+				var run := mi.create_tween()
+				run.tween_method(func(t: float) -> void: FxLayers.tell(m, "fx_since", t), 0.0, -fx.w, -fx.w)
 
 
 ## An animation's change-look events ([[time (s), look hash]]), its length, its jolts (its
@@ -33192,6 +33226,11 @@ func _piece_template(g: Object, app: String, looks: Array, key := "", armour: Va
 
 ## An effect's part made of texture layers (viewer/fx_layers.gd) given its material; false when it is none.
 ## `bare`: it has no diffuse of its own, so its layers are all there is of it.
+func _part_fx(part: Dictionary, look: int) -> Vector4:
+	var list: PackedVector4Array = part.get("fx", PackedVector4Array())
+	return list[look] if look < list.size() else Vector4(0, 1, 1, 1)
+
+
 func _fx_layers_part(g: Object, mi: MeshInstance3D, part: Dictionary, look: int, bare: bool) -> bool:
 	var shaders: PackedStringArray = part.get("shader", PackedStringArray())
 	var shader := shaders[look] if look < shaders.size() else ""
@@ -33214,6 +33253,7 @@ func _fx_layers_part(g: Object, mi: MeshInstance3D, part: Dictionary, look: int,
 	var powers: PackedFloat32Array = part.get("edge_power", PackedFloat32Array())
 	if look < powers.size():
 		FxLayers.tell(m, "edge_power", FxLayers.EDGE_POWER * powers[look])
+	FxLayers.function(m, shader, _part_fx(part, look))
 	mi.set_meta("shader", shader)
 	mi.set_meta("slots", slots)
 	mi.set_meta("scrolling", scrolls)
@@ -33255,6 +33295,9 @@ func _texture_native_parts(g: Object, info: Dictionary, look: int, root: Node = 
 			continue
 		if only_bare and (mi.mesh.get_surface_count() == 0 or mi.get_surface_override_material(0) != null):
 			continue  # textured already
+		var tagged: PackedInt32Array = part.get("fx_flags", PackedInt32Array())
+		if look < tagged.size() and tagged[look] & 1:  # No Receive FX: no frost, poison or char on it
+			mi.set_meta("no_fx", true)
 		if _fx_layers_part(g, mi, part, look, diffuse[look].is_empty()):
 			done += 1
 			continue
@@ -33335,10 +33378,16 @@ func _texture_native_parts(g: Object, info: Dictionary, look: int, root: Node = 
 			material.set_meta("lit", true)
 			material.set_meta("see_through", false)
 			LitMaterials.scene(material, shader, look_slots, colours, flags & PART_RECEIVES_SHADOW != 0, read)
+		if material == null and LitMaterials.ghost(shader):
+			material = LitMaterials.ghost_body(texture, shader, look_slots, colours, read)
 		if material == null and LitMaterials.lit_body(shader, look_slots):  # (one not alpha-tested is solid)
 			material = LitMaterials.body(texture, shader, look_slots, colours,
 					alpha and see_through and shader.to_lower().contains("alphatest"),
 					flags & PART_RECEIVES_SHADOW != 0, read)
+		if material is ShaderMaterial and material.has_meta("lit"):
+			var moving := _part_fx(part, look)
+			if moving.x > 0.0:
+				material.set_shader_parameter("fx", moving)
 		if material == null:
 			var plain := StandardMaterial3D.new()
 			plain.albedo_texture = texture

@@ -274,7 +274,7 @@ func _lay(piece: Node3D, kind: int) -> void:
 	var axis := int(_times(piece)["axis"])
 	var meshes := []
 	for mi: MeshInstance3D in piece.find_children("*", "MeshInstance3D", true, false):
-		var skin := _skin(mi, kind, axis)
+		var skin := _skin(mi, kind, axis) if not mi.has_meta("no_fx") else null
 		if skin == null:
 			continue
 		mi.set_meta("skin", skin)

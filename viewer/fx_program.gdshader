@@ -35,6 +35,10 @@ uniform float age = -1.0;  // the particle's age in seconds; below 0 the clock
 uniform float fade = 1.0;  // the effect's opacity
 uniform float lift = 0.0;  // as fx_layers.gdshader's
 
+#include "res://viewer/appearance_fx.gdshaderinc"
+uniform bool fx_colour = false;  // the program multiplies its colour by the function's value
+uniform bool fx_opacity = false; // ... its opacity
+
 varying float edge_alpha;
 varying vec3 own_place;
 varying vec3 turned_place;
@@ -47,7 +51,7 @@ void vertex() {
 	} else if (edge != 0) {
 		float facing = dot(normalize(MODELVIEW_NORMAL_MATRIX * NORMAL), normalize(-eye));
 		float d = clamp(facing, 0.0, 1.0);
-		edge_alpha = d > 0.0 ? pow(d, edge_power) : 0.0;
+		edge_alpha = d > 0.0 ? pow(d, edge_power * fx_value(TIME)) : 0.0;
 		if (edge == 4) {
 			edge_alpha = front_only && facing < 0.0 ? 0.0 : 1.0 - edge_alpha;
 		}
@@ -109,6 +113,7 @@ void fragment() {
 		rgb = (what == 1 ? rgb * by : what == 2 ? rgb + by : what == 3 ? rgb * COLOR.rgb : what == 4 ? rgb : vec3(0.0)) * s.z;
 		rgb = s.w > 0.5 ? clamp(rgb, 0.0, 1.0) : rgb;
 	}
+	rgb *= fx_colour ? fx_value(TIME) : 1.0;
 	float a = 1.0;
 	float faded = fade;
 	for (int k = 0; k < opacity_count; k++) {
@@ -121,6 +126,7 @@ void fragment() {
 	}
 	a = clamp(a, 0.0, 1.0) * faded;  // (a program that knows no opacity fades all the same; ours)
 	a *= fade_twice ? fade : 1.0;
+	a = fx_opacity ? clamp(a * fx_value(TIME), 0.0, 1.0) : a;
 	if (soft_range > 0.0) {
 		float d = texture(depth_tex, SCREEN_UV).r;
 		vec4 scene = INV_PROJECTION_MATRIX * vec4(SCREEN_UV * 2.0 - 1.0, d, 1.0);

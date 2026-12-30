@@ -37,6 +37,8 @@ uniform float fade = 1.0;           // the effect's opacity
 // is, so that a wall well before it still hides it
 uniform float lift = 0.0;
 
+#include "res://viewer/appearance_fx.gdshaderinc"
+
 varying float edge_alpha;
 
 void vertex() {
@@ -47,7 +49,7 @@ void vertex() {
 		vec3 n = normalize(MODELVIEW_NORMAL_MATRIX * NORMAL);
 		vec3 v = normalize(-(MODELVIEW_MATRIX * vec4(VERTEX, 1.0)).xyz);
 		float d = dot(n, v);
-		edge_alpha = d <= 0.0 ? (edge == 2 ? 1.0 : 0.0) : pow(min(d, 1.0), edge_power);
+		edge_alpha = d <= 0.0 ? (edge == 2 ? 1.0 : 0.0) : pow(min(d, 1.0), edge_power * fx_value(TIME));
 	}
 	vec3 eye = (MODELVIEW_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	// (always: a shader that names POSITION anywhere has no place of its own on the screen without it)

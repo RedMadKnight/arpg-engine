@@ -542,6 +542,48 @@ const MAPS := {
 }
 
 
+## The maps that multiply by the material's FX function (appearance_fx.gdshaderinc): 1 their colour, 2 their opacity.
+const FX_VALUE := {
+	"actor_additive_bloom": 2,
+	"actor_additive_cm_uv2_appfx_unlit": 1,
+	"actor_additive_flailsweep_skin": 2,
+	"actor_additive_greatweapon_shielddistort": 2,
+	"actor_additive_invedgealpha_bloom_skin": 3,
+	"actor_additive_invedgealpha_glow": 1,
+	"actor_additive_invedgealpha_skin": 1,
+	"actor_arcaneorb_sunburst_deadplanet_skin": 1,
+	"actor_glowtendril_edgealpha_cm1x_bloom_skin": 2,
+	"actor_glowtendril_edgealpha_common_bloom": 1,
+	"actor_glowtendril_edgealpha_common_bloom_skin": 1,
+	"actor_scaryeyes_edgealpha": 2,
+	"actor_skeletonmage_death": 2,
+	"actor_spiritwalk_skin": 1,
+	"actor_transparent_cm2x_am4x_bloom_skin": 2,
+	"actor_transparent_cm2x_am4x_skin": 2,
+	"actor_transparent_cm2x_cm2x_am4x_simplebloom_skin": 2,
+	"actor_transparent_edgevalue_unlit_bloom_skin": 1,
+	"actor_transparent_flailsweep_skin": 2,
+	"actor_transparent_invedgealpha_sphericaldistortion": 2,
+	"edge_alpha_additive_unlit_bloom": 2,
+	"scene_additive_glow": 1,
+	"scene_overlay_glow": 3,
+	"spectralshield_additive": 2,
+	"spectralshield_additive_skin": 2,
+	"spectralshield_inverse_additive": 2,
+}
+## Maps of one or two pictures that the tables' making left out.
+const PLAIN := {
+	"actor_skeletonmage_death": {"c": [[1, 0, 1, 1]], "a": [[3, 0, 1, 0], [1, 0, 1, 0], [1, 1, 2, 1]]},
+	"scene_additive_glow": {"c": [[1, 0, 1, 1]], "a": [[3, 0, 1, 0], [1, 0, 1, 1]]},
+	"scene_overlay_glow": {"c": [[1, 0, 1, 1]], "a": [[3, 0, 1, 0], [1, 0, 1, 1]]},
+}
+
+
 static func of(shader_map: String) -> Dictionary:
-	var i: int = MAPS.get(shader_map.to_lower(), -1)
-	return PROGRAMS[i] if i >= 0 else {}
+	var name := shader_map.to_lower()
+	var i: int = MAPS.get(name, -1)
+	return PROGRAMS[i] if i >= 0 else PLAIN.get(name, {})
+
+
+static func fx_value(shader_map: String) -> int:
+	return int(FX_VALUE.get(shader_map.to_lower(), 0))

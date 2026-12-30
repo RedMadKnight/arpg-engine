@@ -140,6 +140,21 @@ static func body(texture: Texture2D, shader: String, slots: Dictionary, look: Di
 	return m
 
 
+## The ghosts' programs (actor_ghost, actor_ghost_skin, actor_No_Zpass_ghost_skin, cloth_ghost): a lit body whose opacity
+## is its texture's times slot 19's times the material's FX value.
+const MASK_SLOT := 19
+static func ghost(shader: String) -> bool:
+	var name := shader.to_lower()
+	return name.contains("_ghost") and not name.contains("champion")
+
+
+static func ghost_body(texture: Texture2D, shader: String, slots: Dictionary, look: Dictionary, read: Callable) -> ShaderMaterial:
+	var m := body(texture, shader, slots, look, true, false, read)
+	_slot(m, "mask_tex", slots, MASK_SLOT, read)
+	m.set_shader_parameter("ghost", true)
+	return m
+
+
 ## A location's or prop's opaque part with its gloss: `m` as main.gd _lightmapped_material made it, or a new one with
 ## the colour texture alone (no lightmap: as a white one).
 static func scene(m: ShaderMaterial, shader: String, slots: Dictionary, look: Dictionary, shadowed: bool, read: Callable) -> void:

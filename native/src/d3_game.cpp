@@ -597,6 +597,8 @@ Dictionary D3Game::appearance_info(const String &name) {
 		PackedStringArray shaders;  // per look: the shader map's name
 		PackedStringArray cloths;   // per look: the cloth settings it moves by
 		PackedFloat32Array edge_powers;  // per look: its material's EdgeAlpha Falloff Power (1: none given)
+		PackedVector4Array fx;  // per look: its FX function, its two values and its time (function 0: none)
+		PackedInt32Array fx_flags;  // per look: 1 No Receive FX
 		Array lit;  // per look: {"specular", "emissive", "power"}
 		PackedFloat32Array flash_powers;  // per look: its Hit Flash Power (0.5: none given)
 		const d3::Material *m = app.material(s.material_hash);
@@ -638,6 +640,9 @@ Dictionary D3Game::appearance_info(const String &name) {
 			tilings.push_back(tiling);
 			edge_powers.push_back(m->per_look[k].edge_power);
 			flash_powers.push_back(m->per_look[k].flash_power);
+			const float *f = m->per_look[k].fx;
+			fx.push_back(Vector4(f[0], f[1], f[2], f[3]));
+			fx_flags.push_back(int32_t(m->per_look[k].fx_flags));
 			const d3::MaterialLook &l = m->per_look[k];
 			Dictionary colours;
 			colours["specular"] = Color(l.specular[0], l.specular[1], l.specular[2], l.specular[3]);
@@ -661,6 +666,8 @@ Dictionary D3Game::appearance_info(const String &name) {
 		}
 		d["edge_power"] = edge_powers;
 		d["flash_power"] = flash_powers;
+		d["fx"] = fx;
+		d["fx_flags"] = fx_flags;
 		d["lit"] = lit;
 		d["flags"] = int64_t(s.flags);  // bit 3 not walkable, 5 casts shadow, 6 receives shadow, 7 fade child
 		parts.push_back(d);

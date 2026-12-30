@@ -178,8 +178,9 @@ static func goals_of(quest: Dictionary) -> Array:
 	return out
 
 
-## Of a gizmo location's `choices` an adventure by weight for each of `goals` (goals_of) one holds a way into
-## (`leads`: an adventure's handle -> the stems its ways lead to): they are picked first (ours, as pick_groups'
+## Of a gizmo location's `choices` an adventure or encounter by weight for each of `goals` (goals_of) one holds
+## a way into (`leads`: a choice's group and handle -> the stems its ways lead to; an encounter's monster opens
+## one as it dies, main.gd _encounter_leads): they are picked first (ours, as pick_groups'
 ## `needed`: Westmarch's one side dungeon is one of two, and a bounty could not be finished in the other).
 static func to_goals(rng: RandomNumberGenerator, choices: Array, goals: Array, leads: Callable) -> Array:
 	var out: Array = []
@@ -188,10 +189,11 @@ static func to_goals(rng: RandomNumberGenerator, choices: Array, goals: Array, l
 		if met.has(goal):
 			continue
 		var c := weighted(rng, choices.filter(func(o: Dictionary) -> bool:
-				return int(o["group"]) == GROUP_ADVENTURE and (leads.call(int(o["handle"])) as Array).has(goal)))
+				return int(o["group"]) in [GROUP_ADVENTURE, GROUP_ENCOUNTER] \
+						and (leads.call(int(o["group"]), int(o["handle"])) as Array).has(goal)))
 		if not c.is_empty():
 			out.append(c)
-			for stem: Variant in leads.call(int(c["handle"])):
+			for stem: Variant in leads.call(int(c["group"]), int(c["handle"])):
 				met[stem] = true
 	return out
 

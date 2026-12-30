@@ -798,6 +798,19 @@ func _smooth_path_checks() -> void:
 	for i in range(1, round.size()):
 		through = through or not map.line_clear(round[i - 1], round[i])
 	check(round.size() > 2 and not through and round.size() < 40, "round the wall, no corner cut (%d points)" % round.size())
+	var shut := PackedInt32Array()
+	for y in w:
+		for x in w:  # a wall in column 6 all along, a passage through it at row 6 filled by a thing at (6, 6)
+			shut.append(0 if x == 6 and y not in [6, 11] or x > 6 and y == 9 and x < 11 or x == 10 and y < 9 else 1)
+	var map4 := WalkMap.new()
+	map4.build([[Transform3D.IDENTITY, {"width": w, "height": w, "square": 2.5, "flags": shut, "heights": zs}]])
+	map4.set_blocked([Vector2i(6, 6)], true)
+	var thing := map4.centre_of(Vector2i(6, 6))
+	var beside := func(p: Vector3) -> bool: return Vector2(p.x - thing.x, p.y - thing.y).length() < 4.0
+	var there := map4.find_path_to(map4.centre_of(Vector2i(1, 1)), thing, beside)
+	check(map4.cell_of(there[there.size() - 1]) == Vector2i(5, 6), "a thing in a passage is got at from this side")
+	var other := map4.find_path_to(map4.centre_of(Vector2i(11, 1)), thing, beside)
+	check(map4.cell_of(other[other.size() - 1]) == Vector2i(5, 6), "... all the way round when the other side is shut off (%s)" % [other[other.size() - 1]])
 	zs[11 * w + 5] = 5.0  # a step up on the top row
 	var map2 := WalkMap.new()
 	map2.build([[Transform3D.IDENTITY, {"width": w, "height": w, "square": 2.5, "flags": flags, "heights": zs}]])
@@ -948,9 +961,11 @@ func _level_area_checks() -> void:
 			{"group": LA.GROUP_ADVENTURE, "handle": 3, "weight": 0.0}]
 	var lot := RandomNumberGenerator.new()
 	doors[1]["weight"] = 1.0
-	var to := func(h: int) -> Array: return ["sewers"] if h == 1 else ["bones_level01"]
+	var to := func(_group: int, h: int) -> Array: return ["sewers"] if h == 1 else ["bones_level01"]
 	check(LA.to_goals(lot, doors, LA.goals_of(bounty), to) == [doors[1]] and LA.to_goals(lot, doors, [], to).is_empty(),
 			"... and the way into one is picked first of the side dungeons a place may have")
+	var guards := [{"group": LA.GROUP_ENCOUNTER, "handle": 1, "weight": 1.0}, {"group": LA.GROUP_ENCOUNTER, "handle": 2, "weight": 1.0}]
+	check(LA.to_goals(lot, guards, LA.goals_of(bounty), to) == [guards[1]], "... as is the encounter whose monster opens it")
 	var b := PackedByteArray()
 	b.resize(1276)
 	b.encode_u32(0, 0xDEADBEEF)

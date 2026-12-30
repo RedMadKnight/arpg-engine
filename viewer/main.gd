@@ -3035,6 +3035,8 @@ func _start_beside(at: Vector3) -> Dictionary:
 func _place_walker(g: Object, root: Node3D) -> void:
 	var start := Vector3.ZERO
 	var turn := 0.0
+	for rec: Array in death_portals.get(String(current_hero.get("world", "")), []):
+		_add_way(rec[2])  # (first: the hero may come back by one)
 	var mark := _start_marker()
 	if not mark.is_empty():  # the world's start location: the hero stands there, turned as it is
 		start = walk_map.centre_of(walk_map.nearest_walkable(mark["position"], 60))
@@ -3589,6 +3591,7 @@ func _rift_level(g: Object, table: Dictionary, rng: RandomNumberGenerator) -> vo
 	(current_hero.get("dungeons", {}) as Dictionary).erase(world)  # each level is laid out anew
 	(current_hero.get("explored", {}) as Dictionary).erase(world)
 	label_games.erase(world)
+	death_portals.erase(world)
 	rift["level"] = int(rift.get("level", 0)) + 1
 	rift["population"] = String(pop.get("name", ""))
 	rift["density"] = float(table.get("density", 1.0))
@@ -7788,6 +7791,8 @@ func _place_added_portals() -> void:
 	var g := _native_game()
 	if g == null or walker == null or current_hero.is_empty():
 		return
+	for rec: Array in death_portals.get(String(current_hero.get("world", "")), []):
+		_death_portal_piece(rec)
 	for rec: Dictionary in portal_config.added(String(current_hero.get("world", ""))):
 		_spawn_added_portal(g, rec)
 	portal_config.fill()
@@ -8218,6 +8223,7 @@ func _boss_reset() -> void:
 	for w: String in e["worlds"]:
 		dungeons.erase(w)
 		label_games.erase(w)
+		death_portals.erase(w)
 	_boss_things_whole(e)
 	var parts: Array = quests.call("range_parts", String(e["range"])) if quests != null and bool(e["reset_quest_step"]) else []
 	if not parts.is_empty():
@@ -8937,7 +8943,7 @@ func _order(hit: Node3D, at: Vector2, ground: Variant = null) -> void:
 		hit = null  # a searched body: the click walks over it, as on the ground
 	if hit != null and hit.has_meta("loot") and walker != null and walk_map != null:
 		use_target = hit  # an item on the ground: the hero walks to it and takes it
-		walk_path = walk_map.find_path(walker.position, hit.position)
+		walk_path = walk_map.find_path_to(walker.position, hit.position, _usable_from.bind(hit))
 		if walk_path.size() > 0:
 			walk_path.remove_at(0)
 		_viewer_status("walking to %s" % String(hit.get_meta("loot_name", hit.name)))
@@ -8976,7 +8982,7 @@ func _order(hit: Node3D, at: Vector2, ground: Variant = null) -> void:
 				or _is_rift_obelisk(hit) or _is_switch(hit)):
 			# an object the hero can use (a chest, a door, a log): the hero walks to it, then uses it
 			use_target = hit
-			walk_path = walk_map.find_path(walker.position, hit.position)
+			walk_path = walk_map.find_path_to(walker.position, hit.position, _usable_from.bind(hit))
 			if walk_path.size() > 0:
 				walk_path.remove_at(0)
 			while walk_path.size() > 0 and _flat_distance(walk_path[walk_path.size() - 1], hit.position) < USE_STOP:
@@ -10677,7 +10683,12 @@ const DEATH_SPAWN_EVERY := 4.0 / 60.0
 const SNO_GROUP_ACTOR := 1
 const SNO_GROUP_POWER := 29
 func _death_power(g: Object, piece: Node3D, tag: int) -> String:
-	var info: Dictionary = g.call("actor_info", String(piece.get_meta("actor", "")))
+	return _actor_power(g, String(piece.get_meta("actor", "")), tag)
+
+
+## The power an actor's sno tag names ("" for none).
+func _actor_power(g: Object, actor: String, tag: int) -> String:
+	var info: Dictionary = g.call("actor_info", actor)
 	var handle := int((info.get("sno_tags", {}) as Dictionary).get(tag, -1))
 	if handle <= 0:
 		return ""
@@ -10786,6 +10797,7 @@ func _death_actor_powers(g: Object, piece: Node3D) -> void:
 	var on := _death_power(g, piece, TAG_POWER_ON_RARE_DEATH if _rank(piece) == ElitesLib.RARE else TAG_POWER_ON_DEATH)
 	if not on.is_empty():
 		_cast_on_death(on, piece, piece.position)
+		_death_portal_opens(g, on, piece)
 	var info: Dictionary = g.call("actor_info", String(piece.get_meta("actor")))
 	var sno: Dictionary = info.get("sno_tags", {})
 	var proxy_power := _death_power(g, piece, TAG_PROXY_DEATH_POWER)
@@ -10807,6 +10819,98 @@ func _death_actor_powers(g: Object, piece: Node3D) -> void:
 					made.set_meta("team", piece.get_meta("team", made.get_meta("team", 0)))
 			else:
 				effect_at(actor, piece.position, piece.rotation.z)
+
+
+## A power on death with a Death Portal Actor (power tag 0xB0000: the realm walkers' mazes, the goblins' vault)
+## puts that portal where the monster fell, Death Portal Delay (0xB0040) seconds on, on its Death Portal
+## Chance (0xB0050; always without the tag). It leads where the portal's actor says (sno tags 0x103C1, the
+## world, and 0x103C6, the level area; tag 0x103C2, the entrance), and stands until the world is laid out anew.
+## Ours: none in a rift (there every way leads a level on), one with a chance (a goblin's) only in Adventure
+## Mode, and none while one like it stands from an earlier visit (its monster is back with the world); Death Portal Chance (Special)
+## (0xB0051) and Limit To Players In Game (0xB0060) are not used, nor the set dungeons' tags (0xB0070 on).
+const TAG_DEATH_PORTAL := 0xB0000
+const TAG_DEATH_PORTAL_DELAY := 0xB0040
+const TAG_DEATH_PORTAL_CHANCE := 0xB0050
+const TAG_PORTAL_WORLD := 0x103C1
+const TAG_PORTAL_ENTRANCE := 0x103C2
+const TAG_PORTAL_AREA := 0x103C6
+const SNO_GROUP_WORLD := 48
+var death_portals := {}  # world -> [[portal actor, its facing, its way's marker (_add_way), the visit's root]] of this game
+
+
+## The portal a power on death opens, as a way's marker without its place; {} for none.
+func _death_portal(g: Object, power: String) -> Dictionary:
+	var handle := SkillsLib.sno_tag(g, power, TAG_DEATH_PORTAL)
+	var name := String(g.call("sno_name", SNO_GROUP_ACTOR, handle)) if handle > 0 else ""
+	var actor := "Actor\\%s.acr" % name
+	if name.is_empty() or not bool(g.call("has", actor)):
+		return {}
+	var info: Dictionary = g.call("actor_info", actor)
+	var sno: Dictionary = info.get("sno_tags", {})
+	var world := String(g.call("sno_name", SNO_GROUP_WORLD, int(sno.get(TAG_PORTAL_WORLD, -1))))
+	if world.is_empty():
+		return {}
+	var area := String(g.call("sno_name", LevelAreas.GROUP_AREA, int(sno.get(TAG_PORTAL_AREA, -1))))
+	return {"actor": actor, "dest_world": "Worlds\\%s.wrl" % world, "dest_area": "" if area.is_empty() else "LevelArea\\%s.lvl" % area,
+			"entrance": int((info.get("tags", {}) as Dictionary).get(TAG_PORTAL_ENTRANCE, -1)), "tags": {}, "quest_range": ""}
+
+
+func _death_portal_opens(g: Object, power: String, piece: Node3D) -> void:
+	var m := _death_portal(g, power)
+	if m.is_empty():
+		return
+	var chance := SkillsLib.value_or(g, power, TAG_DEATH_PORTAL_CHANCE, 1.0)
+	if chance < 1.0 and not adventure_mode or randf() >= chance or walker == null or walk_map == null:
+		return
+	var world := String(current_hero.get("world", ""))
+	if not rift.is_empty() and String(rift.get("world", "")) == world:
+		return
+	var visit := walker.get_parent().get_instance_id()
+	for r: Array in death_portals.get(world, []):
+		if r[0] == m["actor"] and r[3] != visit:
+			return
+	var spot := walk_map.nearest_walkable(piece.position, 8, int(walk_map.component.get(walk_map.nearest_walkable(walker.position), -1)))
+	if not walk_map.is_open(spot):  # none on the hero's ground
+		spot = walk_map.nearest_walkable(piece.position)
+	m["position"] = walk_map.centre_of(spot)
+	var kept := death_portals  # this game's
+	var layout: Variant = label_games.get(world)  # and this layout's
+	var rec := [m["actor"], piece.rotation.z, m, visit]
+	get_tree().create_timer(maxf(SkillsLib.value_or(g, power, TAG_DEATH_PORTAL_DELAY, 0.0), 0.01)).timeout.connect(func() -> void:
+		if not is_same(kept, death_portals) or not is_same(layout, label_games.get(world)):
+			return
+		if not death_portals.has(world):
+			death_portals[world] = []
+		(death_portals[world] as Array).append(rec)
+		if walker != null and is_instance_valid(walker) and String(current_hero.get("world", "")) == world:
+			_add_way(m)
+			_death_portal_piece(rec))
+
+
+func _death_portal_piece(rec: Array) -> void:
+	var made := spawn_monster(String(rec[0]), (rec[2] as Dictionary)["position"], false)
+	if made != null:
+		made.transform.basis = Basis(Vector3(0, 0, 1), float(rec[1])).scaled(made.transform.basis.get_scale())
+
+
+## The worlds and level areas (lower-case stems) the portals lead to that an encounter's monster opens as it
+## dies, whichever of its monsters is rolled.
+func _encounter_leads(g: Object, handle: int) -> Array:
+	var out: Array = []
+	var first := true
+	for o: Array in _encounter_options(g, handle):
+		if int(o[1]) <= 0:
+			continue
+		var actor := String(o[0])
+		var power := _actor_power(g, actor, TAG_POWER_ON_DEATH) if not actor.is_empty() and bool(g.call("has", actor)) else ""
+		var m := _death_portal(g, power) if not power.is_empty() else {}
+		var stems: Array = []
+		for key: String in ["dest_world", "dest_area"] if not m.is_empty() else []:
+			stems.append(String(m[key]).get_file().get_basename().to_lower())
+		out = stems.filter(func(s: String) -> bool: return not s.is_empty()) if first \
+				else out.filter(func(s: String) -> bool: return stems.has(s))
+		first = false
+	return out
 
 
 func _cast_on_death(power: String, piece: Node3D, at: Vector3) -> void:
@@ -13614,6 +13718,7 @@ func _play_hero(hero: Dictionary) -> void:
 		_laid_anew(current_hero, current_hero.get("dungeons", {}))
 		current_hero["dungeons"] = {}
 		label_games = {}  # and every world's labelled marker sets drawn anew
+		death_portals = {}
 		if adventure_mode and quests != null and _native_game() != null:
 			if quests.get("g") == null:  # (its setup comes with the first world)
 				quests.set("g", _native_game())
@@ -16247,7 +16352,8 @@ func _resolve_gizmo_locations(g: Object, world: String, scenes: Array, marks: Ar
 		return out
 	var base := hash(String(current_hero.get("id", "")) + world + "gizmos") ^ int((current_hero.get("dungeons", {}) as Dictionary).get(world, 0))
 	var goals: Array = (label_games.get(world, {}) as Dictionary).get("goals", []).duplicate()
-	var leads := func(handle: int) -> Array: return _adventure_leads(g, handle)
+	var leads := func(group: int, handle: int) -> Array:
+		return _adventure_leads(g, handle) if group == LevelAreas.GROUP_ADVENTURE else _encounter_leads(g, handle)
 	var keys: Array = by_place.keys()
 	keys.sort()
 	for key: String in keys:
@@ -16293,6 +16399,8 @@ func _resolve_gizmo_locations(g: Object, world: String, scenes: Array, marks: Ar
 					a["type"] = MARKER_ENCOUNTER
 					a["group"] = group
 					a["handle"] = int(c["handle"])
+					for stem: Variant in _encounter_leads(g, int(c["handle"])) if not goals.is_empty() else []:
+						goals.erase(stem)
 				elif group == LevelAreas.GROUP_ADVENTURE:  # its marker set, turned, where the location is
 					var placed := _adventure_markers(g, int(c["handle"]), a, rng)
 					if placed.is_empty():
@@ -19877,6 +19985,18 @@ func skill_text(power: String) -> String:
 
 
 ## The hero has stopped on the way to `use_target`: near enough, it turns to it and uses it.
+## Whether the hero come to the end of the way to `piece` at `at` could still take, break or use it: a little
+## farther than where it stops on the way (_in_act_reach).
+func _usable_from(at: Vector3, piece: Node3D) -> bool:
+	var far := _flat_distance(at, piece.position)
+	if piece.has_meta("loot"):
+		return far <= USE_REACH
+	if _breakable(piece):  # (at its nearest part)
+		return _flat_distance(at, _thing_nearest(piece, at)) <= HIT_REACH
+	return far <= maxf(minf(_act_reach(piece), USE_REACH + _thing_radius(piece)),
+			maxf(USE_REACH + _off_ground(piece.position), WAYPOINT_USE if _is_waypoint(piece) else 0.0))
+
+
 func _arrive_to_use() -> void:
 	var piece := use_target
 	use_target = null
@@ -19884,13 +20004,13 @@ func _arrive_to_use() -> void:
 		return
 	var d := piece.position - walker.position
 	if piece.has_meta("loot"):
-		if Vector2(d.x, d.y).length() <= USE_REACH:
+		if _usable_from(walker.position, piece):
 			_take(piece)
 		else:
 			_viewer_status("%s: cannot get close enough to take it" % String(piece.get_meta("loot_name", "")))
 		return
 	if _breakable(piece):  # a table, a barrel: a blow breaks it (at its nearest part)
-		if _flat_distance(walker.position, _thing_nearest(piece, walker.position)) <= HIT_REACH:
+		if _usable_from(walker.position, piece):
 			_swing(_thing_nearest(piece, walker.position))
 		else:
 			_viewer_status("%s: cannot get close enough" % piece.name)
@@ -19898,8 +20018,7 @@ func _arrive_to_use() -> void:
 	if _not_for_hero(piece):
 		return  # shut off, or opened, while the hero came
 	# (within the reach the hero stops at, too: a wide gate's is more than USE_REACH)
-	if not _in_act_reach(piece) and Vector2(d.x, d.y).length() \
-			> maxf(USE_REACH + _off_ground(piece.position), WAYPOINT_USE if _is_waypoint(piece) else 0.0):
+	if not _usable_from(walker.position, piece):
 		_viewer_status("%s: cannot get close enough to use it" % piece.name)
 		return
 	_turn_to(walker, atan2(d.y, d.x))

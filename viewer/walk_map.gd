@@ -413,6 +413,47 @@ func find_path(from: Vector3, to: Vector3) -> PackedVector3Array:
 	return smooth(out)
 
 
+## find_path to a thing at `to`, ending where `stands` (a point -> bool: the thing can be used from it) holds,
+## for one whose nearest open square lies across a wall in a place shut off (a cupboard filling a passage):
+## when find_path ends elsewhere, the open squares within ROUND of the thing where it holds are tried,
+## nearest first, one of each patch of them. find_path's own way when none can be got to (ours).
+const ROUND := 10  # squares each way round the thing
+const PATCHES := 4  # patches tried
+const ROUND_HIGH := 12.0  # game units a square may lie above or below the thing
+
+
+func find_path_to(from: Vector3, to: Vector3, stands: Callable) -> PackedVector3Array:
+	var out := find_path(from, to)
+	if out.is_empty() or stands.call(out[out.size() - 1]):
+		return out
+	var area := int(component.get(nearest_walkable(from), -1))
+	var c := cell_of(to)
+	var spots := {}
+	for dy in range(-ROUND, ROUND + 1):
+		for dx in range(-ROUND, ROUND + 1):
+			var k := c + Vector2i(dx, dy)
+			if is_open(k) and int(component.get(k, -1)) == area and absf(float(heights[k]) - to.z) < ROUND_HIGH \
+					and stands.call(centre_of(k)):
+				spots[k] = Vector2(dx, dy).length_squared()
+	for i in PATCHES:
+		if spots.is_empty():
+			break
+		var best: Vector2i = spots.keys()[0]
+		for k: Vector2i in spots:
+			if spots[k] < spots[best]:
+				best = k
+		if not astar.get_id_path(best, nearest_walkable(from)).is_empty():  # (from there: a place shut off is soon gone over)
+			return find_path(from, centre_of(best))
+		var todo: Array[Vector2i] = [best]  # nor to the squares joined to it
+		spots.erase(best)
+		while not todo.is_empty():
+			var k: Vector2i = todo.pop_back()
+			for d: Vector2i in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+				if spots.erase(k + d):
+					todo.append(k + d)
+	return out
+
+
 ## Straight lines in place of the squares' zigzag (ours): from each kept point, the farthest of the
 ## next LOOK_AHEAD points (found by halving) that a body of CLEARANCE either side reaches over open
 ## squares only (no wall, no object, no step higher than STEP_UP between neighbouring samples) is the

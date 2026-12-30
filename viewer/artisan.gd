@@ -371,6 +371,7 @@ func _ingredients_text(ingredients: Array) -> String:
 func _pay(cost: int, ingredients: Array) -> bool:
 	if int(main.get("gold")) < cost:
 		note.text = _word("Not enough gold.")
+		main.call("warn", main.get("WARN_GOLD"))
 		return false
 	if not _has_all(ingredients):
 		note.text = _word("Missing materials")
@@ -955,6 +956,7 @@ func repair_all() -> bool:
 		total += int(main.call("repair_cost", it))
 	if items.is_empty() or int(main.get("gold")) < total:
 		note.text = _word("Not enough gold.")
+		main.call("warn", main.get("WARN_GOLD"))
 		return false
 	for it: Dictionary in items:
 		var cost := int(main.call("repair_cost", it))

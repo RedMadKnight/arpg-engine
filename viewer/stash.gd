@@ -298,6 +298,7 @@ func buy_slots() -> bool:
 	var cost := purchase_cost(slots())
 	if slots() >= MAX_SLOTS or int(main.get("gold")) < cost:
 		note.text = _word("Not enough gold.")
+		main.call("warn", main.get("WARN_GOLD"))
 		return false
 	main.set("gold", int(main.get("gold")) - cost)
 	parts[mode]["slots"] = next_slots()

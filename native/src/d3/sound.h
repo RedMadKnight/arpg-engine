@@ -33,7 +33,7 @@
 
 namespace d3 {
 
-const int SOUND_GROUP = 40, SOUND_BANK_GROUP = 41, MUSIC_GROUP = 62, AMBIENT_GROUP = 5;
+const int SOUND_GROUP = 40, SOUND_BANK_GROUP = 41, MUSIC_GROUP = 62, AMBIENT_GROUP = 5, REVERB_GROUP = 60;
 
 // A permutation row (64 bytes on switch and x360): bank +0, sample hash +4, weight +8, volume dB min
 // +0xC and delta +0x10, pitch semitones min +0x14 and delta +0x18, fade-in ticks +0x1C, fade-out ticks

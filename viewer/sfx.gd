@@ -53,6 +53,7 @@ func _ready() -> void:
 		p.max_distance = MAX_DISTANCE
 		add_child(p)
 		voices.append(p)
+	(audio.get("duckers") as Array).append_array(voices)
 
 
 func clear() -> void:
@@ -311,8 +312,10 @@ func play_at(sound: String, at: Vector3, offset := 0.0, impulse := 1.0) -> void:
 	if offset > 0.0 and offset >= s.get_length():
 		return
 	if v == null:
-		v = voices[next_voice]
-		next_voice = (next_voice + 1) % voices.size()
+		v = _free_voice(int(info.get("priority", 0)))
+		if v == null:
+			return
+	v.set_meta("priority", int(info.get("priority", 0)))
 	v.stop()
 	v.stream = s
 	v.global_position = at
@@ -335,6 +338,25 @@ func play_at(sound: String, at: Vector3, offset := 0.0, impulse := 1.0) -> void:
 	heard.append(sound.get_file())
 	if heard.size() > 64:
 		heard.pop_front()
+
+
+## A voice for a sound of a priority: a silent one, else the least important's that is no more important
+## than it (the oldest of those); null when all that play matter more.
+func _free_voice(priority: int) -> AudioStreamPlayer3D:
+	var worst: AudioStreamPlayer3D = null
+	var now := Time.get_ticks_msec()
+	for i in voices.size():
+		var v := voices[(next_voice + i) % voices.size()]
+		if not v.playing and now >= int(v.get_meta("busy", 0)):
+			next_voice = (next_voice + i + 1) % voices.size()
+			return v
+		var p := int(v.get_meta("priority", 0))
+		if p > priority:
+			continue
+		if worst == null or p < int(worst.get_meta("priority", 0)) or p == int(worst.get_meta("priority", 0)) \
+				and int(v.get_meta("started", 0)) < int(worst.get_meta("started", 0)):
+			worst = v
+	return worst
 
 
 ## The actor's footstep sound for a surface type ("" when it has none).

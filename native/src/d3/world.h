@@ -169,6 +169,9 @@ struct WorldFile {
 	std::vector<std::vector<SceneEntry>> scene_lists;
 	std::vector<uint32_t> marker_sets;
 	int32_t skybox_word = -1, music = -1, ambient = -1, reverb = -1, weather = -1;
+	// its Environment's snoIntroMusic (+0x2C) and flIntroMusicCooldownSecsMin/Max (+0x30, +0x34)
+	int32_t intro_music = -1;
+	float intro_cooldown[2] = { 0, 0 };
 	float far_plane_cap = 0;  // its Environment's flFarPlaneCap (Environment +0x4C; braki2 326)
 	int32_t script = -1, seed = 0;
 	std::vector<std::string> warnings;

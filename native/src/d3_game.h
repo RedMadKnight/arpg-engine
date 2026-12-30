@@ -177,6 +177,7 @@ public:
 	// An .ams: {background, "random": [{sound, radius_min, radius_delta, period_min, period_delta}],
 	// fixed, interval_offset, interval_length} (sounds as "Sound\<name>.snd", times in seconds).
 	Dictionary ambient_info(const String &name);
+	Dictionary reverb_info(const String &name);
 	// A conversation (.cnv): {kind, icon (over its NPC), "npcs": [5 actor paths, primary first], "nodes": [{kind, uid,
 	// speaker, listener, anim_tag, gender, class, "times": [i32 words], "true", "false", "children"}]}.
 	Dictionary conversation_info(const String &name);

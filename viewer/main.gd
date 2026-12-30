@@ -404,6 +404,13 @@ func _ready() -> void:
 	sfx.audio = audio
 	sfx.look_at_key = _animation_look
 	add_child(sfx)
+	audio.play_near = func(sound: String, row: Dictionary) -> void:  # crows, drips: somewhere around the hero
+		if is_instance_valid(walker) and walker.is_inside_tree():
+			sfx.call("play_at", sound, AudioLib.around(walker.global_position, row))
+	emitters = EmittersLib.new()
+	emitters.main = self
+	emitters.audio = audio
+	add_child(emitters)
 	affix_powers = AffixesLib.new()
 	affix_powers.main = self
 	add_child(affix_powers)
@@ -791,6 +798,10 @@ func _clear_model() -> void:
 		talk.call("stop")
 	if sfx != null:
 		sfx.call("clear")
+	if emitters != null:
+		emitters.call("clear")
+	sound_zones.clear()
+	sound_zone = {}
 	drops.clear()
 	if model != null:
 		model.get_parent().queue_free()
@@ -1467,7 +1478,8 @@ func _show_native_world(name: String) -> void:
 					s.get("dist_nodes", PackedInt32Array()),  # its spawnable nodes by slot (braki2 130)
 					float(s.get("xp_density", 1.0)),  # its XP density multiplier (braki2 131)
 					bool(s.get("no_distribution", false)),  # its "disable distribution spawning" flag (braki2 229)
-					bool(s.get("no_los", false))])  # its "disable LOS" flag (braki2 410)
+					bool(s.get("no_los", false)),  # its "disable LOS" flag (braki2 410)
+					String(s.get("reverb", ""))])  # its own reverb
 	var placed := 0
 	var no_mesh := 0
 	var others := 0
@@ -1475,6 +1487,7 @@ func _show_native_world(name: String) -> void:
 	var gizmos := {}  # marker kind -> positions of the markers that are not actors
 	var game_lights: Array = []  # the light markers that name a .lit
 	var particle_marks: Array = []  # the particle markers (type 7)
+	var ambient_marks: Array = []  # the ambient-sound markers (type 6)
 	event_stand_ins.clear()
 	start_waiting.clear()
 	start_points.clear()
@@ -1509,7 +1522,7 @@ func _show_native_world(name: String) -> void:
 		var clear := float((m.get("tags", {}) as Dictionary).get(TAG_MARKER_NO_SPAWN, 0.0))
 		if clear > 0.0:
 			spawn_circles.append(Vector3(m["position"].x, m["position"].y, clear))
-		if int(m.get("type", -1)) == MARKER_EFFECT_GROUP and effect_groups != null:
+		if int(m.get("type", -1)) == MARKER_EFFECT_GROUP and effect_groups != null and not _of_other_mode(m.get("tags", {}), adventure_mode):
 			var file := String(g.call("sno_name", 14, int(m.get("handle", -1))))
 			if not file.is_empty():
 				marker_effects.append([file, m["position"], String(m.get("quest_range", ""))])
@@ -1531,6 +1544,10 @@ func _show_native_world(name: String) -> void:
 				game_lights.append(m)
 			if int(m.get("type", -1)) == MARKER_PARTICLE:
 				particle_marks.append(m)
+			if int(m.get("type", -1)) == MARKER_AMBIENT_SOUND:
+				ambient_marks.append(m)
+			if int(m.get("type", -1)) == MARKER_AUDIO_VOLUME and not _of_other_mode(m.get("tags", {}), adventure_mode):
+				sound_zones.append(_sound_zone(g, m))
 			continue
 		if not actor_apps.has(actor):
 			var info: Dictionary = g.call("actor_info", actor) if g.call("has", actor) else {}
@@ -1544,7 +1561,7 @@ func _show_native_world(name: String) -> void:
 					int(info.get("type", 0)) == ACTOR_GIZMO and int(info.get("gizmo_type", -1)) in PORTAL_GIZMOS,
 					int(info.get("gizmo_type", -1)) if int(info.get("type", 0)) == ACTOR_GIZMO else -1,
 					int(info.get("type", 0)) == ACTOR_CRITTER, _starts_effects(info),
-					int(info.get("collision_kind", WALKERS_STOP))]
+					int(info.get("collision_kind", WALKERS_STOP)), EmittersLib.standing(info)]
 		# a creature or thing of the other mode (tags Disabled in Story Mode Games 0x806, Disabled In
 		# Open World Games 0x80805, d3sno): left out, as the game leaves it (Gluttony's adventure copy
 		# beside the story's); portals are weighed below
@@ -1661,6 +1678,8 @@ func _show_native_world(name: String) -> void:
 			listed = true
 		for e: Array in actor_apps[actor][7]:
 			_attach_stand_in(g, piece, app, e, true)  # the world's own: a stand-in where it cannot be drawn
+		if not (actor_apps[actor][16] as Array).is_empty():
+			emitters.call("put_on", g, piece, app, actor_apps[actor][16])
 		if actor_apps[actor][14]:
 			start_waiting.append(piece)
 		if actor_apps[actor][10]:  # the slab is not drawn; the piece stays to be pointed at
@@ -1730,6 +1749,12 @@ func _show_native_world(name: String) -> void:
 		world_box.add_child(lit)
 	var lit := _place_game_lights(g, root, game_lights)
 	_add_stand_ins(g, root, particle_marks)
+	for m: Dictionary in ambient_marks:
+		var tags: Dictionary = m.get("tags", {})
+		var sound := String(g.call("sno_name", 5, int(m.get("handle", -1))))
+		if not sound.is_empty() and not _of_other_mode(tags, adventure_mode):
+			emitters.call("add", "AmbientSound\\%s.ams" % sound, root, Transform3D(_basis_of(m["rotation"]), m["position"]),
+					float(tags.get(0x88000, 0.0)), String(m.get("quest_range", "")))
 	_language_row(g)
 	_loading_tick(0.92)
 	_stop_ahead()
@@ -2194,6 +2219,8 @@ func effect_at(file: String, at: Vector3, yaw := 0.0, scale := 1.0, quiet := fal
 				if piece != null:
 					node.emit_from(piece)
 				node.start()
+		if emitters != null and not quiet:
+			emitters.call("put_on", g, piece if piece != null else root, app if piece != null else "", EmittersLib.standing(info))
 		_standing_groups(g, root, file, info, app)
 	if root.get_child_count() == 0 and not root.has_meta("effect_group"):
 		root.queue_free()
@@ -2620,6 +2647,8 @@ func _resolve_adventures(g: Object, world: String, marks: Array) -> Array:
 		if int(m.get("type", -1)) != MARKER_ADVENTURE or int(m.get("group", -1)) != LevelAreas.GROUP_ADVENTURE \
 				or m.has("adventure"):  # (one within an adventure, as gizmo locations take them: left)
 			out.append(m)
+			continue
+		if _of_other_mode(m.get("tags", {}), adventure_mode):
 			continue
 		var rng := RandomNumberGenerator.new()
 		rng.seed = base ^ int(m.get("hash", 0)) * 2654435761
@@ -3252,6 +3281,7 @@ var script_view: Node = null        # the scripts' camera and fades (script_view
 var effect_groups: Node = null      # the scripts' effect groups (effect_groups.gd)
 var weather: Node = null            # the world's weather (weather.gd)
 var ropes: Node = null              # ropes between actors (ropes.gd)
+var emitters: Node = null           # ambient sounds with a place (emitters.gd)
 const BrainsLib := preload("res://viewer/brains.gd")
 var brains: RefCounted = null          # monster brains (brains.gd), for the native game
 var monster_brains := {}
@@ -3262,6 +3292,7 @@ var quests: RefCounted = null       # the hero's story: quests, their steps and 
 var scripting: Node = null          # the world's scripts and spawners (scripting.gd)
 var script_entries: Array = []      # the world's markers with actors: {"m", "piece"} for scripting
 const SfxLib := preload("res://viewer/sfx.gd")
+const EmittersLib := preload("res://viewer/emitters.gd")
 const LootLib := preload("res://viewer/loot.gd")
 const MenusLib := preload("res://viewer/menus.gd")
 const GameTextLib := preload("res://viewer/game_text.gd")
@@ -5080,9 +5111,42 @@ func _speed_roll(player: AnimationPlayer) -> float:
 ## Hit. The formulas see skill level 1. Its projectiles and effects come later.
 ## Powers whose cast errors are not told until a time (hydra part 2, 2.6: a form's bar changing, 1 s).
 var cast_quiet := {}
-func _cast_status(power: String, text: String) -> void:
+func _cast_status(power: String, text: String, warning := 0) -> void:
 	if float(cast_quiet.get(power, 0.0)) <= _now():
 		_status(text)
+		warn(warning)
+
+
+## What the hero says when something cannot be done: the class's own warning sounds (d3sno cov_tags, actor
+## tags 0x10221..0x10244). Ours: which refusal says which, and that the next waits WARN_REST seconds after
+## the last one's end.
+const WARN_NO_ROOM := 0x10221         # Can't Pickup
+const WARN_CANT := 0x10222            # Can't Use
+const WARN_LIFE := 0x10224            # Not Enough Health
+const WARN_RESOURCE := 0x10225        # Not Enough Resource
+const WARN_RESOURCE2 := 0x10226       # Not Enough Secondary Resource
+const WARN_REQUIREMENTS := 0x10229    # Item Requirements
+const WARN_CHARGES := 0x1022A         # Not Enough Charges
+const WARN_COOLDOWN := 0x10230        # In Cooldown
+const WARN_AREA := 0x10232            # Unusable In Area
+const WARN_GOLD := 0x10233            # Insufficient Funds
+const WARN_LEVEL := 0x10234           # Item Level
+const WARN_CLASS := 0x10235           # Item Class
+const WARN_UNIDENTIFIED := 0x10237    # Item Unidentified
+const WARN_NO_POTIONS := 0x10239      # Out of Potions
+const WARN_SHARDS := 0x10241          # Insufficient Funds Special Currency
+const WARN_POTION := 0x10244          # Potion in Cooldown
+const WARN_REST := 1.5
+var warn_after := 0.0
+func warn(tag: int) -> void:
+	var g := _native_game()
+	if tag == 0 or g == null or audio == null or hero_dead or current_hero.is_empty() or _now() < warn_after:
+		return
+	var tags: Dictionary = (g.call("actor_info", player_choice) as Dictionary).get("sno_tags", {})
+	var sound := String(g.call("sno_name", 40, int(tags.get(tag, -1)))) if int(tags.get(tag, -1)) > 0 else ""
+	if sound.is_empty():
+		return
+	warn_after = _now() + WARN_REST + float(audio.call("play_sound", "Sound\\%s.snd" % sound))
 
 
 func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
@@ -5095,14 +5159,14 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 	if power.is_empty() or g == null or walker == null or walker_player == null or walk_map == null:
 		return
 	if not skill_unlocked(power):  # a skill the hero's level has not reached
-		_cast_status(power, "%s: %s" % [_skill_name(power), _word_filled("Required Level {c_white}{s1}{/c}", [skill_level(power)])])
+		_cast_status(power, "%s: %s" % [_skill_name(power), _word_filled("Required Level {c_white}{s1}{/c}", [skill_level(power)])], WARN_CANT)
 		return
 	if _hero_busy():
 		return  # a cast plays until its earliest interrupt (braki2 108)
 	var name := _skill_name(power)
 	var now := _now()
 	if float(skill_ready.get(power, 0.0)) > now:
-		_cast_status(power, _word("This skill is not ready."))
+		_cast_status(power, _word("This skill is not ready."), WARN_COOLDOWN)
 		return
 	var warnings := []
 	SkillsLib.attacks_per_second = attacks_per_second()
@@ -5119,19 +5183,19 @@ func _cast(i: int, at: Vector2, target: Node3D = null) -> void:
 		cost = 0.0
 	var secondary := _pays_secondary(g, power)  # Discipline skills pay Discipline (braki2 110)
 	if needs > _pool(secondary) + 0.001:
-		_cast_status(power, _word("Not enough %s to use this skill." % _pool_name(secondary)))
+		_cast_status(power, _word("Not enough %s to use this skill." % _pool_name(secondary)), WARN_RESOURCE2 if secondary else WARN_RESOURCE)
 		return
 	# its charges, its life cost and its free-cast-only flag (braki2 111)
 	var charge_cost := int(_charge_spec(g, power)[0])
 	if charge_cost > 0 and charges_left(g, power) < charge_cost:
-		_cast_status(power, _word("This skill is not ready."))
+		_cast_status(power, _word("This skill is not ready."), WARN_CHARGES)
 		return
 	if SkillsLib.value(g, power, TAG_COST_ONLY_FREE_CAST, 1, []) != 0.0 and not _free_cast(g, power):
-		_cast_status(power, _word("You cannot do that right now."))
+		_cast_status(power, _word("You cannot do that right now."), WARN_CANT)
 		return
 	var life_cost := _health_cost(g, power)
 	if life_cost > 0.0 and life - life_cost < 1.0:
-		_cast_status(power, _word("Not enough %s to use this skill." % "Life"))
+		_cast_status(power, _word("Not enough %s to use this skill." % "Life"), WARN_LIFE)
 		return
 	var stages := SkillsLib.combo_stages(g, power)
 	var stage := -1
@@ -7102,6 +7166,7 @@ func _channel_tick() -> void:
 	var secondary := bool(channel.get("secondary", false))
 	if not channel_pay(String(channel["power"])):
 		_status(_word("Not enough %s to use this skill." % _pool_name(secondary)))
+		warn(WARN_RESOURCE2 if secondary else WARN_RESOURCE)
 		_end_channel()
 		return
 	channel_lockout = now + float(channel["tick"])
@@ -7469,6 +7534,7 @@ func _open_portal() -> void:
 		return
 	if _town_portal_barred(g):
 		_status("%s: %s" % [_word("Town Portal"), "not allowed here"])
+		warn(WARN_AREA)
 		return
 	if _boss_fight_holds():
 		_status("%s: %s" % [_word("Town Portal"), "not during a boss fight"])
@@ -7744,6 +7810,7 @@ func _portal_piece_at(g: Object, at: Vector3, facing: float, side: String, openi
 	walker.get_parent().add_child(piece)
 	for e: Array in _standing_particles(info):
 		_attach_stand_in(g, piece, app, e)
+	emitters.call("put_on", g, piece, app, EmittersLib.standing(info))
 	portal_piece = piece
 	_actor_comes(piece)  # pointed at and clicked
 	var anims := _native_anim_items(actor, info).filter(func(i: Dictionary) -> bool: return i["map"] == "default")
@@ -8652,9 +8719,9 @@ func _arm_hero(g: Object, piece: Node3D, app: String) -> int:
 				break
 		if trail.is_empty():  # the game's switcher, by the weapon's damage (the item in that hand)
 			var kind := "physical"
-			for slot: int in [3, 4]:
-				if equipped.has(slot) and String(look_of(equipped[slot]).get("actor", "")) == actor:
-					kind = _weapon_element(equipped[slot])
+			var slot := 3 if hand[0] == "hp_rightweapon" or not equipped.has(4) else 4
+			if equipped.has(slot):
+				kind = _weapon_element(equipped[slot])
 			trail = _switcher_trail(g, kind)
 		if not trail.is_empty():
 			var points_of: Array = Attachments.native_json(
@@ -10676,6 +10743,7 @@ func spawn_monster(actor: String, at: Vector3, rise := true) -> Node3D:
 	_move_body(piece)
 	for e: Array in _standing_particles(info):  # its glow, flames, smoke, as a placed one has them
 		_attach_stand_in(g, piece, app, e)
+	emitters.call("put_on", g, piece, app, EmittersLib.standing(info))
 	if _starts_effects(info):
 		_start_effects.call_deferred(piece)  # (once it stands where the caller puts it)
 	var walk := _tagged_animation(info, MOVING_TAGS)
@@ -12558,7 +12626,7 @@ func _reward(g: Object, piece: Node3D) -> void:
 	var no_drop := float(_monster_spawns(g, String(piece.get_meta("actor", ""))).get("no_drop_scale", 1.0))
 	var rolled := _drop_treasure.bind(g, gives, piece.position, no_drop,
 			not (rank in [ElitesLib.CHAMPION, ElitesLib.RARE, ElitesLib.UNIQUE, ElitesLib.BOSS]),
-			{"lootee_rank": rank, "lootee_actor": String(piece.get_meta("actor", "")).get_file().get_basename()})
+			{"lootee_rank": "" if rank == ElitesLib.MINION else rank, "lootee_actor": String(piece.get_meta("actor", "")).get_file().get_basename()})
 	if live_reader.open():  # rolled a moment after the blow (up to 20 ms), long before it falls (DROP_DELAY)
 		get_tree().create_timer(ROLL_AFTER).timeout.connect(rolled)
 	else:
@@ -13552,6 +13620,7 @@ func _take(piece: Node3D, auto := false) -> void:
 		if not add_carried(d["item"]):
 			if not auto or not piece.has_meta("pick_failed"):
 				_status(_word("Not enough Inventory space to complete this operation."))
+				warn(WARN_NO_ROOM)
 			piece.set_meta("pick_failed", true)
 			return
 		_status(String(piece.get_meta("loot_name", "")))
@@ -14924,6 +14993,46 @@ func _find_waypoints(g: Object, world: String, scenes: Array, marks: Array) -> v
 var area_boxes: Array = []  # [AABB, level area path, scene path, music, ambience, level areas by slot, nodes by slot, XP density, no distribution, no LOS] of the world shown
 var marker_effects: Array = []  # [effect group, place, quest range]: the world's effect markers not played yet
 const MARKER_EFFECT_REACH := 80.0  # (ours)
+const MARKER_AUDIO_VOLUME := 4
+const MARKER_AMBIENT_SOUND := 6
+var sound_zones: Array = []  # the world's audio volumes (_sound_zone), in the markers' order
+var sound_zone := {}         # the one the hero is in
+
+
+## An audio-volume marker (type 4) as {"at", "turn", "radius" (a sphere; else 0), "half" (a box's half sizes),
+## "music", "ambient", "reverb", "effect" ("" what it leaves to the scene)}, by its tags 0x87000..0x87105 with their defaults (d3sno
+## cov_tags); shape 2 is taken as the sphere (the markers with a Radius and no box carry it). Not done: a
+## volume linked to a chest, silent once that chest is open.
+static func _sound_zone(g: Object, m: Dictionary) -> Dictionary:
+	var tags: Dictionary = m.get("tags", {})
+	var file := func(tag: int, group: int, form: String) -> String:
+		var h := int(tags.get(tag, -1))
+		var known := String(g.call("sno_name", group, h)) if h > 0 else ""
+		return form % known if not known.is_empty() else ""
+	var turn: Variant = m.get("rotation", Quaternion.IDENTITY)
+	return {"at": m["position"], "turn": Basis(turn) if turn is Quaternion else Basis.IDENTITY,
+			"range": String(m.get("quest_range", "")),
+			"radius": float(tags.get(0x87101, 15.0)) if int(tags.get(0x87100, 1)) == 2 else 0.0,
+			"half": Vector3(float(tags.get(0x87102, 1.0)), float(tags.get(0x87103, 1.0)), float(tags.get(0x87104, 1.0))),
+			"music": file.call(0x87000, 62, "Music\\%s.mus"), "ambient": file.call(0x87002, 5, "AmbientSound\\%s.ams"),
+			"reverb": file.call(0x87003, 60, "Reverb\\%s.rev"), "effect": file.call(0x87105, 14, "EffectGroup\\%s.efg")}
+
+
+static func _in_sound_zone(z: Dictionary, p: Vector3) -> bool:
+	var d: Vector3 = p - (z["at"] as Vector3)
+	if float(z["radius"]) > 0.0:
+		return d.length() <= float(z["radius"])
+	d = (z["turn"] as Basis).orthonormalized().inverse() * d
+	var half: Vector3 = z["half"]
+	return absf(d.x) <= half.x and absf(d.y) <= half.y and absf(d.z) <= half.z
+
+
+## The first audio volume that holds a place ({} none).
+func _sound_zone_at(p: Vector3) -> Dictionary:
+	for z: Dictionary in sound_zones:
+		if _in_sound_zone(z, p) and (String(z["range"]).is_empty() or _range_holds(z["range"])):
+			return z
+	return {}
 
 
 ## The effect groups the world's markers name (type 31), each once, when the hero is near and its quest range holds.
@@ -14973,12 +15082,24 @@ func _check_area(delta: float) -> void:
 	_area_wait = 0.25
 	var e := _scene_box_at(walker.position)
 	hero_no_los = e.size() > 9 and bool(e[9])  # (braki2 410)
+	# the music, ambience and reverb follow the scene the hero stands in (braki 67): its scene
+	# specification's, else the world's (audio.gd scene_sound); the audio volume the hero is in goes before
+	# the scene's in each of the three that it names
+	if world_sound_on:
+		var zone := _sound_zone_at(walker.position)
+		if zone != sound_zone:
+			sound_zone = zone
+			if not String(zone.get("effect", "")).is_empty() and effect_groups != null:
+				effect_groups.call("play", String(zone["effect"]), walker, walker.position)
+		var own := ["music", "ambient", "reverb"].map(func(k: String) -> String: return String(zone.get(k, "")))
+		if e.size() > 10:
+			for i in 3:
+				if String(own[i]).is_empty():
+					own[i] = String(e[[3, 4, 10][i]])
+		if e.size() > 10 or not zone.is_empty():
+			audio.call("scene_sound", own[0], own[1], own[2])
 	if e.is_empty():
 		return
-	# the music and ambience follow the scene the hero stands in (braki 67): its scene specification's,
-	# else the world's (audio.gd scene_sound)
-	if e.size() > 4 and world_sound_on:
-		audio.call("scene_sound", String(e[3]), String(e[4]))
 	if current_hero.is_empty() or scripting.get("g") == null:
 		return
 	if String(e[2]) != hero_scene:
@@ -19348,14 +19469,17 @@ func identify(item: Dictionary) -> void:
 func equip(item: Dictionary, want_slot := -1) -> void:
 	if int(item.get("unidentified", 0)) == 1:
 		_status(_word("You cannot equip unidentified items."))
+		warn(WARN_UNIDENTIFIED)
 		return
 	var slots := _slots_for(item)
 	if slots.is_empty():
 		_status(_word("You do not meet the requirements to equip that item."))
+		warn(WARN_CLASS)
 		return
 	if int(item.get("required_level", 0)) > hero_level and not bool(_gem("no_level_requirement", [item], false)) \
 			and int(item.get("no_level", 0)) == 0:
 		_status(_word("You do not meet the required level to equip that item."))
+		warn(WARN_LEVEL)
 		return
 	var slot: int = slots[0]
 	for s: int in slots:
@@ -19675,6 +19799,7 @@ func _drink_potion() -> void:
 	var potions := _carried_potions()
 	if potions.is_empty():
 		_status("%s: 0" % _word("Health Potion"))
+		warn(WARN_NO_POTIONS)
 		return
 	use_carried(potions[0]["item"])
 	_show_potion()

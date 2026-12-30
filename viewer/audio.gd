@@ -11,7 +11,23 @@ extends Node
 const SAMPLE_RATE := 44100.0
 const TICK := 1.0 / 60.0
 const SILENT_DB := -60.0
-const BUS_VOLUME := { "Music": -4.0, "Ambience": -8.0, "Voice": 0.0, "Effects": -2.0 }
+const BUS_VOLUME := { "Music": -4.0, "Ambience": -2.0, "Voice": 0.0, "Effects": -2.0 }
+## The bus a sound (.snd) plays on, by its record's type (an effect, music, narration, ambience, interface).
+const TYPE_BUS: Array[String] = ["Effects", "Music", "Voice", "Ambience", "Effects"]
+const TYPE_AMBIENT := 3
+## Ducking (braki2 416): while a sound with a duck amount below 0 plays, a global level goes down to the
+## deepest such amount at 12 dB a second, and back at 9; it lowers what neither is of the ambient type, ducks
+## others itself nor has its "not ducked" flag. The lowered ones play on their bus's "…Ducked" branch.
+const DUCK_DOWN := 12.0
+const DUCK_BACK := 9.0
+const DUCKED := "Ducked"
+const VOICE_DUCK := -7.0  # a spoken line, played from its bank: the amount of nearly every dialogue record
+const WORLD_BUS := "AmbienceWorld"  # ambient sounds with a place: with the reverb, unlike the background
+const PLACED_BUS := "EffectsWorld"  # effects with a place: so too, unlike the interface's
+const DUCKED_BUSES: Array[String] = ["Music", "Voice", "Effects", PLACED_BUS]
+var duckers: Array = []      # the players looked at for ducking (sfx.gd and emitters.gd add theirs)
+var duck_level := 0.0
+var play_near := Callable()  # (sound, random row): a random ambient sound at a place around the hero (main.gd)
 
 var g: Object = null
 ## (kind, name, then) -> whether the file is still to be read, `then` called once it is (live_reader.gd
@@ -49,6 +65,11 @@ func _ready() -> void:
 	voice_player = _player("Voice")
 	for i in 4:
 		effect_players.append(_player("Effects"))
+	_branch(PLACED_BUS, "Effects")
+	for b: String in DUCKED_BUSES:
+		_branch(b + DUCKED, b)
+	duckers.append_array(effect_players)
+	duckers.append(voice_player)
 
 
 func _player(bus: String) -> AudioStreamPlayer:
@@ -64,6 +85,90 @@ func _player(bus: String) -> AudioStreamPlayer:
 	return p
 
 
+## A bus that plays into another.
+func _branch(bus: String, into: String) -> void:
+	if AudioServer.get_bus_index(bus) == -1:
+		AudioServer.add_bus()
+		AudioServer.set_bus_name(AudioServer.bus_count - 1, bus)
+		AudioServer.set_bus_send(AudioServer.bus_count - 1, into)
+
+
+func world_bus() -> void:
+	_branch(WORLD_BUS, "Ambience")
+
+
+## The bus for a sound's record; `placed`: it has a place in the world.
+static func bus_for(info: Dictionary, placed := false) -> String:
+	var type := int(info.get("type", 0))
+	var bus: String = TYPE_BUS[type] if type >= 0 and type < TYPE_BUS.size() else "Effects"
+	if type == TYPE_AMBIENT:
+		return WORLD_BUS if placed and AudioServer.get_bus_index(WORLD_BUS) != -1 else bus
+	if placed and bus == "Effects":
+		bus = PLACED_BUS
+	return bus if float(info.get("duck", 0.0)) < 0.0 or int(info.get("flags", 0)) & SND_NOT_DUCKED else bus + DUCKED
+
+
+func _duck(delta: float) -> void:
+	var deepest := 0.0
+	for p: Node in duckers:
+		if is_instance_valid(p) and bool(p.get("playing")):
+			deepest = minf(deepest, float(p.get_meta("duck", 0.0)))
+	var next := duck_toward(duck_level, deepest, delta)
+	if next == duck_level:
+		return
+	duck_level = next
+	for b: String in DUCKED_BUSES:
+		var at := AudioServer.get_bus_index(b + DUCKED)
+		if at != -1:
+			AudioServer.set_bus_volume_db(at, duck_level)
+
+
+static func duck_toward(level: float, deepest: float, delta: float) -> float:
+	if deepest < 0.0 and deepest < level:
+		return maxf(deepest, level - DUCK_DOWN * delta)
+	return minf(minf(deepest, 0.0), level + DUCK_BACK * delta)
+
+
+## The reverb of the place the hero stands in (.rev), on the sounds that have a place. The files hold the
+## usual environmental reverb properties; what the engine's reverb makes of them is ours: its feedback from
+## the decay time (its delay lines are about 0.031 s long), its damping from the decay of the high notes, its
+## strength from the room's and the late reverb's levels; no early reflections of their own.
+const REVERB_LINE := 0.031
+const REVERB_LEAST := 0.01
+var reverb_file := ""
+var world_reverb := ""
+var reverbs: Array[AudioEffectReverb] = []
+
+
+static func reverb_values(info: Dictionary) -> Dictionary:
+	var wet := db_to_linear(float(info.get("room", -100.0)) + float(info.get("reverb", 0.0)))
+	var decay := clampf(float(info.get("decay_time", 1.0)), 0.1, 10.0)
+	return {"wet": clampf(wet, 0.0, 0.7), "room_size": clampf((pow(10.0, -3.0 * REVERB_LINE / decay) - 0.7) / 0.28, 0.0, 1.0),
+			"damping": clampf(1.0 - float(info.get("decay_hf_ratio", 1.0)), 0.0, 1.0),
+			"spread": clampf(float(info.get("diffusion", 1.0)), 0.0, 1.0),
+			"predelay_msec": clampf(float(info.get("reverb_delay", 0.02)) * 1000.0, 20.0, 300.0)}
+
+
+func set_reverb(file: String) -> void:
+	if g == null or file == reverb_file:
+		return
+	reverb_file = file
+	if reverbs.is_empty():
+		world_bus()
+		for b: String in [PLACED_BUS, WORLD_BUS]:
+			var fx := AudioEffectReverb.new()
+			fx.predelay_feedback = 0.0
+			fx.dry = 1.0
+			AudioServer.add_bus_effect(AudioServer.get_bus_index(b), fx, 0)
+			reverbs.append(fx)
+	var values := reverb_values(scene_info("reverb", file))
+	var heard: bool = values["wet"] >= REVERB_LEAST
+	for i in reverbs.size():
+		for k: String in values:
+			reverbs[i].set(k, values[k])
+		AudioServer.set_bus_effect_enabled(AudioServer.get_bus_index([PLACED_BUS, WORLD_BUS][i]), 0, heard)
+
+
 ## Starts the music and ambience a world names (world_info "music" and "ambient").
 ## The world's music and ambience read and the ambience decoded ahead (no node touched: main.gd runs
 ## it on a thread while the loading screen draws); start_world then finds the stream cached.
@@ -74,10 +179,10 @@ func prepare_world(game: Object, world: Dictionary) -> void:
 	var background := String(info.get("background", ""))
 	prepared = {}
 	if not background.is_empty():
-		prepared[background] = sound_stream(background)
+		prepared[background] = background_pick(background)
 
 
-var prepared: Dictionary = {}  # ambience sound -> its stream, decoded by prepare_world
+var prepared: Dictionary = {}  # ambience sound -> its background_pick, decoded by prepare_world
 
 
 func menu_music(game: Object) -> void:
@@ -98,33 +203,64 @@ func start_world(game: Object, world: Dictionary) -> void:
 	stop()
 	g = game
 	var mus := String(world.get("music", ""))
-	music = g.call("music_info", mus) if not mus.is_empty() else {}
+	var own: Dictionary = g.call("music_info", mus) if not mus.is_empty() else {}
+	if loops(own):
+		music = own
+	else:
+		overlay = own
+	_intro(String(world.get("intro_music", "")), world.get("intro_cooldown", Vector2.ZERO))
 	var ams := String(world.get("ambient", ""))
 	ambient = g.call("ambient_info", ams) if not ams.is_empty() else {}
 	world_music = mus
 	world_ambient = ams
 	music_file = mus
 	ambient_file = ams
-	if not music.get("entries", []).is_empty():
+	world_reverb = String(world.get("reverb", ""))
+	set_reverb(world_reverb)
+	if not _playlist().get("entries", []).is_empty():
 		music_wait = 0.0
 	var background := String(ambient.get("background", ""))
 	if not background.is_empty():
-		var s: AudioStream = prepared[background] if prepared.has(background) else sound_stream(background)
+		var pick: Dictionary = prepared[background] if prepared.has(background) else background_pick(background)
 		prepared = {}
-		if s != null:
-			_loop(s)
-			ambient_player.stream = s
+		if not pick.is_empty():
+			ambient_player.stream = pick["stream"]
+			ambient_player.volume_db = float(pick["volume_db"])
+			ambient_player.pitch_scale = float(pick["pitch"])
 			ambient_player.play()
+	_restart_randoms()
+
+
+func _restart_randoms() -> void:
 	for i in 2:
-		random_wait[i] = _random_period(i)
+		random_wait[i] = random_period(ambient, i)
+	fixed_wait = fixed_first(ambient)
+
+
+## The world's intro music (its Environment's), once as the hero comes in, before the world's own; not again
+## until its cool-down, a time between its two, has passed.
+var intro_until := {}  # intro music -> when it may play again (seconds)
+
+
+func _intro(file: String, cooldown: Vector2) -> void:
+	var now := Time.get_ticks_msec() / 1000.0
+	if file.is_empty() or now < float(intro_until.get(file, -1.0)):
+		return
+	var info := scene_info("music", file)
+	if info.get("entries", []).is_empty():
+		return
+	overlay_next = overlay
+	intro_until[file] = now + randf_range(cooldown.x, maxf(cooldown.x, cooldown.y))
+	overlay = info
+	intro_on = true
 
 
 ## The music and ambience follow the scene the hero stands in (braki 67): its scene specification's
 ## music and ambience, a field left empty keeping the world's. Asking for the music already playing does
 ## nothing; another fades the current one out over SCENE_FADE and starts its own playlist; another
 ## ambience fades the background loop over SCENE_FADE (out, then the new one in: ours, the game cross-fades)
-## and restarts the two random-sound timers. Audio-volume markers (type 4), positional ambient markers
-## (type 6), reverb and overlay (non-looping) music are not done.
+## and restarts the two random-sound timers. A music that does not loop (its flag 0 off) plays each of its
+## entries once over the looping one, which comes back after it.
 const SCENE_FADE := 2.0
 var world_music := ""     # the world's own music and ambience files
 var world_ambient := ""
@@ -146,9 +282,10 @@ func scene_info(kind: String, file: String) -> Dictionary:
 	return scene_infos[key]
 
 
-func scene_sound(mus: String, ams: String) -> void:
+func scene_sound(mus: String, ams: String, rev := "") -> void:
 	if menu_on or g == null:
 		return
+	set_reverb(rev if not rev.is_empty() else world_reverb)
 	var want_music := mus if not mus.is_empty() else world_music
 	var want_ambient := ams if not ams.is_empty() else world_ambient
 	if want_music != music_file:
@@ -156,13 +293,30 @@ func scene_sound(mus: String, ams: String) -> void:
 			return  # being read: changed at a next asking
 		music_file = want_music
 		var next := scene_info("music", want_music)
+		if not loops(next) and not next.get("entries", []).is_empty():
+			overlay_next = {}
+			if next == overlay:
+				return  # it still plays
+			overlay = next
+			intro_on = false
+			next = music
+		elif intro_on and not overlay.is_empty():  # a world's intro music plays out first
+			music = next
+			return
+		else:
+			if next == music and not music.is_empty():
+				return  # the looping one asked for again: it plays, or is back once the overlay has ended
+			overlay = {}
+		music_at = -1
+		music_count = 0
+		music_next = {}
 		if music_player.playing:
 			_fade_music(SILENT_DB, SCENE_FADE)
 			fade.tween_callback(music_player.stop)
 		music = next
 		music_end = -1.0
 		# (the next starts just after the old one's fade has stopped it)
-		music_wait = SCENE_FADE + 0.25 if not next.get("entries", []).is_empty() else -1.0
+		music_wait = SCENE_FADE + 0.25 if not _playlist().get("entries", []).is_empty() else -1.0
 	if want_ambient != ambient_file:
 		if fetch.is_valid() and bool(fetch.call("ambient", want_ambient, Callable())):
 			return
@@ -172,9 +326,8 @@ func scene_sound(mus: String, ams: String) -> void:
 			return  # being read: changed at a next asking (main.gd asks four times a second)
 		ambient_file = want_ambient
 		ambient = next_ambient
-		var s: AudioStream = sound_stream(background) if not background.is_empty() else null
-		if s != null:
-			_loop(s)
+		var pick := background_pick(background)
+		var s: AudioStream = pick.get("stream")
 		if ambient_fade != null:
 			ambient_fade.kill()
 		ambient_fade = create_tween()
@@ -185,11 +338,11 @@ func scene_sound(mus: String, ams: String) -> void:
 			ambient_player.stream = s
 			if s != null:
 				ambient_player.volume_db = SILENT_DB
+				ambient_player.pitch_scale = float(pick["pitch"])
 				ambient_player.play())
 		if s != null:
-			ambient_fade.tween_property(ambient_player, "volume_db", 0.0, SCENE_FADE / 2.0)
-		for i in 2:
-			random_wait[i] = _random_period(i)
+			ambient_fade.tween_property(ambient_player, "volume_db", float(pick["volume_db"]), SCENE_FADE / 2.0)
+		_restart_randoms()
 
 
 ## Everything stops, except the menus' music (it goes on through the loading screen).
@@ -198,7 +351,9 @@ func stop() -> void:
 		if p != null:
 			p.stop()
 	random_wait = [-1.0, -1.0]
+	fixed_wait = -1.0
 	ambient = {}
+	set_reverb("")
 	if ambient_fade != null:
 		ambient_fade.kill()
 	if ambient_player != null:
@@ -210,8 +365,15 @@ func stop() -> void:
 	if fade != null:
 		fade.kill()
 	music = {}
+	overlay = {}
+	overlay_next = {}
+	intro_on = false
+	music_at = -1
+	music_count = 0
+	music_next = {}
 	music_end = -1.0
 	music_wait = -1.0
+	music_randoms = [-1.0, -1.0]
 
 
 func toggle_mute() -> bool:
@@ -221,6 +383,7 @@ func toggle_mute() -> bool:
 
 
 func _process(delta: float) -> void:
+	_duck(delta)
 	if music_wait >= 0.0:
 		music_wait -= delta
 		if music_wait < 0.0:
@@ -228,41 +391,121 @@ func _process(delta: float) -> void:
 	elif music_end > 0.0 and music_player.playing and music_player.get_playback_position() >= music_end:
 		music_end = -1.0
 		_fade_out_music()
-	elif music_end < 0.0 and not music_player.playing and not music.is_empty() and (fade == null or not fade.is_running()):
-		music_wait = float(music.get("delay_min", 0.0)) + randf() * float(music.get("delay_delta", 0.0))
+	elif not music_player.playing and not _playlist().is_empty() and (fade == null or not fade.is_running()):
+		var list := _playlist()
+		music_end = -1.0  # (a sample over before its set end)
+		if not overlay.is_empty() and music_count >= (overlay.get("entries", []) as Array).size():
+			overlay = overlay_next  # each of its entries has played: back to the looping one
+			overlay_next = {}
+			intro_on = false
+			music_at = -1
+			music_count = 0
+			music_wait = 0.0 if not _playlist().get("entries", []).is_empty() else -1.0
+		else:
+			music_wait = float(list.get("delay_min", 0.0)) + randf() * float(list.get("delay_delta", 0.0))
 	for i in 2:
 		if random_wait[i] >= 0.0:
 			random_wait[i] -= delta
 			if random_wait[i] < 0.0:
-				var r: Array = ambient.get("random", [])
-				play_sound(String(r[i].get("sound", "")))
-				random_wait[i] = _random_period(i)
+				_play_random((ambient.get("random", []) as Array)[i])
+				random_wait[i] = random_period(ambient, i)
+		if music_randoms[i] >= 0.0 and music_player.playing:  # the playlist's own stray sounds
+			music_randoms[i] -= delta
+			if music_randoms[i] < 0.0:
+				var rows: Array = _playlist().get("random", [])
+				if i < rows.size():
+					play_sound(String(rows[i].get("sound", "")))
+				music_randoms[i] = random_period(_playlist(), i)
+	if fixed_wait >= 0.0:
+		fixed_wait -= delta
+		if fixed_wait < 0.0:
+			play_sound(String(ambient.get("fixed", "")))
+			fixed_wait = maxf(0.1, float(ambient.get("interval_length", 0.0)))
 
 
-func _random_period(i: int) -> float:
-	var r: Array = ambient.get("random", [])
+var fixed_wait := -1.0
+
+
+## A random ambient sound: at a place around the hero when its record says how far (its radius), else 2D.
+func _play_random(r: Dictionary) -> void:
+	if play_near.is_valid() and float(r.get("radius_min", 0.0)) + float(r.get("radius_delta", 0.0)) > 0.0:
+		play_near.call(String(r.get("sound", "")), r)
+	else:
+		play_sound(String(r.get("sound", "")))
+
+
+## A place around `at` at a random sound's distance (its radius: a minimum and a random share of its delta).
+static func around(at: Vector3, r: Dictionary) -> Vector3:
+	var far := float(r.get("radius_min", 0.0)) + randf() * float(r.get("radius_delta", 0.0))
+	return at + Vector3(far, 0, 0).rotated(Vector3(0, 0, 1), randf() * TAU)
+
+
+## Seconds before an ambience's fixed-interval sound first plays (its offset); -1 without one.
+static func fixed_first(info: Dictionary) -> float:
+	return maxf(0.0, float(info.get("interval_offset", 0.0))) if not String(info.get("fixed", "")).is_empty() else -1.0
+
+
+static func random_period(info: Dictionary, i: int) -> float:
+	var r: Array = info.get("random", [])
 	if i >= r.size() or String(r[i].get("sound", "")).is_empty():
 		return -1.0
 	return maxf(1.0, float(r[i].get("period_min", 0.0)) + randf() * float(r[i].get("period_delta", 0.0)))
 
 
 var music_next := {}  # the entry drawn, its sample being read
+var overlay := {}      # a music that does not loop, played over `music` (music_info)
+var overlay_next := {} # and the one after it (a world's own that does not loop, after its intro)
+var intro_on := false  # the overlay is the world's intro music
+var music_at := -1     # the entry played last
+var music_count := 0   # entries played since the playlist began
+var music_fade := 2.0  # seconds the current entry fades out over
+var music_randoms: Array[float] = [-1.0, -1.0]
+const MUS_LOOPS := 1
+const MUS_SHUFFLE := 2
+const MUS_NOT_DUCKED := 4
+
+
+static func loops(info: Dictionary) -> bool:
+	return info.is_empty() or int(info.get("flags", MUS_LOOPS)) & MUS_LOOPS != 0
+
+
+func _playlist() -> Dictionary:
+	return overlay if not overlay.is_empty() else music
+
+
+## The entry after `last` (-1 none yet) of a playlist of `count`: at random, not the same twice running,
+## when it shuffles, else the next in order (as one that does not loop always goes: ours).
+static func next_entry(flags: int, count: int, last: int) -> int:
+	if count <= 1:
+		return 0
+	if flags & MUS_SHUFFLE == 0:
+		return (last + 1) % count
+	if last < 0:
+		return randi() % count
+	return (last + 1 + randi() % (count - 1)) % count
 
 
 func _next_music() -> void:
-	var entries: Array = music.get("entries", [])
+	var list := _playlist()
+	var entries: Array = list.get("entries", [])
 	if entries.is_empty():
 		return
-	var e: Dictionary = music_next if not music_next.is_empty() and entries.has(music_next) else entries[randi() % entries.size()]
+	var e: Dictionary = music_next if not music_next.is_empty() and entries.has(music_next) \
+			else entries[next_entry(MUS_SHUFFLE if menu_on else int(list.get("flags", 0)) if overlay.is_empty() else 0, entries.size(), music_at)]
 	music_next = {}
 	if fetch.is_valid() and bool(fetch.call("sample", "%s|%d" % [String(e.get("bank", "")), int(e.get("sample_hash", 0))], Callable())):
 		music_next = e
 		music_wait = 0.1  # being read: looked at again
 		return
 	var s := sample_stream(String(e.get("bank", "")), int(e.get("sample_hash", 0)))
+	music_at = entries.find(e)
+	music_count += 1
 	if s == null:
-		music_wait = 5.0
+		music_wait = 5.0 if overlay.is_empty() else -1.0
 		return
+	if music_count == 1:
+		for i in 2:
+			music_randoms[i] = random_period(list, i)
 	var length := s.get_length()
 	var start := (float(e.get("start_min", 0)) + randf() * float(e.get("start_delta", 0))) / SAMPLE_RATE
 	if start >= length - 5.0:
@@ -270,7 +513,9 @@ func _next_music() -> void:
 	var end := float(e.get("end", 0)) / SAMPLE_RATE
 	var fade_out := float(e.get("fade_out_time", 0)) * TICK
 	music_end = (end if end > start else length) - fade_out
-	music_volume = float(music.get("volume_db", 0.0)) + float(e.get("volume_db", 0.0))
+	music_fade = maxf(fade_out, 0.05)
+	music_player.bus = "Music" if int(list.get("flags", 0)) & MUS_NOT_DUCKED else "Music" + DUCKED
+	music_volume = float(list.get("volume_db", 0.0)) + float(e.get("volume_db", 0.0))
 	music_player.stream = s
 	var fade_in := float(e.get("fade_in_time", 0)) * TICK
 	music_player.volume_db = SILENT_DB if fade_in > 0.0 else music_volume
@@ -280,7 +525,7 @@ func _next_music() -> void:
 
 
 func _fade_out_music() -> void:
-	_fade_music(SILENT_DB, 2.0)
+	_fade_music(SILENT_DB, music_fade)
 	fade.tween_callback(music_player.stop)
 
 
@@ -332,6 +577,12 @@ func _start(p: Node, pick: Dictionary, gain_db := 0.0, offset := 0.0) -> void:
 	var volume := float(pick["volume_db"]) + gain_db
 	p.set("pitch_scale", float(pick["pitch"]))
 	p.set_meta("volume", volume)
+	var info: Dictionary = pick.get("info", {})
+	p.set_meta("duck", float(info.get("duck", 0.0)))
+	p.set("bus", bus_for(info, p is AudioStreamPlayer3D))
+	p.set_meta("busy", Time.get_ticks_msec() + int(1000.0 * float(pick["delay"])))
+	if offset <= 0.0 and int(info.get("flags", 0)) & SND_RANDOM_START and pick["stream"] != null:
+		offset = randf() * (pick["stream"] as AudioStream).get_length()
 	var fade_in := float(pick["fade_in"])
 	p.set("volume_db", SILENT_DB if fade_in > 0.0 else volume)
 	var go := func() -> void:
@@ -367,6 +618,7 @@ func play_voice(s: AudioStream) -> void:
 	voice_player.stop()
 	if s != null:
 		voice_player.stream = s
+		voice_player.set_meta("duck", VOICE_DUCK)
 		voice_player.play()
 
 
@@ -384,6 +636,7 @@ const SND_NOT_NEAR := 1 << 5
 const SND_IN_ORDER := 1 << 6
 const SND_NO_REPEAT := 1 << 9
 const SND_RANDOM_START := 1 << 10
+const SND_NOT_DUCKED := 1 << 11
 const SND_NEAR := 25.0  # game units: "not near the player" sounds within it do not play
 var sound_infos := {}   # sound -> sound_info (cached)
 var sound_last := {}    # sound -> the permutation row played last (flag 9)
@@ -497,6 +750,32 @@ static func falloff_gain(info: Dictionary, d: float) -> float:
 			return 1.0 - share
 		_:
 			return db_to_linear(-50.0 * share)
+
+
+## A sound to loop as a background: its sound_pick with the stream looped ({} when none).
+func background_pick(sound: String) -> Dictionary:
+	if sound.is_empty():
+		return {}
+	var pick := sound_pick(sound)
+	if pick.is_empty():
+		var any := _any_stream(sound)
+		if any == null:
+			return {}
+		pick = {"stream": any, "volume_db": float(sound_rules(sound).get("volume", 0.0)), "pitch": 1.0, "info": sound_rules(sound)}
+	pick["stream"] = looped(pick["stream"])
+	return pick
+
+
+var looped_streams := {}  # a stream -> its looping copy
+
+
+## A looping copy of a stream (the stream itself also plays once elsewhere).
+func looped(s: AudioStream) -> AudioStream:
+	if not looped_streams.has(s):
+		var copy: AudioStream = s.duplicate()
+		_loop(copy)
+		looped_streams[s] = copy
+	return looped_streams[s]
 
 
 ## One permutation of a sound, drawn by its record's rules (sound_pick); null when none.

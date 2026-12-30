@@ -132,10 +132,12 @@ func _show(g: Object, path: String) -> void:
 		particle = _weather_particle(g, part)  # put in the world in _process
 	var sound := String(info.get("sound", ""))
 	if sound.ends_with(".snd") and main.get("audio") != null:
-		var s: AudioStream = main.audio.call("sound_stream", sound)
-		if s != null:
-			main.audio.call("_loop", s)
+		var pick: Dictionary = main.audio.call("background_pick", sound)
+		if not pick.is_empty():
+			var s: AudioStream = pick["stream"]
 			player = AudioStreamPlayer.new()
+			player.volume_db = float(pick["volume_db"])
+			player.pitch_scale = float(pick["pitch"])
 			player.bus = "Effects" if AudioServer.get_bus_index("Effects") != -1 else "Master"
 			player.stream = s
 			add_child(player)

@@ -24,6 +24,7 @@ const ATTACH_ACTOR := 0
 const ATTACH_PARTICLE := 1
 const ATTACH_LIGHT := 2
 const ATTACH_SOUND := 3
+const ATTACH_AMBIENT := 5
 const ATTACH_EXPLOSION := 6
 const ATTACH_SHAKE := 11
 const ATTACH_VIBRATION := 12
@@ -450,6 +451,16 @@ func _put_out(g: Object, handle: int, item: Dictionary, piece: Node3D, app: Stri
 		ATTACH_SOUND:
 			if file.ends_with(".snd") and main.get("sfx") != null:
 				main.sfx.call("play_at", file, piece.global_position if piece != null else main.walker.get_parent().to_global(at))
+		ATTACH_AMBIENT:
+			if file.ends_with(".ams") and main.get("emitters") != null and main.walker != null and is_instance_valid(main.walker):
+				var spot: Variant = main.call("_hardpoint_local", g, app, int(item.get("hardpoint", 0))) if piece != null else Transform3D(Basis.IDENTITY, at)
+				if spot == null:
+					return
+				var node: Node3D = main.emitters.call("add_once" if piece != null else "add", file, piece if piece != null else main.walker.get_parent(), spot)
+				if node != null:
+					playing[handle].append(node)
+					if piece == null:
+						_free_later(node, ACTOR_LINGER)  # at a place nothing takes away: not for ever (ours)
 		ATTACH_ACTOR:
 			if file.ends_with(".acr"):
 				if _put_off("actor", g, handle, item, piece, app, at, other, ends):

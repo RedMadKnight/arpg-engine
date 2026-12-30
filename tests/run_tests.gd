@@ -20,6 +20,40 @@ func _initialize() -> void:
 	_run.call_deferred()
 
 
+## Playlists, ducking, reverb, audio volumes and the ambient spots.
+func _world_sound_checks() -> void:
+	var A := preload("res://viewer/audio.gd")
+	var E := preload("res://viewer/emitters.gd")
+	var M := preload("res://viewer/main.gd")
+	check(A.next_entry(1, 3, -1) == 0 and A.next_entry(1, 3, 0) == 1 and A.next_entry(1, 3, 2) == 0, "a playlist that does not shuffle goes in order")
+	var twice := false
+	for i in 40:
+		twice = twice or A.next_entry(3, 3, 1) == 1
+	check(not twice, "a shuffled playlist does not play an entry twice running")
+	check(A.loops({"flags": 1}) and not A.loops({"flags": 4}) and A.loops({}), "music flag 0: it loops")
+	check(is_equal_approx(A.duck_toward(0.0, -10.0, 0.5), -6.0) and is_equal_approx(A.duck_toward(-9.0, -10.0, 0.5), -10.0), "ducking goes down 12 dB a second, no further than the deepest")
+	check(is_equal_approx(A.duck_toward(-10.0, 0.0, 1.0), -1.0) and A.duck_toward(-1.0, 0.0, 1.0) == 0.0, "and back at 9")
+	check(A.bus_for({"type": 0, "flags": 0}) == "EffectsDucked" and A.bus_for({"type": 0, "duck": -6.0}) == "Effects"
+			and A.bus_for({"type": 3}) == "Ambience" and A.bus_for({"type": 2, "flags": 1 << 11}) == "Voice", "a sound's bus by its type and ducking")
+	var cave := A.reverb_values({"room": 0.0, "reverb": -12.0, "decay_time": 5.29, "decay_hf_ratio": 0.7})
+	var room := A.reverb_values({"room": -7.0, "reverb": -7.0, "decay_time": 0.7, "decay_hf_ratio": 1.3})
+	check(cave["room_size"] > room["room_size"] and cave["wet"] > room["wet"] and room["damping"] == 0.0, "a cave echoes longer and louder than a small room")
+	check(A.fixed_first({"fixed": "", "interval_offset": 2.0}) == -1.0 and A.fixed_first({"fixed": "a.snd", "interval_offset": 2.0}) == 2.0, "the fixed-interval sound starts at its offset")
+	var far := A.around(Vector3(1, 2, 3), {"radius_min": 5.0, "radius_delta": 0.0})
+	check(is_equal_approx(far.distance_to(Vector3(1, 2, 3)), 5.0), "a random sound comes from its radius")
+	check(E.standing({"events": [{"message": 1000, "trigger": 25, "attach": 5, "file": "a.ams", "hardpoint": 7},
+			{"message": 22, "trigger": 0, "attach": 5, "file": "b.ams", "hardpoint": 7}]}) == [["a.ams", 7]], "an actor's ambient sounds from the start")
+	var spot := E.Spot.new()
+	root.add_child(spot)
+	spot.half = 10.0
+	check(spot.nearest(Vector3(4, 3, 0)).is_equal_approx(Vector3(4, 0, 0)) and spot.nearest(Vector3(40, 3, 0)).is_equal_approx(Vector3(10, 0, 0)), "a capsule's nearest point")
+	spot.free()
+	var ball := {"at": Vector3.ZERO, "turn": Basis.IDENTITY, "radius": 5.0, "half": Vector3.ONE}
+	var box := {"at": Vector3.ZERO, "turn": Basis(Vector3(0, 0, 1), PI / 2.0), "radius": 0.0, "half": Vector3(10, 2, 5)}
+	check(M._in_sound_zone(ball, Vector3(3, 3, 0)) and not M._in_sound_zone(ball, Vector3(4, 4, 0)), "a sphere of sound")
+	check(M._in_sound_zone(box, Vector3(0, 9, 0)) and not M._in_sound_zone(box, Vector3(9, 0, 0)), "a turned box of sound")
+
+
 func _run() -> void:
 	var dir := ProjectSettings.globalize_path("res://tests/fixture/export")
 	var index := ExportIndex.new()
@@ -33,6 +67,7 @@ func _run() -> void:
 	var app_json: Variant = index.read_json("app", 9001)
 	check(app_json is Dictionary and app_json["looks"].size() == 2, "read_json gives the appearance JSON")
 	_outfit_checks()
+	_world_sound_checks()
 	_game_catalog_checks()
 	_attachment_checks()
 	_left_scene_checks()

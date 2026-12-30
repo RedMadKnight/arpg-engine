@@ -498,6 +498,11 @@ bool parse_world(const uint8_t *data, size_t size, const std::string &build, Wor
 		out.ambient = view.i32(body(ps3 ? 0xDC : 0x98));
 		out.reverb = view.i32(body(ps3 ? 0xE0 : 0x9C));
 		out.weather = view.i32(body(ps3 ? 0xE4 : 0xA0));
+		if (!ps3) {
+			out.intro_music = view.i32(body(0x8C));
+			out.intro_cooldown[0] = view.f32(body(0x90));
+			out.intro_cooldown[1] = view.f32(body(0x94));
+		}
 		if (!ps3) {  // (the Environment starts 0x40 before its weather; ps3's layout differs: not read)
 			out.far_plane_cap = view.f32(body(0xAC));
 		}

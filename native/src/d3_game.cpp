@@ -1289,7 +1289,8 @@ Dictionary D3Game::sound_info(const String &name) {
 	// the record's play rules (d3/sound.h SoundRecord); absent on ps3
 	if (r.known) {
 		out["flags"] = int64_t(r.flags);
-		out["priority"] = r.priority;
+		out["priority"] = r.priority;  // more: more important
+		out["duck"] = r.duck;  // dB the others are lowered by while it plays (braki2 416)
 		out["falloff_min"] = r.falloff_min;
 		out["falloff_max"] = r.falloff_min + r.falloff_delta;
 		out["rolloff"] = r.rolloff;
@@ -1455,6 +1456,33 @@ Dictionary D3Game::ambient_info(const String &name) {
 	out["fixed"] = from_latin1(path_of(d3::SOUND_GROUP, "Sound", "snd", a.fixed));
 	out["interval_offset"] = a.interval_offset * tick;
 	out["interval_length"] = a.interval_length * tick;
+	return out;
+}
+
+// A Reverb file's (.rev) properties (d3sno reverb.py; the definition starts at 0x10): levels in dB (the file
+// has hundredths), times in seconds.
+Dictionary D3Game::reverb_info(const String &name) {
+	Dictionary out;
+	std::vector<uint8_t> bytes;
+	if (!read_bytes(to_latin1(name), bytes) || bytes.size() < 0x74) {
+		return out;
+	}
+	try {
+		const d3::bin::View v{ bytes.data(), bytes.size(), folder_->build() != "switch" };
+		out["size"] = v.f32(0x20);
+		out["diffusion"] = v.f32(0x24);
+		out["room"] = v.i32(0x28) / 100.0;
+		out["room_hf"] = v.i32(0x2C) / 100.0;
+		out["decay_time"] = v.f32(0x34);
+		out["decay_hf_ratio"] = v.f32(0x38);
+		out["reflections"] = v.i32(0x40) / 100.0;
+		out["reflections_delay"] = v.f32(0x44);
+		out["reverb"] = v.i32(0x48) / 100.0;
+		out["reverb_delay"] = v.f32(0x4C);
+	} catch (const std::exception &e) {
+		error_ = from_latin1(e.what());
+		return Dictionary();
+	}
 	return out;
 }
 
@@ -2514,6 +2542,7 @@ Dictionary D3Game::effect_group_info(const String &name) {
 				: e.attach == 1 ? path_of(27, "Particle", "prt", e.handle)
 				: e.attach == 2 ? path_of(d3::LIGHT_GROUP, "Light", "lit", e.handle)
 				: e.attach == 3 && e.group == 40 ? path_of(40, "Sound", "snd", e.handle)
+				: e.attach == 5 && e.group == d3::AMBIENT_GROUP ? path_of(d3::AMBIENT_GROUP, "AmbientSound", "ams", e.handle)
 				: e.attach == 6 && e.group == 17 ? path_of(17, "Explosion", "xpl", e.handle)
 				: e.attach == 11 && e.group == 38 ? path_of(38, "Shakes", "shk", e.handle)
 				: e.trigger == 4 && e.group == 45 ? path_of(45, "Trail", "trl", e.handle) : std::string());
@@ -2694,6 +2723,7 @@ Dictionary D3Game::read_actor_info(const String &name) {
 				: e.attach == 1 ? path_of(27, "Particle", "prt", e.handle)
 				: e.attach == 2 ? path_of(d3::LIGHT_GROUP, "Light", "lit", e.handle)
 				: e.attach == 3 && e.group == 40 ? path_of(40, "Sound", "snd", e.handle)
+				: e.attach == 5 && e.group == d3::AMBIENT_GROUP ? path_of(d3::AMBIENT_GROUP, "AmbientSound", "ams", e.handle)
 				: e.attach == 6 && e.group == 17 ? path_of(17, "Explosion", "xpl", e.handle)
 				: e.attach == 11 && e.group == 38 ? path_of(38, "Shakes", "shk", e.handle)
 				: e.trigger == 4 && e.group == 45 ? path_of(45, "Trail", "trl", e.handle) : std::string());
@@ -2892,6 +2922,7 @@ Array D3Game::animation_info(const String &ani_name) {
 			ev["file"] = from_latin1(e.attach == 3 && e.group == 40 ? path_of(40, "Sound", "snd", e.handle)
 					: (e.attach == 0 || e.attach == 1) && e.group == 14 ? path_of(14, "EffectGroup", "efg", e.handle)
 					: e.attach == 1 ? path_of(27, "Particle", "prt", e.handle)
+					: e.attach == 5 && e.group == d3::AMBIENT_GROUP ? path_of(d3::AMBIENT_GROUP, "AmbientSound", "ams", e.handle)
 					: e.attach == 6 && e.group == 17 ? path_of(17, "Explosion", "xpl", e.handle)
 					: e.attach == 11 && e.group == 38 ? path_of(38, "Shakes", "shk", e.handle)
 				: e.trigger == 4 && e.group == 45 ? path_of(45, "Trail", "trl", e.handle) : std::string());
@@ -3310,6 +3341,7 @@ Dictionary D3Game::world_info(const String &name, const Array &placed, const Dic
 		// the scene's own music and ambience ("" unset: the world's play)
 		d["music"] = from_latin1(e.music > 0 ? path_of(d3::MUSIC_GROUP, "Music", "mus", e.music) : std::string());
 		d["ambient"] = from_latin1(e.ambient > 0 ? path_of(d3::AMBIENT_GROUP, "AmbientSound", "ams", e.ambient) : std::string());
+		d["reverb"] = from_latin1(e.reverb > 0 ? path_of(d3::REVERB_GROUP, "Reverb", "rev", e.reverb) : std::string());
 		if (info != scenes.end()) {
 			const d3::Bounds &b = info->second.bounds;
 			d["centre"] = Vector3(b.centre[0], b.centre[1], b.centre[2]);
@@ -3510,6 +3542,9 @@ Dictionary D3Game::world_info(const String &name, const Array &placed, const Dic
 	out["markers"] = markers;
 	out["music"] = from_latin1(path_of(d3::MUSIC_GROUP, "Music", "mus", world.music));
 	out["ambient"] = from_latin1(path_of(d3::AMBIENT_GROUP, "AmbientSound", "ams", world.ambient));
+	out["reverb"] = from_latin1(path_of(d3::REVERB_GROUP, "Reverb", "rev", world.reverb));
+	out["intro_music"] = from_latin1(path_of(d3::MUSIC_GROUP, "Music", "mus", world.intro_music));
+	out["intro_cooldown"] = Vector2(world.intro_cooldown[0], world.intro_cooldown[1]);  // seconds
 	out["weather"] = from_latin1(path_of(d3::WEATHER_GROUP, "Weather", "wth", world.weather));
 	out["far_plane_cap"] = world.far_plane_cap;
 	out["missing_scenes"] = int64_t(layout.missing_scenes.size());
@@ -4910,6 +4945,7 @@ void D3Game::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("sound_sample", "bank", "sample_hash"), &D3Game::sound_sample);
 	ClassDB::bind_method(D_METHOD("music_info", "name"), &D3Game::music_info);
 	ClassDB::bind_method(D_METHOD("ambient_info", "name"), &D3Game::ambient_info);
+	ClassDB::bind_method(D_METHOD("reverb_info", "name"), &D3Game::reverb_info);
 	ClassDB::bind_method(D_METHOD("conversation_info", "name"), &D3Game::conversation_info);
 	ClassDB::bind_method(D_METHOD("recipe_info", "name"), &D3Game::recipe_info);
 	ClassDB::bind_method(D_METHOD("conversations_with", "actor"), &D3Game::conversations_with);

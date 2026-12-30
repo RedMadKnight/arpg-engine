@@ -324,6 +324,7 @@ func buy(item: Dictionary) -> bool:
 	var cost := price(item)
 	if _purse() < cost:
 		note.text = _word("Not enough gold.") if paid_in == "gold" else "%s: %d / %d" % [_money_word(), _purse(), cost]
+		main.call("warn", main.get("WARN_GOLD") if paid_in == "gold" else main.get("WARN_SHARDS"))
 		return false
 	var got := item
 	var count := 1

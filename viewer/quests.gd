@@ -44,8 +44,9 @@
 ## - Side quests: the quests of type 2 (EVENT_TYPE: the dungeons' and the roads' events, the NPCs met
 ##   on the way) wait, every one, for their unassigned set (a trigger entered, a script's event, a
 ##   conversation, a world entered); met, the quest starts and goes on as a story quest does, outside
-##   the story's order. Only the ones started are kept in `state` (and the save). Ours: the other
-##   types (bounties 5, set dungeons 8 and 9, challenges 4) are left out.
+##   the story's order. Only the ones started are kept in `state` (and the save). Bounties (5): main picks
+##   them. A set dungeon's (8 its bonuses, 9 the rest) wait while the hero is in the world their unassigned
+##   set names, and are gone with it. Ours: challenges (4) are left out.
 extends RefCounted
 
 signal changed  # the step of some quest moved (ranges may have changed)
@@ -69,6 +70,8 @@ const BOUNTY_TYPE := 5  # Adventure Mode's bounties (main.gd picks them; they wa
 ## needs all of its objectives): the bounties' kill sets hold both the area's kill count (17, param_2
 ## 50 to 150) and the unique (2), and a bounty is done with its unique. A set with none of these needs all.
 const BOUNTY_DECIDING := [0, 2, 3, 8, 11, 13, 14, 18]
+const SET_TYPES := [8, 9]  # a set dungeon's: its bonus objectives, and its kills, mastery, clock
+var set_quests := {}       # a set dungeon's world (small letters) -> its quests
 const START := -1
 const DONE := -3
 const NO_STEP := -2
@@ -147,6 +150,11 @@ func setup(game: Object, acts: Array = ACTS) -> void:
 			var path := String(q)
 			if not act_of.has(path) and int(info(path).get("type", -1)) == SIDE_TYPE:
 				side.append(path)
+			elif int(info(path).get("type", -1)) in SET_TYPES:
+				for s: Dictionary in info(path).get("unassigned", []):
+					for o: Dictionary in s["objectives"]:
+						if int(o["kind"]) == 6:
+							(set_quests.get_or_add(String((o["targets"] as Array)[0]).to_lower(), []) as Array).append(path)
 	story_side = side.duplicate()
 
 
@@ -154,6 +162,39 @@ func setup(game: Object, acts: Array = ACTS) -> void:
 func use_story_sides() -> void:
 	side = story_side.duplicate()
 	_forget()
+
+
+## A set dungeon's quests wait while its world is on; another world's are gone, however far they were.
+func _set_quests_wait(in_world: String) -> void:
+	var here: Array = set_quests.get(in_world.to_lower(), [])
+	for w: String in set_quests:
+		for q: String in set_quests[w]:
+			if here.has(q):
+				if not side.has(q):
+					side.append(q)
+			elif side.has(q) or state.has(q):
+				side.erase(q)
+				reset_quest(q)
+
+
+## A quest back at its beginning, waiting (the scripts' Quest Reset).
+func reset_quest(quest: String) -> void:
+	for q: String in state.keys():
+		if q.to_lower() == quest.to_lower():
+			state.erase(q)
+			resume.erase(q)
+			side_world.erase(q)
+			failed.erase(q)
+			meters.erase(q)
+			for key: String in progress.keys():
+				if key.begins_with(q + "|"):
+					progress.erase(key)
+			changed.emit()
+
+
+## The set dungeon's quests under way here.
+func set_quests_here() -> Array:
+	return (set_quests.get(world.to_lower(), []) as Array).filter(func(q: String) -> bool: return int(state.get(q, START)) >= 0)
 
 
 ## Adventure Mode: the bounties picked for the game wait as the side quests do (their unassigned set,
@@ -195,7 +236,7 @@ func open_sets(quest: String) -> Array:
 func current_side() -> String:
 	for q: String in state:
 		if int(state[q]) >= 0 and not act_of.has(q) and side.has(q) and not world.is_empty() \
-				and String(side_world.get(q, "")) == world:
+				and String(side_world.get(q, "")) == world and not int(info(q).get("type", -1)) in SET_TYPES:
 			return q
 	return ""
 
@@ -249,6 +290,8 @@ func begin() -> void:
 func saved() -> Array:
 	var out := []
 	for q: String in state:
+		if int(info(q).get("type", -1)) in SET_TYPES:
+			continue  # (a set dungeon is begun anew)
 		var step := int(state[q])
 		var e := {"quest": q, "step": step}
 		if step >= 0:
@@ -717,6 +760,8 @@ func happened(kind: String, what: String) -> void:
 		for q: String in state:
 			if int(state[q]) >= 0 and int(info(q).get("type", -1)) in [SIDE_TYPE, BOUNTY_TYPE] and not _wants(q, kind, what):
 				(slain.get_or_add(q, {}) as Dictionary)[what] = world
+	if kind == "world":
+		_set_quests_wait(what)
 	if kind == "conversation":
 		heard[what] = true
 	if kind == "flag":

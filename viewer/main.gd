@@ -619,6 +619,7 @@ func _bob_tick() -> void:
 
 func _process(_delta: float) -> void:
 	_place_mic()
+	_rules_for_foes(_delta)
 	_bob_tick()
 	_check_range_portals(_delta)
 	_dot_tick()
@@ -1919,6 +1920,7 @@ func _show_native_world(name: String) -> void:
 	holder.add_child(axes)
 	axes.add_child(root)
 	model = root
+	skies[name] = String(w.get("weather", ""))
 	_play_observer(g, name)
 	if walker != null:
 		surface_root = null
@@ -3844,6 +3846,18 @@ const RIFT_POPULATION_AREA := "X1_LR_DungeonFinder"
 const RIFT_BOSS_REACH := 316.0  # game units: a boss location this near the filling kill (distance squared under 100000)
 const RIFT_BOSS_WORD := "boss"  # ours: an adventure whose name holds it is a boss location
 const GREATER_RIFT_TIME := 900.0  # seconds, without the rift's TimedEvent (ours)
+## The time left (s) of a timed event under way, -1 for none.
+func timed_left(file: String) -> float:
+	var t: Variant = (scripting.get("timed") as Dictionary).get(file.get_file().get_basename())
+	return maxf((float(t[0]) - Time.get_ticks_msec()) / 1000.0, 0.0) if t is Array else -1.0
+
+
+## A set dungeon judged: its page.
+func set_dungeon_over(_told: Array) -> void:
+	if rift_window != null:
+		rift_window.call("open_set_result")
+
+
 const RIFT_TIMER_WORD := "tiered"  # ours: the TimedEvent whose name holds it is the greater rift's clock
 var _rift_time := -1.0  # the greater rift's time (s), read once
 ## {world, table, level, population, density, progress, target, guardian, done, tier (0: a Nephalem
@@ -6313,7 +6327,7 @@ func _special_walk(g: Object, power: String, run: Dictionary, to: Vector3) -> vo
 			var stop := _walk_stop(from, to)
 			run["way"] = PackedVector3Array()
 			if stop.distance_to(to) > 2.0 and PowerRules.has(g, power, PowerRules.PATHS):  # round what is in its way
-				run["way"] = walk_map.way_round(from, to, WALK_REACH_MOST)
+				run["way"] = walk_map.way_round(from, to, WALK_REACH_MOST, stop)
 			to = stop if (run["way"] as PackedVector3Array).is_empty() else (run["way"] as PackedVector3Array)[-1]
 	var round_way: PackedVector3Array = run.get("way", PackedVector3Array())
 	var speed := maxf(WALK_SPEED * movement_scalar() * maxf(SkillsLib.value_or(g, power, TAG_WALK_SPEED, 1.0), 0.1), 1.0)
@@ -11678,6 +11692,8 @@ func _console_scalar(column: PackedFloat32Array) -> float:
 func _monster_damage_scalar() -> float:
 	if in_greater_rift():
 		return _scalar("damage")
+	if rules_tier > 0:
+		return float((rift_tiers[rules_tier - 1] as Dictionary).get("damage", 1.0))
 	return _scalar("damage") * _console_scalar(monster_console_damage)
 
 
@@ -12294,7 +12310,16 @@ func _death_actor_powers(g: Object, piece: Node3D) -> void:
 ## world, and 0x103C6, the level area; tag 0x103C2, the entrance), and stands until the world is laid out anew.
 ## Ours: none in a rift (there every way leads a level on), one with a chance (a goblin's) only in Adventure
 ## Mode, and none while one like it stands from an earlier visit (its monster is back with the world); Death Portal Chance (Special)
-## (0xB0051) and Limit To Players In Game (0xB0060) are not used, nor the set dungeons' tags (0xB0070 on).
+## (0xB0051) and Limit To Players In Game (0xB0060) are not used. In the world it opens every foe runs its World
+## Monster Power (0xB0070) and the hero its World Player Power (0xB0071): the set dungeons' rules.
+const TAG_PORTAL_FOES_POWER := 0xB0070
+const TAG_PORTAL_HERO_POWER := 0xB0071
+var world_rules := {}    # world -> {"foes": power, "hero": power, "from": [world, place]} of the portals opened
+var rules_on := {}       # this world's, once begun
+var rules_tier := 0      # the greater rift level its foes were scaled to (ActorScaleHPAndDamageToTieredRiftLevel)
+var rules_clock := 0.0
+var rules_began := 0      # ms
+const RULES_AT_ONCE := 12
 const TAG_DEATH_PORTAL := 0xB0000
 const TAG_DEATH_PORTAL_DELAY := 0xB0040
 const TAG_DEATH_PORTAL_CHANCE := 0xB0050
@@ -12318,6 +12343,11 @@ func _death_portal(g: Object, power: String) -> Dictionary:
 	if world.is_empty():
 		return {}
 	var area := String(g.call("sno_name", LevelAreas.GROUP_AREA, int(sno.get(TAG_PORTAL_AREA, -1))))
+	var foes := SkillsLib.sno_tag(g, power, TAG_PORTAL_FOES_POWER)
+	var own := SkillsLib.sno_tag(g, power, TAG_PORTAL_HERO_POWER)
+	if foes > 0 or own > 0:
+		world_rules["Worlds\\%s.wrl" % world] = {"foes": "Power\\%s.pow" % String(g.call("sno_name", 29, foes)),
+				"hero": "Power\\%s.pow" % String(g.call("sno_name", 29, own))}
 	return {"actor": actor, "dest_world": "Worlds\\%s.wrl" % world, "dest_area": "" if area.is_empty() else "LevelArea\\%s.lvl" % area,
 			"entrance": int((info.get("tags", {}) as Dictionary).get(TAG_PORTAL_ENTRANCE, -1)), "tags": {}, "quest_range": ""}
 
@@ -12354,7 +12384,88 @@ func _death_portal_opens(g: Object, power: String, piece: Node3D) -> void:
 			_death_portal_piece(rec))
 
 
+## The rules of the world the hero came into by such a portal, begun on it; each foe has them once it is there.
+## A try left behind (the hero went out by the portal) is over: its scene, its clock and its flags go.
+func _begin_rules() -> void:
+	var here := String(current_hero.get("world", ""))
+	rules_on = world_rules.get(here, {})
+	for w: String in world_rules:
+		var stem := w.get_file().get_basename()
+		if w == here:
+			if (scripting.get("conductors") as Dictionary).has(stem):
+				scripting.get("conductors")[stem]["home"] = here  # (begun at the portal, but this world's)
+			continue
+		(scripting.get("conductors") as Dictionary).erase(stem)
+		(scripting.get("conductors_done") as Dictionary).erase(stem)
+		(scripting.get("timed") as Dictionary).erase(stem + "_TimedEvent")
+		for f: String in (quests.get("flags") as Dictionary).keys():
+			if f.begins_with("Sets_" + stem.get_slice("SetDung_", 1) + "_") or f.begins_with("Sets_Generic_") and rules_on.is_empty():
+				quests.get("flags").erase(f)
+	rules_tier = 0
+	rules_began = Time.get_ticks_msec()
+	if not rules_on.is_empty() and power_scripts != null:
+		_load_rift_tiers(_native_game())
+		power_scripts.call("passive_by", String(rules_on["hero"]), walker)
+
+
+func _rules_for_foes(delta: float) -> void:
+	rules_clock -= delta
+	if rules_on.is_empty() or rules_clock > 0.0 or power_scripts == null:
+		return
+	rules_clock = 0.1
+	var begun := 0
+	for w: Dictionary in wanderers:
+		if begun >= RULES_AT_ONCE:
+			break
+		var p: Variant = w["piece"]
+		if is_instance_valid(p) and not p.has_meta("ruled") and _foe(p) and not p.get_meta("dead", false):
+			p.set_meta("ruled", true)
+			begun += 1
+			power_scripts.call("passive_by", String(rules_on["foes"]), p)
+
+
+## A foe's life and blows as in a greater rift of `level`.
+func scale_to_rift(piece: Node3D, level: int) -> void:
+	_load_rift_tiers(_native_game())
+	if level < 1 or rift_tiers.is_empty():
+		return
+	rules_tier = clampi(level, 1, rift_tiers.size())
+	piece.set_meta("rift_scaled", rules_tier)
+	piece.remove_meta("life")  # (reckoned anew when first asked)
+
+
+## A death portal's world is over: its portals are gone, it is laid out anew, and the hero in it is put back where he
+## took the portal.
+func destroy_portal_world(world: String) -> void:
+	for w: String in death_portals:
+		death_portals[w] = (death_portals[w] as Array).filter(func(r: Array) -> bool:
+				return String((r[2] as Dictionary)["dest_world"]).nocasecmp_to(world) != 0)
+	ways = ways.filter(func(w: Dictionary) -> bool: return not (w["worlds"] as Array).has(world))
+	for key: String in ["dungeons", "explored"]:
+		(current_hero.get(key, {}) as Dictionary).erase(world)
+	label_games.erase(world)
+	(scripting.get("conductors_done") as Dictionary).erase(world.get_file().get_basename())
+	var from: Array = (world_rules.get(world, {}) as Dictionary).get("from", [])
+	if String(current_hero.get("world", "")) == world and from.size() == 2:
+		_travel_world(String(from[0]), func(on: bool) -> void: arrival_spot = from[1] if on else null)
+
+
+## A message the scripts give by its key ("List:Label"), in the hero's language with its values in it; none for a key
+## that has no text.
+func game_message(key: String, values: Array) -> void:
+	var said := UiDialogLib.text_of_key(key) if key.contains(":") else ""
+	if said.is_empty() or said == key:
+		return
+	for i in values.size():
+		said = said.replacen("{Param%d}" % (i + 1), str(values[i])).replacen("{s%d}" % (i + 1), str(values[i]))
+	_status(QuestTracker.marks(said, _hero_female()))
+
+
 func _death_portal_piece(rec: Array) -> void:
+	if not String(scripting.call("_own_script", String(rec[0]))).is_empty():  # one with a script of its own
+		var at: Vector3 = (rec[2] as Dictionary)["position"]
+		scripting.call("_spawn_actor", String(rec[0]), at, {"position": at, "rotation": Quaternion(Vector3(0, 0, 1), float(rec[1])), "tags": {}}, [])
+		return
 	var made := spawn_monster(String(rec[0]), (rec[2] as Dictionary)["position"], false)
 	if made != null:
 		made.transform.basis = Basis(Vector3(0, 0, 1), float(rec[1])).scaled(made.transform.basis.get_scale())
@@ -15726,6 +15837,7 @@ func _play_hero(hero: Dictionary) -> void:
 			arrival_by_way or not arrival_waypoint.is_empty() or new_game, String(current_hero.get("world", "")))
 	scripting.call("world_ready", script_entries)
 	show_workshops()
+	_begin_rules()
 	scripting.call("companions_follow", come)
 	scripting.call("scenes_resume", current_hero.get("scenes_away", []))
 	quests.call("happened", "world", String(current_hero.get("world", "")))  # objective 6, Enter World
@@ -17150,9 +17262,22 @@ static func _adventure_only(m: Dictionary) -> bool:
 
 ## A portal a script puts out (ActorSpawnActor: Adria's as she leaves the sewers), of a boss or to the
 ## town: a way like the markers' own. Its marker with where it leads; `marker` as it was for anything else.
+const TAG_PORTAL_KIND := 0x103C0
+const PORTAL_BACK := 7  # Dynamic Return (p4_SetDung_Portal_DynamicReturn)
 func way_put_out(actor: String, at: Vector3, marker: Dictionary) -> Dictionary:
 	var g := _native_game()
 	var info: Dictionary = g.call("actor_info", actor) if g != null else {}
+	if int(info.get("type", 0)) == ACTOR_GIZMO and int((info.get("tags", {}) as Dictionary).get(TAG_PORTAL_KIND, 0)) == PORTAL_BACK:
+		var here := String(current_hero.get("world", ""))
+		var back := marker.duplicate()  # back to where the hero came from (a set dungeon's way out)
+		back["position"] = at
+		back["actor"] = actor
+		back["dest_world"] = String((current_hero.get("led_from", {}) as Dictionary).get(here, current_hero.get("came_from", "")))
+		back["last"] = true
+		if String(back["dest_world"]) in ["", here]:
+			return marker
+		_add_way(back)
+		return back
 	if int(info.get("type", 0)) != ACTOR_GIZMO or not int(info.get("gizmo_type", -1)) in [BossLib.GIZMO_BOSS_PORTAL, GIZMO_TOWN_PORTAL]:
 		return marker
 	var m := _boss_portal_mark(g, actor, {"position": at, "rotation": marker.get("rotation", Quaternion.IDENTITY),
@@ -17404,6 +17529,8 @@ func _life_top(piece: Node3D) -> float:
 		var rl: Array = piece.get_meta("rank_life")
 		var spread := monster_health_delta[lv] * float(rl[1]) if lv < monster_health_delta.size() else 0.0
 		base = monster_health[lv] * float(rl[0]) + spread * float(piece.get_meta("life_roll", 0.0))
+	if piece.has_meta("rift_scaled"):
+		return maxf(1.0, base) * float((rift_tiers[int(piece.get_meta("rift_scaled")) - 1] as Dictionary).get("health", 1.0)) * scale
 	return maxf(1.0, base) * _scalar("health") * _console_scalar(monster_console_health) * scale
 
 
@@ -17893,9 +18020,10 @@ func _populate() -> void:
 			return false
 		var rarity := int(item["rarity"])
 		if rarity in [LevelAreas.RARITY_UNIQUE, LevelAreas.RARITY_BOSS]:
-			if uniques.has(actor):
+			# once a world, but as many as its own exact group says (the set dungeons' seven)
+			if uniques.has(actor) and not (int(gr["distribution"]) == LevelAreas.DISTRIBUTION_EXACT and is_same(uniques[actor], gr)):
 				return false
-			uniques[actor] = true
+			uniques[actor] = gr
 		var fewest := maxi(int(item["min"]), 0)  # a negative count or spread is none; a most below the fewest, the fewest
 		var count := rng.randi_range(fewest, maxi(int(item["max"]), fewest))
 		var near := maxi(int(item["spread_min"]), 0)
@@ -19058,6 +19186,13 @@ func _take_way(way: Dictionary) -> void:
 		return
 	if use == "start":
 		_boss_begin(encounter)
+	if world_rules.has(world):
+		world_rules[world]["from"] = [String(current_hero.get("world", "")), walker.position]
+	for p: Node in walker.get_parent().get_children():  # its portal's own script hears it used
+		if p.has_meta("script_id") and String(p.get_meta("actor", "")) == String(way.get("actor", "-")) \
+				and (p as Node3D).position.distance_to(way["position"]) < 3.0 and not String(scripting.call("_own_script", String(way["actor"]))).is_empty():
+			scripting.call("operated", p)
+			break
 	menus.call("show_loading", "", _loading_act(world))
 	await get_tree().process_frame
 	await get_tree().process_frame
@@ -23625,12 +23760,15 @@ func _step_particle(file: String, node: Node3D) -> void:
 ## in the Darkening of Tristram's worlds: of a retro weather, or p43_AD_ by name, ours), not the PC default observer.obs,
 ## and blends toward its "console wide" one (console_wide.obs, console_wide_retro.obs). A viewer.cfg
 ## "camera_observer" of "pc" keeps the PC ones (read only, never written).
+var skies := {}           # world -> its weather's file, as it was laid out
 var observer_world := ""  # the world whose play Observers are set (a script's camera reset goes back)
 func _play_observer(g: Object, world: String) -> void:
 	observer_world = world
 	var retro := world.get_file().begins_with("p43_AD_")
 	if g != null and not retro:
-		var sky := String(_world_layout(g, world).get("weather", ""))
+		if not skies.has(world):
+			skies[world] = String(_world_layout(g, world).get("weather", ""))
+		var sky := String(skies[world])
 		retro = not sky.is_empty() and bool(g.call("has", sky)) and bool((g.call("weather_info", sky) as Dictionary).get("retro", false))
 	var pc := String(_setting("camera_observer", "console")) == "pc"
 	var play := ("observerRetro" if retro else "observer") if pc else ("consoleObserverRetro" if retro else "consoleObserver")
@@ -24389,14 +24527,23 @@ func _set_look(piece: Node3D, look: int) -> void:
 	# the parts this look shows that were hidden when the piece was made have no texture yet (they
 	# were drawn white: a broken table's pieces, an opened chest's lid): textured now, as it was
 	var info: Dictionary = app_parts[app][2]
-	_new_materials(g, piece, info, index)
-	_texture_native_parts(g, info, index, piece, true, info.get("bones", []).size() > 1, true)
+	var before := _new_materials(g, piece, info, index)
+	if _texture_native_parts(g, info, index, piece, true, info.get("bones", []).size() > 1, true) > 0:
+		var actor := String(piece.get_meta("actor", ""))  # its effect parts drawn as effects, as when it was made
+		var fx_only := not int((g.call("actor_info", actor) as Dictionary).get("type", 0) if actor.ends_with(".acr") and bool(g.call("has", actor)) else 0) \
+				in [EFFECT_GEO_ACTOR, EFFECT_MISSILE_ACTOR]
+		_glow_materials(piece, fx_only, fx_only)
+	for mi: MeshInstance3D in before:  # one whose new material is not to be had keeps the old
+		if mi.mesh.get_surface_count() > 0 and mi.get_surface_override_material(0) == null:
+			for s in (before[mi] as Array).size():
+				mi.set_surface_override_material(s, before[mi][s])
 	_start_functions(piece, info, index)
 
 
 ## The shown parts whose material is another one in the new look lose theirs, to be dressed again (a hero's worn parts,
-## which go by looks of their own, keep theirs).
-func _new_materials(g: Object, piece: Node3D, info: Dictionary, look: int) -> void:
+## which go by looks of their own, keep theirs). Gives what they had: part -> its materials.
+func _new_materials(g: Object, piece: Node3D, info: Dictionary, look: int) -> Dictionary:
+	var had := {}
 	for part: Dictionary in info.get("parts", []):
 		if (part.get("part", {}) as Dictionary).get("is_slot", false):
 			continue
@@ -24404,24 +24551,38 @@ func _new_materials(g: Object, piece: Node3D, info: Dictionary, look: int) -> vo
 		var slots: Array = part.get("slots", [])
 		if look >= shaders.size() or look >= slots.size():
 			continue
-		for mi: MeshInstance3D in piece.find_children(String(part["node"]) + "*", "MeshInstance3D", true, false):
+		for mi: MeshInstance3D in _part_meshes(piece, part):
 			if mi.visible and mi.has_meta("shader") and mi.has_meta("slots") and mi.mesh != null \
 					and (String(mi.get_meta("shader")) != shaders[look] or (mi.get_meta("slots") as Dictionary).hash() != (slots[look] as Dictionary).hash()
-					or mi.get_meta("fx_of", _part_fx(part, look)) != _part_fx(part, look)):
+					or mi.get_meta("fx_of", Vector4.INF) != _part_fx(part, look)):
+				had[mi] = []
 				for s in mi.mesh.get_surface_count():
+					had[mi].append(mi.get_surface_override_material(s))
 					mi.set_surface_override_material(s, null)
+	return had
+
+
+## The meshes of an appearance's part, by its whole name (not the part 10 for 1).
+func _part_meshes(piece: Node3D, part: Dictionary) -> Array:
+	var key := ModelLoader.joint_key(String(part["node"]))
+	return piece.find_children(String(part["node"]) + "*", "MeshInstance3D", true, false).filter(func(mi: Node) -> bool:
+			return ModelLoader.joint_key(String(mi.name)) == key)
 
 
 ## The FX functions of the look just put on that run once from its switch (their time is below 0).
 func _start_functions(piece: Node3D, info: Dictionary, look: int) -> void:
 	for part: Dictionary in info.get("parts", []):
 		var fx := _part_fx(part, look)
-		for mi: MeshInstance3D in piece.find_children(String(part["node"]) + "*", "MeshInstance3D", true, false):
-			mi.set_meta("fx_of", fx)
+		if (part.get("part", {}) as Dictionary).get("is_slot", false):
+			continue
+		for mi: MeshInstance3D in _part_meshes(piece, part):
 			if fx.x <= 1.0 or fx.x >= 6.0 or fx.w >= 0.0 or not mi.visible or mi.mesh == null or mi.mesh.get_surface_count() == 0:
 				continue
 			var m := mi.get_surface_override_material(0) as ShaderMaterial
 			if m != null and m.get_shader_parameter("fx") is Vector4:
+				m = (FxLayers.own(m) if m.has_meta("fx_layers") else m.duplicate()) as ShaderMaterial  # (this copy's alone)
+				for s in mi.mesh.get_surface_count():
+					mi.set_surface_override_material(s, m)
 				var run := mi.create_tween()
 				run.tween_method(func(t: float) -> void: FxLayers.tell(m, "fx_since", t), 0.0, -fx.w, -fx.w)
 
@@ -33320,6 +33481,9 @@ func _texture_native_parts(g: Object, info: Dictionary, look: int, root: Node = 
 		var tagged: PackedInt32Array = part.get("fx_flags", PackedInt32Array())
 		if look < tagged.size() and tagged[look] & 1:  # No Receive FX: no frost, poison or char on it
 			mi.set_meta("no_fx", true)
+		elif mi.has_meta("no_fx"):
+			mi.remove_meta("no_fx")
+		mi.set_meta("fx_of", _part_fx(part, look))
 		if _fx_layers_part(g, mi, part, look, diffuse[look].is_empty()):
 			done += 1
 			continue
@@ -34692,6 +34856,7 @@ func _build_ui() -> void:
 	quest_tracker = QuestTracker.new()
 	quest_tracker.set("overview", _bounty_overview)
 	quest_tracker.set("rift_bar", rift_bar)
+	quest_tracker.set("clock_of", timed_left)
 	hud.add_child(quest_tracker)
 	journal = JournalScript.new()
 	hud.add_child(journal)

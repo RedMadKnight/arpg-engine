@@ -333,10 +333,10 @@ func cell_of(p: Vector3) -> Vector2i:
 
 
 ## The way round to `to` for a charge that may path (CanPathDuringWalk): from `from`, cut at `most` units; empty when
-## there is none or the straight line is open.
-func way_round(from: Vector3, to: Vector3, most: float) -> PackedVector3Array:
+## there is none, the straight line is open, or it would not come to `to` nor nearer it than `stop`, the straight charge's end.
+func way_round(from: Vector3, to: Vector3, most: float, stop := Vector3.INF) -> PackedVector3Array:
 	var way := find_path(from, to)
-	if way.size() < 3:
+	if way.size() < 3 or Vector2(way[-1].x - to.x, way[-1].y - to.y).length() > 3.0 * square:
 		return PackedVector3Array()
 	way[0] = from
 	var gone := 0.0
@@ -344,6 +344,8 @@ func way_round(from: Vector3, to: Vector3, most: float) -> PackedVector3Array:
 		var step := Vector2(way[i].x - way[i - 1].x, way[i].y - way[i - 1].y).length()
 		if gone + step >= most:
 			way[i] = way[i - 1].lerp(way[i], (most - gone) / maxf(step, 0.001))
+			if stop.is_finite() and Vector2(way[i].x - to.x, way[i].y - to.y).length() >= Vector2(stop.x - to.x, stop.y - to.y).length():
+				return PackedVector3Array()
 			return way.slice(0, i + 1)
 		gone += step
 	return way

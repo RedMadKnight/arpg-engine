@@ -128,7 +128,7 @@ const SENT_EVENTS := ["PeriodicEffect", "OnDoDamageEffect", "OnHitEffect", "OnGe
 		"OnCostEffect", "OnKillEffect", "OnExpirationEffect", "OnRemovalEffect", "OnDeathEffect", "OnMessageEffect",
 		"OnPetAddEffect", "OnEquipmentChangeEffect", "OnSkillChangeEffect", "OnItemPickupEffect", "OnDodgeEffect",
 		"OnFirstHitAttemptEffect", "OnCorpseConsumedEffect", "OnHitWithCrowdControlEffect", "OnAssistEffect",
-		"OnKnockbackLandEffect", "OnGetHitWithCrowdControlEffect", "OnPetDismissEffect"]  # (equipment, skill change, assist and knockback land enabled, not sent yet: ours)
+		"OnKnockbackLandEffect", "OnGetHitWithCrowdControlEffect", "OnPetDismissEffect", "OnHealFromSkillEffect"]  # (equipment, skill change, assist and knockback land enabled, not sent yet: ours)
 ## CROWD_CONTROL_* of the engine's control kinds (OnHitWithCrowdControlEffect).
 const CC_NUMBERS := {"stun": 0, "immobilize": 1, "root": 1, "fear": 2, "freeze": 3, "blind": 4, "charm": 5,
 		"slow": 6, "chill": 7, "knockback": 11}
@@ -3225,7 +3225,7 @@ func _hydra_rest() -> void:
 		if p != null:
 			p.set_meta("ai_ignored", _truth(a, 1))
 		return [])
-	for flag: String in ["ActorSetIdleAnim", "PowerProxyActorSetCanDeactivate", "TraceScreen", "GameFlagSet"]:
+	for flag: String in ["ActorSetIdleAnim", "PowerProxyActorSetCanDeactivate", "TraceScreen"]:
 		_h(flag, func(_a: Array) -> Array: return [])
 	_h("PowerSendCancelTargetLock", func(a: Array) -> Array:
 		var p := _piece(_arg(a, 0))
@@ -3659,6 +3659,9 @@ func _start_power(owner: float, target: Node3D, point: Vector3, power: String, m
 	var who := _piece(owner)
 	if power.is_empty() or who == null:
 		return false
+	if who != main.walker and SkillsLib.sno_tag(_g(), power, 0xB0000) > 0:  # it opens a portal where it is cast
+		main.call("_death_portal_opens", _g(), power, who)
+		return true
 	if not runs(power):  # one without a script: a foe's does what the game's built-in effects do
 		return who != main.walker and bool(main.call("start_foe_power", who, power, target))
 	var run: Dictionary = cast(power, target, point, marker) if who == main.walker else cast_by(power, who, target, point)
@@ -3682,6 +3685,7 @@ func _start_power(owner: float, target: Node3D, point: Vector3, power: String, m
 	return true
 
 
+const ATTR_DROPS_NO_LOOT := 476
 const START_CONTACT := 0.3
 const START_END := 0.6
 
@@ -3790,10 +3794,27 @@ func _hydra_game() -> void:
 		var hi := int(_num(a, 1, float(lo)))
 		return [float(randi_range(mini(lo, hi), maxi(lo, hi)))])
 	_h("GameIsConsole", func(_a: Array) -> Array: return [true])
-	_h("GameFlagIsSet", func(_a: Array) -> Array: return [false])
+	# the game's and the player's flags and the messages: as the world's scripts have them (scripting.gd)
+	for name: String in ["GameFlagIsSet", "GameFlagSet", "PlayerFlagIsSet", "PlayerFlagSet", "PlayerSetDungeonLoreFlagGet",
+			"PlayerSetDungeonLoreFlagSet", "DisplayGameMessage", "QuestStepIsCurrent"]:
+		_h(name, func(a: Array) -> Array:
+			var fn: Variant = main.scripting.get("hydra").get_value(name) if main.scripting != null else null
+			var said: Variant = (fn as Callable).call(a) if fn is Callable else null
+			return said if said is Array else [false] if name.ends_with("Set") and name.contains("Is") else [])
 	_h("TimeGetGameTime", func(_a: Array) -> Array: return [floorf(_now() * 60.0)])
-	_h("GetSetDungeonOwner", func(_a: Array) -> Array: return [NO_ACTOR])
-	_h("DisplayGameMessage", func(_a: Array) -> Array: return [])
+	_h("GetSetDungeonOwner", func(_a: Array) -> Array: return [HERO if bool(main.call("_in_set_dungeon")) else NO_ACTOR])
+	_h("GameIsOpenWorld", func(_a: Array) -> Array: return [bool(main.get("adventure_mode"))])
+	_h("ActorScaleHPAndDamageToTieredRiftLevel", func(a: Array) -> Array:  # (actor, level)
+		var p := _piece(_arg(a, 0))
+		if p != null and p != main.walker:
+			main.call("scale_to_rift", p, int(_num(a, 1)))
+		return [])
+	_h("ActorGetMonsterFamily", func(a: Array) -> Array:  # its monster file's race (our reading)
+		var p := _piece(_arg(a, 0))
+		return [float((main.spell_effects.call("_monster_file", p) as Dictionary).get("race", -1)) if p != null and p != main.walker else -1.0])
+	_h("TableContains", func(a: Array) -> Array:  # (table, value)
+		var t: Variant = _arg(a, 0)
+		return [t is Lua.LuaTable and (t as Lua.LuaTable).hash.values().has(_arg(a, 1))])
 	_h("AchievementSendEvent", func(a: Array) -> Array:
 		main.call("achieve_scripted", a)
 		return [])
@@ -4109,6 +4130,9 @@ func _hydra_actors() -> void:
 		var who := _piece(_arg(a, 0))
 		if _num(a, 0, NO_ACTOR) == HERO:
 			main.call("heal_hero", _num(a, 1))
+			if float(current.get("owner", NO_ACTOR)) == HERO and not bool(current.get("item", false)):
+				for r: Dictionary in _listening(HERO, "OnHealFromSkillEffect"):  # (healed, by whom, how much, the power)
+					_buff_event(r, "OnHealFromSkillEffect", [HERO, HERO, _num(a, 1), float(current.get("handle", -1))])
 		elif who != null and not who.get_meta("dead", false):  # a monster (an affix power's: Vampiric)
 			var top := float(main.call("_life_top", who))
 			who.set_meta("life", minf(top, float(who.get_meta("life", top)) + maxf(_num(a, 1), 0.0)))
@@ -4591,6 +4615,9 @@ func _hydra_buffs() -> void:
 					had[2] = value
 					return []
 		(t["attrs"] as Array).append([int(_num(a, 1)), param, value])
+		var whose := _piece(current.get("owner", NO_ACTOR))
+		if int(_num(a, 1)) == ATTR_DROPS_NO_LOOT and value != 0.0 and whose != null and whose != main.walker:
+			whose.set_meta("drops_no_loot", true)  # (a foe's own, for good: ours)
 		return [])
 	# the controls go through main.gd control_foe (the Elite Modifiers rows, immunities, resistance)
 	for cc: Array in [["PowerBuffAddStun", "stun"], ["PowerBuffAddFreeze", "freeze"], ["PowerBuffAddFear", "fear"],

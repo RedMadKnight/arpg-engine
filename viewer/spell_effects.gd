@@ -1038,12 +1038,14 @@ func leap(piece: Node3D, power: String, seconds: float, reach: float, place := V
 	var round_way := PackedVector3Array()  # round what is in a charge's way
 	var land := place if told else _landing(piece, power)
 	var wm: Variant = main.get("walk_map")
+	var charge := 0x54100 in funcs(power).values()
+	var high := 0.0 if charge else _tag(power, TAG_LEAP_HEIGHT, LEAP_HEIGHT)
 	if not told and wm != null and not (wm as Object).call("is_empty"):  # cut at the first wall on the way
 		var whole := Vector2(land.x - piece.position.x, land.y - piece.position.y).length()
 		var gets := float((wm as Object).call("missile_reach", piece.position, land))
 		if whole > 0.01 and gets < whole:
-			var paths := PowerRulesLib.has(main.call("_native_game"), power, PowerRulesLib.PATHS)
-			round_way = (wm as Object).call("way_round", piece.position, _walkable(land, piece, told), CHARGE_MOST) if paths else round_way
+			var paths := high <= 0.0 and PowerRulesLib.has(main.call("_native_game"), power, PowerRulesLib.PATHS)
+			round_way = (wm as Object).call("way_round", piece.position, _walkable(land, piece, told), CHARGE_MOST, piece.position.lerp(land, gets / whole)) if paths else round_way
 			land = piece.position.lerp(land, gets / whole) if round_way.is_empty() else round_way[-1]
 	land = _walkable(land, piece, told)
 	if piece.has_meta("leap_under_way"):
@@ -1056,8 +1058,6 @@ func leap(piece: Node3D, power: String, seconds: float, reach: float, place := V
 	var far := Vector2(land.x - from.x, land.y - from.y).length() if round_way.is_empty() else float((wm as Object).call("length_of", round_way))
 	if seconds <= 0.0:
 		seconds = maxf(far / LEAP_SPEED, 0.2)
-	var charge := 0x54100 in funcs(power).values()
-	var high := 0.0 if charge else _tag(power, TAG_LEAP_HEIGHT, LEAP_HEIGHT)
 	if far > 0.01:
 		main.call("_turn_to", piece, atan2(land.y - from.y, land.x - from.x))
 	piece.set_meta("acting", true)

@@ -421,7 +421,11 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 		return [])
 	h.set_value("IsCrafterUnlocked", func(a: Array) -> Array:
 		return [bool(main.call("crafter_unlocked", crafter_of.call(Lua._arg(a, 1))))])
-	h.set_value("QuestReset", noted.call("QuestReset"))
+	h.set_value("QuestReset", func(a: Array) -> Array:  # (quest)
+		var named: Variant = Lua._arg(a, 0)
+		var name := String(g.call("sno_name", 31, int(named))) if named is float else Lua.to_text(named)
+		quests.call("reset_quest", "Quest\\" + name.get_file().trim_suffix(".qst") + ".qst")
+		return [])
 	h.set_value("QuestLoad", noted.call("QuestLoad"))
 	h.set_value("QuestGetQuestType", zero)
 	h.set_value("QuestGetBountyAct", zero)
@@ -467,10 +471,10 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 			return [])
 	for msg in ["DisplayGameMessage", "DisplayGameMessageForAllPlayers", "DisplayChatGameMessage",
 			"DisplayChatGameMessageForAllPlayers"]:
-		h.set_value(msg, func(a: Array) -> Array:  # the message's key, said on the status line
-			for x in a:
-				if x is String:
-					main.call("_status", x)
+		h.set_value(msg, func(a: Array) -> Array:  # ([player,] key, its values): on the status line
+			for i in a.size():
+				if a[i] is String:
+					main.call("game_message", a[i], a.slice(i + 1).map(func(v: Variant) -> Variant: return int(v) if v is float else v))
 					break
 			return [])
 	h.set_value("ActorPlaySound", func(a: Array) -> Array:  # (actor, sound)
@@ -625,6 +629,9 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 		var to: Vector3 = s.call("_position", target) if target is float else from
 		var ps: Node = main.get("power_scripts")
 		var file := name if name.ends_with(".pow") else "Power\\" + name + ".pow"
+		if c != null and c != main.get("walker") and not bool(c.get_meta("creature", false)) and ps != null and bool(ps.call("runs", file)):
+			ps.call("_start_power", ps.call("_id", c), c, to, file)  # a thing's power with a script (a set dungeon's totem)
+			return
 		if c != null and c == main.get("walker") and ps != null and bool(ps.call("runs", file)) and not bool(ps.call("is_walk", file)):
 			# the hero made to use a power by the world (a gate of the Pandemonium Fortress): its script runs
 			effects.call("cast_look", file, c)
@@ -899,11 +906,24 @@ static func install(s: Object, h: Lua.LuaTable) -> void:
 
 	# --- done as nothing (said once in the notes): rifts, set dungeons, hirelings; overlay music
 	# (none is played), an escort's next look at the only player there is, a turned head with no reach ---
+	h.set_value("GameDestroyDeathPortalWorld", func(a: Array) -> Array:  # (world)
+		var named: Variant = Lua._arg(a, 0)
+		var name := String(g.call("sno_name", 48, int(named))) if named is float else Lua.to_text(named)
+		main.call("destroy_portal_world", "Worlds\\" + name.get_file().trim_suffix(".wrl") + ".wrl")
+		return [])
+	h.set_value("SetDungeonComplete", func(a: Array) -> Array:
+		s.call("_note", "set dungeon: %s" % str(a))
+		main.call("set_dungeon_over", a)
+		return [])
+	h.set_value("PlayerSetDungeonLoreFlagGet", func(a: Array) -> Array:  # (player, which): told before
+		return [quests.get("flags").has("player:set_lore_%s" % Lua.to_text(Lua._arg(a, 1)))])
+	h.set_value("PlayerSetDungeonLoreFlagSet", func(a: Array) -> Array:
+		quests.get("flags")["player:set_lore_%s" % Lua.to_text(Lua._arg(a, 1))] = true
+		return [])
 	for n in ["PowerIncrementLockGlobalsCounter", "ActorResetFollowTarget",
 			"MinimapSetUseAltIcon", "ActorBroadcastLookAt",
 			"ActorScaleHPAndDamageToTieredRiftLevel", "ActorClearBuffsFlaggedForGreaterRiftEntry", "MusicStopOverlays",
-			"SetDungeonStatsRecordFailure", "SetDungeonReset", "SetDungeonComplete", "SetDungeonClosingTriggered",
-			"GameDestroyDeathPortalWorld",
+			"SetDungeonStatsRecordFailure", "SetDungeonReset", "SetDungeonClosingTriggered", "PlayerSetCheckpoint",
 			"GameSetLootRunBossActive", "GameSetLootRunBossKilled", "GameUpdateRiftStats",
 			"GameLootRunNotifyClientsPreloadLeaderboardData", "GameBlizzconShowGreaterRiftEndScreen", "DungeonFinderReset",
 			"TriggerTrialEnd", "TriggerDemoEnd", "StartChallengeRiftTimer",

@@ -4456,6 +4456,9 @@ func _build_hydra() -> void:
 		return [])
 	h.set_value("GameFlagSet", func(a: Array) -> Array:
 		var name := Lua.to_text(Lua._arg(a, 0))
+		if a.size() > 1 and (Lua._arg(a, 1) == null or Lua._arg(a, 1) is bool and not Lua._arg(a, 1)):
+			quests.flags.erase(name)  # taken back (a set dungeon begun again)
+			return []
 		_note("flag " + name)
 		quests.happened("flag", name)
 		return [])

@@ -120,6 +120,10 @@ func toggle_follow() -> void:
 
 
 func _process(delta: float) -> void:
+	if not turned_from.is_empty() and _game_camera():  # (under a script's focus too)
+		turned_for += delta
+		if turned_for >= float(observer.get("orbit_duration", 2.0)):
+			turned_from = {}
 	if focus != null and is_instance_valid(focus) and focus.is_inside_tree():
 		var to := focus.global_position
 		target = to if focus_rate <= 0.0 else target.lerp(to, 1.0 - exp(-delta * focus_rate))
@@ -127,10 +131,6 @@ func _process(delta: float) -> void:
 		return
 	if following and is_instance_valid(follow) and follow.is_inside_tree():
 		if _game_camera():
-			if not turned_from.is_empty():
-				turned_for += delta
-				if turned_for >= float(observer.get("orbit_duration", 2.0)):
-					turned_from = {}
 			zoom_z = move_toward(zoom_z, clampf(zoom_goal, 0.0, 1.0), delta * maxf(0.0, float(observer.get("zoom_speed", 1.0))))
 			_spring(follow.global_position, delta)
 			target = anchor
@@ -250,10 +250,11 @@ const TURN_EXPONENT := -7.0
 
 
 func turn_on() -> void:
-	turned_from = {}
+	var now := {}  # (a turn still under way: from where it has come to)
 	for key: String in ["camera_offset", "look_at_offset", "fov"]:
 		if observer.has(key):
-			turned_from[key] = _lens(key, observer[key])
+			now[key] = _lens(key, observer[key])
+	turned_from = now
 	turned_for = 0.0
 
 

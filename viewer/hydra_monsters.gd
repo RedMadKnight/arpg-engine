@@ -22,7 +22,7 @@ const LENT := {
 	"ActorSetInvulnerable": [[0], ""], "ActorSetDamageCap": [[0], ""], "ActorSetHitPoints": [[0], ""],
 	"ActorSetHitPointsPercent": [[0], ""], "ActorGetLevel": [[0], ""], "ActorGetWorld": [[0], ""],
 	"ActorPlaySimpleConversation": [[0, 1, 2], ""], "MinimapDeactivateMarker": [[0], ""], "MusicPlay": [[], ""],
-	"QActorFaceActor": [[0, 1], ""], "QActorWait": [[0], ""], "ReferenceWorld": [[], ""],
+	"GizmoPlayAnim": [[0], ""], "QActorFaceActor": [[0, 1], ""], "QActorWait": [[0], ""], "ReferenceWorld": [[], ""],
 	"ReferenceConversation": [[], ""], "GameGetDifficulty": [[], ""], "Trace": [[], ""],
 }
 

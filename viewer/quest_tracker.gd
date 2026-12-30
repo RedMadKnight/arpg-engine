@@ -158,6 +158,13 @@ func refresh() -> void:
 	if g == null or quests == null:
 		visible = false
 		return
+	var in_set: Array = quests.call("set_quests_here")
+	if not in_set.is_empty():
+		_show_meter("", -1.0)
+		if not visible:
+			shown = ""
+		_show_set(in_set)
+		return
 	var quest := String(quests.call("current_side"))  # a side quest under way comes first
 	var rest: Array = overview.call() if quest.is_empty() and overview.is_valid() else []
 	if quest.is_empty():
@@ -205,6 +212,41 @@ func refresh() -> void:
 	if name.is_empty():
 		name = quest.get_file().get_basename()
 	_show_lines(name, rows)
+
+
+## What a set dungeon's quest asks for, as its text now says it.
+func set_text_of(quest: String) -> String:
+	var step := int(quests.get("state").get(quest, -1))
+	var rows: Array = []
+	var sets := _sets(quests.call("info", quest), step)
+	for si in sets.size():
+		_objective_rows(quest, step, si, sets[si], rows, false)
+	return String(rows[0][0]) if not rows.is_empty() else _text(quest, "Step%dSplash" % step)
+
+
+## A set dungeon: its quests' objectives one after another, the clock's with the time left.
+var clock_of := Callable()  # (timed event's file) -> seconds left, below 0: not running (main.gd)
+func _show_set(list: Array) -> void:
+	var rows: Array = []
+	var name := ""
+	for quest: String in list:
+		var info: Dictionary = quests.call("info", quest)
+		var step := int(quests.get("state").get(quest, -1))
+		if name.is_empty() or quest.to_lower().ends_with("_kill.qst"):
+			name = _text(quest, "Name") if not _text(quest, "Name").is_empty() else name
+		var sets := _sets(info, step)
+		var before := rows.size()
+		for si in sets.size():
+			_objective_rows(quest, step, si, sets[si], rows, false)
+			for o: Dictionary in sets[si]["objectives"]:
+				if int(o["kind"]) == 10 and clock_of.is_valid() and rows.size() > before:
+					var left := float(clock_of.call(String((o["targets"] as Array)[0])))
+					if left >= 0.0:  # its row, with the time left
+						rows[-1] = ["%s %d:%02d" % [rows[-1][0], int(left) / 60, int(left) % 60], false]
+		var said := _text(quest, "Step%dSplash" % step) if rows.size() == before else ""
+		if not said.is_empty():
+			rows.append([said, false])
+	_show_lines(name, rows.filter(func(r: Array) -> bool: return not String(r[0]).strip_edges().is_empty()))
 
 
 ## The title and its lines [text, done] on the panel.

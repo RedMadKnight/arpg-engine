@@ -325,5 +325,75 @@ func open_victory(tier: int, took: float, cap: int) -> bool:
 	return true
 
 
+## A set dungeon's page (ConsoleSetDungeonCompletion.ui): its set's two objectives, the kills, all the kills, and the
+## time it was given and took; each ticked or crossed as the game's flags of it stand.
+func open_set_result() -> bool:
+	if visible or not _open("ConsoleSetDungeonCompletion", "ConsoleSetDungeon_Completion_main", "Content"):
+		return false
+	var quests: Object = main.get("quests")
+	var tracker: Object = main.get("quest_tracker")
+	var stem := String(main.get("current_hero").get("world", "")).get_file().get_basename()
+	var mark := "Sets_" + stem.get_slice("SetDung_", 1)
+	var flags: Dictionary = quests.get("flags")
+	var path := "Quest\\" + stem
+	dialog.on("OkButton", close)
+	dialog.show_node("LightBox", true)
+	var won := flags.has(mark + "_Won")
+	var full := flags.has(mark + "_Won_Full")
+	dialog.show_node("BasicHeader", not full)
+	dialog.show_node("MasteryHeader", full)
+	dialog.show_node("MasteryNotification", full)
+	for row: Array in [["SetObjective1", "_Bonus1", flags.has(mark + "_Obj1_Complete")], ["SetObjective2", "_Bonus2", flags.has(mark + "_Obj2_Complete")],
+			["GeneralObjective", "_Kill", won], ["GeneralObjectiveMasteryKill", "_Master", full]]:
+		dialog.set_text(row[0] + ".Description", String(tracker.call("set_text_of", path + String(row[1]) + ".qst")))
+		dialog.show_node(row[0] + ".CheckboxSuccess", row[2])
+		dialog.show_node(row[0] + ".CheckboxFailed", not row[2])
+	dialog.show_node("PlayerNamesHelped", false)
+	dialog.show_node("OkButton", false)  # (a pad's button)
+	var ok := Button.new()
+	ok.text = "OK"
+	ok.flat = true
+	ok.add_theme_font_size_override("font_size", 16)
+	ok.pressed.connect(close)
+	var at: Rect2 = dialog.canvas_rect("OkButton")
+	_put(dialog, ok, Rect2(at.position - Vector2(15, 0), at.size + Vector2(30, 0)))
+	dialog.set_text("List.Description", _by_hash(SET_WORDS, 2614570601 if full else 2614570600 if won else 2614570599))
+	var goal: float = main.get("scripting").call("_timed_length", stem + "_TimedEvent")
+	var took := (Time.get_ticks_msec() - int(main.get("rules_began"))) / 1000.0
+	dialog.show_node("GeneralObjectivePlayerTime.CheckboxSuccess", took < goal)
+	dialog.show_node("GeneralObjectivePlayerTime.CheckboxFailed", took >= goal)
+	dialog.set_text("GoalTime", _by_hash(SET_WORDS, 2560208118).replace("{s1}", _clock(goal)))
+	dialog.set_text("PlayerTime", _by_hash(SET_WORDS, 1121793308).replace("{s1}", _clock(minf(took, goal))))
+	var page := dialog
+	get_tree().create_timer(0.05).timeout.connect(func() -> void:  # (once its texts have their sizes)
+		if is_instance_valid(page):
+			_close_up(page))
+	return true
+
+
+const SET_WORDS := "p4_SetDung_Completion"
+
+
+## The page's list, one under another by what each now holds: a text's lines, a row's box at least.
+func _close_up(page: Control) -> void:
+	var list: Control = page.node("Content.List") if is_instance_valid(page) else null
+	if list == null:
+		return
+	var y := 0.0
+	for c: Control in list.get_children().filter(func(n: Node) -> bool: return n is Control and (n as Control).visible):
+		c.position.y = y
+		var texts: Array = c.find_children("*", "Label", true, false).filter(func(l: Label) -> bool: return l.is_visible_in_tree() and not l.text.is_empty())
+		if c is Label:
+			texts.append(c)
+		var high := c.size.y if texts.is_empty() else 0.0
+		for l: Label in texts:
+			l.vertical_alignment = VERTICAL_ALIGNMENT_TOP  # (centred, its lines would stand over the row's edge)
+			var own := l.global_position.y - c.global_position.y if l != c else 0.0
+			high = maxf(high, own + l.get_line_count() * l.get_line_height() + 4.0)
+		if String(c.name).contains("Objective") and not String(c.name).contains("Title"):
+			high = maxf(high, 46.0)
+		y += high
+
+
 static func _clock(s: float) -> String:
 	return "%d:%02d" % [int(s) / 60, int(s) % 60]

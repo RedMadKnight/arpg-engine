@@ -229,6 +229,32 @@ func _step(s: Dictionary, u: float, r: float, dt: float, at: Vector3, world: Bas
 	s["turned"] = fposmod(float(s["turned"]) + _number("ext_orientation_velocity", u, r) * dt, TAU)
 
 
+const EventsLib := preload("res://viewer/particle_events.gd")
+var events: RefCounted = null  # what its file sets off (particle_events.gd)
+
+
+## A copy's birth or death told: what comes with it goes along with it until it is born anew.
+func _tell_copy(k: int, message: int) -> void:
+	var copy := get_child(k) as Node3D
+	if events == null or copy == null or not is_inside_tree():
+		return
+	var who := [copy, states[k], states]  # (not self: what follows may outlive this)
+	var along := func() -> Variant:
+		return (who[0] as Node3D).global_transform.orthonormalized() if is_instance_valid(who[0]) and (who[0] as Node3D).is_visible_in_tree() \
+				and is_same(who[2][k], who[1]) else null
+	events.tell_of(self, message, copy.global_transform.orthonormalized(), along, 0.0)
+
+
+## Taken away before its end (effect_groups.gd remove).
+func tell_end() -> void:
+	if events != null:
+		events.tell(self, EventsLib.STOPPED)
+		events.tell(self, EventsLib.GONE)
+
+
+var gone_told := {}  # the copies of a burst whose end was told
+
+
 var sized := false
 var slept_at := -1.0  # ParticleSystem.clock when it began to wait
 
@@ -251,6 +277,7 @@ func _process(delta: float) -> void:
 		sized = true
 		ParticleSystem.own_size(self)
 	time += delta
+	var born := []
 	if delta > 0.0 and not (burst and time >= life) and (not is_visible_in_tree()
 			or global_position.distance_to(ParticleSystem.centre) > ParticleSystem.reach):
 		slept_at = ParticleSystem.clock
@@ -272,11 +299,20 @@ func _process(delta: float) -> void:
 			if time >= life:
 				var gone := get_child(k) as Node3D
 				if gone != null:
+					if not gone_told.has(k):
+						gone_told[k] = true
+						_tell_copy(k, EventsLib.DIED)
+						if events != null and gone_told.size() == materials.size():
+							events.tell(self, EventsLib.GONE)
 					gone.visible = false
 				continue
 		var birth: Array = births[k]
 		if not burst and over and (life <= 0.0 or age < float(birth[0])):  # its last life is over
+			if not ended[k] and birth[0] != INF:
+				_tell_copy(k, EventsLib.DIED)
 			ended[k] = true
+			if events != null and not ended.has(false):
+				events.tell(self, EventsLib.GONE)
 		if ended[k]:
 			if get_child(k) is Node3D:
 				(get_child(k) as Node3D).visible = false
@@ -284,7 +320,10 @@ func _process(delta: float) -> void:
 		if age < float(birth[0]):  # born again: its own draw and place
 			birth[1] = randf()
 			birth[2] = world * _place()
+			if birth[0] != INF:
+				_tell_copy(k, EventsLib.DIED)
 			states[k] = _born(float(birth[1]), world)
+			born.append(k)
 		birth[0] = age
 		var u := age / life if life > 0.0 else 0.0
 		var r := float(birth[1])
@@ -318,3 +357,7 @@ func _process(delta: float) -> void:
 		for m: ShaderMaterial in materials[k]:
 			FxLayers.tell(m, "fade", fade)
 			FxLayers.tell(m, "age", age if life > 0.0 else -1.0)
+	if events != null and delta > 0.0:  # (once it stands where it was put)
+		events.tell(self, EventsLib.MADE)
+		for k: int in born:
+			_tell_copy(k, EventsLib.BORN)

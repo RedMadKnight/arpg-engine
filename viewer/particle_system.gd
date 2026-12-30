@@ -525,6 +525,9 @@ func setup(data: Dictionary, tokens: Dictionary, albedo: Array, mask: Array) -> 
 	ClassDB.class_call_static(&"D3Particles", &"set_world", GAME_AXES)
 	sim.call("setup", data, flip, MAX_PARTICLES)
 	wants_inputs = bool(sim.call("wants_inputs"))
+	events = EventsLib.of(data)
+	if events != null and (events.has(EventsLib.BORN) or events.has(EventsLib.DIED)):
+		sim.call("track", true)
 	sim.call("set_arrow", 2 if facing == FRISBEE_FACING else int(ORIGIN_FACINGS[facing]) if ORIGIN_FACINGS.has(facing)
 			else 5 if facing == UP_FACING else 6 if facing == SPIKY_FACING else 1 if facing in ARROW_FACINGS else 0)
 
@@ -613,6 +616,8 @@ func stop_and_free() -> void:
 	if stopping:
 		return
 	stopping = true
+	if events != null and bool(info.get("infinite", false)):  # (a finite one is told nothing: it plays on to its end)
+		events.tell(self, EventsLib.STOPPED)
 	sim.call("stop")
 
 
@@ -662,6 +667,52 @@ var near_at := -1.0        # the last share of the lengthening applied
 ## Where the system is each frame while it follows something (a hardpoint of an actor's posed bone),
 ## or an empty Callable; it stays where it was once what it follows returns null (the actor gone).
 var follow := Callable()
+var leaves := false        # it ends (its outro) when what it follows is gone
+const EventsLib := preload("res://viewer/particle_events.gd")
+var events: RefCounted = null  # what its file sets off (particle_events.gd)
+
+
+## Its events of this frame: the system's own once it runs, its particles' as they come and go.
+func _tell_events() -> void:
+	events.tell(self, EventsLib.MADE)
+	var told: PackedFloat32Array = sim.call("take_events")
+	for i in mini(told.size() / 9, EventsLib.MOST_A_FRAME):
+		var at := i * 9
+		var way := Vector3(told[at + 5], told[at + 6], told[at + 7])
+		var turn := Basis(Quaternion(Vector3.RIGHT, way.normalized())) if way.length() > 0.001 else Basis.IDENTITY
+		var number := int(told[at + 1])
+		var who := [self]
+		var along := func() -> Variant:
+			if not is_instance_valid(who[0]) or not (who[0] as Node3D).is_inside_tree():
+				return null
+			var now: Variant = who[0].sim.call("place_of", number)
+			return ((who[0] as Node3D).global_transform * (now as Transform3D)).orthonormalized() if now != null else null
+		events.tell_of(self, EventsLib.BORN if told[at] == 0.0 else EventsLib.DIED,
+				(global_transform * Transform3D(turn, Vector3(told[at + 2], told[at + 3], told[at + 4]))).orthonormalized(),
+				along, told[at + 8])
+
+
+# How many of a file run now, near and seen (its dwMaxSystems counts them over the whole client; ours: not those of
+# the far parts of a world, which the game has not made).
+static var running := {}  # file -> its systems
+
+static func full(file: String, most: int) -> bool:
+	var left := []
+	var now := 0
+	for id: int in running.get(file, []):
+		var node := instance_from_id(id) as Node3D if is_instance_id_valid(id) else null
+		if node == null:
+			continue
+		left.append(id)
+		if node.is_inside_tree() and not node.is_queued_for_deletion() and node.is_visible_in_tree() \
+				and node.global_position.distance_to(centre) <= reach:
+			now += 1
+	running[file] = left
+	return now >= most
+
+
+static func count_in(file: String, node: Node3D) -> void:
+	(running.get_or_add(file, []) as Array).append(node.get_instance_id())
 var wants_inputs := false  # a curve of its goes by its actor, the hero or the weather
 
 
@@ -789,12 +840,18 @@ func _process(delta: float) -> void:
 	if not sized and is_inside_tree():
 		sized = true
 		own_size(self)
+	if leaves and not follow.is_valid():  # whoever told where it was is gone
+		leaves = false
+		if bool(info.get("infinite", false)):
+			stop_and_free()
 	if follow.is_valid():
 		var at: Variant = follow.call()
 		if at is Transform3D:
 			global_transform = at
 		else:
 			follow = Callable()
+			if leaves and bool(info.get("infinite", false)):
+				stop_and_free()
 	if fan_unplaced and is_inside_tree() and get_child_count() > 0:
 		fan_unplaced = false
 		((get_child(0) as MultiMeshInstance3D).material_override as ShaderMaterial).set_shader_parameter(
@@ -827,6 +884,8 @@ func _process(delta: float) -> void:
 		return
 	if stopping and (bool(sim.call("finished")) or not is_visible_in_tree()
 			or global_position.distance_to(centre) > reach):
+		if events != null:
+			events.tell(self, EventsLib.GONE)
 		queue_free()  # its outro played (or unseen: nothing to fade)
 		return
 	if not live or not is_visible_in_tree() or global_position.distance_to(centre) > reach:
@@ -835,6 +894,11 @@ func _process(delta: float) -> void:
 		return  # waits as it is (global space, as the camera's target)
 	# (its particles stay in the world as it moves)
 	if not bool(sim.call("run", delta, global_transform, multimesh, tall)):
+		if events != null:
+			_tell_events()
+			events.tell(self, EventsLib.GONE)
 		queue_free()  # a finite system at its duration's end, or its outro's: gone with its particles
 		return
+	if events != null:
+		_tell_events()
 	_box()

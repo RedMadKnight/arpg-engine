@@ -102,13 +102,6 @@ static func moves_off(info: Dictionary) -> bool:
 	return false
 
 
-## A rope of a buff's group: it is taken away with the buff, so it lasts until then when its file says so.
-func keep(node: Node) -> void:
-	for r: Dictionary in ropes:
-		if is_instance_valid(r["node"]) and r["node"] == node and int((r["info"] as Dictionary).get("flags", 0)) & FLAG_INFINITE:
-			r["life"] = 0.0
-
-
 ## The world shown is left, its ropes with it: nothing comes at their end.
 func clear() -> void:
 	ropes.clear()

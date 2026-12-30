@@ -2687,6 +2687,7 @@ Dictionary D3Game::effect_item(const d3::EffectItem &it) const {
 	const d3::ActorEvent &e = it.event;
 	Dictionary d;
 	d["weight"] = it.weight;
+	d["when_look"] = int64_t(it.when_look);
 	d["message"] = e.message;
 	d["trigger"] = e.trigger;
 	d["attach"] = e.attach;
@@ -2714,6 +2715,9 @@ Dictionary D3Game::effect_item(const d3::EffectItem &it) const {
 	}
 	d["delay"] = it.delay_min;
 	d["delay_delta"] = it.delay_delta;
+	d["repeat"] = it.repeat_min;
+	d["repeat_delta"] = it.repeat_delta;
+	d["min_speed"] = it.min_speed;
 	d["chance_byte"] = int64_t(e.chance_byte);  // played when a draw of 0..254 is at most this (0: never)
 	d["trigger_flags"] = int64_t(e.trigger_flags);
 	d["ignore_owner_scale"] = e.ignore_owner_scale;
@@ -3911,6 +3915,12 @@ Dictionary D3Game::particle_info(const String &name) {
 	out["facing"] = p.facing;
 	out["bounding_radius"] = p.bounding_radius;
 	out["events"] = p.events;
+	out["max_systems"] = p.max_systems;
+	Array told;
+	for (const d3::EffectItem &it : p.event_items) {
+		told.push_back(effect_item(it));
+	}
+	out["event_items"] = told;
 	out["textures"] = texture_blocks(p.textures);
 	Dictionary curves;
 	for (const auto &c : p.curves) {

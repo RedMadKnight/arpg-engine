@@ -233,6 +233,9 @@ void D3Particles::setup(const Dictionary &info, const Dictionary &flipbook, int 
 	gains();
 	draw(sr_);
 	parts_.clear();
+	told_.clear();
+	tracked_ = false;
+	born_ = 0;
 	time_ = 0;
 	carry_ = 0;
 	walk_ = 0;
@@ -311,6 +314,12 @@ void D3Particles::prepump() {
 		step(TICK);
 	}
 	prepump_ = 0;
+	told_.clear();  // (those come and gone before it was seen are not heard; the ones there are born now)
+	if (tracked_) {
+		for (const Part &p : parts_) {
+			tell(0, p);
+		}
+	}
 }
 
 void D3Particles::set_frame(const Transform3D &xf) {
@@ -518,7 +527,54 @@ void D3Particles::spawn(float sx, int k, int n) {
 	// the flipbook: start frame plus a random whole number up to start_random, its own rate (PA7)
 	p.frame = float(std::min(start_frame_ + int(rand01() * float(start_random_ + 1)), frames_ - 1));
 	p.frame_rate = frame_rate_ + rand01() * frame_rate_random_;
+	p.number = ++born_;
+	if (tracked_) {  // its speed as it sets off
+		float v[3] = { p.vel[0], p.vel[1], p.vel[2] }, w[3];
+		for (int key : { CART_VEL, REL_VEL }) {
+			if (curves_[key].width == 3) {
+				curves_[key].sample(0, p.r[key], w);
+				if (key == CART_VEL) turned(w);
+				for (int i = 0; i < 3; i++) v[i] += w[i];
+			}
+		}
+		const float out = curves_[SPHERE_RADIAL_VEL].scalar(0, p.r[SPHERE_RADIAL_VEL], 0.0f);
+		const float level = curves_[CYL_RADIAL_VEL].scalar(0, p.r[CYL_RADIAL_VEL], 0.0f);
+		const float far = std::sqrt(p.pos[0] * p.pos[0] + p.pos[1] * p.pos[1] + p.pos[2] * p.pos[2]);
+		for (int i = 0; i < 3; i++) v[i] += p.across[i] * level + (far > 1e-4f ? p.pos[i] / far : p.across[i]) * out;
+		const float speed = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+		p.went = speed * TICK;
+		if (speed > 0.001f) {
+			for (int i = 0; i < 3; i++) p.dir[i] = v[i] / speed;
+		}
+		tell(0, p);
+	}
 	parts_.push_back(p);
+}
+
+void D3Particles::tell(int what, const Part &p) {
+	const size_t most = 32 * 9;  // (none asked for them: not kept without end)
+	if (told_.size() < most) {
+		told_.insert(told_.end(), { float(what), float(p.number), p.pos[0], p.pos[1], p.pos[2], p.dir[0], p.dir[1], p.dir[2], p.went });
+	}
+}
+
+PackedFloat32Array D3Particles::take_events() {
+	PackedFloat32Array out;
+	out.resize(int64_t(told_.size()));
+	std::copy(told_.begin(), told_.end(), out.ptrw());
+	told_.clear();
+	return out;
+}
+
+Variant D3Particles::place_of(int64_t number) const {
+	for (const Part &p : parts_) {
+		if (int64_t(p.number) == number) {
+			const Vector3 way(p.dir[0], p.dir[1], p.dir[2]);
+			const Basis turn = way.length_squared() > 1e-8f ? Basis(Quaternion(Vector3(1, 0, 0), way.normalized())) : Basis();
+			return Transform3D(turn, Vector3(p.pos[0], p.pos[1], p.pos[2]));
+		}
+	}
+	return Variant();
 }
 
 // A scalar position curve's change since the last frame.
@@ -610,6 +666,9 @@ void D3Particles::step(float dt) {
 				|| ((flags_ & DIE_OUTSIDE_RADIUS) && bound_radius_ > 0
 						&& p.pos[0] * p.pos[0] + p.pos[1] * p.pos[1] > bound_radius_ * bound_radius_);
 		if (dies) {
+			if (tracked_) {
+				tell(1, p);
+			}
 			p = parts_.back();
 			parts_.pop_back();
 			continue;
@@ -699,6 +758,7 @@ void D3Particles::step(float dt) {
 		// the way it moved this frame, by whatever moved it
 		const float went[3] = { p.pos[0] - was[0], p.pos[1] - was[1], p.pos[2] - was[2] };
 		const float far = std::sqrt(went[0] * went[0] + went[1] * went[1] + went[2] * went[2]);
+		p.went = dt > 0 ? far / dt * TICK : 0.0f;
 		if (far > 0.001f) {
 			for (int k = 0; k < 3; k++) p.dir[k] = went[k] / far;
 		}
@@ -966,6 +1026,9 @@ void D3Particles::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_message_scalar", "value"), &D3Particles::set_message_scalar);
 	ClassDB::bind_method(D_METHOD("set_inputs", "values"), &D3Particles::set_inputs);
 	ClassDB::bind_method(D_METHOD("wants_inputs"), &D3Particles::wants_inputs);
+	ClassDB::bind_method(D_METHOD("track", "on"), &D3Particles::track);
+	ClassDB::bind_method(D_METHOD("take_events"), &D3Particles::take_events);
+	ClassDB::bind_method(D_METHOD("place_of", "number"), &D3Particles::place_of);
 	ClassDB::bind_method(D_METHOD("count"), &D3Particles::count);
 	ClassDB::bind_static_method("D3Particles", D_METHOD("look", "planes"), &D3Particles::look);
 	ClassDB::bind_method(D_METHOD("skip", "dt"), &D3Particles::skip);

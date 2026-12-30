@@ -163,8 +163,11 @@ bool parse_actor_links(const uint8_t *data, size_t size, const std::string &buil
 // (the 192 bytes from dwMsgKey, after a weight and a hash), of which nMinToPick..nMaxToPick are played.
 struct EffectItem {
 	int32_t weight = 0;
+	uint32_t when_look = 0;  // the owner look it is for (weight method 10)
 	ActorEvent event;
 	float delay_min = 0, delay_delta = 0;  // seconds (ticks of 1/60 s in the file)
+	float repeat_min = 0, repeat_delta = 0;  // again after so long, 0: once
+	float min_speed = 0;  // of the particle it is for, units a tick (when the event uses one)
 };
 
 struct EffectGroup {

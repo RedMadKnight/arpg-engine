@@ -194,7 +194,7 @@ func _look(sno: int) -> Dictionary:
 	if name.is_empty():
 		return {}
 	var file := "Particle" + char(92) + name + ".prt"
-	var node: Node3D = main.call("_particle_node", g, file, 1.0)
+	var node: Node3D = main.call("_particle_node", g, file, 1.0, false, false)
 	if node == null:
 		return {}
 	var draws := node.find_children("*", "MultiMeshInstance3D", true, false)

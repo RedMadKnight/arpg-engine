@@ -176,6 +176,35 @@ func _check_animation(game: RefCounted) -> void:
 		var cards_now: PackedFloat32Array = sim.call("buffer")
 		sizes.append(snappedf(Vector3(cards_now[0], cards_now[4], cards_now[8]).length(), 0.01))
 	check(sizes == [2.0, 1.0, 6.0, 2.0, 4.0] and wants, "a system's size by its event's scalar and its actor's scale: " + str(sizes))
+	# its particles' births and deaths told, each with its number; where one is while it lives
+	sim.call("setup", lived, {}, 200)
+	sim.call("track", true)
+	sim.call("step", 0.1)
+	var told_now: PackedFloat32Array = sim.call("take_events")
+	var born_first := int(told_now[1]) if told_now.size() >= 9 else -1
+	var alive_at: Variant = sim.call("place_of", born_first)
+	sim.call("setup", lived, {}, 200)
+	sim.call("track", true)
+	sim.call("set_frame", Transform3D.IDENTITY)
+	sim.call("prepump")
+	var standing_now: int = sim.call("count")
+	var told_first: PackedFloat32Array = sim.call("take_events")
+	check(standing_now > 0 and told_first.size() == standing_now * 9 and told_first[0] == 0.0,
+			"those there after the prepump are told as born: " + str([standing_now, told_first.size() / 9]))
+	sim.call("setup", lived, {}, 200)
+	sim.call("track", true)
+	sim.call("step", 0.1)
+	sim.call("take_events")
+	born_first = 1
+	var ends := 0
+	for i in 12:
+		sim.call("step", 0.1)
+		var later: PackedFloat32Array = sim.call("take_events")
+		for k in later.size() / 9:
+			ends += 1 if later[k * 9] == 1.0 and int(later[k * 9 + 1]) == born_first else 0
+	check(told_now.size() >= 9 and told_now[0] == 0.0 and alive_at is Transform3D and ends == 1 and sim.call("place_of", born_first) == null
+			and (sim.call("take_events") as PackedFloat32Array).is_empty(),
+			"a tracked system tells each birth and death once: " + str([told_now.size() / 9, alive_at, ends]))
 	var on := lived.duplicate(true)  # without bit 10 a particle lives on with its system, its curves looping
 	on["flags"] = 0
 	sim.call("setup", on, {}, 200)

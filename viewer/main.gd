@@ -386,6 +386,7 @@ func _ready() -> void:
 	ropes.set("main", self)
 	add_child(ropes)
 	ParticleSystem.inputs_of = particle_inputs
+	ParticleSystem.EventsLib.put_out = effect_groups.play_of_particle
 	weather = WeatherLib.new()
 	weather.set("main", self)
 	add_child(weather)
@@ -2500,13 +2501,16 @@ func fx_report() -> Dictionary:
 	}
 
 
-func _particle_node(g: Object, file: String, scale: float, stand_in := false) -> Node3D:
+## `limited`: none when as many of the file run as it allows (its max_systems).
+func _particle_node(g: Object, file: String, scale: float, stand_in := false, limited := true) -> Node3D:
 	if not particle_infos.has(file):  # read once per file (a torch's flame is on every torch)
 		var ready: Variant = _ahead_take("prt:" + file)
 		particle_infos[file] = ready if ready is Dictionary else g.call("particle_info", file)
-	var node: Node3D = ParticleSystem.build(g, file, func(tex: String) -> Array: return _particle_texture(g, tex),
-			particle_infos[file])
 	var info: Dictionary = particle_infos[file]
+	var most := int(info.get("max_systems", 0))  # so many of a file at once: a new one is refused
+	if most > 0 and limited and not stand_in and not menus.call("is_loading") and ParticleSystem.full(file, most):
+		return null
+	var node: Node3D = ParticleSystem.build(g, file, func(tex: String) -> Array: return _particle_texture(g, tex), info)
 	if node == null and int(info.get("kind", 0)) == PARTICLE_ACTORS and actor_particle_depth < 2 \
 			and not String(info.get("actor", "")).is_empty():
 		# a system whose particles are actors (kind 1: Tempest Rush's rush of air, a trail's pieces): its
@@ -2529,6 +2533,9 @@ func _particle_node(g: Object, file: String, scale: float, stand_in := false) ->
 		if holder.get_child_count() > 0:
 			holder.scale = Vector3.ONE * scale
 			particle_counts[0] += 1
+			holder.events = ParticleSystem.EventsLib.of(info)
+			if most > 0:
+				ParticleSystem.count_in(file, holder)
 			holder.name = file.get_file().get_basename().validate_node_name()
 			return holder
 		holder.free()
@@ -2542,6 +2549,8 @@ func _particle_node(g: Object, file: String, scale: float, stand_in := false) ->
 		particle_counts[1] += 1
 	if node.get_script() == ParticleSystem:
 		node.scale = Vector3.ONE * scale
+		if most > 0:
+			ParticleSystem.count_in(file, node)
 	node.name = file.get_file().get_basename().validate_node_name()
 	return node
 
@@ -21713,7 +21722,7 @@ func _game_quest_mark(piece: Node3D, icon: int) -> Node3D:
 	for file: String in MARK_PARTS[icon]:
 		if not bool(g.call("has", file)):
 			continue
-		var part := _particle_node(g, file, 1.0)
+		var part := _particle_node(g, file, 1.0, false, false)
 		if part == null or part.get_script() != ParticleSystem:
 			if part != null:
 				part.free()
@@ -22060,6 +22069,29 @@ func _change_look(piece: Node3D, message: int, again := false) -> void:
 	_set_look(piece, (look_events[actor] as Dictionary).get(message, 0))
 
 
+## The look a piece is drawn in now: the last it was given, else its actor's own (the weightiest its appearance has,
+## as _native_dressed draws it).
+func drawn_look(piece: Node3D) -> int:
+	if piece.has_meta("look"):
+		return int(piece.get_meta("look"))
+	var actor := String(piece.get_meta("actor", ""))
+	var g := _native_game()
+	if g == null or actor.is_empty() or not bool(g.call("has", actor)):
+		return 0
+	var info: Dictionary = g.call("actor_info", actor)
+	var app := String(info.get("appearance", ""))
+	if not app_parts.has(app):
+		var own: Dictionary = g.call("appearance_info", app) if g.call("has", app) else {}
+		app_parts[app] = [Array(own.get("looks", [])), Array(own.get("parts", [])), own]
+	var best := -1
+	var out := int(app_parts[app][0][0]) if not (app_parts[app][0] as Array).is_empty() else 0
+	for l: Dictionary in info.get("looks", []):
+		if int(l["weight"]) > best and int(l["hash"]) in (app_parts[app][0] as Array):
+			best = int(l["weight"])
+			out = int(l["hash"])
+	return out
+
+
 ## The piece's parts drawn as its appearance's look of hash `look` draws them (0 or a look the
 ## appearance lacks: nothing changes).
 func _set_look(piece: Node3D, look: int) -> void:
@@ -22073,6 +22105,7 @@ func _set_look(piece: Node3D, look: int) -> void:
 	var index: int = (app_parts[app][0] as Array).find(look)
 	if index < 0:
 		return
+	piece.set_meta("look", look)
 	for part: Dictionary in app_parts[app][1]:
 		var drawn: Array = Array(part.get("drawn", []))
 		if index >= drawn.size():

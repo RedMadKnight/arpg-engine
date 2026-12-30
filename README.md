@@ -1107,6 +1107,9 @@ gives 140 experience and 580 gold at level 1 and its treasure class; the panel s
 ### Trails and cloth
 
 `native/src/d3/cloth_trail.*` reads two kinds of files (our clean-room description):
+- **What a particle file sets off** (`particle_info` "event_items", `viewer/particle_events.gd`): as its system is
+  made, told to stop and gone, and as each of its particles is born and dies: sounds, systems of their own (a meteor's
+  strike), explosions, shakes, lights, effect groups. No more than `max_systems` of a file run at once.
 - **Trails** (`Trail\*.trl`, `trail_info`): a ribbon laid between two moving points. The file gives:
   - how many ticks of positions the ribbon spans;
   - how long it is laid and how long it fades;

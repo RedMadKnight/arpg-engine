@@ -43,6 +43,12 @@ public:
 	void set_message_scalar(float value);
 	// The others by their number, NAN for one without its actor (no effect then).
 	void set_inputs(const PackedFloat32Array &values);
+	// Whether its particles' births and deaths are kept for take_events(): each [0 born, 1 died; its number; its
+	// place; the way it goes; the units it moves a tick (1/60 s)], 9 floats, in the system's space.
+	void track(bool on) { tracked_ = on; }
+	PackedFloat32Array take_events();
+	// Where the particle of that number is, x along its way (the system's space); null once it is dead.
+	Variant place_of(int64_t number) const;
 	bool wants_inputs() const { return wants_inputs_; }  // a curve goes by an actor, the hero or the weather
 	// Emits from these triangles (three points each, in the system's space): the owner's mesh, for the
 	// emitter types d3sno finds naming a part of it (6, 7, 11). Picked by area.
@@ -112,6 +118,8 @@ private:
 		float r[KEY_COUNT][3] = {};  // each curve's own draw (three for a vector)
 		float last[KEY_COUNT][3] = {};  // position curves' last value: their change moves it
 		float frame = 0, frame_rate = 0;  // flipbook position and speed (frames per second)
+		uint32_t number = 0;
+		float went = 0;  // units it moved a tick in its last step
 		float seed = 0;  // its own draw for the texture's scroll and turn (the shader's)
 	};
 	static const char *const KEY_NAMES[KEY_COUNT];
@@ -137,6 +145,10 @@ private:
 	std::vector<float> tris_;  // 9 floats a triangle
 	std::vector<float> area_sum_;  // running area, for picking by area
 	std::vector<Part> parts_;
+	bool tracked_ = false;
+	uint32_t born_ = 0;
+	std::vector<float> told_;  // take_events()
+	void tell(int what, const Part &p);
 	std::mt19937 rng_{ 12345 };
 	float sr_[KEY_COUNT][3] = {};  // the system's draws
 	double time_ = 0;

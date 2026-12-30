@@ -494,6 +494,9 @@ void read_msg_event(const View &view, uint64_t at, EffectItem &it) {
 	e.trigger = view.i32(at + 4, "eType");
 	it.delay_min = view.i32(at + 12, "dwDelayMin") / 60.0f;
 	it.delay_delta = view.i32(at + 16, "dwDelayDelta") / 60.0f;
+	it.repeat_min = view.i32(at + 20, "dwRepeatTimeMin") / 60.0f;
+	it.repeat_delta = view.i32(at + 24, "dwRepeatTimeDelta") / 60.0f;
+	it.min_speed = view.i32(at + 156, "fUseMinimumSpeed") != 0 ? view.f32(at + 160, "flMinimumSpeed") : 0.0f;
 	e.attach = view.i32(at + 44, "eAttachmentType");
 	e.group = view.i32(at + 48, "snoname group");
 	e.handle = view.i32(at + 52, "snoname handle");
@@ -534,6 +537,7 @@ bool parse_effect_group(const uint8_t *data, size_t size, const std::string &bui
 			for (uint64_t at = items.file_offset(); at < items.file_offset() + items.size; at += 200) {
 				EffectItem it;
 				it.weight = view.i32(at, "dwWeight");
+				it.when_look = view.u32(at + 4, "look");
 				read_msg_event(view, at + 8, it);
 				group.items.push_back(it);
 			}

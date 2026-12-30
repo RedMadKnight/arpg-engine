@@ -224,7 +224,17 @@ bool parse_particle(const uint8_t *data, size_t size, const std::string &build, 
 		out.emitter_sub_object_hash = v.u32(r + 0x104);
 		out.facing = v.i32(r + 0x2A0);
 		out.bounding_radius = v.f32(r + 0x2A4);
+		out.max_systems = v.i32(r + 0xA8);
 		out.events = v.i32(r + 0x2B4);
+		Pair told = v.pair(r + 0x2AC, "events pair");
+		if (told.size) {
+			v.pair_data(told, "events");
+			for (uint64_t at = told.file_offset(); at + MSG_EVENT_SIZE <= told.file_offset() + told.size; at += MSG_EVENT_SIZE) {
+				EffectItem it;
+				read_msg_event(v, at, it);
+				out.event_items.push_back(it);
+			}
+		}
 
 		read_textures(v, r + 0x84, out.textures);
 

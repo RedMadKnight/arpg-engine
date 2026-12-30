@@ -9,7 +9,8 @@ extends RefCounted
 const SHADER := preload("res://viewer/irradiance.gdshader")
 const COMMON := "Textures\\irradiance.tex"
 static var skies := {}    # texture -> Sky, or null
-static var middle := 0.0  # the common cube's mean stored value
+static var middle := 0.0  # the common cube's mean light
+static var of_game := 0
 
 
 static func put(env: Environment, g: Object, texture: String) -> void:
@@ -19,9 +20,15 @@ static func put(env: Environment, g: Object, texture: String) -> void:
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY if sky != null else Environment.AMBIENT_SOURCE_COLOR
 	env.ambient_light_sky_contribution = 1.0
+	if sky != null:
+		(sky.sky_material as ShaderMaterial).set_shader_parameter("energy", env.ambient_light_energy)  # (a sky's light has none of its own)
 
 
 static func of(g: Object, texture: String) -> Sky:
+	if g.get_instance_id() != of_game:  # another game folder
+		of_game = g.get_instance_id()
+		skies.clear()
+		middle = 0.0
 	if not skies.has(texture):
 		skies[texture] = _make(g, texture)
 	return skies[texture]
@@ -48,7 +55,7 @@ static func _mean(faces: Array[Image]) -> float:
 		for y in face.get_height():
 			for x in face.get_width():
 				var c := face.get_pixel(x, y)
-				sum += (c.r + c.g + c.b) / 3.0
+				sum += (pow(c.r, 2.2) + pow(c.g, 2.2) + pow(c.b, 2.2)) / 3.0
 				count += 1
 	return sum / maxi(count, 1)
 

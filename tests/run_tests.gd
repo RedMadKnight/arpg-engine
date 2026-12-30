@@ -228,6 +228,17 @@ func _buff_bar_checks() -> void:
 	var both: Array = [{"power": "p", "n": 2, "from": 0.0, "until": 9.0, "count": 1}, {"power": "p", "n": 0, "from": 0.0, "until": 9.0, "count": 1}]
 	var joined: Array = bar.shown(null, both, 5.0, "xx", "xx")["frame"]
 	check(joined.size() == 1 and joined[0]["text"] == "a\nb" and bar.shown(null, [both[0]], 5.0, "xx", "xx")["frame"].size() == 1, "a buff that merges its tooltip has no icon beside the one it merges into")
+	var M := preload("res://viewer/text_marks.gd")
+	var spoken := M.locale
+	M.locale = "plPL"
+	check(M.resolve("|5trafiony:trafiona; 3 |4raz:razy:razy;", false) == "trafiony 3 razy" and M.resolve("|5On:Ona;", true) == "Ona", "a text's marks: the hero's form, the number's form")
+	check(M.resolve("[color=#112233]22[/color] |4potwor:potwory:potworow;") == "22 potwory" .replace("22", "[color=#112233]22[/color]") and M.resolve("1,5 |4a:b:c;") == "1,5 b" and M.resolve("x |4a:b;") == "x b", "colours are no numbers; parts; none")
+	check(M.form_of(21, 3, "ruRU") == 0 and M.form_of(21, 3, "plPL") == 2 and M.form_of(12, 3, "plPL") == 2 and M.form_of(0, 2, "frFR") == 0, "forms by language")
+	M.cases = M.read_cases("Маг\t7\tмагов\r\n")
+	M.cases_of = "plPL"
+	check(M.resolve("(|3-7(Маг)) |3-1(Лук)") == "(магов) Лук", "a word's case by the table")
+	M.cases_of = ""
+	M.locale = spoken
 	var T := preload("res://viewer/anim_tree.gd")
 	var turns := [[-225.0, {"tag": 5, "speed": 1.0}], [112.5, {"tag": 4, "speed": 0.5}], [225.0, {"tag": 4, "speed": 1.0}]]
 	check(T.turn_at(turns, 20.0).is_empty() and is_equal_approx(T.turn_at(turns, 168.75)["speed"], 0.75) and T.turn_at(turns, -900.0)["tag"] == 5, "a turn's steps by its speed")

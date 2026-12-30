@@ -275,7 +275,10 @@ var walk_path := PackedVector3Array()
 const ACTOR_PLAYER := 7
 const PLAYER_DEFAULT := "Barbarian_Male"  # the hero class that walks, unless --player= names another
 var player_actors: PackedStringArray = []  # the hero classes' actors (eType player), found on first use
-var player_choice := ""          # the chosen one's actor name
+var player_choice := "":         # the chosen one's actor name
+	set(value):
+		player_choice = value
+		TextMarks.female = value.containsn("female")  # (the texts' |5he:she;)
 const WALK_SPEED := 18.0        # game units per second when the run names no speed (our own choice)
 var texture_cache: Dictionary = {}
 var texture_alpha: Dictionary = {}  # texture name -> has transparent pixels
@@ -476,6 +479,7 @@ func _ready() -> void:
 	dev_window.visible = not args.has("native-world") and not _game_mode()
 	name_locale = String(args.get("locale", _setting("locale", NAME_LOCALE)))  # --locale=plPL
 	JournalScript.GameFonts.locale = name_locale
+	TextMarks.locale = name_locale
 	game_names = bool(_setting("game_names", true)) if not args.has("file-names") else false
 	var dir: String = args.get("export", _setting("export_dir", ""))
 	if not dir.is_empty():
@@ -847,6 +851,7 @@ func _show_mesh(handle: int) -> void:
 
 
 func _clear_model() -> void:
+	IrradianceLib.put(scene_env, null, "")  # (a model alone: the plain light)
 	gold_from = Vector3.INF
 	bobbing.clear()
 	if scripting != null:
@@ -1483,11 +1488,11 @@ func _show_native_world(name: String) -> void:
 	var w: Dictionary = _world_layout(g, name)
 	if scene_env != null and not current_hero.is_empty():  # the few worlds with a colour behind their scenes
 		scene_env.background_color = w.get("sky_colour", Color.BLACK)
-	IrradianceLib.put(scene_env, g, String(w.get("irradiance", "")))
 	if w.is_empty():
 		_status("%s: %s" % [name, g.call("get_error")])
 		return
 	_clear_model()
+	IrradianceLib.put(scene_env, g, String(w.get("irradiance", "")))
 	shown_world = name
 	world_serial += 1
 	let_go_due = true
@@ -3494,6 +3499,7 @@ func _fill_player_box(g: Object, root: Node3D) -> void:
 
 
 const SkillsLib := preload("res://viewer/skills.gd")
+const TextMarks := preload("res://viewer/text_marks.gd")
 const PowerRules := preload("res://viewer/power_rules.gd")
 const Alive := preload("res://viewer/alive.gd")
 const HudScript := preload("res://viewer/hud.gd")
@@ -13222,8 +13228,9 @@ func _lay_over(g: Object, piece: Node3D, app: String, ani: String, spec: Diction
 	if anim == null or anim.length <= 0.0:
 		return
 	var over := _pose_layer(piece, true)
-	if over == null or over.busy():
-		return  # one at a time: the first goes on
+	if over == null or over.busy() and (over.only_over.is_empty() or not only_over.is_empty()):
+		return  # one at a time: the first goes on (a turn's steps give way to a flinch)
+	over.piece = piece
 	over.body = walker_player if piece == walker else _actor_player(piece)
 	over.only_over = only_over
 	var by_bone := {}
@@ -13336,7 +13343,7 @@ func _turn_shown(piece: Node3D, yaw: float) -> void:
 			or piece.get_meta("dead", false) or piece.get_meta("acting", false):
 		return
 	var g := _native_game()
-	var player := _actor_player(piece)
+	var player := piece.get_node_or_null("Idle") as AnimationPlayer
 	if g == null or player == null or player.current_animation != &"idle":
 		return
 	var left := rad_to_deg(angle_difference(atan2(piece.basis.x.y, piece.basis.x.x), yaw))
@@ -19500,7 +19507,7 @@ func _loading_tip(level := -1) -> String:  # (`level`: of the hero about to be p
 ## A game text without its {...} marks.
 static func plain_text(text: String) -> String:
 	var marks := RegEx.create_from_string("(?i)\\s?\\(\\{icon:[^}]*\\}\\)|\\{[^}]*\\}")
-	return marks.sub(text, "", true).strip_edges()
+	return marks.sub(TextMarks.resolve(text), "", true).strip_edges()
 
 
 func paragon_changed() -> void:
@@ -31864,6 +31871,7 @@ func _language_row(g: Object) -> void:
 func _set_name_locale(code: String) -> void:
 	name_locale = code
 	JournalScript.GameFonts.locale = code
+	TextMarks.locale = code
 	if words != null:
 		words.call("set_locale", code)
 		menus.call("localize", words)

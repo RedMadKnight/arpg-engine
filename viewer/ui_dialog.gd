@@ -12,6 +12,7 @@ extends Control
 signal clicked(name: String)
 
 const GameFonts := preload("res://viewer/game_fonts.gd")
+const TextMarks := preload("res://viewer/text_marks.gd")
 const MenusScript := preload("res://viewer/menus.gd")
 const CANVAS := Vector2(960, 720)
 const FRAME_CACHE := "user://ui_frames.json"  # the frame index, built once (ours)
@@ -110,6 +111,8 @@ var _anchored: Array = []   # [node, anchor, canvas x, canvas width]
 static func setup(g: Object, text_locale: String) -> void:
 	game = g
 	locale = text_locale
+	TextMarks.game = g
+	TextMarks.locale = text_locale
 	if fonts == null:
 		fonts = GameFonts.new()
 	var f: FontFile = fonts.call("font", g, "SansSerif", 18.0)
@@ -603,8 +606,9 @@ static func argb(v: int) -> Color:
 	return Color8((u >> 16) & 255, (u >> 8) & 255, u & 255, (u >> 24) & 255)
 
 
-## A string key "List:Label" in the hero's language (else English); "" for the ones code fills.
-static func text_of_key(key: String) -> String:
+## A string key "List:Label" in the hero's language (else English); "" for the ones code fills. Its |5he:she; is the
+## hero's, unless `raw`.
+static func text_of_key(key: String, raw := false) -> String:
 	var colon := key.find(":")
 	if colon <= 0 or game == null or key.ends_with(":_ReplacedByData"):
 		return ""
@@ -616,7 +620,7 @@ static func text_of_key(key: String) -> String:
 			_lists[path] = game.call("string_list", path) if bool(game.call("has", path)) else {}
 		var t := String((_lists[path] as Dictionary).get(h, ""))
 		if not t.is_empty():
-			return t
+			return t if raw else TextMarks.gendered(t)
 	return ""
 
 

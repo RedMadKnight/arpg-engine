@@ -2082,13 +2082,7 @@ func _hardcore_warning(accepted: Callable) -> void:
 
 ## The game's text with its gendered parts ("|5his words:her words;") for the chosen gender.
 func _gendered(text: String) -> String:
-	var re := RegEx.create_from_string("\\|\\d([^:;|]*):([^;|]*);")
-	var out := text
-	var m := re.search(out)
-	while m != null:
-		out = out.substr(0, m.get_start()) + m.get_string(2 if pick_female else 1) + out.substr(m.get_end())
-		m = re.search(out, m.get_start())
-	return out
+	return UiDialogLib.TextMarks.resolve(text, pick_female)
 
 
 ## The game window's art and frames let the mouse through to what is under it (the hero stage);
@@ -2111,10 +2105,10 @@ func _create_dialog_state(actor: String) -> void:
 		create_dialog.show_node("classcontainer." + key, this)
 		if this:  # the game's words for the class: a summary and three lines by the skill icons
 			var word: String = CLASS_TEXT[i]
-			create_dialog.set_text("classsummary", _gendered(UiDialogLib.text_of_key("Bnet_Classes:%sSummary" % word)))
+			create_dialog.set_text("classsummary", _gendered(UiDialogLib.text_of_key("Bnet_Classes:%sSummary" % word, true)))
 			for n in 3:
 				create_dialog.set_text("classdescription%d" % (n + 1),
-						_gendered(UiDialogLib.text_of_key("Bnet_Classes:%sDescription%d" % [word, n + 1])))
+						_gendered(UiDialogLib.text_of_key("Bnet_Classes:%sDescription%d" % [word, n + 1], true)))
 	for g: Array in [["malebutton", false], ["femalebutton", true]]:
 		var b := create_dialog.node(g[0]) as BaseButton
 		if b != null:

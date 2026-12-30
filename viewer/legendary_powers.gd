@@ -130,7 +130,10 @@ func describe(handle: int, value: float, english := false) -> String:
 
 
 ## [ ... {VALUE1} ... ] -> the expression's number; {VALUE1} or {VALUE} alone -> the value; the
-## colour marks out; |4second:seconds; -> the plural (as skills.gd).
+## colour marks out; |4second:seconds; and the like chosen (text_marks.gd).
+const TextMarks := preload("res://viewer/text_marks.gd")
+
+
 static func fill(text: String, value: float) -> String:
 	var out := ""
 	var at := 0
@@ -144,8 +147,7 @@ static func fill(text: String, value: float) -> String:
 	out += text.substr(at)
 	out = RegEx.create_from_string("[{]VALUE[0-9]*[}]").sub(out, _number(value), true)
 	out = RegEx.create_from_string("[{]/?c[^}]*[}]").sub(out, "", true)
-	out = RegEx.create_from_string("[|][0-9]*([^:;|]*):([^;]*);").sub(out, "$2", true)
-	return out.strip_edges()
+	return TextMarks.resolve(out).strip_edges()
 
 
 static func _number(v: float) -> String:

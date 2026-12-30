@@ -62,6 +62,26 @@ func _words(g: Object, power: String, n: int) -> String:
 	return name if said.is_empty() or said.contains("?") else (name + "\n" + said).strip_edges()  # (a value the engine has not: no text)
 
 
+## The look of the buff that `b` merges into at last (through others that merge too); {} when that one is not on or has
+## no icon, or they merge in a ring.
+func _merged_into(g: Object, held: Array, b: Dictionary, how: Dictionary, shown_in: String, else_in: String) -> Dictionary:
+	var seen := [int(b["n"])]
+	var last := {}
+	var into := int(how.get("into", -1))
+	while into >= 0:
+		if into in seen:
+			return {}
+		seen.append(into)
+		if not held.any(func(o: Dictionary) -> bool: return o["power"] == b["power"] and int(o["n"]) == into):
+			break
+		var other := look(g, String(b["power"]), into, shown_in, else_in)
+		if other.is_empty() or other["icon"] == null:
+			break
+		last = other
+		into = int(other.get("into", -1))
+	return last
+
+
 ## The buffs of `held` ([{"power", "n", "from", "until", "count"}]) to show at `now`: {"frame": [{"icon", "left"
 ## (-1 no time), "count", "harmful", "text"}], "buttons": power -> {"count", "share", "on"}}.
 func shown(g: Object, held: Array, now: float, shown_in: String, else_in: String) -> Dictionary:
@@ -83,12 +103,11 @@ func shown(g: Object, held: Array, now: float, shown_in: String, else_in: String
 			buttons[b["power"]] = s
 		if how["icon"] == null:
 			continue
-		var into := int(how.get("into", -1))
-		if into >= 0 and into != int(b["n"]) and held.any(func(o: Dictionary) -> bool: return o["power"] == b["power"] and int(o["n"]) == into):
-			var other := look(g, String(b["power"]), into, shown_in, else_in)
-			if not other.is_empty() and other["icon"] != null:
-				merged.append(["%s|%d" % [b["power"], other["image"]], how["text"]])
-				continue
+		var other := _merged_into(g, held, b, how, shown_in, else_in)
+		if not other.is_empty():
+			merged.append(["%s|%d" % [b["power"], other["image"]], how["text"]])
+			if other["image"] != how["image"]:
+				continue  # (of the same image: its time and count join below)
 		var key := "%s|%d" % [b["power"], how["image"]]
 		var t := left if how["timed"] and left < INF else -1.0
 		if by.has(key):

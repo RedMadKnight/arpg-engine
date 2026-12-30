@@ -509,7 +509,7 @@ static func fill(text: String, value: float) -> String:
 		var digits := int(parts[1]) if parts.size() > 1 and parts[1].is_valid_int() else -1
 		out = out.replace(m.get_string(0), ("%." + str(digits) + "f") % float(x) if digits >= 0 else _compact(float(x)))
 	out = out.replace("{VALUE1}", _compact(value))
-	return RegEx.create_from_string("\\{/?c[^}]*\\}").sub(out, "", true)
+	return SkillsLib.TextMarks.resolve(RegEx.create_from_string("\\{/?c[^}]*\\}").sub(out, "", true))
 
 
 ## A number as short as it reads: whole, else up to two decimals.

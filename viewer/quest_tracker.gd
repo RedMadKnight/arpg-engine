@@ -429,17 +429,14 @@ func _raw(quest: String, label: String) -> String:
 
 
 ## The game's text marks: |5male:female; picks the hero's form, {c_...}..{/c} colours are dropped.
+const TextMarks := preload("res://viewer/text_marks.gd")
+
+
 static func marks(text: String, is_female: bool) -> String:
+	text = TextMarks.resolve(text, is_female)
 	var out := ""
 	var i := 0
 	while i < text.length():
-		if text[i] == "|" and i + 1 < text.length() and text[i + 1] == "5":
-			var end := text.find(";", i)
-			var colon := text.find(":", i)
-			if end > 0 and colon > 0 and colon < end:
-				out += text.substr(colon + 1, end - colon - 1) if is_female else text.substr(i + 2, colon - i - 2)
-				i = end + 1
-				continue
 		if text[i] == "{":
 			var close := text.find("}", i)
 			if close > 0:

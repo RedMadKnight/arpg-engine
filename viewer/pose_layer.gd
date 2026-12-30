@@ -13,6 +13,7 @@ var amount := 0.0
 var held := false                     # looped until release()
 var leaving := false                  # fading out before its end
 var body: AnimationPlayer = null      # what plays below (null: not looked at)
+var piece: Node3D = null              # whose it is: gone when it dies
 var only_over: Array[StringName] = [] # the animations below it stays on for; [] any
 
 
@@ -79,7 +80,7 @@ func _ready() -> void:
 
 
 func _process(delta: float) -> void:  # (the skeleton gives its modifiers no time of their own)
-	if anim == null or anim.length <= 0.0:
+	if anim == null or anim.length <= 0.0 or is_instance_valid(piece) and piece.get_meta("dead", false):
 		stop()
 		return
 	if is_instance_valid(body):

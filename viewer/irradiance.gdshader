@@ -3,7 +3,8 @@
 shader_type sky;
 
 uniform sampler2DArray faces : filter_linear, repeat_disable; // +x -x +y -y +z -z of the game's space, stored values
-uniform float middle = 1.0; // the stored value that gives the plain light
+uniform float middle = 1.0; // the light of it that gives the plain ambient
+uniform float energy = 1.0;
 
 void sky() {
 	vec3 d = vec3(EYEDIR.x, -EYEDIR.z, EYEDIR.y); // the game's +z is up
@@ -20,5 +21,5 @@ void sky() {
 		face = d.z > 0.0 ? 4.0 : 5.0;
 		at = vec2(d.z > 0.0 ? d.x : -d.x, -d.y) / a.z;
 	}
-	COLOR = pow(texture(faces, vec3(at * 0.5 + 0.5, face)).rgb / middle, vec3(2.2));
+	COLOR = pow(texture(faces, vec3(at * 0.5 + 0.5, face)).rgb, vec3(2.2)) / middle * energy;
 }

@@ -13,6 +13,7 @@ extends Node
 
 const UiDialogLib := preload("res://viewer/ui_dialog.gd")
 const SkillsLib := preload("res://viewer/skills.gd")
+const TextMarks := preload("res://viewer/text_marks.gd")
 const AchievementsLib := preload("res://viewer/achievements.gd")
 
 const TIERS := [10, 20, 30, 40, 50, 75, 100, 150, 200, 300]
@@ -96,18 +97,8 @@ static func trap_seconds(left: float, count: int, least: float, add: float, most
 
 ## A line's "{s1}" filled, and its plural "|4one:few:many;" (or "|4one:many;") by the number.
 static func filled(line: String, value: String, count: int) -> String:
-	line = line.replace("{s1}", value)
-	var at := line.find("|4")
-	if at < 0:
-		return line
-	var end := line.find(";", at)
-	if end < 0:
-		return line
-	var forms := line.substr(at + 2, end - at - 2).split(":")
-	var i := 0 if count == 1 else 1
-	if forms.size() > 2 and count != 1:  # the Slavic few: 2 to 4, but not 12 to 14
-		i = 1 if count % 10 in [2, 3, 4] and not count % 100 in [12, 13, 14] else 2
-	return line.substr(0, at) + forms[mini(i, forms.size() - 1)] + line.substr(end + 1)
+	return TextMarks._chosen(line.replace("{s1}", value), "|4",
+			func(_before: String, forms: PackedStringArray) -> int: return TextMarks.form_of(count, forms.size(), TextMarks.locale))
 
 
 ## Another hero, or another game: nothing is carried over.

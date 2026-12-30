@@ -6,7 +6,7 @@
 ## A description names values as {Script Formula N} (General tag 0x41100 + (N / 10) * 0x100 +
 ## (N % 10) * 0x10, d3sno formula_tag) or {<tag name>} (d3sno cov_tags.tsv, power_general: a few
 ## common ones are built in, all of them when d3sno is set), computes with them in [...] and picks a
-## word's plural with |4second:seconds;. How the game rounds and formats the numbers is not described;
+## word's plural with |4second:seconds; (text_marks.gd). How the game rounds and formats the numbers is not described;
 ## ours: whole numbers as they are, others to two places. Colour marks ({c_gold}...{/c}) become BBCode.
 ## The context the formulas see is ours: skill level and item level 1, random values at their
 ## maximum, no attributes (a formula reading an attribute gives 0 and a warning, as in d3sno).
@@ -117,6 +117,9 @@ static func passives(g: Object, kit: String, texts: Dictionary) -> Array:
 	return out
 
 
+const TextMarks := preload("res://viewer/text_marks.gd")
+
+
 static func label_hash(label: String) -> int:
 	return ClassDB.class_call_static("D3Game", "hash33", label)
 
@@ -216,9 +219,7 @@ static func describe(g: Object, power: String, texts: Dictionary, level := 1, la
 		done += number(v) if v != null else "?"
 	done += out.substr(at)
 	done = RegEx.create_from_string("[{]/c[^}]*[}]").sub(done, "[/color]", true)
-	# |4second:seconds; -> the plural (our choice: the number before it is not tracked)
-	done = RegEx.create_from_string("[|][0-9]*([^:;|]*):([^;]*);").sub(done, "$2", true)
-	return done.strip_edges()
+	return TextMarks.resolve(done).strip_edges()  # |4second:seconds; |5he:she;
 
 
 ## The share of a weapon's blow the skill deals, read from its English description (`texts` the enUS

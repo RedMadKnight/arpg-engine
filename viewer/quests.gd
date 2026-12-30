@@ -1051,7 +1051,8 @@ func pass_slain(now: int, lives: Callable) -> void:
 
 ## A step that waits for the death of a group killed before it began (the Leaper Ambush's two steps name one
 ## group) passes, SLAIN_WAIT after it began and with nothing of the group left or still to come (`dead`, group
-## name -> bool). Ours, as pass_slain.
+## name -> bool). Only a group another step of the quest waits for too: any other may have a wave to come,
+## put out by a scene. Ours, as pass_slain.
 func pass_dead_groups(now: int, dead: Callable) -> void:
 	for q: String in open():
 		var step := int(state.get(q, START))
@@ -1063,7 +1064,8 @@ func pass_dead_groups(now: int, dead: Callable) -> void:
 				continue
 			var counted := false
 			for o: Dictionary in sets[si]["objectives"]:
-				if int(o["kind"]) == 11 and _needed(o) == 1 and not objective_met(q, si, o) and dead.call(String(o["text_1"])):
+				if int(o["kind"]) == 11 and _needed(o) == 1 and not objective_met(q, si, o) \
+						and _waited_elsewhere(q, step, String(o["text_1"])) and dead.call(String(o["text_1"])):
 					_count(_key(q, step, str(si), o), o)
 					counted = true
 			if counted:
@@ -1073,6 +1075,17 @@ func pass_dead_groups(now: int, dead: Callable) -> void:
 				else:
 					changed.emit()
 				break
+
+
+## Whether a step of the quest other than `step` waits for the death of this group.
+func _waited_elsewhere(quest: String, step: int, group: String) -> bool:
+	for s: int in step_order(quest):
+		if s != step:
+			for one: Dictionary in _sets_of(quest, s):
+				for o: Dictionary in one["objectives"]:
+					if int(o["kind"]) == 11 and String(o["text_1"]).to_lower() == group.to_lower():
+						return true
+	return false
 
 
 func _enter(quest: String, step: int) -> void:

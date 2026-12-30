@@ -20092,7 +20092,8 @@ func gizmo_off(piece: Node3D) -> bool:
 	return bool(piece.get_meta("gizmo_off", _gizmo_kind(piece)[2]))
 
 
-## A gizmo the hero has no use of now: off, worked by scripts only (a gate), or a door that stands open and is not
+## A gizmo the hero has no use of now: off, out of every aim by a script's ActorSetTargetable (the treasure
+## room's door, shut until its guardians are dead), worked by scripts only (a gate), or a door that stands open and is not
 ## one a player shuts. The pointer and the pad pass over it. Not a thing to break, nor a portal (its way
 ## has its own test, _way_shut).
 func _not_for_hero(piece: Node3D) -> bool:
@@ -20102,6 +20103,7 @@ func _not_for_hero(piece: Node3D) -> bool:
 	if int(kind[0]) < 0 or int(kind[0]) in PICK_PORTAL_GIZMOS or _breakable(piece):
 		return false
 	return gizmo_off(piece) or not bool(kind[3]) or bool(piece.get_meta("inoperable", false)) \
+			or int(piece.get_meta("untargetable", 0)) > 0 \
 			or int(kind[0]) == GIZMO_GATE \
 			or (int(kind[0]) == GIZMO_DOOR and bool(piece.get_meta("opened", false)) and not bool(kind[4]))
 

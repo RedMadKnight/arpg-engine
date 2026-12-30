@@ -1129,6 +1129,13 @@ func _level_area_checks() -> void:
 	ambush.pass_dead_groups(later, func(_a: String) -> bool: return true)
 	went.append(ambush.state["Quest\\G.qst"])
 	check(went == [2, 2, 9], "a group killed before its step passes that step (%s)" % [went])
+	var lone = QS.new()
+	lone.infos["Quest\\G.qst"] = {"type": 2, "unassigned": [{"next_step": 2, "objectives": [obj.call(4, 1, "Bridge")]}],
+			"steps": [{"uid": 2, "name": "Brutes", "sets": [{"next_step": 9, "objectives": [again]}]}]}
+	lone.side = ["Quest\\G.qst"]
+	lone.happened("area", "Bridge")
+	lone.pass_dead_groups(later, func(_a: String) -> bool: return true)
+	check(lone.state["Quest\\G.qst"] == 2, "... not one no other step waits for: a wave may be to come")
 	var EG := load("res://viewer/effect_groups.gd")
 	check(EG.class_order("Actor\\X1_Crusader_Female.acr") == 5 and EG.class_order("Actor\\p6_Necro_Male.acr") == 6
 			and EG.class_order("Actor\\Zombie_A.acr") == -1, "an effect group's class order")

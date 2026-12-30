@@ -1085,8 +1085,18 @@ gives 140 experience and 580 gold at level 1 and its treasure class; the panel s
   `actor_info`, `animation_info` and `effect_group_info` give that event's trail file and both
   hardpoints (`hardpoint`, `hardpoint2`).
 - **Cloth** (`Cloth\*.clt`, `cloth_info`): the simulation's settings: stiffness, density, damping,
-  wind, buoyancy and collision planes. The cloth's mesh is in the appearance. The engine has no cloth
-  simulation yet.
+  wind, buoyancy and collision planes. The cloth's mesh, its links and pins are in the appearance
+  (`cloth_data`). `native/src/d3_cloth.*` moves it at 60 steps a second and `viewer/cloth.gd` runs the
+  nearest 24 pieces within 60 units; the wind's gusts and the solver's constants are ours.
+
+### Skin overlays and ground plants
+
+- `viewer/skin_overlays.gd` lays a creature's overlay textures (its material's slots 25 to 40) over its
+  skin: blood, the burnt, frozen, electrocuted, arcane and poison deaths, and frost, chill and poison
+  while they last. The zombified, sand, stoned and plague ones have no caller yet.
+- The hero's weapon glows with the effect of its strongest elemental affix.
+- `viewer/clutter.gd` grows grass and other plants from the scenes' ground samples (`sample_grids`),
+  near the hero only, lit by the scene's lights.
 
 `viewer/trails.gd` draws a trail:
 - the two ends follow their bones;

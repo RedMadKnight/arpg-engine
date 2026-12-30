@@ -81,6 +81,25 @@ struct Draw {
 	size_t vertex_count() const { return positions.size() / 3; }
 };
 
+// A cloth part's record (d3sno cloth.py): its points in the model's axes, the ones stapled to bones, its faces,
+// its distance and bending constraints (rest lengths squared), and the cloth point of each fat vertex.
+struct ClothRecord {
+	struct Constraint {
+		int32_t a = 0, b = 0;
+		float rest_squared = 0, horizontal = 0;
+	};
+	struct Staple {
+		int32_t vertex = 0, bones[3] = { 0, 0, 0 };
+		float weights[3] = { 0, 0, 0 };
+	};
+	std::vector<float> points, inv_mass;  // 3 and 1 a point
+	std::vector<int32_t> fat_vertex;      // a fat vertex drawn at each point
+	std::vector<int32_t> faces;           // 3 a face
+	std::vector<Staple> staples;
+	std::vector<Constraint> distance, bending;
+	std::vector<uint16_t> map;
+};
+
 struct SubObject {
 	int index = 0;
 	int geo_set = 0;  // 0 high-poly, 1 low-poly
@@ -96,6 +115,7 @@ struct SubObject {
 	float bias[3] = { 0, 0, 0 }, scale[3] = { 0, 0, 0 };
 	bool has_cloth = false;
 	bool cloth_only = false;
+	ClothRecord cloth;  // Switch only; empty when it cannot be read
 	uint32_t cloth_vertex_count = 0;  // fat vertices in the pool
 	int32_t index_count = 0;
 	std::vector<Draw> draws;
@@ -125,6 +145,7 @@ struct TextureSlot {
 struct MaterialLook {
 	uint32_t flags = 0;       // bit 0: the material is drawn in this look
 	int32_t material_handle = -1;
+	int32_t cloth = -1;       // the settings its cloth moves by (.clt, +0x04)
 	int32_t shader_map = -1;  // the block's first field: a shader map (.shm) handle
 	float edge_power = 1;     // its tag map's EdgeAlpha Falloff Power (0x30100)
 	std::vector<TextureSlot> textures;

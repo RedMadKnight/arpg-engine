@@ -3922,10 +3922,12 @@ func _hydra_actors() -> void:
 			return []
 		if p == main.walker:
 			main.hero_stunned_until = 0.0
+			main.hero_frozen_until = 0.0
 			main.hero_rooted_until = 0.0
 			main.hero_chill_until = 0.0
+			main.hero_chilled_until = 0.0
 		else:
-			for m: String in ["stunned_until", "rooted_until", "feared_until", "chill_until", "charmed_until", "taunt_until"]:
+			for m: String in ["stunned_until", "frozen_until", "rooted_until", "feared_until", "chill_until", "chilled_until", "charmed_until", "taunt_until"]:
 				if p.has_meta(m):
 					p.set_meta(m, -INF)
 		var g := _g()
@@ -3969,12 +3971,14 @@ func _hydra_actors() -> void:
 		var hard := _truth(a, 1)
 		if p == main.walker:
 			main.hero_stunned_until = 0.0
+			main.hero_frozen_until = 0.0
 			main.hero_rooted_until = 0.0
 			if not hard:
 				main.hero_chill_until = 0.0
+				main.hero_chilled_until = 0.0
 		elif p != null:
-			for m: String in (["stunned_until", "rooted_until", "feared_until", "charmed_until", "taunt_until"] if hard
-					else ["stunned_until", "rooted_until", "feared_until", "chill_until", "charmed_until", "taunt_until"]):
+			for m: String in (["stunned_until", "frozen_until", "rooted_until", "feared_until", "charmed_until", "taunt_until"] if hard
+					else ["stunned_until", "frozen_until", "rooted_until", "feared_until", "chill_until", "chilled_until", "charmed_until", "taunt_until"]):
 				if p.has_meta(m):
 					p.set_meta(m, -INF)
 		return [])
@@ -4399,7 +4403,11 @@ func _hydra_payloads() -> void:
 		if not p.is_empty():
 			(p["cc"] as Array).append(["slow", _num(a, 2, 1.0), _num(a, 1), 1.0])
 		return [])
-	hydra.set_value("PowerPayloadAddChill", hydra.get_value("PowerPayloadAddSlow"))
+	_h("PowerPayloadAddChill", func(a: Array) -> Array:  # (payload, magnitude, seconds)
+		var p := _payload(_arg(a, 0))
+		if not p.is_empty():
+			(p["cc"] as Array).append(["chill", _num(a, 2, 1.0), _num(a, 1), 1.0])
+		return [])
 	_h("PowerPayloadAddFear", func(a: Array) -> Array:  # (payload, seconds, ...)
 		var p := _payload(_arg(a, 0))
 		if not p.is_empty():
@@ -4494,7 +4502,9 @@ func _hydra_buffs() -> void:
 	_h("PowerBuffAddSlow", func(a: Array) -> Array:  # (n, magnitude, flag)
 		(_template(current, _index(_arg(a, 0)))["cc"] as Array).append(["slow", _num(a, 1)])
 		return [])
-	hydra.set_value("PowerBuffAddChill", hydra.get_value("PowerBuffAddSlow"))
+	_h("PowerBuffAddChill", func(a: Array) -> Array:  # (n, magnitude, flag)
+		(_template(current, _index(_arg(a, 0)))["cc"] as Array).append(["chill", _num(a, 1)])
+		return [])
 	_h("PowerBuffAddCCImmunity", func(_a: Array) -> Array: return [])
 	_h("PowerBuffSetDOTDPS", func(a: Array) -> Array:  # (n, damage type, per second, ...)
 		(_template(current, _index(_arg(a, 0)))["dot"] as Array).append([_kind(_arg(a, 1)), _num(a, 2)])

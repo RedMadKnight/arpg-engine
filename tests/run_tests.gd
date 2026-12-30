@@ -30,6 +30,42 @@ class NameBook:
 	func string_list(file: String) -> Dictionary: return TEXTS.get(file.get_slice("\\", 1).get_slice(".stl", 0), {})
 
 
+## The grass of a sampling grid, and what lies over a creature's skin.
+func _overlay_checks() -> void:
+	var C := preload("res://viewer/clutter.gd")
+	var full := 15 | (0xFFFFFF << 8)
+	var samples := PackedInt32Array()
+	for i in 9:  # 3 x 3 samples: kind 7 at half height, the last column bare
+		samples.append_array([0, 7 << 8 | 127, 0 if i % 3 == 2 else full])
+	var random := RandomNumberGenerator.new()
+	random.seed = 4
+	var by: Dictionary = C.plants({"nx": 3, "ny": 3, "samples": samples, "base": Vector2(10, 20)}, 0.0, 255.0, random)
+	var fine: bool = by.keys() == [7] and (by[7] as Array).size() > 0
+	for p: Array in by.get(7, []):
+		fine = fine and p[0].x >= 10.0 and p[0].x <= 15.0 and p[0].y >= 20.0 and p[0].y <= 35.0 and is_equal_approx(p[0].z, 127.0) and is_equal_approx(p[1], 1.0)
+	check(fine, "plants only in cells whose four corners have some, at the samples' height")
+	check(is_equal_approx(C.brightness(127 << 8), C.SHADE) and C.brightness(0) == 0.0, "a plant out of the sun is darker")
+	var lit: String = C.lit_code(preload("res://viewer/particle.gdshader").code)
+	check(not lit.contains("unshaded") and not lit.contains("fog_disabled") and lit.contains("VIEW_MATRIX * vec4(0.0, 1.0, 0.0, 0.0)"), "the grass takes the scene's light and fog")
+	var O := preload("res://viewer/skin_overlays.gd")
+	var mi := MeshInstance3D.new()
+	mi.mesh = BoxMesh.new()
+	var clear_skin := StandardMaterial3D.new()
+	clear_skin.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_DEPTH_PRE_PASS
+	mi.set_surface_override_material(0, clear_skin)
+	var skin := ShaderMaterial.new()
+	skin.shader = O.SHADER
+	skin.render_priority = O.OVER_SKIN
+	var flash := StandardMaterial3D.new()
+	mi.set_meta("skin", skin)
+	O.put(mi, flash)
+	check(mi.material_overlay != skin and mi.material_overlay.next_pass == flash and flash.render_priority > mi.material_overlay.render_priority, "a flash lies over the frost, the frost over a see-through skin")
+	O.put(mi, null)
+	check(mi.material_overlay == skin and O.over(mi) == null, "the frost stays when the flash goes")
+	O.pairs.clear()
+	mi.free()
+
+
 func _item_name_checks() -> void:
 	var N := preload("res://viewer/item_names.gd")
 	check(N.form("[ms]ognisty[fs]ognista[p]ogniste", "fs") == "ognista" and N.form("[ms]ognisty[fs]ognista", "ns") == "ognisty" and N.form("of Fire", "fs") == "of Fire", "a word takes the gender of the noun it goes with")
@@ -135,6 +171,7 @@ func _run() -> void:
 	_world_sound_checks()
 	_light_curve_checks()
 	_item_name_checks()
+	_overlay_checks()
 	_buff_bar_checks()
 	_game_catalog_checks()
 	_attachment_checks()

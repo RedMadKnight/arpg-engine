@@ -411,6 +411,16 @@ func _ready() -> void:
 	grading = preload("res://viewer/grading.gd").new()
 	add_child(grading)
 	add_child(light_curves)
+	skin_overlays = SkinOverlaysLib.new()
+	skin_overlays.main = self
+	add_child(skin_overlays)
+	clutter = ClutterLib.new()
+	clutter.main = self
+	clutter.on = not bool(_setting("low_fx", false))
+	add_child(clutter)
+	cloth = ClothLib.new()
+	cloth.main = self
+	add_child(cloth)
 	emitters = EmittersLib.new()
 	emitters.main = self
 	emitters.audio = audio
@@ -1438,6 +1448,8 @@ func _show_native_world(name: String) -> void:
 	fade_boxes.clear()
 	fade_cells.clear()
 	faded.clear()
+	clutter.clear()
+	skin_overlays.clear()
 	var lines := ["World %s" % name]
 	var scenes: Array = w.get("scenes", [])
 	if scenes.is_empty():
@@ -1469,6 +1481,8 @@ func _show_native_world(name: String) -> void:
 		piece.transform = Transform3D(_basis_of(s["rotation"]), s["position"])
 		piece.name = String(s.get("scene", s.get("appearance", "Scene"))).get_file().get_basename()
 		add_named(root, piece)  # a scene placed twice: its name and a number
+		var of := String(s.get("appearance", ""))
+		clutter.add(piece, of, _ahead_take("grid:" + of) if not clutter.grids.has(of) else null)
 		for mi: MeshInstance3D in ModelLoader.find_all(piece, "MeshInstance3D"):
 			if not _is_foliage(mi):
 				fade_parts.append(mi)  # its bounds measured once it stands in the tree (_fade_between)
@@ -3288,6 +3302,12 @@ var script_view: Node = null        # the scripts' camera and fades (script_view
 var effect_groups: Node = null      # the scripts' effect groups (effect_groups.gd)
 var weather: Node = null            # the world's weather (weather.gd)
 var ropes: Node = null              # ropes between actors (ropes.gd)
+const SkinOverlaysLib := preload("res://viewer/skin_overlays.gd")
+const ClutterLib := preload("res://viewer/clutter.gd")
+const ClothLib := preload("res://viewer/cloth.gd")
+var cloth: Node = null          # capes, skirts and banners moved near the hero
+var clutter: Node = null        # the grass strewn over the ground
+var skin_overlays: Node = null  # frost, poison, char on the creatures' skin
 var light_curves: Node = preload("res://viewer/light_curves.gd").new()  # the .lit curves over time
 var grading: Node = null            # the weather's colour correction (grading.gd)
 var emitters: Node = null           # ambient sounds with a place (emitters.gd)
@@ -4849,6 +4869,8 @@ func _on_setting_changed(key: String, value: Variant) -> void:
 		"low_fx":
 			if particles_box != null and is_instance_valid(particles_box):
 				particles_box.button_pressed = not bool(value)
+			clutter.on = not bool(value)
+			clutter.next_look = 0.0
 
 
 func _toggle_dev_tools() -> void:
@@ -6210,6 +6232,9 @@ func control_foe(piece: Node3D, kind: String, seconds: float, amount := 0.0, by:
 	if kind == "knockback":
 		knock_back(piece, amount if amount > 0.0 else KNOCKBACK)
 		return
+	var chills := kind == "chill"  # a slow with the frost on its skin
+	if chills:
+		kind = "slow"
 	var cc_kind := "charm" if kind == "taunt" else kind  # a taunt goes by the charm's rules (braki2 251)
 	if CC_IMMUNE_SLOT.has(cc_kind) and _mod(_monster_mods(piece), int(CC_IMMUNE_SLOT[cc_kind])) > 0.0:
 		float_number(piece, FLOAT_IMMUNE)
@@ -6242,6 +6267,7 @@ func control_foe(piece: Node3D, kind: String, seconds: float, amount := 0.0, by:
 			piece.set_meta("stunned_until", maxf(until, float(piece.get_meta("stunned_until", -INF))))
 			if kind == "freeze":  # its animation stops where it is (braki2 316)
 				piece.set_meta("frozen_until", maxf(until, float(piece.get_meta("frozen_until", -INF))))
+				skin_overlays.watch(piece)
 		"immobilize":
 			piece.set_meta("rooted_until", maxf(until, float(piece.get_meta("rooted_until", -INF))))
 		"fear":
@@ -6250,6 +6276,9 @@ func control_foe(piece: Node3D, kind: String, seconds: float, amount := 0.0, by:
 			var slow := cc_amount(row, amount, 0.0)
 			piece.set_meta("chill", clampf(maxf(slow, float(piece.get_meta("chill", 0.0))), 0.0, 0.95))
 			piece.set_meta("chill_until", maxf(until, float(piece.get_meta("chill_until", 0.0))))
+			if chills:
+				piece.set_meta("chilled_until", maxf(until, float(piece.get_meta("chilled_until", -INF))))
+				skin_overlays.watch(piece)
 
 
 ## --- Crowd control on the hero (braki2 187), by the same rules as on a foe (cc_length, _cc_build,
@@ -6267,6 +6296,8 @@ func control_foe(piece: Node3D, kind: String, seconds: float, amount := 0.0, by:
 ## immunity attributes (Stun_Immune ...) and the crowd-control buff events are not kept. ---
 var hero_cc_state := {}
 var hero_stunned_until := 0.0
+var hero_frozen_until := 0.0   # the ends of the frost on its skin (skin_overlays.gd)
+var hero_chilled_until := 0.0
 var hero_rooted_until := 0.0
 var hero_chill := 0.0  # a chill's slow share while hero_chill_until is ahead
 
@@ -6285,6 +6316,9 @@ func control_hero(kind: String, seconds: float, amount := 0.0, from := Vector3(N
 			if power_scripts != null:
 				power_scripts.call("hero_controlled", kind, 0.0, null)
 		return pushed
+	var chills := kind == "chill"
+	if chills:
+		kind = "slow"
 	var gear := gear_stats()
 	seconds = maxf(seconds * (1.0 - clampf(float(gear.get("debuff_reduction", 0.0)), 0.0, 1.0)), CC_TICK)
 	var reduction := float(gear.get("cc_reduction", 0.0))
@@ -6299,6 +6333,9 @@ func control_hero(kind: String, seconds: float, amount := 0.0, from := Vector3(N
 	match kind:
 		"stun", "freeze", "blind", "charm":
 			hero_stunned_until = maxf(hero_stunned_until, until)
+			if kind == "freeze":
+				hero_frozen_until = maxf(hero_frozen_until, until)
+				skin_overlays.watch(walker)
 			_hero_interrupted()
 		"immobilize":
 			hero_rooted_until = maxf(hero_rooted_until, until)
@@ -6310,6 +6347,9 @@ func control_hero(kind: String, seconds: float, amount := 0.0, from := Vector3(N
 			var was: float = hero_chill if hero_chill_until > now else 0.0
 			hero_chill = clampf(maxf(cc_amount(row, amount, reduction), was), 0.0, 0.95)
 			hero_chill_until = maxf(hero_chill_until, until)
+			if chills:
+				hero_chilled_until = maxf(hero_chilled_until, until)
+				skin_overlays.watch(walker)
 	return got
 
 
@@ -6953,6 +6993,8 @@ func _hero_add_dot(power: String, kind: String, total: float, seconds: float) ->
 	if not SkillsLib.stack_buff(list, made, int(_power_value(power, SkillsLib.TAG_DOT_STACKING, DOT_STACK_DEFAULT)), max_stack):
 		return
 	hero_dots[power] = list
+	if walker != null:
+		skin_overlays.watch(walker)
 
 
 ## The hero's DoT instances of `list` deal what they owe up to `now`, summed per kind; ended ones go.
@@ -7015,6 +7057,8 @@ func add_dot(piece: Node3D, total: float, seconds: float, kind: String, power: S
 		return  # killed by what the old ones owed
 	dots[power] = list
 	piece.set_meta("dots", dots)
+	if kind == "poison":
+		skin_overlays.watch(piece)
 	if piece not in dot_pieces:
 		dot_pieces.append(piece)
 
@@ -8279,6 +8323,8 @@ func _boss_begin(e: Dictionary) -> void:
 	boss_wait = BOSS_TICK
 	hero_chill_until = 0.0
 	hero_stunned_until = 0.0
+	hero_frozen_until = 0.0
+	hero_chilled_until = 0.0
 	hero_rooted_until = 0.0
 	if affix_powers != null:
 		affix_powers.set("held_until", 0.0)
@@ -8724,6 +8770,52 @@ func _fill_weapon_pick(g: Object, arms: OptionButton) -> void:
 	arms.select(at)
 
 
+## A weapon burns, sparks or drips as its affixes say: the one with the highest item effect level (the first of
+## equals: ours) names the kind, 1 to 15, and the weapon's actor has an effect group for each (tags 0x12150 and
+## on), played on it for as long as it is held.
+const WEAPON_EFFECT_TAGS := {1: 0x12152, 2: 0x12151, 3: 0x12150, 4: 0x12153, 5: 0x12154, 6: 0x12155, 7: 0x12156,
+		8: 0x12157, 9: 0x12158, 10: 0x12159, 11: 0x1215A, 12: 0x1215B, 13: 0x1215C, 14: 0x1215D, 15: 0x1215E}
+var held_weapons: Array = []   # [the weapon's node, in the left hand]
+var weapon_glows: Array = []   # their effect groups' handles
+
+
+func _weapon_effect(item: Dictionary) -> int:
+	var kind := 0
+	var most := -1
+	if loot == null or not item.has("affixes"):
+		return 0
+	loot.call("_read_affixes")
+	for gbid: Variant in item.get("affixes", []):
+		var row: Dictionary = loot.affix_by_gbid.get(int(gbid), {})
+		if int(row.get("effect_type", -1)) > 0 and int(row.get("effect_level", -1)) > most:
+			most = int(row["effect_level"])
+			kind = int(row["effect_type"])
+	return kind
+
+
+func _glow_weapons() -> void:
+	if effect_groups == null:
+		return
+	for h: int in weapon_glows:
+		effect_groups.call("remove", h)
+	weapon_glows.clear()
+	var g := _native_game()
+	if g == null or walker == null or not is_instance_valid(walker):
+		return
+	for w: Array in held_weapons:
+		if not is_instance_valid(w[0]) or not (w[0] as Node3D).is_inside_tree():
+			continue
+		var item: Dictionary = equipped.get(SLOT_LEFT_HAND if w[1] and equipped.has(SLOT_LEFT_HAND) else SLOT_RIGHT_HAND, {})
+		var tag: int = WEAPON_EFFECT_TAGS.get(_weapon_effect(item), 0)
+		var sno: Dictionary = (g.call("actor_info", String((w[0] as Node3D).get_meta("actor", ""))) as Dictionary).get("sno_tags", {})
+		if tag == 0 or not sno.has(tag):
+			continue
+		var group := String(g.call("sno_name", 14, int(sno[tag])))
+		var handle := int(effect_groups.call("play", group, w[0], (w[0] as Node3D).position)) if not group.is_empty() else 0
+		if handle != 0:
+			weapon_glows.append(handle)
+
+
 ## Puts the chosen weapon in the hero's hands: each weapon actor's mesh at the hand's hardpoint,
 ## following its bone. Returns how many were placed.
 func _arm_hero(g: Object, piece: Node3D, app: String) -> int:
@@ -8744,6 +8836,8 @@ func _arm_hero(g: Object, piece: Node3D, app: String) -> int:
 	if equipped.has(3) or equipped.has(4):  # the items the hero wears, not the class's first ones
 		hands = _equipped_hands()
 	var held: Array = [["hp_rightweapon", hands[0]], ["hp_leftweapon", hands[1]]]
+	held_weapons.clear()
+	_glow_weapons.call_deferred()
 	var weapon_trails: Array = []  # [[mesh, trail file, hardpoint hash, hardpoint hash, its hardpoints]]
 	for gear: Array in _hero_gear():
 		held.append(gear)
@@ -8765,6 +8859,8 @@ func _arm_hero(g: Object, piece: Node3D, app: String) -> int:
 		placed += 1
 		if not hand[0].ends_with("weapon"):
 			continue
+		mesh.set_meta("actor", actor)
+		held_weapons.append([mesh, hand[0] == "hp_leftweapon"])
 		# the weapon's trail (ADD_TRAIL) in a swing: its own, else the physical one of the game's
 		# weapon trail switcher (between HP_Trail1 and HP_Trail2, when the weapon has them)
 		var trail: Dictionary = {}
@@ -9068,6 +9164,7 @@ func _place_hero(g: Object, root: Node3D, at: Vector3, turn: float) -> bool:
 			if String(n).begins_with("hero/") and walk_path.is_empty() and not hero_dead:
 				walker_player.play(&"idle", BLEND_TIME))
 	_move_body(walker)
+	skin_overlays.watch(walker)  # (a new body: the frost or poison on it again)
 	return true
 
 
@@ -9658,7 +9755,7 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 		_power_procs(piece, powers)
 		payload_flags = flags
 	if kind == "cold":  # a cold blow chills: slower by the globals' magnitude, for their duration
-		control_foe(piece, "slow", global_value("chill_duration", 0.0), global_value("chill_magnitude", 0.0)
+		control_foe(piece, "chill", global_value("chill_duration", 0.0), global_value("chill_magnitude", 0.0)
 				+ (float(_gem("chill_bonus", [], 0.0)) if by_hero else 0.0))
 	var most := _damage_state_most(piece)
 	if most >= 0:  # Converts Damage To Damage States (braki2 134): hits counted, not life
@@ -11274,6 +11371,7 @@ func _die(g: Object, piece: Node3D) -> void:
 	var crawls := _crawler_death(g, piece)
 	if crawls:
 		pair = [TAG_DEATH_SPECIAL, TAG_DEATH_SPECIAL + 0x10]
+	skin_overlays.died(piece, String(blow.get("kind", "")) if int(DEATH_BY_KIND.get(blow.get("kind", ""), -1)) == int(pair[0]) else "")
 	piece.set_meta("dead_tag", pair[1])
 	var fall := _act_once(g, piece, pair[0], true, DEATH_FALL, false)  # not turned: a turn would set
 	if fall < 0.0:                                                     # the tipping body upright again
@@ -11812,6 +11910,7 @@ func _hit_shown(g: Object, piece: Node3D, kind: String, crit: bool, by_hero: boo
 			heard = true
 	if crit and by_hero and kind == "physical" and int((info.get("tags", {}) as Dictionary).get(TAG_NO_CRIT_BLOOD, 0)) == 0 \
 			and sno.has(TAG_CRIT_BLOOD) and effect_groups != null:
+		skin_overlays.blood(piece)
 		effect_groups.call("play", String(g.call("sno_name", 14, int(sno[TAG_CRIT_BLOOD]))), piece, piece.position)
 	if heard:
 		sfx.call("hit_heard", at)
@@ -11851,9 +11950,9 @@ func _hit_flash(piece: Node3D, flash: Array) -> void:
 	var meshes: Array = piece.find_children("*", "MeshInstance3D", true, false)
 	var before := {}
 	for mi: Node in meshes:
-		var was := (mi as MeshInstance3D).material_overlay
+		var was := SkinOverlaysLib.over(mi)
 		before[mi] = was if was != add_mat else piece.get_meta("flash_before", {}).get(mi)
-		(mi as MeshInstance3D).material_overlay = add_mat
+		SkinOverlaysLib.put(mi, add_mat)
 	piece.set_meta("flash_before", before)
 	var shade := func(t: float) -> void:
 		var sa := smoothstep(0.0, 1.0, clampf((add_time - t) / add_time, 0.0, 1.0)) if add_time > 0.0 else 0.0
@@ -11873,8 +11972,8 @@ func _hit_flash(piece: Node3D, flash: Array) -> void:
 	tween.tween_method(shade, 0.0, total, total)
 	tween.tween_callback(func() -> void:
 		for mi: Variant in before:
-			if is_instance_valid(mi) and (mi as MeshInstance3D).material_overlay == add_mat:
-				(mi as MeshInstance3D).material_overlay = before[mi])
+			if is_instance_valid(mi) and SkinOverlaysLib.over(mi) == add_mat:
+				SkinOverlaysLib.put(mi, before[mi]))
 
 
 ## The hit flash's shaders compiled while the world loads, not at the first blow (that held a frame up
@@ -11891,6 +11990,7 @@ func _warm_flash(root: Node3D) -> void:
 	if ropes != null:
 		effects.append_array(ropes.call("all_shaders"))
 	effects.append(GLOW_SHADER)
+	effects.append(SkinOverlaysLib.SHADER)
 	var game_mesh := _game_quad()
 	for shader: Shader in effects:
 		var m := ShaderMaterial.new()
@@ -11928,11 +12028,11 @@ func _flash_material() -> ShaderMaterial:
 	if flash_material == null:
 		var add_shader := Shader.new()
 		add_shader.code = "shader_type spatial;\nrender_mode unshaded, blend_add, depth_draw_never, cull_back;\n" \
-				+ "instance uniform vec4 flash_add : source_color = vec4(0.0, 0.0, 0.0, 1.0);\n" \
+				+ "instance uniform vec4 flash_add : source_color, instance_index(0) = vec4(0.0, 0.0, 0.0, 1.0);\n" \
 				+ "void fragment() { ALBEDO = flash_add.rgb; }\n"
 		var mul_shader := Shader.new()
 		mul_shader.code = "shader_type spatial;\nrender_mode unshaded, blend_mul, depth_draw_never, cull_back;\n" \
-				+ "instance uniform vec4 flash_mul : source_color = vec4(1.0, 1.0, 1.0, 1.0);\n" \
+				+ "instance uniform vec4 flash_mul : source_color, instance_index(1) = vec4(1.0, 1.0, 1.0, 1.0);\n" \
 				+ "void fragment() { ALBEDO = flash_mul.rgb; }\n"
 		flash_material = ShaderMaterial.new()
 		flash_material.shader = add_shader
@@ -14508,6 +14608,11 @@ func _ahead_work(i: int) -> void:
 					ahead_lock.lock()
 					ahead["prt:" + String(e[0])] = prt
 					ahead_lock.unlock()
+		elif _ahead_claim("grid:" + app):
+			var grid: Dictionary = h.call("sample_grids", app)
+			ahead_lock.lock()
+			ahead["grid:" + app] = grid
+			ahead_lock.unlock()
 		# Only data is made here (the files parsed, infos, decoded images) and the animations' scenes: the
 		# meshes are built from it on the main thread. Building them here (GLTF scenes, their meshes) used
 		# the rendering server from several threads at once, which now and then froze the loading of a
@@ -25889,7 +25994,7 @@ func _monster_lands(target: Variant, reach: float, power := "", shot := false, c
 		return
 	# its controls on the hero (control_hero): a cold blow's chill, its power's tags' controls and knockback
 	if kind == "cold":
-		control_hero("slow", global_value("chill_duration_player", 0.0), global_value("chill_magnitude_player", 0.0))
+		control_hero("chill", global_value("chill_duration_player", 0.0), global_value("chill_magnitude_player", 0.0))
 	for c: Dictionary in _tag_controls(power):
 		if randf() < float(c["chance"]):
 			control_hero(String(c["kind"]), float(c["seconds"]), float(c["amount"]), piece.position)
@@ -25920,7 +26025,7 @@ func hurt_hero_by(kinds: Dictionary, by: Node3D = null, what := FLOAT_TAKEN) -> 
 	if hero_dead or walker == null or hero_is_ghost() or kinds.values().all(func(d: float) -> bool: return d <= 0.0):
 		return
 	if float(kinds.get("cold", 0.0)) > 0.0:  # a chill: the globals' player duration and magnitude (control_hero)
-		control_hero("slow", global_value("chill_duration_player", 0.0), global_value("chill_magnitude_player", 0.0))
+		control_hero("chill", global_value("chill_duration_player", 0.0), global_value("chill_magnitude_player", 0.0))
 	_combat_wear()  # damage taken: the timed wear of every worn item
 	var total := 0.0
 	var most := 0.0
@@ -29110,7 +29215,7 @@ func _set_hovered(piece: Node3D) -> void:
 		return
 	if is_instance_valid(hovered):
 		for mi: MeshInstance3D in ModelLoader.find_all(hovered, "MeshInstance3D"):
-			mi.material_overlay = null
+			SkinOverlaysLib.put(mi, null)
 		for n: Variant in hovered.get_meta("hilight", []):
 			if is_instance_valid(n):
 				n.visible = false
@@ -29131,7 +29236,7 @@ func _set_hovered(piece: Node3D) -> void:
 			n.visible = true
 	if not piece.has_meta("hilight"):
 		for mi: MeshInstance3D in ModelLoader.find_all(piece, "MeshInstance3D"):
-			mi.material_overlay = hover_glow[colour]
+			SkinOverlaysLib.put(mi, hover_glow[colour])
 	var actor := String(piece.get_meta("actor", ""))
 	var name := _display_name(actor) if game_names else ""
 	hover_label.text = name if not name.is_empty() else actor.get_file().get_basename()
@@ -30120,6 +30225,7 @@ func _free_world_pieces() -> void:
 		if piece != null:
 			(piece as Node).free()
 	world_pieces = {}
+	skin_overlays.clear()
 	world_packs = {}
 	piece_serials = {}
 	let_go_pieces = []
@@ -30347,6 +30453,7 @@ func _texture_native_parts(g: Object, info: Dictionary, look: int, root: Node = 
 			continue
 		mi.set_meta("diffuse", diffuse[look])
 		mi.set_meta("slots", look_slots)
+		ClothLib.mark(mi, part, look)
 		var scrolling: Array = part.get("scrolling", [])
 		mi.set_meta("scrolling", scrolling[look] if look < scrolling.size() else {})
 		if look_slots.has(LIGHTMAP_SLOT):
@@ -30715,7 +30822,7 @@ func _show_through(piece: Node3D) -> void:
 		if texture != null:
 			overlay.set_shader_parameter("albedo_tex", texture)
 			overlay.set_shader_parameter("use_albedo", true)
-		mi.material_overlay = overlay
+		SkinOverlaysLib.put(mi, overlay)
 		through.append(overlay)
 		through_parts.append(mi)
 		if piece.is_inside_tree():

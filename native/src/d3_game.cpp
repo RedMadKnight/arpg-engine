@@ -240,6 +240,67 @@ Array D3Game::texture_slices(const String &name) {
 	return out;
 }
 
+// An appearance's overlay projection axis and the fade-out ticks of its overlays: critical-hit blood,
+// stoned, chilled, frozen, poisoned (.app +0x1B8..+0x1CC as the files hold them); empty when not read.
+PackedInt32Array D3Game::overlay_times(const String &name) {
+	PackedInt32Array out;
+	if (!folder_ || folder_->build() != "switch") {
+		return out;
+	}
+	PackedByteArray bytes = read(name);
+	for (int64_t at = 0x1B8; error_.is_empty() && bytes.size() >= 0x1D0 && at < 0x1D0; at += 4) {
+		out.push_back(int32_t(bytes.decode_s32(at)));
+	}
+	return out;
+}
+
+// A scene appearance's sampling grid: {"low", "high" (its heights), "grids": [{"nx", "ny", "base", "box",
+// "samples": three ints a sample, from the low bits up (walkable height 8 and surface 24, clutter height and particle, density 4, mask 4 and
+// colour 24), a block of nx * ny per look}]}; the samples lie 5 units apart. {} when it has none.
+Dictionary D3Game::sample_grids(const String &name) {
+	Dictionary out;
+	if (!folder_ || folder_->build() != "switch") {
+		return out;
+	}
+	PackedByteArray d = read(name);
+	const int64_t size = d.size();
+	if (!error_.is_empty() || size < 0x218) {
+		return out;
+	}
+	const int64_t at = int64_t(d.decode_s32(0x210)) + 16, long_ = d.decode_s32(0x214);
+	Array grids;
+	bool any = false;
+	for (int64_t g = at; long_ > 0 && at > 0 && g + 56 <= at + long_ && g + 56 <= size; g += 56) {
+		const int64_t nx = d.decode_s32(g), ny = d.decode_s32(g + 4);
+		const int64_t from = int64_t(d.decode_s32(g + 16)) + 16, bytes = d.decode_s32(g + 20);
+		if (nx < 1 || ny < 1 || nx > 4096 || ny > 4096 || bytes < nx * ny * 12 || from < 16 || from + bytes > size) {
+			continue;
+		}
+		PackedInt32Array samples;
+		samples.resize(bytes / 4);
+		memcpy(samples.ptrw(), d.ptr() + from, size_t(bytes / 4 * 4));
+		for (int64_t i = 1; i + 1 < samples.size() && !any; i += 3) {
+			any = (uint32_t(samples[i]) >> 8) != 0xFFFFFF && (samples[i + 1] & 0xF) != 0;
+		}
+		Dictionary one;
+		one["nx"] = nx;
+		one["ny"] = ny;
+		one["base"] = Vector2(d.decode_float(g + 8), d.decode_float(g + 12));
+		Vector3 mid(d.decode_float(g + 32), d.decode_float(g + 36), d.decode_float(g + 40));
+		Vector3 half(d.decode_float(g + 44), d.decode_float(g + 48), d.decode_float(g + 52));
+		one["box"] = AABB(mid - half, half * 2.0f);
+		one["samples"] = samples;
+		grids.push_back(one);
+	}
+	if (!any) {
+		return out;
+	}
+	out["low"] = d.decode_float(0x1E8);
+	out["high"] = d.decode_float(0x1EC);
+	out["grids"] = grids;
+	return out;
+}
+
 void D3Game::trim_memory() {
 #ifdef __GLIBC__
 	malloc_trim(0);
@@ -362,6 +423,73 @@ PackedByteArray D3Game::appearance_glb(const String &name, bool low_poly) {
 	return out;
 }
 
+// A cloth part for D3Cloth.setup: each point's place, normal, bones and weights (a stapled one's own, the others'
+// of the fat vertex drawn there), the stapled ones, the faces, constraints and the drawn vertices' points.
+static Dictionary cloth_data(const d3::SubObject &s, size_t bone_count) {
+	const d3::ClothRecord &c = s.cloth;
+	const size_t n = c.inv_mass.size();
+	PackedVector3Array points, normals;
+	PackedInt32Array bones, pinned, faces, map;
+	PackedFloat32Array weights;
+	bones.resize(int64_t(n) * 3);
+	bones.fill(0);
+	weights.resize(int64_t(n) * 3);
+	weights.fill(0.0f);
+	for (size_t i = 0; i < n; i++) {
+		points.push_back(Vector3(c.points[i * 3], c.points[i * 3 + 1], c.points[i * 3 + 2]));
+		const size_t fat = c.fat_vertex[i] < 0 ? SIZE_MAX : size_t(c.fat_vertex[i]);
+		normals.push_back(fat < s.fat.normals.size() / 3
+				? Vector3(s.fat.normals[fat * 3], s.fat.normals[fat * 3 + 1], s.fat.normals[fat * 3 + 2]) : Vector3());
+		for (size_t k = 0; k < 3 && fat < s.influences.size() / 6; k++) {
+			if (s.influences[fat * 6 + 2 * k] < bone_count) {
+				bones.set(int64_t(i * 3 + k), s.influences[fat * 6 + 2 * k]);
+				weights.set(int64_t(i * 3 + k), s.influences[fat * 6 + 2 * k + 1] / 255.0f);
+			}
+		}
+	}
+	for (const d3::ClothRecord::Staple &t : c.staples) {
+		if (t.vertex < 0 || size_t(t.vertex) >= n) {
+			continue;
+		}
+		pinned.push_back(t.vertex);
+		for (int k = 0; k < 3; k++) {
+			const bool good = t.bones[k] >= 0 && size_t(t.bones[k]) < bone_count;
+			bones.set(int64_t(t.vertex) * 3 + k, good ? t.bones[k] : 0);
+			weights.set(int64_t(t.vertex) * 3 + k, good ? t.weights[k] : 0.0f);
+		}
+	}
+	for (int32_t f : c.faces) {
+		faces.push_back(f);
+	}
+	for (uint16_t v : c.map) {
+		map.push_back(v);
+	}
+	Dictionary out;
+	out["vertices"] = points;
+	out["normals"] = normals;
+	out["bones"] = bones;
+	out["weights"] = weights;
+	out["pinned"] = pinned;
+	out["faces"] = faces;
+	out["map"] = map;
+	for (int which = 0; which < 2; which++) {
+		PackedInt32Array links;
+		PackedFloat32Array rest, flat;
+		for (const d3::ClothRecord::Constraint &l : which == 0 ? c.distance : c.bending) {
+			links.push_back(l.a);
+			links.push_back(l.b);
+			rest.push_back(l.rest_squared);
+			flat.push_back(l.horizontal);
+		}
+		out[which == 0 ? "links" : "bends"] = links;
+		out[which == 0 ? "rest" : "bend_rest"] = rest;
+		if (which == 0) {
+			out["horizontal"] = flat;
+		}
+	}
+	return out;
+}
+
 Dictionary D3Game::appearance_info(const String &name) {
 	Dictionary out;
 	d3::Appearance app;
@@ -431,6 +559,7 @@ Dictionary D3Game::appearance_info(const String &name) {
 		Array moving;  // per look: {slot type: {"scale": Vector2, "speed": Vector2}} of the slots that scroll
 		Array tilings;  // per look: {slot type: Vector2} of the slots whose UV is scaled (their animation's scale)
 		PackedStringArray shaders;  // per look: the shader map's name
+		PackedStringArray cloths;   // per look: the cloth settings it moves by
 		PackedFloat32Array edge_powers;  // per look: its material's EdgeAlpha Falloff Power (1: none given)
 		const d3::Material *m = app.material(s.material_hash);
 		size_t look_count = m ? m->per_look.size() : 0;
@@ -470,6 +599,7 @@ Dictionary D3Game::appearance_info(const String &name) {
 			moving.push_back(scrolls);
 			tilings.push_back(tiling);
 			edge_powers.push_back(m->per_look[k].edge_power);
+			cloths.push_back(from_latin1(m->per_look[k].cloth > 0 ? path_of(11, "Cloth", "clt", m->per_look[k].cloth) : std::string()));
 			std::string shm;
 			int32_t sm = m->per_look[k].shader_map;
 			shaders.push_back(sm != -1 && folder_->sno_name(36, uint32_t(sm), shm) ? from_latin1(shm) : String());
@@ -480,6 +610,10 @@ Dictionary D3Game::appearance_info(const String &name) {
 		d["scrolling"] = moving;
 		d["tiling"] = tilings;
 		d["shader"] = shaders;
+		if (!s.cloth.points.empty()) {
+			d["cloth"] = cloth_data(s, app.bones.size());
+			d["cloths"] = cloths;
+		}
 		d["edge_power"] = edge_powers;
 		parts.push_back(d);
 	}
@@ -794,6 +928,8 @@ Dictionary D3Game::balance_info(const String &name) {
 				weights.push_back(w);
 			}
 			d["class_frequency"] = weights;
+			d["effect_type"] = a.effect_type;
+			d["effect_level"] = a.effect_level;
 			d["uprank"] = a.uprank;
 			d["rare_prefix"] = a.rare_prefix;
 			d["rare_suffix"] = a.rare_suffix;
@@ -4963,6 +5099,8 @@ void D3Game::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("texture", "name", "level", "face", "z"), &D3Game::texture, DEFVAL(0), DEFVAL(0),
 			DEFVAL(0));
 	ClassDB::bind_static_method("D3Game", D_METHOD("trim_memory"), &D3Game::trim_memory);
+	ClassDB::bind_method(D_METHOD("overlay_times", "name"), &D3Game::overlay_times);
+	ClassDB::bind_method(D_METHOD("sample_grids", "name"), &D3Game::sample_grids);
 	ClassDB::bind_method(D_METHOD("texture_slices", "name"), &D3Game::texture_slices);
 	ClassDB::bind_method(D_METHOD("texture_ready", "name", "mipmaps"), &D3Game::texture_ready, DEFVAL(true));
 	ClassDB::bind_method(D_METHOD("texture_info", "name"), &D3Game::texture_info);

@@ -738,6 +738,7 @@ func _check_navigation(game: RefCounted) -> void:
 	check(path.size() == 3 and path[1] == map.centre_of(Vector2i(2, 2)), "path round the closed corner: " + str(path))
 	check(map.nearest_walkable(Vector3(-20, -20, 0), 2) == Vector2i(-8, -8), "nothing walkable within reach")
 	_check_walk_grid()
+	_check_cloth()
 	_check_ragdoll()
 
 
@@ -801,6 +802,60 @@ func _check_ragdoll() -> void:
 ## The native walk grid (D3WalkGrid) gives what the script's own build gives, keys in the same order:
 ## two made-up scenes, one turned and overlapping the other, with walls, a pit missiles cross, steps
 ## and two separate areas.
+## A strip of cloth held by its upper corners (D3Cloth): it hangs, keeps its length, follows and comes to rest.
+func _check_cloth() -> void:
+	var points := PackedVector3Array()
+	var links := PackedInt32Array()
+	var rest := PackedFloat32Array()
+	var faces := PackedInt32Array()
+	for row in 6:
+		for side in 2:
+			points.append(Vector3(side, -row, 0.0))
+		links.append_array([row * 2, row * 2 + 1])
+		rest.append(1.0)
+		if row < 5:
+			links.append_array([row * 2, row * 2 + 2, row * 2 + 1, row * 2 + 3])
+			rest.append_array([1.0, 1.0])
+			faces.append_array([row * 2, row * 2 + 2, row * 2 + 1, row * 2 + 1, row * 2 + 2, row * 2 + 3])
+	var none := PackedInt32Array()
+	none.resize(36)
+	var weights := PackedFloat32Array()
+	weights.resize(36)
+	var map := PackedInt32Array(range(12))
+	var data := {"vertices": points, "normals": PackedVector3Array(), "bones": none, "weights": weights,
+			"pinned": PackedInt32Array([0, 1]), "faces": faces, "map": map, "links": links, "rest": rest,
+			"bends": PackedInt32Array(), "bend_rest": PackedFloat32Array(), "horizontal": PackedFloat32Array()}
+	var cloth: Object = ClassDB.instantiate("D3Cloth")
+	check(cloth.setup(data, {"stretching": 1.0, "damping": 0.1, "wind": 1.0}), "a cloth is taken in")
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = points
+	arrays[Mesh.ARRAY_NORMAL] = points
+	arrays[Mesh.ARRAY_INDEX] = faces
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays, [], {}, Mesh.ARRAY_FLAG_USE_DYNAMIC_UPDATE)
+	var at := Transform3D.IDENTITY
+	cloth.step(0.016, null, null, at, Vector3.ZERO, mesh.get_rid())
+	for i in 90:
+		at.origin.x += 0.1
+		cloth.step(1.0 / 60.0, null, null, at, Vector3.ZERO, mesh.get_rid())
+	var now: PackedVector3Array = cloth.points()
+	check(now[0].is_equal_approx(at.origin) and now[10].x < at.origin.x - 0.2, "its staples go along, its end trails")
+	for i in 240:
+		cloth.step(1.0 / 60.0, null, null, at, Vector3.ZERO, mesh.get_rid())
+	now = cloth.points()
+	check(now[10].distance_to(at * points[10]) < 0.3, "it comes to rest hanging")
+	for i in 120:
+		cloth.step(1.0 / 60.0, null, null, at, Vector3(0, 0, 60), mesh.get_rid())
+	now = cloth.points()
+	check(absf(now[10].z) > 0.3 and now[10].distance_to(now[8]) < 1.15, "the wind lifts it, no longer than it is")
+	at.origin.x += 500.0
+	cloth.step(1.0 / 60.0, null, null, at, Vector3.ZERO, mesh.get_rid())
+	check((cloth.points() as PackedVector3Array)[10].is_equal_approx(at * points[10]), "an owner gone elsewhere takes it whole")
+	data["map"] = PackedInt32Array([99])
+	check(not cloth.setup(data, {}), "a broken record is refused")
+
+
 func _check_walk_grid() -> void:
 	var w := 9
 	var flags := PackedInt32Array()

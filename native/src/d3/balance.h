@@ -251,6 +251,7 @@ struct Affix {
 	// crusader, necromancer, no hireling, templar, scoundrel, enchantress), the legendary uprank affix
 	// (+0x70, a gbid), the second family (+0x80) and the class the affix is for (+0x84, gPlayerClasses, -1 any)
 	int32_t class_frequency[11] = {};
+	int32_t effect_type = -1, effect_level = 0;  // the glow it gives a weapon, and how strong
 	int32_t uprank = -1, family2 = -1, player_class = -1;
 	int32_t rare_prefix = -1, rare_suffix = -1;  // the string lists of the words it lends a rare item's name
 	std::vector<int32_t> allowed_types;

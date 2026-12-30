@@ -1,3 +1,4 @@
+#include "d3_cloth.h"
 #include "d3_game.h"
 #include "d3_particles.h"
 #include "d3_ragdoll.h"
@@ -14,6 +15,7 @@ static void initialize_d3native(ModuleInitializationLevel level) {
 	if (level != MODULE_INITIALIZATION_LEVEL_SCENE) {
 		return;
 	}
+	GDREGISTER_CLASS(D3Cloth);
 	GDREGISTER_CLASS(D3Game);
 	GDREGISTER_CLASS(D3Particles);
 	GDREGISTER_CLASS(D3Ragdoll);

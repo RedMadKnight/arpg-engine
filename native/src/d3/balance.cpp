@@ -350,6 +350,8 @@ bool parse_balance(const uint8_t *data, size_t size, const std::string &build, B
 				for (int i = 0; i < 11; i++) {
 					a.class_frequency[i] = v.i32(row + 0x20 + 4 * i);
 				}
+				a.effect_type = v.i32(row + 0x64);
+				a.effect_level = v.i32(row + 0x68);
 				a.uprank = v.i32(row + 0x70);
 				a.rare_prefix = v.i32(row + 0x74);
 				a.rare_suffix = v.i32(row + 0x78);

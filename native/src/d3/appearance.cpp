@@ -446,6 +446,53 @@ Draw switch_skin(const View &view, const View &r, const SubObject &sub, size_t b
 	return d;
 }
 
+// A cloth record (Switch: 144 bytes): d3sno cloth.py's layout.
+void read_cloth(const View &view, const Pair &at, ClothRecord &out) {
+	View r = view.pair_data(at, "cloth record");
+	r.need(0, 144, "cloth record");
+	View v = view.pair_data(r.pair(0x04), "cloth points");
+	for (uint64_t i = 0; i + 44 <= v.size; i += 44) {
+		// the model's axes from the cloth's own: (z, x, y)
+		out.points.push_back(v.f32(i + 8));
+		out.points.push_back(v.f32(i));
+		out.points.push_back(v.f32(i + 4));
+		out.inv_mass.push_back(v.f32(i + 24));
+		out.fat_vertex.push_back(v.i32(i + 36));
+	}
+	View f = view.pair_data(r.pair(0x1C), "cloth faces");
+	const int32_t faces = r.i32(0x18);
+	for (int64_t i = 0; i < faces && uint64_t(i + 1) * 16 <= f.size; i++) {
+		for (int k = 0; k < 3; k++) {
+			out.faces.push_back(f.i32(uint64_t(i) * 16 + 4 + 4 * k));
+		}
+	}
+	View s = view.pair_data(r.pair(0x34), "cloth staples");
+	for (uint64_t i = 0; i + 28 <= s.size; i += 28) {
+		ClothRecord::Staple one;
+		one.vertex = s.i32(i);
+		for (int k = 0; k < 3; k++) {
+			one.bones[k] = s.i32(i + 4 + 4 * k);
+			one.weights[k] = s.f32(i + 16 + 4 * k);
+		}
+		out.staples.push_back(one);
+	}
+	for (int which = 0; which < 2; which++) {
+		View c = view.pair_data(r.pair(which == 0 ? 0x4C : 0x64), "cloth constraints");
+		for (uint64_t i = 0; i + 16 <= c.size; i += 16) {
+			ClothRecord::Constraint one;
+			one.a = c.i32(i);
+			one.b = c.i32(i + 4);
+			one.rest_squared = c.f32(i + 8);
+			one.horizontal = c.f32(i + 12);
+			(which == 0 ? out.distance : out.bending).push_back(one);
+		}
+	}
+	View m = view.pair_data(r.pair(0x80), "cloth vertex map");
+	for (uint64_t i = 0; i + 2 <= m.size; i += 2) {
+		out.map.push_back(m.u16(i));
+	}
+}
+
 uint64_t switch_sub_objects(const View &view, const View &raw, int32_t count, size_t bone_count, int geo_set,
 		uint64_t running, std::vector<SubObject> &out, std::vector<int> &skipped) {
 	const int size = 240;
@@ -466,6 +513,13 @@ uint64_t switch_sub_objects(const View &view, const View &raw, int32_t count, si
 		s.name_info = r.u32(0x5C);
 		s.has_name_info = true;
 		s.has_cloth = r.pair(0x40).size > 0;
+		if (s.has_cloth && !view.big) {
+			try {
+				read_cloth(view, r.pair(0x40), s.cloth);
+			} catch (const FormatError &) {
+				s.cloth = ClothRecord();
+			}
+		}
 		s.cloth_vertex_count = r.u32(0x04);
 		s.index_count = r.i32(0x28);
 		int32_t vertex_count = r.i32(0xA0);
@@ -630,6 +684,9 @@ void read_materials(const View &view, bool ps3, Appearance &app) {
 			uint64_t base = list.file_offset() + k * look_size;
 			MaterialLook look;
 			look.flags = view.u32(base);
+			if (!ps3) {
+				look.cloth = view.i32(base + 4);
+			}
 			material_block(view, base + 0x18, ps3, look);
 			look.material_handle = view.i32(base + look_handle_at);
 			if (!ps3) {

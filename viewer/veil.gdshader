@@ -54,5 +54,6 @@ void fragment() {
 	}
 	ALBEDO = c.rgb;
 	ROUGHNESS = 0.9;
+	SPECULAR = 0.0;
 	ALPHA = a;
 }

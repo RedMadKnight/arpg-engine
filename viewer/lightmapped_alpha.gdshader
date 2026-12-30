@@ -8,6 +8,7 @@ render_mode depth_prepass_alpha, cull_disabled;
 void fragment() {
 	vec4 c = lightmapped(UV, UV2);
 	ALBEDO = c.rgb;
-	ALPHA = c.a;
+	ALPHA *= c.a; // (times what a fading wall leaves)
 	ROUGHNESS = 1.0;
+	SPECULAR = 0.0;
 }

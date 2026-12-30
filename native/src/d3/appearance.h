@@ -148,6 +148,8 @@ struct MaterialLook {
 	int32_t cloth = -1;       // the settings its cloth moves by (.clt, +0x04)
 	int32_t shader_map = -1;  // the block's first field: a shader map (.shm) handle
 	float edge_power = 1;     // its tag map's EdgeAlpha Falloff Power (0x30100)
+	float flash_power = 0.5f; // its tag map's Hit Flash Power (0x30405)
+	float specular[4] = { 0, 0, 0, 0 }, emissive[4] = { 0, 0, 0, 0 }, power = 0;  // the block's (Switch, x360)
 	std::vector<TextureSlot> textures;
 	int32_t texture(uint32_t type) const {  // the first slot of the type; -1 when none
 		for (const TextureSlot &t : textures) {
@@ -193,5 +195,13 @@ struct Appearance {
 
 // Read an .app of the given build ("ps3", "switch", "x360"). False with *error set.
 bool parse_appearance(const uint8_t *data, size_t size, const std::string &build, Appearance &app, std::string *error);
+
+// The block of a scene material (.mat), as a look's own; its tags give the edge and flash powers. False: unreadable.
+bool parse_master_material(const uint8_t *data, size_t size, const std::string &build, MaterialLook &master);
+
+// A look that names a scene material (material_handle) is drawn by that one: its shader map, colours and every
+// texture it names, in place of the look's own. The look's alpha (slot 19) stays, and its light map (slot 2, baked for
+// this piece alone: a master's is some other piece's), as do the slots the master has none for.
+void apply_master_material(const MaterialLook &master, MaterialLook &look);
 
 }  // namespace d3

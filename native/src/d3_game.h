@@ -315,6 +315,7 @@ private:
 	void ensure_conversation_index();
 	std::map<int32_t, std::vector<std::string>> conversation_unlockers_;  // conversation -> those unlocking it
 	std::map<int32_t, std::vector<std::pair<std::string, std::pair<int32_t, int32_t>>>> conversations_by_actor_;  // .sbk path -> sample hashes by row
+	std::map<int32_t, std::unique_ptr<d3::MaterialLook>> masters_;  // scene materials by handle; null: unreadable
 	std::map<int32_t, std::unique_ptr<d3::Power>> powers_;  // by handle; null: unreadable
 	Dictionary read_actor_info(const String &name);
 	Dictionary read_monster_info(const String &name);

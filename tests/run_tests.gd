@@ -2590,9 +2590,36 @@ func _event_checks() -> void:
 	s.free()
 	_event_order_checks()
 	_shrine_renew_checks()
+	_lit_material_checks()
 
 
 ## A used shrine renews by its time, a script's only as the hero comes into a world.
+## Which program draws a part, by its shader map's name, slots and colours (viewer/lit_materials.gd).
+func _lit_material_checks() -> void:
+	const Lit := preload("res://viewer/lit_materials.gd")
+	var full := {1: "a.tex", 4: "env.tex", 5: "gloss.tex", 6: "glow.tex"}
+	for name: String in ["actor_alphatest_gloss_herotint_skin", "actor_gloss_skin", "cloth_alphatest_gloss", "actor_opaque_glow_skin"]:
+		check(Lit.lit_body(name, full), "a lit body with gloss or glow: " + name)
+	for name: String in ["actor_alphatest_skin", "actor_additive_glow", "actor_transparent_glow_bloom", "actor_elemental_death_skin",
+			"prop_opaque_gloss", "scene_opaque_gloss"]:
+		check(not Lit.lit_body(name, full), "none of a lit body's gloss: " + name)
+	check(not Lit.lit_body("actor_gloss_skin", {1: "a.tex"}), "no gloss map: a plain body")
+	var shiny := {"specular": Color(0.4, 0.3, 0.2)}
+	check(Lit.lit_scene("scene_opaque_gloss_floor", full, shiny) and Lit.lit_scene("prop_opaque_gloss", full, shiny),
+			"a floor and a prop with a specular colour shine")
+	check(not Lit.lit_scene("scene_opaque_gloss", full, {}) and not Lit.lit_scene("scene_opaque", full, shiny)
+			and not Lit.lit_scene("scene_foliage_transparent_spec", full, shiny), "black specular, no gloss map or see-through: no shine")
+	check(Lit.lit_scene("scene_opaque", {1: "a.tex"}, {"emissive": Color(0.2, 0, 0)}), "light of its own needs no gloss")
+	check(Lit.two_sided("cloth_alphatest_gloss") and not Lit.two_sided("actor_gloss_skin") and not Lit.two_sided("cloth_alphatest_singlesided"), "a cape is drawn from both sides")
+	const Curves := preload("res://viewer/light_curves.gd")
+	check(is_equal_approx(Curves.specular_of(Color(0.2, 0.5, 0.1), 2.0), 1.0) and Curves.specular_of(Color.WHITE, 0.0) == 0.0
+			and Curves.specular_of(null, 1.0) == 0.0, "a light's highlight goes by its own specular colour and intensity")
+	var codes := {}
+	for made: Shader in Lit.all_shaders():
+		codes[made.code] = true
+	check(codes.size() == Lit.all_shaders().size(), "each variant of the lit shaders is one of its own")
+
+
 func _shrine_renew_checks() -> void:
 	var s: Node = load("res://viewer/shrines.gd").new()
 	var now := float(s._now())

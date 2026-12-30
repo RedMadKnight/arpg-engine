@@ -14,8 +14,9 @@ extends Node
 const ParticleSystem := preload("res://viewer/particle_system.gd")
 const REACH := 90.0
 const TICKS := 60.0
-const PATHS := ["color", "intensity", "ambient_color", "ambient_intensity", "inner_radius", "radius", "falloff"]
-const SHINES := ["color", "intensity", "ambient_color", "ambient_intensity"]
+const PATHS := ["color", "intensity", "ambient_color", "ambient_intensity", "inner_radius", "radius", "falloff",
+		"specular_color", "specular_intensity"]
+const SHINES := ["color", "intensity", "ambient_color", "ambient_intensity", "specular_color", "specular_intensity"]
 const HALF_AT := 0.7358   # of a Godot light's range, where (1 - x^4)^2 is a half
 const TYPE_POINT := 1     # falls by its own numbers, not in a line
 const RANDOM_START := 512 # flag bit 9
@@ -143,6 +144,7 @@ func _show(e: Entry) -> void:
 		var c: Array = e.curves[p]
 		e.now[p] = ParticleSystem.sample(c[0], time_at(u, e.lasts, c[2], c[3]), c[1], null)
 	_shine(e)
+	light.light_specular = specular_of(e.now.get("specular_color"), float(e.now.get("specular_intensity", 0.0)))
 	if e.now.has("radius"):
 		var far := maxf(float(e.now["radius"]), 0.0)
 		if not (light is DirectionalLight3D) and not is_zero_approx(_attenuation(light)):
@@ -160,6 +162,15 @@ func _show(e: Entry) -> void:
 
 static func _attenuation(light: Light3D) -> float:
 	return (light as OmniLight3D).omni_attenuation if light is OmniLight3D else (light as SpotLight3D).spot_attenuation
+
+
+## How strong its highlights are (lit_materials.gd): its specular colour's brightest part times its intensity, both
+## as stored; 0 when the file has none, as near half of them (ours: they take the light's own hue).
+static func specular_of(colour: Variant, strength: float) -> float:
+	if not colour is Color:
+		return 0.0
+	var c: Color = colour
+	return maxf(maxf(c.r, maxf(c.g, c.b)) * strength, 0.0)
 
 
 ## Its colour and energy: the colour times its intensity, and the ambient one times its own.

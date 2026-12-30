@@ -43,4 +43,5 @@ void fragment() {
 	ALPHA_TEXTURE_COORDINATE = UV * vec2(textureSize(albedo_tex, 0));
 	BACKLIGHT = c.rgb * translucency;
 	ROUGHNESS = 1.0;
+	SPECULAR = 0.0;
 }

@@ -261,10 +261,11 @@ func _put_sky(g: Object) -> void:
 		for i in mi.mesh.get_surface_count() if mi.mesh != null else 0:
 			var worn := mi.get_active_material(i)
 			var layer: ShaderMaterial = null
-			if worn is BaseMaterial3D:
+			if worn is BaseMaterial3D or worn != null and worn.has_meta("lit"):
 				layer = ShaderMaterial.new()
 				layer.shader = SKY_SHADER
-				layer.set_shader_parameter("albedo_tex", (worn as BaseMaterial3D).albedo_texture)
+				layer.set_shader_parameter("albedo_tex", (worn as BaseMaterial3D).albedo_texture if worn is BaseMaterial3D
+						else (worn as ShaderMaterial).get_shader_parameter("albedo_tex"))
 				layer.set_shader_parameter("whole", shader.begins_with("scene_skybox_opaque"))
 			elif worn is ShaderMaterial and (worn as ShaderMaterial).shader != null:
 				if shader.contains("skybox_clouds") and not worn.has_meta("fx_layers"):
@@ -290,9 +291,10 @@ var fogless := {}  # a shader -> the same without fog
 func _fogless(shader: Shader) -> Shader:
 	if not fogless.has(shader):
 		var copy := shader
-		if shader.code.contains("render_mode ") and not shader.code.contains("fog_disabled"):
+		if shader.code.contains("\nrender_mode ") and not shader.code.contains("fog_disabled"):
 			copy = Shader.new()
-			copy.code = shader.code.replace("render_mode ", "render_mode fog_disabled, ")
+			var at := shader.code.find("\nrender_mode ") + 1  # (the first: a second would name the mode twice)
+			copy.code = shader.code.insert(at + "render_mode ".length(), "fog_disabled, ")
 		fogless[shader] = copy
 	return fogless[shader]
 
@@ -608,6 +610,7 @@ func _lights(dry: Dictionary, wet: Dictionary, k: float) -> void:
 		if main.get("light_curves") != null:  # (some suns waver)
 			if state.is_empty():
 				main.light_curves.call("drop", sun)
+				sun.light_specular = 1.0
 			else:
 				main.light_curves.call("add", sun, (main.get("light_infos") as Dictionary)[sun_lit], false, SUN_ENERGY, 0.2, 2.5)
 		_actor_sun(sun, actor_lit)
@@ -720,6 +723,7 @@ func _no_lights() -> void:
 	sun.basis = sun_default["basis"]
 	sun.light_color = sun_default["colour"]
 	sun.light_energy = float(sun_default["energy"])
+	sun.light_specular = 1.0
 	sun.shadow_opacity = float(sun_default["shadow"])
 
 

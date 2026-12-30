@@ -79,6 +79,7 @@ std::map<std::string, std::weak_ptr<d3::GameFolder>> open_folders;  // folder pa
 bool D3Game::open(const String &dir) {
 	actor_infos_.clear();
 	monster_infos_.clear();
+	masters_.clear();
 	std::string path = to_utf8(dir);
 	std::shared_ptr<d3::GameFolder> folder;
 	{
@@ -414,6 +415,28 @@ bool D3Game::read_appearance(const String &name, d3::Appearance &app) {
 		error_ = from_latin1(message);
 		return false;
 	}
+	for (d3::Material &m : app.materials) {
+		for (d3::MaterialLook &look : m.per_look) {
+			if (look.material_handle == -1) {
+				continue;
+			}
+			auto found = masters_.find(look.material_handle);
+			if (found == masters_.end()) {
+				std::unique_ptr<d3::MaterialLook> master;
+				std::vector<uint8_t> data;
+				d3::MaterialLook read_look;
+				std::string path = path_of(d3::MATERIAL_GROUP, "Material", "mat", look.material_handle);
+				if (!path.empty() && folder_->has(path) && read_bytes(path, data)
+						&& d3::parse_master_material(data.data(), data.size(), folder_->build(), read_look)) {
+					master = std::make_unique<d3::MaterialLook>(std::move(read_look));
+				}
+				found = masters_.emplace(look.material_handle, std::move(master)).first;
+			}
+			if (found->second) {
+				d3::apply_master_material(*found->second, look);
+			}
+		}
+	}
 	return true;
 }
 
@@ -567,6 +590,8 @@ Dictionary D3Game::appearance_info(const String &name) {
 		PackedStringArray shaders;  // per look: the shader map's name
 		PackedStringArray cloths;   // per look: the cloth settings it moves by
 		PackedFloat32Array edge_powers;  // per look: its material's EdgeAlpha Falloff Power (1: none given)
+		Array lit;  // per look: {"specular", "emissive", "power"}
+		PackedFloat32Array flash_powers;  // per look: its Hit Flash Power (0.5: none given)
 		const d3::Material *m = app.material(s.material_hash);
 		size_t look_count = m ? m->per_look.size() : 0;
 		auto texture_name = [&](int32_t handle) {
@@ -605,6 +630,13 @@ Dictionary D3Game::appearance_info(const String &name) {
 			moving.push_back(scrolls);
 			tilings.push_back(tiling);
 			edge_powers.push_back(m->per_look[k].edge_power);
+			flash_powers.push_back(m->per_look[k].flash_power);
+			const d3::MaterialLook &l = m->per_look[k];
+			Dictionary colours;
+			colours["specular"] = Color(l.specular[0], l.specular[1], l.specular[2], l.specular[3]);
+			colours["emissive"] = Color(l.emissive[0], l.emissive[1], l.emissive[2], l.emissive[3]);
+			colours["power"] = l.power;
+			lit.push_back(colours);
 			cloths.push_back(from_latin1(m->per_look[k].cloth > 0 ? path_of(11, "Cloth", "clt", m->per_look[k].cloth) : std::string()));
 			std::string shm;
 			int32_t sm = m->per_look[k].shader_map;
@@ -621,6 +653,9 @@ Dictionary D3Game::appearance_info(const String &name) {
 			d["cloths"] = cloths;
 		}
 		d["edge_power"] = edge_powers;
+		d["flash_power"] = flash_powers;
+		d["lit"] = lit;
+		d["flags"] = int64_t(s.flags);  // bit 3 not walkable, 5 casts shadow, 6 receives shadow, 7 fade child
 		parts.push_back(d);
 	}
 	out["parts"] = parts;

@@ -173,7 +173,8 @@ the story's last quest (Malthael's) to that act's town.
 **Waypoints** (`viewer/waypoints.gd`): the acts' waypoint lists (D3Game.act_info `waypoints`:
 world, level area, flags; the campaign's are flag 1) placed at the Waypoint actors whose scene
 belongs to the level area; the hero reaches one by walking up to it (the town's at once), and the
-reached ones are saved with the hero. A click on a waypoint opens the menu of reached places, act
+reached ones are saved with the hero. In the campaign one is open only within its own quest range (the
+list's `Waypoint_A1_...`), as well as the one the hero stands at. A click on a waypoint opens the menu of reached places, act
 by act, in the game's words (Choose Destination, the level areas' names); a place in this world
 moves the hero there, one in another world builds it and puts the hero beside its waypoint. The
 developer tools' Hero tab opens the menu anywhere and, with All waypoints, lets every place be
@@ -1723,6 +1724,20 @@ over the paths, and drawn there they covered the ground in pale sheets. The stor
 elsewhere, fades those surfaces: our reading, not described in d3sno. None of these materials names
 a texture animation (the scrolls that the native module now reads, d3sno's
 `parse_texture_animation`, sit on effects and characters), so every drift here is our own choice.
+Most looks of a location's part (61 of 100 in a sample) name a scene material (`.mat`): that one's shader
+map, colours and textures take the place of the look's own (`apply_master_material` in
+`native/src/d3/appearance.cpp`). The look keeps its alpha texture (slot 19), its light map (slot 2: a
+material names the light map of one piece out of the many that share it) and the slots the material has
+none for. Lit bodies with gloss and glow maps (`actor_*_gloss*`, `*_glow*`, `cloth_*`) are drawn by
+`viewer/lit.gdshader`: the environment picture (slot 4) times the gloss (slot 5) times a half is always
+there, a light with a specular colour of its own (`light_specular`, from the `.lit`; near half of them have
+none) adds a highlight of the material's specular colour and power, and the glow (slot 6) and the
+emissive colour shine by themselves. A location's or a prop's opaque gloss shows only where such a light
+falls (`viewer/lightmapped_gloss.gdshader`). The game sums stored values per vertex; ours works per pixel
+and turns the gain into light (`viewer/lit_materials.gd` lists what is ours). Capes and other cloth are drawn
+from both sides. A part casts a shadow and takes one by its flags in the `.app` (bits 5 and 6): characters
+and things cast them, scenes hardly ever. A struck body flashes toward its rim by its material's
+Hit Flash Power (tag 0x30405; that it is the rim's exponent agrees with the described programs).
 A part with a lightmap (texture slot 2) is drawn with it, as d3sno exports it: the second texture
 coordinate is `(stored - 0x8000) / 8192`, its V times the lightmap's own V scale
 (`flConsoleLightmapVScale` of its `.tex`), and the lightmap's red channel darkens the texture (our

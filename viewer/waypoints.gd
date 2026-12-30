@@ -91,8 +91,18 @@ static func read_places(g: Object, mode := CAMPAIGN) -> Array:
 		for w: Dictionary in (g.call("act_info", ACTS[i]) as Dictionary).get("waypoints", []):
 			if int(w["flags"]) & mode and not String(w["world"]).is_empty():
 				out.append({"act": i, "area": String(w["area"]), "world": String(w["world"]),
-						"label": int(w["label"])})
+						"label": int(w["label"]), "range": String(g.call("sno_name", 58, int(w.get("quest_range", -1))))})
 	return out
+
+
+## Whether the hero may travel to a place: reached, and in the campaign within its own quest range
+## (Waypoint_A1_FieldsOfMisery and the like: the part of the story it is open in).
+func open_now(p: Dictionary, reached: Array) -> bool:
+	if not reached.has(p["area"]):
+		return false
+	var held := String(p.get("range", ""))
+	return held.is_empty() or main == null or not main.has_method("_range_holds") or bool(main.get("adventure_mode")) \
+			or bool(main.call("_range_holds", "QuestRange\\" + held + ".qsr"))
 
 
 ## A level area's name in the locale ("A1_trDun_Level01" -> "Cathedral Level 1"), else its file name.
@@ -284,7 +294,7 @@ func open(g: Object, wanted_locale: String, reached: Array, all: bool, here: Str
 	var act := -1
 	var shown := 0
 	for p: Dictionary in _in_order(places):
-		var known := reached.has(p["area"])
+		var known: bool = open_now(p, reached) or p["area"] == here and reached.has(here)
 		if (not known and not all) or (only_act >= 0 and int(p["act"]) != only_act):
 			continue
 		if int(p["act"]) != act:
@@ -334,7 +344,7 @@ func _open_dialog(reached: Array, all: bool, here: String) -> void:
 		if tab != null:
 			tab.texture = UiDialogLib.frame(TAB_FRAMES % [i + 1, "Selected" if i == act_shown else "Unselected"])
 	for p: Dictionary in _in_order(places):
-		var known := reached.has(p["area"])
+		var known: bool = open_now(p, reached) or p["area"] == here and reached.has(here)
 		if int(p["act"]) != act_shown or (not known and not all):
 			continue
 		var entry := _entry(_place_word(p["area"]), p["area"] == here, known, bounty_of(p))

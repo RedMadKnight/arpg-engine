@@ -29,3 +29,9 @@ void fragment() {
 	SPECULAR = 0.8;
 	ALPHA = opacity * (vertex_alpha ? COLOR.a : 1.0);
 }
+
+// its glints: the light's own specular strength (light_curves.gd) is for the game's materials, not for this stand-in
+void light() {
+	DIFFUSE_LIGHT += max(dot(NORMAL, LIGHT), 0.0) * ATTENUATION * LIGHT_COLOR / PI;
+	SPECULAR_LIGHT += pow(max(dot(NORMAL, normalize(LIGHT + VIEW)), 0.0), 300.0) * 2.0 * ATTENUATION * LIGHT_COLOR / PI;
+}

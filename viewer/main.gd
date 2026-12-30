@@ -2215,6 +2215,7 @@ func effect_release(node: Node3D, cap: float) -> void:
 const EFFECT_FADE_PART := 0.4
 func _fade_effect(node: Node3D, lasts: float) -> void:
 	var glows: Array[ShaderMaterial] = []
+	var solid: Array[MeshInstance3D] = []  # its lit bodies (an arrow): they turn clear
 	for mi: MeshInstance3D in node.find_children("*", "MeshInstance3D", true, false):
 		if mi.mesh == null:
 			continue
@@ -2222,7 +2223,9 @@ func _fade_effect(node: Node3D, lasts: float) -> void:
 			var m := mi.get_surface_override_material(k) as ShaderMaterial
 			if m != null and m.has_meta("glow"):
 				glows.append(m)
-	if glows.is_empty() or lasts <= 0.0:
+			elif m != null and m.has_meta("lit") and not solid.has(mi):
+				solid.append(mi)
+	if (glows.is_empty() and solid.is_empty()) or lasts <= 0.0:
 		return
 	var span := lasts * EFFECT_FADE_PART
 	var fading := node.create_tween()
@@ -2230,6 +2233,9 @@ func _fade_effect(node: Node3D, lasts: float) -> void:
 	var set_fade := func(v: float) -> void:
 		for m: ShaderMaterial in glows:
 			FxLayers.tell(m, "fade", v)
+		for mi: Variant in solid:
+			if is_instance_valid(mi):
+				(mi as MeshInstance3D).transparency = 1.0 - v
 	fading.tween_method(set_fade, 1.0, 0.0, span)
 
 
@@ -12322,7 +12328,7 @@ func _flash_events(g: Object, key: String, events: Array) -> Array:
 
 ## A hit flash on a creature (and what it carries): full at once, then eased out by a smoothstep of
 ## the time left: added colour × s, multiplied colour × s + (1 - s), each over its own seconds. Drawn
-## as an overlay pass (additive, then multiplicative) on its meshes; an overlay already there (the
+## as an overlay pass (additive, stronger at the edges by the material's Hit Flash Power, then multiplicative) on its meshes; an overlay already there (the
 ## pointer's glow) returns after it.
 func _hit_flash(piece: Node3D, flash: Array) -> void:
 	var add: Color = flash[0]
@@ -12351,6 +12357,8 @@ func _hit_flash(piece: Node3D, flash: Array) -> void:
 			if is_instance_valid(mi):
 				(mi as MeshInstance3D).set_instance_shader_parameter("flash_add", a)
 				(mi as MeshInstance3D).set_instance_shader_parameter("flash_mul", m)
+				(mi as MeshInstance3D).set_instance_shader_parameter("flash_power",
+						float((mi as Node).get_meta("flash_power", FLASH_POWER)))
 	shade.call(0.0)
 	var old: Variant = piece.get_meta("flash_tween") if piece.has_meta("flash_tween") else null
 	if old is Tween and (old as Tween).is_valid():
@@ -12378,6 +12386,7 @@ func _warm_flash(root: Node3D) -> void:
 	if ropes != null:
 		effects.append_array(ropes.call("all_shaders"))
 	effects.append(GLOW_SHADER)
+	effects.append_array(LitMaterials.all_shaders())
 	effects.append(SkinOverlaysLib.SHADER)
 	var game_mesh := _game_quad()
 	for shader: Shader in effects:
@@ -12417,7 +12426,8 @@ func _flash_material() -> ShaderMaterial:
 		var add_shader := Shader.new()
 		add_shader.code = "shader_type spatial;\nrender_mode unshaded, blend_add, depth_draw_never, cull_back;\n" \
 				+ "instance uniform vec4 flash_add : source_color, instance_index(0) = vec4(0.0, 0.0, 0.0, 1.0);\n" \
-				+ "void fragment() { ALBEDO = flash_add.rgb; }\n"
+				+ "instance uniform float flash_power : instance_index(3) = %s;\n" % FLASH_POWER \
+				+ "void fragment() { ALBEDO = flash_add.rgb * pow(clamp(1.0 - NORMAL.z, 0.0001, 1.0), flash_power * 2.2); }\n"
 		var mul_shader := Shader.new()
 		mul_shader.code = "shader_type spatial;\nrender_mode unshaded, blend_mul, depth_draw_never, cull_back;\n" \
 				+ "instance uniform vec4 flash_mul : source_color, instance_index(1) = vec4(1.0, 1.0, 1.0, 1.0);\n" \
@@ -14309,7 +14319,12 @@ func _menu_backdrop() -> Control:
 			mi.visible = false
 			continue
 		for i in mi.mesh.get_surface_count():  # painted: lit as painted, no light of ours
-			var m := mi.get_surface_override_material(i) as BaseMaterial3D
+			var worn := mi.get_surface_override_material(i)
+			var m := worn as BaseMaterial3D
+			if m == null and worn != null and worn.has_meta("lit"):
+				m = StandardMaterial3D.new()
+				m.albedo_texture = _albedo_of(mi)
+				mi.set_surface_override_material(i, m)
 			if m == null:
 				continue
 			m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
@@ -15985,7 +16000,7 @@ func _open_waypoints() -> void:
 		var found := 0
 		var here := _waypoint_here()
 		for p: Dictionary in waypoint_panel.places:
-			if int(p["act"]) == act and reached_waypoints.has(p["area"]):
+			if int(p["act"]) == act and (p["area"] == here or bool(waypoint_panel.call("open_now", p, reached_waypoints))):
 				found += 1
 		if found < 2 or (not here.is_empty() and not reached_waypoints.has(here)):
 			_status(_word("There are no other waypoints."))
@@ -31396,6 +31411,12 @@ func _fx_layers_part(g: Object, mi: MeshInstance3D, part: Dictionary, look: int,
 	return true
 
 
+const LitMaterials := preload("res://viewer/lit_materials.gd")
+const PART_CASTS_SHADOW := 1 << 5     # a model part's flags (.app)
+const PART_RECEIVES_SHADOW := 1 << 6
+const FLASH_POWER := 0.5              # a material's Hit Flash Power (0x30405) where it gives none
+
+
 ## Look `look` on a mesh read directly: each part gets its diffuse texture, decoded by the native
 ## module; a part whose material is not drawn in that look is hidden. Returns the parts textured.
 ## `alpha`: a texture with transparent pixels is drawn blended (the overlays of a location's ground).
@@ -31455,6 +31476,14 @@ func _texture_native_parts(g: Object, info: Dictionary, look: int, root: Node = 
 			# live: the scene casting them again cost about 10 ms a frame of the town on an integrated
 			# GPU (Intel UHD 620), 16 fps against 20 (ground only: no gain, the buildings cost it)
 			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var flags := int(part.get("flags", PART_CASTS_SHADOW | PART_RECEIVES_SHADOW))
+		if not flags & PART_CASTS_SHADOW:  # heroes, creatures and items mostly do, props and scenes hardly ever
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var flash_powers: PackedFloat32Array = part.get("flash_power", PackedFloat32Array())
+		if look < flash_powers.size() and flash_powers[look] != FLASH_POWER:
+			mi.set_meta("flash_power", flash_powers[look])
+		elif mi.has_meta("flash_power"):
+			mi.remove_meta("flash_power")
 		var tilings: Array = part.get("tiling", [])
 		var look_tiling: Dictionary = tilings[look] if look < tilings.size() else {}
 		mi.set_meta("tiling", look_tiling)
@@ -31463,6 +31492,9 @@ func _texture_native_parts(g: Object, info: Dictionary, look: int, root: Node = 
 		# reading it as one dropped the ground of trOUT_TownAttack (our reading of the names)
 		var see_through := _has_alpha(diffuse[look], texture) and not shader.to_lower().begins_with("scene_opaque")
 		var scrolls: Array = part.get("scrolling", [])
+		var lit: Array = part.get("lit", [])
+		var colours: Dictionary = lit[look] if look < lit.size() else {}
+		var read := func(file: String) -> Texture2D: return _cached_texture(g, file)
 		var material: Material = _layered_material(g, look_slots, scrolls[look] if look < scrolls.size() else {}) 				if alpha and look_slots.has(LAYER_SLOTS[0][0]) and shader.to_lower().begins_with("actor_") 				and not shader.to_lower().contains("opaque") else null  # an opaque one (Cain's skin) is not light added
 		if material == null and alpha and _is_blended_ground(shader):
 			material = _ground_material(g, texture, look_slots, shader, true)
@@ -31477,10 +31509,31 @@ func _texture_native_parts(g: Object, info: Dictionary, look: int, root: Node = 
 					shader.to_lower().begins_with("scene_foliage"))
 			if material is ShaderMaterial and shader.to_lower().contains("weather_deform"):
 				material.set_shader_parameter("sway", FOLIAGE_SWAY)  # our own size, see the shader
+			if material is ShaderMaterial and not see_through and LitMaterials.lit_scene(shader, look_slots, colours):
+				LitMaterials.scene(material, shader, look_slots, colours, flags & PART_RECEIVES_SHADOW != 0, read)
+			elif material is ShaderMaterial and not flags & PART_RECEIVES_SHADOW:
+				material.shader = LitMaterials.unshadowed(material.shader)
+		elif material is ShaderMaterial and not flags & PART_RECEIVES_SHADOW \
+				and material.shader in [GROUND_LAYERS_SHADER, GROUND_LAYERS_BLEND_SHADER]:
+			material.shader = LitMaterials.unshadowed(material.shader)
+		if material == null and LitMaterials.lit_scene(shader, look_slots, colours):
+			material = ShaderMaterial.new()
+			material.set_shader_parameter("albedo_tex", texture)
+			material.set_meta("lit", true)
+			material.set_meta("see_through", false)
+			LitMaterials.scene(material, shader, look_slots, colours, flags & PART_RECEIVES_SHADOW != 0, read)
+		if material == null and LitMaterials.lit_body(shader, look_slots):  # (one not alpha-tested is solid)
+			material = LitMaterials.body(texture, shader, look_slots, colours,
+					alpha and see_through and shader.to_lower().contains("alphatest"),
+					flags & PART_RECEIVES_SHADOW != 0, read)
 		if material == null:
 			var plain := StandardMaterial3D.new()
 			plain.albedo_texture = texture
 			plain.metallic = 0.0
+			plain.metallic_specular = 0.0  # (no highlight in the game's program)
+			if LitMaterials.two_sided(shader):
+				plain.cull_mode = BaseMaterial3D.CULL_DISABLED
+			plain.disable_receive_shadows = not flags & PART_RECEIVES_SHADOW
 			if alpha and see_through:
 				plain.transparency = (BaseMaterial3D.TRANSPARENCY_ALPHA_DEPTH_PRE_PASS if depth_pre_pass
 						else BaseMaterial3D.TRANSPARENCY_ALPHA)

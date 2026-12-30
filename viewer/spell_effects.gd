@@ -552,10 +552,10 @@ func _run(v: int, piece: Node3D, power: String, _slot: int) -> void:
 			_burrow_in(piece, power)
 			if hero != null:
 				var way := Vector2(hero.position.x - piece.position.x, hero.position.y - piece.position.y).normalized()
-				_snap(piece, hero.position + Vector3(way.x, way.y, 0.0) * 28.0)
+				_snap(piece, hero.position + Vector3(way.x, way.y, 0.0) * 28.0, power)
 		0xF2701:  # a drop pod: to the hero's place, up after Script Formula 0 seconds
 			if hero != null:
-				_snap(piece, hero.position)
+				_snap(piece, hero.position, power)
 			var wait := maxf(_tag(power, TAG_SF0, 1.0), 0.0)
 			main.get_tree().create_timer(maxf(wait, 0.05)).timeout.connect(Alive.then(piece, func(piece: Node3D) -> void:
 				if _alive(piece):
@@ -572,9 +572,12 @@ func _run(v: int, piece: Node3D, power: String, _slot: int) -> void:
 			s.erase("guard")
 		# --- rage, shields
 		0x52900, 0xE4971:  # enraged (and a brickhouse's rage: damage and speed)
-			s["enraged_until"] = _now() + _seconds(power, TAG_BUFF_MIN, TAG_BUFF_DELTA, BUFF_DEFAULT)
-			if v == 0xE4971:
-				_buff(piece, power, _seconds(power, TAG_BUFF_MIN, TAG_BUFF_DELTA, BUFF_DEFAULT), _tag(power, TAG_DAMAGE_PERCENT, 0.0),
+			var rage := _seconds(power, TAG_BUFF_MIN, TAG_BUFF_DELTA, BUFF_DEFAULT)
+			s["enraged_until"] = _now() + rage
+			if v == 0x52900:
+				_ending_after(piece, power, rage)
+			else:
+				_buff(piece, power, rage, _tag(power, TAG_DAMAGE_PERCENT, 0.0),
 						_tag(power, TAG_SPEED_PERCENT, 0.0), 0.0)
 		0x2C000:  # a breakable shield: once broken never again
 			if not s.has("shield_broken"):
@@ -590,7 +593,7 @@ func _run(v: int, piece: Node3D, power: String, _slot: int) -> void:
 			if hero != null:
 				var off := Vector2(piece.position.x - hero.position.x, piece.position.y - hero.position.y)
 				off = off.normalized() if off.length() > 0.01 else Vector2.RIGHT
-				_snap(piece, hero.position + Vector3(off.x, off.y, 0.0) * SHIFT_NEAR)
+				_snap(piece, hero.position + Vector3(off.x, off.y, 0.0) * SHIFT_NEAR, power)
 		0xC3000:  # a look: turned to the hero when more than 30 degrees off
 			if hero != null:
 				var yaw := atan2(hero.position.y - piece.position.y, hero.position.x - piece.position.x)
@@ -808,14 +811,40 @@ func _area(piece: Node3D, power: String) -> float:
 	return reach if not is_inf(reach) else REACH_DEFAULT
 
 
+## A power's Ending Effect Group on `piece`: where a charge, a leap or a teleport ends, or when its rage is over.
+const TAG_ENDING_GROUP := 0x40206
+
+
+func _ending(piece: Node3D, power: String) -> void:
+	var fx: Node = main.get("effect_groups")
+	if fx == null or not _alive(piece):
+		return
+	var group := String(fx.call("power_group", power, TAG_ENDING_GROUP))
+	if not group.is_empty():
+		fx.call("play", group, piece, piece.position)
+
+
+## The same once a rage of `seconds` is over (a new one of the same power meanwhile: at that one's end).
+func _ending_after(piece: Node3D, power: String, seconds: float) -> void:
+	var over := _now() + seconds
+	var ends: Dictionary = state(piece).get("ending", {})
+	ends[power] = over
+	state(piece)["ending"] = ends
+	_later(seconds, Alive.then(piece, func(piece: Node3D) -> void:
+		if _alive(piece) and float((state(piece).get("ending", {}) as Dictionary).get(power, 0.0)) == over:
+			_ending(piece, power)))
+
+
 ## The caster put at the nearest walkable spot to `at`.
-func _snap(piece: Node3D, at: Vector3) -> void:
+func _snap(piece: Node3D, at: Vector3, power := "") -> void:
 	var wm: Variant = main.get("walk_map")
 	if wm != null and not (wm as Object).call("is_empty"):
 		var key: Vector2i = (wm as Object).call("nearest_walkable", at, 8)
 		at = (wm as Object).call("centre_of", key)
 	piece.position = at
 	main.call("_move_body", piece)
+	if not power.is_empty():
+		_ending(piece, power)
 
 # --- summonings ---
 
@@ -1067,6 +1096,7 @@ func _landed(piece: Node3D, power: String, reach: float) -> void:
 		_run(hit, piece, power, SLOT_CONTACT1)
 	elif not (hit in NONE):
 		main.call("_monster_lands", piece, reach, power)
+	_ending(piece, power)
 	end(piece, power)
 
 
@@ -1106,6 +1136,7 @@ func _buff(q: Node3D, power: String, seconds: float, damage: float, haste: float
 			buffs.erase(k)
 	buffs[power] = {"damage": damage, "haste": haste, "reduce": reduce, "until": _now() + seconds}
 	s["buffs"] = buffs
+	_ending_after(q, power, seconds)
 	var looks: Dictionary = main.call("_power_looks", power)
 	if looks.has("impact"):
 		main.call("_power_effect", String(looks["impact"]), q.position)

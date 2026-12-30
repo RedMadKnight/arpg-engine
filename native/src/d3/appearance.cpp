@@ -618,6 +618,19 @@ void material_block(const View &view, uint64_t position, bool ps3, MaterialLook 
 	}
 	view.pair_data(pair, "texture list");
 	look.shader_map = view.i32(position);
+	if (!ps3) {  // ambient +4, diffuse +0x14, specular +0x24, emissive +0x34, power +0x44
+		for (int k = 0; k < 4; k++) {
+			look.specular[k] = view.f32(position + 0x24 + 4 * k);
+			look.emissive[k] = view.f32(position + 0x34 + 4 * k);
+		}
+		look.power = view.f32(position + 0x44);
+	} else {  // each colour 4 bytes RGBA and a scale: specular +0x14, emissive +0x1C, power +0x24
+		for (int k = 0; k < 3; k++) {
+			look.specular[k] = view.data[position + 0x14 + k] / 255.0f * view.f32(position + 0x18);
+			look.emissive[k] = view.data[position + 0x1C + k] / 255.0f * view.f32(position + 0x20);
+		}
+		look.power = view.f32(position + 0x24);
+	}
 	for (uint64_t i = 0; i < pair.size / width; i++) {
 		uint64_t at = pair.file_offset() + i * width;
 		Pair anim_pair = view.pair(at + animation_at);
@@ -650,6 +663,28 @@ void material_block(const View &view, uint64_t position, bool ps3, MaterialLook 
 			}
 		}
 		look.textures.push_back(slot);
+	}
+}
+
+// The tag map a pair at `position` names (none: an empty pair); one that cannot be read changes nothing else.
+void material_tags(const View &view, uint64_t position, MaterialLook &look) {
+	try {
+		Pair map = view.pair(position);
+		if (map.size <= 4) {
+			return;
+		}
+		view.pair_data(map, "material tags");
+		std::vector<TagRecord> tags;
+		read_tag_records(view, map.file_offset(), map.file_offset() + map.size, "material", false, tags);
+		for (const TagRecord &t : tags) {
+			if (t.tag == 0x30100 && t.type == TAG_FLOAT && t.as_float() > 0) {
+				look.edge_power = t.as_float();
+			}
+			if (t.tag == 0x30405 && t.type == TAG_FLOAT) {
+				look.flash_power = t.as_float();
+			}
+		}
+	} catch (const FormatError &) {
 	}
 }
 
@@ -690,20 +725,7 @@ void read_materials(const View &view, bool ps3, Appearance &app) {
 			material_block(view, base + 0x18, ps3, look);
 			look.material_handle = view.i32(base + look_handle_at);
 			if (!ps3) {
-				try {  // the look's tag map at +8 (none: an empty pair); one that cannot be read changes nothing else
-					Pair map = view.pair(base + 8);
-					if (map.size > 4) {
-						view.pair_data(map, "material tags");
-						std::vector<TagRecord> tags;
-						read_tag_records(view, map.file_offset(), map.file_offset() + map.size, "material", false, tags);
-						for (const TagRecord &t : tags) {
-							if (t.tag == 0x30100 && t.type == TAG_FLOAT && t.as_float() > 0) {
-								look.edge_power = t.as_float();
-							}
-						}
-					}
-				} catch (const FormatError &) {
-				}
+				material_tags(view, base + 8, look);
 			}
 			m.per_look.push_back(std::move(look));
 		}
@@ -713,6 +735,57 @@ void read_materials(const View &view, bool ps3, Appearance &app) {
 }
 
 }  // namespace
+
+bool parse_master_material(const uint8_t *data, size_t size, const std::string &build, MaterialLook &master) {
+	try {
+		bool ps3 = build == "ps3";
+		View view{ data, size, build != "switch" };
+		master = MaterialLook();
+		master.edge_power = -1;  // none given: the look's stay
+		master.flash_power = -1;
+		material_block(view, 0x30, ps3, master);
+		if (!ps3) {
+			material_tags(view, 0x20, master);
+		}
+		return true;
+	} catch (const FormatError &) {
+		return false;
+	}
+}
+
+void apply_master_material(const MaterialLook &master, MaterialLook &look) {
+	const uint32_t OWN_LIGHTMAP = 2, OWN_ALPHA = 19;
+	if (master.shader_map != -1) {
+		look.shader_map = master.shader_map;
+	}
+	for (int k = 0; k < 4; k++) {
+		look.specular[k] = master.specular[k];
+		look.emissive[k] = master.emissive[k];
+	}
+	look.power = master.power;
+	if (master.edge_power >= 0) {
+		look.edge_power = master.edge_power;
+	}
+	if (master.flash_power >= 0) {
+		look.flash_power = master.flash_power;
+	}
+	for (const TextureSlot &t : master.textures) {
+		if (t.handle == -1 || t.type == OWN_ALPHA || t.type == OWN_LIGHTMAP) {
+			continue;
+		}
+		bool placed = false;
+		for (TextureSlot &own : look.textures) {
+			if (own.type == t.type) {
+				own = t;
+				placed = true;
+				break;
+			}
+		}
+		if (!placed) {
+			look.textures.push_back(t);
+		}
+	}
+}
 
 bool parse_appearance(const uint8_t *data, size_t size, const std::string &build, Appearance &app, std::string *error) {
 	try {

@@ -86,6 +86,8 @@ static func _blended(mi: MeshInstance3D) -> bool:
 	var own: Material = mi.get_surface_override_material(0) if mi.get_surface_override_material_count() > 0 else null
 	if own == null and mi.mesh != null and mi.mesh.get_surface_count() > 0:
 		own = mi.mesh.surface_get_material(0)
+	if own != null and own.has_meta("lit"):
+		return bool(own.get_meta("see_through"))
 	return own is BaseMaterial3D and (own as BaseMaterial3D).transparency in [BaseMaterial3D.TRANSPARENCY_ALPHA,
 			BaseMaterial3D.TRANSPARENCY_ALPHA_DEPTH_PRE_PASS]
 
@@ -291,12 +293,14 @@ func _skin(mi: MeshInstance3D, kind: int, axis: int) -> ShaderMaterial:
 			or mi.mesh.get_surface_count() == 0:
 		return null
 	var made: Material = mi.get_surface_override_material(0)
-	if made is ShaderMaterial and (made.has_meta("glow") or mi.cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_OFF):
+	if made is ShaderMaterial and not made.has_meta("lit") and (made.has_meta("glow") or made.has_meta("fx_layers")):
 		return null
 	var tiles: Vector2 = (mi.get_meta("tiling") if mi.has_meta("tiling") else {}).get(FIRST_SLOT + kind, Vector2.ONE)
 	var cut: Texture2D = null
 	if made is BaseMaterial3D and (made as BaseMaterial3D).transparency != BaseMaterial3D.TRANSPARENCY_DISABLED:
 		cut = (made as BaseMaterial3D).albedo_texture
+	elif made != null and made.has_meta("lit") and bool(made.get_meta("see_through")):
+		cut = (made as ShaderMaterial).get_shader_parameter("albedo_tex")
 	var blended := _blended(mi)
 	var key := [file, tiles, axis, cut.get_instance_id() if cut != null else 0, blended]
 	if not skins.has(key):

@@ -63,6 +63,7 @@ void fragment() {
 	float light = texture(lightmap_tex, vec2(UV2.x, UV2.y * lightmap_v_scale)).r;
 	ALBEDO = c * mix(1.0, light, lightmap_strength);
 	ROUGHNESS = 1.0;
+	SPECULAR = 0.0;
 #ifdef VERTEX_BLEND
 	ALPHA = COLOR.a;  // the stored vertex alpha: 0 where the part fades into the ground around it
 #endif

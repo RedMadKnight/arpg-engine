@@ -224,6 +224,13 @@ func _buff_bar_checks() -> void:
 	check(frame.size() == 2 and frame[0]["left"] == 15.0 and frame[0]["count"] == 3, "one icon for a power's buffs of one image: the longest time, the most instances")
 	check(frame[1]["harmful"] and frame[1]["left"] == -1.0, "the harmful last, no time where it is not to be shown")
 	check(is_equal_approx(out["buttons"]["p"]["share"], 0.75) and out["buttons"]["r"]["share"] == 0.0 and not out["buttons"].has("q"), "the skill button's bar and glow")
+	bar.looks["p|2"] = how.merged({"into": 0, "image": 6, "text": "b"}, true)
+	var both: Array = [{"power": "p", "n": 2, "from": 0.0, "until": 9.0, "count": 1}, {"power": "p", "n": 0, "from": 0.0, "until": 9.0, "count": 1}]
+	var joined: Array = bar.shown(null, both, 5.0, "xx", "xx")["frame"]
+	check(joined.size() == 1 and joined[0]["text"] == "a\nb" and bar.shown(null, [both[0]], 5.0, "xx", "xx")["frame"].size() == 1, "a buff that merges its tooltip has no icon beside the one it merges into")
+	var T := preload("res://viewer/anim_tree.gd")
+	var turns := [[-225.0, {"tag": 5, "speed": 1.0}], [112.5, {"tag": 4, "speed": 0.5}], [225.0, {"tag": 4, "speed": 1.0}]]
+	check(T.turn_at(turns, 20.0).is_empty() and is_equal_approx(T.turn_at(turns, 168.75)["speed"], 0.75) and T.turn_at(turns, -900.0)["tag"] == 5, "a turn's steps by its speed")
 
 
 func _light_curve_checks() -> void:

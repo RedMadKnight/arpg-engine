@@ -1140,6 +1140,9 @@ func _end_buff_at(key: String, h: int, seconds: float) -> void:
 		remove(h))
 
 
+const BUFF_NOT_ON_PETS := 0x42800  # Buff n Dont Apply Visual To Pets (+ n itself, not written in decimal)
+
+
 ## Buff `n`'s look of `power` on `on` (its Buff n Effect Group: 0x42000 + the tens x 0x10 + the units),
 ## for a power's script holding the buff (power_scripts.gd); its handle, 0 none.
 func buff_look(power: String, n: int, on: Node3D) -> int:
@@ -1148,7 +1151,7 @@ func buff_look(power: String, n: int, on: Node3D) -> int:
 		return 0
 	var tags := _tags_of(g, power)
 	var tag := BUFF_FIRST + (n / 10) * 0x10 + n % 10
-	if not tags.has(tag):
+	if not tags.has(tag) or on.has_meta("pet_owner") and int(tags.get(BUFF_NOT_ON_PETS + n, 0)) != 0:
 		return 0
 	keep_next = true
 	var h := play(_group_name(g, tags[tag]), on, on.position)

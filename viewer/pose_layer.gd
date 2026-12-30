@@ -1,6 +1,6 @@
 ## One animation laid over what a body is doing (anim_tree.gd): its bones are led toward that animation's pose, by
 ## the animation file's own weights, while the animation below goes on. Played once (a flinch, the last step of a
-## run) or held as long as asked (the steps of a turn on the spot); asleep otherwise.
+## run) or held as long as asked (the steps of a turn on the spot). It goes away once it has faded.
 extends SkeletonModifier3D
 
 var native: Object = null
@@ -11,18 +11,21 @@ var layer := {}                       # anim_tree.gd: speed, in, out, most
 var place := 0.0                      # where in the animation, seconds
 var amount := 0.0
 var held := false                     # looped until release()
+var leaving := false                  # fading out before its end
+var body: AnimationPlayer = null      # what plays below (null: not looked at)
+var only_over: Array[StringName] = [] # the animations below it stays on for; [] any
 
 
 ## Whether a layer played once is still on.
 func busy() -> bool:
-	return active and not held
+	return active and not held and not leaving
 
 
 func play(g: Object, what: Animation, spec: Dictionary, by_bone: Dictionary) -> void:
 	_begin(g, what, spec, by_bone)
 	held = false
+	leaving = false
 	place = 0.0
-	amount = 0.0
 
 
 func hold(g: Object, what: Animation, spec: Dictionary, by_bone: Dictionary) -> void:
@@ -30,13 +33,21 @@ func hold(g: Object, what: Animation, spec: Dictionary, by_bone: Dictionary) -> 
 		place = 0.0
 	_begin(g, what, spec, by_bone)
 	held = true
+	leaving = false
 
 
-## Lets it go: it fades over its Ramp Out.
+## Lets it go: it fades over its Ramp Out from where it is.
 func release() -> void:
-	if active and (held or place < anim.length):
-		held = false
-		place = maxf(place, anim.length - _fade("out") * float(layer["speed"]))
+	leaving = true
+
+
+## Off at once (a body that died).
+func stop() -> void:
+	active = false
+	amount = 0.0
+	set_process(false)
+	if is_inside_tree() and not is_queued_for_deletion():
+		queue_free()
 
 
 func _begin(g: Object, what: Animation, spec: Dictionary, by_bone: Dictionary) -> void:
@@ -69,27 +80,30 @@ func _ready() -> void:
 
 func _process(delta: float) -> void:  # (the skeleton gives its modifiers no time of their own)
 	if anim == null or anim.length <= 0.0:
-		_sleep()
+		stop()
 		return
+	if is_instance_valid(body):
+		if body.speed_scale == 0.0:
+			return  # frozen: it stands still too
+		if not only_over.is_empty() and body.current_animation not in only_over:
+			leaving = true
 	var speed := float(layer["speed"])
 	var most := float(layer["most"])
 	place += delta * speed
 	if held:
 		place = fposmod(place, anim.length)
 	elif place >= anim.length:
-		_sleep()
+		stop()
+		return
+	if leaving:
+		amount -= delta / _fade("out") * most if _fade("out") > 0.0 else amount
+		if amount <= 0.0:
+			stop()
 		return
 	var goal := most
 	if not held and _fade("out") > 0.0:
 		goal = most * clampf((anim.length - place) / speed / _fade("out"), 0.0, 1.0)
 	amount = minf(goal, amount + (delta / _fade("in") * most if _fade("in") > 0.0 else most))
-
-
-func _sleep() -> void:
-	active = false
-	held = false
-	amount = 0.0
-	set_process(false)
 
 
 func _process_modification_with_delta(_delta: float) -> void:

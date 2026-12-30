@@ -5,8 +5,10 @@
 ## (shown unless it is there and 0), Show Active On Skill Button 0x42900, Show Duration On Skill Button 0x43100.
 ## Its words are BuffTooltips.stl's "<power>_<N>" and "<power>_<N>_desc". Ours: one icon for a power's buffs
 ## with the same image (the longest time, the most instances), the harmful ones last and written in red, a skill
-## button's bar the share of the longest of its shown buffs. Not used: the merged tooltips, Player Can
-## Cancel and Show In Buff Holder (which holder is not read).
+## button's bar the share of the longest of its shown buffs. A buff that merges its tooltip (Merges Tooltip 0x42600)
+## has no icon beside the buff it merges into (Merge Tooltip Index 0x42700), whose words get its own while both are
+## on (that it then has no icon is our reading). Not used: Player Can Cancel and Show In Buff Holder (which holder is
+## not read).
 extends RefCounted
 
 const SkillsLib := preload("res://viewer/skills.gd")
@@ -15,6 +17,8 @@ const ICON := 0x42100
 const HARMFUL := 0x42200
 const SHOW_TIME := 0x42300
 const DISPLAYED := 0x42500
+const MERGES := 0x42600
+const MERGE_INTO := 0x42700
 const ON_BUTTON := 0x42900
 const TIME_ON_BUTTON := 0x43100
 const MOST := 32
@@ -43,6 +47,7 @@ func look(g: Object, power: String, n: int, shown_in: String, else_in: String) -
 					and SkillsLib.int_tag(g, power, tag_of(DISPLAYED, n), 1) != 0 else null
 			out = {"icon": icon, "image": image, "harmful": SkillsLib.int_tag(g, power, tag_of(HARMFUL, n), 0) != 0,
 					"timed": SkillsLib.int_tag(g, power, tag_of(SHOW_TIME, n), 0) != 0,
+					"into": SkillsLib.int_tag(g, power, tag_of(MERGE_INTO, n), 0) if SkillsLib.int_tag(g, power, tag_of(MERGES, n), 0) != 0 else -1,
 					"button": SkillsLib.int_tag(g, power, tag_of(ON_BUTTON, n), 0) != 0,
 					"button_time": SkillsLib.int_tag(g, power, tag_of(TIME_ON_BUTTON, n), 0) != 0, "text": _words(g, power, n)}
 		looks[key] = out
@@ -63,6 +68,7 @@ func shown(g: Object, held: Array, now: float, shown_in: String, else_in: String
 	var by := {}
 	var order: Array = []
 	var buttons := {}
+	var merged := []  # [the icon's key, words]
 	for b: Dictionary in held:
 		var how := look(g, String(b["power"]), int(b["n"]), shown_in, else_in)
 		if how.is_empty():
@@ -77,6 +83,12 @@ func shown(g: Object, held: Array, now: float, shown_in: String, else_in: String
 			buttons[b["power"]] = s
 		if how["icon"] == null:
 			continue
+		var into := int(how.get("into", -1))
+		if into >= 0 and into != int(b["n"]) and held.any(func(o: Dictionary) -> bool: return o["power"] == b["power"] and int(o["n"]) == into):
+			var other := look(g, String(b["power"]), into, shown_in, else_in)
+			if not other.is_empty() and other["icon"] != null:
+				merged.append(["%s|%d" % [b["power"], other["image"]], how["text"]])
+				continue
 		var key := "%s|%d" % [b["power"], how["image"]]
 		var t := left if how["timed"] and left < INF else -1.0
 		if by.has(key):
@@ -87,6 +99,10 @@ func shown(g: Object, held: Array, now: float, shown_in: String, else_in: String
 			continue
 		by[key] = {"icon": how["icon"], "left": t, "count": int(b["count"]), "harmful": how["harmful"], "text": how["text"]}
 		order.append(by[key])
+	for m: Array in merged:
+		var e: Dictionary = by.get(m[0], {})
+		if not e.is_empty() and not String(m[1]).is_empty() and not String(e["text"]).contains(m[1]):
+			e["text"] = (String(e["text"]) + "\n" + String(m[1])).strip_edges()
 	var frame: Array = order.filter(func(e: Dictionary) -> bool: return not e["harmful"])
 	frame.append_array(order.filter(func(e: Dictionary) -> bool: return e["harmful"]))
 	return {"frame": frame, "buttons": buttons}

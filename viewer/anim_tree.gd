@@ -24,11 +24,15 @@ const LEAF_CHILD := 0x80000000        # a child's number with this bit is a leaf
 const TURNING := 14                   # the blend parameter of the node that lets the shuffle in (ours, by its place)
 
 static var kept := {}                 # tree file -> read()
+static var of_game := 0
 
 
 ## A tree's layers: {"flinch", "outro": {tag, speed, set, in, out, most} or {}, "turns": [[degrees a second (left
 ## over 0), {the same}], ...] by the speed}.
 static func read(g: Object, tree: String) -> Dictionary:
+	if g.get_instance_id() != of_game:  # another game folder
+		of_game = g.get_instance_id()
+		kept.clear()
 	if not kept.has(tree):
 		kept[tree] = _read(g.call("read", tree)) if not tree.is_empty() else {"flinch": {}, "outro": {}, "turns": []}
 	return kept[tree]

@@ -5,15 +5,16 @@
 ## commonly described one). A bonus (ParagonBonuses.gam) takes points up to its PointsMax and gives
 ## its attributes' formulas once per point; the class bonuses (PlayerClass) show only for that class.
 ## Kept in user://paragon.json beside the heroes folder (ours: the game keeps it on its servers).
-## Two bonuses read the game's formula table, which the engine does not read: Life Regeneration and
-## Life per Hit run to 0 and are left out of the choices (their PointsMax still counts in their
-## category's most). A category takes at most the sum of its bonuses' PointsMax; the points a full
+## Two bonuses, Life Regeneration and Life per Hit, go by the hero's level (the game's formula tables): the top
+## one, as paragon points count only there. A category takes at most the sum of its bonuses' PointsMax; the points a full
 ## offense, defense or utility category cannot take go to core (itself held to its own sum). Taking
 ## back a category's points costs the globals' nParagonCategoryResetCost in gold (reset_gold).
 extends RefCounted
 
 const HeroesLib := preload("res://viewer/heroes.gd")
 const FILE := "paragon.json"
+const TOP_LEVEL := 70
+const HERO_LEVEL := 3  # the formulas' identifier of the level of the one a power or bonus is on
 const CATEGORIES := ["Core", "Offense", "Defense", "Utility"]
 ## A paragon bonus's attribute (Switch ids, d3sno ps3_attributes switch_id) -> the engine's stat name.
 const STATS := {10: "strength", 11: "dexterity", 12: "intelligence", 13: "vitality", 171: "move_speed",
@@ -26,7 +27,7 @@ const WORDS := {"strength": "Strength", "dexterity": "Dexterity", "intelligence"
 		"attack_speed": "Attack Speed", "cooldown_reduction": "Cooldown Reduction",
 		"crit_chance": "Critical Hit Chance", "crit_damage": "Critical Hit Damage", "life_percent": "Life",
 		"armor_percent": "Armor", "resist_all": "Resistance To All Elements", "area_damage": "Area Damage",
-		"cost_reduction": "Resource Cost Reduction", "gold_find": "Gold Find"}
+		"cost_reduction": "Resource Cost Reduction", "life_regen": "Life Regeneration", "life_on_hit": "Life per Hit", "gold_find": "Gold Find"}
 ## gPlayerClasses (d3sno cov_enums_core): the class a class bonus is for, by the hero's actor name.
 const CLASS_KEYS := ["demonhunter", "barbarian", "wizard", "witchdoctor", "monk", "crusader", "necro"]
 
@@ -51,7 +52,7 @@ func read_game(g: Object) -> void:
 		if attrs.is_empty():
 			continue
 		var stat: String = STATS.get(int(attrs[0]["attribute"]), "")
-		var per := float((g.call("formula_run", attrs[0]["code"]) as Dictionary).get("value", 0.0))
+		var per := float((g.call("formula_run", attrs[0]["code"], {HERO_LEVEL: TOP_LEVEL}) as Dictionary).get("value", 0.0))
 		if stat.is_empty() or per == 0.0:
 			continue  # an attribute the engine has no use for, or a formula it cannot run (above)
 		bonuses.append({"name": String(b["name"]), "category": int(b["category"]), "index": int(b["index"]),

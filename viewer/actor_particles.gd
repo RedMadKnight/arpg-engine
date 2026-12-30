@@ -245,6 +245,15 @@ func _tell_copy(k: int, message: int) -> void:
 	events.tell_of(self, message, copy.global_transform.orthonormalized(), along, 0.0)
 
 
+## It sends out no more: the seconds until its last particles are gone (-1: it has an end of its own and plays on to it).
+func let_out() -> float:
+	if not infinite:
+		return -1.0
+	closing = true
+	return life
+var closing := false
+
+
 ## Taken away before its end (effect_groups.gd remove).
 func tell_end() -> void:
 	if events != null:
@@ -285,7 +294,7 @@ func _process(delta: float) -> void:
 		ParticleSystem.sleepers.append(self)
 		return  # unseen or far (as particle_system.gd waits): its copies are placed again once near
 	var first_size := _first(curves.get("particle_scale"), 1.0)
-	var over := not infinite and duration > 0.0 and time >= duration
+	var over := closing or not infinite and duration > 0.0 and time >= duration
 	var system_alpha := _system("system_alpha", 1.0)
 	var system_scale := _system("system_scale", 1.0)
 	# the game world's axes in this system's space

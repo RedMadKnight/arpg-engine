@@ -416,7 +416,11 @@ double call(int fn, const std::vector<double> &args, FormulaContext &ctx, Run &r
 				return args[0];
 			}
 			return range_float(args[0], f32(args[1] - args[0]), ctx, pos);
-		default: throw Failed{ "context has no Table", pos };
+		default:
+			if (!ctx.table) {
+				throw Failed{ "context has no Table", pos };
+			}
+			return ctx.table(trunc32(args[0]), trunc32(args[1]));
 	}
 }
 

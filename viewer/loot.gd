@@ -70,6 +70,8 @@
 ## never drop; the quest scripts give them (main.gd give_quest_item).
 extends RefCounted
 
+const SkillsLib := preload("res://viewer/skills.gd")
+
 ## Kadala's mystery items' legendary chance (main.gd reveal_mystery; ours), times the difficulty's
 ## multiplier. Drops have no flat chance: their treasure classes' legendary entries give them.
 const LEGENDARY_ODDS := 0.02
@@ -477,6 +479,7 @@ func roll(treasure: String, level: int, gold_find := 0.0, no_drop_scale := 1.0) 
 	return out
 
 
+var bag_difficulty := -1  # the difficulty a bag's treasure class names for its ancients (-1: the game's)
 var in_bag := false  # a bag's contents: no bad-luck bonus (nor magic or gold find: main.gd _drop_treasure)
 var no_drop_power := 1.0  # the roll's no-drop scale (roll)
 
@@ -538,12 +541,12 @@ func _modifier(m: Dictionary, level: int, gold_find: float, out: Array, depth: i
 				out.append({"gold": gold(level, float(m["gold_scale"]), gold_find, bool(m.get("ignore_gold", false)))})
 				return
 			for i in count:
-				var pick := _item_by_label(label, level)
-				if not pick.is_empty():
+				var pick := _item_by_label(label, level, int(m.get("label2", -1)))
+				if not pick.is_empty() and not (bool(m.get("try_stack", false)) and _stacks(out, pick, 1)):
 					out.append({"item": pick, "quality_class": quality})
 		KIND_ITEM:
 			var it: Dictionary = by_gbid.get(int(m["item"]), {})
-			if not it.is_empty() and count > 0:
+			if not it.is_empty() and count > 0 and not (bool(m.get("try_stack", false)) and _stacks(out, it, count)):
 				out.append({"item": it, "quality_class": quality, "count": count})
 		KIND_LEGENDARY, KIND_CLASS_LEGENDARY:
 			for i in count:
@@ -551,6 +554,23 @@ func _modifier(m: Dictionary, level: int, gold_find: float, out: Array, depth: i
 				if not leg.is_empty():
 					# (an item by label, when no legendary fits, rolls its quality as one)
 					out.append({"item": leg} if leg.has("seed") else {"item": leg, "quality_class": quality})
+
+
+## Whether a drop of `count` of an item goes wholly onto an earlier one of the same item in `out`, up to its
+## stack (bTryStack). One that does not fit fills that one and stays, its own count as it was (as in the game).
+static func _stacks(out: Array, it: Dictionary, count: int) -> bool:
+	var most := int(it.get("max_stack", 1))
+	if most <= 1:
+		return false
+	for d: Dictionary in out:
+		if not d.has("item") or d["item"].has("seed") or int(d["item"].get("gbid", 0)) != int(it.get("gbid", -1)):
+			continue
+		var has := int(d.get("count", 1))
+		if has >= most:
+			continue
+		d["count"] = mini(has + count, most)
+		return has + count <= most
+	return false
 
 
 ## A treasure class's info (treasure_class_info), read once, with what its drop modifiers' bytes add
@@ -816,9 +836,11 @@ const NEVER_BY_LABEL := NEVER_DROPS & ~(FLAG_HARDCORE_ONLY | FLAG_TORMENT_ONLY |
 var targeted_class_item_chance := 0.0
 
 
-func _item_by_label(label: int, level: int) -> Dictionary:
+func _item_by_label(label: int, level: int, label2 := -1) -> Dictionary:
 	_read_item_extras()
 	var all: Array = (by_label.get(label, []) as Array).filter(legendary_allowed)
+	if label2 > 0 and label2 != label:  # it must carry both
+		all = all.filter(func(it: Dictionary) -> bool: return has_label(it, label2))
 	if all.is_empty():
 		return {}
 	_read_drop_table()
@@ -1316,7 +1338,7 @@ func quality_affixes(row: Dictionary, quality: int, loot_level: int) -> Array:
 	var picked := _inherent_affixes(row, affix_level(row, loot_level), families)
 	picked.append_array(_draw_affixes(row, quality, int(split[0]) + int(row.get("bonus_major", 0)),
 			int(split[1]) + int(row.get("bonus_minor", 0)), int(row.get("bonus_affixes", 0)), loot_level, families,
-			MAX_AFFIXES - picked.size()))
+			MAX_AFFIXES - picked.size(), -2, picked.duplicate()))
 	return picked
 
 
@@ -1434,13 +1456,39 @@ func rolled_legendary(row: Dictionary, loot_level := 0, crafted := false, primal
 		var best := family_affix(fam, at)
 		if best == -1:
 			continue
-		picked.append(best)
+		best = _converted(best, row)
+		if not picked.has(best) and not _excluded(affix_by_gbid[best], picked):
+			picked.append(best)
+			_take_families(affix_by_gbid[best], families)
 		families[fam] = true
 	var cls := hero_index(target) if not target.is_empty() else -2
 	picked.append_array(_draw_affixes(row, QUALITY_LEGENDARY, int(row.get("bonus_major", 0)), int(row.get("bonus_minor", 0)),
-			int(row.get("bonus_affixes", 0)), item_level if item_level > 0 else own_level, families, MAX_AFFIXES, cls))
+			int(row.get("bonus_affixes", 0)), item_level if item_level > 0 else own_level, families, MAX_AFFIXES, cls, picked.duplicate()))
 	picked = picked.map(func(gbid: int) -> int: return uprank(gbid, ancient))
 	return restore(row, picked, randi() & 0x7FFFFFFF, ancient, item_level)
+
+
+## The affix a legendary takes for `gbid`: what that converts to, when neither of its lists allows its type.
+func _converted(gbid: int, row: Dictionary) -> int:
+	var a: Dictionary = affix_by_gbid.get(gbid, {})
+	var to := int(a.get("converts_to", -1))
+	if to == gbid or not affix_by_gbid.has(to):
+		return gbid
+	var chain := type_chain(int(row.get("type", -1)))
+	var allowed := Array(a.get("allowed_types", [])) + Array(a.get("legendary_types", []))
+	return gbid if allowed.any(func(t: int) -> bool: return chain.has(t)) else to
+
+
+## Whether an affix's exclusion category and one's of `picked` (gbids) forbid each other: it is then left out,
+## with none in its place.
+func _excluded(a: Dictionary, picked: Array) -> bool:
+	var own := int(a.get("exclusion", -1))
+	var bars: PackedInt32Array = a.get("excluded", PackedInt32Array())
+	return picked.any(func(gbid: Variant) -> bool:
+		var b: Dictionary = affix_by_gbid.get(int(gbid), {})
+		var other := int(b.get("exclusion", -1))
+		return own != -1 and own != 0 and (b.get("excluded", PackedInt32Array()) as PackedInt32Array).has(own) \
+				or other != -1 and other != 0 and bars.has(other))
 
 
 ## A legendary's item level for a loot level: the loot level, 61 to 63 raised to 64.
@@ -1464,12 +1512,13 @@ func ancient_roll(item_level: int, crafted := false, primal_lock := false) -> in
 	if item_level < ANCIENT_LEVEL:
 		return 0
 	var chance := 0.0
+	var hard := bag_difficulty if in_bag and bag_difficulty >= 0 else difficulty
 	if crafted:
 		chance = crafter_ancient_chance
 	elif rift_ancient_chance >= 0.0:
 		chance = rift_ancient_chance
-	elif difficulty >= TORMENT_1 and not ancient_chances.is_empty():
-		chance = float(ancient_chances[clampi(difficulty - TORMENT_1, 0, ancient_chances.size() - 1)])
+	elif hard >= TORMENT_1 and not ancient_chances.is_empty():
+		chance = float(ancient_chances[clampi(hard - TORMENT_1, 0, ancient_chances.size() - 1)])
 	if randf() >= chance:
 		return 0
 	return 2 if not primal_lock and rift_best >= primal_level and randf() <= primal_chance else 1
@@ -1477,8 +1526,8 @@ func ancient_roll(item_level: int, crafted := false, primal_lock := false) -> in
 
 ## `count` random affixes (either group) for an item at its own level, as a rare's (ours: the artisans'
 ## crafting and enchanting), none of `families`; fewer when not enough fit.
-func _random_affixes(row: Dictionary, count: int, families: Dictionary) -> Array:
-	return _draw_affixes(row, QUALITY_RARE_4, 0, 0, count, int(row.get("level", 1)), families)
+func _random_affixes(row: Dictionary, count: int, families: Dictionary, with: Array = []) -> Array:
+	return _draw_affixes(row, QUALITY_RARE_4, 0, 0, count, int(row.get("level", 1)), families, MAX_AFFIXES, -2, with)
 
 
 ## Affixes for an item of `quality`: `majors` major draws, then `minors` minor ones, then `randoms` of
@@ -1486,7 +1535,7 @@ func _random_affixes(row: Dictionary, count: int, families: Dictionary) -> Array
 ## of `class_index`: -2 the looter's, -1 none) among those that qualify (the top of the file). The
 ## families taken go into `families`.
 func _draw_affixes(row: Dictionary, quality: int, majors: int, minors: int, randoms: int, loot_level: int,
-		families: Dictionary, most := MAX_AFFIXES, class_index := -2) -> Array:
+		families: Dictionary, most := MAX_AFFIXES, class_index := -2, with: Array = []) -> Array:
 	var draws: Array = []
 	for i in majors:
 		draws.append(GROUP_MAJOR)
@@ -1529,8 +1578,9 @@ func _draw_affixes(row: Dictionary, quality: int, majors: int, minors: int, rand
 				break
 		if picked.is_empty():
 			first_type = int(chosen["affix_type"])
-		picked.append(int(chosen["gbid"]))
-		_take_families(chosen, families)
+		if not _excluded(chosen, picked + with):
+			picked.append(int(chosen["gbid"]))
+			_take_families(chosen, families)
 	return picked
 
 
@@ -1652,7 +1702,7 @@ func gem_stats(gem_gbid: int, item: Dictionary) -> Dictionary:
 	for a: Dictionary in best.get("attributes", []):
 		var name := stat_name(a)
 		if not name.is_empty() and name != "sockets":
-			out[name] = add_stat(out, name, float((g.call("formula_run", a["code"]) as Dictionary).get("value", 0.0)))
+			out[name] = add_stat(out, name, float((g.call("formula_run", a["code"], {SkillsLib.CLASS_HERO_LEVEL: SkillsLib.hero_level}) as Dictionary).get("value", 0.0)))
 	return out
 
 

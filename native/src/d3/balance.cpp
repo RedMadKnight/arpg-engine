@@ -27,6 +27,7 @@ const size_t SALVAGE_SLOT = 0x158, SALVAGE_ROW = 16;
 const size_t RECIPES_SLOT = 0x1B8, RECIPE_ROW = 96;
 const size_t ENCHANT_SCALARS_SLOT = 0x208, ENCHANT_SCALAR_ROW = 8;
 const size_t SET_BONUSES_SLOT = 0x178, SET_BONUS_ROW = 224;
+const size_t FORMULA_TABLES_SLOT = 0x1A8, FORMULA_TABLE_ROW = 1024 + 4 * FORMULA_TABLE_COLUMNS;
 const size_t PARAGON_SLOT = 0x1E8, PARAGON_ROW = 400;
 const size_t EXPERIENCE_ALT_SLOT = 0x58, EXPERIENCE_ALT_ROW = 128;
 const size_t TRANSMUTE_SLOT = 0x228, TRANSMUTE_ROW = 136;
@@ -355,6 +356,17 @@ bool parse_balance(const uint8_t *data, size_t size, const std::string &build, B
 						a.allowed_types.push_back(t);
 					}
 				}
+				for (int i = 0; i < 24; i++) {
+					const int32_t t = v.i32(row + 0x104 + 4 * i);
+					if (t != -1 && t != 0) {
+						a.legendary_types.push_back(t);
+					}
+				}
+				a.converts_to = v.i32(row + 0x6C);
+				a.exclusion = v.i32(row + 0x88);
+				for (int i = 0; i < 6; i++) {
+					a.excluded[i] = v.i32(row + 0x8C + 4 * i);
+				}
 				a.quality = v.i32(row + 0x164);
 				a.affix_type = v.i32(row + 0x168);
 				a.group = v.i32(row + 0x218);
@@ -644,6 +656,9 @@ bool parse_monster(const uint8_t *data, size_t size, const std::string &build, M
 			out.inventory = v.i32(0x10 + 0x3D0);
 			out.secondary_inventory = v.i32(0x10 + 0x3D4);
 		}
+		if (build == "switch" && size >= 0x10 + 0x544) {
+			out.no_corpse = v.i32(0x10 + 0x540) != 0;
+		}
 	} catch (const bin::FormatError &e) {
 		error = e.what();
 		return false;
@@ -711,6 +726,32 @@ bool parse_condition(const uint8_t *data, size_t size, const std::string &build,
 	return true;
 }
 
+bool parse_formula_tables(const uint8_t *data, size_t size, const std::string &build, std::vector<float> &out,
+		std::string &error) {
+	out.clear();
+	if (build != "switch") {
+		error = "formula tables are read on Switch only (" + build + ")";
+		return false;
+	}
+	try {
+		bin::View v{ data, size, false };
+		v.need(0, FORMULA_TABLES_SLOT + 8, "formula tables");
+		if (v.u32(0) != SIGNATURE) {
+			bin::raise("bad SNO signature");
+		}
+		for (uint64_t row : rows_of(v, FORMULA_TABLES_SLOT, FORMULA_TABLE_ROW, "formula tables")) {
+			v.need(row, FORMULA_TABLE_ROW, "formula table row");
+			for (int i = 0; i < FORMULA_TABLE_COLUMNS; i++) {
+				out.push_back(v.f32(row + 1024 + 4 * uint64_t(i)));
+			}
+		}
+	} catch (const bin::FormatError &e) {
+		error = e.what();
+		return false;
+	}
+	return true;
+}
+
 bool parse_treasure_class(const uint8_t *data, size_t size, const std::string &build, TreasureClass &out,
 		std::string &error) {
 	out = TreasureClass();
@@ -727,6 +768,7 @@ bool parse_treasure_class(const uint8_t *data, size_t size, const std::string &b
 		out.no_drop_chance = v.f32(0x10 + 0xC);
 		out.choose = v.i32(0x10 + 0x10);
 		out.forced_level = v.i32(0x10 + 0x14);
+		out.ancient_difficulty = v.i32(0x10 + 0x18);
 		uint32_t count = v.u32(0x10 + 0x1C);
 		bin::Pair p = v.pair(0x10 + 0x28, "modifiers");
 		if (uint64_t(p.size) != uint64_t(count) * TREASURE_MODIFIER) {
@@ -748,6 +790,7 @@ bool parse_treasure_class(const uint8_t *data, size_t size, const std::string &b
 			m.quantity_range = mods.i32(at + 0x5C);
 			m.gold_scale = mods.f32(at + 0x7C);
 			m.boss_drop = mods.i32(at + 0x78) != 0;
+			m.try_stack = mods.i32(at + 0x74) != 0;
 			for (int k = 0; k < 5; k++) {
 				m.label_masks[k] = mods.u32(at + 0x60 + 4 * uint64_t(k));
 			}

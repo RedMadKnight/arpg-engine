@@ -308,6 +308,7 @@ private:
 	const d3::Power *power_by_handle(int32_t handle);  // read once and kept, for class 22 reads
 	const d3::Power *power_named(const String &name);
 
+	std::vector<float> formula_tables_;  // PowerFormulaTables.gam's rows, FORMULA_TABLE_COLUMNS each (read by open)
 	std::map<std::string, std::vector<uint32_t>> banks_;
 	std::map<std::string, int64_t> sno_groups_;  // sno_group by lowered pattern
 	bool conversation_index_ready_ = false;

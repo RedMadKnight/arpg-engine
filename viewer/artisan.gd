@@ -753,7 +753,7 @@ func craft(r: Dictionary, info: Dictionary) -> bool:
 		for a: Variant in gbids:
 			LootLib._take_families(by_affix.get(int(a), {}), taken)
 		for a: int in fixed:
-			if LootLib._fits(by_affix[a], taken):
+			if LootLib._fits(by_affix[a], taken) and not loot.call("_excluded", by_affix[a], gbids):
 				gbids.append(int(loot.call("uprank", a, ancient)))
 				LootLib._take_families(by_affix[a], taken)
 		item = loot.call("restore", row, gbids, int(rolled.get("seed", randi() & 0x7FFFFFFF)), ancient,
@@ -775,7 +775,7 @@ func craft(r: Dictionary, info: Dictionary) -> bool:
 			var want_minor := maxi(int(split[1]) - minors, 0)
 			var rest := maxi(extra - want_major - want_minor, 0)
 			affixes.append_array(loot.call("_draw_affixes", row, LootLib.QUALITY_RARE_4, mini(want_major, extra),
-					mini(want_minor, maxi(extra - want_major, 0)), rest, crafted_level, families, extra))
+					mini(want_minor, maxi(extra - want_major, 0)), rest, crafted_level, families, extra, -2, fixed))
 		item = loot.call("restore", row, affixes, randi() & 0x7FFFFFFF)
 	if not _pay(int(r["cost"]), r["ingredients"]):
 		return false

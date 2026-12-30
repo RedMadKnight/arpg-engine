@@ -95,13 +95,13 @@ struct QualityClass {
 // The boss-specific-drop flag: the bool at +0x78 (d3sno drop_modifier boss_drop).
 struct DropModifier {
 	int32_t kind = -1, sub_treasure = -1, weight = 0, label = -1, condition = -1, quality = -1, item = -1, quantity = 0, quantity_range = 0;
-	bool boss_drop = false;
+	bool boss_drop = false, try_stack = false;  // +0x74: added to an earlier drop of the same item
 	float chance = 0, gold_scale = 0;
 	uint32_t label_masks[5] = { 0, 0, 0, 0, 0 };  // +0x60
 };
 struct TreasureClass {
 	float no_drop_chance = 0;
-	int32_t choose = -1, forced_level = 0;
+	int32_t choose = -1, forced_level = 0, ancient_difficulty = -1;  // +0x18: a bag's, for its ancients (-1 the game's)
 	std::vector<DropModifier> modifiers;
 };
 // A condition (.cnd, group 51, d3sno layouts condition; record at 0x10, 1240 bytes): the tests d3sno's
@@ -120,6 +120,11 @@ struct Condition {
 	std::vector<std::string> others;
 };
 bool parse_condition(const uint8_t *data, size_t size, const std::string &build, Condition &out, std::string &error);
+
+// The formula tables (PowerFormulaTables.gam, type 36): each row's 76 values.
+const int FORMULA_TABLE_COLUMNS = 76;
+bool parse_formula_tables(const uint8_t *data, size_t size, const std::string &build, std::vector<float> &out,
+		std::string &error);
 
 bool parse_treasure_class(const uint8_t *data, size_t size, const std::string &build, TreasureClass &out,
 		std::string &error);
@@ -258,6 +263,9 @@ struct Affix {
 	int32_t class_frequency[11] = {};
 	int32_t effect_type = -1, effect_level = 0;  // the glow it gives a weapon, and how strong
 	int32_t uprank = -1, family2 = -1, player_class = -1;
+	int32_t converts_to = -1;             // +0x6C: what it is instead on a legendary of a type it does not allow
+	int32_t exclusion = -1, excluded[6];  // +0x88 its category; +0x8C the categories it does not go with
+	std::vector<int32_t> legendary_types;  // +0x104: the types it allows besides, on a legendary
 	int32_t rare_prefix = -1, rare_suffix = -1;  // the string lists of the words it lends a rare item's name
 	std::vector<int32_t> allowed_types;
 	std::vector<AffixAttribute> attributes;
@@ -348,6 +356,7 @@ struct Monster {
 	// classes (group 52, -1 none) first kill (+0x39C), normal (+0x3A0), rare (+0x3A4), champion
 	// (+0x3A8) and champion minion (+0x3AC); left at their defaults in a shorter record.
 	int32_t gold = 0;
+	bool no_corpse = false;  // bDoesNotDropNecroCorpse (+0x540): leaves a necromancer none
 	int32_t treasure[5] = { -1, -1, -1, -1, -1 };
 	// its flee roll when an ally dies near it (Switch): chance (+0x3B4, 0..1), cooldown min (+0x3B8,
 	// seconds) and its random extra (+0x3BC); 0 in a shorter record.

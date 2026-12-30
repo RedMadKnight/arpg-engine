@@ -2243,7 +2243,7 @@ func effect_at(file: String, at: Vector3, yaw := 0.0, scale := 1.0, quiet := fal
 		for e: Dictionary in info.get("events", []):  # its sounds as it comes (message 1000, trigger 0 or 25)
 			var sound := String(e["file"])
 			if int(e["message"]) == MESSAGE_FROM_START and int(e["attach"]) == 3 and int(e["trigger"]) in [0, 25] \
-					and sound.ends_with(".snd") and sfx != null and not quiet:
+					and sound.ends_with(".snd") and sfx != null and not quiet and not sfx.loops(sound):  # (those: emitters.gd)
 				sfx.call("play_at", sound, root.global_position)
 		for e: Array in _standing_particles(info):
 			var spot: Variant = _hardpoint_local(g, app, int(e[1])) if piece != null else Transform3D.IDENTITY
@@ -4317,7 +4317,10 @@ var life_max := 100.0         # its maximum: its hero class's at its level (loot
 ## class's level-up line. Ours: the monsters at the hero's level (monster_level), the drop spread DROP_SPREAD, the reach,
 ## and DROP_DELAY seconds after the death before the loot falls.
 var loot: RefCounted = null   # loot.gd, per game folder
-var hero_level := 1
+var hero_level := 1:
+	set(v):
+		hero_level = v
+		SkillsLib.hero_level = v  # the formulas' level of the one a power is on
 var hero_xp := 0              # towards the next level
 var gold := 0
 var blood_shards := 0         # Blood Shards (HoradricRelic), spent at Kadala (saved: side file)
@@ -8115,7 +8118,7 @@ func _portal_piece_at(g: Object, at: Vector3, facing: float, side: String, openi
 		for e: Dictionary in info.get("events", []):  # its sounds as it comes (as effect_at plays them)
 			var sound := String(e["file"])
 			if int(e["message"]) == MESSAGE_FROM_START and int(e["attach"]) == 3 and int(e["trigger"]) in [0, 25] \
-					and sound.ends_with(".snd") and sfx != null:
+					and sound.ends_with(".snd") and sfx != null and not sfx.loops(sound):
 				sfx.call("play_at", sound, piece.global_position)
 		_status(_word("Town Portal"))
 
@@ -8702,7 +8705,7 @@ func quest_actor(piece: Node3D, on: bool, by := "script") -> void:
 		return
 	var ring := 0
 	if effect_groups != null and piece.get_meta("creature", false):
-		ring = int(effect_groups.call("play", QUEST_RING, piece, piece.position))
+		ring = int(effect_groups.call("play_held", QUEST_RING, piece, piece.position))
 	piece.set_meta("quest_actor", [ring, _thing_key(piece), {by: true}])
 	if by == "script":
 		quest_marked[_thing_key(piece)] = true
@@ -8990,7 +8993,7 @@ func _glow_weapons() -> void:
 		if tag == 0 or not sno.has(tag):
 			continue
 		var group := String(g.call("sno_name", 14, int(sno[tag])))
-		var handle := int(effect_groups.call("play", group, w[0], (w[0] as Node3D).position)) if not group.is_empty() else 0
+		var handle := int(effect_groups.call("play_held", group, w[0], (w[0] as Node3D).position)) if not group.is_empty() else 0
 		if handle != 0:
 			weapon_glows.append(handle)
 
@@ -11953,7 +11956,7 @@ func _actor_sounds(piece: Node3D, message: int) -> void:
 		return
 	for e: Dictionary in (g.call("actor_info", String(piece.get_meta("actor", ""))) as Dictionary).get("events", []):
 		if int(e["message"]) == message and int(e["attach"]) == 3 and String(e["file"]).ends_with(".snd"):
-			sfx.call("play_at", String(e["file"]), piece.global_position)
+			sfx.call("play_at", String(e["file"]), piece.global_position, 0.0, 1.0, piece)
 
 
 ## A lying body moved down (or up) so its lowest bone is BODY_REST above the ground; then it lives as
@@ -13201,6 +13204,7 @@ func _drop_treasure(g: Object, tc: String, at: Vector3, no_drop := 1.0, trash :=
 	var hard := _difficulty_row()
 	var level := bag if bag > 0 else monster_level()
 	loot.set("in_bag", bag > 0)
+	loot.set("bag_difficulty", int((g.call("treasure_class_info", tc) as Dictionary).get("ancient_difficulty", -1)) if bag > 0 else -1)
 	loot.set("magic_find", _magic_find_total(hard) if bag <= 0 else 0.0)
 	# the legendary entries' factors: x2 in any rift; a greater rift's tier bonus (loot.gd legendary_scale)
 	loot.set("in_rift", not rift.is_empty() and String(current_hero.get("world", "")) == String(rift.get("world", "")))
@@ -13214,7 +13218,6 @@ func _drop_treasure(g: Object, tc: String, at: Vector3, no_drop := 1.0, trash :=
 	loot.set("lootee", of)
 	var found: Array = loot.call("roll", tc, level, find if bag <= 0 else 0.0, no_drop)
 	loot.set("lootee", {})
-	loot.set("in_bag", false)
 	found = found.filter(func(d: Dictionary) -> bool:  # a greater rift's gem is _drop_legendary_gem's, one not had yet
 			return tc != GREATER_GUARDIAN_TREASURE or not LegendaryGemsLib.is_legendary_gem(d.get("item", {})))
 	for d: Dictionary in found:  # Blood Shards are a count, not an item
@@ -13234,6 +13237,7 @@ func _drop_treasure(g: Object, tc: String, at: Vector3, no_drop := 1.0, trash :=
 			if worth > 0:
 				d.erase("item")
 				d["gold"] = worth
+	loot.set("in_bag", false)  # (a bag's items are rolled as its, to the last)
 	var gold_scalar := float(game_globals().get("gold_reduction_scalar", 1.0))
 	for d: Dictionary in found:
 		if d.has("gold") and gold_scalar > 0.0 and gold_scalar < 1.0:
@@ -13357,7 +13361,7 @@ func _drop(g: Object, d: Dictionary, at: Vector3, spread := DROP_SPREAD) -> void
 	elif d.has("shards"):
 		name = "%d %s" % [int(d["shards"]), _item_name(it)]
 	else:
-		name = _item_name(it)
+		name = _item_name(it) if int(d.get("count", 1)) <= 1 else "%d %s" % [int(d["count"]), _item_name(it)]
 	var info: Dictionary = g.call("actor_info", actor) if not actor.is_empty() and g.call("has", actor) else {}
 	var app := String(info.get("appearance", ""))
 	var piece := _world_piece(g, app, info.get("looks", []), actor) if not app.is_empty() and g.call("has", app) else null
@@ -13929,7 +13933,7 @@ func _take(piece: Node3D, auto := false) -> void:
 		_status(String(piece.get_meta("loot_name", "")))
 		learn_lore(String(d.get("lore_name", "")))
 	else:
-		if not add_carried(d["item"]):
+		if not add_carried(d["item"], int(d.get("count", 1))):
 			if not auto or not piece.has_meta("pick_failed"):
 				_status(_word("Not enough Inventory space to complete this operation."))
 				warn(WARN_NO_ROOM)
@@ -14338,6 +14342,7 @@ func _play_hero(hero: Dictionary) -> void:
 		quests.call("restore", current_hero["quests"], current_hero.get("flags", []), new_game)
 		if new_game:
 			_unwon_fights_afresh(g)
+			_step_waypoints(g)
 		if not current_hero.has("crafters") and not adventure_mode:
 			current_hero["crafters"] = _crafters_from_story()  # a hero saved before the key: by its story
 		for e: String in quests.call("act_ends_waiting"):  # a hero saved after Diablo's death: sent now
@@ -15560,6 +15565,23 @@ func _reach_waypoints(at: Vector3) -> void:
 		_status(_word_filled("Waypoint {s1} found!", [waypoint_panel.call("area_name", area)]))
 		if not current_hero.is_empty():
 			_save_hero()
+
+
+## A game begun at a story step has that step's waypoints open (its snoWaypointLevelAreas; ours: not as the
+## step comes in play, some of them are of places it only leads to).
+func _step_waypoints(g: Object) -> void:
+	if adventure_mode or waypoint_panel == null:
+		return
+	if (waypoint_panel.get("places") as Array).is_empty():
+		waypoint_panel.set("places", waypoint_panel.call("read_places", g))
+	for quest: String in quests.get("act_of"):
+		var step := int((quests.get("state") as Dictionary).get(quest, -1))
+		if step < 0:
+			continue
+		for path: String in (quests.call("step_info", quest, step) as Dictionary).get("waypoint_areas", []):
+			for p: Dictionary in waypoint_panel.get("places"):
+				if String(p["area"]).to_lower() == path.to_lower() and not reached_waypoints.has(p["area"]):
+					reached_waypoints.append(p["area"])
 
 
 ## The level area of the waypoint the hero stands nearest to in this world ("" far from any).
@@ -17968,6 +17990,32 @@ func power_text(item: Dictionary, best := false) -> String:
 	return legendary_powers.describe(int(p[0]), float(p[1])) if int(p[0]) >= 0 else ""
 
 
+## A thing's words of lore (ItemFlavor.stl, by its name), "" without any.
+func flavour_text(item: Dictionary) -> String:
+	var g := _native_game()
+	if item_flavours.is_empty() and g != null:
+		var list := "StringList" + char(92) + "ItemFlavor.stl|" + name_locale
+		if not g.call("has", list):
+			list = "StringList" + char(92) + "ItemFlavor.stl|" + NAME_LOCALE
+		item_flavours = g.call("string_list", list) if g.call("has", list) else {"": ""}
+	return String(item_flavours.get(ClassDB.class_call_static("D3Game", "hash33", String(item.get("name", ""))), "")).strip_edges()
+
+
+var item_flavours := {}
+
+
+## Whether a monster leaves a necromancer no corpse (its .mon's bDoesNotDropNecroCorpse).
+func _leaves_no_corpse(actor: String) -> bool:
+	if not corpseless.has(actor):
+		var g := _native_game()
+		var mon := String((g.call("actor_info", actor) as Dictionary).get("monster", "")) if g != null and bool(g.call("has", actor)) else ""
+		corpseless[actor] = not mon.is_empty() and bool((g.call("monster_info", mon) as Dictionary).get("no_corpse", false))
+	return corpseless[actor]
+
+
+var corpseless := {}  # actor -> _leaves_no_corpse
+
+
 ## A skill's English name (Powers.stl enUS, <base>_name), as the powers' words name it.
 func _skill_en(power: String) -> String:
 	if not _skill_english.has(power):
@@ -19757,17 +19805,26 @@ func shop_closed() -> void:
 ## Puts an item in the backpack's first free place. False when there is none.
 func add_carried(item: Dictionary, count := 1) -> bool:
 	var most := int(item.get("max_stack", 0))
-	if most > 1 and not item.has("affixes"):  # a stackable item: onto a stack of its kind with room
+	var filled: Array = []  # [a stack of its kind with room, how many go onto it]: once the rest has a place too
+	if most > 1 and not item.has("affixes"):
 		for e: Dictionary in carried:
-			if int(e["item"].get("gbid", 0)) == int(item.get("gbid", -1)) and int(e.get("count", 1)) + count <= most:
-				e["count"] = int(e.get("count", 1)) + count
-				if inventory_panel != null:
-					inventory_panel.call("refresh")
-				return true
+			var room := most - int(e.get("count", 1))
+			if int(e["item"].get("gbid", 0)) == int(item.get("gbid", -1)) and room > 0 and count > 0:
+				filled.append([e, mini(room, count)])
+				count -= mini(room, count)
+	var fill := func() -> void:
+		for f: Array in filled:
+			f[0]["count"] = int(f[0].get("count", 1)) + int(f[1])
+	if count <= 0:
+		fill.call()
+		if inventory_panel != null:
+			inventory_panel.call("refresh")
+		return true
 	var tall: bool = inventory_panel.call("is_tall", item)
 	for x in InventoryLib.COLUMNS:
 		for y in InventoryLib.ROWS - (1 if tall else 0):
 			if _bag_free(x, y) and (not tall or _bag_free(x, y + 1)):
+				fill.call()
 				carried.append({"item": item, "x": x, "y": y, "tall": tall, "count": count})
 				if inventory_panel != null:
 					inventory_panel.call("refresh")
@@ -20547,6 +20604,9 @@ func item_text(item: Dictionary) -> String:
 	if not power.is_empty():  # a legendary's power, its value rolled
 		lines.append(power)
 	lines.append_array(_set_lines(item))
+	var lore := flavour_text(item)
+	if not lore.is_empty():
+		lines.append("„%s”" % lore)
 	if int(item.get("required_level", 0)) > 0 and int(item.get("no_level", 0)) == 0:
 		lines.append(_word_filled("Required Level {c_white}{s1}{/c}", [int(item["required_level"])]))
 	return "\n".join(lines)
@@ -21886,7 +21946,7 @@ func _reward_recipe(g: Object, recipe: String) -> void:
 	for a: int in fixed:
 		families[int(loot.get("affix_by_gbid")[a]["family"])] = true
 	var extra := int(info.get("random_affixes", 0)) + (randi() % (int(info.get("random_affixes_delta", 0)) + 1))
-	var affixes: Array = fixed + (loot.call("_random_affixes", row, extra, families) if loot.call("wearable", row) else [])
+	var affixes: Array = fixed + (loot.call("_random_affixes", row, extra, families, fixed) if loot.call("wearable", row) else [])
 	var item: Dictionary = loot.call("restore", row, affixes, randi() & 0x7FFFFFFF,
 			int(loot.call("ancient_roll", int(row.get("level", 1)), true)))
 	_reward_item(item)

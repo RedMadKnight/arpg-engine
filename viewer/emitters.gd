@@ -2,6 +2,7 @@
 ## capsule of the marker's Capsule Length) and what actors and effect groups put on themselves (an event of
 ## attach kind 5): fires, falling water, machines, portals. Each loops its background sound, by that
 ## sound's own falloff from the hero, and plays its random sounds and its fixed-interval sound now and then.
+## A looping sound (.snd flag bit 2) that an actor or an effect puts on is a spot too, of that sound alone.
 ##
 ## A spot is a node, so it goes with the actor or effect it is on. Ours: at most MOST backgrounds play at
 ## once, the loudest; how fast a loop comes and goes (GLIDE); the capsule lies along the marker's X axis.
@@ -21,6 +22,8 @@ class Spot extends Node3D:
 	var known := false
 	var waits: Array[float] = [-1.0, -1.0]
 	var fixed_wait := -1.0
+	var event := false          # a sound by itself: at once and from its start, ended over its fade-out
+	var was := Vector3.INF      # where it was heard last frame, for its Doppler
 	var near := false           # within FAR and its range holds, at the last look
 
 	## The point of the capsule nearest to `p`.
@@ -75,6 +78,23 @@ func add(file: String, parent: Node3D, at := Transform3D.IDENTITY, length := 0.0
 	return s
 
 
+## A spot of one looping sound (.snd), under `parent` until the spot is freed. Each effect has its own, so
+## that one's end does not end another's; of those alike on one actor one is heard (_look).
+func add_sound(sound: String, parent: Node3D, at := Transform3D.IDENTITY) -> Spot:
+	if parent == null:
+		return null
+	var s := Spot.new()
+	s.file = sound
+	s.info = {"background": sound}
+	s.known = true
+	s.event = true
+	s.transform = at
+	parent.add_child(s)
+	spots.append(s)
+	look_wait = 0.0
+	return s
+
+
 ## As add, but a spot of that file already on `parent` serves (an effect group played again on one actor).
 func add_once(file: String, parent: Node3D, at := Transform3D.IDENTITY) -> Spot:
 	for c in parent.get_children():
@@ -83,12 +103,13 @@ func add_once(file: String, parent: Node3D, at := Transform3D.IDENTITY) -> Spot:
 	return add(file, parent, at)
 
 
-## What of an actor's events are its ambient sounds from the start: [file, hardpoint] each.
+## What of an actor's events are its ambient sounds and its sounds from the start: [file, hardpoint] each
+## (put_on plays of the latter the looping ones).
 static func standing(info: Dictionary) -> Array:
 	var out: Array = []
 	for e: Dictionary in info.get("events", []):
-		if int(e["message"]) == 1000 and int(e["trigger"]) in [0, 25] and int(e["attach"]) == 5 \
-				and String(e["file"]).ends_with(".ams"):
+		if int(e["message"]) == 1000 and int(e["trigger"]) in [0, 25] and (int(e["attach"]) == 5 \
+				and String(e["file"]).ends_with(".ams") or int(e["attach"]) == 3 and String(e["file"]).ends_with(".snd")):
 			out.append([String(e["file"]), int(e["hardpoint"])])
 	return out
 
@@ -96,9 +117,15 @@ static func standing(info: Dictionary) -> Array:
 ## Puts an actor's ambient sounds (standing) on its piece.
 func put_on(g: Object, piece: Node3D, app: String, rows: Array) -> void:
 	for r: Array in rows:
+		var one := String(r[0]).ends_with(".snd")
+		if one and not main.sfx.loops(String(r[0])):
+			continue
 		var spot: Variant = main.call("_hardpoint_local", g, app, int(r[1]))
 		if spot != null:  # a hardpoint its appearance lacks: no attachment
-			add(String(r[0]), piece, spot)
+			if one:
+				add_sound(String(r[0]), piece, spot)
+			else:
+				add(String(r[0]), piece, spot)
 
 
 func _process(delta: float) -> void:
@@ -119,12 +146,59 @@ func _process(delta: float) -> void:
 		if not p.playing:
 			continue
 		var goal := float(p.get_meta("goal", AudioLib.SILENT_DB))
-		p.volume_db = move_toward(p.volume_db, goal, GLIDE * delta)
+		p.volume_db = move_toward(p.volume_db, goal,
+				float(p.get_meta("glide_out" if goal <= AudioLib.SILENT_DB else "glide", GLIDE)) * delta)
 		if goal <= AudioLib.SILENT_DB and p.volume_db <= AudioLib.SILENT_DB:
 			p.stop()
+	for id: int in on:
+		if is_instance_id_valid(id):
+			_go_along(instance_from_id(id), on[id], hero, delta)
 	for s in spots:
 		if is_instance_valid(s) and s.near and s.known:
 			_tick(s, hero, delta)
+
+
+## A playing spot's loop goes where the spot goes; its pitch follows its speed by the sound's Doppler factor.
+func _go_along(s: Spot, p: AudioStreamPlayer3D, hero: Vector3, delta: float) -> void:
+	if not s.is_inside_tree():
+		return
+	var at := s.nearest(hero)
+	p.global_position = at
+	var factor := float(p.get_meta("doppler", 0.0))
+	if factor == 0.0 or delta <= 0.0:
+		return
+	if s.was.is_finite():
+		var nearer := clampf((s.was.distance_to(hero) - at.distance_to(hero)) / delta, -FASTEST, FASTEST)
+		p.pitch_scale = lerpf(p.pitch_scale, float(p.get_meta("pitch", 1.0)) * AudioLib.doppler_pitch(factor, nearer), 0.3)
+	s.was = at
+const FASTEST := 300.0  # units a second: faster is a jump (ours)
+
+
+## Of the looping sounds of actors and effects ([loudness, spot, ...], the loudest first) those to hear: one of
+## a kind on one actor, and no more of a kind than its .snd's instance limit.
+func _one_each(heard: Array) -> Array:
+	var had := {}
+	var many := {}
+	return heard.filter(func(h: Array) -> bool:
+		var s: Spot = h[1]
+		if not s.event:
+			return true
+		var key := [s.get_parent().get_instance_id(), s.file] if s.get_parent() != main.walker.get_parent() else [s.get_instance_id(), s.file]
+		if had.has(key):
+			return false
+		var rules: Dictionary = audio.call("sound_rules", s.file)
+		if int(rules.get("flags", 0)) & AudioLib.SND_LIMIT and int(rules.get("limit", 0)) > 0 \
+				and int(many.get(s.file, 0)) >= int(rules["limit"]):
+			return false
+		had[key] = true
+		many[s.file] = int(many.get(s.file, 0)) + 1
+		return true)
+
+
+## Out of the hero's sight behind something, its body not drawn (main.gd _los_show): still heard, muffled.
+static func _unseen(s: Spot) -> bool:
+	var on_it := s.get_parent() as Node3D
+	return on_it != null and on_it.has_meta("los_hidden") and on_it.is_visible_in_tree()
 
 
 func _look(hero: Vector3) -> void:
@@ -136,8 +210,10 @@ func _look(hero: Vector3) -> void:
 			spots.remove_at(i)
 			continue
 		s.near = false
-		if not s.is_inside_tree() or not s.is_visible_in_tree():
+		if not s.is_inside_tree() or not (s.is_visible_in_tree() or _unseen(s)):
 			continue
+		if s.event and s.get_parent().get_meta("dead", false):
+			continue  # what lies dead hums no more (ours)
 		var place := s.nearest(hero)
 		var d := place.distance_to(hero)
 		if d > FAR:
@@ -166,8 +242,11 @@ func _look(hero: Vector3) -> void:
 		var rules: Dictionary = audio.call("sound_rules", background)
 		var gain := AudioLib.falloff_gain(rules, d)
 		if gain > 0.001:
-			heard.append([gain * db_to_linear(float(rules.get("volume", 0.0))), s, place, gain])
-	heard.sort_custom(func(a: Array, b: Array) -> bool: return a[0] > b[0])
+			var held := 1.41 if on.has(s.get_instance_id()) else 1.0  # (3 dB: two of one sound do not take turns)
+			heard.append([gain * db_to_linear(float(rules.get("volume", 0.0))) * held, s, place, gain])
+	heard.sort_custom(func(a: Array, b: Array) -> bool:
+		return a[0] > b[0] if a[0] != b[0] else on.has(a[1].get_instance_id()) and not on.has(b[1].get_instance_id()))
+	heard = _one_each(heard)
 	if heard.size() > MOST:
 		heard.resize(MOST)
 	var kept := {}
@@ -190,13 +269,26 @@ func _look(hero: Vector3) -> void:
 			p.stream = pick["stream"]
 			p.pitch_scale = float(pick["pitch"])
 			p.volume_db = AudioLib.SILENT_DB
-			p.bus = audio.call("bus_for", pick["info"], true)
+			var into := float(pick.get("fade_in", 0.0))
+			var out_of := float(pick.get("fade_out", 0.0))
+			p.set_meta("glide", GLIDE if not s.event else -AudioLib.SILENT_DB / maxf(into, 0.05))
+			p.set_meta("glide_out", GLIDE if out_of <= 0.0 and not s.event else -AudioLib.SILENT_DB / maxf(out_of, 0.05))
+			p.set_meta("doppler", float((pick["info"] as Dictionary).get("doppler", 0.0)))
+			p.set_meta("pitch", float(pick["pitch"]))
+			s.was = Vector3.INF
+			p.set_meta("open_bus", audio.call("bus_for", pick["info"], true))
 			p.set_meta("duck", float((pick["info"] as Dictionary).get("duck", 0.0)))
 			p.set_meta("volume", float(pick["volume_db"]))
-			p.play(randf() * p.stream.get_length())  # (each somewhere else in its loop: ours)
+			var anywhere: bool = not s.event or int((pick["info"] as Dictionary).get("flags", 0)) & AudioLib.SND_RANDOM_START
+			p.play(randf() * p.stream.get_length() if anywhere else 0.0)  # (a background somewhere in its loop: ours)
 			on[id] = p
 		var player: AudioStreamPlayer3D = on[id]
 		player.global_position = h[2]
+		var open := String(player.get_meta("open_bus", "Ambience"))
+		var rules_of: Dictionary = audio.call("sound_rules", String(s.info["background"]))
+		var bus := open if not _unseen(s) or int(rules_of.get("flags", 0)) & AudioLib.SND_NOT_MUFFLED else String(audio.call("muffled", open))
+		if player.bus != bus:
+			player.bus = bus
 		player.set_meta("goal", maxf(float(player.get_meta("volume", 0.0)) + linear_to_db(float(h[3])), AudioLib.SILENT_DB + 1.0))
 
 

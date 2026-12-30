@@ -47,12 +47,12 @@ func read_game(g: Object, language := "enUS") -> void:
 		for a: Dictionary in r.get("attributes", []):
 			var id := int(a["attribute"])
 			if id == ITEM_POWER_PASSIVE:  # [its power, its value: VALUE1 of its words]
-				powers.append([int(a["param"]), float((g.call("formula_run", a["code"], {2: 70}) as Dictionary).get("value", 0.0))])
+				powers.append([int(a["param"]), float((g.call("formula_run", a["code"], {2: 70, 3: 70}) as Dictionary).get("value", 0.0))])
 				continue
 			var stat := stat_name(a)
 			if stat.is_empty():
 				continue
-			var v := float((g.call("formula_run", a["code"], {2: 70}) as Dictionary).get("value", 0.0))
+			var v := float((g.call("formula_run", a["code"], {2: 70, 3: 70}) as Dictionary).get("value", 0.0))
 			stats[stat] = float(stats.get(stat, 0.0)) + v
 		if int(r["required"]) > 0 and (not stats.is_empty() or not powers.is_empty()):
 			if not by_set.has(set_id):

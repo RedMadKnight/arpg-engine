@@ -102,6 +102,12 @@ bool D3Game::open(const String &dir) {
 	actors_read_ = false;
 	sno_groups_.clear();
 	actors_by_app_.clear();
+	formula_tables_.clear();
+	std::vector<uint8_t> bytes;
+	std::string message;
+	if (read_bytes("GameBalance\\PowerFormulaTables.gam", bytes)) {
+		d3::parse_formula_tables(bytes.data(), bytes.size(), folder_->build(), formula_tables_, message);
+	}
 	error_ = "";
 	return true;
 }
@@ -947,6 +953,14 @@ Dictionary D3Game::balance_info(const String &name) {
 				types.push_back(t);
 			}
 			d["allowed_types"] = types;
+			PackedInt32Array more;
+			for (int32_t t : a.legendary_types) {
+				more.push_back(t);
+			}
+			d["legendary_types"] = more;
+			d["converts_to"] = a.converts_to;
+			d["exclusion"] = a.exclusion;
+			d["excluded"] = PackedInt32Array({ a.excluded[0], a.excluded[1], a.excluded[2], a.excluded[3], a.excluded[4], a.excluded[5] });
 			Array attrs;
 			for (const d3::AffixAttribute &at : a.attributes) {
 				Dictionary x;
@@ -1233,6 +1247,7 @@ Dictionary D3Game::read_monster_info(const String &name) {
 	out["summon_life"] = m.summon_life;
 	out["summon_max_alive"] = m.summon_max_alive;
 	out["summon_max_total"] = m.summon_max_total;
+	out["no_corpse"] = m.no_corpse;
 	out["lore"] = from_latin1(m.lore == -1 ? std::string() : path_of(d3::LORE_GROUP, "Lore", "lor", m.lore));
 	PackedInt32Array styles;  // AI target style: normal, champion, rare (-1 when not read)
 	for (int32_t s : m.target_styles) {
@@ -1407,6 +1422,7 @@ Dictionary D3Game::treasure_class_info(const String &name) {
 	out["no_drop_chance"] = tc.no_drop_chance;
 	out["choose"] = tc.choose;
 	out["forced_level"] = tc.forced_level;
+	out["ancient_difficulty"] = tc.ancient_difficulty;
 	Array mods;
 	for (const d3::DropModifier &m : tc.modifiers) {
 		Dictionary d;
@@ -1424,6 +1440,7 @@ Dictionary D3Game::treasure_class_info(const String &name) {
 		d["quantity_range"] = m.quantity_range;
 		d["gold_scale"] = m.gold_scale;
 		d["boss_drop"] = m.boss_drop;
+		d["try_stack"] = m.try_stack;
 		d["label_masks"] = PackedInt64Array({ m.label_masks[0], m.label_masks[1], m.label_masks[2], m.label_masks[3], m.label_masks[4] });
 		mods.push_back(d);
 	}
@@ -1465,6 +1482,7 @@ Dictionary D3Game::sound_info(const String &name) {
 	if (r.known) {
 		out["flags"] = int64_t(r.flags);
 		out["priority"] = r.priority;  // more: more important
+		out["doppler"] = r.doppler;  // how much its pitch follows its speed to or from the listener (0 not at all)
 		out["duck"] = r.duck;  // dB the others are lowered by while it plays (braki2 416)
 		out["falloff_min"] = r.falloff_min;
 		out["falloff_max"] = r.falloff_min + r.falloff_delta;
@@ -2444,9 +2462,21 @@ void setup_context(DictContext &ctx, const Dictionary &values, const std::string
 		auto child = std::make_unique<DictContext>();
 		setup_context(*child, inner, mode, self->rng(), powers);
 		child->pvp = self->pvp;
+		child->table = self->table;
 		DictContext *raw = child.get();
 		self->children.push_back(std::move(child));
 		return raw;
+	};
+}
+
+// Table(row, column) of a game's formula tables: 0 outside them.
+std::function<double(int32_t, int32_t)> table_of(const std::vector<float> &rows) {
+	if (rows.empty()) {
+		return nullptr;
+	}
+	return [&rows](int32_t row, int32_t column) {
+		const int64_t at = int64_t(row) * d3::FORMULA_TABLE_COLUMNS + column;
+		return row >= 0 && column >= 0 && column < d3::FORMULA_TABLE_COLUMNS && at < int64_t(rows.size()) ? double(rows[size_t(at)]) : 0.0;
 	};
 }
 
@@ -2462,6 +2492,7 @@ Dictionary D3Game::power_evaluate(const String &name, int64_t tag, const Diction
 	DictContext ctx;
 	setup_context(ctx, values, to_latin1(random_mode), uint32_t(seed),
 			[this](uint32_t h) { return power_by_handle(int32_t(h)); });
+	ctx.table = table_of(formula_tables_);
 	out["value"] = d3::evaluate_tag(*p, uint32_t(tag), ctx);
 	PackedStringArray warnings;
 	for (const auto &w : ctx.warnings) {
@@ -2479,6 +2510,7 @@ Dictionary D3Game::formula_run(const PackedByteArray &code, const Dictionary &va
 	DictContext ctx;
 	setup_context(ctx, values, to_latin1(random_mode), uint32_t(seed),
 			[this](uint32_t h) { return power_by_handle(int32_t(h)); });
+	ctx.table = table_of(formula_tables_);
 	out["value"] = d3::evaluate_code(bytes, folder_ ? folder_->build() : std::string("switch"), ctx);
 	PackedStringArray warnings;
 	for (const auto &w : ctx.warnings) {

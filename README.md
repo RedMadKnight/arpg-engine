@@ -543,8 +543,8 @@ of the class's resource, +0.2% attack speed, cooldown and cost reduction, +0.1% 
 critical damage, +0.5% life and armour, +5 to all resistances, +1% area damage and gold find; the
 class's bonuses only for its class. They count only at the top level. The window opens from the
 hero window (its button names the paragon level); +, ++ (ten) and a category's reset (free, ours;
-the game asks gold). Life Regeneration and Life per Hit read the game's formula table, which the
-engine does not read: they are left out.
+the game asks gold). Life Regeneration and Life per Hit read the game's formula tables
+(PowerFormulaTables.gam: 23 rows of 76 values by level) at the top level.
 
 **Set bonuses** (viewer/set_bonuses.gd). An item's Set (+0x80 of its row) and SetItemBonuses.gam (a
 bonus per row: the set, the pieces it needs, eight attributes) give the sets worn together their
@@ -2145,6 +2145,13 @@ frame per channel. FSB5 mode 15 (voices) holds Vorbis packets without their setu
 its CRC-32; the 44,100 Hz mono and stereo ones are libvorbis's at quality 7 (BSD; the headers, from encoding a test
 tone, are in `vorbis_headers.h`), and such a sample is rebuilt as an Ogg Vorbis file. The 22,050 Hz
 voices (908 of the 29,107 English lines) stay silent: their header is not one of libvorbis's own. M mutes and unmutes.
+
+**Looping sounds** of effects (`viewer/emitters.gd`) are heard on their actor until the effect ends, one of a
+sound on each actor, with the sound's own fades; a moving one's pitch shifts (flDopplerFactor, with a unit taken
+for a foot: ours), and what stands out of sight behind something is muffled (ours: a low pass, unless the sound's
+flag says never). An effect's item ends with its actor's animation, life or death as its trigger flags say.
+
+**Weather** goes over to the next one at its flBlendApproachSpeed (ours: a share a frame of 60 a second).
 
 **Sound effects** (`viewer/sfx.gd`): an animation's keyed attachments (`animation_info` "events":
 an actor event's 192 bytes, d3sno layouts `actor_event`, whose first word holds the key frame) play

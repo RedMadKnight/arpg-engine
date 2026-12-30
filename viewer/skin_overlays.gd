@@ -198,7 +198,7 @@ func _show(piece: Node3D, tags: Array) -> void:
 	for tag: int in tags:
 		if not mine.has(tag):
 			var group := _group(piece, tag)
-			mine[tag] = int(groups.call("play", group, piece, piece.position)) if not group.is_empty() else 0
+			mine[tag] = int(groups.call("play_held", group, piece, piece.position)) if not group.is_empty() else 0
 	if mine.is_empty():
 		effects.erase(piece)
 	else:

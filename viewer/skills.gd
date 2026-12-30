@@ -124,10 +124,12 @@ const ATTR_RUNE_A := 690
 const ATTR_ATTACKS_PER_SECOND := 201
 static var runes := {}                 # power -> the chosen rune (0 .. 4 for A .. E); none: no rune
 static var attacks_per_second := 1.0
+const CLASS_HERO_LEVEL := 3             # the level of the one the power is on
+static var hero_level := 1
 
 
 static func context(power: String, level: int) -> Dictionary:
-	var out := {CLASS_SKILL_LEVEL: level, CLASS_ITEM_LEVEL: level}
+	var out := {CLASS_SKILL_LEVEL: level, CLASS_ITEM_LEVEL: level, CLASS_HERO_LEVEL: hero_level}
 	for b: int in [-2, -1]:
 		for r in 5:
 			out["0,%d,%d,0" % [ATTR_RUNE_A + r, b]] = 1.0 if int(runes.get(power, -1)) == r else 0.0

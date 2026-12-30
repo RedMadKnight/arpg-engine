@@ -50,6 +50,10 @@ var strike_now := false
 var shown_at := -INF            # when the weather shown was put on
 var pending := ""               # a script's weather waiting for MIN_HOLD to pass
 var has_pending := false
+var blend := 1.0                # how far the weather shown has come from the one before it
+var left := {}                  # what that one showed as it went: {fogged, colour, span, band, alt, az, shadow}
+var seen := {}                  # the same of now
+const BLEND_FRAMES := 60.0      # flBlendApproachSpeed is a share of the way a frame (ours: of 60 a second)
 
 
 func start(g: Object, w: Dictionary, world_name: String) -> void:
@@ -127,10 +131,13 @@ func _show(g: Object, path: String) -> void:
 	file = path
 	shown_at = clock
 	has_pending = false
+	left = {} if starting else seen.duplicate()
+	blend = 1.0 if left.is_empty() else 0.0
 	info = g.call("weather_info", path) if g != null and not path.is_empty() and bool(g.call("has", path)) else {}
 	if main.get("grading") != null:
 		main.grading.call("show_look", g, info.get("grading", []), starting)
 	if info.is_empty():
+		seen = {}
 		_fog(false, Color.BLACK, Vector2.ZERO)
 		_no_lights()
 		return
@@ -182,7 +189,7 @@ func _delay() -> float:
 	return float(info.get("lightning_delay", 0.0)) + randf() * float(info.get("lightning_delay_delta", 0.0))
 
 
-func _fog(on: bool, colour: Color, span: Vector2) -> void:
+func _fog(on: bool, colour: Color, span: Vector2, most := 1.0) -> void:
 	var env: Environment = main.get("scene_env")
 	if env == null:
 		_height_fog(false, colour, Vector2.ZERO, Vector2.ZERO, 0.0)
@@ -192,7 +199,7 @@ func _fog(on: bool, colour: Color, span: Vector2) -> void:
 		env.fog_mode = Environment.FOG_MODE_DEPTH
 		env.fog_sky_affect = 0.0  # the background (the void beyond the scenes) stays as it is
 		env.fog_light_color = colour
-		env.fog_density = FOG_MOST
+		env.fog_density = FOG_MOST * most
 		env.fog_depth_curve = 1.0
 		env.fog_depth_begin = span.x
 		env.fog_depth_end = maxf(span.y, span.x + 1.0)
@@ -210,6 +217,7 @@ static func _band(set: Dictionary) -> Vector2:
 func _apply() -> void:
 	var params: Array = info.get("params", [])
 	if params.size() < 2:
+		seen = {}
 		_height_fog(false, Color.BLACK, Vector2.ZERO, Vector2.ZERO, 0.0)
 		return
 	var k := intensity()
@@ -218,8 +226,17 @@ func _apply() -> void:
 	var fogged := bool(dry["fogged"]) or bool(wet["fogged"])
 	var span := _zoomed(dry).lerp(_zoomed(wet), k)
 	var colour := (dry["fog_color"] as Color).lerp(wet["fog_color"], k)
-	_fog(fogged, colour, span)
-	_height_fog(fogged, colour, _band(dry), _band(wet), k)
+	var most := 1.0 if fogged else 0.0
+	if blend < 1.0:  # on its way from the weather before
+		most = lerpf(float(left["most"]), most, blend)
+		if float(left["most"]) > 0.0:
+			span = (left["span"] as Vector2).lerp(span, blend) if fogged else left["span"]
+			colour = (left["colour"] as Color).lerp(colour, blend) if fogged else left["colour"]
+	seen["most"] = most
+	seen["span"] = span
+	seen["colour"] = colour
+	_fog(most > 0.001, colour, span, most)
+	_height_fog(fogged, colour, _band(dry), _band(wet), k, blend)
 	_lights(dry, wet, k)
 
 
@@ -228,10 +245,10 @@ func _apply() -> void:
 var height_fog_node: MeshInstance3D = null
 
 
-func _height_fog(on: bool, colour: Color, dry: Vector2, wet: Vector2, k: float) -> void:
+func _height_fog(on: bool, colour: Color, dry: Vector2, wet: Vector2, k: float, most := 1.0) -> void:
 	var has_dry := dry != Vector2.ZERO
 	var has_wet := wet != Vector2.ZERO
-	var share := lerpf(1.0 if has_dry else 0.0, 1.0 if has_wet else 0.0, k)
+	var share := lerpf(1.0 if has_dry else 0.0, 1.0 if has_wet else 0.0, k) * most
 	if not on or share <= 0.001:
 		if height_fog_node != null and is_instance_valid(height_fog_node):
 			height_fog_node.visible = false
@@ -304,7 +321,13 @@ func _lights(dry: Dictionary, wet: Dictionary, k: float) -> void:
 	var alt := deg_to_rad(clampf(lerpf(a.x, b.x, k), 0.0, SUN_MOST))
 	var az := lerp_angle(deg_to_rad(a.y), deg_to_rad(b.y), k)
 	var shadow := clampf(lerpf(float(dry.get("shadow_strength", 1.0)), float(wet.get("shadow_strength", 1.0)), k), 0.0, 1.0)
+	if blend < 1.0 and left.has("sun"):
+		var from: Vector3 = left["sun"]
+		alt = lerpf(from.x, alt, blend)
+		az = lerp_angle(from.y, az, blend)
+		shadow = lerpf(from.z, shadow, blend)
 	var now := Vector3(alt, az, shadow)
+	seen["sun"] = now
 	if not now.is_equal_approx(sun_shown):
 		sun_shown = now
 		# the game's direction (+z up) in Godot's (+y up): (x, y, z) -> (x, z, -y), as the world's StoredAxes
@@ -457,6 +480,9 @@ func _process(delta: float) -> void:
 		_show(main.call("_native_game"), pending)
 	if info.is_empty() or main == null or main.get("walker") == null or not is_instance_valid(main.walker):
 		return
+	if blend < 1.0:
+		var speed := float(info.get("blend_speed", 0.0))
+		blend = minf(blend + speed * BLEND_FRAMES * delta, 1.0) if speed > 0.0 else 1.0
 	_apply()
 	if particle != null and is_instance_valid(particle):
 		if particle.get_parent() == null and main.walker.get_parent() != null:

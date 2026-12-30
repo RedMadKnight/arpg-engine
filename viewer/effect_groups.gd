@@ -156,6 +156,7 @@ func _prune() -> void:
 				break
 		if not alive:
 			born.erase(h)
+			cut_short.erase(h)
 			playing.erase(h)
 			nested.erase(h)
 
@@ -213,6 +214,7 @@ func remove(handle: int) -> void:
 	playing.erase(handle)
 	born.erase(handle)
 	kept.erase(handle)
+	cut_short.erase(handle)
 
 
 ## The items played: by topology (nEffectWeightMethod 12, EFFECT_WEIGHT_BY_TOPOLOGY: the item at the
@@ -365,8 +367,9 @@ var build_spent := 0
 var to_build: Array[Callable] = []
 
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
 	_follow()
+	_step_bound(delta)
 	if not carried.is_empty():
 		_carry()
 	while not to_build.is_empty():
@@ -380,6 +383,7 @@ func forget_waiting() -> void:
 	to_build.clear()
 	following.clear()
 	carried.clear()
+	bound.clear()
 	era += 1
 
 
@@ -572,7 +576,8 @@ func _of_particle(g: Object, system: Node3D, item: Dictionary, at: Transform3D, 
 	_prune()
 	var own := item.duplicate()
 	own["hardpoint"] = 0  # (not used here)
-	_put_out(g, handle, own, system if attach == ATTACH_AMBIENT and int(item.get("trigger", 0)) != TRIGGER_SPAWN else null, "", place)
+	_put_out(g, handle, own, system if (attach == ATTACH_AMBIENT or attach == ATTACH_SOUND and file.ends_with(".snd") and bool(main.sfx.call("loops", file))) \
+			and int(item.get("trigger", 0)) != TRIGGER_SPAWN else null, "", place)
 
 
 ## An effect actor of an item: one added goes with its owner, on the hardpoint named, turned as it is; one spawned
@@ -680,6 +685,120 @@ func _on_actor(g: Object, item: Dictionary, piece: Node3D, app: String) -> bool:
 
 func _put_out(g: Object, handle: int, item: Dictionary, piece: Node3D, app: String, at: Vector3,
 		other: Node3D = null, ends := Vector2(-1, -1)) -> void:
+	var before := (playing.get(handle, []) as Array).size()
+	_make(g, handle, item, piece, app, at, other, ends)
+	var after: Array = playing.get(handle, [])
+	for i in range(before, after.size()):
+		_bind(item, piece, after[i])
+
+
+# What ends with its owner's animation or life (an event's trigger flags; the clean-room description braki2
+# _opis_effect_scalars, B7): of each pair the first cuts it off, the other lets a system play its outro.
+const ENDS_WITH_ANIMATION := 1 << 0 | 1 << 2
+const ENDS_WITH_LIFE := 1 << 1 | 1 << 3
+const ENDS_WITH_DEATH := 1 << 7 | 1 << 8  # its owner lives again
+const CUTS_OFF := 1 << 0 | 1 << 1 | 1 << 7
+const BOUND_EVERY := 0.05
+const BOUND_AFTER := 0.1  # s within which the animation it comes with may start just after it, out of a looping one (ours)
+var bound: Array = []     # [[what, its owner, flags, since, a voice's start, the animation, where in it, whether dead, whether new]]
+var bound_wait := 0.0
+var cut_short := {}  # the handles something of which ended so: a refreshed buff's plays again
+var hums: Array = []  # [a looping sound on an actor, its handle, since when (msec)] of handles nobody takes away
+
+func _bind(item: Dictionary, piece: Node3D, what: Variant) -> void:
+	var flags := int(item.get("trigger_flags", 0)) & (ENDS_WITH_ANIMATION | ENDS_WITH_LIFE | ENDS_WITH_DEATH)
+	if flags == 0 or piece == null or not is_instance_valid(what) or int(item.get("trigger", 0)) == TRIGGER_SPAWN:
+		return
+	var player := _player_of(piece)
+	bound.append([what, piece, flags, Time.get_ticks_msec(), int(what.get_meta("started", 0)), _animation_of(player),
+			player.current_animation_position if player != null and player.is_playing() else 0.0, _is_dead(piece), true])
+
+
+func _player_of(piece: Node3D) -> AnimationPlayer:
+	var player: Variant = main.walker_player if piece == main.walker else piece.get_node_or_null("Idle")
+	return player as AnimationPlayer if is_instance_valid(player) else null
+
+
+## The animation it is in: one played to its end and held is still that one.
+static func _animation_of(player: AnimationPlayer) -> String:
+	return String(player.assigned_animation) if player != null else ""
+
+
+func _is_dead(piece: Node3D) -> bool:
+	return piece.get_meta("dead", false) or piece == main.walker and bool(main.get("hero_dead"))
+
+
+func _step_bound(delta: float) -> void:
+	bound_wait -= delta
+	if bound_wait > 0.0 or bound.is_empty() and hums.is_empty():
+		return
+	bound_wait = BOUND_EVERY
+	var now := Time.get_ticks_msec()
+	hums = hums.filter(func(m: Array) -> bool:
+		if not is_instance_valid(m[0]) or (m[0] as Node).is_queued_for_deletion():
+			return false
+		if now - int(m[2]) < ACTOR_LINGER * 1000.0 or (playing.get(m[1], []) as Array).any(func(n: Variant) -> bool:
+				return is_instance_valid(n) and not (n as Node).is_queued_for_deletion() and not hums.any(func(o: Array) -> bool: return is_same(o[0], n))):
+			return true
+		(m[0] as Node).queue_free()
+		return false)
+	var left := []
+	for b: Array in bound:
+		if not is_instance_valid(b[0]) or not is_instance_valid(b[1]) or (b[0] as Node).is_queued_for_deletion() \
+				or b[0] is AudioStreamPlayer3D and int(b[0].get_meta("started", 0)) != b[4]:
+			continue
+		var owner_of: Node3D = b[1]
+		var dead := _is_dead(owner_of)
+		var player := _player_of(owner_of)
+		var playing_now := _animation_of(player)
+		var at := player.current_animation_position if player != null and player.is_playing() else float(b[6])
+		if b[8] and (playing_now != b[5] or now - int(b[3]) >= BOUND_AFTER * 1000.0):
+			b[8] = false
+			if playing_now != b[5] and _loops(player, b[5]):  # it came just before its own animation
+				b[5] = playing_now
+				b[6] = at
+		var gone := 0
+		if int(b[2]) & ENDS_WITH_ANIMATION and (playing_now != b[5] or at < float(b[6]) and not _loops(player, playing_now)):
+			gone |= int(b[2]) & ENDS_WITH_ANIMATION
+		b[6] = at
+		if dead and not b[7]:
+			gone |= int(b[2]) & ENDS_WITH_LIFE
+		elif b[7] and not dead:
+			gone |= int(b[2]) & ENDS_WITH_DEATH
+		if gone == 0:
+			left.append(b)
+		else:
+			_end(b[0], gone & CUTS_OFF != 0, int(b[4]))
+			for h: Variant in playing:
+				if (playing[h] as Array).any(func(n: Variant) -> bool: return is_same(n, b[0])):
+					cut_short[h] = true
+	bound = left
+
+
+static func _loops(player: AnimationPlayer, name: String) -> bool:
+	return name.is_empty() or player == null or not player.has_animation(name) \
+			or player.get_animation(name).loop_mode != Animation.LOOP_NONE
+
+
+## Ends something of an effect: cut off, or as it goes out by itself.
+func _end(node: Node, cut: bool, started := 0) -> void:
+	if node is AudioStreamPlayer3D:
+		main.sfx.call("hush", node, started)
+	elif node.has_method("stop_and_free") and not cut:
+		if bool((node.get("info") as Dictionary).get("infinite", false)):  # (one with an end plays on to it)
+			node.call("stop_and_free")
+	elif node.has_method("let_out") and not cut:  # a system whose particles are actors
+		var left := float(node.call("let_out"))
+		if left >= 0.0:
+			_free_later(node, left)
+	else:
+		if node.has_method("tell_end"):
+			node.call("tell_end")
+		ParticleSystemLib.let_go(node)  # the systems on it play their outro
+
+
+func _make(g: Object, handle: int, item: Dictionary, piece: Node3D, app: String, at: Vector3,
+		other: Node3D = null, ends := Vector2(-1, -1)) -> void:
 	if _on_actor(g, item, piece, app):
 		return
 	var file := String(item.get("file", ""))
@@ -762,7 +881,20 @@ func _put_out(g: Object, handle: int, item: Dictionary, piece: Node3D, app: Stri
 				_free_later(light, float(l.get("duration", 0)) / 60.0 + 0.1)
 		ATTACH_SOUND:
 			if file.ends_with(".snd") and main.get("sfx") != null:
-				main.sfx.call("play_at", file, piece.global_position if piece != null else main.walker.get_parent().to_global(at))
+				if main.get("emitters") != null and bool(main.sfx.call("loops", file)):  # on until it is taken away
+					var where: Variant = main.call("_hardpoint_local", g, app, int(item.get("hardpoint", 0))) if piece != null else Transform3D(Basis.IDENTITY, at)
+					var hum: Node3D = main.emitters.call("add_sound", file, piece if piece != null else main.walker.get_parent(),
+							where) if where != null else null
+					if hum != null:
+						playing[handle].append(hum)
+						if piece == null:
+							_free_later(hum, ACTOR_LINGER)  # as an ambient sound's
+						elif not kept.has(handle):  # till the rest of its group is over (ours)
+							hums.append([hum, handle, Time.get_ticks_msec()])
+					return
+				main.sfx.call("play_at", file, piece.global_position if piece != null else main.walker.get_parent().to_global(at),
+						0.0, 1.0, piece)
+				_bind(item, piece, main.sfx.get("last_voice"))
 		ATTACH_AMBIENT:
 			if file.ends_with(".ams") and main.get("emitters") != null and main.walker != null and is_instance_valid(main.walker):
 				var spot: Variant = main.call("_hardpoint_local", g, app, int(item.get("hardpoint", 0))) if piece != null else Transform3D(Basis.IDENTITY, at)
@@ -891,6 +1023,8 @@ var buff_until := {}  # the same -> when it ends (seconds, the engine's clock)
 func _buff(g: Object, power: String, tag: int, group: String, on: Node3D, at: Vector3, seconds: float) -> void:
 	var key := "%d|%s|%x" % [on.get_instance_id() if on != null else 0, power, tag]
 	var now := Time.get_ticks_msec() / 1000.0
+	if buff_on.has(key) and playing.has(buff_on[key]) and _was_cut(buff_on[key]) and not _shows(buff_on[key]):  # all of it ended with an animation or a life
+		remove(buff_on[key])
 	if buff_on.has(key) and playing.has(buff_on[key]):
 		buff_until[key] = maxf(float(buff_until[key]), now + seconds)
 		return
@@ -903,6 +1037,26 @@ func _buff(g: Object, power: String, tag: int, group: String, on: Node3D, at: Ve
 	buff_until[key] = now + seconds
 	if seconds < INF:
 		_end_buff_at(key, h, seconds)
+
+
+func _was_cut(handle: int) -> bool:
+	return cut_short.has(handle) or (nested.get(handle, []) as Array).any(_was_cut)
+
+
+## As play, for a caller that will take the group away itself (remove): what has no end of its own stays till then.
+func play_held(group: String, on: Node3D, at: Vector3, other: Node3D = null) -> int:
+	keep_next = true
+	var h := int(play(group, on, at, other))
+	keep_next = false
+	return h
+
+
+## Whether anything of a handle is still there or to come.
+func _shows(handle: int) -> bool:
+	if not to_build.is_empty() or Time.get_ticks_msec() - int(born.get(handle, 0)) < 1000:
+		return true
+	return (playing.get(handle, []) as Array).any(func(n: Variant) -> bool: return is_instance_valid(n) and not n.is_queued_for_deletion() \
+			and n.get("stopping") != true) or (nested.get(handle, []) as Array).any(_shows)
 
 
 func _end_buff_at(key: String, h: int, seconds: float) -> void:
@@ -926,7 +1080,12 @@ func buff_look(power: String, n: int, on: Node3D) -> int:
 		return 0
 	var tags := _tags_of(g, power)
 	var tag := BUFF_FIRST + (n / 10) * 0x10 + n % 10
-	return play(_group_name(g, tags[tag]), on, on.position) if tags.has(tag) else 0
+	if not tags.has(tag):
+		return 0
+	keep_next = true
+	var h := play(_group_name(g, tags[tag]), on, on.position)
+	keep_next = false
+	return h
 
 
 ## A power whose script runs (the hero's: cast and its contacts run it; a monster's act does not): its

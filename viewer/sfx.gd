@@ -221,7 +221,7 @@ func _play(e: Array, piece: Node3D, offset := 0.0) -> void:
 			return
 	played[mine] = now
 	played[file] = now
-	play_at(file, piece.global_position, offset, 0.0)  # keyframe events carry impulse 0
+	play_at(file, piece.global_position, offset, 0.0, piece)  # keyframe events carry impulse 0
 
 
 ## The sounds of a blow landing, by the hit-by kind of the actor tags 0x16000..0x16007 (d3sno
@@ -275,14 +275,18 @@ func _flush_hits() -> void:
 
 ## Plays a sound (.snd) at a point, `offset` seconds into its sample (none past its end), with an
 ## `impulse` (1 a plain play, 0 an animation key's event: no impulse attenuation), by its record's
-## rules (braki 62): limit, cooldown, not near the hero, falloff from the hero.
-func play_at(sound: String, at: Vector3, offset := 0.0, impulse := 1.0) -> void:
+## rules (braki 62): limit, cooldown, not near the hero, falloff from the hero. One started from an actor
+## (`by`) that is out of the hero's sight is muffled (braki2 416). `last_voice` is what plays it (null none).
+var last_voice: AudioStreamPlayer3D = null
+func play_at(sound: String, at: Vector3, offset := 0.0, impulse := 1.0, by: Variant = null) -> void:
+	last_voice = null
 	var known: Dictionary = (audio.get("sound_infos") as Dictionary).get(sound, {})
 	if float(known.get("falloff_max", 0.0)) > 0.0 and hero_at.is_valid() \
 			and at.distance_to(hero_at.call()) >= float(known["falloff_max"]):
 		return  # out of hearing: not worth reading
 	var fetch: Callable = audio.get("fetch")
-	if fetch.is_valid() and bool(fetch.call("sound", sound, play_at.bind(sound, at, offset, impulse))):
+	if fetch.is_valid() and bool(fetch.call("sound", sound, play_at.bind(sound, at, offset, impulse,
+			by if is_instance_valid(by) else null))):
 		return  # played as soon as it is read (live_reader.gd)
 	var info: Dictionary = audio.call("sound_rules", sound)
 	var flags := int(info.get("flags", 0))
@@ -334,10 +338,38 @@ func play_at(sound: String, at: Vector3, offset := 0.0, impulse := 1.0) -> void:
 	v.set_meta("sound", sound)
 	v.set_meta("started", Time.get_ticks_msec())
 	v.set_meta("falloff_db", gain_db)
+	v.set_meta("fade_out", float(pick["fade_out"]))
 	audio.call("_start", v, pick, gain_db, offset)
+	if is_instance_valid(by) and (by as Node).has_meta("los_hidden") and not flags & AudioLib.SND_NOT_MUFFLED:
+		v.bus = audio.call("muffled", String(v.bus))
+	last_voice = v
 	heard.append(sound.get_file())
 	if heard.size() > 64:
 		heard.pop_front()
+
+
+## Ends a voice before its sound does, over the sound's fade-out time; `started`: only if it still plays that one.
+func hush(v: AudioStreamPlayer3D, started: int) -> void:
+	if v == null or int(v.get_meta("started", -1)) != started:
+		return
+	v.set_meta("busy", 0)
+	if not v.playing:
+		v.set_meta("started", -1)  # (its delay still runs: it will not start)
+		return
+	if v.has_meta("fading"):
+		(v.get_meta("fading") as Tween).kill()
+	var fade := create_tween()
+	fade.tween_property(v, "volume_db", AudioLib.SILENT_DB, maxf(float(v.get_meta("fade_out", 0.0)), HUSH_LEAST))
+	fade.tween_callback(func() -> void:
+		if int(v.get_meta("started", -1)) == started:
+			v.stop())
+	v.set_meta("fading", fade)
+const HUSH_LEAST := 0.03  # seconds, so that it does not click (ours)
+
+
+## Whether a sound plays on until it is ended (.snd flag bit 2).
+func loops(sound: String) -> bool:
+	return int((audio.call("sound_rules", sound) as Dictionary).get("flags", 0)) & AudioLib.SND_LOOPS != 0
 
 
 ## A voice for a sound of a priority: a silent one, else the least important's that is no more important

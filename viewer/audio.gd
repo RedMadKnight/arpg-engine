@@ -97,6 +97,28 @@ func world_bus() -> void:
 	_branch(WORLD_BUS, "Ambience")
 
 
+## The bus that plays into `bus` as heard from out of sight (braki2 416): duller and quieter by numbers of ours.
+const MUFFLED := "Muffled"
+const MUFFLED_HZ := 900.0
+const MUFFLED_DB := -8.0
+func muffled(bus: String) -> String:
+	var name := bus + MUFFLED
+	if AudioServer.get_bus_index(name) == -1 and AudioServer.get_bus_index(bus) != -1:
+		_branch(name, bus)
+		var at := AudioServer.get_bus_index(name)
+		AudioServer.set_bus_volume_db(at, MUFFLED_DB)
+		var low := AudioEffectLowPassFilter.new()
+		low.cutoff_hz = MUFFLED_HZ
+		AudioServer.add_bus_effect(at, low)
+	return name
+
+
+## The pitch a sound's Doppler factor gives, its source coming nearer at `speed` units a second.
+const SOUND_SPEED := 1125.0  # units a second: a unit taken for a foot (ours)
+static func doppler_pitch(factor: float, speed: float) -> float:
+	return clampf(SOUND_SPEED / maxf(SOUND_SPEED - factor * speed, 1.0), 0.5, 2.0)
+
+
 ## The bus for a sound's record; `placed`: it has a place in the world.
 static func bus_for(info: Dictionary, placed := false) -> String:
 	var type := int(info.get("type", 0))
@@ -583,14 +605,20 @@ func _start(p: Node, pick: Dictionary, gain_db := 0.0, offset := 0.0) -> void:
 	p.set_meta("busy", Time.get_ticks_msec() + int(1000.0 * float(pick["delay"])))
 	if offset <= 0.0 and int(info.get("flags", 0)) & SND_RANDOM_START and pick["stream"] != null:
 		offset = randf() * (pick["stream"] as AudioStream).get_length()
+	if p.has_meta("fading"):  # what it played before was still coming or going
+		(p.get_meta("fading") as Tween).kill()
+		p.remove_meta("fading")
 	var fade_in := float(pick["fade_in"])
 	p.set("volume_db", SILENT_DB if fade_in > 0.0 else volume)
+	var started := int(p.get_meta("started", 0))
 	var go := func() -> void:
-		if not is_instance_valid(p):
-			return
+		if not is_instance_valid(p) or int(p.get_meta("started", 0)) != started:
+			return  # (another plays there by now, or it was ended before it began)
 		p.call("play", offset)
 		if fade_in > 0.0:
-			create_tween().tween_property(p, "volume_db", volume, fade_in)
+			var fade := create_tween()
+			fade.tween_property(p, "volume_db", volume, fade_in)
+			p.set_meta("fading", fade)
 	if float(pick["delay"]) > 0.0:
 		get_tree().create_timer(float(pick["delay"])).timeout.connect(go)
 	else:
@@ -634,6 +662,7 @@ const SND_LOOPS := 1 << 2
 const SND_LIMIT := 1 << 3
 const SND_NOT_NEAR := 1 << 5
 const SND_IN_ORDER := 1 << 6
+const SND_NOT_MUFFLED := 1 << 8
 const SND_NO_REPEAT := 1 << 9
 const SND_RANDOM_START := 1 << 10
 const SND_NOT_DUCKED := 1 << 11

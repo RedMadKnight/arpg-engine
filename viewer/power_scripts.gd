@@ -1194,6 +1194,8 @@ func killed(piece: Node3D) -> void:
 	for r: Dictionary in _listening(HERO, "OnKillEffect"):
 		_buff_event(r, "OnKillEffect", [HERO, victim])
 	if is_instance_valid(piece) and String(_class_row()[0] if not _class_row().is_empty() else "") == "Necromancer":
+		if bool(main.call("_leaves_no_corpse", String(piece.get_meta("actor", "")))):
+			return
 		var k := _spawn_corpse(piece.position)  # ours: a necromancer's foes leave a corpse where they fell
 		if _piece(k) != null:
 			_piece(k).set_meta("source_actor", String(piece.get_meta("actor", "")))  # what Revive brings back
@@ -2238,7 +2240,7 @@ func _hydra_items_beams() -> void:
 		tip.position = at
 		proxies[id] = {"at": at, "facing": _facing(current["owner"]), "until": INF}
 		var fx: Node = main.get("effect_groups")
-		var look := int(fx.call("play", Lua.to_text(_arg(a, 0)), owner, owner.position, tip)) if fx != null else 0
+		var look := int(fx.call("play_held", Lua.to_text(_arg(a, 0)), owner, owner.position, tip)) if fx != null else 0
 		beams[id] = {"inst": current, "node": tip, "look": look, "contact": _now()}
 		return [id])
 	_h("PowerBeamUpdate", func(a: Array) -> Array:  # (tip, most length, ...): the tip to the cast's target
@@ -2261,7 +2263,7 @@ func _play_on(piece: Node3D, group: String, seconds := 2.0) -> void:
 	var fx: Node = main.get("effect_groups")
 	if fx == null or piece == null or group.is_empty():
 		return
-	var h := int(fx.call("play", group, piece, piece.position, null))
+	var h := int(fx.call("play_held", group, piece, piece.position, null))
 	if h != 0:
 		main.get_tree().create_timer(seconds).timeout.connect(func() -> void: fx.call("remove", h))
 
@@ -2708,7 +2710,7 @@ func _hydra_last() -> void:
 		var piece := _look_piece(_arg(a, 0))
 		var file := Lua.to_text(_arg(a, 1))
 		if piece != null and main.get("sfx") != null and not file.is_empty():
-			main.sfx.call("play_at", file if file.ends_with(".snd") else "Sound\\" + file + ".snd", piece.global_position)
+			main.sfx.call("play_at", file if file.ends_with(".snd") else "Sound\\" + file + ".snd", piece.global_position, 0.0, 1.0, piece)
 		return [])
 	_h("PowerActorSetLookSwitch", func(_a: Array) -> Array: return [])
 	_h("ActorGetAnimContactFrameTime", func(_a: Array) -> Array: return [0.0])
@@ -4865,14 +4867,14 @@ func _hydra_looks() -> void:
 		var piece := _look_piece(_arg(a, 0))
 		if piece == null or main.effect_groups == null:
 			return [-1.0]
-		var h := int(main.effect_groups.call("play", Lua.to_text(_arg(a, 1)), piece, piece.position))
+		var h := int(main.effect_groups.call("play_held" if _truth(a, 2) else "play", Lua.to_text(_arg(a, 1)), piece, piece.position))
 		return [_look_handle(h, _truth(a, 2), _num(a, 0, NO_ACTOR))]
 	var between := func(a: Array) -> Array:  # (from, to, group, complex): on the first, tied to the second
 		var piece := _look_piece(_arg(a, 0))
 		var other := _look_piece(_arg(a, 1))
 		if piece == null or other == null or main.effect_groups == null:
 			return [-1.0]
-		var h := int(main.effect_groups.call("play", Lua.to_text(_arg(a, 2)), piece, piece.position, other))
+		var h := int(main.effect_groups.call("play_held" if _truth(a, 3) else "play", Lua.to_text(_arg(a, 2)), piece, piece.position, other))
 		return [_look_handle(h, _truth(a, 3), _num(a, 0, NO_ACTOR), _num(a, 1, NO_ACTOR))]
 	var rope := func(a: Array) -> Array:  # (from, its point, to, its point, rope, complex)
 		var piece := _look_piece(_arg(a, 0))

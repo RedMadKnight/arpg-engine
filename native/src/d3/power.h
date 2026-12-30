@@ -90,6 +90,7 @@ struct FormulaContext {
 	// a value for identifier class cls with operands a, b, c; false: none (the run fails)
 	std::function<bool(uint32_t cls, uint32_t a, uint32_t b, uint32_t c, double &value)> identifier;
 	std::function<const Power *(uint32_t handle)> power;  // another power for class 22, or null
+	std::function<double(int32_t row, int32_t column)> table;  // Table(row, column); null: none (the run fails)
 	std::function<uint32_t()> random_word;                // null: no random source (the run fails)
 	// the context of a nested run (another power's formula): skill and item levels do not carry over
 	std::function<FormulaContext *(const Power &)> nested;

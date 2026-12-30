@@ -279,6 +279,9 @@ func _world_sound_checks() -> void:
 	check(A.fixed_first({"fixed": "", "interval_offset": 2.0}) == -1.0 and A.fixed_first({"fixed": "a.snd", "interval_offset": 2.0}) == 2.0, "the fixed-interval sound starts at its offset")
 	var far := A.around(Vector3(1, 2, 3), {"radius_min": 5.0, "radius_delta": 0.0})
 	check(is_equal_approx(far.distance_to(Vector3(1, 2, 3)), 5.0), "a random sound comes from its radius")
+	check(is_equal_approx(A.doppler_pitch(1.0, 0.0), 1.0) and A.doppler_pitch(1.0, 100.0) > 1.0 and A.doppler_pitch(1.0, -100.0) < 1.0
+			and A.doppler_pitch(2.0, 100.0) > A.doppler_pitch(1.0, 100.0) and A.doppler_pitch(0.0, 100.0) == 1.0, "a sound that comes nearer is higher")
+	check(E.standing({"events": [{"message": 1000, "trigger": 0, "attach": 3, "file": "c.snd", "hardpoint": 0}]}) == [["c.snd", 0]], "and its sounds from the start")
 	check(E.standing({"events": [{"message": 1000, "trigger": 25, "attach": 5, "file": "a.ams", "hardpoint": 7},
 			{"message": 22, "trigger": 0, "attach": 5, "file": "b.ams", "hardpoint": 7}]}) == [["a.ams", 7]], "an actor's ambient sounds from the start")
 	var spot := E.Spot.new()
@@ -1560,6 +1563,12 @@ func _level_area_checks() -> void:
 			and not MAINS.is_mystery_kind("MysteryWeapon2H", ["Sword", "Swing", "Weapon"])
 			and MAINS.is_mystery_kind("Legs", ["Legs_Wizard", "Legs", "Armor"]) and not MAINS.is_mystery_kind("Helm", ["Legs", "Armor"]),
 			"Kadala: a mystery item's kind by the type chain, weapons by their hands")
+	var LT := load("res://viewer/loot.gd")
+	var pile := [{"item": {"gbid": 5, "max_stack": 10}, "count": 7}]
+	check(LT._stacks(pile, {"gbid": 5, "max_stack": 10}, 3) and pile[0]["count"] == 10, "a drop goes onto an earlier one of its kind")
+	pile[0]["count"] = 9
+	check(not LT._stacks(pile, {"gbid": 5, "max_stack": 10}, 3) and pile[0]["count"] == 10 and not LT._stacks(pile, {"gbid": 6, "max_stack": 10}, 1),
+			"no further than its stack, and only of its kind")
 	var PG := load("res://viewer/paragon.gd")
 	check(PG.points_in(0, 0) == 0 and PG.points_in(1, 0) == 1 and PG.points_in(1, 1) == 0 and PG.points_in(5, 0) == 2
 			and PG.points_in(5, 1) == 1 and PG.points_in(8, 3) == 2 and PG.points_in(7, 3) == 1,

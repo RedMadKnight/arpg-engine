@@ -120,7 +120,7 @@ func _run(code: Variant) -> float:
 	var g: Object = main.call("_native_game")
 	if g == null or not (code is PackedByteArray) or (code as PackedByteArray).is_empty():
 		return 0.0
-	return float((g.call("formula_run", code) as Dictionary).get("value", 0.0))
+	return float((g.call("formula_run", code, {3: int(main.get("hero_level"))}) as Dictionary).get("value", 0.0))
 
 
 func rank_of(row: Dictionary) -> int:

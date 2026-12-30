@@ -64,6 +64,14 @@ void rotate_about(float *p, const float *axis, float angle) {  // Rodrigues, axi
 
 }  // namespace
 
+// d3sno's ScalarFunction
+static constexpr int MESSAGE_SCALAR = 1, WEATHER = 2, RADIAL_SHARE = 3, HEIGHT_SHARE = 6, NEAR_DEATH = 7, RANDOM = 10,
+		BONE_X = 11;
+
+static bool needs_actor(int function) {
+	return function == 4 || function == 5 || function == 8 || function == 9 || function >= BONE_X;
+}
+
 const char *const D3Particles::KEY_NAMES[KEY_COUNT] = {
 	"emitter_radius", "emitter_height", "emitter_box_extents", "system_scale", "system_count", "system_alpha",
 	"particle_duration", "initial_scale", "system_spawn_rate", "particle_color", "particle_alpha", "particle_scale",
@@ -75,6 +83,18 @@ const char *const D3Particles::KEY_NAMES[KEY_COUNT] = {
 	"ext_motion_attractor_vel", "ext_motion_attractor_pos", "ext_system_speed_spawn_rate",
 	"system_speed_duration_factor", "ext_particle_alpha_aux", "initial_source_relative_spread",
 };
+
+// The curves read of the system itself or at a particle's birth, by its own actor's inputs.
+bool D3Particles::of_system(int key) {
+	switch (key) {
+		case EMITTER_RADIUS: case EMITTER_HEIGHT: case SYSTEM_SCALE: case SYSTEM_COUNT: case SYSTEM_ALPHA:
+		case PARTICLE_DURATION: case INITIAL_SCALE: case SPAWN_RATE: case SPEED_SPAWN: case SPEED_LIFE: case SPREAD:
+		case INIT_SOURCE_VEL: case INIT_WORLD_VEL:
+			return true;
+		default:
+			return false;
+	}
+}
 
 // d3sno PA10.1: t = x until the loop's end, then it wraps inside [loop start, loop end].
 float D3Particles::Curve::time(float x) const {
@@ -139,7 +159,9 @@ void D3Particles::setup(const Dictionary &info, const Dictionary &flipbook, int 
 		curves_[k].loop_end = loop.y;
 		curves_[k].distribution = int(cd.get("distribution", 0));
 		if (int(cd.get("scalar_function", 0)) != 0) {
-			curves_[k].gain = float(cd.get("at_one", 1.0));  // the game input taken as 1 (PA2)
+			curves_[k].function = int(cd.get("scalar_function", 0));
+			curves_[k].at_zero = float(cd.get("at_zero", 1.0));
+			curves_[k].at_one = float(cd.get("at_one", 1.0));
 		}
 		Array nodes = cd.get("nodes", Array());
 		for (int i = 0; i < nodes.size(); i++) {
@@ -196,6 +218,19 @@ void D3Particles::setup(const Dictionary &info, const Dictionary &flipbook, int 
 	frame_loop_ = bool(flipbook.get("loop", false));
 	max_ = std::max(max_particles, 1);
 	rng_.seed(uint32_t(int64_t(info.get("handle", 0))) * 2654435761u + uint32_t(std::rand()));
+	placed_.clear();
+	wants_inputs_ = false;
+	for (int i = 0; i < 14; i++) {
+		inputs_[i] = i == MESSAGE_SCALAR ? 1.0f : NAN;
+	}
+	for (int k = 0; k < KEY_COUNT; k++) {
+		const int f = curves_[k].width ? curves_[k].function : 0;
+		if ((f == RADIAL_SHARE || f == HEIGHT_SHARE) && !of_system(k)) {
+			placed_.push_back(k);
+		}
+		wants_inputs_ = wants_inputs_ || f == WEATHER || f == NEAR_DEATH || (needs_actor(f) && of_system(k));
+	}
+	gains();
 	draw(sr_);
 	parts_.clear();
 	time_ = 0;
@@ -205,6 +240,52 @@ void D3Particles::setup(const Dictionary &info, const Dictionary &flipbook, int 
 	outro_ = std::max(float(info.get("outro", 0.0)), 0.0f);
 	stopped_ = false;
 	outro_time_ = 0;
+}
+
+void D3Particles::set_message_scalar(float value) {
+	inputs_[MESSAGE_SCALAR] = value;
+	gains();
+}
+
+void D3Particles::set_inputs(const PackedFloat32Array &values) {
+	for (int64_t i = 0; i < values.size() && i < 14; i++) {
+		if (i != MESSAGE_SCALAR) {
+			inputs_[i] = values[i];
+		}
+	}
+	gains();
+}
+
+// Each curve's factor now. The actor's inputs reach only the system's own curves; those that go by the place of a
+// particle are set for each (gains_of), for the system's own that input is 0.
+void D3Particles::gains() {
+	for (int k = 0; k < KEY_COUNT; k++) {
+		Curve &c = curves_[k];
+		if (c.function <= 0 || c.function > 13) {
+			c.gain = 1;
+			continue;
+		}
+		float in = c.function == RANDOM ? rand01() : inputs_[c.function];
+		if (c.function == RADIAL_SHARE || c.function == HEIGHT_SHARE || c.function == BONE_X) {
+			in = 0;
+		} else if (needs_actor(c.function) && !of_system(k)) {
+			in = NAN;
+		}
+		c.gain = std::isnan(in) ? 1.0f : c.at_zero + (c.at_one - c.at_zero) * in;
+	}
+}
+
+void D3Particles::gains_of(const Part &p) const {
+	for (int k : placed_) {
+		Curve &c = curves_[k];
+		float in = 0;
+		if (c.function == RADIAL_SHARE && widest_radius_ > 0) {
+			in = std::sqrt(p.pos[0] * p.pos[0] + p.pos[1] * p.pos[1] + p.pos[2] * p.pos[2]) / widest_radius_;
+		} else if (c.function == HEIGHT_SHARE && tallest_ > 0) {
+			in = (p.pos[0] * up_[0] + p.pos[1] * up_[1] + p.pos[2] * up_[2]) / tallest_;
+		}
+		c.gain = c.at_zero + (c.at_one - c.at_zero) * in;
+	}
 }
 
 // One draw per curve and component, each turned by the curve's distribution (PA10.1).
@@ -392,6 +473,7 @@ void D3Particles::spawn(float sx, int k, int n) {
 			for (int i = 0; i < 3; i++) p.pos[i] += at[i];
 		}
 	}
+	gains_of(p);
 	for (int key : { CYL_RADIAL_POS, SPHERE_RADIAL_POS, ATTRACTOR_POS, ANGLE }) {
 		p.last[key][0] = curves_[key].scalar(0, p.r[key], 0.0f);
 	}
@@ -507,6 +589,15 @@ void D3Particles::step(float dt) {
 		last_frame_ = frame_;
 	}
 	const float sx = system_x();
+	gains();
+	if (!placed_.empty()) {
+		const float one[3] = { 1, 1, 1 };
+		widest_radius_ = curves_[EMITTER_RADIUS].scalar(sx, one, 0.0f);
+		tallest_ = curves_[EMITTER_HEIGHT].scalar(sx, one, 0.0f);
+		up_[0] = up_[1] = 0;
+		up_[2] = 1;
+		turned(up_);
+	}
 	const float end_frame = float(frames_) - 0.0001f;
 	for (size_t i = 0; i < parts_.size();) {
 		Part &p = parts_[i];
@@ -524,6 +615,7 @@ void D3Particles::step(float dt) {
 			continue;
 		}
 		const float a = part_x(p);
+		gains_of(p);
 		float v[3] = { p.vel[0], p.vel[1], p.vel[2] }, w[3], move[3] = { 0, 0, 0 };
 		const float was[3] = { p.pos[0], p.pos[1], p.pos[2] };
 		for (int key : { CART_VEL, REL_VEL }) {
@@ -677,6 +769,7 @@ float D3Particles::widest(float tall) const {
 	float most = 0;
 	for (const Part &p : parts_) {
 		const float a = part_x(p);
+		gains_of(p);
 		float sc = 1.0f, st = 1.0f;
 		if (curves_[SCALE].width) pc(SCALE, p, a, &sc);
 		if (curves_[STRETCH].width) pc(STRETCH, p, a, &st);
@@ -741,6 +834,7 @@ PackedFloat32Array D3Particles::cards(int room) {
 	for (size_t i = 0; i < parts_.size(); i++) {
 		const Part &p = parts_[i];
 		const float a = part_x(p);
+		gains_of(p);
 		float sc = 1.0f, al = 1.0f, st = 1.0f;
 		if (curves_[SCALE].width) pc(SCALE, p, a, &sc);
 		if (curves_[ALPHA].width) pc(ALPHA, p, a, &al);
@@ -869,6 +963,9 @@ void D3Particles::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("prepump"), &D3Particles::prepump);
 	ClassDB::bind_method(D_METHOD("set_arrow", "on"), &D3Particles::set_arrow);
 	ClassDB::bind_method(D_METHOD("set_frame", "xf"), &D3Particles::set_frame);
+	ClassDB::bind_method(D_METHOD("set_message_scalar", "value"), &D3Particles::set_message_scalar);
+	ClassDB::bind_method(D_METHOD("set_inputs", "values"), &D3Particles::set_inputs);
+	ClassDB::bind_method(D_METHOD("wants_inputs"), &D3Particles::wants_inputs);
 	ClassDB::bind_method(D_METHOD("count"), &D3Particles::count);
 	ClassDB::bind_static_method("D3Particles", D_METHOD("look", "planes"), &D3Particles::look);
 	ClassDB::bind_method(D_METHOD("skip", "dt"), &D3Particles::skip);

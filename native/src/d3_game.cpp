@@ -2683,6 +2683,52 @@ static Array flash_array(const d3::ActorEvent &e) {
 	return a;
 }
 
+Dictionary D3Game::effect_item(const d3::EffectItem &it) const {
+	const d3::ActorEvent &e = it.event;
+	Dictionary d;
+	d["weight"] = it.weight;
+	d["message"] = e.message;
+	d["trigger"] = e.trigger;
+	d["attach"] = e.attach;
+	// the file by its attach kind (d3sno cov_enums_geometry eAttachmentType): actor 0, particle
+	// system 1, light 2, sound 3, explosion 6, shake 11; an actor or particle item may name another
+	// effect group (group 14) or a rope (group 32) instead
+	d["file"] = from_latin1(e.trigger == 4 && e.group == 45 ? path_of(45, "Trail", "trl", e.handle)
+			: (e.attach == 0 || e.attach == 1) && e.group == 14 ? path_of(14, "EffectGroup", "efg", e.handle)
+			: (e.attach == 0 || e.attach == 1) && e.group == d3::ROPE_GROUP ? path_of(d3::ROPE_GROUP, "Rope", "rop", e.handle)
+			: e.attach == 0 && e.group == 1 ? path_of(1, "Actor", "acr", e.handle)
+			: e.attach == 1 ? path_of(27, "Particle", "prt", e.handle)
+			: e.attach == 2 ? path_of(d3::LIGHT_GROUP, "Light", "lit", e.handle)
+			: e.attach == 3 && e.group == 40 ? path_of(40, "Sound", "snd", e.handle)
+			: e.attach == 5 && e.group == d3::AMBIENT_GROUP ? path_of(d3::AMBIENT_GROUP, "AmbientSound", "ams", e.handle)
+			: e.attach == 6 && e.group == 17 ? path_of(17, "Explosion", "xpl", e.handle)
+			: e.attach == 11 && e.group == 38 ? path_of(38, "Shakes", "shk", e.handle)
+			: e.trigger == 4 && e.group == 45 ? path_of(45, "Trail", "trl", e.handle) : std::string());
+	d["group"] = e.group;
+	d["handle"] = e.handle;
+	d["hardpoint"] = int64_t(e.hardpoint);
+	d["hardpoint2"] = int64_t(e.hardpoint2);
+	d["scale"] = e.scale;
+	if (e.trigger == 32) {
+		d["flash"] = flash_array(e);
+	}
+	d["delay"] = it.delay_min;
+	d["delay_delta"] = it.delay_delta;
+	d["chance_byte"] = int64_t(e.chance_byte);  // played when a draw of 0..254 is at most this (0: never)
+	d["trigger_flags"] = int64_t(e.trigger_flags);
+	d["ignore_owner_scale"] = e.ignore_owner_scale;
+	d["ignore_owner_alpha"] = e.ignore_owner_alpha;
+	d["fade_time"] = e.fade_time;
+	d["actor_life"] = e.actor_life / 60.0;
+	if (e.use_particle_scalar) {
+		d["particle_scalar"] = e.particle_scalar;
+	}
+	if (e.look != 0 && e.look != 0xFFFFFFFFu) {
+		d["look"] = int64_t(e.look);
+	}
+	return d;
+}
+
 Dictionary D3Game::effect_group_info(const String &name) {
 	Dictionary out;
 	std::vector<uint8_t> bytes;
@@ -2702,37 +2748,7 @@ Dictionary D3Game::effect_group_info(const String &name) {
 	out["power"] = from_latin1(group.power == -1 || group.power == 0 ? std::string() : path_of(29, "Power", "pow", group.power));
 	Array items;
 	for (const d3::EffectItem &it : group.items) {
-		const d3::ActorEvent &e = it.event;
-		Dictionary d;
-		d["weight"] = it.weight;
-		d["message"] = e.message;
-		d["trigger"] = e.trigger;
-		d["attach"] = e.attach;
-		// the file by its attach kind (d3sno cov_enums_geometry eAttachmentType): actor 0, particle
-		// system 1, light 2, sound 3, explosion 6, shake 11; an actor or particle item may name another
-		// effect group (group 14) or a rope (group 32) instead
-		d["file"] = from_latin1((e.attach == 0 || e.attach == 1) && e.group == 14 ? path_of(14, "EffectGroup", "efg", e.handle)
-				: (e.attach == 0 || e.attach == 1) && e.group == d3::ROPE_GROUP ? path_of(d3::ROPE_GROUP, "Rope", "rop", e.handle)
-				: e.attach == 0 && e.group == 1 ? path_of(1, "Actor", "acr", e.handle)
-				: e.attach == 1 ? path_of(27, "Particle", "prt", e.handle)
-				: e.attach == 2 ? path_of(d3::LIGHT_GROUP, "Light", "lit", e.handle)
-				: e.attach == 3 && e.group == 40 ? path_of(40, "Sound", "snd", e.handle)
-				: e.attach == 5 && e.group == d3::AMBIENT_GROUP ? path_of(d3::AMBIENT_GROUP, "AmbientSound", "ams", e.handle)
-				: e.attach == 6 && e.group == 17 ? path_of(17, "Explosion", "xpl", e.handle)
-				: e.attach == 11 && e.group == 38 ? path_of(38, "Shakes", "shk", e.handle)
-				: e.trigger == 4 && e.group == 45 ? path_of(45, "Trail", "trl", e.handle) : std::string());
-		d["group"] = e.group;
-		d["handle"] = e.handle;
-		d["hardpoint"] = int64_t(e.hardpoint);
-		d["hardpoint2"] = int64_t(e.hardpoint2);
-		d["scale"] = e.scale;
-		if (e.trigger == 32) {
-			d["flash"] = flash_array(e);
-		}
-		d["delay"] = it.delay_min;
-		d["delay_delta"] = it.delay_delta;
-		d["chance_byte"] = int64_t(e.chance_byte);  // played when a draw of 0..254 is at most this (0: never)
-		items.push_back(d);
+		items.push_back(effect_item(it));
 	}
 	out["items"] = items;
 	return out;
@@ -2894,7 +2910,8 @@ Dictionary D3Game::read_actor_info(const String &name) {
 		d["attach"] = e.attach;
 		// the target file by its attach kind: a particle system (1), a light (2), a sound (3), an
 		// explosion (6) or a camera shake (11); an actor or particle one may name an effect group instead
-		d["file"] = from_latin1((e.attach == 0 || e.attach == 1) && e.group == 14 ? path_of(14, "EffectGroup", "efg", e.handle)
+		d["file"] = from_latin1(e.trigger == 4 && e.group == 45 ? path_of(45, "Trail", "trl", e.handle)
+			: (e.attach == 0 || e.attach == 1) && e.group == 14 ? path_of(14, "EffectGroup", "efg", e.handle)
 				: e.attach == 1 ? path_of(27, "Particle", "prt", e.handle)
 				: e.attach == 2 ? path_of(d3::LIGHT_GROUP, "Light", "lit", e.handle)
 				: e.attach == 3 && e.group == 40 ? path_of(40, "Sound", "snd", e.handle)
@@ -2908,6 +2925,7 @@ Dictionary D3Game::read_actor_info(const String &name) {
 		d["hardpoint2"] = int64_t(e.hardpoint2);
 		d["look"] = int64_t(e.look);
 		d["scale"] = e.scale;
+		d["particle_scalar"] = e.use_particle_scalar ? e.particle_scalar : 1.0f;
 		if (e.trigger == 32) {
 			d["flash"] = flash_array(e);
 		}
@@ -3108,6 +3126,7 @@ Array D3Game::animation_info(const String &ani_name) {
 			ev["delay_min"] = e.delay_min / 60.0;
 			ev["delay_delta"] = e.delay_delta / 60.0;
 			ev["look"] = int64_t(e.look);
+			ev["particle_scalar"] = e.particle_scalar;
 			ev["hardpoint"] = int64_t(e.hardpoint);
 			ev["hardpoint2"] = int64_t(e.hardpoint2);
 			events.push_back(ev);
@@ -4551,7 +4570,17 @@ Dictionary D3Game::rope_info(const String &name) {
 	out["duration_delta"] = rope.duration_delta;
 	out["outro"] = rope.outro;
 	out["outro_delta"] = rope.outro_delta;
-	const char *names[d3::ROPE_PATH_COUNT] = { "colour_time", "colour_length", "alpha", "alpha_length", "width_time", "width_length" };
+	out["physics"] = from_latin1(rope.physics == -1 || rope.physics == 0 ? std::string() : path_of(28, "Physics", "phy", rope.physics));
+	out["jitter_approach"] = rope.jitter_approach;
+	out["expected_length"] = rope.expected_length;
+	Array events;
+	for (const d3::EffectItem &it : rope.events) {
+		events.push_back(effect_item(it));
+	}
+	out["events"] = events;
+	const char *names[d3::ROPE_PATH_COUNT] = { "colour_time", "colour_length", "alpha", "alpha_length", "width_time", "width_length",
+		"from_up", "from_along", "from_side", "to_up", "to_along", "to_side", "jitter", "jitter_rate", "separation",
+		"wave_x", "wave_y", "wave_frequency", "wave_speed" };
 	for (int k = 0; k < d3::ROPE_PATH_COUNT; k++) {
 		Array nodes;
 		for (const d3::PathNode &n : rope.paths[k].nodes) {
@@ -4564,6 +4593,13 @@ Dictionary D3Game::rope_info(const String &name) {
 				node.push_back(n.max);
 			}
 			node.push_back(n.time);
+			nodes.push_back(node);
+		}
+		for (const std::array<float, 7> &n : rope.paths[k].vectors) {
+			Array node;
+			node.push_back(Vector3(n[0], n[1], n[2]));
+			node.push_back(Vector3(n[3], n[4], n[5]));
+			node.push_back(n[6]);
 			nodes.push_back(node);
 		}
 		out[names[k]] = nodes;

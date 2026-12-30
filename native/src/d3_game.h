@@ -300,6 +300,7 @@ private:
 	bool read_appearance(const String &name, d3::Appearance &app);
 	bool read_bytes(const std::string &name, std::vector<uint8_t> &out);
 	bool read_ani(const String &name, d3::AniFile &ani);
+	Dictionary effect_item(const d3::EffectItem &it) const;
 	std::string path_of(uint32_t group, const char *folder, const char *ext, int32_t handle) const;
 	Array texture_blocks(const std::vector<d3::ParticleTexture> &list);
 	Dictionary shader_pass(int32_t shader_map);  // a shader map's drawn pass (clean-room description)

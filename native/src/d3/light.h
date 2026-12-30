@@ -16,6 +16,7 @@
 #include <string>
 #include <vector>
 
+#include "animation.h"
 #include "particle.h"
 
 namespace d3 {
@@ -105,11 +106,16 @@ bool parse_weather(const uint8_t *data, size_t size, const std::string &build, W
 // nSortPri (record 124, as the particles' after theirs), each path's nodes pair 40 bytes into the
 // path (as the lights'); colour nodes hold RGBA bytes, the others floats.
 const int ROPE_GROUP = 32;
-const int ROPE_PATH_COUNT = 6;  // colour over time, colour over length, alpha, alpha over length, width over time, width over length
+// colour over time and length, alpha over time and length, width over time and length, the source's and the far
+// end's motion (up, along the rope, sideways), jitter's amplitude (a vector) and rate, the knots' separation,
+// the wave's X and Y amplitude over length, its frequency and phase speed over time
+const int ROPE_PATH_COUNT = 19;
+const int ROPE_JITTER_AMPLITUDE = 12;
 
 struct RopePath {
 	bool colour = false;
 	std::vector<PathNode> nodes;
+	std::vector<std::array<float, 7>> vectors;  // the jitter's amplitude: min x y z, max x y z, time
 };
 
 struct Rope {
@@ -119,7 +125,10 @@ struct Rope {
 	int32_t shader_map = -1;                         // group 36
 	std::vector<ParticleTexture> textures;
 	float duration = 0, duration_delta = 0, outro = 0, outro_delta = 0;  // seconds
+	int32_t physics = -1;                           // group 28: its knots are simulated
+	float jitter_approach = 0, expected_length = 0;
 	RopePath paths[ROPE_PATH_COUNT];
+	std::vector<EffectItem> events;                 // what it sets off as it comes and goes (messages 4000, 4001)
 };
 
 bool parse_rope(const uint8_t *data, size_t size, const std::string &build, Rope &out, std::string *error);

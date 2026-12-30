@@ -75,7 +75,7 @@ func _check_animation(game: RefCounted) -> void:
 		{"message": 1000, "trigger": 0, "attach": 1, "file": "Particle" + char(92) + "x_fire1_flames.prt", "hardpoint": 7, "scale": 2.0},
 		{"message": 1000, "trigger": 0, "attach": 1, "file": "Particle" + char(92) + "x_fire1_dist.prt", "hardpoint": 7, "scale": 1.0},
 		{"message": 17, "trigger": 0, "attach": 1, "file": "Particle" + char(92) + "x_smoke.prt", "hardpoint": 0, "scale": 1.0}]})
-	check(standing == [["Particle" + char(92) + "x_fire1_flames.prt", 7, 2.0], ["Particle" + char(92) + "x_fire1_dist.prt", 7, 1.0]],
+	check(standing == [["Particle" + char(92) + "x_fire1_flames.prt", 7, 2.0, 1.0], ["Particle" + char(92) + "x_fire1_dist.prt", 7, 1.0, 1.0]],
 			"an actor's particles from the start: message 1000, add object: " + str(standing))
 	var names: Dictionary = game.call("string_list", "StringList" + char(92) + "TA_Names.stl|enUS")
 	var h_rig: int = ClassDB.class_call_static("D3Game", "hash33", "TA_Rig")
@@ -83,6 +83,14 @@ func _check_animation(game: RefCounted) -> void:
 	check(names.size() == 2 and names.get(h_rig) == "Rig of Tests" and names.get(h_turtle) == "Żółw",
 			"a string list: texts by hash33 of the label, the first of a repeat kept: " + str(names))
 	check(ClassDB.class_call_static("D3Game", "hash33", "ab") == 97 * 33 + 98, "hash33 of ab")
+	var bolt: Dictionary = game.call("rope_info", "Rope" + char(92) + "TA_Bolt.rop")
+	var told: Array = bolt.get("events", [])
+	check(bolt.get("jitter") == [[Vector3.ZERO, Vector3(1, 2, 3), 0.0]] and bolt.get("jitter_rate") == [[0.25, 0.25, 0.0]]
+			and bolt.get("wave_x") == [[1.5, 1.5, 0.0]] and bolt.get("wave_y") == [] and bolt.get("physics") == ""
+			and is_equal_approx(bolt.get("jitter_approach", 0.0), 0.5) and is_equal_approx(bolt.get("expected_length", 0.0), 20.0)
+			and bolt.get("width") == 7 and told.size() == 1 and told[0]["message"] == 4000 and told[0]["hardpoint"] == 0x1234
+			and told[0]["file"] == "Sound" + char(92) + "TA_Bell.snd",
+			"a rope: its jitter, wave and events: " + str(bolt).left(200))
 	var efg: Dictionary = game.call("effect_group_info", "EffectGroup" + char(92) + "TA_Glow.efg")
 	var fx: Array = efg.get("items", [])
 	check(fx.size() == 2 and efg.get("max_pick") == 0 and efg.get("weight_method") == 2
@@ -139,6 +147,35 @@ func _check_animation(game: RefCounted) -> void:
 	ClassDB.class_call_static(&"D3Particles", &"look", [])
 	check(not in_view and waited == [true, true, false] and not bool(sim.call("skip", 0.01)),
 			"a system out of view runs every 0.1 s only: " + str([in_view, waited]))
+	# a curve's scalar function: lerp(at zero, at one, input), the input as it is: the event's scalar (1 when it says
+	# none), the actor's size (none: the curve as it is), the particle's distance as a share of the emitter's radius
+	var strong := lived.duplicate(true)
+	var scalar_curve := {"loop": Vector2(0, 1), "distribution": 0, "nodes": [[0.0, 2.0, 2.0]], "scalar_function": 1, "at_zero": 0.5, "at_one": 1.0}
+	strong["curves"]["system_scale"] = scalar_curve
+	strong["curves"].erase("particle_scale")
+	strong["curves"].erase("initial_scale")
+	var sizes := []
+	for said: Variant in [null, 0.0, 5.0]:
+		sim.call("setup", strong, {}, 200)
+		if said != null:
+			sim.call("set_message_scalar", said)
+		sim.call("step", 0.1)
+		var cards_now: PackedFloat32Array = sim.call("buffer")
+		sizes.append(snappedf(Vector3(cards_now[0], cards_now[4], cards_now[8]).length(), 0.01))
+	var by_actor := strong.duplicate(true)
+	by_actor["curves"]["system_scale"]["scalar_function"] = 8
+	sim.call("setup", by_actor, {}, 200)
+	var wants: bool = sim.call("wants_inputs")
+	for scale_now: float in [NAN, 3.0]:
+		var values := PackedFloat32Array()
+		values.resize(14)
+		values.fill(NAN)
+		values[8] = scale_now
+		sim.call("set_inputs", values)
+		sim.call("step", 0.1)
+		var cards_now: PackedFloat32Array = sim.call("buffer")
+		sizes.append(snappedf(Vector3(cards_now[0], cards_now[4], cards_now[8]).length(), 0.01))
+	check(sizes == [2.0, 1.0, 6.0, 2.0, 4.0] and wants, "a system's size by its event's scalar and its actor's scale: " + str(sizes))
 	var on := lived.duplicate(true)  # without bit 10 a particle lives on with its system, its curves looping
 	on["flags"] = 0
 	sim.call("setup", on, {}, 200)

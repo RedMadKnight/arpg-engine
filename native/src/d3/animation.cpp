@@ -115,6 +115,9 @@ void read_switch_data(const View &view, const View &r, AniPermutation &perm) {
 		e.delay_delta = events.i32(at + 0x10);
 		e.attach = events.i32(at + 0x2C);
 		e.look = events.u32(at + 0x60);
+		if (events.i32(at + 0x94) != 0) {
+			e.particle_scalar = events.f32(at + 0x98);
+		}
 		e.hardpoint = events.u32(at + 0x48);
 		e.hardpoint2 = events.u32(at + 0x54);
 		e.group = events.i32(at + 0x30);
@@ -483,6 +486,36 @@ bool parse_anim_set(const uint8_t *data, size_t size, const std::string &build, 
 	return ok;
 }
 
+void read_msg_event(const View &view, uint64_t at, EffectItem &it) {
+	ActorEvent &e = it.event;
+	view.need(at, MSG_EVENT_SIZE, "message triggered event");
+	e.message = view.i32(at, "dwMsgKey");
+	e.chance_byte = view.data[at + 8];  // one byte, either byte order
+	e.trigger = view.i32(at + 4, "eType");
+	it.delay_min = view.i32(at + 12, "dwDelayMin") / 60.0f;
+	it.delay_delta = view.i32(at + 16, "dwDelayDelta") / 60.0f;
+	e.attach = view.i32(at + 44, "eAttachmentType");
+	e.group = view.i32(at + 48, "snoname group");
+	e.handle = view.i32(at + 52, "snoname handle");
+	e.hardpoint = view.u32(at + 72, "hardpoint hash");
+	e.hardpoint2 = view.u32(at + 84, "second hardpoint hash");
+	e.look = view.u32(at + 96, "look hash");
+	e.trigger_flags = view.u32(at + 128, "dwTriggerFlags");
+	e.ignore_owner_scale = view.i32(at + 132, "fIgnoreOwnerScale") != 0;
+	e.ignore_owner_alpha = view.i32(at + 136, "fIgnoreOwnerAlpha") != 0;
+	e.scale = view.f32(at + 140, "flScale");
+	e.fade_time = view.f32(at + 144, "flFadeTime");
+	e.use_particle_scalar = view.i32(at + 148, "fUseParticleScalar") != 0;
+	e.particle_scalar = view.f32(at + 152, "flParticleScalar");
+	e.actor_life = view.i32(at + 172, "dwSpawnedActorLife");
+	if (e.trigger == 32) {  // hit flash: the event ends with its colours and ticks
+		e.flash_add = view.u32(at + 0xB0, "flash add colour");
+		e.flash_add_ticks = view.i32(at + 0xB4, "flash add ticks");
+		e.flash_mul = view.u32(at + 0xB8, "flash multiply colour");
+		e.flash_mul_ticks = view.i32(at + 0xBC, "flash multiply ticks");
+	}
+}
+
 bool parse_effect_group(const uint8_t *data, size_t size, const std::string &build, EffectGroup &group, std::string *error) {
 	return guarded(error, [&] {
 		check_header(data, size, build);
@@ -501,26 +534,7 @@ bool parse_effect_group(const uint8_t *data, size_t size, const std::string &bui
 			for (uint64_t at = items.file_offset(); at < items.file_offset() + items.size; at += 200) {
 				EffectItem it;
 				it.weight = view.i32(at, "dwWeight");
-				ActorEvent &e = it.event;
-				e.message = view.i32(at + 8, "dwMsgKey");
-				view.need(at + 8 + 8, 1, "chance");
-				e.chance_byte = view.data[at + 8 + 8];  // one byte, either byte order
-				e.trigger = view.i32(at + 12, "eType");
-				e.attach = view.i32(at + 52, "eAttachmentType");
-				e.group = view.i32(at + 56, "snoname group");
-				e.handle = view.i32(at + 60, "snoname handle");
-				e.hardpoint = view.u32(at + 80, "hardpoint hash");
-				e.hardpoint2 = view.u32(at + 92, "second hardpoint hash");
-				e.look = view.u32(at + 104, "look hash");
-				e.scale = view.f32(at + 148, "flScale");
-				if (e.trigger == 32) {  // hit flash: the event (at +8) ends with its colours and ticks
-					e.flash_add = view.u32(at + 8 + 0xB0, "flash add colour");
-					e.flash_add_ticks = view.i32(at + 8 + 0xB4, "flash add ticks");
-					e.flash_mul = view.u32(at + 8 + 0xB8, "flash multiply colour");
-					e.flash_mul_ticks = view.i32(at + 8 + 0xBC, "flash multiply ticks");
-				}
-				it.delay_min = view.i32(at + 20, "dwDelayMin") / 60.0f;
-				it.delay_delta = view.i32(at + 24, "dwDelayDelta") / 60.0f;
+				read_msg_event(view, at + 8, it);
 				group.items.push_back(it);
 			}
 		}
@@ -575,6 +589,8 @@ bool parse_actor_links(const uint8_t *data, size_t size, const std::string &buil
 				e.hardpoint2 = view.u32(at + 0x54, "second hardpoint_hash");
 				e.look = view.u32(at + 0x60, "look_hash");  // TriggerEvent +0x5c (d3sno cov_layouts)
 				e.scale = view.f32(at + 0x8C, "scale");
+				e.use_particle_scalar = view.i32(at + 0x94, "fUseParticleScalar") != 0;
+				e.particle_scalar = view.f32(at + 0x98, "flParticleScalar");
 				if (e.trigger == 32) {  // hit flash
 					e.flash_add = view.u32(at + 0xB0, "flash add colour");
 					e.flash_add_ticks = view.i32(at + 0xB4, "flash add ticks");

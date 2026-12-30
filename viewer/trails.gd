@@ -4,7 +4,8 @@ extends Node3D
 ## hardpoints in a whirlwind. The file gives how long the ribbon is (`length`: how many of the last
 ## ticks' positions it spans; our reading), how long it is laid (`duration`) and fades (`outro`), its
 ## colour and opacity along its length and over its life, and its textures, drawn by its shader map's
-## formula as a rope's are. The width is the distance between the two points.
+## formula as a rope's are. The width is the distance between the two points; its type makes it a ribbon, two
+## crossed ones or a tube.
 
 const TICK := 1.0 / 60.0
 
@@ -99,20 +100,87 @@ func _draw(t: Dictionary, life_t: float) -> void:
 	var last := samples.size() - 1
 	# drawn as a curve through the pairs, not from corner to corner (a long ribbon with fewer points between; ours)
 	var between := 4 if last < 16 else 2 if last < 40 else 1
-	im.surface_begin(Mesh.PRIMITIVE_TRIANGLE_STRIP)
-	for i in last * between + 1:
+	var count := last * between + 1
+	var points := []   # [P0, P1] of each
+	var colours: Array[Color] = []
+	var alongs := PackedFloat32Array()
+	for i in count:
 		var at := float(i) / between
 		var along := at / keep
 		var c: Color = curve(info.get("color_over_length", {}), along, Color.WHITE)
 		var la: float = curve(info.get("alpha_over_length", {}), along, 1.0)
-		var col := Color(c.r * over_time.r, c.g * over_time.g, c.b * over_time.b, clampf(alpha * la * c.a, 0.0, 1.0))
-		im.surface_set_color(col)
-		im.surface_set_uv(Vector2(along, 0.0))
-		im.surface_add_vertex(_on_curve(samples, 0, at))
-		im.surface_set_color(col)
-		im.surface_set_uv(Vector2(along, 1.0))
-		im.surface_add_vertex(_on_curve(samples, 1, at))
-	im.surface_end()
+		colours.append(Color(c.r * over_time.r, c.g * over_time.g, c.b * over_time.b, clampf(alpha * la * c.a, 0.0, 1.0)))
+		alongs.append(along)
+		points.append([_on_curve(samples, 0, at), _on_curve(samples, 1, at)])
+	var camera := get_viewport().get_camera_3d() if is_inside_tree() and int(info.get("flags", 0)) & FLAG_EDGE_ALPHA else null
+	var seen: Variant = camera.global_position if camera != null else null
+	for strip: Array in section(points, int(info.get("type", 0)), int(info.get("circle_segments", 0))):
+		im.surface_begin(Mesh.PRIMITIVE_TRIANGLE_STRIP)
+		for i in count:
+			var col := colours[i]
+			if seen != null:  # fainter seen on its edge
+				var face: Vector3 = strip[4][i]
+				var to_eye: Vector3 = ((seen as Vector3) - ((strip[0][i] as Vector3) + strip[1][i]) * 0.5).normalized()
+				col.a *= minf(pow(face.dot(to_eye), 2.0), 1.0)
+			im.surface_set_color(col)
+			im.surface_set_uv(Vector2(alongs[i], strip[2]))
+			im.surface_add_vertex(strip[0][i])
+			im.surface_set_color(col)
+			im.surface_set_uv(Vector2(alongs[i], strip[3]))
+			im.surface_add_vertex(strip[1][i])
+		im.surface_end()
+
+
+## The strips a trail is drawn as (the clean-room description braki2 _opis_effect_scalars F), of its pairs of points:
+## each [one edge's points, the other's, their V, the way it faces x half its width]. A line's one between the pairs; a cross's a
+## second as wide, square to it; a circle's a tube round their middle through the second point.
+const TYPE_CROSS := 1
+const TYPE_CIRCLE := 2
+const FLAG_EDGE_ALPHA := 1 << 3
+static func section(points: Array, type: int, segments: int) -> Array:
+	var one := PackedVector3Array()
+	var two := PackedVector3Array()
+	var middle := PackedVector3Array()
+	var half := PackedVector3Array()   # from the middle to the second point
+	var across := PackedVector3Array() # as long, square to it and to the trail
+	var last_side := Vector3.ZERO
+	for i in points.size():
+		one.append(points[i][0])
+		two.append(points[i][1])
+		middle.append((one[i] + two[i]) * 0.5)
+		half.append((two[i] - one[i]) * 0.5)
+	for i in points.size():
+		var along := middle[mini(i + 1, points.size() - 1)] - middle[maxi(i - 1, 0)]
+		var side := along.cross(half[i])
+		side = side.normalized() if side.length() > 0.00001 else last_side
+		if side.dot(last_side) < 0.0:
+			side = -side
+		last_side = side
+		across.append(side * half[i].length())
+	if type == TYPE_CIRCLE:
+		var n := clampi(segments, 3, 12)
+		var rings := []
+		for k in n:
+			var ring := PackedVector3Array()
+			for i in points.size():
+				ring.append(middle[i] + half[i] * cos(TAU * k / n) + across[i] * sin(TAU * k / n))
+			rings.append(ring)
+		var out := []
+		for k in n:
+			var face := PackedVector3Array()
+			for i in points.size():
+				face.append(half[i] * cos(TAU * (k + 0.5) / n) + across[i] * sin(TAU * (k + 0.5) / n))
+			out.append([rings[k], rings[(k + 1) % n], float(k) / n, float((k + 1) % n) / n, face])
+		return out
+	var strips := [[one, two, 0.0, 1.0, across]]
+	if type == TYPE_CROSS:
+		var left := PackedVector3Array()
+		var right := PackedVector3Array()
+		for i in points.size():
+			left.append(middle[i] - across[i])
+			right.append(middle[i] + across[i])
+		strips.append([left, right, 0.0, 1.0, half])
+	return strips
 
 
 ## The place `at` pairs from the newest on the curve through one edge's points.

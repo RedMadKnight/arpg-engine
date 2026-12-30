@@ -28,6 +28,7 @@ namespace d3 {
 struct AniEvent {
 	float keyframe = 0, chance = 1;  // chance: the byte as a share, 0 never .. 1 always
 	uint8_t chance_byte = 255;
+	float particle_scalar = 1;       // its particle system's message scalar
 	int32_t delay_min = 0, delay_delta = 0;  // ticks
 	int32_t trigger = -1, attach = -1, group = -1, handle = -1, footstep = 0;
 	uint32_t look = 0;  // tLookLink.dwLookHash (TriggerEvent +0x5c): a change-look event's look
@@ -111,6 +112,12 @@ struct ActorEvent {
 	// ticks, a multiplicative colour (RGBA8) and its ticks (braki 65, checked in g_hitFlash.efg)
 	uint32_t flash_add = 0, flash_mul = 0;
 	int32_t flash_add_ticks = 0, flash_mul_ticks = 0;
+	bool use_particle_scalar = false;  // fUseParticleScalar: the input 1 (message scalar) of its particles' curves
+	float particle_scalar = 1;
+	uint32_t trigger_flags = 0;        // dwTriggerFlags
+	bool ignore_owner_scale = false, ignore_owner_alpha = false;
+	float fade_time = 0;               // flFadeTime
+	int32_t actor_life = 0;            // dwSpawnedActorLife, ticks
 };
 
 struct ActorLinks {
@@ -167,6 +174,10 @@ struct EffectGroup {
 	int32_t power = -1;                    // snoPower (group 29)
 	std::vector<EffectItem> items;
 };
+
+const uint64_t MSG_EVENT_SIZE = 192;       // a MsgTriggeredEvent: an effect group's item is its weight, then one
+namespace bin { struct View; }
+void read_msg_event(const bin::View &view, uint64_t at, EffectItem &it);  // at the message key
 
 bool parse_effect_group(const uint8_t *data, size_t size, const std::string &build, EffectGroup &group, std::string *error);
 

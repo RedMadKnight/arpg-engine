@@ -126,6 +126,7 @@ bool parse_rope(const uint8_t *data, size_t size, const std::string &build, Rope
 		out.stiffness = v.f32(r + 40, "flStiffness");
 		out.shader_map = v.i32(r + 48, "snoShaderMap");
 		read_textures(v, r + 124, out.textures);
+		out.physics = v.i32(r + 152, "snoPhysics");
 		out.duration = v.i32(r + 156, "tSystemDuration") * tick;
 		out.duration_delta = v.i32(r + 160) * tick;
 		out.outro = v.i32(r + 164) * tick;
@@ -133,7 +134,18 @@ bool parse_rope(const uint8_t *data, size_t size, const std::string &build, Rope
 		for (int k = 0; k < ROPE_PATH_COUNT; k++) {
 			RopePath &p = out.paths[k];
 			p.colour = k < 2;
-			View nodes = v.pair_data(v.pair(r + 176 + uint64_t(k) * 48 + 40, "rope path nodes"), "rope path nodes");
+			const uint64_t at = r + 176 + uint64_t(k) * 48 + (k > 13 ? 8 : 0);  // (two floats stand after the jitter's rate)
+			View nodes = v.pair_data(v.pair(at + 40, "rope path nodes"), "rope path nodes");
+			if (k == ROPE_JITTER_AMPLITUDE) {
+				for (uint64_t i = 0; i + 28 <= nodes.size; i += 28) {
+					std::array<float, 7> n;
+					for (uint64_t c = 0; c < 7; c++) {
+						n[size_t(c)] = nodes.f32(i + 4 * c);
+					}
+					p.vectors.push_back(n);
+				}
+				continue;
+			}
 			for (uint64_t i = 0; i + NODE_SIZE <= nodes.size; i += NODE_SIZE) {
 				PathNode n;
 				if (p.colour) {
@@ -147,6 +159,17 @@ bool parse_rope(const uint8_t *data, size_t size, const std::string &build, Rope
 				}
 				n.time = nodes.f32(i + 8);
 				p.nodes.push_back(n);
+			}
+		}
+		out.jitter_approach = v.f32(r + 848, "flJitterApproachSpeed");
+		out.expected_length = v.f32(r + 852, "flExpectedLength");
+		const Pair events = v.pair(r + 1096, "ptMsgTriggeredEvents pair");
+		if (events.size) {
+			v.pair_data(events, "ptMsgTriggeredEvents");
+			for (uint64_t at = events.file_offset(); at + MSG_EVENT_SIZE <= events.file_offset() + events.size; at += MSG_EVENT_SIZE) {
+				EffectItem it;
+				read_msg_event(v, at, it);
+				out.events.push_back(it);
 			}
 		}
 		return true;

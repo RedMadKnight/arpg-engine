@@ -524,6 +524,7 @@ func setup(data: Dictionary, tokens: Dictionary, albedo: Array, mask: Array) -> 
 	sim = ClassDB.instantiate("D3Particles")
 	ClassDB.class_call_static(&"D3Particles", &"set_world", GAME_AXES)
 	sim.call("setup", data, flip, MAX_PARTICLES)
+	wants_inputs = bool(sim.call("wants_inputs"))
 	sim.call("set_arrow", 2 if facing == FRISBEE_FACING else int(ORIGIN_FACINGS[facing]) if ORIGIN_FACINGS.has(facing)
 			else 5 if facing == UP_FACING else 6 if facing == SPIKY_FACING else 1 if facing in ARROW_FACINGS else 0)
 
@@ -603,6 +604,7 @@ static func let_go(node: Node) -> void:
 				keep.add_child(sys)
 				(sys as Node3D).global_transform = at
 				sys.set("follow", Callable())
+				sys.set("wants_inputs", false)  # (as strong as it was: it is on nobody now)
 				sys.call("stop_and_free")
 	node.queue_free()
 
@@ -617,6 +619,8 @@ func stop_and_free() -> void:
 ## Runs the file's prepump time (once the emitter is known). A system of the static kinds is filled at
 ## once instead: stepped through its system duration (at least a second, at most STILL_FILL), then kept.
 func start() -> void:
+	if wants_inputs:
+		_look_inputs(0.0)
 	sim.call("prepump")
 	if still:
 		var fill := clampf(float(info.get("duration", 1.0)), 1.0, STILL_FILL)
@@ -658,6 +662,7 @@ var near_at := -1.0        # the last share of the lengthening applied
 ## Where the system is each frame while it follows something (a hardpoint of an actor's posed bone),
 ## or an empty Callable; it stays where it was once what it follows returns null (the actor gone).
 var follow := Callable()
+var wants_inputs := false  # a curve of its goes by its actor, the hero or the weather
 
 
 ## A system that waits (too far, unseen, or the world held) looks again only IDLE_FRAMES later: a town
@@ -752,10 +757,35 @@ static func own_size(node: Node3D) -> void:
 var sized := false
 
 
+## What the event that put a system out says of its strength (its particle scalar, the message scalar its file's curves
+## go by: a blood spray small in one effect, large in another); other nodes take none.
+static func strength(node: Node, value: float) -> void:
+	if node != null and value != 1.0 and node.get("sim") != null and (node.get("sim") as Object).has_method("set_message_scalar"):
+		node.sim.call("set_message_scalar", value)
+
+
+## The values its curves go by of the actor it is on, the hero and the weather (set by the viewer: main.gd
+## particle_inputs, NAN for what there is not), looked up as often.
+static var inputs_of := Callable()
+const INPUTS_EVERY := 0.1
+var inputs_left := 0.0
+var looked := false
+
+
+func _look_inputs(delta: float) -> void:
+	inputs_left -= delta
+	if inputs_left <= 0.0 and inputs_of.is_valid() and is_inside_tree():
+		inputs_left = INPUTS_EVERY if looked else INPUTS_EVERY * randf()  # (those begun together do not stay in step)
+		looked = true
+		sim.call("set_inputs", inputs_of.call(self))
+
+
 func _process(delta: float) -> void:
 	if sized and not still and long_rays.is_empty() and seen_from != null and get_viewport() == seen_from \
 			and bool(sim.call("skip", delta)):
 		return
+	if wants_inputs:
+		_look_inputs(delta)
 	if not sized and is_inside_tree():
 		sized = true
 		own_size(self)

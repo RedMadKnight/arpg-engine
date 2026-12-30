@@ -385,6 +385,7 @@ func _ready() -> void:
 	ropes = RopesLib.new()
 	ropes.set("main", self)
 	add_child(ropes)
+	ParticleSystem.inputs_of = particle_inputs
 	weather = WeatherLib.new()
 	weather.set("main", self)
 	add_child(weather)
@@ -809,6 +810,8 @@ func _clear_model() -> void:
 		camera.far_cap = 0.0
 	if effect_groups != null:
 		effect_groups.call("forget_waiting")
+	if ropes != null:
+		ropes.call("clear")
 	if affix_powers != null:
 		affix_powers.call("clear")
 	if shrines != null:
@@ -1868,7 +1871,7 @@ static func _standing_particles(info: Dictionary) -> Array:
 	for e: Dictionary in info.get("events", []):
 		if int(e["message"]) == MESSAGE_FROM_START and int(e["trigger"]) == 0 and int(e["attach"]) == 1 \
 				and not String(e["file"]).is_empty() and EffectGroupsLib.chance_passes(int(e.get("chance_byte", 255))):
-			out.append([String(e["file"]), int(e["hardpoint"]), float(e["scale"])])
+			out.append([String(e["file"]), int(e["hardpoint"]), float(e["scale"]), float(e.get("particle_scalar", 1.0))])
 	return out
 
 
@@ -1879,7 +1882,7 @@ static func _hilight_particles(info: Dictionary) -> Array:
 	for e: Dictionary in info.get("events", []):
 		if int(e["message"]) == MESSAGE_HILIGHT and int(e["trigger"]) == 0 and int(e["attach"]) == 1 \
 				and not String(e["file"]).is_empty():
-			out.append([String(e["file"]), int(e["hardpoint"]), float(e["scale"])])
+			out.append([String(e["file"]), int(e["hardpoint"]), float(e["scale"]), float(e.get("particle_scalar", 1.0))])
 	return out
 
 
@@ -1958,6 +1961,8 @@ func _attach_stand_in(g: Object, piece: Node3D, app: String, e: Array, stand_in 
 		if String(e[0]).get_file().to_lower().contains("lightrays"):  # a passage's rays (g_Portal_*Lightrays)
 			node.set_length(PASSAGE_RAYS_LONGER, PASSAGE_RAYS_BRIGHTER, PASSAGE_RAYS_FAN, PASSAGE_RAYS_WIDEN)
 		node.emit_from(piece)
+		if e.size() > 3:
+			ParticleSystem.strength(node, float(e[3]))
 		node.start()
 	event_stand_ins.append(node)
 	return node
@@ -2185,7 +2190,10 @@ func _play_effect_once(player: AnimationPlayer) -> float:
 	return looped.length
 
 
-func effect_at(file: String, at: Vector3, yaw := 0.0, scale := 1.0, quiet := false, once := false) -> Node3D:
+## `of`: whose it is (particle_inputs), it still stands in the world; `size`: its own, its particle systems not taking
+## it; `turn`: how it stands, before `yaw`.
+func effect_at(file: String, at: Vector3, yaw := 0.0, scale := 1.0, quiet := false, once := false, of: Node3D = null,
+		size := 1.0, turn := Basis.IDENTITY) -> Node3D:
 	var g := _native_game()
 	# its parent: the hero's world; inside a system whose particles are actors (_particle_node, which takes
 	# the copies out at once) this node while the world is still being built, before the hero stands in it
@@ -2196,7 +2204,9 @@ func effect_at(file: String, at: Vector3, yaw := 0.0, scale := 1.0, quiet := fal
 		return null
 	var root := Node3D.new()
 	root.name = file.get_file().get_basename().validate_node_name()
-	root.transform = Transform3D(Basis(Vector3(0, 0, 1), yaw).scaled(Vector3.ONE * scale), at)
+	root.transform = Transform3D((turn * Basis(Vector3(0, 0, 1), yaw)).scaled(Vector3.ONE * scale * size), at)
+	if of != null:
+		root.set_meta("effect_owner", of.get_instance_id())
 	if scale != 1.0:
 		root.set_meta("sized", scale)
 	parent.add_child(root)
@@ -2246,6 +2256,7 @@ func effect_at(file: String, at: Vector3, yaw := 0.0, scale := 1.0, quiet := fal
 			if node.get_script() == ParticleSystem:
 				if piece != null:
 					node.emit_from(piece)
+				ParticleSystem.strength(node, float(e[3]))
 				node.start()
 		if emitters != null and not quiet:
 			emitters.call("put_on", g, piece if piece != null else root, app if piece != null else "", EmittersLib.standing(info))
@@ -2297,11 +2308,64 @@ func _standing_groups(g: Object, root: Node3D, file: String, info: Dictionary, a
 			if worn != null:
 				root.set_meta("effect_group", true)  # not empty
 		elif int(e["trigger"]) == TRIGGER_ADD_TRAIL and named.ends_with(".trl") and bool(g.call("has", app)):
-			if not trail_points.has(app):
-				trail_points[app] = Attachments.native_json(g.call("appearance_info", app)).get("hardpoints", [])
-			var points: Array = trail_points[app]
-			lay_trail(named, root, points, int(e.get("hardpoint", 0)), int(e.get("hardpoint2", 0)), FLIGHT_TRAIL)
+			lay_trail(named, root, hardpoints_of(g, app), int(e.get("hardpoint", 0)), int(e.get("hardpoint2", 0)), FLIGHT_TRAIL)
 	effect_depth = was
+
+
+func hardpoints_of(g: Object, app: String) -> Array:
+	if not trail_points.has(app):
+		trail_points[app] = Attachments.native_json(g.call("appearance_info", app)).get("hardpoints", [])
+	return trail_points[app]
+
+
+## The inputs of a particle system's curves (d3sno ScalarFunction, the clean-room description braki2
+## _opis_effect_scalars A2): of the actor it is on (the topmost one, or the first that is the hero or a pet): its
+## attacks a second, its share of life, its size as placed (a rank's enlarging left out), its resource's share, its gold
+## pickup radius; the weather's intensity; the hero near death. NAN: none (the curve as it is). Ours: a monster's
+## attack rate and resource and a spawner's countdown are not kept.
+const NEAR_DEATH_FROM := 0.25
+const NEAR_DEATH_OVER := 0.08
+const PICKUP_MOST := 20.0
+var hero_inputs := Vector2.ZERO  # attacks a second, the resource's share
+var hero_inputs_frame := -1
+func particle_inputs(node: Node) -> PackedFloat32Array:
+	var out := PackedFloat32Array()
+	out.resize(14)
+	out.fill(NAN)
+	out[2] = float(weather.call("intensity")) if weather != null else 0.0
+	var share := life / maxf(life_max, 1.0)
+	out[7] = 1.0 - clampf((share - NEAR_DEATH_FROM) / NEAR_DEATH_OVER, 0.0, 1.0)
+	var owner_now: Node3D = null
+	var n := node.get_parent()
+	while n != null:
+		if n is Node3D and n.has_meta("actor"):
+			owner_now = n
+			if n == walker or n.has_meta("hero_pet"):
+				break
+		if n.has_meta("effect_owner"):  # an effect actor going along with its owner (effect_groups.gd _actor)
+			var whose := int(n.get_meta("effect_owner"))
+			n = instance_from_id(whose) as Node if is_instance_id_valid(whose) else null
+		else:
+			n = n.get_parent()
+	if owner_now == null:
+		return out
+	var placed: float = (owner_now.global_basis.get_scale() / (walker.get_parent() as Node3D).global_basis.get_scale()).x \
+			if walker != null and is_instance_valid(walker) else owner_now.scale.x
+	out[8] = placed / float(owner_now.get_meta("rank_factor", 1.0))
+	if owner_now == walker:
+		if hero_inputs_frame != Engine.get_process_frames():  # once a frame, however many ask
+			hero_inputs_frame = Engine.get_process_frames()
+			var top := _resource_top() + float(gear_stats().get("resource_max", 0.0))
+			hero_inputs = Vector2(attacks_per_second(), clampf(resource / top, 0.0, 1.0) if top > 0.0 else 0.0)
+		out[4] = hero_inputs.x
+		out[5] = share
+		out[12] = hero_inputs.y
+		out[13] = clampf(0.5 * pickup_bonus, 0.0, PICKUP_MOST) / PICKUP_MOST
+	elif bool(owner_now.get_meta("creature", false)) and owner_now.has_meta("life"):
+		out[5] = clampf(float(owner_now.get_meta("life")) / maxf(_life_top(owner_now), 1.0), 0.0, 1.0)
+	elif bool(owner_now.get_meta("creature", false)):
+		out[5] = 1.0
+	return out
 
 
 func _late_groups(root: Variant, file: String, info: Dictionary, app: String) -> void:
@@ -10920,6 +10984,7 @@ func _enlarge_rank(piece: Node3D) -> float:
 	if factor <= 0.0:
 		factor = RARE_SCALE
 	piece.set_meta("rank_scaled", true)
+	piece.set_meta("rank_factor", factor)
 	piece.basis = piece.basis.scaled(Vector3.ONE * factor)
 	return factor
 
@@ -12367,6 +12432,8 @@ func _spray(g: Object, piece: Node3D, s: Array) -> void:
 	piece.get_parent().add_child(node)
 	node.global_transform = at
 	if node.get_script() == ParticleSystem:
+		if s.size() > 7:
+			ParticleSystem.strength(node, float(s[7]))
 		node.start()
 		if int(s[3]) == ATTACH_FOLLOWS:
 			node.follow = _hardpoint_follower(g, piece, app, int(s[2]))

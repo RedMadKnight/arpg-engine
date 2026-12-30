@@ -87,7 +87,7 @@ static func look_events(perm: Dictionary) -> Array:
 		var file := String(e.get("file", ""))
 		if file.ends_with(".efg") or file.ends_with(".prt"):
 			out.append([float(e.get("time", 0.0)), file, int(e.get("hardpoint", 0)), int(e.get("attach", 0)),
-					_chance(e), float(e.get("delay_min", 0.0)), float(e.get("delay_delta", 0.0))])
+					_chance(e), float(e.get("delay_min", 0.0)), float(e.get("delay_delta", 0.0)), float(e.get("particle_scalar", 1.0))])
 	return out
 
 

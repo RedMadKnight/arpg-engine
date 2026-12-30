@@ -128,6 +128,45 @@ func _item_roll_checks() -> void:
 			"an item's own damage and armour: " + str([seen.size(), once, made["damage_min"], high["damage_min"], low["damage_min"], primal["armor"]]))
 
 
+## Ropes (viewer/ropes.gd): which leave the straight line, how many knots, the points drawn.
+func _rope_checks() -> void:
+	var ropes: GDScript = load("res://viewer/ropes.gd")
+	var still := [Vector3.ZERO, Vector3.ZERO, 0.0]
+	check(not ropes.moves_off({"physics": "", "wave_x": [[0.0, 0.0, 0.0]], "jitter": [still]})
+			and ropes.moves_off({"physics": "", "jitter": [still, [Vector3.ZERO, Vector3(1, 1, 0), 0.5]]})
+			and ropes.moves_off({"physics": "Physics/a.phy"}) and ropes.moves_off({"wave_y": [[0.0, 2.0, 0.0]]}),
+			"a rope leaves the line by jitter, a wave or its physics file")
+	check(ropes.knots_of({"width": 5, "flags": 0}, 30.0) == 5 and ropes.knots_of({"width": 2, "flags": 32, "knots_per_foot": 0.3}, 30.0) == 9
+			and ropes.knots_of({"width": 90}, 1.0) == 16 and ropes.knots_of({"width": 3, "flags": 32, "knots_per_foot": 1.0}, 0.5) == 2,
+			"a rope's knots: its own number, or by its length; 2 to 16")
+	var bend: PackedVector3Array = ropes.drawn_points(PackedVector3Array([Vector3.ZERO, Vector3(5, 3, 0), Vector3(10, 0, 0)]))
+	var highest := 0.0
+	for p in bend:
+		highest = maxf(highest, p.y)
+	check(bend.size() == 12 and bend[0].is_zero_approx() and bend[11].is_equal_approx(Vector3(10, 0, 0)) and highest > 2.8
+			and ropes.drawn_points(PackedVector3Array([Vector3.ZERO, Vector3(16, 0, 0)])).size() == 17,
+			"a bent rope is drawn smoothly through its knots, from end to end")
+	check(is_equal_approx(ropes._at([[2.0, 4.0, 0.0], [6.0, 6.0, 1.0]], 0.5, 0.0, 1.0), 5.0)
+			and (ropes._at([[Vector3.ZERO, Vector3(2, 0, 0), 0.0]], 0.3, Vector3.ZERO, 0.5) as Vector3).is_equal_approx(Vector3(1, 0, 0)),
+			"a rope's curves drawn between min and max, numbers and vectors")
+
+
+## Trails (viewer/trails.gd section): a ribbon, two crossed, a tube.
+func _trail_checks() -> void:
+	var trails: GDScript = load("res://viewer/trails.gd")
+	var pairs := [[Vector3(0, 0, 0), Vector3(0, 0, 2)], [Vector3(5, 0, 0), Vector3(5, 0, 2)]]
+	var line: Array = trails.section(pairs, 0, 0)
+	var cross: Array = trails.section(pairs, 1, 0)
+	var tube: Array = trails.section(pairs, 2, 8)
+	var round_ok := true
+	for strip: Array in tube:
+		round_ok = round_ok and is_equal_approx((strip[0][0] as Vector3).distance_to(Vector3(0, 0, 1)), 1.0) and is_zero_approx((strip[0][0] as Vector3).x)
+	check(line.size() == 1 and line[0][0][0] == Vector3.ZERO and line[0][1][1] == Vector3(5, 0, 2) and cross.size() == 2
+			and is_equal_approx(absf((cross[1][0][0] as Vector3).y), 1.0) and is_equal_approx((cross[1][0][0] as Vector3).z, 1.0)
+			and tube.size() == 8 and round_ok and tube[0][0][0].is_equal_approx(Vector3(0, 0, 2)) and tube[7][3] == 0.0,
+			"a trail's section: a ribbon, two crossed, a tube of its segments")
+
+
 func _item_table_checks() -> void:
 	var l: Object = load("res://viewer/loot.gd").new(NoGame.new())
 	l.item_types = {1: {"gbid": 1, "parent": -1, "enchant_level": 2}, 2: {"gbid": 2, "parent": 1, "enchant_level": 0},
@@ -265,6 +304,8 @@ func _run() -> void:
 	_streak_checks()
 	_item_roll_checks()
 	_item_table_checks()
+	_rope_checks()
+	_trail_checks()
 	_buff_bar_checks()
 	_game_catalog_checks()
 	_attachment_checks()

@@ -31,6 +31,10 @@ const ATTACH_VIBRATION := 12
 const GROUP_EFFECT_GROUP := 14
 const GROUP_ROPE := 32
 const NESTING := 4
+const TRIGGER_TRAIL := 4
+const TRIGGER_LOOK := 13
+const TRIGGER_FLASH := 32
+const TRIGGER_SPAWN := 25
 
 var main: Node
 var view: Node                # viewer/script_view.gd, for the shakes
@@ -80,9 +84,12 @@ func play(name: String, piece: Node3D, at: Vector3, other: Node3D = null, ends :
 		if wait <= 0.0:
 			_item(g, handle, item, piece, app, at, other, ends)
 		else:
+			var then := era
 			var who := [piece, other]  # (held in a list: one gone by then is no captured null, which would mean "at the place")
 			get_tree().create_timer(wait).timeout.connect(func() -> void:
-				if playing.has(handle) and (typeof(who[0]) == TYPE_NIL or is_instance_valid(who[0])):
+				if int(item.get("group", -1)) == GROUP_ROPE and typeof(who[1]) != TYPE_NIL and not is_instance_valid(who[1]):
+					return  # a rope to one who has gone
+				if then == era and playing.has(handle) and (typeof(who[0]) == TYPE_NIL or is_instance_valid(who[0])):
 					_item(g, handle, item, who[0], app, at, who[1] if is_instance_valid(who[1]) else null, ends))
 	return handle
 
@@ -190,6 +197,8 @@ func remove(handle: int) -> void:
 		if is_instance_valid(node):
 			if (node as Node).has_method("stop_and_free"):
 				(node as Node).call("stop_and_free")  # a particle system plays its outro first
+			elif (node as Node).name.begins_with("Rope_"):
+				ParticleSystemLib.let_go(node)  # the sparks on it fade
 			else:
 				(node as Node).queue_free()
 	playing.erase(handle)
@@ -327,6 +336,7 @@ var to_build: Array[Callable] = []
 
 
 func _process(_delta: float) -> void:
+	_follow()
 	while not to_build.is_empty():
 		if _build_full():
 			return
@@ -336,6 +346,11 @@ func _process(_delta: float) -> void:
 ## The world shown is left: what was still to be built belonged to it.
 func forget_waiting() -> void:
 	to_build.clear()
+	following.clear()
+	era += 1
+
+
+var era := 0  # the worlds left so far: what was delayed in another does not come
 
 
 func _build_full() -> bool:
@@ -376,8 +391,111 @@ func _build(g: Object, handle: int, item: Dictionary, piece: Node3D, app: String
 	build_spent += Time.get_ticks_usec() - t0
 
 
+## One event of a file that is no group's (a rope's own) put out on `piece`, or at `at`: gone with the piece.
+func play_item(item: Dictionary, piece: Node3D, at: Vector3) -> int:
+	var g: Object = main.call("_native_game")
+	if g == null or main.walker == null or not is_instance_valid(main.walker) or not chance_passes(int(item.get("chance_byte", 255))):
+		return 0
+	var handle := _next
+	_next += 1
+	playing[handle] = []
+	born[handle] = Time.get_ticks_msec()
+	var wait := float(item.get("delay", 0.0)) + randf() * float(item.get("delay_delta", 0.0))
+	var free := item.duplicate()
+	free["hardpoint"] = 0  # (the piece stands where it says)
+	if wait <= 0.0:
+		_item(g, handle, free, piece, "", at)
+	else:
+		var on := piece.get_instance_id() if piece != null else 0
+		var then := era
+		get_tree().create_timer(wait).timeout.connect(func() -> void:
+			if then == era and playing.has(handle) and (on == 0 or is_instance_id_valid(on)):
+				_item(g, handle, free, instance_from_id(on) as Node3D if on != 0 else null, "", at))
+	return handle
+
+
+## An effect actor of an item: one added goes with its owner, on the hardpoint named, turned as it is; one spawned
+## (trigger 25) stands where that was. Its size is the event's times its owner's (the clean-room description
+## braki2 _opis_effect_scalars, B2 and B3), or its own when the event says to leave the owner's out.
+func _actor(g: Object, file: String, item: Dictionary, piece: Node3D, app: String, place: Vector3) -> Node3D:
+	var size := maxf(float(item.get("scale", 1.0)), 0.01)
+	if piece == null or not piece.is_inside_tree():
+		return main.call("effect_at", file, place, 0.0, 1.0, false, true, null, size)
+	var spot: Variant = main.call("_hardpoint_local", g, app, int(item.get("hardpoint", 0)))
+	if spot == null:
+		return null  # as a particle: none on a hardpoint its appearance lacks
+	var world: Node3D = main.walker.get_parent()
+	var hash := int(item.get("hardpoint", 0))
+	var own := 1.0 if bool(item.get("ignore_owner_scale", false)) else _scale_in(world, piece)
+	var at := world.global_transform.affine_inverse() * (main.call("_hardpoint_now", g, piece, app, hash) as Transform3D)
+	var spawned := int(item.get("trigger", 0)) == TRIGGER_SPAWN
+	var node: Node3D = main.call("effect_at", file, at.origin, 0.0, 1.0, false, true, null if spawned else piece,
+			size * own, at.basis.orthonormalized())
+	if node != null and not spawned:  # it stands in the world, not in its owner: no part of its body to light or break
+		following.append([node, main.call("_hardpoint_follower", g, piece, app, hash), piece, size,
+				bool(item.get("ignore_owner_scale", false))])
+	return node
+
+
+static func _scale_in(world: Node3D, piece: Node3D) -> float:
+	return piece.global_basis.get_scale().x / maxf(world.global_basis.get_scale().x, 0.0001)
+
+
+var following := []  # [[effect actor, where its hardpoint is, its owner, its size, whether its own alone]]
+
+
+## The effect actors that go along with their owner. Its owner gone, one ends (its particles play their outro);
+## the owner dead, it burns out where it is; the owner hidden, it is too.
+func _follow() -> void:
+	if following.is_empty() or main.walker == null or not is_instance_valid(main.walker):
+		following.clear()
+		return
+	var world := main.walker.get_parent() as Node3D
+	var back := world.global_transform.affine_inverse()
+	var kept := []
+	for f: Array in following:
+		if not is_instance_valid(f[0]) or (f[0] as Node).is_queued_for_deletion():
+			continue
+		var node: Node3D = f[0]
+		if not is_instance_valid(f[2]) or not (f[2] as Node3D).is_inside_tree():
+			ParticleSystemLib.let_go(node)
+			continue
+		var piece: Node3D = f[2]
+		kept.append(f)
+		var now: Variant = (f[1] as Callable).call()
+		node.visible = now != null or piece.has_meta("dead")
+		if now == null:
+			continue
+		var at := back * (now as Transform3D)
+		var size := float(f[3]) * (1.0 if f[4] else _scale_in(world, piece))
+		node.transform = Transform3D(at.basis.orthonormalized().scaled(Vector3.ONE * size), at.origin)
+	following = kept
+
+
+## What an item does to the actor itself: true when it is such a one (or can do nothing here).
+func _on_actor(g: Object, item: Dictionary, piece: Node3D, app: String) -> bool:
+	var h1 := int(item.get("hardpoint", 0))
+	var h2 := int(item.get("hardpoint2", 0))
+	match int(item.get("trigger", 0)):
+		TRIGGER_FLASH:
+			if piece != null and item.has("flash"):
+				main.call("_hit_flash", piece, item["flash"])
+		TRIGGER_LOOK:  # (not a hero's body, dressed by what is worn: ours)
+			if piece != null and piece != main.walker and item.has("look"):
+				main.call("_set_look", piece, int(item["look"]))
+		TRIGGER_TRAIL:
+			var file := String(item.get("file", ""))
+			if piece != null and file.ends_with(".trl") and h1 != 0 and h2 != 0 and bool(g.call("has", app)):
+				main.call("lay_trail", file, piece, main.call("hardpoints_of", g, app), h1, h2)
+		_:
+			return false
+	return true
+
+
 func _put_out(g: Object, handle: int, item: Dictionary, piece: Node3D, app: String, at: Vector3,
 		other: Node3D = null, ends := Vector2(-1, -1)) -> void:
+	if _on_actor(g, item, piece, app):
+		return
 	var file := String(item.get("file", ""))
 	var place := at
 	if piece != null:  # (it may stand in another node: a proxy's look, a particle that is an actor)
@@ -402,6 +520,11 @@ func _put_out(g: Object, handle: int, item: Dictionary, piece: Node3D, app: Stri
 					other, ends.y if ends.y >= 0.0 else ropes.get("DEFAULT_HEIGHT"))
 			if node != null:
 				playing[handle].append(node)
+		elif file.ends_with(".rop") and ropes != null and piece != null and other == null \
+				and int(item.get("hardpoint", 0)) != 0 and int(item.get("hardpoint2", 0)) != 0:
+			var worn: Node3D = ropes.call("play_on", file, piece, app, int(item["hardpoint"]), int(item["hardpoint2"]), false)
+			if worn != null:  # between two places on the actor itself
+				playing[handle].append(worn)
 		return
 	match int(item.get("attach", -1)):
 		ATTACH_PARTICLE:
@@ -422,6 +545,7 @@ func _put_out(g: Object, handle: int, item: Dictionary, piece: Node3D, app: Stri
 					return
 				node.position = at
 				main.walker.get_parent().add_child(node)
+			ParticleSystemLib.strength(node, float(item.get("particle_scalar", 1.0)))
 			if node.has_method("start"):
 				node.call("start")
 			playing[handle].append(node)
@@ -467,11 +591,12 @@ func _put_out(g: Object, handle: int, item: Dictionary, piece: Node3D, app: Stri
 					return
 				var deep: int = main.effect_depth  # (put off, it is still as deep as the look it is on)
 				main.effect_depth = maxi(deep, int(piece.get_meta("effect_deep", 0)) if piece != null else 0)
-				var node: Node3D = main.call("effect_at", file, place, 0.0, 1.0, false, true)
+				var node: Node3D = _actor(g, file, item, piece, app, place)
 				main.effect_depth = deep
 				if node != null:
 					playing[handle].append(node)
-					main.call("effect_release", node, ACTOR_LINGER)  # its animation's length, at most this
+					var life := float(item.get("actor_life", 0.0))  # (a spawned one's own; ours: its animation's length, at most that)
+					main.call("effect_release", node, life if life > 0.0 and int(item.get("trigger", 0)) == TRIGGER_SPAWN else ACTOR_LINGER)
 		ATTACH_VIBRATION:  # a Vibration SNO (group 68) for the pad
 			main.call("vibrate", int(item.get("handle", 0)), place, piece)
 		ATTACH_SHAKE, ATTACH_EXPLOSION:
@@ -585,6 +710,9 @@ func _buff(g: Object, power: String, tag: int, group: String, on: Node3D, at: Ve
 	if h == 0:
 		return
 	buff_on[key] = h
+	for node: Variant in playing.get(h, []):
+		if is_instance_valid(node) and (node as Node).name.begins_with("Rope_"):
+			main.get("ropes").call("keep", node)
 	buff_until[key] = now + seconds
 	if seconds < INF:
 		_end_buff_at(key, h, seconds)

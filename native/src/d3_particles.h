@@ -37,6 +37,13 @@ public:
 	// rate_random (frames per second) and loop (PA7); {} for a still card.
 	void setup(const Dictionary &info, const Dictionary &flipbook, int max_particles);
 	void step(float dt);
+	// The inputs of the curves' scalar functions (d3sno ScalarFunction 0..13; the clean-room description braki2
+	// _opis_effect_scalars): a curve's value x (at zero + (at one - at zero) x input), the input not limited.
+	// The message scalar is what the event that made the system says (1 when it says none).
+	void set_message_scalar(float value);
+	// The others by their number, NAN for one without its actor (no effect then).
+	void set_inputs(const PackedFloat32Array &values);
+	bool wants_inputs() const { return wants_inputs_; }  // a curve goes by an actor, the hero or the weather
 	// Emits from these triangles (three points each, in the system's space): the owner's mesh, for the
 	// emitter types d3sno finds naming a part of it (6, 7, 11). Picked by area.
 	void set_emitter_triangles(const PackedVector3Array &points);
@@ -80,7 +87,9 @@ private:
 	struct Curve {
 		int width = 0;  // 0: not in the file
 		int distribution = 0;  // DistributionFunction: how r is drawn (PA10.1)
-		float loop_start = 0, loop_end = 1, gain = 1;  // gain: at_one when a scalar function is set (no game state)
+		float loop_start = 0, loop_end = 1, gain = 1;  // gain: its scalar function's factor now
+		int function = 0;
+		float at_zero = 1, at_one = 1;
 		std::vector<Node> nodes;
 		float time(float x) const;  // the curve's time for x = age / its axis's duration (loop, PA10.1)
 		void sample(float x, const float *r, float *out) const;  // r: one draw per component
@@ -112,11 +121,19 @@ private:
 
 	float rand01() { return std::uniform_real_distribution<float>(0.0f, 1.0f)(rng_); }
 	void draw(float (*r)[3]);
+	static bool of_system(int key);
+	void gains();
+	void gains_of(const Part &p) const;
 	float system_x() const { return duration_ > 0 ? float(time_ / duration_) : 0.0f; }
 	void spawn(float sx, int k, int n);
 	void delta(Part &p, int key, float a, float *out);
 
-	Curve curves_[KEY_COUNT];
+	mutable Curve curves_[KEY_COUNT];  // (their gain by the particle at hand: gains_of)
+	std::vector<int> placed_;  // the particles' curves that go by where the particle is (functions 3, 6)
+	float inputs_[14];
+	bool wants_inputs_ = false;
+	float up_[3] = { 0, 0, 1 };
+	float widest_radius_ = 0, tallest_ = 0;  // the emitter's largest radius and height now
 	std::vector<float> tris_;  // 9 floats a triangle
 	std::vector<float> area_sum_;  // running area, for picking by area
 	std::vector<Part> parts_;

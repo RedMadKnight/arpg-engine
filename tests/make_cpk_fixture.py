@@ -387,6 +387,32 @@ def switch_efg() -> bytes:
     return bytes(out)
 
 
+def switch_rop() -> bytes:
+    """A Switch .rop (d3sno's RopeDefinition rows): 7 knots, flags infinite and jitter by length, jitter amplitude
+    one node (0, 0, 0) to (1, 2, 3), its rate 0.25, approach speed 0.5, expected length 20, a wave of x
+    amplitude 1.5, and one event: message 4000, a sound (group 40, handle 100) on hardpoint 0x1234. Made up."""
+    import struct
+
+    out = _sno(0, 0x10 + 1120)
+    r = 0x10
+    struct.pack_into("<I i f", out, r + 12, 0x88, 7, 1.0)
+    struct.pack_into("<i", out, r + 48, -1)
+    struct.pack_into("<i", out, r + 152, -1)
+    struct.pack_into("<2f", out, r + 848, 0.5, 20.0)
+    for k, node in ((12, struct.pack("<7f", 0, 0, 0, 1, 2, 3, 0)), (13, struct.pack("<3f", 0.25, 0.25, 0)),
+                    (15, struct.pack("<3f", 1.5, 1.5, 0))):
+        at = r + 176 + 48 * k + (8 if k > 13 else 0)
+        struct.pack_into("<i", out, at, 1)
+        struct.pack_into("<2I", out, at + 40, *_put(out, node))
+    event = bytearray(192)
+    struct.pack_into("<2i", event, 0, 4000, 0)
+    event[8] = 255
+    struct.pack_into("<3i", event, 44, 3, 40, 100)
+    struct.pack_into("<I", event, 72, 0x1234)
+    struct.pack_into("<2I", out, r + 1096, *_put(out, bytes(event)))
+    return bytes(out)
+
+
 def hash33(text: str) -> int:
     """d3sno sno.hash33: value * 33 + byte (signed), modulo 2^32."""
     value = 0
@@ -778,6 +804,7 @@ def main() -> None:
         ("StringList\\TA_Names.stl|enUS", switch_stl()),
         ("Particle\\TA_Sparks.prt", switch_prt()),
         ("EffectGroup\\TA_Glow.efg", switch_efg()),
+        ("Rope\\TA_Bolt.rop", switch_rop()),
         ("Power\\TA_Bash.pow", switch_pow()),
         ("SkillKit\\TA_Hero.skl", switch_skl()),
         ("PhysMesh\\TA_Phys.phm", switch_phm()),

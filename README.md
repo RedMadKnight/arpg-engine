@@ -258,8 +258,11 @@ PowerPlayRopeActorToActor draws the rope it names. **Ropes** (`viewer/ropes.gd`,
 `D3Game.rope_info` from d3sno's RopeDefinition rows; all 280 read): a strip turned to the camera
 between the two points, its colour and alpha over time and over length, its width over time and over
 length, its texture along it (Texture Repeat Count a unit), additive or alpha by the shader map's
-name, for its System Duration and Outro (fading). Ours: a straight strip (no sag, stiffness or
-jitter), a rope's own shader map taken as additive, slot 16's brightness as the texture's alpha, and
+name, for its System Duration and Outro (fading). Its ends move by their curves (a bolt shoots out and
+draws back), its knots jitter (lightning) and wave, or hang as a string when it has a physics file, and its
+events put sparks, glows and hums on its head, tail or knots. A group's item may also flash its actor, change
+its look, leave a trail or draw a rope between two of its hardpoints. Ours: no stiffness, drag or wind,
+a rope's own shader map taken as additive, slot 16's brightness as the texture's alpha, and
 the heights of the ROPE_POSITION_* points.
 Powers the scripts cast (ActorTriggerPowerAtFeet, AtTarget, AtTargetsFeet, QActorPower) are shown from
 the power's tags (d3sno's names): the caster plays its Animation Tag, its casting and generic effect
@@ -1110,7 +1113,8 @@ gives 140 experience and 580 gold at level 1 and its treasure class; the panel s
   - its colour and opacity over its life and along its length;
   - its shader map and its scrolled, tiled textures.
 
-  It has no width: the ribbon spans the two hardpoints the ADD_TRAIL event (type 4) names.
+  Its type makes it one ribbon, two crossed ones or a tube (`circle_segments`); with flag bit 3 it is fainter
+  seen on its edge. It has no width: the ribbon spans the two hardpoints the ADD_TRAIL event (type 4) names.
   `actor_info`, `animation_info` and `effect_group_info` give that event's trail file and both
   hardpoints (`hardpoint`, `hardpoint2`).
 - **Cloth** (`Cloth\*.clt`, `cloth_info`): the simulation's settings: stiffness, density, damping,

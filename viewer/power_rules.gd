@@ -25,6 +25,10 @@ const TAKES_FOES := [0x501B0, 0x501B1]  # TargetEnemies, CastTargetEnemies
 const NEEDS_TARGET := 0x502F0        # RequiresTarget: someone or a place; none: it is cast where the hero stands
 const NEEDS_ACTOR := 0x50230         # RequiresActorTarget
 const NEEDS_CORPSE := 0x503AF        # CastTargetNecroCorpsesOnly
+const CORPSES_BY_CURSOR := 0xAF401   # how far around the cursor its corpses are looked for
+const CORPSES_BY_SELF := 0xAF402     # and around the hero
+const FAILS_WITHOUT_CORPSE := 0xAF403
+const MELEE := 10.0                  # ours: an Attack Radius up to this is a blow struck at arm's length
 const STAYS := 0x50240               # DontWalkCloserIfOutOfRange
 const EXTENDS := 0xA7331             # Extends Target To Attack Radius
 const PATH_CLIP := 0xA7332           # Check Path Then Clip To Pathable Attack Radius
@@ -76,9 +80,15 @@ static func takes_foes(g: Object, power: String) -> bool:
 	return power.is_empty() or TAKES_FOES.any(func(tag: int) -> bool: return has(g, power, tag))
 
 
-## Whether the hero walks nearer to a foe out of the power's range before it is used.
+## Whether the hero walks nearer to a foe out of the power's range before it is used: a power that needs a target,
+## and one struck at arm's length (ours: Grim Scythe needs none, and would cut the air).
 static func walks_up(g: Object, power: String) -> bool:
-	return power.is_empty() or takes_foes(g, power) and has(g, power, NEEDS_TARGET) and not has(g, power, STAYS)
+	if power.is_empty():
+		return true
+	if not takes_foes(g, power) or has(g, power, STAYS):
+		return false
+	var reach := number(g, power, SkillsLib.TAG_ATTACK_RADIUS, 0.0)
+	return has(g, power, NEEDS_TARGET) or reach > 0.0 and reach <= MELEE
 
 
 ## The share of on-hit effects a blow of the power brings: its On Hit Proc Coefficient, times its rune's Proc

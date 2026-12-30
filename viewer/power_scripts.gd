@@ -52,6 +52,7 @@ const Lua := preload("res://viewer/lua_vm.gd")
 const HydraMonsters := preload("res://viewer/hydra_monsters.gd")
 const ParticleSystemLib := preload("res://viewer/particle_system.gd")
 const SkillsLib := preload("res://viewer/skills.gd")
+const PowerRules := preload("res://viewer/power_rules.gd")
 const Alive := preload("res://viewer/alive.gd")
 const SetBonusesLib := preload("res://viewer/set_bonuses.gd")
 
@@ -1197,6 +1198,15 @@ func killed(piece: Node3D) -> void:
 				_remove_record(r, REASON_DEATH, true)
 	for r: Dictionary in _listening(HERO, "OnKillEffect"):
 		_buff_event(r, "OnKillEffect", [HERO, victim])
+
+
+## How far a power looks for corpses: around the cursor (x) and around the hero (y), its own numbers; CORPSE_SEARCH
+## for both when it gives none.
+func corpse_reach(power: String) -> Vector2:
+	var g := _g()
+	var out := Vector2(PowerRules.number(g, power, PowerRules.CORPSES_BY_CURSOR, 0.0),
+			PowerRules.number(g, power, PowerRules.CORPSES_BY_SELF, 0.0)) if g != null and not power.is_empty() else Vector2.ZERO
+	return out if out != Vector2.ZERO else Vector2(CORPSE_SEARCH, CORPSE_SEARCH)
 
 
 ## A foe fell to the hero or one of the hero's own (a pet, a follower): a necromancer's leaves a corpse.
@@ -3122,12 +3132,12 @@ func _hydra_rest() -> void:
 		var c := _cursor(_arg(a, 0))
 		var out: Array = []
 		var me := _pos(HERO)
+		var reach := corpse_reach(String(current.get("power", "")))
 		for k: Variant in necro_corpses:
 			if not is_instance_valid(k):
 				continue
-			if not c.is_empty() and (k.position - (c["at"] as Vector3)).length() < CORPSE_SEARCH:
-				out.append(_id(k))
-			if not is_nan(me.x) and (k.position - me).length() < CORPSE_SEARCH:
+			if not c.is_empty() and (k.position - (c["at"] as Vector3)).length() < reach.x \
+					or not is_nan(me.x) and (k.position - me).length() < reach.y:
 				out.append(_id(k))
 		return [_list(out)])
 	_h("ActorCanFreelyCastCorpseSkills", func(_a: Array) -> Array: return [false])

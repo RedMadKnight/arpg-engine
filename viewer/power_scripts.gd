@@ -1886,6 +1886,8 @@ func _launch(a_from: Variant, a_to: Variant, actor: Variant, how: Dictionary) ->
 	var node: Node3D = main.call("effect_at", file, start + Vector3(0, 0, 0.0 if how.has("gravity") else PROJECTILE_LIFT),
 			atan2(way.y, way.x))
 	pr["node"] = node
+	if float(current.get("owner", HERO)) == HERO:
+		main.call("_element_look", node, file)
 	projectiles[id] = pr
 	proxies[id] = {"at": start, "facing": atan2(way.y, way.x), "until": INF}
 	for r: Dictionary in _listening(float(current.get("owner", HERO)), "OnProjectileCreateEffect"):

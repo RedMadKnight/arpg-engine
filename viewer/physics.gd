@@ -39,6 +39,8 @@ const LOST := 600.0        # game units below its start a body is gone whatever 
 const ITERATIONS := 4       # joint solving passes a step (without a .phy)
 const SKIN := 0.1          # game units: a body lies this far over what holds it, its way is tested from there
 
+signal fell(at: Vector3, speed: float)  # a body's first landing (game space; units a second downward)
+
 var main: Node             # walk_map, and the space the pieces stand in (the walker's parent)
 var space: Node3D          # game space
 var bodies: Array = []     # the moving and resting bodies (Dictionary each)
@@ -489,6 +491,7 @@ func _step(b: Dictionary, dt: float) -> void:
 		b["floor_z"] = floor
 		if not b["hit"]:
 			b["hit"] = true
+			fell.emit(at, -v.z)
 			if (b["landed"] as Callable).is_valid():
 				(b["landed"] as Callable).call(at)
 		if -v.z < REST_SPEED * 4.0 and Vector2(v.x, v.y).length() < REST_SPEED:

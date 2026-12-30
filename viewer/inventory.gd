@@ -526,6 +526,7 @@ func _fill(cell: Panel, item: Dictionary) -> void:
 		r.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 		r.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		cell.add_child(r)
+		_sockets_on(cell, item)
 	else:
 		var l := Label.new()
 		l.text = String(main.call("_item_name", item)).left(6)
@@ -537,6 +538,43 @@ func _fill(cell: Panel, item: Dictionary) -> void:
 		s.border_color = main.call("quality_colour", item)
 		s.set_border_width_all(2)
 		cell.add_theme_stylebox_override("panel", s)
+
+
+## The item's sockets over its picture, one under the other: the set gems' Socketed Image, the rest the empty
+## socket's (Console_SocketIcon). Their size and step are ConsoleInventoryItem.ui's: 32 on a picture 52 wide;
+## fewer than three stand in the middle (ours).
+const TAG_SOCKETED_IMAGE := 0x10503
+const SOCKET_SHARE := 32.0 / 52.0
+func _sockets_on(cell: Panel, item: Dictionary) -> void:
+	var total := int((item.get("stats", {}) as Dictionary).get("sockets", 0))
+	if total <= 0:
+		return
+	var loot: Object = main.get("loot")
+	var g: Object = main.call("_native_game")
+	var gems: Array = item.get("gems", [])
+	var side := minf(cell.size.x * SOCKET_SHARE, cell.size.y / total)
+	var top := (cell.size.y - side * total) / 2.0
+	for i in total:
+		var tex: Texture2D = null
+		if i < gems.size() and loot != null and g != null:
+			var gem: Dictionary = (loot.get("by_gbid") as Dictionary).get(int(gems[i]), {})
+			var actor := String(gem.get("actor", ""))
+			if not actor.is_empty():
+				tex = _inventory_frame(g, int(((g.call("actor_info", actor) as Dictionary).get("tags", {}) as Dictionary).get(TAG_SOCKETED_IMAGE, 0)))
+				if tex == null:
+					tex = icon(gem)
+		else:
+			tex = UiDialogLib.frame("UI:Console_SocketIcon")
+		if tex == null:
+			continue
+		var r := TextureRect.new()
+		r.texture = tex
+		r.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		r.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		r.position = Vector2((cell.size.x - side) / 2.0, top + side * i)
+		r.size = Vector2(side, side)
+		r.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		cell.add_child(r)
 
 
 ## The item's inventory image for the hero's class and gender, or null.
@@ -553,6 +591,11 @@ func icon(item: Dictionary) -> Texture2D:
 	var pair: Array = images[clampi(cls, 0, images.size() - 1)]
 	var female := bool((loot.get("player") as Dictionary).get("female", false)) if loot != null else false
 	var hash := int(pair[1]) if female and int(pair[1]) != 0 else int(pair[0])
+	return _inventory_frame(g, hash)
+
+
+## A frame of the 2DInventory atlases by its name's hash, null none.
+func _inventory_frame(g: Object, hash: int) -> Texture2D:
 	if icon_frames.is_empty():
 		for n: String in SkillsLib.atlas_names(g, "2DInventory*.tex"):
 			var info := SkillsLib.atlas_info(g, n)

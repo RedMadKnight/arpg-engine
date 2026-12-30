@@ -207,6 +207,8 @@ static func build(g: Object, name: String, texture_of: Callable, info: Variant =
 	# path in the game, here spawned as the rest (ours); 10's fixed world origin is not used (ours)
 	if data.is_empty() or int(data["kind"]) == 1:
 		return null
+	if String(data["shader_map"]).to_lower() == "particle_water_sim":
+		return null  # drawn into the water's simulation, never on the screen (a ripple: it showed as a green blot)
 	var tokens := blend_tokens(String(data["shader_map"]))
 	var drawn: Dictionary = data.get("shader_pass", {})
 	if not drawn.is_empty():

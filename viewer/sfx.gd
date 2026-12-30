@@ -38,6 +38,8 @@ var look_at_key: Callable        # (node, a look_events row): an effect group or
 var step_particles: Callable     # (particle file, node): a footstep's particle at its feet: main.gd
 const TAG_STEP_RUN := 0x10200
 const TAG_STEP_WALK := 0x11000
+const TAG_STEP_SLIDE := 0x11100
+const STEP_SLIDES := 2      # a step event's kind: 0 runs, 1 walks, 2 slides (a monk's strikes)
 const TAG_STEP_PARTICLES := 0x11200
 var voices: Array[AudioStreamPlayer3D] = []
 var next_voice := 0
@@ -211,7 +213,7 @@ func _play(e: Array, piece: Node3D, offset := 0.0) -> void:
 		var actor := String(piece.get_meta("actor", ""))
 		var ground: Dictionary = surface_at.call(piece) if surface_at.is_valid() else {}
 		if not ground.is_empty():
-			file = _surface_step(actor, int(ground["type"]), int(e[3]) == 1)
+			file = _surface_step(actor, int(ground["type"]), int(e[3]) == 1, int(e[3]) == STEP_SLIDES)
 			if step_particles.is_valid() and _leaves_steps(actor):
 				for k: String in ["footstep", "footprint"]:
 					if not String(ground.get(k, "")).is_empty():
@@ -400,13 +402,15 @@ func _free_voice(priority: int) -> AudioStreamPlayer3D:
 
 
 ## The actor's footstep sound for a surface type ("" when it has none).
-func _surface_step(actor: String, type: int, walking: bool) -> String:
-	var key := [actor, type, walking]
+func _surface_step(actor: String, type: int, walking: bool, sliding := false) -> String:
+	var key := [actor, type, walking, sliding]
 	if not surface_steps.has(key):
 		var tags: Dictionary = (g.call("actor_info", actor) as Dictionary).get("sno_tags", {})
 		var tag := (TAG_STEP_WALK if walking else TAG_STEP_RUN) + type
 		if walking and not tags.has(tag):
 			tag = TAG_STEP_RUN + type
+		if sliding and tags.has(TAG_STEP_SLIDE + type):  # (few actors have one: else the run's)
+			tag = TAG_STEP_SLIDE + type
 		var name: String = g.call("sno_name", 40, int(tags[tag])) if tags.has(tag) else ""
 		surface_steps[key] = "Sound" + char(92) + name + ".snd" if not name.is_empty() else ""
 	return surface_steps[key]

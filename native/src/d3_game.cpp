@@ -1283,6 +1283,7 @@ Dictionary D3Game::read_monster_info(const String &name) {
 	out["summon_max_alive"] = m.summon_max_alive;
 	out["summon_max_total"] = m.summon_max_total;
 	out["no_corpse"] = m.no_corpse;
+	out["bar_with_owner"] = m.bar_with_owner != 0;
 	out["attacker_cap_state"] = m.attacker_cap_state;
 	out["lore"] = from_latin1(m.lore == -1 ? std::string() : path_of(d3::LORE_GROUP, "Lore", "lor", m.lore));
 	PackedInt32Array styles;  // AI target style: normal, champion, rare (-1 when not read)

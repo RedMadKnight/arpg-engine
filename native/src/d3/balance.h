@@ -349,6 +349,7 @@ struct Monster {
 	int32_t type = -1;
 	int32_t race = -1;
 	float idle_radius = 0, combat_radius = 0;
+	int32_t bar_with_owner = 0;  // its life bar shows with its owner's (+0x550, bShowHealthBarWithOwnerOnConsole)
 	float abandon_time = 0, warn_radius = 0;
 	int32_t require_los = 0;
 	std::vector<float> modifiers;

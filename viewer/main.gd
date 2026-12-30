@@ -333,6 +333,7 @@ func _ready() -> void:
 	_build_scene()
 	physics = Physics.new()
 	physics.main = self
+	physics.fell.connect(_splash)
 	physics.blasted.connect(_blast_critters)  # critters killed by blasts (braki 79)
 	add_child(physics)
 	_build_ui()
@@ -2687,6 +2688,8 @@ func _particle_node(g: Object, file: String, scale: float, stand_in := false, li
 
 ## Why ParticleSystem.build gave no system for `file` (its checks in order), counted per file.
 func _note_failed_particle(g: Object, file: String, info: Dictionary) -> void:
+	if String(info.get("shader_map", "")).to_lower() == "particle_water_sim":
+		return  # not for the screen
 	if particle_failures.has(file):
 		particle_failures[file][0] += 1
 		return
@@ -4938,6 +4941,11 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		return
 	var k := event as InputEventKey
 	if k == null or not k.pressed or k.echo:
+		return
+	if _boss_asking():  # the boss's window: Esc is no, no other key does anything
+		if k.keycode == KEY_ESCAPE:
+			_boss_answer(boss_window.get_meta("way"), false)
+		get_viewport().set_input_as_handled()
 		return
 	if k.keycode == KEY_ESCAPE:
 		if not socket_gem.is_empty():  # Esc first puts back a gem being set
@@ -7839,6 +7847,20 @@ func _fly_missile(missile: Dictionary, damage: float, kind := "", power := "", p
 		_launch_missile(missile, damage, kind, power, start, yaw, reach, speed, cast)
 
 
+## An arrow or a bolt takes the look of the hero's weapon's damage: its actor's Projectile <Kind> Effect Group.
+const MISSILE_LOOKS := {"fire": 0x12170, "cold": 0x12171, "lightning": 0x12172, "poison": 0x12173, "arcane": 0x12174, "holy": 0x12175}
+func _element_look(node: Node3D, projectile: String) -> void:
+	var g := _native_game()
+	if node == null or g == null or effect_groups == null or not projectile.ends_with(".acr"):
+		return
+	var handle := int(((g.call("actor_info", projectile) as Dictionary).get("sno_tags", {}) as Dictionary).get(
+			MISSILE_LOOKS.get(_blow_kind(), -1), 0))
+	var look := String(g.call("sno_name", 14, handle)) if handle > 0 else ""
+	if not look.is_empty():
+		node.set_meta("actor", projectile)
+		effect_groups.call("play", look, node, node.position)
+
+
 func _launch_missile(missile: Dictionary, damage: float, kind: String, power: String, start: Vector3, yaw: float,
 		reach: float, speed: float, cast: Array) -> void:
 	var way := Vector3(cos(yaw), sin(yaw), 0.0)
@@ -7849,6 +7871,7 @@ func _launch_missile(missile: Dictionary, damage: float, kind: String, power: St
 		walled = far < reach - 0.01
 	var lift := Vector3(0, 0, PROJECTILE_HEIGHT)
 	var node := effect_at(String(missile["projectile"]), start + lift, yaw)
+	_element_look(node, String(missile["projectile"]))
 	var m := {"at": 0.0, "done": false, "struck": [], "node": node, "tween": null}
 	var throw_over := bool(missile.get("throw_over", false)) and bool(missile.get("lobbed", false))
 	var arc := 0.0
@@ -8751,6 +8774,94 @@ func _boss_world(world: String, e: Dictionary) -> bool:
 ## buffs are gone (a chill, an elite's hold or fear), its running power stops and its queue empties,
 ## it stands idle; then it goes to the first world at the entrance (_take_way), faded in over the
 ## record's fade-in time, and the Start script's OnStart runs (_boss_started).
+## The window that asks before an encounter whose file shows it to one player too (the followers' own stories):
+## its name, picture and words (BossEnter.ui). The party's part (who asks, the vote's time, how the others come)
+## is left out. False when there is no such window.
+var boss_window: Control = null
+func _boss_ask(e: Dictionary, way: Dictionary) -> bool:
+	_boss_close()
+	var window: Control = UiDialogLib.build("BossEnter", "", ["player_name", "time_remaining", "timer", "info"])
+	if window == null or journal == null:
+		return false
+	boss_window = window
+	hud.add_child(window)
+	window.call("set_text", "location", String(journal.call("plain", journal.call("text_by", "Boss_Strings", int(e["title"])))))
+	window.call("set_text", "taunt", String(journal.call("plain", journal.call("text_by", "Boss_Strings", int(e["taunt"])))))
+	var mural: Texture2D = UiDialogLib.frame_of(int(e["mural"]))
+	var there: Control = window.call("node", "mural")
+	if mural != null and there != null:
+		var picture := TextureRect.new()
+		picture.texture = mural
+		picture.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		picture.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		there.add_child(picture)
+	_boss_stack(window)
+	window.call("on", "Accept", _boss_answer.bind(way, true))
+	window.call("on", "Cancel", _boss_answer.bind(way, false))
+	window.set_meta("way", way)
+	var veil := Control.new()  # no order reaches the world past it
+	veil.mouse_filter = Control.MOUSE_FILTER_STOP
+	veil.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	window.add_child(veil)
+	window.move_child(veil, 0)
+	walk_path = PackedVector3Array()
+	attack_target = null
+	use_target = null
+	return true
+
+
+func _boss_asking() -> bool:
+	return boss_window != null and is_instance_valid(boss_window)
+
+
+## The window goes without an answer: the hero died, left the game, or goes another way.
+func _boss_close() -> void:
+	if _boss_asking():
+		boss_window.queue_free()
+	boss_window = null
+
+
+## The window's column laid out with what it now says, one under the other as its stack panel is (Spacing 15), on
+## a plain ground (ours: the file names no picture for it).
+func _boss_stack(window: Control) -> void:
+	var y := 0.0
+	for part: String in ["location", "mural", "taunt", "wrapper"]:
+		var n: Control = window.call("node", "stack." + part)
+		if n == null:
+			continue
+		if n is Label:
+			var l := n as Label
+			l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			l.position.x = 0.0
+			l.size = Vector2(241, 0)
+			l.size = Vector2(241, l.get_minimum_size().y)
+		n.position.y = y
+		y += n.size.y + 15.0
+	var ground := Panel.new()
+	var look := StyleBoxFlat.new()
+	look.bg_color = Color(0.05, 0.04, 0.03, 0.94)
+	look.border_color = Color(0.55, 0.42, 0.22, 0.9)
+	look.set_border_width_all(2)
+	look.set_corner_radius_all(3)
+	ground.add_theme_stylebox_override("panel", look)
+	ground.mouse_filter = Control.MOUSE_FILTER_STOP
+	window.call("place", ground, Rect2(341, 33, 281, y + 34.0))  # canvas units, round the column at (361, 72)
+	ground.get_parent().move_child(ground, 0)
+
+
+func _boss_answer(way: Dictionary, goes: bool) -> void:
+	_boss_close()
+	if goes and not hero_dead:
+		recall = {}  # a town portal under way would take the hero out of the fight again
+		var agreed := way.duplicate()
+		agreed["agreed"] = true
+		_take_way(agreed)
+	else:
+		ways_armed = false  # (not asked again till the hero has stepped off)
+		scripting.call("warp_done")
+
+
 func _boss_begin(e: Dictionary) -> void:
 	boss_run = {"e": e, "in": true, "down": false}
 	current_hero.erase("boss_won")
@@ -9641,7 +9752,7 @@ func _place_capsule(root: Node3D, start: Vector3) -> void:
 ## A click on the ground: the point under the mouse (the ray met with the walkable ground's height,
 ## refined a few times), and a path there.
 func _on_world_click(at: Vector2) -> void:
-	if hero_dead or (script_view != null and script_view.call("scripted")):  # a scripted scene: no orders
+	if hero_dead or _boss_asking() or (script_view != null and script_view.call("scripted")):  # a scripted scene: no orders
 		return
 	if model == null:
 		return
@@ -9966,7 +10077,7 @@ func _set_passage(piece: Node3D, open: bool) -> void:
 ## click during a swing is ignored, so a swing always plays to its end. Only
 ## the animation: nothing is hit yet (combat comes with milestone 6).
 func _on_world_right_click(at: Vector2) -> void:
-	if hero_dead or (script_view != null and script_view.call("scripted")):
+	if hero_dead or _boss_asking() or (script_view != null and script_view.call("scripted")):
 		return
 	var slot := 0 if not skill_slots[0].is_empty() else -1
 	var hit := _pick_actor(at) if model != null else null
@@ -12965,7 +13076,7 @@ static func _fade_into(player: AnimationPlayer, key: StringName, blend: float) -
 func _face_pointer(delta: float) -> void:
 	if hero_dead:
 		return
-	if not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and not Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT):
+	if _boss_asking() or not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and not Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT):
 		return
 	if walker == null or walk_map == null or walker_player == null or not walk_path.is_empty() or use_target != null \
 			or attack_target != null:
@@ -14617,6 +14728,7 @@ var game_chosen := false  # a hero chosen on the menus: a new game, the same her
 
 
 func _play_hero(hero: Dictionary) -> void:
+	_boss_close()
 	var new_game := not is_same(hero, current_hero)  # (a world changed in the game plays the same hero)
 	_save_hero()
 	if not is_same(hero, current_hero):  # another game: no town portal under way, no encounter run or won
@@ -16542,12 +16654,12 @@ func _target_bar() -> void:
 
 ## Floating health bars over actors (braki 83): the console's Gameplay options "Monster Health Bars"
 ## (monster_health_bars), "Player Health Bars" (player_health_bars) and "Player Names" (player_names),
-## all off by default; the numbers on the bars (health_bar_numbers) are a fourth preference, off, with
+## all off by default; a pet whose monster's file says so shows its bar with the hero's; the numbers on the bars (health_bar_numbers) are a fourth preference, off, with
 ## no checkbox. Each frame, in this order (hud.gd set_health_bars hands the slots out so): every hostile
 ## monster (_foe: alive, hostile), shown, in line of sight (_in_sight), its life above 0; then the hero
 ## when not hidden, its bar with player bars on, its name with player names on (the hero's name: the
-## account's is not ours). The hero's pets with the console flag "show health bar with owner": none of
-## the engine's. The point: the actor's hp_aura hardpoint, else its place raised by its collision
+## account's is not ours); then the hero's pets with the console flag "show health bar with owner", with
+## player bars on. The point: the actor's hp_aura hardpoint, else its place raised by its collision
 ## cylinder's height + 1; off screen, no bar. Fill: current / maximum life. Text: the name, then with
 ## the numbers "(current / maximum)", thousands grouped (by commas: ours), the current at least 1.
 const HEALTH_BAR_OPTIONS := {"monster_health_bars": false, "player_health_bars": false, "player_names": false,
@@ -16597,7 +16709,29 @@ func _health_bars() -> void:
 				said.append(_health_numbers(life, life_max))
 			bars.append([at, life / life_max if life_max > 0.0 else 0.0, true, players,
 					" ".join(said).strip_edges()])
+	if hero and players:
+		for e: Dictionary in hero_pets:
+			var pet: Variant = e["piece"]
+			if bars.size() >= HEALTH_BAR_MOST or not is_instance_valid(pet) or not (pet as Node3D).is_visible_in_tree() \
+					or (pet as Node3D).get_meta("dead", false) or not _bar_with_owner(pet):
+				continue
+			var top := _ally_life_top(pet)
+			var at: Variant = _health_point(pet)
+			if at == null or top <= 0.0:
+				continue
+			var left := float((pet as Node3D).get_meta("ally_life", top))
+			bars.append([at, left / top, true, true, _health_numbers(left, top) if numbers else ""])
 	hud.call("set_health_bars", bars)
+
+
+## Whether a pet's monster shows its life bar with its owner's (bShowHealthBarWithOwnerOnConsole).
+func _bar_with_owner(pet: Node3D) -> bool:
+	if not pet.has_meta("bar_with_owner"):
+		var g := _native_game()
+		var mon := String((g.call("actor_info", String(pet.get_meta("actor", ""))) as Dictionary).get("monster", "")) if g != null else ""
+		pet.set_meta("bar_with_owner", not mon.is_empty() and bool(g.call("has", mon))
+				and bool((g.call("monster_info", mon) as Dictionary).get("bar_with_owner", false)))
+	return bool(pet.get_meta("bar_with_owner"))
 
 
 ## Where an actor's floating bar is centred on the screen (null: off the screen or behind the camera).
@@ -18095,6 +18229,7 @@ static func led_from(led: Dictionary, from: String, into: String) -> Dictionary:
 
 
 func _take_way(way: Dictionary) -> void:
+	_boss_close()
 	if not rift.is_empty() and String(current_hero.get("world", "")) == String(rift["world"]) and not way.has("rift"):
 		_rift_next_level()  # in a rift every way out leads one level on
 		return
@@ -18103,6 +18238,8 @@ func _take_way(way: Dictionary) -> void:
 	if use == "none":
 		return
 	var world := _buildable(way["worlds"])
+	if use == "start" and bool(encounter["show_ui"]) and not way.has("agreed") and not world.is_empty() and _boss_ask(encounter, way):
+		return
 	if world == String(current_hero.get("world", "")):  # another place of the same world
 		for m: Dictionary in start_points:
 			if int(m.get("dest_entrance", -2)) == int(way["entrance"]):
@@ -22159,8 +22296,11 @@ func surface_at(node: Node3D) -> Dictionary:
 	var g := _native_game()
 	if g == null or model == null or not is_instance_valid(node):
 		return {}
+	return _surface_under(g, node.global_position)
+
+
+func _surface_under(g: Object, at: Vector3) -> Dictionary:
 	var now := Time.get_ticks_msec() / 1000.0
-	var at := node.global_position
 	var cell := Vector2i(floori(at.x / SURFACE_CELL), floori(at.z / SURFACE_CELL))
 	if surface_root != model:  # the world is new: listed whole (while it loads)
 		surface_root = model
@@ -22188,6 +22328,31 @@ func surface_at(node: Node3D) -> Dictionary:
 	if not surface_infos.has(best):
 		surface_infos[best] = g.call("surface_info", best)
 	return surface_infos[best]
+
+
+## A body or a piece lands: on a surface with a splash (water, bog, tar, a puddle) its splash and its ripple show.
+## One within SPLASH_NEAR of the last for SPLASH_WAIT, from SPLASH_SPEED on (all three ours: a corpse lands bone by bone).
+const SPLASH_SPEED := 4.0
+const SPLASH_NEAR := 2.0
+const SPLASH_WAIT := 0.4
+var splashed: Array = []  # [place, when]
+func _splash(at: Vector3, speed: float) -> void:
+	var g := _native_game()
+	if speed < SPLASH_SPEED or g == null or model == null or walker == null or not is_instance_valid(walker):
+		return
+	var now := _now()
+	splashed = splashed.filter(func(s: Array) -> bool: return now - float(s[1]) < SPLASH_WAIT)
+	if splashed.any(func(s: Array) -> bool: return (s[0] as Vector3).distance_to(at) < SPLASH_NEAR):
+		return
+	var ground := _surface_under(g, (walker.get_parent() as Node3D).to_global(at))
+	for k: String in ["splash", "ripple"]:
+		var file := String(ground.get(k, ""))
+		if file.is_empty():
+			continue
+		splashed.append([at, now])
+		var fx := effect_at(file, at)
+		if fx != null:
+			get_tree().create_timer(STEP_LASTS).timeout.connect(Alive.then(fx, func(fx: Node3D) -> void: fx.queue_free()))
 
 
 ## A footstep's particle (a surface's footstep or footprint) at a node's feet, gone after STEP_LASTS.
@@ -27644,6 +27809,7 @@ func _is_primary(power: String) -> bool:
 func _hero_dies() -> void:
 	life = 0.0
 	hero_dead = true
+	_boss_close()
 	if talk != null and bool(talk.call("pad_menu_open")):  # an open choice lies over the death's window
 		talk.call("pad_menu_back")
 	if int(current_hero.get("rest_xp", 0)) > 0:  # the rest experience is lost
@@ -29004,7 +29170,7 @@ func _on_joy_connection_changed(device: int, connected: bool) -> void:
 
 ## Whether a screen (the menus, a side panel, the map, the lore, the fast equip) takes the pad.
 func _screen_open() -> bool:
-	if menus != null and bool(menus.call("is_open")):
+	if _boss_asking() or menus != null and bool(menus.call("is_open")):
 		return true
 	for p: Control in [inventory_panel, skills_panel, waypoint_panel, attributes_panel, stash_panel, shop_panel,
 			artisan_panel, follower_panel, paragon_panel, cube_panel, map_dialog, fast_equip]:
@@ -29072,6 +29238,10 @@ func _pad_button(name: String, pressed: bool) -> bool:
 		return _pad_release(name)
 	pad_used = true
 	var action := pad_action(name)
+	if _boss_asking():  # the boss's window: yes or no
+		if name in ["button1", "button2"]:
+			_boss_answer(boss_window.get_meta("way"), name == "button1")
+		return true
 	if talk != null and bool(talk.call("pad_menu_open")):
 		return true  # a conversation's choice holds the pad (_pad_talk_step): the hero does nothing
 	if fast_equip != null and fast_equip.visible:
@@ -33142,6 +33312,7 @@ func _build_ui() -> void:
 		game_chosen = true
 		_play_hero(hero))
 	menus.leaving.connect(_save_hero)
+	menus.leaving.connect(_boss_close)
 	menus.setting_changed.connect(_on_setting_changed)
 	menus.env = scene_env
 	menus.sun = scene_sun

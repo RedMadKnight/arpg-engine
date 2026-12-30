@@ -1,7 +1,8 @@
 ## The game's boss encounters (BossEncounter\*.bos) and the boss portals (gizmo type 66) that lead to
 ## them. A .bos is 120 bytes (BossEncounterDefinition, d3sno f62 layout; the offsets below count the
 ## file's 16-byte header): the 32-bit values at
-##   28, 32, 36, 40  string labels (name, information, join instruction, taunt), 44 the mural (not read)
+##   28, 32, 36, 40  string labels (name, information, join instruction, taunt; Boss_Strings.stl), 44 the
+##       mural (a picture frame's hash)
 ##   48  Reset On Fail: a reset deletes the boss worlds, built afresh next time
 ##   52  Work As Portal Before Quest Range: before its range the portal is a plain portal
 ##   56  Cleanup Monsters And Powers: on completion the foes left die (no XP, no loot)
@@ -22,6 +23,9 @@
 extends RefCounted
 
 const GIZMO_BOSS_PORTAL := 66
+const AT_NAME := 28
+const AT_TAUNT := 40
+const AT_MURAL := 44
 const TAG_ENCOUNTER := 0x103ad
 const GROUP_ENCOUNTER := 64
 const GROUP_WORLD := 48
@@ -74,7 +78,8 @@ static func parse(g: Object, name: String, bytes: PackedByteArray) -> Dictionary
 			"cleanup": bytes.decode_s32(AT_CLEANUP) != 0,
 			"reset_quest_step": bytes.decode_s32(AT_RESET_QUEST_STEP) != 0,
 			"portal_in_open_world": bytes.decode_s32(AT_PORTAL_IN_OPEN_WORLD) != 0,
-			"show_ui": bytes.decode_s32(AT_SHOW_UI) != 0}
+			"show_ui": bytes.decode_s32(AT_SHOW_UI) != 0,
+			"title": bytes.decode_u32(AT_NAME), "taunt": bytes.decode_u32(AT_TAUNT), "mural": bytes.decode_u32(AT_MURAL)}
 
 
 static func _named(g: Object, group: int, handle: int, folder: String, ext: String) -> String:

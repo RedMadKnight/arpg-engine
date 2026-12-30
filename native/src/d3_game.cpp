@@ -3012,6 +3012,7 @@ Dictionary D3Game::read_actor_info(const String &name) {
 	out["appearance"] = from_latin1(path_of(GROUP_APPEARANCE, "Appearance", "app", links.appearance));
 	std::string set_path = path_of(GROUP_ANIM_SET, "AnimSet", "ans", links.anim_set);
 	out["anim_set"] = from_latin1(set_path);
+	out["anim_tree"] = from_latin1(path_of(67, "AnimTree", "ant", links.anim_tree));
 	out["type"] = links.type;
 	out["collision"] = from_latin1(path_of(d3::COLLISION_GROUP, "PhysMesh", "phm", links.physics_mesh));
 	out["physics"] = from_latin1(links.physics == -1 || links.physics == 0 ? std::string()
@@ -3197,6 +3198,31 @@ bool D3Game::read_ani(const String &name, d3::AniFile &ani) {
 	return true;
 }
 
+// Leads the bones' poses `amount` of the way toward `anim`'s at `time` (viewer/flinch_layer.gd): each track's bone
+// (-1: none) by its own weight. Rotations and positions only.
+void D3Game::overlay_pose(Skeleton3D *skeleton, const Ref<Animation> &anim, const PackedInt32Array &bones,
+		const PackedFloat32Array &weights, double time, double amount) {
+	if (skeleton == nullptr || anim.is_null()) {
+		return;
+	}
+	int tracks = std::min({ anim->get_track_count(), int(bones.size()), int(weights.size()) });
+	int count = skeleton->get_bone_count();
+	for (int t = 0; t < tracks; t++) {
+		double share = amount * weights[t];
+		if (bones[t] < 0 || bones[t] >= count || share <= 0.0) {
+			continue;
+		}
+		Animation::TrackType kind = anim->track_get_type(t);
+		if (kind == Animation::TYPE_ROTATION_3D) {
+			Quaternion to = anim->rotation_track_interpolate(t, time);
+			skeleton->set_bone_pose_rotation(bones[t], skeleton->get_bone_pose_rotation(bones[t]).slerp(to, share));
+		} else if (kind == Animation::TYPE_POSITION_3D) {
+			Vector3 to = anim->position_track_interpolate(t, time);
+			skeleton->set_bone_pose_position(bones[t], skeleton->get_bone_pose_position(bones[t]).lerp(to, share));
+		}
+	}
+}
+
 Array D3Game::animation_info(const String &ani_name) {
 	Array out;
 	d3::AniFile ani;
@@ -3224,6 +3250,13 @@ Array D3Game::animation_info(const String &ani_name) {
 			contact_slots.push_back(k >= 0 && p.fps() > 0 ? float(k / p.fps()) : -1.0f);
 		}
 		d["contact_slots"] = contact_slots;
+		if (p.blend_weights.size() == 2 * p.track_hashes.size() && !p.track_hashes.empty()) {
+			Dictionary by_bone;  // bone name's hash -> its weights in the trees' two sets
+			for (size_t i = 0; i < p.track_hashes.size(); i++) {
+				by_bone[int64_t(p.track_hashes[i])] = Vector2(p.blend_weights[2 * i], p.blend_weights[2 * i + 1]);
+			}
+			d["bone_weights"] = by_bone;
+		}
 		d["interrupt"] = p.earliest_interrupt >= 0 && p.fps() > 0 ? p.earliest_interrupt / p.fps() : -1.0;
 		d["ragdoll_velocity"] = p.ragdoll_velocity;  // a ragdoll's start: bone speed and momentum factors
 		d["ragdoll_momentum"] = p.ragdoll_momentum;
@@ -5429,6 +5462,7 @@ void D3Game::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("collision_triangles", "name"), &D3Game::collision_triangles);
 	ClassDB::bind_method(D_METHOD("animation_glb", "ani_name", "app_name"), &D3Game::animation_glb);
 	ClassDB::bind_method(D_METHOD("animation_info", "ani_name"), &D3Game::animation_info);
+	ClassDB::bind_method(D_METHOD("overlay_pose", "skeleton", "anim", "bones", "weights", "time", "amount"), &D3Game::overlay_pose);
 	ClassDB::bind_method(D_METHOD("sno_name", "group", "handle"), &D3Game::sno_name);
 	ClassDB::bind_method(D_METHOD("sno_handle", "group", "name"), &D3Game::sno_handle);
 	ClassDB::bind_method(D_METHOD("sno_group", "pattern"), &D3Game::sno_group);

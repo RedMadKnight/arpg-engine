@@ -83,7 +83,11 @@ void read_switch_data(const View &view, const View &r, AniPermutation &perm) {
 	for (uint64_t i = 0; i < bones; i++) {
 		perm.track_hashes.push_back(hashes.u32(4 * i));
 	}
-	sized(view, r, 0x98, BLEND_WEIGHT_SIZE * perm.blend_weight_count, "blend weights");
+	View blend = sized(view, r, 0x98, BLEND_WEIGHT_SIZE * perm.blend_weight_count, "blend weights");
+	perm.blend_weights.clear();
+	for (uint64_t i = 0; i < 2 * uint64_t(perm.blend_weight_count); i++) {
+		perm.blend_weights.push_back(blend.f32(4 * i));
+	}
 	const struct {
 		uint64_t at;
 		const char *name;
@@ -585,6 +589,7 @@ bool parse_actor_links(const uint8_t *data, size_t size, const std::string &buil
 			links.inv_images[k][1] = view.i32(0x10 + 0x164 + 8 * k, "inv_image_female");
 		}
 		links.cylinder_radius = view.f32(0x10 + 0x2C, "bound_cylinder_radius");
+		links.anim_tree = view.i32(0x10 + 0x6C, "anim_tree");
 		links.collision_stops = view.u32(0x10 + 0x114 + 0x8, "collision no-overlap flags");
 		links.collision_kind = view.u32(0x10 + 0x114 + 0xC, "collision kind flags");
 		Pair events = view.pair(0x10 + 0x78, "events pair");

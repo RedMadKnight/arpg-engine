@@ -690,6 +690,7 @@ func _process(_delta: float) -> void:
 	_hover()
 	_step_channel(_delta)
 	_step_walker(_delta)
+	_hero_steps(_delta)
 	_update_live(_delta)
 	live_reader.tick()
 	if surface_root == model:
@@ -10877,6 +10878,8 @@ func hurt_foe(piece: Node3D, damage: float, by_hero := false, kind := "", from_g
 				and not _gethit_immune(piece) and float(piece.get_meta("stunned_until", -INF)) <= _now()
 		if always or _gets_hit(piece, dealt, no_recoil):
 			_flinch(g, piece, crit)
+		elif dealt > 0.0 and not no_recoil and not blow_over_time:
+			_light_flinch(g, piece)
 		_spill_gold(g, piece)
 		if monster_on_monster:  # a charmed monster's blow, or one on a charmed monster: it looks again (_choose_enemy)
 			_rescan_enemy(piece)
@@ -13189,6 +13192,146 @@ func _flinch(g: Object, piece: Node3D, crit := false) -> bool:
 	return played
 
 
+const AnimTree := preload("res://viewer/anim_tree.gd")
+const PoseLayer := preload("res://viewer/pose_layer.gd")
+var layer_weights := {}  # animation -> its bones' weights by their names' hash
+
+
+## The layers of an actor's animation tree (anim_tree.gd read).
+func _anim_tree(g: Object, actor: String) -> Dictionary:
+	return AnimTree.read(g, String((g.call("actor_info", actor) as Dictionary).get("anim_tree", "")))
+
+
+## Lays `ani` over what a body does, as the layer `spec` says: once, or `held` until its release.
+func _lay_over(g: Object, piece: Node3D, app: String, ani: String, spec: Dictionary, held := false) -> void:
+	var anim: Animation = _bound_animation(g, piece, app, ani) if not ani.is_empty() and not app.is_empty() else null
+	if anim == null or anim.length <= 0.0:
+		return
+	var over := _pose_layer(piece, true)
+	if over == null or over.busy() and not held:
+		return  # one at a time: the first goes on
+	var by_bone := {}
+	var kind := int(spec["set"])
+	if over.anim != anim and kind >= 0 and kind < 2:
+		if not layer_weights.has(ani):
+			layer_weights[ani] = {}
+			for perm: Dictionary in g.call("animation_info", ani):
+				if perm.has("bone_weights"):
+					layer_weights[ani] = perm["bone_weights"]
+					break
+		var own: Dictionary = layer_weights[ani]
+		var skeleton := over.get_skeleton()
+		for b in skeleton.get_bone_count():
+			var w: Variant = own.get(SkillsLib.label_hash(skeleton.get_bone_name(b)))
+			if w != null:
+				by_bone[skeleton.get_bone_name(b)] = (w as Vector2)[kind]
+	if held:
+		over.hold(g, anim, spec, by_bone)
+	else:
+		over.play(g, anim, spec, by_bone)
+
+
+func _pose_layer(piece: Node3D, make := false) -> PoseLayer:
+	if piece.has_meta("pose_layer") and is_instance_valid(piece.get_meta("pose_layer")):
+		return piece.get_meta("pose_layer")
+	if not make:
+		return null
+	var skeletons := ModelLoader.find_all(piece, "Skeleton3D")
+	if skeletons.is_empty():
+		return null
+	var over := PoseLayer.new()
+	over.name = "PoseLayer"
+	over.active = false
+	(skeletons[0] as Skeleton3D).add_child(over)
+	piece.set_meta("pose_layer", over)
+	return over
+
+
+## A blow that does not stop a creature: its flinch laid over what it does, when its actor's animation tree has one.
+## That every such blow shows it is our reading.
+func _light_flinch(g: Object, piece: Node3D) -> void:
+	if g == null or not is_instance_valid(piece) or not piece.is_visible_in_tree() or piece.get_meta("dead", false) \
+			or not piece.has_meta("app") or float(piece.get_meta("stunned_until", -INF)) > _now():
+		return
+	var spec: Dictionary = _anim_tree(g, String(piece.get_meta("actor", "")))["flinch"]
+	if not spec.is_empty():
+		_lay_over(g, piece, String(piece.get_meta("app")), _act_animation(g, piece, int(spec["tag"])), spec)
+
+
+## The hero's own layers: the last step as his run ends, and his steps while he turns on the spot.
+var hero_yaw := NAN
+var hero_turn_rate := 0.0
+
+
+func _hero_steps(delta: float) -> void:
+	if walker == null or walker_player == null or delta <= 0.0:
+		hero_yaw = NAN
+		return
+	var yaw := atan2(walker.basis.x.y, walker.basis.x.x)
+	var rate := rad_to_deg(angle_difference(hero_yaw, yaw)) / delta if not is_nan(hero_yaw) else 0.0
+	hero_yaw = yaw
+	hero_turn_rate = lerpf(hero_turn_rate, rate, minf(1.0, delta * SMOOTH_TURN))
+	var over := _pose_layer(walker)
+	var g := _native_game()
+	if hero_dead or walker_player.current_animation != &"idle" or g == null:
+		if over != null and over.held:
+			over.release()
+		return
+	var step := AnimTree.turn_at(_anim_tree(g, player_choice)["turns"], hero_turn_rate)
+	if not step.is_empty():
+		_lay_over(g, walker, String(hero_info.get("appearance", "")), _hero_animation(hero_info, int(step["tag"]), weapon_choice), step, true)
+	elif over != null and over.held:
+		over.release()
+
+
+## The hero wards off a blow he blocked (anim tag Deflect), over his standing or his walk; not over an action.
+const TAG_DEFLECT := 0x11195
+const DEFLECT_LAYER := {"tag": TAG_DEFLECT, "speed": 1.0, "set": 0, "in": 0.1, "out": 0.1, "most": 1.0}  # ours: as the Get Hit layer
+
+
+func _hero_deflects() -> void:
+	var g := _native_game()
+	if g != null and walker != null and not hero_dead and not _hero_busy():
+		_lay_over(g, walker, String(hero_info.get("appearance", "")), _hero_animation(hero_info, TAG_DEFLECT, weapon_choice), DEFLECT_LAYER)
+
+
+func _hero_outro() -> void:
+	var g := _native_game()
+	if g == null or walker == null or hero_dead:
+		return
+	var spec: Dictionary = _anim_tree(g, player_choice)["outro"]
+	if not spec.is_empty():
+		_lay_over(g, walker, String(hero_info.get("appearance", "")), _hero_animation(hero_info, int(spec["tag"]), weapon_choice), spec)
+
+
+## A standing creature that turns far round plays its turn on the spot (anim tags Turn Left, Turn Right), when its
+## animation moves nowhere (a ghoul's under the same tags climbs sideways along a wall).
+const TAG_TURN_LEFT := 0x13550
+const TAG_TURN_RIGHT := 0x13560
+const TURN_LEAST := 45.0  # degrees (ours)
+var turns_in_place := {}  # animation -> whether it does
+
+
+func _turn_shown(piece: Node3D, yaw: float) -> void:
+	var g := _native_game()
+	var player := piece.get_node_or_null("Idle") as AnimationPlayer
+	if g == null or player == null or player.current_animation != &"idle" or not piece.has_meta("actor") \
+			or not piece.get_meta("creature", false) or piece.get_meta("dead", false) or piece.get_meta("acting", false):
+		return
+	var left := rad_to_deg(angle_difference(atan2(piece.basis.x.y, piece.basis.x.x), yaw))
+	if absf(left) < TURN_LEAST:
+		return
+	var tag := TAG_TURN_LEFT if left > 0.0 else TAG_TURN_RIGHT
+	var ani := _act_animation(g, piece, tag)
+	if ani.is_empty():
+		return
+	if not turns_in_place.has(ani):
+		var perms: Array = g.call("animation_info", ani)
+		turns_in_place[ani] = not perms.is_empty() and (perms[0]["average_velocity"] as Vector3).is_zero_approx()
+	if turns_in_place[ani]:
+		_act_once(g, piece, tag, false, BLEND_TIME, false)
+
+
 ## Plays an anim tag once on a creature (turned to the hero when `turn`), cross-faded in over
 ## `blend` seconds; `hold` keeps its last pose. An animation shorter than the blend (a one-frame pose)
 ## is held that long, so the cross-fade is seen whole. Its length, or -1 when it has none.
@@ -13527,6 +13670,8 @@ var turn_targets := {}  # actor -> the yaw it turns to
 
 func _turn_to(piece: Node3D, yaw: float) -> void:
 	if piece != null and is_instance_valid(piece):
+		if piece != walker and not turn_targets.has(piece):
+			_turn_shown(piece, yaw)
 		turn_targets[piece] = yaw
 
 
@@ -13626,6 +13771,8 @@ func _hero_stops_walking() -> void:
 	var g := _native_game()
 	var dazed := _hero_tagged(g, [TAG_STUNNED]) if stunned and g != null else &""
 	_play_blended(walker_player, _hero_variant(dazed) if dazed != &"" else &"idle", BLEND_TIME, false)
+	if dazed == &"":
+		_hero_outro()
 	hero_dazed = walker_player.current_animation if dazed != &"" else &""
 
 
@@ -13692,6 +13839,8 @@ func _step_walker(delta: float) -> void:
 		_squish_under_hero()
 	if walk_path.is_empty() and walker_player != null:
 		_play_blended(walker_player, &"idle", BLEND_TIME, false)
+		if hero_walking and use_target == null and attack_target == null:
+			_hero_outro()
 		hero_walking = false
 	if walk_path.is_empty() and use_target != null:
 		_arrive_to_use()
@@ -26649,6 +26798,8 @@ func _wound_foe(piece: Node3D, damage: float) -> void:
 	piece.set_meta("woken", true)
 	if _gets_hit(piece, damage):  # (as a hero's blow: never a boss or an elite)
 		_flinch(_native_game(), piece)
+	else:
+		_light_flinch(_native_game(), piece)
 
 
 ## A monster its marker stilled (AI Disabled: the zombies eating on the road) wakes when it is hit (ours);
@@ -26691,6 +26842,8 @@ func _hurt_foe(piece: Node3D, damage: float) -> void:
 	else:
 		if _gets_hit(piece, before - life):  # (as a hero's blow: a follower's never cuts a boss's action)
 			_flinch(g, piece)
+		elif before - life > 0.0:
+			_light_flinch(g, piece)
 		_spill_gold(g, piece)
 
 
@@ -28391,6 +28544,7 @@ func _monster_lands(target: Variant, reach: float, power := "", shot := false, c
 	var block := minf(1.0, minf(1.0, float(gear.get("block_chance", 0.0))) + float(gear.get("block_uncapped", 0.0)))
 	if block > 0.0 and randf() < block:
 		float_number(walker, FLOAT_BLOCK)
+		_hero_deflects()
 		achieve(AchievementsLib.BLOCKED, -1, {"piece": piece})
 		var unblocked := total
 		total = maxf(0.0, total - (float(gear.get("block_min", 0.0)) + randf() * float(gear.get("block_delta", 0.0)))

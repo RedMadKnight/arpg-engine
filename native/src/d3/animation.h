@@ -64,6 +64,7 @@ struct AniPermutation {
 	float ragdoll_velocity = 1, ragdoll_momentum = 1;
 	bool has_data = false;  // false on ps3 and x360 until the .can is merged
 	std::vector<uint32_t> track_hashes;
+	std::vector<float> blend_weights;  // two a track (BoneBlendWeights: the trees' Bone Weight Set 0 and 1), or none
 	std::vector<AniEvent> events;  // the keyed attachments (Switch)
 	// the curve blob of each track per kind; an empty blob is no curve
 	std::vector<std::vector<uint8_t>> translation, rotation, scale;
@@ -133,6 +134,7 @@ struct ActorEvent {
 struct ActorLinks {
 	int32_t appearance = -1;
 	int32_t anim_set = -1;
+	int32_t anim_tree = -1;  // snoAnimTree (group 67), -1 none
 	int32_t type = 0;  // eType (d3sno cov_enums_records actor_kind: 1 monster, 2 gizmo, 6 critter, ...)
 	int32_t physics_mesh = -1;  // physics_mesh_ref (group 61), -1 none
 	// its physics (our clean-room description): physics_ref (group 28, .phy), surface material,

@@ -13,8 +13,10 @@
 #include "d3/particle.h"
 #include "d3/power.h"
 
+#include <godot_cpp/classes/animation.hpp>
 #include <godot_cpp/classes/image.hpp>
 #include <godot_cpp/classes/ref_counted.hpp>
+#include <godot_cpp/classes/skeleton3d.hpp>
 #include <godot_cpp/variant/packed_byte_array.hpp>
 #include <godot_cpp/variant/packed_int32_array.hpp>
 #include <godot_cpp/variant/packed_string_array.hpp>
@@ -100,6 +102,8 @@ public:
 	PackedByteArray animation_glb(const String &ani_name, const String &app_name);
 	// An .ani's permutations: [{"name", "fps", "keyframes", "has_data"}]; [] with get_error() set.
 	Array animation_info(const String &ani_name);
+	void overlay_pose(Skeleton3D *skeleton, const Ref<Animation> &anim, const PackedInt32Array &bones,
+			const PackedFloat32Array &weights, double time, double amount);
 	// A .wrl laid out (d3sno's lay_out_world, every marker set made): {"generated", "generators",
 	// "scenes": [{"scene": "Scene\<name>.scn", "appearance": "Appearance\<name>.app" ("" for none),
 	// "position": Vector3 (the minimum corner), "rotation": Quaternion, "centre", "half_extent": the scene's bounds (local),
